@@ -2013,7 +2013,8 @@ test_has_builtin_list(void)
 		"__builtin_va_arg",
 		"__builtin_va_end",
 		"__builtin_va_copy",
-		"__builtin_offsetof"
+		"__builtin_offsetof",
+		"__builtin_types_compatible_p"
 	};
 
 	/* Every name of the table is known, and the table is not empty. */
@@ -2236,6 +2237,300 @@ test_builtin_bits_and_library(void)
 }
 
 /*
+ * Checks the builtins of <math.h>, fabs, copysign and the classification macros, and __builtin_types_compatible_p and __builtin_choose_expr: their types, their
+ * mistakes, their values in the interpreter on targets with each long double format and each byte order, and the IR they make (a call of the function for a
+ * function of <math.h>, and none for a classification).
+ */
+static void
+test_builtin_math(void)
+{
+	static const char double_declarations[] = "volatile double d; volatile double e;\n";
+	static const char *const double_bodies[8] = {
+		"int main(void) {\n"
+		"\td = __builtin_nan(\"\"); if (!__builtin_isnan(d)) return 1;\n"
+		"\td = 1.0; if (__builtin_isnan(d)) return 2;\n"
+		"\td = -__builtin_inf(); if (__builtin_isinf(d) != 1) return 3;\n"
+		"\td = 1.7976931348623157e308; if (__builtin_isinf(d)) return 4;\n"
+		"\tif (!__builtin_isfinite(d)) return 5;\n"
+		"\td = __builtin_nan(\"\"); if (__builtin_isfinite(d)) return 6;\n"
+		"\treturn 0;\n"
+		"}\n",
+		"int main(void) {\n"
+		"\td = 2.2250738585072014e-308; if (!__builtin_isnormal(d)) return 7;\n"
+		"\td = 1.1125369292536007e-308; if (__builtin_isnormal(d)) return 8;\n"
+		"\td = 0.0; if (__builtin_isnormal(d)) return 9;\n"
+		"\td = -2.2250738585072014e-308; if (!__builtin_isnormal(d)) return 10;\n"
+		"\td = -0.0; if (!__builtin_signbit(d)) return 11;\n"
+		"\td = 0.0; if (__builtin_signbit(d)) return 12;\n"
+		"\t{ unsigned long long u = 0xfff8000000000000ull; __builtin_memcpy((void *)&d, &u, 8); } if (!__builtin_isnan(d) || !__builtin_signbit(d)) return 13;\n"
+		"\treturn 0;\n"
+		"}\n",
+		"int main(void) {\n"
+		"\td = -__builtin_inf(); if (__builtin_isinf_sign(d) != -1) return 14;\n"
+		"\td = __builtin_inf(); if (__builtin_isinf_sign(d) != 1) return 15;\n"
+		"\td = 1.0; if (__builtin_isinf_sign(d) != 0) return 16;\n"
+		"\treturn 0;\n"
+		"}\n",
+		"int main(void) {\n"
+		"\td = __builtin_nan(\"\"); if (__builtin_fpclassify(0, 1, 2, 3, 4, d) != 0) return 17;\n"
+		"\td = __builtin_inf(); if (__builtin_fpclassify(0, 1, 2, 3, 4, d) != 1) return 18;\n"
+		"\td = 1.7976931348623157e308; if (__builtin_fpclassify(0, 1, 2, 3, 4, d) != 2) return 19;\n"
+		"\td = 1.1125369292536007e-308; if (__builtin_fpclassify(0, 1, 2, 3, 4, d) != 3) return 20;\n"
+		"\treturn 0;\n"
+		"}\n",
+		"int main(void) {\n"
+		"\td = 0.0; if (__builtin_fpclassify(0, 1, 2, 3, 4, d) != 4) return 21;\n"
+		"\td = -0.0; if (__builtin_fpclassify(0, 1, 2, 3, 4, d) != 4) return 22;\n"
+		"\treturn 0;\n"
+		"}\n",
+		"int main(void) {\n"
+		"\td = __builtin_nan(\"\"); e = 1.0; if (__builtin_isgreater(d, e) || __builtin_isless(e, d) || __builtin_isgreaterequal(d, e) || __builtin_islessequal(e, d)) return 23;\n"
+		"\treturn 0;\n"
+		"}\n",
+		"int main(void) {\n"
+		"\td = 1.0; e = 2.0; if (!__builtin_isless(d, e) || __builtin_isgreater(d, e) || !__builtin_islessequal(d, d) || !__builtin_isgreaterequal(d, d)) return 24;\n"
+		"\td = 1.0; e = 1.0; if (__builtin_islessgreater(d, e)) return 25;\n"
+		"\te = 2.0; if (!__builtin_islessgreater(d, e)) return 26;\n"
+		"\td = __builtin_nan(\"\"); if (!__builtin_isunordered(d, e) || __builtin_isunordered(e, e) || __builtin_islessgreater(d, e)) return 27;\n"
+		"\treturn 0;\n"
+		"}\n",
+		"int main(void) {\n"
+		"\td = -0.0; d = __builtin_fabs(d); if (__builtin_signbit(d) || d != 0.0) return 28;\n"
+		"\td = -3.5; d = __builtin_fabs(d); if (d != 3.5) return 29;\n"
+		"\td = 3.0; e = -0.0; d = __builtin_copysign(d, e); if (d != -3.0) return 30;\n"
+		"\td = -3.0; e = 1.0; d = __builtin_copysign(d, e); if (d != 3.0) return 31;\n"
+		"\treturn 0;\n"
+		"}\n"
+	};
+	static const char float_declarations[] = "volatile float f; volatile float g;\n";
+	static const char *const float_bodies[2] = {
+		"int main(void) {\n"
+		"\tf = 1e-40f; if (__builtin_isnormal(f)) return 1;\n"
+		"\tf = 1.17549435e-38f; if (!__builtin_isnormal(f)) return 2;\n"
+		"\tf = -0.0f; if (!__builtin_signbit(f) || !__builtin_signbitf(f)) return 3;\n"
+		"\tf = __builtin_nanf(\"\"); if (!__builtin_isnan(f)) return 4;\n"
+		"\tf = __builtin_inff(); if (!__builtin_isinf(f) || __builtin_isfinite(f)) return 5;\n"
+		"\treturn 0;\n"
+		"}\n",
+		"int main(void) {\n"
+		"\tf = 1e-40f; if (__builtin_fpclassify(0, 1, 2, 3, 4, f) != 3) return 6;\n"
+		"\tf = 1.0f; if (__builtin_fpclassify(0, 1, 2, 3, 4, f) != 2) return 7;\n"
+		"\tf = -2.0f; f = __builtin_fabsf(f); if (f != 2.0f) return 8;\n"
+		"\tf = -2.0f; g = 1.0f; f = __builtin_copysignf(f, g); if (f != 2.0f) return 9;\n"
+		"\tf = 2.0f; g = -1.0f; f = __builtin_copysignf(f, g); if (f != -2.0f) return 10;\n"
+		"\treturn 0;\n"
+		"}\n"
+	};
+	static const char long_double_declarations[] = "volatile long double l; volatile long double m;\n";
+	static const char *const long_double_bodies[2] = {
+		"int main(void) {\n"
+		"\tl = -0.0L; if (!__builtin_signbitl(l) || !__builtin_signbit(l)) return 1;\n"
+		"\tl = 1.0L; if (__builtin_signbitl(l)) return 2;\n"
+		"\tl = __builtin_nanl(\"\"); if (!__builtin_isnan(l)) return 3;\n"
+		"\tl = -__builtin_infl(); if (__builtin_isinf_sign(l) != -1) return 4;\n"
+		"\tl = 1.0L; if (!__builtin_isnormal(l) || !__builtin_isfinite(l)) return 5;\n"
+		"\treturn 0;\n"
+		"}\n",
+		"int main(void) {\n"
+		"\tl = 0.0L; if (__builtin_fpclassify(0, 1, 2, 3, 4, l) != 4) return 6;\n"
+		"\tl = 1.0L; if (__builtin_fpclassify(0, 1, 2, 3, 4, l) != 2) return 7;\n"
+		"\tl = -2.0L; l = __builtin_fabsl(l); if (l != 2.0L) return 8;\n"
+		"\tl = 1.0L; m = -1.0L; l = __builtin_copysignl(l, m); if (l != -1.0L) return 9;\n"
+		"\treturn 0;\n"
+		"}\n"
+	};
+	static const char big_endian_source[] =
+		"volatile double d; volatile double e;\n"
+		"int main(void) {\n"
+		"\td = -0.0; if (!__builtin_signbit(d)) return 1;\n"
+		"\td = 0.0; if (__builtin_signbit(d)) return 2;\n"
+		"\td = -3.5; d = __builtin_fabs(d); if (d != 3.5) return 3;\n"
+		"\td = 3.0; e = -0.0; d = __builtin_copysign(d, e); if (d != -3.0) return 4;\n"
+		"\treturn 0;\n"
+		"}\n";
+	static const char *const targets[] = { "x86_64", "i386", "arm64" };
+	struct fe_test_unit unit;
+	enum fe_builtin builtin;
+	const char *base;
+	const char *cut;
+	size_t index;
+	size_t part;
+	size_t other;
+	size_t length;
+	char name[64];
+	char source[2048];
+	int exit_status;
+	int status;
+
+	/* The types: a classification gives an int, fabs and copysign the type of their form, and a function of <math.h> the type of its prototype. */
+	check_expression_type("x86_64", "", "__builtin_isnan(1.0f)", "int");
+	check_expression_type("x86_64", "", "__builtin_fabsf(1)", "float");
+	check_expression_type("x86_64", "", "__builtin_fabs(1)", "double");
+	check_expression_type("x86_64", "", "__builtin_fabsl(1)", "long double");
+	check_expression_type("x86_64", "", "__builtin_copysign(1, -0.0)", "double");
+	check_expression_type("x86_64", "", "__builtin_sqrt(2)", "double");
+	check_expression_type("x86_64", "", "__builtin_sqrtf(2)", "float");
+	check_expression_type("x86_64", "", "__builtin_sqrtl(2)", "long double");
+	check_expression_type("x86_64", "", "__builtin_lround(1.5)", "long");
+	check_expression_type("x86_64", "", "__builtin_llrintl(1)", "long long");
+	check_expression_type("x86_64", "", "__builtin_ilogb(1.0)", "int");
+	check_expression_type("x86_64", "", "__builtin_frexpf(1, (int *)0)", "float");
+	check_expression_type("x86_64", "", "__builtin_fmax(1, 2)", "double");
+	check_expression_type("x86_64", "", "__builtin_fma(1, 2, 3)", "double");
+	check_expression_type("x86_64", "", "__builtin_types_compatible_p(int, const int)", "int");
+
+	/* A wrong number or kind of arguments is one mistake. */
+	CHECK_U64(errors_of("x86_64", "int f(void) { return __builtin_isnan(1); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "int f(void) { return __builtin_isnan(); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "double f(void) { return __builtin_sqrt(); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "double f(void) { return __builtin_sqrt(1.0, 2.0); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "double f(void) { return __builtin_frexp(1.0, 1.0); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "int f(void) { return __builtin_isgreater(1, 2); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "double f(void) { return __builtin_sqrtx(1.0); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "int a = __builtin_types_compatible_p(int);\n", 0), 1);
+
+	/* The type compatibility is a constant that ignores the qualifiers at the outermost level and nothing else. */
+	CHECK_U64(errors_of("x86_64",
+		"typedef int a_t;\n"
+		"_Static_assert(__builtin_types_compatible_p(int, const int), \"a\");\n"
+		"_Static_assert(!__builtin_types_compatible_p(int *, const int *), \"b\");\n"
+		"_Static_assert(__builtin_types_compatible_p(int[], int[5]), \"c\");\n", 0), 0);
+	CHECK_U64(errors_of("x86_64",
+		"typedef int a_t;\n"
+		"_Static_assert(!__builtin_types_compatible_p(long, long long), \"d\");\n"
+		"_Static_assert(!__builtin_types_compatible_p(char, signed char), \"e\");\n"
+		"_Static_assert(__builtin_types_compatible_p(a_t, int), \"f\");\n", 0), 0);
+	CHECK_U64(errors_of("x86_64",
+		"_Static_assert(__builtin_choose_expr(1, 2, 3) == 2, \"g\");\n"
+		"_Static_assert(__builtin_choose_expr(0, 2, 3) == 3, \"h\");\n", 0), 0);
+	CHECK_U64(errors_of("x86_64", "int a[__builtin_types_compatible_p(int, int) ? 1 : -1];\n", 0), 0);
+
+	/* The selection types only the argument it chooses, and keeps an lvalue. */
+	CHECK_U64(errors_of("x86_64", "int f(void) { return __builtin_choose_expr(1, 7, nonexistent); }\n", 0), 0);
+	CHECK_U64(errors_of("x86_64", "int f(int v) { int a = 0; __builtin_choose_expr(1, a, v) = 4; return a; }\n", 0), 0);
+	CHECK_U64(errors_of("x86_64", "int f(int v) { return __builtin_choose_expr(v, 1, 2); }\n", 0), 1);
+	check_expression_type("x86_64", "", "__builtin_choose_expr(0, 1, 2.0)", "double");
+
+	/* The classifications and comparisons give the right values, on a target with a 64-bit long and on others, with each format of long double. */
+	for (index = 0; index < sizeof(targets) / sizeof(targets[0]); index++) {
+		for (part = 0; part < 8; part++) {
+			snprintf(source, sizeof(source), "%s%s", double_declarations, double_bodies[part]);
+			status = fe_test_run(targets[index], source, &exit_status, NULL);
+			CHECK_I64(status, 0);
+			CHECK_I64(exit_status, 0);
+		}
+
+		for (part = 0; part < 2; part++) {
+			snprintf(source, sizeof(source), "%s%s", float_declarations, float_bodies[part]);
+			status = fe_test_run(targets[index], source, &exit_status, NULL);
+			CHECK_I64(status, 0);
+			CHECK_I64(exit_status, 0);
+			snprintf(source, sizeof(source), "%s%s", long_double_declarations, long_double_bodies[part]);
+			status = fe_test_run(targets[index], source, &exit_status, NULL);
+			CHECK_I64(status, 0);
+			CHECK_I64(exit_status, 0);
+		}
+	}
+
+	/* The sign is read from the first byte on a big endian target. */
+	status = fe_test_run("m68k", big_endian_source, &exit_status, NULL);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 0);
+
+	/* A function of <math.h> is a call of the function and a classification is not. */
+	status = open_unit(&unit, "x86_64", "double f(double x) { return __builtin_sqrt(x); }\n", 0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(count_operation(&unit, "f", IR_CALL), 1);
+	CHECK(ir_symbol_find(&unit.module, "sqrt") != IR_NONE);
+	fe_test_close(&unit);
+
+	status = open_unit(&unit, "x86_64", "float f(float x) { return __builtin_sqrtf(x); }\nlong double g(long double x) { return __builtin_sqrtl(x); }\n", 0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	CHECK(ir_symbol_find(&unit.module, "sqrtf") != IR_NONE);
+	CHECK(ir_symbol_find(&unit.module, "sqrtl") != IR_NONE);
+	fe_test_close(&unit);
+
+	status = open_unit(&unit, "x86_64",
+		"int g(double x) { return __builtin_isnan(x) + __builtin_signbit(x) + __builtin_fpclassify(0, 1, 2, 3, 4, x); }\n"
+		"double h(double x, double y) { return __builtin_fabs(x) + __builtin_copysign(x, y); }\n", 0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(count_operation(&unit, "g", IR_CALL), 0);
+	CHECK_U64(count_operation(&unit, "h", IR_CALL), 0);
+	fe_test_close(&unit);
+
+	/* A declaration of the function in the unit makes the same symbol. */
+	status = open_unit(&unit, "x86_64", "double sqrt(double);\ndouble f(double x) { return sqrt(x) + __builtin_sqrt(x); }\n", 0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(count_operation(&unit, "f", IR_CALL), 2);
+	fe_test_close(&unit);
+
+	/* Every name of the libm table is found with each of its forms, and nothing but those. */
+	for (index = 0; ; index++) {
+		base = fe_builtin_libm_name(index);
+		if (base == NULL)
+			break;
+
+		snprintf(name, sizeof(name), "__builtin_%s", base);
+		builtin = fe_builtin_lookup(NULL, name);
+		CHECK_I64(builtin, FE_BUILTIN_LIBM);
+		snprintf(name, sizeof(name), "__builtin_%sf", base);
+		builtin = fe_builtin_lookup(NULL, name);
+		CHECK_I64(builtin, FE_BUILTIN_LIBM);
+		snprintf(name, sizeof(name), "__builtin_%sl", base);
+		builtin = fe_builtin_lookup(NULL, name);
+		CHECK_I64(builtin, FE_BUILTIN_LIBM);
+
+		/* A base with the letter of a form after it is no other base, and so is found in only one way. */
+		length = strlen(base);
+		for (other = 0; ; other++) {
+			cut = fe_builtin_libm_name(other);
+			if (cut == NULL)
+				break;
+
+			CHECK(!(strlen(cut) == length + 1 && strncmp(cut, base, length) == 0 && (cut[length] == 'f' || cut[length] == 'l')));
+		}
+	}
+
+	builtin = fe_builtin_lookup(NULL, "__builtin_sqrtx");
+	CHECK_I64(builtin, FE_BUILTIN_NONE);
+	builtin = fe_builtin_lookup(NULL, "__builtin_f");
+	CHECK_I64(builtin, FE_BUILTIN_NONE);
+	builtin = fe_builtin_lookup(NULL, "__builtin_l");
+	CHECK_I64(builtin, FE_BUILTIN_NONE);
+	builtin = fe_builtin_lookup(NULL, "__builtin_fabs");
+	CHECK_I64(builtin, FE_BUILTIN_FABS);
+	builtin = fe_builtin_lookup(NULL, "__builtin_fabsl");
+	CHECK_I64(builtin, FE_BUILTIN_FABSL);
+
+	/* The cpp knows each of them. */
+	for (index = 0; ; index++) {
+		base = fe_builtin_libm_name(index);
+		if (base == NULL)
+			break;
+
+		snprintf(name, sizeof(name), "__builtin_%s", base);
+		CHECK_I64(pp_builtin_value(name), 1);
+		snprintf(name, sizeof(name), "__builtin_%sf", base);
+		CHECK_I64(pp_builtin_value(name), 1);
+		snprintf(name, sizeof(name), "__builtin_%sl", base);
+		CHECK_I64(pp_builtin_value(name), 1);
+	}
+
+	CHECK_I64(pp_builtin_value("__builtin_sqrtx"), 0);
+	CHECK_I64(pp_builtin_value("__builtin_f"), 0);
+	CHECK_I64(pp_builtin_value("__builtin_types_compatible_p"), 1);
+	CHECK_I64(pp_builtin_value("__builtin_choose_expr"), 1);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -2252,6 +2547,7 @@ main(void)
 	test_builtin_object_file();
 	test_builtin_trap();
 	test_builtin_bits_and_library();
+	test_builtin_math();
 	test_builtin_hints();
 	test_builtin_extensions_pedantic();
 	test_builtin_system_header();
