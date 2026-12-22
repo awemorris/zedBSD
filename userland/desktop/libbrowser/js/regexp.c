@@ -520,7 +520,8 @@ static void regexp_class_fill(struct js_regexp_program *program, uint32_t class_
 static void regexp_narrow_case_make(void *argument);
 static uint32_t regexp_canonicalize_slow(uint32_t code_point, int unicode);
 static int regexp_takes(const struct js_regexp_program *program, const uint32_t *words, uint32_t code_point);
-static size_t regexp_star_scan(const struct js_regexp_program *program, const struct js_regexp_input *input, const uint32_t *words, size_t position);
+static size_t regexp_star_scan(const struct js_regexp_program *program, const struct js_regexp_input *input, const uint32_t *words, size_t position, size_t limit);
+static int regexp_poll(struct regexp_matcher *matcher);
 static uint32_t regexp_input_unit(const struct js_regexp_input *input, size_t index);
 static int regexp_read(const struct regexp_matcher *matcher, int backward, uint32_t *code_point, size_t *size);
 static int regexp_read_at(const struct js_regexp_program *program, const struct js_regexp_input *input, size_t position, int backward, uint32_t *code_point, size_t *size);
@@ -5614,7 +5615,8 @@ regexp_takes(
 
 /*
  * Takes as many characters as a character instruction takes, forwards from
- * a position, and reports the position after them.  Latin-1 input is one
+ * a position and not past a limit (a pair of units that starts before it is
+ * taken whole), and reports the position after them.  Latin-1 input is one
  * character a unit, so the common instructions are a plain loop over it.
  */
 static size_t
@@ -5622,36 +5624,40 @@ regexp_star_scan(
 	const struct js_regexp_program *program,
 	const struct js_regexp_input *input,
 	const uint32_t *words,
-	size_t position)
+	size_t position,
+	size_t limit)
 {
 	const unsigned char *latin1;
 	const uint8_t *narrow;
 	uint32_t code_point;
 	uint32_t operation;
-	size_t length;
 	size_t size;
 	int present;
 
 	/* Latin-1 units straight. */
 	operation = words[0] & REGEXP_OP_MASK;
-	length = input->length;
+	if (limit > input->length)
+		limit = input->length;
 	if (input->units == NULL) {
 		latin1 = input->latin1;
 		switch (operation) {
 		case REGEXP_OP_CHAR:
-			while (position < length && latin1[position] == words[1])
+			while (position < limit && latin1[position] == words[1])
 				position++;
 			return position;
 		case REGEXP_OP_ANY:
-			while (position < length && latin1[position] != 0x0AU && latin1[position] != 0x0DU)
+			while (position < limit && latin1[position] != 0x0AU && latin1[position] != 0x0DU)
 				position++;
 			return position;
 		case REGEXP_OP_ANY_ALL:
-			return length;
+			return limit;
 		case REGEXP_OP_CLASS:
 		case REGEXP_OP_CLASS_FOLD:
+			/* The table was made with the program's case rule; an instruction with the other rule asks the ranges. */
+			if ((operation == REGEXP_OP_CLASS_FOLD) != ((program->flags & JS_REGEXP_IGNORE_CASE) != 0))
+				break;
 			narrow = program->classes[words[1]].narrow;
-			while (position < length && ((narrow[latin1[position] >> 3] >> (latin1[position] & 7U)) & 1U) != 0)
+			while (position < limit && ((narrow[latin1[position] >> 3] >> (latin1[position] & 7U)) & 1U) != 0)
 				position++;
 			return position;
 		default:
@@ -5660,7 +5666,7 @@ regexp_star_scan(
 	}
 
 	/* Each character as the matcher reads it. */
-	for (;;) {
+	while (position < limit) {
 		present = regexp_read_at(program, input, position, 0, &code_point, &size);
 		if (!present)
 			break;
@@ -5834,6 +5840,7 @@ regexp_step(
 	uint32_t code_point;
 	uint32_t before;
 	size_t before_position;
+	size_t limit;
 	size_t size;
 	int backward;
 	int present;
@@ -5987,8 +5994,23 @@ regexp_step(
 	case REGEXP_OP_STAR:
 		/* As many characters as are taken now; a failure gives them back one by one. */
 		before_position = matcher->position;
-		matcher->position = regexp_star_scan(program, matcher->input, &words[1], before_position);
-		matcher->steps += matcher->position - before_position;
+		for (;;) {
+			limit = matcher->position + (size_t)REGEXP_POLL_MASK + 1U;
+			if (limit < matcher->position)
+				limit = SIZE_MAX;
+			size = regexp_star_scan(program, matcher->input, &words[1], matcher->position, limit);
+			matcher->steps += size - matcher->position;
+			matcher->position = size;
+
+			/* A long run is cut so that the step limit and the poll still come now and then. */
+			if (size < limit)
+				break;
+			if (matcher->steps > REGEXP_STEPS_MAX)
+				return E2BIG;
+			error = regexp_poll(matcher);
+			if (error != 0)
+				return error;
+		}
 		if (matcher->position != before_position) {
 			error = regexp_push(matcher, REGEXP_FRAME_STAR, matcher->pc, (uint32_t)before_position, matcher->position);
 			if (error != 0)
@@ -6552,6 +6574,25 @@ regexp_backtrack(
 	return 0;
 }
 
+/* Now and then, the input's owner says whether the match goes on; nonzero if it does not. */
+static int
+regexp_poll(
+	struct regexp_matcher *matcher)
+{
+	int error;
+
+	/* Not yet. */
+	if (matcher->steps < matcher->poll_at)
+		return 0;
+
+	/* The next time is a stretch of steps on. */
+	matcher->poll_at = matcher->steps + REGEXP_POLL_MASK + 1U;
+	if (matcher->input->poll == NULL)
+		return 0;
+	error = matcher->input->poll(matcher->input->poll_context);
+	return error;
+}
+
 /* Runs the program from one position; *matched says whether it matched (the slots then hold the captures). */
 static int
 regexp_attempt(
@@ -6579,14 +6620,9 @@ regexp_attempt(
 			return E2BIG;
 
 		/* Now and then, the input's owner says whether the match goes on. */
-		if (matcher->steps >= matcher->poll_at) {
-			matcher->poll_at = matcher->steps + REGEXP_POLL_MASK + 1U;
-			if (matcher->input->poll != NULL) {
-				error = matcher->input->poll(matcher->input->poll_context);
-				if (error != 0)
-					return error;
-			}
-		}
+		error = regexp_poll(matcher);
+		if (error != 0)
+			return error;
 
 		/* One step of the program. */
 		error = regexp_step(matcher, &outcome);
