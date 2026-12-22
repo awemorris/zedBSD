@@ -1250,6 +1250,7 @@ struct text_system *page_text_system(void *context);
 int page_images_checkpoint(struct page *page);
 int page_images_waiting(const struct page *page);
 int page_images_pending(const struct page *page);
+int page_images_decoding(const struct page *page);
 int page_images_ready(const struct page *page);
 
 /* The media of <video> and <audio> (media.c). */
