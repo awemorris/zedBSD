@@ -18,8 +18,8 @@
  * keep only what they parse.  The prototype has an accessor for each
  * property the style engine knows, by its CSS name and its camel-case
  * name (and "webkit" and "Webkit" ones for the -webkit- names).  A value
- * generally reads back as written, with selected parsed values put in
- * canonical form.  A shorthand that has longhands of its own (margin,
+ * generally reads back as written, with its whitespace, a display value
+ * and selected parsed values put in canonical form.  A shorthand that has longhands of its own (margin,
  * border, outline, flex, grid, text-decoration, place-*, border-radius,
  * columns, list-style and the like) is split into them when it is read,
  * and the longhands are put together again as the shorthand when they are
@@ -272,6 +272,12 @@ static int style_canonical_flex(struct vm_realm *realm, const struct vm_string *
 static int style_wide_keyword(const struct vm_string *value);
 static int style_canonical_overflow(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_comments(struct vm_realm *realm, struct vm_string *value, struct vm_string **out);
+static int style_canonical_space(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_substitutes(const struct wb_units *source);
+static int style_space_plain(const struct vm_string *value);
+static int style_ident_unit(uint16_t unit);
+static size_t style_component_end(const struct wb_units *source, size_t index);
+static int style_canonical_display(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_anchor(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 struct style_expansion;
 static const struct style_expansion *style_expansion_of(const struct vm_string *name);
@@ -2044,6 +2050,10 @@ style_set(
 		goto roots_cleanup;
 	if (!valid)
 		goto roots_cleanup;
+	status = style_canonical_space(realm, name, value, &value);
+	if (status != 0)
+		goto roots_cleanup;
+	roots[1] = &value->cell;
 	status = style_canonical_comments(realm, value, &value);
 	if (status != 0)
 		goto roots_cleanup;
@@ -2053,6 +2063,10 @@ style_set(
 	if (value->length == 0U && !style_name_starts(name, "--"))
 		goto roots_cleanup;
 	status = style_canonical_overflow(realm, name, value, &value);
+	if (status != 0)
+		goto roots_cleanup;
+	roots[1] = &value->cell;
+	status = style_canonical_display(realm, name, value, &value);
 	if (status != 0)
 		goto roots_cleanup;
 	roots[1] = &value->cell;
@@ -2420,6 +2434,14 @@ style_list_append(
 			goto cleanup;
 		registered++;
 	}
+	status = style_canonical_space(realm, name, value, &value);
+	if (status != 0)
+		goto cleanup;
+	roots[1] = &value->cell;
+	status = style_canonical_display(realm, name, value, &value);
+	if (status != 0)
+		goto cleanup;
+	roots[1] = &value->cell;
 	status = style_canonical_decoration_line(realm, name, value, &value);
 	if (status != 0)
 		goto cleanup;
@@ -3130,6 +3152,344 @@ style_canonical_overflow(
 	}
 	wb_units_release(&source);
 	return status;
+}
+
+/*
+ * Puts the whitespace of a value in the form other browsers serialize it
+ * in: whitespace or a comment between two components is one space, there
+ * is none just inside parentheses or brackets nor before a comma, and a
+ * comma is followed by one space.  Strings, escapes and a url() without
+ * quotes are kept as they are, and so is a custom property's value or one
+ * with var(), env(), attr() or if() (other browsers keep those as written).
+ */
+static int
+style_canonical_space(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	static const uint16_t blank = 0x20U;
+	struct wb_units source;
+	struct wb_units canonical;
+	size_t index;
+	size_t end;
+	size_t last;
+	uint16_t unit;
+	int space;
+	int status;
+
+	/* Only a standard property's value without a function that substitutes later. */
+	*out = value;
+	if (style_name_starts(name, "--") || style_space_plain(value))
+		return 0;
+	wb_units_init(&source);
+	wb_units_init(&canonical);
+	status = vm_string_append_units(value, &source);
+	if (status != 0 || style_substitutes(&source))
+		goto cleanup;
+
+	space = 0;
+	index = 0;
+	while (index < source.length) {
+		unit = source.data[index];
+
+		/* Whitespace and comments only separate components. */
+		if (style_is_space(unit)) {
+			space = 1;
+			index++;
+			continue;
+		}
+		if (unit == '/' && index + 1U < source.length && source.data[index + 1U] == '*') {
+			end = index + 2U;
+			while (end + 1U < source.length && !(source.data[end] == '*' && source.data[end + 1U] == '/'))
+				end++;
+			index = end + 2U < source.length ? end + 2U : source.length;
+			space = 1;
+			continue;
+		}
+
+		/* One space between two components, but none inside a block's brackets or before a comma. */
+		if (space && canonical.length != 0U && unit != ')' && unit != ']' && unit != ',' &&
+		    canonical.data[canonical.length - 1U] != '(' && canonical.data[canonical.length - 1U] != '[') {
+			status = wb_units_append(&canonical, &blank, 1U);
+			if (status != 0)
+				goto cleanup;
+		}
+		space = unit == ',';
+
+		/* A url() without quotes keeps what is inside, without the whitespace at its ends. */
+		end = style_component_end(&source, index);
+		if (end == index + 4U && source.data[index + 3U] == '(' &&
+		    (source.data[index] | 0x20U) == 'u' && (source.data[index + 1U] | 0x20U) == 'r' && (source.data[index + 2U] | 0x20U) == 'l') {
+			while (end < source.length && style_is_space(source.data[end]))
+				end++;
+			if (end < source.length && source.data[end] != '"' && source.data[end] != '\'') {
+				status = wb_units_append(&canonical, source.data + index, 4U);
+				if (status != 0)
+					goto cleanup;
+				index = end;
+				while (end < source.length && source.data[end] != ')')
+					end++;
+				last = end;
+				while (last > index && style_is_space(source.data[last - 1U]))
+					last--;
+				status = wb_units_append(&canonical, source.data + index, last - index);
+				if (status != 0)
+					goto cleanup;
+				index = end;
+				continue;
+			}
+			end = index + 4U;
+		}
+		status = wb_units_append(&canonical, source.data + index, end - index);
+		if (status != 0)
+			goto cleanup;
+		index = end;
+	}
+
+	/* A new string only when the spacing changed. */
+	if (canonical.length != source.length || memcmp(canonical.data, source.data, source.length * sizeof(uint16_t)) != 0) {
+		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		if (*out == NULL)
+			status = ENOMEM;
+	}
+
+cleanup:
+	wb_units_release(&canonical);
+	wb_units_release(&source);
+	return status;
+}
+
+/* Tells whether a value without strings, escapes or a slash already has its whitespace as style_canonical_space puts it. */
+static int
+style_space_plain(
+	const struct vm_string *value)
+{
+	uint16_t before;
+	uint16_t unit;
+	size_t at;
+
+	/* The start is as after a space, so a space there is one to take out. */
+	before = 0x20U;
+	for (at = 0; at < value->length; at++) {
+		unit = vm_string_at(value, at);
+		switch (unit) {
+		case 0x20U:
+			if (before == 0x20U || before == '(' || before == '[')
+				return 0;
+			break;
+		case 0x09U:
+		case 0x0aU:
+		case 0x0cU:
+		case 0x0dU:
+		case '"':
+		case '\'':
+		case '\\':
+		case '/':
+			return 0;
+		case ')':
+		case ']':
+			if (before == 0x20U)
+				return 0;
+			break;
+		case ',':
+			if (before == 0x20U || at + 1U == value->length || vm_string_at(value, at + 1U) != 0x20U)
+				return 0;
+			break;
+		default:
+			break;
+		}
+		before = unit;
+	}
+	return value->length == 0U || before != 0x20U;
+}
+
+/* Tells whether a value has a function that other browsers substitute when they compute it (var(), env(), attr(), if()). */
+static int
+style_substitutes(
+	const struct wb_units *source)
+{
+	static const char *const names[] = { "var", "env", "attr", "if" };
+	uint16_t unit;
+	size_t at;
+	size_t start;
+	size_t index;
+	size_t which;
+
+	for (at = 0; at < source->length; at++) {
+		if (source->data[at] != '(')
+			continue;
+		start = at;
+		while (start > 0 && style_ident_unit(source->data[start - 1U]))
+			start--;
+		for (which = 0; which < sizeof(names) / sizeof(names[0]); which++) {
+			if (strlen(names[which]) != at - start)
+				continue;
+			for (index = 0; index < at - start; index++) {
+				unit = source->data[start + index];
+				if (unit >= 'A' && unit <= 'Z')
+					unit = (uint16_t)(unit + 0x20U);
+				if (unit != (uint16_t)names[which][index])
+					break;
+			}
+			if (index == at - start)
+				return 1;
+		}
+	}
+	return 0;
+}
+
+/* Tells whether a character can be in an identifier (an escape aside). */
+static int
+style_ident_unit(
+	uint16_t unit)
+{
+	return (unit >= 'a' && unit <= 'z') || (unit >= 'A' && unit <= 'Z') || (unit >= '0' && unit <= '9') ||
+	    unit == '-' || unit == '_' || unit >= 0x80U;
+}
+
+/*
+ * Finds the end of the component that starts at a place and is copied
+ * whole: a string to its closing quote, an escape (a hexadecimal one with
+ * the whitespace that ends it), the name of a function with its
+ * parenthesis, or one character.
+ */
+static size_t
+style_component_end(
+	const struct wb_units *source,
+	size_t index)
+{
+	uint16_t quote;
+	uint16_t unit;
+	size_t end;
+	size_t digits;
+
+	unit = source->data[index];
+	end = index + 1U;
+	if (unit == '"' || unit == '\'') {
+		quote = unit;
+		while (end < source->length && source->data[end] != quote)
+			end += source->data[end] == '\\' && end + 1U < source->length ? 2U : 1U;
+		return end < source->length ? end + 1U : source->length;
+	}
+	if (unit == '\\') {
+		if (end == source->length)
+			return end;
+		for (digits = 0; digits < 6U && end < source->length; digits++, end++) {
+			unit = source->data[end];
+			if (!((unit >= '0' && unit <= '9') || ((unit | 0x20U) >= 'a' && (unit | 0x20U) <= 'f')))
+				break;
+		}
+		if (digits == 0U)
+			return end + 1U;
+		if (end + 1U < source->length && source->data[end] == '\r' && source->data[end + 1U] == '\n')
+			return end + 2U;
+		if (end < source->length && style_is_space(source->data[end]))
+			return end + 1U;
+		return end;
+	}
+	if (style_ident_unit(unit) && (index == 0U || !style_ident_unit(source->data[index - 1U]))) {
+		while (end < source->length && style_ident_unit(source->data[end]))
+			end++;
+		if (end < source->length && source->data[end] == '(')
+			return end + 1U;
+		return index + 1U;
+	}
+	return end;
+}
+
+/* Puts a display value of more than one keyword in its one-keyword form, with its keywords in lower case. */
+static int
+style_canonical_display(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	static const char *const inners[] = { "flow", "flow-root", "table", "flex", "grid" };
+	static const char *const blocks[] = { "block", "flow-root", "table", "flex", "grid" };
+	static const char *const inlines[] = { "inline", "inline-block", "inline-table", "inline-flex", "inline-grid" };
+	char words[3][16];
+	const char *canonical;
+	uint16_t unit;
+	size_t index;
+	size_t length;
+	size_t count;
+	size_t at;
+	int outer;
+	int inner;
+	int list;
+
+	/* The keywords, each of letters and hyphens (an escaped one is kept as written). */
+	*out = value;
+	if (!vm_string_equal_ascii(name, "display"))
+		return 0;
+	count = 0;
+	index = 0;
+	while (index < value->length) {
+		while (index < value->length && style_is_space(vm_string_at(value, index)))
+			index++;
+		if (index == value->length)
+			break;
+		if (count == 3U)
+			return 0;
+		length = 0;
+		while (index < value->length && !style_is_space(vm_string_at(value, index))) {
+			unit = vm_string_at(value, index);
+			if (unit >= 'A' && unit <= 'Z')
+				unit = (uint16_t)(unit + 0x20U);
+			if (length == sizeof(words[0]) - 1U || !((unit >= 'a' && unit <= 'z') || unit == '-'))
+				return 0;
+			words[count][length++] = (char)unit;
+			index++;
+		}
+		words[count++][length] = '\0';
+	}
+	if (count == 0U)
+		return 0;
+
+	/* One keyword: flow is block. */
+	canonical = words[0];
+	if (count == 1U && strcmp(words[0], "flow") == 0)
+		canonical = "block";
+
+	/* More: the outer type, the inner type and list-item, each once. */
+	if (count > 1U) {
+		outer = -1;
+		inner = -1;
+		list = 0;
+		for (at = 0; at < count; at++) {
+			for (index = 0; index < sizeof(inners) / sizeof(inners[0]); index++) {
+				if (strcmp(words[at], inners[index]) == 0)
+					break;
+			}
+			if ((strcmp(words[at], "block") == 0 || strcmp(words[at], "inline") == 0) && outer < 0)
+				outer = words[at][1] == 'n';
+			else if (index < sizeof(inners) / sizeof(inners[0]) && inner < 0)
+				inner = (int)index;
+			else if (strcmp(words[at], "list-item") == 0 && !list)
+				list = 1;
+			else
+				return 0;
+		}
+		if (list && (outer == 1 || inner > 1))
+			return 0;
+		if (inner < 0)
+			inner = 0;
+		if (list)
+			canonical = inner == 1 ? "flow-root list-item" : "list-item";
+		else
+			canonical = outer == 1 ? inlines[inner] : blocks[inner];
+	}
+
+	/* A new string only when it differs. */
+	if (vm_string_equal_ascii(value, canonical))
+		return 0;
+	*out = vm_atom_from_ascii(realm->heap, canonical);
+	if (*out == NULL)
+		return ENOMEM;
+	return 0;
 }
 
 /* Takes the comments out of a value (and the space around it), unless it holds a string. */
