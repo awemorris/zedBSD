@@ -112,15 +112,29 @@
     function upgradeTree(root) { walk(root, function (e) { if (byName.has(e.localName)) upgrade(e); }); }
     function connectedTree(root) { walk(root, function (e) { if (!e._ce && byName.has(e.localName)) upgrade(e); if (e._ce) { touched.push(e); if (e.isConnected) connect(e); } }); }
     function disconnectedTree(root) { walk(root, function (e) { if (e._ce) { touched.push(e); disconnect(e); } }); }
+    // The value an attribute record's change left: the old value of the next record of the same attribute, else the value now.
+    function newValues(records) {
+      var values = [], last = new Map(), i, r, key, byName;
+      for (i = records.length - 1; i >= 0; i--) {
+        r = records[i];
+        if (r.type !== 'attributes' || !r.target._ce) continue;
+        byName = last.get(r.target);
+        if (!byName) { byName = OBJECT_CREATE(null); last.set(r.target, byName); }
+        key = (r.attributeNamespace === null ? '' : r.attributeNamespace) + ' ' + r.attributeName;
+        values[i] = key in byName ? byName[key] : r.attributeNamespace === null ? r.target.getAttribute(r.attributeName) : r.target.getAttributeNS(r.attributeNamespace, r.attributeName);
+        byName[key] = r.oldValue;
+      }
+      return values;
+    }
     function handle(records) {
-      var i, j, r, n, e;
+      var i, j, r, n, e, values = newValues(records);
       touched = [];
       for (i = 0; i < records.length; i++) {
         r = records[i];
         if (r.type === 'attributes') {
           n = r.target;
           if (n._ce && n._ce.observedAttributes.indexOf(r.attributeName) >= 0)
-            callback(n, 'attributeChangedCallback', [r.attributeName, r.oldValue, r.attributeNamespace === null ? n.getAttribute(r.attributeName) : n.getAttributeNS(r.attributeNamespace, r.attributeName), r.attributeNamespace]);
+            callback(n, 'attributeChangedCallback', [r.attributeName, r.oldValue, values[i], r.attributeNamespace]);
           continue;
         }
         for (j = 0; j < r.removedNodes.length; j++) if (r.removedNodes[j].nodeType === 1) disconnectedTree(r.removedNodes[j]);
@@ -133,37 +147,17 @@
       touched = null;
     }
     // The trees are watched from the first definition on: until then there is nothing to upgrade or call, and the records an observer
-    // keeps until they are delivered would keep removed nodes alive.  A shadow root attached before then waits in early.
-    // Attribute changes are observed only for the names some definition lists in its observedAttributes.  When a definition adds a
-    // name, the roots are observed again with the longer list (a root's options are replaced by observing it again): the document by
-    // define, the shadow roots by the walk of the document that define runs next (the first define, and one that changed the list),
-    // each when it is met.  A closed shadow root, and a shadow root whose host is outside the document, is observed for every
-    // attribute (marked -1) until it is connected, when the walk of the connected tree meets it.  Past FILTER_MAX names the filter
-    // costs more than it saves, so every root is observed for every attribute and is not observed again.
+    // keeps until they are delivered would keep removed nodes alive.  A shadow root attached before then waits in early.  The roots
+    // are watched for their children only: a change of an attribute that some definition lists in its observedAttributes, on a
+    // custom element that is built, reaches the observer wherever the element is (native.customAttributes, given the names).  Past
+    // FILTER_MAX names every attribute of such an element does.
     var FILTER_MAX = 32;
-    var observer = new MutationObserver(handle), watching = false, early = [], filterNames = [], generation = 0, unfiltered = false, swept = -1;
-    // A root the document walk cannot reach (closed, under a closed root, or off the document) keeps watching every attribute.
-    function reachable(root) {
-      var r = root;
-      while (r !== document && r.host) {
-        if (r.mode === 'closed' || !r.host.isConnected) return false;
-        r = r.host.getRootNode();
-      }
-      return r === document;
-    }
+    var observer = new MutationObserver(handle), watching = false, early = [], filterNames = [], unfiltered = false, swept = false;
     function watch(root) {
       if (!watching) { if (early.indexOf(root) < 0) early.push(root); return; }
-      if (!reachable(root)) {
-        if (observed.get(root) === -1) return;
-        observed.set(root, -1);
-        MUTATION_OBSERVER_OBSERVE(observer, root, { childList: true, subtree: true, attributes: true, attributeOldValue: true });
-        return;
-      }
-      if (observed.get(root) === generation) return;
-      observed.set(root, generation);
-      if (unfiltered) MUTATION_OBSERVER_OBSERVE(observer, root, { childList: true, subtree: true, attributes: true, attributeOldValue: true });
-      else if (filterNames.length) MUTATION_OBSERVER_OBSERVE(observer, root, { childList: true, subtree: true, attributeFilter: filterNames, attributeOldValue: true });
-      else MUTATION_OBSERVER_OBSERVE(observer, root, { childList: true, subtree: true });
+      if (observed.has(root)) return;
+      observed.set(root, true);
+      MUTATION_OBSERVER_OBSERVE(observer, root, { childList: true, subtree: true });
     }
     function startWatching() {
       var roots = early;
@@ -174,7 +168,7 @@
       roots.forEach(watch);
     }
     function define(name, ctor) {
-      var proto, callbacks = OBJECT_CREATE(null), names = ['connectedCallback', 'disconnectedCallback', 'attributeChangedCallback', 'adoptedCallback'], list, i, definition, found;
+      var proto, callbacks = OBJECT_CREATE(null), names = ['connectedCallback', 'disconnectedCallback', 'attributeChangedCallback', 'adoptedCallback'], list, i, definition, found, grown = false;
       name = String(name);
       if (typeof ctor !== 'function') throw new TypeError("Failed to execute 'define' on 'CustomElementRegistry': The callback provided as parameter 2 is not a constructor.");
       if (!validName(name)) throw new DOMException("Failed to execute 'define' on 'CustomElementRegistry': \"" + name + '" is not a valid custom element name', 'SyntaxError');
@@ -192,13 +186,13 @@
         if (filterNames.indexOf(list[i]) >= 0) continue;
         if (filterNames.length >= FILTER_MAX) unfiltered = true;
         else filterNames.push(list[i]);
-        generation++;
+        grown = true;
       }
+      if (grown) native.customAttributes(observer, unfiltered ? null : filterNames);
       startWatching();
-      watch(document);
-      // The candidates are the elements of the name only; the shadow roots are met again only when the filter has changed.
-      found = concerned(document, name, swept !== generation);
-      swept = generation;
+      // The candidates are the elements of the name only; the shadow roots are met (and watched) by the first definition's walk and by the ones that add a name.
+      found = concerned(document, name, !swept || grown);
+      swept = true;
       for (i = 0; i < found.length; i++) upgrade(found[i]);
       if (waiting.has(name)) { waiting.get(name).resolve(ctor); waiting.delete(name); }
     }
