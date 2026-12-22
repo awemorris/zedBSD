@@ -12,6 +12,7 @@
 
 #include "css/internal.h"
 #include "base/thread.h"
+#include "svg/svg-pathdata.h"
 
 #include <errno.h>
 #include <float.h>
@@ -1574,6 +1575,10 @@ static int values_one_shadow(struct css_parse *parse, const struct css_token *to
 static int values_outline(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_clip_path(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_shape_outside(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
+static int values_shape_basic(const struct css_token *tokens, size_t count, struct css_declared_shape *shape);
+static size_t values_shape_items(const struct css_token *tokens, size_t count, const struct css_token **items, size_t max);
+static int values_clip_shape(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
+static int values_clip_path_data(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declared_shape *shape);
 static int values_clip(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_tracks(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_auto_tracks(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
@@ -10382,6 +10387,10 @@ values_clip_path(
 	if (tokens[0].type == CSS_TOKEN_URL || (tokens[0].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[0], "url")))
 		return values_url(parse, tokens, count, value);
 
+	/* Any other shape, or a reference box, is a shape. */
+	if (tokens[0].type != CSS_TOKEN_FUNCTION || !css_ident_equal(&tokens[0], "inset"))
+		return values_clip_shape(parse, tokens, count, value);
+
 	/* Anything but inset() clips nothing in this pass. */
 	value->kind = CSS_VALUE_KEYWORD;
 	value->keyword = 0;
@@ -10435,6 +10444,155 @@ values_clip_path(
 	/* Succeeded: the inset is parsed. */
 	value->kind = CSS_VALUE_INSET;
 	value->inset = inset;
+	return 0;
+}
+
+/*
+ * Parses clip-path: none, or a basic shape (circle(), ellipse(), polygon(),
+ * path(), inset() after its box) with a reference box (the border box when
+ * none is given) as a shape in the parse's arena; a box alone clips nothing.
+ */
+static int
+values_clip_shape(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	struct css_declared_shape *shape;
+	const struct css_token *token;
+	size_t starts[3];
+	size_t lengths[3];
+	size_t components;
+	size_t index;
+	int have_box;
+	int error;
+
+	/* none, and a box alone, are the keyword 0. */
+	value->kind = CSS_VALUE_KEYWORD;
+	value->keyword = 0;
+	components = values_components(tokens, count, starts, lengths, 3);
+	if (components == 0 || components > 2U)
+		return EINVAL;
+	if (components == 1U && tokens[starts[0]].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[starts[0]], "none"))
+		return 0;
+
+	/* The shape, in the parse's arena, in the border box unless a box names another. */
+	shape = wb_arena_zalloc(parse->arena, sizeof(*shape));
+	if (shape == NULL)
+		return ENOMEM;
+	shape->box = CSS_SHAPE_BORDER_BOX;
+	have_box = 0;
+	for (index = 0; index < components; index++) {
+		token = &tokens[starts[index]];
+
+		/* A reference box; the boxes of SVG are the border box for a CSS box. */
+		if (token->type == CSS_TOKEN_IDENT) {
+			if (have_box)
+				return EINVAL;
+			have_box = 1;
+			if (css_ident_equal(token, "margin-box"))
+				shape->box = CSS_SHAPE_MARGIN_BOX;
+			else if (css_ident_equal(token, "padding-box"))
+				shape->box = CSS_SHAPE_PADDING_BOX;
+			else if (css_ident_equal(token, "content-box"))
+				shape->box = CSS_SHAPE_CONTENT_BOX;
+			else if (!css_ident_equal(token, "border-box") && !css_ident_equal(token, "fill-box") &&
+			    !css_ident_equal(token, "stroke-box") && !css_ident_equal(token, "view-box"))
+				return EINVAL;
+			continue;
+		}
+
+		/* One basic shape. */
+		if (token->type != CSS_TOKEN_FUNCTION || shape->kind != 0)
+			return EINVAL;
+		if (css_ident_equal(token, "path"))
+			error = values_clip_path_data(parse, token, lengths[index], shape);
+		else
+			error = values_shape_basic(token, lengths[index], shape);
+		if (error != 0)
+			return error;
+	}
+
+	/* A box alone clips nothing in this pass. */
+	if (shape->kind == 0)
+		return 0;
+
+	/* Succeeded: the shape is parsed. */
+	value->kind = CSS_VALUE_SHAPE;
+	value->shape = shape;
+	return 0;
+}
+
+/*
+ * Parses path(): an optional fill rule, then the path data as a string, kept
+ * as the polygon of the rectangle around the path (pixels of the reference
+ * box).
+ */
+static int
+values_clip_path_data(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declared_shape *shape)
+{
+	const struct css_token *items[4];
+	struct vec_path_view view;
+	struct vec_path path;
+	struct vec_rect bounds;
+	char *text;
+	size_t found;
+	size_t index;
+	int complete;
+	int error;
+
+	/* The arguments: a fill rule and its comma, then one string (a fourth item is too many). */
+	if (count < 2U || tokens[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
+		return EINVAL;
+	found = values_shape_items(tokens + 1, count - 2U, items, 4);
+	if (found == 3U) {
+		if (items[0]->type != CSS_TOKEN_IDENT || items[1]->type != CSS_TOKEN_COMMA ||
+		    (!css_ident_equal(items[0], "nonzero") && !css_ident_equal(items[0], "evenodd")))
+			return EINVAL;
+	} else if (found != 1U) {
+		return EINVAL;
+	}
+	if (items[found - 1U]->type != CSS_TOKEN_STRING)
+		return EINVAL;
+
+	/* The data as text: path data is ASCII. */
+	text = wb_arena_alloc(parse->arena, items[found - 1U]->length + 1U);
+	if (text == NULL)
+		return ENOMEM;
+	for (index = 0; index < items[found - 1U]->length; index++) {
+		if (items[found - 1U]->text[index] == 0 || items[found - 1U]->text[index] >= 0x80U)
+			return EINVAL;
+		text[index] = (char)items[found - 1U]->text[index];
+	}
+	text[index] = '\0';
+
+	/* The rectangle around the path; data that draws nothing is an error. */
+	vec_path_init(&path);
+	error = svg_path_data_parse(text, &path, &complete);
+	if (error == 0) {
+		vec_path_view_of(&path, &view);
+		error = vec_path_bounds(&view, &bounds);
+	}
+	vec_path_release(&path);
+	if (error != 0 || !complete)
+		return EINVAL;
+
+	/* Its corners, clockwise from the top left. */
+	shape->kind = CSS_SHAPE_POLYGON;
+	shape->point_count = 4;
+	for (index = 0; index < 4U; index++) {
+		shape->points[index][0].kind = CSS_VALUE_LENGTH;
+		shape->points[index][0].unit = CSS_DUNIT_PX;
+		shape->points[index][0].number = index == 0 || index == 3U ? bounds.left : bounds.right;
+		shape->points[index][1].kind = CSS_VALUE_LENGTH;
+		shape->points[index][1].unit = CSS_DUNIT_PX;
+		shape->points[index][1].number = index < 2U ? bounds.top : bounds.bottom;
+	}
 	return 0;
 }
 
