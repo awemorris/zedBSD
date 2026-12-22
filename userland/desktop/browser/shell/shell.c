@@ -1172,6 +1172,13 @@ shell_resize_view(
 		return 1;
 	}
 
+	/* The line the tests read, when the scale is new (the first window's). */
+	if (state->id == 0U && state->window.scale != state->window.scale_told) {
+		state->window.scale_told = state->window.scale;
+		printf("ZBROWSER SCALE scale=%u\n", state->window.scale != 0U ? state->window.scale : (unsigned)KL_SCALE_BASE);
+		fflush(stdout);
+	}
+
 	/* Succeeded: the page fits the window. */
 	return 0;
 }
