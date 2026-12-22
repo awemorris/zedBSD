@@ -1747,7 +1747,7 @@ P	SVGTransformList	replaceItem	op	2	-
 P	SVGTransformList	constructor	op	0	-
 P	SVGTransformList	@@iterator	op	0	-
 P	SVGTransform	type	attr	-	unsigned short
-P	SVGTransform	matrix	attr	-	SVGMatrix
+P	SVGTransform	matrix	attr	-	DOMMatrix
 P	SVGTransform	angle	attr	-	float
 P	SVGTransform	SVG_TRANSFORM_UNKNOWN	const	0	-
 P	SVGTransform	SVG_TRANSFORM_MATRIX	const	1	-
@@ -1791,7 +1791,7 @@ P	SVGSVGElement	y	attr	-	SVGAnimatedLength
 P	SVGSVGElement	width	attr	-	SVGAnimatedLength
 P	SVGSVGElement	height	attr	-	SVGAnimatedLength
 P	SVGSVGElement	currentScale	attr-rw	-	float
-P	SVGSVGElement	currentTranslate	attr	-	SVGPoint
+P	SVGSVGElement	currentTranslate	attr	-	DOMPointReadOnly
 P	SVGSVGElement	viewBox	attr	-	SVGAnimatedRect
 P	SVGSVGElement	preserveAspectRatio	attr	-	SVGAnimatedPreserveAspectRatio
 P	SVGSVGElement	zoomAndPan	attr-rw	-	unsigned short
@@ -2275,8 +2275,8 @@ P	SVGAnimationElement	constructor	op	0	-
 P	SVGAnimatedTransformList	baseVal	attr	-	SVGTransformList
 P	SVGAnimatedTransformList	animVal	attr	-	SVGTransformList
 P	SVGAnimatedTransformList	constructor	op	0	-
-P	SVGAnimatedRect	baseVal	attr	-	DOMRect?
-P	SVGAnimatedRect	animVal	attr	-	DOMRectReadOnly?
+P	SVGAnimatedRect	baseVal	attr	-	DOMRect
+P	SVGAnimatedRect	animVal	attr	-	DOMRectReadOnly
 P	SVGAnimatedRect	constructor	op	0	-
 P	SVGAnimatedPreserveAspectRatio	baseVal	attr	-	SVGPreserveAspectRatio
 P	SVGAnimatedPreserveAspectRatio	animVal	attr	-	SVGPreserveAspectRatio
@@ -2361,7 +2361,7 @@ P	PerformanceServerTiming	description	attr	-	DOMString
 P	PerformanceServerTiming	toJSON	op	0	-
 P	PerformanceServerTiming	constructor	op	0	-
 P	PerformanceResourceTiming	initiatorType	attr	-	DOMString
-P	PerformanceResourceTiming	nextHopProtocol	attr	-	DOMString
+P	PerformanceResourceTiming	nextHopProtocol	attr	-	ByteString
 P	PerformanceResourceTiming	deliveryType	attr	-	DOMString
 P	PerformanceResourceTiming	workerStart	attr	-	DOMHighResTimeStamp
 P	PerformanceResourceTiming	redirectStart	attr	-	DOMHighResTimeStamp
@@ -2435,7 +2435,7 @@ P	PerformanceElementTiming	paintTime	attr	-	DOMHighResTimeStamp
 P	PerformanceElementTiming	presentationTime	attr	-	DOMHighResTimeStamp?
 P	NetworkInformation	onchange	attr-rw	-	EventHandler
 P	NetworkInformation	effectiveType	attr	-	EffectiveConnectionType
-P	NetworkInformation	rtt	attr	-	unsigned long
+P	NetworkInformation	rtt	attr	-	Millisecond
 P	NetworkInformation	downlink	attr	-	Megabit
 P	NetworkInformation	saveData	attr	-	boolean
 P	NetworkInformation	constructor	op	0	-
@@ -2492,7 +2492,7 @@ P	HTMLObjectElement	reportValidity	op	0	-
 P	HTMLObjectElement	setCustomValidity	op	1	-
 P	HTMLObjectElement	constructor	op	0	-
 P	HTMLMediaElement	error	attr	-	MediaError?
-P	HTMLMediaElement	src	attr-rw	-	DOMString
+P	HTMLMediaElement	src	attr-rw	-	USVString
 P	HTMLMediaElement	currentSrc	attr	-	USVString
 P	HTMLMediaElement	crossOrigin	attr-rw	-	DOMString?
 P	HTMLMediaElement	networkState	attr	-	unsigned short
@@ -2612,14 +2612,14 @@ P	DOMStringList	contains	op	1	-
 P	DOMStringList	item	op	1	-
 P	DOMStringList	constructor	op	0	-
 P	DOMStringList	@@iterator	op	0	-
-P	DOMRectReadOnly	x	attr	-	double
-P	DOMRectReadOnly	y	attr	-	double
-P	DOMRectReadOnly	width	attr	-	double
-P	DOMRectReadOnly	height	attr	-	double
-P	DOMRectReadOnly	top	attr	-	double
-P	DOMRectReadOnly	right	attr	-	double
-P	DOMRectReadOnly	bottom	attr	-	double
-P	DOMRectReadOnly	left	attr	-	double
+P	DOMRectReadOnly	x	attr	-	unrestricted double
+P	DOMRectReadOnly	y	attr	-	unrestricted double
+P	DOMRectReadOnly	width	attr	-	unrestricted double
+P	DOMRectReadOnly	height	attr	-	unrestricted double
+P	DOMRectReadOnly	top	attr	-	unrestricted double
+P	DOMRectReadOnly	right	attr	-	unrestricted double
+P	DOMRectReadOnly	bottom	attr	-	unrestricted double
+P	DOMRectReadOnly	left	attr	-	unrestricted double
 P	DOMRectReadOnly	toJSON	op	0	-
 P	DOMRectReadOnly	constructor	op	0	-
 P	DOMQuad	p1	attr	-	DOMPoint
@@ -2629,28 +2629,28 @@ P	DOMQuad	p4	attr	-	DOMPoint
 P	DOMQuad	getBounds	op	0	-
 P	DOMQuad	toJSON	op	0	-
 P	DOMQuad	constructor	op	0	-
-P	DOMMatrixReadOnly	a	attr	-	double
-P	DOMMatrixReadOnly	b	attr	-	double
-P	DOMMatrixReadOnly	c	attr	-	double
-P	DOMMatrixReadOnly	d	attr	-	double
-P	DOMMatrixReadOnly	e	attr	-	double
-P	DOMMatrixReadOnly	f	attr	-	double
-P	DOMMatrixReadOnly	m11	attr	-	double
-P	DOMMatrixReadOnly	m12	attr	-	double
-P	DOMMatrixReadOnly	m13	attr	-	double
-P	DOMMatrixReadOnly	m14	attr	-	double
-P	DOMMatrixReadOnly	m21	attr	-	double
-P	DOMMatrixReadOnly	m22	attr	-	double
-P	DOMMatrixReadOnly	m23	attr	-	double
-P	DOMMatrixReadOnly	m24	attr	-	double
-P	DOMMatrixReadOnly	m31	attr	-	double
-P	DOMMatrixReadOnly	m32	attr	-	double
-P	DOMMatrixReadOnly	m33	attr	-	double
-P	DOMMatrixReadOnly	m34	attr	-	double
-P	DOMMatrixReadOnly	m41	attr	-	double
-P	DOMMatrixReadOnly	m42	attr	-	double
-P	DOMMatrixReadOnly	m43	attr	-	double
-P	DOMMatrixReadOnly	m44	attr	-	double
+P	DOMMatrixReadOnly	a	attr	-	unrestricted double
+P	DOMMatrixReadOnly	b	attr	-	unrestricted double
+P	DOMMatrixReadOnly	c	attr	-	unrestricted double
+P	DOMMatrixReadOnly	d	attr	-	unrestricted double
+P	DOMMatrixReadOnly	e	attr	-	unrestricted double
+P	DOMMatrixReadOnly	f	attr	-	unrestricted double
+P	DOMMatrixReadOnly	m11	attr	-	unrestricted double
+P	DOMMatrixReadOnly	m12	attr	-	unrestricted double
+P	DOMMatrixReadOnly	m13	attr	-	unrestricted double
+P	DOMMatrixReadOnly	m14	attr	-	unrestricted double
+P	DOMMatrixReadOnly	m21	attr	-	unrestricted double
+P	DOMMatrixReadOnly	m22	attr	-	unrestricted double
+P	DOMMatrixReadOnly	m23	attr	-	unrestricted double
+P	DOMMatrixReadOnly	m24	attr	-	unrestricted double
+P	DOMMatrixReadOnly	m31	attr	-	unrestricted double
+P	DOMMatrixReadOnly	m32	attr	-	unrestricted double
+P	DOMMatrixReadOnly	m33	attr	-	unrestricted double
+P	DOMMatrixReadOnly	m34	attr	-	unrestricted double
+P	DOMMatrixReadOnly	m41	attr	-	unrestricted double
+P	DOMMatrixReadOnly	m42	attr	-	unrestricted double
+P	DOMMatrixReadOnly	m43	attr	-	unrestricted double
+P	DOMMatrixReadOnly	m44	attr	-	unrestricted double
 P	DOMMatrixReadOnly	is2D	attr	-	boolean
 P	DOMMatrixReadOnly	isIdentity	attr	-	boolean
 P	DOMMatrixReadOnly	flipX	op	0	-
@@ -2672,28 +2672,28 @@ P	DOMMatrixReadOnly	transformPoint	op	0	-
 P	DOMMatrixReadOnly	translate	op	0	-
 P	DOMMatrixReadOnly	constructor	op	0	-
 P	DOMMatrixReadOnly	toString	op	0	-
-P	DOMMatrix	a	attr-rw	-	double
-P	DOMMatrix	b	attr-rw	-	double
-P	DOMMatrix	c	attr-rw	-	double
-P	DOMMatrix	d	attr-rw	-	double
-P	DOMMatrix	e	attr-rw	-	double
-P	DOMMatrix	f	attr-rw	-	double
-P	DOMMatrix	m11	attr-rw	-	double
-P	DOMMatrix	m12	attr-rw	-	double
-P	DOMMatrix	m13	attr-rw	-	double
-P	DOMMatrix	m14	attr-rw	-	double
-P	DOMMatrix	m21	attr-rw	-	double
-P	DOMMatrix	m22	attr-rw	-	double
-P	DOMMatrix	m23	attr-rw	-	double
-P	DOMMatrix	m24	attr-rw	-	double
-P	DOMMatrix	m31	attr-rw	-	double
-P	DOMMatrix	m32	attr-rw	-	double
-P	DOMMatrix	m33	attr-rw	-	double
-P	DOMMatrix	m34	attr-rw	-	double
-P	DOMMatrix	m41	attr-rw	-	double
-P	DOMMatrix	m42	attr-rw	-	double
-P	DOMMatrix	m43	attr-rw	-	double
-P	DOMMatrix	m44	attr-rw	-	double
+P	DOMMatrix	a	attr-rw	-	unrestricted double
+P	DOMMatrix	b	attr-rw	-	unrestricted double
+P	DOMMatrix	c	attr-rw	-	unrestricted double
+P	DOMMatrix	d	attr-rw	-	unrestricted double
+P	DOMMatrix	e	attr-rw	-	unrestricted double
+P	DOMMatrix	f	attr-rw	-	unrestricted double
+P	DOMMatrix	m11	attr-rw	-	unrestricted double
+P	DOMMatrix	m12	attr-rw	-	unrestricted double
+P	DOMMatrix	m13	attr-rw	-	unrestricted double
+P	DOMMatrix	m14	attr-rw	-	unrestricted double
+P	DOMMatrix	m21	attr-rw	-	unrestricted double
+P	DOMMatrix	m22	attr-rw	-	unrestricted double
+P	DOMMatrix	m23	attr-rw	-	unrestricted double
+P	DOMMatrix	m24	attr-rw	-	unrestricted double
+P	DOMMatrix	m31	attr-rw	-	unrestricted double
+P	DOMMatrix	m32	attr-rw	-	unrestricted double
+P	DOMMatrix	m33	attr-rw	-	unrestricted double
+P	DOMMatrix	m34	attr-rw	-	unrestricted double
+P	DOMMatrix	m41	attr-rw	-	unrestricted double
+P	DOMMatrix	m42	attr-rw	-	unrestricted double
+P	DOMMatrix	m43	attr-rw	-	unrestricted double
+P	DOMMatrix	m44	attr-rw	-	unrestricted double
 P	DOMMatrix	invertSelf	op	0	-
 P	DOMMatrix	multiplySelf	op	0	-
 P	DOMMatrix	preMultiplySelf	op	0	-
@@ -2737,9 +2737,9 @@ P	CommandEvent	command	attr	-	DOMString
 P	CommandEvent	constructor	op	1	-
 P	CloseEvent	wasClean	attr	-	boolean
 P	CloseEvent	code	attr	-	unsigned short
-P	CloseEvent	reason	attr	-	DOMString
+P	CloseEvent	reason	attr	-	USVString
 P	CloseEvent	constructor	op	1	-
-P	CSSVariableReferenceValue	variable	attr-rw	-	DOMString
+P	CSSVariableReferenceValue	variable	attr-rw	-	USVString
 P	CSSVariableReferenceValue	fallback	attr	-	CSSUnparsedValue?
 P	CSSVariableReferenceValue	constructor	op	1	-
 P	CSSUnparsedValue	entries	op	0	-
@@ -2750,7 +2750,7 @@ P	CSSUnparsedValue	length	attr	-	unsigned long
 P	CSSUnparsedValue	constructor	op	1	-
 P	CSSUnparsedValue	@@iterator	op	0	-
 P	CSSUnitValue	value	attr-rw	-	double
-P	CSSUnitValue	unit	attr	-	DOMString
+P	CSSUnitValue	unit	attr	-	USVString
 P	CSSUnitValue	constructor	op	2	-
 P	CSSTranslate	x	attr-rw	-	CSSNumericValue
 P	CSSTranslate	y	attr-rw	-	CSSNumericValue
@@ -2835,7 +2835,7 @@ P	CSSMathClamp	constructor	op	3	-
 P	CSSMarginRule	name	attr	-	DOMString
 P	CSSMarginRule	style	attr-rw	-	CSSStyleDeclaration
 P	CSSMarginRule	constructor	op	0	-
-P	CSSKeywordValue	value	attr-rw	-	DOMString
+P	CSSKeywordValue	value	attr-rw	-	USVString
 P	CSSKeywordValue	constructor	op	1	-
 P	CSSImageValue	constructor	op	0	-
 P	CSSFontPaletteValuesRule	name	attr	-	DOMString
@@ -2877,7 +2877,7 @@ P	DeviceOrientationEvent	absolute	attr	-	boolean
 P	DeviceOrientationEvent	constructor	op	1	-
 P	FederatedCredential	provider	attr	-	USVString
 P	FederatedCredential	protocol	attr	-	DOMString?
-P	FederatedCredential	name	attr	-	DOMString
+P	FederatedCredential	name	attr	-	USVString
 P	FederatedCredential	iconURL	attr	-	USVString
 P	FederatedCredential	constructor	op	1	-
 P	GPU	wgslLanguageFeatures	attr	-	WGSLLanguageFeatures
@@ -3170,7 +3170,7 @@ P	OrientationSensor	quaternion	attr	-	FrozenArray<double>?
 P	OrientationSensor	populateMatrix	op	1	-
 P	OrientationSensor	constructor	op	0	-
 P	PasswordCredential	password	attr	-	USVString
-P	PasswordCredential	name	attr	-	DOMString
+P	PasswordCredential	name	attr	-	USVString
 P	PasswordCredential	iconURL	attr	-	USVString
 P	PasswordCredential	constructor	op	1	-
 P	RelativeOrientationSensor	constructor	op	0	-
@@ -3284,7 +3284,7 @@ P	Presentation	constructor	op	0	-
 P	PresentationAvailability	value	attr	-	boolean
 P	PresentationAvailability	onchange	attr-rw	-	EventHandler
 P	PresentationAvailability	constructor	op	0	-
-P	PresentationConnection	id	attr	-	DOMString
+P	PresentationConnection	id	attr	-	USVString
 P	PresentationConnection	url	attr	-	USVString
 P	PresentationConnection	state	attr	-	PresentationConnectionState
 P	PresentationConnection	onconnect	attr-rw	-	EventHandler
@@ -3298,7 +3298,7 @@ P	PresentationConnection	terminate	op	0	-
 P	PresentationConnection	constructor	op	0	-
 P	PresentationConnectionAvailableEvent	connection	attr	-	PresentationConnection
 P	PresentationConnectionAvailableEvent	constructor	op	2	-
-P	PresentationConnectionCloseEvent	reason	attr	-	PresentationConnectionClosedReason
+P	PresentationConnectionCloseEvent	reason	attr	-	PresentationConnectionCloseReason
 P	PresentationConnectionCloseEvent	message	attr	-	DOMString
 P	PresentationConnectionCloseEvent	constructor	op	2	-
 P	PresentationConnectionList	connections	attr	-	FrozenArray<PresentationConnection>
@@ -3484,7 +3484,7 @@ P	XRInputSourcesChangeEvent	session	attr	-	XRSession
 P	XRInputSourcesChangeEvent	added	attr	-	FrozenArray<XRInputSource>
 P	XRInputSourcesChangeEvent	removed	attr	-	FrozenArray<XRInputSource>
 P	XRInputSourcesChangeEvent	constructor	op	2	-
-P	XRJointPose	radius	attr	-	float?
+P	XRJointPose	radius	attr	-	float
 P	XRJointPose	constructor	op	0	-
 P	XRJointSpace	jointName	attr	-	XRHandJoint
 P	XRJointSpace	constructor	op	0	-
@@ -3704,17 +3704,17 @@ P	PerformanceLongAnimationFrameTiming	toJSON	op	0	-
 P	PerformanceLongAnimationFrameTiming	constructor	op	0	-
 P	PerformanceLongAnimationFrameTiming	paintTime	attr	-	DOMHighResTimeStamp
 P	PerformanceLongAnimationFrameTiming	presentationTime	attr	-	DOMHighResTimeStamp?
-P	PerformanceScriptTiming	invokerType	attr	-	PerformanceScriptInvokerType
+P	PerformanceScriptTiming	invokerType	attr	-	ScriptInvokerType
 P	PerformanceScriptTiming	invoker	attr	-	DOMString
 P	PerformanceScriptTiming	executionStart	attr	-	DOMHighResTimeStamp
 P	PerformanceScriptTiming	forcedStyleAndLayoutDuration	attr	-	DOMHighResTimeStamp
 P	PerformanceScriptTiming	pauseDuration	attr	-	DOMHighResTimeStamp
 P	PerformanceScriptTiming	sourceURL	attr	-	DOMString
 P	PerformanceScriptTiming	sourceFunctionName	attr	-	DOMString
-P	PerformanceScriptTiming	sourceCharPosition	attr	-	long
+P	PerformanceScriptTiming	sourceCharPosition	attr	-	long long
 P	PerformanceScriptTiming	toJSON	op	0	-
 P	PerformanceScriptTiming	constructor	op	0	-
-P	PerformanceScriptTiming	windowAttribution	attr	-	PerformanceScriptWindowAttribution
+P	PerformanceScriptTiming	windowAttribution	attr	-	ScriptWindowAttribution
 P	PerformanceScriptTiming	window	attr	-	Window?
 P	QuotaExceededError	quota	attr	-	double?
 P	QuotaExceededError	requested	attr	-	double?
@@ -3750,7 +3750,7 @@ P	SpeechRecognition	stop	op	0	-
 P	SpeechRecognition	unspokenPunctuation	attr-rw	-	boolean
 P	SpeechRecognition	quality	attr-rw	-	SpeechRecognitionQuality
 P	SpeechRecognition	processLocally	attr-rw	-	boolean
-P	SpeechRecognition	phrases	attr-rw	-	SpeechRecognitionPhraseList
+P	SpeechRecognition	phrases	attr-rw	-	ObservableArray<SpeechRecognitionPhrase>
 P	SpeechRecognition	constructor	op	0	-
 P	SpeechRecognitionErrorEvent	error	attr	-	SpeechRecognitionErrorCode
 P	SpeechRecognitionErrorEvent	message	attr	-	DOMString
