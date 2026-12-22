@@ -1132,6 +1132,9 @@ page_rendering(
 	/* The images with loading=lazy that came near the viewport start to load. */
 	page_images_lazy_check(page);
 
+	/* The images that came near or went far since the last time are decoded or held. */
+	page_images_tiers_check(page);
+
 	/* The autofocus candidates, then the focus leaves an element that can no longer have it (the update's focus fixup; a failure leaves it for the next). */
 	(void)page_autofocus_flush(page, &moved);
 	(void)page_focus_fixup(page, &moved);

@@ -3466,6 +3466,9 @@ page_paint(
 	/* The videos the list has, and whether a layer could show each (before the list goes into a scene). */
 	page_media_note_list(page);
 
+	/* The images the list has, in the tiers their distance from the viewport gives them. */
+	page_images_note_list(page);
+
 	/* The frames of other agents, told whether their videos may be layers where they are. */
 	if (page->frame_calls != NULL && page->frame_calls->remote_layers != NULL)
 		page->frame_calls->remote_layers(page->frame_calls_context, page);

@@ -471,6 +471,18 @@ struct page {
 	/* How many of those are not decoded yet (queued or being decoded), and how many are decoded and not taken in yet, read and written under the decode threads' lock (images.c). */
 	size_t images_running;
 	size_t images_done;
+	/*
+	 * The tiers of the images (images.c): the number of the display list the images were last found in, the scroll and the
+	 * direction (1: down) the tiers were last made for, whether they are to be made again, how many bodies are held undecoded,
+	 * and how many near pictures' jobs are queued or running and the pixels they will have (the page's thread alone counts them).
+	 */
+	uint32_t images_note;
+	double images_tier_scroll;
+	int images_scroll_down;
+	int images_tiers_dirty;
+	size_t images_held;
+	size_t images_near_running;
+	size_t images_near_bytes;
 	/* How many pictures got their pixels in a bitmap the layout had the size of (images.c), and the count when the display list was last made. */
 	uint32_t images_pixels_generation;
 	uint32_t painted_images_pixels;
@@ -1069,6 +1081,8 @@ int page_net_result(const struct net_request *request, const unsigned char **byt
 const char *page_net_reason(const struct net_request *request);
 int page_load_images(struct page *page);
 void page_images_lazy_check(struct page *page);
+void page_images_note_list(struct page *page);
+void page_images_tiers_check(struct page *page);
 void page_set_viewport(struct page *page, int width, int height);
 /* Tells the page the device pixels in a CSS pixel (its lengths are laid out in them, its scripts see the viewport divided by it). */
 void page_set_device_scale(struct page *page, double scale);
