@@ -286,8 +286,19 @@ var latest = reported[reported.length - 1];
 check('report-error-from-prelude', reported.length === before + 1 && latest.error === boom && latest.message !== 'Script error.' && latest.lineno > 0,
   before + ' ' + reported.length + ' ' + (latest && latest.error === boom) + ' ' + (latest && latest.message) + ' ' + (latest && latest.lineno));
 
+// A custom element's callback that runs a little after the change (no script of the page on the stack) and throws
+// is reported as thrown from the callback: the event names the exception and its place, not "Script error.".
+var boomLater = new Error('boom later');
+var beforeLater = reported.length;
+customElements.define('x-reports-later', class extends HTMLElement { connectedCallback() { throw boomLater; } });
+document.body.appendChild(document.createElement('x-reports-later'));
+
 // The animation frames run, and the cancelled one does not; then the page is done.
 setTimeout(function () {
+  var later = reported[beforeLater];
+  check('report-error-from-callback', reported.length === beforeLater + 1 && later.error === boomLater &&
+    later.message !== 'Script error.' && later.lineno > 0 && later.colno > 0,
+    beforeLater + ' ' + reported.length + ' ' + (later && later.message) + ' ' + (later && later.lineno));
   check('webkit-frame-called', animations.join(',') === 'anumber', animations.join(','));
   console.log('SURFACE DONE ' + failed + ' failed ' + passed + ' passed');
 }, 200);

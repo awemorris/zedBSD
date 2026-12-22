@@ -3756,7 +3756,13 @@ interpreter_unwind(
 			realm->exception = VM_VALUE_UNDEFINED;
 			run->pc = handler->handler;
 
-			/* A caught exception's place is forgotten, so throwing it again records the new place. */
+			/*
+			 * A caught exception's place is forgotten, so throwing it again records the new place.  The browser's own
+			 * code keeps the place of what it catches from a page's script (a custom element's callback), which it
+			 * then reports (reportError) as thrown from there; a throw of its own records its place anew.
+			 */
+			if ((run->code->flags & VM_CODE_BROWSER) != 0U && realm->throw_source != VM_VALUE_UNDEFINED)
+				return 0;
 			realm->throw_value = VM_VALUE_UNDEFINED;
 			realm->throw_source = VM_VALUE_UNDEFINED;
 			realm->throw_line = 0;
