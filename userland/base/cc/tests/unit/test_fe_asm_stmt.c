@@ -1274,7 +1274,7 @@ static void
 test_register_variables(void)
 {
 	static const char *const x86_needles[] = {
-		"out r@rax.i64 [v", "in r@r10.i64 v", "in 0.i64 v", NULL
+		"out r@rax.i64 [v", "in r@rdi.i64 v", "in 0.i64 v", NULL
 	};
 	static const char *const arm64_needles[] = {
 		"out r@x0.i64 [v", "out r@x1.i64 [v", "in 0.i64 v", "in 1.i64 v", NULL
@@ -1288,8 +1288,8 @@ test_register_variables(void)
 
 	/* The variables an operand names are in their registers. */
 	expect_ir_on("x86_64",
-		     "long f(long n)\n{ register long r10 __asm__(\"r10\") = n; register long rax __asm__(\"rax\") = 60;\n"
-		     "  __asm__ volatile(\"syscall\" : \"+r\"(rax) : \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); return rax; }\n",
+		     "long f(long n)\n{ register long rdi __asm__(\"rdi\") = n; register long rax __asm__(\"rax\") = 60;\n"
+		     "  __asm__ volatile(\"syscall\" : \"+r\"(rax) : \"r\"(rdi) : \"rcx\", \"r11\", \"memory\"); return rax; }\n",
 		     x86_needles);
 	expect_ir_on("arm64",
 		     "unsigned long f(unsigned long n)\n{ register unsigned long x0 __asm__(\"x0\") = n; register unsigned long x1 __asm__(\"x1\") = n;\n"

@@ -4306,6 +4306,43 @@ expect_asm_function(
 	fixture_close(&fx);
 }
 
+/* Lowers function name of ir_lines and checks that the lowering refuses it with a diagnostic that holds needle. */
+static void
+expect_asm_refused(
+	const char *const *ir_lines,
+	const char *name,
+	const char *needle)
+{
+	struct fixture fx;
+	struct cg_func out;
+	FILE *sink;
+	char message[512];
+	size_t length;
+	int status;
+
+	fixture_parse(&fx, ir_lines);
+	if (fx.parsed) {
+		sink = tmpfile();
+		CHECK(sink != NULL);
+		if (sink != NULL) {
+			zc_diag_init(&fx.diag, "test_x64_isel", sink);
+			fx.ir = fixture_function(&fx, name);
+			cg_func_init(&out, &fx.arena, name);
+			status = x64_lower_function(&out, &fx.module, fx.ir, &fx.diag);
+			CHECK_I64(status, -1);
+			fflush(sink);
+			rewind(sink);
+			length = fread(message, 1, sizeof(message) - 1, sink);
+			message[length] = '\0';
+			CHECK(strstr(message, needle) != NULL);
+			cg_func_free(&out);
+			fclose(sink);
+		}
+	}
+
+	fixture_close(&fx);
+}
+
 /* Checks lower asm: fixed letters, the order registers are chosen in, matching inputs, constants and clobbers. */
 static void
 test_lower_asm(void)
@@ -4449,7 +4486,7 @@ test_lower_asm(void)
 		"  slot s0 size 4 align 4 taken",
 		"b0:",
 		"  v2 = slotaddr s0",
-		"  asm \"T\" (out r@rax.i32 [v2], in r@r10.i32 v1)",
+		"  asm \"T\" (out r@rax.i32 [v2], in r@r9.i32 v1)",
 		"  v3 = load.i32 [v2+0] align 4",
 		"  ret v3",
 		"}",
@@ -4459,7 +4496,7 @@ test_lower_asm(void)
 		"0: MOV v0.4, %rdi.4",
 		"0: JMP b1",
 		"1: LEA v1.8, [s0+0].8",
-		"1: MOV %r10.4, v0.4",
+		"1: MOV %r9.4, v0.4",
 		"1: ASM",
 		"1: MOV [v1+0].4, %rax.4",
 		"1: MOV v2.4, [v1+0].4",
@@ -4468,9 +4505,9 @@ test_lower_asm(void)
 		NULL
 	};
 	static const struct asm_operand_expectation variable_operands[2] = {
-		{ CG_ASM_REG, X64_RAX, 4, 0 }, { CG_ASM_REG, X64_R10, 4, 0 }
+		{ CG_ASM_REG, X64_RAX, 4, 0 }, { CG_ASM_REG, X64_R9, 4, 0 }
 	};
-	static const cg_reg variable_uses[] = { X64_R10, CG_REG_NONE };
+	static const cg_reg variable_uses[] = { X64_R9, CG_REG_NONE };
 	static const cg_reg variable_defs[] = { X64_RAX, CG_REG_NONE };
 	static const char *const saved_ir[] = {
 		"func $w global () -> i32 {",
@@ -4509,14 +4546,20 @@ test_lower_asm(void)
 		"}",
 		NULL
 	};
+	static const char *const scratch_ir[] = {
+		"func $s global (i64 v1, i64 v2, i64 v3, i64 v4, i64 v5, i64 v6) -> i64 {",
+		"  slot s0 size 8 align 8 taken",
+		"b0:",
+		"  v7 = slotaddr s0",
+		"  asm \"syscall\" (out r@rax.i64 [v7], in 0.i64 v1, in r@rdi.i64 v1, in r@rsi.i64 v2, in r@rdx.i64 v3, in r@r10.i64 v4, in r@r8.i64 v5, in r@r9.i64 v6) clobber(\"rcx\", \"r11\")",
+		"  v8 = load.i64 [v7+0] align 8",
+		"  ret v8",
+		"}",
+		NULL
+	};
 	struct fixture fx;
-	struct cg_func out;
 	const struct cg_inst *inst;
 	struct cg_operand_info info;
-	FILE *sink;
-	char message[512];
-	size_t length;
-	int status;
 
 	expect_asm_function("asm fixed registers", fixed_ir, "f", fixed_mir, 4, fixed_operands, fixed_uses, fixed_defs, none, (uint64_t)1 << X64_RBX);
 	expect_asm_function("asm chosen registers", chosen_ir, "g", chosen_mir, 3, chosen_operands, chosen_uses, chosen_defs, chosen_clobbers, 0);
@@ -4548,27 +4591,10 @@ test_lower_asm(void)
 	fixture_close(&fx);
 
 	/* When the clobbers leave no register for an output, the lowering reports it and the function is not lowered. */
-	fixture_parse(&fx, empty_ir);
-	if (fx.parsed) {
-		sink = tmpfile();
-		CHECK(sink != NULL);
-		if (sink != NULL) {
-			zc_diag_init(&fx.diag, "test_x64_isel", sink);
-			fx.ir = fixture_function(&fx, "e");
-			cg_func_init(&out, &fx.arena, "e");
-			status = x64_lower_function(&out, &fx.module, fx.ir, &fx.diag);
-			CHECK_I64(status, -1);
-			fflush(sink);
-			rewind(sink);
-			length = fread(message, 1, sizeof(message) - 1, sink);
-			message[length] = '\0';
-			CHECK(strstr(message, "no register is left for asm operand 0") != NULL);
-			cg_func_free(&out);
-			fclose(sink);
-		}
-	}
+	expect_asm_refused(empty_ir, "e", "no register is left for asm operand 0");
 
-	fixture_close(&fx);
+	/* A register variable in a spill scratch register would be overwritten by the reload of a later input: the six-argument system call form. */
+	expect_asm_refused(scratch_ir, "s", "s: register variable in r10, which this compiler keeps for spill code, is not supported");
 }
 
 /* Checks every ir opcode covered: every IR operation has a lowering test. */

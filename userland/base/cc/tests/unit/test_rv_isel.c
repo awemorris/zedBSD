@@ -4338,7 +4338,7 @@ expect_refused(
 	fixture_close(&fx);
 }
 
-/* Checks rv lower errors: va_start in a function that is not variadic, and an alloca aligned more than the stack. */
+/* Checks rv lower errors: va_start in a function that is not variadic, an alloca aligned more than the stack, and a register variable in a spill scratch register. */
 static void
 test_rv_lower_errors(void)
 {
@@ -4360,9 +4360,18 @@ test_rv_lower_errors(void)
 		"}",
 		NULL
 	};
+	static const char *const scratch_ir[] = {
+		"func $f global (i64 v1) -> void {",
+		"b0:",
+		"  asm \"T\" (in r@t5.i64 v1) !volatile",
+		"  ret",
+		"}",
+		NULL
+	};
 
 	expect_refused("vastart", vastart_ir);
 	expect_refused("alloca", alloca_ir);
+	expect_refused("register variable in a spill scratch register", scratch_ir);
 }
 
 /* Checks rv successors: each terminator names the blocks it can reach, and the flow graph of a lowered function is right. */

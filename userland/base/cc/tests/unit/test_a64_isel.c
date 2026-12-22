@@ -4922,7 +4922,7 @@ test_a64_lower_asm_register_variable(void)
 	fixture_close(&fx);
 }
 
-/* Checks that an inline assembly statement that needs more registers than the target has is refused with one diagnostic that names the operand. */
+/* Checks that an inline assembly statement that needs more registers than the target has, or that has a register variable in a spill scratch register, is refused with one diagnostic. */
 static void
 test_a64_lower_asm_no_register(void)
 {
@@ -4932,6 +4932,14 @@ test_a64_lower_asm_no_register(void)
 		"b0:",
 		"  v2 = slotaddr s0",
 		"  asm \"x\" (out r.i64 [v2], in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1) !volatile",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const scratch_ir[] = {
+		"func $f global (i64 v1) -> void {",
+		"b0:",
+		"  asm \"x\" (in r@x16.i64 v1) !volatile",
 		"  ret",
 		"}",
 		NULL
@@ -4958,6 +4966,29 @@ test_a64_lower_asm_no_register(void)
 			CHECK_U64(fx.diag.error_count, 1);
 			fclose(stream);
 			CHECK(message != NULL && strstr(message, "f: no register is left for asm operand 25") != NULL);
+			free(message);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* A register variable in a spill scratch register would be overwritten by the reload of a later input. */
+	fixture_parse(&fx, scratch_ir);
+	if (fx.parsed) {
+		message = NULL;
+		message_size = 0;
+		stream = open_memstream(&message, &message_size);
+		CHECK(stream != NULL);
+		if (stream != NULL) {
+			fx.diag.stream = stream;
+			fx.ir = fixture_function(&fx, "f");
+			cg_func_init(&fx.func, &fx.arena, "f");
+			fx.lowered = 1;
+			status = a64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+			CHECK_I64(status, -1);
+			CHECK_U64(fx.diag.error_count, 1);
+			fclose(stream);
+			CHECK(message != NULL && strstr(message, "f: register variable in x16, which this compiler keeps for spill code, is not supported") != NULL);
 			free(message);
 		}
 	}

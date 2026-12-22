@@ -586,6 +586,9 @@ resolve_aliases(
 			continue;
 		}
 
+		/* A declaration without extern and without an initializer is not a tentative definition when it names an alias. */
+		entity->tentative = 0;
+
 		/* The target is a function or object of the same kind that this unit defines. */
 		target = NULL;
 		for (other = 0;
@@ -597,6 +600,9 @@ resolve_aliases(
 				candidate_name = candidate->asm_name;
 
 			if (strcmp(candidate_name, entity->attrs.alias) != 0 || candidate->kind != entity->kind)
+				continue;
+
+			if (candidate->attrs.alias != NULL)
 				continue;
 
 			if (candidate->function != NULL || candidate->defined != 0 || candidate->tentative != 0)

@@ -2142,6 +2142,30 @@ test_alias_attribute(void)
 
 	fe_test_close(&unit);
 
+	/* An alias of an object declared without extern is not a tentative definition of its own. */
+	status = open_unit(&unit, "x86_64",
+	                   "int b = 5;\n"
+	                   "int a __attribute__((alias(\"b\")));\n"
+	                   "int get(void) { return a; }\n",
+	                   0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	symbol = find_object(&unit, "a");
+	CHECK(symbol != NULL);
+	if (symbol != NULL) {
+		CHECK_I64(symbol->defined, 0);
+		CHECK(symbol->alias != NULL);
+		if (symbol->alias != NULL)
+			CHECK_STR(symbol->alias, "b");
+	}
+
+	fe_test_close(&unit);
+
+	/* With an initializer it is a definition, and another alias is not a target. */
+	CHECK_U64(compile_errors_of("int b = 5;\nint a __attribute__((alias(\"b\"))) = 3;\n"), 1);
+	CHECK_U64(compile_errors_of("int b = 5;\nint a __attribute__((alias(\"b\")));\nint c __attribute__((alias(\"a\")));\n"), 1);
+
 	/* A name given by an asm label is the name of the target. */
 	CHECK_U64(compile_errors_of("void f(void) __asm__(\"real\");\nvoid f(void) { }\nvoid g(void) __attribute__((alias(\"real\")));\n"), 0);
 

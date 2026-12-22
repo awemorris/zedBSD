@@ -4650,8 +4650,19 @@ x64_asm_choose_registers(
 	     number++) {
 		operand = &description->operands[number];
 		place[number] = x64_asm_fixed_register(operand->letter);
-		if (operand->reg != NULL)
-			place[number] = x64_asm_clobber_register(operand->reg);
+		if (operand->reg != NULL) {
+			reg = x64_asm_clobber_register(operand->reg);
+			if (reg == CG_REG_NONE)
+				zc_internal_error(__FILE__, __LINE__, "asm operand in a register that names no register");
+
+			/* The spill reloads of the other inputs would overwrite it. */
+			if (x64_asm_list_has(x64_gpr_scratch, reg) || x64_asm_list_has(x64_xmm_scratch, reg)) {
+				zc_error(isel->diag, &inst->loc, "%s: register variable in %s, which this compiler keeps for spill code, is not supported", isel->out->name, operand->reg);
+				return -1;
+			}
+
+			place[number] = reg;
+		}
 
 		if (place[number] == CG_REG_NONE)
 			continue;
