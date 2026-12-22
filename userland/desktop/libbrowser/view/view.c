@@ -5750,6 +5750,10 @@ view_make_page(
 	/* Its scripts' time counts from here. */
 	page_advance_time(made, 0.0);
 
+	/* A view of the caller's thread that waits in each load (a headless one) reads its clock by steps, as a settle does, so that its pages run alike on every run. */
+	if (view->fetch == BROWSER_FETCH_AT_ONCE && view->front == NULL)
+		bind_window_follow_page_clock(made->window);
+
 	/* Its http and https images come through the loader (without one, they are read at once), with the instance's cookies and storage and the view's sessionStorage. */
 	page_set_loader(made, view->loader);
 	page_set_instance(made, view->instance);
