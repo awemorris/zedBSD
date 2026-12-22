@@ -3302,7 +3302,7 @@ gen_member(
 		value->operand = base.operand;
 		value->type = unit_ir_type(member->bit_unit);
 		value->offset = offset;
-		value->align = 1;
+		value->align = align;
 		value->bit_offset = member->bit_offset;
 		value->bit_width = member->bit_width;
 		value->bit_signed = fe_type_bitfield_signed(gen->ctx, member->type);
@@ -4317,7 +4317,7 @@ gen_initialization(
 			target.operand = base;
 			target.type = unit_ir_type(item->bit_unit);
 			target.offset = (int64_t)item->offset;
-			target.align = 1;
+			target.align = reduce_align(align, (int64_t)item->offset);
 			target.bit_offset = item->bit_offset;
 			target.bit_width = item->bit_width;
 			target.bit_signed = fe_type_bitfield_signed(gen->ctx, item->type);
