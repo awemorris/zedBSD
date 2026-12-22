@@ -96,22 +96,34 @@
       }
       if (element.isConnected) connect(element);
     }
+    // Visits the root (an element), its descendants in tree order, then the same in the open shadow tree of each, and last the root's own.
     function walk(root, visit) {
-      var list, i, e;
+      var list, roots, i;
       if (byName.size === 0) return;
       if (root.nodeType === 1) visit(root);
       list = root.querySelectorAll ? root.querySelectorAll('*') : [];
-      for (i = 0; i < list.length; i++) {
-        e = list[i];
-        visit(e);
-      }
-      for (i = 0; i < list.length; i++) {
-        e = list[i];
-        if (e.shadowRoot) { watch(e.shadowRoot); walk(e.shadowRoot, visit); }
-      }
+      for (i = 0; i < list.length; i++) visit(list[i]);
+      roots = native.shadowRoots(root);
+      for (i = 0; i < roots.length; i++) { watch(roots[i]); walk(roots[i], visit); }
       if (root.nodeType === 1 && root.shadowRoot) { watch(root.shadowRoot); walk(root.shadowRoot, visit); }
     }
     function upgradeTree(root) { walk(root, function (e) { if (byName.has(e.localName)) upgrade(e); }); }
+    // What upgradeTree does once a name is defined, in the same order, for that name only: a page defines hundreds of names, each of
+    // which would otherwise visit every element.  The selector is the name with each '.' escaped (else it reads as a class).
+    function nameSelector(name) {
+      var selector = '', i;
+      for (i = 0; i < name.length; i++) selector += name[i] === '.' ? '\\.' : name[i];
+      return selector;
+    }
+    function upgradeNamed(root, name, selector) {
+      var list, roots, i;
+      if (root.nodeType === 1 && root.localName === name) upgrade(root);
+      list = root.querySelectorAll ? root.querySelectorAll(selector) : [];
+      for (i = 0; i < list.length; i++) if (list[i].localName === name) upgrade(list[i]);
+      roots = native.shadowRoots(root);
+      for (i = 0; i < roots.length; i++) { watch(roots[i]); upgradeNamed(roots[i], name, selector); }
+      if (root.nodeType === 1 && root.shadowRoot) { watch(root.shadowRoot); upgradeNamed(root.shadowRoot, name, selector); }
+    }
     function connectedTree(root) { walk(root, function (e) { if (!e._ce && byName.has(e.localName)) upgrade(e); if (e._ce) { touched.push(e); if (e.isConnected) connect(e); } }); }
     function disconnectedTree(root) { walk(root, function (e) { if (e._ce) { touched.push(e); disconnect(e); } }); }
     function handle(records) {
@@ -198,7 +210,7 @@
       }
       startWatching();
       watch(document);
-      upgradeTree(document);
+      upgradeNamed(document, name, nameSelector(name));
       if (waiting.has(name)) { waiting.get(name).resolve(ctor); waiting.delete(name); }
     }
     var registry = {
