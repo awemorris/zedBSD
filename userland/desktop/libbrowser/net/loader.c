@@ -173,6 +173,7 @@ static void loader_cache_use(struct net_request *request, const struct net_send 
 static void loader_cache_invalidate(struct net_request *request);
 static int loader_request_text(struct net_request *request, const char *extra, struct wb_buffer *out);
 static int loader_lines_next(const char **cursor, const char *name, size_t name_length, const char **value, size_t *length);
+static void loader_heard_cookies(struct net_request *request, const unsigned char *raw, size_t length);
 static int loader_value_token(const char *value, size_t length, const char *token);
 static int loader_lines_have(const char *lines, const char *name);
 static int loader_lines_value(const char *lines, const char *name, size_t name_length, struct wb_buffer *out);
@@ -1912,10 +1913,11 @@ loader_begin(
 	/* Whether the request held something of its place as it comes here (after a redirect or a retry; not new, nor after a wait). */
 	held = request->key[0] != '\0' && request->state != LOADER_WAITING;
 
-	/* Nothing of an exchange under way: not asked, no header lines heard. */
+	/* Nothing of an exchange under way: not asked, no header lines heard, no cookie of an answer kept. */
 	request->asked_at = 0;
 	request->heard = 0;
 	request->unkept = 0;
+	request->cookies_kept = 0;
 
 	/* The place the request goes to, and when the request began (the first time only: a retry or a wait for a place keeps it). */
 	loader = request->loader;
@@ -2866,8 +2868,8 @@ loader_finish(
 			number = net_record_exchange(request->method, wb_buffer_string(&url_text), request->body, request->body_length, &request->raw);
 	}
 
-	/* The response, parsed from its bytes. */
-	error = net_http_parse_response(request->cookies_off ? NULL : request->loader->cookies, &request->url, request->cookie_context, &request->raw, &request->response, &location);
+	/* The response, parsed from its bytes (its cookies kept, unless they were as its header lines came). */
+	error = net_http_parse_response(request->cookies_off || request->cookies_kept ? NULL : request->loader->cookies, &request->url, request->cookie_context, &request->raw, &request->response, &location);
 	wb_buffer_clear(&request->raw);
 	if (error != 0) {
 		wb_buffer_release(&url_text);
@@ -3298,6 +3300,7 @@ loader_answer_unkept(
  * response's first length bytes, has them all), and whether the cache
  * will keep the answer: when it will not, those waiting for it go on their
  * own at the next tick (loader_tick), and no other comes to wait for it.
+ * The cookies the answer sets are kept now, before its body comes.
  */
 void
 loader_heard(
@@ -3314,6 +3317,49 @@ loader_heard(
 		return;
 	request->heard = 1;
 	request->unkept = error != 0 || loader_answer_unkept(&caching, request->validating != NULL);
+
+	/* The cookies it sets, of an answer that can be read. */
+	if (error == 0)
+		loader_heard_cookies(request, raw, length);
+}
+
+/*
+ * Keeps the cookies a request's final answer sets (raw, the response's
+ * first length bytes, has all its header lines) in the loader's jar as its
+ * header lines come, unless the request goes without cookies; once they
+ * are kept, the parse of the whole response (loader_finish) keeps them no
+ * more.  When the jar could not take one, they are all left to that parse.
+ */
+static void
+loader_heard_cookies(
+	struct net_request *request,
+	const unsigned char *raw,
+	size_t length)
+{
+	const unsigned char *newline;
+	const char *lines;
+	const char *value;
+	size_t value_length;
+	int error;
+
+	/* A request without cookies, or a loader with no jar, keeps none. */
+	if (request->cookies_off || request->loader->cookies == NULL)
+		return;
+
+	/* The header lines, after the status line (the raw bytes end in a NUL, and the empty line ends the lines). */
+	newline = memchr(raw, '\n', length);
+	if (newline == NULL)
+		return;
+	lines = (const char *)newline + 1;
+
+	/* Each Set-Cookie, as the parse of the whole response reads it. */
+	error = 0;
+	while (error == 0 && loader_lines_next(&lines, "set-cookie", 10, &value, &value_length))
+		error = net_cookie_store(request->loader->cookies, &request->url, request->cookie_context, value, value_length);
+
+	/* Succeeded: the cookies are kept. */
+	if (error == 0)
+		request->cookies_kept = 1;
 }
 
 /*

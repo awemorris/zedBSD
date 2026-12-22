@@ -447,6 +447,8 @@ struct net_request {
 	int has_body;
 	int credentials;
 	int cookies_off;
+	/* Whether the cookies of the answer under way were kept as its header lines came (loader_heard; the network thread's). */
+	int cookies_kept;
 	int redirect_manual;
 	int cache_write;
 	int cache_read;
@@ -602,7 +604,8 @@ struct net_loader {
  *   redirect); 0 or why it cannot start (the caller ends it).
  * loader_heard: notes that a request's final answer's header lines came
  *   (raw, the response's first length bytes, has them all): whether the
- *   cache will keep it decides whether those waiting for it go on their own.
+ *   cache will keep it decides whether those waiting for it go on their own;
+ *   the cookies it sets are kept then.
  * loader_finish: finishes a response whose raw bytes are whole (parsed,
  *   ended, or started again at a redirect's Location); 0, EAGAIN (started
  *   again), or why it failed (the caller ends the request).
