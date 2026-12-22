@@ -2224,6 +2224,7 @@ struct css_ahead_memo {
 	uint64_t lane_ns;	/* a lane's style of an element */
 	uint32_t own_samples;
 	uint32_t lane_samples;
+	uint32_t own_elements;	/* how many elements own_ns was learned from (it stops growing at the most a uint32_t holds) */
 };
 
 /* The memo of the engine; written only by the thread that uses the engine while no lane is open. */

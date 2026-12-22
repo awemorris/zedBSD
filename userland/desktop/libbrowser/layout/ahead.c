@@ -41,9 +41,12 @@
 #define AHEAD_LINK_UNVISITED 1
 #define AHEAD_LINK_VISITED 2
 
-/* How many elements the build computes itself before it computes ahead (what it learns of the styles of the page is the gain's measure), and the longest that takes (a safety limit) in nanoseconds. */
+/* How many elements a build computes itself before it computes ahead, when nothing is known yet of what the engine's own style takes on the document (what it learns is the gain's measure), and the longest that takes (a safety limit) in nanoseconds. */
 #define AHEAD_PILOT_ELEMENTS 256U
 #define AHEAD_PILOT_NS_MAX 20000000ULL
+
+/* One in how many of the pilot's styles is timed (the clock is read twice for one: the others are told by them). */
+#define AHEAD_PILOT_TIMED_EVERY 4U
 
 /* How many times the time of a taking a sample may be at most, and how often the engine's own styles and the ones it takes from the walk that computes ahead are timed (one in this many). */
 #define AHEAD_SAMPLE_EVERY 8U
@@ -227,9 +230,12 @@ struct layout_ahead {
 	/*
 	 * A build computes some styles itself first (the pilot), to learn what the engine's own style of an element takes on
 	 * this page; the walk that computes ahead begins with the last of them, from the root, children and depth it was asked for.
+	 * Of the styles computed (pilot_count), pilot_timed were timed: they took pilot_ns, the ones sharing did not give of them
+	 * (pilot_misses) pilot_miss_ns.
 	 */
 	int pilot_pending;
 	unsigned pilot_count;
+	unsigned pilot_timed;
 	uint64_t pilot_ns;
 	uint64_t pilot_miss_ns;
 	uint64_t pilot_misses;
@@ -314,6 +320,7 @@ static int ahead_own_restyle(struct layout_ahead *ahead, struct css_engine *css,
 static int ahead_own_compute(struct layout_ahead *ahead, struct css_engine *css, struct dom_element *element, const struct css_style *parent, struct css_style *style);
 static int64_t ahead_gain(struct layout_ahead *ahead, unsigned lanes);
 static uint64_t ahead_ema(uint64_t old, uint32_t samples, uint64_t sample);
+static void ahead_memo_elements(struct css_ahead_memo *memo, uint64_t elements);
 static void ahead_give(struct layout_ahead *ahead, size_t size);
 static void ahead_consume_sample(struct layout_ahead *ahead, uint64_t took);
 static int ahead_scratch(struct layout_ahead *ahead);
@@ -456,15 +463,17 @@ layout_ahead_close(
 
 	/* What the pass learned of the time of a style: the engine's own (a pass that ended in its pilot gives that), and what taking one from the walk took. */
 	memo = css_engine_ahead_memo(ahead->css);
-	if (ahead->pilot_pending && ahead->pilot_count != 0U) {
-		memo->own_ns = ahead_ema(memo->own_ns, memo->own_samples, ahead->pilot_ns / ahead->pilot_count);
+	if (ahead->pilot_pending && ahead->pilot_timed != 0U) {
+		memo->own_ns = ahead_ema(memo->own_ns, memo->own_samples, ahead->pilot_ns / ahead->pilot_timed);
 		memo->own_samples++;
+		ahead_memo_elements(memo, ahead->pilot_count);
 	}
 	if (ahead->consume_samples >= AHEAD_SAMPLE_EVERY)
 		layout_kappa_note(LAYOUT_KAPPA_CONSUME, ahead->consume_sample_ns * AHEAD_SAMPLE_EVERY, (uint64_t)ahead->consume_samples * AHEAD_SAMPLE_EVERY);
 	if (ahead->own_samples >= AHEAD_SAMPLE_EVERY) {
 		memo->own_ns = ahead_ema(memo->own_ns, memo->own_samples, ahead->own_sample_ns / ahead->own_samples);
 		memo->own_samples++;
+		ahead_memo_elements(memo, (uint64_t)ahead->own_samples * AHEAD_SAMPLE_EVERY);
 		layout_kappa_note(LAYOUT_KAPPA_OWN, ahead->own_sample_ns * AHEAD_SAMPLE_EVERY, (uint64_t)ahead->own_samples * AHEAD_SAMPLE_EVERY);
 	}
 
@@ -616,10 +625,16 @@ layout_ahead_run(
 		}
 	}
 
-	/* A build computes its next styles itself first, and the walk begins after them (what they took says whether the walk gains). */
-	if (ahead->pass == LAYOUT_AHEAD_BUILD) {
+	/*
+	 * A build computes its next styles itself first, and the walk begins after them (what they took says whether the walk
+	 * gains), unless the engine already learned what its own style takes on this document from as many elements as the
+	 * pilot computes: in a build before (its pilot, or the styles it computed itself besides the walk), or the page's engine
+	 * before this one (with the same sheets) did.
+	 */
+	if (ahead->pass == LAYOUT_AHEAD_BUILD && css_engine_ahead_memo(ahead->css)->own_elements < AHEAD_PILOT_ELEMENTS) {
 		ahead->pilot_pending = 1;
 		ahead->pilot_count = 0;
+		ahead->pilot_timed = 0;
 		ahead->pilot_ns = 0;
 		ahead->pilot_miss_ns = 0;
 		ahead->pilot_misses = 0;
@@ -672,15 +687,10 @@ ahead_walk(
 	if (parallel) {
 		lanes = wb_fork_lanes();
 
-		/* What a fork has to gain: the least times of a group (none when the walk is run for a check) and what an element takes. */
-		layout_grain_style(&ahead->grain);
-		if (ahead->env.kind == LAYOUT_PARALLEL_SHUFFLE) {
-			ahead->grain.task_ns = 0;
-			ahead->grain.group_ns = 0;
-		}
-		ahead->kappa = layout_kappa(LAYOUT_KAPPA_STYLE);
-
-		/* The gain of computing a style ahead decides, unless the pass is run for a check or the environment leaves it out. */
+		/*
+		 * The gain of computing a style ahead decides, unless the pass is run for a check or the environment leaves it out
+		 * (first: a walk it leaves out does not measure what a fork costs).
+		 */
 		gated = ahead->env.kind < LAYOUT_PARALLEL_VERIFY && ahead->env.gate != LAYOUT_GATE_OFF;
 		if (gated) {
 			gain = ahead_gain(ahead, lanes);
@@ -690,6 +700,14 @@ ahead_walk(
 				return;
 			}
 		}
+
+		/* What a fork has to gain: the least times of a group (none when the walk is run for a check) and what an element takes. */
+		layout_grain_style(&ahead->grain);
+		if (ahead->env.kind == LAYOUT_PARALLEL_SHUFFLE) {
+			ahead->grain.task_ns = 0;
+			ahead->grain.group_ns = 0;
+		}
+		ahead->kappa = layout_kappa(LAYOUT_KAPPA_STYLE);
 
 		/*
 		 * A restyle that dropped few styles gains less than the walks that make ready what the lanes read cost (they run
@@ -850,9 +868,9 @@ done:
 }
 
 /*
- * The engine's own style of an element, for the pilot of a build: timed, for what it takes on this page is what the gain
- * is figured from.  The pilot ends after AHEAD_PILOT_ELEMENTS of them (or, when the gain decides, after the longest it may
- * take), and the walk that computes ahead begins.
+ * The engine's own style of an element, for the pilot of a build: one in AHEAD_PILOT_TIMED_EVERY of them is timed, for
+ * what it takes on this page is what the gain is figured from.  The pilot ends after AHEAD_PILOT_ELEMENTS of them (or,
+ * when the gain decides, after the longest it may take), and the walk that computes ahead begins.
  */
 static int
 ahead_pilot_compute(
@@ -865,30 +883,39 @@ ahead_pilot_compute(
 	uint64_t began;
 	uint64_t took;
 	uint64_t hits;
+	int timed;
 	int checked;
 	int done;
 	int error;
 
-	/* Timed, and counted as the engine's own; the time of a style sharing gave is told from the time of one it did not. */
-	hits = css_engine_share_hits(css);
-	began = wb_os_monotonic_ns();
+	/* Counted as the engine's own; a timed one's time of a style sharing gave is told from the time of one it did not. */
+	timed = (ahead->pilot_count % AHEAD_PILOT_TIMED_EVERY) == 0U;
+	hits = 0;
+	began = 0;
+	if (timed) {
+		hits = css_engine_share_hits(css);
+		began = wb_os_monotonic_ns();
+	}
 	ahead->counts.own++;
 	ahead->counts.pilot++;
 	error = css_engine_compute(css, element, parent, style);
-	took = wb_os_monotonic_ns() - began;
-	ahead->pilot_ns += took;
 	ahead->pilot_count++;
-	if (css_engine_share_hits(css) == hits) {
-		ahead->pilot_miss_ns += took;
-		ahead->pilot_misses++;
+	if (timed) {
+		took = wb_os_monotonic_ns() - began;
+		ahead->pilot_ns += took;
+		ahead->pilot_timed++;
+		if (css_engine_share_hits(css) == hits) {
+			ahead->pilot_miss_ns += took;
+			ahead->pilot_misses++;
+		}
 	}
 	if (error != 0)
 		return error;
 
-	/* The pilot is a number of elements, so that the walks of a serial and a parallel pass (and of a slow run) begin after the same ones; the time is a limit for a page whose elements take too long. */
+	/* The pilot is a number of elements, so that the walks of a serial and a parallel pass (and of a slow run) begin after the same ones; the time (as the timed ones tell it) is a limit for a page whose elements take too long. */
 	done = ahead->pilot_count >= AHEAD_PILOT_ELEMENTS;
 	checked = ahead->env.kind < LAYOUT_PARALLEL_VERIFY && ahead->env.gate == LAYOUT_GATE_ON;
-	if (!done && ahead->mode == LAYOUT_AHEAD_PARALLEL && checked && ahead->pilot_ns >= AHEAD_PILOT_NS_MAX)
+	if (!done && ahead->mode == LAYOUT_AHEAD_PARALLEL && checked && ahead->pilot_ns / ahead->pilot_timed * ahead->pilot_count >= AHEAD_PILOT_NS_MAX)
 		done = 1;
 	if (done)
 		ahead_pilot_end(ahead);
@@ -906,9 +933,10 @@ ahead_pilot_end(
 	/* What the engine's own style of an element took here (the moving averages begin with their first sample). */
 	ahead->pilot_pending = 0;
 	memo = css_engine_ahead_memo(ahead->css);
-	memo->own_ns = ahead_ema(memo->own_ns, memo->own_samples, ahead->pilot_ns / ahead->pilot_count);
+	memo->own_ns = ahead_ema(memo->own_ns, memo->own_samples, ahead->pilot_ns / ahead->pilot_timed);
 	memo->own_samples++;
-	layout_kappa_note(LAYOUT_KAPPA_OWN, ahead->pilot_ns, ahead->pilot_count);
+	ahead_memo_elements(memo, ahead->pilot_count);
+	layout_kappa_note(LAYOUT_KAPPA_OWN, ahead->pilot_ns / ahead->pilot_timed * ahead->pilot_count, ahead->pilot_count);
 
 	/* What one that sharing did not give took (the ones it gave may take much less, or not: they are timed apart). */
 	if (ahead->pilot_misses != 0U)
@@ -1686,6 +1714,18 @@ ahead_ema(
 	if (have == 0U)
 		return sample;
 	return (3U * old + sample) / 4U;
+}
+
+/* Counts the elements the memo's own time was learned from (it stops at the most it holds). */
+static void
+ahead_memo_elements(
+	struct css_ahead_memo *memo,
+	uint64_t elements)
+{
+	uint64_t sum;
+
+	sum = (uint64_t)memo->own_elements + elements;
+	memo->own_elements = sum > UINT32_MAX ? UINT32_MAX : (uint32_t)sum;
 }
 
 /*

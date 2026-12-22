@@ -6006,7 +6006,19 @@ static int
 page_gather_styles(
 	struct page *page)
 {
+	struct css_ahead_memo memo;
+	int carried;
 	int error;
+
+	/*
+	 * What the layout learned of the time of this document's styles goes on to the new engine while the sheets are the
+	 * ones the last engine was made with (a sheet that came or went changes it, and the new engine learns it again).
+	 */
+	carried = 0;
+	if (page->css != NULL && page->styled_sheets == page->sheets_generation) {
+		memo = *css_engine_ahead_memo(page->css);
+		carried = 1;
+	}
 
 	/* A new engine with the user agent's sheet. */
 	page_cache_fold(page);
@@ -6022,6 +6034,8 @@ page_gather_styles(
 	error = css_engine_create(&page->css, page->heap);
 	if (error != 0)
 		return error;
+	if (carried)
+		*css_engine_ahead_memo(page->css) = memo;
 	page->cache.engines++;
 	if (page->visited_urls.count != 0)
 		css_engine_set_visited_lookup(page->css, page_link_visited, page);
