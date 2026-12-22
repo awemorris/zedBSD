@@ -2493,6 +2493,9 @@ build_other(
  * ENOMEM and the like when a picture, block or quad could not be had
  * (everything this took is given back: the caller draws the backdrop another
  * way).
+ * A key other than 0 names the filtered picture: when a picture of the key is
+ * kept, the job composes it and nothing is copied or drawn (job->cached);
+ * otherwise the last pass draws into a picture of the key, to be kept.
  */
 int
 layer_backdrop(
@@ -2501,10 +2504,12 @@ layer_backdrop(
 	const struct css_filter *filters,
 	int count,
 	uint32_t width,
-	uint32_t height)
+	uint32_t height,
+	uint64_t key)
 {
 	const struct css_filter *used[CSS_FILTERS];
 	struct layer_build build;
+	struct paint_gpu_stage *last;
 	struct paint_gpu_stage stage;
 	struct paint_gpu_layers *layers;
 	float *data;
@@ -2512,8 +2517,10 @@ layer_backdrop(
 	size_t spare;
 	size_t current;
 	size_t target;
+	size_t keyed;
 	uint32_t block;
 	int boxes[3][2];
+	int cached;
 	int spare_taken;
 	int functions;
 	int next;
@@ -2547,6 +2554,22 @@ layer_backdrop(
 	}
 	if (functions == 0)
 		return EINVAL;
+
+	/* A picture of the key kept from an earlier frame is composed as it is; when none is, one is reserved for the last pass (a picture that cannot be had leaves the backdrop unkept). */
+	keyed = 0;
+	if (key != 0U) {
+		if (layer_take(gpu, key, width, height, 0, &keyed, &cached) != 0) {
+			key = 0U;
+		} else if (cached) {
+			job->layer = keyed;
+			job->source = keyed;
+			job->cached = 1;
+			job->backdrop = 1;
+
+			/* Succeeded: the kept picture. */
+			return 0;
+		}
+	}
 
 	/* What it takes is given back if a part cannot be had. */
 	memset(&build, 0, sizeof(build));
@@ -2664,13 +2687,22 @@ layer_backdrop(
 	/* The result is composed over the target. */
 	job->layer = current;
 	job->backdrop = 1;
-	layers->taken++;
+	if (key != 0U) {
+		/* The last pass draws the whole rectangle: it draws into the picture that is kept. */
+		last = wb_vector_at(&job->stages, job->stages.count - 1U);
+		last->target = keyed;
+		job->layer = keyed;
+	} else {
+		layers->taken++;
+	}
 
 	/* Succeeded: the passes. */
 	return 0;
 
 failed:
 	build_undo(&build);
+	if (key != 0U)
+		layer_give_back(gpu, keyed);
 	return error;
 }
 

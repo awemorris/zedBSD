@@ -341,3 +341,76 @@ key_item(
 	}
 	return hash;
 }
+
+/*
+ * The key of the filtered picture of a backdrop: the filters, the rectangle
+ * of the target they read (grab: x, y, width, height), the canvas color and
+ * the atlas generation, to which layer_key_mix adds what is drawn there.
+ */
+uint64_t
+layer_key_backdrop(
+	const struct css_filter *filters,
+	int count,
+	const int grab[4],
+	uint32_t canvas,
+	uint64_t generation)
+{
+	uint64_t hash;
+	int index;
+
+	/* A word that no group's key starts with, then what the backdrop is made of. */
+	hash = key_word(KEY_START, 0x42444b59U);
+	hash = key_filters(hash, filters, count);
+	for (index = 0; index < 4; index++)
+		hash = key_word(hash, (uint32_t)grab[index]);
+	hash = key_word(hash, canvas);
+	hash = key_word(hash, (uint32_t)generation);
+	hash = key_word(hash, (uint32_t)(generation >> 32));
+
+	/* Succeeded: the key. */
+	return hash;
+}
+
+/* Mixes size bytes at data into a hash, a byte at a time. */
+uint64_t
+layer_key_mix(
+	uint64_t hash,
+	const void *data,
+	size_t size)
+{
+	const unsigned char *bytes;
+	size_t index;
+
+	/* Each byte is xored into the low bits of the hash, then the hash is spread by the prime. */
+	bytes = data;
+	for (index = 0; index < size; index++) {
+		hash ^= (uint64_t)bytes[index];
+		hash *= KEY_PRIME;
+	}
+
+	/* Succeeded: the hash with the bytes in it. */
+	return hash;
+}
+
+/* Mixes size bytes at data into a hash, a 32-bit word at a time (size is a multiple of 4; a quarter of the steps of layer_key_mix). */
+uint64_t
+layer_key_mix_words(
+	uint64_t hash,
+	const void *data,
+	size_t size)
+{
+	const unsigned char *bytes;
+	uint32_t word;
+	size_t index;
+
+	/* Each word is copied out (the data need not be aligned), xored into the hash and spread by the prime. */
+	bytes = data;
+	for (index = 0; index + 4U <= size; index += 4U) {
+		memcpy(&word, bytes + index, sizeof(word));
+		hash ^= (uint64_t)word;
+		hash *= KEY_PRIME;
+	}
+
+	/* Succeeded: the hash with the words in it. */
+	return hash;
+}
