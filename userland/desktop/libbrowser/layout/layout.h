@@ -202,12 +202,6 @@ struct layout_line_store {
 #define LAYOUT_WRITABLE_YES	1	/* found to be written when it was made, or marked so before the layout */
 #define LAYOUT_WRITABLE_LATE	2	/* not found, and written by the layout (counted once) */
 
-/*
- * What a flex container remembers of the last layout of one of its items (flex.c), so that measuring the item
- * again under the same things, or laying it out at the size it was measured at, leaves the item as the layout
- * did instead of laying out all below it again.  Valid for one pass of one tree: a layout of any box at or below
- * the item ends it (layout_memo_touch), and so does the item being changed by anything but the layout.
- */
 /* What a layout of an item made of the item's own box, for another tree to put back without laying it out. */
 struct layout_memo_out {
 	layout_unit width;
@@ -223,6 +217,15 @@ struct layout_memo_out {
 	unsigned baselines;
 };
 
+/*
+ * What a flex container remembers of the last layout of one of its items (flex.c), so that measuring the item
+ * again under the same things, or laying it out at the size it was measured at, leaves the item as the layout
+ * did instead of laying out all below it again.  Within a tree it holds for one pass (epoch): a layout of any
+ * box at or below the item ends it (layout_memo_touch), and so does the item being changed by anything but the
+ * layout.  A later tree that takes the item's box from this one keeps the record with it, and may put back what
+ * the layout made of the item (out, lead_out) when the item is given the same and is as it was (state); the
+ * record lives in the arena of the tree that made it, which the later tree holds while it holds any box of it.
+ */
 struct layout_memo {
 	/* The pass it was made in (layout_tree.memo_epoch), and whether nothing has touched the item or what is below it since. */
 	uint64_t epoch;

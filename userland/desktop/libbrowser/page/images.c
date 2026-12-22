@@ -148,6 +148,12 @@ struct page_image {
 	/* An inline svg's: the page's layout it was last looked up in (images_epoch), and whether a sweep found a box or an item that points at it. */
 	uint32_t epoch;
 	int marked;
+	/*
+	 * Whether a box may show it for something else than an <img> watched for it (a style's URL, an <object>'s data), and
+	 * whether it went on its way with the loader and has not been told as come yet (images_note_settled).
+	 */
+	int unwatched_use;
+	int arriving;
 };
 
 /*
@@ -216,7 +222,8 @@ static struct page_image *images_of_element(struct page *page, const struct dom_
 static int images_defer(struct page *page, const char *location, int mode, int policy, struct bind_window *window);
 static void images_arrived(void *context, struct net_request *request);
 static int images_on_way(const struct page_image *image);
-static void images_decode_arrived(struct page *page);
+static void images_decode_arrived(struct page *page, int marking);
+static void images_note_settled(struct page *page, int marking);
 static int images_decode(struct page *page, struct page_image *image, const unsigned char *bytes, size_t length);
 static int images_decode_later(struct page_image *image, const unsigned char *bytes, size_t length);
 static void images_worker(void *argument);
@@ -278,6 +285,9 @@ page_images_fetch_deferred(
 		for (index = 0; index < taken.count; index++) {
 			deferred = wb_vector_at(&taken, index);
 			error = images_fetch(page, deferred->location, deferred->mode, &page->origin, deferred->policy, deferred->window, &image);
+			/* A style's URL (the style thread meets no other), which no watched <img> tells the layout of. */
+			if (error == 0)
+				image->unwatched_use = 1;
 			/* One decided at once (an object URL's Blob, or a request that could not start) gets no loader's callback. */
 			if (error == 0 && image->request == NULL)
 				settled = 1;
@@ -289,6 +299,7 @@ page_images_fetch_deferred(
 	/* The page is laid out again with the images decided now (once for them all), as images_arrived does for each that comes later. */
 	if (settled) {
 		page->images_generation++;
+		page->images_whole_generation++;
 		dom_note_change(&page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
 	}
 	return 0;
@@ -310,8 +321,8 @@ page_load_images(
 	int known;
 	int error;
 
-	/* The images that came are decoded first: this layout shows them. */
-	images_decode_arrived(page);
+	/* The images that came are decoded first: this layout shows them (the marks they leave are made before its boxes). */
+	images_decode_arrived(page, 1);
 
 	/* The attributes' names, as the atoms the elements keep. */
 	src = vm_atom_from_ascii(page->heap, "src");
@@ -534,6 +545,8 @@ page_image_by_url(
 	/* The image of that location, loaded now when it is new. */
 	error = images_fetch(page, wb_buffer_string(&location), IMAGES_MODE_NONE, &page->origin, 0, NULL, &image);
 	wb_buffer_release(&location);
+	if (error == 0)
+		image->unwatched_use = 1;
 	if (error != 0 || image->failed || images_on_way(image))
 		return NULL;
 
@@ -1126,6 +1139,10 @@ images_load(
 	if (error != 0)
 		return error;
 
+	/* An <object>'s picture has no watch to tell the layout of it. */
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG)
+		known->unwatched_use = 1;
+
 	/* Succeeded: the image is in the table. */
 	return 0;
 }
@@ -1234,6 +1251,8 @@ images_fetch(
 		wb_buffer_release(&bytes);
 		if (error != 0)
 			image->failed = 1;
+		else
+			image->arriving = 1;
 	} else if (remote) {
 		/* An http or https image of a page without a loader is read at once; its response says whether the page's origin may read it. */
 		net_response_init(&response);
@@ -1512,8 +1531,7 @@ images_arrived(
 		images_origin_record(image, response->url.length != 0 ? wb_buffer_string(&response->url) : image->location, (const char *)response->headers.data, response->headers.length);
 		images_cors_check(image->page, image);
 		if (image->failed) {
-			image->page->images_generation++;
-			dom_note_change(&image->page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+			images_note_settled(image->page, 0);
 			return;
 		}
 
@@ -1542,8 +1560,7 @@ images_arrived(
 		images_cors_check(image->page, image);
 
 	/* The page is laid out again with it. */
-	image->page->images_generation++;
-	dom_note_change(&image->page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+	images_note_settled(image->page, 0);
 }
 
 /* Tells whether an image is still on its way: fetched, or come and not decoded yet (here or on the decode threads). */
@@ -1556,11 +1573,13 @@ images_on_way(
 
 /*
  * Decodes the images whose bodies came (a failure marks the image failed), all
- * at once, and lays the page out again with them (once for them all).
+ * at once, and lays the page out again with them (once for them all); marking
+ * is set for a layout that is to make its boxes after it (images_note_settled).
  */
 static void
 images_decode_arrived(
-	struct page *page)
+	struct page *page,
+	int marking)
 {
 	struct page_image *image;
 	size_t index;
@@ -1592,8 +1611,70 @@ images_decode_arrived(
 	}
 
 	/* The page is laid out again with them (once for them all). */
-	if (changed) {
-		page->images_generation++;
+	if (changed)
+		images_note_settled(page, marking);
+}
+
+/*
+ * Lays the page out again with the images that came (or failed) since the last time: the boxes of the <img>
+ * elements watched for them are made again, when those are all that may show them (the rest of the boxes may
+ * be taken from the last layout); otherwise every box is (images_whole_generation), as for any other image
+ * the layout may show without a watch.  marking is set when a layout that runs makes its boxes after this: one
+ * that made them already clears the marks when it ends, and every box is made again then.
+ */
+static void
+images_note_settled(
+	struct page *page,
+	int marking)
+{
+	struct page_image_watch *watch;
+	struct page_image *image;
+	size_t index;
+	size_t count;
+	int whole;
+
+	/* The ones that came, and whether a box may show one without an <img> watched for it. */
+	page->images_generation++;
+	count = 0;
+	whole = page->laying_out && !marking;
+	for (index = 0; index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (!image->arriving || images_on_way(image))
+			continue;
+		image->arriving = 2;
+		count++;
+		if (image->unwatched_use)
+			whole = 1;
+	}
+
+	/* The boxes of the elements watched for them; one that came for no watched element may be shown by any box. */
+	if (!whole && count != 0) {
+		for (index = 0; index < page->image_watches.count; index++) {
+			watch = *(struct page_image_watch **)wb_vector_at(&page->image_watches, index);
+			image = images_find(page, watch->location, watch->mode, &watch->requester);
+			if (image == NULL || image->arriving < 2)
+				continue;
+
+			/* An element of a frame's document is not one whose box this page's layout is made of. */
+			if (watch->element->node.document != page->document) {
+				whole = 1;
+				continue;
+			}
+			image->arriving = 3;
+			dom_note_change(&watch->element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+		}
+	}
+	for (index = 0; index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (image->arriving == 2)
+			whole = 1;
+		if (image->arriving >= 2)
+			image->arriving = 0;
+	}
+
+	/* An image no watch told of (or none known to have come): every box that shows one is made again. */
+	if (whole || count == 0) {
+		page->images_whole_generation++;
 		dom_note_change(&page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
 	}
 }
@@ -2008,6 +2089,7 @@ page_canvas_changed(
 
 	/* A bitmap that came or changed size: laid out again, as an image that arrived. */
 	page->images_generation++;
+	page->images_whole_generation++;
 	page->canvas_generation++;
 	dom_note_change(&page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
 }
@@ -2161,7 +2243,7 @@ page_images_checkpoint(
 	int error;
 
 	/* The images that came are decoded first, so that their events fire now. */
-	images_decode_arrived(page);
+	images_decode_arrived(page, 0);
 
 	/* Each watched element whose image is done, taken off the list before its listeners run. */
 	index = 0;

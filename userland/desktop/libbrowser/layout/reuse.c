@@ -627,6 +627,32 @@ reuse_allowed(
 }
 
 /*
+ * Tells whether a box of the previous tree was made a block by the flex or grid container it was an item of (its
+ * parent there), when it would be no block of the same kind under the parent it is to go under: an inline box, an
+ * inline-level one (it was made no atomic inline) or a float (it was made to stop floating).  A flex container
+ * makes the items it is given blocks again (box_flex_items); a block does not undo what one made.
+ */
+static int
+reuse_item_blockified(
+	const struct layout_box *box,
+	const struct layout_box *parent)
+{
+	int was;
+	int display;
+
+	if (box->parent == NULL)
+		return 0;
+	was = box->parent->style->display;
+	if (was != CSS_DISPLAY_FLEX && was != CSS_DISPLAY_INLINE_FLEX && was != CSS_DISPLAY_GRID && was != CSS_DISPLAY_INLINE_GRID)
+		return 0;
+	if (parent->style->display == CSS_DISPLAY_FLEX || parent->style->display == CSS_DISPLAY_INLINE_FLEX)
+		return 0;
+	display = box->style->display;
+	return display == CSS_DISPLAY_INLINE || display == CSS_DISPLAY_INLINE_BLOCK || display == CSS_DISPLAY_INLINE_TABLE ||
+	    display == CSS_DISPLAY_INLINE_FLEX || display == CSS_DISPLAY_INLINE_GRID || box->style->float_side != CSS_FLOAT_NONE;
+}
+
+/*
  * Takes the box of an element from the previous tree when it can: when the
  * box and all it holds is plain flow, nothing changed under the element, the
  * style engine still has the style of the element as it computed it, and the
@@ -679,6 +705,10 @@ layout_reuse_take(
 	if (!box->reuse_recorded || !(box->reuse_plain || (reuse_whole(box) && tree->reuse_sealed_ok)) || box->kind != LAYOUT_BLOCK || box->out_of_flow || box->replaced)
 		return NULL;
 	if (box->style->animation_name != NULL)
+		return NULL;
+
+	/* An item its flex or grid container made a block of is not one under a parent that is no flex container. */
+	if (reuse_item_blockified(box, parent))
 		return NULL;
 
 	/* The style is as it was when the box was made. */

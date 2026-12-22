@@ -1638,7 +1638,7 @@ page_layout_run(
 	/* What it was made with (the images the work saw, not the ones its lend decided after it), for the next one to take content from it. */
 	page->reuse_engine = page->css;
 	page->reuse_gathered = page->gathered;
-	page->reuse_images = page->laid_out_images;
+	page->reuse_images_whole = page->laid_out_images_whole;
 	page->reuse_fonts = page->laid_out_fonts;
 	page->reuse_visits = page->visits_generation;
 	page->reuse_transition = page->transition_generation;
@@ -1824,6 +1824,7 @@ page_layout_work(
 	/* Builds and lays out the box tree, the images found by their elements (the ones there are now), with the styles gathered last. */
 	previous = page_layout_previous(page);
 	page->laid_out_images = page->images_generation;
+	page->laid_out_images_whole = page->images_whole_generation;
 	page->laid_out_gathered = page->gathered;
 	css_engine_set_container_lookup(page->css, page_container_size, page);
 	css_engine_container_lookups_clear(page->css);
@@ -1979,7 +1980,7 @@ page_layout_gate(
 		return 0;
 	if (page->css != page->reuse_engine || page->gathered != page->reuse_gathered)
 		return 0;
-	if (page->images_generation != page->reuse_images || page->fonts_generation != page->reuse_fonts)
+	if (page->images_whole_generation != page->reuse_images_whole || page->fonts_generation != page->reuse_fonts)
 		return 0;
 	if (page->visits_generation != page->reuse_visits || page->transition_generation != page->reuse_transition)
 		return 0;
@@ -2040,7 +2041,7 @@ page_layout_previous(
 		return NULL;
 	if (page->css != page->reuse_engine || page->gathered != page->reuse_gathered)
 		return NULL;
-	if (page->images_generation != page->reuse_images || page->fonts_generation != page->reuse_fonts)
+	if (page->images_whole_generation != page->reuse_images_whole || page->fonts_generation != page->reuse_fonts)
 		return NULL;
 	if (page->visits_generation != page->reuse_visits || page->transition_on || page->transition_generation != page->reuse_transition)
 		return NULL;

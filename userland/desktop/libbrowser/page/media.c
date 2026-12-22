@@ -2432,6 +2432,7 @@ media_picture_done(
 	if (media->sized) {
 		media->sized = 0;
 		media->page->images_generation++;
+		media->page->images_whole_generation++;
 		dom_note_change(&media->page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
 	}
 
@@ -2736,6 +2737,7 @@ media_present(
 	if (media->sized) {
 		media->sized = 0;
 		media->page->images_generation++;
+		media->page->images_whole_generation++;
 		dom_note_change(&media->page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
 		changed = 1;
 	}

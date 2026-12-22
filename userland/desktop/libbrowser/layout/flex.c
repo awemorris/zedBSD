@@ -812,9 +812,14 @@ flex_pack_differ(
 	abort();
 }
 
-/* Takes what a layout made of an item's own box. */
+/*
+ * Takes what a layout made of an item's own box.  Its baselines (a walk of all in it, for its last one) are
+ * taken only when a later tree may put the item back: when the tree records its layouts for a later one, and
+ * the item's own layout was recorded; otherwise they are not looked for, and the record is not put back.
+ */
 static void
 flex_memo_out_take(
+	const struct layout_tree *tree,
 	const struct layout_box *child,
 	struct layout_memo_out *out)
 {
@@ -825,7 +830,13 @@ flex_memo_out_take(
 	memcpy(out->padding, child->padding, sizeof(out->padding));
 	out->collapsed_top = child->collapsed_top;
 	out->collapsed_bottom = child->collapsed_bottom;
-	out->baselines = layout_inner_baselines(child, &out->first_baseline, &out->last_baseline);
+	if (tree->cached && child->reuse_recorded) {
+		out->baselines = layout_inner_baselines(child, &out->first_baseline, &out->last_baseline);
+	} else {
+		out->baselines = 0;
+		out->first_baseline = 0;
+		out->last_baseline = 0;
+	}
 }
 
 /* Puts back what a layout made of an item's own box. */
@@ -934,7 +945,7 @@ flex_item_layout(
 				out = &record->lead_out;
 				want = record->lead_state;
 			}
-			if (out != NULL) {
+			if (out != NULL && (out->baselines & 4U) != 0U) {
 				flex_memo_out_apply(child, out);
 				if (flex_memo_state(child) == want && !(tidy && flex_item_tidy(child) != 0)) {
 					record->applied = out;
@@ -1022,7 +1033,7 @@ flex_item_layout(
 	record->neutral = 0;
 
 	/* What the layout made of the item's own box, and, for the lead one of a row, as the layout before the last. */
-	flex_memo_out_take(child, &record->out);
+	flex_memo_out_take(tree, child, &record->out);
 	record->stale = 0;
 	record->applied = &record->out;
 	if (!was_valid)
