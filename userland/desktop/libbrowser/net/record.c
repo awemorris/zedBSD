@@ -13,8 +13,11 @@
  * once, groups the numbers of one request (the same method, the same hash
  * of the body and the same URL) in the order of the file, and answers the
  * n-th ask of a request with the n-th number of its group (the last one
- * again when the group is used up).  A request that is not in the index is
- * answered with a 404.  The groups are found by a linear search over a
+ * again when the group is used up).  A request whose body is not the one
+ * recorded (a body that carries a time, for one) is answered from a group
+ * of the same method and URL instead, the first one in the file that is
+ * not used up; a request that is not in the index even so is answered
+ * with a 404.  The groups are found by a linear search over a
  * hash of the key: a recording has some thousands of requests at most.
  */
 
@@ -79,6 +82,8 @@ static void record_load_table(void *argument);
 static void record_read_index(const unsigned char *text, size_t length);
 static int record_add_line(const unsigned char *line, size_t length);
 static int record_add_number(const unsigned char *key, size_t key_length, unsigned long number);
+static struct record_group *record_find_near(const char *method, const char *url);
+static int record_same_request(const struct record_group *group, const char *method, size_t method_length, const char *url, size_t url_length);
 static void record_body_text(const char *method, const unsigned char *body, size_t body_length, char *text);
 static int record_has_break(const char *text);
 static void record_report_write(int error);
@@ -312,8 +317,10 @@ net_record_body(
  * Answers a request from the recording.
  *
  * The raw response of the request's next recorded exchange is appended to
- * raw (the last one again once they are all used); a request that was not
- * recorded gets a 404 and is said on the standard error.  Returns 0,
+ * raw (the last one again once they are all used), or of one of the same
+ * method and URL when the body is not the recorded one (said on the
+ * standard error); a request that was not recorded gets a 404 and is said
+ * on the standard error.  Returns 0,
  * ENOENT when the engine does not replay, ENOMEM, or EIO for a recorded
  * file that cannot be read.
  */
@@ -336,6 +343,7 @@ net_record_replay(
 	size_t index;
 	int replaying;
 	int found;
+	int near;
 	int error;
 
 	/* Only when the engine replays. */
@@ -383,6 +391,16 @@ net_record_replay(
 		break;
 	}
 
+	/* A body that is not the recorded one is answered as the same method and URL were. */
+	near = 0;
+	if (!found) {
+		group = record_find_near(method_text, url);
+		if (group != NULL) {
+			found = 1;
+			near = 1;
+		}
+	}
+
 	/* The next number of the group, the last one again when they are used up. */
 	if (found) {
 		position = group->used;
@@ -415,6 +433,8 @@ net_record_replay(
 	if (error != 0)
 		return EIO;
 	wb_stats_add(WB_STAT_NET_REPLAY_HITS_COUNT, 1);
+	if (near)
+		fprintf(stderr, "net: replay by URL %s %s (%04lu)\n", method_text, url, number);
 
 	/* Succeeded: the recorded response is the answer. */
 	return 0;
@@ -652,6 +672,81 @@ record_add_number(
 
 	/* Succeeded: the number is in the group. */
 	return 0;
+}
+
+/*
+ * Finds a group of the same method and URL whatever the hash of its body,
+ * for a request whose body was not recorded: the first one in the order of
+ * the index that is not used up, or else the first one.  Returns NULL when
+ * the index has no such group.  Called under the lock.
+ */
+static struct record_group *
+record_find_near(
+	const char *method,
+	const char *url)
+{
+	struct record_group *first;
+	struct record_group *group;
+	size_t method_length;
+	size_t url_length;
+	size_t index;
+	int same;
+
+	/* Each group, in the order of the index. */
+	method_length = strlen(method);
+	url_length = strlen(url);
+	first = NULL;
+	for (index = 0; index < record_group_count; index++) {
+		group = &record_groups[index];
+		same = record_same_request(group, method, method_length, url, url_length);
+		if (!same)
+			continue;
+		if (group->used < group->count)
+			return group;
+		if (first == NULL)
+			first = group;
+	}
+
+	/* All used up: the first one answers again, or there is none. */
+	return first;
+}
+
+/* Tells whether a group's key (method, hash and URL, separated by tabs) has the method and the URL given. */
+static int
+record_same_request(
+	const struct record_group *group,
+	const char *method,
+	size_t method_length,
+	const char *url,
+	size_t url_length)
+{
+	const char *hash;
+	const char *tab;
+	size_t rest;
+
+	/* The method, and the tab after it. */
+	if (group->key_length <= method_length + 1U)
+		return 0;
+	if (memcmp(group->key, method, method_length) != 0)
+		return 0;
+	if (group->key[method_length] != '\t')
+		return 0;
+
+	/* The hash, which ends at the next tab. */
+	hash = group->key + method_length + 1U;
+	rest = group->key_length - method_length - 1U;
+	tab = memchr(hash, '\t', rest);
+	if (tab == NULL)
+		return 0;
+
+	/* The URL, the rest of the key. */
+	rest = group->key_length - (size_t)(tab + 1 - group->key);
+	if (rest != url_length)
+		return 0;
+	if (memcmp(tab + 1, url, url_length) != 0)
+		return 0;
+
+	return 1;
 }
 
 /*
