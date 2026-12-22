@@ -104,6 +104,7 @@ static int input_compare_stops(const struct input_stop *left, const struct input
 static int input_order(struct page *page, struct dom_document *document, struct input_stop *stops, size_t *count, int depth);
 static int input_scope_order(struct page *page, struct layout_tree *tree, struct dom_node *scope, struct input_stop *stops, size_t *count, int depth, int nesting);
 static int input_activate_control(struct page *page, struct dom_element *element, struct wb_buffer *href, int *found);
+static int input_click_activate(struct page *page, struct dom_element *element, struct wb_buffer *href, int *found, int *activated);
 static int input_element_at(struct page *page, int x, int y, int deep, int make, struct dom_node **target, int *blank);
 static int input_mouse_event_at(struct page *page, struct dom_node *target, const char *type, const struct page_pointer *pointer, int *canceled);
 static void input_mouse_place(struct page *page, struct dom_node *target, const struct page_pointer *pointer, struct bind_mouse *mouse);
@@ -1414,8 +1415,47 @@ input_click_control(
 	if (handled)
 		return 0;
 
-	/* Its activation as a control (nothing for another element). */
-	error = page_activate_control(page, (struct dom_element *)node, 0, href, found, activated);
+	/* Its activation as a control, or that of the button it is in (nothing for another element). */
+	error = input_click_activate(page, (struct dom_element *)node, href, found, activated);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the control is activated. */
+	return 0;
+}
+
+/*
+ * Carries out the activation of the form control a click on an element
+ * takes (page_activate_control): the element's own when it is a control,
+ * or else that of the nearest button or input around it in the path of
+ * the click, unless a link is nearer.  The control is held while the
+ * listeners of its activation run.
+ */
+static int
+input_click_activate(
+	struct page *page,
+	struct dom_element *element,
+	struct wb_buffer *href,
+	int *found,
+	int *activated)
+{
+	struct dom_element *control;
+	int error;
+
+	/* The element, or the control around it that the click activates (a link is not a control). */
+	control = element;
+	if (dom_control_kind(element) == DOM_CONTROL_NONE) {
+		control = bind_click_activator(&element->node);
+		if (control == NULL || dom_control_kind(control) == DOM_CONTROL_NONE)
+			control = element;
+	}
+
+	/* Its activation. */
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&control);
+	if (error != 0)
+		return error;
+	error = page_activate_control(page, control, 0, href, found, activated);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&control);
 	if (error != 0)
 		return error;
 
@@ -1467,7 +1507,7 @@ input_click_follow(
 	/* A form control in an iframe's document does what it does there (a submission navigates that document's window). */
 	if (target->document != page->document) {
 		wb_buffer_init(&href);
-		error = page_activate_control(page, (struct dom_element *)target, 0, &href, &found, &activated);
+		error = input_click_activate(page, (struct dom_element *)target, &href, &found, &activated);
 		wb_buffer_release(&href);
 		if (error != 0 || activated)
 			return error;
