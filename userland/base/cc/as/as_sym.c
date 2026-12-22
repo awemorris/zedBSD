@@ -73,6 +73,7 @@ static int as_parse_mul(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr
 static int as_parse_unary(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
 static int as_parse_primary(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *out);
 static int as_combine(struct as_ctx *ctx, int op, const struct as_expr *left, const struct as_expr *right, struct as_expr *out);
+static void as_fold_layout_difference(const struct as_ctx *ctx, const struct as_expr *left, const struct as_expr *right, struct as_expr *result);
 static int as_eval_final(struct as_ctx *ctx, const struct as_expr *in, struct as_expr *out, const struct zc_loc *loc);
 static int as_resolve_equated(struct as_ctx *ctx, uint32_t symbol, uint32_t *target, int64_t *offset, unsigned depth);
 static int as_finish_equates(struct as_ctx *ctx);
@@ -86,6 +87,7 @@ static int as_write_data_constant(struct as_ctx *ctx, const struct as_pending_fi
 static void as_relocate_symbol(struct as_ctx *ctx, uint32_t section, const struct as_fixup *fixup, const struct as_symbol *symbol, int64_t addend);
 static void as_emit_relocation(struct as_ctx *ctx, uint32_t section, const struct as_fixup *fixup, uint32_t symbol, int64_t addend);
 static int as_symbol_is_local_definition(const struct as_symbol *symbol);
+static int as_relax_fits(struct as_ctx *ctx, const struct as_relax_seen *seen);
 static int as_symbol_in_tls_section(const struct as_ctx *ctx, const struct as_symbol *symbol);
 
 /*
@@ -239,6 +241,104 @@ as_finish(
 	return 0;
 }
 
+/*
+ * Ends a trial pass of a CPU with may_relax.
+ */
+void
+as_relax_check(
+	struct as_ctx *ctx)
+{
+	struct as_relax_state *state;
+	struct as_relax_item_state *item;
+	const struct as_relax_seen *seen;
+	size_t count;
+	size_t index;
+	int pass_failed;
+	int fits;
+
+	state = ctx->relax;
+	if (state == NULL)
+		zc_internal_error(__FILE__, __LINE__, "relax check without relax state");
+
+	/* A pass that met errors may have skipped the items of the statements that failed. */
+	pass_failed = (ctx->diag->error_count != ctx->errors_before);
+	if (pass_failed)
+		state->had_errors = 1;
+
+	/* Every pass asks for the same items in the same order, so a different number is a bug of the CPU's encoder. */
+	count = ctx->relax_seen.count;
+	if (state->items_known && count != state->items.count && !state->had_errors)
+		zc_internal_error(__FILE__, __LINE__, "the number of relax items changed between passes");
+	state->items_known = 1;
+
+	/* Makes long every short item that does not reach in this pass's layout; an item once long stays long. */
+	for (index = 0;
+	     index < count && index < state->items.count;
+	     index++) {
+		item = zc_vec_at(&state->items, index);
+		if (item->long_form)
+			continue;
+		seen = zc_vec_at(&ctx->relax_seen, index);
+		fits = as_relax_fits(ctx, seen);
+		if (fits)
+			continue;
+		item->long_form = 1;
+		state->changed = 1;
+	}
+}
+
+/* Tells whether the short form of one relax item reaches in the layout of the pass that is ending. */
+static int
+as_relax_fits(
+	struct as_ctx *ctx,
+	const struct as_relax_seen *seen)
+{
+	struct as_expr value;
+	const struct as_symbol *symbol;
+	unsigned long errors_before;
+	int64_t target;
+	int64_t delta;
+	int local_definition;
+	int status;
+
+	/* Works the expression out as it will be at the end; one that cannot be worked out is not short. */
+	errors_before = ctx->diag->error_count;
+	status = as_eval_final(ctx, &seen->request.expr, &value, &seen->loc);
+	ctx->diag->error_count = errors_before;
+	if (status != 0)
+		return 0;
+
+	/* An immediate is short when it ends up a constant that fits a signed byte. */
+	if (seen->request.kind == AS_RELAX_IMM8) {
+		if (value.symbol != 0 || value.minus_symbol != 0 || value.modifier != 0)
+			return 0;
+		if (value.value < -128 || value.value > 127)
+			return 0;
+		return 1;
+	}
+
+	/* A branch is short only to a label of this section that cannot be replaced at link time, and near enough. */
+	if (seen->request.kind != AS_RELAX_BRANCH8)
+		zc_internal_error(__FILE__, __LINE__, "bad kind of relax item");
+	if (value.symbol == 0 || value.minus_symbol != 0 || value.modifier != 0)
+		return 0;
+	symbol = as_symbol_get(ctx, value.symbol);
+	if (!symbol->defined || symbol->section != seen->section)
+		return 0;
+	local_definition = as_symbol_is_local_definition(symbol);
+	if (!local_definition)
+		return 0;
+
+	/* The distance is counted from the end of the short form. */
+	target = (int64_t)(symbol->value + (uint64_t)value.value);
+	delta = target - (int64_t)(seen->start + seen->request.short_length);
+	if (delta < -128 || delta > 127)
+		return 0;
+
+	/* Succeeded: the short form reaches. */
+	return 1;
+}
+
 /* Returns the symbol with the given id (from 1). */
 static struct as_symbol *
 as_symbol_get(
@@ -265,6 +365,7 @@ as_expr_constant(
 	out->value = value;
 	out->is_constant = 1;
 	out->modifier = 0;
+	out->layout_constant = 0;
 }
 
 /* Reports an expression that is not "symbol plus constant" or "symbol minus symbol". */
@@ -528,6 +629,9 @@ as_parse_unary_depth(
 		as_expr_constant(out, operand.value == 0);
 	}
 
+	/* A value worked out from a distance between labels is still one. */
+	out->layout_constant = operand.layout_constant;
+
 	/* Succeeded: the value of the operator applied. */
 	return 0;
 }
@@ -633,6 +737,7 @@ as_parse_name(
 	    symbol->section == ZC_OBJ_ABS &&
 	    !symbol->equated) {
 		as_expr_constant(out, (int64_t)symbol->value);
+		out->layout_constant = symbol->layout_constant;
 		return 0;
 	}
 
@@ -863,6 +968,10 @@ as_combine(
 		status = as_combine_constants(ctx, op, left->value, right->value, out);
 		if (status != 0)
 			return -1;
+
+		/* The result depends on the layout when either operand does. */
+		if (left->layout_constant || right->layout_constant)
+			out->layout_constant = 1;
 		return 0;
 	}
 
@@ -911,15 +1020,52 @@ as_combine(
 	result.value = (int64_t)((uint64_t)left->value - (uint64_t)right->value);
 	result.is_constant = 0;
 	result.modifier = 0;
+	result.layout_constant = 0;
 	if (left->symbol == right->symbol) {
 		result.symbol = 0;
 		result.minus_symbol = 0;
 		result.is_constant = 1;
+	} else {
+		/* Two labels already placed in one section are a known distance apart, so the difference is that constant now. */
+		as_fold_layout_difference(ctx, left, right, &result);
 	}
 
 	/* Succeeded: the difference. */
 	*out = result;
 	return 0;
+}
+
+/* Turns "left - right" into a layout constant when both labels are already placed in one section; leaves result alone otherwise. */
+static void
+as_fold_layout_difference(
+	const struct as_ctx *ctx,
+	const struct as_expr *left,
+	const struct as_expr *right,
+	struct as_expr *result)
+{
+	const struct as_symbol *plus;
+	const struct as_symbol *minus;
+
+	/* A symbol set to an expression has no place until the end, and an absolute symbol has none at all. */
+	plus = as_symbol_get(ctx, left->symbol);
+	minus = as_symbol_get(ctx, right->symbol);
+	if (!plus->defined || !minus->defined)
+		return;
+	if (plus->equated || minus->equated)
+		return;
+
+	/* Only labels of an ordinary section have a distance. */
+	if (plus->section == ZC_OBJ_ABS || plus->section == ZC_OBJ_UNDEF || plus->section == ZC_OBJ_COMMON)
+		return;
+	if (plus->section != minus->section)
+		return;
+
+	/* The distance, with the constants that were added to each label. */
+	result->symbol = 0;
+	result->minus_symbol = 0;
+	result->value = (int64_t)((uint64_t)left->value - (uint64_t)right->value + plus->value - minus->value);
+	result->is_constant = 1;
+	result->layout_constant = 1;
 }
 
 /* Evaluates an expression at the end of the source: equated symbols replaced, constants folded, same-section differences folded. */

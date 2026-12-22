@@ -656,7 +656,9 @@ const struct as_target_ops i386_as_target_ops = {
 	i386_as_modifier,
 	i386_as_directive,
 	i386_as_data_reloc,
-	i386_as_fill_code
+	i386_as_fill_code,
+	0,
+	NULL
 };
 
 /*

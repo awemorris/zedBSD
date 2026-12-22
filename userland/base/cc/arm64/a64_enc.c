@@ -1015,7 +1015,9 @@ const struct as_target_ops a64_as_target_ops = {
 	a64_as_modifier,
 	a64_as_directive,
 	a64_as_data_reloc,
-	a64_as_fill_code
+	a64_as_fill_code,
+	0,
+	NULL
 };
 
 static const struct a64_form *a64_find_form(const struct a64_asm_inst *inst, const char *mnemonic, unsigned *condition);

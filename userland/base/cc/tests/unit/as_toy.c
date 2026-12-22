@@ -14,6 +14,13 @@
  * one byte, and .toystate value [, slot] adds the value to a state slot
  * (slot 0 unless named) and writes the new low byte of the slot.  The target
  * knows one modifier, spelled TOY, for the tests of modifiers.
+ * .toyconst expression writes two bytes that tell what the core made of the
+ * expression: 0, 1 or 2 (not constant, constant, constant that is a
+ * distance between labels) and the low byte of its value.
+ *
+ * A second table, as_toy_relax_ops, is the same target with may_relax and
+ * two instructions that have a short and a long form, for the tests of the
+ * passes: t.br and t.imm.  It pads code with 0xDD through fill_code_at.
  */
 
 #include <stdint.h>
@@ -35,6 +42,7 @@
 #define TOY_RELOC_DATA64	113U
 #define TOY_RELOC_PC32		114U
 #define TOY_RELOC_PC64		115U
+#define TOY_RELOC_REL8		116U
 
 /* The number of the one modifier the toy target knows, spelled TOY. */
 #define TOY_MODIFIER		7U
@@ -45,7 +53,10 @@ static unsigned toy_modifier(const char *name);
 static int toy_directive(struct as_ctx *ctx, const char *name, struct as_lexer *lex);
 static uint32_t toy_data_reloc(unsigned size, int pc_relative, unsigned modifier);
 static int toy_fill_code(unsigned char *out, size_t size);
+static int toy_fill_code_at(struct as_ctx *ctx, unsigned char *out, size_t size);
 static int toy_emit_with_fixup(struct as_ctx *ctx, struct as_lexer *lex, unsigned size, uint32_t type, int pc_relative, unsigned flags);
+static void toy_emit_expr_fixup(struct as_ctx *ctx, struct as_expr *expr, unsigned size, uint32_t type, int pc_relative, unsigned flags);
+static int toy_relaxing_instruction(struct as_ctx *ctx, const char *mnemonic, struct as_lexer *lex);
 
 /*
  * The toy target's operations; it borrows the x86_64 description for the
@@ -63,7 +74,26 @@ const struct as_target_ops as_toy_ops = {
 	toy_modifier,
 	toy_directive,
 	toy_data_reloc,
-	toy_fill_code
+	toy_fill_code,
+	0,
+	NULL
+};
+
+/*
+ * The toy target with passes: the same functions, may_relax, and code
+ * padding that sees the assembly (0xDD instead of 0xCC).
+ */
+const struct as_target_ops as_toy_relax_ops = {
+	&zc_target_x86_64,
+	"#",
+	toy_instruction,
+	toy_apply_fixup,
+	toy_modifier,
+	toy_directive,
+	toy_data_reloc,
+	toy_fill_code,
+	1,
+	toy_fill_code_at
 };
 
 /* Writes size zero bytes and asks for a fixup of them from the expression that follows. */
@@ -76,9 +106,7 @@ toy_emit_with_fixup(
 	int pc_relative,
 	unsigned flags)
 {
-	struct as_fixup fixup;
 	struct as_expr expr;
-	unsigned char zeros[8];
 	int status;
 
 	/* Reads the operand. */
@@ -86,21 +114,93 @@ toy_emit_with_fixup(
 	if (status != 0)
 		return -1;
 
-	/* A PC-relative field counts from the end of the 4-byte field, so the addend is lower by 4; a field that holds a difference has no bias. */
+	/* Writes the field and asks for its fixup. */
+	toy_emit_expr_fixup(ctx, &expr, size, type, pc_relative, flags);
+
+	/* Succeeded: the instruction is written. */
+	return 0;
+}
+
+/* Writes size zero bytes and asks for a fixup of them from an expression already read. */
+static void
+toy_emit_expr_fixup(
+	struct as_ctx *ctx,
+	struct as_expr *expr,
+	unsigned size,
+	uint32_t type,
+	int pc_relative,
+	unsigned flags)
+{
+	struct as_fixup fixup;
+	unsigned char zeros[8];
+
+	/* A PC-relative field counts from the end of the field, so the addend is lower by its size; a field that holds a difference has no bias. */
 	if (pc_relative && (flags & AS_FIXUP_DIFFERENCE) == 0)
-		expr.value -= 4;
+		expr->value -= size;
 
 	/* Asks for the fixup at the place of the bytes, and writes the bytes as zeros. */
 	memset(zeros, 0, sizeof(zeros));
 	memset(&fixup, 0, sizeof(fixup));
 	fixup.offset = as_offset(ctx);
 	fixup.reloc_type = type;
-	fixup.expr = expr;
+	fixup.expr = *expr;
 	fixup.pc_relative = pc_relative;
 	fixup.size = size;
 	fixup.flags = flags;
 	as_emit_bytes(ctx, zeros, size);
 	as_add_fixup(ctx, &fixup);
+}
+
+/* Encodes t.br and t.imm, which have a short and a long form that the core chooses: 0, or -1 after a diagnostic; 1 when the mnemonic is not one of them. */
+static int
+toy_relaxing_instruction(
+	struct as_ctx *ctx,
+	const char *mnemonic,
+	struct as_lexer *lex)
+{
+	struct as_relax_request request;
+	struct as_expr expr;
+	unsigned char opcode;
+	int branch;
+	int is_short;
+	int status;
+
+	/* Which of the two it is. */
+	branch = (strcmp(mnemonic, "t.br") == 0);
+	if (!branch && strcmp(mnemonic, "t.imm") != 0)
+		return 1;
+
+	/* Reads the operand and asks the core which form to write. */
+	status = as_parse_expr(ctx, lex, &expr);
+	if (status != 0)
+		return -1;
+	memset(&request, 0, sizeof(request));
+	request.kind = AS_RELAX_IMM8;
+	if (branch) {
+		request.kind = AS_RELAX_BRANCH8;
+		request.short_length = 2;
+	}
+	request.expr = expr;
+	is_short = as_relax_item(ctx, &request);
+
+	/* The branch is 0xB0 and a signed byte, or 0xB1 and a 32-bit field; the immediate is 0xB2 and a byte, or 0xB3 and a 32-bit field. */
+	if (branch && is_short) {
+		opcode = 0xb0;
+		as_emit_bytes(ctx, &opcode, 1);
+		toy_emit_expr_fixup(ctx, &expr, 1, TOY_RELOC_REL8, 1, 0);
+	} else if (branch) {
+		opcode = 0xb1;
+		as_emit_bytes(ctx, &opcode, 1);
+		toy_emit_expr_fixup(ctx, &expr, 4, TOY_RELOC_REL32, 1, 0);
+	} else if (is_short) {
+		opcode = 0xb2;
+		as_emit_bytes(ctx, &opcode, 1);
+		toy_emit_expr_fixup(ctx, &expr, 1, TOY_RELOC_ABS8, 0, 0);
+	} else {
+		opcode = 0xb3;
+		as_emit_bytes(ctx, &opcode, 1);
+		toy_emit_expr_fixup(ctx, &expr, 4, TOY_RELOC_ABS32, 0, 0);
+	}
 
 	/* Succeeded: the instruction is written. */
 	return 0;
@@ -123,6 +223,13 @@ toy_instruction(
 		zero = 0;
 		as_emit_bytes(ctx, &zero, 1);
 		return 0;
+	}
+
+	/* The instructions with a short and a long form exist only where the core runs passes. */
+	if (ctx->ops->may_relax) {
+		status = toy_relaxing_instruction(ctx, mnemonic, lex);
+		if (status <= 0)
+			return status;
 	}
 
 	/* The other instructions write a field and a fixup of an operand. */
@@ -195,6 +302,7 @@ toy_apply_fixup(
 	signed_only = 0;
 	switch (fixup->reloc_type) {
 	case TOY_RELOC_REL32:
+	case TOY_RELOC_REL8:
 	case TOY_RELOC_PC32:
 	case TOY_RELOC_PC64:
 		signed_only = 1;
@@ -308,6 +416,23 @@ toy_directive(
 		return 1;
 	}
 
+	/* .toyconst value writes what the core made of the value: 0 for a symbol, 1 for a constant, 2 for a distance between labels, then its low byte. */
+	different = strcmp(name, "toyconst");
+	if (different == 0) {
+		status = as_parse_expr(ctx, lex, &value_expr);
+		if (status != 0)
+			return -1;
+		byte = 0;
+		if (value_expr.is_constant)
+			byte = 1;
+		if (value_expr.is_constant && value_expr.layout_constant)
+			byte = 2;
+		as_emit_bytes(ctx, &byte, 1);
+		byte = (unsigned char)value_expr.value;
+		as_emit_bytes(ctx, &byte, 1);
+		return 1;
+	}
+
 	/* Any other directive is not the toy target's. */
 	return 0;
 }
@@ -354,6 +479,22 @@ toy_fill_code(
 {
 	/* Every padding byte is the same one-byte no-op of the toy target. */
 	memset(out, 0xcc, size);
+
+	/* Succeeded: any size can be filled. */
+	return 0;
+}
+
+/* Fills code padding with 0xDD: the padding of the table with passes. */
+static int
+toy_fill_code_at(
+	struct as_ctx *ctx,
+	unsigned char *out,
+	size_t size)
+{
+	ZC_UNUSED_PARAMETER(ctx);
+
+	/* Every padding byte is the same one-byte no-op of this table. */
+	memset(out, 0xdd, size);
 
 	/* Succeeded: any size can be filled. */
 	return 0;

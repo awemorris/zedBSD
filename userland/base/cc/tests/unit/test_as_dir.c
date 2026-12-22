@@ -1028,6 +1028,121 @@ test_dir_space(void)
 	expect_failure(".data\n.zero\n", "expected an expression");
 }
 
+/* Checks dir org. */
+static void
+test_dir_org(void)
+{
+	static const unsigned char gap[] = { 1, 0, 0, 0, 2 };
+	static const unsigned char filled[] = { 1, 0x7f, 0x7f };
+	static const unsigned char same[] = { 1, 2 };
+	static const unsigned char code[] = { 0, 0, 0 };
+	static const unsigned char code_filled[] = { 0, 0x90, 0x90 };
+	static const unsigned char distance[] = { 1, 2, 0, 0, 0, 0, 9 };
+	struct run result;
+
+	/* The gap is zeros unless a fill byte is given, and an offset where the location already is changes nothing. */
+	expect_toy_bytes(".data\n.byte 1\n.org 4\n.byte 2\n", ".data", gap, sizeof(gap));
+	expect_toy_bytes(".data\n.byte 1\n.org 3, 0x7f\n", ".data", filled, sizeof(filled));
+	expect_toy_bytes(".data\n.byte 1\n.org 1\n.byte 2\n", ".data", same, sizeof(same));
+
+	/* In code the gap is not no-ops: the toy target's no-op would be 0xCC. */
+	expect_toy_bytes(".text\nt.nop\n.org 3\n", ".text", code, sizeof(code));
+	expect_toy_bytes(".text\nt.nop\n.org 3, 0x90\n", ".text", code_filled, sizeof(code_filled));
+
+	/* The offset may be worked out from a distance between labels. */
+	expect_toy_bytes(".data\na: .byte 1\n.byte 2\nb: .org 8-(b-a)\n.byte 9\n", ".data", distance, sizeof(distance));
+
+	/* In a section with no contents the offset only counts. */
+	run_toy(&result, ".bss\n.org 100\n.zero 4\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(run_section(&result, ".bss")->size, 104);
+	CHECK_U64(run_section(&result, ".bss")->data.length, 0);
+	run_free(&result);
+
+	/* Faulty forms. */
+	expect_failure(".data\n.byte 1,2,3\n.org 2\n", "cannot move backwards");
+	expect_failure(".bss\n.zero 8\n.org 4\n", "cannot move backwards");
+	expect_failure(".data\n.org -1\n", "cannot move backwards");
+	expect_failure(".data\n.org foo\n", "constant");
+	expect_failure(".data\n.org 0x40000001\n", "too far");
+	expect_failure(".data\n.org\n", "expected an expression");
+}
+
+/* Checks dir fill. */
+static void
+test_dir_fill(void)
+{
+	static const unsigned char plain[] = { 0, 0, 0 };
+	static const unsigned char bytes[] = { 0xab, 0xab, 0xab };
+	static const unsigned char two[] = { 0x34, 0x12, 0x34, 0x12 };
+	static const unsigned char four[] = { 0x04, 0x03, 0x02, 0x01 };
+	static const unsigned char eight[] = { 0x04, 0x03, 0x02, 0x01, 0, 0, 0, 0 };
+	static const unsigned char eight_high[] = { 0x88, 0x77, 0x66, 0x55, 0, 0, 0, 0 };
+	static const unsigned char two_big[] = { 0x12, 0x34 };
+	static const unsigned char eight_big[] = { 0, 0, 0, 0, 0x01, 0x02, 0x03, 0x04 };
+	static const unsigned char distance[] = { 1, 7, 7, 7, 7 };
+	static const unsigned char start[] = { 0, 0xee, 0xee, 0xee, 0xee };
+	static const unsigned char many[4097] = { 0 };
+	struct run result;
+	const struct zc_obj_section *section;
+
+	/* The count alone writes zero bytes; the size and the value follow. */
+	expect_toy_bytes(".data\n.fill 3\n", ".data", plain, sizeof(plain));
+	expect_toy_bytes(".data\n.fill 3, 1, 0xab\n", ".data", bytes, sizeof(bytes));
+	expect_toy_bytes(".data\n.fill 2, 2, 0x1234\n", ".data", two, sizeof(two));
+	expect_toy_bytes(".data\n.fill 1, 4, 0x01020304\n", ".data", four, sizeof(four));
+	expect_toy_bytes(".data\n.fill 0, 4, 1\n.fill 1, 4, 0x01020304\n", ".data", four, sizeof(four));
+
+	/* A unit of more than four bytes holds a 32-bit value, and zeros above it. */
+	expect_toy_bytes(".data\n.fill 1, 8, 0x01020304\n", ".data", eight, sizeof(eight));
+	expect_toy_bytes(".data\n.fill 1, 8, 0x1122334455667788\n", ".data", eight_high, sizeof(eight_high));
+
+	/* The unit has the byte order of the target. */
+	run_cpu(&result, &zc_target_ppc32, "#", ".data\n.fill 1, 2, 0x1234\n");
+	CHECK_I64(result.status, 0);
+	expect_bytes(&result, ".data", two_big, sizeof(two_big));
+	run_free(&result);
+	run_cpu(&result, &zc_target_ppc32, "#", ".data\n.fill 1, 8, 0x01020304\n");
+	CHECK_I64(result.status, 0);
+	expect_bytes(&result, ".data", eight_big, sizeof(eight_big));
+	run_free(&result);
+
+	/* The count may be a distance between labels, as in padding to a fixed size. */
+	expect_toy_bytes(".data\na: .byte 1\nb: .fill 5-(b-a), 1, 7\n", ".data", distance, sizeof(distance));
+	expect_toy_bytes(".text\n_start: t.nop\n.fill 5-(.-_start), 1, 0xee\n", ".text", start, sizeof(start));
+
+	/* A count larger than the buffer it is written through is written whole. */
+	run_toy(&result, ".data\n.fill 4097\n");
+	CHECK_I64(result.status, 0);
+	expect_bytes(&result, ".data", many, 4097);
+	run_free(&result);
+	run_toy(&result, ".data\n.fill 1025, 4, 0\n");
+	CHECK_I64(result.status, 0);
+	section = run_section(&result, ".data");
+	CHECK(section != NULL);
+	if (section != NULL)
+		CHECK_U64(section->data.length, 4100);
+	run_free(&result);
+
+	/* In a section with no contents the units only count, and only zero fits. */
+	run_toy(&result, ".bss\n.fill 10, 4\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(run_section(&result, ".bss")->size, 40);
+	CHECK_U64(run_section(&result, ".bss")->data.length, 0);
+	run_free(&result);
+	expect_failure(".bss\n.fill 2, 1, 5\n", "non-zero data");
+
+	/* Faulty forms. */
+	expect_failure(".data\n.fill -1\n", "negative");
+	expect_failure(".data\n.fill 1, 0\n", "from 1 to 8");
+	expect_failure(".data\n.fill 1, 9\n", "from 1 to 8");
+	expect_failure(".data\n.fill foo\n", "constant");
+	expect_failure(".data\n.fill 1, 1, foo\n", "constant");
+	expect_failure(".data\n.fill 0x40000001\n", "too large");
+	expect_failure(".data\n.fill 0x20000000, 4\n", "too large");
+	expect_failure(".data\n.fill\n", "expected an expression");
+}
+
 /* Checks dir comm lcomm. */
 static void
 test_dir_comm_lcomm(void)
@@ -1331,7 +1446,7 @@ test_dir_every_directive_used(void)
 		"a: t.nop\n.type a, @function", "a: t.nop\n.size a, 1",
 		".align 2", ".p2align 2", ".balign 4",
 		".byte 1", ".short 1", ".2byte 1", ".hword 1", ".long 1", ".4byte 1", ".int 1", ".quad 1", ".8byte 1", ".word 1",
-		".zero 1", ".skip 1", ".space 1",
+		".zero 1", ".skip 1", ".space 1", ".org 0", ".fill 1",
 		".ascii \"a\"", ".asciz \"a\"", ".string \"a\"",
 		".comm c, 4", ".lcomm l, 4",
 		".set s, 1", ".equ s, 1", "s = 1",
@@ -1341,7 +1456,7 @@ test_dir_every_directive_used(void)
 		"text", "data", "bss", "rodata", "section", "pushsection", "popsection", "previous",
 		"globl", "global", "local", "weak", "hidden", "protected", "internal", "type", "size",
 		"align", "p2align", "balign", "byte", "short", "2byte", "hword", "long", "4byte", "int", "quad", "8byte", "word",
-		"zero", "skip", "space", "ascii", "asciz", "string", "comm", "lcomm", "set", "equ", "file",
+		"zero", "skip", "space", "org", "fill", "ascii", "asciz", "string", "comm", "lcomm", "set", "equ", "file",
 		"ident", "loc", "addrsig", "addrsig_sym", "cfi_startproc"
 	};
 	struct run result;
@@ -1375,7 +1490,7 @@ test_dir_every_directive_used(void)
 		if (!used)
 			printf("directive not used: %s\n", names[index]);
 	}
-	CHECK_U64(ZC_COUNTOF(names), 46);
+	CHECK_U64(ZC_COUNTOF(names), 48);
 }
 
 /*
@@ -1403,6 +1518,8 @@ main(void)
 	test_dir_section_group_forms();
 	test_dir_strings();
 	test_dir_space();
+	test_dir_org();
+	test_dir_fill();
 	test_dir_comm_lcomm();
 	test_dir_set_equ_assign();
 	test_dir_file_symbol();

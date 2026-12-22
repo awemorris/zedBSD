@@ -56,8 +56,11 @@ struct as_section_default {
 /* The max-skip value of an alignment that has no maximum. */
 #define AS_NO_MAX_SKIP (~(uint64_t)0)
 
-/* The most bytes .zero, .skip and .space may reserve in a section with contents. */
+/* The most bytes .zero, .skip, .space, .org and .fill may reserve in a section with contents. */
 #define AS_SPACE_MAX 0x40000000UL
+
+/* The largest size of one unit of .fill. */
+#define AS_FILL_UNIT_MAX 8U
 
 /* Values of as_directive_entry.argument for .section and .pushsection. */
 #define AS_SECTION_PLAIN	0U
@@ -98,6 +101,8 @@ static int as_dir_size(struct as_ctx *ctx, struct as_lexer *lex, const struct as
 static int as_dir_align(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_data(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_space(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
+static int as_dir_org(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
+static int as_dir_fill(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_string(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_incbin(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_comm(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
@@ -145,6 +150,8 @@ static const struct as_directive_entry as_directives[] = {
 	{ "zero", as_dir_space, 0 },
 	{ "skip", as_dir_space, 0 },
 	{ "space", as_dir_space, 0 },
+	{ "org", as_dir_org, 0 },
+	{ "fill", as_dir_fill, 0 },
 	{ "ascii", as_dir_string, AS_STRING_PLAIN },
 	{ "asciz", as_dir_string, AS_STRING_TERMINATED },
 	{ "string", as_dir_string, AS_STRING_TERMINATED },
@@ -887,7 +894,11 @@ as_pad(
 	if (has_fill) {
 		memset(buffer, (int)(fill & 0xff), (size_t)padding);
 	} else if ((section->flags & ZC_SHF_EXECINSTR) != 0) {
-		status = ctx->ops->fill_code(buffer, (size_t)padding);
+		/* A CPU that has modes pads according to the mode in force. */
+		if (ctx->ops->fill_code_at != NULL)
+			status = ctx->ops->fill_code_at(ctx, buffer, (size_t)padding);
+		else
+			status = ctx->ops->fill_code(buffer, (size_t)padding);
 		if (status < 0) {
 			zc_error(ctx->diag, &ctx->loc, "cannot fill %lu bytes of code padding", (unsigned long)padding);
 			free(buffer);
@@ -1168,6 +1179,171 @@ as_dir_space(
 	as_emit_zeros(ctx, (uint64_t)count, (unsigned char)(fill & 0xff));
 
 	/* Succeeded: the space is reserved. */
+	return 0;
+}
+
+/* .org offset[, fill]: moves forward to an offset of the section, filling the gap. */
+static int
+as_dir_org(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	const struct as_directive_entry *entry)
+{
+	struct zc_obj_section *section;
+	int64_t target;
+	int64_t fill;
+	uint64_t offset;
+	uint64_t gap;
+	int accepted;
+	int status;
+
+	ZC_UNUSED_PARAMETER(entry);
+
+	/* The new offset counts from the start of the section, and may be a distance between labels. */
+	status = as_read_constant(ctx, lex, &target);
+	if (status != 0)
+		return -1;
+	fill = 0;
+	accepted = as_lex_accept(lex, ',');
+	if (accepted) {
+		status = as_read_constant(ctx, lex, &fill);
+		if (status != 0)
+			return -1;
+	}
+
+	/* The location only moves forward. */
+	offset = as_offset(ctx);
+	if (target < 0 || (uint64_t)target < offset) {
+		zc_error(ctx->diag, &ctx->loc, ".org cannot move backwards (the offset is already %lu)", (unsigned long)offset);
+		return -1;
+	}
+	gap = (uint64_t)target - offset;
+
+	/* A section with no contents in the file only grows. */
+	section = zc_obj_section_at(ctx->obj, ctx->current);
+	if (section->type == ZC_SHT_NOBITS) {
+		if ((uint64_t)target > (((uint64_t)0x7fffUL << 32) | 0xffffffffUL)) {
+			zc_error(ctx->diag, &ctx->loc, "section is too large");
+			return -1;
+		}
+		section->size = (uint64_t)target;
+		return 0;
+	}
+
+	/* A section with contents holds every byte, so the gap is bounded; the gap is filled with the byte, in code too. */
+	if (gap > AS_SPACE_MAX) {
+		zc_error(ctx->diag, &ctx->loc, ".org to %ld is too far", (long)target);
+		return -1;
+	}
+	as_emit_zeros(ctx, gap, (unsigned char)(fill & 0xff));
+
+	/* Succeeded: the location is at the offset. */
+	return 0;
+}
+
+/* .fill repeat[, size[, value]]: writes the value as size bytes, repeat times. */
+static int
+as_dir_fill(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	const struct as_directive_entry *entry)
+{
+	struct zc_obj_section *section;
+	unsigned char unit[8];
+	unsigned char chunk[4096];
+	int64_t repeat;
+	int64_t size;
+	int64_t value;
+	uint64_t index;
+	uint64_t total;
+	uint64_t piece;
+	uint64_t bits;
+	int accepted;
+	int status;
+
+	ZC_UNUSED_PARAMETER(entry);
+
+	/* Reads the count, then the optional size of one unit and its value. */
+	status = as_read_constant(ctx, lex, &repeat);
+	if (status != 0)
+		return -1;
+	size = 1;
+	value = 0;
+	accepted = as_lex_accept(lex, ',');
+	if (accepted) {
+		status = as_read_constant(ctx, lex, &size);
+		if (status != 0)
+			return -1;
+		accepted = as_lex_accept(lex, ',');
+		if (accepted) {
+			status = as_read_constant(ctx, lex, &value);
+			if (status != 0)
+				return -1;
+		}
+	}
+
+	/* Refuses a count or a size that makes no sense. */
+	if (repeat < 0) {
+		zc_error(ctx->diag, &ctx->loc, "negative repeat count");
+		return -1;
+	}
+	if (size < 1 || size > (int64_t)AS_FILL_UNIT_MAX) {
+		zc_error(ctx->diag, &ctx->loc, "the size of .fill must be from 1 to %u", AS_FILL_UNIT_MAX);
+		return -1;
+	}
+
+	/* The unit holds the value in the byte order of the target; a unit of more than four bytes holds a 32-bit value and zeros above it. */
+	memset(unit, 0, sizeof(unit));
+	bits = (uint64_t)value;
+	if (size <= 4) {
+		zc_put_endian(unit, bits, (unsigned)size, ctx->target->big_endian);
+	} else if (ctx->target->big_endian) {
+		/* The 32-bit value is the low-order end of the unit, which is its last four bytes. */
+		zc_put_endian(unit + (size - 4), bits & 0xffffffffUL, 4, 1);
+	} else {
+		zc_put_endian(unit, bits & 0xffffffffUL, 4, 0);
+	}
+
+	/* A section with no contents in the file only grows, and only by zeros. */
+	section = zc_obj_section_at(ctx->obj, ctx->current);
+	if (section->type == ZC_SHT_NOBITS) {
+		for (index = 0;
+		     index < (uint64_t)size;
+		     index++) {
+			if (unit[index] == 0)
+				continue;
+			zc_error(ctx->diag, &ctx->loc, "non-zero data in the NOBITS section '%s'", section->name);
+			return -1;
+		}
+		if ((uint64_t)repeat > ((((uint64_t)0x7fffUL << 32) | 0xffffffffUL) - section->size) / (uint64_t)size) {
+			zc_error(ctx->diag, &ctx->loc, "section is too large");
+			return -1;
+		}
+		section->size += (uint64_t)repeat * (uint64_t)size;
+		return 0;
+	}
+
+	/* A section with contents holds every byte, so the total is bounded. */
+	if ((uint64_t)repeat > AS_SPACE_MAX / (uint64_t)size) {
+		zc_error(ctx->diag, &ctx->loc, ".fill of %ld units is too large", (long)repeat);
+		return -1;
+	}
+
+	/* Writes the units 4096 bytes at a time, which is a whole number of units of every size. */
+	for (index = 0;
+	     index < sizeof(chunk);
+	     index += (uint64_t)size)
+		memcpy(chunk + index, unit, (size_t)size);
+	total = (uint64_t)repeat * (uint64_t)size;
+	while (total > 0) {
+		piece = total;
+		if (piece > sizeof(chunk))
+			piece = sizeof(chunk);
+		as_emit_bytes(ctx, chunk, (size_t)piece);
+		total -= piece;
+	}
+
+	/* Succeeded: the units are written. */
 	return 0;
 }
 
@@ -1565,6 +1741,7 @@ as_dir_set(
 	symbol->defined_at = ctx->loc;
 	if (expr.is_constant) {
 		symbol->value = (uint64_t)expr.value;
+		symbol->layout_constant = expr.layout_constant;
 		return 0;
 	}
 
