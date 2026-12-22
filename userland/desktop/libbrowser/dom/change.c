@@ -903,8 +903,10 @@ change_mark(
  * brings styles current takes an element's bit below without visiting all that is below it (an element it does not go
  * into keeps its own), so an ancestor with the bit does not tell that the ones above it have it.  It stops only at the
  * node the document remembers (restyle_chain), which has the bit with every node above it; it then remembers the lowest
- * node it gave the bit, when the climb reached the document (one out of the document is not remembered).  The ancestors
- * are found as they are marked (a node out of the document is marked too, which only makes a walk visit more).
+ * node it gave the bit, when the climb reached the document (one out of the document is not remembered).  While the walk
+ * computes an element's style (restyle_computing), a node below the element climbs no higher than the element: the walk
+ * has passed the nodes above it, and goes into the element next or leaves it with its marks.  The ancestors are found as
+ * they are marked (a node out of the document is marked too, which only makes a walk visit more).
  */
 static void
 change_mark_restyle(
@@ -920,6 +922,10 @@ change_mark_restyle(
 	document = node->document;
 	node->change |= bits;
 	if (node == document->restyle_chain)
+		return;
+
+	/* The bit below on the element whose style the walk is computing: the walk takes it as it goes into the element. */
+	if (node == document->restyle_computing && (bits & ~DOM_CHANGED_RESTYLE_BELOW) == 0U)
 		return;
 
 	/* Each ancestor up to the node remembered, or up to the top: at the root of a tree, on to the host when it is a shadow root. */
@@ -942,6 +948,8 @@ change_mark_restyle(
 			return;
 		}
 		at->change |= DOM_CHANGED_RESTYLE_BELOW;
+		if (at == document->restyle_computing)
+			return;
 		if (lowest == NULL)
 			lowest = at;
 	}

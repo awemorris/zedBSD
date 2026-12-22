@@ -831,6 +831,11 @@ struct dom_document {
 	 */
 	struct dom_node *restyle_chain;
 	/*
+	 * The element whose style the walk that brings styles current is computing now, or NULL: a node below it that is marked
+	 * for the walk then gives the bit below to the nodes up to the element, not above it (change.c).
+	 */
+	struct dom_node *restyle_computing;
+	/*
 	 * Tells what a change of an element's attribute (the name given, and the value it had: the dom_attribute_absent for one it
 	 * did not have, NULL when it is not known), of its state (kind), or of its children (the child that came in or went out,
 	 * NULL when it is not known) can restyle; NULL: everything below it (DOM_RESTYLE_*).  It may mark other elements for a new
