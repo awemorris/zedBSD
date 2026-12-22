@@ -242,6 +242,7 @@ static int script_settle_network(struct page *page, double wait, double *elapsed
 static int script_settle_pause(double wait, double *elapsed);
 static int script_settle_rounds(struct page *page, double budget);
 static int script_requests_waiting(const struct page *page);
+static int script_settle_render(struct page *page);
 static int page_fire_load_events(struct page *page);
 static void script_layout_fonts(struct page *page);
 static int script_prefetched_same_sheet(const struct page *page, const struct page_prefetched *entry);
@@ -5575,6 +5576,11 @@ script_settle_rounds(
 		if (error != 0)
 			return error;
 		page_media_process(page);
+
+		/* A page changed since its layout is laid out by the next frame's rendering update, as a round of the window lays it out (its animations start and go on from that layout). */
+		error = script_settle_render(page);
+		if (error != 0)
+			return error;
 		found = page_next_timer(page, &due);
 
 		/* An image on its way is waited for within the bound, but does not keep the page unsettled past it. */
@@ -5641,6 +5647,35 @@ script_settle_rounds(
 		return ETIMEDOUT;
 
 	/* Succeeded: no eligible timer or actual pending child work remains. */
+	return 0;
+}
+
+/*
+ * Asks for a rendering update at the next frame when the page changed since
+ * it was laid out and the view gave it fonts and a size to lay it out with:
+ * the update lays it out, as a round of the window does.  Reports 0 or why
+ * the frame could not be asked for.
+ */
+static int
+script_settle_render(
+	struct page *page)
+{
+	int changed;
+	int error;
+
+	/* A page that cannot be laid out yet, or one laid out as it is now, needs no update. */
+	if (page->font_paths == NULL || page->viewport_width <= 0 || page->viewport_height <= 0)
+		return 0;
+	changed = page_needs_layout(page);
+	if (!changed)
+		return 0;
+
+	/* The update, with the next frame (one asked for already is kept). */
+	error = bind_rendering_request(page->window);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the next frame lays the page out. */
 	return 0;
 }
 
