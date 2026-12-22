@@ -127,6 +127,7 @@ static void box_static_inline(const struct layout_box *block, struct layout_box 
 static void box_static_line(const struct layout_box *block, struct layout_box *child, layout_unit x, layout_unit y, struct box_static_walk *walk);
 static int box_static_within(const struct layout_box *box, const struct layout_box *outer, const struct layout_box *block);
 static int box_line_right(const struct layout_line *line, const struct layout_box *block, layout_unit *right);
+static layout_unit box_empty_line_start(const struct layout_box *block, int first, int *end);
 static int box_build_tree(struct layout_tree *tree, const struct layout_tree *previous, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition);
 
 /* The number the next tree gets (boxes carry the number of the tree that made them). */
@@ -6035,6 +6036,7 @@ box_static_line(
 	size_t count;
 	int depth;
 	int after;
+	int empty;
 	int broke;
 	int broke_solid;
 	int inline_level;
@@ -6044,8 +6046,22 @@ box_static_line(
 	int bottom;
 
 	rtl = block->style->direction == CSS_DIRECTION_RTL;
-	if (block->line_count == 0)
+	inline_level = child->style->display == CSS_DISPLAY_INLINE || child->style->display == CSS_DISPLAY_INLINE_BLOCK ||
+	    child->style->display == CSS_DISPLAY_INLINE_TABLE || child->style->display == CSS_DISPLAY_INLINE_FLEX ||
+	    child->style->display == CSS_DISPLAY_INLINE_GRID;
+
+	/* No line at all: an inline-level box stands where the content of an empty first line would start. */
+	if (block->line_count == 0) {
+		if (!inline_level || block->vertical_inline != 0)
+			return;
+		pos = box_empty_line_start(block, 1, &end);
+		child->static_x = x + pos;
+		child->static_x_from_right = end;
+		layout_inline_offset(child, block, &dx, &dy);
+		child->static_x += dx;
+		child->static_y += dy;
 		return;
+	}
 
 	/*
 	 * The line and the end of the last fragment that the content before it
@@ -6137,18 +6153,16 @@ box_static_line(
 	/*
 	 * After a forced break that ends that content's line it starts the next
 	 * line (where the line's content starts, unless it was block-level), or,
-	 * when no line follows, where a next line would begin.  A box that was
-	 * block-level before it left the flow would otherwise have started a
-	 * line of its own after that content: the next line's block start, at
-	 * the line's inline start.  In a right to left block the line's start is
-	 * its right end.
+	 * when no line follows, where the content of an empty next line would
+	 * start (as its text-align places it).  A box that was block-level
+	 * before it left the flow would otherwise have started a line of its own
+	 * after that content: the next line's block start, at the content's
+	 * start edge.  In a right to left block that start is its right end.
 	 */
 	after = 0;
+	empty = 0;
 	end = 0;
 	pos = 0;
-	inline_level = child->style->display == CSS_DISPLAY_INLINE || child->style->display == CSS_DISPLAY_INLINE_BLOCK ||
-	    child->style->display == CSS_DISPLAY_INLINE_TABLE || child->style->display == CSS_DISPLAY_INLINE_FLEX ||
-	    child->style->display == CSS_DISPLAY_INLINE_GRID;
 	if (found != SIZE_MAX && broke && found + 1U < block->line_count) {
 		found++;
 		along = 0;
@@ -6164,12 +6178,19 @@ box_static_line(
 	} else if (found != SIZE_MAX && (broke || !inline_level)) {
 		after = 1;
 		along = 0;
+		empty = broke;
 	}
 
-	/* Nothing before it on a line: the start of the line the forced breaks before it begin. */
-	if (found == SIZE_MAX) {
-		if (walk->breaks >= block->line_count)
-			return;
+	/*
+	 * Nothing before it on a line: the start of the line the forced breaks
+	 * before it begin, or, past the last line, the start of an empty line
+	 * after it.
+	 */
+	if (found == SIZE_MAX && walk->breaks >= block->line_count) {
+		found = block->line_count - 1U;
+		after = 1;
+		empty = 1;
+	} else if (found == SIZE_MAX) {
 		found = walk->breaks;
 		line = &block->lines[found];
 		if (rtl) {
@@ -6183,7 +6204,9 @@ box_static_line(
 		}
 	}
 	line = &block->lines[found];
-	if (!end)
+	if (empty)
+		pos = box_empty_line_start(block, 0, &end);
+	else if (!end)
 		pos = line->left + along;
 
 	/*
@@ -6194,9 +6217,12 @@ box_static_line(
 	 */
 	fragments = line->fragments;
 	count = line->fragment_count;
-	if (rtl && after) {
-		end = 1;
-		pos = block->vertical_inline == 0 ? block->width : block->height;
+	if (!inline_level) {
+		/* A box that was block-level starts at the content's start edge, whatever the alignment. */
+		end = rtl;
+		pos = 0;
+		if (rtl)
+			pos = block->vertical_inline == 0 ? block->width : block->height;
 	} else if (rtl && !end && count != 0 && fragments[0].level != 0 && first < count) {
 		at = first;
 		if (fragments[at].level == 2) {
@@ -6249,6 +6275,46 @@ box_static_line(
 	layout_inline_offset(child, block, &dx, &dy);
 	child->static_x += dx;
 	child->static_y += dy;
+}
+
+/*
+ * Where the content of an empty line of a block would start along the line
+ * (from the line's left): the block's text-align places it in the whole
+ * inline size of its content box, and the first line's text-indent then
+ * moves it in from the start edge.  end says that the place is the right end
+ * of what would stand there (the start of a right-to-left line).  The floats
+ * beside the line are not looked at.
+ */
+static layout_unit
+box_empty_line_start(
+	const struct layout_box *block,
+	int first,
+	int *end)
+{
+	layout_unit size;
+	layout_unit pos;
+	int align;
+	int rtl;
+
+	/* Start and end are the right and the left in a right-to-left block, as the lines align. */
+	rtl = block->style->direction == CSS_DIRECTION_RTL;
+	size = block->vertical_inline == 0 ? block->width : block->height;
+	align = block->style->text_align;
+	if (align == CSS_TEXT_ALIGN_START || align == CSS_TEXT_ALIGN_JUSTIFY)
+		align = rtl ? CSS_TEXT_ALIGN_RIGHT : CSS_TEXT_ALIGN_LEFT;
+	else if (align == CSS_TEXT_ALIGN_END)
+		align = rtl ? CSS_TEXT_ALIGN_LEFT : CSS_TEXT_ALIGN_RIGHT;
+	pos = 0;
+	if (align == CSS_TEXT_ALIGN_CENTER)
+		pos = size / 2;
+	else if (align == CSS_TEXT_ALIGN_RIGHT)
+		pos = size;
+
+	/* The first line's indent. */
+	if (first)
+		pos += rtl ? -layout_text_indent(block, 1) : layout_text_indent(block, 1);
+	*end = rtl;
+	return pos;
 }
 
 /* Whether a box is a given one or inside it, up to a block. */
