@@ -485,6 +485,7 @@ bind_frame_install(
 		/* A canvas measures and draws its text with the page's fonts, and the page that lays the frame out shows its changes. */
 		host.text_system = parent->host.text_system;
 		host.canvas_changed = parent->host.canvas_changed;
+		host.canvas_spares = parent->host.canvas_spares;
 
 		/* Its images are loaded, and drawn on its canvases, by the page that shows it. */
 		host.image = parent->host.image;
