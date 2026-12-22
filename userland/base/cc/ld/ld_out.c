@@ -23,6 +23,7 @@
 
 static void number_sections(struct lk_ctx *ctx, struct zc_vec *headers);
 static void build_symtab(struct lk_ctx *ctx, struct zc_buf *symtab, struct zc_buf *strtab, uint32_t *first_global);
+static int symbol_binds_locally(const struct lk_symbol *symbol);
 static uint32_t symbol_section_index(const struct lk_ctx *ctx, const struct lk_symbol *symbol);
 static void put_headers(struct lk_ctx *ctx, uint64_t shoff, uint16_t shnum, uint16_t shstrndx);
 static void put_section_headers(struct lk_ctx *ctx, const struct zc_vec *headers, uint64_t shoff);
@@ -380,10 +381,10 @@ build_symtab(
 		}
 	}
 
-	/* The names the version script made local follow the locals of the inputs: all locals come before the first global. */
+	/* The names the version script made local and the hidden ones follow the locals of the inputs: all locals come before the first global. */
 	for (index = 0; index < ctx->globals.count; index++) {
 		symbol = *(struct lk_symbol **)zc_vec_at(&ctx->globals, index);
-		if (symbol->version_local == 0)
+		if (symbol_binds_locally(symbol) == 0)
 			continue;
 		if (symbol_is_listed(ctx, symbol) == 0)
 			continue;
@@ -397,7 +398,7 @@ build_symtab(
 	/* The global symbols, in the order they were first seen. */
 	for (index = 0; index < ctx->globals.count; index++) {
 		symbol = *(struct lk_symbol **)zc_vec_at(&ctx->globals, index);
-		if (symbol->version_local != 0)
+		if (symbol_binds_locally(symbol) != 0)
 			continue;
 		if (symbol_is_listed(ctx, symbol) == 0)
 			continue;
@@ -580,6 +581,33 @@ symbol_is_listed(
 	return 0;
 }
 
+/*
+ * Tells whether a global symbol is written as a local one of the static symbol table: 1 or 0.  It is when the version
+ * script made it local, and when it is defined with hidden or internal visibility, which binds it inside the output.
+ *
+ * Procedure referenced: [GABI] "Symbol Visibility" (a hidden or internal symbol of a relocatable object is removed or
+ * converted to STB_LOCAL binding when the object is included in an executable file or a shared object).
+ */
+static int
+symbol_binds_locally(
+	const struct lk_symbol *symbol)
+{
+	/* The version script made it local. */
+	if (symbol->version_local != 0)
+		return 1;
+
+	/* An undefined name keeps its binding, whatever its visibility. */
+	if (symbol->state == LK_SYM_UNDEFINED || symbol->state == LK_SYM_SHARED)
+		return 0;
+
+	/* A hidden or internal definition is bound inside the output. */
+	if (symbol->visibility == ZC_STV_HIDDEN || symbol->visibility == ZC_STV_INTERNAL)
+		return 1;
+
+	/* It stays global. */
+	return 0;
+}
+
 /* Appends one symbol and its name. */
 static void
 add_symbol(
@@ -599,7 +627,7 @@ add_symbol(
 
 	/* Binding and type, visibility, and section. */
 	binding = symbol->binding;
-	if (symbol->version_local != 0)
+	if (symbol_binds_locally(symbol) != 0)
 		binding = ZC_STB_LOCAL;
 	entry.info = (unsigned char)((binding << 4) | (symbol->type & 0xfU));
 	entry.other = symbol->visibility;

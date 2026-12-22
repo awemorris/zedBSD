@@ -2221,6 +2221,11 @@ A priority is part of the section name (as in
 .IR .init_array.00101 ),
 but the linker does not order the functions by it: they run in the order of the
 objects given to the linker.
+A function that is both a constructor and a destructor has the priority of each in
+its own section, and the priority 0 is written as
+.IR .00000 .
+The priorities 0 to 100 are meant for the implementation, as in GCC, but no
+warning is given for them.
 The functions of a program that is linked statically are not run by the C library.
 A static function with one of the two is kept even if nothing calls it.
 .PP
@@ -2238,6 +2243,22 @@ are accepted, as are the alignment operators
 and
 .BR __alignof ,
 which take a type name or an expression.
+They give the preferred alignment, as GCC does, which is that of
+.B _Alignof
+except on i386, where
+.BR double ,
+.BR "long long" ,
+.B "unsigned long long"
+and
+.B "double _Complex"
+(and arrays of them) outside a structure have 8 rather than 4.
+An expression that names an object gives the alignment of its declaration, raised by
+.B _Alignas
+or the
+.B aligned
+attribute, and one that names a member gives the alignment of the member in its
+structure (1 in a packed one).
+The compiler still places an object of those i386 types on 4 bytes.
 .B __builtin_frame_address
 takes the level 0 only and gives the frame pointer of the function (x86_64, arm64 and
 riscv64; the other targets report an error).

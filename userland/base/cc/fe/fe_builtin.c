@@ -264,7 +264,7 @@ static void skip_attribute_arguments(struct fe_ctx *ctx);
 static void skip_balanced(struct fe_ctx *ctx, unsigned depth);
 static int is_punct_next(struct fe_ctx *ctx, enum fe_punct punct);
 static void apply_aligned(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
-static void apply_priority(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
+static void apply_priority(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, int *has_priority, unsigned *priority);
 static void apply_visibility(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
 static void apply_section(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
 static int is_failed_operand(const struct fe_ctx *ctx, const struct fe_expr *expr);
@@ -440,8 +440,15 @@ fe_builtin_apply_symbol_attrs(
 		if (attrs->destructor != 0)
 			symbol->attrs.destructor = 1;
 
-		if (attrs->priority != 0)
-			symbol->attrs.priority = attrs->priority;
+		if (attrs->has_constructor_priority != 0) {
+			symbol->attrs.has_constructor_priority = 1;
+			symbol->attrs.constructor_priority = attrs->constructor_priority;
+		}
+
+		if (attrs->has_destructor_priority != 0) {
+			symbol->attrs.has_destructor_priority = 1;
+			symbol->attrs.destructor_priority = attrs->destructor_priority;
+		}
 	}
 }
 
@@ -964,12 +971,12 @@ parse_one_attribute(
 
 	case ATTRIBUTE_CONSTRUCTOR:
 		attrs->constructor = 1;
-		apply_priority(ctx, &loc, name, attrs);
+		apply_priority(ctx, &loc, name, &attrs->has_constructor_priority, &attrs->constructor_priority);
 		break;
 
 	case ATTRIBUTE_DESTRUCTOR:
 		attrs->destructor = 1;
-		apply_priority(ctx, &loc, name, attrs);
+		apply_priority(ctx, &loc, name, &attrs->has_destructor_priority, &attrs->destructor_priority);
 		break;
 
 	case ATTRIBUTE_IGNORED:
@@ -1036,14 +1043,16 @@ apply_aligned(
 }
 
 /*
- * Reads the optional priority of constructor or destructor, "( constant )" from 0 to 65535, into attrs.
+ * Reads the optional priority of constructor or destructor, "( constant )" from 0 to 65535, into the priority of
+ * that attribute: has_priority is set and priority holds the number.
  */
 static void
 apply_priority(
 	struct fe_ctx *ctx,
 	const struct zc_loc *loc,
 	const char *name,
-	struct fe_attrs *attrs)
+	int *has_priority,
+	unsigned *priority)
 {
 	uint64_t value;
 	int has_argument;
@@ -1064,7 +1073,8 @@ apply_priority(
 		return;
 	}
 
-	attrs->priority = (unsigned)value;
+	*has_priority = 1;
+	*priority = (unsigned)value;
 }
 
 /*
@@ -2088,7 +2098,8 @@ overflow_split(
  * split into a sign and a size.  The sign and the size of the true result
  * are found from these without a wider number: the sizes are added, or
  * subtracted the smaller from the larger, or multiplied, and a carry out of
- * 64 bits or a product that does not fit is an overflow.  The result
+ * 64 bits or a product that does not fit is an overflow (two numbers of at
+ * most 32 bits make a product that always fits).  The result
  * overflows when it is outside the range of the type res points to.  What is
  * stored is the 64-bit result cut to that type, which is the true result
  * modulo the type's width.
@@ -2131,9 +2142,12 @@ irgen_overflow(
 	const struct fe_type *target;
 	enum ir_type target_type;
 	uint64_t size;
+	uint64_t size_a;
+	uint64_t size_b;
 	uint64_t positive_limit;
 	unsigned bits;
 	unsigned align;
+	unsigned store_flags;
 	int a_signed;
 	int b_signed;
 	int target_signed;
@@ -2178,14 +2192,23 @@ irgen_overflow(
 	overflow_split(gen, b, b_signed, &negative_b, &magnitude_b);
 	carry = ir_opd_imm(0);
 	if (call->builtin == FE_BUILTIN_MUL_OVERFLOW) {
-		/* The sign is the difference of the signs; the size is the product, which overflows when the larger size does not fit the quotient. */
+		/* The sign is the difference of the signs; the size is the product. */
 		negative = overflow_binary(gen, IR_XOR, negative_a, negative_b);
 		magnitude = overflow_binary(gen, IR_MUL, magnitude_a, magnitude_b);
-		is_zero = overflow_compare(gen, IR_EQ, magnitude_a, ir_opd_imm(0));
-		divisor = overflow_binary(gen, IR_ADD, magnitude_a, is_zero);
-		unsigned_max = ir_opd_imm(~(uint64_t)0);
-		quotient = overflow_binary(gen, IR_UDIV, unsigned_max, divisor);
-		carry = overflow_compare(gen, IR_UGT, magnitude_b, quotient);
+
+		/*
+		 * The product of two sizes of at most 32 bits each (2^32 - 1, or 2^31 for a signed number) is below 2^64;
+		 * otherwise it overflows when the second size does not fit the quotient of the largest number by the first.
+		 */
+		size_a = fe_type_size(gen->ctx, call->args[0]->type, &call->loc);
+		size_b = fe_type_size(gen->ctx, call->args[1]->type, &call->loc);
+		if (size_a > 4 || size_b > 4) {
+			is_zero = overflow_compare(gen, IR_EQ, magnitude_a, ir_opd_imm(0));
+			divisor = overflow_binary(gen, IR_ADD, magnitude_a, is_zero);
+			unsigned_max = ir_opd_imm(~(uint64_t)0);
+			quotient = overflow_binary(gen, IR_UDIV, unsigned_max, divisor);
+			carry = overflow_compare(gen, IR_UGT, magnitude_b, quotient);
+		}
 	} else {
 		if (call->builtin == FE_BUILTIN_SUB_OVERFLOW)
 			negative_b = overflow_binary(gen, IR_XOR, negative_b, ir_opd_imm(1));
@@ -2229,9 +2252,13 @@ irgen_overflow(
 	overflowed = overflow_binary(gen, IR_XOR, fits, ir_opd_imm(1));
 	overflowed = overflow_binary(gen, IR_OR, overflowed, carry);
 
-	/* The cut result is stored, whatever the answer is. */
+	/* The cut result is stored, whatever the answer is; a store to a volatile object is kept as it is. */
+	store_flags = 0;
+	if ((call->args[2]->type->base->quals & FE_QUAL_VOLATILE) != 0)
+		store_flags = IR_FLAG_VOLATILE;
+
 	wrapped = overflow_cut(gen, wrapped, target_type);
-	ir_emit_store(&gen->builder, target_type, pointer.operand, 0, wrapped, align, 0);
+	ir_emit_store(&gen->builder, target_type, pointer.operand, 0, wrapped, align, store_flags);
 
 	/* The answer is a _Bool: one byte holding 0 or 1. */
 	flag = overflow_cut(gen, overflowed, IR_I8);

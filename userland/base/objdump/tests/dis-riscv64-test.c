@@ -270,7 +270,7 @@ check_row(
 	store_word(word, size, exact);
 	consumed = 0;
 	text[0] = '\0';
-	status = objdump_disassembler_riscv64.decode(exact, size, TEST_ADDRESS, text, sizeof(text), &consumed);
+	status = objdump_disassembler_riscv64.decode(exact, size, TEST_ADDRESS, text, sizeof(text), &consumed, NULL);
 
 	checks++;
 	if (status != 0) {
@@ -316,7 +316,7 @@ check_cut_offs(
 			memcpy(exact, bytes, cut);
 
 		consumed = 0;
-		status = objdump_disassembler_riscv64.decode(exact, cut, TEST_ADDRESS, text, sizeof(text), &consumed);
+		status = objdump_disassembler_riscv64.decode(exact, cut, TEST_ADDRESS, text, sizeof(text), &consumed, NULL);
 		checks++;
 		if (status == 0) {
 			printf("FAIL: line %lu: the first %lu bytes were taken as an instruction: '%s'\n", number, (unsigned long)cut, text);
@@ -347,7 +347,7 @@ check_addresses(void)
 	     index++) {
 		store_word(address_rows[index].word, address_rows[index].size, bytes);
 		consumed = 0;
-		status = objdump_disassembler_riscv64.decode(bytes, address_rows[index].size, address_rows[index].address, text, sizeof(text), &consumed);
+		status = objdump_disassembler_riscv64.decode(bytes, address_rows[index].size, address_rows[index].address, text, sizeof(text), &consumed, NULL);
 		checks++;
 		if (status != 0 || consumed != address_rows[index].size || strcmp(text, address_rows[index].text) != 0) {
 			printf("FAIL: address row %lu: got '%s', want '%s'\n", (unsigned long)index, text, address_rows[index].text);
@@ -412,7 +412,7 @@ check_arbitrary(void)
 		memcpy(exact, bytes, size);
 		consumed = 99;
 		text[0] = '\0';
-		status = objdump_disassembler_riscv64.decode(exact, size, TEST_ADDRESS + 4 * (uint64_t)round, text, sizeof(text), &consumed);
+		status = objdump_disassembler_riscv64.decode(exact, size, TEST_ADDRESS + 4 * (uint64_t)round, text, sizeof(text), &consumed, NULL);
 		checks++;
 		if (status != 0 || consumed != size) {
 			printf("FAIL: arbitrary word %08lx: status %d, consumed %lu of %u\n", (unsigned long)word, status, (unsigned long)consumed, size);
@@ -438,7 +438,7 @@ check_arbitrary(void)
 		small_size = (size_t)(round % 8);
 		small = malloc(1 + small_size);
 		consumed = 99;
-		status = objdump_disassembler_riscv64.decode(exact, size, TEST_ADDRESS, small, small_size, &consumed);
+		status = objdump_disassembler_riscv64.decode(exact, size, TEST_ADDRESS, small, small_size, &consumed, NULL);
 		checks++;
 		if (consumed != size) {
 			printf("FAIL: arbitrary word %08lx: with a short text, consumed %lu\n", (unsigned long)word, (unsigned long)consumed);
@@ -460,7 +460,7 @@ check_arbitrary(void)
 				memcpy(exact, bytes, cut);
 
 			consumed = 99;
-			status = objdump_disassembler_riscv64.decode(exact, cut, TEST_ADDRESS, text, sizeof(text), &consumed);
+			status = objdump_disassembler_riscv64.decode(exact, cut, TEST_ADDRESS, text, sizeof(text), &consumed, NULL);
 			checks++;
 			if (status == 0 || consumed != 1) {
 				printf("FAIL: arbitrary word %08lx: a cut-off of %lu bytes gave status %d, consumed %lu\n", (unsigned long)word, (unsigned long)cut, status, (unsigned long)consumed);
@@ -500,7 +500,7 @@ check_long_run(void)
 	offset = 0;
 	while (offset < length) {
 		consumed = 0;
-		status = objdump_disassembler_riscv64.decode(run + offset, length - offset, TEST_ADDRESS + offset, text, sizeof(text), &consumed);
+		status = objdump_disassembler_riscv64.decode(run + offset, length - offset, TEST_ADDRESS + offset, text, sizeof(text), &consumed, NULL);
 		checks++;
 		if (status != 0 || consumed != 4 || strcmp(text, "nop") != 0) {
 			printf("FAIL: the run of nops: offset %lu gave '%s' (status %d, consumed %lu)\n", (unsigned long)offset, text, status, (unsigned long)consumed);
@@ -520,7 +520,7 @@ check_long_run(void)
 	offset = 0;
 	while (offset < length) {
 		consumed = 0;
-		status = objdump_disassembler_riscv64.decode(run + offset, length - offset, TEST_ADDRESS + offset, text, sizeof(text), &consumed);
+		status = objdump_disassembler_riscv64.decode(run + offset, length - offset, TEST_ADDRESS + offset, text, sizeof(text), &consumed, NULL);
 		checks++;
 		if (status != 0 || consumed != 2 || strcmp(text, "nop") != 0) {
 			printf("FAIL: the run of compressed nops: offset %lu gave '%s' (status %d, consumed %lu)\n", (unsigned long)offset, text, status, (unsigned long)consumed);
