@@ -4662,6 +4662,49 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_BORDER_TOP_STYLE + first, value);
 		values_add(out, made, CSS_PROP_BORDER_TOP_COLOR + first, value);
 		return;
+	case SHORT_FONT:
+		/* The longhands the font shorthand sets. */
+		values_add(out, made, CSS_PROP_FONT_STYLE, value);
+		values_add(out, made, CSS_PROP_FONT_WEIGHT, value);
+		values_add(out, made, CSS_PROP_FONT_SIZE, value);
+		values_add(out, made, CSS_PROP_LINE_HEIGHT, value);
+		values_add(out, made, CSS_PROP_FONT_FAMILY, value);
+		return;
+	case SHORT_LIST_STYLE:
+		values_add(out, made, CSS_PROP_LIST_STYLE_POSITION, value);
+		values_add(out, made, CSS_PROP_LIST_STYLE_TYPE, value);
+		return;
+	case SHORT_FLEX:
+		values_add(out, made, CSS_PROP_FLEX_GROW, value);
+		values_add(out, made, CSS_PROP_FLEX_SHRINK, value);
+		values_add(out, made, CSS_PROP_FLEX_BASIS, value);
+		return;
+	case SHORT_FLEX_FLOW:
+		values_add(out, made, CSS_PROP_FLEX_DIRECTION, value);
+		values_add(out, made, CSS_PROP_FLEX_WRAP, value);
+		return;
+	case SHORT_GAP:
+		values_add(out, made, CSS_PROP_ROW_GAP, value);
+		values_add(out, made, CSS_PROP_COLUMN_GAP, value);
+		return;
+	case SHORT_COLUMNS:
+		values_add(out, made, CSS_PROP_COLUMN_WIDTH, value);
+		values_add(out, made, CSS_PROP_COLUMN_COUNT, value);
+		return;
+	case SHORT_TEXT_STROKE:
+		values_add(out, made, CSS_PROP_TEXT_STROKE_WIDTH, value);
+		return;
+	case SHORT_CONTAINER:
+		values_add(out, made, CSS_PROP_CONTAINER_TYPE, value);
+		return;
+	case SHORT_BORDER_SPACING:
+		values_add(out, made, CSS_PROP_BORDER_SPACING_X, value);
+		values_add(out, made, CSS_PROP_BORDER_SPACING_Y, value);
+		return;
+	case SHORT_OVERFLOW:
+		values_add(out, made, CSS_PROP_OVERFLOW_X, value);
+		values_add(out, made, CSS_PROP_OVERFLOW_Y, value);
+		return;
 	case SHORT_MARGIN_INLINE:
 		values_add(out, made, CSS_PROP_MARGIN_INLINE_START, value);
 		values_add(out, made, CSS_PROP_MARGIN_INLINE_END, value);
