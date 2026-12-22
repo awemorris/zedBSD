@@ -84,6 +84,7 @@ static int hit_inside(const struct layout_box *box, layout_unit x, layout_unit y
 static int hit_clip_path_out(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y);
 static int hit_shape_out(const struct layout_clip_shape *shape, layout_unit origin_x, layout_unit origin_y, layout_unit x, layout_unit y);
 static int hit_inline_clip_out(const struct layout_tree *tree, const struct layout_box *block, const struct layout_box *from, layout_unit x, layout_unit y, int whole);
+static int hit_replaced_clip_out(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, const struct layout_fragment *fragment, layout_unit x, layout_unit y);
 static int list_element(const struct layout_box *box, struct wb_vector *elements);
 static int list_ordered(const struct layout_tree *tree, layout_unit x, layout_unit y, struct wb_vector *boxes);
 static int list_turn(const struct layout_tree *tree, const struct layout_stack_entry *turn, layout_unit x, layout_unit y, struct wb_vector *boxes);
@@ -580,6 +581,47 @@ hit_inline_clip_out(
 	return 0;
 }
 
+/*
+ * Tells whether a point is outside the clip-path of a replaced piece of a block's line, measured from its border box
+ * where the line painted it (in a vertical line, its margin box's block-start side at the baseline's ascent).
+ */
+static int
+hit_replaced_clip_out(
+	const struct layout_tree *tree,
+	const struct layout_box *block,
+	const struct layout_line *line,
+	const struct layout_fragment *fragment,
+	layout_unit x,
+	layout_unit y)
+{
+	struct layout_clip_shape shape;
+	const struct layout_box *piece;
+	layout_unit left;
+	layout_unit top;
+	layout_unit outer;
+	layout_unit origin_x;
+	layout_unit origin_y;
+
+	piece = fragment->box;
+	if (piece->kind != LAYOUT_REPLACED || !layout_clip_path_shape(tree, piece, &shape))
+		return 0;
+	left = block->x + block->border[CSS_LEFT] + block->padding[CSS_LEFT];
+	top = block->y + block->border[CSS_TOP] + block->padding[CSS_TOP];
+	if (block->vertical_inline == 2) {
+		origin_x = left + line->y + line->baseline + fragment->shift - fragment->ascent;
+		origin_y = top + block->height - line->left - fragment->x - fragment->width;
+	} else if (block->vertical_inline) {
+		outer = piece->margin[CSS_LEFT] + piece->border[CSS_LEFT] + piece->padding[CSS_LEFT] + piece->width +
+		    piece->padding[CSS_RIGHT] + piece->border[CSS_RIGHT] + piece->margin[CSS_RIGHT];
+		origin_x = left + line->y + line->height - line->baseline - fragment->shift + fragment->ascent - outer;
+		origin_y = top + line->left + fragment->x;
+	} else {
+		origin_x = left + line->left + fragment->x;
+		origin_y = top + line->y + line->baseline + fragment->shift - fragment->ascent;
+	}
+	return hit_shape_out(&shape, origin_x + piece->margin[CSS_LEFT], origin_y + piece->margin[CSS_TOP], x, y);
+}
+
 /* Searches a block and its descendants for the text under a point. */
 static const struct layout_box *
 hit_box(
@@ -698,7 +740,7 @@ hit_lines(
 				piece_y = top + line->y + line->baseline + fragment->shift - fragment->ascent + piece->margin[CSS_TOP];
 				if (x >= piece_x && x < piece_x + piece->border[CSS_LEFT] + piece->padding[CSS_LEFT] + piece->width + piece->padding[CSS_RIGHT] + piece->border[CSS_RIGHT] &&
 				    y >= piece_y && y < piece_y + piece->border[CSS_TOP] + piece->padding[CSS_TOP] + piece->height + piece->padding[CSS_BOTTOM] + piece->border[CSS_BOTTOM] &&
-				    !hit_inline_clip_out(tree, box, piece, x, y, 1))
+				    !hit_inline_clip_out(tree, box, piece, x, y, 1) && !hit_replaced_clip_out(tree, box, line, fragment, x, y))
 					found = piece;
 				continue;
 			}
@@ -720,7 +762,8 @@ hit_lines(
 				layout_inline_offset(fragment->box, box, &dx, &dy);
 				offset = box->vertical_inline == 1 ? -dy : dy;
 			}
-			if (across >= band + offset && across < band + offset + line->height && !hit_inline_clip_out(tree, box, fragment->box, x, y, 1))
+			if (across >= band + offset && across < band + offset + line->height && !hit_inline_clip_out(tree, box, fragment->box, x, y, 1) &&
+			    !hit_replaced_clip_out(tree, box, line, fragment, x, y))
 				found = fragment->box;
 		}
 	}
