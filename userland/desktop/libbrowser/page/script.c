@@ -250,7 +250,7 @@ static int script_scan_tag(const unsigned char *bytes, size_t length, size_t *at
 static int script_scan_tag_end(const unsigned char *bytes, size_t length, size_t at);
 static int script_scan_stylesheet(const struct wb_buffer *rel);
 static int script_scan_media_screen(const struct wb_buffer *media);
-static int script_scan_preload(const struct wb_buffer *rel);
+static int script_scan_rel(const struct wb_buffer *rel, const char *lower);
 static int script_scan_value(const unsigned char *bytes, size_t start, size_t end, struct wb_buffer *out);
 static int script_scan_type_runs(const struct wb_buffer *type);
 static int script_scan_add(const char *base, const struct wb_buffer *src, int kind, int policy, struct wb_vector *locations, struct wb_vector *kinds, struct wb_vector *policies, size_t *known);
@@ -466,6 +466,7 @@ page_scan_scripts(
 	int deferred;
 	int cors;
 	int runs;
+	int module;
 	int preload;
 	int found;
 	int meta;
@@ -511,7 +512,26 @@ page_scan_scripts(
 				break;
 			}
 			runs = error == 0 && has_type && has_src && src.length != 0 && script_scan_stylesheet(&type);
-			preload = error == 0 && has_type && has_src && src.length != 0 && !runs && preloads < SCRIPT_PRELOAD_MAX && script_scan_preload(&type);
+			preload = error == 0 && has_type && has_src && src.length != 0 && !runs && preloads < SCRIPT_PRELOAD_MAX && script_scan_rel(&type, "preload");
+
+			/* A module preload is fetched ahead in the CORS mode a module script asks for; the end of the parse, which runs the modules, needs it. */
+			if (error == 0 && has_type && has_src && src.length != 0 && !runs && script_scan_rel(&type, "modulepreload")) {
+				tag = start;
+				wb_buffer_clear(&type);
+				wb_buffer_clear(&src_unused);
+				error = script_scan_tag(bytes, length, &tag, "crossorigin", &src_unused, &has_cors, "media", &type, &has_type);
+				if (error == 0) {
+					cors = has_cors && script_scan_value_is(&src_unused, "use-credentials") ? PAGE_CORS_CREDENTIALS : PAGE_CORS_ANONYMOUS;
+					count = locations->count;
+					policy = script_scan_policy(bytes, length, attributes, 0, &src_unused);
+					error = script_scan_add(use, &src, NET_FETCH_SCRIPT, policy != 0 ? policy : meta, locations, kinds, policies, &known);
+				}
+				if (error == 0)
+					error = script_scan_note(count, known, tag_at, 1, cors, locations, offsets, late, modes);
+				if (error != 0)
+					break;
+				continue;
+			}
 
 			/* A preloaded script (in its CORS mode, for a screen) is fetched ahead for the script that names it later, which the parse need not wait for. */
 			if (preload) {
@@ -634,8 +654,11 @@ page_scan_scripts(
 		if (error != 0)
 			break;
 		runs = 1;
-		if (has_type)
+		module = 0;
+		if (has_type) {
 			runs = script_scan_type_runs(&type);
+			module = !runs && script_scan_value_is(&type, "module");
+		}
 
 		/* A classic script with a nomodule attribute does not run, and an async one is handed to the loader by the parser: neither is fetched ahead. */
 		deferred = 0;
@@ -647,21 +670,24 @@ page_scan_scripts(
 			if (error != 0)
 				break;
 			runs = !has_nomodule && !has_async;
+		}
 
+		/* A module script, async or not, is fetched in the CORS mode, and only the end of the parse needs it. */
+		if (has_src && module && src.length != 0)
+			runs = 1;
+		if (has_src && runs && src.length != 0) {
 			/* A deferred one is needed when the parse ends, not before. */
-			if (runs) {
-				start = tag_at + 7U;
-				wb_buffer_clear(&type);
-				wb_buffer_clear(&src_unused);
-				error = script_scan_tag(bytes, length, &start, "defer", &src_unused, &has_defer, "crossorigin", &type, &has_cors);
-				if (error != 0)
-					break;
-				deferred = has_defer;
+			start = tag_at + 7U;
+			wb_buffer_clear(&type);
+			wb_buffer_clear(&src_unused);
+			error = script_scan_tag(bytes, length, &start, "defer", &src_unused, &has_defer, "crossorigin", &type, &has_cors);
+			if (error != 0)
+				break;
+			deferred = has_defer || module;
 
-				/* One that asks for a CORS request is fetched ahead as that request. */
-				if (has_cors)
-					cors = script_scan_value_is(&type, "use-credentials") ? PAGE_CORS_CREDENTIALS : PAGE_CORS_ANONYMOUS;
-			}
+			/* One that asks for a CORS request is fetched ahead as that request. */
+			if (has_cors || module)
+				cors = has_cors && script_scan_value_is(&type, "use-credentials") ? PAGE_CORS_CREDENTIALS : PAGE_CORS_ANONYMOUS;
 		}
 
 		/* A script that runs from a web URL is one to fetch ahead (an empty src loads nothing). */
@@ -6192,10 +6218,11 @@ script_scan_stylesheet(
 	return sheet && !alternate;
 }
 
-/* Tells whether a link's rel names a preload (one of its tokens, ignoring case). */
+/* Tells whether a link's rel names a relation (one of its tokens, ignoring case; lower is in lower case). */
 static int
-script_scan_preload(
-	const struct wb_buffer *rel)
+script_scan_rel(
+	const struct wb_buffer *rel,
+	const char *lower)
 {
 	const unsigned char *text;
 	size_t at;
@@ -6210,7 +6237,7 @@ script_scan_preload(
 		start = at;
 		while (at < rel->length && text[at] != ' ' && text[at] != '\t' && text[at] != '\n' && text[at] != '\r' && text[at] != '\f')
 			at++;
-		if (at - start == 7U && script_scan_starts(text, at, start, "preload"))
+		if (at - start == strlen(lower) && script_scan_starts(text, at, start, lower))
 			return 1;
 	}
 	return 0;
