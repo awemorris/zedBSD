@@ -986,6 +986,7 @@ static int cascade_keep_tokens(struct css_engine *engine, const struct css_token
 static int cascade_resolve_pending(struct css_engine *engine, const struct css_style *style, struct wb_vector *list, struct wb_arena *scratch);
 static struct css_length cascade_calc(struct css_engine *engine, const struct css_calc *calc, float font_size);
 static float cascade_calc_pixels(struct css_engine *engine, const struct css_calc *calc, float font_size);
+static struct css_length cascade_calc_top(struct css_engine *engine, const struct css_calc *calc, float font_size);
 static void cascade_container(struct css_engine *engine, float *width, float *height);
 static int cascade_container_holds(struct css_engine *engine, const struct css_media *conditions);
 static int cascade_candidate_matches(struct css_engine *engine, struct dom_element *element, const struct css_selector *selector);
@@ -8579,6 +8580,12 @@ cascade_calc(
 			least = values[0];
 	}
 
+	/* A NaN in any argument makes the result NaN. */
+	for (index = 0; index < calc->count; index++) {
+		if (isnan(values[index]))
+			least = values[index];
+	}
+
 	/* Succeeded: the nonlinear expression resolves to its existing pixel approximation. */
 	length.value = least;
 	return length;
@@ -8733,6 +8740,34 @@ cascade_calc_pixels(
 
 	/* The pixels. */
 	return length.value;
+}
+
+/*
+ * Computes a whole calculated length, as its top level reads it: a NaN
+ * anywhere in it is zero pixels, and an infinity the greatest finite
+ * value of its sign.
+ */
+static struct css_length
+cascade_calc_top(
+	struct css_engine *engine,
+	const struct css_calc *calc,
+	float font_size)
+{
+	struct css_length length;
+
+	/* The calculation, then the values that are not finite. */
+	length = cascade_calc(engine, calc, font_size);
+	if (isnan(length.value) || isnan(length.offset)) {
+		length.value = 0;
+		length.unit = CSS_UNIT_PX;
+		length.offset = 0;
+		return length;
+	}
+	if (isinf(length.value))
+		length.value = length.value < 0 ? -FLT_MAX : FLT_MAX;
+	if (isinf(length.offset))
+		length.offset = length.offset < 0 ? -FLT_MAX : FLT_MAX;
+	return length;
 }
 
 /* Orders two applying declarations: rank, then specificity, then order. */
@@ -20806,7 +20841,7 @@ cascade_length(
 
 	/* A calculation. */
 	if (value->unit == CSS_DUNIT_CALC && value->calc != NULL) {
-		length = cascade_calc(engine, value->calc, font_size);
+		length = cascade_calc_top(engine, value->calc, font_size);
 		return length;
 	}
 
@@ -20957,7 +20992,7 @@ cascade_font_size(
 
 	/* So do a calculation's. */
 	if (value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_CALC && value->calc != NULL) {
-		length = cascade_calc(engine, value->calc, parent_size * engine->work.zoom_rel);
+		length = cascade_calc_top(engine, value->calc, parent_size * engine->work.zoom_rel);
 		if (length.unit == CSS_UNIT_PERCENT)
 			return parent_size * engine->work.zoom_rel * length.value / 100.0f + length.offset;
 		return length.value;

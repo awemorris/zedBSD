@@ -1582,6 +1582,7 @@ static int values_calc_product(struct wb_arena *arena, const struct css_token *t
 static int values_calc_value(struct wb_arena *arena, const struct css_token *tokens, size_t count, size_t *index, struct values_term *term);
 static int values_calc_unit(const struct css_token *token, struct css_calc_sum *sum);
 static void values_calc_scale(struct css_calc_sum *sum, float factor);
+static float values_calc_times(float field, float factor, int *held);
 static int values_calc_add(struct css_calc_sum *sum, const struct css_calc_sum *other, float sign);
 static int values_calc_has_percent(const struct css_calc *calc);
 /* The types a calculation can have while it is parsed. */
@@ -8366,8 +8367,17 @@ values_calc(
 	if (calc.count == 0) {
 		if (property == CSS_PROP_LINE_HEIGHT || property == CSS_PROP_ZOOM || property == CSS_PROP_FLEX_GROW || property == CSS_PROP_FLEX_SHRINK ||
 		    property == CSS_PROP_ORDER) {
+			/* At the top level a NaN reads as zero and an infinity as the greatest finite value of its sign. */
 			value->kind = CSS_VALUE_NUMBER;
 			value->number = calc.sums[0].px;
+			if (isnan(value->number))
+				value->number = 0;
+			else if (isinf(value->number))
+				value->number = value->number < 0 ? -FLT_MAX : FLT_MAX;
+
+			/* line-height is not negative: a calculation below zero is held at zero. */
+			if (property == CSS_PROP_LINE_HEIGHT && value->number < 0)
+				value->number = 0;
 			return 0;
 		}
 
@@ -8467,6 +8477,12 @@ values_calc_arguments(
 		}
 		if (operation == CSS_CALC_CLAMP)
 			calc->sums[0].px = fmaxf(calc->sums[0].px, fminf(calc->sums[1].px, calc->sums[2].px));
+
+		/* A NaN in any argument makes the result NaN. */
+		for (each = 0; each < made; each++) {
+			if (isnan(calc->sums[each].px))
+				calc->sums[0].px = NAN;
+		}
 		calc->count = 0;
 	}
 
@@ -8550,6 +8566,7 @@ values_calc_product(
 	struct values_term *term)
 {
 	struct values_term right;
+	float factor;
 	int divide;
 	int error;
 
@@ -8575,14 +8592,20 @@ values_calc_product(
 		if (error != 0)
 			return error;
 
-		/* Division is by a number that is not zero. */
+		/* Division is by a number; by zero it multiplies by an infinity of the zero's sign (zero by zero is NaN). */
 		if (divide) {
-			if (!right.is_number || right.number == 0)
+			if (!right.is_number)
 				return EINVAL;
-			if (term->is_number) {
+			if (right.number != 0)
+				factor = 1.0f / right.number;
+			else
+				factor = signbit(right.number) != 0 ? -INFINITY : INFINITY;
+			if (term->is_number && right.number != 0) {
 				term->number /= right.number;
+			} else if (term->is_number) {
+				term->number *= factor;
 			} else {
-				values_calc_scale(&term->sum, 1.0f / right.number);
+				values_calc_scale(&term->sum, factor);
 			}
 
 			/* The quotient is the term now. */
@@ -8809,27 +8832,52 @@ values_calc_unit(
 	return 0;
 }
 
-/* Multiplies every field of a sum by a factor. */
+/*
+ * Multiplies every field of a sum by a factor.  Only the units the sum
+ * holds are multiplied (a field of zero is a unit it lacks), so an
+ * infinity or NaN leaves the others zero; a sum of zero becomes zero
+ * times the factor.
+ */
 static void
 values_calc_scale(
 	struct css_calc_sum *sum,
 	float factor)
 {
-	/* Each kind of length. */
-	sum->px *= factor;
-	sum->percent *= factor;
-	sum->em *= factor;
-	sum->ex *= factor;
-	sum->rem *= factor;
-	sum->vw *= factor;
-	sum->vh *= factor;
-	sum->vmin *= factor;
-	sum->vmax *= factor;
-	sum->cqw *= factor;
-	sum->cqh *= factor;
+	int held;
+
+	/* Each kind of length; a percentage kept at zero still counts. */
+	held = sum->nested != NULL || sum->has_percent;
+	if (sum->has_percent && sum->percent == 0)
+		sum->percent = 0 * factor;
+	sum->px = values_calc_times(sum->px, factor, &held);
+	sum->percent = values_calc_times(sum->percent, factor, &held);
+	sum->em = values_calc_times(sum->em, factor, &held);
+	sum->ex = values_calc_times(sum->ex, factor, &held);
+	sum->rem = values_calc_times(sum->rem, factor, &held);
+	sum->vw = values_calc_times(sum->vw, factor, &held);
+	sum->vh = values_calc_times(sum->vh, factor, &held);
+	sum->vmin = values_calc_times(sum->vmin, factor, &held);
+	sum->vmax = values_calc_times(sum->vmax, factor, &held);
+	sum->cqw = values_calc_times(sum->cqw, factor, &held);
+	sum->cqh = values_calc_times(sum->cqh, factor, &held);
+	if (!held)
+		sum->px = 0 * factor;
 
 	/* And the function's factor. */
 	sum->nested_factor *= factor;
+}
+
+/* Multiplies one field of a sum by a factor unless it is zero (a unit the sum lacks), noting a field it holds. */
+static float
+values_calc_times(
+	float field,
+	float factor,
+	int *held)
+{
+	if (field == 0)
+		return field;
+	*held = 1;
+	return field * factor;
 }
 
 /* Parses the columns shorthand: a column-width and a column-count in either order, each of which may be auto. */
