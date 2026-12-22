@@ -210,7 +210,8 @@ void wb_stats_mse_note(int64_t end_ms, int64_t position_ms, int64_t rate_milli);
 /*
  * Writes the process's items into items (room for count): each memory
  * kind and its peak, the total and its peak, the process's heap in use when
- * the system tells it (wb_os_heap_in_use), mse.ahead.ms once a media source
+ * the system tells it (wb_os_heap_in_use, read at most once a second, so
+ * the figure may be up to a second old), mse.ahead.ms once a media source
  * was noted, then every counter whose value
  * is not zero (a zero counter is left out, except the memory items).
  * Returns how many were written (at most count).
