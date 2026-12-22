@@ -237,7 +237,7 @@ static void images_mark(struct page_image_marks *marks, const struct img_bitmap 
 static const struct bind_origin *images_element_origin(const struct page *page, const struct dom_element *element);
 static struct bind_window *images_element_window(const struct page *page, const struct dom_element *element);
 static int images_load(struct page *page, const struct dom_element *element);
-static int images_lazy_waits(const struct page *page, const struct dom_element *element);
+static int images_lazy_waits(const struct page *page, const struct dom_element *element, int update);
 static const struct img_bitmap *images_svg(struct page *page, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
 static int images_fetch(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window, struct page_image **loaded);
 static void images_origin_record(struct page_image *image, const char *final_url, const char *headers, size_t headers_length);
@@ -739,7 +739,7 @@ images_element(
 	 */
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG && !bind_image_update_waits(element)) {
 		/* One with loading=lazy waits until it comes near the viewport. */
-		if (images_lazy_waits(page, element))
+		if (images_lazy_waits(page, element, 0))
 			page->images_lazy_pending++;
 		else if (!known || !element->image_watched) {
 			error = images_load(page, element);
@@ -2707,8 +2707,10 @@ page_image_host(
 	struct bind_image *state)
 {
 	struct page *page;
+	struct page_image_watch *watch;
 	struct page_image *image;
 	struct wb_buffer location;
+	size_t index;
 	float density;
 	int responsive;
 	int known;
@@ -2729,7 +2731,21 @@ page_image_host(
 	}
 
 	/* An image with loading=lazy that is far from the viewport is not fetched, nor watched, until it comes near. */
-	if (images_lazy_waits(page, element)) {
+	if (images_lazy_waits(page, element, restart)) {
+		/*
+		 * One that loaded (or began to) before it waited, as an eager one or one made lazy after, waits from now as one
+		 * not seen yet: what it waited for before is dropped, without its event.
+		 */
+		if (element->image_watched) {
+			for (index = 0; index < page->image_watches.count; index++) {
+				watch = *(struct page_image_watch **)wb_vector_at(&page->image_watches, index);
+				if (watch->element == element) {
+					images_unwatch(page, watch);
+					break;
+				}
+			}
+			element->image_watched = 0;
+		}
 		if (state != NULL)
 			state->state = BIND_IMAGE_LOADING;
 
@@ -3388,12 +3404,14 @@ images_cors_check(
 /*
  * Tells whether an <img> waits to come near the viewport before it loads: loading=lazy (in any case), in the page's
  * own document (a frame's loads at once) with its window running scripts, not told to load yet, and not loading
- * already.  An image with nothing to select from does not wait.
+ * already but for an update (a new source, or a change around it): one that loaded before without waiting waits
+ * then too, while one that came near once loads at once.  An image with nothing to select from does not wait.
  */
 static int
 images_lazy_waits(
 	const struct page *page,
-	const struct dom_element *element)
+	const struct dom_element *element,
+	int update)
 {
 	static const char lazy[] = "lazy";
 	const struct vm_string *value;
@@ -3401,8 +3419,8 @@ images_lazy_waits(
 	size_t index;
 	unsigned int unit;
 
-	/* Only an <img> of the page's own document, until its first load. */
-	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG || element->image_lazy_released || element->image_watched)
+	/* Only an <img> of the page's own document, until its first load or at an update. */
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG || element->image_lazy_released || (element->image_watched && !update))
 		return 0;
 	if (element->node.document != page->document || page->window == NULL || page->window->detached ||
 	    (page->window->sandbox & BIND_SANDBOX_SCRIPTS) != 0)
@@ -3463,7 +3481,7 @@ page_images_lazy_check(
 	count = 0;
 	for (index = 0; index < page->images_list.count; index++) {
 		element = *(struct dom_element **)wb_vector_at(&page->images_list, index);
-		if (images_lazy_waits(page, element))
+		if (images_lazy_waits(page, element, 0))
 			items[count++].target = &element->node;
 	}
 

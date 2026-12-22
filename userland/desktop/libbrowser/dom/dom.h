@@ -504,7 +504,7 @@ struct dom_element {
 	int firing_submission_events;
 	/* A form whose entry list is being constructed submits nothing and builds no other list until it ends. */
 	int constructing_entry_list;
-	/* An image's load is watched for its load or error event once its source is first seen. */
+	/* An image's load is watched for its load or error event once its source is first seen (not again while a new one waits to come near the viewport). */
 	int image_watched;
 	/* An <img> with loading=lazy that came into view once (or was told to load): it no longer waits for it. */
 	int image_lazy_released;
