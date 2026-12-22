@@ -5,7 +5,7 @@
   // ---- document.caretPositionFromPoint(), caretRangeFromPoint() and CaretPosition (the boundary point nearest a point: the line under it, the fragment of the line, the unit boundary in it)
   if (typeof g.Document === 'function' && typeof g.DOMRect === 'function' && !g.Document.prototype.caretPositionFromPoint) (function () {
     var TOKEN = {};
-    function CaretPosition(token, node, offset) {
+    function CaretPosition(token = undefined, node, offset) {
       if (token !== TOKEN) throw new TypeError('Illegal constructor');
       hidden(this, '_node', node);
       hidden(this, '_offset', offset);
@@ -43,7 +43,7 @@
       p = pointAt(this, number(x, 'caretPositionFromPoint'), number(y, 'caretPositionFromPoint'));
       return p ? new CaretPosition(TOKEN, p[0], p[1]) : null;
     });
-    def(g.Document.prototype, 'caretRangeFromPoint', function caretRangeFromPoint(x, y) {
+    def(g.Document.prototype, 'caretRangeFromPoint', function caretRangeFromPoint(x = undefined, y) {
       var p, range;
       if (arguments.length < 2) throw new TypeError("Failed to execute 'caretRangeFromPoint' on 'Document': 2 arguments required, but only " + arguments.length + ' present.');
       p = pointAt(this, number(x, 'caretRangeFromPoint'), number(y, 'caretRangeFromPoint'));

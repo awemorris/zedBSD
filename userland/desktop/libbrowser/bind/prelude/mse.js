@@ -52,7 +52,7 @@
     list._n = list._items.length;
   }
   class SourceBufferList extends EventTarget {
-    constructor(token) {
+    constructor(token = undefined) {
       if (token !== mseListToken) throw new TypeError('Illegal constructor');
       super();
       hidden(this, '_items', []);
@@ -93,7 +93,7 @@
     return false;
   }
   class SourceBuffer extends EventTarget {
-    constructor(token, parent, id) {
+    constructor(token = undefined, parent, id) {
       if (token !== mseBufferToken) throw new TypeError('Illegal constructor');
       super();
       hidden(this, '_parent', parent);
@@ -339,7 +339,7 @@
       sb._id = 0;
       sb._parent = null;
     }
-    endOfStream(error) {
+    endOfStream(error = undefined) {
       if (error !== undefined && error !== 'network' && error !== 'decode') {
         throw new TypeError("Failed to execute 'endOfStream' on 'MediaSource': The provided value '" + String(error) + "' is not a valid enum value of type EndOfStreamError.");
       }

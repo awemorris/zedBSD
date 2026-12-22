@@ -228,7 +228,7 @@
     if (!self._index.has(n)) self._index.set(n, p);
   }
   class Headers {
-    constructor(init) {
+    constructor(init = undefined) {
       hidden(this, '_list', []);
       hidden(this, '_index', new Map());
       hidden(this, '_guard', 'none');
@@ -267,7 +267,7 @@
       this._index.set(n, p);
     }
     _sorted() { return this._list.map(function (p) { return [p[0], p[1]]; }).sort(function (a, b) { return a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0; }); }
-    forEach(fn, thisArg) { var self = this; this._sorted().forEach(function (p) { REFLECT_APPLY(fn, thisArg, [p[1], p[0], self]); }); }
+    forEach(fn, thisArg = undefined) { var self = this; this._sorted().forEach(function (p) { REFLECT_APPLY(fn, thisArg, [p[1], p[0], self]); }); }
     entries() { return this._sorted()[Symbol.iterator](); }
     keys() { return this._sorted().map(function (p) { return p[0]; })[Symbol.iterator](); }
     values() { return this._sorted().map(function (p) { return p[1]; })[Symbol.iterator](); }
@@ -304,7 +304,7 @@
     return /^[\x20-\x7e]*$/.test(t) ? lower(t) : '';
   }
   class Blob {
-    constructor(parts, options) {
+    constructor(parts = undefined, options) {
       var list = [], total = 0, bytes, at = 0;
       if (parts !== undefined && parts !== null) {
         if (typeof parts !== 'object' || typeof parts[Symbol.iterator] !== 'function')
@@ -332,7 +332,7 @@
         cancel: function () { }
       }, { highWaterMark: 0 });
     }
-    slice(start, end, type) {
+    slice(start = undefined, end, type) {
       var n = this._bytes.length, s = start === undefined ? 0 : Math.trunc(Number(start)) || 0, e = end === undefined ? n : Math.trunc(Number(end)) || 0;
       if (s < 0) s = Math.max(n + s, 0);
       if (e < 0) e = Math.max(n + e, 0);
@@ -341,7 +341,7 @@
     }
   }
   class File extends Blob {
-    constructor(parts, name, options) {
+    constructor(parts, name, options = undefined) {
       super(parts, options);
       hidden(this, '_name', String(name));
       hidden(this, '_modified', options && options.lastModified !== undefined ? options.lastModified : Date.now());
@@ -529,12 +529,12 @@
       }
       return [String(name), String(value)];
     }
-    append(name, value, filename) { this._entries.push(this._make(name, value, filename)); }
+    append(name, value, filename = undefined) { this._entries.push(this._make(name, value, filename)); }
     delete(name) { name = String(name); this._entries = this._entries.filter(function (e) { return e[0] !== name; }); }
     get(name) { var i; name = String(name); for (i = 0; i < this._entries.length; i++) if (this._entries[i][0] === name) return this._entries[i][1]; return null; }
     getAll(name) { name = String(name); return this._entries.filter(function (e) { return e[0] === name; }).map(function (e) { return e[1]; }); }
     has(name) { return this.get(name) !== null; }
-    set(name, value, filename) {
+    set(name, value, filename = undefined) {
       var made = this._make(name, value, filename), i, out = [], done = false;
       for (i = 0; i < this._entries.length; i++) {
         if (this._entries[i][0] === made[0]) { if (!done) { out.push(made); done = true; } }
@@ -543,7 +543,7 @@
       if (!done) out.push(made);
       this._entries = out;
     }
-    forEach(fn, thisArg) { var self = this; this._entries.slice().forEach(function (e) { REFLECT_APPLY(fn, thisArg, [e[1], e[0], self]); }); }
+    forEach(fn, thisArg = undefined) { var self = this; this._entries.slice().forEach(function (e) { REFLECT_APPLY(fn, thisArg, [e[1], e[0], self]); }); }
     entries() { return this._entries.map(function (e) { return [e[0], e[1]]; })[Symbol.iterator](); }
     keys() { return this._entries.map(function (e) { return e[0]; })[Symbol.iterator](); }
     values() { return this._entries.map(function (e) { return e[1]; })[Symbol.iterator](); }
@@ -733,7 +733,7 @@
 
   // ---- Response
   class Response {
-    constructor(body, init) {
+    constructor(body = undefined, init) {
       var b, stream = null, status, statusText, headers;
       if (STREAMS && STREAMS.is(body)) {
         if (STREAMS.unusable(body)) throw new SAFE_TYPE_ERROR("Failed to construct 'Response': Response body object should not be disturbed or locked");
@@ -790,12 +790,12 @@
       return r;
     }
     static error() { var r = new Response(null, { __proto__: null, status: 200 }); r._status = 0; r._type = 'error'; r._headers._guard = 'immutable'; return r; }
-    static json(data, init) {
+    static json(data, init = undefined) {
       var r = new Response(JSON.stringify(data), init);
       if (!(init && init.headers && new Headers(init.headers).has('content-type'))) r._headers.set('content-type', 'application/json');
       return r;
     }
-    static redirect(url, status) {
+    static redirect(url, status = undefined) {
       var r, href;
       // The status is an unsigned short too, and only a redirect's is allowed; the URL is parsed before the status is judged.
       status = status === undefined ? 302 : status & 0xffff;
@@ -831,7 +831,7 @@
     return u;
   }
   class Request {
-    constructor(input, init) {
+    constructor(input, init = undefined) {
       var src = input instanceof Request ? input : null, b, method, headers, mode, cache;
       if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new SAFE_TYPE_ERROR("Failed to construct 'Request': The provided value is not of type 'RequestInit'.");
       if (init === undefined || init === null) init = { __proto__: null };
@@ -1095,7 +1095,7 @@
     }
     readAsArrayBuffer(blob) { this._read(blob, 'buffer'); }
     readAsBinaryString(blob) { this._read(blob, 'binary'); }
-    readAsText(blob, label) { this._read(blob, 'text', label); }
+    readAsText(blob, label = undefined) { this._read(blob, 'text', label); }
     readAsDataURL(blob) { this._read(blob, 'url'); }
     abort() {
       if (this._state === 0 || this._state === 2) { this._result = null; return; }
@@ -1246,7 +1246,7 @@
       if (this._state !== 4) return null;
       return this._documentOf();
     }
-    open(method, url, async, user, password) {
+    open(method, url, async = undefined, user, password) {
       var m = String(method);
       if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(m)) throw new DOMException("Failed to execute 'open' on 'XMLHttpRequest': '" + m + "' is not a valid HTTP method.", 'SyntaxError');
       if (/^(connect|trace|track)$/i.test(m)) throw new DOMException("Failed to execute 'open' on 'XMLHttpRequest': '" + m + "' HTTP method is unsupported.", 'SecurityError');
@@ -1352,7 +1352,7 @@
       fire(this, kind, kind === 'load' ? (this._body === null ? 0 : this._body.length) : 0);
       fire(this, 'loadend');
     }
-    send(body) {
+    send(body = undefined) {
       var self = this, b, headers, got, id;
       if (this._state !== 1 || this._sent) throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': The object's state must be OPENED.", 'InvalidStateError');
       if (this._method === 'GET' || this._method === 'HEAD') body = null;

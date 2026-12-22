@@ -589,7 +589,7 @@
     }
     function notA(what) { return new TypeError('The result type is not ' + what + '.'); }
     class XPathResult {
-      constructor(key, type, value, root) {
+      constructor(key = undefined, type, value, root) {
         if (key !== KEY) throw new TypeError('Illegal constructor');
         hidden(this, '_t', type);
         hidden(this, '_v', value);
@@ -652,18 +652,18 @@
       return type;
     }
     class XPathExpression {
-      constructor(key, tree) {
+      constructor(key = undefined, tree) {
         if (key !== KEY) throw new TypeError('Illegal constructor');
         hidden(this, '_tree', tree);
       }
-      evaluate(contextNode, type, result) {
+      evaluate(contextNode, type = undefined, result) {
         if (arguments.length < 1) throw new TypeError("Failed to execute 'evaluate' on 'XPathExpression': 1 argument required, but only 0 present.");
         checkNode(contextNode, 'XPathExpression');
         return run(this._tree, contextNode, typeArg(type));
       }
     }
     tag(XPathExpression, 'XPathExpression');
-    function createExpression(expression, resolver) {
+    function createExpression(expression, resolver = undefined) {
       if (arguments.length < 1) throw new TypeError("Failed to execute 'createExpression': 1 argument required, but only 0 present.");
       return new XPathExpression(KEY, parse(String(expression), resolver));
     }
@@ -671,7 +671,7 @@
       if (arguments.length < 1) throw new TypeError("Failed to execute 'createNSResolver': 1 argument required, but only 0 present.");
       return node;
     }
-    function evaluate(expression, contextNode, resolver, type, result) {
+    function evaluate(expression, contextNode, resolver = undefined, type, result) {
       if (arguments.length < 2) throw new TypeError("Failed to execute 'evaluate': 2 arguments required, but only " + arguments.length + ' present.');
       checkNode(contextNode, 'Document');
       return run(parse(String(expression), resolver), contextNode, typeArg(type));

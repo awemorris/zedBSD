@@ -100,7 +100,7 @@
       stateOf = function (port) { return port.#state; };
       isPort = function (x) { return x !== null && typeof x === 'object' && #state in x; };
     }
-    constructor(key) {
+    constructor(key = undefined) {
       if (key !== KEY) throw new TypeError('Illegal constructor');
       super();
       // peer: the other port of the pair (null once it crosses agents); id: the number of the end this port is, once it crosses agents
@@ -127,7 +127,7 @@
     }
     get onmessageerror() { return this.#state.onmessageerror; }
     set onmessageerror(f) { this.#state.onmessageerror = typeof f === 'function' ? f : null; }
-    postMessage(data, transfer) {
+    postMessage(data, transfer = undefined) {
       var s = this.#state, peer = s.peer, ports = [], i;
       if (arguments.length === 0)
         throw new TypeError("Failed to execute 'postMessage' on 'MessagePort': 1 argument required, but only 0 present.");

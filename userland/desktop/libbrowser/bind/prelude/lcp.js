@@ -17,7 +17,7 @@
     // realm of that script being the incumbent while f runs (HTML's callback context).
     var CALLBACKS = new SAFE_WEAK_MAP();
     class LargestContentfulPaint {
-      constructor(key) { if (key !== KEY) throw new TypeError('Illegal constructor'); }
+      constructor(key = undefined) { if (key !== KEY) throw new TypeError('Illegal constructor'); }
       get name() { return ''; }
       get entryType() { return TYPE; }
       get startTime() { return this._t; }
@@ -38,7 +38,7 @@
     tag(LargestContentfulPaint, 'LargestContentfulPaint');
     // Paint Timing: first-paint and first-contentful-paint, both at the frame that first shows content (the first candidate of the LCP).
     class PerformancePaintTiming {
-      constructor(key) { if (key !== KEY) throw new TypeError('Illegal constructor'); }
+      constructor(key = undefined) { if (key !== KEY) throw new TypeError('Illegal constructor'); }
       get name() { return this._n; }
       get entryType() { return 'paint'; }
       get startTime() { return this._t; }
@@ -326,7 +326,7 @@
         hidden(this, '_lcpWanted', false);
         hidden(this, '_paintWanted', false);
       }
-      observe(options) {
+      observe(options = undefined) {
         if (!wanted(options)) return super.observe(options);
         var types = typesOf(options), mine = this;
         if (options.type === undefined) {

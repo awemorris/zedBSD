@@ -4,7 +4,7 @@
 
   if (!g.DOMPointReadOnly) {
     class DOMPointReadOnly {
-      constructor(x, y, z, w) {
+      constructor(x = undefined, y, z, w) {
         hidden(this, '_x', Number(x) || 0); hidden(this, '_y', Number(y) || 0);
         hidden(this, '_z', Number(z) || 0); hidden(this, '_w', w === undefined ? 1 : Number(w) || 0);
       }
@@ -12,7 +12,7 @@
       get y() { return this._y; }
       get z() { return this._z; }
       get w() { return this._w; }
-      static fromPoint(p) { p = p || {}; return new this(p.x, p.y, p.z, p.w); }
+      static fromPoint(p = undefined) { p = p || {}; return new this(p.x, p.y, p.z, p.w); }
       toJSON() { return { x: this.x, y: this.y, z: this.z, w: this.w }; }
     }
     class DOMPoint extends DOMPointReadOnly {

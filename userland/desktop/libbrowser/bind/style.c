@@ -442,7 +442,7 @@ bind_style_install(
 		if (status != 0)
 			return status;
 	}
-	status = bind_define_operation(window->realm, css, "supports", 2, style_css_supports);
+	status = bind_define_operation(window->realm, css, "supports", 1, style_css_supports);
 	if (status != 0)
 		return status;
 

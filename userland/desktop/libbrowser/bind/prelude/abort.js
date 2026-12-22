@@ -12,14 +12,14 @@
     EVENT_TARGET_DISPATCH(signal, ev);
   }
   class AbortSignal extends EventTarget {
-    constructor(key) {
+    constructor(key = undefined) {
       if (key !== KEY) throw new TypeError('Illegal constructor');
       super();
       this.aborted = false;
       this.reason = undefined;
     }
     throwIfAborted() { if (this.aborted) throw this.reason; }
-    static abort(reason) { var s = new AbortSignal(KEY); abort(s, reason); return s; }
+    static abort(reason = undefined) { var s = new AbortSignal(KEY); abort(s, reason); return s; }
     static timeout(ms) {
       var s = new AbortSignal(KEY);
       SET_TIMEOUT(function () { abort(s, new DOMException('signal timed out', 'TimeoutError')); }, ms);
@@ -39,7 +39,7 @@
   class AbortController {
     constructor() { hidden(this, '_s', new AbortSignal(KEY)); }
     get signal() { return this._s; }
-    abort(reason) { abort(this._s, reason); }
+    abort(reason = undefined) { abort(this._s, reason); }
   }
   tag(AbortController, 'AbortController');
   def(g, 'AbortSignal', AbortSignal);

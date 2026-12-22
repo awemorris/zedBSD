@@ -231,7 +231,7 @@
       return [false, native.fire(el, new SAFE_EVENT('invalid', { __proto__: null, cancelable: true }), 'invalid')];
     }
     class ValidityState {
-      constructor(token, el) {
+      constructor(token = undefined, el) {
         if (token !== TOKEN) throw new TypeError("Failed to construct 'ValidityState': Illegal constructor");
         WEAK_MAP_SET(OWNER, this, el);
       }

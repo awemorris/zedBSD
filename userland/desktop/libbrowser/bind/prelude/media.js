@@ -87,7 +87,7 @@
       function (value) { if (value) this.setAttribute(attribute, ''); else this.removeAttribute(attribute); });
   }
   function mediaState(element) { return native.mediaState(element); }
-  function TimeRanges(token, data) {
+  function TimeRanges(token = undefined, data) {
     if (token !== mediaRangesToken) throw new TypeError('Illegal constructor');
     hidden(this, '_r', data);
   }
@@ -105,7 +105,7 @@
   mediaMethod(TimeRanges.prototype, 'end', function end(index) { return this._r[mediaRangeIndex(this, arguments, 'end') * 2 + 1]; });
   tag(TimeRanges, 'TimeRanges');
   def(g, 'TimeRanges', TimeRanges);
-  function MediaError(token, code, message) {
+  function MediaError(token = undefined, code, message) {
     if (token !== mediaErrorToken) throw new TypeError('Illegal constructor');
     hidden(this, '_code', code);
     hidden(this, '_message', message);
@@ -119,7 +119,7 @@
   tag(MediaError, 'MediaError');
   def(g, 'MediaError', MediaError);
   class TextTrackList extends EventTarget {
-    constructor(token) {
+    constructor(token = undefined) {
       if (token !== mediaTracksToken) throw new TypeError('Illegal constructor');
       super();
       this.onchange = null;
@@ -132,7 +132,7 @@
   tag(TextTrackList, 'TextTrackList');
   def(g, 'TextTrackList', TextTrackList);
   // The counts of a video's pictures since its load (the host's: decoded and dropped, over every engine of the load).
-  function VideoPlaybackQuality(token, time, total, dropped) {
+  function VideoPlaybackQuality(token = undefined, time, total, dropped) {
     if (token !== mediaQualityToken) throw new TypeError('Illegal constructor');
     hidden(this, '_time', time);
     hidden(this, '_total', total);
@@ -347,7 +347,7 @@
     };
   }
   class MediaCapabilities {
-    constructor(token) {
+    constructor(token = undefined) {
       if (token !== mediaCapabilitiesToken) throw new TypeError('Illegal constructor');
     }
     decodingInfo(configuration) {
@@ -367,7 +367,7 @@
     var N = g.Navigator ? g.Navigator.prototype : Object.getPrototypeOf(g.navigator);
     Object.defineProperty(N, 'mediaCapabilities', { get: Object.getOwnPropertyDescriptor({ get mediaCapabilities() { NAVIGATOR_CHECK(this); return capabilities; } }, 'mediaCapabilities').get, enumerable: true, configurable: true });
   })();
-  function Audio(src) {
+  function Audio(src = undefined) {
     var audio;
     if (!new.target) throw new TypeError("Failed to construct 'Audio': Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
     audio = document.createElement('audio');

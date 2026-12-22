@@ -61,7 +61,7 @@
       return [f, true];
     }
     function offset(v) { return v === undefined ? 0 : v >>> 0; }
-    function Selection(token, doc) {
+    function Selection(token = undefined, doc) {
       if (token !== TOKEN) throw new TypeError('Illegal constructor');
       WEAK_MAP_SET(states, this, { doc: doc, range: null, backward: false, queued: false });
     }
@@ -96,8 +96,8 @@
       r = point(st, node, offset(off));
       if (ROOT(node) === st.doc) set(st, r, false);
     }
-    def(Selection.prototype, 'collapse', function collapse_(node, off) { collapse.call(this, node, off); });
-    def(Selection.prototype, 'setPosition', function setPosition(node, off) { collapse.call(this, node, off); });
+    def(Selection.prototype, 'collapse', function collapse_(node, off = undefined) { collapse.call(this, node, off); });
+    def(Selection.prototype, 'setPosition', function setPosition(node, off = undefined) { collapse.call(this, node, off); });
     function toEdge(sel, start, name) {
       var st = state(sel), r = live(st);
       if (!r) throw new SAFE_DOM_EXCEPTION("Failed to execute '" + name + "' on 'Selection': there is no selection.", 'InvalidStateError');
@@ -105,7 +105,7 @@
     }
     def(Selection.prototype, 'collapseToStart', function collapseToStart() { toEdge(this, true, 'collapseToStart'); });
     def(Selection.prototype, 'collapseToEnd', function collapseToEnd() { toEdge(this, false, 'collapseToEnd'); });
-    def(Selection.prototype, 'extend', function extend(node, off) {
+    def(Selection.prototype, 'extend', function extend(node, off = undefined) {
       var st = state(this), r = live(st), an, ao, b;
       if (ROOT(node) !== st.doc) return;
       if (!r) throw new SAFE_DOM_EXCEPTION("Failed to execute 'extend' on 'Selection': This Selection object doesn't have any Ranges.", 'InvalidStateError');
