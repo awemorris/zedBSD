@@ -4032,7 +4032,8 @@ inline_align_gone_by(
 
 /*
  * Grows a reach (nothing when none is held yet) to be as tall as the tallest box at its top or bottom going by it:
- * downwards for one at the top, upwards for one at the bottom.  The others are then no taller than the reach.
+ * downwards for one at the top, upwards for one at the bottom.  The others are then no taller than the reach.  When
+ * one goes by, even one with no height, the reach is held; when none does (align is baseline), nothing changes.
  */
 static void
 inline_align_fit(
@@ -4041,7 +4042,7 @@ inline_align_fit(
 	layout_unit tallest,
 	int align)
 {
-	if (tallest <= 0)
+	if (align == CSS_VALIGN_BASELINE)
 		return;
 	if (!*held) {
 		reach->above = 0;
