@@ -80,8 +80,9 @@ struct style_starts {
 
 /*
  * The text an element's declarations were last written as, with the places
- * of their parts (an array of the numbers style_starts holds), and the only
- * declaration whose value or priority has changed since (changed).
+ * of their parts (an array of the numbers style_starts holds), and a
+ * declaration whose value or priority has changed since (changed); any
+ * other that has changed is of its family.
  */
 struct style_previous {
 	const struct vm_string *text;
@@ -256,7 +257,7 @@ static int style_expansion_get(struct vm_realm *realm, const struct style_list *
 static int style_expansion_important(const struct style_list *list, const struct vm_string *name);
 static int style_list_append_declaration(struct vm_realm *realm, struct style_list *list, struct vm_string *name, struct vm_string *value, int important);
 static int style_remove_covered(struct vm_realm *realm, struct style_list *list, const struct style_expansion *expansion, int longhands, int keep_own, int *removed);
-static int style_set_shorthand(struct vm_realm *realm, struct style_list *list, const struct style_expansion *expansion, int important, const struct vm_string *value, int *whole, int *changed);
+static int style_set_shorthand(struct vm_realm *realm, struct style_list *list, const struct style_expansion *expansion, int important, const struct vm_string *value, int *whole, int *changed, uint32_t *place);
 static int style_grid_get(struct vm_realm *realm, const struct style_list *list, const struct vm_string *name, vm_value *result, int *present);
 static int style_grid_expand(struct vm_realm *realm, struct style_list *list, const struct vm_string *name, int *expanded);
 static int style_grid_remove_covered(struct vm_realm *realm, struct style_list *list, const struct vm_string *name, int *removed);
@@ -2033,6 +2034,7 @@ style_set(
 	uint32_t index;
 	uint32_t later;
 	uint32_t length;
+	uint32_t place;
 	unsigned registered;
 	vm_value key;
 	int expanded;
@@ -2183,16 +2185,26 @@ style_set(
 	/* A shorthand takes the place of its longhands, or of the declarations it covers when its value stays whole. */
 	expansion = style_expansion_of(name);
 	if (expansion != NULL) {
-		untouched = 0;
-		status = style_set_shorthand(realm, &list, expansion, important, value, &whole, &changed);
+		status = style_set_shorthand(realm, &list, expansion, important, value, &whole, &changed, &place);
 		if (status != 0)
 			goto cleanup;
+
+		/* Declarations that went or were appended move the parts of the others. */
+		if (changed && place == UINT32_MAX)
+			untouched = 0;
 		if (!whole) {
 			/* Longhands in place of the value change nothing when they already have it. */
 			if (!changed) {
 				if (key != VM_VALUE_NULL)
 					(void)style_cache_store(realm, element, &list, key, read_exact, NULL);
 				goto cleanup;
+			}
+
+			/* Only longhands of the shorthand have taken values in place, and they are all of one family. */
+			if (untouched && kept_text != NULL) {
+				previous.text = kept_text;
+				previous.starts = kept_starts;
+				previous.changed = place;
 			}
 			goto write;
 		}
@@ -4998,7 +5010,8 @@ style_remove_covered(
  * place (or are appended), as the longhands of a declaration read from
  * text do.  A value that stays whole is left to the caller (*whole) once
  * what it covers is gone.  *changed is 0 when the declarations are as
- * they were.
+ * they were.  *place is a longhand that has taken a value in place when
+ * no declaration went or was appended, and UINT32_MAX otherwise.
  */
 static int
 style_set_shorthand(
@@ -5008,19 +5021,22 @@ style_set_shorthand(
 	int important,
 	const struct vm_string *value,
 	int *whole,
-	int *changed)
+	int *changed,
+	uint32_t *place)
 {
 	struct style_split split;
 	struct vm_string *name;
 	struct vm_string *part;
 	unsigned at;
 	uint32_t index;
+	int moved;
 	int ok;
 	int status;
 
 	/* The value's longhands. */
 	*changed = 0;
 	*whole = 0;
+	*place = UINT32_MAX;
 	status = style_split_make(realm, expansion, value, &split, &ok);
 	if (status != 0)
 		return status;
@@ -5032,13 +5048,14 @@ style_set_shorthand(
 	}
 
 	/* A split one replaces the shorthand, and the smaller ones it covers. */
-	status = style_remove_covered(realm, list, expansion, 0, 0, changed);
+	moved = 0;
+	status = style_remove_covered(realm, list, expansion, 0, 0, &moved);
 	for (at = 0; at < expansion->count && status == 0; at++) {
 		name = style_split_name(&split, at);
 		part = style_split_value(&split, at);
 		if (!style_find(list, name, &index)) {
 			status = style_list_append(realm, list, name, part, important);
-			*changed = 1;
+			moved = 1;
 			continue;
 		}
 		if ((vm_to_boolean(list->priorities->elements[index]) != 0) == (important != 0) &&
@@ -5048,8 +5065,15 @@ style_set_shorthand(
 		vm_heap_barrier(realm->heap, &list->values->cell, part);
 		list->priorities->elements[index] = vm_value_boolean(important);
 		*changed = 1;
+		*place = index;
 	}
 	style_split_release(realm, &split);
+
+	/* Declarations that went or were appended leave no one place that has changed. */
+	if (moved) {
+		*changed = 1;
+		*place = UINT32_MAX;
+	}
 	return status;
 }
 
