@@ -120,6 +120,7 @@ struct motion_field {
 	int side;
 };
 
+/* The color comes first: the channels apply in this order, and the colors that are currentcolor take the color it moved to. */
 static const struct motion_field motion_fields[] = {
 	{ "color", "", MOTION_FIELD_COLOR, 0 },
 	{ "background-color", "background", MOTION_FIELD_BACKGROUND_COLOR, 0 },
@@ -233,7 +234,6 @@ struct motion_channel {
 	int has_last;
 	int moved;
 	int animated;
-	int follows;
 	struct motion_run *run;
 };
 
@@ -1796,67 +1796,6 @@ motion_seed(
 	return 0;
 }
 
-/* The channel of the color, which an element's children inherit. */
-#define MOTION_COLOR MOTION_FIELD_FIRST
-
-/* How many ancestors are looked at for the transition of the color a child inherits. */
-#define MOTION_FOLLOW_DEPTH 32
-
-/*
- * Whether a change of an element's color is only the color it inherits from an ancestor whose transition of the color runs (the
- * color that one shows now), or the last step of it when that one ended: the element follows it, and starts no transition of its
- * own.  Its last value is the new color then, and the change is no change.
- */
-static int
-motion_color_follows(
-	const struct css_motions *motions,
-	struct motion_channel *channel,
-	const struct dom_element *element,
-	const struct css_style *style,
-	double now)
-{
-	struct css_transform_op buffer[CSS_TRANSFORMS];
-	const struct motion_record *above;
-	const struct dom_node *up;
-	struct motion_value shown;
-	int depth;
-
-	if (channel->last.color == style->color) {
-		channel->follows = 0;
-		return 0;
-	}
-	above = NULL;
-	up = dom_flat_parent(&element->node);
-	for (depth = 0; up != NULL && up->type == DOM_ELEMENT && depth < MOTION_FOLLOW_DEPTH; depth++) {
-		above = motion_find(motions, (const struct dom_element *)up);
-		if (above != NULL && (above->channel[MOTION_COLOR].run != NULL || above->channel[MOTION_COLOR].animated))
-			break;
-		above = NULL;
-		up = dom_flat_parent(up);
-	}
-	if (above != NULL) {
-		if (above->channel[MOTION_COLOR].run != NULL)
-			motion_current(MOTION_COLOR, above->channel[MOTION_COLOR].run, now, &shown, buffer);
-		else
-			shown.color = above->channel[MOTION_COLOR].last.color;
-		if (shown.color != style->color) {
-			channel->follows = 0;
-			return 0;
-		}
-		channel->last.color = above->channel[MOTION_COLOR].run != NULL ? above->channel[MOTION_COLOR].run->to.color : style->color;
-		channel->follows = 1;
-	} else if (channel->follows) {
-		channel->last.color = style->color;
-		channel->follows = 0;
-	} else {
-		return 0;
-	}
-	motion_run_free(channel->run);
-	channel->run = NULL;
-	channel->moved = 0;
-	return 1;
-}
-
 /*
  * Starts, runs and ends the transitions of an element's style, which the cascade just computed.  An element is looked at once it
  * has a transition (a duration or a delay that makes a positive time) for one of the properties or an animation that gives values;
@@ -1924,9 +1863,6 @@ css_motions_apply(
 				return ENOMEM;
 		}
 		animated = record->anim_seen && (record->anim_mask & motion_bit(kind)) != 0;
-		if (kind == MOTION_COLOR && eligible && !animated && record->channel[kind].has_last &&
-		    motion_color_follows(motions, &record->channel[kind], element, style, now))
-			continue;
 		error = motion_channel_apply(&record->channel[kind], kind, intern, style, &items[kind], eligible, animated, ticked, now);
 		if (error != 0)
 			return error;
@@ -2200,7 +2136,7 @@ css_motions_cascade_style(
 		return 0;
 	copied = 0;
 	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
-		if (record->channel[kind].run == NULL && !record->channel[kind].follows)
+		if (record->channel[kind].run == NULL)
 			continue;
 		if (!copied)
 			*out = *shown;
