@@ -421,8 +421,8 @@ page_scripts_release(
  * holds) is fetched ahead too, in the CORS mode its crossorigin attribute asks
  * for, for the one of that kind the page adds later: late is
  * PAGE_SCAN_PRELOAD for it, which the parse never waits for, neither before
- * its tag nor at its end (a script tag of the same URL makes it an ordinary
- * one).  At most SCRIPT_PRELOAD_MAX
+ * its tag nor at its end (a script tag, or a <link rel=stylesheet>, of the
+ * same URL makes it an ordinary one).  At most SCRIPT_PRELOAD_MAX
  * preloads are named, besides the SCRIPT_PREFETCH_MAX others.  A
  * <link rel=modulepreload> is fetched ahead in the CORS mode of a module
  * script, for the modules the end of the parse runs: it is late like a
@@ -551,9 +551,14 @@ page_scan_scripts(
 				wb_buffer_clear(&src_unused);
 				error = script_scan_tag(bytes, length, &tag, "as", &type, &has_type, "media", &src_unused, &has_disabled);
 				kind = 0;
-				if (error == 0 && has_type)
-					kind = script_scan_value_is(&type, "script") ? NET_FETCH_SCRIPT : script_scan_value_is(&type, "style") ? NET_FETCH_STYLE :
-					    script_scan_value_is(&type, "font") ? NET_FETCH_FONT : 0;
+				if (error == 0 && has_type) {
+					if (script_scan_value_is(&type, "script"))
+						kind = NET_FETCH_SCRIPT;
+					else if (script_scan_value_is(&type, "style"))
+						kind = NET_FETCH_STYLE;
+					else if (script_scan_value_is(&type, "font"))
+						kind = NET_FETCH_FONT;
+				}
 				if (error == 0)
 					preload = kind != 0 && (!has_disabled || script_scan_media_screen(&src_unused));
 				if (error == 0 && preload) {
@@ -3852,6 +3857,7 @@ page_preload_take(
 		entry = *(struct page_prefetched **)wb_vector_at(&page->prefetched, index);
 		if (!entry->preload || entry->used || entry->kind != kind || (entry->pending && !pending))
 			continue;
+		/* A font's fetch has no CORS mode yet, so a font compares none; compare them again once it has one. */
 		if (kind != NET_FETCH_FONT && entry->cors != cors)
 			continue;
 		if (kind != NET_FETCH_FONT && cors != PAGE_CORS_NONE && (entry->cors_origin == NULL || origin == NULL || strcmp(entry->cors_origin, origin) != 0))

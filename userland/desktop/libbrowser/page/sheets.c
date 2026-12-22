@@ -213,19 +213,37 @@ page_sheets_pending(
 /*
  * Tells whether a sheet that blocks the parser's scripts is still on its
  * way for a client of the page's loader: one the client's thread asked for
- * (only that thread runs its callback, so only it can wait for it).
+ * (only that thread runs its callback, so only it can wait for it).  A sheet
+ * waiting for the page's preload of it counts for the loader's own client,
+ * whose thread runs that preload's end; for another client the wait is given
+ * up and the sheet is asked for through that client, as a sheet with no
+ * preload is.
  */
 int
 page_sheets_blocking_for(
-	const struct page *page,
-	const struct net_loader_client *client)
+	struct page *page,
+	struct net_loader_client *client)
 {
-	const struct page_sheet *entry;
+	struct page_sheet *entry;
 	size_t index;
+	int error;
 
 	/* Any blocking entry with a request of the client under way. */
 	for (index = 0; index < page->sheets.count; index++) {
-		entry = *(struct page_sheet *const *)wb_vector_at(&page->sheets, index);
+		entry = *(struct page_sheet **)wb_vector_at(&page->sheets, index);
+		if (entry->waiting_on != NULL && entry->blocking) {
+			if (client == net_loader_own_client(page->loader))
+				return 1;
+
+			/* Not this client's to wait for: the preload is let go and the sheet is asked for here. */
+			entry->waiting_on->sheet_waiter = NULL;
+			entry->waiting_on->used = 0;
+			entry->waiting_on = NULL;
+			entry->client = client;
+			error = sheets_request(page, entry);
+			if (error != 0)
+				entry->failed = 1;
+		}
 		if (entry->request != NULL && entry->blocking && entry->client == client)
 			return 1;
 	}

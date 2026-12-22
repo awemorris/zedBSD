@@ -865,7 +865,7 @@ int page_images_frame_pending(const struct page *page, const struct dom_document
 int page_sheets_frame_fire(struct page *page, struct bind_window *window);
 int page_sheets_pending(const struct page *page);
 int page_sheets_blocking(const struct page *page);
-int page_sheets_blocking_for(const struct page *page, const struct net_loader_client *client);
+int page_sheets_blocking_for(struct page *page, struct net_loader_client *client);
 void page_sheets_release(struct page *page);
 
 /* Web fonts (fonts.c). */
