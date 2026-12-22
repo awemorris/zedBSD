@@ -239,7 +239,7 @@ canvas_draw_image(
 		return;
 
 	/* The pixels, the canvas's own. */
-	error = canvas_touch(surface, note);
+	error = canvas_touch(surface, first_column, first_row, last_column, last_row, 0, note);
 	if (error != 0) {
 		*note = CANVAS_NOTE_NONE;
 		free(copy);

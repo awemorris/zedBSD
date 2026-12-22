@@ -386,6 +386,12 @@ struct bind_window {
 	/* A rendering update is asked for (an animation timer without a callback is queued for it), and one is running. */
 	int rendering_requested;
 	int rendering_active;
+	/* The count of presented frames when the last rendering update ran (rendered_known: it was counted). */
+	uint64_t rendered_present;
+	int rendered_known;
+	/* The update was brought forward at this count of presented frames (prompted: it has not run yet). */
+	uint64_t prompted_present;
+	int prompted;
 	/* The task that delivers the IntersectionObservers' entries is queued, and its function (NULL until first needed, traced). */
 	int intersection_task_queued;
 	struct vm_cell *intersection_notify;
@@ -1171,6 +1177,8 @@ void bind_surface_release(struct bind_window *window);
 int bind_environment_rendering(struct bind_window *window);
 /* Asks for a rendering update when none is asked for (timer.c). */
 int bind_rendering_request(struct bind_window *window);
+/* The same for a scroll: the update runs before the next present when none has run since the last (timer.c). */
+int bind_rendering_request_prompt(struct bind_window *window);
 /*
  * Reports an error the engine found that no script threw: an error event at the window with the message, the
  * document's URL, line and column 0 and a null error; the console gets the message unless a listener cancels it (window.c).
@@ -1495,7 +1503,7 @@ void bind_unit_end(void *unit);
 int bind_event_prepare(struct bind_window *window, struct dom_node *target, int interface, const char *type, unsigned flags, vm_value *event_value, vm_value *target_value, struct bind_event **event);
 int bind_event_construct(struct vm_realm *realm, int interface, const vm_value *args, unsigned count, vm_value *result, struct bind_event **event);
 int bind_event_init_mouse(struct vm_realm *realm, vm_value init, struct bind_event *event);
-void bind_event_set_mouse(struct bind_event *event, const struct bind_mouse *mouse);
+void bind_event_set_mouse(const struct bind_window *window, struct bind_event *event, const struct bind_mouse *mouse);
 void bind_event_set_pointer(struct bind_event *event, const struct bind_pointer *pointer);
 int bind_event_init_related(struct vm_realm *realm, vm_value init, struct bind_event *event);
 int bind_event_is_mouse(int interface);

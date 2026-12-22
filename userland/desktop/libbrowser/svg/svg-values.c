@@ -168,6 +168,7 @@ static const struct values_name_entry values_align_names[VALUES_ALIGN_COUNT] = {
 
 /* The forward declarations of the static functions. */
 static int values_is_space(char c);
+static int values_language_holds(const char *text);
 static int values_is_letter(char c);
 static int values_is_ident_char(char c);
 static char values_lower(char c);
@@ -2238,5 +2239,102 @@ values_read_plain_paint(
 	*color = parsed;
 
 	/* Succeeded: the text is a color. */
+	return 0;
+}
+
+/*
+ * Tells whether the conditional processing attributes of an element hold
+ * (SVG 2 §5.6.1): requiredExtensions holds only when absent, as no
+ * extension is supported and an empty value is false; systemLanguage
+ * holds when absent or when it names English; requiredFeatures is not
+ * looked at (SVG 2 dropped it).  Each argument is the attribute's value as
+ * UTF-8, or NULL when the element has none.
+ */
+int
+svg_conditions_hold(
+	const char *required_extensions,
+	const char *system_language)
+{
+	/* Fails an element that requires extensions: none is supported. */
+	if (required_extensions != NULL)
+		return 0;
+
+	/* Holds for an element with no systemLanguage, else when it names English. */
+	if (system_language == NULL)
+		return 1;
+	return values_language_holds(system_language);
+}
+
+/*
+ * Tells whether a systemLanguage value holds for the language this
+ * renderer assumes, English (SVG 2 §5.6.5): one of its comma-separated
+ * tags, trimmed of white space, is "en" or starts with "en-" (ASCII case
+ * does not matter).  Empty tags do not count, so an empty value does not
+ * hold.
+ */
+static int
+values_language_holds(
+	const char *text)
+{
+	const char *cursor;
+	const char *start;
+	const char *end;
+	size_t length;
+	char first;
+	char second;
+	int space;
+	int done;
+
+	/* Looks at each comma-separated tag in turn. */
+	cursor = text;
+	done = 0;
+	while (!done) {
+		/* Finds the end of the tag: the next comma or the end of the text. */
+		start = cursor;
+		while (*cursor != '\0' && *cursor != ',')
+			cursor++;
+		end = cursor;
+
+		/* Trims the white space before the tag. */
+		while (start < end) {
+			space = values_is_space(*start);
+			if (!space)
+				break;
+			start++;
+		}
+
+		/* Trims the white space after the tag. */
+		while (end > start) {
+			space = values_is_space(end[-1]);
+			if (!space)
+				break;
+			end--;
+		}
+		length = (size_t)(end - start);
+
+		/* Takes a tag that is "en", or "en" followed by a hyphen and more. */
+		if (length >= 2) {
+			first = start[0];
+			second = start[1];
+			if (first == 'E')
+				first = 'e';
+			if (second == 'N')
+				second = 'n';
+			if (first == 'e' && second == 'n') {
+				if (length == 2)
+					return 1;
+				if (start[2] == '-')
+					return 1;
+			}
+		}
+
+		/* Goes on after the comma, or ends at the end of the text. */
+		if (*cursor == '\0')
+			done = 1;
+		else
+			cursor++;
+	}
+
+	/* No tag matched. */
 	return 0;
 }

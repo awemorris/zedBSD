@@ -9904,6 +9904,7 @@ snapshot_image(
 	}
 	if (bitmap->pixels == NULL) {
 		*own = *bitmap;
+		own->waiting = 0;
 		return 0;
 	}
 	error = img_bitmap_create(own, bitmap->width, bitmap->height);

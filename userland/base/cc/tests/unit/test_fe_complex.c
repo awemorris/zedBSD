@@ -629,6 +629,59 @@ test_complex_builtin_constant(void)
 }
 
 /*
+ * Checks the imaginary constants (GNU): a floating constant with the suffix
+ * i, I, j or J is the complex number of real part +0 whose imaginary part is
+ * the constant, of the complex type of its real type.
+ *
+ * Values referenced: [IEEE754] 1.0 is 0x3FF0000000000000, 2.0 is
+ * 0x4000000000000000, 1.0f is 0x3F800000, 2.0f is 0x40000000, -0.0 is
+ * 0x8000000000000000 and -1.0 is 0xBFF0000000000000, written least
+ * significant byte first.
+ */
+static void
+test_complex_imaginary_constants(void)
+{
+	static const unsigned char double_bytes[16] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x3F,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40
+	};
+	static const unsigned char float_bytes[8] = {
+		0x00, 0x00, 0x80, 0x3F, 0x00, 0x00, 0x00, 0x40
+	};
+	static const unsigned char negated_bytes[16] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0xBF
+	};
+
+	/* A sum with an imaginary constant is a constant expression. */
+	check_object_bytes("static double _Complex c = 1.0 + 2.0i;\n", "c", double_bytes, 16);
+	check_object_bytes("static float _Complex g = 1.0f + 2.0fj;\n", "g", float_bytes, 8);
+
+	/* The real part is +0, so the negation has -0 there. */
+	check_object_bytes("static double _Complex n = -1.0i;\n", "n", negated_bytes, 16);
+
+	/* The other letters of the suffix choose the type, on either side of the i. */
+	check_type("", "1.0i", "double _Complex");
+	check_type("", "1.J", "double _Complex");
+	check_type("", "1e1fi", "float _Complex");
+	check_type("", "1.0iF", "float _Complex");
+	check_type("", "1.0Li", "long double _Complex");
+	check_type("", "1.0il", "long double _Complex");
+	check_type("", "0x1p0i", "double _Complex");
+	check_type("", "0x1p0fI", "float _Complex");
+
+	/* i times i is -1. */
+	check_run("int main(void) { double _Complex z = 2.0i * 3.0j; return (int)-((double *)&z)[0]; }\n", 6);
+
+	/* There are no complex integers, a second suffix is wrong, and the suffix comes last. */
+	check_error_text("double _Complex a = 2i;\n", "imaginary integer constant");
+	CHECK_U64(count_errors("double _Complex a = 0x1i;\n", FE_STD_C99), 1);
+	CHECK_U64(count_errors("double _Complex a = 1.0ij;\n", FE_STD_C99), 1);
+	CHECK_U64(count_errors("double _Complex a = 1i.0;\n", FE_STD_C99), 1);
+	CHECK_U64(count_errors("double _Complex a = 1.0iu;\n", FE_STD_C99), 1);
+}
+
+/*
  * Checks complex static initializers.
  *
  * Values referenced: [C99] 6.7.8 paragraph 4 (a static initializer is a
@@ -1310,6 +1363,7 @@ main(void)
 	test_complex_usual_conversions();
 	test_complex_constraints();
 	test_complex_builtin_constant();
+	test_complex_imaginary_constants();
 	test_complex_static_initializers();
 	test_complex_arith_run();
 	test_complex_compare_run();

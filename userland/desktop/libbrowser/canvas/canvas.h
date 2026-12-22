@@ -186,6 +186,13 @@ struct canvas_state {
  */
 struct canvas_surface {
 	struct img_bitmap bitmap;
+	/*
+	 * The pixels the canvas drew into before a committed frame took them (no pixels when there are none): once no frame
+	 * holds them they are drawn into again, made the picture by copying only the rectangle that differs (dirty: left,
+	 * top, right, bottom; empty when nothing does), and no new pixels are needed.
+	 */
+	struct img_bitmap spare;
+	int dirty[4];
 	int width;
 	int height;
 	int opaque;
@@ -236,7 +243,7 @@ void canvas_state_reset(struct canvas_state *state);
 void canvas_surface_init(struct canvas_surface *surface, int opaque);
 void canvas_surface_release(struct canvas_surface *surface);
 int canvas_surface_reset(struct canvas_surface *surface, int width, int height);
-int canvas_touch(struct canvas_surface *surface, int *note);
+int canvas_touch(struct canvas_surface *surface, int left, int top, int right, int bottom, int whole, int *note);
 void canvas_clip_release(struct canvas_clip *clip);
 void canvas_save(struct canvas_surface *surface);
 void canvas_restore(struct canvas_surface *surface);

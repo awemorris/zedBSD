@@ -141,7 +141,10 @@ struct motion_channel {
  * long it had run when it was paused (-1 while it runs), the time it ends (infinity for an endless one), the channels its keyframes
  * give a value now (a bit each), whether it is not paused and its time is not out (timed), and whether the page is to ask for frames
  * for it (live): its values move, it is timed.  One that began since the last frame is pending: its start follows the clock until the
- * next frame fixes it, and it asks for that frame.  A clock with no name has no animation.
+ * next frame fixes it, and it asks for that frame.  A clock with no name has no animation.  The time into the animation the last
+ * computation of the style showed is kept (shown); one that is timed but asks for no frames (its values only turn) is still: it
+ * shows the time it had when it became so (still_at) at every computation from then on, so that its style does not depend on
+ * when it is computed again.
  */
 struct motion_clock {
 	uint16_t *name;
@@ -149,10 +152,13 @@ struct motion_clock {
 	double start;
 	double held;
 	double end;
+	double shown;
+	double still_at;
 	int mask;
 	int timed;
 	int live;
 	int pending;
+	int still;
 };
 
 /*
@@ -1662,6 +1668,14 @@ css_motions_animation_progress(
 	ended = time >= span;
 	clock->end = clock->start + (double)animation->delay + span;
 	clock->timed = !animation->paused && !ended;
+
+	/* A still clock shows the time it became still at, whenever the style is computed. */
+	if (clock->timed && clock->still)
+		time = clock->still_at;
+
+	/* The time shown, for the clock to become still at. */
+	clock->shown = time;
+
 	if (time < 0.0) {
 		/* Before its delay. */
 		if (!animation->backwards)
@@ -1844,6 +1858,16 @@ css_motions_animation_apply(
 		return;
 	clock->mask = mask;
 	clock->live = clock->timed && (moves || clock->pending);
+
+	/* Timed with no frames asked (past its delay), it stays at the time it shows now; it moves again when it asks for them. */
+	if (!clock->timed || moves || clock->pending) {
+		clock->still = 0;
+	} else if (!clock->still && clock->shown >= 0.0) {
+		clock->still = 1;
+		clock->still_at = clock->shown;
+	}
+
+	/* The channels the element's animations give. */
 	record->anim_mask |= mask;
 }
 

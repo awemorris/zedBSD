@@ -42,6 +42,12 @@
  */
 
 #include "dom/dom.h"
+#include "base/thread.h"
+#include "userland/desktop/portable.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 /* How deep the search for style and link elements goes before it says there may be one. */
 #define CHANGE_SCAN_DEPTH	512U
@@ -50,6 +56,9 @@
 #define CHANGE_STYLE_KIND	(DOM_CHANGED_STYLE_BITS | DOM_CHANGED_STYLE_BELOW)
 #define CHANGE_LAYOUT_KIND	(DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW | DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)
 
+/* How many nodes above an element the walk takes the restyle bits from are looked at for the node the document remembers. */
+#define CHANGE_CHAIN_STEPS	4
+
 static void change_note(struct dom_node *node, enum dom_change_kind kind, struct dom_node *child, const struct vm_string *attribute, int ns, const struct vm_string *old_value);
 static int change_attribute_direct(const struct dom_element *element, int ns, const struct vm_string *name);
 static int change_name_is(const struct vm_string *name, const char *ascii);
@@ -57,6 +66,9 @@ static int change_name_has_prefix(const struct vm_string *name, const char *asci
 static struct dom_node *change_anchor(struct dom_node *node, int *connected);
 static void change_mark(struct dom_node *node, unsigned bits);
 static void change_mark_restyle(struct dom_node *node, unsigned bits);
+static struct dom_node *change_above(const struct dom_node *node);
+static int change_chain_verifying(void);
+static void change_chain_verify(const struct dom_document *document, const struct dom_node *chain);
 static void change_mark_picture_images(struct dom_node *picture);
 static int change_is_sheet(const struct dom_node *node);
 static int change_is_html_style(const struct dom_node *node);
@@ -66,6 +78,8 @@ static int change_svg_named(const struct dom_node *node);
 static int change_has_svg_id(const struct dom_node *node, unsigned depth);
 static int change_in_svg(const struct dom_node *node);
 static struct dom_node *change_svg_picture(struct dom_node *node);
+static int change_has_foreign(const struct dom_node *node, unsigned depth);
+static int change_may_have_foreign(const struct dom_node *node);
 static int change_svg_sized_by(const struct vm_string *name);
 static struct dom_node *change_svg_children_picture(struct dom_node *node);
 static int change_is_inert(const struct dom_node *parent, const struct dom_node *child);
@@ -169,6 +183,9 @@ change_note(
 	document = node->document;
 	if (kind != DOM_CHANGE_RESOURCE)
 		document->generation++;
+
+	/* The tree may have changed shape: a node remembered for marking may no longer have every node above it marked. */
+	document->restyle_chain = NULL;
 
 	/* What the live lists hold: the shape of a tree (in the document or not), and the attributes they select by. */
 	if (kind == DOM_CHANGE_ATTRIBUTE) {
@@ -346,6 +363,8 @@ change_note(
 
 		/* The children of an element drawn in an inline svg's picture have no box of their own: the svg's box draws its picture again. */
 		picture = change_svg_children_picture(node);
+		if (picture != NULL && child != NULL && change_may_have_foreign(child))
+			picture = NULL;
 		bits = picture != NULL ? 0U : DOM_CHANGED_LAYOUT;
 		if ((scope & DOM_RESTYLE_ALL) != 0U)
 			document->change_full_style = 1;
@@ -886,8 +905,12 @@ change_mark(
  * Sets restyle bits on a node and DOM_CHANGED_RESTYLE_BELOW on every ancestor, through the hosts of the shadow trees it
  * is in, up to the root.  Unlike change_mark it does not stop at an ancestor that has the bit already: the walk that
  * brings styles current takes an element's bit below without visiting all that is below it (an element it does not go
- * into keeps its own), so an ancestor with the bit does not tell that the ones above it have it.  The ancestors are
- * found as they are marked (a node out of the document is marked too, which only makes a walk visit more).
+ * into keeps its own), so an ancestor with the bit does not tell that the ones above it have it.  It stops only at the
+ * node the document remembers (restyle_chain), which has the bit with every node above it; it then remembers the lowest
+ * node it gave the bit, when the climb reached the document (one out of the document is not remembered).  While the walk
+ * computes an element's style (restyle_computing), a node below the element climbs no higher than the element: the walk
+ * has passed the nodes above it, and goes into the element next or leaves it with its marks.  The ancestors are found as
+ * they are marked (a node out of the document is marked too, which only makes a walk visit more).
  */
 static void
 change_mark_restyle(
@@ -895,21 +918,158 @@ change_mark_restyle(
 	unsigned bits)
 {
 	struct dom_shadow_root *shadow;
+	struct dom_document *document;
+	struct dom_node *lowest;
 	struct dom_node *at;
 
+	/* The node, and the one remembered: what is above it is marked. */
+	document = node->document;
 	node->change |= bits;
+	if (node == document->restyle_chain)
+		return;
+
+	/* The bit below on the element whose style the walk is computing: the walk takes it as it goes into the element. */
+	if (node == document->restyle_computing && (bits & ~DOM_CHANGED_RESTYLE_BELOW) == 0U)
+		return;
+
+	/* Each ancestor up to the node remembered, or up to the top: at the root of a tree, on to the host when it is a shadow root. */
+	lowest = (bits & DOM_CHANGED_RESTYLE_BELOW) != 0U ? node : NULL;
 	at = node;
 	for (;;) {
-		while (at->parent != NULL) {
+		if (at->parent != NULL) {
 			at = at->parent;
-			at->change |= DOM_CHANGED_RESTYLE_BELOW;
+		} else {
+			shadow = dom_shadow_of(at);
+			if (shadow == NULL || shadow->host == NULL)
+				break;
+			at = &shadow->host->node;
 		}
-		shadow = dom_shadow_of(at);
-		if (shadow == NULL || shadow->host == NULL)
+		if (at == document->restyle_chain) {
+			if (change_chain_verifying())
+				change_chain_verify(document, at);
+			if (lowest != NULL)
+				document->restyle_chain = lowest;
 			return;
-		at = &shadow->host->node;
+		}
 		at->change |= DOM_CHANGED_RESTYLE_BELOW;
+		if (at == document->restyle_computing)
+			return;
+		if (lowest == NULL)
+			lowest = at;
 	}
+
+	/* The whole way up to the document: the lowest node marked has every node above it marked. */
+	if (at == &document->node)
+		document->restyle_chain = lowest;
+}
+
+/*
+ * Takes the restyle bits below an element of its document's tree that the walk goes into (or past).  When the node the
+ * document remembers is the element (or its shadow root), the node above the element is remembered instead: it and
+ * every node above it have the bit still.  One found a few nodes above the element stays; any other is forgotten, as the
+ * element may be above it.
+ */
+void
+dom_changes_take_restyle_below(
+	struct dom_node *node)
+{
+	struct dom_document *document;
+	struct dom_node *remembered;
+	struct dom_node *at;
+	int steps;
+
+	/* The bits. */
+	node->change &= ~(DOM_CHANGED_RESTYLE_BELOW | DOM_CHANGED_RESTYLE_SUBTREE);
+
+	/* Nothing remembered. */
+	document = node->document;
+	remembered = document->restyle_chain;
+	if (remembered == NULL)
+		return;
+
+	/* The element (or its shadow root): the node above it. */
+	if (remembered == node || (node->type == DOM_ELEMENT && remembered == ((struct dom_element *)node)->shadow_root)) {
+		document->restyle_chain = change_above(node);
+		return;
+	}
+
+	/* A node a few above the element keeps its bit; one not found there may be below the element. */
+	at = node;
+	for (steps = 0; steps < CHANGE_CHAIN_STEPS; steps++) {
+		at = at->parent != NULL ? at->parent : change_above(at);
+		if (at == NULL)
+			break;
+		if (at == remembered)
+			return;
+	}
+	document->restyle_chain = NULL;
+}
+
+/*
+ * Whether each climb that stops at the node a document remembers checks the nodes above it (BROWSER_RESTYLE_CHAIN_VERIFY
+ * is 1), read once for the process: 0 before it is read, then 1 for no and 2 for yes.  The marks are set on the thread
+ * that runs the page alone, which reads it without the once after it is known.
+ */
+static struct wb_once change_verifying_once = WB_ONCE_INIT;
+static int change_verifying;
+
+/* Reads whether the environment asks for the check, once. */
+static void
+change_chain_verifying_read(
+	void *argument)
+{
+	const char *value;
+
+	UNUSED_PARAMETER(argument);
+	value = getenv("BROWSER_RESTYLE_CHAIN_VERIFY");
+	change_verifying = value != NULL && strcmp(value, "1") == 0 ? 2 : 1;
+}
+
+/* Tells whether a climb that stops at the node a document remembers checks the nodes above it (BROWSER_RESTYLE_CHAIN_VERIFY is 1). */
+static int
+change_chain_verifying(void)
+{
+	if (change_verifying == 0)
+		wb_once_run(&change_verifying_once, change_chain_verifying_read, NULL);
+	return change_verifying == 2;
+}
+
+/* Checks that the node a document remembers and every node above it have the restyle bit below, up to the document; stops when one does not. */
+static void
+change_chain_verify(
+	const struct dom_document *document,
+	const struct dom_node *chain)
+{
+	const struct dom_node *at;
+	unsigned steps;
+
+	steps = 0;
+	for (at = chain; at != NULL; at = change_above(at)) {
+		if ((at->change & DOM_CHANGED_RESTYLE_BELOW) == 0U) {
+			fprintf(stderr, "restyle-chain: the node %u above the one remembered has no restyle bit below\n", steps);
+			abort();
+		}
+		if (at == &document->node)
+			return;
+		steps++;
+	}
+	fprintf(stderr, "restyle-chain: the node remembered is out of the document\n");
+	abort();
+}
+
+/* The node above a node, as the restyle bits are climbed: its parent, or at the root of a shadow tree its host (NULL at the top). */
+static struct dom_node *
+change_above(
+	const struct dom_node *node)
+{
+	struct dom_shadow_root *shadow;
+
+	if (node->parent != NULL)
+		return node->parent;
+	shadow = dom_shadow_of(node);
+	if (shadow == NULL || shadow->host == NULL)
+		return NULL;
+	return &shadow->host->node;
 }
 
 /* Tells whether a node is an element that brings a style sheet: an HTML style or link, or an SVG style. */
@@ -1070,18 +1230,21 @@ change_is_inert(
 	return !change_in_svg(parent);
 }
 
-/* Tells whether a node is, or is under, an SVG element; too deep a tree says yes. */
+/* Tells whether a node is, or is under, an SVG element that draws it in a picture (not the HTML inside a foreignObject); too deep a tree says yes. */
 static int
 change_in_svg(
 	const struct dom_node *node)
 {
+	const struct dom_node *start;
 	unsigned depth;
 
+	/* The HTML inside a foreignObject has boxes of its own: it is not drawn in the picture (the foreignObject itself is). */
+	start = node;
 	for (depth = 0U; node != NULL; node = node->parent, depth++) {
 		if (depth >= CHANGE_SCAN_DEPTH)
 			return 1;
 		if (node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns == DOM_NS_SVG)
-			return 1;
+			return node == start || ((const struct dom_element *)node)->tag != DOM_TAG_FOREIGNOBJECT;
 	}
 	return 0;
 }
@@ -1097,18 +1260,62 @@ change_svg_picture(
 	struct dom_node *node)
 {
 	struct dom_node *outermost;
+	struct dom_node *start;
 	unsigned depth;
 
+	/* The walk up stops at a foreignObject: what is in it has boxes of its own, and is not drawn in the picture of the svg above. */
+	start = node;
 	outermost = NULL;
 	for (depth = 0U; node != NULL; node = node->parent, depth++) {
 		if (depth >= CHANGE_SCAN_DEPTH)
 			return NULL;
-		if (node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns == DOM_NS_SVG)
+		if (node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns == DOM_NS_SVG) {
+			if (((const struct dom_element *)node)->tag == DOM_TAG_FOREIGNOBJECT)
+				break;
 			outermost = node;
+
+			/* A switch with a foreignObject below it chooses among its children by their attributes: the choice is the svg's layout. */
+			if (vm_string_equal_ascii(((const struct dom_element *)node)->local_name, "switch") && change_may_have_foreign(node))
+				return NULL;
+		}
 	}
 	if (outermost == NULL || ((const struct dom_element *)outermost)->tag != DOM_TAG_SVG)
 		return NULL;
+
+	/* An SVG element with a foreignObject below it places the boxes of that: a change of it is one of the svg's layout. */
+	if (start->type == DOM_ELEMENT && ((const struct dom_element *)start)->ns == DOM_NS_SVG && change_may_have_foreign(start))
+		return NULL;
 	return outermost;
+}
+
+/* Tells whether a subtree may have a foreignObject of the SVG namespace: not when the document never had one. */
+static int
+change_may_have_foreign(
+	const struct dom_node *node)
+{
+	if (node->document == NULL || !node->document->svg_foreign_seen)
+		return 0;
+	return change_has_foreign(node, 0U);
+}
+
+/* Tells whether a subtree has a foreignObject of the SVG namespace; too deep a tree says yes. */
+static int
+change_has_foreign(
+	const struct dom_node *node,
+	unsigned depth)
+{
+	const struct dom_node *child;
+
+	if (node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns == DOM_NS_SVG &&
+	    ((const struct dom_element *)node)->tag == DOM_TAG_FOREIGNOBJECT)
+		return 1;
+	if (depth >= CHANGE_SCAN_DEPTH)
+		return 1;
+	for (child = node->first_child; child != NULL; child = child->next) {
+		if (change_has_foreign(child, depth + 1U))
+			return 1;
+	}
+	return 0;
 }
 
 /*

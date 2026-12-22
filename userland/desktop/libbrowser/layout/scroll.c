@@ -130,8 +130,9 @@ layout_scroll_offset(
 	element = (const struct dom_element *)box->node;
 	if (element->scroll_x == 0.0 && element->scroll_y == 0.0)
 		return 0;
-	*x = element->scroll_x;
-	*y = element->scroll_y;
+	/* The element's scroll counts CSS pixels of its document; the layout counts the document's zoom times them. */
+	*x = element->scroll_x * box->style->zoom_base;
+	*y = element->scroll_y * box->style->zoom_base;
 	scroll_hold(box, y);
 	return 1;
 }

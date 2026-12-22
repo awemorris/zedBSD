@@ -2599,7 +2599,7 @@ bind_note_scroll(
 		window->host.frames_note(window->host.context, window, BIND_FRAMES_SCROLLED);
 	if (!geometry_scroll_wanted(window, target))
 		return 0;
-	status = bind_rendering_request(window);
+	status = bind_rendering_request_prompt(window);
 	if (status != 0)
 		return status;
 

@@ -1127,10 +1127,13 @@ page_set_device_scale(
 	struct page *page,
 	double scale)
 {
+	double old;
+
 	if (!(scale > 0.0))
 		scale = 1.0;
 	if (scale == page->device_scale)
 		return;
+	old = page->device_scale > 0.0 ? page->device_scale : 1.0;
 	page->device_scale = scale;
 	if (page->css != NULL)
 		css_engine_set_base_zoom(page->css, (float)scale);
@@ -1138,6 +1141,13 @@ page_set_device_scale(
 		css_engine_set_base_zoom(page->query_css, (float)scale);
 	bind_window_set_device_scale(page->window, scale);
 	page_viewport_publish(page, page->viewport_width, page->viewport_height);
+
+	/* The scroll counts device pixels: it keeps the place it shows.  Every box is measured again, and none of the old layout is reused. */
+	page->scroll_x *= scale / old;
+	page->scroll_y *= scale / old;
+	page->reuse_valid = 0;
+	if (page->document != NULL)
+		dom_note_change(&page->document->node, DOM_CHANGE_DOCUMENT, NULL, NULL);
 }
 
 /*
@@ -1180,7 +1190,7 @@ page_set_screen(
 	}
 	page->screen_width = width;
 	page->screen_height = height;
-	bind_window_set_screen(page->window, width, height);
+	bind_window_set_screen_tree(page->window, width, height);
 
 	/* The engines made already test the new screen. */
 	if (page->css != NULL)
@@ -3639,8 +3649,8 @@ page_paint_skip(
 }
 
 /*
- * Takes the renewal of the scene the page's list went into (page_paint_pixels_only): the list shows the canvases and
- * the videos as they are now, under a new number, and the shared style values go as after a paint.
+ * Takes the renewal of the scene the page's list went into (page_paint_pixels_only): the list shows the canvases, the
+ * videos and the pictures' pixels as they are now, under a new number, and the shared style values go as after a paint.
  */
 void
 page_paint_pixels_taken(
@@ -3649,20 +3659,23 @@ page_paint_pixels_taken(
 	page->paint_generation = portable_atomic_add_fetch(&page_paint_next, 1U, PORTABLE_RELAXED);
 	page->painted_canvas = page->canvas_generation;
 	page->painted_media_picture = page->media_picture_generation;
+	page->painted_images_pixels = page->images_pixels_generation;
 	css_engine_sweep_values(page->css);
 }
 
 /*
- * Takes a renewal that found no picture changed (page_paint_pixels_only, paint_scene_renew with no scene): the scene
- * the page's list went into shows the canvases and the videos as they are, under the number it has.
+ * Takes the pixels that came to the canvases, the videos' pictures and the pictures while the scene the page's list
+ * went into already shows them (paint_scene_renew found no picture changed), or while the list waits to go into a scene
+ * (page_paint_pixels_follow, its items point at the records the pixels went into): the list stands, its number with it.
  */
 void
 page_paint_pixels_same(
 	struct page *page)
 {
-	/* The drawings since are in the scene already. */
+	/* The drawings and pictures since are in the scene, or will be in the one made of the list (whose videos' pictures did not move: page_paint_pixels_follow). */
 	page->painted_canvas = page->canvas_generation;
 	page->painted_media_picture = page->media_picture_generation;
+	page->painted_images_pixels = page->images_pixels_generation;
 }
 
 /*
