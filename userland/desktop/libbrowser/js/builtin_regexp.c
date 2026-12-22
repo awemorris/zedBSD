@@ -760,9 +760,17 @@ regexp_replace_matches(
 			break;
 		}
 
-		/* Room for one more. */
+		/*
+		 * Room for one more.  A string is shorter than VM_STRING_LENGTH_MAX
+		 * (2^29), so there are fewer matches than that; the count's own
+		 * limit is checked all the same.
+		 */
+		if (count == UINT32_MAX) {
+			error = ENOMEM;
+			break;
+		}
 		if (count == capacity) {
-			if (capacity > SIZE_MAX / 2U / pairs / sizeof(*list) || count == UINT32_MAX) {
+			if (capacity > SIZE_MAX / 2U / pairs / sizeof(*list)) {
 				error = ENOMEM;
 				break;
 			}
@@ -890,17 +898,27 @@ regexp_replace_fast(
 			substitutes = vm_string_at(replacement_text, index) == '$';
 	}
 
-	/* The values of one match (the captures, the position, the string and the groups), marked while they are made. */
+	/*
+	 * The values of one match (the captures, the position, the string and the
+	 * groups), marked while they are made.  The first holds the state: a
+	 * replacement function may compile the regular expression again, which
+	 * replaces its state, so the original one (whose program the groups'
+	 * names are read from) is held to the end.  The path without
+	 * substitutes does not read the program after the matches (the groups
+	 * are made only with substitutes), so it needs no state held.
+	 */
 	pairs = (size_t)js_regexp_capture_count(program) * 2U;
 	values = NULL;
 	held.count = 0;
 	if (substitutes) {
-		values = malloc((pairs / 2U + 3U) * sizeof(*values));
+		values = malloc((pairs / 2U + 4U) * sizeof(*values));
 		if (values == NULL) {
 			free(spans);
 			return ENOMEM;
 		}
+		values[0] = vm_value_cell(state);
 		held.values = values;
+		held.count = 1;
 		error = vm_heap_add_tracer(realm->heap, vm_value_list_trace, &held);
 		if (error != 0) {
 			free(values);
@@ -916,22 +934,24 @@ regexp_replace_fast(
 	for (match = 0; match < count && error == 0; match++) {
 		captures = spans + (size_t)match * pairs;
 		position = captures[0];
-		replaced = vm_value_cell(replacement_text);
+		replaced = VM_VALUE_UNDEFINED;
+		if (replacement_text != NULL)
+			replaced = vm_value_cell(replacement_text);
 		if (substitutes) {
-			/* The match and its captures (strings or undefined). */
-			held.count = 0;
+			/* The match and its captures (strings or undefined), after the state. */
+			held.count = 1;
 			for (capture = 0; capture < pairs / 2U && error == 0; capture++) {
-				values[capture] = VM_VALUE_UNDEFINED;
+				values[1U + capture] = VM_VALUE_UNDEFINED;
 				if (captures[capture * 2U] != JS_REGEXP_UNSET)
 					error = regexp_slice(realm, string, captures[capture * 2U], captures[capture * 2U + 1U],
-					    &values[capture]);
-				held.count = capture + 1U;
+					    &values[1U + capture]);
+				held.count = 1U + capture + 1U;
 			}
 
 			/* The named captures. */
 			named = VM_VALUE_UNDEFINED;
 			if (error == 0 && has_names)
-				error = regexp_groups(realm, program, values, &named);
+				error = regexp_groups(realm, program, values + 1, &named);
 			if (error != 0)
 				break;
 
@@ -944,7 +964,8 @@ regexp_replace_fast(
 					values[held.count] = named;
 					held.count++;
 				}
-				error = vm_call(realm, replace_value, VM_VALUE_UNDEFINED, values, (unsigned)held.count, &replaced);
+				error = vm_call(realm, replace_value, VM_VALUE_UNDEFINED, values + 1, (unsigned)(held.count - 1U),
+				    &replaced);
 				if (error == 0)
 					error = vm_to_string(realm, replaced, &text);
 				if (error != 0)
@@ -952,8 +973,8 @@ regexp_replace_fast(
 				replaced = vm_value_cell(text);
 			} else {
 				/* The substitution of the replacement string. */
-				error = js_regexp_substitution(realm, (struct vm_string *)vm_value_as_cell(values[0]), string, position,
-				    &values[1], (uint32_t)(pairs / 2U - 1U), named, replacement_text, &replaced);
+				error = js_regexp_substitution(realm, (struct vm_string *)vm_value_as_cell(values[1]), string, position,
+				    &values[2], (uint32_t)(pairs / 2U - 1U), named, replacement_text, &replaced);
 				if (error != 0)
 					break;
 			}
@@ -2980,14 +3001,12 @@ regexp_append(
 
 	/* Latin-1 units widen one by one into the room made for them. */
 	error = wb_units_reserve(units, end - start);
-	for (index = start; error == 0 && index < end; index++) {
+	if (error != 0)
+		return error;
+	for (index = start; index < end; index++) {
 		unit = vm_string_latin1(string)[index];
 		units->data[units->length++] = unit;
 	}
-
-	/* A failure to append. */
-	if (error != 0)
-		return error;
 
 	/* Succeeded: the units are appended. */
 	return 0;
