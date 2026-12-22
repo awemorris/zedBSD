@@ -818,6 +818,12 @@ struct bind_host {
 	int (*animation_tick)(void *context);
 	/* The time an element's @keyframes animation (the index of its name) has run by the page's clock, in seconds; 0 when it has no clock there (may be NULL). */
 	int (*animation_elapsed)(void *context, struct dom_element *element, int index, double *elapsed);
+	/*
+	 * The last change the page's styles saw of a property the prelude moves (by its CSS name) of an element: 1 with a number that tells
+	 * it, the seconds its transition has run by the page's clock (0 until its first frame) and the value before it (units the page keeps
+	 * until the next change); 0 when none was seen; -1 when the page does not keep them (may be NULL).
+	 */
+	int (*transition_change)(void *context, struct dom_element *element, const char *name, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);
 	/* Loads, links and evaluates a module (a JSON module when json) a specifier names, resolved against a base URL, for import(); source_flags are the VM_SOURCE_* flags of the script that called import(). Gives its namespace, or throws. */
 	int (*import_module)(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *namespace_object);
 	/* Appends the shown transition's names, "name flags" per line (1: old snapshot, 2: new snapshot). */

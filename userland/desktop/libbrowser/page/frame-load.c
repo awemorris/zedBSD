@@ -3843,6 +3843,7 @@ frame_tree(
 	tree->image_variant = page_image_variant;
 	tree->frame_paint = page_frame_paint;
 	tree->frame_remote = page_frame_remote;
+	tree->clip_lookup = page_svg_clip_shape;
 	*out = tree;
 	return 0;
 }

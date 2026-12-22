@@ -312,6 +312,7 @@ static void x64_lower_constant(struct x64_isel *isel, const struct ir_inst *inst
 static void x64_lower_copy(struct x64_isel *isel, const struct ir_inst *inst);
 static void x64_lower_runtime_call(struct x64_isel *isel, const char *name, const struct cg_operand *first, const struct cg_operand *second, const struct cg_operand *third);
 static void x64_emit_call(struct x64_isel *isel, const struct x64_call_request *request);
+static cg_reg x64_copy_address(struct x64_isel *isel, uint32_t slot, unsigned align);
 static void x64_store_stack_argument(struct x64_isel *isel, const struct x64_call_request *request, unsigned number, const struct x64_arg_loc *loc);
 static void x64_place_register_argument(struct x64_isel *isel, const struct x64_call_request *request, unsigned number, const struct x64_arg_loc *loc);
 static void x64_take_call_result(struct x64_isel *isel, const struct x64_call_request *request, const struct x64_call_layout *layout);
@@ -3105,6 +3106,29 @@ x64_take_call_result(
 	x64_copy_value(isel, request->ret_type, request->result, &source);
 }
 
+/*
+ * Returns a new register holding the address of the copy of an aggregate passed by address.  A copy aligned to more
+ * than the 16 bytes the frame keeps has the alignment less 16 bytes more room, and its address is rounded up.
+ */
+static cg_reg
+x64_copy_address(
+	struct x64_isel *isel,
+	uint32_t slot,
+	unsigned align)
+{
+	cg_reg address;
+
+	address = x64_new_register(isel, X64_CLASS_GPR);
+	x64_emit2(isel, X64_LEA, cg_opd_reg(address, 8), cg_opd_slot(slot, 0, 8));
+	if (align > 16) {
+		x64_emit2(isel, X64_ADD, cg_opd_reg(address, 8), cg_opd_imm((int64_t)align - 1, 8));
+		x64_emit2(isel, X64_AND, cg_opd_reg(address, 8), cg_opd_imm(-(int64_t)align, 8));
+	}
+
+	/* Succeeded: the register of the address. */
+	return address;
+}
+
 /* Lowers one call: arguments, the call instruction and the result. */
 static void
 x64_emit_call(
@@ -3122,6 +3146,7 @@ x64_emit_call(
 	cg_reg saved_stack;
 	unsigned number;
 	unsigned passes_al;
+	unsigned align;
 	uint64_t packed;
 
 	/* Places the arguments and the result by the calling convention. */
@@ -3134,7 +3159,10 @@ x64_emit_call(
 	if (layout.stack_bytes > isel->max_call_stack)
 		isel->max_call_stack = layout.stack_bytes;
 
-	/* An aggregate passed by address is copied into a slot of the frame first, since the copy may call memcpy. */
+	/*
+	 * An aggregate passed by address is copied into a slot of the frame first, since the copy may call memcpy.  The
+	 * callee may rely on the aggregate's alignment, so a copy aligned to more than 16 bytes gets room to round up.
+	 */
 	if (request->ms_abi) {
 		copy_slots = zc_arena_alloc(isel->arena, ((size_t)request->arg_count + 1) * sizeof(int64_t), sizeof(int64_t));
 		for (number = 0;
@@ -3144,8 +3172,11 @@ x64_emit_call(
 			if (!layout.args[number].by_reference)
 				continue;
 
-			copy_slots[number] = (int64_t)cg_slot_new(isel->out, (unsigned)request->aggs[number]->size, 16);
+			align = request->aggs[number]->align;
+			copy_slots[number] = (int64_t)cg_slot_new(isel->out, (unsigned)request->aggs[number]->size + (align > 16 ? align - 16 : 0), 16);
 			copy = cg_opd_slot((uint32_t)copy_slots[number], 0, 8);
+			if (align > 16)
+				copy = cg_opd_mem(x64_copy_address(isel, (uint32_t)copy_slots[number], align), CG_REG_NONE, 1, 0, 8);
 			x64_copy_memory(isel, &copy, &request->values[number], request->aggs[number]->size);
 		}
 	}
@@ -3177,8 +3208,7 @@ x64_emit_call(
 
 		if (loc->by_reference) {
 			/* The address of the copy takes the 8 bytes of its slot. */
-			address = x64_new_register(isel, X64_CLASS_GPR);
-			x64_emit2(isel, X64_LEA, cg_opd_reg(address, 8), cg_opd_slot((uint32_t)copy_slots[number], 0, 8));
+			address = x64_copy_address(isel, (uint32_t)copy_slots[number], request->aggs[number]->align);
 			x64_emit2(isel, X64_MOV, cg_opd_mem(X64_RSP, CG_REG_NONE, 1, (int64_t)loc->stack_offset, 8), cg_opd_reg(address, 8));
 		} else {
 			x64_store_stack_argument(isel, request, number, loc);
@@ -3196,6 +3226,12 @@ x64_emit_call(
 		loc = &layout.args[number];
 		if (loc->on_stack)
 			continue;
+
+		if (loc->by_reference && request->aggs[number]->align > 16) {
+			address = x64_copy_address(isel, (uint32_t)copy_slots[number], request->aggs[number]->align);
+			x64_emit2(isel, X64_MOV, cg_opd_reg(loc->parts[0].reg, 8), cg_opd_reg(address, 8));
+			continue;
+		}
 
 		if (loc->by_reference) {
 			x64_emit2(isel, X64_LEA, cg_opd_reg(loc->parts[0].reg, 8), cg_opd_slot((uint32_t)copy_slots[number], 0, 8));
