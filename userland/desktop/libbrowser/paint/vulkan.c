@@ -468,6 +468,7 @@ gpu_prepare(
 	} else {
 		for (count = 0; count < GPU_STAGE_COUNTS; count++)
 			wb_stats_set(gpu_stage_counts[count], counts[count]);
+		gpu->dropped = 0U;
 		status = gpu_stage(gpu, list, text, scroll, extent, video);
 	}
 
@@ -2540,7 +2541,8 @@ retry:
 			goto retry;
 		}
 
-		/* No picture is to be had (none room, or pictures are off): the group is drawn as it is, or (its filters would be lost) not at all. */
+		/* No picture is to be had (none room, or pictures are off): the group is drawn as it is, or (its filters would be lost) not at all.  The frame is not drawn again from its record, as a later frame may have the room. */
+		gpu->replay_blocked = 1;
 		gpu_layer_fallback(stager, filtered, outcome);
 		return 0;
 	}
