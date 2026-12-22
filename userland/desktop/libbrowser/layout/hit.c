@@ -403,7 +403,7 @@ list_walk(
 
 	/*
 	 * A block of lines: the text under the point and the inline boxes around it whose own border box holds the point
-	 * (each over the boxes around it; those not measured are taken to), then its floats and inline blocks.
+	 * (each over the boxes around it; those whose reach is not known are listed as well), then its floats and inline blocks.
 	 */
 	if (box->children_inline) {
 		text = hit_lines(tree, box, x, y, &line, &fragment);
@@ -857,9 +857,9 @@ hit_lines(
 	layout_unit band;
 	layout_unit low;
 	layout_unit high;
-	layout_unit offset;
-	layout_unit dx;
-	layout_unit dy;
+	layout_unit reach;
+	layout_unit above;
+	layout_unit below;
 	layout_unit piece_x;
 	layout_unit piece_y;
 	const struct layout_box *piece;
@@ -891,9 +891,14 @@ hit_lines(
 			band = top + line->y;
 		}
 
-		/* The band widens by how far relatively positioned inline boxes moved the line's fragments (a vertical-rl or vertical-lr line paints them mirrored, a sideways one does not). */
-		low = box->vertical_inline == 1 ? -line->relative_high : line->relative_low;
-		high = box->vertical_inline == 1 ? -line->relative_low : line->relative_high;
+		/* The band widens to where the line's fragments are painted: moved by relatively positioned inline boxes, or reaching past the line by their content areas (a vertical-rl or vertical-lr line paints them mirrored, a sideways one does not). */
+		low = line->relative_low < line->reach_low ? line->relative_low : line->reach_low;
+		high = line->relative_high > line->reach_high ? line->relative_high : line->reach_high;
+		if (box->vertical_inline == 1) {
+			reach = low;
+			low = -high;
+			high = -reach;
+		}
 		if (across < band + low || across >= band + line->height + high)
 			continue;
 
@@ -918,9 +923,9 @@ hit_lines(
 				continue;
 			}
 
-			/* A transformed replaced piece of a horizontal line is hit in its border box, where its transform painted it. */
+			/* A replaced piece of a horizontal line is hit in its border box, where it was painted (a transform moved it there). */
 			piece = fragment->box;
-			if (piece->kind == LAYOUT_REPLACED && box->vertical_inline == 0 && (piece->style->transform_set || piece->style->transform_own != 0)) {
+			if (piece->kind == LAYOUT_REPLACED && box->vertical_inline == 0) {
 				piece_x = left + line->left + fragment->x + piece->margin[CSS_LEFT];
 				piece_y = top + line->y + line->baseline + fragment->shift - fragment->ascent + piece->margin[CSS_TOP];
 				if (x >= piece_x && x < piece_x + piece->border[CSS_LEFT] + piece->padding[CSS_LEFT] + piece->width + piece->padding[CSS_RIGHT] + piece->border[CSS_RIGHT] &&
@@ -953,13 +958,18 @@ hit_lines(
 					continue;
 			}
 
-			/* The fragment is hit across the line where it was painted. */
-			offset = 0;
-			if (line->relative_low != 0 || line->relative_high != 0) {
-				layout_inline_offset(fragment->box, box, &dx, &dy);
-				offset = box->vertical_inline == 1 ? -dy : dy;
+			/* The fragment is hit across the line over its content area, where it was painted (its shift holds the offsets of its inline boxes). */
+			if (box->vertical_inline == 1) {
+				above = left + line->y + line->height - line->baseline - fragment->shift - fragment->descent;
+				below = left + line->y + line->height - line->baseline - fragment->shift + fragment->ascent;
+			} else if (box->vertical_inline == 2) {
+				above = left + line->y + line->baseline + fragment->shift - fragment->ascent;
+				below = left + line->y + line->baseline + fragment->shift + fragment->descent;
+			} else {
+				above = top + line->y + line->baseline + fragment->shift - fragment->ascent;
+				below = top + line->y + line->baseline + fragment->shift + fragment->descent;
 			}
-			if (across >= band + offset && across < band + offset + line->height && !hit_inline_clip_out(tree, box, fragment->box, x, y, 1) &&
+			if (across >= above && across < below && !hit_inline_clip_out(tree, box, fragment->box, x, y, 1) &&
 			    !hit_replaced_clip_out(tree, box, line, fragment, x, y)) {
 				found = fragment->box;
 				found_at = fragment;
