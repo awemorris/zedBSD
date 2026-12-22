@@ -5156,88 +5156,99 @@ computed_paint(
 }
 
 /*
- * Writes the animation shorthand as Chromium does: for each animation, its duration, timing function, delay, iteration count,
- * direction, fill mode, play state and name, each left out when it has its initial value (the duration is kept when the delay is
- * written, as the first time is the duration), and none when every one is left out.
+ * Writes the animation shorthand as Chromium does: for each animation (as many as animation-name lists, ", " between two), its
+ * duration, timing function, delay, iteration count, direction, fill mode, play state and name, each left out when it has its
+ * initial value (the duration is kept when the delay is written, as the first time is the duration), and none when every one is
+ * left out.
  */
 static int
 computed_animation(
 	const struct css_style *style,
 	struct wb_units *out)
 {
+	struct css_animation animation;
 	const struct vm_string *timing;
-	const struct vm_string *fill;
+	const char *fill;
 	size_t start;
+	int count;
+	int index;
 	int error;
 
-	/* The parts that differ from their initial values, a space between two. */
-	start = out->length;
-	error = 0;
-	timing = style->animation_timing;
-	if (timing != NULL && vm_string_equal_ascii(timing, "ease"))
-		timing = NULL;
-	fill = style->animation_fill_mode;
-	if (fill != NULL && vm_string_equal_ascii(fill, "none"))
-		fill = NULL;
-	if (style->animation_duration != 0.0f || style->animation_delay != 0.0f) {
-		error = computed_number(style->animation_duration, out);
-		if (error == 0)
-			error = computed_ascii("s", out);
-	}
-	if (error == 0 && timing != NULL) {
-		if (out->length > start)
-			error = computed_ascii(" ", out);
-		if (error == 0)
-			error = vm_string_append_units(timing, out);
-	}
-	if (error == 0 && style->animation_delay != 0.0f) {
-		error = computed_ascii(" ", out);
-		if (error == 0)
-			error = computed_number(style->animation_delay, out);
-		if (error == 0)
-			error = computed_ascii("s", out);
-	}
-	if (error == 0 && style->animation_iterations != 1.0f) {
-		if (out->length > start)
-			error = computed_ascii(" ", out);
-		if (error == 0 && style->animation_iterations < 0.0f)
-			error = computed_ascii("infinite", out);
-		else if (error == 0)
-			error = computed_number(style->animation_iterations, out);
-	}
-	if (error == 0 && style->animation_direction != 0) {
-		if (out->length > start)
-			error = computed_ascii(" ", out);
-		if (error == 0)
-			error = computed_ascii(style->animation_direction == 1 ? "reverse" : style->animation_direction == 2 ? "alternate" :
-			    "alternate-reverse", out);
-	}
-	if (error == 0 && fill != NULL) {
-		if (out->length > start)
-			error = computed_ascii(" ", out);
-		if (error == 0)
-			error = vm_string_append_units(fill, out);
-	}
-	if (error == 0 && style->animation_paused) {
-		if (out->length > start)
-			error = computed_ascii(" ", out);
-		if (error == 0)
-			error = computed_ascii("paused", out);
-	}
-	if (error != 0)
-		return error;
-
-	/* The name last; none when nothing else was written. */
-	if (style->animation_name != NULL) {
-		if (out->length > start) {
-			error = computed_ascii(" ", out);
+	count = css_animation_count(style);
+	for (index = 0; index < count; index++) {
+		if (index > 0) {
+			error = computed_ascii(", ", out);
 			if (error != 0)
 				return error;
 		}
-		return vm_string_append_units(style->animation_name, out);
+
+		/* The parts that differ from their initial values, a space between two. */
+		css_animation_at(style, index, &animation);
+		start = out->length;
+		error = 0;
+		timing = animation.timing;
+		if (timing != NULL && vm_string_equal_ascii(timing, "ease"))
+			timing = NULL;
+		fill = animation.forwards && animation.backwards ? "both" : animation.forwards ? "forwards" :
+		    animation.backwards ? "backwards" : NULL;
+		if (animation.duration != 0.0f || animation.delay != 0.0f) {
+			error = computed_number(animation.duration, out);
+			if (error == 0)
+				error = computed_ascii("s", out);
+		}
+		if (error == 0 && timing != NULL) {
+			if (out->length > start)
+				error = computed_ascii(" ", out);
+			if (error == 0)
+				error = vm_string_append_units(timing, out);
+		}
+		if (error == 0 && animation.delay != 0.0f) {
+			error = computed_ascii(" ", out);
+			if (error == 0)
+				error = computed_number(animation.delay, out);
+			if (error == 0)
+				error = computed_ascii("s", out);
+		}
+		if (error == 0 && animation.iterations != 1.0f) {
+			if (out->length > start)
+				error = computed_ascii(" ", out);
+			if (error == 0 && animation.iterations < 0.0f)
+				error = computed_ascii("infinite", out);
+			else if (error == 0)
+				error = computed_number(animation.iterations, out);
+		}
+		if (error == 0 && animation.direction != 0) {
+			if (out->length > start)
+				error = computed_ascii(" ", out);
+			if (error == 0)
+				error = computed_ascii(animation.direction == 1 ? "reverse" : animation.direction == 2 ? "alternate" :
+				    "alternate-reverse", out);
+		}
+		if (error == 0 && fill != NULL) {
+			if (out->length > start)
+				error = computed_ascii(" ", out);
+			if (error == 0)
+				error = computed_ascii(fill, out);
+		}
+		if (error == 0 && animation.paused) {
+			if (out->length > start)
+				error = computed_ascii(" ", out);
+			if (error == 0)
+				error = computed_ascii("paused", out);
+		}
+
+		/* The name last; none when nothing else was written. */
+		if (error == 0 && animation.name != NULL) {
+			if (out->length > start)
+				error = computed_ascii(" ", out);
+			if (error == 0)
+				error = vm_string_append_units(animation.name, out);
+		} else if (error == 0 && out->length == start) {
+			error = computed_ascii("none", out);
+		}
+		if (error != 0)
+			return error;
 	}
-	if (out->length == start)
-		return computed_ascii("none", out);
 	return 0;
 }
 
