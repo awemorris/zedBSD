@@ -29,6 +29,9 @@
 /* values_border's side for a logical side: this plus 0 to 3 (inline-start, inline-end, block-start, block-end). */
 #define VALUES_LOGICAL_SIDE	4
 
+/* The largest border image component: the largest length in pixels a page lays out (as browsers clamp it). */
+#define VALUES_BORDER_IMAGE_LARGEST	33554428.0
+
 /*
  * Where the areas form of grid-template is in a row: before it, after its
  * leading line names, after its string, after its size, or after its
@@ -4443,16 +4446,22 @@ values_border_image_component(
 	const struct css_token *token,
 	struct css_value *value)
 {
+	double number;
 	int unit;
 	int found;
 
-	/* A number is a multiple of the image's pixels (slice) or of the border's width (width, outset); zero too. */
+	/* None is negative, and a larger one than a page can lay out is that largest (an infinite one too). */
 	memset(value, 0, sizeof(*value));
+	number = token->number;
+	if (!(number <= VALUES_BORDER_IMAGE_LARGEST))
+		number = VALUES_BORDER_IMAGE_LARGEST;
+
+	/* A number is a multiple of the image's pixels (slice) or of the border's width (width, outset); zero too. */
 	if (token->type == CSS_TOKEN_NUMBER) {
 		if (token->number < 0)
 			return EINVAL;
 		value->kind = CSS_VALUE_NUMBER;
-		value->number = (float)token->number;
+		value->number = (float)number;
 		return 0;
 	}
 
@@ -4462,7 +4471,7 @@ values_border_image_component(
 			return EINVAL;
 		value->kind = CSS_VALUE_LENGTH;
 		value->unit = CSS_DUNIT_PERCENT;
-		value->number = (float)token->number;
+		value->number = (float)number;
 		return 0;
 	}
 
@@ -4475,7 +4484,7 @@ values_border_image_component(
 			return EINVAL;
 		value->kind = CSS_VALUE_LENGTH;
 		value->unit = unit;
-		value->number = (float)token->number;
+		value->number = (float)number;
 		return 0;
 	}
 
@@ -4680,6 +4689,7 @@ values_border_image(
 	size_t *made)
 {
 	struct css_value source;
+	struct css_value tried;
 	struct css_value slice;
 	struct css_value width;
 	struct css_value outset;
@@ -4723,8 +4733,9 @@ values_border_image(
 	while (index < components) {
 		/* The source: one image. */
 		if (!have_source) {
-			error = values_single(parse, CSS_PROP_BACKGROUND_IMAGE, tokens + starts[index], lengths[index], &source);
+			error = values_single(parse, CSS_PROP_BACKGROUND_IMAGE, tokens + starts[index], lengths[index], &tried);
 			if (error == 0) {
+				source = tried;
 				have_source = 1;
 				index++;
 				continue;

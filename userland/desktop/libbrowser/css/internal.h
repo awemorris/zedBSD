@@ -701,7 +701,11 @@ struct css_declared_shape {
 	const struct css_gradient *gradient;
 };
 
-/* A declared clip-path: inset(): its four declared lengths, top, right, bottom, left. */
+/*
+ * Four declared values, top, right, bottom, left: the lengths of clip-path's
+ * inset() and of clip's rect(), or the components of border-image-slice,
+ * -width and -outset.
+ */
 struct css_declared_inset {
 	struct css_value lengths[4];
 };
