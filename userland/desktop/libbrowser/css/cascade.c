@@ -14756,8 +14756,9 @@ cascade_animation_effect(
 
 /*
  * Whether a channel (-1 is opacity) shows the same in two styles: for the transforms, the part of the matrix the layout acts on (the
- * translation, and the scale when it is a plain one), so that a spinner that only turns asks for no frames.  A length in a
- * transform may be a percentage of the box, so the two styles are compared in two sizes of box.
+ * translation, and the scale when it is a plain one), so that a spinner that only turns asks for frames at the lower rate of a turn
+ * (2: the values differ only there; 1: they are the same).  A length in a transform may be a percentage of the box, so the two
+ * styles are compared in two sizes of box.
  */
 static int
 cascade_animation_same(
@@ -14785,14 +14786,14 @@ cascade_animation_same(
 		if (left[index] != right[index])
 			return 0;
 	}
-	return 1;
+	return 2;
 }
 
 /*
  * Finds what an @keyframes rule makes of a channel (-1 is opacity): whether the values its keyframes give change over the animation
  * (they are not all the same, the style's own standing in for a missing 0% or 100%), and, for a channel and a progress to apply, the
  * value between the keyframes around the progress, mixed into the style by the timing function of the keyframe before it.  Returns whether a keyframe sets the channel; *moves gets
- * whether its values change.  work is three styles of room.
+ * whether its values change (1), or change only where the layout does not look (2: they turn).  work is three styles of room.
  */
 static int
 cascade_animation_motion(
@@ -14824,6 +14825,7 @@ cascade_animation_motion(
 	int have_ref;
 	int sets;
 	int moved;
+	int same;
 
 	from = &work[0];
 	to = &work[1];
@@ -14868,8 +14870,12 @@ cascade_animation_motion(
 		if (!have_ref) {
 			*ref = *scratch;
 			have_ref = 1;
-		} else if (!cascade_animation_same(channel, ref, scratch)) {
-			moved = 1;
+		} else {
+			same = cascade_animation_same(channel, ref, scratch);
+			if (same == 0)
+				moved = 1;
+			else if (same == 2 && moved == 0)
+				moved = 2;
 		}
 		if (!apply)
 			continue;
@@ -14900,7 +14906,10 @@ cascade_animation_motion(
 	return 1;
 }
 
-/* Whether a keyframe of an @keyframes rule sets a filter, a backdrop-filter or grid tracks (the cascade mixes those after the clock). */
+/*
+ * Whether a keyframe of an @keyframes rule sets a filter, a backdrop-filter, grid tracks or another property the cascade mixes after
+ * the clock (1), or of those only the rotate, which turns (2).
+ */
 static int
 cascade_animation_paints(
 	const struct css_keyframes_rule *rule)
@@ -14908,18 +14917,22 @@ cascade_animation_paints(
 	size_t index;
 	size_t declaration;
 	int property;
+	int turns;
 
+	turns = 0;
 	for (index = 0; index < rule->frame_count; index++) {
 		for (declaration = 0; declaration < rule->frames[index].declaration_count; declaration++) {
 			property = rule->frames[index].declarations[declaration].property;
 			if (property == CSS_PROP_FILTER || property == CSS_PROP_BACKDROP_FILTER ||
 			    property == CSS_PROP_GRID_TEMPLATE_COLUMNS || property == CSS_PROP_GRID_TEMPLATE_ROWS)
 				return 1;
-			if (cascade_animation_group(property) >= 0 && cascade_animation_group(property) != CSS_PROP_ROTATE_X)
+			if (cascade_animation_group(property) == CSS_PROP_ROTATE_X)
+				turns = 2;
+			else if (cascade_animation_group(property) >= 0)
 				return 1;
 		}
 	}
-	return 0;
+	return turns;
 }
 
 /* The length properties the motions' table has a transition channel for, by the names it knows them. */
@@ -15038,7 +15051,7 @@ cascade_animation_clocked(
 		mask |= CSS_MOTION_OPACITY_MASK;
 	if (*got)
 		mask |= cascade_animation_given_mask(engine, style, rule);
-	css_motions_animation_apply(engine->motions, element, index, mask, moves);
+	css_motions_animation_apply(engine->motions, element, index, mask, (moves & 1) != 0 ? 1 : moves);
 	free(work);
 	return 1;
 }

@@ -1075,6 +1075,7 @@ timer_run_frame(
 	int kept_any;
 	int counted;
 	int status;
+	int rest;
 
 	/* A frame inside a frame's callbacks runs on its own, without a second update. */
 	if (window->rendering_active) {
@@ -1142,7 +1143,7 @@ timer_run_frame(
 
 	/* The animations are brought to the frame's time before any callback (update animations). */
 	if (window->host.animation_tick != NULL)
-		(void)window->host.animation_tick(window->host.context);
+		(void)window->host.animation_tick(window->host.context, &rest);
 
 	/* They leave the queue, and run in the order they were made. */
 	kept = 0;
