@@ -1141,6 +1141,34 @@ bind_computed_animation_elapsed(
 	return window->host.animation_elapsed(window->host.context, element, index, elapsed);
 }
 
+/*
+ * The last change the page's styles saw of a property the prelude moves (by its CSS name) of a computed declaration's element: 1 with
+ * its number, the seconds its transition has run and the value before it; 0 when none was seen; -1 when the page cannot tell (a
+ * pseudo-element's declaration, an element outside the document, a window with no such page).
+ */
+int
+bind_computed_transition_change(
+	struct vm_realm *realm,
+	vm_value declaration,
+	const char *name,
+	uint32_t *serial,
+	double *elapsed,
+	const uint16_t **from,
+	size_t *length)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+
+	if (!bind_computed_element(declaration, &element) || element == NULL || computed_pseudo != 0)
+		return -1;
+	window = bind_window_of(realm);
+	if (element->node.document->view != NULL)
+		window = element->node.document->view;
+	if (window->host.transition_change == NULL || window->detached)
+		return -1;
+	return window->host.transition_change(window->host.context, element, name, serial, elapsed, from, length);
+}
+
 /* Reports the resolved value of one of the table's properties as a string. */
 static int
 computed_value_of(
@@ -3236,6 +3264,25 @@ bind_computed_key(
 	wb_units_release(&units);
 	*key = (double)(hash & 0xffffffffffffULL);
 	return 1;
+}
+
+/*
+ * Writes the resolved value of a property (a number bind_computed_property gave) of a style as getComputedStyle gives it, when the
+ * layout does not decide it.  Returns 0, writing nothing whole, for one the layout decides or when there is no memory.
+ */
+int
+bind_computed_style_text(
+	const struct css_style *style,
+	int property,
+	struct wb_units *out)
+{
+	struct bind_box box;
+
+	if (computed_layout_bound(property))
+		return 0;
+	memset(&box, 0, sizeof(box));
+	computed_zoom = style->zoom_eff > 0.0f ? style->zoom_eff : 1.0f;
+	return computed_write_used(style, &box, 0, property, out) == 0;
 }
 
 /*

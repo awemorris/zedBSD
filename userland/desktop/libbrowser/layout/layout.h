@@ -427,6 +427,8 @@ struct layout_box {
 	/* The list marker of a list item ("•" or "1."), empty when none. */
 	uint16_t marker[8];
 	size_t marker_length;
+	/* An ol, ul or menu's count of its items once they were built (its list-item counter's value), given to the counter again when the box is taken from the tree. */
+	int list_end;
 
 	/* A replaced box (an <img>), and the image it shows (NULL when it has none). */
 	int replaced;
@@ -760,6 +762,22 @@ struct paint_frame;
 typedef int (*layout_frame_paint)(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom, struct paint_frame **out);
 typedef uint64_t (*layout_frame_remote)(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom);
 
+/*
+ * The rectangle a clip-path url() clips a box's painting to, in pixels from
+ * its border box's top left, and the horizontal and vertical radius of its
+ * corners (half its size for an ellipse).
+ */
+struct layout_clip_shape {
+	float x;
+	float y;
+	float width;
+	float height;
+	float radius[2];
+};
+
+/* Finds the shape a clip-path url() of an element names for its border box of a size in pixels; 0 when it names no clipPath (nothing is clipped). */
+typedef int (*layout_clip_lookup)(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom, struct layout_clip_shape *out);
+
 /* How many font-family lists a tree remembers the faces of (layout_font_of), a power of two. */
 #define LAYOUT_FONT_MEMO	64
 
@@ -779,11 +797,16 @@ struct layout_font_memo {
 	int composite;
 };
 
-/* One counter in scope while the boxes are built: its name (an atom), its value, and the depth of the element that made it (its siblings and their descendants see it). */
+/*
+ * One counter in scope while the boxes are built: its name (an atom), its value, the depth of the element that made it (its
+ * siblings and their descendants see it), whether it counts down (a reversed list's), and whether an ol, ul or menu started it.
+ */
 struct layout_counter {
 	const struct vm_string *name;
 	int value;
 	int depth;
+	int reversed;
+	int list;
 };
 
 struct layout_tree {
@@ -791,6 +814,8 @@ struct layout_tree {
 	layout_frame_paint frame_paint;
 	/* Gives the number of the frame an <iframe> shows when its document commits apart (0: none), told the viewport's size, for the painting. */
 	layout_frame_remote frame_remote;
+	/* Gives the shape a clip-path url() names, for the painting. */
+	layout_clip_lookup clip_lookup;
 	struct wb_arena arena;
 	struct layout_box *root;
 	struct text_system *text;
@@ -806,6 +831,8 @@ struct layout_tree {
 	size_t counter_count;
 	size_t counter_capacity;
 	int quote_depth;
+	/* The number the list item built last took (its list-item counter's value), for its marker. */
+	int list_value;
 	/* Whether the build met content that reads a counter or a quote, or a style with a counter property (a tree taken from must have none, or its boxes' numbers could be wrong). */
 	int ordered_content;
 	/* The computing ahead of the styles while the boxes are built (NULL otherwise). */

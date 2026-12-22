@@ -701,6 +701,9 @@ struct page {
 	int (*yield)(void *context);
 	void *yield_context;
 	int settling;
+	/* The time the page's scripts had read when it was first settled (its load, however long it took): a settle's budget counts from there. */
+	int settle_based;
+	double settle_base;
 	uint32_t layout_serial;
 	struct page_box_slot *box_index;
 	size_t box_index_capacity;
@@ -708,6 +711,7 @@ struct page {
 	/* The view transition (transition.c): its state, whether there is one, and the counts that tell the layout it changed. */
 	struct layout_transition transition;
 	int transition_on;
+	/* Advanced whenever anything a layout reads of the view transition changes, before the next layout: a layout kept or reused across the same generation relies on it. */
 	uint32_t transition_generation;
 	uint32_t laid_out_transition;
 	/* Whether a view transition is active and its types (for :active-view-transition; the style engines are told). */
@@ -940,6 +944,7 @@ int page_set_time(struct page *page, double now);
 void page_advance_time(struct page *page, double now);
 int page_next_timer(const struct page *page, double *due);
 int page_settle(struct page *page, double budget);
+double page_settle_limit(struct page *page, double budget);
 int page_needs_layout(struct page *page);
 
 /* The user's input and the focus (input.c). */
@@ -1133,6 +1138,7 @@ void page_view_transition_time(void *context, double milliseconds);
 /* Notes the change of the elements that have a transition running (the script's frame callback); gives how many transitions still run. */
 int page_animation_tick(void *context);
 int page_animation_elapsed(void *context, struct dom_element *element, int index, double *elapsed);
+int page_transition_change(void *context, struct dom_element *element, const char *name, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);
 void page_view_transition_time_of(void *context, double milliseconds, int pseudo, const struct vm_string *name);
 int page_view_transition_names(void *context, struct wb_units *units);
 void page_view_transition_style(void *context, int pseudo, const struct vm_string *name, const char *text);
@@ -1214,6 +1220,7 @@ struct page_svg_paint {
 uint64_t page_svg_style_digest(const struct dom_element *svg, const struct page_svg_paint *paint);
 uint64_t page_svg_markup_digest(const struct dom_element *svg);
 int page_svg_has_references(const struct dom_element *svg);
+int page_svg_clip_shape(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom, struct layout_clip_shape *out);
 int page_svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int width, int height, const struct page_svg_paint *paint);
 const struct dom_element *page_svg_hit(const struct dom_element *svg, const struct page_svg_paint *paint, int width, int height, float x, float y);
 struct dom_node *page_hit_svg(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
@@ -1234,6 +1241,7 @@ int page_image_parsed(void *context, struct dom_element *element);
 void page_canvas_changed(void *context, struct dom_element *element, int resized);
 int page_paint_pixels_only(const struct page *page);
 void page_paint_pixels_taken(struct page *page);
+void page_paint_pixels_same(struct page *page);
 const struct img_bitmap *page_element_bitmap(void *context, struct dom_element *element, unsigned *flags);
 struct text_system *page_text_system(void *context);
 int page_images_checkpoint(struct page *page);
