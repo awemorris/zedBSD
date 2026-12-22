@@ -12539,6 +12539,20 @@ cascade_margin_property(
 	return property;
 }
 
+/* A z-index: the nearest integer (a half goes away from 0), held within an int. */
+static int
+cascade_z_index_round(double number)
+{
+	number = number < 0.0 ? number - 0.5 : number + 0.5;
+	if (number >= (double)INT_MAX)
+		return INT_MAX;
+	if (number <= (double)INT_MIN)
+		return INT_MIN;
+	if (number != number)
+		return 0;
+	return (int)number;
+}
+
 /* Applies one declaration to the style being computed. */
 static void
 cascade_apply(
@@ -12815,7 +12829,7 @@ cascade_apply(
 		if (value->kind == CSS_VALUE_NUMBER)
 			style->z_index_auto = 0;
 		if (value->kind == CSS_VALUE_NUMBER)
-			style->z_index = (int)value->number;
+			style->z_index = cascade_z_index_round((double)value->number);
 		break;
 	case CSS_PROP_BORDER_TOP_WIDTH:
 	case CSS_PROP_BORDER_RIGHT_WIDTH:
@@ -15242,11 +15256,11 @@ cascade_animation_paints(
 	return turns;
 }
 
-/* The length properties, the flex numbers and the border and outline properties the motions' table has a transition channel for, by the names it knows them. */
+/* The properties of the motions' table (each has a transition channel), by the names it knows them. */
 static const struct {
 	int property;
 	const char *name;
-} cascade_motion_lengths[] = {
+} cascade_motion_properties[] = {
 	{ CSS_PROP_WIDTH, "width" },
 	{ CSS_PROP_HEIGHT, "height" },
 	{ CSS_PROP_MIN_WIDTH, "min-width" },
@@ -15279,14 +15293,18 @@ static const struct {
 	{ CSS_PROP_BORDER_RIGHT_COLOR, "border-right-color" },
 	{ CSS_PROP_BORDER_BOTTOM_COLOR, "border-bottom-color" },
 	{ CSS_PROP_BORDER_LEFT_COLOR, "border-left-color" },
-	{ CSS_PROP_OUTLINE_COLOR, "outline-color" }
+	{ CSS_PROP_OUTLINE_COLOR, "outline-color" },
+	{ CSS_PROP_ROW_GAP, "row-gap" },
+	{ CSS_PROP_COLUMN_GAP, "column-gap" },
+	{ CSS_PROP_Z_INDEX, "z-index" },
+	{ CSS_PROP_TEXT_DECORATION_COLOR, "text-decoration-color" }
 };
 
 /*
  * The bits of css_motions_animation_apply's masks for the channels an @keyframes rule gives (a logical property by its physical side)
- * that the clock does not mark: the lengths, the flex numbers and the widths, colors and offset of the border and the outline, which
- * the cascade mixes after the clock, and the opacity, transform, translate and scale an !important declaration holds, which the
- * animation leaves.  A transition neither follows them nor starts on them while it has an effect (each channel has a bit of its own).
+ * that the clock does not mark: the properties of cascade_motion_properties' table, which the cascade mixes after the clock, and
+ * the opacity, transform, translate and scale an !important declaration holds, which the animation leaves.  A transition neither
+ * follows them nor starts on them while it has an effect (each channel has a bit of its own).
  */
 static uint64_t
 cascade_animation_given_mask(
@@ -15312,13 +15330,13 @@ cascade_animation_given_mask(
 				mask |= property == CSS_PROP_OPACITY ? (uint64_t)CSS_MOTION_OPACITY_MASK : (uint64_t)1 << cascade_animation_channel_of(property);
 				continue;
 			}
-			for (at = 0; at < sizeof(cascade_motion_lengths) / sizeof(cascade_motion_lengths[0]); at++) {
-				if (cascade_motion_lengths[at].property == property)
+			for (at = 0; at < sizeof(cascade_motion_properties) / sizeof(cascade_motion_properties[0]); at++) {
+				if (cascade_motion_properties[at].property == property)
 					break;
 			}
-			if (at == sizeof(cascade_motion_lengths) / sizeof(cascade_motion_lengths[0]))
+			if (at == sizeof(cascade_motion_properties) / sizeof(cascade_motion_properties[0]))
 				continue;
-			channel = css_motion_channel(cascade_motion_lengths[at].name);
+			channel = css_motion_channel(cascade_motion_properties[at].name);
 			if (channel >= 0)
 				mask |= css_motion_channel_bit(channel);
 		}
@@ -16008,7 +16026,6 @@ cascade_animation_mix(
 	float *pixels_to;
 	uint32_t paint_a;
 	uint32_t paint_b;
-	float mixed;
 	int nonnegative;
 	int index;
 	int turns_a;
@@ -16021,8 +16038,7 @@ cascade_animation_mix(
 		/* An integer, rounded; auto does not mix. */
 		if (from->z_index_auto || to->z_index_auto)
 			return 0;
-		mixed = (float)from->z_index + (float)(to->z_index - from->z_index) * share;
-		style->z_index = (int)(mixed + (mixed < 0.0f ? -0.5f : 0.5f));
+		style->z_index = cascade_z_index_round((double)from->z_index + ((double)to->z_index - (double)from->z_index) * share);
 		style->z_index_auto = 0;
 		return 1;
 	case CSS_PROP_STOP_COLOR:

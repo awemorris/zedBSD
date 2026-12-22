@@ -9,15 +9,15 @@
  * The transitions of transform, translate, scale, opacity, the flex numbers
  * (flex-grow, flex-shrink and order), of the lengths (width, height, their
  * minimums and maximums, the margins, the paddings, the offsets of a
- * positioned box and flex-basis) and of the widths, the colors and the
- * offset of the border and the outline
- * (https://drafts.csswg.org/css-transitions-1/).  The cascade gives a style
- * the value it has now; this table remembers, for the elements that have a
- * transition, the value the cascade gave last time, and when it finds the
- * value changed it runs a transition from the old value to the new one, which
- * shows in the style as the value the clock gives it.  The table belongs to
- * the page and outlives the style engine (which is made again from time to
- * time), so that a transition goes on through that.
+ * positioned box, flex-basis and the gaps), of the widths, the colors and
+ * the offset of the border and the outline, of z-index and of the color of
+ * the text decoration (https://drafts.csswg.org/css-transitions-1/).  The
+ * cascade gives a style the value it has now; this table remembers, for the
+ * elements that have a transition, the value the cascade gave last time, and
+ * when it finds the value changed it runs a transition from the old value to
+ * the new one, which shows in the style as the value the clock gives it.  The
+ * table belongs to the page and outlives the style engine (which is made
+ * again from time to time), so that a transition goes on through that.
  *
  * Only these properties move here: the others (rotate included) take the
  * new value at once, except the few the page's script moves itself.  A length
@@ -39,6 +39,7 @@
 #include "base/os-time.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -56,22 +57,25 @@ enum {
 	MOTION_LENGTH_FIRST
 };
 
-/* A length property a transition moves: its name, the shorthand that names it too, where the style keeps it, whether it is never negative. */
+/*
+ * A length property a transition moves: its name, the shorthands that name it too (separated by a space), where the style
+ * keeps it, whether it is never negative.
+ */
 struct motion_length {
 	const char *name;
-	const char *shorthand;
+	const char *shorthands;
 	size_t offset;
 	int nonnegative;
 };
 
 #define MOTION_SIDE(field, side) (offsetof(struct css_style, field) + (side) * sizeof(struct css_length))
 static const struct motion_length motion_lengths[] = {
-	{ "width", NULL, offsetof(struct css_style, width), 1 },
-	{ "height", NULL, offsetof(struct css_style, height), 1 },
-	{ "min-width", NULL, offsetof(struct css_style, min_width), 1 },
-	{ "max-width", NULL, offsetof(struct css_style, max_width), 1 },
-	{ "min-height", NULL, offsetof(struct css_style, min_height), 1 },
-	{ "max-height", NULL, offsetof(struct css_style, max_height), 1 },
+	{ "width", "", offsetof(struct css_style, width), 1 },
+	{ "height", "", offsetof(struct css_style, height), 1 },
+	{ "min-width", "", offsetof(struct css_style, min_width), 1 },
+	{ "max-width", "", offsetof(struct css_style, max_width), 1 },
+	{ "min-height", "", offsetof(struct css_style, min_height), 1 },
+	{ "max-height", "", offsetof(struct css_style, max_height), 1 },
 	{ "margin-top", "margin", MOTION_SIDE(margin, CSS_TOP), 0 },
 	{ "margin-right", "margin", MOTION_SIDE(margin, CSS_RIGHT), 0 },
 	{ "margin-bottom", "margin", MOTION_SIDE(margin, CSS_BOTTOM), 0 },
@@ -84,63 +88,70 @@ static const struct motion_length motion_lengths[] = {
 	{ "right", "inset", MOTION_SIDE(offset, CSS_RIGHT), 0 },
 	{ "bottom", "inset", MOTION_SIDE(offset, CSS_BOTTOM), 0 },
 	{ "left", "inset", MOTION_SIDE(offset, CSS_LEFT), 0 },
-	{ "flex-basis", "flex", offsetof(struct css_style, flex_basis), 1 }
+	{ "flex-basis", "flex", offsetof(struct css_style, flex_basis), 1 },
+	{ "row-gap", "gap grid-gap", offsetof(struct css_style, row_gap), 1 },
+	{ "column-gap", "gap grid-gap", offsetof(struct css_style, column_gap), 1 }
 };
-/* The first channel of the border and the outline, after the lengths. */
-#define MOTION_EDGE_FIRST (MOTION_LENGTH_FIRST + (int)(sizeof(motion_lengths) / sizeof(motion_lengths[0])))
+/* The first channel of the other fields (the border, the outline, z-index and the decoration color), after the lengths. */
+#define MOTION_FIELD_FIRST (MOTION_LENGTH_FIRST + (int)(sizeof(motion_lengths) / sizeof(motion_lengths[0])))
 
-/* What a channel of the border or the outline moves. */
-enum motion_edge_kind {
-	MOTION_EDGE_BORDER_WIDTH,
-	MOTION_EDGE_OUTLINE_WIDTH,
-	MOTION_EDGE_OUTLINE_OFFSET,
-	MOTION_EDGE_BORDER_COLOR,
-	MOTION_EDGE_OUTLINE_COLOR
+/* What a channel of a field moves. */
+enum motion_field_kind {
+	MOTION_FIELD_BORDER_WIDTH,
+	MOTION_FIELD_OUTLINE_WIDTH,
+	MOTION_FIELD_OUTLINE_OFFSET,
+	MOTION_FIELD_BORDER_COLOR,
+	MOTION_FIELD_OUTLINE_COLOR,
+	MOTION_FIELD_Z_INDEX,
+	MOTION_FIELD_DECORATION_COLOR
 };
 
 /*
- * A width, an offset or a color of the border or the outline a transition moves: its name, the shorthands that name it too
- * (separated by a space), what it is and, for the border, the side.
+ * A property of a style's own field a transition moves (a width, an offset or a color of the border or the outline, z-index, the
+ * color of the text decoration): its name, the shorthands that name it too (separated by a space), what it is and, for the border,
+ * the side.
  */
-struct motion_edge {
+struct motion_field {
 	const char *name;
 	const char *shorthands;
 	int kind;
 	int side;
 };
 
-static const struct motion_edge motion_edges[] = {
-	{ "border-top-width", "border-width border-top border", MOTION_EDGE_BORDER_WIDTH, CSS_TOP },
-	{ "border-right-width", "border-width border-right border", MOTION_EDGE_BORDER_WIDTH, CSS_RIGHT },
-	{ "border-bottom-width", "border-width border-bottom border", MOTION_EDGE_BORDER_WIDTH, CSS_BOTTOM },
-	{ "border-left-width", "border-width border-left border", MOTION_EDGE_BORDER_WIDTH, CSS_LEFT },
-	{ "outline-width", "outline", MOTION_EDGE_OUTLINE_WIDTH, 0 },
-	{ "outline-offset", "", MOTION_EDGE_OUTLINE_OFFSET, 0 },
-	{ "border-top-color", "border-color border-top border", MOTION_EDGE_BORDER_COLOR, CSS_TOP },
-	{ "border-right-color", "border-color border-right border", MOTION_EDGE_BORDER_COLOR, CSS_RIGHT },
-	{ "border-bottom-color", "border-color border-bottom border", MOTION_EDGE_BORDER_COLOR, CSS_BOTTOM },
-	{ "border-left-color", "border-color border-left border", MOTION_EDGE_BORDER_COLOR, CSS_LEFT },
-	{ "outline-color", "outline", MOTION_EDGE_OUTLINE_COLOR, 0 }
+static const struct motion_field motion_fields[] = {
+	{ "border-top-width", "border-width border-top border", MOTION_FIELD_BORDER_WIDTH, CSS_TOP },
+	{ "border-right-width", "border-width border-right border", MOTION_FIELD_BORDER_WIDTH, CSS_RIGHT },
+	{ "border-bottom-width", "border-width border-bottom border", MOTION_FIELD_BORDER_WIDTH, CSS_BOTTOM },
+	{ "border-left-width", "border-width border-left border", MOTION_FIELD_BORDER_WIDTH, CSS_LEFT },
+	{ "outline-width", "outline", MOTION_FIELD_OUTLINE_WIDTH, 0 },
+	{ "outline-offset", "", MOTION_FIELD_OUTLINE_OFFSET, 0 },
+	{ "border-top-color", "border-color border-top border", MOTION_FIELD_BORDER_COLOR, CSS_TOP },
+	{ "border-right-color", "border-color border-right border", MOTION_FIELD_BORDER_COLOR, CSS_RIGHT },
+	{ "border-bottom-color", "border-color border-bottom border", MOTION_FIELD_BORDER_COLOR, CSS_BOTTOM },
+	{ "border-left-color", "border-color border-left border", MOTION_FIELD_BORDER_COLOR, CSS_LEFT },
+	{ "outline-color", "outline", MOTION_FIELD_OUTLINE_COLOR, 0 },
+	{ "z-index", "", MOTION_FIELD_Z_INDEX, 0 },
+	{ "text-decoration-color", "text-decoration", MOTION_FIELD_DECORATION_COLOR, 0 }
 };
 
 /* The bit of an outline color in a style's current_colors (the borders' are their sides). */
 #define MOTION_OUTLINE_CURRENT 5
 
-/* Whether a channel of the border or the outline is a color. */
+/* Whether a channel of a field is a color. */
 static int
-motion_edge_color(
+motion_field_color(
 	int channel)
 {
 	int kind;
 
-	if (channel < MOTION_EDGE_FIRST)
+	if (channel < MOTION_FIELD_FIRST)
 		return 0;
-	kind = motion_edges[channel - MOTION_EDGE_FIRST].kind;
-	return kind == MOTION_EDGE_BORDER_COLOR || kind == MOTION_EDGE_OUTLINE_COLOR;
+	kind = motion_fields[channel - MOTION_FIELD_FIRST].kind;
+	return kind == MOTION_FIELD_BORDER_COLOR || kind == MOTION_FIELD_OUTLINE_COLOR || kind == MOTION_FIELD_DECORATION_COLOR;
 }
 
-/* All the channels of a record: the keyframes' ones, the lengths, and the border's and the outline's. */
-#define MOTION_CHANNELS_ALL (MOTION_EDGE_FIRST + (int)(sizeof(motion_edges) / sizeof(motion_edges[0])))
+/* All the channels of a record: the keyframes' ones, the lengths, and the fields'. */
+#define MOTION_CHANNELS_ALL (MOTION_FIELD_FIRST + (int)(sizeof(motion_fields) / sizeof(motion_fields[0])))
 
 /* Every channel has a bit of its own in the masks of the animations. */
 typedef char motion_channel_bits_fit[MOTION_CHANNELS_ALL <= 64 ? 1 : -1];
@@ -187,6 +198,7 @@ struct motion_value {
 	float number;
 	uint32_t color;
 	int current;
+	int keyword;
 };
 
 /*
@@ -307,8 +319,8 @@ static const char *
 motion_name(
 	int channel)
 {
-	if (channel >= MOTION_EDGE_FIRST)
-		return motion_edges[channel - MOTION_EDGE_FIRST].name;
+	if (channel >= MOTION_FIELD_FIRST)
+		return motion_fields[channel - MOTION_FIELD_FIRST].name;
 	return channel < MOTION_LENGTH_FIRST ? motion_names[channel] : motion_lengths[channel - MOTION_LENGTH_FIRST].name;
 }
 
@@ -407,6 +419,20 @@ motion_script_live(
 	return 0;
 }
 
+/* A z-index: the nearest integer (a half goes away from 0), held within an int. */
+static int
+motion_z_index_round(double number)
+{
+	if (isnan(number))
+		return 0;
+	number = number < 0.0 ? number - 0.5 : number + 0.5;
+	if (number >= (double)INT_MAX)
+		return INT_MAX;
+	if (number <= (double)INT_MIN)
+		return INT_MIN;
+	return (int)number;
+}
+
 /* The value of a property in a style (borrowing its functions). */
 static void
 motion_get(
@@ -414,7 +440,7 @@ motion_get(
 	int channel,
 	struct motion_value *value)
 {
-	const struct motion_edge *edge;
+	const struct motion_field *field;
 
 	memset(value, 0, sizeof(*value));
 	value->scale[0] = 1.0f;
@@ -455,21 +481,29 @@ motion_get(
 		value->number = (float)style->order;
 		break;
 	default:
-		if (channel >= MOTION_EDGE_FIRST) {
-			edge = &motion_edges[channel - MOTION_EDGE_FIRST];
-			switch (edge->kind) {
-			case MOTION_EDGE_BORDER_WIDTH:
-				value->number = style->border_width_cascaded[edge->side];
+		if (channel >= MOTION_FIELD_FIRST) {
+			field = &motion_fields[channel - MOTION_FIELD_FIRST];
+			switch (field->kind) {
+			case MOTION_FIELD_BORDER_WIDTH:
+				value->number = style->border_width_cascaded[field->side];
 				break;
-			case MOTION_EDGE_OUTLINE_WIDTH:
+			case MOTION_FIELD_OUTLINE_WIDTH:
 				value->number = style->outline_width_cascaded;
 				break;
-			case MOTION_EDGE_OUTLINE_OFFSET:
+			case MOTION_FIELD_OUTLINE_OFFSET:
 				value->number = style->outline_offset;
 				break;
-			case MOTION_EDGE_BORDER_COLOR:
-				value->color = style->border_color[edge->side];
-				value->current = (int)((style->current_colors >> edge->side) & 1U);
+			case MOTION_FIELD_BORDER_COLOR:
+				value->color = style->border_color[field->side];
+				value->current = (int)((style->current_colors >> field->side) & 1U);
+				break;
+			case MOTION_FIELD_Z_INDEX:
+				value->number = (float)style->z_index;
+				value->keyword = style->z_index_auto;
+				break;
+			case MOTION_FIELD_DECORATION_COLOR:
+				value->color = style->text_decoration_color;
+				value->current = style->text_decoration_current_color;
 				break;
 			default:
 				value->color = style->outline_color;
@@ -495,7 +529,7 @@ motion_put(
 	const struct motion_value *value)
 {
 	const struct css_transform_op *items;
-	const struct motion_edge *edge;
+	const struct motion_field *field;
 	int error;
 
 	switch (channel) {
@@ -539,26 +573,34 @@ motion_put(
 		style->order = (int)value->number;
 		break;
 	default:
-		if (channel >= MOTION_EDGE_FIRST) {
-			edge = &motion_edges[channel - MOTION_EDGE_FIRST];
-			switch (edge->kind) {
-			case MOTION_EDGE_BORDER_WIDTH:
-				style->border_width_cascaded[edge->side] = value->number;
-				style->border_width[edge->side] = style->border_style[edge->side] == CSS_BORDER_NONE ? 0.0f : value->number;
+		if (channel >= MOTION_FIELD_FIRST) {
+			field = &motion_fields[channel - MOTION_FIELD_FIRST];
+			switch (field->kind) {
+			case MOTION_FIELD_BORDER_WIDTH:
+				style->border_width_cascaded[field->side] = value->number;
+				style->border_width[field->side] = style->border_style[field->side] == CSS_BORDER_NONE ? 0.0f : value->number;
 				break;
-			case MOTION_EDGE_OUTLINE_WIDTH:
+			case MOTION_FIELD_OUTLINE_WIDTH:
 				style->outline_width_cascaded = value->number;
 				style->outline_width = style->outline_style == CSS_BORDER_NONE ? 0.0f : value->number;
 				break;
-			case MOTION_EDGE_OUTLINE_OFFSET:
+			case MOTION_FIELD_OUTLINE_OFFSET:
 				style->outline_offset = value->number;
 				break;
-			case MOTION_EDGE_BORDER_COLOR:
-				style->border_color[edge->side] = value->color;
+			case MOTION_FIELD_BORDER_COLOR:
+				style->border_color[field->side] = value->color;
 				if (value->current)
-					style->current_colors |= 1U << edge->side;
+					style->current_colors |= 1U << field->side;
 				else
-					style->current_colors &= ~(1U << edge->side);
+					style->current_colors &= ~(1U << field->side);
+				break;
+			case MOTION_FIELD_Z_INDEX:
+				style->z_index = motion_z_index_round((double)value->number);
+				style->z_index_auto = value->keyword;
+				break;
+			case MOTION_FIELD_DECORATION_COLOR:
+				style->text_decoration_color = value->color;
+				style->text_decoration_current_color = value->current;
 				break;
 			default:
 				style->outline_color = value->color;
@@ -599,22 +641,27 @@ motion_equal(
 	case MOTION_ORDER:
 		return a->number == b->number;
 	default:
-		if (motion_edge_color(channel))
+		if (motion_field_color(channel))
 			return a->current == b->current && (a->current || a->color == b->color);
-		if (channel >= MOTION_EDGE_FIRST)
-			return a->number == b->number;
+		if (channel >= MOTION_FIELD_FIRST)
+			return a->number == b->number && a->keyword == b->keyword;
 		return a->length.unit == b->length.unit && a->length.value == b->length.value && a->length.offset == b->length.offset;
 	}
 }
 
-/* Whether a channel's value can move from one value to the other (a length only between pixels and percentages). */
+/*
+ * Whether a channel's value can move from one value to the other (a length only between pixels and percentages, z-index
+ * only between two numbers).
+ */
 static int
 motion_interpolable(
 	int channel,
 	const struct motion_value *a,
 	const struct motion_value *b)
 {
-	if (channel < MOTION_LENGTH_FIRST || channel >= MOTION_EDGE_FIRST)
+	if (channel >= MOTION_FIELD_FIRST)
+		return !a->keyword && !b->keyword;
+	if (channel < MOTION_LENGTH_FIRST)
 		return 1;
 	return (a->length.unit == CSS_UNIT_PX || a->length.unit == CSS_UNIT_PERCENT) &&
 	    (b->length.unit == CSS_UNIT_PX || b->length.unit == CSS_UNIT_PERCENT);
@@ -1017,14 +1064,24 @@ motion_mix(
 		out->number = floorf(motion_lerp(a->number, b->number, t) + 0.5f);
 		break;
 	default:
-		if (motion_edge_color(channel)) {
+		if (motion_field_color(channel)) {
 			out->color = motion_mix_color(a->color, b->color, t);
 			break;
 		}
-		if (channel >= MOTION_EDGE_FIRST) {
+		if (channel >= MOTION_FIELD_FIRST) {
 			out->number = motion_lerp(a->number, b->number, t);
-			if (motion_edges[channel - MOTION_EDGE_FIRST].kind != MOTION_EDGE_OUTLINE_OFFSET && out->number < 0.0f)
-				out->number = 0.0f;
+			switch (motion_fields[channel - MOTION_FIELD_FIRST].kind) {
+			case MOTION_FIELD_Z_INDEX:
+				/* An integer, rounded as the cascade does (a half goes away from 0). */
+				out->number = (float)motion_z_index_round((double)out->number);
+				break;
+			case MOTION_FIELD_OUTLINE_OFFSET:
+				break;
+			default:
+				if (out->number < 0.0f)
+					out->number = 0.0f;
+				break;
+			}
 			break;
 		}
 		out->length = motion_mix_length(&a->length, &b->length, t);
@@ -1109,37 +1166,42 @@ motion_name_matches(
 	return text[index] == '\0';
 }
 
+/* Whether a property name names one of the words of a list (separated by a space). */
+static int
+motion_list_names(
+	const char *text,
+	const char *list)
+{
+	char word[32];
+	size_t length;
+
+	for (; *list != '\0'; list += length + (list[length] == ' ')) {
+		length = strcspn(list, " ");
+		if (length < sizeof(word)) {
+			memcpy(word, list, length);
+			word[length] = '\0';
+			if (motion_name_matches(text, word))
+				return 1;
+		}
+	}
+	return 0;
+}
+
 /* Whether a property name of a list names a channel's property: its own name, all, or the shorthand that sets it. */
 static int
 motion_item_names(
 	const char *text,
 	int channel)
 {
-	const char *shorthand;
-	const char *list;
-	char word[32];
-	size_t length;
-
 	if (motion_name_matches(text, motion_name(channel)) || motion_name_matches(text, "all"))
 		return 1;
 	if (channel == MOTION_FLEX_GROW || channel == MOTION_FLEX_SHRINK)
 		return motion_name_matches(text, "flex");
 	if (channel < MOTION_LENGTH_FIRST)
 		return 0;
-	if (channel >= MOTION_EDGE_FIRST) {
-		for (list = motion_edges[channel - MOTION_EDGE_FIRST].shorthands; *list != '\0'; list += length + (list[length] == ' ')) {
-			length = strcspn(list, " ");
-			if (length < sizeof(word)) {
-				memcpy(word, list, length);
-				word[length] = '\0';
-				if (motion_name_matches(text, word))
-					return 1;
-			}
-		}
-		return 0;
-	}
-	shorthand = motion_lengths[channel - MOTION_LENGTH_FIRST].shorthand;
-	return shorthand != NULL && motion_name_matches(text, shorthand);
+	if (channel >= MOTION_FIELD_FIRST)
+		return motion_list_names(text, motion_fields[channel - MOTION_FIELD_FIRST].shorthands);
+	return motion_list_names(text, motion_lengths[channel - MOTION_LENGTH_FIRST].shorthands);
 }
 
 /* Finds the item of a style's transition lists that is each channel's property's (the last that names it or all); the lists are read once. */
@@ -1402,7 +1464,9 @@ motion_channel_apply(
 	motion_get(style, kind, &base);
 
 	/* currentcolor is the element's color now, at either end of a transition and in the last value. */
-	if (motion_edge_color(kind)) {
+	if (motion_field_color(kind)) {
+		if (base.current)
+			base.color = style->color;
 		if (channel->last.current)
 			channel->last.color = style->color;
 		if (channel->run != NULL && channel->run->from.current)
@@ -1597,8 +1661,8 @@ motion_scale(
 	case MOTION_ORDER:
 		break;
 	default:
-		if (channel >= MOTION_EDGE_FIRST) {
-			if (!motion_edge_color(channel)) {
+		if (channel >= MOTION_FIELD_FIRST) {
+			if (!motion_field_color(channel) && motion_fields[channel - MOTION_FIELD_FIRST].kind != MOTION_FIELD_Z_INDEX) {
 				value->number *= ratio;
 				if (near != NULL)
 					motion_snap(&value->number, near->number);
@@ -1964,8 +2028,7 @@ css_motions_layout_retry(
 }
 
 /*
- * The channel of a property's name (transform, translate, scale, opacity, a flex number, one of the lengths, or a width, a color or
- * the offset of the border or the outline); -1 for any other.
+ * The channel of the name of a property the table moves (css_motion_channel_bit gives its bit); -1 for any other.
  */
 int
 css_motion_channel(
@@ -2419,10 +2482,10 @@ css_motions_script_find(
 
 /*
  * Tells the table what an element's animation (the index of its name) does to the style the cascade is computing (after
- * css_motions_animation_progress): the channels (a bit for each of transform, translate, scale and opacity, and the bit of any other
- * channel css_motion_channel names) it gives a value now, and whether the values its keyframes give change over its time (moves 1:
- * the page then asks for frames until it ends or is paused), or change only where the layout does not look (2: they turn, and take
- * the steps of css_motions_mark).
+ * css_motions_animation_progress): the channels (a bit for each channel, css_motion_channel_bit's, and the opacity's) it gives a
+ * value now, and whether the values its keyframes give change over its time (moves 1: the page then asks for frames until
+ * it ends or is paused), or change only where the layout does not look (2: they turn, and take the steps of
+ * css_motions_mark).
  */
 void
 css_motions_animation_apply(
