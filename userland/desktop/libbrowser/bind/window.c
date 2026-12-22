@@ -38,6 +38,7 @@
 /* A script fetched from a URL, whose errors are muted unless the URL is of the document's origin. */
 #define WINDOW_SCRIPT_EXTERNAL	2
 
+static double window_date_clock(struct vm_realm *realm);
 static int window_queue_microtask(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_message_ports(struct vm_realm *realm, struct vm_realm *home, const vm_value *args, unsigned count, vm_value *ports);
 static int window_post_message(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -365,6 +366,7 @@ bind_window_create(
 
 	/* A string made into code is checked against the document's Content-Security-Policies. */
 	realm->compile_strings = bind_csp_compile_strings;
+	realm->host_clock = window_date_clock;
 	made->next_timer_id = 1;
 	made->next_own_timer_id = 1;
 	made->next_animation_id = 1;
@@ -546,6 +548,55 @@ bind_window_current_time(
 		now = window->clock_seen;
 	window->clock_seen = now;
 	return now;
+}
+
+/*
+ * Makes Date follow the window's time from now on: the time it reads now
+ * stays what it is, and it then moves as the window's time does (also when
+ * the page's clock leaps ahead to its next timer).  The frames follow their
+ * top-level window's.
+ */
+void
+bind_window_follow_page_clock(
+	struct bind_window *window)
+{
+	double now;
+
+	/* Already following. */
+	if (window->clock_origin != 0)
+		return;
+
+	/* The origin that keeps what Date reads now. */
+	now = bind_window_current_time(window);
+	window->clock_origin = bind_epoch_milliseconds() - now;
+}
+
+/* Reads Date's time for a window's realm: its top-level window's origin plus its time once it follows the page's clock, else the system's clock. */
+static double
+window_date_clock(
+	struct vm_realm *realm)
+{
+	struct bind_window *window;
+	struct bind_window *top;
+	struct bind_window *parent;
+	unsigned depth;
+
+	/* The top-level window keeps whether the page's clock is followed. */
+	window = bind_window_of(realm);
+	top = window;
+	for (depth = 0; top != NULL && depth < 64U; depth++) {
+		parent = bind_window_frame_parent(top);
+		if (parent == NULL)
+			break;
+		top = parent;
+	}
+
+	/* Not following: the system's clock. */
+	if (window == NULL || top == NULL || top->clock_origin == 0)
+		return bind_epoch_milliseconds();
+
+	/* Following: the origin plus the time the window's script sees. */
+	return top->clock_origin + bind_window_current_time(window);
 }
 
 /*
@@ -3438,6 +3489,8 @@ window_trace(
 		vm_heap_mark(heap, window->storage_hook);
 	if (window->nonce_reader != NULL)
 		vm_heap_mark(heap, window->nonce_reader);
+	if (window->prelude_registry != NULL)
+		vm_heap_mark(heap, window->prelude_registry);
 	if (window->animation_hook != NULL)
 		vm_heap_mark(heap, window->animation_hook);
 	if (window->transition_hook != NULL)

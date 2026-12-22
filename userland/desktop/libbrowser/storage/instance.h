@@ -41,6 +41,9 @@
 /* The limit of the persistent HTTP cache when the options give 0 (256 MiB). */
 #define WB_INSTANCE_CACHE_LIMIT		((size_t)256U * 1024U * 1024U)
 
+/* The page icon locations an instance remembers. */
+#define WB_INSTANCE_ICONS		64U
+
 struct wb_storage_queue;
 struct net_cookie_jar;
 struct net_cache;
@@ -59,7 +62,13 @@ struct net_cache;
  *                under storage_lock.
  * storage_lock:  the lock of storage_areas and of its views' session
  *                areas (struct browser_view's session_areas), which
- *                page/storage.c holds for each call of a page's window.
+ *                page/storage.c holds for each call of a page's window,
+ *                and of icons and icons_next.
+ * icons:         the locations of the page icons already fetched (the
+ *                last WB_INSTANCE_ICONS, a ring), so that a page that
+ *                names an icon fetched before does not fetch it again.
+ * icons_next:    the count of locations put in icons; the next one goes to
+ *                the slot of this count modulo WB_INSTANCE_ICONS.
  * cache:        the persistent HTTP cache, over queue (net/cache.c); NULL
  *                for an instance without a backend, which keeps nothing.
  * cache_limit:   bytes of the persistent HTTP cache.
@@ -78,6 +87,8 @@ struct browser_instance {
 	struct net_cache *cache;
 	struct wb_vector storage_areas;
 	struct wb_mutex storage_lock;
+	char *icons[WB_INSTANCE_ICONS];
+	size_t icons_next;
 	size_t cache_limit;
 	size_t view_count;
 	uint64_t serial;
@@ -91,5 +102,13 @@ struct browser_instance {
  * ENOMEM.
  */
 int wb_instance_default(struct browser_instance **instance);
+
+/*
+ * Reports whether the instance fetched the page icon at the location
+ * before (1), and if not (0) remembers it, forgetting the oldest of
+ * WB_INSTANCE_ICONS.  Returns 0 for a NULL instance, and when the
+ * location cannot be remembered (a lack of memory).
+ */
+int wb_instance_icon_tried(struct browser_instance *instance, const char *location);
 
 #endif

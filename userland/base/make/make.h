@@ -14,12 +14,14 @@
  * targets (read.c, variable.c, rule.c), then brings each goal up to date
  * (update.c), running the recipes through the shell (job.c).  Text is
  * expanded by expand.c.  util.c holds the allocation, the messages and the
- * growable buffer that everything uses.
+ * growable buffer that everything uses, and dircache.c the directories
+ * that $(wildcard) has read since the last command.
  */
 
 #ifndef USERLAND_BASE_MAKE_MAKE_H
 #define USERLAND_BASE_MAKE_MAKE_H
 
+#include <glob.h>
 #include <stddef.h>
 #include <stdio.h>
 
@@ -269,6 +271,10 @@ extern int make_ignore_all;
 extern int make_silent_all;
 extern int make_posix;
 extern int make_not_parallel;
+
+/* dircache.c */
+void dircache_setup_glob(glob_t *found);
+void dircache_flush(void);
 
 /* util.c */
 void *make_malloc(size_t size);

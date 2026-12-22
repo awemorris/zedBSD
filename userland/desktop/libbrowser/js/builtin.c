@@ -404,44 +404,6 @@ js_builtin_accessor_flags(
 }
 
 /*
- * Reports the name a function is known by in a call stack (V8's debug
- * name): the name data property it has or inherits, when that is a string
- * (NULL when the string is empty); else the name its code was given; NULL
- * when it has none.  Nothing is run: a getter is not called.
- */
-struct vm_string *
-js_function_name(
-	struct vm_realm *realm,
-	struct vm_function *function)
-{
-	struct vm_property property;
-	struct vm_object *holder;
-	struct vm_string *name;
-	vm_value key;
-	unsigned depth;
-	int found;
-
-	/* The name data property, from the nearest object of the chain that has the key. */
-	key = vm_common_key_get(realm->heap, VM_COMMON_KEY_NAME);
-	for (holder = &function->object, depth = 0; holder != NULL && depth < 64U; holder = holder->prototype, depth++) {
-		if (holder->kind == VM_KIND_PROXY)
-			break;
-		found = vm_object_get_own_ordinary(holder, key, &property);
-		if (found <= 0)
-			continue;
-		if ((property.attributes & VM_PROPERTY_ACCESSOR) != 0U || !vm_value_is_string(*property.value))
-			break;
-		name = (struct vm_string *)vm_value_as_cell(*property.value);
-		return name->length != 0U ? name : NULL;
-	}
-
-	/* Else the name the code was given. */
-	if (function->code != NULL && function->code->name != NULL && function->code->name->length != 0U)
-		return function->code->name;
-	return NULL;
-}
-
-/*
  * Records in the source metadata of code made at run time where it was made:
  * the bytecode frame that runs (in the calling realm, when this one runs
  * none), its function's name and source metadata, and the place it stands
@@ -464,7 +426,7 @@ js_builtin_source_origin(
 		return;
 
 	/* Its name, its script, and the place (nothing here allocates). */
-	vm_script_source_set_origin(realm->heap, made, js_function_name(realm, maker), maker->source, line, column);
+	vm_script_source_set_origin(realm->heap, made, vm_function_debug_name(realm->heap, maker), maker->source, line, column);
 }
 
 /*

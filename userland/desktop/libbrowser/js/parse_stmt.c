@@ -156,15 +156,15 @@ parse_function_body_inner(
 		if (this_use_strict) {
 			use_strict = 1;
 			parser->context.strict = 1;
-			if (octal_seen)
-				js_fail(parser, "an octal escape before \"use strict\"");
+			if (octal_seen != 0)
+				js_fail(parser, js_legacy_octal_message(octal_seen, 0));
 		}
 
 		/* An octal escape in the prologue is an error once the code is strict. */
-		if (this_octal) {
-			octal_seen = 1;
+		if (this_octal != 0) {
+			octal_seen = this_octal;
 			if (parser->context.strict)
-				js_fail(parser, "octal escapes are not allowed in strict code");
+				js_fail(parser, js_legacy_octal_message(this_octal, 0));
 		}
 	}
 

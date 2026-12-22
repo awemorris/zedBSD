@@ -806,8 +806,9 @@ touch_target(
 		return 1;
 	}
 
-	/* The descriptor was only for creating it. */
+	/* The descriptor was only for creating it; the file may be new to a directory make read. */
 	close(descriptor);
+	dircache_flush();
 	error = utimensat(AT_FDCWD, target->name, NULL, 0);
 	if (error != 0) {
 		make_message("touch %s: %s", target->name, strerror(errno));

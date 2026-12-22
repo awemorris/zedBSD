@@ -1134,6 +1134,8 @@ int bind_run_script(struct bind_window *window, const uint16_t *source, size_t l
 char *bind_take_navigation(struct bind_window *window, int *replace, int *policy);
 /* Gives the origin of the window whose script asked for a top-level window's pending navigation when it was another's (1), else 0. */
 int bind_navigation_initiator(const struct bind_window *window, struct bind_origin *origin);
+/* Tells whether the navigation a top-level window has not handed over yet was asked for by a script without a user's activation (1), else 0. */
+int bind_navigation_scripted(const struct bind_window *window);
 /* Appends the referrer URL given with that navigation (1; empty: none), else 0 (the window's own document's applies). */
 int bind_navigation_referrer(const struct bind_window *window, struct wb_buffer *out);
 int bind_window_referrer_url(const struct bind_window *window, struct wb_buffer *out);

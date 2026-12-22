@@ -350,6 +350,8 @@ struct text_system {
 	 * places of glyph bitmaps keeps them only while the number is the same.
 	 */
 	uint64_t generation;
+	/* A number no other text system had, taken anew each time what text_select_families picks may change (a face declared, opened or given up). */
+	uint64_t select_serial;
 	/* The fallback font's path while it is not opened yet (NULL: none, or opened or tried). */
 	char *fallback_path;
 	/* Whether the Japanese fallback (text_default_path) is still to be tried when a character first needs it. */

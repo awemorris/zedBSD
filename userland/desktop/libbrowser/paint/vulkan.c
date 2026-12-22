@@ -219,7 +219,7 @@ static int gpu_stage_image(struct paint_gpu *gpu, const struct paint_item *item,
 static int gpu_place(struct paint_gpu *gpu, const struct text_glyph *glyph, uint32_t *x, uint32_t *y);
 static int gpu_place_image(struct paint_gpu *gpu, const struct img_bitmap *image, uint32_t *x, uint32_t *y);
 static int gpu_place_part(struct paint_gpu *gpu, const struct img_bitmap *image, const struct paint_gpu_image *part, uint32_t *x, uint32_t *y);
-static int gpu_stage_part(struct paint_gpu *gpu, const struct paint_item *item, VkExtent2D extent, struct gpu_instance *instance, uint32_t *x, uint32_t *y);
+static int gpu_stage_part(struct paint_gpu *gpu, const struct paint_item *item, VkExtent2D extent, struct gpu_instance *instance, uint32_t texel_x, uint32_t texel_y, uint32_t *x, uint32_t *y);
 static int gpu_shelf(struct paint_gpu *gpu, uint32_t width, uint32_t height, uint32_t *x, uint32_t *y);
 static struct paint_gpu_slot *gpu_slot(struct paint_gpu *gpu, const uint8_t *bitmap);
 static int gpu_slots_grow(struct paint_gpu *gpu);
@@ -3099,12 +3099,28 @@ gpu_stage_image(
 	struct gpu_instance instance;
 	uint32_t atlas_x;
 	uint32_t atlas_y;
+	uint32_t texel_x;
+	uint32_t texel_y;
+	int texel_width;
+	int texel_height;
 	int placed;
 	int error;
 
 	/* The stand-in of a video has no pixels for the atlas. */
 	if (item->image->pixels == NULL)
 		return 0;
+
+	/* The texels stretched over the item: the whole image, or the rectangle of it the item names. */
+	texel_x = 0U;
+	texel_y = 0U;
+	texel_width = item->image->width;
+	texel_height = item->image->height;
+	if (paint_item_texels(item)) {
+		texel_x = (uint32_t)item->texel_x;
+		texel_y = (uint32_t)item->texel_y;
+		texel_width = item->texel_width;
+		texel_height = item->texel_height;
+	}
 
 	/* The rectangle in pixels, scrolled, as the CPU renderer measures it. */
 	memset(&instance, 0, sizeof(instance));
@@ -3116,10 +3132,10 @@ gpu_stage_image(
 	/* Where the image starts and its texels to a pixel, before the cut. */
 	instance.source[0] = instance.rect[0];
 	instance.source[1] = instance.rect[1];
-	instance.source[2] = instance.rect[2] > instance.rect[0] ? (float)item->image->width / (instance.rect[2] - instance.rect[0]) : 0.0f;
-	instance.source[3] = instance.rect[3] > instance.rect[1] ? (float)item->image->height / (instance.rect[3] - instance.rect[1]) : 0.0f;
-	instance.texels[0] = (float)item->image->width;
-	instance.texels[1] = (float)item->image->height;
+	instance.source[2] = instance.rect[2] > instance.rect[0] ? (float)texel_width / (instance.rect[2] - instance.rect[0]) : 0.0f;
+	instance.source[3] = instance.rect[3] > instance.rect[1] ? (float)texel_height / (instance.rect[3] - instance.rect[1]) : 0.0f;
+	instance.texels[0] = (float)texel_width;
+	instance.texels[1] = (float)texel_height;
 
 	/* Cut to the clip; an image outside it draws nothing. */
 	if (instance.rect[0] < clip->left)
@@ -3137,11 +3153,17 @@ gpu_stage_image(
 	if (instance.rect[3] <= 0.0f || instance.rect[1] >= (float)extent.height)
 		return 0;
 
-	/* Its pixels in the atlas; an image larger than the atlas puts there only the part the cut shows. */
+	/*
+	 * Its pixels in the atlas (the shader reads the rectangle of texels from
+	 * its first); an image larger than the atlas puts there only the part the
+	 * cut shows.
+	 */
 	if (item->image->width > (int)PAINT_GPU_ATLAS_SIZE || item->image->height > (int)PAINT_GPU_ATLAS_SIZE) {
-		placed = gpu_stage_part(gpu, item, extent, &instance, &atlas_x, &atlas_y);
+		placed = gpu_stage_part(gpu, item, extent, &instance, texel_x, texel_y, &atlas_x, &atlas_y);
 	} else {
 		placed = gpu_place_image(gpu, item->image, &atlas_x, &atlas_y);
+		atlas_x += texel_x;
+		atlas_y += texel_y;
 	}
 	if (!placed)
 		return 0;
@@ -3167,7 +3189,8 @@ gpu_stage_image(
 
 /*
  * Places the part of an image larger than the atlas that an instance's
- * cut rectangle shows (every step-th texel when even that is larger), and
+ * cut rectangle shows, of the rectangle of texels from (texel_x, texel_y)
+ * the instance reads (every step-th texel when even that is larger), and
  * moves the instance's origin, scale and texel count to that part, so that
  * the shader finds the same texels in it.  0 when it does not fit.
  */
@@ -3177,6 +3200,8 @@ gpu_stage_part(
 	const struct paint_item *item,
 	VkExtent2D extent,
 	struct gpu_instance *instance,
+	uint32_t texel_x,
+	uint32_t texel_y,
 	uint32_t *x,
 	uint32_t *y)
 {
@@ -3205,10 +3230,10 @@ gpu_stage_part(
 		first_x = 0.0f;
 	if (first_y < 0.0f)
 		first_y = 0.0f;
-	if (last_x > (float)(item->image->width - 1))
-		last_x = (float)(item->image->width - 1);
-	if (last_y > (float)(item->image->height - 1))
-		last_y = (float)(item->image->height - 1);
+	if (last_x > instance->texels[0] - 1.0f)
+		last_x = instance->texels[0] - 1.0f;
+	if (last_y > instance->texels[1] - 1.0f)
+		last_y = instance->texels[1] - 1.0f;
 	if (last_x < first_x || last_y < first_y)
 		return 0;
 
@@ -3217,8 +3242,8 @@ gpu_stage_part(
 	height = (uint32_t)(last_y - first_y) + 1U;
 	memset(&part, 0, sizeof(part));
 	part.serial = item->image->serial;
-	part.crop_x = (uint32_t)first_x;
-	part.crop_y = (uint32_t)first_y;
+	part.crop_x = texel_x + (uint32_t)first_x;
+	part.crop_y = texel_y + (uint32_t)first_y;
 	part.step = 1U;
 	while (width > part.step * PAINT_GPU_ATLAS_SIZE || height > part.step * PAINT_GPU_ATLAS_SIZE)
 		part.step++;

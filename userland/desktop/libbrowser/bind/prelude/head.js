@@ -51,6 +51,10 @@
   var WEAK_MAP_GET = UNCURRY(WeakMap.prototype.get), WEAK_MAP_SET = UNCURRY(WeakMap.prototype.set);
   var MAP_GET = UNCURRY(Map.prototype.get), MAP_SET = UNCURRY(Map.prototype.set);
   var WEAK_MAP_DELETE = UNCURRY(WeakMap.prototype.delete);
+  // The map the preludes of all the windows of the top-level window's tree keep the state of their objects in, by object, so that a
+  // method or a getter of one window's interface works on the objects of another window, as one browser's do (its own when none is found).
+  var REGISTRY = new SAFE_WEAK_MAP();
+  REGISTRY = native.registry(REGISTRY) || REGISTRY;
   // What the check of a script's nonce calls while the page's script is stopped in the middle of it (a page may replace these).
   var MUTATION_RECORD_TARGET = typeof g.MutationRecord === 'function' ? UNCURRY(Object.getOwnPropertyDescriptor(g.MutationRecord.prototype, 'target').get) : null;
   // Object.prototype.hasOwnProperty and toString and Function.prototype.bind, called on an object without looking the method up on it.
@@ -85,6 +89,20 @@
   var STRING_TO_LOWER_CASE = UNCURRY(String.prototype.toLowerCase);
   // What the loader of import() uses (a page may replace these globals while a script of it is running).
   var SAFE_STRING = String, SAFE_TYPE_ERROR = TypeError, OBJECT_KEYS = Object.keys;
+  // What the prelude's own interfaces construct their objects and round their numbers with (a page may replace these globals).
+  var REFLECT_CONSTRUCT = Reflect.construct, OBJECT_SET_PROTOTYPE_OF = Object.setPrototypeOf, MATH_ROUND = Math.round;
+  // A TypeError of a call of the platform as Blink throws one: its message starts with what failed (the context), and the first line of
+  // its stack does not (the stack keeps the message the error was made with; the context is put on the message after, enumerable).
+  function contextTypeError(context, message) {
+    var e = new SAFE_TYPE_ERROR(message);
+    OBJECT_DEFINE_PROPERTY(e, 'message', { __proto__: null, value: context + message, writable: true, enumerable: true, configurable: true });
+    return e;
+  }
+  // The TypeError of an interface object that cannot be constructed: called (newTarget undefined), or constructed, as Chrome says.
+  function illegalConstructor(name, newTarget) {
+    if (newTarget === undefined) return new SAFE_TYPE_ERROR('Illegal constructor');
+    return contextTypeError("Failed to construct '" + name + "': ", 'Illegal constructor');
+  }
   // The two functions animation.js gives view-transitions.js: how long the animations a script gave to the pseudo-elements still run, and whether
   // a script paused one of the transition's own animations.
   var vtAnimationsHook = null, vtPausedHook = null;

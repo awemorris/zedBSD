@@ -477,6 +477,7 @@ page_net_fetch(
 		send.cookie_top_level = cookies->cookie_top_level;
 		send.mode = cookies->mode;
 		send.frame = cookies->frame;
+		send.scripted = cookies->scripted;
 	}
 	error = page_net_fetch_send(loader, location, kind, &send, done, context, request);
 	if (error != 0)

@@ -90,6 +90,8 @@ static int prelude_request_submit(struct vm_realm *realm, vm_value this_value, c
 static struct dom_element *prelude_form_argument(vm_value value);
 static int prelude_form_newlines(struct wb_units *units, struct wb_units *scratch);
 static int prelude_set_follower(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_registry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_joint_top(struct vm_realm *realm, struct bind_window *window, struct bind_window **top);
 static int prelude_set_submitter(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_paint_candidates(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -100,7 +102,9 @@ static int prelude_position_at(struct vm_realm *realm, vm_value this_value, cons
 static int prelude_text_rects(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_popover(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_custom_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int prelude_shadow_roots(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_custom_concerns(const struct dom_element *element, const struct vm_string *name);
+static int prelude_custom_walk(struct dom_node *root, const struct vm_string *name, struct wb_vector *elements, struct wb_vector *roots);
+static int prelude_custom_tree(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_javascript_url_allowed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_frame_proxy_maker(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_global(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -531,6 +535,7 @@ prelude_navigate_top(
 	struct wb_buffer policy;
 	struct wb_buffer referrer;
 	char *copy;
+	int activation;
 	int present;
 	int status;
 
@@ -563,6 +568,10 @@ prelude_navigate_top(
 	window->top_navigation_foreign = 0;
 	free(window->top_navigation_referrer);
 	window->top_navigation_referrer = NULL;
+
+	/* Whether a user's activation stands behind it (the one of the window that started it when another window's script asked). */
+	activation = window->navigation_depth != 0U ? window->navigator_activation : (window->navigation_activation || bind_window_activation_take(window, 0));
+	window->top_navigation_scripted = !activation;
 
 	/* The hyperlink's referrer policy, if it named a known one. */
 	window->top_navigation_policy = 0;
@@ -629,6 +638,7 @@ bind_take_navigation(
 	window->top_navigation = NULL;
 	window->top_navigation_replace = 0;
 	window->top_navigation_policy = 0;
+	window->top_navigation_scripted = 0;
 	free(window->top_navigation_referrer);
 	window->top_navigation_referrer = NULL;
 	return location;
@@ -1963,6 +1973,54 @@ prelude_set_follower(
 	/* Succeeded: the window keeps it (its trace marks it). */
 	window = bind_window_of(realm);
 	window->follow_hyperlink = vm_value_as_cell(follower);
+	return 0;
+}
+
+/*
+ * registry(candidate): the WeakMap the preludes of all the windows of a top-level window's tree keep the state of their
+ * objects in, so that a function of one window's prelude finds the state of another window's object (one browser's
+ * functions work on the objects of all its frames): the top-level window's, which is candidate when it has none yet (its
+ * prelude runs before any of its frames' does).  A window whose top-level window is not found (or is of another heap)
+ * keeps its own.
+ */
+static int
+prelude_registry(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_window *top;
+	vm_value candidate;
+	int is_object;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The window whose tree it serves. */
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window == NULL)
+		return 0;
+	status = prelude_joint_top(realm, window, &top);
+	if (status != 0)
+		return status;
+	if (top == NULL || top->realm->heap != realm->heap)
+		top = window;
+
+	/* The first one given is kept (the window's trace marks it). */
+	if (top->prelude_registry == NULL) {
+		candidate = js_argument(args, count, 0);
+		is_object = vm_value_is_object(candidate);
+		if (!is_object)
+			return vm_throw_type_error(realm, "registry: parameter 1 is not an object.");
+		top->prelude_registry = vm_value_as_cell(candidate);
+	}
+
+	/* Succeeded: the registry. */
+	*result = vm_value_cell(top->prelude_registry);
 	return 0;
 }
 
@@ -5253,12 +5311,80 @@ prelude_set_custom_state(
 }
 
 /*
- * shadowRoots(root): the open shadow roots of the elements under a node (not those inside the shadow trees), in the
- * tree order of their hosts, in a new array; what asking each element of root.querySelectorAll('*') for its shadowRoot
- * finds, without a call for each element.
+ * Whether a custom element definition concerns an element: with a name, an HTML element of that local name no definition
+ * has touched (one a definition of the name upgrades); without one, an element a definition has touched or an HTML
+ * element of a valid custom element name.
  */
 static int
-prelude_shadow_roots(
+prelude_custom_concerns(
+	const struct dom_element *element,
+	const struct vm_string *name)
+{
+	/* A definition only touches HTML elements of no known tag (read first: the state is far from the names). */
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_UNKNOWN || element->local_name == NULL)
+		return 0;
+	if (element->custom_state != DOM_CUSTOM_NONE)
+		return name == NULL;
+	if (name != NULL)
+		return vm_string_equal(element->local_name, name);
+	return dom_custom_name(element->local_name);
+}
+
+/*
+ * Adds the elements under root (and root, when an element) a definition concerns, in shadow-including tree order: a
+ * shadow tree, closed ones too, right after its host and before the host's children.  Each shadow root met goes to
+ * roots, when given, in the same order.
+ */
+static int
+prelude_custom_walk(
+	struct dom_node *root,
+	const struct vm_string *name,
+	struct wb_vector *elements,
+	struct wb_vector *roots)
+{
+	struct dom_element *element;
+	struct dom_node *node;
+	int status;
+
+	node = root->type == DOM_ELEMENT ? root : root->first_child;
+	while (node != NULL) {
+		if (node->type == DOM_ELEMENT) {
+			element = (struct dom_element *)node;
+			if (prelude_custom_concerns(element, name)) {
+				status = wb_vector_push(elements, &node);
+				if (status != 0)
+					return status;
+			}
+			if (element->shadow_root != NULL) {
+				status = roots != NULL ? wb_vector_push(roots, &element->shadow_root) : 0;
+				if (status == 0)
+					status = prelude_custom_walk(element->shadow_root, name, elements, roots);
+				if (status != 0)
+					return status;
+			}
+		}
+
+		/* The next node in tree order: a first child, else a next sibling of the node or of an ancestor below root. */
+		if (node->first_child != NULL) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		if (node == root)
+			break;
+		node = node->next;
+	}
+	return 0;
+}
+
+/*
+ * customTree(root, name, roots): the elements a definition concerns (prelude_custom_concerns; name is a string or null)
+ * among root and its shadow-including descendants, in shadow-including tree order, in a new array; without a call for
+ * each element.  When roots is an array, the shadow roots met are pushed to it.
+ */
+static int
+prelude_custom_tree(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -5267,11 +5393,13 @@ prelude_shadow_roots(
 {
 	struct bind_window *window;
 	struct dom_node *root;
-	struct dom_node *node;
 	struct dom_node **items;
-	struct dom_element *element;
+	const struct vm_string *name;
 	struct vm_object *array;
+	struct vm_object *roots_array;
 	struct wb_vector found;
+	struct wb_vector roots;
+	vm_value argument;
 	size_t index;
 	int status;
 
@@ -5284,36 +5412,25 @@ prelude_shadow_roots(
 	root = bind_node_of(js_argument(args, count, 0));
 	if (root == NULL)
 		return 0;
+	argument = js_argument(args, count, 1);
+	name = vm_value_is_string(argument) ? (const struct vm_string *)vm_value_as_cell(argument) : NULL;
+	argument = js_argument(args, count, 2);
+	roots_array = vm_value_is_object(argument) ? (struct vm_object *)vm_value_as_cell(argument) : NULL;
 
-	/* The descendants in tree order (into a first child, else to a next sibling of the node or of an ancestor), before any wrapper is made. */
+	/* The nodes first, before any wrapper is made (no script runs while they are found). */
 	wb_vector_init(&found, sizeof(struct dom_node *));
-	status = 0;
-	node = root->first_child;
-	while (node != NULL) {
-		if (node->type == DOM_ELEMENT) {
-			element = (struct dom_element *)node;
-			if (element->shadow_root != NULL && !dom_shadow_of(element->shadow_root)->closed) {
-				status = wb_vector_push(&found, &element->shadow_root);
-				if (status != 0)
-					break;
-			}
-		}
-		if (node->first_child != NULL) {
-			node = node->first_child;
-			continue;
-		}
-		while (node != root && node->next == NULL)
-			node = node->parent;
-		if (node == root)
-			break;
-		node = node->next;
-	}
+	wb_vector_init(&roots, sizeof(struct dom_node *));
+	status = prelude_custom_walk(root, name, &found, roots_array != NULL ? &roots : NULL);
 
-	/* The roots' objects. */
+	/* Their objects. */
 	items = found.items;
 	for (index = 0; status == 0 && index < found.count; index++)
 		status = bind_array_push_node(window, array, items[index]);
+	items = roots.items;
+	for (index = 0; status == 0 && index < roots.count; index++)
+		status = bind_array_push_node(window, roots_array, items[index]);
 	wb_vector_release(&found);
+	wb_vector_release(&roots);
 	return status;
 }
 
@@ -6898,6 +7015,10 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "formQuery", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "registry", 1, prelude_registry, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "registry", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "setHyperlinkFollower", 1, prelude_set_follower, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setHyperlinkFollower", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -6954,9 +7075,9 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setCustomState", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
-		status = js_builtin_function(realm, "shadowRoots", 1, prelude_shadow_roots, NULL, &function);
+		status = js_builtin_function(realm, "customTree", 3, prelude_custom_tree, NULL, &function);
 	if (status == 0)
-		status = js_builtin_value(realm, natives, "shadowRoots", vm_value_cell(function), JS_BUILTIN_METHOD);
+		status = js_builtin_value(realm, natives, "customTree", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "javascriptURLAllowed", 1, prelude_javascript_url_allowed, NULL, &function);
 	if (status == 0)

@@ -96,35 +96,20 @@
       }
       if (element.isConnected) connect(element);
     }
-    // Visits the root (an element), its descendants in tree order, then the same in the open shadow tree of each, and last the root's own.
+    // The elements of root (when an element) and its shadow-including descendants a definition concerns (native.customTree), in
+    // shadow-including tree order, closed shadow trees too.  With sweep, each shadow root met is watched first.
+    function concerned(root, name, sweep) {
+      var roots = sweep ? [] : undefined, list = native.customTree(root, name, roots), i;
+      for (i = 0; sweep && i < roots.length; i++) watch(roots[i]);
+      return list;
+    }
     function walk(root, visit) {
-      var list, roots, i;
+      var list, i;
       if (byName.size === 0) return;
-      if (root.nodeType === 1) visit(root);
-      list = root.querySelectorAll ? root.querySelectorAll('*') : [];
+      list = concerned(root, null, true);
       for (i = 0; i < list.length; i++) visit(list[i]);
-      roots = native.shadowRoots(root);
-      for (i = 0; i < roots.length; i++) { watch(roots[i]); walk(roots[i], visit); }
-      if (root.nodeType === 1 && root.shadowRoot) { watch(root.shadowRoot); walk(root.shadowRoot, visit); }
     }
     function upgradeTree(root) { walk(root, function (e) { if (byName.has(e.localName)) upgrade(e); }); }
-    // What upgradeTree does once a name is defined, in the same order, for that name only: a page defines hundreds of names, each of
-    // which would otherwise visit every element.  The selector is the name with each '.' escaped (else it reads as a class).
-    function nameSelector(name) {
-      var selector = '', i;
-      if (name.indexOf('.') < 0) return name;
-      for (i = 0; i < name.length; i++) selector += name[i] === '.' ? '\\.' : name[i];
-      return selector;
-    }
-    function upgradeNamed(root, name, selector) {
-      var list, roots, i;
-      if (root.nodeType === 1 && root.localName === name) upgrade(root);
-      list = root.querySelectorAll ? root.querySelectorAll(selector) : [];
-      for (i = 0; i < list.length; i++) if (list[i].localName === name) upgrade(list[i]);
-      roots = native.shadowRoots(root);
-      for (i = 0; i < roots.length; i++) { watch(roots[i]); upgradeNamed(roots[i], name, selector); }
-      if (root.nodeType === 1 && root.shadowRoot) { watch(root.shadowRoot); upgradeNamed(root.shadowRoot, name, selector); }
-    }
     function connectedTree(root) { walk(root, function (e) { if (!e._ce && byName.has(e.localName)) upgrade(e); if (e._ce) { touched.push(e); if (e.isConnected) connect(e); } }); }
     function disconnectedTree(root) { walk(root, function (e) { if (e._ce) { touched.push(e); disconnect(e); } }); }
     function handle(records) {
@@ -151,12 +136,12 @@
     // keeps until they are delivered would keep removed nodes alive.  A shadow root attached before then waits in early.
     // Attribute changes are observed only for the names some definition lists in its observedAttributes.  When a definition adds a
     // name, the roots are observed again with the longer list (a root's options are replaced by observing it again): the document by
-    // define, the shadow roots by the walk of the document that define runs next, each when it is met.  A closed shadow root, and a
-    // shadow root whose host is outside the document, is not met by that walk; it is observed for every attribute (marked -1) until
-    // it is connected, when the walk of the connected tree meets it.  Past FILTER_MAX names the filter costs more than it saves, so
-    // every root is observed for every attribute and is not observed again.
+    // define, the shadow roots by the walk of the document that define runs next (the first define, and one that changed the list),
+    // each when it is met.  A closed shadow root, and a shadow root whose host is outside the document, is observed for every
+    // attribute (marked -1) until it is connected, when the walk of the connected tree meets it.  Past FILTER_MAX names the filter
+    // costs more than it saves, so every root is observed for every attribute and is not observed again.
     var FILTER_MAX = 32;
-    var observer = new MutationObserver(handle), watching = false, early = [], filterNames = [], generation = 0, unfiltered = false;
+    var observer = new MutationObserver(handle), watching = false, early = [], filterNames = [], generation = 0, unfiltered = false, swept = -1;
     // A root the document walk cannot reach (closed, under a closed root, or off the document) keeps watching every attribute.
     function reachable(root) {
       var r = root;
@@ -189,7 +174,7 @@
       roots.forEach(watch);
     }
     function define(name, ctor) {
-      var proto, callbacks = OBJECT_CREATE(null), names = ['connectedCallback', 'disconnectedCallback', 'attributeChangedCallback', 'adoptedCallback'], list, i, definition;
+      var proto, callbacks = OBJECT_CREATE(null), names = ['connectedCallback', 'disconnectedCallback', 'attributeChangedCallback', 'adoptedCallback'], list, i, definition, found;
       name = String(name);
       if (typeof ctor !== 'function') throw new TypeError("Failed to execute 'define' on 'CustomElementRegistry': The callback provided as parameter 2 is not a constructor.");
       if (!validName(name)) throw new DOMException("Failed to execute 'define' on 'CustomElementRegistry': \"" + name + '" is not a valid custom element name', 'SyntaxError');
@@ -211,7 +196,10 @@
       }
       startWatching();
       watch(document);
-      upgradeNamed(document, name, nameSelector(name));
+      // The candidates are the elements of the name only; the shadow roots are met again only when the filter has changed.
+      found = concerned(document, name, swept !== generation);
+      swept = generation;
+      for (i = 0; i < found.length; i++) upgrade(found[i]);
       if (waiting.has(name)) { waiting.get(name).resolve(ctor); waiting.delete(name); }
     }
     var registry = {

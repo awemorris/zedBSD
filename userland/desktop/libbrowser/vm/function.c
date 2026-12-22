@@ -1071,6 +1071,56 @@ vm_script_source_of(
 	return (const struct vm_script_source *)cell;
 }
 
+/*
+ * Reports the name a function is known by in a call stack (V8's debug
+ * name): the name data property it has or inherits, when that is a string
+ * (NULL when the string is empty); else the name its code was given; NULL
+ * when it has none.  Nothing is run: a getter is not called, and nothing is
+ * allocated.
+ */
+struct vm_string *
+vm_function_debug_name(
+	struct vm_heap *heap,
+	struct vm_function *function)
+{
+	struct vm_property property;
+	struct vm_object *holder;
+	struct vm_string *name;
+	vm_value key;
+	unsigned depth;
+	int found;
+	int is_string;
+
+	/* The name data property, from the nearest object of the chain that has the key (a proxy ends the search). */
+	key = vm_common_key(heap, VM_COMMON_KEY_NAME);
+	holder = &function->object;
+	depth = 0;
+	while (holder != NULL && depth < 64U) {
+		if (holder->kind == VM_KIND_PROXY)
+			break;
+		found = vm_object_get_own_ordinary(holder, key, &property);
+		if (found > 0) {
+			/* An accessor, or a value that is no string, gives no name from the property. */
+			if ((property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
+				break;
+			is_string = vm_value_is_string(*property.value);
+			if (!is_string)
+				break;
+			name = (struct vm_string *)vm_value_as_cell(*property.value);
+			if (name->length == 0U)
+				return NULL;
+			return name;
+		}
+		holder = holder->prototype;
+		depth++;
+	}
+
+	/* Else the name the code was given. */
+	if (function->code == NULL || function->code->name == NULL || function->code->name->length == 0U)
+		return NULL;
+	return function->code->name;
+}
+
 /* Owns direct invocation values without depending on conservative C-stack scanning. */
 static int
 function_retain(

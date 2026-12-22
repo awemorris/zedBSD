@@ -290,6 +290,7 @@ enum vm_intrinsic {
 	VM_INTRINSIC_ERROR,
 	VM_INTRINSIC_ERROR_STACK_GETTER,
 	VM_INTRINSIC_ERROR_STACK_SETTER,
+	VM_INTRINSIC_OBJECT_TO_STRING,
 	VM_INTRINSICS
 };
 
@@ -810,19 +811,22 @@ struct vm_native_frame {
 	uint32_t flags;
 };
 
-/* vm_stack_capture: a skip function that is not on the stack keeps every frame (an error's constructor run from C). */
+/* vm_stack_capture: a skip function that is not on the stack keeps every frame (Error.captureStackTrace's own frame, when it was called from C). */
 #define VM_STACK_SKIP_SOFT	0x1U
 
 /*
  * The call stack as it was when an error was made, innermost frame first.
  *
  * An error object keeps it until the error's stack text is first read;
- * then text holds that text and the frames are dropped (count 0).  The
- * frames' names and source metadata are the cells it keeps alive.
+ * then text holds that text and the frames are dropped (count 0).  message
+ * is the message the error was made with (NULL without one), which heads
+ * the text whatever the message is when it is read.  The frames' names and
+ * source metadata are the cells it keeps alive.
  */
 struct vm_stack_trace {
 	struct vm_cell cell;
 	struct vm_string *text;
+	struct vm_string *message;
 	uint32_t count;
 	struct vm_stack_frame frames[];
 };
@@ -865,6 +869,9 @@ typedef int (*vm_lazy_compile)(struct vm_realm *realm, struct vm_code *stub);
  * means the host threw the error that refuses it, and ENOMEM is a failure to ask.
  */
 typedef int (*vm_compile_strings)(struct vm_realm *realm, const struct vm_string *source);
+
+/* Reads the host's current time for Date, in milliseconds since 1970. */
+typedef double (*vm_host_clock)(struct vm_realm *realm);
 
 /*
  * Makes the new object of a regular expression literal from its pattern and flags (the RegExp built-ins install it).
@@ -929,6 +936,8 @@ struct vm_realm {
 	vm_lazy_compile lazy_compile;
 	/* The host's check of a string made into code (NULL: any string may be). */
 	vm_compile_strings compile_strings;
+	/* The host's clock that Date reads (NULL: the system's clock). */
+	vm_host_clock host_clock;
 	/* What makes a regular expression literal's object (NULL until RegExp is installed). */
 	vm_regexp_literal regexp_literal;
 	/*
@@ -1247,6 +1256,7 @@ extern const struct vm_cell_type vm_script_source_type;
 extern const struct vm_cell_type vm_stack_trace_type;
 struct vm_script_source *vm_script_source_create(struct vm_heap *heap, struct vm_string *url, struct vm_string *base, uint32_t flags);
 const struct vm_script_source *vm_script_source_of(vm_value source);
+struct vm_string *vm_function_debug_name(struct vm_heap *heap, struct vm_function *function);
 vm_value vm_running_source(const struct vm_realm *realm);
 struct vm_function *vm_running_frame(const struct vm_realm *realm, uint32_t *line, uint32_t *column);
 uint32_t vm_running_base(const struct vm_realm *realm);
@@ -1330,7 +1340,7 @@ int vm_throw_error(struct vm_realm *realm, int kind, const char *message);
 int vm_error_create(struct vm_realm *realm, int kind, const char *message, vm_value *error_value);
 int vm_stack_limit(struct vm_realm *realm, uint32_t *limit, int *kept);
 int vm_error_stack_define(struct vm_realm *realm, struct vm_object *error_object);
-int vm_error_capture(struct vm_realm *realm, struct vm_object *error_object, vm_value skip);
+int vm_error_capture(struct vm_realm *realm, struct vm_object *error_object, vm_value skip, struct vm_string *message);
 int vm_throw_type_error(struct vm_realm *realm, const char *message);
 int vm_throw_range_error(struct vm_realm *realm, const char *message);
 int vm_throw_reference_error(struct vm_realm *realm, const char *message);

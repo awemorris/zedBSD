@@ -19,6 +19,7 @@
 #include "bind/internal.h"
 #include "base/os-file.h"
 #include "net/net.h"
+#include "storage/instance.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -34,6 +35,8 @@ static int link_base_local(const char *base);
 static int link_drive_path(const char *href);
 static const char *link_file_mime(const char *path);
 static const struct layout_box *link_image_box(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y, int depth);
+static int link_icon_location(struct page *page, struct wb_buffer *out);
+static void link_icon_arrived(void *context, struct net_request *request);
 
 /*
  * Finds the link under a point of the page (pixels from the top left of
@@ -1024,6 +1027,141 @@ page_resolve_href(
 
 	/* Succeeded or failed as the resolving does. */
 	return page_resolve_location(base, href, out);
+}
+
+/*
+ * Starts fetching the icon of a top-level page whose document came over
+ * http or https, once its load is over, as other browsers do for a tab: the
+ * icon its head links (the last one), else /favicon.ico at its location's
+ * origin.  The response is not kept; what it sets (its cookies) is the
+ * network's.  Nothing waits for it: it is not among the loader's pending
+ * requests that a headless view settles on.  A page without a loader, a
+ * frame's page or a document of another scheme fetches nothing.
+ */
+int
+page_icon_start(
+	struct page *page)
+{
+	struct wb_buffer location;
+	struct wb_buffer referrer;
+	struct net_send send;
+	int error;
+
+	/* Once a page, top-level and fetched with a loader. */
+	if (page->icon_request != NULL || page->loader == NULL || page->embedder_origins.length != 0)
+		return 0;
+	if (page->base == NULL || !net_loader_takes(page->base))
+		return 0;
+
+	/* The icon's location; one the loader does not take is not fetched. */
+	wb_buffer_init(&location);
+	error = link_icon_location(page, &location);
+	if (error != 0 || !net_loader_takes(wb_buffer_string(&location))) {
+		wb_buffer_release(&location);
+		return error;
+	}
+
+	/* An icon the instance fetched before is not fetched again. */
+	if (wb_instance_icon_tried(page_instance(page), wb_buffer_string(&location))) {
+		wb_buffer_release(&location);
+		return 0;
+	}
+
+	/* An image's request from the page's document: its referrer and its cookies. */
+	memset(&send, 0, sizeof(send));
+	wb_buffer_init(&referrer);
+	error = page_referrer_send(page, NULL, &referrer, &send);
+	if (error == 0)
+		error = net_loader_client_send(page_client(page), wb_buffer_string(&location), NET_FETCH_IMAGE, &send, link_icon_arrived, page, &page->icon_request);
+	wb_buffer_release(&referrer);
+	wb_buffer_release(&location);
+	if (error != 0) {
+		page->icon_request = NULL;
+		return error;
+	}
+
+	/* Succeeded: the icon is on its way, and the page's load does not wait for it. */
+	net_request_uncount(page->icon_request);
+	return 0;
+}
+
+/*
+ * Cancels the page's icon request, if one is on its way.
+ */
+void
+page_icon_cancel(
+	struct page *page)
+{
+	/* Nothing on its way. */
+	if (page->icon_request == NULL)
+		return;
+	net_request_cancel(page->icon_request);
+	page->icon_request = NULL;
+}
+
+/* Finds the location of the page's icon: the href of the last <link> child of the head whose rel has the word icon, else /favicon.ico. */
+static int
+link_icon_location(
+	struct page *page,
+	struct wb_buffer *out)
+{
+	struct dom_element *root;
+	struct dom_element *head;
+	struct dom_node *child;
+	struct dom_element *link;
+	struct vm_string *rel;
+	struct vm_string *href;
+	struct wb_buffer text;
+	int error;
+
+	/* The <head> child of the HTML <html> root. */
+	head = NULL;
+	root = page->document != NULL ? bind_first_element_child(&page->document->node) : NULL;
+	if (root != NULL && dom_element_is(&root->node, DOM_NS_HTML, DOM_TAG_HTML)) {
+		for (child = root->node.first_child; child != NULL && head == NULL; child = child->next) {
+			if (dom_element_is(child, DOM_NS_HTML, DOM_TAG_HEAD))
+				head = (struct dom_element *)child;
+		}
+	}
+
+	/* The last icon link among its children with an href that names something. */
+	for (child = head != NULL ? head->node.last_child : NULL; child != NULL; child = child->previous) {
+		if (!dom_element_is(child, DOM_NS_HTML, DOM_TAG_LINK))
+			continue;
+		link = (struct dom_element *)child;
+		rel = dom_attribute_ascii(link, "rel");
+		href = dom_attribute_ascii(link, "href");
+		if (rel == NULL || href == NULL || !page_word_in(rel, "icon"))
+			continue;
+		wb_buffer_init(&text);
+		error = vm_string_to_utf8(href, &text);
+		if (error == 0 && page_url_blank(wb_buffer_string(&text)))
+			error = EINVAL;
+		if (error == 0)
+			error = page_resolve_href(page, wb_buffer_string(&text), out);
+		wb_buffer_release(&text);
+		if (error != EINVAL)
+			return error;
+		wb_buffer_clear(out);
+	}
+
+	/* None: the icon at the root of the location's origin. */
+	return page_resolve_location(page->base, "/favicon.ico", out);
+}
+
+/* The loader's callback for the page's icon: the request is over, and nothing of its response is kept. */
+static void
+link_icon_arrived(
+	void *context,
+	struct net_request *request)
+{
+	struct page *page;
+
+	UNUSED_PARAMETER(request);
+
+	/* The page has no request on its way any more. */
+	page = context;
+	page->icon_request = NULL;
 }
 
 /*
