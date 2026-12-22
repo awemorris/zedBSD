@@ -3541,7 +3541,7 @@ expr_bigint(
 	struct js_node *node,
 	uint32_t target)
 {
-	char digits[512];
+	char *digits;
 	vm_value value;
 	size_t index;
 	size_t count;
@@ -3566,9 +3566,12 @@ expr_bigint(
 			index = 2;
 	}
 
-	/* The digits without separators. */
+	/* The digits without separators, in the arena (as many as the literal has). */
+	digits = wb_arena_alloc(fc->compiler->arena, length - index + 1U);
+	if (digits == NULL)
+		js_compile_out_of_memory(fc->compiler);
 	count = 0;
-	for (; index < length && count + 1U < sizeof(digits); index++) {
+	for (; index < length; index++) {
 		if (node->text[index] == '_')
 			continue;
 		digits[count++] = (char)node->text[index];
