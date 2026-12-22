@@ -52,8 +52,11 @@
 /* How long a frame may take on the GPU, in nanoseconds. */
 #define GPU_TIMEOUT		10000000000ULL
 
-/* The unit square: two triangles of six corners, four floats each; each item has its own six vertices. */
+/* The unit square: two triangles of six corners, four floats each, drawn once for each item. */
 #define GPU_CORNERS		6U
+
+/* The bytes of the corners, which the instance buffer holds before the items. */
+#define GPU_CORNER_BYTES	(GPU_CORNERS * 4U * sizeof(float))
 
 /* The fewest instances the instance buffer is made for. */
 #define GPU_INSTANCES_MIN	4096U
@@ -105,13 +108,12 @@ struct gpu_instance {
 };
 
 /*
- * One vertex: a corner of the unit square (the fourth component is unused)
- * and the item it belongs to, repeated at each of the item's six vertices
- * (the Raspberry Pi's V3D takes no instance-rate input).
+ * The corners of the unit square (the last two components are unused), read
+ * per vertex, while the items are read per instance.
  */
-struct gpu_vertex {
-	float corner[4];
-	struct gpu_instance item;
+static const float gpu_corners[GPU_CORNERS][4] = {
+	{0.0f, 0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f, 0.0f},
+	{1.0f, 0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f, 0.0f}
 };
 
 /*
@@ -840,7 +842,7 @@ paint_gpu_record(
 	wb_stats_add(WB_STAT_GPU_RECORD_US, wb_stats_now_us() - started);
 	wb_stats_add(WB_STAT_GPU_FRAMES_COUNT, 1);
 	wb_stats_set(WB_STAT_GPU_ITEMS_COUNT, (int64_t)gpu->staged.count);
-	wb_stats_set(WB_STAT_GPU_VERTEX_BYTES, (int64_t)(gpu->staged.count * GPU_CORNERS * sizeof(struct gpu_vertex)));
+	wb_stats_set(WB_STAT_GPU_VERTEX_BYTES, (int64_t)(gpu->staged.count * sizeof(struct gpu_instance)));
 }
 
 /*
@@ -1663,51 +1665,28 @@ gpu_atlas_grow(
 	return gpu_atlas(gpu, size / 2U);
 }
 
-/* Writes the staged items into the buffer, six vertices each. */
+/* Writes the staged items into the buffer, after the corners. */
 static void
 gpu_vertices(
 	struct paint_gpu *gpu)
 {
-	static const float square[GPU_CORNERS][2] = {
-		{0.0f, 0.0f}, {1.0f, 0.0f}, {0.0f, 1.0f},
-		{1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}
-	};
 	const struct gpu_instance *items;
-	struct gpu_vertex *vertex;
+	struct gpu_instance *buffer;
 	size_t index;
-	size_t corner;
 	size_t at;
 
 	items = gpu->staged.items;
+	buffer = (struct gpu_instance *)(void *)((unsigned char *)gpu->instance_map + GPU_CORNER_BYTES);
 
 	/* A frame drawn again writes only the instances it changed, when the buffer holds the others. */
 	if (gpu->replayed && gpu->vertices_current) {
 		for (index = 0; index < gpu->replay_dirty.count; index++) {
 			at = *(const size_t *)wb_vector_at(&gpu->replay_dirty, index);
-			vertex = (struct gpu_vertex *)gpu->instance_map + at * GPU_CORNERS;
-			for (corner = 0; corner < GPU_CORNERS; corner++) {
-				vertex->corner[0] = square[corner][0];
-				vertex->corner[1] = square[corner][1];
-				vertex->corner[2] = 0.0f;
-				vertex->corner[3] = 0.0f;
-				vertex->item = items[at];
-				vertex++;
-			}
+			buffer[at] = items[at];
 		}
 		return;
 	}
-
-	vertex = gpu->instance_map;
-	for (index = 0; index < gpu->staged.count; index++) {
-		for (corner = 0; corner < GPU_CORNERS; corner++) {
-			vertex->corner[0] = square[corner][0];
-			vertex->corner[1] = square[corner][1];
-			vertex->corner[2] = 0.0f;
-			vertex->corner[3] = 0.0f;
-			vertex->item = items[index];
-			vertex++;
-		}
-	}
+	memcpy(buffer, items, gpu->staged.count * sizeof(*items));
 }
 
 /* Makes the instance buffer for a number of instances, replacing the old one. */
@@ -1732,7 +1711,7 @@ gpu_instances(
 	/* The buffer. */
 	memset(&buffer, 0, sizeof(buffer));
 	buffer.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-	buffer.size = (VkDeviceSize)(count * GPU_CORNERS * sizeof(struct gpu_vertex));
+	buffer.size = (VkDeviceSize)(GPU_CORNER_BYTES + count * sizeof(struct gpu_instance));
 	buffer.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
 	buffer.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 	gpu->operation = "vkCreateBuffer";
@@ -1758,6 +1737,9 @@ gpu_instances(
 	error = vkMapMemory(gpu->device, gpu->instance_memory, 0U, VK_WHOLE_SIZE, 0U, &gpu->instance_map);
 	if (error != VK_SUCCESS)
 		return error;
+
+	/* The corners, which do not change. */
+	memcpy(gpu->instance_map, gpu_corners, sizeof(gpu_corners));
 
 	/* Succeeded: room for count instances. */
 	gpu->instance_capacity = count;
@@ -1800,7 +1782,7 @@ gpu_pipeline(
 	VkPushConstantRange push;
 	VkPipelineLayoutCreateInfo layout;
 	VkPipelineShaderStageCreateInfo stages[2];
-	VkVertexInputBindingDescription bindings[1];
+	VkVertexInputBindingDescription bindings[2];
 	VkVertexInputAttributeDescription attributes[10];
 	VkPipelineVertexInputStateCreateInfo input;
 	VkPipelineInputAssemblyStateCreateInfo assembly;
@@ -1851,25 +1833,32 @@ gpu_pipeline(
 	stages[1].module = fragment;
 	stages[1].pName = "main";
 
-	/* One binding: a vertex is its corner (a vec4) and its item's nine vec4. */
+	/* Two bindings: a vertex's corner (a vec4), and an instance's item (nine vec4). */
 	memset(bindings, 0, sizeof(bindings));
 	bindings[0].binding = 0U;
-	bindings[0].stride = sizeof(struct gpu_vertex);
+	bindings[0].stride = 4U * (uint32_t)sizeof(float);
 	bindings[0].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+	bindings[1].binding = 1U;
+	bindings[1].stride = (uint32_t)sizeof(struct gpu_instance);
+	bindings[1].inputRate = VK_VERTEX_INPUT_RATE_INSTANCE;
 
 	/* The corner at location 0, and the item's rectangle, color, atlas place, image source, texels and rounded clip and rounded shape at 1 to 9. */
 	memset(attributes, 0, sizeof(attributes));
-	for (index = 0U; index < 10U; index++) {
+	attributes[0].location = 0U;
+	attributes[0].binding = 0U;
+	attributes[0].format = VK_FORMAT_R32G32B32A32_SFLOAT;
+	attributes[0].offset = 0U;
+	for (index = 1U; index < 10U; index++) {
 		attributes[index].location = index;
-		attributes[index].binding = 0U;
+		attributes[index].binding = 1U;
 		attributes[index].format = VK_FORMAT_R32G32B32A32_SFLOAT;
-		attributes[index].offset = index * 4U * (uint32_t)sizeof(float);
+		attributes[index].offset = (index - 1U) * 4U * (uint32_t)sizeof(float);
 	}
 
-	/* The input state: that buffer, drawn as a list of triangles. */
+	/* The input state: those bindings, drawn as a list of triangles. */
 	memset(&input, 0, sizeof(input));
 	input.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-	input.vertexBindingDescriptionCount = 1U;
+	input.vertexBindingDescriptionCount = 2U;
 	input.pVertexBindingDescriptions = bindings;
 	input.vertexAttributeDescriptionCount = 10U;
 	input.pVertexAttributeDescriptions = attributes;
@@ -4447,8 +4436,8 @@ gpu_bind(
 	VkCommandBuffer commands,
 	VkExtent2D extent)
 {
-	VkBuffer buffers[1];
-	VkDeviceSize offsets[1];
+	VkBuffer buffers[2];
+	VkDeviceSize offsets[2];
 	float size[4];
 
 	/* The target's size is what the vertex shader divides by; the atlas's side is what the fragment shader does. */
@@ -4457,10 +4446,12 @@ gpu_bind(
 	size[2] = (float)gpu->atlas_size;
 	size[3] = 0.0f;
 	buffers[0] = gpu->instances;
+	buffers[1] = gpu->instances;
 	offsets[0] = 0U;
+	offsets[1] = (VkDeviceSize)GPU_CORNER_BYTES;
 	vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->pipeline);
 	vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->layout, 0U, 1U, &gpu->set, 0U, NULL);
-	vkCmdBindVertexBuffers(commands, 0U, 1U, buffers, offsets);
+	vkCmdBindVertexBuffers(commands, 0U, 2U, buffers, offsets);
 	vkCmdPushConstants(commands, gpu->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0U, sizeof(size), size);
 }
 
@@ -4515,15 +4506,15 @@ gpu_commands_run(
 		if (command->kind == GPU_COMMAND_BACKDROP)
 			return index;
 		if (command->kind == GPU_COMMAND_RANGE) {
-			vkCmdDraw(commands, (uint32_t)(command->count * GPU_CORNERS), 1U, (uint32_t)(command->first * GPU_CORNERS), 0U);
+			vkCmdDraw(commands, GPU_CORNERS, (uint32_t)command->count, 0U, (uint32_t)command->first);
 		} else if (command->kind == GPU_COMMAND_HOLE) {
 			vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->hole_pipeline);
-			vkCmdDraw(commands, GPU_CORNERS, 1U, (uint32_t)(command->first * GPU_CORNERS), 0U);
+			vkCmdDraw(commands, GPU_CORNERS, 1U, 0U, (uint32_t)command->first);
 			vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->pipeline);
 		} else if (command->kind == GPU_COMMAND_IMAGE) {
 			set = texture_set(gpu, command->texture);
 			vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->layout, 0U, 1U, &set, 0U, NULL);
-			vkCmdDraw(commands, (uint32_t)(command->count * GPU_CORNERS), 1U, (uint32_t)(command->first * GPU_CORNERS), 0U);
+			vkCmdDraw(commands, GPU_CORNERS, (uint32_t)command->count, 0U, (uint32_t)command->first);
 			vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->layout, 0U, 1U, &gpu->set, 0U, NULL);
 		} else {
 			layer_record_composite(gpu, commands, command->first, extent);
