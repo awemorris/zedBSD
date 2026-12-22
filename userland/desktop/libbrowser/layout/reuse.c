@@ -111,6 +111,10 @@ layout_reuse_open(
 	/* The final positions of a tree with scrolled content have the scrolls in them, which the final pass of a tree that takes boxes from it would add again. */
 	if (previous->scrolled)
 		return 0;
+
+	/* A subtree taken does not pass through the counters and quotes of the walk, which would then number what follows wrongly. */
+	if (previous->ordered_content)
+		return 0;
 	if (previous->reuse_age != 0 && bytes > previous->reuse_base * 2U + REUSE_BYTES_SLACK)
 		return 0;
 

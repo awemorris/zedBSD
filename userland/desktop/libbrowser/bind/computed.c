@@ -189,6 +189,10 @@ enum computed_property {
 	COMPUTED_MIX_BLEND_MODE,
 	COMPUTED_ZOOM,
 	COMPUTED_CONTENT,
+	COMPUTED_QUOTES,
+	COMPUTED_COUNTER_RESET,
+	COMPUTED_COUNTER_INCREMENT,
+	COMPUTED_COUNTER_SET,
 	COMPUTED_TEXT_STROKE_WIDTH,
 	COMPUTED_TEXT_OVERFLOW,
 	COMPUTED_WORD_BREAK,
@@ -406,8 +410,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "mask-image", "none" },
 	/* The engine places every background image in the padding box. */
 	{ "background-origin", "padding-box" },
-	{ "quotes", "auto" },
-	{ "counter-reset", "none" },
 	{ "list-style-image", "none" },
 	{ "empty-cells", "show" },
 	/* The caret takes the text color (its value "auto" is currentcolor). */
@@ -421,6 +423,10 @@ static const struct computed_fallback computed_fallbacks[] = {
  */
 static const struct computed_entry computed_entries[] = {
 	{ "content", COMPUTED_CONTENT },
+	{ "quotes", COMPUTED_QUOTES },
+	{ "counter-reset", COMPUTED_COUNTER_RESET },
+	{ "counter-increment", COMPUTED_COUNTER_INCREMENT },
+	{ "counter-set", COMPUTED_COUNTER_SET },
 	{ "-webkit-text-stroke-width", COMPUTED_TEXT_STROKE_WIDTH },
 	{ "-webkit-text-stroke-color", COMPUTED_TEXT_STROKE_COLOR },
 	{ "-webkit-text-fill-color", COMPUTED_TEXT_FILL_COLOR },
@@ -2392,6 +2398,61 @@ computed_write_counter(
 	return error;
 }
 
+/* Writes the computed quotes: auto, none, or the strings quoted and separated by spaces. */
+static int
+computed_write_quotes(
+	const struct css_quotes *quotes,
+	struct wb_units *out)
+{
+	size_t index;
+	int error;
+
+	if (quotes == NULL)
+		return computed_ascii("auto", out);
+	if (quotes->count == 0)
+		return computed_ascii("none", out);
+	error = 0;
+	for (index = 0; error == 0 && index < quotes->count; index++) {
+		if (index > 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_ascii("\"", out);
+		if (error == 0)
+			error = computed_write_string_body(quotes->strings[index], out);
+		if (error == 0)
+			error = computed_ascii("\"", out);
+	}
+	return error;
+}
+
+/* Writes a computed counter-reset, counter-increment or counter-set: none, or each name with its number, separated by spaces. */
+static int
+computed_write_counters(
+	const struct css_counter_list *list,
+	struct wb_units *out)
+{
+	char number[16];
+	size_t index;
+	int error;
+
+	if (list == NULL || list->count == 0)
+		return computed_ascii("none", out);
+	error = 0;
+	for (index = 0; error == 0 && index < list->count; index++) {
+		if (index > 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = vm_string_append_units(list->ops[index].name, out);
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0) {
+			snprintf(number, sizeof(number), "%d", list->ops[index].value);
+			error = computed_ascii(number, out);
+		}
+	}
+	return error;
+}
+
 /*
  * Writes the computed content: normal for an element, none for a pseudo-element without any, else its items in order.  The strings
  * and the values of the attr() items (the element's; a missing attribute adds nothing) that follow each other make one quoted
@@ -3410,6 +3471,18 @@ computed_write_keyword(
 		break;
 	case COMPUTED_CONTENT:
 		error = computed_write_content(style, out);
+		break;
+	case COMPUTED_QUOTES:
+		error = computed_write_quotes(style->quotes, out);
+		break;
+	case COMPUTED_COUNTER_RESET:
+		error = computed_write_counters(style->counter_reset, out);
+		break;
+	case COMPUTED_COUNTER_INCREMENT:
+		error = computed_write_counters(style->counter_increment, out);
+		break;
+	case COMPUTED_COUNTER_SET:
+		error = computed_write_counters(style->counter_set, out);
 		break;
 	case COMPUTED_TOUCH_ACTION:
 		error = computed_touch_action(style, out);

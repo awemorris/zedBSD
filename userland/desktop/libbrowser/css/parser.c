@@ -190,6 +190,7 @@ static struct token_range parser_trim(struct token_range range);
 static int parser_keep_data_names(struct css_sheet *sheet, const struct css_token *tokens, size_t count);
 static int parser_data_name(const struct css_token *token);
 static int parser_keep_attr_names(struct css_sheet *sheet, const struct css_token *tokens, size_t count);
+static void parser_note_ordered(struct css_sheet *sheet, const struct css_token *tokens, size_t count);
 static size_t parser_attr_name(const struct css_token *tokens, size_t count, size_t index);
 
 /* A sheet whose first part was parsed (css_sheet_prepare): the sheet, its tokens, and the text they came from. */
@@ -265,6 +266,8 @@ parser_sheet_front(
 	/* The identifiers attr() reads attributes by, wherever they are. */
 	if (error == 0)
 		error = parser_keep_attr_names(sheet, *tokens, *count);
+	if (error == 0)
+		parser_note_ordered(sheet, *tokens, *count);
 	if (error != 0) {
 		wb_arena_loose_free(*tokens);
 		*tokens = NULL;
@@ -4616,6 +4619,32 @@ parser_keep_data_names(
 
 	/* Succeeded: the names are kept. */
 	return 0;
+}
+
+/* Notes in the sheet whether it writes a counter or a quote, wherever the word is. */
+static void
+parser_note_ordered(
+	struct css_sheet *sheet,
+	const struct css_token *tokens,
+	size_t count)
+{
+	static const char *const words[] = {
+		"counter-reset", "counter-increment", "counter-set", "counter", "counters",
+		"open-quote", "close-quote", "no-open-quote", "no-close-quote"
+	};
+	size_t index;
+	size_t word;
+
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type != CSS_TOKEN_IDENT && tokens[index].type != CSS_TOKEN_FUNCTION)
+			continue;
+		for (word = 0; word < sizeof(words) / sizeof(words[0]); word++) {
+			if (css_ident_equal(&tokens[index], words[word])) {
+				sheet->orders_content = 1;
+				return;
+			}
+		}
+	}
 }
 
 /*
