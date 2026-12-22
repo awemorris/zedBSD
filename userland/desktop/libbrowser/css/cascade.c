@@ -12522,6 +12522,20 @@ cascade_margin_property(
 	return property;
 }
 
+/* A z-index: the nearest integer (a half goes away from 0), held within an int. */
+static int
+cascade_z_index_round(double number)
+{
+	number = number < 0.0 ? number - 0.5 : number + 0.5;
+	if (number >= (double)INT_MAX)
+		return INT_MAX;
+	if (number <= (double)INT_MIN)
+		return INT_MIN;
+	if (number != number)
+		return 0;
+	return (int)number;
+}
+
 /* Applies one declaration to the style being computed. */
 static void
 cascade_apply(
@@ -12798,7 +12812,7 @@ cascade_apply(
 		if (value->kind == CSS_VALUE_NUMBER)
 			style->z_index_auto = 0;
 		if (value->kind == CSS_VALUE_NUMBER)
-			style->z_index = (int)value->number;
+			style->z_index = cascade_z_index_round((double)value->number);
 		break;
 	case CSS_PROP_BORDER_TOP_WIDTH:
 	case CSS_PROP_BORDER_RIGHT_WIDTH:
@@ -15995,7 +16009,6 @@ cascade_animation_mix(
 	float *pixels_to;
 	uint32_t paint_a;
 	uint32_t paint_b;
-	float mixed;
 	int nonnegative;
 	int index;
 	int turns_a;
@@ -16008,8 +16021,7 @@ cascade_animation_mix(
 		/* An integer, rounded; auto does not mix. */
 		if (from->z_index_auto || to->z_index_auto)
 			return 0;
-		mixed = (float)from->z_index + (float)(to->z_index - from->z_index) * share;
-		style->z_index = (int)(mixed + (mixed < 0.0f ? -0.5f : 0.5f));
+		style->z_index = cascade_z_index_round((double)from->z_index + ((double)to->z_index - (double)from->z_index) * share);
 		style->z_index_auto = 0;
 		return 1;
 	case CSS_PROP_STOP_COLOR:

@@ -39,6 +39,7 @@
 #include "base/os-time.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -56,7 +57,10 @@ enum {
 	MOTION_LENGTH_FIRST
 };
 
-/* A length property a transition moves: its name, the shorthands that name it too (separated by a space), where the style keeps it, whether it is never negative. */
+/*
+ * A length property a transition moves: its name, the shorthands that name it too (separated by a space), where the style
+ * keeps it, whether it is never negative.
+ */
 struct motion_length {
 	const char *name;
 	const char *shorthands;
@@ -415,6 +419,20 @@ motion_script_live(
 	return 0;
 }
 
+/* A z-index: the nearest integer (a half goes away from 0), held within an int. */
+static int
+motion_z_index_round(double number)
+{
+	if (isnan(number))
+		return 0;
+	number = number < 0.0 ? number - 0.5 : number + 0.5;
+	if (number >= (double)INT_MAX)
+		return INT_MAX;
+	if (number <= (double)INT_MIN)
+		return INT_MIN;
+	return (int)number;
+}
+
 /* The value of a property in a style (borrowing its functions). */
 static void
 motion_get(
@@ -577,7 +595,7 @@ motion_put(
 					style->current_colors &= ~(1U << field->side);
 				break;
 			case MOTION_FIELD_Z_INDEX:
-				style->z_index = (int)value->number;
+				style->z_index = motion_z_index_round((double)value->number);
 				style->z_index_auto = value->keyword;
 				break;
 			case MOTION_FIELD_DECORATION_COLOR:
@@ -631,7 +649,10 @@ motion_equal(
 	}
 }
 
-/* Whether a channel's value can move from one value to the other (a length only between pixels and percentages, z-index only between two numbers). */
+/*
+ * Whether a channel's value can move from one value to the other (a length only between pixels and percentages, z-index
+ * only between two numbers).
+ */
 static int
 motion_interpolable(
 	int channel,
@@ -1052,7 +1073,7 @@ motion_mix(
 			switch (motion_fields[channel - MOTION_FIELD_FIRST].kind) {
 			case MOTION_FIELD_Z_INDEX:
 				/* An integer, rounded as the cascade does (a half goes away from 0). */
-				out->number = out->number < 0.0f ? (float)(int)(out->number - 0.5f) : (float)(int)(out->number + 0.5f);
+				out->number = (float)motion_z_index_round((double)out->number);
 				break;
 			case MOTION_FIELD_OUTLINE_OFFSET:
 				break;
@@ -1443,6 +1464,8 @@ motion_channel_apply(
 
 	/* currentcolor is the element's color now, at either end of a transition and in the last value. */
 	if (motion_field_color(kind)) {
+		if (base.current)
+			base.color = style->color;
 		if (channel->last.current)
 			channel->last.color = style->color;
 		if (channel->run != NULL && channel->run->from.current)
@@ -2458,9 +2481,9 @@ css_motions_script_find(
 /*
  * Tells the table what an element's animation (the index of its name) does to the style the cascade is computing (after
  * css_motions_animation_progress): the channels (a bit for each channel, css_motion_channel_bit's, and the opacity's) it gives a
- * value now, and whether the values its keyframes give change over its time (moves 1:
- * the page then asks for frames until it ends or is paused), or change only where the layout does not look (2: they turn, and take
- * the steps of css_motions_mark).
+ * value now, and whether the values its keyframes give change over its time (moves 1: the page then asks for frames until
+ * it ends or is paused), or change only where the layout does not look (2: they turn, and take the steps of
+ * css_motions_mark).
  */
 void
 css_motions_animation_apply(
