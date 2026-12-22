@@ -152,6 +152,7 @@ static struct fe_expr *sema_atomic_operand(struct fe_ctx *ctx, struct fe_expr *e
 ZC_STUB_STATIC static struct fe_expr *sema_sizeof_vla(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_expr *sema_nullptr(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_expr *sema_complex_part(struct fe_ctx *ctx, struct fe_expr *expr);
+static struct fe_expr *sema_statement_expression(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_expr *sema_nullptr_equality(struct fe_ctx *ctx, struct fe_expr *expr, struct fe_expr *left, struct fe_expr *right);
 
 /*
@@ -351,6 +352,10 @@ fe_sema_expr(
 
 	case FE_E_NULLPTR:
 		typed = sema_nullptr(ctx, expr);
+		break;
+
+	case FE_E_STMT_EXPR:
+		typed = sema_statement_expression(ctx, expr);
 		break;
 
 	case FE_E_REAL:
@@ -4707,6 +4712,69 @@ sema_complex_part(
 	expr->is_lvalue = 0;
 
 	/* Succeeded: the typed zero. */
+	return expr;
+}
+
+/*
+ * Types a statement expression, whose statements were typed as they were
+ * read.
+ *
+ * When the block ends with an expression statement, its expression is the
+ * value, converted as an operand is; otherwise the type is void.  Null
+ * statements after the last statement are passed over, and a label on the
+ * last statement is looked through to the statement it labels, as GCC and
+ * Clang do.  The value is not an lvalue.
+ *
+ * Procedure referenced: GCC 14 manual, 6.1 Statements and Declarations in
+ * Expressions (the last thing in the compound statement should be an
+ * expression followed by a semicolon; its value is the value of the
+ * construct, and otherwise the construct has type void).
+ */
+static struct fe_expr *
+sema_statement_expression(
+	struct fe_ctx *ctx,
+	struct fe_expr *expr)
+{
+	struct fe_stmt *body;
+	struct fe_stmt *last;
+	struct fe_expr *value;
+	unsigned index;
+
+	expr->type = ctx->basic[FE_TY_VOID];
+	expr->is_lvalue = 0;
+	expr->left = NULL;
+	expr->value_item = 0;
+
+	/* The last statement is the last item that is not a null statement. */
+	body = expr->body;
+	if (body == NULL)
+		return expr;
+
+	index = body->item_count;
+	while (index > 0 && body->items[index - 1]->kind == FE_S_NULL)
+		index--;
+
+	/* A block without such a statement has no value. */
+	if (index == 0)
+		return expr;
+
+	/* A label on the last statement leaves the statement it labels as the last. */
+	last = body->items[index - 1];
+	while (last->kind == FE_S_LABEL && last->body != NULL)
+		last = last->body;
+
+	/* A block whose last statement is not an expression statement has no value. */
+	if (last->kind != FE_S_EXPR || last->expr == NULL)
+		return expr;
+
+	/* The last expression gives the value, read as an operand is. */
+	value = fe_sema_expr(ctx, last->expr);
+	value = fe_sema_rvalue(ctx, value);
+	expr->left = value;
+	expr->type = value->type;
+	expr->value_item = index - 1;
+
+	/* Succeeded: the typed statement expression. */
 	return expr;
 }
 

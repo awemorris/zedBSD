@@ -56,6 +56,7 @@ struct case_key {
 struct switch_frame {
 	struct fe_switch_info info;
 	const struct fe_vla_scope *vla_scope;
+	const struct fe_stmt_expr_scope *stmt_expr_scope;
 };
 
 static struct fe_stmt *parse_if(struct fe_ctx *ctx);
@@ -614,6 +615,7 @@ fe_parse_function_body(
 	/* The tables that only the parser needed are released; the tree keeps what it needs in the arena. */
 	zc_hash_free(&function->labels);
 	zc_vec_free(&function->switch_stack);
+	zc_vec_free(&function->gotos);
 	ctx->function = NULL;
 
 	/* Reports whether the body had errors. */
@@ -750,6 +752,7 @@ parse_switch(
 	control = parse_parenthesized(ctx, "switch");
 	frame = zc_arena_alloc(&ctx->arena, sizeof(*frame), 8);
 	frame->vla_scope = function->vla_scope;
+	frame->stmt_expr_scope = function->stmt_expr_scope;
 	info = &frame->info;
 	zc_vec_init(&info->cases, sizeof(struct fe_case));
 	if (ctx->options->syntax_only == 0) {
@@ -994,6 +997,8 @@ parse_jump(
 	if (keyword == FE_KW_GOTO) {
 		stmt = fe_stmt_new(ctx, FE_S_GOTO, &loc);
 		stmt->vla_scope = ctx->function->vla_scope;
+		stmt->stmt_expr_scope = ctx->function->stmt_expr_scope;
+		*(struct fe_stmt **)zc_vec_push(&ctx->function->gotos) = stmt;
 		token = fe_peek(&ctx->lexer, 0);
 		if (token->kind == FE_T_IDENT) {
 			label = fe_label_lookup(ctx, token->spelling, &token->loc);
@@ -1079,6 +1084,7 @@ parse_labeled(
 
 		label->label_defined = 1;
 		label->vla_scope = function->vla_scope;
+		label->stmt_expr_scope = function->stmt_expr_scope;
 		stmt = fe_stmt_new(ctx, FE_S_LABEL, &loc);
 		stmt->label = label;
 		stmt->body = parse_label_body(ctx, is_block_item);
@@ -1127,6 +1133,10 @@ parse_labeled(
 	frame = (const struct switch_frame *)info;
 	if (frame->vla_scope != stmt->vla_scope)
 		zc_error(ctx->diag, &loc, "switch jumps into the scope of a variable length array");
+
+	/* Nor may the label be inside a statement expression the switch is not in. */
+	if (frame->stmt_expr_scope != function->stmt_expr_scope)
+		zc_error(ctx->diag, &loc, "switch jumps into a statement expression");
 
 	if (is_default != 0) {
 		if (info->has_default != 0)
@@ -2362,17 +2372,22 @@ check_labels_defined(
 			zc_error(ctx->diag, &label->loc, "label '%s' is used but not defined", label->name);
 	}
 
-	/* No goto may enter the scope of a variable length array. */
-	check_goto_scopes(ctx, function->body);
+	/* No goto may enter the scope of a variable length array or a statement expression. */
+	for (index = 0; index < function->gotos.count; index++)
+		check_goto_scopes(ctx, *(const struct fe_stmt **)zc_vec_at(&function->gotos, index));
 }
 
 /*
- * Reports each goto whose label is in the scope of a variable length array that the goto is not in.
+ * Reports a goto whose label is in the scope of a variable length array that the goto is not in,
+ * or inside a statement expression that the goto is not in.
  *
  * Procedure referenced: [C99] 6.8.6.1p1 (a goto shall not jump from outside
  * the scope of an identifier having a variably modified type to inside that
  * scope).  The scope of the label is allowed when it is the scope of the
- * goto or one that contains it, so the walk goes up from the goto.
+ * goto or one that contains it, so the walk goes up from the goto.  The
+ * statement expressions are checked the same way (GCC 14 manual, 6.1
+ * Statements and Declarations in Expressions: jumping into a statement
+ * expression is not permitted).
  */
 static void
 check_goto_scopes(
@@ -2381,32 +2396,32 @@ check_goto_scopes(
 {
 	const struct fe_vla_scope *label_scope;
 	const struct fe_vla_scope *scope;
-	unsigned index;
+	const struct fe_stmt_expr_scope *label_expr;
+	const struct fe_stmt_expr_scope *expr_scope;
 
-	/* A statement that is not there has nothing to check. */
-	if (stmt == NULL)
+	/* A goto to a label that was not defined has been reported. */
+	if (stmt->label == NULL || stmt->label->label_defined == 0)
 		return;
 
-	/* A goto to a label that was defined is checked; one that was not has been reported. */
-	if (stmt->kind == FE_S_GOTO && stmt->label != NULL && stmt->label->label_defined != 0) {
-		label_scope = stmt->label->vla_scope;
-		scope = stmt->vla_scope;
+	label_scope = stmt->label->vla_scope;
+	scope = stmt->vla_scope;
 
-		/* Walks up from the goto's scope until the label's scope, or the outermost, is reached. */
-		while (scope != NULL && scope != label_scope)
-			scope = scope->parent;
+	/* Walks up from the goto's scope until the label's scope, or the outermost, is reached. */
+	while (scope != NULL && scope != label_scope)
+		scope = scope->parent;
 
-		/* Not reaching it means the label is inside a scope the goto is not in. */
-		if (scope != label_scope)
-			zc_error(ctx->diag, &stmt->loc, "jump into the scope of a variable length array");
-	}
+	/* Not reaching it means the label is inside a scope the goto is not in. */
+	if (scope != label_scope)
+		zc_error(ctx->diag, &stmt->loc, "jump into the scope of a variable length array");
 
-	/* The statements inside it. */
-	for (index = 0; index < stmt->item_count; index++)
-		check_goto_scopes(ctx, stmt->items[index]);
+	/* The statement expressions are walked the same way. */
+	label_expr = stmt->label->stmt_expr_scope;
+	expr_scope = stmt->stmt_expr_scope;
+	while (expr_scope != NULL && expr_scope != label_expr)
+		expr_scope = expr_scope->parent;
 
-	check_goto_scopes(ctx, stmt->body);
-	check_goto_scopes(ctx, stmt->else_body);
+	if (expr_scope != label_expr)
+		zc_error(ctx->diag, &stmt->loc, "jump into a statement expression");
 }
 
 /*

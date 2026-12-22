@@ -94,6 +94,7 @@ static struct fe_expr *parse_postfix(struct fe_ctx *ctx);
 static struct fe_expr *parse_postfix_tail(struct fe_ctx *ctx, struct fe_expr *expr);
 static void skip_braces(struct fe_ctx *ctx);
 static struct fe_expr *parse_primary(struct fe_ctx *ctx);
+static struct fe_expr *parse_statement_expression(struct fe_ctx *ctx);
 static struct fe_expr *parse_arguments(struct fe_ctx *ctx, struct fe_expr *callee);
 static struct fe_expr *parse_va_builtin(struct fe_ctx *ctx, enum fe_keyword keyword);
 static void parse_va_start_rest(struct fe_ctx *ctx, struct fe_expr *node);
@@ -641,6 +642,13 @@ parse_unary_nested(
 		}
 	}
 
+	/* __extension__ marks its operand, a cast-expression, as using an extension, which changes nothing here. */
+	if (token->kind == FE_T_KEYWORD && token->keyword == FE_KW_EXTENSION) {
+		fe_advance(&ctx->lexer);
+		node = nested_cast(ctx);
+		return node;
+	}
+
 	/* Anything but sizeof is a postfix expression. */
 	if (token->kind != FE_T_KEYWORD || token->keyword != FE_KW_SIZEOF) {
 		node = parse_postfix(ctx);
@@ -844,6 +852,7 @@ parse_primary(
 	unsigned long errors_before;
 	enum fe_keyword keyword;
 	int is_func_name;
+	int is_block;
 
 	token = fe_peek(&ctx->lexer, 0);
 	loc = token->loc;
@@ -911,6 +920,13 @@ parse_primary(
 		return expr;
 
 	case FE_T_PUNCT:
+		/* A brace after the parenthesis begins a statement expression. */
+		is_block = token_is_punct(ctx, 1, FE_P_LBRACE);
+		if (token->punct == FE_P_LPAREN && is_block != 0) {
+			expr = parse_statement_expression(ctx);
+			return expr;
+		}
+
 		/* Only a parenthesis starts a primary expression among the punctuators. */
 		if (token->punct == FE_P_LPAREN) {
 			fe_advance(&ctx->lexer);
@@ -986,6 +1002,53 @@ parse_primary(
 	expr = error_expression(ctx, &loc);
 
 	/* The token stays where it is; the caller decides how to go on. */
+	return expr;
+}
+
+/*
+ * Parses a statement expression, a GNU extension: a compound statement in
+ * parentheses, from the opening parenthesis.
+ *
+ * The block is read in a scope of its own and its full expressions are typed
+ * as they are read, like those of any block; the value is found by the
+ * typing of the node.  Only a function body may hold one.
+ *
+ * Procedure referenced: GCC 14 manual, 6.1 Statements and Declarations in
+ * Expressions.
+ */
+static struct fe_expr *
+parse_statement_expression(
+	struct fe_ctx *ctx)
+{
+	struct fe_stmt_expr_scope *scope;
+	struct fe_expr *expr;
+	struct zc_loc loc;
+	unsigned long errors_before;
+
+	loc = fe_peek(&ctx->lexer, 0)->loc;
+	fe_advance(&ctx->lexer);
+	errors_before = ctx->diag->error_count;
+
+	/* Outside a function there is no block for the statements to run in. */
+	if (ctx->function == NULL) {
+		zc_error(ctx->diag, &loc, "a statement expression is allowed only inside a function");
+		skip_braces(ctx);
+		expect_closing(ctx, FE_P_RPAREN, "the statement expression", errors_before);
+		expr = error_expression(ctx, &loc);
+		return expr;
+	}
+
+	/* The block is a scope that a jump from outside may not enter. */
+	scope = zc_arena_alloc(&ctx->arena, sizeof(*scope), 8);
+	scope->parent = ctx->function->stmt_expr_scope;
+	ctx->function->stmt_expr_scope = scope;
+
+	expr = fe_expr_new(ctx, FE_E_STMT_EXPR, &loc);
+	expr->body = fe_parse_compound(ctx, 1);
+	ctx->function->stmt_expr_scope = scope->parent;
+	expect_closing(ctx, FE_P_RPAREN, "the statement expression", errors_before);
+
+	/* Succeeded: the statement expression, typed later with its full expression. */
 	return expr;
 }
 
@@ -1543,6 +1606,10 @@ dump_expr(
 		break;
 	case FE_E_NULLPTR:
 		zc_buf_puts(out, "nullptr");
+		break;
+	case FE_E_STMT_EXPR:
+		/* The block is a statement; only the value is written. */
+		dump_operator("stmt-expr", expr->left, NULL, NULL, out);
 		break;
 	case FE_E_REAL:
 		dump_operator("real", expr->left, NULL, NULL, out);

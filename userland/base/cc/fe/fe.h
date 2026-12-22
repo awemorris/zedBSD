@@ -888,6 +888,14 @@ struct fe_vla_scope {
 };
 
 /*
+ * One statement expression open while a function body is parsed, linked
+ * to the one around it: a jump may leave it but not enter it.
+ */
+struct fe_stmt_expr_scope {
+	const struct fe_stmt_expr_scope *parent;	/* the enclosing one, NULL for the outermost */
+};
+
+/*
  * What a declared identifier denotes.
  */
 enum fe_symbol_kind {
@@ -990,6 +998,7 @@ struct fe_symbol {
 	uint32_t label_block;		/* LABEL: IR block index + 1 */
 	int label_defined;		/* LABEL */
 	const struct fe_vla_scope *vla_scope;	/* LABEL: the innermost variable length array in scope where it is defined, NULL for none (C99 6.8.6.1) */
+	const struct fe_stmt_expr_scope *stmt_expr_scope;	/* LABEL: the innermost statement expression it is defined in, NULL for none */
 	struct fe_symbol *shadowed;	/* same name in the enclosing scope (lookup chain) */
 	int is_constexpr;		/* OBJECT declared constexpr (C23 6.7.2): a named constant (6.6p7) whose value is constexpr_init */
 	const struct fe_init *constexpr_init;	/* OBJECT with is_constexpr: the checked initializer, the source of the named constant's value (items converted to the member types; a part with no item is zero); NULL otherwise */
@@ -1099,6 +1108,7 @@ enum fe_expr_kind {
 	/* C23 */
 	FE_E_NULLPTR,		/* nullptr (C23 6.4.4.6): type nullptr_t, a null pointer constant */
 	/* GNU */
+	FE_E_STMT_EXPR,		/* ({ block }): body; left is the value of its last expression statement (past trailing null statements and through labels) after sema, NULL for void */
 	FE_E_REAL,		/* __real__ left: the real part of a complex operand, an lvalue when the operand is */
 	FE_E_IMAG		/* __imag__ left: the imaginary part of a complex operand, an lvalue when the operand is */
 };
@@ -1203,6 +1213,8 @@ struct fe_expr {
 	struct fe_symbol *literal_object;	/* COMPOUND_LITERAL: the unnamed object (C99 6.5.2.5) */
 	struct fe_generic_assoc *assocs;	/* GENERIC (C11) */
 	unsigned assoc_count;
+	struct fe_stmt *body;		/* STMT_EXPR: the FE_S_COMPOUND of the statement expression */
+	unsigned value_item;		/* STMT_EXPR with left: the index in body of the item that gives the value, after sema */
 };
 
 /*
@@ -1319,6 +1331,7 @@ struct fe_stmt {
 	struct fe_scope_record *scope;	/* COMPOUND, FOR (C99): the symbols the block declared (for irgen slot creation) */
 	int has_vla;			/* COMPOUND, FOR: a VLA is declared inside (irgen saves and restores the stack) */
 	const struct fe_vla_scope *vla_scope;	/* GOTO, CASE, DEFAULT, SWITCH: the innermost variable length array in scope at the statement, NULL for none */
+	const struct fe_stmt_expr_scope *stmt_expr_scope;	/* GOTO: the innermost statement expression the statement is in, NULL for none */
 	struct fe_omp *omp;		/* OMP: the construct (fe_omp.h); NULL for every other kind */
 	struct fe_asm *inline_asm;	/* ASM: the statement; NULL for every other kind */
 };
@@ -1362,6 +1375,8 @@ struct fe_function {
 	int calls_alloca;
 	int calls_returns_twice;	/* calls setjmp, _setjmp, sigsetjmp, __zed_setjmp or vfork: every local stays in memory */
 	const struct fe_vla_scope *vla_scope;	/* while parsing: the innermost variable length array in scope (set by its declaration, restored at the end of its block), NULL for none */
+	const struct fe_stmt_expr_scope *stmt_expr_scope;	/* while parsing: the innermost statement expression open, NULL for none */
+	struct zc_vec gotos;		/* while parsing: struct fe_stmt * of every goto, in source order */
 	struct fe_string *func_name;	/* C99 6.4.2.2 __func__: the name's string, made by sema on first use (arena), else NULL */
 	int has_static_object;		/* C99 6.7.4p3: the body defines a modifiable object with static storage */
 	struct zc_loc static_object_loc;	/* the first such definition */
