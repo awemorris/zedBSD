@@ -64,6 +64,7 @@ static int image_width_get(struct vm_realm *realm, vm_value this_value, const vm
 static int image_width_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int image_height_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int image_height_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int image_current_src(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int image_complete(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int image_state(struct vm_realm *realm, struct dom_element *element, struct bind_image *state);
 static int image_natural_width(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -262,6 +263,11 @@ const struct bind_interface bind_html_area_element_interface = {
  */
 static const struct bind_attribute image_attributes[] = {
 	{ "src", image_src_get, image_src_set },
+	{ "srcset", bind_image_srcset_get, bind_image_srcset_set },
+	{ "sizes", bind_image_sizes_get, bind_image_sizes_set },
+	{ "currentSrc", image_current_src, NULL },
+	{ "loading", bind_image_loading_get, bind_image_loading_set },
+	{ "decoding", bind_image_decoding_get, bind_image_decoding_set },
 	{ "alt", image_alt_get, image_alt_set },
 	{ "width", image_width_get, image_width_set },
 	{ "height", image_height_get, image_height_set },
@@ -2086,6 +2092,49 @@ image_state(
 	if (window->host.image == NULL)
 		return 0;
 	return window->host.image(window->host.context, element, 0, state);
+}
+
+/* Reports the URL of the source the image chose (srcset, sizes and its picture's sources), or the empty string (currentSrc). */
+static int
+image_current_src(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+	struct wb_buffer location;
+	struct vm_string *string;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* this must be an element. */
+	status = element_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+
+	/* The host's choice (empty without one). */
+	wb_buffer_init(&location);
+	window = bind_window_of(realm);
+	if (window->host.image_current != NULL) {
+		status = window->host.image_current(window->host.context, element, &location);
+		if (status != 0) {
+			wb_buffer_release(&location);
+			return status;
+		}
+	}
+	string = vm_string_from_utf8(realm->heap, location.data == NULL ? "" : wb_buffer_string(&location), location.length);
+	wb_buffer_release(&location);
+	if (string == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the URL. */
+	*result = vm_value_cell((struct vm_cell *)string);
+	return 0;
 }
 
 /* Reports whether the image is complete: without a source, decoded or broken, but not while it loads (complete). */

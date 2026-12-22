@@ -1138,6 +1138,7 @@ void page_set_authenticator(struct page *page, const struct bind_authenticator_c
 extern const struct bind_authenticator_calls page_authenticator_calls;
 void page_set_script_time(struct page *page, page_script_time script_time, void *context);
 const char *page_failure_reason(const struct page *page);
+int page_image_current(void *context, struct dom_element *element, struct wb_buffer *location);
 const struct img_bitmap *page_image_of(void *context, struct css_engine *css, const struct dom_element *element, const struct css_style *style, float *density);
 int page_image_source_moved(struct page *page, const struct dom_element *element, const struct vm_string *attribute, const struct vm_string *old_value);
 

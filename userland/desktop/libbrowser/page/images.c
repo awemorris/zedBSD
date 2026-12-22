@@ -2766,6 +2766,34 @@ page_image_host(
 }
 
 /*
+ * Writes the URL an <img> chose from its srcset, sizes and picture (currentSrc;
+ * bind_host.image_current, its context is the page); nothing for an element
+ * with no source or of a document the page does not show.
+ */
+int
+page_image_current(
+	void *context,
+	struct dom_element *element,
+	struct wb_buffer *location)
+{
+	struct page *page;
+	struct wb_buffer chosen;
+	float density;
+	int found;
+	int error;
+
+	page = context;
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG || !page_document_shown(page, element->node.document))
+		return 0;
+	wb_buffer_init(&chosen);
+	error = images_select(page, element, NULL, NULL, &chosen, &density, &found, NULL);
+	if (error == 0 && found)
+		error = wb_buffer_append_string(location, wb_buffer_string(&chosen));
+	wb_buffer_release(&chosen);
+	return error;
+}
+
+/*
  * Starts the load of each <img> in a subtree a script put into a document
  * the page shows, in shadow-including tree order, so that its load or error
  * event follows even when the image is taken out again before a layout.
