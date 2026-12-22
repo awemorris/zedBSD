@@ -43,6 +43,74 @@ bootloader-platform: $(BUILD)/uefi/BOOTX64.EFI \
 #
 # UEFI bootloader
 #
+# UEFI_TOOLCHAIN picks the tools that make BOOTX64.EFI: llvm (clang and
+# lld-link) or zcc (the zedBSD C compiler, linker and objcopy).  Both write
+# $(BUILD)/uefi/BOOTX64.EFI.
+#
+
+UEFI_TOOLCHAIN ?= llvm
+
+# The image does not name the tools that made it, so a record of the choice
+# stands between the two builds: changing UEFI_TOOLCHAIN rewrites the record,
+# and the image is made again.
+UEFI_TOOLCHAIN_STAMP := $(BUILD)/uefi/.toolchain
+
+.PHONY: uefi-toolchain-force
+uefi-toolchain-force:
+
+$(UEFI_TOOLCHAIN_STAMP): uefi-toolchain-force
+	@mkdir -p $(dir $@)
+	@echo $(UEFI_TOOLCHAIN) | cmp -s - $@ || echo $(UEFI_TOOLCHAIN) > $@
+
+ifeq ($(UEFI_TOOLCHAIN),zcc)
+
+# The loader's sources.  mem.c is only here: the zedBSD compiler calls
+# memcpy and memset for a large structure copy, which the LLVM build expands
+# in line.
+ZEFI_SOURCES := \
+	$(UEFI_LOADER)/bootx64.c \
+	$(UEFI_LOADER)/elf64.c \
+	$(UEFI_LOADER)/framebuffer.c \
+	$(UEFI_LOADER)/video.c \
+	$(UEFI_LOADER)/logo.c \
+	$(UEFI_LOADER)/boot-keys.c \
+	$(UEFI_LOADER)/memory-map.c \
+	$(UEFI_LOADER)/memory-map-v6.c \
+	$(UEFI_LOADER)/runtime-map.c \
+	$(UEFI_LOADER)/runtime-pages.c \
+	$(UEFI_LOADER)/volume-discovery.c \
+	$(UEFI_LOADER)/zedbsd-config.c \
+	$(UEFI_LOADER)/root-config.c \
+	$(UEFI_LOADER)/mem.c \
+	bootloader/common/logo-path.c \
+	bootloader/common/boot-override.c \
+	bootloader/common/memory-map.c \
+	bootloader/common/ufs-read.c
+
+ZEFI_DIR     := $(BUILD)/uefi-zcc
+ZEFI_OBJECTS := $(patsubst %.c,$(ZEFI_DIR)/%.o,$(ZEFI_SOURCES)) $(ZEFI_DIR)/$(UEFI_LOADER)/transition.o
+ZEFI_TARGET  := --target=x86_64-unknown-zedbsd --sysroot=$(SYSROOT)
+ZEFI_CFLAGS  := $(ZEFI_TARGET) -nostdinc -Iinclude/libc -Iinclude -I. \
+		-std=c11 -fPIE -Os -Wall -Wextra -Werror
+
+$(BUILD)/uefi/BOOTX64.EFI: $(ZEFI_DIR)/bootx64.elf $(ZCC_OBJCOPY) $(UEFI_TOOLCHAIN_STAMP)
+	@mkdir -p $(dir $@)
+	$(ZCC_OBJCOPY) -O efi-app-x86_64 $< $@.tmp
+	$(PYTHON) mk/tools/check-efi-image.py --elf $< $@.tmp
+	@mv -f $@.tmp $@
+
+$(ZEFI_DIR)/bootx64.elf: $(ZEFI_OBJECTS)
+	$(ZCC_LD) -pie -e efi_main --gc-sections -o $@ $(ZEFI_OBJECTS)
+
+$(ZEFI_DIR)/%.o: %.c $(ZCC_DIR)/.cc-stamp
+	@mkdir -p $(dir $@)
+	$(ZCC_CC) $(ZEFI_CFLAGS) -c $< -o $@
+
+$(ZEFI_DIR)/%.o: %.S $(ZCC_DIR)/.cc-stamp
+	@mkdir -p $(dir $@)
+	$(ZCC_CC) $(ZEFI_TARGET) -c $< -o $@
+
+else
 
 $(BUILD)/uefi/BOOTX64.EFI: $(BUILD)/uefi/bootx64.o \
 			   $(BUILD)/uefi/elf64.o \
@@ -61,7 +129,8 @@ $(BUILD)/uefi/BOOTX64.EFI: $(BUILD)/uefi/bootx64.o \
 			   $(BUILD)/uefi/zedbsd-config.o \
 			   $(BUILD)/uefi/root-config.o \
 			   $(BUILD)/uefi/common-ufs-read.o \
-			   $(BUILD)/uefi/transition.o
+			   $(BUILD)/uefi/transition.o \
+			   $(UEFI_TOOLCHAIN_STAMP)
 	$(EFI_LD) /subsystem:efi_application /entry:efi_main /base:0 /fixed:no /timestamp:0 /nodefaultlib /out:$@.tmp $(filter %.o,$^)
 	@test -z "$$($(EFI_NM) -u $@.tmp | grep -Ev ' (__bss_start__|__bss_end__|__end__|___tls_start__|___tls_end__)$$')" || { $(EFI_NM) -u $@.tmp; exit 1; }
 	@mv -f $@.tmp $@
@@ -137,6 +206,8 @@ $(BUILD)/uefi/memory-map.o: $(UEFI_LOADER)/memory-map.c
 $(BUILD)/uefi/transition.o: $(UEFI_LOADER)/transition.S
 	@mkdir -p $(dir $@)
 	$(EFI_CC) -m64 -mno-red-zone -c $< -o $@
+
+endif
 
 #
 # BIOS bootloaders
