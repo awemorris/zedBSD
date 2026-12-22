@@ -8630,8 +8630,9 @@ static const char prelude_source_30[] =
 	"    }\n"
 	"    // The value the animations of the element's animation-name give a property: each one, in the order of the list, mixes over the value the\n"
 	"    // ones before it gave (the last one wins).  An animation's clock is kept by its name (a name twice in the list has its place after it).\n"
+	"    // One reading of the clock serves the whole call, so an animation first seen here is at time 0 exactly (a paused one stays there).\n"
 	"    function cssAnimationValue(el, prop, underlying, st, cs) {\n"
-	"      var names = cs.getPropertyValue('animation-name'), list, i, n, name, key, count, seen, last, kept, frames, a, elapsed, p, v, timing, value = underlying, given = false;\n"
+	"      var names = cs.getPropertyValue('animation-name'), list, i, n, name, key, count, seen, last, kept, frames, a, elapsed, p, v, timing, value = underlying, given = false, now = nowSeconds();\n"
 	"      if (!names || names === 'none') { st.anim = null; return null; }\n"
 	"      list = String(names).split(',');\n"
 	"      last = st.anim;\n"
@@ -8643,11 +8644,10 @@ static const char prelude_source_30[] =
 	"        count = seen[name] === undefined ? 0 : seen[name] + 1;\n"
 	"        seen[name] = count;\n"
 	"        key = count === 0 ? name : name + '\\u0000' + count;\n"
-	"        a = last && last[key] ? last[key] : { start: nowSeconds() };\n"
+	"        a = last && last[key] ? last[key] : { start: now };\n"
 	"        kept[key] = a;\n"
-	"        frames = keyframesFor(name, prop);\n"
-	"        if (frames.length === 0) continue;\n"
-	"        elapsed = nowSeconds() - a.start;\n"
+	"        // The clock follows the play state whichever property is read, also one the animation's keyframes do not have.\n"
+	"        elapsed = now - a.start;\n"
 	"        if (nth(cs.getPropertyValue('animation-play-state'), i) === 'paused') {\n"
 	"          if (a.pausedAt === undefined) a.pausedAt = elapsed;\n"
 	"          elapsed = a.pausedAt;\n"
@@ -8656,6 +8656,8 @@ static const char prelude_source_30[] =
 	"          elapsed = a.pausedAt;\n"
 	"          a.pausedAt = undefined;\n"
 	"        }\n"
+	"        frames = keyframesFor(name, prop);\n"
+	"        if (frames.length === 0) continue;\n"
 	"        timing = nth(cs.getPropertyValue('animation-timing-function'), i);\n"
 	"        v = nth(cs.getPropertyValue('animation-iteration-count'), i);\n"
 	"        p = timingProgress(seconds(nth(cs.getPropertyValue('animation-delay'), i)), seconds(nth(cs.getPropertyValue('animation-duration'), i)),\n"
@@ -8846,14 +8848,14 @@ static const char prelude_source_30[] =
 	"          ready = new SAFE_PROMISE(function (resolve) {\n"
 	"            release = resolve;\n"
 	"            PROMISE_THEN(set.ready, function () {\n"
-	"              // The load() calls whose faces are in by then settle first, as a face's fetch ends before the set is done loading.\n"
+	"              // The load() calls whose faces are in by then settle first, as a face's fetch ends before the set is done loading.\n";
+static const char prelude_source_31[] =
 	"              var list = waiting, i;\n"
 	"              waiting = null;\n"
 	"              for (i = 0; i < list.length; i++) if (!list[i].done) settle(list[i]);\n"
 	"              if (pending === 0) loaded();\n"
 	"            });\n"
-	"          });\n";
-static const char prelude_source_31[] =
+	"          });\n"
 	"          // Releases the ready a microtask later, so the reactions of the load() call that settled last still see the set loading;\n"
 	"          // a load() they start joins this ready.\n"
 	"          var loaded = function () {\n"
@@ -9127,10 +9129,10 @@ static const char prelude_source_31[] =
 	"      var st = state(sel), r = live(st);\n"
 	"      if (!r) throw new SAFE_DOM_EXCEPTION(\"Failed to execute '\" + name + \"' on 'Selection': there is no selection.\", 'InvalidStateError');\n"
 	"      set(st, start ? point(st, START_NODE(r), START_OFFSET(r)) : point(st, END_NODE(r), END_OFFSET(r)), false);\n"
-	"    }\n"
-	"    def(Selection.prototype, 'collapseToStart', function collapseToStart() { toEdge(this, true, 'collapseToStart'); });\n"
-	"    def(Selection.prototype, 'collapseToEnd', function collapseToEnd() { toEdge(this, false, 'collapseToEnd'); });\n";
+	"    }\n";
 static const char prelude_source_32[] =
+	"    def(Selection.prototype, 'collapseToStart', function collapseToStart() { toEdge(this, true, 'collapseToStart'); });\n"
+	"    def(Selection.prototype, 'collapseToEnd', function collapseToEnd() { toEdge(this, false, 'collapseToEnd'); });\n"
 	"    def(Selection.prototype, 'extend', function extend(node, off) {\n"
 	"      var st = state(this), r = live(st), an, ao, b;\n"
 	"      if (ROOT(node) !== st.doc) return;\n"
@@ -9412,14 +9414,14 @@ static const char prelude_source_32[] =
 	"    // name: [fewest arguments, most arguments (-1: any number)]\n"
 	"    var FUNCTIONS = {\n"
 	"      'not': [1, 1], 'true': [0, 0], 'false': [0, 0], 'boolean': [1, 1], 'number': [0, 1], 'string': [0, 1],\n"
-	"      'string-length': [0, 1], 'normalize-space': [0, 1], 'contains': [2, 2], 'starts-with': [2, 2],\n"
+	"      'string-length': [0, 1], 'normalize-space': [0, 1], 'contains': [2, 2], 'starts-with': [2, 2],\n";
+static const char prelude_source_33[] =
 	"      'concat': [2, -1], 'count': [1, 1], 'position': [0, 0], 'last': [0, 0], 'name': [0, 1], 'local-name': [0, 1]\n"
 	"    };\n"
 	"\n"
 	"    function syntaxError(src) {\n"
 	"      return new DOMException(\"The string '\" + src + \"' is not a valid XPath expression.\", 'SyntaxError');\n"
-	"    }\n";
-static const char prelude_source_33[] =
+	"    }\n"
 	"    function conversionError() {\n"
 	"      return new DOMException('Type conversion failed while evaluating the expression.', 'SyntaxError');\n"
 	"    }\n"
@@ -9785,14 +9787,14 @@ static const char prelude_source_33[] =
 	"      var seen = new Set(), out = [], i, map, ia, ib;\n"
 	"      for (i = 0; i < list.length; i++) {\n"
 	"        if (!seen.has(list[i])) { seen.add(list[i]); out.push(list[i]); }\n"
-	"      }\n"
+	"      }\n";
+static const char prelude_source_34[] =
 	"      if (out.length > 1) {\n"
 	"        map = orderMap(shared, rootOf(out[0]));\n"
 	"        out.sort(function (a, b) {\n"
 	"          ia = map.has(a) ? map.get(a) : Infinity;\n"
 	"          ib = map.has(b) ? map.get(b) : Infinity;\n"
-	"          return ia < ib ? -1 : (ia > ib ? 1 : 0);\n";
-static const char prelude_source_34[] =
+	"          return ia < ib ? -1 : (ia > ib ? 1 : 0);\n"
 	"        });\n"
 	"      }\n"
 	"      return out;\n"
@@ -10131,11 +10133,11 @@ static const char prelude_source_34[] =
 	"      }\n"
 	"      return false;\n"
 	"    };\n"
-	"    var transformed = function (text, transform) {\n"
+	"    var transformed = function (text, transform) {\n";
+static const char prelude_source_35[] =
 	"      if (transform === 'uppercase') return text.toUpperCase();\n"
 	"      if (transform === 'lowercase') return text.toLowerCase();\n"
-	"      if (transform === 'capitalize') return text.replace(/(^|[^\\p{L}\\p{N}'’])(\\p{L})/gu, function (m, a, b) { return a + b.toUpperCase(); });\n";
-static const char prelude_source_35[] =
+	"      if (transform === 'capitalize') return text.replace(/(^|[^\\p{L}\\p{N}'’])(\\p{L})/gu, function (m, a, b) { return a + b.toUpperCase(); });\n"
 	"      return text;\n"
 	"    };\n"
 	"    // Collects the items of the node: strings of text, and numbers for the required line breaks between blocks.\n"
@@ -10391,13 +10393,13 @@ static const char prelude_source_35[] =
 	"        if (sw < 0) { sx += sw; sw = -sw; }\n"
 	"        if (sh < 0) { sy += sh; sh = -sh; }\n"
 	"        data = pixelArray(sw, sh, O, m);\n"
-	"        native.canvasRead(this, sx, sy, sw, sh, data);\n"
+	"        native.canvasRead(this, sx, sy, sw, sh, data);\n";
+static const char prelude_source_36[] =
 	"        return new ImageData(data, sw, sh);\n"
 	"      },\n"
 	"      putImageData(imagedata, dx, dy, dirtyX = undefined, dirtyY = undefined, dirtyWidth = undefined, dirtyHeight = undefined) {\n"
 	"        var m = 'putImageData', image, n = arguments.length;\n"
-	"        native.canvasAttributes(this);\n";
-static const char prelude_source_36[] =
+	"        native.canvasAttributes(this);\n"
 	"        if (n < 3) throw new TypeError(\"Failed to execute 'putImageData' on '\" + O + \"': 3 arguments required, but only \" + n + \" present.\");\n"
 	"        image = imageOf(imagedata);\n"
 	"        if (image === undefined) throw new TypeError(\"Failed to execute 'putImageData' on '\" + O + \"': Argument 1 is not of type 'ImageData'.\");\n"
@@ -10640,11 +10642,11 @@ static const char prelude_source_36[] =
 	"    var CAPS = ['butt', 'round', 'square'], JOINS = ['miter', 'round', 'bevel'];\n"
 	"    function lineGet(self, member) { native.canvasAttributes(self); return native.canvasOp(self, OP.lineGet, member); }\n"
 	"    function lineSet(self, member, value) { native.canvasAttributes(self); call(self, OP.lineSet, [member, value]); }\n"
-	"    var lineAttributes = {\n"
+	"    var lineAttributes = {\n";
+static const char prelude_source_37[] =
 	"      get lineWidth() { return lineGet(this, LINE.width); },\n"
 	"      set lineWidth(value) { value = Number(value); if (isFinite(value) && value > 0) lineSet(this, LINE.width, value); else native.canvasAttributes(this); },\n"
-	"      get lineCap() { return CAPS[lineGet(this, LINE.cap)]; },\n";
-static const char prelude_source_37[] =
+	"      get lineCap() { return CAPS[lineGet(this, LINE.cap)]; },\n"
 	"      set lineCap(value) { var i = CAPS.indexOf(String(value)); if (i >= 0) lineSet(this, LINE.cap, i); else native.canvasAttributes(this); },\n"
 	"      get lineJoin() { return JOINS[lineGet(this, LINE.join)]; },\n"
 	"      set lineJoin(value) { var i = JOINS.indexOf(String(value)); if (i >= 0) lineSet(this, LINE.join, i); else native.canvasAttributes(this); },\n"
@@ -10931,15 +10933,15 @@ static const char prelude_source_37[] =
 	"      get locked() { return this._reader !== null && this._reader !== undefined; }\n"
 	"      getReader(options) {\n"
 	"        var mode = options === undefined || options === null ? undefined : options.mode;\n"
-	"        if (mode !== undefined) throw new TypeError(\"Failed to execute 'getReader' on 'ReadableStream': This stream does not support the '\" + String(mode) + \"' reader mode\");\n"
+	"        if (mode !== undefined) throw new TypeError(\"Failed to execute 'getReader' on 'ReadableStream': This stream does not support the '\" + String(mode) + \"' reader mode\");\n";
+static const char prelude_source_38[] =
 	"        return new ReadableStreamDefaultReader(this);\n"
 	"      }\n"
 	"      cancel(reason) {\n"
 	"        if (this.locked) return rsReject(new TypeError(\"Failed to execute 'cancel' on 'ReadableStream': Cannot cancel a stream that already has a reader\"));\n"
 	"        return rsCancel(this, reason);\n"
 	"      }\n"
-	"    }\n";
-static const char prelude_source_38[] =
+	"    }\n"
 	"    tag(ReadableStream, 'ReadableStream');\n"
 	"    def(g, 'ReadableStream', ReadableStream);\n"
 	"  })();\n"
@@ -11228,13 +11230,13 @@ static const char prelude_source_38[] =
 	"  }\n"
 	"  function mediaCapType(text, majors, what) {\n"
 	"    var match = /^\\s*([^\\/\\s;]+)\\s*\\//.exec(text);\n"
-	"    if (!match || majors.indexOf(match[1].toLowerCase()) < 0 || mediaCapCodecs(text) !== 1) {\n"
+	"    if (!match || majors.indexOf(match[1].toLowerCase()) < 0 || mediaCapCodecs(text) !== 1) {\n";
+static const char prelude_source_39[] =
 	"      throw new TypeError(\"Failed to execute 'decodingInfo' on 'MediaCapabilities': The \" + what + \" configuration dictionary has an invalid contentType.\");\n"
 	"    }\n"
 	"  }\n"
 	"  function mediaCapDictionary(value, what) {\n"
-	"    if (value === null || (typeof value !== 'object' && typeof value !== 'function')) {\n";
-static const char prelude_source_39[] =
+	"    if (value === null || (typeof value !== 'object' && typeof value !== 'function')) {\n"
 	"      throw new TypeError(\"Failed to execute 'decodingInfo' on 'MediaCapabilities': The \" + what + \" configuration dictionary is not an object.\");\n"
 	"    }\n"
 	"    return value;\n"
@@ -11529,9 +11531,9 @@ static const char prelude_source_39[] =
 	"      if (arguments.length < 2) throw new TypeError(\"Failed to execute 'remove' on 'SourceBuffer': 2 arguments required, but only \" + arguments.length + ' present.');\n"
 	"      begin = Number(start);\n"
 	"      if (!isFinite(begin)) throw new TypeError(\"Failed to execute 'remove' on 'SourceBuffer': The provided double value is non-finite.\");\n"
-	"      finish = Number(end);\n"
-	"      if (this._id === 0 || ms === null) throw mseDOM(\"Failed to execute 'remove' on 'SourceBuffer': This SourceBuffer has been removed from the parent media source.\", 'InvalidStateError');\n";
+	"      finish = Number(end);\n";
 static const char prelude_source_40[] =
+	"      if (this._id === 0 || ms === null) throw mseDOM(\"Failed to execute 'remove' on 'SourceBuffer': This SourceBuffer has been removed from the parent media source.\", 'InvalidStateError');\n"
 	"      if (this._updating) throw mseDOM(\"Failed to execute 'remove' on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation.\", 'InvalidStateError');\n"
 	"      duration = ms.duration;\n"
 	"      if (isNaN(duration)) throw new TypeError(\"Failed to execute 'remove' on 'SourceBuffer': The duration is not known.\");\n"
@@ -11834,15 +11836,15 @@ static const char prelude_source_40[] =
 	"    var s = '', i = 0, c, n;\n"
 	"    while (i < bytes.length) {\n"
 	"      c = bytes[i++];\n"
-	"      if (c >= 0xf0) { n = ((c & 7) << 18) | ((bytes[i++] & 63) << 12) | ((bytes[i++] & 63) << 6) | (bytes[i++] & 63); s += String.fromCharCode(0xd800 + ((n - 0x10000) >> 10), 0xdc00 + ((n - 0x10000) & 1023)); }\n"
+	"      if (c >= 0xf0) { n = ((c & 7) << 18) | ((bytes[i++] & 63) << 12) | ((bytes[i++] & 63) << 6) | (bytes[i++] & 63); s += String.fromCharCode(0xd800 + ((n - 0x10000) >> 10), 0xdc00 + ((n - 0x10000) & 1023)); }\n";
+static const char prelude_source_41[] =
 	"      else if (c >= 0xe0) s += String.fromCharCode(((c & 15) << 12) | ((bytes[i++] & 63) << 6) | (bytes[i++] & 63));\n"
 	"      else if (c >= 0xc0) s += String.fromCharCode(((c & 31) << 6) | (bytes[i++] & 63));\n"
 	"      else s += String.fromCharCode(c);\n"
 	"    }\n"
 	"    return s;\n"
 	"  }\n"
-	"\n";
-static const char prelude_source_41[] =
+	"\n"
 	"  // A descriptor list (allowCredentials, excludeCredentials) as items; those of another type are left out.\n"
 	"  function waDescriptors(out, list, what) {\n"
 	"    var items = waList(list, what), i, d, inner, transports, bits, j;\n"
@@ -12138,15 +12140,15 @@ static const char prelude_source_41[] =
 	"    });\n"
 	"  }\n"
 	"\n"
-	"  class CredentialsContainer {\n"
+	"  class CredentialsContainer {\n";
+static const char prelude_source_42[] =
 	"    constructor(key) { if (key !== WA_KEY) throw new TypeError('Illegal constructor'); }\n"
 	"    get(options) {\n"
 	"      var o, pk, signal, extras = {};\n"
 	"      try {\n"
 	"        o = waDictionary(options, 'options');\n"
 	"        signal = o.signal;\n"
-	"        if (o.publicKey === undefined) {\n";
-static const char prelude_source_42[] =
+	"        if (o.publicKey === undefined) {\n"
 	"          if (o.password || o.federated || o.identity || o.otp) return PROMISE_RESOLVE(null);\n"
 	"          return PROMISE_REJECT(waError('NotSupportedError', 'Only PublicKey requests are supported.'));\n"
 	"        }\n"
