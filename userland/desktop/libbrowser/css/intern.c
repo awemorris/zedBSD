@@ -35,7 +35,8 @@ enum intern_kind {
 	INTERN_TRACKS,
 	INTERN_FILTERS,
 	INTERN_SHADOWS,
-	INTERN_TRANSFORMS
+	INTERN_TRANSFORMS,
+	INTERN_BACKGROUNDS
 };
 
 /* Only aligns the items: a value's items are count items of its kind, one after another, from the start of items. */
@@ -44,6 +45,7 @@ union intern_item {
 	struct css_filter filter;
 	struct css_shadow shadow;
 	struct css_transform_op transform;
+	struct css_background_more background;
 };
 
 /*
@@ -278,6 +280,29 @@ css_intern_mark_begin(
 }
 
 /*
+ * Finds or adds the value of the lists of a background's layers and gives it.
+ */
+int
+css_intern_backgrounds(
+	struct css_intern *table,
+	const struct css_background_more *more,
+	const struct css_background_more **kept)
+{
+	const void *found;
+	int error;
+
+	/* The lists are one item of the table. */
+	*kept = NULL;
+	error = intern_add(table, INTERN_BACKGROUNDS, more, 1, &found);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the value is in the table. */
+	*kept = found;
+	return 0;
+}
+
+/*
  * Marks the values a style points at as held.
  */
 void
@@ -296,6 +321,9 @@ css_intern_mark_style(
 	intern_mark(table, INTERN_FILTERS, style->backdrop_filters, style->backdrop_filter_count);
 	intern_mark(table, INTERN_SHADOWS, style->shadows, style->shadow_count);
 	intern_mark(table, INTERN_TRANSFORMS, style->transform_ops, style->transform_op_count);
+
+	/* The background's lists an animation mixed (the others are the engine's arena's, which no sweep frees). */
+	intern_mark(table, INTERN_BACKGROUNDS, style->background_more, style->background_more != NULL ? 1 : 0);
 }
 
 /*
@@ -407,6 +435,8 @@ intern_item_bytes(
 		return sizeof(struct css_shadow);
 	case INTERN_TRANSFORMS:
 		return sizeof(struct css_transform_op);
+	case INTERN_BACKGROUNDS:
+		return sizeof(struct css_background_more);
 	default:
 		return sizeof(struct css_track);
 	}

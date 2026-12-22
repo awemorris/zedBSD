@@ -1909,6 +1909,7 @@ box_first_line(
 			kept->backdrop_filter_count = 0;
 			kept->shadows = NULL;
 			kept->shadow_count = 0;
+			kept->background_more = NULL;
 			box->first_line_style = kept;
 			box_mark_first_line(box);
 		}
@@ -2697,7 +2698,7 @@ box_new(
 	return box;
 }
 
-/* Gives a box's own copy of its style copies of its filters, backdrop filters and box shadows in the tree's arena (the shared values are the engine's, which the tree may outlive).  Returns 0 or ENOMEM. */
+/* Gives a box's own copy of its style copies of its filters, backdrop filters, box shadows and background lists in the tree's arena (the shared values are the engine's, which the tree may outlive).  Returns 0 or ENOMEM. */
 static int
 box_own_effects(
 	struct layout_tree *tree,
@@ -2706,6 +2707,7 @@ box_own_effects(
 	struct css_filter *filters;
 	struct css_transform_op *ops;
 	struct css_shadow *shadows;
+	struct css_background_more *layers;
 
 	/* The filters. */
 	if (style->filters != NULL && style->filter_count > 0) {
@@ -2741,6 +2743,15 @@ box_own_effects(
 			return ENOMEM;
 		memcpy(shadows, style->shadows, (size_t)style->shadow_count * sizeof(*shadows));
 		style->shadows = shadows;
+	}
+
+	/* The lists of the background's layers (an animation's are shared values). */
+	if (style->background_more != NULL) {
+		layers = wb_arena_alloc(&tree->arena, sizeof(*layers));
+		if (layers == NULL)
+			return ENOMEM;
+		memcpy(layers, style->background_more, sizeof(*layers));
+		style->background_more = layers;
 	}
 
 	/* Succeeded: the box points at nothing of the engine's. */
@@ -3055,6 +3066,9 @@ layout_box_paint_same(
 	    style->background_size_keyword != with->background_size_keyword ||
 	    memcmp(style->object_position, with->object_position, sizeof(style->object_position)) != 0)
 		return 0;
+	if ((style->background_more == NULL) != (with->background_more == NULL) ||
+	    (style->background_more != NULL && memcmp(style->background_more, with->background_more, sizeof(*style->background_more)) != 0))
+		return 0;
 
 	/* The outline's offset, the corners, and the colors and the shadow of the text and its decoration. */
 	if (style->outline_offset != with->outline_offset || memcmp(style->radius, with->radius, sizeof(style->radius)) != 0)
@@ -3106,6 +3120,10 @@ box_patch_colors(
 	memcpy(style->background_size, from->background_size, sizeof(style->background_size));
 	style->background_size_keyword = from->background_size_keyword;
 	memcpy(style->object_position, from->object_position, sizeof(style->object_position));
+
+	/* The lists of the layers (only their places and sizes differ): over the box's own copy, which box_own_effects made. */
+	if (style->background_more != NULL && from->background_more != NULL)
+		memcpy((struct css_background_more *)style->background_more, from->background_more, sizeof(*style->background_more));
 
 	/* The outline's offset, the corners, and the colors and the shadow of the text and its decoration. */
 	style->outline_offset = from->outline_offset;

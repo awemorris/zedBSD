@@ -58,6 +58,9 @@ int css_intern_transforms(struct css_intern *table, const struct css_transform_o
 /* Finds or adds the value of count box shadows, as css_intern_filters does. */
 int css_intern_shadows(struct css_intern *table, const struct css_shadow *shadows, int count, const struct css_shadow **items);
 
+/* Finds or adds the value of the lists of a background's layers (one value), as css_intern_filters does. */
+int css_intern_backgrounds(struct css_intern *table, const struct css_background_more *more, const struct css_background_more **kept);
+
 /* The sweep: every value starts unmarked, the owners mark theirs, and the unmarked are freed (returns how many). */
 void css_intern_mark_begin(struct css_intern *table);
 void css_intern_mark_style(struct css_intern *table, const struct css_style *style);
