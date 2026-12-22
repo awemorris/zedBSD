@@ -1185,8 +1185,12 @@
         a = last && last[key] ? last[key] : { start: now };
         kept[key] = a;
         // The clock follows the play state whichever property is read, also one the animation's keyframes do not have.
-        elapsed = now - a.start;
-        if (nth(cs.getPropertyValue('animation-play-state'), i) === 'paused') {
+        // The page's own clock for the animation (the one the native styles run by) gives the time when it has one; the clock of this script is the fallback.
+        elapsed = native.animationElapsed(cs, i);
+        if (elapsed >= 0) {
+          a.start = now - elapsed;
+          a.pausedAt = nth(cs.getPropertyValue('animation-play-state'), i) === 'paused' ? elapsed : undefined;
+        } else if ((elapsed = now - a.start, nth(cs.getPropertyValue('animation-play-state'), i) === 'paused')) {
           if (a.pausedAt === undefined) a.pausedAt = elapsed;
           elapsed = a.pausedAt;
         } else if (a.pausedAt !== undefined) {

@@ -1887,6 +1887,8 @@ void css_motions_forget_unshown(struct css_motions *motions, int (*shown)(void *
 int css_motions_animation_names(struct css_motions *motions, struct dom_element *element, const struct vm_string *const *names, int count);
 /* The progress (0 to 1) an element's animation (the index of its name) has by the clock; 0 when it has no effect now. */
 int css_motions_animation_progress(struct css_motions *motions, struct dom_element *element, int index, const struct css_animation *animation, float *progress);
+/* The time an element's animation (the index of its name) has run by the clock, in seconds; 0 when the element has no clock there. */
+int css_motions_animation_elapsed(const struct css_motions *motions, const struct dom_element *element, int index, double *elapsed);
 /* What an element's animation gives the style being computed: the channels (a bit each) it gives a value, and whether its values change over time. */
 void css_motions_animation_apply(struct css_motions *motions, const struct dom_element *element, int index, int mask, int moves);
 /* Mixes a channel's value in two styles into a style; ENOMEM leaves it as it was. */

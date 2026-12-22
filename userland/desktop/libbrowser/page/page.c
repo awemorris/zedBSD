@@ -3278,6 +3278,22 @@ page_animation_tick(
 	return css_motions_mark(page->motions);
 }
 
+/* The time an element's @keyframes animation (the index of its name) has run by the page's clock; 0 when it has no clock there. */
+int
+page_animation_elapsed(
+	void *context,
+	struct dom_element *element,
+	int index,
+	double *elapsed)
+{
+	struct page *page;
+
+	page = context;
+	if (page->motions == NULL)
+		return 0;
+	return css_motions_animation_elapsed(page->motions, element, index, elapsed);
+}
+
 /*
  * Moves the sticky boxes of the layout for the page's scroll; reports
  * whether any moved (the display list is then built again).
