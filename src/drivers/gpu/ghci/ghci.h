@@ -259,9 +259,13 @@ enum ghci_vm_state {
 };
 
 /*
- * The life of a mapping: in the page table, its CMD_VM_UNMAP placed and
- * its fence not yet passed, or given up by its owner in an isolated
- * session and held until the next reset that ends.
+ * The life of a mapping: in the page table (LIVE), its CMD_VM_UNMAP
+ * placed and its fence not yet passed (UNMAPPING), or given up by its
+ * owner and held (HELD).  A mapping is held when its session is
+ * isolated, or when its session is open and the encoder or the ring
+ * refused its CMD_VM_UNMAP.  A held mapping goes at the next reset that
+ * ends, or, in a session that was open, once the fence of the session's
+ * close passes.
  */
 enum ghci_mapping_state {
 	GHCI_MAPPING_LIVE = 1,
@@ -415,14 +419,17 @@ struct ghci_bus_ops {
  * walker); pending says that a placed CMD_VM_MAP's record is still to
  * be read, and offered is the page-table memory that CMD_VM_MAP was given
  * (NULL when none), which goes back to the allocator as far as the record
- * says the processor did not keep it.  An UNMAPPING mapping's ticket is the fence after its
- * CMD_VM_UNMAP (unmap_placed) or its session's CMD_SESSION_CLOSE; the
- * mapping holds its allocation until that passes (lock).  unmap_again
- * says that a LIVE mapping was given up and its CMD_VM_UNMAP is to be
- * placed again, with a record of the size the processor asked for.
- * unmap_left says that a given-up mapping is LIVE again because its
- * unmap's record did not end it, and no thread places it now: a reset
- * ends it, as the processor forgets every page table (lock).
+ * says the processor did not keep it.  An UNMAPPING mapping's ticket
+ * is the fence after its CMD_VM_UNMAP (unmap_placed) or its session's
+ * CMD_SESSION_CLOSE; the mapping holds its allocation until that passes
+ * (lock).  unmap_again says that a LIVE mapping was given up and its
+ * CMD_VM_UNMAP is to be placed again, with a record of the size the
+ * processor asked for.  unmap_left says that a given-up mapping went
+ * back to LIVE because its unmap's record did not end it: unless
+ * unmap_again is set too (the next map or unmap places it again), no
+ * thread places it, and a reset ends it, as the processor forgets every
+ * page table, or the close of its session does.  The mark stays when the
+ * mapping goes on to UNMAPPING or HELD (lock).
  */
 struct ghci_mapping {
 	struct ghci_mapping *next;
@@ -909,13 +916,14 @@ struct ghci_device {
 	 * log ring (fault_ring, with walker; fault_seq the sequence of the
 	 * next record the driver reads, and fault_seq_epoch the number of
 	 * times the ring was set up again, both under irq_lock), from the
-	 * start to the detach, and
-	 * the buffer of the capability block and of the page-table sizes
-	 * (caps_answer), from the start until both are read.
-	 * quarantined is memory the GPU may still reach on a lost device,
-	 * given back once the GPU is reset or bus mastering is off, and
-	 * memory a display may still read, given back once that display
-	 * was seen to turn or bus mastering is off.
+	 * start to the detach, and the buffer of the capability block and
+	 * of the page-table sizes (caps_answer), from the start until both
+	 * are read.  quarantined is memory the GPU may still reach on a
+	 * lost device, given back once the GPU is reset or bus mastering
+	 * is off, memory a display may still read, given back once that
+	 * display was seen to turn or bus mastering is off, and memory a
+	 * placed command may still write, given back at the next release
+	 * (see ghci_memory_quarantine).
 	 */
 	struct ghci_ring ring;
 	struct ghci_allocation *fence_page;
