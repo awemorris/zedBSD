@@ -505,6 +505,7 @@ text_declare_face(
 	member->state = TEXT_DECLARED_UNLOADED;
 	member->face = -1;
 	member->hidden = 0;
+	member->drawn_hidden = 0;
 	*entry = system->family_count;
 	composite->last = system->family_count;
 	composite->live++;
@@ -645,36 +646,57 @@ text_take_wanted(
 /*
  * Says whether the text a declared face would draw is hidden while the
  * face is wanted or loading (the block period of its font-display).  The
- * glyphs are the same either way: only the painting asks.
+ * glyphs are the same either way: only the painting asks.  Reports
+ * whether a display list made before may now draw differently: one that
+ * starts hiding may hide what was drawn, and one that stops shows only
+ * what a list drew as nothing because of it.
  */
-void
+int
 text_hide_face(
 	struct text_system *system,
 	int entry,
 	int hidden)
 {
+	struct text_family *member;
+	int drawn;
+
+	/* A face that is not declared, or that stays as it was, changes nothing. */
 	if (entry < 0 || entry >= system->family_count)
-		return;
-	system->families[entry].hidden = hidden;
+		return 0;
+	member = &system->families[entry];
+	if (member->hidden == hidden)
+		return 0;
+	member->hidden = hidden;
+	if (hidden)
+		return 1;
+
+	/* Stopped hiding: the text drawn as nothing shows (and none is hidden by it from now on). */
+	drawn = member->drawn_hidden;
+	member->drawn_hidden = 0;
+	return drawn;
 }
 
 /*
  * Tells whether a glyph is drawn as nothing for now: the declared face its
  * character waits for is wanted or loading and hides its text meanwhile.
- * The glyph keeps the width it is measured with.
+ * The glyph keeps the width it is measured with.  The face notes that its
+ * text was drawn so (text_hide_face).
  */
 int
 text_glyph_hidden(
-	const struct text_system *system,
+	struct text_system *system,
 	const struct text_glyph *glyph)
 {
-	const struct text_family *member;
+	struct text_family *member;
 
 	/* Only a character that waits for a declared face. */
 	if (glyph->waiting <= 0 || glyph->waiting > system->family_count)
 		return 0;
 	member = &system->families[glyph->waiting - 1];
-	return member->hidden && (member->state == TEXT_DECLARED_WANTED || member->state == TEXT_DECLARED_LOADING);
+	if (!member->hidden || (member->state != TEXT_DECLARED_WANTED && member->state != TEXT_DECLARED_LOADING))
+		return 0;
+	member->drawn_hidden = 1;
+	return 1;
 }
 
 /*

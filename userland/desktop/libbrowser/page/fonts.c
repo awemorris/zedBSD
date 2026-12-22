@@ -280,7 +280,7 @@ fonts_open_arrived(
 			} else {
 				declared = 1;
 				font->hidden = fonts_period(font, page->now) == FONTS_BLOCK;
-				text_hide_face(&page->text, font->entry, font->hidden);
+				(void)text_hide_face(&page->text, font->entry, font->hidden);
 			}
 		}
 
@@ -1134,7 +1134,8 @@ fonts_period(
 /*
  * Moves the faces on their way to the periods of their font-display at the
  * page's time: a face whose text stops (or starts) hiding paints the page
- * again, and one in its failure period is given up (its fetch goes on).
+ * again when the display list drew differently for it, and one in its
+ * failure period is given up (its fetch goes on).
  * The page's thread calls it at each turn, before the timers.
  */
 void
@@ -1149,10 +1150,11 @@ page_fonts_periods(
 	for (index = 0; index < page->fonts.count; index++) {
 		font = *(struct page_font **)wb_vector_at(&page->fonts, index);
 
-		/* A face nothing fetches yet hides as its period says when it starts (its text is not drawn yet: nothing to lay out again). */
+		/* A face nothing fetches yet hides as its period says when it starts (text drawn as nothing while it was wanted is painted again). */
 		if (font->state == FONTS_DECLARED && font->entry >= 0 && page->text_open) {
 			font->hidden = fonts_period(font, page->now) == FONTS_BLOCK;
-			text_hide_face(&page->text, font->entry, font->hidden);
+			if (text_hide_face(&page->text, font->entry, font->hidden))
+				page->fonts_hidden_generation++;
 			continue;
 		}
 		if (!fonts_loading(font))
@@ -1170,11 +1172,10 @@ page_fonts_periods(
 		hidden = period == FONTS_BLOCK;
 		if (hidden != font->hidden) {
 			font->hidden = hidden;
-			if (page->text_open && font->entry >= 0)
-				text_hide_face(&page->text, font->entry, hidden);
 
-			/* Hiding changes only what is painted, not the layout. */
-			page->fonts_hidden_generation++;
+			/* Hiding changes only what is painted, not the layout: the list is made again when its text drew differently. */
+			if (page->text_open && font->entry >= 0 && text_hide_face(&page->text, font->entry, hidden))
+				page->fonts_hidden_generation++;
 		}
 	}
 }

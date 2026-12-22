@@ -204,8 +204,9 @@ enum text_declared_state {
  * composite it belongs to and the member declared before it in the same
  * composite (-1 for none), the code points it covers (sorted and joined,
  * owned; none for every code point), where it is, its slot of faces
- * once it is open (-1 until then), and whether its text is hidden while
- * it loads.
+ * once it is open (-1 until then), whether its text is hidden while it
+ * loads, and whether a display list drew some of that text as nothing
+ * since it last stopped hiding.
  */
 struct text_family {
 	int composite;
@@ -216,6 +217,8 @@ struct text_family {
 	int face;
 	/* Whether the text it would draw is hidden while it loads (the block period of its font-display). */
 	int hidden;
+	/* Whether a display list drew a fragment as nothing because of it while hidden (text_glyph_hidden said so). */
+	int drawn_hidden;
 };
 
 /*
@@ -341,8 +344,8 @@ void text_faces_declared(struct text_system *system);
 int text_load_face(struct text_system *system, int entry, struct wb_buffer *data);
 void text_fail_face(struct text_system *system, int entry);
 int text_take_wanted(struct text_system *system, int entry);
-void text_hide_face(struct text_system *system, int entry, int hidden);
-int text_glyph_hidden(const struct text_system *system, const struct text_glyph *glyph);
+int text_hide_face(struct text_system *system, int entry, int hidden);
+int text_glyph_hidden(struct text_system *system, const struct text_glyph *glyph);
 int text_select_family(struct text_system *system, uint32_t scope, const void *family, int weight, int italic, struct text_font *font);
 struct text_bytes *text_face_bytes(const struct text_system *system, int face);
 void text_bytes_release(struct text_bytes *bytes);
