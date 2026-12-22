@@ -4353,7 +4353,7 @@ cascade_resolve_urls(
 	if (engine->url_resolve == NULL && engine->element_url_resolve == NULL)
 		return 0;
 
-	/* Only a URL value, or one in a list of backgrounds, is resolved. */
+	/* Only a URL value, or one in a list of backgrounds or the items of a content, is resolved. */
 	for (index = 0; index < count; index++) {
 		if (declarations[index].value.kind == CSS_VALUE_LAYERS && declarations[index].value.layers != NULL) {
 			for (entry = 0; entry < declarations[index].value.layers->count; entry++) {
@@ -4361,6 +4361,16 @@ cascade_resolve_urls(
 				if (item->kind != CSS_VALUE_URL || item->url == NULL)
 					continue;
 				error = cascade_resolve_url(engine, element, &item->url);
+				if (error != 0)
+					return error;
+			}
+			continue;
+		}
+		if (declarations[index].value.kind == CSS_VALUE_CONTENT && declarations[index].value.content != NULL) {
+			for (entry = 0; entry < declarations[index].value.content->count; entry++) {
+				if (declarations[index].value.content->items[entry].kind != CSS_CONTENT_ITEM_URL)
+					continue;
+				error = cascade_resolve_url(engine, element, &declarations[index].value.content->items[entry].text);
 				if (error != 0)
 					return error;
 			}
@@ -17948,7 +17958,7 @@ cascade_keep_content(
 {
 	struct css_content_item items[VALUES_CONTENT_ITEMS];
 	struct css_content made;
-	const struct css_content_item *kept_items;
+	struct css_content_item *kept_items;
 	size_t index;
 
 	/* The items are rebuilt field by field so the bytes compared for a copy kept before hold no padding. */
@@ -17957,14 +17967,18 @@ cascade_keep_content(
 	if (content->count > VALUES_CONTENT_ITEMS)
 		return NULL;
 	for (index = 0; index < content->count; index++) {
-		items[index].is_attribute = content->items[index].is_attribute;
+		items[index].kind = content->items[index].kind;
+		items[index].counter_style = content->items[index].counter_style;
+		items[index].is_alt = content->items[index].is_alt;
 		items[index].text = content->items[index].text;
+		items[index].separator = content->items[index].separator;
+		items[index].style_name = content->items[index].style_name;
 	}
 
 	/* A value without items (url()) keeps only its list. */
 	kept_items = NULL;
 	if (content->count > 0) {
-		kept_items = cascade_keep(engine, items, content->count * sizeof(items[0]));
+		kept_items = (struct css_content_item *)(uintptr_t)cascade_keep(engine, items, content->count * sizeof(items[0]));
 		if (kept_items == NULL)
 			return NULL;
 	}

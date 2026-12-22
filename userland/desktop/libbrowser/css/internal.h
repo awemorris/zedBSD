@@ -23,7 +23,7 @@
 #define CSS_CALC_ARGUMENTS 3
 
 /* The most items a content value keeps. */
-#define VALUES_CONTENT_ITEMS	8
+#define VALUES_CONTENT_ITEMS	16
 
 /*
  * The property of a custom property's declaration (--name: tokens): its

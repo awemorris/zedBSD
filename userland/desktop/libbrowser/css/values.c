@@ -8989,11 +8989,245 @@ values_pair(
 	return 0;
 }
 
+/* The counter styles content knows by name (the ones that need no @counter-style rule). */
+struct values_counter_style_name {
+	const char *name;
+	int style;
+};
+
+static const struct values_counter_style_name values_counter_styles[] = {
+	{"decimal", CSS_COUNTER_STYLE_DECIMAL},
+	{"decimal-leading-zero", CSS_COUNTER_STYLE_DECIMAL_LEADING_ZERO},
+	{"lower-roman", CSS_COUNTER_STYLE_LOWER_ROMAN},
+	{"upper-roman", CSS_COUNTER_STYLE_UPPER_ROMAN},
+	{"lower-alpha", CSS_COUNTER_STYLE_LOWER_ALPHA},
+	{"lower-latin", CSS_COUNTER_STYLE_LOWER_ALPHA},
+	{"upper-alpha", CSS_COUNTER_STYLE_UPPER_ALPHA},
+	{"upper-latin", CSS_COUNTER_STYLE_UPPER_ALPHA},
+	{"lower-greek", CSS_COUNTER_STYLE_LOWER_GREEK},
+	{"disc", CSS_COUNTER_STYLE_DISC},
+	{"circle", CSS_COUNTER_STYLE_CIRCLE},
+	{"square", CSS_COUNTER_STYLE_SQUARE},
+	{"disclosure-open", CSS_COUNTER_STYLE_DISCLOSURE_OPEN},
+	{"disclosure-closed", CSS_COUNTER_STYLE_DISCLOSURE_CLOSED},
+	{"none", CSS_COUNTER_STYLE_NONE}
+};
+
+/* The image functions content accepts and does not draw. */
+static const char *const values_content_images[] = {
+	"linear-gradient",
+	"radial-gradient",
+	"conic-gradient",
+	"repeating-linear-gradient",
+	"repeating-radial-gradient",
+	"repeating-conic-gradient",
+	"image-set",
+	"-webkit-image-set",
+	"-webkit-linear-gradient",
+	"-webkit-radial-gradient",
+	"-webkit-repeating-linear-gradient",
+	"-webkit-repeating-radial-gradient",
+	"-webkit-gradient"
+};
+
+/* The words that no counter or counter style is named. */
+static const char *const values_content_reserved[] = {
+	"initial",
+	"inherit",
+	"unset",
+	"revert",
+	"revert-layer",
+	"default"
+};
+
+/* Tells whether an identifier is one of the words no counter or counter style may be named (none aside). */
+static int
+values_content_is_reserved(
+	const struct css_token *token)
+{
+	size_t entry;
+
+	for (entry = 0; entry < sizeof(values_content_reserved) / sizeof(values_content_reserved[0]); entry++) {
+		if (css_ident_equal(token, values_content_reserved[entry]))
+			return 1;
+	}
+	return 0;
+}
+
 /*
- * Parses content: none or normal (no box), or a list of strings and
- * attr(name) items, kept in the parse's arena (counters, quotes and images
- * add nothing in this pass; the alternative text after a slash is not
- * drawn).
+ * Reads the arguments of counter(name[, style]) or counters(name, "separator"[, style]) into an item.  The tokens are the function,
+ * its arguments and the closing parenthesis (used of them, which may lack the parenthesis at the end of the input).
+ */
+static int
+values_content_counter(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t used,
+	int plural,
+	struct css_content_item *item)
+{
+	size_t end;
+	size_t index;
+	size_t entry;
+
+	/* The arguments end at the closing parenthesis, or at the end of the input. */
+	end = used;
+	if (end > 1U && tokens[end - 1U].type == CSS_TOKEN_CLOSE_PAREN)
+		end--;
+
+	/* The name (none is one too). */
+	index = values_skip_space(tokens, end, 1U);
+	if (index >= end || tokens[index].type != CSS_TOKEN_IDENT || values_content_is_reserved(&tokens[index]))
+		return EINVAL;
+	item->text = css_atom_from_units(parse->heap, tokens[index].text, tokens[index].length);
+	if (item->text == NULL)
+		return ENOMEM;
+	index = values_skip_space(tokens, end, index + 1U);
+
+	/* The separator of counters(). */
+	if (plural) {
+		if (index >= end || tokens[index].type != CSS_TOKEN_COMMA)
+			return EINVAL;
+		index = values_skip_space(tokens, end, index + 1U);
+		if (index >= end || tokens[index].type != CSS_TOKEN_STRING)
+			return EINVAL;
+		item->separator = css_atom_from_units(parse->heap, tokens[index].text, tokens[index].length);
+		if (item->separator == NULL)
+			return ENOMEM;
+		index = values_skip_space(tokens, end, index + 1U);
+	}
+
+	/* The optional counter style. */
+	item->counter_style = CSS_COUNTER_STYLE_DECIMAL;
+	if (index < end) {
+		if (tokens[index].type != CSS_TOKEN_COMMA)
+			return EINVAL;
+		index = values_skip_space(tokens, end, index + 1U);
+		if (index >= end || tokens[index].type != CSS_TOKEN_IDENT || values_content_is_reserved(&tokens[index]))
+			return EINVAL;
+		for (entry = 0; entry < sizeof(values_counter_styles) / sizeof(values_counter_styles[0]); entry++) {
+			if (css_ident_equal(&tokens[index], values_counter_styles[entry].name)) {
+				item->counter_style = values_counter_styles[entry].style;
+				break;
+			}
+		}
+
+		/* decimal is the style left out; a style known is kept by its own name, another as written (it is drawn as decimal). */
+		if (entry < sizeof(values_counter_styles) / sizeof(values_counter_styles[0])) {
+			if (entry != 0)
+				item->style_name = css_atom_from_ascii(parse->heap, values_counter_styles[entry].name);
+		} else {
+			item->style_name = css_atom_from_units(parse->heap, tokens[index].text, tokens[index].length);
+		}
+		if (entry != 0 && item->style_name == NULL)
+			return ENOMEM;
+		index = values_skip_space(tokens, end, index + 1U);
+		if (index < end)
+			return EINVAL;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Reads one component of a content value into an item; made tells whether it makes one (an image function is accepted and
+ * drawn as nothing).  The alternative text after the slash takes strings, counters and attr() only.
+ */
+static int
+values_content_component(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t used,
+	int alt,
+	struct css_content_item *item,
+	int *made)
+{
+	struct css_value url;
+	size_t name;
+	size_t entry;
+	int error;
+
+	memset(item, 0, sizeof(*item));
+	item->is_alt = alt;
+	*made = 1;
+
+	/* A string. */
+	if (tokens[0].type == CSS_TOKEN_STRING) {
+		item->kind = CSS_CONTENT_ITEM_STRING;
+		item->text = css_atom_from_units(parse->heap, tokens[0].text, tokens[0].length);
+		return item->text == NULL ? ENOMEM : 0;
+	}
+
+	/* A word: the quotes. */
+	if (tokens[0].type == CSS_TOKEN_IDENT) {
+		if (alt)
+			return EINVAL;
+		if (css_ident_equal(&tokens[0], "open-quote"))
+			item->kind = CSS_CONTENT_ITEM_OPEN_QUOTE;
+		else if (css_ident_equal(&tokens[0], "close-quote"))
+			item->kind = CSS_CONTENT_ITEM_CLOSE_QUOTE;
+		else if (css_ident_equal(&tokens[0], "no-open-quote"))
+			item->kind = CSS_CONTENT_ITEM_NO_OPEN_QUOTE;
+		else if (css_ident_equal(&tokens[0], "no-close-quote"))
+			item->kind = CSS_CONTENT_ITEM_NO_CLOSE_QUOTE;
+		else
+			return EINVAL;
+		return 0;
+	}
+
+	/* A URL: the token, or url() with a string. */
+	if (tokens[0].type == CSS_TOKEN_URL || (tokens[0].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[0], "url"))) {
+		if (alt)
+			return EINVAL;
+		error = values_url(parse, tokens, used, &url);
+		if (error != 0)
+			return error;
+		if (url.kind != CSS_VALUE_URL)
+			return EINVAL;
+		item->kind = CSS_CONTENT_ITEM_URL;
+		item->text = url.url;
+		return 0;
+	}
+	if (tokens[0].type != CSS_TOKEN_FUNCTION)
+		return EINVAL;
+
+	/* attr(name): the first word names the attribute (the rest is another property's business). */
+	if (css_ident_equal(&tokens[0], "attr")) {
+		name = values_skip_space(tokens, used, 1U);
+		if (name >= used || tokens[name].type != CSS_TOKEN_IDENT)
+			return EINVAL;
+		item->kind = CSS_CONTENT_ITEM_ATTR;
+		item->text = css_atom_from_units(parse->heap, tokens[name].text, tokens[name].length);
+		return item->text == NULL ? ENOMEM : 0;
+	}
+
+	/* counter() and counters(). */
+	if (css_ident_equal(&tokens[0], "counter")) {
+		item->kind = CSS_CONTENT_ITEM_COUNTER;
+		return values_content_counter(parse, tokens, used, 0, item);
+	}
+	if (css_ident_equal(&tokens[0], "counters")) {
+		item->kind = CSS_CONTENT_ITEM_COUNTERS;
+		return values_content_counter(parse, tokens, used, 1, item);
+	}
+
+	/* An image function is valid and draws nothing. */
+	if (!alt) {
+		for (entry = 0; entry < sizeof(values_content_images) / sizeof(values_content_images[0]); entry++) {
+			if (css_ident_equal(&tokens[0], values_content_images[entry])) {
+				*made = 0;
+				return 0;
+			}
+		}
+	}
+	return EINVAL;
+}
+
+/*
+ * Parses content: none or normal (no box), or a list of strings, attr(name), counter(), counters(), the quote words and url()
+ * items, then optionally a slash and an alternative text.  Anything else makes the declaration invalid.  The list is kept in the
+ * parse's arena.
  */
 static int
 values_content(
@@ -9003,62 +9237,69 @@ values_content(
 	struct css_value *value)
 {
 	struct css_content_item items[VALUES_CONTENT_ITEMS];
+	struct css_content_item item;
 	struct css_content_item *kept_items;
 	struct css_content *kept;
 	size_t made;
 	size_t index;
-	size_t name;
 	size_t used;
+	size_t listed;
+	size_t alternatives;
+	int alt;
+	int produced;
 	int is_word;
-	int is_attribute;
+	int error;
 
 	/* none and normal. */
 	if (count == 1 && tokens[0].type == CSS_TOKEN_IDENT) {
 		is_word = css_ident_equal(&tokens[0], "none");
 		if (!is_word)
 			is_word = css_ident_equal(&tokens[0], "normal");
-		if (!is_word)
-			return EINVAL;
-		value->kind = CSS_VALUE_KEYWORD;
-		value->keyword = 0;
-		return 0;
+		if (is_word) {
+			value->kind = CSS_VALUE_KEYWORD;
+			value->keyword = 0;
+			return 0;
+		}
 	}
 
-	/* The strings and attr() items in order (up to the room there is). */
+	/* The items in order (up to the room there is; the rest is read for its validity only). */
+	memset(items, 0, sizeof(items));
 	made = 0;
+	listed = 0;
+	alternatives = 0;
+	alt = 0;
 	index = 0;
-	while (index < count && made < VALUES_CONTENT_ITEMS) {
-		if (tokens[index].type == CSS_TOKEN_DELIM && tokens[index].delim == '/')
+	while (index < count) {
+		index = values_skip_space(tokens, count, index);
+		if (index >= count)
 			break;
 
-		/* A string. */
-		if (tokens[index].type == CSS_TOKEN_STRING) {
-			items[made].is_attribute = 0;
-			items[made].text = css_atom_from_units(parse->heap, tokens[index].text, tokens[index].length);
-			if (items[made].text == NULL)
-				return ENOMEM;
-			made++;
+		/* The slash starts the alternative text; the list before it is not empty. */
+		if (tokens[index].type == CSS_TOKEN_DELIM && tokens[index].delim == '/') {
+			if (alt || listed == 0)
+				return EINVAL;
+			alt = 1;
+			index++;
+			continue;
 		}
 
-		/* attr(name). */
-		is_attribute = 0;
-		if (tokens[index].type == CSS_TOKEN_FUNCTION)
-			is_attribute = css_ident_equal(&tokens[index], "attr");
+		/* One component (a function's arguments with it). */
 		used = values_function_length(tokens + index, count - index);
-		if (is_attribute) {
-			name = values_skip_space(tokens, index + used, index + 1U);
-			if (name < index + used && tokens[name].type == CSS_TOKEN_IDENT) {
-				items[made].is_attribute = 1;
-				items[made].text = css_atom_from_units(parse->heap, tokens[name].text, tokens[name].length);
-				if (items[made].text == NULL)
-					return ENOMEM;
-				made++;
-			}
-		}
-
-		/* The next item (a function's arguments with it). */
+		error = values_content_component(parse, tokens + index, used, alt, &item, &produced);
+		if (error != 0)
+			return error;
+		if (alt)
+			alternatives++;
+		else
+			listed++;
+		if (produced && made < VALUES_CONTENT_ITEMS)
+			items[made++] = item;
 		index += used;
 	}
+
+	/* A list and a slash take something on each side. */
+	if (listed == 0 || (alt && alternatives == 0))
+		return EINVAL;
 
 	/* The list, kept in the arena. */
 	kept = wb_arena_zalloc(parse->arena, sizeof(*kept));
