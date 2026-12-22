@@ -15724,6 +15724,8 @@ static const struct {
 	{ CSS_PROP_FLEX_GROW, "flex-grow" },
 	{ CSS_PROP_FLEX_SHRINK, "flex-shrink" },
 	{ CSS_PROP_ORDER, "order" },
+	{ CSS_PROP_GRID_TEMPLATE_COLUMNS, "grid-template-columns" },
+	{ CSS_PROP_GRID_TEMPLATE_ROWS, "grid-template-rows" },
 	{ CSS_PROP_BORDER_TOP_WIDTH, "border-top-width" },
 	{ CSS_PROP_BORDER_RIGHT_WIDTH, "border-right-width" },
 	{ CSS_PROP_BORDER_BOTTOM_WIDTH, "border-bottom-width" },
