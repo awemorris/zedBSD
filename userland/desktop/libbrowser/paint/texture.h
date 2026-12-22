@@ -92,6 +92,7 @@ VkResult texture_pool_open(struct paint_gpu *gpu);
 void texture_pool_close(struct paint_gpu *gpu);
 int texture_wanted(const struct paint_gpu *gpu, const struct img_bitmap *image);
 int texture_take(struct paint_gpu *gpu, const struct img_bitmap *image, size_t *index);
+int texture_prefetch(struct paint_gpu *gpu, const struct img_bitmap *image);
 void texture_frame_begin(struct paint_gpu *gpu);
 void texture_record(struct paint_gpu *gpu, VkCommandBuffer commands);
 size_t texture_fresh(const struct paint_gpu *gpu, VkImage *images, size_t room);

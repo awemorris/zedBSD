@@ -43,6 +43,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The bytes of textures a frame makes ahead of the screen that draws them. */
+#define GPU_PREFETCH_BYTES	((size_t)2U * 1024U * 1024U)
+
 /* How long a frame may take on the GPU, in nanoseconds. */
 #define GPU_TIMEOUT		10000000000ULL
 
@@ -210,6 +213,7 @@ static int gpu_stage_group(struct paint_gpu *gpu, struct gpu_level *level, const
 static int gpu_group_shows_layer(const struct paint_list *list, size_t start, size_t end, const struct paint_video_state *video);
 static uint64_t gpu_group_hash(const uint32_t *pixels, size_t count);
 static VkResult gpu_commands(struct paint_gpu *gpu);
+static void gpu_prefetch_textures(struct paint_gpu *gpu, const struct paint_list *list, const struct paint_scroll *scroll, VkExtent2D extent);
 static int gpu_stage(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, VkExtent2D extent, struct paint_video_state *video);
 static int gpu_stage_rect(struct paint_gpu *gpu, const struct paint_item *item, layout_unit scroll_y, VkExtent2D extent, const struct paint_clip *clip);
 static int gpu_stage_text(struct paint_gpu *gpu, const struct paint_item *item, struct text_system *text, layout_unit scroll_y, VkExtent2D extent, const struct paint_clip *clip);
@@ -451,6 +455,9 @@ gpu_prepare(
 	if (gpu->dropped != 0U)
 		wb_stats_add(WB_STAT_GPU_ATLAS_DROPPED_COUNT, (int64_t)gpu->dropped);
 
+	/* The images of the screen the page is scrolling to get their textures while this frame has the time. */
+	gpu_prefetch_textures(gpu, list, scroll, extent);
+
 	/* A buffer large enough for them. */
 	if (gpu->staged.count > gpu->instance_capacity) {
 		error = gpu_instances(gpu, gpu->staged.count * 2U);
@@ -474,6 +481,77 @@ gpu_prepare(
 
 	/* Succeeded: the frame can be recorded. */
 	return VK_SUCCESS;
+}
+
+/*
+ * Makes the textures of the images in the screen after the one shown, the way
+ * the page scrolls (the last frames' way; down at first), so that they are
+ * ready when it gets there.  The images that sit in a group or follow a pin
+ * are left to the frame that draws them, and what is made in a frame is held
+ * to GPU_PREFETCH_BYTES (an image that would pass it waits for a later frame).
+ */
+static void
+gpu_prefetch_textures(
+	struct paint_gpu *gpu,
+	const struct paint_list *list,
+	const struct paint_scroll *scroll,
+	VkExtent2D extent)
+{
+	const struct paint_item *item;
+	float top;
+	float bottom;
+	float item_top;
+	float item_bottom;
+	size_t index;
+	size_t bytes;
+	size_t need;
+	int depth;
+
+	/* The way the page is scrolled: the last way when it did not move. */
+	if (scroll->scroll_y < gpu->prefetch_y)
+		gpu->prefetch_up = 1;
+	else if (scroll->scroll_y > gpu->prefetch_y)
+		gpu->prefetch_up = 0;
+	gpu->prefetch_y = scroll->scroll_y;
+	if (gpu->textures == NULL)
+		return;
+
+	/* The screen next to the one shown, in the page's pixels. */
+	top = layout_to_px(scroll->scroll_y);
+	bottom = top + (float)extent.height;
+	if (gpu->prefetch_up) {
+		bottom = top;
+		top -= (float)extent.height;
+	}
+
+	/* The images in it, in painting order, as far as the frame's bytes go. */
+	bytes = 0;
+	depth = 0;
+	for (index = 0; index < list->items.count && bytes < GPU_PREFETCH_BYTES; index++) {
+		item = wb_vector_at(&list->items, index);
+		if (item->kind == PAINT_GROUP) {
+			depth++;
+			continue;
+		}
+		if (item->kind == PAINT_GROUP_END) {
+			if (depth > 0)
+				depth--;
+			continue;
+		}
+		if (item->kind != PAINT_IMAGE || depth > 0 || item->pin != 0U || item->image == NULL)
+			continue;
+		if (item->image->pixels == NULL || !texture_wanted(gpu, item->image))
+			continue;
+		item_top = layout_to_px(item->y);
+		item_bottom = layout_to_px(item->y + item->height);
+		if (item_bottom <= top || item_top >= bottom)
+			continue;
+		need = (size_t)item->image->width * (size_t)item->image->height * 4U;
+		if (bytes + need > GPU_PREFETCH_BYTES)
+			continue;
+		if (texture_prefetch(gpu, item->image))
+			bytes += need;
+	}
 }
 
 /*
