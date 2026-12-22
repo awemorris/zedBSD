@@ -375,6 +375,21 @@ struct inode {
 	 * bits clears it under i_io_lock, as a write-back reads it.
 	 */
 	atomic_uint_t i_mapped_store;
+
+	/*
+	 * What a permission check knows about the inode's access ACL.  Bit 0
+	 * set means the filesystem has reported that the inode has none, so
+	 * that a check judges by the mode bits alone and does not read the
+	 * attribute again; the bits above it count the changes to the
+	 * inode's extended attributes.  A check that found no ACL sets bit 0
+	 * only if no change was counted since it began to look, and every
+	 * attribute change clears bit 0 as it counts itself, so a check can
+	 * never keep a stale "none" past an ACL being stored.  Kept with
+	 * atomic operations and no lock.  A filesystem whose attributes can
+	 * change other than through inode_setxattr and inode_removexattr
+	 * must call inode_xattr_changed when they do.
+	 */
+	atomic_uint_t i_acl_state;
 	struct mutex i_lock;
 	nlink_t i_linkcount;
 	mode_t i_mode;
@@ -689,6 +704,22 @@ int
 inode_removexattr(
 	struct inode *inode,
 	const char *name);
+
+/*
+ * The bit of i_acl_state that says the inode has no access ACL, and the
+ * step one attribute change adds to the count above it.
+ */
+#define INODE_ACL_ABSENT	1U
+#define INODE_ACL_CHANGE	2U
+
+/*
+ * Notes a change to an inode's extended attributes, which forgets that
+ * the inode had no access ACL.  inode_setxattr and inode_removexattr call
+ * it after every attempt, whether or not it succeeded.
+ */
+void
+inode_xattr_changed(
+	struct inode *inode);
 
 int
 inode_sync(

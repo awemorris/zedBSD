@@ -8,10 +8,12 @@
 /*
  * Runs the kernel's pathname buffers on the host.
  *
- * It checks that a buffer can hold the longest pathname, that giving a
- * buffer back frees exactly that buffer, that a short heap makes the take
- * fail instead of returning a bad buffer, and that giving back nothing
- * frees nothing.  The heap is replaced by a counting stand-in.
+ * It checks that a buffer can hold the longest pathname, that a buffer
+ * given back is kept and handed out again without the heap, that the
+ * buffers given back beyond what is kept go back to the heap, that a short
+ * heap makes the take fail instead of returning a bad buffer once nothing
+ * is kept, and that giving back nothing frees nothing.  The heap and the
+ * spinlock are replaced by stand-ins.
  *
  * Build and run from the top of the tree:
  *   cc -std=c99 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined \
@@ -25,6 +27,7 @@
 #include <string.h>
 
 #include "kern/path-buffer.h"
+#include "kern/lock.h"
 
 /*
  * The number of checks that held.
@@ -71,9 +74,19 @@ void
 kern_free(
 	void *pointer);
 
+/*
+ * How deep the stand-in spinlock is held: the take and the give-back must
+ * leave it as they found it.
+ */
+static int test_lock_depth;
+
+/* The most buffers a check takes at once, more than the cache keeps. */
+#define TEST_MANY	64U
+
 static void test_expect(int condition, const char *what);
 static void test_take_and_fill(void);
-static void test_give_back(void);
+static void test_reuse(void);
+static void test_overflow(void);
 static void test_short_heap(void);
 static void test_give_back_nothing(void);
 
@@ -86,7 +99,8 @@ main(
 {
 	/* Runs each group of checks. */
 	test_take_and_fill();
-	test_give_back();
+	test_reuse();
+	test_overflow();
 	test_short_heap();
 	test_give_back_nothing();
 
@@ -145,20 +159,46 @@ kern_free(
 	free(pointer);
 }
 
+/* Stands in for the kernel spinlock: counts how deep it is held. */
+unsigned long
+spin_lock_irqsave(
+	struct spinlock *lock)
+{
+	(void)lock;
+
+	/* Holds the lock one level deeper. */
+	test_lock_depth++;
+	return 0;
+}
+
+/* Stands in for the kernel spinlock: releases one level. */
+void
+spin_unlock_irqrestore(
+	struct spinlock *lock,
+	unsigned long enabled)
+{
+	(void)lock;
+	(void)enabled;
+
+	/* Releases one level. */
+	test_lock_depth--;
+}
+
 /* Checks that a taken buffer holds the longest pathname with its NUL. */
 static void
 test_take_and_fill(void)
 {
 	char *buffer;
 
-	/* Takes one buffer. */
+	/* Takes one buffer from an empty cache. */
 	test_malloc_count = 0U;
 	test_free_count = 0U;
 	test_heap_empty = 0;
 	buffer = kern_path_buffer_get();
 	test_expect(buffer != NULL, "a buffer is taken");
 	test_expect(test_last_size == KERN_PATH_BUFFER_BYTES, "a buffer is the promised size");
-	test_expect(test_malloc_count == 1U, "a take asks the heap once");
+	test_expect(test_malloc_count == 1U, "a take from an empty cache asks the heap once");
+	test_expect(test_lock_depth == 0, "a take leaves the lock released");
 	if (buffer == NULL)
 		return;
 
@@ -167,54 +207,107 @@ test_take_and_fill(void)
 	buffer[KERN_PATH_BUFFER_BYTES - 1U] = '\0';
 	test_expect(strlen(buffer) == KERN_PATH_BUFFER_BYTES - 1U, "a buffer holds the longest pathname");
 
-	/* Gives the buffer back. */
+	/* Gives the buffer back, which keeps it. */
 	kern_path_buffer_put(buffer);
+	test_expect(test_free_count == 0U, "a buffer given back is kept");
+	test_expect(test_lock_depth == 0, "a give-back leaves the lock released");
 }
 
-/* Checks that a give-back frees exactly one buffer. */
+/* Checks that a kept buffer is handed out again without the heap. */
 static void
-test_give_back(void)
+test_reuse(void)
 {
 	char *first;
 	char *second;
 
-	/* Takes two buffers. */
+	/* Takes a buffer, gives it back, and takes again. */
 	test_malloc_count = 0U;
 	test_free_count = 0U;
 	test_heap_empty = 0;
 	first = kern_path_buffer_get();
-	second = kern_path_buffer_get();
-	test_expect(first != NULL && second != NULL, "two buffers are taken");
-	test_expect(first != second, "two buffers are different");
-
-	/* Gives one back. */
 	kern_path_buffer_put(first);
-	test_expect(test_free_count == 1U, "a give-back frees one buffer");
+	second = kern_path_buffer_get();
+	test_expect(first != NULL && first == second, "the kept buffer is handed out again");
+	test_expect(test_malloc_count == 0U, "a kept buffer needs no heap");
 
-	/* Gives the other back. */
+	/* A second buffer held at once is a different one. */
+	first = kern_path_buffer_get();
+	test_expect(first != NULL && first != second, "two buffers held at once differ");
+
+	/* Gives both back. */
+	kern_path_buffer_put(first);
 	kern_path_buffer_put(second);
-	test_expect(test_free_count == 2U, "every taken buffer is freed");
-	test_expect(test_malloc_count == test_free_count, "takes and give-backs match");
+	test_expect(test_free_count == 0U, "both buffers are kept");
 }
 
-/* Checks that a short heap makes the take fail. */
+/* Checks that the buffers beyond what is kept go back to the heap. */
+static void
+test_overflow(void)
+{
+	char *buffers[TEST_MANY];
+	unsigned kept;
+	unsigned index;
+
+	/* Takes many buffers at once. */
+	test_malloc_count = 0U;
+	test_free_count = 0U;
+	test_heap_empty = 0;
+	for (index = 0; index < TEST_MANY; index++)
+		buffers[index] = kern_path_buffer_get();
+	test_expect(buffers[TEST_MANY - 1U] != NULL, "many buffers are taken");
+
+	/* Gives them all back; the cache keeps some and frees the rest. */
+	for (index = 0; index < TEST_MANY; index++)
+		kern_path_buffer_put(buffers[index]);
+	kept = TEST_MANY - test_free_count;
+	test_expect(kept >= 1U && kept < TEST_MANY, "some buffers are kept and the rest freed");
+	/* The two buffers the check before left kept were taken without the heap. */
+	test_expect(test_malloc_count + 2U == test_free_count + kept, "every buffer is either kept or freed");
+
+	/* Takes the kept ones without the heap, then the next from it. */
+	test_malloc_count = 0U;
+	for (index = 0; index < kept; index++)
+		buffers[index] = kern_path_buffer_get();
+	test_expect(test_malloc_count == 0U, "the kept buffers need no heap");
+	buffers[kept] = kern_path_buffer_get();
+	test_expect(test_malloc_count == 1U, "a take past the kept buffers asks the heap");
+
+	/* Gives them back. */
+	for (index = 0; index <= kept; index++)
+		kern_path_buffer_put(buffers[index]);
+	test_expect(test_lock_depth == 0, "the lock is released after many takes");
+}
+
+/* Checks that a short heap makes the take fail once nothing is kept. */
 static void
 test_short_heap(void)
 {
+	char *buffers[TEST_MANY];
 	char *buffer;
+	unsigned count;
+	unsigned index;
 
-	/* Takes from a heap with no room. */
-	test_malloc_count = 0U;
-	test_free_count = 0U;
+	/* Empties the cache while the heap has no room. */
 	test_heap_empty = 1;
-	buffer = kern_path_buffer_get();
-	test_expect(buffer == NULL, "a short heap gives no buffer");
+	count = 0U;
+	for (;;) {
+		buffer = kern_path_buffer_get();
+		if (buffer == NULL || count == TEST_MANY)
+			break;
+		buffers[count] = buffer;
+		count++;
+	}
+	test_expect(buffer == NULL, "a short heap gives no buffer once the cache is empty");
 
 	/* A heap with room again gives a buffer. */
 	test_heap_empty = 0;
 	buffer = kern_path_buffer_get();
 	test_expect(buffer != NULL, "a heap with room gives a buffer again");
 	kern_path_buffer_put(buffer);
+
+	/* Gives the emptied buffers back. */
+	for (index = 0; index < count; index++)
+		kern_path_buffer_put(buffers[index]);
 }
 
 /* Checks that giving back nothing frees nothing. */
@@ -225,4 +318,5 @@ test_give_back_nothing(void)
 	test_free_count = 0U;
 	kern_path_buffer_put(NULL);
 	test_expect(test_free_count == 0U, "giving back nothing frees nothing");
+	test_expect(test_lock_depth == 0, "giving back nothing leaves the lock released");
 }
