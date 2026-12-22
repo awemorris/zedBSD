@@ -309,6 +309,7 @@ static void shell_field(void *context, struct browser_view *view, int error, con
 static void shell_authenticate(void *context, struct browser_view *view, const struct browser_authenticator_request *request);
 static void shell_touch_round(struct shell_state *state);
 static int shell_wheel(struct shell_state *state, const struct shell_event *event, uint32_t modifiers);
+static void shell_wheel_hand(struct shell_state *state);
 static void shell_touch_page(struct shell_state *state, const struct shell_touch_page *made);
 static int shell_open_failure(struct shell_state *state, const char *location, int failure);
 static int shell_failure_shown(const struct shell_state *state);
@@ -1326,12 +1327,14 @@ shell_wheel(
 	double largest_y;
 	int error;
 
-	/* A turn that is not a vertical one, one with a key held (a zoom, say), a page that does not scroll, or a question open: the view's. */
+	/* A turn that is not a vertical one, one with a key held (a zoom, say), a page that does not scroll, or a question open: the view's, after the turns before it. */
 	largest_y = 0.0;
 	error = browser_view_scroll_range(state->view, &largest_x, &largest_y);
 	if (error != 0)
 		largest_y = 0.0;
 	if (event->scroll == 0 || modifiers != 0U || largest_y <= 0.0 || state->prompt.shown) {
+		shell_touch_wheel_break(&state->touch);
+		shell_wheel_hand(state);
 		error = browser_view_wheel(state->view, (float)event->x, (float)event->y, (float)event->scroll_x, (float)event->scroll, modifiers);
 		return error;
 	}
@@ -1340,6 +1343,32 @@ shell_wheel(
 	shell_touch_wheel(&state->touch, (double)event->scroll_x, (double)event->scroll, (float)event->x, (float)event->y, shell_touch_clock());
 	state->touch_due = 0;
 	return 0;
+}
+
+/*
+ * Tells the page of the wheel it was scrolled for, and gives the view the
+ * turns it is to scroll itself (the wheel's gesture takes only turns with no
+ * key held).
+ */
+static void
+shell_wheel_hand(
+	struct shell_state *state)
+{
+	float x;
+	float y;
+	double dx;
+	double dy;
+	int error;
+
+	if (shell_touch_wheel_notify(&state->touch, &x, &y, &dx, &dy))
+		(void)browser_view_wheel_notify(state->view, x, y, (float)dx, (float)dy, 0U);
+	if (shell_touch_wheel_engine(&state->touch, &x, &y, &dx, &dy)) {
+		error = browser_view_wheel(state->view, x, y, (float)dx, (float)dy, 0U);
+		if (error != 0) {
+			printf("ZBROWSER ERROR input error=%s\n", wb_os_error_text(error));
+			fflush(stdout);
+		}
+	}
 }
 
 /* Gives one input of the window to the view: the pointer, the wheel, a key, or the keyboard's focus. */
@@ -2432,8 +2461,6 @@ shell_touch_round(
 	uint32_t gesture;
 	double dx;
 	double dy;
-	float wheel_x;
-	float wheel_y;
 	const struct shell_touch_event *input;
 	double largest_x;
 	double largest_y;
@@ -2502,15 +2529,7 @@ shell_touch_round(
 	}
 
 	/* The page is told of the wheel it was scrolled for, and the view takes the turns it is to scroll itself. */
-	if (shell_touch_wheel_notify(&state->touch, &wheel_x, &wheel_y, &dx, &dy))
-		(void)browser_view_wheel_notify(state->view, wheel_x, wheel_y, (float)dx, (float)dy, modifiers);
-	if (shell_touch_wheel_engine(&state->touch, &wheel_x, &wheel_y, &dx, &dy)) {
-		error = browser_view_wheel(state->view, wheel_x, wheel_y, (float)dx, (float)dy, modifiers);
-		if (error != 0) {
-			printf("ZBROWSER ERROR input error=%s\n", wb_os_error_text(error));
-			fflush(stdout);
-		}
-	}
+	shell_wheel_hand(state);
 
 	/* The view is given the distance an inner scroller moved (a gesture's last move before its end), told of a gesture that ended, and asked which scroller a new one moves (a touch pad's from the pointer). */
 	if (shell_touch_inner(&state->touch, &gesture, &dx, &dy))

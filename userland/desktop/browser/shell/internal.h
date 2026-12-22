@@ -186,7 +186,7 @@ struct shell_window {
 	int pointer_x;
 	int pointer_y;
 
-	/* What the wheel's turns left over from whole units (in units, a fraction of one: a sign of its own). */
+	/* What the wheel's turns left over from whole pixels of the page (a fraction of one, with a sign of its own). */
 	double scroll_rest;
 	double scroll_rest_x;
 

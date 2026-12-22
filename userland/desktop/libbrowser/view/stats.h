@@ -58,7 +58,7 @@ struct view_stats {
 	int64_t input_present_count;
 	int64_t input_present_max_us;
 	uint32_t input_present_buckets[VIEW_STATS_BUCKETS];
-	/* The same for a placed scroll: from its placement by the program to the present that shows it. */
+	/* The same for a placed scroll: from the latest placement by the program a drawn frame shows to the present that shows it. */
 	int64_t place_present_count;
 	int64_t place_present_max_us;
 	uint32_t place_present_buckets[VIEW_STATS_BUCKETS];

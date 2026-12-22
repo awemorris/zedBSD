@@ -31,7 +31,10 @@
  * itself takes it and its scripts cannot stop it (the wheel's gesture:
  * shell_touch_wheel): the page's scroll is placed at once and the page is
  * told of the wheel afterwards; over an inner scroller, or where a script may
- * stop the wheel, the wheel goes to the view as it was turned.
+ * stop the wheel, the wheel goes to the view as it was turned.  Turns placed
+ * before the view answered (it was slow, or it said so for the page there a
+ * moment ago) are taken back and given to the view when its answer, within
+ * a while, is not the page's scroll.
  *
  * Nothing here speaks Wayland or the view: the window queues the wl_touch
  * events, the main loop hands them here with the page's scroll and range
@@ -71,6 +74,15 @@
 #define SHELL_TOUCH_WHEEL_GAP_US	300000ULL
 #define SHELL_TOUCH_WHEEL_MOVE		8.0f
 #define SHELL_TOUCH_WHEEL_CACHE_US	5000000ULL
+
+/*
+ * How long the turns wait for the view's answer when it said a moment ago
+ * that the page there scrolls (SHELL_TOUCH_ANSWER_WAIT_US otherwise), and
+ * how long after the question its answer may still take back the turns
+ * placed before it (microseconds; a later one is not waited for).
+ */
+#define SHELL_TOUCH_WHEEL_CACHE_WAIT_US	40000ULL
+#define SHELL_TOUCH_WHEEL_UNDO_US	2000000ULL
 
 /*
  * A touch pad's two fingers (ws090-p019): a move of the scroll (y as a
@@ -294,15 +306,23 @@ struct shell_touch {
 	double inner_dy;
 
 	/*
-	 * The mouse wheel's gesture (SHELL_TOUCH_WHEEL_*): its number for the view, where it began (x, y) and its
-	 * page, and where and when the last turn came.  A turn not yet taken in (in_*: its distances, its place and its time)
-	 * waits for the next round; the turns held while the view is asked add up in held_*.  What the gesture
-	 * made for the view and the main loop has not taken: the notice of the turns it scrolled for (notify_*) and
-	 * the turns for the view to scroll (engine_*), each at the latest place.  The view's last answer that the page
-	 * scrolls (cache_*: its page, place and time) lets the next gesture there place at once.
+	 * The mouse wheel's gesture (SHELL_TOUCH_WHEEL_*), where it began (x, y) and its page, and where and when
+	 * the last turn came.  The question for the view it made and has no answer for (asked: its number, 0 for
+	 * none; asked_us: when; wait_us: how long the turns wait for it), which may outlast the gesture; the turns
+	 * placed before that answer (placed_*), which the page is not told of yet, and how far they moved the
+	 * page's scroll (moved).  A turn not yet taken in (in_*: its distances, its place and its time) waits for
+	 * the next round; the turns held while the view is asked add up in held_*.  What the gesture made for the
+	 * view and the main loop has not taken: the notice of the turns it scrolled for (notify_*) and the turns
+	 * for the view to scroll (engine_*), each at the latest place.  The view's last answer that the page
+	 * scrolls (cache_*: its page, place and time) lets the next gesture there wait less.
 	 */
 	int wheel_state;
-	uint32_t wheel_gesture;
+	uint32_t wheel_asked;
+	uint64_t wheel_asked_us;
+	uint64_t wheel_wait_us;
+	double wheel_placed_dx;
+	double wheel_placed_dy;
+	double wheel_moved;
 	unsigned long wheel_token;
 	float wheel_x;
 	float wheel_y;
@@ -359,5 +379,6 @@ uint32_t shell_touch_ended(struct shell_touch *touch);
 void shell_touch_wheel(struct shell_touch *touch, double dx, double dy, float x, float y, uint64_t now);
 int shell_touch_wheel_notify(struct shell_touch *touch, float *x, float *y, double *dx, double *dy);
 int shell_touch_wheel_engine(struct shell_touch *touch, float *x, float *y, double *dx, double *dy);
+void shell_touch_wheel_break(struct shell_touch *touch);
 
 #endif

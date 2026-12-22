@@ -905,31 +905,25 @@ bind_listeners_find_handler(
 }
 
 /*
- * Tells whether a list of listeners has one for a wheel that may cancel it:
- * a wheel or mousewheel listener that is not passive, or for a root (the
- * document, the window, html and body, whose listeners are passive unless
- * they say otherwise) one that says passive false.
+ * Tells whether a list of listeners has one that may cancel a wheel: a wheel
+ * listener that is not passive (a handler whose text is not compiled yet is
+ * one).
  */
 static int
 event_wheel_cancels(
-	const struct bind_listeners *listeners,
-	int root)
+	const struct bind_listeners *listeners)
 {
 	const struct bind_listener *listener;
 	size_t index;
-	int wheel;
 
-	/* Each listener of a wheel type that is alive. */
+	/* Each wheel listener that is alive and not passive. */
 	for (index = 0; index < listeners->count; index++) {
 		listener = &listeners->items[index];
-		if (listener->inactive || listener->callback == VM_VALUE_NULL)
+		if (listener->inactive || listener->passive == 1)
 			continue;
-		wheel = vm_string_equal_ascii(listener->type, "wheel") || vm_string_equal_ascii(listener->type, "mousewheel");
-		if (!wheel)
+		if (listener->callback == VM_VALUE_NULL && !(listener->handler && listener->source != NULL))
 			continue;
-		if (root && listener->passive == 0)
-			return 1;
-		if (!root && listener->passive != 1)
+		if (vm_string_equal_ascii(listener->type, "wheel"))
 			return 1;
 	}
 
@@ -939,8 +933,9 @@ event_wheel_cancels(
 
 /*
  * Tells whether the page may cancel a wheel turned over a node: a listener
- * on its path (a shadow tree's host is on it) that is not passive, or one of
- * the roots that says passive false.
+ * on its path (a shadow tree's host is on it) or the window's that is not
+ * passive, or a handler content attribute on the path that is no listener
+ * yet (one of the roots' would be passive).
  */
 int
 bind_wheel_held(
@@ -950,17 +945,26 @@ bind_wheel_held(
 	struct bind_listeners *listeners;
 	struct dom_node *node;
 	struct dom_node *parent;
+	struct vm_string *type;
+	struct vm_string *name;
 	uint32_t length;
-	int root;
 	int status;
+
+	/* The type and its handler attribute's name. */
+	type = vm_atom_from_ascii(window->realm->heap, "wheel");
+	name = vm_atom_from_ascii(window->realm->heap, "onwheel");
 
 	/* The node and its ancestors, nearest first, up to the document. */
 	node = target;
 	for (length = 0; node != NULL && length < EVENT_PATH_MAX; length++) {
-		root = node->type == DOM_DOCUMENT || dom_element_is(node, DOM_NS_HTML, DOM_TAG_HTML) || dom_element_is(node, DOM_NS_HTML, DOM_TAG_BODY);
 		listeners = NULL;
 		status = bind_node_listeners(node, 0, &listeners);
-		if (status == 0 && listeners != NULL && event_wheel_cancels(listeners, root))
+		if (status != 0)
+			listeners = NULL;
+		if (listeners != NULL && event_wheel_cancels(listeners))
+			return 1;
+		if (type != NULL && name != NULL && !bind_node_default_passive(node, type) &&
+		    bind_handler_attribute_pending(node, listeners, type, name))
 			return 1;
 		parent = dom_event_parent(node, target, 1);
 		if (parent == NULL)
@@ -970,12 +974,59 @@ bind_wheel_held(
 
 	/* Above the document is the window. */
 	if (node != NULL && node->type == DOM_DOCUMENT && window->listeners != NULL) {
-		if (event_wheel_cancels((const struct bind_listeners *)window->listeners, 1))
+		if (event_wheel_cancels((const struct bind_listeners *)window->listeners))
 			return 1;
 	}
 
 	/* Nothing can cancel it. */
 	return 0;
+}
+
+/*
+ * Tells whether a listener of a type on a node is passive when it does not
+ * say (the DOM's default passive value): a touchstart, touchmove, wheel or
+ * mousewheel listener of a document, or of its document element or body.
+ */
+int
+bind_node_default_passive(
+	const struct dom_node *node,
+	const struct vm_string *type)
+{
+	const struct dom_node *parent;
+	int body;
+
+	/* Only the types that may block a scroll. */
+	if (!vm_string_equal_ascii(type, "wheel") && !vm_string_equal_ascii(type, "mousewheel") &&
+	    !vm_string_equal_ascii(type, "touchstart") && !vm_string_equal_ascii(type, "touchmove"))
+		return 0;
+
+	/* A document, its document element, or the body (or frameset) of an HTML document element. */
+	if (node == NULL)
+		return 0;
+	if (node->type == DOM_DOCUMENT)
+		return 1;
+	if (node->type != DOM_ELEMENT)
+		return 0;
+	parent = node->parent;
+	if (parent == NULL)
+		return 0;
+	if (parent->type == DOM_DOCUMENT)
+		return 1;
+	body = dom_element_is(node, DOM_NS_HTML, DOM_TAG_BODY) || dom_element_is(node, DOM_NS_HTML, DOM_TAG_FRAMESET);
+	return body && dom_element_is(parent, DOM_NS_HTML, DOM_TAG_HTML) && parent->parent != NULL && parent->parent->type == DOM_DOCUMENT;
+}
+
+/* The same for a target of the window's realm: the window's own listeners of those types are passive too. */
+int
+bind_default_passive(
+	struct bind_window *window,
+	vm_value target,
+	const struct vm_string *type)
+{
+	if (target == vm_value_cell(window->realm->global))
+		return vm_string_equal_ascii(type, "wheel") || vm_string_equal_ascii(type, "mousewheel") ||
+		    vm_string_equal_ascii(type, "touchstart") || vm_string_equal_ascii(type, "touchmove");
+	return bind_node_default_passive(bind_node_of(target), type);
 }
 
 /*
@@ -1891,6 +1942,8 @@ event_add_listener(
 	listener.source = NULL;
 	listener.inactive = 0;
 	listener.passive = passive;
+	if (passive < 0)
+		listener.passive = bind_default_passive(window, target, type);
 	listener.generation = window->document->generation;
 	listener.incumbent = vm_incumbent_realm(realm->heap);
 	status = bind_listeners_add(realm->heap, listeners, &listener, listeners->count);

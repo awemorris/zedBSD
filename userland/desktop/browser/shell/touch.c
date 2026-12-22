@@ -24,6 +24,9 @@
 /* How often the scroll is set while fingers are down or the page glides, in milliseconds. */
 #define TOUCH_TICK_MS		16
 
+/* How often the wheel's gesture looks for the view's answer while the page's scroll is placed without it, in milliseconds. */
+#define TOUCH_WHEEL_POLL_MS	48
+
 /* The oldest a wl_touch time may be and still be taken (older is another clock), in milliseconds. */
 #define TOUCH_TIME_BEHIND	2000U
 
@@ -46,9 +49,13 @@ static void touch_use_target(struct shell_touch *touch);
 static void touch_leave_inner(struct shell_touch *touch);
 static int touch_tick_fingers(struct shell_touch *touch, uint64_t now);
 static void touch_wheel_run(struct shell_touch *touch, uint64_t now);
+static int touch_wheel_open(const struct shell_touch *touch);
 static int touch_wheel_blocked(const struct shell_touch *touch);
 static void touch_wheel_begin(struct shell_touch *touch, uint64_t now);
 static void touch_wheel_end(struct shell_touch *touch);
+static void touch_wheel_let_go(struct shell_touch *touch);
+static void touch_wheel_confirm(struct shell_touch *touch);
+static void touch_wheel_take_back(struct shell_touch *touch);
 static void touch_wheel_flush(struct shell_touch *touch);
 static void touch_wheel_answer(struct shell_touch *touch, int kind);
 static int touch_wheel_due(const struct shell_touch *touch, uint64_t now);
@@ -1274,8 +1281,8 @@ shell_touch_target(
 	if (touch->target != SHELL_TOUCH_TARGET_ASKING || gesture != touch->scroll_gesture)
 		return;
 
-	/* The wheel's gesture is the one asked: its answer is its own. */
-	if (touch->wheel_state != SHELL_TOUCH_WHEEL_NONE && gesture == touch->wheel_gesture) {
+	/* The wheel's question is the one asked: its answer is its own. */
+	if (touch->wheel_asked != 0U && gesture == touch->wheel_asked) {
 		touch_wheel_answer(touch, kind);
 		return;
 	}
@@ -1505,6 +1512,47 @@ shell_touch_wheel_engine(
 	return 1;
 }
 
+/*
+ * Ends the wheel's gesture now, before a turn that goes to the view another
+ * way (one with a key held, or a sideways one): the turns not handed on yet
+ * go where the gesture sends them (the view's, while it still asks), so that
+ * the view gets them before that turn.
+ */
+void
+shell_touch_wheel_break(
+	struct shell_touch *touch)
+{
+	/* Turns not taken in yet are the view's, in their order with the turn after them (the main loop places nothing before that turn). */
+	if (touch->wheel_in) {
+		if (touch->wheel_state == SHELL_TOUCH_WHEEL_NONE) {
+			touch->wheel_held_dx = 0.0;
+			touch->wheel_held_dy = 0.0;
+		}
+		if (touch->wheel_state != SHELL_TOUCH_WHEEL_ASKING)
+			touch->wheel_state = SHELL_TOUCH_WHEEL_ENGINE;
+		touch->wheel_held_dx += touch->wheel_in_dx;
+		touch->wheel_held_dy += touch->wheel_in_dy;
+		touch->wheel_last_x = touch->wheel_in_x;
+		touch->wheel_last_y = touch->wheel_in_y;
+		touch->wheel_last_us = touch->wheel_in_us;
+		touch->wheel_in_dx = 0.0;
+		touch->wheel_in_dy = 0.0;
+		touch->wheel_in = 0;
+	}
+
+	/* The gesture ends with them. */
+	if (touch->wheel_state != SHELL_TOUCH_WHEEL_NONE)
+		touch_wheel_end(touch);
+}
+
+/* Tells whether the wheel's question is still the one the view is asked. */
+static int
+touch_wheel_open(
+	const struct shell_touch *touch)
+{
+	return touch->wheel_asked != 0U && touch->target == SHELL_TOUCH_TARGET_ASKING && touch->scroll_gesture == touch->wheel_asked;
+}
+
 /* Tells whether the fingers (or a question for them) have the scroller, so that the wheel is the view's. */
 static int
 touch_wheel_blocked(
@@ -1516,15 +1564,17 @@ touch_wheel_blocked(
 		return 1;
 	if (kl_scroller_axis_holding(touch->scroller))
 		return 1;
-	if (touch->target != SHELL_TOUCH_TARGET_PAGE || touch->inner_bounds)
+	if ((touch->target != SHELL_TOUCH_TARGET_PAGE && !touch_wheel_open(touch)) || touch->inner_bounds)
 		return 1;
 	return 0;
 }
 
 /*
- * Moves the wheel's gesture on to a round: ends it when the turn that came
- * (or none, for long enough) is of another gesture, begins one for a turn
- * that came, and hands the turns to where the gesture's state sends them.
+ * Moves the wheel's gesture on to a round: settles its question (another
+ * gesture's took over, the page went, or the view did not answer for too
+ * long), ends the gesture when the turn that came (or none, for long enough)
+ * is of another gesture, begins one for a turn that came, and hands the
+ * turns to where the gesture's state sends them.
  */
 static void
 touch_wheel_run(
@@ -1533,6 +1583,25 @@ touch_wheel_run(
 {
 	float moved_x;
 	float moved_y;
+
+	/* The question: the page keeps the turns placed for one that is over; those of a page that went are dropped. */
+	if (touch->wheel_asked != 0U) {
+		if (!touch_wheel_open(touch)) {
+			touch->wheel_asked = 0U;
+			touch_wheel_confirm(touch);
+			if (touch->wheel_state == SHELL_TOUCH_WHEEL_ASKING)
+				touch->wheel_state = SHELL_TOUCH_WHEEL_ENGINE;
+		} else if (touch->wheel_token != touch->token) {
+			touch->wheel_placed_dx = 0.0;
+			touch->wheel_placed_dy = 0.0;
+			touch->wheel_moved = 0.0;
+			touch_wheel_let_go(touch);
+		} else if (now > touch->wheel_asked_us && now - touch->wheel_asked_us > SHELL_TOUCH_WHEEL_UNDO_US) {
+			printf("ZBROWSER TOUCH wheel unanswered gesture=%u\n", (unsigned)touch->wheel_asked);
+			fflush(stdout);
+			touch_wheel_let_go(touch);
+		}
+	}
 
 	/* Nothing in the gesture, and nothing came. */
 	if (touch->wheel_state == SHELL_TOUCH_WHEEL_NONE && !touch->wheel_in)
@@ -1575,9 +1644,12 @@ touch_wheel_run(
 		touch->wheel_in = 0;
 	}
 
-	/* An answer that did not come in time is the page's scroll. */
-	if (touch->wheel_state == SHELL_TOUCH_WHEEL_ASKING && touch_target_ready(touch, now))
+	/* An answer that did not come in time: the page's scroll is placed (the question stays, and its answer may take the turns back). */
+	if (touch->wheel_state == SHELL_TOUCH_WHEEL_ASKING && now > touch->wheel_asked_us && now - touch->wheel_asked_us > touch->wheel_wait_us) {
+		printf("ZBROWSER TOUCH wheel late gesture=%u\n", (unsigned)touch->wheel_asked);
+		fflush(stdout);
 		touch->wheel_state = SHELL_TOUCH_WHEEL_PLACE;
+	}
 
 	/* The turns go where the state sends them. */
 	touch_wheel_flush(touch);
@@ -1585,9 +1657,9 @@ touch_wheel_run(
 
 /*
  * Begins the wheel's gesture at the first turn: the view is asked which
- * scroller the wheel moves (the turns wait for the answer, unless the view
- * said so for the page a moment ago, here), and a wheel the fingers' gesture
- * is in the way of is the view's.
+ * scroller the wheel moves (the turns wait for the answer, less long when the
+ * view said so for the page a moment ago, here), and a wheel the fingers'
+ * gesture is in the way of is the view's.
  */
 static void
 touch_wheel_begin(
@@ -1597,6 +1669,10 @@ touch_wheel_begin(
 	float moved_x;
 	float moved_y;
 	int cached;
+
+	/* An earlier gesture's question still open is let go: the page keeps the turns placed for it. */
+	if (touch->wheel_asked != 0U)
+		touch_wheel_let_go(touch);
 
 	/* Where it began and on what page. */
 	touch->wheel_x = touch->wheel_in_x;
@@ -1611,11 +1687,10 @@ touch_wheel_begin(
 	/* The fingers have the scroller, or the page does not scroll: the view has the turns. */
 	if (touch_wheel_blocked(touch) || touch->largest <= 0.0) {
 		touch->wheel_state = SHELL_TOUCH_WHEEL_ENGINE;
-		touch->wheel_gesture = 0U;
 		return;
 	}
 
-	/* An answer for the page's scroll a moment ago, near here on this page, holds. */
+	/* An answer for the page's scroll a moment ago, near here on this page, shortens the wait. */
 	cached = 0;
 	if (touch->wheel_cache && touch->wheel_cache_token == touch->token && now >= touch->wheel_cache_us &&
 	    now - touch->wheel_cache_us <= SHELL_TOUCH_WHEEL_CACHE_US) {
@@ -1629,33 +1704,111 @@ touch_wheel_begin(
 			cached = 1;
 	}
 
-	/* The view is asked (also then: its answer keeps the answer's place, or takes the wheel from the page's scroll). */
+	/* The view is asked. */
 	touch_ask(touch, 0, touch->wheel_in_x, touch->wheel_in_y, 0.0, touch->wheel_in_dy, now);
-	touch->wheel_gesture = touch->scroll_gesture;
-	touch->wheel_state = cached ? SHELL_TOUCH_WHEEL_PLACE : SHELL_TOUCH_WHEEL_ASKING;
+	touch->wheel_asked = touch->scroll_gesture;
+	touch->wheel_asked_us = now;
+	touch->wheel_wait_us = cached ? SHELL_TOUCH_WHEEL_CACHE_WAIT_US : SHELL_TOUCH_ANSWER_WAIT_US;
+	touch->wheel_state = SHELL_TOUCH_WHEEL_ASKING;
 }
 
 /*
- * Ends the wheel's gesture: a question the view has not answered is let go,
- * and turns held for its answer go to the view.
+ * Ends the wheel's gesture: turns held for the view's answer go to the view
+ * (and the question with them); a question for turns placed stays, as its
+ * answer may still take them back.
  */
 static void
 touch_wheel_end(
 	struct shell_touch *touch)
 {
-	if (touch->target == SHELL_TOUCH_TARGET_ASKING && touch->scroll_gesture != 0U && touch->scroll_gesture == touch->wheel_gesture) {
+	if (touch->wheel_state == SHELL_TOUCH_WHEEL_ASKING) {
+		touch->wheel_state = SHELL_TOUCH_WHEEL_ENGINE;
+		touch_wheel_let_go(touch);
+	}
+	touch_wheel_flush(touch);
+	touch->wheel_state = SHELL_TOUCH_WHEEL_NONE;
+}
+
+/* Lets the wheel's question go unanswered: the view is told it is over (when it still is asked), and the page keeps the turns placed for it. */
+static void
+touch_wheel_let_go(
+	struct shell_touch *touch)
+{
+	if (touch_wheel_open(touch)) {
 		touch->target = SHELL_TOUCH_TARGET_PAGE;
 		touch->ended = touch->scroll_gesture;
 		touch->scroll_gesture = 0U;
 	}
-	if (touch->wheel_state == SHELL_TOUCH_WHEEL_ASKING)
-		touch->wheel_state = SHELL_TOUCH_WHEEL_ENGINE;
-	touch_wheel_flush(touch);
-	touch->wheel_state = SHELL_TOUCH_WHEEL_NONE;
-	touch->wheel_gesture = 0U;
+	touch->wheel_asked = 0U;
+	touch_wheel_confirm(touch);
 }
 
-/* Hands the turns held to where the gesture's state sends them: the page's scroll (and a notice for the page), or the view. */
+/* The turns placed before the view's answer are the page's: it is told of them. */
+static void
+touch_wheel_confirm(
+	struct shell_touch *touch)
+{
+	if (touch->wheel_placed_dx != 0.0 || touch->wheel_placed_dy != 0.0) {
+		touch->wheel_notify = 1;
+		touch->wheel_notify_x = touch->wheel_last_x;
+		touch->wheel_notify_y = touch->wheel_last_y;
+		touch->wheel_notify_dx += touch->wheel_placed_dx;
+		touch->wheel_notify_dy += touch->wheel_placed_dy;
+	}
+	touch->wheel_placed_dx = 0.0;
+	touch->wheel_placed_dy = 0.0;
+	touch->wheel_moved = 0.0;
+}
+
+/*
+ * The turns placed before the view's answer were not the page's scroll's:
+ * the page's scroll goes back by what they moved it, and the view has them.
+ * While fingers hold the scroller, the page keeps them instead.
+ */
+static void
+touch_wheel_take_back(
+	struct shell_touch *touch)
+{
+	double scroll;
+
+	if (touch->wheel_placed_dx == 0.0 && touch->wheel_placed_dy == 0.0)
+		return;
+	if (touch->scroller == NULL || touch->followed > 0U || touch->pressed || kl_scroller_axis_holding(touch->scroller) || touch->inner_bounds) {
+		touch_wheel_confirm(touch);
+		return;
+	}
+
+	/* The page's scroll as it was before them, inside the document. */
+	scroll = touch->scroll - touch->wheel_moved;
+	if (scroll < 0.0)
+		scroll = 0.0;
+	if (scroll > touch->largest)
+		scroll = touch->largest;
+	touch->moving = 0;
+	touch->scroll = scroll;
+	touch->overscroll = 0.0;
+	touch->changed = 1;
+	kl_scroller_set_position(touch->scroller, 0.0, scroll);
+	printf("ZBROWSER TOUCH wheel back=%.0f scroll=%.0f\n", touch->wheel_moved, scroll);
+	fflush(stdout);
+
+	/* The view scrolls by them, or the page stops them. */
+	touch->wheel_engine = 1;
+	touch->wheel_engine_x = touch->wheel_last_x;
+	touch->wheel_engine_y = touch->wheel_last_y;
+	touch->wheel_engine_dx += touch->wheel_placed_dx;
+	touch->wheel_engine_dy += touch->wheel_placed_dy;
+	touch->wheel_placed_dx = 0.0;
+	touch->wheel_placed_dy = 0.0;
+	touch->wheel_moved = 0.0;
+}
+
+/*
+ * Hands the turns held to where the gesture's state sends them: the page's
+ * scroll (and a notice for the page, once the view's answer says it is the
+ * page's), or the view.  Fingers that took the scroller give the rest of the
+ * gesture to the view.
+ */
 static void
 touch_wheel_flush(
 	struct shell_touch *touch)
@@ -1664,6 +1817,8 @@ touch_wheel_flush(
 
 	if (touch->wheel_held_dx == 0.0 && touch->wheel_held_dy == 0.0)
 		return;
+	if (touch->wheel_state == SHELL_TOUCH_WHEEL_PLACE && touch_wheel_blocked(touch))
+		touch->wheel_state = SHELL_TOUCH_WHEEL_ENGINE;
 
 	if (touch->wheel_state == SHELL_TOUCH_WHEEL_PLACE) {
 		/* The scroller rests where the page is, and the page's scroll moves by the vertical distance, inside the document. */
@@ -1673,17 +1828,24 @@ touch_wheel_flush(
 		if (scroll > touch->largest)
 			scroll = touch->largest;
 		touch->moving = 0;
+		if (touch_wheel_open(touch))
+			touch->wheel_moved += scroll - touch->scroll;
 		touch->scroll = scroll;
 		touch->overscroll = 0.0;
 		touch->changed = 1;
 		kl_scroller_set_position(touch->scroller, 0.0, scroll);
 
-		/* The page is told of the turns afterwards. */
-		touch->wheel_notify = 1;
-		touch->wheel_notify_x = touch->wheel_last_x;
-		touch->wheel_notify_y = touch->wheel_last_y;
-		touch->wheel_notify_dx += touch->wheel_held_dx;
-		touch->wheel_notify_dy += touch->wheel_held_dy;
+		/* The page is told of the turns afterwards (once the view's answer is in). */
+		if (touch_wheel_open(touch)) {
+			touch->wheel_placed_dx += touch->wheel_held_dx;
+			touch->wheel_placed_dy += touch->wheel_held_dy;
+		} else {
+			touch->wheel_notify = 1;
+			touch->wheel_notify_x = touch->wheel_last_x;
+			touch->wheel_notify_y = touch->wheel_last_y;
+			touch->wheel_notify_dx += touch->wheel_held_dx;
+			touch->wheel_notify_dy += touch->wheel_held_dy;
+		}
 		touch->wheel_held_dx = 0.0;
 		touch->wheel_held_dy = 0.0;
 	} else if (touch->wheel_state == SHELL_TOUCH_WHEEL_ENGINE) {
@@ -1698,48 +1860,71 @@ touch_wheel_flush(
 }
 
 /*
- * The view's answer for the wheel's gesture: the page's scroll is placed here
- * (and the answer holds for the next gesture there), an inner scroller or a
- * page that may stop the wheel is the view's (the turns, those held too, go
- * to it).  The view is told the gesture is over: it needs it for the answer only.
+ * The view's answer for the wheel's question: the page's scroll is placed
+ * here (the turns placed are the page's, and the answer shortens the wait of
+ * the next gesture there), an inner scroller or a page that may stop the
+ * wheel is the view's (the turns, those held and those placed too, go to it).
+ * The view is told the gesture is over: it needs it for the answer only.
  */
 static void
 touch_wheel_answer(
 	struct shell_touch *touch,
 	int kind)
 {
+	uint32_t gesture;
+
+	gesture = touch->wheel_asked;
 	touch->target = SHELL_TOUCH_TARGET_PAGE;
 	touch->ended = touch->scroll_gesture;
 	touch->scroll_gesture = 0U;
+	touch->wheel_asked = 0U;
 	if (kind == SHELL_TOUCH_ANSWER_PAGE) {
 		touch->wheel_cache = 1;
 		touch->wheel_cache_token = touch->wheel_token;
 		touch->wheel_cache_x = touch->wheel_x;
 		touch->wheel_cache_y = touch->wheel_y;
 		touch->wheel_cache_us = shell_touch_clock();
-		touch->wheel_state = SHELL_TOUCH_WHEEL_PLACE;
+		touch_wheel_confirm(touch);
+		if (touch->wheel_state == SHELL_TOUCH_WHEEL_ASKING)
+			touch->wheel_state = SHELL_TOUCH_WHEEL_PLACE;
 	} else {
 		touch->wheel_cache = 0;
-		touch->wheel_state = SHELL_TOUCH_WHEEL_ENGINE;
+		touch_wheel_take_back(touch);
+		if (touch->wheel_state != SHELL_TOUCH_WHEEL_NONE)
+			touch->wheel_state = SHELL_TOUCH_WHEEL_ENGINE;
 	}
-	printf("ZBROWSER TOUCH wheel target=%s gesture=%u\n", kind == SHELL_TOUCH_ANSWER_PAGE ? "page" : "view", (unsigned)touch->wheel_gesture);
+	printf("ZBROWSER TOUCH wheel target=%s gesture=%u\n", kind == SHELL_TOUCH_ANSWER_PAGE ? "page" : "view", (unsigned)gesture);
 	fflush(stdout);
 }
 
-/* Reports in how many milliseconds the wheel's gesture needs a round (a wait for the view's answer, or its pause's end), or -1 when it is not on. */
+/*
+ * Reports in how many milliseconds the wheel's gesture needs a round (the
+ * turns' wait for the view's answer, a look for the answer that may take
+ * placed turns back, or its pause's end), or -1 when it is not on.
+ */
 static int
 touch_wheel_due(
 	const struct shell_touch *touch,
 	uint64_t now)
 {
 	uint64_t end;
+	int due;
+	int pause;
 
-	if (touch->wheel_state == SHELL_TOUCH_WHEEL_NONE)
+	if (touch->wheel_state == SHELL_TOUCH_WHEEL_NONE && touch->wheel_asked == 0U)
 		return -1;
-	if (touch->target == SHELL_TOUCH_TARGET_ASKING && touch->scroll_gesture != 0U && touch->scroll_gesture == touch->wheel_gesture)
+	if (touch->wheel_state == SHELL_TOUCH_WHEEL_ASKING)
 		return TOUCH_TICK_MS;
-	end = touch->wheel_last_us + SHELL_TOUCH_WHEEL_GAP_US;
-	if (end <= now)
-		return 0;
-	return (int)((end - now) / 1000U) + 1;
+	due = -1;
+	if (touch->wheel_asked != 0U)
+		due = TOUCH_WHEEL_POLL_MS;
+	if (touch->wheel_state != SHELL_TOUCH_WHEEL_NONE) {
+		end = touch->wheel_last_us + SHELL_TOUCH_WHEEL_GAP_US;
+		pause = 0;
+		if (end > now)
+			pause = (int)((end - now) / 1000U) + 1;
+		if (due < 0 || pause < due)
+			due = pause;
+	}
+	return due;
 }

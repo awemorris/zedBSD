@@ -1555,10 +1555,9 @@ view_front_drawn(
 	layout_unit drawn_scroll,
 	int64_t place_us)
 {
-	int64_t none;
-
 	struct view_front *front;
 	uint64_t drawn;
+	int64_t none;
 
 	/* A view of the caller's thread has no front, and no frame to wait for. */
 	front = view_front_of(view);
@@ -1568,7 +1567,7 @@ view_front_drawn(
 	/* The scroll drawn, also when the frame is drawn again at another (the drawing of a placement the view's thread has not run). */
 	portable_atomic_store(&front->drawn_scroll, drawn_scroll, PORTABLE_RELAXED);
 
-	/* A placement drawn waits for its present from when it was placed (the oldest one not presented yet). */
+	/* A placement drawn waits for its present from when the latest placement the frame shows was made (the first frame drawn since the last present keeps its time). */
 	none = 0;
 	if (place_us != 0)
 		(void)portable_atomic_compare_exchange(&front->drawn_place_us, &none, place_us, 0, PORTABLE_RELAXED, PORTABLE_RELAXED);
@@ -2938,7 +2937,6 @@ front_input_kind(
 	case FRONT_BUTTON:
 	case FRONT_LEAVE:
 	case FRONT_WHEEL:
-	case FRONT_WHEEL_NOTIFY:
 	case FRONT_TOUCH:
 	case FRONT_TOUCH_TAP:
 	case FRONT_SCROLL_GESTURE:
