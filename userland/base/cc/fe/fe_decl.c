@@ -3968,9 +3968,12 @@ apply_derive(
 	const struct fe_type *type;
 	struct fe_type *vla_node;
 	uint64_t value;
+	uint64_t size;
+	unsigned align;
 	int status;
 	int complete;
 	int has_flexible;
+	int is_vm;
 
 	/* A pointer takes its own qualifiers. */
 	if (derive->kind == FE_DERIVE_POINTER) {
@@ -4003,6 +4006,21 @@ apply_derive(
 		} else if (has_flexible != 0) {
 			zc_error(ctx->diag, &derive->loc, "an array cannot have elements of a type with a flexible array member");
 			base = ctx->basic[FE_TY_INT];
+		}
+
+		/*
+		 * The elements follow each other, so the size of an element has to be a
+		 * multiple of its alignment, which only the aligned attribute of a typedef
+		 * can break; GCC and clang refuse such an array too.
+		 */
+		if (complete != 0 && has_flexible == 0) {
+			is_vm = fe_type_is_variably_modified(base);
+			if (is_vm == 0) {
+				size = fe_type_size(ctx, base, &derive->loc);
+				align = fe_type_align(ctx, base);
+				if (size % align != 0)
+					zc_error(ctx->diag, &derive->loc, "the size of an array element is not a multiple of its alignment");
+			}
 		}
 
 		/* The size * is a variable length array of unspecified size (C99 6.7.5.2p4). */
@@ -4440,6 +4458,7 @@ declare(
 	struct fe_symbol *entity;
 	struct fe_symbol *visible;
 	struct fe_symbol **slot;
+	struct fe_attrs typedef_attrs;
 	struct zc_loc loc;
 	const char *name;
 	enum fe_symbol_kind kind;
@@ -4564,6 +4583,17 @@ declare(
 			if (status != 0)
 				is_vm = 0;
 		}
+
+		/*
+		 * The aligned attribute of a typedef sets the alignment of the type it
+		 * names, lower or higher than the natural one, as GCC and clang do; a
+		 * function type takes none, and a variably modified one keeps its own.
+		 */
+		typedef_attrs = spec->attrs;
+		merge_attrs(&typedef_attrs, &declarator->attrs);
+		if (typedef_attrs.aligned != 0 && is_vm == 0 &&
+		    type->kind != FE_TY_FUNCTION && type->kind != FE_TY_VOID)
+			type = fe_type_aligned(ctx, type, typedef_attrs.aligned);
 
 		if (existing != NULL) {
 			compatible = 0;

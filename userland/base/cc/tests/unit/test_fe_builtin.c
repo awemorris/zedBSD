@@ -1312,6 +1312,28 @@ test_builtin_gnu_extensions(void)
 
 	CHECK_U64(errors_of("x86_64", "void f(void) { int u __attribute__((aligned(32))); typedef char t[__alignof__(u) == 32 ? 1 : -1]; }\n", 0), 0);
 
+	/*
+	 * An object outside a function, and a static one inside, is placed at the alignment __alignof__ reports for it,
+	 * which is what GCC does: on i386, 8 for double, long long and their arrays, 4 for a structure that holds them.
+	 */
+	status = open_unit(&unit, "i386",
+	                   "struct D { char c; double d; };\n"
+	                   "double v = 1.0; long long w; double av[2]; struct D sd; static double s = 2.0;\n"
+	                   "double *ps = &s;\n"
+	                   "long long *f(void) { static long long t; return &t; }\n",
+	                   0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	CHECK(find_object(&unit, "v") != NULL && find_object(&unit, "v")->align == 8);
+	CHECK(find_object(&unit, "w") != NULL && find_object(&unit, "w")->align == 8);
+	CHECK(find_object(&unit, "av") != NULL && find_object(&unit, "av")->align == 8);
+	CHECK(find_object(&unit, "sd") != NULL && find_object(&unit, "sd")->align == 4);
+	CHECK(find_object(&unit, "s") != NULL && find_object(&unit, "s")->align == 8);
+	CHECK(find_object(&unit, "ps") != NULL && find_object(&unit, "ps")->align == 4);
+	fe_test_close(&unit);
+
 	/* In C17, _Alignof keeps the alignment of the ABI; the complex double is preferred as double, and _Alignas raises an object. */
 	CHECK_U64(errors_of_c17("i386",
 	                        "_Alignas(32) char y; _Complex double z;\n"
@@ -1334,7 +1356,7 @@ test_builtin_gnu_extensions(void)
 	CHECK_U64(errors_of("x86_64", "int f(void) { __thread int t = 0; return t; }\n", 0), 1);
 	CHECK_U64(errors_of("x86_64", "static __thread _Thread_local int t;\n", 0), 1);
 
-	/* A constructor is listed in .init_array, a destructor in .fini_array, with the priority in the name. */
+	/* A constructor is listed in .init_array, a destructor in .fini_array, with the priority in the name (none for the default 65535, as in GCC). */
 	status = open_unit(&unit, "x86_64",
 	                   "__attribute__((constructor)) static void c(void) { }\n"
 	                   "__attribute__((constructor(101))) void c1(void) { }\n"
@@ -1357,7 +1379,8 @@ test_builtin_gnu_extensions(void)
 
 	CHECK(find_listing(&unit, ".init_array.00101", "c1") != NULL);
 	CHECK(find_listing(&unit, ".fini_array", "d") != NULL);
-	CHECK(find_listing(&unit, ".fini_array.65535", "d1") != NULL);
+	CHECK(find_listing(&unit, ".fini_array", "d1") != NULL);
+	CHECK(find_listing(&unit, ".fini_array.65535", "d1") == NULL);
 	CHECK(find_listing(&unit, ".init_array", "u") == NULL);
 
 	/* The static function that only the list refers to is generated, and the one nothing refers to is not. */
@@ -1386,6 +1409,12 @@ test_builtin_gnu_extensions(void)
 	CHECK_U64(errors_of("x86_64", "void c2(void) __attribute__((destructor(101)));\n", FE_TEST_SYNTAX_ONLY), 0);
 	CHECK_U64(errors_of("x86_64", "void c3(void) __attribute__((constructor(65536)));\n", FE_TEST_SYNTAX_ONLY), 1);
 	CHECK_U64(warnings_of("x86_64", "void c4(void) __attribute__((__constructor__));\n", FE_TEST_SYNTAX_ONLY), 0);
+
+	/* The priorities 0 to 100 are kept for the implementation, which gets a warning as in GCC; 101 and up do not. */
+	CHECK_U64(warnings_of("x86_64", "void c5(void) __attribute__((constructor(100)));\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(warnings_of("x86_64", "void c6(void) __attribute__((destructor(0)));\n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(warnings_of("x86_64", "void c7(void) __attribute__((constructor(101), destructor(65535)));\n", FE_TEST_SYNTAX_ONLY), 0);
+	CHECK_U64(errors_of("x86_64", "void c8(void) __attribute__((constructor(5)));\n", FE_TEST_SYNTAX_ONLY), 0);
 
 	/* A function that is both keeps a priority for each, and the priority 0 is written as one like any other. */
 	status = open_unit(&unit, "x86_64",
