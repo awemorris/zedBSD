@@ -1610,6 +1610,10 @@ and
 .B "struct { char c; unsigned x : 8; char d; }"
 as the one byte at offset 1.
 This holds for a bit-field that is not packed too.
+Such a bit-field takes more loads and stores than one unit would, a store of
+x above being one of 2 bytes and one of 1, even when it is not
+.BR volatile ;
+GCC narrows the access in the same places.
 Where no such unit lies in those bytes
 .RB ( "unsigned b : 32"
 after
