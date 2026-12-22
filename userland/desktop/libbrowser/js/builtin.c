@@ -90,7 +90,8 @@ builtin_frame_hide(
 		key = vm_key_from_ascii(realm->heap, step);
 		if (key == VM_VALUE_EMPTY)
 			return;
-		found = vm_object_get_own_ordinary((struct vm_object *)vm_value_as_cell(value), key, &property);
+		/* A global object's value made later is made, so that the function found is the one script sees. */
+		found = vm_object_get_own((struct vm_object *)vm_value_as_cell(value), key, &property);
 		if (found <= 0 || (property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
 			return;
 		value = *property.value;

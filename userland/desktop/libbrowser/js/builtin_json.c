@@ -1194,7 +1194,7 @@ json_enumerable_keys(
 	vm_value object,
 	struct wb_vector *keys)
 {
-	struct vm_descriptor descriptor;
+	uint32_t attributes;
 	vm_value key;
 	size_t item;
 	size_t selected;
@@ -1218,12 +1218,12 @@ json_enumerable_keys(
 			continue;
 
 		/* A missing or nonenumerable own property contributes no name to this snapshot. */
-		status = vm_get_own_property(realm, (struct vm_object *)vm_value_as_cell(object), key, &descriptor, &found);
+		status = vm_get_own_attributes(realm, (struct vm_object *)vm_value_as_cell(object), key, &attributes, &found);
 		if (status != 0)
 			return status;
 		if (!found)
 			continue;
-		if ((descriptor.attributes & VM_PROPERTY_ENUMERABLE) == 0U)
+		if ((attributes & VM_PROPERTY_ENUMERABLE) == 0U)
 			continue;
 
 		/* Compaction replaces only entries whose descriptor has already been inspected. */
@@ -1750,7 +1750,7 @@ json_serialize_object(
 	vm_value object)
 {
 	struct wb_vector keys;
-	struct vm_descriptor descriptor;
+	uint32_t attributes;
 	size_t mark;
 	size_t selected;
 	size_t item;
@@ -1817,12 +1817,12 @@ json_serialize_object(
 				continue;
 
 			/* Symbols never invoke GetOwnProperty during string-key enumeration. */
-			status = vm_get_own_property(writer->realm, (struct vm_object *)vm_value_as_cell(object), key, &descriptor, &found);
+			status = vm_get_own_attributes(writer->realm, (struct vm_object *)vm_value_as_cell(object), key, &attributes, &found);
 			if (status != 0)
 				goto cleanup;
 			if (!found)
 				continue;
-			if ((descriptor.attributes & VM_PROPERTY_ENUMERABLE) == 0U)
+			if ((attributes & VM_PROPERTY_ENUMERABLE) == 0U)
 				continue;
 
 			/* Retain unvisited keys until classification ends, then expose only selected names. */

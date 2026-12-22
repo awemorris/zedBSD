@@ -316,7 +316,7 @@ object_assign(
 	vm_value *result)
 {
 	struct wb_vector keys;
-	struct vm_descriptor descriptor;
+	uint32_t attributes;
 	struct vm_cell *roots[3];
 	vm_value target;
 	vm_value source;
@@ -373,12 +373,12 @@ object_assign(
 		/* Each own enumerable property, read and set (strictly: a refusal throws). */
 		for (item = 0; status == 0 && item < keys.count; item++) {
 			key = *(vm_value *)wb_vector_at(&keys, item);
-			status = vm_get_own_property(realm, (struct vm_object *)vm_value_as_cell(source), key, &descriptor, &found);
+			status = vm_get_own_attributes(realm, (struct vm_object *)vm_value_as_cell(source), key, &attributes, &found);
 			if (status != 0)
 				break;
 
 			/* Absent or nonenumerable properties contribute no copied entry. */
-			if (!found || (descriptor.attributes & VM_PROPERTY_ENUMERABLE) == 0U)
+			if (!found || (attributes & VM_PROPERTY_ENUMERABLE) == 0U)
 				continue;
 			status = vm_get(realm, source, key, &value);
 			if (status == 0) {
@@ -1018,7 +1018,7 @@ object_has_own(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_descriptor descriptor;
+	uint32_t attributes;
 	struct vm_cell *object_root;
 	vm_value object;
 	vm_value key;
@@ -1039,8 +1039,8 @@ object_has_own(
 	if (status != 0)
 		goto cleanup;
 
-	/* Ask the actual internal own-property method without invoking its value getter. */
-	status = vm_get_own_property(realm, (struct vm_object *)vm_value_as_cell(object), key, &descriptor, &found);
+	/* Ask the actual internal own-property method without invoking its value getter or making a value made later. */
+	status = vm_get_own_attributes(realm, (struct vm_object *)vm_value_as_cell(object), key, &attributes, &found);
 	if (status != 0)
 		goto cleanup;
 
@@ -1357,7 +1357,7 @@ object_has_own_property(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_descriptor descriptor;
+	uint32_t attributes;
 	struct vm_cell *key_root;
 	vm_value object;
 	vm_value key;
@@ -1381,8 +1381,8 @@ object_has_own_property(
 	if (status != 0)
 		goto cleanup;
 
-	/* Ask the actual internal own-property method without invoking its value getter. */
-	status = vm_get_own_property(realm, (struct vm_object *)vm_value_as_cell(object), key, &descriptor, &found);
+	/* Ask the actual internal own-property method without invoking its value getter or making a value made later. */
+	status = vm_get_own_attributes(realm, (struct vm_object *)vm_value_as_cell(object), key, &attributes, &found);
 	if (status != 0)
 		goto cleanup;
 
@@ -1484,7 +1484,7 @@ object_property_is_enumerable(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_descriptor descriptor;
+	uint32_t attributes;
 	struct vm_cell *key_root;
 	vm_value object;
 	vm_value key;
@@ -1509,14 +1509,14 @@ object_property_is_enumerable(
 	if (status != 0)
 		goto cleanup;
 
-	/* Ask the actual own descriptor before inspecting its scalar enumerable flag. */
-	status = vm_get_own_property(realm, (struct vm_object *)vm_value_as_cell(object), key, &descriptor, &found);
+	/* Ask the actual own property's attributes (a value made later is not made) before inspecting its enumerable flag. */
+	status = vm_get_own_attributes(realm, (struct vm_object *)vm_value_as_cell(object), key, &attributes, &found);
 	if (status != 0)
 		goto cleanup;
 
 	/* Successful descriptor inspection now supplies the requested presence or flag result. */
 	enumerable = 0;
-	if (found && (descriptor.attributes & VM_PROPERTY_ENUMERABLE) != 0U)
+	if (found && (attributes & VM_PROPERTY_ENUMERABLE) != 0U)
 		enumerable = 1;
 	*result = vm_value_boolean(enumerable);
 
@@ -2012,7 +2012,7 @@ object_list(
 {
 	struct wb_vector keys;
 	struct wb_vector items;
-	struct vm_descriptor descriptor;
+	uint32_t attributes;
 	struct vm_cell *roots[3];
 	vm_value object;
 	vm_value key;
@@ -2065,12 +2065,12 @@ object_list(
 	/* Each one still there and enumerable. */
 	for (index = 0; status == 0 && index < keys.count; index++) {
 		key = *(vm_value *)wb_vector_at(&keys, index);
-		status = vm_get_own_property(realm, (struct vm_object *)vm_value_as_cell(object), key, &descriptor, &found);
+		status = vm_get_own_attributes(realm, (struct vm_object *)vm_value_as_cell(object), key, &attributes, &found);
 		if (status != 0)
 			break;
 
 		/* Absent or nonenumerable properties contribute no copied entry. */
-		if (!found || (descriptor.attributes & VM_PROPERTY_ENUMERABLE) == 0U)
+		if (!found || (attributes & VM_PROPERTY_ENUMERABLE) == 0U)
 			continue;
 		status = object_key_value(realm, key, &name);
 		if (status != 0)

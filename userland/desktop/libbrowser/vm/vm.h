@@ -71,6 +71,19 @@
 /* What is added to a double's bits. */
 #define VM_VALUE_DOUBLE_OFFSET (1ULL << 49)
 
+/*
+ * A value made later: what a data property of a global object holds until
+ * it is first read (VM_OBJECT_LAZY_SLOTS).  The low byte is the tag, which
+ * no other value has (it has the other constants' bit, so it is no cell, and
+ * no constant equals it); the bits above it hold the number the realm's
+ * maker is given, and the value stays below the numbers.  No script ever
+ * sees one: the lookup that finds it has the realm make the value and store
+ * it first (vm_object_get_own).
+ */
+#define VM_VALUE_LAZY_TAG 0x12ULL
+#define VM_VALUE_LAZY_SHIFT 8U
+#define VM_VALUE_LAZY_MAX 0xFFFFFFFFU
+
 /* The bits of the canonical NaN, the one NaN a value holds. */
 #define VM_VALUE_NAN_BITS 0x7FF8000000000000ULL
 
@@ -167,6 +180,12 @@ struct vm_agent {
 #define VM_OBJECT_STRINGS_ORDINARY_FIRST 0x10U
 /* A native function of the language's own built-ins: a call stack shows its frame (a host's function shows none). */
 #define VM_OBJECT_BUILTIN_FRAME 0x20U
+/*
+ * A global object whose data properties may hold values made later
+ * (VM_VALUE_LAZY_TAG); its internal value is its realm, whose lazy_make
+ * makes them.  One flag bit of the low 8 is left after it (0x80).
+ */
+#define VM_OBJECT_LAZY_SLOTS 0x40U
 /*
  * The flags take the low 8 bits; the high 24 hold the object's identity, a
  * number given the first time something needs one that stays when the
@@ -861,6 +880,15 @@ struct vm_code;
 typedef int (*vm_lazy_compile)(struct vm_realm *realm, struct vm_code *stub);
 
 /*
+ * Makes the value a data property of the realm's global object holds until
+ * it is first read (the number its lazy value carries): stores it and
+ * returns 0, or returns an error number.  It runs no script and adds no
+ * property to the global object and removes none; it may allocate, so a
+ * read of such a property may collect.
+ */
+typedef int (*vm_lazy_make)(struct vm_realm *realm, uint32_t number, vm_value *value);
+
+/*
  * Asks the host whether a string may be compiled as code (eval and the Function constructor): 0 allows it, VM_THROWN
  * means the host threw the error that refuses it, and ENOMEM is a failure to ask.
  */
@@ -930,6 +958,8 @@ struct vm_realm {
 	vm_direct_eval direct_eval;
 	/* What compiles a stub at its first call (NULL: the realm has no stubs). */
 	vm_lazy_compile lazy_compile;
+	/* What makes the values the global object's properties hold until they are read (NULL: none, or no more: such a property reads as undefined). */
+	vm_lazy_make lazy_make;
 	/* The host's check of a string made into code (NULL: any string may be). */
 	vm_compile_strings compile_strings;
 	/* The host's clock that Date reads (NULL: the system's clock). */
@@ -1207,12 +1237,29 @@ int vm_object_init(struct vm_heap *heap, struct vm_object *object, struct vm_obj
 struct vm_symbol *vm_symbol_create(struct vm_heap *heap, vm_value description);
 struct vm_accessor *vm_accessor_create(struct vm_heap *heap, vm_value getter, vm_value setter);
 
-/* Lookups report missing 0, found 1, or negative errno; status APIs remain positive errno. */
+/*
+ * Lookups report missing 0, found 1, or negative errno; status APIs remain
+ * positive errno.  vm_object_get_own makes a global object's value made
+ * later (VM_OBJECT_LAZY_SLOTS) before it gives the property, so on such an
+ * object it may allocate and collect.  vm_object_get_own_ordinary gives the
+ * slot as it is, which may hold a lazy value on such an object: its callers
+ * either never see a global object or look at no value.
+ * vm_object_get_own_attributes gives only the attributes and makes nothing.
+ */
 int vm_object_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
 int vm_object_get_own_ordinary(struct vm_object *object, vm_value key, struct vm_property *property);
+int vm_object_get_own_attributes(struct vm_object *object, vm_value key, uint32_t *attributes);
 int vm_object_find(struct vm_object *object, vm_value key, struct vm_property *property);
 int vm_object_lookup_ends(const struct vm_object *object, vm_value key, int *ends);
 int vm_object_define(struct vm_heap *heap, struct vm_object *object, vm_value key, vm_value value, uint32_t attributes);
+/*
+ * Puts an object's named properties in an order: the keys given first, then
+ * the rest as they were.  A key given that the object lacks is added with
+ * its fill value and attributes (fill VM_VALUE_EMPTY: only moved when it is
+ * there).  A fill value must be no cell (a lazy value, or empty).  0, or
+ * ENOMEM with the object as it was.
+ */
+int vm_object_order_keys(struct vm_heap *heap, struct vm_object *object, const vm_value *keys, const vm_value *fill, const uint32_t *attributes, uint32_t count);
 /* Adds a property for which the caller has the shape that names it and its slot: room for the slot, then the value and the shape.  ENOMEM leaves the object as it was. */
 int vm_object_add_shaped(struct vm_heap *heap, struct vm_object *object, struct vm_shape *shape, uint32_t slot, vm_value value);
 int vm_object_get(struct vm_object *object, vm_value key, vm_value *value);
@@ -1445,6 +1492,8 @@ int vm_from_property_descriptor(struct vm_realm *realm, const struct vm_descript
 void vm_complete_property_descriptor(struct vm_descriptor *descriptor);
 int vm_get_own_property(struct vm_realm *realm, struct vm_object *object, vm_value key, struct vm_descriptor *descriptor, int *found);
 int vm_get_own_descriptor(struct vm_object *object, vm_value key, struct vm_descriptor *descriptor);
+/* Reads only an own property's attributes (VM_PROPERTY_*), as vm_get_own_property finds it, without making a value made later. */
+int vm_get_own_attributes(struct vm_realm *realm, struct vm_object *object, vm_value key, uint32_t *attributes, int *found);
 int vm_define_own_property(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *done);
 int vm_define_ordinary_property(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *done);
 int vm_same_value(vm_value left, vm_value right);
@@ -1599,6 +1648,30 @@ vm_value_is_cell(
 
 	/* A cell's pointer. */
 	return 1;
+}
+
+/* The lazy value that carries a number (VM_VALUE_LAZY_TAG). */
+static __inline vm_value
+vm_value_lazy(
+	uint32_t number)
+{
+	return ((vm_value)number << VM_VALUE_LAZY_SHIFT) | VM_VALUE_LAZY_TAG;
+}
+
+/* Tells whether a value is a lazy value (VM_VALUE_LAZY_TAG). */
+static __inline int
+vm_value_is_lazy(
+	vm_value value)
+{
+	return (value & 0xFFU) == VM_VALUE_LAZY_TAG && (value >> VM_VALUE_LAZY_SHIFT) <= VM_VALUE_LAZY_MAX;
+}
+
+/* The number a lazy value carries. */
+static __inline uint32_t
+vm_value_lazy_number(
+	vm_value value)
+{
+	return (uint32_t)(value >> VM_VALUE_LAZY_SHIFT);
 }
 
 /* Tells whether a value is true or false. */
