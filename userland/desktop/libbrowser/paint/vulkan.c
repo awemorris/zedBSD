@@ -232,7 +232,8 @@ static int gpu_atlas_empty(const struct paint_gpu *gpu);
 static void gpu_color(uint32_t color, float *out);
 static void gpu_round(struct gpu_instance *instance, const struct paint_clip *clip);
 static void gpu_record(struct paint_gpu *gpu, VkCommandBuffer commands, VkFramebuffer framebuffer, VkExtent2D extent, uint32_t canvas);
-static VkResult gpu_submit_commands(VkDevice device, VkQueue queue, VkCommandBuffer command, VkFence fence, VkSemaphore wait, VkSemaphore signal, const char **operation);
+static void gpu_barriers_done(struct paint_gpu *gpu, int submitted);
+static VkResult gpu_submit_commands(VkDevice device, VkQueue queue, VkCommandBuffer command, VkFence fence, VkSemaphore wait, VkSemaphore signal, int *submitted, const char **operation);
 static VkResult offscreen_device(struct paint_offscreen *offscreen);
 static VkResult offscreen_image(struct paint_offscreen *offscreen);
 static VkResult offscreen_commands(struct paint_offscreen *offscreen);
@@ -397,6 +398,9 @@ gpu_prepare(
 	int grown;
 	VkResult error;
 
+	/* A frame recorded and never reported on was not submitted: its barriers are recorded again. */
+	gpu_barriers_done(gpu, 0);
+
 	/* The last frame has finished: the pictures over the budget go, and the new frame is counted. */
 	layer_frame_end(gpu);
 	layer_frame_begin(gpu);
@@ -470,6 +474,21 @@ gpu_prepare(
 	return VK_SUCCESS;
 }
 
+/* Settles the barriers of the atlas and the textures the frame recorded last (paint_gpu_frame_done). */
+static void
+gpu_barriers_done(
+	struct paint_gpu *gpu,
+	int submitted)
+{
+	/* The atlas left its first layout when the frame that took it out was submitted. */
+	if (gpu->atlas_sent && submitted)
+		gpu->atlas_ready = 1;
+	gpu->atlas_sent = 0;
+
+	/* The same for the textures. */
+	texture_frame_done(gpu, submitted);
+}
+
 /*
  * Records the frame paint_gpu_prepare made ready into a command buffer
  * the caller began, drawing into a framebuffer of the renderer's pass over
@@ -522,6 +541,7 @@ paint_gpu_draw(
 {
 	VkCommandBufferBeginInfo begin;
 	VkResult error;
+	int submitted;
 
 	/* The frame's instances and atlas. */
 	error = paint_gpu_prepare(gpu, list, text, scroll_y, extent, video);
@@ -549,12 +569,13 @@ paint_gpu_draw(
 		return error;
 
 	/* Submits it and waits for it. */
-	error = gpu_submit_commands(gpu->device, gpu->queue, gpu->command, gpu->fence, wait, signal, &gpu->operation);
+	error = gpu_submit_commands(gpu->device, gpu->queue, gpu->command, gpu->fence, wait, signal, &submitted, &gpu->operation);
+
+	/* A submitted frame ran, even when the wait failed: the pictures it reserved are drawn (a frame that failed before its submission leaves them reserved, which the next frame's start gives up). */
+	if (submitted)
+		paint_gpu_frame_done(gpu, 1);
 	if (error != VK_SUCCESS)
 		return error;
-
-	/* The frame ran: the pictures it reserved are drawn (a frame that failed above leaves them reserved, which the next frame's start gives up). */
-	paint_gpu_frame_done(gpu, 1);
 
 	/* Succeeded: the framebuffer holds the page. */
 	return VK_SUCCESS;
@@ -574,6 +595,23 @@ paint_gpu_forget_glyphs(
 
 	/* The pictures drawn with the faces that changed are given up at the end of the frame that may still read them. */
 	layer_forget_text(gpu);
+}
+
+/*
+ * Tells the renderer how the frame it staged last ended: submitted (1), the
+ * images its barriers took out of their first layout are in the general one and
+ * the pictures of groups it drew are kept; not submitted (0: the frame failed or
+ * was not drawn), the barriers are recorded again and the pictures hold
+ * nothing.  A caller that does not know (PAINT_GPU_UNREPORTED) is taken to
+ * have submitted the barriers but not to have drawn the pictures.
+ */
+void
+paint_gpu_frame_done(
+	struct paint_gpu *gpu,
+	int submitted)
+{
+	gpu_barriers_done(gpu, submitted != 0);
+	layer_frame_done(gpu, submitted > 0);
 }
 
 /*
@@ -789,6 +827,7 @@ paint_offscreen_read(
 			offscreen->fence,
 			VK_NULL_HANDLE,
 			VK_NULL_HANDLE,
+			NULL,
 			&offscreen->operation);
 	}
 
@@ -1187,6 +1226,7 @@ gpu_atlas(
 	gpu->atlas_map = (unsigned char *)map + layout.offset;
 	gpu->atlas_pitch = (size_t)layout.rowPitch;
 	gpu->atlas_ready = 0;
+	gpu->atlas_sent = 0;
 	gpu->atlas_size = size;
 
 	/* Clears it: no glyph is placed yet. */
@@ -1244,6 +1284,7 @@ gpu_atlas_free(
 	gpu->atlas_memory_bytes = 0;
 	gpu->atlas_map = NULL;
 	gpu->atlas_ready = 0;
+	gpu->atlas_sent = 0;
 }
 
 /*
@@ -3872,7 +3913,7 @@ gpu_record(
 	barrier.subresourceRange.levelCount = 1U;
 	barrier.subresourceRange.layerCount = 1U;
 	vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0U, 0U, NULL, 0U, NULL, 1U, &barrier);
-	gpu->atlas_ready = 1;
+	gpu->atlas_sent = !gpu->atlas_ready;
 
 	/* The same for the textures of large images, which the pictures of groups read too. */
 	texture_record(gpu, commands);
@@ -3938,7 +3979,7 @@ gpu_record(
 	}
 }
 
-/* Submits a command buffer after wait, signalling signal, and waits for its fence. */
+/* Submits a command buffer after wait, signalling signal, and waits for its fence; *submitted (unless NULL) says the submission was made, whatever the wait gave. */
 static VkResult
 gpu_submit_commands(
 	VkDevice device,
@@ -3947,11 +3988,16 @@ gpu_submit_commands(
 	VkFence fence,
 	VkSemaphore wait,
 	VkSemaphore signal,
+	int *submitted,
 	const char **operation)
 {
 	VkSubmitInfo submit;
 	VkPipelineStageFlags stage;
 	VkResult error;
+
+	/* Nothing is submitted yet. */
+	if (submitted != NULL)
+		*submitted = 0;
 
 	/* The fence starts unsignalled. */
 	*operation = "vkResetFences";
@@ -3984,6 +4030,8 @@ gpu_submit_commands(
 	error = vkQueueSubmit(queue, 1U, &submit, fence);
 	if (error != VK_SUCCESS)
 		return error;
+	if (submitted != NULL)
+		*submitted = 1;
 
 	/* Waits for it, so the host may write again. */
 	*operation = "vkWaitForFences";

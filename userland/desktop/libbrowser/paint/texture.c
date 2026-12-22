@@ -174,9 +174,11 @@ texture_wanted(
  * Finds the texture of an image, or makes it (copying the pixels in), for the
  * frame being staged: 1 when the image is drawn from the texture at *index, 0
  * when it goes to the atlas.  A texture of the same serial is the same pixels,
- * so it is used as it is.  Room is made by giving up the least recently used
- * texture that the frame being staged has not drawn (a texture of the same
- * size takes the new image in place).
+ * so it is used as it is, and one of an older serial of the image's lineage
+ * holds a picture nobody draws again, which the new one takes the place of.
+ * Room is made by giving up the least recently used texture that the frame
+ * being staged has not drawn (a texture of the same size takes the new image
+ * in place).
  */
 int
 texture_take(
@@ -216,10 +218,26 @@ texture_take(
 	height = texture_round((uint32_t)image->height);
 	need = (size_t)width * (size_t)height * 4U;
 
-	/* Room: the least recently used textures that no frame being staged has drawn go, until the table and the budget take one more. */
+	/*
+	 * An older picture of the same bitmap (a video's or a canvas's, drawn again) that the frame being staged has not
+	 * drawn is not drawn again: its texture takes the new picture when it is of the size, and goes when it is not.
+	 */
 	slot = 0;
 	reused = 0;
-	while (textures->count >= PAINT_GPU_TEXTURES_MAX || textures->bytes + need > PAINT_GPU_TEXTURE_BUDGET) {
+	for (at = 0; image->lineage != 0U && at < textures->table.count; at++) {
+		texture = wb_vector_at(&textures->table, at);
+		if (!texture->live || texture->lineage != image->lineage || texture->used >= gpu->frame)
+			continue;
+		if (texture->width == width && texture->height == height) {
+			slot = at;
+			reused = 1;
+			break;
+		}
+		texture_destroy(gpu, textures, texture);
+	}
+
+	/* Room: the least recently used textures that no frame being staged has drawn go, until the table and the budget take one more. */
+	while (!reused && (textures->count >= PAINT_GPU_TEXTURES_MAX || textures->bytes + need > PAINT_GPU_TEXTURE_BUDGET)) {
 		if (!texture_oldest(textures, gpu->frame, &victim))
 			break;
 		texture = wb_vector_at(&textures->table, victim);
@@ -256,6 +274,7 @@ texture_take(
 	/* The texture holds this image now, and the frame draws it. */
 	texture->written = 1;
 	texture->serial = image->serial;
+	texture->lineage = image->lineage;
 	texture->used = gpu->frame;
 	texture->stamp = now;
 	*index = slot;
@@ -264,9 +283,10 @@ texture_take(
 
 /*
  * Starts the next frame's staging, after the last frame's fence: the textures
- * nobody drew for a while go, and then the least recently used ones, but not
- * those the last frame drew, until the textures are under their budget.  The
- * count of textures kept is published.
+ * nobody drew for a while nor in the last TEXTURE_IDLE_FRAMES frames go, and
+ * then the least recently used ones, but not those the last frame drew, until
+ * the textures are under their budget.  The count of textures kept is
+ * published.
  */
 void
 texture_frame_begin(
@@ -282,11 +302,11 @@ texture_frame_begin(
 	if (textures == NULL)
 		return;
 
-	/* The ones nobody wanted for a while. */
+	/* The ones nobody wanted for a while, nor in the last frames (time alone passes while nothing is drawn). */
 	now = wb_stats_now_us();
 	for (index = 0; index < textures->table.count; index++) {
 		texture = wb_vector_at(&textures->table, index);
-		if (!texture->live || texture->used >= gpu->frame)
+		if (!texture->live || texture->used + TEXTURE_IDLE_FRAMES >= gpu->frame)
 			continue;
 		if (now - texture->stamp > TEXTURE_IDLE_US)
 			texture_destroy(gpu, textures, texture);
@@ -343,8 +363,8 @@ texture_record(
 		barriers[pending].subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 		barriers[pending].subresourceRange.levelCount = 1U;
 		barriers[pending].subresourceRange.layerCount = 1U;
-		texture->ready = 1;
 		texture->written = 0;
+		texture->sent = 1;
 		pending++;
 		if (pending == TEXTURE_BARRIERS) {
 			vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0U, 0U, NULL, 0U, NULL, pending, barriers);
@@ -353,6 +373,38 @@ texture_record(
 	}
 	if (pending != 0U)
 		vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0U, 0U, NULL, 0U, NULL, pending, barriers);
+}
+
+/*
+ * Settles the barriers the frame recorded last: submitted, the textures they
+ * were for left their first layout; not submitted, the host's writes get their
+ * barriers again in the next frame, from the layout the textures are still in.
+ */
+void
+texture_frame_done(
+	struct paint_gpu *gpu,
+	int submitted)
+{
+	struct paint_gpu_texture *texture;
+	struct paint_gpu_textures *textures;
+	size_t index;
+
+	/* No pool, no barriers. */
+	textures = gpu->textures;
+	if (textures == NULL)
+		return;
+
+	/* Each texture a barrier of the frame was for. */
+	for (index = 0; index < textures->table.count; index++) {
+		texture = wb_vector_at(&textures->table, index);
+		if (!texture->live || !texture->sent)
+			continue;
+		if (submitted)
+			texture->ready = 1;
+		else
+			texture->written = 1;
+		texture->sent = 0;
+	}
 }
 
 /* The descriptor set a texture is drawn through. */
@@ -503,6 +555,7 @@ texture_create(
 	texture->height = height;
 	texture->ready = 0;
 	texture->written = 0;
+	texture->sent = 0;
 	texture->live = 1;
 	textures->count++;
 	textures->bytes += texture->memory_bytes;

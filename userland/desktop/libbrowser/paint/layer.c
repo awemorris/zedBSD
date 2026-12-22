@@ -532,13 +532,17 @@ layer_frame_end(
 		layers->forget_text = 0;
 	}
 
-	/* The free pictures hold nothing; the drawn ones go when the page changed or nobody wanted them for a while (every one when pictures are off). */
+	/*
+	 * The free pictures hold nothing; the drawn ones go when the page changed or nobody wanted them for a while nor
+	 * in the last LAYER_IDLE_FRAMES frames, the one that finished among them (every one when pictures are off).
+	 */
 	now = wb_stats_now_us();
 	for (index = 0; index < layers->table.count; index++) {
 		layer = wb_vector_at(&layers->table, index);
 		if (layer->state == LAYER_FREE ||
 		    (layer->state == LAYER_DRAWN &&
-		     (layers->forget_all || layers->disabled || now - layer->stamp > LAYER_IDLE_US)))
+		     (layers->forget_all || layers->disabled ||
+		      (now - layer->stamp > LAYER_IDLE_US && layer->used + LAYER_IDLE_FRAMES <= gpu->frame))))
 			layer_destroy(gpu, layers, layer);
 	}
 	layers->forget_all = 0;
@@ -611,13 +615,13 @@ layer_frame_discard(
 }
 
 /*
- * Tells the pool how the frame that was staged ended: submitted, its reserved
- * pictures are drawn (they hold the pictures of their keys, unless the frame
- * drew them incomplete); not submitted (the frame failed or was not drawn),
- * they hold nothing and are free.
+ * Tells the pool how the frame that was staged ended (paint_gpu_frame_done):
+ * submitted, its reserved pictures are drawn (they hold the pictures of their
+ * keys, unless the frame drew them incomplete); not submitted (the frame failed
+ * or was not drawn), they hold nothing and are free.
  */
 void
-paint_gpu_frame_done(
+layer_frame_done(
 	struct paint_gpu *gpu,
 	int submitted)
 {

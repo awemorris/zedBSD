@@ -42,8 +42,13 @@
 #define LAYER_RESERVED	2
 #define LAYER_DRAWN	3
 
-/* A picture nobody drew for this long (microseconds) is destroyed. */
-#define LAYER_IDLE_US	2000000
+/*
+ * A picture nobody drew for this long (microseconds), nor in this many of the
+ * last frames, is destroyed: a page that was not drawn for a while keeps the
+ * pictures of what it shows for the frame that draws it again.
+ */
+#define LAYER_IDLE_US		2000000
+#define LAYER_IDLE_FRAMES	2U
 
 /*
  * The most pictures the pool keeps (and so the most descriptor sets it makes):
@@ -311,6 +316,7 @@ void layer_give_back(struct paint_gpu *gpu, size_t index);
 int layer_filters(struct paint_gpu *gpu, struct paint_gpu_job *job, const struct css_filter *filters, int count, int turned);
 void layer_frame_begin(struct paint_gpu *gpu);
 void layer_frame_end(struct paint_gpu *gpu);
+void layer_frame_done(struct paint_gpu *gpu, int submitted);
 void layer_forget_text(struct paint_gpu *gpu);
 void layer_forget_all(struct paint_gpu *gpu);
 void layer_frame_discard(struct paint_gpu *gpu);

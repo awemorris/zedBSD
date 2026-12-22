@@ -31,22 +31,30 @@
 
 #include "paint/gpu.h"
 
-/* A texture nobody drew for this long (microseconds) is destroyed. */
-#define TEXTURE_IDLE_US	10000000
+/*
+ * A texture nobody drew for this long (microseconds), nor in this many of the
+ * last frames, is destroyed: a page that was not drawn for a while keeps the
+ * textures of what it shows for the frame that draws it again.
+ */
+#define TEXTURE_IDLE_US		10000000
+#define TEXTURE_IDLE_FRAMES	2U
 
 /* The textures of one frame's barriers are made in groups of this many. */
 #define TEXTURE_BARRIERS	16U
 
 /*
  * One image's texture: the serial of the image it holds (0 for a place that
- * holds none), its size in texels (rounded up), and its Vulkan objects.  map
+ * holds none) and that image's lineage (img_bitmap), its size in texels
+ * (rounded up), and its Vulkan objects.  map
  * is where the first row is and pitch the bytes between rows.  used is the
  * frame it was last drawn in and stamp the time of that, in microseconds.
  * ready says it left its first layout, written that the host wrote it since
- * the last barrier, and live that its objects were all made.
+ * the last barrier, sent that such a barrier is in a frame not yet known to
+ * have been submitted, and live that its objects were all made.
  */
 struct paint_gpu_texture {
 	uint64_t serial;
+	uint64_t lineage;
 	uint32_t width;
 	uint32_t height;
 	VkImage image;
@@ -60,6 +68,7 @@ struct paint_gpu_texture {
 	int64_t stamp;
 	int ready;
 	int written;
+	int sent;
 	int live;
 };
 
@@ -86,6 +95,7 @@ int texture_wanted(const struct paint_gpu *gpu, const struct img_bitmap *image);
 int texture_take(struct paint_gpu *gpu, const struct img_bitmap *image, size_t *index);
 void texture_frame_begin(struct paint_gpu *gpu);
 void texture_record(struct paint_gpu *gpu, VkCommandBuffer commands);
+void texture_frame_done(struct paint_gpu *gpu, int submitted);
 VkDescriptorSet texture_set(const struct paint_gpu *gpu, size_t index);
 void texture_size(const struct paint_gpu *gpu, size_t index, uint32_t *width, uint32_t *height);
 
