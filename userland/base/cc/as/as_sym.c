@@ -49,9 +49,10 @@ static const int as_operators_add[] = { '+', '-' };
 
 /*
  * The punctuators of the bitwise level.  As in the GNU assembler and LLVM,
- * and unlike C, the three bind equally and more strongly than "+" and "-".
+ * and unlike C, the four bind equally and more strongly than "+" and "-";
+ * "!" between two operands is "or not".
  */
-static const int as_operators_bitwise[] = { '|', '&', '^' };
+static const int as_operators_bitwise[] = { '|', '&', '^', '!' };
 
 /*
  * The punctuators of the multiplicative level, the strongest binary level.
@@ -577,7 +578,7 @@ as_parse_add(
 	return 0;
 }
 
-/* Reads the "|", "&" and "^" level. */
+/* Reads the "|", "&", "^" and binary "!" level. */
 static int
 as_parse_bitwise(
 	struct as_ctx *ctx,
@@ -586,7 +587,7 @@ as_parse_bitwise(
 {
 	int status;
 
-	/* Reads multiplicative expressions joined by "|", "&" and "^". */
+	/* Reads multiplicative expressions joined by "|", "&", "^" and "!". */
 	status = as_parse_chain(ctx, lex, out, as_parse_mul, as_operators_bitwise, ZC_COUNTOF(as_operators_bitwise));
 	if (status != 0)
 		return -1;
@@ -991,6 +992,11 @@ as_combine_constants(
 		result = unsigned_left ^ unsigned_right;
 		break;
 
+	case '!':
+		/* "or not", as in the GNU assembler and LLVM. */
+		result = unsigned_left | ~unsigned_right;
+		break;
+
 	case '/':
 	case '%':
 		/* Refuses a division by zero. */
@@ -1026,14 +1032,11 @@ as_combine_constants(
 			return -1;
 		}
 
-		/* Shifts left logically, and right arithmetically: a negative value keeps its sign bits. */
-		if (op == AS_PUNCT_SHL) {
+		/* Both shifts are logical, as in the GNU assembler and LLVM: a right shift brings in zero bits even into a negative value. */
+		if (op == AS_PUNCT_SHL)
 			result = unsigned_left << unsigned_right;
-		} else if (left < 0) {
-			result = ~((~unsigned_left) >> unsigned_right);
-		} else {
+		else
 			result = unsigned_left >> unsigned_right;
-		}
 		break;
 
 	case AS_PUNCT_EQ:
