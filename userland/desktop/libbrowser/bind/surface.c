@@ -138,6 +138,64 @@ bind_surface_number(
 }
 
 /*
+ * Gives the surface number of the interface the SVG elements of a local name
+ * have; ENOENT when the table gives them none (the binding's own interfaces
+ * and the generic SVGElement are not in it).
+ */
+int
+bind_surface_svg_element(
+	const struct vm_string *local_name,
+	uint32_t *number)
+{
+	uint32_t index;
+
+	/* A name is told by its first unit before it is compared; the table is short. */
+	if (local_name->length == 0)
+		return ENOENT;
+	for (index = 0; index < (uint32_t)SURFACE_SVG_TAG_COUNT; index++) {
+		if (surface_svg_tags[index].name == NULL)
+			break;
+		if ((unsigned char)surface_svg_tags[index].name[0] != vm_string_at(local_name, 0))
+			continue;
+		if (vm_string_equal_ascii(local_name, surface_svg_tags[index].name)) {
+			*number = surface_svg_tags[index].number;
+			return 0;
+		}
+	}
+	return ENOENT;
+}
+
+/*
+ * Gives the binding's interface a surface interface inherits from: the first
+ * of its parents (itself excluded) that is one of the binding's.  A document
+ * of a factory keeps only the binding's prototypes, so its objects get this
+ * one.
+ */
+int
+bind_surface_bind_ancestor(
+	uint32_t number,
+	int *index)
+{
+	const struct surface_interface *entry;
+	uint32_t count;
+
+	/* Follows the parents; a table whose parents loop is refused by its generator, and the count keeps a fault from looping. */
+	if (number >= (uint32_t)SURFACE_INTERFACE_COUNT)
+		return EINVAL;
+	entry = &surface_interfaces[number];
+	for (count = 0; count < (uint32_t)SURFACE_INTERFACE_COUNT; count++) {
+		if (entry->parent_kind == SURFACE_PARENT_BIND) {
+			*index = entry->parent;
+			return 0;
+		}
+		if (entry->parent_kind != SURFACE_PARENT_SURFACE)
+			return EINVAL;
+		entry = &surface_interfaces[entry->parent];
+	}
+	return EINVAL;
+}
+
+/*
  * Gives the interface object of a surface number, making it and its parents
  * when it is not made yet.
  *
