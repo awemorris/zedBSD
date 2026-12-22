@@ -1201,7 +1201,7 @@ grid_layout(
 	}
 
 	/* The boxes out of the flow deeper in the grid items that the grid contains are placed in their areas too (the items have their places now). */
-	if (box->style->position != CSS_POSITION_STATIC && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
+	if (layout_contains_absolute(box) && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB &&
 	    (box->style->direction == CSS_DIRECTION_LTR || box->style->direction == CSS_DIRECTION_RTL))
 		grid_abspos_deeper(box, box, &grid, column_gap, row_gap, shift, row_shift, 0, 0, 0);
 
@@ -2515,7 +2515,7 @@ grid_static_position(
 
 	/* A direct absolute child can use a definite explicit area without becoming a grid item. */
 	/* A container that is not a containing block does not use the child's grid area. */
-	own_block = box->style->position != CSS_POSITION_STATIC;
+	own_block = layout_contains_absolute(box);
 	content_height = box->style->height.unit == CSS_UNIT_PX ?
 	    layout_from_px(box->style->height.value) : 0;
 	if (box->style->height.unit != CSS_UNIT_PX) {
@@ -2583,7 +2583,7 @@ grid_abspos_lines(
 }
 
 /*
- * Gives each absolute child of a positioned grid the containing block its
+ * Gives each absolute child of a grid that contains it the containing block its
  * lines name: the tracks' edges, or the padding edge where a line is auto.
  */
 static void
@@ -2597,8 +2597,8 @@ grid_abspos_areas(
 {
 	struct layout_box *child;
 
-	/* The grid is the containing block only when positioned; other flows keep their paths. */
-	if (box->style->position == CSS_POSITION_STATIC ||
+	/* The grid is the containing block only when it contains absolute boxes (positioned, transformed, will-change); other flows keep their paths. */
+	if (!layout_contains_absolute(box) ||
 	    box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB ||
 	    (box->style->direction != CSS_DIRECTION_LTR && box->style->direction != CSS_DIRECTION_RTL))
 		return;
