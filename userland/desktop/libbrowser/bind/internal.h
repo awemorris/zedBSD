@@ -993,7 +993,9 @@ int bind_document_scripting(const struct dom_document *document);
 int bind_window_view(struct vm_realm *realm, struct bind_window *viewer, struct bind_window *target, vm_value *result);
 /* The Window a value is the global of (NULL for any other value), found without running any script. */
 int bind_window_of_global(struct vm_realm *realm, vm_value value, struct bind_window **window);
+/* The live window whose global object an object is (its document still has it as its view), or NULL; nothing of the page runs. */
 struct bind_window *bind_window_of_object(const struct vm_object *object);
+/* Puts on the global object an accessor whose getter gives a value fixed for the window (and a setter that replaces it when replaceable). */
 int bind_window_global_value(struct vm_realm *realm, const char *name, vm_value value, uint32_t attributes, int replaceable);
 /* Records a user's activation of the window, and of its ancestors of this agent. */
 void bind_window_activate(struct bind_window *window);

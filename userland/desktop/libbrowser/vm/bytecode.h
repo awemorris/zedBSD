@@ -247,11 +247,14 @@ struct vm_position {
  * caches by the shape of the realm's lexicals (shapes[0]) and, when the
  * name is a property of the global object, its shape (shapes[1]).  depth is
  * one when the name is a lexical binding, whose slot is read unless it is
- * still empty (not yet declared), and zero when it is an own data property
- * of the global object.  reserved counts the times the name could not be
- * cached (an accessor, a name the prototypes have, or none), after which the
- * instruction stops trying for a while; such an entry has a depth that no
- * read or write hits, and only the instruction whose tag it has counts in it.
+ * still empty (not yet declared), zero when it is an own data property of
+ * the global object, and three (reads only) when it is an own accessor of
+ * the global object, whose getter is called with the global object as this
+ * (a getter of a fixed value gives its data without a call).  reserved
+ * counts the times the name could not be cached (a name the prototypes have,
+ * or none), after which the instruction stops trying for a while; such an
+ * entry has a depth (two) that no read or write hits, and only the
+ * instruction whose tag it has counts in it.
  *
  * A define instruction (define_prop) caches the definition of a new own
  * data property with every attribute: shapes[0] is the object's shape

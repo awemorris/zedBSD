@@ -481,6 +481,31 @@ access_cache_plain(
 }
 
 /*
+ * Gives what a getter of a fixed value (VM_FUNCTION_FIXED_VALUE) gives
+ * with receiver as this, without calling it.  Returns 1 with the value, or
+ * 0 when the getter is not one or receiver is not its realm's global object
+ * (then it must be called).
+ */
+static int
+access_fixed_getter(
+	vm_value getter,
+	vm_value receiver,
+	vm_value *result)
+{
+	const struct vm_function *function;
+
+	if (!vm_value_is_object(getter))
+		return 0;
+	function = (const struct vm_function *)vm_value_as_cell(getter);
+	if (function->object.kind != VM_KIND_FUNCTION || (function->object.reserved & VM_FUNCTION_FIXED_VALUE) == 0U)
+		return 0;
+	if (function->realm == NULL || receiver != vm_value_cell(function->realm->global))
+		return 0;
+	*result = function->data;
+	return 1;
+}
+
+/*
  * Reads a property along a chain of plain objects and remembers where the
  * value was found in an instruction's cache.
  *
@@ -767,9 +792,10 @@ access_global_key(
 }
 
 /*
- * Remembers where a global name is: a lexical binding (depth one) or an
- * own data property of the global object (depth zero), whichever the
- * realm has now, when the entry can say it.  A binding or property that a
+ * Remembers where a global name is: a lexical binding (depth one), an own
+ * data property of the global object (depth zero) or, for a read, an own
+ * accessor of it (ACCESS_GLOBAL_DEPTH_ACCESSOR), whichever the realm has
+ * now, when the entry can say it.  A binding or property that a
  * write could not take (a const, a read-only property) is remembered only
  * when for_write is zero.  Returns the slot's address, or NULL when nothing
  * was remembered, after counting the failure in the entry.
@@ -862,6 +888,8 @@ access_global_getter(
 		*result = VM_VALUE_UNDEFINED;
 		return 0;
 	}
+	if (access_fixed_getter(accessor->getter, vm_value_cell(realm->global), result))
+		return 0;
 	return vm_call(realm, accessor->getter, vm_value_cell(realm->global), NULL, 0, result);
 }
 
@@ -870,7 +898,8 @@ access_global_getter(
  * instruction at a word offset of a code unit: the binding or property an
  * earlier read found, when the lexicals and the global object still have the
  * shapes it was found with; otherwise the general read, which remembers a
- * binding or an own data property that it finds.
+ * binding or an own data or accessor property that it finds (an accessor's
+ * getter is called with the global object as this).
  */
 int
 vm_get_global_cached(
@@ -4089,6 +4118,8 @@ access_get_receiver(
 	/* An accessor's getter, called with the original receiver as this (no getter reads undefined). */
 	accessor = (struct vm_accessor *)vm_value_as_cell(*property.value);
 	if (accessor->getter == VM_VALUE_UNDEFINED)
+		return 0;
+	if (access_fixed_getter(accessor->getter, receiver, result))
 		return 0;
 	status = vm_call(realm, accessor->getter, receiver, NULL, 0, result);
 	if (status != 0)
