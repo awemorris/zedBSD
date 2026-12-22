@@ -28,6 +28,7 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /*
@@ -250,7 +251,7 @@ error_create(
 	}
 
 	/* The call stack it was made in, which its stack property tells when read. */
-	status = vm_error_capture(realm, made);
+	status = vm_error_capture(realm, made, new_target);
 	if (status != 0)
 		return status;
 
@@ -479,7 +480,10 @@ error_capture_stack_trace(
 	struct vm_stack_trace *trace;
 	struct vm_string *text;
 	vm_value target;
+	vm_value skip;
 	uint32_t limit;
+	unsigned how;
+	int callable;
 	int kept;
 	int is_object;
 	int done;
@@ -496,6 +500,15 @@ error_capture_stack_trace(
 		return status;
 	}
 
+	/* The frames up to the function given are left out; without one, this function's own frame is. */
+	skip = js_argument(args, count, 1);
+	how = 0U;
+	callable = vm_value_is_callable(skip);
+	if (!callable) {
+		skip = realm->callee;
+		how = VM_STACK_SKIP_SOFT;
+	}
+
 	/* The call stack here, and its text at once (the object's name and message are the ones it has now). */
 	status = vm_stack_limit(realm, &limit, &kept);
 	if (status != 0)
@@ -504,7 +517,7 @@ error_capture_stack_trace(
 	/* A limit that is no number gives the property, undefined. */
 	text = NULL;
 	if (kept) {
-		status = vm_stack_capture(realm, limit, js_argument(args, count, 1), &trace);
+		status = vm_stack_capture(realm, limit, skip, how, &trace);
 		if (status != 0)
 			return status;
 		status = error_stack_format(realm, target, trace, &text);
@@ -612,11 +625,527 @@ error_stack_format(
 }
 
 /*
- * Writes the line of one frame: "    at NAME (WHERE)" for a function with a name
- * ("new NAME" when it is being constructed), "    at WHERE" without one.
- * WHERE is the URL of the script and the line and column in it; the code
- * made at run time, and code that no script made (the browser's own), are
- * "<anonymous>" (and the latter has no position).
+ * A name in the text of a frame: a string, or ASCII text when the string is
+ * NULL; empty when both are NULL.
+ */
+struct error_name {
+	const struct vm_string *string;
+	const char *ascii;
+};
+
+/* The most objects of a prototype chain the names of a frame are looked for in. */
+#define ERROR_CHAIN_MAX	64U
+
+/* The most eval origins one inside another that a frame's text names. */
+#define ERROR_ORIGIN_MAX	16U
+
+/* Reports the length of a name in units. */
+static uint32_t
+error_name_length(
+	const struct error_name *name)
+{
+	/* A string, else the text. */
+	if (name->string != NULL)
+		return name->string->length;
+	if (name->ascii != NULL)
+		return (uint32_t)strlen(name->ascii);
+	return 0;
+}
+
+/* Reports one unit of a name. */
+static uint16_t
+error_name_at(
+	const struct error_name *name,
+	uint32_t index)
+{
+	/* A string, else the text. */
+	if (name->string != NULL)
+		return vm_string_at(name->string, index);
+	return (uint16_t)(unsigned char)name->ascii[index];
+}
+
+/* Tells whether a name begins with another (V8: the function's name starts with the type's). */
+static int
+error_name_starts(
+	const struct error_name *name,
+	const struct error_name *prefix)
+{
+	uint32_t length;
+	uint32_t index;
+
+	/* Each unit of the prefix. */
+	length = error_name_length(prefix);
+	if (length > error_name_length(name))
+		return 0;
+	for (index = 0; index < length; index++) {
+		if (error_name_at(name, index) != error_name_at(prefix, index))
+			return 0;
+	}
+
+	/* Succeeded: it begins so. */
+	return 1;
+}
+
+/* Tells whether a function's name is the method's, or ends with "." and the method's (then no "[as ...]" follows). */
+static int
+error_name_ends_method(
+	const struct error_name *name,
+	const struct error_name *method)
+{
+	uint32_t length;
+	uint32_t method_length;
+	uint32_t index;
+
+	/* The same name. */
+	length = error_name_length(name);
+	method_length = error_name_length(method);
+	if (length < method_length)
+		return 0;
+	for (index = 0; index < method_length; index++) {
+		if (error_name_at(name, length - method_length + index) != error_name_at(method, index))
+			return 0;
+	}
+	if (length == method_length)
+		return 1;
+
+	/* Else a dot before it. */
+	return error_name_at(name, length - method_length - 1U) == '.';
+}
+
+/* Tells whether a name begins with ASCII text. */
+static int
+error_name_starts_ascii(
+	const struct error_name *name,
+	const char *text)
+{
+	struct error_name prefix;
+
+	/* The text as a name. */
+	prefix.string = NULL;
+	prefix.ascii = text;
+	return error_name_starts(name, &prefix);
+}
+
+/* Appends a name to the text of a call stack. */
+static int
+error_name_append(
+	struct vm_realm *realm,
+	struct wb_units *out,
+	const struct error_name *name)
+{
+	int status;
+
+	/* A string, else the text. */
+	status = 0;
+	if (name->string != NULL)
+		status = error_stack_string(realm, out, name->string);
+	else if (name->ascii != NULL)
+		status = error_stack_ascii(realm, out, name->ascii);
+	return status;
+}
+
+/*
+ * Finds the name an object is shown with as the receiver of a method (V8's
+ * constructor name): its Symbol.toStringTag when that is a string data
+ * property, else the name of its constructor property's function, else
+ * Object.  Nothing is run: only data properties are read.
+ */
+static void
+error_constructor_name(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	struct error_name *name)
+{
+	struct vm_property property;
+	struct vm_object *holder;
+	struct vm_string *found;
+	vm_value tag_key;
+	vm_value constructor_key;
+	unsigned depth;
+	int is_tag;
+
+	/* Its tag, from the nearest object of the chain that has one. */
+	name->string = NULL;
+	name->ascii = "Object";
+	tag_key = vm_symbol_key(realm, VM_SYMBOL_TO_STRING_TAG);
+	constructor_key = vm_common_key_get(realm->heap, VM_COMMON_KEY_CONSTRUCTOR);
+	for (holder = object, depth = 0; holder != NULL && depth < ERROR_CHAIN_MAX; holder = holder->prototype, depth++) {
+		if (holder->kind == VM_KIND_PROXY)
+			return;
+		if (vm_object_get_own_ordinary(holder, tag_key, &property) <= 0)
+			continue;
+		is_tag = (property.attributes & VM_PROPERTY_ACCESSOR) == 0U && vm_value_is_string(*property.value);
+		if (is_tag && ((struct vm_string *)vm_value_as_cell(*property.value))->length != 0U) {
+			name->string = (struct vm_string *)vm_value_as_cell(*property.value);
+			return;
+		}
+		break;
+	}
+
+	/* Else its constructor's name. */
+	for (holder = object, depth = 0; holder != NULL && depth < ERROR_CHAIN_MAX; holder = holder->prototype, depth++) {
+		if (holder->kind == VM_KIND_PROXY)
+			return;
+		if (vm_object_get_own_ordinary(holder, constructor_key, &property) <= 0)
+			continue;
+		if ((property.attributes & VM_PROPERTY_ACCESSOR) != 0U || !vm_value_is_callable(*property.value) ||
+		    vm_value_as_cell(*property.value)->type != &vm_function_type)
+			return;
+		found = js_function_name(realm, (struct vm_function *)vm_value_as_cell(*property.value));
+		if (found != NULL)
+			name->string = found;
+		return;
+	}
+}
+
+/*
+ * Finds the object a method call's receiver is looked at as (a primitive's
+ * prototype) and the name of its type (V8's GetTypeName): a function's own
+ * name, a primitive's wrapper's, else the constructor name.
+ */
+static struct vm_object *
+error_type_name(
+	struct vm_realm *realm,
+	vm_value receiver,
+	struct error_name *name)
+{
+	struct vm_object *object;
+	struct vm_cell *cell;
+	struct vm_string *found;
+	int intrinsic;
+
+	/* A primitive: its wrapper's name, and its prototype. */
+	name->string = NULL;
+	name->ascii = NULL;
+	intrinsic = -1;
+	if (vm_value_is_number(receiver)) {
+		name->ascii = "Number";
+		intrinsic = VM_INTRINSIC_NUMBER_PROTOTYPE;
+	} else if (vm_value_is_boolean(receiver)) {
+		name->ascii = "Boolean";
+		intrinsic = VM_INTRINSIC_BOOLEAN_PROTOTYPE;
+	} else if (vm_value_is_string(receiver)) {
+		name->ascii = "String";
+		intrinsic = VM_INTRINSIC_STRING_PROTOTYPE;
+	} else if (vm_value_is_cell(receiver)) {
+		cell = vm_value_as_cell(receiver);
+		if (cell->type == &vm_symbol_type) {
+			name->ascii = "Symbol";
+			intrinsic = VM_INTRINSIC_SYMBOL_PROTOTYPE;
+		} else if (cell->type == &vm_bigint_type) {
+			name->ascii = "BigInt";
+			intrinsic = VM_INTRINSIC_BIGINT_PROTOTYPE;
+		}
+	}
+	if (name->ascii != NULL)
+		return realm->intrinsics[intrinsic];
+	if (!vm_value_is_object(receiver))
+		return NULL;
+
+	/* A function: its own name, when it has one. */
+	object = (struct vm_object *)vm_value_as_cell(receiver);
+	if (object->cell.type == &vm_function_type) {
+		found = js_function_name(realm, (struct vm_function *)object);
+		if (found != NULL) {
+			name->string = found;
+			return object;
+		}
+	}
+
+	/* An object: its constructor name. */
+	error_constructor_name(realm, object, name);
+	return object;
+}
+
+/* Tells whether a property's value is the function (a data property's value, or an accessor's getter or setter). */
+static int
+error_property_is(
+	const vm_value *value,
+	uint32_t attributes,
+	vm_value function)
+{
+	const struct vm_accessor *accessor;
+
+	/* A data property's value. */
+	if ((attributes & VM_PROPERTY_ACCESSOR) == 0U)
+		return *value == function;
+
+	/* An accessor's functions. */
+	if (!vm_value_is_cell(*value))
+		return 0;
+	accessor = (const struct vm_accessor *)vm_value_as_cell(*value);
+	return accessor->getter == function || accessor->setter == function;
+}
+
+/* Tells whether a key is a string of the units of a name from an index on. */
+static int
+error_key_is(
+	vm_value key,
+	const struct vm_string *name,
+	uint32_t first)
+{
+	const struct vm_string *string;
+	uint32_t index;
+
+	/* A string key of the same length and units. */
+	if (!vm_value_is_string(key))
+		return 0;
+	string = (const struct vm_string *)vm_value_as_cell(key);
+	if (string->length != name->length - first)
+		return 0;
+	for (index = 0; index < string->length; index++) {
+		if (vm_string_at(string, index) != vm_string_at(name, first + index))
+			return 0;
+	}
+
+	/* Succeeded: the same. */
+	return 1;
+}
+
+/*
+ * Finds the name of the property a method call reached the function by (V8's
+ * GetMethodName): the function's own name ("get " and "set " left off) when
+ * the nearest object of the receiver's chain with that key holds the
+ * function there, else the one enumerable string key of the chain's own
+ * properties that holds it (none when two do).  Nothing is allocated in the
+ * heap, nor run.
+ */
+static void
+error_method_name(
+	struct vm_object *object,
+	vm_value function,
+	const struct vm_string *own,
+	struct error_name *name)
+{
+	struct vm_object *holder;
+	const struct vm_string *found;
+	vm_value *keys;
+	uint32_t *slots;
+	uint32_t *attributes;
+	uint32_t count;
+	uint32_t index;
+	uint32_t first;
+	unsigned depth;
+	int looking;
+	int seen;
+
+	/* The part of the own name that is a key: "get " and "set " are left off. */
+	name->string = NULL;
+	name->ascii = NULL;
+	first = 0;
+	looking = own != NULL;
+	if (own != NULL && own->length > 4U && (vm_string_at(own, 0) == 'g' || vm_string_at(own, 0) == 's') &&
+	    vm_string_at(own, 1) == 'e' && vm_string_at(own, 2) == 't' && vm_string_at(own, 3) == ' ')
+		first = 4;
+
+	/* Each object of the chain, its own keys (in the order they were added). */
+	found = NULL;
+	seen = 0;
+	for (holder = object, depth = 0; holder != NULL && depth < ERROR_CHAIN_MAX; holder = holder->prototype, depth++) {
+		if (holder->kind == VM_KIND_PROXY)
+			break;
+		count = vm_shape_count(holder->shape);
+		if (count == 0U)
+			continue;
+		keys = calloc(count, sizeof(*keys));
+		slots = calloc(count, sizeof(*slots));
+		attributes = calloc(count, sizeof(*attributes));
+		if (keys == NULL || slots == NULL || attributes == NULL) {
+			free(keys);
+			free(slots);
+			free(attributes);
+			return;
+		}
+		vm_shape_keys(holder->shape, keys, slots, attributes);
+		for (index = 0; index < count; index++) {
+			/* The own name: the nearest object that has the key decides. */
+			if (looking && error_key_is(keys[index], own, first)) {
+				looking = 0;
+				if (error_property_is(&holder->slots[slots[index]], attributes[index], function)) {
+					name->string = (const struct vm_string *)vm_value_as_cell(keys[index]);
+					free(keys);
+					free(slots);
+					free(attributes);
+					return;
+				}
+			}
+
+			/* An enumerable string key that holds the function; a second one leaves none. */
+			if ((attributes[index] & VM_PROPERTY_ENUMERABLE) == 0U || !vm_value_is_string(keys[index]))
+				continue;
+			if (!error_property_is(&holder->slots[slots[index]], attributes[index], function))
+				continue;
+			if (found != NULL)
+				seen = 2;
+			found = (const struct vm_string *)vm_value_as_cell(keys[index]);
+		}
+		free(keys);
+		free(slots);
+		free(attributes);
+	}
+
+	/* The one key, unless the own name was found later in the chain. */
+	if (seen != 2)
+		name->string = found;
+}
+
+/*
+ * Writes where code made at run time was made (V8's eval origin): "eval at
+ * NAME" and, when a script made it, the place in parentheses: the URL and
+ * the position of the call, or the origin of the code made at run time that
+ * made it.
+ */
+static int
+error_stack_origin(
+	struct vm_realm *realm,
+	struct wb_units *out,
+	const struct vm_script_source *script,
+	unsigned depth)
+{
+	const struct vm_script_source *origin;
+	char position[32];
+	int status;
+
+	/* The maker's name. */
+	status = error_stack_ascii(realm, out, "eval at ");
+	if (status == 0) {
+		if (script->origin_name != NULL)
+			status = error_stack_string(realm, out, script->origin_name);
+		else
+			status = error_stack_ascii(realm, out, "<anonymous>");
+	}
+
+	/* The maker's place: in code made at run time, that code's origin; in a script, its URL and the call's position. */
+	origin = vm_script_source_of(script->origin_source);
+	if (status != 0 || origin == NULL)
+		return status;
+	status = error_stack_ascii(realm, out, " (");
+	if (status == 0) {
+		if ((origin->flags & VM_SOURCE_DYNAMIC) != 0U && depth < ERROR_ORIGIN_MAX) {
+			status = error_stack_origin(realm, out, origin, depth + 1U);
+		} else if ((origin->flags & VM_SOURCE_DYNAMIC) == 0U && origin->url != NULL) {
+			status = error_stack_string(realm, out, origin->url);
+			if (status == 0 && script->origin_line != 0U) {
+				snprintf(position, sizeof(position), ":%u:%u", (unsigned)script->origin_line, (unsigned)script->origin_column);
+				status = error_stack_ascii(realm, out, position);
+			}
+		} else {
+			status = error_stack_ascii(realm, out, "unknown source");
+		}
+	}
+	if (status == 0)
+		status = error_stack_ascii(realm, out, ")");
+	return status;
+}
+
+/*
+ * Writes where a frame stands: the script's URL and the line and column in
+ * it; code made at run time is "<anonymous>" after where it was made, and a
+ * built-in's frame and code that no script made (the browser's own) are
+ * "<anonymous>" without a position.
+ */
+static int
+error_stack_location(
+	struct vm_realm *realm,
+	struct wb_units *out,
+	const struct vm_stack_frame *frame,
+	const struct vm_script_source *script)
+{
+	char position[32];
+	int status;
+
+	/* A built-in's frame. */
+	if ((frame->flags & VM_FRAME_NATIVE) != 0U || script == NULL)
+		return error_stack_ascii(realm, out, "<anonymous>");
+
+	/* Code made at run time: where, then its own text. */
+	status = 0;
+	if ((script->flags & VM_SOURCE_DYNAMIC) != 0U) {
+		status = error_stack_origin(realm, out, script, 0);
+		if (status == 0)
+			status = error_stack_ascii(realm, out, ", ");
+	}
+
+	/* The script's URL. */
+	if (status == 0) {
+		if (script->url != NULL && (script->flags & VM_SOURCE_DYNAMIC) == 0U)
+			status = error_stack_string(realm, out, script->url);
+		else
+			status = error_stack_ascii(realm, out, "<anonymous>");
+	}
+
+	/* The position. */
+	if (status == 0 && frame->line != 0U) {
+		snprintf(position, sizeof(position), ":%u:%u", (unsigned)frame->line, (unsigned)frame->column);
+		status = error_stack_ascii(realm, out, position);
+	}
+	return status;
+}
+
+/*
+ * Writes the name of a method call's frame (V8's): the receiver's type and
+ * a dot before the function's name (unless the name begins with it), then
+ * " [as KEY]" when the property it was reached by has another name; for an
+ * anonymous function, the type and the property's name.
+ */
+static int
+error_stack_method(
+	struct vm_realm *realm,
+	struct wb_units *out,
+	const struct vm_stack_frame *frame,
+	const struct error_name *function_name)
+{
+	struct error_name type;
+	struct error_name method;
+	struct vm_object *object;
+	int status;
+
+	/* The type, and the property. */
+	object = error_type_name(realm, frame->receiver, &type);
+	error_method_name(object, frame->function, frame->name, &method);
+
+	/* A named function: the type unless the name begins with it, the name, and the property when it is another. */
+	status = 0;
+	if (error_name_length(function_name) != 0U) {
+		if (error_name_length(&type) != 0U && !error_name_starts(function_name, &type)) {
+			status = error_name_append(realm, out, &type);
+			if (status == 0)
+				status = error_stack_ascii(realm, out, ".");
+		}
+		if (status == 0)
+			status = error_name_append(realm, out, function_name);
+		if (status == 0 && error_name_length(&method) != 0U && !error_name_ends_method(function_name, &method)) {
+			status = error_stack_ascii(realm, out, " [as ");
+			if (status == 0)
+				status = error_name_append(realm, out, &method);
+			if (status == 0)
+				status = error_stack_ascii(realm, out, "]");
+		}
+		return status;
+	}
+
+	/* An anonymous one: the type and the property. */
+	if (error_name_length(&type) != 0U) {
+		status = error_name_append(realm, out, &type);
+		if (status == 0)
+			status = error_stack_ascii(realm, out, ".");
+	}
+	if (status == 0) {
+		if (error_name_length(&method) != 0U)
+			status = error_name_append(realm, out, &method);
+		else
+			status = error_stack_ascii(realm, out, "<anonymous>");
+	}
+	return status;
+}
+
+/*
+ * Writes the line of one frame, in V8's form: "    at NAME (WHERE)", or
+ * "    at WHERE" for an anonymous function that is not a method.  NAME is
+ * "new NAME" for a construction, "TYPE.NAME [as KEY]" for a method call
+ * (one whose this is not undefined, null or the global object), and "eval"
+ * for the code an eval made (and the function the Function constructor
+ * made).  A getter or setter is named only by its own name.
  */
 static int
 error_stack_frame(
@@ -625,35 +1154,62 @@ error_stack_frame(
 	const struct vm_stack_frame *frame)
 {
 	const struct vm_script_source *script;
-	char position[32];
+	struct error_name name;
+	vm_value receiver;
+	int method;
+	int eval_code;
 	int status;
 
-	/* The frame's function. */
+	/* The function's name: the code an eval made is "eval", and so is the Function constructor's function. */
+	script = NULL;
+	if ((frame->flags & VM_FRAME_NATIVE) == 0U)
+		script = vm_script_source_of(frame->source);
+	name.string = frame->name;
+	name.ascii = NULL;
+	eval_code = 0;
+	if (script != NULL && (script->flags & VM_SOURCE_DYNAMIC) != 0U) {
+		if (frame->name == NULL) {
+			name.ascii = "eval";
+			eval_code = 1;
+		} else if ((script->flags & VM_SOURCE_FUNCTION) != 0U && vm_string_equal_ascii(frame->name, "anonymous")) {
+			name.string = NULL;
+			name.ascii = "eval";
+		}
+	}
+
+	/* A method call: a this that is not undefined, null or the global object (an eval's own code is never one). */
+	receiver = frame->receiver;
+	method = !eval_code && (frame->flags & VM_FRAME_CONSTRUCT) == 0U && receiver != VM_VALUE_UNDEFINED &&
+	    receiver != VM_VALUE_NULL && receiver != vm_value_cell(realm->global);
+	if (method && (error_name_starts_ascii(&name, "get ") || error_name_starts_ascii(&name, "set ")))
+		method = 0;
+
+	/* The function. */
 	status = error_stack_ascii(realm, out, "\n    at ");
-	if (status == 0 && frame->name != NULL) {
-		if ((frame->flags & VM_FRAME_CONSTRUCT) != 0U)
-			status = error_stack_ascii(realm, out, "new ");
-		if (status == 0)
-			status = error_stack_string(realm, out, frame->name);
-		if (status == 0)
-			status = error_stack_ascii(realm, out, " (");
+	if (status == 0 && (frame->flags & VM_FRAME_CONSTRUCT) != 0U) {
+		status = error_stack_ascii(realm, out, "new ");
+		if (status == 0) {
+			if (error_name_length(&name) != 0U)
+				status = error_name_append(realm, out, &name);
+			else
+				status = error_stack_ascii(realm, out, "<anonymous>");
+		}
+	} else if (status == 0 && method) {
+		status = error_stack_method(realm, out, frame, &name);
+	} else if (status == 0 && error_name_length(&name) != 0U) {
+		status = error_name_append(realm, out, &name);
+	} else if (status == 0) {
+		/* An anonymous function that is not a method: only where it stands. */
+		status = error_stack_location(realm, out, frame, script);
+		return status;
 	}
 
-	/* Where the frame stands: the script's URL when the script is known and not made at run time. */
-	script = vm_script_source_of(frame->source);
-	if (status == 0) {
-		if (script != NULL && script->url != NULL && (script->flags & VM_SOURCE_DYNAMIC) == 0U)
-			status = error_stack_string(realm, out, script->url);
-		else
-			status = error_stack_ascii(realm, out, "<anonymous>");
-	}
-
-	/* The position, in a script that was made by the page. */
-	if (status == 0 && script != NULL && frame->line != 0U) {
-		snprintf(position, sizeof(position), ":%u:%u", (unsigned)frame->line, (unsigned)frame->column);
-		status = error_stack_ascii(realm, out, position);
-	}
-	if (status == 0 && frame->name != NULL)
+	/* Where it stands. */
+	if (status == 0)
+		status = error_stack_ascii(realm, out, " (");
+	if (status == 0)
+		status = error_stack_location(realm, out, frame, script);
+	if (status == 0)
 		status = error_stack_ascii(realm, out, ")");
 	if (status != 0)
 		return status;
@@ -679,7 +1235,7 @@ error_throw_type_error(
 
 	/* Always the error. */
 	*result = VM_VALUE_UNDEFINED;
-	status = vm_throw_type_error(realm, "'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions");
+	status = vm_throw_type_error(realm, "'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them");
 	return status;
 }
 

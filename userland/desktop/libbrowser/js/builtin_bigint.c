@@ -251,7 +251,7 @@ bigint_to_string(
 		radix = trunc(radix);
 	}
 	if (radix != radix || radix < 2.0 || radix > 36.0) {
-		status = vm_throw_range_error(realm, "toString() radix must be between 2 and 36");
+		status = vm_throw_range_error(realm, "toString() radix argument must be between 2 and 36");
 		return status;
 	}
 

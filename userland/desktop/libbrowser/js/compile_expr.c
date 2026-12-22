@@ -39,6 +39,8 @@ static void expr_assign_logical(struct js_function_compiler *fc, struct js_node 
 static uint32_t expr_member_base(struct js_function_compiler *fc, const struct js_node *member);
 static void expr_member_parts(struct js_function_compiler *fc, struct js_node *member, uint32_t object, uint32_t key, uint32_t base);
 static void expr_member_get(struct js_function_compiler *fc, struct js_node *member, uint32_t object, uint32_t key, uint32_t base, uint32_t target);
+static void expr_member_at(struct js_function_compiler *fc, const struct js_node *member);
+static uint16_t expr_source_unit(const struct js_function_compiler *fc, uint32_t offset);
 static void expr_member_put(struct js_function_compiler *fc, struct js_node *member, uint32_t object, uint32_t key, uint32_t base, uint32_t source);
 static void expr_member(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_call(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
@@ -2567,7 +2569,63 @@ expr_member_parts(
 		expr_private_key(fc, member->second, key);
 }
 
-/* Reads a property whose object and key are in registers. */
+/* Reports the unit of the source being compiled at an offset, 0 when it is not known. */
+static uint16_t
+expr_source_unit(
+	const struct js_function_compiler *fc,
+	uint32_t offset)
+{
+	const struct js_compiler *compiler;
+
+	/* The parsed source, else the string the code units share. */
+	compiler = fc->compiler;
+	if (offset >= compiler->source_length)
+		return 0;
+	if (compiler->source != NULL)
+		return compiler->source[offset];
+	if (compiler->source_string != NULL)
+		return vm_string_at(compiler->source_string, offset);
+	return 0;
+}
+
+/*
+ * Makes the place of a property access's key the current position, where
+ * V8 reports a read that fails: the name after the dot, or the [ before a
+ * computed key (the key itself when the [ is not on its line).
+ */
+static void
+expr_member_at(
+	struct js_function_compiler *fc,
+	const struct js_node *member)
+{
+	const struct js_node *key;
+	uint32_t offset;
+	uint32_t back;
+	uint16_t unit;
+
+	/* A key the parser gave no position keeps the current one. */
+	key = member->second;
+	if (key == NULL || key->line == 0)
+		return;
+	fc->line = key->line;
+	fc->column = key->column;
+	if ((member->flags & JS_FLAG_COMPUTED) == 0U)
+		return;
+
+	/* The [ before the key, past blanks on the same line. */
+	offset = key->offset;
+	for (back = 1; back < key->column && back <= offset; back++) {
+		unit = expr_source_unit(fc, offset - back);
+		if (unit == '[') {
+			fc->column = key->column - back;
+			return;
+		}
+		if (unit != ' ' && unit != '\t')
+			return;
+	}
+}
+
+/* Reads a property whose object and key are in registers (the read stands at the key, where V8 reports a failure). */
 static void
 expr_member_get(
 	struct js_function_compiler *fc,
@@ -2578,6 +2636,8 @@ expr_member_get(
 	uint32_t target)
 {
 	uint32_t constant;
+	uint32_t saved_line;
+	uint32_t saved_column;
 
 	/* super: the property of the super base, with this (the object) as the receiver. */
 	if (member->first->kind == JS_NODE_SUPER) {
@@ -2585,21 +2645,22 @@ expr_member_get(
 		return;
 	}
 
-	/* A private member: only the object's own. */
+	/* The read's place is its key's. */
+	saved_line = fc->line;
+	saved_column = fc->column;
+	expr_member_at(fc, member);
+
+	/* A private member: only the object's own; a computed key is in its register; a name is a constant. */
 	if (member->second->kind == JS_NODE_PRIVATE_NAME) {
 		js_emit3(fc, VM_OP_PRIVATE_GET, target, object, key);
-		return;
-	}
-
-	/* A computed key is in its register; a name is a constant. */
-	if ((member->flags & JS_FLAG_COMPUTED) != 0U) {
+	} else if ((member->flags & JS_FLAG_COMPUTED) != 0U) {
 		js_emit3(fc, VM_OP_GET_ELEM, target, object, key);
-		return;
+	} else {
+		constant = js_constant_key(fc, member->second->text, member->second->text_length);
+		js_emit3(fc, VM_OP_GET_PROP, target, object, constant);
 	}
-
-	/* A name is a constant. */
-	constant = js_constant_key(fc, member->second->text, member->second->text_length);
-	js_emit3(fc, VM_OP_GET_PROP, target, object, constant);
+	fc->line = saved_line;
+	fc->column = saved_column;
 }
 
 /* Writes a property whose object and key are in registers. */

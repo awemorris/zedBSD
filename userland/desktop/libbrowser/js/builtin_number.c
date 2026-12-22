@@ -501,7 +501,7 @@ number_to_string(
 
 	/* The radix must be 2 to 36. */
 	if (radix < 2.0 || radix > 36.0) {
-		status = vm_throw_range_error(realm, "toString() radix must be between 2 and 36");
+		status = vm_throw_range_error(realm, "toString() radix argument must be between 2 and 36");
 		return status;
 	}
 

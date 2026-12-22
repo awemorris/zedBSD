@@ -25,6 +25,7 @@
 #include <string.h>
 
 static int builtin_install_all(struct vm_realm *realm);
+static void builtin_frame_hide(struct vm_realm *realm, struct vm_object *object, const char *name);
 
 /*
  * Installs the built-in objects on a realm's global object.  They are made
@@ -37,11 +38,70 @@ js_install_builtins(
 {
 	int error;
 
-	/* Every cell of the built-ins is made old. */
+	/* Every cell of the built-ins is made old; their native functions show a frame in a call stack. */
 	vm_heap_pretenure_begin(realm->heap);
+	realm->builtin_frames = 1;
 	error = builtin_install_all(realm);
+	realm->builtin_frames = 0;
 	vm_heap_pretenure_end(realm->heap);
-	return error;
+	if (error != 0)
+		return error;
+
+	/* Except the ones V8 shows no frame for either (those that only pass a call on, and the Array and Proxy constructors). */
+	builtin_frame_hide(realm, realm->function_prototype, "call");
+	builtin_frame_hide(realm, realm->function_prototype, "apply");
+	builtin_frame_hide(realm, realm->global, "Reflect.apply");
+	builtin_frame_hide(realm, realm->global, "Reflect.construct");
+	builtin_frame_hide(realm, realm->global, "Array");
+	builtin_frame_hide(realm, realm->global, "Proxy");
+
+	/* Succeeded: the realm has its built-ins. */
+	return 0;
+}
+
+/*
+ * Makes a built-in function show no frame in a call stack: the function
+ * under a dotted path of own data properties from an object (nothing when
+ * a step is not there).
+ */
+static void
+builtin_frame_hide(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	const char *name)
+{
+	struct vm_property property;
+	char step[32];
+	const char *dot;
+	size_t length;
+	vm_value key;
+	vm_value value;
+	int found;
+
+	/* Each step of the path, from the object. */
+	value = object != NULL ? vm_value_cell(object) : VM_VALUE_UNDEFINED;
+	while (vm_value_is_object(value)) {
+		dot = strchr(name, '.');
+		length = dot != NULL ? (size_t)(dot - name) : strlen(name);
+		if (length >= sizeof(step))
+			return;
+		memcpy(step, name, length);
+		step[length] = '\0';
+		key = vm_key_from_ascii(realm->heap, step);
+		if (key == VM_VALUE_EMPTY)
+			return;
+		found = vm_object_get_own_ordinary((struct vm_object *)vm_value_as_cell(value), key, &property);
+		if (found <= 0 || (property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
+			return;
+		value = *property.value;
+		if (dot == NULL)
+			break;
+		name = dot + 1;
+	}
+
+	/* The function at the end of the path. */
+	if (vm_value_is_callable(value))
+		((struct vm_object *)vm_value_as_cell(value))->flags &= ~VM_OBJECT_BUILTIN_FRAME;
 }
 
 /* Installs the built-in objects, one family after another. */
@@ -194,6 +254,10 @@ js_builtin_function(
 	/* Gives the allocated native function its established constructor entry point. */
 	made->construct = construct;
 
+	/* A function of the language's own built-ins shows its frame in a call stack. */
+	if (realm->builtin_frames)
+		made->object.flags |= VM_OBJECT_BUILTIN_FRAME;
+
 	/* Publishes only the fully initialized native function. */
 	*function = made;
 
@@ -337,6 +401,70 @@ js_builtin_accessor_flags(
 
 	/* Succeeded: the accessor is defined. */
 	return 0;
+}
+
+/*
+ * Reports the name a function is known by in a call stack (V8's debug
+ * name): the name data property it has or inherits, when that is a string
+ * (NULL when the string is empty); else the name its code was given; NULL
+ * when it has none.  Nothing is run: a getter is not called.
+ */
+struct vm_string *
+js_function_name(
+	struct vm_realm *realm,
+	struct vm_function *function)
+{
+	struct vm_property property;
+	struct vm_object *holder;
+	struct vm_string *name;
+	vm_value key;
+	unsigned depth;
+	int found;
+
+	/* The name data property, from the nearest object of the chain that has the key. */
+	key = vm_common_key_get(realm->heap, VM_COMMON_KEY_NAME);
+	for (holder = &function->object, depth = 0; holder != NULL && depth < 64U; holder = holder->prototype, depth++) {
+		if (holder->kind == VM_KIND_PROXY)
+			break;
+		found = vm_object_get_own_ordinary(holder, key, &property);
+		if (found <= 0)
+			continue;
+		if ((property.attributes & VM_PROPERTY_ACCESSOR) != 0U || !vm_value_is_string(*property.value))
+			break;
+		name = (struct vm_string *)vm_value_as_cell(*property.value);
+		return name->length != 0U ? name : NULL;
+	}
+
+	/* Else the name the code was given. */
+	if (function->code != NULL && function->code->name != NULL && function->code->name->length != 0U)
+		return function->code->name;
+	return NULL;
+}
+
+/*
+ * Records in the source metadata of code made at run time where it was made:
+ * the bytecode frame that runs (in the calling realm, when this one runs
+ * none), its function's name and source metadata, and the place it stands
+ * at (the call of eval or of the Function constructor).
+ */
+void
+js_builtin_source_origin(
+	struct vm_realm *realm,
+	struct vm_script_source *made)
+{
+	struct vm_function *maker;
+	uint32_t line;
+	uint32_t column;
+
+	/* The frame that made the code. */
+	maker = vm_running_frame(realm, &line, &column);
+	if (maker == NULL && realm->caller != NULL && realm->caller != realm)
+		maker = vm_running_frame(realm->caller, &line, &column);
+	if (maker == NULL)
+		return;
+
+	/* Its name, its script, and the place (nothing here allocates). */
+	vm_script_source_set_origin(realm->heap, made, js_function_name(realm, maker), maker->source, line, column);
 }
 
 /*

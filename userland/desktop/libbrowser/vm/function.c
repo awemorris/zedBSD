@@ -1008,9 +1008,42 @@ vm_script_source_create(
 	source->url = url;
 	source->base = base;
 	source->flags = flags;
+	source->origin_name = NULL;
+	source->origin_source = VM_VALUE_UNDEFINED;
+	source->origin_line = 0;
+	source->origin_column = 0;
 
 	/* Succeeded: the metadata, not yet attached to any function. */
 	return source;
+}
+
+/*
+ * Records where code made at run time was made, in its source metadata: the
+ * name of the function that made it (NULL for an anonymous one), the source
+ * metadata of that function (undefined when it has none) and the position of
+ * the call that made it (line 0 when not known).  A call stack names the
+ * code's frames after it, as V8 does ("eval at NAME (WHERE)").
+ */
+void
+vm_script_source_set_origin(
+	struct vm_heap *heap,
+	struct vm_script_source *source,
+	struct vm_string *name,
+	vm_value origin,
+	uint32_t line,
+	uint32_t column)
+{
+	/* The maker and its script, kept by the old cell. */
+	source->origin_name = name;
+	source->origin_source = origin;
+	source->origin_line = line;
+	source->origin_column = column;
+	if (name != NULL)
+		vm_heap_barrier(heap, &source->cell, &name->cell);
+	vm_heap_barrier_value(heap, &source->cell, origin);
+
+	/* Succeeded: the origin is recorded. */
+	return;
 }
 
 /*
@@ -1403,6 +1436,7 @@ function_run_native(
 	vm_value *result)
 {
 	struct function_roots roots;
+	struct vm_native_frame frame;
 	vm_value saved[2];
 	int status;
 
@@ -1410,6 +1444,16 @@ function_run_native(
 	status = vm_stack_check(realm);
 	if (status != 0)
 		return status;
+
+	/* The native's frame, above the bytecode frame that runs now, for a call stack captured while it runs. */
+	frame.outer = realm->natives;
+	frame.function = function;
+	frame.this_value = this_value;
+	frame.run = realm->running;
+	frame.base = 0;
+	frame.flags = new_target != VM_VALUE_UNDEFINED ? VM_FRAME_CONSTRUCT : 0U;
+	if (realm->running != NULL)
+		frame.base = vm_running_base(realm);
 
 	/* Retains suspended callee and new.target edges before temporarily replacing them. */
 	saved[0] = realm->callee;
@@ -1421,7 +1465,9 @@ function_run_native(
 	/* The public dispatcher already owns direct function, receiver and argument inputs. */
 	realm->callee = vm_value_cell(function);
 	realm->new_target = new_target;
+	realm->natives = &frame;
 	status = native(realm, this_value, args, count, result);
+	realm->natives = frame.outer;
 	if (status != 0) {
 		realm->callee = saved[0];
 		realm->new_target = saved[1];
@@ -1536,6 +1582,11 @@ function_script_source_trace(
 		VM_HEAP_VISIT_FIELD(heap, source->url);
 	if (source->base != NULL)
 		VM_HEAP_VISIT_FIELD(heap, source->base);
+
+	/* Where code made at run time was made: the maker's name and its script's metadata. */
+	if (source->origin_name != NULL)
+		VM_HEAP_VISIT_FIELD(heap, source->origin_name);
+	vm_heap_visit_value(heap, &source->origin_source);
 
 	/* Succeeded: the URL is kept. */
 	return;

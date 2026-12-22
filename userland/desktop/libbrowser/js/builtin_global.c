@@ -286,11 +286,12 @@ js_builtin_evaluate_dynamic(
 
 	/* Its metadata, kept while the code is compiled and run. */
 	if (parent != NULL)
-		made = vm_script_source_create(realm->heap, parent->url, parent->base, VM_SOURCE_DYNAMIC | (parent->flags & (VM_SOURCE_MUTED | VM_SOURCE_CSP_TRUSTED)));
+		made = vm_script_source_create(realm->heap, parent->url, parent->base, VM_SOURCE_DYNAMIC | VM_SOURCE_FUNCTION | (parent->flags & (VM_SOURCE_MUTED | VM_SOURCE_CSP_TRUSTED)));
 	else
-		made = vm_script_source_create(realm->heap, NULL, NULL, VM_SOURCE_DYNAMIC);
+		made = vm_script_source_create(realm->heap, NULL, NULL, VM_SOURCE_DYNAMIC | VM_SOURCE_FUNCTION);
 	if (made == NULL)
 		return ENOMEM;
+	js_builtin_source_origin(realm, made);
 	root = &made->cell;
 	status = vm_heap_add_root(realm->heap, &root);
 	if (status != 0)
@@ -763,6 +764,7 @@ global_run_eval(
 	vm_heap_remove_root(realm->heap, &root);
 	if (made == NULL)
 		return ENOMEM;
+	js_builtin_source_origin(realm, made);
 	function->source = vm_value_cell(made);
 	vm_heap_barrier(realm->heap, &function->object.cell, &made->cell);
 
