@@ -37,6 +37,9 @@
 /* The most parts split makes when no limit is given (2^32 - 1). */
 #define REGEXP_SPLIT_MAX	4294967295.0
 
+/* How many of the realm's kept states one pattern's hash may take (the slots of its set). */
+#define REGEXP_CACHE_WAYS	8U
+
 /*
  * The state of a RegExp object: its pattern and flags as given (the
  * source and flags it reports come from them), and its compiled program.
@@ -91,6 +94,7 @@ static int regexp_pattern_flags(struct vm_realm *realm, vm_value *pattern, vm_va
 static int regexp_make(struct vm_realm *realm, vm_value new_target, vm_value pattern, vm_value flags, vm_value *result);
 static int regexp_literal(struct vm_realm *realm, vm_value pattern, vm_value flags, vm_value *compiled, vm_value *result);
 static int regexp_initialize(struct vm_realm *realm, struct vm_object *object, vm_value pattern, vm_value flags);
+static struct regexp_state *regexp_cache_find(struct vm_realm *realm, vm_value pattern, vm_value flags);
 static int regexp_builtin_exec(struct vm_realm *realm, vm_value regexp, struct vm_string *string, vm_value *result);
 static int regexp_result(struct vm_realm *realm, const struct js_regexp_program *program, struct vm_string *string, const size_t *captures, vm_value *result);
 static int regexp_exec_generic(struct vm_realm *realm, vm_value regexp, struct vm_string *string, vm_value *result);
@@ -1694,13 +1698,17 @@ regexp_literal(
 	struct vm_object *object;
 	vm_value constructor;
 	vm_value key;
+	int same;
 	int error;
 
-	/* The earlier state, when it is of the same pattern and flags. */
+	/* The earlier state, when it is of the same pattern and flags (it may have been made from other strings of them). */
 	state = NULL;
 	if (*compiled != VM_VALUE_EMPTY) {
 		state = (struct regexp_state *)vm_value_as_cell(*compiled);
-		if (vm_value_cell(state->source) != pattern || vm_value_cell(state->flags) != flags)
+		same = vm_string_equal(state->source, (const struct vm_string *)vm_value_as_cell(pattern));
+		if (same)
+			same = vm_string_equal(state->flags, (const struct vm_string *)vm_value_as_cell(flags));
+		if (!same)
 			state = NULL;
 	}
 
@@ -1737,7 +1745,9 @@ regexp_literal(
 /*
  * Compiles a pattern and flags (undefined is empty) into an object's
  * state and sets its lastIndex to 0; a bad pattern or bad flags are a
- * SyntaxError.
+ * SyntaxError.  A state never changes once it is made, so the realm keeps
+ * the states compiled lately, and a string pattern and flags found there
+ * share that state instead.
  */
 static int
 regexp_initialize(
@@ -1757,7 +1767,18 @@ regexp_initialize(
 	const char *shown;
 	char description[200];
 	unsigned flag_bits;
+	uint32_t hash;
+	uint32_t slot;
 	int error;
+
+	/* The same pattern and flags compiled lately: the object shares the state, with lastIndex 0. */
+	state = regexp_cache_find(realm, pattern, flags);
+	if (state != NULL) {
+		object->internal = vm_value_cell(state);
+		vm_heap_barrier(realm->heap, &object->cell, &state->cell);
+		error = regexp_set(realm, vm_value_cell(object), "lastIndex", vm_value_int32(0));
+		return error;
+	}
 
 	/* The pattern and the flags as strings. */
 	source = vm_string_from_latin1(realm->heap, NULL, 0);
@@ -1833,6 +1854,13 @@ regexp_initialize(
 	object->internal = vm_value_cell(state);
 	vm_heap_barrier(realm->heap, &object->cell, &state->cell);
 
+	/* The realm keeps the state in a slot of its hash's set, taken in turn (its stores take no barrier). */
+	hash = vm_string_hash(source);
+	slot = (hash % (VM_REGEXP_CACHE / REGEXP_CACHE_WAYS)) * REGEXP_CACHE_WAYS + realm->regexp_cache_next % REGEXP_CACHE_WAYS;
+	realm->regexp_cache_next++;
+	realm->regexp_cache[slot] = vm_value_cell(state);
+	realm->regexp_cache_hash[slot] = hash;
+
 	/* lastIndex starts at 0. */
 	error = regexp_set(realm, vm_value_cell(object), "lastIndex", vm_value_int32(0));
 	if (error != 0)
@@ -1840,6 +1868,61 @@ regexp_initialize(
 
 	/* Succeeded: the object holds the compiled pattern. */
 	return 0;
+}
+
+/*
+ * Finds the state the realm keeps for a string pattern and flags that are
+ * a string or undefined (none); NULL for other values or when there is
+ * none.
+ */
+static struct regexp_state *
+regexp_cache_find(
+	struct vm_realm *realm,
+	vm_value pattern,
+	vm_value flags)
+{
+	const struct vm_string *flags_string;
+	struct regexp_state *state;
+	struct vm_string *source;
+	uint32_t hash;
+	uint32_t first;
+	uint32_t index;
+	int is_string;
+	int equal;
+
+	/* Only a string pattern, with string flags or none, is looked for. */
+	is_string = vm_value_is_string(pattern);
+	if (!is_string)
+		return NULL;
+	flags_string = NULL;
+	if (flags != VM_VALUE_UNDEFINED) {
+		is_string = vm_value_is_string(flags);
+		if (!is_string)
+			return NULL;
+		flags_string = (const struct vm_string *)vm_value_as_cell(flags);
+	}
+
+	/* A state of the hash's set with the same hash, pattern and flags (none are empty). */
+	source = (struct vm_string *)vm_value_as_cell(pattern);
+	hash = vm_string_hash(source);
+	first = (hash % (VM_REGEXP_CACHE / REGEXP_CACHE_WAYS)) * REGEXP_CACHE_WAYS;
+	for (index = first; index < first + REGEXP_CACHE_WAYS; index++) {
+		if (realm->regexp_cache_hash[index] != hash || realm->regexp_cache[index] == VM_VALUE_EMPTY)
+			continue;
+		state = (struct regexp_state *)vm_value_as_cell(realm->regexp_cache[index]);
+		equal = vm_string_equal(state->source, source);
+		if (!equal)
+			continue;
+		if (flags_string == NULL)
+			equal = state->flags->length == 0;
+		else
+			equal = vm_string_equal(state->flags, flags_string);
+		if (equal)
+			return state;
+	}
+
+	/* None is kept. */
+	return NULL;
 }
 
 /*

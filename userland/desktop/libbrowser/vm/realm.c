@@ -918,6 +918,10 @@ realm_trace(
 	vm_heap_visit_value(heap, &realm->callee);
 	vm_heap_visit_value(heap, &realm->new_target);
 
+	/* The compiled regular expressions the realm keeps. */
+	for (index = 0; index < VM_REGEXP_CACHE; index++)
+		vm_heap_visit_value(heap, &realm->regexp_cache[index]);
+
 	/* The realm that takes the retired realm's microtasks stays alive with it (a realm is never moved). */
 	if (realm->job_target != NULL && realm->job_target->managed)
 		vm_heap_mark(heap, &realm->job_target->cell);
