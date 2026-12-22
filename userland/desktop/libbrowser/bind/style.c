@@ -264,6 +264,7 @@ static int style_valid(struct vm_realm *realm, const struct vm_string *name, con
 static int style_valid_text(struct vm_realm *realm, const uint16_t *text, size_t length, int *valid);
 static int style_canonical_decoration_line(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_filter(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_canonical_shadow(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_grid_empty_lines(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_grid_auto_flow(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_grid_placement(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
@@ -2083,6 +2084,10 @@ style_set(
 	if (status != 0)
 		goto roots_cleanup;
 	roots[1] = &value->cell;
+	status = style_canonical_shadow(realm, name, value, &value);
+	if (status != 0)
+		goto roots_cleanup;
+	roots[1] = &value->cell;
 
 	/* The declarations as they are, and whether they read back as they are written (the name and the value do). */
 	status = style_read(realm, element, &list, 1, &read_exact, &key);
@@ -3258,6 +3263,32 @@ style_canonical_filter(
 		return 0;
 	wb_units_init(&canonical);
 	status = css_filter_canonical(name, value, &canonical, &handled);
+	if (status == 0 && handled) {
+		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		if (*out == NULL)
+			status = ENOMEM;
+	}
+	wb_units_release(&canonical);
+	return status;
+}
+
+/* Puts a text shadow list in its canonical form (another property's value as it is). */
+static int
+style_canonical_shadow(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	struct wb_units canonical;
+	int handled;
+	int status;
+
+	*out = value;
+	if (!vm_string_equal_ascii(name, "text-shadow") || style_wide_keyword(value))
+		return 0;
+	wb_units_init(&canonical);
+	status = css_shadow_canonical(name, value, &canonical, &handled);
 	if (status == 0 && handled) {
 		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
 		if (*out == NULL)
