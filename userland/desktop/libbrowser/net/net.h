@@ -94,6 +94,8 @@ struct net_response {
 	struct wb_buffer etag;
 	/* The response headers but Set-Cookie and Set-Cookie2, one "Name: value" per line, each ending in LF. */
 	struct wb_buffer headers;
+	/* Set when the body is in a content coding it could not be decoded from (it stays as it came). */
+	int undecoded;
 	char reason[NET_TLS_REASON_MAX];
 };
 
@@ -289,6 +291,29 @@ struct net_timing {
 typedef void (*net_request_done)(void *context, struct net_request *request);
 
 /*
+ * A request's progress callback: called, from the same dispatch, any number
+ * of times (or never) before the callback of its end, with the same context,
+ * while the response of a request still goes on.  net_request_take_progress
+ * hands over what the response is so far.
+ */
+typedef void (*net_request_progress)(void *context, struct net_request *request);
+
+/*
+ * What a response is so far, as net_request_take_progress hands it over: the
+ * head (status, header lines and URL) when it is the first time, and the
+ * body bytes (after the transfer and content codings) that came since the
+ * last time.  The body bytes are always a prefix of the body the callback of
+ * the request's end gives, and follow one another without a gap.
+ */
+struct net_progress {
+	int head;
+	int status;
+	struct wb_buffer headers;
+	struct wb_buffer url;
+	struct wb_buffer bytes;
+};
+
+/*
  * The loader's notify: called from the loader's network thread when there
  * is news for net_loader_dispatch (once, until the caller has run it).
  */
@@ -347,7 +372,25 @@ int net_http_request_text_send(struct net_cookie_jar *jar, const struct net_url 
 #define NET_FETCH_SCRIPT	4	/* a classic or module script's file */
 #define NET_FETCH_FONT		5
 #define NET_FETCH_MEDIA		6	/* audio, video */
+
+/*
+ * What the header lines of a response say that its body's decoding needs: the
+ * status, whether its body is chunked, its content coding (NET_HTTP_CODING_*)
+ * and its length when it has one.
+ */
+struct net_http_head {
+	int status;
+	int chunked;
+	int coding;
+	int has_length;
+	size_t length;
+};
+
+#define NET_HTTP_CODING_NONE	0
+#define NET_HTTP_CODING_GZIP	1
+#define NET_HTTP_CODING_DEFLATE	2
 void net_response_init(struct net_response *response);
+int net_http_parse_head(const struct net_url *url, const unsigned char *raw, size_t length, struct net_http_head *head, struct wb_buffer *headers);
 void net_http_framing_init(struct net_http_framing *framing);
 void net_http_framing_update(struct net_http_framing *framing, const unsigned char *raw, size_t length);
 int net_http_peek_caching(const unsigned char *raw, size_t length, struct net_http_caching *caching);
@@ -394,7 +437,15 @@ void net_loader_set_cache(struct net_loader *loader, struct net_cache *cache);
 int net_loader_fetch(struct net_loader *loader, const char *url, net_request_done done, void *context, struct net_request **request);
 int net_loader_fetch_kind(struct net_loader *loader, const char *url, int kind, net_request_done done, void *context, struct net_request **request);
 int net_loader_send(struct net_loader *loader, const char *url, int kind, const struct net_send *send, net_request_done done, void *context, struct net_request **request);
+/* The same, with a callback for the response's progress; a cache's answer, a replay or a request of another scheme has none (its end comes alone). */
+int net_loader_client_send_progress(struct net_loader_client *client, const char *url, int kind, const struct net_send *send, net_request_done done, net_request_progress progress, void *context, struct net_request **request);
+void net_progress_init(struct net_progress *progress);
+void net_progress_release(struct net_progress *progress);
+/* Moves what a response is so far to the caller's, in the progress callback of the request (the request keeps nothing of it). */
+void net_request_take_progress(struct net_request *request, struct net_progress *progress);
 void net_request_cancel(struct net_request *request);
+/* Whether a request was cancelled (net_request_cancel), from its client's thread. */
+int net_request_cancelled(const struct net_request *request);
 /* Lets a speculative request that something now needs wait for a place as the others do; from its client's thread, before its callback. */
 void net_request_urge(struct net_request *request);
 /* Leaves a request out of its client's pending count (one nothing waits for), from its client's thread. */

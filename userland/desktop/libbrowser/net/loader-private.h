@@ -302,6 +302,38 @@ struct loader_entry {
 };
 
 /*
+ * What the network thread keeps to hand a response over while it is still
+ * coming (loader_progress): whether the head went (head), whether the rest
+ * is left to the callback of the request's end (off: the response is of a
+ * kind that is not handed over in parts, or something in it could not be
+ * decoded), how its body is cut (chunked, with chunk_state of the walk
+ * through the chunks and chunk_left of the size line or chunk being read;
+ * left, of a body cut by its length, how many bytes are still taken), the
+ * content coding (a NET_HTTP_CODING_*, with the inflater in inflater until
+ * z_end says it saw the end of its stream; a gzip body's header waits in
+ * pending until it is whole), how far of the raw bytes the
+ * walk has gone (at) and how many bytes it has handed over (handed).  For
+ * an HTTP/2 request body_start is where its body begins in the raw bytes
+ * (once its header lines are whole).  All the network thread's; a request
+ * that starts again clears it.
+ */
+struct loader_decode {
+	int head;
+	int off;
+	int chunked;
+	int chunk_state;
+	size_t chunk_left;
+	size_t left;
+	int coding;
+	void *inflater;
+	int z_end;
+	size_t at;
+	size_t handed;
+	size_t body_start;
+	struct wb_buffer pending;
+};
+
+/*
  * One request: its number, the URL it asks for now (after the redirects so
  * far), its state and connection (the addresses and the index of the one
  * tried now, the socket,
@@ -378,6 +410,14 @@ struct loader_entry {
  * tell that the cache will not keep the answer for those waiting for it
  * to take (loader_heard): those then go on their own, and no other comes
  * to wait for it.
+ *
+ * Of the response handed over in parts (net_loader_client_send_progress):
+ * on_progress is the callback (NULL for none; fixed when it is made) and
+ * decode what the network thread keeps for it.  Under the loader's lock:
+ * progress_queued says the request is on its client's progressed list
+ * (linked by progress_next), given_head says the head is waiting (1) or was
+ * taken (2) with given_status, given_headers and given_url, and
+ * given_bytes the body bytes that came since the callback last took them.
  */
 struct net_request {
 	struct net_loader *loader;
@@ -480,12 +520,23 @@ struct net_request {
 	uint64_t asked_at;
 	int heard;
 	int unkept;
+	net_request_progress on_progress;
+	struct loader_decode decode;
+	struct net_request *progress_next;
+	int progress_queued;
+	int given_head;
+	int given_status;
+	struct wb_buffer given_headers;
+	struct wb_buffer given_url;
+	struct wb_buffer given_bytes;
 };
 
 /*
  * One client of a loader: the requests it made that are not freed yet
  * (live, live_count), those that ended and wait for its thread (completed
- * to completed_last), whether it was told of them (notified), how many of
+ * to completed_last), those whose response came in part and wait for its
+ * thread to take what came (progressed to progressed_last, each once, in
+ * the order the news came), whether it was told of them (notified), how many of
  * the network thread's calls of its notify are under way (telling), and
  * whether it closes (closing): all under the loader's lock, with the
  * clients' list (next).  Its thread's own: the notify function and context
@@ -501,6 +552,8 @@ struct net_loader_client {
 	size_t live_count;
 	struct net_request *completed;
 	struct net_request *completed_last;
+	struct net_request *progressed;
+	struct net_request *progressed_last;
 	int notified;
 	int telling;
 	int closing;
@@ -521,8 +574,9 @@ struct net_loader_client {
  * recently used first) with the bytes of its bodies, the next request's
  * number, the next place in the order of the waiting requests (next_wait),
  * the round of the network thread (round), the items of its wait (items,
- * room for items_capacity), and whether net_loader_ring rang since the
- * caller was last told (rang).
+ * room for items_capacity), whether net_loader_ring rang since the
+ * caller was last told (rang), and whether a response came in part since it
+ * last told the clients (progress_news).
  *
  * The names looked up (names, most recently used first, name_count of
  * them) are the network thread's, as are the HTTP/2 connections (links)
@@ -565,6 +619,7 @@ struct net_loader {
 	struct wb_os_poll_item *items;
 	size_t items_capacity;
 	int rang;
+	int progress_news;
 	struct loader_name *names;
 	size_t name_count;
 	struct loader_link *links;
@@ -627,6 +682,23 @@ int loader_prepare(struct net_request *request);
 void loader_wait(struct net_request *request, int counted);
 void loader_release_place(struct net_loader *loader, const char *key);
 void loader_release_waiters(struct net_loader *loader, const char *key);
+
+/*
+ * What loader-progress.c does for loader.c and loader-h2.c (the network
+ * thread calls them).
+ *
+ * loader_progress: hands over what a request's response is so far (body_start
+ *   is where the body begins in its raw bytes, the response's header lines
+ *   being whole): the head the first time, then the body decoded since, to
+ *   the client's progressed list.  0, or ENOMEM (the request fails).
+ * loader_progress_reset: clears what a request keeps of the response it
+ *   starts again; ECONNRESET when the head was handed over already (the
+ *   callback cannot be told of a second response).
+ * loader_progress_release: lets go of what a request keeps for it.
+ */
+int loader_progress(struct net_request *request, size_t body_start);
+int loader_progress_reset(struct net_request *request);
+void loader_progress_release(struct net_request *request);
 
 /*
  * What loader-h2.c does for loader.c (the network thread calls them).
