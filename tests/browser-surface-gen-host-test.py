@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""Host test of userland/desktop/libbrowser/tools/gen-surface.py.
+
+ python3 tests/browser-surface-gen-host-test.py [WORKDIR]
+
+The tool must write the lines of a small table that were worked out by hand here, refuse (exit 2, with the
+rule it names) each input that breaks a rule of the table, accept the same input with the break removed,
+and write the committed bind/surface.inc again byte for byte.  The last line is
+`browser-surface-gen-host-test: PASS` or FAIL.
+
+zedBSD
+Copyright (C) 2026 Awe Morris
+SPDX-License-Identifier: Zlib
+"""
+import os
+import shutil
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LIBBROWSER = os.path.join(ROOT, "userland", "desktop", "libbrowser")
+TOOL = os.path.join(LIBBROWSER, "tools", "gen-surface.py")
+BIND = os.path.join(LIBBROWSER, "bind")
+WORK = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "build", "tmp", "browser-surface-gen"))
+
+failures = 0
+checks = 0
+
+
+def check(ok, what):
+	"""Records one check."""
+	global failures, checks
+	checks += 1
+	if not ok:
+		failures += 1
+		print("FAIL: " + what)
+
+
+def tsv(text):
+	"""Returns the rows of text, whose fields are separated by spaces of two or more, as tab separated rows."""
+	rows = []
+	for line in text.strip("\n").split("\n"):
+		line = line.strip()
+		if line == "":
+			continue
+		rows.append("\t".join(f.strip() for f in line.split("  ") if f.strip() != ""))
+	return "\n".join(rows) + "\n"
+
+
+INTERNAL = "enum bind_interface_index {\n\tBIND_EVENT_TARGET,\n\tBIND_PERFORMANCE_ENTRY,\n\tBIND_INTERFACES\n};\n"
+
+# A small observation: a parent (Plain) with a stub-able prototype, its child, a constructible interface with
+# a static operation and constant, a namespace, an alias, and children of a global and of a bind interface.
+CHROME = tsv("""
+G  Object  0  cw  iface
+G  Plain  1  cw  iface
+G  Kid  2  cw  iface
+G  Maker  3  cw  iface
+G  Tools  4  cw  obj
+G  PlainAlias  5  cw  alias:Plain
+G  Animation  6  cw  iface
+G  PerformanceEntry  7  cw  iface
+G  Slide  8  cw  iface
+G  Entry  9  cw  iface
+G  crypto  10  ec  getter
+I  Plain  Object  0  illegal
+P  Plain  constructor  op  0  -
+P  Plain  size  attr  -  long
+P  Plain  name  attr-rw  -  DOMString
+P  Plain  go  op  2  -
+P  Plain  @@iterator  op  0  -
+P  Plain  LIMIT  const  7  -
+I  Kid  Plain  0  illegal
+P  Kid  constructor  op  0  -
+P  Kid  extra  attr  -  boolean
+I  Maker  Object  1  new
+P  Maker  constructor  op  1  -
+P  Maker  value  attr  -  double
+S  Maker  from  sop  1  -
+S  Maker  ZERO  const  0  -
+I  Tools  -  -  namespace
+S  Tools  make  sop  0  -
+I  Slide  Animation  0  illegal
+P  Slide  constructor  op  0  -
+I  Entry  PerformanceEntry  0  illegal
+P  Entry  constructor  op  0  -
+""")
+
+EXPOSE = tsv("""
+X  Plain  lazy  illegal  none
+R  Plain  object
+X  Kid  lazy  illegal  none
+R  Kid  surface:Plain
+X  Maker  lazy  native:make_maker  wrap
+R  Maker  object
+M  Maker  value  native:maker_value
+M  Maker  from  native:maker_from
+X  Tools  lazy  illegal  none
+R  Tools  object
+M  Tools  make  native:tools_make
+X  PlainAlias  alias:Plain  illegal  none
+X  Slide  lazy  illegal  none
+R  Slide  global:Animation
+X  Entry  lazy  illegal  none
+R  Entry  bind:BIND_PERFORMANCE_ENTRY
+""")
+
+
+def run(chrome, expose, internal=INTERNAL, files=None, extra=None):
+	"""Runs the tool with a bind/ made of the arguments; returns (exit status, standard error, surface.inc or None)."""
+	directory = os.path.join(WORK, "case")
+	shutil.rmtree(directory, ignore_errors=True)
+	os.makedirs(directory)
+	for name, text in (("surface-chrome.tsv", chrome), ("surface-expose.tsv", expose), ("internal.h", internal)):
+		with open(os.path.join(directory, name), "w", encoding="utf-8", newline="") as stream:
+			stream.write(text)
+	for name, text in (files or {}).items():
+		os.makedirs(os.path.dirname(os.path.join(directory, name)), exist_ok=True)
+		with open(os.path.join(directory, name), "w", encoding="utf-8", newline="") as stream:
+			stream.write(text)
+	process = subprocess.run(["/usr/bin/python3", "-I", TOOL, "--bind", directory] + (extra or []), capture_output=True, text=True, timeout=60)
+	inc = None
+	path = os.path.join(directory, "surface.inc")
+	if os.path.exists(path):
+		with open(path, encoding="utf-8") as stream:
+			inc = stream.read()
+	return process.returncode, process.stderr, inc
+
+
+def refuses(what, chrome, expose, rule, **kw):
+	"""Checks that the tool exits 2 and names rule in its message."""
+	status, error, _ = run(chrome, expose, **kw)
+	check(status == 2, "%s: exit status %d, expected 2" % (what, status))
+	check(rule in error, "%s: the message %r does not name %r" % (what, error.strip(), rule))
+
+
+def accepts(what, chrome, expose, **kw):
+	"""Checks that the tool exits 0; returns surface.inc."""
+	status, error, inc = run(chrome, expose, **kw)
+	check(status == 0 and inc is not None, "%s: exit status %d (%s)" % (what, status, error.strip()))
+	return inc or ""
+
+
+def main():
+	shutil.rmtree(WORK, ignore_errors=True)
+	os.makedirs(WORK)
+
+	# The lines of the small table, worked out by hand: surface numbers follow the observed order (Plain 0, Kid 1,
+	# Maker 2, Tools 3, PlainAlias 4, Slide 5, Entry 6); Plain's members come first (5), then Kid's (1), Maker's (3), Tools' (1).
+	inc = accepts("the small table", CHROME, EXPOSE)
+	for line in (
+		'\t{ "size", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, 0, 0.0, NULL, NULL },',
+		'\t{ "name", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_STUB, SURFACE_SYMBOL_NONE, 0, 0.0, NULL, NULL },',
+		'\t{ "go", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, 2, 0.0, NULL, NULL },',
+		'\t{ "@@iterator", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_ITERATOR, 0, 0.0, NULL, NULL },',
+		'\t{ "LIMIT", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, 0, 7.0, NULL, NULL },',
+		'\t{ "value", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, 0, 0.0, maker_value, NULL },',
+		'\t{ "from", SURFACE_STATIC_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, 1, 0.0, maker_from, NULL },',
+		'\t{ "ZERO", SURFACE_STATIC_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, 0, 0.0, NULL, NULL },',
+		'\t{ "make", SURFACE_STATIC_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, 0, 0.0, tools_make, NULL },',
+		'\t{ "Plain", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, '
+		'SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 0, 5 }, /* 0 */',
+		'\t{ "Kid", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_SURFACE, 0, '
+		'SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 5, 1 }, /* 1 */',
+		'\t{ "Maker", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_NATIVE, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, '
+		'SURFACE_PARENT_OBJECT, 0, 0, 1, make_maker, NULL, 6, 3 }, /* 2 */',
+		'\t{ "Tools", SURFACE_NAMESPACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, '
+		'SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 9, 1 }, /* 3 */',
+		'\t{ "PlainAlias", SURFACE_ALIAS, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_SURFACE, 0, '
+		'SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 10, 0 }, /* 4 */',
+		'\t{ "Slide", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, '
+		'SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 10, 0 }, /* 5 */',
+		'\t{ "Entry", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, '
+		'SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 10, 0 }, /* 6 */',
+		'\t{ "Object", -1 },', '\t{ "Plain", 0 },', '\t{ "Tools", 3 },', '\t{ "PlainAlias", 4 },', '\t{ "Animation", -1 },',
+		'\t{ "Entry", 6 },', '\t{ "crypto", -1 },',
+		'\t"Animation",',
+		"int maker_value(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);",
+		"int make_maker(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);",
+		"#define SURFACE_MEMBER_COUNT 10", "#define SURFACE_INTERFACE_COUNT 7", "#define SURFACE_ORDER_COUNT 11",
+		"#define SURFACE_GLOBAL_COUNT 1", "#define SURFACE_GROUP_COUNT 0",
+	):
+		check(line in inc.split("\n") or line in inc, "the small table lacks: " + line)
+	# The Chrome order of the names is the table's order, and the same input writes the same file.
+	order = [l for l in inc.split("\n") if l.startswith('\t{ "') and l.endswith(" },") and "SURFACE" not in l]
+	check([l.split('"')[1] for l in order] == ["Object", "Plain", "Kid", "Maker", "Tools", "PlainAlias", "Animation", "PerformanceEntry",
+	      "Slide", "Entry", "crypto"], "surface_order is not in the observed order")
+	status, _, again = run(CHROME, EXPOSE)
+	check(status == 0 and again == inc, "the same input did not write the same file")
+	status, _, _ = run(CHROME, EXPOSE, extra=["--check"])
+	check(status == 1, "--check of a bind/ with no surface.inc exits %d, expected 1" % status)
+
+	# Rule 1-3: where a stub may be.
+	refuses("rule 2: objects exist and a member has no M row", CHROME, EXPOSE.replace("M\tMaker\tvalue\tnative:maker_value\n", ""), "rule 2")
+	refuses("rule 2: objects exist and a member is a stub", CHROME, EXPOSE.replace("native:maker_value", "stub"), "rule 2")
+	refuses("rule 3: a static member is a stub", CHROME, EXPOSE.replace("native:maker_from", "stub"), "rule 3")
+	refuses("rule 3: a static member has no M row", CHROME, EXPOSE.replace("M\tMaker\tfrom\tnative:maker_from\n", ""), "rule 3")
+	accepts("rule 3: a static member that is absent", CHROME, EXPOSE.replace("native:maker_from", "absent"))
+	# Rule 4: constructible in the observation.
+	refuses("rule 4: new is illegal", CHROME, EXPOSE.replace("native:make_maker", "illegal"), "rule 4")
+	# Rule 5: parents.
+	refuses("rule 5: a surface parent that the table does not hold", CHROME, EXPOSE.replace("surface:Plain", "surface:Nothing"), "rule 5")
+	refuses("rule 5: a bind parent that is not in internal.h", CHROME, EXPOSE.replace("BIND_PERFORMANCE_ENTRY", "BIND_NOTHING"), "rule 5")
+	refuses("rule 5: a global parent that is not allowed", CHROME.replace("Slide\tAnimation", "Slide\tOther"), EXPOSE.replace("global:Animation", "global:Other"), "rule 5")
+	refuses("rule 5: an alias parent", CHROME, EXPOSE.replace("surface:Plain", "surface:PlainAlias"), "rule 5")
+	# Rule 6: alias.
+	refuses("rule 6: an alias of a name that is not held", CHROME.replace("alias:Plain", "alias:Nothing"), EXPOSE.replace("alias:Plain", "alias:Nothing"), "rule 6")
+	accepts("rule 6: an alias of an allowed global", CHROME.replace("alias:Plain", "alias:Animation"), EXPOSE.replace("alias:Plain", "alias:Animation"))
+	# Rule 7: existing objects.
+	existing = EXPOSE.replace("X\tPlain\tlazy\tillegal\tnone", "X\tPlain\tlazy\tillegal\texisting:bind:BIND_EVENT_TARGET")
+	refuses("rule 7: existing objects and a stub", CHROME, existing, "rule 7")
+	existing_all = existing + "".join("M\tPlain\t%s\tnative:plain_%s\n" % (m, i) for i, m in enumerate(("size", "go", "@@iterator")))
+	existing_all += "M\tPlain\tname\tnative:plain_name,plain_set_name\n"
+	inc = accepts("rule 7: existing objects with native members", CHROME, existing_all)
+	check('SURFACE_INSTANCES_EXISTING, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_BIND, 0, BIND_EVENT_TARGET' in inc,
+	      "an existing prototype is not written as the bind interface")
+	refuses("rule 7: an existing prototype of an unknown bind interface", CHROME, existing_all.replace("BIND_EVENT_TARGET", "BIND_NOTHING"), "rule 7")
+	refuses("rule 7: a prototype read from a global is taken at the install", CHROME,
+	        existing_all.replace("existing:bind:BIND_EVENT_TARGET", "existing:global:crypto"), "rule 7")
+	accepts("rule 7: eager with a prototype read from a global", CHROME,
+	        existing_all.replace("existing:bind:BIND_EVENT_TARGET", "existing:global:crypto").replace("X\tPlain\tlazy", "X\tPlain\teager"))
+	# Rule 8: parents.
+	eager_kid = EXPOSE.replace("X\tKid\tlazy", "X\tKid\teager")
+	refuses("rule 8: an eager interface with a lazy parent", CHROME, eager_kid, "rule 8")
+	accepts("rule 8: an eager interface with an eager parent", CHROME, eager_kid.replace("X\tPlain\tlazy", "X\tPlain\teager"))
+	loop_chrome = CHROME.replace("I\tPlain\tObject", "I\tPlain\tKid")
+	refuses("rule 8: parents that form a loop", loop_chrome, EXPOSE.replace("R\tPlain\tobject", "R\tPlain\tsurface:Kid"), "rule 8")
+	# Rule 9: constructed interfaces and namespaces.
+	refuses("rule 9: constructed with no objects", CHROME, EXPOSE.replace("native:make_maker\twrap", "native:make_maker\tnone"), "rule 9")
+	refuses("rule 9: a namespace member is a stub", CHROME, EXPOSE.replace("M\tTools\tmake\tnative:tools_make\n", ""), "rule 3")
+	# Rule 10: symbols.
+	refuses("rule 10: Symbol.toStringTag", CHROME.replace("@@iterator", "@@toStringTag"), EXPOSE, "rule 10")
+	refuses("rule 10: an unknown symbol", CHROME.replace("@@iterator", "@@nothing"), EXPOSE, "rule 10")
+	# Other inputs that are wrong.
+	refuses("an X row of a name that is not observed", CHROME, EXPOSE + "X\tNowhere\tlazy\tillegal\tnone\nR\tNowhere\tobject\n", "not a G row")
+	refuses("an interface with no R row", CHROME, EXPOSE.replace("R\tPlain\tobject\n", ""), "no R row")
+	refuses("a parent that is not the observed one", CHROME, EXPOSE.replace("surface:Plain", "object"), "observed parent")
+	refuses("an M row of a member that is not observed", CHROME, EXPOSE + "M\tPlain\tnothing\tstub\n", "no such member")
+	refuses("an M row of a constant", CHROME, EXPOSE + "M\tPlain\tLIMIT\tstub\n", "constant")
+	refuses("a setter for a read-only attribute", CHROME, EXPOSE + "M\tPlain\tsize\tnative:get_size,set_size\n", "setter")
+	refuses("a writable attribute without a setter", CHROME, EXPOSE + "M\tPlain\tname\tnative:get_name\n", "writable")
+	refuses("a duplicate X row", CHROME, EXPOSE + "X\tPlain\tlazy\tillegal\tnone\n", "twice")
+	refuses("a constant that is not a number", CHROME.replace("LIMIT\tconst\t7", "LIMIT\tconst\tNaN"), EXPOSE, "constant")
+	refuses("a G row out of order", CHROME.replace("Plain\t1\tcw", "Plain\t2\tcw"), EXPOSE, "index")
+	refuses("a missing observation", "", EXPOSE, "Plain")
+	# Script groups.
+	scripted = EXPOSE.replace("native:tools_make", "script:tools")
+	refuses("a script group with no source", CHROME, scripted, "surface-js/tools.js")
+	refuses("a script group that names the global object", CHROME, scripted, "window", files={"surface-js/tools.js": "({ make: function () { return window; } })\n"})
+	inc = accepts("a script group", CHROME, scripted, files={"surface-js/tools.js": "({ make: function () { return 1; } })\n"})
+	check("#define SURFACE_GROUP_COUNT 1" in inc and '\t"tools",' in inc and
+	      '\t{ "make", SURFACE_STATIC_OPERATION, SURFACE_SCRIPT, SURFACE_SYMBOL_NONE, 0, 0.0, NULL, NULL },' in inc and
+	      "SURFACE_PARENT_OBJECT, 1, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 9, 1 }, /* 3 */" in inc, "a script group is not written as group 1")
+	refuses("two script groups in one interface", CHROME, scripted.replace("M\tMaker\tvalue\tnative:maker_value", "M\tMaker\tvalue\tscript:other").replace("X\tMaker\tlazy\tnative:make_maker", "X\tMaker\tlazy\tscript:tools"), "group",
+	        files={"surface-js/tools.js": "({})\n", "surface-js/other.js": "({})\n"})
+
+	# The committed table: the inputs write it again byte for byte, and a C compiler takes it.
+	status = subprocess.run(["/usr/bin/python3", "-I", TOOL, "--check"], capture_output=True, text=True, timeout=60)
+	check(status.returncode == 0, "gen-surface.py --check on the committed files exits %d: %s" % (status.returncode, status.stdout.strip()))
+	compiler = shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")
+	if compiler is None:
+		print("skip: no C compiler for the committed table")
+	else:
+		source = os.path.join(WORK, "table.c")
+		with open(source, "w", encoding="utf-8") as stream:
+			stream.write('#include "bind/internal.h"\n#include "bind/surface.h"\n#include "bind/surface.inc"\n'
+			             "unsigned long table_use(void)\n{\n\treturn sizeof(surface_globals) + sizeof(surface_group_names) + sizeof(surface_members) +\n"
+			             "\t    sizeof(surface_interfaces) + sizeof(surface_order);\n}\n")
+		build = subprocess.run([compiler, "-std=c11", "-fsyntax-only", "-Wall", "-Wextra", "-Werror", "-pedantic", "-I" + ROOT, "-I" + LIBBROWSER,
+		                        "-I" + os.path.join(ROOT, "userland", "desktop", "libmedia"), "-I" + os.path.join(ROOT, "include"), source],
+		                       capture_output=True, text=True, timeout=120)
+		check(build.returncode == 0, "the committed surface.inc does not compile: " + build.stderr.strip()[:2000])
+
+	shutil.rmtree(os.path.join(WORK, "case"), ignore_errors=True)
+	print("%d checks, %d failed" % (checks, failures))
+	print("browser-surface-gen-host-test: " + ("PASS" if failures == 0 else "FAIL"))
+	return 1 if failures else 0
+
+
+if __name__ == "__main__":
+	sys.exit(main())
