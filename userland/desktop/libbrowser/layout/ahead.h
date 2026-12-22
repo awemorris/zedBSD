@@ -48,7 +48,7 @@ enum layout_ahead_mode {
 };
 
 /* The mode used when BROWSER_LAYOUT_STYLE_AHEAD is not set. */
-#define LAYOUT_AHEAD_DEFAULT	LAYOUT_AHEAD_SERIAL
+#define LAYOUT_AHEAD_DEFAULT	LAYOUT_AHEAD_OFF
 
 /* The most bytes the styles computed ahead take in one pass (16 MiB on a 64-bit machine, 4 MiB on a 32-bit one): the walk computes no more past them. */
 #define LAYOUT_AHEAD_BYTES_MAX	((size_t)(sizeof(void *) >= 8U ? 16U : 4U) * 1024U * 1024U)
