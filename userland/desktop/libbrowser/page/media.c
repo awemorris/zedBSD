@@ -461,8 +461,8 @@ media_still_board(
  * video is drawn into the frame by the page): the page's media made after
  * it have a layer's number, and the view's presenter takes their pictures.
  * layers says whether a layer below the window may show them; a frame's
- * page has the board without layers (its videos are drawn inside its
- * parent's frame, where the drawing makes no hole).
+ * page has the board without layers until its parent says its frame may
+ * hold them (page_set_video_layers).
  */
 void
 page_set_video(
@@ -473,6 +473,37 @@ page_set_video(
 	/* The board of the view the page is shown in. */
 	page->video = video;
 	page->video_layers = video != NULL && layers;
+}
+
+/*
+ * Tells the page whether a layer below the window may show its videos (a
+ * frame's page, as its parent's drawing allows holes where the frame is).
+ * Taking that away makes the videos it had eligible ineligible now, so
+ * that the layers they were given up after the hold time.
+ */
+void
+page_set_video_layers(
+	struct page *page,
+	int layers)
+{
+	struct page_media *media;
+	int64_t now;
+	size_t index;
+
+	layers = page->video != NULL && layers;
+	if (page->video_layers == layers)
+		return;
+	page->video_layers = layers;
+	if (layers)
+		return;
+	now = wb_stats_now_us();
+	for (index = 0; index < page->media.count; index++) {
+		media = *(struct page_media **)wb_vector_at(&page->media, index);
+		if (media->layer_eligible) {
+			media->layer_eligible = 0;
+			media->ineligible_since_us = now;
+		}
+	}
 }
 
 /*

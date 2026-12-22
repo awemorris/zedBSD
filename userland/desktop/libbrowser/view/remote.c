@@ -294,6 +294,9 @@ struct view_remote {
 	double seen[4];
 	int seen_any;
 	int seen_changed;
+	/* Whether the parent's display list lets a layer below the window show the frame's videos (its item has layer_ok), and whether the frame's page has not been told it yet (the frames' lock). */
+	int layers;
+	int layers_changed;
 	/* The history of the iframe's frame, shared with its element (held, so that the next document is told it). */
 	struct bind_session *session;
 	/* Under its own lock: an animation frame of its page waits for a present (the present wakes the frame's thread). */
@@ -390,6 +393,7 @@ static int remote_yield(void *context);
 static uint64_t remote_presents(struct view_remote *remote);
 static int remote_frames_waiting(struct view_remote *remote);
 static void remote_seen_give(struct view_remote *remote, struct page *page, int only_changed);
+static void remote_layers_give(struct view_remote *remote, struct page *page, int only_changed);
 static uint64_t remote_deadline(struct view_remote *remote);
 static double remote_time(const struct view_remote *remote);
 static int remote_count_frames(struct page *page);
@@ -1117,6 +1121,70 @@ view_remotes_seen(
 		wb_mutex_unlock(&remotes->lock);
 	}
 	remotes->seeing = 0;
+}
+
+/*
+ * Finds again whether each frame of other agents of a page has an item in the
+ * page's display list that lets a layer below the window show videos (the
+ * list has just been made), and wakes the thread of the ones it changed for.
+ */
+void
+view_remotes_layers(
+	void *context,
+	struct page *page)
+{
+	struct view_remotes *remotes;
+	struct view_remote *remote;
+	const struct paint_item *item;
+	size_t index;
+	size_t other;
+	int layers;
+
+	remotes = view_frames_remotes(context);
+	if (remotes == NULL || !page->painted)
+		return;
+	for (index = 0; index < remotes->live.count; index++) {
+		remote = *(struct view_remote **)wb_vector_at(&remotes->live, index);
+		if (remote->page != page)
+			continue;
+		layers = 0;
+		for (other = 0; other < page->paint.items.count; other++) {
+			item = wb_vector_at(&page->paint.items, other);
+			if (item->kind == PAINT_FRAME && item->frame == remote->number) {
+				layers = item->layer_ok != 0;
+				break;
+			}
+		}
+		wb_mutex_lock(&remotes->lock);
+		if (layers != remote->layers) {
+			remote->layers = layers;
+			remote->layers_changed = 1;
+			wb_mutex_lock(&remote->lock);
+			remote->rung = 1;
+			wb_cond_signal(&remote->changed);
+			wb_mutex_unlock(&remote->lock);
+		}
+		wb_mutex_unlock(&remotes->lock);
+	}
+}
+
+/* Gives a frame's page whether its videos may be layers (only when it was not given since it changed, if only_changed). */
+static void
+remote_layers_give(
+	struct view_remote *remote,
+	struct page *page,
+	int only_changed)
+{
+	int changed;
+	int layers;
+
+	wb_mutex_lock(&remote->remotes->lock);
+	changed = remote->layers_changed;
+	layers = remote->layers;
+	remote->layers_changed = 0;
+	wb_mutex_unlock(&remote->remotes->lock);
+	if (changed || !only_changed)
+		page_set_video_layers(page, layers);
 }
 
 /* Gives a frame's page what of it the top-level viewport shows (only when it was not given since it changed, if only_changed). */
@@ -3478,6 +3546,7 @@ remote_round(
 
 	/* What of the frame is shown moved. */
 	remote_seen_give(remote, remote->own, 1);
+	remote_layers_give(remote, remote->own, 1);
 
 	/*
 	 * The rendering updates an animation frame's chance made due, of the page's window and of the frames inside
@@ -3597,6 +3666,7 @@ remote_show(
 		return;
 	}
 	remote_seen_give(remote, made, 0);
+	remote_layers_give(remote, made, 0);
 	remote->own = made;
 	remote->told = 0;
 	remote->epoch_ns = wb_os_monotonic_ns();

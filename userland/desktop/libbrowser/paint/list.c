@@ -372,6 +372,7 @@ static void list_style_font(struct list_walk *walk, const struct css_style *styl
 static void list_text_run(struct list_walk *walk, const struct text_font *font, uint32_t color, const uint16_t *units, size_t length, layout_unit x, layout_unit baseline);
 static void list_image_item(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *image, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static void list_video_item(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *image, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
+static int list_video_context_ok(const struct list_walk *walk);
 static int list_video_eligible(const struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
 static void list_video_backdrops(struct paint_list *list);
 static void list_box_background(struct list_walk *walk, const struct layout_box *box);
@@ -4897,6 +4898,7 @@ list_frame(
 	struct list_area area;
 	uint64_t number;
 	size_t index;
+	int layers_ok;
 	int error;
 
 	if (walk->error != 0 || walk->source == NULL || walk->source->frame_paint == NULL || box->node == NULL ||
@@ -4923,6 +4925,9 @@ list_frame(
 			item.width = box->width;
 			item.height = box->height;
 			item.frame = number;
+
+			/* The frame's videos may be shown by layers where the frame itself could hold one. */
+			item.layer_ok = list_video_context_ok(walk);
 			error = wb_vector_push(&walk->list->items, &item);
 			if (error != 0)
 				walk->error = error;
@@ -4952,6 +4957,7 @@ list_frame(
 	area.height = box->height;
 	if (!list_clip_content(walk, box, x, y))
 		list_clip_rect(walk, &area);
+	layers_ok = list_video_context_ok(walk);
 	if (frame->list.canvas_set)
 		list_rect(walk, x, y, box->width, box->height, frame->list.canvas_color);
 	for (index = 0; index < frame->list.items.count && walk->error == 0; index++) {
@@ -4963,7 +4969,8 @@ list_frame(
 			item.map_x += x - frame->tree->scroll_x;
 			item.map_y += y - frame->tree->scroll_y;
 		}
-		item.layer_ok = 0;
+		if (!layers_ok)
+			item.layer_ok = 0;
 		error = wb_vector_push(&walk->list->items, &item);
 		if (error != 0)
 			walk->error = error;
@@ -6055,6 +6062,33 @@ list_video_item(
 }
 
 /*
+ * Tells whether a box placed at this point of the walk may hold a layer below
+ * the window: not in a view transition (it paints the box by images of its
+ * own), not inside a group that is open (the group is painted apart and
+ * cannot be a hole).
+ */
+static int
+list_video_context_ok(
+	const struct list_walk *walk)
+{
+	const struct paint_item *item;
+	size_t depth;
+	size_t index;
+
+	if (walk->transition != NULL || walk->vt_hide || walk->vt_capturing)
+		return 0;
+	depth = 0;
+	for (index = 0; index < walk->list->items.count; index++) {
+		item = wb_vector_at(&walk->list->items, index);
+		if (item->kind == PAINT_GROUP)
+			depth++;
+		else if (item->kind == PAINT_GROUP_END && depth > 0)
+			depth--;
+	}
+	return depth == 0;
+}
+
+/*
  * Tells whether a video of a size may be shown by a layer below the window:
  * not in a view transition, not inside a filter group (the group is painted
  * apart and cannot be a hole), not with controls (they are drawn over the
@@ -6068,29 +6102,14 @@ list_video_eligible(
 	layout_unit width,
 	layout_unit height)
 {
-	const struct paint_item *item;
 	const struct dom_element *element;
-	size_t depth;
-	size_t index;
 
-	/* A transition paints the box by images of its own. */
-	if (walk->transition != NULL || walk->vt_hide || walk->vt_capturing)
+	/* Not in a transition, not inside a group that is open. */
+	if (!list_video_context_ok(walk))
 		return 0;
 
 	/* Too small to be worth a layer. */
 	if (layout_to_px(width) < LIST_VIDEO_WIDTH_MIN || layout_to_px(height) < LIST_VIDEO_HEIGHT_MIN)
-		return 0;
-
-	/* Inside a group that is open. */
-	depth = 0;
-	for (index = 0; index < walk->list->items.count; index++) {
-		item = wb_vector_at(&walk->list->items, index);
-		if (item->kind == PAINT_GROUP)
-			depth++;
-		else if (item->kind == PAINT_GROUP_END && depth > 0)
-			depth--;
-	}
-	if (depth != 0)
 		return 0;
 
 	/* With controls the page draws them over the picture. */
@@ -6102,7 +6121,7 @@ list_video_eligible(
 	return 1;
 }
 
-/* Takes the layer away from the videos a backdrop filter reaches: the filter works on pixels, and a layer's picture is not among them. */
+/* Takes the layer away from the videos (and the frames, whose videos may be layers) a backdrop filter reaches: the filter works on pixels, and a layer's picture is not among them. */
 static void
 list_video_backdrops(
 	struct paint_list *list)
@@ -6114,8 +6133,12 @@ list_video_backdrops(
 
 	for (index = 0; index < list->items.count; index++) {
 		video = wb_vector_at(&list->items, index);
-		if ((video->kind != PAINT_VIDEO && video->kind != PAINT_IMAGE) || video->layer == 0 || !video->layer_ok)
+		if (video->kind == PAINT_FRAME) {
+			if (!video->layer_ok)
+				continue;
+		} else if ((video->kind != PAINT_VIDEO && video->kind != PAINT_IMAGE) || video->layer == 0 || !video->layer_ok) {
 			continue;
+		}
 		for (other = 0; other < list->items.count; other++) {
 			backdrop = wb_vector_at(&list->items, other);
 			if (backdrop->kind != PAINT_BACKDROP)
@@ -7072,6 +7095,10 @@ list_fade(
 	/* Each rectangle's, text item's, image's and video's alpha (clips keep theirs). */
 	for (index = first; index < walk->list->items.count; index++) {
 		item = wb_vector_at(&walk->list->items, index);
+
+		/* A frame's videos are drawn by the page too when it is faded (its own items keep their alpha). */
+		if (item->kind == PAINT_FRAME)
+			item->layer_ok = 0;
 		if (item->kind != PAINT_RECT && item->kind != PAINT_TEXT && item->kind != PAINT_BACKDROP &&
 		    item->kind != PAINT_IMAGE && item->kind != PAINT_VIDEO)
 			continue;
