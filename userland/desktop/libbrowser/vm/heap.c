@@ -227,6 +227,7 @@ static uint32_t heap_tenured_blocks(const struct vm_heap *heap);
 
 /* The names of the common keys, in the order of VM_COMMON_KEY_*. */
 static const char *const heap_common_key_names[VM_COMMON_KEY_COUNT] = {
+	"index", "input", "groups",
 	"length", "prototype", "constructor", "name", "value", "done", "next", "then", "toString", "valueOf",
 	"lastIndex", "exec", "flags", "hasIndices", "global", "ignoreCase", "multiline", "dotAll", "unicode", "unicodeSets", "sticky"
 };

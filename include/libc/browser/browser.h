@@ -857,7 +857,9 @@ uint64_t browser_view_snapshot_serial(const struct browser_view *view);
  * (requestAnimationFrame) wait for it, so that they stop while the window
  * is not presented; nothing in a view of the caller's thread.  A number
  * of 0 is the frame the view drew last for the drawing thread
- * (browser_view_render, _render_pixels).
+ * (browser_view_render, _render_pixels).  It reaches the frames of the
+ * view's page that run on threads of their own, so it must not run
+ * alongside browser_view_destroy: the drawing thread stops first.
  */
 int browser_view_render_pixels(struct browser_view *view, uint32_t *pixels, unsigned width, unsigned height, size_t stride);
 int browser_view_render(struct browser_view *view, const struct browser_target *target, VkCommandBuffer commands, uint64_t *serial);

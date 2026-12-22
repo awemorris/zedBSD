@@ -72,6 +72,9 @@
 /* The most entries the queue to the view's agent holds before a message for a message port's end is refused. */
 #define REMOTE_UP_MAX		4096U
 
+/* How long an animation frame of a page with nothing new to draw waits for its chance, in nanoseconds (no present comes for it). */
+#define REMOTE_FRAME_NS		16000000ULL
+
 /* How far a button may go from its press, in the frame's pixels, and its release still be a click (as in the view). */
 #define REMOTE_CLICK_SLOP	4
 
@@ -293,6 +296,18 @@ struct view_remote {
 	int seen_changed;
 	/* The history of the iframe's frame, shared with its element (held, so that the next document is told it). */
 	struct bind_session *session;
+	/* Under its own lock: an animation frame of its page waits for a present (the present wakes the frame's thread). */
+	int frame_waits;
+	/*
+	 * The frame's thread's: the count of the view's presents its page last took as a chance for its animation
+	 * frames, the count at its last commit (another present since: the drawing is ready for the next), and when an
+	 * animation frame that waits while the page has nothing new to draw has its chance instead (0: none).
+	 */
+	uint64_t presents_seen;
+	uint64_t presents_committed;
+	uint64_t frame_tick_ns;
+	/* The frame's thread's: its last round ran a presented animation frame first (the next runs the timers and images first). */
+	int frame_ran;
 };
 
 /* The frames of other agents of a view. */
@@ -306,6 +321,8 @@ struct view_remotes {
 	struct view_ports *ports;
 	/* The frames' places are being worked out (view_remotes_seen does not run again inside). */
 	int seeing;
+	/* How many frames the view's drawing presented (the frames' animation frames wait for them). */
+	uint64_t presents;
 };
 
 static int remote_post(void *context, struct bind_window *from, int kind, uint64_t frame, struct bind_tape *tape, const char *target_origin, const char *origin);
@@ -370,6 +387,8 @@ static void remote_loaded_check(struct view_remote *remote);
 static void remote_script_navigation(struct view_remote *remote);
 static void remote_commit(struct view_remote *remote);
 static int remote_yield(void *context);
+static uint64_t remote_presents(struct view_remote *remote);
+static int remote_frames_waiting(struct view_remote *remote);
 static void remote_seen_give(struct view_remote *remote, struct page *page, int only_changed);
 static uint64_t remote_deadline(struct view_remote *remote);
 static double remote_time(const struct view_remote *remote);
@@ -1519,6 +1538,40 @@ view_remotes_busy(
 	/* Whether a frame runs a task. */
 	busy = *task != 0U;
 	return busy;
+}
+
+/*
+ * Counts a present of the view's drawing (on its thread): the animation
+ * frames of the frames' pages asked for before it are due, and the frames
+ * whose animation frames wait for it wake.
+ */
+void
+view_remotes_presented(
+	struct view_remotes *remotes)
+{
+	struct view_remote *remote;
+	size_t index;
+
+	/* No frames, no one to tell. */
+	if (remotes == NULL)
+		return;
+	wb_mutex_lock(&remotes->lock);
+
+	/* The count, then each frame that waits for it, under its lock. */
+	remotes->presents++;
+	for (index = 0; index < remotes->live.count; index++) {
+		remote = *(struct view_remote **)wb_vector_at(&remotes->live, index);
+		wb_mutex_lock(&remote->lock);
+
+		if (remote->frame_waits) {
+			remote->rung = 1;
+			wb_cond_signal(&remote->changed);
+		}
+
+		wb_mutex_unlock(&remote->lock);
+	}
+
+	wb_mutex_unlock(&remotes->lock);
 }
 
 /*
@@ -3115,9 +3168,11 @@ remote_run(
 	uint64_t wait;
 	size_t index;
 	size_t requests;
+	uint64_t settle_ns;
 	int ending;
 	int reaching;
 	int watched;
+	int waits;
 
 	/* This thread is the frame's: its requests' client, no runner (its page is its own). */
 	remote = argument;
@@ -3170,18 +3225,38 @@ remote_run(
 		wb_vector_release(&taken);
 		remote_commit(remote);
 		deadline = remote_deadline(remote);
+		if (remote->frame_tick_ns != 0 && remote->frame_tick_ns < deadline)
+			deadline = remote->frame_tick_ns;
 
-		/* What a settle reads: the round ended, its next work's time and its requests; a settle that waited for the frame looks again. */
+		/* An animation frame that waits for a present: the present wakes the thread, and a settle sees work within a frame. */
+		waits = remote_frames_waiting(remote);
+		settle_ns = deadline;
+		if (waits) {
+			now = wb_os_monotonic_ns() + REMOTE_FRAME_NS;
+			if (now < settle_ns)
+				settle_ns = now;
+		}
+
+		/*
+		 * What a settle reads: the round ended, its next work's time and its requests; a settle that waited for the
+		 * frame looks again.  The frames' lock is held too, so that a present the round did not take, which came
+		 * while no animation frame waited (no one was woken), starts the next round now.
+		 */
 		requests = net_loader_client_pending(remote->client);
+		wb_mutex_lock(&remote->remotes->lock);
 		wb_mutex_lock(&remote->lock);
 
 		remote->working = 0;
-		remote->due_ns = deadline;
+		remote->frame_waits = waits;
+		if (waits && remote->remotes->presents != remote->presents_seen)
+			remote->rung = 1;
+		remote->due_ns = settle_ns;
 		remote->requests = requests;
 		watched = remote->watched;
 		remote->watched = 0;
 
 		wb_mutex_unlock(&remote->lock);
+		wb_mutex_unlock(&remote->remotes->lock);
 		if (watched) {
 			wb_mutex_lock(&remote->remotes->lock);
 			view_frames_ring(remote->remotes->frames, NULL);
@@ -3232,13 +3307,22 @@ remote_unload(
 	vm_agent_task_end(agent);
 }
 
-/* Tells, on a frame's thread, whether the round of its page's timers should end now: an entry waits in its inbox, or the frame ends. */
+/*
+ * Tells, on a frame's thread, whether the round of its page's timers
+ * should end now: an entry waits in its inbox, the frame ends, an
+ * animation frame's chance came (a present of the drawing, or its time
+ * when the page had nothing new to draw), or the page changed and the
+ * drawing presented since the frame's last commit (the change is
+ * committed at the round's end).
+ */
 static int
 remote_yield(
 	void *context)
 {
 	struct view_remote *remote;
+	uint64_t presents;
 	int wanted;
+	int due;
 
 	/* The inbox, under the frame's lock. */
 	remote = context;
@@ -3247,9 +3331,58 @@ remote_yield(
 	wanted = remote->inbox.count != 0 || portable_atomic_load(&remote->ending, PORTABLE_ACQUIRE);
 
 	wb_mutex_unlock(&remote->lock);
+	if (wanted || remote->own == NULL)
+		return wanted;
 
-	/* Whether the round should end. */
-	return wanted;
+	/* An animation frame whose chance came. */
+	presents = remote_presents(remote);
+	due = presents != remote->presents_seen || (remote->frame_tick_ns != 0 && wb_os_monotonic_ns() >= remote->frame_tick_ns);
+	if (due && remote_frames_waiting(remote))
+		return 1;
+
+	/* A change the drawing is ready for. */
+	if (presents != remote->presents_committed && (page_needs_layout(remote->own) || page_needs_paint(remote->own)))
+		return 1;
+
+	/* The round goes on. */
+	return 0;
+}
+
+/*
+ * Tells, on a frame's thread, whether an animation frame of its page waits
+ * for a present: of the page's window, or of a window of a frame inside
+ * it that runs on the thread (its count is the page's).
+ */
+static int
+remote_frames_waiting(
+	struct view_remote *remote)
+{
+	/* No page has no animation frames. */
+	if (remote->own == NULL)
+		return 0;
+
+	/* The page's timers, then those of the frames it holds. */
+	if (bind_frames_waiting(remote->own->window))
+		return 1;
+	return page_frames_waiting(remote->own);
+}
+
+/* Reports how many frames the view's drawing presented (any thread). */
+static uint64_t
+remote_presents(
+	struct view_remote *remote)
+{
+	uint64_t presents;
+
+	/* The count, under the frames' lock. */
+	wb_mutex_lock(&remote->remotes->lock);
+
+	presents = remote->remotes->presents;
+
+	wb_mutex_unlock(&remote->remotes->lock);
+
+	/* The count. */
+	return presents;
 }
 
 /*
@@ -3265,11 +3398,13 @@ remote_round(
 	struct remote_entry *entry;
 	struct bind_remote_source source;
 	struct vm_agent *agent;
+	uint64_t presents;
 	uint64_t now;
 	size_t index;
 	int ending;
 	int error;
 	int reached;
+	int ran;
 
 	/* The responses first (each makes the page anew; the others go to the page shown then). */
 	for (index = 0; index < taken->count; index++) {
@@ -3320,6 +3455,15 @@ remote_round(
 	if (remote->own == NULL)
 		return;
 
+	/* A present since the last round, or the time of an animation frame of a page that had nothing new to draw: the animation frames asked for before it are due. */
+	presents = remote_presents(remote);
+	now = wb_os_monotonic_ns();
+	if (presents != remote->presents_seen || (remote->frame_tick_ns != 0 && now >= remote->frame_tick_ns)) {
+		remote->presents_seen = presents;
+		remote->frame_tick_ns = 0;
+		page_frame_presented(remote->own);
+	}
+
 	/* The network's news, the timers and the images, as one task. */
 	agent = vm_heap_agent(remote->own->heap);
 	vm_agent_task_begin(agent);
@@ -3335,11 +3479,27 @@ remote_round(
 	/* What of the frame is shown moved. */
 	remote_seen_give(remote, remote->own, 1);
 
-	/* Brings the page's time up to the frame's. */
-	error = page_set_time(remote->own, remote_time(remote));
-	if (error == 0)
-		error = page_images_checkpoint(remote->own);
-	(void)error;
+	/*
+	 * The rendering updates an animation frame's chance made due, of the page's window and of the frames inside
+	 * it on the thread, come first, and the round ends with them (committed before the timers, which the next
+	 * round runs).  A round after one that did so runs the timers
+	 * and images first, so that presents coming as fast as the commits do not keep them from running.
+	 */
+	ran = 0;
+	if (!remote->frame_ran)
+		(void)bind_run_presented_frame(remote->own->window, &ran);
+	remote->frame_ran = ran;
+	if (ran) {
+		wb_mutex_lock(&remote->lock);
+		remote->rung = 1;
+		wb_mutex_unlock(&remote->lock);
+	} else {
+		/* Brings the page's time up to the frame's. */
+		error = page_set_time(remote->own, remote_time(remote));
+		if (error == 0)
+			error = page_images_checkpoint(remote->own);
+		(void)error;
+	}
 	vm_agent_task_end(agent);
 
 	/* What the round left for the parent's agent. */
@@ -3397,8 +3557,15 @@ remote_show(
 	if (error != 0)
 		return;
 
-	/* Its rounds of timers end early when an entry waits in its inbox (an input, a message). */
+	/* Its rounds of timers end early when an entry waits in its inbox (an input, a message), or for its animation frames and its changes. */
 	page_set_yield(made, remote_yield, remote);
+
+	/* Its animation frames wait for the presents of the view's drawing; the drawing is ready for its first frame. */
+	page_set_frames_presented(made, 1);
+	remote->presents_seen = remote_presents(remote);
+	remote->presents_committed = remote->presents_seen - 1U;
+	remote->frame_tick_ns = 0;
+	remote->frame_ran = 0;
 
 	/* The documents that embed the frame, which its iframes may not name again. */
 	if (entry->ancestor_urls_length != 0) {
@@ -3789,6 +3956,7 @@ remote_commit(
 	struct paint_scene *made;
 	struct paint_scene *old;
 	struct page *page;
+	uint64_t committed;
 	int width;
 	int height;
 	int changed;
@@ -3805,6 +3973,13 @@ remote_commit(
 
 	width = remote->width > 0 ? remote->width : 300;
 	height = remote->height > 0 ? remote->height : 150;
+
+	/*
+	 * A try takes the drawing's readiness: one that makes no scene (a failure, a page not painted yet) waits for
+	 * the next present before the round ends early for its change again.  One that finds nothing new keeps it.
+	 */
+	committed = remote->presents_committed;
+	remote->presents_committed = remotes->presents;
 
 	wb_mutex_unlock(&remotes->lock);
 
@@ -3839,9 +4014,13 @@ remote_commit(
 		}
 	}
 
-	/* Keeps the scene the last paint made while nothing changed. */
-	if (!changed && remote->scene != NULL)
+	/* Keeps the scene the last paint made while nothing changed; an animation frame that waits then has its chance a frame's time later (no present comes for it). */
+	if (!changed && remote->scene != NULL) {
+		remote->presents_committed = committed;
+		if (remote->frame_tick_ns == 0 && remote_frames_waiting(remote))
+			remote->frame_tick_ns = wb_os_monotonic_ns() + REMOTE_FRAME_NS;
 		return;
+	}
 	if (!page->painted)
 		return;
 	if (page->paint_taken) {
@@ -3860,6 +4039,7 @@ remote_commit(
 	old = remote->scene;
 	remote->scene = made;
 	remote->scene_generation = page->paint_generation;
+	remote->presents_committed = remotes->presents;
 	remote->scroll_x = layout_from_px((float)page->scroll_x);
 	remote->scroll_y = layout_from_px((float)page->scroll_y);
 

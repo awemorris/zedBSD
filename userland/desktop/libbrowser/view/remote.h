@@ -108,6 +108,9 @@ int view_remotes_stop(struct view_remotes *remotes, uint32_t task);
 /* Whether a frame has work left by a time on the monotonic clock, for a settle (the view's agent held); a frame found so wakes the page's own thread after its round. */
 int view_remotes_working(struct view_remotes *remotes, uint64_t by_ns);
 
+/* Counts a present of the view's drawing (its thread): the frames whose animation frames wait for one wake. */
+void view_remotes_presented(struct view_remotes *remotes);
+
 /* Makes a frame's page on its thread (view.c): the view's fonts, console, loader and instance, the size it is laid out at, its heap's stack to here. */
 int view_make_remote_page(struct browser_view *view, const void *stack_base, int width, int height, int dark, int screen_width, int screen_height, struct page **page);
 

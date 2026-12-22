@@ -1163,6 +1163,8 @@ int bind_open_request_fill(struct bind_window *requester, struct bind_open_reque
 void bind_window_dismissal(struct bind_window *window, int on);
 int bind_navigation_pending(const struct bind_window *window);
 int bind_run_script_source(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted);
+/* Runs it as bind_run_script_source does, its text starting on line and in column (1-based) of its document. */
+int bind_run_script_at(struct bind_window *window, const uint16_t *source, size_t length, const char *name, int known_inline, int trusted, uint32_t line, uint32_t column);
 /* Runs a classic script fetched from url (resolved, absolute); its errors are muted for the page unless url is of the document's origin. */
 int bind_run_script_external(struct bind_window *window, const uint16_t *source, size_t length, const char *url, int trusted);
 int bind_checkpoint(struct bind_window *window);
@@ -1188,6 +1190,7 @@ void *bind_element_runner(const struct dom_element *element);
 int bind_next_timer(const struct bind_window *window, double *due);
 int bind_run_timers(struct bind_window *window);
 int bind_frames_waiting(const struct bind_window *window);
+int bind_run_presented_frame(struct bind_window *window, int *ran);
 
 /* Events (event.c). */
 int bind_fire_event(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, int *canceled);

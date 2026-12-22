@@ -1635,6 +1635,10 @@ view_front_presented(
 	wb_cond_signal(&front->changed);
 
 	wb_mutex_unlock(&front->lock);
+
+	/* The frames of other agents count it too (their animation frames wait for the presents). */
+	if (front->frames != NULL)
+		view_remotes_presented(view_frames_remotes(front->frames));
 }
 
 /* Reports how many entries wait in a view's mailbox now (merged ones count once). */
@@ -1997,7 +2001,10 @@ front_loop(
 
 		wb_mutex_unlock(&front->lock);
 
-		/* How long each entry waited in the mailbox. */
+		/* The agent, which an iframe's thread may hold for its turn. */
+		view_frames_enter(front->frames);
+
+		/* How long each entry waited, in the mailbox and then for the agent (both delay its run). */
 		now = wb_stats_now_us();
 		for (index = 0; index < taken.count; index++) {
 			item = wb_vector_at(&taken, index);
@@ -2009,7 +2016,6 @@ front_loop(
 		}
 
 		/* Each entry in order, as a task, unless the view is ending (a call is answered after the round). */
-		view_frames_enter(front->frames);
 		for (index = 0; index < taken.count; index++) {
 			item = wb_vector_at(&taken, index);
 			ending = portable_atomic_load(&front->ending, PORTABLE_ACQUIRE);

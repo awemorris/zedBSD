@@ -8326,29 +8326,49 @@ static const char prelude_source_28[] =
 	"      get: function () {\n"
 	"        var doc = this, set = REFLECT_APPLY(desc.get, this, []);\n"
 	"        if (set && typeof set.load !== 'function') {\n"
-	"          // The load() calls whose faces are on their way while ready is pending: when ready is released, the ones whose\n"
-	"          // faces are in by then settle first, as a face's fetch ends before the set is done loading.\n"
-	"          var waiting = [], ready;\n"
+	"          // The set's loading state: the load() calls not settled yet, whether one fetched a face since ready was last released,\n"
+	"          // and the ready promise the set shows. The first ready is released when the page is done (the native ready) and its\n"
+	"          // load() calls are settled; once it is, a load() that fetches a face makes the set loading again, with a new ready\n"
+	"          // released when the last load() call settles. The status is \"loading\" until the ready is released.\n"
+	"          var waiting = [], pending = 0, loading = false, ready, release = null;\n"
 	"          ready = new SAFE_PROMISE(function (resolve) {\n"
-	"            PROMISE_THEN(set.ready, function (value) {\n"
+	"            release = resolve;\n"
+	"            PROMISE_THEN(set.ready, function () {\n"
+	"              // The load() calls whose faces are in by then settle first, as a face's fetch ends before the set is done loading.\n"
 	"              var list = waiting, i;\n"
 	"              waiting = null;\n"
 	"              for (i = 0; i < list.length; i++) if (!list[i].done) settle(list[i]);\n"
-	"              resolve(value);\n"
+	"              if (pending === 0) loaded();\n"
 	"            });\n"
 	"          });\n"
-	"          OBJECT_DEFINE_PROPERTY(set, 'ready', { __proto__: null, value: ready, writable: false, enumerable: true, configurable: true });\n"
+	"          // Releases the ready a microtask later, so the reactions of the load() call that settled last still see the set loading;\n"
+	"          // a load() they start joins this ready.\n"
+	"          var loaded = function () {\n"
+	"            PROMISE_THEN(PROMISE_RESOLVE(), function () {\n"
+	"              var r = release;\n"
+	"              if (pending !== 0 || r === null) return;\n"
+	"              release = null;\n"
+	"              loading = false;\n"
+	"              r(set);\n"
+	"            });\n"
+	"          };\n"
+	"          OBJECT_DEFINE_PROPERTY(set, 'ready', { __proto__: null, get: function () { return ready; }, enumerable: true, configurable: true });\n"
+	"          OBJECT_DEFINE_PROPERTY(set, 'status', { __proto__: null, get: function () { return loading ? 'loading' : 'loaded'; }, enumerable: false, configurable: true });\n"
 	"          // Whether a load() call is settled now (its faces in, or one failed); false while one is still on its way.\n"
 	"          var settle = function (w) {\n"
-	"            var now;\n"
-	"            try { now = fontsLoad(doc, w.f, w.t, 0); } catch (e) { w.done = true; w.reject(e); return true; }\n"
-	"            if (now === 1) return false;\n"
+	"            var now, error, failed = false;\n"
+	"            try { now = fontsLoad(doc, w.f, w.t, 0); } catch (e) { error = e; failed = true; }\n"
+	"            if (!failed && now === 1) return false;\n"
 	"            w.done = true;\n"
-	"            if (now === 3) w.reject(netError()); else w.resolve([]);\n"
+	"            pending--;\n"
+	"            if (failed) w.reject(error); else if (now === 3) w.reject(netError()); else w.resolve([]);\n"
+	"            // The set is loaded once the last call settles (its own reactions run first).\n"
+	"            if (pending === 0 && waiting === null) loaded();\n"
 	"            return true;\n"
 	"          };\n"
 	"          def(set, 'load', function load(font, text) {\n"
-	"            var f, t, state;\n"
+	"            var f, t, state;\n";
+static const char prelude_source_29[] =
 	"            if (arguments.length < 1) return PROMISE_REJECT(new TypeError(\"Failed to execute 'load' on 'FontFaceSet': 1 argument required, but only 0 present.\"));\n"
 	"            try {\n"
 	"              f = String(font);\n"
@@ -8367,19 +8387,20 @@ static const char prelude_source_28[] =
 	"                if (!w.done && !settle(w)) SET_TIMEOUT(poll, 16);\n"
 	"              }\n"
 	"              if (waiting) waiting[waiting.length] = w;\n"
+	"              else if (release === null) ready = new SAFE_PROMISE(function (r) { release = r; });\n"
+	"              pending++;\n"
+	"              loading = true;\n"
 	"              SET_TIMEOUT(poll, 16);\n"
 	"            });\n"
 	"          });\n"
 	"          def(set, 'check', function check(font, text) {\n"
 	"            var f, state;\n"
 	"            if (arguments.length < 1) throw new TypeError(\"Failed to execute 'check' on 'FontFaceSet': 1 argument required, but only 0 present.\");\n"
-	"            f = String(font);\n";
-static const char prelude_source_29[] =
+	"            f = String(font);\n"
 	"            state = fontsLoad(doc, f, text === undefined ? ' ' : String(text), 0);\n"
 	"            if (state < 0) throw notFont(f);\n"
 	"            return state === 0;\n"
 	"          });\n"
-	"          hidden(set, 'status', 'loaded');\n"
 	"        }\n"
 	"        return set;\n"
 	"      },\n"
@@ -8626,7 +8647,8 @@ static const char prelude_source_29[] =
 	"      return s;\n"
 	"    }\n"
 	"    def(g, 'getSelection', function getSelection() { return selectionOf(g.document); });\n"
-	"    def(g.Document.prototype, 'getSelection', function getSelection() { return selectionOf(this); });\n"
+	"    def(g.Document.prototype, 'getSelection', function getSelection() { return selectionOf(this); });\n";
+static const char prelude_source_30[] =
 	"    // Focusing an editing host puts the caret at its start unless the selection is in it already.\n"
 	"    EVENT_TARGET_ADD(g, 'focus', function (e) {\n"
 	"      var host = e.target, s, st, r, n;\n"
@@ -8649,8 +8671,7 @@ static const char prelude_source_29[] =
 	"        if (arguments.length < 2) throw new TypeError(\"Failed to execute 'parseFromString' on 'DOMParser': 2 arguments required, but only \" + arguments.length + ' present.');\n"
 	"        string = String(string);\n"
 	"        type = String(type);\n"
-	"        if (TYPES.indexOf(type) < 0) throw new TypeError(\"Failed to execute 'parseFromString' on 'DOMParser': The provided value '\" + type + \"' is not a valid enum value of type DOMParserSupportedType.\");\n";
-static const char prelude_source_30[] =
+	"        if (TYPES.indexOf(type) < 0) throw new TypeError(\"Failed to execute 'parseFromString' on 'DOMParser': The provided value '\" + type + \"' is not a valid enum value of type DOMParserSupportedType.\");\n"
 	"        return native.parseDocument(string, type, false);\n"
 	"      }\n"
 	"    }\n"
@@ -8914,7 +8935,8 @@ static const char prelude_source_30[] =
 	"          toks.push({ k: 'num', v: parseFloat(src.slice(i, j)) });\n"
 	"          i = j;\n"
 	"        } else if (c === '.' && d === '.') { toks.push({ k: 'op', v: '..' }); i += 2; }\n"
-	"        else if (c === '/' && d === '/') { toks.push({ k: 'op', v: '//' }); i += 2; }\n"
+	"        else if (c === '/' && d === '/') { toks.push({ k: 'op', v: '//' }); i += 2; }\n";
+static const char prelude_source_31[] =
 	"        else if (c === '!' && d === '=') { toks.push({ k: 'op', v: '!=' }); i += 2; }\n"
 	"        else if ((c === '<' || c === '>') && d === '=') { toks.push({ k: 'op', v: c + '=' }); i += 2; }\n"
 	"        else if (c === ':' && d === ':') { toks.push({ k: 'op', v: '::' }); i += 2; }\n"
@@ -8945,8 +8967,7 @@ static const char prelude_source_30[] =
 	"      if (prefix === 'xml') return XML_NS;\n"
 	"      if (prefix === 'xmlns') return XMLNS_NS;\n"
 	"      if (n && n.nodeType === 2) n = n.ownerElement;\n"
-	"      while (n && n.nodeType === 1) {\n";
-static const char prelude_source_31[] =
+	"      while (n && n.nodeType === 1) {\n"
 	"        if ((n.prefix || null) === prefix && n.namespaceURI) return n.namespaceURI;\n"
 	"        at = n.attributes;\n"
 	"        for (i = 0; i < at.length; i++) {\n"
@@ -9303,7 +9324,8 @@ static const char prelude_source_31[] =
 	"      }\n"
 	"    }\n"
 	"    function compare(op, a, b) {\n"
-	"      var eq = op === '=' || op === '!=', i, j, as = Array.isArray(a), bs = Array.isArray(b);\n"
+	"      var eq = op === '=' || op === '!=', i, j, as = Array.isArray(a), bs = Array.isArray(b);\n";
+static const char prelude_source_32[] =
 	"      if (as && bs) {\n"
 	"        for (i = 0; i < a.length; i++) {\n"
 	"          for (j = 0; j < b.length; j++) {\n"
@@ -9335,8 +9357,7 @@ static const char prelude_source_31[] =
 	"      var k, i, out, v;\n"
 	"      for (k = 0; k < preds.length; k++) {\n"
 	"        out = [];\n"
-	"        for (i = 0; i < list.length; i++) {\n";
-static const char prelude_source_32[] =
+	"        for (i = 0; i < list.length; i++) {\n"
 	"          v = evalExpr(preds[k], { node: list[i], pos: i + 1, size: list.length, shared: shared });\n"
 	"          if (typeof v === 'number' ? v === i + 1 : toBool(v)) out.push(list[i]);\n"
 	"        }\n"
@@ -9627,7 +9648,8 @@ static const char prelude_source_32[] =
 	"      count = name === 'p' ? 2 : (blockLevel[d] === 1 ? 1 : 0);\n"
 	"      if (count) items.push(count);\n"
 	"      if (name === 'br' && node.namespaceURI === 'http://www.w3.org/1999/xhtml') items.push({ text: '\\n', collapsible: false });\n"
-	"      for (var c = node.firstChild; c; c = c.nextSibling) collect(c, items, cache);\n"
+	"      for (var c = node.firstChild; c; c = c.nextSibling) collect(c, items, cache);\n";
+static const char prelude_source_33[] =
 	"      if (d === 'table-cell' && sibling(node, cellOnly, cache)) items.push({ text: '\\t', collapsible: false });\n"
 	"      if (d === 'table-row' && rowFollows(node, cache)) items.push({ text: '\\n', collapsible: false });\n"
 	"      if (count) items.push(count);\n"
@@ -9653,8 +9675,7 @@ static const char prelude_source_32[] =
 	"        }\n"
 	"        pending = 0;\n"
 	"        if (!item.collapsible && text === '\\n' && trailing) { out = out.slice(0, -1); trailing = false; }\n"
-	"        out += text;\n";
-static const char prelude_source_33[] =
+	"        out += text;\n"
 	"        trailing = item.collapsible && text.charAt(text.length - 1) === ' ';\n"
 	"      }\n"
 	"      if (trailing) out = out.slice(0, -1);\n"
@@ -9882,7 +9903,8 @@ static const char prelude_source_33[] =
 	"      },\n"
 	"      createImageData(first, second = undefined, third = undefined) {\n"
 	"        var m = 'createImageData', image, sw, sh;\n"
-	"        native.canvasAttributes(this);\n"
+	"        native.canvasAttributes(this);\n";
+static const char prelude_source_34[] =
 	"        if (arguments.length < 1) throw new TypeError(\"Failed to execute 'createImageData' on '\" + O + \"': 1 argument required, but only 0 present.\");\n"
 	"        image = imageOf(first);\n"
 	"        if (image !== undefined) {\n"
@@ -9907,8 +9929,7 @@ static const char prelude_source_33[] =
 	"        return { alpha: (bits & 1) !== 0, colorSpace: 'srgb', desynchronized: false, willReadFrequently: (bits & 2) !== 0 };\n"
 	"      }\n"
 	"    };\n"
-	"    Object.keys(methods).forEach(function (name) {\n";
-static const char prelude_source_34[] =
+	"    Object.keys(methods).forEach(function (name) {\n"
 	"      Object.defineProperty(g.CanvasRenderingContext2D.prototype, name, { value: methods[name], writable: true, configurable: true, enumerable: true });\n"
 	"    });\n"
 	"\n"
@@ -10129,7 +10150,8 @@ static const char prelude_source_34[] =
 	"\n"
 	"    // Image smoothing: whether pictures drawn scaled are blended (on by default) and the quality asked of it (low, medium or high; low by default).  A value the attribute cannot take is ignored.\n"
 	"    var QUALITIES = ['low', 'medium', 'high'];\n"
-	"    var smoothingAttributes = {\n"
+	"    var smoothingAttributes = {\n";
+static const char prelude_source_35[] =
 	"      get imageSmoothingEnabled() { native.canvasAttributes(this); return native.canvasOp(this, OP.smoothingGet, 0) !== 0; },\n"
 	"      set imageSmoothingEnabled(value) { native.canvasAttributes(this); call(this, OP.smoothingSet, [0, value ? 1 : 0]); },\n"
 	"      get imageSmoothingQuality() { native.canvasAttributes(this); return QUALITIES[native.canvasOp(this, OP.smoothingGet, 1)]; },\n"
@@ -10150,8 +10172,7 @@ static const char prelude_source_34[] =
 	"          if (list !== null) REFLECT_APPLY(native.canvasPatternMatrix, null, [this].concat(list));\n"
 	"        } }.setTransform,\n"
 	"        writable: true, configurable: true, enumerable: true\n"
-	"      });\n";
-static const char prelude_source_35[] =
+	"      });\n"
 	"      Object.defineProperty(g.CanvasPattern.prototype.setTransform, 'length', { value: 0, configurable: true });\n"
 	"    }\n"
 	"  })();\n"
@@ -10431,7 +10452,8 @@ static const char prelude_source_35[] =
 	"  var mediaRangesToken = {};\n"
 	"  var mediaErrorToken = {};\n"
 	"  var mediaTracksToken = {};\n"
-	"  var mediaQualityToken = {};\n"
+	"  var mediaQualityToken = {};\n";
+static const char prelude_source_36[] =
 	"  var mediaCapabilitiesToken = {};\n"
 	"  var mediaStart = Date.now();\n"
 	"  var mediaSettleMessages = {\n"
@@ -10473,8 +10495,7 @@ static const char prelude_source_35[] =
 	"    }\n"
 	"    return 0;\n"
 	"  });\n"
-	"  function mediaAccessor(P, name, get, set) {\n";
-static const char prelude_source_36[] =
+	"  function mediaAccessor(P, name, get, set) {\n"
 	"    OBJECT_DEFINE_PROPERTY(P, name, { __proto__: null, get: get, set: set, enumerable: true, configurable: true });\n"
 	"  }\n"
 	"  function mediaMethod(P, name, f) {\n"
@@ -10723,7 +10744,8 @@ static const char prelude_source_36[] =
 	"    var audio = mediaCapDictionary(config, 'audio'), copy = {};\n"
 	"    copy.contentType = String(mediaCapRequired(audio, 'contentType', 'AudioConfiguration'));\n"
 	"    if (audio.channels !== undefined) copy.channels = String(audio.channels);\n"
-	"    if (audio.bitrate !== undefined) copy.bitrate = mediaCapUnsigned(audio.bitrate, 64);\n"
+	"    if (audio.bitrate !== undefined) copy.bitrate = mediaCapUnsigned(audio.bitrate, 64);\n";
+static const char prelude_source_37[] =
 	"    if (audio.samplerate !== undefined) copy.samplerate = mediaCapUnsigned(audio.samplerate, 32);\n"
 	"    mediaCapType(copy.contentType, ['audio', 'application'], 'audio');\n"
 	"    return copy;\n"
@@ -10744,8 +10766,7 @@ static const char prelude_source_36[] =
 	"    if (config.video !== undefined) { video = mediaCapVideo(config.video); copy.video = video; }\n"
 	"    if (config.audio !== undefined) { audio = mediaCapAudio(config.audio); copy.audio = audio; }\n"
 	"    if (type === 'webrtc' || config.keySystemConfiguration !== undefined) answer = 0;\n"
-	"    use = type === 'media-source' ? 1 : 0;\n";
-static const char prelude_source_37[] =
+	"    use = type === 'media-source' ? 1 : 0;\n"
 	"    if (answer !== 0 && video) answer &= native.mediaDecoding(video.contentType, use, 1, video.width, video.height, video.framerate);\n"
 	"    if (answer !== 0 && audio) answer &= native.mediaDecoding(audio.contentType, use, 2, 0, 0, 0);\n"
 	"    return {\n"
@@ -11030,7 +11051,8 @@ static const char prelude_source_37[] =
 	"        self._updating = false;\n"
 	"        self._removing = false;\n"
 	"        EVENT_TARGET_DISPATCH(self, new mediaEvent('update'));\n"
-	"      });\n"
+	"      });\n";
+static const char prelude_source_38[] =
 	"      mediaPost(function () {\n"
 	"        if (operation.cancelled) return;\n"
 	"        EVENT_TARGET_DISPATCH(self, new mediaEvent('updateend'));\n"
@@ -11057,8 +11079,7 @@ static const char prelude_source_37[] =
 	"      var ms = this._parent, text;\n"
 	"      if (arguments.length < 1) throw new TypeError(\"Failed to execute 'changeType' on 'SourceBuffer': 1 argument required, but only 0 present.\");\n"
 	"      text = String(type);\n"
-	"      if (text === '') throw new TypeError(\"Failed to execute 'changeType' on 'SourceBuffer': The type provided is empty.\");\n";
-static const char prelude_source_38[] =
+	"      if (text === '') throw new TypeError(\"Failed to execute 'changeType' on 'SourceBuffer': The type provided is empty.\");\n"
 	"      if (this._id === 0 || ms === null) throw mseDOM(\"Failed to execute 'changeType' on 'SourceBuffer': This SourceBuffer has been removed from the parent media source.\", 'InvalidStateError');\n"
 	"      if (this._updating) throw mseDOM(\"Failed to execute 'changeType' on 'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation.\", 'InvalidStateError');\n"
 	"      if (native.mediaType(text, 1) !== 2) throw mseDOM(\"Failed to execute 'changeType' on 'SourceBuffer': The type provided ('\" + text + \"') is unsupported.\", 'NotSupportedError');\n"
@@ -11343,7 +11364,8 @@ static const char prelude_source_38[] =
 	"  function waGetRecord(pk, out) {\n"
 	"    var ext;\n"
 	"    if (pk.challenge === undefined) throw new TypeError(\"The 'challenge' member of PublicKeyCredentialRequestOptions is required.\");\n"
-	"    waItem(out, 2, waBytes(pk.challenge, 'challenge'));\n"
+	"    waItem(out, 2, waBytes(pk.challenge, 'challenge'));\n";
+static const char prelude_source_39[] =
 	"    if (pk.rpId !== undefined) waItem(out, 1, waUtf8(waText(pk.rpId)));\n"
 	"    waInt(out, 3, waTimeout(pk.timeout));\n"
 	"    if (pk.allowCredentials !== undefined) waDescriptors(out, pk.allowCredentials, 'allowCredentials');\n"
@@ -11360,8 +11382,7 @@ static const char prelude_source_38[] =
 	"    if (pk.user === undefined) throw new TypeError(\"The 'user' member of PublicKeyCredentialCreationOptions is required.\");\n"
 	"    if (pk.challenge === undefined) throw new TypeError(\"The 'challenge' member of PublicKeyCredentialCreationOptions is required.\");\n"
 	"    if (pk.pubKeyCredParams === undefined) throw new TypeError(\"The 'pubKeyCredParams' member of PublicKeyCredentialCreationOptions is required.\");\n"
-	"    rp = waDictionary(pk.rp, 'rp');\n";
-static const char prelude_source_39[] =
+	"    rp = waDictionary(pk.rp, 'rp');\n"
 	"    if (rp.name === undefined) throw new TypeError(\"The 'name' member of PublicKeyCredentialRpEntity is required.\");\n"
 	"    user = waDictionary(pk.user, 'user');\n"
 	"    if (user.id === undefined || user.name === undefined || user.displayName === undefined)\n"
@@ -11644,7 +11665,8 @@ static const char prelude_source_39[] =
 	"  }\n"
 	"  tag(CredentialsContainer, 'CredentialsContainer');\n"
 	"\n"
-	"  // The interfaces and navigator.credentials exist while the program has authenticators and the page is in a secure context.\n"
+	"  // The interfaces and navigator.credentials exist while the program has authenticators and the page is in a secure context.\n";
+static const char prelude_source_40[] =
 	"  function waExpose(name, value) {\n"
 	"    INTERFACES[INTERFACES.length] = value;\n"
 	"    OBJECT_DEFINE_PROPERTY(g, name, { __proto__: null,\n"
@@ -11666,8 +11688,7 @@ static const char prelude_source_39[] =
 	"      if (waContainer === null) waContainer = new CredentialsContainer(WA_KEY);\n"
 	"      return waContainer;\n"
 	"    } }, 'credentials').get,\n"
-	"    enumerable: true, configurable: true\n";
-static const char prelude_source_40[] =
+	"    enumerable: true, configurable: true\n"
 	"  });\n"
 	"  publishMembers();\n"
 	"})\n"

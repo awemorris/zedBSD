@@ -8664,6 +8664,7 @@ __libc_init(
 	user_heap_ops.segment_size = USER_HEAP_SEGMENT_SIZE;
 	user_heap_ops.trim_threshold = USER_HEAP_TRIM_THRESHOLD;
 	user_heap_ops.trim_keep = USER_HEAP_TRIM_KEEP;
+	user_heap_ops.map_zeroed = 1;
 	heap_allocator_set_memory_ops(&user_heap, &user_heap_ops);
 	heap_active_set(&user_heap);
 

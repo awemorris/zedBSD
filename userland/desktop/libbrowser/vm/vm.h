@@ -1119,6 +1119,11 @@ vm_value vm_key_from_ascii(struct vm_heap *heap, const char *ascii);
  * (heap.c).  vm_common_key_get is for the code outside the vm directory; inside it, vm_common_key is the same read inline.
  */
 enum {
+	/* The properties of a match's result array, which each exec defines. */
+	VM_COMMON_KEY_INDEX,
+	VM_COMMON_KEY_INPUT,
+	VM_COMMON_KEY_GROUPS,
+	/* The keys of objects, functions, iterators and thenables. */
 	VM_COMMON_KEY_LENGTH,
 	VM_COMMON_KEY_PROTOTYPE,
 	VM_COMMON_KEY_CONSTRUCTOR,

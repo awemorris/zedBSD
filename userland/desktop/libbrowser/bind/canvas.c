@@ -2429,20 +2429,24 @@ canvas_text_font(
 	struct text_font *font)
 {
 	const void *families[CANVAS_FAMILIES_MAX];
+	struct vm_string *family;
 	size_t count;
 	size_t index;
 
 	/* The default face of the generic family. */
 	text_select_font(system, state->font.monospace, state->font.size, state->font.weight, font);
 
-	/* The web fonts of the named families draw before it, in the list's order. */
+	/* The web fonts of the named families draw before it, in the list's order; a generic family (NULL) is the default face in its place. */
 	if (system->family_count == 0)
 		return 0;
 	count = 0;
 	for (index = 0; index < state->font.family_count && count < CANVAS_FAMILIES_MAX; index++) {
-		families[count] = vm_atom_from_units(realm->heap, state->font.family[index], state->font.family_length[index]);
-		if (families[count] == NULL)
+		family = vm_atom_from_units(realm->heap, state->font.family[index], state->font.family_length[index]);
+		if (family == NULL)
 			return ENOMEM;
+		families[count] = family;
+		if (css_family_generic(family))
+			families[count] = NULL;
 		count++;
 	}
 	(void)text_select_families(system, scope, families, count, state->font.weight, state->font.italic, font);

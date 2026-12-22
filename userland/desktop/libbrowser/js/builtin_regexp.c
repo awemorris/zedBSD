@@ -31,6 +31,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The capture pairs a match keeps on the C stack (more are allocated). */
+#define REGEXP_LOCAL_SPANS	32U
+
 /* The largest integer ToLength gives. */
 #define REGEXP_LENGTH_MAX	9007199254740991.0
 
@@ -123,6 +126,16 @@ static int regexp_method_is(struct vm_realm *realm, struct vm_object *object, un
 static int regexp_replace_matches(struct vm_realm *realm, struct vm_object *object, const struct js_regexp_program *program, struct vm_string *string, vm_value *last_index, size_t **spans, uint32_t *match_count);
 static int regexp_replace_fast(struct vm_realm *realm, vm_value regexp, struct vm_string *string, vm_value replace_value, struct vm_string *replacement_text, vm_value *last_index, vm_value *result);
 static int regexp_groups(struct vm_realm *realm, const struct js_regexp_program *program, const vm_value *captures, vm_value *result);
+static int regexp_exec_plain(struct vm_realm *realm, vm_value regexp, vm_value **last_index);
+static int regexp_method_key_is(struct vm_object *object, vm_value key, vm_native native);
+static int regexp_match_at(struct vm_realm *realm, const struct js_regexp_program *program, const struct vm_string *string, size_t start, size_t *captures, int *matched);
+static int regexp_match_once(struct vm_realm *realm, struct vm_object *object, const struct js_regexp_program *program, struct vm_string *string, vm_value *last_index, size_t *captures, int *matched);
+static int regexp_captures_get(const struct js_regexp_program *program, size_t *local, size_t **captures);
+static int regexp_match_fast(struct vm_realm *realm, vm_value regexp, struct vm_string *string, vm_value *last_index, vm_value *result);
+static int regexp_search_fast(struct vm_realm *realm, vm_value regexp, struct vm_string *string, vm_value *last_index, vm_value *result);
+static int regexp_split_plain(struct vm_realm *realm, vm_value regexp, vm_value constructor, vm_value limit);
+static int regexp_split_fast(struct vm_realm *realm, vm_value regexp, struct vm_string *string, vm_value limit, vm_value *result, int *generic);
+static int regexp_define_group(struct vm_realm *realm, struct vm_object *groups, vm_value key, vm_value value);
 
 /* The type of the state cells. */
 static const struct vm_cell_type regexp_state_type = {
@@ -304,12 +317,17 @@ js_regexp_symbol_match(
 	vm_value *result)
 {
 	struct vm_string *matched;
+	vm_value *last_index_slot;
 	vm_value found;
 	vm_value list;
 	double index;
 	unsigned flags;
 	uint32_t count;
 	int error;
+
+	/* Where exec, flags and lastIndex are the built-in ones, the matches come from the matcher itself. */
+	if (regexp_replace_plain(realm, regexp, &last_index_slot))
+		return regexp_match_fast(realm, regexp, string, last_index_slot, result);
 
 	/* Without g: the one match. */
 	error = regexp_flags_text(realm, regexp, &flags);
@@ -527,7 +545,7 @@ js_regexp_symbol_replace(
 		if (error == 0)
 			error = regexp_get_match(realm, found, &matched);
 		if (error == 0)
-			error = regexp_get(realm, found, "index", &value);
+			error = vm_get(realm, found, vm_common_key_get(realm->heap, VM_COMMON_KEY_INDEX), &value);
 		if (error == 0)
 			error = js_builtin_integer(realm, value, &number);
 		if (error != 0)
@@ -553,7 +571,7 @@ js_regexp_symbol_replace(
 
 		/* The named captures. */
 		if (error == 0)
-			error = regexp_get(realm, found, "groups", &named);
+			error = vm_get(realm, found, vm_common_key_get(realm->heap, VM_COMMON_KEY_GROUPS), &named);
 		if (error != 0)
 			break;
 		arguments = (struct vm_object *)vm_value_as_cell(arguments_value);
@@ -626,22 +644,46 @@ regexp_replace_plain(
 	vm_value regexp,
 	vm_value **last_index)
 {
+	int plain;
+
+	plain = regexp_flags_plain(realm, regexp);
+	if (!plain)
+		return 0;
+	return regexp_exec_plain(realm, regexp, last_index);
+}
+
+/*
+ * Tells whether RegExpExec would run only the built-in exec: an
+ * initialized RegExp of the realm's prototype with lastIndex its only own
+ * property, the prototype's exec the built-in one, and lastIndex a
+ * writable number (reading and setting it run nothing); its slot is given
+ * back.
+ */
+static int
+regexp_exec_plain(
+	struct vm_realm *realm,
+	vm_value regexp,
+	vm_value **last_index)
+{
 	struct vm_property property;
+	struct vm_object *prototype;
 	struct vm_object *object;
 	vm_value key;
 	int plain;
 	int found;
 
-	/* The flags, and the exec they would call. */
-	plain = regexp_flags_plain(realm, regexp);
-	if (!plain)
+	if (regexp_state_of(regexp) == NULL)
 		return 0;
-	plain = regexp_method_is(realm, realm->intrinsics[VM_INTRINSIC_REGEXP_PROTOTYPE], VM_COMMON_KEY_EXEC, regexp_exec);
-	if (!plain)
-		return 0;
-
-	/* lastIndex: a writable data property holding a number, so reading and setting it run nothing. */
 	object = (struct vm_object *)vm_value_as_cell(regexp);
+	prototype = realm->intrinsics[VM_INTRINSIC_REGEXP_PROTOTYPE];
+	if (object->prototype != prototype ||
+	    object->native_operations != NULL ||
+	    prototype->native_operations != NULL ||
+	    vm_shape_count(object->shape) != 1U)
+		return 0;
+	plain = regexp_method_is(realm, prototype, VM_COMMON_KEY_EXEC, regexp_exec);
+	if (!plain)
+		return 0;
 	key = vm_common_key_get(realm->heap, VM_COMMON_KEY_LAST_INDEX);
 	found = vm_object_get_own_ordinary(object, key, &property);
 	if (found <= 0 ||
@@ -649,8 +691,6 @@ regexp_replace_plain(
 	    (property.attributes & VM_PROPERTY_WRITABLE) == 0U ||
 	    !vm_value_is_number(*property.value))
 		return 0;
-
-	/* Succeeded: the slot of lastIndex. */
 	*last_index = property.value;
 	return 1;
 }
@@ -663,6 +703,16 @@ regexp_method_is(
 	unsigned which,
 	vm_native native)
 {
+	return regexp_method_key_is(object, vm_common_key_get(realm->heap, which), native);
+}
+
+/* Tells whether an object's own property of a key is a data property holding a native function. */
+static int
+regexp_method_key_is(
+	struct vm_object *object,
+	vm_value key,
+	vm_native native)
+{
 	struct vm_property property;
 	struct vm_function *function;
 	struct vm_cell *cell;
@@ -670,7 +720,7 @@ regexp_method_is(
 	int found;
 
 	/* An own data property of the key. */
-	found = vm_object_get_own_ordinary(object, vm_common_key_get(realm->heap, which), &property);
+	found = vm_object_get_own_ordinary(object, key, &property);
 	if (found <= 0 || (property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
 		return 0;
 
@@ -1044,13 +1094,412 @@ regexp_groups(
 			return ENOMEM;
 		error = vm_key_from_string(realm->heap, name_string, &key);
 		if (error == 0)
-			error = vm_object_define(realm->heap, groups, key, captures[capture], VM_PROPERTY_DEFAULT);
+			error = regexp_define_group(realm, groups, key, captures[capture]);
 		if (error != 0)
 			return error;
 	}
 
 	/* Succeeded: the groups. */
 	return 0;
+}
+
+/* Runs the matcher once from a position (the caller turns E2BIG into its RangeError). */
+static int
+regexp_match_at(
+	struct vm_realm *realm,
+	const struct js_regexp_program *program,
+	const struct vm_string *string,
+	size_t start,
+	size_t *captures,
+	int *matched)
+{
+	struct js_regexp_input input;
+
+	regexp_input(string, &input);
+	input.poll = regexp_poll;
+	input.poll_context = realm->heap;
+	return js_regexp_match(program, &input, start, captures, matched);
+}
+
+/* Gives room for one match's capture pairs: local when they fit, allocated otherwise (the caller frees that). */
+static int
+regexp_captures_get(
+	const struct js_regexp_program *program,
+	size_t *local,
+	size_t **captures)
+{
+	size_t pairs;
+
+	pairs = (size_t)js_regexp_capture_count(program) * 2U;
+	if (pairs <= REGEXP_LOCAL_SPANS) {
+		*captures = local;
+		return 0;
+	}
+	*captures = malloc(pairs * sizeof(**captures));
+	if (*captures == NULL)
+		return ENOMEM;
+	return 0;
+}
+
+/*
+ * One match of the built-in exec (RegExpBuiltinExec) without its result:
+ * from lastIndex with g or y, which the match moves or resets, from 0
+ * otherwise.  No cell is made before lastIndex is written, so its slot
+ * stays where it is.
+ */
+static int
+regexp_match_once(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	const struct js_regexp_program *program,
+	struct vm_string *string,
+	vm_value *last_index,
+	size_t *captures,
+	int *matched)
+{
+	vm_value final;
+	double start;
+	unsigned flags;
+	int moves;
+	int error;
+
+	/* lastIndex, used only with g or y. */
+	*matched = 0;
+	error = regexp_to_length(realm, *last_index, &start);
+	if (error != 0)
+		return error;
+	flags = js_regexp_flags(program);
+	moves = (flags & (JS_REGEXP_GLOBAL | JS_REGEXP_STICKY)) != 0;
+	if (!moves)
+		start = 0.0;
+
+	/* The match; past the end nothing matches. */
+	if (start <= (double)string->length) {
+		error = regexp_match_at(realm, program, string, (size_t)start, captures, matched);
+		if (error == E2BIG)
+			return vm_throw_range_error(realm, "Maximum call stack size exceeded in a regular expression");
+		if (error != 0)
+			return error;
+	}
+
+	/* lastIndex after the match with g or y, or back to 0. */
+	if (moves) {
+		final = vm_value_int32(0);
+		if (*matched)
+			final = vm_value_number((double)captures[1]);
+		*last_index = final;
+		vm_heap_barrier_value(realm->heap, &object->cell, final);
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* @@match from the matcher's own matches (regexp_replace_plain said it may). */
+static int
+regexp_match_fast(
+	struct vm_realm *realm,
+	vm_value regexp,
+	struct vm_string *string,
+	vm_value *last_index,
+	vm_value *result)
+{
+	const struct js_regexp_program *program;
+	size_t local[REGEXP_LOCAL_SPANS];
+	size_t *captures;
+	size_t *spans;
+	vm_value list;
+	vm_value part;
+	size_t pairs;
+	uint32_t count;
+	uint32_t match;
+	int matched;
+	int error;
+
+	/* Without g: the one match's result array. */
+	program = regexp_state_of(regexp)->program;
+	if ((js_regexp_flags(program) & JS_REGEXP_GLOBAL) == 0) {
+		error = regexp_captures_get(program, local, &captures);
+		if (error != 0)
+			return error;
+		error = regexp_match_once(realm, (struct vm_object *)vm_value_as_cell(regexp), program, string, last_index,
+		    captures, &matched);
+		*result = VM_VALUE_NULL;
+		if (error == 0 && matched)
+			error = regexp_result(realm, program, string, captures, result);
+		if (captures != local)
+			free(captures);
+		return error;
+	}
+
+	/* With g: every match from the start, as @@replace finds them. */
+	error = regexp_replace_matches(realm, (struct vm_object *)vm_value_as_cell(regexp), program, string, last_index, &spans,
+	    &count);
+	if (error != 0)
+		return error;
+	if (count == 0) {
+		free(spans);
+		*result = VM_VALUE_NULL;
+		return 0;
+	}
+	pairs = (size_t)js_regexp_capture_count(program) * 2U;
+	error = js_builtin_array(realm, NULL, 0, &list);
+	for (match = 0; match < count && error == 0; match++) {
+		error = regexp_slice(realm, string, spans[match * pairs], spans[match * pairs + 1U], &part);
+		if (error == 0)
+			error = regexp_push_value(realm, list, part);
+	}
+	free(spans);
+	if (error != 0)
+		return error;
+	*result = list;
+	return 0;
+}
+
+/* @@search from the matcher itself: from 0, lastIndex left as it was (regexp_exec_plain said it may). */
+static int
+regexp_search_fast(
+	struct vm_realm *realm,
+	vm_value regexp,
+	struct vm_string *string,
+	vm_value *last_index,
+	vm_value *result)
+{
+	const struct js_regexp_program *program;
+	struct vm_object *object;
+	size_t local[REGEXP_LOCAL_SPANS];
+	size_t *captures;
+	int matched;
+	int same;
+	int error;
+
+	/* The match from 0. */
+	program = regexp_state_of(regexp)->program;
+	object = (struct vm_object *)vm_value_as_cell(regexp);
+	error = regexp_captures_get(program, local, &captures);
+	if (error != 0)
+		return error;
+	error = regexp_match_at(realm, program, string, 0, captures, &matched);
+	*result = vm_value_int32(-1);
+	if (error == 0 && matched)
+		*result = vm_value_number((double)captures[0]);
+	if (captures != local)
+		free(captures);
+
+	/* An error in the match leaves lastIndex 0, as the generic steps' Set before it does. */
+	if (error != 0) {
+		same = vm_same_value(*last_index, vm_value_int32(0));
+		if (!same) {
+			*last_index = vm_value_int32(0);
+			vm_heap_barrier_value(realm->heap, &object->cell, *last_index);
+		}
+		if (error == E2BIG)
+			error = vm_throw_range_error(realm, "Maximum call stack size exceeded in a regular expression");
+		return error;
+	}
+	return 0;
+}
+
+/*
+ * Tells whether @@split may find its splits with the regular expression's
+ * own matcher: the species is RegExp, so the splitter would be RegExp's
+ * copy of the same pattern with y; reading flags, IsRegExp's @@match and
+ * the splitter's exec run only built-ins; and the limit is undefined or a
+ * number, so converting it runs nothing.
+ */
+static int
+regexp_split_plain(
+	struct vm_realm *realm,
+	vm_value regexp,
+	vm_value constructor,
+	vm_value limit)
+{
+	struct vm_object *prototype;
+	int plain;
+
+	if (constructor != vm_value_cell(realm->intrinsics[VM_INTRINSIC_REGEXP]))
+		return 0;
+	if (limit != VM_VALUE_UNDEFINED && !vm_value_is_number(limit))
+		return 0;
+	plain = regexp_flags_plain(realm, regexp);
+	if (!plain)
+		return 0;
+	prototype = realm->intrinsics[VM_INTRINSIC_REGEXP_PROTOTYPE];
+	plain = regexp_method_is(realm, prototype, VM_COMMON_KEY_EXEC, regexp_exec);
+	if (!plain)
+		return 0;
+	plain = regexp_method_key_is(prototype, vm_symbol_key(realm, VM_SYMBOL_MATCH), regexp_symbol_match_method);
+	if (!plain)
+		return 0;
+	return 1;
+}
+
+/*
+ * @@split with the matcher itself (regexp_split_plain said it may).  The
+ * splitter's sticky match tried at each position from q finds what one
+ * search from q finds, at the first position it matches; a sticky
+ * expression is tried at each position.  One search shares one step budget
+ * across all its positions, where the splitter has one per position: when
+ * a search without y runs out of it, *generic tells the caller to take the
+ * generic steps instead (nothing done here can be seen).
+ */
+static int
+regexp_split_fast(
+	struct vm_realm *realm,
+	vm_value regexp,
+	struct vm_string *string,
+	vm_value limit,
+	vm_value *result,
+	int *generic)
+{
+	const struct js_regexp_program *program;
+	size_t local[REGEXP_LOCAL_SPANS];
+	size_t *captures;
+	vm_value list;
+	vm_value part;
+	double most;
+	uint32_t limit_integer;
+	uint32_t count;
+	uint32_t capture;
+	uint32_t capture_count;
+	uint32_t rounds;
+	size_t size;
+	size_t p;
+	size_t q;
+	size_t e;
+	unsigned flags;
+	int sticky;
+	int unicode;
+	int matched;
+	int error;
+
+	*generic = 0;
+	program = regexp_state_of(regexp)->program;
+	flags = js_regexp_flags(program);
+	sticky = (flags & JS_REGEXP_STICKY) != 0;
+	unicode = (flags & (JS_REGEXP_UNICODE | JS_REGEXP_UNICODE_SETS)) != 0;
+	capture_count = js_regexp_capture_count(program);
+
+	/* The parts, and the limit. */
+	error = js_builtin_array(realm, NULL, 0, &list);
+	if (error != 0)
+		return error;
+	most = REGEXP_SPLIT_MAX;
+	if (limit != VM_VALUE_UNDEFINED) {
+		error = vm_to_uint32(realm, limit, &limit_integer);
+		if (error != 0)
+			return error;
+		most = (double)limit_integer;
+	}
+	*result = list;
+	if (most == 0.0)
+		return 0;
+
+	error = regexp_captures_get(program, local, &captures);
+	if (error != 0)
+		return error;
+
+	/* An empty string is one part unless the expression matches it. */
+	size = string->length;
+	if (size == 0) {
+		error = regexp_match_at(realm, program, string, 0, captures, &matched);
+		if (error == 0 && !matched)
+			error = regexp_push_value(realm, list, vm_value_cell(string));
+		goto done;
+	}
+
+	count = 0;
+	p = 0;
+	q = 0;
+	rounds = 0;
+	while (q < size) {
+		/* A script can wait for the end of this loop: look for a request to stop now and then. */
+		if ((++rounds & 1023U) == 0U) {
+			error = vm_heap_check_termination(realm->heap);
+			if (error != 0)
+				goto done;
+		}
+		error = regexp_match_at(realm, program, string, q, captures, &matched);
+		if (error != 0)
+			goto done;
+		if (!matched) {
+			if (!sticky)
+				break;
+			q = regexp_advance(string, q, unicode);
+			continue;
+		}
+		q = captures[0];
+		if (q >= size)
+			break;
+		e = captures[1];
+		if (e > size)
+			e = size;
+		if (e == p) {
+			q = regexp_advance(string, q, unicode);
+			continue;
+		}
+		error = regexp_slice(realm, string, p, q, &part);
+		if (error == 0)
+			error = regexp_push_value(realm, list, part);
+		if (error != 0)
+			goto done;
+		count++;
+		if ((double)count == most)
+			goto done;
+		p = e;
+		for (capture = 1; capture < capture_count; capture++) {
+			part = VM_VALUE_UNDEFINED;
+			if (captures[capture * 2U] != JS_REGEXP_UNSET)
+				error = regexp_slice(realm, string, captures[capture * 2U], captures[capture * 2U + 1U], &part);
+			if (error == 0)
+				error = regexp_push_value(realm, list, part);
+			if (error != 0)
+				goto done;
+			count++;
+			if ((double)count == most)
+				goto done;
+		}
+		q = p;
+	}
+	error = regexp_slice(realm, string, p, size, &part);
+	if (error == 0)
+		error = regexp_push_value(realm, list, part);
+done:
+	if (captures != local)
+		free(captures);
+	if (error == E2BIG && !sticky) {
+		*generic = 1;
+		return 0;
+	}
+	if (error == E2BIG)
+		error = vm_throw_range_error(realm, "Maximum call stack size exceeded in a regular expression");
+	return error;
+}
+
+/*
+ * Defines a named capture's value in a groups object.  Of the groups that
+ * share a name, the one that took part in the match gives the value: an
+ * unmatched one leaves a value already there, at the name's first place.
+ */
+static int
+regexp_define_group(
+	struct vm_realm *realm,
+	struct vm_object *groups,
+	vm_value key,
+	vm_value value)
+{
+	struct vm_property property;
+	int found;
+
+	/* An unmatched group after another of its name changes nothing. */
+	if (value == VM_VALUE_UNDEFINED) {
+		found = vm_object_get_own_ordinary(groups, key, &property);
+		if (found != 0)
+			return 0;
+	}
+
+	/* The value, by the name. */
+	return vm_object_define(realm->heap, groups, key, value, VM_PROPERTY_DEFAULT);
 }
 
 /*
@@ -1068,8 +1517,13 @@ js_regexp_symbol_search(
 	vm_value previous;
 	vm_value current;
 	vm_value found;
+	vm_value *last_index_slot;
 	int same;
 	int error;
+
+	/* Where exec and lastIndex are the built-in ones, the match comes from the matcher itself. */
+	if (regexp_exec_plain(realm, regexp, &last_index_slot))
+		return regexp_search_fast(realm, regexp, string, last_index_slot, result);
 
 	/* lastIndex 0 for the search. */
 	error = regexp_get_key(realm, regexp, VM_COMMON_KEY_LAST_INDEX, &previous);
@@ -1105,7 +1559,7 @@ js_regexp_symbol_search(
 	}
 
 	/* Succeeded: the match's index. */
-	error = regexp_get(realm, found, "index", result);
+	error = vm_get(realm, found, vm_common_key_get(realm->heap, VM_COMMON_KEY_INDEX), result);
 	if (error != 0)
 		return error;
 	return 0;
@@ -1148,12 +1602,24 @@ js_regexp_symbol_split(
 	unsigned flags;
 	int unicode;
 	int has_sticky;
+	int generic;
 	int error;
 
 	/* The splitter: the species constructor's copy with the same flags and y. */
 	error = regexp_species(realm, regexp, &constructor);
-	if (error == 0)
-		error = regexp_get_key(realm, regexp, VM_COMMON_KEY_FLAGS, &flags_value);
+	if (error != 0)
+		return error;
+
+	/*
+	 * Where the copy would be RegExp's own and nothing a script gave runs,
+	 * the matcher finds the splits itself, unless it runs out of steps.
+	 */
+	if (regexp_split_plain(realm, regexp, constructor, limit)) {
+		error = regexp_split_fast(realm, regexp, string, limit, result, &generic);
+		if (error != 0 || !generic)
+			return error;
+	}
+	error = regexp_get_key(realm, regexp, VM_COMMON_KEY_FLAGS, &flags_value);
 	if (error == 0)
 		error = vm_to_string(realm, flags_value, &flags_string);
 	if (error != 0)
@@ -1595,9 +2061,14 @@ regexp_test(
 	unsigned count,
 	vm_value *result)
 {
+	struct regexp_state *state;
 	struct vm_string *string;
+	size_t local[REGEXP_LOCAL_SPANS];
+	size_t *captures;
+	vm_value *last_index_slot;
 	vm_value found;
 	int is_object;
+	int matched;
 	int error;
 
 	/* this must be an object. */
@@ -1607,10 +2078,29 @@ regexp_test(
 		return error;
 	}
 
-	/* The match through exec. */
+	/* The string. */
 	error = vm_to_string(realm, js_argument(args, count, 0), &string);
-	if (error == 0)
-		error = regexp_exec_generic(realm, this_value, string, &found);
+	if (error != 0)
+		return error;
+
+	/* Where exec and lastIndex are the built-in ones, the matcher answers without the result array. */
+	if (regexp_exec_plain(realm, this_value, &last_index_slot)) {
+		state = regexp_state_of(this_value);
+		error = regexp_captures_get(state->program, local, &captures);
+		if (error != 0)
+			return error;
+		error = regexp_match_once(realm, (struct vm_object *)vm_value_as_cell(this_value), state->program, string,
+		    last_index_slot, captures, &matched);
+		if (captures != local)
+			free(captures);
+		if (error != 0)
+			return error;
+		*result = vm_value_boolean(matched);
+		return 0;
+	}
+
+	/* The match through exec. */
+	error = regexp_exec_generic(realm, this_value, string, &found);
 	if (error != 0)
 		return error;
 
@@ -2523,9 +3013,11 @@ regexp_result(
 	}
 
 	/* index and input. */
-	error = js_builtin_value(realm, array, "index", vm_value_number((double)captures[0]), VM_PROPERTY_DEFAULT);
+	error = vm_object_define(realm->heap, array, vm_common_key_get(realm->heap, VM_COMMON_KEY_INDEX),
+	    vm_value_number((double)captures[0]), VM_PROPERTY_DEFAULT);
 	if (error == 0)
-		error = js_builtin_value(realm, array, "input", vm_value_cell(string), VM_PROPERTY_DEFAULT);
+		error = vm_object_define(realm->heap, array, vm_common_key_get(realm->heap, VM_COMMON_KEY_INPUT),
+		    vm_value_cell(string), VM_PROPERTY_DEFAULT);
 	if (error != 0)
 		return error;
 
@@ -2549,14 +3041,15 @@ regexp_result(
 			if (error == 0)
 				error = vm_object_get(array, vm_value_int32((int32_t)capture), &value);
 			if (error == 0)
-				error = vm_object_define(realm->heap, groups, key, value, VM_PROPERTY_DEFAULT);
+				error = regexp_define_group(realm, groups, key, value);
 			if (error != 0)
 				return error;
 		}
 	}
 
 	/* The groups property (undefined without named captures). */
-	error = js_builtin_value(realm, array, "groups", group_value, VM_PROPERTY_DEFAULT);
+	error = vm_object_define(realm->heap, array, vm_common_key_get(realm->heap, VM_COMMON_KEY_GROUPS), group_value,
+	    VM_PROPERTY_DEFAULT);
 	if (error != 0)
 		return error;
 
@@ -2599,15 +3092,15 @@ regexp_result(
 					return ENOMEM;
 				error = vm_key_from_string(realm->heap, name_string, &key);
 				if (error == 0)
-					error = vm_object_define(realm->heap, index_groups, key, value, VM_PROPERTY_DEFAULT);
+					error = regexp_define_group(realm, index_groups, key, value);
 				if (error != 0)
 					return error;
 			}
 		}
 
 		/* The indices' groups, then the indices. */
-		error = js_builtin_value(realm, (struct vm_object *)vm_value_as_cell(indices), "groups", index_groups_value,
-		    VM_PROPERTY_DEFAULT);
+		error = vm_object_define(realm->heap, (struct vm_object *)vm_value_as_cell(indices),
+		    vm_common_key_get(realm->heap, VM_COMMON_KEY_GROUPS), index_groups_value, VM_PROPERTY_DEFAULT);
 		if (error == 0)
 			error = js_builtin_value(realm, array, "indices", indices, VM_PROPERTY_DEFAULT);
 		if (error != 0)

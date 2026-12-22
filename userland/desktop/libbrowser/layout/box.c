@@ -1111,11 +1111,14 @@ layout_font_of(
 	text_select_font(tree->text, monospace, style->font_size, style->font_weight, font);
 	layout_font_language(style, font);
 
-	/* The families of the list the page's web fonts have draw before it, in the list's order. */
+	/* The families of the list the page's web fonts have draw before it, in the list's order; a generic family (NULL) is the default face in its place. */
 	if (tree->text->family_count == 0)
 		return;
-	for (index = 0; index < style->family_count; index++)
+	for (index = 0; index < style->family_count; index++) {
 		families[index] = style->families[index];
+		if (css_family_generic(style->families[index]))
+			families[index] = NULL;
+	}
 	(void)text_select_families(tree->text, tree->font_scope, families, (size_t)style->family_count, style->font_weight, style->font_italic, font);
 }
 

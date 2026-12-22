@@ -80,6 +80,15 @@ struct tb_token {
 };
 
 /*
+ * A range of the parser's input that a script wrote (document.write): from
+ * start up to end, as positions in the input.
+ */
+struct tb_written {
+	size_t start;
+	size_t end;
+};
+
+/*
  * One entry of the list of active formatting elements: an element, or a
  * marker (element NULL).
  */
@@ -142,6 +151,18 @@ struct html_parser {
 	/* What reads the pragma of a meta element when it is inserted (NULL: nothing). */
 	html_meta_hook meta_hook;
 	void *meta_context;
+	/* Where the text of the last script start tag began (1-based line and column), and how far the input's lines were counted for it. */
+	uint32_t script_line;
+	uint32_t script_column;
+	size_t counted;
+	uint32_t counted_line;
+	size_t counted_line_start;
+	size_t counted_line_written;
+	/* The ranges of the input that scripts wrote (struct tb_written, in order), not counted as the source's lines, and the first not yet passed. */
+	struct wb_vector written;
+	size_t written_first;
+	/* Nonzero when the whole input was written by scripts: every script starts its own lines. */
+	int all_written;
 	/* The current script's input boundary, or SIZE_MAX outside a script hook. */
 	size_t insertion_point;
 	/* Reentrant writes on the C stack; the parser refuses excessive nesting. */
@@ -161,6 +182,7 @@ struct html_parser {
 
 /* The token loop and shared algorithms (parser.c). */
 void tb_process(struct html_parser *p, const struct tb_token *token);
+void tb_script_started(struct html_parser *p);
 void tb_run_script(struct html_parser *p, struct dom_element *script);
 void tb_image_inserted(struct html_parser *p, struct dom_element *image);
 void tb_meta_inserted(struct html_parser *p, struct dom_element *meta);

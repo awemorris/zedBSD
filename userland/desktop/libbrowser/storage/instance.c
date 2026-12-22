@@ -43,6 +43,9 @@ static struct browser_instance *instance_default;
 /* The lock of instance_default: two threads asking at once make only one. */
 static struct wb_static_mutex instance_default_lock = WB_STATIC_MUTEX_INIT;
 
+/* The serial the next instance made takes (atomic: instances are made on any thread). */
+static uint64_t instance_serial_next = 1U;
+
 static int instance_make(const struct browser_storage_calls *storage, void *storage_context, size_t cache_limit, struct browser_instance **instance);
 static void instance_free(struct browser_instance *instance);
 
@@ -193,6 +196,7 @@ instance_make(
 
 	/* Records the cache limit and starts the list of storage areas, with its lock. */
 	made->cache_limit = cache_limit;
+	made->serial = portable_atomic_fetch_add(&instance_serial_next, 1U, PORTABLE_RELAXED);
 	wb_vector_init(&made->storage_areas, sizeof(void *));
 	error = wb_mutex_init(&made->storage_lock);
 	if (error != 0) {
