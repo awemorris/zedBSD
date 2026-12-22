@@ -269,7 +269,11 @@ struct paint_scene {
 	struct text_bytes *faces[TEXT_FACES];
 	/* The scene a renewed one shares its arena, frames and pins with (held; NULL: none, the scene is made of a list). */
 	struct paint_scene *base;
-	/* The live image items (struct paint_scene_live), and whether the scene may be renewed (no frame of the page painted in, no video layer's hole). */
+	/*
+	 * The live image items, the canvases and videos the page draws again and the pictures still waiting for their
+	 * pixels (struct paint_scene_live: the items whose picture may still change, none when nothing can), and whether
+	 * the scene may be renewed (no frame of the page painted in, no video layer's hole).
+	 */
 	struct wb_vector live;
 	int renewable;
 	/* Whether a picture of the scene may be drawn again in part where only its live images changed (no video, no layer's hole), and whether it has backdrops (which read what is drawn around them). */
@@ -277,13 +281,24 @@ struct paint_scene {
 	int backdrops;
 	/* Whether its list has frame items (PAINT_FRAME) for a drawing to resolve. */
 	int framed;
+	/*
+	 * The records of the pictures that stopped waiting while the scene's list stood (struct paint_scene_picture *,
+	 * held, each with its pixels): the items of a renewed scene, and of the scenes renewed from it, point at them.
+	 */
+	struct wb_vector pictures;
 };
 
-/* A live image item of a scene: its index, and the record of the page it was copied from. */
+/*
+ * A live image item of a scene: its index, the record of the page it was copied from, whether it is a picture that
+ * waits for its pixels (the page puts them into the same record when they come; the scene renewed then takes them
+ * into a record of its pictures and leaves the item out of its live ones), and whether a change of its picture may
+ * show beyond its rectangle.
+ */
 struct paint_scene_live {
 	size_t index;
 	const struct img_bitmap *source;
-	/* Inside a group, whose filters or map may show a change of its picture beyond its rectangle. */
+	int pending;
+	/* Inside a group, whose filters or map may show a change of its picture beyond its rectangle, or not an image item (whose rectangle need not bound what its picture fills). */
 	int spread;
 };
 

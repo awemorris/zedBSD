@@ -67,6 +67,7 @@ struct fe_value;
 #define FE_EXT_BINARY_CONSTANT		14U	/* 0b and 0B integer constants: standard from C23 */
 #define FE_EXT_TYPEOF			15U	/* __typeof__ and __typeof_unqual__: standard (as typeof) from C23 */
 #define FE_EXT_STATIC_ASSERT_MESSAGE	16U	/* a static assertion without a message: standard from C23 */
+#define FE_EXT_IMAGINARY_CONSTANT	17U	/* a floating constant with the suffix i or j (GNU): never standard */
 
 /*
  * The deepest nesting the front end reads and checks by recursion: the
@@ -294,6 +295,7 @@ struct fe_token {
 	int wide;			/* FE_T_CHAR_CONST, FE_T_STRING: L prefix */
 	enum fe_char_kind char_kind;	/* FE_T_CHAR_CONST, FE_T_STRING: prefix (u, U, u8 are C11) */
 	int hex_float;			/* FE_T_FLOAT_CONST written in hexadecimal (C99) */
+	int imaginary;			/* FE_T_FLOAT_CONST with the suffix i, I, j or J (GNU): the value is the imaginary part */
 	struct zc_fp float_value;	/* FE_T_FLOAT_CONST, rounded to its type's format */
 	enum fe_float_const_type float_type;
 	const unsigned char *bytes;	/* FE_T_STRING: element values in target order, with the terminating zero; arena */
@@ -551,7 +553,7 @@ struct fe_member {
 	int is_packed;			/* __attribute__((packed)) on the member: it is placed as in a packed record, whatever the record */
 	struct zc_loc loc;
 	unsigned bit_unit;		/* bit-field: size in bytes (1, 2, 4 or 8) of the storage unit that is read and written whole */
-	unsigned bit_avail;		/* bit-field: bytes of the storage unit that lie within the record when the unit reaches beyond it (the rest is not read or written); 0 when the whole unit does */
+	unsigned bit_avail;		/* bit-field: bytes of the storage unit from its start that the field may use when the unit reaches beyond them: past the record, into a member that is not a bit-field, or across a zero-width bit-field (the rest is not read or written); 0 when the whole unit may be used */
 	const struct fe_attrs *attrs;	/* C23 standard attributes of the member ([[deprecated]], [[maybe_unused]]: deprecated, maybe_unused and their messages are read); NULL for none (arena) */
 };
 
@@ -1392,7 +1394,7 @@ struct fe_init_item {
 	unsigned bit_offset;		/* bit-field sub-object */
 	unsigned bit_width;		/* 0 when not a bit-field */
 	unsigned bit_unit;		/* bit-field: size in bytes of its storage unit */
-	unsigned bit_avail;		/* bit-field: bytes of the unit within the object; 0 when the whole unit is */
+	unsigned bit_avail;		/* bit-field: bytes of the unit the field may use; 0 when the whole unit may be used */
 };
 
 /*
@@ -2014,7 +2016,7 @@ struct fe_value {
 	unsigned align;			/* ADDRESS: known alignment of the object */
 	unsigned pointee_align;		/* SCALAR pointer: known alignment of what it points to when it is lower than its type says (an array decayed from a packed member); 0 when only the type is known */
 	enum ir_type bit_type;		/* BITFIELD: type of the value, which is wider than the unit type when the unit is cut down to the bytes the field covers */
-	unsigned bit_avail;		/* BITFIELD: bytes of the unit within the object, read and written in pieces; 0 when the whole unit is */
+	unsigned bit_avail;		/* BITFIELD: bytes of the unit the field may use, read and written in pieces; 0 when the whole unit may be used */
 };
 
 /*

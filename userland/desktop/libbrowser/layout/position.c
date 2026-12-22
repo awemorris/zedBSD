@@ -1063,6 +1063,12 @@ position_walk(
 
 	/* Each child: one out of the flow is placed first (a fixed one against the viewport), then searched. */
 	for (child = box->first_child; child != NULL; child = child->next) {
+		/* A foreignObject's box takes its place and transform from the svg's size, known now. */
+		if (child->svg_fo != NULL && child->placed_pass != tree->position_pass) {
+			error = layout_svg_foreign_fit(tree, box, child);
+			if (error != 0)
+				return error;
+		}
 		if (child->out_of_flow && child->placed_pass == tree->position_pass) {
 			/* An anchor of a box before it was placed for that box. */
 			error = 0;

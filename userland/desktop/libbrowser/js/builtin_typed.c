@@ -578,6 +578,26 @@ js_typed_buffer_from(
 	return 0;
 }
 
+/* Makes a Uint8Array over a new ArrayBuffer holding a copy of some bytes (for the host's own users). */
+int
+js_typed_uint8_from(
+	struct vm_realm *realm,
+	const unsigned char *bytes,
+	size_t length,
+	vm_value *result)
+{
+	vm_value buffer;
+	int status;
+
+	/* The buffer with the bytes (a length above a buffer's limit, which fits a view's length, throws a RangeError). */
+	status = js_typed_buffer_from(realm, bytes, length, &buffer);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the whole buffer as a Uint8Array of this realm. */
+	return typed_make_view(realm, TYPED_UINT8, typed_type_prototype(realm, TYPED_UINT8), buffer, 0, (uint32_t)length, 0, result);
+}
+
 /* Reports the bytes of an ArrayBuffer, a typed array or a DataView (for the host's own users). */
 int
 js_typed_bytes(

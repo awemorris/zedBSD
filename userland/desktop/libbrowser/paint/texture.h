@@ -74,7 +74,8 @@ struct paint_gpu_texture {
 /*
  * The pool of textures: the table of places (an index stays the same for the
  * life of its texture, and an empty place is used again), how many textures are
- * live and the bytes of their memory, the descriptor pool their sets come from,
+ * live and the bytes of their memory, the bytes (of texels) the frame being
+ * staged has copied in so far, the descriptor pool their sets come from,
  * and the largest side a texture may have (0 when none can be made).  disabled
  * says the pool could not be made: every image then goes to the atlas.
  */
@@ -82,6 +83,7 @@ struct paint_gpu_textures {
 	struct wb_vector table;
 	size_t count;
 	size_t bytes;
+	size_t frame_bytes;
 	uint32_t edge;
 	int disabled;
 	VkDescriptorPool pool;
@@ -92,6 +94,8 @@ VkResult texture_pool_open(struct paint_gpu *gpu);
 void texture_pool_close(struct paint_gpu *gpu);
 int texture_wanted(const struct paint_gpu *gpu, const struct img_bitmap *image);
 int texture_take(struct paint_gpu *gpu, const struct img_bitmap *image, size_t *index);
+int texture_touch(struct paint_gpu *gpu, const struct img_bitmap *image);
+int texture_prefetch(struct paint_gpu *gpu, const struct img_bitmap *image, size_t limit);
 void texture_frame_begin(struct paint_gpu *gpu);
 void texture_record(struct paint_gpu *gpu, VkCommandBuffer commands);
 size_t texture_fresh(const struct paint_gpu *gpu, VkImage *images, size_t room);
