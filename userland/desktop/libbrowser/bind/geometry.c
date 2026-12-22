@@ -111,7 +111,7 @@ static int geometry_is_root(const struct bind_window *window, const struct dom_e
 static void geometry_scroll(const struct bind_window *window, double *x, double *y);
 static double geometry_round(double value);
 static int geometry_measure_zoomed(int part, int root);
-static int geometry_position(struct bind_window *window, struct dom_element *element, int *position);
+static int geometry_position(struct bind_window *window, struct dom_element *element, int *position, int *declared, int *contents);
 static int geometry_offset_parent(struct bind_window *window, struct dom_element *element, struct dom_element **parent);
 static int geometry_fixed_container(struct bind_window *window, struct dom_element *element, int *contains);
 static int geometry_zoom_differs(struct bind_window *window, struct dom_element *ancestor, double zoom);
@@ -1705,7 +1705,7 @@ bind_element_layer_origin(
 	/* The element and then its ancestors. */
 	*found = 0;
 	for (walk = &element->node; walk != NULL && walk->type == DOM_ELEMENT; walk = dom_flat_parent(walk)) {
-		error = geometry_position(window, (struct dom_element *)walk, &position);
+		error = geometry_position(window, (struct dom_element *)walk, &position, NULL, NULL);
 		if (error != 0)
 			return error;
 		if (position == CSS_POSITION_STATIC)
@@ -2159,13 +2159,18 @@ geometry_style_of(
 
 /*
  * Finds an element's computed position (static when the host cannot say:
- * an element outside the document).
+ * an element outside the document), as positioned when the layout makes
+ * it a containing block.  Unless NULL, declared is its position property
+ * as computed, and contents tells whether it has no box of its own
+ * (display: contents).
  */
 static int
 geometry_position(
 	struct bind_window *window,
 	struct dom_element *element,
-	int *position)
+	int *position,
+	int *declared,
+	int *contents)
 {
 	struct css_style *style;
 	struct bind_box box;
@@ -2173,6 +2178,10 @@ geometry_position(
 
 	/* Static until the host says. */
 	*position = CSS_POSITION_STATIC;
+	if (declared != NULL)
+		*declared = CSS_POSITION_STATIC;
+	if (contents != NULL)
+		*contents = 0;
 
 	/* The element's style (on the heap: it is large). */
 	style = malloc(sizeof(*style));
@@ -2181,6 +2190,10 @@ geometry_position(
 	error = geometry_style_of(window, element, style);
 	if (error == 0) {
 		*position = style->position;
+		if (declared != NULL)
+			*declared = style->position;
+		if (contents != NULL)
+			*contents = style->display == CSS_DISPLAY_CONTENTS;
 
 		/* An element the layout makes the containing block of fixed boxes (a transform, a filter, containment) is as good as positioned here. */
 		if (*position == CSS_POSITION_STATIC && css_style_contains_fixed(style, geometry_is_root(window, element)) && geometry_box(window, element, &box) && box.contains_fixed)
@@ -2248,8 +2261,9 @@ geometry_zoom_differs(
 /*
  * Finds an element's offset parent (CSSOM View): none for the root, the
  * body, an element without a box or a fixed one; otherwise its nearest
- * ancestor that is positioned, the body, or a td, th or table element of
- * static position.  As in the other engines (an extension of WebKit, not
+ * ancestor with a box of its own that is positioned, the body, or, when
+ * the element's own position is static, a td, th or table element.  As
+ * in the other engines (an extension of WebKit, not
  * in CSSOM View), the search also stops at the nearest ancestor whose box
  * is under another zoom than the element's, a fixed element's included.
  */
@@ -2263,6 +2277,8 @@ geometry_offset_parent(
 	struct dom_node *walk;
 	struct bind_box box;
 	int position;
+	int declared;
+	int contents;
 	int found;
 	int root;
 	int body;
@@ -2284,7 +2300,7 @@ geometry_offset_parent(
 		return 0;
 
 	/* Nor a fixed one. */
-	error = geometry_position(window, element, &position);
+	error = geometry_position(window, element, &position, &declared, NULL);
 	if (error != 0)
 		return error;
 	if (position == CSS_POSITION_FIXED) {
@@ -2311,9 +2327,13 @@ geometry_offset_parent(
 	/* The nearest ancestor that is one. */
 	for (walk = dom_flat_parent(&element->node); walk != NULL && walk->type == DOM_ELEMENT; walk = dom_flat_parent(walk)) {
 		ancestor = (struct dom_element *)walk;
-		error = geometry_position(window, ancestor, &position);
+		error = geometry_position(window, ancestor, &position, NULL, &contents);
 		if (error != 0)
 			return error;
+
+		/* Not one without a box of its own: the other engines walk the boxes. */
+		if (contents)
+			continue;
 
 		/* A positioned one. */
 		if (position != CSS_POSITION_STATIC) {
@@ -2321,8 +2341,15 @@ geometry_offset_parent(
 			return 0;
 		}
 
-		/* The body, a table cell or a table. */
-		stops = geometry_stops_offset(walk);
+		/* The body. */
+		body = dom_element_is(walk, DOM_NS_HTML, DOM_TAG_BODY);
+		if (body) {
+			*parent = ancestor;
+			return 0;
+		}
+
+		/* A table cell or a table, for an element whose own position is static (not one positioned by what makes it a containing block). */
+		stops = declared == CSS_POSITION_STATIC && geometry_stops_offset(walk);
 		if (stops) {
 			*parent = ancestor;
 			return 0;
@@ -2520,12 +2547,12 @@ geometry_finite(
 	return value;
 }
 
-/* Tells whether a static ancestor is an offset parent: the body, a td, a th or a table element. */
+/* Tells whether a static ancestor is the offset parent of an element of static position: a td, a th or a table element. */
 static int
 geometry_stops_offset(
 	const struct dom_node *node)
 {
-	static const int tags[] = { DOM_TAG_BODY, DOM_TAG_TD, DOM_TAG_TH, DOM_TAG_TABLE };
+	static const int tags[] = { DOM_TAG_TD, DOM_TAG_TH, DOM_TAG_TABLE };
 	size_t index;
 	int is;
 
