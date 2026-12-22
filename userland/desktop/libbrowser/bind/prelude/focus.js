@@ -213,12 +213,22 @@
     installEditable(g.HTMLElement);
     install(g.SVGElement);
     install(g.MathMLElement);
-    if (!('activeElement' in document)) {
-      Object.defineProperty(document, 'activeElement', { get: function () {
-        var el = native.focused();
-        if (el === undefined) el = focused && focused.isConnected ? focused : null;
-        return el || document.body;
-      }, configurable: true });
+    // activeElement and hasFocus() are members of Document.prototype.  A document of no window (one a script made) has its body (or null)
+    // as its active element and does not have the focus; the getter of body is also the check that this is a document.
+    var DocumentProto = g.Document.prototype;
+    var DOCUMENT_BODY = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(DocumentProto, 'body').get);
+    if (!('activeElement' in DocumentProto)) {
+      accessor(DocumentProto, 'activeElement', REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get activeElement() {
+        var body = DOCUMENT_BODY(this), el = null;
+        if (this === document) {
+          el = native.focused();
+          if (el === undefined) el = focused && focused.isConnected ? focused : null;
+        }
+        return el || body;
+      } }, 'activeElement').get, undefined);
     }
-    def(document, 'hasFocus', function hasFocus() { return true; });
+    def(DocumentProto, 'hasFocus', function hasFocus() {
+      DOCUMENT_BODY(this);
+      return this === document;
+    });
   })();
