@@ -2158,6 +2158,7 @@ object_set_integrity(
 	struct vm_descriptor change;
 	struct vm_cell *object_root;
 	vm_value key;
+	uint32_t default_name;
 	size_t item;
 	int found;
 	int done;
@@ -2184,6 +2185,9 @@ object_set_integrity(
 		status = vm_throw_type_error(realm, "The object refuses changing its integrity.");
 		goto cleanup;
 	}
+
+	/* A function's default name stays the default one (V8 changes no name's accessor for an integrity level). */
+	default_name = object->flags & VM_OBJECT_DEFAULT_NAME;
 
 	/* Sealing defines configurable:false directly; only freezing first asks each key for its current descriptor. */
 	status = object_own_keys(realm, object, 1, &keys);
@@ -2216,6 +2220,7 @@ object_set_integrity(
 	}
 
 	/* All definitions completed in their original key order. */
+	object->flags |= default_name;
 	status = 0;
 
 cleanup:
