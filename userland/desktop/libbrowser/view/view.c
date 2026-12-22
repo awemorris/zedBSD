@@ -2268,6 +2268,15 @@ view_pointer_button_run(
 			error = page_focus_pressed(view->page, pointer.x, pointer.y);
 		else
 			error = page_focus_at(view->page, pointer.x, pointer.y);
+		if (error == 0)
+			error = page_list_box_press(view->page, &pointer);
+		if (error != 0)
+			return error;
+	}
+
+	/* The main button's release after a press that changed a list box's selection fires input and change, unless mouseup was canceled. */
+	if (!pressed && button == BROWSER_BUTTON_PRIMARY && view->page != NULL) {
+		error = page_list_box_release(view->page, canceled);
 		if (error != 0)
 			return error;
 	}

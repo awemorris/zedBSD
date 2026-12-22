@@ -324,6 +324,10 @@ page_create(
 	error = page_autofocus_init(created);
 	if (error == 0)
 		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->scroll_latch);
+	if (error == 0)
+		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->list_changed);
+	if (error == 0)
+		error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->list_anchor);
 	if (error != 0) {
 		vm_heap_destroy(created->heap);
 		free(created);
@@ -4423,6 +4427,7 @@ page_paint_work(
 	page = argument;
 	page->images_variant_clock++;
 	page->images_svg_list = 1;
+	page->layout.focused = page->window_focused ? page_focused_element(page) : NULL;
 	error = paint_build(&page->paint, &page->layout);
 	page->images_svg_list = 0;
 	if (error != 0)

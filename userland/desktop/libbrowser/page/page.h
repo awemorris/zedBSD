@@ -694,6 +694,9 @@ struct page {
 	size_t autofocus_count;
 	int autofocus_done;
 	struct page_pointer_state pointers[PAGE_POINTERS_MAX];
+	/* The list box whose selection the main button's press changed (input and change follow its release), and the option a shift press extends from (roots of the heap; NULL: none). */
+	struct dom_element *list_changed;
+	struct dom_element *list_anchor;
 	int32_t next_pointer_id;
 	struct page_touch_prevent touch_prevents[PAGE_TOUCH_PREVENTS];
 	unsigned touch_prevent_next;
@@ -1040,6 +1043,8 @@ int page_input_disabled_around(const struct dom_node *node);
 int page_key_event(struct page *page, const char *type, const struct bind_key *key, int *canceled);
 int page_focus_at(struct page *page, int x, int y);
 int page_focus_pressed(struct page *page, int x, int y);
+int page_list_box_press(struct page *page, const struct page_pointer *pointer);
+int page_list_box_release(struct page *page, int canceled);
 int page_focus_move(struct page *page, int backward);
 int page_focus_field(struct page *page, const char *token);
 int page_window_focus(struct page *page, int focused);

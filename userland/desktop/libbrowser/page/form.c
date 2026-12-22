@@ -1693,6 +1693,7 @@ page_hit_list_box(
 	y -= top;
 	if (x < 0 || x >= box->width - bar || y < 0 || y >= box->height)
 		return node;
+	y += layout_from_px((float)(element->scroll_y * box->style->zoom_eff));
 	index = (long)(y / height);
 	for (row = dom_select_row_next(node, NULL, &nested); row != NULL; row = dom_select_row_next(node, row, &nested)) {
 		if (index == 0)
@@ -1700,4 +1701,117 @@ page_hit_list_box(
 		index--;
 	}
 	return node;
+}
+
+/* Scrolls a list box so that the row of an option is wholly shown (as little as it takes). */
+static void
+form_list_reveal(
+	struct page *page,
+	struct dom_element *select,
+	struct dom_element *option)
+{
+	struct layout_tree *tree;
+	const struct layout_box *box;
+	struct dom_node *row;
+	layout_unit left;
+	layout_unit top;
+	layout_unit height;
+	layout_unit start;
+	layout_unit shown;
+	layout_unit next;
+	float zoom;
+	long index;
+	int nested;
+
+	if (!page_frame_tree(page, select->node.document, &tree, &left, &top))
+		return;
+	box = layout_box_of(tree, &select->node);
+	if (box == NULL || box->control != DOM_CONTROL_SELECT || box->style == NULL)
+		return;
+	if (layout_control_list_row(tree->text, box->style, &height) != 0 || height <= 0)
+		return;
+	index = 0;
+	for (row = dom_select_row_next(&select->node, NULL, &nested); row != NULL && row != &option->node;
+	    row = dom_select_row_next(&select->node, row, &nested))
+		index++;
+	if (row == NULL)
+		return;
+	zoom = box->style->zoom_eff > 0.0f ? box->style->zoom_eff : 1.0f;
+	start = (layout_unit)index * height;
+	shown = layout_from_px((float)(select->scroll_y * zoom));
+	next = shown;
+	if (start < shown)
+		next = start;
+	else if (start + height > shown + box->height)
+		next = start + height - box->height;
+	if (next == shown)
+		return;
+	select->scroll_y = (double)layout_to_px(next) / zoom;
+	dom_note_change(&select->node, DOM_CHANGE_SCROLL, NULL, NULL);
+	(void)bind_note_scroll(&select->node, 1);
+}
+
+/*
+ * What the main button's press does in a list box after the focus moved (the default action of mousedown): the option
+ * under it is chosen (alone, toggled with Ctrl, or the range from the last chosen with Shift in a multiple select) and
+ * its row is scrolled into view.  A change waits for the release, which fires input and change (page_list_box_release).
+ */
+int
+page_list_box_press(
+	struct page *page,
+	const struct page_pointer *pointer)
+{
+	struct dom_node *node;
+	struct dom_node *owner;
+	struct dom_element *select;
+	struct dom_element *option;
+	int how;
+
+	page->list_changed = NULL;
+	node = page_input_element_at(page, pointer->x, pointer->y, 1);
+	if (node == NULL || !dom_element_is(node, DOM_NS_HTML, DOM_TAG_OPTION))
+		return 0;
+	owner = dom_option_select(node);
+	if (owner == NULL)
+		return 0;
+	select = (struct dom_element *)owner;
+	option = (struct dom_element *)node;
+	if (dom_select_list_rows(select) == 0 || dom_element_disabled(select) || dom_element_disabled(option))
+		return 0;
+	how = DOM_SELECT_ONLY;
+	if ((pointer->modifiers & BIND_MOD_CTRL) != 0U)
+		how = DOM_SELECT_TOGGLE;
+	else if ((pointer->modifiers & BIND_MOD_SHIFT) != 0U)
+		how = DOM_SELECT_RANGE;
+	if (dom_select_choose(select, option, page->list_anchor, how))
+		page->list_changed = select;
+	if (how != DOM_SELECT_RANGE || page->list_anchor == NULL || dom_option_select(&page->list_anchor->node) != owner)
+		page->list_anchor = option;
+	form_list_reveal(page, select, option);
+	return 0;
+}
+
+/* The main button's release after a press changed a list box: input and change, unless mouseup was canceled. */
+int
+page_list_box_release(
+	struct page *page,
+	int canceled)
+{
+	struct dom_element *select;
+	int ignored;
+	int error;
+
+	select = page->list_changed;
+	page->list_changed = NULL;
+	if (select == NULL || canceled || !dom_is_connected(&select->node))
+		return 0;
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&select);
+	if (error != 0)
+		return error;
+	page->focus_generation++;
+	error = bind_fire_event(page_input_window(page, &select->node), &select->node, "input", BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, &ignored);
+	if (error == 0 && dom_is_connected(&select->node))
+		error = bind_fire_event(page_input_window(page, &select->node), &select->node, "change", BIND_EVENT_BUBBLES, &ignored);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&select);
+	return error;
 }
