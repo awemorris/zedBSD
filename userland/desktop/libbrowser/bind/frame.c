@@ -1311,6 +1311,28 @@ frame_context(
 	return 0;
 }
 
+/* Whether a connected iframe would get an initial blank context now (a script's first look at it may make it instead). */
+int
+bind_frame_blank_later(
+	struct bind_window *parent,
+	const struct dom_element *element)
+{
+	return element->child_context == NULL && !element->frame_refused && element->frame_remote == NULL &&
+	    parent->context_depth < FRAME_MAX_DEPTH;
+}
+
+/*
+ * Whether an iframe's insertion loaded its blank document without making its context: the load it recorded is the
+ * current one, and no navigation started since.  bind_frame_initial makes the context, as a loaded blank one.
+ */
+int
+bind_frame_blank_waits(
+	const struct dom_element *element)
+{
+	return element->child_context == NULL && element->child_load_seen && element->child_loaded_epoch == element->child_epoch &&
+	    element->child_navigation == NULL && !element->frame_refused && element->frame_remote == NULL;
+}
+
 /* Gives a connected iframe its initial blank context (the one it has, if any), without throwing. */
 int
 bind_frame_initial(
@@ -1501,6 +1523,7 @@ frame_create(
 {
 	struct dom_document *document;
 	struct vm_cell *root;
+	int loaded;
 	int status;
 
 	/* Preserve the existing synchronous nesting exception. */
@@ -1533,6 +1556,9 @@ frame_create(
 		return ENOMEM;
 	}
 
+	/* A blank document its insertion already loaded gets a context that ended its load, before installing records the epoch. */
+	loaded = bind_frame_blank_waits(element);
+
 	/* The protected Document owns each node as soon as it is attached. */
 	root = &document->node.cell;
 	document->quirks = DOM_QUIRKS;
@@ -1545,6 +1571,12 @@ frame_create(
 
 	/* Initial blank contexts are synchronously complete before observation returns. */
 	bind_window_set_ready_state(*window, "complete");
+
+	/* One whose insertion fired its load is showing too, with no pageshow, as a blank document completed in place. */
+	if (loaded) {
+		bind_window_set_load_ended(*window);
+		(*window)->showing = 1;
+	}
 
 	/* Succeeded: the actual initial blank pair is owned by the iframe. */
 	return 0;

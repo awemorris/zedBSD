@@ -998,6 +998,10 @@ int bind_window_reachable(struct bind_window *viewer, struct bind_window *target
 int bind_frame_admit(struct bind_window *parent, struct dom_element *element);
 int bind_frame_install(struct bind_window *parent, struct dom_element *element, struct dom_document *document, const struct bind_origin *initiator, int blocked, struct bind_window **window);
 int bind_frame_initial(struct bind_window *parent, struct dom_element *element, struct bind_window **window);
+/* Whether a connected iframe would get an initial blank context now (a script's first look at it may make it instead). */
+int bind_frame_blank_later(struct bind_window *parent, const struct dom_element *element);
+/* Whether an iframe's insertion loaded its blank document without making its context, which bind_frame_initial makes. */
+int bind_frame_blank_waits(const struct dom_element *element);
 /* How many frames a window's document has (its window.length to another window), and the index-th as the viewer sees it. */
 unsigned bind_window_frame_count(struct bind_window *window);
 /* Each iframe element of a window's document, counted as bind_window_frame_count does, in one walk. */

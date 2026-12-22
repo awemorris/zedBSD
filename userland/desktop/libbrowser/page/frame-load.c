@@ -889,7 +889,11 @@ frame_source_blank(
 	return 0;
 }
 
-/* Gives a just inserted blank iframe its initial document at once and fires its load event, as the insertion steps of an iframe do. */
+/*
+ * Gives a just inserted blank iframe its initial document at once and fires its load event, as the insertion steps of an
+ * iframe do.  Its browsing context (a realm and a window, and the prelude run in it) is made by a script's first look at
+ * it, or by a hit test that goes into it, not here: an iframe nothing looks into costs no context.
+ */
 static int
 frame_iframe_inserted(
 	struct page *page,
@@ -923,13 +927,19 @@ frame_iframe_inserted(
 	if (error != 0 || !blank)
 		return error;
 
-	/* The attempt's generation is taken before the context is made, which records it as the loaded one. */
+	/* The attempt's generation is taken before any context is made, which records it as the loaded one. */
 	element->child_epoch++;
-	error = bind_frame_initial(owner, element, &child);
-	if (error != 0)
-		return error;
-	if (child == NULL || child->document->resource_url != NULL)
-		return 0;
+	child = NULL;
+	if (bind_frame_blank_later(owner, element)) {
+		/* The browsing context made later takes its name from the element as it is now. */
+		bind_frame_name_start(element);
+	} else {
+		error = bind_frame_initial(owner, element, &child);
+		if (error != 0)
+			return error;
+		if (child == NULL || child->document->resource_url != NULL)
+			return 0;
+	}
 
 	/* The scan then sees this source as loaded, as after a load of the blank document. */
 	element->child_loaded_epoch = element->child_epoch;
@@ -937,10 +947,12 @@ frame_iframe_inserted(
 	element->child_source = source;
 	dom_node_barrier(&element->node, source);
 	element->child_load_seen = 1;
-	bind_window_set_load_ended(child);
+	if (child != NULL) {
+		bind_window_set_load_ended(child);
 
-	/* Its page is showing from then on, with no pageshow, as a blank document completed in place. */
-	child->showing = 1;
+		/* Its page is showing from then on, with no pageshow, as a blank document completed in place. */
+		child->showing = 1;
+	}
 
 	/* Only the element hears the event: the blank document was complete from its start. */
 	return bind_fire_event(owner, &element->node, "load", 0, &canceled);
@@ -4323,6 +4335,7 @@ frame_hit_repaint(
 {
 	struct frame_cache_entry *entry;
 	struct bind_window *window;
+	struct bind_window *owner;
 	struct paint_frame *frame;
 	layout_unit width;
 	layout_unit height;
@@ -4334,7 +4347,15 @@ frame_hit_repaint(
 		return 0;
 	if (page->painting != 0 || page->lending != 0 || page->frame_cache_busy != 0 || vm_thread_is_borrower())
 		return 0;
+
+	/* A blank document whose context is not made yet gets it, as when a script first looks at it (the point is in its document). */
 	window = bind_frame_child(&element->node);
+	owner = element->node.document->view;
+	if (window == NULL && bind_frame_blank_waits(element) && owner != NULL && !owner->detached) {
+		status = bind_frame_initial(owner, (struct dom_element *)element, &window);
+		if (status != 0)
+			return 0;
+	}
 	if (window == NULL || window->detached || window->document == NULL || window->document->heap != page->heap ||
 	    window->frame_hold)
 		return 0;
