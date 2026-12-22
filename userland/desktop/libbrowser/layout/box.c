@@ -5468,6 +5468,7 @@ box_anonymous_style(
 	style->text_indent = parent->text_indent;
 	style->letter_spacing = parent->letter_spacing;
 	style->word_spacing = parent->word_spacing;
+	style->tab_size = parent->tab_size;
 	style->direction = parent->direction;
 	style->writing_mode = parent->writing_mode;
 	style->writing_sideways = parent->writing_sideways;

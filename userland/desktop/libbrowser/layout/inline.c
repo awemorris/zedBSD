@@ -34,9 +34,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* How many spaces a tab stands for in preserved whitespace. */
-#define INLINE_TAB_SPACES	8
-
 /* The alignment of what a line store hands out (the arena's), and the least size of a store. */
 #define LAYOUT_STORE_ALIGN	16U
 #define LAYOUT_STORE_MIN	256U
@@ -332,6 +329,7 @@ static int inline_breaks_anywhere(const struct layout_tree *tree, const struct i
 static int inline_mark_ellipsis(struct layout_tree *tree, const struct layout_box *box, struct layout_line *line, int first_line, layout_unit x, layout_unit line_left, layout_unit line_width);
 static int inline_split_point(struct layout_tree *tree, const struct inline_piece *piece, layout_unit room, int least, size_t *units, layout_unit *width);
 static void inline_line_height(struct layout_tree *tree, const struct css_style *style, layout_unit *above, layout_unit *below);
+static layout_unit inline_tab_interval(const struct css_style *style, layout_unit space);
 static void inline_font_extent(const struct layout_tree *tree, const struct text_font *font, const struct css_style *style, layout_unit *above, layout_unit *below);
 static void inline_piece_extent(struct layout_tree *tree, const struct inline_piece *piece, layout_unit *above, layout_unit *below);
 static int inline_vertical_absolute_grid(const struct layout_box *box);
@@ -1065,7 +1063,7 @@ inline_cut_text(
 		if (!space)
 			cutter->word_blank = 0;
 		if (tab) {
-			cutter->word_width += inline_advance(cutter, 0x20U) * INLINE_TAB_SPACES;
+			cutter->word_width += inline_tab_interval(box->style, inline_advance(cutter, 0x20U));
 		} else if (inside) {
 			/* A character the ligature before it covers adds nothing. */
 		} else if (text_ligature(cutter->tree->text, &cutter->font, box->text, box->text_length, offset, &ligature, &ligature_units)) {
@@ -1790,8 +1788,8 @@ inline_narrowest(
 
 /*
  * Measures a preserved tab at x on a line: it reaches the next tab stop,
- * the stops being eight spaces apart from the block's start edge, or the
- * one after when the next is nearer than half a space.
+ * the stops being tab-size apart from the block's start edge, or the one
+ * after when the next is nearer than half a space.
  */
 static layout_unit
 inline_tab_width(
@@ -1812,7 +1810,7 @@ inline_tab_width(
 	if (text_glyph(tree->text, &piece->font, 0x20U, 0, &glyph) != 0)
 		return piece->width;
 	space = (layout_unit)glyph.advance_units;
-	interval = (space + layout_letter_spacing(piece->box->style) + layout_word_spacing(piece->box->style)) * INLINE_TAB_SPACES;
+	interval = inline_tab_interval(piece->box->style, space);
 	if (interval <= 0)
 		return 0;
 
@@ -1945,7 +1943,7 @@ inline_split_point(
 				error = text_glyph(tree->text, &piece->font, 0x20U, 0, &glyph);
 				if (error != 0)
 					return error;
-				advance = (layout_unit)glyph.advance_units * INLINE_TAB_SPACES;
+				advance = inline_tab_interval(piece->box->style, (layout_unit)glyph.advance_units);
 			}
 			cluster += advance;
 			if (layout_word_separator(code_point))
@@ -4689,6 +4687,21 @@ layout_word_spacing(
 	if (length->unit == CSS_UNIT_PERCENT)
 		return layout_from_px(style->font_size * length->value / 100.0f + length->offset);
 	return layout_from_px(length->value);
+}
+
+/*
+ * Finds the distance between the tab stops of a text's style, in layout
+ * units, from the advance of its space: tab-size's number of spaces, each
+ * with the letter-spacing and the word-spacing after it, or its length.
+ */
+static layout_unit
+inline_tab_interval(
+	const struct css_style *style,
+	layout_unit space)
+{
+	if (style->tab_size.unit == CSS_UNIT_PX)
+		return layout_from_px(style->tab_size.value);
+	return (layout_unit)((float)(space + layout_letter_spacing(style) + layout_word_spacing(style)) * style->tab_size.value);
 }
 
 /* Tells whether a character is a word separator, which the word-spacing follows (CSS Text: the space, the no-break space and five others). */

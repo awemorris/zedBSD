@@ -506,6 +506,8 @@ enum css_property {
 	/* The fewest lines of a block left at the end of a fragment (orphans) and at the start of the next (widows). */
 	CSS_PROP_ORPHANS,
 	CSS_PROP_WIDOWS,
+	/* The distance between tab stops: a number of spaces or a length. */
+	CSS_PROP_TAB_SIZE,
 	CSS_PROP_COUNT
 };
 

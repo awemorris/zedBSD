@@ -255,6 +255,7 @@ enum computed_property {
 	COMPUTED_WILL_CHANGE,
 	COMPUTED_ORPHANS,
 	COMPUTED_WIDOWS,
+	COMPUTED_TAB_SIZE,
 
 	/* The flow-relative properties, six families of four (inline-start, inline-end, block-start, block-end): margin, padding, inset, border width, style and color. */
 	COMPUTED_LOGICAL_FIRST,
@@ -421,7 +422,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "white-space-collapse", "collapse" },
 	{ "-webkit-line-clamp", "none" },
 	{ "text-size-adjust", "auto" },
-	{ "tab-size", "8" },
 	{ "hyphens", "manual" },
 	{ "font-variant", "normal" },
 	{ "font-stretch", "100%" },
@@ -635,6 +635,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "break-inside", COMPUTED_BREAK_INSIDE },
 	{ "orphans", COMPUTED_ORPHANS },
 	{ "widows", COMPUTED_WIDOWS },
+	{ "tab-size", COMPUTED_TAB_SIZE },
 	{ "flex-direction", COMPUTED_FLEX_DIRECTION },
 	{ "flex-wrap", COMPUTED_FLEX_WRAP },
 	{ "flex-grow", COMPUTED_FLEX_GROW },
@@ -4354,6 +4355,9 @@ computed_write_keyword(
 		break;
 	case COMPUTED_WIDOWS:
 		error = computed_number((double)style->widows, out);
+		break;
+	case COMPUTED_TAB_SIZE:
+		error = computed_length(&style->tab_size, out);
 		break;
 	case COMPUTED_COLUMN_WIDTH:
 		if (style->multicol_width <= 0.0f)

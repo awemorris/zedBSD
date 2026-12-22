@@ -232,6 +232,7 @@ static const struct values_name values_names[] = {
 	{ "text-indent", CSS_PROP_TEXT_INDENT },
 	{ "letter-spacing", CSS_PROP_LETTER_SPACING },
 	{ "word-spacing", CSS_PROP_WORD_SPACING },
+	{ "tab-size", CSS_PROP_TAB_SIZE },
 	{ "white-space", CSS_PROP_WHITE_SPACE },
 	{ "text-transform", CSS_PROP_TEXT_TRANSFORM },
 	{ "cursor", CSS_PROP_CURSOR },
@@ -3968,6 +3969,26 @@ values_single(
 
 		/* Succeeded: the selected native scalar component was parsed. */
 		return 0;
+	}
+
+	/* tab-size: a number or a length, neither negative (a calculation is held at zero when it is used), and no percentage. */
+	if (property == CSS_PROP_TAB_SIZE) {
+		if (tokens[0].type == CSS_TOKEN_FUNCTION && values_function_length(tokens, count) == count) {
+			error = values_calc(parse, property, tokens, count, value);
+			if (error != 0)
+				return error;
+			if (value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_CALC && values_calc_has_percent(value->calc))
+				return EINVAL;
+			return 0;
+		}
+		if (count != 1 || tokens[0].type == CSS_TOKEN_PERCENTAGE)
+			return EINVAL;
+		if (tokens[0].type == CSS_TOKEN_NUMBER) {
+			value->kind = CSS_VALUE_NUMBER;
+			value->number = (float)tokens[0].number;
+			return 0;
+		}
+		return values_length(&tokens[0], 0, value);
 	}
 
 	/* A length may be a calculation, which is a function of several tokens. */
@@ -8238,6 +8259,7 @@ values_nonnegative(
 	case CSS_PROP_LINE_HEIGHT:
 	case CSS_PROP_ROW_GAP:
 	case CSS_PROP_COLUMN_GAP:
+	case CSS_PROP_TAB_SIZE:
 		return 1;
 	default:
 		return 0;
@@ -8365,7 +8387,7 @@ values_calc(
 	/* A calculation of plain numbers is a number: line-height's, or zero for a length. */
 	if (calc.count == 0) {
 		if (property == CSS_PROP_LINE_HEIGHT || property == CSS_PROP_ZOOM || property == CSS_PROP_FLEX_GROW || property == CSS_PROP_FLEX_SHRINK ||
-		    property == CSS_PROP_ORDER) {
+		    property == CSS_PROP_ORDER || property == CSS_PROP_TAB_SIZE) {
 			value->kind = CSS_VALUE_NUMBER;
 			value->number = calc.sums[0].px;
 			return 0;

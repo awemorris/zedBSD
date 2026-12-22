@@ -4382,6 +4382,7 @@ cascade_compute(
 		style->text_indent = parent->text_indent;
 		style->letter_spacing = parent->letter_spacing;
 		style->word_spacing = parent->word_spacing;
+		style->tab_size = parent->tab_size;
 		style->direction = parent->direction;
 		style->writing_mode = parent->writing_mode;
 		style->writing_sideways = parent->writing_sideways;
@@ -4489,6 +4490,8 @@ cascade_compute(
 			style->letter_spacing.value *= engine->work.zoom_rel;
 		if (style->word_spacing.unit == CSS_UNIT_PX)
 			style->word_spacing.value *= engine->work.zoom_rel;
+		if (style->tab_size.unit == CSS_UNIT_PX)
+			style->tab_size.value *= engine->work.zoom_rel;
 		style->border_spacing[0] *= engine->work.zoom_rel;
 		style->border_spacing[1] *= engine->work.zoom_rel;
 		for (shadow = 0; shadow < style->text_shadow_count; shadow++) {
@@ -5081,6 +5084,8 @@ css_initial_style(
 	style->auto_columns = &css_intern_auto_track;
 	style->orphans = 2;
 	style->widows = 2;
+	style->tab_size.unit = CSS_UNIT_NUMBER;
+	style->tab_size.value = 8.0f;
 	style->auto_row_count = 1;
 	style->auto_rows = &css_intern_auto_track;
 
@@ -13880,6 +13885,7 @@ cascade_apply(
 		    property == CSS_PROP_TEXT_INDENT ||
 		    property == CSS_PROP_LETTER_SPACING ||
 		    property == CSS_PROP_WORD_SPACING ||
+		    property == CSS_PROP_TAB_SIZE ||
 		    property == CSS_PROP_WHITE_SPACE ||
 		    property == CSS_PROP_TEXT_TRANSFORM ||
 		    property == CSS_PROP_WORD_BREAK ||
@@ -14268,6 +14274,22 @@ cascade_apply(
 		break;
 	case CSS_PROP_WORD_SPACING:
 		style->word_spacing = cascade_length(engine, value, style->font_size);
+		break;
+	case CSS_PROP_TAB_SIZE:
+		/* A number of spaces, or a length in pixels; a calculation below zero is held at zero. */
+		if (value->kind == CSS_VALUE_NUMBER) {
+			style->tab_size.unit = CSS_UNIT_NUMBER;
+			style->tab_size.value = value->number;
+			style->tab_size.offset = 0;
+		} else {
+			style->tab_size = cascade_length(engine, value, style->font_size);
+			if (style->tab_size.unit != CSS_UNIT_PX)
+				style->tab_size.value = 0;
+			style->tab_size.unit = CSS_UNIT_PX;
+			style->tab_size.offset = 0;
+		}
+		if (style->tab_size.value < 0)
+			style->tab_size.value = 0;
 		break;
 	case CSS_PROP_DIRECTION:
 		style->direction = value->keyword;
@@ -15305,6 +15327,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_WORD_SPACING:
 		style->word_spacing = parent->word_spacing;
+		break;
+	case CSS_PROP_TAB_SIZE:
+		style->tab_size = parent->tab_size;
 		break;
 	case CSS_PROP_DIRECTION:
 		style->direction = parent->direction;

@@ -1608,6 +1608,8 @@ struct css_style {
 	struct css_length letter_spacing;
 	/* The spacing added after each word-separator character (pixels, or a percentage of the font size; zero for normal). */
 	struct css_length word_spacing;
+	/* The distance between tab stops: CSS_UNIT_NUMBER (times a space with its spacing) or CSS_UNIT_PX (not negative; inherited). */
+	struct css_length tab_size;
 	int direction;
 	int writing_mode;
 	/* sideways-lr (1) or sideways-rl (2), reported as written; writing_mode is then vertical-lr or vertical-rl. */
