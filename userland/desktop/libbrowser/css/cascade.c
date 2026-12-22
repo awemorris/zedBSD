@@ -426,6 +426,9 @@ struct cascade_work {
 	int ahead;
 	/* Where a lane's cascade leaves what it would have set outside the style (NULL while none runs). */
 	struct css_cascade_record *record;
+	/* Nonzero while the cascade is made again with the font size the element shows: font_shown, which the other lengths are measured from. */
+	int font_forced;
+	float font_shown;
 	/* Where the cascades add their times (NULL: none). */
 	struct css_cascade_times *times;
 	/*
@@ -1062,6 +1065,7 @@ static void cascade_log_word(struct css_engine *engine, uint32_t value);
 static void cascade_log_entry(struct css_engine *engine, const struct dom_element *element, int outcome, unsigned calls, uint32_t retired, int contained);
 static void cascade_record_start(struct css_cascade_record *record);
 static int cascade_run(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, struct css_cascade_record *record);
+static int cascade_font_shown(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style);
 static uint64_t cascade_clock(const struct css_engine *engine);
 static void cascade_stop(struct css_engine *engine, int reason);
 static void cascade_node_flags(struct css_engine *engine, struct dom_node *node, uint32_t flags);
@@ -2202,6 +2206,7 @@ cascade_record_start(
 	record->contained = 0;
 	record->container_missed = 0;
 	record->stop = CSS_STOP_NONE;
+	record->em_size = 0.0f;
 }
 
 /*
@@ -2303,7 +2308,7 @@ css_engine_compute(
 	}
 
 	/* Keeps the style, compares it with the one kept before, and tells those who want to know. */
-	error = css_engine_commit(engine, element, style, &record);
+	error = css_engine_commit(engine, element, parent, style, &record);
 	if (error != 0)
 		return error;
 
@@ -2315,6 +2320,48 @@ css_engine_compute(
 }
 
 /*
+ * Makes the cascade of an element again with the font size its style shows (an animation's or a transition's) in place of the
+ * cascade's, for the lengths in font-relative units, and puts the values of the running transitions in it.  The style the cascade
+ * gave first stays the one the motions compared.  When the cascade cannot be made again (no memory), the style is left.
+ */
+static int
+cascade_font_shown(
+	struct css_engine *engine,
+	struct dom_element *element,
+	const struct css_style *parent,
+	struct css_style *style)
+{
+	struct css_cascade_record again_record;
+	struct cascade_share *share_rec;
+	struct css_style *again;
+	unsigned share_taint;
+	int visited_looked;
+	int error;
+
+	again = malloc(sizeof(*again));
+	if (again == NULL)
+		return 0;
+	share_rec = engine->work.share_rec;
+	share_taint = engine->work.share_taint;
+	visited_looked = engine->work.visited_looked;
+	engine->work.share_rec = NULL;
+	engine->work.font_forced = 1;
+	engine->work.font_shown = style->font_size;
+	error = cascade_run(engine, element, parent, again, &again_record);
+	engine->work.font_forced = 0;
+	engine->work.share_rec = share_rec;
+	engine->work.share_taint = share_taint;
+	engine->work.visited_looked = visited_looked;
+	if (error == 0 && again_record.stop == CSS_STOP_NONE && !again_record.container_missed) {
+		if (engine->motions != NULL)
+			css_motions_keep_moved(engine->motions, element, style, again);
+		*style = *again;
+	}
+	free(again);
+	return error;
+}
+
+/*
  * Makes a computed style the engine's: applies what the cascade noted (the marks on nodes, the element's anchor
  * option), lets the page's running transitions change it, keeps it or compares it with the one kept (retiring what
  * inherits from it when it differs) and tells the layout.
@@ -2323,11 +2370,13 @@ int
 css_engine_commit(
 	struct css_engine *engine,
 	struct dom_element *element,
+	const struct css_style *parent,
 	struct css_style *style,
 	const struct css_cascade_record *record)
 {
 	struct cascade_cached *cached;
 	const struct css_style *before;
+	float em_size;
 	uint64_t dropped;
 	unsigned calls;
 	int outcome;
@@ -2371,9 +2420,17 @@ css_engine_commit(
 			cached = engine->style_capacity != 0 ? cascade_style_slot(engine, element) : NULL;
 			before = cached != NULL && cached->element != NULL ? cached->style : cascade_style_before(engine, element);
 		}
+		em_size = record->em_size > 0.0f ? record->em_size : style->font_size;
 		error = css_motions_apply(engine->motions, engine->intern, element, before, style, ticked);
 		if (error != 0)
 			return error;
+
+		/* A font size the animations or the transitions moved is the one the lengths in font-relative units are measured from. */
+		if (style->font_size != em_size) {
+			error = cascade_font_shown(engine, element, parent, style);
+			if (error != 0)
+				return error;
+		}
 	}
 
 	/* Whether a query container's size went into it. */
@@ -2563,6 +2620,7 @@ int
 css_engine_restyle_commit(
 	struct css_engine *engine,
 	struct dom_element *element,
+	const struct css_style *parent,
 	struct css_style *scratch,
 	const struct css_cascade_record *record,
 	const struct css_style **style)
@@ -2578,7 +2636,7 @@ css_engine_restyle_commit(
 		return ENOENT;
 
 	/* Keeps the style computed. */
-	error = css_engine_commit(engine, element, scratch, record);
+	error = css_engine_commit(engine, element, parent, scratch, record);
 	if (error != 0)
 		return error;
 
@@ -3847,6 +3905,7 @@ cascade_compute(
 	const struct css_declaration *font_size;
 	const struct css_declaration *font_family;
 	struct vm_string *language;
+	float font_base;
 	uint64_t mark;
 	uint64_t now;
 	size_t index;
@@ -4068,6 +4127,16 @@ cascade_compute(
 	/* Rescales a keyword-scale size for a change to or from the monospace family. */
 	cascade_monospace_size(style, parent, font_size);
 
+	/*
+	 * The size the other lengths are measured from: the one the element shows when the cascade is made again for it (the
+	 * animations then start from the cascade's own size, put back below).
+	 */
+	font_base = style->font_size;
+	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && !engine->work.visited_pass && engine->work.record != NULL)
+		engine->work.record->em_size = style->font_size;
+	if (engine->work.font_forced && pseudo == CSS_PSEUDO_ELEMENT_NONE)
+		style->font_size = engine->work.font_shown;
+
 	/* The final inherited flow determines which physical edge every logical margin uses. */
 	for (index = 0; index < list.count; index++) {
 		if (matches[index].declaration->property == CSS_PROP_WRITING_MODE ||
@@ -4137,6 +4206,7 @@ cascade_compute(
 	/* The opacity and filters an @keyframes animation gives; the style keeps which properties the animations leave. */
 	memcpy(style->animation_held, held, sizeof(held));
 	engine->work.animation_held = any_held ? held : NULL;
+	style->font_size = font_base;
 	cascade_animation(engine, element, style, parent, pseudo);
 	engine->work.animation_held = NULL;
 

@@ -2302,6 +2302,34 @@ css_motions_cascade_style(
 	return copied;
 }
 
+/*
+ * Puts the values an element's running transitions show (in shown, the style css_motions_apply changed) in out, a style of the same
+ * computation the cascade made again (the functions are borrowed from shown), and forgets the animations that cascade told the table
+ * of again, as css_motions_apply forgot them.
+ */
+void
+css_motions_keep_moved(
+	struct css_motions *motions,
+	const struct dom_element *element,
+	const struct css_style *shown,
+	struct css_style *out)
+{
+	struct motion_record *record;
+	struct motion_value value;
+	int kind;
+
+	record = motion_find(motions, element);
+	if (record == NULL)
+		return;
+	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
+		if (record->channel[kind].run == NULL)
+			continue;
+		motion_get(shown, kind, &value);
+		(void)motion_put(NULL, out, kind, &value);
+	}
+	record->anim_seen = 0;
+}
+
 /* Tells whether the motions have a record of an element (a transition or an animation it has or had); reads only. */
 int
 css_motions_has(

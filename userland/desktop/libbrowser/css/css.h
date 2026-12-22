@@ -2026,6 +2026,12 @@ int css_motions_script_find(const struct css_motions *motions, const struct dom_
 void css_motions_script_cancel(struct css_motions *motions, const struct dom_element *element, int mask);
 /* What an element's animation gives the style being computed: the channels (a bit each) it gives a value, and whether its values change over time. */
 void css_motions_animation_apply(struct css_motions *motions, const struct dom_element *element, int index, uint64_t mask, int moves);
+/*
+ * Puts the values an element's running transitions show (in shown, the style css_motions_apply changed) in out, a style of the same
+ * computation the cascade made again, and forgets the animations that cascade told the table of again (css_motions_apply took them).
+ */
+void css_motions_keep_moved(struct css_motions *motions, const struct dom_element *element, const struct css_style *shown, struct css_style *out);
+
 /* Mixes a channel's value in two styles into a style; ENOMEM leaves it as it was. */
 int css_motion_style_mix(int channel, const struct css_style *a, const struct css_style *b, float t, struct css_intern *intern, struct css_style *out);
 /* Whether a channel has the same value in two styles. */
@@ -2063,6 +2069,8 @@ struct css_record_flag {
  *  - anchor_clear: a lane would have set the element's anchor_last to 0
  *  - contained, container_missed: a query container's size went into the style / was not known (never set by a lane)
  *  - stop: CSS_STOP_*; anything but CSS_STOP_NONE means the style is not to be used
+ *  - em_size: the font size the lengths in font-relative units were measured from (0: the style's own, as a style given
+ *    from another element's is)
  */
 struct css_cascade_record {
 	struct css_record_flag flags[CSS_RECORD_FLAGS];
@@ -2071,6 +2079,7 @@ struct css_cascade_record {
 	int contained;
 	int container_missed;
 	int stop;
+	float em_size;
 };
 
 /* What a cascade's parts took, filled in while set (css_engine_set_times, css_lane_set_times): nanoseconds and counts. */
@@ -2109,7 +2118,8 @@ int css_engine_kept(struct css_engine *engine, struct dom_element *element, stru
  * Precondition: record->stop is CSS_STOP_NONE; css_engine_kept gave 0 for the element just before.
  * Returns 0, or ENOMEM (css_motions_apply).
  */
-int css_engine_commit(struct css_engine *engine, struct dom_element *element, struct css_style *style, const struct css_cascade_record *record);
+int css_engine_commit(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style,
+    const struct css_cascade_record *record);
 
 /*
  * Tells, writing nothing of the engine's, whether css_engine_commit of a style just computed for element would retire
@@ -2136,7 +2146,8 @@ int css_engine_moves(const struct css_engine *engine, const struct dom_element *
  *  - ENOENT without a table or while animations are suppressed
  *  - otherwise css_engine_commit, then *style is the style the engine now keeps (ENOENT when it could not keep it)
  */
-int css_engine_restyle_commit(struct css_engine *engine, struct dom_element *element, struct css_style *scratch, const struct css_cascade_record *record, const struct css_style **style);
+int css_engine_restyle_commit(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *scratch,
+    const struct css_cascade_record *record, const struct css_style **style);
 
 /*
  * Tells whether two computed styles are the same: byte for byte, but for their lists of custom properties, which are
