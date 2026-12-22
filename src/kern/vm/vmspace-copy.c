@@ -42,7 +42,9 @@ static int vmspace_pin_mapping_ready(struct vmspace *vm, uintptr_t address, uint
 static int vmspace_pin_mapping_ready_locked(struct vmspace *vm, uintptr_t address, uint32_t required);
 static size_t vmspace_pin_first_unready_locked(struct vmspace *vm, uintptr_t first, size_t page_count, uint32_t required);
 static int vmspace_pin_fault_from(struct vmspace *vm, uintptr_t start, uintptr_t last, uint32_t required, uint32_t fault_access);
-static int copy_backing(struct vmspace *vm, uintptr_t user_address, void *kernel, size_t size, uint32_t required, int to_user);
+static int pin_user_pages(struct vmspace *vm, uintptr_t address, size_t size, uint32_t required, struct vmspace_pinned_page *pages, size_t page_count, int try_ready_page);
+static int pin_resident_private_page(struct vmspace *vm, uintptr_t address, size_t size, uint32_t required, struct vmspace_pinned_page *page);
+static int copy_backing(struct vmspace *vm, uintptr_t user_address, void *kernel, size_t size, uint32_t required, int to_user, int try_ready_page);
 static int vmspace_copy_to_locked(struct vmspace *vm, uintptr_t destination, const void *source, size_t size);
 static int vmspace_copy_from_locked(struct vmspace *vm, void *destination, uintptr_t source, size_t size);
 
@@ -124,6 +126,250 @@ vmspace_pin_user_pages(
 	struct vmspace_pinned_page *pages,
 	size_t page_count)
 {
+	int error;
+
+	/* Pins the range, trying a single ready page first. */
+	error = pin_user_pages(vm, address, size, required, pages, page_count, 1);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: every page of the range is pinned. */
+	return 0;
+}
+
+/*
+ * Checks that a user range is mapped with the required protection.
+ */
+int
+vmspace_check(
+	struct vmspace *vm,
+	uintptr_t address,
+	size_t size,
+	uint32_t required)
+{
+	int error;
+
+	/* Checks the range under the VM read lock. */
+	if (vm == NULL || vm == &kernel_vmspace)
+		return EFAULT;
+	rwlock_rlock(&vm->lock);
+
+	error = vmspace_check_locked(vm, address, size, required);
+
+	rwlock_runlock(&vm->lock);
+
+	/* Reports the failure. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Copies kernel memory into a user range.
+ */
+int
+vmspace_copy_to(
+	struct vmspace *vm,
+	uintptr_t destination,
+	const void *source,
+	size_t size)
+{
+	int error;
+
+	if (vm == NULL || vm == &kernel_vmspace)
+		return EFAULT;
+
+	/* Reports the failure. */
+	error = vmspace_copy_to_locked(vm, destination, source, size);
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Copies a user range into kernel memory.
+ */
+int
+vmspace_copy_from(
+	struct vmspace *vm,
+	void *destination,
+	uintptr_t source,
+	size_t size)
+{
+	int error;
+
+	if (vm == NULL || vm == &kernel_vmspace)
+		return EFAULT;
+
+	/* Reports the failure. */
+	error = vmspace_copy_from_locked(vm, destination, source, size);
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Copies a user range within one page up to and including its first NUL.
+ *
+ * A ready private page is read through its pin only as far as the NUL, so
+ * a short pathname does not copy the rest of its page; any other page is
+ * copied whole and then searched.
+ */
+int
+vmspace_copy_string_from(
+	struct vmspace *vm,
+	char *destination,
+	uintptr_t source,
+	size_t size,
+	size_t *terminated)
+{
+	struct vmspace_pinned_page page;
+	const volatile char *mapped;
+	size_t index;
+	char byte;
+	int pinned;
+	int error;
+
+	/* Rejects a missing operand, an empty range, or one that crosses a page. */
+	if (vm == NULL || vm == &kernel_vmspace)
+		return EFAULT;
+	if (destination == NULL || terminated == NULL || size == 0)
+		return EINVAL;
+	if (size > PAGE_SIZE - (source & (PAGE_SIZE - 1U)))
+		return EINVAL;
+	if (!vmspace_user_range_valid(source, size))
+		return EFAULT;
+
+	/* Pins the page under one hold of the locks, if it is ready. */
+	*terminated = 0;
+	pinned = pin_resident_private_page(vm, source, size, HAL_SPACE_READ, &page);
+
+	/* Copies through the pin up to the NUL, then lets the pin go. */
+	if (pinned) {
+		mapped = (const volatile char *)hal_pmem_to_kernel(page.memory.paddr) +
+		    (source & (PAGE_SIZE - 1U));
+		for (index = 0; index < size; index++) {
+			byte = mapped[index];
+			destination[index] = byte;
+			if (byte == '\0') {
+				*terminated = index + 1U;
+				break;
+			}
+		}
+
+		vmspace_unpin_user_pages(&page, 1U);
+
+		/* Succeeded: the bytes up to the NUL, or the whole range. */
+		return 0;
+	}
+
+	/* Copies the whole range through the general pin, which need not look at the page again. */
+	error = copy_backing(vm, source, destination, size, HAL_SPACE_READ, 0, 0);
+	if (error != 0)
+		return error;
+
+	/* Finds the NUL among the copied bytes. */
+	for (index = 0; index < size; index++) {
+		if (destination[index] == '\0') {
+			*terminated = index + 1U;
+			break;
+		}
+	}
+
+	/* Succeeded: the whole range, with where its NUL is. */
+	return 0;
+}
+
+/*
+ * Makes bytes written into an executable user range visible to instruction
+ * fetch in that address space.
+ *
+ * The range may belong to another process than the calling one, so it is
+ * never named by its user address: the address would be translated in the
+ * caller's address space.  Each page is pinned and synchronized through the
+ * kernel's alias of its frame instead.  Device memory is not cached for
+ * execution and is skipped.
+ */
+int
+vmspace_sync_instructions(
+	struct vmspace *vm,
+	uintptr_t address,
+	size_t size)
+{
+	struct vmspace_pinned_page pinned;
+	uintptr_t current;
+	uintptr_t end;
+	size_t offset;
+	size_t chunk;
+	uint8_t *mapped;
+	int error;
+
+	/* Rejects an address space that is not a user one. */
+	if (vm == NULL || vm == &kernel_vmspace)
+		return EFAULT;
+
+	/* An empty range needs nothing. */
+	if (size == 0)
+		return 0;
+
+	/* Rejects a range that does not lie inside the user address range. */
+	if (!vmspace_user_range_valid(address, size))
+		return EFAULT;
+
+	/* One page at a time, so that no array is allocated. */
+	current = address;
+	end = address + size;
+	while (current < end) {
+		offset = current & (PAGE_SIZE - 1U);
+		chunk = PAGE_SIZE - offset;
+		if (chunk > end - current)
+			chunk = end - current;
+
+		/* Holds the frame that is mapped executable at the address. */
+		error = vmspace_pin_user_pages(vm, current, chunk,
+		    HAL_SPACE_EXEC, &pinned, 1U);
+		if (error != 0)
+			return error;
+
+		/* Synchronizes the bytes through the frame's kernel alias. */
+		if (pinned.kind == VMSPACE_PINNED_PRIVATE ||
+		    pinned.kind == VMSPACE_PINNED_OBJECT) {
+			mapped = hal_pmem_to_kernel(pinned.memory.paddr);
+			if (mapped != NULL)
+				hal_sync_instruction_stream(mapped + offset,
+				    chunk);
+		}
+		vmspace_unpin_user_pages(&pinned, 1U);
+
+		/* Advances to the next page. */
+		current += chunk;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Pins every page of a user range, as vmspace_pin_user_pages() does.  A
+ * caller that has already found the range's one page not ready says so
+ * with try_ready_page 0, so that the regions are not walked for it again.
+ */
+static int
+pin_user_pages(
+	struct vmspace *vm,
+	uintptr_t address,
+	size_t size,
+	uint32_t required,
+	struct vmspace_pinned_page *pages,
+	size_t page_count,
+	int try_ready_page)
+{
 	struct vm_private_page *wait_backing;
 	uintptr_t first;
 	uintptr_t last;
@@ -141,6 +387,7 @@ vmspace_pin_user_pages(
 	int wait_error;
 	size_t unready;
 	int faulted;
+	int pinned;
 
 	/* Rejects a call that names no address space. */
 	if (vm == NULL)
@@ -178,6 +425,13 @@ vmspace_pin_user_pages(
 	if (page_count != expected)
 		return EINVAL;
 	kern_memset(pages, 0, page_count * sizeof(*pages));
+
+	/* A range within one ready page is pinned with one walk of the regions. */
+	if (page_count == 1U && try_ready_page) {
+		pinned = pin_resident_private_page(vm, address, size, required, &pages[0]);
+		if (pinned)
+			return 0;
+	}
 
 	/* Picks the one concrete access the fault path understands. */
 	if ((required & HAL_SPACE_WRITE) != 0)
@@ -367,152 +621,6 @@ retry_faults:
 	/* Reports the failure. */
 	if (error != 0)
 		return error;
-
-	/* Succeeded. */
-	return 0;
-}
-
-/*
- * Checks that a user range is mapped with the required protection.
- */
-int
-vmspace_check(
-	struct vmspace *vm,
-	uintptr_t address,
-	size_t size,
-	uint32_t required)
-{
-	int error;
-
-	/* Checks the range under the VM read lock. */
-	if (vm == NULL || vm == &kernel_vmspace)
-		return EFAULT;
-	rwlock_rlock(&vm->lock);
-
-	error = vmspace_check_locked(vm, address, size, required);
-
-	rwlock_runlock(&vm->lock);
-
-	/* Reports the failure. */
-	if (error != 0)
-		return error;
-
-	/* Succeeded. */
-	return 0;
-}
-
-/*
- * Copies kernel memory into a user range.
- */
-int
-vmspace_copy_to(
-	struct vmspace *vm,
-	uintptr_t destination,
-	const void *source,
-	size_t size)
-{
-	int error;
-
-	if (vm == NULL || vm == &kernel_vmspace)
-		return EFAULT;
-
-	/* Reports the failure. */
-	error = vmspace_copy_to_locked(vm, destination, source, size);
-	if (error != 0)
-		return error;
-
-	/* Succeeded. */
-	return 0;
-}
-
-/*
- * Copies a user range into kernel memory.
- */
-int
-vmspace_copy_from(
-	struct vmspace *vm,
-	void *destination,
-	uintptr_t source,
-	size_t size)
-{
-	int error;
-
-	if (vm == NULL || vm == &kernel_vmspace)
-		return EFAULT;
-
-	/* Reports the failure. */
-	error = vmspace_copy_from_locked(vm, destination, source, size);
-	if (error != 0)
-		return error;
-
-	/* Succeeded. */
-	return 0;
-}
-
-/*
- * Makes bytes written into an executable user range visible to instruction
- * fetch in that address space.
- *
- * The range may belong to another process than the calling one, so it is
- * never named by its user address: the address would be translated in the
- * caller's address space.  Each page is pinned and synchronized through the
- * kernel's alias of its frame instead.  Device memory is not cached for
- * execution and is skipped.
- */
-int
-vmspace_sync_instructions(
-	struct vmspace *vm,
-	uintptr_t address,
-	size_t size)
-{
-	struct vmspace_pinned_page pinned;
-	uintptr_t current;
-	uintptr_t end;
-	size_t offset;
-	size_t chunk;
-	uint8_t *mapped;
-	int error;
-
-	/* Rejects an address space that is not a user one. */
-	if (vm == NULL || vm == &kernel_vmspace)
-		return EFAULT;
-
-	/* An empty range needs nothing. */
-	if (size == 0)
-		return 0;
-
-	/* Rejects a range that does not lie inside the user address range. */
-	if (!vmspace_user_range_valid(address, size))
-		return EFAULT;
-
-	/* One page at a time, so that no array is allocated. */
-	current = address;
-	end = address + size;
-	while (current < end) {
-		offset = current & (PAGE_SIZE - 1U);
-		chunk = PAGE_SIZE - offset;
-		if (chunk > end - current)
-			chunk = end - current;
-
-		/* Holds the frame that is mapped executable at the address. */
-		error = vmspace_pin_user_pages(vm, current, chunk,
-		    HAL_SPACE_EXEC, &pinned, 1U);
-		if (error != 0)
-			return error;
-
-		/* Synchronizes the bytes through the frame's kernel alias. */
-		if (pinned.kind == VMSPACE_PINNED_PRIVATE ||
-		    pinned.kind == VMSPACE_PINNED_OBJECT) {
-			mapped = hal_pmem_to_kernel(pinned.memory.paddr);
-			if (mapped != NULL)
-				hal_sync_instruction_stream(mapped + offset,
-				    chunk);
-		}
-		vmspace_unpin_user_pages(&pinned, 1U);
-
-		/* Advances to the next page. */
-		current += chunk;
-	}
 
 	/* Succeeded. */
 	return 0;
@@ -712,6 +820,69 @@ vmspace_pin_fault_from(
 	return 0;
 }
 
+/*
+ * Pins the page behind a range within one page of one region, when the
+ * page is a resident private page past any copy-on-write that needs no
+ * fault: the same checks the general pin makes, under one hold of the
+ * locks with one walk of the regions.  Reports 1 with the page pinned
+ * into page, or 0 with nothing pinned, for the caller to take the general
+ * pin.  Most system call arguments are such a range.
+ */
+static int
+pin_resident_private_page(
+	struct vmspace *vm,
+	uintptr_t address,
+	size_t size,
+	uint32_t required,
+	struct vmspace_pinned_page *page)
+{
+	struct vm_region *region;
+	struct vm_page *entry;
+	int pinned;
+	int error;
+
+	pinned = 0;
+	kern_memset(page, 0, sizeof(*page));
+
+	rwlock_rlock(&vm->lock);
+
+	/* The region that holds the address, if one does. */
+	region = vmspace_region_from(vm, address);
+	if (region != NULL && address < region->start)
+		region = NULL;
+
+	/* The whole range in it with the access, and its page. */
+	entry = NULL;
+	if (region != NULL &&
+	    region->device == NULL &&
+	    (region->prot & required) == required &&
+	    address - region->start + size <= region->size)
+		entry = vmspace_find_page(region, address);
+
+	/* A resident private page, mapped and not busy, past any copy-on-write a write needs broken. */
+	if (entry != NULL &&
+	    entry->private_page != NULL &&
+	    entry->object_page == NULL &&
+	    (entry->flags & (VM_MAPPING_BUSY | VM_MAPPING_MAPPED)) == VM_MAPPING_MAPPED &&
+	    vm_private_page_is_resident(entry) &&
+	    ((required & HAL_SPACE_WRITE) == 0U || (entry->flags & VM_MAPPING_COW) == 0U)) {
+		/* Pins its backing; a busy backing is left to the general pin. */
+		error = vm_private_page_pin(entry->private_page, &page->memory);
+		if (error == 0) {
+			page->kind = VMSPACE_PINNED_PRIVATE;
+			page->owner.private_page = entry->private_page;
+			pinned = 1;
+			if (vmspace_pin_page_checkpoint != NULL)
+				vmspace_pin_page_checkpoint(vm, 0U, 1U);
+		}
+	}
+
+	rwlock_runlock(&vm->lock);
+
+	/* Reports whether the page was pinned. */
+	return pinned;
+}
+
 /* Copies between kernel memory and a pinned user range in either direction. */
 static int
 copy_backing(
@@ -720,7 +891,8 @@ copy_backing(
 	void *kernel,
 	size_t size,
 	uint32_t required,
-	int to_user)
+	int to_user,
+	int try_ready_page)
 {
 	struct vmspace_pinned_page stack_pages[VM_COPY_STACK_PAGES];
 	struct vmspace_pinned_page *pages;
@@ -731,8 +903,6 @@ copy_backing(
 	size_t position;
 	int error;
 	struct vmspace_pinned_page *page;
-	struct vm_region *region;
-	struct vm_page *entry;
 	size_t offset;
 	size_t chunk;
 	void *mapped;
@@ -754,59 +924,12 @@ copy_backing(
 	page_count = (size_t)((last - first) / PAGE_SIZE) + 1U;
 
 	/*
-	 * A range within one page of one region, on a resident private page
-	 * past any copy-on-write (most system call arguments), is checked and
-	 * pinned under one hold of the locks with one walk of the regions: the
-	 * same checks as the pin below, which takes every other range and a
-	 * page that is not ready.
-	 */
-	if (page_count == 1U) {
-		kern_memset(&stack_pages[0], 0, sizeof(stack_pages[0]));
-		rwlock_rlock(&vm->lock);
-
-		/* The region that holds the address, if one does. */
-		region = vmspace_region_from(vm, user_address);
-		if (region != NULL && user_address < region->start)
-			region = NULL;
-
-		/* The whole range in it with the access, and its page ready, then pinned. */
-		entry = NULL;
-		if (region != NULL && region->device == NULL && (region->prot & required) == required &&
-		    user_address - region->start + size <= region->size)
-			entry = vmspace_find_page(region, user_address);
-		if (entry != NULL && entry->private_page != NULL && entry->object_page == NULL &&
-		    (entry->flags & (VM_MAPPING_BUSY | VM_MAPPING_MAPPED)) == VM_MAPPING_MAPPED &&
-		    vm_private_page_is_resident(entry) &&
-		    ((required & HAL_SPACE_WRITE) == 0U || (entry->flags & VM_MAPPING_COW) == 0U) &&
-		    vm_private_page_pin(entry->private_page, &stack_pages[0].memory) == 0) {
-			stack_pages[0].kind = VMSPACE_PINNED_PRIVATE;
-			stack_pages[0].owner.private_page = entry->private_page;
-			if (vmspace_pin_page_checkpoint != NULL)
-				vmspace_pin_page_checkpoint(vm, 0U, 1U);
-		}
-
-		rwlock_runlock(&vm->lock);
-
-		/* The bytes through the pinned page, then the pin let go. */
-		if (stack_pages[0].kind == VMSPACE_PINNED_PRIVATE) {
-			mapped = (uint8_t *)hal_pmem_to_kernel(stack_pages[0].memory.paddr) +
-			    (user_address & (PAGE_SIZE - 1U));
-			if (to_user) {
-				kern_memcpy_ram(mapped, bytes, size);
-				vm_private_page_mark_dirty(stack_pages[0].owner.private_page);
-			} else {
-				kern_memcpy_ram(bytes, mapped, size);
-			}
-			vmspace_unpin_user_pages(stack_pages, 1U);
-			return 0;
-		}
-	}
-
-	/*
 	 * A short range pins into an array on the stack, and the pin checks
-	 * the range under the same hold of the locks it pins with.  A longer
-	 * range is checked first, so that a range that cannot be copied
-	 * reports EFAULT and does not allocate an array for its pages.
+	 * the range under the same hold of the locks it pins with; a range
+	 * within one ready page, most system call arguments, takes the pin's
+	 * single walk of the regions.  A longer range is checked first, so
+	 * that a range that cannot be copied reports EFAULT and does not
+	 * allocate an array for its pages.
 	 */
 	if (page_count <= VM_COPY_STACK_PAGES) {
 		pages = stack_pages;
@@ -824,7 +947,7 @@ copy_backing(
 	}
 
 	/* Pins every page of the range before any byte moves. */
-	error = vmspace_pin_user_pages(vm, user_address, size, required, pages, page_count);
+	error = pin_user_pages(vm, user_address, size, required, pages, page_count, try_ready_page);
 	if (error != 0) {
 		if (pages != stack_pages)
 			kern_free(pages);
@@ -912,7 +1035,7 @@ vmspace_copy_to_locked(
 	int error;
 
 	/* Reports the failure. */
-	error = copy_backing(vm, destination, (void *)source, size, HAL_SPACE_WRITE, 1);
+	error = copy_backing(vm, destination, (void *)source, size, HAL_SPACE_WRITE, 1, 1);
 	if (error != 0)
 		return error;
 
@@ -932,7 +1055,7 @@ vmspace_copy_from_locked(
 
 	/* Reports the failure. */
 	error = copy_backing(vm, source, destination, size,
-	    HAL_SPACE_READ, 0);
+	    HAL_SPACE_READ, 0, 1);
 	if (error != 0)
 		return error;
 

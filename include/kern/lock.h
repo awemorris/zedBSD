@@ -77,6 +77,11 @@ enum lock_rank {
 	 * vmspace_put().
 	 */
 	LOCK_RANK_PROCESS_VM_TEARDOWN = 148,
+	/*
+	 * Leaf: the kept pathname buffers.  A buffer is taken with any lock
+	 * held, and nothing is called while this one is.
+	 */
+	LOCK_RANK_PATH_BUFFER = 149,
 	LOCK_RANK_SCHEDULER = 200,
 	LOCK_RANK_KLOG = 250
 };

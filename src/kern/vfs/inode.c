@@ -1694,6 +1694,9 @@ inode_setxattr(
 	else
 		error = EOPNOTSUPP;
 
+	/* Forgets that the inode had no access ACL, as the attempt may have stored one. */
+	inode_xattr_changed(inode);
+
 	/* A stored attribute changes the inode's status time. */
 	if (error == 0)
 		inode_touch(inode, INODE_ATTR_CTIME);
@@ -1756,6 +1759,9 @@ inode_removexattr(
 	else
 		error = EOPNOTSUPP;
 
+	/* Forgets what a check knew of the access ACL, as attributes changed. */
+	inode_xattr_changed(inode);
+
 	/* A stored change updates the inode status time. */
 	if (error == 0)
 		inode_touch(inode, INODE_ATTR_CTIME);
@@ -1766,6 +1772,35 @@ inode_removexattr(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/*
+ * Notes a change to an inode's extended attributes.
+ *
+ * Clears the bit that says the inode has no access ACL and counts the
+ * change in the same step, so that a permission check which looked for an
+ * ACL before the change cannot set the bit after it.
+ */
+void
+inode_xattr_changed(
+	struct inode *inode)
+{
+	unsigned state;
+	unsigned next;
+	int exchanged;
+
+	/* Ignores a missing inode. */
+	if (inode == NULL)
+		return;
+
+	/* Counts the change and clears the bit, again if another change raced. */
+	state = atomic_load_acquire(&inode->i_acl_state);
+	for (;;) {
+		next = (state & ~INODE_ACL_ABSENT) + INODE_ACL_CHANGE;
+		exchanged = atomic_compare_exchange(&inode->i_acl_state, &state, next);
+		if (exchanged)
+			break;
+	}
 }
 
 /*

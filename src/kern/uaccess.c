@@ -500,10 +500,11 @@ copyinstr(
 	size_t capacity,
 	size_t *length)
 {
+	struct vmspace *vm;
 	uintptr_t address;
 	size_t used;
 	size_t chunk;
-	size_t index;
+	size_t terminated;
 	int error;
 
 	used = 0;
@@ -512,7 +513,12 @@ copyinstr(
 	if (destination == NULL || capacity == 0)
 		return EINVAL;
 
-	/* Copies up to the end of each page and scans for the terminator. */
+	/* Copies through the current vmspace. */
+	vm = current_vmspace();
+	if (vm == NULL)
+		return EFAULT;
+
+	/* Copies up to the terminator or the end of each page. */
 	while (used < capacity) {
 		error = user_address_add(source, used, &address);
 		if (error != 0)
@@ -521,17 +527,16 @@ copyinstr(
 		    (size_t)(address & (KERN_PAGE_SIZE - 1U));
 		if (chunk > capacity - used)
 			chunk = capacity - used;
-		error = copyin(address, destination + used, chunk);
+		error = vmspace_copy_string_from(vm, destination + used, address,
+		    chunk, &terminated);
 		if (error != 0)
 			return error;
 
 		/* Reports the length including the terminator once found. */
-		for (index = 0; index < chunk; index++) {
-			if (destination[used + index] == '\0') {
-				if (length != NULL)
-					*length = used + index + 1U;
-				return 0;
-			}
+		if (terminated != 0) {
+			if (length != NULL)
+				*length = used + terminated;
+			return 0;
 		}
 
 		used += chunk;
