@@ -151,6 +151,7 @@ static const struct fe_type *real_type_of(struct fe_ctx *ctx, const struct fe_ty
 static struct fe_expr *sema_atomic_operand(struct fe_ctx *ctx, struct fe_expr *expr);
 ZC_STUB_STATIC static struct fe_expr *sema_sizeof_vla(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_expr *sema_nullptr(struct fe_ctx *ctx, struct fe_expr *expr);
+static struct fe_expr *sema_complex_part(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_expr *sema_nullptr_equality(struct fe_ctx *ctx, struct fe_expr *expr, struct fe_expr *left, struct fe_expr *right);
 
 /*
@@ -350,6 +351,11 @@ fe_sema_expr(
 
 	case FE_E_NULLPTR:
 		typed = sema_nullptr(ctx, expr);
+		break;
+
+	case FE_E_REAL:
+	case FE_E_IMAG:
+		typed = sema_complex_part(ctx, expr);
 		break;
 
 	default:
@@ -1039,7 +1045,9 @@ root_symbol(
 		return expr->literal_object;
 
 	case FE_E_MEMBER:
-		/* A member lies inside the structure it is selected from. */
+	case FE_E_REAL:
+	case FE_E_IMAG:
+		/* A member or a part of a complex number lies inside the object it is selected from. */
 		symbol = root_symbol(expr->left);
 		return symbol;
 
@@ -4622,6 +4630,83 @@ sema_nullptr(
 	expr->is_lvalue = 0;
 
 	/* Succeeded: the typed constant. */
+	return expr;
+}
+
+/*
+ * Types the GNU __real__ and __imag__.
+ *
+ * On a complex operand the value is one of its two parts, an lvalue when the
+ * operand is, with the qualifiers of the operand.  On a real operand
+ * __real__ is the operand itself and __imag__ is a zero of its type, which is
+ * not an lvalue.
+ */
+static struct fe_expr *
+sema_complex_part(
+	struct fe_ctx *ctx,
+	struct fe_expr *expr)
+{
+	struct fe_expr *left;
+	struct fe_expr *node;
+	struct fe_expr *value;
+	struct fe_expr *zero;
+	const struct fe_type *type;
+	const char *message;
+	int is_complex;
+	int is_valid;
+
+	left = fe_sema_expr(ctx, expr->left);
+	expr->left = left;
+	is_valid = is_error_node(ctx, left);
+	if (is_valid != 0) {
+		node = fe_sema_error(ctx, &expr->loc);
+		return node;
+	}
+
+	/* A complex operand gives one of its parts. */
+	is_complex = fe_type_is_complex(left->type);
+	if (is_complex != 0) {
+		type = fe_type_complex_part(ctx, left->type);
+		if (left->type->quals != 0)
+			type = fe_type_qualified(ctx, type, left->type->quals);
+
+		expr->type = type;
+		expr->is_lvalue = left->is_lvalue;
+
+		/* Succeeded: the typed part. */
+		return expr;
+	}
+
+	/* Any other operand has to be a real number. */
+	is_valid = fe_type_is_arithmetic(left->type);
+	if (is_valid == 0) {
+		message = "the operand of '__real__' is not arithmetic";
+		if (expr->kind == FE_E_IMAG)
+			message = "the operand of '__imag__' is not arithmetic";
+
+		report_operand(ctx, &expr->loc, message, left->type);
+		node = fe_sema_error(ctx, &expr->loc);
+		return node;
+	}
+
+	/* The real part of a real number is the number. */
+	if (expr->kind == FE_E_REAL)
+		return left;
+
+	/* Its imaginary part is a zero of its type, after the operand is evaluated. */
+	value = fe_sema_rvalue(ctx, left);
+	zero = fe_expr_new(ctx, FE_E_INT, &expr->loc);
+	zero->type = ctx->basic[FE_TY_INT];
+	zero->int_type = FE_ICT_INT;
+	zero = fe_sema_convert(ctx, zero, left->type);
+
+	expr->kind = FE_E_COMMA;
+	expr->left = value;
+	expr->right = zero;
+	expr->type = zero->type;
+	expr->is_lvalue = 0;
+
+	/* Succeeded: the typed zero. */
 	return expr;
 }
 

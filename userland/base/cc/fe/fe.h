@@ -197,6 +197,8 @@ enum fe_keyword {
 	FE_KW_DECIMAL32,	/* _Decimal32: read only to diagnose it (decimal floating types are not supported) */
 	FE_KW_DECIMAL64,	/* _Decimal64: as _Decimal32 */
 	FE_KW_DECIMAL128,	/* _Decimal128: as _Decimal32 */
+	FE_KW_REAL,		/* __real__, __real (GNU) */
+	FE_KW_IMAG,		/* __imag__, __imag (GNU) */
 	FE_KW_COUNT
 };
 
@@ -1095,7 +1097,10 @@ enum fe_expr_kind {
 	FE_E_FUNC_NAME,		/* __func__: the function's name as a static const char array */
 	FE_E_SIZEOF_VLA,	/* sizeof of a variable length array: evaluated at run time */
 	/* C23 */
-	FE_E_NULLPTR		/* nullptr (C23 6.4.4.6): type nullptr_t, a null pointer constant */
+	FE_E_NULLPTR,		/* nullptr (C23 6.4.4.6): type nullptr_t, a null pointer constant */
+	/* GNU */
+	FE_E_REAL,		/* __real__ left: the real part of a complex operand, an lvalue when the operand is */
+	FE_E_IMAG		/* __imag__ left: the imaginary part of a complex operand, an lvalue when the operand is */
 };
 
 /*

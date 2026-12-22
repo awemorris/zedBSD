@@ -870,7 +870,9 @@ eval_float(
 	struct fe_const left;
 	struct fe_const right;
 	struct zc_fp fp;
+	struct zc_fp imag;
 	enum zc_fp_format format;
+	int is_complex;
 	int status;
 
 	format = float_format(ctx, expr->type);
@@ -940,6 +942,19 @@ eval_float(
 
 	case FE_E_COND:
 		status = eval_float_conditional(ctx, expr, context, value);
+		break;
+
+	case FE_E_REAL:
+	case FE_E_IMAG:
+		/* A part of a complex constant keeps the format of its operand's parts. */
+		status = eval_complex_operand(ctx, expr->left, context, format, &fp, &imag, &is_complex);
+		if (status != 1)
+			break;
+
+		if (expr->kind == FE_E_IMAG)
+			fp = imag;
+
+		status = set_float(value, expr->type, &fp);
 		break;
 
 	default:

@@ -1206,6 +1206,81 @@ test_complex_call_run(void)
 }
 
 /*
+ * Checks __real__ and __imag__.
+ *
+ * Values referenced: the GNU extension (the real and the imaginary part of a
+ * complex number are objects of the real type, the real part first; they are
+ * lvalues when the operand is; the real part of a real number is the number
+ * and its imaginary part is zero).  The values are worked out by hand: with
+ * z = 1.5 + 2.5i, adding 1.0 to the real part gives 2.5 + 2.5i, the imaginary
+ * part set to twice the real part is 5, and an increment of the real part gives
+ * 3.5.  The part of a call is read from the returned object.
+ */
+static void
+test_complex_parts(void)
+{
+	static const unsigned char one[8] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x3F
+	};
+	static const unsigned char two[8] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40
+	};
+
+	static const char *const program[] = {
+		"double _Complex mk(double r, double i) { return __zcc_complex(r, i); }\n",
+		"int main(void)\n",
+		"{\n",
+		"\tdouble _Complex z = mk(1.5, 2.5);\n",
+		"\tfloat _Complex w;\n",
+		"\tdouble x = 3.0;\n",
+		"\tint k = 7;\n",
+		"\tdouble *p;\n",
+		"\tdouble *q;\n",
+		"\t__real__ w = 4.0f;\n",
+		"\t__imag__ w = 5.0f;\n",
+		"\tif (__real__ w != 4.0f || __imag__ w != 5.0f) return 1;\n",
+		"\t__real__ z += 1.0;\n",
+		"\tif (__real__ z != 2.5 || __imag__ z != 2.5) return 2;\n",
+		"\t__imag__ z = __real__ z * 2.0;\n",
+		"\tif (__imag__ z != 5.0) return 3;\n",
+		"\tif (__real__ mk(7.0, 8.0) != 7.0 || __imag__ mk(7.0, 8.0) != 8.0) return 4;\n",
+		"\tif (__real__ x != 3.0 || __imag__ x != 0.0) return 5;\n",
+		"\t__real__ x = 6.0;\n",
+		"\tif (x != 6.0) return 6;\n",
+		"\tif (__real__ k != 7 || __imag__ k != 0) return 7;\n",
+		"\tp = &__real__ z;\n",
+		"\tq = &__imag__ z;\n",
+		"\tif (q - p != 1) return 8;\n",
+		"\t*q = 9.0;\n",
+		"\tif (__imag__ z != 9.0) return 9;\n",
+		"\t++__real__ z;\n",
+		"\tif (__real__ z != 3.5) return 10;\n",
+		"\tif (sizeof(__real__ z) != sizeof(double) || sizeof(__imag__ w) != sizeof(float)) return 11;\n",
+		"\tif (__real__ (z + __zcc_complex(1.0, 1.0)) != 4.5) return 12;\n",
+		"\treturn 0;\n",
+		"}\n",
+		NULL
+	};
+	int exit_status;
+	int status;
+
+	status = run_lines(program, &exit_status);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 0);
+
+	/* A part of a constant complex number is a constant. */
+	check_object_bytes("static double r = __real__ __zcc_complex(1.0, 2.0);\n", "r", one, 8);
+	check_object_bytes("static double i = __imag__ __zcc_complex(1.0, 2.0);\n", "i", two, 8);
+
+	/* The operand has to be a number, and the part is assigned only where the operand can be. */
+	check_error_text("struct S { int a; }; int f(struct S s) { return __real__ s; }\n", "the operand of '__real__' is not arithmetic");
+	check_error_text("struct S { int a; }; int f(struct S s) { return __imag__ s; }\n", "the operand of '__imag__' is not arithmetic");
+	check_error_text("void f(void) { const double _Complex c = 0; __real__ c = 1.0; }\n", "is not a modifiable lvalue");
+	check_error_text("double _Complex g(void); void f(void) { __real__ g() = 1.0; }\n", "is not a modifiable lvalue");
+	check_error_text("void f(void) { double x = 1.0; __imag__ x = 1.0; }\n", "is not a modifiable lvalue");
+}
+
+/*
  * Checks complex ir shape.
  *
  * Values referenced: [C99] 6.2.5 paragraph 13 (two elements of the real
@@ -1315,6 +1390,7 @@ main(void)
 	test_complex_compare_run();
 	test_complex_convert_run();
 	test_complex_call_run();
+	test_complex_parts();
 	test_complex_ir_shape();
 
 	/* Prints the summary line the test runner reads. */

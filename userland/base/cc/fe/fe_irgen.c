@@ -159,6 +159,7 @@ static int gen_atomic_store(struct fe_irgen *gen, const struct fe_value *address
 static int atomic_rmw_operation(enum fe_punct punct, enum ir_rmw_op *rmw, enum ir_op *op);
 static struct ir_operand atomic_step_value(struct fe_irgen *gen, const struct fe_type *type, int is_increment, struct ir_operand old);
 static int gen_atomic_compound(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static int gen_complex_part(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
 static int gen_complex_arith(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
 static int gen_complex_compare(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
 static int gen_complex_convert(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
@@ -580,6 +581,11 @@ irgen_expr_nested(
 	case FE_E_MEMBER:
 	case FE_E_ARROW:
 		status = gen_member(gen, expr, value);
+		break;
+
+	case FE_E_REAL:
+	case FE_E_IMAG:
+		status = gen_complex_part(gen, expr, value);
 		break;
 
 	case FE_E_POST_INC:
@@ -3352,6 +3358,51 @@ gen_member(
 	set_address(value, base.operand, ir_type, offset, align, is_volatile);
 
 	/* Succeeded: the member. */
+	return 0;
+}
+
+/* Generates __real__ or __imag__ of a complex operand: the address of one of its two parts. */
+static int
+gen_complex_part(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr,
+	struct fe_value *value)
+{
+	struct fe_value base;
+	const struct fe_type *part;
+	enum ir_type part_ir;
+	uint64_t part_size;
+	int64_t offset;
+	unsigned align;
+	int is_volatile;
+	int status;
+
+	/* A complex value, an lvalue or not, is held by its address. */
+	status = fe_irgen_expr(gen, expr->left, &base);
+	if (status != 0)
+		return -1;
+
+	if (base.kind != FE_VALUE_ADDRESS) {
+		zc_internal_error(__FILE__, __LINE__, "a complex operand that is not held by its address");
+		return -1;
+	}
+
+	part = fe_type_complex_part(gen->ctx, expr->left->type);
+	part_ir = fe_type_ir(gen->ctx, part);
+	part_size = fe_type_size(gen->ctx, part, &gen->builder.loc);
+
+	/* The real part starts the object; the imaginary part is the second element. */
+	offset = base.offset;
+	align = base.align;
+	if (expr->kind == FE_E_IMAG) {
+		offset = base.offset + (int64_t)part_size;
+		align = reduce_align(base.align, (int64_t)part_size);
+	}
+
+	is_volatile = lvalue_is_volatile(expr->left);
+	set_address(value, base.operand, part_ir, offset, align, is_volatile);
+
+	/* Succeeded: the part. */
 	return 0;
 }
 
