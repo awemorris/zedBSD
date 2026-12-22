@@ -515,7 +515,7 @@ struct fe_type {
 	int param_array_static;		/* C99 [static 3] in a parameter */
 	const struct fe_func_info *func;	/* FUNCTION */
 	struct fe_record *record;	/* STRUCT, UNION, ENUM: shared tag information */
-	unsigned forced_align;		/* __attribute__((aligned)) on a typedef or declaration; 0 none */
+	unsigned forced_align;		/* __attribute__((aligned)) on a typedef: the alignment of the type, which replaces the natural one (lower or higher); 0 none */
 	unsigned bit_width;		/* BITINT, UBITINT: the N of _BitInt(N), 1 to FE_BITINT_MAXWIDTH (2 at least for BITINT); 0 for every other kind */
 	unsigned depth;			/* the levels of derivations and members below this type; 0 for a basic type, an enum and an incomplete record (fe_type_depth reads a struct or union through its record) */
 };
@@ -576,6 +576,12 @@ const struct fe_type *fe_type_basic(struct fe_ctx *ctx, enum fe_type_kind kind);
  * Returns type with the qualifiers quals added.
  */
 const struct fe_type *fe_type_qualified(struct fe_ctx *ctx, const struct fe_type *type, unsigned quals);
+
+/*
+ * Returns type with the alignment align, which the aligned attribute of a
+ * typedef gives: it replaces the alignment of the type, lower or higher.
+ */
+const struct fe_type *fe_type_aligned(struct fe_ctx *ctx, const struct fe_type *type, unsigned align);
 
 /*
  * Returns the type pointer to pointee.
@@ -863,6 +869,14 @@ enum fe_linkage {
 enum fe_scope_kind {
 	FE_SCOPE_FILE, FE_SCOPE_BLOCK, FE_SCOPE_PROTOTYPE
 };
+
+/*
+ * The priorities of constructor and destructor: the default one, which a
+ * function without a priority has too, and the highest of those GCC keeps
+ * for the implementation (0 to 100).
+ */
+#define FE_INIT_PRIORITY_DEFAULT	65535U
+#define FE_INIT_PRIORITY_RESERVED	100U
 
 /*
  * Attributes collected from __attribute__ lists and, in C23, from the

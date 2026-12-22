@@ -70,13 +70,13 @@ static int is_special(const char *name);
 static void define_special(const char *name, char **prerequisites, size_t prerequisite_count);
 static struct target *new_rule_target(const char *name);
 static void add_prerequisites(struct target *target, char **names, size_t count, int order_only);
-static void define_pattern(struct target *holder, const char *pattern, char **prerequisites, size_t count, int double_colon);
+static void define_pattern(struct target *holder, const char *pattern, char **prerequisites, size_t count, char **order_only, size_t order_only_count, int double_colon);
 static int try_pattern_rules(struct target *target);
 static int pattern_stem(const char *pattern, const char *name, char **stem, char **directory);
 static char *apply_stem(const char *pattern, const char *stem, const char *directory);
 static int try_suffix_rules(struct target *target);
 static int use_rule(struct target *target, struct target *rule, const char *prerequisite, const char *stem);
-static void prepend_dependency(struct target *target, struct target *prerequisite);
+static void prepend_dependency(struct target *target, struct target *prerequisite, int order_only);
 static int ought_to_exist(const char *name);
 static int ends_with(const char *name, const char *suffix);
 static struct target *suffix_rule(const char *first, const char *second);
@@ -193,7 +193,7 @@ rule_define(
 		percent = strchr(targets[index], '%');
 		if (percent != NULL) {
 			rule = new_rule_target(targets[index]);
-			define_pattern(rule, targets[index], prerequisites, prerequisite_count, double_colon);
+			define_pattern(rule, targets[index], prerequisites, prerequisite_count, order_only, order_only_count, double_colon);
 			receivers[index] = rule;
 			continue;
 		}
@@ -760,13 +760,18 @@ add_prerequisites(
 	}
 }
 
-/* Adds a pattern rule, whose recipe will go to its holder. */
+/*
+ * Adds a pattern rule, whose recipe will go to its holder.  The
+ * order-only prerequisites are kept after the ordinary ones.
+ */
 static void
 define_pattern(
 	struct target *holder,
 	const char *pattern,
 	char **prerequisites,
 	size_t count,
+	char **order_only,
+	size_t order_only_count,
 	int double_colon)
 {
 	struct pattern_rule *rule;
@@ -776,10 +781,13 @@ define_pattern(
 	rule = make_malloc(sizeof(*rule));
 	memset(rule, 0, sizeof(*rule));
 	rule->target_pattern = make_strdup(pattern);
-	rule->prerequisites = make_malloc((count + 1U) * sizeof(*rule->prerequisites));
+	rule->prerequisites = make_malloc((count + order_only_count + 1U) * sizeof(*rule->prerequisites));
 	for (index = 0; index < count; index++)
 		rule->prerequisites[index] = make_strdup(prerequisites[index]);
+	for (index = 0; index < order_only_count; index++)
+		rule->prerequisites[count + index] = make_strdup(order_only[index]);
 	rule->prerequisite_count = count;
+	rule->order_only_count = order_only_count;
 	rule->holder = holder;
 	rule->terminal = double_colon;
 
@@ -803,10 +811,12 @@ try_pattern_rules(
 	char *stem;
 	char *directory;
 	size_t index;
+	size_t total;
 	int matched;
 	int present;
 	int exists;
 	int usable;
+	int order_only;
 
 	/* Each rule in the order it was read. */
 	for (rule = pattern_rules; rule != NULL; rule = rule->next) {
@@ -817,10 +827,11 @@ try_pattern_rules(
 		if (!matched)
 			continue;
 
-		/* Every prerequisite, named from the stem, must exist or ought to. */
-		names = make_malloc((rule->prerequisite_count + 1U) * sizeof(*names));
+		/* Every prerequisite, order-only ones too, named from the stem, must exist or ought to. */
+		total = rule->prerequisite_count + rule->order_only_count;
+		names = make_malloc((total + 1U) * sizeof(*names));
 		usable = 1;
-		for (index = 0; index < rule->prerequisite_count; index++) {
+		for (index = 0; index < total; index++) {
 			names[index] = apply_stem(rule->prerequisites[index], stem, directory);
 			exists = ought_to_exist(names[index]);
 			if (!exists)
@@ -833,9 +844,10 @@ try_pattern_rules(
 			target->stem = make_malloc(strlen(directory) + strlen(stem) + 1U);
 			strcpy(target->stem, directory);
 			strcat(target->stem, stem);
-			for (index = rule->prerequisite_count; index > 0; index--) {
+			for (index = total; index > 0; index--) {
 				prerequisite = target_enter(names[index - 1U]);
-				prepend_dependency(target, prerequisite);
+				order_only = index > rule->prerequisite_count;
+				prepend_dependency(target, prerequisite, order_only);
 			}
 
 			/* The first of them is $<. */
@@ -844,7 +856,7 @@ try_pattern_rules(
 		}
 
 		/* The names and the stem are done with. */
-		for (index = 0; index < rule->prerequisite_count; index++)
+		for (index = 0; index < total; index++)
 			free(names[index]);
 		free(names);
 		free(stem);
@@ -1022,25 +1034,26 @@ use_rule(
 
 	/* The prerequisite, first among the target's. */
 	source = target_enter(prerequisite);
-	prepend_dependency(target, source);
+	prepend_dependency(target, source, 0);
 	target->implicit_first = source;
 
 	/* Succeeded. */
 	return 1;
 }
 
-/* Puts a prerequisite at the head of a target's list. */
+/* Puts a prerequisite, order-only or not, at the head of a target's list. */
 static void
 prepend_dependency(
 	struct target *target,
-	struct target *prerequisite)
+	struct target *prerequisite,
+	int order_only)
 {
 	struct dependency *dependency;
 
 	/* A new entry before the others; an empty list gets its tail too. */
 	dependency = make_malloc(sizeof(*dependency));
 	dependency->target = prerequisite;
-	dependency->order_only = 0;
+	dependency->order_only = order_only;
 	dependency->wait = 0;
 	dependency->dropped = 0;
 	dependency->next = target->dependencies;

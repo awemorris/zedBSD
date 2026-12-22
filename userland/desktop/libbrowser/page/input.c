@@ -1410,6 +1410,10 @@ page_needs_paint(
 	if (page->painted_canvas != page->canvas_generation)
 		return 1;
 
+	/* Pixels that came to a picture whose size the layout has since. */
+	if (page->painted_images_pixels != page->images_pixels_generation)
+		return 1;
+
 	/* A face whose text started or stopped hiding since. */
 	if (page->painted_fonts_hidden != page->fonts_hidden_generation)
 		return 1;

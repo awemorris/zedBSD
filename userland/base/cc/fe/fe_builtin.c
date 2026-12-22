@@ -1063,7 +1063,7 @@ apply_aligned(
 
 /*
  * Reads the optional priority of constructor or destructor, "( constant )" from 0 to 65535, into the priority of
- * that attribute: has_priority is set and priority holds the number.
+ * that attribute: has_priority is set and priority holds the number.  A priority from 0 to 100 gets a warning.
  */
 static void
 apply_priority(
@@ -1073,6 +1073,7 @@ apply_priority(
 	int *has_priority,
 	unsigned *priority)
 {
+	const struct fe_token *token;
 	uint64_t value;
 	int has_argument;
 	int status;
@@ -1090,6 +1091,13 @@ apply_priority(
 	if (value > 65535U) {
 		zc_error(ctx->diag, loc, "the priority of '%s' is not between 0 and 65535", name);
 		return;
+	}
+
+	/* The priorities 0 to 100 are kept for the implementation, which is warned about as GCC does (-Wprio-ctor-dtor), except in a system header. */
+	if (value <= FE_INIT_PRIORITY_RESERVED) {
+		token = fe_peek(&ctx->lexer, 0);
+		if (token->from_system_header == 0)
+			zc_warning(ctx->diag, loc, "%s priorities from 0 to %u are reserved for the implementation", name, (unsigned)FE_INIT_PRIORITY_RESERVED);
 	}
 
 	*has_priority = 1;
