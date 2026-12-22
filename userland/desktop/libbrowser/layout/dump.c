@@ -24,6 +24,10 @@ static void dump_deep_box(const struct layout_tree *tree, const struct layout_bo
 /* Whether the trees built from now on trace the operations laid on their boxes. */
 static int dump_trace_on;
 
+/* Whether the layout may use threads (layout_parallel_enable), and how many layouts of this thread are made on one thread whatever it may (layout_serial_enter). */
+static int dump_parallel_on;
+static PORTABLE_THREAD_LOCAL int dump_serial_depth;
+
 /* The names of the box kinds, in enum layout_box_kind order. */
 static const char *const dump_kinds[] = {
 	"block",
@@ -87,6 +91,35 @@ layout_trace_enable(
 	portable_atomic_store(&dump_trace_on, on != 0, PORTABLE_RELAXED);
 }
 
+/* Lets the layout use threads, or not (the page's parallel mode sets it). */
+void
+layout_parallel_enable(
+	int on)
+{
+	portable_atomic_store(&dump_parallel_on, on != 0, PORTABLE_RELAXED);
+}
+
+/* Makes the layouts this thread builds from now on be made on one thread, whatever the mode is (until layout_serial_leave). */
+void
+layout_serial_enter(void)
+{
+	dump_serial_depth++;
+}
+
+/* Ends what the last layout_serial_enter began. */
+void
+layout_serial_leave(void)
+{
+	dump_serial_depth--;
+}
+
+/* Tells whether the layouts this thread builds are made on one thread whatever the mode is (threads are not allowed, or the layout is a whole one made for a comparison). */
+int
+layout_serial_forced(void)
+{
+	return dump_serial_depth > 0 || !portable_atomic_load(&dump_parallel_on, PORTABLE_RELAXED);
+}
+
 /*
  * Writes the layout tree as layout_dump does, then what the dump leaves out, one line to a box in tree order
  * (every box, the text and inline ones too): what the flex containers remember of it (whether the record of its
@@ -148,8 +181,13 @@ dump_deep_box(
 	if (memo == NULL) {
 		wb_buffer_append_string(out, " memo -");
 	} else {
-		wb_buffer_printf(out, " memo valid %d pass %lld context %016llx h %d mt %d mb %d measured %d neutral %d", memo->valid,
-		    (long long)(memo->epoch - tree->serial * 4U), (unsigned long long)memo->context, memo->height, memo->margin_top, memo->margin_bottom,
+		/* The pass, counted from the tree's first; a record made in another tree (grafted from it) tells only that. */
+		wb_buffer_printf(out, " memo valid %d", memo->valid);
+		if (memo->epoch / 4U == tree->serial)
+			wb_buffer_printf(out, " pass %lld", (long long)(memo->epoch - tree->serial * 4U));
+		else
+			wb_buffer_append_string(out, " pass other");
+		wb_buffer_printf(out, " context %016llx h %d mt %d mb %d measured %d neutral %d", (unsigned long long)memo->context, memo->height, memo->margin_top, memo->margin_bottom,
 		    memo->measured, memo->neutral);
 		wb_buffer_printf(out, " lead %d stale %d applied %d", memo->lead_valid, memo->stale, memo->applied != NULL);
 		wb_buffer_printf(out, " out %d %d base %d %d %u", memo->out.width, memo->out.height, memo->out.first_baseline,

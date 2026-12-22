@@ -2137,13 +2137,15 @@ page_engine_fresh(
 
 /*
  * Compares two dumps and tells, on standard error, the first line that
- * differs (the two lines, under the names the caller gives them, with the
- * tag), counting it in the counter given; reports whether they differ.
+ * differs (the tag, what was compared and the verb, then the two lines under
+ * the names the caller gives them, colons included), counting it in the
+ * counter given; reports whether they differ.
  */
 static int
 page_verify_compare(
 	const char *tag,
 	const char *what,
+	const char *verb,
 	struct wb_buffer *ours,
 	const char *ours_name,
 	struct wb_buffer *theirs,
@@ -2179,7 +2181,7 @@ page_verify_compare(
 	}
 	if (differs) {
 		(*counter)++;
-		fprintf(stderr, "%s: %s mismatch line=%u\n  %s: %.*s\n  %s: %.*s\n", tag, what, line, ours_name, (int)(a_end - a), a, theirs_name,
+		fprintf(stderr, "%s: %s %s line=%u\n  %s %.*s\n  %s %.*s\n", tag, what, verb, line, ours_name, (int)(a_end - a), a, theirs_name,
 		    (int)(b_end - b), b);
 	}
 	return differs;
@@ -2219,7 +2221,7 @@ page_layout_whole(
 	page->css = fresh;
 	memset(whole, 0, sizeof(*whole));
 	if (serial)
-		page_parallel_serial_enter();
+		layout_serial_enter();
 	css_engine_set_container_lookup(fresh, page_container_size_in, given);
 	error = layout_build(whole, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height,
 	    layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL);
@@ -2235,7 +2237,7 @@ page_layout_whole(
 		*whole = next;
 	}
 	if (serial)
-		page_parallel_serial_leave();
+		layout_serial_leave();
 	css_engine_set_container_lookup(fresh, page_container_size, page);
 	page->css = live;
 	if (error != 0) {
@@ -2295,7 +2297,7 @@ page_layout_parallel_verify(
 		error = layout_dump_deep(&second, &second_dump);
 	differs = 0;
 	if (error == 0)
-		differs = page_verify_compare("layout-parallel", "layout", &first_dump, "mode  ", &second_dump, "serial", &page->cache.parallel_mismatches);
+		differs = page_verify_compare("layout-parallel", "layout", "differs", &first_dump, "mode:  ", &second_dump, "serial:", &page->cache.parallel_differ);
 	wb_buffer_release(&first_dump);
 	wb_buffer_release(&second_dump);
 
@@ -2313,7 +2315,7 @@ page_layout_parallel_verify(
 		if (error == 0)
 			error = paint_dump(&second_list, &second_dump);
 		if (error == 0)
-			differs = page_verify_compare("layout-parallel", "paint", &first_dump, "mode  ", &second_dump, "serial", &page->cache.parallel_mismatches);
+			differs = page_verify_compare("layout-parallel", "paint", "differs", &first_dump, "mode:  ", &second_dump, "serial:", &page->cache.parallel_differ);
 		wb_buffer_release(&first_dump);
 		wb_buffer_release(&second_dump);
 		paint_release(&first_list);
@@ -2376,7 +2378,7 @@ page_layout_verify(
 		css_engine_destroy(fresh);
 		return error;
 	}
-	differs = page_verify_compare("layout-cache", "layout", &our_dump, "cached", &their_dump, "whole ", &page->cache.mismatches);
+	differs = page_verify_compare("layout-cache", "layout", "mismatch", &our_dump, "cached:", &their_dump, "whole: ", &page->cache.mismatches);
 	wb_buffer_release(&our_dump);
 	wb_buffer_release(&their_dump);
 
@@ -2394,7 +2396,7 @@ page_layout_verify(
 		if (error == 0)
 			error = paint_dump(&their_list, &their_dump);
 		if (error == 0)
-			differs = page_verify_compare("layout-cache", "paint", &our_dump, "cached", &their_dump, "whole ", &page->cache.mismatches);
+			differs = page_verify_compare("layout-cache", "paint", "mismatch", &our_dump, "cached:", &their_dump, "whole: ", &page->cache.mismatches);
 		wb_buffer_release(&our_dump);
 		wb_buffer_release(&their_dump);
 		paint_release(&our_list);
@@ -3508,15 +3510,13 @@ page_cache_mode(
 	return (enum page_cache_mode)made;
 }
 
-/* How many layouts of this thread are made on one thread whatever the mode is (page_parallel_serial_enter). */
-static PORTABLE_THREAD_LOCAL int page_parallel_serial_depth;
-
 /*
  * Tells how the layout may use threads for this process: the value of
  * BROWSER_LAYOUT_PARALLEL ("off", "on", "verify", "shuffle" or "serial-copy"),
  * read once; none, and any other value, is off.  The modes that compare
  * (verify, shuffle, serial-copy) and BROWSER_LAYOUT_DEEP=1 (a deep dump) make
- * the trees trace the operations laid on their boxes (layout_trace_enable).
+ * the trees trace the operations laid on their boxes (layout_trace_enable);
+ * any mode but off lets the layout use threads (layout_parallel_enable).
  */
 enum page_parallel_mode
 page_parallel_mode(void)
@@ -3542,6 +3542,7 @@ page_parallel_mode(void)
 		made = PAGE_PARALLEL_SERIAL_COPY;
 	deep = getenv("BROWSER_LAYOUT_DEEP");
 	layout_trace_enable(made >= PAGE_PARALLEL_VERIFY || (deep != NULL && strcmp(deep, "1") == 0));
+	layout_parallel_enable(made != PAGE_PARALLEL_OFF);
 	portable_atomic_store(&mode, made, PORTABLE_RELEASE);
 	return (enum page_parallel_mode)made;
 }
@@ -3557,14 +3558,17 @@ page_parallel_order(
 	uint64_t *seed)
 {
 	static int order = -1;
-	static uint64_t number;
+	static uint64_t kept;
+	uint64_t number;
 	const char *value;
 	char *end;
 	int made;
 
-	/* Read once (a race writes the same values). */
+	/* Read once (a race writes the same values; the seed is stored before the order is, and read after it). */
 	made = portable_atomic_load(&order, PORTABLE_ACQUIRE);
-	if (made < 0) {
+	if (made >= 0) {
+		number = portable_atomic_load(&kept, PORTABLE_RELAXED);
+	} else {
 		made = PAGE_ORDER_FORWARD;
 		number = 0;
 		value = getenv("BROWSER_LAYOUT_PARALLEL_ORDER");
@@ -3579,6 +3583,7 @@ page_parallel_order(
 			else
 				number = 0;
 		}
+		portable_atomic_store(&kept, number, PORTABLE_RELAXED);
 		portable_atomic_store(&order, made, PORTABLE_RELEASE);
 	}
 	if (seed != NULL)
@@ -3594,27 +3599,6 @@ page_parallel_deep(void)
 
 	deep = getenv("BROWSER_LAYOUT_DEEP");
 	return (deep != NULL && strcmp(deep, "1") == 0) || page_parallel_mode() >= PAGE_PARALLEL_VERIFY;
-}
-
-/* Makes the layouts this thread builds from now on be made on one thread, whatever the mode is (until page_parallel_serial_leave). */
-void
-page_parallel_serial_enter(void)
-{
-	page_parallel_serial_depth++;
-}
-
-/* Ends what the last page_parallel_serial_enter began. */
-void
-page_parallel_serial_leave(void)
-{
-	page_parallel_serial_depth--;
-}
-
-/* Tells whether the layouts this thread builds are made on one thread whatever the mode is (the mode is off, or the layout is a whole one made for a comparison). */
-int
-page_parallel_serial_forced(void)
-{
-	return page_parallel_serial_depth > 0 || page_parallel_mode() == PAGE_PARALLEL_OFF;
 }
 
 /* Adds what the page's style engine counted to the page's counts (before the engine goes). */
@@ -3651,13 +3635,13 @@ page_cache_report(
 
 	/* The styles of the engine that is still there too. */
 	page_cache_fold(page);
-	fprintf(stderr, "layout-cache: mode=%s engines=%llu styles=%llu style_hits=%llu invalidated=%llu layouts=%llu roots=%llu grafts=%llu graft_boxes=%llu intrinsic=%llu mismatches=%llu restyles=%llu restyle_hits=%llu gated=%llu parallel_verified=%llu parallel_mismatches=%llu\n",
+	fprintf(stderr, "layout-cache: mode=%s engines=%llu styles=%llu style_hits=%llu invalidated=%llu layouts=%llu roots=%llu grafts=%llu graft_boxes=%llu intrinsic=%llu mismatches=%llu restyles=%llu restyle_hits=%llu gated=%llu parallel_verified=%llu parallel_differ=%llu\n",
 	    names[page_cache_mode()], (unsigned long long)page->cache.engines, (unsigned long long)page->cache.styles,
 	    (unsigned long long)page->cache.style_hits, (unsigned long long)page->cache.invalidated, (unsigned long long)page->cache.layouts,
 	    (unsigned long long)page->cache.roots, (unsigned long long)page->cache.grafts, (unsigned long long)page->cache.graft_boxes,
 	    (unsigned long long)page->cache.intrinsic, (unsigned long long)page->cache.mismatches,
 	    (unsigned long long)page->cache.restyles, (unsigned long long)page->cache.restyle_hits, (unsigned long long)page->cache.gated,
-	    (unsigned long long)page->cache.parallel_verified, (unsigned long long)page->cache.parallel_mismatches);
+	    (unsigned long long)page->cache.parallel_verified, (unsigned long long)page->cache.parallel_differ);
 }
 
 /*

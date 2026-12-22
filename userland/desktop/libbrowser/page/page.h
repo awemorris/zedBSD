@@ -151,7 +151,7 @@ struct page_cache_counts {
 	uint64_t gated;
 	/* The layouts compared with one made on one thread (BROWSER_LAYOUT_PARALLEL=verify), and the differences found. */
 	uint64_t parallel_verified;
-	uint64_t parallel_mismatches;
+	uint64_t parallel_differ;
 };
 
 /*
@@ -684,9 +684,6 @@ enum page_cache_mode page_cache_mode(void);
 enum page_parallel_mode page_parallel_mode(void);
 enum page_parallel_order page_parallel_order(uint64_t *seed);
 int page_parallel_deep(void);
-void page_parallel_serial_enter(void);
-void page_parallel_serial_leave(void);
-int page_parallel_serial_forced(void);
 void page_cache_report(struct page *page);
 void page_cache_fold(struct page *page);
 int page_create(struct page **page, const void *stack_base);

@@ -1018,6 +1018,12 @@ layout_trace_operation(
 int layout_trace_enabled(void);
 void layout_trace_enable(int on);
 
+/* Whether the layout may use threads (dump.c; the page's parallel mode sets it), and the layouts of a thread made on one thread whatever it may (a whole one made for a comparison). */
+void layout_parallel_enable(int on);
+void layout_serial_enter(void);
+void layout_serial_leave(void);
+int layout_serial_forced(void);
+
 /* Gives a copy of a box (made with *clone = *box) a copy of the box's style of its own, and own tracks where the box has them.  0 or ENOMEM. */
 int layout_style_clone(struct layout_tree *tree, struct layout_box *clone, const struct layout_box *box);
 
