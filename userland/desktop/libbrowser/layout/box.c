@@ -1101,8 +1101,6 @@ layout_font_of(
 	struct text_font *font)
 {
 	int monospace;
-	int found;
-	int index;
 
 	/* The monospace family uses the monospace face. */
 	monospace = 0;
@@ -1111,14 +1109,10 @@ layout_font_of(
 	text_select_font(tree->text, monospace, style->font_size, style->font_weight, font);
 	layout_font_language(style, font);
 
-	/* The first family of the list the page's web fonts have takes its place. */
+	/* The families of the list the page's web fonts have draw before it, in the list's order. */
 	if (tree->text->family_count == 0)
 		return;
-	for (index = 0; index < style->family_count; index++) {
-		found = text_select_family(tree->text, tree->font_scope, style->families[index], style->font_weight, style->font_italic, font);
-		if (found)
-			return;
-	}
+	(void)text_select_families(tree->text, tree->font_scope, (const void *const *)style->families, (size_t)style->family_count, style->font_weight, style->font_italic, font);
 }
 
 /*

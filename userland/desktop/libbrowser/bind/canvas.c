@@ -2428,24 +2428,24 @@ canvas_text_font(
 	uint32_t scope,
 	struct text_font *font)
 {
-	struct vm_string *family;
+	const void *families[CANVAS_FAMILIES_MAX];
+	size_t count;
 	size_t index;
-	int found;
 
 	/* The default face of the generic family. */
 	text_select_font(system, state->font.monospace, state->font.size, state->font.weight, font);
 
-	/* A web font of one of the named families takes its place. */
+	/* The web fonts of the named families draw before it, in the list's order. */
 	if (system->family_count == 0)
 		return 0;
-	for (index = 0; index < state->font.family_count; index++) {
-		family = vm_atom_from_units(realm->heap, state->font.family[index], state->font.family_length[index]);
-		if (family == NULL)
+	count = 0;
+	for (index = 0; index < state->font.family_count && count < CANVAS_FAMILIES_MAX; index++) {
+		families[count] = vm_atom_from_units(realm->heap, state->font.family[index], state->font.family_length[index]);
+		if (families[count] == NULL)
 			return ENOMEM;
-		found = text_select_family(system, scope, family, state->font.weight, state->font.italic, font);
-		if (found)
-			return 0;
+		count++;
 	}
+	(void)text_select_families(system, scope, families, count, state->font.weight, state->font.italic, font);
 	return 0;
 }
 
