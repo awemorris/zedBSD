@@ -75,6 +75,13 @@ static unsigned touch_direction(double dx, double dy);
 static uint32_t touch_first_contact(const struct shell_touch *touch);
 static void touch_cancel_fingers(struct shell_touch *touch);
 static void touch_drop_waiting(struct shell_touch *touch);
+static void touch_lift_drop(struct shell_touch *touch);
+static void touch_lift_carry(struct shell_touch *touch, uint64_t now);
+static void touch_question_close(struct shell_touch *touch);
+static void touch_pad_hold(struct shell_touch *touch, double dx, double dy, uint64_t time);
+static void touch_pad_replay(struct shell_touch *touch, uint64_t now);
+static void touch_pad_carry(struct shell_touch *touch, uint64_t now);
+static void touch_pad_drop(struct shell_touch *touch);
 
 /*
  * Makes the gestures and the scroller.
@@ -239,6 +246,10 @@ shell_touch_event(
 		/* The first finger presses the scroller (catching a glide), and its place is a long press's. */
 		first = (touch->followed == 0U);
 		if (first) {
+			if (touch->lifted)
+				touch_lift_drop(touch);
+			if (touch->pad_lifted)
+				touch_pad_drop(touch);
 			touch->held = 0;
 			touch->press_x = event->x;
 			touch->press_y = event->y;
@@ -280,6 +291,13 @@ shell_touch_event(
 		}
 		break;
 	case SHELL_TOUCH_UP:
+		/* The last finger of a drag that waits for an answer: where the drag had come to is kept. */
+		if (touch->owner == SHELL_TOUCH_OWNER_WAITING && touch->followed == 1U &&
+		    kl_gesture_drag_offset(touch->gesture, event->arrival, &touch->lift_x, &touch->lift_y) != 0) {
+			touch->lift_x = 0.0;
+			touch->lift_y = 0.0;
+		}
+
 		/* The gestures hear the lift. */
 		error = kl_gesture_up(touch->gesture, event->id, time);
 		if (error == 0 && touch->followed > 0U)
@@ -290,7 +308,10 @@ shell_touch_event(
 		if (finger != NULL) {
 			touch_page(touch, SHELL_TOUCH_PAGE_UP, finger->contact, 0, finger->x, finger->y);
 			touch->last_contact = finger->contact;
-			finger->used = 0;
+			if (touch->owner == SHELL_TOUCH_OWNER_WAITING)
+				finger->lifted = 1;
+			else
+				finger->used = 0;
 		}
 
 		/* The last finger of a long press that did not move: a click of the secondary button where it pressed. */
@@ -316,6 +337,7 @@ shell_touch_event(
 		kl_gesture_cancel(touch->gesture);
 		touch->followed = 0;
 		touch->held = 0;
+		touch->lifted = 0;
 		touch_drop_waiting(touch);
 		touch_cancel_fingers(touch);
 		printf("ZBROWSER TOUCH cancel\n");
@@ -383,8 +405,8 @@ touch_tick_fingers(
 		touch_judge(touch, now);
 
 	/* A touch pad's question the view did not answer in time: the page's scroll. */
-	if (touch->pad_waiting)
-		(void)touch_target_ready(touch, now);
+	if (touch->pad_waiting && touch_target_ready(touch, now) && touch->pad_lifted)
+		touch_pad_carry(touch, now);
 
 	/* A drag that moved the page for the time being while the view's answer was out: the question closes when the answer is too late or the drag is over. */
 	if (touch->guessed)
@@ -400,7 +422,9 @@ touch_tick_fingers(
 	/* Nothing to do while nothing is touched or moving. */
 	if (!touch->pressed &&
 	    !touch->moving &&
-	    touch->followed == 0U)
+	    touch->followed == 0U &&
+	    !touch->lifted &&
+	    !touch->pad_lifted)
 		return -1;
 
 	/* A drag moves the scroller with the fingers, resampled for the frame. */
@@ -434,6 +458,8 @@ touch_tick_fingers(
 	if (animating ||
 	    holding ||
 	    touch->followed > 0U ||
+	    touch->lifted ||
+	    touch->pad_lifted ||
 	    touch->target == SHELL_TOUCH_TARGET_ASKING)
 		return TOUCH_TICK_MS;
 
@@ -761,6 +787,12 @@ touch_gestures(
 					printf("ZBROWSER KINETIC fling source=touch vy=%.0f\n", gesture.vy);
 				fflush(stdout);
 				touch->pressed = 0;
+			} else if (touch->owner == SHELL_TOUCH_OWNER_WAITING) {
+				touch->lifted = 1;
+				touch->lift_vx = gesture.vx;
+				touch->lift_vy = gesture.vy;
+				printf("ZBROWSER TOUCH lift-wait vy=%.0f dy=%.0f\n", gesture.vy, touch->lift_y);
+				fflush(stdout);
 			}
 
 			/* The drag is over. */
@@ -787,7 +819,7 @@ touch_gestures(
 	}
 
 	/* The touch is over with its last finger. */
-	if (touch->followed == 0U) {
+	if (touch->followed == 0U && !touch->lifted) {
 		touch_drop_waiting(touch);
 		touch->owner = SHELL_TOUCH_OWNER_NONE;
 		memset(touch->fingers, 0, sizeof(touch->fingers));
@@ -804,7 +836,7 @@ touch_finger_find(
 
 	/* The finger of that id. */
 	for (index = 0; index < SHELL_TOUCH_FINGERS; index++) {
-		if (touch->fingers[index].used && touch->fingers[index].id == id)
+		if (touch->fingers[index].used && !touch->fingers[index].lifted && touch->fingers[index].id == id)
 			return &touch->fingers[index];
 	}
 
@@ -942,10 +974,13 @@ touch_cancel_fingers(
 	for (index = 0; index < SHELL_TOUCH_FINGERS; index++) {
 		if (!touch->fingers[index].used)
 			continue;
-		touch_page(touch, SHELL_TOUCH_PAGE_CANCEL, touch->fingers[index].contact, 0, touch->fingers[index].x, touch->fingers[index].y);
-		printf("ZBROWSER TOUCH page-cancel contact=%u\n", (unsigned)touch->fingers[index].contact);
-		fflush(stdout);
+		if (!touch->fingers[index].lifted) {
+			touch_page(touch, SHELL_TOUCH_PAGE_CANCEL, touch->fingers[index].contact, 0, touch->fingers[index].x, touch->fingers[index].y);
+			printf("ZBROWSER TOUCH page-cancel contact=%u\n", (unsigned)touch->fingers[index].contact);
+			fflush(stdout);
+		}
 		touch->fingers[index].used = 0;
+		touch->fingers[index].lifted = 0;
 	}
 
 	/* Nobody has the fingers any more. */
@@ -965,12 +1000,55 @@ touch_drop_waiting(
 		return;
 	printf("ZBROWSER TOUCH target=page gesture=%u lifted\n", (unsigned)touch->scroll_gesture);
 	fflush(stdout);
+	touch_question_close(touch);
+}
+
+/* Closes the gesture's question as the page's scroll: the view is told it ended once it was asked; a question not given yet is dropped. */
+static void
+touch_question_close(
+	struct shell_touch *touch)
+{
 	if (touch->asked)
 		touch->asked = 0;
 	else
 		touch->ended = touch->scroll_gesture;
 	touch->target = SHELL_TOUCH_TARGET_PAGE;
 	touch->scroll_gesture = 0U;
+	touch->guessed = 0;
+}
+
+/* A drag whose fingers lifted while it waited is given up (another touch began, or the fingers were taken): it moved nothing. */
+static void
+touch_lift_drop(
+	struct shell_touch *touch)
+{
+	touch->lifted = 0;
+	if (touch->target == SHELL_TOUCH_TARGET_INNER)
+		touch_leave_inner(touch);
+	else
+		touch_drop_waiting(touch);
+	touch->owner = SHELL_TOUCH_OWNER_NONE;
+	memset(touch->fingers, 0, sizeof(touch->fingers));
+}
+
+/* A drag whose fingers lifted while it waited has its answer: it moves as far as they had, and the content flies on at their velocity. */
+static void
+touch_lift_carry(
+	struct shell_touch *touch,
+	uint64_t now)
+{
+	int flung;
+
+	touch->lifted = 0;
+	kl_scroller_drag(touch->scroller, touch->lift_x - touch->base_x, touch->lift_y - touch->base_y);
+	flung = kl_scroller_release(touch->scroller, now, touch->lift_vx, touch->lift_vy);
+	printf("ZBROWSER TOUCH release vy=%.0f scroll=%.0f lifted\n", touch->lift_vy, touch->scroll);
+	if (flung)
+		printf("ZBROWSER KINETIC fling source=touch vy=%.0f\n", touch->lift_vy);
+	fflush(stdout);
+	touch->pressed = 0;
+	touch->dragging = 0;
+	touch->owner = SHELL_TOUCH_OWNER_NONE;
 }
 
 /* Which way the page scrolls for a drag of the fingers by (dx, dy): a bit of SHELL_TOUCH_PAN_* (the fingers up scroll it down). */
@@ -1144,6 +1222,10 @@ touch_to_scroll(
 		touch->guess_base_x = touch->base_x;
 		touch->guess_base_y = touch->base_y;
 	}
+
+	/* Fingers that lifted while the drag waited: it is carried out now. */
+	if (touch->lifted)
+		touch_lift_carry(touch, now);
 }
 
 /* The page has the fingers: the scroller is let go still and does nothing more with them. */
@@ -1164,12 +1246,10 @@ touch_to_page(
 	fflush(stdout);
 
 	/* The view's answer is not needed. */
-	if (touch->target == SHELL_TOUCH_TARGET_ASKING) {
-		touch->target = SHELL_TOUCH_TARGET_PAGE;
-		touch->ended = touch->scroll_gesture;
-		touch->scroll_gesture = 0U;
-		touch->guessed = 0;
-	}
+	if (touch->target == SHELL_TOUCH_TARGET_ASKING)
+		touch_question_close(touch);
+	else if (touch->target == SHELL_TOUCH_TARGET_INNER)
+		touch_leave_inner(touch);
 
 	/* The scroller rests where the page is. */
 	touch->owner = SHELL_TOUCH_OWNER_PAGE;
@@ -1177,6 +1257,13 @@ touch_to_page(
 		kl_scroller_release(touch->scroller, now, 0.0, 0.0);
 	touch->pressed = 0;
 	touch->dragging = 0;
+
+	/* Fingers that lifted while the drag waited: the touch is over. */
+	if (touch->lifted) {
+		touch->lifted = 0;
+		touch->owner = SHELL_TOUCH_OWNER_NONE;
+		memset(touch->fingers, 0, sizeof(touch->fingers));
+	}
 }
 
 /*
@@ -1201,6 +1288,10 @@ touch_pad(
 	if (touch->followed > 0U || touch->scroller == NULL)
 		return;
 
+	/* A gesture that lifted while it waited moved nothing: this one begins anew. */
+	if (touch->pad_lifted)
+		touch_pad_drop(touch);
+
 	/*
 	 * The first move with nothing gliding begins a gesture: the view is asked which scroller it moves, and the moves
 	 * wait for the answer (they are dropped meanwhile); then the scroller starts from that one's scroll.
@@ -1213,24 +1304,22 @@ touch_pad(
 		if (!touch->pad_waiting) {
 			touch_ask(touch, 1, 0.0f, 0.0f, (double)event->x, (double)event->y, event->arrival);
 			touch->pad_waiting = 1;
-			touch->pad_x = (double)event->x;
-			touch->pad_y = (double)event->y;
+			touch->pad_held = 0U;
+			touch_pad_hold(touch, (double)event->x, (double)event->y, time);
 			return;
 		}
 		if (!touch_target_ready(touch, event->arrival)) {
-			touch->pad_x += (double)event->x;
-			touch->pad_y += (double)event->y;
+			touch_pad_hold(touch, (double)event->x, (double)event->y, time);
 			return;
 		}
 		touch_pad_answered(touch);
+		touch_pad_replay(touch, event->arrival);
 	}
 
 	/* The scroller follows the fingers and owns the scroll until it rests. */
-	moved_x = (double)event->x + touch->pad_x;
-	moved_y = (double)event->y + touch->pad_y;
+	moved_x = (double)event->x;
+	moved_y = (double)event->y;
 	caught = kl_scroller_axis(touch->scroller, moved_x, moved_y, time, event->arrival);
-	touch->pad_x = 0.0;
-	touch->pad_y = 0.0;
 	touch->moving = 1;
 	touch->pad_down = (touch->target == SHELL_TOUCH_TARGET_PAGE || touch->guessed);
 
@@ -1274,27 +1363,17 @@ touch_pad_stop(
 
 	/* Fingers lifted before the view answered moved nothing: their gesture is over. */
 	if (touch->pad_waiting && touch->target == SHELL_TOUCH_TARGET_ASKING && !touch->guessed) {
-		touch->pad_waiting = 0;
-		touch->pad_x = 0.0;
-		touch->pad_y = 0.0;
-		touch->target = SHELL_TOUCH_TARGET_PAGE;
-		touch->ended = touch->scroll_gesture;
-		touch->scroll_gesture = 0U;
-		touch->guessed = 0;
+		touch->pad_lifted = 1;
+		touch->pad_stop_us = time;
+		printf("ZBROWSER TOUCH pad-lift-wait moves=%u\n", touch->pad_held);
+		fflush(stdout);
 		return;
 	}
 
 	/* The view answered but the next move did not come: what they moved meanwhile goes to the scroller first. */
 	if (touch->pad_waiting) {
 		touch_pad_answered(touch);
-		(void)kl_scroller_axis(touch->scroller, touch->pad_x, touch->pad_y, time, event->arrival);
-		if (touch->guessed) {
-			touch->guess_pad_x += touch->pad_x;
-			touch->guess_pad_y += touch->pad_y;
-		}
-		touch->pad_x = 0.0;
-		touch->pad_y = 0.0;
-		touch->moving = 1;
+		touch_pad_replay(touch, event->arrival);
 	}
 
 	/* The scroller throws the page the fingers held. */
@@ -1303,6 +1382,80 @@ touch_pad_stop(
 		printf("ZBROWSER KINETIC fling source=finger vy=%.0f\n", vy);
 		fflush(stdout);
 	}
+}
+
+/* Keeps a touch pad's move made while the view is asked, with its time (a full list adds it to the last). */
+static void
+touch_pad_hold(
+	struct shell_touch *touch,
+	double dx,
+	double dy,
+	uint64_t time)
+{
+	if (touch->pad_held >= SHELL_TOUCH_PAD_HELD) {
+		touch->pad_held_dx[SHELL_TOUCH_PAD_HELD - 1U] += dx;
+		touch->pad_held_dy[SHELL_TOUCH_PAD_HELD - 1U] += dy;
+		touch->pad_held_us[SHELL_TOUCH_PAD_HELD - 1U] = time;
+		return;
+	}
+	touch->pad_held_dx[touch->pad_held] = dx;
+	touch->pad_held_dy[touch->pad_held] = dy;
+	touch->pad_held_us[touch->pad_held] = time;
+	touch->pad_held++;
+}
+
+/* Gives the scroller the touch pad's moves kept while the view was asked, each at its time (for the velocity). */
+static void
+touch_pad_replay(
+	struct shell_touch *touch,
+	uint64_t now)
+{
+	unsigned index;
+
+	for (index = 0; index < touch->pad_held; index++) {
+		(void)kl_scroller_axis(touch->scroller, touch->pad_held_dx[index], touch->pad_held_dy[index], touch->pad_held_us[index], now);
+		if (touch->guessed) {
+			touch->guess_pad_x += touch->pad_held_dx[index];
+			touch->guess_pad_y += touch->pad_held_dy[index];
+		}
+		touch->moving = 1;
+	}
+	touch->pad_held = 0U;
+}
+
+/* A touch pad's gesture that lifted while it waited has its answer: its moves go to the scroller, and the content flies on. */
+static void
+touch_pad_carry(
+	struct shell_touch *touch,
+	uint64_t now)
+{
+	double vx;
+	double vy;
+	int flung;
+
+	touch->pad_lifted = 0;
+	touch_pad_answered(touch);
+	touch_pad_replay(touch, now);
+	touch->pad_down = 0;
+	flung = kl_scroller_axis_stop(touch->scroller, touch->pad_stop_us, now, &vx, &vy);
+	printf("ZBROWSER TOUCH pad-carry vy=%.0f\n", vy);
+	if (flung)
+		printf("ZBROWSER KINETIC fling source=finger vy=%.0f\n", vy);
+	fflush(stdout);
+}
+
+/* A touch pad's gesture that lifted while it waited is given up (another began): it moved nothing. */
+static void
+touch_pad_drop(
+	struct shell_touch *touch)
+{
+	touch->pad_lifted = 0;
+	touch->pad_waiting = 0;
+	touch->pad_held = 0U;
+	if (touch->target == SHELL_TOUCH_TARGET_INNER)
+		touch_leave_inner(touch);
+	else if (touch->target == SHELL_TOUCH_TARGET_ASKING && !touch->guessed)
+		touch_question_close(touch);
 }
 
 /*
@@ -1462,6 +1615,10 @@ touch_ask(
 	double dy,
 	uint64_t now)
 {
+	if (touch->lifted)
+		touch_lift_drop(touch);
+	if (touch->pad_lifted)
+		touch_pad_drop(touch);
 	if (touch->target == SHELL_TOUCH_TARGET_INNER)
 		touch_leave_inner(touch);
 	else if (touch->scroll_gesture != 0U)

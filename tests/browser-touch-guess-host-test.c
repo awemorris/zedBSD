@@ -14,8 +14,10 @@
  * answer naming an inner scroller within that puts the page's scroll back to
  * where it was when the page began to move and gives the inner scroller the
  * whole drag; an answer naming the page changes nothing; an answer of an inner
- * scroller after the drag is over, or after the 150 ms, leaves the page as it
- * was moved.  The expected numbers are worked out from the design (the drag's
+ * scroller after the 150 ms leaves the page as it was moved.  A drag whose
+ * fingers lifted before the answer is kept: when the answer comes (or the 48 ms
+ * pass) it moves as far as it had and flies on at the speed it was lifted with;
+ * another touch that begins first gives it up.  The expected numbers are worked out from the design (the drag's
  * distance is the sum of the fingers' steps, the page's scroll after a take back
  * is the one it had), not read from the code's output.
  *
@@ -365,9 +367,73 @@ test_finger_too_late(void)
 	env_close(&env);
 }
 
-/* (g) The finger lifts before the guess: the question closes at the lift, and the inner answer after it moves nothing, not even at a tap. */
+/* (g) The finger lifts before the guess, the inner answer comes after: the drag and its fling go to the inner scroller, the page stays, a tap later moves nothing. */
 static void
 test_finger_lift_before_guess(void)
+{
+	struct env env;
+	float y;
+	int index;
+	double inner;
+
+	env_open(&env, NEVER, SHELL_TOUCH_ANSWER_INNER);
+	env.scroll = 1000.0;
+	finger_down(&env, &y);
+	for (index = 0; index < 8 && env.asked == 0U; index++)
+		finger_drag(&env, 1, 20.0f, &y);
+	finger_drag(&env, 1, 20.0f, &y);
+	CHECK(env.asked != 0U && !env.touch.guessed, "no question open before the guess");
+	feed(&env, SHELL_TOUCH_UP, 1, 0.0f, 0.0f);
+	round_once(&env);
+	CHECK(env.touch.target == SHELL_TOUCH_TARGET_ASKING && env.touch.lifted, "the lifted drag was not kept");
+	CHECK(env.ended == 0U, "the view was told the gesture ended");
+	shell_touch_target(&env.touch, env.asked, SHELL_TOUCH_ANSWER_INNER, 0.0, 0.0, 0.0, 0.0, 0.0, INNER_HIGH, 300.0, 300.0);
+	for (index = 0; index < 120; index++)
+		round_once(&env);
+	CHECK(printed(&env, "lifted"), "no lifted release");
+	CHECK(env.inner > 40.0, "the inner scroller got only %.1f", env.inner);
+	CHECK(fabs(env.scroll - 1000.0) < 0.5, "the page moved to %.1f", env.scroll);
+	CHECK(env.touch.target == SHELL_TOUCH_TARGET_PAGE && env.ended >= 1U, "the inner gesture did not end at rest");
+	inner = env.inner;
+	feed(&env, SHELL_TOUCH_DOWN, 2, 100.0f, 600.0f);
+	round_once(&env);
+	feed(&env, SHELL_TOUCH_UP, 2, 0.0f, 0.0f);
+	for (index = 0; index < 10; index++)
+		round_once(&env);
+	CHECK(env.inner == inner, "the tap moved the inner scroller by %.1f", env.inner - inner);
+	CHECK(fabs(env.scroll - 1000.0) < 0.5, "the tap moved the page to %.1f", env.scroll);
+	env_close(&env);
+}
+
+/* (g2) The finger lifts before the guess and nothing answers: at 48 ms the page moves by the drag and flies on. */
+static void
+test_finger_lift_no_answer(void)
+{
+	struct env env;
+	float y;
+	int index;
+
+	env_open(&env, NEVER, SHELL_TOUCH_ANSWER_PAGE);
+	env.scroll = 1000.0;
+	finger_down(&env, &y);
+	for (index = 0; index < 8 && env.asked == 0U; index++)
+		finger_drag(&env, 1, 20.0f, &y);
+	finger_drag(&env, 1, 20.0f, &y);
+	feed(&env, SHELL_TOUCH_UP, 1, 0.0f, 0.0f);
+	round_once(&env);
+	for (index = 0; index < 200; index++)
+		round_once(&env);
+	CHECK(printed(&env, "target=guess"), "no guess");
+	CHECK(printed(&env, "KINETIC fling"), "no fling");
+	CHECK(env.scroll > 1100.0, "the page went only to %.1f", env.scroll);
+	CHECK(env.touch.target == SHELL_TOUCH_TARGET_PAGE && !env.touch.lifted && env.touch.owner == SHELL_TOUCH_OWNER_NONE, "not over");
+	CHECK(env.ended >= 1U, "the view was not told the gesture ended");
+	env_close(&env);
+}
+
+/* (g3) The finger lifts before the guess, the inner answer comes in the same round as the next finger: nothing jumps. */
+static void
+test_finger_lift_answer_then_down(void)
 {
 	struct env env;
 	float y;
@@ -377,14 +443,10 @@ test_finger_lift_before_guess(void)
 	env.scroll = 1000.0;
 	finger_down(&env, &y);
 	for (index = 0; index < 8 && env.asked == 0U; index++)
-		finger_drag(&env, 1, 10.0f, &y);
-	CHECK(env.asked != 0U && !env.touch.guessed, "no question open before the guess");
+		finger_drag(&env, 1, 20.0f, &y);
 	feed(&env, SHELL_TOUCH_UP, 1, 0.0f, 0.0f);
 	round_once(&env);
-	CHECK(env.touch.target == SHELL_TOUCH_TARGET_PAGE && shell_touch_asking(&env.touch) == 0U, "the question is open after the lift");
-	CHECK(env.ended == 1U && env.ended_gesture == env.asked, "the view was not told the gesture ended");
 	shell_touch_target(&env.touch, env.asked, SHELL_TOUCH_ANSWER_INNER, 0.0, 0.0, 0.0, 0.0, 0.0, INNER_HIGH, 300.0, 300.0);
-	CHECK(env.touch.target == SHELL_TOUCH_TARGET_PAGE, "the answer after the lift was taken");
 	feed(&env, SHELL_TOUCH_DOWN, 2, 100.0f, 600.0f);
 	round_once(&env);
 	feed(&env, SHELL_TOUCH_UP, 2, 0.0f, 0.0f);
@@ -392,6 +454,7 @@ test_finger_lift_before_guess(void)
 		round_once(&env);
 	CHECK(env.inner == 0.0, "the inner scroller got %.1f", env.inner);
 	CHECK(fabs(env.scroll - 1000.0) < 0.5, "the page moved to %.1f", env.scroll);
+	CHECK(env.touch.target == SHELL_TOUCH_TARGET_PAGE, "target %d", env.touch.target);
 	env_close(&env);
 }
 
@@ -469,6 +532,59 @@ test_pad_inner(void)
 	env_close(&env);
 }
 
+/* (e3) The pad lifts before the guess: at 48 ms its moves go to the page and it flies on. */
+static void
+test_pad_lift_no_answer(void)
+{
+	struct env env;
+	double sum;
+	int index;
+
+	env_open(&env, NEVER, SHELL_TOUCH_ANSWER_PAGE);
+	sum = pad_moves(&env, 3, 30.0f);
+	memset(&env.input, 0, sizeof(env.input));
+	env.input.type = SHELL_TOUCH_PAD_STOP;
+	env.input.time = (uint32_t)(now_us / 1000U);
+	env.input.arrival = now_us;
+	round_once(&env);
+	CHECK(env.scroll == 0.0, "moved at the lift: %.1f", env.scroll);
+	for (index = 0; index < 200; index++)
+		round_once(&env);
+	CHECK(printed(&env, "pad-carry"), "no carry");
+	CHECK(printed(&env, "KINETIC fling"), "no fling");
+	CHECK(env.scroll > sum + 10.0, "the page went only to %.1f of %.1f", env.scroll, sum);
+	CHECK(!env.touch.pad_lifted && !env.touch.pad_waiting && env.touch.target == SHELL_TOUCH_TARGET_PAGE, "not over");
+	env_close(&env);
+}
+
+/* (e4) The pad lifts in the round it was asked: the question is not given and nothing ends before it begins. */
+static void
+test_pad_same_round(void)
+{
+	struct env env;
+	struct shell_touch_question question;
+	struct shell_touch_event event;
+
+	env_open(&env, NEVER, SHELL_TOUCH_ANSWER_PAGE);
+	shell_touch_layout(&env.touch, 1, 0.0, DOCUMENT, VIEW, 0);
+	memset(&event, 0, sizeof(event));
+	event.type = SHELL_TOUCH_PAD;
+	event.y = 30.0f;
+	event.time = (uint32_t)(now_us / 1000U);
+	event.arrival = now_us;
+	shell_touch_event(&env.touch, &event);
+	now_us += 8000;
+	event.time = (uint32_t)(now_us / 1000U);
+	event.arrival = now_us;
+	shell_touch_event(&env.touch, &event);
+	event.type = SHELL_TOUCH_PAD_STOP;
+	shell_touch_event(&env.touch, &event);
+	(void)shell_touch_tick(&env.touch, now_us);
+	CHECK(shell_touch_ended(&env.touch) == 0U, "an end before the question");
+	CHECK(shell_touch_question(&env.touch, &question) == 1, "no question");
+	env_close(&env);
+}
+
 int
 main(void)
 {
@@ -478,8 +594,12 @@ main(void)
 	test_finger_after_lift();
 	test_finger_too_late();
 	test_finger_lift_before_guess();
+	test_finger_lift_no_answer();
+	test_finger_lift_answer_then_down();
 	test_pad_no_answer();
 	test_pad_inner();
+	test_pad_lift_no_answer();
+	test_pad_same_round();
 	if (failures != 0) {
 		printf("FAIL (%d)\n", failures);
 		return 1;

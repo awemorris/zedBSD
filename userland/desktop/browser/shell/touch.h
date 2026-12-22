@@ -162,6 +162,9 @@ struct shell_touch_question {
 #define SHELL_TOUCH_FINGERS	10U
 #define SHELL_TOUCH_PAGES	64U
 
+/* How many touch pad moves are kept, at most, while the view is asked which scroller they move. */
+#define SHELL_TOUCH_PAD_HELD	16U
+
 /*
  * How long the page's answer is waited for after the finger went down, in microseconds (for the wheel, and for the touch-action's answer); for
  * the view's answer of which scroller a drag moves, how long after the question the page's scroll that was moved meanwhile may still be taken
@@ -215,6 +218,8 @@ struct shell_touch_page {
  * (not 0, and not used again soon: wl_touch's ids are), and the page's
  * answer for it (what its touch-action allows, SHELL_TOUCH_PAN_* and the
  * rest) once there is one, and where it was last (surface pixels).
+ * lifted says the finger has lifted (the page was told) and is kept until the
+ * drag it was in has its answer.
  */
 struct shell_touch_finger {
 	int used;
@@ -224,6 +229,7 @@ struct shell_touch_finger {
 	unsigned actions;
 	float x;
 	float y;
+	int lifted;
 };
 
 /*
@@ -293,6 +299,11 @@ struct shell_touch {
 	uint32_t last_contact;
 	int wait_page;
 	struct shell_touch_finger fingers[SHELL_TOUCH_FINGERS];
+	int lifted;
+	double lift_x;
+	double lift_y;
+	double lift_vx;
+	double lift_vy;
 
 	/*
 	 * The scroller the gesture moves (SHELL_TOUCH_TARGET_*) and its number
@@ -303,7 +314,10 @@ struct shell_touch {
 	 * inner_bounds says the scroller holds the inner one's bounds, and
 	 * inner_gesture is the gesture of the inner scroller whose distance is
 	 * not taken yet (it stays after the gesture is over, until the view gets it).
-	 * pad_x and pad_y hold the pad moves dropped while the view was asked, for the first move after the answer.
+	 * pad_held moves of the touch pad (pad_held_dx, pad_held_dy and the time of each, pad_held_us) are kept while the view is asked, to go to
+	 * the scroller after the answer.  pad_lifted says the pad's fingers lifted (at pad_stop_us) before the answer: the gesture is carried
+	 * out when it comes.  lifted says the same of a finger drag that waited (lift_x and lift_y are how far it had moved, lift_vx and
+	 * lift_vy its velocity); its fingers stay (lifted) until then.
 	 * pad_down says the touch pad's fingers move the page's scroll and have not lifted (a scroll taken over
 	 * under them is the same gesture).
 	 */
@@ -313,8 +327,12 @@ struct shell_touch {
 	int asked;
 	int pad_waiting;
 	int pad_down;
-	double pad_x;
-	double pad_y;
+	int pad_lifted;
+	uint64_t pad_stop_us;
+	unsigned pad_held;
+	double pad_held_dx[SHELL_TOUCH_PAD_HELD];
+	double pad_held_dy[SHELL_TOUCH_PAD_HELD];
+	uint64_t pad_held_us[SHELL_TOUCH_PAD_HELD];
 	struct shell_touch_question question;
 
 	/*
