@@ -358,6 +358,8 @@ static const struct values_name values_names[] = {
 	{ "break-before", CSS_PROP_BREAK_BEFORE },
 	{ "break-after", CSS_PROP_BREAK_AFTER },
 	{ "break-inside", CSS_PROP_BREAK_INSIDE },
+	{ "orphans", CSS_PROP_ORPHANS },
+	{ "widows", CSS_PROP_WIDOWS },
 	{ "page-break-before", CSS_PROP_BREAK_BEFORE },
 	{ "page-break-after", CSS_PROP_BREAK_AFTER },
 	{ "page-break-inside", CSS_PROP_BREAK_INSIDE },
@@ -3202,7 +3204,8 @@ values_single(
 	 */
 	if ((property == CSS_PROP_Z_INDEX || property == CSS_PROP_ORDER || property == CSS_PROP_COLUMN_COUNT ||
 	     property == CSS_PROP_FONT_WEIGHT || property == CSS_PROP_FLEX_GROW || property == CSS_PROP_FLEX_SHRINK ||
-	     property == CSS_PROP_STROKE_MITERLIMIT || property == CSS_PROP_SHAPE_IMAGE_THRESHOLD) &&
+	     property == CSS_PROP_STROKE_MITERLIMIT || property == CSS_PROP_SHAPE_IMAGE_THRESHOLD ||
+	     property == CSS_PROP_ORPHANS || property == CSS_PROP_WIDOWS) &&
 	    count > 1 && tokens[0].type == CSS_TOKEN_FUNCTION) {
 		if (values_fixed_calc(tokens, count, &fixed) != 0)
 			return EINVAL;
@@ -3210,9 +3213,10 @@ values_single(
 			fixed.value /= 100.0f;
 		else if (fixed.type != VALUES_FIXED_NUMBER)
 			return EINVAL;
-		if (property == CSS_PROP_Z_INDEX || property == CSS_PROP_ORDER || property == CSS_PROP_COLUMN_COUNT)
+		if (property == CSS_PROP_Z_INDEX || property == CSS_PROP_ORDER || property == CSS_PROP_COLUMN_COUNT ||
+		    property == CSS_PROP_ORPHANS || property == CSS_PROP_WIDOWS)
 			fixed.value = floorf(fixed.value + 0.5f);
-		if (property == CSS_PROP_COLUMN_COUNT && fixed.value < 1.0f)
+		if ((property == CSS_PROP_COLUMN_COUNT || property == CSS_PROP_ORPHANS || property == CSS_PROP_WIDOWS) && fixed.value < 1.0f)
 			fixed.value = 1.0f;
 		if (property == CSS_PROP_FONT_WEIGHT)
 			fixed.value = fixed.value < 1.0f ? 1.0f : fixed.value > 1000.0f ? 1000.0f : fixed.value;
@@ -4437,6 +4441,15 @@ values_single(
 		if (tokens[0].type != CSS_TOKEN_NUMBER || !tokens[0].integer || tokens[0].number < 1)
 			return EINVAL;
 		value->number = (float)tokens[0].number;
+		return 0;
+	}
+
+	/* orphans and widows: a positive integer, held at the most other browsers keep (32767). */
+	if (property == CSS_PROP_ORPHANS || property == CSS_PROP_WIDOWS) {
+		if (tokens[0].type != CSS_TOKEN_NUMBER || !tokens[0].integer || tokens[0].number < 1)
+			return EINVAL;
+		value->kind = CSS_VALUE_NUMBER;
+		value->number = tokens[0].number > 32767 ? 32767.0f : (float)tokens[0].number;
 		return 0;
 	}
 

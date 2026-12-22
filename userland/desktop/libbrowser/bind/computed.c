@@ -253,6 +253,8 @@ enum computed_property {
 	COMPUTED_TEXT_ANCHOR,
 	COMPUTED_TEXT_DECORATION_THICKNESS,
 	COMPUTED_WILL_CHANGE,
+	COMPUTED_ORPHANS,
+	COMPUTED_WIDOWS,
 
 	/* The flow-relative properties, six families of four (inline-start, inline-end, block-start, block-end): margin, padding, inset, border width, style and color. */
 	COMPUTED_LOGICAL_FIRST,
@@ -631,6 +633,8 @@ static const struct computed_entry computed_entries[] = {
 	{ "break-before", COMPUTED_BREAK_BEFORE },
 	{ "break-after", COMPUTED_BREAK_AFTER },
 	{ "break-inside", COMPUTED_BREAK_INSIDE },
+	{ "orphans", COMPUTED_ORPHANS },
+	{ "widows", COMPUTED_WIDOWS },
 	{ "flex-direction", COMPUTED_FLEX_DIRECTION },
 	{ "flex-wrap", COMPUTED_FLEX_WRAP },
 	{ "flex-grow", COMPUTED_FLEX_GROW },
@@ -4343,6 +4347,12 @@ computed_write_keyword(
 			error = computed_ascii("auto", out);
 		else
 			error = computed_number((float)style->multicol_count, out);
+		break;
+	case COMPUTED_ORPHANS:
+		error = computed_number((double)style->orphans, out);
+		break;
+	case COMPUTED_WIDOWS:
+		error = computed_number((double)style->widows, out);
 		break;
 	case COMPUTED_COLUMN_WIDTH:
 		if (style->multicol_width <= 0.0f)

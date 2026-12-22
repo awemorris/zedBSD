@@ -1615,6 +1615,9 @@ struct css_style {
 	int break_before;
 	int break_after;
 	int break_inside;
+	/* orphans and widows: the fewest lines of a block before a break and after it (1 or more; inherited). */
+	int orphans;
+	int widows;
 	int white_space;
 	int text_transform;
 	int text_overflow;
