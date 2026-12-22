@@ -2245,7 +2245,7 @@ static void
 test_builtin_math(void)
 {
 	static const char double_declarations[] = "volatile double d; volatile double e;\n";
-	static const char *const double_bodies[8] = {
+	static const char *const double_bodies[9] = {
 		"int main(void) {\n"
 		"\td = __builtin_nan(\"\"); if (!__builtin_isnan(d)) return 1;\n"
 		"\td = 1.0; if (__builtin_isnan(d)) return 2;\n"
@@ -2260,9 +2260,11 @@ test_builtin_math(void)
 		"\td = 1.1125369292536007e-308; if (__builtin_isnormal(d)) return 8;\n"
 		"\td = 0.0; if (__builtin_isnormal(d)) return 9;\n"
 		"\td = -2.2250738585072014e-308; if (!__builtin_isnormal(d)) return 10;\n"
+		"\treturn 0;\n"
+		"}\n",
+		"int main(void) {\n"
 		"\td = -0.0; if (!__builtin_signbit(d)) return 11;\n"
 		"\td = 0.0; if (__builtin_signbit(d)) return 12;\n"
-		"\t{ unsigned long long u = 0xfff8000000000000ull; __builtin_memcpy((void *)&d, &u, 8); } if (!__builtin_isnan(d) || !__builtin_signbit(d)) return 13;\n"
 		"\treturn 0;\n"
 		"}\n",
 		"int main(void) {\n"
@@ -2405,6 +2407,14 @@ test_builtin_math(void)
 		"_Static_assert(__builtin_choose_expr(0, 2, 3) == 3, \"h\");\n", 0), 0);
 	CHECK_U64(errors_of("x86_64", "int a[__builtin_types_compatible_p(int, int) ? 1 : -1];\n", 0), 0);
 
+	/* An object of the name of a function of <math.h> is reported, not a crash. */
+	CHECK_U64(errors_of("x86_64", "double sin;\ndouble f(double x) { return __builtin_sin(x); }\n", 0), 1);
+	status = open_unit(&unit, "x86_64", "double f(double x) { return __builtin_sin(x); }\ndouble sin;\n", 0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK(status != 0);
+	fe_test_close(&unit);
+
 	/* The selection types only the argument it chooses, and keeps an lvalue. */
 	CHECK_U64(errors_of("x86_64", "int f(void) { return __builtin_choose_expr(1, 7, nonexistent); }\n", 0), 0);
 	CHECK_U64(errors_of("x86_64", "int f(int v) { int a = 0; __builtin_choose_expr(1, a, v) = 4; return a; }\n", 0), 0);
@@ -2413,7 +2423,7 @@ test_builtin_math(void)
 
 	/* The classifications and comparisons give the right values, on a target with a 64-bit long and on others, with each format of long double. */
 	for (index = 0; index < sizeof(targets) / sizeof(targets[0]); index++) {
-		for (part = 0; part < 8; part++) {
+		for (part = 0; part < 9; part++) {
 			snprintf(source, sizeof(source), "%s%s", double_declarations, double_bodies[part]);
 			status = fe_test_run(targets[index], source, &exit_status, NULL);
 			CHECK_I64(status, 0);

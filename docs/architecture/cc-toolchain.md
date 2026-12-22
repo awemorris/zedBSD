@@ -322,6 +322,16 @@ revision. They are the ones the headers need and nothing more:
   `<string.h>` (`__builtin_memcpy`, `memset`, `strlen` and the like), which
   need no declaration and call the function of the same name, except that a
   `memcpy` or `memset` of constant length is a block copy or fill;
+- the builtins of the functions of `<math.h>` (`__builtin_sqrt`, `fmax`, `fma`
+  and the others, each with the `f` and `l` forms), which need no
+  declaration and call the function of the same name; the classification
+  macros (`__builtin_isnan`, `isinf`, `isfinite`, `isnormal`, `signbit`,
+  `fpclassify` and the comparison macros) and `__builtin_fabs` and
+  `__builtin_copysign`, which are made of comparisons and of reading and
+  writing the byte that holds the sign bit, with no call, so that they work
+  where the library cannot be called; `__builtin_types_compatible_p`, an
+  integer constant expression, and `__builtin_choose_expr`, which types only
+  the argument it chooses;
 - the builtins that the library headers use for `<stdatomic.h>`,
   `<complex.h>` and `<stddef.h>`: the `__zcc_atomic_*` operations (load, store, exchange,
   compare-exchange, the fetch operations, the fences and the lock-free

@@ -4059,13 +4059,6 @@ irgen_library(
 	if (entry == NULL)
 		return -1;
 
-	/* An object of the name, declared after the call, cannot be called either. */
-	number = ir_symbol_find(gen->module, entry->name);
-	if (number != IR_NONE && ir_symbol_at(gen->module, number)->kind != IR_SYM_FUNCTION) {
-		zc_error(gen->ctx->diag, &call->loc, "'%s' is not a function", entry->name);
-		return -1;
-	}
-
 	/* memcpy and memset of a constant length are done in place. */
 	if (call->builtin == FE_BUILTIN_MEMCPY || call->builtin == FE_BUILTIN_MEMSET) {
 		is_constant = fe_const_probe(gen->ctx, call->args[2]);
@@ -4097,6 +4090,13 @@ library_emit_call(
 	unsigned index;
 	ir_vreg result;
 	int status;
+
+	/* An object of the name, declared after the call, cannot be called either. */
+	number = ir_symbol_find(gen->module, function);
+	if (number != IR_NONE && ir_symbol_at(gen->module, number)->kind != IR_SYM_FUNCTION) {
+		zc_error(gen->ctx->diag, &call->loc, "'%s' is not a function", function);
+		return -1;
+	}
 
 	/* The arguments are read from left to right. */
 	ir_call = ir_call_new(gen->module, call->arg_count);
@@ -4243,12 +4243,21 @@ builtin_libm(
 	const struct libm_entry *entry;
 	struct fe_expr *converted;
 	struct fe_expr *node;
+	const struct fe_symbol *symbol;
 	enum fe_type_kind form;
 	unsigned index;
 	int failed;
 
 	entry = libm_find(call->name, &form);
 	if (entry == NULL) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The name of the function is the symbol of the call, so an object of that name in the unit cannot be called. */
+	symbol = fe_scope_lookup(ctx, call->name + 10);
+	if (symbol != NULL && symbol->kind == FE_SYM_OBJECT) {
+		zc_error(ctx->diag, &call->loc, "'%s' is not a function", call->name + 10);
 		node = fe_sema_error(ctx, &call->loc);
 		return node;
 	}
