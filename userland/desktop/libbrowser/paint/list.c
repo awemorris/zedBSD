@@ -3771,6 +3771,9 @@ list_fit_prefix(
 				if (error != 0)
 					return error;
 				advance = (layout_unit)glyph.advance_units * LIST_TAB_SPACES;
+				/* A preserved tab is a fragment of its own, as wide as the line made it. */
+				if (fragment->length == used)
+					advance = fragment->width;
 			}
 			cluster += advance;
 			if (layout_word_separator(code_point))

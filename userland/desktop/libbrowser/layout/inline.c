@@ -61,6 +61,10 @@ struct inline_piece {
 	size_t source;
 	size_t source_length;
 	size_t unit;
+	/* Preserved white space of a pre-wrap line that hangs past the line's end rather than moving to the next line. */
+	int hangs;
+	/* A preserved tab, as wide as the line makes it to reach the next tab stop. */
+	int tab;
 	/* The state of the walk over grapheme clusters before the piece's first character, when that character continues a cluster begun before the piece (zeroed otherwise). */
 	struct text_cluster cluster;
 };
@@ -119,6 +123,9 @@ struct inline_cutter {
 	size_t word_length;
 	layout_unit word_width;
 	int word_fallback;
+	/* Whether the word so far is all white space, and whether it is a preserved tab. */
+	int word_blank;
+	int word_tab;
 	uint32_t previous;
 	struct text_cluster cluster;
 	/* The cluster walk's state before the word's first character, when it continues a cluster (zeroed otherwise). */
@@ -316,6 +323,8 @@ static int inline_place_floats(struct layout_tree *tree, struct layout_box *cont
 static void inline_room(struct layout_tree *tree, struct layout_box *box, layout_unit cursor, layout_unit band, int first, layout_unit *left, layout_unit *width, layout_unit *room);
 static void inline_indent(const struct layout_box *box, layout_unit *left, layout_unit *width);
 static int inline_line_settled(struct layout_tree *tree, const struct layout_box *box, const struct wb_vector *lines, layout_unit before, layout_unit line_left, layout_unit line_width);
+static int inline_narrowest(const struct layout_tree *tree);
+static layout_unit inline_tab_width(struct layout_tree *tree, const struct layout_box *box, const struct inline_piece *piece, layout_unit line_left, layout_unit line_width, layout_unit x);
 static int inline_wraps(const struct layout_box *box);
 static int inline_breaks_anywhere(const struct layout_tree *tree, const struct inline_piece *piece);
 static int inline_mark_ellipsis(struct layout_tree *tree, const struct layout_box *box, struct layout_line *line, int first_line, layout_unit x, layout_unit line_left, layout_unit line_width);
@@ -1022,7 +1031,12 @@ inline_cut_text(
 		if (cutter->word != NULL && opportunity && wrap_lines)
 			inline_flush_word(cutter);
 
-		/* The character joins the word; a preserved tab is as wide as several spaces. */
+		/* A preserved tab is a piece of its own, and so is the white space after a word of a pre-wrap line, which hangs. */
+		tab = code_point == 0x09U;
+		if (cutter->word != NULL && (tab || (space && !cutter->word_blank && box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP)))
+			inline_flush_word(cutter);
+
+		/* The character joins the word; a preserved tab is as wide as several spaces until the line places it. */
 		if (cutter->word == NULL) {
 			cutter->word_wrap = inline_wrap_before(cutter, box, code_point, 0, continues);
 			if (continues)
@@ -1033,13 +1047,13 @@ inline_cut_text(
 			cutter->word_length = 0;
 			cutter->word_width = 0;
 			cutter->word_fallback = 0;
+			cutter->word_blank = 1;
 		}
 
 		/* The character's advance widens the word. */
 		cutter->word_length += used;
-		tab = 0;
-		if (code_point == 0x09U)
-			tab = 1;
+		if (!space)
+			cutter->word_blank = 0;
 		if (tab) {
 			cutter->word_width += inline_advance(cutter, 0x20U) * INLINE_TAB_SPACES;
 		} else if (inside) {
@@ -1064,6 +1078,12 @@ inline_cut_text(
 		cutter->after_space = 0;
 		cutter->previous = code_point;
 		offset += used;
+
+		/* A tab ends its piece. */
+		if (tab) {
+			cutter->word_tab = 1;
+			inline_flush_word(cutter);
+		}
 	}
 }
 
@@ -1392,6 +1412,8 @@ inline_flush_word(
 		piece = wb_vector_at(&cutter->pieces, cutter->pieces.count - 1U);
 		piece->unit = unit;
 		piece->cluster = cutter->word_cluster;
+		piece->hangs = cutter->word_blank && cutter->box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP;
+		piece->tab = cutter->word_tab;
 	}
 	inline_mark_wrap(cutter, cutter->word_wrap);
 	cutter->previous_atomic = 0;
@@ -1399,6 +1421,7 @@ inline_flush_word(
 	cutter->word_length = 0;
 	cutter->word_width = 0;
 	cutter->word_fallback = 0;
+	cutter->word_tab = 0;
 }
 
 /* Adds a piece of the current box and font. */
@@ -1639,7 +1662,7 @@ inline_run_width(
 
 	sum = pieces[index].width;
 	for (k = index + 1U; k < count && sum <= limit; k++) {
-		if (pieces[k].space || pieces[k].forced_break || pieces[k].wrap_before)
+		if (pieces[k].space || pieces[k].hangs || pieces[k].forced_break || pieces[k].wrap_before)
 			break;
 		sum += pieces[k].width;
 	}
@@ -1659,7 +1682,7 @@ inline_run_end(
 
 	sum = pieces[index].width;
 	for (k = index + 1U; k < count && sum <= limit; k++) {
-		if (pieces[k].space || pieces[k].forced_break || pieces[k].wrap_before)
+		if (pieces[k].space || pieces[k].hangs || pieces[k].forced_break || pieces[k].wrap_before)
 			break;
 		sum += pieces[k].width;
 	}
@@ -1686,7 +1709,7 @@ inline_run_splits(
 	sum = 0;
 	content = 0;
 	for (k = index; k < count; k++) {
-		if (k > index && (pieces[k].space || pieces[k].forced_break || pieces[k].wrap_before))
+		if (k > index && (pieces[k].space || pieces[k].hangs || pieces[k].forced_break || pieces[k].wrap_before))
 			return 0;
 		sum += pieces[k].width;
 		if (sum > limit)
@@ -1716,7 +1739,7 @@ inline_run_fills(
 
 	sum = 0;
 	for (k = index; k < count; k++) {
-		if (k > index && (pieces[k].space || pieces[k].forced_break || pieces[k].wrap_before))
+		if (k > index && (pieces[k].space || pieces[k].hangs || pieces[k].forced_break || pieces[k].wrap_before))
 			return 0;
 		sum += pieces[k].width;
 		if (sum > limit)
@@ -1745,6 +1768,54 @@ inline_is_wbr(
 		return 0;
 	element = (const struct dom_element *)box->node;
 	return element->ns == DOM_NS_HTML && element->tag == DOM_TAG_WBR;
+}
+
+/* Tells whether the lines are laid out to measure the narrowest width (min-content) of a box. */
+static int
+inline_narrowest(
+	const struct layout_tree *tree)
+{
+	return tree->narrowest_level != 0 && tree->narrowest_level == tree->measuring;
+}
+
+/*
+ * Measures a preserved tab at x on a line: it reaches the next tab stop,
+ * the stops being eight spaces apart from the block's start edge, or the
+ * one after when the next is nearer than half a space.
+ */
+static layout_unit
+inline_tab_width(
+	struct layout_tree *tree,
+	const struct layout_box *box,
+	const struct inline_piece *piece,
+	layout_unit line_left,
+	layout_unit line_width,
+	layout_unit x)
+{
+	struct text_glyph glyph;
+	layout_unit space;
+	layout_unit interval;
+	layout_unit at;
+	layout_unit stops;
+
+	/* The space's advance, with the spacing after it, makes the stops' interval. */
+	if (text_glyph(tree->text, &piece->font, 0x20U, 0, &glyph) != 0)
+		return piece->width;
+	space = (layout_unit)glyph.advance_units;
+	interval = (space + layout_letter_spacing(piece->box->style) + layout_word_spacing(piece->box->style)) * INLINE_TAB_SPACES;
+	if (interval <= 0)
+		return 0;
+
+	/* Where the tab starts, from the start edge; the next stop is after it. */
+	at = line_left + x;
+	if (box->style->direction == CSS_DIRECTION_RTL)
+		at = box->width - line_left - line_width + x;
+	stops = at / interval;
+	if (at < 0 && at % interval != 0)
+		stops--;
+	if ((stops + 1) * interval - at < space / 2)
+		stops++;
+	return (stops + 1) * interval - at;
 }
 
 /* Tells whether a box's white-space lets lines wrap. */
@@ -2067,6 +2138,10 @@ inline_build_lines(
 			close = inline_clone_width(pieces, index, 2);
 		}
 
+		/* A preserved tab reaches the next tab stop. */
+		if (pieces[index].tab)
+			pieces[index].width = inline_tab_width(tree, box, &pieces[index], line_left, line_width, x);
+
 		/*
 		 * A word wider than the room, at a line's start or inside a run that cannot break and
 		 * that starts the line, where it may break anywhere, is cut where the room ends, and
@@ -2074,7 +2149,7 @@ inline_build_lines(
 		 * (break-all) is cut so wherever it is on the line.  Where no character of it fits
 		 * after the content the line has, the line ends before it.
 		 */
-		if (wrap_lines && !pieces[index].space && x + pieces[index].width + close > line_width &&
+		if (wrap_lines && !pieces[index].space && !pieces[index].hangs && x + pieces[index].width + close > line_width &&
 		    (index == start || !pieces[index].wrap_before || inline_breaks_all(tree, &pieces[index])) &&
 		    inline_breaks_anywhere(tree, &pieces[index])) {
 			whole = pieces[index];
@@ -2208,7 +2283,7 @@ inline_build_lines(
 		 * a word that break-all cuts to fill the line).
 		 */
 		wraps = 0;
-		if (!box->vertical_inline && index > start)
+		if (!box->vertical_inline && index > start && !pieces[index].hangs)
 			wraps = pieces[index].wrap_before;
 		if (wraps && !pieces[index].space && clones)
 			close = inline_clone_width(pieces, inline_run_end(pieces, index, count, line_width - x), 2);
@@ -2359,7 +2434,7 @@ inline_finish_line(
 
 	/* Trailing spaces hang past the line and are dropped (the boxes around them stay on it). */
 	unseen.hang_count = 0;
-	while (end > start && pieces[end - 1U].space) {
+	while (end > start && (pieces[end - 1U].space || (pieces[end - 1U].hangs && inline_narrowest(tree)))) {
 		end--;
 		unseen.hang_count++;
 	}
@@ -2513,8 +2588,8 @@ inline_finish_pieces(
 	int align;
 	int error;
 
-	/* Trailing spaces hang past the line and are dropped. */
-	while (end > start && pieces[end - 1U].space)
+	/* Trailing spaces hang past the line and are dropped (preserved ones too where the narrowest width is measured). */
+	while (end > start && (pieces[end - 1U].space || (pieces[end - 1U].hangs && inline_narrowest(tree))))
 		end--;
 
 	/* The strut: the block's own font and line height (the first line's are the ::first-line's). */
