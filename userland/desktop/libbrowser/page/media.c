@@ -159,6 +159,7 @@ static int media_follow_take(struct page_media *media);
 static int media_take_gpu(struct page_media *media, struct media_frame *frame);
 static int media_take_cpu(struct page_media *media, struct media_frame *frame);
 static int media_picture_done(struct page_media *media);
+static void media_sized_layout(struct page_media *media);
 static void media_route_update(struct page_media *media);
 static void media_layer_demote(struct page_media *media, int route);
 static void media_layer_end(struct page_media *media);
@@ -2654,9 +2655,47 @@ media_follow(
 }
 
 /*
+ * Lays out again, for a video's first picture, what its size changes: the
+ * video's box alone, for one of the page's own document that had a box in
+ * the last layout (the other boxes are taken from it as they were).  One
+ * not in its document's tree, or one that had no box (not displayed), is
+ * not laid out: a layout that gives it a box makes the box anew, which
+ * takes the picture the video has then.  One of a frame's document, whose
+ * boxes this page's layout is not made of, lays out every box that shows
+ * an image, as for one that arrived.
+ */
+static void
+media_sized_layout(
+	struct page_media *media)
+{
+	struct page *page;
+	struct dom_element *element;
+
+	/* One of a frame's document: every box that shows an image. */
+	page = media->page;
+	element = media->element;
+	if (element->node.document != page->document) {
+		page->images_generation++;
+		page->images_whole_generation++;
+		dom_note_change(&page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+		return;
+	}
+
+	/* One with no box: not in the tree, or none in the last layout. */
+	if (!dom_is_connected(&element->node))
+		return;
+	if (page->laid_out && !page->laying_out && !page->gate_verifying && page->painting == 0 && !page_node_has_box(page, &element->node))
+		return;
+
+	/* The video's box. */
+	page->images_generation++;
+	dom_note_change(&element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+}
+
+/*
  * Finishes a picture drawn into the bitmap: the controls over it, a serial
- * the GPU takes it anew by, and for the first picture the page laid out
- * again at the video's size.  Returns 1 (drawn).
+ * the GPU takes it anew by, and for the first picture the video's box
+ * laid out again at its size.  Returns 1 (drawn).
  */
 static int
 media_picture_done(
@@ -2667,12 +2706,10 @@ media_picture_done(
 		media_controls(media);
 	img_bitmap_renew(&media->bitmap);
 
-	/* The first picture: the page is laid out again at the video's size. */
+	/* The first picture: the video's box is laid out again at its size. */
 	if (media->sized) {
 		media->sized = 0;
-		media->page->images_generation++;
-		media->page->images_whole_generation++;
-		dom_note_change(&media->page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+		media_sized_layout(media);
 	}
 
 	/* Drawn. */
@@ -2949,7 +2986,7 @@ media_present_events(
  * The video's picture for the page whose engine's pictures the presenter
  * takes: the bitmap is the stand-in the page's list paints a video item
  * for (the video's size, no pixels), made when the engine has told its
- * size.  The first picture lays the page out again at the video's size,
+ * size.  The first picture lays the video's box out again at its size,
  * and a change of the size the pictures come in is told to the item.  The
  * pictures themselves do not touch the page.  Returns 1 when the page is
  * to be painted again.
@@ -2972,12 +3009,10 @@ media_present(
 	if (media->bitmap.layer == 0U || media->status.picture == 0U)
 		return 0;
 
-	/* The first picture: the page is laid out again at the video's size. */
+	/* The first picture: the video's box is laid out again at its size. */
 	if (media->sized) {
 		media->sized = 0;
-		media->page->images_generation++;
-		media->page->images_whole_generation++;
-		dom_note_change(&media->page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+		media_sized_layout(media);
 		changed = 1;
 	}
 
