@@ -13,7 +13,10 @@
  * A rule names targets and prerequisites; each target is kept once in a
  * hash table and gathers the prerequisites of every rule that names it.
  * The special targets (.PHONY, .SUFFIXES and the others) mark targets
- * instead.  A target with % is a pattern rule.  A target whose name is
+ * instead.  A target with % is a pattern rule.  A static pattern rule
+ * gives each target it names prerequisites from its stem, and the
+ * targets of a grouped rule are made together by one run of its recipe.
+ * A target whose name is
  * one or two known suffixes (.c.o, .sh) is a suffix rule, which the
  * implicit search uses as POSIX says: for a target that ends with a
  * suffix, each other suffix in the order of .SUFFIXES.
@@ -73,6 +76,7 @@ static void add_prerequisites(struct target *target, char **names, size_t count,
 static void define_pattern(struct target *holder, const char *pattern, char **prerequisites, size_t count, char **order_only, size_t order_only_count, int double_colon);
 static int try_pattern_rules(struct target *target);
 static int pattern_stem(const char *pattern, const char *name, char **stem, char **directory);
+static int static_stem(const char *pattern, const char *name, char **stem);
 static char *apply_stem(const char *pattern, const char *stem, const char *directory);
 static int try_suffix_rules(struct target *target);
 static int use_rule(struct target *target, struct target *rule, const char *prerequisite, const char *stem);
@@ -230,6 +234,129 @@ rule_define(
 
 	/* Succeeded. */
 	return receivers;
+}
+
+/*
+ * Defines a static pattern rule (targets: target-pattern: prerequisite
+ * patterns).  Each target must match the target pattern as a whole; the
+ * % of each prerequisite pattern becomes what the % matched, which is
+ * also the target's $*.  A target that does not match is warned about
+ * and gets nothing from the patterns; its $* is its name.  *firsts receives, for each
+ * target, its first ordinary prerequisite from the rule, or NULL: its $<
+ * when the rule has a recipe.  Returns the receivers as rule_define()
+ * does.  The caller frees both arrays.
+ */
+struct target **
+rule_define_static(
+	char **targets,
+	size_t target_count,
+	const char *pattern,
+	char **prerequisites,
+	size_t prerequisite_count,
+	char **order_only,
+	size_t order_only_count,
+	int double_colon,
+	struct target ***firsts,
+	const char *file,
+	long line)
+{
+	struct target **receivers;
+	struct target **received;
+	char **names;
+	char *stem;
+	size_t total;
+	size_t index;
+	size_t word;
+	const char *percent;
+	int matched;
+	int compare;
+
+	/* The target pattern needs a %; the targets may not have one. */
+	percent = strchr(pattern, '%');
+	if (percent == NULL)
+		make_file_fatal(file, line, "target pattern contains no '%%'");
+	for (index = 0; index < target_count; index++) {
+		percent = strchr(targets[index], '%');
+		if (percent != NULL)
+			make_file_fatal(file, line, "mixed implicit and static pattern rules");
+	}
+
+	/* One receiver and one first prerequisite for each target. */
+	receivers = make_malloc(target_count * sizeof(*receivers));
+	*firsts = make_malloc(target_count * sizeof(**firsts));
+	total = prerequisite_count + order_only_count;
+	names = make_malloc((total + 1U) * sizeof(*names));
+	for (index = 0; index < target_count; index++) {
+		(*firsts)[index] = NULL;
+		matched = static_stem(pattern, targets[index], &stem);
+		if (!matched) {
+			fflush(stdout);
+			fprintf(stderr, "%s:%ld: target '%s' doesn't match the target pattern\n", file, line, targets[index]);
+			received = rule_define(&targets[index], 1, NULL, 0, NULL, 0, double_colon);
+			receivers[index] = received[0];
+			free(received);
+
+			/* Its $* is its whole name, as GNU make has it. */
+			free(receivers[index]->stem);
+			receivers[index]->stem = make_strdup(targets[index]);
+			continue;
+		}
+
+		/* The prerequisites named from the stem, the order-only ones after. */
+		for (word = 0; word < prerequisite_count; word++)
+			names[word] = apply_stem(prerequisites[word], stem, "");
+		for (word = 0; word < order_only_count; word++)
+			names[prerequisite_count + word] = apply_stem(order_only[word], stem, "");
+		received = rule_define(&targets[index], 1, names, prerequisite_count, names + prerequisite_count, order_only_count, double_colon);
+		receivers[index] = received[0];
+		free(received);
+
+		/* The stem is $*, and the first ordinary prerequisite (not .WAIT) is $<. */
+		free(receivers[index]->stem);
+		receivers[index]->stem = stem;
+		for (word = 0; word < prerequisite_count; word++) {
+			compare = strcmp(names[word], ".WAIT");
+			if (compare != 0) {
+				(*firsts)[index] = target_lookup(names[word]);
+				break;
+			}
+		}
+
+		/* The names are done with. */
+		for (word = 0; word < total; word++)
+			free(names[word]);
+	}
+
+	/* Succeeded. */
+	free(names);
+	return receivers;
+}
+
+/*
+ * Makes the targets of a grouped rule (targets &: ...) one group, so
+ * that one run of the recipe makes them all.  A target that was in an
+ * earlier group is in this one now.
+ */
+void
+rule_group(
+	struct target **targets,
+	size_t count)
+{
+	struct target_group *group;
+	size_t index;
+
+	/* A single target is a group by itself. */
+	if (count < 2)
+		return;
+
+	/* The members, and each one knows its group. */
+	group = make_malloc(sizeof(*group));
+	group->members = make_malloc(count * sizeof(*group->members));
+	group->count = count;
+	for (index = 0; index < count; index++) {
+		group->members[index] = targets[index];
+		targets[index]->group = group;
+	}
 }
 
 /*
@@ -916,6 +1043,41 @@ pattern_stem(
 	/* Succeeded: what the % matched, and the directory set apart. */
 	*stem = make_strndup(base + prefix_length, length - prefix_length - suffix_length);
 	*directory = make_strndup(name, (size_t)(base - name));
+	return 1;
+}
+
+/*
+ * Matches a whole name against the target pattern of a static pattern
+ * rule.  Returns 1 with what the % matched (allocated), or 0.
+ */
+static int
+static_stem(
+	const char *pattern,
+	const char *name,
+	char **stem)
+{
+	const char *percent;
+	size_t prefix_length;
+	size_t suffix_length;
+	size_t length;
+	int compare;
+
+	/* The text before and after the % must start and end the name. */
+	percent = strchr(pattern, '%');
+	prefix_length = (size_t)(percent - pattern);
+	suffix_length = strlen(percent + 1);
+	length = strlen(name);
+	if (length < prefix_length + suffix_length)
+		return 0;
+	compare = strncmp(name, pattern, prefix_length);
+	if (compare != 0)
+		return 0;
+	compare = strcmp(name + length - suffix_length, percent + 1);
+	if (compare != 0)
+		return 0;
+
+	/* Succeeded: what the % matched. */
+	*stem = make_strndup(name + prefix_length, length - prefix_length - suffix_length);
 	return 1;
 }
 

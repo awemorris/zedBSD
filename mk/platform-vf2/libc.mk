@@ -257,7 +257,7 @@ $(LIBC_OUT_DIR)/crt1.o: $(CRT1_SRC)
 #
 $(LIBC_OBJ_DIR)/dynamic/src/rtld/entry.o: src/rtld/entry-riscv64.S
 	@mkdir -p $(dir $@)
-	$(CC) --target=riscv64-unknown-zedbsd -march=rv64gc -mabi=lp64d -mno-relax -fPIC -c $< -o $@
+	$(CC) --target=riscv64-unknown-zedbsd -march=rv64gc -mabi=lp64d -mno-relax -nostdinc -fPIC -c $< -o $@
 
 $(LIBC_OBJ_DIR)/dynamic/src/rtld/rtld.o: src/rtld/rtld.c
 	@mkdir -p $(dir $@)

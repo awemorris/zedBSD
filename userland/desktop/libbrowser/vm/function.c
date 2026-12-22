@@ -574,8 +574,10 @@ vm_value_is_constructor(
 	if (object->kind == VM_KIND_PROXY)
 		return ((struct vm_proxy *)object)->constructor;
 
-	/* A code unit that can, or a native constructor. */
+	/* A code unit that can (but not in a function made a method), or a native constructor. */
 	function = (struct vm_function *)vm_value_as_cell(value);
+	if ((function->object.reserved & VM_FUNCTION_METHOD) != 0U)
+		return 0;
 	if (function->code != NULL &&
 	    (function->code->flags & VM_CODE_CONSTRUCTOR) != 0U) {
 		/* Succeeded: the bytecode explicitly permits construction. */
@@ -588,6 +590,39 @@ vm_value_is_constructor(
 
 	/* Succeeded: the native supplies its construction behavior. */
 	return 1;
+}
+
+/*
+ * Makes an ordinary function of the browser's own code a method, as the
+ * accessors and methods of the browser's interfaces are: it cannot be used
+ * with new and has no prototype property.  Any other function is left as
+ * it is.
+ */
+int
+vm_function_make_method(
+	struct vm_heap *heap,
+	struct vm_function *function)
+{
+	vm_value key;
+	int deleted;
+	int error;
+
+	/* Only an ordinary function of the browser's own code (not a class's constructor) changes. */
+	if (function->code == NULL ||
+	    (function->code->flags & (VM_CODE_BROWSER | VM_CODE_CONSTRUCTOR | VM_CODE_CLASS)) != (VM_CODE_BROWSER | VM_CODE_CONSTRUCTOR) ||
+	    (function->object.reserved & VM_FUNCTION_METHOD) != 0U)
+		return 0;
+
+	/* Its prototype property, which a script cannot delete, is made configurable and deleted; only then is it marked, so a failure leaves it as it was to be tried again. */
+	key = vm_common_key(heap, VM_COMMON_KEY_PROTOTYPE);
+	error = vm_object_define(heap, &function->object, key, VM_VALUE_UNDEFINED, VM_PROPERTY_CONFIGURABLE);
+	if (error != 0)
+		return error;
+	error = vm_object_delete(heap, &function->object, key, &deleted);
+	if (error != 0)
+		return error;
+	function->object.reserved |= VM_FUNCTION_METHOD;
+	return 0;
 }
 
 /*

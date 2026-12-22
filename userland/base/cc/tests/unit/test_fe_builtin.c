@@ -1634,6 +1634,154 @@ test_builtin_object_file(void)
 }
 
 /*
+ * Checks the builtins that give a hint or a fixed answer: assume_aligned and prefetch and assume (an address, a hint, an operand that is not read), object_size
+ * (the size is unknown, so a constant), the queries of the cpu (0), expect_with_probability and the builtin spellings of unreachable and complex.
+ *
+ * Values referenced: the GCC manual "Other Built-in Functions Provided by GCC" and "Object Size Checking" (the value of __builtin_object_size when the size
+ * is not known is (size_t)-1 for the types 0 and 1 and 0 for the types 2 and 3; the arguments of __builtin_prefetch); every expected value is derived by hand.
+ */
+static void
+test_builtin_hints(void)
+{
+	static const struct {
+		const char *source;
+		int expected;
+	} runs[] = {
+		/* assume_aligned gives the pointer back, with or without the misalignment. */
+		{ "int main(void) { int x = 3; int *p = __builtin_assume_aligned(&x, 16); return p == &x; }\n", 1 },
+		{ "int main(void) { int x = 3; void *p = __builtin_assume_aligned(&x, 8, 4); return p == (void *)&x; }\n", 1 },
+		/* prefetch evaluates the address once; assume does not evaluate its operand. */
+		{ "int main(void) { int i = 0; int a[2]; __builtin_prefetch(&a[i++]); return i; }\n", 1 },
+		{ "int main(void) { int i = 0; int a[2]; __builtin_prefetch(&a[i++], 1, 3); return i; }\n", 1 },
+		{ "int main(void) { int i = 0; __builtin_assume(i++); return i; }\n", 0 },
+		/* The size of an object is unknown: all bits set for the kinds 0 and 1, zero for 2 and 3. */
+		{ "int main(void) { char b[4]; return __builtin_object_size(b, 0) == (unsigned long)-1; }\n", 1 },
+		{ "int main(void) { char b[4]; return __builtin_dynamic_object_size(b, 1) == (unsigned long)-1; }\n", 1 },
+		{ "int main(void) { char b[4]; return __builtin_object_size(b, 2) == 0; }\n", 1 },
+		{ "int main(void) { char b[4]; return (int)__builtin_object_size(b, 3); }\n", 0 },
+		{ "int main(void) { int i = 0; char b[4]; (void)__builtin_object_size(b + i++, 0); return i; }\n", 0 },
+		/* The size is a constant expression. */
+		{ "enum { E = __builtin_object_size(0, 0) != 0 }; int main(void) { return E; }\n", 1 },
+		{ "int main(void) { static const unsigned long s = __builtin_object_size(0, 2); return (int)s + 7; }\n", 7 },
+		/* The queries of the cpu are 0. */
+		{ "int main(void) { __builtin_cpu_init(); return __builtin_cpu_supports(\"avx2\") + __builtin_cpu_is(\"intel\"); }\n", 0 },
+		/* The value of expect_with_probability is that of its first argument. */
+		{ "int main(void) { return (int)__builtin_expect_with_probability(5, 1, 0.5); }\n", 5 },
+		/* The builtin spelling of unreachable ends a path that is not taken. */
+		{ "int g(int x) { if (x) return 1; __builtin_unreachable(); }\nint main(void) { return g(1); }\n", 1 }
+	};
+	static const struct {
+		const char *source;
+		unsigned long errors;
+	} mistakes[] = {
+		{ "int *p; void t(void) { __builtin_prefetch(); }\n", 1 },
+		{ "int *p; void t(void) { __builtin_prefetch(p, 0, 0, 0); }\n", 1 },
+		{ "int *p; void t(void) { __builtin_prefetch(p, 2); }\n", 1 },
+		{ "int *p; void t(void) { __builtin_prefetch(p, 0, 4); }\n", 1 },
+		{ "int *p; int n; void t(void) { __builtin_prefetch(p, n); }\n", 1 },
+		{ "void t(void) { __builtin_prefetch(1); }\n", 1 },
+		{ "int *p; void t(void) { __builtin_assume_aligned(p); }\n", 1 },
+		{ "int *p; void t(void) { __builtin_assume_aligned(p, 1, 2, 3); }\n", 1 },
+		{ "void t(void) { __builtin_assume_aligned(1, 8); }\n", 1 },
+		{ "int *p; void t(void) { __builtin_assume_aligned(p, 1.5); }\n", 1 },
+		{ "struct S { int a; } s; void t(void) { __builtin_assume(s); }\n", 1 },
+		{ "void t(void) { __builtin_assume(); }\n", 1 },
+		{ "int *p; int n; void t(void) { __builtin_object_size(p, n); }\n", 1 },
+		{ "int *p; void t(void) { __builtin_object_size(p, 4); }\n", 1 },
+		{ "int *p; void t(void) { __builtin_dynamic_object_size(p); }\n", 1 },
+		{ "void t(void) { __builtin_object_size(1, 0); }\n", 1 },
+		{ "int y; void t(void) { __builtin_expect_with_probability(1, 1, y); }\n", 1 },
+		{ "void t(void) { __builtin_expect_with_probability(1, 1); }\n", 1 },
+		{ "void t(void) { __builtin_cpu_supports(1); }\n", 1 },
+		{ "const char *s; void t(void) { __builtin_cpu_is(s); }\n", 1 },
+		{ "void t(void) { __builtin_cpu_supports(); }\n", 1 },
+		{ "void t(void) { __builtin_cpu_init(1); }\n", 1 },
+		/* A call that is right is not an error. */
+		{ "int *p; void t(void) { __builtin_prefetch(p); __builtin_prefetch(p, 1); __builtin_prefetch(p, 0, 3); }\n", 0 }
+	};
+	struct fe_test_unit unit;
+	const struct fe_expr *expr;
+	unsigned long errors;
+	size_t index;
+	int exit_status;
+	int status;
+
+	/* The types of the calls. */
+	check_expression_type("x86_64", "int *p = 0;", "__builtin_assume_aligned(p, 16)", "pointer to void");
+	check_expression_type("x86_64", "int *p = 0;", "__builtin_assume_aligned(p, 16, 4)", "pointer to void");
+	check_expression_type("x86_64", "int *p = 0;", "__builtin_prefetch(p)", "void");
+	check_expression_type("x86_64", "int *p = 0;", "__builtin_assume(p != 0)", "void");
+	check_expression_type("x86_64", "int *p = 0;", "__builtin_object_size(p, 0)", "unsigned long");
+	check_expression_type("x86_64", "int *p = 0;", "__builtin_dynamic_object_size(p, 2)", "unsigned long");
+	check_expression_type("i386", "int *p = 0;", "__builtin_object_size(p, 0)", "unsigned int");
+	check_expression_type("x86_64", "", "__builtin_cpu_supports(\"avx2\")", "int");
+	check_expression_type("x86_64", "", "__builtin_cpu_init()", "void");
+	check_expression_type("x86_64", "int x = 1;", "__builtin_expect_with_probability(x, 1, 0.5)", "long");
+	check_expression_type("x86_64", "", "__builtin_unreachable()", "void");
+	check_expression_type("x86_64", "", "__builtin_complex(1.0, 2.0)", "double _Complex");
+
+	/* The size and the cpu queries are folded constants. */
+	expr = open_expression(&unit, "x86_64", "int *p = 0;", "__builtin_object_size(p, 0)", FE_TEST_NO_CODEGEN);
+	CHECK(expr != NULL);
+	if (expr != NULL) {
+		CHECK_I64(expr->kind, FE_E_INT);
+		CHECK_U64(expr->int_value, UINT64_MAX);
+	}
+
+	fe_test_close(&unit);
+	expr = open_expression(&unit, "i386", "int *p = 0;", "__builtin_object_size(p, 1)", FE_TEST_NO_CODEGEN);
+	CHECK(expr != NULL);
+	if (expr != NULL) {
+		CHECK_I64(expr->kind, FE_E_INT);
+		CHECK_U64(expr->int_value, 0xffffffffU);
+	}
+
+	fe_test_close(&unit);
+	expr = open_expression(&unit, "x86_64", "", "__builtin_cpu_supports(\"sse4.2\")", FE_TEST_NO_CODEGEN);
+	CHECK(expr != NULL);
+	if (expr != NULL) {
+		CHECK_I64(expr->kind, FE_E_INT);
+		CHECK_U64(expr->int_value, 0);
+	}
+
+	fe_test_close(&unit);
+
+	/* The probability is dropped and the call is the call of expect. */
+	expr = open_expression(&unit, "x86_64", "int x = 1;", "__builtin_expect_with_probability(x, 1, 0.5)", FE_TEST_NO_CODEGEN);
+	CHECK(expr != NULL);
+	if (expr != NULL) {
+		CHECK_I64(expr->builtin, FE_BUILTIN_EXPECT);
+		CHECK_U64(expr->arg_count, 2);
+	}
+
+	fe_test_close(&unit);
+
+	/* The programs give the values that the meaning of the builtins fixes. */
+	for (index = 0; index < sizeof(runs) / sizeof(runs[0]); index++) {
+		exit_status = -1;
+		status = fe_test_run("x86_64", runs[index].source, &exit_status, NULL);
+		CHECK_I64(status, 0);
+		CHECK_I64(exit_status, runs[index].expected);
+		if (status != 0 || exit_status != runs[index].expected)
+			printf("  case: %s", runs[index].source);
+	}
+
+	/* On a target whose size_t has 32 bits the unknown size has 32 bits. */
+	exit_status = -1;
+	status = fe_test_run("i386", "int main(void) { char b[4]; return __builtin_object_size(b, 0) == 0xffffffffu; }\n", &exit_status, NULL);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 1);
+
+	/* Each mistake is one error, and a right call is none. */
+	for (index = 0; index < sizeof(mistakes) / sizeof(mistakes[0]); index++) {
+		errors = errors_of("x86_64", mistakes[index].source, FE_TEST_NO_CODEGEN);
+		CHECK_U64(errors, mistakes[index].errors);
+		if (errors != mistakes[index].errors)
+			printf("  case: %s", mistakes[index].source);
+	}
+}
+
+/*
  * Checks __builtin_trap: the IR text names the marker and reads back, the interpreter stops at it, a program that does not reach it runs on, and the
  * assembly of every target holds the target's trapping instruction (ud2 on x86 and i386, brk #1 on arm64, ebreak on riscv64, trap on ppc, illegal on m68k).
  *
@@ -2072,6 +2220,12 @@ test_builtin_bits_and_library(void)
 	CHECK(symbol != IR_NONE);
 	fe_test_close(&unit);
 
+	/* A length that overflows as a constant is no mistake of the builtin: it is a call, as it is for any function. */
+	CHECK_U64(errors_of("x86_64", "void f(void *d, const void *s) { __builtin_memcpy(d, s, 2147483647 + 1); }\n", 0), 0);
+
+	/* A name of the library that the unit uses for an object is reported, not a crash. */
+	CHECK_U64(errors_of("x86_64", "int memcpy;\nvoid f(void *d, const void *s, unsigned long n) { __builtin_memcpy(d, s, n); }\n", 0), 1);
+
 	/* A count of a value known only at run time is expanded and calls nothing. */
 	status = open_unit(&unit, "x86_64", "int h(unsigned long long x) { return __builtin_clzll(x); }\n", 0);
 	CHECK_I64(status, 0);
@@ -2098,6 +2252,7 @@ main(void)
 	test_builtin_object_file();
 	test_builtin_trap();
 	test_builtin_bits_and_library();
+	test_builtin_hints();
 	test_builtin_extensions_pedantic();
 	test_builtin_system_header();
 	test_has_builtin_list();

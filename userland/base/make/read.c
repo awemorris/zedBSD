@@ -62,6 +62,7 @@ struct reader {
 	long line;			/* the first physical line of the current logical line */
 	long next_line;			/* the next physical line to read */
 	struct target **rule_targets;	/* the targets of the rule being read, or NULL */
+	struct target **rule_firsts;	/* their $< if the rule has a recipe (NULL: the first they have) */
 	size_t rule_count;
 	struct recipe *recipe;		/* that rule's recipe */
 	struct conditional conditionals[READ_CONDITIONAL_MAX];
@@ -548,14 +549,29 @@ static void
 end_rule(
 	struct reader *reader)
 {
+	size_t index;
+
 	/* No rule is open. */
 	if (reader->rule_targets == NULL)
 		return;
 
+	/*
+	 * A rule with a recipe gives its targets their $<: its own first
+	 * prerequisite, as GNU make puts the prerequisites of the rule with
+	 * the recipe first.
+	 */
+	if (reader->rule_firsts != NULL &&
+	    (reader->recipe->count > 0 || reader->recipe->semicolon)) {
+		for (index = 0; index < reader->rule_count; index++)
+			reader->rule_targets[index]->implicit_first = reader->rule_firsts[index];
+	}
+
 	/* The recipe, empty or not, and the reader is outside any rule. */
 	rule_set_recipe(reader->rule_targets, reader->rule_count, reader->recipe);
 	free(reader->rule_targets);
+	free(reader->rule_firsts);
 	reader->rule_targets = NULL;
+	reader->rule_firsts = NULL;
 	reader->rule_count = 0;
 	reader->recipe = NULL;
 }
@@ -1341,9 +1357,11 @@ process_assignment(
 }
 
 /*
- * Reads a rule line: targets, :, or :: for a double-colon rule, the
- * prerequisites (those after | are order-only), and a recipe after ;.
- * The recipe lines that follow are added until the rule ends.
+ * Reads a rule line: targets, :, or :: for a double-colon rule (&: for
+ * a grouped one; &:: is read as :: with a warning), the prerequisites (those after | are
+ * order-only), and a recipe after ;.  A second : after a target pattern
+ * makes a static pattern rule (targets: pattern: prerequisites).  The
+ * recipe lines that follow are added until the rule ends.
  */
 static void
 process_rule(
@@ -1360,21 +1378,31 @@ process_rule(
 	char *bar;
 	char *semicolon;
 	char *recipe_text;
+	char *start;
+	char **patterns;
+	struct target *first;
+	size_t pattern_count;
 	size_t target_count;
+	size_t index;
 	size_t prerequisite_count;
 	size_t order_only_count;
 	size_t operator_length;
 	const char *separator;
 	enum assign_kind kind;
 	int double_colon;
+	int grouped;
 	int found;
+	int compare;
 
-	/* The targets, expanded. */
+	/* The targets, expanded; an & just before the colon groups them. */
 	context.scope = &make_global_scope;
 	context.automatic = NULL;
 	context.file = reader->file;
 	context.line = reader->line;
-	target_text = make_strndup(text, (size_t)(colon - text));
+	grouped = 0;
+	if (colon > text && colon[-1] == '&')
+		grouped = 1;
+	target_text = make_strndup(text, (size_t)(colon - text) - (size_t)grouped);
 	recipe_text = expand(&context, target_text);
 	free(target_text);
 	targets = split_words(recipe_text, &target_count);
@@ -1400,7 +1428,6 @@ process_rule(
 		colon++;
 	}
 
-
 	/* A recipe after ; on the same line. */
 	prerequisite_text = make_strdup(colon + 1);
 	semicolon = strchr(prerequisite_text, ';');
@@ -1419,8 +1446,22 @@ process_rule(
 		return;
 	}
 
+	/* targets: pattern: prerequisites is a static pattern rule; the pattern is one word. */
+	start = prerequisite_text;
+	patterns = NULL;
+	pattern_count = 0;
+	if (found == 2) {
+		start = prerequisite_text + (separator - prerequisite_text) + 1;
+		start[-1] = '\0';
+		target_text = expand(&context, prerequisite_text);
+		patterns = split_words(target_text, &pattern_count);
+		free(target_text);
+		if (pattern_count != 1)
+			make_file_fatal(reader->file, reader->line, "multiple target patterns");
+	}
+
 	/* The prerequisites, expanded; those after | are order-only. */
-	bar = strchr(prerequisite_text, '|');
+	bar = strchr(start, '|');
 	order_only = NULL;
 	order_only_count = 0;
 	if (bar != NULL) {
@@ -1431,13 +1472,42 @@ process_rule(
 	}
 
 	/* The ordinary prerequisites, expanded. */
-	target_text = expand(&context, prerequisite_text);
+	target_text = expand(&context, start);
 	prerequisites = split_words(target_text, &prerequisite_count);
 	free(target_text);
 
 	/* The rule, and its recipe to come. */
-	reader->rule_targets = rule_define(targets, target_count, prerequisites, prerequisite_count, order_only, order_only_count, double_colon);
+	if (patterns != NULL) {
+		reader->rule_targets = rule_define_static(targets, target_count, patterns[0], prerequisites, prerequisite_count, order_only, order_only_count, double_colon, &reader->rule_firsts, reader->file, reader->line);
+	} else {
+		reader->rule_targets = rule_define(targets, target_count, prerequisites, prerequisite_count, order_only, order_only_count, double_colon);
+
+		/* Each target's $< if the rule has a recipe: its first prerequisite that is not .WAIT. */
+		first = NULL;
+		for (index = 0; index < prerequisite_count; index++) {
+			compare = strcmp(prerequisites[index], ".WAIT");
+			if (compare != 0) {
+				first = target_lookup(prerequisites[index]);
+				break;
+			}
+		}
+		reader->rule_firsts = make_malloc(target_count * sizeof(*reader->rule_firsts));
+		for (index = 0; index < target_count; index++)
+			reader->rule_firsts[index] = first;
+	}
 	reader->rule_count = target_count;
+
+	/*
+	 * One run of a grouped rule's recipe makes all its targets.  A
+	 * double-colon rule is not grouped here, unlike GNU make: each of its
+	 * targets runs the recipe.
+	 */
+	if (grouped && !double_colon)
+		rule_group(reader->rule_targets, target_count);
+	if (grouped && double_colon) {
+		fflush(stdout);
+		fprintf(stderr, "%s:%ld: warning: &:: is read as ::; its targets are not grouped\n", reader->file, reader->line);
+	}
 	reader->recipe = recipe_new(reader->file, reader->line);
 	if (recipe_text != NULL) {
 		reader->recipe->semicolon = 1;
@@ -1450,6 +1520,7 @@ process_rule(
 	free_words(targets, target_count);
 	free_words(prerequisites, prerequisite_count);
 	free_words(order_only, order_only_count);
+	free_words(patterns, pattern_count);
 }
 
 /*

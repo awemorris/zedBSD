@@ -185,6 +185,63 @@ as_symbol_define_here(
 }
 
 /*
+ * Gives the symbol the value of .set, .equ or =; -1 when it cannot be set.
+ */
+int
+as_symbol_assign(
+	struct as_ctx *ctx,
+	uint32_t symbol,
+	const struct as_expr *expr)
+{
+	struct as_symbol *entry;
+	int late_use;
+
+	entry = as_symbol_get(ctx, symbol);
+
+	/* A label or a common symbol has a place, which a value cannot replace. */
+	if (entry->defined && !entry->assigned) {
+		zc_error(ctx->diag, &ctx->loc, "symbol '%s' is already defined", entry->name);
+		zc_note(ctx->diag, &entry->defined_at, "the first definition is here");
+		return -1;
+	}
+
+	/* A use that is worked out at the end would see the new value in place of the old one. */
+	late_use = entry->used_before_set;
+	if (entry->equated && entry->referenced)
+		late_use = 1;
+	if (entry->defined && late_use) {
+		zc_error(ctx->diag, &ctx->loc, "symbol '%s' is used where its value is worked out at the end, and cannot be set again", entry->name);
+		zc_note(ctx->diag, &entry->defined_at, "the value is set here");
+		return -1;
+	}
+
+	/* Remembers whether a use came before the first value, which only the end can resolve. */
+	if (!entry->defined)
+		entry->used_before_set = entry->referenced;
+
+	/* A constant value becomes an absolute symbol at once; the uses after an old one have folded it. */
+	entry->defined = 1;
+	entry->assigned = 1;
+	entry->section = ZC_OBJ_ABS;
+	entry->defined_at = ctx->loc;
+	if (expr->is_constant) {
+		entry->equated = 0;
+		entry->value = (uint64_t)expr->value;
+		entry->layout_constant = expr->layout_constant;
+		return 0;
+	}
+
+	/* A value with symbols in it is worked out at the end, when the symbols have places. */
+	entry->equated = 1;
+	entry->equ_expr = *expr;
+	entry->value = 0;
+	entry->layout_constant = 0;
+
+	/* Succeeded: the symbol is set. */
+	return 0;
+}
+
+/*
  * Finishes an assembly: resolves every fixup, .size and .set, and writes
  * the symbols and relocations into the object: 0, or -1 after diagnostics.
  */

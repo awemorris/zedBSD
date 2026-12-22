@@ -2671,13 +2671,13 @@ page_animations_walk(
 	}
 }
 
-/* The most items of a transition longhand, the longest name of one, the entries one element's transition makes, and the plans kept. */
+/* The most items of a transition longhand, the longest name of one, the room for entries a plan's build starts with, and the plans kept. */
 #define PAGE_TRANSITION_ITEMS	32U
 #define PAGE_TRANSITION_NAME	40U
-#define PAGE_TRANSITION_ENTRIES	64U
+#define PAGE_TRANSITION_ENTRIES	8U
 #define PAGE_TRANSITION_SLOTS	64U
 #define PAGE_TRANSITION_PROBES	4U
-#define PAGE_TRANSITION_ALL	40U
+#define PAGE_TRANSITION_ALL	49U
 
 /*
  * One property of a transition: its name (the engine's table has it), its number (bind_computed_property's), the channel of the
@@ -2739,11 +2739,13 @@ struct page_transition_pass {
 	int contents_found;
 };
 
-/* The entries being made for a plan. */
+/* The entries being made for a plan (they grow as the items need; error is ENOMEM once room could not be found, and no more are added). */
 struct page_transition_build {
 	const struct page_transition_cache *cache;
 	size_t count;
-	struct page_transition_entry entries[PAGE_TRANSITION_ENTRIES];
+	size_t capacity;
+	struct page_transition_entry *entries;
+	int error;
 };
 
 /* Frees the entries of a plan. */
@@ -2777,16 +2779,14 @@ static struct page_transition_cache *
 page_transition_cache_of(
 	struct page *page)
 {
-	/*
-	 * The values that may be currentcolor (the border colors, the outline's color, the shadows and the filters) are not among them:
-	 * the style has them as the color, so a new color would start their transitions too.
-	 */
+	/* The ones that may be currentcolor are among them: their keys tell the keyword from the color, so a new color starts none of theirs. */
 	static const char *const everything[PAGE_TRANSITION_ALL] = {
 		"opacity", "transform", "color", "background-color", "visibility", "width", "height", "top", "right", "bottom", "left",
 		"margin-top", "margin-right", "margin-bottom", "margin-left", "padding-top", "padding-right", "padding-bottom", "padding-left",
 		"min-width", "max-width", "min-height", "max-height", "translate", "scale", "rotate", "font-size", "font-weight", "line-height",
 		"letter-spacing", "text-indent", "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
-		"outline-width", "outline-offset", "z-index", "row-gap", "column-gap"
+		"outline-width", "outline-offset", "z-index", "row-gap", "column-gap", "border-top-color", "border-right-color",
+		"border-bottom-color", "border-left-color", "outline-color", "box-shadow", "text-shadow", "filter", "text-decoration-color"
 	};
 	struct page_transition_cache *cache;
 	const char *name;
@@ -2870,26 +2870,58 @@ page_transition_time(
 	return value * 1000.0;
 }
 
-/* Adds an entry of a property the engine reports. */
+/*
+ * Adds an entry of a property the engine reports.  A property the build already has is not added twice: the later item sets its times
+ * (one of no time takes the earlier one out).
+ */
 static void
 page_transition_add_entry(
 	struct page_transition_build *build,
 	int property,
 	const char *name,
 	double delay,
-	double duration)
+	double duration,
+	int discrete)
 {
 	struct page_transition_entry *entry;
+	struct page_transition_entry *grown;
+	size_t capacity;
+	size_t index;
 
-	if (build->count >= PAGE_TRANSITION_ENTRIES)
+	if (build->error != 0)
 		return;
-	entry = &build->entries[build->count++];
-	entry->property = property;
-	entry->motion = css_motion_channel(name);
-	entry->discrete = 0;
+	for (index = 0; index < build->count; index++) {
+		if (build->entries[index].property == property)
+			break;
+	}
+	if (duration < 0.0 || duration + delay <= 0.0) {
+		if (index < build->count) {
+			build->count--;
+			memmove(&build->entries[index], &build->entries[index + 1U], (build->count - index) * sizeof(build->entries[0]));
+		}
+		return;
+	}
+	if (index < build->count) {
+		entry = &build->entries[index];
+	} else {
+		if (build->count == build->capacity) {
+			capacity = build->capacity == 0U ? PAGE_TRANSITION_ENTRIES : build->capacity * 2U;
+			grown = realloc(build->entries, capacity * sizeof(*grown));
+			if (grown == NULL) {
+				build->error = ENOMEM;
+				return;
+			}
+			build->entries = grown;
+			build->capacity = capacity;
+		}
+		entry = &build->entries[build->count++];
+		entry->property = property;
+		entry->motion = css_motion_channel(name);
+		entry->name = name;
+	}
+	entry->discrete = discrete;
 	entry->delay = delay;
 	entry->duration = duration;
-	entry->name = name;
 }
 
 /* Adds the entry of a property name (a name the engine does not report has none). */
@@ -2898,7 +2930,8 @@ page_transition_add(
 	struct page_transition_build *build,
 	const char *name,
 	double delay,
-	double duration)
+	double duration,
+	int discrete)
 {
 	const char *canonical;
 	int property;
@@ -2907,49 +2940,124 @@ page_transition_add(
 	property = bind_computed_property(name, &canonical);
 	if (property < 0)
 		return;
-	page_transition_add_entry(build, property, canonical, delay, duration);
+	page_transition_add_entry(build, property, canonical, delay, duration, discrete);
 }
 
-/* Adds the entries of a property name of a transition
- * (the longhands a name stands for: all, inset, margin, padding and flex give theirs). */
+/*
+ * The shorthands a transition may name and the longhands each stands for, separated by a space (a longhand the engine does not
+ * report has no entry).
+ */
+static const char *const page_transition_shorthands[][2] = {
+	{ "inset", "top right bottom left" },
+	{ "margin", "margin-top margin-right margin-bottom margin-left" },
+	{ "padding", "padding-top padding-right padding-bottom padding-left" },
+	{ "flex", "flex-grow flex-shrink flex-basis" },
+	{ "flex-flow", "flex-direction flex-wrap" },
+	{ "gap", "row-gap column-gap" },
+	{ "grid-gap", "row-gap column-gap" },
+	{ "border-color", "border-top-color border-right-color border-bottom-color border-left-color" },
+	{ "border-width", "border-top-width border-right-width border-bottom-width border-left-width" },
+	{ "border-style", "border-top-style border-right-style border-bottom-style border-left-style" },
+	{ "border-top", "border-top-width border-top-style border-top-color" },
+	{ "border-right", "border-right-width border-right-style border-right-color" },
+	{ "border-bottom", "border-bottom-width border-bottom-style border-bottom-color" },
+	{ "border-left", "border-left-width border-left-style border-left-color" },
+	{ "border", "border-top-width border-right-width border-bottom-width border-left-width border-top-style border-right-style "
+	    "border-bottom-style border-left-style border-top-color border-right-color border-bottom-color border-left-color "
+	    "border-image-source border-image-slice border-image-width border-image-outset border-image-repeat" },
+	{ "border-image", "border-image-source border-image-slice border-image-width border-image-outset border-image-repeat" },
+	{ "border-radius", "border-top-left-radius border-top-right-radius border-bottom-right-radius border-bottom-left-radius" },
+	{ "outline", "outline-color outline-style outline-width" },
+	{ "background", "background-color background-image background-repeat background-attachment background-position-x "
+	    "background-position-y background-size background-origin background-clip" },
+	{ "background-position", "background-position-x background-position-y" },
+	{ "font", "font-style font-weight font-size line-height font-family" },
+	{ "text-decoration", "text-decoration-line text-decoration-style text-decoration-color text-decoration-thickness" },
+	{ "-webkit-text-stroke", "-webkit-text-stroke-width -webkit-text-stroke-color" },
+	{ "columns", "column-width column-count" },
+	{ "overflow", "overflow-x overflow-y" },
+	{ "list-style", "list-style-type list-style-position list-style-image" },
+	{ "place-content", "align-content justify-content" },
+	{ "place-items", "align-items justify-items" },
+	{ "place-self", "align-self justify-self" },
+	{ "grid-row", "grid-row-start grid-row-end" },
+	{ "grid-column", "grid-column-start grid-column-end" },
+	{ "grid-area", "grid-row-start grid-column-start grid-row-end grid-column-end" }
+};
+
+/* The longhands a shorthand of a transition stands for; NULL when the name is no shorthand. */
+static const char *
+page_transition_longhands(
+	const char *name)
+{
+	size_t index;
+
+	for (index = 0; index < sizeof(page_transition_shorthands) / sizeof(page_transition_shorthands[0]); index++) {
+		if (strcmp(page_transition_shorthands[index][0], name) == 0)
+			return page_transition_shorthands[index][1];
+	}
+	return NULL;
+}
+
+/* Whether an item of a transition's property list names a property: all, its own name, or a shorthand that stands for it. */
+static int
+page_transition_names(
+	const char *item,
+	const char *name)
+{
+	const char *list;
+	size_t length;
+
+	if (strcmp(item, "all") == 0 || strcmp(item, name) == 0)
+		return 1;
+	length = strlen(name);
+	for (list = page_transition_longhands(item); list != NULL; list = strchr(list, ' ')) {
+		if (*list == ' ')
+			list++;
+		if (strncmp(list, name, length) == 0 && (list[length] == ' ' || list[length] == '\0'))
+			return 1;
+	}
+	return 0;
+}
+
+/* Adds the entries of a property name of a transition (all and the shorthands give the ones of the longhands they stand for). */
 static void
 page_transition_expand(
 	struct page_transition_build *build,
 	const char *name,
 	double delay,
-	double duration)
+	double duration,
+	int discrete)
 {
-	static const char *const sides[] = { "top", "right", "bottom", "left" };
-	static const char *const flex[] = { "flex-grow", "flex-shrink", "flex-basis" };
-	char longhand[PAGE_TRANSITION_NAME + 16U];
+	char longhand[PAGE_TRANSITION_NAME];
+	const char *list;
+	size_t length;
 	size_t index;
 
 	if (name[0] == '\0' || strcmp(name, "none") == 0)
 		return;
 	if (strcmp(name, "all") == 0) {
 		for (index = 0; index < build->cache->all_count; index++)
-			page_transition_add_entry(build, build->cache->all_properties[index], build->cache->all_names[index], delay, duration);
+			page_transition_add_entry(build, build->cache->all_properties[index], build->cache->all_names[index], delay, duration, discrete);
 		return;
 	}
-	if (strcmp(name, "inset") == 0) {
-		for (index = 0; index < 4U; index++)
-			page_transition_add(build, sides[index], delay, duration);
+	list = page_transition_longhands(name);
+	if (list == NULL) {
+		page_transition_add(build, name, delay, duration, discrete);
 		return;
 	}
-	if (strcmp(name, "flex") == 0) {
-		for (index = 0; index < 3U; index++)
-			page_transition_add(build, flex[index], delay, duration);
-		return;
-	}
-	if (strcmp(name, "margin") == 0 || strcmp(name, "padding") == 0) {
-		/* Written from the literal names, which the buffer always holds. */
-		for (index = 0; index < 4U; index++) {
-			snprintf(longhand, sizeof(longhand), "%s-%s", name[0] == 'm' ? "margin" : "padding", sides[index]);
-			page_transition_add(build, longhand, delay, duration);
+	while (*list != '\0') {
+		/* The table's longhands all fit the buffer. */
+		length = strcspn(list, " ");
+		if (length < sizeof(longhand)) {
+			memcpy(longhand, list, length);
+			longhand[length] = '\0';
+			page_transition_add(build, longhand, delay, duration, discrete);
 		}
-		return;
+		list += length;
+		if (*list == ' ')
+			list++;
 	}
-	page_transition_add(build, name, delay, duration);
 }
 
 /* Reads the four lists of a style into a plan: the properties with a duration and a delay that make a positive time.  Gives ENOMEM when it cannot keep them. */
@@ -2970,7 +3078,6 @@ page_transition_read(
 	size_t behavior_count;
 	size_t count;
 	size_t index;
-	size_t first;
 	int discrete;
 	int script;
 	double duration;
@@ -2978,6 +3085,9 @@ page_transition_read(
 
 	build.cache = cache;
 	build.count = 0U;
+	build.capacity = 0U;
+	build.entries = NULL;
+	build.error = 0;
 	property_count = page_transition_split(style->transition_property, properties);
 	duration_count = page_transition_split(style->transition_duration, durations);
 	delay_count = page_transition_split(style->transition_delay, delays);
@@ -2990,7 +3100,7 @@ page_transition_read(
 
 		/* The properties the prelude moves: the last item that names one decides (one of no time takes it out). */
 		for (script = 0; script < CSS_MOTION_SCRIPTS; script++) {
-			if (style->transition_property != NULL && strcmp(properties[index], "all") != 0 && strcmp(properties[index], page_script_names[script]) != 0)
+			if (style->transition_property != NULL && !page_transition_names(properties[index], page_script_names[script]))
 				continue;
 			if (duration < 0.0 || duration + delay <= 0.0) {
 				plan->script_mask &= ~(1 << script);
@@ -2999,24 +3109,20 @@ page_transition_read(
 			plan->script_mask |= 1 << script;
 			plan->script_span[script] = (delay + duration) / 1000.0;
 		}
-		if (duration_count == 0U || duration < 0.0 || duration + delay <= 0.0)
+		if (duration_count == 0U)
 			continue;
-		first = build.count;
-		page_transition_expand(&build, style->transition_property == NULL ? "all" : properties[index], delay, duration);
 		discrete = behavior_count != 0U && strcmp(behaviors[index % behavior_count], "allow-discrete") == 0;
-		while (first < build.count)
-			build.entries[first++].discrete = discrete;
+		page_transition_expand(&build, style->transition_property == NULL ? "all" : properties[index], delay, duration, discrete);
 	}
-	plan->entries = NULL;
-	if (build.count != 0U) {
-		plan->entries = malloc(build.count * sizeof(*plan->entries));
-		if (plan->entries == NULL) {
-			plan->count = 0U;
-			return ENOMEM;
-		}
-		memcpy(plan->entries, build.entries, build.count * sizeof(*plan->entries));
+	if (build.error != 0 || build.count == 0U) {
+		free(build.entries);
+		build.entries = NULL;
+		build.count = 0U;
 	}
+	plan->entries = build.entries;
 	plan->count = build.count;
+	if (build.error != 0)
+		return build.error;
 	plan->properties = style->transition_property;
 	plan->durations = style->transition_duration;
 	plan->delays = style->transition_delay;
@@ -3488,6 +3594,25 @@ page_motion_shown(
 		element = (const struct dom_element *)up;
 	}
 	return 0;
+}
+
+/*
+ * Whether the last layout showed an element (the motions' test of a style to change from): without the transition events' walk,
+ * every element is taken as shown; before the first walk, none is.
+ */
+static int
+page_motion_was_shown(
+	void *context,
+	const struct dom_element *element)
+{
+	struct page_transition_pass pass;
+
+	memset(&pass, 0, sizeof(pass));
+	pass.page = context;
+	if (pass.page->window == NULL || !bind_transition_enabled(pass.page->window))
+		return 1;
+	pass.number = pass.page->window->transition_pass;
+	return pass.number != 0U && page_motion_shown(&pass, element);
 }
 
 /* Starts and stops the animation and transition events for the elements the layout shows animated. */
@@ -5488,8 +5613,10 @@ page_gather_styles(
 
 	/* The transitions that run go on through the new engine (without the table the styles are the cascade's alone). */
 	if (page->motions == NULL) {
-		if (css_motions_create(&page->motions) == 0)
+		if (css_motions_create(&page->motions) == 0) {
 			css_motions_set_clock(page->motions, page_motion_clock, page);
+			css_motions_set_shown(page->motions, page_motion_was_shown, page);
+		}
 	}
 	css_engine_set_motions(page->css, page->motions);
 

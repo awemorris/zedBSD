@@ -302,6 +302,19 @@ revision. They are the ones the headers need and nothing more:
   `__builtin_alloca`, `__builtin_expect` and `__builtin_trap` (the target's
   trapping instruction: `ud2` on x86, `brk #1` on arm64, `ebreak` on riscv64,
   `trap` on ppc, `illegal` on m68k; control never goes on after it);
+  `__builtin_unreachable` and `__builtin_complex` (the same builtins as
+  `__zcc_unreachable` and `__zcc_complex`),
+  `__builtin_expect_with_probability` (typed as `__builtin_expect`; the
+  probability must be a constant and is not used),
+  `__builtin_assume_aligned` (its value is the pointer, as a pointer to
+  void), `__builtin_assume` (the operand is not evaluated),
+  `__builtin_prefetch` (the address is evaluated and the hint dropped),
+  `__builtin_object_size` and `__builtin_dynamic_object_size` (no analysis
+  is made: the constant is the largest `size_t` for the kinds 0 and 1 and 0
+  for the kinds 2 and 3, and the pointer is not evaluated), and
+  `__builtin_cpu_init`, `__builtin_cpu_supports` and `__builtin_cpu_is` (no
+  code; the two queries fold to the `int` 0, so a program takes the code for
+  a cpu without the feature);
 - the bit-counting builtins (`__builtin_clz`, `ctz`, `popcount`, `parity`
   and `ffs`, each with the `l` and `ll` forms), which are expanded into
   branch-free integer operations that every target has and are folded when

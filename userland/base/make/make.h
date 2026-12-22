@@ -168,6 +168,15 @@ enum target_state {
 };
 
 /*
+ * The targets of a grouped rule (targets &: ...): one run of its recipe
+ * makes them all.
+ */
+struct target_group {
+	struct target **members;
+	size_t count;
+};
+
+/*
  * A file or a name that make may bring up to date.  Targets are made
  * once and live until make ends.  A target with double-colon rules keeps
  * each rule as a target of its own on double_colon, with the same name.
@@ -188,7 +197,8 @@ struct target {
 	int silent;			/* .SILENT named it */
 	char *stem;			/* $* when an implicit rule made it */
 	char *path;			/* where VPATH found its file, or NULL for its name */
-	struct target *implicit_first;	/* the prerequisite an implicit rule gave it ($<) */
+	struct target *implicit_first;	/* the prerequisite an implicit or static pattern rule gave it ($<) */
+	struct target_group *group;	/* the grouped rule that makes it with others, or NULL */
 	struct variable_set *variables;	/* its target-specific variables, or NULL */
 	const struct variable_scope *scope;	/* the variables its recipe sees, from its first visit */
 	struct variable_scope own_scope;	/* its own table in front of its parent's, when it has one */
@@ -327,6 +337,8 @@ struct target *target_lookup(const char *name);
 struct target *target_enter(const char *name);
 struct dependency *target_add_dependency(struct target *target, struct target *prerequisite, int order_only);
 struct target **rule_define(char **targets, size_t target_count, char **prerequisites, size_t prerequisite_count, char **order_only, size_t order_only_count, int double_colon);
+struct target **rule_define_static(char **targets, size_t target_count, const char *pattern, char **prerequisites, size_t prerequisite_count, char **order_only, size_t order_only_count, int double_colon, struct target ***firsts, const char *file, long line);
+void rule_group(struct target **targets, size_t count);
 void rule_set_recipe(struct target **targets, size_t count, struct recipe *recipe);
 int target_has_recipe(const struct target *target);
 struct recipe *recipe_new(const char *file, long line);

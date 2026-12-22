@@ -36,6 +36,7 @@ LIBCRYPTO_SOURCES := \
 	userland/base/libcrypto/cryc-name.c \
 	userland/base/libcrypto/cryc-pem.c \
 	userland/base/libcrypto/cryc-rsa.c \
+	userland/base/libcrypto/cryc-sha1.c \
 	userland/base/libcrypto/cryc-sha2.c \
 	userland/base/libcrypto/cryc-sha3.c \
 	userland/base/libcrypto/cryc-sigver.c \

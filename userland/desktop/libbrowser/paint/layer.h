@@ -183,7 +183,9 @@ struct paint_gpu_stage {
  * the clip leaves of the rectangle), from part_x and part_y texels in; the
  * pixels are opaque, covered by opacity and by the rounded corners of shape
  * (its rectangle and its corners' radii) as well as the clip's.  Its passes
- * are recorded where the frame is divided, not with the pictures'.
+ * are recorded where the frame is divided, not with the pictures'.  A picture
+ * of the backdrop kept from an earlier frame is cached: the frame is not
+ * divided there, and the picture is composed like a group's.
  */
 struct paint_gpu_job {
 	size_t layer;
@@ -333,7 +335,7 @@ void layer_record(struct paint_gpu *gpu, VkCommandBuffer commands);
 void layer_record_composite(struct paint_gpu *gpu, VkCommandBuffer commands, size_t job, VkExtent2D extent);
 void layer_job_release(struct paint_gpu_job *job);
 int layer_backdrop_ready(const struct paint_gpu *gpu);
-int layer_backdrop(struct paint_gpu *gpu, struct paint_gpu_job *job, const struct css_filter *filters, int count, uint32_t width, uint32_t height);
+int layer_backdrop(struct paint_gpu *gpu, struct paint_gpu_job *job, const struct css_filter *filters, int count, uint32_t width, uint32_t height, uint64_t key);
 void layer_record_backdrop(struct paint_gpu *gpu, VkCommandBuffer commands, size_t job);
 
 /* The renderer's helpers the layers share (vulkan.c). */

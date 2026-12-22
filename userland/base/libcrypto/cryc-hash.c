@@ -43,6 +43,9 @@ cryc_hash_size(
 
 	/* Maps the hash to its digest size; anything else has none. */
 	switch (id) {
+	case CRYC_HASH_SHA1:
+		size = CRYC_SHA1_SIZE;
+		break;
 	case CRYC_HASH_SHA256:
 		size = CRYC_SHA256_SIZE;
 		break;
@@ -73,6 +76,9 @@ cryc_hash_block_size(
 
 	/* Maps the hash to its block size; anything else has none. */
 	switch (id) {
+	case CRYC_HASH_SHA1:
+		size = CRYC_SHA1_BLOCK;
+		break;
 	case CRYC_HASH_SHA256:
 		size = CRYC_SHA256_BLOCK;
 		break;
@@ -109,6 +115,10 @@ cryc_hash_init(
 
 	/* Starts the computation of the requested hash. */
 	switch (id) {
+	case CRYC_HASH_SHA1:
+		cryc_sha1_init(&hash->state.sha1);
+		hash->id = id;
+		break;
 	case CRYC_HASH_SHA256:
 		cryc_sha256_init(&hash->state.sha256);
 		hash->id = id;
@@ -142,6 +152,9 @@ cryc_hash_update(
 {
 	/* Passes the bytes to the hash the structure was started with. */
 	switch (hash->id) {
+	case CRYC_HASH_SHA1:
+		cryc_sha1_update(&hash->state.sha1, data, size);
+		break;
 	case CRYC_HASH_SHA256:
 		cryc_sha256_update(&hash->state.sha256, data, size);
 		break;
@@ -169,6 +182,9 @@ cryc_hash_final(
 {
 	/* Finishes the hash the structure was started with. */
 	switch (hash->id) {
+	case CRYC_HASH_SHA1:
+		cryc_sha1_final(&hash->state.sha1, out);
+		break;
 	case CRYC_HASH_SHA256:
 		cryc_sha256_final(&hash->state.sha256, out);
 		break;

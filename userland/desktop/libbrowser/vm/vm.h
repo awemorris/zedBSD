@@ -656,8 +656,11 @@ struct vm_bigint {
  * the highest element in use.  kind is an enum vm_object_kind, and
  * internal the value a wrapper holds (a Boolean's, Number's or String's
  * primitive, or a platform object's cell: the DOM node or the event it
- * stands for).  Every kind of object (functions, the DOM's wrappers, and
- * later Wasm instances) begins with this structure.
+ * stands for).  reserved means what the kind makes it mean, and is zero
+ * for a kind that gives it no meaning: a function's flags (VM_FUNCTION_*),
+ * or what a platform object of a list keeps (its kind of list, its count).
+ * Every kind of object (functions, the DOM's wrappers, and later Wasm
+ * instances) begins with this structure.
  */
 struct vm_object {
 	struct vm_cell cell;
@@ -770,6 +773,9 @@ struct vm_function {
  * without calling it.
  */
 #define VM_FUNCTION_FIXED_VALUE	0x1U
+
+/* A function of the browser's own code made a method (vm_function_make_method): it cannot be used with new. */
+#define VM_FUNCTION_METHOD	0x2U
 
 /* The errors of the script or module are muted: the page is told only "Script error." about them. */
 #define VM_SOURCE_MUTED		0x1U
@@ -1343,6 +1349,7 @@ int vm_shape_keys(const struct vm_shape *shape, vm_value *keys, uint32_t *slots,
 struct vm_function *vm_function_create_native(struct vm_realm *realm, const char *name, unsigned length, vm_native native);
 int vm_value_is_callable(vm_value value);
 int vm_value_is_constructor(vm_value value);
+int vm_function_make_method(struct vm_heap *heap, struct vm_function *function);
 int vm_construct_this(struct vm_realm *realm, vm_value constructor, vm_value *object);
 int vm_construct_prototype(struct vm_realm *realm, vm_value new_target, struct vm_object *fallback, struct vm_object **prototype);
 int vm_construct(struct vm_realm *realm, vm_value constructor, const vm_value *args, unsigned count, vm_value new_target, vm_value *result);

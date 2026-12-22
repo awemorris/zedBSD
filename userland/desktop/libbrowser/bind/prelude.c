@@ -100,7 +100,7 @@ static struct dom_element *prelude_form_argument(vm_value value);
 static int prelude_form_newlines(struct wb_units *units, struct wb_units *scratch);
 static int prelude_set_follower(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_registry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int prelude_joint_top(struct vm_realm *realm, struct bind_window *window, struct bind_window **top);
+static int prelude_method(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_submitter(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_paint_candidates(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2037,7 +2037,7 @@ prelude_registry(
 	window = bind_window_of(realm);
 	if (window == NULL)
 		return 0;
-	status = prelude_joint_top(realm, window, &top);
+	status = bind_prelude_joint_top(realm, window, &top);
 	if (status != 0)
 		return status;
 	if (top == NULL || top->realm->heap != realm->heap)
@@ -2055,6 +2055,34 @@ prelude_registry(
 	/* Succeeded: the registry. */
 	*result = vm_value_cell(top->prelude_registry);
 	return 0;
+}
+
+/*
+ * method(f): makes f, an ordinary function of the prelude, a method (vm_function_make_method), as the accessors of the
+ * browser's own interfaces are: it cannot be used with new and has no prototype property.  Any other value is left as it is.
+ */
+static int
+prelude_method(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value f;
+	int callable;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* A function of bytecode (a proxy is callable but is not one). */
+	*result = VM_VALUE_UNDEFINED;
+	f = js_argument(args, count, 0);
+	callable = vm_value_is_callable(f);
+	if (!callable || ((struct vm_object *)vm_value_as_cell(f))->kind != VM_KIND_FUNCTION)
+		return 0;
+
+	/* Succeeded when it is made a method (or left as it is). */
+	return vm_function_make_method(realm->heap, (struct vm_function *)vm_value_as_cell(f));
 }
 
 /* elementTarget(element, submitter): the target the element's activation names (bind_element_target), or null. */
@@ -2723,8 +2751,8 @@ prelude_joint_delta(
  * not set yet when its prelude runs) its parent's top, the parent itself where the parent has none (NULL: no such
  * window).
  */
-static int
-prelude_joint_top(
+int
+bind_prelude_joint_top(
 	struct vm_realm *realm,
 	struct bind_window *window,
 	struct bind_window **top)
@@ -2799,7 +2827,7 @@ prelude_joint_record(
 	if (window == NULL || window->detached ||
 	    !vm_value_is_number(js_argument(args, count, 0)) || !vm_value_is_number(js_argument(args, count, 1)))
 		return 0;
-	status = prelude_joint_top(realm, window, &top);
+	status = bind_prelude_joint_top(realm, window, &top);
 	if (status != 0)
 		return status;
 	if (top == NULL || top == window || top->detached || top->remote_framed || top->joint_hook == NULL)
@@ -7429,6 +7457,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "registry", 1, prelude_registry, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "registry", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "method", 1, prelude_method, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "method", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setHyperlinkFollower", 1, prelude_set_follower, NULL, &function);
 	if (status == 0)

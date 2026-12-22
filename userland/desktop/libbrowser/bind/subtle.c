@@ -53,6 +53,7 @@ struct subtle_algorithm {
 #define SUBTLE_BIT(kind) (1U << (kind))
 
 static const struct subtle_algorithm subtle_algorithms[] = {
+	{ "SHA-1", SUBTLE_BIT(SUBTLE_KIND_DIGEST) },
 	{ "SHA-256", SUBTLE_BIT(SUBTLE_KIND_DIGEST) },
 	{ "SHA-384", SUBTLE_BIT(SUBTLE_KIND_DIGEST) },
 	{ "SHA-512", SUBTLE_BIT(SUBTLE_KIND_DIGEST) },
@@ -112,6 +113,7 @@ static int subtle_native_random(struct vm_realm *realm, vm_value this_value, con
 static int subtle_native_slice(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int subtle_native_concat(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int subtle_native_bits(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int subtle_native_registry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int subtle_gcm(struct vm_realm *realm, const vm_value *args, unsigned count, vm_value *result, int sealing);
 
 static const struct subtle_native subtle_natives[] = {
@@ -139,7 +141,8 @@ static const struct subtle_native subtle_natives[] = {
 	{ "random", 1, subtle_native_random },
 	{ "slice", 3, subtle_native_slice },
 	{ "concat", 2, subtle_native_concat },
-	{ "bits", 2, subtle_native_bits }
+	{ "bits", 2, subtle_native_bits },
+	{ "registry", 1, subtle_native_registry }
 };
 
 static const struct subtle_primordial subtle_primordials[] = {
@@ -193,6 +196,7 @@ bind_subtle_trace(
 	VM_HEAP_VISIT_FIELD(heap, window->crypto_object);
 	VM_HEAP_VISIT_FIELD(heap, window->subtle_object);
 	VM_HEAP_VISIT_FIELD(heap, window->subtle_group);
+	VM_HEAP_VISIT_FIELD(heap, window->subtle_registry);
 }
 
 /* Gives the prototype of the interface of a name in the surface table. */
@@ -1243,4 +1247,49 @@ subtle_native_bits(
 	cryc_wipe(out, bytes);
 	free(out);
 	return error;
+}
+
+/*
+ * registry(candidate): the WeakMap the groups of all the windows of a top-level window's tree keep their keys' records
+ * in, so that a key made in one window is found by the SubtleCrypto of its frames and the other way round: the
+ * top-level window's, which is candidate when it has none yet (its group may run after its frames').  A window whose
+ * top-level window is not found (or is of another heap) keeps its own.
+ */
+static int
+subtle_native_registry(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_window *top;
+	vm_value candidate;
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The window whose tree it serves. */
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window == NULL)
+		return 0;
+	error = bind_prelude_joint_top(realm, window, &top);
+	if (error != 0)
+		return error;
+	if (top == NULL || top->realm->heap != realm->heap)
+		top = window;
+
+	/* The first one given is kept (the window's trace marks it). */
+	if (top->subtle_registry == NULL) {
+		candidate = js_argument(args, count, 0);
+		if (!vm_value_is_object(candidate))
+			return vm_throw_type_error(realm, "registry: parameter 1 is not an object.");
+		top->subtle_registry = vm_value_as_cell(candidate);
+	}
+
+	/* Succeeded: the registry. */
+	*result = vm_value_cell(top->subtle_registry);
+	return 0;
 }

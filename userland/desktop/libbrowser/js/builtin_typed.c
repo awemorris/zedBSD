@@ -110,8 +110,8 @@ static const char typed_prelude[] =
 	"  function def(o, name, f) { Object.defineProperty(o, name, { value: f, writable: true, configurable: true, enumerable: false }); }\n"
 	"  function named(f, name) { Object.defineProperty(f, 'name', { value: name, configurable: true }); return f; }\n"
 	"  function viaArray(name) { var f = AP[name]; def(P, name, named({ m() { A(this); return f.apply(this, arguments); } }.m, name)); }\n"
-	"  ['indexOf', 'lastIndexOf', 'includes', 'join', 'reverse', 'find', 'findIndex', 'findLast', 'findLastIndex', 'fill',\n"
-	"   'copyWithin', 'at', 'toLocaleString'].forEach(viaArray);\n"
+	"  ['indexOf', 'lastIndexOf', 'includes', 'join', 'reverse', 'find', 'findIndex', 'findLast', 'findLastIndex', 'at',\n"
+	"   'toLocaleString'].forEach(viaArray);\n"
 	"  var lengthOf = Object.getOwnPropertyDescriptor(P, 'length').get;\n"
 	"  var apply = Function.prototype.call.bind(Function.prototype.apply);\n"
 	"  function callable(f) { if (typeof f !== 'function') throw new TypeError('callbackfn is not a function'); }\n"
@@ -188,7 +188,6 @@ static const char typed_prelude[] =
 	"  } }.sort);\n"
 	"  def(P, 'toSorted', { toSorted(cmp) { A(this); return C(this).sort(cmp); } }.toSorted);\n"
 	"  def(P, 'toReversed', { toReversed() { A(this); return C(this).reverse(); } }.toReversed);\n"
-	"  def(P, 'with', { with(index, value) { A(this); var r = C(this); r[index < 0 ? this.length + index : index] = value; return r; } }.with);\n"
 	"  def(P, 'toString', AP.toString);\n"
 	"  def(P, 'keys', { keys() { A(this); return AP.keys.call(this); } }.keys);\n"
 	"  def(P, 'entries', { entries() { A(this); return AP.entries.call(this); } }.entries);\n"
@@ -1460,7 +1459,7 @@ typed_prelude_species(
 	return typed_species_create(realm, js_argument(args, count, 0), view, 0, 0, (uint32_t)length, 0, result);
 }
 
-/* The prelude's copy of a typed array as the same type (TypedArrayCreateSameType and its elements), for toSorted, toReversed and with. */
+/* The prelude's copy of a typed array as the same type (TypedArrayCreateSameType and its elements), for toSorted and toReversed. */
 static int
 typed_prelude_copy(
 	struct vm_realm *realm,
@@ -1589,6 +1588,151 @@ typed_slice(struct vm_realm *realm, vm_value this_value, const vm_value *args, u
 		if (status != 0)
 			return status;
 	}
+	return 0;
+}
+
+/* %TypedArray%.prototype.fill(value, start, end): the value converted once, then stored over the range the view still reaches. */
+static int
+typed_fill(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	struct typed_view *view;
+	unsigned char element[8];
+	unsigned char *bytes;
+	double number;
+	double begin;
+	double end;
+	uint64_t big;
+	size_t size;
+	size_t index;
+	uint32_t length;
+	int status;
+
+	status = typed_this(realm, this_value, &view);
+	if (status != 0)
+		return status;
+	if (typed_view_out_of_bounds(view))
+		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype.fill on a detached ArrayBuffer");
+	length = typed_view_length(view);
+	status = typed_convert(realm, (int)view->type, js_argument(args, count, 0), &number, &big);
+	if (status != 0)
+		return status;
+	status = typed_relative(realm, js_argument(args, count, 1), (double)length, 0.0, &begin);
+	if (status != 0)
+		return status;
+	status = typed_relative(realm, js_argument(args, count, 2), (double)length, (double)length, &end);
+	if (status != 0)
+		return status;
+
+	/* The conversions may have detached or shrunk the buffer: out of bounds throws, a shorter view cuts the range. */
+	if (typed_view_out_of_bounds(view))
+		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype.fill on a detached ArrayBuffer");
+	if (end > (double)typed_view_length(view))
+		end = (double)typed_view_length(view);
+	size = typed_sizes[view->type];
+	typed_store((int)view->type, element, number, big);
+	bytes = view->buffer->data + view->offset;
+	for (index = (size_t)begin; (double)index < end; index++)
+		memcpy(bytes + index * size, element, size);
+	*result = this_value;
+	return 0;
+}
+
+/* %TypedArray%.prototype.copyWithin(target, start, end): moves elements within the view, the bytes as by memmove. */
+static int
+typed_copy_within(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	struct typed_view *view;
+	unsigned char *bytes;
+	double target;
+	double begin;
+	double end;
+	double elements;
+	size_t size;
+	uint32_t length;
+	int status;
+
+	status = typed_this(realm, this_value, &view);
+	if (status != 0)
+		return status;
+	if (typed_view_out_of_bounds(view))
+		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype.copyWithin on a detached ArrayBuffer");
+	length = typed_view_length(view);
+	status = typed_relative(realm, js_argument(args, count, 0), (double)length, 0.0, &target);
+	if (status != 0)
+		return status;
+	status = typed_relative(realm, js_argument(args, count, 1), (double)length, 0.0, &begin);
+	if (status != 0)
+		return status;
+	status = typed_relative(realm, js_argument(args, count, 2), (double)length, (double)length, &end);
+	if (status != 0)
+		return status;
+	elements = fmin(end - begin, (double)length - target);
+	*result = this_value;
+	if (elements <= 0.0)
+		return 0;
+
+	/* The conversions may have detached or shrunk the buffer: out of bounds throws, a shorter view cuts the count. */
+	if (typed_view_out_of_bounds(view))
+		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype.copyWithin on a detached ArrayBuffer");
+	length = typed_view_length(view);
+	elements = fmin(elements, fmin((double)length - begin, (double)length - target));
+	if (elements <= 0.0)
+		return 0;
+	size = typed_sizes[view->type];
+	bytes = view->buffer->data + view->offset;
+	memmove(bytes + (size_t)target * size, bytes + (size_t)begin * size, (size_t)elements * size);
+	return 0;
+}
+
+/* %TypedArray%.prototype.with(index, value): a copy of the same type with one element replaced. */
+static int
+typed_with(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	struct typed_view *view;
+	struct typed_view *copy;
+	double index;
+	double number;
+	uint64_t big;
+	size_t size;
+	size_t at;
+	uint32_t length;
+	uint32_t reach;
+	int status;
+
+	status = typed_this(realm, this_value, &view);
+	if (status != 0)
+		return status;
+	if (typed_view_out_of_bounds(view))
+		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype.with on a detached ArrayBuffer");
+	length = typed_view_length(view);
+	status = js_builtin_integer(realm, js_argument(args, count, 0), &index);
+	if (status != 0)
+		return status;
+	if (index < 0.0)
+		index += (double)length;
+	status = typed_convert(realm, (int)view->type, js_argument(args, count, 1), &number, &big);
+	if (status != 0)
+		return status;
+
+	/* IsValidIntegerIndex: the index against what the view reaches after the conversions (none once it is out of bounds). */
+	reach = typed_view_length(view);
+	if (index < 0.0 || index >= (double)reach)
+		return vm_throw_range_error(realm, "Invalid typed array index");
+	status = typed_make_array(realm, (int)view->type, typed_prototype_of(realm, view), length, result);
+	if (status != 0)
+		return status;
+	copy = typed_view_of(*result);
+	size = typed_sizes[view->type];
+	if (reach > length)
+		reach = length;
+	memcpy(copy->buffer->data, view->buffer->data + view->offset, (size_t)reach * size);
+
+	/* Past what a shrunk view reaches, the elements read undefined: NaN for numbers, a TypeError for BigInts. */
+	if (reach < length && typed_type_is_bigint(view->type))
+		return vm_throw_type_error(realm, "Cannot convert undefined to a BigInt");
+	for (at = reach; at < length; at++)
+		typed_store((int)view->type, copy->buffer->data + at * size, NAN, 0);
+	typed_store((int)view->type, copy->buffer->data + (size_t)index * size, number, big);
 	return 0;
 }
 
@@ -2648,6 +2792,12 @@ js_builtin_install_typed(
 		error = js_builtin_method(realm, base_prototype, "slice", 2, typed_slice);
 	if (error == 0)
 		error = js_builtin_method(realm, base_prototype, "set", 1, typed_set);
+	if (error == 0)
+		error = js_builtin_method(realm, base_prototype, "fill", 1, typed_fill);
+	if (error == 0)
+		error = js_builtin_method(realm, base_prototype, "copyWithin", 2, typed_copy_within);
+	if (error == 0)
+		error = js_builtin_method(realm, base_prototype, "with", 2, typed_with);
 	if (error != 0)
 		return error;
 

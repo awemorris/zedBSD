@@ -276,6 +276,11 @@ uint32_t as_symbol_lookup(struct as_ctx *ctx, const char *name, size_t length);
 int as_symbol_define_here(struct as_ctx *ctx, uint32_t symbol);
 
 /*
+ * Gives the symbol the value of .set, .equ or =; -1 when it cannot be set.
+ */
+int as_symbol_assign(struct as_ctx *ctx, uint32_t symbol, const struct as_expr *expr);
+
+/*
  * Target state such as riscv64 rvc/relax.
  */
 void as_set_flag(struct as_ctx *ctx, unsigned flag, int value);
@@ -342,6 +347,8 @@ struct as_symbol {
 	int has_size_expr;
 	struct as_expr size_expr;	/* .size, evaluated at the end */
 	int equated;			/* .set / = to a non-constant expression */
+	int assigned;			/* the value came from .set, .equ or =, so another may replace it */
+	int used_before_set;		/* an expression used it before its first .set, .equ or = */
 	struct as_expr equ_expr;
 	uint32_t obj_index;		/* zc_obj symbol index once written, else 0 */
 	struct zc_loc defined_at;

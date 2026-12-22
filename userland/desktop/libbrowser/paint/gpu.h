@@ -36,6 +36,9 @@
 /* The most groups drawn as pictures in one frame, nested or not (more are drawn flat). */
 #define PAINT_GPU_LAYERS_FRAME	32U
 
+/* The most keys of backdrops kept from one frame to the next. */
+#define PAINT_GPU_BACKDROP_SEEN	8U
+
 /* The deepest nesting of groups drawn as pictures (deeper ones are drawn flat inside theirs). */
 #define PAINT_GPU_LAYER_DEPTH	8U
 
@@ -162,6 +165,11 @@ struct paint_gpu {
 	uint64_t frame;
 	/* How many times the atlas was made or started over: the places of glyphs and images hold only while it stays. */
 	uint64_t atlas_generation;
+	/* The keys of the backdrops the last frame staged and the frame being staged: a backdrop is kept only when the last frame had it. */
+	uint64_t backdrop_seen[PAINT_GPU_BACKDROP_SEEN];
+	size_t backdrop_seen_count;
+	uint64_t backdrop_now[PAINT_GPU_BACKDROP_SEEN];
+	size_t backdrop_now_count;
 	/*
 	 * What the last frame staged, for a frame of a list of the same lineage at the same scroll and extent over the
 	 * same atlas to draw again with only the pictures of its live items staged anew (vulkan.c): whether it may be,

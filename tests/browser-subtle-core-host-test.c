@@ -111,6 +111,11 @@ test_hashes(void)
 	test_same(out, size, "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7", "sha384 abc");
 	test_check(subtle_core_digest(SUBTLE_HASH_SHA512, (const uint8_t *)"abc", 3, out, &size) == 0 && size == 64U, "sha512 returns");
 	test_same(out, size, "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f", "sha512 abc");
+	test_check(subtle_core_digest(SUBTLE_HASH_SHA1, (const uint8_t *)"abc", 3, out, &size) == 0 && size == 20U, "sha1 returns");
+	test_same(out, size, "a9993e364706816aba3e25717850c26c9cd0d89d", "sha1 abc");
+	test_check(subtle_core_hmac(SUBTLE_HASH_SHA1, (const uint8_t *)"Jefe", 4, (const uint8_t *)"what do ya want for nothing?", 28, out, &size) == 0 && size == 20U,
+	    "hmac sha1 returns");
+	test_same(out, size, "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79", "hmac sha1 case 2");
 	test_check(subtle_core_digest(0, (const uint8_t *)"abc", 3, out, &size) == ENOTSUP, "no hash is not supported");
 	test_check(subtle_core_digest(SUBTLE_HASH_SHA256, NULL, 0, out, &size) == 0, "sha256 of nothing");
 	test_same(out, size, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "sha256 empty");
