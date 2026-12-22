@@ -19,7 +19,7 @@
  *
  * The Microsoft x64 convention (x64_layout_call_ms and the frame of a
  * function that uses it) follows the Microsoft documents "x64 calling
- * convention" and "x64 ABI conventions" and UEFI 2.10 section 2.3.4.
+ * convention" and "x64 ABI conventions" and the x64 part of the UEFI specification.
  */
 
 #include <string.h>

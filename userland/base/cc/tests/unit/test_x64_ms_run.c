@@ -55,7 +55,7 @@ static const int host_is_x86_64 = 0;
 #endif
 
 /* Builds a 64-bit value from two halves. */
-#define U64(high, low)	(((uint64_t)(high) << 32) | (uint64_t)(low))
+#define PAIR64(high, low)	(((uint64_t)(high) << 32) | (uint64_t)(low))
 
 /* What the assembly functions record: see the comment of the assembly below for each index. */
 uint64_t ms_rec[32];
@@ -92,6 +92,9 @@ __asm__(
 	"	mov %rsp, %rax\n"
 	"	mov %rax, 96(%r10)\n"
 	".endm\n"
+);
+
+__asm__(
 	".macro MS_TRASH\n"
 	"	movabs $0xBADBADBADBADBAD0, %rax\n"
 	"	mov %rax, 8(%rsp)\n"
@@ -110,7 +113,9 @@ __asm__(
 	"	movq %rax, %xmm4\n"
 	"	movq %rax, %xmm5\n"
 	".endm\n"
+);
 
+__asm__(
 	/* Returns 0x1122334455667788 in rax. */
 	".globl ms_probe\n"
 	"ms_probe:\n"
@@ -118,7 +123,6 @@ __asm__(
 	"	MS_TRASH\n"
 	"	movabs $0x1122334455667788, %rax\n"
 	"	ret\n"
-
 	/* Returns 2.5 in xmm0. */
 	".globl ms_probe_dbl\n"
 	"ms_probe_dbl:\n"
@@ -127,7 +131,6 @@ __asm__(
 	"	movabs $0x4004000000000000, %rax\n"
 	"	movq %rax, %xmm0\n"
 	"	ret\n"
-
 	/* Returns a value whose low byte is 0x85 and whose other bytes are not a sign extension of it. */
 	".globl ms_probe_i8\n"
 	"ms_probe_i8:\n"
@@ -135,7 +138,6 @@ __asm__(
 	"	MS_TRASH\n"
 	"	movabs $0xDEADBEEFCAFE0185, %rax\n"
 	"	ret\n"
-
 	/* Reads the 24 bytes rcx points to, then overwrites the first four (the callee's own copy), and returns 1. */
 	".globl ms_probe_ref\n"
 	"ms_probe_ref:\n"
@@ -144,13 +146,15 @@ __asm__(
 	"	mov %rax, 104(%r10)\n"
 	"	mov 8(%rcx), %rax\n"
 	"	mov %rax, 112(%r10)\n"
+);
+
+__asm__(
 	"	mov 16(%rcx), %rax\n"
 	"	mov %rax, 120(%r10)\n"
 	"	movl $0xFFFFFFFF, 0(%rcx)\n"
 	"	MS_TRASH\n"
 	"	mov $1, %eax\n"
 	"	ret\n"
-
 	/* A result of 24 bytes in memory: writes three quadwords where rcx points and returns that address. */
 	".globl ms_probe_hid24\n"
 	"ms_probe_hid24:\n"
@@ -164,7 +168,9 @@ __asm__(
 	"	MS_TRASH\n"
 	"	mov 0(%r10), %rax\n"
 	"	ret\n"
+);
 
+__asm__(
 	/* A result of 12 bytes in memory. */
 	".globl ms_probe_hid12\n"
 	"ms_probe_hid12:\n"
@@ -175,7 +181,6 @@ __asm__(
 	"	MS_TRASH\n"
 	"	mov 0(%r10), %rax\n"
 	"	ret\n"
-
 	/* A System V function: returns rdi + rsi and destroys rsi, rdi, rcx, rdx, r8 to r11 and every XMM register. */
 	".globl sysv_trash\n"
 	"sysv_trash:\n"
@@ -190,6 +195,9 @@ __asm__(
 	"	mov %rcx, %r9\n"
 	"	mov %rcx, %r11\n"
 	"	movq %rcx, %xmm0\n"
+);
+
+__asm__(
 	"	movq %rcx, %xmm1\n"
 	"	movq %rcx, %xmm2\n"
 	"	movq %rcx, %xmm3\n"
@@ -206,7 +214,6 @@ __asm__(
 	"	movq %rcx, %xmm14\n"
 	"	movq %rcx, %xmm15\n"
 	"	ret\n"
-
 	/* A function that breaks the convention: it changes rbx, rsi and xmm6, which ms_tramp must report. */
 	".globl ms_bad\n"
 	"ms_bad:\n"
@@ -215,15 +222,16 @@ __asm__(
 	"	xorps %xmm6, %xmm6\n"
 	"	xor %eax, %eax\n"
 	"	ret\n"
-
 	".section .rodata\n"
 	".balign 8\n"
+);
+
+__asm__(
 	"ms_xmm_guard:\n"
 	"	.quad 0x4010000000000006, 0x4010000000000007, 0x4010000000000008, 0x4010000000000009\n"
 	"	.quad 0x401000000000000A, 0x401000000000000B, 0x401000000000000C, 0x401000000000000D\n"
 	"	.quad 0x401000000000000E, 0x401000000000000F\n"
 	".text\n"
-
 	/*
 	 * uint64_t ms_tramp(void *function, const uint64_t *args, const double *xargs, uint64_t *out), System V.
 	 * args: rcx, rdx, r8, r9, then four stack slots; xargs: xmm0 to xmm3.  out: rax, xmm0, and a mask of the guards
@@ -242,6 +250,9 @@ __asm__(
 	"	sub $64, %rsp\n"
 	"	mov %rdi, %r10\n"
 	"	mov %rsi, %r11\n"
+);
+
+__asm__(
 	"	mov 32(%r11), %rax\n"
 	"	mov %rax, 32(%rsp)\n"
 	"	mov 40(%r11), %rax\n"
@@ -260,6 +271,9 @@ __asm__(
 	"	movsd 16(%rdx), %xmm2\n"
 	"	movsd 24(%rdx), %xmm3\n"
 	"	movsd ms_xmm_guard+0(%rip), %xmm6\n"
+);
+
+__asm__(
 	"	movsd ms_xmm_guard+8(%rip), %xmm7\n"
 	"	movsd ms_xmm_guard+16(%rip), %xmm8\n"
 	"	movsd ms_xmm_guard+24(%rip), %xmm9\n"
@@ -271,6 +285,9 @@ __asm__(
 	"	movsd ms_xmm_guard+72(%rip), %xmm15\n"
 	"	movabs $0x0B0B0B0B0B0B0B01, %rbx\n"
 	"	movabs $0x0B0B0B0B0B0B0B02, %r12\n"
+);
+
+__asm__(
 	"	movabs $0x0B0B0B0B0B0B0B03, %r13\n"
 	"	movabs $0x0B0B0B0B0B0B0B04, %r14\n"
 	"	movabs $0x0B0B0B0B0B0B0B05, %r15\n"
@@ -290,6 +307,9 @@ __asm__(
 	"	je 1f\n"
 	"	or $0x1, %eax\n"
 	"1:\n"
+);
+
+__asm__(
 	"	movabs $0x0B0B0B0B0B0B0B02, %rdx\n"
 	"	cmp %rdx, %r12\n"
 	"	je 2f\n"
@@ -316,6 +336,9 @@ __asm__(
 	"	or $0x20, %eax\n"
 	"6:\n"
 	"	movabs $0x0B0B0B0B0B0B0B07, %rdx\n"
+);
+
+__asm__(
 	"	cmp %rdx, %rdi\n"
 	"	je 7f\n"
 	"	or $0x40, %eax\n"
@@ -342,6 +365,9 @@ __asm__(
 	"11:\n"
 	"	movq %xmm10, %r10\n"
 	"	cmp ms_xmm_guard+32(%rip), %r10\n"
+);
+
+__asm__(
 	"	je 12f\n"
 	"	or $0x800, %eax\n"
 	"12:\n"
@@ -367,6 +393,9 @@ __asm__(
 	"16:\n"
 	"	movq %xmm15, %r10\n"
 	"	cmp ms_xmm_guard+72(%rip), %r10\n"
+);
+
+__asm__(
 	"	je 17f\n"
 	"	or $0x10000, %eax\n"
 	"17:\n"
@@ -1199,7 +1228,7 @@ test_calls(
 	address = unit_symbol(unit, "d1_ints7");
 	guard = call_with_area(address, area);
 	CHECK_U64(guard, 0);
-	CHECK_U64(area[0], U64(0x11223344, 0x55667788));
+	CHECK_U64(area[0], PAIR64(0x11223344, 0x55667788));
 	CHECK_U64(ms_rec[0], 11);
 	CHECK_U64(ms_rec[1], 22);
 	CHECK_U64(ms_rec[2], 33);
@@ -1214,7 +1243,7 @@ test_calls(
 	address = unit_symbol(unit, "d1_noargs");
 	guard = call_with_area(address, area);
 	CHECK_U64(guard, 0);
-	CHECK_U64(area[0], U64(0x11223344, 0x55667788));
+	CHECK_U64(area[0], PAIR64(0x11223344, 0x55667788));
 	check_entry_alignment();
 
 	/* Integer, double, integer, double, double, integer: the slot of the argument decides its register. */
@@ -1264,7 +1293,7 @@ test_calls(
 	call_with_area(address, area);
 	CHECK_U64(ms_rec[0] & 15U, 0);
 	CHECK_U64(ms_rec[1], 5);
-	CHECK_U64(ms_rec[13], U64(0x22222222, 0x11111111));
+	CHECK_U64(ms_rec[13], PAIR64(0x22222222, 0x11111111));
 	CHECK_U64(ms_rec[14] & 0xffffffffU, 0x33333333U);
 	CHECK_U64(area[0], 0x11111111);
 
@@ -1274,9 +1303,9 @@ test_calls(
 	call_with_area(address, area);
 	CHECK_U64(ms_rec[0] & 15U, 0);
 	CHECK_U64(ms_rec[1], 5);
-	CHECK_U64(ms_rec[13], U64(0x11111111, 0x22222222));
-	CHECK_U64(ms_rec[14], U64(0x33333333, 0x44444444));
-	CHECK_U64(area[0], U64(0x11111111, 0x22222222));
+	CHECK_U64(ms_rec[13], PAIR64(0x11111111, 0x22222222));
+	CHECK_U64(ms_rec[14], PAIR64(0x33333333, 0x44444444));
+	CHECK_U64(area[0], PAIR64(0x11111111, 0x22222222));
 
 	/* A 24-byte result: the address is the first argument (rcx), and the others move up one slot. */
 	clear_record();
@@ -1287,9 +1316,9 @@ test_calls(
 
 		memset(result, 0, sizeof(result));
 		call_with_area(address, result);
-		CHECK_U64(result[0], U64(0xA1A1A1A1, 0xA1A1A1A1));
-		CHECK_U64(result[1], U64(0xA2A2A2A2, 0xA2A2A2A2));
-		CHECK_U64(result[2], U64(0xA3A3A3A3, 0xA3A3A3A3));
+		CHECK_U64(result[0], PAIR64(0xA1A1A1A1, 0xA1A1A1A1));
+		CHECK_U64(result[1], PAIR64(0xA2A2A2A2, 0xA2A2A2A2));
+		CHECK_U64(result[2], PAIR64(0xA3A3A3A3, 0xA3A3A3A3));
 	}
 
 	CHECK_U64(ms_rec[1], 7);
@@ -1304,7 +1333,7 @@ test_calls(
 
 		memset(result, 0, sizeof(result));
 		call_with_area(address, result);
-		CHECK_U64(result[0], U64(0xA1A1A1A1, 0xA1A1A1A1));
+		CHECK_U64(result[0], PAIR64(0xA1A1A1A1, 0xA1A1A1A1));
 		CHECK_U64(result[1], 0xA2A2A2A2U);
 	}
 
@@ -1316,7 +1345,7 @@ test_calls(
 	address = unit_symbol(unit, "d1_ret_small_aggs");
 	call_with_area(address, area);
 	CHECK_U64(area[0], 0x55667788U);
-	CHECK_U64(area[1], U64(0x11223344, 0x55667788));
+	CHECK_U64(area[1], PAIR64(0x11223344, 0x55667788));
 
 	/* A variable argument list: the doubles are in xmm and in the integer register of their slot. */
 	clear_record();
@@ -1342,7 +1371,7 @@ test_calls(
 	clear_record();
 	address = unit_symbol(unit, "d1_indirect");
 	call_with_area(address, area);
-	CHECK_U64(area[0], U64(0x11223344, 0x55667788));
+	CHECK_U64(area[0], PAIR64(0x11223344, 0x55667788));
 	CHECK_U64(ms_rec[0], 1);
 	CHECK_U64(ms_rec[1], 2);
 	CHECK_U64(ms_rec[2], 3);
@@ -1482,9 +1511,9 @@ test_definitions(
 	/* Integer, double, int with garbage in the upper half, double, and two on the stack. */
 	memset(args, 0, sizeof(args));
 	args[0] = 100;
-	args[2] = U64(0xFFFFFFFF, 7);
+	args[2] = PAIR64(0xFFFFFFFF, 7);
 	args[4] = bits_of_double(0.25);
-	args[5] = U64(0xDEADBEEF, bits_of_float(1.0f));
+	args[5] = PAIR64(0xDEADBEEF, bits_of_float(1.0f));
 	xargs[1] = 1.5;
 	xargs[3] = 2.5;
 	result = run_tramp(unit_symbol(unit, "m_mix"), args, xargs);
@@ -1540,10 +1569,10 @@ test_definitions(
 
 	/* Aggregates of 1, 2, 4 and 8 bytes arrive as integers whose upper bytes are not defined. */
 	memset(args, 0, sizeof(args));
-	args[0] = U64(0x12345678, 0x00000007);
+	args[0] = PAIR64(0x12345678, 0x00000007);
 	args[1] = bits_of_double(3.0);
-	args[2] = U64(0xCAFEBABE, 5);
-	args[3] = U64(0xBEEF0000, 0x0009);
+	args[2] = PAIR64(0xCAFEBABE, 5);
+	args[3] = PAIR64(0xBEEF0000, 0x0009);
 	result = run_tramp(unit_symbol(unit, "m_small"), args, xargs);
 	CHECK_I64((int64_t)result.rax, 7 + 10 * 3 + 100 * 5 + 1000 * 9);
 
@@ -1560,7 +1589,7 @@ test_definitions(
 
 	/* Results of 4 and 8 bytes are in rax, even a structure of one double. */
 	memset(args, 0, sizeof(args));
-	args[0] = U64(0x01020304, 0x0A0B0C0D);
+	args[0] = PAIR64(0x01020304, 0x0A0B0C0D);
 	result = run_tramp(unit_symbol(unit, "m_ret4"), args, xargs);
 	CHECK_U64(result.rax & 0xffffffffU, 0x0A0B0C0DU);
 	memset(args, 0, sizeof(args));
@@ -1571,15 +1600,15 @@ test_definitions(
 	/* Narrow arguments: nothing is assumed about the upper bits of the registers. */
 	memset(args, 0, sizeof(args));
 	memset(xargs, 0, sizeof(xargs));
-	args[0] = U64(0xDEAD0000, 0x00000085);
-	args[1] = U64(0xBEEF0000, 0x00008001);
-	args[2] = U64(0xCAFE0000, 0x80000002U);
+	args[0] = PAIR64(0xDEAD0000, 0x00000085);
+	args[1] = PAIR64(0xBEEF0000, 0x00008001);
+	args[2] = PAIR64(0xCAFE0000, 0x80000002U);
 	result = run_tramp(unit_symbol(unit, "m_narrow"), args, xargs);
 	CHECK_I64((int64_t)result.rax, (int64_t)-123 - 32767 - (int64_t)2147483646);
 
 	/* A narrow result: the low byte is the value. */
 	memset(args, 0, sizeof(args));
-	args[0] = U64(0x12345678, 0x9ABCDEF3U);
+	args[0] = PAIR64(0x12345678, 0x9ABCDEF3U);
 	result = run_tramp(unit_symbol(unit, "m_ret_char"), args, xargs);
 	CHECK_U64(result.rax & 0xffU, 0xF3);
 
