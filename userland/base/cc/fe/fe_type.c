@@ -103,6 +103,7 @@ static unsigned type_precision(struct fe_ctx *ctx, const struct fe_type *type);
 static unsigned rank_standard_order(enum fe_type_kind kind);
 static int type_size_status(struct fe_ctx *ctx, const struct fe_type *type, uint64_t *size);
 static unsigned member_alignment(struct fe_ctx *ctx, const struct fe_member *member, int packed);
+static int member_packed(const struct fe_record *record, const struct fe_member *member);
 static const struct fe_record *record_holding(const struct fe_record *record, const struct fe_member *member);
 static int types_match(const struct fe_type *left, const struct fe_type *right, const struct compat_pair *outer);
 static int types_compatible_in(const struct fe_type *left, const struct fe_type *right, const struct compat_pair *outer);
@@ -2206,7 +2207,7 @@ layout_struct(
 		}
 
 		if (member->is_bitfield != 0) {
-			place_bitfield(ctx, member, &cursor, &record->align, record->packed);
+			place_bitfield(ctx, member, &cursor, &record->align, member_packed(record, member));
 			continue;
 		}
 
@@ -2272,12 +2273,12 @@ layout_union(
 		if (member->is_bitfield != 0) {
 			/* A bit-field counts the bytes of its bits; only a named one sets the alignment, except on arm64, where the container type counts without exception for an unnamed bit-field ([AAPCS64] "Bit-fields"); in a packed union only a zero-width one on arm64 does. */
 			size = (member->bit_width + 7) / 8;
-			place_union_bitfield(ctx, member, record->packed);
+			place_union_bitfield(ctx, member, member_packed(record, member));
 			affects_align = 0;
 			if (member->name != NULL || ctx->target->arch == ZC_ARCH_ARM64)
 				affects_align = 1;
 
-			if (record->packed != 0 && member->bit_width != 0)
+			if (member_packed(record, member) != 0 && member->bit_width != 0)
 				affects_align = 0;
 
 			if (affects_align != 0) {
@@ -2285,6 +2286,10 @@ layout_union(
 				if (align > record->align)
 					record->align = align;
 			}
+
+			/* An alignment asked for on a named field is the union's too. */
+			if (member->name != NULL && member->forced_align > record->align)
+				record->align = member->forced_align;
 		} else {
 			align = member_alignment(ctx, member, record->packed);
 			status = type_size_status(ctx, member->type, &size);
@@ -2347,9 +2352,10 @@ layout_union(
  * significant bit of the unit's value in both, so the code that reads and
  * writes a field needs one set of shifts.
  *
- * In a packed struct a bit-field takes the next bit, whatever its type, and
- * a named or unnamed one gives the struct no alignment (GCC's
- * update_alignment_for_field limits a packed field to one byte).  A
+ * In a packed struct, and when the bit-field itself is declared packed, a
+ * bit-field takes the next bit, whatever its type, and a named or unnamed
+ * one gives the struct no alignment (GCC's update_alignment_for_field
+ * limits a packed field to one byte).  A
  * zero-width bit-field is not packed: it still moves the next member to the
  * next multiple of its type's alignment, and gives that alignment to the
  * struct where an unnamed bit-field does so (arm64).  The unit that is read
@@ -2409,6 +2415,13 @@ place_bitfield(
 
 		/* Succeeded: the boundary is passed. */
 		return 0;
+	}
+
+	/* An alignment asked for on the field moves its first bit to a multiple of it, packed or not; a named field gives that alignment to the struct. */
+	if (member->forced_align != 0) {
+		*bit_cursor = round_up(*bit_cursor, (uint64_t)member->forced_align * 8);
+		if (member->name != NULL && member->forced_align > *record_align)
+			*record_align = member->forced_align;
 	}
 
 	/* A packed field starts at the next bit; its unit is chosen with the size of the struct. */
@@ -2527,7 +2540,7 @@ place_window_bitfield(
 
 /*
  * Picks the unit that reads and writes each windowed bit-field, and each
- * bit-field of a packed record, once the size of the record is known.
+ * packed bit-field, once the size of the record is known.
  *
  * The bytes the field touches decide the unit: the smallest of 1, 2, 4 and 8
  * bytes that covers them, set to end at the field's last byte when the
@@ -2561,7 +2574,7 @@ choose_window_units(
 			continue;
 
 		uses_window = bitfield_uses_window(ctx, member);
-		if (uses_window == 0 && record->packed == 0)
+		if (uses_window == 0 && member_packed(record, member) == 0)
 			continue;
 
 		/* The unit that covers the field's bytes. */
@@ -2581,8 +2594,8 @@ choose_window_units(
 		}
 
 		if (span > unit || start + unit > record->size) {
-			if (record->packed != 0)
-				zc_error(ctx->diag, &member->loc, "bit-field '%s' of a packed record spans %u bytes, which no access of 1, 2, 4 or 8 bytes within the record covers", member_label(member), (unsigned)span);
+			if (member_packed(record, member) != 0)
+				zc_error(ctx->diag, &member->loc, "packed bit-field '%s' spans %u bytes, which no access of 1, 2, 4 or 8 bytes within the record covers", member_label(member), (unsigned)span);
 			else
 				zc_error(ctx->diag, &member->loc, "bit-field '%s' spans %u bytes, which this target does not support", member_label(member), (unsigned)span);
 
@@ -2751,7 +2764,7 @@ agg_collect(
 				continue;
 
 			/* A packed record's unit off a multiple of its size is its bytes: a bit-field is never a misaligned scalar to the psABI. */
-			if (record->packed != 0 && (base + member->offset) % member->bit_unit != 0) {
+			if (member_packed(record, member) != 0 && (base + member->offset) % member->bit_unit != 0) {
 				for (index = 0; index < member->bit_unit; index++)
 					leaf_add(leaves, base + member->offset + index, IR_I8, 1);
 
@@ -2927,7 +2940,7 @@ layout_flexible_member(
 		element = element->base;
 
 	align = fe_type_align(ctx, element);
-	if (record->packed != 0)
+	if (member_packed(record, member) != 0)
 		align = 1;
 
 	if (member->forced_align > align)
@@ -3076,7 +3089,7 @@ type_size_status(
 	return SIZE_OK;
 }
 
-/* Returns the alignment of a member in a struct or union: its type's, 1 when packed, raised by its own request. */
+/* Returns the alignment of a member in a struct or union: its type's, 1 when the record or the member is packed, raised by its own request. */
 static unsigned
 member_alignment(
 	struct fe_ctx *ctx,
@@ -3085,9 +3098,9 @@ member_alignment(
 {
 	unsigned align;
 
-	/* The type's alignment, or no padding at all in a packed struct. */
+	/* The type's alignment, or no padding at all in a packed struct or for a packed member. */
 	align = fe_type_align(ctx, member->type);
-	if (packed != 0)
+	if (packed != 0 || member->is_packed != 0)
 		align = 1;
 
 	/* An alignment requested on the member raises it, packed or not. */
@@ -3096,6 +3109,24 @@ member_alignment(
 
 	/* Succeeded: the alignment. */
 	return align;
+}
+
+/* Tells whether a member is placed as in a packed record: the record is packed, or the member was declared packed; 1 or 0. */
+static int
+member_packed(
+	const struct fe_record *record,
+	const struct fe_member *member)
+{
+	/* Packed on the tag packs every member. */
+	if (record->packed != 0)
+		return 1;
+
+	/* Packed on the member packs that member alone. */
+	if (member->is_packed != 0)
+		return 1;
+
+	/* The member is placed by its type. */
+	return 0;
 }
 
 /* Tells whether two types are compatible, qualifiers included, while the tagged types in outer are being compared: 1 or 0. */
@@ -3357,6 +3388,9 @@ record_content_matches(
 			return 0;
 
 		if (left_member->forced_align != right_member->forced_align)
+			return 0;
+
+		if (left_member->is_packed != right_member->is_packed)
 			return 0;
 
 		/* An unnamed structure or union member is compared by its content. */

@@ -311,6 +311,7 @@ static int record_names_collide(const struct fe_member *members, unsigned count,
 static int anonymous_names_collide(struct fe_ctx *ctx, const struct fe_member *members, unsigned count, const struct fe_record *inner);
 static void apply_member_alignment(struct fe_ctx *ctx, struct fe_member *entry, const struct fe_type *type, unsigned requested_align, const struct zc_loc *loc);
 static int parse_member_declarator(struct fe_ctx *ctx, struct zc_vec *members, const struct fe_type *base, unsigned requested_align, const struct fe_attrs *member_attrs, const struct fe_attrs *spec_attrs);
+static void merge_member_layout_attrs(struct fe_member *entry, const struct fe_attrs *attrs);
 static struct fe_record *tag_record(struct fe_ctx *ctx, const char *tag, enum fe_type_kind kind, const struct zc_loc *loc, int declare_here);
 static struct fe_symbol *declare_enumerator(struct fe_ctx *ctx, const char *name, const struct zc_loc *loc, uint64_t value, const struct fe_type *type, const struct fe_attrs *attrs);
 static struct fe_record *new_tag_record(struct fe_ctx *ctx, enum fe_type_kind kind, const char *tag, const struct zc_loc *loc);
@@ -6514,6 +6515,7 @@ parse_member_declarator(
 	struct fe_member entry;
 	struct fe_member *slot;
 	struct fe_attrs combined;
+	struct fe_attrs width_attrs;
 	struct fe_attrs *kept;
 	struct fe_expr *width_expr;
 	const struct fe_type *type;
@@ -6537,6 +6539,10 @@ parse_member_declarator(
 	declarator = NULL;
 	type = base;
 
+	/* The packed and aligned attributes among the specifiers are the member's, as those after its declarator and its width are. */
+	entry.forced_align = spec_attrs->aligned;
+	entry.is_packed = spec_attrs->packed;
+
 	/* A declarator with a name, unless the member is an unnamed bit-field. */
 	has_colon = token_is_punct(ctx, 0, FE_P_COLON);
 	if (has_colon == 0) {
@@ -6546,7 +6552,7 @@ parse_member_declarator(
 
 		type = declarator_type(ctx, declarator, base, spec_attrs);
 		entry.name = declarator->name;
-		entry.forced_align = declarator->attrs.aligned;
+		merge_member_layout_attrs(&entry, &declarator->attrs);
 		loc = declarator->loc;
 
 		/* The attributes written after the member's name are kept with those of its declaration; nodiscard and noreturn are for functions only. */
@@ -6582,6 +6588,15 @@ parse_member_declarator(
 		status = parse_constant_expression(ctx, "bit-field width", &width_expr);
 		if (status != 0)
 			return -1;
+
+		/* Attributes written after the width are the member's too. */
+		memset(&width_attrs, 0, sizeof(width_attrs));
+		status = parse_attributes_if_present(ctx, &width_attrs);
+		if (status != 0)
+			return -1;
+
+		reject_function_attrs(ctx, &width_attrs, &loc);
+		merge_member_layout_attrs(&entry, &width_attrs);
 
 		/* A bit-field has an integer type; C90 6.5.2.1 allows only int, unsigned int and _Bool, and C17 6.7.2.1p5 leaves the others to the implementation, which accepts them and refuses _Atomic. */
 		bad = 0;
@@ -6669,6 +6684,21 @@ parse_member_declarator(
 
 	/* Succeeded: the member is recorded. */
 	return 0;
+}
+
+/* Adds the packed and aligned attributes of attrs to a member: the larger alignment wins, and packed stays. */
+static void
+merge_member_layout_attrs(
+	struct fe_member *entry,
+	const struct fe_attrs *attrs)
+{
+	/* The strictest alignment asked for is the one. */
+	if (attrs->aligned > entry->forced_align)
+		entry->forced_align = attrs->aligned;
+
+	/* Packed on any part of the declaration packs the member. */
+	if (attrs->packed != 0)
+		entry->is_packed = 1;
 }
 
 /*
@@ -8410,7 +8440,7 @@ same_tag_content(
 				return 0;
 		}
 
-		/* A bit-field has the same width, and an alignment specifier is on both or neither. */
+		/* A bit-field has the same width, and an alignment specifier and packed are on both or neither. */
 		if (old_member->is_bitfield != new_member->is_bitfield)
 			return 0;
 
@@ -8418,6 +8448,9 @@ same_tag_content(
 			return 0;
 
 		if (old_member->forced_align != new_member->forced_align)
+			return 0;
+
+		if (old_member->is_packed != new_member->is_packed)
 			return 0;
 
 		if (old_member->is_flexible != new_member->is_flexible)

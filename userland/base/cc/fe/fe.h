@@ -548,6 +548,7 @@ struct fe_member {
 	int is_anonymous;		/* unnamed member of struct/union type (C11; accepted as an extension in C89): its members are found through it */
 	int is_flexible;		/* flexible array member (C99; accepted as an extension in C89): last member, array of unknown length */
 	unsigned forced_align;		/* C11 _Alignas or __attribute__((aligned)) on the member */
+	int is_packed;			/* __attribute__((packed)) on the member: it is placed as in a packed record, whatever the record */
 	struct zc_loc loc;
 	unsigned bit_unit;		/* bit-field: size in bytes (1, 2, 4 or 8) of the storage unit that is read and written whole */
 	const struct fe_attrs *attrs;	/* C23 standard attributes of the member ([[deprecated]], [[maybe_unused]]: deprecated, maybe_unused and their messages are read); NULL for none (arena) */

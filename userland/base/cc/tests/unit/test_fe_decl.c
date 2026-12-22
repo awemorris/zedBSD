@@ -50,6 +50,7 @@ static unsigned long warnings_of(const char *source, unsigned flags);
 static void check_one_error(const char *source, const char *text);
 static void test_decl_nested_redefinition(void);
 static void test_decl_typedef_aligned(void);
+static void test_decl_member_packed(void);
 static void check_type(struct fe_test_unit *unit, const char *name, const char *expected);
 static void print_type(const struct fe_type *type, char *text, size_t size);
 static const struct fe_record *tag_record_of(struct fe_test_unit *unit, const char *tag);
@@ -1240,6 +1241,82 @@ test_decl_typedef_aligned(void)
 	}
 }
 
+/*
+ * Checks the packed and aligned attributes of a member, written among its
+ * specifiers, after its declarator or after the width of a bit-field.
+ *
+ * Values referenced: every expected number is what GCC 14 gives for the same
+ * declarations on x86_64, i386, aarch64, riscv64 and powerpc; a false check
+ * is an array of size -1.
+ */
+static void
+test_decl_member_packed(void)
+{
+	static const char members[] =
+		"struct T4 { int i; };\n"
+		"struct A { char c; int x __attribute__((packed)); };\n"
+		"struct B { char c; __attribute__((packed)) int x; };\n"
+		"struct C { char c; int __attribute__((packed)) x; };\n"
+		"struct D { char c; int x __attribute__((packed, aligned(2))); };\n"
+		"struct F { char c; int a, x __attribute__((packed)); };\n";
+	static const char more_members[] =
+		"struct G { char c; struct T4 x __attribute__((packed)); char d; };\n"
+		"struct I { char c; __attribute__((aligned(8))) int x; };\n"
+		"struct M { char c; int x[] __attribute__((packed)); };\n"
+		"union U { char c; int x __attribute__((packed)); };\n"
+		"struct BA { char c; int b:4 __attribute__((packed)); };\n"
+		"struct BB { char c; int b:28 __attribute__((packed)); char d; };\n";
+	static const char bitfields[] =
+		"struct BE { char c; int :28 __attribute__((packed)); char d; };\n"
+		"struct BH { short s; int a:4, b:28 __attribute__((packed)); };\n"
+		"struct BK { char c; int b:4 __attribute__((aligned(4))); };\n"
+		"struct BL { char c; int a:4; int b:4 __attribute__((aligned(2))); };\n"
+		"struct BP { char c; int b:4 __attribute__((packed, aligned(2))); };\n"
+		"union BU { char c; int b:4 __attribute__((aligned(8))); };\n";
+	static const char *const targets[] = { "x86_64", "i386", "arm64", "riscv64", "ppc32" };
+	static const char *const conditions[] = {
+		"__builtin_offsetof(struct A, x) == 1 && sizeof(struct A) == 5 && _Alignof(struct A) == 1",
+		"__builtin_offsetof(struct B, x) == 1 && __builtin_offsetof(struct C, x) == 1 && sizeof(struct C) == 5",
+		"__builtin_offsetof(struct D, x) == 2 && sizeof(struct D) == 6 && _Alignof(struct D) == 2",
+		"__builtin_offsetof(struct F, x) == 8 && sizeof(struct F) == 12 && _Alignof(struct F) == 4",
+		"__builtin_offsetof(struct G, x) == 1 && __builtin_offsetof(struct G, d) == 5 && sizeof(struct G) == 6",
+		"__builtin_offsetof(struct I, x) == 8 && sizeof(struct I) == 16",
+		"__builtin_offsetof(struct M, x) == 1 && sizeof(struct M) == 1 && sizeof(union U) == 4 && _Alignof(union U) == 1",
+		"sizeof(struct BA) == 2 && _Alignof(struct BA) == 1 && sizeof(struct BB) == 6 && _Alignof(struct BB) == 1",
+		"sizeof(struct BE) == 6 && sizeof(struct BH) == 8 && _Alignof(struct BH) == 4",
+		"sizeof(struct BK) == 8 && _Alignof(struct BK) == 4 && sizeof(struct BL) == 4",
+		"sizeof(struct BP) == 4 && _Alignof(struct BP) == 2 && sizeof(union BU) == 8 && _Alignof(union BU) == 8"
+	};
+	struct fe_test_unit unit;
+	char source[4096];
+	unsigned long errors;
+	size_t target;
+	size_t index;
+	int status;
+
+	/* Each condition is checked in a unit of its own, on each target. */
+	for (target = 0; target < ZC_COUNTOF(targets); target++) {
+		for (index = 0; index < ZC_COUNTOF(conditions); index++) {
+			sprintf(source, "%s%s%stypedef char check[(%s) ? 1 : -1];\n", members, more_members, bitfields, conditions[index]);
+			status = fe_test_open(&unit, targets[target], source, 0);
+			CHECK_I64(status, 0);
+			if (status != 0)
+				continue;
+
+			/* _Alignof and the flexible array member need C17, so the standard is changed and the lexer made again before the first token. */
+			unit.options.standard = FE_STD_C17;
+			unit.pp_options.standard = PP_STD_C17;
+			fe_lexer_init(&unit.ctx.lexer, unit.pp, &unit.ctx.arena, unit.target, &unit.options, &unit.diag);
+			fe_test_parse(&unit);
+			errors = fe_test_error_count(&unit);
+			fe_test_close(&unit);
+			CHECK_U64(errors, 0);
+			if (errors != 0)
+				printf("  member packed case %s: %s\n", targets[target], conditions[index]);
+		}
+	}
+}
+
 /* Checks decl recovery. */
 static void
 test_decl_recovery(void)
@@ -1692,6 +1769,7 @@ main(void)
 	test_decl_nested_redefinition();
 	test_decl_attributes_syntax();
 	test_decl_typedef_aligned();
+	test_decl_member_packed();
 	test_decl_recovery();
 	test_decl_anonymous_flexible();
 	test_decl_bitfield_types();
