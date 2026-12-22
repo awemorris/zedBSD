@@ -4525,6 +4525,7 @@ frame_hit_node(
 
 	/* Inside an inline svg, the SVG element drawn at the point. */
 	node = page_hit_svg(tree, node, px, py);
+	node = page_hit_list_box(tree, node, px, py);
 	if (hit->image_maps)
 		node = page_hit_image_map(tree, node, px, py);
 	*offset_x = (int)layout_to_px(left);

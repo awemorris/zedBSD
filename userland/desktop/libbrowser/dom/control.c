@@ -484,6 +484,36 @@ dom_option_text(
 }
 
 /*
+ * Writes an optgroup's label attribute into cleared output storage; an
+ * optgroup without one has an empty label.
+ */
+int
+dom_optgroup_label(
+	const struct dom_element *optgroup,
+	struct wb_units *out)
+{
+	struct vm_string *attribute;
+	size_t index;
+	uint16_t unit;
+	int error;
+
+	/* The attribute's units, in order. */
+	wb_units_clear(out);
+	attribute = dom_attribute_ascii(optgroup, "label");
+	if (attribute == NULL)
+		return 0;
+	for (index = 0; index < attribute->length; index++) {
+		unit = vm_string_at(attribute, index);
+		error = wb_units_append(out, &unit, 1);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the label is written. */
+	return 0;
+}
+
+/*
  * Reports a checkbox's or radio's current native checkedness.
  *
  * Initialized or dirty state overrides the default checked attribute.

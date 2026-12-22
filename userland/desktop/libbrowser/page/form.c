@@ -1640,3 +1640,54 @@ form_line_at(
 	*last = *first;
 	return 0;
 }
+
+/*
+ * Finds the row of a list box under a point in document coordinates: the
+ * option or optgroup drawn there, or the node itself when it is not a
+ * select drawn as a list box or the point is on no row (below the last, or
+ * on the room of its scroll bar).
+ */
+struct dom_node *
+page_hit_list_box(
+	const struct layout_tree *tree,
+	struct dom_node *node,
+	layout_unit x,
+	layout_unit y)
+{
+	const struct layout_box *box;
+	struct dom_element *element;
+	struct dom_node *row;
+	layout_unit left;
+	layout_unit top;
+	layout_unit height;
+	layout_unit bar;
+	long index;
+	int nested;
+
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return node;
+	element = (struct dom_element *)node;
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_SELECT || dom_select_list_rows(element) == 0)
+		return node;
+	box = layout_box_of(tree, node);
+	if (box == NULL || box->control != DOM_CONTROL_SELECT)
+		return node;
+	if (!page_box_content_origin(tree, box, node, &left, &top))
+		return node;
+	if (!layout_point_into(box, &x, &y))
+		return node;
+	if (layout_control_list_row(tree->text, box->style, &height) != 0 || height <= 0)
+		return node;
+	bar = layout_from_px((float)LAYOUT_LIST_SCROLLBAR * box->style->zoom_eff);
+	x -= left;
+	y -= top;
+	if (x < 0 || x >= box->width - bar || y < 0 || y >= box->height)
+		return node;
+	index = (long)(y / height);
+	for (row = dom_select_row_next(node, NULL, &nested); row != NULL; row = dom_select_row_next(node, row, &nested)) {
+		if (index == 0)
+			return row;
+		index--;
+	}
+	return node;
+}

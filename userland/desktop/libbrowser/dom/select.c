@@ -9,9 +9,13 @@
 
 #include "dom/dom.h"
 
+/* The display size is saturated here; it is far above any number of rows. */
+#define SELECT_SIZE_MAX	10000
+
 static int select_html(const struct dom_node *node, int tag);
 static struct dom_node *select_ancestor(struct dom_node *node);
 static int select_disabled(struct dom_node *node);
+static int select_size_value(struct dom_node *select);
 static int select_display_size(struct dom_node *select);
 static void select_prefer(struct dom_node *select, struct dom_node *preferred);
 static struct dom_node *select_subtree_next(struct dom_node *root, struct dom_node *node);
@@ -508,9 +512,9 @@ select_disabled(
 	return 0;
 }
 
-/* Parses only the display-size classes needed by single-select fallback without integer overflow. */
+/* Parses the size attribute as a nonnegative integer saturated at a large bound; -1 when it is missing or invalid. */
 static int
-select_display_size(
+select_size_value(
 	struct dom_node *select)
 {
 	struct vm_string *attribute;
@@ -520,10 +524,10 @@ select_display_size(
 	int digit;
 	int negative;
 
-	/* Missing size defaults to one here, because multiple lists already bypass normalization. */
+	/* A missing size has no value. */
 	attribute = dom_attribute_ascii((struct dom_element *)select, "size");
 	if (attribute == NULL)
-		return 1;
+		return -1;
 
 	/* The nonnegative-integer parser skips ASCII whitespace and accepts an optional plus. */
 	offset = 0;
@@ -540,9 +544,9 @@ select_display_size(
 		offset++;
 	}
 
-	/* A missing digit sequence uses the single-select default. */
+	/* A missing digit sequence has no value. */
 	if (offset == attribute->length)
-		return 1;
+		return -1;
 
 	/* Integer parsing accepts negative zero, while negative nonzero is not nonnegative. */
 	unit = vm_string_at(attribute, offset);
@@ -565,26 +569,42 @@ select_display_size(
 		/* Remember a real digit so an empty numeric token falls back to the default. */
 		digit = 1;
 
-		/* Saturate after the greater-than-one class without overflowing a long digit string. */
-		if (size < 2) {
+		/* Saturate at a bound that is far above any row count without overflowing a long digit string. */
+		if (size < SELECT_SIZE_MAX) {
 			size = size * 10 + unit - '0';
-
-			/* All values above one have the same fallback behavior. */
-			if (size > 2)
-				size = 2;
+			if (size > SELECT_SIZE_MAX)
+				size = SELECT_SIZE_MAX;
 		}
 
 		/* Trailing non-digits terminate the parsed unsigned prefix. */
 		offset++;
 	}
 
-	/* Invalid unsigned prefixes use the default instead of a negative display size. */
+	/* Invalid unsigned prefixes have no value instead of a negative display size. */
 	if (!digit ||
 	    (negative &&
 	     size != 0))
+		return -1;
+
+	/* Succeeded: the saturated size. */
+	return size;
+}
+
+/* Parses only the display-size classes needed by single-select fallback without integer overflow. */
+static int
+select_display_size(
+	struct dom_node *select)
+{
+	int size;
+
+	/* A missing or invalid size defaults to one here, because multiple lists already bypass normalization. */
+	size = select_size_value(select);
+	if (size < 0)
 		return 1;
 
-	/* Succeeded: this finite class preserves exactly whether the normative display size is one. */
+	/* All values above one have the same fallback behavior. */
+	if (size > 2)
+		return 2;
 	return size;
 }
 
@@ -680,4 +700,77 @@ select_tree_preferred(
 
 	/* Succeeded: this candidate preserves incoming selectedness before peers are normalized. */
 	return preferred;
+}
+
+/*
+ * Counts the rows a select shows when it is drawn as a list box: its display
+ * size, or four when it has none (a multiple select without one); 0 when it
+ * is drawn as a drop-down menu (a single select whose display size is at
+ * most one).
+ */
+int
+dom_select_list_rows(
+	struct dom_element *select)
+{
+	int size;
+	int multiple;
+
+	/* A single select of at most one row is a drop-down menu. */
+	size = select_size_value(&select->node);
+	multiple = dom_attribute_ascii(select, "multiple") != NULL;
+	if (!multiple && size <= 1)
+		return 0;
+
+	/* A list box without a usable size shows four rows. */
+	if (size < 1)
+		return 4;
+	return size;
+}
+
+/*
+ * Advances through the rows of a list box in tree order: its option
+ * children, and each optgroup child (its label's row) followed by the
+ * options in it.  *nested says the row is an option in an optgroup.
+ */
+struct dom_node *
+dom_select_row_next(
+	struct dom_node *select,
+	struct dom_node *previous,
+	int *nested)
+{
+	struct dom_node *node;
+	struct dom_node *group;
+
+	/* Where the next row is looked for: inside a group just entered or being walked, else among the select's children. */
+	*nested = 0;
+	group = NULL;
+	if (previous == NULL) {
+		node = select->first_child;
+	} else if (previous->parent == select && select_html(previous, DOM_TAG_OPTGROUP)) {
+		group = previous;
+		node = previous->first_child;
+	} else if (previous->parent != select) {
+		group = previous->parent;
+		node = previous->next;
+	} else {
+		node = previous->next;
+	}
+
+	/* An option in the group is a nested row. */
+	if (group != NULL) {
+		for (; node != NULL; node = node->next) {
+			if (select_html(node, DOM_TAG_OPTION)) {
+				*nested = 1;
+				return node;
+			}
+		}
+		node = group->next;
+	}
+
+	/* Otherwise the next option or optgroup among the select's children. */
+	for (; node != NULL; node = node->next) {
+		if (select_html(node, DOM_TAG_OPTION) || select_html(node, DOM_TAG_OPTGROUP))
+			return node;
+	}
+	return NULL;
 }
