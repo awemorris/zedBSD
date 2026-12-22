@@ -1413,7 +1413,7 @@ vmspace_fault_around_page_locked(
 	struct vm_page *page;
 	off_t offset;
 	size_t index;
-	int may_store;
+	int store;
 	int error;
 
 	/* Skips an address that already has a mapping of its own. */
@@ -1449,9 +1449,9 @@ vmspace_fault_around_page_locked(
 	 * make the mapping store into it.
 	 */
 	object_page = NULL;
-	may_store = !copy_on_write &&
+	store = !copy_on_write &&
 	    ((region->prot | region->max_prot) & HAL_SPACE_WRITE) != 0;
-	error = vm_object_fault_resident(object, offset, may_store, &object_page);
+	error = vm_object_fault_resident(object, offset, store, &object_page);
 	if (error != 0)
 		return 0;
 	if (region->snapshot != NULL) {
