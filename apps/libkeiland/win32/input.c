@@ -111,16 +111,25 @@ static int tab_modifiers(unsigned held);
 double
 keiui_win32_wheel_pixels(
 	int delta,
-	int horizontal)
+	int horizontal,
+	unsigned lines,
+	double page)
 {
+	double notch;
 	double pixels;
 
-	/* No movement is plain zero, never a negative zero. */
-	if (delta == 0)
+	/* No movement, or a setting that scrolls nothing, is plain zero, never a negative zero. */
+	if (delta == 0 || lines == 0U)
 		return 0.0;
 
-	/* A notch is KEIUI_WIN32_WHEEL_DELTA units and moves a fixed distance. */
-	pixels = KEIUI_WIN32_NOTCH_PIXELS * (double)delta / (double)KEIUI_WIN32_WHEEL_DELTA;
+	/* A notch is KEIUI_WIN32_WHEEL_DELTA units and moves a page, or as many lines as the system says. */
+	if (lines == KEIUI_WIN32_WHEEL_PAGE)
+		notch = page;
+	else
+		notch = KEIUI_WIN32_LINE_PIXELS * (double)lines;
+	pixels = notch * (double)delta / (double)KEIUI_WIN32_WHEEL_DELTA;
+	if (pixels == 0.0)
+		return 0.0;
 
 	/* The horizontal wheel has the same direction on both systems. */
 	if (horizontal != 0)

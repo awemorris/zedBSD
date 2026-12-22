@@ -27,9 +27,16 @@
 /*
  * The pixels one notch scrolls on Keiland: the compositor sends 15 units
  * a notch (wayland/seat.c WHEEL_STEP) and libkeiland's Wayland backend
- * scales units by 4 (ui/window.c WINDOW_SCROLL_SCALE), so 60.
+ * scales units by 4 (ui/window.c WINDOW_SCROLL_SCALE), so 60.  That notch
+ * is Windows' default of 3 lines (SPI_GETWHEELSCROLLLINES) or 3 characters
+ * (SPI_GETWHEELSCROLLCHARS), so a line or a character is a third of it.
  */
 #define KEIUI_WIN32_NOTCH_PIXELS	60.0
+#define KEIUI_WIN32_NOTCH_LINES		3U
+#define KEIUI_WIN32_LINE_PIXELS		(KEIUI_WIN32_NOTCH_PIXELS / (double)KEIUI_WIN32_NOTCH_LINES)
+
+/* The lines of a notch that scrolls by a page (WHEEL_PAGESCROLL). */
+#define KEIUI_WIN32_WHEEL_PAGE		0xffffffffU
 
 /* The buttons of the mouse messages (which message, or XBUTTON1 and 2 of WM_XBUTTON*). */
 #define KEIUI_WIN32_BUTTON_LEFT		0U	/* WM_LBUTTON* */
@@ -115,13 +122,19 @@ struct keiui_win32_action {
  * delta:      the signed 16-bit high word of wParam (a notch is 120; a
  *             precision touch pad sends smaller values).
  * horizontal: 1 for WM_MOUSEHWHEEL, 0 for WM_MOUSEWHEEL.
+ * lines:      what the system's setting says a notch scrolls: lines
+ *             (SPI_GETWHEELSCROLLLINES) for the vertical wheel, characters
+ *             (SPI_GETWHEELSCROLLCHARS) for the horizontal one, or
+ *             KEIUI_WIN32_WHEEL_PAGE for a page; 0 scrolls nothing.
+ * page:       the pixels of a page (the content's height or width).
  * Returns the distance for the event's dy (vertical) or dx (horizontal):
- * KEIUI_WIN32_NOTCH_PIXELS * delta / 120, negated for the vertical wheel
+ * KEIUI_WIN32_LINE_PIXELS * lines (or page) * delta / 120, so that the
+ * default 3 lines are KEIUI_WIN32_NOTCH_PIXELS, negated for the vertical wheel
  * (Windows' positive vertical delta turns the wheel away from the user,
  * which scrolls up; Keiland's positive dy scrolls down) and not negated for
  * the horizontal one (both positive to the right).
  */
-double keiui_win32_wheel_pixels(int delta, int horizontal);
+double keiui_win32_wheel_pixels(int delta, int horizontal, unsigned lines, double page);
 
 /*
  * Turns the modifier keys held into KL_MOD_* (<keiland/keiland_key.h>).
