@@ -3275,6 +3275,7 @@ list_fragment(
 {
 	struct paint_item item;
 	struct paint_item shadow;
+	struct paint_item stroke;
 	struct paint_glyph *glyphs;
 	struct text_glyph glyph;
 	struct text_cluster cluster;
@@ -3290,8 +3291,8 @@ list_fragment(
 	size_t ligature_end;
 	size_t ligature_units;
 	float opacity;
+	float width;
 	int inside;
-	int reached;
 	int error;
 
 	/* A fragment of a hidden box paints nothing. */
@@ -3388,14 +3389,12 @@ list_fragment(
 	opacity = list_inline_opacity(fragment->box);
 
 	/* The backgrounds cut to text that reach it go under its shadow. */
-	reached = 0;
 	if (walk->fills != NULL)
-		reached = list_text_fills(walk, fragment->box, &item, opacity);
+		(void)list_text_fills(walk, fragment->box, &item, opacity);
 
-	/* A transparent fill beside a stroke keeps the text colour unless a background shows through it: the stroke is not painted yet, and the text would vanish. */
+	/* The glyphs take the fill color when it is set, the color otherwise. */
 	item.color = fragment->color;
-	if (fragment->box->style->text_fill_set &&
-	    !((fragment->box->style->text_fill_color >> 24) == 0 && fragment->box->style->text_stroke_width > 0.0f && reached == 0))
+	if (fragment->box->style->text_fill_set)
 		item.color = fragment->box->style->text_fill_color;
 	if (opacity < 1.0f)
 		item.color = (item.color & 0x00ffffffU) | ((uint32_t)((float)(item.color >> 24) * opacity + 0.5f) << 24);
@@ -3420,6 +3419,25 @@ list_fragment(
 		if (error != 0) {
 			walk->error = error;
 			return;
+		}
+	}
+
+	/* The stroke over them: the glyphs drawn as their outlines, in the stroke color when it is set and the color otherwise. */
+	width = fragment->box->style->text_stroke_width;
+	if (width > 0.0f) {
+		stroke = item;
+		stroke.font.stroke = (unsigned)(width * 256.0f + 0.5f);
+		stroke.color = fragment->color;
+		if (fragment->box->style->text_stroke_set)
+			stroke.color = fragment->box->style->text_stroke_color;
+		if (opacity < 1.0f)
+			stroke.color = (stroke.color & 0x00ffffffU) | ((uint32_t)((float)(stroke.color >> 24) * opacity + 0.5f) << 24);
+		if ((stroke.color >> 24) != 0U && stroke.font.stroke != 0U) {
+			error = list_push_text(walk, &stroke);
+			if (error != 0) {
+				walk->error = error;
+				return;
+			}
 		}
 	}
 
@@ -6132,6 +6150,7 @@ list_scale(
 			pixels = (unsigned)((float)item->font.pixels * scale_y + 0.5f);
 			item->font.pixels = pixels < 1U ? 1U : pixels;
 			item->font.size *= scale_y;
+			item->font.stroke = (unsigned)((float)item->font.stroke * scale_y + 0.5f);
 
 			/* The tile its glyphs show, from the item's origin. */
 			item->fill_x = (layout_unit)((float)item->fill_x * scale_x);

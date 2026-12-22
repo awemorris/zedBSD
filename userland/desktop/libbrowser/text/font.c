@@ -39,6 +39,9 @@
 /* The weight from which a font is drawn bold. */
 #define FONT_BOLD_WEIGHT	600
 
+/* The widest half of a glyph's outline drawn, in 1/256 pixels (a wider one is drawn this wide). */
+#define FONT_STROKE_RADIUS_MAX	(32 << 8)
+
 /* The size of the glyph cache's table when the first glyph arrives. */
 #define FONT_CACHE_MIN		1024U
 
@@ -46,12 +49,14 @@
 #define FONT_FILES		16U
 
 /*
- * One cached glyph: its key (face, bold, size and code point), what the
- * layout needs, the bitmap once it is drawn, and whether a bold glyph is
- * its face's bold companion's (drawn without the emboldening).
+ * One cached glyph: its key (face, bold, size and code point) and the
+ * outline's width it is drawn as (the font's stroke), what the layout
+ * needs, the bitmap once it is drawn, and whether a bold glyph is its
+ * face's bold companion's (drawn without the emboldening).
  */
 struct text_glyph_entry {
 	uint64_t key;
+	unsigned stroke;
 	struct text_glyph glyph;
 	uint8_t *pixels;
 	int drawn;
@@ -162,7 +167,8 @@ static uint64_t font_generations;
 
 static void font_defaults_make(void *argument);
 static uint64_t font_key(const struct text_font *font, uint32_t code_point);
-static struct text_glyph_entry **font_slot(struct text_system *system, uint64_t key);
+static size_t font_hash(const struct text_system *system, uint64_t key, unsigned stroke);
+static struct text_glyph_entry **font_slot(struct text_system *system, uint64_t key, unsigned stroke);
 static int font_grow(struct text_system *system);
 static void font_entry_free(struct text_glyph_entry *entry);
 static void font_bytes_count(struct text_bytes *bytes);
@@ -171,6 +177,8 @@ static int font_measure(struct text_system *system, const struct text_font *font
 static int font_draw(struct text_system *system, const struct text_font *font, struct text_glyph_entry *entry);
 static int font_embolden(const struct text_font *font, const struct text_glyph_entry *entry);
 static void font_spread(uint8_t *line, size_t step, int count, int radius, uint8_t *copy);
+static int font_stroke_radius(const struct text_glyph_entry *entry);
+static int font_stroke(uint8_t *pixels, int width, int height, int radius);
 static int font_open_face(struct text_face *face, const char *path);
 static int font_file_get(const char *path, struct text_bytes **bytes);
 static int font_file_read(const char *path, struct text_bytes **bytes);
@@ -384,6 +392,9 @@ text_select_font(
 	font->bold = 0;
 	if (weight >= FONT_BOLD_WEIGHT)
 		font->bold = 1;
+
+	/* The glyphs' ink, not an outline (a text stroke sets its own). */
+	font->stroke = 0;
 
 	/* Succeeded: the selected face and independent logical/raster sizes are ready. */
 	return;
@@ -1100,7 +1111,7 @@ text_glyph(
 
 	/* Looks up the exact selected face, size, weight and code point. */
 	key = font_key(font, code_point);
-	slot = font_slot(system, key);
+	slot = font_slot(system, key, font->stroke);
 	entry = *slot;
 
 	/* A missing key must be fully measured before the cache can own it. */
@@ -1112,6 +1123,7 @@ text_glyph(
 
 		/* Measures the complete record before any shared cache slot points to it. */
 		entry->key = key;
+		entry->stroke = font->stroke;
 		error = font_measure(system, font, code_point, entry);
 		if (error != 0) {
 			free(entry);
@@ -1159,10 +1171,10 @@ text_glyph_cached(
 
 	/* Probes for the key as font_slot does, without changing the cache. */
 	key = font_key(font, code_point);
-	slot = (size_t)((key * 0x9e3779b97f4a7c15ULL) >> 20) & (system->cache_capacity - 1U);
+	slot = font_hash(system, key, font->stroke);
 	while (system->cache[slot] != NULL) {
 		entry = system->cache[slot];
-		if (entry->key == key) {
+		if (entry->key == key && entry->stroke == font->stroke) {
 			if (entry->glyph.face != font->face)
 				return 0;
 			return entry->glyph.index;
@@ -1220,18 +1232,31 @@ font_key(
 	return key;
 }
 
-/* Finds the cache slot of a key: the one holding it, or the empty one where it goes. */
+/* The slot of the cache's table a key and an outline's width start their probe at. */
+static size_t
+font_hash(
+	const struct text_system *system,
+	uint64_t key,
+	unsigned stroke)
+{
+	/* The key's bits mixed with the width's. */
+	key += (uint64_t)stroke * 0xff51afd7ed558ccdULL;
+	return (size_t)((key * 0x9e3779b97f4a7c15ULL) >> 20) & (system->cache_capacity - 1U);
+}
+
+/* Finds the cache slot of a key and an outline's width: the one holding them, or the empty one where they go. */
 static struct text_glyph_entry **
 font_slot(
 	struct text_system *system,
-	uint64_t key)
+	uint64_t key,
+	unsigned stroke)
 {
 	size_t slot;
 
 	/* Probes linearly from the key's hash. */
-	slot = (size_t)((key * 0x9e3779b97f4a7c15ULL) >> 20) & (system->cache_capacity - 1U);
+	slot = font_hash(system, key, stroke);
 	while (system->cache[slot] != NULL) {
-		if (system->cache[slot]->key == key)
+		if (system->cache[slot]->key == key && system->cache[slot]->stroke == stroke)
 			return &system->cache[slot];
 
 		/* The next slot of the probe. */
@@ -1271,7 +1296,7 @@ font_grow(
 			continue;
 
 		/* Into the slot its key probes to. */
-		slot = font_slot(system, old[index]->key);
+		slot = font_slot(system, old[index]->key, old[index]->stroke);
 		*slot = old[index];
 	}
 
@@ -1615,13 +1640,13 @@ font_measure(
 		measured.width = 0;
 	}
 
-	/* The whole pixels an emboldened glyph's ink reaches out on each side (its advance stays the face's). */
-	margin = (font_embolden(font, entry) + 255) >> 8;
+	/* The whole pixels an emboldened glyph's ink and its outline reach out on each side (its advance stays the face's). */
+	margin = ((font_embolden(font, entry) + 255) >> 8) + ((font_stroke_radius(entry) + 255) >> 8);
 
 	/*
 	 * Records it; the box of a glyph with ink is its outline's with the
-	 * emboldening's margin on every side, and a pixel wider (a column the
-	 * drawn bitmap keeps empty).
+	 * emboldening's and the drawn outline's margin on every side, and a
+	 * pixel wider (a column the drawn bitmap keeps empty).
 	 */
 	entry->glyph.face = face_index;
 	entry->glyph.index = index;
@@ -1669,9 +1694,9 @@ font_draw(
 	if (width <= 0 || height <= 0)
 		return 0;
 
-	/* Draws the outline inside the box, past the emboldening's margin on the left and the top. */
+	/* Draws the outline inside the box, past the emboldening's and the drawn outline's margin on the left and the top. */
 	radius = font_embolden(font, entry);
-	margin = (radius + 255) >> 8;
+	margin = ((radius + 255) >> 8) + ((font_stroke_radius(entry) + 255) >> 8);
 	stride = (size_t)width;
 	size = stride * (size_t)height;
 	offset = (size_t)margin * stride + (size_t)margin;
@@ -1701,6 +1726,15 @@ font_draw(
 		for (x = 0; x < width - 1; x++)
 			font_spread(pixels + (size_t)x, stride, height, radius, copy);
 		free(copy);
+	}
+
+	/* A glyph drawn as its outline keeps only the band about its edges. */
+	if (font_stroke_radius(entry) > 0) {
+		error = font_stroke(pixels, width, height, font_stroke_radius(entry));
+		if (error != 0) {
+			free(pixels);
+			return error;
+		}
 	}
 
 	/* Publishes the bitmap: its stride is the glyph's width, which the measure already made one pixel wider than the ink. */
@@ -1741,6 +1775,76 @@ font_embolden(
 
 	/* Half the stroke, on each side. */
 	return (int)(size * ratio * 128.0f + 0.5f);
+}
+
+/* Half the width of the outline a glyph is drawn as, in 1/256 pixels (0: its ink), at most FONT_STROKE_RADIUS_MAX. */
+static int
+font_stroke_radius(
+	const struct text_glyph_entry *entry)
+{
+	unsigned radius;
+
+	/* Half the width, rounded up, within the bound. */
+	radius = (entry->stroke + 1U) / 2U;
+	if (radius > (unsigned)FONT_STROKE_RADIUS_MAX)
+		radius = (unsigned)FONT_STROKE_RADIUS_MAX;
+	return (int)radius;
+}
+
+/*
+ * Turns a glyph's coverage (width by height, its last column empty) into
+ * the band of an outline radius 1/256 pixels to each side of its edges:
+ * what the ink spread out by the radius covers, less what the ink shrunk
+ * in by the radius (the uncovered part spread out) still covers.
+ */
+static int
+font_stroke(
+	uint8_t *pixels,
+	int width,
+	int height,
+	int radius)
+{
+	uint8_t *inner;
+	uint8_t *copy;
+	size_t size;
+	size_t index;
+	int x;
+	int y;
+
+	/* The uncovered part, and a line's room. */
+	size = (size_t)width * (size_t)height;
+	inner = malloc(size);
+	copy = malloc((size_t)(width > height ? width : height));
+	if (inner == NULL || copy == NULL) {
+		free(inner);
+		free(copy);
+		return ENOMEM;
+	}
+	for (index = 0; index < size; index++)
+		inner[index] = (uint8_t)(255U - pixels[index]);
+
+	/* Both spread out, along the rows and then the columns (the empty last column stays as it is). */
+	for (y = 0; y < height; y++) {
+		font_spread(pixels + (size_t)y * (size_t)width, 1U, width - 1, radius, copy);
+		font_spread(inner + (size_t)y * (size_t)width, 1U, width - 1, radius, copy);
+	}
+	for (x = 0; x < width - 1; x++) {
+		font_spread(pixels + (size_t)x, (size_t)width, height, radius, copy);
+		font_spread(inner + (size_t)x, (size_t)width, height, radius, copy);
+	}
+
+	/* The band: the spread ink less the shrunk ink (255 less the spread uncovered part). */
+	for (index = 0; index < size; index++) {
+		if (pixels[index] + inner[index] > 255)
+			pixels[index] = (uint8_t)(pixels[index] + inner[index] - 255);
+		else
+			pixels[index] = 0;
+	}
+	free(inner);
+	free(copy);
+
+	/* Succeeded: the glyph is its outline. */
+	return 0;
 }
 
 /*

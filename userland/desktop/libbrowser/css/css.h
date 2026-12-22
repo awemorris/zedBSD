@@ -1233,8 +1233,11 @@ struct css_style {
 	struct css_shadow text_shadow;
 	int text_shadow_set;
 	float outline_width;
-	/* -webkit-text-stroke-width (not painted: only reported). */
+	/* -webkit-text-stroke-width, the width of the outline drawn over the glyphs (0: none). */
 	float text_stroke_width;
+	/* -webkit-text-stroke-color, the outline's color when set (not set: currentcolor, the color). */
+	uint32_t text_stroke_color;
+	int text_stroke_set;
 	/* -webkit-text-fill-color, the color glyphs are filled with when set (not set: currentcolor, the color). */
 	uint32_t text_fill_color;
 	int text_fill_set;
