@@ -12395,8 +12395,8 @@ cascade_share_begin(
 	if (cascade_share_inline(engine, element, &declarations, &declaration_count) != 0)
 		share->refused = 1;
 
-	/* What its style reads that no key holds: a shadow tree, the state of a control. */
-	if (element->shadow_root != NULL || element->control != NULL)
+	/* What its style reads that no key holds: a shadow tree, the state of a control, the animations a script gave it. */
+	if (element->shadow_root != NULL || element->control != NULL || element->animation_scripted)
 		share->refused = 1;
 	if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_INPUT || element->tag == DOM_TAG_TEXTAREA || element->tag == DOM_TAG_SELECT ||
 	    element->tag == DOM_TAG_BUTTON || element->tag == DOM_TAG_OPTION || element->tag == DOM_TAG_OPTGROUP))
@@ -15973,8 +15973,9 @@ cascade_animation_ease(
 		if (declaration->property == CSS_PROP_ANIMATION_TIMING_FUNCTION && declaration->value.kind == CSS_VALUE_KEYWORD)
 			timing = declaration->value.keyword == 2 ? declaration->value.ident : NULL;
 	}
+	/* A script's animation (it has no name) eases linearly between keyframes that do not say otherwise; one of the style's eases. */
 	if (timing == NULL)
-		return css_timing_ease(share, NULL);
+		return animation->name == NULL ? share : css_timing_ease(share, NULL);
 	length = timing->length < sizeof(text) - 1U ? timing->length : sizeof(text) - 1U;
 	for (index = 0; index < length; index++)
 		text[index] = (char)vm_string_at(timing, index);
@@ -18544,7 +18545,8 @@ cascade_keyframes_resolved(
 
 /*
  * Applies the @keyframes animations of a style, each by the clock of the page's motions where it has them (the last of them over
- * the ones before it: each begins from the style the animations before it made).
+ * the ones before it: each begins from the style the animations before it made), then the animations a script gave the element
+ * (Element.animate), each as the keyframes of its sheet.
  */
 static void
 cascade_animation(
@@ -18554,15 +18556,19 @@ cascade_animation(
 	const struct css_style *parent,
 	int pseudo)
 {
-	const struct css_keyframes_rule *rules[CSS_ANIMATIONS];
-	const struct css_keyframes_rule *given[CSS_ANIMATIONS];
+	const struct css_keyframes_rule *rules[CSS_ANIMATIONS + CSS_SCRIPTED];
+	const struct css_keyframes_rule *given[CSS_ANIMATIONS + CSS_SCRIPTED];
+	struct css_animation animations[CSS_ANIMATIONS + CSS_SCRIPTED];
 	const struct vm_string *names[CSS_ANIMATIONS];
-	float progress[CSS_ANIMATIONS];
-	int got[CSS_ANIMATIONS];
-	struct css_animation animation;
+	float progress[CSS_ANIMATIONS + CSS_SCRIPTED];
+	int got[CSS_ANIMATIONS + CSS_SCRIPTED];
+	int clock_of[CSS_ANIMATIONS + CSS_SCRIPTED];
+	const struct css_sheet *sheet;
 	struct css_style *others;
 	struct wb_arena resolved;
 	int count;
+	int total;
+	int scripted;
 	int index;
 	int found;
 	int clocks;
@@ -18570,8 +18576,18 @@ cascade_animation(
 	int failed;
 	int side;
 
-	/* Only animations with a name. */
-	if (cascade_animation_suppressed || !css_style_animates(style))
+	/* The animations a script gave the element (Element.animate), which the page's motions keep. */
+	scripted = !cascade_animation_suppressed && pseudo == CSS_PSEUDO_ELEMENT_NONE && element != NULL && element->animation_scripted;
+	if (scripted && engine->work.ahead) {
+		/* Their clocks are the motions' to read: a lane gives the style up. */
+		cascade_stop(engine, CSS_STOP_CLOCK);
+		return;
+	}
+	if (scripted && engine->motions == NULL)
+		scripted = 0;
+
+	/* Only animations with a name, or the script's. */
+	if (cascade_animation_suppressed || (!css_style_animates(style) && !scripted))
 		return;
 
 	/*
@@ -18582,14 +18598,29 @@ cascade_animation(
 		return;
 
 	/* The last @keyframes rule of each name (an animation without one has no effect). */
-	count = css_animation_count(style);
+	count = css_style_animates(style) ? css_animation_count(style) : 0;
 	found = 0;
 	for (index = 0; index < count; index++) {
-		css_animation_at(style, index, &animation);
-		rules[index] = animation.name != NULL ? cascade_keyframes_rule(engine, animation.name) : NULL;
-		names[index] = rules[index] != NULL ? animation.name : NULL;
+		css_animation_at(style, index, &animations[index]);
+		rules[index] = animations[index].name != NULL ? cascade_keyframes_rule(engine, animations[index].name) : NULL;
+		names[index] = rules[index] != NULL ? animations[index].name : NULL;
+		clock_of[index] = index;
 		if (rules[index] != NULL)
 			found = 1;
+	}
+
+	/* Then the script's, over them, each with the first @keyframes rule of its sheet. */
+	total = count;
+	if (scripted) {
+		for (index = 0; index < css_motions_scripted_count(engine->motions, element) && total < CSS_ANIMATIONS + CSS_SCRIPTED; index++) {
+			sheet = css_motions_scripted_at(engine->motions, element, index, &animations[total]);
+			if (sheet == NULL || sheet->keyframe_count == 0U)
+				continue;
+			rules[total] = &sheet->keyframes[0];
+			clock_of[total] = CSS_ANIMATIONS + index;
+			total++;
+			found = 1;
+		}
 	}
 	if (!found)
 		return;
@@ -18601,6 +18632,8 @@ cascade_animation(
 		if (rules[index] != NULL)
 			rules[index] = cascade_keyframes_resolved(engine, style, rules[index], &resolved);
 	}
+	for (index = count; index < total; index++)
+		given[index] = rules[index];
 
 	/* The clocks the element has for the names. */
 	clocks = pseudo == CSS_PSEUDO_ELEMENT_NONE && element != NULL && engine->motions != NULL;
@@ -18616,21 +18649,22 @@ cascade_animation(
 	for (side = 0; side < 4; side++)
 		style->border_width[side] = style->border_width_cascaded[side];
 	style->outline_width = style->outline_width_cascaded;
-	for (index = 0; index < count; index++) {
+	for (index = 0; index < total; index++) {
 		got[index] = 0;
 		if (rules[index] == NULL)
 			continue;
-		css_animation_at(style, index, &animation);
-		got[index] = cascade_animation_one(engine, element, style, parent, &animation, index, rules[index], clocks, &progress[index]);
+		/* A script's animation has no effect without its clock. */
+		if (index >= count && !clocks)
+			continue;
+		got[index] = cascade_animation_one(engine, element, style, parent, &animations[index], clock_of[index], rules[index], clocks, &progress[index]);
 	}
 
 	/* The custom properties they show, which the cascade is computed again with (not in the pass of a link's visited color, which keeps the ordinary ones). */
 	if (!engine->work.anim_custom_again && !engine->work.visited_pass) {
-		for (index = 0; index < count; index++) {
+		for (index = 0; index < total; index++) {
 			if (!got[index])
 				continue;
-			css_animation_at(style, index, &animation);
-			cascade_animation_customs(engine, style, given[index], &animation, progress[index]);
+			cascade_animation_customs(engine, style, given[index], &animations[index], progress[index]);
 		}
 	}
 
@@ -18638,7 +18672,7 @@ cascade_animation(
 	others = NULL;
 	failed = 0;
 	for (pass = 0; !failed && pass < 2; pass++) {
-		for (index = 0; index < count; index++) {
+		for (index = 0; index < total; index++) {
 			if (!got[index] || !cascade_animation_has_others(rules[index]))
 				continue;
 			if (others == NULL)
@@ -18647,8 +18681,7 @@ cascade_animation(
 				failed = 1;
 				break;
 			}
-			css_animation_at(style, index, &animation);
-			cascade_animation_others(engine, style, parent, rules[index], &animation, others, progress[index], pass == 0);
+			cascade_animation_others(engine, style, parent, rules[index], &animations[index], others, progress[index], pass == 0);
 		}
 	}
 	free(others);

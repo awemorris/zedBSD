@@ -2071,6 +2071,20 @@ void css_motions_script_cancel(struct css_motions *motions, const struct dom_ele
 /* What an element's animation gives the style being computed: the channels (a bit each) it gives a value, and whether its values change over time. */
 void css_motions_animation_apply(struct css_motions *motions, const struct dom_element *element, int index, uint64_t mask, int moves);
 /*
+ * The animations a script gave an element (Element.animate), at most CSS_SCRIPTED of them in the order of their numbers.  Their clocks
+ * are numbered after the animations of the style's names: CSS_ANIMATIONS + the index here.
+ */
+#define CSS_SCRIPTED 8
+struct css_sheet;
+/* Sets an element's script animation of a number: its keyframes (a sheet whose first @keyframes rule they are, which the table owns from then on, also on a failure), its timing (no name, no timing function: the keyframes' own easing), the easing of its whole iteration, the time it is at (seconds) and whether its time runs. */
+int css_motions_scripted_set(struct css_motions *motions, struct dom_element *element, uint32_t id, struct css_sheet *sheet, const struct css_animation *timing, const char *easing, double current, int running);
+/* Ends an element's script animation of a number; gives whether it had one left. */
+int css_motions_scripted_remove(struct css_motions *motions, struct dom_element *element, uint32_t id);
+/* How many script animations an element has. */
+int css_motions_scripted_count(const struct css_motions *motions, const struct dom_element *element);
+/* The sheet of the keyframes of an element's script animation (the index of the ones it has) and its timing. */
+const struct css_sheet *css_motions_scripted_at(const struct css_motions *motions, const struct dom_element *element, int index, struct css_animation *timing);
+/*
  * Puts the values an element's running transitions show (in shown, the style css_motions_apply changed) in out, a style of the same
  * computation the cascade made again, and forgets the animations that cascade told the table of again (css_motions_apply took them).
  */

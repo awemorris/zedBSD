@@ -28,6 +28,7 @@
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -170,6 +171,7 @@ static int prelude_view_transition_time(struct vm_realm *realm, vm_value this_va
 static int prelude_view_transition_names(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition_style(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_register_property(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_script_animation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sheet_mark(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sheet_adopt(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_rule_info(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -5380,6 +5382,89 @@ prelude_sheet_adopt(
 	return 0;
 }
 
+/*
+ * scriptAnimation(element, id, keyframes, duration, delay, iterations, direction, fill, easing, composite, current, state): sets what
+ * an animation a script gave an element (Element.animate) of a number shows: the block of an @keyframes rule, its timing
+ * (milliseconds; iterations Infinity for an endless one; direction 0 to 3 as animation-direction's; fill 1 backwards, 2 forwards, 3
+ * both; composite 0 replace, 1 add, 2 accumulate), the easing of its whole iteration and the time it is at (milliseconds), which
+ * runs (state 1) or is held (2).  scriptAnimation(element, id) ends it.
+ */
+static int
+prelude_script_animation(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	struct dom_element *element;
+	struct css_animation timing;
+	struct vm_string *text;
+	struct wb_buffer easing;
+	uint16_t *units;
+	double number[8];
+	uint32_t id;
+	size_t index;
+	int present;
+	int status;
+	int at;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	if (count < 2U)
+		return 0;
+	node = bind_node_of(args[0]);
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+	element = (struct dom_element *)node;
+	window = bind_window_of(realm);
+	if (node->document != NULL && node->document->view != NULL)
+		window = node->document->view;
+	if (window->host.script_animation == NULL || window->detached)
+		return 0;
+	status = vm_to_uint32(realm, args[1], &id);
+	if (status != 0)
+		return status;
+	if (count < 12U)
+		return window->host.script_animation(window->host.context, element, id, NULL, 0, NULL, NULL, 0.0, 0);
+
+	/* The keyframes' units. */
+	status = vm_to_string(realm, args[2], &text);
+	if (status != 0)
+		return status;
+	units = malloc((text->length != 0U ? text->length : 1U) * sizeof(*units));
+	if (units == NULL)
+		return ENOMEM;
+	for (index = 0; index < text->length; index++)
+		units[index] = vm_string_at(text, index);
+
+	/* The numbers of the timing: duration, delay, iterations, direction, fill, (easing), composite, current, state. */
+	for (at = 0; at < 8 && status == 0; at++)
+		status = vm_to_number(realm, args[at < 5 ? 3 + at : 4 + at], &number[at]);
+	if (status != 0) {
+		free(units);
+		return status;
+	}
+	memset(&timing, 0, sizeof(timing));
+	timing.duration = number[0] > 0.0 ? (float)(number[0] / 1000.0) : 0.0f;
+	timing.delay = isfinite(number[1]) ? (float)(number[1] / 1000.0) : 0.0f;
+	timing.iterations = isinf(number[2]) ? -1.0f : (number[2] >= 0.0 ? (float)number[2] : 1.0f);
+	timing.direction = number[3] >= 0.0 && number[3] <= 3.0 ? (int)number[3] : 0;
+	timing.backwards = ((int)number[4] & 1) != 0;
+	timing.forwards = ((int)number[4] & 2) != 0;
+	timing.composite = number[5] >= 0.0 && number[5] <= 2.0 ? (int)number[5] : 0;
+	wb_buffer_init(&easing);
+	status = prelude_utf8_argument(args, count, 8U, &easing, &present);
+	if (status == 0)
+		status = window->host.script_animation(window->host.context, element, id, units, text->length, &timing,
+		    present ? wb_buffer_string(&easing) : NULL, isfinite(number[6]) ? number[6] / 1000.0 : 0.0, number[7] == 2.0 ? 2 : 1);
+	wb_buffer_release(&easing);
+	free(units);
+	return status;
+}
+
 /* viewTransitionStyle(pseudo, name, declarations): what a script's animation gives a view transition pseudo-element now. */
 static int
 prelude_view_transition_style(
@@ -7781,6 +7866,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "viewTransitionNames", 0, prelude_view_transition_names, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "viewTransitionNames", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "scriptAnimation", 12, prelude_script_animation, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "scriptAnimation", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "viewTransitionStyle", 3, prelude_view_transition_style, NULL, &function);
 	if (status == 0)

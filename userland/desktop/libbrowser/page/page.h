@@ -965,6 +965,8 @@ struct page_prefetched *page_preload_take(struct page *page, const char *locatio
 void page_sheets_init(struct page *page);
 int page_sheets_add(struct page *page);
 int page_word_in(const struct vm_string *list, const char *word);
+/* Resolves the urls of a sheet a script made for an element against the base of the element's epoch. */
+int page_sheets_resolve_for_element(struct page *page, const struct dom_element *element, struct css_sheet *sheet);
 /* The host's callbacks for the links of a frame's document, and what the frame's load does with them. */
 int page_sheets_link(void *context, struct css_engine *engine, struct dom_element *element, const char *base, struct bind_sheet_waits *waits);
 uint32_t page_sheets_frame_generation(void *context);
@@ -1229,6 +1231,7 @@ void page_view_transition_time(void *context, double milliseconds);
 /* Notes the change of the elements that have a transition running (the script's frame callback); gives how many transitions still run. */
 int page_animation_tick(void *context, int *rest);
 int page_animation_elapsed(void *context, struct dom_element *element, int index, double *elapsed);
+int page_script_animation(void *context, struct dom_element *element, uint32_t id, const uint16_t *keyframes, size_t length, const struct css_animation *timing, const char *easing, double current, int state);
 int page_transition_change(void *context, struct dom_element *element, const char *name, uint32_t *serial, double *elapsed, const uint16_t **from, size_t *length);
 void page_view_transition_time_of(void *context, double milliseconds, int pseudo, const struct vm_string *name);
 int page_view_transition_names(void *context, struct wb_units *units);
