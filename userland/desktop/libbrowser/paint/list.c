@@ -2984,7 +2984,8 @@ list_inline_decoration(
 
 /*
  * Finds whether an inline box's span on a block's line (its item-th decoration) goes on from the line before (1)
- * and on to the line after (2): the box's other spans are on the lines next to it.
+ * and on to the line after (2): the box's other spans are on the lines next to it.  Only a side without its edge
+ * can be left open, so a span with both its edges is reported as going on to neither line without a look.
  */
 static int
 list_inline_breaks(
@@ -2992,12 +2993,16 @@ list_inline_breaks(
 	size_t line_index,
 	size_t item)
 {
+	const struct layout_decoration *decoration;
 	const struct layout_box *box;
 	const struct layout_line *line;
 	size_t at;
 	int breaks;
 
-	box = block->lines[line_index].decorations[item].box;
+	decoration = &block->lines[line_index].decorations[item];
+	if (decoration->has_left && decoration->has_right)
+		return 0;
+	box = decoration->box;
 	breaks = 0;
 
 	/* The line before has a span of the box if it goes on from there. */
