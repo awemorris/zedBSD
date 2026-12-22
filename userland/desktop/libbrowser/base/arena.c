@@ -197,6 +197,94 @@ wb_arena_adopt(
 	other->head = NULL;
 }
 
+/*
+ * Grows or shrinks a loose piece: memory laid out as an arena's block, but in
+ * no arena yet, so that it can still change size (a NULL piece is taken
+ * anew).  Returns the piece, which may have moved, or NULL when memory runs
+ * out (the old piece is then as it was).  wb_arena_keep hands it to an arena;
+ * one that is not kept is freed with wb_arena_loose_free.
+ */
+void *
+wb_arena_loose_resize(
+	void *piece,
+	size_t size)
+{
+	struct wb_arena_block *block;
+	size_t header;
+
+	/* Refuses a size whose header would overflow it. */
+	header = arena_round(sizeof(*block));
+	if (size > (size_t)-1 - header)
+		return NULL;
+
+	/* Resizes the block the piece sits in, or takes one. */
+	block = NULL;
+	if (piece != NULL)
+		block = (struct wb_arena_block *)((unsigned char *)piece - header);
+	block = realloc(block, header + size);
+	if (block == NULL)
+		return NULL;
+	block->next = NULL;
+	block->size = size;
+	block->used = size;
+
+	/* Succeeded: the piece holds size bytes. */
+	return (unsigned char *)block + header;
+}
+
+/* Frees a loose piece that no arena was given (NULL is nothing to free). */
+void
+wb_arena_loose_free(
+	void *piece)
+{
+	/* Nothing to free. */
+	if (piece == NULL)
+		return;
+
+	/* Frees the block the piece sits in. */
+	free((unsigned char *)piece - arena_round(sizeof(struct wb_arena_block)));
+}
+
+/*
+ * Hands a loose piece to an arena, cut down to its first size bytes: it lives
+ * until the arena is released, and is never copied.  Returns the piece, which
+ * may have moved when it was cut.
+ */
+void *
+wb_arena_keep(
+	struct wb_arena *arena,
+	void *piece,
+	size_t size)
+{
+	struct wb_arena_block *block;
+	struct wb_arena_block *smaller;
+	size_t header;
+
+	/* Gives back the room past size; when the library will not, the block keeps it. */
+	header = arena_round(sizeof(*block));
+	block = (struct wb_arena_block *)((unsigned char *)piece - header);
+	if (size < block->size) {
+		smaller = realloc(block, header + size);
+		if (smaller != NULL) {
+			block = smaller;
+			block->size = size;
+		}
+	}
+
+	/* Full, so nothing is carved from it; behind the newest block, whose free room stays in use. */
+	block->used = block->size;
+	if (arena->head == NULL) {
+		block->next = NULL;
+		arena->head = block;
+	} else {
+		block->next = arena->head->next;
+		arena->head->next = block;
+	}
+
+	/* Succeeded: the piece lives as long as the arena. */
+	return (unsigned char *)block + header;
+}
+
 /* Tells how many bytes the blocks of the arena hold in all (what it took from malloc, less the blocks' own headers). */
 size_t
 wb_arena_bytes(
