@@ -1633,8 +1633,13 @@ static int
 object_page_idle_clean(
 	const struct vm_object_page *page)
 {
-	/* Any state other than a remembered error means someone owns or needs the page. */
-	if ((page->flags & ~VM_OBJECT_PAGE_ERROR) != 0)
+	/*
+	 * Any state other than a remembered error, or the note that the
+	 * instruction stream follows the bytes, means someone owns or needs
+	 * the page.
+	 */
+	if ((page->flags &
+	    ~(VM_OBJECT_PAGE_ERROR | VM_OBJECT_PAGE_ISYNCED)) != 0)
 		return 0;
 
 	/* So does a mapping, a hold or a pin. */

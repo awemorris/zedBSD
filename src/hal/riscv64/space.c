@@ -1621,8 +1621,16 @@ hal_sync_instruction_stream(
 	/* The calling hart, then every other hart that is up. */
 	riscv64_fence_i();
 	others = other_ready_harts();
-	if (others != 0)
-		(void)riscv64_sbi_remote_fence_i(others, 0);
+
+	/*
+	 * A hart that missed the fence could run stale instructions for as
+	 * long as the bytes stay, since a later mapping told that they are
+	 * in step (HAL_SPACE_ISYNCED) does not synchronize again.  The
+	 * remote fence extension is required at boot, so a refusal here is
+	 * a broken mask or firmware.
+	 */
+	if (others != 0 && riscv64_sbi_remote_fence_i(others, 0) != HAL_OK)
+		HAL_FATAL("riscv64 remote fence.i failed");
 }
 
 /*
@@ -2786,6 +2794,12 @@ user_leaf_flags(
 /*
  * Makes code written through the data side visible to instruction fetch
  * before a user page becomes executable.
+ *
+ * The synchronization is fence.i on every hart that is up, which holds for
+ * any address the frame is later reached by; a hart that comes up later
+ * runs fence.i at its entry.  So a caller that knows the bytes have not
+ * changed since an earlier synchronization (HAL_SPACE_ISYNCED) needs none
+ * again.
  */
 static void
 sync_executable(
@@ -2797,6 +2811,10 @@ sync_executable(
 
 	/* Only memory that is to be executed. */
 	if ((attr & HAL_SPACE_EXEC) == 0)
+		return;
+
+	/* Bytes already in step with instruction fetch since an earlier synchronization. */
+	if ((attr & HAL_SPACE_ISYNCED) != 0)
 		return;
 
 	/* Its bytes through the kernel's direct map. */

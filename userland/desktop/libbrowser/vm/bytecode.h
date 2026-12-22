@@ -346,6 +346,14 @@ struct vm_code {
 #define VM_CODE_SHARED		0x200U
 
 /*
+ * Of the browser's own code (with VM_CODE_BROWSER), the language's built-ins
+ * written in the language (Iterator's helpers, the disposable stacks): like
+ * the rest its frames show nothing, but a built-in native it calls shows its
+ * frame in a call stack, as one V8's built-ins call does.
+ */
+#define VM_CODE_BUILTIN		0x4000U
+
+/*
  * The code is a stub: its function was parsed but not compiled, and its
  * first call compiles it (realm->lazy_compile).  Until then it has no
  * words, no handlers and no positions, and one constant: the record of the

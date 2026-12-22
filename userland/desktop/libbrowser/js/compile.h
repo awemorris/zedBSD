@@ -389,8 +389,9 @@ struct js_compiler {
 	struct js_module *module;
 	uint32_t module_env_count;
 	int scoped;
-	/* Compiling the browser's own code. */
+	/* Compiling the browser's own code, and of it the language's built-ins written in the language. */
 	int browser;
+	int builtin;
 	int has_with;
 	/* Compiling so that a function that can be becomes a stub (a code unit its first call compiles): lazy, and with lazy_all each one that can, even where it is likely called at once. */
 	int lazy;

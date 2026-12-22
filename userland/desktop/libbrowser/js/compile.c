@@ -330,6 +330,7 @@ compile_program(
 	}
 	compiler->scoped = program->scoped;
 	compiler->browser = program->browser;
+	compiler->builtin = program->builtin;
 	compiler->source = program->source;
 	compiler->source_length = program->source_length;
 	wb_vector_init(&compiler->records, sizeof(struct js_scope_record *));
@@ -2632,9 +2633,11 @@ compile_flags(
 	if ((info->node->flags & JS_FLAG_ASYNC) != 0U)
 		flags |= VM_CODE_ASYNC;
 
-	/* The browser's own code. */
+	/* The browser's own code, and the language's built-ins written in the language. */
 	if (compiler->browser)
 		flags |= VM_CODE_BROWSER;
+	if (compiler->builtin)
+		flags |= VM_CODE_BUILTIN;
 
 	/* Reports the flags. */
 	return flags;

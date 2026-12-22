@@ -9,7 +9,6 @@
  * PC/AT MBR Stage 1: load and validate ZBL2 from the configured disk LBA.
  */
 
-.intel_syntax noprefix
 .code16
 .section .text
 .global _start
@@ -25,153 +24,153 @@ _start:
 start:
 	cli
 	cld
-	mov ax, cs
-	mov ds, ax
-	xor ax, ax
-	mov ss, ax
-	mov sp, 0x7c00
+	movw %cs, %ax
+	movw %ax, %ds
+	xorw %ax, %ax
+	movw %ax, %ss
+	movw $0x7c00, %sp
 	sti
-	mov byte ptr [boot_drive], dl
-	mov al, '1'
-	call putc
+	movb %dl, boot_drive
+	movb $0x31, %al	/* '1' */
+	calll putc
 
 	/* Require INT 13h extensions. */
-	mov bx, 0x55aa
-	mov ah, 0x41
-	mov dl, byte ptr [boot_drive]
-	int 0x13
+	movw $0x55aa, %bx
+	movb $0x41, %ah
+	movb boot_drive, %dl
+	int $0x13
 	jc error_edd
-	cmp bx, 0xaa55
+	cmpw $0xaa55, %bx
 	jne error_edd
-	test cx, 1
+	testw $1, %cx
 	jz error_edd
 
-	mov word ptr [dap_segment], ZBL_STAGE2_SEG
-	mov eax, dword ptr [stage1_metadata + 8]
-	mov dword ptr [dap_lba], eax
-	call read_one
+	movw $ZBL_STAGE2_SEG, dap_segment
+	movl stage1_metadata + 8, %eax
+	movl %eax, dap_lba
+	calll read_one
 
-	push ds
-	mov ax, ZBL_STAGE2_SEG
-	mov ds, ax
-	cmp dword ptr [0], ZBL2_MAGIC
+	pushw %ds
+	movw $ZBL_STAGE2_SEG, %ax
+	movw %ax, %ds
+	cmpl $ZBL2_MAGIC, 0
 	jne error_header_ds
-	cmp word ptr [4], ZBL2_VERSION
+	cmpw $ZBL2_VERSION, 4
 	jne error_header_ds
-	cmp word ptr [6], ZBL2_HEADER_SIZE
+	cmpw $ZBL2_HEADER_SIZE, 6
 	jne error_header_ds
-	cmp word ptr [ZBL2_MACHINE], ZBL2_MACHINE_PCAT
+	cmpw $ZBL2_MACHINE_PCAT, ZBL2_MACHINE
 	jne error_header_ds
-	mov cx, word ptr [ZBL2_SECTOR_COUNT]
-	test cx, cx
+	movw ZBL2_SECTOR_COUNT, %cx
+	testw %cx, %cx
 	jz error_header_ds
-	cmp cx, ZBL_STAGE2_MAX_SECT
+	cmpw $ZBL_STAGE2_MAX_SECT, %cx
 	ja error_header_ds
-	mov eax, dword ptr [ZBL2_IMAGE_SIZE]
-	test eax, eax
+	movl ZBL2_IMAGE_SIZE, %eax
+	testl %eax, %eax
 	jz error_header_ds
-	movzx edx, cx
-	shl edx, 9
-	cmp eax, edx
+	movzwl %cx, %edx
+	shll $9, %edx
+	cmpl %edx, %eax
 	ja error_header_ds
-	mov bx, word ptr [ZBL2_ENTRY_OFFSET]
-	cmp dword ptr [ZBL2_ENTRY_OFFSET], eax
+	movw ZBL2_ENTRY_OFFSET, %bx
+	cmpl %eax, ZBL2_ENTRY_OFFSET
 	jae error_header_ds
-	pop ds
+	popw %ds
 
 	/* Load sectors 2..count at consecutive 512-byte paragraphs. */
-	dec cx
+	decw %cx
 	jz loaded
-	mov ax, ZBL_STAGE2_SEG + 0x20
-	inc dword ptr [dap_lba]
+	movw $ZBL_STAGE2_SEG + 0x20, %ax
+	incl dap_lba
 
 load_loop:
-	mov word ptr [dap_segment], ax
-	call read_one
-	add ax, 0x20
-	inc dword ptr [dap_lba]
+	movw %ax, dap_segment
+	calll read_one
+	addw $0x20, %ax
+	incl dap_lba
 	loop load_loop
 
 loaded:
 	/* A dword additive checksum over the padded image must be zero. */
-	push ds
-	mov ax, ZBL_STAGE2_SEG
-	mov ds, ax
-	movzx ecx, word ptr [ZBL2_SECTOR_COUNT]
-	shl ecx, 7
-	xor esi, esi
-	xor eax, eax
+	pushw %ds
+	movw $ZBL_STAGE2_SEG, %ax
+	movw %ax, %ds
+	movzwl ZBL2_SECTOR_COUNT, %ecx
+	shll $7, %ecx
+	xorl %esi, %esi
+	xorl %eax, %eax
 
 checksum_loop:
-	add eax, dword ptr [esi]
-	add esi, 4
+	addl (%esi), %eax
+	addl $4, %esi
 	loop checksum_loop
-	test eax, eax
+	testl %eax, %eax
 	jnz error_checksum_ds
-	mov bx, word ptr [ZBL2_ENTRY_OFFSET]
-	pop ds
-	mov dl, byte ptr [boot_drive]
-	mov al, '2'
-	call putc
-	push ZBL_STAGE2_SEG
-	push bx
+	movw ZBL2_ENTRY_OFFSET, %bx
+	popw %ds
+	movb boot_drive, %dl
+	movb $0x32, %al	/* '2' */
+	calll putc
+	pushw $ZBL_STAGE2_SEG
+	pushw %bx
 	/* LLVM IAS otherwise selects the ELF32 operand size (66 CB). */
 	.byte 0xcb
 
 error_header_ds:
-	pop ds
-	mov al, 'H'
+	popw %ds
+	movb $0x48, %al	/* 'H' */
 	jmp fatal
 
 error_checksum_ds:
-	pop ds
-	mov al, 'C'
+	popw %ds
+	movb $0x43, %al	/* 'C' */
 	jmp fatal
 
 error_edd:
-	mov al, 'E'
+	movb $0x45, %al	/* 'E' */
 	jmp fatal
 
 error_disk:
-	mov al, 'D'
+	movb $0x44, %al	/* 'D' */
 
 fatal:
-	call putc
+	calll putc
 	cli
 1:	hlt
 	jmp 1b
 
 read_one:
-	push ax
-	push bx
-	push cx
-	push dx
-	push si
-	mov byte ptr [retry], 3
-1:	mov si, offset dap
-	mov ah, 0x42
-	mov dl, byte ptr [boot_drive]
-	int 0x13
+	pushw %ax
+	pushw %bx
+	pushw %cx
+	pushw %dx
+	pushw %si
+	movb $3, retry
+1:	movw $dap, %si
+	movb $0x42, %ah
+	movb boot_drive, %dl
+	int $0x13
 	jnc 2f
-	xor ah, ah
-	int 0x13
-	dec byte ptr [retry]
+	xorb %ah, %ah
+	int $0x13
+	decb retry
 	jnz 1b
-	pop si
-	pop dx
-	pop cx
-	pop bx
-	pop ax
+	popw %si
+	popw %dx
+	popw %cx
+	popw %bx
+	popw %ax
 	jmp error_disk
-2:	pop si
-	pop dx
-	pop cx
-	pop bx
-	pop ax
-	ret
+2:	popw %si
+	popw %dx
+	popw %cx
+	popw %bx
+	popw %ax
+	retl
 
 putc:
-	ret
+	retl
 
 .balign 4
 dap:

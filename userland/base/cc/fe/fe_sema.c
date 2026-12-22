@@ -140,6 +140,7 @@ static void mark_address_taken(struct fe_expr *expr);
 static const struct fe_type *implicit_function_type(struct fe_ctx *ctx);
 static struct fe_expr *sema_compound_literal(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_expr *sema_generic(struct fe_ctx *ctx, struct fe_expr *expr);
+static unsigned declared_align(struct fe_ctx *ctx, const struct fe_expr *operand, const struct fe_type *type);
 static struct fe_expr *sema_alignof(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_expr *sema_func_name(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_expr *sema_complex_arith(struct fe_ctx *ctx, struct fe_expr *expr);
@@ -4084,6 +4085,67 @@ sema_generic(
 }
 
 /*
+ * Returns the alignment __alignof__ gives: that of the declaration when the
+ * operand names an object or a member, and the preferred alignment of the
+ * type otherwise.
+ *
+ * An object keeps the preferred alignment of its type, raised by _Alignas or
+ * an aligned attribute on its declaration; a member has the alignment it has
+ * in its record, so a packed member has 1.  operand is NULL for a type name.
+ */
+static unsigned
+declared_align(
+	struct fe_ctx *ctx,
+	const struct fe_expr *operand,
+	const struct fe_type *type)
+{
+	const struct fe_type *record_type;
+	const struct fe_symbol *symbol;
+	unsigned align;
+
+	/* A member has the alignment of its place in the record, through . or ->. */
+	if (operand != NULL &&
+	    (operand->kind == FE_E_MEMBER || operand->kind == FE_E_ARROW) &&
+	    operand->member != NULL) {
+		record_type = operand->left->type;
+		if (operand->kind == FE_E_ARROW)
+			record_type = record_type->base;
+
+		align = fe_member_align(ctx, record_type, operand->member);
+
+		/* Succeeded: the alignment of the member. */
+		return align;
+	}
+
+	/* The preferred alignment of the type. */
+	align = fe_type_preferred_align(ctx, type);
+
+	/* Only an object's declaration may ask for more. */
+	if (operand == NULL || operand->kind != FE_E_IDENT)
+		return align;
+
+	symbol = operand->symbol;
+	if (symbol == NULL || symbol->kind != FE_SYM_OBJECT)
+		return align;
+
+	/* The declaration in scope, and the entity of a name with linkage that the other declarations of it add to. */
+	if (symbol->alignas > align)
+		align = symbol->alignas;
+
+	if (symbol->attrs.aligned > align)
+		align = symbol->attrs.aligned;
+
+	if (symbol->entity != NULL && symbol->entity->alignas > align)
+		align = symbol->entity->alignas;
+
+	if (symbol->entity != NULL && symbol->entity->attrs.aligned > align)
+		align = symbol->entity->attrs.aligned;
+
+	/* Succeeded: the preferred alignment. */
+	return align;
+}
+
+/*
  * Types and folds _Alignof (C17 6.5.3.4).
  *
  * Procedure referenced: [C17] 6.5.3.4p1 (_Alignof is not applied to a
@@ -4132,8 +4194,12 @@ sema_alignof(
 		return node;
 	}
 
-	/* The node becomes the constant. */
+	/* The alignment of the ABI, or for the GNU spellings the preferred one and that of a declaration. */
 	align = fe_type_align(ctx, type);
+	if (expr->gnu_alignof != 0)
+		align = declared_align(ctx, expr->left, type);
+
+	/* The node becomes the constant. */
 	expr->kind = FE_E_INT;
 	expr->type = ctx->size_type;
 	expr->int_type = FE_ICT_ULONG;

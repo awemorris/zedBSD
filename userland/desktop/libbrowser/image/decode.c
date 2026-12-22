@@ -47,6 +47,12 @@ struct img_hold {
 	size_t bytes;
 };
 
+static unsigned img_probe_be16(const unsigned char *bytes);
+static uint32_t img_probe_be32(const unsigned char *bytes);
+static int img_probe_jpeg(const unsigned char *bytes, size_t length, int *width, int *height);
+static int img_probe_png(const unsigned char *bytes, size_t length, int *width, int *height);
+static int img_probe_gif(const unsigned char *bytes, size_t length, int *width, int *height);
+
 /*
  * Tells an image's kind from its first bytes: JPEG starts with FF D8 FF,
  * PNG with its eight-byte signature, GIF with "GIF87a" or "GIF89a", WebP
@@ -138,6 +144,66 @@ img_decode(
 		return error;
 
 	/* Succeeded: the bitmap holds the image. */
+	return 0;
+}
+
+/*
+ * Reads an image's size from its first bytes alone, with no pixels decoded:
+ * the Y and X of a JPEG's frame header (SOFn), the IHDR of a PNG, the logical
+ * screen of a GIF and the headers of a WebP.  Reports 0 and the size;
+ * ENOTSUP for bytes of another kind (and for a GIF whose logical screen is
+ * empty, which the decoder sizes by its first image instead); EINVAL for a
+ * header that is cut short or damaged, or that gives no size or one over
+ * IMG_PIXELS_MAX pixels.  The width and the height are left alone unless it
+ * reports 0.
+ */
+int
+img_probe(
+	const unsigned char *bytes,
+	size_t length,
+	int *width,
+	int *height)
+{
+	enum img_kind kind;
+	size_t count;
+	int wide;
+	int high;
+	int error;
+
+	/* The kind decides the reader. */
+	wide = 0;
+	high = 0;
+	kind = img_sniff(bytes, length);
+	switch (kind) {
+	case IMG_JPEG:
+		error = img_probe_jpeg(bytes, length, &wide, &high);
+		break;
+	case IMG_PNG:
+		error = img_probe_png(bytes, length, &wide, &high);
+		break;
+	case IMG_GIF:
+		error = img_probe_gif(bytes, length, &wide, &high);
+		break;
+	case IMG_WEBP:
+		error = img_probe_webp(bytes, length, &wide, &high);
+		break;
+	default:
+		error = ENOTSUP;
+		break;
+	}
+	if (error != 0)
+		return error;
+
+	/* A size with pixels, and not more than the decoders take. */
+	if (wide <= 0 || high <= 0)
+		return EINVAL;
+	count = (size_t)wide * (size_t)high;
+	if (count > IMG_PIXELS_MAX)
+		return EINVAL;
+
+	/* Succeeded: the size the decoder would give the bitmap. */
+	*width = wide;
+	*height = high;
 	return 0;
 }
 
@@ -292,4 +358,163 @@ img_hold_release(
 	wb_stats_add(WB_STAT_IMAGE_COUNT, -1);
 	free(hold->pixels);
 	free(hold);
+}
+
+/* Reads a big-endian 16-bit number. */
+static unsigned
+img_probe_be16(
+	const unsigned char *bytes)
+{
+	unsigned value;
+
+	/* The high byte first. */
+	value = ((unsigned)bytes[0] << 8) | (unsigned)bytes[1];
+	return value;
+}
+
+/* Reads a big-endian 32-bit number. */
+static uint32_t
+img_probe_be32(
+	const unsigned char *bytes)
+{
+	uint32_t value;
+
+	/* The high byte first. */
+	value = ((uint32_t)bytes[0] << 24) | ((uint32_t)bytes[1] << 16) | ((uint32_t)bytes[2] << 8) | (uint32_t)bytes[3];
+	return value;
+}
+
+/*
+ * A JPEG's size: the markers are walked from the start of image to the first
+ * frame header (SOF0-3, 5-7, 9-11 and 13-15; not DHT, JPG or DAC, which sit in
+ * the same range).  A scan or the end of the image before a frame header, a
+ * segment that is cut short, and a height of zero (the height comes later, in
+ * a DNL segment) are EINVAL.
+ */
+static int
+img_probe_jpeg(
+	const unsigned char *bytes,
+	size_t length,
+	int *width,
+	int *height)
+{
+	size_t position;
+	size_t segment;
+	unsigned marker;
+	unsigned wide;
+	unsigned high;
+
+	/* Past the start of image (the sniffer saw it). */
+	position = 2;
+	for (;;) {
+		/* A marker starts with 0xFF (libjpeg too skips other bytes before it), which may be repeated as fill. */
+		while (position < length && bytes[position] != 0xffU)
+			position++;
+		while (position < length && bytes[position] == 0xffU)
+			position++;
+		if (position >= length)
+			return EINVAL;
+		marker = bytes[position];
+		position++;
+
+		/* A stuffed zero is no marker; markers with no segment after them. */
+		if (marker == 0x00U)
+			continue;
+		if (marker == 0x01U || (marker >= 0xd0U && marker <= 0xd8U))
+			continue;
+
+		/* The end of the image, or a scan, before any frame header. */
+		if (marker == 0xd9U || marker == 0xdaU)
+			return EINVAL;
+
+		/* The segment's length covers its own two bytes. */
+		if (length - position < 2U)
+			return EINVAL;
+		segment = (size_t)img_probe_be16(bytes + position);
+		if (segment < 2U || segment > length - position)
+			return EINVAL;
+
+		/* A frame header: precision, Y, X and the components. */
+		if (marker >= 0xc0U && marker <= 0xcfU && marker != 0xc4U && marker != 0xc8U && marker != 0xccU) {
+			if (segment < 8U)
+				return EINVAL;
+			high = img_probe_be16(bytes + position + 3U);
+			wide = img_probe_be16(bytes + position + 5U);
+			if (high == 0U || wide == 0U)
+				return EINVAL;
+			*width = (int)wide;
+			*height = (int)high;
+			return 0;
+		}
+
+		/* Any other segment is skipped. */
+		position += segment;
+	}
+}
+
+/*
+ * A PNG's size: the IHDR chunk comes first, after the signature, with the
+ * width and the height as big-endian 32-bit numbers.  Another first chunk, or
+ * a number of 2^31 or more (which the format forbids), is EINVAL.
+ */
+static int
+img_probe_png(
+	const unsigned char *bytes,
+	size_t length,
+	int *width,
+	int *height)
+{
+	uint32_t chunk;
+	uint32_t wide;
+	uint32_t high;
+	int differs;
+
+	/* The signature, the chunk's length and name, and the eight bytes of size. */
+	if (length < 24U)
+		return EINVAL;
+	chunk = img_probe_be32(bytes + 8);
+	if (chunk != 13U)
+		return EINVAL;
+	differs = memcmp(bytes + 12, "IHDR", 4);
+	if (differs != 0)
+		return EINVAL;
+
+	/* The size. */
+	wide = img_probe_be32(bytes + 16);
+	high = img_probe_be32(bytes + 20);
+	if (wide == 0U || high == 0U || wide > 0x7fffffffU || high > 0x7fffffffU)
+		return EINVAL;
+	*width = (int)wide;
+	*height = (int)high;
+	return 0;
+}
+
+/*
+ * A GIF's size: the logical screen's width and height, little-endian 16-bit
+ * numbers after the six bytes of signature.  A screen with no size is ENOTSUP,
+ * as the decoder then takes the first image's reach, which the header does
+ * not tell.
+ */
+static int
+img_probe_gif(
+	const unsigned char *bytes,
+	size_t length,
+	int *width,
+	int *height)
+{
+	unsigned wide;
+	unsigned high;
+
+	/* The logical screen descriptor. */
+	if (length < 10U)
+		return EINVAL;
+
+	/* The size, low byte first. */
+	wide = (unsigned)bytes[6] | ((unsigned)bytes[7] << 8);
+	high = (unsigned)bytes[8] | ((unsigned)bytes[9] << 8);
+	if (wide == 0U || high == 0U)
+		return ENOTSUP;
+	*width = (int)wide;
+	*height = (int)high;
+	return 0;
 }

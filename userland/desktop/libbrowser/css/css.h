@@ -1732,8 +1732,10 @@ uint64_t css_engine_arena_bytes(const struct css_engine *engine);
 const struct css_style *css_engine_kept_style(struct css_engine *engine, const struct dom_element *element);
 /* Tells whether a style makes its box a stacking context without an integer z-index. */
 int css_style_makes_context(const struct css_style *style);
-/* Tells whether two styles of an element differ only in what is painted of its own box (not in what any box is made of). */
-int css_style_paint_only(const struct css_style *kept, const struct css_style *style);
+/* Tells whether two styles of an element differ only in what is painted of its own box or in its transform (not in what any box is made of); root: the element is the document's root. */
+int css_style_paint_only(const struct css_style *kept, const struct css_style *style, int root);
+/* Tells whether two styles have the same transform (its functions, its origin and the individual transform properties). */
+int css_style_transform_same(const struct css_style *kept, const struct css_style *style);
 /* Sets the function told, in place of the changed one, of an element whose style came out different only in what is painted of its box (NULL: changed is told). */
 void css_engine_set_painted(struct css_engine *engine, void (*painted)(void *context, struct dom_element *element), void *context);
 /* Sets the function told of an element whose style came out different from the one kept (or had none kept). */

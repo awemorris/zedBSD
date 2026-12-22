@@ -182,7 +182,7 @@ vm_define_method(
 	setter = VM_VALUE_UNDEFINED;
 	found = vm_object_get_own(object, key, &property);
 	if (found < 0)
-		return -found;
+		return vm_lookup_status(found);
 
 	/* Present descriptors retain their ordinary accessor and attribute rules. */
 	if (found && (property.attributes & VM_PROPERTY_ACCESSOR) != 0U) {
@@ -262,7 +262,7 @@ vm_set_function_name(
 		return ENOMEM;
 	found = vm_object_get_own(object, name_key, &property);
 	if (found < 0)
-		return -found;
+		return vm_lookup_status(found);
 	if (!found || (property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
 		return 0;
 	original = VM_VALUE_EMPTY;

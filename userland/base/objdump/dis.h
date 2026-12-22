@@ -20,16 +20,28 @@
 #include <stdint.h>
 
 /*
+ * The address an instruction names in its text: the target of a branch or a
+ * call, or the place a PC-relative operand points to.  The caller may follow
+ * it with the name of the symbol at that address.
+ */
+struct objdump_reference {
+	int has_address;	/* 0 when the instruction names no address */
+	uint64_t address;
+};
+
+/*
  * One instruction decoder.  decode reads at most length bytes at bytes
  * (the instruction's address is address), writes the text without a
  * newline into text (always NUL-terminated, truncated to text_size), and
- * sets *consumed to the bytes the instruction takes (at least 1).  It
- * returns 0, or -1 when the bytes are not an instruction it knows; then
- * the caller prints one ".byte 0x.." and moves 1 byte on.
+ * sets *consumed to the bytes the instruction takes (at least 1).  When
+ * reference is not NULL, it is set to the address the text names, written
+ * last in the text, or has_address is 0.  It returns 0, or -1 when the
+ * bytes are not an instruction it knows; then the caller prints one
+ * ".byte 0x.." and moves 1 byte on.
  */
 struct objdump_disassembler {
 	const char *name;	/* "x86_64", "arm64", "riscv64", "none" */
-	int (*decode)(const unsigned char *bytes, size_t length, uint64_t address, char *text, size_t text_size, size_t *consumed);
+	int (*decode)(const unsigned char *bytes, size_t length, uint64_t address, char *text, size_t text_size, size_t *consumed, struct objdump_reference *reference);
 };
 
 /*

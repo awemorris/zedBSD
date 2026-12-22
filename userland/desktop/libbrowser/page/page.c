@@ -73,6 +73,20 @@ struct page_layout_args {
 	int *replaced;
 };
 
+/*
+ * What the boxes of the elements painted differently are given in the tree
+ * that stands (page_paint_patch_work): the page, and what a walk of the tree
+ * found: the boxes of marked elements, how many of them take a new transform,
+ * whether a box of the tree is placed by an anchor, and how many boxes moved.
+ */
+struct page_paint_patch {
+	struct page *page;
+	size_t found;
+	size_t moving;
+	int anchored;
+	size_t moved;
+};
+
 struct page_tree_args {
 	struct page *page;
 	struct layout_tree *tree;
@@ -109,6 +123,8 @@ static int page_layout_work(void *argument);
 static int page_restyle_work(void *argument);
 static void page_touch_actions_scan(struct page *page);
 static int page_layout_verify(struct page *page, const struct page_layout_args *args, struct layout_tree *ours, int paint, int *replaced);
+static int page_layout_whole(struct page *page, const struct page_layout_args *args, struct layout_tree *given, int serial, struct layout_tree *whole, struct css_engine **made);
+static int page_layout_parallel_verify(struct page *page, const struct page_layout_args *args);
 static int page_layout_gate(struct page *page, int width, int height, uint64_t *frames, size_t *iframes);
 static int page_gate_verify_work(void *argument);
 static struct layout_tree *page_layout_previous(struct page *page);
@@ -124,7 +140,7 @@ static int page_engine_fresh(struct page *page, struct css_engine **made);
 static void page_style_changed(void *context, struct dom_element *element);
 static void page_style_painted(void *context, struct dom_element *element);
 static int page_paint_patch_work(void *argument);
-static int page_paint_patch_walk(struct page *page, struct layout_tree *tree, int patch, size_t *found);
+static int page_paint_patch_walk(struct page *page, struct layout_tree *tree, int patch, struct page_paint_patch *walk);
 static size_t page_paint_marked(const struct dom_document *document);
 static int page_paint_patch_box(struct page *page, struct layout_tree *tree, struct layout_box *box, const struct css_style *from);
 static int page_paint_patch_texts(struct layout_tree *tree, struct layout_box *box, const struct layout_box *element_box, const struct css_style *from, int depth);
@@ -194,6 +210,9 @@ page_create(
 	struct page *created;
 	size_t index;
 	int error;
+
+	/* How the layout may use threads is read (and with it whether the trees trace their boxes) before any tree is built. */
+	(void)page_parallel_mode();
 
 	/* Allocates the page and its heap. */
 	created = calloc(1, sizeof(*created));
@@ -1419,6 +1438,7 @@ page_layout_run(
 	size_t old_iframes;
 	uint32_t old_transition;
 	uint32_t old_visits;
+	struct page_paint_patch patch;
 	int patched;
 	int gated;
 
@@ -1493,8 +1513,10 @@ page_layout_run(
 	 * of those elements, the ones given new values with them, are not taken from the tree: their marks say so).
 	 */
 	patched = 0;
+	memset(&patch, 0, sizeof(patch));
 	if (gated && (page->document->node.change & (DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)) != 0U) {
-		error = page_lend(page, page_paint_patch_work, page);
+		patch.page = page;
+		error = page_lend(page, page_paint_patch_work, &patch);
 		if (error == 0)
 			patched = 1;
 		else
@@ -1581,6 +1603,10 @@ page_layout_run(
 		page_styles_settle(page);
 		if (patched || css_motions_running(page->motions))
 			page_animations_sync(page);
+
+		/* A box that a new transform moved moves what an observer watches (a failure for memory only loses this evaluation). */
+		if (patch.moved != 0U)
+			page_observers_note(page, NULL, PAGE_OBSERVERS_LAYOUT);
 		dom_changes_clear_layout(page->document);
 		page->layout_gated = 1;
 		page->cache.gated++;
@@ -1876,6 +1902,13 @@ page_layout_work(
 			return error;
 	}
 
+	/* With the parallel layout being verified, the document is laid out whole twice (as the mode says, and on one thread) and the two are compared. */
+	if (page_parallel_mode() >= PAGE_PARALLEL_VERIFY) {
+		error = page_layout_parallel_verify(page, args);
+		if (error != 0)
+			return error;
+	}
+
 	/* Whether a box of the tree has a touch-action. */
 	page_touch_actions_scan(page);
 
@@ -2125,14 +2158,20 @@ page_engine_fresh(
 
 /*
  * Compares two dumps and tells, on standard error, the first line that
- * differs (the two lines), counting it; reports whether they differ.
+ * differs (the tag, what was compared and the verb, then the two lines under
+ * the names the caller gives them, colons included), counting it in the
+ * counter given; reports whether they differ.
  */
 static int
 page_verify_compare(
-	struct page *page,
+	const char *tag,
 	const char *what,
+	const char *verb,
 	struct wb_buffer *ours,
-	struct wb_buffer *theirs)
+	const char *ours_name,
+	struct wb_buffer *theirs,
+	const char *theirs_name,
+	uint64_t *counter)
 {
 	const char *a;
 	const char *b;
@@ -2162,10 +2201,157 @@ page_verify_compare(
 		b = b_end + 1;
 	}
 	if (differs) {
-		page->cache.mismatches++;
-		fprintf(stderr, "layout-cache: %s mismatch line=%u\n  cached: %.*s\n  whole:  %.*s\n", what, line, (int)(a_end - a), a, (int)(b_end - b), b);
+		(*counter)++;
+		fprintf(stderr, "%s: %s %s line=%u\n  %s %.*s\n  %s %.*s\n", tag, what, verb, line, ours_name, (int)(a_end - a), a, theirs_name,
+		    (int)(b_end - b), b);
 	}
 	return differs;
+}
+
+/*
+ * Lays the document out whole, with an engine that kept nothing (made apart: page->css stays what it was), into a
+ * tree of its own, as the page's was.  The query containers' sizes are first those of the tree given (the previous
+ * tree, which the page's lookup reads, may have given its boxes to it), then the whole tree's own: it is laid out
+ * again while a size was not known or moved.  With serial the whole tree is made on one thread whatever the page's
+ * mode is.  The engine is the caller's to destroy (or to give the page) with the tree.  A failure leaves nothing.
+ */
+static int
+page_layout_whole(
+	struct page *page,
+	const struct page_layout_args *args,
+	struct layout_tree *given,
+	int serial,
+	struct layout_tree *whole,
+	struct css_engine **made)
+{
+	struct layout_tree next;
+	struct css_engine *fresh;
+	struct css_engine *live;
+	int pass;
+	int error;
+
+	/* The engine that kept nothing, and the whole tree built with it as the page's was. */
+	*made = NULL;
+	fresh = NULL;
+	error = page_engine_fresh(page, &fresh);
+	if (error != 0) {
+		css_engine_destroy(fresh);
+		return error;
+	}
+	live = page->css;
+	page->css = fresh;
+	memset(whole, 0, sizeof(*whole));
+	if (serial)
+		layout_serial_enter();
+	css_engine_set_container_lookup(fresh, page_container_size_in, given);
+	error = layout_build(whole, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height,
+	    layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL);
+	for (pass = 0; error == 0 && pass < PAGE_CONTAINER_PASSES; pass++) {
+		if (!css_engine_container_missed(fresh) && !page_containers_moved(fresh, whole))
+			break;
+		css_engine_set_container_lookup(fresh, page_container_size_in, whole);
+		css_engine_forget_styles(fresh);
+		memset(&next, 0, sizeof(next));
+		error = layout_build(&next, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height,
+		    layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL);
+		layout_release(whole);
+		*whole = next;
+	}
+	if (serial)
+		layout_serial_leave();
+	css_engine_set_container_lookup(fresh, page_container_size, page);
+	page->css = live;
+	if (error != 0) {
+		layout_release(whole);
+		css_engine_destroy(fresh);
+		return error;
+	}
+	whole->image_variant = page_image_variant;
+	whole->frame_paint = page_frame_paint;
+	whole->frame_remote = page_frame_remote;
+
+	/* Succeeded: the tree and its engine are the caller's. */
+	*made = fresh;
+	return 0;
+}
+
+/*
+ * Lays the document out whole twice, each time with an engine that kept nothing and no previous tree: once as the
+ * page's mode says, and once on one thread, and compares the two, deeply (what the layout made, and what it kept
+ * and did to get there), and the display lists made of them.  A difference is told on standard error (the first
+ * line that differs, and the two lines) and counted.  The page keeps its own tree.  Comparing two trees made apart
+ * from nothing leaves out what the cache's reuse does, which the cache's own verify looks at.
+ */
+static int
+page_layout_parallel_verify(
+	struct page *page,
+	const struct page_layout_args *args)
+{
+	struct layout_tree first;
+	struct layout_tree second;
+	struct paint_list first_list;
+	struct paint_list second_list;
+	struct css_engine *first_engine;
+	struct css_engine *second_engine;
+	struct wb_buffer first_dump;
+	struct wb_buffer second_dump;
+	int differs;
+	int error;
+
+	/* The two trees. */
+	error = page_layout_whole(page, args, &page->layout, 0, &first, &first_engine);
+	if (error != 0)
+		return error;
+	error = page_layout_whole(page, args, &page->layout, 1, &second, &second_engine);
+	if (error != 0) {
+		page_images_engine_moved(page, first_engine, page->css);
+		layout_release(&first);
+		css_engine_destroy(first_engine);
+		return error;
+	}
+
+	/* The two deep dumps. */
+	wb_buffer_init(&first_dump);
+	wb_buffer_init(&second_dump);
+	error = layout_dump_deep(&first, &first_dump);
+	if (error == 0)
+		error = layout_dump_deep(&second, &second_dump);
+	differs = 0;
+	if (error == 0)
+		differs = page_verify_compare("layout-parallel", "layout", "differs", &first_dump, "mode:  ", &second_dump, "serial:", &page->cache.parallel_differ);
+	wb_buffer_release(&first_dump);
+	wb_buffer_release(&second_dump);
+
+	/* The display lists made of them. */
+	if (error == 0 && !differs) {
+		memset(&first_list, 0, sizeof(first_list));
+		memset(&second_list, 0, sizeof(second_list));
+		wb_buffer_init(&first_dump);
+		wb_buffer_init(&second_dump);
+		error = paint_build(&first_list, &first);
+		if (error == 0)
+			error = paint_build(&second_list, &second);
+		if (error == 0)
+			error = paint_dump(&first_list, &first_dump);
+		if (error == 0)
+			error = paint_dump(&second_list, &second_dump);
+		if (error == 0)
+			differs = page_verify_compare("layout-parallel", "paint", "differs", &first_dump, "mode:  ", &second_dump, "serial:", &page->cache.parallel_differ);
+		wb_buffer_release(&first_dump);
+		wb_buffer_release(&second_dump);
+		paint_release(&first_list);
+		paint_release(&second_list);
+	}
+	page->cache.parallel_verified++;
+
+	/* The pictures go back to the engine that stays, and the trees and their engines go. */
+	page_images_engine_moved(page, second_engine, page->css);
+	page_images_engine_moved(page, first_engine, page->css);
+	layout_release(&first);
+	layout_release(&second);
+	css_engine_destroy(first_engine);
+	css_engine_destroy(second_engine);
+	return error;
 }
 
 /*
@@ -2187,56 +2373,18 @@ page_layout_verify(
 	int *replaced)
 {
 	struct layout_tree whole;
-	struct layout_tree next;
 	struct paint_list our_list;
 	struct paint_list their_list;
 	struct css_engine *fresh;
-	struct css_engine *live;
 	struct wb_buffer our_dump;
 	struct wb_buffer their_dump;
 	int differs;
-	int pass;
 	int error;
 
-	/* The engine that kept nothing, and the whole tree built with it as the page's was. */
-	fresh = NULL;
-	error = page_engine_fresh(page, &fresh);
-	if (error != 0) {
-		css_engine_destroy(fresh);
+	/* The whole tree, built on one thread (a layout verified is compared with the same layout on one thread, whatever the page's mode). */
+	error = page_layout_whole(page, args, ours, 1, &whole, &fresh);
+	if (error != 0)
 		return error;
-	}
-	live = page->css;
-	page->css = fresh;
-	memset(&whole, 0, sizeof(whole));
-
-	/*
-	 * The query containers' sizes are first those of the tree given (the previous tree, which the page's lookup reads, may
-	 * have given its boxes to it), then the whole tree's own: it is laid out again while a size was not known or moved.
-	 */
-	css_engine_set_container_lookup(fresh, page_container_size_in, ours);
-	error = layout_build(&whole, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height,
-	    layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL);
-	for (pass = 0; error == 0 && pass < PAGE_CONTAINER_PASSES; pass++) {
-		if (!css_engine_container_missed(fresh) && !page_containers_moved(fresh, &whole))
-			break;
-		css_engine_set_container_lookup(fresh, page_container_size_in, &whole);
-		css_engine_forget_styles(fresh);
-		memset(&next, 0, sizeof(next));
-		error = layout_build(&next, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height,
-		    layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL);
-		layout_release(&whole);
-		whole = next;
-	}
-	css_engine_set_container_lookup(fresh, page_container_size, page);
-	page->css = live;
-	if (error != 0) {
-		layout_release(&whole);
-		css_engine_destroy(fresh);
-		return error;
-	}
-	whole.image_variant = page_image_variant;
-	whole.frame_paint = page_frame_paint;
-	whole.frame_remote = page_frame_remote;
 
 	/* The two dumps. */
 	wb_buffer_init(&our_dump);
@@ -2251,7 +2399,7 @@ page_layout_verify(
 		css_engine_destroy(fresh);
 		return error;
 	}
-	differs = page_verify_compare(page, "layout", &our_dump, &their_dump);
+	differs = page_verify_compare("layout-cache", "layout", "mismatch", &our_dump, "cached:", &their_dump, "whole: ", &page->cache.mismatches);
 	wb_buffer_release(&our_dump);
 	wb_buffer_release(&their_dump);
 
@@ -2269,7 +2417,7 @@ page_layout_verify(
 		if (error == 0)
 			error = paint_dump(&their_list, &their_dump);
 		if (error == 0)
-			differs = page_verify_compare(page, "paint", &our_dump, &their_dump);
+			differs = page_verify_compare("layout-cache", "paint", "mismatch", &our_dump, "cached:", &their_dump, "whole: ", &page->cache.mismatches);
 		wb_buffer_release(&our_dump);
 		wb_buffer_release(&their_dump);
 		paint_release(&our_list);
@@ -3383,6 +3531,97 @@ page_cache_mode(
 	return (enum page_cache_mode)made;
 }
 
+/*
+ * Tells how the layout may use threads for this process: the value of
+ * BROWSER_LAYOUT_PARALLEL ("off", "on", "verify", "shuffle" or "serial-copy"),
+ * read once; none, and any other value, is off.  The modes that compare
+ * (verify, shuffle, serial-copy) and BROWSER_LAYOUT_DEEP=1 (a deep dump) make
+ * the trees trace the operations laid on their boxes (layout_trace_enable);
+ * any mode but off lets the layout use threads (layout_parallel_enable).
+ */
+enum page_parallel_mode
+page_parallel_mode(void)
+{
+	static int mode = -1;
+	const char *value;
+	const char *deep;
+	int made;
+
+	/* Read once (a race writes the same value). */
+	made = portable_atomic_load(&mode, PORTABLE_ACQUIRE);
+	if (made >= 0)
+		return (enum page_parallel_mode)made;
+	made = PAGE_PARALLEL_OFF;
+	value = getenv("BROWSER_LAYOUT_PARALLEL");
+	if (value != NULL && strcmp(value, "on") == 0)
+		made = PAGE_PARALLEL_ON;
+	else if (value != NULL && strcmp(value, "verify") == 0)
+		made = PAGE_PARALLEL_VERIFY;
+	else if (value != NULL && strcmp(value, "shuffle") == 0)
+		made = PAGE_PARALLEL_SHUFFLE;
+	else if (value != NULL && strcmp(value, "serial-copy") == 0)
+		made = PAGE_PARALLEL_SERIAL_COPY;
+	deep = getenv("BROWSER_LAYOUT_DEEP");
+	layout_trace_enable(made >= PAGE_PARALLEL_VERIFY || (deep != NULL && strcmp(deep, "1") == 0));
+	layout_parallel_enable(made != PAGE_PARALLEL_OFF);
+	portable_atomic_store(&mode, made, PORTABLE_RELEASE);
+	return (enum page_parallel_mode)made;
+}
+
+/*
+ * Tells the order the tasks of a group run in under shuffle and serial-copy
+ * (BROWSER_LAYOUT_PARALLEL_ORDER: "forward", "reverse", "seed=N" or N, the
+ * seed of a shuffle), read once; none, and any other value, is forward.  The
+ * seed is given for a seed order.
+ */
+enum page_parallel_order
+page_parallel_order(
+	uint64_t *seed)
+{
+	static int order = -1;
+	static uint64_t kept;
+	uint64_t number;
+	const char *value;
+	char *end;
+	int made;
+
+	/* Read once (a race writes the same values; the seed is stored before the order is, and read after it). */
+	made = portable_atomic_load(&order, PORTABLE_ACQUIRE);
+	if (made >= 0) {
+		number = portable_atomic_load(&kept, PORTABLE_RELAXED);
+	} else {
+		made = PAGE_ORDER_FORWARD;
+		number = 0;
+		value = getenv("BROWSER_LAYOUT_PARALLEL_ORDER");
+		if (value != NULL && strcmp(value, "reverse") == 0) {
+			made = PAGE_ORDER_REVERSE;
+		} else if (value != NULL && value[0] != '\0' && strcmp(value, "forward") != 0) {
+			if (strncmp(value, "seed=", 5) == 0)
+				value += 5;
+			number = strtoull(value, &end, 10);
+			if (end != value && *end == '\0')
+				made = PAGE_ORDER_SEED;
+			else
+				number = 0;
+		}
+		portable_atomic_store(&kept, number, PORTABLE_RELAXED);
+		portable_atomic_store(&order, made, PORTABLE_RELEASE);
+	}
+	if (seed != NULL)
+		*seed = number;
+	return (enum page_parallel_order)made;
+}
+
+/* Tells whether a deep dump (layout_dump_deep) is wanted of the page's layout: BROWSER_LAYOUT_DEEP=1, or a mode that compares. */
+int
+page_parallel_deep(void)
+{
+	const char *deep;
+
+	deep = getenv("BROWSER_LAYOUT_DEEP");
+	return (deep != NULL && strcmp(deep, "1") == 0) || page_parallel_mode() >= PAGE_PARALLEL_VERIFY;
+}
+
 /* Adds what the page's style engine counted to the page's counts (before the engine goes). */
 void
 page_cache_fold(
@@ -3417,12 +3656,13 @@ page_cache_report(
 
 	/* The styles of the engine that is still there too. */
 	page_cache_fold(page);
-	fprintf(stderr, "layout-cache: mode=%s engines=%llu styles=%llu style_hits=%llu invalidated=%llu layouts=%llu roots=%llu grafts=%llu graft_boxes=%llu intrinsic=%llu mismatches=%llu restyles=%llu restyle_hits=%llu gated=%llu\n",
+	fprintf(stderr, "layout-cache: mode=%s engines=%llu styles=%llu style_hits=%llu invalidated=%llu layouts=%llu roots=%llu grafts=%llu graft_boxes=%llu intrinsic=%llu mismatches=%llu restyles=%llu restyle_hits=%llu gated=%llu parallel_verified=%llu parallel_differ=%llu\n",
 	    names[page_cache_mode()], (unsigned long long)page->cache.engines, (unsigned long long)page->cache.styles,
 	    (unsigned long long)page->cache.style_hits, (unsigned long long)page->cache.invalidated, (unsigned long long)page->cache.layouts,
 	    (unsigned long long)page->cache.roots, (unsigned long long)page->cache.grafts, (unsigned long long)page->cache.graft_boxes,
 	    (unsigned long long)page->cache.intrinsic, (unsigned long long)page->cache.mismatches,
-	    (unsigned long long)page->cache.restyles, (unsigned long long)page->cache.restyle_hits, (unsigned long long)page->cache.gated);
+	    (unsigned long long)page->cache.restyles, (unsigned long long)page->cache.restyle_hits, (unsigned long long)page->cache.gated,
+	    (unsigned long long)page->cache.parallel_verified, (unsigned long long)page->cache.parallel_differ);
 }
 
 /*
@@ -3653,26 +3893,29 @@ static int
 page_paint_patch_work(
 	void *argument)
 {
+	struct page_paint_patch *walk;
 	struct page *page;
 	struct layout_tree *tree;
 	size_t marked;
-	size_t found;
 	int error;
 
 	/* How many elements are marked. */
-	page = argument;
+	walk = argument;
+	page = walk->page;
 	tree = &page->previous_layout;
 	marked = page_paint_marked(page->document);
 
-	/* Each has one box, which can take its values. */
-	error = page_paint_patch_walk(page, tree, 0, &found);
+	/* Each has one box, which can take its values; none takes a new transform in a tree an anchor places a box in (the anchor may be in what moves). */
+	error = page_paint_patch_walk(page, tree, 0, walk);
 	if (error != 0)
 		return error;
-	if (found != marked)
+	if (walk->found != marked)
+		return EAGAIN;
+	if (walk->moving != 0U && walk->anchored)
 		return EAGAIN;
 
 	/* The boxes take them. */
-	error = page_paint_patch_walk(page, tree, 1, &found);
+	error = page_paint_patch_walk(page, tree, 1, walk);
 	if (error != 0)
 		return error;
 
@@ -3716,18 +3959,20 @@ page_paint_marked(
 
 /*
  * Walks every box of a tree for the boxes of elements marked as painted
- * differently, and counts them in found: looks at each (patch 0: whether it
- * can take its element's kept style's values; EAGAIN when not, or when the
- * element's kept style is stale) or gives it them (patch 1).  The walk keeps
- * the siblings it has yet to visit on a stack of the depth the layout builds
- * to; a tree deeper than that is not walked whole (EAGAIN).
+ * differently, and counts them in the walk's found: looks at each (patch 0:
+ * whether it can take its element's kept style's values; EAGAIN when not, or
+ * when the element's kept style is stale), counting the ones that take a new
+ * transform and noting a box placed by an anchor, or gives them the values
+ * (patch 1), counting the ones that move.  The walk keeps the siblings it
+ * has yet to visit on a stack of the depth the layout builds to; a tree
+ * deeper than that is not walked whole (EAGAIN).
  */
 static int
 page_paint_patch_walk(
 	struct page *page,
 	struct layout_tree *tree,
 	int patch,
-	size_t *found)
+	struct page_paint_patch *walk)
 {
 	struct layout_box *pending[LAYOUT_DEPTH_MAX + 1];
 	const struct css_style *from;
@@ -3736,17 +3981,28 @@ page_paint_patch_walk(
 	int error;
 
 	/* Each box, children first, then the next of its parent's. */
-	*found = 0;
+	walk->found = 0;
+	walk->moving = 0;
+	walk->anchored = 0;
+	walk->moved = 0;
 	depth = 0;
 	box = tree->root;
 	while (box != NULL) {
+		if (box->anchored || box->anchor_box != NULL)
+			walk->anchored = 1;
 		if (box->node_element && box->node != NULL && (box->node->change & DOM_CHANGED_PAINT) != 0U) {
-			(*found)++;
+			walk->found++;
 			from = css_engine_kept_style(page->css, (const struct dom_element *)box->node);
 			if (from == NULL)
 				return EAGAIN;
-			if (!patch && !layout_box_paint_patchable(box, from))
+			if (!patch && !layout_box_paint_patchable(tree, box, from))
 				return EAGAIN;
+			if (layout_box_transform_differs(box, from)) {
+				if (patch)
+					walk->moved++;
+				else
+					walk->moving++;
+			}
 			if (patch) {
 				error = page_paint_patch_box(page, tree, box, from);
 				if (error != 0)
@@ -3784,11 +4040,16 @@ page_paint_patch_box(
 {
 	int error;
 
-	/* The text boxes first, compared with the box's values before it takes the new ones. */
+	/*
+	 * The text boxes first, compared with the box's values before it takes the new ones.  A shadow host's are of the text its
+	 * slots were given (the slot's style, the default one's display: contents putting them under the host's box).
+	 */
 	(void)page;
-	error = page_paint_patch_texts(tree, box, box, from, 0);
-	if (error != 0)
-		return error;
+	if (((const struct dom_element *)box->node)->shadow_root == NULL) {
+		error = page_paint_patch_texts(tree, box, box, from, 0);
+		if (error != 0)
+			return error;
+	}
 
 	/* The box itself. */
 	error = layout_box_patch_paint(tree, box, from);

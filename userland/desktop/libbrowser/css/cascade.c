@@ -44,6 +44,10 @@
 
 /* How deep :has() looks below an element (the parser caps nesting too). */
 #define CASCADE_HAS_DEPTH	512
+
+/* The most ancestors looked at for an SVG element above an element that has no box (more: it is taken to have one). */
+#define CASCADE_BOXLESS_DEPTH	512U
+
 /* How many :has() the engine traces one by one (more are one change of all), how many elements of a subtree that came in or went out it looks at for the names a :has() mentions, and how many words of a class attribute it tells apart. */
 #define CASCADE_HAS_ENTRIES_MAX	1024U
 #define CASCADE_HAS_VISITS	4096U
@@ -548,6 +552,9 @@ static void cascade_container(struct css_engine *engine, float *width, float *he
 static int cascade_container_holds(struct css_engine *engine, const struct css_media *conditions);
 static int cascade_candidate_matches(struct css_engine *engine, struct dom_element *element, const struct css_selector *selector);
 static int cascade_style_same_but_custom(const struct css_style *kept, const struct css_style *style);
+static int cascade_element_root(const struct dom_element *element);
+static int cascade_pseudo_boxes(const struct css_style *style, int root);
+static int cascade_style_boxless(const struct dom_element *element, const struct css_style *kept, const struct css_style *style);
 static unsigned cascade_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static int cascade_has_index_build(struct css_engine *engine);
 static int cascade_has_invalidate(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
@@ -1664,12 +1671,16 @@ css_engine_compute(
 				 * a box only through the properties that use them, which differ then): kept as it is now, without
 				 * telling anyone.  A script reads the custom properties from the style the engine keeps (the
 				 * host's custom_style), not from a box's copy of it.  Not for an element some rule for a
-				 * pseudo-element of it matches: the pseudo-element's properties may use them.
+				 * pseudo-element of it matches: the pseudo-element's properties may use them.  An element
+				 * that has no box before or after it (display: none) is not told of either: no box is made
+				 * of its style.
 				 */
-				if (cascade_style_same_but_custom(cached->style, style) && style->pseudo_elements == 0) {
+				if (cascade_style_same_but_custom(cached->style, style) && cascade_pseudo_boxes(style, cascade_element_root(element)) == 0) {
+					same = 1;
+				} else if (cascade_style_boxless(element, cached->style, style)) {
 					same = 1;
 				} else {
-					paint_only = engine->painted != NULL && css_style_paint_only(cached->style, style);
+					paint_only = engine->painted != NULL && css_style_paint_only(cached->style, style, cascade_element_root(element));
 					if (engine->restyling != NULL)
 						engine->restyling(engine->restyling_context, element, cached->style, style);
 				}
@@ -1796,22 +1807,28 @@ css_style_makes_context(
  * and not in what any box is made of: the background color, the border
  * colors, the outline color, the box shadows and the opacity, and the custom
  * properties with them (they reach a box only through the properties that
- * use them).  Not when the element has rules for a pseudo-element (whose
- * style comes from the element's), nor when a background or the shadows come
- * or go (an inline box's line records the boxes it paints a background or
- * shadows for), nor when the opacity makes or ends a stacking context.  The
- * properties that are inherited (the color, the visibility) are not among
- * them: the boxes of the descendants have their values too.
+ * use them); and the transform of an element that has one in both (the
+ * transform moves the box and what is in it, and scales a box with nothing
+ * inside, after everything is laid out: layout_box_patch_paint does that
+ * again).  Not when the element has rules for a pseudo-element that makes a
+ * box of it (whose style comes from the element's; root tells whether the
+ * element is the document's root, the only one a view transition's are
+ * made of), nor when a background or the shadows come or go (an inline
+ * box's line records the boxes it paints a background or shadows for), nor
+ * when the opacity makes or ends a stacking context.  The properties that are
+ * inherited (the color, the visibility) are not among them: the boxes of
+ * the descendants have their values too.
  */
 int
 css_style_paint_only(
 	const struct css_style *kept,
-	const struct css_style *style)
+	const struct css_style *style,
+	int root)
 {
 	struct css_style mixed;
 
 	/* Neither has a pseudo-element's rules. */
-	if (kept->pseudo_elements != 0 || style->pseudo_elements != 0)
+	if (cascade_pseudo_boxes(kept, root) != 0 || cascade_pseudo_boxes(style, root) != 0)
 		return 0;
 
 	/* What the layout reads of them: whether there is a background or a shadow, and whether the box makes a stacking context. */
@@ -1831,7 +1848,109 @@ css_style_paint_only(
 	mixed.shadow_count = kept->shadow_count;
 	mixed.opacity = kept->opacity;
 	mixed.custom = kept->custom;
+
+	/* A transform that changes, when both have one (the box contains the boxes out of the flow inside it either way). */
+	if (!css_style_transform_same(kept, style)) {
+		if (!(kept->transform_set || kept->transform_own != 0) || !(style->transform_set || style->transform_own != 0))
+			return 0;
+		mixed.transform_ops = kept->transform_ops;
+		mixed.transform_op_count = kept->transform_op_count;
+		memcpy(mixed.transform_origin, kept->transform_origin, sizeof(mixed.transform_origin));
+		mixed.transform_set = kept->transform_set;
+		memcpy(mixed.translate_own, kept->translate_own, sizeof(mixed.translate_own));
+		mixed.translate_own_z = kept->translate_own_z;
+		memcpy(mixed.rotate_own, kept->rotate_own, sizeof(mixed.rotate_own));
+		memcpy(mixed.scale_own, kept->scale_own, sizeof(mixed.scale_own));
+		mixed.transform_own = kept->transform_own;
+	}
 	return memcmp(&mixed, kept, sizeof(mixed)) == 0;
+}
+
+/*
+ * Tells whether two styles have the same transform: the functions of
+ * transform (by what they are: each copy has its own), its origin, and the
+ * individual transform properties.
+ */
+int
+css_style_transform_same(
+	const struct css_style *kept,
+	const struct css_style *style)
+{
+	/* The functions. */
+	if (kept->transform_op_count != style->transform_op_count)
+		return 0;
+	if (kept->transform_ops != style->transform_ops && kept->transform_op_count > 0 &&
+	    (kept->transform_ops == NULL || style->transform_ops == NULL ||
+	    memcmp(kept->transform_ops, style->transform_ops, (size_t)kept->transform_op_count * sizeof(*kept->transform_ops)) != 0))
+		return 0;
+
+	/* The origin and the individual properties. */
+	if (kept->transform_set != style->transform_set || kept->transform_own != style->transform_own)
+		return 0;
+	if (memcmp(kept->transform_origin, style->transform_origin, sizeof(kept->transform_origin)) != 0)
+		return 0;
+	if (memcmp(kept->translate_own, style->translate_own, sizeof(kept->translate_own)) != 0 || kept->translate_own_z != style->translate_own_z)
+		return 0;
+	if (memcmp(kept->rotate_own, style->rotate_own, sizeof(kept->rotate_own)) != 0 || memcmp(kept->scale_own, style->scale_own, sizeof(kept->scale_own)) != 0)
+		return 0;
+	return 1;
+}
+
+/* Tells whether an element is the document's root (its parent is the document). */
+static int
+cascade_element_root(
+	const struct dom_element *element)
+{
+	return element->node.parent != NULL && element->node.parent->type == DOM_DOCUMENT;
+}
+
+/*
+ * Gives the pseudo-elements of an element some rule matches that a box may
+ * be made of from its style: all of them, but a view transition's for an
+ * element that is not the root (they are made of the root's style alone).
+ */
+static int
+cascade_pseudo_boxes(
+	const struct css_style *style,
+	int root)
+{
+	int transition;
+
+	transition = (1 << CSS_PSEUDO_ELEMENT_VT_ROOT) | (1 << CSS_PSEUDO_ELEMENT_VT_GROUP) | (1 << CSS_PSEUDO_ELEMENT_VT_PAIR) |
+	    (1 << CSS_PSEUDO_ELEMENT_VT_OLD) | (1 << CSS_PSEUDO_ELEMENT_VT_NEW);
+	if (root)
+		return style->pseudo_elements;
+	return style->pseudo_elements & ~transition;
+}
+
+/*
+ * Tells whether no box is made of an element's style, as it was or as it
+ * is: display none in both (not a table column's, which a table reads),
+ * for an HTML element outside any SVG element (an SVG image is drawn from
+ * the styles of the elements in it, shown or not).  Too deep a tree says no.
+ */
+static int
+cascade_style_boxless(
+	const struct dom_element *element,
+	const struct css_style *kept,
+	const struct css_style *style)
+{
+	const struct dom_node *node;
+	unsigned depth;
+
+	/* display: none, before and after. */
+	if (kept->display != CSS_DISPLAY_NONE || style->display != CSS_DISPLAY_NONE)
+		return 0;
+
+	/* An HTML element with no SVG element above it. */
+	depth = 0U;
+	for (node = &element->node; node != NULL; node = node->parent) {
+		if (depth++ > CASCADE_BOXLESS_DEPTH)
+			return 0;
+		if (node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns != DOM_NS_HTML)
+			return 0;
+	}
+	return 1;
 }
 
 /*

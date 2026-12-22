@@ -539,6 +539,9 @@ layout_max_content(
 	int saved_narrowest;
 	int error;
 
+	/* The measurement, for the box's trace. */
+	layout_trace_operation(tree, box, LAYOUT_TRACE_MAX_CONTENT, 0, box->max_content_known);
+
 	/* An orthogonal grid item's width is its block size. */
 	if (box->grid_orthogonal && !box->out_of_flow && !box->logical_root && box->physical_style == NULL &&
 	    layout_logical_wanted(tree, box))
@@ -632,6 +635,9 @@ layout_min_content(
 {
 	int error;
 
+	/* The measurement, for the box's trace. */
+	layout_trace_operation(tree, box, LAYOUT_TRACE_MIN_CONTENT, 0, box->replaced);
+
 	/* A replaced item cannot break inside its own width. */
 	if (box->replaced) {
 		*width = box->width;
@@ -711,6 +717,7 @@ layout_narrowest(
 
 	/* A box measured before under the same sizes has its width already. */
 	kept = position_min_content_kept(tree, box);
+	layout_trace_operation(tree, box, LAYOUT_TRACE_NARROWEST, 0, kept);
 	if (kept) {
 		layout_box_model(box, 0);
 		*width = box->min_content;

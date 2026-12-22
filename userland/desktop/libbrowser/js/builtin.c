@@ -25,7 +25,34 @@
 #include <string.h>
 
 static int builtin_install_all(struct vm_realm *realm);
+static int builtin_install_lazy(struct vm_realm *realm);
+static int builtin_path_value(struct vm_realm *realm, struct vm_object *object, const char *path, vm_value *value);
 static void builtin_frame_hide(struct vm_realm *realm, struct vm_object *object, const char *name);
+
+/* Where the realm's built-ins are when it is made (from the global object), by JS_PRIMORDIAL_*; NULL for the ones not found by a name. */
+static const char *const builtin_primordial_paths[JS_PRIMORDIALS] = {
+	[JS_PRIMORDIAL_CALL] = "Function.prototype.call",
+	[JS_PRIMORDIAL_BIND] = "Function.prototype.bind",
+	[JS_PRIMORDIAL_WEAK_MAP] = "WeakMap",
+	[JS_PRIMORDIAL_WEAK_MAP_GET] = "WeakMap.prototype.get",
+	[JS_PRIMORDIAL_WEAK_MAP_SET] = "WeakMap.prototype.set",
+	[JS_PRIMORDIAL_CREATE] = "Object.create",
+	[JS_PRIMORDIAL_DEFINE_PROPERTY] = "Object.defineProperty",
+	[JS_PRIMORDIAL_GET_PROTOTYPE_OF] = "Object.getPrototypeOf",
+	[JS_PRIMORDIAL_GET_OWN_PROPERTY_DESCRIPTOR] = "Object.getOwnPropertyDescriptor",
+	[JS_PRIMORDIAL_SET_PROTOTYPE_OF] = "Object.setPrototypeOf",
+	[JS_PRIMORDIAL_OBJECT_PROTOTYPE] = "Object.prototype",
+	[JS_PRIMORDIAL_CONSTRUCT] = "Reflect.construct",
+	[JS_PRIMORDIAL_PROMISE] = "Promise",
+	[JS_PRIMORDIAL_PROMISE_REJECT] = "Promise.reject",
+	[JS_PRIMORDIAL_PROMISE_RESOLVE] = "Promise.resolve",
+	[JS_PRIMORDIAL_TYPE_ERROR] = "TypeError",
+	[JS_PRIMORDIAL_RANGE_ERROR] = "RangeError",
+	[JS_PRIMORDIAL_REFERENCE_ERROR] = "ReferenceError",
+	[JS_PRIMORDIAL_ERROR] = "Error",
+	[JS_PRIMORDIAL_STRING] = "String",
+	[JS_PRIMORDIAL_APPLY] = "Reflect.apply"
+};
 
 /*
  * Installs the built-in objects on a realm's global object.  They are made
@@ -56,6 +83,240 @@ js_install_builtins(
 	builtin_frame_hide(realm, realm->global, "Proxy");
 
 	/* Succeeded: the realm has its built-ins. */
+	return 0;
+}
+
+/*
+ * Prepares the realm's global object for the names whose values are made at
+ * their first read (JS_BUILTIN_LAZY_*): the object finds its realm through
+ * its internal value (a window's global object does so already), its
+ * slots may hold values made later, and the realm's maker is the
+ * language's.  Then keeps, in VM_INTRINSIC_PRIMORDIALS, the built-ins as
+ * they are now, which the built-ins written in the language take when they
+ * run later instead of reading what a script may have replaced.
+ */
+static int
+builtin_install_lazy(
+	struct vm_realm *realm)
+{
+	vm_value values[JS_PRIMORDIALS];
+	vm_value array;
+	unsigned index;
+	int error;
+
+	/* The global object, whose names' values the realm's maker makes. */
+	if (!vm_value_is_cell(realm->global->internal))
+		realm->global->internal = vm_value_cell(realm);
+	realm->global->flags |= VM_OBJECT_LAZY_SLOTS;
+	realm->lazy_make = js_builtin_lazy_make;
+
+	/* The built-ins found by their names from the global object. */
+	for (index = 0; index < JS_PRIMORDIALS; index++) {
+		values[index] = VM_VALUE_UNDEFINED;
+		if (builtin_primordial_paths[index] == NULL)
+			continue;
+		error = builtin_path_value(realm, realm->global, builtin_primordial_paths[index], &values[index]);
+		if (error != 0)
+			return error;
+	}
+
+	/* The ones that have no name: %IteratorPrototype% and the well-known symbols. */
+	values[JS_PRIMORDIAL_ITERATOR_PROTOTYPE] = vm_value_cell(realm->intrinsics[VM_INTRINSIC_ITERATOR_PROTOTYPE]);
+	values[JS_PRIMORDIAL_SYMBOL_ITERATOR] = vm_symbol_key(realm, VM_SYMBOL_ITERATOR);
+	values[JS_PRIMORDIAL_SYMBOL_TO_STRING_TAG] = vm_symbol_key(realm, VM_SYMBOL_TO_STRING_TAG);
+	values[JS_PRIMORDIAL_SYMBOL_DISPOSE] = vm_symbol_key(realm, VM_SYMBOL_DISPOSE);
+	values[JS_PRIMORDIAL_SYMBOL_ASYNC_DISPOSE] = vm_symbol_key(realm, VM_SYMBOL_ASYNC_DISPOSE);
+
+	/*
+	 * The bound functions they use, bound now, before any script can replace
+	 * the names and lengths a bind reads: call bound to itself (which calls
+	 * a function with a this and arguments), and Promise's reject and resolve
+	 * bound to Promise.
+	 */
+	error = vm_call(realm, values[JS_PRIMORDIAL_BIND], values[JS_PRIMORDIAL_CALL], &values[JS_PRIMORDIAL_CALL], 1, &values[JS_PRIMORDIAL_CALL_UNCURRIED]);
+	if (error != 0)
+		return error;
+	error = vm_call(realm, values[JS_PRIMORDIAL_BIND], values[JS_PRIMORDIAL_PROMISE_REJECT], &values[JS_PRIMORDIAL_PROMISE], 1, &values[JS_PRIMORDIAL_PROMISE_REJECT_BOUND]);
+	if (error != 0)
+		return error;
+	error = vm_call(realm, values[JS_PRIMORDIAL_BIND], values[JS_PRIMORDIAL_PROMISE_RESOLVE], &values[JS_PRIMORDIAL_PROMISE], 1, &values[JS_PRIMORDIAL_PROMISE_RESOLVE_BOUND]);
+	if (error != 0)
+		return error;
+
+	/* The natives Iterator's helper objects' next and return are, which run the part's when it is made. */
+	error = js_builtin_iterator_helper_natives(realm, &values[JS_PRIMORDIAL_HELPER_NEXT], &values[JS_PRIMORDIAL_HELPER_RETURN]);
+	if (error != 0)
+		return error;
+
+	/* Kept in an array no script can reach. */
+	error = js_builtin_array(realm, values, JS_PRIMORDIALS, &array);
+	if (error != 0)
+		return error;
+	realm->intrinsics[VM_INTRINSIC_PRIMORDIALS] = (struct vm_object *)vm_value_as_cell(array);
+
+	/* Succeeded: the realm makes the language's names at their first read. */
+	return 0;
+}
+
+/*
+ * Reads the value under a dotted path of own data properties from a
+ * built-in object ("Object.create"): 0, or EINVAL when a step is not there
+ * or is an accessor, or an error of the read.
+ */
+static int
+builtin_path_value(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	const char *path,
+	vm_value *value)
+{
+	struct vm_property property;
+	char step[32];
+	const char *dot;
+	size_t length;
+	vm_value key;
+	int found;
+
+	/* Each step of the path, from the object. */
+	*value = vm_value_cell(object);
+	for (;;) {
+		if (!vm_value_is_object(*value))
+			return EINVAL;
+		dot = strchr(path, '.');
+		length = strlen(path);
+		if (dot != NULL)
+			length = (size_t)(dot - path);
+		if (length >= sizeof(step))
+			return EINVAL;
+		memcpy(step, path, length);
+		step[length] = '\0';
+		key = vm_key_from_ascii(realm->heap, step);
+		if (key == VM_VALUE_EMPTY)
+			return ENOMEM;
+		found = vm_object_get_own((struct vm_object *)vm_value_as_cell(*value), key, &property);
+		if (found < 0)
+			return vm_lookup_status(found);
+		if (found == 0 || (property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
+			return EINVAL;
+		*value = *property.value;
+		if (dot == NULL)
+			break;
+		path = dot + 1;
+	}
+
+	/* Succeeded: the value at the end of the path. */
+	return 0;
+}
+
+/*
+ * Makes the value of one of the language's names made at its first read
+ * (JS_BUILTIN_LAZY_*): the realm's maker, or what a host's maker passes the
+ * numbers below JS_BUILTIN_LAZY_COUNT to.  The built-ins written in the
+ * language are compiled and run then, the first time in the realm.  0, or
+ * an error number (EINVAL for a number that is not the language's).
+ */
+int
+js_builtin_lazy_make(
+	struct vm_realm *realm,
+	uint32_t number,
+	vm_value *value)
+{
+	int error;
+
+	/* The part written in the language that makes the name's value. */
+	switch (number) {
+	case JS_BUILTIN_LAZY_ITERATOR:
+		error = js_builtin_iterator_make(realm, value);
+		break;
+	case JS_BUILTIN_LAZY_SUPPRESSED_ERROR:
+	case JS_BUILTIN_LAZY_DISPOSABLE_STACK:
+	case JS_BUILTIN_LAZY_ASYNC_DISPOSABLE_STACK:
+		error = js_builtin_resource_make(realm, number, value);
+		break;
+	default:
+		error = EINVAL;
+		break;
+	}
+
+	/* Reports why the value could not be made. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the name's value. */
+	return 0;
+}
+
+/*
+ * Gives the values a built-in written in the language makes in a realm (an
+ * array, kept as the intrinsic which): compiles its source text the first
+ * time in the heap, and runs it the first time in the realm, giving it the
+ * built-ins the realm was made with (VM_INTRINSIC_PRIMORDIALS).  The cells
+ * it makes live as long as the realm, so they are made old.  0 with *part,
+ * or an error number (VM_THROWN with the exception the run threw).
+ */
+int
+js_builtin_part(
+	struct vm_realm *realm,
+	int which,
+	const char *source,
+	size_t size,
+	struct vm_object **part)
+{
+	vm_value function;
+	vm_value argument;
+	vm_value made;
+	int error;
+
+	/* The values made already. */
+	*part = realm->intrinsics[which];
+	if (*part != NULL)
+		return 0;
+
+	/* The code kept for the heap, or compiled now, run over the built-ins the realm was made with. */
+	vm_heap_pretenure_begin(realm->heap);
+	error = js_builtin_evaluate_part(realm, source, source, size, &function);
+	if (error == 0) {
+		argument = vm_value_cell(realm->intrinsics[VM_INTRINSIC_PRIMORDIALS]);
+		error = vm_call(realm, function, VM_VALUE_UNDEFINED, &argument, 1, &made);
+	}
+	vm_heap_pretenure_end(realm->heap);
+	if (error != 0)
+		return error;
+
+	/* A run nested in this one may have made the values first: those are the ones the realm keeps. */
+	*part = realm->intrinsics[which];
+	if (*part != NULL)
+		return 0;
+
+	/* The array of the values, which only the built-ins read. */
+	if (!vm_value_is_object(made))
+		return EINVAL;
+	*part = (struct vm_object *)vm_value_as_cell(made);
+	realm->intrinsics[which] = *part;
+
+	/* Succeeded: the part's values. */
+	return 0;
+}
+
+/* Reads a value of a part js_builtin_part gave (an element of its array): 0, or EINVAL when it has none. */
+int
+js_builtin_part_value(
+	struct vm_object *part,
+	uint32_t index,
+	vm_value *value)
+{
+	struct vm_property property;
+	int found;
+
+	/* The element, which the part's array holds as an own data property. */
+	found = vm_object_get_own(part, vm_value_int32((int32_t)index), &property);
+	if (found < 0)
+		return vm_lookup_status(found);
+	if (found == 0 || (property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
+		return EINVAL;
+	*value = *property.value;
+
+	/* Succeeded: the value. */
 	return 0;
 }
 
@@ -224,6 +485,21 @@ builtin_install_all(
 
 	/* Publishes builtin type tags only after all referenced objects exist. */
 	error = js_builtin_install_tags(realm);
+	if (error != 0)
+		return error;
+
+	/* Prepares the names made at their first read, and keeps the built-ins the ones written in the language use then. */
+	error = builtin_install_lazy(realm);
+	if (error != 0)
+		return error;
+
+	/* Installs Iterator.prototype's helpers and the name Iterator, whose part written in the language waits for its first use. */
+	error = js_builtin_install_iterator_helpers(realm);
+	if (error != 0)
+		return error;
+
+	/* Installs the names SuppressedError and the disposable stacks, which are made at their first read. */
+	error = js_builtin_install_resource(realm);
 	if (error != 0)
 		return error;
 

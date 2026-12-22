@@ -26,6 +26,7 @@
 
 #include "layout/layout.h"
 #include "layout/grid-track.h"
+#include "layout/profile.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -87,6 +88,7 @@ static int grid_normal_starts(const struct layout_box *box);
 static int grid_fixed_area_height(const struct layout_box *box, const struct grid_item *item, layout_unit gap, layout_unit *height);
 static int grid_save_used_tracks(struct layout_tree *tree, struct layout_box *box, const struct grid_state *grid);
 static int grid_copy_used_axis(struct layout_tree *tree, const layout_unit *sizes, int count, double **copy);
+static int grid_layout(struct layout_tree *tree, struct layout_box *box, struct layout_profile *profile);
 static int grid_collect(struct layout_box *box, struct grid_state *grid);
 static int grid_vertical_fixed(struct layout_tree *tree, struct layout_box *box, int *handled);
 static int grid_vertical_auto(struct layout_tree *tree, struct layout_box *box, int *handled);
@@ -555,6 +557,24 @@ layout_grid(
 	struct layout_tree *tree,
 	struct layout_box *box)
 {
+	struct layout_profile *profile;
+	int error;
+
+	/* The layout, measured when the profile is on. */
+	profile = layout_profile_begin(tree, box, LAYOUT_PROFILE_GRID);
+	error = grid_layout(tree, box, profile);
+	layout_profile_end(profile, error);
+	return error;
+}
+
+/* Lays out the content of a grid container (layout_grid), adding the time of its phases to the profile's record. */
+static int
+grid_layout(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	struct layout_profile *profile)
+{
+	int64_t began;
 	int justify_safe;
 	int align_safe;
 	layout_unit available_height;
@@ -763,7 +783,12 @@ layout_grid(
 	row_gap_base = row_gap;
 
 	/* The columns' widths. */
+	for (index = 0; profile != NULL && index < grid.item_count; index++)
+		layout_profile_item(profile, grid.items[index].box);
+	layout_profile_shape(profile, (size_t)grid.column_count, (size_t)grid.row_count);
+	began = layout_profile_start(profile);
 	error = grid_size_columns(tree, box, &grid, column_gap);
+	layout_profile_add(profile, LAYOUT_PROFILE_COLUMNS, began);
 	if (error != 0) {
 		grid_release(&grid);
 		return error;
@@ -855,7 +880,9 @@ layout_grid(
 			item_style->max_width.unit = CSS_UNIT_NONE;
 			justify = CSS_ALIGN_STRETCH;
 		}
+		began = layout_profile_start(profile);
 		error = grid_lay_item(tree, item->box, area_width, justify);
+		layout_profile_add(profile, LAYOUT_PROFILE_L, began);
 		item_style->width = subgrid_width;
 		item_style->min_width = subgrid_min;
 		item_style->max_width = subgrid_max;
@@ -868,7 +895,9 @@ layout_grid(
 	}
 
 	/* The rows' heights from the items. */
+	began = layout_profile_start(profile);
 	grid_size_rows(tree, box, &grid, row_gap);
+	layout_profile_add(profile, LAYOUT_PROFILE_ROWS, began);
 
 	/* An item whose height is a percentage of rows that were not fixed contributes to the columns by that height: the columns are resolved once more with the rows the first pass gave. */
 	if (box->grid_row_hint == NULL && tree->measuring == 0 && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB) {
@@ -1068,7 +1097,9 @@ layout_grid(
 		}
 
 		/* A definite grid area must reach percentage descendants of a stretched item. */
+		began = layout_profile_start(profile);
 		error = grid_relay_item(tree, child, area_width, area_height, align);
+		layout_profile_add(profile, LAYOUT_PROFILE_S, began);
 		if (error != 0) {
 			grid_release(&grid);
 			return error;
