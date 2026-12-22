@@ -105,7 +105,7 @@ struct paint_gpu {
 	VkDescriptorSet set;
 	VkSampler sampler;
 
-	/* The frame's items, six vertices each, host-visible and mapped, with room for capacity of them. */
+	/* The unit square's corners, then the frame's items (one instance each), host-visible and mapped, with room for capacity of them. */
 	VkBuffer instances;
 	VkDeviceMemory instance_memory;
 	/* The bytes of each memory counted as the process's GPU memory (given back when it is freed). */
