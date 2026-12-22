@@ -834,6 +834,7 @@ static int cascade_element_root(const struct dom_element *element);
 static int cascade_pseudo_boxes(const struct css_style *style, int root);
 static int cascade_style_boxless(const struct dom_element *element, const struct css_style *kept, const struct css_style *style);
 static int cascade_svg_drawn(const struct dom_element *element);
+static int cascade_svg_use(const struct dom_element *element);
 static unsigned cascade_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static int cascade_has_index_build(struct css_engine *engine);
 static int cascade_has_invalidate(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
@@ -2304,7 +2305,8 @@ css_engine_commit(
 				 * that has no box before or after it (display: none) is not told of either: no box is made
 				 * of its style.
 				 */
-				if (cascade_style_same_but_custom(cached->style, style) && cascade_pseudo_boxes(style, cascade_element_root(element)) == 0) {
+				if (cascade_style_same_but_custom(cached->style, style) && cascade_pseudo_boxes(style, cascade_element_root(element)) == 0 &&
+				    !cascade_svg_use(element)) {
 					same = 1;
 					outcome = CASCADE_LOG_CUSTOM;
 				} else if (cascade_style_boxless(element, cached->style, style)) {
@@ -2329,7 +2331,9 @@ css_engine_commit(
 			/* What the element's key stands for is told again by css_engine_compute (a style a lane computed stands for nothing). */
 			cached->share_epoch = 0;
 		} else {
+			/* One drawn in an inline svg's picture has no box to lay out: the svg's box draws it (as a style that changed). */
 			outcome = CASCADE_LOG_NEW;
+			paint_only = engine->painted != NULL && cascade_svg_drawn(element);
 			if (engine->restyling != NULL) {
 				before = cascade_style_before(engine, element);
 				if (before != NULL) {
@@ -3128,6 +3132,14 @@ cascade_svg_drawn(
 			return 1;
 	}
 	return 0;
+}
+
+/* Tells whether an element is an SVG use, whose copy of what it names inherits its custom properties too. */
+static int
+cascade_svg_use(
+	const struct dom_element *element)
+{
+	return element->ns == DOM_NS_SVG && element->local_name != NULL && vm_string_equal_ascii(element->local_name, "use");
 }
 
 /*
