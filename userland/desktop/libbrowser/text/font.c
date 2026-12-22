@@ -1439,9 +1439,28 @@ font_find(
 	int *face_index)
 {
 	unsigned index;
+	unsigned form;
+
+	/* An upright glyph is the vertical form of the code point's glyph in the face that has it. */
+	*face_index = font->face;
+	if (code_point >= TEXT_GLYPH_UPRIGHT && code_point < TEXT_GLYPH_UPRIGHT + TEXT_UPRIGHT_LIMIT) {
+		index = font_find(system, font, code_point - TEXT_GLYPH_UPRIGHT, face_index);
+		if (*face_index != TEXT_FACE_FALLBACK)
+			return text_vertical_index(system, *face_index, index);
+
+		/* The fallback face's vertical forms are other characters' glyphs: the Japanese fallback's form, else the glyph itself. */
+		font_fallback_ja_open(system);
+		if (system->faces[TEXT_FACE_FALLBACK_JA].open) {
+			form = truetype_glyph_index(system->faces[TEXT_FACE_FALLBACK_JA].face, code_point - TEXT_GLYPH_UPRIGHT);
+			if (form != 0 && text_vertical_index(system, TEXT_FACE_FALLBACK_JA, form) != form) {
+				*face_index = TEXT_FACE_FALLBACK_JA;
+				return text_vertical_index(system, TEXT_FACE_FALLBACK_JA, form);
+			}
+		}
+		return index;
+	}
 
 	/* A glyph by its number (a ligature's) is the font's own face's. */
-	*face_index = font->face;
 	if (code_point >= TEXT_GLYPH_NUMBERED) {
 		if (font->face < 0 || font->face >= TEXT_FACES || !system->faces[font->face].open)
 			return 0;
@@ -1510,6 +1529,61 @@ font_find(
 	}
 
 	return index;
+}
+
+/*
+ * Finds where an upright glyph's baseline is below the top of its em box, in
+ * 1/64 pixels at the font's size: the typographic ascent of the face the
+ * glyph is of (the OS/2 table's, else the hhea table's) with the em box made
+ * one em tall.  The ascent and height are found once for a face's file.
+ */
+int32_t
+text_upright_top(
+	struct text_system *system,
+	const struct text_font *font,
+	int face_index)
+{
+	struct truetype_design_metrics design;
+	const unsigned char *os2;
+	struct text_face *face;
+	int typo_ascent;
+	int typo_descent;
+	int ascent;
+	int descent;
+
+	/* A face with no file has the usual proportion. */
+	if (face_index < 0 || face_index >= TEXT_FACES)
+		return (int32_t)(font->size * 64.0f * 0.88f + 0.5f);
+	face = &system->faces[face_index];
+	if (!face->open || face->bytes == NULL)
+		return (int32_t)(font->size * 64.0f * 0.88f + 0.5f);
+
+	/* sTypoAscender and sTypoDescender, else the ascent and descent the face reads, else 0.88 em of 1 em. */
+	if (face->upright_bytes != face->bytes) {
+		ascent = 0;
+		descent = 0;
+		if (truetype_design_metrics(face->face, &design) == 0) {
+			ascent = design.ascent;
+			descent = design.descent;
+		}
+		os2 = font_table(&face->bytes->data, "OS/2", 72U);
+		if (os2 != NULL) {
+			typo_ascent = (int)(int16_t)(((unsigned)os2[68] << 8) | (unsigned)os2[69]);
+			typo_descent = (int)(int16_t)(((unsigned)os2[70] << 8) | (unsigned)os2[71]);
+			if (typo_ascent - typo_descent > 0) {
+				ascent = typo_ascent;
+				descent = typo_descent;
+			}
+		}
+		if (ascent - descent <= 0) {
+			ascent = 88;
+			descent = -12;
+		}
+		face->upright_ascent = ascent;
+		face->upright_height = ascent - descent;
+		face->upright_bytes = face->bytes;
+	}
+	return (int32_t)((float)face->upright_ascent * font->size * 64.0f / (float)face->upright_height + 0.5f);
 }
 
 /* Finds the width of a space character a face may lack (NULL for any other character). */

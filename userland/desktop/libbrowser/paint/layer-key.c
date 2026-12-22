@@ -217,6 +217,7 @@ key_item(
 	/* A run of glyphs: its font, and each glyph's code point and place. */
 	if (item->kind == PAINT_TEXT) {
 		hash = key_word(hash, (uint32_t)item->vertical);
+		hash = key_word(hash, (uint32_t)item->middle);
 		hash = key_word(hash, (uint32_t)item->font.face);
 		hash = key_word(hash, (uint32_t)item->font.composite);
 		hash = key_float(hash, item->font.size);

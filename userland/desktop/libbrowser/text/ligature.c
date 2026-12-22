@@ -65,7 +65,8 @@ static int ligature_u16(const struct wb_buffer *data, size_t at, unsigned *value
 static int ligature_u32(const struct wb_buffer *data, size_t at, uint32_t *value);
 static void ligature_read(struct text_face *face);
 static size_t ligature_lang_sys(const struct wb_buffer *data, size_t scripts);
-static void ligature_add_lookup(struct text_face *face, size_t lookups, unsigned lookup);
+static void ligature_add_lookup(struct text_face *face, size_t lookups, unsigned lookup, int vertical);
+static void ligature_vertical_read(struct text_face *face, size_t feature_list, size_t lookup_list);
 static int ligature_coverage(const struct wb_buffer *data, size_t coverage, unsigned glyph, unsigned *index);
 static void ligature_first_add(struct text_face *face, size_t table);
 static int ligature_glyph_at(struct ligature_run *run, size_t component, unsigned *glyph);
@@ -222,6 +223,7 @@ ligature_read(
 	face->ligature_first_most = 0;
 	face->ligature_count = 0;
 	face->ligature_single_count = 0;
+	face->vertical_single_count = 0;
 	data = &face->bytes->data;
 
 	/* The GSUB table in the font's directory (a collection has none read here). */
@@ -260,17 +262,22 @@ ligature_read(
 	/* Version 1, and its script, feature and lookup lists. */
 	if (!ligature_u16(data, gsub, &major) || major != 1U)
 		return;
-	if (!ligature_u16(data, gsub + 4U, &offset) || offset == 0)
-		return;
-	lang_sys = ligature_lang_sys(data, gsub + offset);
-	if (lang_sys == 0)
-		return;
 	if (!ligature_u16(data, gsub + 6U, &offset) || offset == 0)
 		return;
 	feature_list = gsub + offset;
 	if (!ligature_u16(data, gsub + 8U, &offset) || offset == 0)
 		return;
 	lookup_list = gsub + offset;
+
+	/* The vertical forms, of every script's features. */
+	ligature_vertical_read(face, feature_list, lookup_list);
+
+	/* The ligatures, of the language system's. */
+	if (!ligature_u16(data, gsub + 4U, &offset) || offset == 0)
+		return;
+	lang_sys = ligature_lang_sys(data, gsub + offset);
+	if (lang_sys == 0)
+		return;
 
 	/* The lookups of the language system's features that apply. */
 	lookup_count = 0;
@@ -305,8 +312,99 @@ ligature_read(
 	for (index = 0; index < lookup_count; index++) {
 		if (index > 0 && lookup_indices[index] == lookup_indices[index - 1U])
 			continue;
-		ligature_add_lookup(face, lookup_list, lookup_indices[index]);
+		ligature_add_lookup(face, lookup_list, lookup_indices[index], 0);
 	}
+}
+
+/*
+ * Reads the single substitution subtables of the face's 'vert' and 'vrt2'
+ * features, of whichever scripts list them, in the order of the lookup list.
+ */
+static void
+ligature_vertical_read(
+	struct text_face *face,
+	size_t feature_list,
+	size_t lookup_list)
+{
+	const struct wb_buffer *data;
+	const unsigned char *tag;
+	unsigned lookup_indices[LIGATURE_LOOKUPS];
+	unsigned lookup_count;
+	unsigned count;
+	unsigned value;
+	unsigned offset;
+	unsigned lookups_in;
+	unsigned index;
+	unsigned at;
+	unsigned swap;
+	size_t record;
+
+	/* The lookups of each feature record with either tag. */
+	data = &face->bytes->data;
+	lookup_count = 0;
+	if (!ligature_u16(data, feature_list, &count))
+		return;
+	for (index = 0; index < count; index++) {
+		record = feature_list + 2U + (size_t)index * 6U;
+		if (record + 6U > data->length)
+			return;
+		tag = (const unsigned char *)data->data + record;
+		if (memcmp(tag, "vert", 4U) != 0 && memcmp(tag, "vrt2", 4U) != 0)
+			continue;
+		if (!ligature_u16(data, record + 4U, &offset) || !ligature_u16(data, feature_list + offset + 2U, &lookups_in))
+			return;
+		for (at = 0; at < lookups_in && lookup_count < LIGATURE_LOOKUPS; at++) {
+			if (!ligature_u16(data, feature_list + offset + 4U + (size_t)at * 2U, &value))
+				return;
+			lookup_indices[lookup_count++] = value;
+		}
+	}
+
+	/* They apply in the order of the lookup list, each once. */
+	for (index = 1; index < lookup_count; index++) {
+		for (at = index; at > 0 && lookup_indices[at - 1U] > lookup_indices[at]; at--) {
+			swap = lookup_indices[at];
+			lookup_indices[at] = lookup_indices[at - 1U];
+			lookup_indices[at - 1U] = swap;
+		}
+	}
+	for (index = 0; index < lookup_count; index++) {
+		if (index > 0 && lookup_indices[index] == lookup_indices[index - 1U])
+			continue;
+		ligature_add_lookup(face, lookup_list, lookup_indices[index], 1);
+	}
+}
+
+/*
+ * Finds the vertical form of a glyph of a face (index): the glyph its 'vert'
+ * and 'vrt2' features substitute, or the glyph itself when they do not.
+ */
+unsigned
+text_vertical_index(
+	struct text_system *system,
+	int face_index,
+	unsigned index)
+{
+	struct text_face *face;
+	unsigned single;
+	unsigned found;
+
+	/* Only an open face with a GSUB table has vertical forms. */
+	if (face_index < 0 || face_index >= TEXT_FACES || index == 0)
+		return index;
+	face = &system->faces[face_index];
+	if (!face->open || face->bytes == NULL)
+		return index;
+	if (face->ligature_bytes != face->bytes)
+		ligature_read(face);
+
+	/* Each subtable in turn changes the glyph; one past the face's glyphs is none. */
+	found = index;
+	for (single = 0; single < face->vertical_single_count; single++)
+		found = ligature_single(&face->bytes->data, face->vertical_singles[single], found);
+	if (found == 0 || found >= face->ligature_glyphs)
+		return index;
+	return found;
 }
 
 /*
@@ -364,7 +462,8 @@ static void
 ligature_add_lookup(
 	struct text_face *face,
 	size_t lookups,
-	unsigned lookup)
+	unsigned lookup,
+	int vertical)
 {
 	const struct wb_buffer *data;
 	unsigned count;
@@ -405,6 +504,13 @@ ligature_add_lookup(
 		}
 		if (!ligature_u16(data, subtable, &format) || subtable > UINT32_MAX)
 			continue;
+
+		/* A vertical form is a single substitution of format 1 or 2. */
+		if (vertical) {
+			if (kind == 1U && (format == 1U || format == 2U) && face->vertical_single_count < TEXT_VERTICAL_TABLES)
+				face->vertical_singles[face->vertical_single_count++] = (uint32_t)subtable;
+			continue;
+		}
 
 		/* A ligature substitution of format 1, or a single substitution of format 1 or 2. */
 		if (kind == 4U && format == 1U && face->ligature_count < TEXT_LIGATURE_TABLES) {

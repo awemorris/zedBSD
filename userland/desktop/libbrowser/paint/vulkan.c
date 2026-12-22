@@ -2825,8 +2825,10 @@ gpu_stage_text(
 	struct gpu_instance instance;
 	struct text_glyph glyph;
 	int64_t started;
+	uint32_t code_point;
 	uint32_t atlas_x;
 	uint32_t atlas_y;
+	int turned;
 	int baseline;
 	int origin_x;
 	int origin_y;
@@ -2865,9 +2867,19 @@ gpu_stage_text(
 		/*
 		 * The box's top left, from the pen and the baseline, on whole pixels.  A vertical
 		 * run's pen is added to the run's start before it is rounded, once, as a horizontal
-		 * run's is and as the CPU renderer puts it.
+		 * run's is and as the CPU renderer puts it.  An upright glyph of a vertical run is
+		 * drawn as a horizontal run's is, centred on the em box's middle.
 		 */
-		if (item->vertical == 2) {
+		code_point = item->glyphs[index].code_point;
+		turned = item->vertical == 2 || (item->vertical == 1 &&
+		    !(code_point >= TEXT_GLYPH_UPRIGHT && code_point < TEXT_GLYPH_UPRIGHT + TEXT_UPRIGHT_LIMIT));
+		instance.atlas[2] = !turned ? GPU_KIND_GLYPH : item->vertical == 2 ? GPU_KIND_UP_GLYPH : GPU_KIND_VERTICAL_GLYPH;
+		if (item->vertical == 1 && !turned) {
+			origin_x = (int)floorf(layout_to_px(item->x + item->middle - glyph.advance_units / 2) + 0.5f) + glyph.left;
+			origin_y = (int)floorf(layout_to_px(item->y - scroll_y + item->glyphs[index].x +
+			    (glyph.advance_units - (layout_unit)(item->font.size * 64.0f + 0.5f)) / 2 +
+			    text_upright_top(text, &item->font, glyph.face)) + 0.5f) - glyph.top;
+		} else if (item->vertical == 2) {
 			origin_x = (int)floorf(layout_to_px(item->x) + 0.5f) - glyph.top;
 			origin_y = (int)floorf(layout_to_px(item->y - scroll_y - item->glyphs[index].x) + 0.5f) -
 			    glyph.left - glyph.width;
@@ -2883,8 +2895,8 @@ gpu_stage_text(
 		/* The glyph's pixels inside the clip (on whole pixels); none inside draws nothing. */
 		left = origin_x;
 		top = origin_y;
-		right = origin_x + (item->vertical ? glyph.height : glyph.width);
-		bottom = origin_y + (item->vertical ? glyph.width : glyph.height);
+		right = origin_x + (turned ? glyph.height : glyph.width);
+		bottom = origin_y + (turned ? glyph.width : glyph.height);
 		if (left < clip->pixel_left)
 			left = clip->pixel_left;
 		if (top < clip->pixel_top)
@@ -2914,7 +2926,7 @@ gpu_stage_text(
 		instance.rect[2] = (float)right;
 		instance.rect[3] = (float)bottom;
 		gpu_round(&instance, clip);
-		if (item->vertical) {
+		if (turned) {
 			instance.atlas[0] = (float)atlas_x;
 			instance.atlas[1] = (float)atlas_y;
 			instance.source[0] = (float)origin_x;

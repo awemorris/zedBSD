@@ -71,8 +71,21 @@
  */
 #define TEXT_GLYPH_NUMBERED	0x110000U
 
+/*
+ * The code points from which text_glyph takes the glyph of a code point
+ * below TEXT_UPRIGHT_LIMIT standing upright in vertical text
+ * (TEXT_GLYPH_UPRIGHT + the code point): its face's vertical form of it
+ * (the 'vert' and 'vrt2' features) when the face has one, else its own
+ * glyph.
+ */
+#define TEXT_GLYPH_UPRIGHT	0x140000U
+#define TEXT_UPRIGHT_LIMIT	0x40000U
+
 /* The most ligature subtables, and single substitution subtables, of a face that text_ligature reads. */
 #define TEXT_LIGATURE_TABLES	16U
+
+/* The most single substitution subtables of a face's vertical forms. */
+#define TEXT_VERTICAL_TABLES	8U
 
 struct truetype_face;
 struct truetype_glyph_outline;
@@ -139,6 +152,13 @@ struct text_face {
 	uint32_t ligature_singles[TEXT_LIGATURE_TABLES];
 	uint16_t ligature_single_lookups[TEXT_LIGATURE_TABLES];
 	unsigned ligature_single_count;
+	/* The single substitution subtables of its 'vert' and 'vrt2' features, in the order they apply (read with the ligatures). */
+	uint32_t vertical_singles[TEXT_VERTICAL_TABLES];
+	unsigned vertical_single_count;
+	/* The font file its upright glyphs' top was found for (NULL before), and the face's typographic ascent and height in font units. */
+	const struct text_bytes *upright_bytes;
+	int upright_ascent;
+	int upright_height;
 };
 
 /* A range of code points, first to last inclusive. */
@@ -317,8 +337,28 @@ unsigned text_glyph_cached(struct text_system *system, const struct text_font *f
 int text_glyph_advance(struct text_system *system, const struct text_font *font, uint32_t code_point, int *advance);
 int text_glyph_outline(struct text_system *system, const struct text_font *font, uint32_t code_point, struct truetype_glyph_outline *outline, unsigned *units_per_em, int *face);
 int text_font_char_widths(struct text_system *system, const struct text_font *font, int *average, int *maximum);
+unsigned text_vertical_index(struct text_system *system, int face, unsigned index);
+int32_t text_upright_top(struct text_system *system, const struct text_font *font, int face);
 int text_ligature(struct text_system *system, const struct text_font *font, const uint16_t *text, size_t length, size_t offset, uint32_t *glyph, size_t *units);
 int text_font_x_height(struct text_system *system, const struct text_font *font, float *x_height);
+
+/* Vertical orientation (orientation.c, orientation-table.c). */
+#define TEXT_ORIENTATION_R	0
+#define TEXT_ORIENTATION_U	1
+#define TEXT_ORIENTATION_TU	2
+#define TEXT_ORIENTATION_TR	3
+
+/* The Vertical_Orientation (UAX #50) of the code points first to last (inclusive); the ranges are in order and do not overlap. */
+struct text_orientation_range {
+	uint32_t first;
+	uint32_t last;
+	int value;
+};
+
+extern const struct text_orientation_range text_orientation_ranges[];
+extern const size_t text_orientation_range_count;
+
+int text_orientation(uint32_t code_point);
 
 /* Line breaking (linebreak.c). */
 int text_is_space(uint32_t code_point);
