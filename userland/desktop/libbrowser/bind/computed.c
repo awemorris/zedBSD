@@ -48,6 +48,7 @@ enum computed_property {
 	COMPUTED_OVERFLOW_INLINE,
 	COMPUTED_OVERFLOW_BLOCK,
 	COMPUTED_BOX_SIZING,
+	COMPUTED_BOX_DECORATION_BREAK,
 	COMPUTED_CONTENT_VISIBILITY,
 	COMPUTED_WIDTH,
 	COMPUTED_HEIGHT,
@@ -429,6 +430,8 @@ static const struct computed_entry computed_entries[] = {
 	{ "overflow-inline", COMPUTED_OVERFLOW_INLINE },
 	{ "overflow-block", COMPUTED_OVERFLOW_BLOCK },
 	{ "box-sizing", COMPUTED_BOX_SIZING },
+	{ "box-decoration-break", COMPUTED_BOX_DECORATION_BREAK },
+	{ "-webkit-box-decoration-break", COMPUTED_BOX_DECORATION_BREAK },
 	{ "content-visibility", COMPUTED_CONTENT_VISIBILITY },
 	{ "width", COMPUTED_WIDTH },
 	{ "height", COMPUTED_HEIGHT },
@@ -602,6 +605,9 @@ static const char *const computed_extents[] = { "", "closest-side", "closest-cor
 
 /* The names of box-sizing, by enum css_box_sizing. */
 static const char *const computed_box_sizings[] = { "content-box", "border-box" };
+
+/* The names of box-decoration-break, by enum css_box_decoration_break. */
+static const char *const computed_box_decoration_breaks[] = { "slice", "clone" };
 
 /* The names of content-visibility. */
 static const char *const computed_content_visibilities[] = { "visible", "auto", "hidden" };
@@ -2712,6 +2718,9 @@ computed_write_keyword(
 		break;
 	case COMPUTED_BOX_SIZING:
 		error = computed_name(computed_box_sizings, 2, style->box_sizing, out);
+		break;
+	case COMPUTED_BOX_DECORATION_BREAK:
+		error = computed_name(computed_box_decoration_breaks, 2, style->box_decoration_break, out);
 		break;
 	case COMPUTED_CONTENT_VISIBILITY:
 		error = computed_name(computed_content_visibilities, 3, style->content_visibility, out);

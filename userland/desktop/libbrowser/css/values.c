@@ -257,6 +257,8 @@ static const struct values_name values_names[] = {
 	{ "box-sizing", CSS_PROP_BOX_SIZING },
 	{ "content-visibility", CSS_PROP_CONTENT_VISIBILITY },
 	{ "-webkit-box-sizing", CSS_PROP_BOX_SIZING },
+	{ "box-decoration-break", CSS_PROP_BOX_DECORATION_BREAK },
+	{ "-webkit-box-decoration-break", CSS_PROP_BOX_DECORATION_BREAK },
 	{ "content", CSS_PROP_CONTENT },
 	{ "flex-direction", CSS_PROP_FLEX_DIRECTION },
 	{ "-webkit-flex-direction", CSS_PROP_FLEX_DIRECTION },
@@ -807,6 +809,13 @@ static const struct values_keyword values_border_style[] = {
 static const struct values_keyword values_box_sizing[] = {
 	{ "content-box", CSS_BOX_SIZING_CONTENT },
 	{ "border-box", CSS_BOX_SIZING_BORDER },
+	{ NULL, 0 }
+};
+
+/* The keywords of box-decoration-break. */
+static const struct values_keyword values_box_decoration_break[] = {
+	{ "slice", CSS_BOX_DECORATION_SLICE },
+	{ "clone", CSS_BOX_DECORATION_CLONE },
 	{ NULL, 0 }
 };
 
@@ -3615,6 +3624,9 @@ values_single(
 		break;
 	case CSS_PROP_BOX_SIZING:
 		table = values_box_sizing;
+		break;
+	case CSS_PROP_BOX_DECORATION_BREAK:
+		table = values_box_decoration_break;
 		break;
 	case CSS_PROP_CONTENT_VISIBILITY:
 		table = values_content_visibility;
