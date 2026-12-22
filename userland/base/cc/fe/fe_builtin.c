@@ -928,7 +928,7 @@ parse_one_attribute(
 	fe_advance(&ctx->lexer);
 
 	/* The meaning of the name and its arguments are the same in the standard syntax. */
-	status = fe_builtin_parse_named_attribute(ctx, &loc, name, length, attrs);
+	status = fe_builtin_parse_named_attribute(ctx, &loc, name, length, NULL, attrs);
 	if (status < 0)
 		return -1;
 
@@ -949,6 +949,7 @@ fe_builtin_parse_named_attribute(
 	const struct zc_loc *loc_in,
 	const char *spelling,
 	size_t length,
+	const char *shown,
 	struct fe_attrs *attrs)
 {
 	const struct attribute_entry *entry;
@@ -972,9 +973,13 @@ fe_builtin_parse_named_attribute(
 		}
 	}
 
+	/* The diagnostics give the name as it was written with its prefix, when it had one. */
+	if (shown == NULL)
+		shown = name;
+
 	/* A name of another compiler is warned about and its arguments are read past. */
 	if (entry == NULL) {
-		zc_warning(ctx->diag, &loc, "unknown attribute '%s' ignored", name);
+		zc_warning(ctx->diag, &loc, "unknown attribute '%s' ignored", shown);
 		skip_attribute_arguments(ctx);
 		return 0;
 	}
@@ -1055,7 +1060,7 @@ fe_builtin_parse_named_attribute(
 		return 0;
 
 	default:
-		zc_error(ctx->diag, &loc, "attribute '%s' is not supported", name);
+		zc_error(ctx->diag, &loc, "attribute '%s' is not supported", shown);
 		skip_attribute_arguments(ctx);
 		return 0;
 	}
