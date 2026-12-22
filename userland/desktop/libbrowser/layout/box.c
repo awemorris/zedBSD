@@ -103,7 +103,7 @@ static void box_apply_scale(const struct layout_tree *tree, struct layout_box *b
 static void box_scale_one(struct layout_box *box);
 static int box_patch_colors(struct layout_tree *tree, struct layout_box *box, const struct css_style *from);
 static int box_transform_patchable(const struct layout_tree *tree, const struct layout_box *box, const struct css_style *from);
-static int box_transform_contained(const struct layout_box *box, int depth);
+static int box_transform_contained(const struct layout_box *box, int still, int depth);
 static void box_transform_place(struct layout_box *box, layout_unit *moved_x, layout_unit *moved_y);
 static void box_transform_take(struct css_style *style, const struct css_style *from, struct css_transform_op *ops);
 static layout_unit box_transform_reach(const struct layout_box *box);
@@ -3494,11 +3494,15 @@ layout_box_transform_differs(
  * own turns depends on that), that no scrolled container holds (it holds its scroll within the
  * boxes inside it) and that is not in a pinned box (a sticky or a fixed
  * one), nor placed by an anchor or in a tree any anchor places a box in.
- * Inside it is nothing that is placed apart from it (box_transform_contained).
+ * Inside it is nothing that is placed apart from it (box_transform_contained),
+ * but the boxes out of the flow that it contains when the new transform does
+ * not move what is inside it (one that only turns it).
  * A box with nothing inside was scaled by the layout as its old transform
  * says; one with something inside has its content box where the final pass
  * put it (the content moves by what that moves).  A box out of the flow does
- * not make the document taller, now or with the new transform.
+ * not make the document taller with the new transform, and when the document
+ * is as tall as it reaches, it reaches as far with the new transform (one
+ * that moves it across, or turns it, leaves the document as tall).
  */
 static int
 box_transform_patchable(
@@ -3514,6 +3518,7 @@ box_transform_patchable(
 	float scale_y;
 	double scroll_x;
 	double scroll_y;
+	layout_unit reach;
 	layout_unit dx;
 	layout_unit dy;
 	int scaled;
@@ -3536,8 +3541,16 @@ box_transform_patchable(
 			return 0;
 	}
 
-	/* Nothing inside placed apart from it. */
-	if (!box_transform_contained(box, 0))
+	/* Where the new transform puts it: a box with something inside moves what is inside by dx, dy. */
+	memcpy(&style, box->style, sizeof(style));
+	box_transform_take(&style, from, NULL);
+	memcpy(&moved, box, sizeof(moved));
+	moved.style = &style;
+	box_transform_place(&moved, &dx, &dy);
+	moved.y += dy;
+
+	/* Nothing inside placed apart from it (the boxes out of the flow it contains stay where they are when nothing inside moves). */
+	if (!box_transform_contained(box, dx == 0 && dy == 0, 0))
 		return 0;
 
 	/* Scaled by the layout as its transform says (a box another tree made as it is may not have been), or its content box where the final pass put it. */
@@ -3551,17 +3564,15 @@ box_transform_patchable(
 		return 0;
 	}
 
-	/* A box out of the flow that makes the document taller, as it was placed or as it stands, or would. */
+	/*
+	 * A box out of the flow that would make the document taller, or that the document is as tall as (as it was placed or as
+	 * it stands) and that would reach elsewhere: the document's height would be another.
+	 */
 	if (box->out_of_flow && !layout_fixed_to_viewport(box)) {
-		if (box_transform_reach(box) >= tree->document_height)
-			return 0;
-		memcpy(&style, box->style, sizeof(style));
-		box_transform_take(&style, from, NULL);
-		memcpy(&moved, box, sizeof(moved));
-		moved.style = &style;
-		box_transform_place(&moved, &dx, &dy);
-		moved.y += dy;
+		reach = box_transform_reach(box);
 		if (box_transform_reach(&moved) > tree->document_height)
+			return 0;
+		if (reach >= tree->document_height && box_transform_reach(&moved) != reach)
 			return 0;
 	}
 	return 1;
@@ -3605,14 +3616,16 @@ box_transform_reach(
 /*
  * Tells whether nothing below a box is placed apart from it, so that all
  * of it moves with it: no box out of the flow (placed in its containing
- * block's pass, and making the document taller), nor a sticky, pinned or
- * anchored box, nor one cut into fragments or columns, of the view
- * transition, or with a position-try fallback; a tree deeper than the
- * layout builds to says no.
+ * block's pass, and making the document taller), unless still says that
+ * nothing inside moves (a transformed box contains them, so they stay where
+ * its pass placed them), nor a sticky, pinned or anchored box, nor one cut
+ * into fragments or columns, of the view transition, or with a position-try
+ * fallback; a tree deeper than the layout builds to says no.
  */
 static int
 box_transform_contained(
 	const struct layout_box *box,
+	int still,
 	int depth)
 {
 	const struct layout_box *child;
@@ -3620,11 +3633,11 @@ box_transform_contained(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->out_of_flow || child->pin != 0 || child->style->position == CSS_POSITION_STICKY || child->anchored || child->anchor_box != NULL)
+		if ((child->out_of_flow && !still) || child->pin != 0 || child->style->position == CSS_POSITION_STICKY || child->anchored || child->anchor_box != NULL)
 			return 0;
 		if (child->fragmented || child->continuation || child->vt_tree || child->try_base != NULL || child->physical_style != NULL)
 			return 0;
-		if (!box_transform_contained(child, depth + 1))
+		if (!box_transform_contained(child, still, depth + 1))
 			return 0;
 	}
 	return 1;
