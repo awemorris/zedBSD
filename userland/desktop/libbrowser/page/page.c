@@ -158,6 +158,7 @@ static int page_paint_color_patchable(const struct layout_box *box, const struct
 static void page_paint_patch_own_lines(struct layout_box *box);
 static const struct css_style *page_paint_contents_text(struct page *page, const struct layout_box *box);
 static const struct css_style *page_paint_contents_kept(struct page *page, const struct dom_node *node);
+static int page_paint_boxless(struct page *page, const struct dom_node *node);
 static int page_paint_first_letter_above(const struct layout_box *box);
 static void page_paint_patch_fragments(const struct layout_box *box, uint32_t color);
 static int page_svg_picture_box(const struct layout_box *box);
@@ -4375,10 +4376,10 @@ page_paint_marked(
 	node = &document->node;
 	for (;;) {
 		if ((node->change & DOM_CHANGED_PAINT) != 0U) {
-			if (page_paint_contents_kept(page, node) == NULL)
-				count++;
-			else
+			if (page_paint_contents_kept(page, node) != NULL)
 				(*contents)++;
+			else if (!page_paint_boxless(page, node))
+				count++;
 		}
 		if (depth <= LAYOUT_DEPTH_MAX && left[depth] != PAGE_PAINT_ALL && left[depth] != 0U &&
 		    (node->change & (DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)) != 0U)
@@ -4830,6 +4831,27 @@ page_paint_patch_own_lines(
 				line->fragments[at].color = box->style->paint_color;
 		}
 	}
+}
+
+/*
+ * Tells whether an element marked as painted differently has no box to take the values: it or an element above it is
+ * of display: none (an <img> whose picture came is marked whether it has a box or not).
+ */
+static int
+page_paint_boxless(
+	struct page *page,
+	const struct dom_node *node)
+{
+	const struct css_style *kept;
+	unsigned depth;
+
+	for (depth = 0; node != NULL && node->type == DOM_ELEMENT && depth <= LAYOUT_DEPTH_MAX; depth++) {
+		kept = css_engine_kept_style(page->css, (const struct dom_element *)node);
+		if (kept != NULL && kept->display == CSS_DISPLAY_NONE)
+			return 1;
+		node = node->parent;
+	}
+	return 0;
 }
 
 /*
