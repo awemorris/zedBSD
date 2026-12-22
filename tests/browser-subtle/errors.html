@@ -108,6 +108,9 @@ async function section1() {
   await t('e1 n5 64B', () => S.importKey('raw', raw.subarray(1), {name:'ECDH', namedCurve:'P-256'}, true, []), 'DOMException DataError: ');
   await t('e1 n6 jwk k bad', () => S.importKey('jwk', {kty:'oct', k:'A$AA'}, 'AES-GCM', true, ['encrypt']), 'DOMException DataError: The JWK member "k" could not be base64url decoded or contained padding');
   await t('e1 n6 jwk k std alphabet', () => S.importKey('jwk', {kty:'oct', k:'AAAAAAAAAAAAAAAAAAAA+/'}, 'AES-GCM', true, ['encrypt']), 'DOMException DataError: The JWK member "k" could not be base64url decoded or contained padding');
+  await t('e1 n6 jwk k padded', () => S.importKey('jwk', {kty:'oct', k:'AAAAAAAAAAAAAAAAAAAAAA=='}, 'AES-GCM', true, ['encrypt']), 'DOMException DataError: The JWK member "k" could not be base64url decoded or contained padding');
+  await t('e1 s1 gcm 2MiB', () => S.encrypt({name:'AES-GCM', iv:buf}, aes, new Uint8Array(2 * 1048576)), 'OK len=2097168');
+  await t('e1 s1 ctr 2MiB', () => S.encrypt({name:'AES-CTR', counter:buf, length:64}, ctr, new Uint8Array(2 * 1048576)), 'OK len=2097152');
   await t('e1 n7 wrapKey()', () => S.wrapKey(), 'TypeError TypeError: Failed to execute \'wrapKey\' on \'SubtleCrypto\': 4 arguments required, but only 0 present.');
   await t('e1 n7 unwrapKey()', () => S.unwrapKey(), 'TypeError TypeError: Failed to execute \'unwrapKey\' on \'SubtleCrypto\': 7 arguments required, but only 0 present.');
   await t('e1 n7 encapsulateBits()', () => S.encapsulateBits(), 'TypeError TypeError: Failed to execute \'encapsulateBits\' on \'SubtleCrypto\': 2 arguments required, but only 0 present.');
@@ -549,6 +552,19 @@ async function section6() {
   await t('e6 generate hmac len 1', async () => { var k = await S.generateKey({name:'HMAC', hash:'SHA-256', length:1}, true, ['sign']); return new Uint8Array(await S.exportKey('raw', k)).length + ' ' + k.algorithm.length; }, 'OK 1 1');
 }
 
+async function section7() {
+  var buf = new Uint8Array(16);
+  var aes = await S.generateKey({name:'AES-GCM', length:128}, true, ['encrypt','decrypt']);
+  await new Promise(function (res) {
+    var f = document.createElement('iframe'); f.srcdoc = '<p>x</p>'; f.onload = res; document.body.appendChild(f);
+  });
+  var fr = document.querySelector('iframe').contentWindow;
+  await t('e7 n4 iframe encrypt parent key', () => fr.crypto.subtle.encrypt({name:'AES-GCM', iv:buf}, aes, buf), 'OK {}');
+  await t('e7 n4 iframe export parent key', async () => (await fr.crypto.subtle.exportKey('jwk', aes)).kty, 'OK oct');
+  await t('e7 n4 parent key instanceof iframe CryptoKey', async () => aes instanceof fr.CryptoKey, 'OK false');
+  await t('e7 n4 iframe key in parent', async () => { var k = await fr.crypto.subtle.generateKey({name:'AES-GCM', length:128}, true, ['encrypt']); return (await S.encrypt({name:'AES-GCM', iv:buf}, k, buf)).byteLength; }, 'OK 32');
+}
+
 (async function () {
   await section1();
   await section2();
@@ -556,6 +572,7 @@ async function section6() {
   await section4();
   await section5();
   await section6();
+  await section7();
   console.log('SUBTLE DONE');
 })().catch(function (e) { console.log('SUBTLE FAIL run ' + e); console.log('SUBTLE DONE'); });
 </script>

@@ -100,7 +100,6 @@ static struct dom_element *prelude_form_argument(vm_value value);
 static int prelude_form_newlines(struct wb_units *units, struct wb_units *scratch);
 static int prelude_set_follower(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_registry(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int prelude_joint_top(struct vm_realm *realm, struct bind_window *window, struct bind_window **top);
 static int prelude_set_submitter(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_paint_candidates(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2037,7 +2036,7 @@ prelude_registry(
 	window = bind_window_of(realm);
 	if (window == NULL)
 		return 0;
-	status = prelude_joint_top(realm, window, &top);
+	status = bind_prelude_joint_top(realm, window, &top);
 	if (status != 0)
 		return status;
 	if (top == NULL || top->realm->heap != realm->heap)
@@ -2723,8 +2722,8 @@ prelude_joint_delta(
  * not set yet when its prelude runs) its parent's top, the parent itself where the parent has none (NULL: no such
  * window).
  */
-static int
-prelude_joint_top(
+int
+bind_prelude_joint_top(
 	struct vm_realm *realm,
 	struct bind_window *window,
 	struct bind_window **top)
@@ -2799,7 +2798,7 @@ prelude_joint_record(
 	if (window == NULL || window->detached ||
 	    !vm_value_is_number(js_argument(args, count, 0)) || !vm_value_is_number(js_argument(args, count, 1)))
 		return 0;
-	status = prelude_joint_top(realm, window, &top);
+	status = bind_prelude_joint_top(realm, window, &top);
 	if (status != 0)
 		return status;
 	if (top == NULL || top == window || top->detached || top->remote_framed || top->joint_hook == NULL)

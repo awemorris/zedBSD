@@ -13,7 +13,7 @@ static const char prelude_group_subtle_0[] =
 	"  // A TypeError and the errors of the normalization are prefixed with \"Failed to execute 'X' on 'SubtleCrypto': \",\n"
 	"  // the errors the operation itself makes are not.\n"
 	"  var call = host.call;\n"
-	"  var records = new host.WeakMap();\n"
+	"  var records = host.registry(new host.WeakMap());\n"
 	"\n"
 	"  // The usages in the order a key lists them, as bits.\n"
 	"  var USAGES = ['encrypt', 'decrypt', 'sign', 'verify', 'deriveKey', 'deriveBits', 'wrapKey', 'unwrapKey'];\n"
@@ -435,9 +435,9 @@ static const char prelude_group_subtle_0[] =
 	"      throw new host.TypeError('HMAC key length must not be zero');\n"
 	"  }\n"
 	"\n"
-	"  // The values an encryption's parameters must have.\n"
-	"  function checkCrypt(params) {\n";
+	"  // The values an encryption's parameters must have.\n";
 static const char prelude_group_subtle_1[] =
+	"  function checkCrypt(params) {\n"
 	"    if (params.name === 'AES-GCM') {\n"
 	"      var tag = params.tag;\n"
 	"      if (tag !== 32 && tag !== 64 && tag !== 96 && tag !== 104 && tag !== 112 && tag !== 120 && tag !== 128)\n"
