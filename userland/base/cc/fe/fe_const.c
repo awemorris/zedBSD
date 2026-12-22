@@ -1472,6 +1472,14 @@ eval_address(
 
 		break;
 
+	case FE_E_LABEL_ADDR:
+		/* The address of a label is the address of its function plus the label's number. */
+		if (expr->symbol == NULL || expr->symbol->label_function == NULL)
+			break;
+
+		status = set_address(value, expr->type, expr->symbol->label_function, NULL, (int64_t)expr->symbol->label_ordinal);
+		break;
+
 	case FE_E_CAST:
 	case FE_E_CONVERT:
 		status = eval_pointer_conversion(ctx, expr, value);

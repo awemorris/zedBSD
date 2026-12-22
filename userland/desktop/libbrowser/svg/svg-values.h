@@ -23,6 +23,7 @@
 #ifndef KEILAND_BROWSER_SVG_VALUES_H
 #define KEILAND_BROWSER_SVG_VALUES_H
 
+#include "svg/svg-conditions.h"
 #include "svg/svg-tree.h"
 #include "vector/vec-base.h"
 

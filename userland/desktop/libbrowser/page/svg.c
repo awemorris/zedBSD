@@ -21,8 +21,7 @@
  * currentColor is the element's color.  Clip paths are drawn; masks and
  * filters are not.  The style sheets' rules reach the svg's descendants (their
  * color, fill, stroke, opacity, display, font-size, font-weight and a gradient
- * stop's color and opacity) and the
- * HTML inside a <foreignObject>; an element drawn for a <use> is styled as the
+ * stop's color and opacity); an element drawn for a <use> is styled as the
  * use's copy of it.
  *
  * <text> draws its characters (and those of its <tspan> and <a> children) as
@@ -39,11 +38,9 @@
  * not done.  A hit test takes a character's cell (its advance by the font's
  * height), not its ink.
  *
- * A <foreignObject> draws the HTML elements directly inside it as blocks
- * stacked from its top: each one's background color and gradient images,
- * sized by its computed width and height, are drawn, clipped to the
- * foreignObject's rectangle.  Text, margins, borders, rounded corners and
- * filters of the HTML are not drawn.
+ * A <foreignObject> draws nothing here: the HTML inside it is laid out and
+ * painted as the page's own boxes are (layout/foreign.c).  A <switch> draws
+ * only its first child whose conditional processing attributes hold.
  *
  * An element's opacity composites what it draws as a group, on a layer of its
  * own; past a few nested ones, or where nothing can overlap itself, it scales
@@ -58,6 +55,7 @@
  */
 
 #include "page/page.h"
+#include "svg/svg-conditions.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -269,7 +267,7 @@ struct svg_run {
 	unsigned long layer_pixels;
 	/* The opacity layers being drawn. */
 	int fades;
-	/* What styles the HTML inside a <foreignObject> and the SVG elements: the page's engine, the root's own style and the root (all NULL when the picture has none). */
+	/* What styles the SVG elements: the page's engine, the root's own style and the root (all NULL when the picture has none). */
 	struct css_engine *css;
 	const struct css_style *root_style;
 	const struct dom_element *root;
@@ -343,7 +341,9 @@ static void svg_baseline_parse(const char *value, int alignment, enum svg_baseli
 static int svg_matrix_parse(const char *text, struct svg_matrix *matrix);
 static void svg_matrix_multiply(struct svg_matrix *result, const struct svg_matrix *left, const struct svg_matrix *right);
 static int svg_walk(struct svg_canvas *canvas, const struct dom_node *node, const struct svg_matrix *parent, const struct svg_style *inherited, int depth);
+static const struct dom_node *svg_switch_choice(const struct dom_node *node);
 static int svg_draw_element(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
+static int svg_outline_of(const struct dom_element *element, const struct svg_matrix *matrix, float font_size, struct svg_shape *shape);
 static int svg_draw_use(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
 static int svg_draw_target(struct svg_canvas *canvas, const struct dom_element *element, const struct dom_element *use, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
 static int svg_needs_layer(const struct dom_element *element, const struct svg_style *style);
@@ -366,10 +366,7 @@ static void svg_css_apply(struct svg_style *style, const struct css_style *compu
 static void svg_ref_copy(char *out, const char *text);
 static void svg_ref_from_atom(char *out, const struct vm_string *url);
 static uint64_t svg_hash_paint(uint64_t hash, const struct css_style *computed);
-static int svg_draw_foreign(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
-static int svg_draw_foreign_block(struct svg_canvas *canvas, const struct svg_matrix *matrix, const struct svg_style *style, const struct css_style *block, const float box[4], const float clip[4]);
 static uint64_t svg_hash_bytes(uint64_t hash, const void *data, size_t length);
-static uint64_t svg_hash_block(uint64_t hash, const struct css_style *block);
 static int svg_digest_walk(struct svg_run *run, struct dom_node *first, const struct css_style *parent, struct css_style *scratch, uint64_t *hash, int depth);
 static int svg_digest_use(struct svg_run *run, const struct dom_element *use, const struct css_style *style, struct css_style *scratch, uint64_t *hash, int depth);
 static uint64_t svg_hash_string(uint64_t hash, const struct vm_string *string);
@@ -699,7 +696,7 @@ svg_render(
 		}
 	}
 
-	/* The SVG elements and the HTML inside a <foreignObject> are styled by the page's engine, from the root's own style (a hit test draws no HTML). */
+	/* The SVG elements are styled by the page's engine, from the root's own style. */
 	if (paint != NULL && paint->css != NULL && paint->style != NULL) {
 		run.css = paint->css;
 		run.root_style = paint->style;
@@ -834,7 +831,39 @@ svg_render(
 	return 0;
 }
 
-/* Tells whether an SVG element is never drawn where it stands: a definition, or an element that only describes. */
+/* Finds the child of a <switch> it draws: the first SVG element whose conditional processing attributes hold; NULL for none. */
+static const struct dom_node *
+svg_switch_choice(
+	const struct dom_node *node)
+{
+	const struct dom_node *child;
+	const struct dom_element *element;
+	struct wb_buffer first;
+	struct wb_buffer second;
+	const char *extensions;
+	const char *language;
+	int holds;
+
+	for (child = node->first_child; child != NULL; child = child->next) {
+		if (child->type != DOM_ELEMENT)
+			continue;
+		element = (const struct dom_element *)child;
+		if (element->ns != DOM_NS_SVG)
+			continue;
+		wb_buffer_init(&first);
+		wb_buffer_init(&second);
+		extensions = svg_attribute(element, "requiredExtensions", &first);
+		language = svg_attribute(element, "systemLanguage", &second);
+		holds = svg_conditions_hold(extensions, language);
+		wb_buffer_release(&first);
+		wb_buffer_release(&second);
+		if (holds)
+			return child;
+	}
+	return NULL;
+}
+
+/* Tells whether an SVG element is never drawn where it stands: a definition, an element that only describes, or a foreignObject (its HTML has boxes of its own). */
 static int
 svg_never_drawn(
 	const struct dom_element *element)
@@ -849,7 +878,8 @@ svg_never_drawn(
 	    svg_name_is(element, "title") ||
 	    svg_name_is(element, "desc") ||
 	    svg_name_is(element, "symbol") ||
-	    svg_name_is(element, "pattern");
+	    svg_name_is(element, "pattern") ||
+	    svg_name_is(element, "foreignObject");
 }
 
 /*
@@ -884,6 +914,7 @@ svg_walk(
 	int depth)
 {
 	const struct dom_node *child;
+	const struct dom_node *only;
 	const struct dom_element *element;
 	struct svg_matrix local;
 	struct svg_matrix matrix;
@@ -901,11 +932,21 @@ svg_walk(
 	if (depth > SVG_DEPTH)
 		return 0;
 
+	/* A switch draws its first child whose conditional processing attributes hold, and no other. */
+	only = NULL;
+	if (node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns == DOM_NS_SVG && svg_name_is((const struct dom_element *)node, "switch")) {
+		only = svg_switch_choice(node);
+		if (only == NULL)
+			return 0;
+	}
+
 	/* The computed style of a child drawn for a <use>, made when first needed (it lasts while the child is drawn). */
 	copy = NULL;
 	error = 0;
 	for (child = node->first_child; child != NULL; child = child->next) {
 		if (child->type != DOM_ELEMENT)
+			continue;
+		if (only != NULL && child != only)
 			continue;
 		element = (const struct dom_element *)child;
 		if (element->ns != DOM_NS_SVG)
@@ -959,15 +1000,14 @@ svg_walk(
 	return error;
 }
 
-/* Draws one shape element. */
+/* Builds the outline of a basic shape or a path (nothing for another element), mapped by the matrix. */
 static int
-svg_draw_element(
-	struct svg_canvas *canvas,
+svg_outline_of(
 	const struct dom_element *element,
 	const struct svg_matrix *matrix,
-	const struct svg_style *style)
+	float font_size,
+	struct svg_shape *shape)
 {
-	struct svg_shape shape;
 	struct wb_buffer buffer;
 	const char *text;
 	float x;
@@ -978,26 +1018,21 @@ svg_draw_element(
 	float ry;
 	int error;
 
-	/* A shape with neither a fill nor a stroke draws nothing. */
-	if (style->fill_none && style->stroke_none)
-		return 0;
-	memset(&shape, 0, sizeof(shape));
 	error = 0;
-
 	/* The outline by the kind of element. */
 	if (svg_name_is(element, "path")) {
 		wb_buffer_init(&buffer);
 		text = svg_attribute(element, "d", &buffer);
 		if (text != NULL)
-			error = svg_shape_path(&shape, matrix, text);
+			error = svg_shape_path(shape, matrix, text);
 		wb_buffer_release(&buffer);
 	} else if (svg_name_is(element, "rect")) {
-		x = svg_parse_attribute_number(element, "x", style->font_size, 0.0f);
-		y = svg_parse_attribute_number(element, "y", style->font_size, 0.0f);
-		width = svg_parse_attribute_number(element, "width", style->font_size, 0.0f);
-		height = svg_parse_attribute_number(element, "height", style->font_size, 0.0f);
-		rx = svg_parse_attribute_number(element, "rx", style->font_size, -1.0f);
-		ry = svg_parse_attribute_number(element, "ry", style->font_size, -1.0f);
+		x = svg_parse_attribute_number(element, "x", font_size, 0.0f);
+		y = svg_parse_attribute_number(element, "y", font_size, 0.0f);
+		width = svg_parse_attribute_number(element, "width", font_size, 0.0f);
+		height = svg_parse_attribute_number(element, "height", font_size, 0.0f);
+		rx = svg_parse_attribute_number(element, "rx", font_size, -1.0f);
+		ry = svg_parse_attribute_number(element, "ry", font_size, -1.0f);
 		if (rx < 0.0f)
 			rx = ry;
 		if (ry < 0.0f)
@@ -1007,39 +1042,60 @@ svg_draw_element(
 		if (ry < 0.0f)
 			ry = 0.0f;
 		if (width > 0.0f && height > 0.0f)
-			error = svg_shape_rect(&shape, matrix, x, y, width, height, rx, ry);
+			error = svg_shape_rect(shape, matrix, x, y, width, height, rx, ry);
 	} else if (svg_name_is(element, "circle")) {
-		x = svg_parse_attribute_number(element, "cx", style->font_size, 0.0f);
-		y = svg_parse_attribute_number(element, "cy", style->font_size, 0.0f);
-		rx = svg_parse_attribute_number(element, "r", style->font_size, 0.0f);
+		x = svg_parse_attribute_number(element, "cx", font_size, 0.0f);
+		y = svg_parse_attribute_number(element, "cy", font_size, 0.0f);
+		rx = svg_parse_attribute_number(element, "r", font_size, 0.0f);
 		if (rx > 0.0f)
-			error = svg_shape_ellipse(&shape, matrix, x, y, rx, rx);
+			error = svg_shape_ellipse(shape, matrix, x, y, rx, rx);
 	} else if (svg_name_is(element, "ellipse")) {
-		x = svg_parse_attribute_number(element, "cx", style->font_size, 0.0f);
-		y = svg_parse_attribute_number(element, "cy", style->font_size, 0.0f);
-		rx = svg_parse_attribute_number(element, "rx", style->font_size, 0.0f);
-		ry = svg_parse_attribute_number(element, "ry", style->font_size, 0.0f);
+		x = svg_parse_attribute_number(element, "cx", font_size, 0.0f);
+		y = svg_parse_attribute_number(element, "cy", font_size, 0.0f);
+		rx = svg_parse_attribute_number(element, "rx", font_size, 0.0f);
+		ry = svg_parse_attribute_number(element, "ry", font_size, 0.0f);
 		if (rx > 0.0f && ry > 0.0f)
-			error = svg_shape_ellipse(&shape, matrix, x, y, rx, ry);
+			error = svg_shape_ellipse(shape, matrix, x, y, rx, ry);
 	} else if (svg_name_is(element, "polygon") || svg_name_is(element, "polyline")) {
 		wb_buffer_init(&buffer);
 		text = svg_attribute(element, "points", &buffer);
 		if (text != NULL)
-			error = svg_shape_points(&shape, matrix, text);
+			error = svg_shape_points(shape, matrix, text);
 		wb_buffer_release(&buffer);
-		if (error == 0 && shape.count > 0 && svg_name_is(element, "polygon"))
-			shape.points[0].closed = 1;
+		if (error == 0 && shape->count > 0 && svg_name_is(element, "polygon"))
+			shape->points[0].closed = 1;
 	} else if (svg_name_is(element, "line")) {
-		x = svg_parse_attribute_number(element, "x1", style->font_size, 0.0f);
-		y = svg_parse_attribute_number(element, "y1", style->font_size, 0.0f);
-		width = svg_parse_attribute_number(element, "x2", style->font_size, 0.0f);
-		height = svg_parse_attribute_number(element, "y2", style->font_size, 0.0f);
-		error = svg_shape_point(&shape, matrix, x, y, 1);
+		x = svg_parse_attribute_number(element, "x1", font_size, 0.0f);
+		y = svg_parse_attribute_number(element, "y1", font_size, 0.0f);
+		width = svg_parse_attribute_number(element, "x2", font_size, 0.0f);
+		height = svg_parse_attribute_number(element, "y2", font_size, 0.0f);
+		error = svg_shape_point(shape, matrix, x, y, 1);
 		if (error == 0)
-			error = svg_shape_point(&shape, matrix, width, height, 0);
+			error = svg_shape_point(shape, matrix, width, height, 0);
 	}
-	if (error == 0 && shape.count > 0 && (svg_name_is(element, "rect") || svg_name_is(element, "circle") || svg_name_is(element, "ellipse")))
-		shape.points[0].closed = 1;
+	if (error == 0 && shape->count > 0 && (svg_name_is(element, "rect") || svg_name_is(element, "circle") || svg_name_is(element, "ellipse")))
+		shape->points[0].closed = 1;
+	return error;
+}
+
+/* Draws one shape element. */
+static int
+svg_draw_element(
+	struct svg_canvas *canvas,
+	const struct dom_element *element,
+	const struct svg_matrix *matrix,
+	const struct svg_style *style)
+{
+	struct svg_shape shape;
+	int error;
+
+	/* A shape with neither a fill nor a stroke draws nothing. */
+	if (style->fill_none && style->stroke_none)
+		return 0;
+	memset(&shape, 0, sizeof(shape));
+
+	/* The outline by the kind of element. */
+	error = svg_outline_of(element, matrix, style->font_size, &shape);
 	if (error != 0) {
 		free(shape.points);
 		return error;
@@ -4249,186 +4305,8 @@ svg_hash_paint(
 }
 
 /*
- * Draws a <foreignObject>: the HTML elements directly inside it, each a block
- * stacked below the one before, with their backgrounds (see the file's head).
- * What the blocks cover is cut to the foreignObject's rectangle.
- */
-static int
-svg_draw_foreign(
-	struct svg_canvas *canvas,
-	const struct dom_element *element,
-	const struct svg_matrix *matrix,
-	const struct svg_style *style)
-{
-	struct css_style *scratch;
-	const struct css_style *block;
-	struct dom_node *child;
-	float clip[4];
-	float box[4];
-	float cursor;
-	int error;
-
-	/* Without an engine to style the HTML, nothing is drawn. */
-	if (canvas->run->css == NULL || canvas->run->root_style == NULL)
-		return 0;
-
-	/* The foreignObject's rectangle. */
-	clip[0] = svg_parse_attribute_number(element, "x", style->font_size, 0.0f);
-	clip[1] = svg_parse_attribute_number(element, "y", style->font_size, 0.0f);
-	clip[2] = svg_parse_attribute_number(element, "width", style->font_size, 0.0f);
-	clip[3] = svg_parse_attribute_number(element, "height", style->font_size, 0.0f);
-	if (clip[2] <= 0.0f || clip[3] <= 0.0f)
-		return 0;
-	scratch = malloc(2U * sizeof(*scratch));
-	if (scratch == NULL)
-		return ENOMEM;
-
-	/* The blocks, stacked from the top. */
-	error = 0;
-	cursor = 0.0f;
-	for (child = element->node.first_child; child != NULL && error == 0; child = child->next) {
-		if (child->type != DOM_ELEMENT || ((struct dom_element *)child)->ns != DOM_NS_HTML)
-			continue;
-		if (!svg_visit(canvas->run))
-			break;
-		if (svg_css_style(canvas->run, (struct dom_element *)child, scratch, &block) != 0)
-			continue;
-		if (block->display == CSS_DISPLAY_NONE)
-			continue;
-
-		/* Its width: a length, a share of the foreignObject's, or all of it. */
-		box[0] = clip[0];
-		box[1] = clip[1] + cursor;
-		box[2] = clip[2];
-		if (block->width.unit == CSS_UNIT_PX)
-			box[2] = block->width.value;
-		else if (block->width.unit == CSS_UNIT_PERCENT)
-			box[2] = block->width.value * clip[2] / 100.0f + block->width.offset;
-
-		/* Its height: a length or a share of the foreignObject's; without text laid out, no height means nothing to draw. */
-		box[3] = 0.0f;
-		if (block->height.unit == CSS_UNIT_PX)
-			box[3] = block->height.value;
-		else if (block->height.unit == CSS_UNIT_PERCENT)
-			box[3] = block->height.value * clip[3] / 100.0f + block->height.offset;
-
-		/* Drawn; the next block starts below it. */
-		error = svg_draw_foreign_block(canvas, matrix, style, block, box, clip);
-		cursor += box[3];
-	}
-	free(scratch);
-	return error;
-}
-
-/* Draws one block's background color and gradient layers (the last layer lowest) in box, cut to clip; both are x, y, width, height of the user space. */
-static int
-svg_draw_foreign_block(
-	struct svg_canvas *canvas,
-	const struct svg_matrix *matrix,
-	const struct svg_style *style,
-	const struct css_style *block,
-	const float box[4],
-	const float clip[4])
-{
-	struct svg_shape shape;
-	struct svg_source source;
-	struct css_background_layer layer;
-	struct wb_arena arena;
-	struct img_bitmap bitmap;
-	float left;
-	float top;
-	float right;
-	float bottom;
-	float alpha;
-	int pixel_width;
-	int pixel_height;
-	int index;
-	int error;
-
-	/* The part of the block inside the foreignObject. */
-	if (!(box[2] > 0.0f) || !(box[3] > 0.0f))
-		return 0;
-	if (!(box[2] <= (float)IMG_PIXELS_MAX) || !(box[3] <= (float)IMG_PIXELS_MAX))
-		return 0;
-	left = box[0] > clip[0] ? box[0] : clip[0];
-	top = box[1] > clip[1] ? box[1] : clip[1];
-	right = box[0] + box[2] < clip[0] + clip[2] ? box[0] + box[2] : clip[0] + clip[2];
-	bottom = box[1] + box[3] < clip[1] + clip[3] ? box[1] + box[3] : clip[1] + clip[3];
-	if (right <= left || bottom <= top)
-		return 0;
-	alpha = style->opacity * block->opacity;
-	if (alpha <= 0.0f)
-		return 0;
-
-	/* The background color. */
-	if ((block->background_color >> 24) != 0U) {
-		memset(&shape, 0, sizeof(shape));
-		error = svg_shape_rect(&shape, matrix, left, top, right - left, bottom - top, 0.0f, 0.0f);
-		if (error == 0 && shape.count > 0)
-			shape.points[0].closed = 1;
-		if (error == 0 && shape.count >= 3U)
-			error = svg_fill(canvas, &shape, block->background_color, alpha, SVG_NONZERO);
-		free(shape.points);
-		if (error != 0)
-			return error;
-	}
-
-	/* The gradient layers, the lowest (the last) first. */
-	memset(&source, 0, sizeof(source));
-	if (!svg_matrix_invert(matrix, &source.inverse))
-		return 0;
-	source.x = box[0];
-	source.y = box[1];
-	source.width = box[2];
-	source.height = box[3];
-	for (index = css_background_layer_count(block) - 1; index >= 0; index--) {
-		css_background_layer(block, index, &layer);
-		if (layer.gradient == NULL)
-			continue;
-
-		/* The gradient drawn at the block's size in CSS pixels. */
-		pixel_width = (int)(box[2] + 0.5f);
-		pixel_height = (int)(box[3] + 0.5f);
-		if (pixel_width < 1)
-			pixel_width = 1;
-		if (pixel_height < 1)
-			pixel_height = 1;
-		if ((size_t)pixel_width * (size_t)pixel_height > IMG_PIXELS_MAX)
-			continue;
-		wb_arena_init(&arena, 0);
-		memset(&bitmap, 0, sizeof(bitmap));
-		error = paint_gradient_render(&arena, layer.gradient, pixel_width, pixel_height, &bitmap);
-		if (error == ENOMEM) {
-			wb_arena_release(&arena);
-			return error;
-		}
-		if (error != 0) {
-			wb_arena_release(&arena);
-			continue;
-		}
-
-		/* Filled from it over the part inside the foreignObject. */
-		source.bitmap = &bitmap;
-		memset(&shape, 0, sizeof(shape));
-		error = svg_shape_rect(&shape, matrix, left, top, right - left, bottom - top, 0.0f, 0.0f);
-		if (error == 0 && shape.count > 0)
-			shape.points[0].closed = 1;
-		if (error == 0 && shape.count >= 3U)
-			error = svg_fill_source(canvas, &shape, 0xffffffffU, alpha, SVG_NONZERO, &source);
-		free(shape.points);
-		wb_arena_release(&arena);
-		if (error != 0)
-			return error;
-	}
-
-	/* Succeeded: the block is drawn. */
-	return 0;
-}
-
-/*
- * Works out a digest of what the page's style gives the SVG elements and the HTML
- * inside the svg's <foreignObject> elements (the computed values drawn; what its picture depends on besides the
- * svg's own markup and paint); 0 when the picture has none or no engine.
+ * Works out a digest of what the page's style gives the SVG elements (the computed values drawn; what its picture
+ * depends on besides the svg's own markup and paint); 0 when the picture has none or no engine.
  * The digest follows the values drawn (colors, sizes, the gradients' own
  * content), never an address, so a style that changed gives another digest.
  */
@@ -4627,67 +4505,10 @@ svg_hash_bytes(
 	return hash;
 }
 
-/* Folds what a block's drawing reads of its style into the hash: the background color, the size, the opacity, the display and each layer's gradient. */
-static uint64_t
-svg_hash_block(
-	uint64_t hash,
-	const struct css_style *block)
-{
-	struct css_background_layer layer;
-	const struct css_gradient *gradient;
-	int count;
-	int index;
-	unsigned stop;
-
-	/* The values the block is drawn from. */
-	hash = svg_hash_bytes(hash, &block->background_color, sizeof(block->background_color));
-	hash = svg_hash_bytes(hash, &block->display, sizeof(block->display));
-	hash = svg_hash_bytes(hash, &block->opacity, sizeof(block->opacity));
-	hash = svg_hash_bytes(hash, &block->width.value, sizeof(block->width.value));
-	hash = svg_hash_bytes(hash, &block->width.unit, sizeof(block->width.unit));
-	hash = svg_hash_bytes(hash, &block->width.offset, sizeof(block->width.offset));
-	hash = svg_hash_bytes(hash, &block->height.value, sizeof(block->height.value));
-	hash = svg_hash_bytes(hash, &block->height.unit, sizeof(block->height.unit));
-	hash = svg_hash_bytes(hash, &block->height.offset, sizeof(block->height.offset));
-
-	/* Each layer's gradient by its content: an address is reused once the engine frees the value. */
-	count = css_background_layer_count(block);
-	hash = svg_hash_bytes(hash, &count, sizeof(count));
-	for (index = 0; index < count; index++) {
-		css_background_layer(block, index, &layer);
-		gradient = layer.gradient;
-		if (gradient == NULL) {
-			hash = svg_hash_bytes(hash, "n", 1);
-			continue;
-		}
-		hash = svg_hash_bytes(hash, &gradient->kind, sizeof(gradient->kind));
-		hash = svg_hash_bytes(hash, &gradient->angle, sizeof(gradient->angle));
-		hash = svg_hash_bytes(hash, &gradient->corner, sizeof(gradient->corner));
-		hash = svg_hash_bytes(hash, &gradient->repeating, sizeof(gradient->repeating));
-		hash = svg_hash_bytes(hash, &gradient->legacy, sizeof(gradient->legacy));
-		hash = svg_hash_bytes(hash, &gradient->circle, sizeof(gradient->circle));
-		hash = svg_hash_bytes(hash, gradient->extent, sizeof(gradient->extent));
-		for (stop = 0; stop < 2U; stop++) {
-			hash = svg_hash_bytes(hash, &gradient->radius[stop].percent, sizeof(float));
-			hash = svg_hash_bytes(hash, &gradient->radius[stop].pixels, sizeof(float));
-			hash = svg_hash_bytes(hash, &gradient->at[stop].percent, sizeof(float));
-			hash = svg_hash_bytes(hash, &gradient->at[stop].pixels, sizeof(float));
-		}
-		hash = svg_hash_bytes(hash, &gradient->count, sizeof(gradient->count));
-		for (stop = 0; stop < gradient->count; stop++) {
-			hash = svg_hash_bytes(hash, &gradient->stops[stop].color, sizeof(uint32_t));
-			hash = svg_hash_bytes(hash, &gradient->stops[stop].position, sizeof(float));
-			hash = svg_hash_bytes(hash, &gradient->stops[stop].unit, sizeof(int));
-			hash = svg_hash_bytes(hash, &gradient->stops[stop].hint, sizeof(int));
-		}
-	}
-	return hash;
-}
-
 /*
  * Folds what the SVG elements among the nodes from first on (and below them)
  * take from their computed styles, their parent's the one given, and every
- * <foreignObject>'s HTML children's into the hash; 1 when there is one.
+ * into the hash; 1 when there is one.
  */
 static int
 svg_digest_walk(
@@ -4699,7 +4520,6 @@ svg_digest_walk(
 	int depth)
 {
 	struct dom_node *child;
-	struct dom_node *inner;
 	const struct css_style *block;
 	const struct css_style *kept;
 	struct css_style *copy;
@@ -4721,20 +4541,6 @@ svg_digest_walk(
 		if (block != NULL) {
 			*hash = svg_hash_paint(*hash, block);
 			found = 1;
-		}
-
-		/* A foreignObject: its HTML children's styles. */
-		if (svg_name_is((struct dom_element *)child, "foreignObject")) {
-			found = 1;
-			for (inner = child->first_child; inner != NULL; inner = inner->next) {
-				if (inner->type != DOM_ELEMENT || ((struct dom_element *)inner)->ns != DOM_NS_HTML)
-					continue;
-				if (svg_css_style(run, (struct dom_element *)inner, scratch, &block) != 0)
-					continue;
-				*hash = svg_hash_block(*hash, block);
-			}
-			free(copy);
-			continue;
 		}
 
 		/* A use: the copy it draws of the element it names, styled from the use's style. */
@@ -5305,7 +5111,7 @@ svg_draw_node(
 	if (svg_name_is(element, "use"))
 		return svg_draw_use(canvas, element, matrix, style, depth);
 	if (svg_name_is(element, "foreignObject"))
-		return canvas->run->hit_mode ? 0 : svg_draw_foreign(canvas, element, matrix, style);
+		return 0;
 	if (svg_name_is(element, "text"))
 		return svg_draw_text(canvas, element, matrix, style);
 	return svg_draw_element(canvas, element, matrix, style);
@@ -5373,6 +5179,222 @@ svg_clip_path_of(
 	if (found != NULL && !svg_name_is(found, "clipPath"))
 		return NULL;
 	return found;
+}
+
+/*
+ * The size percentages of a clipPath's shapes are of: the viewport (the
+ * viewBox, else the width and height) of the nearest svg above it; the sizes
+ * given stay when it has none or gives no pixel size.
+ */
+static void
+svg_clip_viewport(
+	const struct dom_element *clip,
+	float *view_width,
+	float *view_height)
+{
+	struct wb_buffer buffer;
+	const struct dom_node *node;
+	const struct dom_element *svg;
+	const char *text;
+	float box[4];
+	float size;
+	int valid;
+
+	svg = NULL;
+	for (node = clip->node.parent; node != NULL; node = node->parent) {
+		if (node->type == DOM_ELEMENT && svg_name_is((const struct dom_element *)node, "svg")) {
+			svg = (const struct dom_element *)node;
+			break;
+		}
+	}
+	if (svg == NULL)
+		return;
+	if (svg_view_box_read(svg, box) == 1) {
+		*view_width = box[2];
+		*view_height = box[3];
+		return;
+	}
+	wb_buffer_init(&buffer);
+	text = svg_attribute(svg, "width", &buffer);
+	if (text != NULL && strchr(text, '%') == NULL) {
+		size = svg_length(text, 16.0f, &valid);
+		if (valid && size >= 0.0f)
+			*view_width = size;
+	}
+	wb_buffer_release(&buffer);
+	wb_buffer_init(&buffer);
+	text = svg_attribute(svg, "height", &buffer);
+	if (text != NULL && strchr(text, '%') == NULL) {
+		size = svg_length(text, 16.0f, &valid);
+		if (valid && size >= 0.0f)
+			*view_height = size;
+	}
+	wb_buffer_release(&buffer);
+}
+
+/*
+ * Finds the shape the clipPath a clip-path url() of an HTML element names
+ * gives its border box (width by height pixels): its one rect, circle or
+ * ellipse, not turned, as a rectangle with round corners, or else the
+ * rectangle around the outlines of its shapes (text or a use leaves the box
+ * whole).  The clipPath's user space is the border box's, zoomed, or the
+ * box itself for objectBoundingBox (its transform acts outside that scale).
+ * Reports 0 for a url() that names no clipPath, which clips nothing.
+ */
+int
+page_svg_clip_shape(
+	void *context,
+	const struct dom_element *element,
+	const struct vm_string *url,
+	float width,
+	float height,
+	float zoom,
+	struct layout_clip_shape *out)
+{
+	char reference[SVG_REF_MAX];
+	struct wb_buffer buffer;
+	struct svg_matrix base;
+	struct svg_matrix bbox;
+	struct svg_matrix local;
+	struct svg_matrix matrix;
+	struct svg_shape shape;
+	const struct dom_node *top;
+	const struct dom_node *child;
+	const struct dom_element *clip;
+	const struct dom_element *only;
+	const struct dom_element *element_child;
+	struct svg_matrix only_matrix;
+	const char *text;
+	float saved_width;
+	float saved_height;
+	float bounds[4];
+	size_t index;
+	int shapes;
+	int whole;
+	int units;
+	int error;
+
+	(void)context;
+	memset(out, 0, sizeof(*out));
+
+	/* The clipPath of that id in the element's document. */
+	svg_ref_from_atom(reference, url);
+	top = &element->node;
+	while (top->parent != NULL)
+		top = top->parent;
+	clip = svg_find_id(top, reference, 0);
+	if (clip == NULL || !svg_name_is(clip, "clipPath"))
+		return 0;
+
+	/* Its user space: the border box's, or the box itself as the unit square, then its transform. */
+	memset(&base, 0, sizeof(base));
+	base.a = zoom;
+	base.d = zoom;
+	units = 0;
+	wb_buffer_init(&buffer);
+	text = svg_attribute(clip, "clipPathUnits", &buffer);
+	if (text != NULL && strcmp(text, "objectBoundingBox") == 0) {
+		units = 1;
+		memset(&bbox, 0, sizeof(bbox));
+		bbox.a = width;
+		bbox.d = height;
+		base = bbox;
+	}
+	wb_buffer_release(&buffer);
+	wb_buffer_init(&buffer);
+	text = svg_attribute(clip, "transform", &buffer);
+	if (text != NULL && svg_matrix_parse(text, &local)) {
+		/* The transform acts outside the unit square's scale to the box. */
+		if (units)
+			svg_matrix_multiply(&base, &local, &bbox);
+		else
+			svg_matrix_multiply(&base, &base, &local);
+	}
+	wb_buffer_release(&buffer);
+
+	/* The rectangle around the outlines of its shapes (percentages of the border box). */
+	saved_width = svg_view_width;
+	saved_height = svg_view_height;
+	svg_view_width = width;
+	svg_view_height = height;
+	svg_clip_viewport(clip, &svg_view_width, &svg_view_height);
+	shapes = 0;
+	whole = 0;
+	only = NULL;
+	memset(&only_matrix, 0, sizeof(only_matrix));
+	memset(bounds, 0, sizeof(bounds));
+	error = 0;
+	for (child = clip->node.first_child; child != NULL && error == 0 && !whole; child = child->next) {
+		if (child->type != DOM_ELEMENT)
+			continue;
+		element_child = (const struct dom_element *)child;
+
+		/* Text and a use are not outlined here: they leave the box whole. */
+		if (svg_name_is(element_child, "text") || svg_name_is(element_child, "use")) {
+			whole = 1;
+			continue;
+		}
+		if (!svg_name_is(element_child, "rect") && !svg_name_is(element_child, "circle") && !svg_name_is(element_child, "ellipse") &&
+		    !svg_name_is(element_child, "path") && !svg_name_is(element_child, "polygon") && !svg_name_is(element_child, "polyline") &&
+		    !svg_name_is(element_child, "line"))
+			continue;
+		matrix = base;
+		wb_buffer_init(&buffer);
+		text = svg_attribute(element_child, "transform", &buffer);
+		if (text != NULL && svg_matrix_parse(text, &local))
+			svg_matrix_multiply(&matrix, &base, &local);
+		wb_buffer_release(&buffer);
+		memset(&shape, 0, sizeof(shape));
+		error = svg_outline_of(element_child, &matrix, 16.0f, &shape);
+		for (index = 0; index < shape.count; index++) {
+			if ((shapes == 0 && index == 0U) || shape.points[index].x < bounds[0])
+				bounds[0] = shape.points[index].x;
+			if ((shapes == 0 && index == 0U) || shape.points[index].y < bounds[1])
+				bounds[1] = shape.points[index].y;
+			if ((shapes == 0 && index == 0U) || shape.points[index].x > bounds[2])
+				bounds[2] = shape.points[index].x;
+			if ((shapes == 0 && index == 0U) || shape.points[index].y > bounds[3])
+				bounds[3] = shape.points[index].y;
+		}
+		if (shape.count != 0U) {
+			if (shapes == 0) {
+				only = element_child;
+				only_matrix = matrix;
+			}
+			shapes++;
+		}
+		free(shape.points);
+	}
+	/* A shape that cannot be read, or text or a use, leaves the box whole; no shape clips all of it. */
+	if (error != 0 || whole) {
+		out->width = width;
+		out->height = height;
+	} else if (shapes != 0) {
+		out->x = bounds[0];
+		out->y = bounds[1];
+		out->width = bounds[2] - bounds[0];
+		out->height = bounds[3] - bounds[1];
+
+		/* The one shape's corners, when it is not turned: an ellipse's are half its size, a rect's its radii (in the same percentages' basis). */
+		if (shapes == 1 && only_matrix.b == 0.0f && only_matrix.c == 0.0f) {
+			if (svg_name_is(only, "circle") || svg_name_is(only, "ellipse")) {
+				out->radius[0] = out->width / 2.0f;
+				out->radius[1] = out->height / 2.0f;
+			} else if (svg_name_is(only, "rect")) {
+				out->radius[0] = svg_parse_attribute_number(only, "rx", 16.0f, -1.0f);
+				out->radius[1] = svg_parse_attribute_number(only, "ry", 16.0f, -1.0f);
+				if (out->radius[0] < 0.0f)
+					out->radius[0] = out->radius[1];
+				if (out->radius[1] < 0.0f)
+					out->radius[1] = out->radius[0];
+				out->radius[0] = fminf(fmaxf(out->radius[0], 0.0f) * fabsf(only_matrix.a), out->width / 2.0f);
+				out->radius[1] = fminf(fmaxf(out->radius[1], 0.0f) * fabsf(only_matrix.d), out->height / 2.0f);
+			}
+		}
+	}
+	svg_view_width = saved_width;
+	svg_view_height = saved_height;
+	return 1;
 }
 
 /* Allocates a transparent canvas of the size of another. */

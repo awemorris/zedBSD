@@ -93,7 +93,10 @@ void view_remotes_seen(void *context, struct page *page);
 void view_remotes_layers(void *context, struct page *page);
 /* A thread that ran windows of the view's agent ends: no frame's list names it, and its queued entries go to the page's thread. */
 void view_remotes_runner_gone(struct view_remotes *remotes, void *runner);
-uint64_t view_remotes_frame(void *context, const struct dom_element *element, int width, int height);
+uint64_t view_remotes_frame(void *context, const struct dom_element *element, int width, int height, float zoom);
+
+/* Tells the frames the size of the screen in CSS pixels (from the view's script thread). */
+void view_remotes_set_screen(struct view_remotes *remotes, int width, int height);
 void view_remotes_before_unload(void *context, struct dom_element *const *elements, size_t count, uint32_t milliseconds);
 const struct bind_remote_calls *view_remotes_parent_calls(void);
 extern const struct bind_remote_calls view_remote_parent_calls;
@@ -114,6 +117,6 @@ int view_remotes_working(struct view_remotes *remotes, uint64_t by_ns);
 void view_remotes_presented(struct view_remotes *remotes);
 
 /* Makes a frame's page on its thread (view.c): the view's fonts, console, loader and instance, the size it is laid out at, its heap's stack to here. */
-int view_make_remote_page(struct browser_view *view, const void *stack_base, int width, int height, int dark, int screen_width, int screen_height, struct page **page);
+int view_make_remote_page(struct browser_view *view, const void *stack_base, int width, int height, float zoom, int dark, int screen_width, int screen_height, struct page **page);
 
 #endif

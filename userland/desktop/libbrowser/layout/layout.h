@@ -284,6 +284,20 @@ struct layout_table_columns {
 };
 
 struct layout_transition_name;
+/*
+ * What places the box of a foreignObject in its svg: its x, y, width and height as written (value and svg_unit),
+ * the font size its em is of (user units), the transform of the groups between the svg and it (a, b, c, d, e, f),
+ * and the function of transform the box is made with (a pattern: box_new gives the box a copy of it, which the
+ * layout of the svg writes).
+ */
+struct layout_svg_fo {
+	float value[4];
+	unsigned char unit[4];
+	float font_size;
+	float matrix[6];
+	struct css_transform_op op;
+};
+
 struct layout_box {
 	int kind;
 	/* Whether the layout writes the box's style, as found when it was made (LAYOUT_WRITABLE_*). */
@@ -312,6 +326,9 @@ struct layout_box {
 	int out_of_flow;
 	int floating;
 	int atomic;
+	/* An svg's box that has the boxes of its foreignObject elements under it (foreign.c), and the foreignObject's box: where it stands in its svg. */
+	unsigned char svg_foreign;
+	struct layout_svg_fo *svg_fo;
 	layout_unit static_x;
 	layout_unit static_y;
 	/* A Grid absolute child's static_x names the right edge of its area. */
@@ -411,6 +428,8 @@ struct layout_box {
 	/* The list marker of a list item ("•" or "1."), empty when none. */
 	uint16_t marker[8];
 	size_t marker_length;
+	/* An ol, ul or menu's count of its items once they were built (its list-item counter's value), given to the counter again when the box is taken from the tree. */
+	int list_end;
 
 	/* A replaced box (an <img>), and the image it shows (NULL when it has none). */
 	int replaced;
@@ -744,6 +763,22 @@ struct paint_frame;
 typedef int (*layout_frame_paint)(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom, struct paint_frame **out);
 typedef uint64_t (*layout_frame_remote)(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom);
 
+/*
+ * The rectangle a clip-path url() clips a box's painting to, in pixels from
+ * its border box's top left, and the horizontal and vertical radius of its
+ * corners (half its size for an ellipse).
+ */
+struct layout_clip_shape {
+	float x;
+	float y;
+	float width;
+	float height;
+	float radius[2];
+};
+
+/* Finds the shape a clip-path url() of an element names for its border box of a size in pixels; 0 when it names no clipPath (nothing is clipped). */
+typedef int (*layout_clip_lookup)(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom, struct layout_clip_shape *out);
+
 /* How many font-family lists a tree remembers the faces of (layout_font_of), a power of two. */
 #define LAYOUT_FONT_MEMO	64
 
@@ -763,11 +798,16 @@ struct layout_font_memo {
 	int composite;
 };
 
-/* One counter in scope while the boxes are built: its name (an atom), its value, and the depth of the element that made it (its siblings and their descendants see it). */
+/*
+ * One counter in scope while the boxes are built: its name (an atom), its value, the depth of the element that made it (its
+ * siblings and their descendants see it), whether it counts down (a reversed list's), and whether an ol, ul or menu started it.
+ */
 struct layout_counter {
 	const struct vm_string *name;
 	int value;
 	int depth;
+	int reversed;
+	int list;
 };
 
 struct layout_tree {
@@ -775,6 +815,8 @@ struct layout_tree {
 	layout_frame_paint frame_paint;
 	/* Gives the number of the frame an <iframe> shows when its document commits apart (0: none), told the viewport's size, for the painting. */
 	layout_frame_remote frame_remote;
+	/* Gives the shape a clip-path url() names, for the painting. */
+	layout_clip_lookup clip_lookup;
 	struct wb_arena arena;
 	struct layout_box *root;
 	struct text_system *text;
@@ -790,6 +832,8 @@ struct layout_tree {
 	size_t counter_count;
 	size_t counter_capacity;
 	int quote_depth;
+	/* The number the list item built last took (its list-item counter's value), for its marker. */
+	int list_value;
 	/* Whether the build met content that reads a counter or a quote, or a style with a counter property (a tree taken from must have none, or its boxes' numbers could be wrong). */
 	int ordered_content;
 	/* The computing ahead of the styles while the boxes are built (NULL otherwise). */
@@ -882,6 +926,8 @@ struct layout_tree {
 	int replay_off;
 	/* Whether the boxes fold the operations laid on them into their trace (set when the tree is built; layout_trace_enable). */
 	int trace;
+	/* What the foreignObject whose box is being built is placed by (foreign.c hands it to the element's box; NULL: none). */
+	struct layout_svg_fo *foreign_next;
 };
 
 /*
@@ -934,6 +980,17 @@ void layout_box_model(struct layout_box *box, layout_unit containing_width);
 void layout_auto_margins(struct layout_box *box, layout_unit containing_width);
 int layout_replaced_is_canvas(const struct layout_box *box);
 int layout_replaced_ratio(const struct layout_box *box, float *ratio);
+/* Builds the box of one element under a box, and of what is inside it (as the build of the children does): the boxes foreign.c makes of an svg's foreignObject elements. */
+int layout_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);
+/*
+ * Makes the boxes of the foreignObject elements of an svg whose picture the box shows (an absolute block each, under
+ * the svg's box), and marks the box; element is the svg, style its style.
+ */
+int layout_svg_foreign_build(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *style, struct layout_box *box, int depth);
+/* Gives the style of a foreignObject's box what its svg's picture makes of it: an absolute block cut to its rectangle, moved and scaled by the svg_fo of fo (written by the layout of the svg). */
+void layout_svg_foreign_style(struct css_style *style, struct layout_svg_fo *fo);
+/* Places a foreignObject's box in its svg's content box, by the svg's viewBox and the transforms between them; svg is laid out (its size is known). */
+int layout_svg_foreign_fit(struct layout_tree *tree, const struct layout_box *svg, struct layout_box *box);
 void layout_replaced_size(struct layout_box *box, layout_unit containing_width, layout_unit containing_height, int height_definite);
 void layout_absolute(struct layout_box *box, layout_unit x, layout_unit y);
 int layout_is_positioned(const struct layout_box *box);
@@ -982,6 +1039,18 @@ layout_image_density(
 	const struct layout_box *box)
 {
 	return box->image_density > 0 ? box->image_density : 1.0f;
+}
+
+/*
+ * Whether the layout makes a box's plain scale (of transform) its size, as it does for a box with nothing inside, and the
+ * painting does not scale it: no children and no lines, or an svg that has the boxes of its foreignObject elements
+ * (they are placed for the scale, as a box with nothing inside).
+ */
+static inline int
+layout_bakes_scale(
+	const struct layout_box *box)
+{
+	return (box->first_child == NULL || box->svg_foreign) && box->lines == NULL;
 }
 
 int layout_contains_fixed(const struct layout_box *box);

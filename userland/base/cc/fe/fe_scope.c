@@ -258,10 +258,19 @@ fe_label_lookup(
 	const struct zc_loc *loc)
 {
 	struct fe_symbol *label;
+	struct fe_symbol **local;
+	size_t count;
 
 	/* A label exists only inside a function body. */
 	if (ctx->function == NULL)
 		zc_internal_error(__FILE__, __LINE__, "a label is looked up outside a function");
+
+	/* A local label of a block still open hides the function-wide label of its name; the innermost is found first. */
+	for (count = ctx->function->local_labels.count; count > 0; count--) {
+		local = zc_vec_at(&ctx->function->local_labels, count - 1);
+		if (strcmp((*local)->name, name) == 0)
+			return *local;
+	}
 
 	/* A label that was mentioned before is the same label. */
 	label = zc_hash_get(&ctx->function->labels, name, strlen(name));
@@ -271,6 +280,31 @@ fe_label_lookup(
 	/* The first mention makes the label, which is not defined until its statement is seen. */
 	label = symbol_new(ctx, name, FE_SYM_LABEL, loc);
 	zc_hash_put(&ctx->function->labels, name, strlen(name), label);
+
+	/* Succeeded: the new label. */
+	return label;
+}
+
+/*
+ * Local label of a block (__label__), declared with its own symbol that the
+ * function-wide table does not know.  The caller drops it from the stack of
+ * the function's local labels at the end of the block.
+ */
+struct fe_symbol *
+fe_label_declare_local(
+	struct fe_ctx *ctx,
+	const char *name,
+	const struct zc_loc *loc)
+{
+	struct fe_symbol *label;
+
+	/* A label exists only inside a function body. */
+	if (ctx->function == NULL)
+		zc_internal_error(__FILE__, __LINE__, "a local label is declared outside a function");
+
+	/* The symbol is found by fe_label_lookup while the block is open. */
+	label = symbol_new(ctx, name, FE_SYM_LABEL, loc);
+	*(struct fe_symbol **)zc_vec_push(&ctx->function->local_labels) = label;
 
 	/* Succeeded: the new label. */
 	return label;

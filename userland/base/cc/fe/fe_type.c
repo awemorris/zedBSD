@@ -90,6 +90,7 @@ static int place_bitfield(struct fe_ctx *ctx, struct fe_member *member, uint64_t
 static void place_window_bitfield(struct fe_member *member, uint64_t *bit_cursor, uint64_t unit_bytes, unsigned align);
 static int bitfield_uses_window(struct fe_ctx *ctx, const struct fe_member *member);
 static void choose_window_units(struct fe_ctx *ctx, const struct fe_record *record, struct fe_member *members, unsigned count);
+static void bitfield_room(struct fe_ctx *ctx, const struct fe_record *record, const struct fe_member *members, unsigned count, unsigned index, uint64_t *low, uint64_t *high);
 static unsigned covering_unit(uint64_t span);
 static int place_union_bitfield(struct fe_ctx *ctx, struct fe_member *member, int packed);
 static int member_has_const(const struct fe_type *type);
@@ -2398,6 +2399,13 @@ layout_union(
  * next multiple of its type's alignment, and gives that alignment to the
  * struct where an unnamed bit-field does so (arm64).  The unit that is read
  * and written is chosen by choose_window_units, as for a window.
+ *
+ * The unit a bit-field is placed in may cover bytes of members that are not
+ * bit-fields ({char c; unsigned x:24;} places x in the unit of 4 bytes at
+ * offset 0 after c's byte, and {char c; unsigned x:8; char d;} in a unit of 4
+ * that holds c and d).  Those bytes are other memory locations ([C11] 6.7.2.1p11),
+ * so choose_window_units narrows the unit of every named bit-field of a
+ * struct that does not lie where it may be written.
  */
 static int
 place_bitfield(
@@ -2578,20 +2586,34 @@ place_window_bitfield(
 }
 
 /*
- * Picks the unit that reads and writes each windowed bit-field, and each
- * packed bit-field, once the size of the record is known.
+ * Picks the unit that reads and writes each named bit-field of a struct, and
+ * each windowed or packed bit-field of a union, once the size of the record
+ * is known.
  *
- * The bytes the field touches decide the unit: the smallest of 1, 2, 4 and 8
- * bytes that covers them, set to end at the field's last byte when the
- * record has the bytes before it, or else to start at the record.  Where no
- * such unit lies within the record, a field that is not packed is an error
- * (an m68k bit-field of more than 32 bits at the start of a record of less
- * than 8 bytes).  A packed field (a bit-field of 24 bits that fills a record
- * of 3 bytes, a packed union of 3 bytes) gets a unit that starts at its first
- * byte, and member->bit_avail gives the bytes of it that lie within the
- * record; the field's bits are all in them.  A field that touches 9 bytes,
- * which only a packed record has, is an error.  An unnamed field is never
- * read or written and keeps no unit.
+ * A bit-field is one memory location together with the bit-fields next to it
+ * that no zero-width bit-field separates, and a member that is not a
+ * bit-field is another ([C11] 3.14 and 6.7.2.1p11), so the unit must not
+ * cover a byte of a member that is not a bit-field nor cross a zero-width
+ * bit-field: reading and writing such a byte would write back the value it
+ * had, which loses a concurrent store to it and is more than a volatile
+ * access of the field.  The padding between the members may be written
+ * (6.2.6.1p6).  bitfield_room gives the bytes the unit may lie in.
+ *
+ * The bytes the field touches decide the unit.  The unit of a field that is
+ * not windowed or packed stays where it was placed when it lies in the room.
+ * Otherwise the choice is, in this order:
+ * - the smallest of 1, 2, 4 and 8 bytes that covers the field's bytes, set
+ *   to end at the field's last byte when the record has the bytes before it,
+ *   or else to start at the record, when it lies in the room;
+ * - a unit of 1, 2, 4 or 8 bytes that is at a multiple of its size and covers
+ *   the field's bytes, the smallest first, when it lies in the room;
+ * - the smallest unit that covers the field's bytes, starting at the first
+ *   byte when it lies in the room, else ending at the last byte;
+ * - a unit that starts at the field's first byte and reaches beyond the
+ *   room: member->bit_avail gives the bytes of it that lie in the room, which
+ *   are the only ones read and written, and the field's bits are all in them.
+ * A field that touches 9 bytes, which only a packed record has, is an error.
+ * An unnamed field is never read or written and keeps no unit.
  */
 static void
 choose_window_units(
@@ -2606,50 +2628,97 @@ choose_window_units(
 	uint64_t last;
 	uint64_t span;
 	uint64_t start;
+	uint64_t low;
+	uint64_t high;
 	unsigned avail;
+	unsigned candidate;
 	unsigned unit;
 	unsigned index;
-	int uses_window;
+	int provisional;
+	int chosen;
 
 	for (index = 0; index < count; index++) {
 		member = &members[index];
 		if (member->is_bitfield == 0 || member->bit_width == 0 || member->name == NULL)
 			continue;
 
-		uses_window = bitfield_uses_window(ctx, member);
-		if (uses_window == 0 && member_packed(record, member) == 0)
+		/* A windowed or packed bit-field has only its first bit; any other has the unit it was placed in. */
+		provisional = bitfield_uses_window(ctx, member);
+		if (member_packed(record, member) != 0)
+			provisional = 1;
+
+		if (provisional == 0 && record->kind != FE_TY_STRUCT)
 			continue;
 
-		/* The unit that covers the field's bytes. */
-		first_bit = member->offset * 8 + member->bit_offset;
+		/* The first bit in memory order, before the member is changed. */
+		if (provisional != 0 || ctx->target->big_endian == 0)
+			first_bit = member->offset * 8 + member->bit_offset;
+		else
+			first_bit = member->offset * 8 + (uint64_t)member->bit_unit * 8 - member->bit_offset - member->bit_width;
+
 		first = first_bit / 8;
 		last = (first_bit + member->bit_width - 1) / 8;
 		span = last - first + 1;
-		unit = covering_unit(span);
-
-		/* The unit ends at the last byte when the record has the bytes before it, or else starts at the record. */
-		start = first;
-		if (span != unit) {
-			if (last + 1 >= unit)
-				start = last + 1 - unit;
-			else
-				start = 0;
-		}
-
-		/* No unit of 1, 2, 4 or 8 bytes within the record covers the bytes of a packed field: the unit starts at the field's first byte and reaches beyond the record, and only the bytes within the record are read and written. */
-		avail = 0;
-		if (span <= unit && start + unit > record->size && member_packed(record, member) != 0) {
-			start = first;
-			avail = (unsigned)(record->size - start);
-		}
-
-		if (span > unit || (avail == 0 && start + unit > record->size)) {
+		if (span > 8) {
 			if (member_packed(record, member) != 0)
 				zc_error(ctx->diag, &member->loc, "packed bit-field '%s' spans %u bytes, which no access of 1, 2, 4 or 8 bytes within the record covers", member_label(member), (unsigned)span);
 			else
 				zc_error(ctx->diag, &member->loc, "bit-field '%s' spans %u bytes, which this target does not support", member_label(member), (unsigned)span);
 
 			continue;
+		}
+
+		bitfield_room(ctx, record, members, count, index, &low, &high);
+
+		/* The unit now: the one placed, or the one that covers the field's bytes and ends at the last byte when the record has the bytes before it, or else starts at the record. */
+		if (provisional == 0) {
+			unit = member->bit_unit;
+			start = member->offset;
+		} else {
+			unit = covering_unit(span);
+			start = first;
+			if (span != unit) {
+				if (last + 1 >= unit)
+					start = last + 1 - unit;
+				else
+					start = 0;
+			}
+		}
+
+		avail = 0;
+		chosen = 0;
+		if (start >= low && start + unit <= high)
+			chosen = 1;
+
+		/* Unchanged: a field that was placed in a unit that lies in the room keeps it. */
+		if (chosen != 0 && provisional == 0)
+			continue;
+
+		/* A unit at a multiple of its size, the smallest first. */
+		for (candidate = covering_unit(span); chosen == 0 && candidate <= 8; candidate *= 2) {
+			start = first - first % candidate;
+			if (start + candidate > last && start >= low && start + candidate <= high) {
+				chosen = 1;
+				unit = candidate;
+			}
+		}
+
+		/* A unit at the first byte, or ending at the last byte, that is not at a multiple of its size. */
+		if (chosen == 0) {
+			unit = covering_unit(span);
+			if (first + unit <= high) {
+				start = first;
+				chosen = 1;
+			} else if (last + 1 >= low + unit) {
+				start = last + 1 - unit;
+				chosen = 1;
+			}
+		}
+
+		/* No unit lies in the room: the unit starts at the first byte, and the bytes of it in the room are read and written in pieces. */
+		if (chosen == 0) {
+			start = first;
+			avail = (unsigned)(high - start);
 		}
 
 		member->offset = start;
@@ -2659,6 +2728,66 @@ choose_window_units(
 			member->bit_offset = (unsigned)((uint64_t)unit * 8 - (first_bit - start * 8) - member->bit_width);
 		else
 			member->bit_offset = (unsigned)(first_bit - start * 8);
+	}
+}
+
+/*
+ * Finds the bytes a bit-field's unit may lie in: [*low, *high) of the record.
+ *
+ * The room is bounded by the nearest member before the field that is not a
+ * bit-field (its end) or is a zero-width bit-field (its offset), and by the
+ * nearest one after it that is either (its offset); the bit-fields between
+ * are one memory location with the field and are skipped.  A union's members
+ * share every byte, so its room is the whole record.
+ */
+static void
+bitfield_room(
+	struct fe_ctx *ctx,
+	const struct fe_record *record,
+	const struct fe_member *members,
+	unsigned count,
+	unsigned index,
+	uint64_t *low,
+	uint64_t *high)
+{
+	const struct fe_member *other;
+	uint64_t size;
+	unsigned scan;
+	int status;
+
+	/* The whole record unless a neighbor says otherwise. */
+	*low = 0;
+	*high = record->size;
+	if (record->kind != FE_TY_STRUCT)
+		return;
+
+	/* The nearest member before that is a boundary. */
+	for (scan = index; scan > 0; scan--) {
+		other = &members[scan - 1];
+		if (other->is_bitfield != 0) {
+			if (other->bit_width != 0)
+				continue;
+
+			*low = other->offset;
+			break;
+		}
+
+		status = type_size_status(ctx, other->type, &size);
+		if (status != SIZE_OK)
+			size = 0;
+
+		*low = other->offset + size;
+		break;
+	}
+
+	/* The nearest member after that is a boundary. */
+	for (scan = index + 1; scan < count; scan++) {
+		other = &members[scan];
+		if (other->is_bitfield != 0 && other->bit_width != 0)
+			continue;
+
+		*high = other->offset;
+		break;
 	}
 }
 

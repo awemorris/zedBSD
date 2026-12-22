@@ -492,7 +492,7 @@ fails within a second of being opened is not opened again at once: the stream pl
 null clock and WASAPI is tried a second later. The open of a stream does not wait for
 WASAPI, whose first open can be slow: it answers with the null clock and the pump opens
 WASAPI right after. A control that times out (`ETIMEDOUT`) is not dropped: the pump still
-carries it out when it comes to it, and the next control answers `EAGAIN` until then.
+carries it out when it comes to it, and the next control answers `EAGAIN` until the pump takes it.
 The position heard is reckoned from the device clock of WASAPI, with the silence the pump
 adds to keep the device going left out, and its time is in the nanoseconds of the
 performance counter. The system's audio controls (`kl_system_audio_*`) are stubs; Windows'

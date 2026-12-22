@@ -141,7 +141,10 @@ struct motion_channel {
  * long it had run when it was paused (-1 while it runs), the time it ends (infinity for an endless one), the channels its keyframes
  * give a value now (a bit each), whether it is not paused and its time is not out (timed), and whether the page is to ask for frames
  * for it (live): its values move, it is timed.  One that began since the last frame is pending: its start follows the clock until the
- * next frame fixes it, and it asks for that frame.  A clock with no name has no animation.
+ * next frame fixes it, and it asks for that frame.  A clock with no name has no animation.  The time into the animation the last
+ * computation of the style showed is kept (shown); one that is timed but asks for no frames (its values only turn) is still: it
+ * shows the time it had when it became so (still_at) at every computation from then on, so that its style does not depend on
+ * when it is computed again.
  */
 struct motion_clock {
 	uint16_t *name;
@@ -149,9 +152,26 @@ struct motion_clock {
 	double start;
 	double held;
 	double end;
+	double shown;
+	double still_at;
 	int mask;
 	int timed;
 	int live;
+	int pending;
+	int still;
+};
+
+/*
+ * The last change of the cascade's value of a property the page's script moves: the value before it (a copy), when its transition
+ * started (seconds of the clock; it follows the clock while pending, until the next frame fixes it), how long it lasts from then
+ * (delay and duration) and the number that tells it from the other changes.
+ */
+struct motion_script {
+	uint16_t *from;
+	size_t from_length;
+	double start;
+	double span;
+	uint32_t serial;
 	int pending;
 };
 
@@ -168,6 +188,7 @@ struct motion_record {
 	int anim_count;
 	int anim_mask;
 	int anim_seen;
+	struct motion_script script[CSS_MOTION_SCRIPTS];
 };
 
 /* The table: open addressing on the element's address (a power of two of slots), a removal moving the ones behind it back. */
@@ -178,6 +199,7 @@ struct css_motions {
 	double (*clock)(void *context);
 	void *clock_context;
 	uint32_t epoch;
+	uint32_t serial;
 };
 
 /* The transition a style asks of a property: the item of its lists that belongs to it. */
@@ -263,7 +285,26 @@ motion_record_free(
 	}
 	for (index = 0; index < record->anim_count; index++)
 		free(record->anim[index].name);
+	for (index = 0; index < CSS_MOTION_SCRIPTS; index++)
+		free(record->script[index].from);
 	free(record);
+}
+
+/* Whether any change a record keeps of a property the script moves still has its transition to run, or waits for its first frame. */
+static int
+motion_script_live(
+	const struct motion_record *record,
+	double now)
+{
+	const struct motion_script *script;
+	int index;
+
+	for (index = 0; index < CSS_MOTION_SCRIPTS; index++) {
+		script = &record->script[index];
+		if (script->serial != 0U && (script->pending || now - script->start < script->span))
+			return 1;
+	}
+	return 0;
 }
 
 /* The value of a property in a style (borrowing its functions). */
@@ -1232,7 +1273,7 @@ css_motions_apply(
 	if (!any && !record->anim_seen) {
 		for (kind = 0; kind < MOTION_CHANNELS_ALL && record->channel[kind].run == NULL; kind++)
 			;
-		if (kind == MOTION_CHANNELS_ALL)
+		if (kind == MOTION_CHANNELS_ALL && !motion_script_live(record, now))
 			motion_remove_slot(motions, motion_find_slot(motions, element));
 	} else {
 		record->anim_seen = 0;
@@ -1449,6 +1490,11 @@ css_motions_running(
 			if (motions->slots[index]->channel[kind].run != NULL)
 				return 1;
 		}
+		/* A change of a property the script moves waits for a frame to start its transition. */
+		for (kind = 0; kind < CSS_MOTION_SCRIPTS; kind++) {
+			if (motions->slots[index]->script[kind].pending)
+				return 1;
+		}
 	}
 	return 0;
 }
@@ -1622,6 +1668,14 @@ css_motions_animation_progress(
 	ended = time >= span;
 	clock->end = clock->start + (double)animation->delay + span;
 	clock->timed = !animation->paused && !ended;
+
+	/* A still clock shows the time it became still at, whenever the style is computed. */
+	if (clock->timed && clock->still)
+		time = clock->still_at;
+
+	/* The time shown, for the clock to become still at. */
+	clock->shown = time;
+
 	if (time < 0.0) {
 		/* Before its delay. */
 		if (!animation->backwards)
@@ -1683,6 +1737,103 @@ css_motions_animation_elapsed(
 }
 
 /*
+ * Notes a change of the cascade's value of a property the page's script moves (its number, below CSS_MOTION_SCRIPTS): the value
+ * before it and how long its transition lasts from its start.  It starts at the next frame, as a transition of the table does.  Gives
+ * ENOMEM, keeping nothing of it, when it cannot be kept.
+ */
+int
+css_motions_script_change(
+	struct css_motions *motions,
+	struct dom_element *element,
+	int property,
+	const uint16_t *from,
+	size_t length,
+	double span)
+{
+	struct motion_record *record;
+	struct motion_script *script;
+	uint16_t *copy;
+
+	if (property < 0 || property >= CSS_MOTION_SCRIPTS)
+		return 0;
+	copy = malloc((length != 0U ? length : 1U) * sizeof(*copy));
+	if (copy == NULL)
+		return ENOMEM;
+	if (length != 0U)
+		memcpy(copy, from, length * sizeof(*copy));
+	record = motion_find(motions, element);
+	if (record == NULL) {
+		record = motion_add(motions, element);
+		if (record == NULL) {
+			free(copy);
+			return ENOMEM;
+		}
+	}
+	script = &record->script[property];
+	free(script->from);
+	script->from = copy;
+	script->from_length = length;
+	script->start = motion_now(motions);
+	script->span = span;
+	script->pending = 1;
+	motions->serial++;
+	if (motions->serial == 0U)
+		motions->serial = 1U;
+	script->serial = motions->serial;
+	return 0;
+}
+
+/* Ends the changes the table keeps of the properties of a mask (a bit each) of an element: their transitions are cancelled (the properties left its transition list). */
+void
+css_motions_script_cancel(
+	struct css_motions *motions,
+	const struct dom_element *element,
+	int mask)
+{
+	struct motion_record *record;
+	int index;
+
+	if (motions == NULL || mask == 0)
+		return;
+	record = motion_find(motions, element);
+	if (record == NULL)
+		return;
+	for (index = 0; index < CSS_MOTION_SCRIPTS; index++) {
+		if ((mask & (1 << index)) != 0) {
+			record->script[index].serial = 0U;
+			record->script[index].pending = 0;
+		}
+	}
+}
+
+/* Gives the last change the table keeps of a property the script moves of an element (css_motions_script_change); 0 when it keeps none. */
+int
+css_motions_script_find(
+	const struct css_motions *motions,
+	const struct dom_element *element,
+	int property,
+	uint32_t *serial,
+	double *elapsed,
+	const uint16_t **from,
+	size_t *length)
+{
+	const struct motion_record *record;
+	const struct motion_script *script;
+
+	if (motions == NULL || property < 0 || property >= CSS_MOTION_SCRIPTS)
+		return 0;
+	record = motion_find(motions, element);
+	if (record == NULL || record->script[property].serial == 0U)
+		return 0;
+	script = &record->script[property];
+	*serial = script->serial;
+	*elapsed = script->pending ? 0.0 : motion_now(motions) - script->start;
+	*from = script->from;
+	*length = script->from_length;
+	return 1;
+}
+
+/*
  * Tells the table what an element's animation (the index of its name) does to the style the cascade is computing (after
  * css_motions_animation_progress): the channels (a bit for each of transform, translate, scale, opacity and the lengths, the bit of a
  * channel css_motion_channel names) it gives a value now, and whether the values its keyframes give change over its time (the page then
@@ -1707,6 +1858,16 @@ css_motions_animation_apply(
 		return;
 	clock->mask = mask;
 	clock->live = clock->timed && (moves || clock->pending);
+
+	/* Timed with no frames asked (past its delay), it stays at the time it shows now; it moves again when it asks for them. */
+	if (!clock->timed || moves || clock->pending) {
+		clock->still = 0;
+	} else if (!clock->still && clock->shown >= 0.0) {
+		clock->still = 1;
+		clock->still_at = clock->shown;
+	}
+
+	/* The channels the element's animations give. */
 	record->anim_mask |= mask;
 }
 
@@ -1735,6 +1896,12 @@ css_motions_start_pending(
 			if (run != NULL && run->pending) {
 				run->pending = 0;
 				run->start = now;
+			}
+		}
+		for (kind = 0; kind < CSS_MOTION_SCRIPTS; kind++) {
+			if (record->script[kind].pending) {
+				record->script[kind].pending = 0;
+				record->script[kind].start = now;
 			}
 		}
 		for (kind = 0; kind < record->anim_count; kind++) {

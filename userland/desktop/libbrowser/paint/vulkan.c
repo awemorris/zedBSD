@@ -43,6 +43,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The bytes of textures a frame makes ahead of the screen that draws them. */
+#define GPU_PREFETCH_BYTES	((size_t)2U * 1024U * 1024U)
+
+/* The same on a small device (the renderer was opened with the small budget of pictures). */
+#define GPU_PREFETCH_BYTES_SMALL	((size_t)512U * 1024U)
+
 /* How long a frame may take on the GPU, in nanoseconds. */
 #define GPU_TIMEOUT		10000000000ULL
 
@@ -197,6 +203,7 @@ static void gpu_pass_split(struct paint_gpu *gpu, VkImageLayout final_layout);
 static size_t gpu_commands_run(struct paint_gpu *gpu, VkCommandBuffer commands, const struct wb_vector *list, size_t first, VkExtent2D extent);
 static int gpu_region(const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, VkExtent2D extent, int *first_x, int *first_y, int *width, int *height);
 static int gpu_stage_backdrop(struct gpu_stager *stager, const struct paint_item *item, layout_unit item_scroll, const struct paint_clip *clip, int *outcome);
+static int gpu_span_away(const struct paint_list *list, const struct paint_span *span, const struct paint_scroll *scroll, VkExtent2D extent);
 static VkResult gpu_descriptors(struct paint_gpu *gpu);
 static VkResult gpu_atlas(struct paint_gpu *gpu, uint32_t size);
 static void gpu_atlas_free(struct paint_gpu *gpu);
@@ -210,6 +217,7 @@ static int gpu_stage_group(struct paint_gpu *gpu, struct gpu_level *level, const
 static int gpu_group_shows_layer(const struct paint_list *list, size_t start, size_t end, const struct paint_video_state *video);
 static uint64_t gpu_group_hash(const uint32_t *pixels, size_t count);
 static VkResult gpu_commands(struct paint_gpu *gpu);
+static void gpu_prefetch_textures(struct paint_gpu *gpu, const struct paint_list *list, const struct paint_scroll *scroll, VkExtent2D extent);
 static int gpu_stage(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, VkExtent2D extent, struct paint_video_state *video);
 static int gpu_stage_rect(struct paint_gpu *gpu, const struct paint_item *item, layout_unit scroll_y, VkExtent2D extent, const struct paint_clip *clip);
 static int gpu_stage_text(struct paint_gpu *gpu, const struct paint_item *item, struct text_system *text, layout_unit scroll_y, VkExtent2D extent, const struct paint_clip *clip);
@@ -451,6 +459,9 @@ gpu_prepare(
 	if (gpu->dropped != 0U)
 		wb_stats_add(WB_STAT_GPU_ATLAS_DROPPED_COUNT, (int64_t)gpu->dropped);
 
+	/* The images of the screen the page is scrolling to get their textures while this frame has the time. */
+	gpu_prefetch_textures(gpu, list, scroll, extent);
+
 	/* A buffer large enough for them. */
 	if (gpu->staged.count > gpu->instance_capacity) {
 		error = gpu_instances(gpu, gpu->staged.count * 2U);
@@ -474,6 +485,189 @@ gpu_prepare(
 
 	/* Succeeded: the frame can be recorded. */
 	return VK_SUCCESS;
+}
+
+/*
+ * The rectangles of the clips a prefetch walk is inside, in the target's
+ * pixels as gpu_stage's clips are (the top is the intersection of them all, a
+ * rounded clip taken by the rectangle round it).  Clips nested deeper than the
+ * stack are only counted, and what they hold cannot be placed.
+ */
+struct gpu_prefetch_clips {
+	float left[PAINT_CLIP_DEPTH + 1];
+	float top[PAINT_CLIP_DEPTH + 1];
+	float right[PAINT_CLIP_DEPTH + 1];
+	float bottom[PAINT_CLIP_DEPTH + 1];
+	int depth;
+	int ignored;
+};
+
+/*
+ * Makes the textures of the images in the screen after the one shown, the way
+ * the page scrolls (the last frames' way; down at first), so that they are
+ * ready when it gets there.  The screen's images that have textures are marked
+ * first, so that the ones made for the rest cannot give them up.  Only the
+ * images that are drawn as the page's own are taken: not those in a group
+ * drawn as a picture, held by a pin, or drawn again with each frame (a new
+ * serial each time), and only those whose rectangle, cut to the clips round
+ * it, is in the screen and the target's width.  What a frame makes is held to
+ * GPU_PREFETCH_BYTES (GPU_PREFETCH_BYTES_SMALL on a small device), counting
+ * what the frame drew and made already; an image that would pass it waits for
+ * a later frame, unless it is the first the frame makes, so that a large image
+ * is made too.
+ */
+static void
+gpu_prefetch_textures(
+	struct paint_gpu *gpu,
+	const struct paint_list *list,
+	const struct paint_scroll *scroll,
+	VkExtent2D extent)
+{
+	struct gpu_prefetch_clips clips;
+	const struct paint_item *item;
+	layout_unit moved;
+	layout_unit item_scroll;
+	float top;
+	float bottom;
+	float left;
+	float right;
+	float first;
+	float last;
+	float value;
+	size_t index;
+	size_t limit;
+	size_t end;
+	int pass;
+
+	/*
+	 * The way the page is scrolled: the last way when it did not move.  A page that is not the one drawn before, the
+	 * top of the page, and a jump of more than a screen (to an anchor, to the top or the end) do not tell the way.
+	 */
+	if (gpu->prefetch_list != list) {
+		gpu->prefetch_list = list;
+		gpu->prefetch_up = 0;
+	} else if (scroll->scroll_y == 0) {
+		gpu->prefetch_up = 0;
+	} else {
+		moved = scroll->scroll_y - gpu->prefetch_y;
+		if (fabsf(layout_to_px(moved)) <= (float)extent.height) {
+			if (moved < 0)
+				gpu->prefetch_up = 1;
+			else if (moved > 0)
+				gpu->prefetch_up = 0;
+		}
+	}
+	gpu->prefetch_y = scroll->scroll_y;
+	if (gpu->textures == NULL)
+		return;
+
+	/* The screen next to the one shown, in the target's pixels (the screen shown is from 0 to the target's height). */
+	if (gpu->prefetch_up) {
+		top = -(float)extent.height;
+		bottom = 0.0f;
+	} else {
+		top = (float)extent.height;
+		bottom = 2.0f * (float)extent.height;
+	}
+	limit = GPU_PREFETCH_BYTES;
+	if (gpu->layers != NULL && gpu->layers->budget <= PAINT_GPU_LAYER_BUDGET_SMALL)
+		limit = GPU_PREFETCH_BYTES_SMALL;
+
+	/* The images in the screen in painting order: first the ones that have textures, then the others as far as the frame's bytes go. */
+	for (pass = 0; pass < 2; pass++) {
+		clips.depth = 0;
+		clips.ignored = 0;
+		clips.left[0] = -1e30f;
+		clips.top[0] = -1e30f;
+		clips.right[0] = 1e30f;
+		clips.bottom[0] = 1e30f;
+		for (index = 0; index < list->items.count; index++) {
+			item = wb_vector_at(&list->items, index);
+
+			/* A group drawn as a picture is left to the frame that draws it (one that changes nothing is only its items). */
+			if (item->kind == PAINT_GROUP && paint_group_draws(item)) {
+				end = paint_group_end(list, index, list->items.count);
+				if (end <= index)
+					break;
+				index = end;
+				continue;
+			}
+
+			/* A clip starts: its rectangle, cut to the one around it, on the axes it cuts, at the scroll of its pin. */
+			if (item->kind == PAINT_CLIP) {
+				if (clips.depth >= PAINT_CLIP_DEPTH) {
+					clips.ignored++;
+					continue;
+				}
+				clips.depth++;
+				clips.left[clips.depth] = clips.left[clips.depth - 1];
+				clips.top[clips.depth] = clips.top[clips.depth - 1];
+				clips.right[clips.depth] = clips.right[clips.depth - 1];
+				clips.bottom[clips.depth] = clips.bottom[clips.depth - 1];
+				item_scroll = paint_item_scroll(scroll, item);
+				if ((item->open & PAINT_CLIP_OPEN_X) == 0U) {
+					value = layout_to_px(item->x);
+					if (value > clips.left[clips.depth])
+						clips.left[clips.depth] = value;
+					value = layout_to_px(item->x + item->width);
+					if (value < clips.right[clips.depth])
+						clips.right[clips.depth] = value;
+				}
+				if ((item->open & PAINT_CLIP_OPEN_Y) == 0U) {
+					value = layout_to_px(item->y - item_scroll);
+					if (value > clips.top[clips.depth])
+						clips.top[clips.depth] = value;
+					value = layout_to_px(item->y - item_scroll + item->height);
+					if (value < clips.bottom[clips.depth])
+						clips.bottom[clips.depth] = value;
+				}
+				continue;
+			}
+			if (item->kind == PAINT_UNCLIP) {
+				if (clips.ignored > 0)
+					clips.ignored--;
+				else if (clips.depth > 0)
+					clips.depth--;
+				continue;
+			}
+			if (item->kind != PAINT_IMAGE || clips.ignored > 0 || item->pin != 0U || item->image == NULL)
+				continue;
+			if (item->image->pixels == NULL || item->image->serial != item->image->lineage)
+				continue;
+
+			/* The part of the image that the clips leave, in the screen and the target's width: nothing of it, no texture. */
+			left = layout_to_px(item->x);
+			if (left < clips.left[clips.depth])
+				left = clips.left[clips.depth];
+			if (left < 0.0f)
+				left = 0.0f;
+			right = layout_to_px(item->x + item->width);
+			if (right > clips.right[clips.depth])
+				right = clips.right[clips.depth];
+			if (right > (float)extent.width)
+				right = (float)extent.width;
+			if (right <= left)
+				continue;
+			first = layout_to_px(item->y - scroll->scroll_y);
+			if (first < clips.top[clips.depth])
+				first = clips.top[clips.depth];
+			if (first < top)
+				first = top;
+			last = layout_to_px(item->y - scroll->scroll_y + item->height);
+			if (last > clips.bottom[clips.depth])
+				last = clips.bottom[clips.depth];
+			if (last > bottom)
+				last = bottom;
+			if (last <= first)
+				continue;
+
+			/* The first pass keeps the textures the images have, the second makes the others. */
+			if (pass == 0)
+				texture_touch(gpu, item->image);
+			else
+				texture_prefetch(gpu, item->image, limit);
+		}
+	}
 }
 
 /*
@@ -2548,6 +2742,7 @@ gpu_stage(
 	size_t index;
 	size_t end;
 	size_t whole;
+	size_t span;
 	int outcome;
 	int skipped;
 	int status;
@@ -2583,7 +2778,18 @@ gpu_stage(
 	memset(&level->job, 0, sizeof(level->job));
 
 	/* Each item in painting order, cut to the clips the list starts and ends. */
+	span = 0;
 	for (index = 0; index < list->items.count; index++) {
+		/* A run of the page's items that draws only above or below the target is passed over. */
+		if (stager.depth == 0 && list->spans != NULL) {
+			while (span < list->span_count && list->spans[span].end <= index)
+				span++;
+			if (span < list->span_count && list->spans[span].first == index && gpu_span_away(list, &list->spans[span], scroll, extent)) {
+				index = list->spans[span].end - 1U;
+				continue;
+			}
+		}
+
 		/* The end of the group drawn as a picture that is open: the picture is complete. */
 		if (stager.depth > 0 && index == gpu_level_top(&stager)->end) {
 			while (stager.depth > 0 && index == gpu_level_top(&stager)->end) {
@@ -2743,6 +2949,33 @@ gpu_stage(
 failed:
 	gpu_stager_release(&stager);
 	return status;
+}
+
+/*
+ * Tells whether a run of a list's items draws nothing in a target: every row
+ * it can draw in is above or below it at the run's scroll (a pixel of
+ * margin each way for the renderers' rounding).
+ */
+static int
+gpu_span_away(
+	const struct paint_list *list,
+	const struct paint_span *span,
+	const struct paint_scroll *scroll,
+	VkExtent2D extent)
+{
+	layout_unit item_scroll;
+	float top;
+	float bottom;
+
+	/* A run that may draw anywhere, or that draws nothing, is walked. */
+	if (!span->reach || span->top > span->bottom)
+		return 0;
+
+	/* Its rows at its items' scroll (they have one pin), in pixels. */
+	item_scroll = paint_item_scroll(scroll, wb_vector_at(&list->items, span->first));
+	top = (float)(span->top - item_scroll) / (float)LAYOUT_UNIT;
+	bottom = (float)(span->bottom - item_scroll) / (float)LAYOUT_UNIT;
+	return bottom < -1.0f || top > (float)extent.height + 1.0f;
 }
 
 /* Hashes pixels: 64-bit FNV-1a over each pixel as one word. */

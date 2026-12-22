@@ -1998,6 +1998,146 @@ test_lower_call_struct_args(void)
 	expect_function("result in memory", hidden_ir, "h", -1, hidden_expected);
 }
 
+/* Checks lower call ms overaligned: a copy passed by address keeps the alignment of the aggregate by rounding its address up in a slot with room for it. */
+static void
+test_lower_call_ms_overaligned(void)
+{
+	static const char *const register_ir[] = {
+		"agg A0 size 32 align 64",
+		"declare func $g",
+		"func $f global () -> void {",
+		"  slot s0 size 32 align 16 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  call.void $g(blk A0 v1) msabi",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const register_expected[] = {
+		"0: JMP b1",
+		"1: LEA v0.8, [s0+0].8",
+		"1: LEA v1.8, [s1+0].8",
+		"1: ADD v1.8, $63",
+		"1: AND v1.8, $-64",
+		"1: MOV v2.8, [v0+0].8",
+		"1: MOV [v1+0].8, v2.8",
+		"1: MOV v2.8, [v0+8].8",
+		"1: MOV [v1+8].8, v2.8",
+		"1: MOV v2.8, [v0+16].8",
+		"1: MOV [v1+16].8, v2.8",
+		"1: MOV v2.8, [v0+24].8",
+		"1: MOV [v1+24].8, v2.8",
+		"1: LEA v3.8, [s1+0].8",
+		"1: ADD v3.8, $63",
+		"1: AND v3.8, $-64",
+		"1: MOV %rcx.8, v3.8",
+		"1: CALL $g call, {gp=1 sse=0 al=0 stack=32}",
+		"1: RET mask=0",
+		NULL
+	};
+	static const char *const stack_ir[] = {
+		"agg A0 size 32 align 64",
+		"declare func $g",
+		"func $f global () -> void {",
+		"  slot s0 size 32 align 16 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  call.void $g(i64 1, i64 2, i64 3, i64 4, blk A0 v1) msabi",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const stack_expected[] = {
+		"0: JMP b1",
+		"1: LEA v0.8, [s0+0].8",
+		"1: LEA v1.8, [s1+0].8",
+		"1: ADD v1.8, $63",
+		"1: AND v1.8, $-64",
+		"1: MOV v2.8, [v0+0].8",
+		"1: MOV [v1+0].8, v2.8",
+		"1: MOV v2.8, [v0+8].8",
+		"1: MOV [v1+8].8, v2.8",
+		"1: MOV v2.8, [v0+16].8",
+		"1: MOV [v1+16].8, v2.8",
+		"1: MOV v2.8, [v0+24].8",
+		"1: MOV [v1+24].8, v2.8",
+		"1: LEA v3.8, [s1+0].8",
+		"1: ADD v3.8, $63",
+		"1: AND v3.8, $-64",
+		"1: MOV [%rsp+32].8, v3.8",
+		"1: MOV %rcx.8, $1",
+		"1: MOV %rdx.8, $2",
+		"1: MOV %r8.8, $3",
+		"1: MOV %r9.8, $4",
+		"1: CALL $g call, {gp=15 sse=0 al=0 stack=48}",
+		"1: RET mask=0",
+		NULL
+	};
+	static const char *const aligned_ir[] = {
+		"agg A0 size 32 align 16",
+		"declare func $g",
+		"func $f global () -> void {",
+		"  slot s0 size 32 align 16 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  call.void $g(blk A0 v1) msabi",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const aligned_expected[] = {
+		"0: JMP b1",
+		"1: LEA v0.8, [s0+0].8",
+		"1: MOV v1.8, [v0+0].8",
+		"1: MOV [s1+0].8, v1.8",
+		"1: MOV v1.8, [v0+8].8",
+		"1: MOV [s1+8].8, v1.8",
+		"1: MOV v1.8, [v0+16].8",
+		"1: MOV [s1+16].8, v1.8",
+		"1: MOV v1.8, [v0+24].8",
+		"1: MOV [s1+24].8, v1.8",
+		"1: LEA %rcx.8, [s1+0].8",
+		"1: CALL $g call, {gp=1 sse=0 al=0 stack=32}",
+		"1: RET mask=0",
+		NULL
+	};
+	struct fixture fx;
+
+	/* The copy is aligned to 64, so its address is rounded up; rcx, or the first stack slot after the shadow area, gets the rounded address. */
+	expect_function("overaligned address in a register", register_ir, "f", -1, register_expected);
+	expect_function("overaligned address on the stack", stack_ir, "f", -1, stack_expected);
+
+	/* A copy aligned to 16 is addressed by a plain LEA, without rounding. */
+	expect_function("aligned to 16", aligned_ir, "f", -1, aligned_expected);
+
+	/* The copy slot is the size and the alignment less 16 bytes (32 + 64 - 16), and is itself aligned to 16. */
+	fixture_parse(&fx, register_ir);
+	if (fx.parsed)
+		fixture_lower(&fx, "f");
+
+	if (fx.lowered) {
+		CHECK_U64(cg_slot_count(&fx.func), 2);
+		CHECK_U64(cg_slot_at(&fx.func, 1)->size, 80);
+		CHECK_U64(cg_slot_at(&fx.func, 1)->align, 16);
+	}
+
+	fixture_close(&fx);
+
+	/* A copy aligned to 16 or less has the size of the aggregate. */
+	fixture_parse(&fx, aligned_ir);
+	if (fx.parsed)
+		fixture_lower(&fx, "f");
+
+	if (fx.lowered) {
+		CHECK_U64(cg_slot_count(&fx.func), 2);
+		CHECK_U64(cg_slot_at(&fx.func, 1)->size, 32);
+		CHECK_U64(cg_slot_at(&fx.func, 1)->align, 16);
+	}
+
+	fixture_close(&fx);
+}
+
 /* Checks lower param struct regs: an aggregate parameter in registers is stored into its slot, which is rounded up to eight bytes. */
 static void
 test_lower_param_struct_regs(void)
@@ -2061,6 +2201,56 @@ test_lower_param_struct_regs(void)
 
 	/* A seventh integer is on the stack at rbp + 16; a long double after it is 16-byte aligned, so at rbp + 32. */
 	expect_function("parameters on the stack", stack_ir, "f", -1, stack_expected);
+}
+
+/* Checks lower overaligned slot: a slot aligned to more than 16 has room to round its address up, and every use rounds it. */
+static void
+test_lower_overaligned_slot(void)
+{
+	static const char *const ir[] = {
+		"agg A0 size 8 align 32 leaves 0:i64",
+		"func $f global (blk A0 s0) -> i32 {",
+		"  slot s0 size 8 align 32 taken",
+		"  slot s1 size 64 align 64 taken",
+		"b0:",
+		"  v1 = slotaddr s1",
+		"  v2 = load.i32 [v1+4] align 4",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: LEA v2.8, [s0+0].8",
+		"0: ADD v2.8, $31",
+		"0: AND v2.8, $-32",
+		"0: MOV [v2+0].8, %rdi.8",
+		"0: JMP b1",
+		"1: LEA v0.8, [s1+0].8",
+		"1: ADD v0.8, $63",
+		"1: AND v0.8, $-64",
+		"1: MOV v1.4, [v0+4].4",
+		"1: MOV %rax.4, v1.4",
+		"1: RET mask=1",
+		NULL
+	};
+	struct fixture fx;
+
+	/* The parameter is rebuilt and the slot read at rounded addresses, never at a constant offset from rbp. */
+	expect_function("over-aligned slots", ir, "f", -1, expected);
+
+	/* Each slot keeps the frame's alignment and grows by its alignment less 16. */
+	fixture_parse(&fx, ir);
+	if (fx.parsed)
+		fixture_lower(&fx, "f");
+
+	if (fx.lowered) {
+		CHECK_U64(cg_slot_at(&fx.func, 0)->size, 24);
+		CHECK_U64(cg_slot_at(&fx.func, 0)->align, 16);
+		CHECK_U64(cg_slot_at(&fx.func, 1)->size, 112);
+		CHECK_U64(cg_slot_at(&fx.func, 1)->align, 16);
+	}
+
+	fixture_close(&fx);
 }
 
 /* Checks lower return struct memory: a result in memory is copied to the caller's buffer and its address returned in rax. */
@@ -4224,7 +4414,9 @@ main(void)
 	test_lower_call_narrow_ext();
 	test_lower_return_narrow_ext();
 	test_lower_call_struct_args();
+	test_lower_call_ms_overaligned();
 	test_lower_param_struct_regs();
+	test_lower_overaligned_slot();
 	test_lower_return_struct_memory();
 	test_lower_return_struct_regs();
 	test_lower_return_struct_long_double();

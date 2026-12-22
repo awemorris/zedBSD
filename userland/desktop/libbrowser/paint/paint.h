@@ -197,6 +197,21 @@ paint_item_texels(
 }
 
 /*
+ * A run of the items of a scene's list that leaves the clips and the
+ * groups as it found them, all of one pin: items first to end (not
+ * included), and the rows of the document its items can draw in (top to
+ * bottom, layout units at the scroll the list was painted at).  A run
+ * whose items may draw anywhere (reach 0) is never passed over.
+ */
+struct paint_span {
+	size_t first;
+	size_t end;
+	int64_t top;
+	int64_t bottom;
+	int reach;
+};
+
+/*
  * A display list: the items in painting order, the arena their glyphs
  * live in, the color under everything and the size of the document.
  */
@@ -217,6 +232,9 @@ struct paint_list {
 	/* How far the boxes that stay with the viewport move for another scroll, by the items' pin (in the arena; pins[0] is none; a drawing's resolved list has none: the scene's list is the one to read). */
 	const struct layout_pin *pins;
 	uint32_t pin_count;
+	/* The runs its items fall in, in order (in the arena, made with its scene; NULL: none, every item is walked). */
+	const struct paint_span *spans;
+	size_t span_count;
 };
 
 /* One frame's document painted into a list: kept as long as the list is. */
@@ -237,29 +255,50 @@ void paint_frame_release(struct paint_frame *frame);
  * records over pixels it holds; faces holds the font files of the text
  * system it was built with (face by face, NULL for a face not open), from
  * which a drawing thread opens faces of its own.  It is not changed once
- * made.  refs counts its holders and is changed atomically (it is let go
- * on the drawing thread too).
+ * made, but for its items, which go when no one draws or keeps it any
+ * longer while renewed scenes still share the rest.  refs counts its
+ * holders (users, and the renewed scenes that share it) and users those
+ * that draw or keep it (paint_scene_retain); both are changed atomically
+ * (it is let go on the drawing thread too).
  */
 struct paint_scene {
 	unsigned refs;
+	unsigned users;
 	struct paint_list list;
 	struct wb_vector holds;
 	struct text_bytes *faces[TEXT_FACES];
 	/* The scene a renewed one shares its arena, frames and pins with (held; NULL: none, the scene is made of a list). */
 	struct paint_scene *base;
-	/* The live image items (struct paint_scene_live), and whether the scene may be renewed (no frame of the page painted in, no video layer's hole). */
+	/*
+	 * The live image items, the canvases and videos the page draws again and the pictures still waiting for their
+	 * pixels (struct paint_scene_live: the items whose picture may still change, none when nothing can), and whether
+	 * the scene may be renewed (no frame of the page painted in, no video layer's hole).
+	 */
 	struct wb_vector live;
 	int renewable;
 	/* Whether a picture of the scene may be drawn again in part where only its live images changed (no video, no layer's hole), and whether it has backdrops (which read what is drawn around them). */
 	int partial;
 	int backdrops;
+	/* Whether its list has frame items (PAINT_FRAME) for a drawing to resolve. */
+	int framed;
+	/*
+	 * The records of the pictures that stopped waiting while the scene's list stood (struct paint_scene_picture *,
+	 * held, each with its pixels): the items of a renewed scene, and of the scenes renewed from it, point at them.
+	 */
+	struct wb_vector pictures;
 };
 
-/* A live image item of a scene: its index, and the record of the page it was copied from. */
+/*
+ * A live image item of a scene: its index, the record of the page it was copied from, whether it is a picture that
+ * waits for its pixels (the page puts them into the same record when they come; the scene renewed then takes them
+ * into a record of its pictures and leaves the item out of its live ones), and whether a change of its picture may
+ * show beyond its rectangle.
+ */
 struct paint_scene_live {
 	size_t index;
 	const struct img_bitmap *source;
-	/* Inside a group, whose filters or map may show a change of its picture beyond its rectangle. */
+	int pending;
+	/* Inside a group, whose filters or map may show a change of its picture beyond its rectangle, or not an image item (whose rectangle need not bound what its picture fills). */
 	int spread;
 };
 

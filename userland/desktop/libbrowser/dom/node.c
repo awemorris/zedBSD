@@ -158,6 +158,10 @@ dom_element_create(
 	/* Frees the folded copy. */
 	wb_units_release(&lower);
 
+	/* An SVG foreignObject is noted for the document (its svgs' boxes are looked into only then). */
+	if (ns == DOM_NS_SVG && element->tag == DOM_TAG_FOREIGNOBJECT)
+		document->svg_foreign_seen = 1;
+
 	/* An element that waits for a custom element definition is counted. */
 	dom_custom_count(element, document, 1);
 

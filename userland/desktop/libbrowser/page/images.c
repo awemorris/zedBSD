@@ -2223,6 +2223,7 @@ images_probe_size(
 	memset(&image->bitmap, 0, sizeof(image->bitmap));
 	image->bitmap.width = width;
 	image->bitmap.height = height;
+	image->bitmap.waiting = 1;
 	image->sized = 1;
 	return 1;
 }
@@ -2654,8 +2655,12 @@ page_image_marks_list(
  * its drawings, while an item of the display list not taken yet or of an
  * iframe's painted document draws it, and when it was looked up in the
  * layout under way.  A scene holds its own records and pixels, so one being
- * drawn needs none of them.  Not while a work is lent, a list is built or a
- * layout is verified: their boxes and items are not all the page's yet.
+ * drawn needs none of them; the page's thread renewing a scene reads the
+ * records of its live items again (paint_scene_renew), which a tree of the
+ * page points at (the renewal comes only while the layout the list was made
+ * of stands, and a picture waiting for its pixels is not an inline svg one).
+ * Not while a work is lent, a list is built or a layout is verified: their
+ * boxes and items are not all the page's yet.
  */
 void
 page_images_sweep(
@@ -2741,11 +2746,14 @@ page_images_sweep(
 
 /*
  * Takes a canvas's change (bind_host.canvas_changed; its context is the
- * page): a picture that came, went or changed size lays the page out
- * again (the box's image is another), one only drawn on paints it again.
+ * page): a picture that came, went or changed size lays the canvas's box
+ * out again (its image is another), one only drawn on paints it again.
  * A canvas of a document the page does not show, or one not in its
  * document (which has no box until it is put in, and that lays it out),
- * changes nothing.
+ * changes nothing; nor does a new picture lay out one of the page's own
+ * document that had no box in the last layout (not displayed): a layout
+ * that gives it one makes the box anew, which takes the picture it has
+ * then.
  */
 void
 page_canvas_changed(
@@ -2770,10 +2778,19 @@ page_canvas_changed(
 		return;
 	}
 
-	/* A bitmap that came or changed size: laid out again, as an image that arrived. */
+	/* A bitmap that came or changed size, of a canvas of the page's own document: its box alone is laid out again, when it had one. */
+	page->canvas_generation++;
+	if (element->node.document == page->document) {
+		if (page->laid_out && !page->laying_out && !page->gate_verifying && page->painting == 0 && !page_node_has_box(page, &element->node))
+			return;
+		page->images_generation++;
+		dom_note_change(&element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+		return;
+	}
+
+	/* One of a frame's document, whose boxes this page's layout is not made of: every box that shows an image, as for one that arrived. */
 	page->images_generation++;
 	page->images_whole_generation++;
-	page->canvas_generation++;
 	dom_note_change(&page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
 }
 
@@ -4322,7 +4339,10 @@ images_take_job(
 	if (job->error != 0) {
 		images_job_free(job);
 		if (sized) {
+			/* No pixels will come: a scene renewed of the list stops waiting for them. */
 			image->undecodable = 1;
+			image->bitmap.waiting = 0;
+			page->images_pixels_generation++;
 			return 0;
 		}
 		image->failed = 1;
