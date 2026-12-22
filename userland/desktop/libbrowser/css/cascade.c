@@ -3022,7 +3022,8 @@ css_style_makes_context(
 {
 	/* The effects that paint the box and its content as one. */
 	if (style->opacity < 1.0f || style->filter_count != 0 || style->backdrop_filter_count != 0 || style->clip_url != NULL ||
-	    style->clip_shape != NULL || style->transform_set || style->transform_own != 0 || style->isolation != 0 || style->mix_blend_mode != 0 || style->will_change_contains != 0)
+	    style->clip_shape != NULL || style->transform_set || style->transform_own != 0 || style->isolation != 0 || style->mix_blend_mode != 0 || style->will_change_contains != 0 ||
+	    style->mask_image != NULL || style->mask_gradient != NULL)
 		return 1;
 
 	/* Layout or paint containment. */

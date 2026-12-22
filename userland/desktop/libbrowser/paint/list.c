@@ -312,6 +312,10 @@ static void list_layer_groups(struct list_walk *walk, const struct layout_box *l
 static int list_filter_grouped(const struct layout_box *box);
 static int list_box_turns(const struct layout_box *box);
 static int list_effect_grouped(const struct layout_box *box);
+static int list_mask_grouped(const struct layout_box *box);
+static void list_group_mask(struct list_walk *walk, const struct layout_box *box, size_t at);
+static void list_mask_layer(const struct layout_box *box, struct css_background_layer *layer);
+static int list_mask_solid(const struct layout_box *box);
 static const struct layout_box *list_group_open(const struct list_walk *walk);
 static int list_paints_whole(const struct layout_box *box);
 static int list_box_grouped(const struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int part);
@@ -895,8 +899,8 @@ paint_dump(
 
 		/* A filtered group: its rectangle and the number of functions. */
 		if (item->kind == PAINT_GROUP) {
-			wb_buffer_printf(out, "group %.2f %.2f %.2f %.2f %d\n", (double)layout_to_px(item->x), (double)layout_to_px(item->y),
-			    (double)layout_to_px(item->width), (double)layout_to_px(item->height), item->filter_count);
+			wb_buffer_printf(out, "group %.2f %.2f %.2f %.2f %d%s\n", (double)layout_to_px(item->x), (double)layout_to_px(item->y),
+			    (double)layout_to_px(item->width), (double)layout_to_px(item->height), item->filter_count, item->masked ? " mask" : "");
 			continue;
 		}
 		if (item->kind == PAINT_GROUP_END) {
@@ -1599,7 +1603,11 @@ list_group_begin(
 	}
 	at = walk->list->items.count;
 	list_filter_items(walk, box, filters, count, PAINT_GROUP);
-	if (walk->error != 0 || walk->list->items.count == at || !list_box_turns(box))
+	if (walk->error != 0 || walk->list->items.count == at)
+		return;
+	if (list_mask_grouped(box))
+		list_group_mask(walk, box, at);
+	if (walk->error != 0 || !list_box_turns(box))
 		return;
 
 	/* The map of the box's transform. */
@@ -1760,7 +1768,63 @@ list_group_open(const struct list_walk *walk)
 static int
 list_effect_grouped(const struct layout_box *box)
 {
-	return list_filter_grouped(box) || list_box_turns(box);
+	return list_filter_grouped(box) || list_box_turns(box) || list_mask_grouped(box);
+}
+
+static int
+list_mask_grouped(const struct layout_box *box)
+{
+	if (box->style->mask_image == NULL && box->style->mask_gradient == NULL)
+		return 0;
+	return box->parent != NULL && !list_mask_solid(box);
+}
+
+static void
+list_group_mask(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	size_t at)
+{
+	struct css_background_layer layer;
+	struct list_area area;
+	struct paint_item *item;
+	const struct layout_box *fill_owner;
+	size_t first;
+	size_t index;
+
+	item = wb_vector_at(&walk->list->items, at);
+	item->masked = 1;
+	first = walk->list->items.count;
+	if (box->style->mask_gradient == NULL && box->mask == NULL)
+		return;
+	list_mask_layer(box, &layer);
+	area.x = box->x;
+	area.y = box->y;
+	area.width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+	area.height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+
+	/* An inline box's mask covers the union of its spans. */
+	if (box->kind == LAYOUT_INLINE) {
+		const struct layout_box *block;
+		struct layout_box placed;
+
+		for (block = box->parent; block != NULL && block->kind == LAYOUT_INLINE; block = block->parent)
+			;
+		if (block == NULL || !layout_inline_border_union(block, box, &placed))
+			return;
+		area.x = placed.x;
+		area.y = placed.y;
+		area.width = placed.border[CSS_LEFT] + placed.padding[CSS_LEFT] + placed.width + placed.padding[CSS_RIGHT] + placed.border[CSS_RIGHT];
+		area.height = placed.border[CSS_TOP] + placed.padding[CSS_TOP] + placed.height + placed.padding[CSS_BOTTOM] + placed.border[CSS_BOTTOM];
+	}
+	fill_owner = walk->fill_owner;
+	walk->fill_owner = NULL;
+	list_background_layer(walk, box, &layer, box->style->mask_gradient != NULL ? NULL : box->mask, &area, &area, NULL, 0xffffffffU);
+	walk->fill_owner = fill_owner;
+	for (index = first; index < walk->list->items.count; index++) {
+		item = wb_vector_at(&walk->list->items, index);
+		item->masking = 1;
+	}
 }
 
 /* Tells whether a block's background and content are painted together (an effect over them all), not split around the floats. */
@@ -1768,7 +1832,7 @@ static int
 list_paints_whole(const struct layout_box *box)
 {
 	return box->style->opacity < 1.0f || box->style->filter_count != 0 || box->style->backdrop_filter_count != 0 ||
-	    list_box_turns(box);
+	    list_box_turns(box) || list_mask_grouped(box);
 }
 
 /* Opens the filter groups a layer is painted in: those of the boxes that are not its ancestors end first, then each filtered ancestor (or the layer itself) whose group is not open is opened, the outermost first.  A group in the flow ended with its box's painting, so a filtered box around a layer is opened again for it. */
@@ -7024,6 +7088,25 @@ list_mask_solid(
 	return 1;
 }
 
+/* Fills in the first layer of a box's mask: sized, placed and repeated as a background layer is. */
+static void
+list_mask_layer(
+	const struct layout_box *box,
+	struct css_background_layer *layer)
+{
+	memset(layer, 0, sizeof(*layer));
+	layer->image = box->style->mask_image;
+	layer->density = box->style->mask_density;
+	layer->gradient = box->style->mask_gradient;
+	layer->repeat = box->style->mask_repeat;
+	layer->attachment = CSS_BACKGROUND_SCROLL;
+	layer->position[0] = box->style->mask_position[0];
+	layer->position[1] = box->style->mask_position[1];
+	layer->size_keyword = box->style->mask_size_keyword;
+	layer->size[0] = box->style->mask_size[0];
+	layer->size[1] = box->style->mask_size[1];
+}
+
 /*
  * Paints a box's background color through its mask: the mask's first layer is sized, placed and repeated in the
  * border box as a background layer is, and each tile covers the color by its texels' alpha.  A mask image that is
@@ -7044,17 +7127,7 @@ list_mask(
 		return;
 
 	/* The mask's layer, with the border box as its area. */
-	memset(&layer, 0, sizeof(layer));
-	layer.image = box->style->mask_image;
-	layer.density = box->style->mask_density;
-	layer.gradient = box->style->mask_gradient;
-	layer.repeat = box->style->mask_repeat;
-	layer.attachment = CSS_BACKGROUND_SCROLL;
-	layer.position[0] = box->style->mask_position[0];
-	layer.position[1] = box->style->mask_position[1];
-	layer.size_keyword = box->style->mask_size_keyword;
-	layer.size[0] = box->style->mask_size[0];
-	layer.size[1] = box->style->mask_size[1];
+	list_mask_layer(box, &layer);
 	area.x = box->x;
 	area.y = box->y;
 	area.width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
@@ -7803,8 +7876,8 @@ list_fade(
 		/* A frame's videos are drawn by the page too when it is faded (its own items keep their alpha). */
 		if (item->kind == PAINT_FRAME)
 			item->layer_ok = 0;
-		if (item->kind != PAINT_RECT && item->kind != PAINT_TEXT && item->kind != PAINT_BACKDROP &&
-		    item->kind != PAINT_IMAGE && item->kind != PAINT_VIDEO)
+		if (item->masking || (item->kind != PAINT_RECT && item->kind != PAINT_TEXT && item->kind != PAINT_BACKDROP &&
+		    item->kind != PAINT_IMAGE && item->kind != PAINT_VIDEO))
 			continue;
 		alpha = (uint32_t)((float)(item->color >> 24) * opacity + 0.5f);
 		item->color = (item->color & 0x00ffffffU) | (alpha << 24);

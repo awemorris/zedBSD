@@ -150,6 +150,10 @@ struct paint_item {
 	uint8_t tint;
 	/* An image item scaled by the texel nearest each pixel's centre (image-rendering: pixelated or crisp-edges), not mixed from the four around it. */
 	uint8_t nearest;
+	/* An item of the mask of the group it is in (the run right after the group's PAINT_GROUP): its alpha covers what the group draws. */
+	uint8_t masking;
+	/* A group that is masked by the run of masking items right after it (none: it shows nothing). */
+	uint8_t masked;
 	/* An image item showing the picture of a canvas or a video, which the page draws again while the list stands (paint_scene_renew takes its pixels as they are then). */
 	uint8_t live;
 	/* A clockwise vertical item's (1) distance from its baseline x to the middle of its em box, where its upright glyphs stand. */
