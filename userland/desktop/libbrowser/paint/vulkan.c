@@ -232,7 +232,7 @@ static int gpu_atlas_empty(const struct paint_gpu *gpu);
 static void gpu_color(uint32_t color, float *out);
 static void gpu_round(struct gpu_instance *instance, const struct paint_clip *clip);
 static void gpu_record(struct paint_gpu *gpu, VkCommandBuffer commands, VkFramebuffer framebuffer, VkExtent2D extent, uint32_t canvas);
-static void gpu_barriers_done(struct paint_gpu *gpu, int submitted);
+static VkResult gpu_settle(struct paint_gpu *gpu);
 static VkResult gpu_submit_commands(VkDevice device, VkQueue queue, VkCommandBuffer command, VkFence fence, VkSemaphore wait, VkSemaphore signal, int *submitted, const char **operation);
 static VkResult offscreen_device(struct paint_offscreen *offscreen);
 static VkResult offscreen_image(struct paint_offscreen *offscreen);
@@ -398,9 +398,6 @@ gpu_prepare(
 	int grown;
 	VkResult error;
 
-	/* A frame recorded and never reported on was not submitted: its barriers are recorded again. */
-	gpu_barriers_done(gpu, 0);
-
 	/* The last frame has finished: the pictures over the budget go, and the new frame is counted. */
 	layer_frame_end(gpu);
 	layer_frame_begin(gpu);
@@ -470,23 +467,90 @@ gpu_prepare(
 	if (error != VK_SUCCESS)
 		return error;
 
+	/* The images made for the frame leave their first layout. */
+	error = gpu_settle(gpu);
+	if (error != VK_SUCCESS)
+		return error;
+
 	/* Succeeded: the frame can be recorded. */
 	return VK_SUCCESS;
 }
 
-/* Settles the barriers of the atlas and the textures the frame recorded last (paint_gpu_frame_done). */
-static void
-gpu_barriers_done(
-	struct paint_gpu *gpu,
-	int submitted)
+/*
+ * Moves the atlas and the textures that were made since the last frame out of the layout they were
+ * made in (the host wrote them in it; the transition keeps what was written), in one submission that
+ * it waits for, so no frame's record depends on a report of whether it was submitted.
+ */
+static VkResult
+gpu_settle(
+	struct paint_gpu *gpu)
 {
-	/* The atlas left its first layout when the frame that took it out was submitted. */
-	if (gpu->atlas_sent && submitted)
-		gpu->atlas_ready = 1;
-	gpu->atlas_sent = 0;
+	VkImageMemoryBarrier barriers[TEXTURE_BARRIERS];
+	VkImage images[PAINT_GPU_TEXTURES_MAX + 1U];
+	VkCommandBufferBeginInfo begin;
+	VkResult error;
+	size_t first;
+	size_t count;
+	size_t group;
+	size_t index;
+	int submitted;
 
-	/* The same for the textures. */
-	texture_frame_done(gpu, submitted);
+	/* The images that are still in their first layout. */
+	count = 0;
+	if (gpu->atlas_fresh && gpu->atlas != VK_NULL_HANDLE)
+		images[count++] = gpu->atlas;
+	count += texture_fresh(gpu, images + count, PAINT_GPU_TEXTURES_MAX);
+	if (count == 0)
+		return VK_SUCCESS;
+
+	/* The renderer's own command buffer, started over. */
+	gpu->operation = "vkResetCommandBuffer";
+	error = vkResetCommandBuffer(gpu->command, 0U);
+	if (error != VK_SUCCESS)
+		return error;
+	memset(&begin, 0, sizeof(begin));
+	begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+	begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+	gpu->operation = "vkBeginCommandBuffer";
+	error = vkBeginCommandBuffer(gpu->command, &begin);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* A barrier for each image, in groups. */
+	for (first = 0; first < count; first += TEXTURE_BARRIERS) {
+		group = count - first;
+		if (group > TEXTURE_BARRIERS)
+			group = TEXTURE_BARRIERS;
+		for (index = 0; index < group; index++) {
+			memset(&barriers[index], 0, sizeof(barriers[index]));
+			barriers[index].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+			barriers[index].srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
+			barriers[index].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+			barriers[index].oldLayout = VK_IMAGE_LAYOUT_PREINITIALIZED;
+			barriers[index].newLayout = VK_IMAGE_LAYOUT_GENERAL;
+			barriers[index].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			barriers[index].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			barriers[index].image = images[first + index];
+			barriers[index].subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+			barriers[index].subresourceRange.levelCount = 1U;
+			barriers[index].subresourceRange.layerCount = 1U;
+		}
+		vkCmdPipelineBarrier(gpu->command, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0U, 0U, NULL, 0U, NULL, (uint32_t)group, barriers);
+	}
+	gpu->operation = "vkEndCommandBuffer";
+	error = vkEndCommandBuffer(gpu->command);
+	if (error != VK_SUCCESS)
+		return error;
+
+	/* Submits it and waits for it. */
+	error = gpu_submit_commands(gpu->device, gpu->queue, gpu->command, gpu->fence, VK_NULL_HANDLE, VK_NULL_HANDLE, &submitted, &gpu->operation);
+
+	/* A submitted transition ran in the order of the submissions, even when the wait failed. */
+	if (submitted) {
+		gpu->atlas_fresh = 0;
+		texture_settled(gpu);
+	}
+	return error;
 }
 
 /*
@@ -599,18 +663,15 @@ paint_gpu_forget_glyphs(
 
 /*
  * Tells the renderer how the frame it staged last ended: submitted (1), the
- * images its barriers took out of their first layout are in the general one and
- * the pictures of groups it drew are kept; not submitted (0: the frame failed or
- * was not drawn), the barriers are recorded again and the pictures hold
- * nothing.  A caller that does not know (PAINT_GPU_UNREPORTED) is taken to
- * have submitted the barriers but not to have drawn the pictures.
+ * pictures of groups it drew are kept; not submitted (0: the frame failed or
+ * was not drawn), the pictures hold nothing.  A caller that does not know
+ * (PAINT_GPU_UNREPORTED) is taken not to have drawn the pictures.
  */
 void
 paint_gpu_frame_done(
 	struct paint_gpu *gpu,
 	int submitted)
 {
-	gpu_barriers_done(gpu, submitted != 0);
 	layer_frame_done(gpu, submitted > 0);
 }
 
@@ -1225,8 +1286,7 @@ gpu_atlas(
 	vkGetImageSubresourceLayout(gpu->device, gpu->atlas, &subresource, &layout);
 	gpu->atlas_map = (unsigned char *)map + layout.offset;
 	gpu->atlas_pitch = (size_t)layout.rowPitch;
-	gpu->atlas_ready = 0;
-	gpu->atlas_sent = 0;
+	gpu->atlas_fresh = 1;
 	gpu->atlas_size = size;
 
 	/* Clears it: no glyph is placed yet. */
@@ -1283,8 +1343,7 @@ gpu_atlas_free(
 	gpu->atlas_memory = VK_NULL_HANDLE;
 	gpu->atlas_memory_bytes = 0;
 	gpu->atlas_map = NULL;
-	gpu->atlas_ready = 0;
-	gpu->atlas_sent = 0;
+	gpu->atlas_fresh = 0;
 }
 
 /*
@@ -3897,14 +3956,12 @@ gpu_record(
 	size_t index;
 	size_t job;
 
-	/* The host's writes to the atlas before the shader reads it (the first frame also leaves the preinitialized layout). */
+	/* The host's writes to the atlas before the shader reads it. */
 	memset(&barrier, 0, sizeof(barrier));
 	barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
 	barrier.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
 	barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
 	barrier.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-	if (!gpu->atlas_ready)
-		barrier.oldLayout = VK_IMAGE_LAYOUT_PREINITIALIZED;
 	barrier.newLayout = VK_IMAGE_LAYOUT_GENERAL;
 	barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 	barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -3913,7 +3970,6 @@ gpu_record(
 	barrier.subresourceRange.levelCount = 1U;
 	barrier.subresourceRange.layerCount = 1U;
 	vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0U, 0U, NULL, 0U, NULL, 1U, &barrier);
-	gpu->atlas_sent = !gpu->atlas_ready;
 
 	/* The same for the textures of large images, which the pictures of groups read too. */
 	texture_record(gpu, commands);

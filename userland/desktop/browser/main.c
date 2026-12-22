@@ -1122,6 +1122,7 @@ main_draw_gpu_frame(
 	if (error == 0 && result != VK_SUCCESS)
 		error = EIO;
 	if (error != 0) {
+		browser_view_submitted(view, 0);
 		vkDestroyCommandPool(gpu->device, pool, NULL);
 		return error;
 	}

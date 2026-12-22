@@ -48,9 +48,9 @@
  * (rounded up), and its Vulkan objects.  map
  * is where the first row is and pitch the bytes between rows.  used is the
  * frame it was last drawn in and stamp the time of that, in microseconds.
- * ready says it left its first layout, written that the host wrote it since
- * the last barrier, sent that such a barrier is in a frame not yet known to
- * have been submitted, and live that its objects were all made.
+ * fresh says it is still in the layout it was made in (texture_fresh lists
+ * such textures, texture_settled tells they left it), written that the host
+ * wrote it since the last barrier, and live that its objects were all made.
  */
 struct paint_gpu_texture {
 	uint64_t serial;
@@ -66,9 +66,8 @@ struct paint_gpu_texture {
 	size_t pitch;
 	uint64_t used;
 	int64_t stamp;
-	int ready;
+	int fresh;
 	int written;
-	int sent;
 	int live;
 };
 
@@ -95,7 +94,8 @@ int texture_wanted(const struct paint_gpu *gpu, const struct img_bitmap *image);
 int texture_take(struct paint_gpu *gpu, const struct img_bitmap *image, size_t *index);
 void texture_frame_begin(struct paint_gpu *gpu);
 void texture_record(struct paint_gpu *gpu, VkCommandBuffer commands);
-void texture_frame_done(struct paint_gpu *gpu, int submitted);
+size_t texture_fresh(const struct paint_gpu *gpu, VkImage *images, size_t room);
+void texture_settled(struct paint_gpu *gpu);
 VkDescriptorSet texture_set(const struct paint_gpu *gpu, size_t index);
 void texture_size(const struct paint_gpu *gpu, size_t index, uint32_t *width, uint32_t *height);
 

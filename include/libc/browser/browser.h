@@ -703,7 +703,10 @@ struct browser_callbacks {
 /*
  * The program's GPU a view draws with: its instance, its device and a
  * queue family of the device that draws (the view submits on queue 0 of it
- * when it draws by itself).
+ * when it draws by itself).  Whichever way it draws, it also submits on that
+ * queue, from the thread that draws, and waits for it, to make the images it
+ * made for the frame usable: the program uses queue 0 from no other thread
+ * meanwhile.
  */
 struct browser_gpu {
 	VkInstance instance;
