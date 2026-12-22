@@ -52,6 +52,7 @@ static int change_svg_named(const struct dom_node *node);
 static int change_has_svg_id(const struct dom_node *node, unsigned depth);
 static int change_in_svg(const struct dom_node *node);
 static struct dom_node *change_svg_picture(struct dom_node *node);
+static int change_svg_sized_by(const struct vm_string *name);
 static int change_is_inert(const struct dom_node *parent, const struct dom_node *child);
 static int change_has_svg(const struct dom_node *node, unsigned depth);
 static void change_clear_subtree(struct dom_node *root);
@@ -387,8 +388,15 @@ change_note(
 		/* The layout bit: a state, an attribute the box is made of, or any change when no engine tells what is read. */
 		if (kind == DOM_CHANGE_STATE || document->change_scope == NULL || node->type != DOM_ELEMENT || (scope & DOM_RESTYLE_LAYOUT) != 0U)
 			bits |= DOM_CHANGED_LAYOUT;
-		else if (ns < 0 || attribute == NULL || change_attribute_direct((const struct dom_element *)node, ns, attribute))
-			bits |= DOM_CHANGED_LAYOUT;
+		else if (ns < 0 || attribute == NULL || change_attribute_direct((const struct dom_element *)node, ns, attribute)) {
+			/* An attribute of an inline svg itself that its box is not sized by: it changes the picture, or the style (which tells then whether a new layout is needed). */
+			picture = change_svg_picture(node);
+			if (kind == DOM_CHANGE_ATTRIBUTE && picture == node && ns == DOM_NS_NONE && attribute != NULL && !change_svg_sized_by(attribute) &&
+			    !change_name_is(attribute, "slot"))
+				change_mark(node, DOM_CHANGED_PAINT);
+			else
+				bits |= DOM_CHANGED_LAYOUT;
+		}
 
 		/* An attribute of an element drawn in an inline svg's picture (it has no box of its own): the svg's box draws it again. */
 		if (kind == DOM_CHANGE_ATTRIBUTE && (bits & DOM_CHANGED_LAYOUT) != 0U) {
@@ -996,6 +1004,18 @@ change_svg_picture(
 	if (outermost == NULL || ((const struct dom_element *)outermost)->tag != DOM_TAG_SVG)
 		return NULL;
 	return outermost;
+}
+
+/*
+ * Tells whether an attribute of an inline svg is one its box is sized by: its width and height (the style has them too, as
+ * presentation attributes) and its viewBox (the natural ratio).  Any other attribute of it changes only its picture, or its
+ * style (which tells then whether a new layout is needed).
+ */
+static int
+change_svg_sized_by(
+	const struct vm_string *name)
+{
+	return change_name_is(name, "width") || change_name_is(name, "height") || change_name_is(name, "viewbox");
 }
 
 /* Tells whether a subtree (and the shadow trees in it) has an SVG element; too deep a tree says yes. */

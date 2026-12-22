@@ -3043,6 +3043,8 @@ layout_box_paint_same(
 	with = other->style;
 	if (style->background_color != with->background_color || style->outline_color != with->outline_color || style->opacity != with->opacity)
 		return 0;
+	if (style->color != with->color || style->paint_color != with->paint_color)
+		return 0;
 	if (memcmp(style->border_color, with->border_color, sizeof(style->border_color)) != 0)
 		return 0;
 
@@ -3115,6 +3117,11 @@ box_patch_colors(
 	style->text_stroke_set = from->text_stroke_set;
 	memcpy(style->text_shadows, from->text_shadows, sizeof(style->text_shadows));
 	style->text_shadow_count = from->text_shadow_count;
+
+	/* The color, and what an inline svg's picture is drawn of. */
+	style->color = from->color;
+	style->paint_color = from->paint_color;
+	css_style_svg_paint_take(style, from);
 
 	/* No shadow. */
 	if (from->shadows == NULL || from->shadow_count <= 0) {
