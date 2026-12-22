@@ -3743,12 +3743,13 @@ box_patch_colors(
 	struct css_style *style;
 	struct css_shadow *shadows;
 
-	/* The colors and the opacity. */
+	/* The colors, the opacity, and whether it is shown (an <img>'s alone changes: page_paint_patch_walk). */
 	style = box->own_style;
 	style->background_color = from->background_color;
 	memcpy(style->border_color, from->border_color, sizeof(style->border_color));
 	style->outline_color = from->outline_color;
 	style->opacity = from->opacity;
+	style->visibility = from->visibility;
 
 	/* The place and size of the background, and the place of the content. */
 	memcpy(style->background_position, from->background_position, sizeof(style->background_position));
