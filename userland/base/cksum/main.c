@@ -8,7 +8,8 @@
 /*
  * Writes file checksums and sizes (POSIX XCU cksum).
  *
- *	cksum [file...]
+ *	cksum [-a crc|sha256] [-c] [file...]
+ *	sha256sum [-c] [file...]
  *
  * For each file (standard input for - or none) the CRC of POSIX XCU cksum
  * is written with the number of bytes and the name: the 32-bit CRC with
@@ -20,6 +21,12 @@
  * digest in hexadecimal, two spaces and the name, with a backslash before
  * the digest and escapes in the name when the name holds a newline or a
  * backslash.  -a crc is the default.
+ *
+ * Started by the name sha256sum the program takes -a sha256 as its default
+ * and no -a.  With -c (only for sha256) each file operand is a list of
+ * such lines: the files they name are hashed again and the result of each
+ * is written as "name: OK" or "name: FAILED", the same as the GNU
+ * sha256sum writes.
  */
 
 #include "userland/base/common/sha256.h"
@@ -29,6 +36,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
 #include <unistd.h>
 
 /* The size of the buffer the files are read through. */
@@ -36,6 +44,17 @@
 
 /* The CRC polynomial of POSIX cksum. */
 #define CKSUM_POLYNOMIAL 0x04c11db7UL
+
+/* The length of a SHA-256 digest in bytes and in hexadecimal digits. */
+#define CKSUM_DIGEST_BYTES 32
+#define CKSUM_DIGEST_DIGITS 64
+
+/* What one line of a list under -c came to. */
+#define CHECK_SKIPPED 0
+#define CHECK_BAD 1
+#define CHECK_OK 2
+#define CHECK_MISMATCH 3
+#define CHECK_UNREADABLE 4
 
 /*
  * The CRC of each byte value, for a byte at a time.
@@ -45,17 +64,56 @@
 static unsigned long cksum_table[256];
 
 /*
- * Whether -a sha256 was given.
+ * The name the program was started by, for its messages.
+ *
+ * It is set at the start of main and only read after.
+ */
+static const char *program = "cksum";
+
+/*
+ * Whether the program was started by the name sha256sum.
+ *
+ * It is set at the start of main and only read after.
+ */
+static int program_is_sha256sum;
+
+/*
+ * Whether -a sha256 was given, or the program is sha256sum.
  *
  * It is set while the options are read and only read after.
  */
 static int cksum_sha256;
+
+/*
+ * Whether -c was given.
+ *
+ * It is set while the options are read and only read after.
+ */
+static int cksum_check;
+
+/*
+ * What the lists of -c came to, over all the lists.
+ *
+ * They are counted while the lists are read and written about at the end.
+ */
+static unsigned long check_bad_lines;
+static unsigned long check_unreadable;
+static unsigned long check_mismatched;
 
 static int read_options(int argc, char **argv);
 static void fill_table(void);
 static int sum_operand(const char *path);
 static int sum_crc(int input, const char *name);
 static int sum_sha256(int input, const char *name);
+static int digest_sha256(int input, const char *name, uint8_t digest[CKSUM_DIGEST_BYTES]);
+static int name_needs_escape(const char *name);
+static void write_name(const char *name);
+static int check_list(const char *path);
+static int check_line(char *line);
+static int unescape_name(char *name);
+static int hex_value(int digit);
+static void report_check_warnings(void);
+static void write_warning(unsigned long count, const char *one, const char *many);
 static int read_chunk(int input, unsigned char *buffer, size_t size, size_t *got);
 static void usage(void);
 
@@ -67,97 +125,130 @@ main(
 	int argc,
 	char **argv)
 {
+	const char *slash;
 	int first;
 	int index;
 	int failed;
 	int status;
 
-	/* Reads -a; the files follow. */
+	/* The name the program was started by; sha256sum is cksum -a sha256. */
+	if (argc > 0 && argv[0] != NULL) {
+		slash = strrchr(argv[0], '/');
+		if (slash != NULL)
+			program = slash + 1;
+		else
+			program = argv[0];
+	}
+	status = strcmp(program, "sha256sum");
+	if (status == 0)
+		program_is_sha256sum = 1;
+
+	/* Reads the options; the files follow. */
 	first = read_options(argc, argv);
 	fill_table();
 
-	/* Standard input without files, with no name. */
+	/* A list to check: each file is a list, standard input without files. */
 	failed = 0;
-	if (first >= argc) {
+	if (cksum_check) {
+		if (first >= argc) {
+			status = check_list("-");
+			if (status != 0)
+				failed = 1;
+		}
+		for (index = first; index < argc; index++) {
+			status = check_list(argv[index]);
+			if (status != 0)
+				failed = 1;
+		}
+
+		/* The lists that could not be checked all the way are told of. */
+		report_check_warnings();
+		if (check_unreadable != 0 || check_mismatched != 0)
+			failed = 1;
+	} else if (first >= argc) {
+		/* Standard input without files, with no name for a CRC. */
 		if (cksum_sha256)
 			status = sum_sha256(STDIN_FILENO, "-");
 		else
 			status = sum_crc(STDIN_FILENO, NULL);
 		if (status != 0)
 			failed = 1;
-	}
-
-	/* Each file; a failure is remembered and the rest go on. */
-	for (index = first; index < argc; index++) {
-		status = sum_operand(argv[index]);
-		if (status != 0)
-			failed = 1;
+	} else {
+		/* Each file; a failure is remembered and the rest go on. */
+		for (index = first; index < argc; index++) {
+			status = sum_operand(argv[index]);
+			if (status != 0)
+				failed = 1;
+		}
 	}
 
 	/* A failed write is an error too. */
 	fflush(stdout);
 	status = ferror(stdout);
 	if (status != 0) {
-		fprintf(stderr, "cksum: write error\n");
+		fprintf(stderr, "%s: write error\n", program);
 		return 1;
 	}
 
-	/* Reports whether any file could not be read. */
+	/* Reports whether any file could not be read or did not match. */
 	if (failed)
 		return 1;
 
-	/* Succeeded: every file was summed. */
+	/* Succeeded: every file was summed or checked. */
 	return 0;
 }
 
-/* Reads -a crc|sha256 and -- and returns the index of the first file. */
+/* Reads -a crc|sha256, -c and -- and returns the index of the first file. */
 static int
 read_options(
 	int argc,
 	char **argv)
 {
-	int index;
+	const char *optstring;
+	int option;
 	int compare;
 
-	/* -a names the algorithm. */
-	index = 1;
+	/* sha256sum takes only -c; cksum takes -a as well. */
 	cksum_sha256 = 0;
-	if (index < argc) {
-		compare = strcmp(argv[index], "-a");
-		if (compare == 0) {
-			if (index + 1 >= argc)
-				usage();
-			compare = strcmp(argv[index + 1], "sha256");
+	cksum_check = 0;
+	optstring = "a:c";
+	if (program_is_sha256sum) {
+		optstring = "c";
+		cksum_sha256 = 1;
+	}
+
+	/* -a names the algorithm, -c checks lists. */
+	for (;;) {
+		option = getopt(argc, argv, optstring);
+		if (option == -1)
+			break;
+		if (option == 'c') {
+			cksum_check = 1;
+		} else if (option == 'a') {
+			compare = strcmp(optarg, "sha256");
 			if (compare == 0) {
 				cksum_sha256 = 1;
 			} else {
-				compare = strcmp(argv[index + 1], "crc");
+				compare = strcmp(optarg, "crc");
 				if (compare != 0) {
-					fprintf(stderr, "cksum: unsupported algorithm: '%s'\n", argv[index + 1]);
+					fprintf(stderr, "%s: unsupported algorithm: '%s'\n", program, optarg);
 					exit(1);
 				}
+				cksum_sha256 = 0;
 			}
-
-			/* The algorithm is read. */
-			index += 2;
+		} else {
+			usage();
 		}
 	}
 
-	/* -- ends the options. */
-	if (index < argc) {
-		compare = strcmp(argv[index], "--");
-		if (compare == 0)
-			index++;
-	}
-
-	/* An option that is not known is an error. */
-	if (index < argc && argv[index][0] == '-' && argv[index][1] != '\0') {
-		fprintf(stderr, "cksum: unknown option '%s'\n", argv[index]);
-		usage();
+	/* A list holds SHA-256 digests only. */
+	if (cksum_check && !cksum_sha256) {
+		fprintf(stderr, "%s: -c needs -a sha256\n", program);
+		exit(1);
 	}
 
 	/* Reports where the files start. */
-	return index;
+	return optind;
 }
 
 /* Fills the table of the CRC of each byte value. */
@@ -198,7 +289,7 @@ sum_operand(
 	if (compare != 0) {
 		descriptor = open(path, O_RDONLY);
 		if (descriptor < 0) {
-			fprintf(stderr, "cksum: %s: %s\n", path, strerror(errno));
+			fprintf(stderr, "%s: %s: %s\n", program, path, strerror(errno));
 			return -1;
 		}
 	}
@@ -243,7 +334,7 @@ sum_crc(
 	for (;;) {
 		status = read_chunk(input, buffer, sizeof(buffer), &got);
 		if (status != 0) {
-			fprintf(stderr, "cksum: %s: %s\n", shown, strerror(errno));
+			fprintf(stderr, "%s: %s: %s\n", program, shown, strerror(errno));
 			return -1;
 		}
 
@@ -274,23 +365,51 @@ sum_sha256(
 	int input,
 	const char *name)
 {
-	static unsigned char buffer[CKSUM_BUFFER_SIZE];
-	struct command_sha256_context context;
-	uint8_t digest[32];
-	const char *cursor;
-	const char *newline;
-	const char *backslash;
-	size_t got;
+	uint8_t digest[CKSUM_DIGEST_BYTES];
 	size_t index;
 	int status;
-	int escape;
+
+	/* Hashes the bytes. */
+	status = digest_sha256(input, name, digest);
+	if (status != 0)
+		return -1;
+
+	/* A name with a newline or a backslash is escaped, marked by a backslash. */
+	status = name_needs_escape(name);
+	if (status)
+		putchar('\\');
+
+	/* The digest, two spaces and the name. */
+	for (index = 0; index < sizeof(digest); index++)
+		printf("%02x", (unsigned)digest[index]);
+	fputs("  ", stdout);
+	write_name(name);
+
+	/* Ends the line. */
+	putchar('\n');
+
+	/* Succeeded: the digest was written. */
+	return 0;
+}
+
+/* Hashes the bytes of one input and keeps the digest; reports a read error. */
+static int
+digest_sha256(
+	int input,
+	const char *name,
+	uint8_t digest[CKSUM_DIGEST_BYTES])
+{
+	static unsigned char buffer[CKSUM_BUFFER_SIZE];
+	struct command_sha256_context context;
+	size_t got;
+	int status;
 
 	/* Hashes the bytes. */
 	command_sha256_init(&context);
 	for (;;) {
 		status = read_chunk(input, buffer, sizeof(buffer), &got);
 		if (status != 0) {
-			fprintf(stderr, "cksum: %s: %s\n", name, strerror(errno));
+			fprintf(stderr, "%s: %s: %s\n", program, name, strerror(errno));
 			return -1;
 		}
 
@@ -299,7 +418,7 @@ sum_sha256(
 			break;
 		status = command_sha256_update(&context, buffer, got);
 		if (status != 0) {
-			fprintf(stderr, "cksum: %s: %s\n", name, strerror(status));
+			fprintf(stderr, "%s: %s: %s\n", program, name, strerror(status));
 			return -1;
 		}
 	}
@@ -307,19 +426,38 @@ sum_sha256(
 	/* Finishes the digest. */
 	command_sha256_final(&context, digest);
 
-	/* A name with a newline or a backslash is escaped, marked by a backslash. */
-	escape = 0;
-	newline = strchr(name, '\n');
-	backslash = strchr(name, '\\');
-	if (newline != NULL || backslash != NULL)
-		escape = 1;
-	if (escape)
-		putchar('\\');
+	/* Succeeded: the digest is kept. */
+	return 0;
+}
 
-	/* The digest, two spaces and the name. */
-	for (index = 0; index < sizeof(digest); index++)
-		printf("%02x", (unsigned)digest[index]);
-	fputs("  ", stdout);
+/* Tells whether a name holds a newline or a backslash, which are escaped. */
+static int
+name_needs_escape(
+	const char *name)
+{
+	const char *newline;
+	const char *backslash;
+
+	/* Either of the two marks the name. */
+	newline = strchr(name, '\n');
+	if (newline != NULL)
+		return 1;
+	backslash = strchr(name, '\\');
+	if (backslash != NULL)
+		return 1;
+
+	/* Neither: the name is written as it is. */
+	return 0;
+}
+
+/* Writes a name, a newline as \n and a backslash as \\. */
+static void
+write_name(
+	const char *name)
+{
+	const char *cursor;
+
+	/* Escapes the two bytes the digest line would be taken wrongly by. */
 	for (cursor = name; *cursor != '\0'; cursor++) {
 		if (*cursor == '\n')
 			fputs("\\n", stdout);
@@ -328,12 +466,268 @@ sum_sha256(
 		else
 			putchar(*cursor);
 	}
+}
 
-	/* Ends the line. */
-	putchar('\n');
+/*
+ * Checks the files a list names; - is standard input.
+ *
+ * Returns 0 when the list was read and held at least one proper line, and
+ * -1 when it could not be opened or held none.  What each line came to is
+ * counted in the totals.
+ */
+static int
+check_list(
+	const char *path)
+{
+	char *line;
+	size_t capacity;
+	ssize_t length;
+	const char *shown;
+	FILE *list;
+	unsigned long proper;
+	unsigned long bad;
+	int outcome;
+	int compare;
 
-	/* Succeeded: the digest was written. */
+	/* The list is the file, or standard input. */
+	shown = path;
+	list = stdin;
+	compare = strcmp(path, "-");
+	if (compare == 0) {
+		shown = "standard input";
+	} else {
+		list = fopen(path, "r");
+		if (list == NULL) {
+			fprintf(stderr, "%s: %s: %s\n", program, path, strerror(errno));
+			return -1;
+		}
+	}
+
+	/* Each line of the list. */
+	line = NULL;
+	capacity = 0;
+	proper = 0;
+	bad = 0;
+	for (;;) {
+		length = getline(&line, &capacity, list);
+		if (length < 0)
+			break;
+
+		/* The newline is not part of the line. */
+		if (length > 0 && line[length - 1] == '\n')
+			line[length - 1] = '\0';
+		outcome = check_line(line);
+		if (outcome == CHECK_BAD) {
+			bad++;
+		} else if (outcome != CHECK_SKIPPED) {
+			proper++;
+			if (outcome == CHECK_MISMATCH)
+				check_mismatched++;
+			else if (outcome == CHECK_UNREADABLE)
+				check_unreadable++;
+		}
+	}
+	free(line);
+	if (list != stdin)
+		fclose(list);
+
+	/* A list with no proper line checks nothing, and its bad lines are not counted. */
+	if (proper == 0) {
+		fprintf(stderr, "%s: %s: no properly formatted checksum lines found\n", program, shown);
+		return -1;
+	}
+	check_bad_lines += bad;
+
+	/* Succeeded: the list was checked. */
 	return 0;
+}
+
+/*
+ * Checks the file one line of a list names and writes what it came to.
+ *
+ * A line is a digest of 64 hexadecimal digits, a space, a space or *, and the
+ * name; a backslash before the digest means that the name is escaped.
+ */
+static int
+check_line(
+	char *line)
+{
+	uint8_t expected[CKSUM_DIGEST_BYTES];
+	uint8_t digest[CKSUM_DIGEST_BYTES];
+	char *start;
+	char *name;
+	int input;
+	int escaped;
+	int high;
+	int low;
+	int index;
+	int status;
+	int compare;
+	int opened;
+
+	/* A blank line and a comment hold nothing to check. */
+	if (line[0] == '\0' || line[0] == '#')
+		return CHECK_SKIPPED;
+
+	/* A backslash first means that the name is escaped. */
+	escaped = 0;
+	start = line;
+	if (line[0] == '\\') {
+		escaped = 1;
+		start = line + 1;
+	}
+
+	/* The digest: 64 hexadecimal digits, in either case. */
+	for (index = 0; index < CKSUM_DIGEST_BYTES; index++) {
+		high = hex_value((unsigned char)start[index * 2]);
+		if (high < 0)
+			return CHECK_BAD;
+		low = hex_value((unsigned char)start[index * 2 + 1]);
+		if (low < 0)
+			return CHECK_BAD;
+		expected[index] = (unsigned char)(high * 16 + low);
+	}
+
+	/* Then a space, a space or the * of binary mode, and a name. */
+	if (start[CKSUM_DIGEST_DIGITS] != ' ')
+		return CHECK_BAD;
+	if (start[CKSUM_DIGEST_DIGITS + 1] != ' ' && start[CKSUM_DIGEST_DIGITS + 1] != '*')
+		return CHECK_BAD;
+	name = start + CKSUM_DIGEST_DIGITS + 2;
+	if (name[0] == '\0')
+		return CHECK_BAD;
+	if (escaped) {
+		status = unescape_name(name);
+		if (status != 0)
+			return CHECK_BAD;
+	}
+
+	/* The file the name gives; - is standard input. */
+	opened = 0;
+	input = STDIN_FILENO;
+	compare = strcmp(name, "-");
+	if (compare != 0) {
+		input = open(name, O_RDONLY);
+		if (input < 0) {
+			fprintf(stderr, "%s: %s: %s\n", program, name, strerror(errno));
+			status = name_needs_escape(name);
+			if (status)
+				putchar('\\');
+			write_name(name);
+			fputs(": FAILED open or read\n", stdout);
+			return CHECK_UNREADABLE;
+		}
+		opened = 1;
+	}
+
+	/* Hashes it; a read error was told of already. */
+	status = digest_sha256(input, name, digest);
+	if (opened)
+		close(input);
+	if (status != 0) {
+		status = name_needs_escape(name);
+		if (status)
+			putchar('\\');
+		write_name(name);
+		fputs(": FAILED open or read\n", stdout);
+		return CHECK_UNREADABLE;
+	}
+
+	/* The result is named as the list names the file, escaped as it is. */
+	status = name_needs_escape(name);
+	if (status)
+		putchar('\\');
+	write_name(name);
+	compare = memcmp(digest, expected, sizeof(digest));
+	if (compare != 0) {
+		fputs(": FAILED\n", stdout);
+		return CHECK_MISMATCH;
+	}
+	fputs(": OK\n", stdout);
+
+	/* Succeeded: the digest matches. */
+	return CHECK_OK;
+}
+
+/* Turns \n and \\ in an escaped name back; any other backslash is an error. */
+static int
+unescape_name(
+	char *name)
+{
+	char *from;
+	char *to;
+
+	/* Rewrites the name in place, which only gets shorter. */
+	from = name;
+	to = name;
+	while (*from != '\0') {
+		if (*from != '\\') {
+			*to = *from;
+			from++;
+			to++;
+			continue;
+		}
+
+		/* A backslash is followed by n or by a backslash. */
+		if (from[1] == 'n')
+			*to = '\n';
+		else if (from[1] == '\\')
+			*to = '\\';
+		else
+			return -1;
+		from += 2;
+		to++;
+	}
+	*to = '\0';
+
+	/* Succeeded: the name is as it was before it was escaped. */
+	return 0;
+}
+
+/* The value of a hexadecimal digit, or -1 when it is not one. */
+static int
+hex_value(
+	int digit)
+{
+	/* Digits and letters in either case. */
+	if (digit >= '0' && digit <= '9')
+		return digit - '0';
+	if (digit >= 'a' && digit <= 'f')
+		return digit - 'a' + 10;
+	if (digit >= 'A' && digit <= 'F')
+		return digit - 'A' + 10;
+
+	/* Not a digit. */
+	return -1;
+}
+
+/* Writes what the lists came to, as the GNU sha256sum does. */
+static void
+report_check_warnings(void)
+{
+	/* Lines of no form, files that could not be read, digests that differ. */
+	if (check_bad_lines != 0)
+		write_warning(check_bad_lines, "line is improperly formatted", "lines are improperly formatted");
+	if (check_unreadable != 0)
+		write_warning(check_unreadable, "listed file could not be read", "listed files could not be read");
+	if (check_mismatched != 0)
+		write_warning(check_mismatched, "computed checksum did NOT match", "computed checksums did NOT match");
+}
+
+/* Writes one warning, with the form for one or the form for many. */
+static void
+write_warning(
+	unsigned long count,
+	const char *one,
+	const char *many)
+{
+	const char *text;
+
+	/* One is told in the singular. */
+	text = many;
+	if (count == 1)
+		text = one;
+	fprintf(stderr, "%s: WARNING: %lu %s\n", program, count, text);
 }
 
 /* Reads one chunk, retrying after an interruption; got 0 is the end. */
@@ -365,6 +759,9 @@ static void
 usage(void)
 {
 	/* Names the POSIX form and the extension. */
-	fprintf(stderr, "usage: cksum [-a crc|sha256] [file...]\n");
+	if (program_is_sha256sum)
+		fprintf(stderr, "usage: sha256sum [-c] [file...]\n");
+	else
+		fprintf(stderr, "usage: cksum [-a crc|sha256] [-c] [file...]\n");
 	exit(1);
 }
