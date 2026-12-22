@@ -1864,7 +1864,7 @@ script_cors_check(
 	int error;
 
 	if (origin == NULL)
-		return 0;
+		return EACCES;
 	if (page_origin_owns(origin, url) || page_cors_allows_origin(origin, headers, length, cors == PAGE_CORS_CREDENTIALS))
 		return 0;
 	wb_buffer_init(&line);
