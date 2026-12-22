@@ -43,7 +43,12 @@ static uint32_t jpeg_image_pixel(unsigned red, unsigned green, unsigned blue);
 static J_COLOR_SPACE jpeg_image_order(void);
 static int jpeg_image_exif(const unsigned char *data, size_t length);
 static uint32_t jpeg_image_read(const unsigned char *bytes, size_t count, int big);
-static int jpeg_image_orient(struct img_bitmap *bitmap, int orientation);
+static void jpeg_image_flip(struct img_bitmap *bitmap, int orientation);
+static void jpeg_image_reverse(uint32_t *pixels, size_t count);
+static void jpeg_image_turn(struct img_bitmap *bitmap, const uint32_t *band, int width, int first, int count, int orientation);
+
+/* The stored rows decoded at a time into a band before they are turned into a bitmap whose sides change places. */
+#define JPEG_IMAGE_BAND		64
 
 /*
  * Decodes a JPEG file into a bitmap; EINVAL when libjpeg refuses
@@ -58,17 +63,23 @@ img_decode_jpeg(
 	struct jpeg_decompress_struct cinfo;
 	struct jpeg_image_error error;
 	JSAMPLE *volatile row;
+	uint32_t *volatile band;
 	JSAMPROW rows[1];
+	uint32_t *target;
 	size_t stride;
 	int orientation;
+	int width;
+	int height;
+	int line;
 	int jumped;
 	int status;
 
-	/* The orientation the picture is turned by once decoded. */
+	/* The orientation the picture is turned by as it is decoded. */
 	orientation = img_jpeg_orientation(bytes, length);
 
 	/* The error manager, whose exit comes back here with everything freed. */
 	row = NULL;
+	band = NULL;
 	memset(bitmap, 0, sizeof(*bitmap));
 	cinfo.err = jpeg_std_error(&error.pub);
 	error.pub.error_exit = jpeg_image_exit;
@@ -77,6 +88,7 @@ img_decode_jpeg(
 	if (jumped != 0) {
 		jpeg_destroy_decompress(&cinfo);
 		free(row);
+		free(band);
 		img_bitmap_release(bitmap);
 		return EINVAL;
 	}
@@ -93,50 +105,61 @@ img_decode_jpeg(
 		cinfo.out_color_space = jpeg_image_order();
 	}
 
-	/* The decoding, and a bitmap of the output's size. */
+	/* The decoding, and a bitmap of the picture's size: for 5 to 8 the sides change places. */
 	jpeg_start_decompress(&cinfo);
-	status = img_bitmap_create(bitmap, (int)cinfo.output_width, (int)cinfo.output_height);
+	width = (int)cinfo.output_width;
+	height = (int)cinfo.output_height;
+	if (orientation >= 5 && orientation <= 8)
+		status = img_bitmap_create(bitmap, height, width);
+	else
+		status = img_bitmap_create(bitmap, width, height);
 	if (status != 0) {
 		jpeg_destroy_decompress(&cinfo);
 		return status;
 	}
 
-	/* Each row straight into the bitmap, unless it is CMYK. */
-	if (cinfo.out_color_space != JCS_CMYK) {
-		while (cinfo.output_scanline < cinfo.output_height) {
-			rows[0] = (JSAMPROW)(bitmap->pixels + (size_t)cinfo.output_scanline * (size_t)bitmap->width);
-			jpeg_read_scanlines(&cinfo, rows, 1);
-		}
-		jpeg_finish_decompress(&cinfo);
+	/* A band of stored rows when the sides change places, and a row of samples for CMYK. */
+	if (orientation >= 5 && orientation <= 8)
+		band = malloc((size_t)JPEG_IMAGE_BAND * (size_t)width * sizeof(uint32_t));
+	if (cinfo.out_color_space == JCS_CMYK)
+		row = malloc((size_t)width * (size_t)cinfo.output_components);
+	if ((orientation >= 5 && orientation <= 8 && band == NULL) || (cinfo.out_color_space == JCS_CMYK && row == NULL)) {
 		jpeg_destroy_decompress(&cinfo);
-		status = jpeg_image_orient(bitmap, orientation);
-		return status;
-	}
-
-	/* One row of CMYK samples at a time. */
-	stride = (size_t)cinfo.output_width * (size_t)cinfo.output_components;
-	row = malloc(stride);
-	if (row == NULL) {
-		jpeg_destroy_decompress(&cinfo);
+		free(row);
+		free(band);
 		img_bitmap_release(bitmap);
 		return ENOMEM;
 	}
 
-	/* Each row, packed into the bitmap. */
+	/* Each stored row into the bitmap, or into the band that is turned into it once full. */
+	stride = (size_t)width;
 	while (cinfo.output_scanline < cinfo.output_height) {
-		rows[0] = row;
-		jpeg_read_scanlines(&cinfo, rows, 1);
-		jpeg_image_row(&cinfo, row, bitmap->pixels + (size_t)(cinfo.output_scanline - 1U) * (size_t)bitmap->width);
+		line = (int)cinfo.output_scanline;
+		if (band != NULL)
+			target = band + (size_t)(line % JPEG_IMAGE_BAND) * stride;
+		else
+			target = bitmap->pixels + (size_t)line * stride;
+		if (row == NULL) {
+			rows[0] = (JSAMPROW)target;
+			jpeg_read_scanlines(&cinfo, rows, 1);
+		} else {
+			rows[0] = row;
+			jpeg_read_scanlines(&cinfo, rows, 1);
+			jpeg_image_row(&cinfo, row, target);
+		}
+		if (band != NULL && (line % JPEG_IMAGE_BAND == JPEG_IMAGE_BAND - 1 || line + 1 == height))
+			jpeg_image_turn(bitmap, band, width, line - line % JPEG_IMAGE_BAND, line % JPEG_IMAGE_BAND + 1, orientation);
 	}
 
 	/* The end of the image. */
 	jpeg_finish_decompress(&cinfo);
 	jpeg_destroy_decompress(&cinfo);
 	free(row);
+	free(band);
 
-	/* Succeeded once turned: the bitmap holds the image. */
-	status = jpeg_image_orient(bitmap, orientation);
-	return status;
+	/* Succeeded once mirrored or turned half round in place: the bitmap holds the image. */
+	jpeg_image_flip(bitmap, orientation);
+	return 0;
 }
 
 /*
@@ -280,78 +303,108 @@ jpeg_image_read(
 }
 
 /*
- * Turns a decoded bitmap by an EXIF orientation: 2 mirrors it across, 3 turns
- * it half round, 4 mirrors it down, 5 swaps rows and columns, 6 turns it a
- * quarter clockwise, 7 swaps them and turns it half round, 8 turns it a quarter
- * anticlockwise.  The bitmap is released on a failure.
+ * Mirrors a decoded bitmap in place by an EXIF orientation whose sides keep
+ * their places: 2 mirrors it across, 3 turns it half round, 4 mirrors it down.
+ * The others leave it as it is (5 to 8 are turned as they are decoded).
  */
-static int
-jpeg_image_orient(
+static void
+jpeg_image_flip(
 	struct img_bitmap *bitmap,
 	int orientation)
 {
-	struct img_bitmap turned;
-	const uint32_t *source;
-	uint32_t *out;
-	ptrdiff_t across;
-	ptrdiff_t down;
-	ptrdiff_t step_x;
-	ptrdiff_t step_y;
-	ptrdiff_t start;
-	int width;
-	int height;
-	int x;
+	uint32_t *top;
+	uint32_t *bottom;
+	uint32_t pixel;
+	size_t width;
+	size_t x;
 	int y;
-	int status;
 
-	/* The rows as stored. */
-	if (orientation <= 1 || orientation > 8)
-		return 0;
-
-	/* The stored pixel each way: mirrored across for 2, 3, 7 and 8, down for 3, 4, 6 and 7. */
-	across = 1;
-	down = (ptrdiff_t)bitmap->width;
-	start = 0;
-	if (orientation == 2 || orientation == 3 || orientation == 7 || orientation == 8) {
-		start += (ptrdiff_t)bitmap->width - 1;
-		across = -1;
-	}
-	if (orientation == 3 || orientation == 4 || orientation == 6 || orientation == 7) {
-		start += ((ptrdiff_t)bitmap->height - 1) * (ptrdiff_t)bitmap->width;
-		down = -down;
+	/* Half round: every pixel in the reverse order. */
+	width = (size_t)bitmap->width;
+	if (orientation == 3) {
+		jpeg_image_reverse(bitmap->pixels, width * (size_t)bitmap->height);
+		return;
 	}
 
-	/* The turned size and steps: for 5 to 8 the sides change places, and a turned row is a stored column. */
-	width = bitmap->width;
-	height = bitmap->height;
-	step_x = across;
-	step_y = down;
-	if (orientation >= 5) {
-		width = bitmap->height;
-		height = bitmap->width;
-		step_x = down;
-		step_y = across;
-	}
-	status = img_bitmap_create(&turned, width, height);
-	if (status != 0) {
-		img_bitmap_release(bitmap);
-		return status;
+	/* Across: each row reversed. */
+	if (orientation == 2) {
+		for (y = 0; y < bitmap->height; y++)
+			jpeg_image_reverse(bitmap->pixels + (size_t)y * width, width);
+		return;
 	}
 
-	/* Each turned row from the stored pixels it walks. */
-	for (y = 0; y < height; y++) {
-		source = bitmap->pixels + start + (ptrdiff_t)y * step_y;
-		out = turned.pixels + (size_t)y * (size_t)width;
-		for (x = 0; x < width; x++) {
-			out[x] = *source;
-			source += step_x;
+	/* Down: each row of the top half changes places with its row of the bottom half. */
+	if (orientation == 4) {
+		for (y = 0; y < bitmap->height / 2; y++) {
+			top = bitmap->pixels + (size_t)y * width;
+			bottom = bitmap->pixels + (size_t)(bitmap->height - 1 - y) * width;
+			for (x = 0; x < width; x++) {
+				pixel = top[x];
+				top[x] = bottom[x];
+				bottom[x] = pixel;
+			}
 		}
 	}
+}
 
-	/* Succeeded: the turned bitmap stands in for the stored one. */
-	img_bitmap_release(bitmap);
-	*bitmap = turned;
-	return 0;
+/* Reverses the order of a run of pixels in place. */
+static void
+jpeg_image_reverse(
+	uint32_t *pixels,
+	size_t count)
+{
+	uint32_t pixel;
+	size_t index;
+
+	/* Each pixel of the first half with its mirror in the second. */
+	for (index = 0; index < count / 2U; index++) {
+		pixel = pixels[index];
+		pixels[index] = pixels[count - 1U - index];
+		pixels[count - 1U - index] = pixel;
+	}
+}
+
+/*
+ * Turns a band of count stored rows, the first of them stored row first, into
+ * a bitmap whose sides change places by an EXIF orientation: 5 swaps rows and
+ * columns, 6 turns them a quarter clockwise, 7 swaps them and turns them half
+ * round, 8 turns them a quarter anticlockwise.  width is the stored width (the
+ * bitmap's height).  A stored column of the band is a run of one turned row, so
+ * the band's few rows are read across while each turned row is written along.
+ */
+static void
+jpeg_image_turn(
+	struct img_bitmap *bitmap,
+	const uint32_t *band,
+	int width,
+	int first,
+	int count,
+	int orientation)
+{
+	uint32_t *out;
+	ptrdiff_t start;
+	ptrdiff_t step;
+	int turned_y;
+	int x;
+	int index;
+
+	/* Where a stored row lands in each turned row: from the left for 5 and 8, from the right for 6 and 7. */
+	start = (ptrdiff_t)first;
+	step = 1;
+	if (orientation == 6 || orientation == 7) {
+		start = (ptrdiff_t)bitmap->width - 1 - (ptrdiff_t)first;
+		step = -1;
+	}
+
+	/* Each stored column into its turned row: top to bottom for 5 and 6, bottom to top for 7 and 8. */
+	for (x = 0; x < width; x++) {
+		turned_y = x;
+		if (orientation == 7 || orientation == 8)
+			turned_y = width - 1 - x;
+		out = bitmap->pixels + (size_t)turned_y * (size_t)bitmap->width;
+		for (index = 0; index < count; index++)
+			out[start + (ptrdiff_t)index * step] = band[(size_t)index * (size_t)width + (size_t)x];
+	}
 }
 
 /* libjpeg's error exit: back into the decoding. */
