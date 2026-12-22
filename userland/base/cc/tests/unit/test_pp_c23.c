@@ -793,6 +793,9 @@ test_has_c_attribute(void)
 	check_attribute(PP_STD_C99, "fallthrough", 0);
 	check_attribute(PP_STD_C89, "noreturn", 0);
 
+	/* An operator that a macro expands to is replaced too, with its value. */
+	expect_standard(PP_STD_C23, "#define HCA(a) __has_c_attribute(a)\n#if HCA(nodiscard) > 1 && HCA(gnu::nodiscard) == 0\nT\n#else\nF\n#endif\n", "T", 0, 0);
+
 	/* An operand that is not an attribute token is an error. */
 	expect_if_error(PP_STD_C23, "__has_c_attribute");
 	expect_if_error(PP_STD_C23, "__has_c_attribute()");
@@ -829,6 +832,10 @@ test_has_builtin(void)
 	/* The operand is one name that is not expanded. */
 	expect_standard(PP_STD_C23, "#define B __builtin_expect\n#if __has_builtin(B)\nT\n#else\nF\n#endif\n", "F", 0, 0);
 
+	/* An operator that a macro expands to is replaced too. */
+	expect_standard(PP_STD_C23, "#if defined(__has_builtin)\n#define HAS_BUILTIN(f) __has_builtin(f)\n#else\n#define HAS_BUILTIN(f) 0\n#endif\n#if HAS_BUILTIN(__builtin_expect)\nT\n#else\nF\n#endif\n", "T", 0, 0);
+	expect_standard(PP_STD_C17, "#define HB __has_builtin\n#if HB(__builtin_expect) && !HB(foo)\nT\n#else\nF\n#endif\n", "T", 0, 0);
+
 	/* Malformed uses are one error each. */
 	expect_if_error(PP_STD_C23, "__has_builtin");
 	expect_if_error(PP_STD_C23, "__has_builtin()");
@@ -851,6 +858,9 @@ test_has_attribute(void)
 
 	/* The operand is one name that is not expanded. */
 	expect_standard(PP_STD_C23, "#define P packed\n#if __has_attribute(P)\nT\n#else\nF\n#endif\n", "F", 0, 0);
+
+	/* An operator that a macro expands to is replaced too. */
+	expect_standard(PP_STD_C17, "#define HAS_ATTRIBUTE(a) __has_attribute(a)\n#if HAS_ATTRIBUTE(packed) && !HAS_ATTRIBUTE(foo)\nT\n#else\nF\n#endif\n", "T", 0, 0);
 
 	/* Malformed uses are one error each. */
 	expect_if_error(PP_STD_C23, "__has_attribute");
@@ -903,6 +913,19 @@ test_has_feature(void)
 
 	/* The operand is one name that is not expanded. */
 	expect_standard(PP_STD_C17, "#define F c_alignas\n#if __has_feature(F)\nT\n#else\nN\n#endif\n", "N", 0, 0);
+
+	/* An operator that a macro expands to is replaced too: a function-like macro around it, and an object-like macro for its name. */
+	expect_standard(PP_STD_C17, "#if defined(__has_feature)\n#define HAS_FEATURE(f) __has_feature(f)\n#else\n#define HAS_FEATURE(f) 0\n#endif\n#if HAS_FEATURE(c_atomic)\nT\n#else\nF\n#endif\n", "T", 0, 0);
+	expect_standard(PP_STD_C17, "#ifdef __has_feature\n#define g_has_feature __has_feature\n#else\n#define g_has_feature(x) 0\n#endif\n#if g_has_feature(attribute_deprecated_with_message)\nT\n#else\nF\n#endif\n", "T", 0, 0);
+	expect_standard(PP_STD_C99, "#define HE(f) __has_extension(f)\n#define HF(f) __has_feature(f)\n#if HE(c_generic_selections) && !HF(c_generic_selections)\nT\n#else\nF\n#endif\n", "T", 0, 0);
+	expect_standard(PP_STD_C99, "#define HF(f) __has_feature(f)\n#if HF(c_atomic) || HF(foo)\nT\n#else\nF\n#endif\n", "F", 0, 0);
+
+	/* #elif takes the operators as #if does, written out or made by a macro. */
+	expect_standard(PP_STD_C17, "#if 0\n#elif __has_feature(c_static_assert)\nT\n#else\nF\n#endif\n", "T", 0, 0);
+	expect_standard(PP_STD_C17, "#define HF(f) __has_feature(f)\n#if 0\n#elif HF(c_static_assert)\nT\n#else\nF\n#endif\n", "T", 0, 0);
+
+	/* An operator that a macro expands to still needs its parentheses. */
+	expect_standard(PP_STD_C17, "#define HF __has_feature\n#if HF\nT\n#endif\n", "", 1, 0);
 
 	/* Malformed uses are one error each. */
 	expect_if_error(PP_STD_C17, "__has_feature");

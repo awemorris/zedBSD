@@ -326,7 +326,8 @@ static void add_code_point(struct char_elements *elements, enum char_kind kind, 
 static uint64_t decode_utf8(const char *text, size_t *index, size_t end);
 static int enter_nest(struct pp_expr_state *state);
 static void note_overflow(struct pp_expr_state *state, const struct pp_token *token);
-static int replace_has_operators(struct pp_state *pp, struct zc_vec *line);
+static int replace_has_operators(struct pp_state *pp, struct zc_vec *line, int expanded);
+static const char *strip_name_underscores(const char *name, size_t *length);
 
 /*
  * Reads the rest of the line; 0 ok (value is 0 or 1), -1 after a diagnostic (value 0).
@@ -384,7 +385,7 @@ pp_eval_if(
 	}
 
 	/* Replaces every __has_include, __has_embed, __has_c_attribute, __has_builtin, __has_attribute, __has_feature and __has_extension operator by its value, before any macro is expanded. */
-	status = replace_has_operators(pp, &line);
+	status = replace_has_operators(pp, &line, 0);
 	if (status < 0) {
 		zc_vec_free(&line);
 		return -1;
@@ -392,6 +393,13 @@ pp_eval_if(
 
 	/* Replaces every "defined X" by its value, then expands the macros of the whole line once. */
 	status = replace_defined(pp, &line);
+	if (status < 0) {
+		zc_vec_free(&line);
+		return -1;
+	}
+
+	/* Replaces the operators other than __has_include and __has_embed that the expansion made, as in #define F(x) __has_feature(x). */
+	status = replace_has_operators(pp, &line, 1);
 	if (status < 0) {
 		zc_vec_free(&line);
 		return -1;
@@ -480,14 +488,20 @@ pp_eval_limit(
 		*slot = tokens[index];
 	}
 
-	/* Replaces the has operators, then expands the macros, as #if does; a defined that expansion makes is an error. */
-	status = replace_has_operators(pp, &line);
+	/* Replaces the has operators, then expands the macros and replaces the operators the expansion made, as #if does; a defined that expansion makes is an error. */
+	status = replace_has_operators(pp, &line, 0);
 	if (status < 0) {
 		zc_vec_free(&line);
 		return -1;
 	}
 
 	status = replace_defined(pp, &line);
+	if (status < 0) {
+		zc_vec_free(&line);
+		return -1;
+	}
+
+	status = replace_has_operators(pp, &line, 1);
 	if (status < 0) {
 		zc_vec_free(&line);
 		return -1;
@@ -566,8 +580,8 @@ pp_c_attribute_value(
 	const char *name,
 	enum pp_standard standard)
 {
+	const char *stem;
 	size_t length;
-	size_t start;
 	size_t index;
 	int different;
 
@@ -580,12 +594,7 @@ pp_c_attribute_value(
 		return 0;
 
 	/* The form __name__ is the attribute name (C23 6.7.13.1 paragraph 4); a name of only underscores is not one. */
-	length = strlen(name);
-	start = 0;
-	if (length > 4 && name[0] == '_' && name[1] == '_' && name[length - 1] == '_' && name[length - 2] == '_') {
-		start = 2;
-		length -= 4;
-	}
+	stem = strip_name_underscores(name, &length);
 
 	/* Looks the name up among the attributes of the standard. */
 	for (index = 0;
@@ -594,7 +603,7 @@ pp_c_attribute_value(
 		if (strlen(standard_attributes[index]) != length)
 			continue;
 
-		different = strncmp(standard_attributes[index], name + start, length);
+		different = strncmp(standard_attributes[index], stem, length);
 		if (different == 0)
 			return PP_C_ATTRIBUTE_VALUE;
 	}
@@ -614,18 +623,13 @@ int
 pp_gnu_attribute_value(
 	const char *name)
 {
+	const char *stem;
 	size_t length;
-	size_t start;
 	size_t index;
 	int different;
 
 	/* The form __name__ is the attribute name; a name of only underscores is not one. */
-	length = strlen(name);
-	start = 0;
-	if (length > 4 && name[0] == '_' && name[1] == '_' && name[length - 1] == '_' && name[length - 2] == '_') {
-		start = 2;
-		length -= 4;
-	}
+	stem = strip_name_underscores(name, &length);
 
 	/* Looks the name up among the attributes. */
 	for (index = 0;
@@ -634,7 +638,7 @@ pp_gnu_attribute_value(
 		if (strlen(gnu_attributes[index]) != length)
 			continue;
 
-		different = strncmp(gnu_attributes[index], name + start, length);
+		different = strncmp(gnu_attributes[index], stem, length);
 		if (different == 0)
 			return 1;
 	}
@@ -656,18 +660,13 @@ pp_feature_value(
 	int extension,
 	enum pp_standard standard)
 {
+	const char *stem;
 	size_t length;
-	size_t start;
 	size_t index;
 	int different;
 
 	/* The form __name__ is the feature name; a name of only underscores is not one. */
-	length = strlen(name);
-	start = 0;
-	if (length > 4 && name[0] == '_' && name[1] == '_' && name[length - 1] == '_' && name[length - 2] == '_') {
-		start = 2;
-		length -= 4;
-	}
+	stem = strip_name_underscores(name, &length);
 
 	/* Looks the name up among the features. */
 	for (index = 0;
@@ -676,7 +675,7 @@ pp_feature_value(
 		if (strlen(known_features[index].name) != length)
 			continue;
 
-		different = strncmp(known_features[index].name, name + start, length);
+		different = strncmp(known_features[index].name, stem, length);
 		if (different != 0)
 			continue;
 
@@ -2249,6 +2248,33 @@ find_close_parenthesis(
 }
 
 /*
+ * Returns the name that an operand of an attribute or feature operator
+ * stands for, with its length in *length.
+ *
+ * A name spelled with two underscores before and after it stands for the
+ * plain name; the result then points into name and is not terminated.  A
+ * name of only four underscores is kept as it is.
+ */
+static const char *
+strip_name_underscores(
+	const char *name,
+	size_t *length)
+{
+	size_t size;
+
+	/* The form __name__ stands for name. */
+	size = strlen(name);
+	if (size > 4 && name[0] == '_' && name[1] == '_' && name[size - 1] == '_' && name[size - 2] == '_') {
+		*length = size - 4;
+		return name + 2;
+	}
+
+	/* Any other name stands for itself. */
+	*length = size;
+	return name;
+}
+
+/*
  * Makes the number a __has_c_attribute operator stands for.
  *
  * operands are the tokens between its parentheses: an identifier, or two
@@ -2326,12 +2352,18 @@ replace_c_attribute(
  * of __has_include is the header as it is written.  The operand of defined
  * is left as it is: defined __has_include is 1.
  *
+ * When expanded is not 0 it runs again on the line the macros made, for an
+ * operator that came out of an expansion, as gcc and clang take it.  Then
+ * __has_include and __has_embed are left as they are, since the header
+ * names of the line are no longer as written.
+ *
  * Procedure referenced: [C23] 6.10.2 paragraphs 5 to 9 and 11.
  */
 static int
 replace_has_operators(
 	struct pp_state *pp,
-	struct zc_vec *line)
+	struct zc_vec *line,
+	int expanded)
 {
 	const struct pp_token *tokens;
 	const struct pp_token *token;
@@ -2346,6 +2378,7 @@ replace_has_operators(
 	int found;
 	int extension;
 	int status;
+	int is_operator;
 	int is_open;
 	int failed;
 
@@ -2390,14 +2423,11 @@ replace_has_operators(
 			continue;
 		}
 
-		/* A name that is none of the operators is kept. */
-		if (token->spelling != pp->name_has_include &&
-		    token->spelling != pp->name_has_embed &&
-		    token->spelling != pp->name_has_c_attribute &&
-		    token->spelling != pp->name_has_builtin &&
-		    token->spelling != pp->name_has_attribute &&
-		    token->spelling != pp->name_has_feature &&
-		    token->spelling != pp->name_has_extension) {
+		/* A name that is none of the operators is kept; after the expansion, so are __has_include and __has_embed. */
+		is_operator = is_has_operator_name(pp, token->spelling);
+		if (expanded != 0 && (token->spelling == pp->name_has_include || token->spelling == pp->name_has_embed))
+			is_operator = 0;
+		if (is_operator == 0) {
 			slot = zc_vec_push(&replaced);
 			*slot = *token;
 			index++;

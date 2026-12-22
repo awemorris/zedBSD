@@ -736,6 +736,13 @@ also as an extension, and 0 otherwise (the operand is one name and is not
 expanded; with
 .B \-pedantic\-errors
 both give the same value).
+The operators other than
+.B __has_include
+and
+.B __has_embed
+are also taken when a macro of the line expands to them, as with
+.BR "#define F(x) __has_feature(x)" ;
+the operand is then the argument as the macro passed it.
 The lines of a group that is skipped are not diagnosed beyond the directives
 that open and close groups.
 A group that is not closed in the file that opened it is an error.
