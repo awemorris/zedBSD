@@ -67,19 +67,31 @@
 /*
  * The code points past Unicode's last from which text_glyph takes a glyph
  * of the font's face by its number (TEXT_GLYPH_NUMBERED + the glyph's
- * index): the glyph of a ligature, which no character maps to.
+ * index): the glyph of a ligature, which no character maps to.  A glyph's
+ * index is below a face's glyph count (a 16-bit value, which text_ligature
+ * checks the glyph against), so these code points end below
+ * TEXT_GLYPH_UPRIGHT's.
  */
 #define TEXT_GLYPH_NUMBERED	0x110000U
+#define TEXT_NUMBERED_LIMIT	0x10000U
 
 /*
  * The code points from which text_glyph takes the glyph of a code point
  * below TEXT_UPRIGHT_LIMIT standing upright in vertical text
  * (TEXT_GLYPH_UPRIGHT + the code point): its face's vertical form of it
- * (the 'vert' and 'vrt2' features) when the face has one, else its own
- * glyph.
+ * (the 'vert', else 'vrt2', features) when the face has one, else its own
+ * glyph.  They end below 0x200000 (a glyph's cache key keeps 21 bits of
+ * the code point).
  */
 #define TEXT_GLYPH_UPRIGHT	0x140000U
 #define TEXT_UPRIGHT_LIMIT	0x40000U
+
+/* Tells whether a code point text_glyph takes is an upright glyph's (TEXT_GLYPH_UPRIGHT + a code point). */
+#define TEXT_GLYPH_IS_UPRIGHT(code_point) \
+	((code_point) >= TEXT_GLYPH_UPRIGHT && (code_point) < TEXT_GLYPH_UPRIGHT + TEXT_UPRIGHT_LIMIT)
+
+_Static_assert(TEXT_GLYPH_NUMBERED + TEXT_NUMBERED_LIMIT <= TEXT_GLYPH_UPRIGHT, "the glyphs by number end below the upright glyphs");
+_Static_assert(TEXT_GLYPH_UPRIGHT + TEXT_UPRIGHT_LIMIT <= 0x200000U, "the upright glyphs fit the 21 bits of a glyph's key");
 
 /* The most ligature subtables, and single substitution subtables, of a face that text_ligature reads. */
 #define TEXT_LIGATURE_TABLES	16U
@@ -152,8 +164,14 @@ struct text_face {
 	uint32_t ligature_singles[TEXT_LIGATURE_TABLES];
 	uint16_t ligature_single_lookups[TEXT_LIGATURE_TABLES];
 	unsigned ligature_single_count;
-	/* The single substitution subtables of its 'vert' and 'vrt2' features, in the order they apply (read with the ligatures). */
+	/*
+	 * The single substitution subtables of its 'vert' (else 'vrt2')
+	 * features, in the order they apply, and the lookup each belongs to
+	 * (only the first subtable of a lookup that covers the glyph applies;
+	 * read with the ligatures).
+	 */
 	uint32_t vertical_singles[TEXT_VERTICAL_TABLES];
+	uint16_t vertical_single_lookups[TEXT_VERTICAL_TABLES];
 	unsigned vertical_single_count;
 	/* The font file its upright glyphs' top was found for (NULL before), and the face's typographic ascent and height in font units. */
 	const struct text_bytes *upright_bytes;

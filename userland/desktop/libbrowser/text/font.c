@@ -1480,7 +1480,7 @@ font_find(
 	/* An upright glyph is the vertical form of the code point's glyph in the face that has it. */
 	*face_index = font->face;
 	*waiting = 0;
-	if (code_point >= TEXT_GLYPH_UPRIGHT && code_point < TEXT_GLYPH_UPRIGHT + TEXT_UPRIGHT_LIMIT) {
+	if (TEXT_GLYPH_IS_UPRIGHT(code_point)) {
 		index = font_find(system, font, code_point - TEXT_GLYPH_UPRIGHT, face_index, waiting);
 		if (*face_index != TEXT_FACE_FALLBACK)
 			return text_vertical_index(system, *face_index, index);

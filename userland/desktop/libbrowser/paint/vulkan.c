@@ -2872,7 +2872,7 @@ gpu_stage_text(
 		 */
 		code_point = item->glyphs[index].code_point;
 		turned = item->vertical == 2 || (item->vertical == 1 &&
-		    !(code_point >= TEXT_GLYPH_UPRIGHT && code_point < TEXT_GLYPH_UPRIGHT + TEXT_UPRIGHT_LIMIT));
+		    !TEXT_GLYPH_IS_UPRIGHT(code_point));
 		instance.atlas[2] = !turned ? GPU_KIND_GLYPH : item->vertical == 2 ? GPU_KIND_UP_GLYPH : GPU_KIND_VERTICAL_GLYPH;
 		if (item->vertical == 1 && !turned) {
 			origin_x = (int)floorf(layout_to_px(item->x + item->middle - glyph.advance_units / 2) + 0.5f) + glyph.left;
@@ -2935,6 +2935,11 @@ gpu_stage_text(
 		} else {
 			instance.atlas[0] = (float)(atlas_x + (uint32_t)(left - origin_x));
 			instance.atlas[1] = (float)(atlas_y + (uint32_t)(top - origin_y));
+
+			/* An upright glyph after a turned one is staged as a horizontal run's is. */
+			instance.source[0] = 0.0f;
+			instance.source[1] = 0.0f;
+			instance.source[2] = 0.0f;
 		}
 		error = wb_vector_push(&gpu->staged, &instance);
 		if (error != 0)

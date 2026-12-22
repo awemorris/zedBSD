@@ -848,7 +848,7 @@ paint_dump(
 		wb_buffer_append_string(out, " \"");
 		for (glyph = 0; glyph < item->glyph_count; glyph++) {
 			code_point = item->glyphs[glyph].code_point;
-			if (code_point >= TEXT_GLYPH_UPRIGHT && code_point < TEXT_GLYPH_UPRIGHT + TEXT_UPRIGHT_LIMIT)
+			if (TEXT_GLYPH_IS_UPRIGHT(code_point))
 				code_point -= TEXT_GLYPH_UPRIGHT;
 			wb_buffer_append_utf8(out, code_point);
 		}
@@ -3989,7 +3989,7 @@ list_deco_skipping(
 	pending = 0;
 	for (index = 0; index < count && walk->error == 0; index++) {
 		/* An upright glyph of a vertical line keeps it (its ink is not in the line's axes). */
-		if (glyphs[index].code_point >= TEXT_GLYPH_UPRIGHT && glyphs[index].code_point < TEXT_GLYPH_UPRIGHT + TEXT_UPRIGHT_LIMIT)
+		if (TEXT_GLYPH_IS_UPRIGHT(glyphs[index].code_point))
 			continue;
 		if (!all && list_ink_kept(glyphs[index].code_point))
 			continue;

@@ -123,10 +123,12 @@ struct paint_glyph {
  */
 struct paint_item {
 	int kind;
-	/* Clockwise sideways glyphs on a physical vertical inline axis (1), or counterclockwise ones running up from y (2). */
+	/*
+	 * Glyphs on a physical vertical inline axis: turned clockwise (1; its
+	 * upright glyphs, TEXT_GLYPH_UPRIGHT, stand unturned at middle), or
+	 * turned counterclockwise and running up from y (2).
+	 */
 	int vertical;
-	/* A clockwise vertical item's (1) distance from its baseline x to the middle of its em box, where its upright glyphs (TEXT_GLYPH_UPRIGHT) stand. */
-	layout_unit middle;
 	layout_unit x;
 	layout_unit y;
 	layout_unit width;
@@ -141,6 +143,8 @@ struct paint_item {
 	const struct img_bitmap *image;
 	/* An image that is a mask: its texels' alpha covers the item's color (their colors are unused). */
 	int tint;
+	/* A clockwise vertical item's (1) distance from its baseline x to the middle of its em box, where its upright glyphs stand. */
+	layout_unit middle;
 	/* A backdrop item's filter functions (the box's style, kept by the page). */
 	const struct css_filter *filters;
 	int filter_count;

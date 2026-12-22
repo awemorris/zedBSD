@@ -72,6 +72,7 @@ static void ligature_first_add(struct text_face *face, size_t table);
 static int ligature_glyph_at(struct ligature_run *run, size_t component, unsigned *glyph);
 static int ligature_match(const struct wb_buffer *data, size_t table, unsigned first, struct ligature_run *run, unsigned *glyph, size_t *end);
 static unsigned ligature_single(const struct wb_buffer *data, size_t table, unsigned glyph);
+static int ligature_single_find(const struct wb_buffer *data, size_t table, unsigned glyph, unsigned *substitute);
 
 /*
  * Finds the ligature of the font's face that starts at offset in text
@@ -317,8 +318,10 @@ ligature_read(
 }
 
 /*
- * Reads the single substitution subtables of the face's 'vert' and 'vrt2'
- * features, of whichever scripts list them, in the order of the lookup list.
+ * Reads the single substitution subtables of the face's 'vert' features, of
+ * whichever scripts list them, in the order of the lookup list.  A face
+ * without a 'vert' feature has its 'vrt2' features' instead ('vrt2' takes
+ * the place of 'vert', and the two are not applied together).
  */
 static void
 ligature_vertical_read(
@@ -338,18 +341,29 @@ ligature_vertical_read(
 	unsigned at;
 	unsigned swap;
 	size_t record;
+	const char *wanted;
 
-	/* The lookups of each feature record with either tag. */
+	/* The tag whose features apply: 'vert' when any feature record has it, else 'vrt2'. */
 	data = &face->bytes->data;
 	lookup_count = 0;
 	if (!ligature_u16(data, feature_list, &count))
 		return;
+	wanted = "vrt2";
 	for (index = 0; index < count; index++) {
 		record = feature_list + 2U + (size_t)index * 6U;
 		if (record + 6U > data->length)
 			return;
+		if (memcmp((const unsigned char *)data->data + record, "vert", 4U) == 0) {
+			wanted = "vert";
+			break;
+		}
+	}
+
+	/* The lookups of each feature record with that tag. */
+	for (index = 0; index < count; index++) {
+		record = feature_list + 2U + (size_t)index * 6U;
 		tag = (const unsigned char *)data->data + record;
-		if (memcmp(tag, "vert", 4U) != 0 && memcmp(tag, "vrt2", 4U) != 0)
+		if (memcmp(tag, wanted, 4U) != 0)
 			continue;
 		if (!ligature_u16(data, record + 4U, &offset) || !ligature_u16(data, feature_list + offset + 2U, &lookups_in))
 			return;
@@ -377,7 +391,7 @@ ligature_vertical_read(
 
 /*
  * Finds the vertical form of a glyph of a face (index): the glyph its 'vert'
- * and 'vrt2' features substitute, or the glyph itself when they do not.
+ * (else 'vrt2') features substitute, or the glyph itself when they do not.
  */
 unsigned
 text_vertical_index(
@@ -388,6 +402,8 @@ text_vertical_index(
 	struct text_face *face;
 	unsigned single;
 	unsigned found;
+	unsigned substitute;
+	int changed;
 
 	/* Only an open face with a GSUB table has vertical forms. */
 	if (face_index < 0 || face_index >= TEXT_FACES || index == 0)
@@ -398,10 +414,19 @@ text_vertical_index(
 	if (face->ligature_bytes != face->bytes)
 		ligature_read(face);
 
-	/* Each subtable in turn changes the glyph; one past the face's glyphs is none. */
+	/* Each lookup in turn changes the glyph by the first of its subtables that covers it; one past the face's glyphs is none. */
 	found = index;
-	for (single = 0; single < face->vertical_single_count; single++)
-		found = ligature_single(&face->bytes->data, face->vertical_singles[single], found);
+	changed = 0;
+	for (single = 0; single < face->vertical_single_count; single++) {
+		if (single > 0 && face->vertical_single_lookups[single] != face->vertical_single_lookups[single - 1U])
+			changed = 0;
+		if (changed)
+			continue;
+		if (ligature_single_find(&face->bytes->data, face->vertical_singles[single], found, &substitute)) {
+			found = substitute;
+			changed = 1;
+		}
+	}
 	if (found == 0 || found >= face->ligature_glyphs)
 		return index;
 	return found;
@@ -507,8 +532,10 @@ ligature_add_lookup(
 
 		/* A vertical form is a single substitution of format 1 or 2. */
 		if (vertical) {
-			if (kind == 1U && (format == 1U || format == 2U) && face->vertical_single_count < TEXT_VERTICAL_TABLES)
+			if (kind == 1U && (format == 1U || format == 2U) && face->vertical_single_count < TEXT_VERTICAL_TABLES) {
+				face->vertical_single_lookups[face->vertical_single_count] = (uint16_t)lookup;
 				face->vertical_singles[face->vertical_single_count++] = (uint32_t)subtable;
+			}
 			continue;
 		}
 
@@ -733,21 +760,41 @@ ligature_single(
 	size_t table,
 	unsigned glyph)
 {
+	unsigned substitute;
+
+	if (!ligature_single_find(data, table, glyph, &substitute))
+		return glyph;
+	return substitute;
+}
+
+/*
+ * Finds the glyph a single substitution subtable substitutes for a glyph
+ * (*substitute).  1 when the subtable covers the glyph and has its
+ * substitute, else 0.
+ */
+static int
+ligature_single_find(
+	const struct wb_buffer *data,
+	size_t table,
+	unsigned glyph,
+	unsigned *substitute)
+{
 	unsigned format;
 	unsigned coverage;
 	unsigned covered;
 	unsigned value;
-	unsigned substitute;
 
 	if (!ligature_u16(data, table, &format) || !ligature_u16(data, table + 2U, &coverage))
-		return glyph;
+		return 0;
 	if (!ligature_coverage(data, table + coverage, glyph, &covered))
-		return glyph;
+		return 0;
 	if (!ligature_u16(data, table + 4U, &value))
-		return glyph;
-	if (format == 1U)
-		return (glyph + value) & 0xffffU;
-	if (covered >= value || !ligature_u16(data, table + 6U + (size_t)covered * 2U, &substitute))
-		return glyph;
-	return substitute;
+		return 0;
+	if (format == 1U) {
+		*substitute = (glyph + value) & 0xffffU;
+		return 1;
+	}
+	if (covered >= value || !ligature_u16(data, table + 6U + (size_t)covered * 2U, substitute))
+		return 0;
+	return 1;
 }

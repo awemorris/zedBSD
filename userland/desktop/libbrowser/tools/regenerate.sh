@@ -23,6 +23,13 @@ src=userland/desktop/libbrowser
 lists=build/browser-lists
 mkdir -p "$lists"
 
+# The Vertical_Orientation list is the host's (not fetched yet): without it nothing is regenerated.
+orientation=/usr/share/unicode/VerticalOrientation.txt
+if [ ! -f "$orientation" ]; then
+	echo "regenerate: $orientation is missing (install the Unicode Character Database, e.g. Debian's unicode-data)" >&2
+	exit 1
+fi
+
 # fetch URL SHA256 FILE: downloads a list unless it is there already, and checks its SHA-256.
 fetch() {
 	if [ ! -f "$lists/$3" ]; then
@@ -92,6 +99,6 @@ python3 "$src/tools/gen-unicode-props.py" "$lists/UnicodeData-17.0.0.txt" "$list
 	"$src/js/unicode-props-table.c" "$src/js/unicode-props.h"
 python3 "$src/tools/gen-unicode-grapheme.py" "$lists/GraphemeBreakProperty-17.0.0.txt" "$lists/emoji-data-17.0.0.txt" \
 	"$lists/DerivedCoreProperties-17.0.0.txt" "$src/text/grapheme-table.c"
-python3 "$src/tools/gen-unicode-orientation.py" /usr/share/unicode/VerticalOrientation.txt "$src/text/orientation-table.c"
+python3 "$src/tools/gen-unicode-orientation.py" "$orientation" "$src/text/orientation-table.c"
 python3 "$src/tools/gen-psl.py" "$lists/public_suffix_list.dat" "$src/net/psl-table.c"
 echo "regenerate: $src/html/entities-table.c, $src/base/encoding-table.c, $src/base/unicode-case-table.c, $src/js/unicode-props-table.c, $src/text/grapheme-table.c, $src/text/orientation-table.c and $src/net/psl-table.c"
