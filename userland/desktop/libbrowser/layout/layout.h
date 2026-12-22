@@ -695,6 +695,25 @@ struct paint_frame;
 typedef int (*layout_frame_paint)(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom, struct paint_frame **out);
 typedef uint64_t (*layout_frame_remote)(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom);
 
+/* How many font-family lists a tree remembers the faces of (layout_font_of), a power of two. */
+#define LAYOUT_FONT_MEMO	64
+
+/*
+ * What layout_font_of picked for a font-family list, a weight and a style from the default face it started with:
+ * the face and the composite the families gave (the families are atoms, which keep their address for the heap's life).
+ * It holds while the text system's select_serial is the one it was picked under.
+ */
+struct layout_font_memo {
+	uint64_t serial;
+	const struct vm_string *families[CSS_FAMILIES_MAX];
+	int family_count;
+	int weight;
+	int italic;
+	int default_face;
+	int face;
+	int composite;
+};
+
 struct layout_tree {
 	/* Gives the painted document an <iframe> shows in a viewport of a size (a reference the caller releases; NULL for none), for the painting. */
 	layout_frame_paint frame_paint;
@@ -705,6 +724,8 @@ struct layout_tree {
 	struct text_system *text;
 	/* The scope of the document's web fonts, which its styles' families are looked up in. */
 	uint32_t font_scope;
+	/* The fonts the families picked, LAYOUT_FONT_MEMO of them in the arena (NULL: none are remembered). */
+	struct layout_font_memo *font_memo;
 	layout_unit viewport_width;
 	layout_unit viewport_height;
 	layout_unit document_height;

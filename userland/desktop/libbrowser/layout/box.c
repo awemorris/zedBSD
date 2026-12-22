@@ -46,6 +46,7 @@ static int box_wants_own_tracks(const struct css_style *style);
 static struct css_track *box_copy_tracks(struct layout_tree *tree, const struct css_track *tracks, int count, int capacity);
 static int box_own_effects(struct layout_tree *tree, struct css_style *style);
 static int box_find_layer_images(struct layout_tree *tree, struct layout_box *box);
+static int box_font_memo_holds(const struct layout_font_memo *memo, uint64_t serial, const struct css_style *style, int default_face);
 static int box_own_rooms(struct layout_tree *tree, struct layout_box *box, struct css_style *style);
 static int box_intrinsic_unit(int unit);
 static int box_writable(const struct css_style *style, const struct dom_node *node, const struct layout_box *parent, int replaced, int out_of_flow, int floating, int atomic);
@@ -128,6 +129,7 @@ box_build_tree(
 	wb_arena_init(&tree->arena, 0);
 	tree->text = text;
 	tree->font_scope = document->font_scope;
+	tree->font_memo = wb_arena_zalloc(&tree->arena, LAYOUT_FONT_MEMO * sizeof(*tree->font_memo));
 	tree->image_lookup = image_lookup;
 	tree->url_lookup = url_lookup;
 	tree->image_context = image_context;
@@ -1091,6 +1093,26 @@ layout_font_language(
 	font->japanese = style->language == CSS_LANGUAGE_JAPANESE;
 }
 
+/* Tells whether a remembered font is the one a style's families pick from a default face under the text system's faces of a serial. */
+static int
+box_font_memo_holds(
+	const struct layout_font_memo *memo,
+	uint64_t serial,
+	const struct css_style *style,
+	int default_face)
+{
+	int index;
+
+	if (memo->serial != serial || memo->family_count != style->family_count || memo->weight != style->font_weight ||
+	    memo->italic != style->font_italic || memo->default_face != default_face)
+		return 0;
+	for (index = 0; index < style->family_count; index++) {
+		if (memo->families[index] != style->families[index])
+			return 0;
+	}
+	return 1;
+}
+
 /*
  * Picks the font a style draws text with.
  */
@@ -1101,6 +1123,8 @@ layout_font_of(
 	struct text_font *font)
 {
 	const void *families[CSS_FAMILIES_MAX];
+	struct layout_font_memo *memo;
+	uintptr_t hash;
 	int monospace;
 	int index;
 
@@ -1114,12 +1138,40 @@ layout_font_of(
 	/* The families of the list the page's web fonts have draw before it, in the list's order; a generic family (NULL) is the default face in its place. */
 	if (tree->text->family_count == 0)
 		return;
+
+	/* The same list, weight, style and default face picked under the same faces of the text system pick the same again. */
+	memo = NULL;
+	if (tree->font_memo != NULL && tree->text->select_serial != 0) {
+		hash = (uintptr_t)style->family_count * 31U + (uintptr_t)style->font_weight * 7U + (uintptr_t)style->font_italic +
+		    (uintptr_t)font->default_face * 3U;
+		for (index = 0; index < style->family_count; index++)
+			hash = hash * 31U + ((uintptr_t)style->families[index] >> 4);
+		memo = &tree->font_memo[(hash ^ (hash >> 12)) & (LAYOUT_FONT_MEMO - 1)];
+		if (box_font_memo_holds(memo, tree->text->select_serial, style, font->default_face)) {
+			font->face = memo->face;
+			font->composite = memo->composite;
+			return;
+		}
+	}
 	for (index = 0; index < style->family_count; index++) {
 		families[index] = style->families[index];
 		if (css_family_generic(style->families[index]))
 			families[index] = NULL;
 	}
 	(void)text_select_families(tree->text, tree->font_scope, families, (size_t)style->family_count, style->font_weight, style->font_italic, font);
+
+	/* Remembered under the faces the text system has now (picking may have opened one). */
+	if (memo != NULL) {
+		memo->serial = tree->text->select_serial;
+		for (index = 0; index < style->family_count; index++)
+			memo->families[index] = style->families[index];
+		memo->family_count = style->family_count;
+		memo->weight = style->font_weight;
+		memo->italic = style->font_italic;
+		memo->default_face = font->default_face;
+		memo->face = font->face;
+		memo->composite = font->composite;
+	}
 }
 
 /*

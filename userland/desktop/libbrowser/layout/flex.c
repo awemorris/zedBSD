@@ -176,6 +176,39 @@ flex_hash(
 	return hash;
 }
 
+/*
+ * Folds a long run of bytes (a whole style or box) into a hash: eight words at
+ * a time, each into a lane of its own so that no lane waits for another, then
+ * the lanes and the bytes left over a word at a time.  A run that differs from
+ * another in one word only always hashes differently, as with flex_hash.
+ */
+static uint64_t
+flex_hash_wide(
+	uint64_t hash,
+	const void *data,
+	size_t size)
+{
+	const unsigned char *bytes;
+	uint64_t lanes[8];
+	uint64_t words[8];
+	size_t lane;
+
+	bytes = data;
+	for (lane = 0; lane < 8; lane++)
+		lanes[lane] = hash ^ (0x9e3779b97f4a7c15ULL * (lane + 1U));
+	while (size >= sizeof(words)) {
+		memcpy(words, bytes, sizeof(words));
+		for (lane = 0; lane < 8; lane++) {
+			lanes[lane] = (lanes[lane] ^ words[lane]) * 0x100000001b3ULL;
+			lanes[lane] ^= lanes[lane] >> 29;
+		}
+		bytes += sizeof(words);
+		size -= sizeof(words);
+	}
+	hash = flex_hash(hash, lanes, sizeof(lanes));
+	return flex_hash(hash, bytes, size);
+}
+
 /* Says nothing in the value of a length that is auto or none (the flex container sets such a size's unit and leaves the rest). */
 static void
 flex_memo_clean(
@@ -209,7 +242,7 @@ flex_memo_style(
 		memset(&copy.margin[CSS_TOP], 0, sizeof(copy.margin[CSS_TOP]));
 		memset(&copy.margin[CSS_BOTTOM], 0, sizeof(copy.margin[CSS_BOTTOM]));
 	}
-	return flex_hash(FLEX_MEMO_SEED, &copy, sizeof(copy));
+	return flex_hash_wide(FLEX_MEMO_SEED, &copy, sizeof(copy));
 }
 
 /* Hashes an item as the layout left it, without what its container writes: its place, its flexing and its record. */
@@ -230,7 +263,7 @@ flex_memo_state(
 	copy.table_wrapper_height = 0;
 	flex_memo_unrecord(&copy);
 	copy.memo = NULL;
-	return flex_hash(FLEX_MEMO_SEED, &copy, sizeof(copy));
+	return flex_hash_wide(FLEX_MEMO_SEED, &copy, sizeof(copy));
 }
 
 /* Clears what a container remembers of an item's content height, which is not of the layout. */
@@ -809,7 +842,6 @@ flex_item_layout(
 	struct layout_memo *record;
 	uint64_t context;
 	uint64_t key;
-	uint64_t state;
 	uint64_t style;
 	int measured;
 	int same;
@@ -829,13 +861,14 @@ flex_item_layout(
 		key = flex_hash(key, &style, sizeof(style));
 		key = flex_hash(key, &tidy, sizeof(tidy));
 
-		/* The record holds while nothing has touched what it is of. */
+		/* The record holds while nothing has touched what it is of (the item is hashed only when the rest could hold). */
 		record = child->memo;
-		if (record != NULL && record->valid && record->epoch == tree->memo_epoch) {
-			state = flex_memo_state(child);
-			if (state == record->state && record->key == key) {
+		if (record != NULL && record->valid && record->epoch == tree->memo_epoch &&
+		    (record->key == key || (final != NULL && record->measured && record->context == context)) &&
+		    flex_memo_state(child) == record->state) {
+			if (record->key == key) {
 				same = 1;
-			} else if (state == record->state && final != NULL && flex_memo_measured(record, child, context, final)) {
+			} else if (flex_memo_measured(record, child, context, final)) {
 				same = 1;
 				measured = 1;
 			}
