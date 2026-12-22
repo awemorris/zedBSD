@@ -5777,7 +5777,7 @@ view_make_page(
 	page_set_session_areas(made, &view->session_areas);
 
 	/* Its videos may be shown in the layers of the view's board. */
-	page_set_video(made, view->video);
+	page_set_video(made, view->video, 1);
 
 	/* Succeeded: the page is empty. */
 	*page = made;
@@ -5789,7 +5789,7 @@ view_make_page(
  * and agent (no frame calls: its iframes keep its agent and its thread),
  * the size its parent lays it out at, the view's fonts, its console
  * through the view, the view's loader (its requests go through the
- * calling thread's client) and instance.
+ * calling thread's client), instance and board of videos.
  */
 int
 view_make_remote_page(
@@ -5826,6 +5826,9 @@ view_make_remote_page(
 	page_set_instance(made, view->instance);
 	page_set_session_areas(made, &view->session_areas);
 	page_set_window_opener(made, view->callbacks.open_window != NULL);
+
+	/* Its videos' pictures are taken by the view's presenter and drawn by the view's drawing, not by its thread; no layer shows them. */
+	page_set_video(made, view->video, 0);
 
 	/* Succeeded: the page is empty. */
 	*page = made;

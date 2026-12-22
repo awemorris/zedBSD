@@ -457,17 +457,22 @@ media_still_board(
 }
 
 /*
- * Gives the page the board of the view's video layers its videos may be
- * shown in (NULL: none, every video is drawn into the frame).  The page's
- * media made after it have a layer's number.
+ * Gives the page the board of the view's video layers (NULL: none, every
+ * video is drawn into the frame by the page): the page's media made after
+ * it have a layer's number, and the view's presenter takes their pictures.
+ * layers says whether a layer below the window may show them; a frame's
+ * page has the board without layers (its videos are drawn inside its
+ * parent's frame, where the drawing makes no hole).
  */
 void
 page_set_video(
 	struct page *page,
-	struct view_video *video)
+	struct view_video *video,
+	int layers)
 {
 	/* The board of the view the page is shown in. */
 	page->video = video;
+	page->video_layers = video != NULL && layers;
 }
 
 /*
@@ -489,8 +494,8 @@ page_media_note_list(
 	int listed;
 	int ok;
 
-	/* Only a page with a board and videos in it. */
-	if (page->video == NULL || !page->painted || page->paint_taken)
+	/* Only a page with a board whose layers may show its videos, and videos in it. */
+	if (page->video == NULL || !page->video_layers || !page->painted || page->paint_taken)
 		return;
 	now = wb_stats_now_us();
 
