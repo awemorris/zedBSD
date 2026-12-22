@@ -1631,12 +1631,15 @@ rt_gc_young_gc(
 {
 	bool done;
 
-	/* Returns immediately when already inside a collection. */
+	/*
+	 * Returns immediately when already inside a collection: the
+	 * multi-threaded object model refuses the nested entry, and the
+	 * single-threaded one only counts it.  Stays skipped until an old
+	 * collection frees tenure space.
+	 */
 	if (!om_enter_gc(env, RT_GC_LEVEL_0))
 		return false;
-
-	/* Stays skipped until an old collection frees tenure space. */
-	if (env->vm->gc.young_gc_deferred) {
+	if (env->vm->gc_in_progress_counter > 1 || env->vm->gc.young_gc_deferred) {
 		om_leave_gc(env);
 		return false;
 	}
