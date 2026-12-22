@@ -53,7 +53,7 @@
 #define CASCADE_HAS_BUDGET	16384U
 
 /* The most declarations one pending declaration expands into (a shorthand's longhands). */
-#define CASCADE_EXPANSION_MAX	16U
+#define CASCADE_EXPANSION_MAX	24U
 
 /* The proximity of a declaration outside @scope: farther than any scope root. */
 #define CASCADE_UNSCOPED	0xffffffffU
@@ -577,6 +577,10 @@ static void *cascade_arena_take(struct css_engine *engine, size_t size);
 static const void *cascade_keep(struct css_engine *engine, const void *data, size_t size);
 static const struct css_anchor_expr *cascade_anchor_resolve(struct css_engine *engine, const struct css_style *style, const struct css_anchor_expr *expr);
 static const struct css_gradient *cascade_gradient(struct css_engine *engine, const struct css_gradient *gradient, float font_size);
+static void cascade_border_image_initial(struct css_border_image *image);
+static void cascade_border_image_store(struct css_engine *engine, struct css_style *style, const struct css_border_image *image);
+static void cascade_border_image(struct css_engine *engine, struct css_style *style, int property, const struct css_value *value);
+static void cascade_border_image_inherit(struct css_engine *engine, struct css_style *style, const struct css_style *parent, int property);
 static void cascade_background_item(struct css_engine *engine, struct css_style *style, int property, const struct css_value *value);
 static void cascade_background(struct css_engine *engine, struct css_style *style, int property, const struct css_value *value);
 static void cascade_background_inherit(struct css_engine *engine, struct css_style *style, const struct css_style *parent, int property);
@@ -9131,6 +9135,14 @@ cascade_apply(
 	case CSS_PROP_MASK_SIZE_HEIGHT:
 		style->mask_size[1] = cascade_length(engine, value, style->font_size);
 		break;
+	case CSS_PROP_BORDER_IMAGE_SOURCE:
+	case CSS_PROP_BORDER_IMAGE_SLICE:
+	case CSS_PROP_BORDER_IMAGE_WIDTH:
+	case CSS_PROP_BORDER_IMAGE_OUTSET:
+	case CSS_PROP_BORDER_IMAGE_REPEAT:
+		/* Each of these changes one part of the style's border image. */
+		cascade_border_image(engine, style, property, value);
+		break;
 	case CSS_PROP_FONT_SIZE:
 		/* The root measures against the default size, on the keyword scale. */
 		parent_size = CASCADE_DEFAULT_FONT_SIZE;
@@ -10050,6 +10062,14 @@ cascade_inherit(
 		break;
 	case CSS_PROP_MASK_SIZE_HEIGHT:
 		style->mask_size[1] = parent->mask_size[1];
+		break;
+	case CSS_PROP_BORDER_IMAGE_SOURCE:
+	case CSS_PROP_BORDER_IMAGE_SLICE:
+	case CSS_PROP_BORDER_IMAGE_WIDTH:
+	case CSS_PROP_BORDER_IMAGE_OUTSET:
+	case CSS_PROP_BORDER_IMAGE_REPEAT:
+		/* One part of the parent's border image (the initial one gives the initial part). */
+		cascade_border_image_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_FONT_SIZE:
 		style->font_size = parent->font_size;
@@ -12040,6 +12060,191 @@ css_background_layer(
 	layer->size_keyword = more->size_keyword[slot];
 	layer->size[0] = more->size[0][slot];
 	layer->size[1] = more->size[1][index % more->count[CSS_BG_LIST_SIZE_HEIGHT]];
+}
+
+/*
+ * Resolves a style's border image: the initial values when the style has none.
+ */
+void
+css_border_image_get(
+	const struct css_style *style,
+	struct css_border_image *out)
+{
+	/* A style without one has every part initial. */
+	if (style->border_image == NULL) {
+		cascade_border_image_initial(out);
+		return;
+	}
+
+	/* A copy of the kept one. */
+	*out = *style->border_image;
+}
+
+/* Fills a border image with the initial values of its five longhands. */
+static void
+cascade_border_image_initial(
+	struct css_border_image *image)
+{
+	int side;
+
+	/* none, a slice of the whole image, a width of the border's own, no outset, stretched. */
+	memset(image, 0, sizeof(*image));
+	image->density = 1.0f;
+	for (side = 0; side < 4; side++) {
+		image->slice[side].value = 100.0f;
+		image->slice[side].unit = CSS_UNIT_PERCENT;
+		image->width[side].value = 1.0f;
+		image->width[side].unit = CSS_UNIT_NUMBER;
+		image->outset[side].value = 0.0f;
+		image->outset[side].unit = CSS_UNIT_NUMBER;
+	}
+}
+
+/* Sets a style's border image: none when it is the initial one, otherwise the engine's one copy of it. */
+static void
+cascade_border_image_store(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct css_border_image *image)
+{
+	struct css_border_image initial;
+
+	/* The initial border image is the style's default, which takes no memory. */
+	cascade_border_image_initial(&initial);
+	style->border_image = NULL;
+	if (memcmp(image, &initial, sizeof(initial)) == 0)
+		return;
+
+	/* One copy for every style with the same border image. */
+	style->border_image = cascade_keep(engine, image, sizeof(*image));
+}
+
+/* Applies a declared value of one of the border image's longhands. */
+static void
+cascade_border_image(
+	struct css_engine *engine,
+	struct css_style *style,
+	int property,
+	const struct css_value *value)
+{
+	struct css_border_image image;
+	const struct css_value *side_value;
+	int side;
+
+	/* The style's border image, of which one part changes. */
+	css_border_image_get(style, &image);
+	switch (property) {
+	case CSS_PROP_BORDER_IMAGE_SOURCE:
+		/* An image's URL, a gradient, or none. */
+		image.image = NULL;
+		image.gradient = NULL;
+		image.density = 1.0f;
+		if (value->kind == CSS_VALUE_URL) {
+			image.image = value->url;
+			if (value->number > 0.0f)
+				image.density = value->number;
+		}
+		if (value->kind == CSS_VALUE_GRADIENT)
+			image.gradient = cascade_gradient(engine, value->gradient, style->font_size);
+		break;
+	case CSS_PROP_BORDER_IMAGE_SLICE:
+		/* Four numbers (the image's pixels) or percentages, and fill. */
+		if (value->kind != CSS_VALUE_INSET || value->inset == NULL)
+			return;
+		for (side = 0; side < 4; side++) {
+			side_value = &value->inset->lengths[side];
+			image.slice[side].value = side_value->number;
+			image.slice[side].offset = 0.0f;
+			image.slice[side].unit = CSS_UNIT_PERCENT;
+			if (side_value->kind == CSS_VALUE_NUMBER)
+				image.slice[side].unit = CSS_UNIT_NUMBER;
+		}
+		image.fill = value->keyword;
+		break;
+	case CSS_PROP_BORDER_IMAGE_WIDTH:
+		/* Four multiples of the border's width, lengths, percentages or auto. */
+		if (value->kind != CSS_VALUE_INSET || value->inset == NULL)
+			return;
+		for (side = 0; side < 4; side++) {
+			side_value = &value->inset->lengths[side];
+			if (side_value->kind == CSS_VALUE_NUMBER) {
+				image.width[side].value = side_value->number;
+				image.width[side].offset = 0.0f;
+				image.width[side].unit = CSS_UNIT_NUMBER;
+			} else {
+				image.width[side] = cascade_length(engine, side_value, style->font_size);
+			}
+		}
+		break;
+	case CSS_PROP_BORDER_IMAGE_OUTSET:
+		/* Four multiples of the border's width, or lengths. */
+		if (value->kind != CSS_VALUE_INSET || value->inset == NULL)
+			return;
+		for (side = 0; side < 4; side++) {
+			side_value = &value->inset->lengths[side];
+			if (side_value->kind == CSS_VALUE_NUMBER) {
+				image.outset[side].value = side_value->number;
+				image.outset[side].offset = 0.0f;
+				image.outset[side].unit = CSS_UNIT_NUMBER;
+			} else {
+				image.outset[side] = cascade_length(engine, side_value, style->font_size);
+			}
+		}
+		break;
+	case CSS_PROP_BORDER_IMAGE_REPEAT:
+		/* How the tiles repeat across (the low part) and down. */
+		if (value->kind != CSS_VALUE_KEYWORD)
+			return;
+		image.repeat[0] = value->keyword % 4;
+		image.repeat[1] = value->keyword / 4;
+		break;
+	default:
+		return;
+	}
+
+	/* The changed border image. */
+	cascade_border_image_store(engine, style, &image);
+}
+
+/* Takes one part of the parent's border image (the initial style's is the initial part). */
+static void
+cascade_border_image_inherit(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct css_style *parent,
+	int property)
+{
+	struct css_border_image image;
+	struct css_border_image theirs;
+
+	/* The style's border image and the parent's. */
+	css_border_image_get(style, &image);
+	css_border_image_get(parent, &theirs);
+	switch (property) {
+	case CSS_PROP_BORDER_IMAGE_SOURCE:
+		image.image = theirs.image;
+		image.gradient = theirs.gradient;
+		image.density = theirs.density;
+		break;
+	case CSS_PROP_BORDER_IMAGE_SLICE:
+		memcpy(image.slice, theirs.slice, sizeof(image.slice));
+		image.fill = theirs.fill;
+		break;
+	case CSS_PROP_BORDER_IMAGE_WIDTH:
+		memcpy(image.width, theirs.width, sizeof(image.width));
+		break;
+	case CSS_PROP_BORDER_IMAGE_OUTSET:
+		memcpy(image.outset, theirs.outset, sizeof(image.outset));
+		break;
+	case CSS_PROP_BORDER_IMAGE_REPEAT:
+		memcpy(image.repeat, theirs.repeat, sizeof(image.repeat));
+		break;
+	default:
+		return;
+	}
+
+	/* The changed border image. */
+	cascade_border_image_store(engine, style, &image);
 }
 
 /*

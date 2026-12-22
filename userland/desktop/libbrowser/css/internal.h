@@ -486,6 +486,12 @@ enum css_property {
 	CSS_PROP_MASK_SIZE_WIDTH,
 	CSS_PROP_MASK_SIZE_HEIGHT,
 	CSS_PROP_LETTER_SPACING,
+	/* The border image's five longhands, in this order (the shorthand writes them as one run). */
+	CSS_PROP_BORDER_IMAGE_SOURCE,
+	CSS_PROP_BORDER_IMAGE_SLICE,
+	CSS_PROP_BORDER_IMAGE_WIDTH,
+	CSS_PROP_BORDER_IMAGE_OUTSET,
+	CSS_PROP_BORDER_IMAGE_REPEAT,
 	CSS_PROP_COUNT
 };
 
@@ -695,7 +701,11 @@ struct css_declared_shape {
 	const struct css_gradient *gradient;
 };
 
-/* A declared clip-path: inset(): its four declared lengths, top, right, bottom, left. */
+/*
+ * Four declared values, top, right, bottom, left: the lengths of clip-path's
+ * inset() and of clip's rect(), or the components of border-image-slice,
+ * -width and -outset.
+ */
 struct css_declared_inset {
 	struct css_value lengths[4];
 };
