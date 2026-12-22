@@ -235,6 +235,14 @@ struct paint_list {
 	/* The runs its items fall in, in order (in the arena, made with its scene or, for a drawing's resolved list, with the drawing; NULL: none, every item is walked). */
 	const struct paint_span *spans;
 	size_t span_count;
+	/*
+	 * The list a scene was made of, which the scenes renewed from it share (0: none, such as a drawing's resolved
+	 * list): lists of one lineage have the same items but for the pictures of their live ones, which are those of
+	 * live (in order, the scene's, struct paint_scene_live).
+	 */
+	uint64_t lineage;
+	const struct paint_scene_live *live;
+	size_t live_count;
 };
 
 /* One frame's document painted into a list: kept as long as the list is. */

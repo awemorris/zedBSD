@@ -160,6 +160,26 @@ struct paint_gpu {
 	struct paint_gpu_textures *textures;
 	/* The number of the frame being staged, which the pictures' least-recently-used order counts in. */
 	uint64_t frame;
+	/* How many times the atlas was made or started over: the places of glyphs and images hold only while it stays. */
+	uint64_t atlas_generation;
+	/*
+	 * What the last frame staged, for a frame of a list of the same lineage at the same scroll and extent over the
+	 * same atlas to draw again with only the pictures of its live items staged anew (vulkan.c): whether it may be,
+	 * the lineage, scroll, extent and atlas it was staged with, whether something in it cannot be drawn again
+	 * (pictures drawn by it, backdrops, groups drawn apart, videos), the images of the page drawn from textures and
+	 * the live items (struct gpu_replay_image), the instances a frame drawn again changed, whether the frame being
+	 * prepared is drawn again, and whether the buffer holds the instances as they were staged last.
+	 */
+	int replay_valid;
+	uint64_t replay_lineage;
+	struct paint_scroll replay_scroll;
+	VkExtent2D replay_extent;
+	uint64_t replay_generation;
+	int replay_blocked;
+	struct wb_vector replay_images;
+	struct wb_vector replay_dirty;
+	int replayed;
+	int vertices_current;
 	/* The scroll the last frame was staged at, the list it drew and the way it moved (1 up, 0 down: the way the textures of the next screen are made ahead of). */
 	layout_unit prefetch_y;
 	int prefetch_up;
