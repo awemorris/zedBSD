@@ -1404,8 +1404,10 @@ page_focus_rect(
 }
 
 /*
- * Tells whether the focus changed since the display list was made (the
- * ring moved, came or went), so the page must be painted again.
+ * Tells whether the page must be painted again: it has no display list, or
+ * since the list was made the focus changed (the ring moved, came or went),
+ * a video, a video's picture, a canvas, a picture's pixels or a face whose
+ * text hides moved on.
  */
 int
 page_needs_paint(

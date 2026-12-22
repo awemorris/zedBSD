@@ -3662,7 +3662,7 @@ void
 page_paint_pixels_same(
 	struct page *page)
 {
-	/* The drawings and pictures since are in the scene, or will be in the one made of the list. */
+	/* The drawings and pictures since are in the scene, or will be in the one made of the list (whose videos' pictures did not move: page_paint_pixels_follow). */
 	page->painted_canvas = page->canvas_generation;
 	page->painted_media_picture = page->media_picture_generation;
 	page->painted_images_pixels = page->images_pixels_generation;

@@ -550,6 +550,7 @@ static void view_commit_document(struct browser_view *view, const unsigned char 
 static int view_update(struct browser_view *view);
 static int view_update_page(struct browser_view *view);
 static int view_renew_scene(struct browser_view *view);
+static int view_kept_follows(const struct browser_view *view, const struct paint_scene *scene);
 static int view_settle_network(struct browser_view *view, uint64_t deadline);
 static void view_clamp_scroll(struct browser_view *view, int user);
 static layout_unit view_scroll_limit(layout_unit document_height, unsigned height);
@@ -4407,6 +4408,7 @@ view_render_cpu(
 	unsigned char *row_start;
 	unsigned row;
 	int placed;
+	int kept;
 	int changed;
 	int error;
 
@@ -4448,12 +4450,15 @@ view_render_cpu(
 	/*
 	 * Draws the scene's display list into the bitmap, leaving the holes the video layers show through; a scene that
 	 * may be drawn in part is drawn into the view's kept picture (only where it changed when that holds a picture of
-	 * the same list) and copied from there.
+	 * the same list) and copied from there, while a picture of it may still change (its live items), or once more
+	 * when the kept picture is of an earlier scene of the same list (the pictures that stopped changing since).
 	 */
 	list = paint_drawing_list(commit->scene, &drawing);
 	if (view->video != NULL)
 		view_video_state_open(view->video, commit->serial, &video);
-	if (list == &commit->scene->list && commit->scene->partial && commit->scene->live.count != 0) {
+	kept = list == &commit->scene->list && commit->scene->partial &&
+	    (commit->scene->live.count != 0 || view_kept_follows(view, commit->scene));
+	if (kept) {
 		error = view_draw_kept(view, commit->scene, &scroll, (int)width, (int)height, view->video != NULL ? &video : NULL);
 		for (row = 0; error == 0 && row < height; row++)
 			memcpy(bitmap.pixels + (size_t)row * width, view->cpu_kept.pixels + (size_t)row * width, (size_t)width * sizeof(uint32_t));
@@ -7347,8 +7352,9 @@ view_update(
 }
 
 /*
- * Renews the view's scene in place of painting the page again, when only the pixels of its canvases and videos
- * changed since its list went into the scene (page_paint_pixels_only); reports whether it did.
+ * Renews the view's scene in place of painting the page again, when only the pixels of its canvases and videos, and
+ * those that came to its pictures, changed since its list went into the scene (page_paint_pixels_only); reports
+ * whether it did.
  */
 static int
 view_renew_scene(
@@ -7404,6 +7410,7 @@ view_update_page(
 		sticky = page_sticky_sync(view->page, view->scroll_y);
 		if (!repaint && !sticky)
 			return 0;
+		/* A list not taken into a scene yet points at the records the pixels went into (the videos' pictures did not move: this leaves them). */
 		if (!sticky && page_paint_pixels_follow(view->page)) {
 			page_paint_pixels_same(view->page);
 			return 0;
@@ -9086,6 +9093,24 @@ view_draw_kept(
 	view->cpu_kept_scroll_y = scroll->scroll_y;
 	view->cpu_kept_pin_scroll = scroll->pin_scroll;
 	return 0;
+}
+
+/*
+ * Tells whether the view's kept picture is of an earlier scene of the same list as scene (renewed from it), whose
+ * pictures that changed since scene draws in part (on the drawing thread).
+ */
+static int
+view_kept_follows(
+	const struct browser_view *view,
+	const struct paint_scene *scene)
+{
+	const struct paint_scene *drawn;
+
+	/* A kept picture of another scene, renewed of the same root. */
+	drawn = view->cpu_kept_scene;
+	if (drawn == NULL || drawn == scene || view->cpu_kept.pixels == NULL)
+		return 0;
+	return (drawn->base != NULL ? drawn->base : drawn) == (scene->base != NULL ? scene->base : scene);
 }
 
 /* Lets go of the view's kept picture and its scene. */
