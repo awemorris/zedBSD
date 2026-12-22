@@ -124,6 +124,8 @@ struct page_script {
 struct script_access {
 	int own;
 	int mode;
+	/* A hop to another origin asks leave first whatever its method and headers (the request's preflight). */
+	int preflight;
 	int include;
 	int credentials;
 	int redirect;
@@ -1596,6 +1598,7 @@ script_access_start(
 		access->own = script_access_owns(page, access, location);
 	}
 	access->mode = request->mode;
+	access->preflight = request->preflight != 0;
 	access->redirect = request->redirect;
 	/* The BIND_CACHE_* and the NET_CACHE_* modes have the same values. */
 	access->cache = request->cache;
@@ -2701,10 +2704,10 @@ script_hop_build(
 		wb_buffer_release(&origin);
 	}
 
-	/* A tainted CORS hop with an unsafe method or header asks leave first. */
+	/* A tainted CORS hop with an unsafe method or header, or of a request that asked for it, asks leave first. */
 	if (error == 0 && access->mode == BIND_MODE_CORS && hop->tainted) {
 		error = script_preflight_names(hop->lines, names);
-		*preflight = error == 0 && (!script_method_safelisted(hop->method) || names->length != 0);
+		*preflight = error == 0 && (access->preflight || !script_method_safelisted(hop->method) || names->length != 0);
 	}
 
 	/* What goes; a redirect comes back as the hop's response. */
@@ -5572,6 +5575,20 @@ script_settle_rounds(
 		if (error != 0)
 			return error;
 		page_media_process(page);
+
+		/*
+		 * A document changed since its layout, whose styles may start an animation or a transition, is laid out in
+		 * the next frame, as the window's frames lay it out: the clock leaps from timer to timer, so without a frame
+		 * of its own what a script set would wait for the next layout a script forces.  One whose last layout had
+		 * neither, with no @keyframes rule, is left to the layouts asked for.  A page whose frames follow the presents
+		 * of a drawing thread has its frames already.
+		 */
+		if (!page->frames_presented && page->window != NULL && page->css != NULL && page_needs_layout(page) &&
+		    (!page->motions_none || css_engine_has_keyframes(page->css, NULL))) {
+			error = bind_rendering_request(page->window);
+			if (error != 0)
+				return error;
+		}
 		found = page_next_timer(page, &due);
 
 		/* An image on its way is waited for within the bound, but does not keep the page unsettled past it. */

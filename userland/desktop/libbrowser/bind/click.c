@@ -15,15 +15,22 @@
 static int click_html(const struct dom_element *element, int tag);
 static int click_kind(struct dom_element *element);
 struct click_activation;
+struct click_place;
 static int click_event(struct bind_window *window, struct dom_element *element, const char *type, int interface, unsigned flags, struct vm_cell **root, int *canceled);
 static struct dom_element *click_target(struct dom_node *node, int bubbles, int composed);
-static int click_activates(struct dom_element *element);
+static int click_activates(struct dom_element *element, struct dom_node *origin, int composed);
+static int click_element(struct bind_window *window, struct dom_element *element, const struct click_place *place);
+static struct dom_element *click_label_control(struct dom_element *label, struct dom_node *origin, int composed);
+static int click_interactive(struct dom_element *element);
+static struct dom_element *click_summary_details(struct dom_element *summary, struct dom_node *origin);
+static int click_label(struct bind_window *window, struct dom_element *label, struct dom_node *origin, int composed, const struct click_place *place);
+static int click_summary(struct bind_window *window, struct dom_element *summary, struct dom_node *origin);
 static int click_begin(struct bind_window *window, struct click_activation *activation, struct dom_element *element, struct dom_node *origin, int composed);
 static int click_follow(struct bind_window *window, struct dom_element *element, struct dom_node *origin, int composed, int user);
 static int click_end(struct bind_window *window, struct click_activation *activation, int canceled, int status);
 static void click_release(struct bind_window *window, struct click_activation *activation, unsigned count);
 static int click_restore(struct dom_element *element, struct dom_element *previous, int checked, int indeterminate);
-static int click_submit(struct bind_window *window, struct dom_element *element, int *activated);
+static int click_submit(struct bind_window *window, struct dom_element *element, int user, int *activated);
 static int click_link(struct dom_element *element);
 static int click_space(char c);
 static struct vm_string *click_base_target(struct dom_document *document);
@@ -47,11 +54,21 @@ static const struct {
 	{"_blank", CLICK_TARGET_KEYWORD},
 };
 
+/* What a click that stands for another (a label's) takes from it: its trust and its place, in the event's units (scaled) or the page's. */
+struct click_place {
+	int trusted;
+	int scaled;
+	struct bind_mouse mouse;
+	double screen_x;
+	double screen_y;
+};
+
 /* One click's activation: its target, the radio it may uncheck, and the state a cancellation restores. */
 struct click_activation {
 	struct dom_element *element;
 	struct dom_element *previous;
 	struct dom_node *origin;
+	struct click_place place;
 	struct vm_cell *roots[4];
 	int composed;
 	int kind;
@@ -67,6 +84,19 @@ int
 bind_click(
 	struct bind_window *window,
 	struct dom_element *element)
+{
+	return click_element(window, element, NULL);
+}
+
+/*
+ * Clicks an element with its activation around the dispatch: for a script (place NULL), an untrusted
+ * click with no place; for a click it stands for (a label's), one as trusted as that one, at its place.
+ */
+static int
+click_element(
+	struct bind_window *window,
+	struct dom_element *element,
+	const struct click_place *place)
 {
 	struct bind_window *view;
 	struct bind_event *event;
@@ -98,8 +128,19 @@ bind_click(
 		return status;
 	}
 
-	/* A script's click is untrusted; its view is the window of the element's document, and none when that document has no window (a template's contents). */
+	/* A script's click is untrusted and has no place; one that stands for another is as trusted as it, at its place. */
 	event->trusted = 0;
+	if (place != NULL && place->scaled) {
+		event->mouse = place->mouse;
+		event->screen_x = place->screen_x;
+		event->screen_y = place->screen_y;
+	} else if (place != NULL) {
+		bind_event_set_mouse(window, event, &place->mouse);
+	}
+	if (place != NULL)
+		event->trusted = place->trusted;
+
+	/* Its view is the window of the element's document, and none when that document has no window (a template's contents). */
 	view = element->node.document->view;
 	if (view != NULL) {
 		event->view = vm_value_cell(view->realm->global);
@@ -161,6 +202,11 @@ bind_click_dispatch(
 	status = click_begin(owner, &activation, element, node, event->composed);
 	if (status != 0)
 		return status;
+	activation.place.trusted = event->trusted;
+	activation.place.scaled = 1;
+	activation.place.mouse = event->mouse;
+	activation.place.screen_x = event->screen_x;
+	activation.place.screen_y = event->screen_y;
 	*canceled = 1;
 	status = bind_dispatch(window, target, event_value, canceled);
 	status = click_end(owner, &activation, *canceled, status);
@@ -185,7 +231,7 @@ click_target(
 	struct dom_node *walk;
 
 	for (walk = node; walk != NULL; walk = dom_event_parent(walk, node, composed)) {
-		if (walk->type == DOM_ELEMENT && click_activates((struct dom_element *)walk))
+		if (walk->type == DOM_ELEMENT && click_activates((struct dom_element *)walk, node, composed))
 			return (struct dom_element *)walk;
 		if (!bubbles)
 			break;
@@ -193,14 +239,215 @@ click_target(
 	return NULL;
 }
 
-/* Tells whether an element has an activation of its own: an input, a button or a link. */
+/*
+ * Tells whether an element has an activation of its own for a click at origin: an input, a button, a link,
+ * a label that clicks its labeled control for it, or the summary of a details that opens or closes it.
+ */
 static int
 click_activates(
-	struct dom_element *element)
+	struct dom_element *element,
+	struct dom_node *origin,
+	int composed)
 {
 	if (click_html(element, DOM_TAG_INPUT) || click_html(element, DOM_TAG_BUTTON))
 		return 1;
+	if (click_html(element, DOM_TAG_LABEL))
+		return click_label_control(element, origin, composed) != NULL;
+	if (click_html(element, DOM_TAG_SUMMARY))
+		return click_summary_details(element, origin) != NULL;
 	return click_link(element);
+}
+
+/*
+ * Finds the labeled control a label clicks for a click at origin: none when it has none, when the click is
+ * in the control, or in interactive content inside the label (a link, a field, another label, and so on).
+ * A disabled control is found: the label takes the click, which then does nothing.
+ */
+static struct dom_element *
+click_label_control(
+	struct dom_element *label,
+	struct dom_node *origin,
+	int composed)
+{
+	struct dom_element *control;
+	struct dom_node *walk;
+	int inside;
+
+	control = dom_label_control(label);
+	if (control == NULL)
+		return NULL;
+	inside = 1;
+	for (walk = origin; walk != NULL; walk = dom_event_parent(walk, origin, composed)) {
+		if (walk == &control->node)
+			return NULL;
+		if (walk == &label->node)
+			inside = 0;
+		if (inside && walk->type == DOM_ELEMENT && click_interactive((struct dom_element *)walk))
+			return NULL;
+	}
+	return control;
+}
+
+/* Tells whether an element is interactive content, which keeps a click from the label around it. */
+static int
+click_interactive(
+	struct dom_element *element)
+{
+	if (click_html(element, DOM_TAG_A))
+		return dom_attribute_ascii(element, "href") != NULL;
+	if (click_html(element, DOM_TAG_AUDIO) || click_html(element, DOM_TAG_VIDEO))
+		return dom_attribute_ascii(element, "controls") != NULL;
+	if (click_html(element, DOM_TAG_IMG) || click_html(element, DOM_TAG_OBJECT))
+		return dom_attribute_ascii(element, "usemap") != NULL;
+	if (click_html(element, DOM_TAG_INPUT))
+		return click_kind(element) != DOM_CONTROL_HIDDEN;
+	return click_html(element, DOM_TAG_BUTTON) || click_html(element, DOM_TAG_DETAILS) || click_html(element, DOM_TAG_EMBED) ||
+	    click_html(element, DOM_TAG_IFRAME) || click_html(element, DOM_TAG_LABEL) || click_html(element, DOM_TAG_SELECT) ||
+	    click_html(element, DOM_TAG_TEXTAREA);
+}
+
+/* Finds the details a summary opens or closes for a click at origin: its parent, when it is that details' first summary and the click is not at a form control. */
+static struct dom_element *
+click_summary_details(
+	struct dom_element *summary,
+	struct dom_node *origin)
+{
+	struct dom_element *details;
+	struct dom_element *at;
+	struct dom_node *child;
+
+	/* A click at a form control inside does not toggle. */
+	if (origin->type == DOM_ELEMENT) {
+		at = (struct dom_element *)origin;
+		if (click_html(at, DOM_TAG_INPUT) || click_html(at, DOM_TAG_BUTTON) || click_html(at, DOM_TAG_SELECT) ||
+		    click_html(at, DOM_TAG_TEXTAREA) || click_html(at, DOM_TAG_FIELDSET) || click_html(at, DOM_TAG_OUTPUT) ||
+		    click_html(at, DOM_TAG_OBJECT))
+			return NULL;
+	}
+
+	/* An HTML details parent, whose first summary child it is. */
+	if (summary->node.parent == NULL || summary->node.parent->type != DOM_ELEMENT)
+		return NULL;
+	details = (struct dom_element *)summary->node.parent;
+	if (!click_html(details, DOM_TAG_DETAILS))
+		return NULL;
+	for (child = details->node.first_child; child != NULL; child = child->next) {
+		if (child->type == DOM_ELEMENT && click_html((struct dom_element *)child, DOM_TAG_SUMMARY))
+			break;
+	}
+	if (child != &summary->node)
+		return NULL;
+	return details;
+}
+
+/*
+ * A label's activation for a click at origin: its labeled control takes the focus and a click like that
+ * one (place).  Nothing for a label that no longer has one for it.
+ */
+static int
+click_label(
+	struct bind_window *window,
+	struct dom_element *label,
+	struct dom_node *origin,
+	int composed,
+	const struct click_place *place)
+{
+	struct dom_element *control;
+	int status;
+
+	/* The control, held while the focus's listeners and the click's run. */
+	control = click_label_control(label, origin, composed);
+	if (control == NULL)
+		return 0;
+	status = vm_heap_add_root(window->realm->heap, (struct vm_cell **)&control);
+	if (status != 0)
+		return status;
+
+	/* The focus, which the page keeps (nothing for a control that cannot take it), then the click. */
+	status = 0;
+	if (window->host.focus != NULL && control->node.document == window->document)
+		status = window->host.focus(window->host.context, control, BIND_FOCUS_SCRIPT);
+	if (status == 0)
+		status = click_element(window, control, place);
+	vm_heap_remove_root(window->realm->heap, (struct vm_cell **)&control);
+	return status;
+}
+
+/* A summary's activation for a click at origin: its details opens or closes, and a toggle event follows. */
+static int
+click_summary(
+	struct bind_window *window,
+	struct dom_element *summary,
+	struct dom_node *origin)
+{
+	struct dom_element *details;
+	struct vm_string *name;
+	struct vm_string *value;
+	int status;
+
+	/* The details and the attribute's name, held while the attribute changes. */
+	details = click_summary_details(summary, origin);
+	if (details == NULL)
+		return 0;
+	status = vm_heap_add_root(window->realm->heap, (struct vm_cell **)&details);
+	if (status != 0)
+		return status;
+	name = vm_atom_from_ascii(window->realm->heap, "open");
+	status = name == NULL ? ENOMEM : vm_heap_add_root(window->realm->heap, (struct vm_cell **)&name);
+	if (status != 0) {
+		vm_heap_remove_root(window->realm->heap, (struct vm_cell **)&details);
+		return status;
+	}
+
+	/* Open closes, closed opens. */
+	if (dom_attribute_ascii(details, "open") != NULL) {
+		status = dom_element_remove_attribute(details, name);
+	} else {
+		value = vm_string_from_utf8(window->realm->heap, "", 0U);
+		status = value == NULL ? ENOMEM : dom_element_set_attribute(details, name, value);
+	}
+	if (status == 0)
+		status = bind_details_queue_toggle(window, details);
+	vm_heap_remove_root(window->realm->heap, (struct vm_cell **)&name);
+	vm_heap_remove_root(window->realm->heap, (struct vm_cell **)&details);
+	return status;
+}
+
+/*
+ * Carries out, for a click of the user at an element (fired and not canceled, at the place mouse gives), the
+ * activation of the label or summary that is the nearest element around it with one of its own: the label
+ * clicks its labeled control, the summary opens or closes its details.  *handled says one took the click,
+ * which then follows no link.
+ */
+int
+bind_click_activate(
+	struct bind_window *window,
+	struct dom_element *element,
+	const struct bind_mouse *mouse,
+	int *handled)
+{
+	struct dom_element *found;
+	struct bind_window *owner;
+	struct click_place place;
+
+	/* The nearest element with an activation of its own, when it is a label or a summary. */
+	*handled = 0;
+	found = click_target(&element->node, 1, 1);
+	if (found == NULL || (!click_html(found, DOM_TAG_LABEL) && !click_html(found, DOM_TAG_SUMMARY)))
+		return 0;
+	*handled = 1;
+
+	/* It runs in the window of its document. */
+	owner = window;
+	if (found->node.document->view != NULL)
+		owner = found->node.document->view;
+	if (click_html(found, DOM_TAG_LABEL)) {
+		memset(&place, 0, sizeof(place));
+		place.trusted = 1;
+		place.mouse = *mouse;
+		return click_label(owner, found, &element->node, 1, &place);
+	}
+	return click_summary(owner, found, &element->node);
 }
 
 /*
@@ -294,17 +541,27 @@ click_end(
 		return status;
 	}
 
+	/* A label clicks its control; a summary opens or closes its details. */
+	if (click_html(element, DOM_TAG_LABEL) || click_html(element, DOM_TAG_SUMMARY)) {
+		if (click_html(element, DOM_TAG_LABEL))
+			status = click_label(window, element, activation->origin, activation->composed, &activation->place);
+		else
+			status = click_summary(window, element, activation->origin);
+		click_release(window, activation, 4U);
+		return status;
+	}
+
 	/* A checkbox or radio notifies its change. */
 	status = click_notify(window, element, activation->checked, &activation->roots[2]);
 
-	/* A submit button submits its form. */
+	/* A submit button submits its form.  A trusted click (a label's for the user's) is the user's: the submission or the link followed says so. */
 	submitted = 0;
 	if (status == 0)
-		status = click_submit(window, element, &submitted);
+		status = click_submit(window, element, activation->place.trusted, &submitted);
 
 	/* A link the click landed in is followed, unless a submit button with a form owner took the activation. */
 	if (status == 0 && !submitted)
-		status = click_follow(window, element, activation->origin, activation->composed, 0);
+		status = click_follow(window, element, activation->origin, activation->composed, activation->place.trusted);
 
 	/* The roots, released whatever happened. */
 	click_release(window, activation, 4U);
@@ -374,6 +631,18 @@ bind_click_follow(
 	int user)
 {
 	return click_follow(window, element, &element->node, 1, user);
+}
+
+/*
+ * Finds the element a click of the user at a node activates (the click
+ * bubbles and is composed): the node, or its nearest ancestor in the path
+ * of the click that has an activation of its own.  NULL for none.
+ */
+struct dom_element *
+bind_click_activator(
+	struct dom_node *node)
+{
+	return click_target(node, 1, 1);
 }
 
 /*
@@ -799,11 +1068,12 @@ click_notify(
 	return 0;
 }
 
-/* Submits the form of a current actual input or button Submit button; sets activated when the button took the activation. */
+/* Submits the form of a current actual input or button Submit button (user: the user started it); sets activated when the button took the activation. */
 static int
 click_submit(
 	struct bind_window *window,
 	struct dom_element *element,
+	int user,
 	int *activated)
 {
 	struct dom_element *form;
@@ -836,7 +1106,7 @@ click_submit(
 
 	/* The actual form guard and submitter graph remain retained through arbitrary submit callbacks. */
 	*activated = 1;
-	status = bind_submit_form(window, form, element, 0, &canceled);
+	status = bind_submit_form(window, form, element, user, &canceled);
 	if (status != 0)
 		return status;
 

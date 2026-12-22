@@ -122,6 +122,7 @@ struct mutation_observer {
 	uint64_t priority;
 	int pending;
 	struct vm_realm *incumbent;
+	int custom;
 };
 
 /*
@@ -169,6 +170,19 @@ struct mutation_list {
 	struct vm_cell cell;
 	struct dom_node *node;
 	struct wb_vector entries;
+};
+
+/*
+ * A child-list change as the custom elements' observers see it: its nodes, and whether it concerns the observer
+ * it was last asked for (observer NULL: not asked yet).
+ */
+struct mutation_custom_check {
+	struct dom_node *const *added;
+	size_t added_count;
+	struct dom_node *const *removed;
+	size_t removed_count;
+	struct mutation_observer *observer;
+	int concerns;
 };
 
 /* The nodes one side of a childList record names: none, one (kept inline) or many. */
@@ -310,6 +324,7 @@ static int mutation_pending_add(struct bind_window *window, struct mutation_obse
 static int mutation_matches_add(struct mutation_matches *matches, struct mutation_observer *observer, int old_value);
 static void mutation_matches_release(struct mutation_matches *matches);
 static int mutation_observed(struct dom_node *node);
+static int mutation_custom_skips(struct mutation_observer *observer, struct mutation_custom_check *check);
 static int mutation_character_matches(struct dom_node *node, struct mutation_matches *matches);
 static int mutation_transient_add(struct dom_node *node, const struct mutation_registration *source);
 static int mutation_record_create(struct vm_heap *heap, int kind, struct dom_node *target, struct mutation_record **record);
@@ -329,6 +344,7 @@ static int mutation_notify(struct vm_realm *realm, vm_value this_value, const vm
 static int mutation_notify_queue(struct bind_window *window);
 static int mutation_fire_slots(struct bind_mutation_agent *agent);
 static struct bind_mutation_agent *mutation_agent_of(struct bind_window *window);
+static int mutation_reactions(struct vm_realm *realm, void *context, int deferred);
 static int mutation_agent_requeue(struct bind_mutation_agent *agent);
 
 /*
@@ -510,6 +526,7 @@ mutation_agent_of(
 		wb_vector_init(&agent->slot_firing, sizeof(struct vm_cell *));
 		agent->home = window;
 	}
+	vm_heap_set_reactions(window->realm->heap, mutation_reactions, NULL);
 
 	/* Succeeded: the window counts in the agent's storage. */
 	agent->references++;
@@ -761,6 +778,7 @@ bind_mutation_custom(
 	/* The window's custom elements report to the observer only once the copy is whole. */
 	if (status == 0) {
 		window->custom_observer = &observer->cell;
+		observer->custom = 1;
 		window->custom_names = roots[2];
 	}
 
@@ -1022,6 +1040,93 @@ bind_mutation_character_data(
 	return 0;
 }
 
+/* Reports whether a node holds a registration of the observer of its own (one observe call made on it). */
+static int
+mutation_custom_watches(
+	struct dom_node *node,
+	struct mutation_observer *observer)
+{
+	struct mutation_registration *registrations;
+	struct mutation_list *list;
+	size_t index;
+
+	list = (struct mutation_list *)node->observers;
+	if (list == NULL)
+		return 0;
+	registrations = list->entries.items;
+	for (index = 0; index < list->entries.count; index++) {
+		if (!registrations[index].transient && registrations[index].core->observer == observer)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Reports whether a node or one of its shadow-including descendants is an element a custom element definition may
+ * concern (bind_custom_concerns, as the prelude's walk reads it) or a shadow root the observer does not watch yet.
+ */
+static int
+mutation_custom_tree(
+	struct dom_node *root,
+	struct mutation_observer *observer)
+{
+	struct dom_element *element;
+	struct dom_node *node;
+
+	node = root;
+	while (node != NULL) {
+		if (node->type == DOM_ELEMENT) {
+			element = (struct dom_element *)node;
+			if (bind_custom_concerns(element, NULL))
+				return 1;
+			if (element->shadow_root != NULL &&
+			    (!mutation_custom_watches(element->shadow_root, observer) || mutation_custom_tree(element->shadow_root, observer)))
+				return 1;
+		}
+
+		/* The next node in tree order: a first child, else a next sibling of the node or of an ancestor below root. */
+		if (node->first_child != NULL) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		if (node == root)
+			break;
+		node = node->next;
+	}
+	return 0;
+}
+
+/*
+ * Reports whether the observer is the custom elements' observer of its window and the child-list change does not
+ * concern it.  Its callback only builds, connects and disconnects the elements a definition may concern among the
+ * added and removed elements and their shadow-including descendants, and watches the shadow roots it meets there:
+ * a change with neither gets no record from it, and its removed nodes no transient registration of it (a later
+ * change under them that concerns it reaches it when they come back).
+ */
+static int
+mutation_custom_skips(
+	struct mutation_observer *observer,
+	struct mutation_custom_check *check)
+{
+	size_t index;
+
+	if (observer == NULL || !observer->custom)
+		return 0;
+
+	/* The answer is found once for each observer asked (the shadow roots it watches are its own). */
+	if (check->observer != observer) {
+		check->observer = observer;
+		check->concerns = 0;
+		for (index = 0; index < check->added_count && !check->concerns; index++)
+			check->concerns = check->added[index]->type == DOM_ELEMENT && mutation_custom_tree(check->added[index], observer);
+		for (index = 0; index < check->removed_count && !check->concerns; index++)
+			check->concerns = check->removed[index]->type == DOM_ELEMENT && mutation_custom_tree(check->removed[index], observer);
+	}
+	return !check->concerns;
+}
+
 /*
  * Queues the records of one child-list change for the observers that watch the parent.
  *
@@ -1039,6 +1144,7 @@ bind_mutation_children(
 	struct dom_node *previous,
 	struct dom_node *next)
 {
+	struct mutation_custom_check check;
 	struct mutation_matches matches;
 	struct mutation_registration *registrations;
 	struct mutation_registration copy;
@@ -1055,6 +1161,7 @@ bind_mutation_children(
 	size_t position;
 	size_t node_index;
 	size_t registered;
+	int transient;
 	int status;
 
 	UNUSED_PARAMETER(window);
@@ -1068,6 +1175,13 @@ bind_mutation_children(
 	matches.items = matches.small;
 	matches.count = 0;
 	matches.capacity = MUTATION_STACK_MATCHES;
+	check.added = added;
+	check.added_count = added_count;
+	check.removed = removed;
+	check.removed_count = removed_count;
+	check.observer = NULL;
+	check.concerns = 0;
+	transient = 0;
 	status = 0;
 	for (ancestor = parent;
 	     ancestor != NULL && status == 0;
@@ -1077,6 +1191,15 @@ bind_mutation_children(
 			continue;
 		registrations = list->entries.items;
 		for (index = 0; index < list->entries.count && status == 0; index++) {
+			/* The custom elements' observer passes over a change of nodes no definition concerns. */
+			observer = registrations[index].core->observer;
+			if (mutation_custom_skips(observer, &check))
+				continue;
+
+			/* A subtree registration leaves a transient one on each removed node. */
+			if ((registrations[index].options & MUTATION_SUBTREE) != 0U)
+				transient = 1;
+
 			/* Only registrations of child-list changes see this change. */
 			if ((registrations[index].options & MUTATION_CHILD_LIST) == 0U)
 				continue;
@@ -1087,7 +1210,6 @@ bind_mutation_children(
 				continue;
 
 			/* The observer of a live registration is alive; the same observer is met once. */
-			observer = registrations[index].core->observer;
 			if (observer == NULL)
 				continue;
 			status = mutation_matches_add(&matches, observer, 0);
@@ -1095,7 +1217,7 @@ bind_mutation_children(
 	}
 
 	/* Without a record to make and without a removed node to leave a registration on, there is nothing to do. */
-	if (status != 0 || (matches.count == 0 && removed_count == 0)) {
+	if (status != 0 || (matches.count == 0 && (removed_count == 0 || !transient))) {
 		mutation_matches_release(&matches);
 		return status;
 	}
@@ -1147,7 +1269,8 @@ bind_mutation_children(
 				continue;
 			for (position = 0; position < list->entries.count && status == 0; position++) {
 				registrations = list->entries.items;
-				if ((registrations[position].options & MUTATION_SUBTREE) == 0U)
+				if ((registrations[position].options & MUTATION_SUBTREE) == 0U ||
+				    mutation_custom_skips(registrations[position].core->observer, &check))
 					continue;
 
 				/* The list of the removed node is allocated next, so the registration is copied first. */
@@ -2274,6 +2397,20 @@ mutation_record_publish(
 	if (status != 0)
 		return status;
 
+	if (observer->custom && vm_heap_in_native(owner->realm->heap)) {
+		vm_heap_reactions_queued(owner->realm->heap);
+		if (observer->pending)
+			return 0;
+		root = &observer->cell;
+		if (mutation_agent_of(owner) == NULL)
+			return ENOMEM;
+		status = wb_vector_push(&owner->mutation_agent->pending, &root);
+		if (status != 0)
+			return status;
+		observer->pending = 1;
+		return 0;
+	}
+
 	/* The observer is served at the next checkpoint. */
 	status = mutation_pending_add(owner, observer);
 	if (status != 0)
@@ -3291,4 +3428,128 @@ mutation_compare_priority(
 
 	/* Succeeded: observers are never made twice with one number. */
 	return 0;
+}
+
+/*
+ * Finds an observer of the custom elements with records waiting, among the agent's observers; the list is looked
+ * through again each time, as a callback may add to it.
+ */
+static struct mutation_observer *
+mutation_reactions_next(
+	struct bind_mutation_agent *agent)
+{
+	struct mutation_observer *observer;
+	struct vm_cell **items;
+	size_t index;
+
+	items = agent->pending.items;
+	for (index = 0; index < agent->pending.count; index++) {
+		observer = (struct mutation_observer *)items[index];
+		if (observer->custom && observer->records.count != 0)
+			return observer;
+	}
+	return NULL;
+}
+
+/*
+ * Takes the custom elements' observers that were served off the agent's list, so that they queue no notification
+ * of their own; their transient registrations are settled here, as the notification would.  The running
+ * notification walks a list of its own, so the list may shrink now.  One whose registrations cannot be settled
+ * stays for the notification.
+ */
+static void
+mutation_reactions_settle(
+	struct bind_mutation_agent *agent)
+{
+	struct mutation_observer *observer;
+	struct vm_cell **items;
+	size_t index;
+	size_t kept;
+	int settled;
+
+	items = agent->pending.items;
+	kept = 0;
+	for (index = 0; index < agent->pending.count; index++) {
+		observer = (struct mutation_observer *)items[index];
+		settled = observer->custom && observer->records.count == 0;
+		if (settled && observer->core->transient_count != 0U)
+			settled = mutation_purge_core(observer->core, MUTATION_PURGE_TRANSIENT, 0) == 0;
+		if (!settled) {
+			items[kept++] = items[index];
+			continue;
+		}
+		observer->pending = 0;
+	}
+	agent->pending.count = kept;
+}
+
+/*
+ * Delivers the records of the custom elements' observers at the end of the native call that made them, so that
+ * the reactions of an element run inside the call that changed it.  After a call that failed (deferred) nothing
+ * is run: the notification microtask serves them.
+ */
+static int
+mutation_reactions(
+	struct vm_realm *realm,
+	void *context,
+	int deferred)
+{
+	struct vm_incumbent_saved saved;
+	struct bind_mutation_agent *agent;
+	struct bind_window *window;
+	struct bind_window *owner;
+	struct bind_window *callback;
+	struct mutation_observer *observer;
+	struct vm_cell *array_root;
+	vm_value array;
+	vm_value arguments[2];
+	vm_value ignored;
+	int status;
+
+	(void)context;
+	window = bind_window_of(realm);
+	if (window == NULL || window->mutation_agent == NULL)
+		return 0;
+	agent = window->mutation_agent;
+	for (;;) {
+		observer = mutation_reactions_next(agent);
+		if (observer == NULL) {
+			if (!deferred)
+				mutation_reactions_settle(agent);
+			return 0;
+		}
+
+		/* An observer of a window that is gone or retired delivers nothing. */
+		owner = mutation_owner_window(observer);
+		if (owner == NULL) {
+			wb_vector_clear(&observer->records);
+			continue;
+		}
+		if (deferred)
+			return mutation_notify_queue(owner);
+
+		/* The records leave the observer as one array, made in the callback's realm. */
+		callback = mutation_callback_window(observer, owner);
+		status = js_builtin_array(callback->realm, observer->records.items, (uint32_t)observer->records.count, &array);
+		if (status != 0)
+			return status;
+		wb_vector_clear(&observer->records);
+		array_root = vm_value_as_cell(array);
+		status = vm_heap_add_root(realm->heap, &array_root);
+		if (status != 0)
+			return status;
+		arguments[0] = array;
+		arguments[1] = vm_value_cell(observer->wrapper);
+		if (observer->incumbent != NULL)
+			vm_incumbent_enter(realm->heap, observer->incumbent, &saved);
+		status = vm_call(callback->realm, observer->callback, arguments[1], arguments, 2, &ignored);
+		if (observer->incumbent != NULL)
+			vm_incumbent_leave(realm->heap, &saved);
+		vm_heap_remove_root(realm->heap, &array_root);
+
+		/* An exception of the callback is said in its window, and the native call goes on. */
+		status = bind_callback_status(callback, status, "a custom element reaction");
+		if (status != 0)
+			return status;
+	}
 }

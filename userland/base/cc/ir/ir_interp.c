@@ -2254,6 +2254,13 @@ interp_inst(
 		stopped = 0;
 		break;
 
+	case IR_RETADDR:
+		/* The call has no machine address here; the caller's stack top at its call stands for it. */
+		frame_set_int(frame, inst->result, interp->pointer_type,
+			frame->caller != NULL ? frame->caller->stack_mark : frame->stack_mark);
+		stopped = 0;
+		break;
+
 	case IR_ATOMIC_LOAD:
 	case IR_ATOMIC_STORE:
 	case IR_ATOMIC_RMW:

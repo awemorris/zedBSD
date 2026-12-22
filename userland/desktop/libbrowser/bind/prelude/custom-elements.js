@@ -4,14 +4,20 @@
 
   // Custom elements (https://html.spec.whatwg.org/multipage/custom-elements.html): definitions, upgrades of the elements in the
   // document and in shadow trees, creation by createElement and by `new`, and the connected, disconnected and attribute callbacks
-  // (the last three from a MutationObserver, so a little after the change).
+  // (the last three from a MutationObserver whose records are delivered where the change's call ends).
   if (!g.customElements && typeof g.HTMLElement === 'function' && typeof document !== 'undefined') (function () {
     var Native = g.HTMLElement, NS = 'http://www.w3.org/1999/xhtml';
-    var byName = new Map(), byCtor = new Map(), waiting = new Map(), pending = null, observed = new WeakMap(), live = new WeakSet(), touched = null;
+    var byName = new Map(), byCtor = new Map(), waiting = new Map(), observed = new WeakMap(), live = new WeakSet(), touched = null;
     var createElement = document.createElement, createElementNS = document.createElementNS;
     // The attribute callbacks pass the value the attribute has when they run, read with the element's own methods (a page may replace them).
     var getAttribute = g.Element.prototype.getAttribute, getAttributeNS = g.Element.prototype.getAttributeNS;
+    // What a constructor's result is checked with when createElement makes the element (the platform's own getters throw on a non-node).
+    var nodeTypeOf = Object.getOwnPropertyDescriptor(g.Node.prototype, 'nodeType').get;
+    var namespaceOf = Object.getOwnPropertyDescriptor(g.Element.prototype, 'namespaceURI').get;
+    var localNameOf = Object.getOwnPropertyDescriptor(g.Element.prototype, 'localName').get;
     var SAFE_ARRAY = Array, ARRAY_IS_ARRAY = Array.isArray, ARRAY_FROM = Array.from;
+    // What an element that failed to be made takes as its prototype, kept now (a page may remove the interface).
+    var UNKNOWN_PROTOTYPE = typeof g.HTMLUnknownElement === 'function' ? g.HTMLUnknownElement.prototype : Native.prototype;
     function validName(name) {
       return /^[a-z][-.0-9_a-z]*-[-.0-9_a-z]*$/.test(name) &&
         ['annotation-xml', 'color-profile', 'font-face', 'font-face-src', 'font-face-uri', 'font-face-format', 'font-face-name', 'missing-glyph'].indexOf(name) < 0;
@@ -20,17 +26,23 @@
       if (typeof g.reportError === 'function') g.reportError(e);
       else if (typeof console !== 'undefined') console.error(e);
     }
+    // Each definition has its own construction stack (in its private part): the element an upgrade builds is taken by the
+    // constructor of that definition only, so another custom element's constructor (or HTMLElement's own) run before super() does
+    // not take it.  A taken entry is left as CONSTRUCTED, and a second taker fails.
+    var CONSTRUCTED = OBJECT_CREATE(null);
     function HTMLElementCtor() {
-      var element, definition;
-      if (pending !== null) {
-        element = pending; pending = null;
-        Object.setPrototypeOf(element, new.target.prototype);
+      var definition = new.target ? byCtor.get(new.target) : undefined, stack, element;
+      if (!definition) throw new TypeError("Failed to construct 'HTMLElement': Illegal constructor");
+      stack = WEAK_MAP_GET(CE_PRIVATE, definition).stack;
+      if (stack.length) {
+        element = stack[stack.length - 1];
+        if (element === CONSTRUCTED) throw new TypeError("Failed to construct 'HTMLElement': This instance is already constructed");
+        OBJECT_SET_PROTOTYPE_OF(element, new.target.prototype);
+        stack[stack.length - 1] = CONSTRUCTED;
         return element;
       }
-      definition = new.target ? byCtor.get(new.target) : undefined;
-      if (!definition) throw new TypeError('Illegal constructor');
       element = REFLECT_APPLY(createElementNS, document, [NS, definition.name]);
-      Object.setPrototypeOf(element, new.target.prototype);
+      OBJECT_SET_PROTOTYPE_OF(element, new.target.prototype);
       hidden(element, '_ce', definition);
       native.setCustomState(element, true);
       return element;
@@ -51,6 +63,8 @@
     // What a definition keeps out of the page's reach (the page can reach the definition by the element's _ce): the callbacks and the
     // token of the script that defined it (native.incumbent()). An _ce the page made up is not in it, and runs nothing.
     var CE_PRIVATE = new SAFE_WEAK_MAP();
+    // The definition of an element whose construction failed (not in CE_PRIVATE, so it runs nothing).
+    var FAILED = {};
     // The callbacks run with the realm of the script that defined the element as the incumbent (HTML's callback context).
     function callback(element, name, args) {
       var p = WEAK_MAP_GET(CE_PRIVATE, element._ce), f;
@@ -73,31 +87,51 @@
       live.delete(element);
       callback(element, 'disconnectedCallback', []);
     }
-    // An element made by createElement is defined while its constructor runs; an upgraded one is not (as if it failed) until it succeeds.
-    function upgrade(element, sync) {
-      var definition = byName.get(element.localName), attributes, i, a;
-      if (!definition || element._ce || element.namespaceURI !== NS) return;
-      hidden(element, '_ce', definition);
-      native.setCustomState(element, sync === true);
-      pending = element;
-      try {
-        var made = new definition.ctor();
-        if (made !== element) throw new TypeError('The custom element constructor did not produce the element being upgraded.');
-      } catch (e) {
-        pending = null;
-        native.setCustomState(element, false);
-        report(e);
-        return;
+    // The error a constructor that returned something else than the element is reported with: for an element being made by the
+    // method named by sync, as that method's; for one being upgraded, as the construction's.
+    function wrongResult(element, made, sync) {
+      var html = false;
+      if (typeof sync === 'string') {
+        try { html = REFLECT_APPLY(nodeTypeOf, made, []) === 1 && REFLECT_APPLY(namespaceOf, made, []) === NS; } catch (ignored) { html = false; }
+        if (!html) return new TypeError("Failed to execute '" + sync + "' on 'Document': The result must implement HTMLElement interface");
+        if (REFLECT_APPLY(localNameOf, made, []) !== REFLECT_APPLY(localNameOf, element, [])) return new SAFE_DOM_EXCEPTION("Failed to execute '" + sync + "' on 'Document': The result must have the same localName", 'NotSupportedError');
       }
-      pending = null;
-      native.setCustomState(element, true);
+      return new TypeError('custom element constructors must call super() first and must not return a different object');
+    }
+    // An element made by createElement is defined while its constructor runs; an upgraded one is not (as if it failed) until it succeeds:
+    // it keeps FAILED as its definition until then, so no callback runs for it while its constructor moves it or changes it.
+    // sync is the name of the method that makes the element, or absent for an upgrade.  One that failed is an HTMLUnknownElement then.
+    // A failed element keeps FAILED as its definition: it is not upgraded again, and no callback runs for it.
+    // The attribute callbacks of an upgrade pass the values the attributes had before its constructor ran.
+    function upgrade(element, sync) {
+      var definition = byName.get(element.localName), attributes, i, a, stack, initial = [];
+      if (!definition || element._ce || element.namespaceURI !== NS) return;
+      hidden(element, '_ce', sync ? definition : FAILED);
+      native.setCustomState(element, !!sync);
       if (definition.observedAttributes.length) {
         attributes = element.attributes;
         for (i = 0; i < attributes.length; i++) {
           a = attributes[i];
-          if (definition.observedAttributes.indexOf(a.localName) >= 0) callback(element, 'attributeChangedCallback', [a.localName, null, a.value, a.namespaceURI]);
+          if (definition.observedAttributes.indexOf(a.localName) >= 0) REFLECT_DEFINE_PROPERTY(initial, initial.length, { __proto__: null, value: [a.localName, null, a.value, a.namespaceURI], writable: true, enumerable: true, configurable: true });
         }
       }
+      stack = WEAK_MAP_GET(CE_PRIVATE, definition).stack;
+      REFLECT_DEFINE_PROPERTY(stack, stack.length, { __proto__: null, value: element, writable: true, enumerable: true, configurable: true });
+      try {
+        var made = new definition.ctor();
+        if (made !== element) throw wrongResult(element, made, sync);
+      } catch (e) {
+        stack.length = stack.length - 1;
+        hidden(element, '_ce', FAILED);
+        native.setCustomState(element, false);
+        if (sync) OBJECT_SET_PROTOTYPE_OF(element, UNKNOWN_PROTOTYPE);
+        report(e);
+        return;
+      }
+      stack.length = stack.length - 1;
+      hidden(element, '_ce', definition);
+      native.setCustomState(element, true);
+      for (i = 0; i < initial.length; i++) callback(element, 'attributeChangedCallback', initial[i]);
       if (element.isConnected) connect(element);
     }
     // The elements of root (when an element) and its shadow-including descendants a definition concerns (native.customTree), in
@@ -121,13 +155,13 @@
     function connectedTree(root) { var mine = root.ownerDocument === document; walk(root, function (e) { if (mine && !e._ce && byName.has(e.localName)) upgrade(e); if (ours(e)) { touched.push(e); if (e.isConnected) connect(e); } }); }
     function disconnectedTree(root) { walk(root, function (e) { if (ours(e)) { touched.push(e); disconnect(e); } }); }
     function handle(records) {
-      var i, j, r, n, e;
+      var i, j, r, n, e, outer = touched;
       touched = [];
       for (i = 0; i < records.length; i++) {
         r = records[i];
         if (r.type === 'attributes') {
           n = r.target;
-          if (n._ce && n._ce.observedAttributes.indexOf(r.attributeName) >= 0)
+          if (ours(n) && n._ce.observedAttributes.indexOf(r.attributeName) >= 0)
             callback(n, 'attributeChangedCallback', [r.attributeName, r.oldValue, r.attributeNamespace === null ? REFLECT_APPLY(getAttribute, n, [r.attributeName]) : REFLECT_APPLY(getAttributeNS, n, [r.attributeNamespace, r.attributeName]), r.attributeNamespace]);
           continue;
         }
@@ -145,7 +179,7 @@
         e = touched[i];
         if (e.isConnected) connect(e); else disconnect(e);
       }
-      touched = null;
+      touched = outer;
     }
     // The trees are watched from the first definition on: until then there is nothing to upgrade or call, and the records an observer
     // keeps until they are delivered would keep removed nodes alive.  A shadow root attached before then waits in early.  The roots
@@ -187,9 +221,9 @@
       var proto, callbacks = OBJECT_CREATE(null), names = ['connectedCallback', 'disconnectedCallback', 'attributeChangedCallback', 'adoptedCallback'], list, i, definition, found, grown = false, next, nextUnfiltered;
       name = String(name);
       if (typeof ctor !== 'function') throw new TypeError("Failed to execute 'define' on 'CustomElementRegistry': The callback provided as parameter 2 is not a constructor.");
-      if (!validName(name)) throw new DOMException("Failed to execute 'define' on 'CustomElementRegistry': \"" + name + '" is not a valid custom element name', 'SyntaxError');
-      if (byName.has(name)) throw new DOMException("Failed to execute 'define' on 'CustomElementRegistry': the name \"" + name + '" has already been used with this registry', 'NotSupportedError');
-      if (byCtor.has(ctor)) throw new DOMException("Failed to execute 'define' on 'CustomElementRegistry': this constructor has already been used with this registry", 'NotSupportedError');
+      if (!validName(name)) throw new SAFE_DOM_EXCEPTION("Failed to execute 'define' on 'CustomElementRegistry': \"" + name + '" is not a valid custom element name', 'SyntaxError');
+      if (byName.has(name)) throw new SAFE_DOM_EXCEPTION("Failed to execute 'define' on 'CustomElementRegistry': the name \"" + name + '" has already been used with this registry', 'NotSupportedError');
+      if (byCtor.has(ctor)) throw new SAFE_DOM_EXCEPTION("Failed to execute 'define' on 'CustomElementRegistry': this constructor has already been used with this registry", 'NotSupportedError');
       proto = ctor.prototype;
       for (i = 0; i < names.length; i++) callbacks[names[i]] = proto ? proto[names[i]] : undefined;
       list = ctor.observedAttributes;
@@ -213,7 +247,7 @@
         unfiltered = nextUnfiltered;
       }
       definition = { name: name, ctor: ctor, observedAttributes: list };
-      WEAK_MAP_SET(CE_PRIVATE, definition, { by: native.incumbent(), callbacks: callbacks });
+      WEAK_MAP_SET(CE_PRIVATE, definition, { by: native.incumbent(), callbacks: callbacks, stack: [] });
       byName.set(name, definition);
       byCtor.set(ctor, definition);
       startWatching();
@@ -230,7 +264,7 @@
       whenDefined: function (name) {
         var d, entry;
         name = String(name);
-        if (!validName(name)) return PROMISE_REJECT(new DOMException("Failed to execute 'whenDefined' on 'CustomElementRegistry': \"" + name + '" is not a valid custom element name', 'SyntaxError'));
+        if (!validName(name)) return PROMISE_REJECT(new SAFE_DOM_EXCEPTION("Failed to execute 'whenDefined' on 'CustomElementRegistry': \"" + name + '" is not a valid custom element name', 'SyntaxError'));
         d = byName.get(name);
         if (d) return PROMISE_RESOLVE(d.ctor);
         entry = waiting.get(name);
@@ -250,12 +284,12 @@
     var createElementOriginal = createElement, createElementNSOriginal = createElementNS;
     def(g.Document.prototype, 'createElement', function createElement(localName) {
       var element = REFLECT_APPLY(createElementOriginal, this, arguments);
-      if (this === document && element && byName.has(element.localName) && element.namespaceURI === NS) upgrade(element, true);
+      if (this === document && element && byName.has(element.localName) && element.namespaceURI === NS) upgrade(element, 'createElement');
       return element;
     });
     def(g.Document.prototype, 'createElementNS', function createElementNS(ns, name) {
       var element = REFLECT_APPLY(createElementNSOriginal, this, arguments);
-      if (this === document && element && ns === NS && byName.has(element.localName)) upgrade(element, true);
+      if (this === document && element && ns === NS && byName.has(element.localName)) upgrade(element, 'createElementNS');
       return element;
     });
     // importNode of this document builds its custom elements before it returns, in tree order (a template's content stamped into the page).
@@ -269,6 +303,64 @@
       } }.importNode;
       OBJECT_DEFINE_PROPERTY(g.Document.prototype, 'importNode', importDescriptor);
     }
+    // innerHTML, outerHTML, insertAdjacentHTML and setHTMLUnsafe parse in this document, so the custom elements of the fragment are
+    // built before the call returns, in tree order, connected or not.  The new nodes of a connected tree are built where their
+    // insertion is heard of (handle); those of a disconnected one here.  A template's contents belong to another document.
+    function nodeGetter(P, name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(P, name).get); }
+    var nodeTypeGet = nodeGetter(g.Node.prototype, 'nodeType'), isConnectedGet = nodeGetter(g.Node.prototype, 'isConnected'),
+        ownerDocumentGet = nodeGetter(g.Node.prototype, 'ownerDocument'), parentGet = nodeGetter(g.Node.prototype, 'parentNode'),
+        firstGet = nodeGetter(g.Node.prototype, 'firstChild'), lastGet = nodeGetter(g.Node.prototype, 'lastChild'),
+        previousGet = nodeGetter(g.Node.prototype, 'previousSibling'), nextGet = nodeGetter(g.Node.prototype, 'nextSibling'),
+        localNameGet = nodeGetter(g.Element.prototype, 'localName'), namespaceGet = nodeGetter(g.Element.prototype, 'namespaceURI');
+    // Where the call will put the parsed nodes: the children of a disconnected container after one node (from the first when null)
+    // and before another (to the end when null), or null when none is built here.
+    function parsedPlace(node, where) {
+      var type, p;
+      if (byName.size === 0) return null;
+      try { type = nodeTypeGet(node); } catch (e) { return null; }
+      if (where === 'inner') p = type === 1 && localNameGet(node) === 'template' && namespaceGet(node) === NS ? null : [node, null, null];
+      else if (type !== 1) p = null;
+      else if (where === 'outer') p = [parentGet(node), previousGet(node), nextGet(node)];
+      else if (where === 'beforebegin') p = [parentGet(node), previousGet(node), node];
+      else if (where === 'afterbegin') p = [node, null, firstGet(node)];
+      else if (where === 'beforeend') p = [node, lastGet(node), null];
+      else if (where === 'afterend') p = [parentGet(node), node, nextGet(node)];
+      else p = null;
+      return p === null || p[0] === null || isConnectedGet(p[0]) ? null : p;
+    }
+    function buildParsed(p) {
+      var list = [], n, i;
+      if (p === null) return;
+      for (n = p[1] !== null ? nextGet(p[1]) : firstGet(p[0]); n !== null && n !== p[2]; n = nextGet(n))
+        if (nodeTypeGet(n) === 1 && ownerDocumentGet(n) === document) list.push(n);
+      for (i = 0; i < list.length; i++) upgradeTree(list[i]);
+    }
+    function parsingSetter(P, name, where) {
+      var d = P ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(P, name) : undefined, set;
+      if (!d || typeof d.set !== 'function') return;
+      set = d.set;
+      d.set = function (v) { var p = parsedPlace(this, where); REFLECT_APPLY(set, this, [v]); buildParsed(p); };
+      OBJECT_DEFINE_PROPERTY(P, name, d);
+    }
+    function parsingHTMLUnsafe(P) {
+      var f = P ? P.setHTMLUnsafe : undefined;
+      if (typeof f === 'function') def(P, 'setHTMLUnsafe', { setHTMLUnsafe: function setHTMLUnsafe(html) {
+        var p = parsedPlace(this, 'inner'), r = REFLECT_APPLY(f, this, arguments);
+        buildParsed(p);
+        return r;
+      } }.setHTMLUnsafe);
+    }
+    var shadowPrototype = g.ShadowRoot ? g.ShadowRoot.prototype : null, insertAdjacentHTMLOriginal = g.Element.prototype.insertAdjacentHTML;
+    parsingSetter(g.Element.prototype, 'innerHTML', 'inner');
+    parsingSetter(shadowPrototype, 'innerHTML', 'inner');
+    parsingSetter(g.Element.prototype, 'outerHTML', 'outer');
+    parsingHTMLUnsafe(g.Element.prototype);
+    parsingHTMLUnsafe(shadowPrototype);
+    if (typeof insertAdjacentHTMLOriginal === 'function') def(g.Element.prototype, 'insertAdjacentHTML', { insertAdjacentHTML: function insertAdjacentHTML(position, text) {
+      var p = parsedPlace(this, typeof position === 'string' ? STRING_TO_LOWER_CASE(position) : ''), r = REFLECT_APPLY(insertAdjacentHTMLOriginal, this, arguments);
+      buildParsed(p);
+      return r;
+    } }.insertAdjacentHTML);
     // The document's parsed elements are upgraded when the page has been read, and a shadow root attached later is watched.
     var attach = g.Element && g.Element.prototype.attachShadow;
     if (attach) def(g.Element.prototype, 'attachShadow', function attachShadow(init) { var root = REFLECT_APPLY(attach, this, arguments); watch(root); return root; });

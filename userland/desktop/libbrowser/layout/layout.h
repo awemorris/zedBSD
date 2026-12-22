@@ -954,6 +954,15 @@ struct layout_tree {
 	int trace;
 	/* What the foreignObject whose box is being built is placed by (foreign.c hands it to the element's box; NULL: none). */
 	struct layout_svg_fo *foreign_next;
+	/*
+	 * The painting order layout_stacking_kept made of the tree (in the arena: stack_count turns, room for stack_room), the
+	 * index the normal flow is painted at in it, and whether it stands for the tree as it is (0: it is made again when asked).
+	 */
+	struct layout_stack_entry *stack_turns;
+	size_t stack_count;
+	size_t stack_room;
+	size_t stack_flow;
+	int stack_kept;
 };
 
 /*
@@ -1302,6 +1311,12 @@ struct layout_stack_entry {
 #define LAYOUT_STACK_CONTENT		2
 
 int layout_stacking_order(const struct layout_tree *tree, struct wb_vector *boxes, size_t *flow_index);
+/*
+ * Gives the order layout_stacking_order lists, made once for the tree and kept in its arena until a change to what it is
+ * made of forgets it (stack_kept): *turns points at *count entries the tree owns (NULL when there are none).  The tree is
+ * only read but for the order it keeps.  0 or ENOMEM.
+ */
+int layout_stacking_kept(const struct layout_tree *tree, const struct layout_stack_entry **turns, size_t *count, size_t *flow_index);
 void layout_release(struct layout_tree *tree);
 size_t layout_box_count(const struct layout_tree *tree);
 

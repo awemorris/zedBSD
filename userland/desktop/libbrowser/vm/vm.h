@@ -521,6 +521,13 @@ typedef void (*vm_tracer)(struct vm_heap *heap, void *context);
 typedef void (*vm_pressure)(void *context);
 
 /*
+ * The work a native call left for its end: it runs when the call returns.  deferred is set when the call failed;
+ * the work then does not run a script.
+ */
+struct vm_realm;
+typedef int (*vm_reactions)(struct vm_realm *realm, void *context, int deferred);
+
+/*
  * The part a cell with weak references (a table of ephemerons) takes in a
  * collection.
  *
@@ -1134,6 +1141,9 @@ size_t vm_heap_idle_sweep(struct vm_heap *heap, uint64_t budget_us);
 int vm_heap_idle_collect(struct vm_heap *heap, int64_t wait_us);
 void vm_heap_set_stress(struct vm_heap *heap, int on);
 void vm_heap_set_pressure(struct vm_heap *heap, vm_pressure pressure, void *context);
+void vm_heap_set_reactions(struct vm_heap *heap, vm_reactions reactions, void *context);
+void vm_heap_reactions_queued(struct vm_heap *heap);
+int vm_heap_in_native(const struct vm_heap *heap);
 void vm_heap_mark(struct vm_heap *heap, struct vm_cell *cell);
 void vm_heap_mark_word(struct vm_heap *heap, uintptr_t word);
 void vm_heap_visit_word(struct vm_heap *heap, vm_value *slot);
@@ -1547,6 +1557,7 @@ int vm_async_from_sync_throw(struct vm_realm *realm, vm_value this_value, const 
 
 /* Spreading and destructuring (spread.c). */
 int vm_iter_start(struct vm_realm *realm, vm_value value, vm_value *iterator);
+int vm_iter_start_method(struct vm_realm *realm, vm_value value, vm_value method, vm_value *iterator);
 int vm_async_iter_start(struct vm_realm *realm, vm_value value, vm_value *iterator, int *sync);
 int vm_iter_next(struct vm_realm *realm, vm_value iterator, vm_value *value, int *done);
 int vm_iter_close(struct vm_realm *realm, vm_value iterator, int quiet);

@@ -429,8 +429,9 @@ struct dom_past_names {
  * What the layouts last reported of one property of an element that has a transition: a key of its value, the pass that reported it,
  * the kind of that value for a transition (bind_computed_smooth's: 0 for auto or a keyword, which none moves), and the pass before
  * which no transition runs from (0 when none: the pass whose walk made the record, or the pass that changed the value to or from one
- * that cannot be moved, or to one of another kind), and the zoom of the document the key's value was under (css_style.zoom_base;
- * the key of a length changes with it, which is no change of the value).
+ * that cannot be moved, or to one of another kind), the zoom of the document the key's value was under (css_style.zoom_base;
+ * the key of a length changes with it, which is no change of the value), and what the key was taken of (0: the style the layout gave;
+ * 1: the style without the element's @keyframes animations, which cover the value; 2: a value such an animation gave).
  */
 struct dom_transition_record {
 	int32_t property;
@@ -439,6 +440,7 @@ struct dom_transition_record {
 	uint32_t born;
 	uint32_t smooth;
 	float zoom;
+	uint32_t animated;
 };
 
 /*
@@ -459,8 +461,11 @@ struct dom_element {
 	uint16_t ns;
 	uint16_t tag;
 	uint32_t created;
-	/* The pass of the transition events of the last layout that showed the element: a box for it, or one below it when it is of display: contents (0 for none). */
+	/* The pass of the transition events of the last layout that showed the element: a box for it, or one below it when it is of display: contents (0 for none since it came into the document). */
 	uint32_t transition_box_pass;
+	/* The pass of the transition events in which a restyle changed the element's style for its animations alone (ticked), and for anything else (touched). */
+	uint32_t transition_ticked;
+	uint32_t transition_touched;
 	/* Whether the element went out of the document since a layout last named its animation (named again, the animation starts anew). */
 	uint8_t animation_left;
 	struct dom_attribute *attributes;
@@ -972,9 +977,11 @@ struct dom_element *dom_fragment_host(const struct dom_node *node);
 #define DOM_CHANGED_RESTYLE_BELOW	0x200U
 /* Every element below the node may have a stale kept style without a mark of its own: the walk goes to all of them (the node itself may be current before the walk, a style read earlier having computed it, so what is computed on the way down is not enough to reach them). */
 #define DOM_CHANGED_RESTYLE_SUBTREE	0x400U
+/* The element's style alone is computed again because its animations or transitions moved (a style bit, apart from STYLE). */
+#define DOM_CHANGED_STYLE_TICK		0x800U
 
 /* The bits a style pass takes (and the ones that mean a node itself needs its style computed again). */
-#define DOM_CHANGED_STYLE_BITS		(DOM_CHANGED_STYLE | DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_STYLE_SIBLINGS)
+#define DOM_CHANGED_STYLE_BITS		(DOM_CHANGED_STYLE | DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_STYLE_SIBLINGS | DOM_CHANGED_STYLE_TICK)
 
 /* A node's count of children with bits that went past what it holds: the children are all looked at. */
 #define DOM_CHANGED_UNCOUNTED		0xFFFFU
@@ -1107,6 +1114,7 @@ int dom_is_node(const struct vm_cell *cell);
 int dom_element_set_attribute(struct dom_element *element, struct vm_string *name, struct vm_string *value);
 int dom_element_set_style_attribute(struct dom_element *element, struct vm_string *source, struct vm_string *value);
 int dom_element_remove_attribute(struct dom_element *element, struct vm_string *name);
+int dom_element_attribute_made(struct dom_element *element, struct dom_attribute *record);
 
 /* Attr nodes, and attributes of any namespace (node.c, attribute.c). */
 struct dom_attr *dom_attr_create(struct dom_document *document, int ns, struct vm_string *namespace_uri, struct vm_string *prefix, struct vm_string *name, struct vm_string *value);

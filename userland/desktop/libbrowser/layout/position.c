@@ -221,6 +221,62 @@ layout_stacking_order(
 }
 
 /*
+ * Gives the painting order of a tree, made once and kept in the tree's arena: the walk over every box that makes it
+ * is left out of each search of the boxes under a point.  The room it was made in is used again when the order is
+ * made again (a change forgot it), so the arena grows only when the order is longer than it was.
+ */
+int
+layout_stacking_kept(
+	const struct layout_tree *tree,
+	const struct layout_stack_entry **turns,
+	size_t *count,
+	size_t *flow_index)
+{
+	struct layout_tree *own;
+	struct layout_stack_entry *room;
+	struct wb_vector order;
+	size_t flow;
+	int error;
+
+	/* Made already. */
+	if (tree->stack_kept) {
+		*turns = tree->stack_turns;
+		*count = tree->stack_count;
+		*flow_index = tree->stack_flow;
+		return 0;
+	}
+
+	/* Made now, into the room the tree has for it or a larger one. */
+	wb_vector_init(&order, sizeof(struct layout_stack_entry));
+	error = layout_stacking_order(tree, &order, &flow);
+	if (error != 0) {
+		wb_vector_release(&order);
+		return error;
+	}
+	own = (struct layout_tree *)tree;
+	room = own->stack_turns;
+	if (order.count > own->stack_room) {
+		room = wb_arena_alloc(&own->arena, order.count * sizeof(*room));
+		if (room == NULL) {
+			wb_vector_release(&order);
+			return ENOMEM;
+		}
+		own->stack_turns = room;
+		own->stack_room = order.count;
+	}
+	if (order.count != 0)
+		memcpy(room, wb_vector_at(&order, 0), order.count * sizeof(*room));
+	own->stack_count = order.count;
+	own->stack_flow = flow;
+	own->stack_kept = 1;
+	wb_vector_release(&order);
+	*turns = own->stack_count != 0 ? own->stack_turns : NULL;
+	*count = own->stack_count;
+	*flow_index = own->stack_flow;
+	return 0;
+}
+
+/*
  * Lists the positioned boxes of one stacking context in painting order:
  * sorted by z-index (stably, so tree order among equals), and each box
  * that makes a context of its own is followed by what that context holds.

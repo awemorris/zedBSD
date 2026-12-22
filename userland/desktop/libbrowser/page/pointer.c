@@ -30,7 +30,7 @@
 #include <string.h>
 
 /* The most ancestors a boundary event walks. */
-#define POINTER_CHAIN_MAX 256U
+#define POINTER_CHAIN_MAX PAGE_POINTER_CHAIN_MAX
 
 /* The pressure of a pointer with a button held, and the width and height of the mouse's contact. */
 #define POINTER_PRESSURE_HELD 0.5
@@ -54,6 +54,7 @@ static int pointer_mouse_event(struct page *page, struct dom_node *target, const
 static int pointer_process_capture(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int button);
 static int pointer_release_capture(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int button);
 static size_t pointer_chain(struct dom_node *node, struct dom_node **chain);
+static void pointer_keep_chain(struct page_pointer_state *state, struct dom_node **chain, size_t count);
 static int pointer_hold(struct page *page, struct dom_node **nodes, size_t count);
 static void pointer_let_go(struct page *page, struct dom_node **nodes, size_t count);
 static struct dom_node *pointer_click_target(struct dom_node *down, struct dom_node *up, int captured);
@@ -338,6 +339,12 @@ pointer_mouse_event(
 	struct bind_mouse mouse;
 	int error;
 
+	/* A press or a release in a disabled form control is not dispatched; what the press does (the focus) still happens. */
+	if ((strcmp(type, "mousedown") == 0 || strcmp(type, "mouseup") == 0) && page_input_disabled_around(target)) {
+		*canceled = 0;
+		return 0;
+	}
+
 	/* The place, the button and the modifiers. */
 	memset(&mouse, 0, sizeof(mouse));
 	mouse.client_x = (double)input->client_x;
@@ -449,6 +456,23 @@ pointer_chain(
 
 	/* The chain. */
 	return count;
+}
+
+/* Keeps the chain of the element a pointer is over (count nodes, none for NULL) in place of the one it kept. */
+static void
+pointer_keep_chain(
+	struct page_pointer_state *state,
+	struct dom_node **chain,
+	size_t count)
+{
+	size_t index;
+
+	/* The new ones, then nothing where the old ones were past them (so that they are let go of). */
+	for (index = 0; index < count; index++)
+		state->over_chain[index] = chain[index];
+	for (; index < state->over_count; index++)
+		state->over_chain[index] = NULL;
+	state->over_count = count;
 }
 
 /* Makes nodes roots of the page's heap while listeners run; on a failure none is (ENOMEM). */
@@ -643,8 +667,9 @@ pointer_exited(
 
 /*
  * The pointer goes from one element (NULL for none) to another (NULL for none) of the same document: out and leave
- * for the ones it leaves, over and enter for the ones it enters, as pointer events and then as mouse events.  Each
- * kind starts from where the listeners before it left the elements, and finds the ancestors after its out.
+ * for the ones it leaves, over and enter for the ones it enters, as pointer events and then as mouse events.  The
+ * element it was over is where its last boundary events found it (listeners may have taken it out since); each kind
+ * starts from where the listeners before it left the elements, and finds the ancestors after its out.
  */
 static int
 pointer_cross_in(
@@ -667,16 +692,26 @@ pointer_cross_in(
 	size_t entered;
 	size_t index;
 	int removed;
+	int kept;
 	int kind;
 	int error;
 
-	/* The element it was over and the ones around it, as they are before any listener runs. */
+	/* The element it was over and the ones around it, as the pointer kept them, or else as they are now. */
 	before_count = 0;
-	if (old != NULL)
+	kept = old != NULL && state->over_count != 0 && state->over_chain[0] == old;
+	if (kept) {
+		before_count = state->over_count;
+		memcpy(before, state->over_chain, before_count * sizeof(before[0]));
+	} else if (old != NULL) {
 		before_count = pointer_chain(old, before);
+	}
 	error = pointer_hold(page, before, before_count);
 	if (error != 0)
 		return error;
+
+	/* The pointer keeps none until it finds the chain of the element it goes to. */
+	if (kept)
+		pointer_keep_chain(state, NULL, 0);
 
 	/* The pointer events, then the mouse events (the ones that kinds asks for). */
 	for (kind = POINTER_KIND_POINTER; kind <= POINTER_KIND_MOUSE; kind++) {
@@ -704,6 +739,10 @@ pointer_cross_in(
 			left--;
 			entered--;
 		}
+
+		/* The pointer keeps the chain it enters the element it is now over with (none: it entered nothing). */
+		if (target != NULL && state->over != NULL && target == &state->over->node)
+			pointer_keep_chain(state, new_chain, new_count);
 		error = pointer_hold(page, old_chain, left);
 		if (error != 0)
 			goto done;
@@ -1422,6 +1461,7 @@ pointer_touch_free(
 	state->buttons = 0U;
 	state->prevent_mouse = 0;
 	state->over = NULL;
+	pointer_keep_chain(state, NULL, 0);
 	state->capture = NULL;
 	state->pending = NULL;
 	state->pressed = NULL;

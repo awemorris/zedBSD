@@ -61,6 +61,8 @@ uint16_t js_double_to_half(double number);
 void js_typed_detach(vm_value value);
 int js_typed_detached(vm_value value);
 int js_typed_view_detached(vm_value value);
+/* A typed array's own length, after which it returns 1 (0 for any other value). */
+int js_typed_view_length(vm_value value, uint32_t *length);
 int js_builtin_install_iterator(struct vm_realm *realm);
 int js_builtin_install_collection(struct vm_realm *realm);
 int js_builtin_install_uri(struct vm_realm *realm);

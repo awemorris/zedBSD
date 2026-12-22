@@ -471,6 +471,9 @@ enum css_property {
 	CSS_PROP_DOMINANT_BASELINE,
 	CSS_PROP_STOP_COLOR,
 	CSS_PROP_STOP_OPACITY,
+	CSS_PROP_FLOOD_COLOR,
+	CSS_PROP_FLOOD_OPACITY,
+	CSS_PROP_LIGHTING_COLOR,
 	CSS_PROP_TABLE_LAYOUT,
 	/* The individual transform properties: translate (x, y, z), rotate (axis and angle) and scale (x, y, z). */
 	CSS_PROP_TRANSLATE_X,
@@ -1171,6 +1174,7 @@ int css_media_matches(const struct css_media *media, const struct css_media_env 
 
 /* Values (values.c). */
 int css_property_lookup(const struct css_token *name);
+int css_property_first_longhand(int property);
 int css_parse_value(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_token *name, struct css_declaration *out, size_t *out_count, size_t out_capacity);
 int css_parse_property(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);
 int css_parse_color(const struct css_token *tokens, size_t count, uint32_t *color);

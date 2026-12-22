@@ -950,6 +950,7 @@ template_code_cell(
 	made = vm_heap_alloc(heap, &vm_code_type, sizeof(*made));
 	if (made == NULL)
 		return NULL;
+	vm_jit_code_init(heap, made);
 
 	/* The counts, and the arrays that the template owns (the mark keeps the cell from freeing them). */
 	made->flags = source->flags | VM_CODE_SHARED;

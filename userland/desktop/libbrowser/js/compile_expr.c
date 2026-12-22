@@ -42,7 +42,7 @@ static void expr_logical(struct js_function_compiler *fc, struct js_node *node, 
 static void expr_nullish_jump(struct js_function_compiler *fc, uint32_t value, uint32_t label);
 static void expr_conditional(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_assign(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
-static void expr_assign_logical(struct js_function_compiler *fc, struct js_node *node, struct js_node *left, uint32_t target);
+static void expr_assign_logical(struct js_function_compiler *fc, struct js_node *node, struct js_node *left, uint32_t target, uint32_t write_line, uint32_t write_column);
 static uint32_t expr_member_base(struct js_function_compiler *fc, const struct js_node *member);
 static void expr_member_parts(struct js_function_compiler *fc, struct js_node *member, uint32_t object, uint32_t key, uint32_t base);
 static void expr_member_get(struct js_function_compiler *fc, struct js_node *member, uint32_t object, uint32_t key, uint32_t base, uint32_t target);
@@ -2498,7 +2498,9 @@ expr_conditional(
 /*
  * Compiles an assignment: plain (=), compound (+= and the others: read,
  * operate, write) or logical (&&=, ||=, ??=).  Its value is the value
- * written.
+ * written.  The write stands at the operator, the assignment's own place,
+ * as V8 reports a failing write (a setter's caller, a read-only
+ * property, a constant); the rest stands at the target.
  */
 static void
 expr_assign(
@@ -2513,13 +2515,23 @@ expr_assign(
 	uint32_t base;
 	uint32_t right;
 	uint32_t opcode;
+	uint32_t write_line;
+	uint32_t write_column;
 	int negate;
 	int is_member;
+
+	/* The operator's place is kept for the write; until then the target's is the current one. */
+	write_line = fc->line;
+	write_column = fc->column;
+	if (node->first->line != 0) {
+		fc->line = node->first->line;
+		fc->column = node->first->column;
+	}
 
 	/* The logical assignments short-circuit. */
 	left = expr_unwrap(node->first);
 	if (node->op == JS_P_AND_ASSIGN || node->op == JS_P_OR_ASSIGN || node->op == JS_P_NULLISH_ASSIGN) {
-		expr_assign_logical(fc, node, left, target);
+		expr_assign_logical(fc, node, left, target, write_line, write_column);
 		return;
 	}
 
@@ -2576,7 +2588,9 @@ expr_assign(
 		js_emit3(fc, opcode, target, target, right);
 	}
 
-	/* The write. */
+	/* The write, at the operator. */
+	fc->line = write_line;
+	fc->column = write_column;
 	if (is_member) {
 		expr_member_put(fc, left, object, key, base, target);
 	} else {
@@ -2587,13 +2601,15 @@ expr_assign(
 	fc->temp_top = mark;
 }
 
-/* Compiles &&=, ||= and ??=: the write happens only when the current value does not decide. */
+/* Compiles &&=, ||= and ??=: the write (at the operator's place given) happens only when the current value does not decide. */
 static void
 expr_assign_logical(
 	struct js_function_compiler *fc,
 	struct js_node *node,
 	struct js_node *left,
-	uint32_t target)
+	uint32_t target,
+	uint32_t write_line,
+	uint32_t write_column)
 {
 	uint32_t mark;
 	uint32_t object;
@@ -2630,12 +2646,16 @@ expr_assign_logical(
 		expr_nullish_jump(fc, target, end);
 	}
 
-	/* Otherwise the right side, written. */
+	/* Otherwise the right side, written at the operator. */
 	if (is_member) {
 		js_compile_expression(fc, node->second, target);
+		fc->line = write_line;
+		fc->column = write_column;
 		expr_member_put(fc, left, object, key, base, target);
 	} else {
 		js_compile_expression_named(fc, node->second, target, left->text, left->text_length);
+		fc->line = write_line;
+		fc->column = write_column;
 		js_store_binding(fc, left, left->text, left->text_length, target);
 	}
 

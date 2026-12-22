@@ -38,7 +38,7 @@
  * The text names of the types, in enum ir_type order.
  */
 static const char *const type_names[] = {
-	"void", "i8", "i16", "i32", "i64", "f32", "f64", "f80", "f128", "blk"
+	"void", "i8", "i16", "i32", "i64", "f32", "f64", "f80", "f128", "blk", "i128"
 };
 
 /*
@@ -46,7 +46,7 @@ static const char *const type_names[] = {
  * no size of their own.
  */
 static const unsigned type_sizes[] = {
-	0, 1, 2, 4, 8, 4, 8, 16, 16, 0
+	0, 1, 2, 4, 8, 4, 8, 16, 16, 0, 16
 };
 
 /*
@@ -62,7 +62,7 @@ static const char *const op_names[] = {
 	"icmp", "fcmp",
 	"sext", "zext", "trunc",
 	"sitofp", "uitofp", "fptosi", "fptoui", "fpext", "fptrunc",
-	"load", "store", "memcpy", "memset", "alloca", "stacksave", "stackrestore", "frameaddr",
+	"load", "store", "memcpy", "memset", "alloca", "stacksave", "stackrestore", "frameaddr", "retaddr",
 	"atomic.load", "atomic.store", "atomic.rmw", "cmpxchg", "fence",
 	"call", "vastart", "vaarg", "vacopy", "vaend",
 	"asm",
@@ -1502,6 +1502,27 @@ ir_emit_frameaddr(
 	inst->result = result;
 
 	/* Succeeded: the register holding the frame pointer. */
+	return result;
+}
+
+/*
+ * Emits a read of the return address of the current function.
+ */
+ir_vreg
+ir_emit_retaddr(
+	struct ir_builder *builder)
+{
+	struct ir_inst *inst;
+	ir_vreg result;
+	enum ir_type pointer;
+
+	/* Makes the register and emits the read into it. */
+	pointer = ir_pointer_type(builder->module);
+	result = ir_vreg_new(builder->func, pointer);
+	inst = builder_append(builder, IR_RETADDR, pointer);
+	inst->result = result;
+
+	/* Succeeded: the register holding the return address. */
 	return result;
 }
 

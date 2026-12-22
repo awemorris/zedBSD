@@ -268,9 +268,10 @@ struct view_prefetch_script {
  * made last from the page's display list, and the number of that list.
  *
  * The input: where the pointer is (pointer_inside says it is over the
- * view), the button held down and where (press_button is -1 when none;
- * its release nearby is a click), the buttons held down (buttons_down: the
- * DOM's bit for each), and whether the caller's program has the
+ * view), the button pressed last and where (press_button is -1 when none
+ * or after a release; the next release nearby is a click), the buttons
+ * held down (buttons_down: the DOM's bit for each), and whether the
+ * caller's program has the
  * focus (a new page starts with it).  page_serial counts the pages shown,
  * which with the document's compose_session makes the text input's
  * session (browser_view_text_session).  The page's answers to the fingers
@@ -2216,9 +2217,12 @@ view_pointer_button_run(
 	view->pointer_y = y;
 	view->pointer_inside = 1;
 
-	/* A release is a click when the same button went down nearly there. */
+	/*
+	 * A release is a click of its own button when a press of any button went down nearly there with no release
+	 * since (the last press is the one measured from): with two buttons held, the first let go clicks, the other not.
+	 */
 	clicked = 0;
-	if (!pressed && view->press_button == button) {
+	if (!pressed && view->press_button != -1) {
 		distance_x = fabsf(x - view->press_x);
 		distance_y = fabsf(y - view->press_y);
 		if (distance_x <= VIEW_CLICK_SLOP && distance_y <= VIEW_CLICK_SLOP)

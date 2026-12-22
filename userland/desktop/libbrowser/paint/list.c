@@ -81,6 +81,9 @@
 /* An opacity at or under which a box and its content are not painted at all. */
 #define LIST_OPACITY_NONE	0.002f
 
+/* How many stacking contexts that hold a blend are kept in a table (more are searched for). */
+#define LIST_ISOLATORS_MAX	16
+
 /* The most tiles one background image, or one box's border image, is painted in (a tiny tile over a huge page stops there). */
 #define LIST_TILES_MAX		16384U
 
@@ -158,6 +161,12 @@ struct list_walk {
 	const struct layout_tree *source;
 	const struct layout_transition *transition;
 	int vt_hide;
+	/* How many boxes of the tree blend with what is under them (mix-blend-mode): only then do stacking contexts isolate what they hold. */
+	int blends;
+	/* The stacking contexts (not the root) that hold a box that blends, as many as fit; when more do, isolators_full is set and the tree is searched for each. */
+	const struct layout_box *isolators[LIST_ISOLATORS_MAX];
+	int isolator_count;
+	int isolators_full;
 	int vt_capturing;
 	const struct layout_box *vt_capture;
 	/* Whether the loop over the layers opens and closes a layer's filter group (so its positioned descendants are inside it). */
@@ -311,7 +320,11 @@ static void list_groups_close(struct list_walk *walk, const struct layout_box *l
 static void list_layer_groups(struct list_walk *walk, const struct layout_box *layer);
 static int list_filter_grouped(const struct layout_box *box);
 static int list_box_turns(const struct layout_box *box);
-static int list_effect_grouped(const struct layout_box *box);
+static int list_effect_grouped(const struct list_walk *walk, const struct layout_box *box);
+static int list_box_isolates(const struct list_walk *walk, const struct layout_box *box);
+static int list_box_blends(const struct layout_box *box);
+static int list_box_holds_blend(const struct layout_box *box);
+static void list_isolators_collect(struct list_walk *walk, const struct layout_box *root);
 static const struct layout_box *list_group_open(const struct list_walk *walk);
 static int list_paints_whole(const struct layout_box *box);
 static int list_box_grouped(const struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int part);
@@ -562,6 +575,7 @@ paint_build_items(
 		wb_vector_release(&walk.pin_runs);
 		return 0;
 	}
+	list_isolators_collect(&walk, tree->root);
 	wb_vector_init(&order_vt, sizeof(struct layout_stack_entry));
 
 	/* While a view transition is shown the boxes it names are painted by its images; with the root named, only its tree is painted (over the white page). */
@@ -1571,7 +1585,7 @@ list_box_grouped(
 	const struct layout_box *layer,
 	int part)
 {
-	if ((part == LIST_BOX_DECORATION && box != layer) || !list_effect_grouped(box))
+	if ((part == LIST_BOX_DECORATION && box != layer) || !list_effect_grouped(walk, box))
 		return 0;
 	if (walk->loop_groups && box == layer)
 		return 0;
@@ -1599,7 +1613,13 @@ list_group_begin(
 	}
 	at = walk->list->items.count;
 	list_filter_items(walk, box, filters, count, PAINT_GROUP);
-	if (walk->error != 0 || walk->list->items.count == at || !list_box_turns(box))
+	if (walk->error != 0 || walk->list->items.count == at)
+		return;
+	item = wb_vector_at(&walk->list->items, at);
+	if (walk->blends != 0 && list_box_blends(box))
+		item->blend = (uint8_t)box->style->mix_blend_mode;
+	item->isolate = list_box_isolates(walk, box);
+	if (!list_box_turns(box))
 		return;
 
 	/* The map of the box's transform. */
@@ -1696,9 +1716,12 @@ list_group_backdrop(
 	int before;
 	float fade;
 
-	/* Only a box whose backdrop goes before its group, and that paints its own. */
+	/*
+	 * Only a box whose backdrop goes before its group, and that paints its own.  An inline box has no border box of
+	 * its own here (its spans are where its lines put them, and its group is fitted to them): it draws none.
+	 */
 	before = list_backdrop_before(box);
-	if (!before || box->style->visibility == LIST_VISIBILITY_HIDDEN || walk->error != 0)
+	if (!before || box->kind == LAYOUT_INLINE || box->style->visibility == LIST_VISIBILITY_HIDDEN || walk->error != 0)
 		return;
 
 	/* A layer's backdrop is cut by the clips around it, as its painting is; one faded away paints none. */
@@ -1753,11 +1776,116 @@ list_group_open(const struct list_walk *walk)
 	return walk->groups[walk->group_depth - 1];
 }
 
-/* Tells whether a box's painting is a group: a filter's or a transform's that turns it. */
+/* Tells whether a box's painting is a group: a filter's or a transform's that turns it, a blend with what is under it, or an isolated stacking context. */
 static int
-list_effect_grouped(const struct layout_box *box)
+list_effect_grouped(
+	const struct list_walk *walk,
+	const struct layout_box *box)
 {
-	return list_filter_grouped(box) || list_box_turns(box);
+	return list_filter_grouped(box) || list_box_turns(box) || (walk->blends != 0 && list_box_blends(box)) || list_box_isolates(walk, box);
+}
+
+/* Tells whether a box blends with what is under it (the boxes of a view transition's tree are composed by their own animation, not drawn apart). */
+static int
+list_box_blends(
+	const struct layout_box *box)
+{
+	return box->parent != NULL && box->style->mix_blend_mode != 0 && !box->vt_tree;
+}
+
+/* Tells whether a box is a stacking context (not the root). */
+static int
+list_box_context(
+	const struct layout_box *box)
+{
+	return box->parent != NULL && (layout_z_index_applies(box) || layout_makes_context(box));
+}
+
+/* Tells whether a stacking context holds a box that blends with what it paints (searching down through the boxes that are not stacking contexts). */
+static int
+list_box_holds_blend(
+	const struct layout_box *box)
+{
+	const struct layout_box *node;
+
+	/* Walk the boxes the context holds, but not those of the contexts inside it. */
+	node = box->first_child;
+	while (node != NULL && node != box) {
+		if (node->style != NULL && list_box_blends(node))
+			return 1;
+		if (node->first_child != NULL && !layout_z_index_applies(node) && !layout_makes_context(node)) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != box && node->next == NULL)
+			node = node->parent;
+		if (node == box)
+			break;
+		node = node->next;
+	}
+	return 0;
+}
+
+/* Tells whether a stacking context (not the root) holds a box that blends, so that it is drawn apart over nothing and the blends inside see only what it holds. */
+static int
+list_box_isolates(
+	const struct list_walk *walk,
+	const struct layout_box *box)
+{
+	int index;
+
+	if (walk->blends == 0 || !list_box_context(box))
+		return 0;
+	if (walk->isolators_full)
+		return list_box_holds_blend(box);
+
+	/* Look it up in the table. */
+	for (index = 0; index < walk->isolator_count; index++) {
+		if (walk->isolators[index] == box)
+			return 1;
+	}
+	return 0;
+}
+
+/* Finds the boxes of a tree that blend, and for each the stacking context it blends within, once. */
+static void
+list_isolators_collect(
+	struct list_walk *walk,
+	const struct layout_box *root)
+{
+	const struct layout_box *node;
+	const struct layout_box *up;
+	int index;
+
+	/* Walk every box of the tree. */
+	node = root;
+	while (node != NULL) {
+		if (node != root && node->style != NULL && list_box_blends(node)) {
+			walk->blends++;
+
+			/* The nearest stacking context above it (none when it is the root's). */
+			up = node->parent;
+			while (up != NULL && !list_box_context(up))
+				up = up->parent;
+			for (index = 0; up != NULL && index < walk->isolator_count; index++) {
+				if (walk->isolators[index] == up)
+					up = NULL;
+			}
+			if (up != NULL && walk->isolator_count < LIST_ISOLATORS_MAX)
+				walk->isolators[walk->isolator_count++] = up;
+			else if (up != NULL)
+				walk->isolators_full = 1;
+		}
+		if (node->first_child != NULL) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		if (node == root)
+			break;
+		node = node->next;
+	}
 }
 
 /* Tells whether a block's background and content are painted together (an effect over them all), not split around the floats. */
@@ -1782,7 +1910,7 @@ list_layer_groups(
 	list_groups_close(walk, layer);
 	count = 0;
 	for (up = layer; up != NULL; up = up->parent) {
-		if (!list_effect_grouped(up))
+		if (!list_effect_grouped(walk, up))
 			continue;
 		for (open = 0; open < walk->group_depth; open++) {
 			if (walk->groups[open] == up)
@@ -4052,8 +4180,10 @@ list_inline_paint(
 	int rounded;
 	int imaged;
 
-	/* The shadows go under the box, then its background color. */
+	/* The shadows go under the box, then its backdrop filter over what is drawn so far (as a block's, over its span), then its background color. */
 	list_shadows(walk, placed, open);
+	if (placed->style->backdrop_filter_count != 0 && !list_backdrop_before(placed))
+		list_backdrop(walk, placed);
 	list_background_color(walk, placed);
 
 	/* The background image over the color, placed in the area it was given. */
@@ -7528,7 +7658,7 @@ list_backdrop(
 		    ancestor->style->opacity < 1.0f || ancestor->style->mix_blend_mode != 0 ||
 		    ancestor->style->clip_url != NULL || ancestor->style->clip_shape != NULL ||
 		    ancestor->style->clip_rect != 0 ||
-		    ancestor->style->will_change_contains != 0 || ancestor->style->view_transition_name != NULL)
+		    (ancestor->style->will_change_contains & CSS_WILL_CHANGE_BACKDROP) != 0 || ancestor->style->view_transition_name != NULL)
 			return;
 	}
 	list_filter_items(walk, box, box->style->backdrop_filters, box->style->backdrop_filter_count, PAINT_BACKDROP);

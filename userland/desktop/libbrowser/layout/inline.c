@@ -124,6 +124,11 @@ struct inline_cutter {
 	/* The cluster walk's state before the word's first character, when it continues a cluster (zeroed otherwise). */
 	struct text_cluster word_cluster;
 	int after_space;
+	/*
+	 * Whether anything but text has been met since the last forced break: the end edges after it then stay after the
+	 * break, on the next line, rather than going before it.
+	 */
+	int after_break;
 	struct text_font font;
 	int error;
 };
@@ -150,10 +155,34 @@ struct inline_align_node {
 	struct inline_reach reach;
 	layout_unit shift;
 	int held;
+	struct inline_reach mark;
+	int marked;
+	int edges;
 };
+
+/*
+ * In quirks mode a box with no strut of its own around one at the line's
+ * top or bottom marks its strut's top and bottom (mark, from its baseline)
+ * for each box such a one goes by (edges: INLINE_EDGE_TOP when one at the
+ * top does, INLINE_EDGE_BOTTOM when one at the bottom does).
+ */
+#define INLINE_EDGE_TOP		1
+#define INLINE_EDGE_BOTTOM	2
 
 /* The nodes and pieces of a short line fit on the stack; a longer line's go on the heap. */
 #define INLINE_ALIGN_ROOM	32U
+
+/*
+ * The boxes that the walks of a line out to the block have met (the
+ * latest INLINE_WALKED_ROOM of them): a walk that comes to one stops
+ * there, as the walk that met it has held the struts from there out.
+ */
+#define INLINE_WALKED_ROOM	16U
+
+struct inline_walked {
+	const struct layout_box *boxes[INLINE_WALKED_ROOM];
+	size_t count;
+};
 
 /*
  * A decorated inline box on a line, while inline_decorations goes along it: its
@@ -242,6 +271,7 @@ static void inline_bidi_scan(const uint16_t *text, size_t length, int *first, in
 static void inline_bidi_fill(const struct inline_piece *pieces, size_t count, unsigned char *before, unsigned char *after);
 static int inline_align(struct layout_tree *tree, struct layout_box *box, const struct css_style *first, struct layout_line *line, struct inline_reach *reach, size_t count, const struct inline_unseen *unseen, layout_unit *above, layout_unit *below, struct inline_align_node *room, struct inline_align_node **nodes, size_t *node_count);
 static int inline_align_grow(struct inline_align_node **list, struct inline_align_node *room, size_t *capacity, size_t used, size_t need);
+static int inline_walked_met(struct inline_walked *walked, const struct layout_box *box);
 static int inline_quirky(const struct layout_box *box);
 static int inline_lone_covered(const struct layout_line *line, size_t count, const struct layout_box *base);
 static const struct layout_box *inline_unseen_box(const struct inline_unseen *unseen, size_t index, int *kind);
@@ -250,6 +280,9 @@ static layout_unit inline_shift(struct layout_tree *tree, const struct layout_bo
 static layout_unit inline_half_x_height(struct layout_tree *tree, const struct css_style *style);
 static size_t inline_align_node(struct inline_align_node *nodes, size_t *used, size_t last, const struct layout_box *box, const struct layout_box *block, int own);
 static void inline_align_hold(struct inline_reach *into, int *held, const struct inline_reach *reach, layout_unit shift);
+static void inline_align_marks(struct layout_tree *tree, const struct layout_box *block, const struct css_style *first, struct inline_align_node *list, size_t used, int *line_edges);
+static void inline_align_mark(struct inline_reach *into, int *held, const struct inline_reach *mark, int edges);
+static int inline_at_edge(const struct css_style *style);
 static void inline_place_atomics(const struct layout_line *line);
 static void inline_replaced_extent(const struct layout_box *box, layout_unit *above, layout_unit *below);
 static layout_unit inline_margin_height(const struct layout_box *box);
@@ -679,6 +712,10 @@ inline_collect(
 	size_t lone_mark;
 	size_t mark;
 
+	/* An end edge closes on a forced break's line only right after it; text after it adds pieces or nothing. */
+	if (box->kind != LAYOUT_TEXT)
+		cutter->after_break = 1;
+
 	/* A box out of the flow, or a float, is no part of the lines. */
 	if (box->out_of_flow || box->floating != CSS_FLOAT_NONE)
 		return;
@@ -831,8 +868,8 @@ inline_add_edge(
 
 /*
  * Where an inline box's end edge goes among the pieces so far: after them, or, when they end with a forced break
- * inside the box, before that break and the collapsed spaces before it that the line drops, so that the box ends
- * on the line the break ends rather than at the start of the next.
+ * inside the box and nothing but text has come after it, before that break and the collapsed spaces before it that
+ * the line drops, so that the box ends on the line the break ends rather than at the start of the next.
  */
 static size_t
 inline_edge_place(
@@ -844,7 +881,7 @@ inline_edge_place(
 
 	at = cutter->pieces.count;
 	pieces = cutter->pieces.items;
-	if (at == 0 || !pieces[at - 1U].forced_break || !inline_within(pieces[at - 1U].box, box))
+	if (at == 0 || !pieces[at - 1U].forced_break || cutter->after_break || !inline_within(pieces[at - 1U].box, box))
 		return at;
 	at--;
 	while (at > 0 && pieces[at - 1U].space && inline_within(pieces[at - 1U].box, box))
@@ -1379,6 +1416,8 @@ inline_add_piece(
 	piece.space = space;
 	piece.forced_break = forced_break;
 	piece.font = cutter->font;
+	if (forced_break)
+		cutter->after_break = 0;
 
 	/* A word drawn partly in the fallback face remembers it for the line's height. */
 	if (text != NULL && !space)
@@ -3392,11 +3431,12 @@ inline_align(
 	struct inline_align_node *node;
 	const struct layout_fragment *fragment;
 	const struct layout_box *start;
-	const struct layout_box *previous;
 	const struct layout_box *up;
+	struct inline_walked walked;
 	struct inline_reach line_reach;
 	struct inline_reach block_strut;
 	struct inline_reach strut;
+	struct inline_reach line_mark;
 	layout_unit top_height;
 	layout_unit bottom_height;
 	layout_unit height;
@@ -3415,6 +3455,8 @@ inline_align(
 	int own;
 	int quirk;
 	int kind;
+	int line_marked;
+	int line_edges;
 
 	/* Does any box on the line leave its parent's baseline? */
 	moved = 0;
@@ -3449,12 +3491,13 @@ inline_align(
 	/*
 	 * When none does, every piece stands on the line's baseline, and the line reaches as far as the strut, its pieces
 	 * and the struts of the inline boxes around them (a text's own box reaches as far as the text, an edge's as itself).
+	 * Each box's strut is held once: a walk out to the block stops at a box an earlier walk has met.
 	 */
 	line_reach.above = *above;
 	line_reach.below = *below;
 	held = !quirk;
 	if (!moved) {
-		previous = NULL;
+		walked.count = 0;
 		for (index = 0; index < count; index++) {
 			line->fragments[index].shift = 0;
 			fragment = &line->fragments[index];
@@ -3463,10 +3506,9 @@ inline_align(
 			start = fragment->box->parent;
 			if (fragment->box->kind == LAYOUT_TEXT && start != NULL && start != box && fragment->box->style == start->style)
 				start = start->parent;
-			if (start == previous)
-				continue;
-			previous = start;
 			for (up = start; up != NULL && up != box && up->kind == LAYOUT_INLINE; up = up->parent) {
+				if (inline_walked_met(&walked, up))
+					break;
 				if (quirk && inline_quirky(up))
 					continue;
 				inline_box_strut(tree, box, first, up, &strut);
@@ -3491,6 +3533,8 @@ inline_align(
 					up = up->parent;
 			}
 			for (; up != NULL && up != box && up->kind == LAYOUT_INLINE; up = up->parent) {
+				if (inline_walked_met(&walked, up))
+					break;
 				if (quirk && inline_quirky(up))
 					continue;
 				inline_box_strut(tree, box, first, up, &strut);
@@ -3590,37 +3634,55 @@ inline_align(
 		}
 	}
 
-	/* Inner boxes first (each comes after its parent): its shift from its parent's baseline, and its reach into its parent's. */
+	/* In quirks mode, the marks of the boxes with no strut around one at the top or bottom. */
+	line_edges = 0;
+	line_marked = 0;
+	if (quirk)
+		inline_align_marks(tree, box, first, list, used, &line_edges);
+
+	/*
+	 * Inner boxes first (each comes after its parent): its shift from its
+	 * parent's baseline, and its reach into its parent's.  Marks go out to
+	 * the line with the shifts, and into each box at the top or bottom on
+	 * the way, without moving the boxes they pass (one holding nothing moves
+	 * as an empty one).
+	 */
 	top_height = 0;
 	bottom_height = 0;
 	for (index = used; index > 0; index--) {
 		node = &list[index - 1U];
-		if (!node->held)
-			continue;
 		align = node->box->style->vertical_align;
-		height = node->reach.above + node->reach.below;
-
-		/* One at the line's top or bottom needs the line at least as tall as itself, and waits for the line's height. */
-		if (align == CSS_VALIGN_TOP) {
-			if (height > top_height)
-				top_height = height;
-			continue;
-		}
-		if (align == CSS_VALIGN_BOTTOM) {
-			if (height > bottom_height)
-				bottom_height = height;
-			continue;
-		}
-
-		/* The others go by their parent's font and their own reach. */
 		up = node->parent != SIZE_MAX ? list[node->parent].box : box;
-		if (align != CSS_VALIGN_BASELINE)
-			node->shift = inline_shift(tree, up, node->box->style, &node->reach);
+		if (node->marked && inline_at_edge(node->box->style))
+			inline_align_mark(&node->reach, &node->held, &node->mark, node->edges);
+		if (!node->held) {
+			if (node->marked && align != CSS_VALIGN_BASELINE && !inline_at_edge(node->box->style))
+				node->shift = inline_shift(tree, up, node->box->style, &node->reach);
+		} else if (align == CSS_VALIGN_TOP || align == CSS_VALIGN_BOTTOM) {
+			/* One at the line's top or bottom needs the line at least as tall as itself, and waits for the line's height. */
+			height = node->reach.above + node->reach.below;
+			if (align == CSS_VALIGN_TOP && height > top_height)
+				top_height = height;
+			if (align == CSS_VALIGN_BOTTOM && height > bottom_height)
+				bottom_height = height;
+		} else {
+			/* The others go by their parent's font and their own reach. */
+			if (align != CSS_VALIGN_BASELINE)
+				node->shift = inline_shift(tree, up, node->box->style, &node->reach);
+			if (node->parent == SIZE_MAX)
+				inline_align_hold(&line_reach, &held, &node->reach, node->shift);
+			else
+				inline_align_hold(&list[node->parent].reach, &list[node->parent].held, &node->reach, node->shift);
+		}
+		if (!node->marked)
+			continue;
 		if (node->parent == SIZE_MAX)
-			inline_align_hold(&line_reach, &held, &node->reach, node->shift);
+			inline_align_hold(&line_mark, &line_marked, &node->mark, node->shift);
 		else
-			inline_align_hold(&list[node->parent].reach, &list[node->parent].held, &node->reach, node->shift);
+			inline_align_hold(&list[node->parent].mark, &list[node->parent].marked, &node->mark, node->shift);
 	}
+	if (line_marked)
+		inline_align_mark(&line_reach, &held, &line_mark, line_edges);
 	if (!held) {
 		line_reach.above = 0;
 		line_reach.below = 0;
@@ -3712,6 +3774,25 @@ inline_align_grow(
 	return 0;
 }
 
+/* Whether a walk of a line has met a box before (the struts from it out are then held), noting it when it has not. */
+static int
+inline_walked_met(
+	struct inline_walked *walked,
+	const struct layout_box *box)
+{
+	size_t have;
+	size_t index;
+
+	have = walked->count < INLINE_WALKED_ROOM ? walked->count : INLINE_WALKED_ROOM;
+	for (index = 0; index < have; index++) {
+		if (walked->boxes[index] == box)
+			return 1;
+	}
+	walked->boxes[walked->count % INLINE_WALKED_ROOM] = box;
+	walked->count++;
+	return 0;
+}
+
 /* Whether an inline box has no horizontal borders or padding, which in quirks mode leaves its strut out where it has no text. */
 static int
 inline_quirky(
@@ -3720,17 +3801,28 @@ inline_quirky(
 	return box->border[CSS_LEFT] == 0 && box->border[CSS_RIGHT] == 0 && box->padding[CSS_LEFT] == 0 && box->padding[CSS_RIGHT] == 0;
 }
 
-/* Whether any of a line's pieces is inside a box (or is it), which then brings no strut for the forced break in it in quirks mode. */
+/*
+ * Whether any of a line's pieces is inside a box (or is it), which then
+ * brings no strut for the forced break in it in quirks mode; for an inline
+ * box not itself at the line's top or bottom, one inside a box at the top
+ * or bottom within it does not count (when the box is at the top or
+ * bottom, those within it go by it and so count).
+ */
 static int
 inline_lone_covered(
 	const struct layout_line *line,
 	size_t count,
 	const struct layout_box *base)
 {
+	const struct layout_box *up;
 	size_t index;
+	int skip;
 
+	skip = base->kind == LAYOUT_INLINE && !inline_at_edge(base->style);
 	for (index = 0; index < count; index++) {
-		if (inline_within(line->fragments[index].box, base))
+		for (up = line->fragments[index].box; up != NULL && up != base && (!skip || !inline_at_edge(up->style)); up = up->parent)
+			continue;
+		if (up == base)
 			return 1;
 	}
 	return 0;
@@ -3807,6 +3899,8 @@ inline_align_node(
 		nodes[index].reach.below = 0;
 		nodes[index].shift = 0;
 		nodes[index].held = 0;
+		nodes[index].marked = 0;
+		nodes[index].edges = 0;
 	}
 	return *used > first ? *used - 1U : parent;
 }
@@ -3824,6 +3918,77 @@ inline_align_hold(
 	if (!*held || reach->below + shift > into->below)
 		into->below = reach->below + shift;
 	*held = 1;
+}
+
+/*
+ * Marks, in quirks mode, the boxes with no strut of their own (no text,
+ * no horizontal borders or padding) between each box at the line's top or
+ * bottom and the box that one goes by (the nearest around it also at the
+ * top or bottom, else the line): each takes its strut as its mark.  The
+ * box gone by notes which edges go by it (line_edges for the line).  A box
+ * with text is marked too, but its mark lies within its text's reach and
+ * moves with it, so it changes nothing.
+ */
+static void
+inline_align_marks(
+	struct layout_tree *tree,
+	const struct layout_box *block,
+	const struct css_style *first,
+	struct inline_align_node *list,
+	size_t used,
+	int *line_edges)
+{
+	struct inline_align_node *node;
+	size_t index;
+	size_t at;
+	int edge;
+
+	for (index = 0; index < used; index++) {
+		if (!inline_at_edge(list[index].box->style))
+			continue;
+		edge = list[index].box->style->vertical_align == CSS_VALIGN_TOP ? INLINE_EDGE_TOP : INLINE_EDGE_BOTTOM;
+		for (at = list[index].parent; at != SIZE_MAX && !inline_at_edge(list[at].box->style); at = list[at].parent) {
+			node = &list[at];
+			if (node->marked || node->box->kind != LAYOUT_INLINE || !inline_quirky(node->box))
+				continue;
+			inline_box_strut(tree, block, first, node->box, &node->mark);
+			node->marked = 1;
+		}
+		if (at == SIZE_MAX)
+			*line_edges |= edge;
+		else
+			list[at].edges |= edge;
+	}
+}
+
+/* Holds the top of the marks where one at the top goes by, and their bottom where one at the bottom does, each as a point. */
+static void
+inline_align_mark(
+	struct inline_reach *into,
+	int *held,
+	const struct inline_reach *mark,
+	int edges)
+{
+	struct inline_reach point;
+
+	if ((edges & INLINE_EDGE_TOP) != 0) {
+		point.above = mark->above;
+		point.below = -mark->above;
+		inline_align_hold(into, held, &point, 0);
+	}
+	if ((edges & INLINE_EDGE_BOTTOM) != 0) {
+		point.above = -mark->below;
+		point.below = mark->below;
+		inline_align_hold(into, held, &point, 0);
+	}
+}
+
+/* Whether a style puts its box at the line's top or bottom. */
+static int
+inline_at_edge(
+	const struct css_style *style)
+{
+	return style->vertical_align == CSS_VALIGN_TOP || style->vertical_align == CSS_VALIGN_BOTTOM;
 }
 
 /*

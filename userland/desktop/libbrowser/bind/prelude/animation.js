@@ -1210,9 +1210,14 @@
       return given ? value : null;
     }
     // Whether an item of transition-property names a property the prelude moves: its own name, all, or a shorthand that stands for it.
-    var TRANSITION_SHORTHANDS = { 'background-color': 'background' };
+    var TRANSITION_SHORTHANDS = {
+      __proto__: null, 'background-color': ['background'], 'grid-template-columns': ['grid-template', 'grid'], 'grid-template-rows': ['grid-template', 'grid']
+    };
     function transitionNames(item, prop) {
-      return item === prop || item === 'all' || TRANSITION_SHORTHANDS[prop] === item;
+      var list = TRANSITION_SHORTHANDS[prop], i;
+      if (item === prop || item === 'all') return true;
+      for (i = 0; list !== undefined && i < list.length; i++) if (list[i] === item) return true;
+      return false;
     }
     // The transition the item of the element's transition lists that names a property asks for (the last one), or null when none does.
     function transitionItem(prop, cs) {
@@ -1323,8 +1328,8 @@
       } else {
         base = cs.getPropertyValue(prop);
       }
-      // The engine gives the colors of an animation it runs (not noted as changes), so those are found by reading.
-      value = named && ENGINE_ANIMATED[prop] === 1 ? transitionValueOwn(el, prop, base, st, cs) : transitionValue(el, prop, base, st, cs);
+      // The engine runs the transitions of the colors itself (the page tells none of their changes, and its value has them).
+      value = transitionValue(el, prop, base, st, cs);
       // An !important declaration of the property comes after the animations in the cascade: they leave it (their clocks still run).
       held = (named || SET_SIZE(all) !== 0) && native.animationHeld(cs, prop);
       v = unshown ? null : shown !== null ? (shown !== base ? shown : null) : cssAnimationValue(el, prop, value, st, cs);

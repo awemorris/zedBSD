@@ -407,7 +407,9 @@ typedef void (*bind_request_sent)(void *context, size_t sent, size_t total);
  * request made without them is told only of its completion.  sent (NULL for
  * none) is called with the same context, before head, as more of the body goes
  * out; it is not called for a request without a body, nor for one without head
- * and chunk.
+ * and chunk.  preflight (non-zero) has a CORS request to another origin ask
+ * the server's leave first even when its method and headers need none (the
+ * use-CORS-preflight flag of Fetch).
  */
 struct bind_request {
 	const char *method;
@@ -424,6 +426,7 @@ struct bind_request {
 	bind_request_head head;
 	bind_request_chunk chunk;
 	bind_request_sent sent;
+	int preflight;
 };
 
 /* The type of a request's response (as Response.type names it). */
@@ -1271,9 +1274,11 @@ int bind_fire_page_transition(struct bind_window *window, const char *type, int 
 int bind_fire_mouse_event(struct bind_window *window, struct dom_node *target, const char *type, const struct bind_mouse *mouse, int *canceled);
 int bind_fire_mouse_event_ex(struct bind_window *window, struct dom_node *target, const char *type, unsigned flags, const struct bind_mouse *mouse, struct dom_node *related, int *canceled);
 int bind_click_follow(struct bind_window *window, struct dom_element *element, int user);
+int bind_click_activate(struct bind_window *window, struct dom_element *element, const struct bind_mouse *mouse, int *handled);
 int bind_click_targeted(struct dom_element *element);
 int bind_target_named(struct dom_element *element, struct dom_element *submitter);
 int bind_target_frame(struct dom_element *element, struct dom_element *submitter);
+struct dom_element *bind_click_activator(struct dom_node *node);
 int bind_submit_form(struct bind_window *window, struct dom_element *form, struct dom_element *submitter, int user, int *canceled);
 int bind_element_disabled(struct dom_element *element);
 

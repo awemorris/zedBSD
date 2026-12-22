@@ -646,6 +646,177 @@ zc_fp_to_int(
 }
 
 /*
+ * Converts a 128-bit integer (signed or unsigned bits) to format; returns
+ * the status bits.
+ */
+unsigned
+zc_fp_from_int128(
+	struct zc_int128 value,
+	int is_signed,
+	enum zc_fp_format format,
+	struct zc_fp *result)
+{
+	struct fp_wide wide;
+	struct zc_fp converted;
+	struct zc_int128 magnitude;
+	struct zc_int128 shifted;
+	struct zc_int128 zero;
+	struct zc_int128 count;
+	unsigned zeros;
+	unsigned status;
+	int negative;
+
+	/* A signed value with its top bit set is negative; take the magnitude (the smallest value's is 2^127). */
+	negative = 0;
+	magnitude = value;
+	if (is_signed && (value.high & FP_TOP_BIT) != 0) {
+		negative = 1;
+		zero.low = 0;
+		zero.high = 0;
+		zc_int128_binary(ZC_INT_SUB, zero, value, 128, 0, &magnitude);
+	}
+
+	/* Zero is exactly +0. */
+	if (magnitude.high == 0 && magnitude.low == 0) {
+		fp_set_zero(result, 0);
+		return ZC_FP_EXACT;
+	}
+
+	/* Counts the zeros above the leading bit, across both halves. */
+	if (magnitude.high != 0)
+		zeros = word_leading_zeros(magnitude.high);
+	else
+		zeros = 64 + word_leading_zeros(magnitude.low);
+
+	/* Puts the magnitude's leading bit at the top of the 256-bit significand. */
+	count.low = zeros;
+	count.high = 0;
+	zc_int128_binary(ZC_INT_SHL, magnitude, count, 128, 0, &shifted);
+	memset(&wide, 0, sizeof(wide));
+	wide.word[3] = shifted.high;
+	wide.word[2] = shifted.low;
+
+	/* The leading bit has weight 2^(127 - zeros); rounds to the format's precision. */
+	status = round_to_format(negative, 127 - (int32_t)zeros, &wide, 0, format, &converted);
+	*result = converted;
+
+	/* Succeeded: the status of the conversion. */
+	return status;
+}
+
+/*
+ * Converts value to an integer of width bits (1 to 128), truncating toward
+ * zero.
+ */
+unsigned
+zc_fp_to_int128(
+	const struct zc_fp *value,
+	unsigned width,
+	int is_signed,
+	struct zc_int128 *result)
+{
+	struct zc_int128 significand;
+	struct zc_int128 magnitude;
+	struct zc_int128 limit;
+	struct zc_int128 count;
+	struct zc_int128 one;
+	struct zc_int128 zero;
+	struct zc_int128 restored;
+	uint64_t narrow;
+	unsigned shift;
+	unsigned status;
+	int fraction_dropped;
+
+	/* A width outside 1 to 128 bits is a caller's bug. */
+	if (width < 1 || width > 128)
+		zc_internal_error(__FILE__, __LINE__, "integer width out of range");
+
+	/* A width of 64 bits or less is the 64-bit conversion, extended. */
+	if (width <= 64) {
+		status = zc_fp_to_int(value, width, is_signed, &narrow);
+		result->low = narrow;
+		result->high = 0;
+		if (is_signed && (narrow & FP_TOP_BIT) != 0)
+			result->high = ~(uint64_t)0;
+		return status;
+	}
+
+	/* NaN and infinity have no integer value. */
+	zero.low = 0;
+	zero.high = 0;
+	one.low = 1;
+	one.high = 0;
+	*result = zero;
+	if (value->kind == ZC_FP_NAN || value->kind == ZC_FP_INFINITE)
+		return ZC_FP_INVALID;
+
+	/* Zero converts exactly. */
+	if (value->kind == ZC_FP_ZERO)
+		return ZC_FP_EXACT;
+
+	/* A magnitude below 1 truncates to 0, dropping a fraction. */
+	if (value->exponent < 0)
+		return ZC_FP_INEXACT;
+
+	/* A magnitude of 2^128 or more is out of every width. */
+	if (value->exponent > 127)
+		return ZC_FP_INVALID;
+
+	/* The integer part: the 128-bit significand shifted so that the bit of weight 1 is bit 0. */
+	shift = (unsigned)(127 - value->exponent);
+	significand.low = value->significand_low;
+	significand.high = value->significand_high;
+	count.low = shift;
+	count.high = 0;
+	zc_int128_binary(ZC_INT_SHR, significand, count, 128, 0, &magnitude);
+
+	/* Anything left below the integer part is a dropped fraction. */
+	zc_int128_binary(ZC_INT_SHL, magnitude, count, 128, 0, &restored);
+	fraction_dropped = 0;
+	if (restored.low != significand.low || restored.high != significand.high)
+		fraction_dropped = 1;
+
+	/* The largest magnitude the width holds. */
+	if (is_signed) {
+		count.low = width - 1;
+		zc_int128_binary(ZC_INT_SHL, one, count, 128, 0, &limit);
+		if (!value->negative)
+			zc_int128_binary(ZC_INT_SUB, limit, one, 128, 0, &limit);
+	} else if (width == 128) {
+		limit.low = ~(uint64_t)0;
+		limit.high = ~(uint64_t)0;
+	} else {
+		count.low = width;
+		zc_int128_binary(ZC_INT_SHL, one, count, 128, 0, &limit);
+		zc_int128_binary(ZC_INT_SUB, limit, one, 128, 0, &limit);
+	}
+
+	/* A negative value that does not truncate to zero has no unsigned integer value. */
+	if (!is_signed && value->negative)
+		return ZC_FP_INVALID;
+
+	/* A magnitude above the limit is out of range. */
+	if (zc_int128_compare(magnitude, limit, 0) > 0)
+		return ZC_FP_INVALID;
+
+	/* Stores the integer, negated and sign-extended when negative. */
+	if (value->negative) {
+		zc_int128_binary(ZC_INT_SUB, zero, magnitude, 128, 0, result);
+		zc_int128_wrap(result, width, 1);
+	} else {
+		*result = magnitude;
+	}
+
+	/* Reports a dropped fraction. */
+	status = ZC_FP_EXACT;
+	if (fraction_dropped)
+		status = ZC_FP_INEXACT;
+
+	/* Succeeded: the integer and whether it is exact. */
+	return status;
+}
+
+/*
  * Compares two values: -1, 0 or 1, or 2 when unordered (a NaN).
  */
 int

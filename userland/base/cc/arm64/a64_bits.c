@@ -34,6 +34,8 @@ static int a64_check_signed(int64_t value, unsigned bits);
 static int a64_patch_branch(uint32_t *word, int64_t value, unsigned bits, unsigned low_bit, const char **message);
 static int a64_patch_address(uint32_t *word, int64_t value, int page, int checked, const char **message);
 static int a64_patch_low12(uint32_t *word, int64_t value, unsigned scale_log2, int checked, const char **message);
+static int a64_patch_wide(uint32_t *word, int64_t value, const char **message);
+static int a64_patch_wide_signed(uint32_t *word, int64_t value, const char **message);
 
 /*
  * Tells whether value is a logical (bitmask) immediate of width bits: 1 with its N, immr and imms fields, or 0.
@@ -196,6 +198,18 @@ a64_patch_field(
 
 	case ZC_R_AARCH64_TSTBR14:
 		status = a64_patch_branch(word, value, 14, 5, message);
+		break;
+
+	case ZC_R_AARCH64_LD_PREL_LO19:
+		status = a64_patch_branch(word, value, 19, 5, message);
+		break;
+
+	case ZC_R_AARCH64_MOVW_UABS_G0:
+		status = a64_patch_wide(word, value, message);
+		break;
+
+	case ZC_R_AARCH64_MOVW_SABS_G0:
+		status = a64_patch_wide_signed(word, value, message);
 		break;
 
 	case ZC_R_AARCH64_ADR_PREL_LO21:
@@ -452,4 +466,58 @@ a64_patch_low12(
 
 	/* Succeeded: the offset field is written. */
 	return 0;
+}
+
+/*
+ * Writes a value of 16 bits as the immediate of a movz or movk.
+ */
+static int
+a64_patch_wide(
+	uint32_t *word,
+	int64_t value,
+	const char **message)
+{
+	/* The field holds an unsigned 16-bit number. */
+	if (value < 0 || value > 0xFFFF) {
+		*message = "the immediate does not fit in 16 bits";
+		return -1;
+	}
+
+	/* Replaces the field, bits 20:5, with the value. */
+	*word = (*word & ~((uint32_t)0xFFFF << 5)) | ((uint32_t)value << 5);
+
+	/* Succeeded: the immediate is written. */
+	return 0;
+}
+
+/*
+ * Writes a signed value of 17 bits as a movz of the value, or as a movn of its complement when the value is negative.
+ *
+ * Values referenced: [AAELF64] R_AARCH64_MOVW_SABS_G0: the field takes
+ * bits 15:0 of the value, or of its complement with the instruction changed
+ * to MOVN when the value is negative, and the check is -2^16 <= X < 2^16;
+ * [ARMARM] MOVN and MOVZ differ only in bit 30 (opc 00 and 10).
+ */
+static int
+a64_patch_wide_signed(
+	uint32_t *word,
+	int64_t value,
+	const char **message)
+{
+	/* The value or its complement must be one 16-bit chunk. */
+	if (value < -65536 || value > 65535) {
+		*message = "the immediate does not fit in a movz or a movn";
+		return -1;
+	}
+
+	/* A negative value is the complement in a movn, any other value a movz. */
+	if (value < 0) {
+		*word &= ~((uint32_t)1 << 30);
+		value = ~value;
+	} else {
+		*word |= (uint32_t)1 << 30;
+	}
+
+	/* Writes the chunk into the field. */
+	return a64_patch_wide(word, value, message);
 }

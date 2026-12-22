@@ -85,6 +85,7 @@ static int at_list_end(struct fe_ctx *ctx);
 static void skip_asm(struct fe_ctx *ctx);
 static struct fe_stmt *check_asm(struct fe_ctx *ctx, struct asm_parsed *parsed, const struct zc_loc *loc);
 static void parse_constraint(struct fe_ctx *ctx, const struct ir_asm_target *target, struct asm_item *item);
+static char choose_letter(const struct ir_asm_target *target, const char *letters, size_t count, int is_output);
 static void check_names(struct fe_ctx *ctx, const struct asm_item *items, unsigned count);
 static void check_counts(struct fe_ctx *ctx, const struct asm_item *items, unsigned count);
 static void check_matching(struct fe_ctx *ctx, const struct asm_item *items, unsigned output_count, unsigned count);
@@ -96,13 +97,13 @@ static void check_immediate_expr(struct fe_ctx *ctx, struct asm_item *item, unsi
 static int integer_type_fits(struct fe_ctx *ctx, const struct fe_type *type, const struct zc_loc *loc);
 static int is_float_type(const struct fe_type *type);
 static int is_atomic_object(const struct fe_expr *expr);
+static int is_writable_memory_output(const struct fe_expr *expr);
 static void check_registers(struct fe_ctx *ctx, const struct ir_asm_target *target, const struct asm_item *items, unsigned output_count, unsigned count);
 static void convert_clobbers(struct fe_ctx *ctx, const struct ir_asm_target *target, const struct asm_item *items, unsigned output_count, unsigned count, const struct asm_clobber *clobbers, unsigned clobber_count, struct fe_asm *inline_asm);
 static const char *rewrite_template(struct fe_ctx *ctx, const struct ir_asm_target *target, const struct zc_loc *loc, const char *text, size_t length, const struct asm_item *items, unsigned output_count, unsigned count);
 static int modifier_is_known(const struct ir_asm_target *target, char modifier);
 static int operand_letter_in(const char *set, const struct asm_item *items, unsigned output_count, unsigned index);
 static int is_output_letter(const struct ir_asm_target *target, char letter);
-static int is_input_letter(const struct ir_asm_target *target, char letter);
 static int letter_is_in(const char *set, char letter);
 static void dump_asm_string(const char *text, struct zc_buf *out);
 static void dump_asm_operand(const struct fe_asm_operand *operand, const char *word, struct zc_buf *out);
@@ -114,9 +115,10 @@ static void dump_asm_operand(const struct fe_asm_operand *operand, const char *w
  * Extended-Asm.html (the public user documentation, not code: the output,
  * input and clobber lists, the constraint modifiers '=', '+' and '&',
  * matching constraints, the template's %%, %N and %[name], the "memory"
- * and "cc" clobbers).
+ * and "cc" clobbers) and Simple-Constraints.html (several letters in one
+ * constraint are alternatives, of which the compiler takes one; g).
  * Values referenced: GCC 14 manual, Machine-Constraints.html, x86 family
- * (the letters a, b, c, d, S, D and x) and RISC-V (the letter f); the
+ * (the letters a, b, c, d, S, D, q and x) and RISC-V (the letter f); the
  * letters of each target are in its table (ir_asm_target).
  */
 struct fe_stmt *
@@ -541,28 +543,6 @@ is_output_letter(
 }
 
 /*
- * Tells whether the letter is one an input may have on the target: an output
- * letter, i, n or a digit.
- */
-static int
-is_input_letter(
-	const struct ir_asm_target *target,
-	char letter)
-{
-	if (is_output_letter(target, letter) != 0)
-		return 1;
-
-	if (letter == 'i' || letter == 'n')
-		return 1;
-
-	if (letter >= '0' && letter <= '9')
-		return 1;
-
-	/* Succeeded: the target has no such input letter. */
-	return 0;
-}
-
-/*
  * Checks the meaning of a statement that was read and makes its
  * description; a null statement after a mistake.
  */
@@ -673,8 +653,8 @@ check_asm(
 }
 
 /*
- * Reads the letter and the modifiers of one constraint into its operand;
- * a constraint that is not understood leaves the letter zero.
+ * Reads the modifiers of one constraint and the letter it is read as into
+ * its operand; a constraint that is not understood leaves the letter zero.
  */
 static void
 parse_constraint(
@@ -698,7 +678,7 @@ parse_constraint(
 		return;
 	}
 
-	/* An output starts with '=' or '+', then an optional '&', then one letter. */
+	/* An output starts with '=' or '+', then an optional '&', then its letters. */
 	if (item->is_output != 0) {
 		if (length == 0 || (text[0] != '=' && text[0] != '+')) {
 			zc_error(ctx->diag, &item->operand.loc, "an asm output constraint must begin with '=' or '+'");
@@ -715,13 +695,8 @@ parse_constraint(
 			position++;
 		}
 
-		if (length - position != 1) {
-			zc_error(ctx->diag, &item->operand.loc, "unsupported asm constraint '%s'", text);
-			return;
-		}
-
-		letter = text[position];
-		if (is_output_letter(target, letter) == 0) {
+		letter = choose_letter(target, text + position, length - position, 1);
+		if (letter == '\0') {
 			zc_error(ctx->diag, &item->operand.loc, "unsupported asm constraint '%s'", text);
 			return;
 		}
@@ -736,24 +711,79 @@ parse_constraint(
 		return;
 	}
 
-	/* An input is one letter, or one digit that ties it to an output. */
+	/* An input is its letters, or one digit that ties it to an output. */
 	if (length > 0 && (text[0] == '=' || text[0] == '+' || text[0] == '&')) {
 		zc_error(ctx->diag, &item->operand.loc, "'%c' is only allowed in an asm output constraint", text[0]);
 		return;
 	}
 
-	if (length != 1) {
-		zc_error(ctx->diag, &item->operand.loc, "unsupported asm constraint '%s'", text);
-		return;
-	}
-
-	letter = text[0];
-	if (is_input_letter(target, letter) == 0) {
+	letter = choose_letter(target, text, length, 0);
+	if (letter == '\0') {
 		zc_error(ctx->diag, &item->operand.loc, "unsupported asm constraint '%s'", text);
 		return;
 	}
 
 	item->operand.letter = letter;
+}
+
+/*
+ * Returns the one letter that the letters of a constraint are read as, or
+ * zero when they are not understood.  Each letter is an alternative, and
+ * any of them may be taken: the first register letter written (a synonym
+ * of the target and g read as r), else m, else i or n.  A constant letter
+ * of the target is dropped beside another alternative, and a digit stands
+ * alone.
+ */
+static char
+choose_letter(
+	const struct ir_asm_target *target,
+	const char *letters,
+	size_t count,
+	int is_output)
+{
+	size_t index;
+	char letter;
+	char chosen;
+	char immediate;
+	int has_memory;
+
+	/* A digit ties an input to an output; it has no alternative. */
+	if (count == 1 && is_output == 0 && letters[0] >= '0' && letters[0] <= '9')
+		return letters[0];
+
+	chosen = '\0';
+	immediate = '\0';
+	has_memory = 0;
+
+	/* Reads the letters in the order they are written; an unknown one refuses the constraint. */
+	for (index = 0;
+	     index < count;
+	     index++) {
+		letter = letters[index];
+		if (letter == 'g' || letter_is_in(target->register_synonyms, letter) != 0)
+			letter = 'r';
+
+		if (letter == 'm') {
+			has_memory = 1;
+		} else if (is_output == 0 && (letter == 'i' || letter == 'n')) {
+			if (immediate == '\0')
+				immediate = letter;
+		} else if (is_output_letter(target, letter) != 0) {
+			if (chosen == '\0')
+				chosen = letter;
+		} else if (letter_is_in(target->constant_letters, letter) == 0) {
+			return '\0';
+		}
+	}
+
+	if (chosen != '\0')
+		return chosen;
+
+	if (has_memory != 0)
+		return 'm';
+
+	/* Succeeded: an immediate, or zero for constant letters alone. */
+	return immediate;
 }
 
 /*
@@ -999,7 +1029,7 @@ check_memory_expr(
 		return;
 	}
 
-	if (item->is_output != 0 && fe_is_modifiable_lvalue(expr) == 0) {
+	if (item->is_output != 0 && is_writable_memory_output(expr) == 0) {
 		zc_error(ctx->diag, &expr->loc, "asm output operand %u is not a modifiable lvalue", number);
 		return;
 	}
@@ -1014,6 +1044,36 @@ check_memory_expr(
 	address->left = expr;
 	address = fe_sema_expr(ctx, address);
 	item->operand.expr = address;
+}
+
+/*
+ * Tells whether a memory output can name the object: a modifiable lvalue,
+ * or an array whose elements are not const.  The instruction writes the
+ * object through its address, so an array is accepted as GCC and clang
+ * accept it, even when its length is not known.
+ */
+static int
+is_writable_memory_output(
+	const struct fe_expr *expr)
+{
+	const struct fe_type *type;
+
+	type = expr->type;
+	if (type == NULL || type->kind != FE_TY_ARRAY)
+		return fe_is_modifiable_lvalue(expr);
+
+	/* An array of const elements, however deep, cannot be written. */
+	while (type->kind == FE_TY_ARRAY) {
+		if ((type->quals & FE_QUAL_CONST) != 0)
+			return 0;
+		type = type->base;
+	}
+
+	if ((type->quals & FE_QUAL_CONST) != 0)
+		return 0;
+
+	/* Succeeded: the elements can be written. */
+	return 1;
 }
 
 /*

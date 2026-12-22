@@ -88,6 +88,8 @@ static struct dom_element *input_area(struct page *page, struct dom_element *ele
 static struct dom_element *input_focus_delegate(struct page *page, struct dom_element *host, int laid_out, int nesting);
 static int input_svg_link(struct page *page, const struct dom_element *element, struct dom_attribute **attribute);
 static int input_details_summary(const struct dom_element *element);
+static struct dom_element *input_summary_of(struct dom_node *node);
+static int input_activate_summary(struct page *page, struct dom_element *summary);
 static const struct dom_node *input_box_node(const struct dom_element *element);
 static int input_tabindex(struct page *page, const struct dom_element *element, long *value);
 static int input_has_attribute(struct page *page, const struct dom_element *element, const char *name, struct dom_attribute **attribute);
@@ -104,10 +106,12 @@ static int input_compare_stops(const struct input_stop *left, const struct input
 static int input_order(struct page *page, struct dom_document *document, struct input_stop *stops, size_t *count, int depth);
 static int input_scope_order(struct page *page, struct layout_tree *tree, struct dom_node *scope, struct input_stop *stops, size_t *count, int depth, int nesting);
 static int input_activate_control(struct page *page, struct dom_element *element, struct wb_buffer *href, int *found);
+static int input_click_activate(struct page *page, struct dom_element *element, struct wb_buffer *href, int *found, int *activated);
 static int input_element_at(struct page *page, int x, int y, int deep, int make, struct dom_node **target, int *blank);
 static int input_mouse_event_at(struct page *page, struct dom_node *target, const char *type, const struct page_pointer *pointer, int *canceled);
+static void input_mouse_place(struct page *page, struct dom_node *target, const struct page_pointer *pointer, struct bind_mouse *mouse);
 static int input_in_document(const struct dom_node *node);
-static struct dom_node *input_anchor_of(struct page *page, struct dom_node *node);
+static struct dom_node *input_anchor_of(struct dom_node *node);
 
 /*
  * Fires a mouse event of a type (click, auxclick, contextmenu) at the
@@ -149,15 +153,34 @@ page_mouse_click(
 	if (pointer->contact != 0U)
 		return page_mouse_event(page, "click", pointer, canceled);
 
-	/* The mouse's, while the element is in its document; the link around it is found now, as the listeners may take both out of the document. */
+	/* The mouse's, while the element is in its document; the link around it is found now, as the listeners may move the element out of it. */
 	*canceled = 1;
 	page->pointers[0].link = NULL;
 	target = page->pointers[0].click;
 	if (target == NULL || !input_in_document(target))
 		return 0;
-	page->pointers[0].link = input_anchor_of(page, target);
+	page->pointers[0].link = input_anchor_of(target);
 	*canceled = 0;
 	return input_mouse_event_at(page, target, "click", pointer, canceled);
+}
+
+/* The place of a pointer's mouse event at an element (in its document's frame), with the button and the modifiers. */
+static void
+input_mouse_place(
+	struct page *page,
+	struct dom_node *target,
+	const struct page_pointer *pointer,
+	struct bind_mouse *mouse)
+{
+	memset(mouse, 0, sizeof(*mouse));
+	mouse->client_x = (double)pointer->client_x;
+	mouse->client_y = (double)pointer->client_y;
+	mouse->page_x = (double)pointer->x;
+	mouse->page_y = (double)pointer->y;
+	mouse->button = pointer->button;
+	mouse->buttons = pointer->buttons;
+	mouse->modifiers = pointer->modifiers;
+	page_input_frame_point(page, target, pointer->x, pointer->y, mouse);
 }
 
 /* Fires a mouse event of a type (click, auxclick, contextmenu) at an element, as page_mouse_event says. */
@@ -174,16 +197,14 @@ input_mouse_event_at(
 	int ignored;
 	int error;
 
+	/* A click in a disabled form control is not dispatched (nor its dblclick), and it activates nothing. */
+	if (strcmp(type, "click") == 0 && page_input_disabled_around(target)) {
+		*canceled = 1;
+		return 0;
+	}
+
 	/* The event, with the pointer's place, the button and the modifiers. */
-	memset(&mouse, 0, sizeof(mouse));
-	mouse.client_x = (double)pointer->client_x;
-	mouse.client_y = (double)pointer->client_y;
-	mouse.page_x = (double)pointer->x;
-	mouse.page_y = (double)pointer->y;
-	mouse.button = pointer->button;
-	mouse.buttons = pointer->buttons;
-	mouse.modifiers = pointer->modifiers;
-	page_input_frame_point(page, target, pointer->x, pointer->y, &mouse);
+	input_mouse_place(page, target, pointer, &mouse);
 
 	/* A click carries the count of the clicks in a row; contextmenu carries none. */
 	if (strcmp(type, "contextmenu") != 0)
@@ -337,9 +358,10 @@ page_key_event(
 	if (target == NULL)
 		return 0;
 
-	/* No keypress for Enter at a link (a target in one that is no form control). */
+	/* No keypress for Enter at a link (a target in one that is no form control, nor a summary nearer than the link). */
 	if (strcmp(type, "keypress") == 0 && strcmp(key->key, "Enter") == 0 &&
-	    (target->type != DOM_ELEMENT || dom_control_kind((const struct dom_element *)target) == DOM_CONTROL_NONE)) {
+	    (target->type != DOM_ELEMENT || dom_control_kind((const struct dom_element *)target) == DOM_CONTROL_NONE) &&
+	    input_summary_of(target) == NULL) {
 		wb_buffer_init(&href);
 		error = input_link_of(page, target, &href, &found);
 		wb_buffer_release(&href);
@@ -1313,6 +1335,7 @@ page_activate_focused(
 {
 	struct bind_window *window;
 	struct dom_element *element;
+	struct dom_element *summary;
 	struct bind_mouse mouse;
 	int is_button;
 	int canceled;
@@ -1333,6 +1356,13 @@ page_activate_focused(
 		/* The view navigates the page only: a form's submission is done by its own window's script side (page_activate_control). */
 		if (element->node.document != page->document)
 			*found = 0;
+		return error;
+	}
+
+	/* A summary (or an element in one, with no link or control nearer) opens or closes its details, and follows no link. */
+	summary = input_summary_of(&element->node);
+	if (summary != NULL) {
+		error = input_activate_summary(page, summary);
 		return error;
 	}
 
@@ -1402,8 +1432,47 @@ input_click_control(
 	if (handled)
 		return 0;
 
-	/* Its activation as a control (nothing for another element). */
-	error = page_activate_control(page, (struct dom_element *)node, 0, href, found, activated);
+	/* Its activation as a control, or that of the button it is in (nothing for another element). */
+	error = input_click_activate(page, (struct dom_element *)node, href, found, activated);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the control is activated. */
+	return 0;
+}
+
+/*
+ * Carries out the activation of the form control a click on an element
+ * takes (page_activate_control): the element's own when it is a control,
+ * or else that of the nearest button or input around it in the path of
+ * the click, unless a link is nearer.  The control is held while the
+ * listeners of its activation run.
+ */
+static int
+input_click_activate(
+	struct page *page,
+	struct dom_element *element,
+	struct wb_buffer *href,
+	int *found,
+	int *activated)
+{
+	struct dom_element *control;
+	int error;
+
+	/* The element, or the control around it that the click activates (a link is not a control). */
+	control = element;
+	if (dom_control_kind(element) == DOM_CONTROL_NONE) {
+		control = bind_click_activator(&element->node);
+		if (control == NULL || dom_control_kind(control) == DOM_CONTROL_NONE)
+			control = element;
+	}
+
+	/* Its activation. */
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&control);
+	if (error != 0)
+		return error;
+	error = page_activate_control(page, control, 0, href, found, activated);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&control);
 	if (error != 0)
 		return error;
 
@@ -1432,11 +1501,12 @@ page_click_control(
 	return input_click_control(page, node, x, y, href, found, &activated);
 }
 
-/* Follows the link a click landed in by the activation of the clicked element's own window. */
+/* Follows the link a click landed in (the one around anchor, NULL for none) by the activation of its own window. */
 static int
 input_click_follow(
 	struct page *page,
 	struct dom_node *target,
+	struct dom_node *anchor,
 	int frames_only,
 	int *handled)
 {
@@ -1455,12 +1525,14 @@ input_click_follow(
 	/* A form control in an iframe's document does what it does there (a submission navigates that document's window). */
 	if (target->document != page->document) {
 		wb_buffer_init(&href);
-		error = page_activate_control(page, (struct dom_element *)target, 0, &href, &found, &activated);
+		error = input_click_activate(page, (struct dom_element *)target, &href, &found, &activated);
 		wb_buffer_release(&href);
 		if (error != 0 || activated)
 			return error;
 	}
-	return bind_click_follow(page_input_window(page, target), (struct dom_element *)target, 1);
+	if (anchor == NULL || anchor->type != DOM_ELEMENT)
+		return 0;
+	return bind_click_follow(page_input_window(page, anchor), (struct dom_element *)anchor, 1);
 }
 
 /* Follows the link a click landed in by the activation of the clicked element's own window. */
@@ -1476,7 +1548,7 @@ page_click_follow(
 
 	*handled = 0;
 	target = page_input_element_at(page, x, y, 1);
-	return input_click_follow(page, target, frames_only, handled);
+	return input_click_follow(page, target, target, frames_only, handled);
 }
 
 /*
@@ -1513,11 +1585,12 @@ input_click_follow_targeted(
 	return bind_click_follow(page->window, (struct dom_element *)target, 1);
 }
 
-/* What a click does after its element is found, in the order of its checks (page_click_activate). */
+/* What a click does after its element is found, in the order of its checks (page_click_activate); the link followed is the one around anchor. */
 static int
 input_click_run(
 	struct page *page,
 	struct dom_node *target,
+	struct dom_node *anchor,
 	int blank,
 	int x,
 	int y,
@@ -1529,7 +1602,7 @@ input_click_run(
 	int error;
 
 	/* A click in an iframe's document is that document's. */
-	error = input_click_follow(page, blank ? NULL : target, 1, &found);
+	error = input_click_follow(page, blank ? NULL : target, anchor, 1, &found);
 	if (error != 0 || found)
 		return error;
 
@@ -1547,14 +1620,14 @@ input_click_run(
 		return 0;
 
 	/* A link that names a browsing context to open in, or one the page's window follows, is followed by the page's script. */
-	error = input_click_follow_targeted(page, target, &found);
+	error = input_click_follow_targeted(page, anchor, &found);
 	if (error != 0 || found)
 		return error;
 
 	/* The link around the element, that the view follows itself (a download or a local file the page may not open, or any when the window's scripts were stopped). */
 	if (!page->laid_out)
 		return 0;
-	error = page_link_of(page, target, href, &found);
+	error = page_link_of(page, anchor, href, &found);
 	if (error != 0)
 		return error;
 	*follow = found;
@@ -1575,12 +1648,19 @@ page_click_activate(
 	struct wb_buffer *href,
 	int *follow)
 {
+	struct bind_mouse mouse;
 	struct dom_node *target;
+	struct dom_node *anchor;
 	struct dom_node *link;
+	int handled;
 	int blank;
 	int error;
 
-	/* The mouse's click is the element its release chose, taken once (when the listeners took it out of the document, only the link around it is followed); a tap's is the element under it. */
+	/*
+	 * The mouse's click is the element its release chose, taken once, with the link that was around it when the click
+	 * was fired (when the listeners took it out of the document, only that link is followed); a tap's is the element
+	 * under it.
+	 */
 	*follow = 0;
 	blank = 0;
 	if (pointer->contact == 0U) {
@@ -1591,23 +1671,43 @@ page_click_activate(
 		if (target == NULL)
 			return 0;
 
-		/* Out of the document, the element still follows the link around it (a link may be followed when it is not in the document); a control or an area does nothing then. */
+		/* Out of the document, the element still follows the link that was around it (an <a> may be followed when it is not in the document); a control or an area does nothing then. */
 		if (!input_in_document(target)) {
-			if (link == NULL)
+			if (link == NULL || !dom_element_is(link, DOM_NS_HTML, DOM_TAG_A))
 				return 0;
 			target = link;
 		}
+
+		/* The listeners may have moved it to another link, or out of its link: the click follows the link it was fired in, or none. */
+		anchor = target;
+		if (input_anchor_of(target) != link)
+			anchor = link;
 	} else {
 		error = input_element_at(page, pointer->x, pointer->y, 1, 0, &target, &blank);
 		if (error != 0)
 			return error;
+		anchor = target;
 	}
 
-	/* The element, held while the activations run. */
+	/* The element and the node of its link, held while the activations run. */
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&target);
 	if (error != 0)
 		return error;
-	error = input_click_run(page, target, blank, pointer->x, pointer->y, href, follow);
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&anchor);
+	if (error != 0) {
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&target);
+		return error;
+	}
+
+	/* A label or a summary around it takes the click (the label clicks its control, the summary opens or closes its details), which then does nothing else. */
+	handled = 0;
+	if (!blank && target != NULL && target->type == DOM_ELEMENT) {
+		input_mouse_place(page, target, pointer, &mouse);
+		error = bind_click_activate(page_input_window(page, target), (struct dom_element *)target, &mouse, &handled);
+	}
+	if (error == 0 && !handled)
+		error = input_click_run(page, target, anchor, blank, pointer->x, pointer->y, href, follow);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&anchor);
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&target);
 	if (error != 0)
 		return error;
@@ -1616,18 +1716,23 @@ page_click_activate(
 	return 0;
 }
 
-/* Finds the nearest <a> with an href among a node's inclusive ancestors in the flat tree (NULL for none). */
+/*
+ * Finds the nearest element among a node's inclusive ancestors in the flat tree that is a link when it has an href:
+ * an HTML <a> or <area>, or an SVG <a> (NULL for none).  Its href is read when the link is followed, as the listeners
+ * of the click may give it one.
+ */
 static struct dom_node *
 input_anchor_of(
-	struct page *page,
 	struct dom_node *node)
 {
-	struct dom_attribute *attribute;
 	int depth;
 
 	/* The node, then its ancestors. */
 	for (depth = 0; node != NULL && depth < INPUT_DEPTH; depth++) {
-		if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_A) && input_has_attribute(page, (const struct dom_element *)node, "href", &attribute))
+		if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_A) || dom_element_is(node, DOM_NS_HTML, DOM_TAG_AREA))
+			return node;
+		if (node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns == DOM_NS_SVG &&
+		    vm_string_equal_ascii(((const struct dom_element *)node)->local_name, "a"))
 			return node;
 		node = dom_flat_parent(node);
 	}
@@ -1646,7 +1751,8 @@ input_in_document(
 
 /*
  * Tells whether the focused element is pressed by Space: a button, a
- * checkbox or a radio button (Space scrolls the page otherwise).
+ * checkbox, a radio button or the summary of a details (Space scrolls the
+ * page otherwise).
  */
 int
 page_focus_pressable(
@@ -1672,6 +1778,10 @@ page_focus_pressable(
 	default:
 		break;
 	}
+
+	/* A summary, or an element in one, opens or closes its details. */
+	if (kind == DOM_CONTROL_NONE && input_summary_of(&element->node) != NULL)
+		return 1;
 
 	/* Anything else is not pressed. */
 	return 0;
@@ -2022,6 +2132,29 @@ page_input_frame_point(
 	mouse->page_y = (double)(y - offset_y);
 	mouse->client_x = mouse->page_x - layout_to_px(tree->scroll_x);
 	mouse->client_y = mouse->page_y - layout_to_px(tree->scroll_y);
+}
+
+/*
+ * Tells whether a node is a disabled form control or in one, in the flat tree.  A disabled fieldset is not one of
+ * them: what is in it outside a control still gets the user's clicks.
+ */
+int
+page_input_disabled_around(
+	const struct dom_node *node)
+{
+	const struct dom_element *element;
+
+	/* The node, then the ones around it, the host of a shadow tree and the slot of a slotted node included. */
+	for (; node != NULL; node = dom_flat_parent(node)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		element = (const struct dom_element *)node;
+		if (element->tag != DOM_TAG_FIELDSET && dom_element_disabled(element))
+			return 1;
+	}
+
+	/* Succeeded: no disabled control is around it. */
+	return 0;
 }
 
 /*
@@ -2511,6 +2644,51 @@ input_details_summary(
 
 	/* None (not reached: the element is one). */
 	return 0;
+}
+
+/*
+ * Finds the summary a key at a node opens or closes its details with: the
+ * nearest element around the node with an activation of its own, when it
+ * is the summary of a details.  NULL for none.
+ */
+static struct dom_element *
+input_summary_of(
+	struct dom_node *node)
+{
+	struct dom_element *activator;
+
+	activator = bind_click_activator(node);
+	if (activator == NULL || !dom_element_is(&activator->node, DOM_NS_HTML, DOM_TAG_SUMMARY))
+		return NULL;
+	return activator;
+}
+
+/*
+ * Activates a summary from the keyboard: it gets a click with no place
+ * and, unless the click is canceled, opens or closes its details.
+ */
+static int
+input_activate_summary(
+	struct page *page,
+	struct dom_element *summary)
+{
+	struct bind_mouse mouse;
+	int canceled;
+	int handled;
+	int error;
+
+	/* The summary, held while the click's listeners run. */
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&summary);
+	if (error != 0)
+		return error;
+
+	/* The click, from the keyboard; then the details opens or closes (when the summary is still its details' first). */
+	memset(&mouse, 0, sizeof(mouse));
+	error = bind_fire_pointer_event(page_input_window(page, &summary->node), &summary->node, "click", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, &mouse, NULL, NULL, &canceled);
+	if (error == 0 && !canceled)
+		error = bind_click_activate(page_input_window(page, &summary->node), summary, &mouse, &handled);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&summary);
+	return error;
 }
 
 /*

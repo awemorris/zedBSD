@@ -521,11 +521,11 @@ paint_scene_damage(
 		scene_damage_picture(item, before->image, item_scroll, width, height, &left, &top, &right, &bottom);
 	}
 
-	/* A backdrop over the part reads what is drawn around it. */
+	/* A backdrop, or a group that blends, over the part reads what is drawn around it. */
 	if (left < right && top < bottom && scene->backdrops) {
 		for (index = 0; index < scene->list.items.count; index++) {
 			item = wb_vector_at(&scene->list.items, index);
-			if (item->kind == PAINT_BACKDROP && scene_damage_meets(item, paint_item_scroll(scroll, item), left, top, right, bottom))
+			if ((item->kind == PAINT_BACKDROP || (item->kind == PAINT_GROUP && item->blend != 0)) && scene_damage_meets(item, paint_item_scroll(scroll, item), left, top, right, bottom))
 				return 0;
 		}
 	}
@@ -751,12 +751,12 @@ scene_images(
 		if (item->kind == PAINT_FRAME)
 			scene->framed = 1;
 
-		/* The groups the item is in, and the backdrops (both for a drawing in part). */
+		/* The groups the item is in, and the backdrops and blending groups (both for a drawing in part). */
 		if (item->kind == PAINT_GROUP)
 			groups++;
 		if (item->kind == PAINT_GROUP_END && groups != 0)
 			groups--;
-		if (item->kind == PAINT_BACKDROP)
+		if (item->kind == PAINT_BACKDROP || (item->kind == PAINT_GROUP && item->blend != 0))
 			scene->backdrops = 1;
 
 		/* A video item has no image: the picture it stands for is not the scene's (nor can a renewed scene follow it). */

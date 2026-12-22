@@ -2232,6 +2232,9 @@ On x86_64 the constraint letters are
 .B S
 .B D
 (a general register, or that register),
+.B q
+(a general register, as
+.BR r ),
 .B x
 (an SSE register),
 .B m
@@ -2250,6 +2253,47 @@ or
 and
 .B &
 marks an early output.
+On every target the letters of one constraint are alternatives, of which
+the compiler takes the first register letter, else
+.BR m ,
+else
+.B i
+or
+.BR n ;
+.B g
+is read as
+.BR r ,
+and a constant letter of the target (on x86_64
+.BR I ,
+.BR J ,
+.BR K ,
+.BR L ,
+.BR M ,
+.BR N ,
+.BR O ,
+.B e
+and
+.BR Z ;
+on riscv64
+.BR I ,
+.B J
+and
+.BR K ;
+on arm64
+.BR I ,
+.BR J ,
+.BR K ,
+.BR L ,
+.BR M ,
+.B N
+and
+.BR Z )
+is accepted only beside another letter and is never taken, so
+.B \(dqNd\(dq
+is
+.BR d .
+A digit stands alone, and a comma (a set of alternatives that all the
+operands share) is an error.
 In the template
 .B %%
 is one percent sign and
@@ -2685,6 +2729,7 @@ A static function with one of the two is kept even if nothing calls it.
 .PP
 The builtins
 .BR __builtin_frame_address ,
+.BR __builtin_return_address ,
 .BR __builtin_unwind_init ,
 .B __builtin___clear_cache
 and the three
@@ -2738,6 +2783,10 @@ preference.
 .B __builtin_frame_address
 takes the level 0 only and gives the frame pointer of the function (x86_64, arm64 and
 riscv64; the other targets report an error).
+.B __builtin_return_address
+takes the level 0 only and gives the address the function returns to (x86_64, arm64 and
+riscv64; the other targets report an error).
+A function that uses it is not inlined.
 .B __builtin_unwind_init
 makes the prologue of the function save every register that a call preserves.
 .B __builtin___clear_cache

@@ -22,6 +22,7 @@
  * element's.
  */
 
+#include "base/thread.h"
 #include "bind/internal.h"
 #include "css/css.h"
 #include "userland/desktop/portable.h"
@@ -231,6 +232,12 @@ enum computed_property {
 	COMPUTED_MASK_POSITION,
 	COMPUTED_MASK_SIZE,
 	COMPUTED_STOP_COLOR,
+	COMPUTED_STOP_OPACITY,
+	COMPUTED_FILL_OPACITY,
+	COMPUTED_STROKE_OPACITY,
+	COMPUTED_FLOOD_COLOR,
+	COMPUTED_FLOOD_OPACITY,
+	COMPUTED_LIGHTING_COLOR,
 
 	/* The flow-relative properties, six families of four (inline-start, inline-end, block-start, block-end): margin, padding, inset, border width, style and color. */
 	COMPUTED_LOGICAL_FIRST,
@@ -389,11 +396,9 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "unicode-bidi", "normal" },
 	{ "text-align-last", "auto" },
 	{ "text-underline-offset", "auto" },
-	{ "text-wrap", "wrap" },
 	{ "white-space-collapse", "collapse" },
 	{ "-webkit-line-clamp", "none" },
 	{ "text-size-adjust", "auto" },
-	{ "-webkit-text-size-adjust", "auto" },
 	{ "tab-size", "8" },
 	{ "hyphens", "manual" },
 	{ "font-variant", "normal" },
@@ -405,9 +410,7 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "text-rendering", "auto" },
 	{ "-webkit-font-smoothing", "auto" },
 	{ "user-select", "auto" },
-	{ "-webkit-user-select", "auto" },
 	{ "scroll-behavior", "auto" },
-	{ "overscroll-behavior", "auto" },
 	{ "scrollbar-width", "auto" },
 	{ "scrollbar-gutter", "auto" },
 	{ "resize", "none" },
@@ -423,16 +426,25 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "list-style-image", "none" },
 	/* The engine reads one mask layer, alpha from its image, in the border box. */
 	{ "mask-clip", "border-box" },
-	{ "-webkit-mask-clip", "border-box" },
 	{ "mask-origin", "border-box" },
-	{ "-webkit-mask-origin", "border-box" },
 	{ "mask-mode", "match-source" },
 	{ "mask-composite", "add" },
-	{ "-webkit-mask-composite", "add" },
 	{ "mask-type", "luminance" },
 	{ "empty-cells", "show" },
 	/* The caret takes the text color (its value "auto" is currentcolor). */
 	{ "caret-color", NULL },
+	{ NULL, NULL }
+};
+
+/* Names read like those above that item() does not list, as other browsers: shorthands and legacy aliases. */
+static const struct computed_fallback computed_unlisted_fallbacks[] = {
+	{ "text-wrap", "wrap" },
+	{ "overscroll-behavior", "auto" },
+	{ "-webkit-text-size-adjust", "auto" },
+	{ "-webkit-user-select", "auto" },
+	{ "-webkit-mask-clip", "border-box" },
+	{ "-webkit-mask-origin", "border-box" },
+	{ "-webkit-mask-composite", "add" },
 	{ NULL, NULL }
 };
 
@@ -454,6 +466,12 @@ static const struct computed_entry computed_entries[] = {
 	{ "stroke", COMPUTED_STROKE },
 	{ "stroke-width", COMPUTED_STROKE_WIDTH },
 	{ "stop-color", COMPUTED_STOP_COLOR },
+	{ "stop-opacity", COMPUTED_STOP_OPACITY },
+	{ "fill-opacity", COMPUTED_FILL_OPACITY },
+	{ "stroke-opacity", COMPUTED_STROKE_OPACITY },
+	{ "flood-color", COMPUTED_FLOOD_COLOR },
+	{ "flood-opacity", COMPUTED_FLOOD_OPACITY },
+	{ "lighting-color", COMPUTED_LIGHTING_COLOR },
 	{ "border-top-left-radius", COMPUTED_RADIUS_FIRST + 0 },
 	{ "border-top-right-radius", COMPUTED_RADIUS_FIRST + 1 },
 	{ "border-bottom-right-radius", COMPUTED_RADIUS_FIRST + 2 },
@@ -497,7 +515,6 @@ static const struct computed_entry computed_entries[] = {
 	{ "float", COMPUTED_FLOAT },
 	{ "clear", COMPUTED_CLEAR },
 	{ "visibility", COMPUTED_VISIBILITY },
-	{ "overflow", COMPUTED_OVERFLOW },
 	{ "overflow-x", COMPUTED_OVERFLOW_X },
 	{ "overflow-y", COMPUTED_OVERFLOW_Y },
 	{ "overflow-inline", COMPUTED_OVERFLOW_INLINE },
@@ -547,8 +564,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "background-repeat", COMPUTED_BACKGROUND_REPEAT },
 	{ "background-attachment", COMPUTED_BACKGROUND_ATTACHMENT },
 	{ "background-clip", COMPUTED_BACKGROUND_CLIP },
-	{ "background-position-x", COMPUTED_BACKGROUND_POSITION_X },
-	{ "background-position-y", COMPUTED_BACKGROUND_POSITION_Y },
+	{ "background-position", COMPUTED_BACKGROUND_POSITION },
 	{ "background-size", COMPUTED_BACKGROUND_SIZE },
 	{ "mask-image", COMPUTED_MASK_IMAGE },
 	{ "mask-repeat", COMPUTED_MASK_REPEAT },
@@ -574,7 +590,6 @@ static const struct computed_entry computed_entries[] = {
 	{ "direction", COMPUTED_DIRECTION },
 	{ "writing-mode", COMPUTED_WRITING_MODE },
 	{ "text-orientation", COMPUTED_TEXT_ORIENTATION },
-	{ "white-space", COMPUTED_WHITE_SPACE },
 	{ "text-transform", COMPUTED_TEXT_TRANSFORM },
 	{ "text-overflow", COMPUTED_TEXT_OVERFLOW },
 	{ "word-break", COMPUTED_WORD_BREAK },
@@ -609,8 +624,6 @@ static const struct computed_entry computed_entries[] = {
 	{ "order", COMPUTED_ORDER },
 	{ "row-gap", COMPUTED_ROW_GAP },
 	{ "column-gap", COMPUTED_COLUMN_GAP },
-	{ "grid-row-gap", COMPUTED_ROW_GAP },
-	{ "grid-column-gap", COMPUTED_COLUMN_GAP },
 	{ "outline-width", COMPUTED_OUTLINE_WIDTH },
 	{ "outline-style", COMPUTED_OUTLINE_STYLE },
 	{ "outline-color", COMPUTED_OUTLINE_COLOR },
@@ -630,19 +643,12 @@ static const struct computed_entry computed_entries[] = {
 	{ "grid-row-end", COMPUTED_GRID_ROW_END },
 	{ "grid-column-start", COMPUTED_GRID_COLUMN_START },
 	{ "grid-column-end", COMPUTED_GRID_COLUMN_END },
-	{ "grid-row", COMPUTED_GRID_ROW },
-	{ "grid-column", COMPUTED_GRID_COLUMN },
-	{ "grid-area", COMPUTED_GRID_AREA },
-	{ "grid-template", COMPUTED_GRID_TEMPLATE },
-	{ "flex", COMPUTED_FLEX },
-	{ "flex-flow", COMPUTED_FLEX_FLOW },
 	{ "anchor-name", COMPUTED_ANCHOR_NAME },
 	{ "position-anchor", COMPUTED_POSITION_ANCHOR },
 	{ "anchor-scope", COMPUTED_ANCHOR_SCOPE },
 	{ "position-area", COMPUTED_POSITION_AREA },
 	{ "position-try-fallbacks", COMPUTED_POSITION_TRY_FALLBACKS },
 	{ "position-try-order", COMPUTED_POSITION_TRY_ORDER },
-	{ "position-try", COMPUTED_POSITION_TRY },
 	{ "position-visibility", COMPUTED_POSITION_VISIBILITY },
 	{ "view-transition-name", COMPUTED_VIEW_TRANSITION_NAME },
 	{ "view-transition-class", COMPUTED_VIEW_TRANSITION_CLASS },
@@ -663,6 +669,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "animation-composition", COMPUTED_ANIMATION_COMPOSITION },
 	{ "mix-blend-mode", COMPUTED_MIX_BLEND_MODE },
 	{ "zoom", COMPUTED_ZOOM },
+	{ "text-decoration", COMPUTED_TEXT_DECORATION },
 	{ "text-decoration-line", COMPUTED_TEXT_DECORATION_LINE },
 	{ "text-decoration-style", COMPUTED_TEXT_DECORATION_STYLE },
 	{ "text-decoration-skip-ink", COMPUTED_TEXT_DECORATION_SKIP_INK },
@@ -1290,12 +1297,70 @@ computed_custom_value(
 	return error;
 }
 
+/*
+ * The names item() lists, in the order other browsers list them: by their
+ * characters, the vendor-prefixed names after the others.  A place holds
+ * an entry's number, or COMPUTED_ORDER_FALLBACK plus a fallback's number;
+ * it is sorted once, the first time the list is read.
+ */
+#define COMPUTED_ORDER_FALLBACK	0x8000U
+#define COMPUTED_ORDER_MAX	1024U
+#define COMPUTED_ENTRY_COUNT	(sizeof(computed_entries) / sizeof(computed_entries[0]) - 1U)
+#define COMPUTED_FALLBACK_COUNT	(sizeof(computed_fallbacks) / sizeof(computed_fallbacks[0]) - 1U)
+
+static uint16_t computed_order[COMPUTED_ORDER_MAX];
+static size_t computed_order_count;
+static struct wb_once computed_order_once = WB_ONCE_INIT;
+
+/* The name at a place of the order. */
+static const char *
+computed_order_name(
+	uint16_t place)
+{
+	if (place & COMPUTED_ORDER_FALLBACK)
+		return computed_fallbacks[place & ~COMPUTED_ORDER_FALLBACK].name;
+	return computed_entries[place].name;
+}
+
+/* Compares two places of the order by their names, a name that starts with "-" last. */
+static int
+computed_order_compare(
+	const void *one,
+	const void *other)
+{
+	const char *first;
+	const char *second;
+
+	first = computed_order_name(*(const uint16_t *)one);
+	second = computed_order_name(*(const uint16_t *)other);
+	if ((first[0] == '-') != (second[0] == '-'))
+		return first[0] == '-' ? 1 : -1;
+	return strcmp(first, second);
+}
+
+/* Sorts the listed names (run once). */
+static void
+computed_order_make(
+	void *argument)
+{
+	size_t index;
+
+	UNUSED_PARAMETER(argument);
+	computed_order_count = 0;
+	for (index = 0; index < COMPUTED_ENTRY_COUNT && computed_order_count < COMPUTED_ORDER_MAX; index++)
+		computed_order[computed_order_count++] = (uint16_t)index;
+	for (index = 0; index < COMPUTED_FALLBACK_COUNT && computed_order_count < COMPUTED_ORDER_MAX; index++)
+		computed_order[computed_order_count++] = (uint16_t)(COMPUTED_ORDER_FALLBACK | index);
+	qsort(computed_order, computed_order_count, sizeof(computed_order[0]), computed_order_compare);
+}
+
 /* Reports how many properties a computed declaration lists (length). */
 size_t
 bind_computed_count(void)
 {
-	/* The table's entries. */
-	return sizeof(computed_entries) / sizeof(computed_entries[0]) - 1U;
+	/* The entries and the fallbacks. */
+	wb_once_run(&computed_order_once, computed_order_make, NULL);
+	return computed_order_count;
 }
 
 /* Reports the name of the property at a place of the list, or NULL past its end (item). */
@@ -1311,7 +1376,7 @@ bind_computed_name(
 		return NULL;
 
 	/* Succeeded: the name. */
-	return computed_entries[index].name;
+	return computed_order_name(computed_order[index]);
 }
 
 /*
@@ -1485,13 +1550,17 @@ bind_computed_fallback_name(
 {
 	size_t count;
 
-	/* Past the end there is none. */
-	count = sizeof(computed_fallbacks) / sizeof(computed_fallbacks[0]) - 1U;
+	/* The listed fallbacks, then the others; past their end there is none. */
+	count = COMPUTED_FALLBACK_COUNT;
+	if (index < count)
+		return computed_fallbacks[index].name;
+	index -= count;
+	count = sizeof(computed_unlisted_fallbacks) / sizeof(computed_unlisted_fallbacks[0]) - 1U;
 	if (index >= count)
 		return NULL;
 
 	/* Succeeded: the name. */
-	return computed_fallbacks[index].name;
+	return computed_unlisted_fallbacks[index].name;
 }
 
 /*
@@ -1505,20 +1574,22 @@ computed_fallback_value(
 	const struct vm_string *name,
 	vm_value *result)
 {
+	const char *entry;
 	size_t index;
 
-	/* Each entry's name. */
-	for (index = 0; computed_fallbacks[index].name != NULL; index++) {
-		if (!vm_string_equal_ascii(name, computed_fallbacks[index].name))
+	/* Each entry's name, listed or not. */
+	for (index = 0; (entry = bind_computed_fallback_name(index)) != NULL; index++) {
+		if (!vm_string_equal_ascii(name, entry))
 			continue;
 
 		/* The caret's color is the element's text color. */
-		if (computed_fallbacks[index].value == NULL) {
+		if (index < COMPUTED_FALLBACK_COUNT && computed_fallbacks[index].value == NULL)
 			return computed_value_of(realm, element, COMPUTED_COLOR, result);
-		}
 
 		/* Succeeded: the initial value. */
-		return bind_string(realm, computed_fallbacks[index].value, result);
+		if (index < COMPUTED_FALLBACK_COUNT)
+			return bind_string(realm, computed_fallbacks[index].value, result);
+		return bind_string(realm, computed_unlisted_fallbacks[index - COMPUTED_FALLBACK_COUNT].value, result);
 	}
 
 	/* No such property: empty. */
@@ -1598,18 +1669,34 @@ static const struct { const char *name; const char *sides[4]; } computed_border_
 #define COMPUTED_FIND_SLOTS	1024U
 #define COMPUTED_SHORTHAND_SLOTS	64U
 #define COMPUTED_GROUP_SLOTS	8U
-#define COMPUTED_SPECIAL_SLOTS	16U
-#define COMPUTED_SPECIAL_COUNT	6U
+#define COMPUTED_SPECIAL_SLOTS	64U
+#define COMPUTED_SPECIAL_COUNT	17U
 #define COMPUTED_NO_ENTRY	((size_t)-1)
 
-/* The names find reports without a member of their own: the shorthands that can be read, and the legacy name of overflow-wrap. */
+/*
+ * The names find reports that item() does not list, as other browsers: the
+ * shorthands that can be read, the legacy names, and the two halves of
+ * background-position.  border-spacing is listed by other browsers as two
+ * -webkit- longhands.
+ */
 static const struct computed_entry computed_specials[] = {
-	{ "text-decoration", COMPUTED_TEXT_DECORATION },
-	{ "background-position", COMPUTED_BACKGROUND_POSITION },
 	{ "word-wrap", COMPUTED_OVERFLOW_WRAP },
 	{ "animation", COMPUTED_ANIMATION },
 	{ "transition", COMPUTED_TRANSITION },
 	{ "border-spacing", COMPUTED_BORDER_SPACING },
+	{ "overflow", COMPUTED_OVERFLOW },
+	{ "white-space", COMPUTED_WHITE_SPACE },
+	{ "background-position-x", COMPUTED_BACKGROUND_POSITION_X },
+	{ "background-position-y", COMPUTED_BACKGROUND_POSITION_Y },
+	{ "grid-row-gap", COMPUTED_ROW_GAP },
+	{ "grid-column-gap", COMPUTED_COLUMN_GAP },
+	{ "grid-row", COMPUTED_GRID_ROW },
+	{ "grid-column", COMPUTED_GRID_COLUMN },
+	{ "grid-area", COMPUTED_GRID_AREA },
+	{ "grid-template", COMPUTED_GRID_TEMPLATE },
+	{ "flex", COMPUTED_FLEX },
+	{ "flex-flow", COMPUTED_FLEX_FLOW },
+	{ "position-try", COMPUTED_POSITION_TRY },
 	{ NULL, 0 }
 };
 
@@ -1912,40 +1999,13 @@ computed_find(
 		return 0;
 	}
 
-	/* Shorthands can be read but do not appear in the longhand item() list. */
-	if (vm_string_equal_ascii(name, "text-decoration")) {
-		*property = COMPUTED_TEXT_DECORATION;
-		return 1;
+	/* The names item() does not list, then each entry's name. */
+	for (index = 0; computed_specials[index].name != NULL; index++) {
+		if (vm_string_equal_ascii(name, computed_specials[index].name)) {
+			*property = computed_specials[index].property;
+			return 1;
+		}
 	}
-	same = vm_string_equal_ascii(name, "background-position");
-	if (same) {
-		*property = COMPUTED_BACKGROUND_POSITION;
-		return 1;
-	}
-
-	/* word-wrap is the legacy name of overflow-wrap and reads the same value without a member of its own. */
-	if (vm_string_equal_ascii(name, "word-wrap")) {
-		*property = COMPUTED_OVERFLOW_WRAP;
-		return 1;
-	}
-
-	/* The animation and transition shorthands are their longhands put together. */
-	if (vm_string_equal_ascii(name, "animation")) {
-		*property = COMPUTED_ANIMATION;
-		return 1;
-	}
-	if (vm_string_equal_ascii(name, "transition")) {
-		*property = COMPUTED_TRANSITION;
-		return 1;
-	}
-
-	/* border-spacing can be read, but item() does not list it (other browsers list two -webkit- longhands in its place). */
-	if (vm_string_equal_ascii(name, "border-spacing")) {
-		*property = COMPUTED_BORDER_SPACING;
-		return 1;
-	}
-
-	/* Each entry's name. */
 	for (index = 0; computed_entries[index].name != NULL; index++) {
 		same = vm_string_equal_ascii(name, computed_entries[index].name);
 		if (same) {
@@ -3438,12 +3498,16 @@ bind_computed_style_text(
 	return computed_write_used(style, &box, 0, property, out) == 0;
 }
 
+_Static_assert(CSS_SHADOWS <= 8 && CSS_FILTERS <= 8, "a list's kind has four bits for each item");
+_Static_assert(CSS_FILTER_URL + 2 <= 15, "a filter function's sort fits in four bits");
+
 /*
  * The kind of the value of a property, for a transition: 0 for a value no transition moves (auto, none, normal or a content size where
  * a length goes, a keyword, a property of keywords, a gradient), and otherwise a kind; two values are moved between only when their
- * kinds are the same (a line height's number and its length are not, nor two grid templates of different numbers of tracks).
+ * kinds agree (bind_computed_smooth_between: a line height's number and its length do not, nor two grid templates of different
+ * numbers of tracks, nor an inset shadow and another, nor two filter functions of different kinds at the same place).
  */
-int
+uint32_t
 bind_computed_smooth(
 	const struct css_style *style,
 	int property)
@@ -3462,8 +3526,11 @@ bind_computed_smooth(
 	};
 	struct css_background_layer layer;
 	const struct css_length *length;
+	const struct css_filter *filters;
 	size_t index;
+	uint32_t kind;
 	int layers;
+	int count;
 	int at;
 
 	if (property >= COMPUTED_MARGIN_TOP && property <= COMPUTED_MARGIN_LEFT)
@@ -3497,6 +3564,22 @@ bind_computed_smooth(
 		return 0;
 	case COMPUTED_VISIBILITY:
 		return 1;
+	case COMPUTED_BOX_SHADOW:
+		/* A list: each shadow's sort (bind_computed_smooth_between's), 3 an inset one, 2 another; none is 1. */
+		for (at = 0, kind = 0U; at < style->shadow_count && style->shadows != NULL; at++)
+			kind |= (style->shadows[at].inset ? 3U : 2U) << (4 * at);
+		return kind != 0U ? kind : 1U;
+	case COMPUTED_FILTER:
+	case COMPUTED_BACKDROP_FILTER:
+		/* A list: each function's sort, its kind and 2; none is 1, and a list with a url() is moved to nothing. */
+		filters = property == COMPUTED_FILTER ? style->filters : style->backdrop_filters;
+		count = property == COMPUTED_FILTER ? style->filter_count : style->backdrop_filter_count;
+		for (at = 0, kind = 0U; at < count && filters != NULL; at++) {
+			if (filters[at].kind == CSS_FILTER_URL)
+				return 0;
+			kind |= ((uint32_t)filters[at].kind + 2U) << (4 * at);
+		}
+		return kind != 0U ? kind : 1U;
 	case COMPUTED_Z_INDEX:
 		return !style->z_index_auto;
 	case COMPUTED_LINE_HEIGHT:
@@ -3532,6 +3615,36 @@ bind_computed_smooth(
 	}
 	for (index = 0; index < sizeof(keywords) / sizeof(keywords[0]); index++) {
 		if (property >= keywords[index][0] && property <= keywords[index][1])
+			return 0;
+	}
+	return 1;
+}
+
+/*
+ * Whether a transition moves a property between two values of the kinds bind_computed_smooth gave.  A shadow or filter list's kind has
+ * a sort for each item, four bits each from the lowest (2 and up; less ends the list): two lists are moved between when the items both
+ * have are of the same sorts, the shorter list taking the other's for the rest.  Any other two kinds only when they are the same.
+ */
+int
+bind_computed_smooth_between(
+	int property,
+	uint32_t from,
+	uint32_t to)
+{
+	uint32_t a;
+	uint32_t b;
+	int shift;
+
+	if (from == 0U || to == 0U)
+		return 0;
+	if (property != COMPUTED_BOX_SHADOW && property != COMPUTED_FILTER && property != COMPUTED_BACKDROP_FILTER)
+		return from == to;
+	for (shift = 0; shift < 32; shift += 4) {
+		a = (from >> shift) & 15U;
+		b = (to >> shift) & 15U;
+		if (a < 2U || b < 2U)
+			break;
+		if (a != b)
 			return 0;
 	}
 	return 1;
@@ -3730,6 +3843,24 @@ computed_write_keyword(
 		break;
 	case COMPUTED_STOP_COLOR:
 		error = computed_keyed_color(style->stop_color, (style->current_colors & (1U << 6)) != 0U, out);
+		break;
+	case COMPUTED_STOP_OPACITY:
+		error = computed_number(style->stop_opacity, out);
+		break;
+	case COMPUTED_FILL_OPACITY:
+		error = computed_number(style->fill_opacity, out);
+		break;
+	case COMPUTED_STROKE_OPACITY:
+		error = computed_number(style->stroke_opacity, out);
+		break;
+	case COMPUTED_FLOOD_COLOR:
+		error = computed_keyed_color(style->flood_color, (style->current_colors & (1U << 7)) != 0U, out);
+		break;
+	case COMPUTED_FLOOD_OPACITY:
+		error = computed_number(style->flood_opacity, out);
+		break;
+	case COMPUTED_LIGHTING_COLOR:
+		error = computed_keyed_color(style->lighting_color, (style->current_colors & (1U << 8)) != 0U, out);
 		break;
 	case COMPUTED_OUTLINE_OFFSET:
 		error = computed_pixels(style->outline_offset, out);

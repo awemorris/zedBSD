@@ -843,6 +843,8 @@ static const struct a64_form a64_forms[] = {
 	{ "cbz", 2, { A64F_W, A64F_LABEL19, 0, 0, 0 }, { A64FK_RD, A64FK_LABEL19, 0, 0, 0 }, 0, 0x34000000U },
 	{ "cbnz", 2, { A64F_X, A64F_LABEL19, 0, 0, 0 }, { A64FK_RD, A64FK_LABEL19, 0, 0, 0 }, 0, 0xB5000000U },
 	{ "cbnz", 2, { A64F_W, A64F_LABEL19, 0, 0, 0 }, { A64FK_RD, A64FK_LABEL19, 0, 0, 0 }, 0, 0x35000000U },
+	{ "ldr", 2, { A64F_X, A64F_LABEL19, 0, 0, 0 }, { A64FK_RD, A64FK_LABEL19, 0, 0, 0 }, 0, 0x58000000U },
+	{ "ldr", 2, { A64F_W, A64F_LABEL19, 0, 0, 0 }, { A64FK_RD, A64FK_LABEL19, 0, 0, 0 }, 0, 0x18000000U },
 	{ "br", 1, { A64F_X, 0, 0, 0, 0 }, { A64FK_RN, 0, 0, 0, 0 }, 0, 0xD61F0000U },
 	{ "blr", 1, { A64F_X, 0, 0, 0, 0 }, { A64FK_RN, 0, 0, 0, 0 }, 0, 0xD63F0000U },
 	{ "ret", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD65F03C0U },
@@ -1734,6 +1736,8 @@ static int a64_parse_shift_amount(struct as_ctx *ctx, struct as_lexer *lex, unsi
 static int a64_is_general(cg_reg reg);
 static int a64_is_vector(cg_reg reg);
 static int a64_is_constant(const struct as_expr *expr);
+static int a64_is_difference(const struct as_expr *expr);
+static int a64_resolve_literal(struct as_ctx *ctx, struct a64_asm_inst *inst);
 static unsigned a64_form_size(const struct a64_form *form);
 static int a64_mnemonic_known(const char *mnemonic);
 static int a64_condition_lookup(const char *text, size_t length, unsigned *code);
@@ -1852,6 +1856,11 @@ a64_encode(
 	status = strcmp(form->mnemonic, "b.cond");
 	if (status == 0)
 		word |= condition;
+
+	/* A mov of a difference of labels may be negative, which the fixup writes as a movn; a movz as written stays unsigned. */
+	status = strcmp(inst->mnemonic, "mov");
+	if (status == 0 && out->fixup_count != 0 && out->fixup.reloc_type == ZC_R_AARCH64_MOVW_UABS_G0)
+		out->fixup.reloc_type = ZC_R_AARCH64_MOVW_SABS_G0;
 
 	/* Succeeded: the word is complete, and the fixup (if any) is recorded. */
 	out->word = word;
@@ -2025,6 +2034,16 @@ a64_parse_operand(
 		as_lex_next(lex, &token);
 		operand->kind = A64_OPD_IMM;
 		status = a64_parse_immediate(ctx, lex, &operand->expr);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+
+	/* A '=' begins the value of a load from a literal pool. */
+	if (token.kind == AS_TOK_PUNCT && token.punct == '=') {
+		as_lex_next(lex, &token);
+		operand->kind = A64_OPD_LITERAL;
+		status = as_parse_expr(ctx, lex, &operand->expr);
 		if (status != 0)
 			return -1;
 		return 0;
@@ -2365,6 +2384,11 @@ a64_as_instruction(
 			break;
 	}
 
+	/* A load of "=value" becomes a move of the value, or a load from the literal pool. */
+	status = a64_resolve_literal(ctx, &inst);
+	if (status != 0)
+		return -1;
+
 	/* A branch or address target that is a plain number has nothing to be relative to in an object file. */
 	for (index = 0;
 	     index < inst.operand_count;
@@ -2402,6 +2426,97 @@ a64_as_instruction(
 	}
 
 	/* Succeeded: the instruction is in the section. */
+	return 0;
+}
+
+/*
+ * Rewrites "ldr Xt, =value" into the instruction that loads the value.
+ *
+ * A value that is one non-zero 16-bit chunk of the register (or none) is a
+ * movz of that chunk, so that no memory is read for it.  Any other value,
+ * and every symbol, becomes a load from a word of the literal pool of the
+ * section, which the core writes at the next .ltorg or at the end of the
+ * section.  An instruction that is not an "ldr" of a general register is
+ * left for the encoder to refuse.
+ *
+ * Procedure referenced: the "ldr Xt, =expr" pseudo-instruction of the
+ * assembler (LDR literal, the movz and the pool word it stands for); the
+ * movz is chosen as the LLVM and GNU assemblers choose it.
+ */
+static int
+a64_resolve_literal(
+	struct as_ctx *ctx,
+	struct a64_asm_inst *inst)
+{
+	struct as_expr expr;
+	uint64_t value;
+	uint32_t symbol;
+	unsigned width;
+	unsigned chunk;
+	unsigned chunks;
+	unsigned nonzero;
+	unsigned position;
+	int different;
+	int constant;
+
+	/* Only an ldr of a general register and a value is a pseudo-instruction. */
+	different = strcmp(inst->mnemonic, "ldr");
+	if (different != 0)
+		return 0;
+	if (inst->operand_count != 2 || inst->op[1].kind != A64_OPD_LITERAL)
+		return 0;
+	if (inst->op[0].kind != A64_OPD_REG || inst->op[0].is_fp || inst->op[0].reg == A64_SP)
+		return 0;
+	expr = inst->op[1].expr;
+
+	/* A modifier names a relocation of an instruction field, which a pool word is not. */
+	if (expr.modifier != 0) {
+		zc_error(as_diag(ctx), as_location(ctx), "a modifier cannot be used with a literal");
+		return -1;
+	}
+
+	/* A number that is one chunk of the register is a movz of that chunk. */
+	width = (unsigned)inst->op[0].size * 8;
+	constant = a64_is_constant(&expr);
+	if (constant) {
+		if (width == 32 && (expr.value < -2147483647 - 1 || expr.value > 4294967295)) {
+			zc_error(as_diag(ctx), as_location(ctx), "the immediate does not fit in 32 bits");
+			return -1;
+		}
+		value = (uint64_t)expr.value;
+		if (width == 32)
+			value &= 0xFFFFFFFFUL;
+
+		/* Finds the one chunk that is not zero, if there is only one. */
+		chunks = width / 16;
+		nonzero = 0;
+		position = 0;
+		for (chunk = 0;
+		     chunk < chunks;
+		     chunk++) {
+			if (((value >> (16 * chunk)) & 0xFFFF) != 0) {
+				nonzero++;
+				position = chunk;
+			}
+		}
+		if (nonzero <= 1) {
+			inst->mnemonic = "movz";
+			inst->op[1].kind = A64_OPD_IMM;
+			inst->op[1].expr.value = (int64_t)((value >> (16 * position)) & 0xFFFF);
+			inst->op[1].value = 1;
+			inst->op[1].shift_type = 0;
+			inst->op[1].shift_amount = 16 * position;
+			return 0;
+		}
+	}
+
+	/* Any other value is a word of the pool, and the instruction loads it from its label. */
+	symbol = as_literal_add(ctx, &expr, width / 8);
+	memset(&inst->op[1], 0, sizeof(inst->op[1]));
+	inst->op[1].kind = A64_OPD_TARGET;
+	inst->op[1].expr.symbol = symbol;
+
+	/* Succeeded: the instruction names the pool word. */
 	return 0;
 }
 
@@ -2554,6 +2669,12 @@ a64_as_apply_fixup(
 
 		/* Succeeded: the data field is written. */
 		return 0;
+	}
+
+	/* A difference of labels in an add or sub immediate has no modifier to take the low bits, so it must fit the 12 bits whole. */
+	if (fixup->reloc_type == ZC_R_AARCH64_ADD_ABS_LO12_NC && fixup->expr.modifier == 0 && (value < 0 || value > 4095)) {
+		zc_error(as_diag(ctx), as_location(ctx), "the immediate does not fit in 12 bits");
+		return -1;
 	}
 
 	/* An instruction field is one word. */
@@ -3019,6 +3140,15 @@ a64_put_field(
 			*message = "a modifier does not apply to a wide immediate";
 			return -1;
 		}
+
+		/* A difference of labels is the lowest chunk, written by the fixup, so it cannot be shifted. */
+		if (a64_is_difference(&operand->expr)) {
+			if (operand->value != 0 && operand->shift_amount != 0) {
+				*message = "a difference of labels cannot be shifted";
+				return -1;
+			}
+			return 0;
+		}
 		if (!a64_is_constant(&operand->expr)) {
 			*message = "the immediate must be a constant";
 			return -1;
@@ -3423,6 +3553,13 @@ a64_resolve_alias(
 		return -1;
 	}
 
+	/* A difference of labels is a movz of the lowest chunk, which the fixup writes once the labels have their places. */
+	if (a64_is_difference(&inst->op[1].expr)) {
+		inst->mnemonic = "movz";
+		inst->op[1].value = 0;
+		return 0;
+	}
+
 	/* The value must be a number. */
 	if (inst->op[1].expr.modifier != 0 || !a64_is_constant(&inst->op[1].expr)) {
 		*message = "the immediate must be a constant";
@@ -3544,7 +3681,22 @@ a64_reloc_for(
 		if (form->fields[index] == A64FK_LABEL19) {
 			if (modifier != 0)
 				return 0;
+
+			/* The load from a literal counts its offset in the same way, but in a relocation of its own. */
+			different = strcmp(form->mnemonic, "ldr");
+			if (different == 0)
+				return ZC_R_AARCH64_LD_PREL_LO19;
 			return ZC_R_AARCH64_CONDBR19;
+		}
+
+		/* The 16-bit immediate of a movz is the low chunk of a difference of labels. */
+		if (form->fields[index] == A64FK_IMM16_HW) {
+			if (modifier != 0)
+				return 0;
+			different = strcmp(form->mnemonic, "movz");
+			if (different != 0)
+				return 0;
+			return ZC_R_AARCH64_MOVW_UABS_G0;
 		}
 
 		/* The address of adr is relative to the instruction, that of adrp to its page, possibly through the GOT or the TLS slots. */
@@ -3569,6 +3721,12 @@ a64_reloc_for(
 
 	/* The 12-bit offset of an add or of a load or store. */
 	if (!is_memory) {
+		/* The immediate of an add that is a difference of labels is the offset itself, which the assembler checks. */
+		if (modifier == 0) {
+			if (a64_is_difference(&operand->expr))
+				return ZC_R_AARCH64_ADD_ABS_LO12_NC;
+			return 0;
+		}
 		if (modifier == A64_MOD_LO12)
 			return ZC_R_AARCH64_ADD_ABS_LO12_NC;
 		if (modifier == A64_MOD_TPREL_HI12)
@@ -3941,6 +4099,29 @@ a64_is_constant(
 }
 
 /*
+ * Tells whether an expression is the difference of two labels, A - B, with no modifier.
+ *
+ * The labels may still move (the places of later instructions are not known yet), so the number is left to the fixup the assembler resolves at the end.
+ */
+static int
+a64_is_difference(
+	const struct as_expr *expr)
+{
+	/* A difference has both symbols, and is not a number yet. */
+	if (expr->is_constant)
+		return 0;
+	if (expr->symbol == 0 || expr->minus_symbol == 0)
+		return 0;
+
+	/* A modifier makes it a relocation of its own. */
+	if (expr->modifier != 0)
+		return 0;
+
+	/* The expression is a difference of labels. */
+	return 1;
+}
+
+/*
  * Returns the size in bytes of the register a form's first operand names: the width of the operation.
  */
 static unsigned
@@ -4073,6 +4254,7 @@ a64_reloc_is_pc_relative(
 	case ZC_R_AARCH64_JUMP26:
 	case ZC_R_AARCH64_CALL26:
 	case ZC_R_AARCH64_CONDBR19:
+	case ZC_R_AARCH64_LD_PREL_LO19:
 	case ZC_R_AARCH64_ADR_PREL_LO21:
 	case ZC_R_AARCH64_ADR_PREL_PG_HI21:
 	case ZC_R_AARCH64_ADR_GOT_PAGE:
@@ -4094,6 +4276,14 @@ a64_wants_fixup(
 	unsigned field_kind,
 	const struct a64_asm_operand *operand)
 {
+	/* Only the 12-bit offset and the wide immediate can be filled in later. */
+	if (field_kind != A64FK_IMM12 && field_kind != A64FK_IMM16_HW)
+		return 0;
+
+	/* A difference of labels is a number the assembler works out at the end. */
+	if (operand->kind == A64_OPD_IMM && a64_is_difference(&operand->expr))
+		return 1;
+
 	/* Only the 12-bit offset fields take a modifier. */
 	if (field_kind != A64FK_IMM12)
 		return 0;
@@ -4117,30 +4307,40 @@ a64_add_fixup_record(
 	const char **message)
 {
 	uint32_t type;
+	int difference;
 
 	/* An instruction word has room for one field to be finished later. */
 	if (out->fixup_count != 0) {
 		*message = "only one relocation fits in an instruction";
 		return -1;
 	}
-	if (operand->expr.minus_symbol != 0) {
-		*message = "a difference of symbols cannot be used here";
-		return -1;
-	}
 
 	/* The relocation the form and the modifier name. */
 	type = a64_reloc_for(form, operand);
+
+	/* A difference of labels is accepted only as the number of a field that holds one. */
+	difference = a64_is_difference(&operand->expr);
+	if (operand->expr.minus_symbol != 0 && !difference) {
+		*message = "a difference of symbols cannot be used here";
+		return -1;
+	}
+	if (difference && type != ZC_R_AARCH64_ADD_ABS_LO12_NC && type != ZC_R_AARCH64_MOVW_UABS_G0) {
+		*message = "a difference of symbols cannot be used here";
+		return -1;
+	}
 	if (type == 0) {
 		*message = "the modifier does not apply to this instruction";
 		return -1;
 	}
 
-	/* Records the fixup. */
+	/* Records the fixup; a difference must be a constant by the end of the assembly. */
 	out->fixup_count = 1;
 	out->fixup.reloc_type = type;
 	out->fixup.expr = operand->expr;
 	out->fixup.pc_relative = a64_reloc_is_pc_relative(type);
 	out->fixup.flags = 0;
+	if (difference)
+		out->fixup.flags = AS_FIXUP_FOLD_ONLY;
 
 	/* Succeeded: the fixup is recorded. */
 	return 0;
@@ -4215,6 +4415,15 @@ a64_put_immediate12(
 		}
 		if (explicit_shift && amount == 12)
 			*word |= (uint32_t)1 << 22;
+		return 0;
+	}
+
+	/* A difference of labels is written by the fixup, which checks that it fits; the shift would act on a value not known yet. */
+	if (a64_is_difference(&operand->expr)) {
+		if (explicit_shift && amount == 12) {
+			*message = "a difference of labels cannot be shifted by 12";
+			return -1;
+		}
 		return 0;
 	}
 

@@ -112,6 +112,18 @@ struct interpreter {
 	struct interpreter *heap_outer;
 };
 
+/*
+ * The segment of a run the measurement of the compilers' use counts
+ * (BROWSER_JIT_MEASURE): the frame whose code unit it counts for, and the
+ * instructions run in it since the segment began.  It ends where the frame
+ * changes and before a loop's head (vm_jit_measure_segment).
+ */
+struct interpreter_tally {
+	struct vm_code *code;
+	uint32_t base;
+	uint64_t count;
+};
+
 static int interpreter_push(struct vm_realm *realm, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, uint32_t caller, uint32_t return_pc, uint64_t result_slot, vm_value new_target, uint32_t *base);
 static int interpreter_materialize(struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, vm_value new_target);
 static int interpreter_depth_full(const struct vm_realm *realm);
@@ -121,6 +133,9 @@ static int interpreter_enter(struct vm_realm *realm, struct vm_function *functio
 static int interpreter_suspend(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
 static int interpreter_run(struct interpreter *run);
 static int interpreter_loop(struct interpreter *run);
+static int interpreter_loop_tail(struct interpreter *run, int *status);
+static PORTABLE_NOINLINE void interpreter_tally(struct interpreter *run, struct interpreter_tally *tally);
+static void interpreter_tally_end(struct interpreter *run, struct interpreter_tally *tally);
 static int interpreter_truth(vm_value value);
 static int interpreter_int32s(vm_value left, vm_value right);
 static int interpreter_numbers(vm_value left, vm_value right);
@@ -472,6 +487,7 @@ vm_interpret_resume(
 	wb_stats_js_leave();
 	vm_global_ic_flush(realm->heap);
 	realm->heap->script_depth--;
+	vm_jit_flush_stats(realm->heap);
 	realm->depth--;
 	*result = run.result;
 	*suspended = run.suspended;
@@ -789,6 +805,7 @@ interpreter_enter(
 	wb_stats_js_leave();
 	vm_global_ic_flush(realm->heap);
 	realm->heap->script_depth--;
+	vm_jit_flush_stats(realm->heap);
 	realm->depth--;
 	if (status != 0) {
 		run->result = VM_VALUE_UNDEFINED;
@@ -886,6 +903,11 @@ interpreter_push(
 		/* The object in its register. */
 		realm->stack[*base + FRAME_HEADER + code->arguments_register] = arguments;
 	}
+
+	/* The entry takes its weight from the code's budget; a budget run out goes to the compilers. */
+	code->jit_budget -= realm->heap->jit.call_weight;
+	if (code->jit_budget < 0)
+		(void)vm_jit_hot(realm, code, VM_JIT_HOT_CALL, 0);
 
 	/* Succeeded: the frame is pushed. */
 	return 0;
@@ -1149,6 +1171,12 @@ interpreter_run(
  * instruction's width is its opcode's word and its operands (vm_opcodes).
  * What the loop finishes means what interpreter_step and the operators give
  * for the same operands: a change to one is made to both.
+ *
+ * While the compilers' use is measured (BROWSER_JIT_MEASURE) the loop
+ * finishes none: the step runs every instruction, as before the loop
+ * finished any, and each is counted to its frame's code unit
+ * (interpreter_tally).  The choice is made once a frame, so the loop's own
+ * instructions cost nothing more.
  */
 static int
 interpreter_loop(
@@ -1184,9 +1212,19 @@ interpreter_loop(
 	int native;
 	int slow;
 	int status;
+	int measured;
+	struct interpreter_tally tally;
+
+	/* Whether the compilers' use is measured, and its segment, which no frame has yet. */
+	realm = run->realm;
+	measured = 0;
+	if (realm->heap->jit.config.measure != 0U)
+		measured = 1;
+	tally.code = NULL;
+	tally.base = 0;
+	tally.count = 0;
 
 	/* Frame after frame: the running frame read into the locals, then its instructions. */
-	realm = run->realm;
 	for (;;) {
 		code = run->code;
 		words = code->words;
@@ -1194,8 +1232,13 @@ interpreter_loop(
 		registers = &realm->stack[run->base + FRAME_HEADER];
 		pc = run->pc;
 
-		/* Instruction after instruction while the loop finishes them itself. */
-		for (;;) {
+		/* While measured, the step is to run the instruction, which is counted first. */
+		slow = 1;
+		if (measured)
+			interpreter_tally(run, &tally);
+
+		/* Instruction after instruction while the loop finishes them itself (none while measured). */
+		while (measured == 0) {
 			op = &words[pc];
 
 			/*
@@ -1215,6 +1258,18 @@ interpreter_loop(
 					run->pc = pc;
 					slow = 0;
 					break;
+				}
+
+				/* The head takes one from the code's budget; a budget run out goes to the compilers, which may say where to go on. */
+				code->jit_budget -= 1;
+				if (code->jit_budget < 0) {
+					run->pc = pc;
+					status = vm_jit_hot(realm, code, VM_JIT_HOT_LOOP, pc);
+					if (status != VM_JIT_HOT_GO_ON) {
+						status = 0;
+						slow = 0;
+						break;
+					}
 				}
 
 				/* The next instruction. */
@@ -1653,37 +1708,111 @@ interpreter_loop(
 				break;
 			}
 
-			/* An instruction the loop did not finish runs by the general step. */
-			if (slow) {
-				run->pc = pc;
-				status = interpreter_step(run);
-			}
-
-			/* Either way the frame may have changed. */
+			/* An instruction for the step, or a failure: either way the frame may change. */
 			break;
 		}
 
-		/* The run goes on: the locals are read again. */
-		if (status == 0)
-			continue;
-
-		/* The entry frame returned. */
-		if (status == INTERPRETER_DONE)
-			return 0;
-
-		/* An exception looks for a handler; without one it leaves the run (a task asked to end finds none). */
-		if (status == VM_THROWN) {
-			status = interpreter_unwind(run);
-			if (status == 0)
-				continue;
-			if (status == VM_THROWN)
-				return status;
+		/* An instruction the loop did not finish runs by the general step. */
+		if (slow) {
+			run->pc = pc;
+			status = interpreter_step(run);
 		}
 
-		/* Anything else ends the run and drops its frames. */
-		realm->stack_top = run->entry;
-		return status;
+		/* What the frame's instructions ended with: the locals are read again, or the run ends with its last segment counted. */
+		if (interpreter_loop_tail(run, &status) != 0) {
+			if (measured)
+				interpreter_tally_end(run, &tally);
+			return status;
+		}
 	}
+}
+
+/*
+ * Finishes what a loop of a run met when a frame's instructions stopped:
+ * with a status of 0 the loop goes on with the frame now running, the
+ * entry frame's return ends the run with 0, an exception goes to its handler
+ * or leaves the run (a task asked to end finds none), and anything else ends
+ * the run and drops its frames.  Returns 0 when the loop goes on, else 1 with
+ * what the run returns in *status.
+ */
+static int
+interpreter_loop_tail(
+	struct interpreter *run,
+	int *status)
+{
+	/* The run goes on: the frame is read again. */
+	if (*status == 0)
+		return 0;
+
+	/* The entry frame returned. */
+	if (*status == INTERPRETER_DONE) {
+		*status = 0;
+		return 1;
+	}
+
+	/* An exception looks for a handler; without one it leaves the run. */
+	if (*status == VM_THROWN) {
+		*status = interpreter_unwind(run);
+		if (*status == 0)
+			return 0;
+		if (*status == VM_THROWN)
+			return 1;
+	}
+
+	/* Anything else ends the run and drops its frames. */
+	run->realm->stack_top = run->entry;
+	return 1;
+}
+
+/*
+ * Counts the instruction a measured run is about to run (BROWSER_JIT_MEASURE)
+ * to its segment.  A frame other than the segment's ends the segment, and so
+ * does a loop's head, before the head's budget is counted, so that a point
+ * the head makes the unit reach counts only the instructions after it.  A
+ * call stays in its caller's segment and the callee's entry, counted by its
+ * push, comes after.  The segment's code local keeps its cell alive after
+ * its frame is dropped (the collector takes a word of the C stack that
+ * points at a cell as a root).
+ */
+static PORTABLE_NOINLINE void
+interpreter_tally(
+	struct interpreter *run,
+	struct interpreter_tally *tally)
+{
+	struct vm_heap *heap;
+
+	/* A frame other than the segment's ends it and begins its own. */
+	heap = run->realm->heap;
+	if (run->code != tally->code || run->base != tally->base) {
+		interpreter_tally_end(run, tally);
+		tally->code = run->code;
+		tally->base = run->base;
+	}
+
+	/* A loop's head ends it too. */
+	if (run->code->words[run->pc] == VM_OP_LOOP_HINT) {
+		vm_jit_measure_segment(heap, tally->code, tally->count);
+		tally->count = 0;
+	}
+
+	/* The instruction. */
+	tally->count++;
+}
+
+/* Counts a measured run's segment to its code unit and leaves it empty, with no frame. */
+static void
+interpreter_tally_end(
+	struct interpreter *run,
+	struct interpreter_tally *tally)
+{
+	/* A segment that began. */
+	if (tally->code != NULL)
+		vm_jit_measure_segment(run->realm->heap, tally->code, tally->count);
+
+	/* Empty. */
+	tally->code = NULL;
+	tally->base = 0;
+	tally->count = 0;
 }
 
 /* Tells a value's truth (ToBoolean), the constants and int32s without a call. */
@@ -2200,6 +2329,16 @@ interpreter_step(
 		status = vm_termination_poll(run->realm->heap);
 		if (status != 0)
 			return status;
+
+		/* The head takes one from the code's budget; a budget run out goes to the compilers, which may say where to go on (run->pc stays). */
+		run->code->jit_budget -= 1;
+		if (run->code->jit_budget < 0) {
+			status = vm_jit_hot(run->realm, run->code, VM_JIT_HOT_LOOP, run->pc);
+			if (status != VM_JIT_HOT_GO_ON)
+				return 0;
+		}
+
+		/* The next instruction. */
 		run->pc = next;
 		return 0;
 	case VM_OP_MOV:

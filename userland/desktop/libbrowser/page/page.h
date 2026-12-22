@@ -296,6 +296,9 @@ struct page_frame_calls {
  */
 #define PAGE_POINTERS_MAX 11U
 
+/* The most ancestors a pointer's boundary events walk, and the most of the element it is over that it keeps. */
+#define PAGE_POINTER_CHAIN_MAX 256U
+
 /* The most autofocus candidates a page keeps (input.c); the ones inserted past them are not taken. */
 #define PAGE_AUTOFOCUS_MAX 16U
 struct page_pointer_state {
@@ -316,6 +319,13 @@ struct page_pointer_state {
 	struct dom_element *over;
 	struct dom_element *capture;
 	struct dom_element *pending;
+	/*
+	 * The element the pointer is over and its ancestors in the flat tree as its last boundary events found them
+	 * (over_count of them, the element first; the rest NULL), which tell where it leaves from when listeners took
+	 * the element out of its place since.
+	 */
+	struct dom_node *over_chain[PAGE_POINTER_CHAIN_MAX];
+	size_t over_count;
 	/* The node a press of the mouse landed on, which its focus moves to (NULL for none). */
 	struct dom_node *pressed;
 	/* The element the mouse's press landed on, which the click of its release needs (NULL for none), and the element that click goes to, which the release chose (NULL: no click). */
@@ -1022,6 +1032,8 @@ struct dom_node *page_input_element_at(struct page *page, int x, int y, int deep
 int page_input_target_at(struct page *page, int x, int y, int make, struct dom_node **target, int *blank);
 struct bind_window *page_input_window(struct page *page, const struct dom_node *node);
 void page_input_frame_point(struct page *page, const struct dom_node *target, int x, int y, struct bind_mouse *mouse);
+/* Tells whether a node is a disabled form control (a fieldset is not one) or in one, in the flat tree: the user's mousedown, mouseup and click do not reach it. */
+int page_input_disabled_around(const struct dom_node *node);
 int page_key_event(struct page *page, const char *type, const struct bind_key *key, int *canceled);
 int page_focus_at(struct page *page, int x, int y);
 int page_focus_pressed(struct page *page, int x, int y);

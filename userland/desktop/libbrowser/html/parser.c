@@ -1430,6 +1430,16 @@ tb_create_element(
 			parser_nomem(p);
 	}
 
+	/* A details element made open tells of it (its toggle), as one opened later does. */
+	for (index = 0; ns == DOM_NS_HTML && element->tag == DOM_TAG_DETAILS && index < element->attribute_count; index++) {
+		if (!vm_string_equal_ascii(element->attributes[index].name, "open"))
+			continue;
+		error = dom_element_attribute_made(element, &element->attributes[index]);
+		if (error != 0)
+			parser_nomem(p);
+		break;
+	}
+
 cleanup:
 	/* The caller takes the detached element; an attempted parse failure stays recorded. */
 	vm_heap_remove_root(p->heap, &element_root);

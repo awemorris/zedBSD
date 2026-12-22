@@ -4500,6 +4500,29 @@ test_a64_lower_frameaddr(void)
 	expect_function("frame address", ir, "f", expected);
 }
 
+/* Checks the return address: x30 is loaded from the frame record, just above x29. */
+static void
+test_a64_lower_retaddr(void)
+{
+	static const char *const ir[] = {
+		"func $f global () -> i64 {",
+		"b0:",
+		"  v1 = retaddr",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: B b1",
+		"1: LDR v0.8, [%x29+8].8",
+		"1: MOV %x0.8, v0.8",
+		"1: RET mask=1",
+		NULL
+	};
+
+	expect_function("return address", ir, "f", expected);
+}
+
 /* Returns the first instruction of a machine function with an opcode, or NULL. */
 static const struct cg_inst *
 find_instruction(
@@ -4944,6 +4967,7 @@ main(void)
 	test_a64_lower_floating_operations();
 	test_a64_lower_c17_operations();
 	test_a64_lower_frameaddr();
+	test_a64_lower_retaddr();
 	test_a64_every_ir_opcode_covered();
 
 	/* Prints the summary line the test runner reads. */

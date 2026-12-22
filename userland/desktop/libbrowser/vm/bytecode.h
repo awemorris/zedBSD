@@ -25,6 +25,9 @@
 
 #include "vm/vm.h"
 
+/* A code unit's state of the just-in-time compilers (vm/jit/jit.h). */
+struct vm_jit_code;
+
 /* The most operands an instruction has. */
 #define VM_OPERANDS_MAX		5U
 
@@ -289,7 +292,10 @@ struct vm_inline_cache {
  * when it is made (one made from a template was checked when its template's
  * source was, and is not checked again) and never changes, except that a stub
  * (VM_CODE_LAZY: a function parsed but not compiled) is filled in once, by
- * its first call, with a unit that was checked (vm_code_fill).
+ * its first call, with a unit that was checked (vm_code_fill).  What runs it
+ * adds to it without changing its instructions: its inline caches, its
+ * literals, and its budget and state of the just-in-time compilers
+ * (jit_budget, jit).
  */
 struct vm_code {
 	struct vm_cell cell;
@@ -301,6 +307,12 @@ struct vm_code {
 	vm_value *constants;
 	struct vm_handler *handlers;
 	uint32_t handler_count;
+	/*
+	 * What is left of the code's budget before the compilers look at it
+	 * (vm_jit_hot): a function's entry takes the heap's loop weight, a loop's
+	 * head one; below zero it has run out.  Set when the unit is made.
+	 */
+	int32_t jit_budget;
 	struct vm_position *positions;
 	uint32_t position_count;
 	uint32_t flags;
@@ -323,6 +335,8 @@ struct vm_code {
 	uint32_t source_line;
 	uint32_t source_column;
 	uint32_t lazy_state;
+	/* The code's state of the just-in-time compilers (malloc'd, freed with the cell; NULL for none). */
+	struct vm_jit_code *jit;
 };
 
 /* The code is strict mode code (this is not replaced; a failed assignment throws). */

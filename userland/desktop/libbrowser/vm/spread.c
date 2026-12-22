@@ -164,9 +164,44 @@ vm_iter_start(
 	vm_value value,
 	vm_value *iterator)
 {
+	struct vm_cell *value_root;
+	vm_value method;
+	int is_cell;
+	int status;
+
+	/* The value's Symbol.iterator method (undefined and null have none), read with the value held. */
+	method = VM_VALUE_UNDEFINED;
+	if (value == VM_VALUE_UNDEFINED || value == VM_VALUE_NULL)
+		return vm_iter_start_method(realm, value, method, iterator);
+	value_root = NULL;
+	is_cell = vm_value_is_cell(value);
+	if (is_cell)
+		value_root = vm_value_as_cell(value);
+	status = vm_heap_add_root_fast(realm->heap, &value_root);
+	if (status != 0)
+		return status;
+	status = vm_get(realm, value, vm_symbol_key(realm, VM_SYMBOL_ITERATOR), &method);
+	vm_heap_remove_root_fast(realm->heap, &value_root);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the iteration with that method. */
+	return vm_iter_start_method(realm, value, method, iterator);
+}
+
+/*
+ * Starts iterating a value with its Symbol.iterator method already read
+ * (GetIteratorFromMethod), as vm_iter_start does.
+ */
+int
+vm_iter_start_method(
+	struct vm_realm *realm,
+	vm_value value,
+	vm_value method,
+	vm_value *iterator)
+{
 	struct spread_iterator *state;
 	struct vm_cell *roots[4];
-	vm_value method;
 	vm_value made;
 	vm_value key;
 	unsigned index;
@@ -197,15 +232,7 @@ vm_iter_start(
 		registered++;
 	}
 
-	/* The value's Symbol.iterator method (undefined and null have none). */
-	method = VM_VALUE_UNDEFINED;
-	if (value != VM_VALUE_UNDEFINED && value != VM_VALUE_NULL) {
-		status = vm_get(realm, value, vm_symbol_key(realm, VM_SYMBOL_ITERATOR), &method);
-		if (status != 0)
-			goto cleanup;
-	}
-
-	/* Keep a method returned by a getter alive during state allocation. */
+	/* Keep the method alive during state allocation. */
 	is_cell = vm_value_is_cell(method);
 	if (is_cell)
 		roots[2] = vm_value_as_cell(method);
