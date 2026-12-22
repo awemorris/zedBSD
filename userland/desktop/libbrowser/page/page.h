@@ -728,6 +728,8 @@ void page_scripts_abort(struct page *page);
 /* Runs the parser-inserted async scripts that waited for the parse to end, and tells whether one has yet to run (script.c). */
 int page_scripts_run_ready(struct page *page);
 int page_scripts_pending(const struct page *page);
+/* Tells whether an external script the page inserted has yet to run, its fetch under way or its turn to come (script.c). */
+int page_scripts_unfinished(const struct page *page);
 int page_sheets_fire_links(struct page *page);
 /* What the sheet of a <link> of the page's document is, for the CSSOM (struct bind_host's link_sheet_state). */
 int page_sheets_link_state(void *context, struct dom_element *element, struct bind_link_state *state);

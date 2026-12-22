@@ -6260,8 +6260,9 @@ view_commit_document(
 /*
  * Keeps the page left at a step of the history for Back and Forward, the
  * oldest kept one going when there are too many; a page that may not be
- * kept (its document came with no-store, it plays media, or a script of it
- * was stopped) goes at once.
+ * kept (its document came with no-store, it plays media, a script of it
+ * was stopped, or a script it inserted has yet to come or run, which
+ * would run while the page is put away) goes at once.
  */
 static void
 view_keep(
@@ -6281,7 +6282,7 @@ view_keep(
 	 * more script, so it goes without its unload.
 	 */
 	stopped = bind_window_was_terminated(page->window);
-	if (page->no_store || page->media.count != 0 || stopped) {
+	if (page->no_store || page->media.count != 0 || stopped || page_scripts_unfinished(page)) {
 		if (!stopped)
 			(void)page_unload(page);
 		page_destroy(page);

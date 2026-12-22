@@ -4308,6 +4308,26 @@ page_scripts_pending(
 	return 0;
 }
 
+/*
+ * Tells whether an external script the page inserted has yet to run: its
+ * fetch is under way, or it came and waits for its turn.  A page put away
+ * for the history would run it there, hidden, so such a page is not kept.
+ */
+int
+page_scripts_unfinished(
+	const struct page *page)
+{
+	const struct page_script *entry;
+	size_t index;
+
+	for (index = 0; index < page->scripts.count; index++) {
+		entry = *(struct page_script *const *)wb_vector_at(&page->scripts, index);
+		if (!entry->done)
+			return 1;
+	}
+	return 0;
+}
+
 /* Gives up the parser-inserted async scripts of the page's document that the window's load still waits for. */
 void
 page_scripts_abort(
