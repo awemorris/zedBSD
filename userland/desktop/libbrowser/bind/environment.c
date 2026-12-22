@@ -276,6 +276,8 @@ static int environment_navigator_language(struct vm_realm *realm, vm_value this_
 static int environment_navigator_languages(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_frozen(struct vm_realm *realm, struct vm_object *prototype, const struct environment_navigator_member *member);
 static int environment_navigator_list(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_navigator_processors(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_navigator_device_memory(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_java_enabled(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_send_beacon(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_constant(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -319,8 +321,8 @@ static const struct environment_part environment_location_parts[] = {
  * attribute is an enumerable accessor that throws for anything but a
  * navigator, and each operation an enumerable method.  The values that never
  * change: cookies are kept, the network is taken to be there, nothing drives
- * the browser, one processor runs the page's scripts and there are no touch
- * points.  The table is constant for the life of the program.
+ * the browser, there are no touch points and the PDF viewer is there.  The
+ * table is constant for the life of the program.
  */
 static const struct environment_navigator_member environment_navigator_members[] = {
 	{ "vendorSub", ENVIRONMENT_NAVIGATOR_TEXT, "", 0.0, NULL },
@@ -328,7 +330,7 @@ static const struct environment_navigator_member environment_navigator_members[]
 	{ "vendor", ENVIRONMENT_NAVIGATOR_TEXT, "Google Inc.", 0.0, NULL },
 	{ "maxTouchPoints", ENVIRONMENT_NAVIGATOR_NUMBER, NULL, 0.0, NULL },
 	{ "doNotTrack", ENVIRONMENT_NAVIGATOR_NULL, NULL, 0.0, NULL },
-	{ "hardwareConcurrency", ENVIRONMENT_NAVIGATOR_NUMBER, NULL, 1.0, NULL },
+	{ "hardwareConcurrency", ENVIRONMENT_NAVIGATOR_HOST, NULL, 0.0, environment_navigator_processors },
 	{ "cookieEnabled", ENVIRONMENT_NAVIGATOR_FLAG, NULL, 1.0, NULL },
 	{ "appCodeName", ENVIRONMENT_NAVIGATOR_TEXT, "Mozilla", 0.0, NULL },
 	{ "appName", ENVIRONMENT_NAVIGATOR_TEXT, "Netscape", 0.0, NULL },
@@ -342,7 +344,7 @@ static const struct environment_navigator_member environment_navigator_members[]
 	{ "webdriver", ENVIRONMENT_NAVIGATOR_FLAG, NULL, 0.0, NULL },
 	{ "plugins", ENVIRONMENT_NAVIGATOR_HOST, NULL, 0.0, environment_navigator_list },
 	{ "mimeTypes", ENVIRONMENT_NAVIGATOR_HOST, NULL, 0.0, environment_navigator_list },
-	{ "pdfViewerEnabled", ENVIRONMENT_NAVIGATOR_FLAG, NULL, 0.0, NULL },
+	{ "pdfViewerEnabled", ENVIRONMENT_NAVIGATOR_FLAG, NULL, 1.0, NULL },
 	{ "javaEnabled", ENVIRONMENT_NAVIGATOR_METHOD, NULL, 0.0, environment_navigator_java_enabled },
 	{ "sendBeacon", ENVIRONMENT_NAVIGATOR_METHOD, NULL, 1.0, environment_navigator_send_beacon },
 	{ NULL, 0, NULL, 0.0, NULL }
@@ -1738,8 +1740,9 @@ environment_instance(
 }
 
 /*
- * Adds the native that tells the prelude what navigator.userAgentData is
- * made of (agentData) to the object the prelude is given.
+ * Adds the natives that tell the prelude what navigator.userAgentData is made
+ * of (agentData) and what navigator.deviceMemory reports (deviceMemory) to
+ * the object the prelude is given.
  */
 int
 bind_navigator_natives(
@@ -1756,8 +1759,14 @@ bind_navigator_natives(
 	error = js_builtin_value(realm, natives, "agentData", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (error != 0)
 		return error;
+	error = js_builtin_function(realm, "deviceMemory", 0, environment_navigator_device_memory, NULL, &function);
+	if (error != 0)
+		return error;
+	error = js_builtin_value(realm, natives, "deviceMemory", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (error != 0)
+		return error;
 
-	/* Succeeded: the prelude has the native. */
+	/* Succeeded: the prelude has the natives. */
 	return 0;
 }
 
@@ -2209,7 +2218,11 @@ cleanup:
 	return status;
 }
 
-/* Reports navigator.plugins and navigator.mimeTypes: there are none. */
+/*
+ * Reports navigator.plugins and navigator.mimeTypes before the prelude runs:
+ * none.  The prelude puts its own getters in their places (the members keep
+ * Chrome's order), which report the PDF viewer's plugins and types.
+ */
 static int
 environment_navigator_list(
 	struct vm_realm *realm,
@@ -2234,6 +2247,85 @@ environment_navigator_list(
 		return error;
 
 	/* Succeeded: the list is reported. */
+	return 0;
+}
+
+/* Reports navigator.hardwareConcurrency: the processors the system has online, 1 when it does not tell. */
+static int
+environment_navigator_processors(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	unsigned processors;
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only a navigator has the member. */
+	error = environment_navigator_check(realm, this_value);
+	if (error != 0)
+		return error;
+
+	/* The system's number, at least 1. */
+	if (wb_os_processor_count(&processors) != 0 || processors == 0U)
+		processors = 1U;
+	*result = vm_value_number((double)processors);
+
+	/* Succeeded: the number is reported. */
+	return 0;
+}
+
+/*
+ * Reports what navigator.deviceMemory gives (the prelude's native, which
+ * reads no this): the machine's memory in GiB, rounded to the nearer power of
+ * 2 (the lower one when it is halfway) and held between 0.25 and 32, as
+ * Chrome approximates it; 8 when the system does not tell.
+ */
+static int
+environment_navigator_device_memory(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	uint64_t bytes;
+	uint64_t mebibytes;
+	uint64_t lower;
+	double gibibytes;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The machine's memory in MiB. */
+	if (wb_os_physical_memory(&bytes) != 0 || bytes < ((uint64_t)1U << 20)) {
+		*result = vm_value_number(8.0);
+		return 0;
+	}
+	mebibytes = bytes >> 20;
+
+	/* The power of 2 at or under it, and the nearer of it and the next. */
+	lower = 1U;
+	while (lower <= mebibytes / 2U)
+		lower <<= 1;
+	if (mebibytes - lower > lower * 2U - mebibytes)
+		lower <<= 1;
+	gibibytes = (double)lower / 1024.0;
+
+	/* Held between the bounds. */
+	if (gibibytes < 0.25)
+		gibibytes = 0.25;
+	if (gibibytes > 32.0)
+		gibibytes = 32.0;
+	*result = vm_value_number(gibibytes);
+
+	/* Succeeded: the number is reported. */
 	return 0;
 }
 
