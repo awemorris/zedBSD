@@ -285,10 +285,12 @@ bind_fire_key_event(
 	/* The legacy number of the key's code. */
 	event->key_code = (uint32_t)input_string_code(event->code);
 
-	/* A keypress tells the character it types instead: the first UTF-16 unit of its key, as charCode and keyCode. */
+	/* A keypress tells the character it types instead: the first UTF-16 unit of its key, or Enter's carriage return, as charCode and keyCode. */
 	if (strcmp(type, "keypress") == 0) {
 		event->char_code = 0U;
-		if (event->key->length > 0U)
+		if (strcmp(key->key, "Enter") == 0)
+			event->char_code = 13U;
+		else if (event->key->length > 0U)
 			event->char_code = vm_string_at(event->key, 0);
 		event->key_code = event->char_code;
 	}

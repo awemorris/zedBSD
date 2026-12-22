@@ -2880,8 +2880,9 @@ browser_view_wheel_notify(
 
 /*
  * A key is pressed (repeat when held) or let go: the page gets keydown or
- * keyup at its focused element, and keypress for a key that types text;
- * unless keydown is canceled, the view does the key's default action.
+ * keyup at its focused element, and keypress for a key that types text
+ * or for Enter; unless keydown is canceled, the view does the key's
+ * default action.
  */
 int
 browser_view_key(
@@ -2899,6 +2900,8 @@ browser_view_key(
 	const char *type;
 	int canceled;
 	int handled;
+	int typing;
+	int entering;
 	int error;
 	int windowed;
 
@@ -2951,13 +2954,15 @@ browser_view_key(
 	if (!pressed || canceled)
 		return 0;
 
-	/* A key that types text without Control, Alt or Meta gets keypress too, with the text as its key. */
+	/* A key that types text without Control, Alt or Meta gets keypress too, with the text as its key; so does Enter, under its own name. */
+	typing = text != NULL && text[0] != '\0';
+	entering = strcmp(event.key, "Enter") == 0;
 	if (view->page != NULL &&
-	    text != NULL &&
-	    text[0] != '\0' &&
+	    (typing || entering) &&
 	    (modifiers & (BROWSER_MOD_CTRL | BROWSER_MOD_ALT | BROWSER_MOD_META)) == 0U) {
 		typed = event;
-		typed.key = text;
+		if (typing && !entering)
+			typed.key = text;
 		error = page_key_event(view->page, "keypress", &typed, &canceled);
 		if (error != 0)
 			return error;
