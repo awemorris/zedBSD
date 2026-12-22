@@ -3220,9 +3220,10 @@ inline_reorder(
  * what it holds along, so the shifts of nested boxes add up; a box's
  * reach, which middle and the others measure it by, takes in its strut
  * and what it holds where it has put it (an inline box holding no text
- * still reaches as far as its strut).  first is the ::first-line's style
- * on a block's first line that has one, else NULL.  A box aligned with the line's top or bottom
- * then makes the line tall enough for it and is put at that edge.  The
+ * still reaches as far as its strut).  A box aligned with the line's top
+ * or bottom then makes the line tall enough for it and is put at that
+ * edge.  first is the ::first-line's style on a block's first line that
+ * has one, else NULL.  The
  * boxes are reported for the decorations of the line: in room (which has
  * INLINE_ALIGN_ROOM of them) when they fit, else on the heap (freed by
  * the caller), and none when no box on the line leaves its parent's
