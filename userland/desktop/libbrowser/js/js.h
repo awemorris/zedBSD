@@ -292,6 +292,21 @@ void js_module_graph_release(struct js_module_graph *graph);
 /* The built-in objects (builtin.c). */
 int js_install_builtins(struct vm_realm *realm);
 
+/*
+ * The language's built-in names whose values are made at their first read
+ * (a value made later, VM_OBJECT_LAZY_SLOTS): js_install_builtins puts them
+ * on the global object with the numbers below and makes
+ * js_builtin_lazy_make the realm's maker.  A host that gives the realm a
+ * maker of its own numbers its names from JS_BUILTIN_LAZY_COUNT up and
+ * passes a number below it to js_builtin_lazy_make.
+ */
+#define JS_BUILTIN_LAZY_ITERATOR		0U
+#define JS_BUILTIN_LAZY_SUPPRESSED_ERROR	1U
+#define JS_BUILTIN_LAZY_DISPOSABLE_STACK	2U
+#define JS_BUILTIN_LAZY_ASYNC_DISPOSABLE_STACK	3U
+#define JS_BUILTIN_LAZY_COUNT			4U
+int js_builtin_lazy_make(struct vm_realm *realm, uint32_t number, vm_value *value);
+
 /* The attributes of a built-in method: writable and configurable, not enumerable. */
 #define JS_BUILTIN_METHOD	(VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE)
 

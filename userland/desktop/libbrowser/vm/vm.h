@@ -310,6 +310,12 @@ enum vm_intrinsic {
 	VM_INTRINSIC_ERROR_STACK_GETTER,
 	VM_INTRINSIC_ERROR_STACK_SETTER,
 	VM_INTRINSIC_OBJECT_TO_STRING,
+	VM_INTRINSIC_FLOAT16_PROTOTYPE,
+	/* The built-ins as the realm was made with them, which the built-ins written in the language use (js/builtin.h). */
+	VM_INTRINSIC_PRIMORDIALS,
+	/* What the built-ins written in the language made at their first use (NULL until then). */
+	VM_INTRINSIC_ITERATOR_PART,
+	VM_INTRINSIC_RESOURCE_PART,
 	VM_INTRINSICS
 };
 
@@ -332,6 +338,8 @@ enum vm_well_known {
 	VM_SYMBOL_TO_PRIMITIVE,
 	VM_SYMBOL_TO_STRING_TAG,
 	VM_SYMBOL_UNSCOPABLES,
+	VM_SYMBOL_DISPOSE,
+	VM_SYMBOL_ASYNC_DISPOSE,
 	VM_SYMBOLS
 };
 
@@ -888,12 +896,13 @@ typedef int (*vm_lazy_compile)(struct vm_realm *realm, struct vm_code *stub);
  * it is first read (the number its lazy value carries): stores it and
  * returns 0, or returns an error number, VM_THROWN (with the realm's
  * exception, which the read then throws) or VM_TERMINATED.  It runs no
- * script and adds no property to the global object and removes none; it
- * may allocate, so a read of such a property may collect.  It may read the
- * global object's other names made later, which are made first; a read of
- * the name it is making fails with ELOOP (it never reads the global object
- * for what it needs, which a script may have replaced, so it never needs
- * that).
+ * script of a page (the engine's own built-ins written in the language may
+ * run, which call no function of a page) and adds no property to the global
+ * object and removes none; it may allocate, so a read of such a property
+ * may collect and enter the interpreter.  It may read the global object's
+ * other names made later, which are made first; a read of the name it is
+ * making fails with ELOOP (it never reads the global object for what it
+ * needs, which a script may have replaced, so it never needs that).
  */
 typedef int (*vm_lazy_make)(struct vm_realm *realm, uint32_t number, vm_value *value);
 

@@ -53,12 +53,62 @@ int js_typed_bytes(vm_value value, unsigned char **bytes, size_t *length);
  */
 int js_typed_buffer_from(struct vm_realm *realm, const unsigned char *bytes, size_t length, vm_value *result);
 int js_typed_random_fill(vm_value value);
+/* IEEE 754 binary16 (Float16Array, DataView's getFloat16, Math.f16round). */
+double js_half_to_double(uint16_t half);
+uint16_t js_double_to_half(double number);
 void js_typed_detach(vm_value value);
 int js_typed_detached(vm_value value);
 int js_typed_view_detached(vm_value value);
 int js_builtin_install_iterator(struct vm_realm *realm);
 int js_builtin_install_collection(struct vm_realm *realm);
 int js_builtin_install_uri(struct vm_realm *realm);
+int js_builtin_install_iterator_helpers(struct vm_realm *realm);
+int js_builtin_install_resource(struct vm_realm *realm);
+
+/*
+ * The built-ins written in the language (Iterator and its helpers,
+ * SuppressedError and the disposable stacks) are compiled and run at their
+ * first use, when a script may have replaced the global object's names and
+ * the built-ins' methods.  So they take what they use from an array made
+ * with the realm (VM_INTRINSIC_PRIMORDIALS), whose elements are these, in
+ * this order (their source texts index it by the numbers).
+ */
+enum js_primordial {
+	JS_PRIMORDIAL_CALL,			/* Function.prototype.call */
+	JS_PRIMORDIAL_BIND,			/* Function.prototype.bind */
+	JS_PRIMORDIAL_WEAK_MAP,			/* WeakMap */
+	JS_PRIMORDIAL_WEAK_MAP_GET,		/* WeakMap.prototype.get */
+	JS_PRIMORDIAL_WEAK_MAP_SET,		/* WeakMap.prototype.set */
+	JS_PRIMORDIAL_CREATE,			/* Object.create */
+	JS_PRIMORDIAL_DEFINE_PROPERTY,		/* Object.defineProperty */
+	JS_PRIMORDIAL_GET_PROTOTYPE_OF,		/* Object.getPrototypeOf */
+	JS_PRIMORDIAL_GET_OWN_PROPERTY_DESCRIPTOR,	/* Object.getOwnPropertyDescriptor */
+	JS_PRIMORDIAL_SET_PROTOTYPE_OF,		/* Object.setPrototypeOf */
+	JS_PRIMORDIAL_OBJECT_PROTOTYPE,		/* Object.prototype */
+	JS_PRIMORDIAL_CONSTRUCT,		/* Reflect.construct */
+	JS_PRIMORDIAL_PROMISE,			/* Promise */
+	JS_PRIMORDIAL_PROMISE_REJECT,		/* Promise.reject */
+	JS_PRIMORDIAL_PROMISE_RESOLVE,		/* Promise.resolve */
+	JS_PRIMORDIAL_TYPE_ERROR,		/* TypeError */
+	JS_PRIMORDIAL_RANGE_ERROR,		/* RangeError */
+	JS_PRIMORDIAL_REFERENCE_ERROR,		/* ReferenceError */
+	JS_PRIMORDIAL_ERROR,			/* Error */
+	JS_PRIMORDIAL_STRING,			/* String */
+	JS_PRIMORDIAL_ITERATOR_PROTOTYPE,	/* %IteratorPrototype% */
+	JS_PRIMORDIAL_SYMBOL_ITERATOR,		/* Symbol.iterator */
+	JS_PRIMORDIAL_SYMBOL_TO_STRING_TAG,	/* Symbol.toStringTag */
+	JS_PRIMORDIAL_SYMBOL_DISPOSE,		/* Symbol.dispose */
+	JS_PRIMORDIAL_SYMBOL_ASYNC_DISPOSE,	/* Symbol.asyncDispose */
+	JS_PRIMORDIAL_APPLY,			/* Reflect.apply */
+	JS_PRIMORDIALS
+};
+
+/* The values of the global object's names the built-ins written in the language make (JS_BUILTIN_LAZY_*). */
+int js_builtin_iterator_make(struct vm_realm *realm, vm_value *value);
+int js_builtin_resource_make(struct vm_realm *realm, uint32_t number, vm_value *value);
+/* The values a part written in the language makes in a realm, at its first use, and one of them. */
+int js_builtin_part(struct vm_realm *realm, int which, const char *source, size_t size, struct vm_object **part);
+int js_builtin_part_value(struct vm_object *part, uint32_t index, vm_value *value);
 
 /* Symbols (builtin_symbol.c). */
 int js_builtin_symbol_value(struct vm_realm *realm, struct vm_object *object, int which, vm_value value, uint32_t attributes);

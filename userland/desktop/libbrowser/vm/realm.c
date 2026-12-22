@@ -50,7 +50,9 @@ static const char *const realm_symbol_names[VM_SYMBOLS] = {
     "Symbol.split",
     "Symbol.toPrimitive",
     "Symbol.toStringTag",
-    "Symbol.unscopables"};
+    "Symbol.unscopables",
+    "Symbol.dispose",
+    "Symbol.asyncDispose"};
 
 static int realm_create(struct vm_heap *heap, int managed, struct vm_realm **realm);
 static void realm_release(struct vm_realm *realm);
