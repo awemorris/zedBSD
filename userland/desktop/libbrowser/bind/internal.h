@@ -530,6 +530,13 @@ struct bind_window {
 	 * the window is released).
 	 */
 	struct vm_object **surface_parents;
+	/*
+	 * Web Crypto (bind/subtle.c): the global crypto object, the one SubtleCrypto object, and the implementation the
+	 * "subtle" script group gave (an object of functions by interface and member).  NULL until made; traced.
+	 */
+	struct vm_object *crypto_object;
+	struct vm_object *subtle_object;
+	struct vm_object *subtle_group;
 	/* The Content-Security-Policies the document is under (policies of its response, of its meta elements and of its parent's), and how many. */
 	struct bind_csp_policy **csp;
 	size_t csp_count;
@@ -1175,6 +1182,8 @@ int bind_surface_install(struct bind_window *window, struct vm_function *const *
 int bind_surface_object(struct bind_window *window, uint32_t number, struct vm_object **object);
 /* Gives a surface number's interface prototype; a namespace has none (0, EINVAL or ENOMEM). */
 int bind_surface_prototype(struct bind_window *window, uint32_t number, struct vm_object **prototype);
+/* Gives the surface number of an interface by its name (0, or ENOENT when the table has no such interface). */
+int bind_surface_number(const char *name, uint32_t *number);
 /* Visits the slots of the objects the window keeps of the table. */
 void bind_surface_trace(struct vm_heap *heap, struct bind_window *window);
 /* Frees the window's arrays of the table; the realm's maker stays. */
@@ -1302,6 +1311,13 @@ int bind_scroll_into_view(struct vm_realm *realm, vm_value this_value, const vm_
 int bind_window_scroll_x(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_window_scroll_y(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
+/* Web Crypto (subtle.c): the window's crypto object and what its interfaces do (the natives the surface table names are declared by its generated file). */
+int bind_subtle_install(struct bind_window *window);
+void bind_subtle_trace(struct vm_heap *heap, struct bind_window *window);
+int bind_crypto_get_random_values(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_crypto_random_uuid(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_crypto_subtle(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
 /* The window's environment: navigator, screen, performance, location and Image (environment.c). */
 int bind_environment_install(struct bind_window *window);
 void bind_environment_rebase_timing(struct bind_window *window);
@@ -1321,6 +1337,8 @@ int bind_illegal_constructor(struct vm_realm *realm, vm_value this_value, const 
 int bind_string(struct vm_realm *realm, const char *ascii, vm_value *value);
 int bind_define_operation(struct vm_realm *realm, struct vm_object *object, const char *name, unsigned length, vm_native method);
 int bind_install_prelude(struct bind_window *window);
+/* Gives the function a script group's source evaluates to (bind/surface-js/<name>.js), compiled once for the heap (0, ENOENT for no such group, or an error number). */
+int bind_prelude_group(struct vm_realm *realm, const char *name, vm_value *function);
 void bind_requests_release(struct bind_window *window);
 void bind_requests_cancel(struct bind_window *window);
 int bind_follow_hyperlink(struct bind_window *window, struct dom_element *element, int user);

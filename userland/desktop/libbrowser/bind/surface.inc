@@ -1,5 +1,32 @@
 /* Made by tools/gen-surface.py from bind/surface-chrome.tsv and bind/surface-expose.tsv; edit those and run the script. */
 
+/* The functions the table's members and constructors call. */
+int bind_crypto_get_random_values(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_crypto_random_uuid(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_crypto_subtle(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_subtle_decapsulate_bits(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_subtle_decapsulate_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_subtle_decrypt(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_subtle_derive_bits(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_subtle_derive_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_subtle_digest(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_subtle_encapsulate_bits(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_subtle_encapsulate_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_subtle_encrypt(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_subtle_export_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_subtle_generate_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_subtle_get_public_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_subtle_import_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_subtle_key_algorithm(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_subtle_key_extractable(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_subtle_key_type(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_subtle_key_usages(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_subtle_sign(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_subtle_supports(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_subtle_unwrap_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_subtle_verify(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_subtle_wrap_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
 /* The globals of the prelude the table's parents, aliases and existing prototypes name, by the index the table gives. */
 #define SURFACE_GLOBAL_COUNT 2
 static const char *const surface_globals[] = {
@@ -19,7 +46,7 @@ static const char *const surface_group_names[] = {
  * Object.getOwnPropertyNames; the names are those of the WHATWG and W3C
  * specifications that define the interfaces.
  */
-#define SURFACE_MEMBER_COUNT 332
+#define SURFACE_MEMBER_COUNT 357
 static const struct surface_member surface_members[] = {
 	/* SVGUnitTypes */
 	{ "SVG_UNIT_TYPE_UNKNOWN", SURFACE_CONSTANT, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
@@ -356,6 +383,10 @@ static const struct surface_member surface_members[] = {
 	{ "contains", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 1, 0.0, NULL, NULL, NULL },
 	{ "item", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 1, 0.0, NULL, NULL, NULL },
 	{ "@@iterator", SURFACE_OPERATION, SURFACE_STUB, SURFACE_SYMBOL_ITERATOR, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, NULL, NULL },
+	/* Crypto */
+	{ "getRandomValues", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 1, 0.0, NULL, bind_crypto_get_random_values, NULL },
+	{ "subtle", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_crypto_subtle, NULL },
+	{ "randomUUID", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 0, 0.0, NULL, bind_crypto_random_uuid, NULL },
 	/* CSSTransition */
 	{ "transitionProperty", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_DOMSTRING, 0, 0, 0.0, NULL, NULL, NULL },
 	/* CSSMarginRule */
@@ -368,6 +399,30 @@ static const struct surface_member surface_members[] = {
 	{ "overrideColors", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_DOMSTRING, 0, 0, 0.0, NULL, NULL, NULL },
 	/* CSSAnimation */
 	{ "animationName", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_DOMSTRING, 0, 0, 0.0, NULL, NULL, NULL },
+	/* CryptoKey */
+	{ "type", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_subtle_key_type, NULL },
+	{ "extractable", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_BOOLEAN, 0, 0, 0.0, NULL, bind_subtle_key_extractable, NULL },
+	{ "algorithm", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_subtle_key_algorithm, NULL },
+	{ "usages", SURFACE_ATTRIBUTE, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, bind_subtle_key_usages, NULL },
+	/* SubtleCrypto */
+	{ "decrypt", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 3, 0.0, NULL, bind_subtle_decrypt, NULL },
+	{ "deriveBits", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 2, 0.0, NULL, bind_subtle_derive_bits, NULL },
+	{ "deriveKey", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 5, 0.0, NULL, bind_subtle_derive_key, NULL },
+	{ "digest", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 2, 0.0, NULL, bind_subtle_digest, NULL },
+	{ "encrypt", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 3, 0.0, NULL, bind_subtle_encrypt, NULL },
+	{ "exportKey", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 2, 0.0, NULL, bind_subtle_export_key, NULL },
+	{ "generateKey", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 3, 0.0, NULL, bind_subtle_generate_key, NULL },
+	{ "importKey", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 5, 0.0, NULL, bind_subtle_import_key, NULL },
+	{ "sign", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 3, 0.0, NULL, bind_subtle_sign, NULL },
+	{ "unwrapKey", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 7, 0.0, NULL, bind_subtle_unwrap_key, NULL },
+	{ "verify", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 4, 0.0, NULL, bind_subtle_verify, NULL },
+	{ "wrapKey", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 4, 0.0, NULL, bind_subtle_wrap_key, NULL },
+	{ "decapsulateBits", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 3, 0.0, NULL, bind_subtle_decapsulate_bits, NULL },
+	{ "decapsulateKey", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 6, 0.0, NULL, bind_subtle_decapsulate_key, NULL },
+	{ "encapsulateBits", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 2, 0.0, NULL, bind_subtle_encapsulate_bits, NULL },
+	{ "encapsulateKey", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 5, 0.0, NULL, bind_subtle_encapsulate_key, NULL },
+	{ "getPublicKey", SURFACE_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 2, 0.0, NULL, bind_subtle_get_public_key, NULL },
+	{ "supports", SURFACE_STATIC_OPERATION, SURFACE_NATIVE, SURFACE_SYMBOL_NONE, SURFACE_IDL_NONE, 0, 2, 0.0, NULL, bind_subtle_supports, NULL },
 	/* CSSFontFeatureValuesRule */
 	{ "fontFamily", SURFACE_ATTRIBUTE_WRITABLE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_DOMSTRING, 0, 0, 0.0, NULL, NULL, NULL },
 	{ "annotation", SURFACE_ATTRIBUTE, SURFACE_STUB, SURFACE_SYMBOL_NONE, SURFACE_IDL_OTHER, 0, 0, 0.0, NULL, NULL, NULL },
@@ -400,7 +455,7 @@ static const struct surface_member surface_members[] = {
 };
 
 /* The interfaces, namespaces and aliases the table holds, by surface number (the observed order of their names). */
-#define SURFACE_INTERFACE_COUNT 45
+#define SURFACE_INTERFACE_COUNT 48
 static const struct surface_interface surface_interfaces[] = {
 	{ "VisibilityStateEntry", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 0, 0 }, /* 0 */
 	{ "SVGUnitTypes", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 0, 6 }, /* 1 */
@@ -440,13 +495,16 @@ static const struct surface_interface surface_interfaces[] = {
 	{ "FileList", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 283, 3 }, /* 35 */
 	{ "EventCounts", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 286, 8 }, /* 36 */
 	{ "DOMStringList", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 294, 4 }, /* 37 */
-	{ "CSSTransition", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 298, 1 }, /* 38 */
-	{ "CSSMarginRule", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 1, 0, 0, NULL, NULL, 299, 2 }, /* 39 */
-	{ "CSSFontPaletteValuesRule", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 1, 0, 0, NULL, NULL, 301, 4 }, /* 40 */
-	{ "CSSAnimation", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 305, 1 }, /* 41 */
-	{ "CSSFontFeatureValuesRule", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 1, 0, 0, NULL, NULL, 306, 7 }, /* 42 */
-	{ "PerformanceLongAnimationFrameTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 313, 8 }, /* 43 */
-	{ "PerformanceScriptTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 321, 11 }, /* 44 */
+	{ "Crypto", SURFACE_INTERFACE, SURFACE_EAGER, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 298, 3 }, /* 38 */
+	{ "CSSTransition", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 301, 1 }, /* 39 */
+	{ "CSSMarginRule", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 1, 0, 0, NULL, NULL, 302, 2 }, /* 40 */
+	{ "CSSFontPaletteValuesRule", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 1, 0, 0, NULL, NULL, 304, 4 }, /* 41 */
+	{ "CSSAnimation", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 308, 1 }, /* 42 */
+	{ "CryptoKey", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 309, 4 }, /* 43 */
+	{ "SubtleCrypto", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_OBJECT, 0, SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 313, 18 }, /* 44 */
+	{ "CSSFontFeatureValuesRule", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_GLOBAL, 0, SURFACE_PARENT_OBJECT, 1, 0, 0, NULL, NULL, 331, 7 }, /* 45 */
+	{ "PerformanceLongAnimationFrameTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 338, 8 }, /* 46 */
+	{ "PerformanceScriptTiming", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 346, 11 }, /* 47 */
 };
 
 /*
@@ -1029,7 +1087,7 @@ static const struct surface_order surface_order[] = {
 	{ "CustomStateSet", -1 },
 	{ "CustomEvent", -1 },
 	{ "CustomElementRegistry", -1 },
-	{ "Crypto", -1 },
+	{ "Crypto", 38 },
 	{ "CountQueuingStrategy", -1 },
 	{ "ConvolverNode", -1 },
 	{ "ContentVisibilityAutoStateChangeEvent", -1 },
@@ -1055,7 +1113,7 @@ static const struct surface_order surface_order[] = {
 	{ "CSSUnparsedValue", -1 },
 	{ "CSSUnitValue", -1 },
 	{ "CSSTranslate", -1 },
-	{ "CSSTransition", 38 },
+	{ "CSSTransition", 39 },
 	{ "CSSTransformValue", -1 },
 	{ "CSSTransformComponent", -1 },
 	{ "CSSSupportsRule", -1 },
@@ -1092,7 +1150,7 @@ static const struct surface_order surface_order[] = {
 	{ "CSSMathMax", -1 },
 	{ "CSSMathInvert", -1 },
 	{ "CSSMathClamp", -1 },
-	{ "CSSMarginRule", 39 },
+	{ "CSSMarginRule", 40 },
 	{ "CSSLayerStatementRule", -1 },
 	{ "CSSLayerBlockRule", -1 },
 	{ "CSSKeywordValue", -1 },
@@ -1101,12 +1159,12 @@ static const struct surface_order surface_order[] = {
 	{ "CSSImportRule", -1 },
 	{ "CSSImageValue", -1 },
 	{ "CSSGroupingRule", -1 },
-	{ "CSSFontPaletteValuesRule", 40 },
+	{ "CSSFontPaletteValuesRule", 41 },
 	{ "CSSFontFaceRule", -1 },
 	{ "CSSCounterStyleRule", -1 },
 	{ "CSSContainerRule", -1 },
 	{ "CSSConditionRule", -1 },
-	{ "CSSAnimation", 41 },
+	{ "CSSAnimation", 42 },
 	{ "CSS", -1 },
 	{ "CSPViolationReportBody", -1 },
 	{ "CDATASection", -1 },
@@ -1378,7 +1436,7 @@ static const struct surface_order surface_order[] = {
 	{ "CreateMonitor", -1 },
 	{ "Credential", -1 },
 	{ "CredentialsContainer", -1 },
-	{ "CryptoKey", -1 },
+	{ "CryptoKey", 43 },
 	{ "DeviceMotionEvent", -1 },
 	{ "DeviceMotionEventAcceleration", -1 },
 	{ "DeviceMotionEventRotationRate", -1 },
@@ -1461,7 +1519,7 @@ static const struct surface_order surface_order[] = {
 	{ "SensorErrorEvent", -1 },
 	{ "ServiceWorkerRegistration", -1 },
 	{ "StorageManager", -1 },
-	{ "SubtleCrypto", -1 },
+	{ "SubtleCrypto", 44 },
 	{ "VideoDecoder", -1 },
 	{ "VideoEncoder", -1 },
 	{ "VirtualKeyboard", -1 },
@@ -1619,7 +1677,7 @@ static const struct surface_order surface_order[] = {
 	{ "BackgroundFetchManager", -1 },
 	{ "BackgroundFetchRecord", -1 },
 	{ "BackgroundFetchRegistration", -1 },
-	{ "CSSFontFeatureValuesRule", 42 },
+	{ "CSSFontFeatureValuesRule", 45 },
 	{ "CSSFunctionDeclarations", -1 },
 	{ "CSSFunctionDescriptors", -1 },
 	{ "CSSFunctionRule", -1 },
@@ -1644,8 +1702,8 @@ static const struct surface_order surface_order[] = {
 	{ "Notification", -1 },
 	{ "Origin", -1 },
 	{ "PageSwapEvent", -1 },
-	{ "PerformanceLongAnimationFrameTiming", 43 },
-	{ "PerformanceScriptTiming", 44 },
+	{ "PerformanceLongAnimationFrameTiming", 46 },
+	{ "PerformanceScriptTiming", 47 },
 	{ "RTCDataChannel", -1 },
 	{ "PeriodicSyncManager", -1 },
 	{ "Profiler", -1 },
