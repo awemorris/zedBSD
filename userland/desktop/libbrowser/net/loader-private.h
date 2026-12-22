@@ -174,11 +174,18 @@ struct loader_entry {
 
 	/*
 	 * What the response varies on: a line "name: value" (the name in lower case, the value the request had) for each header
-	 * the response's Vary names but Accept-Encoding, which every request of the loader sends the same; empty when it varies
-	 * on nothing else.  An entry with a key is kept in memory only.
+	 * the response's Vary names but Accept-Encoding, which every request of the loader sends the same, and for Authorization
+	 * when the request had it though the Vary does not name it; empty when it varies on nothing else.  An entry with a key is
+	 * kept in memory only.
 	 */
 	struct wb_buffer vary;
 	int memory_only;
+
+	/*
+	 * Whether the request it answered went with its cookies; it answers only a request that does too.  One that went without
+	 * is kept in memory only (the persistent cache keeps only those that went with them).
+	 */
+	int credentialed;
 };
 
 /*

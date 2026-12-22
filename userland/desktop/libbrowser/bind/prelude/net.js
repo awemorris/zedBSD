@@ -731,7 +731,7 @@
   }
   class Request {
     constructor(input, init) {
-      var src = input instanceof Request ? input : null, b, method, headers, mode;
+      var src = input instanceof Request ? input : null, b, method, headers, mode, cache;
       if (init !== undefined && init !== null && typeof init !== 'object' && typeof init !== 'function') throw new SAFE_TYPE_ERROR("Failed to construct 'Request': The provided value is not of type 'RequestInit'.");
       if (init === undefined || init === null) init = { __proto__: null };
       hidden(this, '_url', absoluteURL(src ? src._url : SAFE_STRING(input), apiBase()));
@@ -753,6 +753,11 @@
       if (b.src !== null && !headers.has('content-type') && b.type) headers.set('content-type', b.type);
       if (init.credentials !== undefined && CREDENTIALS.indexOf(String(init.credentials)) < 0)
         throw new TypeError("Failed to construct 'Request': The provided value '" + init.credentials + "' is not a valid enum value of type RequestCredentials.");
+      if (init.cache !== undefined && CACHES.indexOf(String(init.cache)) < 0)
+        throw new TypeError("Failed to construct 'Request': The provided value '" + init.cache + "' is not a valid enum value of type RequestCache.");
+      cache = init.cache !== undefined ? String(init.cache) : (src ? src._cache : 'default');
+      if (cache === 'only-if-cached' && mode !== 'same-origin')
+        throw new TypeError("Failed to construct 'Request': 'only-if-cached' can be set only with 'same-origin' mode");
       hidden(this, '_body', b.src);
       hidden(this, '_used', false);
       hidden(this, '_stream', null);
@@ -763,11 +768,7 @@
       if (src && b.src !== null && init.body === undefined) src._cloned = this._cloned = true;
       hidden(this, '_credentials', init.credentials !== undefined ? String(init.credentials) : (src ? src._credentials : 'same-origin'));
       hidden(this, '_mode', mode);
-      if (init.cache !== undefined && CACHES.indexOf(String(init.cache)) < 0)
-        throw new TypeError("Failed to construct 'Request': The provided value '" + init.cache + "' is not a valid enum value of type RequestCache.");
-      hidden(this, '_cache', init.cache !== undefined ? String(init.cache) : (src ? src._cache : 'default'));
-      if (this._cache === 'only-if-cached' && mode !== 'same-origin')
-        throw new TypeError("Failed to construct 'Request': 'only-if-cached' can be set only with 'same-origin' mode");
+      hidden(this, '_cache', cache);
       if (init.redirect !== undefined && REDIRECTS.indexOf(String(init.redirect)) < 0)
         throw new TypeError("Failed to construct 'Request': The provided value '" + init.redirect + "' is not a valid enum value of type RequestRedirect.");
       hidden(this, '_redirect', init.redirect !== undefined ? String(init.redirect) : (src ? src._redirect : 'follow'));
