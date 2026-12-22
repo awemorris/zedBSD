@@ -15104,7 +15104,7 @@ cascade_animation_paints(
 	return turns;
 }
 
-/* The length properties and the flex numbers the motions' table has a transition channel for, by the names it knows them. */
+/* The length properties, the flex numbers and the border and outline properties the motions' table has a transition channel for, by the names it knows them. */
 static const struct {
 	int property;
 	const char *name;
@@ -15130,7 +15130,18 @@ static const struct {
 	{ CSS_PROP_FLEX_BASIS, "flex-basis" },
 	{ CSS_PROP_FLEX_GROW, "flex-grow" },
 	{ CSS_PROP_FLEX_SHRINK, "flex-shrink" },
-	{ CSS_PROP_ORDER, "order" }
+	{ CSS_PROP_ORDER, "order" },
+	{ CSS_PROP_BORDER_TOP_WIDTH, "border-top-width" },
+	{ CSS_PROP_BORDER_RIGHT_WIDTH, "border-right-width" },
+	{ CSS_PROP_BORDER_BOTTOM_WIDTH, "border-bottom-width" },
+	{ CSS_PROP_BORDER_LEFT_WIDTH, "border-left-width" },
+	{ CSS_PROP_OUTLINE_WIDTH, "outline-width" },
+	{ CSS_PROP_OUTLINE_OFFSET, "outline-offset" },
+	{ CSS_PROP_BORDER_TOP_COLOR, "border-top-color" },
+	{ CSS_PROP_BORDER_RIGHT_COLOR, "border-right-color" },
+	{ CSS_PROP_BORDER_BOTTOM_COLOR, "border-bottom-color" },
+	{ CSS_PROP_BORDER_LEFT_COLOR, "border-left-color" },
+	{ CSS_PROP_OUTLINE_COLOR, "outline-color" }
 };
 
 /*
@@ -15171,7 +15182,7 @@ cascade_animation_given_mask(
 				continue;
 			channel = css_motion_channel(cascade_motion_lengths[at].name);
 			if (channel >= 0)
-				mask |= 1 << channel;
+				mask |= css_motion_channel_bit(channel);
 		}
 	}
 	return mask;
