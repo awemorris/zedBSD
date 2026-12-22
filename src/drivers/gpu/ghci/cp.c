@@ -628,6 +628,7 @@ ghci_cp_place(
 		for (index = 0U; index < length; index++)
 			ring_store(device, device->ring.wptr + index, packets[done + index]);
 		device->ring.wptr = (device->ring.wptr + length) % device->ring.dwords;
+		device->ring.written += length;
 		done += length;
 	}
 
@@ -684,6 +685,7 @@ ghci_cp_place_fence(
 	for (index = 0U; index < GHCI_DW_FENCE; index++)
 		ring_store(device, device->ring.wptr + index, packet[index]);
 	device->ring.wptr = (device->ring.wptr + GHCI_DW_FENCE) % device->ring.dwords;
+	device->ring.written += GHCI_DW_FENCE;
 	device->fence_placed = seq;
 
 	/* The submission's entry in the log, until its fence is seen passed. */
@@ -775,6 +777,7 @@ ghci_cp_submit_placed(
 	enum ghci_gate gate;
 	uint32_t bind[GHCI_DW_BIND_SESSION];
 	unsigned long irq;
+	uint64_t written;
 	uint32_t session;
 	uint32_t start;
 	int fenced;
@@ -807,6 +810,7 @@ ghci_cp_submit_placed(
 	if (vm != NULL)
 		session = vm->session;
 	start = device->ring.wptr;
+	written = device->ring.written;
 	walker = ghci_caps_has(&device->caps, GHCI_HAS_HW_WALKER) ||
 	    ghci_caps_has(&device->caps, GHCI_HAS_PROT);
 	error = 0;
@@ -836,7 +840,7 @@ ghci_cp_submit_placed(
 	 * in the generation the part was placed in, which only the reset
 	 * that throws the part away ends.
 	 */
-	if (device->ring.wptr != start)
+	if (device->ring.written != written)
 		*placed = 1;
 	if (*placed && !fenced) {
 		irq = spin_lock_irqsave(&device->irq_lock);
@@ -1021,12 +1025,34 @@ void
 ghci_cp_ring_reset(
 	struct ghci_device *device)
 {
-	/* The driver's write index follows the device's. */
+	/* The driver's write index follows the device's, which the register is told again. */
 	device->ring.wptr = 0U;
+	ghci_write(device, GHCI_REG_RING_WPTR, 0U);
 
 	/* Every submission of the log was lost to the reset. */
 	device->submit_first = 0U;
 	device->submit_count = 0U;
+}
+
+/*
+ * Has the driver read the fault log ring from its first record again, as
+ * CMD_FAULT_LOG_SETUP starts it at sequence 1.  A take that read the old
+ * sequence before this does not write it back (fault_seq_epoch), so that
+ * the records after the setup are found.
+ */
+void
+ghci_cp_fault_log_reset(
+	struct ghci_device *device)
+{
+	unsigned long irq;
+
+	/* The first sequence, in a new epoch. */
+	irq = spin_lock_irqsave(&device->irq_lock);
+
+	device->fault_seq = 1U;
+	device->fault_seq_epoch++;
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
 }
 
 /*
@@ -1415,6 +1441,7 @@ ring_room(
 		for (index = 1U; index < written; index++)
 			ring_store(device, device->ring.wptr + index, 0U);
 		device->ring.wptr = (device->ring.wptr + written) % device->ring.dwords;
+		device->ring.written += written;
 		padding -= written;
 	}
 
@@ -1546,6 +1573,7 @@ fault_ring_take(
 	const volatile uint32_t *word;
 	unsigned long irq;
 	uint64_t expected;
+	uint64_t epoch;
 	uint64_t seq;
 	uint32_t slot;
 	uint32_t taken;
@@ -1559,6 +1587,7 @@ fault_ring_take(
 	irq = spin_lock_irqsave(&device->irq_lock);
 
 	expected = device->fault_seq;
+	epoch = device->fault_seq_epoch;
 
 	spin_unlock_irqrestore(&device->irq_lock, irq);
 
@@ -1603,10 +1632,11 @@ fault_ring_take(
 		expected++;
 	}
 
-	/* The next sequence the driver looks for. */
+	/* The next sequence the driver looks for, unless the ring was set up again meanwhile. */
 	irq = spin_lock_irqsave(&device->irq_lock);
 
-	device->fault_seq = expected;
+	if (device->fault_seq_epoch == epoch)
+		device->fault_seq = expected;
 
 	spin_unlock_irqrestore(&device->irq_lock, irq);
 }

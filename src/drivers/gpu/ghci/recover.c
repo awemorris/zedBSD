@@ -902,8 +902,9 @@ end_tickets(
 /*
  * Finds the culprits' submissions whose fences the device wrote (word):
  * their work was skipped, so their tickets fail.  Their sequences go to
- * failed, at most GHCI_CULPRIT_FENCES of them; more than that end the
- * generation before the first one instead, with none in failed.  The
+ * failed, at most GHCI_CULPRIT_FENCES of them; past that many the
+ * generation ends before the next one, so that every later ticket fails
+ * too while the first ones stay in failed.  The
  * caller holds cp_lock, with the submission log as the device left it,
  * and with owners set the device's lock too, under which the sessions'
  * records are read; without it no session is read and none is a culprit.
@@ -936,8 +937,7 @@ culprit_fences(
 		if (vm == NULL || vm->state != GHCI_VM_FAULTED)
 			continue;
 		if (count == GHCI_CULPRIT_FENCES) {
-			end = failed[0] - 1U;
-			count = 0U;
+			end = entry->seq - 1U;
 			break;
 		}
 		failed[count] = entry->seq;
