@@ -1402,7 +1402,8 @@ vm_heap_remove_tracer(
 /*
  * Finds the live cell a word points into (its start or any byte inside).
  *
- * Returns NULL when the word points at no cell in use.
+ * Returns NULL when the word points at no cell in use, or at a dead cell
+ * that the last collection left for a later sweep.
  */
 struct vm_cell *
 vm_heap_find_cell(
@@ -1432,6 +1433,10 @@ vm_heap_find_cell(
 			return NULL;
 		in_use = heap_bit(block->allocated, index);
 		if (!in_use)
+			return NULL;
+
+		/* A block the last collection left unswept still holds its dead cells: only the marked ones live. */
+		if (block->state == VM_BLOCK_UNSWEPT && !heap_bit(block->marked, index))
 			return NULL;
 
 		/* Succeeded: the word is inside this small cell. */
