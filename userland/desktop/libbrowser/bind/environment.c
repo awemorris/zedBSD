@@ -6545,7 +6545,7 @@ bind_intersection_note(
 	/* Nothing watches, or the update that runs reaches what changed itself. */
 	if (window == NULL || window->detached || (window->intersection_count == 0 && window->lazy_pending == 0) || window->rendering_active)
 		return 0;
-	return bind_rendering_request(window);
+	return bind_rendering_request_prompt(window);
 }
 
 /* Asks for a rendering update when an IntersectionObserver or a ResizeObserver watches something in the window and none runs. */

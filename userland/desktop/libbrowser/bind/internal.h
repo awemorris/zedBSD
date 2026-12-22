@@ -386,6 +386,9 @@ struct bind_window {
 	/* A rendering update is asked for (an animation timer without a callback is queued for it), and one is running. */
 	int rendering_requested;
 	int rendering_active;
+	/* The count of presented frames when the last rendering update ran (rendered_known: it was counted). */
+	uint64_t rendered_present;
+	int rendered_known;
 	/* The task that delivers the IntersectionObservers' entries is queued, and its function (NULL until first needed, traced). */
 	int intersection_task_queued;
 	struct vm_cell *intersection_notify;
@@ -1171,6 +1174,8 @@ void bind_surface_release(struct bind_window *window);
 int bind_environment_rendering(struct bind_window *window);
 /* Asks for a rendering update when none is asked for (timer.c). */
 int bind_rendering_request(struct bind_window *window);
+/* The same for a scroll: the update runs before the next present when none has run since the last (timer.c). */
+int bind_rendering_request_prompt(struct bind_window *window);
 /*
  * Reports an error the engine found that no script threw: an error event at the window with the message, the
  * document's URL, line and column 0 and a null error; the console gets the message unless a listener cancels it (window.c).
