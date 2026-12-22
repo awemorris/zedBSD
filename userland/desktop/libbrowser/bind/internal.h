@@ -1014,6 +1014,7 @@ int bind_remote_ready(struct bind_window *window);
 /* A frame's session history, kept by its element (session.c). */
 struct bind_session;
 int bind_session_install(struct vm_realm *realm, struct vm_object *natives);
+int bind_compression_install(struct vm_realm *realm, struct vm_object *natives);
 void bind_session_reset(struct dom_element *element);
 struct bind_session *bind_session_share(struct dom_element *element);
 void bind_session_release(struct bind_session *session);

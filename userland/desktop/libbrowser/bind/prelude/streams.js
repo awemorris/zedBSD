@@ -939,6 +939,78 @@
       if (this._reader) throw lockedTypeError('tee');
       return rsTee(this);
     };
+
+    // ---- The body of a Response made of a stream: net.js reads it through native.shared.streamBody
+    var TA_LENGTH = UNCURRY(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'length').get),
+        TA_SET = UNCURRY(Uint8Array.prototype.set);
+    // Reads every chunk of a stream (each a Uint8Array) and joins them into one new Uint8Array; a chunk of another kind errors the stream.
+    function rsReadAllBytes(stream) {
+      var reader, d = dNew(), chunks = [], total = 0, sync = false, more = false;
+      try {
+        reader = new ReadableStreamDefaultReader(stream);
+      } catch (x) {
+        dReject(d, x);
+        return d.promise;
+      }
+      function step() {
+        do {
+          more = false;
+          sync = true;
+          rsReadWith(reader, onRead, onError);
+          sync = false;
+        } while (more);
+      }
+      function onRead(r) {
+        var out, i, at, e;
+        if (r.done) {
+          try {
+            out = new SAFE_UINT8(total);
+            at = 0;
+            for (i = 0; i < chunks.length; i++) {
+              TA_SET(out, chunks[i], at);
+              at += TA_LENGTH(chunks[i]);
+            }
+          } catch (x) {
+            dReject(d, new TypeError('Failed to fetch'));
+            return;
+          }
+          dResolve(d, out);
+          return;
+        }
+        try {
+          if (OBJECT_TO_STRING(r.value) !== '[object Uint8Array]') throw 0;
+          total += TA_LENGTH(r.value);
+        } catch (x) {
+          e = new TypeError('Failed to fetch');
+          PROMISE_THEN(rsCancel(stream, e), undefined, noop);
+          dReject(d, e);
+          return;
+        }
+        chunks[chunks.length] = r.value;
+        if (sync) more = true;
+        else step();
+      }
+      function onError() { dReject(d, new TypeError('Failed to fetch')); }
+      step();
+      return d.promise;
+    }
+    native.shared.streamBody = {
+      __proto__: null,
+      is: function (v) {
+        // Judged by the stream's own slots, so that an object that only looks like one is not taken for one.
+        var c;
+        try {
+          if (typeof v !== 'object' || v === null) return false;
+          c = v._controller;
+          return c !== undefined && c !== null && typeof c === 'object' && WEAK_MAP_GET(SOURCES, c) !== undefined && c._stream === v;
+        } catch (x) {
+          return false;
+        }
+      },
+      unusable: function (s) { return !!s._reader || !!s._disturbed; },
+      readAll: rsReadAllBytes,
+      tee: function (s) { return rsTee(s); }
+    };
     // The async iterator of a stream, as Web IDL makes one: its state is { reader, preventCancel, ongoing (the promise of the last
     // next() not yet settled, or null), finished }.
     var ITERATORS = new SAFE_WEAK_MAP();
@@ -999,32 +1071,37 @@
     };
     def(ReadableStream.prototype, Symbol.asyncIterator, ReadableStream.prototype.values);
 
+    // ---- The checks of a chunk of bytes, as they are before a page's scripts run
+    var IS_VIEW = ArrayBuffer.isView,
+        AB_BYTE_LENGTH = UNCURRY(Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength').get),
+        TA_BUFFER = UNCURRY(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'buffer').get),
+        DV_BUFFER = UNCURRY(Object.getOwnPropertyDescriptor(DataView.prototype, 'buffer').get),
+        OBJECT_TO_STRING = UNCURRY(Object.prototype.toString),
+        SAFE_UINT8 = Uint8Array;
+    // Whether a value is an ArrayBuffer (of any realm, not a SharedArrayBuffer) or a view on one.
+    function isBytes(chunk) {
+      var buffer = chunk;
+      try {
+        if (IS_VIEW(chunk)) {
+          try { buffer = TA_BUFFER(chunk); } catch (e) { buffer = DV_BUFFER(chunk); }
+        }
+        AB_BYTE_LENGTH(buffer);
+        return true;
+      } catch (e) { return false; }
+    }
+
     // ---- TextDecoderStream and TextEncoderStream, on the native TextDecoder and TextEncoder
     if (typeof g.TextDecoder === 'function' && typeof g.TextEncoder === 'function') (function () {
-      var NATIVE_DECODER = g.TextDecoder, NATIVE_ENCODER = g.TextEncoder, IS_VIEW = ArrayBuffer.isView,
+      var NATIVE_DECODER = g.TextDecoder, NATIVE_ENCODER = g.TextEncoder,
           DECODE = UNCURRY(NATIVE_DECODER.prototype.decode), ENCODE = UNCURRY(NATIVE_ENCODER.prototype.encode),
           DEC_ENCODING = UNCURRY(Object.getOwnPropertyDescriptor(NATIVE_DECODER.prototype, 'encoding').get),
           DEC_FATAL = UNCURRY(Object.getOwnPropertyDescriptor(NATIVE_DECODER.prototype, 'fatal').get),
           DEC_IGNORE_BOM = UNCURRY(Object.getOwnPropertyDescriptor(NATIVE_DECODER.prototype, 'ignoreBOM').get),
-          SAFE_STRING = String, UINT8_ARRAY = Uint8Array, DECODER_STATES = new SAFE_WEAK_MAP(), ENCODER_STATES = new SAFE_WEAK_MAP(),
-          AB_BYTE_LENGTH = UNCURRY(Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength').get),
-          TA_BUFFER = UNCURRY(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'buffer').get),
-          DV_BUFFER = UNCURRY(Object.getOwnPropertyDescriptor(DataView.prototype, 'buffer').get);
+          SAFE_STRING = String, UINT8_ARRAY = Uint8Array, DECODER_STATES = new SAFE_WEAK_MAP(), ENCODER_STATES = new SAFE_WEAK_MAP();
       function stateOf(map, o) {
         var st = WEAK_MAP_GET(map, o);
         if (!st) throw new TypeError('Illegal invocation');
         return st;
-      }
-      // Whether a value is an ArrayBuffer (of any realm, not a SharedArrayBuffer) or a view on one.
-      function isBytes(chunk) {
-        var buffer = chunk;
-        try {
-          if (IS_VIEW(chunk)) {
-            try { buffer = TA_BUFFER(chunk); } catch (e) { buffer = DV_BUFFER(chunk); }
-          }
-          AB_BYTE_LENGTH(buffer);
-          return true;
-        } catch (e) { return false; }
       }
       class TextDecoderStream {
         constructor(label, options) {
@@ -1086,5 +1163,51 @@
       }
       tag(TextEncoderStream, 'TextEncoderStream');
       def(g, 'TextEncoderStream', TextEncoderStream);
+    })();
+
+    // ---- CompressionStream and DecompressionStream, on the native zlib
+    if (typeof native.zlibOpen === 'function') (function () {
+      var FORMATS = { __proto__: null, 'gzip': 0, 'deflate': 1, 'deflate-raw': 2 }, SAFE_STRING = String, ZLIB_STATES = new SAFE_WEAK_MAP();
+      function zlibSetUp(self, count, format, who, compress) {
+        var f, z, ts;
+        if (count < 1) throw new TypeError("Failed to construct '" + who + "': 1 argument required, but only 0 present.");
+        f = SAFE_STRING(format);
+        if (FORMATS[f] === undefined) throw new TypeError("Failed to construct '" + who + "': Unsupported compression format: '" + f + "'");
+        z = native.zlibOpen(FORMATS[f], compress);
+        ts = new TransformStream({
+          __proto__: null,
+          transform: function (chunk, controller) {
+            var out;
+            if (!isBytes(chunk)) throw new TypeError("The provided value is not of type '(ArrayBuffer or ArrayBufferView)'.");
+            out = native.zlibWrite(z, chunk);
+            if (out !== undefined) tsEnqueue(controller, out);
+          },
+          flush: function (controller) {
+            var out = native.zlibFlush(z);
+            if (out !== undefined) tsEnqueue(controller, out);
+          },
+          cancel: function () { native.zlibEnd(z); }
+        });
+        WEAK_MAP_SET(ZLIB_STATES, self, ts);
+      }
+      function zlibOf(o) {
+        var ts = WEAK_MAP_GET(ZLIB_STATES, o);
+        if (!ts) throw new TypeError('Illegal invocation');
+        return ts;
+      }
+      class CompressionStream {
+        constructor(format) { zlibSetUp(this, arguments.length, format, 'CompressionStream', true); }
+        get readable() { return zlibOf(this)._readable; }
+        get writable() { return zlibOf(this)._writable; }
+      }
+      tag(CompressionStream, 'CompressionStream');
+      def(g, 'CompressionStream', CompressionStream);
+      class DecompressionStream {
+        constructor(format) { zlibSetUp(this, arguments.length, format, 'DecompressionStream', false); }
+        get readable() { return zlibOf(this)._readable; }
+        get writable() { return zlibOf(this)._writable; }
+      }
+      tag(DecompressionStream, 'DecompressionStream');
+      def(g, 'DecompressionStream', DecompressionStream);
     })();
   })();

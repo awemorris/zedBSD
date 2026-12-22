@@ -158,6 +158,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/geometry.c \
 	$(LIBBROWSER_DIR)/bind/style.c \
 	$(LIBBROWSER_DIR)/bind/encoding.c \
+	$(LIBBROWSER_DIR)/bind/compression.c \
 	$(LIBBROWSER_DIR)/bind/storage.c \
 	$(LIBBROWSER_DIR)/bind/markup.c \
 	$(LIBBROWSER_DIR)/bind/shadow.c \
