@@ -8723,8 +8723,9 @@ cascade_candidate_matches(
 		return matches;
 	}
 
-	/* Only the element's own styling looks at the others, to see which pseudo-elements it has. */
-	if (engine->work.pseudo_wanted != CSS_PSEUDO_ELEMENT_NONE || pseudo == CSS_PSEUDO_ELEMENT_OTHER)
+	/* Only the element's own styling looks at the others, to see which pseudo-elements it has (a marker makes no box). */
+	if (engine->work.pseudo_wanted != CSS_PSEUDO_ELEMENT_NONE || pseudo == CSS_PSEUDO_ELEMENT_OTHER ||
+	    pseudo == CSS_PSEUDO_ELEMENT_MARKER)
 		return 0;
 
 	/* A ::before or ::after selector that would match marks the element. */

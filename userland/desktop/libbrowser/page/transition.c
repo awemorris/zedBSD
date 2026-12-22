@@ -379,12 +379,13 @@ page_vt_pseudo_style(
 	page = context;
 
 	/*
-	 * ::before, ::after and ::first-line of any element: the cascade's style for the pseudo-element,
-	 * inheriting from the element's (which needs no new layout; the used values of a ::before's or an
-	 * ::after's box are read from the layout).
+	 * ::before, ::after, ::first-letter, ::first-line and ::marker of any element: the cascade's style for the
+	 * pseudo-element, inheriting from the element's (which needs no new layout; the used values of a ::before's or
+	 * an ::after's box are read from the layout).
 	 */
 	if (pseudo == CSS_PSEUDO_ELEMENT_BEFORE || pseudo == CSS_PSEUDO_ELEMENT_AFTER ||
-	    pseudo == CSS_PSEUDO_ELEMENT_FIRST_LINE) {
+	    pseudo == CSS_PSEUDO_ELEMENT_FIRST_LETTER || pseudo == CSS_PSEUDO_ELEMENT_FIRST_LINE ||
+	    pseudo == CSS_PSEUDO_ELEMENT_MARKER) {
 		chain = malloc(sizeof(*chain));
 		if (chain == NULL)
 			return ENOMEM;
