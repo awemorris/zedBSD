@@ -1066,18 +1066,18 @@ struct css_sheet {
 	int origin;
 	/*
 	 * The identifiers of the sheet that may name a data-*, aria-*, role or
-	 * tabindex attribute (in an attribute selector or attr()), as the
-	 * tokens have them (in the arena): a change to such an attribute that
+	 * tabindex attribute (in an attribute selector or attr()), copies of
+	 * the tokens (in the arena): a change to such an attribute that
 	 * none of the page's sheets names cannot change a style.
 	 */
-	const struct css_token **data_names;
+	struct css_token *data_names;
 	size_t data_name_count;
 	/*
 	 * The identifiers of the sheet that name an attribute in attr() (whatever the attribute is),
-	 * as the tokens have them (in the arena): a change to such an attribute can change the text
+	 * copies of the tokens (in the arena): a change to such an attribute can change the text
 	 * of generated content.
 	 */
-	const struct css_token **attr_names;
+	struct css_token *attr_names;
 	size_t attr_name_count;
 	/*
 	 * What the sheet's selectors look at (CASCADE_FEATURE_*, the user agent's
@@ -1108,6 +1108,7 @@ extern const char css_user_agent_sheet[];
 /* The tokenizer (tokenizer.c). */
 int css_tokenize(struct wb_arena *arena, const uint16_t *units, size_t length, struct css_token **tokens, size_t *count);
 int css_tokenize_stop(struct wb_arena *arena, const uint16_t *units, size_t length, int (*stop)(void *context), void *stop_context, struct css_token **tokens, size_t *count);
+int css_tokenize_loose(struct wb_arena *arena, const uint16_t *units, size_t length, int (*stop)(void *context), void *stop_context, struct css_token **tokens, size_t *count);
 
 /* The parser (parser.c). */
 int css_parse_sheet(struct vm_heap *heap, const uint16_t *units, size_t length, int origin, struct css_sheet *sheet);

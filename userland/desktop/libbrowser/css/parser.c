@@ -183,7 +183,8 @@ static int parser_prepend_nest(struct wb_arena *arena, struct css_selector *sele
 static int parser_pseudo_arguments(struct vm_heap *heap, struct wb_arena *arena, struct token_range arguments, int relative, struct css_simple *simple, uint32_t *specificity);
 static int parser_nth(struct token_range arguments, int *a, int *b);
 static int parser_declarations(struct vm_heap *heap, struct wb_arena *arena, struct token_range block, int keyframe, struct css_declaration **declarations, size_t *count);
-static int parser_special(struct vm_heap *heap, const struct css_token *name, struct token_range value, struct css_declaration *out, size_t *made);
+static int parser_special(struct vm_heap *heap, struct wb_arena *arena, const struct css_token *name, struct token_range value, struct css_declaration *out, size_t *made);
+static int parser_keep_raw(struct wb_arena *arena, struct token_range value, struct css_declaration *out);
 static struct vm_string *parser_atom(struct vm_heap *heap, const struct css_token *token, int lower);
 static struct token_range parser_trim(struct token_range range);
 static int parser_keep_data_names(struct css_sheet *sheet, const struct css_token *tokens, size_t count);
@@ -217,16 +218,20 @@ css_parse_sheet(
 	size_t count;
 	int error;
 
-	/* The part that touches no heap, then the part that makes atoms. */
+	/* The part that touches no heap, then the part that makes atoms; the tokens are not kept. */
 	error = parser_sheet_front(units, length, origin, NULL, NULL, sheet, &tokens, &count);
 	if (error != 0)
 		return error;
-	return parser_sheet_back(heap, units, sheet, tokens, count);
+	error = parser_sheet_back(heap, units, sheet, tokens, count);
+	wb_arena_loose_free(tokens);
+	return error;
 }
 
 /*
- * The first part of a sheet's parse, which touches no heap: its tokens, in
- * the sheet's arena, and the identifiers that name attributes.
+ * The first part of a sheet's parse, which touches no heap: its tokens (a
+ * loose piece the caller frees once the rest is parsed, their texts in the
+ * sheet's arena) and the identifiers that name attributes.  On an error no
+ * tokens are left.
  */
 static int
 parser_sheet_front(
@@ -241,30 +246,35 @@ parser_sheet_front(
 {
 	int error;
 
-	/* Tokenizes the text into the sheet's arena. */
+	/* Tokenizes the text, the texts of the tokens into the sheet's arena. */
 	memset(sheet, 0, sizeof(*sheet));
 	wb_arena_init(&sheet->arena, 0);
 	sheet->origin = origin;
-	error = css_tokenize_stop(&sheet->arena, units, length, stop, stop_context, tokens, count);
+	error = css_tokenize_loose(&sheet->arena, units, length, stop, stop_context, tokens, count);
 	if (error != 0)
 		return error;
 	if (stop != NULL && stop(stop_context))
-		return ECANCELED;
+		error = ECANCELED;
 
 	/* The identifiers that may name a data-* attribute, wherever they are. */
-	error = parser_keep_data_names(sheet, *tokens, *count);
-	if (error != 0)
-		return error;
-	if (stop != NULL && stop(stop_context))
-		return ECANCELED;
+	if (error == 0)
+		error = parser_keep_data_names(sheet, *tokens, *count);
+	if (error == 0 && stop != NULL && stop(stop_context))
+		error = ECANCELED;
 
 	/* The identifiers attr() reads attributes by, wherever they are. */
-	return parser_keep_attr_names(sheet, *tokens, *count);
+	if (error == 0)
+		error = parser_keep_attr_names(sheet, *tokens, *count);
+	if (error != 0) {
+		wb_arena_loose_free(*tokens);
+		*tokens = NULL;
+	}
+	return error;
 }
 
 /*
  * The rest of a sheet's parse: the rules (atoms made in the heap) and their
- * index.
+ * index.  Nothing it keeps points into the tokens, which stay the caller's.
  */
 static int
 parser_sheet_back(
@@ -482,6 +492,7 @@ css_sheet_finish(
 	int error;
 
 	error = parser_sheet_back(heap, prepared->units, prepared->sheet, prepared->tokens, prepared->count);
+	wb_arena_loose_free(prepared->tokens);
 	if (error != 0) {
 		css_sheet_release(prepared->sheet);
 		free(prepared->sheet);
@@ -504,6 +515,7 @@ css_prepared_destroy(
 {
 	if (prepared == NULL)
 		return;
+	wb_arena_loose_free(prepared->tokens);
 	css_sheet_release(prepared->sheet);
 	free(prepared->sheet);
 	free(prepared);
@@ -2294,9 +2306,9 @@ parser_style_rule(
 	int custom;
 	int error;
 
-	/* Splits the block into declarations and nested rules. */
+	/* Splits the block into declarations (gathered in a buffer the declarations do not point into) and nested rules. */
 	wb_vector_init(&nested, sizeof(struct parser_nested));
-	kept_tokens = wb_arena_alloc(&state->sheet->arena, (block.count + 1U) * sizeof(struct css_token));
+	kept_tokens = malloc((block.count + 1U) * sizeof(struct css_token));
 	kept.tokens = kept_tokens;
 	if (kept_tokens == NULL) {
 		wb_vector_release(&nested);
@@ -2326,6 +2338,7 @@ parser_style_rule(
 				if (item.body.count > 0 && item.body.tokens[item.body.count - 1U].type == CSS_TOKEN_CLOSE_CURLY)
 					item.body.count--;
 				if (wb_vector_push(&nested, &item) != 0) {
+					free(kept_tokens);
 					wb_vector_release(&nested);
 					return ENOMEM;
 				}
@@ -2361,6 +2374,7 @@ parser_style_rule(
 			if (item.body.count > 0 && item.body.tokens[item.body.count - 1U].type == CSS_TOKEN_CLOSE_CURLY)
 				item.body.count--;
 			if (wb_vector_push(&nested, &item) != 0) {
+				free(kept_tokens);
 				wb_vector_release(&nested);
 				return ENOMEM;
 			}
@@ -2388,6 +2402,7 @@ parser_style_rule(
 	rule.selectors = (struct css_selector *)selectors;
 	rule.selector_count = selector_count;
 	error = parser_declarations(state->heap, &state->sheet->arena, kept, 0, &rule.declarations, &rule.declaration_count);
+	free(kept_tokens);
 	if (error != 0) {
 		wb_vector_release(&nested);
 		return error;
@@ -3855,7 +3870,7 @@ parser_declarations(
 
 		/* A custom property keeps its tokens; a value with var() waits for the element's custom properties. */
 		made = 0;
-		error = parser_special(heap, name, value, &expanded[0], &made);
+		error = parser_special(heap, arena, name, value, &expanded[0], &made);
 		if (error == ENOMEM) {
 			wb_vector_release(&list);
 			return error;
@@ -3904,12 +3919,14 @@ parser_declarations(
 /*
  * Makes the declarations the value parser does not: a custom property
  * (--name: tokens, kept as they are) and a declaration whose value uses
- * var() (kept as tokens for the property it names).  *made is 0 for an
- * ordinary declaration; EINVAL drops a var() value of an unknown property.
+ * var() (kept as tokens for the property it names), the tokens copied into
+ * the arena.  *made is 0 for an ordinary declaration; EINVAL drops a var()
+ * value of an unknown property.
  */
 static int
 parser_special(
 	struct vm_heap *heap,
+	struct wb_arena *arena,
 	const struct css_token *name,
 	struct token_range value,
 	struct css_declaration *out,
@@ -3929,8 +3946,8 @@ parser_special(
 		out->custom_name = css_atom_from_units(heap, name->text, name->length);
 		if (out->custom_name == NULL)
 			return ENOMEM;
-		out->raw = value.tokens;
-		out->raw_count = value.count;
+		if (parser_keep_raw(arena, value, out) != 0)
+			return ENOMEM;
 		*made = 1;
 		return 0;
 	}
@@ -3957,11 +3974,39 @@ parser_special(
 	/* The tokens wait for the element's custom properties. */
 	out->property = CSS_PROP_PENDING;
 	out->pending_property = property;
-	out->raw = value.tokens;
-	out->raw_count = value.count;
+	if (parser_keep_raw(arena, value, out) != 0)
+		return ENOMEM;
 	*made = 1;
 
 	/* Succeeded: the declaration is kept as tokens. */
+	return 0;
+}
+
+/*
+ * Copies a value's tokens into the arena as the declaration's raw tokens
+ * (their texts are already in it): the array they were read from may be freed
+ * after the parse.  An empty value keeps no tokens.
+ */
+static int
+parser_keep_raw(
+	struct wb_arena *arena,
+	struct token_range value,
+	struct css_declaration *out)
+{
+	struct css_token *copy;
+
+	/* Nothing to copy. */
+	out->raw = NULL;
+	out->raw_count = value.count;
+	if (value.count == 0)
+		return 0;
+
+	/* The tokens, as they are. */
+	copy = wb_arena_alloc(arena, value.count * sizeof(*copy));
+	if (copy == NULL)
+		return ENOMEM;
+	memcpy(copy, value.tokens, value.count * sizeof(*copy));
+	out->raw = copy;
 	return 0;
 }
 
@@ -4523,7 +4568,7 @@ parser_keep_data_names(
 	for (index = 0; index < count; index++) {
 		named = parser_data_name(&tokens[index]);
 		if (named) {
-			sheet->data_names[sheet->data_name_count] = &tokens[index];
+			sheet->data_names[sheet->data_name_count] = tokens[index];
 			sheet->data_name_count++;
 		}
 	}
@@ -4570,7 +4615,7 @@ parser_keep_attr_names(
 	for (index = 0; index < count; index++) {
 		name = parser_attr_name(tokens, count, index);
 		if (name != 0) {
-			sheet->attr_names[sheet->attr_name_count] = &tokens[name];
+			sheet->attr_names[sheet->attr_name_count] = tokens[name];
 			sheet->attr_name_count++;
 		}
 	}

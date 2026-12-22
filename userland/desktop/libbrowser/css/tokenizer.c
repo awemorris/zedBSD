@@ -108,7 +108,33 @@ css_tokenize_stop(
 	struct css_token **tokens,
 	size_t *count)
 {
+	int error;
+
+	/* Hands the array to the arena where it is: a copy would hold every token twice for a moment. */
+	error = css_tokenize_loose(arena, units, length, stop, stop_context, tokens, count);
+	if (error != 0)
+		return error;
+	*tokens = wb_arena_keep(arena, *tokens, *count * sizeof(struct css_token));
+	return 0;
+}
+
+/*
+ * Tokenizes as css_tokenize_stop does, but leaves the array out of the arena
+ * (the texts are still in it): the caller frees it with wb_arena_loose_free
+ * once nothing points into it.
+ */
+int
+css_tokenize_loose(
+	struct wb_arena *arena,
+	const uint16_t *units,
+	size_t length,
+	int (*stop)(void *context),
+	void *stop_context,
+	struct css_token **tokens,
+	size_t *count)
+{
 	struct css_lexer lexer;
+	struct css_token *fitted;
 	struct css_token *last;
 	size_t made;
 	int stopped;
@@ -122,8 +148,8 @@ css_tokenize_stop(
 	made = 0;
 	stopped = 0;
 
-	/* Makes room for the tokens a typical text yields, so the array seldom grows. */
-	if (lex_reserve(&lexer, length / 3U + 8U) != 0)
+	/* Makes room for the tokens a typical text yields (about one in six characters); the array doubles when it is short. */
+	if (lex_reserve(&lexer, length / 6U + 8U) != 0)
 		lexer.failed = 1;
 
 	/* Makes tokens until the end-of-file token. */
@@ -145,7 +171,7 @@ css_tokenize_stop(
 		}
 	}
 
-	/* Asks once more before the tokens are handed to the arena. */
+	/* Asks once more before the tokens are handed back. */
 	if (!lexer.failed && stop != NULL && stop(stop_context)) {
 		stopped = 1;
 		lexer.failed = 1;
@@ -158,8 +184,9 @@ css_tokenize_stop(
 		return stopped ? ECANCELED : ENOMEM;
 	}
 
-	/* Hands the array to the arena where it is: a copy would hold every token twice for a moment. */
-	*tokens = wb_arena_keep(arena, lexer.tokens, lexer.token_count * sizeof(struct css_token));
+	/* Gives back the room past the last token (a smaller piece is never copied); the larger one stays when it cannot. */
+	fitted = wb_arena_loose_resize(lexer.tokens, lexer.token_count * sizeof(struct css_token));
+	*tokens = fitted != NULL ? fitted : lexer.tokens;
 	*count = lexer.token_count;
 	return 0;
 }

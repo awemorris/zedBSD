@@ -1459,7 +1459,7 @@ css_engine_names_attribute(
 	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
 		entry = wb_vector_at(&engine->sheets, sheet);
 		for (index = 0; index < entry->sheet->data_name_count; index++) {
-			token = entry->sheet->data_names[index];
+			token = &entry->sheet->data_names[index];
 			same = cascade_name_same(token, name);
 			if (same)
 				return 1;
@@ -1493,7 +1493,7 @@ css_engine_names_generated_attribute(
 		if (name == NULL && entry->sheet->attr_name_count != 0)
 			return 1;
 		for (index = 0; name != NULL && index < entry->sheet->attr_name_count; index++) {
-			token = entry->sheet->attr_names[index];
+			token = &entry->sheet->attr_names[index];
 			same = cascade_name_same(token, name);
 			if (same)
 				return 1;
