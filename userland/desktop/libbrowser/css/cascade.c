@@ -842,6 +842,7 @@ static int cascade_element_root(const struct dom_element *element);
 static int cascade_pseudo_boxes(const struct css_style *style, int root);
 static int cascade_style_boxless(const struct dom_element *element, const struct css_style *kept, const struct css_style *style);
 static int cascade_svg_drawn(const struct dom_element *element);
+static int cascade_img_shown(const struct dom_element *element, const struct css_style *kept, const struct css_style *style, int root);
 static int cascade_svg_use(const struct dom_element *element);
 static unsigned cascade_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static int cascade_has_index_build(struct css_engine *engine);
@@ -2347,7 +2348,8 @@ css_engine_commit(
 				} else {
 					outcome = CASCADE_LOG_CHANGED;
 					paint_only = engine->painted != NULL &&
-					    (css_style_paint_only(cached->style, style, cascade_element_root(element)) || cascade_svg_drawn(element));
+					    (css_style_paint_only(cached->style, style, cascade_element_root(element)) || cascade_svg_drawn(element) ||
+					    cascade_img_shown(element, cached->style, style, cascade_element_root(element)));
 					if (paint_only)
 						outcome = CASCADE_LOG_PAINTED;
 					if (engine->restyling != NULL) {
@@ -3223,6 +3225,27 @@ cascade_svg_drawn(
 			return ((const struct dom_element *)node)->tag != DOM_TAG_FOREIGNOBJECT;
 	}
 	return 0;
+}
+
+/*
+ * Tells whether a new style of an <img> differs from the kept one, besides what is painted of its box
+ * (css_style_paint_only), only in whether the box is shown: no box inside it inherits that, and of the box only the
+ * painter and the pointer read it (the boxes an anchor places read their anchor's: the page lays them out then).
+ */
+static int
+cascade_img_shown(
+	const struct dom_element *element,
+	const struct css_style *kept,
+	const struct css_style *style,
+	int root)
+{
+	struct css_style shown;
+
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG || element->shadow_root != NULL || kept->visibility == style->visibility)
+		return 0;
+	memcpy(&shown, style, sizeof(shown));
+	shown.visibility = kept->visibility;
+	return css_style_paint_only(kept, &shown, root);
 }
 
 /* Tells whether an element is an SVG use, whose copy of what it names inherits its custom properties too. */
