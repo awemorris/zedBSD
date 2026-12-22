@@ -763,11 +763,12 @@ struct layout_font_memo {
 	int composite;
 };
 
-/* One counter in scope while the boxes are built: its name (an atom), its value, and the depth of the element that made it (its siblings and their descendants see it). */
+/* One counter in scope while the boxes are built: its name (an atom), its value, the depth of the element that made it (its siblings and their descendants see it), and whether it counts down (a reversed list's). */
 struct layout_counter {
 	const struct vm_string *name;
 	int value;
 	int depth;
+	int reversed;
 };
 
 struct layout_tree {
@@ -790,6 +791,8 @@ struct layout_tree {
 	size_t counter_count;
 	size_t counter_capacity;
 	int quote_depth;
+	/* The number the list item built last took (its list-item counter's value), for its marker. */
+	int list_value;
 	/* Whether the build met content that reads a counter or a quote, or a style with a counter property (a tree taken from must have none, or its boxes' numbers could be wrong). */
 	int ordered_content;
 	/* The computing ahead of the styles while the boxes are built (NULL otherwise). */
