@@ -3844,7 +3844,11 @@ style_expansion_member(
 #define STYLE_BYTES_ARE(bytes, length, word) \
 	((length) == sizeof(word) - 1U && memcmp((bytes), (word), sizeof(word) - 1U) == 0)
 
-/* Tells which family of shorthands a name may be a longhand of (most names are of none). */
+/*
+ * Tells which family of shorthands a name may be a longhand of (most names are of none).  Every longhand of a
+ * shorthand, and every smaller shorthand it covers, must be of the shorthand's family: the writes of only what
+ * changed and the search for covered declarations rely on it.
+ */
 static uint8_t
 style_name_family(
 	const struct vm_string *name)
