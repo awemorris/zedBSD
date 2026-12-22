@@ -579,10 +579,22 @@ page_svg_measure(
 	const struct page_svg_paint *paint,
 	struct img_bitmap *bitmap)
 {
+	return page_svg_measure_at(svg, 0, 0, paint, bitmap);
+}
+
+/* Tells the size and the description page_svg_render's bitmap has at a size (0 by 0: laid out at none), with no pixels. */
+int
+page_svg_measure_at(
+	const struct dom_element *svg,
+	int out_width,
+	int out_height,
+	const struct page_svg_paint *paint,
+	struct img_bitmap *bitmap)
+{
 	struct svg_frame frame;
 	int error;
 
-	error = svg_size(svg, 0, 0, 0, paint, &frame);
+	error = svg_size(svg, out_width, out_height, 0, paint, &frame);
 	if (error != 0)
 		return error;
 	memset(bitmap, 0, sizeof(*bitmap));

@@ -491,6 +491,15 @@ struct page {
 	/* How many pictures got their pixels in a bitmap the layout had the size of (images.c), and the count when the display list was last made. */
 	uint32_t images_pixels_generation;
 	uint32_t painted_images_pixels;
+	/*
+	 * Whether the display list being made is the page's own (its inline svg pictures far from the viewport wait to be
+	 * drawn), whether some picture waits, and the scroll the waiting ones were last looked at for.
+	 */
+	int images_svg_list;
+	int images_svg_waiting;
+	double images_svg_scroll;
+	/* The number of the display list the waiting inline svg drawings were last found in. */
+	uint32_t images_svg_note;
 	/* The <img> elements (heap roots) whose load or error event is still to be fired (struct page_image_watch *). */
 	struct wb_vector image_watches;
 	/* The locations and CORS modes (struct images_deferred, images.c) of the http, https and object URL images a work lent to the style thread met new, fetched by the page's thread when the work came back. */
@@ -1360,6 +1369,7 @@ struct page_svg_picture {
 
 /* The size an inline svg is drawn at when laid out at none (page_svg_render's with width and height 0), with no pixels. */
 int page_svg_measure(const struct dom_element *svg, const struct page_svg_paint *paint, struct img_bitmap *bitmap);
+int page_svg_measure_at(const struct dom_element *svg, int out_width, int out_height, const struct page_svg_paint *paint, struct img_bitmap *bitmap);
 
 /* Whether an inline svg's picture is transparent at every size (none of its children is drawn): 1, else 0. */
 int page_svg_draws_nothing(const struct dom_element *svg);
