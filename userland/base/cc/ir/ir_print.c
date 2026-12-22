@@ -1204,7 +1204,7 @@ print_agg_line(
 {
 	unsigned index;
 
-	/* The size and alignment, the flags, then the leaves as offset:type. */
+	/* The size and alignment, the flags, then the leaves as offset:type, a bit-field's as offset:type/bytes. */
 	zc_buf_puts(out, "agg A");
 	put_decimal(out, number);
 	zc_buf_puts(out, " size ");
@@ -1227,6 +1227,10 @@ print_agg_line(
 		put_decimal(out, agg->leaves[index].offset);
 		zc_buf_putc(out, ':');
 		zc_buf_puts(out, ir_type_name(agg->leaves[index].type));
+		if (agg->leaves[index].bit_bytes != 0) {
+			zc_buf_putc(out, '/');
+			put_decimal(out, agg->leaves[index].bit_bytes);
+		}
 	}
 
 	zc_buf_putc(out, '\n');

@@ -198,6 +198,21 @@ x64_classify_agg(
 	     leaf_number++) {
 		leaf = &agg->leaves[leaf_number];
 
+		/* A bit-field is INTEGER in the eightbytes its bits touch, wherever its unit lies (the psABI never sees it as a misaligned scalar). */
+		if (leaf->bit_bytes != 0) {
+			first_eightbyte = leaf->offset / 8;
+			last_eightbyte = (leaf->offset + leaf->bit_bytes - 1) / 8;
+			if (last_eightbyte >= eightbyte_count)
+				zc_internal_error(__FILE__, __LINE__, "leaf outside its aggregate");
+
+			for (index = first_eightbyte;
+			     index <= last_eightbyte;
+			     index++)
+				out->classes[index] = x64_merge_class(out->classes[index], X64_CLASS_INTEGER);
+
+			continue;
+		}
+
 		/* A leaf that is not at a multiple of its own alignment puts the whole aggregate in memory. */
 		natural = x64_natural_align(leaf->type);
 		if ((leaf->offset % natural) != 0) {

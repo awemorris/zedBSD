@@ -1502,6 +1502,43 @@ test_irgen_bitfield_bytes(void)
 }
 
 /*
+ * Checks the bit-fields of packed structs and unions on every target.
+ *
+ * A packed bit-field takes the next bit.  {unsigned a:3, b:7, c:22} holding
+ * 5, 100 and 3000000 is 5 | 100 << 3 | 3000000 << 10 = 0xb71b0325 in a little
+ * endian unit (bytes 25 03 1b b7) and 5 << 29 | 100 << 22 | 3000000 =
+ * 0xb92dc6c0 in a big endian one (bytes b9 2d c6 c0), the bytes GCC and
+ * clang give.  {int a:30, b:30} puts b in bytes 3 to 7, which only a unit of
+ * 8 bytes covers, wider than the type of b; holding 7 and -5 its bytes are
+ * 07 00 00 c0 fe ff ff 0f (little endian) and 00 00 00 1f ff ff ff b0.  A zero-width bit-field moves b
+ * to the next multiple of the alignment of int (4, 2 on m68k) and gives that
+ * alignment to the struct only on arm64.
+ */
+static void
+test_irgen_packed_bitfields(void)
+{
+	static const struct target_case cases[] = {
+		{"struct __attribute__((packed)) S { unsigned a:3; unsigned b:7; unsigned c:22; }; int main(void) { struct S s; unsigned char *p = (unsigned char *)&s; p[0] = p[1] = p[2] = p[3] = 0; s.a = 5; s.b = 100; s.c = 3000000; return p[1]; }", {3, 3, 3, 3, 45, 45, 45}},
+		{"struct __attribute__((packed)) S { unsigned a:3; unsigned b:7; unsigned c:22; }; int main(void) { struct S s; unsigned char *p = (unsigned char *)&s; p[0] = p[1] = p[2] = p[3] = 0; s.a = 5; s.b = 100; s.c = 3000000; return p[3]; }", {183, 183, 183, 183, 192, 192, 192}},
+		{"struct __attribute__((packed)) S { unsigned a:3; unsigned b:7; unsigned c:22; }; int main(void) { struct S s; s.a = 5; s.b = 100; s.c = 3000000; return s.a == 5 && s.b == 100 && s.c == 3000000 && sizeof(struct S) == 4 && __alignof__(struct S) == 1; }", {1, 1, 1, 1, 1, 1, 1}},
+		/* A static and an automatic initializer give the same bytes. */
+		{"struct __attribute__((packed)) S { unsigned a:3; unsigned b:7; unsigned c:22; }; static struct S g = {5, 100, 3000000}; int main(void) { unsigned char *p = (unsigned char *)&g; return p[0]; }", {37, 37, 37, 37, 185, 185, 185}},
+		{"struct __attribute__((packed)) S { unsigned a:3; unsigned b:7; unsigned c:22; }; int main(void) { struct S s = {5, 100, 3000000}; unsigned char *p = (unsigned char *)&s; return p[2]; }", {27, 27, 27, 27, 198, 198, 198}},
+		/* {char c; unsigned a:7, b:2; char d}: b crosses into byte 2 and the neighbors stay. */
+		{"struct __attribute__((packed)) S { char c; unsigned a:7; unsigned b:2; char d; }; int main(void) { struct S s; s.c = 0x55; s.d = 0x2a; s.a = 0x7f; s.b = 2; s.a = 0x41; return s.c == 0x55 && s.d == 0x2a && s.a == 0x41 && s.b == 2 && sizeof(struct S) == 4; }", {1, 1, 1, 1, 1, 1, 1}},
+		/* {int a:30, b:30}: 8 bytes; b keeps its sign through a unit wider than int. */
+		{"struct __attribute__((packed)) E { int a:30; int b:30; }; int main(void) { struct E e; e.a = 7; e.b = -5; return e.a == 7 && e.b == -5 && (e.b = 300000000) == 300000000 && e.a == 7 && sizeof(struct E) == 8; }", {1, 1, 1, 1, 1, 1, 1}},
+		{"struct __attribute__((packed)) E { int a:30; int b:30; }; static struct E g = {7, -5}; int main(void) { unsigned char *p = (unsigned char *)&g; return (p[3] >> 4) * 16 + (p[7] & 15); }", {207, 207, 207, 207, 16, 16, 16}},
+		/* A zero-width bit-field: 5 bytes, 8 on arm64, 3 on m68k. */
+		{"struct __attribute__((packed)) Z { unsigned a:3; int :0; unsigned b:3; }; int main(void) { return (int)sizeof(struct Z) * 10 + (int)__alignof__(struct Z); }", {51, 84, 51, 51, 51, 51, 31}},
+		/* A packed union {unsigned a:3; unsigned short b:9}: 2 bytes, alignment 1. */
+		{"union __attribute__((packed)) U { unsigned a:3; unsigned short b:9; }; int main(void) { union U u; u.b = 0x1ff; return (int)sizeof(union U) * 10 + (int)__alignof__(union U) + (u.a == 7) * 100; }", {121, 121, 121, 121, 121, 121, 121}}
+	};
+
+	run_target_cases(cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+/*
  * Checks bit-fields of types other than int: layout, reading and writing, the
  * sign of an enum, and the promotion, on every target.
  *
@@ -1592,6 +1629,7 @@ main(void)
 	test_irgen_target_rules();
 	test_irgen_bitfield_bytes();
 	test_irgen_bitfield_types();
+	test_irgen_packed_bitfields();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_irgen_expr");

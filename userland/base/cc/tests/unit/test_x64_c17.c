@@ -1079,9 +1079,9 @@ test_x64_fence(void)
 static void
 test_x64_classify_complex(void)
 {
-	static const struct ir_agg_leaf float_leaves[2] = { { 0, IR_F32 }, { 4, IR_F32 } };
-	static const struct ir_agg_leaf double_leaves[2] = { { 0, IR_F64 }, { 8, IR_F64 } };
-	static const struct ir_agg_leaf long_leaves[2] = { { 0, IR_F80 }, { 16, IR_F80 } };
+	static const struct ir_agg_leaf float_leaves[2] = { { 0, IR_F32, 0 }, { 4, IR_F32, 0 } };
+	static const struct ir_agg_leaf double_leaves[2] = { { 0, IR_F64, 0 }, { 8, IR_F64, 0 } };
+	static const struct ir_agg_leaf long_leaves[2] = { { 0, IR_F80, 0 }, { 16, IR_F80, 0 } };
 	static const struct ir_agg float_complex = { 8, 4, 2, float_leaves, IR_AGG_COMPLEX };
 	static const struct ir_agg double_complex = { 16, 8, 2, double_leaves, IR_AGG_COMPLEX };
 	static const struct ir_agg long_complex = { 32, 16, 2, long_leaves, IR_AGG_COMPLEX };
@@ -1182,9 +1182,9 @@ test_x64_complex_return_and_call(void)
 		"1: RET mask=12",
 		NULL
 	};
-	static const struct ir_agg_leaf float_leaves[2] = { { 0, IR_F32 }, { 4, IR_F32 } };
-	static const struct ir_agg_leaf double_leaves[2] = { { 0, IR_F64 }, { 8, IR_F64 } };
-	static const struct ir_agg_leaf long_leaves[2] = { { 0, IR_F80 }, { 16, IR_F80 } };
+	static const struct ir_agg_leaf float_leaves[2] = { { 0, IR_F32, 0 }, { 4, IR_F32, 0 } };
+	static const struct ir_agg_leaf double_leaves[2] = { { 0, IR_F64, 0 }, { 8, IR_F64, 0 } };
+	static const struct ir_agg_leaf long_leaves[2] = { { 0, IR_F80, 0 }, { 16, IR_F80, 0 } };
 	static const struct ir_agg float_complex = { 8, 4, 2, float_leaves, IR_AGG_COMPLEX };
 	static const struct ir_agg double_complex = { 16, 8, 2, double_leaves, IR_AGG_COMPLEX };
 	static const struct ir_agg long_complex = { 32, 16, 2, long_leaves, IR_AGG_COMPLEX };

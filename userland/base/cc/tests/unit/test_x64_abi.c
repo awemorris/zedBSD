@@ -212,19 +212,19 @@ static void
 test_agg_two_ints(void)
 {
 	static const struct ir_agg_leaf two_ints[] = {
-		{0, IR_I32}, {4, IR_I32}
+		{0, IR_I32, 0}, {4, IR_I32, 0}
 	};
 	static const struct ir_agg_leaf one_char[] = {
-		{0, IR_I8}
+		{0, IR_I8, 0}
 	};
 	static const struct ir_agg_leaf three_chars[] = {
-		{0, IR_I8}, {1, IR_I8}, {2, IR_I8}
+		{0, IR_I8, 0}, {1, IR_I8, 0}, {2, IR_I8, 0}
 	};
 	static const struct ir_agg_leaf short_float[] = {
-		{0, IR_I16}, {4, IR_F32}
+		{0, IR_I16, 0}, {4, IR_F32, 0}
 	};
 	static const struct ir_agg_leaf one_long[] = {
-		{0, IR_I64}
+		{0, IR_I64, 0}
 	};
 
 	/* {int; int} fills one eightbyte with two INTEGER leaves (rule a), so one INTEGER eightbyte. */
@@ -244,22 +244,22 @@ static void
 test_agg_int_float_same_eightbyte(void)
 {
 	static const struct ir_agg_leaf int_float[] = {
-		{0, IR_I32}, {4, IR_F32}
+		{0, IR_I32, 0}, {4, IR_F32, 0}
 	};
 	static const struct ir_agg_leaf float_int[] = {
-		{0, IR_F32}, {4, IR_I32}
+		{0, IR_F32, 0}, {4, IR_I32, 0}
 	};
 	static const struct ir_agg_leaf two_floats[] = {
-		{0, IR_F32}, {4, IR_F32}
+		{0, IR_F32, 0}, {4, IR_F32, 0}
 	};
 	static const struct ir_agg_leaf one_float[] = {
-		{0, IR_F32}
+		{0, IR_F32, 0}
 	};
 	static const struct ir_agg_leaf two_doubles[] = {
-		{0, IR_F64}, {8, IR_F64}
+		{0, IR_F64, 0}, {8, IR_F64, 0}
 	};
 	static const struct ir_agg_leaf double_float[] = {
-		{0, IR_F64}, {8, IR_F32}
+		{0, IR_F64, 0}, {8, IR_F32, 0}
 	};
 
 	/* INTEGER and SSE in the same eightbyte merge to INTEGER (rule d), in either order. */
@@ -280,13 +280,13 @@ static void
 test_agg_double_long(void)
 {
 	static const struct ir_agg_leaf double_long[] = {
-		{0, IR_F64}, {8, IR_I64}
+		{0, IR_F64, 0}, {8, IR_I64, 0}
 	};
 	static const struct ir_agg_leaf long_double[] = {
-		{0, IR_I64}, {8, IR_F64}
+		{0, IR_I64, 0}, {8, IR_F64, 0}
 	};
 	static const struct ir_agg_leaf char_double[] = {
-		{0, IR_I8}, {8, IR_F64}
+		{0, IR_I8, 0}, {8, IR_F64, 0}
 	};
 
 	/* The two eightbytes are classified separately: SSE then INTEGER, INTEGER then SSE. */
@@ -302,10 +302,10 @@ static void
 test_agg_three_floats(void)
 {
 	static const struct ir_agg_leaf three_floats[] = {
-		{0, IR_F32}, {4, IR_F32}, {8, IR_F32}
+		{0, IR_F32, 0}, {4, IR_F32, 0}, {8, IR_F32, 0}
 	};
 	static const struct ir_agg_leaf three_ints[] = {
-		{0, IR_I32}, {4, IR_I32}, {8, IR_I32}
+		{0, IR_I32, 0}, {4, IR_I32, 0}, {8, IR_I32, 0}
 	};
 	struct ir_agg agg;
 	enum ir_type types[1];
@@ -346,14 +346,15 @@ test_agg_char_array_20(void)
 {
 	struct ir_agg_leaf leaves[20];
 	static const struct ir_agg_leaf two_longs_and_char[] = {
-		{0, IR_I64}, {8, IR_I64}, {16, IR_I8}
+		{0, IR_I64, 0}, {8, IR_I64, 0}, {16, IR_I8, 0}
 	};
 	static const struct ir_agg_leaf long_double_int[] = {
-		{0, IR_F80}, {16, IR_I32}
+		{0, IR_F80, 0}, {16, IR_I32, 0}
 	};
 	unsigned index;
 
 	/* Twenty bytes are larger than two eightbytes, so the array is MEMORY with no eightbyte. */
+	memset(leaves, 0, sizeof(leaves));
 	for (index = 0; index < 20; index++) {
 		leaves[index].offset = index;
 		leaves[index].type = IR_I8;
@@ -375,10 +376,10 @@ static void
 test_agg_long_double(void)
 {
 	static const struct ir_agg_leaf long_double[] = {
-		{0, IR_F80}
+		{0, IR_F80, 0}
 	};
 	static const struct ir_agg_leaf two_long_doubles[] = {
-		{0, IR_F80}, {0, IR_F80}
+		{0, IR_F80, 0}, {0, IR_F80, 0}
 	};
 	struct ir_agg agg;
 	enum ir_type types[1];
@@ -419,31 +420,31 @@ static void
 test_agg_union_double_long(void)
 {
 	static const struct ir_agg_leaf double_long[] = {
-		{0, IR_F64}, {0, IR_I64}
+		{0, IR_F64, 0}, {0, IR_I64, 0}
 	};
 	static const struct ir_agg_leaf double_ld[] = {
-		{0, IR_F64}, {0, IR_F80}
+		{0, IR_F64, 0}, {0, IR_F80, 0}
 	};
 	static const struct ir_agg_leaf ld_long[] = {
-		{0, IR_F80}, {0, IR_I64}
+		{0, IR_F80, 0}, {0, IR_I64, 0}
 	};
 	static const struct ir_agg_leaf ld_double[] = {
-		{0, IR_F80}, {0, IR_F64}
+		{0, IR_F80, 0}, {0, IR_F64, 0}
 	};
 	static const struct ir_agg_leaf ld_long_double_struct[] = {
-		{0, IR_F80}, {0, IR_I64}, {8, IR_F64}
+		{0, IR_F80, 0}, {0, IR_I64, 0}, {8, IR_F64, 0}
 	};
 	static const struct ir_agg_leaf ld_double_long_struct[] = {
-		{0, IR_F80}, {0, IR_F64}, {8, IR_I64}
+		{0, IR_F80, 0}, {0, IR_F64, 0}, {8, IR_I64, 0}
 	};
 	static const struct ir_agg_leaf ld_double_long_longs[] = {
-		{0, IR_F80}, {0, IR_F64}, {0, IR_I64}, {8, IR_I64}
+		{0, IR_F80, 0}, {0, IR_F64, 0}, {0, IR_I64, 0}, {8, IR_I64, 0}
 	};
 	static const struct ir_agg_leaf ld_two_longs[] = {
-		{0, IR_F80}, {0, IR_I64}, {8, IR_I64}
+		{0, IR_F80, 0}, {0, IR_I64, 0}, {8, IR_I64, 0}
 	};
 	static const struct ir_agg_leaf ld_padding_long[] = {
-		{0, IR_F80}, {8, IR_I64}
+		{0, IR_F80, 0}, {8, IR_I64, 0}
 	};
 
 	/* Overlapping leaves are merged into one eightbyte: INTEGER wins over SSE (rule d). */
@@ -486,25 +487,25 @@ static void
 test_agg_packed_misaligned(void)
 {
 	static const struct ir_agg_leaf packed_char_int[] = {
-		{0, IR_I8}, {1, IR_I32}
+		{0, IR_I8, 0}, {1, IR_I32, 0}
 	};
 	static const struct ir_agg_leaf packed_char_short[] = {
-		{0, IR_I8}, {1, IR_I16}
+		{0, IR_I8, 0}, {1, IR_I16, 0}
 	};
 	static const struct ir_agg_leaf packed_int_double[] = {
-		{0, IR_I32}, {4, IR_F64}
+		{0, IR_I32, 0}, {4, IR_F64, 0}
 	};
 	static const struct ir_agg_leaf packed_short_int[] = {
-		{0, IR_I16}, {2, IR_I32}
+		{0, IR_I16, 0}, {2, IR_I32, 0}
 	};
 	static const struct ir_agg_leaf packed_short_float[] = {
-		{0, IR_I16}, {2, IR_F32}
+		{0, IR_I16, 0}, {2, IR_F32, 0}
 	};
 	static const struct ir_agg_leaf long_double_at_8[] = {
-		{8, IR_F80}
+		{8, IR_F80, 0}
 	};
 	static const struct ir_agg_leaf aligned_char_int[] = {
-		{0, IR_I8}, {4, IR_I32}
+		{0, IR_I8, 0}, {4, IR_I32, 0}
 	};
 
 	/* An int at offset 1 is an unaligned field, so the whole packed struct is MEMORY. */
@@ -525,18 +526,54 @@ test_agg_packed_misaligned(void)
 	classify_case("{char;int}", 8, 4, 2, aligned_char_int, 1, X64_CLASS_INTEGER, X64_CLASS_NO_CLASS, 0, 0);
 }
 
+/* Checks bit-fields: INTEGER in the eightbytes their bits touch, whatever the place of their unit. */
+static void
+test_agg_bitfield(void)
+{
+	static const struct ir_agg_leaf double_bits24[] = {
+		{0, IR_F64, 0}, {8, IR_I32, 3}
+	};
+	static const struct ir_agg_leaf double_long_bits40[] = {
+		{0, IR_F64, 0}, {8, IR_I64, 5}
+	};
+	static const struct ir_agg_leaf chars_bits16[] = {
+		{0, IR_I8, 0}, {1, IR_I8, 0}, {2, IR_I8, 0}, {3, IR_I8, 0}, {4, IR_I8, 0}, {5, IR_I8, 0}, {6, IR_I8, 0}, {7, IR_I32, 2}
+	};
+	static const struct ir_agg_leaf floats_bits8[] = {
+		{0, IR_F32, 0}, {4, IR_F32, 0}, {8, IR_I32, 1}
+	};
+	static const struct ir_agg_leaf float_bits24_double[] = {
+		{0, IR_F32, 0}, {4, IR_I32, 3}, {7, IR_F64, 0}
+	};
+
+	/* packed {double d; unsigned x:24;}: x touches bytes 8-10 only, though its unit of 4 starts at byte 7, so the double stays SSE (xmm0 and rdi). */
+	classify_case("packed{double;x:24}", 11, 1, 2, double_bits24, 2, X64_CLASS_SSE, X64_CLASS_INTEGER, 0, 0);
+
+	/* packed {double d; unsigned long long x:40;}: the unit of 8 starts at byte 5, the bits at byte 8. */
+	classify_case("packed{double;x:40}", 13, 1, 2, double_long_bits40, 2, X64_CLASS_SSE, X64_CLASS_INTEGER, 0, 0);
+
+	/* packed {char c[7]; unsigned x:16;}: x crosses from the first eightbyte into the second, INTEGER in both. */
+	classify_case("packed{char[7];x:16}", 9, 1, 8, chars_bits16, 2, X64_CLASS_INTEGER, X64_CLASS_INTEGER, 0, 0);
+
+	/* packed {float a, b; unsigned x:8;}: the two floats are SSE and x alone is INTEGER. */
+	classify_case("packed{float;float;x:8}", 9, 1, 3, floats_bits8, 2, X64_CLASS_SSE, X64_CLASS_INTEGER, 0, 0);
+
+	/* packed {float f; unsigned x:24; double d;}: a bit-field is never misaligned, but the double at byte 7 is, so the struct is MEMORY. */
+	classify_case("packed{float;x:24;double}", 15, 1, 3, float_bits24_double, 0, X64_CLASS_MEMORY, X64_CLASS_MEMORY, 1, 0);
+}
+
 /* Checks agg size 9 to 16. */
 static void
 test_agg_size_9_to_16(void)
 {
 	static const struct ir_agg_leaf long_char[] = {
-		{0, IR_I64}, {8, IR_I8}
+		{0, IR_I64, 0}, {8, IR_I8, 0}
 	};
 	static const struct ir_agg_leaf aligned_char[] = {
-		{0, IR_I8}
+		{0, IR_I8, 0}
 	};
 	static const struct ir_agg_leaf two_longs[] = {
-		{0, IR_I64}, {8, IR_I64}
+		{0, IR_I64, 0}, {8, IR_I64, 0}
 	};
 
 	/* {long; char} is 16 bytes with the char alone in the second eightbyte. */
@@ -633,10 +670,10 @@ static void
 test_layout_struct_all_or_nothing(void)
 {
 	static const struct ir_agg_leaf two_longs[] = {
-		{0, IR_I64}, {8, IR_I64}
+		{0, IR_I64, 0}, {8, IR_I64, 0}
 	};
 	static const struct ir_agg_leaf double_long[] = {
-		{0, IR_F64}, {8, IR_I64}
+		{0, IR_F64, 0}, {8, IR_I64, 0}
 	};
 	struct ir_agg two_longs_agg;
 	struct ir_agg double_long_agg;
@@ -751,19 +788,19 @@ static void
 test_layout_mixed_return(void)
 {
 	static const struct ir_agg_leaf double_long[] = {
-		{0, IR_F64}, {8, IR_I64}
+		{0, IR_F64, 0}, {8, IR_I64, 0}
 	};
 	static const struct ir_agg_leaf long_double[] = {
-		{0, IR_I64}, {8, IR_F64}
+		{0, IR_I64, 0}, {8, IR_F64, 0}
 	};
 	static const struct ir_agg_leaf two_doubles[] = {
-		{0, IR_F64}, {8, IR_F64}
+		{0, IR_F64, 0}, {8, IR_F64, 0}
 	};
 	static const struct ir_agg_leaf two_longs[] = {
-		{0, IR_I64}, {8, IR_I64}
+		{0, IR_I64, 0}, {8, IR_I64, 0}
 	};
 	static const struct ir_agg_leaf long_char[] = {
-		{0, IR_I64}, {8, IR_I8}
+		{0, IR_I64, 0}, {8, IR_I8, 0}
 	};
 	struct ir_agg agg;
 	struct zc_arena arena;
@@ -833,7 +870,7 @@ static void
 test_layout_long_double_arg_alignment(void)
 {
 	static const struct ir_agg_leaf long_double[] = {
-		{0, IR_F80}
+		{0, IR_F80, 0}
 	};
 	struct ir_agg agg;
 	enum ir_type types[9];
@@ -889,7 +926,7 @@ static void
 test_layout_stack_alignment(void)
 {
 	static const struct ir_agg_leaf long_double[] = {
-		{0, IR_F80}
+		{0, IR_F80, 0}
 	};
 	struct ir_agg ld_agg;
 	struct ir_agg memory_agg;
@@ -956,10 +993,10 @@ static void
 test_layout_counts(void)
 {
 	static const struct ir_agg_leaf double_long[] = {
-		{0, IR_F64}, {8, IR_I64}
+		{0, IR_F64, 0}, {8, IR_I64, 0}
 	};
 	static const struct ir_agg_leaf aligned_char[] = {
-		{0, IR_I8}
+		{0, IR_I8, 0}
 	};
 	struct ir_agg mixed;
 	struct ir_agg padded;
@@ -1128,9 +1165,9 @@ test_ms_aggregates(void)
 {
 	static const unsigned sizes[11] = { 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 24 };
 	static const int by_reference[11] = { 0, 0, 1, 0, 1, 1, 1, 0, 1, 1, 1 };
-	static const struct ir_agg_leaf one_double[] = { {0, IR_F64} };
-	static const struct ir_agg_leaf two_doubles[] = { {0, IR_F64}, {8, IR_F64} };
-	static const struct ir_agg_leaf bytes[] = { {0, IR_I8} };
+	static const struct ir_agg_leaf one_double[] = { {0, IR_F64, 0} };
+	static const struct ir_agg_leaf two_doubles[] = { {0, IR_F64, 0}, {8, IR_F64, 0} };
+	static const struct ir_agg_leaf bytes[] = { {0, IR_I8, 0} };
 	struct ir_agg agg[11];
 	enum ir_type types[1];
 	const struct ir_agg *aggs[1];
@@ -1190,7 +1227,7 @@ test_ms_aggregates(void)
 static void
 test_ms_aggregates_on_stack(void)
 {
-	static const struct ir_agg_leaf bytes[] = { {0, IR_I8} };
+	static const struct ir_agg_leaf bytes[] = { {0, IR_I8, 0} };
 	struct ir_agg small;
 	struct ir_agg large;
 	enum ir_type types[6];
@@ -1228,8 +1265,8 @@ test_ms_aggregates_on_stack(void)
 static void
 test_ms_results(void)
 {
-	static const struct ir_agg_leaf one_double[] = { {0, IR_F64} };
-	static const struct ir_agg_leaf bytes[] = { {0, IR_I8} };
+	static const struct ir_agg_leaf one_double[] = { {0, IR_F64, 0} };
+	static const struct ir_agg_leaf bytes[] = { {0, IR_I8, 0} };
 	static const unsigned sizes[6] = { 1, 2, 4, 8, 16, 24 };
 	static const int hidden[6] = { 0, 0, 0, 0, 1, 1 };
 	enum ir_type types[4];
@@ -1367,6 +1404,7 @@ main(void)
 	test_agg_long_double();
 	test_agg_union_double_long();
 	test_agg_packed_misaligned();
+	test_agg_bitfield();
 	test_agg_size_9_to_16();
 	test_layout_seven_ints();
 	test_layout_nine_doubles();

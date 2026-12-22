@@ -40,67 +40,79 @@
  */
 
 /* struct { double a; } */
-static const struct ir_agg_leaf leaves_one_double[] = { {0, IR_F64} };
+static const struct ir_agg_leaf leaves_one_double[] = { {0, IR_F64, 0} };
 
 /* struct { float a; } */
-static const struct ir_agg_leaf leaves_one_float[] = { {0, IR_F32} };
+static const struct ir_agg_leaf leaves_one_float[] = { {0, IR_F32, 0} };
 
 /* struct { float a, b; } */
-static const struct ir_agg_leaf leaves_two_floats[] = { {0, IR_F32}, {4, IR_F32} };
+static const struct ir_agg_leaf leaves_two_floats[] = { {0, IR_F32, 0}, {4, IR_F32, 0} };
 
-/* struct { float a; int b; }, also struct { float a; unsigned b : 3; } whose bit-field is one integer leaf */
-static const struct ir_agg_leaf leaves_float_int[] = { {0, IR_F32}, {4, IR_I32} };
+/* struct { float a; int b; } */
+static const struct ir_agg_leaf leaves_float_int[] = { {0, IR_F32, 0}, {4, IR_I32, 0} };
 
 /* struct { int a; double b; } */
-static const struct ir_agg_leaf leaves_int_double[] = { {0, IR_I32}, {8, IR_F64} };
+static const struct ir_agg_leaf leaves_int_double[] = { {0, IR_I32, 0}, {8, IR_F64, 0} };
 
 /* struct { double a; long b; } */
-static const struct ir_agg_leaf leaves_double_long[] = { {0, IR_F64}, {8, IR_I64} };
+static const struct ir_agg_leaf leaves_double_long[] = { {0, IR_F64, 0}, {8, IR_I64, 0} };
 
 /* struct { long a; double b; } */
-static const struct ir_agg_leaf leaves_long_double[] = { {0, IR_I64}, {8, IR_F64} };
+static const struct ir_agg_leaf leaves_long_double[] = { {0, IR_I64, 0}, {8, IR_F64, 0} };
 
 /* struct { double a, b; } */
-static const struct ir_agg_leaf leaves_two_doubles[] = { {0, IR_F64}, {8, IR_F64} };
+static const struct ir_agg_leaf leaves_two_doubles[] = { {0, IR_F64, 0}, {8, IR_F64, 0} };
 
 /* struct { double a; float b; } */
-static const struct ir_agg_leaf leaves_double_float[] = { {0, IR_F64}, {8, IR_F32} };
+static const struct ir_agg_leaf leaves_double_float[] = { {0, IR_F64, 0}, {8, IR_F32, 0} };
 
 /* struct { float a; float b __attribute__((aligned(8))); }: a gap between the two leaves */
-static const struct ir_agg_leaf leaves_float_gap_float[] = { {0, IR_F32}, {8, IR_F32} };
+static const struct ir_agg_leaf leaves_float_gap_float[] = { {0, IR_F32, 0}, {8, IR_F32, 0} };
 
 /* struct { double a; double b __attribute__((aligned(32))); } */
-static const struct ir_agg_leaf leaves_double_far_double[] = { {0, IR_F64}, {32, IR_F64} };
+static const struct ir_agg_leaf leaves_double_far_double[] = { {0, IR_F64, 0}, {32, IR_F64, 0} };
 
 /* A malformed layout whose two leaves are not in offset order. */
-static const struct ir_agg_leaf leaves_unordered[] = { {8, IR_F64}, {0, IR_I64} };
+static const struct ir_agg_leaf leaves_unordered[] = { {8, IR_F64, 0}, {0, IR_I64, 0} };
 
 /* struct { float a, b, c; } */
-static const struct ir_agg_leaf leaves_three_floats[] = { {0, IR_F32}, {4, IR_F32}, {8, IR_F32} };
+static const struct ir_agg_leaf leaves_three_floats[] = { {0, IR_F32, 0}, {4, IR_F32, 0}, {8, IR_F32, 0} };
 
 /* struct { int a, b; } */
-static const struct ir_agg_leaf leaves_two_ints[] = { {0, IR_I32}, {4, IR_I32} };
+static const struct ir_agg_leaf leaves_two_ints[] = { {0, IR_I32, 0}, {4, IR_I32, 0} };
 
 /* struct { int a, b, c; } */
-static const struct ir_agg_leaf leaves_three_ints[] = { {0, IR_I32}, {4, IR_I32}, {8, IR_I32} };
+static const struct ir_agg_leaf leaves_three_ints[] = { {0, IR_I32, 0}, {4, IR_I32, 0}, {8, IR_I32, 0} };
 
 /* struct { long a; } */
-static const struct ir_agg_leaf leaves_one_long[] = { {0, IR_I64} };
+static const struct ir_agg_leaf leaves_one_long[] = { {0, IR_I64, 0} };
 
 /* struct { long a, b; } */
-static const struct ir_agg_leaf leaves_two_longs[] = { {0, IR_I64}, {8, IR_I64} };
+static const struct ir_agg_leaf leaves_two_longs[] = { {0, IR_I64, 0}, {8, IR_I64, 0} };
 
 /* struct { char a; } */
-static const struct ir_agg_leaf leaves_one_char[] = { {0, IR_I8} };
+static const struct ir_agg_leaf leaves_one_char[] = { {0, IR_I8, 0} };
 
 /* struct { long double a; } */
-static const struct ir_agg_leaf leaves_one_long_double[] = { {0, IR_F128} };
+static const struct ir_agg_leaf leaves_one_long_double[] = { {0, IR_F128, 0} };
+
+/* struct __attribute__((packed)) { float a; unsigned b : 24; }: b is one leaf of its declared type over the 3 bytes of its bits */
+static const struct ir_agg_leaf leaves_packed_float_bits24[] = { {0, IR_F32, 0}, {4, IR_I32, 3} };
+
+/* struct __attribute__((packed)) { unsigned a : 8; float b; }: the declared type of a reaches into b */
+static const struct ir_agg_leaf leaves_packed_bits8_float[] = { {0, IR_I32, 1}, {1, IR_F32, 0} };
+
+/* struct { float a; unsigned long long b : 24; }: b's bits start at byte 4, inside its unit of 8 at byte 0 */
+static const struct ir_agg_leaf leaves_float_long_bits24[] = { {0, IR_F32, 0}, {4, IR_I64, 3} };
+
+/* struct { float a; unsigned b : 4, c : 4; }: two bit-fields in one byte are two integer members */
+static const struct ir_agg_leaf leaves_float_two_bitfields[] = { {0, IR_F32, 0}, {4, IR_I32, 1}, {4, IR_I32, 1} };
 
 /* union { float a; int b; } */
-static const struct ir_agg_leaf leaves_union_float_int[] = { {0, IR_F32}, {0, IR_I32} };
+static const struct ir_agg_leaf leaves_union_float_int[] = { {0, IR_F32, 0}, {0, IR_I32, 0} };
 
 /* union { float a; } */
-static const struct ir_agg_leaf leaves_union_float[] = { {0, IR_F32} };
+static const struct ir_agg_leaf leaves_union_float[] = { {0, IR_F32, 0} };
 
 /*
  * The layouts of the aggregates: size, alignment, leaf count, leaves, flags.
@@ -132,6 +144,10 @@ static const struct ir_agg agg_two_longs_aligned16 = { 16, 16, 2, leaves_two_lon
 static const struct ir_agg agg_two_longs_aligned32 = { 16, 32, 2, leaves_two_longs, 0 };
 static const struct ir_agg agg_one_char = { 1, 1, 1, leaves_one_char, 0 };
 static const struct ir_agg agg_one_long_double = { 16, 16, 1, leaves_one_long_double, 0 };
+static const struct ir_agg agg_packed_float_bits24 = { 7, 1, 2, leaves_packed_float_bits24, 0 };
+static const struct ir_agg agg_packed_bits8_float = { 5, 1, 2, leaves_packed_bits8_float, 0 };
+static const struct ir_agg agg_float_long_bits24 = { 8, 8, 2, leaves_float_long_bits24, 0 };
+static const struct ir_agg agg_float_two_bitfields = { 8, 4, 3, leaves_float_two_bitfields, 0 };
 static const struct ir_agg agg_union_float_int = { 4, 4, 2, leaves_union_float_int, IR_AGG_UNION };
 static const struct ir_agg agg_union_float = { 4, 4, 1, leaves_union_float, IR_AGG_UNION };
 static const struct ir_agg agg_overlap_without_flag = { 4, 4, 2, leaves_union_float_int, 0 };
@@ -545,6 +561,51 @@ test_rv_flatten_float_int(void)
 	expect_reg_part(__LINE__, &layout.args[1], 1, FA(1), 8, 8, 1, IR_F64);
 	expect_counts(__LINE__, &layout, 2, 2, 0);
 
+	zc_arena_free(&arena);
+}
+
+/* Checks that a bit-field flattens as one integer member of its declared type, carrying only the bytes of its bits. */
+static void
+test_rv_flatten_bitfield(void)
+{
+	struct zc_arena arena;
+	struct rv_call_layout layout;
+	struct rv_part parts[2];
+	enum ir_type types[1];
+	const struct ir_agg *aggs[1];
+	unsigned count;
+	int flat;
+
+	/* packed {float a; unsigned b:24;} (7 bytes): fa0 and a0, the integer part the 3 bytes 4-6, not past the struct. */
+	zc_arena_init(&arena, 4096);
+	types[0] = IR_BLK;
+	aggs[0] = &agg_packed_float_bits24;
+	rv_layout_call(1, types, aggs, NULL, IR_VOID, NULL, &arena, &layout);
+	expect_loc(__LINE__, &layout.args[0], 2, 0, 0);
+	expect_reg_part(__LINE__, &layout.args[0], 0, FA(0), 0, 4, 1, IR_F32);
+	expect_reg_part(__LINE__, &layout.args[0], 1, A(0), 4, 3, 0, IR_I32);
+	expect_counts(__LINE__, &layout, 1, 1, 0);
+
+	/* packed {unsigned a:8; float b;}: a0 carries byte 0 alone, so it neither reads nor writes the float's bytes. */
+	flat = rv_flatten_agg(&agg_packed_bits8_float, parts, &count);
+	expect_u64(__LINE__, "flatten bits8 float", (uint64_t)flat, 1);
+	expect_u64(__LINE__, "bits8 float count", count, 2);
+	expect_u64(__LINE__, "bits8 part 0 is_float", (uint64_t)parts[0].is_float, 0);
+	expect_u64(__LINE__, "bits8 part 0 offset", parts[0].value_offset, 0);
+	expect_u64(__LINE__, "bits8 part 0 size", parts[0].size, 1);
+	expect_u64(__LINE__, "bits8 part 1 is_float", (uint64_t)parts[1].is_float, 1);
+	expect_u64(__LINE__, "bits8 part 1 offset", parts[1].value_offset, 1);
+
+	/* {float a; unsigned long long b:24;}: the member is at byte 4, so it does not overlap the float and the struct flattens. */
+	flat = rv_flatten_agg(&agg_float_long_bits24, parts, &count);
+	expect_u64(__LINE__, "flatten long bits24", (uint64_t)flat, 1);
+	expect_u64(__LINE__, "long bits24 part 1 offset", parts[1].value_offset, 4);
+	expect_u64(__LINE__, "long bits24 part 1 size", parts[1].size, 3);
+	expect_u64(__LINE__, "long bits24 part 1 type", (uint64_t)parts[1].type, (uint64_t)IR_I64);
+
+	/* {float a; unsigned b:4, c:4;}: three members, not flattened. */
+	flat = rv_flatten_agg(&agg_float_two_bitfields, parts, &count);
+	expect_u64(__LINE__, "two bit-fields", (uint64_t)flat, 0);
 	zc_arena_free(&arena);
 }
 
@@ -1231,6 +1292,7 @@ main(void)
 	test_rv_flatten_one_double();
 	test_rv_flatten_two_floats();
 	test_rv_flatten_float_int();
+	test_rv_flatten_bitfield();
 	test_rv_flatten_no_fpr_left();
 	test_rv_flatten_union_not();
 	test_rv_flatten_three_floats();

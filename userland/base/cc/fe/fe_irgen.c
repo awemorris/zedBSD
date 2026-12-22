@@ -96,6 +96,7 @@ static int gen_member(struct fe_irgen *gen, const struct fe_expr *expr, struct f
 static int gen_call(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
 static int list_address(struct fe_irgen *gen, const struct fe_expr *list, struct ir_operand *address);
 static int gen_va(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static struct ir_operand convert_unit(struct fe_irgen *gen, enum ir_type to, enum ir_type from, int is_signed, struct ir_operand operand);
 static ir_vreg bitfield_read(struct fe_irgen *gen, const struct fe_value *field);
 static ir_vreg bitfield_write(struct fe_irgen *gen, const struct fe_value *field, struct ir_operand value);
 static int gen_expression_statement(struct fe_irgen *gen, const struct fe_expr *expr);
@@ -3534,6 +3535,29 @@ gen_va(
 	return 0;
 }
 
+/* Converts between a bit-field's unit and the type of its value: narrows a wider value, else widens with the sign the field asks for. */
+static struct ir_operand
+convert_unit(
+	struct fe_irgen *gen,
+	enum ir_type to,
+	enum ir_type from,
+	int is_signed,
+	struct ir_operand operand)
+{
+	enum ir_op op;
+
+	/* The field's bits fit in either type, so a narrowing keeps them. */
+	op = IR_TRUNC;
+	if (ir_type_size(to) > ir_type_size(from)) {
+		op = IR_ZEXT;
+		if (is_signed != 0)
+			op = IR_SEXT;
+	}
+
+	/* Succeeded: the converted value. */
+	return emit_convert(gen, op, to, from, operand);
+}
+
 /* Reads the bits of a bit-field out of the unit that holds them. */
 static ir_vreg
 bitfield_read(
@@ -3568,14 +3592,9 @@ bitfield_read(
 		shifted = emit_binary(gen, op, field->type, shifted, immediate(field->type, right_count));
 	}
 
-	/* A unit cut down to the bytes the field covers is widened to the type of the value. */
-	if (field->bit_type != field->type) {
-		op = IR_ZEXT;
-		if (field->bit_signed != 0)
-			op = IR_SEXT;
-
-		shifted = emit_convert(gen, op, field->bit_type, field->type, shifted);
-	}
+	/* A unit cut down to the bytes the field covers is widened to the type of the value, and a packed field's unit wider than its type is narrowed. */
+	if (field->bit_type != field->type)
+		shifted = convert_unit(gen, field->bit_type, field->type, field->bit_signed, shifted);
 
 	/* Succeeded: the register that holds the field's value. */
 	if (shifted.kind == IR_OPD_VREG)
@@ -3606,12 +3625,12 @@ bitfield_write(
 
 	unit_bits = ir_type_size(field->type) * 8;
 
-	/* A value wider than a unit cut down to the bytes the field covers loses its high bits. */
+	/* A value wider than a unit cut down to the bytes the field covers loses its high bits; one narrower than a packed field's unit is widened. */
 	if (field->bit_type != field->type) {
 		if (value.kind == IR_OPD_IMM)
 			value = immediate(field->type, value.u.imm);
 		else
-			value = emit_convert(gen, IR_TRUNC, field->type, field->bit_type, value);
+			value = convert_unit(gen, field->type, field->bit_type, field->bit_signed, value);
 	}
 
 	/* The mask covers the field's bits within the unit. */
@@ -3652,14 +3671,9 @@ bitfield_write(
 		held = ir_opd_vreg(loaded);
 	}
 
-	/* The value of a unit cut down to the bytes the field covers is widened to the type of the value. */
-	if (field->bit_type != field->type) {
-		op = IR_ZEXT;
-		if (field->bit_signed != 0)
-			op = IR_SEXT;
-
-		held = emit_convert(gen, op, field->bit_type, field->type, held);
-	}
+	/* The value of a unit cut down to the bytes the field covers is widened to the type of the value, or narrowed from a packed field's wider unit. */
+	if (field->bit_type != field->type)
+		held = convert_unit(gen, field->bit_type, field->type, field->bit_signed, held);
 
 	/* Succeeded: the register that holds the field's value. */
 	return held.u.vreg;

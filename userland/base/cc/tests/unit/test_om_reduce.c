@@ -363,6 +363,7 @@ make_spec(
 		return;
 
 	/* A complex number is two parts in memory, the imaginary part after the real one. */
+	memset(leaves, 0, sizeof(leaves));
 	leaves[0].offset = 0;
 	leaves[0].type = desc->ir;
 	leaves[1].offset = part_size;
@@ -1118,6 +1119,7 @@ child_aborts(
 		fixture_open(&f, &zc_target_x86_64);
 		memset(&type, 0, sizeof(type));
 		type.ir = IR_I32;
+		memset(leaves, 0, sizeof(leaves));
 		leaves[0].offset = 0;
 		leaves[0].type = IR_F64;
 		leaves[1].offset = 8;

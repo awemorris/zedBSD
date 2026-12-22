@@ -91,7 +91,7 @@ static void place_window_bitfield(struct fe_member *member, uint64_t *bit_cursor
 static int bitfield_uses_window(struct fe_ctx *ctx, const struct fe_member *member);
 static void choose_window_units(struct fe_ctx *ctx, const struct fe_record *record, struct fe_member *members, unsigned count);
 static unsigned covering_unit(uint64_t span);
-static int place_union_bitfield(struct fe_ctx *ctx, struct fe_member *member);
+static int place_union_bitfield(struct fe_ctx *ctx, struct fe_member *member, int packed);
 static int member_has_const(const struct fe_type *type);
 static void agg_collect(struct fe_ctx *ctx, const struct fe_type *type, uint64_t base, struct zc_vec *leaves);
 static void agg_sort(struct zc_vec *leaves);
@@ -115,7 +115,8 @@ static int param_survives(const struct fe_type *type);
 static enum ir_type int_ir_type(unsigned size);
 static enum ir_type long_double_ir_type(struct fe_ctx *ctx);
 static int type_contains_union(const struct fe_type *type);
-static void leaf_add(struct zc_vec *leaves, uint64_t offset, enum ir_type type, int skip_duplicate);
+static void leaf_add(struct zc_vec *leaves, uint64_t offset, enum ir_type type);
+static void bitfield_leaf_add(struct fe_ctx *ctx, const struct fe_member *member, uint64_t base, struct zc_vec *leaves);
 static void print_qualifiers(unsigned quals, struct zc_buf *out);
 static const char *basic_name(enum fe_type_kind kind);
 static int has_named_member(const struct fe_member *members, unsigned count);
@@ -2282,6 +2283,7 @@ layout_union(
 	uint64_t size;
 	unsigned align;
 	unsigned index;
+	int affects_align;
 	int status;
 
 	/* Every member starts at the start of the union. */
@@ -2299,15 +2301,17 @@ layout_union(
 
 		size = 0;
 		if (member->is_bitfield != 0) {
-			if (record->packed != 0) {
-				zc_error(ctx->diag, &member->loc, "a bit-field in a packed union is not supported");
-				continue;
-			}
-
-			/* A bit-field counts the bytes of its bits; only a named one sets the alignment, except on arm64, where the container type counts without exception for an unnamed bit-field ([AAPCS64] "Bit-fields"). */
+			/* A bit-field counts the bytes of its bits; only a named one sets the alignment, except on arm64, where the container type counts without exception for an unnamed bit-field ([AAPCS64] "Bit-fields"); in a packed union only a zero-width one on arm64 does. */
 			size = (member->bit_width + 7) / 8;
-			place_union_bitfield(ctx, member);
-			if (member->name != NULL || ctx->target->arch == ZC_ARCH_ARM64) {
+			place_union_bitfield(ctx, member, record->packed);
+			affects_align = 0;
+			if (member->name != NULL || ctx->target->arch == ZC_ARCH_ARM64)
+				affects_align = 1;
+
+			if (record->packed != 0 && member->bit_width != 0)
+				affects_align = 0;
+
+			if (affects_align != 0) {
 				align = fe_type_align(ctx, member->type);
 				if (align > record->align)
 					record->align = align;
@@ -2380,6 +2384,14 @@ layout_union(
  * [ELFV2] 2.1.2.3).  The position kept in the member counts from the least
  * significant bit of the unit's value in both, so the code that reads and
  * writes a field needs one set of shifts.
+ *
+ * In a packed struct a bit-field takes the next bit, whatever its type, and
+ * a named or unnamed one gives the struct no alignment (GCC's
+ * update_alignment_for_field limits a packed field to one byte).  A
+ * zero-width bit-field is not packed: it still moves the next member to the
+ * next multiple of its type's alignment, and gives that alignment to the
+ * struct where an unnamed bit-field does so (arm64).  The unit that is read
+ * and written is chosen by choose_window_units, as for a window.
  */
 static int
 place_bitfield(
@@ -2398,12 +2410,6 @@ place_bitfield(
 	int affects_align;
 	int uses_window;
 	int status;
-
-	/* A packed struct's bit-fields would need the byte-granular layout, which is not supported. */
-	if (packed != 0) {
-		zc_error(ctx->diag, &member->loc, "a bit-field in a packed struct is not supported");
-		return -1;
-	}
 
 	/* The storage unit has the size of the declared type. */
 	status = type_size_status(ctx, member->type, &unit_bytes);
@@ -2427,6 +2433,9 @@ place_bitfield(
 	if (ctx->target->arch == ZC_ARCH_ARM64)
 		affects_align = 1;
 
+	if (packed != 0 && width != 0)
+		affects_align = 0;
+
 	/* A zero width moves the next member to the next boundary of the type's alignment and takes no bits. */
 	if (width == 0) {
 		*bit_cursor = round_up(*bit_cursor, (uint64_t)align * 8);
@@ -2437,6 +2446,17 @@ place_bitfield(
 			*record_align = align;
 
 		/* Succeeded: the boundary is passed. */
+		return 0;
+	}
+
+	/* A packed field starts at the next bit; its unit is chosen with the size of the struct. */
+	if (packed != 0) {
+		member->offset = *bit_cursor / 8;
+		member->bit_offset = (unsigned)(*bit_cursor % 8);
+		member->bit_unit = 1;
+		*bit_cursor = *bit_cursor + width;
+
+		/* Succeeded: the bit-field is placed. */
 		return 0;
 	}
 
@@ -2544,15 +2564,17 @@ place_window_bitfield(
 }
 
 /*
- * Picks the unit that reads and writes each windowed bit-field, once the
- * size of the record is known.
+ * Picks the unit that reads and writes each windowed bit-field, and each
+ * bit-field of a packed record, once the size of the record is known.
  *
  * The bytes the field touches decide the unit: the smallest of 1, 2, 4 and 8
  * bytes that covers them, set to end at the field's last byte when the
  * record has the bytes before it, or else to start at the record.  A unit
  * that would end beyond the record is an error (an m68k bit-field of more
- * than 32 bits at the start of a record of less than 8 bytes).  An unnamed
- * field is never read or written and keeps no unit.
+ * than 32 bits at the start of a record of less than 8 bytes, or a packed
+ * bit-field of 24 bits that fills a record of 3 bytes), and so is a field
+ * that touches 9 bytes, which only a packed record has.  An unnamed field is
+ * never read or written and keeps no unit.
  */
 static void
 choose_window_units(
@@ -2577,7 +2599,7 @@ choose_window_units(
 			continue;
 
 		uses_window = bitfield_uses_window(ctx, member);
-		if (uses_window == 0)
+		if (uses_window == 0 && record->packed == 0)
 			continue;
 
 		/* The unit that covers the field's bytes. */
@@ -2596,8 +2618,12 @@ choose_window_units(
 				start = 0;
 		}
 
-		if (start + unit > record->size) {
-			zc_error(ctx->diag, &member->loc, "bit-field '%s' spans %u bytes, which this target does not support", member_label(member), (unsigned)span);
+		if (span > unit || start + unit > record->size) {
+			if (record->packed != 0)
+				zc_error(ctx->diag, &member->loc, "bit-field '%s' of a packed record spans %u bytes, which no access of 1, 2, 4 or 8 bytes within the record covers", member_label(member), (unsigned)span);
+			else
+				zc_error(ctx->diag, &member->loc, "bit-field '%s' spans %u bytes, which this target does not support", member_label(member), (unsigned)span);
+
 			continue;
 		}
 
@@ -2637,12 +2663,14 @@ covering_unit(
  *
  * A bit-field in a union starts at the unit's first bit (the least
  * significant on a little endian target, the most significant on a big
- * endian one).  Returns 0, or -1 after a diagnostic.
+ * endian one).  The unit of a windowed type or of a packed union is chosen
+ * by choose_window_units.  Returns 0, or -1 after a diagnostic.
  */
 static int
 place_union_bitfield(
 	struct fe_ctx *ctx,
-	struct fe_member *member)
+	struct fe_member *member,
+	int packed)
 {
 	uint64_t unit_bytes;
 	unsigned unit;
@@ -2661,9 +2689,9 @@ place_union_bitfield(
 		return -1;
 	}
 
-	/* A windowed type gets its unit from choose_window_units, which knows the size of the union. */
+	/* A windowed type or a packed union gets the unit from choose_window_units, which knows the size of the union. */
 	uses_window = bitfield_uses_window(ctx, member);
-	if (uses_window != 0 && member->bit_width != 0) {
+	if ((uses_window != 0 || packed != 0) && member->bit_width != 0) {
 		member->bit_unit = 1;
 		return 0;
 	}
@@ -2756,12 +2784,11 @@ agg_collect(
 				continue;
 			}
 
-			/* A bit-field is the unit that holds it, once; unnamed and zero-width ones hold no data. */
+			/* Each named bit-field is one leaf over the bytes of its bits; unnamed and zero-width ones hold no data. */
 			if (member->name == NULL || member->bit_width == 0)
 				continue;
 
-			scalar_type = int_ir_type(member->bit_unit);
-			leaf_add(leaves, base + member->offset, scalar_type, 1);
+			bitfield_leaf_add(ctx, member, base, leaves);
 		}
 
 		return;
@@ -2778,8 +2805,8 @@ agg_collect(
 			part_type = long_double_ir_type(ctx);
 
 		part_size = basic_size(ctx, type->kind) / 2;
-		leaf_add(leaves, base, part_type, 0);
-		leaf_add(leaves, base + part_size, part_type, 0);
+		leaf_add(leaves, base, part_type);
+		leaf_add(leaves, base + part_size, part_type);
 		return;
 
 	default:
@@ -2788,7 +2815,7 @@ agg_collect(
 
 	/* Every other type is one scalar. */
 	scalar_type = fe_type_ir(ctx, type);
-	leaf_add(leaves, base, scalar_type, 0);
+	leaf_add(leaves, base, scalar_type);
 }
 
 /* Stable insertion sort by offset. */
@@ -3667,31 +3694,69 @@ type_contains_union(
 	return 0;
 }
 
-/* Appends a leaf, or skips it when skip_duplicate is set and the same leaf is there already. */
+/* Appends the leaf of a scalar that is not a bit-field. */
 static void
 leaf_add(
 	struct zc_vec *leaves,
 	uint64_t offset,
-	enum ir_type type,
-	int skip_duplicate)
+	enum ir_type type)
 {
-	struct ir_agg_leaf *items;
 	struct ir_agg_leaf *leaf;
-	size_t index;
 
-	/* Bit-fields of one unit give the same leaf many times. */
-	if (skip_duplicate != 0) {
-		items = leaves->items;
-		for (index = 0; index < leaves->count; index++) {
-			if (items[index].offset == offset && items[index].type == type)
-				return;
-		}
-	}
-
-	/* Records the leaf. */
+	/* Records the leaf; the vector gives it zeroed, so bit_bytes is 0. */
 	leaf = zc_vec_push(leaves);
 	leaf->offset = offset;
 	leaf->type = type;
+}
+
+/*
+ * Appends the leaf of a named bit-field of a record at base: its declared
+ * integer type at the first byte that holds one of its bits, and the bytes
+ * up to the last such byte.
+ *
+ * The calling conventions classify a bit-field by the bytes its bits touch,
+ * not by the unit that is read and written, which may begin in a byte of
+ * another member: x86_64 puts INTEGER only in the eightbytes of those bytes,
+ * and the riscv64 floating-point flattening counts each bit-field as one
+ * integer member of its declared type at the byte of its first bit.
+ *
+ * Values referenced: [X64] 3.2.3 "Parameter Passing" (a bit-field is of
+ * class INTEGER in the eightbytes it occupies); [RVPSABI] "Hardware
+ * Floating-point Calling Convention" (a bit-field is an integer member of
+ * its declared type; one wider than XLEN, 64 bits, counts as XLEN).
+ */
+static void
+bitfield_leaf_add(
+	struct fe_ctx *ctx,
+	const struct fe_member *member,
+	uint64_t base,
+	struct zc_vec *leaves)
+{
+	struct ir_agg_leaf *leaf;
+	uint64_t declared_size;
+	unsigned first_bit;
+	unsigned last_bit;
+	enum ir_type type;
+	int status;
+
+	/* The bits in memory order from the start of the unit: a big endian target counts bit_offset from the unit's least significant end, which is its last byte. */
+	first_bit = member->bit_offset;
+	if (ctx->target->big_endian != 0)
+		first_bit = member->bit_unit * 8 - member->bit_offset - member->bit_width;
+
+	last_bit = first_bit + member->bit_width - 1;
+
+	/* The declared type gives the integer type; one wider than 8 bytes (a long _BitInt) is taken as 8, which holds any unit. */
+	type = IR_I64;
+	status = type_size_status(ctx, member->type, &declared_size);
+	if (status == SIZE_OK && (declared_size == 1 || declared_size == 2 || declared_size == 4 || declared_size == 8))
+		type = int_ir_type((unsigned)declared_size);
+
+	/* Records the leaf over the bytes of the bits. */
+	leaf = zc_vec_push(leaves);
+	leaf->offset = base + member->offset + first_bit / 8;
+	leaf->type = type;
+	leaf->bit_bytes = last_bit / 8 - first_bit / 8 + 1;
 }
 
 /* Writes the qualifier words of a type, each followed by a space. */

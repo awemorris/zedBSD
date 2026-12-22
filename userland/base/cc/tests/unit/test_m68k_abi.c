@@ -64,22 +64,22 @@ struct result_case {
 
 /* A float at offset 0, a double at offset 0, and two floats at offsets 0 and 4. */
 static const struct ir_agg_leaf leaf_float[1] = {
-	{0, IR_F32}
+	{0, IR_F32, 0}
 };
 static const struct ir_agg_leaf leaf_double[1] = {
-	{0, IR_F64}
+	{0, IR_F64, 0}
 };
 static const struct ir_agg_leaf leaf_two_floats[2] = {
-	{0, IR_F32}, {4, IR_F32}
+	{0, IR_F32, 0}, {4, IR_F32, 0}
 };
 static const struct ir_agg_leaf leaf_float_char[2] = {
-	{0, IR_F32}, {4, IR_I8}
+	{0, IR_F32, 0}, {4, IR_I8, 0}
 };
 static const struct ir_agg_leaf leaf_int[1] = {
-	{0, IR_I32}
+	{0, IR_I32, 0}
 };
 static const struct ir_agg_leaf leaf_float_late[1] = {
-	{4, IR_F32}
+	{4, IR_F32, 0}
 };
 
 /* Prints the case a failed check belongs to, since a check in a helper names the helper's line. */

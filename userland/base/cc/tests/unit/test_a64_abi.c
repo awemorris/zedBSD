@@ -38,73 +38,73 @@
  */
 
 /* struct { double a, b; } */
-static const struct ir_agg_leaf leaves_two_doubles[] = { {0, IR_F64}, {8, IR_F64} };
+static const struct ir_agg_leaf leaves_two_doubles[] = { {0, IR_F64, 0}, {8, IR_F64, 0} };
 
 /* struct { double a, b, c; } */
-static const struct ir_agg_leaf leaves_three_doubles[] = { {0, IR_F64}, {8, IR_F64}, {16, IR_F64} };
+static const struct ir_agg_leaf leaves_three_doubles[] = { {0, IR_F64, 0}, {8, IR_F64, 0}, {16, IR_F64, 0} };
 
 /* struct { double a, b, c, d; } */
-static const struct ir_agg_leaf leaves_four_doubles[] = { {0, IR_F64}, {8, IR_F64}, {16, IR_F64}, {24, IR_F64} };
+static const struct ir_agg_leaf leaves_four_doubles[] = { {0, IR_F64, 0}, {8, IR_F64, 0}, {16, IR_F64, 0}, {24, IR_F64, 0} };
 
 /* struct { float a, b, c, d; } */
-static const struct ir_agg_leaf leaves_four_floats[] = { {0, IR_F32}, {4, IR_F32}, {8, IR_F32}, {12, IR_F32} };
+static const struct ir_agg_leaf leaves_four_floats[] = { {0, IR_F32, 0}, {4, IR_F32, 0}, {8, IR_F32, 0}, {12, IR_F32, 0} };
 
 /* struct { float a, b, c; } */
-static const struct ir_agg_leaf leaves_three_floats[] = { {0, IR_F32}, {4, IR_F32}, {8, IR_F32} };
+static const struct ir_agg_leaf leaves_three_floats[] = { {0, IR_F32, 0}, {4, IR_F32, 0}, {8, IR_F32, 0} };
 
 /* struct { float a, b; } */
-static const struct ir_agg_leaf leaves_two_floats[] = { {0, IR_F32}, {4, IR_F32} };
+static const struct ir_agg_leaf leaves_two_floats[] = { {0, IR_F32, 0}, {4, IR_F32, 0} };
 
 /* struct { float a; } */
-static const struct ir_agg_leaf leaves_one_float[] = { {0, IR_F32} };
+static const struct ir_agg_leaf leaves_one_float[] = { {0, IR_F32, 0} };
 
 /* struct { float a[5]; } */
-static const struct ir_agg_leaf leaves_five_floats[] = { {0, IR_F32}, {4, IR_F32}, {8, IR_F32}, {12, IR_F32}, {16, IR_F32} };
+static const struct ir_agg_leaf leaves_five_floats[] = { {0, IR_F32, 0}, {4, IR_F32, 0}, {8, IR_F32, 0}, {12, IR_F32, 0}, {16, IR_F32, 0} };
 
 /* struct { double a; float b; } */
-static const struct ir_agg_leaf leaves_double_float[] = { {0, IR_F64}, {8, IR_F32} };
+static const struct ir_agg_leaf leaves_double_float[] = { {0, IR_F64, 0}, {8, IR_F32, 0} };
 
 /* A malformed layout whose leaves are not in offset order. */
-static const struct ir_agg_leaf leaves_unordered_floats[] = { {0, IR_F32}, {8, IR_F32}, {4, IR_F32} };
+static const struct ir_agg_leaf leaves_unordered_floats[] = { {0, IR_F32, 0}, {8, IR_F32, 0}, {4, IR_F32, 0} };
 
 /* struct { float a; double b; } */
-static const struct ir_agg_leaf leaves_float_double[] = { {0, IR_F32}, {8, IR_F64} };
+static const struct ir_agg_leaf leaves_float_double[] = { {0, IR_F32, 0}, {8, IR_F64, 0} };
 
 /* struct { float a; <4 bytes of padding>; float b; }, the padding coming from an alignment attribute. */
-static const struct ir_agg_leaf leaves_float_gap_float[] = { {0, IR_F32}, {8, IR_F32} };
+static const struct ir_agg_leaf leaves_float_gap_float[] = { {0, IR_F32, 0}, {8, IR_F32, 0} };
 
 /* struct { long double a, b; } */
-static const struct ir_agg_leaf leaves_two_long_doubles[] = { {0, IR_F128}, {16, IR_F128} };
+static const struct ir_agg_leaf leaves_two_long_doubles[] = { {0, IR_F128, 0}, {16, IR_F128, 0} };
 
 /* union { double a; double b; } */
-static const struct ir_agg_leaf leaves_union_double_double[] = { {0, IR_F64}, {0, IR_F64} };
+static const struct ir_agg_leaf leaves_union_double_double[] = { {0, IR_F64, 0}, {0, IR_F64, 0} };
 
 /* union { float a; double b; } */
-static const struct ir_agg_leaf leaves_union_float_double[] = { {0, IR_F32}, {0, IR_F64} };
+static const struct ir_agg_leaf leaves_union_float_double[] = { {0, IR_F32, 0}, {0, IR_F64, 0} };
 
 /* union { float a; float b[2]; } */
-static const struct ir_agg_leaf leaves_union_float_pair[] = { {0, IR_F32}, {0, IR_F32}, {4, IR_F32} };
+static const struct ir_agg_leaf leaves_union_float_pair[] = { {0, IR_F32, 0}, {0, IR_F32, 0}, {4, IR_F32, 0} };
 
 /* struct { int a, b, c; } */
-static const struct ir_agg_leaf leaves_three_ints[] = { {0, IR_I32}, {4, IR_I32}, {8, IR_I32} };
+static const struct ir_agg_leaf leaves_three_ints[] = { {0, IR_I32, 0}, {4, IR_I32, 0}, {8, IR_I32, 0} };
 
 /* struct { long a, b; } */
-static const struct ir_agg_leaf leaves_two_longs[] = { {0, IR_I64}, {8, IR_I64} };
+static const struct ir_agg_leaf leaves_two_longs[] = { {0, IR_I64, 0}, {8, IR_I64, 0} };
 
 /* struct { long a; } */
-static const struct ir_agg_leaf leaves_one_long[] = { {0, IR_I64} };
+static const struct ir_agg_leaf leaves_one_long[] = { {0, IR_I64, 0} };
 
 /* struct { char a; } */
-static const struct ir_agg_leaf leaves_one_char[] = { {0, IR_I8} };
+static const struct ir_agg_leaf leaves_one_char[] = { {0, IR_I8, 0} };
 
 /* struct { char a[3]; } */
-static const struct ir_agg_leaf leaves_three_chars[] = { {0, IR_I8}, {1, IR_I8}, {2, IR_I8} };
+static const struct ir_agg_leaf leaves_three_chars[] = { {0, IR_I8, 0}, {1, IR_I8, 0}, {2, IR_I8, 0} };
 
 /* struct { char a[17]; } */
-static const struct ir_agg_leaf leaves_17_chars[] = { {0, IR_I8}, {1, IR_I8}, {2, IR_I8}, {3, IR_I8}, {4, IR_I8}, {5, IR_I8}, {6, IR_I8}, {7, IR_I8}, {8, IR_I8}, {9, IR_I8}, {10, IR_I8}, {11, IR_I8}, {12, IR_I8}, {13, IR_I8}, {14, IR_I8}, {15, IR_I8}, {16, IR_I8} };
+static const struct ir_agg_leaf leaves_17_chars[] = { {0, IR_I8, 0}, {1, IR_I8, 0}, {2, IR_I8, 0}, {3, IR_I8, 0}, {4, IR_I8, 0}, {5, IR_I8, 0}, {6, IR_I8, 0}, {7, IR_I8, 0}, {8, IR_I8, 0}, {9, IR_I8, 0}, {10, IR_I8, 0}, {11, IR_I8, 0}, {12, IR_I8, 0}, {13, IR_I8, 0}, {14, IR_I8, 0}, {15, IR_I8, 0}, {16, IR_I8, 0} };
 
 /* struct { char a[24]; } */
-static const struct ir_agg_leaf leaves_24_chars[] = { {0, IR_I8}, {1, IR_I8}, {2, IR_I8}, {3, IR_I8}, {4, IR_I8}, {5, IR_I8}, {6, IR_I8}, {7, IR_I8}, {8, IR_I8}, {9, IR_I8}, {10, IR_I8}, {11, IR_I8}, {12, IR_I8}, {13, IR_I8}, {14, IR_I8}, {15, IR_I8}, {16, IR_I8}, {17, IR_I8}, {18, IR_I8}, {19, IR_I8}, {20, IR_I8}, {21, IR_I8}, {22, IR_I8}, {23, IR_I8} };
+static const struct ir_agg_leaf leaves_24_chars[] = { {0, IR_I8, 0}, {1, IR_I8, 0}, {2, IR_I8, 0}, {3, IR_I8, 0}, {4, IR_I8, 0}, {5, IR_I8, 0}, {6, IR_I8, 0}, {7, IR_I8, 0}, {8, IR_I8, 0}, {9, IR_I8, 0}, {10, IR_I8, 0}, {11, IR_I8, 0}, {12, IR_I8, 0}, {13, IR_I8, 0}, {14, IR_I8, 0}, {15, IR_I8, 0}, {16, IR_I8, 0}, {17, IR_I8, 0}, {18, IR_I8, 0}, {19, IR_I8, 0}, {20, IR_I8, 0}, {21, IR_I8, 0}, {22, IR_I8, 0}, {23, IR_I8, 0} };
 
 /*
  * The layouts of the aggregates the tests classify and pass: size,

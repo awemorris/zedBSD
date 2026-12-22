@@ -1504,10 +1504,8 @@ Its width is a constant expression that is not negative and not above the number
 bits of the type (the width of a
 .B _BitInt
 type), and only an unnamed bit-field may have the width 0.
-A bit-field in a structure with the attribute
-.BR packed ,
-and an alignment specifier on a bit-field, are errors, and so is a structure
-with no named member.
+An alignment specifier on a bit-field is an error, and so is a structure with
+no named member.
 .PP
 A bit-field of a plain
 .B int
@@ -1566,6 +1564,33 @@ So
 .B "struct { char a; int : 0; char b; }"
 has size 5 and alignment 1 on x86_64 and riscv64, and size 8 and alignment 4
 on arm64.
+.PP
+In a structure or union with the attribute
+.B packed
+a bit-field takes the next bit, whatever its type, so it may lie across the
+boundary of any unit, and it gives the structure no alignment; a bit-field of
+width 0 still moves the next member to the next boundary of the alignment of
+its type, and on arm64 gives that alignment to the structure, as GCC and clang
+do.
+.B "struct { char c; unsigned a : 7; unsigned b : 2; } __attribute__((packed))"
+has size 3 and alignment 1.
+Such a bit-field is read and written as the smallest unit of 1, 2, 4 or 8
+bytes inside the structure that covers its bytes, and one whose bytes no such
+unit covers (one that touches 9 bytes, or
+.B "unsigned b : 32"
+after
+.B "unsigned a : 4"
+in a packed structure of 5 bytes) is an error.
+.PP
+When a structure is passed or returned by value, each named bit-field counts
+for the calling convention by the bytes that hold its bits, not by the unit it
+is read and written as: on x86_64 it makes only the eightbytes of those bytes
+INTEGER, and on riscv64 it is one integer member of its declared type for the
+rule that passes a floating and an integer member in a floating and an integer
+register, as GCC and clang do.
+So
+.B "struct { double d; unsigned x : 24; } __attribute__((packed))"
+is passed in xmm0 and rdi on x86_64.
 .PP
 The value of a bit-field in an expression is promoted by this rule: if the
 width is less than that of
