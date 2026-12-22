@@ -285,7 +285,7 @@ struct view_remote {
 	float laid_zoom;
 	int laid_screen_width;
 	int laid_screen_height;
-	/* The frame's thread's: the button of the mouse's press under way (-1: none) and its place in the frame's viewport. */
+	/* The frame's thread's: the button of the mouse's last press (-1: none, or a release since) and its place in the frame's viewport. */
 	int press_button;
 	int press_x;
 	int press_y;
@@ -3885,9 +3885,9 @@ remote_input(
 	if (order != 0)
 		return;
 
-	/* A release is a click when the same button went down nearly there; any release ends the press. */
+	/* A release is a click of its own button when a press of any button went down nearly there with no release since; any release ends the press. */
 	clicked = 0;
-	if (remote->press_button == pointer.button &&
+	if (remote->press_button != -1 &&
 	    abs(pointer.client_x - remote->press_x) <= REMOTE_CLICK_SLOP && abs(pointer.client_y - remote->press_y) <= REMOTE_CLICK_SLOP)
 		clicked = 1;
 	remote->press_button = -1;
