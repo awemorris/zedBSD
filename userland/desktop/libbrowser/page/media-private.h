@@ -117,6 +117,9 @@ enum page_media_route {
 	PAGE_MEDIA_TAKE_CPU
 };
 
+/* The pixels a video's bitmap keeps besides its own to draw its pictures into (struct page_media). */
+#define MEDIA_SPARES		2
+
 /*
  * One media element of the page: the element (a root of the page's heap
  * while the page lives), its location, the request while it is fetched,
@@ -138,6 +141,11 @@ struct page_media {
 	struct media_engine *engine;
 	struct media_status status;
 	struct img_bitmap bitmap;
+	/*
+	 * The pixels of the pictures before, kept to draw the next one into while committed frames hold the bitmap's (and
+	 * the drawn frame the ones before): pixels NULL for none.
+	 */
+	struct img_bitmap spare[MEDIA_SPARES];
 	int local;
 	int answered;
 	int foreign;
