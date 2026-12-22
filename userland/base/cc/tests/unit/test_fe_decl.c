@@ -49,6 +49,7 @@ static void put_repeated(struct zc_buf *source, const char *text, unsigned long 
 static unsigned long warnings_of(const char *source, unsigned flags);
 static void check_one_error(const char *source, const char *text);
 static void test_decl_nested_redefinition(void);
+static void test_decl_typedef_aligned(void);
 static void check_type(struct fe_test_unit *unit, const char *name, const char *expected);
 static void print_type(const struct fe_type *type, char *text, size_t size);
 static const struct fe_record *tag_record_of(struct fe_test_unit *unit, const char *tag);
@@ -1080,13 +1081,27 @@ test_decl_attributes_syntax(void)
 
 	fe_test_close(&unit);
 
-	/* An attribute on a typedef reaches the typedef's symbol and the type is the same. */
+	/* An attribute on a typedef reaches the typedef's symbol, and its aligned sets the alignment of the type, which is still int. */
 	status = open_unit(&unit, "typedef int __attribute__((aligned(8))) t8;\nt8 x;\n", FE_TEST_SYNTAX_ONLY);
 	CHECK_I64(status, 0);
 	status = fe_test_parse(&unit);
 	CHECK_I64(status, 0);
 	CHECK_U64(fe_test_error_count(&unit), 0);
 	check_type(&unit, "x", "int");
+	symbol = fe_scope_lookup(&unit.ctx, "t8");
+	CHECK(symbol != NULL);
+	if (symbol != NULL) {
+		CHECK_U64(symbol->attrs.aligned, 8);
+		CHECK_U64(fe_type_align(&unit.ctx, symbol->type), 8);
+	}
+
+	symbol = fe_scope_lookup(&unit.ctx, "x");
+	CHECK(symbol != NULL);
+	if (symbol != NULL) {
+		CHECK_U64(fe_type_align(&unit.ctx, symbol->type), 8);
+		CHECK_U64(fe_type_size(&unit.ctx, symbol->type, NULL), 4);
+	}
+
 	fe_test_close(&unit);
 
 	/* A block-scope declaration takes attributes in the same places. */
@@ -1103,6 +1118,126 @@ test_decl_attributes_syntax(void)
 	check_type(&unit, "after", "int");
 	fe_test_close(&unit);
 	CHECK(errors_of("int a __attribute__(unused);\n", FE_TEST_SYNTAX_ONLY) >= 1);
+}
+
+/*
+ * Checks the aligned attribute of a typedef, which sets the alignment of the
+ * type it names, lower or higher than the natural one.
+ *
+ * Values referenced: every expected number is what GCC 14 gives for the same
+ * declarations with -m32 (i386) and -m64 (x86_64), printed by _Alignof and
+ * offsetof; a false check is an array of size -1.
+ */
+static void
+test_decl_typedef_aligned(void)
+{
+	static const char declarations[] =
+		"typedef int I16 __attribute__((aligned(16)));\n"
+		"typedef double D2 __attribute__((aligned(2)));\n"
+		"typedef long long L8 __attribute__((aligned(8)));\n"
+		"typedef int __attribute__((aligned(8))) T8;\n"
+		"typedef const int CI16 __attribute__((aligned(16)));\n"
+		"struct S8 { double d; };\n"
+		"typedef struct S8 S2 __attribute__((aligned(2)));\n"
+		"typedef struct __attribute__((aligned(4))) { double d; } SA4;\n"
+		"typedef D2 D4 __attribute__((aligned(4)));\n"
+		"typedef double DA2[2] __attribute__((aligned(2)));\n";
+	static const char objects[] =
+		"typedef int IM __attribute__((aligned));\n"
+		"struct A { char c; I16 x; } a;\n"
+		"struct B { char c; D2 d; } b;\n"
+		"struct C { char c; L8 l; } c;\n"
+		"struct D { char c; S2 s; } d;\n"
+		"struct E { char c; const I16 x; } e;\n"
+		"struct F { char c; DA2 a; } f;\n"
+		"struct __attribute__((packed)) P { char c; I16 x; } p;\n"
+		"struct H { char c; T8 t; } h;\n";
+	static const char more_objects[] =
+		"struct J { char c; D4 d; } j;\n"
+		"struct K { char c; SA4 s; } k;\n"
+		"I16 gi; D2 gd; L8 gl;\n";
+	static const struct {
+		const char *target;
+		const char *condition;
+	} cases[] = {
+		{ "x86_64", "_Alignof(I16) == 16 && sizeof(I16) == 4" },
+		{ "x86_64", "_Alignof(D2) == 2 && __alignof__(D2) == 2" },
+		{ "x86_64", "_Alignof(L8) == 8 && _Alignof(T8) == 8" },
+		{ "x86_64", "_Alignof(CI16) == 16 && _Alignof(const I16) == 16" },
+		{ "x86_64", "_Alignof(S2) == 2 && _Alignof(SA4) == 8 && _Alignof(D4) == 4" },
+		{ "x86_64", "_Alignof(DA2) == 2 && _Alignof(IM) == 16" },
+		{ "x86_64", "__builtin_offsetof(struct A, x) == 16 && sizeof(struct A) == 32 && _Alignof(struct A) == 16" },
+		{ "x86_64", "__builtin_offsetof(struct B, d) == 2 && sizeof(struct B) == 10 && _Alignof(struct B) == 2" },
+		{ "x86_64", "__builtin_offsetof(struct C, l) == 8 && sizeof(struct C) == 16" },
+		{ "x86_64", "__builtin_offsetof(struct D, s) == 2 && sizeof(struct D) == 10" },
+		{ "x86_64", "__builtin_offsetof(struct E, x) == 16 && __builtin_offsetof(struct F, a) == 2 && sizeof(struct F) == 18" },
+		{ "x86_64", "__builtin_offsetof(struct P, x) == 1 && sizeof(struct P) == 5" },
+		{ "x86_64", "__builtin_offsetof(struct H, t) == 8 && __builtin_offsetof(struct J, d) == 4 && __builtin_offsetof(struct K, s) == 8" },
+		{ "x86_64", "__alignof__(gi) == 16 && __alignof__(gd) == 2 && __alignof__(gl) == 8" },
+		{ "i386", "_Alignof(I16) == 16 && sizeof(I16) == 4" },
+		{ "i386", "_Alignof(D2) == 2 && __alignof__(D2) == 2" },
+		{ "i386", "_Alignof(L8) == 8 && __alignof__(L8) == 8 && _Alignof(T8) == 8" },
+		{ "i386", "_Alignof(CI16) == 16 && _Alignof(const I16) == 16" },
+		{ "i386", "_Alignof(S2) == 2 && _Alignof(SA4) == 4 && _Alignof(D4) == 4" },
+		{ "i386", "_Alignof(DA2) == 2 && _Alignof(IM) == 16" },
+		{ "i386", "__builtin_offsetof(struct A, x) == 16 && sizeof(struct A) == 32 && _Alignof(struct A) == 16" },
+		{ "i386", "__builtin_offsetof(struct B, d) == 2 && sizeof(struct B) == 10 && _Alignof(struct B) == 2" },
+		{ "i386", "__builtin_offsetof(struct C, l) == 8 && sizeof(struct C) == 16" },
+		{ "i386", "__builtin_offsetof(struct D, s) == 2 && sizeof(struct D) == 10" },
+		{ "i386", "__builtin_offsetof(struct E, x) == 16 && __builtin_offsetof(struct F, a) == 2 && sizeof(struct F) == 18" },
+		{ "i386", "__builtin_offsetof(struct P, x) == 1 && sizeof(struct P) == 5" },
+		{ "i386", "__builtin_offsetof(struct H, t) == 8 && __builtin_offsetof(struct J, d) == 4 && __builtin_offsetof(struct K, s) == 4" },
+		{ "i386", "__alignof__(gi) == 16 && __alignof__(gd) == 2 && __alignof__(gl) == 8" }
+	};
+	struct fe_test_unit unit;
+	char source[4096];
+	unsigned long errors;
+	size_t index;
+	uint32_t number;
+	int status;
+
+	/* Each condition is checked in a unit of its own, on its target. */
+	for (index = 0;
+	     index < ZC_COUNTOF(cases);
+	     index++) {
+		sprintf(source, "%s%s%stypedef char check[(%s) ? 1 : -1];\n", declarations, objects, more_objects, cases[index].condition);
+		status = fe_test_open(&unit, cases[index].target, source, 0);
+		CHECK_I64(status, 0);
+		if (status != 0)
+			continue;
+
+		/* The unit opens as C90; _Alignof needs C17, so the standard is changed and the lexer made again before the first token. */
+		unit.options.standard = FE_STD_C17;
+		unit.pp_options.standard = PP_STD_C17;
+		fe_lexer_init(&unit.ctx.lexer, unit.pp, &unit.ctx.arena, unit.target, &unit.options, &unit.diag);
+		fe_test_parse(&unit);
+		errors = fe_test_error_count(&unit);
+		fe_test_close(&unit);
+		CHECK_U64(errors, 0);
+		if (errors != 0)
+			printf("  typedef aligned case %s: %s\n", cases[index].target, cases[index].condition);
+	}
+
+	/* An array of elements whose size is not a multiple of their alignment is refused, as GCC and clang do. */
+	CHECK_U64(errors_of("typedef int I8 __attribute__((aligned(8)));\nI8 y[2];\n", 0), 1);
+	CHECK_U64(errors_of("typedef char C2[3] __attribute__((aligned(2)));\nC2 x[2];\n", 0), 1);
+	CHECK_U64(errors_of("typedef int I4 __attribute__((aligned(4)));\nI4 z[2];\ntypedef double D2 __attribute__((aligned(2)));\nD2 w[3];\n", 0), 0);
+	CHECK_U64(errors_of("typedef int I8 __attribute__((aligned(8)));\nI8 *p; I8 q; struct { I8 a; } s[2];\n", 0), 0);
+
+	/* An aligned object of the type is defined at the type's alignment. */
+	status = fe_test_open(&unit, "x86_64", "typedef int I16 __attribute__((aligned(16)));\nI16 g = 1;\n", 0);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		status = fe_test_compile(&unit);
+		CHECK_I64(status, 0);
+		CHECK_U64(fe_test_error_count(&unit), 0);
+		number = ir_symbol_find(&unit.module, "g");
+		CHECK(number != IR_NONE);
+		if (number != IR_NONE)
+			CHECK_U64(ir_symbol_at(&unit.module, number)->align, 16);
+
+		fe_test_close(&unit);
+	}
 }
 
 /* Checks decl recovery. */
@@ -1556,6 +1691,7 @@ main(void)
 	test_decl_tags_scope();
 	test_decl_nested_redefinition();
 	test_decl_attributes_syntax();
+	test_decl_typedef_aligned();
 	test_decl_recovery();
 	test_decl_anonymous_flexible();
 	test_decl_bitfield_types();

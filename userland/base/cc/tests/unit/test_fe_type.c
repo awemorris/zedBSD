@@ -410,11 +410,16 @@ test_type_sizes(void)
 	type = fe_type_qualified(&unit.ctx, basic(&unit, FE_TY_LONG), FE_QUAL_CONST | FE_QUAL_VOLATILE);
 	check_size(&unit, type, 8, 8);
 
-	/* An alignment asked for on a typedef raises the alignment, not the size. */
+	/* An alignment asked for on a typedef replaces the alignment, lower or higher as in GCC, and not the size. */
 	type = aligned_copy(&unit, basic(&unit, FE_TY_INT), 16);
 	check_size(&unit, type, 4, 16);
 	type = aligned_copy(&unit, basic(&unit, FE_TY_LONG), 2);
-	check_size(&unit, type, 8, 8);
+	check_size(&unit, type, 8, 2);
+	type = fe_type_aligned(&unit.ctx, fe_type_qualified(&unit.ctx, basic(&unit, FE_TY_LONG), FE_QUAL_CONST), 32);
+	check_size(&unit, type, 8, 32);
+	check_size(&unit, type->unqualified, 8, 32);
+	CHECK_U64(type->quals, FE_QUAL_CONST);
+	CHECK_U64(type->unqualified->quals, 0);
 
 	/* A type without a size is reported, and 1 is returned so that translation goes on. */
 	CHECK_U64(fe_test_error_count(&unit), 0);

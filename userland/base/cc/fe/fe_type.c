@@ -199,6 +199,47 @@ fe_type_qualified(
 }
 
 /*
+ * Returns type with the alignment align, which replaces its own.
+ *
+ * The aligned attribute of a typedef sets the alignment of the type it names,
+ * lower or higher than the natural one, as GCC and clang do; the size stays.
+ * A qualified type gets a plain version of the same alignment, so that taking
+ * off the qualifiers keeps it.
+ */
+const struct fe_type *
+fe_type_aligned(
+	struct fe_ctx *ctx,
+	const struct fe_type *type,
+	unsigned align)
+{
+	struct fe_type *copy;
+	const struct fe_type *plain;
+
+	/* A type that has the alignment already is the type itself. */
+	if (type->forced_align == align)
+		return type;
+
+	/* The plain version comes first, for the qualified copy to point back to. */
+	plain = NULL;
+	if (type->unqualified != type)
+		plain = fe_type_aligned(ctx, type->unqualified, align);
+
+	copy = type_new(ctx, type->kind);
+	*copy = *type;
+	copy->forced_align = align;
+	copy->unqualified = copy;
+	if (plain != NULL)
+		copy->unqualified = plain;
+
+	/* A copy of a variable length array has the size of the node it was copied from, held in that node's register. */
+	if (copy->kind == FE_TY_ARRAY && copy->is_vla != 0 && copy->vla_origin == NULL)
+		copy->vla_origin = type;
+
+	/* Succeeded: the type of the alignment. */
+	return copy;
+}
+
+/*
  * Returns the type pointer to pointee.
  */
 const struct fe_type *
@@ -742,8 +783,8 @@ fe_type_align(
 			align = (unsigned)size;
 	}
 
-	/* Applies the alignment asked for on a typedef or declaration. */
-	if (type->forced_align > align)
+	/* The alignment of a typedef's aligned attribute replaces the natural one, lower or higher. */
+	if (type->forced_align != 0)
 		align = type->forced_align;
 
 	/* Succeeded: the alignment. */
@@ -757,7 +798,9 @@ fe_type_align(
  * prefer 8 for an object of those types that is not in a record, and
  * __alignof__ reports that preference; the element of an array, the real
  * type of a complex type and the underlying type of an enumeration count as
- * the type.  Every other target has no such preference.
+ * the type.  A type whose alignment the aligned attribute of a typedef set
+ * (or an array of one) has that alignment and no preference, as in GCC.
+ * Every other target has no such preference.
  *
  * Values referenced: [I386ABI] 2.1.1 Table 2.1 (long long and double are
  * aligned to 4); the preferred alignment is the one GCC's and clang's
@@ -779,10 +822,17 @@ fe_type_preferred_align(
 	if (ctx->target->arch != ZC_ARCH_I386)
 		return align;
 
-	/* The preference is that of the element of an array. */
+	/* The preference is that of the element of an array; an alignment a typedef set on the way is kept as it is. */
 	element = type;
-	while (element->kind == FE_TY_ARRAY)
+	while (element->kind == FE_TY_ARRAY) {
+		if (element->forced_align != 0)
+			return align;
+
 		element = element->base;
+	}
+
+	if (element->forced_align != 0)
+		return align;
 
 	/* An enumeration is its underlying type. */
 	kind = element->kind;
