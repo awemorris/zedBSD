@@ -671,6 +671,8 @@ inline_add_edge(
 
 	/* The sides are resolved against the block's width. */
 	layout_box_model(box, cutter->width);
+	if ((box->split_part & edge) != 0)
+		return;
 	width = inline_edge_width(box, edge);
 	if (width == 0)
 		return;

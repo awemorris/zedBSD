@@ -275,6 +275,7 @@ static struct paint_shadow *list_shadow_scaled(struct wb_arena *arena, const str
 static void list_grow_shape(const struct list_shape *shape, layout_unit amount, struct list_shape *grown);
 static void list_outline(struct list_walk *walk, const struct layout_box *box);
 static float list_inline_opacity(const struct layout_box *box);
+static float list_inline_own_opacity(const struct layout_box *box);
 static float list_layer_opacity(const struct layout_box *layer, const struct layout_box *top);
 static void list_layer_scale(struct list_walk *walk, size_t first, const struct layout_box *layer, const struct layout_box *top);
 static int list_clip_path(struct list_walk *walk, const struct layout_box *box);
@@ -1360,7 +1361,8 @@ list_box_part(
 	first = walk->list->items.count;
 	clipped = list_clip_path(walk, box);
 	list_box_own(walk, box, layer, depth, part);
-	if ((part == LIST_BOX_FULL || part == LIST_BOX_INLINE || part == LIST_FLOW_INLINE) && box->style->visibility != LIST_VISIBILITY_HIDDEN)
+	if ((part == LIST_BOX_FULL || part == LIST_BOX_INLINE || part == LIST_FLOW_INLINE) && box->style->visibility != LIST_VISIBILITY_HIDDEN &&
+	    !(layout_inline_split(box) && (box->split_lead != NULL || box->split_tail != NULL)))
 		list_outline(walk, box);
 	if (clipped)
 		list_unclip(walk);
@@ -1725,7 +1727,7 @@ list_box_own(
 		visible = 0;
 
 	/* The box's own painting is in its whole turn, its decoration turn and the first phase of its flow. */
-	own = visible && (part == LIST_BOX_FULL || part == LIST_BOX_DECORATION || part == LIST_FLOW_BLOCKS);
+	own = visible && (part == LIST_BOX_FULL || part == LIST_BOX_DECORATION || part == LIST_FLOW_BLOCKS) && !layout_inline_split(box);
 
 	/* A form control standing as a block draws itself from its state. */
 	if (own && box->control != DOM_CONTROL_NONE) {
@@ -2877,7 +2879,7 @@ list_inline_decoration(
 		return;
 
 	/* Its opacity and the inline boxes' around it fade it; none paints nothing. */
-	opacity = decoration->box->style->opacity * list_inline_opacity(decoration->box);
+	opacity = list_inline_own_opacity(decoration->box) * list_inline_opacity(decoration->box);
 	if (opacity <= LIST_OPACITY_NONE)
 		return;
 
@@ -3141,7 +3143,7 @@ list_inline_decoration_vertical(
 		return;
 
 	/* Its opacity and the inline boxes' around it fade it; none paints nothing. */
-	opacity = decoration->box->style->opacity * list_inline_opacity(decoration->box);
+	opacity = list_inline_own_opacity(decoration->box) * list_inline_opacity(decoration->box);
 	if (opacity <= LIST_OPACITY_NONE)
 		return;
 
@@ -6447,11 +6449,21 @@ list_inline_opacity(
 	for (ancestor = box->parent; ancestor != NULL; ancestor = ancestor->parent) {
 		if (ancestor->kind != LAYOUT_INLINE)
 			break;
-		opacity *= ancestor->style->opacity;
+		opacity *= list_inline_own_opacity(ancestor);
 	}
 
 	/* The product. */
 	return opacity;
+}
+
+/* The opacity an inline box applies to what it paints in its lines: a part of a cut box between its blocks is inside the cut box, whose painting is faded already. */
+static float
+list_inline_own_opacity(
+	const struct layout_box *box)
+{
+	if (box->split_part == 3)
+		return 1.0f;
+	return box->style->opacity;
 }
 
 /*
