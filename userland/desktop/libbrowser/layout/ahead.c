@@ -542,6 +542,7 @@ ahead_compute_serial(
 	struct ahead_slot *slot;
 	int hit;
 	int usable;
+	int off;
 	int error;
 
 	/* The root is not computed ahead: it is the one style the walk that computes ahead starts from. */
@@ -552,8 +553,9 @@ ahead_compute_serial(
 		return error;
 	}
 
-	/* Nothing was computed ahead (it was skipped, or a lane's writes made it useless): the engine computes. */
-	if (!ahead->ran) {
+	/* Nothing was computed ahead (it was skipped, or a lane's writes made it useless), or animations are suppressed now (a lane computed them): the engine computes. */
+	off = css_animation_is_off();
+	if (!ahead->ran || off) {
 		ahead->counts.own++;
 		error = css_engine_compute(css, element, parent, style);
 		return error;
@@ -700,16 +702,18 @@ ahead_restyle_serial(
 	struct ahead_slot *slot;
 	int current;
 	int usable;
+	int off;
 	int error;
 
-	/* The root is not computed ahead; nor is anything when no lane's result can be used. */
+	/* The root is not computed ahead; nor is anything when no lane's result can be used, or animations are suppressed now (a lane computed them). */
 	if (parent == NULL) {
 		ahead->counts.own++;
 		ahead->counts.unvisited++;
 		error = css_engine_restyle(css, element, parent, scratch, style);
 		return error;
 	}
-	if (!ahead->ran) {
+	off = css_animation_is_off();
+	if (!ahead->ran || off) {
 		ahead->counts.own++;
 		error = css_engine_restyle(css, element, parent, scratch, style);
 		return error;
