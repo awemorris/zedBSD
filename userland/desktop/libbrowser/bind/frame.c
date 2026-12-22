@@ -1598,7 +1598,7 @@ frame_tree(
 }
 
 /*
- * Finds the Window a value is the global of, through its immutable own document property and owner, and runs no script:
+ * Finds the Window a value is the global of (a live window whose document's view is that window), and runs no script:
  * the Window is left NULL for any other value.  Fails only for lack of memory.
  */
 int
@@ -1617,7 +1617,7 @@ bind_window_of_global(
 	return 0;
 }
 
-/* Validates a Window through its immutable own document property and owner. */
+/* Validates a Window: a realm's global that is a live window (its document's view is the window); no script runs. */
 static int
 frame_window_this(
 	struct vm_realm *realm,

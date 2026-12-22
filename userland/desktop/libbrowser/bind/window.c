@@ -2264,6 +2264,7 @@ bind_window_global_value(
 	if (error != 0)
 		goto cleanup;
 	getter->data = value;
+	vm_heap_barrier_value(realm->heap, &getter->object.cell, value);
 	roots[1] = &getter->object.cell;
 	error = vm_heap_add_root(realm->heap, &roots[1]);
 	if (error != 0)
@@ -2287,6 +2288,7 @@ bind_window_global_value(
 		if (error != 0)
 			goto cleanup;
 		setter->data = key;
+		vm_heap_barrier_value(realm->heap, &setter->object.cell, key);
 		roots[2] = &setter->object.cell;
 		error = vm_heap_add_root(realm->heap, &roots[2]);
 		if (error != 0)
