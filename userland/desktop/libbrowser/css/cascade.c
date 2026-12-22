@@ -1147,6 +1147,7 @@ static const struct css_quotes *cascade_keep_quotes(struct css_engine *engine, c
 static const struct css_counter_list *cascade_keep_counters(struct css_engine *engine, const struct css_value *value);
 static const struct css_content *cascade_keep_content(struct css_engine *engine, const struct css_content *content);
 static float cascade_font_size(struct css_engine *engine, const struct css_value *value, float parent_size);
+static float cascade_root_font_size(struct css_engine *engine, const struct css_value *value);
 static int cascade_font_size_keyword(const struct css_value *value, int parent_keyword);
 static void cascade_families(struct css_style *style, const struct css_value *value);
 static int cascade_monospace_only(const struct css_style *style);
@@ -13613,8 +13614,11 @@ cascade_apply(
 			parent_keyword = parent->font_size_keyword;
 		}
 
-		/* The size, and whether it still follows the keyword scale. */
-		style->font_size = cascade_font_size(engine, value, parent_size);
+		/* The size, and whether it still follows the keyword scale (the root's rem and rlh are the initial ones there). */
+		if (parent != NULL)
+			style->font_size = cascade_font_size(engine, value, parent_size);
+		else
+			style->font_size = cascade_root_font_size(engine, value);
 		style->font_size_keyword = cascade_font_size_keyword(value, parent_keyword);
 		break;
 	case CSS_PROP_FONT_WEIGHT:
@@ -20434,6 +20438,34 @@ cascade_font_size(
 
 	/* Reports the size in pixels. */
 	return length.value;
+}
+
+/*
+ * Computes the root's font size: its rem and rlh are those of the initial font, not the root's own size (which they would
+ * otherwise compound with each time the root is computed again).
+ */
+static float
+cascade_root_font_size(
+	struct css_engine *engine,
+	const struct css_value *value)
+{
+	float root_font_size;
+	float root_zoom;
+	float root_line_px;
+	float size;
+
+	/* The initial font, at the base zoom, stands in for the root's while the size is computed. */
+	root_font_size = engine->root_font_size;
+	root_zoom = engine->root_zoom;
+	root_line_px = engine->root_line_px;
+	engine->root_font_size = CASCADE_DEFAULT_FONT_SIZE * engine->base_zoom;
+	engine->root_zoom = engine->base_zoom;
+	engine->root_line_px = CASCADE_DEFAULT_FONT_SIZE * 1.2f * engine->base_zoom;
+	size = cascade_font_size(engine, value, CASCADE_DEFAULT_FONT_SIZE * engine->base_zoom);
+	engine->root_font_size = root_font_size;
+	engine->root_zoom = root_zoom;
+	engine->root_line_px = root_line_px;
+	return size;
 }
 
 /* Records a font-family list: the names, and the generic family the list ends in. */
