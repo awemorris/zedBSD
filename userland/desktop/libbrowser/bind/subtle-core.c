@@ -44,7 +44,9 @@ static enum cryc_hash_id
 subtle_hash_id(
 	int hash)
 {
-	/* The three the interface has. */
+	/* The four the interface has. */
+	if (hash == SUBTLE_HASH_SHA1)
+		return CRYC_HASH_SHA1;
 	if (hash == SUBTLE_HASH_SHA256)
 		return CRYC_HASH_SHA256;
 	if (hash == SUBTLE_HASH_SHA384)

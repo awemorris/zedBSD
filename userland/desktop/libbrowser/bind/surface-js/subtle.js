@@ -221,15 +221,15 @@
   }
 
   function hashNumber(name) {
-    return name === 'SHA-256' ? 1 : (name === 'SHA-384' ? 2 : 3);
+    return name === 'SHA-1' ? 4 : (name === 'SHA-256' ? 1 : (name === 'SHA-384' ? 2 : 3));
   }
 
   function hashBytes(name) {
-    return name === 'SHA-256' ? 32 : (name === 'SHA-384' ? 48 : 64);
+    return name === 'SHA-1' ? 20 : (name === 'SHA-256' ? 32 : (name === 'SHA-384' ? 48 : 64));
   }
 
   function blockBits(name) {
-    return name === 'SHA-256' ? 512 : 1024;
+    return name === 'SHA-1' || name === 'SHA-256' ? 512 : 1024;
   }
 
   function isAes(name) {
@@ -245,7 +245,7 @@
       return 'A' + bits + 'GCM';
     if (name === 'AES-CTR')
       return 'A' + bits + 'CTR';
-    return hash === 'SHA-256' ? 'HS256' : (hash === 'SHA-384' ? 'HS384' : 'HS512');
+    return hash === 'SHA-1' ? 'HS1' : hash === 'SHA-256' ? 'HS256' : (hash === 'SHA-384' ? 'HS384' : 'HS512');
   }
 
   // The parameters an algorithm's dictionary gave, normalized (the members are read in the order its definition lists

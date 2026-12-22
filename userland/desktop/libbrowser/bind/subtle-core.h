@@ -23,10 +23,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* The hashes: the numbers libcrypto's enum cryc_hash_id has (SHA-1 is not among them). */
+/* The hashes: the numbers libcrypto's enum cryc_hash_id has  */
 #define SUBTLE_HASH_SHA256	1
 #define SUBTLE_HASH_SHA384	2
 #define SUBTLE_HASH_SHA512	3
+#define SUBTLE_HASH_SHA1	4
 
 /* The sizes of a P-256 private key (d) and of an uncompressed public point (0x04, x, y). */
 #define SUBTLE_EC_PRIVATE	32U

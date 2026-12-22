@@ -53,6 +53,7 @@ struct subtle_algorithm {
 #define SUBTLE_BIT(kind) (1U << (kind))
 
 static const struct subtle_algorithm subtle_algorithms[] = {
+	{ "SHA-1", SUBTLE_BIT(SUBTLE_KIND_DIGEST) },
 	{ "SHA-256", SUBTLE_BIT(SUBTLE_KIND_DIGEST) },
 	{ "SHA-384", SUBTLE_BIT(SUBTLE_KIND_DIGEST) },
 	{ "SHA-512", SUBTLE_BIT(SUBTLE_KIND_DIGEST) },
