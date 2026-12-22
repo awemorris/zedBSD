@@ -257,6 +257,16 @@ struct vm_object {
 	struct wait_queue page_waitq;
 
 	/*
+	 * Under the object lock: the sleepers on page_waitq that a page's
+	 * busy state alone keeps out (a reader's fault or copy, which a
+	 * write-back of the page does not stop).  A pass that only writes
+	 * back lets each page's busy state go before its I/O, and wakes the
+	 * queue then only while one of them sleeps, so that the waiters for
+	 * the end of the write-back do not wake for every page it takes.
+	 */
+	unsigned busy_waiters;
+
+	/*
 	 * Wakes inode lookups after final-mapping teardown leaves DETACHING.
 	 */
 	struct wait_queue registry_waitq;
@@ -456,7 +466,11 @@ vm_object_page_pin_write(
 	const void *buffer,
 	size_t length);
 
-/* As vm_object_page_pin_read(), but EBUSY instead of waiting out a write-back. */
+/*
+ * As vm_object_page_pin_read(), but EBUSY instead of waiting while a
+ * transaction holds the page busy, as a write-back does while it revokes the
+ * page's mappings; a page under write-back alone is copied at once.
+ */
 int
 vm_object_page_pin_read_nowait(
 	struct vm_object_page *page,
@@ -464,7 +478,10 @@ vm_object_page_pin_read_nowait(
 	void *buffer,
 	size_t length);
 
-/* Waits, holding a pin, until a write-back no longer owns the page. */
+/*
+ * Waits, holding a pin, until no transaction holds the page busy; a
+ * write-back that only carries the page's bytes to the disk is not waited for.
+ */
 int
 vm_object_page_pin_wait(
 	struct vm_object_page *page);
