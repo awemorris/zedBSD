@@ -526,8 +526,9 @@ struct css_engine {
 	void (*changed)(void *context, struct dom_element *element);
 	void *changed_context;
 	/*
-	 * Told instead of changed of an element whose style came out different only in what is painted of its box (css_style_paint_only):
-	 * its box may be painted again as it stands, with the new values (NULL: changed is told).
+	 * Told instead of changed of an element whose style came out different only in what is painted of its box (css_style_paint_only),
+	 * or of one drawn in an inline svg's picture (cascade_svg_drawn): its box, or the svg's, may be painted again as it stands, with
+	 * the new values (NULL: changed is told).
 	 */
 	void (*painted)(void *context, struct dom_element *element);
 	void *painted_context;
@@ -813,6 +814,7 @@ static int cascade_style_same_but_custom(const struct css_style *kept, const str
 static int cascade_element_root(const struct dom_element *element);
 static int cascade_pseudo_boxes(const struct css_style *style, int root);
 static int cascade_style_boxless(const struct dom_element *element, const struct css_style *kept, const struct css_style *style);
+static int cascade_svg_drawn(const struct dom_element *element);
 static unsigned cascade_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static int cascade_has_index_build(struct css_engine *engine);
 static int cascade_has_invalidate(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
@@ -1839,7 +1841,8 @@ css_engine_sweep_values(
 /*
  * Sets the function the engine tells, in place of the changed one, of an
  * element whose style came out different only in what is painted of its box
- * (css_style_paint_only); with none, the changed one is told.
+ * (css_style_paint_only), or of one drawn in an inline svg's picture; with
+ * none, the changed one is told.
  */
 void
 css_engine_set_painted(
@@ -2274,7 +2277,8 @@ css_engine_commit(
 					outcome = CASCADE_LOG_BOXLESS;
 				} else {
 					outcome = CASCADE_LOG_CHANGED;
-					paint_only = engine->painted != NULL && css_style_paint_only(cached->style, style, cascade_element_root(element));
+					paint_only = engine->painted != NULL &&
+					    (css_style_paint_only(cached->style, style, cascade_element_root(element)) || cascade_svg_drawn(element));
 					if (paint_only)
 						outcome = CASCADE_LOG_PAINTED;
 					if (engine->restyling != NULL) {
@@ -2889,6 +2893,28 @@ cascade_pseudo_boxes(
 	if (root)
 		return style->pseudo_elements;
 	return style->pseudo_elements & ~transition;
+}
+
+/*
+ * Tells whether an element is drawn in the picture of an inline svg, which
+ * has no box of its own: one under an SVG element (the picture is drawn of
+ * the styles of all inside it, whatever they are).  Too deep a tree says no.
+ */
+static int
+cascade_svg_drawn(
+	const struct dom_element *element)
+{
+	const struct dom_node *node;
+	unsigned depth;
+
+	depth = 0U;
+	for (node = element->node.parent; node != NULL; node = node->parent) {
+		if (depth++ > CASCADE_BOXLESS_DEPTH)
+			return 0;
+		if (node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns == DOM_NS_SVG)
+			return 1;
+	}
+	return 0;
 }
 
 /*
