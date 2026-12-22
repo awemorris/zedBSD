@@ -7361,6 +7361,12 @@ view_renew_scene(
 	if (paint_scene_renew(view->scene, &view->page->text, &made) != 0)
 		return 0;
 
+	/* No picture changed: the scene stands, under its number. */
+	if (made == NULL) {
+		page_paint_pixels_same(view->page);
+		return 1;
+	}
+
 	/* The new scene in place of the old, under the page's new number. */
 	paint_scene_release(view->scene);
 	view->scene = made;
