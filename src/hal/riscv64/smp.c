@@ -304,6 +304,17 @@ riscv64_secondary_main(
 				(uint64_t)1U << (cpu % 64U),
 				__ATOMIC_RELEASE);
 
+	/*
+	 * Synchronizes instruction fetch once more, now that the hart is
+	 * ready: a synchronization that read it as not ready before left it
+	 * out, and anything it fetched since its entry's fence.i may be
+	 * stale.  The fence orders the publication before the fence.i, so
+	 * that each later synchronization either sees the hart ready or is
+	 * covered by this one.
+	 */
+	hal_mb();
+	riscv64_fence_i();
+
 	/* Joins the kernel's scheduler; this never returns. */
 	kernel_secondary_entry((hal_cpu_id_t)cpu);
 
