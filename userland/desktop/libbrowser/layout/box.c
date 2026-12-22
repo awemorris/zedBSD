@@ -3066,6 +3066,9 @@ layout_box_paint_same(
 	    style->background_size_keyword != with->background_size_keyword ||
 	    memcmp(style->object_position, with->object_position, sizeof(style->object_position)) != 0)
 		return 0;
+	if ((style->background_more == NULL) != (with->background_more == NULL) ||
+	    (style->background_more != NULL && memcmp(style->background_more, with->background_more, sizeof(*style->background_more)) != 0))
+		return 0;
 
 	/* The outline's offset, the corners, and the colors and the shadow of the text and its decoration. */
 	if (style->outline_offset != with->outline_offset || memcmp(style->radius, with->radius, sizeof(style->radius)) != 0)
@@ -3117,6 +3120,10 @@ box_patch_colors(
 	memcpy(style->background_size, from->background_size, sizeof(style->background_size));
 	style->background_size_keyword = from->background_size_keyword;
 	memcpy(style->object_position, from->object_position, sizeof(style->object_position));
+
+	/* The lists of the layers (only their places and sizes differ): over the box's own copy, which box_own_effects made. */
+	if (style->background_more != NULL && from->background_more != NULL)
+		memcpy((struct css_background_more *)style->background_more, from->background_more, sizeof(*style->background_more));
 
 	/* The outline's offset, the corners, and the colors and the shadow of the text and its decoration. */
 	style->outline_offset = from->outline_offset;

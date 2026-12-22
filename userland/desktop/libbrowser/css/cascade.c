@@ -988,6 +988,7 @@ static int cascade_animation_key(int property);
 static int cascade_animation_held_key(const struct css_style *style, int property);
 static int cascade_animation_held(const struct css_engine *engine, const struct css_style *style, int property);
 static int cascade_length_add(const struct css_length *below, struct css_length *length);
+static int cascade_background_places_only(const struct css_background_more *kept, const struct css_background_more *more);
 
 /*
  * Whether a script reads a style without the animation filters and tracks
@@ -3011,6 +3012,8 @@ css_style_paint_only(
 	mixed.color = kept->color;
 	mixed.paint_color = kept->paint_color;
 	css_style_svg_paint_take(&mixed, kept);
+	if (cascade_background_places_only(kept->background_more, style->background_more))
+		mixed.background_more = kept->background_more;
 
 	/* A transform that changes, when both have one (the box contains the boxes out of the flow inside it either way). */
 	if (!css_style_transform_same(kept, style)) {
@@ -3028,6 +3031,26 @@ css_style_paint_only(
 		mixed.transform_own = kept->transform_own;
 	}
 	return memcmp(&mixed, kept, sizeof(mixed)) == 0;
+}
+
+/* Whether two lists of background layers, both there, differ at most in the places and sizes of the layers (which only the painter reads). */
+static int
+cascade_background_places_only(
+	const struct css_background_more *kept,
+	const struct css_background_more *more)
+{
+	struct css_background_more placed;
+	int list;
+
+	if (kept == NULL || more == NULL || kept == more)
+		return 0;
+	placed = *more;
+	for (list = CSS_BG_LIST_POSITION_X; list <= CSS_BG_LIST_SIZE_HEIGHT; list++)
+		placed.count[list] = kept->count[list];
+	memcpy(placed.position, kept->position, sizeof(placed.position));
+	memcpy(placed.size_keyword, kept->size_keyword, sizeof(placed.size_keyword));
+	memcpy(placed.size, kept->size, sizeof(placed.size));
+	return memcmp(&placed, kept, sizeof(placed)) == 0;
 }
 
 /*
