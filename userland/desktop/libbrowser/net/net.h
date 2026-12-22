@@ -372,6 +372,8 @@ int net_loader_fetch(struct net_loader *loader, const char *url, net_request_don
 int net_loader_fetch_kind(struct net_loader *loader, const char *url, int kind, net_request_done done, void *context, struct net_request **request);
 int net_loader_send(struct net_loader *loader, const char *url, int kind, const struct net_send *send, net_request_done done, void *context, struct net_request **request);
 void net_request_cancel(struct net_request *request);
+/* Leaves a request out of its client's pending count (one nothing waits for), from its client's thread. */
+void net_request_uncount(struct net_request *request);
 /* Copies a request's times; any thread that holds the request may ask. */
 void net_request_timing(const struct net_request *request, struct net_timing *timing);
 int net_request_error(const struct net_request *request);

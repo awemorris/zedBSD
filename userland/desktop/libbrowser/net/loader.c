@@ -557,7 +557,8 @@ net_request_cancel(
 	/* Its callback will not be called, and it no longer counts. */
 	loader = request->loader;
 	request->dropped = 1;
-	request->client->pending--;
+	if (!request->uncounted)
+		request->client->pending--;
 
 	/* The network thread is asked to close its connection and hand it back. */
 	wb_mutex_lock(&loader->lock);
@@ -569,6 +570,25 @@ net_request_cancel(
 
 	/* The network thread wakes to do so. */
 	loader_poke(loader);
+}
+
+/*
+ * Leaves a request out of its client's pending count, for one whose end
+ * nothing waits for (net_loader_pending and net_loader_client_pending do
+ * not tell it); its callback is called all the same.  From its client's
+ * thread, before its callback.
+ */
+void
+net_request_uncount(
+	struct net_request *request)
+{
+	/* Nothing to leave out, or one that no longer counts. */
+	if (request == NULL || request->uncounted || request->delivered || request->dropped)
+		return;
+
+	/* It no longer counts. */
+	request->uncounted = 1;
+	request->client->pending--;
 }
 
 /* Tells how a request ended: 0, or an errno value (EPROTO for TLS, whose reason net_request_reason gives). */
@@ -670,7 +690,8 @@ net_request_release(
 		return;
 
 	/* It no longer counts, leaves the client's live requests, and is freed. */
-	request->client->pending--;
+	if (!request->uncounted)
+		request->client->pending--;
 	loader_forget(request);
 	loader_free(request);
 }
@@ -4590,7 +4611,8 @@ loader_client_dispatch(
 		/* One cancelled or aborted meanwhile, even by an earlier callback, only goes (an abort still counted). */
 		if (!request->dropped && !request->aborted) {
 			request->delivered = 1;
-			client->pending--;
+			if (!request->uncounted)
+				client->pending--;
 			unit = NULL;
 			if (begin != NULL)
 				unit = begin(context);
@@ -4598,7 +4620,7 @@ loader_client_dispatch(
 				request->done(request->context, request);
 			if (end != NULL)
 				end(context, unit);
-		} else if (!request->dropped) {
+		} else if (!request->dropped && !request->uncounted) {
 			client->pending--;
 		}
 

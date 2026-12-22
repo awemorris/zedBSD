@@ -204,7 +204,8 @@ struct loader_entry {
  * the network thread through the loader's incoming list; from then on the
  * network thread alone runs it (the state, the connection, cancelled and
  * retired), until it hands it back through the completed list.  The
- * caller's thread alone reads delivered and dropped, and frees the
+ * caller's thread alone reads delivered, dropped and uncounted (the
+ * request does not count among its client's pending ones), and frees the
  * request.  asked_cancel is under the loader's lock.  queue_next links the
  * request in whichever of the incoming, ended and completed lists holds
  * it.  The client it belongs to, the navigation's epoch it was made in and
@@ -247,6 +248,7 @@ struct net_request {
 	int asked_cancel;
 	int delivered;
 	int dropped;
+	int uncounted;
 	struct net_url url;
 	int redirects;
 	struct loader_name *name;

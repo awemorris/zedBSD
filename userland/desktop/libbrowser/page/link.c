@@ -1033,8 +1033,9 @@ page_resolve_href(
  * http or https, once its load is over, as other browsers do for a tab: the
  * icon its head links (the last one), else /favicon.ico at its location's
  * origin.  The response is not kept; what it sets (its cookies) is the
- * network's.  A page without a loader, a frame's page or a document of
- * another scheme fetches nothing.
+ * network's.  Nothing waits for it: it is not among the loader's pending
+ * requests that a headless view settles on.  A page without a loader, a
+ * frame's page or a document of another scheme fetches nothing.
  */
 int
 page_icon_start(
@@ -1072,7 +1073,8 @@ page_icon_start(
 		return error;
 	}
 
-	/* Succeeded: the icon is on its way. */
+	/* Succeeded: the icon is on its way, and the page's load does not wait for it. */
+	net_request_uncount(page->icon_request);
 	return 0;
 }
 
