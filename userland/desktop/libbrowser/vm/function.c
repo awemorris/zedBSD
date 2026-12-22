@@ -603,11 +603,30 @@ vm_construct_prototype(
 	struct vm_object **prototype)
 {
 	struct function_roots roots;
+	struct vm_property property;
+	struct vm_object *target;
 	vm_value inputs[2];
 	vm_value key;
 	vm_value value;
 	int is_object;
+	int found;
 	int status;
+
+	/* An object property of new.target's own, read with no getter, allocates and runs nothing: no roots. */
+	key = vm_common_key(realm->heap, VM_COMMON_KEY_PROTOTYPE);
+	is_object = vm_value_is_object(new_target);
+	if (is_object) {
+		target = (struct vm_object *)vm_value_as_cell(new_target);
+		if (target->kind != VM_KIND_PROXY && target->native_operations == NULL &&
+		    (target->flags & VM_OBJECT_LAZY_SLOTS) == 0U) {
+			found = vm_object_get_own_ordinary(target, key, &property);
+			if (found && (property.attributes & VM_PROPERTY_ACCESSOR) == 0U &&
+			    vm_value_is_object(*property.value)) {
+				*prototype = (struct vm_object *)vm_value_as_cell(*property.value);
+				return 0;
+			}
+		}
+	}
 
 	/* Direct GetPrototypeFromConstructor callers may have no VM execution frame. */
 	inputs[0] = new_target;
@@ -620,7 +639,6 @@ vm_construct_prototype(
 
 	/* The prototype key, while the target and fallback are preserved. */
 	*prototype = fallback;
-	key = vm_common_key(realm->heap, VM_COMMON_KEY_PROTOTYPE);
 
 	/* The getter may invoke script, reenter native code or collect the heap. */
 	status = vm_get(realm, new_target, key, &value);
@@ -1691,6 +1709,23 @@ vm_call_native_frame(
 	status = function_run_native(realm, function, function->native, this_value, args, count, VM_VALUE_UNDEFINED, result);
 	realm->caller = saved_caller;
 	return status;
+}
+
+/*
+ * Constructs with an ordinary native constructor of the calling frame's own
+ * realm from bytecode, new.target and arguments in the frame's registers.
+ */
+int
+vm_construct_native_frame(
+	struct vm_realm *realm,
+	struct vm_function *function,
+	const vm_value *args,
+	unsigned count,
+	vm_value new_target,
+	vm_value *result)
+{
+	*result = VM_VALUE_UNDEFINED;
+	return function_run_native(realm, function, function->construct, VM_VALUE_UNDEFINED, args, count, new_target, result);
 }
 
 /* Marks a function's environment, code, data and collectible child realm. */

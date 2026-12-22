@@ -3424,10 +3424,10 @@ interpreter_construct(
 		return 0;
 	}
 
-	/* Uses the shared native constructor boundary with scoped new.target. */
-	status = vm_construct(
+	/* A native constructor of this realm: the frame's registers keep it, new.target and the arguments. */
+	status = vm_construct_native_frame(
 	    run->realm,
-	    callee,
+	    function,
 	    &registers[words[4]],
 	    words[5],
 	    registers[words[3]],
