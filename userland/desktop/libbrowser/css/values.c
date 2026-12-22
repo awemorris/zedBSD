@@ -3212,6 +3212,8 @@ values_single(
 			fixed.value = floorf(fixed.value + 0.5f);
 		if (property == CSS_PROP_COLUMN_COUNT && fixed.value < 1.0f)
 			fixed.value = 1.0f;
+		if (property == CSS_PROP_COLUMN_COUNT && fixed.value > 65535.0f)
+			fixed.value = 65535.0f;
 		if (property == CSS_PROP_FONT_WEIGHT)
 			fixed.value = fixed.value < 1.0f ? 1.0f : fixed.value > 1000.0f ? 1000.0f : fixed.value;
 		if ((property == CSS_PROP_FLEX_GROW || property == CSS_PROP_FLEX_SHRINK) && fixed.value < 0.0f)
@@ -8953,6 +8955,7 @@ values_fixed_calc(
 {
 	int operation;
 	int same;
+	int error;
 
 	/* The function's name picks what it does. */
 	if (count < 2U || tokens[0].type != CSS_TOKEN_FUNCTION || tokens[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
@@ -8976,7 +8979,16 @@ values_fixed_calc(
 		return EINVAL;
 
 	/* The arguments inside the parentheses. */
-	return values_fixed_arguments(tokens + 1, count - 2U, operation, out);
+	error = values_fixed_arguments(tokens + 1, count - 2U, operation, out);
+	if (error != 0)
+		return error;
+
+	/* At the top level a NaN reads as zero and an infinity as the greatest finite value of its sign. */
+	if (isnan(out->value))
+		out->value = 0.0f;
+	else if (isinf(out->value))
+		out->value = out->value < 0.0f ? -FLT_MAX : FLT_MAX;
+	return 0;
 }
 
 /*
@@ -9044,6 +9056,12 @@ values_fixed_arguments(
 			result = argument[2].value;
 		if (result < argument[0].value)
 			result = argument[0].value;
+	}
+
+	/* A NaN in any argument makes the result NaN. */
+	for (each = 0; each < made; each++) {
+		if (isnan(argument[each].value))
+			result = argument[each].value;
 	}
 
 	/* Succeeded: the arguments are read. */
@@ -9126,11 +9144,16 @@ values_fixed_product(
 		if (error != 0)
 			return error;
 
-		/* Division is by a number that is not zero. */
+		/* Division is by a number; by zero it gives an infinity of the signs' sign, or NaN for zero by zero. */
 		if (divide) {
-			if (right.type != VALUES_FIXED_NUMBER || right.value == 0.0f)
+			if (right.type != VALUES_FIXED_NUMBER)
 				return EINVAL;
-			out->value /= right.value;
+			if (right.value != 0.0f)
+				out->value /= right.value;
+			else if (out->value == 0.0f || isnan(out->value))
+				out->value = NAN;
+			else
+				out->value = (signbit(out->value) != 0) == (signbit(right.value) != 0) ? INFINITY : -INFINITY;
 			continue;
 		}
 
