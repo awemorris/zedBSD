@@ -374,6 +374,37 @@ wb_os_data_directory(
 }
 
 /*
+ * Reports the bytes of physical memory the machine has.
+ */
+int
+wb_os_physical_memory(
+	uint64_t *bytes)
+{
+	/* Refuses a call that names no place for the answer. */
+	if (bytes == NULL)
+		return EINVAL;
+	*bytes = 0;
+
+#if defined(_SC_PHYS_PAGES) && defined(_SC_PAGESIZE)
+	{
+		long pages;
+		long page_size;
+
+		/* The pages times their size, when the system tells both. */
+		pages = sysconf(_SC_PHYS_PAGES);
+		page_size = sysconf(_SC_PAGESIZE);
+		if (pages > 0 && page_size > 0) {
+			*bytes = (uint64_t)pages * (uint64_t)page_size;
+			return 0;
+		}
+	}
+#endif
+
+	/* Reports that the system cannot tell. */
+	return ENOTSUP;
+}
+
+/*
  * Reports the bytes the C library's allocator has handed out and not taken back.
  */
 int

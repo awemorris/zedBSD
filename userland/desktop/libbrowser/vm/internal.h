@@ -60,6 +60,24 @@
 #define VM_BLOCK_UNSWEPT	1U
 #define VM_BLOCK_EMPTY		2U
 
+/*
+ * The role of a block (block->role).  A block of the old cells is OLD; the
+ * blocks of the young pool (one aligned region per heap) are FREE, EDEN
+ * (where young cells are made), SURVIVOR (the young cells that lived
+ * through a minor collection), TO (where a minor collection copies the
+ * survivors, until it ends) or TENURED (a young block that stays where it
+ * is as old cells: it held a pinned cell, or the copies had no room).
+ */
+#define VM_ROLE_OLD		0U
+#define VM_ROLE_FREE		1U
+#define VM_ROLE_EDEN		2U
+#define VM_ROLE_SURVIVOR	3U
+#define VM_ROLE_TO		4U
+#define VM_ROLE_TENURED		5U
+
+/* The oldest age a young cell can have (the minor collections it lived through). */
+#define VM_AGE_MAX		15U
+
 struct vm_block {
 	/* The cards of the write barrier (VM_HEAP_CARD_*: dirty 0, clean 0xFF), and 1 when every card is clean. */
 	uint8_t cards[VM_HEAP_CARDS];
@@ -75,6 +93,8 @@ struct vm_block {
 	uint32_t dead;
 	uint32_t state;
 	uint32_t cell_recip;
+	uint32_t role;
+	uint8_t *ages;
 	struct vm_block *unswept_next;
 	uint8_t allocated[VM_BLOCK_CELLS_MAX / 8U];
 	uint8_t marked[VM_BLOCK_CELLS_MAX / 8U];
@@ -316,6 +336,64 @@ struct vm_heap {
 
 	/* How deep the pretenure scopes are (vm_heap_pretenure_begin): every cell is made old inside one. */
 	unsigned pretenure;
+
+	/*
+	 * The young cells: the pool's blocks (young_base and young_size are its
+	 * range; it is taken at the first young cell), how many it has, the
+	 * blocks Eden may fill and those kept for the survivors, how many are
+	 * free, whether the heap makes young cells at all, the Eden block and
+	 * the TO block of each size class that cells are put in, how many TO
+	 * blocks the running minor collection took, and the young bytes.
+	 */
+	uint32_t pool_count;
+	uint32_t eden_budget;
+	uint32_t survivor_budget;
+	uint32_t free_count;
+	uint32_t free_cursor;
+	int young_off;
+	struct vm_block *eden_current[VM_SIZE_CLASSES];
+	struct vm_block *to_current[VM_SIZE_CLASSES];
+	uint32_t to_count;
+	size_t young_bytes;
+
+	/*
+	 * Whether a minor collection left Eden no block (young cells are then
+	 * made old until the next major collection), and the tenured blocks
+	 * the last major collection left.
+	 */
+	int young_stall;
+	uint32_t tenured_after_major;
+
+	/*
+	 * The running minor collection: whether one runs, whether the slots it
+	 * just fixed refer to a young cell (a card stays dirty then), whether a
+	 * copy found no room among the old cells, the bytes of the live young
+	 * cells by age, the age from which they are made old (and the most it
+	 * may be), the cells it made old (whose cards it dirties when they
+	 * refer to young cells), and the bytes it made old.
+	 */
+	int minor;
+	int young_seen;
+	int promotion_failed;
+	size_t live_by_age[VM_AGE_MAX + 1U];
+	unsigned tenure_threshold;
+	unsigned tenure_max;
+	struct wb_vector promoted;
+	size_t promoted_bytes;
+	size_t minor_collections;
+
+	/*
+	 * The tests of the young cells: a minor collection every so many young
+	 * cells (0: when Eden is full) and the count to it, the copies to the old
+	 * cells that fail from the nth on (0: none), the young blocks per
+	 * thousand taken as pinned, and the seed that picks them.
+	 */
+	size_t minor_every;
+	size_t minor_countdown;
+	size_t fail_promote;
+	size_t promote_attempts;
+	unsigned pin_permille;
+	uint32_t pin_seed;
 
 	/*
 	 * The check of the write barrier (vm_heap_set_verify): its mode

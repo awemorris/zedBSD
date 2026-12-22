@@ -1006,6 +1006,21 @@ size_t vm_heap_moved_cells(const struct vm_heap *heap);
 void vm_heap_pretenure_begin(struct vm_heap *heap);
 void vm_heap_pretenure_end(struct vm_heap *heap);
 
+/*
+ * The young cells (heap.c): the pool's size in blocks for Eden and for each
+ * survivor space, before the first young cell (0 Eden blocks: no young cells),
+ * a minor collection now, how many ran, and the most minor collections a
+ * cell lives through before it is made old.
+ */
+#define VM_YOUNG_EDEN_SMALL		32U
+#define VM_YOUNG_SURVIVOR_SMALL		8U
+#define VM_YOUNG_EDEN_LARGE		64U
+#define VM_YOUNG_SURVIVOR_LARGE		16U
+void vm_heap_set_young(struct vm_heap *heap, unsigned eden_blocks, unsigned survivor_blocks);
+void vm_heap_minor_collect(struct vm_heap *heap);
+size_t vm_heap_minor_collections(const struct vm_heap *heap);
+void vm_heap_set_tenure(struct vm_heap *heap, unsigned max);
+
 /* The tasks of an agent and their termination from another thread (heap.c). */
 void vm_agent_init(struct vm_agent *agent);
 uint32_t vm_agent_task_begin(struct vm_agent *agent);

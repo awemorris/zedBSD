@@ -14,6 +14,7 @@
 #include "page/page.h"
 #include "base/encoding.h"
 #include "base/os-file.h"
+#include "base/os-system.h"
 #include "base/stats.h"
 #include "bind/internal.h"
 #include "html/encoding.h"
@@ -38,6 +39,9 @@
 
 /* The most bytes of live cells a page's heap may hold. */
 #define PAGE_HEAP_LIMIT		((size_t)1024U * 1024U * 1024U)
+
+/* The physical memory above which a page's heap takes the larger young pool. */
+#define PAGE_YOUNG_LARGE_MEMORY	((uint64_t)2U * 1024U * 1024U * 1024U)
 
 /* How many times more a layout is made at most for the query containers' sizes. */
 #define PAGE_CONTAINER_PASSES	2
@@ -98,6 +102,7 @@ struct page_style_pass {
 	int siblings;
 };
 
+static void page_choose_young(struct vm_heap *heap);
 static int page_gather_styles(struct page *page);
 static int page_layout_run(struct page *page, int width, int height);
 static int page_layout_work(void *argument);
@@ -151,6 +156,26 @@ static int page_append_length(struct wb_buffer *out, const struct css_length *le
 static int page_attribute_styled(void *context, const struct vm_string *name);
 
 /*
+ * Sizes a page's young pool by the machine: the larger one when it has more
+ * than 2 GiB of physical memory or does not tell, the small one otherwise.
+ */
+static void
+page_choose_young(
+	struct vm_heap *heap)
+{
+	uint64_t memory;
+	int error;
+
+	/* The machine's memory. */
+	error = wb_os_physical_memory(&memory);
+	if (error != 0 || memory > PAGE_YOUNG_LARGE_MEMORY) {
+		vm_heap_set_young(heap, VM_YOUNG_EDEN_LARGE, VM_YOUNG_SURVIVOR_LARGE);
+		return;
+	}
+	vm_heap_set_young(heap, VM_YOUNG_EDEN_SMALL, VM_YOUNG_SURVIVOR_SMALL);
+}
+
+/*
  * Makes an empty page: a heap whose C stack ends at stack_base, and an
  * empty document.
  */
@@ -172,6 +197,7 @@ page_create(
 		free(created);
 		return error;
 	}
+	page_choose_young(created->heap);
 
 	/* Its stack ends where the caller says, and it has no images yet. */
 	vm_heap_set_stack_base(created->heap, stack_base);

@@ -21,6 +21,7 @@
 #include "base/os.h"
 
 #include <stddef.h>
+#include <stdint.h>
 
 /*
  * A shared library the layer loaded (a POSIX dlopen handle or a Windows
@@ -159,5 +160,13 @@ int wb_os_data_directory(char *buffer, size_t size);
  * Windows: ENOTSUP.
  */
 int wb_os_heap_in_use(size_t *bytes);
+
+/*
+ * Reports the bytes of physical memory the machine has (*bytes).  Returns 0,
+ * or ENOTSUP when the system does not tell it (*bytes is then 0).
+ * POSIX: sysconf's _SC_PHYS_PAGES and _SC_PAGESIZE, where defined.
+ * Windows: GlobalMemoryStatusEx.
+ */
+int wb_os_physical_memory(uint64_t *bytes);
 
 #endif
