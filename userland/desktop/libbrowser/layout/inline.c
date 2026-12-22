@@ -110,6 +110,8 @@ struct inline_cutter {
 	struct wb_vector pieces;
 	/* The boxes the lines hold the struts of without a piece (struct inline_lone), in the order of the pieces. */
 	struct wb_vector lone;
+	/* The floats among the content (struct inline_lone, at where each is among the pieces), in order. */
+	struct wb_vector floats;
 	struct layout_box *box;
 	struct layout_box *previous_box;
 	struct layout_box *space_box;
@@ -315,11 +317,11 @@ static int inline_run_splits(struct layout_tree *tree, const struct inline_piece
 static int inline_run_fills(const struct layout_tree *tree, const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static int inline_breaks_all(const struct layout_tree *tree, const struct inline_piece *piece);
 static int inline_is_wbr(const struct layout_box *box);
-static int inline_build_lines(struct layout_tree *tree, struct layout_box *box, struct inline_piece *pieces, size_t count, const struct wb_vector *lone, int clones);
+static int inline_build_lines(struct layout_tree *tree, struct layout_box *box, struct inline_piece *pieces, size_t count, const struct wb_vector *lone, const struct wb_vector *floats, int clones);
 static int inline_finish_line(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t begin, size_t start, size_t end, unsigned int cuts, const struct wb_vector *lone, const struct inline_bidi_context *bidi, layout_unit *cursor, struct wb_vector *lines, int first_line, layout_unit line_left, layout_unit line_width, int clones, int wrapped);
 static int inline_justify_gap(const struct inline_piece *pieces, size_t index, size_t end);
 static int inline_finish_pieces(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t start, size_t end, const struct inline_unseen *unseen, const struct inline_bidi_context *bidi, size_t bidi_start, size_t bidi_end, layout_unit *cursor, struct wb_vector *lines, int first_line, layout_unit line_left, layout_unit line_width, int wrapped);
-static int inline_place_floats(struct layout_tree *tree, struct layout_box *content, struct layout_box *box, int depth, layout_unit *floor);
+static int inline_place_floats(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t count, const struct wb_vector *floats, size_t from, size_t *placed, layout_unit top);
 static void inline_room(struct layout_tree *tree, struct layout_box *box, layout_unit cursor, layout_unit band, int first, layout_unit *left, layout_unit *width, layout_unit *room);
 static void inline_indent(const struct layout_box *box, layout_unit *left, layout_unit *width);
 static int inline_line_settled(struct layout_tree *tree, const struct layout_box *box, const struct wb_vector *lines, layout_unit before, layout_unit line_left, layout_unit line_width);
@@ -350,7 +352,6 @@ layout_inline(
 	const struct inline_piece *pieces;
 	layout_unit room;
 	layout_unit advance;
-	layout_unit floor;
 	size_t index;
 	int rl_non_grid;
 	int rl_fixed_grid;
@@ -392,12 +393,6 @@ layout_inline(
 	    (box->style->text_align == CSS_TEXT_ALIGN_START || box->style->text_align == CSS_TEXT_ALIGN_LEFT) &&
 	    inline_vertical_simple(box, 0, box->style->writing_mode, box->style->direction);
 
-	/* The floats among the content go to their sides first. */
-	floor = 0;
-	error = inline_place_floats(tree, box, box, 0, &floor);
-	if (error != 0)
-		return error;
-
 	/* Cuts the content into pieces. */
 	memset(&cutter, 0, sizeof(cutter));
 	cutter.tree = tree;
@@ -407,12 +402,14 @@ layout_inline(
 	cutter.open_edge = SIZE_MAX;
 	wb_vector_init(&cutter.pieces, sizeof(struct inline_piece));
 	wb_vector_init(&cutter.lone, sizeof(struct inline_lone));
+	wb_vector_init(&cutter.floats, sizeof(struct inline_lone));
 	for (child = box->first_child; child != NULL; child = child->next)
 		inline_collect(&cutter, child);
 	inline_flush_word(&cutter);
 	if (cutter.error != 0) {
 		wb_vector_release(&cutter.pieces);
 		wb_vector_release(&cutter.lone);
+		wb_vector_release(&cutter.floats);
 		return cutter.error;
 	}
 
@@ -439,10 +436,11 @@ layout_inline(
 	box->vertical_inline = vertical;
 
 	/* Packs the pieces into lines. */
-	error = inline_build_lines(tree, box, cutter.pieces.items, cutter.pieces.count, &cutter.lone,
+	error = inline_build_lines(tree, box, cutter.pieces.items, cutter.pieces.count, &cutter.lone, &cutter.floats,
 	    cutter.clones && !box->vertical_inline && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB);
 	wb_vector_release(&cutter.pieces);
 	wb_vector_release(&cutter.lone);
+	wb_vector_release(&cutter.floats);
 	if (error != 0)
 		return error;
 	if (vertical && box->style->writing_mode == CSS_WRITING_VERTICAL_RL) {
@@ -732,9 +730,21 @@ inline_collect(
 	if (box->kind != LAYOUT_TEXT)
 		cutter->after_break = 1;
 
-	/* A box out of the flow, or a float, is no part of the lines. */
-	if (box->out_of_flow || box->floating != CSS_FLOAT_NONE)
+	/* A box out of the flow, or a float, is no part of the lines; a float is placed by the line it comes on. */
+	if (box->out_of_flow)
 		return;
+	if (box->floating != CSS_FLOAT_NONE) {
+		struct inline_lone lone;
+		int error;
+
+		lone.box = box;
+		lone.at = cutter->pieces.count + (cutter->word != NULL ? 1U : 0U);
+		lone.brk = 0;
+		error = wb_vector_push(&cutter->floats, &lone);
+		if (error != 0)
+			cutter->error = error;
+		return;
+	}
 
 	/* Text is cut into words and spaces. */
 	if (box->kind == LAYOUT_TEXT) {
@@ -2031,6 +2041,7 @@ inline_build_lines(
 	struct inline_piece *pieces,
 	size_t count,
 	const struct wb_vector *lone,
+	const struct wb_vector *floats,
 	int clones)
 {
 	struct inline_piece whole;
@@ -2056,6 +2067,7 @@ inline_build_lines(
 	size_t begin;
 	size_t start;
 	size_t index;
+	size_t placed;
 	unsigned int rest;
 	int opened;
 	int retries;
@@ -2096,6 +2108,14 @@ inline_build_lines(
 	index = 0;
 	band = 0;
 	retries = 0;
+
+	/* The floats before the first forced break go to their sides at the top. */
+	placed = 0;
+	error = inline_place_floats(tree, box, pieces, count, floats, 0, &placed, cursor);
+	if (error != 0) {
+		wb_vector_release(&lines);
+		return error;
+	}
 	inline_room(tree, box, cursor, band, lines.count == 0, &line_left, &line_width, &line_room);
 	while (index < count || start < count) {
 		/* The last line, when no piece is left. */
@@ -2261,6 +2281,13 @@ inline_build_lines(
 				below = layout_clearance(tree, pieces[index].box->style->clear);
 				if (below > cursor)
 					cursor = below;
+			}
+
+			/* The floats after the break, up to the next one, go to their sides no higher than the next line. */
+			error = inline_place_floats(tree, box, pieces, count, floats, index + 1U, &placed, cursor);
+			if (error != 0) {
+				wb_vector_release(&lines);
+				return error;
 			}
 
 			/* The next line starts after the break. */
@@ -4465,58 +4492,49 @@ layout_leading_above(layout_unit leading)
 
 /*
  * Lays out and places the floats among a block's inline content (not inside
- * boxes out of the flow, inline blocks or other floats); a line break that
- * clears floats keeps the floats after it below them (floor).
+ * boxes out of the flow, inline blocks or other floats) that come before the
+ * first forced break at or after the piece from (all of them in vertical
+ * lines): each goes to its side no higher than top, the top of the line it
+ * comes on.  placed counts the floats already placed.
  */
 static int
 inline_place_floats(
 	struct layout_tree *tree,
-	struct layout_box *content,
 	struct layout_box *box,
-	int depth,
-	layout_unit *floor)
+	const struct inline_piece *pieces,
+	size_t count,
+	const struct wb_vector *floats,
+	size_t from,
+	size_t *placed,
+	layout_unit top)
 {
-	layout_unit clearance;
-
-	struct layout_box *child;
+	const struct inline_lone *items;
 	layout_unit origin_x;
 	layout_unit origin_y;
+	size_t end;
 	int error;
 
-	/* Stops at the depth the layout stops at. */
-	if (depth > LAYOUT_DEPTH_MAX)
-		return 0;
+	/* Where the next forced break is. */
+	end = from;
+	while (end < count && (box->vertical_inline || !pieces[end].forced_break))
+		end++;
 
-	/* Each float shrinks to fit and goes to its side at the content's top; inline boxes are searched through. */
+	/* Each float shrinks to fit and goes to its side. */
+	items = floats->items;
 	origin_x = tree->origin_x;
 	origin_y = tree->origin_y;
-	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->out_of_flow || child->atomic)
-			continue;
-		if (child->kind == LAYOUT_LINE_BREAK && child->style->clear != CSS_FLOAT_NONE) {
-			clearance = layout_clearance(tree, child->style->clear);
-			if (clearance > *floor)
-				*floor = clearance;
-			continue;
-		}
-		if (child->floating == CSS_FLOAT_NONE) {
-			error = inline_place_floats(tree, content, child, depth + 1, floor);
-			if (error != 0)
-				return error;
-			continue;
-		}
-
-		/* The float's own layout, then its place. */
-		error = layout_shrink_to_fit(tree, child, content->width);
+	while (*placed < floats->count && (end >= count || items[*placed].at <= end)) {
+		error = layout_shrink_to_fit(tree, items[*placed].box, box->width);
 		tree->origin_x = origin_x;
 		tree->origin_y = origin_y;
 		if (error == 0)
-			error = layout_place_float(tree, child, *floor, content->width);
+			error = layout_place_float(tree, items[*placed].box, top, box->width);
 		if (error != 0)
 			return error;
+		(*placed)++;
 	}
 
-	/* Succeeded: the floats are placed. */
+	/* Succeeded: those floats are placed. */
 	return 0;
 }
 
