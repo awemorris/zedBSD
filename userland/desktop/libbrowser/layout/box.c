@@ -5586,12 +5586,16 @@ box_inline_relative(
 	layout_unit moved_x;
 	layout_unit moved_y;
 	layout_unit grow;
+	layout_unit above;
+	layout_unit below;
 	size_t index;
 	size_t at;
 
 	/* Each fragment and decoration: the sum of its inline ancestors' offsets. */
 	for (index = 0; index < block->line_count; index++) {
 		line = &block->lines[index];
+		line->reach_low = 0;
+		line->reach_high = 0;
 		for (at = 0; at < line->fragment_count; at++) {
 			layout_inline_offset(line->fragments[at].box, block, &dx, &dy);
 
@@ -5612,11 +5616,33 @@ box_inline_relative(
 				line->relative_low = dy;
 			if (dy + grow > line->relative_high)
 				line->relative_high = dy + grow;
+
+			/* The line reaches as far as the fragment's content area (a replaced piece's margin box) does; an inline block is hit by its own box. */
+			if (line->fragments[at].box->atomic)
+				continue;
+			above = line->baseline + line->fragments[at].shift - line->fragments[at].ascent;
+			below = line->baseline + line->fragments[at].shift + line->fragments[at].descent + grow - line->height;
+			if (above < line->reach_low)
+				line->reach_low = above;
+			if (below > line->reach_high)
+				line->reach_high = below;
 		}
 		for (at = 0; at < line->decoration_count; at++) {
 			layout_inline_offset(line->decorations[at].box, block, &dx, &dy);
 			line->decorations[at].x += dx;
 			line->decorations[at].shift += dy;
+
+			/* A decorated inline box's border box also takes its padding and border (a horizontal line only: a vertical one's boxes are not measured). */
+			if (block->vertical_inline != 0)
+				continue;
+			above = line->baseline + line->decorations[at].shift - line->decorations[at].ascent -
+			    line->decorations[at].box->padding[CSS_TOP] - line->decorations[at].box->border[CSS_TOP];
+			below = line->baseline + line->decorations[at].shift + line->decorations[at].descent +
+			    line->decorations[at].box->padding[CSS_BOTTOM] + line->decorations[at].box->border[CSS_BOTTOM] - line->height;
+			if (above < line->reach_low)
+				line->reach_low = above;
+			if (below > line->reach_high)
+				line->reach_high = below;
 		}
 	}
 }

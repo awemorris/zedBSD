@@ -147,6 +147,9 @@ struct layout_line {
 	/* How far relatively positioned inline boxes move the line's fragments across the line, at most upward (<= 0) and downward (>= 0). */
 	layout_unit relative_low;
 	layout_unit relative_high;
+	/* How far the line's text, replaced pieces and decorated inline boxes reach above its top (<= 0) and below its bottom (>= 0), where they are painted. */
+	layout_unit reach_low;
+	layout_unit reach_high;
 	struct layout_fragment *fragments;
 	size_t fragment_count;
 	struct layout_decoration *decorations;
