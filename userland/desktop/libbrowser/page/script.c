@@ -5576,7 +5576,6 @@ script_settle_rounds(
 			return error;
 		page_media_process(page);
 
-<<<<<<< HEAD=======
 		/*
 		 * A document changed since its layout, whose styles may start an animation or a transition, is laid out in
 		 * the next frame, as the window's frames lay it out: the clock leaps from timer to timer, so without a frame
@@ -5590,7 +5589,6 @@ script_settle_rounds(
 			if (error != 0)
 				return error;
 		}
->>>>>>> agent/b3203
 		found = page_next_timer(page, &due);
 
 		/* An image on its way is waited for within the bound, but does not keep the page unsettled past it. */
