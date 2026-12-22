@@ -883,3 +883,177 @@ layout_shape_extent(
 	*right = layout_from_px(high);
 	return 1;
 }
+
+/*
+ * Finds the rectangle a box's clip-path clips its painting to, in pixels from
+ * its border box's top left: inset()'s, the one url() names (looked up by the
+ * tree), the circle or ellipse (its corners round by its radii), or the
+ * rectangle around a polygon (a path is kept as one); 0 when there is none.
+ * https://drafts.fxtf.org/css-masking-1/#the-clip-path
+ */
+int
+layout_clip_path_shape(
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	struct layout_clip_shape *out)
+{
+	const struct css_style *style;
+	const struct css_shape *spec;
+	const struct layout_box *owner;
+	float width;
+	float height;
+	float left;
+	float top;
+	float right;
+	float bottom;
+	float reference_width;
+	float reference_height;
+	float center_x;
+	float center_y;
+	float radius_x;
+	float radius_y;
+	float min_x;
+	float min_y;
+	float max_x;
+	float max_y;
+	float inset[4];
+	unsigned index;
+	int side;
+
+	style = box->style;
+	memset(out, 0, sizeof(*out));
+	if (!style->clip_inset && style->clip_url == NULL && style->clip_shape == NULL)
+		return 0;
+	width = layout_to_px(box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT]);
+	height = layout_to_px(box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM]);
+
+	/* url(): the clipPath's shape; a generated box has no node of its own, its nearest ancestor's element names the document. */
+	if (style->clip_url != NULL) {
+		owner = box;
+		while (owner != NULL && owner->node == NULL)
+			owner = owner->parent;
+		if (tree == NULL || tree->clip_lookup == NULL || owner == NULL || owner->node->type != DOM_ELEMENT)
+			return 0;
+		return tree->clip_lookup(tree->image_context, (const struct dom_element *)owner->node, style->clip_url, width, height, style->zoom_eff, out);
+	}
+
+	/* inset(): each side moved in, a percentage being of the height (top, bottom) or the width (left, right). */
+	if (style->clip_inset) {
+		for (side = 0; side < 4; side++) {
+			inset[side] = 0.0f;
+			if (style->clip[side].unit == CSS_UNIT_PX || style->clip[side].unit == CSS_UNIT_PERCENT)
+				inset[side] = shape_length(&style->clip[side], side == CSS_TOP || side == CSS_BOTTOM ? height : width);
+		}
+		out->x = inset[CSS_LEFT];
+		out->y = inset[CSS_TOP];
+		out->width = fmaxf(width - inset[CSS_LEFT] - inset[CSS_RIGHT], 0.0f);
+		out->height = fmaxf(height - inset[CSS_TOP] - inset[CSS_BOTTOM], 0.0f);
+		return 1;
+	}
+
+	/* The reference box: the border box, or the margin, padding or content box. */
+	spec = style->clip_shape;
+	radius_x = 0.0f;
+	radius_y = 0.0f;
+	left = 0.0f;
+	top = 0.0f;
+	right = width;
+	bottom = height;
+	if (spec->box == CSS_SHAPE_MARGIN_BOX) {
+		left -= layout_to_px(box->margin[CSS_LEFT]);
+		top -= layout_to_px(box->margin[CSS_TOP]);
+		right += layout_to_px(box->margin[CSS_RIGHT]);
+		bottom += layout_to_px(box->margin[CSS_BOTTOM]);
+	}
+	if (spec->box == CSS_SHAPE_PADDING_BOX || spec->box == CSS_SHAPE_CONTENT_BOX) {
+		left += layout_to_px(box->border[CSS_LEFT]);
+		top += layout_to_px(box->border[CSS_TOP]);
+		right -= layout_to_px(box->border[CSS_RIGHT]);
+		bottom -= layout_to_px(box->border[CSS_BOTTOM]);
+	}
+	if (spec->box == CSS_SHAPE_CONTENT_BOX) {
+		left += layout_to_px(box->padding[CSS_LEFT]);
+		top += layout_to_px(box->padding[CSS_TOP]);
+		right -= layout_to_px(box->padding[CSS_RIGHT]);
+		bottom -= layout_to_px(box->padding[CSS_BOTTOM]);
+	}
+	reference_width = fmaxf(right - left, 0.0f);
+	reference_height = fmaxf(bottom - top, 0.0f);
+
+	switch (spec->kind) {
+	case CSS_SHAPE_CIRCLE:
+	case CSS_SHAPE_ELLIPSE:
+		/* The center, from the start side or the end side of each axis. */
+		center_x = shape_length(&spec->at[0], reference_width);
+		center_y = shape_length(&spec->at[1], reference_height);
+		center_x = spec->at_end[0] ? right - center_x : left + center_x;
+		center_y = spec->at_end[1] ? bottom - center_y : top + center_y;
+
+		/* The radii: a length, or the distance to the nearest or the farthest side. */
+		if (spec->kind == CSS_SHAPE_CIRCLE) {
+			if (spec->radius_keyword[0] == CSS_SHAPE_CLOSEST)
+				radius_x = fminf(fminf(fabsf(center_x - left), fabsf(right - center_x)), fminf(fabsf(center_y - top), fabsf(bottom - center_y)));
+			else if (spec->radius_keyword[0] == CSS_SHAPE_FARTHEST)
+				radius_x = fmaxf(fmaxf(fabsf(center_x - left), fabsf(right - center_x)), fmaxf(fabsf(center_y - top), fabsf(bottom - center_y)));
+			else
+				radius_x = shape_length(&spec->radius[0], sqrtf((reference_width * reference_width + reference_height * reference_height) / 2.0f));
+			radius_y = radius_x;
+		} else {
+			if (spec->radius_keyword[0] == CSS_SHAPE_CLOSEST)
+				radius_x = fminf(fabsf(center_x - left), fabsf(right - center_x));
+			else if (spec->radius_keyword[0] == CSS_SHAPE_FARTHEST)
+				radius_x = fmaxf(fabsf(center_x - left), fabsf(right - center_x));
+			else
+				radius_x = shape_length(&spec->radius[0], reference_width);
+			if (spec->radius_keyword[1] == CSS_SHAPE_CLOSEST)
+				radius_y = fminf(fabsf(center_y - top), fabsf(bottom - center_y));
+			else if (spec->radius_keyword[1] == CSS_SHAPE_FARTHEST)
+				radius_y = fmaxf(fabsf(center_y - top), fabsf(bottom - center_y));
+			else
+				radius_y = shape_length(&spec->radius[1], reference_height);
+		}
+		radius_x = fmaxf(radius_x, 0.0f);
+		radius_y = fmaxf(radius_y, 0.0f);
+		out->x = center_x - radius_x;
+		out->y = center_y - radius_y;
+		out->width = 2.0f * radius_x;
+		out->height = 2.0f * radius_y;
+		out->radius[0] = radius_x;
+		out->radius[1] = radius_y;
+		return 1;
+	case CSS_SHAPE_INSET:
+		/* The edges moved in from the reference box (the round corners are not kept). */
+		out->x = left + shape_length(&spec->inset[CSS_LEFT], reference_width);
+		out->y = top + shape_length(&spec->inset[CSS_TOP], reference_height);
+		out->width = fmaxf(right - shape_length(&spec->inset[CSS_RIGHT], reference_width) - out->x, 0.0f);
+		out->height = fmaxf(bottom - shape_length(&spec->inset[CSS_BOTTOM], reference_height) - out->y, 0.0f);
+		return 1;
+	case CSS_SHAPE_POLYGON:
+		/* The rectangle around the vertices. */
+		min_x = 0.0f;
+		min_y = 0.0f;
+		max_x = 0.0f;
+		max_y = 0.0f;
+		for (index = 0; index < spec->point_count; index++) {
+			center_x = left + shape_length(&spec->points[index][0], reference_width);
+			center_y = top + shape_length(&spec->points[index][1], reference_height);
+			if (index == 0) {
+				min_x = center_x;
+				min_y = center_y;
+				max_x = center_x;
+				max_y = center_y;
+			}
+			min_x = fminf(min_x, center_x);
+			min_y = fminf(min_y, center_y);
+			max_x = fmaxf(max_x, center_x);
+			max_y = fmaxf(max_y, center_y);
+		}
+		out->x = min_x;
+		out->y = min_y;
+		out->width = max_x - min_x;
+		out->height = max_y - min_y;
+		return 1;
+	default:
+		return 0;
+	}
+}
