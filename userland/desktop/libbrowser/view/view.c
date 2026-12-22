@@ -1273,9 +1273,10 @@ browser_view_resize_scaled(
 	view->width = width;
 	view->height = height;
 
-	/* A change of scale keeps the place the view shows: its scroll counts device pixels. */
+	/* A change of scale keeps the place the view shows: its scroll, and the shift past an end, count device pixels. */
 	if (scale != view->device_scale && view->device_scale > 0.0) {
 		view->scroll_y = (layout_unit)((double)view->scroll_y * scale / view->device_scale);
+		view->overscroll_y = (layout_unit)((double)view->overscroll_y * scale / view->device_scale);
 		view->resized = 1;
 	}
 	view->device_scale = scale;
@@ -1428,7 +1429,7 @@ browser_view_document_height(
 	windowed = view_front_window(view);
 	if (windowed) {
 		shown = view_front_snapshot(view);
-		return shown->document_height;
+		return shown->document_height * view_front_scale_ratio(view);
 	}
 
 	/* No page is no height. */
@@ -1756,7 +1757,7 @@ browser_view_scroll_y(
 	windowed = view_front_window(view);
 	if (windowed) {
 		shown = view_front_snapshot(view);
-		return shown->scroll_y;
+		return shown->scroll_y * view_front_scale_ratio(view);
 	}
 
 	/* The scroll in pixels. */
@@ -1892,8 +1893,8 @@ browser_view_scroll_range(
 	windowed = view_front_window(view);
 	if (windowed) {
 		shown = view_front_snapshot(view);
-		*largest_x = shown->largest_x;
-		*largest_y = shown->largest_y;
+		*largest_x = shown->largest_x * view_front_scale_ratio(view);
+		*largest_y = shown->largest_y * view_front_scale_ratio(view);
 		return shown->range_error;
 	}
 
@@ -5537,6 +5538,7 @@ view_fill_snapshot(
 	snapshot->scroll_y = browser_view_scroll_y(view);
 	snapshot->width = view->width;
 	snapshot->height = view->height;
+	snapshot->scale = view->device_scale;
 
 	/* The page's answers to the fingers that went down, whether it has a touch-action, and the view's answers to the program's scroll gestures. */
 	view_fill_answers(view, snapshot);

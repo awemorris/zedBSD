@@ -125,7 +125,9 @@ struct view_place {
  * title is the location when the page has none), the history's step shown
  * and its length, the load's progress, the scroll, the document's height and
  * how far it scrolls (range_error is the range's error, ENOENT without a
- * page), the view's size, the text input's session and target (has_target
+ * page; the scroll, the height and the range are in device pixels at the
+ * scale, the device pixels in a CSS pixel the view had then), the view's
+ * size, the text input's session and target (has_target
  * with the caret) and what is around the caret (has_context with the
  * value's text, cut to VIEW_SNAPSHOT_TEXT_MAX, the caret's offset in it, the
  * purpose and the hints), the number of the program's last scroll the
@@ -148,6 +150,7 @@ struct view_snapshot {
 	int range_error;
 	unsigned width;
 	unsigned height;
+	double scale;
 	uint64_t text_session;
 	int has_target;
 	float caret[4];
@@ -181,6 +184,7 @@ int view_front_resize(struct browser_view *view, unsigned width, unsigned height
 void view_front_color_scheme(struct browser_view *view, int scheme);
 void view_front_screen(struct browser_view *view, unsigned width, unsigned height);
 int view_front_scroll_to(struct browser_view *view, double x, double y);
+double view_front_scale_ratio(const struct browser_view *view);
 int view_front_overscroll(struct browser_view *view, double dx, double dy);
 int view_front_pointer_move(struct browser_view *view, float x, float y, uint32_t modifiers);
 int view_front_pointer_button(struct browser_view *view, float x, float y, int button, int pressed, uint32_t modifiers);

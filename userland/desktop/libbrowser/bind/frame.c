@@ -509,8 +509,12 @@ bind_frame_viewport(
 		bind_window_set_viewport_exact(window, (int)width, (int)height, width, height);
 
 		/* The document in a zoomed frame draws at the frame's zoom: its device pixels per CSS pixel. */
-		if (found && box.device_zoom > 0.0)
+		if (found && box.device_zoom > 0.0) {
 			bind_window_set_device_scale(window, box.device_zoom);
+
+			/* The screen is the same, in the frame's pixels. */
+			bind_window_inherit_screen(window, parent);
+		}
 	}
 
 	/* No managed ownership edge is registered beyond this one geometry observation. */

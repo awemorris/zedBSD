@@ -22,6 +22,7 @@
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -834,6 +835,46 @@ bind_window_set_screen(
 		window->media_changed = 1;
 	window->screen_width = width;
 	window->screen_height = height;
+}
+
+/*
+ * Gives a frame's window the screen its parent has, in the frame's own CSS
+ * pixels: the same screen, which is as many of the frame's CSS pixels as the
+ * parent's pixels over the frame's (the device pixels in a CSS pixel of each
+ * give the proportion; a frame laid out at a zoom has larger CSS pixels, so
+ * it sees a smaller screen).  A screen the parent does not know is not
+ * known to the frame either.  Tell the frame's device scale first.
+ */
+void
+bind_window_inherit_screen(
+	struct bind_window *window,
+	const struct bind_window *parent)
+{
+	double ratio;
+	double width;
+	double height;
+
+	/* Not known: the frame's viewport stands for it as for the parent's. */
+	if (parent->screen_width <= 0 || parent->screen_height <= 0) {
+		bind_window_set_screen(window, 0, 0);
+		return;
+	}
+
+	/* The parent's CSS pixel in the frame's. */
+	ratio = 1.0;
+	if (parent->device_scale > 0.0 && window->device_scale > 0.0)
+		ratio = parent->device_scale / window->device_scale;
+	width = (double)parent->screen_width * ratio + 0.5;
+	height = (double)parent->screen_height * ratio + 0.5;
+	if (width < 1.0)
+		width = 1.0;
+	if (height < 1.0)
+		height = 1.0;
+	if (width > (double)INT_MAX || height > (double)INT_MAX) {
+		bind_window_set_screen(window, parent->screen_width, parent->screen_height);
+		return;
+	}
+	bind_window_set_screen(window, (int)width, (int)height);
 }
 
 /*

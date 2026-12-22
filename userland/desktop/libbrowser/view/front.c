@@ -298,6 +298,7 @@ struct view_front {
 	uint64_t place_sent;
 	uint64_t place_done;
 	double place_last_y;
+	double scale_queued;
 	struct view_draw draw;
 	uint64_t taken_serial;
 	uint64_t commit_serial;
@@ -395,6 +396,7 @@ view_front_create(
 	wb_vector_init(&front->items, sizeof(struct front_item));
 	wb_vector_init(&front->notes, sizeof(struct front_note));
 	vm_agent_init(&front->agent);
+	front->scale_queued = 1.0;
 	front->published.range_error = ENOENT;
 	front->published.progress = -1;
 	front->shown.range_error = ENOENT;
@@ -681,8 +683,20 @@ view_front_resize(
 	unsigned height,
 	double scale)
 {
+	struct view_front *front;
 	struct front_item item;
 	int error;
+
+	/*
+	 * The program's places (its last placed scroll, the state it reads) count the device pixels of the scale queued from
+	 * here on: the places it placed before are turned to it, so a scroll placed after the size is from where the view
+	 * will be, not from where it was.
+	 */
+	front = view_front_of(view);
+	if (scale > 0.0 && scale != front->scale_queued) {
+		front->place_last_y = front->place_last_y * scale / front->scale_queued;
+		front->scale_queued = scale;
+	}
 
 	/* The entry (a scale of 0 keeps the view's own). */
 	memset(&item, 0, sizeof(item));
@@ -759,7 +773,7 @@ view_front_scroll_to(
 	/* What it moves from: the page's scroll as published when no placement waits, else where the last placement put it. */
 	item.base = front->place_last_y;
 	if (front->scroll_sent == front->shown.scroll_done)
-		item.base = shown->scroll_y;
+		item.base = shown->scroll_y * view_front_scale_ratio(view);
 	error = front_push(view, &item);
 	if (error != 0)
 		return error;
@@ -769,6 +783,24 @@ view_front_scroll_to(
 
 	/* Succeeded: the scroll is queued. */
 	return 0;
+}
+
+/*
+ * Reports how many device pixels the program counts for one the state it
+ * reads (the shown snapshot) counts: the scale queued over the scale the
+ * state was published at (1 when they are the same, or the state has none yet).
+ */
+double
+view_front_scale_ratio(
+	const struct browser_view *view)
+{
+	const struct view_front *front;
+
+	/* No state yet, or the same scale: the state's pixels are the program's. */
+	front = view_front_of(view);
+	if (front->shown.scale <= 0.0 || front->scale_queued <= 0.0)
+		return 1.0;
+	return front->scale_queued / front->shown.scale;
 }
 
 /* Queues the program's shift of the content past an end. */
@@ -3388,7 +3420,7 @@ front_snapshot_same(
 		return 0;
 	if (left->largest_y != right->largest_y || left->range_error != right->range_error)
 		return 0;
-	if (left->width != right->width || left->height != right->height)
+	if (left->width != right->width || left->height != right->height || left->scale != right->scale)
 		return 0;
 	if (left->text_session != right->text_session || left->has_target != right->has_target)
 		return 0;
