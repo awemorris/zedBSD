@@ -159,6 +159,8 @@ struct bind_box {
 	double padding_right;
 	double padding_bottom;
 	double padding_left;
+	/* Whether the margins and paddings resolve to the style's values: the box is a row a control draws for an element of no box of its own. */
+	int spacing_styled;
 	/* Successful layout proved this node generates no box; zero also covers unavailable geometry. */
 	int no_generated_box;
 	/* A box out of the flow's used insets (top, right, bottom, left) from its containing block, when inset_known. */

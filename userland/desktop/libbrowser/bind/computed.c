@@ -3123,8 +3123,9 @@ cleanup:
 
 /*
  * Writes a property's resolved value: the used value of the sizes, the
- * margins and the paddings of an element with a box, and the computed
- * value of the others.
+ * margins and the paddings of an element with a box (a row a control draws
+ * for an element keeps the margins and paddings of its style), and the
+ * computed value of the others.
  */
 static int
 computed_write_used(
@@ -3176,35 +3177,35 @@ computed_write_used(
 		value = box->inset[property - COMPUTED_TOP];
 		break;
 	case COMPUTED_MARGIN_TOP:
-		has_used = found;
+		has_used = found && !box->spacing_styled;
 		value = box->margin_top;
 		break;
 	case COMPUTED_MARGIN_RIGHT:
-		has_used = found;
+		has_used = found && !box->spacing_styled;
 		value = box->margin_right;
 		break;
 	case COMPUTED_MARGIN_BOTTOM:
-		has_used = found;
+		has_used = found && !box->spacing_styled;
 		value = box->margin_bottom;
 		break;
 	case COMPUTED_MARGIN_LEFT:
-		has_used = found;
+		has_used = found && !box->spacing_styled;
 		value = box->margin_left;
 		break;
 	case COMPUTED_PADDING_TOP:
-		has_used = found;
+		has_used = found && !box->spacing_styled;
 		value = box->padding_top;
 		break;
 	case COMPUTED_PADDING_RIGHT:
-		has_used = found;
+		has_used = found && !box->spacing_styled;
 		value = box->padding_right;
 		break;
 	case COMPUTED_PADDING_BOTTOM:
-		has_used = found;
+		has_used = found && !box->spacing_styled;
 		value = box->padding_bottom;
 		break;
 	case COMPUTED_PADDING_LEFT:
-		has_used = found;
+		has_used = found && !box->spacing_styled;
 		value = box->padding_left;
 		break;
 	default:

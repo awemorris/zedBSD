@@ -5383,6 +5383,7 @@ cascade_presentational(
 	struct wb_arena *scratch)
 {
 	const struct vm_string *value;
+	struct dom_node *above;
 	struct wb_units units;
 	int table;
 	int cell;
@@ -5515,6 +5516,13 @@ cascade_presentational(
 	/* A select its size or multiple makes a list box scrolls its rows and stands on the text's bottom, as Chromium's sheet has it. */
 	if (error == 0 && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SELECT) && dom_select_list_rows(element) > 0)
 		error = cascade_hint_ascii(&units, "overflow-x:hidden;overflow-y:scroll;vertical-align:text-bottom;white-space:nowrap;");
+
+	/* An option of an optgroup of a list box is drawn indented below the group's label. */
+	above = element->node.parent;
+	if (error == 0 && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_OPTION) && above != NULL &&
+	    dom_element_is(above, DOM_NS_HTML, DOM_TAG_OPTGROUP) && above->parent != NULL &&
+	    dom_element_is(above->parent, DOM_NS_HTML, DOM_TAG_SELECT) && dom_select_list_rows((struct dom_element *)above->parent) > 0)
+		error = cascade_hint_ascii(&units, "padding-inline-start:20px;");
 	if (error != 0) {
 		wb_units_release(&units);
 		return error;
@@ -22191,7 +22199,8 @@ cascade_attribute_value_matches(
 /*
  * Tells whether a change of an element's attribute reaches other elements than through the selectors that name it, or the
  * style the element passes on: the language (:lang of the elements below), contenteditable and a fieldset's disabled (their
- * :read-write), the slot an element is given to and a slot's name, and the parts a host exports to its shadow tree.
+ * :read-write), the slot an element is given to and a slot's name, the parts a host exports to its shadow tree, and a select's
+ * size and multiple (the hints of the options of its groups when it is a list box).
  */
 static int
 cascade_attribute_reaches(
@@ -22206,6 +22215,8 @@ cascade_attribute_reaches(
 	if (element->tag == DOM_TAG_FIELDSET && vm_string_equal_ascii(attribute, "disabled"))
 		return 1;
 	if (element->tag == DOM_TAG_SLOT && vm_string_equal_ascii(attribute, "name"))
+		return 1;
+	if (element->tag == DOM_TAG_SELECT && (vm_string_equal_ascii(attribute, "size") || vm_string_equal_ascii(attribute, "multiple")))
 		return 1;
 	return 0;
 }
