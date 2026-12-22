@@ -284,6 +284,19 @@ struct layout_table_columns {
 };
 
 struct layout_transition_name;
+/*
+ * What places the box of a foreignObject in its svg: its x, y, width and height as written (value and svg_unit),
+ * the font size its em is of (user units), the transform of the groups between the svg and it (a, b, c, d, e, f),
+ * and the one function of transform its box has.
+ */
+struct layout_svg_fo {
+	float value[4];
+	unsigned char unit[4];
+	float font_size;
+	float matrix[6];
+	struct css_transform_op op;
+};
+
 struct layout_box {
 	int kind;
 	/* Whether the layout writes the box's style, as found when it was made (LAYOUT_WRITABLE_*). */
@@ -312,6 +325,9 @@ struct layout_box {
 	int out_of_flow;
 	int floating;
 	int atomic;
+	/* An svg's box that has the boxes of its foreignObject elements under it (foreign.c), and the foreignObject's box: where it stands in its svg. */
+	unsigned char svg_foreign;
+	struct layout_svg_fo *svg_fo;
 	layout_unit static_x;
 	layout_unit static_y;
 	/* A Grid absolute child's static_x names the right edge of its area. */
@@ -882,6 +898,8 @@ struct layout_tree {
 	int replay_off;
 	/* Whether the boxes fold the operations laid on them into their trace (set when the tree is built; layout_trace_enable). */
 	int trace;
+	/* What the foreignObject whose box is being built is placed by (foreign.c hands it to the element's box; NULL: none). */
+	struct layout_svg_fo *foreign_next;
 };
 
 /*
@@ -934,6 +952,17 @@ void layout_box_model(struct layout_box *box, layout_unit containing_width);
 void layout_auto_margins(struct layout_box *box, layout_unit containing_width);
 int layout_replaced_is_canvas(const struct layout_box *box);
 int layout_replaced_ratio(const struct layout_box *box, float *ratio);
+/* Builds the box of one element under a box, and of what is inside it (as the build of the children does): the boxes foreign.c makes of an svg's foreignObject elements. */
+int layout_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);
+/*
+ * Makes the boxes of the foreignObject elements of an svg whose picture the box shows (an absolute block each, under
+ * the svg's box), and marks the box; element is the svg, style its style.
+ */
+int layout_svg_foreign_build(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *style, struct layout_box *box, int depth);
+/* Gives the style of a foreignObject's box what its svg's picture makes of it: an absolute block cut to its rectangle, moved and scaled by the svg_fo of fo (written by the layout of the svg). */
+void layout_svg_foreign_style(struct css_style *style, struct layout_svg_fo *fo);
+/* Places a foreignObject's box in its svg's content box, by the svg's viewBox and the transforms between them; svg is laid out (its size is known). */
+int layout_svg_foreign_fit(struct layout_tree *tree, const struct layout_box *svg, struct layout_box *box);
 void layout_replaced_size(struct layout_box *box, layout_unit containing_width, layout_unit containing_height, int height_definite);
 void layout_absolute(struct layout_box *box, layout_unit x, layout_unit y);
 int layout_is_positioned(const struct layout_box *box);

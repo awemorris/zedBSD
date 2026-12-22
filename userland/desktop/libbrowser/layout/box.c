@@ -586,8 +586,8 @@ int
 layout_contains_absolute(
 	const struct layout_box *box)
 {
-	/* Positioned, or transformed. */
-	return layout_is_positioned(box) || layout_contains_fixed(box);
+	/* Positioned, or transformed, or an svg with the boxes of its foreignObject elements under it. */
+	return layout_is_positioned(box) || layout_contains_fixed(box) || box->svg_foreign;
 }
 
 /* Tells whether a box is the containing block of the fixed boxes inside it: a block with a transform, a filter, layout or paint containment (css_style_contains_fixed). */
@@ -1601,6 +1601,19 @@ layout_kind_of(
 	}
 }
 
+/* Builds the box of an element under a box (the build of the children does it for each child; foreign.c, for the elements an svg's walk finds). */
+int
+layout_build_element(
+	struct layout_tree *tree,
+	struct css_engine *css,
+	struct dom_element *element,
+	const struct css_style *parent_style,
+	struct layout_box *parent,
+	int depth)
+{
+	return box_build_element(tree, css, element, parent_style, parent, depth);
+}
+
 /* Builds the box of an element (none for display: none) and of its children. */
 static int
 box_build_element(
@@ -1614,6 +1627,7 @@ box_build_element(
 	struct css_style *style;
 	struct layout_box *box;
 	struct layout_kind kinds;
+	struct layout_svg_fo *foreign;
 	const struct img_bitmap *image;
 	int64_t started;
 	float unused_density;
@@ -1705,6 +1719,14 @@ box_build_element(
 			layout_profile_construct_add(LAYOUT_CONSTRUCT_IMAGE, started);
 	}
 
+	/* A foreignObject an svg's walk found is an absolute block, placed and scaled by what the svg's layout gives it. */
+	foreign = tree->foreign_next;
+	tree->foreign_next = NULL;
+	if (foreign != NULL && element->ns == DOM_NS_SVG && element->tag == DOM_TAG_FOREIGNOBJECT)
+		layout_svg_foreign_style(style, foreign);
+	else
+		foreign = NULL;
+
 	/* What kind of box it makes and how it stands. */
 	layout_kind_of(element, style, parent == NULL, image != NULL, &kinds);
 	kind = kinds.kind;
@@ -1735,6 +1757,7 @@ box_build_element(
 	box->out_of_flow = out_of_flow;
 	box->floating = floating;
 	box->atomic = atomic;
+	box->svg_fo = foreign;
 
 	/* A replaced box shows its element's image (the one found above, or looked up now), and has no children. */
 	if (replaced && !is_control) {
@@ -1773,9 +1796,11 @@ box_build_element(
 		box_append(parent, box);
 	}
 
-	/* A loaded object or iframe keeps fallback children only in the DOM. */
+	/* A loaded object or iframe keeps fallback children only in the DOM; an svg's picture has boxes only for the HTML in its foreignObject elements. */
 	if (replaced || is_iframe || is_loaded_object) {
 		error = 0;
+		if (replaced && box->image != NULL && element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG)
+			error = layout_svg_foreign_build(tree, css, element, style, box, depth);
 		goto done;
 	}
 
@@ -5498,7 +5523,7 @@ box_static_inline(
 		}
 
 		/* A float or an inline block moves with the content box, and with the relatively positioned inline boxes around it. */
-		if (child->floating != CSS_FLOAT_NONE || child->atomic) {
+		if (child->floating != CSS_FLOAT_NONE || child->atomic || child->svg_foreign) {
 			layout_inline_offset(child, block, &dx, &dy);
 			layout_absolute(child, x + dx, y + dy);
 			continue;

@@ -204,7 +204,6 @@ static int picture_matrix_usable(const struct vec_matrix *matrix);
 static void picture_context(const struct picture_build *build, int depth, struct svg_context *context);
 static void picture_style(struct picture_build *build, const struct svg_node *node, int depth);
 static int picture_is_space(char c);
-static int picture_language_holds(const char *text);
 static int picture_conditions_hold(const struct picture_build *build, const struct svg_node *node);
 static float picture_length_or(const struct svg_tree *tree, const struct svg_node *node, const char *attribute, enum svg_axis axis, const struct svg_context *context, float fallback);
 static int picture_size_attribute(const struct svg_tree *tree, const struct svg_node *node, const char *attribute, enum svg_axis axis, const struct svg_context *context, float *size);
@@ -945,80 +944,6 @@ picture_is_space(
 }
 
 /*
- * Tells whether a systemLanguage value holds for the language this
- * renderer assumes, English (SVG 2 §5.6.5): one of its comma-separated
- * tags, trimmed of white space, is "en" or starts with "en-" (ASCII case
- * does not matter).  Empty tags do not count, so an empty value does not
- * hold.
- */
-static int
-picture_language_holds(
-	const char *text)
-{
-	const char *cursor;
-	const char *start;
-	const char *end;
-	size_t length;
-	char first;
-	char second;
-	int space;
-	int done;
-
-	/* Looks at each comma-separated tag in turn. */
-	cursor = text;
-	done = 0;
-	while (!done) {
-		/* Finds the end of the tag: the next comma or the end of the text. */
-		start = cursor;
-		while (*cursor != '\0' && *cursor != ',')
-			cursor++;
-		end = cursor;
-
-		/* Trims the white space before the tag. */
-		while (start < end) {
-			space = picture_is_space(*start);
-			if (!space)
-				break;
-			start++;
-		}
-
-		/* Trims the white space after the tag. */
-		while (end > start) {
-			space = picture_is_space(end[-1]);
-			if (!space)
-				break;
-			end--;
-		}
-		length = (size_t)(end - start);
-
-		/* Takes a tag that is "en", or "en" followed by a hyphen and more. */
-		if (length >= 2) {
-			first = start[0];
-			second = start[1];
-			if (first == 'E')
-				first = 'e';
-			if (second == 'N')
-				second = 'n';
-			if (first == 'e' && second == 'n') {
-				if (length == 2)
-					return 1;
-				if (start[2] == '-')
-					return 1;
-			}
-		}
-
-		/* Goes on after the comma, or ends at the end of the text. */
-		if (*cursor == '\0')
-			done = 1;
-		else
-			cursor++;
-	}
-
-	/* No tag matched. */
-	return 0;
-}
-
-/*
  * Tells whether the conditional processing attributes of an element hold
  * (SVG 2 §5.6.1): requiredExtensions holds only when absent, as no
  * extension is supported and an empty value is false; systemLanguage
@@ -1032,25 +957,14 @@ picture_conditions_hold(
 	const struct svg_node *node)
 {
 	const struct svg_tree *tree;
-	const char *text;
-	int holds;
+	const char *extensions;
+	const char *language;
 
-	/* Fails an element that requires extensions: none is supported. */
+	/* Takes the two attributes and decides by them. */
 	tree = build->tree;
-	text = tree->attribute(tree->context, node, "requiredExtensions");
-	if (text != NULL)
-		return 0;
-
-	/* Holds for an element with no systemLanguage. */
-	text = tree->attribute(tree->context, node, "systemLanguage");
-	if (text == NULL)
-		return 1;
-
-	/* Tests the languages the element lists against English. */
-	holds = picture_language_holds(text);
-
-	/* Reports whether the element's languages include English. */
-	return holds;
+	extensions = tree->attribute(tree->context, node, "requiredExtensions");
+	language = tree->attribute(tree->context, node, "systemLanguage");
+	return svg_conditions_hold(extensions, language);
 }
 
 /*

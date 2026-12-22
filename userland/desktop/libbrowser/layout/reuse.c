@@ -856,7 +856,7 @@ reuse_shift_inlines(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return;
 	for (child = first; child != NULL; child = child->next) {
-		if (child->floating != CSS_FLOAT_NONE || child->atomic || child->out_of_flow) {
+		if (child->floating != CSS_FLOAT_NONE || child->atomic || child->svg_foreign || child->out_of_flow) {
 			child->x += x;
 			child->y += y;
 			child->abs_x += x;
