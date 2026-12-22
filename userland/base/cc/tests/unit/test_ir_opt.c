@@ -45,6 +45,7 @@
 #define PASS_COPY 4
 #define PASS_DCE 5
 #define PASS_ALL 6
+#define PASS_CSE 7
 
 /*
  * One module read from text, with the sink its diagnostics go to; closed by
@@ -337,6 +338,10 @@ run_pass(
 
 		case PASS_COPY:
 			changes += ir_opt_copy_propagate(symbol->func);
+			break;
+
+		case PASS_CSE:
+			changes += ir_opt_cse(symbol->func);
 			break;
 
 		default:
@@ -2932,7 +2937,7 @@ verify_all_passes(
 	const char *text,
 	const struct zc_target *target)
 {
-	static const int passes[] = { PASS_CFG, PASS_PROMOTE, PASS_FOLD, PASS_COPY, PASS_DCE, PASS_CFG, PASS_FOLD, PASS_COPY, PASS_DCE };
+	static const int passes[] = { PASS_CFG, PASS_PROMOTE, PASS_FOLD, PASS_CSE, PASS_COPY, PASS_DCE, PASS_CFG, PASS_FOLD, PASS_CSE, PASS_COPY, PASS_DCE };
 	struct fixture fixture;
 	struct ir_symbol *symbol;
 	unsigned long failures;
@@ -2975,6 +2980,316 @@ verify_all_passes(
 		printf("  program: %s\n", label);
 
 	fixture_close(&fixture);
+}
+
+/* Checks the sharing of repeated computations and loads along chains of blocks. */
+static void
+test_cse(void)
+{
+	struct fixture fixture;
+	struct ir_func *func;
+	const struct ir_inst *inst;
+	char *text;
+	size_t length;
+	unsigned changes;
+	unsigned block_number;
+	int opened;
+
+	/* A computation repeated in a block with one predecessor, and below it, becomes a copy; a comparison's copy has the type of its result, not of its operands. */
+	expect_function_text("repeated computation along a chain",
+	    "func $f global (i64 v1, i64 v2) -> i32 {\n"
+	    "b0:\n"
+	    "  v3 = add.i64 v1, v2\n"
+	    "  v5 = icmp.slt.i64 v1, v2\n"
+	    "  br b1\n"
+	    "b1:\n"
+	    "  v4 = add.i64 v1, v2\n"
+	    "  v6 = icmp.slt.i64 v1, v2\n"
+	    "  cbr v5, b2, b3\n"
+	    "b2:\n"
+	    "  v7 = add.i64 v1, v2\n"
+	    "  v8 = sub.i64 v1, v2\n"
+	    "  ret v6\n"
+	    "b3:\n"
+	    "  v9 = mul.i64 v3, v4\n"
+	    "  ret v5\n"
+	    "}\n",
+	    PASS_CSE,
+	    "func $f global (i64 v1, i64 v2) -> i32 {\n"
+	    "b0:\n"
+	    "  v3 = add.i64 v1, v2\n"
+	    "  v5 = icmp.slt.i64 v1, v2\n"
+	    "  br b1\n"
+	    "b1:\n"
+	    "  v4 = copy.i64 v3\n"
+	    "  v6 = copy.i32 v5\n"
+	    "  cbr v5, b2, b3\n"
+	    "b2:\n"
+	    "  v7 = copy.i64 v3\n"
+	    "  v8 = sub.i64 v1, v2\n"
+	    "  ret v6\n"
+	    "b3:\n"
+	    "  v9 = mul.i64 v3, v4\n"
+	    "  ret v5\n"
+	    "}\n");
+
+	/* A reassigned operand ends the sharing; what one branch learns is not known to its sibling; a join point knows nothing of its predecessors. */
+	expect_function_text("siblings and joins",
+	    "func $f global (i32 v1, i32 v2) -> i32 {\n"
+	    "b0:\n"
+	    "  v3 = add.i32 v1, v2\n"
+	    "  cbr v1, b1, b2\n"
+	    "b1:\n"
+	    "  v1 = add.i32 v1, 1\n"
+	    "  v4 = add.i32 v1, v2\n"
+	    "  br b3\n"
+	    "b2:\n"
+	    "  v5 = add.i32 v1, v2\n"
+	    "  br b3\n"
+	    "b3:\n"
+	    "  v6 = add.i32 v1, v2\n"
+	    "  ret v6\n"
+	    "}\n",
+	    PASS_CSE,
+	    "func $f global (i32 v1, i32 v2) -> i32 {\n"
+	    "b0:\n"
+	    "  v3 = add.i32 v1, v2\n"
+	    "  cbr v1, b1, b2\n"
+	    "b1:\n"
+	    "  v1 = add.i32 v1, 1\n"
+	    "  v4 = add.i32 v1, v2\n"
+	    "  br b3\n"
+	    "b2:\n"
+	    "  v5 = copy.i32 v3\n"
+	    "  br b3\n"
+	    "b3:\n"
+	    "  v6 = add.i32 v1, v2\n"
+	    "  ret v6\n"
+	    "}\n");
+
+	/* The register that holds the value being assigned again ends the sharing. */
+	expect_function_text("result reassigned",
+	    "func $f global (i32 v1, i32 v2) -> i32 {\n"
+	    "b0:\n"
+	    "  v3 = add.i32 v1, v2\n"
+	    "  v3 = copy.i32 5\n"
+	    "  v4 = add.i32 v1, v2\n"
+	    "  ret v4\n"
+	    "}\n",
+	    PASS_CSE,
+	    "func $f global (i32 v1, i32 v2) -> i32 {\n"
+	    "b0:\n"
+	    "  v3 = add.i32 v1, v2\n"
+	    "  v3 = copy.i32 5\n"
+	    "  v4 = add.i32 v1, v2\n"
+	    "  ret v4\n"
+	    "}\n");
+
+	/* A load of an address already loaded from or stored to is a copy of that value, while a store to the same base at another range, and nothing else, leaves the known values alone. */
+	expect_function_text("loads and stores",
+	    "func $f global (i64 v1, i64 v2) -> i32 {\n"
+	    "b0:\n"
+	    "  v3 = load.i32 [v1+0] align 4\n"
+	    "  v4 = load.i32 [v1+0] align 4\n"
+	    "  v5 = load.i32 [v1+4] align 4\n"
+	    "  store.i32 [v1+8], v5 align 4\n"
+	    "  v6 = load.i32 [v1+0] align 4\n"
+	    "  v7 = load.i32 [v1+8] align 4\n"
+	    "  v8 = load.i64 [v1+0] align 8\n"
+	    "  store.i32 [v2+0], v5 align 4\n"
+	    "  v9 = load.i32 [v1+0] align 4\n"
+	    "  v10 = load.i32 [v2+0] align 4\n"
+	    "  ret v9\n"
+	    "}\n",
+	    PASS_CSE,
+	    "func $f global (i64 v1, i64 v2) -> i32 {\n"
+	    "b0:\n"
+	    "  v3 = load.i32 [v1+0] align 4\n"
+	    "  v4 = copy.i32 v3\n"
+	    "  v5 = load.i32 [v1+4] align 4\n"
+	    "  store.i32 [v1+8], v5 align 4\n"
+	    "  v6 = copy.i32 v3\n"
+	    "  v7 = copy.i32 v5\n"
+	    "  v8 = load.i64 [v1+0] align 8\n"
+	    "  store.i32 [v2+0], v5 align 4\n"
+	    "  v9 = load.i32 [v1+0] align 4\n"
+	    "  v10 = copy.i32 v5\n"
+	    "  ret v9\n"
+	    "}\n");
+
+	/* A store that overlaps a known value gives it up, even a narrower one inside it; a store of another type at the same address is not a value to forward; a value whose register was assigned again is not forwarded. */
+	expect_function_text("overlap and types",
+	    "func $f global (i64 v1, i32 v2, i8 v3, i64 v4) -> i32 {\n"
+	    "b0:\n"
+	    "  v5 = load.i32 [v1+0] align 4\n"
+	    "  store.i8 [v1+2], v3 align 1\n"
+	    "  v6 = load.i32 [v1+0] align 4\n"
+	    "  store.i64 [v1+16], v4 align 8\n"
+	    "  v7 = load.i32 [v1+16] align 4\n"
+	    "  store.i32 [v1+32], v2 align 4\n"
+	    "  v2 = add.i32 v2, 1\n"
+	    "  v8 = load.i32 [v1+32] align 4\n"
+	    "  ret v8\n"
+	    "}\n",
+	    PASS_CSE,
+	    "func $f global (i64 v1, i32 v2, i8 v3, i64 v4) -> i32 {\n"
+	    "b0:\n"
+	    "  v5 = load.i32 [v1+0] align 4\n"
+	    "  store.i8 [v1+2], v3 align 1\n"
+	    "  v6 = load.i32 [v1+0] align 4\n"
+	    "  store.i64 [v1+16], v4 align 8\n"
+	    "  v7 = load.i32 [v1+16] align 4\n"
+	    "  store.i32 [v1+32], v2 align 4\n"
+	    "  v2 = add.i32 v2, 1\n"
+	    "  v8 = load.i32 [v1+32] align 4\n"
+	    "  ret v8\n"
+	    "}\n");
+
+	/* A base register that is assigned again no longer names the address a known value was at; a slot's address held by two registers names one base. */
+	expect_function_text("base reassigned and slots",
+	    "func $f global (i64 v1) -> i32 {\n"
+	    "  slot s0 size 8 align 8 taken\n"
+	    "  slot s1 size 8 align 8 taken\n"
+	    "b0:\n"
+	    "  v2 = load.i32 [v1+0] align 4\n"
+	    "  v1 = add.i64 v1, 8\n"
+	    "  v3 = load.i32 [v1+0] align 4\n"
+	    "  v4 = slotaddr s0\n"
+	    "  v5 = slotaddr s1\n"
+	    "  store.i32 [v4+0], v2 align 4\n"
+	    "  store.i32 [v5+0], v3 align 4\n"
+	    "  v6 = slotaddr s0\n"
+	    "  v7 = load.i32 [v6+0] align 4\n"
+	    "  ret v7\n"
+	    "}\n",
+	    PASS_CSE,
+	    "func $f global (i64 v1) -> i32 {\n"
+	    "  slot s0 size 8 align 8 taken\n"
+	    "  slot s1 size 8 align 8 taken\n"
+	    "b0:\n"
+	    "  v2 = load.i32 [v1+0] align 4\n"
+	    "  v1 = add.i64 v1, 8\n"
+	    "  v3 = load.i32 [v1+0] align 4\n"
+	    "  v4 = slotaddr s0\n"
+	    "  v5 = slotaddr s1\n"
+	    "  store.i32 [v4+0], v2 align 4\n"
+	    "  store.i32 [v5+0], v3 align 4\n"
+	    "  v6 = slotaddr s0\n"
+	    "  v7 = copy.i32 v2\n"
+	    "  ret v7\n"
+	    "}\n");
+
+	/* A call, and a volatile access, give up every known value; a volatile load is never a copy. */
+	expect_function_text("calls and volatile",
+	    "declare func $g\n"
+	    "func $f global (i64 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = load.i32 [v1+0] align 4\n"
+	    "  call.void $g(i64 v1)\n"
+	    "  v3 = load.i32 [v1+0] align 4\n"
+	    "  v4 = load.i32 [v1+0] align 4\n"
+	    "  v5 = load.i32 [v1+0] align 4 !volatile\n"
+	    "  v6 = load.i32 [v1+0] align 4\n"
+	    "  v7 = load.i32 [v1+0] align 4 !volatile\n"
+	    "  ret v6\n"
+	    "}\n",
+	    PASS_CSE,
+	    "func $f global (i64 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = load.i32 [v1+0] align 4\n"
+	    "  call.void $g(i64 v1)\n"
+	    "  v3 = load.i32 [v1+0] align 4\n"
+	    "  v4 = copy.i32 v3\n"
+	    "  v5 = load.i32 [v1+0] align 4 !volatile\n"
+	    "  v6 = load.i32 [v1+0] align 4\n"
+	    "  v7 = load.i32 [v1+0] align 4 !volatile\n"
+	    "  ret v6\n"
+	    "}\n");
+
+	/* A loop header has two predecessors, so what the entry block knows does not hold there; a block below the loop's exit does. */
+	expect_function_text("loop header",
+	    "func $f global (i64 v1, i32 v5) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = load.i32 [v1+0] align 4\n"
+	    "  br b1\n"
+	    "b1:\n"
+	    "  v3 = load.i32 [v1+0] align 4\n"
+	    "  cbr v5, b2, b3\n"
+	    "b2:\n"
+	    "  store.i32 [v1+0], v5 align 4\n"
+	    "  br b1\n"
+	    "b3:\n"
+	    "  v4 = load.i32 [v1+0] align 4\n"
+	    "  ret v4\n"
+	    "}\n",
+	    PASS_CSE,
+	    "func $f global (i64 v1, i32 v5) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = load.i32 [v1+0] align 4\n"
+	    "  br b1\n"
+	    "b1:\n"
+	    "  v3 = load.i32 [v1+0] align 4\n"
+	    "  cbr v5, b2, b3\n"
+	    "b2:\n"
+	    "  store.i32 [v1+0], v5 align 4\n"
+	    "  br b1\n"
+	    "b3:\n"
+	    "  v4 = copy.i32 v3\n"
+	    "  ret v4\n"
+	    "}\n");
+
+	/* The whole pipeline turns a repeated load in the arm of a branch into the first load's register. */
+	expect_function_text("pipeline",
+	    "func $f global (i64 v1, i32 v5) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = load.i32 [v1+0] align 4\n"
+	    "  cbr v5, b1, b2\n"
+	    "b1:\n"
+	    "  v3 = load.i32 [v1+0] align 4\n"
+	    "  v4 = add.i32 v3, 1\n"
+	    "  ret v4\n"
+	    "b2:\n"
+	    "  ret v2\n"
+	    "}\n",
+	    PASS_ALL,
+	    "func $f global (i64 v1, i32 v5) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = load.i32 [v1+0] align 4\n"
+	    "  cbr v5, b1, b2\n"
+	    "b1:\n"
+	    "  v4 = add.i32 v2, 1\n"
+	    "  ret v4\n"
+	    "b2:\n"
+	    "  ret v2\n"
+	    "}\n");
+
+	/* A chain of 3000 blocks is walked without recursion: every block after the first repeats the first block's computation. */
+	text = malloc(3000 * 64 + 256);
+	CHECK(text != NULL);
+	if (text != NULL) {
+		length = (size_t)sprintf(text, "func $f global (i32 v1, i32 v2) -> i32 {\nb0:\n  v3 = add.i32 v1, v2\n  br b1\n");
+		for (block_number = 1;
+		     block_number < 3000;
+		     block_number++)
+			length += (size_t)sprintf(text + length, "b%u:\n  v%u = add.i32 v1, v2\n  br b%u\n", block_number, 3 + block_number, block_number + 1);
+
+		sprintf(text + length, "b3000:\n  ret v1\n}\n");
+		opened = fixture_open(&fixture, &zc_target_x86_64, text, 1);
+		if (opened == 0) {
+			changes = run_pass(&fixture, PASS_CSE);
+			verify_fixture(&fixture);
+			CHECK_U64(changes, 2999);
+			func = test_func(&fixture, "f");
+			if (func != NULL) {
+				inst = ir_inst_at(ir_block_at(func, 2999), 0);
+				CHECK_I64(inst->op, IR_COPY);
+				CHECK_U64(inst->a[0].u.vreg, 3);
+			}
+		}
+
+		fixture_close(&fixture);
+		free(text);
+	}
 }
 
 /* Checks verify after each pass. */
@@ -3611,6 +3926,7 @@ main(void)
 	test_fold_float();
 	test_identities();
 	test_copy_propagate();
+	test_cse();
 	test_dead_code();
 	test_verify_after_each_pass();
 	test_side_effect_ops_kept();
