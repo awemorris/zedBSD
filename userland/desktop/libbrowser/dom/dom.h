@@ -852,6 +852,7 @@ struct dom_element *dom_embedder_first(struct dom_embedder_cursor *cursor, struc
 struct dom_element *dom_embedder_next(struct dom_embedder_cursor *cursor);
 int dom_document_named_id(struct dom_document *document, const struct vm_string *name, struct dom_element **element);
 int dom_lookup_affected_by(const struct dom_node *root);
+void dom_lookup_inserted(struct dom_document *document, struct dom_node *child);
 void dom_lookup_release(struct dom_document *document);
 
 /* The HTML serialization of nodes (serialize.c). */

@@ -16,7 +16,9 @@
  * elements in tree order, and a table of the elements by their id.  What
  * asks for them (the timers of the frames, the load of a frame's source, the
  * names a Window answers) asks on every task, and the tree changes far less
- * often than that.  The walk is the one a caller made itself before: the
+ * often than that.  A subtree that comes into the document's tree is
+ * counted into a table of ids that was as of the tree before, which then
+ * stays as of the tree (dom_lookup_inserted).  The walk is the one a caller made itself before: the
  * document's descendants in tree order; the list of embedding elements goes through shadow trees (a host's shadow
  * tree comes before its children), the table of ids does not.
  *
@@ -260,8 +262,8 @@ lookup_hash(
 /*
  * Counts an element under its id's hash in a table (a power of two
  * entries, never full): the first element of an id is kept, and count says
- * how many have it.  Reports 1 when the id took a new entry, 0 when it
- * only counted.
+ * how many have it (the element the entry keeps is not counted again).
+ * Reports 1 when the id took a new entry, 0 when it only counted.
  */
 static int
 lookup_ids_insert(
@@ -290,7 +292,8 @@ lookup_ids_insert(
 		if (slot->hash == hash) {
 			other = dom_attribute_ascii(slot->element, "id");
 			if (other != NULL && id != NULL && vm_string_equal(other, id)) {
-				slot->count += count;
+				if (slot->element != element)
+					slot->count += count;
 				return 0;
 			}
 		}
@@ -369,6 +372,57 @@ lookup_ids_make(
 	document->ids_generation = document->tree_generation;
 	document->ids_valid = 1;
 	return 0;
+}
+
+/*
+ * Records that a subtree came into the document (child, whose parent is in
+ * the document): the lists are out of date (tree_generation grows), but a
+ * table of ids that was as of the tree before counts the ids of the
+ * subtree's HTML elements and stays as of the tree.  A subtree that went
+ * into a shadow tree (which the table does not enter), or memory that runs
+ * out, leaves the table to be made again when it is next asked.
+ */
+void
+dom_lookup_inserted(
+	struct dom_document *document,
+	struct dom_node *child)
+{
+	struct dom_node *walk;
+	struct dom_element *element;
+	struct vm_string *id;
+	int current;
+
+	/* The lists may change. */
+	current = document->ids_valid && document->ids_generation == document->tree_generation;
+	document->tree_generation++;
+	if (!current)
+		return;
+
+	/* Only a subtree of the document's own tree. */
+	for (walk = child; walk->parent != NULL; walk = walk->parent)
+		continue;
+	if (walk != &document->node)
+		return;
+
+	/* The subtree's HTML elements with an id that is not empty, the child first, as lookup_ids_make counts them. */
+	for (walk = child; walk != NULL; walk = lookup_following(walk, child)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		element = (struct dom_element *)walk;
+		if (element->ns != DOM_NS_HTML)
+			continue;
+		id = dom_attribute_ascii(element, "id");
+		if (id == NULL || id->length == 0U)
+			continue;
+		if (document->id_capacity == 0 || (document->id_used + 1U) * 2U > document->id_capacity) {
+			if (lookup_ids_grow(document) != 0)
+				return;
+		}
+		document->id_used += (size_t)lookup_ids_insert(document->ids, document->id_capacity, lookup_hash(id), element, 1U);
+	}
+
+	/* Succeeded: the table is as of the tree now. */
+	document->ids_generation = document->tree_generation;
 }
 
 /*

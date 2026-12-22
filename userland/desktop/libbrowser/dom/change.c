@@ -240,8 +240,15 @@ change_note(
 
 	/* The tables of embedding elements and of ids follow the shape of the tree: a subtree with such an element going in or out (a child not known may have one), or an id that changed (an attribute not known may be one). */
 	if (kind == DOM_CHANGE_CHILDREN) {
-		if (child == NULL || dom_lookup_affected_by(child))
+		if (child == NULL) {
 			document->tree_generation++;
+		} else if (dom_lookup_affected_by(child)) {
+			/* One that came in is counted into the table of ids where it can be; one that went out makes it again. */
+			if (child->parent != NULL)
+				dom_lookup_inserted(document, child);
+			else
+				document->tree_generation++;
+		}
 	} else if (kind == DOM_CHANGE_ATTRIBUTE && (attribute == NULL || change_name_is(attribute, "id"))) {
 		document->tree_generation++;
 	}
