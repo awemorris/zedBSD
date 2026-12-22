@@ -5392,13 +5392,64 @@ svg_clip_path_of(
 }
 
 /*
+ * The size percentages of a clipPath's shapes are of: the viewport (the
+ * viewBox, else the width and height) of the nearest svg above it; the sizes
+ * given stay when it has none or gives no pixel size.
+ */
+static void
+svg_clip_viewport(
+	const struct dom_element *clip,
+	float *view_width,
+	float *view_height)
+{
+	struct wb_buffer buffer;
+	const struct dom_node *node;
+	const struct dom_element *svg;
+	const char *text;
+	float box[4];
+	float size;
+	int valid;
+
+	svg = NULL;
+	for (node = clip->node.parent; node != NULL; node = node->parent) {
+		if (node->type == DOM_ELEMENT && svg_name_is((const struct dom_element *)node, "svg")) {
+			svg = (const struct dom_element *)node;
+			break;
+		}
+	}
+	if (svg == NULL)
+		return;
+	if (svg_view_box_read(svg, box) == 1) {
+		*view_width = box[2];
+		*view_height = box[3];
+		return;
+	}
+	wb_buffer_init(&buffer);
+	text = svg_attribute(svg, "width", &buffer);
+	if (text != NULL && strchr(text, '%') == NULL) {
+		size = svg_length(text, 16.0f, &valid);
+		if (valid && size >= 0.0f)
+			*view_width = size;
+	}
+	wb_buffer_release(&buffer);
+	wb_buffer_init(&buffer);
+	text = svg_attribute(svg, "height", &buffer);
+	if (text != NULL && strchr(text, '%') == NULL) {
+		size = svg_length(text, 16.0f, &valid);
+		if (valid && size >= 0.0f)
+			*view_height = size;
+	}
+	wb_buffer_release(&buffer);
+}
+
+/*
  * Finds the shape the clipPath a clip-path url() of an HTML element names
  * gives its border box (width by height pixels): its one rect, circle or
  * ellipse, not turned, as a rectangle with round corners, or else the
  * rectangle around the outlines of its shapes (text or a use leaves the box
- * whole).  The clipPath's user space is the border box's,
- * zoomed, or the box itself for objectBoundingBox.  Reports 0 for a url()
- * that names no clipPath, which clips nothing.
+ * whole).  The clipPath's user space is the border box's, zoomed, or the
+ * box itself for objectBoundingBox (its transform acts outside that scale).
+ * Reports 0 for a url() that names no clipPath, which clips nothing.
  */
 int
 page_svg_clip_shape(
@@ -5413,6 +5464,7 @@ page_svg_clip_shape(
 	char reference[SVG_REF_MAX];
 	struct wb_buffer buffer;
 	struct svg_matrix base;
+	struct svg_matrix bbox;
 	struct svg_matrix local;
 	struct svg_matrix matrix;
 	struct svg_shape shape;
@@ -5429,6 +5481,7 @@ page_svg_clip_shape(
 	size_t index;
 	int shapes;
 	int whole;
+	int units;
 	int error;
 
 	(void)context;
@@ -5447,17 +5500,26 @@ page_svg_clip_shape(
 	memset(&base, 0, sizeof(base));
 	base.a = zoom;
 	base.d = zoom;
+	units = 0;
 	wb_buffer_init(&buffer);
 	text = svg_attribute(clip, "clipPathUnits", &buffer);
 	if (text != NULL && strcmp(text, "objectBoundingBox") == 0) {
-		base.a = width;
-		base.d = height;
+		units = 1;
+		memset(&bbox, 0, sizeof(bbox));
+		bbox.a = width;
+		bbox.d = height;
+		base = bbox;
 	}
 	wb_buffer_release(&buffer);
 	wb_buffer_init(&buffer);
 	text = svg_attribute(clip, "transform", &buffer);
-	if (text != NULL && svg_matrix_parse(text, &local))
-		svg_matrix_multiply(&base, &base, &local);
+	if (text != NULL && svg_matrix_parse(text, &local)) {
+		/* The transform acts outside the unit square's scale to the box. */
+		if (units)
+			svg_matrix_multiply(&base, &local, &bbox);
+		else
+			svg_matrix_multiply(&base, &base, &local);
+	}
 	wb_buffer_release(&buffer);
 
 	/* The rectangle around the outlines of its shapes (percentages of the border box). */
@@ -5465,6 +5527,7 @@ page_svg_clip_shape(
 	saved_height = svg_view_height;
 	svg_view_width = width;
 	svg_view_height = height;
+	svg_clip_viewport(clip, &svg_view_width, &svg_view_height);
 	shapes = 0;
 	whole = 0;
 	only = NULL;
@@ -5512,38 +5575,35 @@ page_svg_clip_shape(
 		}
 		free(shape.points);
 	}
-	svg_view_width = saved_width;
-	svg_view_height = saved_height;
-
 	/* A shape that cannot be read, or text or a use, leaves the box whole; no shape clips all of it. */
 	if (error != 0 || whole) {
 		out->width = width;
 		out->height = height;
-		return 1;
-	}
-	if (shapes != 0) {
+	} else if (shapes != 0) {
 		out->x = bounds[0];
 		out->y = bounds[1];
 		out->width = bounds[2] - bounds[0];
 		out->height = bounds[3] - bounds[1];
-	}
 
-	/* The one shape's corners, when it is not turned: an ellipse's are half its size, a rect's its radii. */
-	if (shapes == 1 && only_matrix.b == 0.0f && only_matrix.c == 0.0f) {
-		if (svg_name_is(only, "circle") || svg_name_is(only, "ellipse")) {
-			out->radius[0] = out->width / 2.0f;
-			out->radius[1] = out->height / 2.0f;
-		} else if (svg_name_is(only, "rect")) {
-			out->radius[0] = svg_parse_attribute_number(only, "rx", 16.0f, -1.0f);
-			out->radius[1] = svg_parse_attribute_number(only, "ry", 16.0f, -1.0f);
-			if (out->radius[0] < 0.0f)
-				out->radius[0] = out->radius[1];
-			if (out->radius[1] < 0.0f)
-				out->radius[1] = out->radius[0];
-			out->radius[0] = fminf(fmaxf(out->radius[0], 0.0f) * fabsf(only_matrix.a), out->width / 2.0f);
-			out->radius[1] = fminf(fmaxf(out->radius[1], 0.0f) * fabsf(only_matrix.d), out->height / 2.0f);
+		/* The one shape's corners, when it is not turned: an ellipse's are half its size, a rect's its radii (in the same percentages' basis). */
+		if (shapes == 1 && only_matrix.b == 0.0f && only_matrix.c == 0.0f) {
+			if (svg_name_is(only, "circle") || svg_name_is(only, "ellipse")) {
+				out->radius[0] = out->width / 2.0f;
+				out->radius[1] = out->height / 2.0f;
+			} else if (svg_name_is(only, "rect")) {
+				out->radius[0] = svg_parse_attribute_number(only, "rx", 16.0f, -1.0f);
+				out->radius[1] = svg_parse_attribute_number(only, "ry", 16.0f, -1.0f);
+				if (out->radius[0] < 0.0f)
+					out->radius[0] = out->radius[1];
+				if (out->radius[1] < 0.0f)
+					out->radius[1] = out->radius[0];
+				out->radius[0] = fminf(fmaxf(out->radius[0], 0.0f) * fabsf(only_matrix.a), out->width / 2.0f);
+				out->radius[1] = fminf(fmaxf(out->radius[1], 0.0f) * fabsf(only_matrix.d), out->height / 2.0f);
+			}
 		}
 	}
+	svg_view_width = saved_width;
+	svg_view_height = saved_height;
 	return 1;
 }
 

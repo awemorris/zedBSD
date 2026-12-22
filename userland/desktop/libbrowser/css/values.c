@@ -10358,8 +10358,8 @@ values_outline(
 /*
  * Parses clip-path: inset() with one to four lengths (the
  * missing ones copied as margin copies its sides; a "round" and its radii
- * after them are not kept) as an inset in the parse's arena; none, and the
- * shapes this pass does not clip by, as the keyword 0.
+ * after them are not kept) as an inset in the parse's arena; a url() as the
+ * reference; none, and the shapes this pass does not clip by, as the keyword 0.
  */
 static int
 values_clip_path(

@@ -1710,7 +1710,7 @@ list_layer_groups(
 	}
 }
 
-/* Starts the clip of a box's clip-path inset(), and reports whether there is one to end. */
+/* Starts the clip of a box's clip-path inset() or url(), and reports whether there is one to end. */
 static int
 list_clip_path(
 	struct list_walk *walk,
@@ -1755,13 +1755,18 @@ list_clip_path(
 	/* A url() clips to the shape its clipPath has, when it names one. */
 	if (box->style->clip_url != NULL) {
 		const struct layout_tree *tree;
+		const struct layout_box *owner;
 		struct layout_clip_shape shape;
 		struct paint_item item;
 
+		/* A generated box has no node of its own: its nearest ancestor's element names the document. */
+		owner = box;
+		while (owner != NULL && owner->node == NULL)
+			owner = owner->parent;
 		tree = walk->source != NULL ? walk->source : walk->tree;
-		if (walk->error != 0 || tree == NULL || tree->clip_lookup == NULL || box->node == NULL || box->node->type != DOM_ELEMENT)
+		if (walk->error != 0 || tree == NULL || tree->clip_lookup == NULL || owner == NULL || owner->node->type != DOM_ELEMENT)
 			return 0;
-		if (!tree->clip_lookup(tree->image_context, (const struct dom_element *)box->node, box->style->clip_url, layout_to_px(width), layout_to_px(height), box->style->zoom_eff, &shape))
+		if (!tree->clip_lookup(tree->image_context, (const struct dom_element *)owner->node, box->style->clip_url, layout_to_px(width), layout_to_px(height), box->style->zoom_eff, &shape))
 			return 0;
 		memset(&item, 0, sizeof(item));
 		item.kind = PAINT_CLIP;

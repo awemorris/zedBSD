@@ -793,7 +793,7 @@ layout_paints_effect(
 	if (box_linear_part(box->style, &matrix))
 		return 1;
 
-	/* A filter (the root's is not applied), a clip-path inset(), a clip: rect() of a positioned box. */
+	/* A filter (the root's is not applied), a clip-path inset() or url(), a clip: rect() of a positioned box. */
 	if (box->style->filter_count != 0 && box->parent != NULL)
 		return 1;
 	if (box->style->clip_inset || box->style->clip_url != NULL)
