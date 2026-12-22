@@ -109,6 +109,7 @@ static void geometry_element_scroll(struct bind_window *window, struct dom_eleme
 static int geometry_is_root(const struct bind_window *window, const struct dom_element *element);
 static void geometry_scroll(const struct bind_window *window, double *x, double *y);
 static double geometry_round(double value);
+static int geometry_measure_zoomed(int part, int root);
 static int geometry_position(struct bind_window *window, struct dom_element *element, int *position);
 static int geometry_offset_parent(struct bind_window *window, struct dom_element *element, struct dom_element **parent);
 static int geometry_fixed_container(struct bind_window *window, struct dom_element *element, int *contains);
@@ -1566,9 +1567,36 @@ geometry_measure(
 		break;
 	}
 
+	/*
+	 * A zoomed element reports its box in its own pixels, as other browsers do: the measure is divided by the zoom it is
+	 * under besides its document's.  What the root takes from the viewport or the document, and the scroll positions, stay.
+	 */
+	if (found && box.zoom > 0.0 && box.zoom != 1.0 && geometry_measure_zoomed(part, root))
+		value /= box.zoom;
+
 	/* Succeeded: the measure in whole pixels. */
 	*result = vm_value_number(geometry_round(value));
 	return 0;
+}
+
+/* Tells whether a measure of an element is of its own box, so under its zoom (not the viewport's or a scroll position). */
+static int
+geometry_measure_zoomed(
+	int part,
+	int root)
+{
+	switch (part) {
+	case GEOMETRY_CLIENT_WIDTH:
+	case GEOMETRY_CLIENT_HEIGHT:
+	case GEOMETRY_SCROLL_WIDTH:
+	case GEOMETRY_SCROLL_HEIGHT:
+		return !root;
+	case GEOMETRY_SCROLL_TOP:
+	case GEOMETRY_SCROLL_LEFT:
+		return 0;
+	default:
+		return 1;
+	}
 }
 
 /* Finds the element a geometry method's this value stands for, throwing a TypeError otherwise. */
@@ -2319,6 +2347,10 @@ geometry_offset(
 		geometry_scroll(window, &scroll_x, &scroll_y);
 		value -= top ? scroll_y : scroll_x;
 	}
+
+	/* A zoomed element reports the distance in its own pixels. */
+	if (box.zoom > 0.0 && box.zoom != 1.0)
+		value /= box.zoom;
 
 	/* Succeeded: in whole pixels. */
 	*result = vm_value_number(geometry_round(value));
