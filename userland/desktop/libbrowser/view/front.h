@@ -255,6 +255,7 @@ struct net_loader *view_loader(const struct browser_view *view);
 struct view_stats *view_stats_of(struct browser_view *view);
 void view_close_page(struct browser_view *view);
 int view_fill_snapshot(struct browser_view *view, struct view_snapshot *snapshot);
+void view_fill_answers(const struct browser_view *view, struct view_snapshot *snapshot);
 int view_commit_scene(struct browser_view *view, struct paint_scene **scene, struct view_place *place);
 void view_frame_opportunity(struct browser_view *view);
 int view_animation_waiting(struct browser_view *view);
