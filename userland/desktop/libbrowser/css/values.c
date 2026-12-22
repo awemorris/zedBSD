@@ -6208,8 +6208,10 @@ values_animation(
 
 /*
  * Parses one animation of the animation shorthand: a duration, then a delay, a timing function, an iteration count, a
- * direction, a fill mode, a play state and a name in any order (the composition is not kept).  Every longhand it makes
- * is reset first; the fill mode's text comes back through fill_text when it is wanted.
+ * direction, a fill mode, a play state and a name in any order (the composition is not kept).  A keyword goes to the first
+ * of those longhands it is a value of that has none yet, and to the name only after them (so none is the fill mode before
+ * it is the name).  Every longhand it makes is reset first; the fill mode's text comes back through fill_text when it is
+ * wanted.
  */
 static int
 values_animation_one(
@@ -6231,8 +6233,12 @@ values_animation_one(
 	int state;
 	int error;
 	char timing[96];
+	char spare[96];
 	size_t used;
 	int have_timing;
+	int have_iterations;
+	int have_direction;
+	int have_fill;
 	float iterations;
 	int direction;
 	const char *fill;
@@ -6241,6 +6247,9 @@ values_animation_one(
 	fill = NULL;
 	any = 0;
 	have_timing = 0;
+	have_iterations = 0;
+	have_direction = 0;
+	have_fill = 0;
 	iterations = 1.0f;
 	direction = 0;
 	times = 0;
@@ -6267,56 +6276,58 @@ values_animation_one(
 			times++;
 			continue;
 		}
-		used = values_timing(tokens + index, count - index, timing, sizeof(timing));
-		if (used != 0) {
+		used = values_timing(tokens + index, count - index, have_timing ? spare : timing, sizeof(timing));
+		if (used != 0 && !have_timing) {
 			have_timing = 1;
 			index += used - 1U;
 			continue;
 		}
+		if (used != 0 && tokens[index].type != CSS_TOKEN_IDENT)
+			return EINVAL;
 		if (tokens[index].type == CSS_TOKEN_NUMBER && tokens[index].number >= 0) {
+			if (have_iterations)
+				return EINVAL;
 			iterations = (float)tokens[index].number;
+			have_iterations = 1;
 			continue;
 		}
 		if (tokens[index].type != CSS_TOKEN_IDENT)
 			continue;
-		if (css_ident_equal(&tokens[index], "infinite")) {
+		if (!have_iterations && css_ident_equal(&tokens[index], "infinite")) {
 			iterations = -1.0f;
+			have_iterations = 1;
 			continue;
 		}
-		if (css_ident_equal(&tokens[index], "reverse") || css_ident_equal(&tokens[index], "alternate") ||
-		    css_ident_equal(&tokens[index], "alternate-reverse")) {
-			direction = css_ident_equal(&tokens[index], "reverse") ? 1 : css_ident_equal(&tokens[index], "alternate") ? 2 : 3;
+		if (!have_direction && (css_ident_equal(&tokens[index], "normal") ||
+		    css_ident_equal(&tokens[index], "reverse") || css_ident_equal(&tokens[index], "alternate") ||
+		    css_ident_equal(&tokens[index], "alternate-reverse"))) {
+			direction = css_ident_equal(&tokens[index], "reverse") ? 1 : css_ident_equal(&tokens[index], "alternate") ? 2 :
+			    css_ident_equal(&tokens[index], "alternate-reverse") ? 3 : 0;
+			have_direction = 1;
 			continue;
 		}
-		if (css_ident_equal(&tokens[index], "paused") || css_ident_equal(&tokens[index], "running")) {
+		if (!have_fill && (css_ident_equal(&tokens[index], "none") ||
+		    css_ident_equal(&tokens[index], "forwards") || css_ident_equal(&tokens[index], "backwards") ||
+		    css_ident_equal(&tokens[index], "both"))) {
+			fill = css_ident_equal(&tokens[index], "forwards") ? "forwards" : css_ident_equal(&tokens[index], "both") ? "both" :
+			    css_ident_equal(&tokens[index], "backwards") ? "backwards" : NULL;
+			have_fill = 1;
+			continue;
+		}
+		if (!have_state && (css_ident_equal(&tokens[index], "paused") ||
+		    css_ident_equal(&tokens[index], "running"))) {
 			state = css_ident_equal(&tokens[index], "paused");
 			have_state = 1;
 			continue;
 		}
-		if (css_ident_equal(&tokens[index], "forwards") || css_ident_equal(&tokens[index], "backwards") ||
-		    css_ident_equal(&tokens[index], "both")) {
-			if (fill != NULL)
-				return EINVAL;
-			fill = css_ident_equal(&tokens[index], "forwards") ? "forwards" :
-			    css_ident_equal(&tokens[index], "both") ? "both" : "backwards";
-			continue;
-		}
+
+		/* An identifier no longhand above can still take is the name (a second timing keyword too); none is no name. */
+		if (have_name)
+			return EINVAL;
 		if (css_ident_equal(&tokens[index], "none")) {
-			if (have_name)
-				return EINVAL;
 			have_name = 1;
 			continue;
 		}
-		if (css_ident_equal(&tokens[index], "infinite") || css_ident_equal(&tokens[index], "normal") ||
-		    css_ident_equal(&tokens[index], "reverse") || css_ident_equal(&tokens[index], "alternate") ||
-		    css_ident_equal(&tokens[index], "alternate-reverse") || css_ident_equal(&tokens[index], "ease") ||
-		    css_ident_equal(&tokens[index], "ease-in") || css_ident_equal(&tokens[index], "ease-out") ||
-		    css_ident_equal(&tokens[index], "ease-in-out") ||
-		    css_ident_equal(&tokens[index], "linear") || css_ident_equal(&tokens[index], "step-start") ||
-		    css_ident_equal(&tokens[index], "step-end"))
-			continue;
-		if (have_name)
-			return EINVAL;
 		have_name = 2;
 		error = values_animation_single(parse, CSS_PROP_ANIMATION_NAME, &tokens[index], 1, &value);
 		if (error != 0)

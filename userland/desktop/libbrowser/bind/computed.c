@@ -185,6 +185,7 @@ enum computed_property {
 	COMPUTED_ANIMATION_FILL_MODE,
 	COMPUTED_ANIMATION_COMPOSITION,
 	COMPUTED_ANIMATION,
+	COMPUTED_TRANSITION,
 	COMPUTED_MIX_BLEND_MODE,
 	COMPUTED_ZOOM,
 	COMPUTED_CONTENT,
@@ -335,6 +336,7 @@ static int computed_decoration_append(struct wb_units *out, const struct wb_unit
 static int computed_decoration(const struct css_style *style, struct wb_units *out);
 static int computed_touch_action(const struct css_style *style, struct wb_units *out);
 static int computed_animation(const struct css_style *style, struct wb_units *out);
+static int computed_transition(const struct css_style *style, struct wb_units *out);
 static int computed_text_shadow(const struct css_style *style, struct wb_units *out);
 static int computed_box_shadow(const struct css_style *style, struct wb_units *out);
 static int computed_backdrop_filter(const struct css_style *style, struct wb_units *out);
@@ -1427,8 +1429,8 @@ static const struct { const char *name; const char *sides[4]; } computed_border_
 #define COMPUTED_FIND_SLOTS	1024U
 #define COMPUTED_SHORTHAND_SLOTS	64U
 #define COMPUTED_GROUP_SLOTS	8U
-#define COMPUTED_SPECIAL_SLOTS	8U
-#define COMPUTED_SPECIAL_COUNT	4U
+#define COMPUTED_SPECIAL_SLOTS	16U
+#define COMPUTED_SPECIAL_COUNT	5U
 #define COMPUTED_NO_ENTRY	((size_t)-1)
 
 /* The names find reports without a member of their own: the shorthands that can be read, and the legacy name of overflow-wrap. */
@@ -1437,6 +1439,7 @@ static const struct computed_entry computed_specials[] = {
 	{ "background-position", COMPUTED_BACKGROUND_POSITION },
 	{ "word-wrap", COMPUTED_OVERFLOW_WRAP },
 	{ "animation", COMPUTED_ANIMATION },
+	{ "transition", COMPUTED_TRANSITION },
 	{ NULL, 0 }
 };
 
@@ -1756,9 +1759,13 @@ computed_find(
 		return 1;
 	}
 
-	/* The animation shorthand is its longhands put together. */
+	/* The animation and transition shorthands are their longhands put together. */
 	if (vm_string_equal_ascii(name, "animation")) {
 		*property = COMPUTED_ANIMATION;
+		return 1;
+	}
+	if (vm_string_equal_ascii(name, "transition")) {
+		*property = COMPUTED_TRANSITION;
 		return 1;
 	}
 
@@ -3498,6 +3505,9 @@ computed_write_keyword(
 	case COMPUTED_ANIMATION:
 		error = computed_animation(style, out);
 		break;
+	case COMPUTED_TRANSITION:
+		error = computed_transition(style, out);
+		break;
 	case COMPUTED_MIX_BLEND_MODE:
 		error = computed_ascii(style->mix_blend_mode == 1 ? "plus-lighter" : style->mix_blend_mode >= 2 ? css_blend_names[style->mix_blend_mode - 2] : "normal", out);
 		break;
@@ -5155,21 +5165,54 @@ computed_paint(
 	return computed_color(color, out);
 }
 
+/* Whether a name is one of the keywords (a NULL-ended list), matched without case as the shorthand reads keywords. */
+static int
+computed_name_is(
+	const struct vm_string *name,
+	const char *const *words)
+{
+	size_t word;
+	size_t at;
+	unsigned unit;
+
+	for (word = 0; words[word] != NULL; word++) {
+		for (at = 0; at < name->length && words[word][at] != '\0'; at++) {
+			unit = vm_string_at(name, at);
+			if (unit >= 'A' && unit <= 'Z')
+				unit += 'a' - 'A';
+			if (unit != (unsigned char)words[word][at])
+				break;
+		}
+		if (at == name->length && words[word][at] == '\0')
+			return 1;
+	}
+	return 0;
+}
+
 /*
  * Writes the animation shorthand as Chromium does: for each animation (as many as animation-name lists, ", " between two), its
  * duration, timing function, delay, iteration count, direction, fill mode, play state and name, each left out when it has its
  * initial value (the duration is kept when the delay is written, as the first time is the duration), and none when every one is
- * left out.
+ * left out.  A name that is a keyword of the timing function, the direction, the fill mode or the play state has that longhand
+ * written even at its initial value, so the text reads back with the keyword as the name.
  */
 static int
 computed_animation(
 	const struct css_style *style,
 	struct wb_units *out)
 {
+	static const char *const timings[] = { "ease", "linear", "ease-in", "ease-out", "ease-in-out", "step-start", "step-end", NULL };
+	static const char *const directions[] = { "normal", "reverse", "alternate", "alternate-reverse", NULL };
+	static const char *const directions_written[] = { "normal", "reverse", "alternate", "alternate-reverse" };
+	static const char *const fills[] = { "none", "forwards", "backwards", "both", NULL };
+	static const char *const states[] = { "running", "paused", NULL };
 	struct css_animation animation;
 	const struct vm_string *timing;
 	const char *fill;
 	size_t start;
+	int ease;
+	int direction;
+	int state;
 	int count;
 	int index;
 	int error;
@@ -5182,7 +5225,7 @@ computed_animation(
 				return error;
 		}
 
-		/* The parts that differ from their initial values, a space between two. */
+		/* The parts that differ from their initial values (or that the name needs), a space between two. */
 		css_animation_at(style, index, &animation);
 		start = out->length;
 		error = 0;
@@ -5191,16 +5234,23 @@ computed_animation(
 			timing = NULL;
 		fill = animation.forwards && animation.backwards ? "both" : animation.forwards ? "forwards" :
 		    animation.backwards ? "backwards" : NULL;
+		ease = timing == NULL && animation.name != NULL && computed_name_is(animation.name, timings);
+		direction = animation.direction != 0 || (animation.name != NULL && computed_name_is(animation.name, directions));
+		if (fill == NULL && animation.name != NULL && computed_name_is(animation.name, fills))
+			fill = "none";
+		state = animation.paused || (animation.name != NULL && computed_name_is(animation.name, states));
 		if (animation.duration != 0.0f || animation.delay != 0.0f) {
 			error = computed_number(animation.duration, out);
 			if (error == 0)
 				error = computed_ascii("s", out);
 		}
-		if (error == 0 && timing != NULL) {
+		if (error == 0 && (timing != NULL || ease)) {
 			if (out->length > start)
 				error = computed_ascii(" ", out);
-			if (error == 0)
+			if (error == 0 && timing != NULL)
 				error = vm_string_append_units(timing, out);
+			else if (error == 0)
+				error = computed_ascii("ease", out);
 		}
 		if (error == 0 && animation.delay != 0.0f) {
 			error = computed_ascii(" ", out);
@@ -5217,12 +5267,11 @@ computed_animation(
 			else if (error == 0)
 				error = computed_number(animation.iterations, out);
 		}
-		if (error == 0 && animation.direction != 0) {
+		if (error == 0 && direction) {
 			if (out->length > start)
 				error = computed_ascii(" ", out);
 			if (error == 0)
-				error = computed_ascii(animation.direction == 1 ? "reverse" : animation.direction == 2 ? "alternate" :
-				    "alternate-reverse", out);
+				error = computed_ascii(directions_written[animation.direction & 3], out);
 		}
 		if (error == 0 && fill != NULL) {
 			if (out->length > start)
@@ -5230,11 +5279,11 @@ computed_animation(
 			if (error == 0)
 				error = computed_ascii(fill, out);
 		}
-		if (error == 0 && animation.paused) {
+		if (error == 0 && state) {
 			if (out->length > start)
 				error = computed_ascii(" ", out);
 			if (error == 0)
-				error = computed_ascii("paused", out);
+				error = computed_ascii(animation.paused ? "paused" : "running", out);
 		}
 
 		/* The name last; none when nothing else was written. */
@@ -5250,6 +5299,167 @@ computed_animation(
 			return error;
 	}
 	return 0;
+}
+
+/*
+ * Finds the item of a list kept as its items joined by ", " that an index falls on (the list repeats from its start; a comma
+ * inside parentheses does not end an item): its first unit and how many units it has.
+ */
+static void
+computed_list_item(
+	const struct vm_string *list,
+	size_t index,
+	size_t *first,
+	size_t *length)
+{
+	size_t items;
+	size_t at;
+	size_t depth;
+	size_t end;
+	unsigned unit;
+
+	/* How many items there are, then which one the index falls on. */
+	items = 1;
+	depth = 0;
+	for (at = 0; at < list->length; at++) {
+		unit = vm_string_at(list, at);
+		if (unit == '(')
+			depth++;
+		else if (unit == ')' && depth > 0)
+			depth--;
+		else if (unit == ',' && depth == 0)
+			items++;
+	}
+	index %= items;
+
+	/* The item's units, without the space after the comma before it. */
+	*first = 0;
+	depth = 0;
+	for (at = 0; at < list->length && index > 0; at++) {
+		unit = vm_string_at(list, at);
+		if (unit == '(')
+			depth++;
+		else if (unit == ')' && depth > 0)
+			depth--;
+		else if (unit == ',' && depth == 0 && --index == 0)
+			*first = at + 1U;
+	}
+	while (*first < list->length && vm_string_at(list, *first) == ' ')
+		(*first)++;
+	depth = 0;
+	for (end = *first; end < list->length; end++) {
+		unit = vm_string_at(list, end);
+		if (unit == '(')
+			depth++;
+		else if (unit == ')' && depth > 0)
+			depth--;
+		else if (unit == ',' && depth == 0)
+			break;
+	}
+	*length = end - *first;
+}
+
+/*
+ * Writes one item of a transition longhand's list (its initial value when the style has no list), after a space when something
+ * is written before it in the transition; when it is the initial value and not wanted, nothing.
+ */
+static int
+computed_transition_part(
+	const struct vm_string *list,
+	size_t index,
+	const char *initial,
+	int wanted,
+	size_t start,
+	struct wb_units *out)
+{
+	uint16_t unit;
+	size_t first;
+	size_t length;
+	size_t at;
+	int error;
+
+	/* The item, and whether it is the initial value. */
+	first = 0;
+	length = strlen(initial);
+	if (list != NULL) {
+		computed_list_item(list, index, &first, &length);
+		for (at = 0; at < length && initial[at] != '\0'; at++) {
+			if (vm_string_at(list, first + at) != (unsigned char)initial[at])
+				break;
+		}
+		wanted = wanted || at != length || initial[at] != '\0';
+	}
+	if (!wanted)
+		return 0;
+
+	/* The space, then the item's units. */
+	error = out->length > start ? computed_ascii(" ", out) : 0;
+	if (error != 0 || list == NULL)
+		return error == 0 ? computed_ascii(initial, out) : error;
+	for (at = 0; at < length && error == 0; at++) {
+		unit = vm_string_at(list, first + at);
+		error = wb_units_append(out, &unit, 1);
+	}
+	return error;
+}
+
+/*
+ * Writes the transition shorthand as Chromium does: for each transition (as many as transition-property lists, ", " between
+ * two), its property, duration, timing function, delay and behavior, each left out when it has its initial value (the duration
+ * is kept when the delay is written, as the first time is the duration), and all when every one is left out.
+ */
+static int
+computed_transition(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	size_t first;
+	size_t length;
+	size_t count;
+	size_t index;
+	size_t start;
+	int delayed;
+	int error;
+
+	/* How many transitions there are: the items of the property list. */
+	count = 1;
+	if (style->transition_property != NULL) {
+		for (index = 0; index < style->transition_property->length; index++) {
+			if (vm_string_at(style->transition_property, index) == ',')
+				count++;
+		}
+	}
+	error = 0;
+	for (index = 0; index < count && error == 0; index++) {
+		if (index > 0)
+			error = computed_ascii(", ", out);
+		if (error != 0)
+			break;
+
+		/* Whether the delay is written decides whether the duration is. */
+		start = out->length;
+		delayed = 0;
+		if (style->transition_delay != NULL) {
+			computed_list_item(style->transition_delay, index, &first, &length);
+			delayed = !(length == 2 && vm_string_at(style->transition_delay, first) == '0' &&
+			    vm_string_at(style->transition_delay, first + 1U) == 's');
+		}
+
+		/* The parts that differ from their initial values; all when there is none. */
+		error = computed_transition_part(style->transition_property, index, "all", 0, start, out);
+		if (error == 0)
+			error = computed_transition_part(style->transition_duration, index, "0s", delayed, start, out);
+		if (error == 0)
+			error = computed_transition_part(style->transition_timing, index, "ease", 0, start, out);
+		if (error == 0)
+			error = computed_transition_part(style->transition_delay, index, "0s", 0, start, out);
+		if (error == 0)
+			error = computed_transition_part(style->transition_behavior, index, "normal", 0, start, out);
+
+		if (error == 0 && out->length == start)
+			error = computed_ascii("all", out);
+	}
+	return error;
 }
 
 /* Writes touch-action: auto, none or manipulation alone, else the pan-x group, the pan-y group, then pinch-zoom, separated by spaces. */
