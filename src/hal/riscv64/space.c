@@ -176,20 +176,34 @@ struct riscv64_fb_window {
 static struct riscv64_fb_window fb_window;
 
 /*
- * Every user space that exists.  Kept under space_registry_lock; a space is
- * looked up here before its own lock is taken, so a destroyed space is
- * never locked.
+ * How many buckets the live user spaces are spread over, as a power of two.
+ *
+ * A handle is checked by walking its own bucket only, so a map, unmap or
+ * switch costs a step or two however many processes there are, and a
+ * handle that names no live space is refused without reading through it.
  */
-static struct riscv64_space *space_registry;
+#define RISCV64_SPACE_BUCKET_SHIFT 8U
+#define RISCV64_SPACE_BUCKETS (1U << RISCV64_SPACE_BUCKET_SHIFT)
 
-/* The number the next user space gets; kept under space_registry_lock, it starts at one. */
+/*
+ * One bucket of live user spaces, linked through registry_next.  The lock
+ * is held while the list is walked or changed, while a space's own lock is
+ * taken and while a destruction marks the space, so a destroyed space is
+ * never locked.  Zero when free.
+ */
+struct riscv64_space_bucket {
+	struct riscv64_space *head;
+	volatile unsigned lock;
+};
+
+/* Every user space that exists, by the hash of its handle. */
+static struct riscv64_space_bucket space_buckets[RISCV64_SPACE_BUCKETS];
+
+/* The number the next user space gets, starting at one; changed atomically. */
 static int next_space_id = 1;
 
-/* How many user spaces space_registry holds; kept under space_registry_lock. */
+/* How many user spaces the buckets hold; changed atomically. */
 static uint32_t space_count;
-
-/* Guards space_registry, next_space_id and space_count; zero when free. */
-static volatile unsigned space_registry_lock;
 
 /*
  * How many page-table pages the user spaces and the kernel's half hold,
@@ -280,6 +294,7 @@ static bool leaf_is_uncached(uint64_t entry);
 static unsigned long other_ready_harts(void);
 static unsigned long harts_selecting(hal_space_t handle, bool *self);
 static void flush_space(hal_space_t handle);
+static struct riscv64_space_bucket *space_bucket(const void *handle);
 static int space_lock_handle(hal_space_t handle, struct riscv64_space **result, bool *irq_enabled);
 static void space_unlock(struct riscv64_space *space, bool enabled);
 static int valid_user(uintptr_t address, size_t size);
@@ -387,7 +402,7 @@ riscv64_space_init(
 
 	/* Starts from an empty root; the user half stays empty for good. */
 	hal_memset(kernel_root, 0, sizeof(kernel_root));
-	space_registry = NULL;
+	hal_memset(space_buckets, 0, sizeof(space_buckets));
 
 	/* Builds the three windows the kernel uses. */
 	build_direct_map();
@@ -798,6 +813,7 @@ hal_space_t
 hal_space_create(
 	void)
 {
+	struct riscv64_space_bucket *bucket;
 	struct riscv64_space *space;
 	unsigned index;
 	bool enabled;
@@ -836,15 +852,18 @@ hal_space_create(
 	/* Marks the record as a live space for the handle checks. */
 	space->magic = RISCV64_SPACE_MAGIC;
 
-	/* Numbers the space and makes it live. */
-	enabled = riscv64_spin_lock(&space_registry_lock);
+	/* Numbers the space and counts it. */
+	space->space_id = __atomic_fetch_add(&next_space_id, 1, __ATOMIC_RELAXED);
+	(void)__atomic_fetch_add(&space_count, 1U, __ATOMIC_RELAXED);
 
-	space->space_id = next_space_id++;
-	space->registry_next = space_registry;
-	space_registry = space;
-	space_count++;
+	/* Makes the space live in its bucket. */
+	bucket = space_bucket(space);
+	enabled = riscv64_spin_lock(&bucket->lock);
 
-	riscv64_spin_unlock(&space_registry_lock, enabled);
+	space->registry_next = bucket->head;
+	bucket->head = space;
+
+	riscv64_spin_unlock(&bucket->lock, enabled);
 
 	/* Succeeded: the space, with nothing of the user's mapped. */
 	return space;
@@ -857,6 +876,7 @@ void
 hal_space_destroy(
 	hal_space_t handle)
 {
+	struct riscv64_space_bucket *bucket;
 	struct riscv64_space *space;
 	struct riscv64_space **link;
 	struct riscv64_table_page *page;
@@ -869,11 +889,12 @@ hal_space_destroy(
 	if (space == NULL)
 		return;
 
-	/* Takes the space out of the registry, so nothing can lock it any more. */
-	enabled = riscv64_spin_lock(&space_registry_lock);
+	/* Takes the space out of its bucket, so nothing can lock it any more. */
+	bucket = space_bucket(space);
+	enabled = riscv64_spin_lock(&bucket->lock);
 
 	/* Finds the space's link; a space not listed or already going is a fault. */
-	link = &space_registry;
+	link = &bucket->head;
 	while (*link != NULL && *link != space)
 		link = &(*link)->registry_next;
 	if (*link == NULL || space->destroying)
@@ -888,13 +909,14 @@ hal_space_destroy(
 	if (space->lock != 0)
 		HAL_FATAL("destroying a busy riscv64 space");
 
-	/* Marks the space as going, unlinks it and stops counting it. */
+	/* Marks the space as going and unlinks it. */
 	space->destroying = 1U;
 	*link = space->registry_next;
-	if (space_count != 0)
-		space_count--;
 
-	riscv64_spin_unlock(&space_registry_lock, enabled);
+	riscv64_spin_unlock(&bucket->lock, enabled);
+
+	/* Stops counting the space. */
+	(void)__atomic_fetch_sub(&space_count, 1U, __ATOMIC_RELAXED);
 
 	/* Frees every table the space made, and stops counting it. */
 	while (space->tables != NULL) {
@@ -1623,17 +1645,9 @@ riscv64_space_memory_stats(
 	uint32_t *spaces,
 	uint32_t *tables)
 {
-	bool enabled;
-
-	/* Samples the space count under the registry lock. */
-	enabled = riscv64_spin_lock(&space_registry_lock);
-
+	/* Both counts move atomically. */
 	if (spaces != NULL)
-		*spaces = space_count;
-
-	riscv64_spin_unlock(&space_registry_lock, enabled);
-
-	/* The table count moves atomically. */
+		*spaces = __atomic_load_n(&space_count, __ATOMIC_RELAXED);
 	if (tables != NULL)
 		*tables = __atomic_load_n(&page_table_count, __ATOMIC_RELAXED);
 }
@@ -2320,12 +2334,31 @@ flush_space(
 }
 
 /*
+ * Picks the bucket a space's handle lives in.
+ *
+ * The handle's address is multiplied by the 64-bit golden ratio and the
+ * top bits kept, so records the allocator places at a fixed stride still
+ * spread over every bucket.
+ */
+static struct riscv64_space_bucket *
+space_bucket(
+	const void *handle)
+{
+	uint64_t key;
+
+	key = (uint64_t)(uintptr_t)handle * 0x9e3779b97f4a7c15ULL;
+	return &space_buckets[key >> (64U - RISCV64_SPACE_BUCKET_SHIFT)];
+}
+
+/*
  * Finds a live user space by its handle and takes its lock.
  *
- * The space is looked up under the registry lock, so a space being
- * destroyed is never locked.  Interrupts stay off until space_unlock();
- * *irq_enabled tells it whether to turn them back on.  Reports 0 for a
- * handle that names no live space.
+ * The handle is looked for in its bucket, under the bucket's lock, which
+ * the space's destruction takes to unlink and mark it, so a space being
+ * destroyed is never locked and a handle that names no live space is
+ * refused without being read through.  Interrupts stay off until
+ * space_unlock(); *irq_enabled tells it whether to turn them back on.
+ * Reports 0 for a handle that names no live space.
  */
 static int
 space_lock_handle(
@@ -2333,23 +2366,27 @@ space_lock_handle(
 	struct riscv64_space **result,
 	bool *irq_enabled)
 {
+	struct riscv64_space_bucket *bucket;
 	struct riscv64_space *space;
 	unsigned me;
 	bool enabled;
 	bool acquired;
 
-	/* Looks the handle up among the live spaces. */
-	enabled = riscv64_spin_lock(&space_registry_lock);
+	/* The kernel alone is no user space. */
+	if (handle == NULL)
+		return 0;
 
-	/* Walks the registry to the space the handle names, or to its end. */
-	for (space = space_registry; space != NULL; space = space->registry_next) {
+	/* Looks the handle up among the live spaces of its bucket. */
+	bucket = space_bucket(handle);
+	enabled = riscv64_spin_lock(&bucket->lock);
+	for (space = bucket->head; space != NULL; space = space->registry_next) {
 		if ((hal_space_t)space == handle)
 			break;
 	}
 
 	/* A handle that names no live space is refused. */
 	if (space == NULL || space->destroying) {
-		riscv64_spin_unlock(&space_registry_lock, enabled);
+		riscv64_spin_unlock(&bucket->lock, enabled);
 		return 0;
 	}
 
@@ -2372,8 +2409,8 @@ space_lock_handle(
 	/* Records the hart that holds the space's lock. */
 	space->lock_owner = me;
 
-	/* Leaves the registry with interrupts still off for the space's operation. */
-	__atomic_store_n(&space_registry_lock, 0U, __ATOMIC_RELEASE);
+	/* Leaves the bucket with interrupts still off for the space's operation. */
+	__atomic_store_n(&bucket->lock, 0U, __ATOMIC_RELEASE);
 
 	/* Hands the space and the interrupt state to the caller. */
 	*result = space;

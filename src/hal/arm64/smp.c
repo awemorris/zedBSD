@@ -112,6 +112,9 @@ arm64_smp_bootstrap(
 	arm64_percpu_bootstrap(0, mpidr);
 	cpu_core[0] = arm64_bsp_core_of(mpidr);
 
+	/* The cache maintenance starts from the boot CPU's cache type. */
+	arm64_cache_type_boot();
+
 	/* The boot CPU is up from here on. */
 	hal_cpu_mask_zero(&ready_mask);
 	hal_cpu_mask_set(&ready_mask, 0);
@@ -258,6 +261,9 @@ hal_cpu_start_others(
 			return error;
 	}
 
+	/* Every CPU is up, so the cache maintenance may rely on what they all share. */
+	arm64_cache_type_final();
+
 	/* Reports that every CPU is up in one line. */
 	hal_printf("hal: %u CPUs started\n", (uint32_t)cpu_count);
 
@@ -287,6 +293,9 @@ arm64_secondary_main(
 
 	/* Leaves the boot identity map for the kernel's own user table. */
 	arm64_space_select_system();
+
+	/* Makes the cache maintenance suit this CPU's caches before it runs any task. */
+	arm64_cache_type_join((uint32_t)cpu);
 
 	/* Sets up the CPU's exceptions, its part of the GIC and its debug state. */
 	arm64_int_init_secondary();

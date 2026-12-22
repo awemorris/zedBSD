@@ -59,17 +59,32 @@ static uint64_t system_kernel_l2_high[512] __attribute__((aligned(ARM64_PAGE_SIZ
 static uintptr_t system_ttbr0;
 
 /*
- * Every user space that exists, the number the next one gets, and how many
- * there are.  Kept under space_registry_lock, which is also held while a
- * space's own lock is taken and while a destruction marks the space, so a
- * destroyed space is never locked.
+ * How many buckets the live user spaces are spread over, as a power of two.
+ *
+ * A handle is checked by walking its own bucket only, so a map, unmap or
+ * switch costs a step or two however many processes there are, and a
+ * handle that names no live space is refused without reading through it.
  */
+#define ARM64_SPACE_BUCKET_SHIFT 8U
+#define ARM64_SPACE_BUCKETS (1U << ARM64_SPACE_BUCKET_SHIFT)
+
+/*
+ * One bucket of live user spaces, linked through registry_next.  The lock
+ * is held while the list is walked or changed, while a space's own lock is
+ * taken and while a destruction marks the space, so a destroyed space is
+ * never locked.  Zero when free.
+ */
+struct arm64_space_bucket {
+	struct arm64_space *head;
+	volatile unsigned lock;
+};
+
+/* Every user space that exists, by the hash of its handle. */
+static struct arm64_space_bucket space_buckets[ARM64_SPACE_BUCKETS];
+
+/* The number the next user space gets, and how many there are; changed atomically. */
 static int next_space_id = 1;
 static uint32_t space_count;
-static struct arm64_space *space_registry;
-
-/* Guards space_registry, next_space_id and space_count; zero when free. */
-static volatile unsigned space_registry_lock;
 
 /*
  * How many page-table pages the user spaces and the kernel's extra tables
@@ -408,7 +423,7 @@ arm64_space_init(
 		HAL_FATAL("arm64 kernel image exceeds its level-3 tables");
 
 	/* Starts from no user space and empty tables. */
-	space_registry = NULL;
+	hal_memset(space_buckets, 0, sizeof(space_buckets));
 	hal_memset(system_user_l0, 0, sizeof(system_user_l0));
 	hal_memset(system_kernel_l0, 0, sizeof(system_kernel_l0));
 	hal_memset(system_kernel_l1, 0, sizeof(system_kernel_l1));
@@ -631,16 +646,31 @@ kernel_image_wx_valid(
 }
 
 /*
+ * Picks the bucket a space's handle lives in.
+ *
+ * The handle's address is multiplied by the 64-bit golden ratio and the
+ * top bits kept, so records the allocator places at a fixed stride still
+ * spread over every bucket.
+ */
+static struct arm64_space_bucket *
+space_bucket(
+	const void *handle)
+{
+	uint64_t key;
+
+	key = (uint64_t)(uintptr_t)handle * 0x9e3779b97f4a7c15ULL;
+	return &space_buckets[key >> (64U - ARM64_SPACE_BUCKET_SHIFT)];
+}
+
+/*
  * Takes the lock of a live user space named by its handle.
  *
- * The space is checked under the registry lock, which its destruction
- * takes to mark it, so a space being destroyed is never locked.  The
- * record is checked in place rather than looked for in the registry: the
- * kernel never names a space after destroying it, and a walk of every
- * space would make each map, unmap and switch cost as many steps as
- * there are processes.  Interrupts stay off until space_unlock();
- * *irq_enabled tells it whether to turn them back on.  Reports 0 for a
- * handle that names no live space.
+ * The handle is looked for in its bucket, under the bucket's lock, which
+ * the space's destruction takes to unlink and mark it, so a space being
+ * destroyed is never locked and a handle that names no live space is
+ * refused without being read through.  Interrupts stay off until
+ * space_unlock(); *irq_enabled tells it whether to turn them back on.
+ * Reports 0 for a handle that names no live space.
  */
 static int
 space_lock_handle(
@@ -648,20 +678,27 @@ space_lock_handle(
 	struct arm64_space **result,
 	bool *irq_enabled)
 {
+	struct arm64_space_bucket *bucket;
 	struct arm64_space *space;
 	unsigned me;
 	bool enabled;
 	bool acquired;
 
-	/* Only a record a create marked can be a space. */
-	space = (struct arm64_space *)handle;
-	if (space == NULL)
+	/* The kernel alone is no user space. */
+	if (handle == NULL)
 		return 0;
-	enabled = arm64_spin_lock(&space_registry_lock);
+
+	/* Looks the handle up among the live spaces of its bucket. */
+	bucket = space_bucket(handle);
+	enabled = arm64_spin_lock(&bucket->lock);
+	for (space = bucket->head; space != NULL; space = space->registry_next) {
+		if ((hal_space_t)space == handle)
+			break;
+	}
 
 	/* A handle that names no live space is refused. */
-	if (space->magic != ARM64_SPACE_MAGIC || space->destroying) {
-		arm64_spin_unlock(&space_registry_lock, enabled);
+	if (space == NULL || space->magic != ARM64_SPACE_MAGIC || space->destroying) {
+		arm64_spin_unlock(&bucket->lock, enabled);
 		return 0;
 	}
 
@@ -679,8 +716,8 @@ space_lock_handle(
 	}
 	space->lock_owner = me;
 
-	/* Leaves the registry with interrupts still off for the space's operation. */
-	__atomic_store_n(&space_registry_lock, 0U, __ATOMIC_RELEASE);
+	/* Leaves the bucket with interrupts still off for the space's operation. */
+	__atomic_store_n(&bucket->lock, 0U, __ATOMIC_RELEASE);
 
 	/* Succeeded: the caller holds the space. */
 	*result = space;
@@ -1071,6 +1108,7 @@ hal_space_t
 hal_space_create(
 	void)
 {
+	struct arm64_space_bucket *bucket;
 	struct arm64_space *space;
 	bool enabled;
 	int error;
@@ -1091,15 +1129,16 @@ hal_space_create(
 	hal_memset(space->l0, 0, ARM64_PAGE_SIZE);
 	space->magic = ARM64_SPACE_MAGIC;
 
-	/* Numbers the space and makes it live. */
-	enabled = arm64_spin_lock(&space_registry_lock);
+	/* Numbers the space, counts it and makes it live in its bucket. */
+	space->space_id = __atomic_fetch_add(&next_space_id, 1, __ATOMIC_RELAXED);
+	(void)__atomic_fetch_add(&space_count, 1U, __ATOMIC_RELAXED);
+	bucket = space_bucket(space);
+	enabled = arm64_spin_lock(&bucket->lock);
 
-	space->space_id = next_space_id++;
-	space->registry_next = space_registry;
-	space_registry = space;
-	space_count++;
+	space->registry_next = bucket->head;
+	bucket->head = space;
 
-	arm64_spin_unlock(&space_registry_lock, enabled);
+	arm64_spin_unlock(&bucket->lock, enabled);
 
 	/* Succeeded: the space, with nothing mapped. */
 	return space;
@@ -1112,6 +1151,7 @@ void
 hal_space_destroy(
 	hal_space_t handle)
 {
+	struct arm64_space_bucket *bucket;
 	struct arm64_space *space;
 	struct arm64_space **link;
 	struct arm64_table_page *page;
@@ -1123,10 +1163,11 @@ hal_space_destroy(
 	if (space == NULL)
 		return;
 
-	/* Takes the space out of the registry, so nothing can lock it any more. */
-	enabled = arm64_spin_lock(&space_registry_lock);
+	/* Takes the space out of its bucket, so nothing can lock it any more. */
+	bucket = space_bucket(space);
+	enabled = arm64_spin_lock(&bucket->lock);
 
-	link = &space_registry;
+	link = &bucket->head;
 	while (*link != NULL && *link != space)
 		link = &(*link)->registry_next;
 	if (*link == NULL || space->destroying)
@@ -1138,10 +1179,11 @@ hal_space_destroy(
 		HAL_FATAL("destroying a busy arm64 space");
 	space->destroying = 1U;
 	*link = space->registry_next;
-	if (space_count != 0)
-		space_count--;
 
-	arm64_spin_unlock(&space_registry_lock, enabled);
+	arm64_spin_unlock(&bucket->lock, enabled);
+
+	/* Stops counting the space. */
+	(void)__atomic_fetch_sub(&space_count, 1U, __ATOMIC_RELAXED);
 
 	/* Frees every table, then the level-0 table and the record. */
 	while (space->tables != NULL) {
@@ -1548,17 +1590,9 @@ hal_arm64_space_memory_stats(
 	uint32_t *spaces,
 	uint32_t *tables)
 {
-	bool enabled;
-
-	/* Samples the space count under the registry lock. */
-	enabled = arm64_spin_lock(&space_registry_lock);
-
+	/* Both counts move atomically. */
 	if (spaces != NULL)
-		*spaces = space_count;
-
-	arm64_spin_unlock(&space_registry_lock, enabled);
-
-	/* The table count moves atomically. */
+		*spaces = __atomic_load_n(&space_count, __ATOMIC_RELAXED);
 	if (tables != NULL)
 		*tables = __atomic_load_n(&page_table_count, __ATOMIC_RELAXED);
 }
