@@ -131,9 +131,11 @@ bind_interface_prototype(
 	vm_value snapshot;
 	int status;
 
-	/* A borrowed method still creates objects in the Document's owning realm. */
+	/* A borrowed method still creates objects in the Document's owning realm; a template's contents, in that of the document they are for. */
 	if (document->view != NULL)
 		window = document->view;
+	else if (document->template_view != NULL)
+		window = document->template_view;
 
 	/* XML factory nodes use a traced snapshot even through another realm's method. */
 	if (document->binding_prototypes != NULL) {

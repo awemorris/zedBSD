@@ -765,6 +765,8 @@ struct dom_document {
 	/* The document a template's contents are of, made when first needed (NULL: none yet); template_inert is set in such a document, which is its own. */
 	struct dom_document *template_owner;
 	int template_inert;
+	/* In such a document, the view of the document that made it, whose realm makes its nodes' objects (it has no view of its own); NULL: none. */
+	void *template_view;
 	/* Grows only when what the document's base URL is made of may change: a subtree that goes in or out holds an HTML base element, an HTML base element's attribute changes, or the whole document changes.  It stays 0 while no HTML base was ever in the document. */
 	unsigned long base_generation;
 	/* The HTML iframe and object elements of the tree, in shadow-including tree order, as of embedders_generation (an embed_generation, lookup.c). */
