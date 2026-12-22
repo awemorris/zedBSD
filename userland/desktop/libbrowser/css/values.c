@@ -6263,7 +6263,7 @@ values_position_split(
 	return 0;
 }
 
-/* Tells whether a token starts a calculation a position may hold. */
+/* Tells whether a token starts a calculation (calc(), min(), max() or clamp()) a position or a grid track may hold. */
 static int
 values_position_function(
 	const struct css_token *token)
@@ -10688,8 +10688,8 @@ values_one_track(
 
 	/* Functional breadths use their existing grammar before keyword classification. */
 	if (tokens[0].type == CSS_TOKEN_FUNCTION) {
-		/* A calculated length is an ordinary breadth without an explicit lower bound. */
-		is_calc = css_ident_equal(&tokens[0], "calc");
+		/* A calculated length (calc(), min(), max() or clamp()) is an ordinary breadth without an explicit lower bound. */
+		is_calc = values_position_function(&tokens[0]);
 		if (is_calc) {
 			error = values_track_size(parse, tokens, count, &track->kind, &track->size);
 			if (error != 0)
@@ -10726,8 +10726,8 @@ values_one_track(
 				if (tokens[start].type != CSS_TOKEN_FUNCTION)
 					return EINVAL;
 
-				/* Keeps the existing calc acceptance without adding another function grammar. */
-				is_calc = css_ident_equal(&tokens[start], "calc");
+				/* A calculation: calc(), min(), max() or clamp(). */
+				is_calc = values_position_function(&tokens[start]);
 				if (!is_calc)
 					return EINVAL;
 
@@ -10807,10 +10807,10 @@ values_track_size(
 	int same;
 	int error;
 
-	/* A calculated length uses the existing length calculation parser. */
+	/* A calculated length (calc(), min(), max() or clamp()) uses the existing length calculation parser. */
 	while (count > 1U && tokens[count - 1U].type == CSS_TOKEN_WHITESPACE)
 		count--;
-	if (tokens[0].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[0], "calc")) {
+	if (values_position_function(&tokens[0])) {
 		if (values_function_length(tokens, count) != count)
 			return EINVAL;
 		*kind = CSS_TRACK_LENGTH;
