@@ -16528,6 +16528,13 @@ cascade_animation_number(
 		*least = 1.0f;
 		*most = FLT_MAX;
 		return &style->stroke_miterlimit;
+	case CSS_PROP_FLEX_GROW:
+		/* Never negative, with no most. */
+		*most = FLT_MAX;
+		return &style->flex_grow;
+	case CSS_PROP_FLEX_SHRINK:
+		*most = FLT_MAX;
+		return &style->flex_shrink;
 	default:
 		return NULL;
 	}
@@ -16707,6 +16714,9 @@ cascade_animation_compose(
 		if (!under->z_index_auto && !value->z_index_auto)
 			value->z_index += under->z_index;
 		return;
+	case CSS_PROP_ORDER:
+		value->order = cascade_z_index_round((double)value->order + (double)under->order);
+		return;
 	case CSS_PROP_BACKGROUND_COLOR:
 		value->background_color = cascade_color_add(cascade_color_resolved(under->background_color, under),
 		    cascade_color_resolved(value->background_color, value));
@@ -16848,6 +16858,10 @@ cascade_animation_mix(
 			return 0;
 		style->z_index = cascade_z_index_round((double)from->z_index + ((double)to->z_index - (double)from->z_index) * share);
 		style->z_index_auto = 0;
+		return 1;
+	case CSS_PROP_ORDER:
+		/* An integer, rounded like z-index's. */
+		style->order = cascade_z_index_round((double)from->order + ((double)to->order - (double)from->order) * share);
 		return 1;
 	case CSS_PROP_STOP_COLOR:
 		style->stop_color = cascade_color_mix_current(from->stop_color, to->stop_color, share, style);
