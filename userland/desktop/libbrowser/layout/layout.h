@@ -843,6 +843,8 @@ struct layout_tree {
 	layout_overlay_lookup overlay_lookup;
 	struct wb_arena arena;
 	struct layout_box *root;
+	/* Whether the document is in quirks or limited-quirks mode, where an inline box without text brings no strut to its line. */
+	int line_height_quirk;
 	struct text_system *text;
 	/* The scope of the document's web fonts, which its styles' families are looked up in. */
 	uint32_t font_scope;

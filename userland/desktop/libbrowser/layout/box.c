@@ -160,6 +160,7 @@ box_build_tree(
 	memset(tree, 0, sizeof(*tree));
 	wb_arena_init(&tree->arena, 0);
 	tree->text = text;
+	tree->line_height_quirk = document->quirks != DOM_NO_QUIRKS;
 	tree->font_scope = document->font_scope;
 	tree->font_memo = wb_arena_zalloc(&tree->arena, LAYOUT_FONT_MEMO * sizeof(*tree->font_memo));
 	tree->image_lookup = image_lookup;
