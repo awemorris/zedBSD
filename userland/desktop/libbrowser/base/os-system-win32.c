@@ -424,6 +424,31 @@ wb_os_physical_memory(
 }
 
 /*
+ * Reports the processors the system has online.
+ */
+int
+wb_os_processor_count(
+	unsigned *count)
+{
+	SYSTEM_INFO info;
+
+	/* Refuses a call that names no place for the answer. */
+	if (count == NULL)
+		return EINVAL;
+	*count = 0;
+
+	/* The system's account of its processors. */
+	memset(&info, 0, sizeof(info));
+	GetSystemInfo(&info);
+	if (info.dwNumberOfProcessors == 0)
+		return ENOTSUP;
+	*count = (unsigned)info.dwNumberOfProcessors;
+
+	/* Succeeded: the number. */
+	return 0;
+}
+
+/*
  * Reports that the C library's allocator does not tell what it has handed out.
  */
 int

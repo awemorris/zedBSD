@@ -575,7 +575,7 @@ js_expect(
 	/* The punctuator must be there. */
 	found = js_is_punctuator(parser, punctuator);
 	if (!found)
-		js_fail(parser, "unexpected token");
+		js_fail_unexpected(parser);
 
 	/* Past it. */
 	js_next(parser);
@@ -623,7 +623,7 @@ js_semicolon(
 		return;
 
 	/* Anything else cannot follow. */
-	js_fail(parser, "missing ; before statement");
+	js_fail_unexpected(parser);
 }
 
 /*

@@ -165,6 +165,8 @@ struct vm_agent {
 #define VM_OBJECT_HTMLDDA 0x8U
 /* An object whose native view answers a string key only when the object stores no such property (the window): a cache may read the stored one. */
 #define VM_OBJECT_STRINGS_ORDINARY_FIRST 0x10U
+/* A native function of the language's own built-ins: a call stack shows its frame (a host's function shows none). */
+#define VM_OBJECT_BUILTIN_FRAME 0x20U
 /*
  * The flags take the low 8 bits; the high 24 hold the object's identity, a
  * number given the first time something needs one that stays when the
@@ -754,18 +756,34 @@ struct vm_script_source {
 	struct vm_string *url;
 	struct vm_string *base;
 	uint32_t flags;
+	/*
+	 * Where code made at run time was made (vm_script_source_set_origin):
+	 * the name of the function that made it (NULL for none), the source
+	 * metadata of that function (undefined when no script made it) and the
+	 * position of the call there (line 0 when not known).
+	 */
+	struct vm_string *origin_name;
+	vm_value origin_source;
+	uint32_t origin_line;
+	uint32_t origin_column;
 };
+
+/* The code was made by the Function constructor (its function, named anonymous, stands for the code in a call stack). */
+#define VM_SOURCE_FUNCTION	0x10U
 
 /*
  * One frame of a captured call stack: the function's name (NULL for an
  * anonymous one), the source metadata of the script it is in (undefined
- * when it has none), the position of the call or construction that is
- * running in it (line 0 when not known), and VM_FRAME_CONSTRUCT when the
- * function is being run by new.
+ * when it has none), the function and the this value it was called with
+ * (what the text of the frame names the receiver's type and the property
+ * after), the position of the call or construction that is running in it
+ * (line 0 when not known), and VM_FRAME_* flags.
  */
 struct vm_stack_frame {
 	struct vm_string *name;
 	vm_value source;
+	vm_value function;
+	vm_value receiver;
 	uint32_t line;
 	uint32_t column;
 	uint32_t flags;
@@ -773,6 +791,27 @@ struct vm_stack_frame {
 
 /* The frame's function is being run by new. */
 #define VM_FRAME_CONSTRUCT	0x1U
+
+/* The frame is a built-in native function's: it has no script and no position. */
+#define VM_FRAME_NATIVE		0x2U
+
+/*
+ * A native function that runs (vm_call and vm_construct push one on the
+ * realm it runs in, innermost first): the function, its this value, and the
+ * run of the interpreter and the frame in it that were running when it was
+ * called, so a captured call stack puts the native frame above that frame.
+ */
+struct vm_native_frame {
+	const struct vm_native_frame *outer;
+	struct vm_function *function;
+	vm_value this_value;
+	const struct interpreter *run;
+	uint32_t base;
+	uint32_t flags;
+};
+
+/* vm_stack_capture: a skip function that is not on the stack keeps every frame (an error's constructor run from C). */
+#define VM_STACK_SKIP_SOFT	0x1U
 
 /*
  * The call stack as it was when an error was made, innermost frame first.
@@ -916,6 +955,10 @@ struct vm_realm {
 	struct interpreter *running;
 	/* While a native of this realm runs: the realm that called it (NULL when none did), for the natives that act for their caller. */
 	struct vm_realm *caller;
+	/* The native functions that run in this realm, innermost first (NULL when none does). */
+	const struct vm_native_frame *natives;
+	/* Set while the language's built-ins are made: their native functions show a frame in a call stack. */
+	int builtin_frames;
 	vm_value *stack;
 	uint32_t stack_capacity;
 	uint32_t stack_top;
@@ -1205,6 +1248,9 @@ extern const struct vm_cell_type vm_stack_trace_type;
 struct vm_script_source *vm_script_source_create(struct vm_heap *heap, struct vm_string *url, struct vm_string *base, uint32_t flags);
 const struct vm_script_source *vm_script_source_of(vm_value source);
 vm_value vm_running_source(const struct vm_realm *realm);
+struct vm_function *vm_running_frame(const struct vm_realm *realm, uint32_t *line, uint32_t *column);
+uint32_t vm_running_base(const struct vm_realm *realm);
+void vm_script_source_set_origin(struct vm_heap *heap, struct vm_script_source *source, struct vm_string *name, vm_value origin, uint32_t line, uint32_t column);
 struct vm_realm *vm_incumbent_realm(const struct vm_heap *heap);
 vm_value vm_incumbent_source(const struct vm_heap *heap);
 
@@ -1215,7 +1261,7 @@ struct vm_incumbent_saved {
 };
 void vm_incumbent_enter(struct vm_heap *heap, struct vm_realm *incumbent, struct vm_incumbent_saved *saved);
 void vm_incumbent_leave(struct vm_heap *heap, const struct vm_incumbent_saved *saved);
-int vm_stack_capture(struct vm_realm *realm, uint32_t limit, vm_value skip, struct vm_stack_trace **trace);
+int vm_stack_capture(struct vm_realm *realm, uint32_t limit, vm_value skip, unsigned how, struct vm_stack_trace **trace);
 
 /* Realms (realm.c). */
 int vm_realm_create(struct vm_heap *heap, struct vm_realm **realm);
@@ -1284,7 +1330,7 @@ int vm_throw_error(struct vm_realm *realm, int kind, const char *message);
 int vm_error_create(struct vm_realm *realm, int kind, const char *message, vm_value *error_value);
 int vm_stack_limit(struct vm_realm *realm, uint32_t *limit, int *kept);
 int vm_error_stack_define(struct vm_realm *realm, struct vm_object *error_object);
-int vm_error_capture(struct vm_realm *realm, struct vm_object *error_object);
+int vm_error_capture(struct vm_realm *realm, struct vm_object *error_object, vm_value skip);
 int vm_throw_type_error(struct vm_realm *realm, const char *message);
 int vm_throw_range_error(struct vm_realm *realm, const char *message);
 int vm_throw_reference_error(struct vm_realm *realm, const char *message);

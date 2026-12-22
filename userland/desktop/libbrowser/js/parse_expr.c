@@ -410,7 +410,7 @@ js_parse_identifier_reference(
 	/* It must be an identifier. */
 	token = &parser->lexer.token;
 	if (token->kind != JS_TOKEN_IDENTIFIER)
-		js_fail(parser, "an identifier is expected");
+		js_fail_unexpected(parser);
 
 	/* A reserved word is no identifier (strict code reserves more). */
 	reserved = js_token_is_reserved(token, parser->context.strict);
@@ -520,12 +520,12 @@ js_parse_property_name(
 		break;
 	case JS_TOKEN_STRING:
 		if (token->legacy_octal && parser->context.strict)
-			js_fail(parser, "octal escapes are not allowed in strict code");
+			js_fail(parser, "Octal escape sequences are not allowed in strict mode.");
 		key = js_node_new(parser, JS_NODE_STRING);
 		break;
 	case JS_TOKEN_NUMBER:
 		if (token->legacy_octal && parser->context.strict)
-			js_fail(parser, "octal literals are not allowed in strict code");
+			js_fail(parser, "Octal literals are not allowed in strict mode.");
 		key = js_node_new(parser, JS_NODE_NUMBER);
 		key->number = token->number;
 		break;
@@ -533,7 +533,7 @@ js_parse_property_name(
 		key = js_node_new(parser, JS_NODE_BIGINT);
 		break;
 	default:
-		js_fail(parser, "a property name is expected");
+		js_fail_unexpected(parser);
 		return NULL;
 	}
 
@@ -1187,7 +1187,7 @@ expr_new(
 		if (parser->lexer.token.keyword != JS_W_TARGET)
 			js_fail(parser, "new. must be followed by target");
 		if (!parser->context.new_target)
-			js_fail(parser, "new.target is only allowed in functions");
+			js_fail(parser, "new.target expression is not allowed here");
 		node->kind = JS_NODE_META_PROPERTY;
 		node->text = parser->lexer.token.text;
 		node->word = parser->lexer.token.word;
@@ -1290,12 +1290,21 @@ expr_tail(
 			continue;
 		}
 
-		/* A call. */
+		/*
+		 * A call, which stands (as V8's does) at a callee's name, the name
+		 * after a dot, or else at the parenthesis.
+		 */
 		if (allow_call && parser->lexer.token.punctuator == JS_P_LPAREN) {
 			next = js_node_new(parser, JS_NODE_CALL);
 			next->offset = node->offset;
-			next->line = node->line;
-			next->column = node->column;
+			if (node->kind == JS_NODE_IDENTIFIER) {
+				next->line = node->line;
+				next->column = node->column;
+			} else if (node->kind == JS_NODE_MEMBER && (node->flags & JS_FLAG_COMPUTED) == 0U && node->second != NULL &&
+			    node->second->line != 0) {
+				next->line = node->second->line;
+				next->column = node->second->column;
+			}
 			next->first = node;
 			next->second = expr_arguments(parser);
 			node = next;
@@ -1357,7 +1366,7 @@ expr_member_name(
 	} else if (token->kind == JS_TOKEN_PRIVATE_NAME) {
 		name = js_node_new(parser, JS_NODE_PRIVATE_NAME);
 	} else {
-		js_fail(parser, "a property name is expected after .");
+		js_fail_unexpected(parser);
 		return NULL;
 	}
 
@@ -1386,7 +1395,7 @@ expr_super(
 	/* A call, in a derived class's constructor. */
 	if (parser->lexer.token.punctuator == JS_P_LPAREN) {
 		if (!parser->context.super_call)
-			js_fail(parser, "super() is only allowed in a derived class's constructor");
+			js_fail(parser, "'super' keyword unexpected here");
 		return node;
 	}
 
@@ -1524,7 +1533,7 @@ expr_primary(
 		return node;
 	case JS_TOKEN_NUMBER:
 		if (token->legacy_octal && parser->context.strict)
-			js_fail(parser, "octal literals are not allowed in strict code");
+			js_fail(parser, "Octal literals are not allowed in strict mode.");
 		node = expr_literal(parser, JS_NODE_NUMBER);
 		return node;
 	case JS_TOKEN_BIGINT:
@@ -1532,7 +1541,7 @@ expr_primary(
 		return node;
 	case JS_TOKEN_STRING:
 		if (token->legacy_octal && parser->context.strict)
-			js_fail(parser, "octal escapes are not allowed in strict code");
+			js_fail(parser, "Octal escape sequences are not allowed in strict mode.");
 		node = expr_literal(parser, JS_NODE_STRING);
 		return node;
 	case JS_TOKEN_TEMPLATE:
@@ -1551,7 +1560,7 @@ expr_primary(
 	case JS_TOKEN_PUNCTUATOR:
 		break;
 	default:
-		js_fail(parser, "unexpected token");
+		js_fail_unexpected(parser);
 		return NULL;
 	}
 
@@ -1571,7 +1580,7 @@ expr_primary(
 	}
 
 	/* Anything else cannot start an expression. */
-	js_fail(parser, "unexpected token");
+	js_fail_unexpected(parser);
 	return NULL;
 }
 

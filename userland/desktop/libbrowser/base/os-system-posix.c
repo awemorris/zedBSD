@@ -405,6 +405,35 @@ wb_os_physical_memory(
 }
 
 /*
+ * Reports the processors the system has online.
+ */
+int
+wb_os_processor_count(
+	unsigned *count)
+{
+	/* Refuses a call that names no place for the answer. */
+	if (count == NULL)
+		return EINVAL;
+	*count = 0;
+
+#if defined(_SC_NPROCESSORS_ONLN)
+	{
+		long online;
+
+		/* The number, when the system tells it. */
+		online = sysconf(_SC_NPROCESSORS_ONLN);
+		if (online > 0) {
+			*count = online > 65535L ? 65535U : (unsigned)online;
+			return 0;
+		}
+	}
+#endif
+
+	/* Reports that the system cannot tell. */
+	return ENOTSUP;
+}
+
+/*
  * Reports the bytes the C library's allocator has handed out and not taken back.
  */
 int

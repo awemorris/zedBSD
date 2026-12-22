@@ -1283,7 +1283,7 @@ vm_error_create(
 	}
 
 	/* The call stack it was made in, which its stack property tells when read. */
-	status = vm_error_capture(realm, error_object);
+	status = vm_error_capture(realm, error_object, VM_VALUE_UNDEFINED);
 	if (status != 0)
 		return status;
 
@@ -1394,12 +1394,17 @@ vm_error_stack_define(
 /*
  * Keeps the call stack of the realm in an Error object (its stack
  * accessor tells it when it is read), as many frames as the limit says.
- * A realm without Error keeps none.  Returns 0 or ENOMEM.
+ * When skip is a function (the constructor new ran, for an error made by
+ * a constructor), the frames up to and including its innermost one are left
+ * out, as V8 leaves out the constructors that made the error; all are kept
+ * when it is not on the stack.  A realm without Error keeps none.  Returns
+ * 0 or ENOMEM.
  */
 int
 vm_error_capture(
 	struct vm_realm *realm,
-	struct vm_object *error_object)
+	struct vm_object *error_object,
+	vm_value skip)
 {
 	struct vm_stack_trace *trace;
 	uint32_t limit;
@@ -1418,7 +1423,7 @@ vm_error_capture(
 	/* A limit that is no number leaves the error without a call stack, and its stack undefined. */
 	if (!kept)
 		return 0;
-	status = vm_stack_capture(realm, limit, VM_VALUE_UNDEFINED, &trace);
+	status = vm_stack_capture(realm, limit, skip, VM_STACK_SKIP_SOFT, &trace);
 	if (status != 0)
 		return status;
 	error_object->internal = vm_value_cell(trace);

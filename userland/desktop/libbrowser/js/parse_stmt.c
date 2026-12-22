@@ -290,7 +290,7 @@ js_parse_class(
 		node->word = name->word;
 		node->text_length = name->text_length;
 	} else if (declaration && declaration != 2) {
-		js_fail(parser, "a class declaration needs a name");
+		js_fail_unexpected(parser);
 	}
 
 	/* The heritage. */
@@ -481,7 +481,7 @@ stmt_variables(
 		/* let and const cannot bind the name let. */
 		if (kind != JS_P_VAR && declarator->first->kind == JS_NODE_IDENTIFIER &&
 		    declarator->first->word == JS_W_LET)
-			js_fail_at(parser, declarator->line, declarator->column, "let cannot be a lexically bound name");
+			js_fail_at(parser, declarator->line, declarator->column, "let is disallowed as a lexically bound name");
 
 		/* The initializer, required for const and patterns outside a for-in or for-of head. */
 		initialized = js_eat(parser, JS_P_ASSIGN);
@@ -811,7 +811,7 @@ stmt_return(
 
 	/* Only a function returns. */
 	if (!parser->context.in_function)
-		js_fail(parser, "return outside a function");
+		js_fail(parser, "Illegal return statement");
 	node = js_node_new(parser, JS_NODE_RETURN);
 	js_next(parser);
 
@@ -835,7 +835,7 @@ stmt_with(
 
 	/* Not in strict code. */
 	if (parser->context.strict)
-		js_fail(parser, "with is not allowed in strict code");
+		js_fail(parser, "Strict mode code may not include a with statement");
 
 	/* The object and the body. */
 	node = js_node_new(parser, JS_NODE_WITH);
