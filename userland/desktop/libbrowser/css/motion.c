@@ -1684,8 +1684,9 @@ css_motions_animation_elapsed(
 
 /*
  * Tells the table what an element's animation (the index of its name) does to the style the cascade is computing (after
- * css_motions_animation_progress): the channels (a bit for each of transform, translate, scale and opacity) it gives a value now, and whether
- * the values its keyframes give change over its time (the page then asks for frames until it ends or is paused).
+ * css_motions_animation_progress): the channels (a bit for each of transform, translate, scale, opacity and the lengths, the bit of a
+ * channel css_motion_channel names) it gives a value now, and whether the values its keyframes give change over its time (the page then
+ * asks for frames until it ends or is paused).
  */
 void
 css_motions_animation_apply(
