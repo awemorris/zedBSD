@@ -384,7 +384,7 @@ static int computed_pixels(double value, struct wb_units *out);
 static int computed_number(double value, struct wb_units *out);
 static int computed_color(uint32_t color, struct wb_units *out);
 static int computed_keyed_color(uint32_t color, int current, struct wb_units *out);
-static int computed_paint(int kind, uint32_t color, uint32_t current, struct wb_units *out);
+static int computed_paint(const struct vm_string *url, int fallback, int kind, uint32_t color, uint32_t current, struct wb_units *out);
 static int computed_ascii(const char *ascii, struct wb_units *out);
 static int computed_animation_list(const struct css_style *style, int property, struct wb_units *out);
 static int computed_decoration_append(struct wb_units *out, const struct wb_units *part);
@@ -4039,10 +4039,10 @@ computed_write_keyword(
 		error = computed_touch_action(style, out);
 		break;
 	case COMPUTED_FILL:
-		error = computed_paint(style->fill_kind, style->fill_color, style->color, out);
+		error = computed_paint(style->fill_url, style->fill_url_fallback, style->fill_kind, style->fill_color, style->color, out);
 		break;
 	case COMPUTED_STROKE:
-		error = computed_paint(style->stroke_kind, style->stroke_color, style->color, out);
+		error = computed_paint(style->stroke_url, style->stroke_url_fallback, style->stroke_kind, style->stroke_color, style->color, out);
 		break;
 	case COMPUTED_TEXT_STROKE_WIDTH:
 		error = computed_pixels(style->text_stroke_width, out);
@@ -6320,14 +6320,29 @@ computed_name(
 	return error;
 }
 
-/* Writes a fill or stroke: none, its color, or the element's own color for currentcolor. */
+/*
+ * Writes a fill or stroke: none, its color, or the element's own color for currentcolor; a reference comes first, as
+ * url("..."), followed by its fallback only when one was written.
+ */
 static int
 computed_paint(
+	const struct vm_string *url,
+	int fallback,
 	int kind,
 	uint32_t color,
 	uint32_t current,
 	struct wb_units *out)
 {
+	int error;
+
+	if (url != NULL) {
+		error = computed_write_url(url, out);
+		if (error != 0 || !fallback)
+			return error;
+		error = computed_ascii(" ", out);
+		if (error != 0)
+			return error;
+	}
 	if (kind == CSS_PAINT_NONE)
 		return computed_ascii("none", out);
 	if (kind == CSS_PAINT_CURRENT)

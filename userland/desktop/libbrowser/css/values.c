@@ -3477,14 +3477,17 @@ values_single(
 			if (error != 0)
 				return error;
 
-			/* The fallback: nothing or none (nothing is painted), or a color. */
+			/* The fallback: nothing or none (nothing is painted), or a color; the number is 1 when one is written. */
 			first = used;
 			while (first < count && tokens[first].type == CSS_TOKEN_WHITESPACE)
 				first++;
 			while (count > first && tokens[count - 1U].type == CSS_TOKEN_WHITESPACE)
 				count--;
 			value->keyword = CSS_PAINT_NONE;
-			if (first == count || (count - first == 1U && css_ident_equal(&tokens[first], "none")))
+			if (first == count)
+				return 0;
+			value->number = 1.0f;
+			if (count - first == 1U && css_ident_equal(&tokens[first], "none"))
 				return 0;
 			error = css_parse_color(&tokens[first], count - first, &value->color);
 			if (error != 0)

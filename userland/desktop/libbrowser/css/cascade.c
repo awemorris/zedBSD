@@ -3570,6 +3570,8 @@ css_style_svg_paint_take(
 	style->fill_url = from->fill_url;
 	style->stroke_url = from->stroke_url;
 	style->svg_target = from->svg_target;
+	style->fill_url_fallback = from->fill_url_fallback;
+	style->stroke_url_fallback = from->stroke_url_fallback;
 }
 
 /*
@@ -4322,6 +4324,8 @@ cascade_compute(
 		style->stroke_kind = parent->stroke_kind;
 		style->fill_url = parent->fill_url;
 		style->stroke_url = parent->stroke_url;
+		style->fill_url_fallback = parent->fill_url_fallback;
+		style->stroke_url_fallback = parent->stroke_url_fallback;
 		style->fill_opacity = parent->fill_opacity;
 		style->stroke_opacity = parent->stroke_opacity;
 		style->stroke_width = parent->stroke_width;
@@ -14359,6 +14363,7 @@ cascade_apply(
 		/* A reference keeps its fallback as the color and kind. */
 		if (value->kind == CSS_VALUE_URL) {
 			style->fill_url = value->url;
+			style->fill_url_fallback = value->number != 0.0f;
 			style->fill_kind = value->keyword;
 			style->fill_color = value->keyword == CSS_PAINT_NONE ? 0U : value->color;
 		}
@@ -14370,6 +14375,7 @@ cascade_apply(
 		style->stroke_url = NULL;
 		if (value->kind == CSS_VALUE_URL) {
 			style->stroke_url = value->url;
+			style->stroke_url_fallback = value->number != 0.0f;
 			style->stroke_kind = value->keyword;
 			style->stroke_color = value->keyword == CSS_PAINT_NONE ? 0U : value->color;
 		}
@@ -15254,11 +15260,13 @@ cascade_inherit(
 		style->fill_color = parent->fill_color;
 		style->fill_kind = parent->fill_kind;
 		style->fill_url = parent->fill_url;
+		style->fill_url_fallback = parent->fill_url_fallback;
 		break;
 	case CSS_PROP_STROKE:
 		style->stroke_color = parent->stroke_color;
 		style->stroke_kind = parent->stroke_kind;
 		style->stroke_url = parent->stroke_url;
+		style->stroke_url_fallback = parent->stroke_url_fallback;
 		break;
 	case CSS_PROP_FILL_OPACITY:
 		style->fill_opacity = parent->fill_opacity;
