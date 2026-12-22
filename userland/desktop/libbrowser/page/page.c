@@ -2930,11 +2930,9 @@ page_transition_read(
 	delay_count = page_transition_split(style->transition_delay, delays);
 	behavior_count = page_transition_split(style->transition_behavior, behaviors);
 	count = style->transition_property == NULL ? 1U : property_count;
-	if (duration_count == 0U)
-		count = 0U;
 	plan->script_mask = 0;
 	for (index = 0; index < count; index++) {
-		duration = page_transition_time(durations[index % duration_count], 0.0);
+		duration = duration_count == 0U ? 0.0 : page_transition_time(durations[index % duration_count], 0.0);
 		delay = delay_count == 0U ? 0.0 : page_transition_time(delays[index % delay_count], 0.0);
 
 		/* The properties the prelude moves: the last item that names one decides (one of no time takes it out). */
@@ -2948,7 +2946,7 @@ page_transition_read(
 			plan->script_mask |= 1 << script;
 			plan->script_span[script] = (delay + duration) / 1000.0;
 		}
-		if (duration < 0.0 || duration + delay <= 0.0)
+		if (duration_count == 0U || duration < 0.0 || duration + delay <= 0.0)
 			continue;
 		first = build.count;
 		page_transition_expand(&build, style->transition_property == NULL ? "all" : properties[index], delay, duration);
@@ -3147,11 +3145,50 @@ page_transition_report(
 	return 0;
 }
 
+/* Whether a property the prelude moves (its number in page_script_names) has the same value in two styles for sure (fields or shared lists the same). */
+static int
+page_script_same(
+	const struct css_style *before,
+	const struct css_style *after,
+	int index)
+{
+	switch (index) {
+	case 0:
+		return before->flex_grow == after->flex_grow;
+	case 1:
+		return before->flex_shrink == after->flex_shrink;
+	case 2:
+		return before->order == after->order;
+	case 3:
+		return before->flex_basis.value == after->flex_basis.value && before->flex_basis.unit == after->flex_basis.unit &&
+		    before->flex_basis.offset == after->flex_basis.offset && before->zoom_eff == after->zoom_eff;
+	case 4:
+		return before->backdrop_filters == after->backdrop_filters && before->backdrop_filter_count == after->backdrop_filter_count;
+	case 5:
+		return before->background_color == after->background_color;
+	case 6:
+		return before->color == after->color;
+	case 7:
+		return before->anchor_names == after->anchor_names;
+	case 8:
+		return before->position_anchor == after->position_anchor && before->position_anchor_kind == after->position_anchor_kind;
+	case 9:
+		return before->position_area == after->position_area;
+	case 10:
+		return before->position_try == after->position_try;
+	case 11:
+		return before->position_try_order == after->position_try_order;
+	default:
+		return 0;
+	}
+}
+
 /*
  * The style of an element changes: the properties the prelude moves that have a transition in the new style and a different value from
  * the old one are noted in the page's motions with the old value, so that the prelude starts their transitions from it at the time of
- * the change (as the style engine does its own), whenever the script reads them.  Not for an element that has no box before or after
- * (display: none), nor for a color an animation of the engine may give values (its frames are no change).  Runs no script.
+ * the change (as the style engine does its own), whenever the script reads them.  The properties the new style has no transition for
+ * end the transitions that run.  Not for an element that has no box before or after (display: none), nor for a color an animation of
+ * the engine may give values (its frames are no change).  Runs no script.
  */
 static void
 page_script_changes(
@@ -3169,15 +3206,22 @@ page_script_changes(
 	int property;
 	int index;
 
-	if (page->motions == NULL || before->display == CSS_DISPLAY_NONE || after->display == CSS_DISPLAY_NONE)
+	if (page->motions == NULL)
+		return;
+	if (after->transition_duration == NULL && after->transition_delay == NULL && before->transition_duration == NULL && before->transition_delay == NULL)
 		return;
 	cache = page_transition_cache_of(page);
-	if (cache == NULL || page_transition_plan(cache, after, &plan) != 0 || plan->script_mask == 0)
+	if (cache == NULL || page_transition_plan(cache, after, &plan) != 0)
+		return;
+	css_motions_script_cancel(page->motions, element, ~plan->script_mask & ((1 << CSS_MOTION_SCRIPTS) - 1));
+	if (plan->script_mask == 0 || before->display == CSS_DISPLAY_NONE || after->display == CSS_DISPLAY_NONE)
 		return;
 	animated = before->animation_name != NULL || before->animation_more != NULL || after->animation_name != NULL || after->animation_more != NULL;
 	for (index = 0; index < CSS_MOTION_SCRIPTS; index++) {
 		property = cache->script_properties[index];
 		if ((plan->script_mask & (1 << index)) == 0 || property < 0 || (animated && (PAGE_SCRIPT_COLORS & (1 << index)) != 0))
+			continue;
+		if (page_script_same(before, after, index))
 			continue;
 		if (!bind_computed_key(before, property, &from) || !bind_computed_key(after, property, &to) || from == to)
 			continue;
@@ -3215,9 +3259,9 @@ page_style_restyling(
 	int added;
 
 	page = context;
+	page_script_changes(page, element, before, after);
 	if (after->transition_duration == NULL)
 		return;
-	page_script_changes(page, element, before, after);
 	if (page->window == NULL || !bind_transition_enabled(page->window))
 		return;
 	pass = page->window->transition_pass;

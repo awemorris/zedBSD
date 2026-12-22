@@ -5048,6 +5048,7 @@ prelude_transition_change(
 	struct vm_string *string;
 	struct vm_object *out;
 	const uint16_t *from;
+	uint16_t *copy;
 	size_t length;
 	char name[64];
 	double elapsed;
@@ -5085,11 +5086,18 @@ prelude_transition_change(
 		*result = VM_VALUE_NULL;
 		return 0;
 	}
+	/* The value is the style's (borrowed): it is copied before the calls that allocate. */
+	copy = malloc((length != 0U ? length : 1U) * sizeof(*copy));
+	if (copy == NULL)
+		return ENOMEM;
+	if (length != 0U)
+		memcpy(copy, from, length * sizeof(*copy));
 	status = vm_object_define(realm->heap, out, vm_value_int32(0), vm_value_number((double)serial), VM_PROPERTY_DEFAULT);
 	if (status == 0)
 		status = vm_object_define(realm->heap, out, vm_value_int32(1), vm_value_number(elapsed), VM_PROPERTY_DEFAULT);
 	if (status == 0)
-		status = bind_units(realm, from, length, result);
+		status = bind_units(realm, copy, length, result);
+	free(copy);
 	return status;
 }
 

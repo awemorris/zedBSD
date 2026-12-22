@@ -1235,12 +1235,14 @@
       elapsed = changeOut[1];
       now = nowSeconds();
       if (tr && tr.serial === serial) {
-        if (tr.to !== base) { delete st.trans[prop]; return base; }
+        // A change that gives no transition (or one the value left) is marked as used up, so that the next read does not start it.
+        if (tr.spent) return base;
+        if (tr.to !== base) { st.trans[prop] = { serial: serial, spent: true }; return base; }
         tr.start = now - elapsed;
         current = transitionAt(tr, el, prop, now);
         return current === null ? base : current;
       }
-      delete st.trans[prop];
+      st.trans[prop] = { serial: serial, spent: true };
       item = transitionItem(prop, cs);
       if (item === null) return base;
       if (tr && tr.to === from) {
@@ -1312,7 +1314,8 @@
       } else {
         base = cs.getPropertyValue(prop);
       }
-      value = transitionValue(el, prop, base, st, cs);
+      // The engine gives the colors of an animation it runs (not noted as changes), so those are found by reading.
+      value = named && ENGINE_ANIMATED[prop] === 1 ? transitionValueOwn(el, prop, base, st, cs) : transitionValue(el, prop, base, st, cs);
       // An !important declaration of the property comes after the animations in the cascade: they leave it (their clocks still run).
       held = (named || SET_SIZE(all) !== 0) && native.animationHeld(cs, prop);
       v = shown !== null ? (shown !== base ? shown : null) : cssAnimationValue(el, prop, value, st, cs);

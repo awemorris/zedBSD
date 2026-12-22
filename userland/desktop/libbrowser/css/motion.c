@@ -1769,6 +1769,29 @@ css_motions_script_change(
 	return 0;
 }
 
+/* Ends the changes the table keeps of the properties of a mask (a bit each) of an element: their transitions are cancelled (the properties left its transition list). */
+void
+css_motions_script_cancel(
+	struct css_motions *motions,
+	const struct dom_element *element,
+	int mask)
+{
+	struct motion_record *record;
+	int index;
+
+	if (motions == NULL || mask == 0)
+		return;
+	record = motion_find(motions, element);
+	if (record == NULL)
+		return;
+	for (index = 0; index < CSS_MOTION_SCRIPTS; index++) {
+		if ((mask & (1 << index)) != 0) {
+			record->script[index].serial = 0U;
+			record->script[index].pending = 0;
+		}
+	}
+}
+
 /* Gives the last change the table keeps of a property the script moves of an element (css_motions_script_change); 0 when it keeps none. */
 int
 css_motions_script_find(
