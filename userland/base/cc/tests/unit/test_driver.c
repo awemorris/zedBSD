@@ -1140,6 +1140,15 @@ test_sysroot_required(void)
 	expect_usage_error(CCD_UTILITY_CC, "--target arm64 -c a.c", "--sysroot is required");
 	expect_usage_error(CCD_UTILITY_CC, "--target riscv64 -c a.c", "--sysroot is required");
 
+	/* A command that reads none of the target's files needs no sysroot; one that reads any does. */
+	expect_accepted(CCD_UTILITY_CC, "--target arm64 -nostdinc -c a.c");
+	expect_accepted(CCD_UTILITY_CC, "--target riscv64 -nostdinc -S a.c");
+	expect_accepted(CCD_UTILITY_CC, "--target x86_64 -nostdinc -nostdlib a.c -o a");
+	expect_usage_error(CCD_UTILITY_CC, "--target x86_64 -nostdinc -nostartfiles a.c -o a", "--sysroot is required");
+	expect_usage_error(CCD_UTILITY_CC, "--target x86_64 -nostdinc -nodefaultlibs a.c -o a", "--sysroot is required");
+	expect_usage_error(CCD_UTILITY_CC, "--target x86_64 -nostdinc -nostdlib a.c -lc -o a", "--sysroot is required");
+	expect_usage_error(CCD_UTILITY_CC, "--target x86_64 -nostdlib a.c -o a", "--sysroot is required");
+
 	/* With it the command is accepted and the sysroot is kept as given. */
 	session_start(&session, CCD_UTILITY_CC);
 	status = session_parse(&session, "--sysroot=/s -c a.c");
@@ -2069,7 +2078,11 @@ test_machine_i386(void)
 		{ "--sysroot=/s --target i386 -mno-sse -mno-mmx -mno-3dnow -mno-avx a.c", 0 },
 		{ "--sysroot=/s --target i386 -m32 -march=i386 -msoft-float -mno-red-zone a.c", ZC_FEAT_SOFT_FLOAT },
 		{ "--sysroot=/s --target i386 -m32 -march=i486 -mno-red-zone a.c", ZC_FEAT_X86_486 },
-		{ "--sysroot=/s --target i386 -mno-outline-atomics -mno-relax a.c", 0 }
+		{ "--sysroot=/s --target i386 -mno-outline-atomics -mno-relax a.c", 0 },
+
+		/* Code that keeps out of the floating-point registers. */
+		{ "--sysroot=/s --target i386 -mgeneral-regs-only a.c", ZC_FEAT_GENERAL_REGS_ONLY },
+		{ "--sysroot=/s --target i386 -march=i486 -mgeneral-regs-only a.c", ZC_FEAT_X86_486 | ZC_FEAT_GENERAL_REGS_ONLY }
 	};
 	size_t index;
 
@@ -2106,9 +2119,39 @@ test_machine_i386(void)
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -m64 a.c");
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -m64 -mno-outline-atomics a.c");
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mno-relax a.c");
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mtls-dialect=trad a.c");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mtls-dialect=desc a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mtls-dialect=trad a.c", "unknown option");
 	expect_features("--sysroot=/s --target x86_64 -mtune=generic a.c", &zc_target_x86_64, 0);
 	expect_features("--sysroot=/s --target arm64 a.c", &zc_target_arm64, 0);
 	expect_features("--sysroot=/s --target riscv64 a.c", &zc_target_riscv64, 0);
+
+	/* -mgeneral-regs-only: x86_64 and arm64 take it; riscv64 has no such option. */
+	expect_features("--sysroot=/s --target x86_64 -mgeneral-regs-only a.c", &zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_features("--sysroot=/s --target arm64 -mgeneral-regs-only a.c", &zc_target_arm64, ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mgeneral-regs-only a.c", "not supported");
+
+	/* x86_64: -mno-sse and -mno-sse2 keep out of the vector registers; the other units that are turned off change nothing. */
+	expect_features("--sysroot=/s --target x86_64 -mno-sse a.c", &zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_features("--sysroot=/s --target x86_64 -mno-sse2 a.c", &zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_features("--sysroot=/s --target x86_64 -mno-mmx -mno-3dnow -mno-avx -mno-sse4.2 a.c", &zc_target_x86_64, 0);
+	expect_features("--sysroot=/s --target x86_64 -mno-sse3 -mno-ssse3 -mno-sse4.1 -mno-avx2 -mno-avx512f a.c", &zc_target_x86_64, 0);
+	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mno-sse -mno-mmx -mno-3dnow -mno-avx -mno-sse4.2 a.c");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mno-sse a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mno-mmx a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mno-sse a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mno-80387 a.c", "unknown option");
+
+	/* -mlong-double-64 and -mlong-double-80: x86_64 only, and the later word wins. */
+	expect_features("--sysroot=/s --target x86_64 -mlong-double-64 a.c", &zc_target_x86_64, ZC_FEAT_LONG_DOUBLE_64);
+	expect_features("--sysroot=/s --target x86_64 -mlong-double-80 a.c", &zc_target_x86_64, 0);
+	expect_features("--sysroot=/s --target x86_64 -mlong-double-64 -mlong-double-80 a.c", &zc_target_x86_64, 0);
+	expect_features("--sysroot=/s --target x86_64 -mlong-double-80 -mlong-double-64 a.c", &zc_target_x86_64, ZC_FEAT_LONG_DOUBLE_64);
+	expect_features("--sysroot=/s --target x86_64 -mlong-double-64 -mgeneral-regs-only a.c", &zc_target_x86_64, ZC_FEAT_LONG_DOUBLE_64 | ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mlong-double-128 a.c", "binary64 or the x87");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mlong-double-64 a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mlong-double-64 a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mlong-double-128 a.c", "unknown option");
 }
 
 /* Checks the ppc32 options: any 32-bit PowerPC CPU name, and the refusals of what the code does not use. */
@@ -2415,6 +2458,40 @@ test_machine_features(void)
 			found++;
 	}
 	CHECK_U64(found, 3);
+	pp_options_free(&pp_options);
+
+	/* x86_64 without the vector registers has no SSE: the two macros are removed, and only then. */
+	pp_options_init(&pp_options, &zc_target_x86_64);
+	base = pp_options.predefines.count;
+	ccd_add_feature_macros(&pp_options, &zc_target_x86_64, 0);
+	CHECK_U64(pp_options.predefines.count, base);
+	ccd_add_feature_macros(&pp_options, &zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY);
+	CHECK_U64(pp_options.predefines.count, base + 2);
+	found = 0;
+	for (index = base; index < pp_options.predefines.count; index++) {
+		define = zc_vec_at(&pp_options.predefines, index);
+		CHECK_I64(define->undefine, 1);
+		different = strcmp(define->text, "__SSE__");
+		if (different == 0)
+			found++;
+		different = strcmp(define->text, "__SSE2__");
+		if (different == 0)
+			found += 10;
+	}
+	CHECK_U64(found, 11);
+	pp_options_free(&pp_options);
+
+	/* arm64 without the floating-point registers has no floating point: __ARM_FP is removed, and only then. */
+	pp_options_init(&pp_options, &zc_target_arm64);
+	base = pp_options.predefines.count;
+	ccd_add_feature_macros(&pp_options, &zc_target_arm64, 0);
+	CHECK_U64(pp_options.predefines.count, base);
+	ccd_add_feature_macros(&pp_options, &zc_target_arm64, ZC_FEAT_GENERAL_REGS_ONLY);
+	CHECK_U64(pp_options.predefines.count, base + 1);
+	define = zc_vec_at(&pp_options.predefines, base);
+	CHECK_I64(define->undefine, 1);
+	different = strcmp(define->text, "__ARM_FP");
+	CHECK_I64(different, 0);
 	pp_options_free(&pp_options);
 
 	/* m68k: the default is the 68030 with the 68881; a 68040 has the 68040's only; soft float drops the 68881. */

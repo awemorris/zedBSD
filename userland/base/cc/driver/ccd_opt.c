@@ -302,7 +302,7 @@ static void parse_default_flags(struct ccd_options *options, struct parse_state 
 static int machine_word_applies(const struct parse_state *state, const struct machine_word *word, const struct zc_target *target);
 static void apply_machine_words(struct ccd_options *options, const struct parse_state *state, struct zc_diag *diag);
 static int apply_machine_word(const struct zc_target *target, const char *word, unsigned *features, struct zc_diag *diag);
-static int apply_lp64_word(const struct zc_target *target, const char *word, struct zc_diag *diag);
+static int apply_lp64_word(const struct zc_target *target, const char *word, unsigned *features, struct zc_diag *diag);
 static int apply_i386_word(const char *word, unsigned *features, struct zc_diag *diag);
 static int apply_ppc32_word(const char *word, struct zc_diag *diag);
 static int apply_ppc64_word(const char *word, struct zc_diag *diag);
@@ -318,6 +318,7 @@ static void check_riscv64_march(const char *value, struct zc_diag *diag);
 static void check_riscv64_mcpu(const char *value, struct zc_diag *diag);
 static const char *skip_isa_version(const char *text);
 static int read_source_epoch(struct ccd_options *options);
+static int uses_target_files(const struct ccd_options *options);
 static int has_prefix(const char *word, const char *prefix);
 
 static int option_argument(int argc, char **argv, int *index, const char *option, const char **value, struct zc_diag *diag);
@@ -528,8 +529,8 @@ ccd_finish_options(
 			zc_error(diag, NULL, "a dynamic link needs position independent code: do not give -fno-pic or -fno-pie, or link with -static");
 	}
 
-	/* A program built for zedBSD finds the headers in the running system; a cross compiler must be told where the target's files are. */
-	if (options->sysroot == NULL) {
+	/* A program built for zedBSD finds the headers in the running system; a cross compiler must be told where the target's files are when it uses them. */
+	if (options->sysroot == NULL && uses_target_files(options) != 0) {
 #if defined(__ZEDBSD__)
 		/* The running system's files are the target's only when the target is the CPU it runs on. */
 		if (options->target == zc_target_default())
@@ -903,6 +904,39 @@ apply_preprocessor_list(
 	/* The words are in the arena; the list is not needed. */
 	zc_vec_free(&words);
 	return result;
+}
+
+/*
+ * Tells whether the command reads the target's own files under the sysroot:
+ * the headers unless -nostdinc, and at a link the start files, the default
+ * libraries and the directories -l searches; 1 or 0.
+ */
+static int
+uses_target_files(
+	const struct ccd_options *options)
+{
+	const struct ccd_operand *operand;
+	size_t index;
+
+	/* The headers. */
+	if (options->no_standard_includes == 0)
+		return 1;
+
+	/* Nothing else before the link. */
+	if (options->mode != CCD_MODE_LINK)
+		return 0;
+
+	/* The start files, the default libraries and the libraries named by -l. */
+	if (options->no_start_files == 0 || options->no_default_libraries == 0)
+		return 1;
+	for (index = 0; index < options->operands.count; index++) {
+		operand = zc_vec_at(&options->operands, index);
+		if (operand->kind == CCD_OPERAND_LIBRARY)
+			return 1;
+	}
+
+	/* The command names every file it reads. */
+	return 0;
 }
 
 /* Tells whether word is a -f or -W option that the driver takes and does nothing for: 1 or 0. */
@@ -1644,7 +1678,7 @@ apply_machine_word(
 	}
 
 	/* x86_64, arm64 and riscv64. */
-	status = apply_lp64_word(target, word, diag);
+	status = apply_lp64_word(target, word, features, diag);
 	return status;
 }
 
@@ -1653,10 +1687,33 @@ static int
 apply_lp64_word(
 	const struct zc_target *target,
 	const char *word,
+	unsigned *features,
 	struct zc_diag *diag)
 {
+	static const char *const x86_64_no_vector[] = {
+		"-mno-sse", "-mno-sse2"
+	};
+	static const char *const x86_64_unused_off[] = {
+		"-mno-mmx", "-mno-3dnow", "-mno-sse3", "-mno-ssse3", "-mno-sse4", "-mno-avx"
+	};
+	size_t index;
+	int found;
 	int matched;
 	int different;
+
+	/* x86_64 code without SSE or SSE2 keeps out of the vector registers, as -mgeneral-regs-only does. */
+	found = name_in_list(word, x86_64_no_vector, ZC_COUNTOF(x86_64_no_vector));
+	if (found != 0 && target->arch == ZC_ARCH_X86_64) {
+		*features |= ZC_FEAT_GENERAL_REGS_ONLY;
+		return 0;
+	}
+
+	/* Turning off x86_64 units that the code never uses changes nothing (-mno-sse4 covers -mno-sse4.1 and -mno-sse4.2, -mno-avx every AVX word). */
+	for (index = 0; index < ZC_COUNTOF(x86_64_unused_off) && target->arch == ZC_ARCH_X86_64; index++) {
+		matched = has_prefix(word, x86_64_unused_off[index]);
+		if (matched != 0)
+			return 0;
+	}
 
 	/* The CPU selection of these targets is checked by check_cpu_options; -mtune= takes any value. */
 	matched = has_prefix(word, "-march=");
@@ -1683,6 +1740,39 @@ apply_lp64_word(
 			zc_error(diag, NULL, "`%s' is not supported: the target is 64 bit with hardware floating point", word);
 		return -1;
 	}
+
+	/* Code that keeps out of the floating-point and vector registers (x86_64 and arm64). */
+	different = strcmp(word, "-mgeneral-regs-only");
+	if (different == 0) {
+		if (target->arch == ZC_ARCH_RISCV64) {
+			zc_error(diag, NULL, "`%s' is not supported for riscv64", word);
+			return -1;
+		}
+		*features |= ZC_FEAT_GENERAL_REGS_ONLY;
+		return 0;
+	}
+
+	/* The x86_64 long double is the x87 80-bit format, or binary64 as double is; the later word wins. */
+	different = strcmp(word, "-mlong-double-64");
+	if (different == 0 && target->arch == ZC_ARCH_X86_64) {
+		*features |= ZC_FEAT_LONG_DOUBLE_64;
+		return 0;
+	}
+	different = strcmp(word, "-mlong-double-80");
+	if (different == 0 && target->arch == ZC_ARCH_X86_64) {
+		*features &= ~ZC_FEAT_LONG_DOUBLE_64;
+		return 0;
+	}
+	different = strcmp(word, "-mlong-double-128");
+	if (different == 0 && target->arch == ZC_ARCH_X86_64) {
+		zc_error(diag, NULL, "`%s' is not supported: long double is binary64 or the x87 80-bit format", word);
+		return -1;
+	}
+
+	/* riscv64 code reaches thread-local storage only by the traditional sequences, which is what -mtls-dialect=trad asks for. */
+	different = strcmp(word, "-mtls-dialect=trad");
+	if (different == 0 && target->arch == ZC_ARCH_RISCV64)
+		return 0;
 
 	/* The 64-bit targets have hardware floating point only. */
 	different = strcmp(word, "-msoft-float");
@@ -1771,6 +1861,13 @@ apply_i386_word(
 	different = strcmp(word, "-m80387");
 	if (different == 0) {
 		*features &= ~ZC_FEAT_SOFT_FLOAT;
+		return 0;
+	}
+
+	/* Code that keeps out of the floating-point registers. */
+	different = strcmp(word, "-mgeneral-regs-only");
+	if (different == 0) {
+		*features |= ZC_FEAT_GENERAL_REGS_ONLY;
 		return 0;
 	}
 

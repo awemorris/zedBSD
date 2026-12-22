@@ -222,7 +222,7 @@ $(LIBC_OUT_DIR)/crt1.o: $(CRT1_SRC)
 #
 $(LIBC_OBJ_DIR)/dynamic/src/rtld/entry.o: src/rtld/entry-i386.S
 	@mkdir -p $(dir $@)
-	$(CC) -m32 -c $< -o $@
+	$(CC) --target=i386-unknown-zedbsd -m32 -nostdinc -c $< -o $@
 
 $(LIBC_OBJ_DIR)/dynamic/src/rtld/rtld.o: src/rtld/rtld.c
 	@mkdir -p $(dir $@)

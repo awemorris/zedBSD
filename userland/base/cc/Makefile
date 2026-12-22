@@ -123,6 +123,7 @@ cc_SRCS := \
 	m68k/m68k_reloc.c \
 	as/as_dir.c \
 	as/as_lex.c \
+	as/as_macro.c \
 	as/as_parse.c \
 	as/as_sym.c \
 	ld/ld_archive.c \
@@ -251,6 +252,7 @@ c89_SRCS := \
 	m68k/m68k_reloc.c \
 	as/as_dir.c \
 	as/as_lex.c \
+	as/as_macro.c \
 	as/as_parse.c \
 	as/as_sym.c \
 	ld/ld_archive.c \
@@ -379,6 +381,7 @@ c99_SRCS := \
 	m68k/m68k_reloc.c \
 	as/as_dir.c \
 	as/as_lex.c \
+	as/as_macro.c \
 	as/as_parse.c \
 	as/as_sym.c \
 	ld/ld_archive.c \
@@ -507,6 +510,7 @@ c17_SRCS := \
 	m68k/m68k_reloc.c \
 	as/as_dir.c \
 	as/as_lex.c \
+	as/as_macro.c \
 	as/as_parse.c \
 	as/as_sym.c \
 	ld/ld_archive.c \
@@ -635,6 +639,7 @@ c11_SRCS := \
 	m68k/m68k_reloc.c \
 	as/as_dir.c \
 	as/as_lex.c \
+	as/as_macro.c \
 	as/as_parse.c \
 	as/as_sym.c \
 	ld/ld_archive.c \
@@ -763,6 +768,7 @@ c23_SRCS := \
 	m68k/m68k_reloc.c \
 	as/as_dir.c \
 	as/as_lex.c \
+	as/as_macro.c \
 	as/as_parse.c \
 	as/as_sym.c \
 	ld/ld_archive.c \
@@ -816,6 +822,7 @@ as_SRCS := \
 	lib/zc_vec.c \
 	as/as_dir.c \
 	as/as_lex.c \
+	as/as_macro.c \
 	as/as_parse.c \
 	as/as_sym.c \
 	as/as_main.c \

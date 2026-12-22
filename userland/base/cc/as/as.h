@@ -69,6 +69,7 @@ struct as_fixup {
 /* The field holds the difference A - B itself (the PowerPC REL16 family); when the difference folds to a constant, the target gets it as a constant even though the fixup is PC-relative. */
 #define AS_FIXUP_DIFFERENCE	4U
 
+struct as_block;			/* a text block being recorded (as_macro.c) */
 struct as_ctx;				/* assembler state: object, current section, symbols, diag */
 struct as_lexer;			/* line tokenizer */
 
@@ -161,6 +162,12 @@ enum as_token_kind {
 /* Two-character punctuators, as values of as_token.punct beyond single characters. */
 #define AS_PUNCT_SHL	256	/* << */
 #define AS_PUNCT_SHR	257	/* >> */
+#define AS_PUNCT_EQ	258	/* == */
+#define AS_PUNCT_NE	259	/* != and <> */
+#define AS_PUNCT_LE	260	/* <= */
+#define AS_PUNCT_GE	261	/* >= */
+#define AS_PUNCT_LAND	262	/* && */
+#define AS_PUNCT_LOR	263	/* || */
 
 /*
  * One token of a statement.
@@ -276,6 +283,11 @@ uint32_t as_symbol_lookup(struct as_ctx *ctx, const char *name, size_t length);
 int as_symbol_define_here(struct as_ctx *ctx, uint32_t symbol);
 
 /*
+ * Gives the symbol the value of .set, .equ or =; -1 when it cannot be set.
+ */
+int as_symbol_assign(struct as_ctx *ctx, uint32_t symbol, const struct as_expr *expr);
+
+/*
  * Target state such as riscv64 rvc/relax.
  */
 void as_set_flag(struct as_ctx *ctx, unsigned flag, int value);
@@ -342,6 +354,8 @@ struct as_symbol {
 	int has_size_expr;
 	struct as_expr size_expr;	/* .size, evaluated at the end */
 	int equated;			/* .set / = to a non-constant expression */
+	int assigned;			/* the value came from .set, .equ or =, so another may replace it */
+	int used_before_set;		/* an expression used it before its first .set, .equ or = */
 	struct as_expr equ_expr;
 	uint32_t obj_index;		/* zc_obj symbol index once written, else 0 */
 	struct zc_loc defined_at;
@@ -436,7 +450,58 @@ struct as_ctx {
 	unsigned long errors_before;	/* the diagnostic's error count when this pass began */
 	int relax_error_seen;		/* 1 once an item was asked for after the first error of this pass */
 	size_t relax_error_cursor;	/* the number of items asked for before that error: the items from here on may be numbered wrongly in this pass */
+	struct zc_vec macros;		/* struct as_macro (as_macro.c); id = index + 1 */
+	struct zc_hash macro_index;	/* name -> id cast to void * */
+	struct as_block *block;		/* the .macro, .rept, .irp or .irpc being recorded, or NULL */
+	unsigned expansion_depth;	/* the expansions being run, nested */
+	unsigned long noted_errors;	/* the error count at the last "in the expansion of macro" note, so that an error is noted once */
+	unsigned long macro_count;	/* the macro expansions so far, for \@ */
+	int exit_macro;			/* .exitm seen: the rest of the macro's expansion is skipped */
+	struct zc_vec conds;		/* struct as_cond (as_macro.c): the open .if, innermost last */
 };
+
+/*
+ * Processes the statements of one line, split at ';': 0, or -1 when one of
+ * them failed.
+ */
+int as_split_statements(struct as_ctx *ctx, const char *line, size_t length);
+
+/*
+ * The text blocks (as_macro.c): .macro, .rept, .irp and .irpc with their
+ * ends, .exitm and .purgem.  as_macro_init and as_macro_free_all start and
+ * end the tables of an assembly; as_macro_finish reports a block left open
+ * at the end of the source.
+ */
+void as_macro_init(struct as_ctx *ctx);
+void as_macro_free_all(struct as_ctx *ctx);
+void as_macro_finish(struct as_ctx *ctx);
+
+/*
+ * Takes a statement into the block being recorded: 1 when a block is open
+ * (the statement was taken), 0 when none is, -1 after a diagnostic.
+ */
+int as_macro_record(struct as_ctx *ctx, const char *text, size_t length);
+
+/*
+ * Carries out a block directive (name without the dot) whose operands are
+ * the length bytes at text: 1 handled, 0 not a block directive, -1 after a
+ * diagnostic.
+ */
+int as_macro_directive(struct as_ctx *ctx, const char *name, const char *text, size_t length);
+
+/*
+ * Expands the macro called name with the operands at text: 1 expanded, 0
+ * no such macro, -1 after a diagnostic.
+ */
+int as_macro_call(struct as_ctx *ctx, const char *name, size_t name_length, const char *text, size_t length);
+
+/*
+ * Passes over a statement that an .if made false, carrying out only the
+ * conditional directives: 1 when the statement was taken (skipped or
+ * carried out), 0 when statements are being assembled, -1 after a
+ * diagnostic.
+ */
+int as_cond_skip(struct as_ctx *ctx, const char *text, size_t length);
 
 /*
  * Ends a trial pass of a CPU with may_relax: asks every relax item asked for

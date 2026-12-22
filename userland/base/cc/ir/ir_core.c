@@ -248,6 +248,19 @@ ir_symbol_get(
 	number = ir_symbol_find(module, name);
 	if (number != IR_NONE) {
 		symbol = symbol_of(module, number);
+
+		/*
+		 * A runtime function the module put in only by its name gives the
+		 * name to an object; a back end that calls the function then calls
+		 * that name, as other compilers do.
+		 */
+		if (symbol->kind == IR_SYM_FUNCTION &&
+		    kind == IR_SYM_OBJECT &&
+		    symbol->defined == 0 &&
+		    symbol->func == NULL &&
+		    symbol->discardable != 0)
+			symbol->kind = IR_SYM_OBJECT;
+
 		if (symbol->kind != kind)
 			zc_internal_error(__FILE__, __LINE__, "symbol requested with another kind");
 

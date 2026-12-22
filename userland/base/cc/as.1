@@ -18,9 +18,15 @@ as \- the assembler
 .SH DESCRIPTION
 .B as
 reads assembly text and writes one ELF relocatable object.
-The text is read as it stands: there is no preprocessing, so macros,
+The text is read as it stands: there is no preprocessing, so the C macros,
 .B #include
-and conditional lines are not carried out.
+and conditional lines are not carried out (the assembler's own
+.BR .macro ,
+.B .rept
+and
+.B .if
+are; see
+.BR DIRECTIVES ).
 A source file with the suffix
 .B .S
 has to be run through
@@ -273,7 +279,11 @@ alone in an expression is the current position.
 and the directive
 .B .set
 give a name a value.
-A name that has a value cannot be given another.
+They may give a name another value later: the uses after it see the new value,
+and the uses before keep the old one.
+A label cannot be given a value.
+A name cannot be given another value when a use of it is worked out only at
+the end: a use before its first value, or a use of a value with a symbol in it.
 .SS "Expressions"
 An expression is made of numbers, names, numeric label references, the
 current position
@@ -283,6 +293,9 @@ strongest:
 .PP
 .RS
 .nf
+||
+&&
+==  !=  <>  <  <=  >  >=
 |
 ^
 &
@@ -304,6 +317,19 @@ division by zero is an error.
 is an arithmetic shift, and a shift count must be from 0 to 63.
 .B !
 gives 1 for 0 and 0 for any other value.
+A comparison is signed and gives \-1 when it holds and 0 when it does not;
+.B <>
+is another way to write
+.BR != .
+.B &&
+and
+.B ||
+give 1 or 0, from whether each side is not zero.
+The comparisons bind more loosely than
+.B |
+and so on, so that
+.B 1|2==3
+holds.
 .PP
 A value that involves a symbol can be only a symbol plus or minus a
 constant, or the difference of two symbols plus or minus a constant (the
@@ -358,6 +384,29 @@ The target of an indirect call or jump is written after an asterisk
 The prefix
 .B lock
 may be written before the instructions that accept it.
+The repeat prefixes
+.BR rep ,
+.BR repe ,
+.BR repz ,
+.B repne
+and
+.B repnz
+may be written before a string instruction
+.RB ( movs ,
+.BR stos ,
+.BR lods ,
+.BR cmps ,
+.B scas
+with a size letter); alone in a statement
+.RB ( "rep; movsb" )
+a repeat prefix is written as its byte.
+.B callq
+and
+.B jmpq
+are
+.B call
+and
+.BR jmp .
 .PP
 A name followed by
 .B @
@@ -397,7 +446,20 @@ and
 .B inc
 and
 .B dec
-in the four sizes.
+in the four sizes, the string instructions
+.RB ( movs ,
+.BR stos ,
+.BR lods ,
+.BR cmps ,
+.BR scas ,
+with
+.B cld
+and
+.BR std ),
+and
+.B ldmxcsr
+and
+.BR stmxcsr .
 An instruction outside that set, such as an AVX instruction, is unknown.
 .SS "arm64"
 Registers are
@@ -1029,6 +1091,170 @@ Accepted, with whatever follows them on the line, and dropped.
 The last is the whole family of directives whose name begins with
 .BR .cfi_ .
 No unwind information is made.
+.TP
+.BI .macro " name " "[parameter[=default][:req|:vararg] ...]"
+.TQ
+.B .endm
+Define a macro, whose body is every statement up to the matching
+.BR .endm .
+The parameters are separated by commas or blanks.
+.B :req
+makes a value required, and
+.B :vararg
+(on the last parameter only) takes the rest of the line.
+A macro is called by writing its name as the first word of a statement,
+with the arguments separated by commas, or by blanks that do not sit next to
+an operator; an argument written
+.IB name = value
+gives the parameter of that name its value, and an empty argument keeps the
+default.
+An argument, or a default value, that is exactly one string loses its outer
+quotes, so that it can hold blanks and commas.
+In the body,
+.BI \e name
+is replaced by the argument,
+.B \e()
+by nothing (to end a name), and
+.B \e@
+by the number of the macro expansions made so far, counted from 0; a
+.BI \e name
+that no parameter has is kept as it is.
+The name of a macro is matched exactly, and a macro is looked up before the
+directives and the instructions.
+A macro cannot be defined again while it is defined; the name of a macro is
+free again after
+.BR .purgem .
+.TP
+.BI .rept " count"
+.TQ
+.BI .irp " name" ", " values
+.TQ
+.BI .irpc " name" ", " characters
+.TQ
+.B .endr
+Repeat the statements up to the matching
+.B .endr
+.I count
+times, once for each of the values (separated like the arguments of a
+macro), or once for each character (blanks are skipped), with
+.BI \e name
+replaced by the value or the character.
+An
+.B .irp
+with no value runs the body once with an empty value.
+The count of
+.B .rept
+is a constant known when the statement is read and is not negative; on a
+CPU that assembles in passes (the i386) it must not depend on the distance
+between labels, because the number of instructions would change from pass to
+pass.
+.B .rept
+replaces nothing in its body.
+Blocks of the same family nest.
+The blocks and the macros may be defined and used inside the expansion of
+one another, to a depth of 100; a block that an expansion opens must end in
+the same expansion.
+.TP
+.B .exitm
+Leave the innermost expansion, which is a macro or one of the blocks
+.BR .rept ,
+.B .irp
+or
+.BR .irpc ;
+the statements of its body that follow, and the repetitions of the block that
+remain, are skipped.
+It is an error outside every expansion.
+.TP
+.BI .purgem " name"
+Forget the macro, which is an error when there is none.
+.TP
+.BI .if " expression"
+.TQ
+.BI .ifne " expression"
+.TQ
+.BI .ifeq " expression"
+.TQ
+.BI .ifge " expression"
+.TQ
+.BI .ifgt " expression"
+.TQ
+.BI .ifle " expression"
+.TQ
+.BI .iflt " expression"
+.TQ
+.BI .ifdef " symbol"
+.TQ
+.BI .ifndef " symbol"
+.TQ
+.BI .ifnotdef " symbol"
+.TQ
+.BI .ifb " operands"
+.TQ
+.BI .ifnb " operands"
+.TQ
+.BI .ifc " text" ", " text
+.TQ
+.BI .ifnc " text" ", " text
+.TQ
+.BI .ifeqs " string" ", " string
+.TQ
+.BI .ifnes " string" ", " string
+.TQ
+.BI .elseif " expression"
+.TQ
+.B .else
+.TQ
+.B .endif
+Assemble the statements of the first branch whose test holds, and skip the
+others.
+.B .if
+and
+.B .ifne
+hold when the expression is not zero;
+.BR .ifeq ,
+.BR .ifge ,
+.BR .ifgt ,
+.B .ifle
+and
+.B .iflt
+hold when it is equal to zero, or at least, more than, at most or less than
+zero.
+.B .ifdef
+holds when the symbol has a value or a place, and does not make a symbol of
+a name that was never seen.
+.B .ifb
+holds when nothing follows it but blanks.
+.B .ifc
+holds when the two pieces of text, which end at the first comma outside a
+string and lose the blanks around them, have the same bytes, quotes included.
+.B .ifeqs
+holds when the two strings, each in double quotes, are the same.
+The directives with
+.B n
+in the name hold when the test does not.
+.B .elseif
+tests only when no branch before it was assembled.
+A skipped branch is not read: only the conditional directives in it are
+looked at, and they are counted so that the
+.B .endif
+matches; a macro or a block in it is not opened.
+The expression of
+.BR .if ,
+.B .elseif
+and the
+.B .if
+directives with a sign is a constant known when the statement is read; on a
+CPU that assembles in passes (the i386) it must not depend on the distance
+between labels.
+When a test is in error no branch is assembled.
+A conditional must end in the expansion it was opened in, and a
+.BR .else ,
+.B .elseif
+or
+.B .endif
+belongs to a conditional opened there; the exception is
+.BR .exitm ,
+which leaves the conditionals of the expansion it ends.
 .SS "Directives of the targets"
 .TP
 .B .code64
@@ -1271,16 +1497,15 @@ as \-\-target=arm64 \-o start.o start.s
 .IP \(bu 2
 Subsections are not supported.
 .IP \(bu 2
-There are no macros, no repetition and no conditional assembly (use
+There is no conditional assembly (use
 .BR cpp (1)),
 no
 .B .include
 and no directives for floating-point data.
 A directive that is not listed above is an error.
 .IP \(bu 2
-A name cannot be given a value twice, so
-.B .set
-cannot be used to change a name as the text goes on.
+A name used before its first value, or used while its value has a symbol in
+it, cannot be given another value.
 .IP \(bu 2
 A value with a symbol is only the symbol plus or minus a constant, or the
 difference of two symbols; other expressions with symbols are errors.

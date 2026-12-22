@@ -24,9 +24,9 @@
 /*
  * A 64-bit counter is only used where the target's 64-bit atomic operations
  * are lock-free; a target where the pointer width missed that is stopped
- * here (the compiler's own macro: 2 means always lock-free).
+ * here (<stdatomic.h>'s ATOMIC_LLONG_LOCK_FREE: 2 means always lock-free).
  */
-#if !ZOMP_WS_NARROW && defined(__GCC_ATOMIC_LLONG_LOCK_FREE) && __GCC_ATOMIC_LLONG_LOCK_FREE != 2
+#if !ZOMP_WS_NARROW && ATOMIC_LLONG_LOCK_FREE != 2
 #error "64-bit atomic operations are not always lock-free: the worksharing counters must be 32 bits wide"
 #endif
 

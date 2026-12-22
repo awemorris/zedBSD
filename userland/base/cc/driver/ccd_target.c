@@ -36,6 +36,7 @@ static const char *sysroot_path(const struct ccd_options *options, const char *p
 static int is_standard_library_name(const char *name);
 static int find_in_directory(const char *directory, const char *name, int allow_shared, char **path);
 static void add_feature_macro(struct pp_options *pp_options, const char *text);
+static void remove_feature_macro(struct pp_options *pp_options, const char *name);
 
 /*
  * The macros the CPU level and floating point features define.  An entry
@@ -297,6 +298,16 @@ ccd_add_feature_macros(
 			continue;
 		add_feature_macro(pp_options, entry->text);
 	}
+
+	/* x86_64 code without the vector registers has no SSE. */
+	if (target->arch == ZC_ARCH_X86_64 && (features & ZC_FEAT_GENERAL_REGS_ONLY) != 0) {
+		remove_feature_macro(pp_options, "__SSE__");
+		remove_feature_macro(pp_options, "__SSE2__");
+	}
+
+	/* arm64 code without the floating-point registers has no floating point. */
+	if (target->arch == ZC_ARCH_ARM64 && (features & ZC_FEAT_GENERAL_REGS_ONLY) != 0)
+		remove_feature_macro(pp_options, "__ARM_FP");
 }
 
 /*
@@ -413,6 +424,19 @@ add_feature_macro(
 	define = zc_vec_push(&pp_options->predefines);
 	define->undefine = 0;
 	define->text = text;
+}
+
+/* Adds the removal of a predefined macro of the target to pp_options. */
+static void
+remove_feature_macro(
+	struct pp_options *pp_options,
+	const char *name)
+{
+	struct pp_define *define;
+
+	define = zc_vec_push(&pp_options->predefines);
+	define->undefine = 1;
+	define->text = name;
 }
 
 /* Tells whether name is one of the library names the C library satisfies: 1 or 0. */

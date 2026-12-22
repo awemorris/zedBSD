@@ -11,6 +11,7 @@
 
 #include "syscall.h"
 
+#include <atomic-compiler.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -210,16 +211,16 @@ zed_atomic_is_lock_free(
 	switch (size) {
 	case 1:
 		/* Returns the computed result. */
-		return __GCC_ATOMIC_CHAR_LOCK_FREE == 2;
+		return __KERN_ATOMIC_CHAR_LOCK_FREE == 2;
 	case 2:
 		/* Returns the computed result. */
-		return __GCC_ATOMIC_SHORT_LOCK_FREE == 2 && (address & 1U) == 0;
+		return __KERN_ATOMIC_SHORT_LOCK_FREE == 2 && (address & 1U) == 0;
 	case 4:
 		/* Returns the computed result. */
-		return __GCC_ATOMIC_INT_LOCK_FREE == 2 && (address & 3U) == 0;
+		return __KERN_ATOMIC_INT_LOCK_FREE == 2 && (address & 3U) == 0;
 	case 8:
 		/* Returns the computed result. */
-		return __GCC_ATOMIC_LLONG_LOCK_FREE == 2 && (address & 7U) == 0;
+		return __KERN_ATOMIC_LLONG_LOCK_FREE == 2 && (address & 7U) == 0;
 #if defined(__SIZEOF_INT128__) && defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_16)
 	case 16:
 		/* Returns the computed result. */

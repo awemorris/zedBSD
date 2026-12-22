@@ -52,6 +52,8 @@
 
 /* The prefix bytes the encoder writes before the opcode (SDM Vol. 2, 2.1.1 Instruction Prefixes). */
 #define X64_PREFIX_LOCK		0xF0
+#define X64_PREFIX_REP		0xF3	/* rep, repe, repz */
+#define X64_PREFIX_REPNE	0xF2	/* repne, repnz */
 #define X64_PREFIX_SEGMENT_FS	0x64
 #define X64_PREFIX_OPERAND_SIZE	0x66
 
@@ -422,6 +424,39 @@ static const struct x64_form x64_forms[] = {
 	{ "lfence", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 3, { 0x0F, 0xAE, 0xE8 }, X64_MODRM_NONE, -1, -1, -1 },
 
 	/*
+	 * Values referenced: [SDM2] Vol.2 CLD, STD, MOVS, STOS, LODS, CMPS and SCAS
+	 * instruction pages, Opcode tables (FC, FD, A4/A5, AA/AB, AC/AD, A6/A7,
+	 * AE/AF; 66 for the word forms, REX.W for the quadword forms).  The
+	 * operands are implicit (%rsi, %rdi, %rax, %rcx), so the forms take none.
+	 */
+	{ "cld", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xFC, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "std", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xFD, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "movsb", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xA4, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "movsw", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0xA5, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "movsl", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xA5, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "movsq", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 1, { 0xA5, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "stosb", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xAA, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "stosw", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0xAB, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "stosl", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xAB, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "stosq", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 1, { 0xAB, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "lodsb", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xAC, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "lodsw", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0xAD, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "lodsl", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xAD, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "lodsq", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 1, { 0xAD, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "cmpsb", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xA6, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "cmpsw", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0xA7, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "cmpsl", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xA7, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "cmpsq", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 1, { 0xA7, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "scasb", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xAE, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "scasw", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0xAF, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "scasl", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xAF, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "scasq", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 1, { 0xAF, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 LDMXCSR and STMXCSR instruction pages, Opcode tables (0F AE /2, 0F AE /3; the operand is a 32-bit memory location). */
+	{ "ldmxcsr", 1, { X64F_M32, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0xAE, 0x00 }, 2, -1, 0, -1 },
+	{ "stmxcsr", 1, { X64F_M32, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0xAE, 0x00 }, 3, -1, 0, -1 },
+
+	/*
 	 * Values referenced: [SDM2] Vol.2 MOV (control registers) instruction page,
 	 * Opcode table (0F 20 /r, 0F 22 /r; in 64-bit mode the operand is a 64-bit
 	 * register, and %cr8 is written with REX.R).  The size is that of the
@@ -475,6 +510,9 @@ static const struct x64_form x64_forms[] = {
 	/* Values referenced: [SDM2] Vol.2 ADDSS/ADDSD, SUBSS/SUBSD, MULSS/MULSD, DIVSS/DIVSD instruction pages, Opcode tables (0F 58, 0F 5C, 0F 59, 0F 5E with F3 or F2). */
 	{ "addss", 2, { X64F_XMM_M32, X64F_XMM, X64F_NONE }, 0, 0xF3, 0, 2, { 0x0F, 0x58, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 	{ "addsd", 2, { X64F_XMM_M64, X64F_XMM, X64F_NONE }, 0, 0xF2, 0, 2, { 0x0F, 0x58, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	/* Values referenced: [SDM2] Vol.2 SQRTSS and SQRTSD instruction pages, Opcode tables (F3 0F 51 /r, F2 0F 51 /r). */
+	{ "sqrtss", 2, { X64F_XMM_M32, X64F_XMM, X64F_NONE }, 0, 0xF3, 0, 2, { 0x0F, 0x51, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "sqrtsd", 2, { X64F_XMM_M64, X64F_XMM, X64F_NONE }, 0, 0xF2, 0, 2, { 0x0F, 0x51, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 	{ "subss", 2, { X64F_XMM_M32, X64F_XMM, X64F_NONE }, 0, 0xF3, 0, 2, { 0x0F, 0x5C, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 	{ "subsd", 2, { X64F_XMM_M64, X64F_XMM, X64F_NONE }, 0, 0xF2, 0, 2, { 0x0F, 0x5C, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 	{ "mulss", 2, { X64F_XMM_M32, X64F_XMM, X64F_NONE }, 0, 0xF3, 0, 2, { 0x0F, 0x59, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
@@ -739,6 +777,8 @@ static int x64_is_memory(const struct x64_asm_operand *operand);
 static int x64_is_symbolic(const struct as_expr *expr);
 static int x64_mnemonic_known(const char *mnemonic);
 static int x64_lock_allowed(const struct x64_form *form, const struct x64_asm_inst *inst);
+static int x64_is_string_form(const struct x64_form *form);
+static unsigned x64_prefix_word(const char *word);
 static int x64_form_matches(const struct x64_form *form, const struct x64_asm_inst *inst);
 static unsigned x64_immediate_size(unsigned form_operand);
 static void x64_add_fixup(struct x64_encoded *out, unsigned offset, unsigned size, int pc_relative, uint32_t type, const struct as_expr *expr);
@@ -831,6 +871,15 @@ x64_encode(
 		}
 	}
 
+	/* Refuses a repeat prefix on an instruction that is not a string instruction. */
+	if (inst->rep != 0) {
+		status = x64_is_string_form(form);
+		if (!status) {
+			*message = "repeat prefix needs a string instruction";
+			return -1;
+		}
+	}
+
 	/* The W bit comes from the form. */
 	rex = 0;
 	if (form->rex_w)
@@ -895,9 +944,11 @@ x64_encode(
 		}
 	}
 
-	/* Writes the prefixes in a fixed order: LOCK, segment, operand size, mandatory prefix. */
+	/* Writes the prefixes in a fixed order: LOCK, repeat, segment, operand size, mandatory prefix. */
 	if (inst->lock)
 		x64_put_bytes(out, X64_PREFIX_LOCK, 1);
+	if (inst->rep != 0)
+		x64_put_bytes(out, inst->rep, 1);
 	if (has_segment)
 		x64_put_bytes(out, X64_PREFIX_SEGMENT_FS, 1);
 	if (form->operand_size == 2)
@@ -1075,25 +1126,45 @@ x64_as_instruction(
 	int accepted;
 	int uses_got;
 	int status;
+	unsigned prefix;
+	unsigned char byte;
 
 	/* Starts from an instruction with no operands. */
 	memset(&inst, 0, sizeof(inst));
 
-	/* A lock prefix is written as its own word before the mnemonic of the instruction it locks. */
-	different = strcmp(mnemonic, "lock");
-	if (different == 0) {
-		inst.lock = 1;
+	/* A lock or repeat prefix is written as its own word before the mnemonic of the instruction it applies to. */
+	prefix = x64_prefix_word(mnemonic);
+	if (prefix != 0) {
+		/* A repeat prefix alone in its statement ("rep; movsb") is its byte, as GNU as writes it; a lone lock stays an error. */
+		at_end = as_lex_at_end(lex);
+		if (at_end && prefix != X64_PREFIX_LOCK) {
+			byte = (unsigned char)prefix;
+			as_emit_bytes(ctx, &byte, 1);
+			return 0;
+		}
+		if (prefix == X64_PREFIX_LOCK)
+			inst.lock = 1;
+		else
+			inst.rep = (unsigned char)prefix;
 		status = as_lex_next(lex, &token);
 		if (status != 0)
 			return -1;
 		if (token.kind != AS_TOK_NAME || token.length >= sizeof(name)) {
-			zc_error(as_diag(ctx), as_location(ctx), "expected an instruction after 'lock'");
+			zc_error(as_diag(ctx), as_location(ctx), "expected an instruction after '%s'", mnemonic);
 			return -1;
 		}
 		memcpy(name, token.text, token.length);
 		name[token.length] = '\0';
 		mnemonic = name;
 	}
+
+	/* callq and jmpq are the AT&T names of call and jmp with the 64-bit operand they always have. */
+	different = strcmp(mnemonic, "callq");
+	if (different == 0)
+		mnemonic = "call";
+	different = strcmp(mnemonic, "jmpq");
+	if (different == 0)
+		mnemonic = "jmp";
 	inst.mnemonic = mnemonic;
 
 	/* Reads the operands, separated by commas. */
@@ -1436,6 +1507,67 @@ x64_find_form(
 
 	/* No form of the mnemonic takes these operands. */
 	return NULL;
+}
+
+/* Tells whether a form is one of the string instructions a repeat prefix applies to: 1 or 0. */
+static int
+x64_is_string_form(
+	const struct x64_form *form)
+{
+	static const char *const names[] = { "movs", "stos", "lods", "cmps", "scas", NULL };
+	size_t length;
+	unsigned index;
+	int different;
+
+	/* A string instruction is one of the names and a size letter, with no operand written. */
+	if (form->operand_count != 0)
+		return 0;
+	length = strlen(form->mnemonic);
+	if (length != 5)
+		return 0;
+	for (index = 0;
+	     names[index] != NULL;
+	     index++) {
+		different = strncmp(form->mnemonic, names[index], 4);
+		if (different == 0)
+			return 1;
+	}
+
+	/* Any other instruction. */
+	return 0;
+}
+
+/* Returns the prefix byte a prefix word stands for (lock, rep, repe, repz, repne, repnz), or 0 for any other word. */
+static unsigned
+x64_prefix_word(
+	const char *word)
+{
+	static const struct {
+		const char *word;
+		unsigned byte;
+	} prefixes[] = {
+		{ "lock", X64_PREFIX_LOCK },
+		{ "rep", X64_PREFIX_REP },
+		{ "repe", X64_PREFIX_REP },
+		{ "repz", X64_PREFIX_REP },
+		{ "repne", X64_PREFIX_REPNE },
+		{ "repnz", X64_PREFIX_REPNE },
+		{ NULL, 0 }
+	};
+	unsigned index;
+	int different;
+
+	/* Looks the word up among the prefix words. */
+	for (index = 0;
+	     prefixes[index].word != NULL;
+	     index++) {
+		different = strcmp(word, prefixes[index].word);
+		if (different == 0)
+			return prefixes[index].byte;
+	}
+
+	/* Any other word is a mnemonic. */
+	return 0;
 }
 
 /*

@@ -17,6 +17,7 @@
 #include "base/os-system.h"
 #include "base/stats.h"
 #include "bind/internal.h"
+#include "bind/webauthn-core.h"
 #include "html/encoding.h"
 #include "net/net.h"
 #include "xml/dom.h"
@@ -296,6 +297,8 @@ page_create(
 			error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].capture);
 		if (error == 0)
 			error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].pending);
+		if (error == 0)
+			error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].pressed);
 		if (error != 0) {
 			vm_heap_destroy(created->heap);
 			free(created);
@@ -802,9 +805,20 @@ page_finish_html(
 	return 0;
 }
 
+/* Tells whether a document at a URL is in a secure context: about:blank and about:srcdoc are (they take their parent's), https, a file, and http to the machine itself are. */
+static int
+page_url_trustworthy(
+	const struct net_url *url)
+{
+	if (strcmp(url->scheme, "about") == 0)
+		return url->path != NULL && (strcmp(url->path, "blank") == 0 || strcmp(url->path, "srcdoc") == 0);
+	return webauthn_secure_context(url->scheme, url->host != NULL ? url->host : "");
+}
+
 /*
  * Fixes the origin of the document the page is about to load, from the location it was given: it stays what it is
  * when the document's URL changes later.  A document its headers sandbox without allow-same-origin has an opaque one already.
+ * A document not in a secure context loses the members only one has, before its first script runs.
  */
 static int
 page_origin_note(
@@ -812,16 +826,15 @@ page_origin_note(
 {
 	struct bind_origin origin;
 	struct net_url url;
+	int trustworthy;
 	int error;
 
-	/* The sandbox the document's headers set gave it an origin of its own. */
-	if (page_origin_sandboxed(page))
-		return 0;
-
-	/* The origin the location names; a page without a location, or one that does not parse, has an origin of its own. */
+	/* The location; a page without one, or one that does not parse, has an origin of its own. */
 	memset(&url, 0, sizeof(url));
+	trustworthy = 1;
 	error = page_url(page, &url);
 	if (error == 0) {
+		trustworthy = page_url_trustworthy(&url);
 		error = bind_origin_of_url(&url, &origin);
 		net_url_release(&url);
 	} else if (error == EINVAL) {
@@ -831,7 +844,18 @@ page_origin_note(
 	if (error != 0)
 		return error;
 
-	/* The page and its window keep it. */
+	/* A sandbox does not change whether the document is in a secure context. */
+	if (!trustworthy && page->window != NULL) {
+		error = bind_window_set_insecure(page->window);
+		if (error != 0)
+			return error;
+	}
+
+	/* The sandbox the document's headers set gave it an origin of its own. */
+	if (page_origin_sandboxed(page))
+		return 0;
+
+	/* The page and its window keep the origin. */
 	page->origin = origin;
 	if (page->window != NULL)
 		bind_window_set_origin(page->window, &origin);
@@ -1598,7 +1622,7 @@ page_layout_run(
 	if (error != 0)
 		goto cleanup;
 
-	/* The inline svg elements that name an element by id, laid out (and drawn) again when such an element may have changed. */
+	/* The inline svg elements that name an element by id, drawn again (laid out when the picture's size changes) when such an element may have changed. */
 	page_svg_references_mark(page);
 
 	/* The styles of every element a tree is made of, made current before it (the previous layout is the one container sizes come from, so after it was moved aside). */
@@ -2212,12 +2236,16 @@ page_layout_previous(
 }
 
 /*
- * Marks for a new layout every inline svg element whose picture names an
- * element by id (page_svg_has_references), when what such a reference draws
- * may have changed since the last marking (the document's
- * svg_reference_generation): the box is built again, which draws the
- * picture again (images.c), and the boxes around it are not taken from the
- * previous tree.
+ * Marks every inline svg element whose picture names an element by id
+ * (page_svg_has_references) for its picture to be drawn again, when what such
+ * a reference draws may have changed since the last marking (the document's
+ * svg_reference_generation).  The mark is a paint one (dom_changes_mark_paint):
+ * the box in the tree that stands draws its picture again (images.c) when the
+ * layout may stand, and the page is laid out only when the picture comes out
+ * of another size (page_paint_patch_box); a layout made for another reason
+ * takes neither its box nor the boxes around it from the previous tree.  An
+ * svg the paint mark cannot tell of (in a shadow tree, or with a
+ * foreignObject) is marked for a new layout instead.
  */
 static void
 page_svg_references_mark(
@@ -2236,7 +2264,7 @@ page_svg_references_mark(
 			continue;
 		element = (const struct dom_element *)walk;
 		if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG && page_svg_has_references(element))
-			dom_changes_mark_layout(walk);
+			dom_changes_mark_paint(walk);
 	}
 }
 
@@ -2671,10 +2699,10 @@ page_animations_walk(
 	}
 }
 
-/* The most items of a transition longhand, the longest name of one, the entries one element's transition makes, and the plans kept. */
+/* The most items of a transition longhand, the longest name of one, the room for entries a plan's build starts with, and the plans kept. */
 #define PAGE_TRANSITION_ITEMS	32U
 #define PAGE_TRANSITION_NAME	40U
-#define PAGE_TRANSITION_ENTRIES	64U
+#define PAGE_TRANSITION_ENTRIES	8U
 #define PAGE_TRANSITION_SLOTS	64U
 #define PAGE_TRANSITION_PROBES	4U
 #define PAGE_TRANSITION_ALL	49U
@@ -2739,11 +2767,13 @@ struct page_transition_pass {
 	int contents_found;
 };
 
-/* The entries being made for a plan. */
+/* The entries being made for a plan (they grow as the items need; error is ENOMEM once room could not be found, and no more are added). */
 struct page_transition_build {
 	const struct page_transition_cache *cache;
 	size_t count;
-	struct page_transition_entry entries[PAGE_TRANSITION_ENTRIES];
+	size_t capacity;
+	struct page_transition_entry *entries;
+	int error;
 };
 
 /* Frees the entries of a plan. */
@@ -2868,26 +2898,58 @@ page_transition_time(
 	return value * 1000.0;
 }
 
-/* Adds an entry of a property the engine reports. */
+/*
+ * Adds an entry of a property the engine reports.  A property the build already has is not added twice: the later item sets its times
+ * (one of no time takes the earlier one out).
+ */
 static void
 page_transition_add_entry(
 	struct page_transition_build *build,
 	int property,
 	const char *name,
 	double delay,
-	double duration)
+	double duration,
+	int discrete)
 {
 	struct page_transition_entry *entry;
+	struct page_transition_entry *grown;
+	size_t capacity;
+	size_t index;
 
-	if (build->count >= PAGE_TRANSITION_ENTRIES)
+	if (build->error != 0)
 		return;
-	entry = &build->entries[build->count++];
-	entry->property = property;
-	entry->motion = css_motion_channel(name);
-	entry->discrete = 0;
+	for (index = 0; index < build->count; index++) {
+		if (build->entries[index].property == property)
+			break;
+	}
+	if (duration < 0.0 || duration + delay <= 0.0) {
+		if (index < build->count) {
+			build->count--;
+			memmove(&build->entries[index], &build->entries[index + 1U], (build->count - index) * sizeof(build->entries[0]));
+		}
+		return;
+	}
+	if (index < build->count) {
+		entry = &build->entries[index];
+	} else {
+		if (build->count == build->capacity) {
+			capacity = build->capacity == 0U ? PAGE_TRANSITION_ENTRIES : build->capacity * 2U;
+			grown = realloc(build->entries, capacity * sizeof(*grown));
+			if (grown == NULL) {
+				build->error = ENOMEM;
+				return;
+			}
+			build->entries = grown;
+			build->capacity = capacity;
+		}
+		entry = &build->entries[build->count++];
+		entry->property = property;
+		entry->motion = css_motion_channel(name);
+		entry->name = name;
+	}
+	entry->discrete = discrete;
 	entry->delay = delay;
 	entry->duration = duration;
-	entry->name = name;
 }
 
 /* Adds the entry of a property name (a name the engine does not report has none). */
@@ -2896,7 +2958,8 @@ page_transition_add(
 	struct page_transition_build *build,
 	const char *name,
 	double delay,
-	double duration)
+	double duration,
+	int discrete)
 {
 	const char *canonical;
 	int property;
@@ -2905,49 +2968,124 @@ page_transition_add(
 	property = bind_computed_property(name, &canonical);
 	if (property < 0)
 		return;
-	page_transition_add_entry(build, property, canonical, delay, duration);
+	page_transition_add_entry(build, property, canonical, delay, duration, discrete);
 }
 
-/* Adds the entries of a property name of a transition
- * (the longhands a name stands for: all, inset, margin, padding and flex give theirs). */
+/*
+ * The shorthands a transition may name and the longhands each stands for, separated by a space (a longhand the engine does not
+ * report has no entry).
+ */
+static const char *const page_transition_shorthands[][2] = {
+	{ "inset", "top right bottom left" },
+	{ "margin", "margin-top margin-right margin-bottom margin-left" },
+	{ "padding", "padding-top padding-right padding-bottom padding-left" },
+	{ "flex", "flex-grow flex-shrink flex-basis" },
+	{ "flex-flow", "flex-direction flex-wrap" },
+	{ "gap", "row-gap column-gap" },
+	{ "grid-gap", "row-gap column-gap" },
+	{ "border-color", "border-top-color border-right-color border-bottom-color border-left-color" },
+	{ "border-width", "border-top-width border-right-width border-bottom-width border-left-width" },
+	{ "border-style", "border-top-style border-right-style border-bottom-style border-left-style" },
+	{ "border-top", "border-top-width border-top-style border-top-color" },
+	{ "border-right", "border-right-width border-right-style border-right-color" },
+	{ "border-bottom", "border-bottom-width border-bottom-style border-bottom-color" },
+	{ "border-left", "border-left-width border-left-style border-left-color" },
+	{ "border", "border-top-width border-right-width border-bottom-width border-left-width border-top-style border-right-style "
+	    "border-bottom-style border-left-style border-top-color border-right-color border-bottom-color border-left-color "
+	    "border-image-source border-image-slice border-image-width border-image-outset border-image-repeat" },
+	{ "border-image", "border-image-source border-image-slice border-image-width border-image-outset border-image-repeat" },
+	{ "border-radius", "border-top-left-radius border-top-right-radius border-bottom-right-radius border-bottom-left-radius" },
+	{ "outline", "outline-color outline-style outline-width" },
+	{ "background", "background-color background-image background-repeat background-attachment background-position-x "
+	    "background-position-y background-size background-origin background-clip" },
+	{ "background-position", "background-position-x background-position-y" },
+	{ "font", "font-style font-weight font-size line-height font-family" },
+	{ "text-decoration", "text-decoration-line text-decoration-style text-decoration-color text-decoration-thickness" },
+	{ "-webkit-text-stroke", "-webkit-text-stroke-width -webkit-text-stroke-color" },
+	{ "columns", "column-width column-count" },
+	{ "overflow", "overflow-x overflow-y" },
+	{ "list-style", "list-style-type list-style-position list-style-image" },
+	{ "place-content", "align-content justify-content" },
+	{ "place-items", "align-items justify-items" },
+	{ "place-self", "align-self justify-self" },
+	{ "grid-row", "grid-row-start grid-row-end" },
+	{ "grid-column", "grid-column-start grid-column-end" },
+	{ "grid-area", "grid-row-start grid-column-start grid-row-end grid-column-end" }
+};
+
+/* The longhands a shorthand of a transition stands for; NULL when the name is no shorthand. */
+static const char *
+page_transition_longhands(
+	const char *name)
+{
+	size_t index;
+
+	for (index = 0; index < sizeof(page_transition_shorthands) / sizeof(page_transition_shorthands[0]); index++) {
+		if (strcmp(page_transition_shorthands[index][0], name) == 0)
+			return page_transition_shorthands[index][1];
+	}
+	return NULL;
+}
+
+/* Whether an item of a transition's property list names a property: all, its own name, or a shorthand that stands for it. */
+static int
+page_transition_names(
+	const char *item,
+	const char *name)
+{
+	const char *list;
+	size_t length;
+
+	if (strcmp(item, "all") == 0 || strcmp(item, name) == 0)
+		return 1;
+	length = strlen(name);
+	for (list = page_transition_longhands(item); list != NULL; list = strchr(list, ' ')) {
+		if (*list == ' ')
+			list++;
+		if (strncmp(list, name, length) == 0 && (list[length] == ' ' || list[length] == '\0'))
+			return 1;
+	}
+	return 0;
+}
+
+/* Adds the entries of a property name of a transition (all and the shorthands give the ones of the longhands they stand for). */
 static void
 page_transition_expand(
 	struct page_transition_build *build,
 	const char *name,
 	double delay,
-	double duration)
+	double duration,
+	int discrete)
 {
-	static const char *const sides[] = { "top", "right", "bottom", "left" };
-	static const char *const flex[] = { "flex-grow", "flex-shrink", "flex-basis" };
-	char longhand[PAGE_TRANSITION_NAME + 16U];
+	char longhand[PAGE_TRANSITION_NAME];
+	const char *list;
+	size_t length;
 	size_t index;
 
 	if (name[0] == '\0' || strcmp(name, "none") == 0)
 		return;
 	if (strcmp(name, "all") == 0) {
 		for (index = 0; index < build->cache->all_count; index++)
-			page_transition_add_entry(build, build->cache->all_properties[index], build->cache->all_names[index], delay, duration);
+			page_transition_add_entry(build, build->cache->all_properties[index], build->cache->all_names[index], delay, duration, discrete);
 		return;
 	}
-	if (strcmp(name, "inset") == 0) {
-		for (index = 0; index < 4U; index++)
-			page_transition_add(build, sides[index], delay, duration);
+	list = page_transition_longhands(name);
+	if (list == NULL) {
+		page_transition_add(build, name, delay, duration, discrete);
 		return;
 	}
-	if (strcmp(name, "flex") == 0) {
-		for (index = 0; index < 3U; index++)
-			page_transition_add(build, flex[index], delay, duration);
-		return;
-	}
-	if (strcmp(name, "margin") == 0 || strcmp(name, "padding") == 0) {
-		/* Written from the literal names, which the buffer always holds. */
-		for (index = 0; index < 4U; index++) {
-			snprintf(longhand, sizeof(longhand), "%s-%s", name[0] == 'm' ? "margin" : "padding", sides[index]);
-			page_transition_add(build, longhand, delay, duration);
+	while (*list != '\0') {
+		/* The table's longhands all fit the buffer. */
+		length = strcspn(list, " ");
+		if (length < sizeof(longhand)) {
+			memcpy(longhand, list, length);
+			longhand[length] = '\0';
+			page_transition_add(build, longhand, delay, duration, discrete);
 		}
-		return;
+		list += length;
+		if (*list == ' ')
+			list++;
 	}
-	page_transition_add(build, name, delay, duration);
 }
 
 /* Reads the four lists of a style into a plan: the properties with a duration and a delay that make a positive time.  Gives ENOMEM when it cannot keep them. */
@@ -2968,7 +3106,6 @@ page_transition_read(
 	size_t behavior_count;
 	size_t count;
 	size_t index;
-	size_t first;
 	int discrete;
 	int script;
 	double duration;
@@ -2976,6 +3113,9 @@ page_transition_read(
 
 	build.cache = cache;
 	build.count = 0U;
+	build.capacity = 0U;
+	build.entries = NULL;
+	build.error = 0;
 	property_count = page_transition_split(style->transition_property, properties);
 	duration_count = page_transition_split(style->transition_duration, durations);
 	delay_count = page_transition_split(style->transition_delay, delays);
@@ -2988,7 +3128,7 @@ page_transition_read(
 
 		/* The properties the prelude moves: the last item that names one decides (one of no time takes it out). */
 		for (script = 0; script < CSS_MOTION_SCRIPTS; script++) {
-			if (style->transition_property != NULL && strcmp(properties[index], "all") != 0 && strcmp(properties[index], page_script_names[script]) != 0)
+			if (style->transition_property != NULL && !page_transition_names(properties[index], page_script_names[script]))
 				continue;
 			if (duration < 0.0 || duration + delay <= 0.0) {
 				plan->script_mask &= ~(1 << script);
@@ -2997,24 +3137,20 @@ page_transition_read(
 			plan->script_mask |= 1 << script;
 			plan->script_span[script] = (delay + duration) / 1000.0;
 		}
-		if (duration_count == 0U || duration < 0.0 || duration + delay <= 0.0)
+		if (duration_count == 0U)
 			continue;
-		first = build.count;
-		page_transition_expand(&build, style->transition_property == NULL ? "all" : properties[index], delay, duration);
 		discrete = behavior_count != 0U && strcmp(behaviors[index % behavior_count], "allow-discrete") == 0;
-		while (first < build.count)
-			build.entries[first++].discrete = discrete;
+		page_transition_expand(&build, style->transition_property == NULL ? "all" : properties[index], delay, duration, discrete);
 	}
-	plan->entries = NULL;
-	if (build.count != 0U) {
-		plan->entries = malloc(build.count * sizeof(*plan->entries));
-		if (plan->entries == NULL) {
-			plan->count = 0U;
-			return ENOMEM;
-		}
-		memcpy(plan->entries, build.entries, build.count * sizeof(*plan->entries));
+	if (build.error != 0 || build.count == 0U) {
+		free(build.entries);
+		build.entries = NULL;
+		build.count = 0U;
 	}
+	plan->entries = build.entries;
 	plan->count = build.count;
+	if (build.error != 0)
+		return build.error;
 	plan->properties = style->transition_property;
 	plan->durations = style->transition_duration;
 	plan->delays = style->transition_delay;
@@ -3806,6 +3942,7 @@ page_paint_work(
 
 	/* Walks the layout into a new list. */
 	page = argument;
+	page->images_variant_clock++;
 	page->images_svg_list = 1;
 	error = paint_build(&page->paint, &page->layout);
 	page->images_svg_list = 0;

@@ -2829,6 +2829,10 @@ software_bilinear(
 	if (alpha == 255U * 65536U)
 		return 0xff000000U | (((sum[0] + 32640U) / 65280U) << 16) | (((sum[1] + 32640U) / 65280U) << 8) | ((sum[2] + 32640U) / 65280U);
 	shift = alpha >> 8;
+
+	/* So little alpha that it rounds to none: the pixel is transparent (and there is nothing to divide by). */
+	if (shift == 0U)
+		return 0U;
 	sum[3] = (alpha + 32768U) >> 16;
 	return (sum[3] << 24) | (((sum[0] + shift / 2U) / shift) << 16) | (((sum[1] + shift / 2U) / shift) << 8) | ((sum[2] + shift / 2U) / shift);
 }

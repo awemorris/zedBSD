@@ -2260,7 +2260,10 @@ view_pointer_button_run(
 		error = view_update_page(view);
 		if (error != 0)
 			return error;
-		error = page_focus_at(view->page, pointer.x, pointer.y);
+		if (contact == 0U)
+			error = page_focus_pressed(view->page, pointer.x, pointer.y);
+		else
+			error = page_focus_at(view->page, pointer.x, pointer.y);
 		if (error != 0)
 			return error;
 	}
@@ -2659,6 +2662,7 @@ browser_view_scroll_begin(
 	struct page_pointer frame_pointer;
 	int offset_x;
 	int offset_y;
+	int blank;
 	int held;
 	int error;
 
@@ -2680,18 +2684,22 @@ browser_view_scroll_begin(
 		error = view_update(view);
 		if (error == 0) {
 			view_pointer_at(view, x, y, BROWSER_BUTTON_PRIMARY, 0, &pointer);
-			node = page_hit_node(view->page, pointer.x, pointer.y, &offset_x, &offset_y);
-			if (node != NULL)
-				scroller = page_scroll_find(view->page, node, (double)dx, (double)dy, &state);
+			error = page_input_target_at(view->page, pointer.x, pointer.y, 0, &target, &blank);
+			if (error == 0) {
+				/* The scroller around the element (the area of an image map is looked for by its point: its map may be outside the img's ancestors). */
+				node = target;
+				if (target != NULL && dom_element_is(target, DOM_NS_HTML, DOM_TAG_AREA))
+					node = page_hit_node(view->page, pointer.x, pointer.y, &offset_x, &offset_y);
+				if (node != NULL)
+					scroller = page_scroll_find(view->page, node, (double)dx, (double)dy, &state);
 
-			/* The page's own scroll may still be the page's to stop: a wheel over a frame of another agent, or one a listener may cancel. */
-			if (scroller == NULL) {
-				if (view_route_at(view, 0, x, y, &frame_pointer) != 0) {
-					held = 1;
-				} else {
-					target = page_input_element_at(view->page, pointer.x, pointer.y, 1);
-					if (target != NULL)
+				/* The page's own scroll may still be the page's to stop: a wheel over a frame of another agent, or one a listener may cancel. */
+				if (scroller == NULL) {
+					if (view_route_at(view, 0, x, y, &frame_pointer) != 0) {
+						held = 1;
+					} else if (!blank && target != NULL) {
 						held = target->document != view->page->document || bind_wheel_held(page_input_window(view->page, target), target);
+					}
 				}
 			}
 		}
@@ -2814,6 +2822,7 @@ browser_view_wheel(
 	int canceled;
 	int error;
 	int routed;
+	int scrolled;
 	int windowed;
 
 	/* A view of its own threads: the program's thread only queues the turn. */
@@ -2850,20 +2859,14 @@ browser_view_wheel(
 	pointer.button = 0;
 	pointer.delta_x = (double)delta_x;
 	pointer.delta_y = (double)delta_y;
-	error = page_wheel_event(view->page, &pointer, 1, &canceled);
+	error = page_wheel_turn(view->page, &pointer, &canceled, &scrolled);
 	if (error != 0)
 		return error;
 	view_changed(view);
 
-	/* A canceled wheel does not scroll. */
-	if (canceled)
+	/* A canceled wheel does not scroll; the innermost scroller under the point (an element or a frame's document) that can move took it, and is drawn again. */
+	if (canceled || scrolled)
 		return 0;
-
-	/* The innermost scroller under the point (an element or a frame's document) that can move takes it, and is drawn again. */
-	if (page_scroll_wheel(view->page, pointer.x, pointer.y, (double)delta_x, (double)delta_y)) {
-		view_changed(view);
-		return 0;
-	}
 
 	/* The scroll, by the vertical distance (the page does not scroll sideways yet). */
 	view_scroll(view, layout_from_px(delta_y));
@@ -8399,7 +8402,7 @@ view_click(
 	struct page_pointer pointer;
 	struct wb_buffer href;
 	int canceled;
-	int found;
+	int follow;
 	int error;
 
 	/* No page, nothing to click. */
@@ -8421,58 +8424,20 @@ view_click(
 	if (canceled)
 		return 0;
 
-	/* A page the listeners changed is laid out again before its link is looked for. */
+	/* A page the listeners changed is laid out again before the element the click landed on is looked for. */
 	error = view_update(view);
 	if (error != 0)
 		return error;
 
-	/* A click in an iframe's document is that document's. */
-	error = page_click_follow(view->page, pointer.x, pointer.y, 1, &found);
-	if (error != 0)
-		return error;
-	if (found) {
-		view_changed(view);
-		return 0;
-	}
-
-	/* A form control under the click does what it does (a submit button's form goes where it submits). */
+	/* What the click does to that element (found once): a link in an iframe's document, a form control, a link the page follows, or the link the view follows itself. */
 	wb_buffer_init(&href);
-	error = page_click_control(view->page, pointer.x, pointer.y, &href, &found);
-	if (error == 0 && found) {
-		view_changed(view);
-		view_follow_link(view, wb_buffer_string(&href), NULL, 0, NULL);
-		wb_buffer_release(&href);
-		return 0;
-	}
-
-	/* A control that changed (a checkbox) is drawn again. */
+	follow = 0;
+	error = page_click_activate(view->page, pointer.x, pointer.y, &href, &follow);
 	view_changed(view);
-
-	/* A link that names a browsing context to open in (it may be a frame's, or open here), or one the page's window follows (its navigate event fires first), is followed by the page's script. */
-	if (error == 0) {
-		error = page_click_follow_targeted(view->page, pointer.x, pointer.y, &found);
-		if (error == 0 && found) {
-			view_changed(view);
-			wb_buffer_release(&href);
-			return 0;
-		}
-	}
-
-	/* The link under the click, in the document's coordinates, that the view follows itself (a download or a local file the page may not open, or any when the window's scripts were stopped). */
-	if (error == 0)
-		error = page_link_at(view->page, pointer.x, pointer.y, &href, &found);
-	if (error != 0) {
-		wb_buffer_release(&href);
-		return error;
-	}
-
-	/* The link, when there is one, is followed. */
-	if (found)
+	if (error == 0 && follow)
 		view_follow_link(view, wb_buffer_string(&href), NULL, 0, NULL);
 	wb_buffer_release(&href);
-
-	/* Succeeded: the click was carried out. */
-	return 0;
+	return error;
 }
 
 /*

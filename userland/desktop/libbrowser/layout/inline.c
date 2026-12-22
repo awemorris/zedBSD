@@ -208,7 +208,8 @@ static void inline_place_edges(struct layout_line *line, size_t count, int reord
 static int inline_bidi_class(uint32_t code_point);
 static void inline_bidi_scan(const uint16_t *text, size_t length, int *first, int *last_strong, int *kind);
 static void inline_bidi_fill(const struct inline_piece *pieces, size_t count, unsigned char *before, unsigned char *after);
-static int inline_align(struct layout_tree *tree, struct layout_box *box, struct layout_line *line, struct inline_reach *reach, size_t count, layout_unit *above, layout_unit *below, struct inline_align_node *room, struct inline_align_node **nodes, size_t *node_count);
+static int inline_align(struct layout_tree *tree, struct layout_box *box, const struct css_style *first, struct layout_line *line, struct inline_reach *reach, size_t count, layout_unit *above, layout_unit *below, struct inline_align_node *room, struct inline_align_node **nodes, size_t *node_count);
+static void inline_box_strut(struct layout_tree *tree, const struct layout_box *block, const struct css_style *first, const struct layout_box *inner, struct inline_reach *strut);
 static layout_unit inline_shift(struct layout_tree *tree, const struct layout_box *box, const struct css_style *style, const struct inline_reach *reach);
 static layout_unit inline_half_x_height(struct layout_tree *tree, const struct css_style *style);
 static size_t inline_align_node(struct inline_align_node *nodes, size_t *used, size_t last, const struct layout_box *box, const struct layout_box *block, int own);
@@ -2530,7 +2531,7 @@ inline_finish_pieces(
 	}
 
 	/* vertical-align places the pieces, and the line grows to hold them over the strut. */
-	error = inline_align(tree, box, &line, reach, piece_count, &above, &below, node_room, &nodes, &node_count);
+	error = inline_align(tree, box, first_line ? box->first_line_style : NULL, &line, reach, piece_count, &above, &below, node_room, &nodes, &node_count);
 	free(reach);
 	if (error != 0)
 		return error;
@@ -3217,9 +3218,12 @@ inline_reorder(
  * below its baseline (above and below come in as the strut's).  Each box
  * moves from its parent's baseline by its own vertical-align and carries
  * what it holds along, so the shifts of nested boxes add up; a box's
- * reach, which middle and the others measure it by, takes in what it
- * holds where it has put it.  A box aligned with the line's top or bottom
- * then makes the line tall enough for it and is put at that edge.  The
+ * reach, which middle and the others measure it by, takes in its strut
+ * and what it holds where it has put it (an inline box holding no text
+ * still reaches as far as its strut).  A box aligned with the line's top
+ * or bottom then makes the line tall enough for it and is put at that
+ * edge.  first is the ::first-line's style on a block's first line that
+ * has one, else NULL.  The
  * boxes are reported for the decorations of the line: in room (which has
  * INLINE_ALIGN_ROOM of them) when they fit, else on the heap (freed by
  * the caller), and none when no box on the line leaves its parent's
@@ -3229,6 +3233,7 @@ static int
 inline_align(
 	struct layout_tree *tree,
 	struct layout_box *box,
+	const struct css_style *first,
 	struct layout_line *line,
 	struct inline_reach *reach,
 	size_t count,
@@ -3242,6 +3247,7 @@ inline_align(
 	struct inline_align_node *node;
 	const struct layout_fragment *fragment;
 	const struct layout_box *start;
+	const struct layout_box *previous;
 	const struct layout_box *up;
 	struct inline_reach line_reach;
 	struct inline_reach strut;
@@ -3272,14 +3278,29 @@ inline_align(
 		}
 	}
 
-	/* When none does, every piece stands on the line's baseline, and the line reaches as far as the strut and its pieces. */
+	/*
+	 * When none does, every piece stands on the line's baseline, and the line reaches as far as the strut, its pieces
+	 * and the struts of the inline boxes around them (a text's own box reaches as far as the text, an edge's as itself).
+	 */
 	line_reach.above = *above;
 	line_reach.below = *below;
 	held = 1;
 	if (!moved) {
+		previous = NULL;
 		for (index = 0; index < count; index++) {
 			line->fragments[index].shift = 0;
 			inline_align_hold(&line_reach, &held, &reach[index], 0);
+			fragment = &line->fragments[index];
+			start = fragment->box->parent;
+			if (fragment->box->kind == LAYOUT_TEXT && start != NULL && start != box && fragment->box->style == start->style)
+				start = start->parent;
+			if (start == previous)
+				continue;
+			previous = start;
+			for (up = start; up != NULL && up != box && up->kind == LAYOUT_INLINE; up = up->parent) {
+				inline_box_strut(tree, box, first, up, &strut);
+				inline_align_hold(&line_reach, &held, &strut, 0);
+			}
 		}
 		*above = line_reach.above;
 		*below = line_reach.below;
@@ -3337,11 +3358,11 @@ inline_align(
 			inline_align_hold(&list[owner[index]].reach, &list[owner[index]].held, &reach[index], 0);
 	}
 
-	/* A box that leaves its parent's baseline reaches at least as far as its strut. */
+	/* An inline box reaches at least as far as its strut, whether or not it holds text. */
 	for (index = 0; index < used; index++) {
 		node = &list[index];
-		if (node->box->kind == LAYOUT_INLINE && node->box->style->vertical_align != CSS_VALIGN_BASELINE) {
-			inline_line_height(tree, node->box->style, &strut.above, &strut.below);
+		if (node->box->kind == LAYOUT_INLINE) {
+			inline_box_strut(tree, box, first, node->box, &strut);
 			inline_align_hold(&node->reach, &node->held, &strut, 0);
 		}
 	}
@@ -3406,6 +3427,32 @@ inline_align(
 	*nodes = list;
 	*node_count = used;
 	return 0;
+}
+
+/*
+ * Measures an inline box's strut on a line of block: its font under its
+ * line-height, which on the first line (first is the ::first-line's style,
+ * else NULL) is the ::first-line's where the box has the block's, as its
+ * text's is.
+ */
+static void
+inline_box_strut(
+	struct layout_tree *tree,
+	const struct layout_box *block,
+	const struct css_style *first,
+	const struct layout_box *inner,
+	struct inline_reach *strut)
+{
+	struct css_style lined;
+
+	if (first != NULL && inner->style->line_height.unit == block->style->line_height.unit &&
+	    inner->style->line_height.value == block->style->line_height.value) {
+		lined = *inner->style;
+		lined.line_height = first->line_height;
+		inline_line_height(tree, &lined, &strut->above, &strut->below);
+		return;
+	}
+	inline_line_height(tree, inner->style, &strut->above, &strut->below);
 }
 
 /*

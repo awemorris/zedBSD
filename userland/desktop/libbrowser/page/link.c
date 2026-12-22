@@ -39,21 +39,17 @@ static int link_icon_location(struct page *page, struct wb_buffer *out);
 static void link_icon_arrived(void *context, struct net_request *request);
 
 /*
- * Finds the link under a point of the page (pixels from the top left of
- * the document) and writes its href as UTF-8; *found says whether there
- * was one.  The link is the nearest <a> or <area> among the ancestors of the node a
- * click there would target, not only of the text under the point.
+ * Finds the link around a node of the page and writes its href as UTF-8;
+ * *found says whether there was one.  The link is the nearest <a> or <area>
+ * among the node's inclusive ancestors, not only of the text under it.
  */
 int
-page_link_at(
+page_link_of(
 	struct page *page,
-	int x,
-	int y,
+	const struct dom_node *node,
 	struct wb_buffer *href,
 	int *found)
 {
-	const struct dom_node *node;
-	struct dom_node *hit;
 	const struct dom_attribute *attribute;
 	struct wb_buffer absolute;
 	struct vm_string *name;
@@ -63,15 +59,6 @@ page_link_at(
 
 	/* Nothing is found until an <a href> is. */
 	*found = 0;
-
-	/* An unlaid page has no hit-tested link geometry. */
-	if (!page->laid_out)
-		return 0;
-
-	/* The node under the point, as a click's target is found. */
-	hit = page_hit_svg(&page->layout, layout_hit_node(&page->layout, (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT),
-	    (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT);
-	node = page_hit_image_map(&page->layout, hit, (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT);
 	if (node == NULL)
 		return 0;
 

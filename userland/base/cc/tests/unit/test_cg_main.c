@@ -58,8 +58,9 @@ read_sample(
  * the status of the compilation, or -2 when the text does not parse.
  */
 static int
-compile_text(
+compile_text_with_features(
 	const char *const *lines,
+	unsigned features,
 	struct zc_buf *out,
 	struct zc_diag *diag)
 {
@@ -87,10 +88,24 @@ compile_text(
 	}
 
 	/* Compiles it with the test machine. */
+	module.features |= features;
 	status = cg_compile_with(&module, &cg_fake_ops, 0, out, diag);
 	ir_module_free(&module);
 
 	/* Succeeded or not: the status of the compilation. */
+	return status;
+}
+
+/* Compiles module text with the features the target starts with. */
+static int
+compile_text(
+	const char *const *lines,
+	struct zc_buf *out,
+	struct zc_diag *diag)
+{
+	int status;
+
+	status = compile_text_with_features(lines, 0, out, diag);
 	return status;
 }
 
@@ -346,6 +361,71 @@ test_compile_reports_errors(void)
 	zc_buf_free(&out);
 }
 
+/* Checks that a function with a floating-point value is refused when no floating-point register is allowed, and an integer function is not. */
+static void
+test_general_regs_only(void)
+{
+	static const char *const float_lines[] = {
+		"func $f global (f64 v1) -> f64 {",
+		"b0:",
+		"  v2 = fadd.f64 v1, v1",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const local_lines[] = {
+		"func $g global (i64 v1) -> i64 {",
+		"b0:",
+		"  v2 = sitofp.f64.i64 v1",
+		"  v3 = fptosi.i64.f64 v2",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	static const char *const integer_lines[] = {
+		"func $h global (i64 v1) -> i64 {",
+		"b0:",
+		"  v2 = add.i64 v1, v1",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	struct zc_diag diag;
+	struct zc_buf out;
+	int status;
+
+	/* A floating-point parameter and result: refused, and the function writes nothing. */
+	zc_diag_init(&diag, "test_cg_main", NULL);
+	diag.stream = tmpfile();
+	zc_buf_init(&out);
+	status = compile_text_with_features(float_lines, ZC_FEAT_GENERAL_REGS_ONLY, &out, &diag);
+	CHECK_I64(status, -1);
+	CHECK_U64(diag.error_count, 1);
+	CHECK(!has_line(&out, "f:"));
+	fclose(diag.stream);
+	zc_buf_free(&out);
+
+	/* A floating-point value that only lives inside the function: refused as well. */
+	zc_diag_init(&diag, "test_cg_main", NULL);
+	diag.stream = tmpfile();
+	zc_buf_init(&out);
+	status = compile_text_with_features(local_lines, ZC_FEAT_GENERAL_REGS_ONLY, &out, &diag);
+	CHECK_I64(status, -1);
+	CHECK_U64(diag.error_count, 1);
+	fclose(diag.stream);
+	zc_buf_free(&out);
+
+	/* An integer function compiles under the restriction. */
+	zc_diag_init(&diag, "test_cg_main", NULL);
+	diag.stream = tmpfile();
+	zc_buf_init(&out);
+	status = compile_text_with_features(integer_lines, ZC_FEAT_GENERAL_REGS_ONLY, &out, &diag);
+	CHECK_I64(status, 0);
+	CHECK(has_line(&out, "h:"));
+	fclose(diag.stream);
+	zc_buf_free(&out);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -359,6 +439,7 @@ main(void)
 	test_discardable_ignored_for_external();
 	test_compile_with_fake();
 	test_compile_reports_errors();
+	test_general_regs_only();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_cg_main");

@@ -368,10 +368,7 @@ static const char *const pp_big_endian_predefines[] = {
 };
 
 /*
- * The predefined macros of x86_64 only: the CPU's marks, the type of wchar_t
- * and the parameters of the x87 80-bit long double (64-bit significand).
- * The decimal values are the exact values 2^emax * (1 - 2^-64), 2^emin,
- * 2^-63 and 2^(emin - 63) rounded to 21 significant digits.
+ * The predefined macros of x86_64 only: the CPU's marks and the type of wchar_t.
  */
 static const char *const pp_x86_64_predefines[] = {
 	"__x86_64__=1",
@@ -383,6 +380,16 @@ static const char *const pp_x86_64_predefines[] = {
 	"__WCHAR_TYPE__=int",
 	"__WCHAR_MAX__=2147483647",
 	"__WCHAR_MIN__=(-2147483647-1)",
+	NULL
+};
+
+/*
+ * The predefined macros of the parameters of the x87 80-bit long double
+ * (64-bit significand).  The decimal values are the exact values
+ * 2^emax * (1 - 2^-64), 2^emin, 2^-63 and 2^(emin - 63) rounded to 21
+ * significant digits.
+ */
+static const char *const pp_x87_80_predefines[] = {
 	"__SIZEOF_LONG_DOUBLE__=16",
 	"__LDBL_MANT_DIG__=64",
 	"__LDBL_DIG__=18",
@@ -399,13 +406,28 @@ static const char *const pp_x86_64_predefines[] = {
 };
 
 /*
- * The predefined macros of arm64 only: the CPU's marks, unsigned char and
- * the unsigned wchar_t of the AArch64 procedure call standard.  Its long
- * double is binary128 (see pp_binary128_predefines).
+ * The predefined macros of arm64 only: the CPU's marks, the architecture
+ * the code is made for (the Armv8.0-A baseline, A64, the A profile), its
+ * procedure call standard and floating point (half, single and double:
+ * 0xE), unsigned char and the unsigned wchar_t of the AArch64 procedure
+ * call standard.  Its long double is binary128 (see
+ * pp_binary128_predefines).  __ARM_NEON is not defined: it promises the
+ * Advanced SIMD intrinsics of <arm_neon.h>, which this cc does not have.
+ *
+ * Values referenced: Arm C Language Extensions (ACLE), the architecture
+ * and floating-point macros of the public specification.
  */
 static const char *const pp_arm64_predefines[] = {
 	"__aarch64__=1",
 	"__AARCH64EL__=1",
+	"__ARM_ARCH=8",
+	"__ARM_ARCH_ISA_A64=1",
+	"__ARM_ARCH_PROFILE='A'",
+	"__ARM_64BIT_STATE=1",
+	"__ARM_PCS_AAPCS64=1",
+	"__ARM_FP=0xE",
+	"__ARM_SIZEOF_WCHAR_T=4",
+	"__ARM_SIZEOF_MINIMAL_ENUM=4",
 	"__CHAR_UNSIGNED__=1",
 	"__WCHAR_TYPE__=unsigned int",
 	"__WCHAR_MAX__=4294967295U",
@@ -456,7 +478,7 @@ static const char *const pp_binary128_predefines[] = {
 
 /*
  * The long double parameters of the targets whose long double is IEEE
- * binary64, the same as double (i386, ppc32, ppc64 and m68k): a 53-bit
+ * binary64, the same as double (i386, ppc32, ppc64, m68k and the x86_64 variant of -mlong-double-64): a 53-bit
  * significand, emin = -1022 and emax = 1023.  The decimal values are
  * 2^1024 * (1 - 2^-53), 2^-1022, 2^-52 and 2^-1074 rounded to 21
  * significant digits.
@@ -657,6 +679,8 @@ pp_options_init(
 		push_predefines(options, pp_binary128_predefines);
 	else if (target->long_double_format == ZC_FP_BINARY64)
 		push_predefines(options, pp_binary64_ldbl_predefines);
+	else if (target->long_double_format == ZC_FP_X87_80)
+		push_predefines(options, pp_x87_80_predefines);
 
 	/* Adds the macros of the target's own CPU. */
 	if (target->arch == ZC_ARCH_X86_64) {

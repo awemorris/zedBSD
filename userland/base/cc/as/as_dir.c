@@ -1709,7 +1709,6 @@ as_dir_set(
 	struct as_lexer *lex,
 	const struct as_directive_entry *entry)
 {
-	struct as_symbol *symbol;
 	struct as_expr expr;
 	uint32_t id;
 	int accepted;
@@ -1730,26 +1729,10 @@ as_dir_set(
 	if (status != 0)
 		return -1;
 
-	/* A symbol that already has a value or a place cannot be given another. */
-	symbol = zc_vec_at(&ctx->symbols, id - 1);
-	if (symbol->defined) {
-		zc_error(ctx->diag, &ctx->loc, "symbol '%s' is already defined", symbol->name);
+	/* Gives the symbol the value, in place of an earlier one from .set, .equ or =. */
+	status = as_symbol_assign(ctx, id, &expr);
+	if (status != 0)
 		return -1;
-	}
-
-	/* A constant value becomes an absolute symbol at once. */
-	symbol->defined = 1;
-	symbol->section = ZC_OBJ_ABS;
-	symbol->defined_at = ctx->loc;
-	if (expr.is_constant) {
-		symbol->value = (uint64_t)expr.value;
-		symbol->layout_constant = expr.layout_constant;
-		return 0;
-	}
-
-	/* A value with symbols in it is worked out at the end, when the symbols have places. */
-	symbol->equated = 1;
-	symbol->equ_expr = expr;
 
 	/* Succeeded: the symbol is set. */
 	return 0;

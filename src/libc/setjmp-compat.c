@@ -17,8 +17,10 @@
  * behaviour, so the programs go on working with this library.
  *
  * The older layout built on __builtin_setjmp (x86, PowerPC) is kept only
- * for the programs that were built before.  This file does not include
- * <setjmp.h>, whose declarations of the same names bind the new layout.
+ * for the programs that were built before.  On x86-64 the assembly
+ * resumes it, so this file builds with a compiler that lacks
+ * __builtin_longjmp.  This file does not include <setjmp.h>, whose
+ * declarations of the same names bind the new layout.
  */
 
 #include <signal.h>
@@ -44,6 +46,13 @@
 #define COMPAT_HAS_SAVE_ROUTINE 1
 #else
 #define COMPAT_HAS_SAVE_ROUTINE 0
+#endif
+
+/* x86-64 resumes the five words of __builtin_setjmp in assembly. */
+#if defined(__x86_64__)
+#define COMPAT_HAS_BUILTIN_RESTORE_ROUTINE 1
+#else
+#define COMPAT_HAS_BUILTIN_RESTORE_ROUTINE 0
 #endif
 
 /*
@@ -72,6 +81,8 @@ void siglongjmp(struct compat_sigjmp_buf *environment, int value) __attribute__(
 void _longjmp(struct compat_jmp_buf *environment, int value) __attribute__((__noreturn__));
 #if COMPAT_HAS_SAVE_ROUTINE
 void __zed_jmp_restore(void *state, int value) __attribute__((__noreturn__, __visibility__("hidden")));
+#elif COMPAT_HAS_BUILTIN_RESTORE_ROUTINE
+void __zed_compat_jmp_restore(void *context) __attribute__((__noreturn__, __visibility__("hidden")));
 #endif
 
 /*
@@ -93,6 +104,8 @@ longjmp(
 	/* Restores the recorded state; the macro reads the value itself. */
 #if COMPAT_HAS_SAVE_ROUTINE
 	__zed_jmp_restore(environment->context, 1);
+#elif COMPAT_HAS_BUILTIN_RESTORE_ROUTINE
+	__zed_compat_jmp_restore(environment->context);
 #else
 	__builtin_longjmp(environment->context, 1);
 #endif

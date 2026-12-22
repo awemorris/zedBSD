@@ -110,6 +110,21 @@ reports an error without it, because the headers and libraries of the system
 that runs
 .B cc
 are not those of the target.
+A command that reads none of the target's files needs no
+.BR \-\-sysroot :
+one that stops before the link with
+.BR \-nostdinc ,
+or that links with
+.B \-nostdinc
+and
+.B \-nostdlib
+(or
+.B \-nostartfiles
+and
+.BR \-nodefaultlibs )
+and no
+.B \-l
+operand.
 .PP
 A
 .B cc
@@ -825,9 +840,10 @@ The
 .BR \-mcpu= ,
 .BR \-mtune= ,
 .BR \-m64 ,
-.B \-m32
-and
+.B \-m32 ,
 .B \-msoft-float
+and
+.B \-mgeneral-regs-only
 options below, and the sentence about every other
 .B \-m
 word after them, describe x86_64, arm64 and riscv64.
@@ -930,12 +946,73 @@ Not supported: 32-bit code is another target, chosen with
 .B \-msoft-float
 Not supported: the 64-bit targets have hardware floating point only.
 .TP
+.B \-mgeneral-regs-only
+Keep the code out of the floating-point and vector registers (x86_64 and arm64;
+i386 takes it as well).
+A function that needs a floating-point value is an error.
+The prologue of a function with a variable argument list does not save the
+floating-point argument registers.
+On x86_64 the macros
+.B __SSE__
+and
+.B __SSE2__
+are not defined, and on arm64
+.B __ARM_FP
+is not.
+Not supported on riscv64.
+.TP
+.B \-mno-sse
+.TQ
+.B \-mno-sse2
+On x86_64, the same as
+.BR \-mgeneral-regs-only .
+.TP
+.B \-mno-mmx
+.TQ
+.B \-mno-3dnow
+.TQ
+.B \-mno-sse3
+.TQ
+.B \-mno-ssse3
+.TQ
+.B \-mno-sse4*
+.TQ
+.B \-mno-avx*
+On x86_64, accepted with no effect: the code uses none of these units.
+.TP
+.B \-mlong-double-64
+.TQ
+.B \-mlong-double-80
+On x86_64, make
+.B long double
+the same binary64 type as
+.B double
+(8 bytes, aligned to 8, held in an SSE register and passed as
+.BR double ),
+or the x87 80-bit format (16 bytes), which is the default.
+The later of the two words wins.
+.B __SIZEOF_LONG_DOUBLE__
+and the
+.B __LDBL_*
+macros follow the choice.
+.B \-mlong-double-128
+is an error on x86_64.
+These words are an error on arm64 and riscv64 (i386 accepts
+.B \-mlong-double-64
+with no effect, as its
+.B long double
+is binary64 already).
+.TP
 .B \-mno-red-zone
 .TQ
 .B \-mno-outline-atomics
 .TQ
 .B \-mno-relax
 Accepted for every target, with no effect.
+.TP
+.B \-mtls-dialect=trad
+Accepted on riscv64, whose code reaches thread-local storage only by the
+traditional sequences; an error on the other targets.
 .PP
 On x86_64, arm64 and riscv64, any other
 .B \-m
