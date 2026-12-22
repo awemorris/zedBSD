@@ -733,8 +733,11 @@ images_element(
 	const struct bind_window *window;
 	int error;
 
-	/* An HTML <img> loads its source (not again while it is watched since the last layout loaded it). */
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG) {
+	/*
+	 * An HTML <img> loads its source (not again while it is watched since the last layout loaded it).  One whose change
+	 * the queued microtask takes up is left to it, so that what the script sets after counts.
+	 */
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG && !bind_image_update_waits(element)) {
 		/* One with loading=lazy waits until it comes near the viewport. */
 		if (images_lazy_waits(page, element))
 			page->images_lazy_pending++;
@@ -2719,6 +2722,12 @@ page_image_host(
 	if (!page_document_shown(page, element->node.document))
 		return 0;
 
+	/* A change of its source or loading mode that waits for the microtask checkpoint is taken up now. */
+	if (element->image_update_queued) {
+		element->image_update_queued = 0;
+		restart = 1;
+	}
+
 	/* An image with loading=lazy that is far from the viewport is not fetched, nor watched, until it comes near. */
 	if (images_lazy_waits(page, element)) {
 		if (state != NULL)
@@ -2826,9 +2835,14 @@ page_images_inserted(
 	struct dom_node *walk;
 	int error;
 
-	/* Each image not watched before; the walk runs no script, so the subtree stays as it is. */
+	/*
+	 * Each image not watched before, or with a change that waits (one in a document with no window was not taken up);
+	 * one whose change the queued microtask takes up is left to it, so that what the script sets after counts.  The walk
+	 * runs no script, so the subtree stays as it is.
+	 */
 	for (walk = node; walk != NULL; walk = dom_shadow_following(walk, node)) {
-		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IMG) || ((struct dom_element *)walk)->image_watched)
+		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IMG) || bind_image_update_waits((struct dom_element *)walk) ||
+		    (((struct dom_element *)walk)->image_watched && !((struct dom_element *)walk)->image_update_queued))
 			continue;
 		error = page_image_host(page, (struct dom_element *)walk, 0, NULL);
 		if (error != 0)
@@ -3406,10 +3420,13 @@ images_lazy_waits(
 			return 0;
 	}
 
-	/* One in a shadow tree is not found by the load pass (nor by the check), so it loads at once. */
+	/*
+	 * One in a shadow tree is not found by the load pass (nor by the check), so it loads at once.  One in no document
+	 * waits: it is looked at when it goes into one.
+	 */
 	for (root = &element->node; root->parent != NULL; root = root->parent)
 		;
-	if (root != &element->node.document->node)
+	if (root != &element->node.document->node && dom_shadow_host(root) != NULL)
 		return 0;
 
 	/* Something to load. */

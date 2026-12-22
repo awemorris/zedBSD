@@ -1067,6 +1067,10 @@ void bind_window_set_device_scale(struct bind_window *window, double scale);
 void bind_window_set_screen(struct bind_window *window, int width, int height);
 /* Makes the <img> children after a <source> of a <picture> choose their picture again (their load or error event follows); 0 for any other node. */
 int bind_picture_images_restart(struct bind_window *window, struct dom_node *source);
+/* Makes an <img> load again at the next microtask checkpoint (its source, loading mode or picture changed). */
+int bind_image_update_queue(struct bind_window *window, struct dom_element *element);
+/* Tells whether an <img>'s change waits for the microtask queued for it, which takes it up (nothing else need). */
+int bind_image_update_waits(const struct dom_element *element);
 /* Fills what a media query of the window is tested against (its viewport, color scheme, resolution, screen and scripting). */
 struct css_media_env;
 void bind_window_media_env(const struct bind_window *window, struct css_media_env *env);

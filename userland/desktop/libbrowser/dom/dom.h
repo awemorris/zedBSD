@@ -510,6 +510,15 @@ struct dom_element {
 	int image_lazy_released;
 	/* The document generation just after the element was last made to choose its picture again by a change around it (a picture's source or its own going in), so that one change does it once. */
 	uint32_t image_restart_generation;
+	/*
+	 * Whether a change of an <img>'s source, loading mode or picture waits to be taken up (only the image's load, when it
+	 * looks at the element, takes it); whether a microtask is queued to take it up at the next checkpoint (after the
+	 * script that made it, as HTML's stable state), and the count of drops of the agent's queue (vm_jobs_generation) when
+	 * it was queued: a queue dropped since lost it.
+	 */
+	int image_update_queued;
+	int image_update_job_queued;
+	uint64_t image_update_generation;
 	/* The document's url_epoch when the element was made, when its src, data or style attribute was last set (not by CSSOM's own commit), or when a style element's text last changed.  The element's URLs are resolved against the base URL of that epoch. */
 	unsigned long url_epoch;
 	/* A connected iframe retains its child realm until synchronous removal. */
