@@ -15429,6 +15429,7 @@ cascade_animation_others(
 	size_t at;
 	size_t declaration;
 	int group;
+	int mixed;
 
 	memset(seen, 0, sizeof(seen));
 	for (index = 0; index < rule->frame_count; index++) {
@@ -15471,7 +15472,11 @@ cascade_animation_others(
 				if (cascade_animation_composite(animation, to_frame) != 0)
 					cascade_animation_compose(group, style, &work[1]);
 			}
-			if (cascade_animation_mix(engine->intern, group, &work[0], &work[1], share, style))
+			/* Mixing may add a list of shadows to the shared table of values, so it is done under the engine's lock. */
+			cascade_lock_enter(engine);
+			mixed = cascade_animation_mix(engine->intern, group, &work[0], &work[1], share, style);
+			cascade_lock_leave(engine);
+			if (mixed)
 				continue;
 
 			/* A value that does not mix is the nearer keyframe's. */
