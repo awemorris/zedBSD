@@ -2948,7 +2948,8 @@ box_transition_pseudo(
 {
 	struct layout_box *box;
 
-	*error = css_engine_compute_vt_pseudo(css, element, pseudo, name != NULL ? name->name : NULL, name != NULL ? name->classes : NULL, siblings, parent_style, style);
+	*error = css_engine_compute_vt_pseudo(css, element, pseudo, name != NULL ? name->name : NULL, name != NULL ? name->classes : NULL, siblings,
+	    layout_transition_elapsed(tree->transition, name, pseudo - CSS_PSEUDO_ELEMENT_VT_GROUP), parent_style, style);
 	if (*error != 0)
 		return NULL;
 

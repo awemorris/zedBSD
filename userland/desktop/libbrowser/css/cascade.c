@@ -368,6 +368,8 @@ struct cascade_work {
 	int vt_class_count;
 	int vt_names;
 	int vt_siblings;
+	/* The seconds the view transition's animations have run for the pseudo-element being styled (negative: no clock). */
+	float vt_elapsed;
 	/* The element being styled. */
 	struct dom_element *current;
 	/* The @scope root :scope and & stand for while a scoped selector is matched (NULL: the root element). */
@@ -3560,6 +3562,7 @@ css_engine_compute_vt_pseudo(
 	const struct vm_string *name,
 	const struct vm_string *classes,
 	int siblings,
+	float elapsed,
 	const struct css_style *parent,
 	struct css_style *style)
 {
@@ -3594,8 +3597,10 @@ css_engine_compute_vt_pseudo(
 		}
 	}
 	engine->work.vt_names = 1;
+	engine->work.vt_elapsed = elapsed;
 	error = css_engine_compute_pseudo(engine, element, pseudo, parent, style);
 	engine->work.vt_names = 0;
+	engine->work.vt_elapsed = -1.0f;
 	return error;
 }
 
@@ -14537,6 +14542,55 @@ cascade_animation_settled(
 }
 
 /*
+ * The progress through the keyframes (0 to 1) of an animation that has run for some seconds by a clock of its own (a view
+ * transition's, which holds a paused one at its start), with its delay, iterations, direction and fill.  Returns 0 when it has no
+ * effect then.
+ */
+static int
+cascade_animation_timed(
+	const struct css_animation *animation,
+	float seconds,
+	float *progress)
+{
+	float at;
+	long whole;
+	int reverse;
+
+	if (animation->paused)
+		seconds = 0.0f;
+	seconds -= animation->delay;
+	if (seconds < 0.0f) {
+		/* Before its delay. */
+		if (!animation->backwards)
+			return 0;
+		at = 0.0f;
+		whole = 0;
+	} else if (animation->iterations >= 0.0f &&
+	    (animation->duration <= 0.0f || seconds >= animation->duration * animation->iterations)) {
+		/* Ended: the end of the last iteration, or where a fractional count stops. */
+		if (!animation->forwards)
+			return 0;
+		at = animation->iterations;
+		whole = (long)at;
+		at -= (float)whole;
+		if (at == 0.0f && whole > 0) {
+			at = 1.0f;
+			whole--;
+		}
+	} else if (animation->duration <= 0.0f) {
+		return 0;
+	} else {
+		at = seconds / animation->duration;
+		whole = (long)at;
+		at -= (float)whole;
+	}
+	reverse = animation->direction == 1 || (animation->direction == 2 && (whole & 1) != 0) ||
+	    (animation->direction == 3 && (whole & 1) == 0);
+	*progress = reverse ? 1.0f - at : at;
+	return 1;
+}
+
+/*
  * Applies the timing function of the keyframe an interval of an animation starts from to the share of the interval passed: the
  * keyframe's own animation-timing-function, else the animation's (which a missing keyframe at an end has).
  */
@@ -16147,6 +16201,39 @@ cascade_animation_others(
 }
 
 /*
+ * Applies the opacity, transform, translate and scale of an @keyframes animation of a view transition's pseudo-element at a
+ * progress; a group's transform is left while it is the UA's that the layout places.  Returns 0 when it could not (no memory).
+ */
+static int
+cascade_animation_vt(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct css_style *parent,
+	const struct css_keyframes_rule *rule,
+	const struct css_animation *animation,
+	struct css_style *scratch,
+	float progress)
+{
+	struct css_style *work;
+	int channel;
+	int more;
+
+	work = malloc(3U * sizeof(*work));
+	if (work == NULL)
+		return 0;
+	for (channel = 0; channel < CSS_MOTION_CHANNELS; channel++) {
+		if (channel == CSS_MOTION_TRANSFORM && style->transform_op_count == 1 &&
+		    style->transform_ops[0].kind == CSS_TRANSFORM_TRANSLATE &&
+		    style->transform_ops[0].length[0].value == CSS_VT_TRANSLATE_PENDING)
+			continue;
+		(void)cascade_animation_motion(engine, style, parent, rule, animation, work, scratch, channel, 1, progress, &more);
+	}
+	(void)cascade_animation_opacity(engine, style, parent, rule, animation, scratch, progress);
+	free(work);
+	return 1;
+}
+
+/*
  * Applies an @keyframes animation (the index of its name): its opacity, transform, translate and scale by the clock of the page's
  * motions (where it has them; else its opacity where the animation is shown without a clock), and its backdrop-filter, filter and
  * grid tracks at the same progress, mixed between the keyframes around it by the timing function of the keyframe before it, the
@@ -16209,7 +16296,14 @@ cascade_animation_one(
 	got = 0;
 	progress = 0.0f;
 	clocked = clocks && cascade_animation_clocked(engine, element, style, parent, rule, animation, index_of, scratch, &progress, &got);
-	if (!clocked) {
+	if (!clocked && engine->work.vt_names && engine->work.vt_elapsed >= 0.0f) {
+		/* A view transition's pseudo-element runs by the transition's clock (the group's UA transform is not yet known, so it is left). */
+		got = cascade_animation_timed(animation, engine->work.vt_elapsed, &progress);
+		if (got && !cascade_animation_vt(engine, style, parent, rule, animation, scratch, progress)) {
+			free(scratch);
+			return 0;
+		}
+	} else if (!clocked) {
 		got = cascade_animation_settled(animation, &progress);
 		if (got)
 			(void)cascade_animation_opacity(engine, style, parent, rule, animation, scratch, progress);

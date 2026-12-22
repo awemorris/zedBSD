@@ -141,24 +141,33 @@ page_view_transition(
 	return 1;
 }
 
-/* The longest an animation of the transition's pseudo-elements runs below a box, in seconds (a paused one never ends). */
+/* The longest an animation of the transition's pseudo-elements runs below a box, in seconds (a paused or endless one never ends). */
 double
 page_transition_longest(
 	const struct layout_box *box,
 	int depth)
 {
 	const struct layout_box *child;
+	struct css_animation animation;
 	double longest;
 	double length;
+	int count;
+	int index;
 
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0.0;
 	longest = 0.0;
-	if (box->vt_tree && box->style->animation_name != NULL) {
-		if (box->style->animation_paused)
-			longest = 1.0e9;
+	count = box->vt_tree && css_style_animates(box->style) ? css_animation_count(box->style) : 0;
+	for (index = 0; index < count; index++) {
+		css_animation_at(box->style, index, &animation);
+		if (animation.name == NULL)
+			continue;
+		if (animation.paused || animation.iterations < 0.0f)
+			length = 1.0e9;
 		else
-			longest = (double)box->style->animation_duration + (box->style->animation_delay > 0 ? (double)box->style->animation_delay : 0.0);
+			length = (double)animation.duration * (double)animation.iterations + (animation.delay > 0 ? (double)animation.delay : 0.0);
+		if (length > longest)
+			longest = length;
 	}
 	for (child = box->first_child; child != NULL; child = child->next) {
 		length = page_transition_longest(child, depth + 1);
@@ -595,7 +604,7 @@ transition_vt_work(
 		siblings = CSS_VT_FIRST | CSS_VT_LAST;
 		if (kind == args->pseudo)
 			siblings = args->siblings;
-		error = css_engine_compute_vt_pseudo(args->page->css, args->element, kind, name, classes, siblings, &args->style[level], &args->style[level + 1]);
+		error = css_engine_compute_vt_pseudo(args->page->css, args->element, kind, name, classes, siblings, -1.0f, &args->style[level], &args->style[level + 1]);
 	}
 	if (error != 0)
 		return error;
