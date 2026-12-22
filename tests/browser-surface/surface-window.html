@@ -293,12 +293,31 @@ var latest = reported[reported.length - 1];
 check('report-error-from-prelude', reported.length === before + 1 && latest.error === boom && latest.message !== 'Script error.' && latest.lineno > 0,
   before + ' ' + reported.length + ' ' + (latest && latest.error === boom) + ' ' + (latest && latest.message) + ' ' + (latest && latest.lineno));
 
-// A custom element's callback that runs a little after the change (no script of the page on the stack) and throws
+// A custom element's callback that runs where the change ends (no script of the page on the stack) and throws
 // is reported as thrown from the callback: the event names the exception and its place, not "Script error.".
 var boomLater = new Error('boom later');
 var beforeLater = reported.length;
 customElements.define('x-reports-later', class extends HTMLElement { connectedCallback() { throw boomLater; } });
 document.body.appendChild(document.createElement('x-reports-later'));
+// The callback ran inside appendChild: its error is reported before the next statement.
+var reportedAfterAppend = reported.length;
+
+// A custom element's callbacks run where the change ends, one after the other: connected, attribute changed and
+// disconnected all show for an element that is added, changed and removed by successive statements.
+var reactionLog = [];
+customElements.define('x-reaction-order', class extends HTMLElement {
+  static get observedAttributes() { return ['a']; }
+  connectedCallback() { reactionLog.push('conn'); }
+  disconnectedCallback() { reactionLog.push('disc'); }
+  attributeChangedCallback() { reactionLog.push('attr'); }
+});
+var reactor = document.createElement('x-reaction-order');
+document.body.appendChild(reactor);
+reactionLog.push('s1');
+reactor.setAttribute('a', '1');
+reactionLog.push('s2');
+reactor.remove();
+reactionLog.push('s3');
 
 // The animation frames run, and the cancelled one does not; then the page is done.
 setTimeout(function () {
@@ -306,6 +325,8 @@ setTimeout(function () {
   check('report-error-from-callback', reported.length === beforeLater + 1 && later.error === boomLater &&
     later.message !== 'Script error.' && later.lineno > 0 && later.colno > 0,
     beforeLater + ' ' + reported.length + ' ' + (later && later.message) + ' ' + (later && later.lineno));
+  check('reaction-sync', reportedAfterAppend === beforeLater + 1, beforeLater + ' ' + reportedAfterAppend);
+  check('reaction-order', reactionLog.join(',') === 'conn,s1,attr,s2,disc,s3', reactionLog.join(','));
   check('webkit-frame-called', animations.join(',') === 'anumber', animations.join(','));
   console.log('SURFACE DONE ' + failed + ' failed ' + passed + ' passed');
 }, 200);

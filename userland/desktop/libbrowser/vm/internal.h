@@ -433,6 +433,12 @@ struct vm_heap {
 	vm_pressure pressure;
 	void *pressure_context;
 
+	/* What a native call leaves for its end (vm_heap_set_reactions), how many times it was left, and the natives running. */
+	vm_reactions reactions;
+	void *reactions_context;
+	uint64_t reactions_queued;
+	unsigned native_depth;
+
 	/* The counts for vm_heap_stats. */
 	size_t collections;
 	size_t freed_cells;
