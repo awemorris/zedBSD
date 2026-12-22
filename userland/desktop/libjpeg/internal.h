@@ -199,6 +199,12 @@ struct jpeg_decomp_master {
 	int cb_b[256];
 	int32_t cr_g[256];
 	int32_t cb_g[256];
+
+	/*
+	 * A sample clamped from its value plus COLOR_CLAMP_OFFSET: the sums
+	 * of the colour conversion stay within -256..511.
+	 */
+	JSAMPLE clamp[3 * 256];
 };
 
 /* Errors and warnings (error.c). */
