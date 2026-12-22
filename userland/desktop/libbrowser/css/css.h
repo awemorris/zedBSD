@@ -1308,6 +1308,8 @@ struct css_style {
 	/* zoom: the factor the element's own declaration gives (1 for normal), and the product of it and its ancestors' that scales its lengths. */
 	float zoom;
 	float zoom_eff;
+	/* The zoom the whole document is under: its engine's base zoom (1 when none). */
+	float zoom_base;
 	const struct css_anchor_names *anchor_scope;
 	int anchor_scope_all;
 	/* position-area's keywords (css_position_area_parse packs them; -1 for none). */

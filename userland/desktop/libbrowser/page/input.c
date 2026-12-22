@@ -1656,8 +1656,8 @@ page_input_frame_point(
 	offset_y = (int)layout_to_px(top);
 	mouse->page_x = (double)(x - offset_x);
 	mouse->page_y = (double)(y - offset_y);
-	mouse->client_x = mouse->page_x - target->document->scroll_x;
-	mouse->client_y = mouse->page_y - target->document->scroll_y;
+	mouse->client_x = mouse->page_x - layout_to_px(tree->scroll_x);
+	mouse->client_y = mouse->page_y - layout_to_px(tree->scroll_y);
 }
 
 /* Finds the element under a point of the document, or the root element when no box is there. */

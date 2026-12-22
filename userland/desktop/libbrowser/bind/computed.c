@@ -2846,9 +2846,9 @@ computed_write_used(
 		break;
 	}
 
-	/* A used value, in pixels. */
+	/* A used value, in pixels: the box is in the document's CSS pixels, and the zoom is taken off the layout's. */
 	if (has_used) {
-		error = computed_pixels(value, out);
+		error = computed_pixels(value * (double)(style->zoom_base > 0.0f ? style->zoom_base : 1.0f), out);
 		if (error != 0)
 			return error;
 
@@ -2927,7 +2927,7 @@ computed_write_origin(
 	error = 0;
 	for (axis = 0; error == 0 && axis < 2; axis++) {
 		origin = &style->transform_origin[axis];
-		size = box->block ? (axis == 0 ? box->width : box->height) : 0.0;
+		size = box->block ? (axis == 0 ? box->width : box->height) * (double)(style->zoom_base > 0.0f ? style->zoom_base : 1.0f) : 0.0;
 		value = origin->value;
 		if (origin->unit == CSS_UNIT_PERCENT)
 			value = origin->value * size / 100.0 + origin->offset;
@@ -2981,7 +2981,7 @@ computed_write_transform(
 
 	if (!style->transform_set || !found)
 		return computed_ascii("none", out);
-	css_transform_list_matrix(style->transform_ops, style->transform_op_count, (float)box->width, (float)box->height, &matrix);
+	css_transform_list_matrix(style->transform_ops, style->transform_op_count, (float)(box->width * (double)(style->zoom_base > 0.0f ? style->zoom_base : 1.0f)), (float)(box->height * (double)(style->zoom_base > 0.0f ? style->zoom_base : 1.0f)), &matrix);
 	error = computed_write_matrix(&matrix, out);
 	if (error == 0)
 		error = computed_ascii(")", out);

@@ -1120,10 +1120,13 @@ page_set_device_scale(
 	struct page *page,
 	double scale)
 {
+	double old;
+
 	if (!(scale > 0.0))
 		scale = 1.0;
 	if (scale == page->device_scale)
 		return;
+	old = page->device_scale > 0.0 ? page->device_scale : 1.0;
 	page->device_scale = scale;
 	if (page->css != NULL)
 		css_engine_set_base_zoom(page->css, (float)scale);
@@ -1131,6 +1134,13 @@ page_set_device_scale(
 		css_engine_set_base_zoom(page->query_css, (float)scale);
 	bind_window_set_device_scale(page->window, scale);
 	page_viewport_publish(page, page->viewport_width, page->viewport_height);
+
+	/* The scroll counts device pixels: it keeps the place it shows.  Every box is measured again, and none of the old layout is reused. */
+	page->scroll_x *= scale / old;
+	page->scroll_y *= scale / old;
+	page->reuse_valid = 0;
+	if (page->document != NULL)
+		dom_note_change(&page->document->node, DOM_CHANGE_DOCUMENT, NULL, NULL);
 }
 
 /*
@@ -1173,7 +1183,7 @@ page_set_screen(
 	}
 	page->screen_width = width;
 	page->screen_height = height;
-	bind_window_set_screen(page->window, width, height);
+	bind_window_set_screen_tree(page->window, width, height);
 
 	/* The engines made already test the new screen. */
 	if (page->css != NULL)
