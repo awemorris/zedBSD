@@ -1154,7 +1154,10 @@ touch_pad(
 	 * wait for the answer (they are dropped meanwhile); then the scroller starts from that one's scroll.
 	 */
 	holding = kl_scroller_axis_holding(touch->scroller);
-	if (!holding && !touch->moving) {
+	if (!holding && !touch->moving && touch->pad_down && touch->target == SHELL_TOUCH_TARGET_PAGE) {
+		/* A scroll taken over under the fingers: the same gesture drags on from it, with nothing asked. */
+		kl_scroller_set_position(touch->scroller, 0.0, touch->scroll);
+	} else if (!holding && !touch->moving) {
 		if (!touch->pad_waiting) {
 			touch_ask(touch, 1, 0.0f, 0.0f, (double)event->x, (double)event->y, event->arrival);
 			touch->pad_waiting = 1;
@@ -1175,6 +1178,7 @@ touch_pad(
 	touch->pad_x = 0.0;
 	touch->pad_y = 0.0;
 	touch->moving = 1;
+	touch->pad_down = (touch->target == SHELL_TOUCH_TARGET_PAGE);
 	if (caught) {
 		printf("ZBROWSER TOUCH caught source=finger scroll=%.0f\n", touch->scroll);
 		fflush(stdout);
@@ -1204,6 +1208,9 @@ touch_pad_stop(
 	double vx;
 	double vy;
 	int flung;
+
+	/* The fingers are up: a later move begins another gesture. */
+	touch->pad_down = 0;
 
 	/* Fingers lifted before the view answered moved nothing: their gesture is over. */
 	if (touch->pad_waiting && touch->target == SHELL_TOUCH_TARGET_ASKING) {
@@ -1380,6 +1387,7 @@ touch_ask(
 	touch->target = SHELL_TOUCH_TARGET_ASKING;
 	touch->asked = 1;
 	touch->pad_waiting = 0;
+	touch->pad_down = 0;
 	touch->question.gesture = touch->scroll_gesture;
 	touch->question.pad = pad;
 	touch->question.x = x;
