@@ -741,6 +741,7 @@ static void cascade_animation_inherit(struct css_engine *engine, struct css_styl
 static void cascade_animation_flush(struct css_engine *engine, struct css_style *style);
 static void cascade_try_styles(struct css_engine *engine, struct css_style *style, const struct css_style *parent);
 static void cascade_animation(struct css_engine *engine, struct dom_element *element, struct css_style *style, const struct css_style *parent, int pseudo);
+static int cascade_animation_group(int property);
 
 /*
  * Whether a script reads a style without the animation filters and tracks
@@ -12346,6 +12347,8 @@ cascade_animation_paints(
 			if (property == CSS_PROP_FILTER || property == CSS_PROP_BACKDROP_FILTER ||
 			    property == CSS_PROP_GRID_TEMPLATE_COLUMNS || property == CSS_PROP_GRID_TEMPLATE_ROWS)
 				return 1;
+			if (cascade_animation_group(property) >= 0 && cascade_animation_group(property) != CSS_PROP_ROTATE_X)
+				return 1;
 		}
 	}
 	return 0;
@@ -12425,11 +12428,334 @@ cascade_keyframes_rule(
 	return rule;
 }
 
+/* The group a property of the keyframes is mixed in by cascade_animation_others (the rotate longhands are one); -1 for one mixed elsewhere or that a keyframe does not move. */
+static int
+cascade_animation_group(
+	int property)
+{
+	if (property < 0 || property >= CSS_PROP_COUNT)
+		return -1;
+	if (property >= CSS_PROP_ROTATE_X && property <= CSS_PROP_ROTATE_ANGLE)
+		return CSS_PROP_ROTATE_X;
+	if (cascade_animation_channel_of(property) >= 0)
+		return -1;
+	if (property >= CSS_PROP_TRANSITION_PROPERTY && property <= CSS_PROP_ANIMATION_COMPOSITION)
+		return -1;
+	switch (property) {
+	case CSS_PROP_OPACITY:
+	case CSS_PROP_FILTER:
+	case CSS_PROP_BACKDROP_FILTER:
+	case CSS_PROP_GRID_TEMPLATE_COLUMNS:
+	case CSS_PROP_GRID_TEMPLATE_ROWS:
+	case CSS_PROP_DISPLAY:
+	case CSS_PROP_POSITION:
+	case CSS_PROP_FLOAT:
+	case CSS_PROP_DIRECTION:
+	case CSS_PROP_WRITING_MODE:
+	case CSS_PROP_CONTENT:
+	case CSS_PROP_TEXT_ORIENTATION:
+	case CSS_PROP_ZOOM:
+	case CSS_PROP_FONT_SIZE:
+	case CSS_PROP_VIEW_TRANSITION_NAME:
+	case CSS_PROP_VIEW_TRANSITION_CLASS:
+		return -1;
+	default:
+		return property;
+	}
+}
+
+/* Whether a keyframe sets a group of cascade_animation_others; with apply, applies its declarations of it to a style. */
+static int
+cascade_animation_group_frame(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct css_style *parent,
+	const struct css_keyframe *frame,
+	int group,
+	int apply)
+{
+	size_t declaration;
+	int has;
+
+	has = 0;
+	for (declaration = 0; declaration < frame->declaration_count; declaration++) {
+		if (cascade_animation_group(frame->declarations[declaration].property) != group)
+			continue;
+		has = 1;
+		if (!apply)
+			return 1;
+		cascade_apply(engine, style, parent, &frame->declarations[declaration]);
+	}
+	return has;
+}
+
+/* Mixes two colors with their channels premultiplied by the alpha. */
+static uint32_t
+cascade_color_mix(
+	uint32_t a,
+	uint32_t b,
+	float t)
+{
+	float alpha_a;
+	float alpha_b;
+	float alpha;
+	float value;
+	uint32_t out;
+	int shift;
+
+	alpha_a = (float)(a >> 24) / 255.0f;
+	alpha_b = (float)(b >> 24) / 255.0f;
+	alpha = alpha_a + (alpha_b - alpha_a) * t;
+	if (alpha <= 0.0f)
+		return 0;
+	if (alpha > 1.0f)
+		alpha = 1.0f;
+	out = (uint32_t)(alpha * 255.0f + 0.5f) << 24;
+	for (shift = 0; shift <= 16; shift += 8) {
+		value = (float)((a >> shift) & 0xffU) * alpha_a;
+		value = (value + ((float)((b >> shift) & 0xffU) * alpha_b - value) * t) / alpha;
+		if (value < 0.0f)
+			value = 0.0f;
+		if (value > 255.0f)
+			value = 255.0f;
+		out |= (uint32_t)(value + 0.5f) << shift;
+	}
+	return out;
+}
+
+/* A color of a style with currentcolor resolved to the style's color. */
+static uint32_t
+cascade_color_resolved(
+	uint32_t color,
+	const struct css_style *style)
+{
+	return color == CSS_CURRENT_COLOR ? style->color : color;
+}
+
+/* The length a property of a group sets (NULL for one that is not a length), and whether it is never negative. */
+static struct css_length *
+cascade_animation_length(
+	struct css_style *style,
+	int group,
+	int *nonnegative)
+{
+	*nonnegative = 1;
+	switch (group) {
+	case CSS_PROP_WIDTH:
+		return &style->width;
+	case CSS_PROP_HEIGHT:
+		return &style->height;
+	case CSS_PROP_MIN_WIDTH:
+		return &style->min_width;
+	case CSS_PROP_MAX_WIDTH:
+		return &style->max_width;
+	case CSS_PROP_MIN_HEIGHT:
+		return &style->min_height;
+	case CSS_PROP_MAX_HEIGHT:
+		return &style->max_height;
+	case CSS_PROP_PADDING_TOP:
+	case CSS_PROP_PADDING_RIGHT:
+	case CSS_PROP_PADDING_BOTTOM:
+	case CSS_PROP_PADDING_LEFT:
+		return &style->padding[group - CSS_PROP_PADDING_TOP];
+	case CSS_PROP_MARGIN_TOP:
+	case CSS_PROP_MARGIN_RIGHT:
+	case CSS_PROP_MARGIN_BOTTOM:
+	case CSS_PROP_MARGIN_LEFT:
+		*nonnegative = 0;
+		return &style->margin[group - CSS_PROP_MARGIN_TOP];
+	case CSS_PROP_TOP:
+	case CSS_PROP_RIGHT:
+	case CSS_PROP_BOTTOM:
+	case CSS_PROP_LEFT:
+		*nonnegative = 0;
+		return &style->offset[group - CSS_PROP_TOP];
+	default:
+		return NULL;
+	}
+}
+
+/*
+ * Mixes the value of a group of cascade_animation_others in two styles (the style's own with a keyframe's declarations applied) at a
+ * share into a style.  Returns 0, changing nothing, for a value that does not mix (the caller takes the nearer keyframe's).
+ */
+static int
+cascade_animation_mix(
+	int group,
+	struct css_style *from,
+	struct css_style *to,
+	float share,
+	struct css_style *style)
+{
+	struct css_length *length;
+	struct css_length *a;
+	struct css_length *b;
+	int nonnegative;
+	int index;
+	int turns_a;
+	int turns_b;
+
+	switch (group) {
+	case CSS_PROP_VISIBILITY:
+		/* Between visible and another value it is visible, but at the ends. */
+		if (from->visibility != 0 && to->visibility != 0)
+			return 0;
+		style->visibility = share <= 0.0f ? from->visibility : share >= 1.0f ? to->visibility : 0;
+		return 1;
+	case CSS_PROP_COLOR:
+		style->color = cascade_color_mix(from->color, to->color, share);
+		return 1;
+	case CSS_PROP_BACKGROUND_COLOR:
+		style->background_color = cascade_color_mix(cascade_color_resolved(from->background_color, style),
+		    cascade_color_resolved(to->background_color, style), share);
+		return 1;
+	case CSS_PROP_BORDER_TOP_COLOR:
+	case CSS_PROP_BORDER_RIGHT_COLOR:
+	case CSS_PROP_BORDER_BOTTOM_COLOR:
+	case CSS_PROP_BORDER_LEFT_COLOR:
+		index = group - CSS_PROP_BORDER_TOP_COLOR;
+		style->border_color[index] = cascade_color_mix(cascade_color_resolved(from->border_color[index], style),
+		    cascade_color_resolved(to->border_color[index], style), share);
+		return 1;
+	case CSS_PROP_OUTLINE_COLOR:
+		style->outline_color = cascade_color_mix(cascade_color_resolved(from->outline_color, style),
+		    cascade_color_resolved(to->outline_color, style), share);
+		return 1;
+	case CSS_PROP_ROTATE_X:
+		turns_a = (from->transform_own & CSS_OWN_ROTATE) != 0;
+		turns_b = (to->transform_own & CSS_OWN_ROTATE) != 0;
+		if (!turns_a && turns_b) {
+			memcpy(from->rotate_own, to->rotate_own, 3U * sizeof(float));
+			from->rotate_own[3] = 0.0f;
+		}
+		if (turns_a && !turns_b) {
+			memcpy(to->rotate_own, from->rotate_own, 3U * sizeof(float));
+			to->rotate_own[3] = 0.0f;
+		}
+		if (memcmp(from->rotate_own, to->rotate_own, 3U * sizeof(float)) != 0)
+			return 0;
+		memcpy(style->rotate_own, from->rotate_own, 3U * sizeof(float));
+		style->rotate_own[3] = from->rotate_own[3] + (to->rotate_own[3] - from->rotate_own[3]) * share;
+		style->transform_own &= ~CSS_OWN_ROTATE;
+		if (turns_a || turns_b)
+			style->transform_own |= CSS_OWN_ROTATE;
+		return 1;
+	default:
+		break;
+	}
+	length = cascade_animation_length(style, group, &nonnegative);
+	if (length == NULL)
+		return 0;
+	a = cascade_animation_length(from, group, &nonnegative);
+	b = cascade_animation_length(to, group, &nonnegative);
+	if ((a->unit != CSS_UNIT_PX && a->unit != CSS_UNIT_PERCENT) || a->unit != b->unit)
+		return 0;
+	length->unit = a->unit;
+	length->value = a->value + (b->value - a->value) * share;
+	length->offset = a->offset + (b->offset - a->offset) * share;
+	if (nonnegative && length->value < 0.0f)
+		length->value = 0.0f;
+	return 1;
+}
+
+/* Whether an @keyframes rule sets a property cascade_animation_others mixes. */
+static int
+cascade_animation_has_others(
+	const struct css_keyframes_rule *rule)
+{
+	size_t index;
+	size_t declaration;
+
+	for (index = 0; index < rule->frame_count; index++) {
+		for (declaration = 0; declaration < rule->frames[index].declaration_count; declaration++) {
+			if (cascade_animation_group(rule->frames[index].declarations[declaration].property) >= 0)
+				return 1;
+		}
+	}
+	return 0;
+}
+
+/*
+ * Applies the properties of an @keyframes rule the cascade mixes nowhere else (the colors, the rotate property, the lengths of the
+ * box, and the others at the nearer keyframe) at a progress: each between the keyframes around the progress that set it, the style's
+ * own value standing in for a missing one, by the timing function of the keyframe before it.  work is two styles of room.
+ */
+static void
+cascade_animation_others(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct css_style *parent,
+	const struct css_keyframes_rule *rule,
+	const struct css_animation *animation,
+	struct css_style *work,
+	float progress)
+{
+	unsigned char seen[(CSS_PROP_COUNT + 7) / 8];
+	const struct css_keyframe *frame;
+	const struct css_keyframe *from_frame;
+	const struct css_keyframe *to_frame;
+	const struct css_keyframe *chosen;
+	float from_offset;
+	float to_offset;
+	float share;
+	size_t index;
+	size_t at;
+	size_t declaration;
+	int group;
+
+	memset(seen, 0, sizeof(seen));
+	for (index = 0; index < rule->frame_count; index++) {
+		for (declaration = 0; declaration < rule->frames[index].declaration_count; declaration++) {
+			group = cascade_animation_group(rule->frames[index].declarations[declaration].property);
+			if (group < 0 || (seen[group / 8] & (1U << (group % 8))) != 0)
+				continue;
+			seen[group / 8] |= (unsigned char)(1U << (group % 8));
+
+			/* The nearest keyframes before and after the progress that set it. */
+			from_frame = NULL;
+			to_frame = NULL;
+			from_offset = 0.0f;
+			to_offset = 1.0f;
+			for (at = 0; at < rule->frame_count; at++) {
+				frame = &rule->frames[at];
+				if (!cascade_animation_group_frame(engine, NULL, parent, frame, group, 0))
+					continue;
+				if (frame->offset <= progress && (from_frame == NULL || frame->offset >= from_offset)) {
+					from_offset = frame->offset;
+					from_frame = frame;
+				}
+				if (frame->offset >= progress && (to_frame == NULL || frame->offset < to_offset)) {
+					to_offset = frame->offset;
+					to_frame = frame;
+				}
+			}
+			share = to_offset > from_offset ? (progress - from_offset) / (to_offset - from_offset) : 0.0f;
+			share = cascade_animation_ease(animation, from_frame, share);
+			work[0] = *style;
+			work[1] = *style;
+			if (from_frame != NULL) {
+				(void)cascade_animation_group_frame(engine, &work[0], parent, from_frame, group, 1);
+			}
+			if (to_frame != NULL) {
+				(void)cascade_animation_group_frame(engine, &work[1], parent, to_frame, group, 1);
+			}
+			if (cascade_animation_mix(group, &work[0], &work[1], share, style))
+				continue;
+
+			/* A value that does not mix is the nearer keyframe's. */
+			chosen = share < 0.5f ? from_frame : to_frame;
+			if (chosen != NULL)
+				(void)cascade_animation_group_frame(engine, style, parent, chosen, group, 1);
+		}
+	}
+}
+
 /*
  * Applies an @keyframes animation (the index of its name): its opacity, transform, translate and scale by the clock of the page's
  * motions (where it has them; else its opacity where the animation is shown without a clock), and its backdrop-filter, filter and
  * grid tracks at the same progress, mixed between the keyframes around it by the timing function of the keyframe before it, the
- * style's own value standing in for a missing 0% or 100%.  Other properties of the keyframes are not applied.
+ * style's own value standing in for a missing 0% or 100%.  Its other properties, the colors, the rotate property and the lengths of the box,
+ * are mixed by cascade_animation_others.
  */
 static void
 cascade_animation_one(
@@ -12445,6 +12771,7 @@ cascade_animation_one(
 	const struct css_keyframe *frame;
 	const struct css_keyframe *from_frame;
 	struct css_style *scratch;
+	struct css_style *others;
 	const struct css_filter *own;
 	const struct css_filter *filter_items;
 	struct css_filter from[CSS_FILTERS];
@@ -12656,6 +12983,13 @@ cascade_animation_one(
 		} else {
 			style->rows = items;
 			style->row_count = blended_count;
+		}
+	}
+	if (cascade_animation_has_others(rule)) {
+		others = malloc(2U * sizeof(*others));
+		if (others != NULL) {
+			cascade_animation_others(engine, style, parent, rule, animation, others, progress);
+			free(others);
 		}
 	}
 	free(scratch);

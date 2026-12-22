@@ -1251,10 +1251,13 @@
       if (elapsed < 0) return tr.from;
       return blendText(tr.type, tr.from, tr.to, easeText(tr.timing, x), prop);
     }
+    // The properties whose CSS animations the style engine gives by the page's clock (its computed value has them).
+    var ENGINE_ANIMATED = { __proto__: null, 'background-color': 1, 'color': 1 };
     function animatedValue(el, prop, unused, cs) {
-      var st = stateOf(el), value, list = [], v, a, base;
+      var st = stateOf(el), value, list = [], v, a, base, shown = null;
       // The value without the animation that the style engine gives the filters and the grid tracks at the start of the page's time.
       if (cs.getPropertyValue('animation-name') !== 'none') {
+        if (ENGINE_ANIMATED[prop] === 1) shown = cs.getPropertyValue(prop);
         native.animationOff(1);
         base = cs.getPropertyValue(prop);
         native.animationOff(0);
@@ -1262,7 +1265,7 @@
         base = cs.getPropertyValue(prop);
       }
       value = transitionValue(el, prop, base, st, cs);
-      v = cssAnimationValue(el, prop, value, st, cs);
+      v = shown !== null ? (shown !== base ? shown : null) : cssAnimationValue(el, prop, value, st, cs);
       if (v !== null) value = v;
       if (SET_SIZE(all) !== 0) {
         SET_FOR_EACH(all, function (x) { if (x._target === el && effectPseudo(x) === null && (x._state === 'running' || x._state === 'paused' || x._state === 'finished')) list.push(x); });
