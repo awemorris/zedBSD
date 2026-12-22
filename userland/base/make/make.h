@@ -20,6 +20,7 @@
 #ifndef USERLAND_BASE_MAKE_MAKE_H
 #define USERLAND_BASE_MAKE_MAKE_H
 
+#include <glob.h>
 #include <stddef.h>
 #include <stdio.h>
 
@@ -269,6 +270,10 @@ extern int make_ignore_all;
 extern int make_silent_all;
 extern int make_posix;
 extern int make_not_parallel;
+
+/* dircache.c */
+void dircache_setup_glob(glob_t *found);
+void dircache_flush(void);
 
 /* util.c */
 void *make_malloc(size_t size);

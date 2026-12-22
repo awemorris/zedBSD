@@ -879,8 +879,9 @@ reap(
 		else if (child == 0)
 			children_lost("no child ended");
 
-		/* Moves the child's job on. */
+		/* Forgets the directories the command may have changed until its end, and moves its job on. */
 		failures = 0;
+		dircache_flush();
 		child_ended(child, raw_status);
 		taken++;
 		if (block)
@@ -1098,6 +1099,9 @@ spawn(
 	arguments[2] = (char *)command;
 	arguments[3] = NULL;
 
+	/* The command may change any file, so what make read of directories is forgotten. */
+	dircache_flush();
+
 	/* Starts the shell with posix_spawn, its output where it was asked for. */
 	error = posix_spawn_file_actions_init(&actions);
 	if (error == 0 && output >= 0)
@@ -1146,6 +1150,9 @@ wait_for(
 		if (errno != EINTR)
 			return 127;
 	}
+
+	/* Forgets the directories the command may have changed until its end. */
+	dircache_flush();
 
 	/* Turns the raw status into the shell's. */
 	status = shell_status(raw_status);

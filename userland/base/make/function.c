@@ -1069,7 +1069,7 @@ run_wildcard(
 	int first;
 	int error;
 
-	/* Each pattern through glob. */
+	/* Each pattern through glob, which reads directories through make's cache. */
 	(void)context;
 	(void)count;
 	cursor = arguments[0];
@@ -1080,7 +1080,8 @@ run_wildcard(
 			break;
 		pattern = make_strndup(word, length);
 		memset(&found, 0, sizeof(found));
-		error = glob(pattern, 0, NULL, &found);
+		dircache_setup_glob(&found);
+		error = glob(pattern, GLOB_ALTDIRFUNC, NULL, &found);
 		free(pattern);
 		if (error != 0) {
 			globfree(&found);
