@@ -45,13 +45,15 @@
 
 /*
  * Where the walk over a block's inline content has got to: the forced
- * breaks passed, the last box of the content walked so far, and the line to
- * start looking for that box's fragments from (the lines holding the
+ * breaks passed, the last box of the content walked so far, the last one
+ * that is not collapsible whitespace (whitespace may leave no fragment), and
+ * the line to start looking for their fragments from (the lines holding the
  * content only advance along the walk).
  */
 struct box_static_walk {
 	size_t breaks;
 	const struct layout_box *before;
+	const struct layout_box *solid;
 	size_t line;
 };
 
@@ -553,6 +555,7 @@ layout_absolute(
 		box_inline_relative(box);
 		walk.breaks = 0;
 		walk.before = NULL;
+		walk.solid = NULL;
 		walk.line = 0;
 		box_static_inline(box, box, content_x, content_y, &walk);
 		return;
@@ -5888,6 +5891,7 @@ box_static_inline(
 	struct layout_box *child;
 	const struct layout_line *line;
 	const struct layout_box *inside;
+	const struct layout_box *inside_solid;
 	layout_unit dx;
 	layout_unit dy;
 
@@ -5929,8 +5933,10 @@ box_static_inline(
 		if (child->floating != CSS_FLOAT_NONE || child->atomic || child->svg_foreign) {
 			layout_inline_offset(child, block, &dx, &dy);
 			layout_absolute(child, x + dx, y + dy);
-			if (child->floating == CSS_FLOAT_NONE)
+			if (child->floating == CSS_FLOAT_NONE) {
 				walk->before = child;
+				walk->solid = child;
+			}
 			continue;
 		}
 
@@ -5940,11 +5946,17 @@ box_static_inline(
 
 		/* An inline box's content; the box itself is what comes before when it held some. */
 		inside = walk->before;
-		if (child->kind != LAYOUT_INLINE)
+		inside_solid = walk->solid;
+		if (child->kind != LAYOUT_INLINE) {
 			walk->before = child;
+			if (!box_is_whitespace(child))
+				walk->solid = child;
+		}
 		box_static_inline(block, child, x, y, walk);
 		if (child->kind == LAYOUT_INLINE && walk->before != inside)
 			walk->before = child;
+		if (child->kind == LAYOUT_INLINE && walk->solid != inside_solid)
+			walk->solid = child;
 	}
 }
 
@@ -5968,45 +5980,75 @@ box_static_line(
 	const struct layout_line *line;
 	const struct layout_fragment *fragment;
 	const struct layout_box *before;
+	const struct layout_box *solid;
 	const struct layout_box *owner;
 	layout_unit along;
+	layout_unit along_solid;
 	layout_unit edge;
 	layout_unit dx;
 	layout_unit dy;
 	size_t found;
+	size_t found_solid;
 	size_t index;
 	size_t at;
 	int depth;
 	int after;
+	int hit;
 	int rtl;
 
 	rtl = block->style->direction == CSS_DIRECTION_RTL;
 	if (block->line_count == 0 || block->vertical_inline == 2 || (block->vertical_inline != 0 && rtl))
 		return;
 
-	/* The line and the end of the last fragment that the content before it (or a box inside that) made. */
+	/*
+	 * The line and the end of the last fragment that the content before it
+	 * (or a box inside that) made; when that content made none (whitespace
+	 * collapsed away), the last content before it that is not whitespace,
+	 * unless that is a forced break.
+	 */
 	before = walk->before;
+	solid = walk->solid;
+	if (solid == NULL || solid->kind == LAYOUT_LINE_BREAK)
+		solid = before;
 	found = SIZE_MAX;
+	found_solid = SIZE_MAX;
 	along = 0;
+	along_solid = 0;
 	if (before != NULL && before->kind != LAYOUT_LINE_BREAK) {
-		/* Its lines follow the ones of the content before it, and are next to each other. */
+		/*
+		 * Its lines follow the ones of that content; a line of only other
+		 * content after them ends the search (a line of a forced break alone
+		 * holds no fragment).
+		 */
 		for (index = walk->line; index < block->line_count; index++) {
 			line = &block->lines[index];
+			hit = 0;
 			for (at = 0; at < line->fragment_count; at++) {
 				fragment = &line->fragments[at];
 				owner = fragment->box;
-				for (depth = 0; owner != NULL && owner != before && owner != block && depth < 64; depth++)
+				for (depth = 0; owner != NULL && owner != before && owner != solid && owner != block && depth < 64; depth++)
 					owner = owner->parent;
-				if (owner != before)
+				if (owner != before && owner != solid)
 					continue;
+				hit = 1;
 				layout_inline_offset(fragment->box, block, &dx, &dy);
 				edge = fragment->x - dx + fragment->width;
-				if (found != index || edge > along)
-					along = edge;
-				found = index;
+				if (owner == before) {
+					if (found != index || edge > along)
+						along = edge;
+					found = index;
+				} else {
+					if (found_solid != index || edge > along_solid)
+						along_solid = edge;
+					found_solid = index;
+				}
 			}
-			if (found != SIZE_MAX && found != index)
+			if (!hit && line->fragment_count != 0 && (found != SIZE_MAX || found_solid != SIZE_MAX))
 				break;
+		}
+		if (found == SIZE_MAX) {
+			found = found_solid;
+			along = along_solid;
 		}
 		if (found != SIZE_MAX)
 			walk->line = found;
