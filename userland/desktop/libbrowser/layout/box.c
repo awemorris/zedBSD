@@ -588,8 +588,8 @@ int
 layout_contains_absolute(
 	const struct layout_box *box)
 {
-	/* Positioned, or transformed. */
-	return layout_is_positioned(box) || layout_contains_fixed(box);
+	/* Positioned, or transformed, or an svg with the boxes of its foreignObject elements under it. */
+	return layout_is_positioned(box) || layout_contains_fixed(box) || box->svg_foreign;
 }
 
 /* Tells whether a box is the containing block of the fixed boxes inside it: a block with a transform, a filter, layout or paint containment (css_style_contains_fixed). */
@@ -724,7 +724,7 @@ layout_paint_map(
 	out->d = matrix.d;
 
 	/* A plain scale of a box with nothing inside was done by the layout. */
-	if (box->first_child == NULL && box->lines == NULL && layout_paint_map_plain(out))
+	if (layout_bakes_scale(box) && layout_paint_map_plain(out))
 		return 0;
 
 	/* The origin, from the border box's top left. */
@@ -1603,6 +1603,19 @@ layout_kind_of(
 	}
 }
 
+/* Builds the box of an element under a box (the build of the children does it for each child; foreign.c, for the elements an svg's walk finds). */
+int
+layout_build_element(
+	struct layout_tree *tree,
+	struct css_engine *css,
+	struct dom_element *element,
+	const struct css_style *parent_style,
+	struct layout_box *parent,
+	int depth)
+{
+	return box_build_element(tree, css, element, parent_style, parent, depth);
+}
+
 /* Builds the box of an element (none for display: none) and of its children. */
 static int
 box_build_element(
@@ -1616,6 +1629,8 @@ box_build_element(
 	struct css_style *style;
 	struct layout_box *box;
 	struct layout_kind kinds;
+	struct layout_svg_fo *foreign;
+	struct css_style *own;
 	const struct img_bitmap *image;
 	int64_t started;
 	float unused_density;
@@ -1630,6 +1645,10 @@ box_build_element(
 	int atomic;
 	int kind;
 	int error;
+
+	/* What an svg's walk handed this element (whatever way the build goes on): taken at once, so that no other element gets it. */
+	foreign = tree->foreign_next;
+	tree->foreign_next = NULL;
 
 	/* Boxes past the depth limit are dropped. */
 	if (depth > LAYOUT_DEPTH_MAX)
@@ -1716,6 +1735,12 @@ box_build_element(
 			layout_profile_construct_add(LAYOUT_CONSTRUCT_IMAGE, started);
 	}
 
+	/* A foreignObject an svg's walk found is an absolute block, placed and scaled by what the svg's layout gives it. */
+	if (foreign != NULL && element->ns == DOM_NS_SVG && element->tag == DOM_TAG_FOREIGNOBJECT)
+		layout_svg_foreign_style(style, foreign);
+	else
+		foreign = NULL;
+
 	/* What kind of box it makes and how it stands. */
 	layout_kind_of(element, style, parent == NULL, image != NULL, &kinds);
 	kind = kinds.kind;
@@ -1746,6 +1771,7 @@ box_build_element(
 	box->out_of_flow = out_of_flow;
 	box->floating = floating;
 	box->atomic = atomic;
+	box->svg_fo = foreign;
 
 	/* A replaced box shows its element's image (the one found above, or looked up now), and has no children. */
 	if (replaced && !is_control) {
@@ -1784,9 +1810,23 @@ box_build_element(
 		box_append(parent, box);
 	}
 
-	/* A loaded object or iframe keeps fallback children only in the DOM. */
+	/* A loaded object or iframe keeps fallback children only in the DOM; an svg's picture has boxes only for the HTML in its foreignObject elements. */
 	if (replaced || is_iframe || is_loaded_object) {
 		error = 0;
+		if (replaced && box->image != NULL && element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG) {
+			error = layout_svg_foreign_build(tree, css, element, style, box, depth);
+
+			/* An svg cuts what is in it at its edges (the user agent's rule for an svg that is not the root), the boxes of its foreignObject elements too. */
+			if (error == 0 && box->svg_foreign) {
+				own = layout_style_w(tree, box);
+				if (own == NULL) {
+					error = ENOMEM;
+					goto done;
+				}
+				own->overflow_x = CSS_OVERFLOW_HIDDEN;
+				own->overflow_y = CSS_OVERFLOW_HIDDEN;
+			}
+		}
 		goto done;
 	}
 
@@ -3410,6 +3450,10 @@ layout_box_paint_patchable(
 {
 	struct css_style style;
 
+	/* The box of a foreignObject is placed and transformed by its svg's layout, not by its element's style. */
+	if (box->svg_fo != NULL)
+		return 0;
+
 	/* The element's one box, standing as the layout left it. */
 	if (box->pseudo != 0 || box->continuation || box->fragmented || box->vt_tree || box->physical_style != NULL || box->try_base != NULL)
 		return 0;
@@ -3479,7 +3523,7 @@ box_transform_patchable(
 		return 0;
 	if (!(box->style->transform_set || box->style->transform_own != 0) || !(from->transform_set || from->transform_own != 0))
 		return 0;
-	if ((box->first_child != NULL || box->lines != NULL) && box_linear_part(box->style, &matrix) != box_linear_part(from, &matrix))
+	if (!layout_bakes_scale(box) && box_linear_part(box->style, &matrix) != box_linear_part(from, &matrix))
 		return 0;
 
 	/* Not placed by an anchor, and not held by a scrolled container or a pinned box. */
@@ -3497,7 +3541,7 @@ box_transform_patchable(
 		return 0;
 
 	/* Scaled by the layout as its transform says (a box another tree made as it is may not have been), or its content box where the final pass put it. */
-	if (box->first_child == NULL && box->lines == NULL) {
+	if (layout_bakes_scale(box)) {
 		box_scale_of(box->style, &scale_x, &scale_y);
 		scaled = !(scale_x == 1.0f && scale_y == 1.0f) && scale_x >= 0 && scale_y >= 0;
 		if (scaled != box->unscaled)
@@ -3545,7 +3589,7 @@ box_transform_reach(
 
 	/* Where the placing put it: at its place before the transform, with its sizes before the scale, moved by its translation. */
 	memcpy(&base, box, sizeof(base));
-	if (base.first_child == NULL && base.lines == NULL && base.unscaled) {
+	if (layout_bakes_scale(&base) && base.unscaled) {
 		memcpy(base.border, base.unscaled_border, sizeof(base.border));
 		base.width = base.unscaled_width;
 		base.height = base.unscaled_height;
@@ -3612,7 +3656,7 @@ box_transform_place(
 	y = box->y - box->transform_dy;
 
 	/* A box with something inside: the translation alone moved it (its scale is painted). */
-	if (box->first_child != NULL || box->lines != NULL) {
+	if (!layout_bakes_scale(box)) {
 		dx = 0;
 		dy = 0;
 		box_transform_offset(box, &dx, &dy);
@@ -5317,8 +5361,8 @@ box_scale_one(
 	layout_unit minimum;
 	int index;
 
-	/* A box with nothing inside, which the transform scales. */
-	if (box->first_child != NULL || box->lines != NULL)
+	/* A box with nothing inside, which the transform scales (an svg with the boxes of its foreignObject elements is one too: they are placed for the scale). */
+	if (!layout_bakes_scale(box))
 		return;
 	if (box->kind != LAYOUT_BLOCK && !box->atomic && !box->replaced)
 		return;
@@ -5630,7 +5674,7 @@ box_static_inline(
 		}
 
 		/* A float or an inline block moves with the content box, and with the relatively positioned inline boxes around it. */
-		if (child->floating != CSS_FLOAT_NONE || child->atomic) {
+		if (child->floating != CSS_FLOAT_NONE || child->atomic || child->svg_foreign) {
 			layout_inline_offset(child, block, &dx, &dy);
 			layout_absolute(child, x + dx, y + dy);
 			continue;

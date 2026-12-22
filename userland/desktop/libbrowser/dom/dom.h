@@ -781,6 +781,8 @@ struct dom_document {
 	uint32_t svg_reference_generation;
 	/* Grows when the markup an inline svg's picture is drawn from may change: a node in or under an SVG element changes, goes in or out, or a subtree with an SVG element goes into the document (change.c). */
 	uint32_t svg_markup_generation;
+	/* Set, and never cleared, once an SVG foreignObject was made in the document, or nodes came from a document where one had (dom_adopt): without it no svg has the boxes of one. */
+	int svg_foreign_seen;
 	/* Set, and never cleared, once an element of the document got a shadow root, or nodes came from a document where one had (dom_adopt). */
 	int shadow_attached;
 	/* The document a template's contents are of, made when first needed (NULL: none yet); template_inert is set in such a document, which is its own. */

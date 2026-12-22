@@ -3594,7 +3594,7 @@ inline_place_atomics(
 	for (index = 0; index < line->fragment_count; index++) {
 		fragment = &line->fragments[index];
 		atomic = fragment->box;
-		if (!atomic->atomic)
+		if (!atomic->atomic && !atomic->svg_foreign)
 			continue;
 		atomic->x = line->left + fragment->x + atomic->margin[CSS_LEFT];
 		atomic->y = line->y + line->baseline + fragment->shift - fragment->ascent + atomic->margin[CSS_TOP];
