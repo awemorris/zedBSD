@@ -60,6 +60,13 @@
 #define DOM_NODE_PLACE_OF 0x4000U
 
 /*
+ * The style engine asked a :has() of the element when it matched a selector that could match by it (never cleared,
+ * as the places are not).  A style can hang on the answer of a :has() only on an element so marked: a change below
+ * an element without the mark that changes what a :has() answers there restyles nothing.
+ */
+#define DOM_NODE_HAS_ASKED 0x8000U
+
+/*
  * The kinds of node, numbered as the DOM's nodeType numbers them.
  */
 enum dom_node_type {
