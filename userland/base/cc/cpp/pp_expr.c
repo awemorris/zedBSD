@@ -274,6 +274,34 @@ static const char *const known_builtins[] = {
 	"__builtin_offsetof"
 };
 
+/*
+ * A feature that __has_feature and __has_extension know: the first edition
+ * whose language has it, and the first edition in which the compiler takes
+ * it.
+ */
+struct known_feature {
+	const char *name;
+	enum pp_standard feature_from;
+	enum pp_standard extension_from;
+};
+
+/*
+ * The features the compiler has, with the names clang gives them.  The
+ * keywords of C11 are not keywords before C11, so they are no extension
+ * there; _Generic is a keyword from C99 and _Static_assert in every edition.
+ */
+static const struct known_feature known_features[] = {
+	{ "c_alignas", PP_STD_C11, PP_STD_C11 },
+	{ "c_alignof", PP_STD_C11, PP_STD_C11 },
+	{ "c_atomic", PP_STD_C11, PP_STD_C11 },
+	{ "c_generic_selections", PP_STD_C11, PP_STD_C99 },
+	{ "c_static_assert", PP_STD_C11, PP_STD_C89 },
+	{ "c_thread_local", PP_STD_C11, PP_STD_C11 },
+	{ "tls", PP_STD_C89, PP_STD_C89 },
+	{ "enumerator_attributes", PP_STD_C89, PP_STD_C89 },
+	{ "attribute_deprecated_with_message", PP_STD_C89, PP_STD_C89 }
+};
+
 static int parse_conditional(struct pp_expr_state *state, struct pp_value *value);
 static int parse_binary(struct pp_expr_state *state, int precedence, struct pp_value *value);
 static int parse_unary(struct pp_expr_state *state, struct pp_value *value);
@@ -355,7 +383,7 @@ pp_eval_if(
 		return -1;
 	}
 
-	/* Replaces every __has_include, __has_embed, __has_c_attribute, __has_builtin and __has_attribute operator by its value, before any macro is expanded. */
+	/* Replaces every __has_include, __has_embed, __has_c_attribute, __has_builtin, __has_attribute, __has_feature and __has_extension operator by its value, before any macro is expanded. */
 	status = replace_has_operators(pp, &line);
 	if (status < 0) {
 		zc_vec_free(&line);
@@ -612,6 +640,56 @@ pp_gnu_attribute_value(
 	}
 
 	/* Reports that the compiler has no attribute of that name. */
+	return 0;
+}
+
+/*
+ * Returns the value of __has_feature, or of __has_extension when extension
+ * is not 0, for one name.
+ *
+ * A name that is spelled with two underscores before and after it stands
+ * for the plain name.  An unknown name gives 0.
+ */
+int
+pp_feature_value(
+	const char *name,
+	int extension,
+	enum pp_standard standard)
+{
+	size_t length;
+	size_t start;
+	size_t index;
+	int different;
+
+	/* The form __name__ is the feature name; a name of only underscores is not one. */
+	length = strlen(name);
+	start = 0;
+	if (length > 4 && name[0] == '_' && name[1] == '_' && name[length - 1] == '_' && name[length - 2] == '_') {
+		start = 2;
+		length -= 4;
+	}
+
+	/* Looks the name up among the features. */
+	for (index = 0;
+	     index < ZC_COUNTOF(known_features);
+	     index++) {
+		if (strlen(known_features[index].name) != length)
+			continue;
+
+		different = strncmp(known_features[index].name, name + start, length);
+		if (different != 0)
+			continue;
+
+		/* The feature is there from its edition; as an extension, from the edition that takes it. */
+		if (standard >= known_features[index].feature_from)
+			return 1;
+		if (extension != 0 && standard >= known_features[index].extension_from)
+			return 1;
+
+		return 0;
+	}
+
+	/* Reports that the compiler has no feature of that name. */
 	return 0;
 }
 
@@ -2126,6 +2204,10 @@ is_has_operator_name(
 		return 1;
 	if (name == pp->name_has_attribute)
 		return 1;
+	if (name == pp->name_has_feature)
+		return 1;
+	if (name == pp->name_has_extension)
+		return 1;
 
 	/* No other name is. */
 	return 0;
@@ -2238,7 +2320,7 @@ replace_c_attribute(
 }
 
 /*
- * Replaces every __has_include, __has_embed, __has_c_attribute, __has_builtin and __has_attribute operator of a #if line by its value; 0, or -1 after a diagnostic.
+ * Replaces every __has_include, __has_embed, __has_c_attribute, __has_builtin, __has_attribute, __has_feature and __has_extension operator of a #if line by its value; 0, or -1 after a diagnostic.
  *
  * It runs before the macros of the line are expanded, so that the operand
  * of __has_include is the header as it is written.  The operand of defined
@@ -2262,6 +2344,7 @@ replace_has_operators(
 	size_t operand_count;
 	long embed_value;
 	int found;
+	int extension;
 	int status;
 	int is_open;
 	int failed;
@@ -2312,7 +2395,9 @@ replace_has_operators(
 		    token->spelling != pp->name_has_embed &&
 		    token->spelling != pp->name_has_c_attribute &&
 		    token->spelling != pp->name_has_builtin &&
-		    token->spelling != pp->name_has_attribute) {
+		    token->spelling != pp->name_has_attribute &&
+		    token->spelling != pp->name_has_feature &&
+		    token->spelling != pp->name_has_extension) {
 			slot = zc_vec_push(&replaced);
 			*slot = *token;
 			index++;
@@ -2390,6 +2475,22 @@ replace_has_operators(
 			}
 
 			found = pp_gnu_attribute_value(tokens[index + 2].spelling);
+			result.spelling = pp_intern(pp, "0", 1);
+			if (found != 0)
+				result.spelling = pp_intern(pp, "1", 1);
+			result.length = 1;
+		} else if (token->spelling == pp->name_has_feature || token->spelling == pp->name_has_extension) {
+			/* The operand is one name, which is not expanded; -pedantic-errors makes every extension an error, so __has_extension is __has_feature there. */
+			if (operand_count != 1 || tokens[index + 2].kind != PP_TOKEN_IDENTIFIER) {
+				zc_error(pp->diag, &token->loc, "malformed %s", token->spelling);
+				failed = 1;
+				continue;
+			}
+
+			extension = 0;
+			if (token->spelling == pp->name_has_extension && pp->options->pedantic_errors == 0)
+				extension = 1;
+			found = pp_feature_value(tokens[index + 2].spelling, extension, pp->options->standard);
 			result.spelling = pp_intern(pp, "0", 1);
 			if (found != 0)
 				result.spelling = pp_intern(pp, "1", 1);

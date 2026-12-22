@@ -439,6 +439,8 @@ struct pp_state {
 	const char *name_has_c_attribute;	/* interned "__has_c_attribute" (C23 6.10.2): as name_has_include; 0 for every attribute before C23 */
 	const char *name_has_builtin;	/* interned "__has_builtin": as name_has_include; 1 for a name the compiler knows as a builtin */
 	const char *name_has_attribute;	/* interned "__has_attribute": as name_has_include; 1 for an attribute that __attribute__ takes */
+	const char *name_has_feature;	/* interned "__has_feature": as name_has_include; 1 for a feature of the language the edition has */
+	const char *name_has_extension;	/* interned "__has_extension": as name_has_include; 1 for a feature the compiler takes in the edition */
 	struct pp_embed_source *embeds;	/* the #embed expansions being read, innermost first; NULL for none */
 	int in_pragma_line;		/* 1 from the PRAGMA_BEGIN pp_next returned until its PRAGMA_END: a _Pragma operator met then is an error */
 	const char *name_omp;		/* interned "omp": the name space of OpenMP directives ([OMP52] 3.1) */
@@ -656,6 +658,13 @@ int pp_builtin_value(const char *name);
  * __name__; 0 for every other name.  There is no error.
  */
 int pp_gnu_attribute_value(const char *name);
+
+/*
+ * The value __has_feature, or __has_extension when extension is not 0,
+ * gives for a name in an edition: 1 for a feature the compiler has there,
+ * written as name or as __name__; 0 for every other name.  There is no error.
+ */
+int pp_feature_value(const char *name, int extension, enum pp_standard standard);
 
 
 /*

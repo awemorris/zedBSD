@@ -101,6 +101,7 @@ static void test_has_include(void);
 static void test_has_c_attribute(void);
 static void test_has_builtin(void);
 static void test_has_attribute(void);
+static void test_has_feature(void);
 static void test_if_true_false(void);
 static void test_binary_constants(void);
 static void test_digit_separators(void);
@@ -858,6 +859,57 @@ test_has_attribute(void)
 	expect_if_error(PP_STD_C23, "__has_attribute(a b)");
 	expect_if_error(PP_STD_C23, "__has_attribute(gnu::packed)");
 	expect_if_error(PP_STD_C23, "__has_attribute(packed");
+}
+
+/* Checks __has_feature and __has_extension. */
+static void
+test_has_feature(void)
+{
+	struct run_result result;
+	struct run_config config;
+
+	/* The features of C11 are features from C11 on. */
+	expect_if(PP_STD_C11, "__has_feature(c_alignas) && __has_feature(c_alignof) && __has_feature(c_atomic)", 1);
+	expect_if(PP_STD_C17, "__has_feature(c_generic_selections) && __has_feature(c_static_assert) && __has_feature(c_thread_local)", 1);
+	expect_if(PP_STD_C23, "__has_feature(__c_atomic__)", 1);
+
+	/* Before C11 they are not; as extensions, only what the compiler takes there. */
+	expect_if(PP_STD_C99, "__has_feature(c_static_assert) || __has_feature(c_generic_selections)", 0);
+	expect_if(PP_STD_C89, "__has_extension(c_static_assert)", 1);
+	expect_if(PP_STD_C89, "__has_extension(c_generic_selections)", 0);
+	expect_if(PP_STD_C99, "__has_extension(c_generic_selections)", 1);
+	expect_if(PP_STD_C99, "__has_extension(c_alignas) || __has_extension(c_alignof) || __has_extension(c_atomic) || __has_extension(c_thread_local)", 0);
+
+	/* The features that do not hang on the edition. */
+	expect_if(PP_STD_C89, "__has_feature(tls) && __has_feature(enumerator_attributes) && __has_feature(attribute_deprecated_with_message)", 1);
+
+	/* Sanitizers and unknown names give 0, as features and as extensions. */
+	expect_if(PP_STD_C17, "__has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_extension(memory_sanitizer)", 0);
+	expect_if(PP_STD_C17, "__has_feature(cxx_static_assert) || __has_feature(blocks) || __has_feature(____) || __has_extension(foo)", 0);
+
+	/* With -pedantic-errors an extension is an error, so __has_extension is __has_feature. */
+	memset(&config, 0, sizeof(config));
+	config.standard = PP_STD_C99;
+	config.pedantic = 1;
+	config.pedantic_errors = 1;
+	config.source = "#if __has_extension(c_static_assert)\nT\n#else\nF\n#endif\n";
+	run_text(&config, &result);
+	expect_text(&result, "F", 0, 0);
+
+	/* The operators count as defined names and can be guarded. */
+	expect_if(PP_STD_C17, "defined(__has_feature) && __has_feature(c_atomic)", 1);
+	expect_standard(PP_STD_C89, "#ifdef __has_extension\nY\n#endif\n", "Y", 0, 0);
+	expect_standard(PP_STD_C17, "#ifndef __has_feature\n#define __has_feature(x) 0\n#endif\n#if __has_feature(c_alignas)\nT\n#else\nF\n#endif\n", "T", 0, 0);
+
+	/* The operand is one name that is not expanded. */
+	expect_standard(PP_STD_C17, "#define F c_alignas\n#if __has_feature(F)\nT\n#else\nN\n#endif\n", "N", 0, 0);
+
+	/* Malformed uses are one error each. */
+	expect_if_error(PP_STD_C17, "__has_feature");
+	expect_if_error(PP_STD_C17, "__has_feature()");
+	expect_if_error(PP_STD_C17, "__has_extension(1)");
+	expect_if_error(PP_STD_C17, "__has_feature(a b)");
+	expect_if_error(PP_STD_C17, "__has_extension(x");
 }
 
 /* Checks true and false in #if. */
@@ -1687,6 +1739,7 @@ main(void)
 	test_has_c_attribute();
 	test_has_builtin();
 	test_has_attribute();
+	test_has_feature();
 	test_if_true_false();
 	test_binary_constants();
 	test_digit_separators();

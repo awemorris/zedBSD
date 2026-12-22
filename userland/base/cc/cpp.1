@@ -692,7 +692,7 @@ In the expression
 .BI defined " name"
 and
 .BI defined( name )
-tell whether a macro is defined, and the five operators below are known in
+tell whether a macro is defined, and the seven operators below are known in
 every edition:
 .B __has_include
 .RI ( header ),
@@ -713,7 +713,7 @@ which is 0 for every attribute when the edition is before C23;
 .B __has_builtin
 .RI ( name ),
 which is 1 when the name is a builtin function of the compiler (the operand is
-one name and is not expanded) and 0 otherwise; and
+one name and is not expanded) and 0 otherwise;
 .B __has_attribute
 .RI ( name ),
 which is 1 when
@@ -722,7 +722,20 @@ takes the attribute without an error, as
 .I name
 or
 .IR __name__ ,
-and 0 otherwise (the operand is one name and is not expanded).
+and 0 otherwise (the operand is one name and is not expanded); and
+.B __has_feature
+.RI ( name )
+and
+.B __has_extension
+.RI ( name ),
+which are 1 when the compiler has the feature of that name (the names clang
+uses, such as c_alignas and c_static_assert) in the edition, as a part of the
+language or, for
+.BR __has_extension ,
+also as an extension, and 0 otherwise (the operand is one name and is not
+expanded; with
+.B \-pedantic\-errors
+both give the same value).
 The lines of a group that is skipped are not diagnosed beyond the directives
 that open and close groups.
 A group that is not closed in the file that opened it is an error.
