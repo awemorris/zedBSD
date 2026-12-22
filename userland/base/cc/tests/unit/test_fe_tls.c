@@ -537,7 +537,8 @@ test_tls_object_file(void)
 	snprintf(path, sizeof(path), "%s/elfdump", host_bin);
 	status = access(path, X_OK);
 	if (status != 0) {
-		printf("SKIP test_tls_object_file: elfdump is not built\n");
+		printf("  test_tls_object_file: elfdump is not built (run-host.sh builds it)\n");
+		CHECK(status == 0);
 		return;
 	}
 
