@@ -116,6 +116,7 @@ static int module_run_root(struct page_modules *m, const char *url, struct dom_e
 static int module_fetch_response(struct page_modules *m, const char *url, struct net_response *response);
 static int module_fetch_blob(struct page_modules *m, const char *url, struct net_response *response);
 static int module_fetch_ahead(struct page_modules *m, const char *url, const char *origin, int credentials, int own, struct net_response *response);
+static int module_preload_wait(struct page_modules *m, struct page_prefetched *preload, struct net_response *response);
 static int module_refused(struct page_modules *m, const char *url, const char *origin);
 static int module_response_at(const char *url, const struct net_response *response, int *same);
 static int module_url_same(const char *final_url, const char *url, int *same);
@@ -1541,14 +1542,65 @@ module_fetch_ahead(
 	struct net_response *response)
 {
 	const struct page_prefetched *ahead;
+	struct page_prefetched *preload;
 
-	/* One fetched in this mode from this origin (a module preload that came too), as it ended. */
+	/* One fetched in this mode from this origin (a module preload that came too), as it ended; a preload on its way is waited for. */
 	ahead = page_prefetched_find_cors(m->page, url, credentials ? PAGE_CORS_CREDENTIALS : PAGE_CORS_ANONYMOUS, origin);
-	if (ahead == NULL)
-		ahead = page_preload_take(m->page, url, NET_FETCH_SCRIPT, credentials ? PAGE_CORS_CREDENTIALS : PAGE_CORS_ANONYMOUS, origin, 0);
+	if (ahead == NULL) {
+		preload = page_preload_take(m->page, url, NET_FETCH_SCRIPT, credentials ? PAGE_CORS_CREDENTIALS : PAGE_CORS_ANONYMOUS, origin, 1);
+		if (preload != NULL && preload->pending) {
+			if (module_preload_wait(m, preload, response) != 0)
+				return ENOENT;
+			if (own || page_cors_allows_origin(origin, (const char *)response->headers.data, response->headers.length, credentials))
+				return 0;
+			net_response_release(response);
+			net_response_init(response);
+			return module_refused(m, url, origin);
+		}
+		ahead = preload;
+	}
 	if (ahead == NULL)
 		return ENOENT;
 	return module_read_prefetched(m, url, ahead, origin, credentials, own, response);
+}
+
+/*
+ * Waits for a preload of the view on its way that the graph needs now, and copies its response into response (the view's
+ * callback still fills the preload when it ends).  0 when it came; else (one made on another thread, one the view let go,
+ * a request that failed, no memory) the preload is given back, and the caller fetches the URL itself.
+ */
+static int
+module_preload_wait(
+	struct page_modules *m,
+	struct page_prefetched *preload,
+	struct net_response *response)
+{
+	const struct net_response *came;
+	struct net_request *request;
+	int status;
+
+	net_response_init(response);
+	request = preload->request != NULL ? *preload->request : NULL;
+	status = ENOENT;
+	if (request != NULL && m->page->loader != NULL && page_client(m->page) == net_loader_own_client(m->page->loader))
+		status = net_request_wait(request);
+	if (status == 0) {
+		came = net_request_response(request);
+		response->status = came->status;
+		status = wb_buffer_append(&response->url, came->url.data, came->url.length);
+		if (status == 0)
+			status = wb_buffer_append(&response->content_type, came->content_type.data, came->content_type.length);
+		if (status == 0)
+			status = wb_buffer_append(&response->headers, came->headers.data, came->headers.length);
+		if (status == 0)
+			status = wb_buffer_append(&response->body, came->body.data, came->body.length);
+	}
+	if (status != 0) {
+		net_response_release(response);
+		net_response_init(response);
+		preload->used = 0;
+	}
+	return status;
 }
 
 /* Reads what the view fetched ahead for a URL into response as module_fetch_ahead does. */
@@ -1914,24 +1966,31 @@ module_ahead_skip(
 }
 
 /*
- * Waits for an entry still on its way: its request is waited for (its callback is then not called); a preload of the view
- * is not, but let go for a request of the entry's own.  Then it is made into a module.
+ * Waits for an entry still on its way: its request is waited for (its callback is then not called), and so is a preload
+ * of the view (a preload that cannot be waited for here is let go for a request of the entry's own).  Then it is made
+ * into a module.
  */
 static int
 module_ahead_settle(
 	struct page_modules *m,
 	struct page_module_ahead *a)
 {
+	struct page_prefetched *preload;
 	int status;
 
 	if (a->state != AHEAD_FLIGHT)
 		return module_ahead_run(m);
 	if (a->preload != NULL) {
-		a->preload->module_waiter = NULL;
-		a->preload->used = 0;
+		preload = a->preload;
+		preload->module_waiter = NULL;
 		a->preload = NULL;
 		a->view = NULL;
 		m->ahead_pending--;
+		if (module_preload_wait(m, preload, &a->response) == 0) {
+			a->error = 0;
+			a->state = AHEAD_ARRIVED;
+			return module_ahead_run(m);
+		}
 		status = module_ahead_request(m, a);
 		if (status != 0) {
 			module_ahead_skip(a);
@@ -2069,7 +2128,7 @@ module_ahead_run(
  * Puts a module into the table and starts its fetch, unless the graph or the table has it (*made is the table's entry,
  * NULL for none), the page cannot fetch it through its loader, or a policy that has not let its root in could refuse it
  * (that is judged, and reported, once, when the graph loads it).  What the view fetched ahead is read where it is, and a
- * preload of the view on its way is waited for while the page's parser modules are fetched.  A root whose fetch by the view
+ * preload of the view on its way is waited for by the page's own graph (not a frame's).  A root whose fetch by the view
  * has not come while the page's document is parsed is left until it comes (or the end of the parse); one the view does not
  * fetch is fetched at once.  A request that cannot be made leaves
  * the module to the graph.
@@ -2131,7 +2190,7 @@ module_ahead_start(
 	a->json = json;
 	a->trusted = trusted;
 	if (view == NULL) {
-		preload = page_preload_take(m->page, url, NET_FETCH_SCRIPT, cors, wb_buffer_string(&origin), m->fetching && m == &m->page->modules);
+		preload = page_preload_take(m->page, url, NET_FETCH_SCRIPT, cors, wb_buffer_string(&origin), m == &m->page->modules);
 		if (preload != NULL && preload->pending) {
 			a->preload = preload;
 			preload->module_waiter = m;
