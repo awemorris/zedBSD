@@ -957,7 +957,7 @@ static const struct values_keyword values_pointer_events[] = {
 /* The keywords of border-style. */
 static const struct values_keyword values_border_style[] = {
 	{ "none", CSS_BORDER_NONE },
-	{ "hidden", CSS_BORDER_NONE },
+	{ "hidden", CSS_BORDER_HIDDEN },
 	{ "solid", CSS_BORDER_SOLID },
 	{ "dashed", CSS_BORDER_DASHED },
 	{ "dotted", CSS_BORDER_DOTTED },
