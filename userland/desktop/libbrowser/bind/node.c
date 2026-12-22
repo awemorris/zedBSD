@@ -264,6 +264,13 @@ bind_wrap(
 	wrapper->internal = vm_value_cell(node);
 	if (index == BIND_HTML_FORM_ELEMENT)
 		wrapper->native_operations = &bind_form_native;
+
+	/* An HTML document shows its names as properties, once an element with one has been in its tree (a page without any keeps its properties as plain ones). */
+	if (index == BIND_HTML_DOCUMENT) {
+		((struct dom_document *)node)->named_operations = &bind_document_named_native;
+		if (((struct dom_document *)node)->named_seen)
+			wrapper->native_operations = &bind_document_named_native;
+	}
 	node->wrapper = wrapper;
 	dom_node_barrier(node, wrapper);
 

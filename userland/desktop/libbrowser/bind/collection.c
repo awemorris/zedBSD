@@ -33,6 +33,7 @@ enum collection_kind {
 	COLLECTION_TAG_NAME,
 	COLLECTION_CLASS_NAME,
 	COLLECTION_ELEMENT_NAME,
+	COLLECTION_DOCUMENT_NAMED,
 	COLLECTION_ALL,
 	COLLECTION_STATIC
 };
@@ -94,6 +95,11 @@ static int form_get_own(struct vm_object *object, vm_value key, struct vm_proper
 static int form_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
 static int form_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
 static int form_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
+static int document_named_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
+static int document_named_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
+static int document_named_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
+static int document_named_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
+static int document_frame_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 
 /* No raw realm or Window lifetime participates in collection reachability. */
 static const struct vm_cell_type collection_type = { "html-collection", collection_trace, NULL, 0 };
@@ -115,6 +121,15 @@ const struct vm_native_operations bind_form_native = {
 	form_define,
 	form_delete,
 	collection_prevent_extensions
+};
+
+/* An HTML document's object shows the names of its images, forms, embeds, frames and objects before its prototype's members. */
+const struct vm_native_operations bind_document_named_native = {
+	document_named_get_own,
+	document_named_own_keys,
+	document_named_define,
+	document_named_delete,
+	NULL
 };
 
 /* Length is inherited, leaving named-member visibility to the legacy algorithm. */
@@ -1308,6 +1323,15 @@ collection_matches(
 		if (href == NULL)
 			return 0;
 		return vm_string_equal(href, state->name);
+	}
+
+	/* A document's named members: the elements that answer to the name as an id or a name. */
+	if (state->kind == COLLECTION_DOCUMENT_NAMED) {
+		href = dom_named_key((struct dom_element *)node, 0);
+		if (href != NULL && vm_string_equal(href, state->name))
+			return 1;
+		href = dom_named_key((struct dom_element *)node, 1);
+		return href != NULL && vm_string_equal(href, state->name);
 	}
 
 	/* Ordinary live form ownership can include controls outside the form subtree. */
@@ -3398,5 +3422,225 @@ form_delete(
 
 	/* Succeeded: the own storage decides. */
 	*handled = 0;
+	return 0;
+}
+
+/* Gives what a document's name stands for: the element, its frame's window for an iframe, or a live list of several. */
+static int
+document_named_get_own(
+	struct vm_object *object,
+	vm_value key,
+	struct vm_property *property)
+{
+	struct dom_document *document;
+	struct dom_element *element;
+	struct bind_window *window;
+	struct vm_function *getter;
+	struct vm_accessor *accessor;
+	struct vm_object *wrapper;
+	struct vm_property own;
+	struct vm_string *name;
+	unsigned count;
+	int found;
+	int status;
+
+	/* Only a name that is a string, is not empty, and no own property hides. */
+	if (!vm_value_is_string(key) || !vm_value_is_cell(object->internal))
+		return 0;
+	name = (struct vm_string *)vm_value_as_cell(key);
+	if (name->length == 0U)
+		return 0;
+	found = vm_object_get_own_ordinary(object, key, &own);
+	if (found != 0)
+		return 0;
+
+	/* The elements that have it: none (or no list to tell) means no property. */
+	document = (struct dom_document *)vm_value_as_cell(object->internal);
+	status = dom_document_named(document, name, &element, &count);
+	if (status != 0 || count == 0U)
+		return 0;
+	property->holder = object;
+	property->value = &property->temporary;
+	property->attributes = VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE | VM_PROPERTY_NAMED;
+
+	/* Several: a live list of them. */
+	if (count > 1U) {
+		status = collection_create(NULL, &document->node, COLLECTION_DOCUMENT_NAMED, name, &wrapper);
+		if (status != 0)
+			return -status;
+		property->temporary = vm_value_cell(wrapper);
+		return 1;
+	}
+
+	/* One iframe: its window, which may take a context made now, so an accessor gives it. */
+	window = bind_document_window(document);
+	if (element->tag == DOM_TAG_IFRAME && window != NULL && window->realm != NULL) {
+		status = js_builtin_function(window->realm, "", 0, document_frame_get, NULL, &getter);
+		if (status != 0)
+			return -status;
+		getter->data = key;
+		accessor = vm_accessor_create(window->realm->heap, vm_value_cell(getter), VM_VALUE_UNDEFINED);
+		if (accessor == NULL)
+			return -ENOMEM;
+		property->temporary = vm_value_cell(accessor);
+		property->attributes |= VM_PROPERTY_ACCESSOR;
+		return 1;
+	}
+
+	/* One other element: it. */
+	status = bind_wrap(NULL, &element->node, &property->temporary);
+	if (status != 0)
+		return -status;
+	return 1;
+}
+
+/* The getter of a document's name that stands for one iframe: its window as the caller sees it, the element when it has none. */
+static int
+document_frame_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	struct dom_element *element;
+	struct vm_object *object;
+	struct vm_string *name;
+	unsigned found;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The document the property was read from. */
+	*result = VM_VALUE_UNDEFINED;
+	if (!vm_value_is_object(receiver))
+		return 0;
+	object = (struct vm_object *)vm_value_as_cell(receiver);
+	if (object->native_operations != &bind_document_named_native || !vm_value_is_cell(object->internal))
+		return 0;
+	document = (struct dom_document *)vm_value_as_cell(object->internal);
+
+	/* The name finds its iframe again: the tree may have changed since. */
+	name = (struct vm_string *)vm_value_as_cell(js_builtin_callee(realm)->data);
+	status = dom_document_named(document, name, &element, &found);
+	if (status != 0 || found != 1U)
+		return 0;
+	if (element->tag != DOM_TAG_IFRAME || bind_document_window(document) == NULL) {
+		status = bind_wrap(NULL, &element->node, result);
+		return status;
+	}
+
+	/* Its window; the element itself when it shows none. */
+	status = bind_window_frame_view(realm, bind_window_of(realm), bind_document_window(document), element, result);
+	if (status != 0)
+		return status;
+	if (*result == VM_VALUE_NULL || *result == VM_VALUE_UNDEFINED)
+		status = bind_wrap(NULL, &element->node, result);
+	return status;
+}
+
+/* Lists a document's names in tree order (an element's id, then its name) that no own property hides. */
+static int
+document_named_own_keys(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	struct wb_vector *keys)
+{
+	struct collection_state state;
+	struct dom_document *document;
+	struct dom_node *node;
+	int status;
+
+	/* The walk of the document's tree that its named list is made by. */
+	if (!vm_value_is_cell(object->internal))
+		return 0;
+	document = (struct dom_document *)vm_value_as_cell(object->internal);
+	if (document->content != DOM_CONTENT_HTML)
+		return 0;
+	memset(&state, 0, sizeof(state));
+	state.root = &document->node;
+	state.kind = COLLECTION_DOCUMENT_NAMED;
+	node = collection_next(&state, NULL);
+	while (node != NULL) {
+		if (node->type == DOM_ELEMENT) {
+			status = form_name_key(heap, object, dom_named_key((struct dom_element *)node, 1), keys);
+			if (status != 0)
+				return status;
+			status = form_name_key(heap, object, dom_named_key((struct dom_element *)node, 0), keys);
+			if (status != 0)
+				return status;
+		}
+		node = collection_next(&state, node);
+	}
+
+	/* Succeeded: the VM appends the stored keys. */
+	return 0;
+}
+
+/* Refuses a name the document answers to, which no own property hides: the document has no setter. */
+static int
+document_named_define(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	vm_value key,
+	const struct vm_descriptor *descriptor,
+	int *handled,
+	int *done)
+{
+	struct vm_property own;
+	struct dom_element *element;
+	unsigned count;
+	int found;
+	int status;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(descriptor);
+
+	/* Other keys are ordinary. */
+	*handled = 0;
+	*done = 0;
+	if (!vm_value_is_string(key) || !vm_value_is_cell(object->internal))
+		return 0;
+	found = vm_object_get_own_ordinary(object, key, &own);
+	if (found != 0)
+		return 0;
+	status = dom_document_named((struct dom_document *)vm_value_as_cell(object->internal), (struct vm_string *)vm_value_as_cell(key), &element, &count);
+	if (status == 0 && count != 0U)
+		*handled = 1;
+	return 0;
+}
+
+/* Keeps a name the document answers to, which no own property hides: the document has no deleter. */
+static int
+document_named_delete(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	vm_value key,
+	int *handled,
+	int *deleted)
+{
+	struct vm_property own;
+	struct dom_element *element;
+	unsigned count;
+	int found;
+	int status;
+
+	UNUSED_PARAMETER(heap);
+
+	/* The own storage decides, unless the name is one that stays. */
+	*handled = 0;
+	*deleted = 1;
+	if (!vm_value_is_string(key) || !vm_value_is_cell(object->internal))
+		return 0;
+	found = vm_object_get_own_ordinary(object, key, &own);
+	if (found != 0)
+		return 0;
+	status = dom_document_named((struct dom_document *)vm_value_as_cell(object->internal), (struct vm_string *)vm_value_as_cell(key), &element, &count);
+	if (status == 0 && count != 0U) {
+		*handled = 1;
+		*deleted = 0;
+	}
 	return 0;
 }

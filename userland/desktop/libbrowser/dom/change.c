@@ -62,6 +62,7 @@
 static void change_note(struct dom_node *node, enum dom_change_kind kind, struct dom_node *child, const struct vm_string *attribute, int ns, const struct vm_string *old_value);
 static int change_attribute_direct(const struct dom_element *element, int ns, const struct vm_string *name);
 static int change_name_is(const struct vm_string *name, const char *ascii);
+static int change_is_named_kind(const struct dom_node *node);
 static int change_name_has_prefix(const struct vm_string *name, const char *ascii);
 static struct dom_node *change_anchor(struct dom_node *node, int *connected);
 static void change_mark(struct dom_node *node, unsigned bits);
@@ -201,6 +202,7 @@ change_note(
 	if (kind == DOM_CHANGE_DOCUMENT) {
 		document->tree_generation++;
 		document->embed_generation++;
+		document->named_generation++;
 		document->base_generation++;
 		document->url_epoch++;
 		document->change_count++;
@@ -313,15 +315,29 @@ change_note(
 			document->embed_generation++;
 		if (child == NULL) {
 			document->tree_generation++;
-		} else if (affected != 0U) {
+		} else if ((affected & (DOM_LOOKUP_EMBEDDER | DOM_LOOKUP_ID)) != 0U) {
 			/* One that came in is counted into the table of ids where it can be; one that went out makes it again. */
 			if (child->parent != NULL)
 				dom_lookup_inserted(document, child);
 			else
 				document->tree_generation++;
 		}
+
+		/* The elements the document answers to by a name: a child not known may be one or hold one. */
+		if (child == NULL || (affected & DOM_LOOKUP_NAMED) != 0U) {
+			document->named_generation++;
+			if (child != NULL && child->parent != NULL)
+				dom_lookup_named_seen(document);
+		}
 	} else if (kind == DOM_CHANGE_ATTRIBUTE && (attribute == NULL || change_name_is(attribute, "id"))) {
 		document->tree_generation++;
+	}
+
+	/* A name or an id of an element the document answers to by a name changed (an attribute not known may be one). */
+	if (kind == DOM_CHANGE_ATTRIBUTE && change_is_named_kind(node) && (attribute == NULL || change_name_is(attribute, "id") || change_name_is(attribute, "name"))) {
+		document->named_generation++;
+		if (dom_named_key((const struct dom_element *)node, 0) != NULL || dom_named_key((const struct dom_element *)node, 1) != NULL)
+			dom_lookup_named_seen(document);
 	}
 
 	/* A subtree that went out of the document: the style engine drops what it kept for it (past the limit too, so that it never keeps an element that left). */
@@ -696,6 +712,22 @@ dom_changes_mark_layout(
 	anchor = change_anchor(node, &connected);
 	if (connected)
 		change_mark(anchor, DOM_CHANGED_LAYOUT);
+}
+
+/* Tells whether a node is an HTML element a document may answer to by a name (an img, form, embed, iframe or object). */
+static int
+change_is_named_kind(
+	const struct dom_node *node)
+{
+	const struct dom_element *element;
+
+	if (node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)node;
+	if (element->ns != DOM_NS_HTML)
+		return 0;
+	return element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_FORM || element->tag == DOM_TAG_EMBED ||
+	    element->tag == DOM_TAG_IFRAME || element->tag == DOM_TAG_OBJECT;
 }
 
 /* Tells whether a name is the ASCII word, in any case. */
