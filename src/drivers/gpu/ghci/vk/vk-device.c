@@ -1010,8 +1010,10 @@ device_queue(
 	if (timeline == 0U || timeline >= GHCI_VK_TIMELINES)
 		return EINVAL;
 
-	/* The queue's object, once. */
+	/* The queue's object, once, of this device alone. */
 	queue = ghci_vk_object_find(session, GHCI_VK_QUEUE, identity);
+	if (queue != NULL && queue->device != device->device)
+		return EINVAL;
 	if (queue == NULL) {
 		error = ghci_vk_object_add(session, GHCI_VK_QUEUE, identity, device->device, &queue);
 		if (error != 0)

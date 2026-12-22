@@ -100,10 +100,16 @@
 /* The alignment of every buffer and image in memory (the tiled subresource's 256 bytes). */
 #define GHCI_VK_ALIGN			256U
 
-/* The first block of a device's executor heap, the largest, and the runs one block keeps. */
+/*
+ * The first block of a device's executor heap, the largest, the runs one
+ * block keeps, and the most bytes one heap takes.  A heap grows by blocks
+ * of the largest size once its bytes reach it, so neither its bytes nor
+ * its runs stop at one block's.
+ */
 #define GHCI_VK_HEAP_FIRST_BYTES	(64U * 1024U)
 #define GHCI_VK_HEAP_BLOCK_MAX		(16U << 20)
-#define GHCI_VK_HEAP_EXTENTS		256U
+#define GHCI_VK_HEAP_EXTENTS		1024U
+#define GHCI_VK_HEAP_BYTES_MAX		(256ULL << 20)
 
 /* The events whose words one submission's packets may write. */
 #define GHCI_VK_SUBMIT_EVENTS		64U
@@ -393,9 +399,11 @@ struct ghci_vk_meta_dispatch {
  * at table_at, the resource table each copy writes before it is placed
  * (only the driver writes the run; the GPU only reads it).  memory is
  * NULL until the check or the first copy, and the run stays until the
- * detach.  lock
- * makes the placement, a copy's table and its packets in the ring one
- * step.
+ * detach.  last is the ticket of the latest copy placed (placed says
+ * there is one): the table is not written again until it is no longer
+ * pending, so a copy whose wait ended first never reads the next copy's
+ * table.  lock makes the placement, a copy's table and its packets in
+ * the ring one step.
  */
 struct ghci_vk_rows {
 	struct mutex lock;
@@ -403,6 +411,8 @@ struct ghci_vk_rows {
 	struct ghci_mapping *mapping;
 	uint32_t table_at;
 	struct ghci_vk_meta_pipeline pipeline;
+	struct ghci_ticket last;
+	int placed;
 };
 
 /*

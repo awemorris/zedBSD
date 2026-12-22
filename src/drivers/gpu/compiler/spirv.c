@@ -1312,6 +1312,8 @@ static int drv_gpu_spirv_lower_variable(struct drv_gpu_spirv_parser *parser, con
 static int drv_gpu_spirv_declare_private(struct drv_gpu_spirv_parser *parser, struct drv_gpu_spirv_id *record, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_lower_access_chain(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_chain_block(struct drv_gpu_spirv_parser *parser, struct drv_gpu_spirv_id *record, struct drv_gpu_spirv_id *pointee, struct drv_gpu_spirv_id *index_record, uint32_t index_id, uint32_t opcode, uint32_t offset);
+static int drv_gpu_spirv_offset_add(uint32_t *byte_offset, uint64_t step);
+static int drv_gpu_spirv_block_place(const struct drv_gpu_spirv_id *pointer, uint32_t columns, uint32_t column_index, uint32_t row, uint32_t *place);
 static int drv_gpu_spirv_chain_scalars(struct drv_gpu_spirv_parser *parser, struct drv_gpu_spirv_id *record, struct drv_gpu_spirv_id *pointee, struct drv_gpu_spirv_id *index_record, uint32_t index_id, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_chain_dynamic(struct drv_gpu_spirv_parser *parser, struct drv_gpu_spirv_id *record, struct drv_gpu_spirv_id *pointee, uint32_t index_id, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_lower_load(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
@@ -5899,6 +5901,67 @@ drv_gpu_spirv_lower_access_chain(
 }
 
 /*
+ * Adds step to a block pointer's byte offset, or to a local's scalar
+ * index (*byte_offset).  Returns 0, or EINVAL when the sum is past 32
+ * bits (decorations no block or local has).
+ */
+static int
+drv_gpu_spirv_offset_add(
+	uint32_t *byte_offset,
+	uint64_t step)
+{
+	uint64_t sum;
+
+	/* An offset past 32 bits is of decorations no block has. */
+	sum = (uint64_t)*byte_offset + step;
+	if (sum > UINT32_MAX)
+		return EINVAL;
+
+	/* Succeeded. */
+	*byte_offset = (uint32_t)sum;
+	return 0;
+}
+
+/*
+ * Finds the byte of a block pointer's scalar at row of column_index (of
+ * columns): by the matrix layout, or by the vector's stride.  Returns 0
+ * with it in *place, or EINVAL when it is past the 32-bit offsets of a
+ * block.
+ */
+static int
+drv_gpu_spirv_block_place(
+	const struct drv_gpu_spirv_id *pointer,
+	uint32_t columns,
+	uint32_t column_index,
+	uint32_t row,
+	uint32_t *place)
+{
+	uint64_t sum;
+
+	/* The scalar's byte, in 64 bits. */
+	if (columns > 1U && pointer->row_major != 0U) {
+		sum = (uint64_t)pointer->byte_offset +
+		      (uint64_t)row * pointer->matrix_stride +
+		      (uint64_t)column_index * 4U;
+	} else if (columns > 1U) {
+		sum = (uint64_t)pointer->byte_offset +
+		      (uint64_t)column_index * pointer->matrix_stride +
+		      (uint64_t)row * 4U;
+	} else {
+		sum = (uint64_t)pointer->byte_offset +
+		      (uint64_t)row * pointer->component_stride;
+	}
+
+	/* A byte past 32 bits is of decorations no block has. */
+	if (sum > UINT32_MAX)
+		return EINVAL;
+
+	/* Succeeded. */
+	*place = (uint32_t)sum;
+	return 0;
+}
+
+/*
  * Steps a pointer into push constants or a uniform block one index down:
  * a member by its Offset, an element by the array's ArrayStride (a dynamic
  * index is kept for the load), a column by the matrix's MatrixStride and
@@ -5975,7 +6038,9 @@ drv_gpu_spirv_chain_block(
 		}
 
 		/* Adds the selected member's decorated byte offset to the access chain. */
-		record->byte_offset += pointee->members[selected].offset;
+		error = drv_gpu_spirv_offset_add(&record->byte_offset, pointee->members[selected].offset);
+		if (error != 0)
+			return error;
 		record->member = (int32_t)selected;
 		record->matrix_stride = pointee->members[selected].matrix_stride;
 		record->row_major = pointee->members[selected].row_major;
@@ -6005,7 +6070,9 @@ drv_gpu_spirv_chain_block(
 			if (pointee->length != 0U &&
 			    selected >= pointee->length)
 				return EINVAL;
-			record->byte_offset += selected * pointee->stride;
+			error = drv_gpu_spirv_offset_add(&record->byte_offset, (uint64_t)selected * pointee->stride);
+			if (error != 0)
+				return error;
 		} else {
 			/*
 			 * One dynamic index, over an array short enough to
@@ -6151,12 +6218,14 @@ drv_gpu_spirv_chain_block(
 
 		/* Applies the decorated matrix row or column stride. */
 		if (record->row_major != 0U) {
-			record->byte_offset += selected * 4U;
+			error = drv_gpu_spirv_offset_add(&record->byte_offset, (uint64_t)selected * 4U);
 			record->component_stride = record->matrix_stride;
 		} else {
-			record->byte_offset += selected * record->matrix_stride;
+			error = drv_gpu_spirv_offset_add(&record->byte_offset, (uint64_t)selected * record->matrix_stride);
 			record->component_stride = 4U;
 		}
+		if (error != 0)
+			return error;
 
 		/* What follows the column is addressed from it. */
 		record->pointee = pointee->type;
@@ -6166,7 +6235,9 @@ drv_gpu_spirv_chain_block(
 		/* A component: its stride apart. */
 		if (selected >= pointee->count)
 			return EINVAL;
-		record->byte_offset += selected * record->component_stride;
+		error = drv_gpu_spirv_offset_add(&record->byte_offset, (uint64_t)selected * record->component_stride);
+		if (error != 0)
+			return error;
 		record->pointee = pointee->type;
 		break;
 
@@ -6671,6 +6742,7 @@ drv_gpu_spirv_lower_load_local(
 	uint32_t index;
 	uint32_t value;
 	uint32_t candidate;
+	uint32_t at;
 
 	/* The first scalar the pointer addresses. */
 	first = 0U;
@@ -6721,10 +6793,11 @@ drv_gpu_spirv_lower_load_local(
 
 		/* Selects the addressed array element from the already loaded candidates. */
 		for (element = 1U; element < elements; element++) {
-			candidate = drv_gpu_spirv_local_scalar(
-			    parser,
-			    variable,
-			    first + element * pointer->dynamic_stride + index);
+			at = first;
+			error = drv_gpu_spirv_offset_add(&at, (uint64_t)element * pointer->dynamic_stride + index);
+			if (error != 0)
+				return error;
+			candidate = drv_gpu_spirv_local_scalar(parser, variable, at);
 			if (candidate == NO_VALUE)
 				return EINVAL;
 			value = drv_gpu_spirv_select_value(parser,
@@ -7044,6 +7117,7 @@ drv_gpu_spirv_lower_load_block(
 	uint32_t row;
 	uint32_t element;
 	uint32_t place;
+	uint32_t at;
 	uint32_t number;
 	uint32_t value;
 	uint32_t candidate;
@@ -7149,17 +7223,11 @@ drv_gpu_spirv_lower_load_block(
 			 * The scalar's byte in the value: by the matrix layout,
 			 * or by the vector's stride.
 			 */
-			if (columns > 1U && pointer->row_major != 0U) {
-				place = pointer->byte_offset +
-					row * pointer->matrix_stride +
-					column_index * 4U;
-			} else if (columns > 1U) {
-				place = pointer->byte_offset +
-					column_index * pointer->matrix_stride +
-					row * 4U;
-			} else {
-				place = pointer->byte_offset +
-					row * pointer->component_stride;
+			error = drv_gpu_spirv_block_place(pointer, columns, column_index, row, &place);
+			if (error != 0) {
+				if (selects != NULL)
+					kern_free(selects);
+				return error;
 			}
 
 			/*
@@ -7170,10 +7238,13 @@ drv_gpu_spirv_lower_load_block(
 							pointer,
 							place);
 			for (element = 1U; element < elements; element++) {
-				candidate = drv_gpu_spirv_load_word(
-				    parser,
-				    pointer,
-				    place + element * pointer->dynamic_stride);
+				at = place;
+				error = drv_gpu_spirv_offset_add(&at, (uint64_t)element * pointer->dynamic_stride);
+				if (error != 0) {
+					kern_free(selects);
+					return error;
+				}
+				candidate = drv_gpu_spirv_load_word(parser, pointer, at);
 				merged = drv_gpu_spirv_new_value(parser);
 				inst = drv_gpu_spirv_emit(parser,
 							  DRV_GPU_IR_SELECT,
@@ -7293,6 +7364,7 @@ drv_gpu_spirv_load_block_indirect(
 	uint32_t value;
 	uint32_t end;
 	uint64_t end64;
+	int error;
 
 	/* An empty array or non-4-byte-aligned stride is invalid. */
 	length = pointer->dynamic_length;
@@ -7323,17 +7395,10 @@ drv_gpu_spirv_load_block_indirect(
 	for (column_index = 0U; column_index < columns; column_index++) {
 		for (row = 0U; row < rows; row++) {
 			/* The scalar's byte in the first element, by the matrix layout or the vector's stride. */
-			if (columns > 1U && pointer->row_major != 0U) {
-				place = pointer->byte_offset +
-					row * pointer->matrix_stride +
-					column_index * 4U;
-			} else if (columns > 1U) {
-				place = pointer->byte_offset +
-					column_index * pointer->matrix_stride +
-					row * 4U;
-			} else {
-				place = pointer->byte_offset +
-					row * pointer->component_stride;
+			error = drv_gpu_spirv_block_place(pointer, columns, column_index, row, &place);
+			if (error != 0) {
+				parser->error = error;
+				return;
 			}
 			if ((place & 3U) != 0U) {
 				parser->error = EINVAL;
@@ -7392,6 +7457,7 @@ drv_gpu_spirv_lower_storage(
 	struct drv_gpu_spirv_id *type;
 	struct drv_gpu_shader_ir_inst *inst;
 	uint32_t index;
+	uint32_t byte;
 	uint32_t place;
 	uint32_t value;
 
@@ -7429,10 +7495,11 @@ drv_gpu_spirv_lower_storage(
 
 	/* Each scalar at its byte. */
 	for (index = 0U; index < components; index++) {
-		place = drv_gpu_spirv_storage_offset(
-		    parser,
-		    pointer,
-		    pointer->byte_offset + index * pointer->component_stride);
+		byte = pointer->byte_offset;
+		error = drv_gpu_spirv_offset_add(&byte, (uint64_t)index * pointer->component_stride);
+		if (error != 0)
+			return error;
+		place = drv_gpu_spirv_storage_offset(parser, pointer, byte);
 		if (scalars == NULL) {
 			value = drv_gpu_spirv_new_value(parser);
 			inst = drv_gpu_spirv_emit(parser,
@@ -7932,6 +7999,7 @@ drv_gpu_spirv_lower_store_local(
 	uint32_t hit;
 	uint32_t old;
 	uint32_t value;
+	uint32_t at;
 
 	/* The first scalar the pointer addresses. */
 	first = 0U;
@@ -7972,10 +8040,10 @@ drv_gpu_spirv_lower_store_local(
 		hit =
 		    drv_gpu_spirv_predicate_and(parser, parser->predicate, hit);
 		for (index = 0U; index < components; index++) {
-			slot = drv_gpu_spirv_variable_slot(
-			    parser,
-			    variable,
-			    first + element * pointer->dynamic_stride + index);
+			at = first;
+			if (drv_gpu_spirv_offset_add(&at, (uint64_t)element * pointer->dynamic_stride + index) != 0)
+				return EINVAL;
+			slot = drv_gpu_spirv_variable_slot(parser, variable, at);
 			if (slot == NULL)
 				return EINVAL;
 			old = *slot;

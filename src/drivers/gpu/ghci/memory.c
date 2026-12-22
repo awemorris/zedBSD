@@ -91,7 +91,8 @@ static void window_users_change(struct ghci_device *device, int change);
  * Takes a run of host memory the GPU reaches, cleared, below limit
  * (0: the driver's own limit).
  *
- * Returns 0 with the allocation, or ENOMEM.
+ * Returns 0 with the allocation, ENOMEM, or EINVAL for an empty run or
+ * one whose whole pages a size_t cannot count.
  */
 int
 ghci_memory_alloc(
@@ -108,6 +109,10 @@ ghci_memory_alloc(
 	unsigned index;
 	int usable;
 	int error;
+
+	/* An empty run, and one whose whole pages are past 64 bits or a size_t. */
+	if (bytes == 0U || bytes > SIZE_MAX - (GHCI_PAGE_BYTES - 1U))
+		return EINVAL;
 
 	/* The record of the allocation, in whole pages. */
 	allocation = kern_calloc(1U, sizeof(*allocation));

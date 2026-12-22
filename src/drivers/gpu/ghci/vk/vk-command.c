@@ -324,6 +324,10 @@ allocate_buffers(
 	if (reader->error != 0 || present != 1U || count != info.commandBufferCount)
 		return EINVAL;
 
+	/* A level of Vulkan 1.0: primary or secondary. */
+	if (info.level != VK_COMMAND_BUFFER_LEVEL_PRIMARY && info.level != VK_COMMAND_BUFFER_LEVEL_SECONDARY)
+		return EINVAL;
+
 	/* A device of the session, and a pool of that device. */
 	device = ghci_vk_object_find(session, GHCI_VK_DEVICE, handle);
 	if (device == NULL)
@@ -416,6 +420,7 @@ begin_buffer(
 	uint64_t present;
 
 	/* The buffer and the begin info. */
+	kern_memset(&info, 0, sizeof(info));
 	identity = drv_i915_wire_read_u64(reader);
 	present = drv_i915_wire_read_u64(reader);
 	if (present == 1U)

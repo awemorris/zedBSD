@@ -106,6 +106,9 @@
 #define GSI1_GROUP_AXIS_MAX		1023U
 #define GSI1_GROUP_DEPTH_MAX		64U
 
+/* The most invocations a hardware group runs. */
+#define GSI1_GROUP_INVOCATIONS_MAX	256U
+
 /*
  * The iteration counts: the Newton steps of the reciprocal, and the
  * Goldschmidt steps of the square root (the last one is followed by one
@@ -4306,6 +4309,13 @@ build_program(
 	padded = group_is_padded(lowering);
 	if (padded != 0) {
 		need = lowering->options.unit_lanes - GSI1_UNIT_WARP_LANES + 1U;
+
+		/* A unit whose padded group would run more invocations than a hardware group can. */
+		if (need > GSI1_GROUP_INVOCATIONS_MAX) {
+			error = gsi1_refuse(lowering, ENOTSUP, "a padded workgroup of more invocations than a hardware group runs");
+			return error;
+		}
+
 		error = factor_group(need, lowering->options.unit_lanes, group);
 		if (error != 0) {
 			/* compute_prologue() refused such a group before the lowering. */

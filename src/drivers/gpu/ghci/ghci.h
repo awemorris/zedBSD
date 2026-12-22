@@ -326,9 +326,15 @@ struct ghci_reset_record {
 
 /*
  * One submission whose fence has not been seen passed: the dwords of the
- * ring it took, its fence's sequence and the session whose work it was
- * (NULL for the driver's own, which includes every VM operation).  The
- * recovery reads the log to find which submission a fault of a GPU
+ * ring it took, its fence's sequence and the session whose work it was,
+ * as its number and the serial of the record that held the number (0
+ * for the driver's own, which includes every VM operation).  A session
+ * may retire, and its record go, while its submissions are still in the
+ * log, so the log names it by number and serial and the reader finds
+ * the record again (ghci_vm_submit_owner()).  owner keeps the address
+ * the record had only to tell a session's submission from the driver's
+ * own (NULL): it may point at a freed record and is never followed.
+ * The recovery reads the log to find which submission a fault of a GPU
  * without a page-table walker belongs to, and which sessions lost work
  * to a reset.
  */
@@ -336,7 +342,9 @@ struct ghci_submit_entry {
 	uint32_t start;
 	uint32_t end;
 	uint64_t seq;
-	struct ghci_vm *owner;
+	const void *owner;
+	uint32_t owner_slot;
+	uint64_t owner_serial;
 };
 
 /*
@@ -397,7 +405,9 @@ struct ghci_bus_ops {
  * (NULL when none), which goes back to the allocator as far as the record
  * says the processor did not keep it.  An UNMAPPING mapping's ticket is the fence after its
  * CMD_VM_UNMAP (unmap_placed) or its session's CMD_SESSION_CLOSE; the
- * mapping holds its allocation until that passes (lock).
+ * mapping holds its allocation until that passes (lock).  unmap_again
+ * says that a LIVE mapping was given up and its CMD_VM_UNMAP is to be
+ * placed again, with a record of the size the processor asked for.
  */
 struct ghci_mapping {
 	struct ghci_mapping *next;
@@ -414,6 +424,7 @@ struct ghci_mapping {
 	struct ghci_tables *offered;
 	int pending;
 	int unmap_placed;
+	int unmap_again;
 };
 
 /*
@@ -438,8 +449,9 @@ struct ghci_tables {
  * One GHCI session (a number 1 to 15, or session 0 for the driver) and
  * the GPU addresses it has.
  *
- * owner is the GPU core's session to report a loss to.  slot is the
- * number it holds among the fifteen; session is the number its packets
+ * owner is the GPU core's session to report a loss to.  serial tells
+ * the record apart from every other the device made (the submission log
+ * names a session by it).  slot is the number it holds among the fifteen; session is the number its packets
  * name (0 on a GPU without a page-table walker, where every session runs
  * as session 0).  state changes under the device's lock and cp_lock
  * together, so either one reads it.  The arenas are the runs of 2 MiB
@@ -450,6 +462,7 @@ struct ghci_tables {
  */
 struct ghci_vm {
 	void *owner;
+	uint64_t serial;
 	uint32_t slot;
 	uint32_t session;
 	int flat;
@@ -858,12 +871,14 @@ struct ghci_device {
 	/*
 	 * The GHCI sessions and their GPU addresses (lock; a session's state
 	 * also under cp_lock): session 0's record, the record of each number
-	 * in use (vm[0] is vm0), the owner of each 2 MiB chunk of the 32-bit
-	 * GPU addresses, and the sizes of the page-table memory the processor
-	 * asked for (CMD_VM_QUERY_PT_MEM, read once at the start).
+	 * in use (vm[0] is vm0), the last serial given to a record, the
+	 * owner of each 2 MiB chunk of the 32-bit GPU addresses, and the
+	 * sizes of the page-table memory the processor asked for
+	 * (CMD_VM_QUERY_PT_MEM, read once at the start).
 	 */
 	struct ghci_vm vm0;
 	struct ghci_vm *vm[GHCI_SESSIONS];
+	uint64_t vm_serial;
 	struct ghci_vm *chunk_owner[GHCI_CHUNKS];
 	uint32_t root_bytes;
 	uint32_t root_align;
@@ -975,11 +990,14 @@ struct ghci_device {
 
 	/*
 	 * The hang check (irq_lock): the fence and RING_RPTR it last saw,
-	 * and the tick it last saw either move.
+	 * the tick it last saw either move, and the placements waiting for
+	 * the ring's room (packets placed before a fence may be outstanding
+	 * while the last fence placed has passed).
 	 */
 	uint64_t progress_fence;
 	uint32_t progress_rptr;
 	uint64_t progress_tick;
+	unsigned room_waiters;
 
 	/*
 	 * The service thread's own counts: the checks that failed in a row,
@@ -1058,7 +1076,7 @@ void ghci_recover_fault(struct ghci_device *device);
 int ghci_recover_reset(struct ghci_device *device);
 int ghci_poll_start(struct ghci_device *device);
 void ghci_poll_main(void *argument);
-void ghci_poll_stop(struct ghci_device *device);
+int ghci_poll_stop(struct ghci_device *device);
 
 int ghci_memory_alloc(struct ghci_device *device, uint64_t bytes, uint64_t limit, struct ghci_allocation **result);
 int ghci_memory_alloc_local(struct ghci_device *device, uint64_t bytes, struct ghci_allocation **result);
@@ -1087,6 +1105,7 @@ void ghci_vm_unmap(struct ghci_device *device, struct ghci_mapping *mapping);
 int ghci_vm_reclaim(struct ghci_device *device);
 int ghci_vm_find_culprits(struct ghci_device *device, uint32_t fault_info, uint32_t fault_session, uint32_t active, int halted, uint64_t fence);
 void ghci_vm_mark_lost(struct ghci_device *device, uint64_t fence);
+struct ghci_vm *ghci_vm_submit_owner(struct ghci_device *device, const struct ghci_submit_entry *entry);
 void ghci_vm_after_reset(struct ghci_device *device);
 int ghci_vm_replay(struct ghci_device *device);
 int ghci_vm_replay_tables(struct ghci_device *device);

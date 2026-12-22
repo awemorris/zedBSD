@@ -86,6 +86,9 @@
 /* The four samples a multisampled pipeline has. */
 #define PIPELINE_SAMPLES_MSAA		4U
 
+/* The largest vertex binding stride CMD_BIND_VERTEX_BUFFERS carries. */
+#define PIPELINE_VERTEX_STRIDE_MAX	4095U
+
 /* The header of a pipeline cache's data (VkPipelineCacheHeaderVersionOne): 32 bytes, version 1. */
 #define PIPELINE_CACHE_HEADER_BYTES	32U
 #define PIPELINE_CACHE_VERSION		1U
@@ -108,6 +111,7 @@
 #define SPIRV_OPCODE_MASK		0xffffU
 #define SPIRV_COUNT_SHIFT		16U
 #define SPIRV_OP_NOP			0U
+#define SPIRV_OP_ENTRY_POINT		15U
 #define SPIRV_OP_EXECUTION_MODE		16U
 #define SPIRV_OP_TYPE_BOOL		20U
 #define SPIRV_OP_TYPE_INT		21U
@@ -127,6 +131,9 @@
 #define SPIRV_BUILTIN_WORKGROUP_SIZE	25U
 #define SPIRV_MODE_LOCAL_SIZE		17U
 #define SPIRV_MODE_LOCAL_SIZE_ID	38U
+#define SPIRV_MODEL_VERTEX		0U
+#define SPIRV_MODEL_FRAGMENT		4U
+#define SPIRV_MODEL_GL_COMPUTE		5U
 #define SPIRV_NOP_WORD			(1U << SPIRV_COUNT_SHIFT)
 
 /*
@@ -287,6 +294,7 @@ static int merge_caches(struct ghci_vk_session *session, uint32_t requested, str
 static int create_pipelines(struct ghci_vk_session *session, uint32_t requested, struct i915_wire_reader *reader, struct i915_wire_writer *reply, uint32_t bind_point);
 static int decode_graphics(struct ghci_vk_session *session, struct i915_wire_reader *reader, struct pipeline_request *request);
 static int decode_stage(struct ghci_vk_session *session, const VkPipelineShaderStageCreateInfo *info, struct pipeline_request *request);
+static int module_has_entry(const struct ghci_vk_shader_module *module, uint32_t model, const char *name);
 static int decode_vertex_input(struct ghci_vk_session *session, const VkPipelineVertexInputStateCreateInfo *info, struct pipeline_request *request);
 static int decode_blend(struct ghci_vk_session *session, const VkPipelineColorBlendStateCreateInfo *info, struct pipeline_request *request);
 static int decode_compute(struct ghci_vk_session *session, struct i915_wire_reader *reader, struct pipeline_request *request);
@@ -297,7 +305,7 @@ static uint32_t graphics_check(struct ghci_vk_session *session, const struct pip
 static uint32_t pipeline_compile(struct ghci_vk_session *session, struct ghci_vk_device *device, const struct pipeline_request *request, const struct ghci_vk_pipeline_layout *layout, const struct ghci_vk_subpass *subpass, struct pipeline_programs *programs);
 static uint32_t pipeline_compile_with(struct ghci_vk_session *session, struct ghci_vk_device *device, const struct pipeline_request *request, const struct ghci_vk_pipeline_layout *layout, const struct ghci_vk_subpass *subpass, struct ghci_gsi1_options *options, struct pipeline_programs *programs);
 static uint32_t compile_stage(struct ghci_vk_session *session, const struct stage_request *stage, enum drv_gpu_shader_stage kind, const struct ghci_gsi1_options *options, struct ghci_gsi1_program **program);
-static uint32_t programs_check(struct ghci_vk_session *session, const struct pipeline_request *request, const struct ghci_vk_pipeline_layout *layout, const struct pipeline_programs *programs);
+static uint32_t programs_check(struct ghci_vk_session *session, const struct pipeline_request *request, const struct pipeline_programs *programs);
 static uint32_t pipeline_place(struct ghci_vk_session *session, struct ghci_vk_device *device, const struct pipeline_programs *programs, struct ghci_vk_pipeline *pipeline);
 static void pipeline_pso(const struct pipeline_request *request, const struct pipeline_programs *programs, struct ghci_pso *pso);
 static void pipeline_state(struct ghci_vk_session *session, const struct pipeline_request *request, struct ghci_vk_pipeline *pipeline);
@@ -667,6 +675,7 @@ create_pipelines(
 	uint64_t identities[PIPELINE_BATCH_MAX];
 	struct ghci_vk_pipeline *pipeline;
 	uint64_t kept;
+	uint64_t built;
 	struct ghci_vk_device *device;
 	struct ghci_vk_object *object;
 	uint64_t handle;
@@ -688,8 +697,13 @@ create_pipelines(
 	if (device == NULL)
 		return EINVAL;
 
-	/* Each record, decoded out of a scratch emptied for it. */
+	/*
+	 * Each record, decoded out of a scratch emptied for it.  No identity
+	 * names a pipeline of this batch until it is built.
+	 */
 	kern_memset(requests, 0, sizeof(requests));
+	kern_memset(identities, 0, sizeof(identities));
+	built = 0U;
 	error = 0;
 	for (index = 0U; index < count; index++) {
 		requests[index] = kern_calloc(1U, sizeof(*requests[index]));
@@ -719,7 +733,10 @@ create_pipelines(
 			error = EINVAL;
 	}
 
-	/* Each pipeline on its own; the first failure is the result. */
+	/*
+	 * Each pipeline on its own; the first failure is the result.  built
+	 * counts the records whose pipeline was kept.
+	 */
 	result = (uint32_t)VK_SUCCESS;
 	for (index = 0U; index < count && error == 0; index++) {
 		pipeline = NULL;
@@ -732,6 +749,7 @@ create_pipelines(
 			}
 			object->as.pipeline = pipeline;
 			object->charged = pipeline->charged;
+			built = index + 1U;
 		} else {
 			identities[index] = 0U;
 			if (result == (uint32_t)VK_SUCCESS)
@@ -739,8 +757,12 @@ create_pipelines(
 		}
 	}
 
-	/* A pipeline that could not be kept takes the ones made before it with it. */
-	for (kept = 0U; error != 0 && kept < index && kept < count; kept++) {
+	/*
+	 * A pipeline that could not be kept takes the ones made before it
+	 * with it: only those, so a failure before any was built leaves the
+	 * session's other pipelines alone whatever identities were read.
+	 */
+	for (kept = 0U; error != 0 && kept < built; kept++) {
 		if (identities[kept] == 0U)
 			continue;
 		object = ghci_vk_object_find(session, GHCI_VK_PIPELINE, identities[kept]);
@@ -938,14 +960,22 @@ decode_stage(
 {
 	const VkSpecializationInfo *special;
 	struct stage_request *stage;
+	struct ghci_vk_object *object;
 	uint64_t decoded;
 	uint32_t slot;
+	uint32_t model;
+	int named;
 
 	/* The vertex and fragment stages of a graphics pipeline, the compute stage of a compute one. */
 	if (info->stage == VK_SHADER_STAGE_FRAGMENT_BIT) {
 		slot = PIPELINE_FRAGMENT;
-	} else if (info->stage == VK_SHADER_STAGE_VERTEX_BIT || info->stage == VK_SHADER_STAGE_COMPUTE_BIT) {
+		model = SPIRV_MODEL_FRAGMENT;
+	} else if (info->stage == VK_SHADER_STAGE_VERTEX_BIT) {
 		slot = PIPELINE_VERTEX;
+		model = SPIRV_MODEL_VERTEX;
+	} else if (info->stage == VK_SHADER_STAGE_COMPUTE_BIT) {
+		slot = PIPELINE_VERTEX;
+		model = SPIRV_MODEL_GL_COMPUTE;
 	} else {
 		request->refusal = "a stage other than vertex, fragment and compute";
 		return 0;
@@ -956,6 +986,22 @@ decode_stage(
 	stage->stage = info->stage;
 	stage->module = (uint64_t)(uintptr_t)info->module;
 	request->stage_count++;
+
+	/*
+	 * The module has an entry point of the stage's execution model and
+	 * the stage's name.  The compiler takes the module's only function,
+	 * so a name or a model the module does not have would run a program
+	 * of another stage's interface.  A module the session does not have
+	 * is refused when the stage is compiled.
+	 */
+	object = ghci_vk_object_find(session, GHCI_VK_SHADER_MODULE, stage->module);
+	if (object != NULL) {
+		named = module_has_entry(&object->as.module, model, info->pName);
+		if (named == 0) {
+			request->refusal = "a stage whose module has no entry point of its name and stage";
+			return 0;
+		}
+	}
 
 	/* The specialization, its entries and data the arrays decoded, copied out of the command's scratch. */
 	special = info->pSpecializationInfo;
@@ -991,6 +1037,65 @@ decode_stage(
 }
 
 /*
+ * Says whether a module has an OpEntryPoint of the execution model and
+ * the name: 1 for one, 0 for none.  The name is the instruction's literal
+ * string, its bytes in the words' order and ended by a zero byte inside
+ * the instruction.
+ */
+static int
+module_has_entry(
+	const struct ghci_vk_shader_module *module,
+	uint32_t model,
+	const char *name)
+{
+	uint32_t at;
+	uint32_t count;
+	uint32_t opcode;
+	uint32_t bytes;
+	uint32_t index;
+	uint32_t byte;
+	int same;
+
+	/* A stage without a name matches no entry point. */
+	if (name == NULL || module->words == NULL)
+		return 0;
+
+	/* Walks the module's instructions for the entry points. */
+	at = SPIRV_HEADER_WORDS;
+	while (at < module->word_count) {
+		opcode = module->words[at] & SPIRV_OPCODE_MASK;
+		count = module->words[at] >> SPIRV_COUNT_SHIFT;
+		if (count == 0U || count > module->word_count - at)
+			return 0;
+
+		/*
+		 * An entry point of the model: its name starts in word 3, the
+		 * first byte in each word's low bits.
+		 */
+		if (opcode == SPIRV_OP_ENTRY_POINT && count > 3U && module->words[at + 1U] == model) {
+			bytes = (count - 3U) * 4U;
+			same = 0;
+			for (index = 0U; index < bytes; index++) {
+				byte = (module->words[at + 3U + index / 4U] >> ((index % 4U) * 8U)) & 0xffU;
+				if (byte != (uint32_t)(uint8_t)name[index])
+					break;
+				if (byte == 0U) {
+					same = 1;
+					break;
+				}
+			}
+			if (same != 0)
+				return 1;
+		}
+
+		at += count;
+	}
+
+	/* None: the module has no such entry point. */
+	return 0;
+}
+
+/*
  * Keeps a pipeline's vertex bindings (their strides and rates) and
  * attributes.  Returns 0, or EINVAL for counts that are not the arrays'.
  */
@@ -1004,6 +1109,7 @@ decode_vertex_input(
 	const VkVertexInputAttributeDescription *attribute;
 	uint64_t decoded;
 	uint32_t index;
+	uint32_t earlier;
 
 	/* The arrays as decoded. */
 	decoded = ghci_vk_decoded_count(session, info->pVertexBindingDescriptions);
@@ -1013,11 +1119,15 @@ decode_vertex_input(
 	if (decoded != info->vertexAttributeDescriptionCount)
 		return EINVAL;
 
-	/* The bindings: a binding past the hardware's sixteen is refused. */
+	/* The bindings: a binding past the hardware's sixteen, or a stride past what the command carries, is refused. */
 	for (index = 0U; index < info->vertexBindingDescriptionCount; index++) {
 		binding = &info->pVertexBindingDescriptions[index];
 		if (binding->binding >= GHCI_VERTEX_BINDINGS) {
 			request->refusal = "a vertex binding past 15";
+			continue;
+		}
+		if (binding->stride > PIPELINE_VERTEX_STRIDE_MAX) {
+			request->refusal = "a vertex binding stride past 4095";
 			continue;
 		}
 		request->binding_mask |= 1U << binding->binding;
@@ -1033,6 +1143,13 @@ decode_vertex_input(
 			request->refusal = "more than 16 vertex attributes";
 			break;
 		}
+
+		/* Two attributes of one location would both write its registers. */
+		for (earlier = 0U; earlier < request->attribute_count; earlier++) {
+			if (request->attributes[earlier].location == attribute->location)
+				return EINVAL;
+		}
+
 		request->attributes[request->attribute_count].location = attribute->location;
 		request->attributes[request->attribute_count].binding = attribute->binding;
 		request->attributes[request->attribute_count].format = attribute->format;
@@ -1177,7 +1294,7 @@ pipeline_build(
 	kern_memset(&programs, 0, sizeof(programs));
 	made = pipeline_compile(session, device, request, layout, &subpass, &programs);
 	if (made == (uint32_t)VK_SUCCESS)
-		made = programs_check(session, request, layout, &programs);
+		made = programs_check(session, request, &programs);
 
 	/* The record, and the programs' place in the heap. */
 	pipeline = NULL;
@@ -1493,6 +1610,17 @@ compile_stage(
 		return pipeline_refuse(session, "a program the compiler refuses");
 	}
 
+	/*
+	 * The program is of the stage asked for.  The frontend takes the
+	 * stage from the module's last OpEntryPoint, so a module whose entry
+	 * points are of several stages would give another stage's interface.
+	 */
+	if ((*program)->stage != kind) {
+		ghci_gsi1_program_free(*program);
+		*program = NULL;
+		return pipeline_refuse(session, "a module whose entry point is of another stage");
+	}
+
 	/* Succeeded: the program. */
 	return (uint32_t)VK_SUCCESS;
 }
@@ -1501,22 +1629,18 @@ compile_stage(
  * Checks what a pipeline's programs need of the device: shared memory
  * within LDS_KB, a workgroup within the maxComputeWorkGroupSize and
  * maxComputeWorkGroupInvocations the device reports, no sample count
- * query without multisampling, and one dynamic offset per dynamic buffer
- * array (the compiler reads element 0's).  Returns the VkResult.
+ * query without multisampling.  Returns the VkResult.
  */
 static uint32_t
 programs_check(
 	struct ghci_vk_session *session,
 	const struct pipeline_request *request,
-	const struct ghci_vk_pipeline_layout *layout,
 	const struct pipeline_programs *programs)
 {
 	const struct ghci_gsi1_program *program;
-	const struct ghci_gsi1_resource *entry;
 	VkPhysicalDeviceLimits *limits;
 	uint64_t invocations;
 	uint32_t index;
-	uint32_t dynamic;
 	uint32_t made;
 	int has;
 
@@ -1547,20 +1671,6 @@ programs_check(
 		program = programs->program[index];
 		if (program != NULL && (program->flags & GHCI_GSI1_FLAG_SAMPLE_QUERY) != 0U && has == 0)
 			return pipeline_refuse(session, "a sample count query (texsz.s) without MSAA");
-	}
-
-	/* An element past the first of a dynamic buffer array has no offset of its own in the program. */
-	program = programs->program[PIPELINE_FRAGMENT];
-	if (program == NULL || request->stages[PIPELINE_FRAGMENT].stage == 0U)
-		program = programs->program[PIPELINE_VERTEX];
-	for (index = 0U; index < program->bindings.resource_count; index++) {
-		entry = &program->bindings.resource[index];
-		if (entry->element == 0U)
-			continue;
-		for (dynamic = 0U; dynamic < layout->dynamic_count; dynamic++) {
-			if (layout->dynamic[dynamic].set == entry->set && layout->dynamic[dynamic].binding == entry->binding)
-				return pipeline_refuse(session, "an element past the first of a dynamic buffer array");
-		}
 	}
 
 	/* Succeeded: the device runs the programs. */
@@ -2155,9 +2265,17 @@ specialize_constant(
 			break;
 		}
 	}
-	if (entry != NULL && ((uint64_t)entry->offset + entry->size > stage->data_bytes || stage->data == NULL)) {
-		spec->reason = "a specialization map entry past its data";
-		return EINVAL;
+	/*
+	 * The entry's bytes lie inside the data.  The size is the caller's
+	 * 64-bit word, so the end is not summed: a size near 2^64 would wrap.
+	 */
+	if (entry != NULL) {
+		if (stage->data == NULL ||
+		    entry->size > stage->data_bytes ||
+		    entry->offset > stage->data_bytes - entry->size) {
+			spec->reason = "a specialization map entry past its data";
+			return EINVAL;
+		}
 	}
 
 	/* A Boolean: the entry's value (a VkBool32), or its default. */

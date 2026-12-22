@@ -31,6 +31,7 @@
 static uint32_t bucket_of(enum ghci_vk_kind kind, uint64_t identity);
 static void destroy_matching(struct ghci_vk_session *session, struct ghci_vk_device *device, int devices);
 static void device_release(struct ghci_vk_session *session, struct ghci_vk_object *object);
+static void memory_unbind(struct ghci_vk_session *session, uint64_t identity);
 
 /*
  * Opens the executor's side of a node session: the object table, the
@@ -209,6 +210,7 @@ ghci_vk_object_destroy(
 			device_release(session, object);
 		break;
 	case GHCI_VK_MEMORY:
+		memory_unbind(session, object->identity);
 		ghci_vk_memory_release(session, object);
 		break;
 	case GHCI_VK_EVENT:
@@ -380,6 +382,30 @@ ghci_vk_budget_give(
 }
 
 /* Reports the bucket of a kind and identity. */
+/*
+ * Unbinds every buffer and image of the session bound to a memory object
+ * that goes: a later memory of the same identity is not theirs, and an
+ * object whose memory went is used no more (its address is refused).
+ */
+static void
+memory_unbind(
+	struct ghci_vk_session *session,
+	uint64_t identity)
+{
+	struct ghci_vk_object *object;
+	uint32_t bucket;
+
+	/* Each bucket's buffers and images. */
+	for (bucket = 0U; bucket < GHCI_VK_BUCKETS; bucket++) {
+		for (object = session->buckets[bucket]; object != NULL; object = object->next) {
+			if (object->kind == GHCI_VK_BUFFER && object->as.buffer.memory == identity)
+				object->as.buffer.memory = 0U;
+			else if (object->kind == GHCI_VK_IMAGE && object->as.image.memory == identity)
+				object->as.image.memory = 0U;
+		}
+	}
+}
+
 static uint32_t
 bucket_of(
 	enum ghci_vk_kind kind,

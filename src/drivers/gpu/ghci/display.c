@@ -515,6 +515,8 @@ display_present(
 		return EINVAL;
 	if (request->stride < request->width * GHCI_DISPLAY_PIXEL_BYTES)
 		return EINVAL;
+	if (request->offset > storage->allocation->bytes)
+		return EINVAL;
 	end = request->offset + (uint64_t)request->stride * (request->height - 1U) + (uint64_t)request->width * GHCI_DISPLAY_PIXEL_BYTES;
 	if (end > storage->allocation->bytes)
 		return EINVAL;
@@ -1489,7 +1491,9 @@ copy_by_blitter(
  * storage is mapped into session 0 for the copy, the executor places the
  * program's dispatch, and its fence is waited for with no lock held.
  * Returns 0, ENOTSUP when the program cannot make the copy (nothing was
- * placed), EIO when a reset or the loss of the device ended the copy,
+ * placed), EBUSY while an earlier copy that was not waited out still
+ * reads the program's table (nothing was placed), EIO when a reset or
+ * the loss of the device ended the copy,
  * ETIMEDOUT when the copy did not end within COPY_WAIT_MS, or the
  * mapping's error.
  */

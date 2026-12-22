@@ -326,8 +326,10 @@ ghci_cp_stop(
 		}
 	}
 
-	/* The poll thread leaves before the fence page it reads goes. */
-	ghci_poll_stop(device);
+	/* The poll thread leaves before the fence page it reads goes; one that may still run keeps them as a handler does. */
+	error = ghci_poll_stop(device);
+	if (error != 0)
+		released = 0;
 
 	/* A handler that may still run keeps the memory, and the device. */
 	if (!released) {
@@ -703,6 +705,12 @@ ghci_cp_place_fence(
 	entry->end = device->ring.wptr;
 	entry->seq = seq;
 	entry->owner = owner;
+	entry->owner_slot = 0U;
+	entry->owner_serial = 0U;
+	if (owner != NULL) {
+		entry->owner_slot = owner->slot;
+		entry->owner_serial = owner->serial;
+	}
 	device->submit_count++;
 
 	/*
@@ -1187,6 +1195,16 @@ ghci_cp_interrupt(
 	status &= mask;
 	if ((status & GHCI_IRQ_DISPLAY) != 0U)
 		ghci_display_interrupt(device);
+
+	/*
+	 * A fault or the watchdog closes the gate in the section that clears
+	 * it: once cleared, the fence poll no longer sees it latched, and
+	 * must not take a culprit's fence as passed before record_fault()
+	 * runs.
+	 */
+	if ((status & IRQ_RECOVER) != 0U)
+		device->recovering = 1;
+
 	if (status != 0U)
 		ghci_write(device, GHCI_REG_IRQ_STATUS, status);
 	if (!device->polled)
@@ -1378,9 +1396,12 @@ ring_room(
 		if (device->recovery_placing)
 			stopping = device->fault_count != device->recovery_faults || now >= device->recovery_deadline;
 		if (!stopping) {
+			/* The hang check sees the wait: what the ring holds may have no fence yet. */
+			device->room_waiters++;
 			deadline = clock_ticks() + kern_ms_to_ticks(GHCI_POLL_MS);
 			sequence = waitq_sequence(&device->ring_wake);
 			(void)waitq_sleep(&device->ring_wake, &device->irq_lock, sequence, deadline, 0U);
+			device->room_waiters--;
 		}
 
 		spin_unlock_irqrestore(&device->irq_lock, irq);
@@ -1665,16 +1686,29 @@ take_fence(
 	uint32_t late;
 	int newer;
 
-	/* The fence the device wrote, then any fault that latched since IRQ_STATUS was read. */
+	/*
+	 * The fence the device wrote, then any fault that latched since
+	 * IRQ_STATUS was read.  A late fault closes the gate in the section
+	 * that clears it, as the interrupt does: once cleared, the fence poll
+	 * no longer sees it latched.
+	 */
 	word = ghci_fence_read(device);
+	irq = spin_lock_irqsave(&device->irq_lock);
+
 	late = ghci_read(device, GHCI_REG_IRQ_STATUS);
 	late &= IRQ_RECOVER;
 	if ((irq_status & IRQ_RECOVER) != 0U)
 		late = 0U;
 	if (late != 0U) {
+		device->recovering = 1;
 		ghci_write(device, GHCI_REG_IRQ_STATUS, late);
-		record_fault(device, late, generation);
 	}
+
+	spin_unlock_irqrestore(&device->irq_lock, irq);
+
+	/* The late fault's record, and the recovery it asks for. */
+	if (late != 0U)
+		record_fault(device, late, generation);
 
 	/* Moves the completed fence on, unless a recovery runs or the device is lost. */
 	irq = spin_lock_irqsave(&device->irq_lock);

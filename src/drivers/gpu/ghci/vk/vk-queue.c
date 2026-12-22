@@ -1708,8 +1708,10 @@ holds_dead(
  * submissions (the device they were committed or queued behind) up to
  * serial the ticket of that submission, or, with no ticket, fails every
  * one of them; a timeline whose last frame so failed has reported the
- * failure (its bit in failed_timelines goes).  The caller holds
- * irq_lock.
+ * failure (its bit in failed_timelines goes).  The runs of the executor
+ * heap let go behind them take the same ticket, or, with no ticket (the
+ * held work is never placed), the device's last.  The caller holds
+ * irq_lock and the session's hold_lock.
  */
 static void
 held_resolve(
@@ -1720,7 +1722,18 @@ held_resolve(
 {
 	struct ghci_job_marker *marker;
 	struct ghci_vk_frame *frame;
+	struct ghci_vk_retired *retired;
 	unsigned index;
+
+	/* The runs let go behind held work of the device. */
+	for (retired = device->retired; retired != NULL; retired = retired->next) {
+		if (retired->ticket.generation != GHCI_VK_HELD_GENERATION)
+			continue;
+		if (ticket == NULL)
+			retired->ticket = device->last;
+		else if (retired->ticket.seq <= serial)
+			retired->ticket = *ticket;
+	}
 
 	/* The markers committed behind held work of the device. */
 	for (index = 0U; index < GHCI_JOB_MARKERS; index++) {

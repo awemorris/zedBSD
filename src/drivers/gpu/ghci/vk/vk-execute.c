@@ -178,6 +178,16 @@
 /* The dynamic states a command buffer records, as bits of their VkDynamicState values. */
 #define DYNAMIC_BIT(state)		(1U << (uint32_t)(state))
 
+/*
+ * What a device without the polygon clipper rasterizes of the driver's
+ * one triangle over its viewport: the triangle passes only when the
+ * viewport's extent is at most 4096 and its centre at most 6144 (its
+ * half extent within 2048 and its offset within 6144); any other is
+ * dropped.  A larger rectangle is drawn in tiles of 4096.
+ */
+#define UNCLIPPED_EXTENT_MAX		4096U
+#define UNCLIPPED_CENTRE_MAX		6144U
+
 /* The bind points of a command buffer. */
 enum bind_point {
 	BIND_GRAPHICS = 0,
@@ -338,8 +348,10 @@ struct event_write {
  * hardware tables of the bind being made, the events written, and the
  * first error, which refuses the submission.  quiet says that the log
  * shows nothing of it (the conversion at the end of a command buffer),
- * and skipped that a command was skipped (a buffer with one is not
- * baked, so that its submissions show the skip).
+ * skipped that a command was skipped (a buffer with one is not baked,
+ * so that its submissions show the skip), and host_cleared that an
+ * attachment is cleared by the processor (a buffer with one is not
+ * baked, so that each submission clears it again).
  */
 struct exec {
 	struct ghci_vk_session *session;
@@ -358,6 +370,7 @@ struct exec {
 	uint32_t event_count;
 	int quiet;
 	int skipped;
+	int host_cleared;
 	int error;
 };
 
@@ -432,6 +445,8 @@ static int clear_draw_wanted(struct exec *exec, uint32_t format, uint32_t sample
 static int clear_draw_alone(const struct ghci_vk_pass_references *references);
 static int host_color_clear(struct exec *exec, const struct ghci_vk_image_view *view, uint32_t format, uint32_t samples, const uint32_t *value);
 static void clear_draw(struct exec *exec, enum ghci_vk_meta_kind kind, const uint32_t *rect, const uint32_t *value);
+static void clear_draw_tile(struct exec *exec, const uint32_t *rect, const uint32_t *value);
+static int rect_unclipped(struct exec *exec, const uint32_t *rect);
 static int depth_draw_wanted(struct exec *exec, uint32_t format, uint32_t samples);
 static int meta_run(struct exec *exec, const struct ghci_vk_meta_dispatch *dispatch);
 static int meta_copy(struct exec *exec, const struct ghci_vk_meta_copy *copy);
@@ -797,6 +812,10 @@ buffer_bake(
 	if (exec->error != 0)
 		return 0;
 	if (exec->skipped)
+		return 0;
+
+	/* A conversion whose clear the processor writes, which baked packets would not repeat. */
+	if (exec->host_cleared)
 		return 0;
 
 	/* Packets that depend on the events or the cuts of their submission. */
@@ -3993,6 +4012,11 @@ clear_image(
 	for (index = 0U; index < count && reader->error == 0 && exec->error == 0; index++) {
 		for (at = 0U; at < 5U; at++)
 			range[at] = read32(reader);
+
+		/* The aspects the format has: a depth format without stencil clears no stencil. */
+		if (depth && image->format != (uint32_t)VK_FORMAT_D24_UNORM_S8_UINT && image->format != (uint32_t)VK_FORMAT_D32_SFLOAT_S8_UINT)
+			range[0] &= ~(uint32_t)VK_IMAGE_ASPECT_STENCIL_BIT;
+
 		levels = range[2] == VK_REMAINING_MIP_LEVELS ? image->layout.levels - range[1] : range[2];
 		layers = range[4] == VK_REMAINING_ARRAY_LAYERS ? image->layout.layers - range[3] : range[4];
 		if (range[1] >= image->layout.levels || levels > image->layout.levels - range[1] || range[3] >= image->layout.layers
@@ -4424,11 +4448,13 @@ clear_byte_srgb(
  * processor, when its memory is host memory: the whole attachment of a
  * four-byte format (RGBA or BGRA, normalized or sRGB) of one sample and
  * one layer, which the clear draw would otherwise cover with the GPU.
- * The bytes are written when the command buffer is translated, so the
- * clear is not ordered after earlier work of the GPU on the image: the
- * caller of the swapchain image has it acquired, and its earlier frame
- * has completed, before it records the pass.  The colour is the words of
- * a VkClearColorValue (floats).  Returns 1 when the bytes are written (the
+ * The bytes are written when a submission converts the command buffer
+ * (the conversion at the end of its recording writes none and keeps the
+ * buffer from being baked), so the clear is not ordered after earlier
+ * work of the GPU on the image: the caller of the swapchain image has it
+ * acquired, and its earlier frame has completed, before it submits the
+ * pass.  The colour is the words of a VkClearColorValue (floats).
+ * Returns 1 when the bytes are written, or would be by a submission (the
  * pass loads the attachment and no draw is needed), or 0 for any other
  * case (the clear draw runs).
  */
@@ -4524,6 +4550,17 @@ host_color_clear(
 	pixel[2] = (uint8_t)channel[bgra ? 0U : 2U];
 	pixel[3] = (uint8_t)channel[3];
 
+	/*
+	 * The conversion at the end of the recording writes nothing: the
+	 * image may be shown or drawn into until a submission runs.  It
+	 * makes the packets a submission would (the pass loads the
+	 * attachment), and keeps the buffer from being baked, so that every
+	 * submission converts it again and writes the clear.
+	 */
+	exec->host_cleared = 1;
+	if (exec->quiet)
+		return 1;
+
 	/* The first row pixel by pixel, the others as copies of it. */
 	row = allocation->view + offset;
 	for (x = 0U; x < framebuffer->width; x++)
@@ -4540,10 +4577,12 @@ host_color_clear(
  * or of the depth (GHCI_VK_META_CLEAR_DEPTH) over rect ([x, y, width,
  * height]) in the pass that is begun: the program (with independent
  * blending, colour attachment 0's blend word of the program's record),
- * the viewport and the scissor of rect, the colour in the push constants
- * (the words of a VkClearColorValue; for the depth clear the depth, a
- * float, in the first word) and one triangle.  The command
- * buffer's own binds are placed again before its next draw or dispatch.
+ * the colour in the push constants (the words of a VkClearColorValue; for
+ * the depth clear the depth, a float, in the first word), and one
+ * triangle with the viewport and the scissor of rect (of each tile of
+ * rect, on a device without the polygon clipper whose rasterizer would
+ * drop the triangle over rect whole).  The command buffer's own binds
+ * are placed again before its next draw or dispatch.
  */
 static void
 clear_draw(
@@ -4555,7 +4594,10 @@ clear_draw(
 	const struct ghci_vk_meta_pipeline *pipeline;
 	uint32_t words[3U + GHCI_CONST_LOAD_MAX];
 	uint32_t payload[4];
-	uint32_t viewport[6];
+	uint32_t tile[4];
+	uint32_t right;
+	uint32_t bottom;
+	int unclipped;
 	int has;
 	int error;
 
@@ -4566,7 +4608,7 @@ clear_draw(
 		return;
 	}
 
-	/* The program, its blend word of colour 0, and the viewport and scissor of the rectangle. */
+	/* The program, and its blend word of colour 0. */
 	put(exec, words, ghci_cmd_bind_pipeline(words, pipeline->pso_va));
 	has = ghci_caps_has(&exec->session->device->caps, GHCI_HAS_MRT_BLEND);
 	if (has) {
@@ -4574,6 +4616,57 @@ clear_draw(
 		payload[0] = pipeline->blend_word;
 		put(exec, words, ghci_cmd_set_dynamic_state(words, GHCI_DYNAMIC_BLEND_ATTACHMENT_0, payload));
 	}
+
+	/* A rectangle the rasterizer passes whole: one triangle over it. */
+	unclipped = rect_unclipped(exec, rect);
+	if (unclipped) {
+		clear_draw_tile(exec, rect, value);
+		buffer_state_dirty(exec->state);
+		return;
+	}
+
+	/* Otherwise tiles of it the rasterizer passes, row by row. */
+	right = rect[0] + rect[2];
+	bottom = rect[1] + rect[3];
+	for (tile[1] = rect[1]; tile[1] < bottom && exec->error == 0; tile[1] += tile[3]) {
+		tile[3] = bottom - tile[1];
+		if (tile[3] > UNCLIPPED_EXTENT_MAX)
+			tile[3] = UNCLIPPED_EXTENT_MAX;
+		for (tile[0] = rect[0]; tile[0] < right && exec->error == 0; tile[0] += tile[2]) {
+			tile[2] = right - tile[0];
+			if (tile[2] > UNCLIPPED_EXTENT_MAX)
+				tile[2] = UNCLIPPED_EXTENT_MAX;
+
+			/* A tile whose centre is past what the rasterizer passes. */
+			unclipped = rect_unclipped(exec, tile);
+			if (!unclipped) {
+				refuse(exec, ENOTSUP, "a clear past what the rasterizer draws without the polygon clipper");
+				return;
+			}
+
+			clear_draw_tile(exec, tile, value);
+		}
+	}
+
+	/* The command buffer's pipelines, tables, constants and state are placed again before they are used. */
+	buffer_state_dirty(exec->state);
+}
+
+/*
+ * Places one triangle of the clear draw over rect ([x, y, width,
+ * height]): the viewport and the scissor of rect, the clear value
+ * (value) and the draw.
+ */
+static void
+clear_draw_tile(
+	struct exec *exec,
+	const uint32_t *rect,
+	const uint32_t *value)
+{
+	uint32_t words[3U + GHCI_CONST_LOAD_MAX];
+	uint32_t viewport[6];
+
+	/* The viewport and scissor of the rectangle. */
 	viewport[0] = ghci_vk_float_ratio(rect[0], 1U);
 	viewport[1] = ghci_vk_float_ratio(rect[1], 1U);
 	viewport[2] = ghci_vk_float_ratio(rect[2], 1U);
@@ -4586,9 +4679,40 @@ clear_draw(
 	/* The colour, one triangle that covers the viewport. */
 	put(exec, words, ghci_cmd_load_const(words, GSI1_ABI_BANK_PUSH_LOW, GHCI_VK_META_CLEAR_WORDS, value));
 	put(exec, words, ghci_cmd_draw(words, 3U, 1U, 0U, 0U));
+}
 
-	/* The command buffer's pipelines, tables, constants and state are placed again before they are used. */
-	buffer_state_dirty(exec->state);
+/*
+ * Reports whether the driver's one triangle over the viewport of rect
+ * ([x, y, width, height]) is rasterized: always on a device with the
+ * polygon clipper, and without it when the viewport's extent and centre
+ * are within what the rasterizer passes unclipped.
+ */
+static int
+rect_unclipped(
+	struct exec *exec,
+	const uint32_t *rect)
+{
+	uint64_t centre_x2;
+	uint64_t centre_y2;
+	int clipper;
+
+	/* A device with the clipper cuts the triangle to the viewport. */
+	clipper = ghci_caps_has(&exec->session->device->caps, GHCI_HAS_CLIP_POLY);
+	if (clipper)
+		return 1;
+
+	/* The extent, at most 4096 on each axis. */
+	if (rect[2] > UNCLIPPED_EXTENT_MAX || rect[3] > UNCLIPPED_EXTENT_MAX)
+		return 0;
+
+	/* The centre (twice it, in whole pixels), at most 6144 on each axis. */
+	centre_x2 = (uint64_t)rect[0] * 2U + rect[2];
+	centre_y2 = (uint64_t)rect[1] * 2U + rect[3];
+	if (centre_x2 > (uint64_t)UNCLIPPED_CENTRE_MAX * 2U || centre_y2 > (uint64_t)UNCLIPPED_CENTRE_MAX * 2U)
+		return 0;
+
+	/* Rasterized whole. */
+	return 1;
 }
 
 /*
@@ -5307,8 +5431,19 @@ meta_draw(
 	uint64_t desc_va;
 	uint64_t table_va;
 	uint8_t *view;
+	int unclipped;
 	int has;
 	int error;
+
+	/*
+	 * A rectangle the rasterizer would drop: the draw's source
+	 * coordinates follow its one viewport, so it is not drawn in tiles.
+	 */
+	unclipped = rect_unclipped(exec, rect);
+	if (!unclipped) {
+		refuse(exec, ENOTSUP, "a transfer past what the rasterizer draws without the polygon clipper");
+		return;
+	}
 
 	/* The programs, in the device's code heap; programs the compiler refuses skip the transfer. */
 	error = ghci_vk_meta_pipeline(exec->session, exec->device, kind, &pipeline);
@@ -5820,6 +5955,7 @@ image_region_check(
 	const struct ghci_vk_image *destination,
 	const struct image_region *region)
 {
+	uint32_t destination_extent[3];
 	int error;
 
 	/* The layers of each side, as many on both. */
@@ -5849,10 +5985,35 @@ image_region_check(
 		return 0;
 	}
 
+	/*
+	 * The destination's extent: the source's, but in the destination's
+	 * texels between a compressed and an uncompressed format, where the
+	 * extent counts the source's texels and an element of one side is a
+	 * block of four by four texels of the other.
+	 */
+	destination_extent[0] = region->extent[0];
+	destination_extent[1] = region->extent[1];
+	destination_extent[2] = region->extent[2];
+	if (number == GPU_OP_CMD_COPY_IMAGE && source->layout.block == 0U && destination->layout.block != 0U) {
+		if (region->extent[0] > UINT32_MAX / 4U || region->extent[1] > UINT32_MAX / 4U) {
+			refuse(exec, EINVAL, "a copy of a region past its images");
+			return EINVAL;
+		}
+		destination_extent[0] = region->extent[0] * 4U;
+		destination_extent[1] = region->extent[1] * 4U;
+	} else if (number == GPU_OP_CMD_COPY_IMAGE && source->layout.block != 0U && destination->layout.block == 0U) {
+		if (region->extent[0] > UINT32_MAX - 3U || region->extent[1] > UINT32_MAX - 3U) {
+			refuse(exec, EINVAL, "a copy of a region past its images");
+			return EINVAL;
+		}
+		destination_extent[0] = (region->extent[0] + 3U) / 4U;
+		destination_extent[1] = (region->extent[1] + 3U) / 4U;
+	}
+
 	/* A copy's or a resolve's box within both levels. */
 	error = box_check(source, region->layers[0].mipLevel, region->offsets[0], region->extent);
 	if (error == 0)
-		error = box_check(destination, region->layers[1].mipLevel, region->offsets[2], region->extent);
+		error = box_check(destination, region->layers[1].mipLevel, region->offsets[2], destination_extent);
 	if (error != 0) {
 		refuse(exec, EINVAL, "a copy of a region past its images");
 		return EINVAL;
