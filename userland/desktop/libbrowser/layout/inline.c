@@ -155,7 +155,19 @@ struct inline_align_node {
 	struct inline_reach reach;
 	layout_unit shift;
 	int held;
+	struct inline_reach mark;
+	int marked;
+	int edges;
 };
+
+/*
+ * In quirks mode a box with no strut of its own around one at the line's
+ * top or bottom marks its strut's top and bottom (mark, from its baseline)
+ * for each box such a one goes by (edges: INLINE_EDGE_TOP when one at the
+ * top does, INLINE_EDGE_BOTTOM when one at the bottom does).
+ */
+#define INLINE_EDGE_TOP		1
+#define INLINE_EDGE_BOTTOM	2
 
 /* The nodes and pieces of a short line fit on the stack; a longer line's go on the heap. */
 #define INLINE_ALIGN_ROOM	32U
@@ -255,6 +267,9 @@ static layout_unit inline_shift(struct layout_tree *tree, const struct layout_bo
 static layout_unit inline_half_x_height(struct layout_tree *tree, const struct css_style *style);
 static size_t inline_align_node(struct inline_align_node *nodes, size_t *used, size_t last, const struct layout_box *box, const struct layout_box *block, int own);
 static void inline_align_hold(struct inline_reach *into, int *held, const struct inline_reach *reach, layout_unit shift);
+static void inline_align_marks(struct layout_tree *tree, const struct layout_box *block, const struct css_style *first, struct inline_align_node *list, size_t used, int *line_edges);
+static void inline_align_mark(struct inline_reach *into, int *held, const struct inline_reach *mark, int edges);
+static int inline_at_edge(const struct css_style *style);
 static void inline_place_atomics(const struct layout_line *line);
 static void inline_replaced_extent(const struct layout_box *box, layout_unit *above, layout_unit *below);
 static layout_unit inline_margin_height(const struct layout_box *box);
@@ -3408,6 +3423,7 @@ inline_align(
 	struct inline_reach line_reach;
 	struct inline_reach block_strut;
 	struct inline_reach strut;
+	struct inline_reach line_mark;
 	layout_unit top_height;
 	layout_unit bottom_height;
 	layout_unit height;
@@ -3426,6 +3442,8 @@ inline_align(
 	int own;
 	int quirk;
 	int kind;
+	int line_marked;
+	int line_edges;
 
 	/* Does any box on the line leave its parent's baseline? */
 	moved = 0;
@@ -3601,37 +3619,55 @@ inline_align(
 		}
 	}
 
-	/* Inner boxes first (each comes after its parent): its shift from its parent's baseline, and its reach into its parent's. */
+	/* In quirks mode, the marks of the boxes with no strut around one at the top or bottom. */
+	line_edges = 0;
+	line_marked = 0;
+	if (quirk)
+		inline_align_marks(tree, box, first, list, used, &line_edges);
+
+	/*
+	 * Inner boxes first (each comes after its parent): its shift from its
+	 * parent's baseline, and its reach into its parent's.  Marks go out to
+	 * the line with the shifts, and into each box at the top or bottom on
+	 * the way, without moving the boxes they pass (one holding nothing moves
+	 * as an empty one).
+	 */
 	top_height = 0;
 	bottom_height = 0;
 	for (index = used; index > 0; index--) {
 		node = &list[index - 1U];
-		if (!node->held)
-			continue;
 		align = node->box->style->vertical_align;
-		height = node->reach.above + node->reach.below;
-
-		/* One at the line's top or bottom needs the line at least as tall as itself, and waits for the line's height. */
-		if (align == CSS_VALIGN_TOP) {
-			if (height > top_height)
-				top_height = height;
-			continue;
-		}
-		if (align == CSS_VALIGN_BOTTOM) {
-			if (height > bottom_height)
-				bottom_height = height;
-			continue;
-		}
-
-		/* The others go by their parent's font and their own reach. */
 		up = node->parent != SIZE_MAX ? list[node->parent].box : box;
-		if (align != CSS_VALIGN_BASELINE)
-			node->shift = inline_shift(tree, up, node->box->style, &node->reach);
+		if (node->marked && inline_at_edge(node->box->style))
+			inline_align_mark(&node->reach, &node->held, &node->mark, node->edges);
+		if (!node->held) {
+			if (node->marked && align != CSS_VALIGN_BASELINE && !inline_at_edge(node->box->style))
+				node->shift = inline_shift(tree, up, node->box->style, &node->reach);
+		} else if (align == CSS_VALIGN_TOP || align == CSS_VALIGN_BOTTOM) {
+			/* One at the line's top or bottom needs the line at least as tall as itself, and waits for the line's height. */
+			height = node->reach.above + node->reach.below;
+			if (align == CSS_VALIGN_TOP && height > top_height)
+				top_height = height;
+			if (align == CSS_VALIGN_BOTTOM && height > bottom_height)
+				bottom_height = height;
+		} else {
+			/* The others go by their parent's font and their own reach. */
+			if (align != CSS_VALIGN_BASELINE)
+				node->shift = inline_shift(tree, up, node->box->style, &node->reach);
+			if (node->parent == SIZE_MAX)
+				inline_align_hold(&line_reach, &held, &node->reach, node->shift);
+			else
+				inline_align_hold(&list[node->parent].reach, &list[node->parent].held, &node->reach, node->shift);
+		}
+		if (!node->marked)
+			continue;
 		if (node->parent == SIZE_MAX)
-			inline_align_hold(&line_reach, &held, &node->reach, node->shift);
+			inline_align_hold(&line_mark, &line_marked, &node->mark, node->shift);
 		else
-			inline_align_hold(&list[node->parent].reach, &list[node->parent].held, &node->reach, node->shift);
+			inline_align_hold(&list[node->parent].mark, &list[node->parent].marked, &node->mark, node->shift);
 	}
+	if (line_marked)
+		inline_align_mark(&line_reach, &held, &line_mark, line_edges);
 	if (!held) {
 		line_reach.above = 0;
 		line_reach.below = 0;
@@ -3731,17 +3767,28 @@ inline_quirky(
 	return box->border[CSS_LEFT] == 0 && box->border[CSS_RIGHT] == 0 && box->padding[CSS_LEFT] == 0 && box->padding[CSS_RIGHT] == 0;
 }
 
-/* Whether any of a line's pieces is inside a box (or is it), which then brings no strut for the forced break in it in quirks mode. */
+/*
+ * Whether any of a line's pieces is inside a box (or is it), which then
+ * brings no strut for the forced break in it in quirks mode; for an inline
+ * box not itself at the line's top or bottom, one inside a box at the top
+ * or bottom within it does not count (when the box is at the top or
+ * bottom, those within it go by it and so count).
+ */
 static int
 inline_lone_covered(
 	const struct layout_line *line,
 	size_t count,
 	const struct layout_box *base)
 {
+	const struct layout_box *up;
 	size_t index;
+	int skip;
 
+	skip = base->kind == LAYOUT_INLINE && !inline_at_edge(base->style);
 	for (index = 0; index < count; index++) {
-		if (inline_within(line->fragments[index].box, base))
+		for (up = line->fragments[index].box; up != NULL && up != base && (!skip || !inline_at_edge(up->style)); up = up->parent)
+			continue;
+		if (up == base)
 			return 1;
 	}
 	return 0;
@@ -3818,6 +3865,8 @@ inline_align_node(
 		nodes[index].reach.below = 0;
 		nodes[index].shift = 0;
 		nodes[index].held = 0;
+		nodes[index].marked = 0;
+		nodes[index].edges = 0;
 	}
 	return *used > first ? *used - 1U : parent;
 }
@@ -3835,6 +3884,77 @@ inline_align_hold(
 	if (!*held || reach->below + shift > into->below)
 		into->below = reach->below + shift;
 	*held = 1;
+}
+
+/*
+ * Marks, in quirks mode, the boxes with no strut of their own (no text,
+ * no horizontal borders or padding) between each box at the line's top or
+ * bottom and the box that one goes by (the nearest around it also at the
+ * top or bottom, else the line): each takes its strut as its mark.  The
+ * box gone by notes which edges go by it (line_edges for the line).  A box
+ * with text is marked too, but its mark lies within its text's reach and
+ * moves with it, so it changes nothing.
+ */
+static void
+inline_align_marks(
+	struct layout_tree *tree,
+	const struct layout_box *block,
+	const struct css_style *first,
+	struct inline_align_node *list,
+	size_t used,
+	int *line_edges)
+{
+	struct inline_align_node *node;
+	size_t index;
+	size_t at;
+	int edge;
+
+	for (index = 0; index < used; index++) {
+		if (!inline_at_edge(list[index].box->style))
+			continue;
+		edge = list[index].box->style->vertical_align == CSS_VALIGN_TOP ? INLINE_EDGE_TOP : INLINE_EDGE_BOTTOM;
+		for (at = list[index].parent; at != SIZE_MAX && !inline_at_edge(list[at].box->style); at = list[at].parent) {
+			node = &list[at];
+			if (node->marked || node->box->kind != LAYOUT_INLINE || !inline_quirky(node->box))
+				continue;
+			inline_box_strut(tree, block, first, node->box, &node->mark);
+			node->marked = 1;
+		}
+		if (at == SIZE_MAX)
+			*line_edges |= edge;
+		else
+			list[at].edges |= edge;
+	}
+}
+
+/* Holds the top of the marks where one at the top goes by, and their bottom where one at the bottom does, each as a point. */
+static void
+inline_align_mark(
+	struct inline_reach *into,
+	int *held,
+	const struct inline_reach *mark,
+	int edges)
+{
+	struct inline_reach point;
+
+	if ((edges & INLINE_EDGE_TOP) != 0) {
+		point.above = mark->above;
+		point.below = -mark->above;
+		inline_align_hold(into, held, &point, 0);
+	}
+	if ((edges & INLINE_EDGE_BOTTOM) != 0) {
+		point.above = -mark->below;
+		point.below = mark->below;
+		inline_align_hold(into, held, &point, 0);
+	}
+}
+
+/* Whether a style puts its box at the line's top or bottom. */
+static int
+inline_at_edge(
+	const struct css_style *style)
+{
+	return style->vertical_align == CSS_VALIGN_TOP || style->vertical_align == CSS_VALIGN_BOTTOM;
 }
 
 /*
