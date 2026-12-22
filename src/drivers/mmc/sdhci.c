@@ -20,6 +20,12 @@
  * after the controller and the card were brought back to the transfer
  * state.
  *
+ * A request may come as a list of physical pages: each run is staged in
+ * a buffer of the unit's own, copied from the pages before a write and to
+ * them after a read, so that the block layer can hand down dirty cache
+ * lines that are adjacent on the card as one run instead of one line at a
+ * time.
+ *
  * Every register is reached with 32-bit accesses only, since some
  * controllers (the BCM2711's eMMC2) take no narrower ones.  The board's
  * glue maps the registers, switches the controller's clocks and pins on,
@@ -31,8 +37,12 @@
 #include <drivers/kapi/clock.h>
 #include <drivers/kapi/device-io.h>
 #include <drivers/kapi/disk.h>
+#include <drivers/kapi/kcrt.h>
 #include <drivers/kapi/klog.h>
+#include <drivers/kapi/kmem.h>
 #include <drivers/kapi/lock.h>
+#include <drivers/kapi/page.h>
+#include <drivers/kapi/pmem.h>
 #include <uapi/errno.h>
 #include <uapi/sysctl.h>
 
@@ -323,6 +333,14 @@ struct sdhci_unit {
 	 * the register.  Under the lock once the disk is published.
 	 */
 	uint32_t last_error_status;
+
+	/*
+	 * Where a run of a request given as a list of pages is staged, one
+	 * run (SD_RUN_BLOCKS blocks) long.  NULL when it could not be had;
+	 * the disk then takes contiguous buffers only.  Under the lock once
+	 * the disk is published.
+	 */
+	uint8_t *staging;
 };
 
 /*
@@ -359,6 +377,7 @@ static int recover_card(struct sdhci_unit *unit);
 static int reset_lines(struct sdhci_unit *unit, uint8_t lines);
 static int stop_transmission(struct sdhci_unit *unit);
 static int publish_disk(struct sdhci_unit *unit);
+static int copy_pages(const struct bio *bio, uint32_t first, uint32_t count, uint8_t *staging, int to_staging);
 static int sd_submit(struct disk *disk, struct bio *bio);
 static int sd_ioctl(struct disk *disk, unsigned long request, void *argument);
 
@@ -1822,13 +1841,21 @@ publish_disk(
 	disk->d_ops = &sd_ops;
 	disk->d_data = unit;
 
+	/* Takes page lists when a run can be staged; without the staging only buffers come. */
+	unit->staging = kern_malloc((size_t)SD_RUN_BLOCKS * SD_BLOCK_BYTES);
+	if (unit->staging != NULL)
+		disk->d_flags |= DISK_PAGE_VECTOR;
+
 	/* Lists the card in the disk statistics as an SD/MMC disk. */
 	disk_set_stats_kind(disk, DISK_STATS_KIND_SDMMC);
 
-	/* Publishes the disk. */
+	/* Publishes the disk; a disk that could not be published gives the staging back. */
 	error = disk_create(disk);
-	if (error != 0)
+	if (error != 0) {
+		kern_free(unit->staging);
+		unit->staging = NULL;
 		return error;
+	}
 
 	/* Succeeded: the unit's disk is published. */
 	unit->disk = disk;
@@ -1839,7 +1866,8 @@ publish_disk(
  * Serves one block request from the disk layer.
  *
  * The card is driven by PIO under the unit lock, a run of up to
- * SD_RUN_BLOCKS blocks per command.  A flush has nothing to do: the card
+ * SD_RUN_BLOCKS blocks per command; a run of a request given as pages
+ * goes through the staging.  A flush has nothing to do: the card
  * has no write cache enabled, and a written block is reported only once
  * the card has programmed it.
  */
@@ -1895,6 +1923,21 @@ sd_submit(
 			if (run > SD_RUN_BLOCKS)
 				run = SD_RUN_BLOCKS;
 
+			/* A run of pages is moved through the staging. */
+			if (bio->b_pages != NULL) {
+				if (write)
+					error = copy_pages(bio, done, run, unit->staging, 1);
+				if (error == 0)
+					error = transfer_run_recovering(unit,
+									write,
+									bio->b_mapped_block + done,
+									run,
+									unit->staging);
+				if (error == 0 && !write)
+					error = copy_pages(bio, done, run, unit->staging, 0);
+				continue;
+			}
+
 			/* Moves the run, falling back to single blocks if it fails. */
 			error = transfer_run_recovering(unit,
 							write,
@@ -1922,6 +1965,41 @@ sd_submit(
 	bio_complete(bio, error, transferred);
 
 	/* Succeeded: the request was completed, with its own error if any. */
+	return 0;
+}
+
+/*
+ * Copies count blocks of a request given as pages, from its block first
+ * on, to the staging (to_staging) or back from it.  Reports EIO for a page
+ * the kernel has no view of.
+ */
+static int
+copy_pages(
+	const struct bio *bio,
+	uint32_t first,
+	uint32_t count,
+	uint8_t *staging,
+	int to_staging)
+{
+	uint64_t offset;
+	uint32_t index;
+	uint8_t *page;
+
+	/* Copies block by block, since a block never crosses a page. */
+	for (index = 0; index < count; index++) {
+		offset = (uint64_t)(first + index) * SD_BLOCK_BYTES;
+		page = kern_pmem_to_kernel(bio->b_pages[offset / KERN_PAGE_SIZE]);
+		if (page == NULL)
+			return EIO;
+		page += offset % KERN_PAGE_SIZE;
+		if (to_staging) {
+			kern_memcpy(staging + (size_t)index * SD_BLOCK_BYTES, page, SD_BLOCK_BYTES);
+		} else {
+			kern_memcpy(page, staging + (size_t)index * SD_BLOCK_BYTES, SD_BLOCK_BYTES);
+		}
+	}
+
+	/* Succeeded: the blocks are copied. */
 	return 0;
 }
 
