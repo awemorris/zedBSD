@@ -98,6 +98,37 @@ arm64_flush_tlb(
 }
 
 /*
+ * Drops every CPU's translations of some pages whose last-level entries the
+ * calling CPU has written invalid.  The entries are made visible first, and
+ * the invalidations are waited for before the instructions after.
+ *
+ * The cached walks above the last level are kept, so a caller that unlinked
+ * a table uses arm64_flush_tlb() instead.  Every address space is named: no
+ * ASIDs are used, and user pages are global.
+ */
+void
+arm64_flush_tlb_pages(
+	uintptr_t address,
+	size_t pages)
+{
+	uint64_t operand;
+	size_t index;
+
+	/* Makes the cleared entries visible to every table walker. */
+	__asm__ volatile("dsb ishst" ::: "memory");
+
+	/* The operand holds bits 55:12 of the address. */
+	operand = (uint64_t)address >> 12;
+	for (index = 0; index < pages; index++) {
+		__asm__ volatile("tlbi vaale1is, %0" :: "r"(operand) : "memory");
+		operand++;
+	}
+
+	/* Waits for every CPU to drop them. */
+	__asm__ volatile("dsb ish\n\tisb" ::: "memory");
+}
+
+/*
  * Makes the page-table entries the calling CPU has just written visible to
  * every CPU's table walker, and orders them before the instructions after.
  *
