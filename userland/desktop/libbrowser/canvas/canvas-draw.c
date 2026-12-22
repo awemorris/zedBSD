@@ -767,8 +767,30 @@ canvas_composite_pixels(
 		right = surface->width;
 	if (bottom > surface->height)
 		bottom = surface->height;
+	if (right <= left || bottom <= top)
+		return;
 
-	/* Each pixel, painted or cleared by its coverage. */
+	/*
+	 * A block the shape covers wholly is set at once: a clear leaves transparent black, and an opaque color
+	 * itself, as the pixel by pixel way below would.
+	 */
+	if (alpha == NULL && operation == CANVAS_OPERATION_CLEAR) {
+		for (row = top; row < bottom; row++) {
+			pixels = surface->bitmap.pixels + (size_t)row * (size_t)surface->bitmap.width;
+			memset(pixels + left, 0, (size_t)(right - left) * sizeof(*pixels));
+		}
+		return;
+	}
+	if (alpha == NULL && operation == CANVAS_OPERATION_PAINT && shader == NULL && (color >> 24) == 0xffU) {
+		for (row = top; row < bottom; row++) {
+			pixels = surface->bitmap.pixels + (size_t)row * (size_t)surface->bitmap.width;
+			for (column = left; column < right; column++)
+				pixels[column] = color;
+		}
+		return;
+	}
+
+	/* Otherwise each pixel, painted or cleared by its coverage; an opaque color covering one wholly replaces it. */
 	for (row = top; row < bottom; row++) {
 		pixels = surface->bitmap.pixels + (size_t)row * (size_t)surface->bitmap.width;
 		for (column = left; column < right; column++) {
@@ -787,7 +809,10 @@ canvas_composite_pixels(
 				if ((source >> 24) == 0U)
 					continue;
 			}
-			pixels[column] = canvas_paint_pixel(pixels[column], source, level);
+			if (level == 255U && (source >> 24) == 0xffU)
+				pixels[column] = source;
+			else
+				pixels[column] = canvas_paint_pixel(pixels[column], source, level);
 		}
 	}
 }
