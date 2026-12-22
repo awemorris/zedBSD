@@ -146,6 +146,9 @@ static size_t page_paint_marked(const struct dom_document *document);
 static int page_paint_anchored(const struct layout_tree *tree);
 static int page_paint_patch_box(struct page *page, struct layout_tree *tree, struct layout_box *box, const struct css_style *from);
 static int page_paint_patch_texts(struct layout_tree *tree, struct layout_box *box, const struct layout_box *element_box, const struct css_style *from, int depth);
+static struct layout_box *page_lines_of(const struct layout_box *box);
+static int page_paint_color_patchable(const struct layout_box *box);
+static void page_paint_patch_fragments(const struct layout_box *box, uint32_t color);
 static int page_svg_picture_box(const struct layout_box *box);
 static void page_style_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after);
 static int page_tree_work(void *argument);
@@ -4145,6 +4148,8 @@ page_paint_patch_walk(
 				return EAGAIN;
 			if (!patch && page_svg_picture_box(box) && (!box->replaced || box->image == NULL || tree->image_lookup == NULL))
 				return EAGAIN;
+			if (!patch && box->style->paint_color != from->paint_color && !page_paint_color_patchable(box))
+				return EAGAIN;
 			if (layout_box_transform_differs(box, from)) {
 				if (patch)
 					walk->moved++;
@@ -4253,6 +4258,7 @@ page_paint_patch_texts(
 	int depth)
 {
 	struct layout_box *child;
+	int recolored;
 	int error;
 
 	/* Each child: a text box of the element's text, or an anonymous block that holds some. */
@@ -4269,13 +4275,93 @@ page_paint_patch_texts(
 			continue;
 		if (!layout_box_paint_same(child, element_box))
 			continue;
+		recolored = child->style->paint_color != from->paint_color;
 		error = layout_box_patch_paint(tree, child, from);
 		if (error != 0)
 			return error;
+		if (recolored)
+			page_paint_patch_fragments(child, from->paint_color);
 	}
 
 	/* Succeeded: the text boxes paint the new values. */
 	return 0;
+}
+
+/*
+ * Gives the block whose lines hold a text box's fragments: the nearest box above it with lines, through inline boxes
+ * alone; NULL when there is none.
+ */
+static struct layout_box *
+page_lines_of(
+	const struct layout_box *box)
+{
+	struct layout_box *up;
+
+	for (up = box->parent; up != NULL; up = up->parent) {
+		if (up->lines != NULL)
+			return up;
+		if (up->kind != LAYOUT_INLINE)
+			return NULL;
+	}
+	return NULL;
+}
+
+/*
+ * Tells whether the color an element's box paints its text with can change without a new layout: the lines record it
+ * in each fragment of the text (page_paint_patch_fragments gives them the new one), but not when they record it
+ * otherwise too: in a marker or an ellipsis of the box's own lines, in a block whose first line has a style of its own,
+ * or in an anonymous block's style.
+ */
+static int
+page_paint_color_patchable(
+	const struct layout_box *box)
+{
+	const struct layout_box *child;
+	const struct layout_box *lines;
+	size_t index;
+
+	/* The box's own lines. */
+	if (box->marker_length != 0 || box->first_line_style != NULL)
+		return 0;
+	for (index = 0; index < box->line_count; index++) {
+		if (box->lines[index].ellipsis != 0)
+			return 0;
+	}
+
+	/* The lines its text is in. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->kind == LAYOUT_ANONYMOUS_BLOCK && child->node == NULL)
+			return 0;
+		if (child->kind != LAYOUT_TEXT)
+			continue;
+		lines = page_lines_of(child);
+		if (lines != NULL && (lines->first_line_style != NULL || lines->fragmented))
+			return 0;
+	}
+	return 1;
+}
+
+/* Gives the fragments of a text box, in the lines that hold them, the color it paints with now. */
+static void
+page_paint_patch_fragments(
+	const struct layout_box *box,
+	uint32_t color)
+{
+	struct layout_box *lines;
+	struct layout_line *line;
+	size_t index;
+	size_t at;
+
+	lines = page_lines_of(box);
+	if (lines == NULL)
+		return;
+	for (index = 0; index < lines->line_count; index++) {
+		line = &lines->lines[index];
+		for (at = 0; at < line->fragment_count; at++) {
+			if (line->fragments[at].box == box)
+				line->fragments[at].color = color;
+		}
+	}
 }
 
 /* Tells the document's recorder what a change of an element's attribute or state restyles, by the engine's selectors. */

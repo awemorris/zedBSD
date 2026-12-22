@@ -1811,6 +1811,8 @@ const struct css_style *css_engine_kept_style(struct css_engine *engine, const s
 int css_style_makes_context(const struct css_style *style);
 /* Tells whether two styles of an element differ only in what is painted of its own box or in its transform (not in what any box is made of); root: the element is the document's root. */
 int css_style_paint_only(const struct css_style *kept, const struct css_style *style, int root);
+/* Gives a style another's fill and stroke and the properties that go with them (what an inline svg's picture is drawn of). */
+void css_style_svg_paint_take(struct css_style *style, const struct css_style *from);
 /* Tells whether two styles have the same transform (its functions, its origin and the individual transform properties). */
 int css_style_transform_same(const struct css_style *kept, const struct css_style *style);
 /* Sets the function told, in place of the changed one, of an element whose style came out different only in what is painted of its box (NULL: changed is told). */

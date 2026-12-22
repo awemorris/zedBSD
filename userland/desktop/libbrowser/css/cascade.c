@@ -2777,8 +2777,13 @@ css_style_makes_context(
  * the properties that are inherited, the text's fill and stroke colors and
  * its shadow are among them: they are read from the text boxes when they are
  * painted, and each descendant that inherits them is told of its own new
- * style (one with no box of its own lays the page out).  The color and the
- * visibility are not: the lines record them.
+ * style (one with no box of its own lays the page out).  So are the color
+ * and, of an inline svg's picture, the fill and the stroke and what goes with
+ * them: the svg's box draws its picture of them, and the page gives the
+ * fragments of the lines (which record the color of the text) the new color,
+ * or lays out again when it cannot (a marker, an ellipsis, a first line with
+ * a style of its own, an anonymous block).  The visibility is not: the lines
+ * record it.
  */
 int
 css_style_paint_only(
@@ -2825,6 +2830,9 @@ css_style_paint_only(
 	mixed.shadow_count = kept->shadow_count;
 	mixed.opacity = kept->opacity;
 	mixed.custom = kept->custom;
+	mixed.color = kept->color;
+	mixed.paint_color = kept->paint_color;
+	css_style_svg_paint_take(&mixed, kept);
 
 	/* A transform that changes, when both have one (the box contains the boxes out of the flow inside it either way). */
 	if (!css_style_transform_same(kept, style)) {
@@ -2841,6 +2849,32 @@ css_style_paint_only(
 		mixed.transform_own = kept->transform_own;
 	}
 	return memcmp(&mixed, kept, sizeof(mixed)) == 0;
+}
+
+/*
+ * Gives a style another's values of what only the picture of an inline svg is drawn of: the fill and the stroke and the
+ * properties that go with them (all inherited, and read by no box but the svg's, which draws its picture of them).
+ */
+void
+css_style_svg_paint_take(
+	struct css_style *style,
+	const struct css_style *from)
+{
+	style->fill_color = from->fill_color;
+	style->stroke_color = from->stroke_color;
+	style->fill_kind = from->fill_kind;
+	style->stroke_kind = from->stroke_kind;
+	style->fill_opacity = from->fill_opacity;
+	style->stroke_opacity = from->stroke_opacity;
+	style->stroke_width = from->stroke_width;
+	style->stroke_miterlimit = from->stroke_miterlimit;
+	style->stroke_linecap = from->stroke_linecap;
+	style->stroke_linejoin = from->stroke_linejoin;
+	style->fill_rule = from->fill_rule;
+	style->text_anchor = from->text_anchor;
+	style->dominant_baseline = from->dominant_baseline;
+	style->fill_url = from->fill_url;
+	style->stroke_url = from->stroke_url;
 }
 
 /*
