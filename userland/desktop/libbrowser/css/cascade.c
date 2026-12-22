@@ -158,6 +158,12 @@ struct css_engine {
 	/* The line height in pixels of the element being styled and of the root (the lh and rlh units). */
 	float line_px;
 	float root_line_px;
+	/*
+	 * Whether the root's font size, zoom or line height changed while it was styled: what every other element kept is
+	 * stale then, since rem, rlh and the root's zoom are measured from the root's style alone and not inherited.  A value
+	 * of the root that the engine copies for the units of other elements must be added to that test too (the writing
+	 * mode, which vi and vb follow, is inherited, so it reaches them through their parents).
+	 */
 	int root_moved;
 	/* The zoom the whole document is under (a frame's zoom: the root starts from it), and of the element being styled: the product through its ancestors, and its own factor. */
 	float base_zoom;
@@ -2326,8 +2332,18 @@ cascade_compute(
 	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->node.parent != NULL && element->node.parent->type == DOM_DOCUMENT)
 		is_root = 1;
 	if (is_root) {
-		if (engine->root_font_size != style->font_size || engine->root_zoom != style->zoom_eff || engine->root_line_px != cascade_line_pixels(style))
+		/*
+		 * A new font size, zoom or line height of the root makes what the other elements kept stale (root_moved).  A
+		 * value of the root kept below for the units of other elements, and not inherited, must be compared here too.
+		 */
+		if (engine->root_font_size != style->font_size)
 			engine->root_moved = 1;
+		else if (engine->root_zoom != style->zoom_eff)
+			engine->root_moved = 1;
+		else if (engine->root_line_px != cascade_line_pixels(style))
+			engine->root_moved = 1;
+
+		/* Keeps the root's values that the units of the other elements are measured from. */
 		engine->root_font_size = style->font_size;
 		engine->root_zoom = style->zoom_eff;
 		engine->root_line_px = cascade_line_pixels(style);
@@ -7352,6 +7368,33 @@ cascade_has_word_same(
 	return 1;
 }
 
+/* Adds the words of one list that the other does not have to the changed ones. */
+static void
+cascade_name_diff(
+	const struct cascade_has_word *words,
+	size_t count,
+	const struct cascade_has_word *others,
+	size_t other_count,
+	struct cascade_has_word *changed,
+	size_t *changed_count)
+{
+	size_t index;
+	size_t at;
+	int found;
+
+	/* Takes each word of the one list in turn. */
+	for (index = 0; index < count; index++) {
+		/* Looks for it among the words of the other. */
+		found = 0;
+		for (at = 0; at < other_count && !found; at++)
+			found = cascade_has_word_same(&words[index], &others[at]);
+
+		/* Adds it when the other does not have it. */
+		if (!found)
+			changed[(*changed_count)++] = words[index];
+	}
+}
+
 /* Hashes a name of a kind (the characters in ASCII lower case, so that names that differ in case only meet in one place). */
 static uint32_t
 cascade_has_hash(
@@ -7883,12 +7926,10 @@ cascade_has_invalidate(
 	size_t old_count;
 	size_t new_count;
 	size_t index;
-	size_t at;
 	int subtree;
 	int children;
 	int child_known;
 	int child_type;
-	int found;
 	int error;
 
 	/* Every style is to be computed again already: no mark means more. */
@@ -7912,26 +7953,10 @@ cascade_has_invalidate(
 		if (!change.words_unknown && record != NULL && cascade_has_split(record->value, new_words, &new_count) != 0)
 			change.words_unknown = 1;
 
-		/* Finds the words only the old class has. */
-		for (index = 0; !change.words_unknown && index < old_count; index++) {
-			found = 0;
-
-			/* Looks for the old word among the new ones. */
-			for (at = 0; at < new_count && !found; at++)
-				found = cascade_has_word_same(&old_words[index], &new_words[at]);
-			if (!found)
-				change.words[change.word_count++] = old_words[index];
-		}
-
-		/* Finds the words only the new class has. */
-		for (index = 0; !change.words_unknown && index < new_count; index++) {
-			found = 0;
-
-			/* Looks for the new word among the old ones. */
-			for (at = 0; at < old_count && !found; at++)
-				found = cascade_has_word_same(&new_words[index], &old_words[at]);
-			if (!found)
-				change.words[change.word_count++] = new_words[index];
+		/* Finds the words only the old class has, and those only the new one has. */
+		if (!change.words_unknown) {
+			cascade_name_diff(old_words, old_count, new_words, new_count, change.words, &change.word_count);
+			cascade_name_diff(new_words, new_count, old_words, old_count, change.words, &change.word_count);
 		}
 	}
 
@@ -13310,25 +13335,41 @@ cascade_children_retire(
 {
 	struct dom_element *host;
 	struct dom_node *child;
+	int is_slot;
 
+	/* Nothing is kept: nothing is stale. */
 	if (engine->style_count == 0)
 		return;
+
+	/* Retires what the element's own children kept. */
 	for (child = element->node.first_child; child != NULL; child = child->next) {
+		/* Only an element has a style of its own. */
 		if (child->type == DOM_ELEMENT)
 			cascade_style_retire(engine, (struct dom_element *)child, 0);
 	}
+
+	/* Retires what the children of its shadow tree kept, which inherit from the host. */
 	if (element->shadow_root != NULL) {
 		for (child = element->shadow_root->first_child; child != NULL; child = child->next) {
+			/* Only an element has a style of its own. */
 			if (child->type == DOM_ELEMENT)
 				cascade_style_retire(engine, (struct dom_element *)child, 0);
 		}
 	}
-	if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SLOT)) {
-		host = dom_shadow_host(dom_tree_root(&element->node));
-		for (child = host != NULL ? host->node.first_child : NULL; child != NULL; child = child->next) {
-			if (child->type == DOM_ELEMENT)
-				cascade_style_retire(engine, (struct dom_element *)child, 0);
-		}
+
+	/* A slot: the host's children are the nodes it may have been given, which inherit from it. */
+	is_slot = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SLOT);
+	if (!is_slot)
+		return;
+	host = dom_shadow_host(dom_tree_root(&element->node));
+	if (host == NULL)
+		return;
+
+	/* Retires what the host's children kept. */
+	for (child = host->node.first_child; child != NULL; child = child->next) {
+		/* Only an element has a style of its own. */
+		if (child->type == DOM_ELEMENT)
+			cascade_style_retire(engine, (struct dom_element *)child, 0);
 	}
 }
 
@@ -13365,54 +13406,85 @@ cascade_name_may_match(
 	size_t k;
 	int same;
 
+	/* Tests each simple selector of the compound: one the element cannot match rules it out. */
 	for (index = 0; index < compound->count; index++) {
 		simple = &compound->simples[index];
+
+		/* Tells the simple selector apart by what it looks at. */
 		switch (simple->kind) {
 		case CSS_SIMPLE_TYPE:
+			/* The tag does not change: it matches as it does (with its case folded where the names are compared so). */
 			same = element->local_name == simple->name;
-			if (!same && (cascade_type_folds(element) || cascade_names_exact(element)))
+			if (!same && cascade_type_folds(element))
 				same = cascade_name_folded(element->local_name, simple->name);
+			else if (!same && cascade_names_exact(element))
+				same = cascade_name_folded(element->local_name, simple->name);
+
+			/* Another tag rules the element out. */
 			if (!same)
 				return 0;
 			break;
 		case CSS_SIMPLE_ID:
+			/* The id changed: any id is taken to match. */
 			if (!is_class)
 				break;
+
+			/* The class changed: the id does not, and matches as it does. */
 			attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_id);
-			if (attribute == NULL || !vm_string_equal(attribute->value, simple->name))
+			if (attribute == NULL)
+				return 0;
+			if (!vm_string_equal(attribute->value, simple->name))
 				return 0;
 			break;
 		case CSS_SIMPLE_CLASS:
+			/* The id changed: the class does not, and matches as it does. */
 			if (!is_class) {
 				attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_class);
-				if (attribute == NULL || !cascade_has_class(attribute->value, simple->name))
+				if (attribute == NULL)
+					return 0;
+				if (!cascade_has_class(attribute->value, simple->name))
 					return 0;
 				break;
 			}
+
+			/* Looks for the class among the words that changed, which are taken to match. */
 			same = 0;
 			for (at = 0; at < changed_count && !same; at++) {
+				/* A word of another length is not the class. */
 				if (changed[at].length != simple->name->length)
 					continue;
+
+				/* Compares the characters of the word and the class. */
 				same = 1;
 				for (k = 0; k < changed[at].length && same; k++)
 					same = vm_string_at(changed[at].string, changed[at].start + k) == vm_string_at(simple->name, k);
 			}
 			if (same)
 				break;
+
+			/* A class that did not change matches as it does. */
 			attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_class);
-			if (attribute == NULL || !cascade_has_class(attribute->value, simple->name))
+			if (attribute == NULL)
+				return 0;
+			if (!cascade_has_class(attribute->value, simple->name))
 				return 0;
 			break;
 		case CSS_SIMPLE_ATTRIBUTE:
+			/* The attribute that changed is taken to match (its tests are told apart by the sheet's list of them). */
 			if (vm_string_equal_ascii(simple->name, is_class ? "class" : "id"))
 				break;
+
+			/* Another attribute does not change: the element must have it. */
 			if (!cascade_has_attribute_present(element, simple->name))
 				return 0;
 			break;
 		default:
+			/* Everything else is taken to match. */
 			break;
 		}
 	}
+
+	/* No simple selector rules the element out. */
 	return 1;
 }
 
@@ -13434,29 +13506,6 @@ cascade_word_atom(
 		units[index] = vm_string_at(string, start + index);
 	*atom = vm_atom_find_units(engine->heap, units, length);
 	return 0;
-}
-
-/* Adds the words of one list that the other does not have to the changed ones. */
-static void
-cascade_name_diff(
-	const struct cascade_has_word *words,
-	size_t count,
-	const struct cascade_has_word *others,
-	size_t other_count,
-	struct cascade_has_word *changed,
-	size_t *changed_count)
-{
-	size_t index;
-	size_t at;
-	int found;
-
-	for (index = 0; index < count; index++) {
-		found = 0;
-		for (at = 0; at < other_count && !found; at++)
-			found = cascade_has_word_same(&words[index], &others[at]);
-		if (!found)
-			changed[(*changed_count)++] = words[index];
-	}
 }
 
 /*
@@ -13492,25 +13541,40 @@ cascade_name_scope(
 	int sense;
 	int before;
 	int after;
+	int may;
 
-	is_class = vm_string_equal_ascii(attribute, "class");
-	if ((!is_class && !vm_string_equal_ascii(attribute, "id")) || old_value == NULL)
+	/* A value before the change that is not known cannot be compared with the one after. */
+	if (old_value == NULL)
 		return 1;
+
+	/* Only a class or an id is told by its words. */
+	is_class = vm_string_equal_ascii(attribute, "class");
+	if (!is_class && !vm_string_equal_ascii(attribute, "id"))
+		return 1;
+
+	/* The attribute after the change (none: it was taken away). */
 	record = dom_element_find_attribute(element, DOM_NS_NONE, is_class ? engine->atom_class : engine->atom_id);
 	old_count = 0;
 	new_count = 0;
+
+	/* The words of the class before and after (too many to tell apart: not told so). */
 	if (is_class) {
 		if (cascade_has_split(old_value, old_words, &old_count) != 0)
 			return 1;
-		if (record != NULL && cascade_has_split(record->value, new_words, &new_count) != 0)
-			return 1;
+		if (record != NULL) {
+			if (cascade_has_split(record->value, new_words, &new_count) != 0)
+				return 1;
+		}
 	} else {
+		/* The id before, as one word (none: it had none). */
 		if (old_value != dom_attribute_absent) {
 			old_words[0].string = old_value;
 			old_words[0].start = 0;
 			old_words[0].length = (uint32_t)old_value->length;
 			old_count = 1;
 		}
+
+		/* The id after, as one word (none: it has none). */
 		if (record != NULL) {
 			new_words[0].string = record->value;
 			new_words[0].start = 0;
@@ -13518,24 +13582,44 @@ cascade_name_scope(
 			new_count = 1;
 		}
 	}
+
+	/* The words that came or went. */
 	changed_count = 0;
 	cascade_name_diff(old_words, old_count, new_words, new_count, changed, &changed_count);
 	cascade_name_diff(new_words, new_count, old_words, old_count, changed, &changed_count);
 
+	/* Adds up the positions each sheet names the change at. */
 	bits = 0U;
 	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
+		/* A sheet without its tables of positions cannot tell. */
 		entry = wb_vector_at(&engine->sheets, sheet);
 		if (!entry->sheet->positions.valid)
 			return 1;
 
 		/* The attribute selectors on the attribute: those whose answer changed. */
 		for (at = 0; at < entry->sheet->positions.test_count; at++) {
+			/* One on the other attribute is not asked. */
 			test = &entry->sheet->positions.tests[at];
-			if (test->is_class != is_class || (bits & test->position) == test->position)
+			if (test->is_class != is_class)
 				continue;
+
+			/* One at positions already counted adds nothing. */
+			if ((bits & test->position) == test->position)
+				continue;
+
+			/* Compares its answer before and after, with and without the case of the letters. */
 			for (sense = 0; sense < 2; sense++) {
-				before = old_value != dom_attribute_absent && cascade_attribute_matches(old_value, test->simple, sense, 0);
-				after = record != NULL && cascade_attribute_matches(record->value, test->simple, sense, 0);
+				/* Its answer before (none: the attribute was not there). */
+				before = 0;
+				if (old_value != dom_attribute_absent && cascade_attribute_matches(old_value, test->simple, sense, 0))
+					before = 1;
+
+				/* Its answer after (none: the attribute is not there). */
+				after = 0;
+				if (record != NULL && cascade_attribute_matches(record->value, test->simple, sense, 0))
+					after = 1;
+
+				/* An answer that changed counts at its position. */
 				if (before != after)
 					bits |= test->position;
 			}
@@ -13543,34 +13627,55 @@ cascade_name_scope(
 
 		/* The uses of each word that changed, where the element can match the compound they are in. */
 		for (word = 0; word < changed_count; word++) {
+			/* A word too long to look up cannot be told; one no selector names has no uses. */
 			if (cascade_word_atom(engine, changed[word].string, changed[word].start, changed[word].length, &atom) != 0)
 				return 1;
 			if (atom == NULL)
 				continue;
+
+			/* Tests each use of the word in the sheet. */
 			bucket = css_index_find(is_class ? &entry->sheet->positions.classes : &entry->sheet->positions.ids, atom);
 			for (at = 0; bucket != NULL && at < bucket->count; at++) {
+				/* One at positions already counted adds nothing. */
 				use = &entry->sheet->positions.uses[bucket->start + at];
 				if ((bits & use->position) == use->position)
 					continue;
-				if (use->compound != NULL && (!cascade_name_may_match(engine, element, use->compound, is_class, changed, changed_count) ||
-				    (use->outer != NULL && !cascade_name_may_match(engine, element, use->outer, is_class, changed, changed_count))))
-					continue;
+
+				/* One in a compound the element cannot match (or the one around the :is() or :not() it is in) does not count. */
+				if (use->compound != NULL) {
+					may = cascade_name_may_match(engine, element, use->compound, is_class, changed, changed_count);
+					if (may && use->outer != NULL)
+						may = cascade_name_may_match(engine, element, use->outer, is_class, changed, changed_count);
+					if (!may)
+						continue;
+				}
+
+				/* The use counts at its position. */
 				bits |= use->position;
 			}
 		}
 	}
 
+	/* A wide position restyles what is below the element, and the siblings after it when a selector joins siblings. */
 	*scope = CSS_RESTYLE_NONE;
 	if ((bits & CSS_POSITION_WIDE) != 0U) {
 		*scope = CSS_RESTYLE_SUBTREE;
 		if ((features & CASCADE_FEATURE_SIBLING) != 0U)
 			*scope |= CSS_RESTYLE_SIBLINGS;
 	}
+
+	/* The element's own position restyles it alone. */
 	if ((bits & CSS_POSITION_SELF) != 0U)
 		*scope |= CSS_RESTYLE_SELF;
+
+	/* A position above another element restyles what is below the element. */
 	if ((bits & CSS_POSITION_SUBTREE) != 0U)
 		*scope |= CSS_RESTYLE_SUBTREE;
+
+	/* A position before another element restyles the siblings after it. */
 	if ((bits & CSS_POSITION_SIBLINGS) != 0U)
 		*scope |= CSS_RESTYLE_SIBLINGS;
+
+	/* Succeeded: the scope is told. */
 	return 0;
 }
