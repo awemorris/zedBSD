@@ -382,6 +382,8 @@ void rv_canonicalize(struct rv_isel *isel, cg_reg reg, enum ir_type type);
 cg_reg rv_zero_extended(struct rv_isel *isel, const struct ir_operand *operand, enum ir_type type);
 void rv_copy_memory(struct rv_isel *isel, const struct cg_operand *dst, const struct cg_operand *src, uint64_t size, unsigned align);
 struct cg_operand rv_object_address(struct rv_isel *isel, const struct ir_operand *base, int64_t offset, uint64_t size);
+void rv_load_pieces(struct rv_isel *isel, cg_reg dst, const struct cg_operand *memory, unsigned size, unsigned align);
+void rv_store_pieces(struct rv_isel *isel, const struct cg_operand *memory, cg_reg src, unsigned size, unsigned align);
 void rv_emit_call(struct rv_isel *isel, const struct rv_call_request *request);
 
 /*

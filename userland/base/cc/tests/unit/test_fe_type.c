@@ -1675,6 +1675,8 @@ test_type_agg(void)
 	struct fe_record *inner;
 	const struct ir_agg *agg;
 	const struct ir_agg *again;
+	const struct ir_agg *over;
+	const struct ir_agg *under;
 	const struct fe_type *type;
 	const struct fe_type *plain_int;
 	unsigned index;
@@ -1701,6 +1703,45 @@ test_type_agg(void)
 	CHECK(again == agg);
 	again = fe_type_agg(&unit.ctx, fe_type_qualified(&unit.ctx, record->type, FE_QUAL_CONST));
 	CHECK(again == agg);
+
+	/*
+	 * {int a, b, c;} through typedefs aligned to 16 and to 1: the lower
+	 * alignment has a layout of its own, the higher one shares the layout of
+	 * the plain tag, and that keeps the natural alignment whichever type is
+	 * asked for first.
+	 */
+	set_member(&members[0], "a", plain_int);
+	set_member(&members[1], "b", plain_int);
+	set_member(&members[2], "c", plain_int);
+	record = build_record(&unit, FE_TY_STRUCT, "S", members, 3);
+	over = fe_type_agg(&unit.ctx, fe_type_aligned(&unit.ctx, record->type, 16));
+	CHECK_U64(over->size, 12);
+	CHECK_U64(over->align, 4);
+	CHECK_U64(over->leaf_count, 3);
+	agg = fe_type_agg(&unit.ctx, record->type);
+	CHECK_U64(agg->size, 12);
+	CHECK_U64(agg->align, 4);
+	CHECK_U64(agg->leaf_count, 3);
+	check_leaf(agg, 2, 8, IR_I32);
+	under = fe_type_agg(&unit.ctx, fe_type_aligned(&unit.ctx, record->type, 1));
+	CHECK_U64(under->align, 1);
+	CHECK_U64(under->leaf_count, 3);
+	CHECK(over == agg);
+	CHECK(under != agg);
+	again = fe_type_agg(&unit.ctx, fe_type_aligned(&unit.ctx, record->type, 16));
+	CHECK(again == over);
+	again = fe_type_agg(&unit.ctx, fe_type_aligned(&unit.ctx, record->type, 1));
+	CHECK(again == under);
+	again = fe_type_agg(&unit.ctx, fe_type_qualified(&unit.ctx, record->type, FE_QUAL_CONST));
+	CHECK(again == agg);
+
+	/* The same with the lower alignment asked for first. */
+	record = build_record(&unit, FE_TY_STRUCT, "S2", members, 3);
+	under = fe_type_agg(&unit.ctx, fe_type_aligned(&unit.ctx, record->type, 1));
+	CHECK_U64(under->align, 1);
+	agg = fe_type_agg(&unit.ctx, record->type);
+	CHECK_U64(agg->align, 4);
+	CHECK(under != agg);
 
 	/* union {int i; float f;}: both members at 0, and the union flag. */
 	set_member(&members[0], "i", plain_int);
