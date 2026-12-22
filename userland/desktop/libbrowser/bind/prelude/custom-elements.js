@@ -98,14 +98,23 @@
       }
       return new TypeError('custom element constructors must call super() first and must not return a different object');
     }
-    // An element made by createElement is defined while its constructor runs; an upgraded one is not (as if it failed) until it succeeds.
+    // An element made by createElement is defined while its constructor runs; an upgraded one is not (as if it failed) until it succeeds:
+    // it keeps FAILED as its definition until then, so no callback runs for it while its constructor moves it or changes it.
     // sync is the name of the method that makes the element, or absent for an upgrade.  One that failed is an HTMLUnknownElement then.
     // A failed element keeps FAILED as its definition: it is not upgraded again, and no callback runs for it.
+    // The attribute callbacks of an upgrade pass the values the attributes had before its constructor ran.
     function upgrade(element, sync) {
-      var definition = byName.get(element.localName), attributes, i, a, stack;
+      var definition = byName.get(element.localName), attributes, i, a, stack, initial = [];
       if (!definition || element._ce || element.namespaceURI !== NS) return;
-      hidden(element, '_ce', definition);
+      hidden(element, '_ce', sync ? definition : FAILED);
       native.setCustomState(element, !!sync);
+      if (definition.observedAttributes.length) {
+        attributes = element.attributes;
+        for (i = 0; i < attributes.length; i++) {
+          a = attributes[i];
+          if (definition.observedAttributes.indexOf(a.localName) >= 0) REFLECT_DEFINE_PROPERTY(initial, initial.length, { __proto__: null, value: [a.localName, null, a.value, a.namespaceURI], writable: true, enumerable: true, configurable: true });
+        }
+      }
       stack = WEAK_MAP_GET(CE_PRIVATE, definition).stack;
       REFLECT_DEFINE_PROPERTY(stack, stack.length, { __proto__: null, value: element, writable: true, enumerable: true, configurable: true });
       try {
@@ -120,14 +129,9 @@
         return;
       }
       stack.length = stack.length - 1;
+      hidden(element, '_ce', definition);
       native.setCustomState(element, true);
-      if (definition.observedAttributes.length) {
-        attributes = element.attributes;
-        for (i = 0; i < attributes.length; i++) {
-          a = attributes[i];
-          if (definition.observedAttributes.indexOf(a.localName) >= 0) callback(element, 'attributeChangedCallback', [a.localName, null, a.value, a.namespaceURI]);
-        }
-      }
+      for (i = 0; i < initial.length; i++) callback(element, 'attributeChangedCallback', initial[i]);
       if (element.isConnected) connect(element);
     }
     // The elements of root (when an element) and its shadow-including descendants a definition concerns (native.customTree), in
