@@ -1387,11 +1387,19 @@ do nothing in a skipped branch of a conditional.
 .SS "Directives of the targets"
 .TP
 .B .code64
-(x86_64) Accepted; it is the only mode.
+.TQ
 .B .code32
-and
+.TQ
 .B .code16
-are errors.
+.TQ
+.B .code16gcc
+(x86_64) Set the mode of the instructions that follow, as on i386 below;
+the mode is 64-bit code at the start.
+The 16-bit and 32-bit code is encoded as on i386 and takes the x86_64
+relocations of the same calculation (8, 16, 32, PC8, PC16 and PC32);
+a modifier and a reference to the global offset table are errors there.
+The object is assembled in one pass, so a branch to a label and an immediate
+that holds a distance between labels take their long forms.
 .TP
 .B .code16
 .TQ

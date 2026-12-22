@@ -760,6 +760,13 @@ static const struct x64_reloc_vector program_vectors[] = {
 	{ "call 1f\n1: ret", "E8 00 00 00 00 C3", 0, { { 0, 0, 0, NULL }, { 0, 0, 0, NULL } }, "CALL to the next instruction: rel32 0" },
 	{ "foo: nop\nmovq foo@GOTPCREL(%rip), %rax", "90 48 8B 05 00 00 00 00", 1, { { 42, 4, -4, NULL }, { 0, 0, 0, NULL } }, "a local symbol still needs the GOT entry: the relocation stays (against the section symbol, addend S+k-4 with S=0)" },
 	{ "foo: nop\nleaq foo(%rip), %rax", "90 48 8D 05 F8 FF FF FF", 0, { { 0, 0, 0, NULL }, { 0, 0, 0, NULL } }, "a local target in the same section is resolved: foo at 0, field end at 8: 0 - 8 = -8" },
+	{ ".code16\ncli\nxorw %ax, %ax\nmovw %ax, %ds\nlgdt 0x8060\nmovl %eax, %cr3\nmovl %cr4, %eax\norl $0x20, %eax\nljmpl *0x8070\n.code64\nnop", "FA 31 C0 8E D8 0F 01 16 60 80 0F 22 D8 0F 20 E0 66 83 C8 20 66 FF 2E 70 80 90", 0, { { 0, 0, 0, NULL }, { 0, 0, 0, NULL } }, "16-bit code of an AP start-up: no 66 on the 16-bit forms, a disp16 for lgdt and ljmpl, 66 on the 32-bit ones but not on the moves of %crN; then 64-bit again (LLVM writes the same)" },
+	{ ".code32\nmovl $ext, %eax\ncall ext", "B8 00 00 00 00 E8 00 00 00 00", 2, { { 10, 1, +0, "ext" }, { 2, 6, -4, "ext" } }, "32-bit code: the i386 fields with the x86_64 types of the same calculation, 32 (10) and PC32 (2)" },
+	{ ".code16\ncall ext\nmovw $ext, %ax", "E8 00 00 B8 00 00", 2, { { 13, 1, -2, "ext" }, { 12, 4, +0, "ext" } }, "16-bit code: a rel16 is PC16 (13), addend -2, and an imm16 is 16 (12)" },
+	{ ".code16\njmp 1f\nnop\n1: nop", "E9 01 00 90 90", 0, { { 0, 0, 0, NULL }, { 0, 0, 0, NULL } }, "one pass: the near form of a 16-bit jump, E9 cw, to the label at 4: 4 - 3 = 1" },
+	{ ".code32\nmovl $(1f - 2f), %eax\n1: nop\n2: nop", "B8 FF FF FF FF 90 90", 0, { { 0, 0, 0, NULL }, { 0, 0, 0, NULL } }, "a negative distance in a 32-bit field: -1" },
+	{ ".code16\nnop\n.balign 4\n.code64\nnop", "90 8D 74 00 90", 0, { { 0, 0, 0, NULL }, { 0, 0, 0, NULL } }, "the padding of 16-bit code is the i386 encoder's: 8D 74 00 for three bytes" },
+	{ ".code16gcc\npushl $4\n.code64\npushq $4", "66 6A 04 6A 04", 0, { { 0, 0, 0, NULL }, { 0, 0, 0, NULL } }, ".code16gcc: 66 for the 32-bit push; back in 64-bit code none" },
 };
 
 
@@ -857,7 +864,7 @@ static const struct {
 static const struct fixup_case fixup_cases[] = {
 	{ 14, 1, 255, 0, "FF" }, { 14, 1, -128, 0, "80" }, { 14, 1, 256, -1, NULL }, { 14, 1, -129, -1, NULL },
 	{ 12, 2, 65535, 0, "FF FF" }, { 12, 2, -32768, 0, "00 80" }, { 12, 2, 65536, -1, NULL }, { 12, 2, -32769, -1, NULL },
-	{ 10, 4, 4294967295, 0, "FF FF FF FF" }, { 10, 4, 0, 0, "00 00 00 00" }, { 10, 4, -1, -1, NULL }, { 10, 4, 4294967296, -1, NULL },
+	{ 10, 4, 4294967295, 0, "FF FF FF FF" }, { 10, 4, 0, 0, "00 00 00 00" }, { 10, 4, -1, 0, "FF FF FF FF" }, { 10, 4, -2147483649, -1, NULL }, { 10, 4, 4294967296, -1, NULL },
 	{ 11, 4, 2147483647, 0, "FF FF FF 7F" }, { 11, 4, -2147483647 - 1, 0, "00 00 00 80" }, { 11, 4, 2147483648, -1, NULL }, { 11, 4, -2147483649, -1, NULL },
 	{ 1, 8, -1, 0, "FF FF FF FF FF FF FF FF" }, { 1, 8, 0x123456789ABCDEF0, 0, "F0 DE BC 9A 78 56 34 12" },
 	{ 15, 1, 127, 0, "7F" }, { 15, 1, -128, 0, "80" }, { 15, 1, 128, -1, NULL }, { 15, 1, -129, -1, NULL },
@@ -928,8 +935,9 @@ static const char *const rejected_texts[] = {
 	"incq", "incq %rax, %rbx", "cli %rax", "hlt $1", "sfence %rax", "lock incl %eax", "lock decq %rax", "lock cli", "inc %rax", "dec (%rax)",
 	"mov %cr0, %eax", "mov %eax, %cr0", "mov %cr1, %rax", "mov $1, %cr0",
 
-	/* A directive of another mode. */
-	".code32", ".code16",
+	/* In 16-bit and 32-bit code: a modifier, a reference to the GOT, a 64-bit register, and a mode the i386 encoder does not have. */
+	".code16\ncall foo@PLT", ".code32\nmovl $foo@tpoff, %eax", ".code32\nleal _GLOBAL_OFFSET_TABLE_, %eax", ".code16\nmovq %rax, %rbx",
+	".code32\npushq %rax",
 
 	/* Leftovers on the line, or a missing operand after a comma. */
 	"movq %rax, ", "movq %rax,, %rbx", "ret %rax", "nop 1", "syscall $1", "movq $, %rax", "movq %, %rax"
@@ -2455,13 +2463,14 @@ test_enc_apply_fixup(void)
 	CHECK_U64(x64_as_target_ops.modifier("PLTT"), 0);
 	CHECK_U64(x64_as_target_ops.modifier(""), 0);
 
-	/* The target directive hook: .code64 handled, the other code widths refused, any other directive left to the core. */
+	/* The target directive hook: the code widths handled, any other directive left to the core. */
 	count = (unsigned)diag.error_count;
 	CHECK_I64(x64_as_target_ops.directive(&ctx, "code64", NULL), 1);
+	CHECK_I64(x64_as_target_ops.directive(&ctx, "code32", NULL), 1);
+	CHECK_I64(x64_as_target_ops.directive(&ctx, "code16", NULL), 1);
+	CHECK_I64(x64_as_target_ops.directive(&ctx, "code16gcc", NULL), 1);
+	CHECK_I64(x64_as_target_ops.directive(&ctx, "code64", NULL), 1);
 	CHECK_U64(diag.error_count, count);
-	CHECK_I64(x64_as_target_ops.directive(&ctx, "code32", NULL), -1);
-	CHECK_I64(x64_as_target_ops.directive(&ctx, "code16", NULL), -1);
-	CHECK_U64(diag.error_count, count + 2);
 	CHECK_I64(x64_as_target_ops.directive(&ctx, "text", NULL), 0);
 	CHECK_I64(x64_as_target_ops.directive(&ctx, "code", NULL), 0);
 	CHECK_I64(x64_as_target_ops.directive(&ctx, ".code64", NULL), 0);
@@ -2500,8 +2509,9 @@ test_enc_errors(void)
 	     index++)
 		check_rejected(rejected_texts[index]);
 
-	/* The one directive of this target that is accepted: .code64 (and an unknown directive is the core's error). */
+	/* The code widths of this target, each with a nop (and an unknown directive is the core's error). */
 	check_expected_text(".code64\nnop", (const unsigned char *)"\x90", 1);
+	check_expected_text(".code32\nincl %eax\n.code16\nincw %ax\n.code64\nincl %eax", (const unsigned char *)"\x40\x40\xFF\xC0", 4);
 	check_rejected(".code128");
 
 	/* The encoder alone refuses more operands than any form has, and says why. */
