@@ -240,7 +240,10 @@ add_string(
 /*
  * Takes the options and variables of MAKEFLAGS from the environment: a
  * first word of letters without a dash (GNU make's form), words that are
- * options, and after -- (or anywhere) name=value words.
+ * options, and after -- (or anywhere) name=value words.  A makefile that
+ * appends an option (MAKEFLAGS += -r) leaves it after the variables, so
+ * a word after -- with a dash and no = is still an option; any other word
+ * without an = is neither and is skipped.
  */
 static void
 read_makeflags(
@@ -271,9 +274,9 @@ read_makeflags(
 			continue;
 		}
 
-		/* A variable, after -- or with an = (an option such as --jobserver-auth=R,W starts with a dash). */
+		/* A variable has an =: any word after --, else one without a dash (not --jobserver-auth=R,W). */
 		equals = strchr(words[index], '=');
-		if (after_dashes || (equals != NULL && words[index][0] != '-')) {
+		if (equals != NULL && (after_dashes || words[index][0] != '-')) {
 			add_string(&request->variables, &request->variable_count, words[index]);
 			continue;
 		}
@@ -288,7 +291,7 @@ read_makeflags(
 			continue;
 		}
 
-		/* Any other word is an option. */
+		/* Any other word is an option, or skipped (a goal never comes from MAKEFLAGS). */
 		parse_arguments(1, &words[index], request, 1);
 	}
 

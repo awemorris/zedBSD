@@ -45,7 +45,9 @@
  * child (:first-child, :only-child), the last (:last-child, :only-child), the first or the last of its type
  * (:first-of-type, :last-of-type, :only-of-type), which element is just before it or the one before that (+, and
  * + after another +), and anything before it (~, a third +, or its place from the start: :nth-child(),
- * :nth-of-type()).  SCAN on a node says one of its children is marked PRECEDING or TYPE_FIRST.
+ * :nth-of-type()).  SCAN on a node says one of its children is marked PRECEDING or TYPE_FIRST.  OF on a node says one
+ * of its children was matched with an :nth-child(of S) or :nth-last-child(of S): which of the children S matches
+ * decides the places of them all.
  */
 #define DOM_NODE_PLACE_FIRST 0x0040U
 #define DOM_NODE_PLACE_LAST 0x0080U
@@ -55,6 +57,7 @@
 #define DOM_NODE_PLACE_PREVIOUS2 0x0800U
 #define DOM_NODE_PLACE_PRECEDING 0x1000U
 #define DOM_NODE_PLACE_SCAN 0x2000U
+#define DOM_NODE_PLACE_OF 0x4000U
 
 /*
  * The kinds of node, numbered as the DOM's nodeType numbers them.

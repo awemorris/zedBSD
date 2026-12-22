@@ -729,6 +729,15 @@ page_fonts_pending_scope(
 	const struct page *page,
 	uint32_t scope)
 {
+	return page_fonts_unlaid_scope(page, scope) || page_fonts_loading_scope(page, scope);
+}
+
+/* Whether a web font of one document that a layout asked for is being fetched, unpacked or opened (0: it declared none). */
+int
+page_fonts_loading_scope(
+	const struct page *page,
+	uint32_t scope)
+{
 	const struct page_font *font;
 	size_t index;
 
@@ -738,8 +747,6 @@ page_fonts_pending_scope(
 		font = *(struct page_font *const *)wb_vector_at(&page->fonts, index);
 		if (font->scope != scope)
 			continue;
-		if (font->state == FONTS_DECLARED && font->entry < 0)
-			return 1;
 		if (font->held || font->state == FONTS_FETCHING || font->state == FONTS_WANTED || font->state == FONTS_DECODING || font->state == FONTS_ARRIVED)
 			return 1;
 	}
@@ -751,11 +758,18 @@ int
 page_fonts_unlaid(
 	const struct page *page)
 {
+	return page_fonts_unlaid_scope(page, page->document->font_scope);
+}
+
+/* Whether a web font of one document is declared and no layout has met it yet (0: it declared none). */
+int
+page_fonts_unlaid_scope(
+	const struct page *page,
+	uint32_t scope)
+{
 	const struct page_font *font;
-	uint32_t scope;
 	size_t index;
 
-	scope = page->document->font_scope;
 	if (scope == 0)
 		return 0;
 	for (index = 0; index < page->fonts.count; index++) {

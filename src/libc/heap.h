@@ -58,6 +58,8 @@ struct heap_memory_ops {
 	size_t trim_threshold;
 	/* What a giving back leaves of that free end. */
 	size_t trim_keep;
+	/* Nonzero when map gives memory that reads as zero (a fresh anonymous mapping). */
+	int map_zeroed;
 };
 
 /*
