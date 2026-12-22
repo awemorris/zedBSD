@@ -1820,12 +1820,12 @@ vm_define_global_var(
 	struct vm_realm *realm,
 	vm_value key)
 {
-	struct vm_property property;
+	uint32_t attributes;
 	int found;
 	int status;
 
-	/* A name the global object has keeps its value. */
-	found = vm_object_get_own(realm->global, key, &property);
+	/* A name the global object has keeps its value (one made later is not made: only whether it is there counts). */
+	found = vm_object_get_own_attributes(realm->global, key, &attributes);
 	if (found < 0)
 		return vm_lookup_status(found);
 
@@ -1860,24 +1860,24 @@ vm_define_global_function(
 	vm_value key,
 	vm_value function)
 {
-	struct vm_property property;
 	uint32_t attributes;
+	uint32_t present;
 	int found;
 	int replaceable;
 	int status;
 
-	/* A property there already decides whether the declaration may replace it. */
+	/* A property there already decides whether the declaration may replace it (by its attributes: one made later is not made). */
 	attributes = VM_PROPERTY_WRITABLE | VM_PROPERTY_ENUMERABLE;
-	found = vm_object_get_own(realm->global, key, &property);
+	found = vm_object_get_own_attributes(realm->global, key, &present);
 	if (found < 0)
 		return vm_lookup_status(found);
 
 	/* Present descriptors retain their ordinary accessor and attribute rules. */
-	if (found && (property.attributes & VM_PROPERTY_CONFIGURABLE) == 0U) {
+	if (found && (present & VM_PROPERTY_CONFIGURABLE) == 0U) {
 		replaceable = 0;
-		if ((property.attributes & VM_PROPERTY_ACCESSOR) == 0U &&
-		    (property.attributes & VM_PROPERTY_WRITABLE) != 0U &&
-		    (property.attributes & VM_PROPERTY_ENUMERABLE) != 0U)
+		if ((present & VM_PROPERTY_ACCESSOR) == 0U &&
+		    (present & VM_PROPERTY_WRITABLE) != 0U &&
+		    (present & VM_PROPERTY_ENUMERABLE) != 0U)
 			replaceable = 1;
 		if (!replaceable) {
 			status = vm_throw_type_error(realm, "Cannot redefine a global function");
@@ -1885,7 +1885,7 @@ vm_define_global_function(
 		}
 
 		/* A variable of the script takes the function as its value. */
-		attributes = property.attributes;
+		attributes = present;
 	}
 
 	/* The property. */
@@ -3789,7 +3789,7 @@ access_get_receiver(
 			return 0;
 		}
 
-		/* Native ordinary descriptors cannot execute user script. */
+		/* An ordinary or native own property; a global object's value made later is made, which may run the built-ins written in the language (no page script) and collect. */
 		found = vm_object_get_own(holder, key, &property);
 		if (found < 0)
 			return vm_lookup_status(found);

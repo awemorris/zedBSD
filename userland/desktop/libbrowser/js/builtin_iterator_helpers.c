@@ -41,7 +41,7 @@ static const char iterator_helpers_source[] =
 	"(function (S) {\n"
 	"  'use strict';\n"
 	"  /* S: the built-ins as the realm was made with them (JS_PRIMORDIAL_*), which a script may have replaced since. */\n"
-	"  var call = S[25](S[1], S[0], [S[0]]);\n"
+	"  var call = S[26];\n"
 	"  var wmGet = S[3];\n"
 	"  var wmSet = S[4];\n"
 	"  var ObjectCreate = S[5];\n"
@@ -59,7 +59,8 @@ static const char iterator_helpers_source[] =
 	"  var RE = S[16];\n"
 	"  var StringCtor = S[19];\n"
 	"\n"
-	"  function def(o, name, f) { defineProperty(o, name, { value: f, writable: true, configurable: true, enumerable: false }); }\n"
+	"  /* Every descriptor and every list of the part's own has no prototype, so that what a script puts on Object.prototype and Array.prototype changes nothing. */\n"
+	"  function def(o, name, f) { defineProperty(o, name, { __proto__: null, value: f, writable: true, configurable: true, enumerable: false }); }\n"
 	"  function isObject(v) { return (typeof v === 'object' && v !== null) || typeof v === 'function'; }\n"
 	"  function iterResult(value, done) { return { value: value, done: done }; }\n"
 	"\n"
@@ -116,7 +117,7 @@ static const char iterator_helpers_source[] =
 	"    if (s === undefined) throw new TE(what + ' called on an object that is not an Iterator Helper');\n"
 	"    return s;\n"
 	"  }\n"
-	"  def(HelperPrototype, 'next', { next() {\n"
+	"  var helperNext = { next() {\n"
 	"    var s = helperState(this, 'next'), v;\n"
 	"    if (s.state === 2) throw new TE('Generator is already running');\n"
 	"    if (s.state === 3) return iterResult(undefined, true);\n"
@@ -125,8 +126,8 @@ static const char iterator_helpers_source[] =
 	"    if (v === DONE) { s.state = 3; return iterResult(undefined, true); }\n"
 	"    s.state = 1;\n"
 	"    return iterResult(v, false);\n"
-	"  } }.next);\n"
-	"  def(HelperPrototype, 'return', { return() {\n"
+	"  } }.next;\n"
+	"  var helperReturn = { return() {\n"
 	"    var s = helperState(this, 'return');\n"
 	"    if (s.state === 2) throw new TE('Generator is already running');\n"
 	"    if (s.state === 3) return iterResult(undefined, true);\n"
@@ -139,8 +140,11 @@ static const char iterator_helpers_source[] =
 	"    try { s.abrupt(); } catch (e) { s.state = 3; throw e; }\n"
 	"    s.state = 3;\n"
 	"    return iterResult(undefined, true);\n"
-	"  } }.return);\n"
-	"  defineProperty(HelperPrototype, SYM_TAG, { value: 'Iterator Helper', configurable: true });\n"
+	"  } }.return;\n"
+	"  /* Their methods are natives that run these (S[29], S[30]), so that a call stack shows them as V8 shows its built-ins. */\n"
+	"  def(HelperPrototype, 'next', S[29]);\n"
+	"  def(HelperPrototype, 'return', S[30]);\n"
+	"  defineProperty(HelperPrototype, SYM_TAG, { __proto__: null, value: 'Iterator Helper', configurable: true });\n"
 	"\n"
 	"  /* The Iterator constructor. */\n"
 	"  function Iterator() {\n"
@@ -148,7 +152,7 @@ static const char iterator_helpers_source[] =
 	"    /* A new.target whose prototype is no object gets Iterator.prototype, which an ordinary construct took to be Object.prototype. */\n"
 	"    if (getPrototypeOf(this) === ObjectPrototype && !isObject(new.target.prototype)) setPrototypeOf(this, IteratorPrototype);\n"
 	"  }\n"
-	"  defineProperty(Iterator, 'prototype', { value: IteratorPrototype, writable: false, enumerable: false, configurable: false });\n"
+	"  defineProperty(Iterator, 'prototype', { __proto__: null, value: IteratorPrototype, writable: false, enumerable: false, configurable: false });\n"
 	"\n"
 	"  /* Iterator.from and the wrapper it makes of an iterator that does not inherit from Iterator.prototype. */\n"
 	"  var WrapPrototype = ObjectCreate(IteratorPrototype);\n"
@@ -180,7 +184,7 @@ static const char iterator_helpers_source[] =
 	"\n"
 	"  /* Iterator.concat. */\n"
 	"  def(Iterator, 'concat', { concat() {\n"
-	"    var items = [], i, method;\n"
+	"    var items = setPrototypeOf([], null), i, method;\n"
 	"    for (i = 0; i < arguments.length; i++) {\n"
 	"      var item = arguments[i];\n"
 	"      if (!isObject(item)) throw new TE('Iterator.concat requires iterable objects');\n"
@@ -312,11 +316,14 @@ static const char iterator_helpers_source[] =
 	"  } }.reduce;\n"
 	"  var toArray = { toArray() {\n"
 	"    requireObject(this, 'Iterator.prototype.toArray');\n"
-	"    var rec = direct(this), items = [], v;\n"
+	"    var rec = direct(this), items = [], v, n = 0;\n"
+	"    /* CreateDataProperty: an element is defined, past any setter of Array.prototype. */\n"
+	"    var element = { __proto__: null, value: undefined, writable: true, enumerable: true, configurable: true };\n"
 	"    for (;;) {\n"
 	"      v = stepValue(rec);\n"
 	"      if (v === DONE) return items;\n"
-	"      items[items.length] = v;\n"
+	"      element.value = v;\n"
+	"      defineProperty(items, n++, element);\n"
 	"    }\n"
 	"  } }.toArray;\n"
 	"  var forEach = { forEach(fn) {\n"
@@ -370,11 +377,11 @@ static const char iterator_helpers_source[] =
 	"      counter++;\n"
 	"    }\n"
 	"  } }.find;\n"
-	"  /* Iterator, then Iterator.prototype's helpers in the order of ITERATOR_PART_*, which their natives call. */\n"
-	"  return [Iterator, map, filter, take, drop, flatMap, reduce, toArray, forEach, some, every, find];\n"
+	"  /* Iterator, then Iterator.prototype's helpers and the helper objects' next and return, in the order of ITERATOR_PART_*, which their natives call. */\n"
+	"  return [Iterator, map, filter, take, drop, flatMap, reduce, toArray, forEach, some, every, find, helperNext, helperReturn];\n"
 	"})\n";
 
-/* What the part's function returns, in this order: Iterator, then the helpers of Iterator.prototype. */
+/* What the part's function returns, in this order: Iterator, the helpers of Iterator.prototype, then the helper objects' next and return. */
 enum iterator_part {
 	ITERATOR_PART_ITERATOR,
 	ITERATOR_PART_MAP,
@@ -388,6 +395,8 @@ enum iterator_part {
 	ITERATOR_PART_SOME,
 	ITERATOR_PART_EVERY,
 	ITERATOR_PART_FIND,
+	ITERATOR_PART_HELPER_NEXT,
+	ITERATOR_PART_HELPER_RETURN,
 	ITERATOR_PARTS
 };
 
@@ -462,15 +471,14 @@ js_builtin_install_iterator_helpers(
 
 	/*
 	 * The helpers, each a native that runs its part written in the language
-	 * (its number in data).  Like call and apply, which only pass a call on,
-	 * they show no frame of their own in a call stack.
+	 * (its number in data).  A call stack shows its frame, as V8 shows its
+	 * built-in's ("Iterator.toArray"), and not the part's.
 	 */
 	for (index = 0; index < sizeof(iterator_helpers) / sizeof(iterator_helpers[0]); index++) {
 		error = js_builtin_function(realm, iterator_helpers[index].name, iterator_helpers[index].length, iterator_helper_call, NULL, &function);
 		if (error != 0)
 			return error;
 		function->data = vm_value_int32((int32_t)iterator_helpers[index].part);
-		function->object.flags &= ~VM_OBJECT_BUILTIN_FRAME;
 		error = js_builtin_value(realm, prototype, iterator_helpers[index].name, vm_value_cell(function), JS_BUILTIN_METHOD);
 		if (error != 0)
 			return error;
@@ -490,6 +498,39 @@ js_builtin_install_iterator_helpers(
 		return error;
 
 	/* Succeeded: Iterator.prototype has its properties and Iterator its name. */
+	return 0;
+}
+
+/*
+ * Makes the natives that %IteratorHelperPrototype%'s next and return are
+ * (the part puts them there when it runs), each running the part's own, as
+ * Iterator.prototype's helpers do, so that a call stack shows their frames
+ * ("Iterator.next").  Made with the realm, before any script runs.
+ */
+int
+js_builtin_iterator_helper_natives(
+	struct vm_realm *realm,
+	vm_value *next,
+	vm_value *return_value)
+{
+	struct vm_function *function;
+	int error;
+
+	/* next, which runs the part's helperNext. */
+	error = js_builtin_function(realm, "next", 0, iterator_helper_call, NULL, &function);
+	if (error != 0)
+		return error;
+	function->data = vm_value_int32((int32_t)ITERATOR_PART_HELPER_NEXT);
+	*next = vm_value_cell(function);
+
+	/* return, which runs the part's helperReturn. */
+	error = js_builtin_function(realm, "return", 0, iterator_helper_call, NULL, &function);
+	if (error != 0)
+		return error;
+	function->data = vm_value_int32((int32_t)ITERATOR_PART_HELPER_RETURN);
+	*return_value = vm_value_cell(function);
+
+	/* Succeeded: the two natives. */
 	return 0;
 }
 

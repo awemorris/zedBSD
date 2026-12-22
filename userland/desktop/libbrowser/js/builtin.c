@@ -127,6 +127,27 @@ builtin_install_lazy(
 	values[JS_PRIMORDIAL_SYMBOL_DISPOSE] = vm_symbol_key(realm, VM_SYMBOL_DISPOSE);
 	values[JS_PRIMORDIAL_SYMBOL_ASYNC_DISPOSE] = vm_symbol_key(realm, VM_SYMBOL_ASYNC_DISPOSE);
 
+	/*
+	 * The bound functions they use, bound now, before any script can replace
+	 * the names and lengths a bind reads: call bound to itself (which calls
+	 * a function with a this and arguments), and Promise's reject and resolve
+	 * bound to Promise.
+	 */
+	error = vm_call(realm, values[JS_PRIMORDIAL_BIND], values[JS_PRIMORDIAL_CALL], &values[JS_PRIMORDIAL_CALL], 1, &values[JS_PRIMORDIAL_CALL_UNCURRIED]);
+	if (error != 0)
+		return error;
+	error = vm_call(realm, values[JS_PRIMORDIAL_BIND], values[JS_PRIMORDIAL_PROMISE_REJECT], &values[JS_PRIMORDIAL_PROMISE], 1, &values[JS_PRIMORDIAL_PROMISE_REJECT_BOUND]);
+	if (error != 0)
+		return error;
+	error = vm_call(realm, values[JS_PRIMORDIAL_BIND], values[JS_PRIMORDIAL_PROMISE_RESOLVE], &values[JS_PRIMORDIAL_PROMISE], 1, &values[JS_PRIMORDIAL_PROMISE_RESOLVE_BOUND]);
+	if (error != 0)
+		return error;
+
+	/* The natives Iterator's helper objects' next and return are, which run the part's when it is made. */
+	error = js_builtin_iterator_helper_natives(realm, &values[JS_PRIMORDIAL_HELPER_NEXT], &values[JS_PRIMORDIAL_HELPER_RETURN]);
+	if (error != 0)
+		return error;
+
 	/* Kept in an array no script can reach. */
 	error = js_builtin_array(realm, values, JS_PRIMORDIALS, &array);
 	if (error != 0)
@@ -174,7 +195,7 @@ builtin_path_value(
 			return ENOMEM;
 		found = vm_object_get_own((struct vm_object *)vm_value_as_cell(*value), key, &property);
 		if (found < 0)
-			return -found;
+			return vm_lookup_status(found);
 		if (found == 0 || (property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
 			return EINVAL;
 		*value = *property.value;
@@ -253,7 +274,7 @@ js_builtin_part(
 
 	/* The code kept for the heap, or compiled now, run over the built-ins the realm was made with. */
 	vm_heap_pretenure_begin(realm->heap);
-	error = js_builtin_evaluate_static(realm, source, source, size, 0, &function);
+	error = js_builtin_evaluate_part(realm, source, source, size, &function);
 	if (error == 0) {
 		argument = vm_value_cell(realm->intrinsics[VM_INTRINSIC_PRIMORDIALS]);
 		error = vm_call(realm, function, VM_VALUE_UNDEFINED, &argument, 1, &made);
@@ -261,6 +282,11 @@ js_builtin_part(
 	vm_heap_pretenure_end(realm->heap);
 	if (error != 0)
 		return error;
+
+	/* A run nested in this one may have made the values first: those are the ones the realm keeps. */
+	*part = realm->intrinsics[which];
+	if (*part != NULL)
+		return 0;
 
 	/* The array of the values, which only the built-ins read. */
 	if (!vm_value_is_object(made))
@@ -285,7 +311,7 @@ js_builtin_part_value(
 	/* The element, which the part's array holds as an own data property. */
 	found = vm_object_get_own(part, vm_value_int32((int32_t)index), &property);
 	if (found < 0)
-		return -found;
+		return vm_lookup_status(found);
 	if (found == 0 || (property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
 		return EINVAL;
 	*value = *property.value;

@@ -3273,10 +3273,15 @@ interpreter_walk(
 	base = run->base;
 	pc = run->pc;
 	while (!walker.full) {
-		/* The frame's function: a native function the browser's own code called shows nothing, as a host's does not. */
+		/*
+		 * The frame's function: a native function the browser's own code
+		 * called shows nothing, as a host's does not, unless that code is of
+		 * the language's built-ins (VM_CODE_BUILTIN), whose calls of the
+		 * built-in natives show as V8's built-ins' do.
+		 */
 		function = interpreter_function(realm, base);
 		hidden = 0;
-		if (function->code != NULL && (function->code->flags & VM_CODE_BROWSER) != 0U)
+		if (function->code != NULL && (function->code->flags & (VM_CODE_BROWSER | VM_CODE_BUILTIN)) == VM_CODE_BROWSER)
 			hidden = INTERPRETER_FRAME_HIDDEN;
 
 		/* The natives that this frame called and that run now, innermost first (one called from C has no frame under it). */

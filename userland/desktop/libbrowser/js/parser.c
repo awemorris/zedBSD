@@ -115,6 +115,7 @@ parser_run(
 	parser->error = error;
 	program->scoped = (how & JS_PARSE_SCOPED) != 0U;
 	program->browser = (how & JS_PARSE_NO_SOURCE) != 0U;
+	program->builtin = program->browser && (how & JS_PARSE_BUILTIN) != 0U;
 	if ((how & JS_PARSE_NO_SOURCE) == 0U) {
 		program->source = source;
 		program->source_length = length;

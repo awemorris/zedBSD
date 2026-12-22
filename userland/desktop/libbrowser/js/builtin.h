@@ -100,11 +100,18 @@ enum js_primordial {
 	JS_PRIMORDIAL_SYMBOL_DISPOSE,		/* Symbol.dispose */
 	JS_PRIMORDIAL_SYMBOL_ASYNC_DISPOSE,	/* Symbol.asyncDispose */
 	JS_PRIMORDIAL_APPLY,			/* Reflect.apply */
+	JS_PRIMORDIAL_CALL_UNCURRIED,		/* Function.prototype.call bound to itself: call(f, this, ...arguments) */
+	JS_PRIMORDIAL_PROMISE_REJECT_BOUND,	/* Promise.reject bound to Promise */
+	JS_PRIMORDIAL_PROMISE_RESOLVE_BOUND,	/* Promise.resolve bound to Promise */
+	JS_PRIMORDIAL_HELPER_NEXT,		/* %IteratorHelperPrototype%.next, a native that runs the part's */
+	JS_PRIMORDIAL_HELPER_RETURN,		/* %IteratorHelperPrototype%.return, likewise */
 	JS_PRIMORDIALS
 };
 
 /* The values of the global object's names the built-ins written in the language make (JS_BUILTIN_LAZY_*). */
 int js_builtin_iterator_make(struct vm_realm *realm, vm_value *value);
+/* The natives %IteratorHelperPrototype%'s next and return are, made with the realm (JS_PRIMORDIAL_HELPER_*). */
+int js_builtin_iterator_helper_natives(struct vm_realm *realm, vm_value *next, vm_value *return_value);
 int js_builtin_resource_make(struct vm_realm *realm, uint32_t number, vm_value *value);
 /* The values a part written in the language makes in a realm, at its first use, and one of them. */
 int js_builtin_part(struct vm_realm *realm, int which, const char *source, size_t size, struct vm_object **part);
@@ -150,5 +157,6 @@ int js_builtin_evaluate_dynamic(struct vm_realm *realm, const struct vm_string *
 int js_builtin_evaluate_keep(struct vm_realm *realm, const void *key, const struct vm_string *source, int strict, vm_value *result);
 int js_builtin_run_kept(struct vm_realm *realm, const void *key, vm_value *result);
 int js_builtin_evaluate_static(struct vm_realm *realm, const void *key, const char *text, size_t size, int strict, vm_value *result);
+int js_builtin_evaluate_part(struct vm_realm *realm, const void *key, const char *text, size_t size, vm_value *result);
 
 #endif

@@ -33,6 +33,13 @@
  *   - A maker that runs script with a large frame (as the built-ins written
  *     in the language do) makes the value even when the script that reads
  *     it used up the VM stack: the read takes the room kept back.
+ *   - Two more realms with the language's own maker (Iterator, the
+ *     disposable stacks): Iterator read first with the VM stack used up;
+ *     and, with Object.prototype's get, set, writable and enumerable and an
+ *     Array.prototype index setter put there first, the names are made as
+ *     in a clean realm (a descriptor's fields and a list's elements are not
+ *     read from or written through the prototypes), and a call stack shows
+ *     the helpers' frames.
  *
  * The collector's stack base is a local of main, which calls the checks
  * through a pointer (never inlined), so every value the checks keep in
@@ -313,7 +320,8 @@ test_main(
 		" d.value === LazyTwo && typeof LazyTwo === 'object' && LazyTwo.n === 102; })()";
 	struct vm_heap *heap;
 	struct vm_string *source;
-	struct vm_cell *roots[2];
+	struct vm_cell *roots[4];
+	struct vm_realm *language[2];
 	vm_value keys[4];
 	vm_value fill[4];
 	uint32_t attributes[4];
@@ -508,7 +516,54 @@ test_main(
 	test_check(status == 0 && result == VM_VALUE_TRUE && made[0][LAZY_DEEP] == 1U, "a read with the VM stack used up makes the value with the room kept back");
 	test_check(realms[0]->headroom == 0, "the headroom is given back after the make");
 
+	/* Two realms with the language's own maker. */
+	for (index = 0; index < 2U; index++) {
+		status = vm_realm_create_managed(heap, &language[index]);
+		if (status == 0) {
+			roots[2 + index] = &language[index]->cell;
+			status = vm_heap_add_root(heap, &roots[2 + index]);
+		}
+		if (status == 0)
+			status = js_install_builtins(language[index]);
+		test_check(status == 0, "a realm with the language's maker is made");
+		if (status != 0) {
+			printf("FAIL\n");
+			return 1;
+		}
+	}
+
+	/* Iterator read first with the VM stack used up: made with the room kept back, as with room to spare. */
+	status = test_run(language[0],
+	    "(function () { var got = 'none';"
+	    " function f(n) { try { return f(n + 1); } catch (e) { if (got === 'none') { try { got = typeof Iterator + ' ' + typeof DisposableStack; } catch (e2) { got = 'threw ' + e2; } } return n; } }"
+	    " f(0); return got === 'function function' && typeof Iterator.from === 'function'; })()", &result);
+	test_check(status == 0 && result == VM_VALUE_TRUE && language[0]->headroom == 0, "Iterator read with the VM stack used up is made");
+
+	/* What a script puts on Object.prototype and Array.prototype first changes nothing the built-ins make. */
+	status = test_run(language[1],
+	    "(function () { var calls = 0;"
+	    " Object.defineProperty(Array.prototype, '0', { set: function () { calls++; }, get: function () { return 'P'; }, configurable: true });"
+	    " Object.prototype.get = function () { calls++; }; Object.prototype.set = function () { calls++; };"
+	    " Object.prototype.writable = true; Object.prototype.enumerable = true;"
+	    " var tag = Object.getOwnPropertyDescriptor(DisposableStack.prototype, Symbol.toStringTag);"
+	    " var helper = Object.getPrototypeOf([1].values().map(function (x) { return x; }));"
+	    " var htag = Object.getOwnPropertyDescriptor(helper, Symbol.toStringTag);"
+	    " var a = [7, 8].values().toArray(), c = Iterator.concat([1], [2]).toArray();"
+	    " var k = 0, d = new DisposableStack(); d.defer(function () { k++; }); d.defer(function () { k++; }); d.dispose();"
+	    " return typeof Iterator === 'function' && !tag.writable && !tag.enumerable && !htag.writable && !htag.enumerable &&"
+	    " Object.getOwnPropertyNames(a).join() === '0,1,length' && Object.getOwnPropertyNames(c).join() === '0,1,length' &&"
+	    " k === 2 && calls === 0 && Object.keys(DisposableStack.prototype).length === 0; })()", &result);
+	test_check(status == 0 && result == VM_VALUE_TRUE, "the built-ins made after Object.prototype and Array.prototype changed are as in a clean realm");
+
+	/* A call stack of page code (eval'd, not the browser's own) shows the helpers' frames, as V8 shows its built-ins' "Iterator.next" and "Iterator.toArray", and not the part's. */
+	status = test_run(language[1],
+	    "(0, eval)(\"(function () { var s = [1].values().map(function () { return new Error('e').stack; }).toArray()[0].split('\\\\n');"
+	    " return s.length >= 5 && / at .*\\\\.next \\\\(<anonymous>\\\\)$/.test(s[2]) && / at .*\\\\.toArray \\\\(<anonymous>\\\\)$/.test(s[3]); })()\")", &result);
+	test_check(status == 0 && result == VM_VALUE_TRUE, "a call stack shows the helpers' next and toArray");
+
 	/* The realms and the heap are no longer needed. */
+	vm_heap_remove_root(heap, &roots[3]);
+	vm_heap_remove_root(heap, &roots[2]);
 	vm_heap_remove_root(heap, &roots[1]);
 	vm_heap_remove_root(heap, &roots[0]);
 	vm_heap_destroy(heap);

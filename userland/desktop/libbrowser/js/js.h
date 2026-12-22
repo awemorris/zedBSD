@@ -29,6 +29,7 @@
 #define JS_PARSE_NEW_TARGET	0x8U	/* eval code whose top level may use new.target */
 #define JS_PARSE_NO_SOURCE	0x10U	/* the browser's own code: its functions keep no source text (toString says native code) */
 #define JS_PARSE_NO_ARGUMENTS	0x20U	/* eval code whose top level may not use arguments (its call is in a class's field initializer or static block) */
+#define JS_PARSE_BUILTIN	0x40U	/* with JS_PARSE_NO_SOURCE, the language's built-ins written in it: the built-in natives it calls show their frames */
 
 /*
  * The kinds of syntax-tree node.  The comment of each names what its
@@ -201,6 +202,8 @@ struct js_program {
 	int scoped;
 	/* The program is the browser's own code (JS_PARSE_NO_SOURCE): its code units are marked VM_CODE_BROWSER. */
 	int browser;
+	/* It is the language's built-ins written in the language (JS_PARSE_BUILTIN): its code units are marked VM_CODE_BUILTIN too. */
+	int builtin;
 	/* The parsed source, borrowed from the caller until the program is compiled. */
 	const uint16_t *source;
 	size_t source_length;
