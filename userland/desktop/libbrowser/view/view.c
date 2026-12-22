@@ -5814,6 +5814,7 @@ view_make_page(
 	/* In a view of its own threads its animation frames wait for the drawing thread's presents, and its iframes run on threads of their own. */
 	if (view->front != NULL) {
 		page_set_frames_presented(made, 1);
+		page_set_images_defer(made, 1);
 		page_set_yield(made, view_page_yield, view);
 		page_set_frame_calls(made, view_frames_calls(), view_front_frames(view->front));
 	}
