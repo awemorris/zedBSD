@@ -4334,6 +4334,9 @@ page_paint_color_patchable(
 			return 0;
 		if (child->kind != LAYOUT_TEXT)
 			continue;
+		/* A text of the element's shadow root takes the host's style, but the walk that gives texts their color does not reach it. */
+		if (child->pseudo == 0 && child->node != NULL && child->node->parent != box->node)
+			return 0;
 		lines = page_lines_of(child);
 		if (lines != NULL && (lines->first_line_style != NULL || lines->fragmented))
 			return 0;

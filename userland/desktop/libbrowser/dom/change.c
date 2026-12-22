@@ -391,7 +391,8 @@ change_note(
 		else if (ns < 0 || attribute == NULL || change_attribute_direct((const struct dom_element *)node, ns, attribute)) {
 			/* An attribute of an inline svg itself that its box is not sized by: it changes the picture, or the style (which tells then whether a new layout is needed). */
 			picture = change_svg_picture(node);
-			if (kind == DOM_CHANGE_ATTRIBUTE && picture == node && ns == DOM_NS_NONE && attribute != NULL && !change_svg_sized_by(attribute))
+			if (kind == DOM_CHANGE_ATTRIBUTE && picture == node && ns == DOM_NS_NONE && attribute != NULL && !change_svg_sized_by(attribute) &&
+			    !change_name_is(attribute, "slot"))
 				change_mark(node, DOM_CHANGED_PAINT);
 			else
 				bits |= DOM_CHANGED_LAYOUT;
