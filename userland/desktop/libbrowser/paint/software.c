@@ -102,6 +102,7 @@ static void software_shadow_row(const struct software_shadow *shadow, float py, 
 static float software_shadow_cover(const struct software_shadow *shadow, const struct software_shadow_row *row, const struct software_shadow_column *column, float px);
 static int software_text(struct paint_bitmap *bitmap, struct text_system *text, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
 static void software_image(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
+static void software_image_run(struct paint_bitmap *bitmap, int y, int from, int to, const uint32_t *texels, uint32_t fade);
 static void software_video(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, struct paint_video_state *video);
 static int software_backdrop(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
 static size_t software_group_end(const struct paint_list *list, size_t start, size_t last);
@@ -2801,6 +2802,8 @@ software_image(
 	int first_y;
 	int last_y;
 	int direct;
+	int run_from;
+	int run_to;
 	int u;
 	int v;
 	int x;
@@ -2871,7 +2874,28 @@ software_image(
 		if (v > texel_height - 1)
 			v = texel_height - 1;
 		v += texel_y;
+
+		/* A row an image at its own size covers wholly takes the texels in a run where the clip leaves the pixels whole. */
+		run_from = last_x;
+		run_to = last_x;
+		if (direct && !item->tint && coverage_y >= 1.0f) {
+			run_from = (int)ceilf(left);
+			run_to = (int)floorf(right);
+			if (run_from < first_x)
+				run_from = first_x;
+			if (run_to > last_x)
+				run_to = last_x;
+			if (plain_from - 0.5f > (float)run_from)
+				run_from = (int)ceilf(plain_from - 0.5f);
+			if (plain_to - 0.5f < (float)run_to)
+				run_to = (int)ceilf(plain_to - 0.5f);
+		}
 		for (x = first_x; x < last_x; x++) {
+			if (x == run_from && run_from < run_to) {
+				software_image_run(bitmap, y, run_from, run_to, image->pixels + (size_t)v * (size_t)image->width + (size_t)(texel_x + run_from - (int)origin_x), fade);
+				x = run_to - 1;
+				continue;
+			}
 			coverage_x = software_overlap(left, right, x);
 			if (direct) {
 				u = (int)floorf(((float)x + 0.5f - origin_x) * scale_x);
@@ -2892,6 +2916,38 @@ software_image(
 				coverage_x *= paint_clip_cover(clip, x, y);
 			software_blend(bitmap, x, y, texel, coverage_x * coverage_y, 0);
 		}
+	}
+}
+
+/*
+ * Draws a run of whole pixels of a row from a run of texels, one for one,
+ * faded by the opacity the image is drawn with: as software_blend draws a
+ * pixel wholly covered, an opaque texel taking the pixel's place and a
+ * transparent one leaving it.
+ */
+static void
+software_image_run(
+	struct paint_bitmap *bitmap,
+	int y,
+	int from,
+	int to,
+	const uint32_t *texels,
+	uint32_t fade)
+{
+	uint32_t *pixel;
+	uint32_t texel;
+	int x;
+
+	/* Each pixel of the run, from the texel under it. */
+	pixel = bitmap->pixels + (size_t)y * (size_t)bitmap->width + (size_t)from;
+	for (x = from; x < to; x++, pixel++, texels++) {
+		texel = *texels;
+		if (fade != 255U)
+			texel = (texel & 0x00ffffffU) | ((((texel >> 24) * fade + 127U) / 255U) << 24);
+		if (texel >> 24 == 255U)
+			*pixel = texel;
+		else if (texel >> 24 != 0U)
+			software_blend(bitmap, x, y, texel, 1.0f, 0);
 	}
 }
 

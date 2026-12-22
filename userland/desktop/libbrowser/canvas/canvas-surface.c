@@ -26,6 +26,7 @@ static int canvas_make_pixels(struct canvas_surface *surface);
 static int canvas_own(struct canvas_surface *surface, int left, int top, int right, int bottom, int whole);
 static int canvas_take(struct canvas_surface *surface, int whole);
 static void canvas_spare_listed(struct canvas_surface *surface);
+static void canvas_grow(int *rect, int left, int top, int right, int bottom);
 static void canvas_spare_drop(struct canvas_surface *surface);
 
 /*
@@ -354,33 +355,55 @@ canvas_own(
 	if (bottom > surface->bitmap.height)
 		bottom = surface->bitmap.height;
 
-	/* Pixels a frame holds are swapped for the spare, or for new ones; nothing differs from the spare then. */
+	/*
+	 * Pixels a frame holds are swapped for the spare, or for new ones; nothing differs from the spare then, nor from
+	 * the picture the frame took.
+	 */
 	if (img_bitmap_shared(&surface->bitmap)) {
 		error = canvas_take(surface, whole);
 		if (error != 0)
 			return error;
 		memset(surface->dirty, 0, sizeof(surface->dirty));
+		surface->bitmap.changed_since = surface->bitmap.serial;
+		memset(surface->bitmap.changed, 0, sizeof(surface->bitmap.changed));
 	}
 
-	/* The rectangle differs from the spare once drawn (nothing to count without one). */
-	if (surface->spare.pixels == NULL || right <= left || bottom <= top)
+	/* The rectangle differs from the frame's picture once drawn, and from the spare (nothing to count without one). */
+	if (right <= left || bottom <= top)
 		return 0;
-	if (surface->dirty[2] <= surface->dirty[0] || surface->dirty[3] <= surface->dirty[1]) {
-		surface->dirty[0] = left;
-		surface->dirty[1] = top;
-		surface->dirty[2] = right;
-		surface->dirty[3] = bottom;
-		return 0;
-	}
-	if (left < surface->dirty[0])
-		surface->dirty[0] = left;
-	if (top < surface->dirty[1])
-		surface->dirty[1] = top;
-	if (right > surface->dirty[2])
-		surface->dirty[2] = right;
-	if (bottom > surface->dirty[3])
-		surface->dirty[3] = bottom;
+	canvas_grow(surface->bitmap.changed, left, top, right, bottom);
+	if (surface->spare.pixels != NULL)
+		canvas_grow(surface->dirty, left, top, right, bottom);
 	return 0;
+}
+
+/* Grows a rectangle (left, top, right, bottom; empty when nowhere) to hold another, which is not empty. */
+static void
+canvas_grow(
+	int *rect,
+	int left,
+	int top,
+	int right,
+	int bottom)
+{
+	/* An empty rectangle becomes the other. */
+	if (rect[2] <= rect[0] || rect[3] <= rect[1]) {
+		rect[0] = left;
+		rect[1] = top;
+		rect[2] = right;
+		rect[3] = bottom;
+		return;
+	}
+
+	/* Otherwise each edge reaches out to the other's. */
+	if (left < rect[0])
+		rect[0] = left;
+	if (top < rect[1])
+		rect[1] = top;
+	if (right > rect[2])
+		rect[2] = right;
+	if (bottom > rect[3])
+		rect[3] = bottom;
 }
 
 /*

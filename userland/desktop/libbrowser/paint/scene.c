@@ -75,6 +75,8 @@ static int scene_reach(const struct paint_item *item, int64_t *top, int64_t *bot
 static void scene_pictures_release(struct paint_scene *scene);
 static int scene_pictures_take(struct paint_scene *scene, const struct paint_scene *old);
 static void scene_damage_add(const struct paint_item *item, layout_unit scroll_y, int width, int height, int *left, int *top, int *right, int *bottom);
+static void scene_damage_picture(const struct paint_item *item, const struct img_bitmap *before, layout_unit scroll_y, int width, int height, int *left,
+    int *top, int *right, int *bottom);
 static int scene_damage_meets(const struct paint_item *item, layout_unit scroll_y, int left, int top, int right, int bottom);
 static int scene_resolve(const struct paint_list *list, paint_frame_lookup lookup, void *context, struct paint_drawing *drawing,
     const int *faces, layout_unit dx, layout_unit dy, unsigned depth, uint32_t pin, int frame_ok);
@@ -504,7 +506,7 @@ paint_scene_damage(
 		if (live->spread)
 			return 0;
 		item_scroll = paint_item_scroll(scroll, item);
-		scene_damage_add(item, item_scroll, width, height, &left, &top, &right, &bottom);
+		scene_damage_picture(item, before->image, item_scroll, width, height, &left, &top, &right, &bottom);
 	}
 
 	/* A backdrop over the part reads what is drawn around it. */
@@ -553,6 +555,113 @@ scene_damage_add(
 	first_y = floorf(layout_to_px(item->y - scroll_y));
 	last_x = ceilf(layout_to_px(item->x + item->width));
 	last_y = ceilf(layout_to_px(item->y - scroll_y + item->height));
+	if (first_x < 0.0f)
+		first_x = 0.0f;
+	if (first_y < 0.0f)
+		first_y = 0.0f;
+	if (last_x > (float)width)
+		last_x = (float)width;
+	if (last_y > (float)height)
+		last_y = (float)height;
+	if (first_x >= last_x || first_y >= last_y)
+		return;
+
+	/* The part grown by them. */
+	if ((int)first_x < *left)
+		*left = (int)first_x;
+	if ((int)first_y < *top)
+		*top = (int)first_y;
+	if ((int)last_x > *right)
+		*right = (int)last_x;
+	if ((int)last_y > *bottom)
+		*bottom = (int)last_y;
+}
+
+/*
+ * Grows a part by the pixels of an image item that show the texels its
+ * picture changed since before's picture (with a texel and a pixel more
+ * around, for the filtering that mixes neighbours), or by all its pixels
+ * when what changed since is not known.
+ */
+static void
+scene_damage_picture(
+	const struct paint_item *item,
+	const struct img_bitmap *before,
+	layout_unit scroll_y,
+	int width,
+	int height,
+	int *left,
+	int *top,
+	int *right,
+	int *bottom)
+{
+	const struct img_bitmap *image;
+	float origin_x;
+	float origin_y;
+	float far_x;
+	float far_y;
+	float first_x;
+	float first_y;
+	float last_x;
+	float last_y;
+	int texel_x;
+	int texel_y;
+	int texel_width;
+	int texel_height;
+	int from_x;
+	int from_y;
+	int to_x;
+	int to_y;
+
+	/* The whole item, unless the picture tells what changed since a picture of its lineage at most as old as before's. */
+	image = item->image;
+	if (image->changed_since == 0U || image->lineage == 0U || image->lineage != before->lineage || before->serial < image->changed_since ||
+	    image->width != before->width || image->height != before->height) {
+		scene_damage_add(item, scroll_y, width, height, left, top, right, bottom);
+		return;
+	}
+
+	/* The texels the item stretches over it, as software_image takes them. */
+	texel_x = 0;
+	texel_y = 0;
+	texel_width = image->width;
+	texel_height = image->height;
+	if (paint_item_texels(item)) {
+		texel_x = item->texel_x;
+		texel_y = item->texel_y;
+		texel_width = item->texel_width;
+		texel_height = item->texel_height;
+	}
+
+	/* Those that changed, a texel more around, among them (none: nothing it shows changed). */
+	from_x = image->changed[0] - 1 > texel_x ? image->changed[0] - 1 : texel_x;
+	from_y = image->changed[1] - 1 > texel_y ? image->changed[1] - 1 : texel_y;
+	to_x = image->changed[2] + 1 < texel_x + texel_width ? image->changed[2] + 1 : texel_x + texel_width;
+	to_y = image->changed[3] + 1 < texel_y + texel_height ? image->changed[3] + 1 : texel_y + texel_height;
+	if (from_x >= to_x || from_y >= to_y)
+		return;
+
+	/* The item's edges on whole pixels, as software_image puts them, and the pixels the texels fall on, a pixel more around. */
+	origin_x = floorf(layout_to_px(item->x) + 0.5f);
+	origin_y = floorf(layout_to_px(item->y - scroll_y) + 0.5f);
+	far_x = floorf(layout_to_px(item->x + item->width) + 0.5f);
+	far_y = floorf(layout_to_px(item->y - scroll_y + item->height) + 0.5f);
+	if (far_x <= origin_x || far_y <= origin_y)
+		return;
+	first_x = floorf(origin_x + (float)(from_x - texel_x) * (far_x - origin_x) / (float)texel_width) - 1.0f;
+	first_y = floorf(origin_y + (float)(from_y - texel_y) * (far_y - origin_y) / (float)texel_height) - 1.0f;
+	last_x = ceilf(origin_x + (float)(to_x - texel_x) * (far_x - origin_x) / (float)texel_width) + 1.0f;
+	last_y = ceilf(origin_y + (float)(to_y - texel_y) * (far_y - origin_y) / (float)texel_height) + 1.0f;
+
+	/* Cut to the item's pixels and to the target. */
+	if (first_x < origin_x)
+		first_x = origin_x;
+	if (first_y < origin_y)
+		first_y = origin_y;
+	if (last_x > far_x)
+		last_x = far_x;
+	if (last_y > far_y)
+		last_y = far_y;
 	if (first_x < 0.0f)
 		first_x = 0.0f;
 	if (first_y < 0.0f)
