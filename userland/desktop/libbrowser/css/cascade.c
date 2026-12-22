@@ -2995,7 +2995,8 @@ css_style_makes_context(
  * fragments of the lines (which record the color of the text), the marker
  * and the ellipses of a block and of the anonymous blocks in it the new color,
  * or lays out again when it cannot (a first line with a style of its own,
- * lines that are a fragment's).  The visibility is not: the lines record it.
+ * lines that are a fragment's).  The visibility is not: the boxes inside a box and its anonymous boxes inherit it.  Only an <img>'s
+ * own is let go (cascade_img_shown), when no box is inside its box.
  */
 int
 css_style_paint_only(
