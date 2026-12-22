@@ -2300,7 +2300,7 @@ page_animations_walk(
 		return;
 	for (child = box; child != NULL; child = child->next) {
 		if (child->node != NULL && child->node->type == DOM_ELEMENT && !child->vt_tree && child->style->animation_name != NULL &&
-		    child->continuation == 0 && child->style->animation_duration > 0.0f &&
+		    child->continuation == 0 && child->split_of == NULL && child->style->animation_duration > 0.0f &&
 		    css_engine_has_keyframes(page->css, child->style->animation_name)) {
 			element = (struct dom_element *)child->node;
 			bind_animation_sync(page->window, (element->animation_left ? 4 : 1) + (child->style->animation_paused ? 8 : 0), element,
@@ -2872,7 +2872,7 @@ page_transitions_walk(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
 	for (child = box; child != NULL; child = child->next) {
-		if (child->node != NULL && child->node->type == DOM_ELEMENT && !child->vt_tree && child->continuation == 0) {
+		if (child->node != NULL && child->node->type == DOM_ELEMENT && !child->vt_tree && child->continuation == 0 && child->split_of == NULL) {
 			element = (struct dom_element *)child->node;
 			element->transition_box_pass = pass->number;
 			if (child->style->transition_duration != NULL) {
@@ -3084,6 +3084,7 @@ page_paint_work(
 	page->paint_taken = 0;
 	page->painted_media = page->media_generation;
 	page->painted_canvas = page->canvas_generation;
+	page->painted_fonts_hidden = page->fonts_hidden_generation;
 
 	/* The focus ring over it, when the keyboard put the focus somewhere. */
 	error = page_paint_focus(page);

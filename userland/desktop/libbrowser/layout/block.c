@@ -620,6 +620,16 @@ layout_box_model(
 {
 	int side;
 
+	/* A box cut around its blocks has no edges: its parts have them. */
+	if (layout_inline_split(box)) {
+		for (side = 0; side < 4; side++) {
+			box->margin[side] = 0;
+			box->padding[side] = 0;
+			box->border[side] = 0;
+		}
+		return;
+	}
+
 	/* Every side: percentages of the containing width, borders only where they are drawn. */
 	for (side = 0; side < 4; side++) {
 		box->margin[side] = block_resolve(&box->style->margin[side], containing_width);

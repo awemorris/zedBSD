@@ -475,6 +475,9 @@ struct page {
 	int end_dropped;
 	struct wb_vector fonts;
 	uint32_t fonts_generation;
+	/* How many times a face's text started or stopped hiding (a count), and the count when the display list was last made: only the list is made again. */
+	uint32_t fonts_hidden_generation;
+	uint32_t painted_fonts_hidden;
 	/* The last number given to a document's web fonts. */
 	uint32_t font_scopes;
 	uint32_t laid_out_fonts;
@@ -737,6 +740,8 @@ int page_fonts_install(struct page *page);
 void page_fonts_fetch_wanted(struct page *page);
 int page_fonts_pending(const struct page *page);
 void page_fonts_release_held(struct page *page);
+void page_fonts_periods(struct page *page);
+int page_fonts_next_period(const struct page *page, double *due);
 int page_fonts_family_same(const void *left, const void *right);
 int page_fonts_load(void *context, struct dom_document *document, const struct css_canvas_font *font, const uint32_t *points, size_t count, int start, int *state);
 int page_fonts_pending_scope(const struct page *page, uint32_t scope);

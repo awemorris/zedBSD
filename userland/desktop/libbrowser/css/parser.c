@@ -3798,8 +3798,8 @@ parser_trim(
 }
 
 /*
- * Reads an @font-face rule's descriptors (ws074-p070): font-family,
- * font-weight (a weight or a range), font-style, unicode-range and src.  A face without a
+ * Reads an @font-face rule's descriptors: font-family,
+ * font-weight (a weight or a range), font-style, unicode-range, font-display and src.  A face without a
  * family or a source is not kept.
  */
 static int
@@ -3938,7 +3938,22 @@ parser_font_descriptor(
 		return error;
 	}
 
-	/* A descriptor this pass does not use (font-display, ...). */
+	/* font-display: one keyword (one this pass does not know is passed by). */
+	if (css_ident_equal(name, "font-display") && count == 1U && tokens[0].type == CSS_TOKEN_IDENT) {
+		if (css_ident_equal(&tokens[0], "auto"))
+			face->display = CSS_FONT_DISPLAY_AUTO;
+		else if (css_ident_equal(&tokens[0], "block"))
+			face->display = CSS_FONT_DISPLAY_BLOCK;
+		else if (css_ident_equal(&tokens[0], "swap"))
+			face->display = CSS_FONT_DISPLAY_SWAP;
+		else if (css_ident_equal(&tokens[0], "fallback"))
+			face->display = CSS_FONT_DISPLAY_FALLBACK;
+		else if (css_ident_equal(&tokens[0], "optional"))
+			face->display = CSS_FONT_DISPLAY_OPTIONAL;
+		return 0;
+	}
+
+	/* A descriptor this pass does not use. */
 	return 0;
 }
 

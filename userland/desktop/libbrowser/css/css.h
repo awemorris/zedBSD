@@ -895,11 +895,21 @@ struct css_unicode_range {
 	uint32_t last;
 };
 
+/* An @font-face rule's font-display: how its text shows while the face loads. */
+enum css_font_display {
+	CSS_FONT_DISPLAY_AUTO,
+	CSS_FONT_DISPLAY_BLOCK,
+	CSS_FONT_DISPLAY_SWAP,
+	CSS_FONT_DISPLAY_FALLBACK,
+	CSS_FONT_DISPLAY_OPTIONAL
+};
+
 /*
  * One @font-face rule: the family it names (an atom), the
  * range of weights it covers, whether it is italic (or oblique), its
  * unicode-range (sorted, with the touching ranges joined, in the sheet's
- * arena; none for every code point), and its
+ * arena; none for every code point), its font-display (a
+ * css_font_display), and its
  * sources in order of preference (URLs as atoms, resolved against the
  * sheet once the page resolves the sheet's URLs, each with its format;
  * local() sources are not kept).
@@ -911,6 +921,7 @@ struct css_font_face {
 	int italic;
 	const struct css_unicode_range *ranges;
 	size_t range_count;
+	int display;
 	struct vm_string *sources[CSS_FONT_SOURCES];
 	int formats[CSS_FONT_SOURCES];
 	size_t source_count;

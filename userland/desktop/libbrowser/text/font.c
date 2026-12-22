@@ -502,6 +502,7 @@ text_declare_face(
 	member->range_count = range_count;
 	member->state = TEXT_DECLARED_UNLOADED;
 	member->face = -1;
+	member->hidden = 0;
 	*entry = system->family_count;
 	composite->last = system->family_count;
 	composite->live++;
@@ -637,6 +638,50 @@ text_take_wanted(
 	member->state = TEXT_DECLARED_LOADING;
 	system->wanted--;
 	return 1;
+}
+
+/*
+ * Says whether the text a declared face would draw is hidden while the
+ * face is wanted or loading (the block period of its font-display).  The
+ * glyphs are the same either way: only the painting asks.
+ */
+void
+text_hide_face(
+	struct text_system *system,
+	int entry,
+	int hidden)
+{
+	if (entry < 0 || entry >= system->family_count)
+		return;
+	system->families[entry].hidden = hidden;
+}
+
+/*
+ * Tells whether a font's text is drawn as nothing for now: a member of its
+ * composite is wanted or loading and hides its text meanwhile.  The text
+ * keeps the width it is laid out with.
+ */
+int
+text_font_hidden(
+	const struct text_system *system,
+	const struct text_font *font)
+{
+	const struct text_family *member;
+	int index;
+
+	/* Only a composite's members load. */
+	if (font->composite <= 0 || font->composite > system->composite_count)
+		return 0;
+
+	/* Each member, from the one declared last back. */
+	index = system->composites[font->composite - 1].last;
+	while (index >= 0) {
+		member = &system->families[index];
+		index = member->previous;
+		if (member->hidden && (member->state == TEXT_DECLARED_WANTED || member->state == TEXT_DECLARED_LOADING))
+			return 1;
+	}
+	return 0;
 }
 
 /*

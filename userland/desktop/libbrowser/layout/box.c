@@ -66,6 +66,10 @@ static int box_first_line(struct layout_tree *tree, struct css_engine *css, stru
 static int box_first_letter_in(struct layout_tree *tree, struct layout_box *parent, const struct css_style *style, int depth, int *done);
 static int box_is_blank(const struct layout_box *box);
 static int box_fix_children(struct layout_tree *tree, struct layout_box *box);
+static int box_split_hoist(struct layout_tree *tree, struct layout_box *box);
+static struct layout_box *box_split_part(struct layout_tree *tree, struct layout_box *split, int edges);
+static void box_split_take(struct layout_box *part, struct layout_box *from);
+static void box_split_move(struct layout_box *part, struct layout_box *walk, struct layout_box *stop);
 static int box_table_fix(struct layout_tree *tree, struct layout_box *box);
 static int box_table_children(struct layout_tree *tree, struct layout_box *box);
 static int box_wrap_tables(struct layout_tree *tree, struct layout_box *box);
@@ -2945,6 +2949,10 @@ box_fix_children(
 	int inline_level;
 	int whitespace;
 	int error;
+	int split;
+	int seen_block;
+	int lead_text;
+	struct layout_box *scan;
 
 	/* Looks at the kinds of children (those out of the flow and floats count as neither). */
 	has_block = 0;
@@ -2987,9 +2995,26 @@ box_fix_children(
 		return error;
 	}
 
+	/* An inline child that holds blocks puts its runs of inline content around them among this box's children. */
+	if (has_block) {
+		error = box_split_hoist(tree, box);
+		if (error != 0)
+			return error;
+		has_inline = 0;
+		for (child = box->first_child; child != NULL; child = child->next) {
+			if (child->out_of_flow || child->floating != CSS_FLOAT_NONE)
+				continue;
+			if (box_is_inline_level(child) && !box_is_whitespace(child))
+				has_inline = 1;
+		}
+	}
+
 	/* An inline box holding blocks is laid out as a block in this pass. */
-	if (box->kind == LAYOUT_INLINE && has_block)
+	split = 0;
+	if (box->kind == LAYOUT_INLINE && has_block) {
 		box->kind = LAYOUT_BLOCK;
+		split = 1;
+	}
 
 	/* Only inline children: the box lays them out in lines. */
 	if (!has_block) {
@@ -3003,6 +3028,20 @@ box_fix_children(
 	box->first_child = NULL;
 	box->last_child = NULL;
 	anonymous = NULL;
+	seen_block = 0;
+	lead_text = 0;
+
+	/* The text of a cut box before its first block continues its parent's line, so the whitespace in it is kept. */
+	if (split) {
+		for (scan = child; scan != NULL; scan = scan->next) {
+			if (scan->out_of_flow || scan->floating != CSS_FLOAT_NONE)
+				continue;
+			if (!box_is_inline_level(scan))
+				break;
+			if (!box_is_whitespace(scan))
+				lead_text = 1;
+		}
+	}
 	while (child != NULL) {
 		next = child->next;
 		child->next = NULL;
@@ -3024,6 +3063,7 @@ box_fix_children(
 		/* A block ends the anonymous block before it. */
 		if (!inline_level) {
 			anonymous = NULL;
+			seen_block = 1;
 			box_append(box, child);
 			child = next;
 			continue;
@@ -3031,7 +3071,7 @@ box_fix_children(
 
 		/* Whitespace between blocks is dropped; other inline content goes into an anonymous block. */
 		whitespace = box_is_whitespace(child);
-		if (anonymous == NULL && (whitespace || !has_inline)) {
+		if (anonymous == NULL && (whitespace || !has_inline) && !(split && !seen_block && lead_text)) {
 			child = next;
 			continue;
 		}
@@ -3051,6 +3091,147 @@ box_fix_children(
 	}
 
 	/* Succeeded: the children are all blocks. */
+	return 0;
+}
+
+/* Makes a part of a box cut around its blocks: a box of the same node and style, with no edge on the sides of edges. */
+static struct layout_box *
+box_split_part(
+	struct layout_tree *tree,
+	struct layout_box *split,
+	int edges)
+{
+	struct layout_box *part;
+
+	part = box_new(tree, LAYOUT_INLINE, split->node, split->style, box_writable(split->style, split->node, split->parent, 0, 0, CSS_FLOAT_NONE, 0));
+	if (part == NULL)
+		return NULL;
+	part->children_inline = 1;
+	part->split_part = edges;
+	part->split_of = split;
+	return part;
+}
+
+/* Moves all the children of a box to the end of a part's. */
+static void
+box_split_take(
+	struct layout_box *part,
+	struct layout_box *from)
+{
+	struct layout_box *inner;
+	struct layout_box *next;
+
+	inner = from->first_child;
+	from->first_child = NULL;
+	from->last_child = NULL;
+	while (inner != NULL) {
+		next = inner->next;
+		inner->next = NULL;
+		box_append(part, inner);
+		inner = next;
+	}
+}
+
+/* Moves a cut box's children from walk up to stop (not included) into a part: the content of each anonymous block, and the others themselves. */
+static void
+box_split_move(
+	struct layout_box *part,
+	struct layout_box *walk,
+	struct layout_box *stop)
+{
+	struct layout_box *next;
+
+	while (walk != stop) {
+		next = walk->next;
+		walk->next = NULL;
+		if (walk->kind == LAYOUT_ANONYMOUS_BLOCK)
+			box_split_take(part, walk);
+		else
+			box_append(part, walk);
+		walk = next;
+	}
+}
+
+/* Moves the inline runs before the first block and after the last of each cut child into parts of it among the children. */
+static int
+box_split_hoist(
+	struct layout_tree *tree,
+	struct layout_box *box)
+{
+	struct layout_box *child;
+	struct layout_box *walk;
+	struct layout_box *part;
+	struct layout_box *first_block;
+	struct layout_box *last_block;
+	struct layout_box *prev;
+
+	prev = NULL;
+	for (child = box->first_child; child != NULL; prev = child, child = child->next) {
+		if (!layout_inline_split(child) || child->split_done)
+			continue;
+		child->split_done = 1;
+		first_block = NULL;
+		last_block = NULL;
+		for (walk = child->first_child; walk != NULL; walk = walk->next) {
+			if (walk->out_of_flow || walk->floating || walk->kind == LAYOUT_ANONYMOUS_BLOCK)
+				continue;
+			if (first_block == NULL)
+				first_block = walk;
+			last_block = walk;
+		}
+		if (first_block == NULL)
+			continue;
+
+		/* The content of the anonymous blocks between blocks goes in parts with no edge. */
+		for (walk = first_block->next; first_block != last_block && walk != NULL && walk != last_block; walk = walk->next) {
+			if (walk->kind != LAYOUT_ANONYMOUS_BLOCK)
+				continue;
+			part = box_split_part(tree, child, 3);
+			if (part == NULL)
+				return ENOMEM;
+			box_split_take(part, walk);
+			box_append(walk, part);
+		}
+
+		/* The lead: what comes before the first block, if an anonymous block is among it. */
+		for (walk = child->first_child; walk != first_block && walk->kind != LAYOUT_ANONYMOUS_BLOCK; walk = walk->next)
+			;
+		if (walk != first_block) {
+			part = box_split_part(tree, child, 2);
+			if (part == NULL)
+				return ENOMEM;
+			walk = child->first_child;
+			child->first_child = first_block;
+			box_split_move(part, walk, first_block);
+			part->parent = box;
+			part->next = child;
+			if (prev == NULL)
+				box->first_child = part;
+			else
+				prev->next = part;
+			child->split_lead = part;
+		}
+
+		/* The tail. */
+		for (walk = last_block->next; walk != NULL && walk->kind != LAYOUT_ANONYMOUS_BLOCK; walk = walk->next)
+			;
+		if (walk != NULL) {
+			part = box_split_part(tree, child, 1);
+			if (part == NULL)
+				return ENOMEM;
+			walk = last_block->next;
+			last_block->next = NULL;
+			child->last_child = last_block;
+			box_split_move(part, walk, NULL);
+			part->parent = box;
+			part->next = child->next;
+			child->next = part;
+			if (box->last_child == child)
+				box->last_child = part;
+			child->split_tail = part;
+			child = part;
+		}
+	}
 	return 0;
 }
 
@@ -3919,7 +4100,7 @@ layout_inline_offset(
 	*dx = 0;
 	*dy = 0;
 	for (walk = box, depth = 0; walk != NULL && walk != block && depth < 64; walk = walk->parent, depth++) {
-		if (walk->kind != LAYOUT_INLINE)
+		if (walk->kind != LAYOUT_INLINE || walk->split_part == 3)
 			continue;
 		box_relative_within(walk, block, &x, &y);
 		*dx += x;

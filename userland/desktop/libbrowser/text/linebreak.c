@@ -120,6 +120,21 @@ text_break_letters(
 	return 1;
 }
 
+/*
+ * Tells whether a justified line may grow beside a code point: a CJK
+ * ideograph, kana, fullwidth form or CJK punctuation, between which there
+ * are no spaces to grow.  Hangul is spaced by words, so it grows only at
+ * its spaces.
+ */
+int
+text_justifies_beside(
+	uint32_t code_point)
+{
+	if (code_point >= 0xac00U && code_point <= 0xd7afU)
+		return 0;
+	return linebreak_is_cjk(code_point);
+}
+
 /* Tells whether a code point is a CJK ideograph, kana, hangul or CJK punctuation. */
 static int
 linebreak_is_cjk(
