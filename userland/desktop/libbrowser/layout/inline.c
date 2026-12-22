@@ -148,6 +148,9 @@ struct inline_reach {
  * around it (SIZE_MAX: the block); it reaches as far as its strut (when
  * it leaves its parent's baseline) and what it holds (held: anything at
  * all), and its shift is from its parent's baseline, then from the line's.
+ * A box at the line's top or bottom is as tall as the tallest of the boxes
+ * at the top and the bottom that go by it (tallest, and its vertical-align
+ * in tallest_align, the first one's of those as tall).
  */
 struct inline_align_node {
 	const struct layout_box *box;
@@ -155,6 +158,8 @@ struct inline_align_node {
 	struct inline_reach reach;
 	layout_unit shift;
 	int held;
+	layout_unit tallest;
+	int tallest_align;
 	struct inline_reach mark;
 	int marked;
 	int edges;
@@ -283,6 +288,8 @@ static void inline_align_hold(struct inline_reach *into, int *held, const struct
 static void inline_align_marks(struct layout_tree *tree, const struct layout_box *block, const struct css_style *first, struct inline_align_node *list, size_t used, int *line_edges);
 static void inline_align_mark(struct inline_reach *into, int *held, const struct inline_reach *mark, int edges);
 static int inline_at_edge(const struct css_style *style);
+static size_t inline_align_gone_by(const struct inline_align_node *list, size_t index);
+static void inline_align_fit(struct inline_reach *reach, int *held, layout_unit tallest, int align);
 static void inline_place_atomics(const struct layout_line *line);
 static void inline_replaced_extent(const struct layout_box *box, layout_unit *above, layout_unit *below);
 static layout_unit inline_margin_height(const struct layout_box *box);
@@ -3407,10 +3414,10 @@ inline_reorder(
  * reach, which middle and the others measure it by, takes in its strut
  * and what it holds where it has put it (an inline box holding no text
  * still reaches as far as its strut).  A box aligned with the line's top
- * or bottom then makes the line tall enough for it and is put at that
- * edge.  first is the ::first-line's style on a block's first line that
- * has one, else NULL.  The
- * boxes are reported for the decorations of the line: in room (which has
+ * or bottom then makes the line (or the nearest box around it also so
+ * aligned) tall enough for it and is put at that edge.  first is the
+ * ::first-line's style on a block's first line that has one, else NULL.
+ * The boxes are reported for the decorations of the line: in room (which has
  * INLINE_ALIGN_ROOM of them) when they fit, else on the heap (freed by
  * the caller), and none when no box on the line leaves its parent's
  * baseline.  Fails only when memory runs out.
@@ -3440,9 +3447,9 @@ inline_align(
 	struct inline_reach block_strut;
 	struct inline_reach strut;
 	struct inline_reach line_mark;
-	layout_unit top_height;
-	layout_unit bottom_height;
+	layout_unit tallest;
 	layout_unit height;
+	layout_unit shift;
 	size_t owner_room[INLINE_ALIGN_ROOM];
 	size_t *owner;
 	size_t capacity;
@@ -3458,6 +3465,7 @@ inline_align(
 	int own;
 	int quirk;
 	int kind;
+	int tallest_align;
 	int line_marked;
 	int line_edges;
 
@@ -3650,24 +3658,34 @@ inline_align(
 	 * the way, without moving the boxes they pass (one holding nothing moves
 	 * as an empty one).
 	 */
-	top_height = 0;
-	bottom_height = 0;
+	tallest = 0;
+	tallest_align = CSS_VALIGN_BASELINE;
 	for (index = used; index > 0; index--) {
 		node = &list[index - 1U];
 		align = node->box->style->vertical_align;
 		up = node->parent != SIZE_MAX ? list[node->parent].box : box;
 		if (node->marked && inline_at_edge(node->box->style))
 			inline_align_mark(&node->reach, &node->held, &node->mark, node->edges);
+		if (inline_at_edge(node->box->style))
+			inline_align_fit(&node->reach, &node->held, node->tallest, node->tallest_align);
 		if (!node->held) {
 			if (node->marked && align != CSS_VALIGN_BASELINE && !inline_at_edge(node->box->style))
 				node->shift = inline_shift(tree, up, node->box->style, &node->reach);
 		} else if (align == CSS_VALIGN_TOP || align == CSS_VALIGN_BOTTOM) {
-			/* One at the line's top or bottom needs the line at least as tall as itself, and waits for the line's height. */
+			/*
+			 * One at the top or bottom needs the box it goes by (the line, or the nearest around it also at the top or
+			 * bottom) at least as tall as itself, and waits for that box's height; the boxes come last first, so of
+			 * those as tall the first one stays.
+			 */
 			height = node->reach.above + node->reach.below;
-			if (align == CSS_VALIGN_TOP && height > top_height)
-				top_height = height;
-			if (align == CSS_VALIGN_BOTTOM && height > bottom_height)
-				bottom_height = height;
+			at = inline_align_gone_by(list, index - 1U);
+			if (at == SIZE_MAX && height >= tallest) {
+				tallest = height;
+				tallest_align = align;
+			} else if (at != SIZE_MAX && height >= list[at].tallest) {
+				list[at].tallest = height;
+				list[at].tallest_align = align;
+			}
 		} else {
 			/* The others go by their parent's font and their own reach. */
 			if (align != CSS_VALIGN_BASELINE)
@@ -3686,6 +3704,7 @@ inline_align(
 	}
 	if (line_marked)
 		inline_align_mark(&line_reach, &held, &line_mark, line_edges);
+	inline_align_fit(&line_reach, &held, tallest, tallest_align);
 	if (!held) {
 		line_reach.above = 0;
 		line_reach.below = 0;
@@ -3693,22 +3712,24 @@ inline_align(
 	*above = line_reach.above;
 	*below = line_reach.below;
 
-	/* A piece at the top grows the line downwards, one at the bottom upwards. */
-	if (top_height > *above + *below)
-		*below = top_height - *above;
-	if (bottom_height > *above + *below)
-		*above = bottom_height - *below;
-
-	/* Outer boxes first: one at the top or the bottom goes to that edge, the others add their parents' shifts. */
+	/*
+	 * Outer boxes first: one at the top or the bottom goes to that edge of the box it goes by (the line, or the
+	 * nearest around it also at the top or bottom) as though it stood on that box's baseline, and then moves with the
+	 * boxes between them as well; the others add their parents' shifts.
+	 */
 	for (index = 0; index < used; index++) {
 		node = &list[index];
 		align = node->box->style->vertical_align;
-		if (node->held && align == CSS_VALIGN_TOP)
-			node->shift = node->reach.above - *above;
-		else if (node->held && align == CSS_VALIGN_BOTTOM)
-			node->shift = *below - node->reach.below;
-		else if (node->parent != SIZE_MAX)
-			node->shift += list[node->parent].shift;
+		shift = node->parent != SIZE_MAX ? list[node->parent].shift : 0;
+		if (!node->held || !inline_at_edge(node->box->style)) {
+			node->shift += shift;
+			continue;
+		}
+		at = inline_align_gone_by(list, index);
+		if (align == CSS_VALIGN_TOP)
+			node->shift = node->reach.above - (at != SIZE_MAX ? list[at].reach.above : *above) + shift;
+		else
+			node->shift = (at != SIZE_MAX ? list[at].reach.below : *below) - node->reach.below + shift;
 	}
 
 	/* Each piece stands on its box's baseline. */
@@ -3902,6 +3923,8 @@ inline_align_node(
 		nodes[index].reach.below = 0;
 		nodes[index].shift = 0;
 		nodes[index].held = 0;
+		nodes[index].tallest = 0;
+		nodes[index].tallest_align = CSS_VALIGN_BASELINE;
 		nodes[index].marked = 0;
 		nodes[index].edges = 0;
 	}
@@ -3992,6 +4015,43 @@ inline_at_edge(
 	const struct css_style *style)
 {
 	return style->vertical_align == CSS_VALIGN_TOP || style->vertical_align == CSS_VALIGN_BOTTOM;
+}
+
+/* The nearest box around a node that is also at the line's top or bottom (SIZE_MAX: none, the line). */
+static size_t
+inline_align_gone_by(
+	const struct inline_align_node *list,
+	size_t index)
+{
+	size_t at;
+
+	for (at = list[index].parent; at != SIZE_MAX && !inline_at_edge(list[at].box->style); at = list[at].parent)
+		continue;
+	return at;
+}
+
+/*
+ * Grows a reach (nothing when none is held yet) to be as tall as the tallest box at its top or bottom going by it:
+ * downwards for one at the top, upwards for one at the bottom.  The others are then no taller than the reach.
+ */
+static void
+inline_align_fit(
+	struct inline_reach *reach,
+	int *held,
+	layout_unit tallest,
+	int align)
+{
+	if (tallest <= 0)
+		return;
+	if (!*held) {
+		reach->above = 0;
+		reach->below = 0;
+	}
+	if (tallest > reach->above + reach->below && align == CSS_VALIGN_TOP)
+		reach->below = tallest - reach->above;
+	else if (tallest > reach->above + reach->below)
+		reach->above = tallest - reach->below;
+	*held = 1;
 }
 
 /*
@@ -4491,7 +4551,7 @@ inline_decorated(
 {
 	int side;
 
-	if (box->style->clip_url != NULL || box->style->clip_shape != NULL)
+	if (box->style->clip_url != NULL || box->style->clip_shape != NULL || box->style->mask_image != NULL || box->style->mask_gradient != NULL)
 		return 1;
 
 	if ((box->style->background_color >> 24) != 0 || layout_box_has_background(box))

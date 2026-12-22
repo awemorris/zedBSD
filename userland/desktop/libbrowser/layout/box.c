@@ -826,7 +826,7 @@ layout_paints_effect(
 	/* A filter (the root's is not applied), a clip-path, a clip: rect() of a positioned box. */
 	if (box->style->filter_count != 0 && box->parent != NULL)
 		return 1;
-	if (box->style->clip_url != NULL || box->style->clip_shape != NULL)
+	if (box->style->clip_url != NULL || box->style->clip_shape != NULL || box->style->mask_image != NULL || box->style->mask_gradient != NULL)
 		return 1;
 	return box->style->clip_rect && (box->style->position == CSS_POSITION_ABSOLUTE || box->style->position == CSS_POSITION_FIXED);
 }
@@ -864,7 +864,7 @@ layout_makes_context(
 			return 1;
 		return style->opacity < 1.0f || style->filter_count != 0 || style->backdrop_filter_count != 0 || style->clip_url != NULL ||
 		    style->clip_shape != NULL || style->isolation != 0 || style->mix_blend_mode != 0 || (style->will_change_contains & CSS_WILL_CHANGE_INLINE) != 0 ||
-		    style->position == CSS_POSITION_STICKY;
+		    style->position == CSS_POSITION_STICKY || style->mask_image != NULL || style->mask_gradient != NULL;
 	}
 
 	/* What its style makes (the style tells which values do, for the style engine to tell a change of them apart). */

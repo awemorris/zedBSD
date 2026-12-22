@@ -786,11 +786,12 @@ struct bind_host {
 	/*
 	 * The elements at a point of the viewport, from the top (struct dom_node *, as layout_hit_elements lists them, not
 	 * retargeted), and in *target the element a click there targets (NULL when none).  ENOENT when the point is outside the viewport or the page has no layout (nothing is there, not even the
-	 * root element); another error when the list cannot be made.
+	 * root element); another error when the list cannot be made.  Unless all is set, only the first element and the target
+	 * are wanted (the rest of the list may be left out).
 	 */
-	int (*elements_at)(void *context, double x, double y, struct wb_vector *elements, struct dom_node **target);
+	int (*elements_at)(void *context, double x, double y, int all, struct wb_vector *elements, struct dom_node **target);
 	/* The same for a frame's document, in that window's own layout. */
-	int (*child_elements_at)(void *context, struct bind_window *window, double x, double y, struct wb_vector *elements, struct dom_node **target);
+	int (*child_elements_at)(void *context, struct bind_window *window, double x, double y, int all, struct wb_vector *elements, struct dom_node **target);
 	/* The same for a frame's document: its laid out width and height, and a scroll its scripts ask for (kept inside the document, in its scroll_x and scroll_y). */
 	void (*child_document_size)(void *context, struct bind_window *window, double *width, double *height);
 	void (*child_scroll_to)(void *context, struct bind_window *window, double x, double y);

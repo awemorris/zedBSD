@@ -753,16 +753,18 @@ vm_call(
 	int callable;
 	int status;
 
-	/* Rejects a non-callable value in the caller's realm. */
+	/* Rejects a non-callable value with a TypeError in the caller's realm. */
 	*result = VM_VALUE_UNDEFINED;
 	callable = vm_value_is_callable(callee);
 	if (!callable) {
-		status = vm_throw(realm, VM_VALUE_UNDEFINED);
+		/* Error construction may collect an otherwise unowned managed caller realm. */
+		status = function_retain(realm, NULL, 0, NULL, 0, &roots);
 		if (status != 0)
 			return status;
 
-		/* Succeeded: the refusal follows its existing native throw contract. */
-		return 0;
+		/* The refusal is the same TypeError a bytecode call of the value throws. */
+		status = vm_throw_type_error(realm, "value is not a function");
+		goto cleanup;
 	}
 
 	/* Retains the direct callee, receiver, arguments and caller realm across reentrant execution. */
