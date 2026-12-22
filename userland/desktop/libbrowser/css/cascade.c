@@ -580,6 +580,7 @@ static int cascade_type_folds(const struct dom_element *element);
 static int cascade_names_exact(const struct dom_element *element);
 static int cascade_name_folded(const struct vm_string *local_name, const struct vm_string *name);
 static int cascade_attribute_folded(const struct dom_element *element, const struct css_simple *simple);
+static int cascade_attribute_any(const struct dom_element *element, const struct css_simple *simple);
 static int cascade_class_atoms(struct css_engine *engine, struct vm_string *classes, struct vm_string *const **atoms, size_t *count);
 static int cascade_class_grow(struct css_engine *engine);
 static struct cascade_classes *cascade_class_slot(struct css_engine *engine, struct vm_string *classes);
@@ -601,6 +602,12 @@ static void cascade_style_drop(struct css_engine *engine, const struct dom_eleme
 static int cascade_drop_tree(struct css_engine *engine, const struct dom_node *node, unsigned depth, int drop);
 static void cascade_style_retire(struct css_engine *engine, const struct dom_element *element, int drop);
 static int cascade_name_scope(struct css_engine *engine, struct dom_element *element, const struct vm_string *attribute, const struct vm_string *old_value, unsigned features, unsigned *scope);
+static unsigned cascade_name_finish(struct css_engine *engine, struct dom_element *element, unsigned bits, const struct cascade_name_subjects *below, const struct cascade_name_subjects *after, unsigned features);
+static int cascade_attribute_scope(struct css_engine *engine, struct dom_element *element, const struct vm_string *attribute, const struct vm_string *old_value, unsigned features, unsigned *scope);
+static int cascade_attribute_value_matches(const struct vm_string *value, const struct css_simple *simple, int insensitive, int html_type);
+static int cascade_attribute_reaches(const struct dom_element *element, const struct vm_string *attribute);
+static uint64_t cascade_attribute_pseudos(const struct vm_string *attribute);
+static int cascade_folded_atom(struct css_engine *engine, const struct vm_string *string, struct vm_string **atom);
 static void cascade_children_retire(struct css_engine *engine, struct dom_element *element);
 static void cascade_name_note(unsigned *bits, unsigned position, struct vm_string *subject, int deep, struct cascade_name_subjects *below, struct cascade_name_subjects *after);
 static void cascade_name_walks(struct css_engine *engine, struct dom_element *element, unsigned *bits, const struct cascade_name_subjects *below, const struct cascade_name_subjects *after);
@@ -2300,10 +2307,11 @@ cascade_compute(
 	wb_vector_release(&list);
 	wb_arena_release(&scratch);
 
-	/* currentcolor in the border colors becomes the color. */
+	/* currentcolor in the border colors becomes the color; a side of no style has no width, but inherit passes on the cascaded one. */
 	for (side = 0; side < 4; side++) {
 		if (style->border_color[side] == CSS_CURRENT_COLOR)
 			style->border_color[side] = style->color;
+		style->border_width_cascaded[side] = style->border_width[side];
 		if (style->border_style[side] == CSS_BORDER_NONE)
 			style->border_width[side] = 0;
 	}
@@ -2325,9 +2333,10 @@ cascade_compute(
 	if (style->background_color == CSS_CURRENT_COLOR)
 		style->background_color = style->color;
 
-	/* And in the outline's color; an outline of no style has no width. */
+	/* And in the outline's color; an outline of no style has no width, but inherit passes on the cascaded one. */
 	if (style->outline_color == CSS_CURRENT_COLOR)
 		style->outline_color = style->color;
+	style->outline_width_cascaded = style->outline_width;
 	if (style->outline_style == CSS_BORDER_NONE)
 		style->outline_width = 0;
 
@@ -2570,6 +2579,7 @@ css_initial_style(
 		style->padding[side].unit = CSS_UNIT_PX;
 		style->offset[side].unit = CSS_UNIT_AUTO;
 		style->border_width[side] = 3;
+		style->border_width_cascaded[side] = 3;
 		style->border_style[side] = CSS_BORDER_NONE;
 		style->border_color[side] = CSS_CURRENT_COLOR;
 	}
@@ -2664,6 +2674,7 @@ css_initial_style(
 	/* The decoration's initial values that are not zero: opaque, a medium outline of no style in currentcolor. */
 	style->opacity = 1;
 	style->outline_width = 3;
+	style->outline_width_cascaded = 3;
 	style->outline_style = CSS_BORDER_NONE;
 	style->outline_color = CSS_CURRENT_COLOR;
 	style->text_decoration_current_color = 1;
@@ -5724,6 +5735,10 @@ cascade_simple_matches(
 		if (cascade_type_folds(element))
 			return cascade_attribute_folded(element, simple);
 
+		/* With *| each attribute of the name is asked, whatever its namespace. */
+		if (simple->any_namespace)
+			return cascade_attribute_any(element, simple);
+
 		/* An XML document's attribute names match the selector's name as written. */
 		if (cascade_names_exact(element) && simple->exact != NULL)
 			attribute = dom_element_find_attribute(element, DOM_NS_NONE, simple->exact);
@@ -7010,8 +7025,12 @@ cascade_features(
  * selector only; behind a combinator, the elements below the element or
  * after it that the rule indexes look up by the key of such a selector are
  * marked for a new style instead of all of them (dom_changes_mark_style).
- * An attribute that styles nothing the
- * sheets do not name (aria-*, data-*, role, tabindex) restyles nothing.
+ * A change of another attribute restyles the element, and is told in the
+ * same way by the attribute selectors that name it and the pseudo-classes
+ * that read it, unless it reaches other elements than through them (lang,
+ * contenteditable and so on: cascade_attribute_reaches).  An attribute that
+ * styles nothing the sheets do not name (aria-*, data-*, role, tabindex)
+ * restyles nothing.
  * With CSS_RESTYLE_LAYOUT in the answer, whatever else it says, the
  * attribute is one an attr() reads: the text of generated content is made
  * from it.
@@ -7130,8 +7149,15 @@ cascade_change_scope(
 			return CSS_RESTYLE_NONE;
 	}
 
-	if (kind == DOM_CHANGE_ATTRIBUTE && attribute != NULL && cascade_name_scope(engine, element, attribute, old_value, features, &scope) == 0)
-		return scope;
+	if (kind == DOM_CHANGE_ATTRIBUTE && attribute != NULL) {
+		/* A class or an id by its words, any other attribute by the selectors that name it. */
+		if (vm_string_equal_ascii(attribute, "class") || vm_string_equal_ascii(attribute, "id")) {
+			if (cascade_name_scope(engine, element, attribute, old_value, features, &scope) == 0)
+				return scope;
+		} else if (cascade_attribute_scope(engine, element, attribute, old_value, features, &scope) == 0) {
+			return scope;
+		}
+	}
 
 	/* The element and what is below it, and the siblings after it when a selector joins them. */
 	scope = CSS_RESTYLE_SUBTREE;
@@ -7753,12 +7779,10 @@ cascade_has_subtree(
 			if (attribute != NULL)
 				cascade_has_reach(engine, cascade_has_find(engine, CSS_HAS_ID, attribute->value, 0, attribute->value->length), hit, &unresolved);
 
-			/* The attributes (of no namespace, as the selectors look for them). */
+			/* The attributes by their local names (in any namespace, as a selector with *| looks for them). */
 			if ((engine->has_kinds & (1U << CSS_HAS_ATTRIBUTE)) != 0U) {
 				for (index = 0; index < element->attribute_count; index++) {
 					attribute = &element->attributes[index];
-					if (attribute->ns != DOM_NS_NONE)
-						continue;
 					cascade_has_reach(engine, cascade_has_find(engine, CSS_HAS_ATTRIBUTE, attribute->name, 0, attribute->name->length), hit, &unresolved);
 				}
 			}
@@ -7779,24 +7803,31 @@ cascade_has_subtree(
 	}
 }
 
-/* Tells whether an element has an attribute of no namespace with a name, as the selectors look for one (an element whose names keep their case is also asked with the case folded). */
+/*
+ * Tells whether an element has the attribute an attribute selector names, of no namespace (of any with *|), as the
+ * selectors look for one (an element whose names keep their case, and one asked with *|, is also asked with the case folded).
+ */
 static int
 cascade_has_attribute_present(
 	const struct dom_element *element,
-	const struct vm_string *name)
+	const struct css_simple *simple)
 {
 	const struct dom_attribute *attribute;
+	const struct vm_string *name;
 	size_t index;
 
+	name = simple->name;
 	if (dom_element_find_attribute(element, DOM_NS_NONE, name) != NULL)
 		return 1;
-	if (!cascade_type_folds(element) && !cascade_names_exact(element))
+	if (!simple->any_namespace && !cascade_type_folds(element) && !cascade_names_exact(element))
 		return 0;
 
-	/* Looks at each attribute of no namespace with the name in any case. */
+	/* Looks at each attribute of no namespace (of any with *|) with the name in any case. */
 	for (index = 0; index < element->attribute_count; index++) {
 		attribute = &element->attributes[index];
-		if (attribute->ns == DOM_NS_NONE && (attribute->name == name || cascade_name_folded(attribute->name, name)))
+		if (attribute->ns != DOM_NS_NONE && !simple->any_namespace)
+			continue;
+		if (attribute->name == name || cascade_name_folded(attribute->name, name))
 			return 1;
 	}
 	return 0;
@@ -7838,7 +7869,7 @@ cascade_has_anchor_may_match(
 				return 0;
 			break;
 		case CSS_SIMPLE_ATTRIBUTE:
-			if (!cascade_has_attribute_present(element, simple->name))
+			if (!cascade_has_attribute_present(element, simple))
 				return 0;
 			break;
 		default:
@@ -8302,7 +8333,7 @@ cascade_name_folded(
 /*
  * Tells whether an attribute selector matches an element whose attribute
  * names keep their case (cascade_type_folds): an attribute of no namespace
- * whose name folded to ASCII lower case is the selector's has a value that
+ * (of any with *|) whose name folded to ASCII lower case is the selector's has a value that
  * matches (two names that differ only in case are both tried).
  */
 static int
@@ -8314,10 +8345,10 @@ cascade_attribute_folded(
 	size_t index;
 	int same;
 
-	/* Each attribute of no namespace with the name in any case. */
+	/* Each attribute of no namespace (of any with *|) with the name in any case. */
 	for (index = 0; index < element->attribute_count; index++) {
 		attribute = &element->attributes[index];
-		if (attribute->ns != DOM_NS_NONE)
+		if (attribute->ns != DOM_NS_NONE && !simple->any_namespace)
 			continue;
 		same = attribute->name == simple->name || cascade_name_folded(attribute->name, simple->name);
 		if (!same)
@@ -8325,6 +8356,47 @@ cascade_attribute_folded(
 
 		/* A foreign element's values keep their case unless the i flag says otherwise. */
 		if (cascade_attribute_matches(attribute->value, simple, simple->case_insensitive, 0))
+			return 1;
+	}
+
+	/* No attribute matches. */
+	return 0;
+}
+
+/*
+ * Tells whether an attribute selector with *| matches an element whose
+ * attribute names are compared as they are: an attribute of any namespace
+ * with the name has a value that matches.
+ */
+static int
+cascade_attribute_any(
+	const struct dom_element *element,
+	const struct css_simple *simple)
+{
+	const struct dom_attribute *attribute;
+	const struct vm_string *name;
+	size_t index;
+	int html_type;
+	int insensitive;
+
+	/* An XML document's attribute names match the selector's name as written. */
+	name = simple->name;
+	if (cascade_names_exact(element) && simple->exact != NULL)
+		name = simple->exact;
+
+	/* Each attribute with the name, whatever its namespace. */
+	for (index = 0; index < element->attribute_count; index++) {
+		attribute = &element->attributes[index];
+		if (attribute->name != name)
+			continue;
+
+		/* An HTML type of no namespace matches without case unless an explicit s flag overrides the host language. */
+		html_type = attribute->ns == DOM_NS_NONE && element->ns == DOM_NS_HTML &&
+		    element->node.document->content == DOM_CONTENT_HTML && vm_string_equal_ascii(simple->name, "type");
+		insensitive = simple->case_insensitive;
+		if (!simple->case_sensitive && html_type)
+			insensitive = 1;
+		if (cascade_attribute_matches(attribute->value, simple, insensitive, html_type))
 			return 1;
 	}
 
@@ -9917,7 +9989,7 @@ cascade_inherit(
 		style->text_shadow_set = parent->text_shadow_set;
 		break;
 	case CSS_PROP_OUTLINE_WIDTH:
-		style->outline_width = parent->outline_width;
+		style->outline_width = parent->outline_width_cascaded;
 		break;
 	case CSS_PROP_TEXT_STROKE_WIDTH:
 		style->text_stroke_width = parent->text_stroke_width;
@@ -10104,7 +10176,7 @@ cascade_inherit(
 	case CSS_PROP_BORDER_RIGHT_WIDTH:
 	case CSS_PROP_BORDER_BOTTOM_WIDTH:
 	case CSS_PROP_BORDER_LEFT_WIDTH:
-		style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] = parent->border_width[property - CSS_PROP_BORDER_TOP_WIDTH];
+		style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] = parent->border_width_cascaded[property - CSS_PROP_BORDER_TOP_WIDTH];
 		break;
 	case CSS_PROP_BORDER_TOP_STYLE:
 	case CSS_PROP_BORDER_RIGHT_STYLE:
@@ -13535,7 +13607,7 @@ cascade_name_may_match(
 				break;
 
 			/* Another attribute does not change: the element must have it. */
-			if (!cascade_has_attribute_present(element, simple->name))
+			if (!cascade_has_attribute_present(element, simple))
 				return 0;
 			break;
 		default:
@@ -13676,10 +13748,10 @@ cascade_name_scope(
 			deep = 0;
 
 		/* The attribute selectors on the attribute: those whose answer changed. */
-		for (at = 0; at < entry->sheet->positions.test_count; at++) {
+		for (at = 0; at < entry->sheet->positions.other_start; at++) {
 			/* One on the other attribute is not asked. */
 			test = &entry->sheet->positions.tests[at];
-			if (test->is_class != is_class)
+			if ((test->kind == CSS_NAME_TEST_CLASS) != is_class)
 				continue;
 
 			/* One at positions already counted adds nothing. */
@@ -13735,30 +13807,243 @@ cascade_name_scope(
 		}
 	}
 
+	/* The scope of the positions. */
+	*scope = cascade_name_finish(engine, element, bits, &below, &after, features);
+	return 0;
+}
+
+/*
+ * The scope of the positions a change of an element's attribute counts at (CSS_POSITION_*), after the elements below the element
+ * and after it that are looked up by the keys of the subjects reached there are marked for a new style.
+ */
+static unsigned
+cascade_name_finish(
+	struct css_engine *engine,
+	struct dom_element *element,
+	unsigned bits,
+	const struct cascade_name_subjects *below,
+	const struct cascade_name_subjects *after,
+	unsigned features)
+{
+	unsigned scope;
+
 	/* Below the element and after it, the elements looked up by a key of a subject reached there are marked for a new style. */
-	cascade_name_walks(engine, element, &bits, &below, &after);
+	cascade_name_walks(engine, element, &bits, below, after);
 
 	/* A wide position restyles what is below the element, and the siblings after it when a selector joins siblings. */
-	*scope = CSS_RESTYLE_NONE;
+	scope = CSS_RESTYLE_NONE;
 	if ((bits & CSS_POSITION_WIDE) != 0U) {
-		*scope = CSS_RESTYLE_SUBTREE;
+		scope = CSS_RESTYLE_SUBTREE;
 		if ((features & CASCADE_FEATURE_SIBLING) != 0U)
-			*scope |= CSS_RESTYLE_SIBLINGS;
+			scope |= CSS_RESTYLE_SIBLINGS;
 	}
 
 	/* The element's own position restyles it alone. */
 	if ((bits & CSS_POSITION_SELF) != 0U)
-		*scope |= CSS_RESTYLE_SELF;
+		scope |= CSS_RESTYLE_SELF;
 
 	/* A position above another element restyles what is below the element. */
 	if ((bits & CSS_POSITION_SUBTREE) != 0U)
-		*scope |= CSS_RESTYLE_SUBTREE;
+		scope |= CSS_RESTYLE_SUBTREE;
 
 	/* A position before another element restyles the siblings after it. */
 	if ((bits & CSS_POSITION_SIBLINGS) != 0U)
-		*scope |= CSS_RESTYLE_SIBLINGS;
+		scope |= CSS_RESTYLE_SIBLINGS;
+	return scope;
+}
 
-	/* Succeeded: the scope is told. */
+/*
+ * What a change of an element's attribute other than class and id restyles: 0 with the scope, or 1 when it cannot be told so.
+ * The element itself always (the style attribute, the presentational hints and attr() read it), and the positions of the
+ * attribute selectors on the attribute whose answer changed, and of the pseudo-classes that read it (cascade_attribute_pseudos); behind a
+ * combinator, the elements looked up by the key of the selector's subject (cascade_name_scope).  An attribute whose change
+ * reaches other elements than by their selectors (lang, contenteditable, the disabled of a fieldset, slot assignment, exported
+ * parts) is not told so.
+ */
+static int
+cascade_attribute_scope(
+	struct css_engine *engine,
+	struct dom_element *element,
+	const struct vm_string *attribute,
+	const struct vm_string *old_value,
+	unsigned features,
+	unsigned *scope)
+{
+	const struct dom_attribute *record;
+	const struct cascade_sheet *entry;
+	const struct css_name_test *test;
+	const struct css_index_bucket *bucket;
+	const struct vm_string *now_value;
+	struct cascade_name_subjects below;
+	struct cascade_name_subjects after;
+	struct vm_string *name;
+	uint64_t pseudos;
+	unsigned bits;
+	size_t sheet;
+	size_t at;
+	size_t index;
+	int deep;
+	int sense;
+	int html_type;
+	int changed;
+
+	/* What reaches other elements than by their selectors. */
+	if (cascade_attribute_reaches(element, attribute))
+		return 1;
+
+	/* The attribute's name as the selectors have it (folded); none: no attribute selector names it. */
+	if (cascade_folded_atom(engine, attribute, &name) != 0)
+		return 1;
+
+	/* class and id named in another case (on a foreign element): their selectors are not indexed with the other attributes. */
+	if (name != NULL && (name == engine->atom_class || name == engine->atom_id))
+		return 1;
+
+	/* Its value now (NULL: it was taken away), compared with the one before when that is known. */
+	now_value = NULL;
+	for (index = 0; index < element->attribute_count; index++) {
+		record = &element->attributes[index];
+		if (record->ns == DOM_NS_NONE && vm_string_equal(record->name, attribute)) {
+			now_value = record->value;
+			break;
+		}
+	}
+
+	/* The element itself, and the positions each sheet names the change at. */
+	pseudos = cascade_attribute_pseudos(attribute);
+	bits = CSS_POSITION_SELF;
+	below.count = 0;
+	below.deep_count = 0;
+	after.count = 0;
+	after.deep_count = 0;
+	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
+		/* A sheet without its tables of positions cannot tell. */
+		entry = wb_vector_at(&engine->sheets, sheet);
+		if (!entry->sheet->positions.valid)
+			return 1;
+
+		/* Whether its selectors reach the shadow trees (cascade_name_scope). */
+		deep = 1;
+		if (engine->shadow_scopes &&
+		    entry->sheet->origin == CSS_ORIGIN_AUTHOR &&
+		    entry->scope == NULL)
+			deep = 0;
+
+		/* The attribute selectors on the attribute whose answer changed (any, when the value before is not known). */
+		bucket = NULL;
+		if (name != NULL)
+			bucket = css_index_find(&entry->sheet->positions.attributes, name);
+		for (at = 0; bucket != NULL && at < bucket->count; at++) {
+			test = &entry->sheet->positions.tests[bucket->start + at];
+			changed = old_value == NULL;
+			for (sense = 0; !changed && sense < 4; sense++) {
+				html_type = sense >> 1;
+				if (cascade_attribute_value_matches(old_value, test->simple, sense & 1, html_type) !=
+				    cascade_attribute_value_matches(now_value, test->simple, sense & 1, html_type))
+					changed = 1;
+			}
+			if (changed)
+				cascade_name_note(&bits, test->position, test->subject, deep, &below, &after);
+		}
+
+		/* The pseudo-classes that read the attribute. */
+		for (at = entry->sheet->positions.state_start; pseudos != 0U && at < entry->sheet->positions.test_count; at++) {
+			test = &entry->sheet->positions.tests[at];
+			if ((pseudos & ((uint64_t)1 << test->simple->pseudo)) != 0U)
+				cascade_name_note(&bits, test->position, test->subject, deep, &below, &after);
+		}
+	}
+
+	/* Succeeded: the scope of the positions. */
+	*scope = cascade_name_finish(engine, element, bits, &below, &after, features);
+	return 0;
+}
+
+/* Whether a value (NULL or dom_attribute_absent: none) matches an attribute selector. */
+static int
+cascade_attribute_value_matches(
+	const struct vm_string *value,
+	const struct css_simple *simple,
+	int insensitive,
+	int html_type)
+{
+	if (value == NULL || value == dom_attribute_absent)
+		return 0;
+	return cascade_attribute_matches(value, simple, insensitive, html_type);
+}
+
+/*
+ * Tells whether a change of an element's attribute reaches other elements than through the selectors that name it, or the
+ * style the element passes on: the language (:lang of the elements below), contenteditable and a fieldset's disabled (their
+ * :read-write), the slot an element is given to and a slot's name, and the parts a host exports to its shadow tree.
+ */
+static int
+cascade_attribute_reaches(
+	const struct dom_element *element,
+	const struct vm_string *attribute)
+{
+	if (vm_string_equal_ascii(attribute, "lang") || vm_string_equal_ascii(attribute, "contenteditable") ||
+	    vm_string_equal_ascii(attribute, "slot") || vm_string_equal_ascii(attribute, "exportparts"))
+		return 1;
+	if (element->ns != DOM_NS_HTML)
+		return 0;
+	if (element->tag == DOM_TAG_FIELDSET && vm_string_equal_ascii(attribute, "disabled"))
+		return 1;
+	if (element->tag == DOM_TAG_SLOT && vm_string_equal_ascii(attribute, "name"))
+		return 1;
+	return 0;
+}
+
+/* The pseudo-classes (1 << CSS_PSEUDO_*) whose answer for an element reads one of its attributes (cascade_pseudo_class). */
+static uint64_t
+cascade_attribute_pseudos(
+	const struct vm_string *attribute)
+{
+	static const struct {
+		const char *name;
+		uint64_t pseudos;
+	} reads[] = {
+		{ "href", ((uint64_t)1 << CSS_PSEUDO_LINK) | ((uint64_t)1 << CSS_PSEUDO_VISITED) | ((uint64_t)1 << CSS_PSEUDO_ANY_LINK) },
+		{ "disabled", ((uint64_t)1 << CSS_PSEUDO_DISABLED) | ((uint64_t)1 << CSS_PSEUDO_ENABLED) |
+		    ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) },
+		{ "selected", (uint64_t)1 << CSS_PSEUDO_CHECKED },
+		{ "checked", (uint64_t)1 << CSS_PSEUDO_CHECKED },
+		{ "type", ((uint64_t)1 << CSS_PSEUDO_CHECKED) | ((uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN) |
+		    ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) },
+		{ "placeholder", (uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN },
+		{ "value", (uint64_t)1 << CSS_PSEUDO_PLACEHOLDER_SHOWN },
+		{ "required", ((uint64_t)1 << CSS_PSEUDO_REQUIRED) | ((uint64_t)1 << CSS_PSEUDO_OPTIONAL) },
+		{ "readonly", ((uint64_t)1 << CSS_PSEUDO_READ_WRITE) | ((uint64_t)1 << CSS_PSEUDO_READ_ONLY) }
+	};
+	size_t at;
+
+	for (at = 0; at < sizeof(reads) / sizeof(reads[0]); at++) {
+		if (vm_string_equal_ascii(attribute, reads[at].name))
+			return reads[at].pseudos;
+	}
+	return 0U;
+}
+
+/* The atom of a name folded to lower case (NULL: none exists); 1 when it is too long to look up. */
+static int
+cascade_folded_atom(
+	struct css_engine *engine,
+	const struct vm_string *string,
+	struct vm_string **atom)
+{
+	uint16_t units[128];
+	size_t index;
+	uint16_t unit;
+
+	if (string->length > sizeof(units) / sizeof(units[0]))
+		return 1;
+	for (index = 0; index < string->length; index++) {
+		unit = vm_string_at(string, index);
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit + 0x20U);
+		units[index] = unit;
+	}
+	*atom = vm_atom_find_units(engine->heap, units, string->length);
 	return 0;
 }
 

@@ -160,7 +160,7 @@ static int date_text(struct vm_realm *realm, const char *text, vm_value *result)
 static int date_format(struct vm_realm *realm, vm_value this_value, int form, vm_value *result);
 static void date_write(double time, int form, char *out, size_t size);
 static void date_zone(double time, char *out, size_t size);
-static double date_now(void);
+static double date_now(struct vm_realm *realm);
 static double date_days_from_civil(double year, double month, double day);
 static void date_civil_from_days(double days, double *year, double *month, double *day);
 static double date_make_time(double hours, double minutes, double seconds, double ms);
@@ -360,7 +360,7 @@ date_call(
 	(void)this_value;
 	(void)args;
 	(void)count;
-	date_write(date_now(), DATE_FORM_STRING, text, sizeof(text));
+	date_write(date_now(realm), DATE_FORM_STRING, text, sizeof(text));
 	error = date_text(realm, text, result);
 	if (error != 0)
 		return error;
@@ -395,7 +395,7 @@ date_construct(
 	/* The time value from the arguments. */
 	if (count == 0) {
 		/* No argument is the current time. */
-		time = date_now();
+		time = date_now(realm);
 	} else if (count == 1) {
 		/* One argument is a Date, a date string or a time value. */
 		error = date_from_value(realm, args[0], &time);
@@ -434,11 +434,10 @@ date_now_method(
 	vm_value *result)
 {
 	/* The clock, in whole milliseconds. */
-	(void)realm;
 	(void)this_value;
 	(void)args;
 	(void)count;
-	*result = vm_value_number(date_now());
+	*result = vm_value_number(date_now(realm));
 	return 0;
 }
 
@@ -1474,12 +1473,17 @@ date_zone(
 	snprintf(out, size, "%s", name);
 }
 
-/* Reads the current time value (whole milliseconds). */
+/* Reads the current time value of the realm (whole milliseconds): its host's clock, else the real-time clock. */
 static double
-date_now(void)
+date_now(
+	struct vm_realm *realm)
 {
 	int64_t now;
 	int64_t milliseconds;
+
+	/* The host's clock when it keeps one. */
+	if (realm->host_clock != NULL)
+		return floor(realm->host_clock(realm));
 
 	/* The real-time clock. */
 	now = wb_os_wall_ns();

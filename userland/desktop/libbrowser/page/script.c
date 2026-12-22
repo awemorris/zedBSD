@@ -82,6 +82,10 @@ struct page_script {
 
 	/* A policy's nonce or 'strict-dynamic' let a classic script in: what it imports is let in too. */
 	int csp_trusted;
+
+	/* The CORS mode its crossorigin attribute asked for (a PAGE_CORS_*), and the origin its request was made from; the response is judged against them. */
+	int cors;
+	char *cors_origin;
 };
 
 /*
@@ -218,7 +222,7 @@ static int script_range_equal_folded(const struct vm_string *string, size_t star
 static int script_kind(const struct dom_element *script);
 static int script_request(void *context, const struct bind_request *request, bind_request_done done, void *done_context, void **handle);
 static void script_request_cancel(void *context, void *handle);
-static int script_fetch_file(struct page *page, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime);
+static int script_fetch_file(struct page *page, const struct dom_element *element, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime);
 static int script_location_url(const char *location, struct wb_buffer *out);
 static int script_csp_allowed(struct bind_window *window, struct dom_element *script, const char *location, int *allowed, int *trusted);
 static int script_scan_starts(const unsigned char *bytes, size_t length, size_t at, const char *lower);
@@ -260,6 +264,9 @@ static int script_preflight_lines(struct page *page, const struct script_access 
 static int script_cors_method_listed(const char *method, const char *list, size_t list_length);
 static int script_preflight_check(struct page *page, const struct script_access *access, const struct script_hop *hop, const char *names, const struct net_response *response);
 static int script_preflight_now(struct page *page, const struct script_access *access, const struct script_hop *hop, const char *names);
+static void script_preflight_send(struct page *page, const struct script_access *access, const char *lines, struct net_send *send);
+static int script_cors_send(struct page *page, struct bind_window *window, int cors, const char *location, struct wb_buffer *origin, struct wb_buffer *header, struct net_send *send);
+static int script_cors_check(struct page *page, int cors, const char *origin, const char *url, const char *headers, size_t length);
 static void script_preflight_arrived(void *context, struct net_request *request);
 static int script_hop_init(struct script_hop *hop, const char *location, const struct bind_request *request);
 static void script_hop_release(struct script_hop *hop);
@@ -406,6 +413,7 @@ page_scan_scripts(
 	int has_nomodule;
 	int has_async;
 	int has_defer;
+	int has_cors;
 	int has_disabled;
 	int deferred;
 	int runs;
@@ -557,10 +565,13 @@ page_scan_scripts(
 				start = tag_at + 7U;
 				wb_buffer_clear(&type);
 				wb_buffer_clear(&src_unused);
-				error = script_scan_tag(bytes, length, &start, "defer", &src_unused, &has_defer, "type", &type, &has_type);
+				error = script_scan_tag(bytes, length, &start, "defer", &src_unused, &has_defer, "crossorigin", &type, &has_cors);
 				if (error != 0)
 					break;
 				deferred = has_defer;
+
+				/* One that asks for a CORS request is fetched as that request when the parser reaches it, not ahead as a plain one. */
+				runs = !has_cors;
 			}
 		}
 
@@ -1804,6 +1815,147 @@ script_preflight_check(
 }
 
 /*
+ * Fills what a classic script's request needs to be a CORS request (its crossorigin attribute asked for it): the mode, the Origin line
+ * (kept in header, which send then points into) and the credentials (an anonymous one sends cookies only to its own origin).
+ * origin receives the origin the request is made from.  Returns 0 or an errno value.
+ */
+static int
+script_cors_send(
+	struct page *page,
+	struct bind_window *window,
+	int cors,
+	const char *location,
+	struct wb_buffer *origin,
+	struct wb_buffer *header,
+	struct net_send *send)
+{
+	int given;
+	int error;
+
+	/* The origin the request is made from: the window's own when it names one, else the document's. */
+	given = 0;
+	error = bind_window_request_origin(window != NULL ? window : page->window, origin, &given);
+	if (error == 0 && !given)
+		error = page_origin_text(page, origin);
+	if (error == 0)
+		error = wb_buffer_printf(header, "Origin: %s\r\n", wb_buffer_string(origin));
+	if (error != 0)
+		return error;
+
+	/* A request of this mode always says who asks, even in its own origin. */
+	send->headers = wb_buffer_string(header);
+	send->mode = NET_MODE_CORS;
+	if (cors == PAGE_CORS_ANONYMOUS)
+		send->credentials = page_origin_owns(wb_buffer_string(origin), location) ? NET_CREDENTIALS_SAME_ORIGIN : NET_CREDENTIALS_OMIT;
+	return 0;
+}
+
+/* Judges the response of a CORS classic script: 0 when its origin owns the URL or the response lets the origin read it, else EACCES with the reason on the console. */
+static int
+script_cors_check(
+	struct page *page,
+	int cors,
+	const char *origin,
+	const char *url,
+	const char *headers,
+	size_t length)
+{
+	struct wb_buffer line;
+	int error;
+
+	if (origin == NULL)
+		return EACCES;
+	if (page_origin_owns(origin, url) || page_cors_allows_origin(origin, headers, length, cors == PAGE_CORS_CREDENTIALS))
+		return 0;
+	wb_buffer_init(&line);
+	error = wb_buffer_printf(&line, "Access to script at '%s' from origin '%s' has been blocked by CORS policy: No 'Access-Control-Allow-Origin' header is present on the requested resource.", url, origin);
+	if (error == 0)
+		bind_console(page->window, BIND_CONSOLE_ERROR, wb_buffer_string(&line));
+	wb_buffer_release(&line);
+	return EACCES;
+}
+
+/*
+ * Fetches the bytes of a CORS classic script a web URL names and waits for them, judging the response as script_cors_check does.
+ * The URL they came from goes to final_url and their Content-Type to mime.
+ */
+int
+page_script_fetch_cors_now(
+	struct page *page,
+	struct bind_window *window,
+	const struct dom_element *element,
+	int cors,
+	const char *location,
+	struct wb_buffer *bytes,
+	struct wb_buffer *final_url,
+	struct wb_buffer *mime,
+	int *status)
+{
+	struct net_response response;
+	struct net_send send;
+	struct wb_buffer referrer;
+	struct wb_buffer origin;
+	struct wb_buffer header;
+	int policy;
+	int error;
+
+	/* The document of the window the script belongs to is the request's referrer. */
+	wb_buffer_init(&referrer);
+	wb_buffer_init(&origin);
+	wb_buffer_init(&header);
+	net_response_init(&response);
+	memset(&send, 0, sizeof(send));
+	error = page_referrer_send(page, window, &referrer, &send);
+	policy = bind_element_referrer_policy(element);
+	if (policy != 0)
+		send.referrer_policy = policy;
+	if (error == 0)
+		error = script_cors_send(page, window, cors, location, &origin, &header, &send);
+	if (error == 0)
+		error = page_send_response_now(page, location, NET_FETCH_SCRIPT, &send, &response);
+
+	/* Only an ok response is judged. */
+	*status = error == 0 ? response.status : 0;
+	if (error == 0 && response.status >= 200 && response.status <= 299)
+		error = script_cors_check(page, cors, wb_buffer_string(&origin), response.url.length != 0 ? wb_buffer_string(&response.url) : location, (const char *)response.headers.data, response.headers.length);
+	if (error == 0)
+		error = wb_buffer_append(bytes, response.body.data, response.body.length);
+	if (error == 0) {
+		wb_buffer_clear(final_url);
+		error = wb_buffer_append(final_url, response.url.data, response.url.length);
+	}
+	if (error == 0) {
+		wb_buffer_clear(mime);
+		error = wb_buffer_append(mime, response.content_type.data, response.content_type.length);
+	}
+	net_response_release(&response);
+	wb_buffer_release(&referrer);
+	wb_buffer_release(&origin);
+	wb_buffer_release(&header);
+	return error;
+}
+
+/*
+ * Fills what the preflight of a hop of a script's request sends, with its header lines: no credentials, no redirect
+ * followed, and started by the request's origin as the hop is (what its Sec-Fetch-Site is judged against).
+ */
+static void
+script_preflight_send(
+	struct page *page,
+	const struct script_access *access,
+	const char *lines,
+	struct net_send *send)
+{
+	memset(send, 0, sizeof(*send));
+	send->method = "OPTIONS";
+	send->headers = lines;
+	send->credentials = NET_CREDENTIALS_OMIT;
+	send->redirect = NET_REDIRECT_MANUAL;
+	send->mode = NET_MODE_CORS;
+	script_access_cookie_send(page, access, send);
+}
+
+/*
  * Sends the preflight of a hop of a script's request (its unsafe header names joined by commas) and waits for it.
  * Returns 0 when the response allows the hop, EACCES when it does not, or why the preflight failed.
  */
@@ -1821,11 +1973,7 @@ script_preflight_now(
 
 	wb_buffer_init(&lines);
 	error = script_preflight_lines(page, access, hop, names, &lines);
-	memset(&send, 0, sizeof(send));
-	send.method = "OPTIONS";
-	send.headers = wb_buffer_string(&lines);
-	send.credentials = NET_CREDENTIALS_OMIT;
-	send.redirect = NET_REDIRECT_MANUAL;
+	script_preflight_send(page, access, wb_buffer_string(&lines), &send);
 	net_response_init(&response);
 	if (error == 0) {
 		error = page_send_response_now(page, hop->location, NET_FETCH_SCRIPT_API, &send, &response);
@@ -2577,11 +2725,7 @@ script_fetch_go(
 	if (error == 0 && preflight && !preflighted) {
 		entry->names = strdup(wb_buffer_string(&names));
 		error = entry->names == NULL ? ENOMEM : script_preflight_lines(entry->page, &entry->access, &entry->hop, entry->names, &asked);
-		memset(&send, 0, sizeof(send));
-		send.method = "OPTIONS";
-		send.headers = wb_buffer_string(&asked);
-		send.credentials = NET_CREDENTIALS_OMIT;
-		send.redirect = NET_REDIRECT_MANUAL;
+		script_preflight_send(entry->page, &entry->access, wb_buffer_string(&asked), &send);
 		if (error == 0)
 			error = net_loader_client_send(page_client(entry->page), entry->hop.location, NET_FETCH_SCRIPT_API, &send,
 			    script_preflight_arrived, entry, &entry->request);
@@ -3259,6 +3403,8 @@ script_prepare_external(
 	struct wb_buffer bytes;
 	struct wb_buffer final;
 	struct wb_buffer content_type;
+	struct wb_buffer origin;
+	struct wb_buffer header;
 	struct page_script *last;
 	struct net_send send;
 	struct net_url base;
@@ -3271,6 +3417,7 @@ script_prepare_external(
 	int allowed;
 	int trusted;
 	int status;
+	int cors;
 	int error;
 
 	/* A stable entry owns the source and roots its element while pending. */
@@ -3363,7 +3510,8 @@ script_prepare_external(
 	/* Web URLs use the page's asynchronous loader; local bytes are ready for the next checkpoint. */
 	remote = net_loader_takes(entry->location);
 	ahead = NULL;
-	if (parser_async && !blank && window == page->window)
+	cors = page_cors_mode(script);
+	if (parser_async && !blank && window == page->window && cors == PAGE_CORS_NONE)
 		ahead = page_prefetched_find(page, entry->location);
 	if (blank) {
 		entry->failed = 1;
@@ -3393,12 +3541,30 @@ script_prepare_external(
 		policy = bind_element_referrer_policy(script);
 		if (policy != 0)
 			send.referrer_policy = policy;
+
+		/* A crossorigin script's request says who asks, and its response is judged when it arrives. */
+		wb_buffer_init(&origin);
+		wb_buffer_init(&header);
+		if (error == 0 && cors != PAGE_CORS_NONE) {
+			error = script_cors_send(page, window, cors, entry->location, &origin, &header, &send);
+			if (error == 0) {
+				entry->cors = cors;
+				entry->cors_origin = strdup(wb_buffer_string(&origin));
+				if (entry->cors_origin == NULL)
+					error = ENOMEM;
+			}
+		}
 		if (error == 0)
 			error = net_loader_client_send(page_client(page), entry->location, NET_FETCH_SCRIPT, &send, script_arrived, entry, &entry->request);
+		wb_buffer_release(&origin);
+		wb_buffer_release(&header);
 	} else {
 		wb_buffer_init(&final);
 		wb_buffer_init(&content_type);
-		error = page_fetch_now(page, entry->location, NET_FETCH_SCRIPT, &bytes, &final, &content_type, &status);
+		if (cors != PAGE_CORS_NONE && remote)
+			error = page_script_fetch_cors_now(page, window, script, cors, entry->location, &bytes, &final, &content_type, &status);
+		else
+			error = page_fetch_now(page, entry->location, NET_FETCH_SCRIPT, &bytes, &final, &content_type, &status);
 		if (error == 0 && (status < 200 || status > 299))
 			error = EINVAL;
 		if (error == 0)
@@ -3760,6 +3926,10 @@ script_arrived(
 	response = net_request_response(request);
 	if (error == 0 && (response->status < 200 || response->status > 299))
 		error = EINVAL;
+
+	/* A crossorigin script is read only when its response lets its origin read it. */
+	if (error == 0 && entry->cors != PAGE_CORS_NONE)
+		error = script_cors_check(entry->page, entry->cors, entry->cors_origin, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location, (const char *)response->headers.data, response->headers.length);
 	if (error == 0) {
 		location = strdup(wb_buffer_string(&response->url));
 		if (location == NULL) {
@@ -3857,6 +4027,7 @@ script_release(
 		vm_heap_remove_root(entry->page->heap, (struct vm_cell **)&entry->document);
 	wb_units_release(&entry->source);
 	free(entry->location);
+	free(entry->cors_origin);
 	free(entry);
 }
 
@@ -4196,6 +4367,9 @@ page_fire_load_events(
 	if (error != 0)
 		return error;
 
+	/* The page's icon is fetched once its load is over (one that cannot start only leaves the page without it). */
+	(void)page_icon_start(page);
+
 	/* Succeeded: load and pageshow have run. */
 	return 0;
 }
@@ -4307,6 +4481,9 @@ page_settle(
 	double budget)
 {
 	int error;
+
+	/* Date follows the page's clock from now on, which leaps to the timers. */
+	bind_window_follow_page_clock(page->window);
 
 	/* The rounds, with the early end of a round off. */
 	page->settling++;
@@ -4955,7 +5132,7 @@ script_run_file(
 		}
 	}
 	if (error == 0 && !blocked)
-		error = script_fetch_file(page, wb_buffer_string(&href), &bytes, &location, &mime);
+		error = script_fetch_file(page, element, wb_buffer_string(&href), &bytes, &location, &mime);
 
 	/*
 	 * The script is named by the URL its response came from, after the redirects (an empty name when that is
@@ -5058,6 +5235,7 @@ script_location_url(
 static int
 script_fetch_file(
 	struct page *page,
+	const struct dom_element *element,
 	const char *href,
 	struct wb_buffer *bytes,
 	struct wb_buffer *final_url,
@@ -5066,12 +5244,23 @@ script_fetch_file(
 	const struct page_prefetched *entry;
 	struct wb_buffer location;
 	int status;
+	int cors;
 	int error;
 
 	/* The script's location, resolved as the view resolved it when it fetched the scripts ahead. */
 	entry = NULL;
 	wb_buffer_init(&location);
 	error = page_resolve_href(page, href, &location);
+
+	/* A crossorigin script was not fetched ahead: it is fetched now as the CORS request it is. */
+	cors = page_cors_mode(element);
+	if (error == 0 && cors != PAGE_CORS_NONE && net_loader_takes(wb_buffer_string(&location))) {
+		error = page_script_fetch_cors_now(page, page->window, element, cors, wb_buffer_string(&location), bytes, final_url, mime, &status);
+		wb_buffer_release(&location);
+		if (error == 0 && (status < 200 || status > 299))
+			error = EINVAL;
+		return error;
+	}
 	if (error == 0)
 		entry = page_prefetched_find(page, wb_buffer_string(&location));
 	wb_buffer_release(&location);

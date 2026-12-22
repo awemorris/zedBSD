@@ -222,7 +222,10 @@ struct front_note {
  * the end, and broadcast when the creation ended; answered is broadcast
  * for an answer and for heard.  Also under lock: draw, what the program
  * placed last (the scroll and the shift past an end, with their numbers),
- * which the drawing thread draws before the script thread runs it.
+ * which the drawing thread draws before the script thread runs it, and
+ * taken_serial, the number of the latest committed frame the drawing
+ * thread took to draw (0 for none): a frame replaced before it was taken
+ * is never drawn.
  *
  * The script thread's alone: dirty (the view asked for a redraw since the
  * last committed frame), serial (the number of the last state), the
@@ -296,6 +299,7 @@ struct view_front {
 	uint64_t place_done;
 	double place_last_y;
 	struct view_draw draw;
+	uint64_t taken_serial;
 	uint64_t commit_serial;
 	struct view_style *style;
 	struct view_presenter *presenter;
@@ -1521,8 +1525,10 @@ view_front_commit_draw(
 	wb_mutex_lock(&front->lock);
 
 	commit = front->latest;
-	if (commit != NULL)
+	if (commit != NULL) {
 		portable_atomic_fetch_add(&commit->refs, 1U, PORTABLE_RELAXED);
+		front->taken_serial = commit->serial;
+	}
 	*draw = front->draw;
 
 	wb_mutex_unlock(&front->lock);
@@ -2552,17 +2558,20 @@ front_commit(
 	commit->input_us = front->input_oldest_us;
 	commit->nav = portable_atomic_load(&stats->nav_count, PORTABLE_ACQUIRE);
 
-	/* The frame before, when nobody drew it, is replaced by this one: the input it showed first is shown by this frame, and waited since then. */
-	old = front->latest;
-	if (old != NULL && old->input_us != 0 && old->serial != portable_atomic_load(&front->drawn_serial, PORTABLE_ACQUIRE)) {
-		if (commit->input_us == 0 || old->input_us < commit->input_us)
-			commit->input_us = old->input_us;
-	}
-
 	/* The latest; the old one goes when nobody draws from it. */
 	wb_mutex_lock(&front->lock);
 
+	/*
+	 * The frame before, when the drawing thread never took it, is now never
+	 * drawn: the input it showed first is shown by this frame, and waited
+	 * since then.  One taken (drawn, or being drawn) counts its own input
+	 * at its present.
+	 */
 	old = front->latest;
+	if (old != NULL && old->input_us != 0 && old->serial != front->taken_serial) {
+		if (commit->input_us == 0 || old->input_us < commit->input_us)
+			commit->input_us = old->input_us;
+	}
 	front->latest = commit;
 
 	wb_mutex_unlock(&front->lock);

@@ -2488,6 +2488,10 @@ software_image(
 	float plain_to;
 	uint32_t texel;
 	uint32_t fade;
+	int texel_x;
+	int texel_y;
+	int texel_width;
+	int texel_height;
 	int first_x;
 	int last_x;
 	int first_y;
@@ -2503,13 +2507,25 @@ software_image(
 		return;
 	fade = item->color >> 24;
 
+	/* The texels stretched over the item: the whole image, or the rectangle of it the item names. */
+	texel_x = 0;
+	texel_y = 0;
+	texel_width = image->width;
+	texel_height = image->height;
+	if (paint_item_texels(item)) {
+		texel_x = item->texel_x;
+		texel_y = item->texel_y;
+		texel_width = item->texel_width;
+		texel_height = item->texel_height;
+	}
+
 	/* The image's place and its texels to a pixel. */
 	origin_x = floorf(layout_to_px(item->x) + 0.5f);
 	origin_y = floorf(layout_to_px(item->y - scroll_y) + 0.5f);
 	right = floorf(layout_to_px(item->x + item->width) + 0.5f);
 	bottom = floorf(layout_to_px(item->y - scroll_y + item->height) + 0.5f);
-	scale_x = right > origin_x ? (float)image->width / (right - origin_x) : 0.0f;
-	scale_y = bottom > origin_y ? (float)image->height / (bottom - origin_y) : 0.0f;
+	scale_x = right > origin_x ? (float)texel_width / (right - origin_x) : 0.0f;
+	scale_y = bottom > origin_y ? (float)texel_height / (bottom - origin_y) : 0.0f;
 
 	/* The rectangle in pixels, scrolled, and cut to the clip. */
 	left = origin_x;
@@ -2546,15 +2562,17 @@ software_image(
 		v = (int)floorf(((float)y + 0.5f - origin_y) * scale_y);
 		if (v < 0)
 			v = 0;
-		if (v > image->height - 1)
-			v = image->height - 1;
+		if (v > texel_height - 1)
+			v = texel_height - 1;
+		v += texel_y;
 		for (x = first_x; x < last_x; x++) {
 			coverage_x = software_overlap(left, right, x);
 			u = (int)floorf(((float)x + 0.5f - origin_x) * scale_x);
 			if (u < 0)
 				u = 0;
-			if (u > image->width - 1)
-				u = image->width - 1;
+			if (u > texel_width - 1)
+				u = texel_width - 1;
+			u += texel_x;
 			texel = image->pixels[(size_t)v * (size_t)image->width + (size_t)u];
 			if (item->tint)
 				texel = (item->color & 0x00ffffffU) | (texel & 0xff000000U);

@@ -2997,7 +2997,9 @@ frame_load_inline(
 			if (error == 0 && !allowed)
 				error = EACCES;
 		}
-		if (error == 0)
+		if (error == 0 && page_cors_mode(script) != PAGE_CORS_NONE && net_loader_takes(wb_buffer_string(&location)))
+			error = page_script_fetch_cors_now(page, window, script, page_cors_mode(script), wb_buffer_string(&location), &bytes, &final, &content_type, &status);
+		else if (error == 0)
 			error = page_window_fetch_now(page, window, wb_buffer_string(&location), NET_FETCH_SCRIPT, &bytes, &final, &content_type, &status);
 		if (error == 0 && (status < 200 || status > 299))
 			error = EINVAL;

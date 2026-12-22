@@ -1302,12 +1302,19 @@ images_arrived(
 	 * would wait for the layout after the next one.  A body that cannot be kept is decoded now.
 	 */
 	if (error == 0 && response->body.length != 0) {
+		/* A picture its response does not let the requester read fails now, as its fetch did, and is not decoded. */
+		images_origin_record(image, response->url.length != 0 ? wb_buffer_string(&response->url) : image->location, (const char *)response->headers.data, response->headers.length);
+		images_cors_check(image->page, image);
+		if (image->failed) {
+			image->page->images_generation++;
+			dom_note_change(&image->page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+			return;
+		}
 		image->arrived = malloc(response->body.length);
 		if (image->arrived != NULL) {
 			memcpy(image->arrived, response->body.data, response->body.length);
 			image->arrived_length = response->body.length;
 			image->page->images_arrived++;
-			images_origin_record(image, response->url.length != 0 ? wb_buffer_string(&response->url) : image->location, (const char *)response->headers.data, response->headers.length);
 			return;
 		}
 	}
@@ -1352,7 +1359,7 @@ images_decode_arrived(
 		return;
 	page->images_arrived = 0;
 
-	/* Each one that came, its bytes let go once decoded. */
+	/* Each one that came (its response let the requester read it), its bytes let go once decoded. */
 	for (index = 0; index < page->images.count; index++) {
 		image = *(struct page_image **)wb_vector_at(&page->images, index);
 		if (image->arrived == NULL)
@@ -1363,8 +1370,6 @@ images_decode_arrived(
 		image->arrived_length = 0;
 		if (error != 0)
 			image->failed = 1;
-		else
-			images_cors_check(page, image);
 	}
 
 	/* The page is laid out again with them. */

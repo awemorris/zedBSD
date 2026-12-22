@@ -529,6 +529,8 @@ struct css_simple {
 	struct vm_string *exact;
 	struct vm_string *value;
 	int match;
+	/* An attribute selector's *|: the attribute may be in any namespace (otherwise only in none). */
+	int any_namespace;
 	int case_insensitive;
 	int case_sensitive;
 	int pseudo;
@@ -1001,21 +1003,35 @@ struct css_name_use {
 /* How many uses of one name at a position other than the element's own are tested one by one before they all count. */
 #define CSS_NAME_USES_MAX 16U
 
-/* One attribute selector on class or id (the simple selector), the key of its selector's subject (as css_name_use has it), where it stands, and which of the two attributes it is on. */
+/* What a css_name_test is on: the class, the id, another attribute (by its name), or a pseudo-class that reads the element's attributes or states. */
+#define CSS_NAME_TEST_CLASS	0
+#define CSS_NAME_TEST_ID	1
+#define CSS_NAME_TEST_OTHER	2
+#define CSS_NAME_TEST_STATE	3
+
+/* One attribute selector or pseudo-class (the simple selector), the key of its selector's subject (as css_name_use has it), where it stands, and what it is on (CSS_NAME_TEST_*). */
 struct css_name_test {
 	const struct css_simple *simple;
 	struct vm_string *subject;
 	unsigned position;
-	int is_class;
+	int kind;
 };
 
-/* The positions of the classes and ids a sheet's selectors name: each table's bucket for a name holds the run of its uses (start and count). */
+/*
+ * The positions of the classes and ids a sheet's selectors name: each table's bucket for a name holds the run of its uses (start
+ * and count).  The tests are in the order of their kinds: the ones on class and id come first (up to other_start), then the
+ * attribute selectors on other attributes, which the table of attributes finds by their names (folded to lower case) as runs,
+ * then the pseudo-classes (from state_start).
+ */
 struct css_name_positions {
 	struct css_index_table classes;
 	struct css_index_table ids;
-	/* The attribute selectors on class and id, with their positions: a change counts at a position when one of them matches the value before and not after, or after and not before. */
+	struct css_index_table attributes;
+	/* The attribute selectors and pseudo-classes, with their positions: a change counts at a position when one of them matches the value before and not after, or after and not before. */
 	struct css_name_test *tests;
 	size_t test_count;
+	size_t other_start;
+	size_t state_start;
 	struct css_name_use *uses;
 	int valid;
 };

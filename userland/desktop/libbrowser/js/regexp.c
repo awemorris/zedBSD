@@ -301,6 +301,8 @@ enum regexp_op {
  * units below 256 that can start a match (a bit each), and first_wide says
  * whether one of 256 or more can.  required_unit is a code unit every match
  * contains (-1 when there is none), looked for before any attempt.
+ * anchored says every match starts at the input's start (the program
+ * starts with a ^ without m), so only one position is tried.
  */
 struct js_regexp_program {
 	unsigned flags;
@@ -328,6 +330,7 @@ struct js_regexp_program {
 	int first_wide;
 	uint8_t first_set[32];
 	int32_t required_unit;
+	int anchored;
 };
 
 /*
@@ -644,7 +647,9 @@ js_regexp_parse_flags(
 
 /*
  * Compiles a pattern with its flags into a program; EINVAL with a message
- * for a syntax error, ENOMEM when memory ran out.
+ * for a syntax error, ENOMEM when memory ran out.  With no place for the
+ * program (NULL) the pattern is only parsed, for its syntax errors; no
+ * code, class table or first set is made.
  */
 int
 js_regexp_compile(
@@ -698,25 +703,25 @@ js_regexp_compile(
 	if (error == 0)
 		error = regexp_resolve_names(&parser);
 
-	/* The program: the tree's code, then the end of a match. */
+	/* The program (unless only the syntax is checked): the tree's code, then the end of a match. */
 	memset(&compiler, 0, sizeof(compiler));
 	compiler.parser = &parser;
 	wb_vector_init(&compiler.code, sizeof(uint32_t));
-	if (error == 0)
+	if (error == 0 && program != NULL)
 		error = regexp_compile_node(&compiler, root, 0);
-	if (error == 0)
+	if (error == 0 && program != NULL)
 		error = regexp_emit(&compiler, REGEXP_OP_MATCH);
 
 	/* The program takes the code, classes, ranges and names over. */
 	made = NULL;
-	if (error == 0) {
+	if (error == 0 && program != NULL) {
 		made = calloc(1, sizeof(*made));
 		if (made == NULL)
 			error = ENOMEM;
 	}
 
-	/* A failure leaves nothing behind: the parser's and the compiler's state go. */
-	if (error != 0) {
+	/* A failure, or a check alone, leaves nothing behind: the parser's and the compiler's state go. */
+	if (error != 0 || program == NULL) {
 		*message = parser.message;
 		wb_vector_release(&compiler.code);
 		wb_vector_release(&parser.nodes);
@@ -786,6 +791,12 @@ js_regexp_compile(
 	made->required_unit = -1;
 	if (required != made->first_unit)
 		made->required_unit = required;
+
+	/* A ^ without m first (past the starts of captures) lets a match start only at the input's start. */
+	index = 0;
+	while (index + 1U < made->code_length && made->code[index] == REGEXP_OP_SAVE)
+		index += 2U;
+	made->anchored = index < made->code_length && made->code[index] == REGEXP_OP_LINE_START;
 
 	/* Succeeded: the program. */
 	*program = made;
@@ -895,7 +906,7 @@ js_regexp_match(
 	size_t counter_count;
 	uint32_t unit;
 	uint32_t next;
-	int sticky;
+	int once;
 	int unicode;
 	int found;
 	int error;
@@ -942,23 +953,33 @@ js_regexp_match(
 		}
 	}
 
-	/* Each position from the start, or only the start when the program is sticky. */
+	/* Each position from the start, or only the start when the program is sticky or anchored. */
 	*matched = 0;
 	error = 0;
 	found = 0;
-	sticky = (program->flags & JS_REGEXP_STICKY) != 0;
+	once = (program->flags & JS_REGEXP_STICKY) != 0 || program->anchored;
 	unicode = regexp_is_unicode(program->flags);
 	position = start;
 	required_at = 0;
+
+	/* Under u a start inside a surrogate pair is the pair's (the pair is one character). */
+	if (unicode && position > 0 && position < input->length) {
+		unit = regexp_input_unit(input, position);
+		if (unit >= 0xDC00U && unit <= 0xDFFFU) {
+			unit = regexp_input_unit(input, position - 1U);
+			if (unit >= 0xD800U && unit <= 0xDBFFU)
+				position--;
+		}
+	}
 	while (position <= input->length) {
 		/* A match that must start with one unit skips the positions without it. */
-		if (!sticky && program->first_unit >= 0) {
+		if (!once && program->first_unit >= 0) {
 			position = regexp_find_unit(input, position, (uint32_t)program->first_unit);
 
 			/* No unit left to start a match with. */
 			if (position >= input->length)
 				break;
-		} else if (!sticky && program->first_known) {
+		} else if (!once && program->first_known) {
 			/* A match that must start with one of a set of characters skips the positions without one. */
 			position = regexp_first_skip(program, input, position);
 			if (position >= input->length)
@@ -966,7 +987,7 @@ js_regexp_match(
 		}
 
 		/* A match from here contains the required unit at or after here; once found, it is looked for again only when passed. */
-		if (!sticky && program->required_unit >= 0 && position >= required_at) {
+		if (!once && program->required_unit >= 0 && position >= required_at) {
 			required_at = regexp_find_unit(input, position, (uint32_t)program->required_unit);
 			if (required_at >= input->length)
 				break;
@@ -976,7 +997,7 @@ js_regexp_match(
 		error = regexp_attempt(&matcher, position, &found);
 		if (error != 0 || found)
 			break;
-		if (sticky)
+		if (once)
 			break;
 
 		/* The next position; under u a surrogate pair is one step. */

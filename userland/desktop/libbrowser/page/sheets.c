@@ -110,7 +110,6 @@ static int sheets_walk(struct page *page, struct dom_node *node, int depth);
 static int sheets_add_style(struct page *page, struct dom_element *element);
 static int sheets_add_link(struct page *page, struct dom_element *element);
 static int sheets_is_stylesheet_link(const struct dom_element *element);
-static int sheets_word_in(const struct vm_string *list, const char *word);
 static int sheets_add_loaded(struct page *page, struct css_engine *engine, struct page_sheet *entry, const struct css_media **chain, size_t depth, struct bind_sheet_waits *waits);
 static void sheets_note_wait(struct bind_sheet_waits *waits, const struct page_sheet *entry);
 static int sheets_imports_settled(struct page *page, const struct page_sheet *entry, size_t depth, int *failed);
@@ -657,12 +656,12 @@ sheets_is_stylesheet_link(
 		return 0;
 
 	/* It must say stylesheet. */
-	has_word = sheets_word_in(rel, "stylesheet");
+	has_word = page_word_in(rel, "stylesheet");
 	if (!has_word)
 		return 0;
 
 	/* An alternate sheet is not used until the user picks it. */
-	has_word = sheets_word_in(rel, "alternate");
+	has_word = page_word_in(rel, "alternate");
 	if (has_word)
 		return 0;
 
@@ -676,8 +675,8 @@ sheets_is_stylesheet_link(
 }
 
 /* Tells whether a space-separated list has an ASCII word, ignoring ASCII case. */
-static int
-sheets_word_in(
+int
+page_word_in(
 	const struct vm_string *list,
 	const char *word)
 {

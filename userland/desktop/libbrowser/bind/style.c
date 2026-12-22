@@ -125,9 +125,27 @@ struct style_join_entry {
 	uint16_t text[STYLE_JOIN_TEXT_UNITS];
 };
 
+/*
+ * What a window remembers of how the style engine shares out a shorthand's
+ * value: a direct-mapped table keyed by the shorthand and the value's
+ * characters (a longer value is not remembered).  The longhands' values
+ * are kept as style_join_key makes a key of them.
+ */
+#define STYLE_SPLIT_ENTRIES	64U
+#define STYLE_SPLIT_KEY_UNITS	64U
+
+struct style_split_entry {
+	uint16_t key_length;
+	uint8_t row;
+	uint8_t result;
+	uint16_t key[STYLE_SPLIT_KEY_UNITS];
+	uint16_t text[STYLE_JOIN_KEY_UNITS];
+};
+
 struct style_memo {
 	struct style_memo_entry entries[STYLE_MEMO_ENTRIES];
 	struct style_join_entry joins[STYLE_JOIN_ENTRIES];
+	struct style_split_entry splits[STYLE_SPLIT_ENTRIES];
 };
 
 /*
@@ -498,29 +516,7 @@ bind_style_set(
 	return 0;
 }
 
-/* Whether the text starts with "selector(" in any case. */
-static int
-style_has_selector_prefix(
-	const uint16_t *units,
-	size_t length)
-{
-	static const char prefix[] = "selector(";
-	size_t index;
-	uint16_t unit;
-
-	if (length < sizeof(prefix) - 1U)
-		return 0;
-	for (index = 0; index < sizeof(prefix) - 1U; index++) {
-		unit = units[index];
-		if (unit >= 'A' && unit <= 'Z')
-			unit = (uint16_t)(unit + ('a' - 'A'));
-		if (unit != (uint16_t)prefix[index])
-			return 0;
-	}
-	return 1;
-}
-
-/* Answers CSS.supports for a property/value or a simple parenthesized declaration. */
+/* Answers CSS.supports for a property and a value, or for a condition as @supports takes it. */
 static int
 style_css_supports(
 	struct vm_realm *realm,
@@ -534,9 +530,6 @@ style_css_supports(
 	struct vm_string *condition;
 	struct vm_cell *name_root;
 	struct wb_units units;
-	struct css_query *query;
-	size_t start;
-	size_t end;
 	int valid;
 	int status;
 
@@ -561,7 +554,7 @@ style_css_supports(
 		if (status != 0)
 			return status;
 	} else {
-		/* A basic condition is one declaration enclosed in parentheses. */
+		/* The one-argument form is a condition: groups joined by and, or and not, or a bare declaration. */
 		status = bind_to_string(realm, count > 0U ? args[0] : VM_VALUE_UNDEFINED, &condition);
 		if (status != 0)
 			return status;
@@ -571,25 +564,7 @@ style_css_supports(
 			wb_units_release(&units);
 			return status;
 		}
-		start = 0;
-		end = units.length;
-		while (start < end && style_is_space(units.data[start]))
-			start++;
-		while (end > start && style_is_space(units.data[end - 1U]))
-			end--;
-		if (end > start + 2U && units.data[start] == '(' && units.data[end - 1U] == ')') {
-			status = css_declaration_valid(realm->heap, units.data + start + 1U, end - start - 2U, &valid);
-		} else if (end > start + 10U && units.data[end - 1U] == ')' && style_has_selector_prefix(units.data + start, end - start)) {
-			/* selector(...) is true for a selector list the engine parses. */
-			query = NULL;
-			status = css_query_parse(realm->heap, units.data + start + 9U, end - start - 10U, &query);
-			if (status == 0) {
-				valid = 1;
-				css_query_destroy(query);
-			} else if (status == EINVAL) {
-				status = 0;
-			}
-		}
+		status = css_supports_condition(realm->heap, units.data, units.length, &valid);
 		wb_units_release(&units);
 		if (status != 0)
 			return status;
@@ -4388,12 +4363,136 @@ style_split_check(
 	return 0;
 }
 
+static struct style_memo *style_memo_of(struct vm_realm *realm);
+static uint32_t style_join_key(const struct style_expansion *expansion, struct vm_string *const *values, uint16_t *key, size_t *length);
+static int style_split_shared(struct vm_realm *realm, const struct style_expansion *expansion, const struct vm_string *value, struct style_split *split, int *ok);
+
+/* Makes a split from what the window remembers of a value's longhands. */
+static int
+style_split_remembered(
+	struct vm_realm *realm,
+	const struct style_expansion *expansion,
+	const struct style_split_entry *entry,
+	struct style_split *split,
+	int *ok)
+{
+	struct vm_string *atom;
+	struct vm_string *string;
+	size_t used;
+	size_t length;
+	unsigned at;
+	int status;
+
+	/* A value the engine's grammar does not share out stays whole. */
+	if (entry->result == 0)
+		return 0;
+	status = style_split_roots(realm, expansion, split);
+	if (status != 0)
+		return status;
+
+	/* Each longhand's name and value: the value's length, then its characters. */
+	used = 0;
+	for (at = 0; at < expansion->count; at++) {
+		atom = vm_atom_from_ascii(realm->heap, expansion->longhands[at].name);
+		if (atom == NULL)
+			break;
+		split->roots[at * 2U] = &atom->cell;
+		length = entry->text[used++];
+		string = vm_string_from_units(realm->heap, entry->text + used, length);
+		if (string == NULL)
+			break;
+		split->roots[at * 2U + 1U] = &string->cell;
+		used += length;
+	}
+	if (at < expansion->count) {
+		style_split_release(realm, split);
+		return ENOMEM;
+	}
+
+	/* Succeeded: the split is made. */
+	*ok = 1;
+	return 0;
+}
+
+/* Remembers how the style engine shared out a value, when its longhands' values are short enough. */
+static void
+style_split_remember(
+	const struct style_expansion *expansion,
+	const struct style_split *split,
+	int ok,
+	struct style_split_entry *entry,
+	const uint16_t *units,
+	size_t length)
+{
+	struct vm_string *values[STYLE_SPLIT_MAX];
+	size_t text_length;
+	unsigned at;
+
+	text_length = 0;
+	if (ok) {
+		for (at = 0; at < expansion->count; at++)
+			values[at] = style_split_value(split, at);
+		(void)style_join_key(expansion, values, entry->text, &text_length);
+		if (text_length == 0) {
+			/* Too long: the entry's text is no longer what its key had. */
+			entry->key_length = 0;
+			return;
+		}
+	}
+	entry->key_length = (uint16_t)length;
+	entry->row = (uint8_t)(expansion - style_expansions);
+	entry->result = (uint8_t)(ok != 0);
+	memcpy(entry->key, units, length * sizeof(uint16_t));
+}
+
 /*
  * Splits a value that the style engine's own grammar shares out (flex,
- * the grid shorthands and position-try).  *ok is 0 as style_split_make's.
+ * the grid shorthands and position-try); units are the value's
+ * characters.  *ok is 0 as style_split_make's.  The answer depends on the
+ * characters alone, so the window keeps it.
  */
 static int
 style_split_engine(
+	struct vm_realm *realm,
+	const struct style_expansion *expansion,
+	const struct vm_string *value,
+	const uint16_t *units,
+	size_t length,
+	struct style_split *split,
+	int *ok)
+{
+	struct style_split_entry *entry;
+	struct style_memo *memo;
+	uint32_t hash;
+	size_t place;
+	int status;
+
+	/* What the window remembers of this value. */
+	*ok = 0;
+	split->rooted = 0;
+	entry = NULL;
+	memo = style_memo_of(realm);
+	if (memo != NULL && length <= STYLE_SPLIT_KEY_UNITS) {
+		hash = 2166136261U;
+		for (place = 0; place < length; place++)
+			hash = (hash ^ units[place]) * 16777619U;
+		hash ^= (uint32_t)(expansion - style_expansions) * 2654435761U;
+		entry = &memo->splits[hash & (STYLE_SPLIT_ENTRIES - 1U)];
+		if (entry->key_length == length && entry->row == (uint8_t)(expansion - style_expansions) &&
+		    memcmp(entry->key, units, length * sizeof(uint16_t)) == 0)
+			return style_split_remembered(realm, expansion, entry, split, ok);
+	}
+
+	/* The engine's answer, remembered unless the split failed. */
+	status = style_split_shared(realm, expansion, value, split, ok);
+	if (status == 0 && entry != NULL)
+		style_split_remember(expansion, split, *ok, entry, units, length);
+	return status;
+}
+
+/* Splits a value as the style engine's own grammar shares it out.  *ok is 0 as style_split_make's. */
+static int
+style_split_shared(
 	struct vm_realm *realm,
 	const struct style_expansion *expansion,
 	const struct vm_string *value,
@@ -4526,8 +4625,9 @@ style_split_make(
 		return 0;
 	}
 	if (style_kind_engine(expansion->kind) && !style_units_wide(source.data, source.length)) {
+		status = style_split_engine(realm, expansion, value, source.data, source.length, split, ok);
 		wb_units_release(&source);
-		return style_split_engine(realm, expansion, value, split, ok);
+		return status;
 	}
 
 	/* The plan. */
