@@ -3224,6 +3224,14 @@ computed_hash_fields(
 	return 1;
 }
 
+/* Whether the key of a property (a number bind_computed_property gave) is the same under any zoom: a color, an opacity, a visibility. */
+int
+bind_computed_zoomless(
+	int property)
+{
+	return property == COMPUTED_OPACITY || property == COMPUTED_COLOR || property == COMPUTED_BACKGROUND_COLOR || property == COMPUTED_VISIBILITY;
+}
+
 /*
  * Reports a key of the resolved value of a property (a number bind_computed_property gave) of a style the layout holds: equal keys are
  * equal values.  Returns 0 for a property this pass does not report.  The values the layout alone decides (the used sizes) are their
