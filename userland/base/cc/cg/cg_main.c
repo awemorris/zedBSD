@@ -40,6 +40,7 @@ static int is_discardable_definition(const struct ir_symbol *symbol);
 static int verify_symbols(const struct ir_module *module, const struct cg_func *machine, struct zc_diag *diag);
 static int check_general_regs(const struct ir_module *module, const struct ir_func *func, const char *name, struct zc_diag *diag);
 static int agg_needs_fp(const struct ir_module *module, const struct ir_agg *agg, enum ir_call_conv conv, int is_result);
+static int asm_needs_fp(const struct ir_module *module, const struct ir_asm *inline_asm, const char **clobber);
 static const struct zc_loc *func_loc(const struct ir_func *func);
 
 /*
@@ -639,6 +640,39 @@ agg_needs_fp(
 	}
 }
 
+/*
+ * Tells whether an inline assembly statement uses a floating-point or vector
+ * register: 1 or 0.  *clobber is the clobber that names one, or NULL when an
+ * operand is in one.  A register letter of the vector kind ("x" on x86_64,
+ * "w" on arm64) is what gives an operand the type F32 or F64; a clobber is a
+ * canonical name of the target's table, xmm<N> or v<N> for a vector register.
+ */
+static int
+asm_needs_fp(
+	const struct ir_module *module,
+	const struct ir_asm *inline_asm,
+	const char **clobber)
+{
+	const char *name;
+	unsigned number;
+
+	*clobber = NULL;
+	for (number = 0; number < inline_asm->operand_count; number++) {
+		if (ir_type_is_float(inline_asm->operands[number].type))
+			return 1;
+	}
+	for (number = 0; number < inline_asm->clobber_count; number++) {
+		name = inline_asm->clobbers[number];
+		if (name == NULL)
+			continue;
+		if ((module->target->arch == ZC_ARCH_X86_64 && strncmp(name, "xmm", 3) == 0) || (module->target->arch == ZC_ARCH_ARM64 && name[0] == 'v')) {
+			*clobber = name;
+			return 1;
+		}
+	}
+	return 0;
+}
+
 /* Returns the place of the first instruction of a function that has one, for a diagnostic about the whole function, or NULL. */
 static const struct zc_loc *
 func_loc(
@@ -671,6 +705,7 @@ check_general_regs(
 	const struct ir_block *block;
 	const struct ir_inst *inst;
 	const struct ir_param *param;
+	const char *clobber;
 	uint32_t block_number;
 	uint32_t inst_number;
 	unsigned number;
@@ -692,6 +727,14 @@ check_general_regs(
 			inst = ir_inst_at(block, inst_number);
 			if (ir_type_is_float(inst->type) || ir_type_is_float(inst->from_type) || agg_needs_fp(module, inst->agg, IR_CC_DEFAULT, 0))
 				goto refused;
+			if (inst->op == IR_ASM && inst->inline_asm != NULL && asm_needs_fp(module, inst->inline_asm, &clobber)) {
+				/* An operand would be given a vector register, and the frame would save a clobbered callee-saved one with a floating-point instruction, or not at all. */
+				if (clobber != NULL)
+					zc_error(diag, &inst->loc, "%s: the asm clobber '%s' is not allowed without the floating-point registers (-mgeneral-regs-only or -mno-sse)", name, clobber);
+				else
+					zc_error(diag, &inst->loc, "%s: an asm operand in a floating-point register is not allowed without the floating-point registers (-mgeneral-regs-only or -mno-sse)", name);
+				return -1;
+			}
 			if (inst->op != IR_CALL)
 				continue;
 			if (ir_type_is_float(inst->call->ret_type) || agg_needs_fp(module, inst->call->ret_agg, inst->call->call_conv, 1))
