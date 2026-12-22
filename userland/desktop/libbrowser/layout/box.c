@@ -3508,7 +3508,7 @@ layout_box_transform_differs(
  * A box with nothing inside was scaled by the layout as its old transform
  * says; one with something inside whose content moves has its content box
  * where the final pass put it (the content moves by what that moves; a
- * scrolled container above moved the box but not that place).  A box out of the flow does
+ * scroll or a pin moved that place with the box).  A box out of the flow does
  * not make the document taller with the new transform, and when the document
  * is as tall as it reaches, it reaches as far with the new transform (one
  * that moves it across, or turns it, leaves the document as tall).
@@ -5757,7 +5757,12 @@ box_static_inline(
 	}
 }
 
-/* Sums the offsets of the relatively positioned inline boxes from a box up to the block whose lines hold it. */
+/*
+ * Sums the offsets of the relatively positioned inline boxes from a box up to
+ * the block whose lines hold it, and the box's own offsets when it is an
+ * inline replaced box in a horizontal line (a piece of its line, which no
+ * block placement moves).
+ */
 void
 layout_inline_offset(
 	const struct layout_box *box,
@@ -5769,11 +5774,13 @@ layout_inline_offset(
 	layout_unit x;
 	layout_unit y;
 	int depth;
+	int own;
 
 	*dx = 0;
 	*dy = 0;
 	for (walk = box, depth = 0; walk != NULL && walk != block && depth < 64; walk = walk->parent, depth++) {
-		if (walk->kind != LAYOUT_INLINE || walk->split_part == 3)
+		own = walk == box && walk->kind == LAYOUT_REPLACED && block != NULL && block->vertical_inline == 0;
+		if ((walk->kind != LAYOUT_INLINE && !own) || walk->split_part == 3)
 			continue;
 		box_relative_within(walk, block, &x, &y);
 		*dx += x;

@@ -195,8 +195,10 @@ subtle_core_pbkdf2(
 	id = subtle_hash_id(hash);
 	if (id == CRYC_HASH_NONE)
 		return ENOTSUP;
-	if (iterations == 0U || out_size == 0U)
+	if (iterations == 0U)
 		return EINVAL;
+	if (out_size == 0U)
+		return 0;
 	length = cryc_hash_size(id);
 	if (out_size / length >= 0xffffffffU)
 		return EINVAL;
@@ -576,7 +578,7 @@ subtle_base64url_value(
 	return -1;
 }
 
-/* Decodes base64url text, with or without padding. */
+/* Decodes base64url text without padding (a '=' is a character outside the alphabet). */
 int
 subtle_core_base64url_decode(
 	const char *text,
@@ -590,12 +592,7 @@ subtle_core_base64url_decode(
 	unsigned count;
 	int value;
 
-	/* The padding the text may end with, which the characters before it must complete to a whole number of groups. */
-	if (length % 4U == 0U && length > 0U && text[length - 1U] == '=') {
-		length--;
-		if (text[length - 1U] == '=')
-			length--;
-	}
+	/* A group of one character is no whole byte. */
 	if (length % 4U == 1U)
 		return EINVAL;
 

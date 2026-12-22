@@ -2,6 +2,7 @@
 #   X  <name>  <eager|lazy|alias:<name>|absent>  <construct: illegal|event:<parent init>|native:<function>|script:<group>>  <instances: none|wrap|existing:<how>>
 #   M  <interface>  <member>  <stub|native:<getter>[,<setter>]|script:<group>|absent>
 #   R  <name>  <parent: bind:<BIND_x>|surface:<name>|global:<name>|object>
+#   T  <local name>  <interface>   the SVG elements of this local name have the prototype of the interface (whose objects exist: wrap)
 # A member with no M row of an interface whose instances are none is a stub: using it throws a TypeError, as it
 # does in any environment that has no object of that interface.  global: names a constructor the prelude defines.
 
@@ -136,3 +137,480 @@ M	SubtleCrypto	encapsulateBits	native:bind_subtle_encapsulate_bits
 M	SubtleCrypto	encapsulateKey	native:bind_subtle_encapsulate_key
 M	SubtleCrypto	getPublicKey	native:bind_subtle_get_public_key
 M	SubtleCrypto	supports	native:bind_subtle_supports
+
+# SVG elements: the interfaces of the elements the window wraps.  Their objects exist, so a member is left out (absent) until it does what
+# it names; the constants are there.  A T row gives the local name of the elements whose objects have the interface's prototype (the
+# interfaces of the binding's own SVG elements are not here).
+X	SVGViewElement	lazy	illegal	wrap
+X	SVGTitleElement	lazy	illegal	wrap
+X	SVGSymbolElement	lazy	illegal	wrap
+X	SVGSwitchElement	lazy	illegal	wrap
+X	SVGStopElement	lazy	illegal	wrap
+X	SVGSetElement	lazy	illegal	wrap
+X	SVGScriptElement	lazy	illegal	wrap
+X	SVGSVGElement	lazy	illegal	wrap
+X	SVGRadialGradientElement	lazy	illegal	wrap
+X	SVGPolylineElement	lazy	illegal	wrap
+X	SVGPolygonElement	lazy	illegal	wrap
+X	SVGPatternElement	lazy	illegal	wrap
+X	SVGPathElement	lazy	illegal	wrap
+X	SVGMetadataElement	lazy	illegal	wrap
+X	SVGMaskElement	lazy	illegal	wrap
+X	SVGMarkerElement	lazy	illegal	wrap
+X	SVGMPathElement	lazy	illegal	wrap
+X	SVGLinearGradientElement	lazy	illegal	wrap
+X	SVGLineElement	lazy	illegal	wrap
+X	SVGGradientElement	lazy	illegal	wrap
+X	SVGGElement	lazy	illegal	wrap
+X	SVGForeignObjectElement	lazy	illegal	wrap
+X	SVGFilterElement	lazy	illegal	wrap
+X	SVGFETurbulenceElement	lazy	illegal	wrap
+X	SVGFETileElement	lazy	illegal	wrap
+X	SVGFESpotLightElement	lazy	illegal	wrap
+X	SVGFESpecularLightingElement	lazy	illegal	wrap
+X	SVGFEPointLightElement	lazy	illegal	wrap
+X	SVGFEOffsetElement	lazy	illegal	wrap
+X	SVGFEMorphologyElement	lazy	illegal	wrap
+X	SVGFEMergeNodeElement	lazy	illegal	wrap
+X	SVGFEMergeElement	lazy	illegal	wrap
+X	SVGFEImageElement	lazy	illegal	wrap
+X	SVGFEGaussianBlurElement	lazy	illegal	wrap
+X	SVGFEFuncRElement	lazy	illegal	wrap
+X	SVGFEFuncGElement	lazy	illegal	wrap
+X	SVGFEFuncBElement	lazy	illegal	wrap
+X	SVGFEFuncAElement	lazy	illegal	wrap
+X	SVGFEFloodElement	lazy	illegal	wrap
+X	SVGFEDropShadowElement	lazy	illegal	wrap
+X	SVGFEDistantLightElement	lazy	illegal	wrap
+X	SVGFEDisplacementMapElement	lazy	illegal	wrap
+X	SVGFEDiffuseLightingElement	lazy	illegal	wrap
+X	SVGFEConvolveMatrixElement	lazy	illegal	wrap
+X	SVGFECompositeElement	lazy	illegal	wrap
+X	SVGFEComponentTransferElement	lazy	illegal	wrap
+X	SVGFEColorMatrixElement	lazy	illegal	wrap
+X	SVGFEBlendElement	lazy	illegal	wrap
+X	SVGEllipseElement	lazy	illegal	wrap
+X	SVGDescElement	lazy	illegal	wrap
+X	SVGDefsElement	lazy	illegal	wrap
+X	SVGComponentTransferFunctionElement	lazy	illegal	wrap
+X	SVGClipPathElement	lazy	illegal	wrap
+X	SVGCircleElement	lazy	illegal	wrap
+X	SVGAnimationElement	lazy	illegal	wrap
+X	SVGAnimateTransformElement	lazy	illegal	wrap
+X	SVGAnimateMotionElement	lazy	illegal	wrap
+X	SVGAnimateElement	lazy	illegal	wrap
+R	SVGViewElement	bind:BIND_SVG_ELEMENT
+R	SVGTitleElement	bind:BIND_SVG_ELEMENT
+R	SVGSymbolElement	bind:BIND_SVG_GRAPHICS_ELEMENT
+R	SVGSwitchElement	bind:BIND_SVG_GRAPHICS_ELEMENT
+R	SVGStopElement	bind:BIND_SVG_ELEMENT
+R	SVGSetElement	surface:SVGAnimationElement
+R	SVGScriptElement	bind:BIND_SVG_ELEMENT
+R	SVGSVGElement	bind:BIND_SVG_GRAPHICS_ELEMENT
+R	SVGRadialGradientElement	surface:SVGGradientElement
+R	SVGPolylineElement	bind:BIND_SVG_GEOMETRY_ELEMENT
+R	SVGPolygonElement	bind:BIND_SVG_GEOMETRY_ELEMENT
+R	SVGPatternElement	bind:BIND_SVG_ELEMENT
+R	SVGPathElement	bind:BIND_SVG_GEOMETRY_ELEMENT
+R	SVGMetadataElement	bind:BIND_SVG_ELEMENT
+R	SVGMaskElement	bind:BIND_SVG_ELEMENT
+R	SVGMarkerElement	bind:BIND_SVG_ELEMENT
+R	SVGMPathElement	bind:BIND_SVG_ELEMENT
+R	SVGLinearGradientElement	surface:SVGGradientElement
+R	SVGLineElement	bind:BIND_SVG_GEOMETRY_ELEMENT
+R	SVGGradientElement	bind:BIND_SVG_ELEMENT
+R	SVGGElement	bind:BIND_SVG_GRAPHICS_ELEMENT
+R	SVGForeignObjectElement	bind:BIND_SVG_GRAPHICS_ELEMENT
+R	SVGFilterElement	bind:BIND_SVG_ELEMENT
+R	SVGFETurbulenceElement	bind:BIND_SVG_ELEMENT
+R	SVGFETileElement	bind:BIND_SVG_ELEMENT
+R	SVGFESpotLightElement	bind:BIND_SVG_ELEMENT
+R	SVGFESpecularLightingElement	bind:BIND_SVG_ELEMENT
+R	SVGFEPointLightElement	bind:BIND_SVG_ELEMENT
+R	SVGFEOffsetElement	bind:BIND_SVG_ELEMENT
+R	SVGFEMorphologyElement	bind:BIND_SVG_ELEMENT
+R	SVGFEMergeNodeElement	bind:BIND_SVG_ELEMENT
+R	SVGFEMergeElement	bind:BIND_SVG_ELEMENT
+R	SVGFEImageElement	bind:BIND_SVG_ELEMENT
+R	SVGFEGaussianBlurElement	bind:BIND_SVG_ELEMENT
+R	SVGFEFuncRElement	surface:SVGComponentTransferFunctionElement
+R	SVGFEFuncGElement	surface:SVGComponentTransferFunctionElement
+R	SVGFEFuncBElement	surface:SVGComponentTransferFunctionElement
+R	SVGFEFuncAElement	surface:SVGComponentTransferFunctionElement
+R	SVGFEFloodElement	bind:BIND_SVG_ELEMENT
+R	SVGFEDropShadowElement	bind:BIND_SVG_ELEMENT
+R	SVGFEDistantLightElement	bind:BIND_SVG_ELEMENT
+R	SVGFEDisplacementMapElement	bind:BIND_SVG_ELEMENT
+R	SVGFEDiffuseLightingElement	bind:BIND_SVG_ELEMENT
+R	SVGFEConvolveMatrixElement	bind:BIND_SVG_ELEMENT
+R	SVGFECompositeElement	bind:BIND_SVG_ELEMENT
+R	SVGFEComponentTransferElement	bind:BIND_SVG_ELEMENT
+R	SVGFEColorMatrixElement	bind:BIND_SVG_ELEMENT
+R	SVGFEBlendElement	bind:BIND_SVG_ELEMENT
+R	SVGEllipseElement	bind:BIND_SVG_GEOMETRY_ELEMENT
+R	SVGDescElement	bind:BIND_SVG_ELEMENT
+R	SVGDefsElement	bind:BIND_SVG_GRAPHICS_ELEMENT
+R	SVGComponentTransferFunctionElement	bind:BIND_SVG_ELEMENT
+R	SVGClipPathElement	bind:BIND_SVG_ELEMENT
+R	SVGCircleElement	bind:BIND_SVG_GEOMETRY_ELEMENT
+R	SVGAnimationElement	bind:BIND_SVG_ELEMENT
+R	SVGAnimateTransformElement	surface:SVGAnimationElement
+R	SVGAnimateMotionElement	surface:SVGAnimationElement
+R	SVGAnimateElement	surface:SVGAnimationElement
+T	view	SVGViewElement
+T	title	SVGTitleElement
+T	symbol	SVGSymbolElement
+T	switch	SVGSwitchElement
+T	stop	SVGStopElement
+T	set	SVGSetElement
+T	script	SVGScriptElement
+T	svg	SVGSVGElement
+T	radialGradient	SVGRadialGradientElement
+T	polyline	SVGPolylineElement
+T	polygon	SVGPolygonElement
+T	pattern	SVGPatternElement
+T	path	SVGPathElement
+T	metadata	SVGMetadataElement
+T	mask	SVGMaskElement
+T	marker	SVGMarkerElement
+T	mpath	SVGMPathElement
+T	linearGradient	SVGLinearGradientElement
+T	line	SVGLineElement
+T	g	SVGGElement
+T	foreignObject	SVGForeignObjectElement
+T	filter	SVGFilterElement
+T	feTurbulence	SVGFETurbulenceElement
+T	feTile	SVGFETileElement
+T	feSpotLight	SVGFESpotLightElement
+T	feSpecularLighting	SVGFESpecularLightingElement
+T	fePointLight	SVGFEPointLightElement
+T	feOffset	SVGFEOffsetElement
+T	feMorphology	SVGFEMorphologyElement
+T	feMergeNode	SVGFEMergeNodeElement
+T	feMerge	SVGFEMergeElement
+T	feImage	SVGFEImageElement
+T	feGaussianBlur	SVGFEGaussianBlurElement
+T	feFuncR	SVGFEFuncRElement
+T	feFuncG	SVGFEFuncGElement
+T	feFuncB	SVGFEFuncBElement
+T	feFuncA	SVGFEFuncAElement
+T	feFlood	SVGFEFloodElement
+T	feDropShadow	SVGFEDropShadowElement
+T	feDistantLight	SVGFEDistantLightElement
+T	feDisplacementMap	SVGFEDisplacementMapElement
+T	feDiffuseLighting	SVGFEDiffuseLightingElement
+T	feConvolveMatrix	SVGFEConvolveMatrixElement
+T	feComposite	SVGFECompositeElement
+T	feComponentTransfer	SVGFEComponentTransferElement
+T	feColorMatrix	SVGFEColorMatrixElement
+T	feBlend	SVGFEBlendElement
+T	ellipse	SVGEllipseElement
+T	desc	SVGDescElement
+T	defs	SVGDefsElement
+T	clipPath	SVGClipPathElement
+T	circle	SVGCircleElement
+T	animateTransform	SVGAnimateTransformElement
+T	animateMotion	SVGAnimateMotionElement
+T	animate	SVGAnimateElement
+M	SVGViewElement	viewBox	absent
+M	SVGViewElement	preserveAspectRatio	absent
+M	SVGViewElement	zoomAndPan	absent
+M	SVGSymbolElement	viewBox	absent
+M	SVGSymbolElement	preserveAspectRatio	absent
+M	SVGStopElement	offset	absent
+M	SVGScriptElement	type	absent
+M	SVGScriptElement	href	absent
+M	SVGScriptElement	async	absent
+M	SVGSVGElement	x	absent
+M	SVGSVGElement	y	absent
+M	SVGSVGElement	width	absent
+M	SVGSVGElement	height	absent
+M	SVGSVGElement	currentScale	absent
+M	SVGSVGElement	currentTranslate	absent
+M	SVGSVGElement	viewBox	absent
+M	SVGSVGElement	preserveAspectRatio	absent
+M	SVGSVGElement	zoomAndPan	absent
+M	SVGSVGElement	animationsPaused	absent
+M	SVGSVGElement	checkEnclosure	absent
+M	SVGSVGElement	checkIntersection	absent
+M	SVGSVGElement	createSVGAngle	absent
+M	SVGSVGElement	createSVGLength	absent
+M	SVGSVGElement	createSVGMatrix	absent
+M	SVGSVGElement	createSVGNumber	absent
+M	SVGSVGElement	createSVGPoint	absent
+M	SVGSVGElement	createSVGRect	absent
+M	SVGSVGElement	createSVGTransform	absent
+M	SVGSVGElement	createSVGTransformFromMatrix	absent
+M	SVGSVGElement	deselectAll	absent
+M	SVGSVGElement	forceRedraw	absent
+M	SVGSVGElement	getCurrentTime	absent
+M	SVGSVGElement	getElementById	absent
+M	SVGSVGElement	getEnclosureList	absent
+M	SVGSVGElement	getIntersectionList	absent
+M	SVGSVGElement	pauseAnimations	absent
+M	SVGSVGElement	setCurrentTime	absent
+M	SVGSVGElement	suspendRedraw	absent
+M	SVGSVGElement	unpauseAnimations	absent
+M	SVGSVGElement	unsuspendRedraw	absent
+M	SVGSVGElement	unsuspendRedrawAll	absent
+M	SVGRadialGradientElement	cx	absent
+M	SVGRadialGradientElement	cy	absent
+M	SVGRadialGradientElement	r	absent
+M	SVGRadialGradientElement	fx	absent
+M	SVGRadialGradientElement	fy	absent
+M	SVGRadialGradientElement	fr	absent
+M	SVGPolylineElement	points	absent
+M	SVGPolylineElement	animatedPoints	absent
+M	SVGPolygonElement	points	absent
+M	SVGPolygonElement	animatedPoints	absent
+M	SVGPatternElement	patternUnits	absent
+M	SVGPatternElement	patternContentUnits	absent
+M	SVGPatternElement	patternTransform	absent
+M	SVGPatternElement	x	absent
+M	SVGPatternElement	y	absent
+M	SVGPatternElement	width	absent
+M	SVGPatternElement	height	absent
+M	SVGPatternElement	viewBox	absent
+M	SVGPatternElement	preserveAspectRatio	absent
+M	SVGPatternElement	href	absent
+M	SVGPatternElement	requiredExtensions	absent
+M	SVGPatternElement	systemLanguage	absent
+M	SVGMaskElement	maskUnits	absent
+M	SVGMaskElement	maskContentUnits	absent
+M	SVGMaskElement	x	absent
+M	SVGMaskElement	y	absent
+M	SVGMaskElement	width	absent
+M	SVGMaskElement	height	absent
+M	SVGMaskElement	requiredExtensions	absent
+M	SVGMaskElement	systemLanguage	absent
+M	SVGMarkerElement	refX	absent
+M	SVGMarkerElement	refY	absent
+M	SVGMarkerElement	markerUnits	absent
+M	SVGMarkerElement	markerWidth	absent
+M	SVGMarkerElement	markerHeight	absent
+M	SVGMarkerElement	orientType	absent
+M	SVGMarkerElement	orientAngle	absent
+M	SVGMarkerElement	viewBox	absent
+M	SVGMarkerElement	preserveAspectRatio	absent
+M	SVGMarkerElement	setOrientToAngle	absent
+M	SVGMarkerElement	setOrientToAuto	absent
+M	SVGMPathElement	href	absent
+M	SVGLinearGradientElement	x1	absent
+M	SVGLinearGradientElement	y1	absent
+M	SVGLinearGradientElement	x2	absent
+M	SVGLinearGradientElement	y2	absent
+M	SVGLineElement	x1	absent
+M	SVGLineElement	y1	absent
+M	SVGLineElement	x2	absent
+M	SVGLineElement	y2	absent
+M	SVGGradientElement	gradientUnits	absent
+M	SVGGradientElement	gradientTransform	absent
+M	SVGGradientElement	spreadMethod	absent
+M	SVGGradientElement	href	absent
+M	SVGForeignObjectElement	x	absent
+M	SVGForeignObjectElement	y	absent
+M	SVGForeignObjectElement	width	absent
+M	SVGForeignObjectElement	height	absent
+M	SVGFilterElement	filterUnits	absent
+M	SVGFilterElement	primitiveUnits	absent
+M	SVGFilterElement	x	absent
+M	SVGFilterElement	y	absent
+M	SVGFilterElement	width	absent
+M	SVGFilterElement	height	absent
+M	SVGFilterElement	href	absent
+M	SVGFETurbulenceElement	baseFrequencyX	absent
+M	SVGFETurbulenceElement	baseFrequencyY	absent
+M	SVGFETurbulenceElement	numOctaves	absent
+M	SVGFETurbulenceElement	seed	absent
+M	SVGFETurbulenceElement	stitchTiles	absent
+M	SVGFETurbulenceElement	type	absent
+M	SVGFETurbulenceElement	x	absent
+M	SVGFETurbulenceElement	y	absent
+M	SVGFETurbulenceElement	width	absent
+M	SVGFETurbulenceElement	height	absent
+M	SVGFETurbulenceElement	result	absent
+M	SVGFETileElement	in1	absent
+M	SVGFETileElement	x	absent
+M	SVGFETileElement	y	absent
+M	SVGFETileElement	width	absent
+M	SVGFETileElement	height	absent
+M	SVGFETileElement	result	absent
+M	SVGFESpotLightElement	x	absent
+M	SVGFESpotLightElement	y	absent
+M	SVGFESpotLightElement	z	absent
+M	SVGFESpotLightElement	pointsAtX	absent
+M	SVGFESpotLightElement	pointsAtY	absent
+M	SVGFESpotLightElement	pointsAtZ	absent
+M	SVGFESpotLightElement	specularExponent	absent
+M	SVGFESpotLightElement	limitingConeAngle	absent
+M	SVGFESpecularLightingElement	in1	absent
+M	SVGFESpecularLightingElement	surfaceScale	absent
+M	SVGFESpecularLightingElement	specularConstant	absent
+M	SVGFESpecularLightingElement	specularExponent	absent
+M	SVGFESpecularLightingElement	kernelUnitLengthX	absent
+M	SVGFESpecularLightingElement	kernelUnitLengthY	absent
+M	SVGFESpecularLightingElement	x	absent
+M	SVGFESpecularLightingElement	y	absent
+M	SVGFESpecularLightingElement	width	absent
+M	SVGFESpecularLightingElement	height	absent
+M	SVGFESpecularLightingElement	result	absent
+M	SVGFEPointLightElement	x	absent
+M	SVGFEPointLightElement	y	absent
+M	SVGFEPointLightElement	z	absent
+M	SVGFEOffsetElement	in1	absent
+M	SVGFEOffsetElement	dx	absent
+M	SVGFEOffsetElement	dy	absent
+M	SVGFEOffsetElement	x	absent
+M	SVGFEOffsetElement	y	absent
+M	SVGFEOffsetElement	width	absent
+M	SVGFEOffsetElement	height	absent
+M	SVGFEOffsetElement	result	absent
+M	SVGFEMorphologyElement	in1	absent
+M	SVGFEMorphologyElement	operator	absent
+M	SVGFEMorphologyElement	radiusX	absent
+M	SVGFEMorphologyElement	radiusY	absent
+M	SVGFEMorphologyElement	x	absent
+M	SVGFEMorphologyElement	y	absent
+M	SVGFEMorphologyElement	width	absent
+M	SVGFEMorphologyElement	height	absent
+M	SVGFEMorphologyElement	result	absent
+M	SVGFEMergeNodeElement	in1	absent
+M	SVGFEMergeElement	x	absent
+M	SVGFEMergeElement	y	absent
+M	SVGFEMergeElement	width	absent
+M	SVGFEMergeElement	height	absent
+M	SVGFEMergeElement	result	absent
+M	SVGFEImageElement	preserveAspectRatio	absent
+M	SVGFEImageElement	x	absent
+M	SVGFEImageElement	y	absent
+M	SVGFEImageElement	width	absent
+M	SVGFEImageElement	height	absent
+M	SVGFEImageElement	result	absent
+M	SVGFEImageElement	href	absent
+M	SVGFEGaussianBlurElement	in1	absent
+M	SVGFEGaussianBlurElement	stdDeviationX	absent
+M	SVGFEGaussianBlurElement	stdDeviationY	absent
+M	SVGFEGaussianBlurElement	x	absent
+M	SVGFEGaussianBlurElement	y	absent
+M	SVGFEGaussianBlurElement	width	absent
+M	SVGFEGaussianBlurElement	height	absent
+M	SVGFEGaussianBlurElement	result	absent
+M	SVGFEGaussianBlurElement	setStdDeviation	absent
+M	SVGFEFloodElement	x	absent
+M	SVGFEFloodElement	y	absent
+M	SVGFEFloodElement	width	absent
+M	SVGFEFloodElement	height	absent
+M	SVGFEFloodElement	result	absent
+M	SVGFEDropShadowElement	in1	absent
+M	SVGFEDropShadowElement	dx	absent
+M	SVGFEDropShadowElement	dy	absent
+M	SVGFEDropShadowElement	stdDeviationX	absent
+M	SVGFEDropShadowElement	stdDeviationY	absent
+M	SVGFEDropShadowElement	x	absent
+M	SVGFEDropShadowElement	y	absent
+M	SVGFEDropShadowElement	width	absent
+M	SVGFEDropShadowElement	height	absent
+M	SVGFEDropShadowElement	result	absent
+M	SVGFEDropShadowElement	setStdDeviation	absent
+M	SVGFEDistantLightElement	azimuth	absent
+M	SVGFEDistantLightElement	elevation	absent
+M	SVGFEDisplacementMapElement	in1	absent
+M	SVGFEDisplacementMapElement	in2	absent
+M	SVGFEDisplacementMapElement	scale	absent
+M	SVGFEDisplacementMapElement	xChannelSelector	absent
+M	SVGFEDisplacementMapElement	yChannelSelector	absent
+M	SVGFEDisplacementMapElement	x	absent
+M	SVGFEDisplacementMapElement	y	absent
+M	SVGFEDisplacementMapElement	width	absent
+M	SVGFEDisplacementMapElement	height	absent
+M	SVGFEDisplacementMapElement	result	absent
+M	SVGFEDiffuseLightingElement	in1	absent
+M	SVGFEDiffuseLightingElement	surfaceScale	absent
+M	SVGFEDiffuseLightingElement	diffuseConstant	absent
+M	SVGFEDiffuseLightingElement	kernelUnitLengthX	absent
+M	SVGFEDiffuseLightingElement	kernelUnitLengthY	absent
+M	SVGFEDiffuseLightingElement	x	absent
+M	SVGFEDiffuseLightingElement	y	absent
+M	SVGFEDiffuseLightingElement	width	absent
+M	SVGFEDiffuseLightingElement	height	absent
+M	SVGFEDiffuseLightingElement	result	absent
+M	SVGFEConvolveMatrixElement	in1	absent
+M	SVGFEConvolveMatrixElement	orderX	absent
+M	SVGFEConvolveMatrixElement	orderY	absent
+M	SVGFEConvolveMatrixElement	kernelMatrix	absent
+M	SVGFEConvolveMatrixElement	divisor	absent
+M	SVGFEConvolveMatrixElement	bias	absent
+M	SVGFEConvolveMatrixElement	targetX	absent
+M	SVGFEConvolveMatrixElement	targetY	absent
+M	SVGFEConvolveMatrixElement	edgeMode	absent
+M	SVGFEConvolveMatrixElement	kernelUnitLengthX	absent
+M	SVGFEConvolveMatrixElement	kernelUnitLengthY	absent
+M	SVGFEConvolveMatrixElement	preserveAlpha	absent
+M	SVGFEConvolveMatrixElement	x	absent
+M	SVGFEConvolveMatrixElement	y	absent
+M	SVGFEConvolveMatrixElement	width	absent
+M	SVGFEConvolveMatrixElement	height	absent
+M	SVGFEConvolveMatrixElement	result	absent
+M	SVGFECompositeElement	in2	absent
+M	SVGFECompositeElement	in1	absent
+M	SVGFECompositeElement	operator	absent
+M	SVGFECompositeElement	k1	absent
+M	SVGFECompositeElement	k2	absent
+M	SVGFECompositeElement	k3	absent
+M	SVGFECompositeElement	k4	absent
+M	SVGFECompositeElement	x	absent
+M	SVGFECompositeElement	y	absent
+M	SVGFECompositeElement	width	absent
+M	SVGFECompositeElement	height	absent
+M	SVGFECompositeElement	result	absent
+M	SVGFEComponentTransferElement	in1	absent
+M	SVGFEComponentTransferElement	x	absent
+M	SVGFEComponentTransferElement	y	absent
+M	SVGFEComponentTransferElement	width	absent
+M	SVGFEComponentTransferElement	height	absent
+M	SVGFEComponentTransferElement	result	absent
+M	SVGFEColorMatrixElement	in1	absent
+M	SVGFEColorMatrixElement	type	absent
+M	SVGFEColorMatrixElement	values	absent
+M	SVGFEColorMatrixElement	x	absent
+M	SVGFEColorMatrixElement	y	absent
+M	SVGFEColorMatrixElement	width	absent
+M	SVGFEColorMatrixElement	height	absent
+M	SVGFEColorMatrixElement	result	absent
+M	SVGFEBlendElement	in1	absent
+M	SVGFEBlendElement	in2	absent
+M	SVGFEBlendElement	mode	absent
+M	SVGFEBlendElement	x	absent
+M	SVGFEBlendElement	y	absent
+M	SVGFEBlendElement	width	absent
+M	SVGFEBlendElement	height	absent
+M	SVGFEBlendElement	result	absent
+M	SVGEllipseElement	cx	absent
+M	SVGEllipseElement	cy	absent
+M	SVGEllipseElement	rx	absent
+M	SVGEllipseElement	ry	absent
+M	SVGComponentTransferFunctionElement	type	absent
+M	SVGComponentTransferFunctionElement	tableValues	absent
+M	SVGComponentTransferFunctionElement	slope	absent
+M	SVGComponentTransferFunctionElement	intercept	absent
+M	SVGComponentTransferFunctionElement	amplitude	absent
+M	SVGComponentTransferFunctionElement	exponent	absent
+M	SVGComponentTransferFunctionElement	offset	absent
+M	SVGClipPathElement	clipPathUnits	absent
+M	SVGClipPathElement	transform	absent
+M	SVGCircleElement	cx	absent
+M	SVGCircleElement	cy	absent
+M	SVGCircleElement	r	absent
+M	SVGAnimationElement	targetElement	absent
+M	SVGAnimationElement	onbegin	absent
+M	SVGAnimationElement	onend	absent
+M	SVGAnimationElement	onrepeat	absent
+M	SVGAnimationElement	requiredExtensions	absent
+M	SVGAnimationElement	systemLanguage	absent
+M	SVGAnimationElement	beginElement	absent
+M	SVGAnimationElement	beginElementAt	absent
+M	SVGAnimationElement	endElement	absent
+M	SVGAnimationElement	endElementAt	absent
+M	SVGAnimationElement	getCurrentTime	absent
+M	SVGAnimationElement	getSimpleDuration	absent
+M	SVGAnimationElement	getStartTime	absent

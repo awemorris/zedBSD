@@ -586,6 +586,7 @@ i386_operand_info(
 	case I386_FPOP:
 	case I386_FNSTCW:
 	case I386_FLDCW:
+	case I386_UD2:
 		/* The stack pointer, the x87 stack and memory are touched, but no register is named. */
 		break;
 
@@ -3707,6 +3708,9 @@ i386_lower_branch(
 
 	/* An unreachable block ends in a jump to itself, since a block needs a terminator. */
 	if (inst->op == IR_UNREACHABLE) {
+		if ((inst->flags & IR_FLAG_TRAP) != 0)
+			i386_append(isel, I386_UD2, 0);
+
 		i386_emit1(isel, I386_JMP, cg_opd_block(isel->current));
 		return;
 	}

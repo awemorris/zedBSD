@@ -47,10 +47,11 @@ def tsv(text):
 	return "\n".join(rows) + "\n"
 
 
-INTERNAL = "enum bind_interface_index {\n\tBIND_EVENT_TARGET,\n\tBIND_PERFORMANCE_ENTRY,\n\tBIND_INTERFACES\n};\n"
+INTERNAL = "enum bind_interface_index {\n\tBIND_EVENT_TARGET,\n\tBIND_PERFORMANCE_ENTRY,\n\tBIND_SVG_ELEMENT,\n\tBIND_INTERFACES\n};\n"
 
 # A small observation: a parent (Plain) with a stub-able prototype, its child, a constructible interface with
-# a static operation and constant, a namespace, an alias, and children of a global and of a bind interface.
+# a static operation and constant, a namespace, an alias, children of a global and of a bind interface, and two
+# SVG elements (one the child of the other, the first a child of a bind interface).
 CHROME = tsv("""
 G  Object  0  cw  iface
 G  Plain  1  cw  iface
@@ -64,6 +65,9 @@ G  Slide  8  cw  iface
 G  Entry  9  cw  iface
 G  CSSMarginRule  10  cw  iface
 G  crypto  11  ec  getter
+G  SVGElement  12  cw  iface
+G  Dot  13  cw  iface
+G  BigDot  14  cw  iface
 I  Plain  Object  0  illegal
 P  Plain  constructor  op  0  -
 P  Plain  size  attr  -  long
@@ -92,6 +96,10 @@ P  Entry  constructor  op  0  -
 I  CSSMarginRule  Object  0  illegal
 P  CSSMarginRule  constructor  op  0  -
 P  CSSMarginRule  style  attr-rw  -  CSSStyleDeclaration
+I  Dot  SVGElement  0  illegal
+P  Dot  constructor  op  0  -
+I  BigDot  Dot  0  illegal
+P  BigDot  constructor  op  0  -
 """)
 
 EXPOSE = tsv("""
@@ -113,6 +121,12 @@ X  Entry  lazy  illegal  none
 R  Entry  bind:BIND_PERFORMANCE_ENTRY
 X  CSSMarginRule  lazy  illegal  none
 R  CSSMarginRule  object
+X  Dot  lazy  illegal  wrap
+R  Dot  bind:BIND_SVG_ELEMENT
+X  BigDot  lazy  illegal  wrap
+R  BigDot  surface:Dot
+T  dot  Dot
+T  bigdot  BigDot
 """)
 
 
@@ -187,19 +201,25 @@ def main():
 		'SURFACE_PARENT_OBJECT, 0, 0, 0, NULL, NULL, 14, 0 }, /* 5 */',
 		'\t{ "Entry", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_NONE, SURFACE_PARENT_BIND, 0, '
 		'SURFACE_PARENT_OBJECT, BIND_PERFORMANCE_ENTRY, 0, 0, NULL, NULL, 14, 0 }, /* 6 */',
+		'\t{ "Dot", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_BIND, 0, '
+		'SURFACE_PARENT_OBJECT, BIND_SVG_ELEMENT, 0, 0, NULL, NULL, 15, 0 }, /* 8 */',
+		'\t{ "BigDot", SURFACE_INTERFACE, SURFACE_LAZY, SURFACE_CONSTRUCT_ILLEGAL, SURFACE_INSTANCES_WRAP, SURFACE_PARENT_SURFACE, 0, '
+		'SURFACE_PARENT_OBJECT, 8, 0, 0, NULL, NULL, 15, 0 }, /* 9 */',
+		'\t{ "dot", 8 },', '\t{ "bigdot", 9 },', "#define SURFACE_SVG_TAG_COUNT 2",
 		'\t{ "Object", -1 },', '\t{ "Plain", 0 },', '\t{ "Tools", 3 },', '\t{ "PlainAlias", 4 },', '\t{ "Animation", -1 },',
-		'\t{ "Entry", 6 },', '\t{ "CSSMarginRule", 7 },', '\t{ "crypto", -1 },',
+		'\t{ "Entry", 6 },', '\t{ "CSSMarginRule", 7 },', '\t{ "crypto", -1 },', '\t{ "SVGElement", -1 },', '\t{ "Dot", 8 },',
+		'\t{ "BigDot", 9 },',
 		'\t"Animation",',
 		"int maker_value(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);",
 		"int make_maker(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);",
-		"#define SURFACE_MEMBER_COUNT 15", "#define SURFACE_INTERFACE_COUNT 8", "#define SURFACE_ORDER_COUNT 12",
+		"#define SURFACE_MEMBER_COUNT 15", "#define SURFACE_INTERFACE_COUNT 10", "#define SURFACE_ORDER_COUNT 15",
 		"#define SURFACE_GLOBAL_COUNT 1", "#define SURFACE_GROUP_COUNT 0",
 	):
 		check(line in inc.split("\n") or line in inc, "the small table lacks: " + line)
 	# The Chrome order of the names is the table's order, and the same input writes the same file.
-	order = [l for l in inc.split("\n") if l.startswith('\t{ "') and l.endswith(" },") and "SURFACE" not in l]
+	order = [l for l in inc.split("surface_order[] = {")[1].split("\n") if l.startswith('\t{ "') and l.endswith(" },") and "SURFACE" not in l]
 	check([l.split('"')[1] for l in order] == ["Object", "Plain", "Kid", "Maker", "Tools", "PlainAlias", "Animation", "PerformanceEntry",
-	      "Slide", "Entry", "CSSMarginRule", "crypto"], "surface_order is not in the observed order")
+	      "Slide", "Entry", "CSSMarginRule", "crypto", "SVGElement", "Dot", "BigDot"], "surface_order is not in the observed order")
 	status, _, again = run(CHROME, EXPOSE)
 	check(status == 0 and again == inc, "the same input did not write the same file")
 	status, _, _ = run(CHROME, EXPOSE, extra=["--check"])
@@ -247,6 +267,15 @@ def main():
 	# Rule 10: symbols.
 	refuses("rule 10: Symbol.toStringTag", CHROME.replace("@@iterator", "@@toStringTag"), EXPOSE, "rule 10")
 	refuses("rule 10: an unknown symbol", CHROME.replace("@@iterator", "@@nothing"), EXPOSE, "rule 10")
+	# Rule 11: the SVG elements' local names.
+	refuses("rule 11: a local name of an interface with no objects", CHROME, EXPOSE + "T\tplain\tPlain\n", "rule 11")
+	refuses("rule 11: a local name of an interface that is not held", CHROME, EXPOSE + "T\tnothing\tNothing\n", "rule 11")
+	refuses("rule 11: a local name of an interface that is no SVG element's", CHROME.replace("I\tDot\tSVGElement", "I\tDot\tPerformanceEntry"),
+	        EXPOSE.replace("R\tDot\tbind:BIND_SVG_ELEMENT", "R\tDot\tbind:BIND_PERFORMANCE_ENTRY"), "rule 11")
+	refuses("rule 11: a local name twice", CHROME, EXPOSE + "T\tdot\tBigDot\n", "twice")
+	refuses("rule 11: a T row of the wrong size", CHROME, EXPOSE + "T\tdot\n", "3 fields")
+	inc = accepts("rule 11: no local names", CHROME, EXPOSE.replace("T\tdot\tDot\n", "").replace("T\tbigdot\tBigDot\n", ""))
+	check("#define SURFACE_SVG_TAG_COUNT 0" in inc and "\t{ NULL, 0 }" in inc, "no local names are not written as an empty table")
 	# A read-only attribute with a setter that forwards: it takes a getter only, and must have a setter in the observation.
 	refuses("a forwarding attribute with a setter function", CHROME, EXPOSE + "M\tCSSMarginRule\tstyle\tnative:get_style,set_style\n", "setter")
 	inc = accepts("a forwarding attribute with a getter", CHROME, EXPOSE + "M\tCSSMarginRule\tstyle\tnative:get_style\n")
@@ -287,7 +316,7 @@ def main():
 		with open(source, "w", encoding="utf-8") as stream:
 			stream.write('#include "bind/internal.h"\n#include "bind/surface.h"\n#include "bind/surface.inc"\n'
 			             "unsigned long table_use(void)\n{\n\treturn sizeof(surface_globals) + sizeof(surface_group_names) + sizeof(surface_members) +\n"
-			             "\t    sizeof(surface_interfaces) + sizeof(surface_order);\n}\n")
+			             "\t    sizeof(surface_interfaces) + sizeof(surface_svg_tags) + sizeof(surface_order);\n}\n")
 		build = subprocess.run([compiler, "-std=c11", "-fsyntax-only", "-Wall", "-Wextra", "-Werror", "-pedantic", "-I" + ROOT, "-I" + LIBBROWSER,
 		                        "-I" + os.path.join(ROOT, "userland", "desktop", "libmedia"), "-I" + os.path.join(ROOT, "include"), source],
 		                       capture_output=True, text=True, timeout=120)

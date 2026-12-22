@@ -11,7 +11,9 @@ makes.  The output defines these globals:
   SURFACE_ORDER   the names of the global object in the observed order
   SURFACE_LAZY    one entry per interface made when first used: its name, the observed parent, the length of
                   its interface object, the members of its prototype (without the constructor property) and
-                  of its interface object, each as [name, kind, number], and whether new is refused
+                  of its interface object, each as [name, kind, number] (the members the browser leaves out
+                  not among them), and whether new is refused
+  SURFACE_SVG_TAGS the SVG elements' local names with the name of the interface whose prototype their objects have
 
 zedBSD
 Copyright (C) 2026 Awe Morris
@@ -66,18 +68,30 @@ def main():
 		elif row[0] == "S":
 			statics.setdefault(row[1], []).append([row[2], row[3], number(row[4])])
 
+	# The members this browser leaves out (M rows that say absent), and the SVG elements' local names (T rows).
+	absent = set()
+	svg_tags = []
+	expose = rows(os.path.join(BIND, "surface-expose.tsv"))
+	for row in expose:
+		if row[0] == "M" and row[3] == "absent":
+			absent.add((row[1], row[2]))
+		elif row[0] == "T":
+			svg_tags.append([row[1], row[2]])
+
 	# The interfaces made when first used.
 	lazy = []
-	for row in rows(os.path.join(BIND, "surface-expose.tsv")):
+	for row in expose:
 		if row[0] == "X" and row[2] == "lazy":
 			name = row[1]
 			lazy.append({"name": name, "parent": parents[name], "length": lengths[name], "illegal": row[3] == "illegal",
-			             "proto": proto.get(name, []), "statics": statics.get(name, [])})
+			             "proto": [m for m in proto.get(name, []) if (name, m[0]) not in absent],
+			             "statics": [m for m in statics.get(name, []) if (name, m[0]) not in absent]})
 
 	# The script.
 	with open(sys.argv[1], "w", encoding="utf-8") as stream:
 		stream.write("var SURFACE_ORDER = " + json.dumps(order) + ";\n")
 		stream.write("var SURFACE_LAZY = " + json.dumps(lazy) + ";\n")
+		stream.write("var SURFACE_SVG_TAGS = " + json.dumps(svg_tags) + ";\n")
 	return 0
 
 

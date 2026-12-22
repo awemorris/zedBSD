@@ -1361,6 +1361,9 @@ struct page_svg_picture {
 /* The size an inline svg is drawn at when laid out at none (page_svg_render's with width and height 0), with no pixels. */
 int page_svg_measure(const struct dom_element *svg, const struct page_svg_paint *paint, struct img_bitmap *bitmap);
 
+/* Whether an inline svg's picture is transparent at every size (none of its children is drawn): 1, else 0. */
+int page_svg_draws_nothing(const struct dom_element *svg);
+
 /*
  * Records an inline svg at the size it is laid out at (as page_svg_render
  * draws it at that width and height) as shapes for the GPU.

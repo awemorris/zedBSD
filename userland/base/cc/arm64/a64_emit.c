@@ -679,6 +679,9 @@ a64_mnemonic(
 	case A64_DMB:
 		return "dmb";
 
+	case A64_TRAP:
+		return "brk";
+
 	case A64_MRS_TP:
 		return "mrs";
 
@@ -1120,6 +1123,10 @@ a64_emit_inst(
 
 	case A64_DMB:
 		a64_emit_barrier(inst, out);
+		break;
+
+	case A64_TRAP:
+		zc_buf_puts(out, "\tbrk\t#1\n");
 		break;
 
 	case A64_MRS_TP:

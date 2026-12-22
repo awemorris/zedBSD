@@ -923,6 +923,8 @@ i386_mnemonic(
 		return "fnstsw";
 	case I386_SAHF:
 		return "sahf";
+	case I386_UD2:
+		return "ud2";
 	case I386_FUCOMIP:
 		return "fucomip";
 	case I386_FPOP:
@@ -1020,6 +1022,7 @@ i386_emit_inst(
 	case I386_FCHS:
 	case I386_FUCOMPP:
 	case I386_SAHF:
+	case I386_UD2:
 		/* These take every operand implicitly. */
 		break;
 

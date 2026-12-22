@@ -30,7 +30,7 @@
 /* The most arguments a member passes on to the group's function (the interface has no member of more). */
 #define SUBTLE_ARGUMENTS 8U
 
-/* The most bytes a derivation or a random key makes in one call. */
+/* The most bytes a derivation or a random key makes in one call (the data an operation transforms is bounded only by the size of memory). */
 #define SUBTLE_OUTPUT_MAX ((size_t)1U << 20)
 
 /* What an algorithm is looked up for (the numbers the script uses), and the bit of each in an algorithm's row. */
@@ -943,7 +943,7 @@ subtle_gcm(
 
 	/* The output: the ciphertext and the tag, or the plaintext. */
 	if (sealing) {
-		if (size > SUBTLE_OUTPUT_MAX)
+		if (tag > SUBTLE_TAG_MAX || size > SIZE_MAX - SUBTLE_TAG_MAX - 1U)
 			return subtle_nothing(result);
 		out_size = size + tag;
 	} else {
@@ -1016,7 +1016,7 @@ subtle_native_ctr(
 	UNUSED_PARAMETER(this_value);
 	if (!subtle_input(js_argument(args, count, 0), &key, &key_size) || !subtle_input(js_argument(args, count, 1), &counter, &counter_size) ||
 	    counter_size != SUBTLE_BLOCK || !subtle_number(js_argument(args, count, 2), &length) || !subtle_input(js_argument(args, count, 3), &data, &size) ||
-	    size > SUBTLE_OUTPUT_MAX)
+	    size > SIZE_MAX - 1U)
 		return subtle_nothing(result);
 	out = malloc(size + 1U);
 	if (out == NULL)
@@ -1069,7 +1069,7 @@ subtle_native_encode(
 	char *text;
 
 	UNUSED_PARAMETER(this_value);
-	if (!subtle_input(js_argument(args, count, 0), &data, &size) || size > SUBTLE_OUTPUT_MAX)
+	if (!subtle_input(js_argument(args, count, 0), &data, &size) || size > (SIZE_MAX - 4U) / 4U * 3U)
 		return subtle_nothing(result);
 	length = subtle_core_base64url_length(size);
 	text = malloc(length + 1U);
@@ -1084,7 +1084,7 @@ subtle_native_encode(
 	return 0;
 }
 
-/* b64dec(text): the bytes of base64url text (with or without padding) in a new ArrayBuffer, or null. */
+/* b64dec(text): the bytes of base64url text (which must not be padded) in a new ArrayBuffer, or null. */
 static int
 subtle_native_decode(
 	struct vm_realm *realm,
@@ -1195,7 +1195,7 @@ subtle_native_concat(
 
 	UNUSED_PARAMETER(this_value);
 	if (!subtle_input(js_argument(args, count, 0), &a, &a_size) || !subtle_input(js_argument(args, count, 1), &b, &b_size) ||
-	    a_size > SUBTLE_OUTPUT_MAX || b_size > SUBTLE_OUTPUT_MAX)
+	    a_size > SIZE_MAX - b_size - 1U)
 		return subtle_nothing(result);
 	out = malloc(a_size + b_size + 1U);
 	if (out == NULL)
@@ -1219,20 +1219,28 @@ subtle_native_bits(
 	unsigned count,
 	vm_value *result)
 {
-	uint8_t out[SUBTLE_DIGEST_MAX];
 	const uint8_t *data;
+	uint8_t *out;
 	size_t size;
 	size_t bytes;
 	uint32_t bits;
+	int error;
 
 	UNUSED_PARAMETER(this_value);
-	if (!subtle_input(js_argument(args, count, 0), &data, &size) || !subtle_number(js_argument(args, count, 1), &bits) ||
-	    size > sizeof(out) || (size_t)bits > size * 8U)
+	if (!subtle_input(js_argument(args, count, 0), &data, &size) || !subtle_number(js_argument(args, count, 1), &bits))
 		return subtle_nothing(result);
 	bytes = ((size_t)bits + 7U) / 8U;
+	if (bytes > size)
+		return subtle_nothing(result);
+	out = malloc(bytes + 1U);
+	if (out == NULL)
+		return ENOMEM;
 	if (bytes != 0)
 		memcpy(out, data, bytes);
 	if (bits % 8U != 0U)
 		out[bytes - 1U] = (uint8_t)(out[bytes - 1U] & (uint8_t)(0xffU << (8U - bits % 8U)));
-	return subtle_reply(realm, out, bytes, result);
+	error = subtle_reply(realm, out, bytes, result);
+	cryc_wipe(out, bytes);
+	free(out);
+	return error;
 }

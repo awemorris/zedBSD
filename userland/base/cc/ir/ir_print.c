@@ -660,6 +660,9 @@ print_inst(
 
 	case IR_UNREACHABLE:
 		zc_buf_puts(out, "unreachable");
+		if ((inst->flags & IR_FLAG_TRAP) != 0)
+			zc_buf_puts(out, ".trap");
+
 		break;
 	}
 

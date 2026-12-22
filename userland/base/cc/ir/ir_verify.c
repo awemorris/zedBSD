@@ -745,6 +745,11 @@ verify_inst(
 	case IR_UNREACHABLE:
 		/* V7: a marker has no result. */
 		problems += verify_result(func, inst, IR_VOID, diag);
+		if ((inst->flags & ~IR_FLAG_TRAP) != 0) {
+			report_format(diag, &inst->loc, "V7", "unreachable has a flag other than trap");
+			problems++;
+		}
+
 		break;
 	}
 

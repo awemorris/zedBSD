@@ -1850,6 +1850,20 @@ ir_emit_unreachable(
 	builder_append(builder, IR_UNREACHABLE, IR_VOID);
 }
 
+/*
+ * Ends the current block with a trap: an unreachable that makes the target's trapping instruction.
+ */
+void
+ir_emit_trap(
+	struct ir_builder *builder)
+{
+	struct ir_inst *inst;
+
+	/* Emits the marker with the trap flag; the block is closed by it. */
+	inst = builder_append(builder, IR_UNREACHABLE, IR_VOID);
+	inst->flags |= IR_FLAG_TRAP;
+}
+
 /* Makes a block with no instructions; the caller gives it its place in the function. */
 static struct ir_block *
 block_alloc(

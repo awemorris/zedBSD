@@ -1207,6 +1207,10 @@ int bind_surface_object(struct bind_window *window, uint32_t number, struct vm_o
 int bind_surface_prototype(struct bind_window *window, uint32_t number, struct vm_object **prototype);
 /* Gives the surface number of an interface by its name (0, or ENOENT when the table has no such interface). */
 int bind_surface_number(const char *name, uint32_t *number);
+/* Gives the surface number of the interface of the SVG elements of a local name (0, or ENOENT when the table gives them none). */
+int bind_surface_svg_element(const struct vm_string *local_name, uint32_t *number);
+/* Gives the binding's interface (BIND_...) the surface interface of a number inherits from, as far up as the table's parents go (EINVAL when none). */
+int bind_surface_bind_ancestor(uint32_t number, int *index);
 /* Visits the slots of the objects the window keeps of the table. */
 void bind_surface_trace(struct vm_heap *heap, struct bind_window *window);
 /* Frees the window's arrays of the table; the realm's maker stays. */

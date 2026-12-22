@@ -174,6 +174,8 @@ struct page_image {
 	const struct dom_document *markup_document;
 	uint32_t markup_generation;
 	int inline_svg;
+	/* An inline svg's: set while none of its children is drawn, its picture then being laid out by its size and never given pixels. */
+	int blank;
 	struct css_engine *svg_css;
 	/* An inline svg's: the page's layout it was last looked up in (images_epoch), and whether a sweep found a box or an item that points at it. */
 	uint32_t epoch;
@@ -2062,7 +2064,7 @@ images_svg_base_draw(
 	const struct dom_element *element;
 	int error;
 
-	if (!image->inline_svg || image->bitmap.pixels != NULL)
+	if (!image->inline_svg || image->bitmap.pixels != NULL || image->blank)
 		return 0;
 	if (box == NULL || box->image != &image->bitmap || box->node == NULL || box->node->type != DOM_ELEMENT)
 		return EINVAL;
@@ -2143,9 +2145,11 @@ page_image_variant(
 	if (image == NULL || (image->markup == NULL && !image->inline_svg))
 		return base;
 
-	/* An inline svg is the picture of its own box only, drawn in a viewport of the box's size. */
+	/* An inline svg is the picture of its own box only, drawn in a viewport of the box's size; one that draws nothing has no pixels at any size. */
 	element = NULL;
 	if (image->inline_svg) {
+		if (image->blank)
+			return base;
 		if (box == NULL || box->image != base || box->node == NULL || box->node->type != DOM_ELEMENT)
 			return base;
 		element = (const struct dom_element *)box->node;
@@ -2637,6 +2641,7 @@ images_svg(
 		img_bitmap_release(&image->bitmap);
 		image->bitmap = drawn;
 		image->failed = 0;
+		image->blank = page_svg_draws_nothing(element);
 
 		/* The drawings at the sizes it was laid out at are each drawn again where one is asked for. */
 		for (index = 0; index < image->variant_count; index++)
@@ -2665,6 +2670,7 @@ images_svg(
 	error = page_svg_measure(element, &paint, &image->bitmap);
 	if (error != 0)
 		image->failed = 1;
+	image->blank = page_svg_draws_nothing(element);
 
 	/* The entry goes into the table. */
 	error = wb_vector_push(&page->images, &image);

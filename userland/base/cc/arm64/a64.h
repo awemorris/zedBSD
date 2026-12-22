@@ -88,6 +88,7 @@ enum a64_op {
 	A64_LDAR, A64_STLR, A64_ATOMIC_RMW_LOOP, A64_CMPXCHG_LOOP, A64_DMB,
 	A64_MRS_TP, A64_TLS_LE, A64_TLS_IE, A64_TLS_GD,
 	A64_ASM,		/* an inline assembly statement: the description is cg_inst.inline_asm; no operands */
+	A64_TRAP,		/* brk #1: no operands */
 	A64_OP_LIMIT
 };
 
