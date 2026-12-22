@@ -1,0 +1,1606 @@
+# i386 assembler vectors: each case is "== name" and its source lines.
+# The expected bytes and relocations are made by clang (gen-i386-x86-vectors.sh).
+== add-bwl-imm-reg-16
+.code16
+addb $5, %bl
+addb $0x7f, %cl
+addb $-1, %dh
+addw $5, %bx
+addw $0x1234, %cx
+addw $-128, %dx
+addw $-129, %si
+addl $5, %ebx
+addl $0x12345678, %ecx
+addl $-128, %edx
+addl $-129, %esi
+addw $ext, %bx
+addl $ext, %ebx
+addl $ext+4, %edi
+== add-reg-reg-16
+.code16
+addb %bl, %cl
+addb %dh, %bl
+addw %bx, %cx
+addw %si, %di
+addl %ebx, %ecx
+addl %esi, %edi
+addl %eax, %ebx
+== add-mem-16
+.code16
+addb $5, (%ebx)
+addw $5, (%ebx)
+addl $5, (%ebx)
+addw $0x1234, 4(%ebx)
+addl $0x12345678, 4(%ebx)
+addb %cl, (%ebx)
+addw %cx, (%ebx)
+addl %ecx, (%ebx)
+addb (%ebx), %cl
+addw (%ebx), %cx
+addl (%ebx), %ecx
+addb $5, (%bx)
+addw $0x1234, 4(%bx,%si)
+addl $0x12345678, 300(%bp,%di)
+addw %cx, (%si)
+addl (%bx), %ecx
+addb (%di), %cl
+== or-bwl-imm-reg-16
+.code16
+orb $5, %bl
+orb $0x7f, %cl
+orb $-1, %dh
+orw $5, %bx
+orw $0x1234, %cx
+orw $-128, %dx
+orw $-129, %si
+orl $5, %ebx
+orl $0x12345678, %ecx
+orl $-128, %edx
+orl $-129, %esi
+orw $ext, %bx
+orl $ext, %ebx
+orl $ext+4, %edi
+== or-reg-reg-16
+.code16
+orb %bl, %cl
+orb %dh, %bl
+orw %bx, %cx
+orw %si, %di
+orl %ebx, %ecx
+orl %esi, %edi
+orl %eax, %ebx
+== or-mem-16
+.code16
+orb $5, (%ebx)
+orw $5, (%ebx)
+orl $5, (%ebx)
+orw $0x1234, 4(%ebx)
+orl $0x12345678, 4(%ebx)
+orb %cl, (%ebx)
+orw %cx, (%ebx)
+orl %ecx, (%ebx)
+orb (%ebx), %cl
+orw (%ebx), %cx
+orl (%ebx), %ecx
+orb $5, (%bx)
+orw $0x1234, 4(%bx,%si)
+orl $0x12345678, 300(%bp,%di)
+orw %cx, (%si)
+orl (%bx), %ecx
+orb (%di), %cl
+== adc-bwl-imm-reg-16
+.code16
+adcb $5, %bl
+adcb $0x7f, %cl
+adcb $-1, %dh
+adcw $5, %bx
+adcw $0x1234, %cx
+adcw $-128, %dx
+adcw $-129, %si
+adcl $5, %ebx
+adcl $0x12345678, %ecx
+adcl $-128, %edx
+adcl $-129, %esi
+adcw $ext, %bx
+adcl $ext, %ebx
+adcl $ext+4, %edi
+== adc-reg-reg-16
+.code16
+adcb %bl, %cl
+adcb %dh, %bl
+adcw %bx, %cx
+adcw %si, %di
+adcl %ebx, %ecx
+adcl %esi, %edi
+adcl %eax, %ebx
+== adc-mem-16
+.code16
+adcb $5, (%ebx)
+adcw $5, (%ebx)
+adcl $5, (%ebx)
+adcw $0x1234, 4(%ebx)
+adcl $0x12345678, 4(%ebx)
+adcb %cl, (%ebx)
+adcw %cx, (%ebx)
+adcl %ecx, (%ebx)
+adcb (%ebx), %cl
+adcw (%ebx), %cx
+adcl (%ebx), %ecx
+adcb $5, (%bx)
+adcw $0x1234, 4(%bx,%si)
+adcl $0x12345678, 300(%bp,%di)
+adcw %cx, (%si)
+adcl (%bx), %ecx
+adcb (%di), %cl
+== sbb-bwl-imm-reg-16
+.code16
+sbbb $5, %bl
+sbbb $0x7f, %cl
+sbbb $-1, %dh
+sbbw $5, %bx
+sbbw $0x1234, %cx
+sbbw $-128, %dx
+sbbw $-129, %si
+sbbl $5, %ebx
+sbbl $0x12345678, %ecx
+sbbl $-128, %edx
+sbbl $-129, %esi
+sbbw $ext, %bx
+sbbl $ext, %ebx
+sbbl $ext+4, %edi
+== sbb-reg-reg-16
+.code16
+sbbb %bl, %cl
+sbbb %dh, %bl
+sbbw %bx, %cx
+sbbw %si, %di
+sbbl %ebx, %ecx
+sbbl %esi, %edi
+sbbl %eax, %ebx
+== sbb-mem-16
+.code16
+sbbb $5, (%ebx)
+sbbw $5, (%ebx)
+sbbl $5, (%ebx)
+sbbw $0x1234, 4(%ebx)
+sbbl $0x12345678, 4(%ebx)
+sbbb %cl, (%ebx)
+sbbw %cx, (%ebx)
+sbbl %ecx, (%ebx)
+sbbb (%ebx), %cl
+sbbw (%ebx), %cx
+sbbl (%ebx), %ecx
+sbbb $5, (%bx)
+sbbw $0x1234, 4(%bx,%si)
+sbbl $0x12345678, 300(%bp,%di)
+sbbw %cx, (%si)
+sbbl (%bx), %ecx
+sbbb (%di), %cl
+== and-bwl-imm-reg-16
+.code16
+andb $5, %bl
+andb $0x7f, %cl
+andb $-1, %dh
+andw $5, %bx
+andw $0x1234, %cx
+andw $-128, %dx
+andw $-129, %si
+andl $5, %ebx
+andl $0x12345678, %ecx
+andl $-128, %edx
+andl $-129, %esi
+andw $ext, %bx
+andl $ext, %ebx
+andl $ext+4, %edi
+== and-reg-reg-16
+.code16
+andb %bl, %cl
+andb %dh, %bl
+andw %bx, %cx
+andw %si, %di
+andl %ebx, %ecx
+andl %esi, %edi
+andl %eax, %ebx
+== and-mem-16
+.code16
+andb $5, (%ebx)
+andw $5, (%ebx)
+andl $5, (%ebx)
+andw $0x1234, 4(%ebx)
+andl $0x12345678, 4(%ebx)
+andb %cl, (%ebx)
+andw %cx, (%ebx)
+andl %ecx, (%ebx)
+andb (%ebx), %cl
+andw (%ebx), %cx
+andl (%ebx), %ecx
+andb $5, (%bx)
+andw $0x1234, 4(%bx,%si)
+andl $0x12345678, 300(%bp,%di)
+andw %cx, (%si)
+andl (%bx), %ecx
+andb (%di), %cl
+== sub-bwl-imm-reg-16
+.code16
+subb $5, %bl
+subb $0x7f, %cl
+subb $-1, %dh
+subw $5, %bx
+subw $0x1234, %cx
+subw $-128, %dx
+subw $-129, %si
+subl $5, %ebx
+subl $0x12345678, %ecx
+subl $-128, %edx
+subl $-129, %esi
+subw $ext, %bx
+subl $ext, %ebx
+subl $ext+4, %edi
+== sub-reg-reg-16
+.code16
+subb %bl, %cl
+subb %dh, %bl
+subw %bx, %cx
+subw %si, %di
+subl %ebx, %ecx
+subl %esi, %edi
+subl %eax, %ebx
+== sub-mem-16
+.code16
+subb $5, (%ebx)
+subw $5, (%ebx)
+subl $5, (%ebx)
+subw $0x1234, 4(%ebx)
+subl $0x12345678, 4(%ebx)
+subb %cl, (%ebx)
+subw %cx, (%ebx)
+subl %ecx, (%ebx)
+subb (%ebx), %cl
+subw (%ebx), %cx
+subl (%ebx), %ecx
+subb $5, (%bx)
+subw $0x1234, 4(%bx,%si)
+subl $0x12345678, 300(%bp,%di)
+subw %cx, (%si)
+subl (%bx), %ecx
+subb (%di), %cl
+== xor-bwl-imm-reg-16
+.code16
+xorb $5, %bl
+xorb $0x7f, %cl
+xorb $-1, %dh
+xorw $5, %bx
+xorw $0x1234, %cx
+xorw $-128, %dx
+xorw $-129, %si
+xorl $5, %ebx
+xorl $0x12345678, %ecx
+xorl $-128, %edx
+xorl $-129, %esi
+xorw $ext, %bx
+xorl $ext, %ebx
+xorl $ext+4, %edi
+== xor-reg-reg-16
+.code16
+xorb %bl, %cl
+xorb %dh, %bl
+xorw %bx, %cx
+xorw %si, %di
+xorl %ebx, %ecx
+xorl %esi, %edi
+xorl %eax, %ebx
+== xor-mem-16
+.code16
+xorb $5, (%ebx)
+xorw $5, (%ebx)
+xorl $5, (%ebx)
+xorw $0x1234, 4(%ebx)
+xorl $0x12345678, 4(%ebx)
+xorb %cl, (%ebx)
+xorw %cx, (%ebx)
+xorl %ecx, (%ebx)
+xorb (%ebx), %cl
+xorw (%ebx), %cx
+xorl (%ebx), %ecx
+xorb $5, (%bx)
+xorw $0x1234, 4(%bx,%si)
+xorl $0x12345678, 300(%bp,%di)
+xorw %cx, (%si)
+xorl (%bx), %ecx
+xorb (%di), %cl
+== cmp-bwl-imm-reg-16
+.code16
+cmpb $5, %bl
+cmpb $0x7f, %cl
+cmpb $-1, %dh
+cmpw $5, %bx
+cmpw $0x1234, %cx
+cmpw $-128, %dx
+cmpw $-129, %si
+cmpl $5, %ebx
+cmpl $0x12345678, %ecx
+cmpl $-128, %edx
+cmpl $-129, %esi
+cmpw $ext, %bx
+cmpl $ext, %ebx
+cmpl $ext+4, %edi
+== cmp-reg-reg-16
+.code16
+cmpb %bl, %cl
+cmpb %dh, %bl
+cmpw %bx, %cx
+cmpw %si, %di
+cmpl %ebx, %ecx
+cmpl %esi, %edi
+cmpl %eax, %ebx
+== cmp-mem-16
+.code16
+cmpb $5, (%ebx)
+cmpw $5, (%ebx)
+cmpl $5, (%ebx)
+cmpw $0x1234, 4(%ebx)
+cmpl $0x12345678, 4(%ebx)
+cmpb %cl, (%ebx)
+cmpw %cx, (%ebx)
+cmpl %ecx, (%ebx)
+cmpb (%ebx), %cl
+cmpw (%ebx), %cx
+cmpl (%ebx), %ecx
+cmpb $5, (%bx)
+cmpw $0x1234, 4(%bx,%si)
+cmpl $0x12345678, 300(%bp,%di)
+cmpw %cx, (%si)
+cmpl (%bx), %ecx
+cmpb (%di), %cl
+== test-16
+.code16
+testb $1, %bl
+testb $1, (%ebx)
+testw $0x1234, %bx
+testw $0x1234, (%bx)
+testl $0x12345678, %ebx
+testl $0x12345678, 8(%esi)
+testb %cl, %bl
+testw %cx, %bx
+testl %ecx, %ebx
+testb %cl, (%ebx)
+testw %cx, (%bx)
+testl %ecx, (%bp,%di)
+testw $ext, %bx
+testl $ext, %ebx
+== mov-imm-reg-16
+.code16
+movb $5, %bl
+movb $-1, %ch
+movw $5, %bx
+movw $0x1234, %cx
+movw $-1, %dx
+movw $ext, %bx
+movw $ext+2, %si
+movl $5, %ebx
+movl $0x12345678, %ecx
+movl $-1, %edx
+movl $ext, %ebx
+movl $ext+4, %esi
+== mov-reg-reg-16
+.code16
+movb %bl, %cl
+movb %dh, %bl
+movw %bx, %cx
+movw %si, %di
+movl %ebx, %ecx
+movl %esi, %edi
+movl %eax, %ebx
+movw %ax, %bx
+== mov-mem-16
+.code16
+movb %bl, (%ebx)
+movw %bx, (%ebx)
+movl %ebx, (%ebx)
+movb (%ebx), %cl
+movw (%ebx), %cx
+movl (%ebx), %ecx
+movb $5, (%ebx)
+movw $0x1234, (%ebx)
+movl $0x12345678, (%ebx)
+movw $ext, (%ebx)
+movl $ext, (%ebx)
+movb %cl, 4(%edi)
+movw %cx, -4(%edi)
+movl %ecx, 0x1000(%edi)
+movl %ecx, ext(%edi)
+movl ext(%edi), %ecx
+movb $5, (%bx)
+movw $0x1234, 4(%bx,%si)
+movl $0x12345678, 300(%bp,%di)
+movw %cx, (%si)
+movl (%bx), %ecx
+movb (%di), %cl
+== mov-abs-16
+.code16
+movl %ebx, 0x10
+movl 0x10, %ebx
+movw %bx, 0x1234
+movb %bl, 0x20
+movl %ecx, ext
+movl ext, %ecx
+movw %cx, ext+2
+movb ext, %cl
+== movx-16
+.code16
+movzbw %bl, %cx
+movzbw (%ebx), %cx
+movzbl %bl, %ecx
+movzbl (%ebx), %ecx
+movzwl %bx, %ecx
+movzwl (%ebx), %ecx
+movsbw %bl, %cx
+movsbw (%bx), %cx
+movsbl %bl, %ecx
+movsbl (%bx,%si), %ecx
+movswl %bx, %ecx
+movswl 4(%bp), %ecx
+leal (%ebx), %ecx
+leal 4(%ebx,%esi,2), %ecx
+leal (%bx,%si), %ecx
+leal 4(%bp,%di), %edx
+leal ext(%ebx), %ecx
+leal ext(%bx), %ecx
+== pushpop-16
+.code16
+pushl %eax
+pushl %ebx
+pushl %edi
+popl %eax
+popl %ebx
+popl %edi
+pushl (%ebx)
+pushl 4(%bx)
+pushl $5
+pushl $-128
+pushl $0x12345678
+pushl $ext
+popl (%ebx)
+popl 4(%bx,%di)
+== xchg-16
+.code16
+xchgb %cl, (%ebx)
+xchgw %cx, (%ebx)
+xchgl %ecx, (%ebx)
+xchgb (%ebx), %cl
+xchgw (%bx), %cx
+xchgl (%bx), %ecx
+== unary-16
+.code16
+incb %bl
+incb (%ebx)
+incw (%ebx)
+incl (%ebx)
+decb %cl
+decb (%ebx)
+decw (%bx)
+decl (%bx)
+notb %bl
+notw %bx
+notl %ebx
+notb (%ebx)
+notw (%bx)
+notl (%bx)
+negb %bl
+negw %bx
+negl %ebx
+negb (%ebx)
+negw (%bx)
+negl (%bx)
+mull %ebx
+mull (%ebx)
+imull %ebx
+imull (%bx)
+divl %ebx
+divl (%ebx)
+idivl %ebx
+idivl 4(%bp)
+== imul-16
+.code16
+imulw %bx, %cx
+imulw (%ebx), %cx
+imulw $5, %bx, %cx
+imulw $0x1234, %bx, %cx
+imulw $5, (%bx), %cx
+imulw $0x1234, (%ebx), %cx
+imull %ebx, %ecx
+imull (%ebx), %ecx
+imull $5, %ebx, %ecx
+imull $0x12345678, %ebx, %ecx
+imull $5, (%ebx), %ecx
+imull $0x12345678, (%bx), %ecx
+== shift-16
+.code16
+shlb $3, %bl
+shlb %cl, %bl
+shlb $3, (%ebx)
+shlw $3, %bx
+shlw %cl, %bx
+shlw $3, (%bx)
+shlw %cl, (%ebx)
+shll $3, %ebx
+shll %cl, %ebx
+shll $3, (%ebx)
+shll %cl, (%bx)
+shll $31, %edx
+shrb $3, %bl
+shrb %cl, %bl
+shrb $3, (%ebx)
+shrw $3, %bx
+shrw %cl, %bx
+shrw $3, (%bx)
+shrw %cl, (%ebx)
+shrl $3, %ebx
+shrl %cl, %ebx
+shrl $3, (%ebx)
+shrl %cl, (%bx)
+shrl $31, %edx
+sarb $3, %bl
+sarb %cl, %bl
+sarb $3, (%ebx)
+sarw $3, %bx
+sarw %cl, %bx
+sarw $3, (%bx)
+sarw %cl, (%ebx)
+sarl $3, %ebx
+sarl %cl, %ebx
+sarl $3, (%ebx)
+sarl %cl, (%bx)
+sarl $31, %edx
+shldl $3, %ebx, %ecx
+shrdl $3, %ebx, %ecx
+shldl $3, %ebx, (%ecx)
+shrdl $3, %ebx, (%bx)
+== misc-16
+.code16
+cltd
+sahf
+leave
+nop
+hlt
+ud2
+int $0x10
+int $0x21
+int $255
+== branch-ext-16
+.code16
+jmp ext
+je ext
+jne ext
+jb ext
+jae ext
+jbe ext
+ja ext
+jl ext
+jge ext
+jle ext
+jg ext
+js ext
+jns ext
+jo ext
+jno ext
+jp ext
+jnp ext
+call ext
+jmp ext+8
+call ext-3
+== branch-ind-16
+.code16
+jmp *%eax
+jmp *%ebx
+call *%eax
+call *%edi
+jmp *(%ebx)
+call *(%ebx)
+jmp *4(%ebx)
+jmp *(%bx)
+call *(%bx)
+call *(%bx,%si)
+call *8(%bp)
+jmp *ext
+call *ext
+jmp *ext(%ebx)
+== ret-16
+.code16
+ret
+ret $4
+ret $0x1234
+== cond-16
+.code16
+sete %bl
+setne %cl
+setb (%ebx)
+setg (%bx)
+sets %dh
+cmovel %ebx, %ecx
+cmovnel (%ebx), %ecx
+cmovbl (%bx), %ecx
+cmovgl %esi, %edi
+cmovsl 4(%bp), %edx
+== atomic-16
+.code16
+bswapl %ebx
+bswapl %edi
+xaddb %cl, (%ebx)
+xaddw %cx, (%ebx)
+xaddl %ecx, (%bx)
+cmpxchgb %cl, (%ebx)
+cmpxchgw %cx, (%bx)
+cmpxchgl %ecx, (%ebx)
+cmpxchg8b (%ebx)
+cmpxchg8b (%bx)
+== lock-16
+.code16
+lock addl %ebx, (%ebx)
+lock addw %bx, (%ebx)
+lock addl %ebx, (%bx)
+lock incl (%ebx)
+lock decw (%bx)
+lock xaddl %ebx, (%ebx)
+lock cmpxchgw %cx, (%bx)
+lock xchgl %ecx, (%ebx)
+lock orb $1, (%bx)
+lock andl $0x12345678, (%ebx)
+lock negl (%bx)
+lock notw (%ebx)
+== rep-16
+.code16
+rep
+repne
+repz
+repnz
+repe
+rep nop
+repne nop
+== x87-16
+.code16
+flds (%ebx)
+fldl (%ebx)
+flds (%bx)
+fldl 8(%bx,%si)
+fsts (%bx)
+fstpl (%ebx)
+filds (%bx)
+fildl (%ebx)
+fildll (%bx)
+fistpl (%bx)
+fistpll (%ebx)
+fadds (%bx)
+faddl (%ebx)
+fmuls (%bx)
+fsubl (%bx)
+fdivrl (%ebx)
+fchs
+fabs
+fldz
+fld1
+fxch %st(1)
+fld %st(2)
+fnstsw %ax
+fnstsw (%bx)
+fnstcw (%bx)
+fldcw (%ebx)
+fucompp
+fcompp
+faddp %st, %st(1)
+fcomip %st(1), %st
+== addr16-16
+.code16
+movw (%bx,%si), %cx
+movw (%bx,%di), %cx
+movw (%bp,%si), %cx
+movw (%bp,%di), %cx
+movw (%si), %cx
+movw (%di), %cx
+movw (%bp), %cx
+movw (%bx), %cx
+movw 4(%bx,%si), %cx
+movw 4(%bx,%di), %cx
+movw 4(%bp,%si), %cx
+movw 4(%bp,%di), %cx
+movw 4(%si), %cx
+movw 4(%di), %cx
+movw 4(%bp), %cx
+movw 4(%bx), %cx
+movw 300(%bx,%si), %cx
+movw 300(%bp), %cx
+movw -300(%di), %cx
+movw 127(%bx), %cx
+movw 128(%bx), %cx
+movw -128(%bx), %cx
+movw -129(%bx), %cx
+movw 0xff80(%bx), %cx
+movw 0xffff(%bx), %cx
+movw -1(%bx), %cx
+movw 0(%bx), %cx
+movw 0(%bp), %cx
+movw ext(%bx), %cx
+movw ext(%bp,%si), %cx
+movw ext+2(%di), %cx
+movw ext, %cx
+movw 0x1234, %cx
+movw 0, %cx
+movw 0xffff, %cx
+movw %cx, ext(%si)
+== addr32-16
+.code16
+movw (%eax), %cx
+movw (%ebx,%esi), %cx
+movw (%ebx,%esi,2), %cx
+movw 4(%ebx,%esi,4), %cx
+movw 4(%esp), %cx
+movw (%esp), %cx
+movw (%ebp), %cx
+movw 4(%ebp), %cx
+movw 0x12345678(%eax), %cx
+movw 0x1000(,%esi,4), %cx
+movw ext(,%esi,4), %cx
+movw ext(%ebx), %cx
+movw 127(%eax), %cx
+movw 128(%eax), %cx
+movw -128(%eax), %cx
+movw -129(%eax), %cx
+movw (%edi), %cx
+movw 4(%edi,%eax,8), %cx
+== seg-16
+.code16
+movw %es:(%bx), %cx
+movw %cs:(%bx), %cx
+movw %ss:(%bx), %cx
+movw %ds:(%bx), %cx
+movw %fs:(%bx), %cx
+movw %gs:(%bx), %cx
+movw %es:(%ebx), %cx
+movw %gs:(%ebx), %cx
+movl %fs:(%ebx), %ecx
+movl %ecx, %es:(%edi)
+movl %ecx, %ss:(%bp)
+movw %es:0x10, %cx
+movl %fs:0, %ecx
+movl %cs:ext, %ecx
+movw %cx, %gs:8
+movb $1, %es:(%di)
+lock addl %eax, %es:(%edi)
+lock addw %cx, %gs:(%bx)
+lock incl %fs:(%ebx)
+rep nop
+addl $5, %ds:(%si)
+incl %ss:4(%bp)
+fldl %es:(%bx)
+fldl %es:(%ebx)
+setne %ds:(%bx)
+movzbw %es:(%bx), %cx
+pushl %es:(%bx)
+leal %es:(%bx), %ecx
+cmpxchg8b %fs:(%ebx)
+== add-bwl-imm-reg-32
+.code32
+addb $5, %bl
+addb $0x7f, %cl
+addb $-1, %dh
+addw $5, %bx
+addw $0x1234, %cx
+addw $-128, %dx
+addw $-129, %si
+addl $5, %ebx
+addl $0x12345678, %ecx
+addl $-128, %edx
+addl $-129, %esi
+addw $ext, %bx
+addl $ext, %ebx
+addl $ext+4, %edi
+== add-reg-reg-32
+.code32
+addb %bl, %cl
+addb %dh, %bl
+addw %bx, %cx
+addw %si, %di
+addl %ebx, %ecx
+addl %esi, %edi
+addl %eax, %ebx
+== add-mem-32
+.code32
+addb $5, (%ebx)
+addw $5, (%ebx)
+addl $5, (%ebx)
+addw $0x1234, 4(%ebx)
+addl $0x12345678, 4(%ebx)
+addb %cl, (%ebx)
+addw %cx, (%ebx)
+addl %ecx, (%ebx)
+addb (%ebx), %cl
+addw (%ebx), %cx
+addl (%ebx), %ecx
+addb $5, (%bx)
+addw $0x1234, 4(%bx,%si)
+addl $0x12345678, 300(%bp,%di)
+addw %cx, (%si)
+addl (%bx), %ecx
+addb (%di), %cl
+== or-bwl-imm-reg-32
+.code32
+orb $5, %bl
+orb $0x7f, %cl
+orb $-1, %dh
+orw $5, %bx
+orw $0x1234, %cx
+orw $-128, %dx
+orw $-129, %si
+orl $5, %ebx
+orl $0x12345678, %ecx
+orl $-128, %edx
+orl $-129, %esi
+orw $ext, %bx
+orl $ext, %ebx
+orl $ext+4, %edi
+== or-reg-reg-32
+.code32
+orb %bl, %cl
+orb %dh, %bl
+orw %bx, %cx
+orw %si, %di
+orl %ebx, %ecx
+orl %esi, %edi
+orl %eax, %ebx
+== or-mem-32
+.code32
+orb $5, (%ebx)
+orw $5, (%ebx)
+orl $5, (%ebx)
+orw $0x1234, 4(%ebx)
+orl $0x12345678, 4(%ebx)
+orb %cl, (%ebx)
+orw %cx, (%ebx)
+orl %ecx, (%ebx)
+orb (%ebx), %cl
+orw (%ebx), %cx
+orl (%ebx), %ecx
+orb $5, (%bx)
+orw $0x1234, 4(%bx,%si)
+orl $0x12345678, 300(%bp,%di)
+orw %cx, (%si)
+orl (%bx), %ecx
+orb (%di), %cl
+== adc-bwl-imm-reg-32
+.code32
+adcb $5, %bl
+adcb $0x7f, %cl
+adcb $-1, %dh
+adcw $5, %bx
+adcw $0x1234, %cx
+adcw $-128, %dx
+adcw $-129, %si
+adcl $5, %ebx
+adcl $0x12345678, %ecx
+adcl $-128, %edx
+adcl $-129, %esi
+adcw $ext, %bx
+adcl $ext, %ebx
+adcl $ext+4, %edi
+== adc-reg-reg-32
+.code32
+adcb %bl, %cl
+adcb %dh, %bl
+adcw %bx, %cx
+adcw %si, %di
+adcl %ebx, %ecx
+adcl %esi, %edi
+adcl %eax, %ebx
+== adc-mem-32
+.code32
+adcb $5, (%ebx)
+adcw $5, (%ebx)
+adcl $5, (%ebx)
+adcw $0x1234, 4(%ebx)
+adcl $0x12345678, 4(%ebx)
+adcb %cl, (%ebx)
+adcw %cx, (%ebx)
+adcl %ecx, (%ebx)
+adcb (%ebx), %cl
+adcw (%ebx), %cx
+adcl (%ebx), %ecx
+adcb $5, (%bx)
+adcw $0x1234, 4(%bx,%si)
+adcl $0x12345678, 300(%bp,%di)
+adcw %cx, (%si)
+adcl (%bx), %ecx
+adcb (%di), %cl
+== sbb-bwl-imm-reg-32
+.code32
+sbbb $5, %bl
+sbbb $0x7f, %cl
+sbbb $-1, %dh
+sbbw $5, %bx
+sbbw $0x1234, %cx
+sbbw $-128, %dx
+sbbw $-129, %si
+sbbl $5, %ebx
+sbbl $0x12345678, %ecx
+sbbl $-128, %edx
+sbbl $-129, %esi
+sbbw $ext, %bx
+sbbl $ext, %ebx
+sbbl $ext+4, %edi
+== sbb-reg-reg-32
+.code32
+sbbb %bl, %cl
+sbbb %dh, %bl
+sbbw %bx, %cx
+sbbw %si, %di
+sbbl %ebx, %ecx
+sbbl %esi, %edi
+sbbl %eax, %ebx
+== sbb-mem-32
+.code32
+sbbb $5, (%ebx)
+sbbw $5, (%ebx)
+sbbl $5, (%ebx)
+sbbw $0x1234, 4(%ebx)
+sbbl $0x12345678, 4(%ebx)
+sbbb %cl, (%ebx)
+sbbw %cx, (%ebx)
+sbbl %ecx, (%ebx)
+sbbb (%ebx), %cl
+sbbw (%ebx), %cx
+sbbl (%ebx), %ecx
+sbbb $5, (%bx)
+sbbw $0x1234, 4(%bx,%si)
+sbbl $0x12345678, 300(%bp,%di)
+sbbw %cx, (%si)
+sbbl (%bx), %ecx
+sbbb (%di), %cl
+== and-bwl-imm-reg-32
+.code32
+andb $5, %bl
+andb $0x7f, %cl
+andb $-1, %dh
+andw $5, %bx
+andw $0x1234, %cx
+andw $-128, %dx
+andw $-129, %si
+andl $5, %ebx
+andl $0x12345678, %ecx
+andl $-128, %edx
+andl $-129, %esi
+andw $ext, %bx
+andl $ext, %ebx
+andl $ext+4, %edi
+== and-reg-reg-32
+.code32
+andb %bl, %cl
+andb %dh, %bl
+andw %bx, %cx
+andw %si, %di
+andl %ebx, %ecx
+andl %esi, %edi
+andl %eax, %ebx
+== and-mem-32
+.code32
+andb $5, (%ebx)
+andw $5, (%ebx)
+andl $5, (%ebx)
+andw $0x1234, 4(%ebx)
+andl $0x12345678, 4(%ebx)
+andb %cl, (%ebx)
+andw %cx, (%ebx)
+andl %ecx, (%ebx)
+andb (%ebx), %cl
+andw (%ebx), %cx
+andl (%ebx), %ecx
+andb $5, (%bx)
+andw $0x1234, 4(%bx,%si)
+andl $0x12345678, 300(%bp,%di)
+andw %cx, (%si)
+andl (%bx), %ecx
+andb (%di), %cl
+== sub-bwl-imm-reg-32
+.code32
+subb $5, %bl
+subb $0x7f, %cl
+subb $-1, %dh
+subw $5, %bx
+subw $0x1234, %cx
+subw $-128, %dx
+subw $-129, %si
+subl $5, %ebx
+subl $0x12345678, %ecx
+subl $-128, %edx
+subl $-129, %esi
+subw $ext, %bx
+subl $ext, %ebx
+subl $ext+4, %edi
+== sub-reg-reg-32
+.code32
+subb %bl, %cl
+subb %dh, %bl
+subw %bx, %cx
+subw %si, %di
+subl %ebx, %ecx
+subl %esi, %edi
+subl %eax, %ebx
+== sub-mem-32
+.code32
+subb $5, (%ebx)
+subw $5, (%ebx)
+subl $5, (%ebx)
+subw $0x1234, 4(%ebx)
+subl $0x12345678, 4(%ebx)
+subb %cl, (%ebx)
+subw %cx, (%ebx)
+subl %ecx, (%ebx)
+subb (%ebx), %cl
+subw (%ebx), %cx
+subl (%ebx), %ecx
+subb $5, (%bx)
+subw $0x1234, 4(%bx,%si)
+subl $0x12345678, 300(%bp,%di)
+subw %cx, (%si)
+subl (%bx), %ecx
+subb (%di), %cl
+== xor-bwl-imm-reg-32
+.code32
+xorb $5, %bl
+xorb $0x7f, %cl
+xorb $-1, %dh
+xorw $5, %bx
+xorw $0x1234, %cx
+xorw $-128, %dx
+xorw $-129, %si
+xorl $5, %ebx
+xorl $0x12345678, %ecx
+xorl $-128, %edx
+xorl $-129, %esi
+xorw $ext, %bx
+xorl $ext, %ebx
+xorl $ext+4, %edi
+== xor-reg-reg-32
+.code32
+xorb %bl, %cl
+xorb %dh, %bl
+xorw %bx, %cx
+xorw %si, %di
+xorl %ebx, %ecx
+xorl %esi, %edi
+xorl %eax, %ebx
+== xor-mem-32
+.code32
+xorb $5, (%ebx)
+xorw $5, (%ebx)
+xorl $5, (%ebx)
+xorw $0x1234, 4(%ebx)
+xorl $0x12345678, 4(%ebx)
+xorb %cl, (%ebx)
+xorw %cx, (%ebx)
+xorl %ecx, (%ebx)
+xorb (%ebx), %cl
+xorw (%ebx), %cx
+xorl (%ebx), %ecx
+xorb $5, (%bx)
+xorw $0x1234, 4(%bx,%si)
+xorl $0x12345678, 300(%bp,%di)
+xorw %cx, (%si)
+xorl (%bx), %ecx
+xorb (%di), %cl
+== cmp-bwl-imm-reg-32
+.code32
+cmpb $5, %bl
+cmpb $0x7f, %cl
+cmpb $-1, %dh
+cmpw $5, %bx
+cmpw $0x1234, %cx
+cmpw $-128, %dx
+cmpw $-129, %si
+cmpl $5, %ebx
+cmpl $0x12345678, %ecx
+cmpl $-128, %edx
+cmpl $-129, %esi
+cmpw $ext, %bx
+cmpl $ext, %ebx
+cmpl $ext+4, %edi
+== cmp-reg-reg-32
+.code32
+cmpb %bl, %cl
+cmpb %dh, %bl
+cmpw %bx, %cx
+cmpw %si, %di
+cmpl %ebx, %ecx
+cmpl %esi, %edi
+cmpl %eax, %ebx
+== cmp-mem-32
+.code32
+cmpb $5, (%ebx)
+cmpw $5, (%ebx)
+cmpl $5, (%ebx)
+cmpw $0x1234, 4(%ebx)
+cmpl $0x12345678, 4(%ebx)
+cmpb %cl, (%ebx)
+cmpw %cx, (%ebx)
+cmpl %ecx, (%ebx)
+cmpb (%ebx), %cl
+cmpw (%ebx), %cx
+cmpl (%ebx), %ecx
+cmpb $5, (%bx)
+cmpw $0x1234, 4(%bx,%si)
+cmpl $0x12345678, 300(%bp,%di)
+cmpw %cx, (%si)
+cmpl (%bx), %ecx
+cmpb (%di), %cl
+== test-32
+.code32
+testb $1, %bl
+testb $1, (%ebx)
+testw $0x1234, %bx
+testw $0x1234, (%bx)
+testl $0x12345678, %ebx
+testl $0x12345678, 8(%esi)
+testb %cl, %bl
+testw %cx, %bx
+testl %ecx, %ebx
+testb %cl, (%ebx)
+testw %cx, (%bx)
+testl %ecx, (%bp,%di)
+testw $ext, %bx
+testl $ext, %ebx
+== mov-imm-reg-32
+.code32
+movb $5, %bl
+movb $-1, %ch
+movw $5, %bx
+movw $0x1234, %cx
+movw $-1, %dx
+movw $ext, %bx
+movw $ext+2, %si
+movl $5, %ebx
+movl $0x12345678, %ecx
+movl $-1, %edx
+movl $ext, %ebx
+movl $ext+4, %esi
+== mov-reg-reg-32
+.code32
+movb %bl, %cl
+movb %dh, %bl
+movw %bx, %cx
+movw %si, %di
+movl %ebx, %ecx
+movl %esi, %edi
+movl %eax, %ebx
+movw %ax, %bx
+== mov-mem-32
+.code32
+movb %bl, (%ebx)
+movw %bx, (%ebx)
+movl %ebx, (%ebx)
+movb (%ebx), %cl
+movw (%ebx), %cx
+movl (%ebx), %ecx
+movb $5, (%ebx)
+movw $0x1234, (%ebx)
+movl $0x12345678, (%ebx)
+movw $ext, (%ebx)
+movl $ext, (%ebx)
+movb %cl, 4(%edi)
+movw %cx, -4(%edi)
+movl %ecx, 0x1000(%edi)
+movl %ecx, ext(%edi)
+movl ext(%edi), %ecx
+movb $5, (%bx)
+movw $0x1234, 4(%bx,%si)
+movl $0x12345678, 300(%bp,%di)
+movw %cx, (%si)
+movl (%bx), %ecx
+movb (%di), %cl
+== mov-abs-32
+.code32
+movl %ebx, 0x10
+movl 0x10, %ebx
+movw %bx, 0x1234
+movb %bl, 0x20
+movl %ecx, ext
+movl ext, %ecx
+movw %cx, ext+2
+movb ext, %cl
+== movx-32
+.code32
+movzbw %bl, %cx
+movzbw (%ebx), %cx
+movzbl %bl, %ecx
+movzbl (%ebx), %ecx
+movzwl %bx, %ecx
+movzwl (%ebx), %ecx
+movsbw %bl, %cx
+movsbw (%bx), %cx
+movsbl %bl, %ecx
+movsbl (%bx,%si), %ecx
+movswl %bx, %ecx
+movswl 4(%bp), %ecx
+leal (%ebx), %ecx
+leal 4(%ebx,%esi,2), %ecx
+leal (%bx,%si), %ecx
+leal 4(%bp,%di), %edx
+leal ext(%ebx), %ecx
+leal ext(%bx), %ecx
+== pushpop-32
+.code32
+pushl %eax
+pushl %ebx
+pushl %edi
+popl %eax
+popl %ebx
+popl %edi
+pushl (%ebx)
+pushl 4(%bx)
+pushl $5
+pushl $-128
+pushl $0x12345678
+pushl $ext
+popl (%ebx)
+popl 4(%bx,%di)
+== xchg-32
+.code32
+xchgb %cl, (%ebx)
+xchgw %cx, (%ebx)
+xchgl %ecx, (%ebx)
+xchgb (%ebx), %cl
+xchgw (%bx), %cx
+xchgl (%bx), %ecx
+== unary-32
+.code32
+incb %bl
+incb (%ebx)
+incw (%ebx)
+incl (%ebx)
+decb %cl
+decb (%ebx)
+decw (%bx)
+decl (%bx)
+notb %bl
+notw %bx
+notl %ebx
+notb (%ebx)
+notw (%bx)
+notl (%bx)
+negb %bl
+negw %bx
+negl %ebx
+negb (%ebx)
+negw (%bx)
+negl (%bx)
+mull %ebx
+mull (%ebx)
+imull %ebx
+imull (%bx)
+divl %ebx
+divl (%ebx)
+idivl %ebx
+idivl 4(%bp)
+== imul-32
+.code32
+imulw %bx, %cx
+imulw (%ebx), %cx
+imulw $5, %bx, %cx
+imulw $0x1234, %bx, %cx
+imulw $5, (%bx), %cx
+imulw $0x1234, (%ebx), %cx
+imull %ebx, %ecx
+imull (%ebx), %ecx
+imull $5, %ebx, %ecx
+imull $0x12345678, %ebx, %ecx
+imull $5, (%ebx), %ecx
+imull $0x12345678, (%bx), %ecx
+== shift-32
+.code32
+shlb $3, %bl
+shlb %cl, %bl
+shlb $3, (%ebx)
+shlw $3, %bx
+shlw %cl, %bx
+shlw $3, (%bx)
+shlw %cl, (%ebx)
+shll $3, %ebx
+shll %cl, %ebx
+shll $3, (%ebx)
+shll %cl, (%bx)
+shll $31, %edx
+shrb $3, %bl
+shrb %cl, %bl
+shrb $3, (%ebx)
+shrw $3, %bx
+shrw %cl, %bx
+shrw $3, (%bx)
+shrw %cl, (%ebx)
+shrl $3, %ebx
+shrl %cl, %ebx
+shrl $3, (%ebx)
+shrl %cl, (%bx)
+shrl $31, %edx
+sarb $3, %bl
+sarb %cl, %bl
+sarb $3, (%ebx)
+sarw $3, %bx
+sarw %cl, %bx
+sarw $3, (%bx)
+sarw %cl, (%ebx)
+sarl $3, %ebx
+sarl %cl, %ebx
+sarl $3, (%ebx)
+sarl %cl, (%bx)
+sarl $31, %edx
+shldl $3, %ebx, %ecx
+shrdl $3, %ebx, %ecx
+shldl $3, %ebx, (%ecx)
+shrdl $3, %ebx, (%bx)
+== misc-32
+.code32
+cltd
+sahf
+leave
+nop
+hlt
+ud2
+int $0x10
+int $0x21
+int $255
+== branch-ext-32
+.code32
+jmp ext
+je ext
+jne ext
+jb ext
+jae ext
+jbe ext
+ja ext
+jl ext
+jge ext
+jle ext
+jg ext
+js ext
+jns ext
+jo ext
+jno ext
+jp ext
+jnp ext
+call ext
+jmp ext+8
+call ext-3
+== branch-ind-32
+.code32
+jmp *%eax
+jmp *%ebx
+call *%eax
+call *%edi
+jmp *(%ebx)
+call *(%ebx)
+jmp *4(%ebx)
+jmp *(%bx)
+call *(%bx)
+call *(%bx,%si)
+call *8(%bp)
+jmp *ext
+call *ext
+jmp *ext(%ebx)
+== ret-32
+.code32
+ret
+ret $4
+ret $0x1234
+== cond-32
+.code32
+sete %bl
+setne %cl
+setb (%ebx)
+setg (%bx)
+sets %dh
+cmovel %ebx, %ecx
+cmovnel (%ebx), %ecx
+cmovbl (%bx), %ecx
+cmovgl %esi, %edi
+cmovsl 4(%bp), %edx
+== atomic-32
+.code32
+bswapl %ebx
+bswapl %edi
+xaddb %cl, (%ebx)
+xaddw %cx, (%ebx)
+xaddl %ecx, (%bx)
+cmpxchgb %cl, (%ebx)
+cmpxchgw %cx, (%bx)
+cmpxchgl %ecx, (%ebx)
+cmpxchg8b (%ebx)
+cmpxchg8b (%bx)
+== lock-32
+.code32
+lock addl %ebx, (%ebx)
+lock addw %bx, (%ebx)
+lock addl %ebx, (%bx)
+lock incl (%ebx)
+lock decw (%bx)
+lock xaddl %ebx, (%ebx)
+lock cmpxchgw %cx, (%bx)
+lock xchgl %ecx, (%ebx)
+lock orb $1, (%bx)
+lock andl $0x12345678, (%ebx)
+lock negl (%bx)
+lock notw (%ebx)
+== rep-32
+.code32
+rep
+repne
+repz
+repnz
+repe
+rep nop
+repne nop
+== x87-32
+.code32
+flds (%ebx)
+fldl (%ebx)
+flds (%bx)
+fldl 8(%bx,%si)
+fsts (%bx)
+fstpl (%ebx)
+filds (%bx)
+fildl (%ebx)
+fildll (%bx)
+fistpl (%bx)
+fistpll (%ebx)
+fadds (%bx)
+faddl (%ebx)
+fmuls (%bx)
+fsubl (%bx)
+fdivrl (%ebx)
+fchs
+fabs
+fldz
+fld1
+fxch %st(1)
+fld %st(2)
+fnstsw %ax
+fnstsw (%bx)
+fnstcw (%bx)
+fldcw (%ebx)
+fucompp
+fcompp
+faddp %st, %st(1)
+fcomip %st(1), %st
+== addr16-32
+.code32
+movw (%bx,%si), %cx
+movw (%bx,%di), %cx
+movw (%bp,%si), %cx
+movw (%bp,%di), %cx
+movw (%si), %cx
+movw (%di), %cx
+movw (%bp), %cx
+movw (%bx), %cx
+movw 4(%bx,%si), %cx
+movw 4(%bx,%di), %cx
+movw 4(%bp,%si), %cx
+movw 4(%bp,%di), %cx
+movw 4(%si), %cx
+movw 4(%di), %cx
+movw 4(%bp), %cx
+movw 4(%bx), %cx
+movw 300(%bx,%si), %cx
+movw 300(%bp), %cx
+movw -300(%di), %cx
+movw 127(%bx), %cx
+movw 128(%bx), %cx
+movw -128(%bx), %cx
+movw -129(%bx), %cx
+movw 0xff80(%bx), %cx
+movw 0xffff(%bx), %cx
+movw -1(%bx), %cx
+movw 0(%bx), %cx
+movw 0(%bp), %cx
+movw ext(%bx), %cx
+movw ext(%bp,%si), %cx
+movw ext+2(%di), %cx
+movw ext, %cx
+movw 0x1234, %cx
+movw 0, %cx
+movw 0xffff, %cx
+movw %cx, ext(%si)
+== addr32-32
+.code32
+movw (%eax), %cx
+movw (%ebx,%esi), %cx
+movw (%ebx,%esi,2), %cx
+movw 4(%ebx,%esi,4), %cx
+movw 4(%esp), %cx
+movw (%esp), %cx
+movw (%ebp), %cx
+movw 4(%ebp), %cx
+movw 0x12345678(%eax), %cx
+movw 0x1000(,%esi,4), %cx
+movw ext(,%esi,4), %cx
+movw ext(%ebx), %cx
+movw 127(%eax), %cx
+movw 128(%eax), %cx
+movw -128(%eax), %cx
+movw -129(%eax), %cx
+movw (%edi), %cx
+movw 4(%edi,%eax,8), %cx
+== seg-32
+.code32
+movw %es:(%bx), %cx
+movw %cs:(%bx), %cx
+movw %ss:(%bx), %cx
+movw %ds:(%bx), %cx
+movw %fs:(%bx), %cx
+movw %gs:(%bx), %cx
+movw %es:(%ebx), %cx
+movw %gs:(%ebx), %cx
+movl %fs:(%ebx), %ecx
+movl %ecx, %es:(%edi)
+movl %ecx, %ss:(%bp)
+movw %es:0x10, %cx
+movl %fs:0, %ecx
+movl %cs:ext, %ecx
+movw %cx, %gs:8
+movb $1, %es:(%di)
+lock addl %eax, %es:(%edi)
+lock addw %cx, %gs:(%bx)
+lock incl %fs:(%ebx)
+rep nop
+addl $5, %ds:(%si)
+incl %ss:4(%bp)
+fldl %es:(%bx)
+fldl %es:(%ebx)
+setne %ds:(%bx)
+movzbw %es:(%bx), %cx
+pushl %es:(%bx)
+leal %es:(%bx), %ecx
+cmpxchg8b %fs:(%ebx)
+== switch-a
+.code16
+movl $1, %ebx
+.code32
+movl $1, %ebx
+.code16gcc
+ret
+.code16
+ret
+.code32
+ret
+.code16gcc
+movl $1, %ebx
+== switch-section
+.code16
+.section .other,"ax"
+nop
+.text
+movl $1, %ebx
+.section .other,"ax"
+movl $1, %ebx
+.text
+movw %cx, (%bx)
+== gcc16-ret
+.code16gcc
+ret
+ret $4
+call ext
+call *%eax
+call *(%bx)
+jmp *(%bx)
+jmp *%eax
+jmp ext
+je ext
+leave
+pushl $5
+pushl %ebx
+popl %ebx
+cltd
+movl $1, %ebx
+movw $1, %bx
+sete %bl
+== gcc16-branch
+.code16gcc
+jmp ext
+jne ext
+call ext
+call ext+4

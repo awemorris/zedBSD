@@ -1007,6 +1007,67 @@ and
 .B .code16
 are errors.
 .TP
+.B .code16
+.TQ
+.B .code16gcc
+.TQ
+.B .code32
+(i386) Set the mode of the instructions that follow, until the next of the
+three.
+The mode is 32-bit code at the start and stays over changes of section.
+In 16-bit code a register or an operand of 32 bits takes the operand-size
+prefix, and the registers of a memory operand that are 32 bits take the
+address-size prefix (and the other way round in 32-bit code); an address
+without registers has 16 bits, with a displacement or an absolute address of
+at most 16 bits and the 16-bit relocations; a branch to a label has a 16-bit
+field and a PC-relative relocation of 16 bits.
+A 16-bit address is built of
+.B %bx
+or
+.B %bp
+and
+.B %si
+or
+.BR %di ,
+with the scale 1.
+.B .code16gcc
+is the mode of the compiler's 16-bit code: the same, except that
+.BR call ,
+.B ret
+and an indirect
+.B jmp
+or
+.B call
+through memory, written with no size, have 32 bits (the operand-size prefix
+is written), while the jumps to a label are 16-bit.
+The prefixes of an instruction are written in this order: a repeat prefix
+.RB ( rep ,
+.BR repe ,
+.BR repz ,
+.BR repne
+or
+.BR repnz ,
+alone on a line or before the instruction), a segment override
+.RB ( %es: ,
+.BR %cs: ,
+.BR %ss: ,
+.BR %ds: ,
+.B %fs:
+or
+.BR %gs: ),
+the address-size prefix, the operand-size prefix, and
+.BR lock .
+.TP
+.B .code64
+(i386) An error: the 64-bit mode is not supported.
+.TP
+.B .att_syntax
+(i386) Accepted, alone or with the word
+.BR prefix ,
+as the only syntax; the Intel syntax and
+.B noprefix
+are errors.
+.TP
 .BI .arch " name"
 (arm64) Accepted when the name is
 .B armv8\-a
@@ -1119,7 +1180,8 @@ No debugging information is made, and
 does nothing.
 .IP \(bu 2
 Branches are never made shorter or longer to suit the distance: on x86_64
-they are always the 32-bit form.
+they are always the 32-bit form, and on i386 the form of the mode (32 bits,
+or 16 bits in 16-bit code).
 The assembler can run in passes for a CPU whose instructions have a short
 and a long form, but no CPU asks for it yet.
 A CPU that does gets its text assembled once more for every round of

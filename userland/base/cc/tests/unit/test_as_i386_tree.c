@@ -28,7 +28,7 @@
  *
  * The rest of the tests exercise the assembler's i386 hooks directly: the
  * relocations of data directives and instruction operands with a modifier,
- * the .code32 directive, and the padding of a code section.
+ * the .code32, .code16 and .code16gcc directives, and the padding of a code section.
  */
 
 #include <stdio.h>
@@ -1230,8 +1230,8 @@ test_data_relocations(void)
  * refuses each, and says so.
  *
  * An 8-byte value has no relocation on this target, nor has a 2-byte offset from the table, nor one relative
- * to the place, nor a value through the procedure linkage table; a modifier the target does not have is unknown, and .code16 is not
- * the one mode the assembler supports.
+ * to the place, nor a value through the procedure linkage table; a modifier the target does not have is unknown, and
+ * the 64-bit mode and the Intel syntax are not read.
  */
 static void
 test_refused_forms(void)
@@ -1251,8 +1251,9 @@ test_refused_forms(void)
 	/* A modifier the target does not know. */
 	CHECK(assemble_refused("\t.data\n\t.long ext@bogus\n") >= 1);
 
-	/* The 16-bit mode is not supported. */
-	CHECK(assemble_refused("\t.code16\n\tnop\n") >= 1);
+	/* The 64-bit mode is not supported, and nor is the Intel syntax. */
+	CHECK(assemble_refused("\t.code64\n\tnop\n") >= 1);
+	CHECK(assemble_refused("\t.intel_syntax noprefix\n\tnop\n") >= 1);
 
 	/* A 64-bit register is not an i386 operand. */
 	CHECK(assemble_refused("\t.text\n\tmovl %rax, %eax\n") >= 1);
@@ -1467,6 +1468,60 @@ test_code32_directive(void)
 	zc_obj_free(&second);
 }
 
+/*
+ * Checks the .code16 and .code16gcc directives: the mode they set is the one the instructions that follow are
+ * written in, until .code32 sets it back.
+ *
+ * The bytes are from the instruction set reference: movl $1,%eax is B8+r id, and in 16-bit code it takes the
+ * operand-size prefix 66; ret is C3, and for the compiler's 16-bit code (.code16gcc) the bare ret is a 32-bit
+ * return, 66 C3.
+ */
+static void
+test_code16_directive(void)
+{
+	static const char source[] =
+		"\t.code16\n"
+		"\t.text\n"
+		"\tmovl $1, %eax\n"
+		"\t.code32\n"
+		"\tmovl $1, %eax\n"
+		"\t.code16gcc\n"
+		"\tret\n"
+		"\t.code16\n"
+		"\tret\n"
+		"\t.code32\n"
+		"\tret\n";
+	static const unsigned char expected_bytes[] = {
+		0x66, 0xb8, 0x01, 0x00, 0x00, 0x00,
+		0xb8, 0x01, 0x00, 0x00, 0x00,
+		0x66, 0xc3,
+		0xc3,
+		0xc3
+	};
+	struct zc_obj obj;
+	const struct zc_obj_section *section;
+	uint32_t index;
+	int status;
+
+	/* Assembles the source. */
+	work_setup();
+	status = assemble_text("code16.s", source, strlen(source), "code16.o", &obj);
+	if (status != 0)
+		return;
+
+	/* The bytes are as the reference gives them. */
+	index = zc_obj_find_section(&obj, ".text");
+	CHECK(index != ZC_OBJ_NONE);
+	if (index != ZC_OBJ_NONE) {
+		section = zc_obj_section_at(&obj, index);
+		CHECK_U64(section->data.length, sizeof(expected_bytes));
+		if (section->data.length == sizeof(expected_bytes))
+			CHECK_MEM(section->data.data, expected_bytes, sizeof(expected_bytes));
+	}
+
+	zc_obj_free(&obj);
+}
+
 /* Checks crt0 i386. */
 static void
 test_crt0_i386(void)
@@ -1521,6 +1576,7 @@ main(void)
 	test_operand_relocations();
 	test_padding();
 	test_code32_directive();
+	test_code16_directive();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_as_i386_tree");
