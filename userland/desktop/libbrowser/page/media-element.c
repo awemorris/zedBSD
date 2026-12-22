@@ -266,7 +266,8 @@ media_element_select_run(
 
 /*
  * Moves the ready state to a value, one step at a time (each step has its
- * own events), up or down.
+ * own events), up or down; while a seek is under way it rises no further
+ * than the current data (the round that ends the seek takes it on).
  */
 void
 media_element_set_ready(
@@ -276,10 +277,14 @@ media_element_set_ready(
 	/* One step toward the value until it is reached (a seek made by a step does not move the state on its own meanwhile). */
 	media->readying = 1;
 	while (media->ready_state != ready) {
-		if (media->ready_state < ready)
+		if (media->ready_state < ready) {
+			/* A seek under way rises no further than the current data: canplay and playing come after seeked. */
+			if (media->seeking && media->ready_state >= BIND_MEDIA_HAVE_CURRENT_DATA)
+				break;
 			media_element_step_up(media);
-		else
+		} else {
 			media_element_step_down(media);
+		}
 	}
 	media->readying = 0;
 }
