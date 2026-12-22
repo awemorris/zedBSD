@@ -425,8 +425,12 @@ struct page {
 	size_t images_arrived;
 	/* How many images of the table have their bytes on the decode threads (images.c). */
 	size_t images_decoding;
-	/* How many of those are not decoded yet (queued or being decoded), read and written under the decode threads' lock (images.c). */
+	/* How many of those are not decoded yet (queued or being decoded), and how many are decoded and not taken in yet, read and written under the decode threads' lock (images.c). */
 	size_t images_running;
+	size_t images_done;
+	/* How many pictures got their pixels in a bitmap the layout had the size of (images.c), and the count when the display list was last made. */
+	uint32_t images_pixels_generation;
+	uint32_t painted_images_pixels;
 	/* The <img> elements (heap roots) whose load or error event is still to be fired (struct page_image_watch *). */
 	struct wb_vector image_watches;
 	/* The locations and CORS modes (struct images_deferred, images.c) of the http, https and object URL images a work lent to the style thread met new, fetched by the page's thread when the work came back. */
@@ -443,6 +447,9 @@ struct page {
 	char *images_list_base;
 	int images_list_valid;
 	struct net_loader *loader;
+	/* Wakes the page's thread when a thread of its own work (a decode) is done with something for it (NULL: the loader's own client is rung), with its context. */
+	void (*wake)(void *context);
+	void *wake_context;
 	/* The request for the icon the page's document names (NULL: none on its way). */
 	struct net_request *icon_request;
 	/* The embedder's threads for the iframes (NULL: they run on the page's thread), with their context. */
@@ -936,6 +943,8 @@ int page_record_visited(struct page *page, const struct wb_buffer *url);
 void page_images_init(struct page *page);
 int page_images_fetch_deferred(struct page *page);
 void page_set_loader(struct page *page, struct net_loader *loader);
+void page_set_wake(struct page *page, void (*wake)(void *context), void *context);
+void page_wake(struct page *page);
 void page_set_thread_client(struct net_loader_client *client);
 struct net_loader_client *page_client(const struct page *page);
 void page_set_instance(struct page *page, struct browser_instance *instance);

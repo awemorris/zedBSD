@@ -293,6 +293,41 @@ page_set_loader(
 }
 
 /*
+ * Gives a page the function that wakes its thread when another thread is done with work for it (a picture decoded):
+ * a page whose thread is not the one its loader's own client tells (a frame of another agent on its own thread)
+ * names its own.  The function may be called from any thread, with locks held, and only wakes the thread.
+ */
+void
+page_set_wake(
+	struct page *page,
+	void (*wake)(void *context),
+	void *context)
+{
+	/* The function and its context. */
+	page->wake = wake;
+	page->wake_context = context;
+}
+
+/*
+ * Wakes the page's thread from another thread: by its embedder's function, or else by its loader's own client
+ * (net_loader_ring).  The caller keeps the page from going meanwhile.
+ */
+void
+page_wake(
+	struct page *page)
+{
+	/* The embedder's function. */
+	if (page->wake != NULL) {
+		page->wake(page->wake_context);
+		return;
+	}
+
+	/* The loader's own client. */
+	if (page->loader != NULL)
+		net_loader_ring(page->loader);
+}
+
+/*
  * Gives a page the instance whose cookies and Web Storage it uses (the
  * view's; it outlives the page).
  */

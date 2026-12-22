@@ -3305,6 +3305,7 @@ page_paint_work(
 	page->paint_taken = 0;
 	page->painted_media = page->media_generation;
 	page->painted_canvas = page->canvas_generation;
+	page->painted_images_pixels = page->images_pixels_generation;
 	page->painted_fonts_hidden = page->fonts_hidden_generation;
 
 	/* The focus ring over it, when the keyboard put the focus somewhere. */
