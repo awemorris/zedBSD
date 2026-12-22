@@ -36,6 +36,7 @@
  * of adr and of adrp is always a symbol, whatever its spelling.
  */
 
+#include <ctype.h>
 #include <string.h>
 #include <stdint.h>
 
@@ -836,6 +837,7 @@ static const struct a64_form a64_forms[] = {
 	{ "blr", 1, { A64F_X, 0, 0, 0, 0 }, { A64FK_RN, 0, 0, 0, 0 }, 0, 0xD63F0000U },
 	{ "ret", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD65F03C0U },
 	{ "ret", 1, { A64F_X, 0, 0, 0, 0 }, { A64FK_RN, 0, 0, 0, 0 }, 0, 0xD65F0000U },
+	{ "eret", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD69F03E0U },
 
 	/*
 	 * ADR and ADRP: immlo at bits 30:29 and immhi at bits 23:5.
@@ -861,7 +863,8 @@ static const struct a64_form a64_forms[] = {
 	{ "clrex", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD5033F5FU },
 
 	/*
-	 * MSR (register), ISB, DSB, the hint aliases YIELD, WFI, SEV and SEVL, HINT, and the SYS aliases DC and IC.
+	 * MSR (register), ISB, DSB, the hint aliases YIELD, WFI, SEV and SEVL, HINT, and the SYS aliases DC, IC and TLBI
+	 * (Rt is 31 when the operation takes no register).
 	 *
 	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
 	 * the A64 instruction set description (A64 ISA release 2023-09).
@@ -905,6 +908,9 @@ static const struct a64_form a64_forms[] = {
 	{ "tsb", 1, { A64F_SYSOP, 0, 0, 0, 0 }, { A64FK_SYSOP, 0, 0, 0, 0 }, 0, 0xD503201FU },
 	{ "dc", 2, { A64F_SYSOP, A64F_X, 0, 0, 0 }, { A64FK_SYSOP, A64FK_RD, 0, 0, 0 }, 0, 0xD5080000U },
 	{ "ic", 2, { A64F_SYSOP, A64F_X, 0, 0, 0 }, { A64FK_SYSOP, A64FK_RD, 0, 0, 0 }, 0, 0xD5080000U },
+	{ "ic", 1, { A64F_SYSOP, 0, 0, 0, 0 }, { A64FK_SYSOP, 0, 0, 0, 0 }, 0, 0xD508001FU },
+	{ "tlbi", 2, { A64F_SYSOP, A64F_X, 0, 0, 0 }, { A64FK_SYSOP, A64FK_RD, 0, 0, 0 }, 0, 0xD5080000U },
+	{ "tlbi", 1, { A64F_SYSOP, 0, 0, 0, 0 }, { A64FK_SYSOP, 0, 0, 0, 0 }, 0, 0xD508001FU },
 
 	/*
 	 * Load-acquire, store-release and the exclusive pairs: LDAR, STLR, LDAXR, STLXR and their byte and halfword forms.
@@ -1585,12 +1591,14 @@ static const struct a64_sysreg_name a64_system_register_names[] = {
 };
 
 /*
- * The operations of dc and ic that are allowed at EL0 or that a user program needs: the value is op1:CRn:CRm:op2 of the SYS instruction they stand for.
+ * The operations of dc and ic that are allowed at EL0 or that a user program needs, the whole-cache operations of ic and
+ * the EL1 operations of tlbi that a kernel needs: the value is op1:CRn:CRm:op2 of the SYS instruction they stand for.
  * The names that follow bti, psb and tsb: the value is the hint number CRm:op2, which the form adds to bits 11:5 of HINT.
  * The operations of prfm (prfum shares them): the value is the Rt field, type (pld 0, pli 1, pst 2) << 3, target
  * (l1 0, l2 1, l3 2) << 1 and policy (keep 0, strm 1).
  *
- * Values referenced: [ARMARM] DC (the table of the DC operations: CIVAC, CVAC, CVAU, ZVA) and IC (IVAU); the HINT
+ * Values referenced: [ARMARM] DC (the table of the DC operations: CIVAC, CVAC, CVAU, ZVA), IC (IVAU, IALLU, IALLUIS)
+ * and TLBI (the table of the TLBI operations: VMALLE1, VAE1, ASIDE1, VAAE1, VALE1, VAALE1 and their IS forms); the HINT
  * instruction description (PSB CSYNC 17, TSB CSYNC 18, BTI c 34, BTI j 36, BTI jc 38); PRFM (immediate), the
  * encoding of the prfop field.
  */
@@ -1600,6 +1608,20 @@ static const struct a64_sysop_name a64_sysop_names[] = {
 	{ "dc", "cvau", (3U << 11) | (7U << 7) | (11U << 3) | 1U },
 	{ "dc", "zva", (3U << 11) | (7U << 7) | (4U << 3) | 1U },
 	{ "ic", "ivau", (3U << 11) | (7U << 7) | (5U << 3) | 1U },
+	{ "ic", "iallu", (7U << 7) | (5U << 3) },
+	{ "ic", "ialluis", (7U << 7) | (1U << 3) },
+	{ "tlbi", "vmalle1is", (8U << 7) | (3U << 3) },
+	{ "tlbi", "vae1is", (8U << 7) | (3U << 3) | 1U },
+	{ "tlbi", "aside1is", (8U << 7) | (3U << 3) | 2U },
+	{ "tlbi", "vaae1is", (8U << 7) | (3U << 3) | 3U },
+	{ "tlbi", "vale1is", (8U << 7) | (3U << 3) | 5U },
+	{ "tlbi", "vaale1is", (8U << 7) | (3U << 3) | 7U },
+	{ "tlbi", "vmalle1", (8U << 7) | (7U << 3) },
+	{ "tlbi", "vae1", (8U << 7) | (7U << 3) | 1U },
+	{ "tlbi", "aside1", (8U << 7) | (7U << 3) | 2U },
+	{ "tlbi", "vaae1", (8U << 7) | (7U << 3) | 3U },
+	{ "tlbi", "vale1", (8U << 7) | (7U << 3) | 5U },
+	{ "tlbi", "vaale1", (8U << 7) | (7U << 3) | 7U },
 	{ "psb", "csync", 17U },
 	{ "tsb", "csync", 18U },
 	{ "bti", "c", 34U },
@@ -2116,13 +2138,16 @@ a64_system_register_token(
 	unsigned *value)
 {
 	char name[32];
+	size_t index;
 	int found;
 
 	/* A name too long for any system register is not one. */
 	if (token->length >= sizeof(name))
 		return 0;
 
-	memcpy(name, token->text, token->length);
+	/* The name is compared in lower case, as a system register may be written in any case (CurrentEL). */
+	for (index = 0; index < token->length; index++)
+		name[index] = (char)tolower((unsigned char)token->text[index]);
 	name[token->length] = '\0';
 	found = a64_system_register_lookup(name, value);
 	if (found != 0)

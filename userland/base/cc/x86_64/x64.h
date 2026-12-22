@@ -305,10 +305,11 @@ struct x64_asm_operand {
 	unsigned scale;			/* MEM: 1, 2, 4, 8 */
 	struct as_expr expr;		/* IMM value, MEM displacement, TARGET */
 	int indirect;			/* '*' before a register or memory operand of call/jmp */
-	unsigned segment;		/* MEM: 0, or X64_SEGMENT_FS for "%fs:" (C17 TLS) */
+	unsigned segment;		/* MEM: 0, X64_SEGMENT_FS for "%fs:" (C17 TLS) or X64_SEGMENT_GS for "%gs:" (a kernel's per-CPU data) */
 };
 
 #define X64_SEGMENT_FS	1U
+#define X64_SEGMENT_GS	2U
 
 /*
  * One parsed instruction, operands in AT&T order (source first, destination
