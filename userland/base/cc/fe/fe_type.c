@@ -2797,8 +2797,12 @@ agg_collect(
 				continue;
 			}
 
-			/* Each named bit-field is one leaf over the bytes of its bits; unnamed and zero-width ones hold no data. */
-			if (member->name == NULL || member->bit_width == 0)
+			/* Each named bit-field is one leaf over the bytes of its bits; a zero-width one holds no data. */
+			if (member->bit_width == 0)
+				continue;
+
+			/* An unnamed bit-field holds no data either, but the riscv64 floating-point flattening counts it as an integer member ([RVPSABI] "Hardware Floating-point Calling Convention", as GCC and clang do), so there it is a leaf too. */
+			if (member->name == NULL && ctx->target->arch != ZC_ARCH_RISCV64)
 				continue;
 
 			bitfield_leaf_add(ctx, member, base, leaves);
@@ -3744,9 +3748,10 @@ leaf_add(
 }
 
 /*
- * Appends the leaf of a named bit-field of a record at base: its declared
- * integer type at the first byte that holds one of its bits, and the bytes
- * up to the last such byte.
+ * Appends the leaf of a bit-field of a record at base (a named one, or on
+ * riscv64 an unnamed one of nonzero width): its declared integer type at the
+ * first byte that holds one of its bits, and the bytes up to the last such
+ * byte.
  *
  * The calling conventions classify a bit-field by the bytes its bits touch,
  * not by the unit that is read and written, which may begin in a byte of

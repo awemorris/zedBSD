@@ -192,7 +192,7 @@ rv_layout_call(
  *
  * The parts are one floating leaf, two floating leaves, or one floating and one integer leaf, in offset order.  A union, a floating leaf wider than a double, and an aggregate of any other shape are not flattened.
  *
- * A bit-field is one integer leaf of its declared type, as the psABI counts it; its part carries only the bytes that hold its bits, so it neither reads past the value nor overwrites a neighbouring member.
+ * A bit-field, named or unnamed (but not of zero width), is one integer leaf of its declared type, as the psABI counts it; its part carries only the bytes that hold its bits, so it neither reads past the value nor overwrites a neighbouring member.
  */
 int
 rv_flatten_agg(
