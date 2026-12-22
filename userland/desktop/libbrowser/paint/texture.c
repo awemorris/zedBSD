@@ -264,9 +264,10 @@ texture_take(
 
 /*
  * Starts the next frame's staging, after the last frame's fence: the textures
- * nobody drew for a while go, and then the least recently used ones, but not
- * those the last frame drew, until the textures are under their budget.  The
- * count of textures kept is published.
+ * nobody drew for a while nor in the last TEXTURE_IDLE_FRAMES frames go, and
+ * then the least recently used ones, but not those the last frame drew, until
+ * the textures are under their budget.  The count of textures kept is
+ * published.
  */
 void
 texture_frame_begin(
@@ -282,11 +283,11 @@ texture_frame_begin(
 	if (textures == NULL)
 		return;
 
-	/* The ones nobody wanted for a while. */
+	/* The ones nobody wanted for a while, nor in the last frames (time alone passes while nothing is drawn). */
 	now = wb_stats_now_us();
 	for (index = 0; index < textures->table.count; index++) {
 		texture = wb_vector_at(&textures->table, index);
-		if (!texture->live || texture->used >= gpu->frame)
+		if (!texture->live || texture->used + TEXTURE_IDLE_FRAMES >= gpu->frame)
 			continue;
 		if (now - texture->stamp > TEXTURE_IDLE_US)
 			texture_destroy(gpu, textures, texture);

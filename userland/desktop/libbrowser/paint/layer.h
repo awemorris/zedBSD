@@ -42,8 +42,13 @@
 #define LAYER_RESERVED	2
 #define LAYER_DRAWN	3
 
-/* A picture nobody drew for this long (microseconds) is destroyed. */
-#define LAYER_IDLE_US	2000000
+/*
+ * A picture nobody drew for this long (microseconds), nor in this many of the
+ * last frames, is destroyed: a page that was not drawn for a while keeps the
+ * pictures of what it shows for the frame that draws it again.
+ */
+#define LAYER_IDLE_US		2000000
+#define LAYER_IDLE_FRAMES	2U
 
 /*
  * The most pictures the pool keeps (and so the most descriptor sets it makes):

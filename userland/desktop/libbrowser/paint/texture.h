@@ -31,8 +31,13 @@
 
 #include "paint/gpu.h"
 
-/* A texture nobody drew for this long (microseconds) is destroyed. */
-#define TEXTURE_IDLE_US	10000000
+/*
+ * A texture nobody drew for this long (microseconds), nor in this many of the
+ * last frames, is destroyed: a page that was not drawn for a while keeps the
+ * textures of what it shows for the frame that draws it again.
+ */
+#define TEXTURE_IDLE_US		10000000
+#define TEXTURE_IDLE_FRAMES	2U
 
 /* The textures of one frame's barriers are made in groups of this many. */
 #define TEXTURE_BARRIERS	16U
