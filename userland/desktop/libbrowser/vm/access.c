@@ -82,6 +82,8 @@ static struct vm_object *access_primitive_prototype(struct vm_realm *realm, vm_v
 static vm_value access_data_property(struct vm_object *object, vm_value key);
 static int access_key_name(struct vm_realm *realm, vm_value key, struct wb_buffer *name, int *named);
 static int access_error_name(struct vm_realm *realm, struct vm_object *error_object, struct wb_buffer *name);
+static int access_function_text(struct vm_realm *realm, struct vm_function *function, struct wb_buffer *name);
+static int access_append_units(const struct vm_string *string, uint32_t first, uint32_t end, struct wb_buffer *name);
 static int access_set_primitive(struct vm_realm *realm, vm_value base, vm_value key, vm_value value, int strict);
 static int access_wrap_string(struct vm_realm *realm, struct vm_object *wrapper, struct vm_string *string);
 static int access_define_length(struct vm_realm *realm, struct vm_object *array, const struct vm_descriptor *current, const struct vm_descriptor *descriptor, int *done);
@@ -3386,9 +3388,12 @@ access_get_length_attributes(
  * Throws the TypeError of reading (write 0) or writing a property of
  * undefined or null, naming the key as V8 does when it can be named without
  * running anything: a primitive key as a string, a symbol as Symbol(its
- * description), an error as Error.prototype.toString joins its name and
- * message, and an object whose toString is Object.prototype.toString as
- * #<the name of its constructor>; any other object is not named.
+ * description), a function as its source text, an error (or an object
+ * whose toString is Error.prototype.toString) as Error.prototype.toString
+ * joins its name and message, an object whose toString is
+ * Object.prototype.toString as #<the name of its constructor>, and a proxy
+ * as its target; any other object is not named.  Reading Symbol.iterator
+ * is V8's error of a value that is not iterable.
  */
 int
 vm_throw_nullish_access(
@@ -3401,6 +3406,7 @@ vm_throw_nullish_access(
 	const char *what;
 	const char *verb;
 	const char *gerund;
+	vm_value iterator_key;
 	int named;
 	int status;
 
@@ -3413,6 +3419,20 @@ vm_throw_nullish_access(
 	if (write) {
 		verb = "set";
 		gerund = "setting";
+	}
+
+	/* Reading Symbol.iterator: V8's words of a value that is not iterable (its type and the value). */
+	iterator_key = vm_symbol_key(realm, VM_SYMBOL_ITERATOR);
+	if (!write && key == iterator_key) {
+		what = "undefined";
+		if (base == VM_VALUE_NULL)
+			what = "object null";
+		wb_buffer_init(&text);
+		status = wb_buffer_printf(&text, "%s is not iterable (cannot read property Symbol(Symbol.iterator))", what);
+		if (status == 0)
+			status = vm_throw_type_error(realm, wb_buffer_string(&text));
+		wb_buffer_release(&text);
+		return status;
 	}
 
 	/* The words, with the key when it has a name. */
@@ -3452,10 +3472,15 @@ access_key_name(
 {
 	const struct vm_symbol *symbol;
 	struct vm_object *object;
+	struct vm_function *constructor;
 	struct vm_string *constructor_name;
+	struct vm_cell *constructor_cell;
 	const struct vm_cell *cell;
 	vm_value to_string;
+	vm_value error_to_string;
 	vm_value value;
+	unsigned depth;
+	int error_like;
 	int is_string;
 	int is_int32;
 	int is_cell;
@@ -3498,27 +3523,64 @@ access_key_name(
 		return 0;
 	object = (struct vm_object *)vm_value_as_cell(key);
 
-	/* An error: the name and the message it has. */
+	/* A proxy is named as its target, through any proxies (a revoked one's target is null). */
+	depth = 0;
+	while (object->kind == VM_KIND_PROXY && depth < 64U) {
+		value = ((const struct vm_proxy *)object)->target;
+		is_object = vm_value_is_object(value);
+		if (!is_object) {
+			status = wb_buffer_append_string(name, "null");
+			*named = 1;
+			return status;
+		}
+		object = (struct vm_object *)vm_value_as_cell(value);
+		depth++;
+	}
+	if (object->kind == VM_KIND_PROXY)
+		return 0;
+
+	/* A function: its source text, or the form of native code. */
+	if (object->cell.type == &vm_function_type) {
+		status = access_function_text(realm, (struct vm_function *)object, name);
+		*named = 1;
+		return status;
+	}
+
+	/* An error, or an object whose toString is Error.prototype.toString: the name and the message it has. */
+	to_string = access_data_property(object, vm_common_key(realm->heap, VM_COMMON_KEY_TO_STRING));
+	error_like = 0;
 	if (object->kind == VM_KIND_ERROR) {
+		error_like = 1;
+	} else if (realm->intrinsics[VM_INTRINSIC_ERROR_TO_STRING] != NULL) {
+		error_to_string = vm_value_cell(realm->intrinsics[VM_INTRINSIC_ERROR_TO_STRING]);
+		if (to_string == error_to_string)
+			error_like = 1;
+	}
+	if (error_like) {
 		status = access_error_name(realm, object, name);
 		*named = 1;
 		return status;
 	}
 
 	/* Another object only when its toString is Object.prototype.toString. */
-	to_string = access_data_property(object, vm_common_key(realm->heap, VM_COMMON_KEY_TO_STRING));
 	if (realm->intrinsics[VM_INTRINSIC_OBJECT_TO_STRING] == NULL)
 		return 0;
 	if (to_string != vm_value_cell(realm->intrinsics[VM_INTRINSIC_OBJECT_TO_STRING]))
 		return 0;
 
-	/* Its constructor must be a function with a name: #<that name>. */
+	/* Its constructor must be a function with a name: #<that name> (V8 takes the name its code has, never one inferred from an assignment). */
 	value = access_data_property(object, vm_common_key(realm->heap, VM_COMMON_KEY_CONSTRUCTOR));
 	is_cell = vm_value_is_cell(value);
-	if (!is_cell || vm_value_as_cell(value)->type != &vm_function_type)
+	if (!is_cell)
 		return 0;
-	constructor_name = vm_function_debug_name(realm->heap, (struct vm_function *)vm_value_as_cell(value));
+	constructor_cell = vm_value_as_cell(value);
+	if (constructor_cell->type != &vm_function_type)
+		return 0;
+	constructor = (struct vm_function *)constructor_cell;
+	constructor_name = vm_function_debug_name(realm->heap, constructor);
 	if (constructor_name == NULL)
+		return 0;
+	if (constructor->code != NULL && constructor_name == constructor->code->inferred_name)
 		return 0;
 	status = wb_buffer_append_string(name, "#<");
 	if (status == 0)
@@ -3571,6 +3633,88 @@ access_error_name(
 	if (status == 0 && message != NULL)
 		status = vm_string_to_utf8(message, name);
 	return status;
+}
+
+/*
+ * Appends the text a function is shown with as a key (V8's: what
+ * Function.prototype.toString gives, without running anything): a script
+ * function's source text, its middle left out when it is longer than 128
+ * units; a bound function's and a native function's form of native code.
+ * Returns 0 or ENOMEM.
+ */
+static int
+access_function_text(
+	struct vm_realm *realm,
+	struct vm_function *function,
+	struct wb_buffer *name)
+{
+	const struct vm_code *code;
+	vm_value value;
+	uint32_t start;
+	uint32_t end;
+	int is_string;
+	int status;
+
+	/* A script function (a class too): its source text, the first 111 and the last 2 units of a long one. */
+	code = function->code;
+	if (code != NULL && code->source != NULL && code->source_end >= code->source_start) {
+		start = code->source_start;
+		end = code->source_end;
+		if (end - start <= 128U) {
+			status = access_append_units(code->source, start, end, name);
+			return status;
+		}
+		status = access_append_units(code->source, start, start + 111U, name);
+		if (status == 0)
+			status = wb_buffer_append_string(name, "...<omitted>...");
+		if (status == 0)
+			status = access_append_units(code->source, end - 2U, end, name);
+		return status;
+	}
+
+	/* A bound function. */
+	if (function->bound_target != VM_VALUE_UNDEFINED) {
+		status = wb_buffer_append_string(name, "function () { [native code] }");
+		return status;
+	}
+
+	/* A native function, with the name it has when that is a string. */
+	status = wb_buffer_append_string(name, "function ");
+	value = access_data_property(&function->object, vm_common_key(realm->heap, VM_COMMON_KEY_NAME));
+	is_string = vm_value_is_string(value);
+	if (status == 0 && is_string)
+		status = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(value), name);
+	if (status == 0)
+		status = wb_buffer_append_string(name, "() { [native code] }");
+	return status;
+}
+
+/* Appends the units [first, end) of a string as UTF-8 (a surrogate pair cut in half is one replacement character). Returns 0 or ENOMEM. */
+static int
+access_append_units(
+	const struct vm_string *string,
+	uint32_t first,
+	uint32_t end,
+	struct wb_buffer *name)
+{
+	const unsigned char *narrow;
+	uint32_t index;
+	int status;
+
+	/* A wide string's UTF-16. */
+	if ((string->flags & VM_STRING_WIDE) != 0U) {
+		status = wb_units_to_utf8(vm_string_units(string) + first, (size_t)(end - first), name);
+		return status;
+	}
+
+	/* A narrow string's Latin-1, a character at a time. */
+	narrow = vm_string_latin1(string);
+	for (index = first; index < end; index++) {
+		status = wb_buffer_append_utf8(name, narrow[index]);
+		if (status != 0)
+			return status;
+	}
+	return 0;
 }
 
 /*
