@@ -6,8 +6,10 @@
  */
 
 /*
- * JPEG through libjpeg: the whole file from memory, rows of RGB,
- * gray or CMYK packed into the bitmap.  CMYK is made RGB as browsers make
+ * JPEG through libjpeg: the whole file from memory.  A colour or gray
+ * file is decoded straight into the bitmap's rows, in the byte order of
+ * its pixels (libjpeg-turbo's JCS_EXT_* spaces, opaque); a CMYK one goes
+ * through a row of samples packed into the bitmap.  CMYK is made RGB as browsers make
  * it: an Adobe file stores its channels inverted, so red is C * K / 255 of
  * the stored values; a file without the Adobe marker stores them plain.
  * A file cut short gives what libjpeg gives (gray past the data).
@@ -35,6 +37,7 @@ static void jpeg_image_exit(j_common_ptr cinfo);
 static void jpeg_image_message(j_common_ptr cinfo);
 static void jpeg_image_row(const struct jpeg_decompress_struct *cinfo, const JSAMPLE *row, uint32_t *out);
 static uint32_t jpeg_image_pixel(unsigned red, unsigned green, unsigned blue);
+static J_COLOR_SPACE jpeg_image_order(void);
 
 /*
  * Decodes a JPEG file into a bitmap; EINVAL when libjpeg refuses
@@ -73,13 +76,11 @@ img_decode_jpeg(
 	jpeg_mem_src(&cinfo, bytes, (unsigned long)length);
 	jpeg_read_header(&cinfo, TRUE);
 
-	/* RGB from colour files, gray from gray ones, CMYK as it is (made RGB here). */
+	/* The bitmap's own pixels from colour and gray files, CMYK as it is (made RGB here). */
 	if (cinfo.jpeg_color_space == JCS_CMYK || cinfo.jpeg_color_space == JCS_YCCK) {
 		cinfo.out_color_space = JCS_CMYK;
-	} else if (cinfo.num_components == 1) {
-		cinfo.out_color_space = JCS_GRAYSCALE;
 	} else {
-		cinfo.out_color_space = JCS_RGB;
+		cinfo.out_color_space = jpeg_image_order();
 	}
 
 	/* The decoding, and a bitmap of the output's size. */
@@ -90,7 +91,18 @@ img_decode_jpeg(
 		return status;
 	}
 
-	/* One row of samples at a time. */
+	/* Each row straight into the bitmap, unless it is CMYK. */
+	if (cinfo.out_color_space != JCS_CMYK) {
+		while (cinfo.output_scanline < cinfo.output_height) {
+			rows[0] = (JSAMPROW)(bitmap->pixels + (size_t)cinfo.output_scanline * (size_t)bitmap->width);
+			jpeg_read_scanlines(&cinfo, rows, 1);
+		}
+		jpeg_finish_decompress(&cinfo);
+		jpeg_destroy_decompress(&cinfo);
+		return 0;
+	}
+
+	/* One row of CMYK samples at a time. */
 	stride = (size_t)cinfo.output_width * (size_t)cinfo.output_components;
 	row = malloc(stride);
 	if (row == NULL) {
@@ -136,7 +148,7 @@ jpeg_image_message(
 	(void)cinfo;
 }
 
-/* Packs one row of the output's samples into opaque pixels. */
+/* Packs one row of CMYK samples into opaque pixels. */
 static void
 jpeg_image_row(
 	const struct jpeg_decompress_struct *cinfo,
@@ -150,16 +162,10 @@ jpeg_image_row(
 	unsigned black;
 	JDIMENSION x;
 
-	/* Each pixel by the output's colour space. */
+	/* Each pixel by the file's convention. */
 	for (x = 0; x < cinfo->output_width; x++) {
 		sample = row + (size_t)x * (size_t)cinfo->output_components;
-		if (cinfo->out_color_space == JCS_GRAYSCALE) {
-			/* Gray. */
-			out[x] = jpeg_image_pixel(sample[0], sample[0], sample[0]);
-		} else if (cinfo->out_color_space == JCS_RGB) {
-			/* RGB. */
-			out[x] = jpeg_image_pixel(sample[0], sample[1], sample[2]);
-		} else if (cinfo->saw_Adobe_marker) {
+		if (cinfo->saw_Adobe_marker) {
 			/* Adobe's inverted CMYK. */
 			cyan = sample[0];
 			magenta = sample[1];
@@ -189,4 +195,19 @@ jpeg_image_pixel(
 	/* Alpha, red, green, blue from the top byte down. */
 	pixel = 0xff000000U | ((uint32_t)red << 16) | ((uint32_t)green << 8) | (uint32_t)blue;
 	return pixel;
+}
+
+/* The libjpeg space whose bytes are the bitmap's pixels (alpha, red, green, blue from the top byte down) in memory. */
+static J_COLOR_SPACE
+jpeg_image_order(void)
+{
+	uint32_t probe;
+	unsigned char first;
+
+	/* The first byte in memory of an opaque black pixel: alpha first on a big-endian machine. */
+	probe = jpeg_image_pixel(0, 0, 0);
+	memcpy(&first, &probe, 1);
+	if (first == 0xffU)
+		return JCS_EXT_ARGB;
+	return JCS_EXT_BGRA;
 }

@@ -20,6 +20,7 @@
 #include "bind/internal.h"
 
 #include <errno.h>
+#include <math.h>
 #include <string.h>
 
 /*
@@ -31,6 +32,12 @@ struct input_key_number {
 	int number;
 };
 
+/* A modifier's name (getModifierState) and its flag. */
+struct input_modifier_name {
+	const char *name;
+	unsigned flag;
+};
+
 static int input_key_code(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int input_key_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int input_key_repeat(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -40,15 +47,18 @@ static int input_key_number(struct vm_realm *realm, vm_value this_value, const v
 static int input_key_char(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int input_delta_x(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int input_delta_y(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int input_delta_zero(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int input_delta_z(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int input_delta_mode(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int input_related_target(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int input_construct_keyboard(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int input_construct_wheel(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int input_construct_focus(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int input_event_this(struct vm_realm *realm, vm_value this_value, struct bind_event **event);
 static int input_modifier(struct vm_realm *realm, vm_value this_value, unsigned modifier, vm_value *result);
+static int input_modifier_state(struct vm_realm *realm, vm_value this_value, int keyboard, const vm_value *args, unsigned count, vm_value *result);
+static int input_get_modifier_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int input_init_string(struct vm_realm *realm, vm_value init, const char *name, struct vm_string **string);
-static int input_init_number(struct vm_realm *realm, vm_value init, const char *name, double *number);
+static int input_init_finite(struct vm_realm *realm, vm_value init, const char *name, double *number);
 static int input_init_unsigned(struct vm_realm *realm, vm_value init, const char *name, uint32_t *number);
 static int input_string_code(const struct vm_string *code);
 
@@ -129,6 +139,35 @@ static const struct bind_attribute keyboard_event_attributes[] = {
 };
 
 /*
+ * The names getModifierState answers to, and the flag each reads.  The
+ * table is constant for the life of the program and ends with a NULL name.
+ */
+static const struct input_modifier_name input_modifier_names[] = {
+	{ "Alt", BIND_MOD_ALT },
+	{ "AltGraph", BIND_MOD_ALTGRAPH },
+	{ "CapsLock", BIND_MOD_CAPSLOCK },
+	{ "Control", BIND_MOD_CTRL },
+	{ "Fn", BIND_MOD_FN },
+	{ "Meta", BIND_MOD_META },
+	{ "NumLock", BIND_MOD_NUMLOCK },
+	{ "ScrollLock", BIND_MOD_SCROLLLOCK },
+	{ "Shift", BIND_MOD_SHIFT },
+	{ "Symbol", BIND_MOD_SYMBOL },
+	{ "Accel", BIND_MOD_CTRL },
+	{ NULL, 0U }
+};
+
+/*
+ * The operations of KeyboardEvent.  The table is constant for the life of
+ * the program.
+ */
+static const struct bind_operation keyboard_event_operations[] = {
+	{ "getModifierState", 1, input_get_modifier_state },
+	{ "initKeyboardEvent", 1, bind_event_init_keyboard },
+	{ NULL, 0, NULL }
+};
+
+/*
  * The constants of KeyboardEvent: the locations of a key.  The table is
  * constant for the life of the program.
  */
@@ -144,7 +183,7 @@ static const struct bind_constant keyboard_event_constants[] = {
  * The KeyboardEvent interface.
  */
 const struct bind_interface bind_keyboard_event_interface = {
-	"KeyboardEvent", BIND_UI_EVENT, 1, input_construct_keyboard, keyboard_event_attributes, NULL, keyboard_event_constants
+	"KeyboardEvent", BIND_UI_EVENT, 1, input_construct_keyboard, keyboard_event_attributes, keyboard_event_operations, keyboard_event_constants
 };
 
 /*
@@ -164,14 +203,14 @@ const struct bind_interface bind_focus_event_interface = {
 };
 
 /*
- * The attributes of WheelEvent: the distances, in pixels (deltaMode 0).
+ * The attributes of WheelEvent: the distances and the unit they are in.
  * The table is constant for the life of the program.
  */
 static const struct bind_attribute wheel_event_attributes[] = {
 	{ "deltaX", input_delta_x, NULL },
 	{ "deltaY", input_delta_y, NULL },
-	{ "deltaZ", input_delta_zero, NULL },
-	{ "deltaMode", input_delta_zero, NULL },
+	{ "deltaZ", input_delta_z, NULL },
+	{ "deltaMode", input_delta_mode, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -245,6 +284,14 @@ bind_fire_key_event(
 
 	/* The legacy number of the key's code. */
 	event->key_code = (uint32_t)input_string_code(event->code);
+
+	/* A keypress tells the character it types instead: the first UTF-16 unit of its key, as charCode and keyCode. */
+	if (strcmp(type, "keypress") == 0) {
+		event->char_code = 0U;
+		if (event->key->length > 0U)
+			event->char_code = vm_string_at(event->key, 0);
+		event->key_code = event->char_code;
+	}
 
 	/* Whether it repeats, and the modifiers held. */
 	event->repeat = key->repeat;
@@ -727,9 +774,9 @@ input_delta_y(
 	return 0;
 }
 
-/* Reports zero: the wheel's depth (deltaZ), and the unit of its distances (deltaMode: pixels). */
+/* Reports the wheel's depth (deltaZ). */
 static int
-input_delta_zero(
+input_delta_z(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -747,8 +794,33 @@ input_delta_zero(
 	if (status != 0)
 		return status;
 
-	/* Succeeded: zero. */
-	*result = vm_value_int32(0);
+	/* Succeeded: the depth is reported. */
+	*result = vm_value_number(event->delta_z);
+	return 0;
+}
+
+/* Reports the unit of the wheel's distances (deltaMode: 0 pixels, 1 lines, 2 pages). */
+static int
+input_delta_mode(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The event. */
+	status = input_event_this(realm, this_value, &event);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the unit is reported. */
+	*result = vm_value_number((double)event->delta_mode);
 	return 0;
 }
 
@@ -894,13 +966,17 @@ input_construct_wheel(
 	if (status != 0)
 		goto cleanup;
 
-	/* The horizontal distance. */
-	status = input_init_number(realm, init, "deltaX", &event->mouse.delta_x);
+	/* The unit of the distances, then the distances (the dictionary's order). */
+	status = input_init_unsigned(realm, init, "deltaMode", &event->delta_mode);
 	if (status != 0)
 		goto cleanup;
-
-	/* The vertical distance. */
-	status = input_init_number(realm, init, "deltaY", &event->mouse.delta_y);
+	status = input_init_finite(realm, init, "deltaX", &event->mouse.delta_x);
+	if (status != 0)
+		goto cleanup;
+	status = input_init_finite(realm, init, "deltaY", &event->mouse.delta_y);
+	if (status != 0)
+		goto cleanup;
+	status = input_init_finite(realm, init, "deltaZ", &event->delta_z);
 	if (status != 0)
 		goto cleanup;
 
@@ -987,6 +1063,104 @@ input_modifier(
 	return 0;
 }
 
+/*
+ * Reports whether an event says the modifier a name stands for was held
+ * (getModifierState): the receiver must be a MouseEvent, or a KeyboardEvent
+ * for the keyboard's own method.
+ */
+static int
+input_modifier_state(
+	struct vm_realm *realm,
+	vm_value this_value,
+	int keyboard,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	struct vm_string *name;
+	int genuine;
+	int status;
+	int index;
+
+	/* The receiver must be a genuine event of the interface the method belongs to. */
+	*result = VM_VALUE_FALSE;
+	event = bind_event_of(this_value);
+	genuine = 0;
+	if (event != NULL) {
+		if (keyboard)
+			genuine = event->interface == BIND_KEYBOARD_EVENT;
+		else
+			genuine = bind_event_is_mouse(event->interface);
+	}
+	if (!genuine) {
+		status = bind_throw_illegal(realm);
+		if (status != 0)
+			return status;
+
+		/* A host without a published exception still cannot accept a false brand. */
+		return EINVAL;
+	}
+
+	/* The name is required. */
+	if (count < 1U) {
+		if (keyboard)
+			status = vm_throw_type_error(realm, "Failed to execute 'getModifierState' on 'KeyboardEvent': 1 argument required, but only 0 present.");
+		else
+			status = vm_throw_type_error(realm, "Failed to execute 'getModifierState' on 'MouseEvent': 1 argument required, but only 0 present.");
+		return status;
+	}
+
+	/* The name as a string. */
+	status = bind_to_string(realm, args[0], &name);
+	if (status != 0)
+		return status;
+
+	/* A known name whose flag the event holds is true; any other is false. */
+	for (index = 0; input_modifier_names[index].name != NULL; index++) {
+		if (!vm_string_equal_ascii(name, input_modifier_names[index].name))
+			continue;
+		if ((event->mouse.modifiers & input_modifier_names[index].flag) != 0U)
+			*result = VM_VALUE_TRUE;
+		break;
+	}
+
+	/* Succeeded: the state is reported. */
+	return 0;
+}
+
+/* Reports whether a MouseEvent says a modifier was held (getModifierState). */
+int
+bind_mouse_get_modifier_state(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The state. */
+	status = input_modifier_state(realm, this_value, 0, args, count, result);
+	return status;
+}
+
+/* Reports whether a KeyboardEvent says a modifier was held (getModifierState). */
+static int
+input_get_modifier_state(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The state. */
+	status = input_modifier_state(realm, this_value, 1, args, count, result);
+	return status;
+}
+
 /* Takes a string member of an event's init, when it is there (it stays as it was otherwise). */
 static int
 input_init_string(
@@ -1015,15 +1189,19 @@ input_init_string(
 	return 0;
 }
 
-/* Takes a number member of an event's init, when it is there (it stays as it was otherwise). */
+/*
+ * Takes a finite number member of an event's init, when it is there (it
+ * stays as it was otherwise): a NaN or an infinity is a TypeError.
+ */
 static int
-input_init_number(
+input_init_finite(
 	struct vm_realm *realm,
 	vm_value init,
 	const char *name,
 	double *number)
 {
 	vm_value value;
+	double taken;
 	int present;
 	int status;
 
@@ -1034,12 +1212,17 @@ input_init_number(
 	if (!present)
 		return 0;
 
-	/* Its number. */
-	status = vm_to_number(realm, value, number);
+	/* Its number, which must be finite. */
+	status = vm_to_number(realm, value, &taken);
 	if (status != 0)
 		return status;
+	if (!isfinite(taken)) {
+		status = vm_throw_type_error(realm, "Failed to construct 'WheelEvent': The provided double value is non-finite.");
+		return status;
+	}
 
 	/* Succeeded: the number is taken. */
+	*number = taken;
 	return 0;
 }
 

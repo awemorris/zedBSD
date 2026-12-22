@@ -120,15 +120,14 @@ struct paint_gpu {
 	/* The state the frame's staging keeps for the groups drawn as pictures (vulkan.c), made when the first is met. */
 	void *levels;
 
-	/* The atlas: a linear, host-written image, mapped for good, whether it left its first layout, and whether a frame not yet known to have been submitted takes it out of that layout. */
+	/* The atlas: a linear, host-written image, mapped for good, and whether it is still in the layout it was made in (the prepare of the frame that made it moves it to the general one before it returns). */
 	VkImage atlas;
 	VkDeviceMemory atlas_memory;
 	size_t atlas_memory_bytes;
 	VkImageView atlas_view;
 	unsigned char *atlas_map;
 	size_t atlas_pitch;
-	int atlas_ready;
-	int atlas_sent;
+	int atlas_fresh;
 	/* The atlas's side now, in texels. */
 	uint32_t atlas_size;
 	/* How many places the frame being staged was refused for lack of room (counted into the statistics when the frame is ready). */

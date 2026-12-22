@@ -26,6 +26,8 @@
 
 #include "internal.h"
 
+#include <string.h>
+
 /* The fraction bits of the constants, and the extra bits kept after the first pass. */
 #define IDCT_CONST_BITS		13
 #define IDCT_PASS1_BITS		2
@@ -122,20 +124,19 @@ jpeg_compat_idct(
 
 	/* Pass 1: each column, dequantized, into the work array with PASS1_BITS more bits. */
 	for (column = 0; column < DCTSIZE; column++) {
-		zero = 1;
-		for (index = 0; index < DCTSIZE; index++) {
-			in[index] = (int32_t)coefficients[index * DCTSIZE + column] * (int32_t)quantization[index * DCTSIZE + column];
-			if (index != 0 && in[index] != 0)
-				zero = 0;
-		}
-
-		/* A column of DC alone is flat (the same as the full pass gives). */
-		if (zero) {
-			value = in[0] * (1 << IDCT_PASS1_BITS);
+		/* A column of DC alone is flat (the same as the full pass gives), tested before any dequantizing. */
+		zero = coefficients[1 * DCTSIZE + column] | coefficients[2 * DCTSIZE + column] | coefficients[3 * DCTSIZE + column] | coefficients[4 * DCTSIZE + column] |
+		    coefficients[5 * DCTSIZE + column] | coefficients[6 * DCTSIZE + column] | coefficients[7 * DCTSIZE + column];
+		if (zero == 0) {
+			value = (int32_t)coefficients[column] * (int32_t)quantization[column] * (1 << IDCT_PASS1_BITS);
 			for (index = 0; index < DCTSIZE; index++)
 				work[index * DCTSIZE + column] = value;
 			continue;
 		}
+
+		/* The column dequantized. */
+		for (index = 0; index < DCTSIZE; index++)
+			in[index] = (int32_t)coefficients[index * DCTSIZE + column] * (int32_t)quantization[index * DCTSIZE + column];
 
 		/* The 8-point transform, descaled to CONST_BITS - PASS1_BITS. */
 		idct_pass(in[0], in[1], in[2], in[3], in[4], in[5], in[6], in[7], &terms);
@@ -153,6 +154,12 @@ jpeg_compat_idct(
 	for (index = 0; index < DCTSIZE; index++) {
 		row = &work[index * DCTSIZE];
 		line = out + (size_t)index * stride;
+
+		/* A row of DC alone is flat: the full pass descales row[0] << 13 by 18 bits, which is row[0] descaled by 5. */
+		if ((row[1] | row[2] | row[3] | row[4] | row[5] | row[6] | row[7]) == 0) {
+			memset(line, idct_limit(idct_descale(row[0], IDCT_PASS1_BITS + 3)), DCTSIZE);
+			continue;
+		}
 		idct_pass(row[0], row[1], row[2], row[3], row[4], row[5], row[6], row[7], &terms);
 		line[0] = idct_limit(idct_descale(terms.tmp10 + terms.tmp3, IDCT_CONST_BITS + IDCT_PASS1_BITS + 3));
 		line[7] = idct_limit(idct_descale(terms.tmp10 - terms.tmp3, IDCT_CONST_BITS + IDCT_PASS1_BITS + 3));

@@ -237,8 +237,8 @@ static unsigned p64_piece_size(uint64_t remaining, unsigned align);
 static void p64_copy(struct ppc_isel *isel, const struct p64_place *dest, const struct p64_place *source, uint64_t size, unsigned align);
 static void p64_load_part(struct ppc_isel *isel, cg_reg dest, const struct p64_place *place, uint64_t value_offset, unsigned size, int left);
 static void p64_store_part(struct ppc_isel *isel, const struct p64_place *place, uint64_t value_offset, unsigned size, cg_reg source, int left);
-static void p64_load_fpr(struct ppc_isel *isel, cg_reg dest, const struct p64_place *place, uint64_t value_offset, unsigned size);
-static void p64_store_fpr(struct ppc_isel *isel, const struct p64_place *place, uint64_t value_offset, unsigned size, cg_reg source);
+static void p64_load_fpr(struct ppc_isel *isel, cg_reg dest, const struct p64_place *place, uint64_t value_offset, unsigned size, unsigned align);
+static void p64_store_fpr(struct ppc_isel *isel, const struct p64_place *place, uint64_t value_offset, unsigned size, cg_reg source, unsigned align);
 static void p64_fpr_to_gpr(struct ppc_isel *isel, cg_reg dest, cg_reg source, unsigned size);
 static void p64_gpr_to_fpr(struct ppc_isel *isel, cg_reg dest, cg_reg source, unsigned size);
 static int p64_part_is_left(const struct ir_agg *agg, const struct p64_part *part);
@@ -2020,42 +2020,54 @@ p64_store_part(
 	}
 }
 
-/* Loads a float or a double of an object into a floating register. */
+/* Loads a float or a double of an object of the given alignment into a floating register. */
 static void
 p64_load_fpr(
 	struct ppc_isel *isel,
 	cg_reg dest,
 	const struct p64_place *place,
 	uint64_t value_offset,
-	unsigned size)
+	unsigned size,
+	unsigned align)
 {
+	struct cg_operand memory;
 	uint32_t opcode;
 
-	/* A float is lfs, a double lfd. */
+	/* A float is lfs, a double lfd; an object below the alignment of a word is read in words. */
 	opcode = PPC_LFD;
 	if (size == 4)
 		opcode = PPC_LFS;
 
-	p64_emit2(isel, opcode, p64_reg(dest, size), p64_memory(isel, place, (int64_t)value_offset, size));
+	memory = p64_memory(isel, place, (int64_t)value_offset, size);
+	if (align < 4)
+		ppc_isel_unaligned_float(isel, dest, memory, size, 1);
+	else
+		p64_emit2(isel, opcode, p64_reg(dest, size), memory);
 }
 
-/* Stores a float or a double from a floating register into an object. */
+/* Stores a float or a double from a floating register into an object of the given alignment. */
 static void
 p64_store_fpr(
 	struct ppc_isel *isel,
 	const struct p64_place *place,
 	uint64_t value_offset,
 	unsigned size,
-	cg_reg source)
+	cg_reg source,
+	unsigned align)
 {
+	struct cg_operand memory;
 	uint32_t opcode;
 
-	/* A float is stfs, a double stfd. */
+	/* A float is stfs, a double stfd; an object below the alignment of a word is written in words. */
 	opcode = PPC_STFD;
 	if (size == 4)
 		opcode = PPC_STFS;
 
-	p64_emit2(isel, opcode, p64_memory(isel, place, (int64_t)value_offset, size), p64_reg(source, size));
+	memory = p64_memory(isel, place, (int64_t)value_offset, size);
+	if (align < 4)
+		ppc_isel_unaligned_float(isel, source, memory, size, 0);
+	else
+		p64_emit2(isel, opcode, memory, p64_reg(source, size));
 }
 
 /* Moves the bits of a float or a double from a floating register to a general register through memory: a float lands in the low word. */
@@ -2070,7 +2082,7 @@ p64_fpr_to_gpr(
 
 	/* Writes the value to the temporary slot and reads it back as an integer. */
 	place = p64_place_of_slot(p64_temp_slot(isel), 0);
-	p64_store_fpr(isel, &place, 0, size, source);
+	p64_store_fpr(isel, &place, 0, size, source, 8);
 	if (size == 4)
 		p64_emit2(isel, PPC_LOAD, p64_reg(dest, 4), p64_memory(isel, &place, 0, 4));
 	else
@@ -2094,7 +2106,7 @@ p64_gpr_to_fpr(
 	else
 		p64_emit2(isel, PPC_STORE, p64_memory(isel, &place, 0, 8), p64_reg(source, 8));
 
-	p64_load_fpr(isel, dest, &place, 0, size);
+	p64_load_fpr(isel, dest, &place, 0, size, 8);
 }
 
 /*
@@ -2180,7 +2192,7 @@ p64_send_parts(
 	     number++) {
 		part = &loc->parts[number];
 		if (part->is_fpr) {
-			p64_load_fpr(isel, PPC_F0 + part->reg, source, part->value_offset, part->size);
+			p64_load_fpr(isel, PPC_F0 + part->reg, source, part->value_offset, part->size, agg->align);
 		} else {
 			p64_load_part(isel, (cg_reg)part->reg, source, part->value_offset, part->size, p64_part_is_left(agg, part));
 			*gpr_mask |= 1U << (part->reg - 3);
@@ -2253,7 +2265,7 @@ p64_send_stack_scalar(
 	/* A double fills the doubleword, a float is the low word of it. */
 	size = ir_type_size(arg->type);
 	value = isel->vreg_map[arg->value.u.vreg];
-	p64_store_fpr(isel, &dest, 8 - size, size, value);
+	p64_store_fpr(isel, &dest, 8 - size, size, value, 8);
 }
 
 /* Puts a scalar argument that travels in registers into them. */
@@ -2322,7 +2334,7 @@ p64_take_result(
 		     number++) {
 			part = &ret->parts[number];
 			if (part->is_fpr)
-				p64_store_fpr(isel, &place, part->value_offset, part->size, PPC_F0 + part->reg);
+				p64_store_fpr(isel, &place, part->value_offset, part->size, PPC_F0 + part->reg, call->ret_agg->align);
 			else
 				p64_store_part(isel, &place, part->value_offset, part->size, (cg_reg)part->reg, p64_part_is_left(call->ret_agg, part));
 		}
@@ -2364,7 +2376,7 @@ p64_receive_parts(
 	     number++) {
 		part = &loc->parts[number];
 		if (part->is_fpr)
-			p64_store_fpr(isel, dest, part->value_offset, part->size, PPC_F0 + part->reg);
+			p64_store_fpr(isel, dest, part->value_offset, part->size, PPC_F0 + part->reg, agg->align);
 		else
 			p64_store_part(isel, dest, part->value_offset, part->size, (cg_reg)part->reg, p64_part_is_left(agg, part));
 	}
@@ -2461,7 +2473,7 @@ p64_receive_scalar(
 	}
 
 	place = p64_place_of_slot(p64_entry_args_slot(isel), (int64_t)loc->psa_offset);
-	p64_load_fpr(isel, dest, &place, 8 - size, size);
+	p64_load_fpr(isel, dest, &place, 8 - size, size, 8);
 }
 
 /*
@@ -2506,7 +2518,7 @@ p64_lower_return(
 		     number++) {
 			part = &ret->parts[number];
 			if (part->is_fpr) {
-				p64_load_fpr(isel, PPC_F0 + part->reg, &source, part->value_offset, part->size);
+				p64_load_fpr(isel, PPC_F0 + part->reg, &source, part->value_offset, part->size, func->ret_agg->align);
 				mask |= 4U << (part->reg - 1);
 			} else {
 				p64_load_part(isel, (cg_reg)part->reg, &source, part->value_offset, part->size, p64_part_is_left(func->ret_agg, part));
@@ -2710,12 +2722,12 @@ p64_lower_vaarg(
 			p64_emit2(isel, PPC_LOAD, p64_reg(result, 4), p64_memory(isel, &source, 0, bytes));
 		} else if (inst->type == IR_F64) {
 			source = p64_place_of_register(pointer, 0);
-			p64_load_fpr(isel, result, &source, 0, 8);
+			p64_load_fpr(isel, result, &source, 0, 8, 8);
 		} else {
 			/* A float is passed as a double, so a double is read and rounded. */
 			source = p64_place_of_register(pointer, 0);
 			temporary = p64_new_fpr(isel);
-			p64_load_fpr(isel, temporary, &source, 0, 8);
+			p64_load_fpr(isel, temporary, &source, 0, 8, 8);
 			p64_emit2(isel, PPC_FRSP, p64_reg(result, 4), p64_reg(temporary, 8));
 		}
 

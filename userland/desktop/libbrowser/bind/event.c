@@ -75,6 +75,8 @@ static int event_time_stamp(struct vm_realm *realm, vm_value this_value, const v
 static int event_prevent_default(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_stop_propagation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_stop_immediate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static double event_place(const struct bind_event *event, double place);
+static double event_offset_place(const struct bind_event *event, double place);
 static int event_client_x(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_client_y(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_offset(struct vm_realm *realm, vm_value this_value, int vertical, vm_value *result);
@@ -84,6 +86,12 @@ static int event_buttons(struct vm_realm *realm, vm_value this_value, const vm_v
 static int event_page_x(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_page_y(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_related_target(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_layer(struct vm_realm *realm, vm_value this_value, int vertical, vm_value *result);
+static int event_layer_x(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_layer_y(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_crossing(struct vm_realm *realm, vm_value this_value, int to, vm_value *result);
+static int event_from_element(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_to_element(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_button(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_init(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_init_ui(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -217,6 +225,10 @@ static const struct bind_attribute mouse_event_attributes[] = {
 	{ "movementX", event_movement_x, NULL },
 	{ "movementY", event_movement_y, NULL },
 	{ "relatedTarget", event_related_target, NULL },
+	{ "layerX", event_layer_x, NULL },
+	{ "layerY", event_layer_y, NULL },
+	{ "fromElement", event_from_element, NULL },
+	{ "toElement", event_to_element, NULL },
 	{ "buttons", event_buttons, NULL },
 	{ "shiftKey", bind_event_shift_key, NULL },
 	{ "ctrlKey", bind_event_ctrl_key, NULL },
@@ -227,6 +239,7 @@ static const struct bind_attribute mouse_event_attributes[] = {
 
 /* The legacy pointer initializer of MouseEvent. */
 static const struct bind_operation mouse_event_operations[] = {
+	{ "getModifierState", 1, bind_mouse_get_modifier_state },
 	{ "initMouseEvent", 1, event_init_mouse },
 	{ NULL, 0, NULL }
 };
@@ -1766,6 +1779,10 @@ event_trace(
 		vm_heap_mark(heap, &event->key->cell);
 	if (event->code != NULL)
 		vm_heap_mark(heap, &event->code->cell);
+
+	/* A pointer event's kind, when a constructor named one. */
+	if (event->pointer_kind != NULL)
+		vm_heap_mark(heap, &event->pointer_kind->cell);
 }
 
 /* Marks the types and callbacks of a target's listeners. */
@@ -3049,6 +3066,41 @@ event_stop_immediate(
 	return 0;
 }
 
+/*
+ * Reports a place the way the event's interface does: a MouseEvent tells
+ * whole pixels (rounded down), a PointerEvent keeps the fraction.
+ */
+static double
+event_place(
+	const struct bind_event *event,
+	double place)
+{
+	/* A PointerEvent's place is exact. */
+	if (event->interface == BIND_POINTER_EVENT)
+		return place;
+
+	/* Succeeded: the place in whole pixels. */
+	return floor(place);
+}
+
+/*
+ * Reports a place in the target the way the event's interface does: a
+ * MouseEvent tells whole pixels (rounded to the nearest, halves away from
+ * zero), a PointerEvent keeps the fraction.
+ */
+static double
+event_offset_place(
+	const struct bind_event *event,
+	double place)
+{
+	/* A PointerEvent's place is exact. */
+	if (event->interface == BIND_POINTER_EVENT)
+		return place;
+
+	/* Succeeded: the place in whole pixels. */
+	return round(place);
+}
+
 /* Reports the pointer's horizontal place in the viewport (clientX, x). */
 static int
 event_client_x(
@@ -3070,7 +3122,7 @@ event_client_x(
 		return status;
 
 	/* Succeeded: the place is reported. */
-	*result = vm_value_number(event->mouse.client_x);
+	*result = vm_value_number(event_place(event, event->mouse.client_x));
 	return 0;
 }
 
@@ -3095,7 +3147,7 @@ event_client_y(
 		return status;
 
 	/* Succeeded: the place is reported. */
-	*result = vm_value_number(event->mouse.client_y);
+	*result = vm_value_number(event_place(event, event->mouse.client_y));
 	return 0;
 }
 
@@ -3120,7 +3172,7 @@ event_page_x(
 		return status;
 
 	/* Succeeded: the place is reported. */
-	*result = vm_value_number(event->mouse.page_x);
+	*result = vm_value_number(event_place(event, event->mouse.page_x));
 	return 0;
 }
 
@@ -3145,7 +3197,7 @@ event_page_y(
 		return status;
 
 	/* Succeeded: the place is reported. */
-	*result = vm_value_number(event->mouse.page_y);
+	*result = vm_value_number(event_place(event, event->mouse.page_y));
 	return 0;
 }
 
@@ -3176,9 +3228,9 @@ event_offset(
 
 	/* The place in the document, unless the target says more. */
 	if (vertical)
-		*result = vm_value_number(event->mouse.page_y);
+		*result = vm_value_number(event_offset_place(event, event->mouse.page_y));
 	else
-		*result = vm_value_number(event->mouse.page_x);
+		*result = vm_value_number(event_offset_place(event, event->mouse.page_x));
 
 	/* The target, or its parent element for a text. */
 	node = bind_node_of(event->target);
@@ -3194,9 +3246,9 @@ event_offset(
 
 	/* Succeeded: the place in the target. */
 	if (vertical)
-		*result = vm_value_number(event->mouse.client_y - origin_y);
+		*result = vm_value_number(event_offset_place(event, event->mouse.client_y - origin_y));
 	else
-		*result = vm_value_number(event->mouse.client_x - origin_x);
+		*result = vm_value_number(event_offset_place(event, event->mouse.client_x - origin_x));
 	return 0;
 }
 
@@ -3281,6 +3333,7 @@ event_button(
 	vm_value *result)
 {
 	struct bind_event *event;
+	int button;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -3291,8 +3344,20 @@ event_button(
 	if (status != 0)
 		return status;
 
+	/* A pointer event tells the button as it is; a mouse event of a movement, or none that changed, tells the main one. */
+	button = event->mouse.button;
+	if (event->interface != BIND_POINTER_EVENT && event->type != NULL) {
+		if (button == -1 ||
+		    vm_string_equal_ascii(event->type, "mousemove") ||
+		    vm_string_equal_ascii(event->type, "mouseover") ||
+		    vm_string_equal_ascii(event->type, "mouseout") ||
+		    vm_string_equal_ascii(event->type, "mouseenter") ||
+		    vm_string_equal_ascii(event->type, "mouseleave"))
+			button = 0;
+	}
+
 	/* Succeeded: the button is reported. */
-	*result = vm_value_int32(event->mouse.button);
+	*result = vm_value_int32(button);
 	return 0;
 }
 
@@ -3319,6 +3384,186 @@ event_related_target(
 	/* Succeeded: the other target is reported. */
 	*result = event->related;
 	return 0;
+}
+
+/*
+ * Reports the pointer's place in the layer of the event's target,
+ * horizontally or vertically (layerX, layerY): the place in the document
+ * less where the target's layer starts, rounded down to a whole number.
+ * The place in the document stands for a target that is no element or has
+ * no layer.
+ */
+static int
+event_layer(
+	struct vm_realm *realm,
+	vm_value this_value,
+	int vertical,
+	vm_value *result)
+{
+	struct bind_event *event;
+	struct bind_window *window;
+	struct dom_node *node;
+	double origin_x;
+	double origin_y;
+	double place;
+	int found;
+	int status;
+
+	/* The event. */
+	status = event_this(realm, this_value, &event);
+	if (status != 0)
+		return status;
+
+	/* The place in the document, unless the target's layer says more. */
+	if (vertical)
+		place = event->mouse.page_y;
+	else
+		place = event->mouse.page_x;
+
+	/* The target, or its parent element for a text. */
+	node = bind_node_of(event->target);
+	if (node != NULL && node->type != DOM_ELEMENT)
+		node = node->parent;
+	if (node != NULL && node->type == DOM_ELEMENT) {
+		window = bind_window_of(realm);
+		status = bind_element_layer_origin(window, (struct dom_element *)node, &found, &origin_x, &origin_y);
+		if (status != 0)
+			return status;
+		if (found) {
+			if (vertical)
+				place -= origin_y;
+			else
+				place -= origin_x;
+		}
+	}
+
+	/* Whole pixels, kept inside a long. */
+	place = floor(place);
+	if (place < -2147483648.0)
+		place = -2147483648.0;
+	if (place > 2147483647.0)
+		place = 2147483647.0;
+
+	/* Succeeded: the place is reported. */
+	*result = vm_value_int32((int32_t)place);
+	return 0;
+}
+
+/* Reports the pointer's horizontal place in the target's layer (layerX). */
+static int
+event_layer_x(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The place. */
+	status = event_layer(realm, this_value, 0, result);
+	return status;
+}
+
+/* Reports the pointer's vertical place in the target's layer (layerY). */
+static int
+event_layer_y(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The place. */
+	status = event_layer(realm, this_value, 1, result);
+	return status;
+}
+
+/*
+ * Reports the node a crossing leaves (fromElement) or enters (toElement),
+ * or null: for an out or a leave the node left is the target and the node
+ * entered the related one; for any other event it is the other way round.
+ * A PointerEvent and a related object that is no node report null.
+ */
+static int
+event_crossing(
+	struct vm_realm *realm,
+	vm_value this_value,
+	int to,
+	vm_value *result)
+{
+	struct bind_event *event;
+	vm_value value;
+	int out;
+	int status;
+
+	/* The event. */
+	*result = VM_VALUE_NULL;
+	status = event_this(realm, this_value, &event);
+	if (status != 0)
+		return status;
+	if (event->interface == BIND_POINTER_EVENT)
+		return 0;
+
+	/* An out or a leave leaves its target. */
+	out = event->type != NULL && (vm_string_equal_ascii(event->type, "mouseout") || vm_string_equal_ascii(event->type, "mouseleave"));
+	if (out != to)
+		value = event->target;
+	else
+		value = event->related;
+
+	/* Only a node is reported. */
+	if (bind_node_of(value) != NULL)
+		*result = value;
+
+	/* Succeeded: the node is reported. */
+	return 0;
+}
+
+/* Reports the node a crossing leaves (fromElement). */
+static int
+event_from_element(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The node. */
+	status = event_crossing(realm, this_value, 0, result);
+	return status;
+}
+
+/* Reports the node a crossing enters (toElement). */
+static int
+event_to_element(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The node. */
+	status = event_crossing(realm, this_value, 1, result);
+	return status;
 }
 
 /* Initializes base Event fields after all argument conversions have succeeded. */
@@ -3601,11 +3846,107 @@ event_init_mouse(
 	event->mouse.client_y = client_y;
 	event->mouse.page_x = client_x;
 	event->mouse.page_y = client_y;
-	event->mouse.button = button;
+	if (((uint32_t)button & 0xffffU) >= 0x8000U)
+		event->mouse.button = (int)((uint32_t)button & 0xffffU) - 0x10000;
+	else
+		event->mouse.button = (int)((uint32_t)button & 0xffffU);
+	event->mouse.buttons = 0U;
 	event->screen_x = (double)screen_x;
 	event->screen_y = (double)screen_y;
 	event->related = related;
 	vm_heap_barrier_value(realm->heap, &event->cell, related);
+	event->mouse.modifiers = 0;
+	if (shift)
+		event->mouse.modifiers |= BIND_MOD_SHIFT;
+	if (ctrl)
+		event->mouse.modifiers |= BIND_MOD_CTRL;
+	if (alt)
+		event->mouse.modifiers |= BIND_MOD_ALT;
+	if (meta)
+		event->mouse.modifiers |= BIND_MOD_META;
+
+	/* Succeeded: the event may be dispatched. */
+	return 0;
+}
+
+/*
+ * Initializes a KeyboardEvent from the legacy positional arguments (type,
+ * bubbles, cancelable, view, key identifier, location, then the four
+ * modifiers).  The key identifier is converted but the key stays as it
+ * was; the other modifiers, the repeat and the detail are cleared.
+ */
+int
+bind_event_init_keyboard(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	struct vm_string *type;
+	struct vm_string *identifier;
+	vm_value view;
+	uint32_t location;
+	int bubbles;
+	int cancelable;
+	int ctrl;
+	int alt;
+	int shift;
+	int meta;
+	int error;
+
+	/* The receiver must be a genuine KeyboardEvent. */
+	*result = VM_VALUE_UNDEFINED;
+	error = event_this(realm, this_value, &event);
+	if (error != 0)
+		return error;
+	if (event->interface != BIND_KEYBOARD_EVENT) {
+		error = bind_throw_illegal(realm);
+		if (error != 0)
+			return error;
+
+		/* A host without a published exception still cannot accept a false brand. */
+		return EINVAL;
+	}
+
+	/* The type is required. */
+	if (count < 1U) {
+		error = vm_throw_type_error(realm, "initKeyboardEvent requires a type.");
+		return error;
+	}
+
+	/* Converts the arguments in order before anything is stored. */
+	error = bind_to_atom(realm, args[0], 0, &type);
+	if (error != 0)
+		return error;
+	bubbles = vm_to_boolean(js_argument(args, count, 1));
+	cancelable = vm_to_boolean(js_argument(args, count, 2));
+	error = event_window_value(realm, js_argument(args, count, 3), &view);
+	if (error != 0)
+		return error;
+	error = bind_to_string(realm, js_argument(args, count, 4), &identifier);
+	if (error != 0)
+		return error;
+	error = vm_to_uint32(realm, js_argument(args, count, 5), &location);
+	if (error != 0)
+		return error;
+	ctrl = vm_to_boolean(js_argument(args, count, 6));
+	alt = vm_to_boolean(js_argument(args, count, 7));
+	shift = vm_to_boolean(js_argument(args, count, 8));
+	meta = vm_to_boolean(js_argument(args, count, 9));
+
+	/* An event being dispatched keeps its state. */
+	if (event->dispatching)
+		return 0;
+
+	/* Publishes the base, UI and key fields together. */
+	event_initialize(realm->heap, event, type, bubbles, cancelable);
+	event->view = view;
+	vm_heap_barrier_value(realm->heap, &event->cell, view);
+	event->detail = vm_value_int32(0);
+	event->location = location;
+	event->repeat = 0;
 	event->mouse.modifiers = 0;
 	if (shift)
 		event->mouse.modifiers |= BIND_MOD_SHIFT;
@@ -3749,7 +4090,7 @@ event_screen_x(
 		return status;
 
 	/* Succeeded: the place is reported. */
-	*result = vm_value_number(event->screen_x);
+	*result = vm_value_number(event_place(event, event->screen_x));
 	return 0;
 }
 
@@ -3774,7 +4115,7 @@ event_screen_y(
 		return status;
 
 	/* Succeeded: the place is reported. */
-	*result = vm_value_number(event->screen_y);
+	*result = vm_value_number(event_place(event, event->screen_y));
 	return 0;
 }
 

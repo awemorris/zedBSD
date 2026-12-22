@@ -208,6 +208,7 @@ void tb_generate_implied_end_tags(struct html_parser *p, int except);
 void tb_generate_all_implied_end_tags(struct html_parser *p);
 void tb_close_p(struct html_parser *p);
 struct dom_element *tb_create_element(struct html_parser *p, const struct tb_token *token, int ns);
+struct dom_document *tb_intended_document(struct html_parser *p);
 struct dom_element *tb_create_element_for_tag(struct html_parser *p, int tag);
 struct dom_element *tb_insert_element(struct html_parser *p, const struct tb_token *token, int ns);
 struct dom_element *tb_insert_html_tag(struct html_parser *p, int tag);

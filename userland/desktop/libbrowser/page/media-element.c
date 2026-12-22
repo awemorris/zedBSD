@@ -420,10 +420,13 @@ media_element_queue(
 	struct page_media *media,
 	const char *type)
 {
+	struct bind_window *window;
+
 	/* A page without scripts has nobody to tell. */
-	if (media->page->window == NULL)
+	window = media_window(media);
+	if (window == NULL)
 		return;
-	(void)bind_media_notify(media->page->window, media->element, BIND_MEDIA_NOTIFY_EVENT, type, NULL);
+	(void)bind_media_notify(window, media->element, BIND_MEDIA_NOTIFY_EVENT, type, NULL);
 }
 
 /*
@@ -435,10 +438,13 @@ media_element_settle(
 	struct page_media *media,
 	const char *exception)
 {
+	struct bind_window *window;
+
 	/* A page without scripts has no promises. */
-	if (media->page->window == NULL)
+	window = media_window(media);
+	if (window == NULL)
 		return;
-	(void)bind_media_notify(media->page->window, media->element, BIND_MEDIA_NOTIFY_SETTLE, exception, NULL);
+	(void)bind_media_notify(window, media->element, BIND_MEDIA_NOTIFY_SETTLE, exception, NULL);
 }
 
 /*
@@ -961,8 +967,8 @@ media_element_select_resource(
 	/* A srcObject: only a MediaSource is taken, by the script's side. */
 	if (text == NULL) {
 		answer = 0;
-		if (media->page->window != NULL)
-			(void)bind_media_notify(media->page->window, media->element, BIND_MEDIA_NOTIFY_SELECT, NULL, &answer);
+		if (media_window(media) != NULL)
+			(void)bind_media_notify(media_window(media), media->element, BIND_MEDIA_NOTIFY_SELECT, NULL, &answer);
 		if (answer != 1)
 			media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
 		return;
@@ -974,7 +980,7 @@ media_element_select_resource(
 		return;
 	}
 	wb_buffer_init(&location);
-	error = page_resolve_href(media->page, text, &location);
+	error = media_resolve(media, text, &location);
 	if (error != 0) {
 		wb_buffer_release(&location);
 		media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");
@@ -984,8 +990,8 @@ media_element_select_resource(
 	/* A blob: URL is a MediaSource's, if the script's side has one for it. */
 	if (strncmp(wb_buffer_string(&location), "blob:", 5U) == 0) {
 		answer = 0;
-		if (media->page->window != NULL)
-			(void)bind_media_notify(media->page->window, media->element, BIND_MEDIA_NOTIFY_SELECT, wb_buffer_string(&location), &answer);
+		if (media_window(media) != NULL)
+			(void)bind_media_notify(media_window(media), media->element, BIND_MEDIA_NOTIFY_SELECT, wb_buffer_string(&location), &answer);
 		if (answer != 1) {
 			wb_buffer_release(&location);
 			media_element_fail(media, BIND_MEDIA_ERR_SRC_NOT_SUPPORTED, "unsupported source");

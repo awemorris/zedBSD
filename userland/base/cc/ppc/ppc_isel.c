@@ -2686,6 +2686,13 @@ ppc_lower_load(
 
 	dest = ppc_result(isel, inst);
 	memory = ppc_memory(isel, &inst->a[0], inst->offset, size, doubleword_form, size);
+
+	/* A floating value below the alignment of a word is read in words, which lfs and lfd cannot do there. */
+	if (opcode != PPC_LOAD && inst->align != 0 && inst->align < 4) {
+		ppc_isel_unaligned_float(isel, dest, memory, size, 1);
+		return;
+	}
+
 	ppc_emit2(isel, opcode, ppc_reg(dest, register_size), memory);
 }
 
@@ -2722,7 +2729,60 @@ ppc_lower_store(
 	}
 
 	memory = ppc_memory(isel, &inst->a[0], inst->offset, size, doubleword_form, size);
+
+	/* A floating value below the alignment of a word is written in words, which stfs and stfd cannot do there. */
+	if (opcode != PPC_STORE && inst->align != 0 && inst->align < 4) {
+		ppc_isel_unaligned_float(isel, value, memory, size, 0);
+		return;
+	}
+
 	ppc_emit2(isel, opcode, memory, ppc_reg(value, register_size));
+}
+
+/*
+ * Moves a float or a double between a floating register and memory of an
+ * alignment below 4, where lfs, lfd, stfs and stfd raise the alignment
+ * interrupt: the words pass through general registers and an aligned slot.
+ */
+void
+ppc_isel_unaligned_float(
+	struct ppc_isel *isel,
+	cg_reg fpr,
+	struct cg_operand memory,
+	unsigned size,
+	int is_load)
+{
+	struct cg_operand word;
+	cg_reg temporary;
+	uint32_t slot;
+	unsigned offset;
+
+	slot = cg_slot_new(isel->out, 8, 8);
+
+	/* A store puts the value in the slot first. */
+	if (!is_load)
+		ppc_emit2(isel, size == 4 ? PPC_STFS : PPC_STFD, cg_opd_slot(slot, 0, size), ppc_reg(fpr, size));
+
+	/* Each word goes between the memory and the slot through a general register. */
+	for (offset = 0;
+	     offset < size;
+	     offset += 4) {
+		temporary = ppc_new_gpr(isel);
+		word = memory;
+		word.u.mem.disp += (int64_t)offset;
+		word.size = 4;
+		if (is_load) {
+			ppc_emit2(isel, PPC_LOAD, ppc_reg(temporary, 4), word);
+			ppc_emit2(isel, PPC_STORE, cg_opd_slot(slot, (int64_t)offset, 4), ppc_reg(temporary, 4));
+		} else {
+			ppc_emit2(isel, PPC_LOAD, ppc_reg(temporary, 4), cg_opd_slot(slot, (int64_t)offset, 4));
+			ppc_emit2(isel, PPC_STORE, word, ppc_reg(temporary, 4));
+		}
+	}
+
+	/* A load reads the value from the slot last. */
+	if (is_load)
+		ppc_emit2(isel, size == 4 ? PPC_LFS : PPC_LFD, ppc_reg(fpr, size), cg_opd_slot(slot, 0, size));
 }
 
 /* Returns the size of the next piece of a block copy or fill: the widest the word, the alignment and the bytes left allow. */

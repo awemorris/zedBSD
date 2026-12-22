@@ -324,8 +324,8 @@ texture_frame_begin(
 
 /*
  * Records the barriers that make the host's writes to the textures visible to
- * the fragment shader (the first one also leaves the preinitialized layout),
- * for every texture written since the last frame was recorded.
+ * the fragment shader, for every texture written since the last frame was
+ * recorded.
  */
 void
 texture_record(
@@ -354,8 +354,6 @@ texture_record(
 		barriers[pending].srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
 		barriers[pending].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
 		barriers[pending].oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-		if (!texture->ready)
-			barriers[pending].oldLayout = VK_IMAGE_LAYOUT_PREINITIALIZED;
 		barriers[pending].newLayout = VK_IMAGE_LAYOUT_GENERAL;
 		barriers[pending].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 		barriers[pending].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -364,7 +362,6 @@ texture_record(
 		barriers[pending].subresourceRange.levelCount = 1U;
 		barriers[pending].subresourceRange.layerCount = 1U;
 		texture->written = 0;
-		texture->sent = 1;
 		pending++;
 		if (pending == TEXTURE_BARRIERS) {
 			vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0U, 0U, NULL, 0U, NULL, pending, barriers);
@@ -376,34 +373,53 @@ texture_record(
 }
 
 /*
- * Settles the barriers the frame recorded last: submitted, the textures they
- * were for left their first layout; not submitted, the host's writes get their
- * barriers again in the next frame, from the layout the textures are still in.
+ * Collects the images of the textures that are still in the layout they were
+ * made in, at most room of them, and returns how many.
  */
+size_t
+texture_fresh(
+	const struct paint_gpu *gpu,
+	VkImage *images,
+	size_t room)
+{
+	const struct paint_gpu_texture *texture;
+	const struct paint_gpu_textures *textures;
+	size_t count;
+	size_t index;
+
+	/* No pool, no textures. */
+	textures = gpu->textures;
+	if (textures == NULL)
+		return 0;
+
+	/* Each live texture that was not moved yet. */
+	count = 0;
+	for (index = 0; index < textures->table.count && count < room; index++) {
+		texture = wb_vector_at(&textures->table, index);
+		if (texture->live && texture->fresh)
+			images[count++] = texture->image;
+	}
+	return count;
+}
+
+/* Tells that every texture left the layout it was made in (the images texture_fresh listed were moved). */
 void
-texture_frame_done(
-	struct paint_gpu *gpu,
-	int submitted)
+texture_settled(
+	struct paint_gpu *gpu)
 {
 	struct paint_gpu_texture *texture;
 	struct paint_gpu_textures *textures;
 	size_t index;
 
-	/* No pool, no barriers. */
+	/* No pool, no textures. */
 	textures = gpu->textures;
 	if (textures == NULL)
 		return;
 
-	/* Each texture a barrier of the frame was for. */
+	/* Each texture. */
 	for (index = 0; index < textures->table.count; index++) {
 		texture = wb_vector_at(&textures->table, index);
-		if (!texture->live || !texture->sent)
-			continue;
-		if (submitted)
-			texture->ready = 1;
-		else
-			texture->written = 1;
-		texture->sent = 0;
+		texture->fresh = 0;
 	}
 }
 
@@ -553,9 +569,8 @@ texture_create(
 	/* The texture counts against the budget, and it holds no image yet. */
 	texture->width = width;
 	texture->height = height;
-	texture->ready = 0;
+	texture->fresh = 1;
 	texture->written = 0;
-	texture->sent = 0;
 	texture->live = 1;
 	textures->count++;
 	textures->bytes += texture->memory_bytes;

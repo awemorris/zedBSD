@@ -22,8 +22,9 @@
  * the references they need and the last one gives the engine's picture
  * back.
  *
- * Which thread touches what: the page's thread posts, retires, claims and
- * reads the caps; the program sets the caps and the wake from any thread;
+ * Which thread touches what: the pages' threads (the view's page's, and
+ * the threads of its frames of other agents, each for the layers its page
+ * made) post, retire, claim and read the caps; the program sets the caps and the wake from any thread;
  * the drawing thread alone opens and closes the renderer's state, allows
  * holes, and reads the layers and the next picture.  One lock guards the
  * layers, the caps, the wake and the allowance; the wake and the release
