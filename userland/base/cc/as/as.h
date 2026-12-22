@@ -15,7 +15,8 @@
  * (struct as_target_ops.may_relax) asks the core to choose between them with
  * as_relax_item: the core assembles the text in several passes until the
  * choices stop changing, starting with every instruction short and only
- * ever making one longer.  The other CPUs assemble in one pass: x86_64
+ * ever making one longer; the pass that changes nothing is kept as the
+ * object unless it has something to say.  The other CPUs assemble in one pass: x86_64
  * branches and calls are always rel32, and the other CPUs have fixed-size
  * instructions.
  * The part after "Internal to the assembler" is shared by the as_*.c files
@@ -120,6 +121,7 @@ struct as_relax_request {
  * the form it was told.  Only a CPU with may_relax calls it; any other call
  * is an internal error.  The answer for the first pass is "short"; later
  * passes use what the earlier ones found, and an item once long stays long.
+ * After the first error of a pass every answer of that pass is "long".
  */
 int as_relax_item(struct as_ctx *ctx, const struct as_relax_request *request);
 

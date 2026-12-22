@@ -37,7 +37,7 @@ static void as_ctx_init(struct as_ctx *ctx, const struct zc_target *target, cons
 static void as_ctx_free(struct as_ctx *ctx);
 static int as_process_text(struct as_ctx *ctx, const char *source_name, const char *text, size_t length);
 static int as_assemble_run(const char *source_name, const char *text, size_t length, const struct zc_target *target, const struct as_target_ops *ops, const char *const *include_dirs, size_t include_dir_count, struct zc_obj *obj, struct zc_diag *diag);
-static int as_run_pass(const char *source_name, const char *text, size_t length, const struct zc_target *target, const struct as_target_ops *ops, const char *const *include_dirs, size_t include_dir_count, struct zc_obj *obj, struct zc_diag *diag, struct as_relax_state *relax, int final);
+static int as_run_pass(const char *source_name, const char *text, size_t length, const struct zc_target *target, const struct as_target_ops *ops, const char *const *include_dirs, size_t include_dir_count, struct zc_obj *obj, struct zc_diag *diag, struct as_relax_state *relax, struct zc_diag *finish_diag, int *finished);
 static int as_line_marker(struct as_ctx *ctx, const char *line, size_t length);
 static size_t as_strip_comment(const struct as_ctx *ctx, const char *line, size_t length);
 static int as_split_statements(struct as_ctx *ctx, const char *line, size_t length);
@@ -328,7 +328,7 @@ as_relax_item(
 	if (state == NULL)
 		zc_internal_error(__FILE__, __LINE__, "relax item in a target without may_relax");
 
-	/* A statement that failed asked for no items, so the items after the first error of the pass may be numbered one off: remembers where it was. */
+	/* A statement that failed asked for no items, so the items after the first error of the pass may be numbered one off: remembers where it was.  Those items are written long in this pass: the object is not kept, and a long form never says that it does not reach, so the error is not followed by one for every later branch. */
 	pass_failed = (ctx->diag->error_count != ctx->errors_before);
 	if (pass_failed && !ctx->relax_error_seen) {
 		ctx->relax_error_seen = 1;
@@ -354,7 +354,7 @@ as_relax_item(
 				zc_internal_error(__FILE__, __LINE__, "the kind of a relax item changed between passes");
 			item->kind = request->kind;
 		}
-		if (item->long_form)
+		if (item->long_form || pass_failed)
 			return 0;
 		return 1;
 	}
@@ -364,6 +364,8 @@ as_relax_item(
 		item = zc_vec_push(&state->items);
 		item->kind = request->kind;
 		item->long_form = 0;
+		if (pass_failed)
+			return 0;
 		return 1;
 	}
 
@@ -490,11 +492,12 @@ as_assemble_run(
 	struct zc_obj scratch;
 	struct zc_diag muted;
 	size_t passes;
+	int finished;
 	int status;
 
 	/* A CPU whose instructions have one length is assembled in one pass, straight into the object. */
 	if (!ops->may_relax) {
-		status = as_run_pass(source_name, text, length, target, ops, include_dirs, include_dir_count, obj, diag, NULL, 1);
+		status = as_run_pass(source_name, text, length, target, ops, include_dirs, include_dir_count, obj, diag, NULL, NULL, NULL);
 		if (status != 0)
 			return -1;
 		return 0;
@@ -512,7 +515,18 @@ as_assemble_run(
 		muted.warnings_are_errors = diag->warnings_are_errors;
 		muted.warnings_suppressed = diag->warnings_suppressed;
 		relax.changed = 0;
-		as_run_pass(source_name, text, length, target, ops, include_dirs, include_dir_count, &scratch, &muted, &relax, 0);
+		finished = 0;
+		status = as_run_pass(source_name, text, length, target, ops, include_dirs, include_dir_count, &scratch, &muted, &relax, diag, &finished);
+
+		/* A trial that changed nothing and said nothing was finished as the real pass: its object is the answer. */
+		if (finished) {
+			zc_vec_free(&relax.items);
+			zc_obj_free(obj);
+			*obj = scratch;
+			if (status != 0)
+				return -1;
+			return 0;
+		}
 		zc_obj_free(&scratch);
 
 		/* The choices that stood still are the answer. */
@@ -524,8 +538,8 @@ as_assemble_run(
 			zc_internal_error(__FILE__, __LINE__, "the relax passes do not settle");
 	}
 
-	/* The last pass is the real one: it writes the object and says the errors. */
-	status = as_run_pass(source_name, text, length, target, ops, include_dirs, include_dir_count, obj, diag, &relax, 1);
+	/* The trial said something, so the real pass runs again to say it: it writes the object and the messages. */
+	status = as_run_pass(source_name, text, length, target, ops, include_dirs, include_dir_count, obj, diag, &relax, NULL, NULL);
 	zc_vec_free(&relax.items);
 	if (status != 0)
 		return -1;
@@ -534,7 +548,13 @@ as_assemble_run(
 	return 0;
 }
 
-/* Assembles the source once.  A final pass resolves the fixups and writes the symbols and relocations; a trial pass only asks its relax items whether their short forms reach. */
+/*
+ * Assembles the source once.  Without finished the pass is the real one: it
+ * resolves the fixups and writes the symbols and relocations.  With finished
+ * it is a trial: it asks its relax items whether their short forms reach, and
+ * when none changed and diag counted no error or warning, it is finished as
+ * the real pass with finish_diag and *finished is set to 1.
+ */
 static int
 as_run_pass(
 	const char *source_name,
@@ -547,12 +567,15 @@ as_run_pass(
 	struct zc_obj *obj,
 	struct zc_diag *diag,
 	struct as_relax_state *relax,
-	int final)
+	struct zc_diag *finish_diag,
+	int *finished)
 {
 	struct as_ctx ctx;
 	unsigned long errors_before;
+	unsigned long warnings_before;
 
 	errors_before = diag->error_count;
+	warnings_before = diag->warning_count;
 
 	/* Prepares the assembler state with the default sections. */
 	as_ctx_init(&ctx, target, ops, obj, diag);
@@ -570,11 +593,29 @@ as_run_pass(
 	if (ctx.section_depth != 0)
 		zc_warning(diag, &ctx.loc, "unbalanced .pushsection");
 
-	/* Resolves the fixups and writes the symbols and relocations, or ends the trial. */
-	if (final)
+	/* Resolves the fixups and writes the symbols and relocations. */
+	if (finished == NULL) {
 		as_finish(&ctx);
-	else
-		as_relax_check(&ctx);
+		as_ctx_free(&ctx);
+		if (diag->error_count != errors_before)
+			return -1;
+		return 0;
+	}
+
+	/* Ends the trial; one that settled the choices quietly made the same text the real pass would, so it becomes the real pass. */
+	as_relax_check(&ctx);
+	if (!relax->changed &&
+	    diag->error_count == errors_before &&
+	    diag->warning_count == warnings_before) {
+		ctx.diag = finish_diag;
+		errors_before = finish_diag->error_count;
+		as_finish(&ctx);
+		as_ctx_free(&ctx);
+		*finished = 1;
+		if (finish_diag->error_count != errors_before)
+			return -1;
+		return 0;
+	}
 
 	/* Releases the state; the object stays. */
 	as_ctx_free(&ctx);
