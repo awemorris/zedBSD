@@ -941,7 +941,8 @@ inline_cut_text(
 	letter = layout_letter_spacing(box->style);
 	word = layout_word_spacing(box->style);
 	preserve = 0;
-	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP)
+	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP ||
+	    box->style->white_space == CSS_WHITE_SPACE_BREAK_SPACES)
 		preserve = 1;
 	wrap_lines = 1;
 	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_NOWRAP)
