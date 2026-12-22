@@ -987,7 +987,9 @@ struct vm_join_frame {
  * throw_value, throw_line and throw_column are where the exception
  * throw_value was last seen leaving a bytecode frame without a handler
  * (throw_line 0 when that place is not known); the embedder reads them
- * with vm_throw_site to report an uncaught exception's place.
+ * with vm_throw_site to report an uncaught exception's place.  A handler
+ * of the browser's own code that catches a page's exception keeps them,
+ * so that what it reports is reported from the page's place.
  * symbols are the well-known symbols (enum vm_well_known).
  * rejections lists the promises rejected while nothing handled them
  * which the end of a checkpoint reports unless a handler
