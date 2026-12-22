@@ -4080,8 +4080,10 @@ cascade_compute(
 	}
 
 	/* And in a gradient stop's color. */
-	if (style->stop_color == CSS_CURRENT_COLOR)
+	if (style->stop_color == CSS_CURRENT_COLOR) {
 		style->stop_color = style->color;
+		style->current_colors |= 1U << 6;
+	}
 
 	/* And in the stops of the gradients of the background, the mask, the border image and shape-outside. */
 	cascade_gradients_color(engine, style);
@@ -13351,7 +13353,64 @@ cascade_apply(
 	}
 }
 
-/* Copies one property's computed value from another style. */
+/*
+ * Finds or adds a list of filters as a shared value, with the drop shadows whose bits are in current (the ones that were
+ * currentcolor where the list came from) currentcolor again: the element resolves them against its own color.
+ */
+static int
+cascade_inherit_filters(
+	struct css_engine *engine,
+	const struct css_filter *list,
+	int count,
+	unsigned current,
+	const struct css_filter **items)
+{
+	struct css_filter kept[CSS_FILTERS];
+	int index;
+
+	/* A list with no such drop shadow is the value it is. */
+	if (current == 0U || list == NULL)
+		return cascade_intern_filters(engine, list, count, items);
+	if (count > CSS_FILTERS)
+		count = CSS_FILTERS;
+	cascade_filters_copy(kept, list, count);
+	for (index = 0; index < count; index++) {
+		if ((current & (1U << index)) != 0U)
+			kept[index].color = CSS_CURRENT_COLOR;
+	}
+	return cascade_intern_filters(engine, kept, count, items);
+}
+
+/* Finds or adds a list of box shadows the same way, with the shadows whose bits are in current currentcolor again. */
+static int
+cascade_inherit_shadows(
+	struct css_engine *engine,
+	const struct css_shadow *list,
+	int count,
+	unsigned current,
+	const struct css_shadow **items)
+{
+	struct css_shadow kept[CSS_SHADOWS];
+	int index;
+
+	/* A list with no such shadow is the value it is. */
+	if (current == 0U || list == NULL || count <= 0)
+		return cascade_intern_shadows(engine, list, count, items);
+	if (count > CSS_SHADOWS)
+		count = CSS_SHADOWS;
+	memset(kept, 0, sizeof(kept));
+	memcpy(kept, list, (size_t)count * sizeof(kept[0]));
+	for (index = 0; index < count; index++) {
+		if ((current & (1U << index)) != 0U)
+			kept[index].color = CSS_CURRENT_COLOR;
+	}
+	return cascade_intern_shadows(engine, kept, count, items);
+}
+
+/*
+ * Copies one property's computed value from another style.  A color that was currentcolor there is currentcolor again
+ * (the keyword is the computed value), so that the element resolves it against its own color.
+ */
 static void
 cascade_inherit(
 	struct css_engine *engine,
@@ -13488,7 +13547,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_BOX_SHADOW:
 		/* The parent's value through the table: a parent that is a layout box's style has its own copy. */
-		error = cascade_intern_shadows(engine, parent->shadows, parent->shadow_count, &shadows);
+		error = cascade_inherit_shadows(engine, parent->shadows, parent->shadow_count, parent->current_shadows, &shadows);
 		if (error == 0) {
 			style->shadows = shadows;
 			style->shadow_count = parent->shadow_count;
@@ -13516,7 +13575,7 @@ cascade_inherit(
 		style->outline_style = parent->outline_style;
 		break;
 	case CSS_PROP_OUTLINE_COLOR:
-		style->outline_color = parent->outline_color;
+		style->outline_color = (parent->current_colors & (1U << 5)) != 0U ? CSS_CURRENT_COLOR : parent->outline_color;
 		break;
 	case CSS_PROP_OUTLINE_OFFSET:
 		style->outline_offset = parent->outline_offset;
@@ -13651,14 +13710,15 @@ cascade_inherit(
 		style->isolation = parent->isolation;
 		break;
 	case CSS_PROP_BACKDROP_FILTER:
-		error = cascade_intern_filters(engine, parent->backdrop_filters, parent->backdrop_filter_count, &filters);
+		error = cascade_inherit_filters(engine, parent->backdrop_filters, parent->backdrop_filter_count, parent->current_backdrops,
+		    &filters);
 		if (error == 0) {
 			style->backdrop_filters = filters;
 			style->backdrop_filter_count = parent->backdrop_filter_count;
 		}
 		break;
 	case CSS_PROP_FILTER:
-		error = cascade_intern_filters(engine, parent->filters, parent->filter_count, &filters);
+		error = cascade_inherit_filters(engine, parent->filters, parent->filter_count, parent->current_filters, &filters);
 		if (error == 0) {
 			style->filters = filters;
 			style->filter_count = parent->filter_count;
@@ -13705,13 +13765,15 @@ cascade_inherit(
 	case CSS_PROP_BORDER_RIGHT_COLOR:
 	case CSS_PROP_BORDER_BOTTOM_COLOR:
 	case CSS_PROP_BORDER_LEFT_COLOR:
-		style->border_color[property - CSS_PROP_BORDER_TOP_COLOR] = parent->border_color[property - CSS_PROP_BORDER_TOP_COLOR];
+		style->border_color[property - CSS_PROP_BORDER_TOP_COLOR] =
+		    (parent->current_colors & (1U << (property - CSS_PROP_BORDER_TOP_COLOR))) != 0U ? CSS_CURRENT_COLOR :
+		    parent->border_color[property - CSS_PROP_BORDER_TOP_COLOR];
 		break;
 	case CSS_PROP_COLOR:
 		style->color = parent->color;
 		break;
 	case CSS_PROP_BACKGROUND_COLOR:
-		style->background_color = parent->background_color;
+		style->background_color = (parent->current_colors & (1U << 4)) != 0U ? CSS_CURRENT_COLOR : parent->background_color;
 		break;
 	case CSS_PROP_BACKGROUND_IMAGE:
 		style->background_image = parent->background_image;
@@ -14043,7 +14105,7 @@ cascade_inherit(
 		style->stroke_miterlimit = parent->stroke_miterlimit;
 		break;
 	case CSS_PROP_STOP_COLOR:
-		style->stop_color = parent->stop_color;
+		style->stop_color = (parent->current_colors & (1U << 6)) != 0U ? CSS_CURRENT_COLOR : parent->stop_color;
 		break;
 	case CSS_PROP_STOP_OPACITY:
 		style->stop_opacity = parent->stop_opacity;
