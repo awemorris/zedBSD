@@ -13804,6 +13804,18 @@ cascade_z_index_round(double number)
 	return (int)number;
 }
 
+/* A count of lines of orphans or widows: the nearest integer (a half going up), held within what the parser keeps (1 to 32767). */
+static int
+cascade_lines_round(double number)
+{
+	number = floor(number + 0.5);
+	if (number != number || number < 1.0)
+		return 1;
+	if (number > 32767.0)
+		return 32767;
+	return (int)number;
+}
+
 /* Applies one declaration to the style being computed. */
 static void
 cascade_apply(
@@ -16658,7 +16670,9 @@ static const struct {
 	{ CSS_PROP_LETTER_SPACING, "letter-spacing" },
 	{ CSS_PROP_WORD_SPACING, "word-spacing" },
 	{ CSS_PROP_FONT_SIZE, "font-size" },
-	{ CSS_PROP_FONT_WEIGHT, "font-weight" }
+	{ CSS_PROP_FONT_WEIGHT, "font-weight" },
+	{ CSS_PROP_ORPHANS, "orphans" },
+	{ CSS_PROP_WIDOWS, "widows" }
 };
 
 /*
@@ -17341,6 +17355,12 @@ cascade_animation_compose(
 	case CSS_PROP_ORDER:
 		value->order = cascade_z_index_round((double)value->order + (double)under->order);
 		return;
+	case CSS_PROP_ORPHANS:
+		value->orphans = cascade_lines_round((double)value->orphans + (double)under->orphans);
+		return;
+	case CSS_PROP_WIDOWS:
+		value->widows = cascade_lines_round((double)value->widows + (double)under->widows);
+		return;
 	case CSS_PROP_BACKGROUND_COLOR:
 		value->background_color = cascade_color_add(cascade_color_resolved(under->background_color, under),
 		    cascade_color_resolved(value->background_color, value));
@@ -17606,6 +17626,13 @@ cascade_animation_mix(
 	case CSS_PROP_ORDER:
 		/* An integer, rounded like z-index's. */
 		style->order = cascade_z_index_round((double)from->order + ((double)to->order - (double)from->order) * share);
+		return 1;
+	case CSS_PROP_ORPHANS:
+		/* An integer of 1 or more, rounded. */
+		style->orphans = cascade_lines_round((double)from->orphans + ((double)to->orphans - (double)from->orphans) * share);
+		return 1;
+	case CSS_PROP_WIDOWS:
+		style->widows = cascade_lines_round((double)from->widows + ((double)to->widows - (double)from->widows) * share);
 		return 1;
 	case CSS_PROP_STOP_COLOR:
 		style->stop_color = cascade_color_mix_current(from->stop_color, to->stop_color, share, style);
