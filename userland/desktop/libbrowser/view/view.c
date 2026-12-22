@@ -1551,6 +1551,23 @@ view_process_round(
 	if (view->page == NULL)
 		return;
 
+	/*
+	 * The images that came fire their elements' events (each a unit of its own), before the timers: the rendering
+	 * update they run lays the page out, and what the listeners change then joins that layout instead of asking
+	 * for another one before the images are shown (the order the headless rounds keep too).
+	 */
+	phase = view_front_unit_begin(view, 1);
+	error = page_images_checkpoint(view->page);
+	view_front_unit_end(phase);
+
+	/* A script whose task was asked to end is no error of the page (the console said so). */
+	if (error == VM_TERMINATED)
+		error = 0;
+	if (error != 0 && view->callbacks.script_error != NULL)
+		view->callbacks.script_error(view->callbacks.context, view, error);
+	if (view->page == NULL)
+		return;
+
 	/* The timers due by now, in the page's own time (each callback a unit of its own). */
 	phase = view_front_unit_begin(view, 1);
 	error = page_set_time(view->page, (double)(view_clock() - view->page_epoch));
@@ -1566,19 +1583,6 @@ view_process_round(
 	phase = view_front_unit_begin(view, 1);
 	page_media_process(view->page);
 	view_front_unit_end(phase);
-
-	/* The images that came fire their elements' events (each a unit of its own). */
-	phase = view_front_unit_begin(view, 1);
-	error = page_images_checkpoint(view->page);
-	view_front_unit_end(phase);
-
-	/* A script whose task was asked to end is no error of the page (the console said so). */
-	if (error == VM_TERMINATED)
-		error = 0;
-	if (error != 0 && view->callbacks.script_error != NULL)
-		view->callbacks.script_error(view->callbacks.context, view, error);
-	if (view->page == NULL)
-		return;
 
 	/* A navigation the scripts asked for (a location, a form's submit, a link they clicked) goes like a followed link, from the URL they gave the page; a new window they asked for goes to the program. */
 	phase = view_front_unit_begin(view, 1);
@@ -1764,6 +1768,35 @@ browser_view_scroll_to(
 
 	/* Succeeded: the scroll is placed. */
 	return 0;
+}
+
+/*
+ * Runs a scroll the program placed (the script thread's side of a view of
+ * its own threads): the program placed it from base, the page's scroll as
+ * it knew it, so the page's scroll moves by the difference from where it is
+ * now (a script's scroll since is kept, the placement adds to it).
+ */
+int
+view_place_scroll(
+	struct browser_view *view,
+	double y,
+	double base)
+{
+	double now;
+	int error;
+
+	/* No page, no scroll. */
+	if (view->page == NULL)
+		return ENOENT;
+
+	/* Where the page is now, a script's scroll taken in. */
+	error = view_update(view);
+	if (error != 0)
+		return error;
+	now = (double)layout_to_px(view->scroll_y);
+
+	/* Moved by the difference. */
+	return browser_view_scroll_to(view, 0.0, now + (y - base));
 }
 
 /*
@@ -2519,8 +2552,11 @@ browser_view_scroll_begin(
 	struct page_pointer pointer;
 	struct dom_node *node;
 	struct dom_node *scroller;
+	struct dom_node *target;
+	struct page_pointer frame_pointer;
 	int offset_x;
 	int offset_y;
+	int held;
 	int error;
 
 	/* A view of its own threads: the program's thread only queues it. */
@@ -2534,6 +2570,7 @@ browser_view_scroll_begin(
 
 	/* The scroller under the place, on the page as it is now (none: the page's own). */
 	scroller = NULL;
+	held = 0;
 	memset(&state, 0, sizeof(state));
 	error = 0;
 	if (view->page != NULL) {
@@ -2543,6 +2580,17 @@ browser_view_scroll_begin(
 			node = page_hit_node(view->page, pointer.x, pointer.y, &offset_x, &offset_y);
 			if (node != NULL)
 				scroller = page_scroll_find(view->page, node, (double)dx, (double)dy, &state);
+
+			/* The page's own scroll may still be the page's to stop: a wheel over a frame of another agent, or one a listener may cancel. */
+			if (scroller == NULL) {
+				if (view_route_at(view, 0, x, y, &frame_pointer) != 0) {
+					held = 1;
+				} else {
+					target = page_input_element_at(view->page, pointer.x, pointer.y, 1);
+					if (target != NULL)
+						held = target->document != view->page->document || bind_wheel_held(page_input_window(view->page, target), target);
+				}
+			}
 		}
 		view->page->scroll_latch = scroller;
 		view->page->scroll_gesture = gesture;
@@ -2553,6 +2601,8 @@ browser_view_scroll_begin(
 	memset(answer, 0, sizeof(*answer));
 	answer->gesture = gesture;
 	answer->target.kind = BROWSER_SCROLL_TARGET_PAGE;
+	if (scroller == NULL && held)
+		answer->target.kind = BROWSER_SCROLL_TARGET_HELD;
 	if (scroller != NULL) {
 		answer->target.kind = BROWSER_SCROLL_TARGET_INNER;
 		answer->target.x = state.x;
@@ -2666,7 +2716,7 @@ browser_view_wheel(
 	/* A view of its own threads: the program's thread only queues the turn. */
 	windowed = view_front_window(view);
 	if (windowed) {
-		error = view_front_wheel(view, x, y, delta_x, delta_y, modifiers);
+		error = view_front_wheel(view, x, y, delta_x, delta_y, modifiers, 0);
 		return error;
 	}
 
@@ -2697,7 +2747,7 @@ browser_view_wheel(
 	pointer.button = 0;
 	pointer.delta_x = (double)delta_x;
 	pointer.delta_y = (double)delta_y;
-	error = page_wheel_event(view->page, &pointer, &canceled);
+	error = page_wheel_event(view->page, &pointer, 1, &canceled);
 	if (error != 0)
 		return error;
 	view_changed(view);
@@ -2716,6 +2766,69 @@ browser_view_wheel(
 	view_scroll(view, layout_from_px(delta_y));
 
 	/* Succeeded: the wheel is carried out. */
+	return 0;
+}
+
+/*
+ * The wheel turned over a place in the view and the program has scrolled the
+ * page itself: the page only hears of it (a wheel event that cannot be
+ * canceled), and nothing scrolls.
+ */
+int
+browser_view_wheel_notify(
+	struct browser_view *view,
+	float x,
+	float y,
+	float delta_x,
+	float delta_y,
+	uint32_t modifiers)
+{
+	struct page_pointer pointer;
+	int canceled;
+	int error;
+	int routed;
+	int windowed;
+
+	/* A view of its own threads: the program's thread only queues the turn. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		error = view_front_wheel(view, x, y, delta_x, delta_y, modifiers, 1);
+		return error;
+	}
+
+	/* The page's clock first: its handlers read it. */
+	view_page_time_sync(view);
+
+	/* Over a frame of another agent, the frame's wheel. */
+	routed = view_route_pointer(view, x, y, "wheel", 0, modifiers, delta_x, delta_y, 0, 0U);
+	if (routed)
+		return 0;
+
+	/* The place, which the pointer is at now. */
+	view->pointer_x = x;
+	view->pointer_y = y;
+	view->pointer_inside = 1;
+
+	/* No page, nobody to tell. */
+	if (view->page == NULL)
+		return 0;
+
+	/* The boxes the wheel is over are the page's as it is now. */
+	error = view_update(view);
+	if (error != 0)
+		return error;
+
+	/* The page's wheel event, which cannot cancel anything. */
+	view_pointer_at(view, x, y, BROWSER_BUTTON_PRIMARY, modifiers, &pointer);
+	pointer.button = 0;
+	pointer.delta_x = (double)delta_x;
+	pointer.delta_y = (double)delta_y;
+	error = page_wheel_event(view->page, &pointer, 0, &canceled);
+	if (error != 0)
+		return error;
+	view_changed(view);
+
+	/* Succeeded: the page has heard of it. */
 	return 0;
 }
 
@@ -3979,6 +4092,14 @@ browser_view_stats(
 	view_stats_put(stats, "scroll.async.refused.count", value);
 	value = portable_atomic_load(&view->stats.scroll_async_flags, PORTABLE_RELAXED);
 	view_stats_put(stats, "scroll.async.flags", value);
+	samples = portable_atomic_load(&view->stats.place_present_count, PORTABLE_ACQUIRE);
+	if (samples > 0) {
+		view_stats_put(stats, "scroll.place.present.count", samples);
+		value = view_stats_place_p95_us(&view->stats);
+		view_stats_put(stats, "scroll.place.present.p95.us", value);
+		value = portable_atomic_load(&view->stats.place_present_max_us, PORTABLE_RELAXED);
+		view_stats_put(stats, "scroll.place.present.max.us", value);
+	}
 
 	/* The video layers: the frames that had a hole, the pictures posted and replaced unseen, the layers asked for and given up, and the engine's GPU pictures. */
 	if (view->video != NULL) {
@@ -4193,7 +4314,7 @@ view_render_gpu(
 	*serial = commit->serial;
 
 	/* The frame the drawing thread drew last, which its present is for, and the scroll it drew it at. */
-	view_front_drawn(view, commit, scroll.scroll_y);
+	view_front_drawn(view, commit, scroll.scroll_y, placed > 0 && draw.y_place > commit->place_done ? draw.y_place_us : 0);
 
 	/* Succeeded: the caller's commands draw the frame. */
 	return 0;
@@ -4277,7 +4398,7 @@ view_render_cpu(
 
 	/* The frame the drawing thread drew last, which its present is for, and the scroll it drew it at. */
 	if (error == 0)
-		view_front_drawn(view, commit, scroll.scroll_y);
+		view_front_drawn(view, commit, scroll.scroll_y, placed > 0 && draw.y_place > commit->place_done ? draw.y_place_us : 0);
 
 	/* The frame is let go, with its frames. */
 	paint_drawing_release(&drawing);

@@ -186,6 +186,10 @@ struct shell_window {
 	int pointer_x;
 	int pointer_y;
 
+	/* What the wheel's turns left over from whole pixels of the page (a fraction of one, with a sign of its own). */
+	double scroll_rest;
+	double scroll_rest_x;
+
 	/* The titlebar that hears its controls' inputs (NULL until it opens). */
 	struct shell_titlebar *titlebar;
 
@@ -673,6 +677,7 @@ int shell_window_pending(const struct shell_window *window);
 void shell_window_drop(struct shell_window *window);
 int shell_window_take(struct shell_window *window, struct shell_event *event);
 void shell_window_title(struct shell_window *window, const char *title);
+void shell_window_wheel(struct shell_window *window, int x, int y, int dx, int dy);
 uint64_t shell_clock(void);
 
 /* The keys (keys.c). */

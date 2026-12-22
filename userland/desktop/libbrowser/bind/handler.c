@@ -190,7 +190,9 @@ handler_applies(
 /*
  * Finds a target's handler listener of a type; a content attribute the
  * parser set, which no listener stands for yet, becomes one (uncompiled)
- * at the place it has had since its element was made.
+ * at the place it has had since its element was made.  It is not passive:
+ * the parser set the attribute before the element was in a document, where
+ * the DOM's default passive value is false.
  */
 static int
 handler_slot(
@@ -241,6 +243,7 @@ handler_slot(
 	listener.once = 0;
 	listener.handler = 1;
 	listener.inactive = 0;
+	listener.passive = 0;
 	listener.generation = element->created;
 	listener.incumbent = NULL;
 	status = bind_listeners_of(window, current, 1, listeners);
@@ -281,6 +284,7 @@ handler_append(
 	listener.once = 0;
 	listener.handler = 1;
 	listener.inactive = 0;
+	listener.passive = bind_default_passive(window, current, type);
 	listener.generation = window->document->generation;
 	status = bind_listeners_of(window, current, 1, &listeners);
 	if (status != 0)
@@ -369,6 +373,43 @@ bind_handler_prepare(
 		vm_heap_barrier_value(window->realm->heap, &listeners->cell, compiled);
 	}
 	return 0;
+}
+
+/*
+ * Tells whether an element has a handler of a type in a content attribute
+ * that no listener stands for yet (the parser set it: it becomes a listener
+ * when the event first reaches the element), given its listeners and the
+ * attribute's name (on and the type); nothing is allocated.
+ */
+int
+bind_handler_attribute_pending(
+	const struct dom_node *node,
+	const struct bind_listeners *listeners,
+	const struct vm_string *type,
+	const struct vm_string *name)
+{
+	const struct dom_element *element;
+	unsigned sets;
+	size_t index;
+
+	/* Only an element of the kinds with handler attributes, whose handler is not a listener yet. */
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)node;
+	if (!handler_has_attributes(element))
+		return 0;
+	if (listeners != NULL && bind_listeners_find_handler(listeners, type, &index))
+		return 0;
+
+	/* A handler of the element's own (a body's of the window's events is the window's). */
+	sets = handler_sets_of(type);
+	if ((sets & (HANDLER_GLOBAL | HANDLER_ELEMENT)) == 0U)
+		return 0;
+	if ((sets & HANDLER_REFLECT) != 0U && handler_is_body(element))
+		return 0;
+
+	/* The attribute. */
+	return dom_element_find_attribute(element, DOM_NS_NONE, name) != NULL;
 }
 
 /* Tells which handler type a content attribute's name is (its index), or -1; nothing is allocated. */
@@ -547,6 +588,7 @@ handler_standalone_changed(
 	listener.once = 0;
 	listener.handler = 1;
 	listener.inactive = 0;
+	listener.passive = bind_node_default_passive(&element->node, type);
 	listener.generation = element->node.document->generation;
 	listener.incumbent = NULL;
 	status = bind_node_listeners(&element->node, 1, &listeners);

@@ -19,23 +19,24 @@
 #
 
 NOCT_NATIVE_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
+include $(NOCT_NATIVE_DIR)/version.mk
 NOCT_SRC ?= $(NOCT_NATIVE_DIR)/noct
 O ?= $(abspath $(NOCT_NATIVE_DIR)/../../..)/build/noct-native
 
 CC ?= cc
 AR ?= ar
 NOCT_OPT ?= -Os
-NOCT_VERSION ?= 2.0-current
+NOCT_VERSION ?= $(ZEDBSD_NOCT_VERSION)
 
 S := $(NOCT_SRC)
 
 # The definitions CMakeLists.txt gives libnoct and libnoctapi for the options of
 # Makefile (STATIC JIT OPTIMIZER MULTITHREAD ACCEL CLI REPL, the four backends,
-# I18N with I18N_LIBINTL, API with every API, TARGET_ZEDBSD).  CMake's default
-# install prefix makes LOCALEDIR /usr/local/share/locale.
+# I18N with I18N_LIBINTL, API with every API, TARGET_ZEDBSD).  Makefile gives
+# CMake the C library's default directory of message catalogs as LOCALEDIR.
 NOCT_DEFS := \
 	-DHAVE_STDINT_H=1 -DHAVE_INTTYPES_H=1 -DHAVE_SYS_TYPES_H=1 \
-	-DLOCALEDIR=\"/usr/local/share/locale\" \
+	-DLOCALEDIR=\"/usr/share/locale\" \
 	-DNOCT_USE_MULTITHREAD -DNOCT_USE_JIT \
 	-DNOCT_USE_TRANSLATION -DNOCT_USE_LIBINTL \
 	-DNOCT_ACCEL_BACKEND_DEFINITIONS -DNOCT_ACCEL_BACKEND_OPENGLES \

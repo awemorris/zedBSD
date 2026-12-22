@@ -8,6 +8,7 @@
 #
 
 NOCT_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
+include $(NOCT_DIR)version.mk
 include $(NOCT_DIR)../package.mk
 include $(NOCT_DIR)../../../mk/build-jobs.mk
 
@@ -56,7 +57,13 @@ NOCT_ARTIFACT := $(NOCT_BUILD_DIR)/noct
 NOCT_BIN := $(BUILD)/usr/bin/noct
 NOCT_MAN := $(BUILD)/share/man/man1/noct.1
 
-$(eval $(call USERLAND_PACKAGE,noct,noct,*,n,package,,y,base,base/noct,desktop/libegl desktop/libglesv2,0755,custom))
+# The message catalogs go to the directory the C library reads by default,
+# which the program is built to bind its text domain to.
+NOCT_LOCALEDIR := /usr/share/locale
+NOCT_LOCALE_DATA := $(foreach mo,$(sort $(wildcard $(NOCT_SRC)/locale/*/LC_MESSAGES/libnoct.mo)),\
+	$(NOCT_LOCALEDIR)$(patsubst $(NOCT_SRC)/locale%,%,$(mo))=$(mo))
+
+$(eval $(call USERLAND_PACKAGE,noct,noct,*,n,package,,y,base,base/noct,desktop/libegl desktop/libglesv2,0755,custom,$(NOCT_LOCALE_DATA)))
 
 PACKAGE_INPUTS += $(NOCT_BIN) $(NOCT_MAN)
 PACKAGE_FILES += \
@@ -72,7 +79,7 @@ noct: $(NOCT_BIN) $(NOCT_MAN)
 patch:
 	@:
 
-$(NOCT_ARTIFACT): $(NOCT_SRC)/CMakeLists.txt
+$(NOCT_ARTIFACT): $(NOCT_SRC)/CMakeLists.txt $(NOCT_DIR)Makefile $(NOCT_DIR)version.mk
 	@mkdir -p $(BUILD)/dynamic
 	@test -f $(BUILD)/dynamic/libEGL.so || $(MAKE) -C $(REPO_ROOT)/userland/desktop/libegl
 	@test -f $(BUILD)/dynamic/libGLESv2.so || $(MAKE) -C $(REPO_ROOT)/userland/desktop/libglesv2
@@ -98,6 +105,7 @@ $(NOCT_ARTIFACT): $(NOCT_SRC)/CMakeLists.txt
 			-DCMAKE_SYSROOT=$(BUILD)/sysroot \
 			-DCMAKE_FIND_ROOT_PATH=$(BUILD)/sysroot \
 			-DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+			-DCMAKE_INSTALL_LOCALEDIR=$(NOCT_LOCALEDIR) \
 			-DNOCT_TARGET_ZEDBSD=ON \
 			-DNOCT_ENABLE_INSTALL=ON \
 			-DNOCT_ENABLE_STATIC=ON \
@@ -114,6 +122,7 @@ $(NOCT_ARTIFACT): $(NOCT_SRC)/CMakeLists.txt
 			-DNOCT_ENABLE_SCMBACKEND=ON \
 			-DNOCT_ENABLE_I18N=ON \
 			-DNOCT_ENABLE_I18N_LIBINTL=ON \
+			-DNOCT_VERSION=$(ZEDBSD_NOCT_VERSION) \
 			-DNOCT_ENABLE_API=ON \
 			-DNOCT_ENABLE_API_SYSTEM=ON \
 			-DNOCT_ENABLE_API_CONSOLE=ON \

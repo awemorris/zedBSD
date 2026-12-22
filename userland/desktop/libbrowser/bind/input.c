@@ -260,7 +260,7 @@ bind_fire_key_event(
 }
 
 /*
- * Fires a trusted wheel event (it bubbles, can be canceled and is composed) at a node,
+ * Fires a trusted wheel event (it bubbles and is composed, and can be canceled when cancelable) at a node,
  * with the pointer's place and the distances.
  */
 int
@@ -268,21 +268,26 @@ bind_fire_wheel_event(
 	struct bind_window *window,
 	struct dom_node *target,
 	const struct bind_mouse *mouse,
+	int cancelable,
 	int *canceled)
 {
 	struct bind_event *event;
 	vm_value event_value;
 	vm_value target_value;
+	unsigned flags;
 	int status;
 
 	/* The event and its target. */
 	*canceled = 0;
+	flags = BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED;
+	if (cancelable)
+		flags |= BIND_EVENT_CANCELABLE;
 	status = bind_event_prepare(
 		window,
 		target,
 		BIND_WHEEL_EVENT,
 		"wheel",
-		BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED,
+		flags,
 		&event_value,
 		&target_value,
 		&event);

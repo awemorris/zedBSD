@@ -1250,6 +1250,13 @@ int browser_view_pointer_move(struct browser_view *view, float x, float y, uint3
 int browser_view_pointer_button(struct browser_view *view, float x, float y, int button, int pressed, uint32_t modifiers);
 int browser_view_pointer_leave(struct browser_view *view);
 int browser_view_wheel(struct browser_view *view, float x, float y, float delta_x, float delta_y, uint32_t modifiers);
+
+/*
+ * The wheel turned over a place and the program has scrolled the page for it itself: the page only hears of it, in a
+ * wheel event that cannot be canceled, and the view scrolls nothing.  The turns it is told of one after the other add up
+ * while the view has not run them.  The arguments and the result are browser_view_wheel's.
+ */
+int browser_view_wheel_notify(struct browser_view *view, float x, float y, float delta_x, float delta_y, uint32_t modifiers);
 int browser_view_key(struct browser_view *view, const char *key, const char *code, const char *text, int pressed, int repeat, uint32_t modifiers);
 int browser_view_focus(struct browser_view *view, int focused);
 
@@ -1314,9 +1321,15 @@ int browser_view_touch_actions_used(const struct browser_view *view);
  * browser_view_scroll_by moves the inner scroller of the gesture by a distance, inside its range, and nothing else;
  * one that is gone (removed, or another page shown) does not move.  browser_view_scroll_end ends the gesture.  The
  * view's options and BROWSER_API_VERSION are unchanged (calls added).
+ *
+ * BROWSER_SCROLL_TARGET_HELD is the page's own scroll too, which the page may stop: a listener of the wheel that is not
+ * passive is on the way from the place up to the window, or the place is in a frame (of the page, or of another agent).
+ * A program that scrolls the page itself for a wheel leaves a wheel over a place with this answer to browser_view_wheel;
+ * for a wheel it scrolled the page for, it calls browser_view_wheel_notify (declared with browser_view_wheel).
  */
 #define BROWSER_SCROLL_TARGET_PAGE	0
 #define BROWSER_SCROLL_TARGET_INNER	1
+#define BROWSER_SCROLL_TARGET_HELD	2
 
 struct browser_scroll_target {
 	int kind;

@@ -634,6 +634,8 @@ struct bind_listener {
 	int once;
 	int handler;
 	int inactive;
+	/* The option passive: 0 for false, 1 for true (a passive listener's preventDefault does nothing); a call that gave none has the DOM's default (bind_default_passive). */
+	int passive;
 	uint32_t generation;
 	struct vm_realm *incumbent;
 };
@@ -680,6 +682,8 @@ struct bind_event {
 	int phase;
 	int bubbles;
 	int cancelable;
+	/* Set while a passive listener runs: preventDefault then does nothing. */
+	int passive_call;
 	/* Event.composed: whether the event's path crosses out of a shadow tree. */
 	int composed;
 	int canceled;
@@ -1440,12 +1444,16 @@ int bind_listeners_add(struct vm_heap *heap, struct bind_listeners *listeners, c
 void bind_listener_barrier(struct vm_heap *heap, struct bind_listeners *listeners, const struct bind_listener *listener);
 int bind_listeners_find(const struct bind_listeners *listeners, const struct vm_string *type, vm_value callback, int capture, int handler, size_t *index);
 int bind_listeners_find_handler(const struct bind_listeners *listeners, const struct vm_string *type, size_t *index);
+int bind_node_default_passive(const struct dom_node *node, const struct vm_string *type);
+int bind_default_passive(struct bind_window *window, vm_value target, const struct vm_string *type);
 void bind_listeners_remove(struct bind_listeners *listeners, size_t index);
 
 /* Event handlers (handler.c). */
 int bind_define_handlers(struct bind_window *window, struct vm_object *prototype, int interface);
 int bind_handler_prepare(struct bind_window *window, vm_value current, struct vm_string *type);
 int bind_handler_attribute_type(const struct dom_element *element, const struct vm_string *name);
+int bind_handler_attribute_pending(const struct dom_node *node, const struct bind_listeners *listeners, const struct vm_string *type,
+    const struct vm_string *name);
 int bind_handler_attribute_changed(struct bind_window *window, struct dom_element *element, int type_index, int existed);
 
 /* The timers (timer.c). */

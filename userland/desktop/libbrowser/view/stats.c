@@ -205,6 +205,29 @@ view_stats_input_presented(
 }
 
 /*
+ * Records the time a placed scroll waited for the present that shows it.
+ */
+void
+view_stats_place_presented(
+	struct view_stats *stats,
+	int64_t waited_us)
+{
+	size_t bucket;
+
+	/* A clock that went back is no wait. */
+	if (waited_us < 0)
+		waited_us = 0;
+
+	/* The sample, counted in its bucket and against the longest. */
+	bucket = view_stats_bucket(waited_us);
+	portable_atomic_fetch_add(&stats->place_present_buckets[bucket], 1U, PORTABLE_RELAXED);
+	view_stats_raise(&stats->place_present_max_us, waited_us);
+
+	/* The count comes last, so a reader that sees a sample counted finds its bucket. */
+	portable_atomic_fetch_add(&stats->place_present_count, 1, PORTABLE_RELEASE);
+}
+
+/*
  * Finds the histogram's bucket of a wait: 1 ms steps below 100 ms, 10 ms
  * steps below a second, 100 ms steps below ten seconds, and one beyond.
  */
@@ -240,9 +263,11 @@ view_stats_bucket(
  * that holds it (microseconds), the longest wait for the last bucket, or -1
  * when there is no sample.
  */
-int64_t
-view_stats_p95_us(
-	const struct view_stats *stats)
+static int64_t
+stats_p95_us(
+	const uint32_t *buckets,
+	const int64_t *count,
+	const int64_t *longest)
 {
 	int64_t samples;
 	int64_t target;
@@ -251,7 +276,7 @@ view_stats_p95_us(
 	size_t bucket;
 
 	/* No sample has no percentile. */
-	samples = portable_atomic_load(&stats->input_present_count, PORTABLE_ACQUIRE);
+	samples = portable_atomic_load(count, PORTABLE_ACQUIRE);
 	if (samples <= 0)
 		return -1;
 
@@ -261,7 +286,7 @@ view_stats_p95_us(
 	/* Counts the buckets from the shortest wait until the target is reached. */
 	seen = 0;
 	for (bucket = 0; bucket <= (size_t)STATS_LAST_BUCKET; bucket++) {
-		seen += (int64_t)portable_atomic_load(&stats->input_present_buckets[bucket], PORTABLE_RELAXED);
+		seen += (int64_t)portable_atomic_load(&buckets[bucket], PORTABLE_RELAXED);
 		if (seen >= target)
 			break;
 	}
@@ -272,7 +297,7 @@ view_stats_p95_us(
 
 	/* The last bucket has no upper edge; the longest wait stands for it. */
 	if (bucket == (size_t)STATS_LAST_BUCKET)
-		return portable_atomic_load(&stats->input_present_max_us, PORTABLE_RELAXED);
+		return portable_atomic_load(longest, PORTABLE_RELAXED);
 
 	/* The bucket's upper edge, by the step of its range. */
 	if (bucket < (size_t)STATS_TENS_FIRST) {
@@ -285,6 +310,22 @@ view_stats_p95_us(
 
 	/* Succeeded: the edge in microseconds. */
 	return edge_ms * 1000;
+}
+
+/* Reports the 95th percentile of the inputs' waits for their frames (see stats_p95_us). */
+int64_t
+view_stats_p95_us(
+	const struct view_stats *stats)
+{
+	return stats_p95_us(stats->input_present_buckets, &stats->input_present_count, &stats->input_present_max_us);
+}
+
+/* Reports the 95th percentile of the placed scrolls' waits for their presents (see stats_p95_us). */
+int64_t
+view_stats_place_p95_us(
+	const struct view_stats *stats)
+{
+	return stats_p95_us(stats->place_present_buckets, &stats->place_present_count, &stats->place_present_max_us);
 }
 
 /*

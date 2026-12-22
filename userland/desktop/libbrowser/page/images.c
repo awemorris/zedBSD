@@ -85,6 +85,9 @@ struct page_image {
 	int cors_credentials;
 	struct page *page;
 	struct net_request *request;
+	/* The body of the response that came, kept for the page's thread to decode with the others that came by then (NULL: none waits). */
+	unsigned char *arrived;
+	size_t arrived_length;
 	/* A vector picture's markup, kept to draw it again at the size it is shown at, and those drawings. */
 	unsigned char *markup;
 	size_t markup_length;
@@ -164,6 +167,8 @@ static void images_cors_check(struct page *page, struct page_image *image);
 static struct page_image *images_of_element(struct page *page, const struct dom_element *element);
 static int images_defer(struct page *page, const char *location, int mode, int policy, struct bind_window *window);
 static void images_arrived(void *context, struct net_request *request);
+static int images_on_way(const struct page_image *image);
+static void images_decode_arrived(struct page *page);
 static int images_decode(struct page *page, struct page_image *image, const unsigned char *bytes, size_t length);
 static void images_free(struct page_image *image);
 static int images_watch(struct page *page, struct dom_element *element, const char *location, int mode, const struct bind_origin *requester);
@@ -182,6 +187,7 @@ page_images_init(
 	page->images_index_capacity = 0;
 	page->images_svg_count = 0;
 	page->images_svg_kept = 0;
+	page->images_arrived = 0;
 	page->images_epoch = 0;
 	wb_vector_init(&page->image_watches, sizeof(struct page_image_watch *));
 	wb_vector_init(&page->images_deferred, sizeof(struct images_deferred));
@@ -240,6 +246,9 @@ page_load_images(
 	struct vm_string *src;
 	struct vm_string *data;
 	int error;
+
+	/* The images that came are decoded first: this layout shows them. */
+	images_decode_arrived(page);
 
 	/* The attributes' names, as the atoms the elements keep. */
 	src = vm_atom_from_ascii(page->heap, "src");
@@ -344,7 +353,7 @@ page_image_of(
 	/* The image of that location, when it was decoded (not while it is fetched). */
 	image = images_find(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element));
 	wb_buffer_release(&location);
-	if (image == NULL || image->failed || image->request != NULL)
+	if (image == NULL || image->failed || images_on_way(image))
 		return NULL;
 
 	/* Succeeded: the image's bitmap. */
@@ -396,7 +405,7 @@ page_image_by_url(
 	/* The image of that location, loaded now when it is new. */
 	error = images_fetch(page, wb_buffer_string(&location), IMAGES_MODE_NONE, &page->origin, 0, NULL, &image);
 	wb_buffer_release(&location);
-	if (error != 0 || image->failed || image->request != NULL)
+	if (error != 0 || image->failed || images_on_way(image))
 		return NULL;
 
 	/* Succeeded: the image's bitmap. */
@@ -441,7 +450,7 @@ page_image_url_pending(
 	/* The image of that location, when the table has it, and whether its request is still on its way. */
 	image = images_find(page, wb_buffer_string(&location), IMAGES_MODE_NONE, &page->origin);
 	wb_buffer_release(&location);
-	pending = image != NULL && image->request != NULL;
+	pending = image != NULL && images_on_way(image);
 
 	/* Succeeded: whether it is on its way. */
 	return pending;
@@ -1079,6 +1088,7 @@ images_free(
 		free(image->variants[index]);
 	}
 	free(image->variants);
+	free(image->arrived);
 	free(image->markup);
 	free(image->final_url);
 	free(image->location);
@@ -1214,11 +1224,29 @@ images_arrived(
 	image = context;
 	image->request = NULL;
 
-	/* A response with the image's bytes, decoded. */
+	/* A response with the image's bytes. */
 	error = net_request_error(request);
 	response = net_request_response(request);
 	if (error == 0 && (response->status < 200 || response->status > 299))
 		error = EINVAL;
+
+	/*
+	 * The bytes are kept for the page's thread to decode before its next layout or events, with the others that come
+	 * by then: decoded here, the callbacks would take the loader's time of the round, and the images it did not reach
+	 * would wait for the layout after the next one.  A body that cannot be kept is decoded now.
+	 */
+	if (error == 0 && response->body.length != 0) {
+		image->arrived = malloc(response->body.length);
+		if (image->arrived != NULL) {
+			memcpy(image->arrived, response->body.data, response->body.length);
+			image->arrived_length = response->body.length;
+			image->page->images_arrived++;
+			images_origin_record(image, response->url.length != 0 ? wb_buffer_string(&response->url) : image->location, (const char *)response->headers.data, response->headers.length);
+			return;
+		}
+	}
+
+	/* Decoded now. */
 	if (error == 0)
 		error = images_decode(image->page, image, response->body.data, response->body.length);
 	if (error == 0)
@@ -1231,6 +1259,51 @@ images_arrived(
 	/* The page is laid out again with it. */
 	image->page->images_generation++;
 	dom_note_change(&image->page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+}
+
+/* Tells whether an image is still on its way: fetched, or come and not decoded yet. */
+static int
+images_on_way(
+	const struct page_image *image)
+{
+	return image->request != NULL || image->arrived != NULL;
+}
+
+/*
+ * Decodes the images whose bodies came (a failure marks the image failed), all
+ * at once, and lays the page out again with them (once for them all).
+ */
+static void
+images_decode_arrived(
+	struct page *page)
+{
+	struct page_image *image;
+	size_t index;
+	int error;
+
+	/* None came since the last time. */
+	if (page->images_arrived == 0)
+		return;
+	page->images_arrived = 0;
+
+	/* Each one that came, its bytes let go once decoded. */
+	for (index = 0; index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (image->arrived == NULL)
+			continue;
+		error = images_decode(page, image, image->arrived, image->arrived_length);
+		free(image->arrived);
+		image->arrived = NULL;
+		image->arrived_length = 0;
+		if (error != 0)
+			image->failed = 1;
+		else
+			images_cors_check(page, image);
+	}
+
+	/* The page is laid out again with them. */
+	page->images_generation++;
+	dom_note_change(&page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
 }
 
 /* Finds the paint the page's style gives an inline svg: black fill, no stroke when it has no style. */
@@ -1707,7 +1780,7 @@ page_image_host(
 
 	/* Succeeded: the state of the image. */
 	if (state != NULL) {
-		if (image->request != NULL) {
+		if (images_on_way(image)) {
 			state->state = BIND_IMAGE_LOADING;
 		} else if (image->failed) {
 			state->state = BIND_IMAGE_BROKEN;
@@ -1786,13 +1859,16 @@ page_images_checkpoint(
 	int framed;
 	int error;
 
+	/* The images that came are decoded first, so that their events fire now. */
+	images_decode_arrived(page);
+
 	/* Each watched element whose image is done, taken off the list before its listeners run. */
 	index = 0;
 	framed = 0;
 	while (index < page->image_watches.count) {
 		watch = *(struct page_image_watch **)wb_vector_at(&page->image_watches, index);
 		image = images_find(page, watch->location, watch->mode, &watch->requester);
-		if (image != NULL && image->request != NULL) {
+		if (image != NULL && images_on_way(image)) {
 			index++;
 			continue;
 		}
@@ -1845,7 +1921,7 @@ page_images_pending(
 	/* Any entry of the table whose request has not ended. */
 	for (index = 0; index < page->images.count; index++) {
 		slot = wb_vector_at((struct wb_vector *)&page->images, index);
-		if ((*slot)->request != NULL)
+		if (images_on_way(*slot))
 			return 1;
 	}
 	return 0;
@@ -1864,13 +1940,13 @@ page_images_waiting(
 	for (index = 0; index < page->image_watches.count; index++) {
 		watch = *(struct page_image_watch **)wb_vector_at(&page->image_watches, index);
 		image = images_find(page, watch->location, watch->mode, &watch->requester);
-		if (image != NULL && image->request != NULL)
+		if (image != NULL && images_on_way(image))
 			return 1;
 	}
 	return 0;
 }
 
-/* Tells whether a watched <img> has its event to fire now. */
+/* Tells whether a watched <img> has its event to fire now: its image came (decoded or still to be) or failed. */
 int
 page_images_ready(
 	const struct page *page)
@@ -1879,7 +1955,7 @@ page_images_ready(
 	struct page_image *image;
 	size_t index;
 
-	/* Any watched element whose image is decoded or failed. */
+	/* Any watched element whose image came or failed. */
 	for (index = 0; index < page->image_watches.count; index++) {
 		watch = *(struct page_image_watch **)wb_vector_at(&page->image_watches, index);
 		image = images_find(page, watch->location, watch->mode, &watch->requester);
@@ -2322,7 +2398,7 @@ page_element_bitmap(
 
 	/* The decoded picture, and where it came from. */
 	image = images_of_element(page, element);
-	if (image == NULL || image->failed || image->request != NULL)
+	if (image == NULL || image->failed || images_on_way(image))
 		return NULL;
 	if (!images_clean(image, images_element_origin(page, element)))
 		*flags |= BIND_PICTURE_TAINTED;

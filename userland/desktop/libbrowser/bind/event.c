@@ -307,7 +307,7 @@ const struct bind_interface bind_page_transition_event_interface = {
 
 /* Helpers not referenced by constant initializers follow the file-scope tables. */
 static int event_this(struct vm_realm *realm, vm_value this_value, struct bind_event **event);
-static int event_listener_options(struct vm_realm *realm, vm_value options, int *capture, int *once);
+static int event_listener_options(struct vm_realm *realm, vm_value options, int *capture, int *once, int *passive);
 static void event_forget_listener(struct bind_listeners *listeners, size_t index);
 static int event_error_this(struct vm_realm *realm, vm_value receiver, struct bind_event **event);
 static int event_error_scalar(struct vm_realm *realm, vm_value given, struct vm_string **text);
@@ -902,6 +902,130 @@ bind_listeners_find_handler(
 
 	/* The target has no handler for the type. */
 	return 0;
+}
+
+/*
+ * Tells whether a list of listeners has one that may cancel a wheel: a wheel
+ * listener that is not passive (a handler whose text is not compiled yet is
+ * one).
+ */
+static int
+event_wheel_cancels(
+	const struct bind_listeners *listeners)
+{
+	const struct bind_listener *listener;
+	size_t index;
+
+	/* Each wheel listener that is alive and not passive. */
+	for (index = 0; index < listeners->count; index++) {
+		listener = &listeners->items[index];
+		if (listener->inactive || listener->passive == 1)
+			continue;
+		if (listener->callback == VM_VALUE_NULL && !(listener->handler && listener->source != NULL))
+			continue;
+		if (vm_string_equal_ascii(listener->type, "wheel"))
+			return 1;
+	}
+
+	/* No listener can cancel it. */
+	return 0;
+}
+
+/*
+ * Tells whether the page may cancel a wheel turned over a node: a listener
+ * on its path (a shadow tree's host is on it) or the window's that is not
+ * passive, or a handler content attribute on the path that is no listener
+ * yet (the parser set it: its listener will not be passive).
+ */
+int
+bind_wheel_held(
+	struct bind_window *window,
+	struct dom_node *target)
+{
+	struct bind_listeners *listeners;
+	struct dom_node *node;
+	struct dom_node *parent;
+	struct vm_string *type;
+	struct vm_string *name;
+	uint32_t length;
+	int status;
+
+	/* The type and its handler attribute's name. */
+	type = vm_atom_from_ascii(window->realm->heap, "wheel");
+	name = vm_atom_from_ascii(window->realm->heap, "onwheel");
+
+	/* The node and its ancestors, nearest first, up to the document. */
+	node = target;
+	for (length = 0; node != NULL && length < EVENT_PATH_MAX; length++) {
+		listeners = NULL;
+		status = bind_node_listeners(node, 0, &listeners);
+		if (status != 0)
+			listeners = NULL;
+		if (listeners != NULL && event_wheel_cancels(listeners))
+			return 1;
+		if (type != NULL && name != NULL && bind_handler_attribute_pending(node, listeners, type, name))
+			return 1;
+		parent = dom_event_parent(node, target, 1);
+		if (parent == NULL)
+			break;
+		node = parent;
+	}
+
+	/* Above the document is the window. */
+	if (node != NULL && node->type == DOM_DOCUMENT && window->listeners != NULL) {
+		if (event_wheel_cancels((const struct bind_listeners *)window->listeners))
+			return 1;
+	}
+
+	/* Nothing can cancel it. */
+	return 0;
+}
+
+/*
+ * Tells whether a listener of a type on a node is passive when it does not
+ * say (the DOM's default passive value): a touchstart, touchmove, wheel or
+ * mousewheel listener of a document, or of its document element or body.
+ */
+int
+bind_node_default_passive(
+	const struct dom_node *node,
+	const struct vm_string *type)
+{
+	const struct dom_node *parent;
+	int body;
+
+	/* Only the types that may block a scroll. */
+	if (!vm_string_equal_ascii(type, "wheel") && !vm_string_equal_ascii(type, "mousewheel") &&
+	    !vm_string_equal_ascii(type, "touchstart") && !vm_string_equal_ascii(type, "touchmove"))
+		return 0;
+
+	/* A document, its document element, or the body (or frameset) of an HTML document element. */
+	if (node == NULL)
+		return 0;
+	if (node->type == DOM_DOCUMENT)
+		return 1;
+	if (node->type != DOM_ELEMENT)
+		return 0;
+	parent = node->parent;
+	if (parent == NULL)
+		return 0;
+	if (parent->type == DOM_DOCUMENT)
+		return 1;
+	body = dom_element_is(node, DOM_NS_HTML, DOM_TAG_BODY) || dom_element_is(node, DOM_NS_HTML, DOM_TAG_FRAMESET);
+	return body && dom_element_is(parent, DOM_NS_HTML, DOM_TAG_HTML) && parent->parent != NULL && parent->parent->type == DOM_DOCUMENT;
+}
+
+/* The same for a target of the window's realm: the window's own listeners of those types are passive too. */
+int
+bind_default_passive(
+	struct bind_window *window,
+	vm_value target,
+	const struct vm_string *type)
+{
+	if (target == vm_value_cell(window->realm->global))
+		return vm_string_equal_ascii(type, "wheel") || vm_string_equal_ascii(type, "mousewheel") ||
+		    vm_string_equal_ascii(type, "touchstart") || vm_string_equal_ascii(type, "touchmove");
+	return bind_node_default_passive(bind_node_of(target), type);
 }
 
 /*
@@ -1770,6 +1894,7 @@ event_add_listener(
 	size_t index;
 	int capture;
 	int once;
+	int passive;
 	int found;
 	int status;
 
@@ -1785,7 +1910,7 @@ event_add_listener(
 	if (status != 0)
 		return status;
 	callback = js_argument(args, count, 1);
-	status = event_listener_options(realm, js_argument(args, count, 2), &capture, &once);
+	status = event_listener_options(realm, js_argument(args, count, 2), &capture, &once, &passive);
 	if (status != 0)
 		return status;
 
@@ -1815,6 +1940,9 @@ event_add_listener(
 	listener.handler = 0;
 	listener.source = NULL;
 	listener.inactive = 0;
+	listener.passive = passive;
+	if (passive < 0)
+		listener.passive = bind_default_passive(window, target, type);
 	listener.generation = window->document->generation;
 	listener.incumbent = vm_incumbent_realm(realm->heap);
 	status = bind_listeners_add(realm->heap, listeners, &listener, listeners->count);
@@ -1842,6 +1970,7 @@ event_remove_listener(
 	size_t index;
 	int capture;
 	int once;
+	int passive;
 	int found;
 	int status;
 
@@ -1856,7 +1985,7 @@ event_remove_listener(
 	status = bind_to_atom(realm, js_argument(args, count, 0), 0, &type);
 	if (status != 0)
 		return status;
-	status = event_listener_options(realm, js_argument(args, count, 2), &capture, &once);
+	status = event_listener_options(realm, js_argument(args, count, 2), &capture, &once, &passive);
 	if (status != 0)
 		return status;
 
@@ -1934,13 +2063,14 @@ event_dispatch_method(
 	return 0;
 }
 
-/* Reads addEventListener's third argument: a Boolean capture, or a dictionary with capture and once. */
+/* Reads addEventListener's third argument: a Boolean capture, or a dictionary with capture, once and passive (passive is -1 when it gave none). */
 static int
 event_listener_options(
 	struct vm_realm *realm,
 	vm_value options,
 	int *capture,
-	int *once)
+	int *once,
+	int *passive)
 {
 	vm_value value;
 	int present;
@@ -1950,6 +2080,7 @@ event_listener_options(
 	/* A value that is not an object is the capture flag. */
 	*capture = 0;
 	*once = 0;
+	*passive = -1;
 	is_object = vm_value_is_object(options);
 	if (!is_object) {
 		*capture = vm_to_boolean(options);
@@ -1965,6 +2096,11 @@ event_listener_options(
 	if (status != 0)
 		return status;
 	*once = vm_to_boolean(value);
+	status = bind_get_option(realm, options, "passive", &present, &value);
+	if (status != 0)
+		return status;
+	if (present)
+		*passive = vm_to_boolean(value);
 
 	/* Succeeded: the options are read. */
 	return 0;
@@ -2852,8 +2988,8 @@ event_prevent_default(
 	if (status != 0)
 		return status;
 
-	/* An event that can be canceled is. */
-	if (event->cancelable)
+	/* An event that can be canceled is, unless a passive listener runs. */
+	if (event->cancelable && !event->passive_call)
 		event->canceled = 1;
 
 	/* Succeeded: the default action will not happen. */
@@ -4391,6 +4527,7 @@ event_invoke(
 	int capture;
 	int handler;
 	int legacy_error;
+	int passive;
 	int present;
 	int status;
 
@@ -4461,6 +4598,7 @@ event_invoke(
 		if (!present)
 			continue;
 		incumbent = listeners->items[found].incumbent;
+		passive = listeners->items[found].passive == 1;
 		if (listeners->items[found].once)
 			event_forget_listener(listeners, found);
 
@@ -4470,7 +4608,9 @@ event_invoke(
 
 		/* Window's ErrorEvent handler uses its legacy five arguments and true cancellation. */
 		legacy_error = event_is_window_error(window, current, event, handler);
+		event->passive_call = passive;
 		status = event_call_listener(window, callback, incumbent, current, event_value, legacy_error, &returned);
+		event->passive_call = 0;
 		if (status != 0)
 			goto cleanup;
 

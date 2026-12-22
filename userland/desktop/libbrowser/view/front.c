@@ -91,6 +91,7 @@ enum front_kind {
 	FRONT_BUTTON,
 	FRONT_LEAVE,
 	FRONT_WHEEL,
+	FRONT_WHEEL_NOTIFY,
 	FRONT_TOUCH,
 	FRONT_TOUCH_TAP,
 	FRONT_SCROLL_GESTURE,
@@ -167,6 +168,7 @@ struct front_item {
 	uint64_t session;
 	uint64_t sequence;
 	uint64_t place;
+	double base;
 	char *text;
 	char *code;
 	char *typed;
@@ -220,7 +222,10 @@ struct front_note {
  * the end, and broadcast when the creation ended; answered is broadcast
  * for an answer and for heard.  Also under lock: draw, what the program
  * placed last (the scroll and the shift past an end, with their numbers),
- * which the drawing thread draws before the script thread runs it.
+ * which the drawing thread draws before the script thread runs it, and
+ * taken_serial, the number of the latest committed frame the drawing
+ * thread took to draw (0 for none): a frame replaced before it was taken
+ * is never drawn.
  *
  * The script thread's alone: dirty (the view asked for a redraw since the
  * last committed frame), serial (the number of the last state), the
@@ -292,7 +297,9 @@ struct view_front {
 	uint64_t scroll_done;
 	uint64_t place_sent;
 	uint64_t place_done;
+	double place_last_y;
 	struct view_draw draw;
+	uint64_t taken_serial;
 	uint64_t commit_serial;
 	struct view_style *style;
 	struct view_presenter *presenter;
@@ -305,6 +312,7 @@ struct view_front {
 	int present_seen;
 	uint64_t drawn_serial;
 	int64_t drawn_input_us;
+	int64_t drawn_place_us;
 	int64_t drawn_nav;
 	layout_unit drawn_scroll;
 	int presents;
@@ -744,11 +752,17 @@ view_front_scroll_to(
 	item.y = y;
 	item.sequence = front->scroll_sent + 1U;
 	item.place = front->place_sent + 1U;
+
+	/* What it moves from: the page's scroll as published when no placement waits, else where the last placement put it. */
+	item.base = front->place_last_y;
+	if (front->scroll_sent == front->shown.scroll_done)
+		item.base = shown->scroll_y;
 	error = front_push(view, &item);
 	if (error != 0)
 		return error;
 	front->scroll_sent++;
 	front->place_sent++;
+	front->place_last_y = y;
 
 	/* Succeeded: the scroll is queued. */
 	return 0;
@@ -936,7 +950,7 @@ view_front_touch_tap(
 	return 0;
 }
 
-/* Queues a turn of the wheel. */
+/* Queues a turn of the wheel, or (notify) the page's being told of a turn it was scrolled for. */
 int
 view_front_wheel(
 	struct browser_view *view,
@@ -944,14 +958,15 @@ view_front_wheel(
 	float y,
 	float delta_x,
 	float delta_y,
-	uint32_t modifiers)
+	uint32_t modifiers,
+	int notify)
 {
 	struct front_item item;
 	int error;
 
 	/* The entry. */
 	memset(&item, 0, sizeof(item));
-	item.kind = FRONT_WHEEL;
+	item.kind = notify ? FRONT_WHEEL_NOTIFY : FRONT_WHEEL;
 	item.x = x;
 	item.y = y;
 	item.dx = delta_x;
@@ -1510,8 +1525,10 @@ view_front_commit_draw(
 	wb_mutex_lock(&front->lock);
 
 	commit = front->latest;
-	if (commit != NULL)
+	if (commit != NULL) {
 		portable_atomic_fetch_add(&commit->refs, 1U, PORTABLE_RELAXED);
+		front->taken_serial = commit->serial;
+	}
 	*draw = front->draw;
 
 	wb_mutex_unlock(&front->lock);
@@ -1549,10 +1566,12 @@ void
 view_front_drawn(
 	struct browser_view *view,
 	const struct view_commit *commit,
-	layout_unit drawn_scroll)
+	layout_unit drawn_scroll,
+	int64_t place_us)
 {
 	struct view_front *front;
 	uint64_t drawn;
+	int64_t none;
 
 	/* A view of the caller's thread has no front, and no frame to wait for. */
 	front = view_front_of(view);
@@ -1561,6 +1580,11 @@ view_front_drawn(
 
 	/* The scroll drawn, also when the frame is drawn again at another (the drawing of a placement the view's thread has not run). */
 	portable_atomic_store(&front->drawn_scroll, drawn_scroll, PORTABLE_RELAXED);
+
+	/* A placement drawn waits for its present from when the latest placement the frame shows was made (the first frame drawn since the last present keeps its time). */
+	none = 0;
+	if (place_us != 0)
+		(void)portable_atomic_compare_exchange(&front->drawn_place_us, &none, place_us, 0, PORTABLE_RELAXED, PORTABLE_RELAXED);
 
 	/* A frame drawn again is not a new one. */
 	drawn = portable_atomic_load(&front->drawn_serial, PORTABLE_ACQUIRE);
@@ -1601,6 +1625,7 @@ view_front_presented(
 	struct view_stats *stats;
 	int64_t now;
 	int64_t input_us;
+	int64_t place_us;
 	int64_t nav;
 	uint64_t drawn;
 
@@ -1620,6 +1645,9 @@ view_front_presented(
 		input_us = portable_atomic_exchange(&front->drawn_input_us, 0, PORTABLE_RELAXED);
 		if (input_us != 0)
 			view_stats_input_presented(stats, now - input_us);
+		place_us = portable_atomic_exchange(&front->drawn_place_us, 0, PORTABLE_RELAXED);
+		if (place_us != 0)
+			view_stats_place_presented(stats, now - place_us);
 		nav = portable_atomic_load(&front->drawn_nav, PORTABLE_RELAXED);
 		if (nav == portable_atomic_load(&stats->nav_count, PORTABLE_ACQUIRE))
 			view_stats_mark(stats, VIEW_MARK_PRESENT_FIRST, now);
@@ -1963,8 +1991,10 @@ front_loop(
 	int64_t now;
 	int64_t waited;
 	int64_t opportunity_us;
+	double chain_base;
 	int opportunity;
 	int changed;
+	int chained;
 	int timeout;
 	int ending;
 	int idle;
@@ -2016,14 +2046,23 @@ front_loop(
 		}
 
 		/* Each entry in order, as a task, unless the view is ending (a call is answered after the round). */
+		chain_base = 0.0;
+		chained = 0;
 		for (index = 0; index < taken.count; index++) {
 			item = wb_vector_at(&taken, index);
 			ending = portable_atomic_load(&front->ending, PORTABLE_ACQUIRE);
 			if (!ending && front_scroll_superseded(&taken, index)) {
-				/* A scroll a later one of the round replaces (only the shift past an end between): not run, but counted as done in its order. */
+				/* A scroll a later one of the round replaces (only the shift past an end between): not run, but counted as done in its order; the one that is run moves from where the first of them did. */
 				front->scroll_done = item->sequence;
 				front->place_done = item->place;
+				if (!chained)
+					chain_base = item->base;
+				chained = 1;
 			} else if (!ending) {
+				if (item->kind == FRONT_SCROLL_TO && chained) {
+					item->base = chain_base;
+					chained = 0;
+				}
 				unit = vm_agent_unit_begin(&front->agent, 0);
 				front_execute(front, item);
 				vm_agent_unit_end(unit);
@@ -2230,7 +2269,7 @@ front_execute(
 		browser_view_set_screen(view, item->width, item->height);
 		break;
 	case FRONT_SCROLL_TO:
-		error = browser_view_scroll_to(view, item->x, item->y);
+		error = view_place_scroll(view, item->y, item->base);
 		front->scroll_done = item->sequence;
 		front->place_done = item->place;
 		break;
@@ -2249,6 +2288,9 @@ front_execute(
 		break;
 	case FRONT_WHEEL:
 		error = browser_view_wheel(view, (float)item->x, (float)item->y, (float)item->dx, (float)item->dy, item->modifiers);
+		break;
+	case FRONT_WHEEL_NOTIFY:
+		error = browser_view_wheel_notify(view, (float)item->x, (float)item->y, (float)item->dx, (float)item->dy, item->modifiers);
 		break;
 	case FRONT_TOUCH:
 		error = browser_view_touch(view, item->number, (uint32_t)item->sequence, (float)item->x, (float)item->y, item->modifiers);
@@ -2516,17 +2558,20 @@ front_commit(
 	commit->input_us = front->input_oldest_us;
 	commit->nav = portable_atomic_load(&stats->nav_count, PORTABLE_ACQUIRE);
 
-	/* The frame before, when nobody drew it, is replaced by this one: the input it showed first is shown by this frame, and waited since then. */
-	old = front->latest;
-	if (old != NULL && old->input_us != 0 && old->serial != portable_atomic_load(&front->drawn_serial, PORTABLE_ACQUIRE)) {
-		if (commit->input_us == 0 || old->input_us < commit->input_us)
-			commit->input_us = old->input_us;
-	}
-
 	/* The latest; the old one goes when nobody draws from it. */
 	wb_mutex_lock(&front->lock);
 
+	/*
+	 * The frame before, when the drawing thread never took it, is now never
+	 * drawn: the input it showed first is shown by this frame, and waited
+	 * since then.  One taken (drawn, or being drawn) counts its own input
+	 * at its present.
+	 */
 	old = front->latest;
+	if (old != NULL && old->input_us != 0 && old->serial != front->taken_serial) {
+		if (commit->input_us == 0 || old->input_us < commit->input_us)
+			commit->input_us = old->input_us;
+	}
 	front->latest = commit;
 
 	wb_mutex_unlock(&front->lock);
@@ -2752,6 +2797,7 @@ front_push(
 	int64_t now;
 	int64_t older_pushed_us;
 	int64_t older_stamp_us;
+	size_t end;
 	int input;
 	int press;
 	int merged;
@@ -2784,6 +2830,18 @@ front_push(
 	last = NULL;
 	if (front->items.count != 0)
 		last = wb_vector_at(&front->items, front->items.count - 1U);
+
+	/* A notice of the wheel does not depend on where the page is scrolled: the placements at the end of the mailbox are passed over to find the notice it adds to. */
+	if (item->kind == FRONT_WHEEL_NOTIFY) {
+		end = front->items.count;
+		while (end != 0U) {
+			last = wb_vector_at(&front->items, end - 1U);
+			if (last->kind != FRONT_SCROLL_TO && last->kind != FRONT_OVERSCROLL)
+				break;
+			last = NULL;
+			end--;
+		}
+	}
 	if (last != NULL && last->kind == item->kind) {
 		if (item->kind == FRONT_MOVE || item->kind == FRONT_RESIZE || item->kind == FRONT_SCHEME || item->kind == FRONT_SCREEN) {
 			/* The newer move, size, scheme or screen stands for both, with the older times (the wait of the first). */
@@ -2806,7 +2864,7 @@ front_push(
 			last->dx += item->dx;
 			last->dy += item->dy;
 			merged = 1;
-		} else if (item->kind == FRONT_WHEEL && last->modifiers == item->modifiers) {
+		} else if ((item->kind == FRONT_WHEEL || item->kind == FRONT_WHEEL_NOTIFY) && last->modifiers == item->modifiers) {
 			/* The turns add up, at the newer place. */
 			last->dx += item->dx;
 			last->dy += item->dy;
@@ -2834,6 +2892,7 @@ front_push(
 	placed = 0;
 	if (!merged && error == 0 && item->kind == FRONT_SCROLL_TO) {
 		front->draw.y_place = item->place;
+		front->draw.y_place_us = now;
 		front->draw.y = item->y;
 		placed = front->latest != NULL;
 	}
@@ -2887,7 +2946,7 @@ front_scroll_superseded(
 		item = wb_vector_at(taken, next);
 		if (item->kind == FRONT_SCROLL_TO)
 			return 1;
-		if (item->kind != FRONT_OVERSCROLL)
+		if (item->kind != FRONT_OVERSCROLL && item->kind != FRONT_WHEEL_NOTIFY)
 			return 0;
 	}
 

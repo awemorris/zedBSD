@@ -32,16 +32,26 @@
 #include <string.h>
 
 /*
- * How the wheel's distance is scaled: libkeiland gives 4 pixels for each
- * of the compositor's scroll units, the browser scrolls 3 (15 units a notch,
- * 45 pixels).
+ * How the distance of a scroll that is not a wheel's (a touch pad's, or a
+ * continuous one) is scaled: libkeiland gives 4 pixels for each of the
+ * compositor's scroll units, the browser scrolls 3.
  */
 #define WINDOW_SCROLL_UNIT	4.0
 #define WINDOW_SCROLL_SCALE	3
 
+/*
+ * How a wheel's distance is scaled: libkeiland gives 60 pixels a notch on
+ * every backend (the compositor's 15 units of 4 pixels, or a notch of the
+ * usual 3 lines), and the page scrolls 100 pixels a notch (other browsers'
+ * 100/3 pixels a line).
+ */
+#define WINDOW_WHEEL_NOTCH	60.0
+#define WINDOW_WHEEL_PIXELS	100.0
+
 static void window_event(struct shell_window *window, const struct kl_window_event *input);
 static void window_button(struct shell_window *window, const struct kl_window_event *input);
 static void window_axis(struct shell_window *window, const struct kl_window_event *input);
+static int window_wheel_pixels(double *rest, double distance, int wheel);
 static void window_key(struct shell_window *window, const struct kl_window_event *input);
 static void window_focus(struct shell_window *window, const struct kl_window_event *input);
 static void window_text(struct shell_window *window, int type, const struct kl_window_event *input);
@@ -401,7 +411,8 @@ window_axis(
 	const struct kl_window_event *input)
 {
 	struct shell_event *event;
-	int units;
+	int pixels;
+	int wheel;
 
 	/* A touch pad's fingers scroll the page as fingers do, with libkeiland's scroller (ws090-p019), unrounded. */
 	if (input->axis_source == KL_AXIS_SOURCE_FINGER && input->dy != 0.0) {
@@ -409,22 +420,93 @@ window_axis(
 		return;
 	}
 
-	/* The vertical distance as a wheel's, scaled to the window's pixels. */
+	/* The vertical distance as a wheel's, scaled to the page's pixels (a wheel's notch is 100); what is less than a pixel is kept for the next turn (a turn the other way drops it). */
+	wheel = input->axis_source == KL_AXIS_SOURCE_WHEEL;
 	if (input->dy != 0.0) {
-		event = window_push(window, SHELL_EVENT_SCROLL);
-		if (event == NULL)
-			return;
-		units = (int)(input->dy / WINDOW_SCROLL_UNIT);
-		event->scroll = units * WINDOW_SCROLL_SCALE;
+		pixels = window_wheel_pixels(&window->scroll_rest, input->dy, wheel);
+		if (pixels != 0) {
+			event = window_push(window, SHELL_EVENT_SCROLL);
+			if (event == NULL)
+				return;
+			event->scroll = pixels;
+		}
 	}
 
 	/* And the horizontal one. */
 	if (input->dx != 0.0) {
+		pixels = window_wheel_pixels(&window->scroll_rest_x, input->dx, wheel);
+		if (pixels != 0) {
+			event = window_push(window, SHELL_EVENT_SCROLL);
+			if (event == NULL)
+				return;
+			event->scroll_x = pixels;
+		}
+	}
+}
+
+/*
+ * Takes a scroll's distance (a wheel's, or another source's) into the page's
+ * pixels with what the turns before it left over (rest, in the page's
+ * pixels), and gives the whole pixels: the fraction stays in rest, and a turn
+ * the other way drops what was left.
+ */
+static int
+window_wheel_pixels(
+	double *rest,
+	double distance,
+	int wheel)
+{
+	double total;
+	double scaled;
+	int pixels;
+
+	/* A turn the other way starts again. */
+	if ((*rest > 0.0 && distance < 0.0) || (*rest < 0.0 && distance > 0.0))
+		*rest = 0.0;
+
+	/* The whole pixels; the fraction is kept. */
+	scaled = distance / WINDOW_SCROLL_UNIT * (double)WINDOW_SCROLL_SCALE;
+	if (wheel)
+		scaled = distance * WINDOW_WHEEL_PIXELS / WINDOW_WHEEL_NOTCH;
+	total = *rest + scaled;
+	pixels = (int)total;
+	*rest = total - (double)pixels;
+	return pixels;
+}
+
+/*
+ * Queues a turn of the wheel at a place as the window's input (the script of
+ * input uses it, to go the way a person's wheel goes): distances in the page's
+ * pixels.
+ */
+void
+shell_window_wheel(
+	struct shell_window *window,
+	int x,
+	int y,
+	int dx,
+	int dy)
+{
+	struct shell_event *event;
+
+	/* The vertical turn. */
+	if (dy != 0) {
 		event = window_push(window, SHELL_EVENT_SCROLL);
 		if (event == NULL)
 			return;
-		units = (int)(input->dx / WINDOW_SCROLL_UNIT);
-		event->scroll_x = units * WINDOW_SCROLL_SCALE;
+		event->x = x;
+		event->y = y;
+		event->scroll = dy;
+	}
+
+	/* The horizontal one. */
+	if (dx != 0) {
+		event = window_push(window, SHELL_EVENT_SCROLL);
+		if (event == NULL)
+			return;
+		event->x = x;
+		event->y = y;
+		event->scroll_x = dx;
 	}
 }
 
