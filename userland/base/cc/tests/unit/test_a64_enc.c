@@ -481,6 +481,108 @@ static const struct a64_vector shift_vectors[] = {
 };
 
 /*
+ * Conditional select and compare, multiply, the one- and two-source operations, CRC32, the bitfield moves and their aliases, and extract.
+ */
+static const struct a64_vector dp_vectors[] = {
+	{ "csel x1, x2, x3, eq", 0x9A830041U, "CSEL 64-bit: sf=1, cond eq=0 in 15:12: 0x9A800000 | 3<<16 | 0<<12 | 2<<5 | 1" },
+	{ "csel w4, w5, w6, gt", 0x1A86C0A4U, "CSEL 32-bit: cond gt=12: 0x1A800000 | 6<<16 | 12<<12 | 5<<5 | 4" },
+	{ "csinc x1, x2, x3, eq", 0x9A830441U, "CSINC 64-bit: sf=1, cond eq=0 in 15:12: 0x9A800400 | 3<<16 | 0<<12 | 2<<5 | 1" },
+	{ "csinc w4, w5, w6, gt", 0x1A86C4A4U, "CSINC 32-bit: cond gt=12: 0x1A800400 | 6<<16 | 12<<12 | 5<<5 | 4" },
+	{ "csinv x1, x2, x3, eq", 0xDA830041U, "CSINV 64-bit: sf=1, cond eq=0 in 15:12: 0xDA800000 | 3<<16 | 0<<12 | 2<<5 | 1" },
+	{ "csinv w4, w5, w6, gt", 0x5A86C0A4U, "CSINV 32-bit: cond gt=12: 0x5A800000 | 6<<16 | 12<<12 | 5<<5 | 4" },
+	{ "csneg x1, x2, x3, eq", 0xDA830441U, "CSNEG 64-bit: sf=1, cond eq=0 in 15:12: 0xDA800400 | 3<<16 | 0<<12 | 2<<5 | 1" },
+	{ "csneg w4, w5, w6, gt", 0x5A86C4A4U, "CSNEG 32-bit: cond gt=12: 0x5A800400 | 6<<16 | 12<<12 | 5<<5 | 4" },
+	{ "csel x30, xzr, x29, al", 0x9A9DE3FEU, "CSEL with the condition al and the zero register as Rn: 0x9A800000 | 29<<16 | 14<<12 | 31<<5 | 30" },
+	{ "csinc w1, wzr, wzr, al", 0x1A9FE7E1U, "CSINC al with both sources ZR (no alias takes al): 0x1A800400 | 31<<16 | 14<<12 | 31<<5 | 1" },
+	{ "csetm x1, ne", 0xDA9F03E1U, "CSETM 64-bit: CSINV Rd, XZR, XZR with ne inverted to eq=0: 0xDA9F03E0 | 0<<12 | 1" },
+	{ "csetm w7, lo", 0x5A9F23E7U, "CSETM 32-bit: lo=3 inverted to hs=2: 0x5A9F03E0 | 2<<12 | 7" },
+	{ "cset x2, lt", 0x9A9FA7E2U, "CSET 64-bit: lt=11 inverted to ge=10: 0x9A9F07E0 | 10<<12 | 2" },
+	{ "cinc x1, x2, ne", 0x9A820441U, "CINC 64-bit: Rn = Rm = 2, ne=1 inverted to eq=0: 0x9A800400 | 2<<16 | 0<<12 | 2<<5 | 1" },
+	{ "cinc w3, w4, mi", 0x1A845483U, "CINC 32-bit: mi=4 inverted to pl=5: 0x1A800400 | 4<<16 | 5<<12 | 4<<5 | 3" },
+	{ "cinv x1, x2, ne", 0xDA820041U, "CINV 64-bit: Rn = Rm = 2, ne=1 inverted to eq=0: 0xDA800000 | 2<<16 | 0<<12 | 2<<5 | 1" },
+	{ "cinv w3, w4, mi", 0x5A845083U, "CINV 32-bit: mi=4 inverted to pl=5: 0x5A800000 | 4<<16 | 5<<12 | 4<<5 | 3" },
+	{ "cneg x1, x2, ne", 0xDA820441U, "CNEG 64-bit: Rn = Rm = 2, ne=1 inverted to eq=0: 0xDA800400 | 2<<16 | 0<<12 | 2<<5 | 1" },
+	{ "cneg w3, w4, mi", 0x5A845483U, "CNEG 32-bit: mi=4 inverted to pl=5: 0x5A800400 | 4<<16 | 5<<12 | 4<<5 | 3" },
+	{ "ccmn x1, #31, #15, hs", 0xBA5F282FU, "CCMN immediate 64-bit: imm5=31, hs=2, nzcv=15: 0xBA400800 | 31<<16 | 2<<12 | 1<<5 | 15" },
+	{ "ccmn w5, #0, #4, al", 0x3A40E8A4U, "CCMN immediate 32-bit: imm5=0, al=14, nzcv=4: 0x3A400800 | 0<<16 | 14<<12 | 5<<5 | 4" },
+	{ "ccmn x1, x2, #4, eq", 0xBA420024U, "CCMN register 64-bit: Rm=2, eq=0, nzcv=4: 0xBA400000 | 2<<16 | 0<<12 | 1<<5 | 4" },
+	{ "ccmn w1, wzr, #0, lt", 0x3A5FB020U, "CCMN register 32-bit: Rm=31, lt=11, nzcv=0: 0x3A400000 | 31<<16 | 11<<12 | 1<<5 | 0" },
+	{ "ccmp x1, #31, #15, hs", 0xFA5F282FU, "CCMP immediate 64-bit: imm5=31, hs=2, nzcv=15: 0xFA400800 | 31<<16 | 2<<12 | 1<<5 | 15" },
+	{ "ccmp w5, #0, #4, al", 0x7A40E8A4U, "CCMP immediate 32-bit: imm5=0, al=14, nzcv=4: 0x7A400800 | 0<<16 | 14<<12 | 5<<5 | 4" },
+	{ "ccmp x1, x2, #4, eq", 0xFA420024U, "CCMP register 64-bit: Rm=2, eq=0, nzcv=4: 0xFA400000 | 2<<16 | 0<<12 | 1<<5 | 4" },
+	{ "ccmp w1, wzr, #0, lt", 0x7A5FB020U, "CCMP register 32-bit: Rm=31, lt=11, nzcv=0: 0x7A400000 | 31<<16 | 11<<12 | 1<<5 | 0" },
+	{ "madd x1, x2, x3, x4", 0x9B031041U, "MADD 64-bit: Ra in 14:10: 0x9B000000 | 3<<16 | 4<<10 | 2<<5 | 1" },
+	{ "madd w1, w2, w3, wzr", 0x1B037C41U, "MADD 32-bit with Ra = ZR: 0x1B000000 | 3<<16 | 31<<10 | 2<<5 | 1" },
+	{ "msub x1, x2, x3, x4", 0x9B039041U, "MSUB 64-bit: Ra in 14:10: 0x9B008000 | 3<<16 | 4<<10 | 2<<5 | 1" },
+	{ "msub w1, w2, w3, wzr", 0x1B03FC41U, "MSUB 32-bit with Ra = ZR: 0x1B008000 | 3<<16 | 31<<10 | 2<<5 | 1" },
+	{ "mneg x1, x2, x3", 0x9B03FC41U, "MNEG 64-bit: MSUB with Ra = 31: 0x9B00FC00 | 3<<16 | 2<<5 | 1" },
+	{ "mneg w1, w2, w3", 0x1B03FC41U, "MNEG 32-bit: MSUB with Ra = 31: 0x1B00FC00 | 3<<16 | 2<<5 | 1" },
+	{ "mul x1, x2, x3", 0x9B037C41U, "MUL 64-bit: MADD with Ra = 31: 0x9B007C00 | 3<<16 | 2<<5 | 1" },
+	{ "smaddl x1, w2, w3, x4", 0x9B231041U, "SMADDL: 32-bit sources, 64-bit addend and result: 0x9B200000 | 3<<16 | 4<<10 | 2<<5 | 1" },
+	{ "smsubl x1, w2, w3, x4", 0x9B239041U, "SMSUBL: 32-bit sources, 64-bit addend and result: 0x9B208000 | 3<<16 | 4<<10 | 2<<5 | 1" },
+	{ "umaddl x1, w2, w3, x4", 0x9BA31041U, "UMADDL: 32-bit sources, 64-bit addend and result: 0x9BA00000 | 3<<16 | 4<<10 | 2<<5 | 1" },
+	{ "umsubl x1, w2, w3, x4", 0x9BA39041U, "UMSUBL: 32-bit sources, 64-bit addend and result: 0x9BA08000 | 3<<16 | 4<<10 | 2<<5 | 1" },
+	{ "smull x1, w2, w3", 0x9B237C41U, "SMULL: the long multiply with Ra = 31: 0x9B207C00 | 3<<16 | 2<<5 | 1" },
+	{ "smnegl x1, w2, w3", 0x9B23FC41U, "SMNEGL: the long multiply with Ra = 31: 0x9B20FC00 | 3<<16 | 2<<5 | 1" },
+	{ "umull x1, w2, w3", 0x9BA37C41U, "UMULL: the long multiply with Ra = 31: 0x9BA07C00 | 3<<16 | 2<<5 | 1" },
+	{ "umnegl x1, w2, w3", 0x9BA3FC41U, "UMNEGL: the long multiply with Ra = 31: 0x9BA0FC00 | 3<<16 | 2<<5 | 1" },
+	{ "smulh x1, x2, x3", 0x9B437C41U, "SMULH: op31=010, Ra = 31: 0x9B407C00 | 3<<16 | 2<<5 | 1" },
+	{ "umulh x30, xzr, x0", 0x9BC07FFEU, "UMULH: op31=110, Ra = 31: 0x9BC07C00 | 0<<16 | 31<<5 | 30" },
+	{ "rbit x1, x2", 0xDAC00041U, "RBIT 64-bit: 0xDAC00000 | 2<<5 | 1" },
+	{ "rbit w1, w2", 0x5AC00041U, "RBIT 32-bit: 0x5AC00000 | 2<<5 | 1" },
+	{ "clz x1, x2", 0xDAC01041U, "CLZ 64-bit: 0xDAC01000 | 2<<5 | 1" },
+	{ "clz w1, w2", 0x5AC01041U, "CLZ 32-bit: 0x5AC01000 | 2<<5 | 1" },
+	{ "cls x1, x2", 0xDAC01441U, "CLS 64-bit: 0xDAC01400 | 2<<5 | 1" },
+	{ "cls w1, w2", 0x5AC01441U, "CLS 32-bit: 0x5AC01400 | 2<<5 | 1" },
+	{ "rev32 x1, x2", 0xDAC00841U, "REV32: opc=10 of the 64-bit data processing (1 source): 0xDAC00800 | 2<<5 | 1" },
+	{ "rev64 x1, x2", 0xDAC00C41U, "REV64: the other name of REV 64-bit, opc=11: 0xDAC00C00 | 2<<5 | 1" },
+	{ "lslv x1, x2, x3", 0x9AC32041U, "LSLV 64-bit: 0x9AC02000 | 3<<16 | 2<<5 | 1" },
+	{ "lslv w1, w2, w3", 0x1AC32041U, "LSLV 32-bit: 0x1AC02000 | 3<<16 | 2<<5 | 1" },
+	{ "lsrv x1, x2, x3", 0x9AC32441U, "LSRV 64-bit: 0x9AC02400 | 3<<16 | 2<<5 | 1" },
+	{ "lsrv w1, w2, w3", 0x1AC32441U, "LSRV 32-bit: 0x1AC02400 | 3<<16 | 2<<5 | 1" },
+	{ "asrv x1, x2, x3", 0x9AC32841U, "ASRV 64-bit: 0x9AC02800 | 3<<16 | 2<<5 | 1" },
+	{ "asrv w1, w2, w3", 0x1AC32841U, "ASRV 32-bit: 0x1AC02800 | 3<<16 | 2<<5 | 1" },
+	{ "rorv x1, x2, x3", 0x9AC32C41U, "RORV 64-bit: 0x9AC02C00 | 3<<16 | 2<<5 | 1" },
+	{ "rorv w1, w2, w3", 0x1AC32C41U, "RORV 32-bit: 0x1AC02C00 | 3<<16 | 2<<5 | 1" },
+	{ "ror x1, x2, x3", 0x9AC32C41U, "ROR (register) 64-bit: RORV: 0x9AC02C00 | 3<<16 | 2<<5 | 1" },
+	{ "ror w1, w2, w3", 0x1AC32C41U, "ROR (register) 32-bit: RORV: 0x1AC02C00 | 3<<16 | 2<<5 | 1" },
+	{ "crc32b w1, w2, w3", 0x1AC34041U, "CRC32B: sf=0: 0x1AC04000 | 3<<16 | 2<<5 | 1" },
+	{ "crc32h w1, w2, w3", 0x1AC34441U, "CRC32H: sf=0: 0x1AC04400 | 3<<16 | 2<<5 | 1" },
+	{ "crc32w w1, w2, w3", 0x1AC34841U, "CRC32W: sf=0: 0x1AC04800 | 3<<16 | 2<<5 | 1" },
+	{ "crc32cb w1, w2, w3", 0x1AC35041U, "CRC32CB: sf=0: 0x1AC05000 | 3<<16 | 2<<5 | 1" },
+	{ "crc32ch w1, w2, w3", 0x1AC35441U, "CRC32CH: sf=0: 0x1AC05400 | 3<<16 | 2<<5 | 1" },
+	{ "crc32cw w1, w2, w3", 0x1AC35841U, "CRC32CW: sf=0: 0x1AC05800 | 3<<16 | 2<<5 | 1" },
+	{ "crc32x w1, w2, x3", 0x9AC34C41U, "CRC32X: sf=1, a 64-bit data register: 0x9AC04C00 | 3<<16 | 2<<5 | 1" },
+	{ "crc32cx w1, w2, x3", 0x9AC35C41U, "CRC32CX: sf=1, C=1: 0x9AC05C00 | 3<<16 | 2<<5 | 1" },
+	{ "sbfm x1, x2, #4, #11", 0x93442C41U, "SBFM 64-bit: sf=1 N=1, immr and imms as written: 0x93400000 | 4<<16 | 11<<10 | 2<<5 | 1" },
+	{ "sbfm w1, w2, #31, #0", 0x131F0041U, "SBFM 32-bit: 0x13000000 | 31<<16 | 0<<10 | 2<<5 | 1" },
+	{ "bfm x1, x2, #4, #11", 0xB3442C41U, "BFM 64-bit: sf=1 N=1, immr and imms as written: 0xB3400000 | 4<<16 | 11<<10 | 2<<5 | 1" },
+	{ "bfm w1, w2, #31, #0", 0x331F0041U, "BFM 32-bit: 0x33000000 | 31<<16 | 0<<10 | 2<<5 | 1" },
+	{ "ubfm x1, x2, #4, #11", 0xD3442C41U, "UBFM 64-bit: sf=1 N=1, immr and imms as written: 0xD3400000 | 4<<16 | 11<<10 | 2<<5 | 1" },
+	{ "ubfm w1, w2, #31, #0", 0x531F0041U, "UBFM 32-bit: 0x53000000 | 31<<16 | 0<<10 | 2<<5 | 1" },
+	{ "sbfx x1, x2, #4, #8", 0x93442C41U, "SBFX 64-bit: SBFM immr=lsb=4, imms=lsb+width-1=11: 0x93400000 | 4<<16 | 11<<10 | 2<<5 | 1" },
+	{ "sbfx w1, w2, #3, #29", 0x13037C41U, "SBFX 32-bit: SBFM immr=3, imms=3+29-1=31: 0x13000000 | 3<<16 | 31<<10 | 2<<5 | 1" },
+	{ "bfxil x1, x2, #4, #8", 0xB3442C41U, "BFXIL 64-bit: BFM immr=lsb=4, imms=lsb+width-1=11: 0xB3400000 | 4<<16 | 11<<10 | 2<<5 | 1" },
+	{ "bfxil w1, w2, #3, #29", 0x33037C41U, "BFXIL 32-bit: BFM immr=3, imms=3+29-1=31: 0x33000000 | 3<<16 | 31<<10 | 2<<5 | 1" },
+	{ "ubfx x1, x2, #4, #8", 0xD3442C41U, "UBFX 64-bit: UBFM immr=lsb=4, imms=lsb+width-1=11: 0xD3400000 | 4<<16 | 11<<10 | 2<<5 | 1" },
+	{ "ubfx w1, w2, #3, #29", 0x53037C41U, "UBFX 32-bit: UBFM immr=3, imms=3+29-1=31: 0x53000000 | 3<<16 | 31<<10 | 2<<5 | 1" },
+	{ "sbfiz x1, x2, #8, #4", 0x93780C41U, "SBFIZ 64-bit: SBFM immr=-8 mod 64=56, imms=width-1=3: 0x93400000 | 56<<16 | 3<<10 | 2<<5 | 1" },
+	{ "sbfiz w1, w2, #0, #32", 0x13007C41U, "SBFIZ 32-bit: SBFM immr=-0 mod 32=0, imms=31: 0x13000000 | 0<<16 | 31<<10 | 2<<5 | 1" },
+	{ "bfi x1, x2, #8, #4", 0xB3780C41U, "BFI 64-bit: BFM immr=-8 mod 64=56, imms=width-1=3: 0xB3400000 | 56<<16 | 3<<10 | 2<<5 | 1" },
+	{ "bfi w1, w2, #0, #32", 0x33007C41U, "BFI 32-bit: BFM immr=-0 mod 32=0, imms=31: 0x33000000 | 0<<16 | 31<<10 | 2<<5 | 1" },
+	{ "ubfiz x1, x2, #8, #4", 0xD3780C41U, "UBFIZ 64-bit: UBFM immr=-8 mod 64=56, imms=width-1=3: 0xD3400000 | 56<<16 | 3<<10 | 2<<5 | 1" },
+	{ "ubfiz w1, w2, #0, #32", 0x53007C41U, "UBFIZ 32-bit: UBFM immr=-0 mod 32=0, imms=31: 0x53000000 | 0<<16 | 31<<10 | 2<<5 | 1" },
+	{ "bfc x1, #8, #4", 0xB3780FE1U, "BFC 64-bit: BFM with Rn = 31, immr=56, imms=3: 0xB34003E0 | 56<<16 | 3<<10 | 1" },
+	{ "bfc w1, #31, #1", 0x330103E1U, "BFC 32-bit: immr=-31 mod 32=1, imms=0: 0x330003E0 | 1<<16 | 0<<10 | 1" },
+	{ "extr x1, x2, x3, #8", 0x93C32041U, "EXTR 64-bit: sf=1 N=1, lsb in imms: 0x93C00000 | 3<<16 | 8<<10 | 2<<5 | 1" },
+	{ "extr w1, w2, w3, #31", 0x13837C41U, "EXTR 32-bit: 0x13800000 | 3<<16 | 31<<10 | 2<<5 | 1" },
+	{ "ror x1, x2, #8", 0x93C22041U, "ROR (immediate) 64-bit: EXTR with Rn = Rm = 2: 0x93C00000 | 2<<16 | 8<<10 | 2<<5 | 1" },
+	{ "ror w4, w5, #31", 0x13857CA4U, "ROR (immediate) 32-bit: EXTR with Rn = Rm = 5: 0x13800000 | 5<<16 | 31<<10 | 5<<5 | 4" },
+	{ "sxtb x1, w2", 0x93401C41U, "SXTB 64-bit: SBFM immr=0 imms=7: 0x93401C00 | 2<<5 | 1" },
+	{ "uxth w1, w2", 0x53003C41U, "UXTH: UBFM immr=0 imms=15: 0x53003C00 | 2<<5 | 1" }
+};
+
+/*
  * Loads and stores of every size and addressing mode, and of pairs.
  */
 static const struct a64_vector ldst_vectors[] = {
@@ -911,7 +1013,51 @@ static const struct a64_vector ldst_vectors[] = {
 	{ "ldr xzr, [sp, #8]!", 0xF8408FFFU, "LDR 64-bit pre-index: Rt = 31 is the zero register, Rn = 31 is the stack pointer: 0xF8400C00 | 8<<12 | 31<<5 | 31" },
 	{ "str wzr, [sp], #4", 0xB80047FFU, "STR 32-bit post-index with Rt = 31 and Rn = 31: 0xB8000400 | 4<<12 | 31<<5 | 31" },
 	{ "stp xzr, xzr, [sp, #-16]!", 0xA9BF7FFFU, "STP 64-bit pre-index with both registers zero and the base sp: 0xA9800000 | ((-2)&0x7F)<<15 | 31<<10 | 31<<5 | 31" },
-	{ "ldp xzr, x1, [sp], #16", 0xA8C107FFU, "LDP 64-bit post-index with Rt = 31 and Rn = 31: 0xA8C00000 | 2<<15 | 1<<10 | 31<<5 | 31" }
+	{ "ldp xzr, x1, [sp], #16", 0xA8C107FFU, "LDP 64-bit post-index with Rt = 31 and Rn = 31: 0xA8C00000 | 2<<15 | 1<<10 | 31<<5 | 31" },
+	{ "ldrsb x1, [x2, #4095]", 0x39BFFC41U, "LDRSB 64-bit opc=10 unsigned offset: imm12 = 4095/1: 0x39800000 | 4095<<10 | 2<<5 | 1" },
+	{ "ldrsb x1, [x2, #-256]!", 0x38900C41U, "LDRSB 64-bit opc=10 pre-index: imm9 = -256: 0x38800C00 | 256<<12 | 2<<5 | 1" },
+	{ "ldrsb x1, [x2], #255", 0x388FF441U, "LDRSB 64-bit opc=10 post-index: imm9 = 255: 0x38800400 | 255<<12 | 2<<5 | 1" },
+	{ "ldrsb x1, [x2, x3]", 0x38A36841U, "LDRSB 64-bit opc=10 register offset: option 011, S=0: 0x38A06800 | 3<<16 | 2<<5 | 1" },
+	{ "ldrsb w1, [x2, #4095]", 0x39FFFC41U, "LDRSB 32-bit opc=11 unsigned offset: imm12 = 4095/1: 0x39C00000 | 4095<<10 | 2<<5 | 1" },
+	{ "ldrsb w1, [x2, #-256]!", 0x38D00C41U, "LDRSB 32-bit opc=11 pre-index: imm9 = -256: 0x38C00C00 | 256<<12 | 2<<5 | 1" },
+	{ "ldrsb w1, [x2], #255", 0x38CFF441U, "LDRSB 32-bit opc=11 post-index: imm9 = 255: 0x38C00400 | 255<<12 | 2<<5 | 1" },
+	{ "ldrsb w1, [x2, x3]", 0x38E36841U, "LDRSB 32-bit opc=11 register offset: option 011, S=0: 0x38E06800 | 3<<16 | 2<<5 | 1" },
+	{ "ldrsb x1, [sp]", 0x398003E1U, "LDRSB with base sp: 0x39800000 | 31<<5 | 1" },
+	{ "ldrsh x1, [x2, #8190]", 0x79BFFC41U, "LDRSH 64-bit opc=10 unsigned offset: imm12 = 8190/2: 0x79800000 | 4095<<10 | 2<<5 | 1" },
+	{ "ldrsh x1, [x2, #-256]!", 0x78900C41U, "LDRSH 64-bit opc=10 pre-index: imm9 = -256: 0x78800C00 | 256<<12 | 2<<5 | 1" },
+	{ "ldrsh x1, [x2], #255", 0x788FF441U, "LDRSH 64-bit opc=10 post-index: imm9 = 255: 0x78800400 | 255<<12 | 2<<5 | 1" },
+	{ "ldrsh x1, [x2, x3]", 0x78A36841U, "LDRSH 64-bit opc=10 register offset: option 011, S=0: 0x78A06800 | 3<<16 | 2<<5 | 1" },
+	{ "ldrsh w1, [x2, #8190]", 0x79FFFC41U, "LDRSH 32-bit opc=11 unsigned offset: imm12 = 8190/2: 0x79C00000 | 4095<<10 | 2<<5 | 1" },
+	{ "ldrsh w1, [x2, #-256]!", 0x78D00C41U, "LDRSH 32-bit opc=11 pre-index: imm9 = -256: 0x78C00C00 | 256<<12 | 2<<5 | 1" },
+	{ "ldrsh w1, [x2], #255", 0x78CFF441U, "LDRSH 32-bit opc=11 post-index: imm9 = 255: 0x78C00400 | 255<<12 | 2<<5 | 1" },
+	{ "ldrsh w1, [x2, x3]", 0x78E36841U, "LDRSH 32-bit opc=11 register offset: option 011, S=0: 0x78E06800 | 3<<16 | 2<<5 | 1" },
+	{ "ldrsh x1, [sp]", 0x798003E1U, "LDRSH with base sp: 0x79800000 | 31<<5 | 1" },
+	{ "ldrsh w1, [x2, x3, lsl #1]", 0x78E37841U, "LDRSH 32-bit register offset scaled: S=1: 0x78E06800 | 3<<16 | 1<<12 | 2<<5 | 1" },
+	{ "ldrsb w1, [x2, x3, lsl #0]", 0x38E37841U, "LDRSB register offset with lsl #0 written: S=1: 0x38E06800 | 3<<16 | 1<<12 | 2<<5 | 1" },
+	{ "ldursb w1, [x2, #-1]", 0x38DFF041U, "LDURSB 32-bit: imm9 = -1: 0x38C00000 | 511<<12 | 2<<5 | 1" },
+	{ "ldursb x1, [x2, #255]", 0x388FF041U, "LDURSB 64-bit: imm9 = 255: 0x38800000 | 255<<12 | 2<<5 | 1" },
+	{ "ldursh x1, [x2, #1]", 0x78801041U, "LDURSH 64-bit: imm9 = 1: 0x78800000 | 1<<12 | 2<<5 | 1" },
+	{ "ldursh w1, [x2, #-256]", 0x78D00041U, "LDURSH 32-bit: imm9 = -256: 0x78C00000 | 256<<12 | 2<<5 | 1" },
+	{ "prfm pldl1keep, [x1]", 0xF9800020U, "PRFM unsigned offset: prfop pld l1 keep = 0: 0xF9800000 | 1<<5 | 0" },
+	{ "prfm pstl3strm, [x2, #64]", 0xF9802055U, "PRFM: pst=2<<3 | l3=2<<1 | strm=1 = 21, imm12 = 64/8: 0xF9800000 | 8<<10 | 2<<5 | 21" },
+	{ "prfm plil2keep, [sp, #32760]", 0xF9BFFFEAU, "PRFM: pli=1<<3 | l2=1<<1 = 10, imm12 = 4095: 0xF9800000 | 4095<<10 | 31<<5 | 10" },
+	{ "prfm #24, [x1]", 0xF9800038U, "PRFM with the operation as a number: 0xF9800000 | 1<<5 | 24" },
+	{ "prfm pldl1keep, [x1, x2, lsl #3]", 0xF8A27820U, "PRFM register offset scaled by 8: S=1: 0xF8A06800 | 2<<16 | 1<<12 | 1<<5 | 0" },
+	{ "prfm pldl2strm, [x1, x2]", 0xF8A26823U, "PRFM register offset: prfop 3: 0xF8A06800 | 2<<16 | 1<<5 | 3" },
+	{ "prfum pldl2keep, [x3, #-8]", 0xF89F8062U, "PRFUM: imm9 = -8, prfop 2: 0xF8800000 | 504<<12 | 3<<5 | 2" },
+	{ "ldnp x1, x2, [x3, #8]", 0xA8408861U, "LDNP 64-bit: imm7 = 8/8: 0xA8400000 | 1<<15 | 2<<10 | 3<<5 | 1" },
+	{ "ldnp w1, w2, [x3, #-8]", 0x287F0861U, "LDNP 32-bit: imm7 = -8/4: 0x28400000 | 126<<15 | 2<<10 | 3<<5 | 1" },
+	{ "ldnp s1, s2, [x3, #252]", 0x2C5F8861U, "LDNP single: imm7 = 252/4: 0x2C400000 | 63<<15 | 2<<10 | 3<<5 | 1" },
+	{ "ldnp d1, d2, [sp, #-512]", 0x6C600BE1U, "LDNP double: imm7 = -512/8: 0x6C400000 | 64<<15 | 2<<10 | 31<<5 | 1" },
+	{ "ldnp q1, q2, [x3, #32]", 0xAC410861U, "LDNP quad: imm7 = 32/16: 0xAC400000 | 2<<15 | 2<<10 | 3<<5 | 1" },
+	{ "stnp x1, x2, [x3, #8]", 0xA8008861U, "STNP 64-bit: imm7 = 8/8: 0xA8000000 | 1<<15 | 2<<10 | 3<<5 | 1" },
+	{ "stnp w1, w2, [x3, #-8]", 0x283F0861U, "STNP 32-bit: imm7 = -8/4: 0x28000000 | 126<<15 | 2<<10 | 3<<5 | 1" },
+	{ "stnp s1, s2, [x3, #252]", 0x2C1F8861U, "STNP single: imm7 = 252/4: 0x2C000000 | 63<<15 | 2<<10 | 3<<5 | 1" },
+	{ "stnp d1, d2, [sp, #-512]", 0x6C200BE1U, "STNP double: imm7 = -512/8: 0x6C000000 | 64<<15 | 2<<10 | 31<<5 | 1" },
+	{ "stnp q1, q2, [x3, #32]", 0xAC010861U, "STNP quad: imm7 = 32/16: 0xAC000000 | 2<<15 | 2<<10 | 3<<5 | 1" },
+	{ "ldpsw x1, x2, [x3, #8]", 0x69410861U, "LDPSW signed offset: imm7 = 8/4: 0x69400000 | 2<<15 | 2<<10 | 3<<5 | 1" },
+	{ "ldpsw x1, x2, [x3, #-256]!", 0x69E00861U, "LDPSW pre-index: imm7 = -256/4: 0x69C00000 | 64<<15 | 2<<10 | 3<<5 | 1" },
+	{ "ldpsw x1, x2, [sp], #252", 0x68DF8BE1U, "LDPSW post-index: imm7 = 252/4: 0x68C00000 | 63<<15 | 2<<10 | 31<<5 | 1" }
 };
 
 /*
@@ -1001,7 +1147,51 @@ static const struct a64_vector fp_vectors[] = {
 	{ "fcvtzu w1, d2", 0x1E790041U, "FCVTZU 32-bit from double: 0x1E400000 | 3735552 | 2<<5 | 1" },
 	{ "fcvtzu x1, d2", 0x9E790041U, "FCVTZU 64-bit from double: 0x9E400000 | 3735552 | 2<<5 | 1" },
 	{ "fcvt d1, s2", 0x1E22C041U, "FCVT double from single: opcode=000101: 0x1E22C000 | 2<<5 | 1" },
-	{ "fcvt s1, d2", 0x1E624041U, "FCVT single from double: ftype=01 opcode=000100: 0x1E624000 | 2<<5 | 1" }
+	{ "fcvt s1, d2", 0x1E624041U, "FCVT single from double: ftype=01 opcode=000100: 0x1E624000 | 2<<5 | 1" },
+	{ "fmadd s1, s2, s3, s4", 0x1F031041U, "FMADD single: ftype=00, Ra in 14:10: 0x1F000000 | 3<<16 | 4<<10 | 2<<5 | 1" },
+	{ "fmadd d1, d2, d3, d4", 0x1F431041U, "FMADD double: ftype=01: 0x1F400000 | 3<<16 | 4<<10 | 2<<5 | 1" },
+	{ "fmsub s1, s2, s3, s4", 0x1F039041U, "FMSUB single: ftype=00, Ra in 14:10: 0x1F008000 | 3<<16 | 4<<10 | 2<<5 | 1" },
+	{ "fmsub d1, d2, d3, d4", 0x1F439041U, "FMSUB double: ftype=01: 0x1F408000 | 3<<16 | 4<<10 | 2<<5 | 1" },
+	{ "fnmadd s1, s2, s3, s4", 0x1F231041U, "FNMADD single: ftype=00, Ra in 14:10: 0x1F200000 | 3<<16 | 4<<10 | 2<<5 | 1" },
+	{ "fnmadd d1, d2, d3, d4", 0x1F631041U, "FNMADD double: ftype=01: 0x1F600000 | 3<<16 | 4<<10 | 2<<5 | 1" },
+	{ "fnmsub s1, s2, s3, s4", 0x1F239041U, "FNMSUB single: ftype=00, Ra in 14:10: 0x1F208000 | 3<<16 | 4<<10 | 2<<5 | 1" },
+	{ "fnmsub d1, d2, d3, d4", 0x1F639041U, "FNMSUB double: ftype=01: 0x1F608000 | 3<<16 | 4<<10 | 2<<5 | 1" },
+	{ "fabs s1, s2", 0x1E20C041U, "FABS single: opcode=1 in 20:15: 0x1E20C000 | 2<<5 | 1" },
+	{ "fabs d1, d2", 0x1E60C041U, "FABS double: ftype=01: 0x1E60C000 | 2<<5 | 1" },
+	{ "fsqrt s1, s2", 0x1E21C041U, "FSQRT single: opcode=3 in 20:15: 0x1E21C000 | 2<<5 | 1" },
+	{ "fsqrt d1, d2", 0x1E61C041U, "FSQRT double: ftype=01: 0x1E61C000 | 2<<5 | 1" },
+	{ "frintn s1, s2", 0x1E244041U, "FRINTN single: opcode=8 in 20:15: 0x1E244000 | 2<<5 | 1" },
+	{ "frintn d1, d2", 0x1E644041U, "FRINTN double: ftype=01: 0x1E644000 | 2<<5 | 1" },
+	{ "frintp s1, s2", 0x1E24C041U, "FRINTP single: opcode=9 in 20:15: 0x1E24C000 | 2<<5 | 1" },
+	{ "frintp d1, d2", 0x1E64C041U, "FRINTP double: ftype=01: 0x1E64C000 | 2<<5 | 1" },
+	{ "frintm s1, s2", 0x1E254041U, "FRINTM single: opcode=10 in 20:15: 0x1E254000 | 2<<5 | 1" },
+	{ "frintm d1, d2", 0x1E654041U, "FRINTM double: ftype=01: 0x1E654000 | 2<<5 | 1" },
+	{ "frintz s1, s2", 0x1E25C041U, "FRINTZ single: opcode=11 in 20:15: 0x1E25C000 | 2<<5 | 1" },
+	{ "frintz d1, d2", 0x1E65C041U, "FRINTZ double: ftype=01: 0x1E65C000 | 2<<5 | 1" },
+	{ "frinta s1, s2", 0x1E264041U, "FRINTA single: opcode=12 in 20:15: 0x1E264000 | 2<<5 | 1" },
+	{ "frinta d1, d2", 0x1E664041U, "FRINTA double: ftype=01: 0x1E664000 | 2<<5 | 1" },
+	{ "frintx s1, s2", 0x1E274041U, "FRINTX single: opcode=14 in 20:15: 0x1E274000 | 2<<5 | 1" },
+	{ "frintx d1, d2", 0x1E674041U, "FRINTX double: ftype=01: 0x1E674000 | 2<<5 | 1" },
+	{ "frinti s1, s2", 0x1E27C041U, "FRINTI single: opcode=15 in 20:15: 0x1E27C000 | 2<<5 | 1" },
+	{ "frinti d1, d2", 0x1E67C041U, "FRINTI double: ftype=01: 0x1E67C000 | 2<<5 | 1" },
+	{ "fmax s1, s2, s3", 0x1E234841U, "FMAX single: opcode=4 in 15:12: 0x1E204800 | 3<<16 | 2<<5 | 1" },
+	{ "fmax d1, d2, d3", 0x1E634841U, "FMAX double: ftype=01: 0x1E604800 | 3<<16 | 2<<5 | 1" },
+	{ "fmin s1, s2, s3", 0x1E235841U, "FMIN single: opcode=5 in 15:12: 0x1E205800 | 3<<16 | 2<<5 | 1" },
+	{ "fmin d1, d2, d3", 0x1E635841U, "FMIN double: ftype=01: 0x1E605800 | 3<<16 | 2<<5 | 1" },
+	{ "fmaxnm s1, s2, s3", 0x1E236841U, "FMAXNM single: opcode=6 in 15:12: 0x1E206800 | 3<<16 | 2<<5 | 1" },
+	{ "fmaxnm d1, d2, d3", 0x1E636841U, "FMAXNM double: ftype=01: 0x1E606800 | 3<<16 | 2<<5 | 1" },
+	{ "fminnm s1, s2, s3", 0x1E237841U, "FMINNM single: opcode=7 in 15:12: 0x1E207800 | 3<<16 | 2<<5 | 1" },
+	{ "fminnm d1, d2, d3", 0x1E637841U, "FMINNM double: ftype=01: 0x1E607800 | 3<<16 | 2<<5 | 1" },
+	{ "fnmul s1, s2, s3", 0x1E238841U, "FNMUL single: opcode=8 in 15:12: 0x1E208800 | 3<<16 | 2<<5 | 1" },
+	{ "fnmul d1, d2, d3", 0x1E638841U, "FNMUL double: ftype=01: 0x1E608800 | 3<<16 | 2<<5 | 1" },
+	{ "fcsel s1, s2, s3, eq", 0x1E230C41U, "FCSEL single: cond eq=0: 0x1E200C00 | 3<<16 | 0<<12 | 2<<5 | 1" },
+	{ "fcsel d1, d2, d3, al", 0x1E63EC41U, "FCSEL double: cond al=14: 0x1E600C00 | 3<<16 | 14<<12 | 2<<5 | 1" },
+	{ "fccmp s1, s2, #4, eq", 0x1E220424U, "FCCMP single: nzcv=4: 0x1E200400 | 2<<16 | 0<<12 | 1<<5 | 4" },
+	{ "fccmp d1, d2, #15, le", 0x1E62D42FU, "FCCMP double: le=13, nzcv=15: 0x1E600400 | 2<<16 | 13<<12 | 1<<5 | 15" },
+	{ "fccmpe s1, s2, #0, ne", 0x1E221430U, "FCCMPE single: op=1 in bit 4: 0x1E200410 | 2<<16 | 1<<12 | 1<<5 | 0" },
+	{ "fccmpe d1, d2, #0, ne", 0x1E621430U, "FCCMPE double: 0x1E600410 | 2<<16 | 1<<12 | 1<<5 | 0" },
+	{ "fcmpe s1, s2", 0x1E222030U, "FCMPE single: opc=10 (signaling): 0x1E202010 | 2<<16 | 1<<5" },
+	{ "fcmpe d1, d2", 0x1E622030U, "FCMPE double: 0x1E602010 | 2<<16 | 1<<5" }
 };
 
 /*
@@ -1121,7 +1311,23 @@ static const struct a64_vector atomic_vectors[] = {
 	{ "stlxrh w2, w3, [x4]", 0x4802FC83U, "STLXRH: 0x4800FC00 | 2<<16 | 4<<5 | 3" },
 	{ "stlxr w15, x13, [x9]", 0xC80FFD2DU, "STLXR as used by the exclusive loop: 0xC800FC00 | 15<<16 | 9<<5 | 13" },
 	{ "ldaxr x12, [x9]", 0xC85FFD2CU, "LDAXR as used by the exclusive loop: 0xC85FFC00 | 9<<5 | 12" },
-	{ "cbnz w15, 1b", 0x3500000FU, "CBNZ 32-bit: the label 1b is this instruction, offset 0: 0x35000000 | 0<<5 | 15" }
+	{ "cbnz w15, 1b", 0x3500000FU, "CBNZ 32-bit: the label 1b is this instruction, offset 0: 0x35000000 | 0<<5 | 15" },
+	{ "ldxr x3, [x4]", 0xC85F7C83U, "LDXR 64-bit: size=11, o0=0, Rs and Rt2 = 31: 0xC85F7C00 | 4<<5 | 3" },
+	{ "ldxr w3, [sp]", 0x885F7FE3U, "LDXR 32-bit with base sp: 0x885F7C00 | 31<<5 | 3" },
+	{ "ldxrb w3, [x4]", 0x085F7C83U, "LDXRB: size=00: 0x85F7C00 | 4<<5 | 3" },
+	{ "ldxrh w3, [x4]", 0x485F7C83U, "LDXRH: size=01: 0x485F7C00 | 4<<5 | 3" },
+	{ "stxr w2, x3, [x4]", 0xC8027C83U, "STXR 64-bit: Rs=2, Rt2 = 31: 0xC8007C00 | 2<<16 | 4<<5 | 3" },
+	{ "stxr w2, w3, [x4]", 0x88027C83U, "STXR 32-bit: 0x88007C00 | 2<<16 | 4<<5 | 3" },
+	{ "stxrb w2, w3, [x4]", 0x08027C83U, "STXRB: 0x8007C00 | 2<<16 | 4<<5 | 3" },
+	{ "stxrh w2, w3, [sp]", 0x48027FE3U, "STXRH with base sp: 0x48007C00 | 2<<16 | 31<<5 | 3" },
+	{ "ldxp x1, x2, [x3]", 0xC87F0861U, "LDXP 64-bit: o1=1 (pair), Rs = 31, Rt2 in 14:10: 0xC87F0000 | 2<<10 | 3<<5 | 1" },
+	{ "ldxp w1, w2, [x3]", 0x887F0861U, "LDXP 32-bit: 0x887F0000 | 2<<10 | 3<<5 | 1" },
+	{ "ldaxp x1, x2, [x3]", 0xC87F8861U, "LDAXP 64-bit: o0=1: 0xC87F8000 | 2<<10 | 3<<5 | 1" },
+	{ "ldaxp w1, w2, [sp]", 0x887F8BE1U, "LDAXP 32-bit with base sp: 0x887F8000 | 2<<10 | 31<<5 | 1" },
+	{ "stxp w4, x1, x2, [x3]", 0xC8240861U, "STXP 64-bit: Rs=4, Rt2=2: 0xC8200000 | 4<<16 | 2<<10 | 3<<5 | 1" },
+	{ "stxp w4, w1, w2, [x3]", 0x88240861U, "STXP 32-bit: 0x88200000 | 4<<16 | 2<<10 | 3<<5 | 1" },
+	{ "stlxp w4, x1, x2, [x3]", 0xC8248861U, "STLXP 64-bit: o0=1: 0xC8208000 | 4<<16 | 2<<10 | 3<<5 | 1" },
+	{ "stlxp w0, w1, w2, [sp]", 0x88208BE1U, "STLXP 32-bit with base sp: 0x88208000 | 0<<16 | 2<<10 | 31<<5 | 1" }
 };
 
 /*
@@ -1356,7 +1562,7 @@ static const struct patch_case patch_cases[] = {
  */
 static const char *const rejected_texts[] = {
 	/* Unknown mnemonics, and mnemonics of other architectures or outside the table. */
-	"foo x0, x1", "mov", "movs x0, x1", "adds sp, x1, #1", "lsl", "ldr", "tbz x0, #3, 1f", "ldxr x0, [x1]", "ubfx x0, x1, #1, #3",
+	"foo x0, x1", "mov", "movs x0, x1", "adds sp, x1, #1", "lsl", "ldr", "tbz x0, #3, 1f", "ldtr x0, [x1]", "rev8 x0, x1",
 	"b.zz 1f", "b.nv 1f", "b.cond 1f", "bne 1f", "bgt 1f",
 
 	/* Wrong operand counts and shapes. */
@@ -1415,6 +1621,22 @@ static const char *const rejected_texts[] = {
 	"add fp, sp, #16", "add x0, x31, #1", "add x0, x1, x32", "add w0, w1, w31", "ldr x0, [x31]", "mov v0, v1", "fadd v0, v1, v2", "ldr b0, [x0]", "ldr h0, [x0]", "fmov h0, h1", "fadd h0, h1, h2",
 	"mov x0, x1 x2", "nop nop", "wfe wfe", "dmb ish ish", "dmb isb", "dmb ISH", "mrs x0, TPIDR_EL0", "mrs x0, tpidr_el9", 
 	"fmov d0, #1.0", "fcmp d0, #0.0", "fadd d0, d1, #1", "ldr d0, =1.0", "ldr x0, =foo", "adr x0, foo, lsl #1", "clrex #3", "clrex x0",
+
+	/* The conditional, multiply, bitfield, extract, exclusive, prefetch, sign-extending and floating-point instructions with operands they do not take. */
+	"csel x0, x1, w2, eq", "csel x0, x1, x2", "csel sp, x1, x2, eq", "csel x0, x1, x2, #1", "cinc x0, x1, al", "cinc x0, x1, x2, eq", "csetm x0, al",
+	"cneg w0, x1, eq", "ccmp x0, #32, #0, eq", "ccmp x0, #-1, #0, eq", "ccmp x0, x1, #16, eq", "ccmn w0, x1, #0, eq", "ccmp x0, #1, eq",
+	"ccmp sp, #1, #0, eq", "ccmp x0, #1, #0, #1", "madd x0, x1, x2", "madd x0, x1, w2, x3", "msub x1, x2, x3, sp", "smull x0, x1, x2",
+	"smaddl x0, w1, w2, w3", "umulh w0, w1, w2", "mneg x0, x1, w2", "clz x0, w1", "rbit sp, x1", "rev32 w0, w1", "rev64 w0, w1", "cls w0, x1",
+	"crc32x w0, w1, w2", "crc32b w0, w1, x2", "crc32cx x0, x1, x2", "ubfx x0, x1, #63, #2", "ubfx w0, w1, #32, #1", "ubfx x0, x1, #0, #0",
+	"ubfx x0, x1, #0, #65", "sbfiz w0, w1, #4, #29", "bfi x0, x1, #-1, #1", "bfc x0, #64, #1", "ubfm x0, x1, #64, #0", "sbfm w0, w1, #0, #32",
+	"bfxil x0, x1, #1", "ubfx x0, x1, #foo, #1", "extr x0, x1, x2, #64", "extr w0, w1, w2, #32", "extr x0, x1, w2, #1", "ror x0, x1, #64",
+	"ror w0, w1, #32", "ror x0, x1, w2", "ldxr x0, [x1, #8]", "ldxr x0, [x1, x2]", "stxr w0, w0, [x1]", "stxr w1, x2, [x1]", "stxr x0, x1, [x2]",
+	"stxp w1, x1, x2, [x3]", "stxp w2, x1, x2, [x3]", "stxp w3, x1, x2, [x3]", "ldxp x1, w2, [x3]", "stlxp x0, x1, x2, [x3]", "ldaxp x0, x1, [x2, #8]",
+	"ldrsh w0, [x1, #1]", "ldrsh x0, [x1, x2, lsl #2]", "ldrsb w0, [x1, x2, lsl #1]", "ldrsb w1, [x1, #1]!", "prfm #32, [x1]", "prfm pldl4keep, [x1]",
+	"prfm pldl1keep, [x1, #4]", "prfm pldl1keep, [x1, #8]!", "prfm pldl1keep, [x1, :got_lo12:foo]", "prfum pldl1keep, [x1, #256]",
+	"ldnp x0, x1, [x2, #8]!", "ldnp x0, x1, [x2, #4]", "ldpsw w0, w1, [x2]", "ldpsw x1, x2, [x1, #8]!", "ldursb x0, [x1, #256]", "fmadd s0, s1, s2, d3",
+	"fmadd s0, s1, s2", "fsqrt s0, d1", "frintx q0, q1", "fmax s0, s1, d2", "fcsel s0, s1, s2", "fccmp s0, s1, #16, eq", "fccmp s0, d1, #0, eq",
+	"fcmpe s0, d1",
 
 	/* Directives and sentences for the wrong target. */
 	".arch armv9-a", ".arch armv8.2-a", ".arch armv7-a", ".arch", ".arch x86_64", ".arch armv8-a2", ".arch \"armv8-a\"", ".arch armv8-b"
@@ -2124,7 +2346,7 @@ test_a64_enc_shifts_extends(void)
 	static const char *const refused[] = {
 		"lsl x0, x1, #64", "lsl w0, w1, #32", "lsr x0, x1, #-1", "asr w0, w1, #32", "lsl x0, x1, #foo", "sxtb x0, x1", "sxtw w0, w1", "uxtb x0, w1",
 		"uxtw x0, w1", "rev w0, x1", "rev16 x0, w1", "cset w0, w1", "cset w0, al", "cset w0, nv", "cset w0, #1", "lsl x0, w1, #1",
-		"asr x0, x1, x2, x3", "lsl x0, x1, w2", "ror x0, x1, #3",
+		"asr x0, x1, x2, x3", "lsl x0, x1, w2", "ror x0, x1, #64",
 		"add x0, x1, w2", "add x0, x1, w2, uxtw #5", "add x0, x1, w2, uxtx", "add x0, x1, x2, uxtw", "add x0, sp, w1, lsl #2", "add x0, xzr, w2, uxtw",
 		"add w0, w1, x2, uxtx", "cmp x1, w2", "cmp x1, w2, lsl #5", "adds sp, x0, #1", "subs sp, x0, x1", "ands sp, x0, #1", "adds x0, x1, x2, ror #1",
 		"negs x0, x1, ror #1", "adcs x0, x1, x2, lsl #1", "adc x0, x1, #1", "ngc x0, sp", "bic x0, x1, sp", "orn w0, w1, x2", "add x0, x1, x2, uxtw #2 #3"
@@ -2328,7 +2550,7 @@ test_a64_enc_fp(void)
 	static const char *const refused[] = {
 		"fmov s0", "fmov s0, x1", "fmov d0, w1", "fmov x0, s1", "fmov w0, d1", "fmov h0, h1", "fadd s0, d1, d2", "fadd s0, s1", "fadd v0, v1, v2",
 		"fcmp s0", "fcmp s0, d1", "fcmp d0, #0.0", "fcvt s0, s1", "fcvt d0, d1", "scvtf d0, d1", "scvtf s0, s1", "fcvtzs x0, x1", "fcvtzu w0, w1",
-		"fneg x0, x1", "fmov d0, #1.0", "fmov q0, q1", "fadd q0, q1, q2", "fabs s0, s1", "fsqrt d0, d1", "fcsel d0, d1, d2, eq"
+		"fneg x0, x1", "fmov d0, #1.0", "fmov q0, q1", "fadd q0, q1, q2", "fabs s0, d1", "fsqrt d0, x1", "fcsel d0, d1, s2, eq"
 	};
 	unsigned number;
 	char text[TEXT_SIZE];
@@ -4464,8 +4686,8 @@ static void
 check_mnemonic_has_vector(
 	const char *name)
 {
-	const struct a64_vector *tables[11];
-	unsigned counts[11];
+	const struct a64_vector *tables[12];
+	unsigned counts[12];
 	unsigned table;
 	unsigned index;
 	int found;
@@ -4493,11 +4715,13 @@ check_mnemonic_has_vector(
 	counts[9] = sizeof(system_vectors) / sizeof(system_vectors[0]);
 	tables[10] = atomic_vectors;
 	counts[10] = sizeof(atomic_vectors) / sizeof(atomic_vectors[0]);
+	tables[11] = dp_vectors;
+	counts[11] = sizeof(dp_vectors) / sizeof(dp_vectors[0]);
 
 	/* Looks for a row that starts with the name. */
 	found = 0;
 	for (table = 0;
-	     table < 11 && !found;
+	     table < 12 && !found;
 	     table++) {
 		for (index = 0;
 		     index < counts[table];
@@ -4539,7 +4763,13 @@ test_a64_enc_every_mnemonic_has_vector(void)
 		"fsub", "fmul", "fdiv", "fneg", "fcmp", "scvtf", "ucvtf", "fcvtzs", "fcvtzu", "fcvt", "ldar", "ldarb", "ldarh", "stlr", "stlrb", "stlrh", "ldaxr",
 		"ldaxrb", "ldaxrh", "stlxr", "stlxrb", "stlxrh", "clrex", "dmb", "b.eq", "b.ne", "b.hs", "b.lo", "b.mi", "b.pl", "b.vs", "b.vc", "b.hi", "b.ls",
 		"b.ge", "b.lt", "b.gt", "b.le", "b.al", "b.cs", "b.cc",
-		"msr", "isb", "dsb", "yield", "wfi", "sev", "sevl", "hint", "dc", "ic"
+		"msr", "isb", "dsb", "yield", "wfi", "sev", "sevl", "hint", "dc", "ic",
+		"csel", "csinc", "csinv", "csneg", "csetm", "cinc", "cinv", "cneg", "ccmn", "ccmp", "madd", "msub", "mneg", "smaddl", "smsubl", "umaddl",
+		"umsubl", "smull", "smnegl", "umull", "umnegl", "smulh", "umulh", "rbit", "rev32", "rev64", "clz", "cls", "lslv", "lsrv", "asrv", "rorv",
+		"crc32b", "crc32h", "crc32w", "crc32x", "crc32cb", "crc32ch", "crc32cw", "crc32cx", "sbfm", "bfm", "ubfm", "sbfx", "bfxil", "ubfx", "sbfiz",
+		"bfi", "ubfiz", "bfc", "extr", "ror", "ldrsb", "ldrsh", "ldursb", "ldursh", "prfm", "prfum", "ldnp", "stnp", "ldpsw", "ldxr", "ldxrb", "ldxrh",
+		"stxr", "stxrb", "stxrh", "ldxp", "ldaxp", "stxp", "stlxp", "fmadd", "fmsub", "fnmadd", "fnmsub", "fabs", "fsqrt", "frintn", "frintp",
+		"frintm", "frintz", "frinta", "frintx", "frinti", "fmax", "fmin", "fmaxnm", "fminnm", "fnmul", "fcsel", "fccmp", "fccmpe", "fcmpe"
 	};
 	unsigned index;
 
@@ -4548,6 +4778,16 @@ test_a64_enc_every_mnemonic_has_vector(void)
 	     index < sizeof(mnemonics) / sizeof(mnemonics[0]);
 	     index++)
 		check_mnemonic_has_vector(mnemonics[index]);
+}
+
+/*
+ * Checks the conditional selects and compares, the multiplies, the one- and two-source operations, CRC32, the bitfield moves and extract.
+ */
+static void
+test_a64_enc_data_processing(void)
+{
+	/* Every row of the table. */
+	run_vectors(dp_vectors, sizeof(dp_vectors) / sizeof(dp_vectors[0]));
 }
 
 /*
@@ -4565,6 +4805,7 @@ main(void)
 	test_a64_enc_logical_imm();
 	test_a64_enc_mov_aliases();
 	test_a64_enc_shifts_extends();
+	test_a64_enc_data_processing();
 	test_a64_enc_load_store();
 	test_a64_enc_branches();
 	test_a64_enc_fp();
