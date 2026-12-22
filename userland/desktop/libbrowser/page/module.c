@@ -1743,6 +1743,9 @@ module_ahead_clear(
 	for (index = 0; index < m->ahead.count; index++) {
 		a = *(struct page_module_ahead **)wb_vector_at(&m->ahead, index);
 		if (a->request != NULL) {
+
+			/* A response nobody read is not waited for: the request is cancelled first. */
+			net_request_abort(a->request);
 			(void)net_request_wait(a->request);
 			net_request_release(a->request);
 		}
@@ -1884,10 +1887,11 @@ module_ahead_start(
 		if (status == 0)
 			status = net_loader_client_start_waited(page_client(m->page), url, NET_FETCH_SCRIPT, &send, &a->request);
 	}
-	if (status != 0 && status != ENOMEM) {
+	if (status != 0) {
 		a->skip = 1;
 		a->request = NULL;
-		status = 0;
+		if (status != ENOMEM)
+			status = 0;
 	}
 	wb_buffer_release(&origin);
 	wb_buffer_release(&referrer);
@@ -2041,6 +2045,10 @@ module_take(
 	*module = NULL;
 	a = module_ahead_find(m, url);
 	if (a == NULL || a->parsed == NULL || a->json)
+		return 0;
+
+	/* A response the graph already read (for the same URL as a JSON module) is not the one the module was made from. */
+	if (!a->inline_root && a->taken)
 		return 0;
 	if (!a->inline_root) {
 		status = module_fetch_checked(m, url, &response);
