@@ -75,6 +75,9 @@
 /* What a step reports when the run's entry frame returned. */
 #define INTERPRETER_DONE	(-2)
 
+/* What the loop of a run notes for an instruction it leaves to the general step (no status a step or a call reports). */
+#define INTERPRETER_SLOW	(-4)
+
 /* The most frames of a call stack that one error keeps, whatever Error.stackTraceLimit says. */
 #define INTERPRETER_STACK_MAX	100U
 
@@ -114,6 +117,13 @@ static int interpreter_arguments(struct vm_realm *realm, struct vm_function *fun
 static int interpreter_enter(struct vm_realm *realm, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, uint64_t result_slot, vm_value new_target, struct interpreter *run);
 static int interpreter_suspend(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
 static int interpreter_run(struct interpreter *run);
+static int interpreter_loop(struct interpreter *run);
+static int interpreter_truth(vm_value value);
+static int interpreter_loose(vm_value left, vm_value right);
+static int interpreter_is_plain_object(vm_value value);
+static vm_value interpreter_whole(int64_t number);
+static vm_value interpreter_bitwise(uint32_t opcode, int32_t left, int32_t right, uint32_t count);
+static int interpreter_relation(uint32_t opcode, vm_value left, vm_value right);
 static int interpreter_step(struct interpreter *run);
 static int interpreter_step_js(struct interpreter *run, const uint32_t *words, vm_value *registers);
 static int interpreter_operator(struct vm_realm *realm, const uint32_t *words, const vm_value *registers, vm_value *value);
@@ -1046,17 +1056,461 @@ interpreter_run(
 	run->heap_outer = run->realm->heap->running;
 	run->realm->heap->running = run;
 
-	/* One instruction after another. */
+	/* The instructions, frame after frame. */
+	status = interpreter_loop(run);
+
+	/* The run is over: the run it was entered from is the innermost again. */
+	run->realm->running = run->outer;
+	run->realm->heap->running = run->heap_outer;
+	return status;
+}
+
+/*
+ * The loop of a run.  The running frame's code, constants, registers and pc
+ * are kept in locals; the loop finishes the common instructions itself (the
+ * moves, the jumps, the operators on int32s and numbers, the environments'
+ * slots, the property instructions' caches and an element of an array) and
+ * hands any other instruction, and any of these whose operands it does not
+ * take, to interpreter_step with the pc written back to the run.  Before
+ * anything that can throw, call script or collect, run->pc is the
+ * instruction's offset, as interpreter_step has it.  After the step or a
+ * failure the locals are read again from the run, whose frame may have
+ * changed.  An instruction's width is its opcode's word and its operands
+ * (vm_opcodes).
+ */
+static int
+interpreter_loop(
+	struct interpreter *run)
+{
+	struct vm_realm *realm;
+	struct vm_code *code;
+	struct vm_object *object;
+	struct vm_env *env;
+	struct vm_cell *cell;
+	const uint32_t *words;
+	const uint32_t *op;
+	const vm_value *constants;
+	vm_value *registers;
+	vm_value left;
+	vm_value right;
+	vm_value value;
+	double left_number;
+	double right_number;
+	int64_t wide;
+	int32_t whole;
+	uint32_t shifted;
+	uint32_t index;
+	uint32_t hops;
+	uint32_t pc;
+	int truth;
+	int strict;
+	int status;
+
+	/* Frame after frame: the running frame read into the locals, then its instructions. */
+	realm = run->realm;
 	for (;;) {
-		status = interpreter_step(run);
+		code = run->code;
+		words = code->words;
+		constants = code->constants;
+		registers = &realm->stack[run->base + FRAME_HEADER];
+		pc = run->pc;
+
+		/* Instruction after instruction while the loop finishes them itself. */
+		for (;;) {
+			op = &words[pc];
+			status = INTERPRETER_SLOW;
+
+			/* The instruction, when the loop can finish it; a break leaves it to the step (or reports a failure). */
+			switch (op[0]) {
+			case VM_OP_NOP:
+				pc += 1U;
+				continue;
+			case VM_OP_LOOP_HINT:
+				/* A loop's head: a task asked to end leaves here. */
+				status = vm_termination_poll(realm->heap);
+				if (status != 0) {
+					run->pc = pc;
+					break;
+				}
+				pc += 1U;
+				continue;
+			case VM_OP_MOV:
+				registers[op[1]] = registers[op[2]];
+				pc += 3U;
+				continue;
+			case VM_OP_LOAD_CONST:
+				registers[op[1]] = constants[op[2]];
+				pc += 3U;
+				continue;
+			case VM_OP_LOAD_INT:
+				registers[op[1]] = vm_value_int32((int32_t)op[2]);
+				pc += 3U;
+				continue;
+			case VM_OP_LOAD_EMPTY:
+				registers[op[1]] = VM_VALUE_EMPTY;
+				pc += 2U;
+				continue;
+			case VM_OP_JUMP:
+				pc += op[1];
+				continue;
+			case VM_OP_JUMP_IF_TRUE:
+			case VM_OP_JUMP_IF_FALSE:
+				/* The jump is taken when the truth is the one the instruction names. */
+				truth = interpreter_truth(registers[op[1]]);
+				if (op[0] == VM_OP_JUMP_IF_FALSE)
+					truth = !truth;
+				if (truth) {
+					pc += op[2];
+				} else {
+					pc += 3U;
+				}
+
+				/* The run goes on from there. */
+				continue;
+			case VM_OP_IS_NULLISH:
+				/* Strictly undefined or null: an HTMLDDA object is neither. */
+				value = registers[op[2]];
+				truth = value == VM_VALUE_UNDEFINED || value == VM_VALUE_NULL || value == VM_VALUE_EMPTY;
+				registers[op[1]] = vm_value_boolean(truth);
+				pc += 3U;
+				continue;
+			case VM_OP_NOT:
+				truth = interpreter_truth(registers[op[2]]);
+				registers[op[1]] = vm_value_boolean(!truth);
+				pc += 3U;
+				continue;
+			case VM_OP_STRICT_EQ:
+				/* Two int32s compare by their bits; anything else by the general comparison, which cannot fail. */
+				left = registers[op[2]];
+				right = registers[op[3]];
+				if (vm_value_is_int32(left) && vm_value_is_int32(right)) {
+					truth = left == right;
+				} else {
+					truth = vm_strict_equals(left, right);
+				}
+				registers[op[1]] = vm_value_boolean(truth);
+				pc += 4U;
+				continue;
+			case VM_OP_ADD:
+			case VM_OP_SUB:
+				/* Two int32s give an exact sum or difference; two numbers their double's. */
+				left = registers[op[2]];
+				right = registers[op[3]];
+				if (vm_value_is_int32(left) && vm_value_is_int32(right)) {
+					wide = (int64_t)vm_value_as_int32(left);
+					if (op[0] == VM_OP_ADD) {
+						wide += (int64_t)vm_value_as_int32(right);
+					} else {
+						wide -= (int64_t)vm_value_as_int32(right);
+					}
+					registers[op[1]] = interpreter_whole(wide);
+					pc += 4U;
+					continue;
+				}
+				if (!vm_value_is_number(left) || !vm_value_is_number(right))
+					break;
+				left_number = vm_value_as_number(left);
+				right_number = vm_value_as_number(right);
+				if (op[0] == VM_OP_ADD) {
+					registers[op[1]] = vm_value_number(left_number + right_number);
+				} else {
+					registers[op[1]] = vm_value_number(left_number - right_number);
+				}
+				pc += 4U;
+				continue;
+			case VM_OP_MUL:
+			case VM_OP_DIV:
+				/* Two numbers: the double's product or quotient, as the general path computes it. */
+				left = registers[op[2]];
+				right = registers[op[3]];
+				if (!vm_value_is_number(left) || !vm_value_is_number(right))
+					break;
+				left_number = vm_value_as_number(left);
+				right_number = vm_value_as_number(right);
+				if (op[0] == VM_OP_MUL) {
+					registers[op[1]] = vm_value_number(left_number * right_number);
+				} else {
+					registers[op[1]] = vm_value_number(left_number / right_number);
+				}
+				pc += 4U;
+				continue;
+			case VM_OP_MOD:
+				/* A non-negative int32 by a positive one: the remainder is an int32 (no -0). */
+				left = registers[op[2]];
+				right = registers[op[3]];
+				if (!vm_value_is_int32(left) || !vm_value_is_int32(right))
+					break;
+				if (vm_value_as_int32(left) < 0 || vm_value_as_int32(right) <= 0)
+					break;
+				registers[op[1]] = vm_value_int32(vm_value_as_int32(left) % vm_value_as_int32(right));
+				pc += 4U;
+				continue;
+			case VM_OP_BIT_AND:
+			case VM_OP_BIT_OR:
+			case VM_OP_BIT_XOR:
+			case VM_OP_SHL:
+			case VM_OP_SAR:
+			case VM_OP_SHR:
+				/* Two int32s: the bitwise operator on them (a shift's count on its low five bits). */
+				left = registers[op[2]];
+				right = registers[op[3]];
+				if (!vm_value_is_int32(left) || !vm_value_is_int32(right))
+					break;
+				whole = vm_value_as_int32(left);
+				shifted = (uint32_t)vm_value_as_int32(right) & 31U;
+				registers[op[1]] = interpreter_bitwise(op[0], whole, vm_value_as_int32(right), shifted);
+				pc += 4U;
+				continue;
+			case VM_OP_LESS:
+			case VM_OP_LESS_EQ:
+			case VM_OP_GREATER:
+			case VM_OP_GREATER_EQ:
+				/* Two numbers compare as doubles (a NaN makes every relation false); an int32 is exact as one. */
+				left = registers[op[2]];
+				right = registers[op[3]];
+				if (!vm_value_is_number(left) || !vm_value_is_number(right))
+					break;
+				truth = interpreter_relation(op[0], left, right);
+				registers[op[1]] = vm_value_boolean(truth);
+				pc += 4U;
+
+				/* A conditional jump on the result that follows is taken at once. */
+				if (pc + 3U <= code->word_count && op[5] == op[1] && (op[4] == VM_OP_JUMP_IF_FALSE || op[4] == VM_OP_JUMP_IF_TRUE)) {
+					if (op[4] == VM_OP_JUMP_IF_FALSE)
+						truth = !truth;
+					if (truth) {
+						pc += op[6];
+					} else {
+						pc += 3U;
+					}
+				}
+				continue;
+			case VM_OP_INC:
+			case VM_OP_DEC:
+				/* An int32 away from its limit stays one; any other number is a double's. */
+				value = registers[op[2]];
+				if (!vm_value_is_number(value))
+					break;
+				if (vm_value_is_int32(value)) {
+					wide = (int64_t)vm_value_as_int32(value);
+					if (op[0] == VM_OP_INC) {
+						wide++;
+					} else {
+						wide--;
+					}
+					registers[op[1]] = interpreter_whole(wide);
+					pc += 3U;
+					continue;
+				}
+				left_number = vm_value_as_double(value);
+				if (op[0] == VM_OP_INC) {
+					registers[op[1]] = vm_value_number(left_number + 1.0);
+				} else {
+					registers[op[1]] = vm_value_number(left_number - 1.0);
+				}
+				pc += 3U;
+				continue;
+			case VM_OP_TO_NUMBER:
+			case VM_OP_TO_NUMERIC:
+				/* A number is its own ToNumber and ToNumeric. */
+				value = registers[op[2]];
+				if (!vm_value_is_number(value))
+					break;
+				registers[op[1]] = value;
+				pc += 3U;
+				continue;
+			case VM_OP_GET_ENV:
+			case VM_OP_PUT_ENV:
+				/* The environment register and the hops and slot: put_env has its environment first. */
+				if (op[0] == VM_OP_GET_ENV) {
+					value = registers[op[2]];
+					hops = op[3];
+					index = op[4];
+				} else {
+					value = registers[op[1]];
+					hops = op[2];
+					index = op[3];
+				}
+
+				/* An environment, hops out, with the slot; anything else is the step's to report. */
+				if (!vm_value_is_cell(value))
+					break;
+				cell = vm_value_as_cell(value);
+				if (cell->type != &vm_env_type)
+					break;
+				env = (struct vm_env *)cell;
+
+				/* Outwards by the hops. */
+				while (env != NULL && hops > 0U) {
+					env = env->parent;
+					hops--;
+				}
+				if (env == NULL || index >= env->count)
+					break;
+
+				/* The read, or the write with its barrier. */
+				if (op[0] == VM_OP_GET_ENV) {
+					registers[op[1]] = vm_env_slots(env)[index];
+				} else {
+					vm_env_slots(env)[index] = registers[op[4]];
+					vm_heap_barrier_value(realm->heap, &env->cell, registers[op[4]]);
+				}
+				pc += 5U;
+				continue;
+			case VM_OP_GET_PROP:
+				/* A string's length is read at once. */
+				value = registers[op[2]];
+				if (constants[op[3]] == vm_common_key(realm->heap, VM_COMMON_KEY_LENGTH) && vm_value_is_cell(value) && vm_value_as_cell(value)->type == &vm_string_type) {
+					registers[op[1]] = vm_value_int32((int32_t)((struct vm_string *)vm_value_as_cell(value))->length);
+					pc += 4U;
+					continue;
+				}
+
+				/* The read through the instruction's cache, which may call a getter. */
+				run->pc = pc;
+				status = vm_get_cached(realm, code, pc, registers[op[2]], constants[op[3]], &value);
+				if (status != 0)
+					break;
+				registers[op[1]] = value;
+				pc += 4U;
+				continue;
+			case VM_OP_PUT_PROP:
+				/* The write through the instruction's cache, which may call a setter. */
+				run->pc = pc;
+				strict = interpreter_is_strict(run);
+				status = vm_set_cached(realm, code, pc, registers[op[1]], constants[op[2]], registers[op[3]], strict);
+				if (status != 0)
+					break;
+				pc += 4U;
+				continue;
+			case VM_OP_GET_GLOBAL:
+				/* The global's read through the instruction's cache. */
+				run->pc = pc;
+				status = vm_get_global_cached(realm, code, pc, constants[op[2]], 0, &value);
+				if (status != 0)
+					break;
+				registers[op[1]] = value;
+				pc += 3U;
+				continue;
+			case VM_OP_PUT_GLOBAL:
+				/* The global's write through the instruction's cache (strict code may not make one). */
+				run->pc = pc;
+				strict = interpreter_is_strict(run);
+				status = vm_put_global_cached(realm, code, pc, constants[op[1]], registers[op[2]], strict);
+				if (status != 0)
+					break;
+				pc += 3U;
+				continue;
+			case VM_OP_GET_ELEM:
+				/* An element an ordinary object or array has: the base, an index key and a value there. */
+				value = registers[op[2]];
+				right = registers[op[3]];
+				if (!vm_value_is_int32(right) || vm_value_as_int32(right) < 0 || !vm_value_is_cell(value))
+					break;
+				cell = vm_value_as_cell(value);
+				if (cell->type != &vm_array_type && cell->type != &vm_object_type)
+					break;
+				object = (struct vm_object *)cell;
+				if ((object->kind != VM_KIND_ARRAY && object->kind != VM_KIND_OBJECT) || object->native_operations != NULL)
+					break;
+				index = (uint32_t)vm_value_as_int32(right);
+				if (index >= object->element_capacity || object->elements[index] == VM_VALUE_EMPTY)
+					break;
+				registers[op[1]] = object->elements[index];
+				pc += 4U;
+				continue;
+			case VM_OP_LOOSE_EQ:
+				/* Numbers compare as numbers, and null or undefined beside a primitive that is no string; anything else by the general comparison. */
+				left = registers[op[2]];
+				right = registers[op[3]];
+				truth = interpreter_loose(left, right);
+				if (truth < 0)
+					break;
+				registers[op[1]] = vm_value_boolean(truth);
+				pc += 4U;
+				continue;
+			case VM_OP_NEG:
+				/* A number's negation (zero gives -0, a double). */
+				value = registers[op[2]];
+				if (!vm_value_is_number(value))
+					break;
+				registers[op[1]] = vm_value_number(-vm_value_as_number(value));
+				pc += 3U;
+				continue;
+			case VM_OP_BIT_NOT:
+				/* An int32's complement. */
+				value = registers[op[2]];
+				if (!vm_value_is_int32(value))
+					break;
+				registers[op[1]] = vm_value_int32(~vm_value_as_int32(value));
+				pc += 3U;
+				continue;
+			case VM_OP_CHECK_INIT:
+				/* A binding whose declaration ran goes on; the empty value is the step's ReferenceError. */
+				if (registers[op[1]] == VM_VALUE_EMPTY)
+					break;
+				pc += 3U;
+				continue;
+			case VM_OP_LOAD_CLOSURE_ENV:
+				/* The running function's environment, undefined for none. */
+				env = interpreter_function(realm, run->base)->env;
+				value = VM_VALUE_UNDEFINED;
+				if (env != NULL)
+					value = vm_value_cell(env);
+				registers[op[1]] = value;
+				pc += 2U;
+				continue;
+			case VM_OP_LOAD_THIS:
+				/* Strict code's this as it is, or an object's in any code; the rest is the step's. */
+				value = realm->stack[run->base + FRAME_THIS];
+				if (value == VM_VALUE_EMPTY)
+					break;
+				strict = interpreter_is_strict(run);
+				if (!strict && !interpreter_is_plain_object(value))
+					break;
+				registers[op[1]] = value;
+				pc += 2U;
+				continue;
+			case VM_OP_PUT_ELEM:
+				/* An element an ordinary object or array has takes the value (an element is always a writable data property). */
+				value = registers[op[1]];
+				right = registers[op[2]];
+				if (!vm_value_is_int32(right) || vm_value_as_int32(right) < 0 || !vm_value_is_cell(value))
+					break;
+				cell = vm_value_as_cell(value);
+				if (cell->type != &vm_array_type && cell->type != &vm_object_type)
+					break;
+				object = (struct vm_object *)cell;
+				if ((object->kind != VM_KIND_ARRAY && object->kind != VM_KIND_OBJECT) || object->native_operations != NULL)
+					break;
+				index = (uint32_t)vm_value_as_int32(right);
+				if (index >= object->element_capacity || object->elements[index] == VM_VALUE_EMPTY)
+					break;
+				object->elements[index] = registers[op[3]];
+				vm_heap_barrier_value(realm->heap, &object->cell, registers[op[3]]);
+				pc += 4U;
+				continue;
+			default:
+				break;
+			}
+
+			/* An instruction the loop did not finish runs by the general step. */
+			if (status == INTERPRETER_SLOW) {
+				run->pc = pc;
+				status = interpreter_step(run);
+			}
+
+			/* Either way the frame may have changed. */
+			break;
+		}
+
+		/* The run goes on: the locals are read again. */
 		if (status == 0)
 			continue;
 
 		/* The entry frame returned. */
-		if (status == INTERPRETER_DONE) {
-			status = 0;
-			break;
-		}
+		if (status == INTERPRETER_DONE)
+			return 0;
 
 		/* An exception looks for a handler; without one it leaves the run (a task asked to end finds none). */
 		if (status == VM_THROWN) {
@@ -1064,18 +1518,172 @@ interpreter_run(
 			if (status == 0)
 				continue;
 			if (status == VM_THROWN)
-				break;
+				return status;
 		}
 
 		/* Anything else ends the run and drops its frames. */
-		run->realm->stack_top = run->entry;
+		realm->stack_top = run->entry;
+		return status;
+	}
+}
+
+/* Tells a value's truth (ToBoolean), the constants and int32s without a call. */
+static int
+interpreter_truth(
+	vm_value value)
+{
+	int truth;
+
+	/* true, and the false constants. */
+	if (value == VM_VALUE_TRUE)
+		return 1;
+	if (value == VM_VALUE_FALSE || value == VM_VALUE_UNDEFINED || value == VM_VALUE_NULL)
+		return 0;
+
+	/* An int32 is true unless zero. */
+	if (vm_value_is_int32(value))
+		return vm_value_as_int32(value) != 0;
+
+	/* Anything else by the general conversion. */
+	truth = vm_to_boolean(value);
+	return truth;
+}
+
+/*
+ * Compares two values with == when no conversion is needed: 1 or 0, or -1
+ * when the general comparison must (a string beside a number, an object,
+ * a symbol or a BigInt).
+ */
+static int
+interpreter_loose(
+	vm_value left,
+	vm_value right)
+{
+	int left_nullish;
+	int right_nullish;
+
+	/* Two numbers compare by value (a NaN equals nothing). */
+	if (vm_value_is_number(left) && vm_value_is_number(right))
+		return vm_value_as_number(left) == vm_value_as_number(right);
+
+	/* null and undefined equal each other, and no number or boolean. */
+	left_nullish = left == VM_VALUE_NULL || left == VM_VALUE_UNDEFINED;
+	right_nullish = right == VM_VALUE_NULL || right == VM_VALUE_UNDEFINED;
+	if (left_nullish && right_nullish)
+		return 1;
+	if (left_nullish && (vm_value_is_number(right) || vm_value_is_boolean(right)))
+		return 0;
+	if (right_nullish && (vm_value_is_number(left) || vm_value_is_boolean(left)))
+		return 0;
+
+	/* Two booleans compare as they are. */
+	if (vm_value_is_boolean(left) && vm_value_is_boolean(right))
+		return left == right;
+
+	/* Anything else converts. */
+	return -1;
+}
+
+/* Tells whether a value is an object of the plain cell types (an ordinary object, an array or a function). */
+static int
+interpreter_is_plain_object(
+	vm_value value)
+{
+	struct vm_cell *cell;
+
+	/* Only a cell. */
+	if (!vm_value_is_cell(value))
+		return 0;
+
+	/* Of those types. */
+	cell = vm_value_as_cell(value);
+	if (cell->type == &vm_object_type || cell->type == &vm_array_type || cell->type == &vm_function_type)
+		return 1;
+	return 0;
+}
+
+/* Makes the value of a whole number within 2^33: an int32 when it is one, else a double. */
+static vm_value
+interpreter_whole(
+	int64_t number)
+{
+	/* Out of int32's range: a double, which holds it exactly. */
+	if (number < (int64_t)INT32_MIN || number > (int64_t)INT32_MAX)
+		return vm_value_double((double)number);
+
+	/* An int32. */
+	return vm_value_int32((int32_t)number);
+}
+
+/* Applies a bitwise operator to two int32s; count is the right's low five bits. */
+static vm_value
+interpreter_bitwise(
+	uint32_t opcode,
+	int32_t left,
+	int32_t right,
+	uint32_t count)
+{
+	uint32_t unsigned_value;
+
+	/* The operator. */
+	switch (opcode) {
+	case VM_OP_BIT_AND:
+		return vm_value_int32(left & right);
+	case VM_OP_BIT_OR:
+		return vm_value_int32(left | right);
+	case VM_OP_BIT_XOR:
+		return vm_value_int32(left ^ right);
+	case VM_OP_SHL:
+		return vm_value_int32((int32_t)((uint32_t)left << count));
+	case VM_OP_SAR:
+		/* A negative number shifts its complement, so no negative is shifted right. */
+		if (left < 0)
+			return vm_value_int32(~(int32_t)((uint32_t)~left >> count));
+		return vm_value_int32((int32_t)((uint32_t)left >> count));
+	default:
 		break;
 	}
 
-	/* The run is over: the run it was entered from is the innermost again. */
-	run->realm->running = run->outer;
-	run->realm->heap->running = run->heap_outer;
-	return status;
+	/* >>> works on the uint32, which may be beyond int32. */
+	unsigned_value = (uint32_t)left >> count;
+	if (unsigned_value > (uint32_t)INT32_MAX)
+		return vm_value_double((double)unsigned_value);
+	return vm_value_int32((int32_t)unsigned_value);
+}
+
+/* Applies a relation (<, <=, >, >=) to two numbers; a NaN makes it false. */
+static int
+interpreter_relation(
+	uint32_t opcode,
+	vm_value left,
+	vm_value right)
+{
+	double left_number;
+	double right_number;
+
+	/* Two int32s compare as they are. */
+	if (vm_value_is_int32(left) && vm_value_is_int32(right)) {
+		left_number = (double)vm_value_as_int32(left);
+		right_number = (double)vm_value_as_int32(right);
+	} else {
+		left_number = vm_value_as_number(left);
+		right_number = vm_value_as_number(right);
+	}
+
+	/* The relation asked for. */
+	switch (opcode) {
+	case VM_OP_LESS:
+		return left_number < right_number;
+	case VM_OP_LESS_EQ:
+		return left_number <= right_number;
+	case VM_OP_GREATER:
+		return left_number > right_number;
+	default:
+		break;
+	}
+
+	/* >=. */
+	return left_number >= right_number;
 }
 
 /* Runs one instruction: the shared ones and those that jump here, the others by their group. */

@@ -23,12 +23,20 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Temporary invocation ownership includes direct arguments and collectible realms. */
+/* How many cells an invocation retains without allocating: the realm, the callee, the receiver and a few arguments. */
+#define FUNCTION_ROOTS_FIXED	8U
+
+/*
+ * Temporary invocation ownership includes direct arguments and collectible
+ * realms.  cells is fixed (the invocation's own array, on its C stack) when
+ * they fit, else a calloc'd array.
+ */
 struct function_roots {
 	struct vm_heap *heap;
 	struct vm_cell **cells;
 	size_t count;
 	int traced;
+	struct vm_cell *fixed[FUNCTION_ROOTS_FIXED];
 };
 
 /* One Proxy invocation snapshots revocable edges and owns fresh trap methods and argument lists. */
@@ -1159,9 +1167,16 @@ function_retain(
 	if ((size_t)count > capacity - total)
 		return ENOMEM;
 	total += count;
-	roots->cells = calloc(total, sizeof(*roots->cells));
-	if (roots->cells == NULL)
-		return ENOMEM;
+
+	/* A few cells fit the invocation's own array; more take an allocation. */
+	if (total <= FUNCTION_ROOTS_FIXED) {
+		memset(roots->fixed, 0, sizeof(roots->fixed));
+		roots->cells = roots->fixed;
+	} else {
+		roots->cells = calloc(total, sizeof(*roots->cells));
+		if (roots->cells == NULL)
+			return ENOMEM;
+	}
 
 	/* Manual realms have their permanent tracer; collectible realms require an invocation edge. */
 	if (realm->managed)
@@ -1224,8 +1239,9 @@ function_release(
 		roots->traced = 0;
 	}
 
-	/* Root storage is no longer referenced by the collector registry. */
-	free(roots->cells);
+	/* Root storage is no longer referenced by the collector registry (the fixed array is the invocation's own). */
+	if (roots->cells != roots->fixed)
+		free(roots->cells);
 	roots->cells = NULL;
 
 	/* Succeeded: invocation ownership no longer keeps any VM cell alive. */
