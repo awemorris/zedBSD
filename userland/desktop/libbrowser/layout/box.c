@@ -3508,7 +3508,7 @@ layout_box_transform_differs(
  * A box with nothing inside was scaled by the layout as its old transform
  * says; one with something inside whose content moves has its content box
  * where the final pass put it (the content moves by what that moves; a
- * scrolled container above moved the box but not that place).  A box out of the flow does
+ * scroll or a pin moved that place with the box).  A box out of the flow does
  * not make the document taller with the new transform, and when the document
  * is as tall as it reaches, it reaches as far with the new transform (one
  * that moves it across, or turns it, leaves the document as tall).
