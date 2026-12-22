@@ -91,7 +91,7 @@
     if (token !== mediaRangesToken) throw new TypeError('Illegal constructor');
     hidden(this, '_r', data);
   }
-  Object.defineProperty(TimeRanges.prototype, 'length', { get: function () { return this._r.length / 2; }, enumerable: true, configurable: true });
+  OBJECT_DEFINE_PROPERTY(TimeRanges.prototype, 'length', { get: function () { return this._r.length / 2; }, enumerable: true, configurable: true });
   function mediaRangeIndex(ranges, args, which) {
     var index;
     if (args.length < 1) throw new TypeError("Failed to execute '" + which + "' on 'TimeRanges': 1 argument required, but only 0 present.");
@@ -110,11 +110,11 @@
     hidden(this, '_code', code);
     hidden(this, '_message', message);
   }
-  Object.defineProperty(MediaError.prototype, 'code', { get: function () { return this._code; }, enumerable: true, configurable: true });
-  Object.defineProperty(MediaError.prototype, 'message', { get: function () { return this._message; }, enumerable: true, configurable: true });
+  OBJECT_DEFINE_PROPERTY(MediaError.prototype, 'code', { get: function () { return this._code; }, enumerable: true, configurable: true });
+  OBJECT_DEFINE_PROPERTY(MediaError.prototype, 'message', { get: function () { return this._message; }, enumerable: true, configurable: true });
   [['MEDIA_ERR_ABORTED', 1], ['MEDIA_ERR_NETWORK', 2], ['MEDIA_ERR_DECODE', 3], ['MEDIA_ERR_SRC_NOT_SUPPORTED', 4]].forEach(function (c) {
-    Object.defineProperty(MediaError, c[0], { value: c[1], enumerable: true });
-    Object.defineProperty(MediaError.prototype, c[0], { value: c[1], enumerable: true });
+    OBJECT_DEFINE_PROPERTY(MediaError, c[0], { value: c[1], enumerable: true });
+    OBJECT_DEFINE_PROPERTY(MediaError.prototype, c[0], { value: c[1], enumerable: true });
   });
   tag(MediaError, 'MediaError');
   def(g, 'MediaError', MediaError);
@@ -138,10 +138,10 @@
     hidden(this, '_total', total);
     hidden(this, '_dropped', dropped);
   }
-  Object.defineProperty(VideoPlaybackQuality.prototype, 'creationTime', { get: function () { return this._time; }, enumerable: true, configurable: true });
-  Object.defineProperty(VideoPlaybackQuality.prototype, 'droppedVideoFrames', { get: function () { return this._dropped; }, enumerable: true, configurable: true });
-  Object.defineProperty(VideoPlaybackQuality.prototype, 'totalVideoFrames', { get: function () { return this._total; }, enumerable: true, configurable: true });
-  Object.defineProperty(VideoPlaybackQuality.prototype, 'corruptedVideoFrames', { get: function () { return 0; }, enumerable: true, configurable: true });
+  OBJECT_DEFINE_PROPERTY(VideoPlaybackQuality.prototype, 'creationTime', { get: function () { return this._time; }, enumerable: true, configurable: true });
+  OBJECT_DEFINE_PROPERTY(VideoPlaybackQuality.prototype, 'droppedVideoFrames', { get: function () { return this._dropped; }, enumerable: true, configurable: true });
+  OBJECT_DEFINE_PROPERTY(VideoPlaybackQuality.prototype, 'totalVideoFrames', { get: function () { return this._total; }, enumerable: true, configurable: true });
+  OBJECT_DEFINE_PROPERTY(VideoPlaybackQuality.prototype, 'corruptedVideoFrames', { get: function () { return 0; }, enumerable: true, configurable: true });
   tag(VideoPlaybackQuality, 'VideoPlaybackQuality');
   def(g, 'VideoPlaybackQuality', VideoPlaybackQuality);
   (function () {
@@ -365,7 +365,7 @@
   (function () {
     var capabilities = new MediaCapabilities(mediaCapabilitiesToken);
     var N = g.Navigator ? g.Navigator.prototype : Object.getPrototypeOf(g.navigator);
-    Object.defineProperty(N, 'mediaCapabilities', { get: Object.getOwnPropertyDescriptor({ get mediaCapabilities() { NAVIGATOR_CHECK(this); return capabilities; } }, 'mediaCapabilities').get, enumerable: true, configurable: true });
+    OBJECT_DEFINE_PROPERTY(N, 'mediaCapabilities', { get: Object.getOwnPropertyDescriptor({ get mediaCapabilities() { NAVIGATOR_CHECK(this); return capabilities; } }, 'mediaCapabilities').get, enumerable: true, configurable: true });
   })();
   function Audio(src = undefined) {
     var audio;

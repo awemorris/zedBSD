@@ -379,9 +379,9 @@ bind_window_create(
 	made->host = *host;
 	made->frame = host->frame;
 
-	/* A frame's document has the sandbox of its iframe and the flags of its parent's document. */
+	/* A frame's document has the sandbox of its iframe (as it was at the insertion that loaded its blank document) and the flags of its parent's document. */
 	if (host->frame != NULL) {
-		made->sandbox = bind_frame_sandbox_flags(host->frame);
+		made->sandbox = bind_frame_sandbox_made(host->frame);
 		parent = host->frame->node.document->view;
 
 		/* A parent that has no window is not known to be unsandboxed: nothing is allowed then. */
@@ -2191,7 +2191,9 @@ bind_console(
 /*
  * The getter of a Window attribute whose value is fixed for the window (the
  * value its function keeps): read on the window or with no receiver, and an
- * illegal invocation on anything else.
+ * illegal invocation on anything else.  Its function is marked
+ * VM_FUNCTION_FIXED_VALUE, so a read on its own window takes the value
+ * without calling it.
  */
 static int
 window_global_get(
@@ -2252,7 +2254,8 @@ window_global_replace(
  * object: an enumerable accessor (configurable unless attributes leaves it
  * out) with a getter named "get NAME" that gives the value and, for a
  * [Replaceable] one, a setter named "set NAME" that replaces it.  Returns 0,
- * ENOMEM or EIO.
+ * or the errno of the step that failed (ENOMEM, EIO, or what keeping a root
+ * or putting the property returns).
  */
 int
 bind_window_global_value(
@@ -2292,6 +2295,7 @@ bind_window_global_value(
 		goto cleanup;
 	getter->data = value;
 	vm_heap_barrier_value(realm->heap, &getter->object.cell, value);
+	getter->object.reserved |= VM_FUNCTION_FIXED_VALUE;
 	roots[1] = &getter->object.cell;
 	error = vm_heap_add_root(realm->heap, &roots[1]);
 	if (error != 0)

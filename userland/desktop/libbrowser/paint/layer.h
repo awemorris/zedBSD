@@ -213,6 +213,13 @@ struct paint_gpu_job {
 	float shape[4];
 	float shape_x[4];
 	float shape_y[4];
+	/* The key its picture was taken by, whether it holds glyphs, and its group's item and the group's last (the frame drawn again takes the picture again). */
+	uint64_t key;
+	int text;
+	size_t group;
+	size_t group_end;
+	/* The edges of the parent's clip in pixels (left, top, right, bottom), cut by the shader; all 0 for none. */
+	float edges[4];
 };
 
 /*

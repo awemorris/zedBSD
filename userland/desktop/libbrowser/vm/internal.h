@@ -749,6 +749,7 @@ void vm_borrower_entry(void);
 int vm_enqueue_job_from(struct vm_realm *realm, vm_value callback, vm_value argument, struct vm_realm *incumbent);
 /* Lends a realm the stack room kept back from scripts, or takes it back (realm.c). */
 void vm_realm_headroom(struct vm_realm *realm, int on);
+int vm_realm_stack_commit(struct vm_realm *realm, uint32_t need);
 
 /* The interpreter's runs of generators (interpreter.c). */
 int vm_interpret_start(struct vm_realm *realm, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, struct vm_generator *generator, vm_value *result, int *suspended);

@@ -36,9 +36,9 @@
       return element;
     }
     HTMLElementCtor.prototype = Native.prototype;
-    Object.defineProperty(Native.prototype, 'constructor', { value: HTMLElementCtor, writable: true, configurable: true, enumerable: false });
+    OBJECT_DEFINE_PROPERTY(Native.prototype, 'constructor', { value: HTMLElementCtor, writable: true, configurable: true, enumerable: false });
     Object.setPrototypeOf(HTMLElementCtor, Object.getPrototypeOf(Native));
-    Object.defineProperty(HTMLElementCtor, 'name', { value: 'HTMLElement', configurable: true });
+    OBJECT_DEFINE_PROPERTY(HTMLElementCtor, 'name', { value: 'HTMLElement', configurable: true });
     def(g, 'HTMLElement', HTMLElementCtor);
     // The element interfaces made from the native HTMLElement inherit from the one just defined (HTMLAnchorElement's parent is HTMLElement).
     Object.getOwnPropertyNames(g).forEach(function (key) {
@@ -243,20 +243,21 @@
       },
       upgrade: function (root) { if (root && root.nodeType) upgradeTree(root); }
     };
-    Object.defineProperty(registry, Symbol.toStringTag, { value: 'CustomElementRegistry', configurable: true });
+    OBJECT_DEFINE_PROPERTY(registry, Symbol.toStringTag, { value: 'CustomElementRegistry', configurable: true });
     windowValue('customElements', registry);
-    document.createElement = function createElement(localName) {
+    // createElement and createElementNS of this document build a defined custom element as they make it.  They stay operations of
+    // Document.prototype, as the platform's are, and not members of the document itself.
+    var createElementOriginal = createElement, createElementNSOriginal = createElementNS;
+    def(g.Document.prototype, 'createElement', function createElement(localName) {
       var element = REFLECT_APPLY(createElementOriginal, this, arguments);
       if (this === document && element && byName.has(element.localName) && element.namespaceURI === NS) upgrade(element, true);
       return element;
-    };
-    var createElementOriginal = createElement;
-    document.createElementNS = function createElementNS(ns, name) {
+    });
+    def(g.Document.prototype, 'createElementNS', function createElementNS(ns, name) {
       var element = REFLECT_APPLY(createElementNSOriginal, this, arguments);
       if (this === document && element && ns === NS && byName.has(element.localName)) upgrade(element, true);
       return element;
-    };
-    var createElementNSOriginal = createElementNS;
+    });
     // importNode of this document builds its custom elements before it returns, in tree order (a template's content stamped into the page).
     var importDescriptor = g.Document && Object.getOwnPropertyDescriptor(g.Document.prototype, 'importNode');
     if (importDescriptor && typeof importDescriptor.value === 'function') {
@@ -266,7 +267,7 @@
         if (this === document && byName.size && imported) upgradeTree(imported);
         return imported;
       } }.importNode;
-      Object.defineProperty(g.Document.prototype, 'importNode', importDescriptor);
+      OBJECT_DEFINE_PROPERTY(g.Document.prototype, 'importNode', importDescriptor);
     }
     // The document's parsed elements are upgraded when the page has been read, and a shadow root attached later is watched.
     var attach = g.Element && g.Element.prototype.attachShadow;

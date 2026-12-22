@@ -30,7 +30,7 @@
       });
       return true;
     }
-    Object.defineProperty(g.Element.prototype, 'popover', {
+    OBJECT_DEFINE_PROPERTY(g.Element.prototype, 'popover', {
       get: function () { return kind(this); },
       set: function (v) { if (v === null) this.removeAttribute('popover'); else this.setAttribute('popover', String(v)); },
       configurable: true, enumerable: true

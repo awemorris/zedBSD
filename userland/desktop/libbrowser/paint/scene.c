@@ -61,6 +61,9 @@ struct paint_scene_picture {
 	struct img_hold *hold;
 };
 
+/* The lineage the next scene made of a list is given (0 is none). */
+static uint64_t scene_next_lineage = 1U;
+
 /* The deepest frames committed apart inside one another a drawing resolves. */
 #define SCENE_FRAME_DEPTH	8
 
@@ -138,6 +141,12 @@ paint_scene_make(
 
 	/* The runs of its items a drawing may pass over (none without memory: every item is walked). */
 	scene_spans(&scene->list);
+
+	/* A lineage of its own when it may be renewed (no frames, no videos), which the scenes renewed from it share, and its live items. */
+	if (scene->renewable)
+		scene->list.lineage = portable_atomic_fetch_add(&scene_next_lineage, 1U, PORTABLE_RELAXED);
+	scene->list.live = scene->live.items;
+	scene->list.live_count = scene->live.count;
 
 	/* Succeeded: the scene points at nothing the page changes. */
 	*out = scene;
@@ -346,6 +355,7 @@ paint_scene_renew(
 	scene->list.pin_count = old->list.pin_count;
 	scene->list.spans = old->list.spans;
 	scene->list.span_count = old->list.span_count;
+	scene->list.lineage = old->list.lineage;
 	scene->framed = old->framed;
 	for (face = 0; face < TEXT_FACES; face++)
 		scene->faces[face] = text_face_bytes(text, face);
@@ -441,6 +451,8 @@ paint_scene_renew(
 		paint_scene_release(scene);
 		return error;
 	}
+	scene->list.live = scene->live.items;
+	scene->list.live_count = scene->live.count;
 
 	/* Succeeded: the scene points at nothing the page changes. */
 	*out = scene;

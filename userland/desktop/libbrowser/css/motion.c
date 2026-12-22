@@ -6,9 +6,10 @@
  */
 
 /*
- * The transitions of transform, translate, scale, opacity and of the lengths
- * (width, height, their minimums and maximums, the margins, the paddings and
- * the offsets of a positioned box)
+ * The transitions of transform, translate, scale, opacity, the flex numbers
+ * (flex-grow, flex-shrink and order) and of the lengths (width, height, their
+ * minimums and maximums, the margins, the paddings, the offsets of a
+ * positioned box and flex-basis)
  * (https://drafts.csswg.org/css-transitions-1/).  The cascade gives a style
  * the value it has now; this table remembers, for the elements that have a
  * transition, the value the cascade gave last time, and when it finds the
@@ -44,9 +45,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The opacity's channel, after the keyframes' channels (transform, translate and scale), and the first channel of a length. */
+/* The opacity's channel and the flex numbers', after the keyframes' channels (transform, translate and scale),
+ * and before the first channel of a length. */
 enum {
 	MOTION_OPACITY = CSS_MOTION_CHANNELS,
+	MOTION_FLEX_GROW,
+	MOTION_FLEX_SHRINK,
+	MOTION_ORDER,
 	MOTION_LENGTH_FIRST
 };
 
@@ -77,7 +82,8 @@ static const struct motion_length motion_lengths[] = {
 	{ "top", "inset", MOTION_SIDE(offset, CSS_TOP), 0 },
 	{ "right", "inset", MOTION_SIDE(offset, CSS_RIGHT), 0 },
 	{ "bottom", "inset", MOTION_SIDE(offset, CSS_BOTTOM), 0 },
-	{ "left", "inset", MOTION_SIDE(offset, CSS_LEFT), 0 }
+	{ "left", "inset", MOTION_SIDE(offset, CSS_LEFT), 0 },
+	{ "flex-basis", "flex", offsetof(struct css_style, flex_basis), 1 }
 };
 /* All the channels of a record: the keyframes' ones and the lengths. */
 #define MOTION_CHANNELS_ALL (MOTION_LENGTH_FIRST + (int)(sizeof(motion_lengths) / sizeof(motion_lengths[0])))
@@ -108,8 +114,8 @@ static const struct motion_length motion_lengths[] = {
 
 /*
  * The value of one of the properties.  A value of a record owns its functions (a copy), one made from a style or mixed borrows
- * them.  Only the part of the property is read: the functions of transform, the translate property's lengths, the scale's or the
- * opacity.
+ * them.  Only the part of the property is read: the functions of transform, the translate property's lengths, the scale's, the
+ * opacity or a flex number (order as a float).
  */
 struct motion_value {
 	const struct css_transform_op *ops;
@@ -121,6 +127,7 @@ struct motion_value {
 	int own;
 	struct css_length length;
 	float opacity;
+	float number;
 };
 
 /*
@@ -231,7 +238,9 @@ struct motion_item {
 };
 
 /* The names of the properties, in the order of the channels. */
-static const char *const motion_names[MOTION_LENGTH_FIRST] = { "transform", "translate", "scale", "opacity" };
+static const char *const motion_names[MOTION_LENGTH_FIRST] = {
+	"transform", "translate", "scale", "opacity", "flex-grow", "flex-shrink", "order"
+};
 
 static const char *
 motion_name(
@@ -363,6 +372,15 @@ motion_get(
 	case MOTION_OPACITY:
 		value->opacity = style->opacity;
 		break;
+	case MOTION_FLEX_GROW:
+		value->number = style->flex_grow;
+		break;
+	case MOTION_FLEX_SHRINK:
+		value->number = style->flex_shrink;
+		break;
+	case MOTION_ORDER:
+		value->number = (float)style->order;
+		break;
 	default:
 		memcpy(&value->length, (const char *)style + motion_lengths[channel - MOTION_LENGTH_FIRST].offset, sizeof(value->length));
 		break;
@@ -414,6 +432,15 @@ motion_put(
 	case MOTION_OPACITY:
 		style->opacity = value->opacity;
 		break;
+	case MOTION_FLEX_GROW:
+		style->flex_grow = value->number;
+		break;
+	case MOTION_FLEX_SHRINK:
+		style->flex_shrink = value->number;
+		break;
+	case MOTION_ORDER:
+		style->order = (int)value->number;
+		break;
 	default:
 		memcpy((char *)style + motion_lengths[channel - MOTION_LENGTH_FIRST].offset, &value->length, sizeof(value->length));
 		break;
@@ -439,6 +466,10 @@ motion_equal(
 		return a->own == b->own && (a->own == 0 || memcmp(a->scale, b->scale, sizeof(a->scale)) == 0);
 	case MOTION_OPACITY:
 		return a->opacity == b->opacity;
+	case MOTION_FLEX_GROW:
+	case MOTION_FLEX_SHRINK:
+	case MOTION_ORDER:
+		return a->number == b->number;
 	default:
 		return a->length.unit == b->length.unit && a->length.value == b->length.value && a->length.offset == b->length.offset;
 	}
@@ -814,6 +845,15 @@ motion_mix(
 		/* A timing function that goes past its ends does not take the opacity out of 0 to 1. */
 		out->opacity = fminf(1.0f, fmaxf(0.0f, motion_lerp(a->opacity, b->opacity, t)));
 		break;
+	case MOTION_FLEX_GROW:
+	case MOTION_FLEX_SHRINK:
+		/* Neither is ever negative, past the ends of a timing function too. */
+		out->number = fmaxf(0.0f, motion_lerp(a->number, b->number, t));
+		break;
+	case MOTION_ORDER:
+		/* An integer: the nearest one, a half going up. */
+		out->number = floorf(motion_lerp(a->number, b->number, t) + 0.5f);
+		break;
 	default:
 		out->length = motion_mix_length(&a->length, &b->length, t);
 		if (motion_lengths[channel - MOTION_LENGTH_FIRST].nonnegative && out->length.unit == CSS_UNIT_PX && out->length.value < 0.0f)
@@ -907,6 +947,8 @@ motion_item_names(
 
 	if (motion_name_matches(text, motion_name(channel)) || motion_name_matches(text, "all"))
 		return 1;
+	if (channel == MOTION_FLEX_GROW || channel == MOTION_FLEX_SHRINK)
+		return motion_name_matches(text, "flex");
 	if (channel < MOTION_LENGTH_FIRST)
 		return 0;
 	shorthand = motion_lengths[channel - MOTION_LENGTH_FIRST].shorthand;
@@ -1341,6 +1383,9 @@ motion_scale(
 		break;
 	case CSS_MOTION_SCALE:
 	case MOTION_OPACITY:
+	case MOTION_FLEX_GROW:
+	case MOTION_FLEX_SHRINK:
+	case MOTION_ORDER:
 		break;
 	default:
 		motion_scale_length(&value->length, ratio, near != NULL ? &near->length : NULL);
@@ -1645,7 +1690,7 @@ css_motions_layout_retry(
 	free(found);
 }
 
-/* The channel of a property's name (transform, translate, scale or one of the lengths); -1 for any other. */
+/* The channel of a property's name (transform, translate, scale, opacity, a flex number or one of the lengths); -1 for any other. */
 int
 css_motion_channel(
 	const char *name)

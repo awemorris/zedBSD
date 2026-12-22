@@ -22,7 +22,7 @@
     return host === 'localhost' || REGEXP_TEST(/\.localhost$/, host) || REGEXP_TEST(/^127\.\d+\.\d+\.\d+$/, host) || host === '[::1]';
   }
   if (!('isSecureContext' in g)) {
-    Object.defineProperty(g, 'isSecureContext', {
+    OBJECT_DEFINE_PROPERTY(g, 'isSecureContext', {
       get: function isSecureContext() { return secureContext(); },
       set: function (v) { OBJECT_DEFINE_PROPERTY(g, 'isSecureContext', { __proto__: null, value: v, writable: true, configurable: true, enumerable: true }); },
       configurable: true, enumerable: true
@@ -100,7 +100,7 @@
     });
     tag(NavigatorUAData, 'NavigatorUAData');
     def(g, 'NavigatorUAData', NavigatorUAData);
-    Object.defineProperty(g.Navigator ? g.Navigator.prototype : Object.getPrototypeOf(g.navigator), 'userAgentData', {
+    OBJECT_DEFINE_PROPERTY(g.Navigator ? g.Navigator.prototype : Object.getPrototypeOf(g.navigator), 'userAgentData', {
       get: Object.getOwnPropertyDescriptor({ get userAgentData() { NAVIGATOR_CHECK(this); return secureContext() ? new NavigatorUAData(token) : undefined; } }, 'userAgentData').get,
       enumerable: true, configurable: true
     });
@@ -423,7 +423,7 @@
   if (!g.focus) { def(g, 'focus', function focus() {}); def(g, 'blur', function blur() {}); }
   // Node.baseURI: the document's base URL, which the host finds (the first HTML <base href> resolved against its URL, or the URL).
   if (g.Node && !('baseURI' in g.Node.prototype)) {
-    Object.defineProperty(g.Node.prototype, 'baseURI', {
+    OBJECT_DEFINE_PROPERTY(g.Node.prototype, 'baseURI', {
       get: function () { return native.documentBase(this); },
       configurable: true, enumerable: true
     });

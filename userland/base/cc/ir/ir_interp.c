@@ -3020,7 +3020,10 @@ exec_terminator(
 		break;
 	}
 
-	/* IR_UNREACHABLE: reaching it is undefined. */
+	/* IR_UNREACHABLE: reaching it is undefined; a trap marker stops by definition. */
+	if ((inst->flags & IR_FLAG_TRAP) != 0)
+		return trap(interp, inst, "trap executed");
+
 	return trap(interp, inst, "unreachable executed");
 }
 

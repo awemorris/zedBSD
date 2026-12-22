@@ -238,7 +238,7 @@
     }
     ['valueMissing', 'typeMismatch', 'patternMismatch', 'tooLong', 'tooShort', 'rangeUnderflow', 'rangeOverflow', 'stepMismatch', 'badInput',
       'customError', 'valid'].forEach(function (k) {
-      Object.defineProperty(ValidityState.prototype, k, {
+      OBJECT_DEFINE_PROPERTY(ValidityState.prototype, k, {
         get: function () {
           var el = WEAK_MAP_GET(OWNER, this);
           if (el === undefined) throw new TypeError('Illegal invocation');
@@ -252,7 +252,7 @@
     CONTROLS.forEach(function (name) {
       var P = g[name] && g[name].prototype;
       if (!P || 'validity' in P) return;
-      Object.defineProperty(P, 'validity', {
+      OBJECT_DEFINE_PROPERTY(P, 'validity', {
         get: function () {
           var s = WEAK_MAP_GET(STATE, control(this, 'validity'));
           if (s === undefined) { s = new ValidityState(TOKEN, this); WEAK_MAP_SET(STATE, this, s); }
@@ -260,8 +260,8 @@
         },
         configurable: true, enumerable: true
       });
-      Object.defineProperty(P, 'willValidate', { get: function () { return candidate(control(this, 'willValidate')); }, configurable: true, enumerable: true });
-      Object.defineProperty(P, 'validationMessage', { get: function () { return message(control(this, 'validationMessage')); }, configurable: true, enumerable: true });
+      OBJECT_DEFINE_PROPERTY(P, 'willValidate', { get: function () { return candidate(control(this, 'willValidate')); }, configurable: true, enumerable: true });
+      OBJECT_DEFINE_PROPERTY(P, 'validationMessage', { get: function () { return message(control(this, 'validationMessage')); }, configurable: true, enumerable: true });
       def(P, 'checkValidity', function checkValidity() { return check(control(this, 'checkValidity'))[0]; });
       def(P, 'reportValidity', function reportValidity() {
         var r = check(control(this, 'reportValidity'));
@@ -298,7 +298,7 @@
     ['HTMLInputElement', 'HTMLTextAreaElement'].forEach(function (name) {
       var P = g[name] && g[name].prototype, d = P && Object.getOwnPropertyDescriptor(P, 'value');
       if (!d || !d.set) return;
-      Object.defineProperty(P, 'value', { get: d.get, set: function (v) { REFLECT_APPLY(d.set, this, [v]); WEAK_MAP_SET(EDITED, this, false); },
+      OBJECT_DEFINE_PROPERTY(P, 'value', { get: d.get, set: function (v) { REFLECT_APPLY(d.set, this, [v]); WEAK_MAP_SET(EDITED, this, false); },
         configurable: true, enumerable: d.enumerable });
     });
     // The reflected constraint attributes.

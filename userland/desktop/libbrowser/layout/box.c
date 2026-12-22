@@ -3493,11 +3493,12 @@ layout_box_transform_differs(
  * stacking context either way), not the root, nor an atomic or replaced
  * piece of a line, whose transform scales, turns or skews when it did if
  * something is inside it (whether the boxes inside it are painted in their
- * own turns depends on that), that is not in a sticky box (whose pin is made
- * of where it and its containing block stand), nor placed by an anchor or in
- * a tree any anchor places a box in.  A box in a fixed one that the viewport
- * holds, or that is one, can take it: that pin moves it by the page's scroll
- * alone.  A scrolled container that holds it holds its scroll within where
+ * own turns depends on that), that is not a sticky box (whose pin is made of
+ * where it and its containing block stand), nor placed by an anchor or in a
+ * tree any anchor places a box in.  A box in a sticky one, or in a fixed one
+ * that the viewport holds, or that is the fixed one, can take it: that pin is
+ * made of the holding box and what is around it, and moves the box by as far
+ * as it moves the holding box.  A scrolled container that holds it holds its scroll within where
  * the boxes inside it reach down before a scale, so the new transform must
  * move the box as far down as the old one did there (one that turns or
  * scales it, or moves it across).
@@ -3507,7 +3508,7 @@ layout_box_transform_differs(
  * A box with nothing inside was scaled by the layout as its old transform
  * says; one with something inside whose content moves has its content box
  * where the final pass put it (the content moves by what that moves; a
- * scrolled container above moved the box but not that place).  A box out of the flow does
+ * scroll or a pin moved that place with the box).  A box out of the flow does
  * not make the document taller with the new transform, and when the document
  * is as tall as it reaches, it reaches as far with the new transform (one
  * that moves it across, or turns it, leaves the document as tall).
@@ -3544,12 +3545,17 @@ box_transform_patchable(
 	if (!layout_bakes_scale(box) && box_linear_part(box->style, &matrix) != box_linear_part(from, &matrix))
 		return 0;
 
-	/* Not placed by an anchor, nor held by a sticky box (a fixed one in the viewport moves by the scroll alone); whether a scrolled container holds it. */
+	/*
+	 * Not placed by an anchor, nor a sticky box itself (a box that holds it, sticky or a fixed one in the viewport, moves it
+	 * by its pin alone); whether a scrolled container holds it.
+	 */
 	if (box->anchored || box->anchor_box != NULL)
+		return 0;
+	if (box->style->position == CSS_POSITION_STICKY)
 		return 0;
 	scrolled = 0;
 	for (up = box; up != NULL; up = up->parent) {
-		if ((up->pin != 0 && !layout_fixed_to_viewport(up)) || up->style->position == CSS_POSITION_STICKY)
+		if (up->pin != 0 && !layout_fixed_to_viewport(up) && (up == box || up->style->position != CSS_POSITION_STICKY))
 			return 0;
 		if (up != box && layout_scroll_offset(up, &scroll_x, &scroll_y))
 			scrolled = 1;
@@ -5751,7 +5757,12 @@ box_static_inline(
 	}
 }
 
-/* Sums the offsets of the relatively positioned inline boxes from a box up to the block whose lines hold it. */
+/*
+ * Sums the offsets of the relatively positioned inline boxes from a box up to
+ * the block whose lines hold it, and the box's own offsets when it is an
+ * inline replaced box in a horizontal line (a piece of its line, which no
+ * block placement moves).
+ */
 void
 layout_inline_offset(
 	const struct layout_box *box,
@@ -5763,11 +5774,13 @@ layout_inline_offset(
 	layout_unit x;
 	layout_unit y;
 	int depth;
+	int own;
 
 	*dx = 0;
 	*dy = 0;
 	for (walk = box, depth = 0; walk != NULL && walk != block && depth < 64; walk = walk->parent, depth++) {
-		if (walk->kind != LAYOUT_INLINE || walk->split_part == 3)
+		own = walk == box && walk->kind == LAYOUT_REPLACED && block != NULL && block->vertical_inline == 0;
+		if ((walk->kind != LAYOUT_INLINE && !own) || walk->split_part == 3)
 			continue;
 		box_relative_within(walk, block, &x, &y);
 		*dx += x;

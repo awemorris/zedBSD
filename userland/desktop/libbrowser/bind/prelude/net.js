@@ -21,7 +21,7 @@
 (function (native, g) {
   'use strict';
   // Object.defineProperty as it is before the page's scripts run (the descriptors have no prototype for the page to add members to).
-  var OBJECT_DEFINE_PROPERTY = Object.defineProperty;
+  var OBJECT_DEFINE_PROPERTY = native.shared.defineProperty;
   // The prelude's def (a member of the web platform; an interface object put on the global object is kept for publishMembers).
   var def = native.shared.def;
   function hidden(o, name, v) { OBJECT_DEFINE_PROPERTY(o, name, { __proto__: null, value: v, writable: true, configurable: true, enumerable: false }); }
@@ -1106,8 +1106,8 @@
     }
   }
   [['EMPTY', 0], ['LOADING', 1], ['DONE', 2]].forEach(function (c) {
-    Object.defineProperty(FileReader, c[0], { value: c[1], enumerable: true });
-    Object.defineProperty(FileReader.prototype, c[0], { value: c[1], enumerable: true });
+    OBJECT_DEFINE_PROPERTY(FileReader, c[0], { value: c[1], enumerable: true });
+    OBJECT_DEFINE_PROPERTY(FileReader.prototype, c[0], { value: c[1], enumerable: true });
   });
   tag(FileReader, 'FileReader');
   ownHandlers(FileReader.prototype, READER_EVENTS);
@@ -1146,12 +1146,13 @@
       hidden(this, '_timer', 0);
       hidden(this, '_mime', '');
       // A response still coming: whether its head was heard, its parts (null once the whole body is), their total length, the
-      // length the response says it has (0 for none), and when the last progress event was fired.
+      // length the response says it has (0 for none), when the last progress event was fired, and how many bytes it told of.
       hidden(this, '_headed', false);
       hidden(this, '_chunks', null);
       hidden(this, '_received', 0);
       hidden(this, '_contentLength', 0);
       hidden(this, '_lastBeat', 0);
+      hidden(this, '_told', 0);
       hidden(this, '_upload', new XMLHttpRequestUpload());
     }
     get readyState() { return this._state; }
@@ -1281,27 +1282,29 @@
       if (this._id) { native.cancel(this._id); this._id = 0; }
       if (this._timer) { CLEAR_TIMEOUT(this._timer); this._timer = 0; }
     }
-    // Takes a response's status, final URL and header lines.
+    // Takes a response's status, final URL and header lines, and the length its body says it has (the total of its progress
+    // events: 0 for none, or for a body whose coding makes the bytes that come differ from it).
     _head(status, finalUrl, lines) {
+      var length, coding;
       this._status = status;
       this._statusText = STATUS_TEXT[status] || '';
       this._responseHeaders = parseHeaderLines(lines);
       this._responseUrl = finalUrl;
       if (/^data:/i.test(this._url) && !this._responseHeaders.has('content-type'))
         this._responseHeaders.set('content-type', dataUrlType(this._url));
+      length = this._responseHeaders.get('content-length');
+      coding = this._responseHeaders.get('content-encoding');
+      this._contentLength = length !== null && coding === null && /^\s*\d+\s*$/.test(length) ? Number(length) : 0;
+      this._told = 0;
     }
     // The head of a response that is still coming (id is the request it is of: a script may have ended it).
     _onHead(id, status, finalUrl, lines) {
-      var length, coding;
       if (this._headed) return;
       this._headed = true;
       this._head(status, finalUrl, lines);
       this._chunks = [];
       this._received = 0;
       this._lastBeat = -Infinity;
-      length = this._responseHeaders.get('content-length');
-      coding = this._responseHeaders.get('content-encoding');
-      this._contentLength = length !== null && coding === null && /^\s*\d+\s*$/.test(length) ? Number(length) : 0;
       setState(this, 2);
     }
     // The next part of the body of a response that is still coming: the first makes the state LOADING, and a progress event
@@ -1325,33 +1328,46 @@
         fire(this, 'readystatechange');
         if (this._id !== id) return;
       }
+      this._told = this._received;
       fire(this, 'progress', this._received, this._contentLength);
     }
     _finish(error, status, finalUrl, lines, buffer) {
-      var kind = error !== 0 ? 'error' : 'load', length;
+      var length;
       this._id = 0;
       if (this._timer) { CLEAR_TIMEOUT(this._timer); this._timer = 0; }
-      if (error === 0) {
-        // A response whose head was heard has its status and headers already.
-        if (!this._headed) {
-          this._head(status, finalUrl, lines);
-          setState(this, 2);
-        }
-        this._body = new Uint8Array(buffer);
-        this._chunks = null; this._textCache = null; this._responseCache = null;
-        length = this._body.length;
-        // The part that came with the end is told of as one that came alone would be; a handler may end the request.
-        if (this._state === 2) setState(this, 3);
-        else if (this._state === 3 && length > this._received) fire(this, 'readystatechange');
-        if (this._state !== 3) return;
-        fire(this, 'progress', length);
-        setState(this, 4);
-      } else {
+      if (error !== 0) {
         this._status = 0; this._clear();
+        // A synchronous request that fails fires nothing: its send throws.
+        if (!this._async) { this._state = 4; return; }
         setState(this, 4);
+        fire(this, 'error', 0, 0);
+        fire(this, 'loadend', 0, 0);
+        return;
       }
-      fire(this, kind, kind === 'load' ? (this._body === null ? 0 : this._body.length) : 0);
-      fire(this, 'loadend');
+      // A response whose head was heard has its status and headers already.  A synchronous request tells of no state
+      // between OPENED and DONE, and of no progress.
+      if (!this._headed) {
+        this._head(status, finalUrl, lines);
+        if (this._async) setState(this, 2);
+      }
+      this._body = new Uint8Array(buffer);
+      this._chunks = null; this._textCache = null; this._responseCache = null;
+      length = this._body.length;
+      if (this._async) {
+        // The bytes no progress event has told of (those that came with the end, or a part that came too soon after the
+        // last event) are told of as a part that came alone would be.  A handler may end the request.
+        if (length !== this._told) {
+          if (this._state === 2) setState(this, 3);
+          else if (this._state === 3) fire(this, 'readystatechange');
+          if (this._state !== 3) return;
+          this._told = length;
+          fire(this, 'progress', length, this._contentLength);
+        }
+        if (this._state !== 2 && this._state !== 3) return;
+      }
+      setState(this, 4);
+      fire(this, 'load', length, this._contentLength);
+      fire(this, 'loadend', length, this._contentLength);
     }
     send(body = undefined) {
       var self = this, b, headers, got, id;
@@ -1363,7 +1379,7 @@
       if (!headers.has('x-requested-with') && false) headers.set('x-requested-with', 'XMLHttpRequest');
       if (/^(data|blob|file):/i.test(this._url)) headers = new Headers();
       this._sent = true;
-      fire(this, 'loadstart');
+      if (this._async) fire(this, 'loadstart', 0, 0);
       if (!this._async) {
         // A web resource is requested with its method, headers and body, and its status and headers are reported.
         if (native.syncSend && isWebURL(this._url, g.location.href)) {
@@ -1411,8 +1427,8 @@
     }
   }
   ['UNSENT', 'OPENED', 'HEADERS_RECEIVED', 'LOADING', 'DONE'].forEach(function (n, i) {
-    Object.defineProperty(XMLHttpRequest, n, { value: i, enumerable: true });
-    Object.defineProperty(XMLHttpRequest.prototype, n, { value: i, enumerable: true });
+    OBJECT_DEFINE_PROPERTY(XMLHttpRequest, n, { value: i, enumerable: true });
+    OBJECT_DEFINE_PROPERTY(XMLHttpRequest.prototype, n, { value: i, enumerable: true });
   });
   tag(XMLHttpRequest, 'XMLHttpRequest');
   ownHandlers(XMLHttpRequest.prototype, ['readystatechange']);

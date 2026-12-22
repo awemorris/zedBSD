@@ -4,7 +4,7 @@
 
   // ---- HTMLIFrameElement.srcdoc (the attribute the frame loader reads)
   if (typeof g.HTMLIFrameElement === 'function' && !('srcdoc' in g.HTMLIFrameElement.prototype)) {
-    Object.defineProperty(g.HTMLIFrameElement.prototype, 'srcdoc', {
+    OBJECT_DEFINE_PROPERTY(g.HTMLIFrameElement.prototype, 'srcdoc', {
       get: function () { var v = this.getAttribute('srcdoc'); return v === null ? '' : v; },
       set: function (v) { this.setAttribute('srcdoc', String(v)); },
       configurable: true, enumerable: true

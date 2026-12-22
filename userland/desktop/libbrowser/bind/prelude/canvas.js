@@ -7,7 +7,7 @@
     var P = g.HTMLCanvasElement.prototype;
     [['width', 300], ['height', 150]].forEach(function (d) {
       var name = d[0], fallback = d[1];
-      Object.defineProperty(P, name, {
+      OBJECT_DEFINE_PROPERTY(P, name, {
         get: function () {
           var v = parseInt(this.getAttribute(name), 10);
           return isFinite(v) && v >= 0 && v <= 2147483647 ? v : fallback;
@@ -37,12 +37,12 @@
       }
     };
     Object.keys(exports).forEach(function (name) {
-      Object.defineProperty(P, name, { value: exports[name], writable: true, configurable: true, enumerable: true });
+      OBJECT_DEFINE_PROPERTY(P, name, { value: exports[name], writable: true, configurable: true, enumerable: true });
     });
   })();
   // ---- Image: crossOrigin reflects the crossorigin attribute (a picture asked for with it may be read back from a canvas when its server allows)
   if (typeof g.HTMLImageElement === 'function' && !('crossOrigin' in g.HTMLImageElement.prototype)) (function () {
-    Object.defineProperty(g.HTMLImageElement.prototype, 'crossOrigin', {
+    OBJECT_DEFINE_PROPERTY(g.HTMLImageElement.prototype, 'crossOrigin', {
       get: function () {
         var value = this.getAttribute('crossorigin');
         if (value === null) return null;
@@ -131,7 +131,7 @@
     ['width', 'height', 'data', 'colorSpace', 'pixelFormat'].forEach(function (name) {
       var d = Object.getOwnPropertyDescriptor(ImageData.prototype, name);
       d.enumerable = true;
-      Object.defineProperty(ImageData.prototype, name, d);
+      OBJECT_DEFINE_PROPERTY(ImageData.prototype, name, d);
     });
     tag(ImageData, 'ImageData');
     if (!g.ImageData) def(g, 'ImageData', ImageData);
@@ -147,7 +147,7 @@
       }
     }
     METRIC_NAMES.forEach(function (name, index) {
-      Object.defineProperty(TextMetrics.prototype, name, {
+      OBJECT_DEFINE_PROPERTY(TextMetrics.prototype, name, {
         get: function () {
           var numbers = metricsState.get(this);
           if (numbers === undefined) illegal();
@@ -222,7 +222,7 @@
       }
     };
     Object.keys(methods).forEach(function (name) {
-      Object.defineProperty(g.CanvasRenderingContext2D.prototype, name, { value: methods[name], writable: true, configurable: true, enumerable: true });
+      OBJECT_DEFINE_PROPERTY(g.CanvasRenderingContext2D.prototype, name, { value: methods[name], writable: true, configurable: true, enumerable: true });
     });
 
     // The transform, the state stack and the path: each method converts its arguments to numbers, ignores a call with one that is not finite, and hands the rest to one native by the numbers of its operations.
@@ -413,7 +413,7 @@
       }
     };
     Object.keys(drawing).forEach(function (name) {
-      Object.defineProperty(g.CanvasRenderingContext2D.prototype, name, { value: drawing[name], writable: true, configurable: true, enumerable: true });
+      OBJECT_DEFINE_PROPERTY(g.CanvasRenderingContext2D.prototype, name, { value: drawing[name], writable: true, configurable: true, enumerable: true });
     });
 
     // The line's style: the width, the shapes of the ends and of the corners, the miter limit and where the dashes start.  A value the attribute cannot take is ignored.
@@ -437,7 +437,7 @@
       var d = Object.getOwnPropertyDescriptor(lineAttributes, name);
       d.enumerable = true;
       d.configurable = true;
-      Object.defineProperty(g.CanvasRenderingContext2D.prototype, name, d);
+      OBJECT_DEFINE_PROPERTY(g.CanvasRenderingContext2D.prototype, name, d);
     });
 
     // Image smoothing: whether pictures drawn scaled are blended (on by default) and the quality asked of it (low, medium or high; low by default).  A value the attribute cannot take is ignored.
@@ -452,18 +452,18 @@
       var d = Object.getOwnPropertyDescriptor(smoothingAttributes, name);
       d.enumerable = true;
       d.configurable = true;
-      Object.defineProperty(g.CanvasRenderingContext2D.prototype, name, d);
+      OBJECT_DEFINE_PROPERTY(g.CanvasRenderingContext2D.prototype, name, d);
     });
 
     // CanvasPattern's setTransform takes a DOMMatrix2DInit (the identity when none is given); a number that is not finite makes a pattern that paints nothing.
     if (typeof g.CanvasPattern === 'function') {
-      Object.defineProperty(g.CanvasPattern.prototype, 'setTransform', {
+      OBJECT_DEFINE_PROPERTY(g.CanvasPattern.prototype, 'setTransform', {
         value: { setTransform: function setTransform() {
           var list = matrixInit(arguments[0], 'CanvasPattern', true);
           if (list !== null) REFLECT_APPLY(native.canvasPatternMatrix, null, [this].concat(list));
         } }.setTransform,
         writable: true, configurable: true, enumerable: true
       });
-      Object.defineProperty(g.CanvasPattern.prototype.setTransform, 'length', { value: 0, configurable: true });
+      OBJECT_DEFINE_PROPERTY(g.CanvasPattern.prototype.setTransform, 'length', { value: 0, configurable: true });
     }
   })();

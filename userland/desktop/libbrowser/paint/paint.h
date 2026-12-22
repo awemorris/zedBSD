@@ -148,6 +148,8 @@ struct paint_item {
 	int texel_height;
 	/* An image that is a mask: its texels' alpha covers the item's color (their colors are unused). */
 	uint8_t tint;
+	/* An image item scaled by the texel nearest each pixel's centre (image-rendering: pixelated or crisp-edges), not mixed from the four around it. */
+	uint8_t nearest;
 	/* An image item showing the picture of a canvas or a video, which the page draws again while the list stands (paint_scene_renew takes its pixels as they are then). */
 	uint8_t live;
 	/* A clockwise vertical item's (1) distance from its baseline x to the middle of its em box, where its upright glyphs stand. */
@@ -235,6 +237,14 @@ struct paint_list {
 	/* The runs its items fall in, in order (in the arena, made with its scene or, for a drawing's resolved list, with the drawing; NULL: none, every item is walked). */
 	const struct paint_span *spans;
 	size_t span_count;
+	/*
+	 * The list a scene was made of, which the scenes renewed from it share (0: none, such as a drawing's resolved
+	 * list): lists of one lineage have the same items but for the pictures of their live ones, which are those of
+	 * live (in order, the scene's, struct paint_scene_live).
+	 */
+	uint64_t lineage;
+	const struct paint_scene_live *live;
+	size_t live_count;
 };
 
 /* One frame's document painted into a list: kept as long as the list is. */

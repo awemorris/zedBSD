@@ -101,6 +101,7 @@ enum computed_property {
 	COMPUTED_WHITE_SPACE,
 	COMPUTED_CURSOR,
 	COMPUTED_POINTER_EVENTS,
+	COMPUTED_IMAGE_RENDERING,
 	COMPUTED_VERTICAL_ALIGN,
 	COMPUTED_LIST_STYLE_TYPE,
 	COMPUTED_LIST_STYLE_POSITION,
@@ -410,7 +411,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "accent-color", "auto" },
 	{ "forced-color-adjust", "auto" },
 	{ "print-color-adjust", "economy" },
-	{ "image-rendering", "auto" },
 	{ "backface-visibility", "visible" },
 	{ "perspective", "none" },
 	{ "transform-style", "flat" },
@@ -575,6 +575,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "overflow-wrap", COMPUTED_OVERFLOW_WRAP },
 	{ "cursor", COMPUTED_CURSOR },
 	{ "pointer-events", COMPUTED_POINTER_EVENTS },
+	{ "image-rendering", COMPUTED_IMAGE_RENDERING },
 	{ "vertical-align", COMPUTED_VERTICAL_ALIGN },
 	{ "list-style-type", COMPUTED_LIST_STYLE_TYPE },
 	{ "list-style-position", COMPUTED_LIST_STYLE_POSITION },
@@ -696,6 +697,9 @@ static const char *const computed_visibilities[] = { "visible", "hidden" };
 
 /* The names of pointer-events, by its computed number (the SVG values compute to auto here). */
 static const char *const computed_pointer_events[] = { "auto", "none" };
+
+/* The names of image-rendering, by its computed number. */
+static const char *const computed_image_renderings[] = { "auto", "pixelated", "crisp-edges", "-webkit-optimize-contrast" };
 
 /* The names of overflow, by enum css_overflow. */
 static const char *const computed_overflows[] = { "visible", "hidden", "clip", "scroll", "auto" };
@@ -3159,8 +3163,8 @@ computed_hash_length(
 }
 
 /*
- * Hashes the style's fields a property of the ones a transition most often names is made of; returns 0 for any other property (its
- * text is hashed then).  The hash is of the specified value, as the text of it would be.
+ * Hashes the style's fields a property of the ones a transition most often names (and the ones of numbers "all" stands for) is made
+ * of; returns 0 for any other property (its text is hashed then).  The hash is of the computed value, as the text of it would be.
  */
 static int
 computed_hash_fields(
@@ -3180,6 +3184,8 @@ computed_hash_fields(
 		value = computed_hash_length(value, &style->margin[property - COMPUTED_MARGIN_TOP]);
 	} else if (property >= COMPUTED_PADDING_TOP && property <= COMPUTED_PADDING_LEFT) {
 		value = computed_hash_length(value, &style->padding[property - COMPUTED_PADDING_TOP]);
+	} else if (property >= COMPUTED_BORDER_TOP_WIDTH && property <= COMPUTED_BORDER_LEFT_WIDTH) {
+		value = computed_hash_bytes(value, &style->border_width[property - COMPUTED_BORDER_TOP_WIDTH], sizeof(style->border_width[0]));
 	} else if (property >= COMPUTED_TOP && property <= COMPUTED_LEFT) {
 		/* A relative box's auto side follows the one across from it. */
 		side = property - COMPUTED_TOP;
@@ -3195,6 +3201,52 @@ computed_hash_fields(
 			break;
 		case COMPUTED_HEIGHT:
 			value = computed_hash_length(value, &style->height);
+			break;
+		case COMPUTED_MIN_WIDTH:
+			value = computed_hash_length(value, &style->min_width);
+			break;
+		case COMPUTED_MIN_HEIGHT:
+			value = computed_hash_length(value, &style->min_height);
+			break;
+		case COMPUTED_MAX_WIDTH:
+			value = computed_hash_length(value, &style->max_width);
+			break;
+		case COMPUTED_MAX_HEIGHT:
+			value = computed_hash_length(value, &style->max_height);
+			break;
+		case COMPUTED_FONT_SIZE:
+			value = computed_hash_bytes(value, &style->font_size, sizeof(style->font_size));
+			break;
+		case COMPUTED_FONT_WEIGHT:
+			value = computed_hash_bytes(value, &style->font_weight, sizeof(style->font_weight));
+			break;
+		case COMPUTED_LINE_HEIGHT:
+			/* A number is kept as the number: a new font size is no change of it. */
+			value = computed_hash_length(value, &style->line_height);
+			break;
+		case COMPUTED_TEXT_INDENT:
+			value = computed_hash_length(value, &style->text_indent);
+			break;
+		case COMPUTED_LETTER_SPACING:
+			value = computed_hash_length(value, &style->letter_spacing);
+			break;
+		case COMPUTED_OUTLINE_WIDTH:
+			value = computed_hash_bytes(value, &style->outline_width, sizeof(style->outline_width));
+			break;
+		case COMPUTED_OUTLINE_OFFSET:
+			value = computed_hash_bytes(value, &style->outline_offset, sizeof(style->outline_offset));
+			break;
+		case COMPUTED_Z_INDEX:
+			/* Auto has no level. */
+			value = computed_hash_bytes(value, &style->z_index_auto, sizeof(style->z_index_auto));
+			if (!style->z_index_auto)
+				value = computed_hash_bytes(value, &style->z_index, sizeof(style->z_index));
+			break;
+		case COMPUTED_ROW_GAP:
+			value = computed_hash_length(value, &style->row_gap);
+			break;
+		case COMPUTED_COLUMN_GAP:
+			value = computed_hash_length(value, &style->column_gap);
 			break;
 		case COMPUTED_OPACITY:
 			value = computed_hash_bytes(value, &style->opacity, sizeof(style->opacity));
@@ -3307,7 +3359,7 @@ bind_computed_smooth(
 	static const short keywords[][2] = {
 		{ COMPUTED_DISPLAY, COMPUTED_CONTENT_VISIBILITY }, { COMPUTED_BORDER_TOP_STYLE, COMPUTED_BORDER_LEFT_STYLE },
 		{ COMPUTED_OUTLINE_STYLE, COMPUTED_OUTLINE_STYLE }, { COMPUTED_FONT_STYLE, COMPUTED_FONT_FAMILY },
-		{ COMPUTED_TEXT_ALIGN, COMPUTED_TEXT_ALIGN }, { COMPUTED_DIRECTION, COMPUTED_POINTER_EVENTS },
+		{ COMPUTED_TEXT_ALIGN, COMPUTED_TEXT_ALIGN }, { COMPUTED_DIRECTION, COMPUTED_IMAGE_RENDERING },
 		{ COMPUTED_LIST_STYLE_TYPE, COMPUTED_TABLE_LAYOUT }, { COMPUTED_COLUMN_FILL, COMPUTED_FLEX_WRAP },
 		{ COMPUTED_JUSTIFY_CONTENT, COMPUTED_ALIGN_CONTENT }, { COMPUTED_TEXT_TRANSFORM, COMPUTED_TEXT_TRANSFORM },
 		{ COMPUTED_TEXT_DECORATION_LINE, COMPUTED_TEXT_DECORATION_SKIP_INK }, { COMPUTED_WRITING_MODE, COMPUTED_TEXT_ORIENTATION },
@@ -3781,6 +3833,9 @@ computed_write_keyword(
 		break;
 	case COMPUTED_POINTER_EVENTS:
 		error = computed_name(computed_pointer_events, 2, style->pointer_events, out);
+		break;
+	case COMPUTED_IMAGE_RENDERING:
+		error = computed_name(computed_image_renderings, 4, style->image_rendering, out);
 		break;
 	case COMPUTED_TEXT_TRANSFORM:
 		/* Serialize the actual cascaded keyword in CSS and camel-case accessors alike. */

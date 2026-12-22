@@ -1179,13 +1179,14 @@
     (function () {
       var loc = g.location, d = Object.getOwnPropertyDescriptor(g, 'location'), proto, dd;
       if (d && d.configurable) {
-        Object.defineProperty(g, 'location', { get: function () { return loc; }, set: navigationEntry('set location', function (v) { setHref(String(v)); }),
+        OBJECT_DEFINE_PROPERTY(g, 'location', { get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get location() { return loc; } }, 'location').get,
+          set: navigationEntry('set location', function (v) { setHref(String(v)); }),
           configurable: false, enumerable: true });
       }
       for (proto = document; proto && !Object.prototype.hasOwnProperty.call(proto, 'location'); proto = Object.getPrototypeOf(proto));
       dd = proto ? Object.getOwnPropertyDescriptor(proto, 'location') : null;
       if (dd && dd.get && dd.configurable) {
-        Object.defineProperty(proto, 'location', { get: dd.get, set: navigationEntry('set location', function (v) {
+        OBJECT_DEFINE_PROPERTY(proto, 'location', { get: dd.get, set: navigationEntry('set location', function (v) {
             var l = REFLECT_APPLY(dd.get, this, []);
             if (l === loc) setHref(String(v));
             else if (l) l.href = v;
@@ -1824,7 +1825,7 @@
         return view;
       }
       native.setWindowWrapper(wrap);
-      if (!('origin' in g)) Object.defineProperty(g, 'origin', { get: function () { return String(native.origin()); }, configurable: true, enumerable: true });
+      if (!('origin' in g)) OBJECT_DEFINE_PROPERTY(g, 'origin', { get: function () { return String(native.origin()); }, configurable: true, enumerable: true });
     })();
     // A link a script clicks (an a or area element, or SVG's a) navigates; a download link only fires its navigate event.
     native.setHyperlinkFollower(function (link, user) {
@@ -1953,7 +1954,7 @@
     // A frame whose document was loaded from a resource says so, so that its element can ask it before another source is set.
     (function () {
       var frame = native.frameElement();
-      if (frame && !initialBlank()) Object.defineProperty(frame, '__zedLoaded', { value: true, writable: true, configurable: true, enumerable: false });
+      if (frame && !initialBlank()) OBJECT_DEFINE_PROPERTY(frame, '__zedLoaded', { value: true, writable: true, configurable: true, enumerable: false });
     })();
     (function () {
       var frame = native.frameElement(), kept, type;

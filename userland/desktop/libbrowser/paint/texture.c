@@ -24,7 +24,8 @@ static void texture_destroy(struct paint_gpu *gpu, struct paint_gpu_textures *te
 static int texture_slot(struct paint_gpu_textures *textures, size_t *index);
 static int texture_oldest(const struct paint_gpu_textures *textures, uint64_t before, size_t *index);
 static uint32_t texture_round(uint32_t value);
-static void texture_fill(struct paint_gpu *gpu, struct paint_gpu_texture *texture, const struct img_bitmap *image, int64_t now);
+static int texture_patchable(const struct paint_gpu_texture *texture, const struct img_bitmap *image);
+static void texture_fill(struct paint_gpu *gpu, struct paint_gpu_texture *texture, const struct img_bitmap *image, const int *part, int64_t now);
 
 /*
  * Makes the pool of textures for a renderer: the descriptor pool the textures'
@@ -176,7 +177,9 @@ texture_wanted(
  * frame being staged: 1 when the image is drawn from the texture at *index, 0
  * when it goes to the atlas.  A texture of the same serial is the same pixels,
  * so it is used as it is, and one of an older serial of the image's lineage
- * holds a picture nobody draws again, which the new one takes the place of.
+ * holds a picture nobody draws again, which the new one takes the place of
+ * (only the texels that may differ from it are copied when the image tells
+ * which they are).
  * Room is made by giving up the least recently used texture that the frame
  * being staged has not drawn (a texture of the same size takes the new image
  * in place).
@@ -197,6 +200,7 @@ texture_take(
 	uint32_t height;
 	int64_t now;
 	int reused;
+	int patch;
 	VkResult error;
 
 	textures = gpu->textures;
@@ -224,6 +228,7 @@ texture_take(
 	 */
 	slot = 0;
 	reused = 0;
+	patch = 0;
 	for (at = 0; image->lineage != 0U && at < textures->table.count; at++) {
 		texture = wb_vector_at(&textures->table, at);
 		if (!texture->live || texture->lineage != image->lineage || texture->used >= gpu->frame)
@@ -231,6 +236,7 @@ texture_take(
 		if (texture->width == width && texture->height == height) {
 			slot = at;
 			reused = 1;
+			patch = texture_patchable(texture, image);
 			break;
 		}
 		texture_destroy(gpu, textures, texture);
@@ -266,9 +272,33 @@ texture_take(
 	}
 	texture = wb_vector_at(&textures->table, slot);
 
-	/* The texture holds this image now, and the frame draws it. */
-	texture_fill(gpu, texture, image, now);
+	/* The texture holds this image now (an older picture of it only where the two may differ), and the frame draws it. */
+	texture_fill(gpu, texture, image, patch ? image->changed : NULL, now);
 	*index = slot;
+	return 1;
+}
+
+/*
+ * Says whether a texture that holds an older picture of an image's lineage
+ * differs from the image only where the image says its pixels changed since
+ * the serial changed_since: the texture's picture is that one or a later one,
+ * and older than the image's (the changes are counted from changed_since on,
+ * so a picture between them differs from the image only there too).
+ */
+static int
+texture_patchable(
+	const struct paint_gpu_texture *texture,
+	const struct img_bitmap *image)
+{
+	/* Nothing known of what changed: every texel may differ. */
+	if (image->changed_since == 0U || image->lineage == 0U || texture->lineage != image->lineage)
+		return 0;
+
+	/* A picture older than the one the changes are counted from, or newer than the image's, may differ anywhere. */
+	if (texture->serial < image->changed_since || texture->serial >= image->serial)
+		return 0;
+
+	/* Succeeded: only the changed rectangle is copied. */
 	return 1;
 }
 
@@ -375,26 +405,47 @@ texture_prefetch(
 
 	/* Succeeded: the texture holds the image, which the next frame to draw it finds. */
 	now = wb_stats_now_us();
-	texture_fill(gpu, texture, image, now);
+	texture_fill(gpu, texture, image, NULL, now);
 	return 1;
 }
 
-/* Copies an image's pixels into a texture of its size and makes it the texture of the image, drawn in the frame being staged. */
+/*
+ * Copies an image's pixels into a texture of its size and makes it the
+ * texture of the image, drawn in the frame being staged: all of them, or
+ * those of the rectangle part (left, top, right, bottom) when the texture
+ * holds a picture that differs from the image only there.
+ */
 static void
 texture_fill(
 	struct paint_gpu *gpu,
 	struct paint_gpu_texture *texture,
 	const struct img_bitmap *image,
+	const int *part,
 	int64_t now)
 {
 	size_t row;
+	int left;
+	int top;
+	int right;
+	int bottom;
+
+	/* The texels copied: every one, or the rectangle on the image (none when it is empty). */
+	left = part != NULL && part[0] > 0 ? part[0] : 0;
+	top = part != NULL && part[1] > 0 ? part[1] : 0;
+	right = part != NULL && part[2] < image->width ? part[2] : image->width;
+	bottom = part != NULL && part[3] < image->height ? part[3] : image->height;
+	if (right <= left || bottom <= top) {
+		right = left;
+		bottom = top;
+	}
 
 	/* The pixels, 0xAARRGGBB, become the texture's B8G8R8A8 texels (their colors premultiplied by their alpha) as they lie in a little-endian memory; the rows' padding is not written (the shader never reads it). */
-	for (row = 0; row < (size_t)image->height; row++)
-		paint_gpu_premultiply_row((uint32_t *)(void *)(texture->map + row * texture->pitch), image->pixels + row * (size_t)image->width, (size_t)image->width);
-	wb_stats_add(WB_STAT_GPU_TEXTURE_UPLOAD_BYTES, (int64_t)image->width * (int64_t)image->height * 4);
-	gpu->textures->frame_bytes += (size_t)texture->width * (size_t)texture->height * 4U;
-	texture->written = 1;
+	for (row = (size_t)top; row < (size_t)bottom; row++)
+		paint_gpu_premultiply_row((uint32_t *)(void *)(texture->map + row * texture->pitch) + left, image->pixels + row * (size_t)image->width + left, (size_t)(right - left));
+	wb_stats_add(WB_STAT_GPU_TEXTURE_UPLOAD_BYTES, (int64_t)(right - left) * (int64_t)(bottom - top) * 4);
+	gpu->textures->frame_bytes += part != NULL ? (size_t)(right - left) * (size_t)(bottom - top) * 4U : (size_t)texture->width * (size_t)texture->height * 4U;
+	if (bottom > top)
+		texture->written = 1;
 	texture->serial = image->serial;
 	texture->lineage = image->lineage;
 	texture->used = gpu->frame;

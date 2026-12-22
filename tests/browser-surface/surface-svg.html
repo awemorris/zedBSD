@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  The elements of the SVG namespace have the interface their local name gives (SVG 2: circle is an
+  SVGCircleElement, an SVGGeometryElement, an SVGGraphicsElement, an SVGElement), whether a script
+  made them or the parser did.  The local names and the interfaces come from surface-tables.js
+  (SURFACE_SVG_TAGS, written from the table of the names and the observed parents), the rest from
+  the rules of the DOM: an element of another namespace, or of another case, is not one of them.
+  An element that nothing has told its interface to yet is made with it, and the name of the
+  interface then gives the same object.  Prints SURFACE PASS name / SURFACE FAIL name why, and
+  SURFACE DONE at the end.
+-->
+<html><body>
+<iframe id="frame" srcdoc="<p>x</p>"></iframe>
+<div id="host"></div>
+<script src="surface-tables.js"></script>
+<script>
+var failed = 0, passed = 0;
+function check(name, ok, why) {
+  if (ok) { passed++; console.log('SURFACE PASS ' + name); }
+  else { failed++; console.log('SURFACE FAIL ' + name + ' ' + (why || '')); }
+}
+var SVG = 'http://www.w3.org/2000/svg';
+var observedParent = {};
+SURFACE_LAZY.forEach(function (entry) { observedParent[entry.name] = entry.parent; });
+// The interfaces the browser makes with the window (not in the table of the names that are made later).
+observedParent.SVGGeometryElement = 'SVGGraphicsElement';
+observedParent.SVGGraphicsElement = 'SVGElement';
+
+// The first element of an interface is made before anything has read the interface's name: it comes first, in the
+// order of the table, and the name is read after all of them.
+var made = {};
+SURFACE_SVG_TAGS.forEach(function (tag) { made[tag[0]] = document.createElementNS(SVG, tag[0]); });
+
+SURFACE_SVG_TAGS.forEach(function (tag) {
+  var local = tag[0], name = tag[1];
+  var element = made[local];
+  var constructor = window[name];
+  var problem = '';
+  if (typeof constructor !== 'function') problem = 'typeof ' + name + ' is ' + typeof constructor;
+  else if (Object.getPrototypeOf(element) !== constructor.prototype) problem = 'the prototype is not ' + name + '.prototype';
+  else if (!(element instanceof constructor)) problem = 'not an instance of ' + name;
+  else if (element.constructor !== constructor) problem = 'constructor is not ' + name;
+  else if (!(element instanceof SVGElement) || !(element instanceof Element) || !(element instanceof Node)) problem = 'not an SVGElement';
+  else if (element instanceof HTMLElement) problem = 'an HTMLElement';
+  else if (element.localName !== local || element.namespaceURI !== SVG) problem = 'localName ' + element.localName;
+  else if (Object.prototype.toString.call(element) !== '[object ' + name + ']') problem = 'the class label is ' + Object.prototype.toString.call(element);
+  if (problem === '') {
+    // Each parent in the observed chain, up to SVGElement.
+    var at = name, chain = [];
+    while (observedParent[at] !== undefined && observedParent[at] !== 'Object') { at = observedParent[at]; chain.push(at); }
+    chain.forEach(function (parent) { if (problem === '' && !(element instanceof window[parent])) problem = 'not an instance of ' + parent; });
+    if (problem === '' && chain[chain.length - 1] !== 'SVGElement') problem = 'the chain ends at ' + chain[chain.length - 1];
+    if (problem === '' && Object.getPrototypeOf(constructor.prototype) !== window[observedParent[name]].prototype)
+      problem = 'the prototype of ' + name + '.prototype is not ' + observedParent[name] + '.prototype';
+  }
+  check('svg-' + local, problem === '', problem);
+});
+
+// The same names, whichever way the elements are made: the parser takes the case of the names the specification lists.
+var host = document.getElementById('host');
+host.innerHTML = '<svg id="p-svg"><defs id="p-defs"><linearGradient id="p-lg"><stop id="p-stop" offset="0"/></linearGradient><clipPath id="p-clip"><circle id="p-circle" r="3"/></clipPath></defs>' +
+  '<g id="p-g"><path id="p-path" d="M0 0"/><foreignObject id="p-fo" width="3" height="3"></foreignObject><feBlend id="p-blend"/></g></svg>';
+var parsed = {
+  svg: ['p-svg', 'SVGSVGElement'], linearGradient: ['p-lg', 'SVGLinearGradientElement'], stop: ['p-stop', 'SVGStopElement'],
+  clipPath: ['p-clip', 'SVGClipPathElement'], circle: ['p-circle', 'SVGCircleElement'], g: ['p-g', 'SVGGElement'],
+  path: ['p-path', 'SVGPathElement'], foreignObject: ['p-fo', 'SVGForeignObjectElement'], defs: ['p-defs', 'SVGDefsElement'],
+  feBlend: ['p-blend', 'SVGFEBlendElement']
+};
+Object.keys(parsed).forEach(function (key) {
+  var found = document.getElementById(parsed[key][0]);
+  var constructor = window[parsed[key][1]];
+  check('parsed-' + key, found !== null && found.namespaceURI === SVG && found.localName === key && Object.getPrototypeOf(found) === constructor.prototype && found instanceof constructor,
+        found === null ? 'no element' : 'the prototype is ' + Object.prototype.toString.call(found) + ' and the name ' + found.localName);
+});
+var blend = document.getElementById('p-blend');
+check('parsed-constant', blend !== undefined && blend.constructor.SVG_FEBLEND_MODE_LUMINOSITY === 16 && SVGFEBlendElement.prototype.SVG_FEBLEND_MODE_COLOR === 15 &&
+      SVGMarkerElement.SVG_MARKER_ORIENT_ANGLE === 2 && SVGComponentTransferFunctionElement.SVG_FECOMPONENTTRANSFER_TYPE_GAMMA === 5,
+      'the constants are not the specification\'s');
+
+// Elements that are not of the table: the interfaces the browser had already stay, other names are SVGElement,
+// another case or another namespace is not an SVG element of the table.
+var already = { text: 'SVGTextElement', tspan: 'SVGTSpanElement', textPath: 'SVGTextPathElement', rect: 'SVGRectElement', a: 'SVGAElement',
+                use: 'SVGUseElement', image: 'SVGImageElement', style: 'SVGStyleElement' };
+Object.keys(already).forEach(function (local) {
+  var element = document.createElementNS(SVG, local);
+  check('already-' + local, Object.getPrototypeOf(element) === window[already[local]].prototype, 'the prototype is ' + Object.prototype.toString.call(element));
+});
+check('already-chain', Object.getPrototypeOf(SVGRectElement.prototype) === SVGGeometryElement.prototype &&
+      Object.getPrototypeOf(SVGGeometryElement.prototype) === SVGGraphicsElement.prototype &&
+      Object.getPrototypeOf(SVGCircleElement.prototype) === SVGGeometryElement.prototype, 'the chains are wrong');
+check('unknown-name', Object.getPrototypeOf(document.createElementNS(SVG, 'nothing')) === SVGElement.prototype, 'not SVGElement');
+check('other-case', Object.getPrototypeOf(document.createElementNS(SVG, 'Circle')) === SVGElement.prototype &&
+      Object.getPrototypeOf(document.createElementNS(SVG, 'CIRCLE')) === SVGElement.prototype, 'a name of another case has an interface');
+check('html-circle', !(document.createElement('circle') instanceof SVGElement) && Object.prototype.toString.call(document.createElement('circle')) === '[object HTMLUnknownElement]',
+      'an HTML circle is ' + Object.prototype.toString.call(document.createElement('circle')));
+check('other-namespace', Object.getPrototypeOf(document.createElementNS('urn:other', 'circle')) === Element.prototype, 'another namespace is not an Element');
+
+// A member of the interface that the browser does not do is not there (nothing answers for it), and what an SVG
+// element has already stays: the event handlers and the style the SVGElement gives, the text methods of text.
+var circle = made.circle;
+check('no-fake-members', !('cx' in circle) && !('getBBox' in circle) && !('viewBox' in made.svg) && !('createSVGNumber' in made.svg) && !('href' in made.mpath),
+      'a member is there that nothing implements');
+check('inherited', 'onclick' in circle && circle.onclick === null && typeof circle.style === 'object' && typeof circle.getAttribute === 'function', 'what SVGElement gives is missing');
+check('text-methods', typeof document.createElementNS(SVG, 'text').getNumberOfChars === 'function', 'the text methods are gone');
+circle.setAttribute('r', '5');
+check('attribute', circle.getAttribute('r') === '5' && circle.attributes.length === 1, 'an attribute of the element');
+
+// Another realm: its own interface objects, and a method of one realm called on a document of the other gives the document's.
+var frame = document.getElementById('frame').contentWindow;
+var framed = frame.document.createElementNS(SVG, 'ellipse');
+check('frame-own', Object.getPrototypeOf(framed) === frame.SVGEllipseElement.prototype && frame.SVGEllipseElement !== SVGEllipseElement &&
+      framed instanceof frame.SVGGeometryElement, 'the frame does not have its own interface');
+var borrowed = frame.Document.prototype.createElementNS.call(document, SVG, 'ellipse');
+check('frame-borrowed', Object.getPrototypeOf(borrowed) === SVGEllipseElement.prototype && !(borrowed instanceof frame.SVGEllipseElement), 'a document of this realm gets the other realm\'s interface');
+
+// A document that a factory made takes the binding's nearest interface: the elements are SVG elements of it.
+var xml = document.implementation.createDocument(SVG, 'svg', null);
+var xmlCircle = xml.createElementNS(SVG, 'circle');
+check('factory-document', xml.documentElement instanceof SVGGraphicsElement && xml.documentElement instanceof SVGElement &&
+      xmlCircle instanceof SVGGeometryElement && xmlCircle instanceof SVGElement && xmlCircle.localName === 'circle', 'the factory document\'s elements');
+
+// The interface made for an element is the one the name gives, even when the page took the name away first.
+var before = Object.getPrototypeOf(document.createElementNS(SVG, 'desc'));
+check('taken-away-before-read', delete window.SVGPolylineElement && window.SVGPolylineElement === undefined, 'delete');
+var polyline = document.createElementNS(SVG, 'polyline');
+var polylineProto = Object.getPrototypeOf(polyline);
+check('taken-away', typeof polylineProto.constructor === 'function' && polylineProto.constructor.name === 'SVGPolylineElement' &&
+      Object.getPrototypeOf(polylineProto) === SVGGeometryElement.prototype && polyline instanceof polylineProto.constructor &&
+      Object.getPrototypeOf(document.createElementNS(SVG, 'polyline')) === polylineProto, 'the interface of a deleted name');
+window.SVGDescElement = 1;
+check('replaced', Object.getPrototypeOf(document.createElementNS(SVG, 'desc')) === before && before.constructor.name === 'SVGDescElement', 'the interface of a replaced name');
+
+// Reading the name gives the object the element's prototype names, for an element made before the name was read.
+var beforeRead = document.createElementNS(SVG, 'feMerge');
+var constructorOf = Object.getPrototypeOf(beforeRead).constructor;
+check('same-object', window.SVGFEMergeElement === constructorOf, 'the name gives another object');
+
+console.log('SURFACE DONE ' + failed + ' failed ' + passed + ' passed');
+</script>
+</body></html>

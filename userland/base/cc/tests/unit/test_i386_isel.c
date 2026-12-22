@@ -49,7 +49,8 @@ static const char *const opcode_names[I386_OP_LIMIT] = {
 	"FUCOMPP", "FNSTSW_AX", "SAHF", "FUCOMIP", "FPOP", "FNSTCW", "FLDCW",
 	"GOT_BASE",
 	"XCHG", "LOCK_XADD", "LOCK_CMPXCHG", "LOCK_CMPXCHG8B", "LOCK_ARITH",
-	"ATOMIC8"
+	"ATOMIC8",
+	"UD2"
 };
 
 /* The names of the physical registers, indexed by the register number of the target. */
@@ -3661,6 +3662,7 @@ static const struct info_row info_rows[] = {
 	{ I386_FPOP, 0, 0, 0, 0, 0, 0, 0, 0 },
 	{ I386_FNSTCW, 0, 0, 0, 0, 0, 0, 0, 0 },
 	{ I386_FLDCW, 0, 0, 0, 0, 0, 0, 0, 0 },
+	{ I386_UD2, 0, 0, 0, 0, 0, 0, 0, 0 },
 	{ I386_GOT_BASE, CG_DEF, 0, 0, I386_EBX, 0, 0, 0, 0 },
 	{ I386_XCHG, CG_USE | CG_DEF, 0, 0, 0, 0, 0, 0, 0 },
 	{ I386_LOCK_XADD, CG_USE | CG_DEF, 0, 0, 0, 0, 0, 0, 0 },

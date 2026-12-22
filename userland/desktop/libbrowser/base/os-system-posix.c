@@ -22,6 +22,7 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 /* The processor's name in navigator.platform, as the compiler targets it. */
@@ -114,6 +115,110 @@ wb_os_aligned_free(
 {
 	/* A block from posix_memalign is released with free. */
 	free(memory);
+}
+
+/*
+ * Tells the system's page size, or 4096 when it does not tell it.
+ */
+static size_t
+os_page_size(void)
+{
+	long page;
+
+	/* The size the system reports. */
+	page = sysconf(_SC_PAGESIZE);
+	if (page <= 0)
+		return 4096U;
+
+	/* Succeeded. */
+	return (size_t)page;
+}
+
+/*
+ * Reserves address space with no access, which carries no commit charge.
+ */
+int
+wb_os_reserve(
+	size_t size,
+	void **memory)
+{
+	size_t page;
+	void *block;
+
+	/* Refuses a call that names no place for the block. */
+	if (memory == NULL)
+		return EINVAL;
+
+	/* Leaves the output in its failure state until the mapping has worked. */
+	*memory = NULL;
+
+	/* Refuses an empty block, and one whose rounding up would wrap. */
+	page = os_page_size();
+	if (size == 0)
+		return EINVAL;
+	if (size > SIZE_MAX - (page - 1U))
+		return ENOMEM;
+
+	/* Maps the pages inaccessible: the system commits them only when they are made accessible. */
+	block = mmap(NULL, (size + page - 1U) & ~(page - 1U), PROT_NONE,
+	    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	if (block == MAP_FAILED)
+		return ENOMEM;
+
+	/* Hands the block to the caller. */
+	*memory = block;
+
+	/* Succeeded: the caller owns the block. */
+	return 0;
+}
+
+/*
+ * Commits bytes of a reserved block by making their pages accessible.
+ */
+int
+wb_os_commit(
+	void *memory,
+	size_t offset,
+	size_t size)
+{
+	uintptr_t start;
+	uintptr_t end;
+	size_t page;
+
+	/* Refuses no block and no bytes. */
+	if (memory == NULL || size == 0)
+		return EINVAL;
+
+	/* The whole pages the bytes touch. */
+	page = os_page_size();
+	start = ((uintptr_t)memory + offset) & ~(uintptr_t)(page - 1U);
+	end = ((uintptr_t)memory + offset + size + page - 1U) & ~(uintptr_t)(page - 1U);
+
+	/* Making them writable is where the system commits them. */
+	if (mprotect((void *)start, (size_t)(end - start), PROT_READ | PROT_WRITE) != 0)
+		return ENOMEM;
+
+	/* Succeeded: the bytes are usable. */
+	return 0;
+}
+
+/*
+ * Releases a reserved block.
+ */
+void
+wb_os_release(
+	void *memory,
+	size_t size)
+{
+	size_t page;
+
+	/* Does nothing for no block. */
+	if (memory == NULL || size == 0)
+		return;
+
+	/* Unmaps the whole pages reserved. */
+	page = os_page_size();
+	(void)munmap(memory, (size + page - 1U) & ~(page - 1U));
 }
 
 /*

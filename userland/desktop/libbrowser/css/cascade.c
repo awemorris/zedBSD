@@ -3826,6 +3826,7 @@ cascade_compute(
 		style->overflow_wrap = parent->overflow_wrap;
 		style->cursor = parent->cursor;
 		style->pointer_events = parent->pointer_events;
+		style->image_rendering = parent->image_rendering;
 		style->visibility = parent->visibility;
 		style->list_style = parent->list_style;
 		style->list_style_inside = parent->list_style_inside;
@@ -12488,6 +12489,7 @@ cascade_apply(
 		    property == CSS_PROP_TEXT_DECORATION_SKIP_INK ||
 		    property == CSS_PROP_CURSOR ||
 		    property == CSS_PROP_POINTER_EVENTS ||
+		    property == CSS_PROP_IMAGE_RENDERING ||
 		    property == CSS_PROP_VISIBILITY ||
 		    property == CSS_PROP_DIRECTION ||
 		    property == CSS_PROP_WRITING_MODE ||
@@ -13031,6 +13033,9 @@ cascade_apply(
 		break;
 	case CSS_PROP_POINTER_EVENTS:
 		style->pointer_events = value->keyword;
+		break;
+	case CSS_PROP_IMAGE_RENDERING:
+		style->image_rendering = value->keyword;
 		break;
 	case CSS_PROP_TEXT_TRANSFORM:
 		/* Retain the specified keyword without changing the underlying DOM text. */
@@ -13940,6 +13945,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_POINTER_EVENTS:
 		style->pointer_events = parent->pointer_events;
+		break;
+	case CSS_PROP_IMAGE_RENDERING:
+		style->image_rendering = parent->image_rendering;
 		break;
 	case CSS_PROP_TEXT_TRANSFORM:
 		/* Explicit inheritance and initial/unset use the same native computed field. */
@@ -15008,7 +15016,7 @@ cascade_animation_paints(
 	return turns;
 }
 
-/* The length properties the motions' table has a transition channel for, by the names it knows them. */
+/* The length properties and the flex numbers the motions' table has a transition channel for, by the names it knows them. */
 static const struct {
 	int property;
 	const char *name;
@@ -15030,13 +15038,18 @@ static const struct {
 	{ CSS_PROP_TOP, "top" },
 	{ CSS_PROP_RIGHT, "right" },
 	{ CSS_PROP_BOTTOM, "bottom" },
-	{ CSS_PROP_LEFT, "left" }
+	{ CSS_PROP_LEFT, "left" },
+	{ CSS_PROP_FLEX_BASIS, "flex-basis" },
+	{ CSS_PROP_FLEX_GROW, "flex-grow" },
+	{ CSS_PROP_FLEX_SHRINK, "flex-shrink" },
+	{ CSS_PROP_ORDER, "order" }
 };
 
 /*
  * The bits of css_motions_animation_apply's masks for the channels an @keyframes rule gives (a logical property by its physical side)
- * that the clock does not mark: the lengths, which the cascade mixes after the clock, and the opacity, transform, translate and scale an
- * !important declaration holds, which the animation leaves.  A transition neither follows them nor starts on them while it has an effect.
+ * that the clock does not mark: the lengths and the flex numbers, which the cascade mixes after the clock, and the opacity, transform,
+ * translate and scale an !important declaration holds, which the animation leaves.  A transition neither follows them nor starts on
+ * them while it has an effect.
  */
 static int
 cascade_animation_given_mask(

@@ -580,6 +580,12 @@ struct dom_element {
 	/* The target name of the iframe's browsing context (its window.name), and whether it has been taken from the name attribute yet. */
 	struct vm_string *frame_name;
 	int frame_named;
+	/*
+	 * What the browsing context of an inserted blank iframe, made later (by a script's first look at it, or a press in
+	 * it), takes from the time of its insertion, as one made then would (the embedder's struct bind_frame_blank,
+	 * allocated; NULL: nothing kept).  It is for the blank document that insertion loaded only.
+	 */
+	void *frame_blank;
 	/* How far a scroll container's content is scrolled, in CSS pixels (the document's is the page's). */
 	double scroll_x;
 	double scroll_y;

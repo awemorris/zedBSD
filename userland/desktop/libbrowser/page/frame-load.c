@@ -889,7 +889,12 @@ frame_source_blank(
 	return 0;
 }
 
-/* Gives a just inserted blank iframe its initial document at once and fires its load event, as the insertion steps of an iframe do. */
+/*
+ * Gives a just inserted blank iframe its initial document at once and fires its load event, as the insertion steps of an
+ * iframe do.  Its browsing context (a realm and a window, and the prelude run in it) is made by a script's first look at
+ * it, or by a press in it, not here: an iframe nothing looks into costs no context.  What the context takes from the
+ * time of the insertion (the sandbox attribute's flags, the parent's base URL and policies) is kept for it now.
+ */
 static int
 frame_iframe_inserted(
 	struct page *page,
@@ -923,13 +928,22 @@ frame_iframe_inserted(
 	if (error != 0 || !blank)
 		return error;
 
-	/* The attempt's generation is taken before the context is made, which records it as the loaded one. */
+	/* The attempt's generation is taken before any context is made, which records it as the loaded one. */
 	element->child_epoch++;
-	error = bind_frame_initial(owner, element, &child);
-	if (error != 0)
-		return error;
-	if (child == NULL || child->document->resource_url != NULL)
-		return 0;
+	child = NULL;
+	if (bind_frame_blank_later(owner, element)) {
+		/* The browsing context made later takes its name, its sandbox, its base URL and its policies as they are now. */
+		bind_frame_name_start(element);
+		error = bind_frame_blank_keep(owner, element);
+		if (error != 0)
+			return error;
+	} else {
+		error = bind_frame_initial(owner, element, &child);
+		if (error != 0)
+			return error;
+		if (child == NULL || child->document->resource_url != NULL)
+			return 0;
+	}
 
 	/* The scan then sees this source as loaded, as after a load of the blank document. */
 	element->child_loaded_epoch = element->child_epoch;
@@ -937,10 +951,12 @@ frame_iframe_inserted(
 	element->child_source = source;
 	dom_node_barrier(&element->node, source);
 	element->child_load_seen = 1;
-	bind_window_set_load_ended(child);
+	if (child != NULL) {
+		bind_window_set_load_ended(child);
 
-	/* Its page is showing from then on, with no pageshow, as a blank document completed in place. */
-	child->showing = 1;
+		/* Its page is showing from then on, with no pageshow, as a blank document completed in place. */
+		child->showing = 1;
+	}
 
 	/* Only the element hears the event: the blank document was complete from its start. */
 	return bind_fire_event(owner, &element->node, "load", 0, &canceled);
@@ -4310,19 +4326,34 @@ page_frames_generation_count(
 /* How many times a hit test paints an iframe again whose kept frame may not be read (a script may run meanwhile). */
 #define FRAME_HIT_REPAINTS 4
 
+/* How a hit test goes into the documents of iframes, and what it found on the way. */
+struct frame_hit {
+	/* A point on an img with an image map is the area of the map it is in, as an event's target is. */
+	int image_maps;
+	/* A press: the browsing context of a blank iframe the point is in, not made yet, is made (as a script's first look at it would). */
+	int make;
+	/* The point is in the document of a blank iframe whose browsing context is not made (the node found is the iframe). */
+	int blank;
+	/* Why making such a context failed (0: it did not). */
+	int error;
+};
+
 /*
  * Paints again the document of an iframe whose kept frame may not be read (frame_cache_tree), in a box of a layout,
  * for a hit test outside a painting, a lend and a held painting, once while the page's painting stays the same (a
- * hit test then finds the iframe itself): 1 when the frame may be read now.
+ * hit test then finds the iframe itself): 1 when the frame may be read now.  For a press (hit->make) a blank iframe
+ * whose browsing context is not made yet gets it first; hit->error says why that failed.
  */
 static int
 frame_hit_repaint(
 	struct page *page,
-	const struct dom_element *element,
-	const struct layout_box *box)
+	struct dom_element *element,
+	const struct layout_box *box,
+	struct frame_hit *hit)
 {
 	struct frame_cache_entry *entry;
 	struct bind_window *window;
+	struct bind_window *owner;
 	struct paint_frame *frame;
 	layout_unit width;
 	layout_unit height;
@@ -4334,14 +4365,26 @@ frame_hit_repaint(
 		return 0;
 	if (page->painting != 0 || page->lending != 0 || page->frame_cache_busy != 0 || vm_thread_is_borrower())
 		return 0;
-	window = bind_frame_child(&element->node);
-	if (window == NULL || window->detached || window->document == NULL || window->document->heap != page->heap ||
-	    window->frame_hold)
-		return 0;
+
+	/* What is read of the box, before a context made now (whose prelude runs) can change the layout. */
 	width = box->width;
 	height = box->height;
 	zoom = box->style->zoom_eff;
 	if (width <= 0 || height <= 0)
+		return 0;
+
+	/* A press in a blank document whose context is not made yet makes it, as when a script first looks at it. */
+	window = bind_frame_child(&element->node);
+	owner = element->node.document->view;
+	if (window == NULL && hit->make && bind_frame_blank_waits(element) && owner != NULL && !owner->detached) {
+		status = bind_frame_initial(owner, element, &window);
+		if (status != 0) {
+			hit->error = status;
+			return 0;
+		}
+	}
+	if (window == NULL || window->detached || window->document == NULL || window->document->heap != page->heap ||
+	    window->frame_hold)
 		return 0;
 	status = frame_make(page, element, width, height, zoom, &frame);
 	entry = frame_cache_find(page, element);
@@ -4360,8 +4403,9 @@ frame_hit_repaint(
  * it is in: the node (text too), how far the point's document is from the page's top left (a frame's content box)
  * and the layout the node is in (the page's, or its frame's).  NULL when the page has no box there; in an iframe where
  * its document has none, that document's root element; an iframe whose kept frame may not be read (frame_cache_tree)
- * is itself the node, as one not painted yet.  With image_maps a point on an img with an image map is the
- * area of the map it is in, as an event's target is.
+ * is itself the node, as one not painted yet.  So is a blank iframe whose browsing context is not made yet, unless
+ * the hit is a press (hit->make), which makes it; hit->blank says the point is in its document then.  NULL with
+ * hit->error set when making a context failed.
  */
 static struct dom_node *
 frame_hit_node(
@@ -4371,12 +4415,12 @@ frame_hit_node(
 	int *offset_x,
 	int *offset_y,
 	const struct layout_tree **found,
-	int image_maps)
+	struct frame_hit *hit)
 {
 	const struct layout_tree *tree;
 	const struct layout_tree *frame_tree;
 	const struct layout_box *box;
-	const struct dom_element *element;
+	struct dom_element *element;
 	struct dom_document *shown;
 	struct dom_node *node;
 	struct dom_node *inner;
@@ -4394,6 +4438,8 @@ frame_hit_node(
 	*offset_x = 0;
 	*offset_y = 0;
 	*found = NULL;
+	hit->blank = 0;
+	hit->error = 0;
 	if (!page->laid_out)
 		return NULL;
 	tree = &page->layout;
@@ -4404,14 +4450,26 @@ frame_hit_node(
 	top = 0;
 	repaints = 0;
 	for (depth = 0; node != NULL && depth < PAGE_FRAME_DEPTH; depth++) {
-		element = (const struct dom_element *)node;
-		if (node->type != DOM_ELEMENT || element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IFRAME)
+		if (node->type != DOM_ELEMENT)
+			break;
+		element = (struct dom_element *)node;
+		if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IFRAME)
 			break;
 		frame_tree = frame_cache_tree(frame_cache_find(page, element), element);
 		box = layout_box_of(tree, node);
 
+		/* A blank document whose context is not made yet has nothing that listens: only a press goes into it (and makes it). */
+		if (frame_tree == NULL && box != NULL && !hit->make && bind_frame_child(node) == NULL && bind_frame_blank_waits(element)) {
+			if (page_box_content_origin(tree, box, node, &origin_x, &origin_y)) {
+				frame_x = px - origin_x;
+				frame_y = py - origin_y;
+				hit->blank = frame_x >= 0 && frame_y >= 0 && frame_x < box->width && frame_y < box->height;
+			}
+			break;
+		}
+
 		/* A kept frame that may not be read is painted again, and the walk starts over (the paint may run a script). */
-		if (frame_tree == NULL && box != NULL && repaints < FRAME_HIT_REPAINTS && frame_hit_repaint(page, element, box)) {
+		if (frame_tree == NULL && box != NULL && repaints < FRAME_HIT_REPAINTS && frame_hit_repaint(page, element, box, hit)) {
 			repaints++;
 			if (!page->laid_out)
 				return NULL;
@@ -4424,6 +4482,8 @@ frame_hit_node(
 			depth = -1;
 			continue;
 		}
+		if (hit->error != 0)
+			return NULL;
 		if (frame_tree == NULL || box == NULL)
 			break;
 		if (!page_box_content_origin(tree, box, node, &origin_x, &origin_y))
@@ -4460,7 +4520,7 @@ frame_hit_node(
 
 	/* Inside an inline svg, the SVG element drawn at the point. */
 	node = page_hit_svg(tree, node, px, py);
-	if (image_maps)
+	if (hit->image_maps)
 		node = page_hit_image_map(tree, node, px, py);
 	*offset_x = (int)layout_to_px(left);
 	*offset_y = (int)layout_to_px(top);
@@ -4468,7 +4528,11 @@ frame_hit_node(
 	return node;
 }
 
-/* Finds the node under a point of the page, as frame_hit_node does without the areas of image maps. */
+/*
+ * Finds the node under a point of the page, as frame_hit_node does without the areas of image maps.  *blank (when
+ * not NULL) says the point is in the document of a blank iframe whose browsing context is not made yet: the node is
+ * the iframe, and that document has nothing in it.
+ */
 struct dom_node *
 page_hit_node_in(
 	struct page *page,
@@ -4476,23 +4540,45 @@ page_hit_node_in(
 	int y,
 	int *offset_x,
 	int *offset_y,
-	const struct layout_tree **found)
+	const struct layout_tree **found,
+	int *blank)
 {
-	return frame_hit_node(page, x, y, offset_x, offset_y, found, 0);
+	struct frame_hit hit;
+	struct dom_node *node;
+
+	memset(&hit, 0, sizeof(hit));
+	node = frame_hit_node(page, x, y, offset_x, offset_y, found, &hit);
+	if (blank != NULL)
+		*blank = hit.blank;
+	return node;
 }
 
-/* Finds the node an event at a point of the page (document coordinates in pixels) targets: the area of an image map where the point is in one. */
-struct dom_node *
+/*
+ * Finds the node an event at a point of the page (document coordinates in pixels) targets: the area of an image map
+ * where the point is in one.  A press (make) makes the browsing context of a blank iframe the point is in, if it is
+ * not made yet; otherwise *blank says the point is in the document of such an iframe (*node is the iframe).
+ * Returns 0, or why making the context failed (ENOMEM).
+ */
+int
 page_hit_target(
 	struct page *page,
 	int x,
-	int y)
+	int y,
+	int make,
+	struct dom_node **node,
+	int *blank)
 {
+	struct frame_hit hit;
 	const struct layout_tree *found;
 	int offset_x;
 	int offset_y;
 
-	return frame_hit_node(page, x, y, &offset_x, &offset_y, &found, 1);
+	memset(&hit, 0, sizeof(hit));
+	hit.image_maps = 1;
+	hit.make = make;
+	*node = frame_hit_node(page, x, y, &offset_x, &offset_y, &found, &hit);
+	*blank = hit.blank;
+	return hit.error;
 }
 
 /*
@@ -4852,7 +4938,7 @@ page_hit_node(
 {
 	const struct layout_tree *tree;
 
-	return page_hit_node_in(page, x, y, offset_x, offset_y, &tree);
+	return page_hit_node_in(page, x, y, offset_x, offset_y, &tree, NULL);
 }
 
 /* The view transition of a frame's document, as the page's is (page_view_transition): steps 1 (capture the old state), 2 (the new state, shown), 0 (end). */

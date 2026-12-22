@@ -238,6 +238,23 @@ check('webkit-frame-cancel', webkitCancelAnimationFrame(cancelled) === undefined
 // attribute leaves an own data property.
 var other = document.getElementById('frame').contentWindow;
 check('frame-status-own', other.status === '' && other.styleMedia !== window.styleMedia && other.clientInformation === other.navigator, '');
+
+// A getter or setter called on another window's object works on that window's state, not the caller's.
+getOwn(window, 'status').set.call(other, 'frame status');
+check('receiver-status', getOwn(window, 'status').get.call(other) === 'frame status' && other.status === 'frame status' &&
+  window.status !== 'frame status', other.status + ' ' + window.status);
+check('receiver-style-media', getOwn(window, 'styleMedia').get.call(other) === other.styleMedia &&
+  getOwn(window, 'styleMedia').get.call(other) !== window.styleMedia, '');
+
+// The listener of another window's realm sees the event as that window's window.event; the window that
+// dispatches it sees none.
+var crossTarget = document.createElement('div');
+document.body.appendChild(crossTarget);
+crossTarget.addEventListener('crossping', other.eval('(function (event) { window.crossSaw = window.event === event; window.crossParentSaw = window.parent.event; })'));
+crossTarget.dispatchEvent(new Event('crossping'));
+check('event-cross-realm', other.crossSaw === true && other.crossParentSaw === undefined && window.event === undefined,
+  String(other.crossSaw) + ' ' + String(other.crossParentSaw));
+
 other.event = 5;
 d = getOwn(other, 'event');
 check('replace-event', !!d && d.value === 5 && d.writable === true && d.enumerable === true && d.configurable === true, JSON.stringify(d));
@@ -257,6 +274,17 @@ check('unforgeable', bad.length === 0, bad.join(','));
 check('unforgeable-delete', (function () { return delete window.top; })() === false && window.top === window, '');
 e = thrown(function () { Object.defineProperty(window, 'location', { value: 1 }); });
 check('unforgeable-define', e instanceof TypeError, String(e));
+
+// An exception that the browser's own code reports for the page (a custom element's constructor threw while
+// createElement made it) is reported at the page's script that caused it, so its error event names the
+// exception and a position instead of "Script error.".
+var boom = new Error('boom');
+var before = reported.length;
+customElements.define('x-reports', class extends HTMLElement { constructor() { super(); throw boom; } });
+document.createElement('x-reports');
+var latest = reported[reported.length - 1];
+check('report-error-from-prelude', reported.length === before + 1 && latest.error === boom && latest.message !== 'Script error.' && latest.lineno > 0,
+  before + ' ' + reported.length + ' ' + (latest && latest.error === boom) + ' ' + (latest && latest.message) + ' ' + (latest && latest.lineno));
 
 // The animation frames run, and the cancelled one does not; then the page is done.
 setTimeout(function () {

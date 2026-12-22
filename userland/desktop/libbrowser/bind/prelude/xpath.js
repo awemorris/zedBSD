@@ -623,8 +623,8 @@
     tag(XPathResult, 'XPathResult');
     TYPE_NAMES.forEach(function (name, index) {
       var d = { value: index, writable: false, configurable: false, enumerable: true };
-      Object.defineProperty(XPathResult, name, d);
-      Object.defineProperty(XPathResult.prototype, name, d);
+      OBJECT_DEFINE_PROPERTY(XPathResult, name, d);
+      OBJECT_DEFINE_PROPERTY(XPathResult.prototype, name, d);
     });
     function makeResult(value, type, contextNode) {
       var isSet = Array.isArray(value);

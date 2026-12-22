@@ -1651,6 +1651,10 @@ rv_emit_inst(
 		rv_emit_fence(inst, out);
 		return;
 
+	case RV_TRAP:
+		zc_buf_puts(out, "\tebreak\n");
+		return;
+
 	case RV_CAS:
 		rv_emit_compare_swap(func, module, inst, out, label_count);
 		return;

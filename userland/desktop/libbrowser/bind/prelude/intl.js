@@ -1466,7 +1466,7 @@
         }
         throw new RangeError('Invalid key : ' + key);
       });
-      Object.defineProperty(Intl_, Symbol.toStringTag, { value: 'Intl', configurable: true });
+      OBJECT_DEFINE_PROPERTY(Intl_, Symbol.toStringTag, { value: 'Intl', configurable: true });
       hidden(g, 'Intl', Intl_);
     })();
   }

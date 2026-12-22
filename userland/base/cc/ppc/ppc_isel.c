@@ -575,6 +575,7 @@ ppc_operand_info(
 	case PPC_SYNC:
 	case PPC_LWSYNC:
 	case PPC_ISYNC:
+	case PPC_TRAP:
 		/* No register is named. */
 		break;
 
@@ -751,7 +752,10 @@ ppc_isel_branch(
 		break;
 
 	case IR_UNREACHABLE:
-		/* An unreachable block ends in a jump to itself, since a block needs a terminator. */
+		/* An unreachable block ends in a jump to itself, since a block needs a terminator, after the trap when there is one. */
+		if ((inst->flags & IR_FLAG_TRAP) != 0)
+			ppc_append(isel, PPC_TRAP, 0);
+
 		ppc_emit1(isel, PPC_B, cg_opd_block(isel->current));
 		break;
 

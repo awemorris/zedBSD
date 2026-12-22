@@ -171,6 +171,7 @@ enum ir_cond {
 
 #define IR_FLAG_VOLATILE	1U
 #define IR_FLAG_SIGNAL_FENCE	2U
+#define IR_FLAG_TRAP		4U	/* IR_UNREACHABLE: the end of the block is a trapping instruction */
 
 /*
  * The flags of an inline assembly statement (struct ir_asm).
@@ -1130,6 +1131,7 @@ void ir_emit_ret(struct ir_builder *builder, struct ir_operand value);
  * Ends the current block with unreachable.
  */
 void ir_emit_unreachable(struct ir_builder *builder);
+void ir_emit_trap(struct ir_builder *builder);
 
 /*
  * Checking and text

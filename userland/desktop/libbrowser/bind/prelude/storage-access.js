@@ -30,7 +30,6 @@
     }
     var topOf = getter(g, 'top'), localOf = getter(g, 'localStorage'), sessionOf = getter(g, 'sessionStorage');
     var urlOf = getter(g.Document.prototype, 'URL'), byTag = UNCURRY(g.Document.prototype.getElementsByTagName);
-    var frameWindow = [getter(g.HTMLIFrameElement && g.HTMLIFrameElement.prototype, 'contentWindow'), getter(g.HTMLFrameElement && g.HTMLFrameElement.prototype, 'contentWindow')];
     // The storage event of a change another window of this origin made: that window queued it as a task of this one.
     var SAFE_STORAGE_EVENT = EVENT_INTERFACES.StorageEvent;
     if (localOf && sessionOf) native.setStorageHook(function (local, k, o, n, url) {
@@ -41,13 +40,14 @@
     function tell(area, k, o, n) {
       var local, url;
       function each(w) {
-        var d, i, j, list, c;
+        var d, i, list, c;
         try {
           if (w !== g) native.storagePost(w, local, k, o, n, url);
           d = w.document;
           list = WEAK_MAP_GET(frames, d);
-          if (!list) { list = [byTag(d, 'iframe'), byTag(d, 'frame')]; WEAK_MAP_SET(frames, d, list); }
-          for (j = 0; j < 2; j++) if (frameWindow[j]) for (i = 0; i < list[j].length; i++) { c = frameWindow[j](list[j][i]); if (c) each(c); }
+          if (!list) { list = byTag(d, 'iframe'); WEAK_MAP_SET(frames, d, list); }
+          // Only the windows the frames have now: a blank frame no script has looked at yet has none, and is not given one.
+          for (i = 0; i < list.length; i++) { c = native.frameWindowMade(list[i]); if (c) each(c); }
         } catch (e) { return; }
       }
       try {

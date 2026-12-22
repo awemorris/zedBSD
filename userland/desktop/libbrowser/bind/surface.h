@@ -208,4 +208,13 @@ struct surface_order {
 	int32_t number;   /* a surface number, or -1 */
 };
 
+/*
+ * The interface of the objects of an SVG element: a row of surface_svg_tags[]
+ * (by the element's local name; the number is a surface number).
+ */
+struct surface_svg_tag {
+	const char *name; /* the element's local name */
+	uint32_t number;  /* the surface number of the interface of its objects */
+};
+
 #endif

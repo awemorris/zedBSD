@@ -214,6 +214,8 @@ scroll_inside(
 /*
  * Moves the boxes below a box (and the box too, when self is set): the ones in the flow, and the ones out of the flow
  * whose containing block is inside root.  An inline box has no place of its own, and a fixed box in the viewport stays.
+ * Where a box's content box starts after the final pass moves too, as the content does: what moves the content of a
+ * box later (a new transform of the box, reuse.c) moves it from there.
  */
 static void
 scroll_shift(
@@ -238,6 +240,8 @@ scroll_shift(
 		box->cb_right += dx;
 		box->cb_top += dy;
 		box->cb_bottom += dy;
+		box->abs_x += dx;
+		box->abs_y += dy;
 	}
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->out_of_flow) {

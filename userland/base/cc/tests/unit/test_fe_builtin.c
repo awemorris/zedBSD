@@ -1633,6 +1633,173 @@ test_builtin_object_file(void)
 	rmdir(directory);
 }
 
+/*
+ * Checks __builtin_trap: the IR text names the marker and reads back, the interpreter stops at it, a program that does not reach it runs on, and the
+ * assembly of every target holds the target's trapping instruction (ud2 on x86 and i386, brk #1 on arm64, ebreak on riscv64, trap on ppc, illegal on m68k).
+ *
+ * Values referenced: [SDM2] Vol.2 UD (0F 0B); [A64ISA] BRK; [RVUP] EBREAK; [PPCISA] tw (trap is tw 31,0,0); [M68KPRM] ILLEGAL (4AFC).
+ */
+static void
+test_builtin_trap(void)
+{
+	static const struct {
+		const char *target;
+		const char *text;
+	} targets[] = {
+		{ "x86_64", "\tud2\n" },
+		{ "arm64", "\tbrk\t#1\n" },
+		{ "riscv64", "\tebreak\n" },
+		{ "i386", "\tud2\n" },
+		{ "ppc32", "\ttrap\n" },
+		{ "ppc64", "\ttrap\n" },
+		{ "m68k", "\tillegal\n" }
+	};
+	static const char source[] =
+		"void f(void) { __builtin_trap(); }\n"
+		"int g(int x) { if (x) __builtin_trap(); return 1; }\n"
+		"int h(void) { return 2; }\n";
+	struct fe_test_unit unit;
+	struct ir_module again;
+	struct ir_interp_options options;
+	struct ir_interp_result result;
+	struct zc_buf first;
+	struct zc_buf second;
+	char directory[1024];
+	char path[1024];
+	char command[3072];
+	char output[16384];
+	const char *host_bin;
+	const char *temporary;
+	const char *start;
+	const char *end;
+	const char *found;
+	FILE *file;
+	size_t length;
+	size_t written;
+	size_t index;
+	int exit_status;
+	int status;
+
+	/* The IR text of the function has the marker, and the text reads back to the same text. */
+	status = open_unit(&unit, "x86_64", source, 0);
+	CHECK_I64(status, 0);
+	if (status == 0 && fe_test_compile(&unit) == 0) {
+		zc_buf_init(&first);
+		zc_buf_init(&second);
+		ir_print(&unit.module, &first);
+		zc_buf_putc(&first, 0);
+		CHECK(strstr((const char *)first.data, "unreachable.trap") != NULL);
+		first.length--;
+		ir_module_init(&again, unit.target, &unit.diag);
+		CHECK_I64(ir_parse((const char *)first.data, first.length, "trap.ir", &again), 0);
+		CHECK_I64(ir_verify(&again, &unit.diag), 0);
+		ir_print(&again, &second);
+		CHECK_U64(second.length, first.length);
+		CHECK(second.length == first.length && memcmp(first.data, second.data, first.length) == 0);
+		ir_module_free(&again);
+		zc_buf_free(&first);
+		zc_buf_free(&second);
+	}
+
+	fe_test_close(&unit);
+
+	/* The interpreter stops at the trap. */
+	status = open_unit(&unit, "x86_64", "int main(void) { __builtin_trap(); return 0; }\n", 0);
+	if (status == 0 && fe_test_compile(&unit) == 0) {
+		ir_interp_options_init(&options);
+		CHECK_I64(ir_interp_run(&unit.module, &options, &result), 0);
+		CHECK_I64(result.status, IR_INTERP_TRAP);
+		CHECK(strstr(result.message, "trap executed") != NULL);
+		ir_interp_result_free(&result);
+	}
+
+	fe_test_close(&unit);
+
+	/* A program that does not reach the trap goes on. */
+	exit_status = -1;
+	status = fe_test_run("x86_64", "int g(int x) { if (x) __builtin_trap(); return 1; }\nint main(void) { return g(0); }\n", &exit_status, NULL);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 1);
+
+	/* The call is a void expression, and takes no argument. */
+	CHECK_U64(errors_of("x86_64", "void f(void) { __builtin_trap(1); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "int f(void) { return __builtin_trap(); }\n", 0), 1);
+
+	/* The assembly text of each target. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_builtin_trap: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	temporary = getenv("TMPDIR");
+	if (temporary == NULL || temporary[0] == '\0')
+		temporary = "/tmp";
+
+	length = strlen(temporary);
+	CHECK(length + 40U < sizeof(directory));
+	snprintf(directory, sizeof(directory), "%s/zcc-test-fe-trap-XXXXXX", temporary);
+	CHECK(mkdtemp(directory) != NULL);
+	snprintf(path, sizeof(path), "%s/t.c", directory);
+	file = fopen(path, "w");
+	CHECK(file != NULL);
+	if (file == NULL)
+		return;
+
+	length = strlen(source);
+	written = fwrite(source, 1, length, file);
+	CHECK_U64(written, length);
+	fclose(file);
+
+	for (index = 0;
+	     index < sizeof(targets) / sizeof(targets[0]);
+	     index++) {
+		snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target %s --sysroot '%s' -std=c17 -S t.c -o t.s 2>&1 && cat t.s", directory, host_bin, targets[index].target, directory);
+		status = run_command(command, output, sizeof(output));
+		CHECK_I64(status, 0);
+
+		/* The instruction is in f and in g, and not in h. */
+		start = strstr(output, "\nf:\n");
+		CHECK(start != NULL);
+		if (start != NULL) {
+			end = strstr(start, ".size f,");
+			found = strstr(start, targets[index].text);
+			CHECK(end != NULL && found != NULL && found < end);
+		}
+
+		start = strstr(output, "\ng:\n");
+		CHECK(start != NULL);
+		if (start != NULL) {
+			end = strstr(start, ".size g,");
+			found = strstr(start, targets[index].text);
+			CHECK(end != NULL && found != NULL && found < end);
+		}
+
+		start = strstr(output, "\nh:\n");
+		CHECK(start != NULL);
+		if (start != NULL) {
+			end = strstr(start, ".size h,");
+			found = strstr(start, targets[index].text);
+			CHECK(found == NULL || (end != NULL && found > end));
+		}
+
+		/* The assembler of the tools knows the instruction. */
+		snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target %s --sysroot '%s' -std=c17 -c t.c -o t.o 2>&1 && echo built", directory, host_bin, targets[index].target, directory);
+		status = run_command(command, output, sizeof(output));
+		CHECK_I64(status, 0);
+		CHECK(strstr(output, "built") != NULL);
+	}
+
+	/* The files are removed. */
+	snprintf(path, sizeof(path), "%s/t.c", directory);
+	remove(path);
+	snprintf(path, sizeof(path), "%s/t.s", directory);
+	remove(path);
+	snprintf(path, sizeof(path), "%s/t.o", directory);
+	remove(path);
+	rmdir(directory);
+}
+
 /* Compiles source and checks the inline mode and the returns-twice mark of the function name. */
 static void
 check_function_marks(
@@ -1776,6 +1943,7 @@ main(void)
 	test_builtin_offsetof();
 	test_builtin_gnu_extensions();
 	test_builtin_object_file();
+	test_builtin_trap();
 	test_builtin_extensions_pedantic();
 	test_builtin_system_header();
 	test_has_builtin_list();

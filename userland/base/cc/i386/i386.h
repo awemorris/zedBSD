@@ -86,6 +86,8 @@ enum i386_op {
 	 * Clobbers eax, ecx, edx, ebx and esi.
 	 */
 	I386_ATOMIC8,
+	/* ud2: no operands; the trap of __builtin_trap */
+	I386_UD2,
 	I386_OP_LIMIT
 };
 

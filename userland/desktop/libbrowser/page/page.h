@@ -991,7 +991,14 @@ int page_pointer_touch(struct page *page, int what, uint32_t contact, const stru
 int page_pointer_compat(struct page *page, int what, uint32_t contact, const struct page_pointer *pointer, int *canceled);
 void page_pointer_click(const struct page *page, uint32_t contact, struct bind_pointer *pointer);
 unsigned page_touch_action(struct page *page, int x, int y);
+/* The element under a point (deep: in the document of the iframe it is in); NULL where that document is a blank one whose context is not made yet (nothing in it listens). */
 struct dom_node *page_input_element_at(struct page *page, int x, int y, int deep);
+/*
+ * The element under a point, in the document of the iframe it is in.  *blank: the point is in a blank document whose
+ * context is not made yet, where nothing listens (the element is its iframe, which stands for it).  A press (make)
+ * makes that context first.  Returns 0, or ENOMEM.
+ */
+int page_input_target_at(struct page *page, int x, int y, int make, struct dom_node **target, int *blank);
 struct bind_window *page_input_window(struct page *page, const struct dom_node *node);
 void page_input_frame_point(struct page *page, const struct dom_node *target, int x, int y, struct bind_mouse *mouse);
 int page_key_event(struct page *page, const char *type, const struct bind_key *key, int *canceled);
@@ -1152,7 +1159,7 @@ int page_node_has_box(struct page *page, const struct dom_node *node);
 int page_turn_seen(void *context, const struct dom_element *element);
 int page_pseudo_box(void *context, struct dom_node *node, int pseudo, struct bind_box *box);
 struct dom_node *page_hit_node(struct page *page, int x, int y, int *offset_x, int *offset_y);
-struct dom_node *page_hit_node_in(struct page *page, int x, int y, int *offset_x, int *offset_y, const struct layout_tree **found);
+struct dom_node *page_hit_node_in(struct page *page, int x, int y, int *offset_x, int *offset_y, const struct layout_tree **found, int *blank);
 struct dom_element *page_frame_owner(struct page *page, const struct dom_document *document, int *shown);
 struct dom_document *page_frame_document(struct page *page, const struct dom_element *element);
 int page_frame_tree(struct page *page, const struct dom_document *document, struct layout_tree **tree, layout_unit *left, layout_unit *top);
@@ -1354,6 +1361,9 @@ struct page_svg_picture {
 /* The size an inline svg is drawn at when laid out at none (page_svg_render's with width and height 0), with no pixels. */
 int page_svg_measure(const struct dom_element *svg, const struct page_svg_paint *paint, struct img_bitmap *bitmap);
 
+/* Whether an inline svg's picture is transparent at every size (none of its children is drawn): 1, else 0. */
+int page_svg_draws_nothing(const struct dom_element *svg);
+
 /*
  * Records an inline svg at the size it is laid out at (as page_svg_render
  * draws it at that width and height) as shapes for the GPU.
@@ -1379,7 +1389,7 @@ void page_svg_picture_retain(struct page_svg_picture *picture);
 void page_svg_picture_release(struct page_svg_picture *picture);
 const struct dom_element *page_svg_hit(const struct dom_element *svg, const struct page_svg_paint *paint, int width, int height, float x, float y);
 struct dom_node *page_hit_svg(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
-struct dom_node *page_hit_target(struct page *page, int x, int y);
+int page_hit_target(struct page *page, int x, int y, int make, struct dom_node **node, int *blank);
 struct dom_node *page_hit_image_map(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
 int page_svg_decode(struct page *page, const unsigned char *bytes, size_t length, struct img_bitmap *bitmap, int width, int height);
 const struct img_bitmap *page_image_variant(void *context, const struct layout_box *box, const struct img_bitmap *image, int width, int height);

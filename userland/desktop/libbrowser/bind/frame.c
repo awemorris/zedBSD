@@ -1311,6 +1311,28 @@ frame_context(
 	return 0;
 }
 
+/* Whether a connected iframe would get an initial blank context now (a script's first look at it may make it instead). */
+int
+bind_frame_blank_later(
+	struct bind_window *parent,
+	const struct dom_element *element)
+{
+	return element->child_context == NULL && !element->frame_refused && element->frame_remote == NULL &&
+	    parent->context_depth < FRAME_MAX_DEPTH;
+}
+
+/*
+ * Whether an iframe's insertion loaded its blank document without making its context: the load it recorded is the
+ * current one, and no navigation started since.  bind_frame_initial makes the context, as a loaded blank one.
+ */
+int
+bind_frame_blank_waits(
+	const struct dom_element *element)
+{
+	return element->child_context == NULL && element->child_load_seen && element->child_loaded_epoch == element->child_epoch &&
+	    element->child_navigation == NULL && !element->frame_refused && element->frame_remote == NULL;
+}
+
 /* Gives a connected iframe its initial blank context (the one it has, if any), without throwing. */
 int
 bind_frame_initial(
@@ -1338,7 +1360,10 @@ bind_frame_initial(
 	return frame_create(parent->realm, parent, element, window);
 }
 
-/* The index-th iframe of a window's document, in tree order, that has a window or shows a frame of another agent (NULL: none). */
+/*
+ * The index-th iframe of a window's document, in tree order (NULL: none).  One refused a browsing context is counted
+ * too, as a frame whose window is null, so that the others keep their numbers whenever it is refused.
+ */
 static struct dom_element *
 frame_nth(
 	struct bind_window *window,
@@ -1352,15 +1377,14 @@ frame_nth(
 	/* A window gone has no frames. */
 	seen = 0;
 	if (window->detached || window->document == NULL) {
-		*count = 0;
+		if (count != NULL)
+			*count = 0;
 		return NULL;
 	}
 	for (walk = window->document->node.first_child; walk != NULL; walk = bind_following(walk, &window->document->node)) {
 		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
 			continue;
 		element = (struct dom_element *)walk;
-		if (element->frame_refused && element->frame_remote == NULL)
-			continue;
 		if (seen == index && count == NULL)
 			return element;
 		seen++;
@@ -1402,8 +1426,6 @@ bind_window_frame_each(
 		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IFRAME))
 			continue;
 		element = (struct dom_element *)walk;
-		if (element->frame_refused && element->frame_remote == NULL)
-			continue;
 		status = visit(element, argument);
 		if (status != 0)
 			return status;
@@ -1501,6 +1523,7 @@ frame_create(
 {
 	struct dom_document *document;
 	struct vm_cell *root;
+	int loaded;
 	int status;
 
 	/* Preserve the existing synchronous nesting exception. */
@@ -1533,6 +1556,9 @@ frame_create(
 		return ENOMEM;
 	}
 
+	/* A blank document its insertion already loaded gets a context that ended its load, before installing records the epoch. */
+	loaded = bind_frame_blank_waits(element);
+
 	/* The protected Document owns each node as soon as it is attached. */
 	root = &document->node.cell;
 	document->quirks = DOM_QUIRKS;
@@ -1543,8 +1569,18 @@ frame_create(
 	if (status != 0)
 		return status;
 
+	/* What its insertion kept for it is taken. */
+	free(element->frame_blank);
+	element->frame_blank = NULL;
+
 	/* Initial blank contexts are synchronously complete before observation returns. */
 	bind_window_set_ready_state(*window, "complete");
+
+	/* One whose insertion fired its load is showing too, with no pageshow, as a blank document completed in place. */
+	if (loaded) {
+		bind_window_set_load_ended(*window);
+		(*window)->showing = 1;
+	}
 
 	/* Succeeded: the actual initial blank pair is owned by the iframe. */
 	return 0;
@@ -2025,6 +2061,8 @@ frame_remove_subtree(
 			element->frame_refused = 0;
 			element->frame_name = NULL;
 			element->frame_named = 0;
+			free(element->frame_blank);
+			element->frame_blank = NULL;
 			bind_frame_leave(element);
 
 			/* Its thread ends first (the embedder's), then its context. */

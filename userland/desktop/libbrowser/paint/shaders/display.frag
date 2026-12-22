@@ -199,11 +199,13 @@ void main()
 	float edge = 0.0;
 
 	if (item_atlas.z > 1.5 && item_atlas.z < 2.5) {
-		// An image: the rectangle's overlap, and the texel under the pixel's centre.
+		// An image: the rectangle's overlap, and the texel under the pixel's centre
+		// (an image with item_shape.x of 1 reads the centre of the texel under it: the nearest one).
 		vec2 low = max(item_rect.xy, pixel);
 		vec2 high = min(item_rect.zw, pixel + 1.0);
 		vec2 overlap = clamp(high - low, 0.0, 1.0);
 		vec2 place = (pixel + 0.5 - item_source.xy) * item_source.zw;
+		place = mix(place, floor(place) + 0.5, item_shape.x);
 		place = clamp(place, vec2(0.5), item_texels.xy - 0.5);
 		vec2 side = item_texels.z > 0.0 ? item_texels.zw : vec2(frame.size.z);
 		vec4 texel = texture(glyphs, (floor(item_atlas.xy) + place) / side);

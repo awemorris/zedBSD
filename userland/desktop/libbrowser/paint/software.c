@@ -123,11 +123,13 @@ static void software_box_columns(const float *in, float *out, double *sums, int 
 static int software_mirror(int at, int count);
 static int software_drop_shadow(float *pixels, float *alpha, int width, int height, const struct css_filter *filter);
 static int software_region(const struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, int *first_x, int *first_y, int *width, int *height);
+static int software_region_touched(const struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, int *first_x, int *first_y, int *width, int *height);
 static void software_blend(struct paint_bitmap *bitmap, int x, int y, uint32_t color, float coverage, int nearest);
 static uint32_t software_alpha(uint32_t alpha_byte, uint32_t target_alpha);
 static float software_overlap(float start, float end, int pixel);
 static void software_clip_plain(const struct paint_clip *clip, int y, float *from, float *to);
 static float software_clip_within(const struct paint_clip *clip, int x, int y, float edge);
+static float software_clip_share(const struct paint_clip *clip, int x, int y);
 
 /*
  * Allocates a bitmap of a size, cleared to black.
@@ -482,6 +484,62 @@ software_region(
 	*first_y = (int)floorf(top + 0.5f);
 	last_x = (int)floorf(right + 0.5f);
 	last_y = (int)floorf(bottom + 0.5f);
+	if (*first_x < 0)
+		*first_x = 0;
+	if (*first_y < 0)
+		*first_y = 0;
+	if (last_x > bitmap->width)
+		last_x = bitmap->width;
+	if (last_y > bitmap->height)
+		last_y = bitmap->height;
+	*width = last_x - *first_x;
+	*height = last_y - *first_y;
+	if (*width <= 0 || *height <= 0) {
+		*width = 0;
+		*height = 0;
+		return 0;
+	}
+	return 1;
+}
+
+/*
+ * Finds the pixels an item's rectangle cut to the clip touches (a fractional edge's pixel is kept, for its share of
+ * the clip to cut), cut to the bitmap; reports whether any is left, as software_region does.
+ */
+static int
+software_region_touched(
+	const struct paint_bitmap *bitmap,
+	const struct paint_item *item,
+	layout_unit scroll_y,
+	const struct paint_clip *clip,
+	int *first_x,
+	int *first_y,
+	int *width,
+	int *height)
+{
+	float left;
+	float top;
+	float right;
+	float bottom;
+	int last_x;
+	int last_y;
+
+	left = layout_to_px(item->x);
+	top = layout_to_px(item->y - scroll_y);
+	right = layout_to_px(item->x + item->width);
+	bottom = layout_to_px(item->y - scroll_y + item->height);
+	if (left < clip->left)
+		left = clip->left;
+	if (top < clip->top)
+		top = clip->top;
+	if (right > clip->right)
+		right = clip->right;
+	if (bottom > clip->bottom)
+		bottom = clip->bottom;
+	*first_x = (int)floorf(left);
+	*first_y = (int)floorf(top);
+	last_x = (int)ceilf(right);
+	last_y = (int)ceilf(bottom);
 	if (*first_x < 0)
 		*first_x = 0;
 	if (*first_y < 0)
@@ -1468,7 +1526,7 @@ software_group_colors(
 	grown.y -= layout_from_px((float)top);
 	grown.width += layout_from_px((float)(left + right));
 	grown.height += layout_from_px((float)(top + bottom));
-	if (!software_region(bitmap, &grown, group_scroll, clip, first_x, first_y, width, height))
+	if (!software_region_touched(bitmap, &grown, group_scroll, clip, first_x, first_y, width, height))
 		return 0;
 
 	/* Whether only the coverage needs drawing: asked once the group is known to reach the result (it reads every item the group holds). */
@@ -1480,10 +1538,10 @@ software_group_colors(
 	 * toward the other, as a drop shadow comes from away from its offset), cut to the rectangle only.  One too large
 	 * to draw is the result's.
 	 */
-	source_x = (int)floorf(layout_to_px(grown.x) + 0.5f);
-	source_y = (int)floorf(layout_to_px(grown.y - group_scroll) + 0.5f);
-	source_right = (int)floorf(layout_to_px(grown.x + grown.width) + 0.5f);
-	source_bottom = (int)floorf(layout_to_px(grown.y - group_scroll + grown.height) + 0.5f);
+	source_x = (int)floorf(layout_to_px(grown.x));
+	source_y = (int)floorf(layout_to_px(grown.y - group_scroll));
+	source_right = (int)ceilf(layout_to_px(grown.x + grown.width));
+	source_bottom = (int)ceilf(layout_to_px(grown.y - group_scroll + grown.height));
 	if (source_x < *first_x - right)
 		source_x = *first_x - right;
 	if (source_y < *first_y - bottom)
@@ -1589,7 +1647,7 @@ software_group_colors(
 		return error;
 	}
 
-	/* The result: the part cut to the result's rectangle, and the clips' rounded corners cut it. */
+	/* The result: the part cut to the result's rectangle, and the clip's fractional edges and rounded corners cut it. */
 	for (y = 0; y < *height; y++) {
 		for (x = 0; x < *width; x++) {
 			index = y * *width + x;
@@ -1603,9 +1661,7 @@ software_group_colors(
 				pixels[3 * index + 1] = source_colors[3U * at + 1U];
 				pixels[3 * index + 2] = source_colors[3U * at + 2U];
 			}
-			alpha[index] = source_alpha[at];
-			if (clip->round_count > 0)
-				alpha[index] *= paint_clip_cover(clip, *first_x + x, *first_y + y);
+			alpha[index] = source_alpha[at] * software_clip_share(clip, *first_x + x, *first_y + y);
 		}
 	}
 	free(source_colors);
@@ -1754,14 +1810,14 @@ software_group_turned(
 	bounds_y = (int)floorf(top);
 	bounds_right = (int)ceilf(right);
 	bounds_bottom = (int)ceilf(bottom);
-	if (bounds_x < clip->pixel_left)
-		bounds_x = clip->pixel_left;
-	if (bounds_y < clip->pixel_top)
-		bounds_y = clip->pixel_top;
-	if (bounds_right > clip->pixel_right)
-		bounds_right = clip->pixel_right;
-	if (bounds_bottom > clip->pixel_bottom)
-		bounds_bottom = clip->pixel_bottom;
+	if (bounds_x < (int)floorf(clip->left))
+		bounds_x = (int)floorf(clip->left);
+	if (bounds_y < (int)floorf(clip->top))
+		bounds_y = (int)floorf(clip->top);
+	if (bounds_right > (int)ceilf(clip->right))
+		bounds_right = (int)ceilf(clip->right);
+	if (bounds_bottom > (int)ceilf(clip->bottom))
+		bounds_bottom = (int)ceilf(clip->bottom);
 	if (bounds_x < 0)
 		bounds_x = 0;
 	if (bounds_y < 0)
@@ -1950,9 +2006,8 @@ software_group_turned(
 					pixels[3 * index + k] = 1.0f;
 			}
 
-			/* The clips' rounded corners cut it. */
-			if (clip->round_count > 0)
-				alpha[index] *= paint_clip_cover(clip, bounds_x + x, bounds_y + y);
+			/* The clip's fractional edges and rounded corners cut it. */
+			alpha[index] *= software_clip_share(clip, bounds_x + x, bounds_y + y);
 		}
 	}
 	free(source_colors);
@@ -2902,7 +2957,7 @@ software_image(
 				continue;
 			}
 			coverage_x = software_overlap(left, right, x);
-			if (direct) {
+			if (direct || item->nearest) {
 				u = (int)floorf(((float)x + 0.5f - origin_x) * scale_x);
 				if (u < 0)
 					u = 0;
@@ -3451,6 +3506,25 @@ software_clip_within(
 	if (edge > 0.0f && cover < edge)
 		return cover / edge;
 	return edge > 0.0f ? 1.0f : cover;
+}
+
+/*
+ * Measures how much of a pixel a clip leaves of what was drawn without it (a
+ * group's picture): the overlap of its rectangle with the pixel, and the share
+ * its rounded corners leave, counted once where a curve runs along an edge.
+ */
+static float
+software_clip_share(
+	const struct paint_clip *clip,
+	int x,
+	int y)
+{
+	float edge;
+
+	edge = software_overlap(clip->left, clip->right, x) * software_overlap(clip->top, clip->bottom, y);
+	if (clip->round_count > 0)
+		edge *= software_clip_within(clip, x, y, edge);
+	return edge;
 }
 
 /* Measures how much of a pixel's span [pixel, pixel + 1) lies in [start, end). */

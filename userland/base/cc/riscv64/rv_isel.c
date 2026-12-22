@@ -558,6 +558,7 @@ rv_operand_info(
 		break;
 
 	case RV_FENCE:
+	case RV_TRAP:
 		/* No register is named. */
 		break;
 
@@ -3451,6 +3452,9 @@ rv_lower_branch(
 
 	/* An unreachable block ends in a jump to itself, since a block needs a terminator. */
 	if (inst->op == IR_UNREACHABLE) {
+		if ((inst->flags & IR_FLAG_TRAP) != 0)
+			rv_append(isel, RV_TRAP, 0);
+
 		rv_emit1(isel, RV_J, cg_opd_block(isel->current));
 		return;
 	}

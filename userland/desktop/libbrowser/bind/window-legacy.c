@@ -23,19 +23,23 @@
 
 /*
  * Checks the receiver of a Window member: the window (also undefined and null, which stand for it) or
- * another window's global object; anything else is an illegal invocation.  Returns 0 or the error.
+ * another window's global object; anything else is an illegal invocation.  Gives the receiver's window (the
+ * caller's own for undefined and null).  Returns 0 or the error.
  */
 static int
-legacy_receiver(
+legacy_receiver_window(
 	struct vm_realm *realm,
-	vm_value this_value)
+	vm_value this_value,
+	struct bind_window **receiver)
 {
 	struct bind_window *window;
 	int status;
 
 	/* The window itself, as undefined and null stand for it. */
-	if (this_value == VM_VALUE_UNDEFINED || this_value == VM_VALUE_NULL || this_value == vm_value_cell(realm->global))
+	if (this_value == VM_VALUE_UNDEFINED || this_value == VM_VALUE_NULL || this_value == vm_value_cell(realm->global)) {
+		*receiver = bind_window_of(realm);
 		return 0;
+	}
 
 	/* Another window's global object is a Window too. */
 	status = bind_window_of_global(realm, this_value, &window);
@@ -45,7 +49,19 @@ legacy_receiver(
 		return bind_throw_illegal(realm);
 
 	/* Succeeded: the receiver is a Window. */
+	*receiver = window;
 	return 0;
+}
+
+/* Checks the receiver of a Window member that keeps nothing of the window's own. */
+static int
+legacy_receiver(
+	struct vm_realm *realm,
+	vm_value this_value)
+{
+	struct bind_window *window;
+
+	return legacy_receiver_window(realm, this_value, &window);
 }
 
 /*
@@ -118,12 +134,11 @@ bind_window_status_get(
 	UNUSED_PARAMETER(count);
 
 	/* The receiver. */
-	status = legacy_receiver(realm, this_value);
+	status = legacy_receiver_window(realm, this_value, &window);
 	if (status != 0)
 		return status;
 
 	/* What the page set, or the empty string. */
-	window = bind_window_of(realm);
 	if (window->status_text != NULL) {
 		*result = vm_value_cell(window->status_text);
 		return 0;
@@ -151,7 +166,7 @@ bind_window_status_set(
 	int status;
 
 	/* The receiver. */
-	status = legacy_receiver(realm, this_value);
+	status = legacy_receiver_window(realm, this_value, &window);
 	if (status != 0)
 		return status;
 
@@ -159,7 +174,6 @@ bind_window_status_set(
 	status = vm_to_string(realm, js_argument(args, count, 0), &text);
 	if (status != 0)
 		return status;
-	window = bind_window_of(realm);
 	window->status_text = text;
 
 	/* Succeeded: the text is kept. */
@@ -183,12 +197,11 @@ bind_window_event_get(
 	UNUSED_PARAMETER(count);
 
 	/* The receiver. */
-	status = legacy_receiver(realm, this_value);
+	status = legacy_receiver_window(realm, this_value, &window);
 	if (status != 0)
 		return status;
 
 	/* The event of the listener that runs, if one does. */
-	window = bind_window_of(realm);
 	*result = VM_VALUE_UNDEFINED;
 	if (window->current_event != NULL)
 		*result = vm_value_cell(window->current_event);
@@ -474,11 +487,12 @@ bind_window_report_error(
 
 	/*
 	 * The report is the window's own, as for an exception a script threw.  A value that was not thrown just now
-	 * is reported from the place of the script that calls reportError, which its error event then names.
+	 * is reported from the place of the page's script that called reportError (a call from the browser's own code,
+	 * as a custom element's reaction, goes back to the page's frame under it), which its error event then names.
 	 */
 	window = bind_window_of(realm);
 	if (realm->throw_value != args[0]) {
-		function = vm_running_frame(realm, &line, &column);
+		function = vm_incumbent_frame_position(realm->heap, &line, &column);
 		if (function != NULL && line != 0U) {
 			realm->throw_value = args[0];
 			realm->throw_source = function->source;
@@ -629,14 +643,13 @@ bind_window_style_media(
 	UNUSED_PARAMETER(count);
 
 	/* The receiver. */
-	status = legacy_receiver(realm, this_value);
+	status = legacy_receiver_window(realm, this_value, &window);
 	if (status != 0)
 		return status;
 
 	/* The object, made on the first read. */
-	window = bind_window_of(realm);
 	if (window->style_media == NULL) {
-		status = legacy_style_media_make(realm, window);
+		status = legacy_style_media_make(window->realm, window);
 		if (status != 0)
 			return status;
 	}

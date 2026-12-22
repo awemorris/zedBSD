@@ -743,7 +743,8 @@ typedef int (*vm_native)(struct vm_realm *realm, vm_value this_value, const vm_v
  * code it was made in, NULL for none), or a native function.  A native
  * constructor also has what runs for new (it makes its own object from
  * the realm's new_target); data is what a native function keeps for
- * itself (a bound function's target, this and arguments).
+ * itself (a bound function's target, this and arguments).  The object's
+ * reserved field holds the function's flags (VM_FUNCTION_*).
  */
 struct vm_function {
 	struct vm_object object;
@@ -762,6 +763,13 @@ struct vm_function {
 	/* The objects (an array, innermost first) a name the code does not bind is looked for in before the global ones, or undefined; inherited by nested closures. */
 	vm_value scope;
 };
+
+/*
+ * A native getter that gives its data, with no other effect, when this is
+ * its realm's global object: a read with that receiver takes the data
+ * without calling it.
+ */
+#define VM_FUNCTION_FIXED_VALUE	0x1U
 
 /* The errors of the script or module are muted: the page is told only "Script error." about them. */
 #define VM_SOURCE_MUTED		0x1U
@@ -1035,6 +1043,8 @@ struct vm_realm {
 	vm_value *stack;
 	uint32_t stack_capacity;
 	uint32_t stack_top;
+	/* The stack's first slots that are committed (the rest is only reserved); never below stack_top. */
+	uint32_t stack_committed;
 	unsigned depth;
 	/* Counts realm-aware property calls so native fallback chains cannot recurse without a bound. */
 	unsigned property_depth;
@@ -1353,6 +1363,7 @@ uint32_t vm_running_base(const struct vm_realm *realm);
 void vm_script_source_set_origin(struct vm_heap *heap, struct vm_script_source *source, struct vm_string *name, vm_value origin, uint32_t line, uint32_t column);
 struct vm_realm *vm_incumbent_realm(const struct vm_heap *heap);
 vm_value vm_incumbent_source(const struct vm_heap *heap);
+struct vm_function *vm_incumbent_frame_position(const struct vm_heap *heap, uint32_t *line, uint32_t *column);
 
 /* What vm_incumbent_enter replaced, for vm_incumbent_leave to put back. */
 struct vm_incumbent_saved {

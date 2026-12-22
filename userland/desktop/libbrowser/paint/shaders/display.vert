@@ -8,9 +8,8 @@ layout(push_constant) uniform Frame {
 } frame;
 
 // The corner of the unit square (xy; zw unused), from the vertex buffer (no
-// gl_VertexIndex, which i915's native compiler does not take).  Each item has
-// six vertices of its own, with the same item in each: no instance-rate input,
-// which the Raspberry Pi's V3D does not take.
+// gl_VertexIndex, which i915's native compiler does not take), read per
+// vertex; the item below is read per instance, once for its six vertices.
 layout(location = 0) in vec4 corner;
 
 // The item: its exact rectangle in pixels (left, top,

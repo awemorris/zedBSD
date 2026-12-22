@@ -13,8 +13,9 @@ bind/surface.inc is made from two files of bind/ and one it only reads:
   surface-chrome.tsv   what a browser's global object has (names, their order, the members of each
                        interface, lengths, constants), one fact per row: G, I, P and S rows
   surface-expose.tsv   what zedBSD does with each interface: X rows (eager or lazy, how it is
-                       constructed, whether objects of it exist), M rows (what a member does) and R rows
-                       (where the prototype's parent comes from)
+                       constructed, whether objects of it exist), M rows (what a member does), R rows
+                       (where the prototype's parent comes from) and T rows (which SVG element an
+                       interface's objects are)
   internal.h           read for the BIND_ names that the R and X rows may use
 
 Both .tsv files start with a comment that gives the form of their rows.  The output is committed; the
@@ -34,6 +35,8 @@ build does not run this script.  The rules the inputs must keep, each of which t
   9. An interface that can be made with new, a namespace and an interface of existing objects has no stub.
  10. A member named @@iterator or @@asyncIterator or @@unscopables is a symbol-keyed member (@@toStringTag
      is not written: every interface has it).
+ 11. A local name of an SVG element (a T row) names an interface of the table whose objects exist ("wrap")
+     and whose parents lead to an SVG interface of the binding (BIND_SVG_...); a local name has one interface.
 
 --check exits 0 if the file is as the script would write it, 1 if it differs, and 2 if an input is wrong
 (a message `gen-surface: <why>` goes to the standard error).  Writing the file also touches bind/surface.c,
@@ -196,11 +199,12 @@ def read_chrome(path):
 
 
 def read_expose(path):
-    """Returns (X, M, R) of surface-expose.tsv: X and R are {name: fields}, M is {(interface, member): (fields, row)}."""
+    """Returns (X, M, R, T) of surface-expose.tsv: X and R are {name: fields}, M is {(interface, member): (fields, row)}, T is [(local name, interface, row)]."""
     name = os.path.basename(path)
     x = {}
     m = {}
     r = {}
+    t = []
     for number, f in read_rows(path):
         where = "%s:%d" % (name, number)
         kind = f[0]
@@ -222,9 +226,15 @@ def read_expose(path):
             if f[1] in r:
                 fail(where, "R %s twice" % f[1])
             r[f[1]] = (f[2], number)
+        elif kind == "T":
+            if len(f) != 3:
+                fail(where, "a T row has 3 fields")
+            if f[1] in [tag[0] for tag in t]:
+                fail(where, "T %s twice (rule 11)" % f[1])
+            t.append((f[1], f[2], number))
         else:
             fail(where, "unknown row kind %r" % kind)
-    return x, m, r
+    return x, m, r, t
 
 
 def parse_behavior(where, text, writable):
@@ -275,7 +285,7 @@ def build(bind_dir):
     chrome_path = os.path.join(bind_dir, "surface-chrome.tsv")
     expose_path = os.path.join(bind_dir, "surface-expose.tsv")
     globals_, interfaces = read_chrome(chrome_path)
-    x, m, r = read_expose(expose_path)
+    x, m, r, t = read_expose(expose_path)
     binds = read_binds(os.path.join(bind_dir, "internal.h"))
     global_types = dict(globals_)
 
@@ -535,6 +545,21 @@ def build(bind_dir):
                 fail("surface-expose.tsv", "%s is eager but its ancestor %s is not (rule 8)" % (entry["name"], parent["name"]))
             current = parent
 
+    # The SVG elements' local names: each is of an interface whose objects exist and whose parents lead to an SVG interface of the binding (rule 11).
+    tags = []
+    for local, iface, row in t:
+        where = "surface-expose.tsv:%d" % row
+        if IDENT.fullmatch(local) is None:
+            fail(where, "T %s: the local name is odd (rule 11)" % local)
+        if not is_table_interface(iface) or x[iface][2] != "wrap" or interfaces.get(iface, {}).get("construct") == "namespace":
+            fail(where, "T %s: %s is not an interface of the table whose objects exist (rule 11)" % (local, iface))
+        current = out_interfaces[number_of[iface]]
+        while current["parent"][0] == "SURFACE_PARENT_SURFACE":
+            current = out_interfaces[int(current["parent"][1])]
+        if current["parent"][0] != "SURFACE_PARENT_BIND" or not current["parent"][1].startswith("BIND_SVG_"):
+            fail(where, "T %s: the parents of %s do not lead to an SVG interface of internal.h (rule 11)" % (local, iface))
+        tags.append((local, number_of[iface]))
+
     # The scripts of the groups: a group's source does not name the global object (the page may have changed it).
     group_names = sorted({e["group"] for e in out_interfaces if e["group"] is not None})
     for group in group_names:
@@ -550,14 +575,14 @@ def build(bind_dir):
     for entry in out_interfaces:
         entry["group_number"] = group_names.index(entry["group"]) + 1 if entry["group"] is not None else 0
 
-    return write_inc(out_interfaces, globals_, number_of, globals_used, group_names, sorted(natives))
+    return write_inc(out_interfaces, globals_, number_of, globals_used, group_names, sorted(natives), tags)
 
 
 def c_string(text):
     return '"%s"' % text.replace("\\", "\\\\").replace('"', '\\"')
 
 
-def write_inc(interfaces, globals_, number_of, globals_used, group_names, natives):
+def write_inc(interfaces, globals_, number_of, globals_used, group_names, natives, tags):
     """Returns the text of surface.inc."""
     global_list = sorted(globals_used)
     global_number = {name: index for index, name in enumerate(global_list)}
@@ -626,6 +651,16 @@ def write_inc(interfaces, globals_, number_of, globals_used, group_names, native
             c_string(entry["name"]), entry["type"], entry["mode"], entry["construct"], entry["instances"], parent_kind, entry["group_number"],
             existing_kind, parent, existing, entry["length"], entry["construct_native"], entry["event_parent"], first[index],
             len(entry["members"]), index))
+    out.append("};\n")
+
+    # The SVG elements' local names and the interfaces of their objects.
+    out.append("\n/* The local names of the SVG elements whose objects have an interface of the table, with its surface number. */\n")
+    out.append("#define SURFACE_SVG_TAG_COUNT %d\n" % len(tags))
+    out.append("static const struct surface_svg_tag surface_svg_tags[] = {\n")
+    for local, number in tags:
+        out.append("\t{ %s, %d },\n" % (c_string(local), number))
+    if not tags:
+        out.append("\t{ NULL, 0 }\n")
     out.append("};\n")
 
     # The order of the global names.

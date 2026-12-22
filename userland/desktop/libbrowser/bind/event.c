@@ -5129,6 +5129,34 @@ cleanup:
 	return 0;
 }
 
+/*
+ * Reports the window whose event (window.event) a listener function sees: the one of the function's realm, else the
+ * dispatching window.  A window that is gone or of another heap leaves it to the dispatching one.
+ */
+static struct bind_window *
+event_listener_window(
+	struct bind_window *window,
+	vm_value method)
+{
+	struct vm_function *function;
+	struct bind_window *owner;
+
+	/* Only an ordinary function knows its realm. */
+	if (!vm_value_is_object(method) || vm_value_as_cell(method)->type != &vm_function_type)
+		return window;
+	function = (struct vm_function *)vm_value_as_cell(method);
+	if (function->realm == NULL)
+		return window;
+
+	/* A window that is gone, retired or of another heap is left out. */
+	owner = bind_window_of(function->realm);
+	if (owner == NULL || owner->detached || owner->realm->heap != window->realm->heap)
+		return window;
+
+	/* Succeeded: the function's window. */
+	return owner;
+}
+
 /* Calls a listener (a function, or an object's handleEvent) with the event; an exception is reported. */
 static int
 event_call_listener(
@@ -5149,6 +5177,7 @@ event_call_listener(
 	struct vm_string *empty;
 	struct vm_incumbent_saved saved;
 	struct vm_cell *saved_event;
+	struct bind_window *holder;
 	struct dom_node *node;
 	unsigned argument_count;
 	int callable;
@@ -5211,16 +5240,18 @@ event_call_listener(
 	}
 
 	/*
-	 * Call with the exact native argument list after all defaults are ready.  While the listener runs the window's
-	 * event is this one, unless the target is in a shadow tree, whose listeners do not see it.
+	 * Call with the exact native argument list after all defaults are ready.  While the listener runs the event
+	 * of the window of the listener function's realm is this one, unless the target is in a shadow tree, whose
+	 * listeners do not see it.
 	 */
 	if (status == 0) {
-		saved_event = window->current_event;
+		holder = event_listener_window(window, method);
+		saved_event = holder->current_event;
 		node = bind_node_of(current);
 		if (node == NULL || dom_shadow_of(dom_tree_root(node)) == NULL)
-			window->current_event = vm_value_as_cell(event_value);
+			holder->current_event = vm_value_as_cell(event_value);
 		status = vm_call(realm, method, this_value, arguments, argument_count, returned);
-		window->current_event = saved_event;
+		holder->current_event = saved_event;
 	}
 	if (incumbent != NULL)
 		vm_incumbent_leave(realm->heap, &saved);

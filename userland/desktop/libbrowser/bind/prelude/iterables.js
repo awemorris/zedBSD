@@ -17,7 +17,7 @@
       var C = g[name];
       if (typeof C !== 'function' || !C.prototype) return;
       ['entries', 'keys', 'values', 'forEach'].forEach(function (m) {
-        if (!Object.prototype.hasOwnProperty.call(C.prototype, m)) Object.defineProperty(C.prototype, m, { value: AP[m], writable: true, configurable: true, enumerable: true });
+        if (!Object.prototype.hasOwnProperty.call(C.prototype, m)) OBJECT_DEFINE_PROPERTY(C.prototype, m, { value: AP[m], writable: true, configurable: true, enumerable: true });
       });
     });
   })();

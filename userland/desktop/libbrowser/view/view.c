@@ -4066,6 +4066,7 @@ view_turn_list(
 	cosine = cosf(radians);
 	sine = sinf(radians);
 	*copy = *list;
+	copy->lineage = 0U;
 	wb_vector_init(&copy->items, sizeof(struct paint_item));
 	for (index = 0; index < list->items.count; index++) {
 		item = *(const struct paint_item *)wb_vector_at(&list->items, index);

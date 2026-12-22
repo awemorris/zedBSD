@@ -44,7 +44,7 @@
       return lower(v) === 'use-credentials' ? 'use-credentials' : 'anonymous';
     }, function (v) { if (v === null) this.removeAttribute('crossorigin'); else this.setAttribute('crossorigin', v); });
     // Classic scripts and modules run when a script is inserted by a script.
-    if (!('supports' in C)) Object.defineProperty(C, 'supports', {
+    if (!('supports' in C)) OBJECT_DEFINE_PROPERTY(C, 'supports', {
       value: function supports(type) {
         if (arguments.length < 1) throw new TypeError("Failed to execute 'supports' on 'HTMLScriptElement': 1 argument required, but only 0 present.");
         if (typeof type === 'symbol') throw new TypeError("Failed to execute 'supports' on 'HTMLScriptElement': Cannot convert a Symbol value to a string");
@@ -61,7 +61,7 @@
       'origin-when-cross-origin', 'strict-origin-when-cross-origin', 'unsafe-url'];
     [g.HTMLImageElement, g.HTMLLinkElement, g.HTMLIFrameElement].forEach(function (C) {
       if (typeof C !== 'function' || 'referrerPolicy' in C.prototype) return;
-      Object.defineProperty(C.prototype, 'referrerPolicy', {
+      OBJECT_DEFINE_PROPERTY(C.prototype, 'referrerPolicy', {
         get: function () {
           var v = this.getAttribute('referrerpolicy'), i;
           if (v === null) return '';
