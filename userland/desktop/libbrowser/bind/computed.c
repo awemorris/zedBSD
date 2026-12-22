@@ -238,6 +238,7 @@ enum computed_property {
 	COMPUTED_FLOOD_COLOR,
 	COMPUTED_FLOOD_OPACITY,
 	COMPUTED_LIGHTING_COLOR,
+	COMPUTED_STROKE_MITERLIMIT,
 
 	/* The flow-relative properties, six families of four (inline-start, inline-end, block-start, block-end): margin, padding, inset, border width, style and color. */
 	COMPUTED_LOGICAL_FIRST,
@@ -472,6 +473,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "flood-color", COMPUTED_FLOOD_COLOR },
 	{ "flood-opacity", COMPUTED_FLOOD_OPACITY },
 	{ "lighting-color", COMPUTED_LIGHTING_COLOR },
+	{ "stroke-miterlimit", COMPUTED_STROKE_MITERLIMIT },
 	{ "border-top-left-radius", COMPUTED_RADIUS_FIRST + 0 },
 	{ "border-top-right-radius", COMPUTED_RADIUS_FIRST + 1 },
 	{ "border-bottom-right-radius", COMPUTED_RADIUS_FIRST + 2 },
@@ -3861,6 +3863,9 @@ computed_write_keyword(
 		break;
 	case COMPUTED_LIGHTING_COLOR:
 		error = computed_keyed_color(style->lighting_color, (style->current_colors & (1U << 8)) != 0U, out);
+		break;
+	case COMPUTED_STROKE_MITERLIMIT:
+		error = computed_number(style->stroke_miterlimit, out);
 		break;
 	case COMPUTED_OUTLINE_OFFSET:
 		error = computed_pixels(style->outline_offset, out);
