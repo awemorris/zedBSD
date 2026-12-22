@@ -140,9 +140,11 @@ shell_touch_layout(
 {
 	double apart;
 	int elsewhere;
+	int same_page;
 
 	/* Whether the scroll changed without the fingers. */
 	elsewhere = 0;
+	same_page = token == touch->token;
 	apart = fabs(scroll - touch->scroll);
 	if (token != touch->token) {
 		elsewhere = 1;
@@ -177,9 +179,13 @@ shell_touch_layout(
 	if (!elsewhere)
 		return;
 
-	/* A scroll moved for the time being does not go back past what the page or its scripts did. */
-	if (touch->guessed)
-		touch->guess_scroll = scroll;
+	/* A scroll moved for the time being goes back only by what the fingers did: what the page or its scripts moved meanwhile stays (on another page, its scroll stays whole). */
+	if (touch->guessed) {
+		if (same_page)
+			touch->guess_scroll += scroll - touch->scroll;
+		else
+			touch->guess_scroll = scroll;
+	}
 
 	/* The scroller holds the new scroll, with no stretch (which the main loop takes back from the view). */
 	touch->scroll = scroll;
@@ -1568,6 +1574,9 @@ touch_guess_take_back(
 	touch_press(touch, touch->tick_us);
 	touch->base_x = touch->guess_base_x;
 	touch->base_y = touch->guess_base_y;
+
+	/* The press is made here, so the round's own press does not move the base again. */
+	touch->repress = 0;
 }
 
 /* Gives the scroller the bounds of the gesture's scroller: an inner one's, or the page's again. */
