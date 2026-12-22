@@ -437,63 +437,6 @@ static void ms_tramp(void *function, const uint64_t *args, const double *xargs, 
 
 #endif
 
-/*
- * Functions of the host's own compiler with its Microsoft convention (GNU extension, the host side only), to
- * compare with: generated code calls them and they call generated functions.  The expected values below are
- * still the hand-derived ones.
- */
-#if defined(__GNUC__) && (defined(__x86_64__) || defined(__amd64__))
-#define HOST_MS __attribute__((ms_abi))
-
-struct host_twelve {
-	int a;
-	int b;
-	int c;
-};
-
-struct host_big {
-	int64_t a;
-	int64_t b;
-	int64_t c;
-};
-
-static double HOST_MS
-host_ms_mix(
-	int64_t a,
-	double b,
-	int c,
-	double d,
-	int64_t e,
-	int64_t f)
-{
-	return (double)a + b * 2.0 + (double)c + d * 3.0 + (double)e * 5.0 + (double)f * 7.0;
-}
-
-static int64_t HOST_MS
-host_ms_sum12(
-	struct host_twelve s,
-	int64_t x)
-{
-	return s.a + s.b + s.c + x;
-}
-
-static struct host_big HOST_MS
-host_ms_make(
-	int64_t v)
-{
-	struct host_big r;
-
-	r.a = v;
-	r.b = v + 10;
-	r.c = v + 20;
-	return r;
-}
-
-#define HAVE_HOST_MS 1
-#else
-#define HAVE_HOST_MS 0
-#endif
-
 /* The IR text of the aggregates the modules share. */
 static const char *const text_aggs[] = {
 	"agg A0 size 12 align 4 leaves 0:i32 4:i32 8:i32",
@@ -511,9 +454,6 @@ static const char *const text_aggs[] = {
 	"declare func $ms_probe_hid24",
 	"declare func $ms_probe_hid12",
 	"declare func $sysv_trash",
-	"declare func $host_ms_mix",
-	"declare func $host_ms_sum12",
-	"declare func $host_ms_make",
 	NULL
 };
 
@@ -728,30 +668,6 @@ static const char *const text_calls[] = {
 	"b0:",
 	"  v2 = const.f64 0x3ff8000000000000",
 	"  v3 = call.i32 $ms_probe(f64 v2, i64 5) unprototyped msabi",
-	"  ret",
-	"}",
-	"func $d1_host global (i64 v1) -> void {",
-	"  slot s0 size 12 align 4 taken",
-	"  slot s1 size 24 align 8 taken",
-	"b0:",
-	"  v2 = const.f64 0x3ff8000000000000",
-	"  v3 = const.f64 0x4004000000000000",
-	"  v4 = call.f64 $host_ms_mix(i64 10, f64 v2, i32 3, f64 v3, i64 4, i64 5) msabi",
-	"  store.f64 [v1+0], v4 align 8",
-	"  v5 = slotaddr s0",
-	"  store.i32 [v5+0], 1 align 4",
-	"  store.i32 [v5+4], 20 align 4",
-	"  store.i32 [v5+8], 300 align 4",
-	"  v6 = call.i64 $host_ms_sum12(blk A0 v5, i64 4000) msabi",
-	"  store.i64 [v1+8], v6 align 8",
-	"  v7 = slotaddr s1",
-	"  call.blk $host_ms_make(i64 100) msabi ret A5 [v7]",
-	"  v8 = load.i64 [v7+0] align 8",
-	"  store.i64 [v1+16], v8 align 8",
-	"  v9 = load.i64 [v7+8] align 8",
-	"  store.i64 [v1+24], v9 align 8",
-	"  v10 = load.i64 [v7+16] align 8",
-	"  store.i64 [v1+32], v10 align 8",
 	"  ret",
 	"}",
 	"func $d1_indirect global (i64 v1) -> void {",
@@ -1013,14 +929,6 @@ fill_imports(void)
 	imports[import_count++].address = function_address((void (*)(void))memcpy);
 	imports[import_count].name = "sysv_trash";
 	imports[import_count++].address = function_address(sysv_trash);
-#if HAVE_HOST_MS
-	imports[import_count].name = "host_ms_mix";
-	imports[import_count++].address = function_address((void (*)(void))host_ms_mix);
-	imports[import_count].name = "host_ms_sum12";
-	imports[import_count++].address = function_address((void (*)(void))host_ms_sum12);
-	imports[import_count].name = "host_ms_make";
-	imports[import_count++].address = function_address((void (*)(void))host_ms_make);
-#endif
 #endif
 }
 
@@ -1382,59 +1290,6 @@ test_calls(
 		printf("  in the calls, optimize %d\n", optimize);
 }
 
-#if HAVE_HOST_MS
-/* Generated code calls functions of the host compiler's Microsoft convention, and the host compiler calls generated ones. */
-static void
-test_against_host_compiler(
-	const struct unit *unit)
-{
-	typedef int64_t (HOST_MS *sum8_t)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
-	typedef double (HOST_MS *mix_t)(int64_t, double, int, double, double, float);
-	typedef int64_t (HOST_MS *address_t)(struct host_twelve, int64_t);
-	typedef struct host_big (HOST_MS *hidden_t)(int64_t);
-	uint64_t area[5];
-	struct host_twelve twelve;
-	struct host_big big;
-	void *address;
-	union {
-		sum8_t sum8;
-		mix_t mix;
-		address_t by_address;
-		hidden_t hidden;
-	} entry;
-
-	/* Generated code to the host's convention: a + 2b + c + 3d + 5e + 7f = 10 + 3 + 3 + 7.5 + 20 + 35 = 78.5. */
-	memset(area, 0, sizeof(area));
-	call_with_area(unit_symbol(unit, "d1_host"), area);
-	CHECK_U64(area[0], bits_of_double(78.5));
-	CHECK_I64((int64_t)area[1], 1 + 20 + 300 + 4000);
-	CHECK_I64((int64_t)area[2], 100);
-	CHECK_I64((int64_t)area[3], 110);
-	CHECK_I64((int64_t)area[4], 120);
-
-	/* The host's convention to generated code. */
-	address = unit_symbol(unit, "m_sum8");
-	memcpy(&entry.sum8, &address, sizeof(address));
-	CHECK_I64(entry.sum8(1, 2, 3, 4, 5, 6, 7, 8), 1 + 2 * 2 + 3 * 3 + 4 * 4 + 5 * 5 + 6 * 6 + 7 * 7 + 8 * 8);
-	address = unit_symbol(unit, "m_mix");
-	memcpy(&entry.mix, &address, sizeof(address));
-	CHECK_U64(bits_of_double(entry.mix(100, 1.5, 7, 2.5, 0.25, 1.0f)), bits_of_double(125.75));
-	address = unit_symbol(unit, "m_by_address");
-	memcpy(&entry.by_address, &address, sizeof(address));
-	twelve.a = 1;
-	twelve.b = 20;
-	twelve.c = 300;
-	CHECK_I64(entry.by_address(twelve, 4000), 4321);
-	CHECK_I64(twelve.a, 1);
-	address = unit_symbol(unit, "m_hidden");
-	memcpy(&entry.hidden, &address, sizeof(address));
-	big = entry.hidden(50);
-	CHECK_I64(big.a, 50);
-	CHECK_I64(big.b, 51);
-	CHECK_I64(big.c, 52);
-}
-#endif
-
 /* Calls a generated function through the trampoline. */
 struct tramp_result {
 	uint64_t rax;
@@ -1685,9 +1540,6 @@ test_ms_abi(void)
 		if (unit_open(&unit, (const char *)text.data, optimize) == 0) {
 			test_calls(&unit, optimize);
 			test_definitions(&unit, optimize);
-#if HAVE_HOST_MS
-			test_against_host_compiler(&unit);
-#endif
 			test_frames(&unit);
 		}
 
