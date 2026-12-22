@@ -98,6 +98,20 @@ done
 	fail "check-efi-image of the file with no relocation"
 }
 
+# Without --machine the script takes the machine from the image; with the wrong
+# one it fails.
+/usr/bin/python3 "$root/mk/tools/check-efi-image.py" --elf "$work/fixtures/pie-aarch64.elf" "$work/fixtures/pie-aarch64.efi" > "$work/check-nomachine.log" 2>&1 || {
+	cat "$work/check-nomachine.log"
+	fail "check-efi-image without --machine"
+}
+if /usr/bin/python3 "$root/mk/tools/check-efi-image.py" --machine x86_64 "$work/fixtures/pie-aarch64.efi" > "$work/check-wrongmachine.log" 2>&1; then
+	fail "check-efi-image with the wrong --machine passed"
+fi
+grep -q "Machine is 0xaa64, not that of x86_64" "$work/check-wrongmachine.log" || {
+	cat "$work/check-wrongmachine.log"
+	fail "check-efi-image with the wrong --machine gave the wrong sentence"
+}
+
 # Runs the tests of the PE loader and of the refusals.
 "$work/pe-test" "$work/fixtures" > "$work/pe-test.log" 2>&1 || {
 	cat "$work/pe-test.log"
@@ -108,7 +122,7 @@ pe_count=$(tail -n 1 "$work/pe-test.log" | sed -n 's/^checks \([0-9][0-9]*\)$/\1
 	cat "$work/pe-test.log"
 	fail "pe-test printed no check count"
 }
-count=$((count + pe_count + 4))
+count=$((count + pe_count + 6))
 
 # The command line tests start here.
 oc=$work/objcopy

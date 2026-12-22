@@ -595,6 +595,11 @@ pe_scan_sections(
 		} else {
 			kind = PE_KIND_READ;
 		}
+		/* An image that relocates itself cannot run code from its writable part. */
+		if (kind == PE_KIND_DATA && work->options->no_base_relocations && (section->flags & ELF_FILE_SHF_EXECINSTR) != 0) {
+			pe_refuse(work->options, "executable section '%s' is above the first writable page", elf_file_section_name(file, index));
+			return EINVAL;
+		}
 		group = &work->groups[kind];
 
 		/* Two segments of one kind cannot be told apart by the image. */
@@ -1061,12 +1066,16 @@ pe_read_places(
 	/* Sorts the places, so that the blocks of a page are together. */
 	qsort(work->places, work->place_count, sizeof(*work->places), pe_compare_places);
 
-	/* A place that two relocations fill is a fault of the input. */
+	/* A place that two relocations fill, wholly or in part, is a fault of the input. */
 	for (index = 1;
 	     index < work->place_count;
 	     index++) {
 		if (work->places[index].place == work->places[index - 1U].place) {
 			pe_refuse(work->options, "two relocations at 0x%llx", (unsigned long long)work->places[index].place);
+			return EINVAL;
+		}
+		if (work->places[index].place - work->places[index - 1U].place < 8U) {
+			pe_refuse(work->options, "relocations at 0x%llx and 0x%llx overlap", (unsigned long long)work->places[index - 1U].place, (unsigned long long)work->places[index].place);
 			return EINVAL;
 		}
 	}

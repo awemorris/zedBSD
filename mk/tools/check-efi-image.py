@@ -7,8 +7,11 @@
 
 """Check a PE32+ UEFI application against the PE/COFF specification.
 
-  check-efi-image.py --machine x86_64|aarch64|riscv64 [--elf INPUT.elf]
+  check-efi-image.py [--machine x86_64|aarch64|riscv64] [--elf INPUT.elf]
                      [--no-base-relocations] IMAGE
+
+Without --machine the machine is the one the image's COFF header names, which
+must be one of the three; with it, the image must name that machine.
 
 The image is checked on its own: the headers, the section table, the entry
 point, the sizes, and the base relocation table.  With --elf the image is also
@@ -93,7 +96,7 @@ class Section:
 class Image:
     """The parts of a PE32+ image that the checks use."""
 
-    def __init__(self, data: bytes, machine: str) -> None:
+    def __init__(self, data: bytes, machine: str | None) -> None:
         self.data = data
         self.machine = machine
         self.parse()
@@ -108,6 +111,10 @@ class Image:
         require(data[pe:pe + 4] == b"PE\0\0", "no PE signature")
         (machine, count, stamp, symbols, symbol_count, optional_size,
          characteristics) = struct.unpack_from("<HHIIIHH", data, pe + 4)
+        if self.machine is None:
+            names = [name for name, values in MACHINES.items() if values["pe"] == machine]
+            require(len(names) == 1, f"Machine is 0x{machine:x}, not one of {', '.join(sorted(MACHINES))}")
+            self.machine = names[0]
         require(machine == MACHINES[self.machine]["pe"],
                 f"Machine is 0x{machine:x}, not that of {self.machine}")
         require(optional_size == OPTIONAL_HEADER_BYTES, f"SizeOfOptionalHeader is 0x{optional_size:x}")
@@ -201,8 +208,12 @@ class Image:
     def check_sizes(self) -> None:
         code = sum(s.raw_size for s in self.sections if s.characteristics & SECTION_CODE)
         initialized = sum(s.raw_size for s in self.sections if s.characteristics & SECTION_INITIALIZED_DATA)
+        # Only the writable data has zero-filled memory past its raw data; the
+        # read-only data may be longer in memory only to reach the next section.
         uninitialized = sum(max(s.virtual_size - s.raw_size, 0)
-                            for s in self.sections if s.characteristics & SECTION_INITIALIZED_DATA)
+                            for s in self.sections
+                            if s.characteristics & SECTION_INITIALIZED_DATA
+                            and s.characteristics & SECTION_WRITE)
         require(self.size_of_code == code, f"SizeOfCode is 0x{self.size_of_code:x}, not 0x{code:x}")
         require(self.size_of_initialized == initialized,
                 f"SizeOfInitializedData is 0x{self.size_of_initialized:x}, not 0x{initialized:x}")
@@ -382,7 +393,7 @@ def check_against_elf(image: Image, elf: Elf, machine: str, no_base_relocations:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--machine", required=True, choices=sorted(MACHINES))
+    parser.add_argument("--machine", choices=sorted(MACHINES))
     parser.add_argument("--elf", type=Path)
     parser.add_argument("--no-base-relocations", action="store_true")
     parser.add_argument("image", type=Path)
@@ -391,7 +402,7 @@ def main() -> int:
         image = Image(args.image.read_bytes(), args.machine)
         image.check(args.no_base_relocations)
         if args.elf is not None:
-            check_against_elf(image, Elf(args.elf.read_bytes(), args.machine), args.machine,
+            check_against_elf(image, Elf(args.elf.read_bytes(), image.machine), image.machine,
                               args.no_base_relocations)
         else:
             image.base_relocations()

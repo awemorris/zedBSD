@@ -86,6 +86,11 @@ struct hand_spec {
 	uint64_t reloc_addend[4];
 	unsigned extra_flags;		/* p_flags of the segment of .extra, 0 for none */
 	uint64_t extra_address;
+	int extra_code;			/* marks .extra as executable code (SHF_EXECINSTR) */
+	int rel;			/* adds DT_REL */
+	uint64_t relaent;		/* DT_RELAENT, 0 for 24 */
+	uint64_t relasz_extra;		/* added to DT_RELASZ */
+	int no_load;			/* gives no PT_LOAD segment */
 };
 
 /* How many checks have been made so far. */
@@ -126,6 +131,7 @@ static void put_section(unsigned char *image, size_t index, uint32_t name, uint3
 static void put_segment(unsigned char *image, size_t index, uint32_t type, uint32_t flags, uint64_t address, uint64_t filesz, uint64_t memsz);
 static size_t hand_build(unsigned char *image, const struct hand_spec *spec);
 static void refusal(const struct hand_spec *spec, const char *format, int no_base, const char *sentence);
+static void header_refusal(int is64, int big_endian, const char *sentence);
 static void refusal_tests(void);
 
 /* Records one check. */
@@ -169,9 +175,17 @@ read_file(
 	fseek(file, 0, SEEK_END);
 	length = ftell(file);
 	fseek(file, 0, SEEK_SET);
+	if (length < 0) {
+		printf("FAIL: cannot find the length of %s\n", path);
+		exit(1);
+	}
 
 	/* Reads it. */
 	data = malloc((size_t)length + 1U);
+	if (data == NULL) {
+		printf("FAIL: no memory for %s\n", path);
+		exit(1);
+	}
 	done = fread(data, 1, (size_t)length, file);
 	fclose(file);
 	if (done != (size_t)length) {
@@ -396,7 +410,10 @@ load_test(
 			compare_end = reloc_rva;
 		same = memcmp(memory + headers_size, expected + headers_size, compare_end - headers_size) == 0;
 		if (!same && getenv("PE_TEST_DEBUG") != NULL) {
-			for (index = headers_size; index < compare_end; index++) {
+			/* Shows where the images first differ, to help find the fault. */
+			for (index = headers_size;
+			     index < compare_end;
+			     index++) {
 				if (memory[index] != expected[index]) {
 					printf("first difference at 0x%zx: pe %02x elf %02x\n", index, memory[index], expected[index]);
 					break;
@@ -504,6 +521,13 @@ hand_build(
 	size_t sections;
 	size_t index;
 	size_t dynamic_count;
+	uint32_t load_type;
+	uint64_t extra_section_flags;
+
+	/* The flags of .extra: loaded, and code when asked. */
+	extra_section_flags = ELF_FILE_SHF_ALLOC;
+	if (spec->extra_code)
+		extra_section_flags |= ELF_FILE_SHF_EXECINSTR;
 
 	/* Starts with zeros. */
 	memset(image, 0, HAND_FILE_SIZE);
@@ -535,14 +559,19 @@ hand_build(
 		put64(dynamic + dynamic_count * 16U + 8U, HAND_RELA);
 		dynamic_count++;
 	}
+	if (spec->rel) {
+		put64(dynamic + dynamic_count * 16U, ELF_FILE_DT_REL);
+		put64(dynamic + dynamic_count * 16U + 8U, HAND_RELA);
+		dynamic_count++;
+	}
 	put64(dynamic + dynamic_count * 16U, ELF_FILE_DT_RELA);
 	put64(dynamic + dynamic_count * 16U + 8U, HAND_RELA);
 	dynamic_count++;
 	put64(dynamic + dynamic_count * 16U, ELF_FILE_DT_RELASZ);
-	put64(dynamic + dynamic_count * 16U + 8U, spec->reloc_count * 24U);
+	put64(dynamic + dynamic_count * 16U + 8U, spec->reloc_count * 24U + spec->relasz_extra);
 	dynamic_count++;
 	put64(dynamic + dynamic_count * 16U, ELF_FILE_DT_RELAENT);
-	put64(dynamic + dynamic_count * 16U + 8U, 24);
+	put64(dynamic + dynamic_count * 16U + 8U, spec->relaent != 0 ? spec->relaent : 24);
 	dynamic_count++;
 
 	/* The relocations. */
@@ -556,14 +585,17 @@ hand_build(
 	}
 
 	/* The program headers: code, data, dynamic, and what the fault adds. */
+	load_type = ELF_FILE_PT_LOAD;
+	if (spec->no_load)
+		load_type = ELF_FILE_PT_NOTE;
 	segments = 0;
-	put_segment(image, segments++, ELF_FILE_PT_LOAD, spec->text_flags, HAND_TEXT, 16, 16);
-	put_segment(image, segments++, ELF_FILE_PT_LOAD, spec->data_flags, HAND_DATA, 0x140, 0x2000);
+	put_segment(image, segments++, load_type, spec->text_flags, HAND_TEXT, 16, 16);
+	put_segment(image, segments++, load_type, spec->data_flags, HAND_DATA, 0x140, 0x2000);
 	put_segment(image, segments++, ELF_FILE_PT_DYNAMIC, ELF_FILE_PF_R | ELF_FILE_PF_W, HAND_DYNAMIC, 0x80, 0x80);
 	if (spec->tls)
 		put_segment(image, segments++, ELF_FILE_PT_TLS, ELF_FILE_PF_R, HAND_DATA, 8, 8);
 	if (spec->extra_flags != 0)
-		put_segment(image, segments++, ELF_FILE_PT_LOAD, spec->extra_flags, spec->extra_address, 8, 8);
+		put_segment(image, segments++, load_type, spec->extra_flags, spec->extra_address, 8, 8);
 
 	/* The section headers; the first is the empty one. */
 	sections = 1;
@@ -571,10 +603,10 @@ hand_build(
 	put_section(image, sections++, 7, ELF_FILE_SHT_PROGBITS, ELF_FILE_SHF_ALLOC | ELF_FILE_SHF_WRITE, HAND_DATA, 64, 0);
 	put_section(image, sections++, 13, ELF_FILE_SHT_DYNAMIC, ELF_FILE_SHF_ALLOC | ELF_FILE_SHF_WRITE, HAND_DYNAMIC, dynamic_count * 16U, 16);
 	put_section(image, sections++, 22, ELF_FILE_SHT_RELA, ELF_FILE_SHF_ALLOC, HAND_RELA, spec->reloc_count * 24U, 24);
-	put_section(image, sections++, 33, ELF_FILE_SHT_NOBITS, ELF_FILE_SHF_ALLOC | ELF_FILE_SHF_WRITE, HAND_BSS, 0x1ec0, 0);
+	put_section(image, sections++, 32, ELF_FILE_SHT_NOBITS, ELF_FILE_SHF_ALLOC | ELF_FILE_SHF_WRITE, HAND_BSS, 0x1ec0, 0);
 	if (spec->extra_flags != 0)
-		put_section(image, sections++, 38, ELF_FILE_SHT_PROGBITS, ELF_FILE_SHF_ALLOC, spec->extra_address, 8, 0);
-	put_section(image, sections++, 45, ELF_FILE_SHT_STRTAB, 0, HAND_STRINGS, sizeof(names), 0);
+		put_section(image, sections++, 37, ELF_FILE_SHT_PROGBITS, extra_section_flags, spec->extra_address, 8, 0);
+	put_section(image, sections++, 44, ELF_FILE_SHT_STRTAB, 0, HAND_STRINGS, sizeof(names), 0);
 
 	/* The section name table is not loaded: its address is 0. */
 	put64(image + HAND_SECTIONS + (sections - 1U) * 64U + 16, 0);
@@ -652,6 +684,66 @@ refusal(
 		snprintf(what, sizeof(what), "refused with '%s' (error %d, message '%s')", sentence, error, message);
 		check(error == EINVAL && out == NULL && strstr(message, sentence) != NULL, what);
 	}
+	elf_file_close(&file);
+}
+
+/*
+ * Converts a file that is only an ELF header of the given class and byte
+ * order, and tells whether it was refused with a sentence that holds the
+ * given text.
+ */
+static void
+header_refusal(
+	int is64,
+	int big_endian,
+	const char *sentence)
+{
+	unsigned char image[64];
+	struct elf_file file;
+	struct objcopy_options options;
+	char message[256];
+	char what[400];
+	unsigned char *out;
+	size_t out_size;
+	int error;
+
+	/* The identification, a shared object for the x86_64, and no tables. */
+	memset(image, 0, sizeof(image));
+	image[0] = 0x7f;
+	image[1] = 'E';
+	image[2] = 'L';
+	image[3] = 'F';
+	image[4] = (unsigned char)(is64 ? 2 : 1);
+	image[5] = (unsigned char)(big_endian ? 2 : 1);
+	image[6] = 1;
+	if (big_endian) {
+		image[17] = (unsigned char)ELF_FILE_ET_DYN;
+		image[19] = (unsigned char)ELF_FILE_EM_X86_64;
+		image[23] = 1;
+	} else {
+		image[16] = (unsigned char)ELF_FILE_ET_DYN;
+		image[18] = (unsigned char)ELF_FILE_EM_X86_64;
+		image[20] = 1;
+	}
+
+	/* Opens the file. */
+	error = elf_file_open(image, sizeof(image), &file);
+	check(error == 0, "the header-only file opens");
+	if (error != 0)
+		return;
+
+	/* Converts it, and it must be refused with the sentence. */
+	memset(&options, 0, sizeof(options));
+	options.output_format = "efi-app-x86_64";
+	options.message = message;
+	options.message_size = sizeof(message);
+	message[0] = '\0';
+	out = NULL;
+	out_size = 0;
+	error = objcopy_write_efi(&file, &options, &out, &out_size);
+	snprintf(what, sizeof(what), "refused with '%s' (error %d, message '%s')", sentence, error, message);
+	check(error == EINVAL && out == NULL && strstr(message, sentence) != NULL, what);
+	free(out);
 	elf_file_close(&file);
 }
 
@@ -741,6 +833,54 @@ refusal_tests(void)
 	spec.reloc_offset[1] = HAND_DATA;
 	spec.reloc_type[1] = 8;
 	refusal(&spec, "efi-app-x86_64", 0, "two relocations at 0x2000");
+
+	/* Two relocations whose eight bytes partly overlap. */
+	hand_default(&spec);
+	spec.reloc_offset[1] = HAND_DATA + 4;
+	spec.reloc_type[1] = 8;
+	refusal(&spec, "efi-app-x86_64", 0, "relocations at 0x2000 and 0x2004 overlap");
+
+	/* Two relocations side by side, eight bytes apart, do not overlap. */
+	hand_default(&spec);
+	spec.reloc_offset[1] = HAND_DATA + 8;
+	spec.reloc_type[1] = 8;
+	refusal(&spec, "efi-app-x86_64", 0, NULL);
+
+	/* Relocations without addends. */
+	hand_default(&spec);
+	spec.rel = 1;
+	refusal(&spec, "efi-app-x86_64", 0, "relocations without addends (DT_REL) are not supported");
+
+	/* An entry size of the relocation table other than 24. */
+	hand_default(&spec);
+	spec.relaent = 16;
+	refusal(&spec, "efi-app-x86_64", 0, "relocation entry size is not 24");
+
+	/* A size of the relocation table that is not a whole number of entries. */
+	hand_default(&spec);
+	spec.relasz_extra = 8;
+	refusal(&spec, "efi-app-x86_64", 0, "relocation table size is not a multiple of 24");
+
+	/* A size of the relocation table other than the size of its section. */
+	hand_default(&spec);
+	spec.relasz_extra = 24;
+	refusal(&spec, "efi-app-x86_64", 0, "relocation sections do not match the dynamic table");
+
+	/* No loadable segment. */
+	hand_default(&spec);
+	spec.no_load = 1;
+	refusal(&spec, "efi-app-x86_64", 0, "no loadable segment");
+
+	/* A 32-bit file, and a big endian file. */
+	header_refusal(0, 0, "not a 64-bit little-endian ELF file");
+	header_refusal(1, 1, "not a 64-bit little-endian ELF file");
+
+	/* Code above the first writable page of an image that relocates itself. */
+	hand_default(&spec);
+	spec.extra_flags = ELF_FILE_PF_R | ELF_FILE_PF_X;
+	spec.extra_address = 0x4000;
+	spec.extra_code = 1;
+	refusal(&spec, "efi-app-x86_64", 1, "executable section '.extra' is above the first writable page");
 
 	/* A place outside the loaded data: past every section, and in the zero-filled data. */
 	hand_default(&spec);

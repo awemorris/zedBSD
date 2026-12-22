@@ -10,7 +10,7 @@
  * memory: the flat binary image, the rewritten ELF file and the PE32+ file of
  * a UEFI application.
  *
- * Both parts read a file opened by elf_file_open and never change it.  They
+ * The three parts read a file opened by elf_file_open and never change it.  They
  * return 0, EINVAL when the file or the options cannot be honoured, or
  * ENOMEM; on EINVAL the options' message buffer, when it is given, holds a
  * sentence that names what was refused.
