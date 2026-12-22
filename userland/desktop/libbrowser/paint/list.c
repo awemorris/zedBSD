@@ -3354,10 +3354,14 @@ list_fragment(
 			return;
 		}
 	}
-	error = list_push_text(walk, &item);
-	if (error != 0) {
-		walk->error = error;
-		return;
+
+	/* Glyphs without alpha are not drawn. */
+	if ((item.color >> 24) != 0U) {
+		error = list_push_text(walk, &item);
+		if (error != 0) {
+			walk->error = error;
+			return;
+		}
 	}
 
 	/* An underline runs under the fragment, a tenth of the size below the baseline. */
