@@ -337,7 +337,8 @@ shell_touch_event(
 		kl_gesture_cancel(touch->gesture);
 		touch->followed = 0;
 		touch->held = 0;
-		touch->lifted = 0;
+		if (touch->lifted)
+			touch_lift_drop(touch);
 		touch_drop_waiting(touch);
 		touch_cancel_fingers(touch);
 		printf("ZBROWSER TOUCH cancel\n");
@@ -450,7 +451,7 @@ touch_tick_fingers(
 		touch->moving = 0;
 		printf("ZBROWSER TOUCH rest scroll=%.0f\n", touch->scroll);
 		fflush(stdout);
-		if (touch->target == SHELL_TOUCH_TARGET_INNER)
+		if (touch->target == SHELL_TOUCH_TARGET_INNER && !touch->lifted)
 			touch_leave_inner(touch);
 	}
 
@@ -1367,6 +1368,12 @@ touch_pad_stop(
 		touch->pad_stop_us = time;
 		printf("ZBROWSER TOUCH pad-lift-wait moves=%u\n", touch->pad_held);
 		fflush(stdout);
+		return;
+	}
+
+	/* The fingers lifted before the answer and the view has answered since: the gesture is carried out now. */
+	if (touch->pad_lifted) {
+		touch_pad_carry(touch, event->arrival);
 		return;
 	}
 

@@ -77,6 +77,9 @@ struct env {
 	int answer_after;
 	int answer_kind;
 
+	/* How many pages' touch-action the page is asked for (page_uses): 0 for a page with none. */
+	int uses;
+
 	/* The inner scroller's distance given to the view, the gestures ended, and the page's lowest and highest scroll. */
 	double inner;
 	unsigned ended;
@@ -126,7 +129,7 @@ printed(struct env *env, const char *text)
 static void
 poll(struct env *env)
 {
-	shell_touch_page_uses(&env->touch, 0);
+	shell_touch_page_uses(&env->touch, env->uses);
 	if (env->asked == 0U || env->answer_after == NEVER)
 		return;
 	if (now_us < env->asked_us + (uint64_t)env->answer_after)
@@ -458,6 +461,95 @@ test_finger_lift_answer_then_down(void)
 	env_close(&env);
 }
 
+/* The page answers the touch-action of every finger it was asked about. */
+static void
+page_answer(struct env *env, unsigned actions)
+{
+	uint32_t contact[SHELL_TOUCH_FINGERS];
+	unsigned count;
+	unsigned index;
+
+	count = shell_touch_unanswered(&env->touch, contact, SHELL_TOUCH_FINGERS);
+	for (index = 0; index < count; index++)
+		shell_touch_answer(&env->touch, contact[index], actions);
+}
+
+/* A page with a touch-action: the finger drags until the view is asked. */
+static void
+drag_until_asked(struct env *env, float *y)
+{
+	int index;
+
+	finger_down(env, y);
+	for (index = 0; index < 8 && env->asked == 0U; index++)
+		finger_drag(env, 1, 20.0f, y);
+}
+
+/* (g4) The page has a touch-action; the view answers inner, the finger lifts, then the page allows the scroll: the inner scroller flies on, the page stays. */
+static void
+test_finger_lift_inner_then_page(void)
+{
+	struct env env;
+	float y;
+	int index;
+	int when;
+
+	for (when = 0; when < 2; when++) {
+		env_open(&env, NEVER, SHELL_TOUCH_ANSWER_INNER);
+		env.uses = 1;
+		env.scroll = 1000.0;
+		drag_until_asked(&env, &y);
+		CHECK(env.asked != 0U, "g4: not asked");
+		if (when == 0) {
+			shell_touch_target(&env.touch, env.asked, SHELL_TOUCH_ANSWER_INNER, 0.0, 0.0, 0.0, 0.0, 0.0, INNER_HIGH, 300.0, 300.0);
+			round_once(&env);
+		}
+		feed(&env, SHELL_TOUCH_UP, 1, 0.0f, 0.0f);
+		if (when == 1)
+			shell_touch_target(&env.touch, env.asked, SHELL_TOUCH_ANSWER_INNER, 0.0, 0.0, 0.0, 0.0, 0.0, INNER_HIGH, 300.0, 300.0);
+		round_once(&env);
+		page_answer(&env, SHELL_TOUCH_ACTIONS_ALL);
+		for (index = 0; index < 100; index++)
+			round_once(&env);
+		CHECK(fabs(env.scroll - 1000.0) < 0.5, "g4/%d: the page moved to %.1f", when, env.scroll);
+		CHECK(env.inner > 40.0, "g4/%d: the inner scroller got only %.1f", when, env.inner);
+		env_close(&env);
+	}
+}
+
+/* (g5) The finger lifts, the view answers inner, the compositor cancels: no inner scroller is left, and a tap after it moves nothing. */
+static void
+test_finger_lift_cancel(void)
+{
+	struct env env;
+	float y;
+	int index;
+	double inner;
+
+	env_open(&env, NEVER, SHELL_TOUCH_ANSWER_INNER);
+	env.uses = 1;
+	env.scroll = 1000.0;
+	drag_until_asked(&env, &y);
+	feed(&env, SHELL_TOUCH_UP, 1, 0.0f, 0.0f);
+	round_once(&env);
+	round_once(&env);
+	shell_touch_target(&env.touch, env.asked, SHELL_TOUCH_ANSWER_INNER, 0.0, 0.0, 0.0, 0.0, 0.0, INNER_HIGH, 300.0, 300.0);
+	round_once(&env);
+	feed(&env, SHELL_TOUCH_CANCEL, -1, 0.0f, 0.0f);
+	round_once(&env);
+	CHECK(env.touch.target == SHELL_TOUCH_TARGET_PAGE && env.touch.owner == SHELL_TOUCH_OWNER_NONE, "g5: target %d owner %d after the cancel", env.touch.target, env.touch.owner);
+	inner = env.inner;
+	feed(&env, SHELL_TOUCH_DOWN, 2, 100.0f, 500.0f);
+	round_once(&env);
+	feed(&env, SHELL_TOUCH_UP, 2, 0.0f, 0.0f);
+	round_once(&env);
+	for (index = 0; index < 20; index++)
+		round_once(&env);
+	CHECK(fabs(env.scroll - 1000.0) < 0.5, "g5: the tap moved the page to %.1f", env.scroll);
+	CHECK(fabs(env.inner - inner) < 0.5, "g5: the tap moved the inner scroller by %.1f", env.inner - inner);
+	env_close(&env);
+}
+
 /* A touch pad's two fingers move by `step` each round. */
 static double
 pad_moves(struct env *env, int rounds, float step)
@@ -596,6 +688,8 @@ main(void)
 	test_finger_lift_before_guess();
 	test_finger_lift_no_answer();
 	test_finger_lift_answer_then_down();
+	test_finger_lift_inner_then_page();
+	test_finger_lift_cancel();
 	test_pad_no_answer();
 	test_pad_inner();
 	test_pad_lift_no_answer();
