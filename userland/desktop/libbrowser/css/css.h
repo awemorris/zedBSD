@@ -639,6 +639,12 @@ enum css_box_sizing {
 	CSS_BOX_SIZING_BORDER
 };
 
+/* The values of box-decoration-break: whether a box split across lines keeps one border and padding (slice) or repeats them on every fragment (clone). */
+enum css_box_decoration_break {
+	CSS_BOX_DECORATION_SLICE,
+	CSS_BOX_DECORATION_CLONE
+};
+
 /* The values of list-style-type. */
 enum css_list_style {
 	CSS_LIST_DISC,
@@ -1110,6 +1116,7 @@ struct css_style {
 	struct css_length padding[4];
 	struct css_length offset[4];
 	int box_sizing;
+	int box_decoration_break;
 	/* content-visibility: 0 visible, 1 auto, 2 hidden (the content is skipped and the box is size-contained). */
 	int content_visibility;
 

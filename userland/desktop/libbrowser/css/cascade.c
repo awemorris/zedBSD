@@ -9323,6 +9323,9 @@ cascade_apply(
 	case CSS_PROP_BOX_SIZING:
 		style->box_sizing = value->keyword;
 		break;
+	case CSS_PROP_BOX_DECORATION_BREAK:
+		style->box_decoration_break = value->keyword;
+		break;
 	case CSS_PROP_CONTENT_VISIBILITY:
 		style->content_visibility = value->keyword;
 		break;
@@ -9588,6 +9591,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_BOX_SIZING:
 		style->box_sizing = parent->box_sizing;
+		break;
+	case CSS_PROP_BOX_DECORATION_BREAK:
+		style->box_decoration_break = parent->box_decoration_break;
 		break;
 	case CSS_PROP_CONTENT_VISIBILITY:
 		style->content_visibility = parent->content_visibility;
