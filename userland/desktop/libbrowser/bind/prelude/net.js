@@ -1288,7 +1288,8 @@
       this._async = async === undefined ? true : !!async;
       this._headers = new Headers();
       this._status = 0; this._statusText = ''; this._clear(); this._responseHeaders = new Headers(); this._sent = false; this._uploadLength = -1;
-      if (this._state !== 1) setState(this, 1); else fire(this, 'readystatechange');
+      // An object that is OPENED already (a request under way or not) stays so without an event.
+      if (this._state !== 1) setState(this, 1);
     }
     setRequestHeader(name, value) {
       if (this._state !== 1 || this._sent) throw new DOMException("Failed to execute 'setRequestHeader' on 'XMLHttpRequest': The object's state must be OPENED.", 'InvalidStateError');
