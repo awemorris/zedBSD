@@ -1436,7 +1436,9 @@ These are the rules of the processor ABI of each target (the System V x86-64
 ABI, the Arm 64-bit ABI and the RISC-V ELF ABI).
 The attribute
 .B packed
-makes the alignment of a structure and of its members 1,
+makes the alignment of a structure and of its members 1, and on one member
+(written among its specifiers, after its declarator, or after the width of a
+bit-field) that of the member alone,
 .B aligned
 and the specifier
 .B _Alignas
@@ -1566,7 +1568,8 @@ has size 5 and alignment 1 on x86_64 and riscv64, and size 8 and alignment 4
 on arm64.
 .PP
 In a structure or union with the attribute
-.B packed
+.BR packed ,
+and for a bit-field that has the attribute itself,
 a bit-field takes the next bit, whatever its type, so it may lie across the
 boundary of any unit, and it gives the structure no alignment; a bit-field of
 width 0 still moves the next member to the next boundary of the alignment of
@@ -1581,6 +1584,10 @@ unit covers (one that touches 9 bytes, or
 after
 .B "unsigned a : 4"
 in a packed structure of 5 bytes) is an error.
+The attribute
+.B aligned
+on a bit-field moves its first bit to a multiple of the alignment, packed or
+not, and a named one gives that alignment to the structure or union.
 .PP
 When a structure is passed or returned by value, each named bit-field counts
 for the calling convention by the bytes that hold its bits, not by the unit it
