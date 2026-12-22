@@ -1410,6 +1410,59 @@ test_builtin_object_file(void)
 	rmdir(directory);
 }
 
+/* Compiles source and checks the inline mode and the returns-twice mark of the function name. */
+static void
+check_function_marks(
+	const char *source,
+	const char *name,
+	enum ir_inline_mode mode,
+	int returns_twice)
+{
+	struct fe_test_unit unit;
+	const struct ir_symbol *object;
+	int status;
+
+	status = open_unit(&unit, "x86_64", source, 0);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	object = find_object(&unit, name);
+	CHECK(object != NULL && object->func != NULL);
+	if (object != NULL && object->func != NULL) {
+		CHECK_I64(object->func->inline_mode, mode);
+		CHECK_I64(object->func->calls_returns_twice, returns_twice);
+		if (object->func->inline_mode != mode || object->func->calls_returns_twice != returns_twice)
+			printf("  case: %s of %s\n", name, source);
+	}
+
+	fe_test_close(&unit);
+}
+
+/* Checks that the inlining attributes and the setjmp mark reach the function of the IR. */
+static void
+test_inline_attributes(void)
+{
+	/* noinline and always_inline, in either order, with noinline winning. */
+	check_function_marks("__attribute__((noinline)) int a(void) { return 1; }\n", "a", IR_INLINE_NEVER, 0);
+	check_function_marks("__attribute__((always_inline)) static inline int b(void) { return 2; }\nint use(void) { return b(); }\n", "b", IR_INLINE_ALWAYS, 0);
+	check_function_marks("__attribute__((noinline, always_inline)) int e(void) { return 5; }\n", "e", IR_INLINE_NEVER, 0);
+	check_function_marks("__attribute__((always_inline, noinline)) int e(void) { return 5; }\n", "e", IR_INLINE_NEVER, 0);
+
+	/* The word inline alone is a hint, and a plain function has no mode. */
+	check_function_marks("static inline int c(void) { return 3; }\nint use(void) { return c(); }\n", "c", IR_INLINE_HINT, 0);
+	check_function_marks("int d(void) { return 4; }\n", "d", IR_INLINE_DEFAULT, 0);
+
+	/* A definition keeps what its earlier declaration said. */
+	check_function_marks("int f(void) __attribute__((noinline));\nint f(void) { return 6; }\n", "f", IR_INLINE_NEVER, 0);
+
+	/* A function that calls setjmp is marked, and no other. */
+	check_function_marks("int setjmp(void *);\nint g(void *p) { return setjmp(p); }\nint h(void) { return 1; }\n", "g", IR_INLINE_DEFAULT, 1);
+	check_function_marks("int setjmp(void *);\nint g(void *p) { return setjmp(p); }\nint h(void) { return 1; }\n", "h", IR_INLINE_DEFAULT, 0);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -1420,6 +1473,7 @@ main(void)
 
 	/* Runs the tests in the order they are written. */
 	test_builtin_attributes();
+	test_inline_attributes();
 	test_builtin_functions();
 	test_builtin_offsetof();
 	test_builtin_gnu_extensions();

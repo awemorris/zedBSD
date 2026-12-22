@@ -46,6 +46,9 @@
 #define PASS_DCE 5
 #define PASS_ALL 6
 #define PASS_CSE 7
+#define PASS_SINGLE 8
+#define PASS_THREAD 9
+#define PASS_RELEASE 10
 
 /*
  * One module read from text, with the sink its diagnostics go to; closed by
@@ -156,6 +159,7 @@ static void reason_of(const char *message, char *reason, size_t size);
 static void expect_same_result(const char *label, const struct ir_interp_result *before, const struct ir_interp_result *after);
 static unsigned expect_pass_keeps_meaning(const char *label, const char *text, int pass, int expected_exit);
 static void expect_function_text(const char *label, const char *text, int pass, const char *expected);
+static void expect_pass_result(const char *label, const char *text, int pass, const char *expected, unsigned expected_changes);
 static void check_int_row(const struct int_row *row);
 static void format_float_text(char *text, const struct float_row *row, int binary);
 static void check_float_row(const struct zc_target *target, const struct float_row *row, int binary);
@@ -342,6 +346,18 @@ run_pass(
 
 		case PASS_CSE:
 			changes += ir_opt_cse(symbol->func);
+			break;
+
+		case PASS_SINGLE:
+			changes += ir_opt_single_copies(symbol->func);
+			break;
+
+		case PASS_THREAD:
+			changes += ir_opt_thread_constant(symbol->func);
+			break;
+
+		case PASS_RELEASE:
+			changes += ir_opt_release_slots(symbol->func);
 			break;
 
 		default:
@@ -663,6 +679,41 @@ expect_function_text(
 	CHECK_STR(text_of(&printed), expected);
 	if (strcmp(text_of(&printed), expected) != 0)
 		printf("  case: %s\n  got:\n%s\n", label, text_of(&printed));
+
+	zc_buf_free(&printed);
+	fixture_close(&fixture);
+}
+
+/*
+ * Checks that running a pass on text turns the function $f into exactly the expected text, and that the pass reports expected_changes changes.
+ */
+static void
+expect_pass_result(
+	const char *label,
+	const char *text,
+	int pass,
+	const char *expected,
+	unsigned expected_changes)
+{
+	struct fixture fixture;
+	struct zc_buf printed;
+	unsigned changes;
+	int opened;
+
+	/* Reads the program, runs the pass and prints the function. */
+	opened = fixture_open(&fixture, &zc_target_x86_64, text, 1);
+	if (opened != 0) {
+		fixture_close(&fixture);
+		return;
+	}
+
+	changes = run_pass(&fixture, pass);
+	verify_fixture(&fixture);
+	print_function(&fixture, "f", &printed);
+	CHECK_STR(text_of(&printed), expected);
+	CHECK_U64(changes, expected_changes);
+	if (strcmp(text_of(&printed), expected) != 0 || changes != expected_changes)
+		printf("  case: %s\n  changes: %u\n  got:\n%s\n", label, changes, text_of(&printed));
 
 	zc_buf_free(&printed);
 	fixture_close(&fixture);
@@ -2695,6 +2746,512 @@ test_copy_propagate(void)
 	    PASS_COPY, 18);
 }
 
+/* Checks the propagation of a copy across blocks. */
+static void
+test_single_copies(void)
+{
+	/* A copy of a parameter that nobody assigns is read through, in another block. */
+	expect_pass_result("param copy across a branch",
+	    "func $f global (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = copy.i32 v1\n"
+	    "  br b1\n"
+	    "b1:\n"
+	    "  v3 = add.i32 v2, 1\n"
+	    "  ret v3\n"
+	    "}\n",
+	    PASS_SINGLE,
+	    "func $f global (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = copy.i32 v1\n"
+	    "  br b1\n"
+	    "b1:\n"
+	    "  v3 = add.i32 v1, 1\n"
+	    "  ret v3\n"
+	    "}\n", 1);
+
+	/* A parameter that is assigned again is two values, so the copy is kept. */
+	expect_pass_result("param assigned again",
+	    "func $f global (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = copy.i32 v1\n"
+	    "  v1 = add.i32 v1, 1\n"
+	    "  br b1\n"
+	    "b1:\n"
+	    "  v3 = add.i32 v2, 1\n"
+	    "  ret v3\n"
+	    "}\n",
+	    PASS_SINGLE,
+	    "func $f global (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = copy.i32 v1\n"
+	    "  v1 = add.i32 v1, 1\n"
+	    "  br b1\n"
+	    "b1:\n"
+	    "  v3 = add.i32 v2, 1\n"
+	    "  ret v3\n"
+	    "}\n", 0);
+
+	/* A parameter that is assigned once, to a constant, on one path still has the value it was called with on the other: the copy is not the constant. */
+	expect_pass_result("param assigned once to a constant",
+	    "func $f global (i32 v1, i32 v2) -> i32 {\n"
+	    "b0:\n"
+	    "  v3 = copy.i32 v1\n"
+	    "  cbr v2, b1, b2\n"
+	    "b1:\n"
+	    "  v1 = const.i32 5\n"
+	    "  br b2\n"
+	    "b2:\n"
+	    "  v4 = add.i32 v3, 1\n"
+	    "  ret v4\n"
+	    "}\n",
+	    PASS_SINGLE,
+	    "func $f global (i32 v1, i32 v2) -> i32 {\n"
+	    "b0:\n"
+	    "  v3 = copy.i32 v1\n"
+	    "  cbr v2, b1, b2\n"
+	    "b1:\n"
+	    "  v1 = const.i32 5\n"
+	    "  br b2\n"
+	    "b2:\n"
+	    "  v4 = add.i32 v3, 1\n"
+	    "  ret v4\n"
+	    "}\n", 0);
+
+	/* A register assigned twice is not a single copy. */
+	expect_pass_result("two assignments",
+	    "func $f global (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  cbr v1, b1, b2\n"
+	    "b1:\n"
+	    "  v2 = copy.i32 v1\n"
+	    "  br b3\n"
+	    "b2:\n"
+	    "  v2 = copy.i32 5\n"
+	    "  br b3\n"
+	    "b3:\n"
+	    "  ret v2\n"
+	    "}\n",
+	    PASS_SINGLE,
+	    "func $f global (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  cbr v1, b1, b2\n"
+	    "b1:\n"
+	    "  v2 = copy.i32 v1\n"
+	    "  br b3\n"
+	    "b2:\n"
+	    "  v2 = copy.i32 5\n"
+	    "  br b3\n"
+	    "b3:\n"
+	    "  ret v2\n"
+	    "}\n", 0);
+
+	/* A source set once, before the copy in the same block, is read through. */
+	expect_pass_result("source set earlier in the block",
+	    "func $f global (i64 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = load.i32 [v1+0] align 4\n"
+	    "  v3 = copy.i32 v2\n"
+	    "  br b1\n"
+	    "b1:\n"
+	    "  v4 = add.i32 v3, 1\n"
+	    "  ret v4\n"
+	    "}\n",
+	    PASS_SINGLE,
+	    "func $f global (i64 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = load.i32 [v1+0] align 4\n"
+	    "  v3 = copy.i32 v2\n"
+	    "  br b1\n"
+	    "b1:\n"
+	    "  v4 = add.i32 v2, 1\n"
+	    "  ret v4\n"
+	    "}\n", 1);
+
+	/* In a loop, a use between the source's assignment and the copy sees the previous iteration's copy: it stays, the use after the loop changes. */
+	expect_pass_result("loop carried copy",
+	    "func $f global (i64 v1, i32 v2) -> i32 {\n"
+	    "b0:\n"
+	    "  br b1\n"
+	    "b1:\n"
+	    "  v4 = load.i32 [v1+0] align 4\n"
+	    "  v6 = add.i32 v3, 1\n"
+	    "  v3 = copy.i32 v4\n"
+	    "  cbr v2, b1, b2\n"
+	    "b2:\n"
+	    "  v7 = add.i32 v3, v6\n"
+	    "  ret v7\n"
+	    "}\n",
+	    PASS_SINGLE,
+	    "func $f global (i64 v1, i32 v2) -> i32 {\n"
+	    "b0:\n"
+	    "  br b1\n"
+	    "b1:\n"
+	    "  v4 = load.i32 [v1+0] align 4\n"
+	    "  v6 = add.i32 v3, 1\n"
+	    "  v3 = copy.i32 v4\n"
+	    "  cbr v2, b1, b2\n"
+	    "b2:\n"
+	    "  v7 = add.i32 v4, v6\n"
+	    "  ret v7\n"
+	    "}\n", 1);
+
+	/* A register set once to an integer constant becomes the constant where the position takes one; a return value does not. */
+	expect_pass_result("integer constant",
+	    "func $f global (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = copy.i32 5\n"
+	    "  br b1\n"
+	    "b1:\n"
+	    "  v3 = add.i32 v1, v2\n"
+	    "  ret v2\n"
+	    "}\n",
+	    PASS_SINGLE,
+	    "func $f global (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = copy.i32 5\n"
+	    "  br b1\n"
+	    "b1:\n"
+	    "  v3 = add.i32 v1, 5\n"
+	    "  ret v2\n"
+	    "}\n", 1);
+
+	/* A function that calls setjmp keeps every value as it is. */
+	expect_pass_result("returns twice",
+	    "func $f global returnstwice (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = copy.i32 v1\n"
+	    "  br b1\n"
+	    "b1:\n"
+	    "  v3 = add.i32 v2, 1\n"
+	    "  ret v3\n"
+	    "}\n",
+	    PASS_SINGLE,
+	    "func $f global returnstwice (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = copy.i32 v1\n"
+	    "  br b1\n"
+	    "b1:\n"
+	    "  v3 = add.i32 v2, 1\n"
+	    "  ret v3\n"
+	    "}\n", 0);
+}
+
+/* Checks the redirection of a branch whose target tests a constant. */
+static void
+test_thread_constant(void)
+{
+	static const char *const unchanged[] = {
+		/* The register is last set by arithmetic. */
+		"func $f global (i32 v1) -> i32 {\n"
+		"b0:\n"
+		"  v2 = const.i32 1\n"
+		"  v2 = add.i32 v2, v1\n"
+		"  br b1\n"
+		"b1:\n"
+		"  v3 = icmp.ne.i32 v2, 0\n"
+		"  cbr v3, b2, b3\n"
+		"b2:\n"
+		"  ret 10\n"
+		"b3:\n"
+		"  ret 20\n"
+		"}\n",
+		/* The target has three instructions. */
+		"func $f global (i32 v1) -> i32 {\n"
+		"b0:\n"
+		"  v2 = const.i32 1\n"
+		"  br b1\n"
+		"b1:\n"
+		"  v3 = icmp.ne.i32 v2, 0\n"
+		"  v4 = add.i32 v3, v1\n"
+		"  cbr v3, b2, b3\n"
+		"b2:\n"
+		"  ret v4\n"
+		"b3:\n"
+		"  ret 20\n"
+		"}\n",
+		/* The comparison is against a register. */
+		"func $f global (i32 v1) -> i32 {\n"
+		"b0:\n"
+		"  v2 = const.i32 1\n"
+		"  br b1\n"
+		"b1:\n"
+		"  v3 = icmp.ne.i32 v2, v1\n"
+		"  cbr v3, b2, b3\n"
+		"b2:\n"
+		"  ret 10\n"
+		"b3:\n"
+		"  ret 20\n"
+		"}\n",
+		/* The register is not set in the branching block. */
+		"func $f global (i32 v1) -> i32 {\n"
+		"b0:\n"
+		"  br b1\n"
+		"b1:\n"
+		"  v3 = icmp.ne.i32 v1, 0\n"
+		"  cbr v3, b2, b3\n"
+		"b2:\n"
+		"  ret 10\n"
+		"b3:\n"
+		"  ret 20\n"
+		"}\n"
+	};
+	unsigned index;
+
+	/* The comparison and the branch: each side gets the constant the comparison would have set and goes straight to its destination. */
+	expect_pass_result("compare and branch",
+	    "func $f global (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  cbr v1, b1, b2\n"
+	    "b1:\n"
+	    "  v2 = const.i32 1\n"
+	    "  br b3\n"
+	    "b2:\n"
+	    "  v2 = const.i32 0\n"
+	    "  br b3\n"
+	    "b3:\n"
+	    "  v3 = icmp.ne.i32 v2, 0\n"
+	    "  cbr v3, b4, b5\n"
+	    "b4:\n"
+	    "  ret 10\n"
+	    "b5:\n"
+	    "  ret 20\n"
+	    "}\n",
+	    PASS_THREAD,
+	    "func $f global (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  cbr v1, b1, b2\n"
+	    "b1:\n"
+	    "  v2 = const.i32 1\n"
+	    "  v3 = const.i32 1\n"
+	    "  br b4\n"
+	    "b2:\n"
+	    "  v2 = const.i32 0\n"
+	    "  v3 = const.i32 0\n"
+	    "  br b5\n"
+	    "b3:\n"
+	    "  v3 = icmp.ne.i32 v2, 0\n"
+	    "  cbr v3, b4, b5\n"
+	    "b4:\n"
+	    "  ret 10\n"
+	    "b5:\n"
+	    "  ret 20\n"
+	    "}\n", 2);
+
+	/* The branch on the register itself needs no new instruction; a copy of an immediate counts as a constant. */
+	expect_pass_result("branch only",
+	    "func $f global (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  cbr v1, b1, b2\n"
+	    "b1:\n"
+	    "  v2 = copy.i32 0\n"
+	    "  br b3\n"
+	    "b2:\n"
+	    "  v2 = const.i32 0\n"
+	    "  br b3\n"
+	    "b3:\n"
+	    "  cbr v2, b4, b5\n"
+	    "b4:\n"
+	    "  ret 10\n"
+	    "b5:\n"
+	    "  ret 20\n"
+	    "}\n",
+	    PASS_THREAD,
+	    "func $f global (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  cbr v1, b1, b2\n"
+	    "b1:\n"
+	    "  v2 = copy.i32 0\n"
+	    "  br b5\n"
+	    "b2:\n"
+	    "  v2 = const.i32 0\n"
+	    "  br b5\n"
+	    "b3:\n"
+	    "  cbr v2, b4, b5\n"
+	    "b4:\n"
+	    "  ret 10\n"
+	    "b5:\n"
+	    "  ret 20\n"
+	    "}\n", 2);
+
+	/* The comparison reads the register at its width: 2^32 is nonzero as a 64-bit value. */
+	expect_pass_result("wide register",
+	    "func $f global (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  cbr v1, b1, b2\n"
+	    "b1:\n"
+	    "  v2 = const.i64 4294967296\n"
+	    "  br b3\n"
+	    "b2:\n"
+	    "  v2 = const.i64 0\n"
+	    "  br b3\n"
+	    "b3:\n"
+	    "  v3 = icmp.ne.i64 v2, 0\n"
+	    "  cbr v3, b4, b5\n"
+	    "b4:\n"
+	    "  ret 10\n"
+	    "b5:\n"
+	    "  ret 20\n"
+	    "}\n",
+	    PASS_THREAD,
+	    "func $f global (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  cbr v1, b1, b2\n"
+	    "b1:\n"
+	    "  v2 = const.i64 0x100000000\n"
+	    "  v3 = const.i32 1\n"
+	    "  br b4\n"
+	    "b2:\n"
+	    "  v2 = const.i64 0\n"
+	    "  v3 = const.i32 0\n"
+	    "  br b5\n"
+	    "b3:\n"
+	    "  v3 = icmp.ne.i64 v2, 0\n"
+	    "  cbr v3, b4, b5\n"
+	    "b4:\n"
+	    "  ret 10\n"
+	    "b5:\n"
+	    "  ret 20\n"
+	    "}\n", 2);
+
+	/* Shapes the pass must not touch. */
+	for (index = 0;
+	     index < sizeof(unchanged) / sizeof(unchanged[0]);
+	     index++)
+		expect_pass_result("not redirected", unchanged[index], PASS_THREAD, unchanged[index], 0);
+
+	/* The redirected program computes the same value on both sides. */
+	expect_pass_keeps_meaning("redirected true side",
+	    "func $main global () -> i32 {\n"
+	    "b0:\n"
+	    "  v1 = const.i32 1\n"
+	    "  cbr v1, b1, b2\n"
+	    "b1:\n"
+	    "  v2 = const.i32 1\n"
+	    "  br b3\n"
+	    "b2:\n"
+	    "  v2 = const.i32 0\n"
+	    "  br b3\n"
+	    "b3:\n"
+	    "  v3 = icmp.ne.i32 v2, 0\n"
+	    "  cbr v3, b4, b5\n"
+	    "b4:\n"
+	    "  ret 10\n"
+	    "b5:\n"
+	    "  ret 20\n"
+	    "}\n",
+	    PASS_THREAD, 10);
+	expect_pass_keeps_meaning("redirected false side",
+	    "func $main global () -> i32 {\n"
+	    "b0:\n"
+	    "  v1 = const.i32 0\n"
+	    "  cbr v1, b1, b2\n"
+	    "b1:\n"
+	    "  v2 = const.i32 1\n"
+	    "  br b3\n"
+	    "b2:\n"
+	    "  v2 = const.i32 0\n"
+	    "  br b3\n"
+	    "b3:\n"
+	    "  v3 = icmp.ne.i32 v2, 0\n"
+	    "  cbr v3, b4, b5\n"
+	    "b4:\n"
+	    "  ret 10\n"
+	    "b5:\n"
+	    "  ret 20\n"
+	    "}\n",
+	    PASS_THREAD, 20);
+}
+
+/* Checks the release of slots whose address does not escape. */
+static void
+test_release_slots(void)
+{
+	static const char *const kept[] = {
+		/* The address is passed to a call. */
+		"declare func $g\n"
+		"func $f global () -> i32 {\n"
+		"  slot s0 size 4 align 4 taken \"x\"\n"
+		"b0:\n"
+		"  v1 = slotaddr s0\n"
+		"  store.i32 [v1+0], 5 align 4\n"
+		"  call.void $g(i64 v1)\n"
+		"  v2 = load.i32 [v1+0] align 4\n"
+		"  ret v2\n"
+		"}\n",
+		/* A volatile access. */
+		"func $f global () -> i32 {\n"
+		"  slot s0 size 4 align 4 taken \"x\"\n"
+		"b0:\n"
+		"  v1 = slotaddr s0\n"
+		"  store.i32 [v1+0], 5 align 4 !volatile\n"
+		"  v2 = load.i32 [v1+0] align 4\n"
+		"  ret v2\n"
+		"}\n",
+		/* A partial access. */
+		"func $f global () -> i32 {\n"
+		"  slot s0 size 4 align 4 taken \"x\"\n"
+		"b0:\n"
+		"  v1 = slotaddr s0\n"
+		"  store.i32 [v1+0], 5 align 4\n"
+		"  v2 = load.i8 [v1+0] align 1\n"
+		"  v3 = zext.i32.i8 v2\n"
+		"  ret v3\n"
+		"}\n"
+	};
+	struct fixture fixture;
+	struct ir_func *func;
+	unsigned changes;
+	unsigned index;
+	int opened;
+
+	/* A slot whose address is only loaded from and stored to loses its mark, and the next promotion removes the load. */
+	opened = fixture_open(&fixture, &zc_target_x86_64,
+	    "func $f global () -> i32 {\n"
+	    "  slot s0 size 4 align 4 taken \"x\"\n"
+	    "b0:\n"
+	    "  v1 = slotaddr s0\n"
+	    "  store.i32 [v1+0], 5 align 4\n"
+	    "  v2 = load.i32 [v1+0] align 4\n"
+	    "  ret v2\n"
+	    "}\n", 1);
+	if (opened == 0) {
+		changes = run_pass(&fixture, PASS_RELEASE);
+		verify_fixture(&fixture);
+		CHECK_U64(changes, 1);
+		func = test_func(&fixture, "f");
+		if (func != NULL) {
+			CHECK_I64(ir_slot_at(func, 0)->address_taken, 0);
+			CHECK_U64(count_op(func, IR_LOAD), 1);
+		}
+
+		changes = run_pass(&fixture, PASS_PROMOTE);
+		verify_fixture(&fixture);
+		CHECK_U64(changes, 1);
+		func = test_func(&fixture, "f");
+		if (func != NULL)
+			CHECK_U64(count_op(func, IR_LOAD), 0);
+	}
+
+	fixture_close(&fixture);
+
+	/* A slot whose address escapes, is accessed in part, or is accessed volatile keeps its mark. */
+	for (index = 0;
+	     index < sizeof(kept) / sizeof(kept[0]);
+	     index++) {
+		opened = fixture_open(&fixture, &zc_target_x86_64, kept[index], 1);
+		if (opened == 0) {
+			changes = run_pass(&fixture, PASS_RELEASE);
+			CHECK_U64(changes, 0);
+			func = test_func(&fixture, "f");
+			if (func != NULL)
+				CHECK_I64(ir_slot_at(func, 0)->address_taken, 1);
+		}
+
+		fixture_close(&fixture);
+	}
+}
+
 /* Checks dead code. */
 static void
 test_dead_code(void)
@@ -4184,6 +4741,9 @@ main(void)
 	test_fold_float();
 	test_identities();
 	test_copy_propagate();
+	test_single_copies();
+	test_thread_constant();
+	test_release_slots();
 	test_cse();
 	test_dead_code();
 	test_verify_after_each_pass();

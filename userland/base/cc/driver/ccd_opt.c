@@ -56,6 +56,8 @@ enum flag_action {
 	FLAG_EXPORT_DYNAMIC,
 	FLAG_OPENMP,
 	FLAG_NO_OPENMP,
+	FLAG_INLINE,
+	FLAG_NO_INLINE,
 	FLAG_WARN_UNKNOWN_PRAGMAS,
 	FLAG_NO_WARN_UNKNOWN_PRAGMAS,
 	FLAG_NO_DEBUG,
@@ -249,6 +251,8 @@ static const struct flag_entry flag_table[] = {
 	{ "-rdynamic", FLAG_EXPORT_DYNAMIC },
 	{ "-fopenmp", FLAG_OPENMP },
 	{ "-fno-openmp", FLAG_NO_OPENMP },
+	{ "-finline", FLAG_INLINE },
+	{ "-fno-inline", FLAG_NO_INLINE },
 	{ "-Wunknown-pragmas", FLAG_WARN_UNKNOWN_PRAGMAS },
 	{ "-Wno-unknown-pragmas", FLAG_NO_WARN_UNKNOWN_PRAGMAS }
 };
@@ -1186,6 +1190,12 @@ apply_flag(
 		break;
 	case FLAG_NO_OPENMP:
 		options->openmp = 0;
+		break;
+	case FLAG_INLINE:
+		options->no_inline = 0;
+		break;
+	case FLAG_NO_INLINE:
+		options->no_inline = 1;
 		break;
 	case FLAG_WARN_UNKNOWN_PRAGMAS:
 		options->warn_unknown_pragmas = 1;

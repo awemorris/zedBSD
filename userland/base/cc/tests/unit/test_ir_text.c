@@ -564,6 +564,138 @@ test_frame_roundtrip(void)
 	fclose(log);
 }
 
+/*
+ * Checks that the inline and returns-twice words read, print as themselves
+ * and are refused on a declaration.
+ */
+static void
+test_inline_words_roundtrip(void)
+{
+	static const char program[] =
+		"func $a local inlinehint (i32 v1) -> i32 {\n"
+		"b0:\n"
+		"  ret v1\n"
+		"}\n"
+		"func $b local noinline (i32 v1) -> i32 {\n"
+		"b0:\n"
+		"  ret v1\n"
+		"}\n"
+		"func $c local alwaysinline (i32 v1) -> i32 {\n"
+		"b0:\n"
+		"  ret v1\n"
+		"}\n"
+		"func $d local returnstwice (i32 v1) -> i32 {\n"
+		"b0:\n"
+		"  ret v1\n"
+		"}\n"
+		"func $e local noinline returnstwice (i32 v1) -> i32 {\n"
+		"b0:\n"
+		"  ret v1\n"
+		"}\n"
+		"func $f local (i32 v1) -> i32 {\n"
+		"b0:\n"
+		"  ret v1\n"
+		"}\n";
+	static const char last_wins[] =
+		"func $g local noinline alwaysinline (i32 v1) -> i32 {\n"
+		"b0:\n"
+		"  ret v1\n"
+		"}\n";
+	static const char *const bad_programs[] = {
+		"declare func $h noinline\n",
+		"declare func $h inlinehint\n",
+		"declare func $h alwaysinline\n",
+		"declare func $h returnstwice\n"
+	};
+	struct zc_buf first;
+	struct zc_buf second;
+	struct zc_diag diag;
+	struct ir_module module;
+	const struct ir_func *func;
+	FILE *log;
+	unsigned index;
+	int status;
+	int parsed;
+
+	/* The text reads and prints each word where it was written, and prints as itself. */
+	status = read_and_print(&zc_target_x86_64, program, strlen(program), &first);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	CHECK(strstr((const char *)first.data, "func $a local inlinehint (") != NULL);
+	CHECK(strstr((const char *)first.data, "func $b local noinline (") != NULL);
+	CHECK(strstr((const char *)first.data, "func $c local alwaysinline (") != NULL);
+	CHECK(strstr((const char *)first.data, "func $d local returnstwice (") != NULL);
+	CHECK(strstr((const char *)first.data, "func $e local noinline returnstwice (") != NULL);
+	CHECK(strstr((const char *)first.data, "func $f local (") != NULL);
+	status = read_and_print(&zc_target_x86_64, (const char *)first.data, first.length, &second);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		CHECK_U64(second.length, first.length);
+		if (second.length == first.length)
+			CHECK_MEM(second.data, first.data, first.length);
+
+		zc_buf_free(&second);
+	}
+
+	zc_buf_free(&first);
+
+	/* The words set the fields of the function. */
+	log = tmpfile();
+	zc_diag_init(&diag, "test_ir_text", log);
+	ir_module_init(&module, &zc_target_x86_64, &diag);
+	parsed = ir_parse(program, strlen(program), "sample.ir", &module);
+	CHECK_I64(parsed, 0);
+	if (parsed == 0) {
+		func = ir_symbol_at(&module, ir_symbol_find(&module, "a"))->func;
+		CHECK_I64(func->inline_mode, IR_INLINE_HINT);
+		func = ir_symbol_at(&module, ir_symbol_find(&module, "b"))->func;
+		CHECK_I64(func->inline_mode, IR_INLINE_NEVER);
+		func = ir_symbol_at(&module, ir_symbol_find(&module, "c"))->func;
+		CHECK_I64(func->inline_mode, IR_INLINE_ALWAYS);
+		func = ir_symbol_at(&module, ir_symbol_find(&module, "d"))->func;
+		CHECK_I64(func->inline_mode, IR_INLINE_DEFAULT);
+		CHECK_I64(func->calls_returns_twice, 1);
+		func = ir_symbol_at(&module, ir_symbol_find(&module, "e"))->func;
+		CHECK_I64(func->inline_mode, IR_INLINE_NEVER);
+		CHECK_I64(func->calls_returns_twice, 1);
+		func = ir_symbol_at(&module, ir_symbol_find(&module, "f"))->func;
+		CHECK_I64(func->inline_mode, IR_INLINE_DEFAULT);
+		CHECK_I64(func->calls_returns_twice, 0);
+	}
+
+	ir_module_free(&module);
+	fclose(log);
+
+	/* When two inline words are written, the last one is the mode. */
+	log = tmpfile();
+	zc_diag_init(&diag, "test_ir_text", log);
+	ir_module_init(&module, &zc_target_x86_64, &diag);
+	parsed = ir_parse(last_wins, strlen(last_wins), "sample.ir", &module);
+	CHECK_I64(parsed, 0);
+	if (parsed == 0) {
+		func = ir_symbol_at(&module, ir_symbol_find(&module, "g"))->func;
+		CHECK_I64(func->inline_mode, IR_INLINE_ALWAYS);
+	}
+
+	ir_module_free(&module);
+	fclose(log);
+
+	/* A declaration has no body to inline or to call setjmp in. */
+	for (index = 0;
+	     index < ZC_COUNTOF(bad_programs);
+	     index++) {
+		log = tmpfile();
+		zc_diag_init(&diag, "test_ir_text", log);
+		ir_module_init(&module, &zc_target_x86_64, &diag);
+		parsed = ir_parse(bad_programs[index], strlen(bad_programs[index]), "sample.ir", &module);
+		CHECK_I64(parsed, -1);
+		ir_module_free(&module);
+		fclose(log);
+	}
+}
+
 /* Five asm inputs, to build a statement past the operand limit. */
 #define ASM_FIVE_INPUTS "in r.i32 v1, in r.i32 v1, in r.i32 v1, in r.i32 v1, in r.i32 v1, "
 
@@ -729,6 +861,7 @@ test_parse_errors(void)
 		{ "undefined symbol", "func $f global () -> void {\nb0:\n  call.void $nosuch()\n  ret\n}\n", 0, "undefined symbol $nosuch" },
 		{ "kind conflict", "declare func $x\ndeclare object $x\n", 0, "both a function and an object" },
 		{ "defined twice", "func $f global () -> void {\nb0:\n  ret\n}\nfunc $f global () -> void {\nb0:\n  ret\n}\n", 0, "defined twice" },
+		{ "noinline on a declaration", "declare func $h noinline\n", 0, "noinline belongs to a function with a body" },
 		{ "bad attribute", "func $f global bogus () -> void {\nb0:\n  ret\n}\n", 0, "expected '('" },
 		{ "open string", "func $f global () -> void {\n  slot s0 size 4 align 4 taken \"abc\nb0:\n  ret\n}\n", 0, "not closed" },
 		{ "bad escape", "func $f global () -> void {\n  slot s0 size 4 align 4 taken \"a\\q\"\nb0:\n  ret\n}\n", 0, "unknown escape" },
@@ -1637,6 +1770,7 @@ main(void)
 	test_parse_errors();
 	test_pointer_roundtrip();
 	test_frame_roundtrip();
+	test_inline_words_roundtrip();
 	test_parse_fuzz();
 
 	/* Prints the summary line the test runner reads. */

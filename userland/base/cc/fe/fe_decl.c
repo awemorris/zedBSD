@@ -7046,6 +7046,13 @@ merge_attrs(
 	if (from->used != 0)
 		into->used = 1;
 
+	/* A function that may not be inlined, or has to be, stays so. */
+	if (from->noinline != 0)
+		into->noinline = 1;
+
+	if (from->always_inline != 0)
+		into->always_inline = 1;
+
 	/* A noreturn function stays noreturn. */
 	if (from->noreturn != 0)
 		into->noreturn = 1;
@@ -7144,6 +7151,8 @@ clear_function_attrs(
 	attrs->nodiscard_message = NULL;
 	attrs->std_noreturn = 0;
 	attrs->noreturn = 0;
+	attrs->noinline = 0;
+	attrs->always_inline = 0;
 	attrs->constructor = 0;
 	attrs->destructor = 0;
 	attrs->priority = 0;
