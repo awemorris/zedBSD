@@ -3849,6 +3849,7 @@ frame_tree(
 	tree->frame_paint = page_frame_paint;
 	tree->frame_remote = page_frame_remote;
 	tree->clip_lookup = page_svg_clip_shape;
+	tree->overlay_lookup = page_media_overlay;
 	*out = tree;
 	return 0;
 }

@@ -125,7 +125,7 @@ enum page_media_route {
  * while the page lives), its location, the request while it is fetched,
  * the bytes it was fetched into (the engine's source reads them), the
  * engine, the state last read from it, the element's picture, whether it
- * is a local file, the controls, and the page.  An http(s) media fetched
+ * is a local file, the controls the list draws over it, and the page.  An http(s) media fetched
  * by ranges also has its block cache, the validator its later requests
  * carry, how its preload attribute asks it to be fetched, whether the
  * first request went, how it is being read (MEDIA_RANGE_*), the answers
@@ -150,9 +150,13 @@ struct page_media {
 	int answered;
 	int foreign;
 	int sized;
-	int controls;
-	unsigned drawn_state;
-	int drawn_position;
+	/* The controls the page's list was last made again for (media_overlay_moved): shown, the sign, the picture's size, the part played and the quarter of a second it was looked at. */
+	int overlay_shown;
+	int overlay_paused;
+	int overlay_width;
+	int overlay_height;
+	int overlay_played;
+	int overlay_quarter;
 	struct media_range *range;
 	char *validator;
 	unsigned preload;
@@ -216,11 +220,10 @@ struct page_media {
 	/* The layer was refused (a picture the compositor cannot show), or the decoder gives no pictures the GPU holds: not asked for again until the next engine. */
 	int layer_refused;
 	int gpu_denied;
-	/* The scaler and the last picture in the CPU's memory taken (the controls are drawn over it again). */
+	/* The scaler of the pictures in the CPU's memory taken. */
 	struct media_scaler *scaler;
-	struct media_frame *last_cpu;
 	/*
-	 * The picture a canvas draws (page_media_picture): the frame at the video's own size without the controls, where it
+	 * The picture a canvas draws of a presenter's video (page_media_picture): the frame at the video's own size, where it
 	 * came from (MEDIA_STILL_*) and the serial of the frame it shows, and its scaler.  pictures counts the pictures the
 	 * page took itself (0: none yet).
 	 */

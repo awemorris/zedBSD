@@ -60,11 +60,11 @@
 #define MEDIA_BAR_MIN		20
 #define MEDIA_BAR_MAX		48
 
-/* The bar's colours: its ground, its marks, the time played. */
-#define MEDIA_BAR_GROUND	0x000000U
-#define MEDIA_BAR_MARK		0xffffffU
-#define MEDIA_BAR_PLAYED	0x3d8bfdU
-#define MEDIA_BAR_TRACK		0x8a8f98U
+/* The bar's colours (0xAARRGGBB): its ground, its marks, the time played. */
+#define MEDIA_BAR_GROUND	0x96000000U
+#define MEDIA_BAR_MARK		0xffffffffU
+#define MEDIA_BAR_PLAYED	0xff3d8bfdU
+#define MEDIA_BAR_TRACK		0xff8a8f98U
 
 /* The largest media fetched whole (a file a server does not give by ranges, and a data: URL). */
 #define MEDIA_BODY_MAX		((size_t)64 * 1024U * 1024U)
@@ -82,9 +82,8 @@
 #define MEDIA_SEEK_PICTURE_US	2000000U
 #define MEDIA_SEEK_POLL_MS	10
 
-/* Where a video's still came from (page_media.still_from): none, a picture the page took, or the presenter's board. */
+/* Where a video's still came from (page_media.still_from): none, or the presenter's board. */
 #define MEDIA_STILL_NONE	0
-#define MEDIA_STILL_PAGE	1
 #define MEDIA_STILL_BOARD	2
 
 /* What an element's preload attribute asks: nothing until played, the start (and the end where the index lies), or ahead too. */
@@ -169,15 +168,15 @@ static void media_layer_end(struct page_media *media);
 static void media_sized_layout(struct page_media *media);
 static void media_layer_refuse(struct page_media *media);
 static void media_log_line(void *context, const char *line);
-static void media_controls(struct page_media *media);
+static int media_overlay_moved(struct page_media *media);
+static int media_overlay_played(const struct page_media *media, int width, int bar);
 static int media_origin_clean(const struct page_media *media);
 static const struct bind_origin *media_document_origin(const struct page_media *media);
 static const struct img_bitmap *media_still_frame(struct page_media *media, const struct media_frame *frame, int from, uint64_t serial);
-static const struct img_bitmap *media_still_redraw(struct page_media *media);
 static const struct img_bitmap *media_still_board(struct page_media *media);
 static void media_note_origin_url(struct page_media *media, const char *url);
 static int media_bar_height(int height);
-static void media_fill(struct img_bitmap *bitmap, int x, int y, int width, int height, uint32_t color, unsigned alpha);
+static size_t media_overlay_add(struct layout_overlay_rect *rects, size_t count, size_t capacity, int x, int y, int width, int height, uint32_t color);
 static void media_state_fill(const struct page_media *media, struct bind_media *state);
 static void media_log_start(void *argument);
 
@@ -384,16 +383,8 @@ page_media_picture(
 	if (media->pictures == 0U)
 		return NULL;
 
-	/* Without controls the bitmap is the frame. */
-	if (!media->controls)
-		return media->bitmap.pixels != NULL ? &media->bitmap : NULL;
-
-	/* With them, the frame without them. */
-	if (media->last_cpu != NULL)
-		return media_still_frame(media, media->last_cpu, MEDIA_STILL_PAGE, media->pictures);
-	if (media->route == PAGE_MEDIA_BITMAP)
-		return media_still_redraw(media);
-	return NULL;
+	/* The bitmap is the frame (the controls are drawn over it by the list, not into it). */
+	return media->bitmap.pixels != NULL ? &media->bitmap : NULL;
 }
 
 /*
@@ -447,41 +438,6 @@ media_still_frame(
 	img_bitmap_renew(&media->still);
 	media->still_from = from;
 	media->still_serial = serial;
-	return &media->still;
-}
-
-/*
- * Draws the engine's picture again into the still, without the controls (a video the engine draws into a bitmap): NULL
- * when the engine has none or there is no memory.
- */
-static const struct img_bitmap *
-media_still_redraw(
-	struct page_media *media)
-{
-	int width;
-	int height;
-
-	/* The video's size. */
-	width = media->bitmap.width;
-	height = media->bitmap.height;
-	if (width <= 0 || height <= 0)
-		return NULL;
-
-	/* The same picture as the still shows. */
-	if (media->still_from == MEDIA_STILL_PAGE && media->still_serial == media->pictures && media->still.pixels != NULL &&
-	    media->still.width == width && media->still.height == height)
-		return &media->still;
-
-	/* Another: drawn. */
-	if (!media_still_size(media, width, height))
-		return NULL;
-	if (!media_engine_redraw(media->engine, media->still.pixels, (size_t)width, width, height)) {
-		media->still_from = MEDIA_STILL_NONE;
-		return NULL;
-	}
-	img_bitmap_renew(&media->still);
-	media->still_from = MEDIA_STILL_PAGE;
-	media->still_serial = media->pictures;
 	return &media->still;
 }
 
@@ -745,6 +701,10 @@ page_media_process(
 		media_element_follow(media, before);
 		if (drawn)
 			page->media_picture_generation++;
+
+		/* The controls drawn over the picture moved: the page's list is made again (it draws them). */
+		if (media_overlay_moved(media))
+			page->media_generation++;
 	}
 }
 
@@ -834,7 +794,8 @@ page_media_click(
 
 	/* A video with controls, and its box. */
 	media = media_find(page, element);
-	if (media == NULL || !media->controls || media->engine == NULL || media->bitmap.pixels == NULL)
+	if (media == NULL || dom_attribute_ascii(element, "controls") == NULL || media->engine == NULL || media->bitmap.width <= 0 ||
+	    media->bitmap.height <= 0)
 		return 0;
 	found = layout_node_bounds(&page->layout, &element->node, &rect);
 	if (!found)
@@ -1086,7 +1047,6 @@ media_add(
 	struct page_media **added)
 {
 	struct page_media *media;
-	struct wb_buffer value;
 	int error;
 
 	/* Only a <video> or an <audio> has media. */
@@ -1104,11 +1064,8 @@ media_add(
 	if (page->video != NULL && element->tag == DOM_TAG_VIDEO)
 		media->layer_id = view_video_layer_new(page->video);
 
-	/* The element's defaults, and its controls. */
+	/* The element's defaults. */
 	media_element_init(media);
-	wb_buffer_init(&value);
-	media->controls = media_attribute(page, element, "controls", &value);
-	wb_buffer_release(&value);
 
 	/* The element is kept while the page lives (the engine's thread reports to it). */
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&media->element);
@@ -2656,17 +2613,11 @@ media_follow(
 	if (pixels == NULL)
 		return resized;
 	drawn = media_engine_picture(media->engine, pixels, (size_t)media->bitmap.width, media->bitmap.width, media->bitmap.height, &next);
-	if (drawn > 0)
-		media->pictures++;
-
-	/* The controls changed without a new picture: the picture again under them. */
-	if (!drawn && media->controls &&
-	    (media->drawn_state != media->status.state || media->drawn_position != (int)(media->status.position * 4.0)))
-		drawn = media_engine_redraw(media->engine, pixels, (size_t)media->bitmap.width, media->bitmap.width, media->bitmap.height);
-	if (!drawn)
+	if (drawn <= 0)
 		return resized;
+	media->pictures++;
 
-	/* The drawn pixels are the bitmap's; the controls over them, the new serial, and the first picture's layout. */
+	/* The drawn pixels are the bitmap's; the new serial, and the first picture's layout. */
 	media_target_done(media, pixels);
 	return media_picture_done(media);
 }
@@ -2711,11 +2662,9 @@ media_size_follow(
 	media->bitmap = made;
 	media_spares_release(media);
 
-	/* The last picture into it (the engine's, or the one kept from the CPU's memory), then the controls, the serial and the layout. */
+	/* The last picture into it (the engine's), then the serial and the layout. */
 	if (media->route == PAGE_MEDIA_BITMAP)
 		(void)media_engine_redraw(media->engine, media->bitmap.pixels, (size_t)width, width, height);
-	else if (media->last_cpu != NULL)
-		(void)media_frame_scale(media->last_cpu, &media->scaler, media->bitmap.pixels, (size_t)width * sizeof(uint32_t), width, height);
 	media->sized = 1;
 	return media_picture_done(media);
 }
@@ -2759,18 +2708,15 @@ media_sized_layout(
 }
 
 /*
- * Finishes a picture drawn into the bitmap: the controls over it, a serial
- * the GPU takes it anew by, and for the first picture (or the first of
- * another size) the video's box laid out again at its size.  Returns 1
- * (drawn).
+ * Finishes a picture drawn into the bitmap: a serial the GPU takes it anew
+ * by, and for the first picture (or the first of another size) the video's
+ * box laid out again at its size.  Returns 1 (drawn).
  */
 static int
 media_picture_done(
 	struct page_media *media)
 {
-	/* The controls over it. */
-	if (media->controls)
-		media_controls(media);
+	/* The new serial. */
 	img_bitmap_renew(&media->bitmap);
 
 	/* The first picture, or the first of another size: the video's box is laid out again at its size. */
@@ -2893,34 +2839,17 @@ media_follow_take(
 {
 	struct media_gpu_picture described;
 	struct media_frame *frame;
-	uint32_t *pixels;
 	double next;
 	int taken;
-	int drawn;
 
 	/* The picture, the latest that is due. */
 	frame = NULL;
 	taken = media_engine_take(media->engine, &frame, &next);
-	if (taken > 0 && frame != NULL) {
-		if (media_frame_gpu(frame, &described) == 0)
-			return media_take_gpu(media, frame);
-		return media_take_cpu(media, frame);
-	}
-
-	/* The controls changed without a new picture: the last picture in the CPU's memory again under them. */
-	if (!media->controls || media->last_cpu == NULL || media->bitmap.pixels == NULL)
+	if (taken <= 0 || frame == NULL)
 		return 0;
-	if (media->drawn_state == media->status.state && media->drawn_position == (int)(media->status.position * 4.0))
-		return 0;
-	pixels = media_target(media);
-	if (pixels == NULL)
-		return 0;
-	drawn = media_frame_scale(media->last_cpu, &media->scaler, pixels, (size_t)media->bitmap.width * sizeof(uint32_t),
-	    media->bitmap.width, media->bitmap.height) == 0;
-	if (!drawn)
-		return 0;
-	media_target_done(media, pixels);
-	return media_picture_done(media);
+	if (media_frame_gpu(frame, &described) == 0)
+		return media_take_gpu(media, frame);
+	return media_take_cpu(media, frame);
 }
 
 /*
@@ -2966,7 +2895,6 @@ media_take_gpu(
 		media->bitmap.height = height;
 		media->bitmap.layer = media->layer_id;
 		img_bitmap_renew(&media->bitmap);
-		media_frame_free(&media->last_cpu);
 		drawn = 1;
 	}
 	media->route = PAGE_MEDIA_LAYER;
@@ -2980,8 +2908,7 @@ media_take_gpu(
 /*
  * Takes a picture in the CPU's memory: scaled into the bitmap (made again
  * when it was the layer's stand-in), and the layer, when there was one,
- * ends.  The picture is kept for the controls to be drawn over it again.
- * Returns 1 when the bitmap changed.
+ * ends.  Returns 1 when the bitmap changed.
  */
 static int
 media_take_cpu(
@@ -3018,15 +2945,10 @@ media_take_cpu(
 	if (pixels != NULL)
 		error = media_frame_scale(frame, &media->scaler, pixels, (size_t)media->bitmap.width * sizeof(uint32_t),
 		    media->bitmap.width, media->bitmap.height);
-	if (error != 0) {
-		media_frame_free(&frame);
+	media_frame_free(&frame);
+	if (error != 0)
 		return 0;
-	}
 	media_target_done(media, pixels);
-
-	/* The picture is kept, the one before goes. */
-	media_frame_free(&media->last_cpu);
-	media->last_cpu = frame;
 	media->pictures++;
 
 	/* A layer that was shown ends with the first picture the page draws itself. */
@@ -3035,7 +2957,7 @@ media_take_cpu(
 		media->route = PAGE_MEDIA_TAKE_CPU;
 	}
 
-	/* The controls over it, the serial, and the layout. */
+	/* The serial, and the layout. */
 	return media_picture_done(media);
 }
 
@@ -3043,9 +2965,9 @@ media_take_cpu(
  * Registers the engine of a video with the view's presenter, which takes
  * its pictures from then on, on its own thread (a script that keeps the
  * page's thread busy does not stop them).  Only a video of a view that has
- * a presenter, and without the controls the page draws over its picture
- * (their picture is the page's own), has its pictures taken so; others
- * stay with the page (media_follow).
+ * a presenter has its pictures taken so (its controls are items of the
+ * page's list, drawn over the picture); others stay with the page
+ * (media_follow).
  */
 static void
 media_source_add(
@@ -3059,7 +2981,7 @@ media_source_add(
 	/* Not registered yet. */
 	media->presenting = 0;
 	media->source_route = VIEW_VIDEO_ROUTE_CPU;
-	if (media->page->video == NULL || media->layer_id == 0U || media->controls || media->engine == NULL)
+	if (media->page->video == NULL || media->layer_id == 0U || media->engine == NULL)
 		return;
 
 	/* The pictures the layer's slot holds from an earlier engine are not this engine's (read before the engine is registered: only its presenter posts to the slot, and it may post at once). */
@@ -3297,8 +3219,7 @@ media_layer_end(
 	media->layer_refused = 0;
 	media->gpu_denied = 0;
 
-	/* The picture kept in the CPU's memory and its scaler. */
-	media_frame_free(&media->last_cpu);
+	/* The scaler. */
 	if (media->scaler != NULL) {
 		media_scaler_free(media->scaler);
 		media->scaler = NULL;
@@ -3388,38 +3309,47 @@ media_bar_height(
 }
 
 /*
- * Draws the controls over the bottom of the picture: a dark band, at its
- * left the play sign (paused) or the pause sign (playing), and the track
- * of the time with the part played.
+ * Gives what the list draws over a video's picture of a size (pixels): its
+ * controls, when the element has the controls attribute, as rectangles in
+ * the picture's pixels: a dark band over the bottom, at its left the play
+ * sign (paused) or the pause sign (playing), and the track of the time
+ * with the part played.  Called while the list is made (the page's thread
+ * waits for it).  Returns the count of rectangles.
  */
-static void
-media_controls(
-	struct page_media *media)
+size_t
+page_media_overlay(
+	void *context,
+	const struct dom_element *element,
+	int width,
+	int height,
+	struct layout_overlay_rect *rects,
+	size_t capacity)
 {
-	struct img_bitmap *bitmap;
+	const struct page_media *media;
+	size_t count;
 	int bar;
 	int top;
 	int mark;
 	int row;
 	int half;
-	int track_left;
-	int track_width;
-	int played;
 	int line;
+	int track_width;
+
+	/* A video with its controls shown, of a size. */
+	media = media_find(context, element);
+	if (media == NULL || width <= 0 || height <= 0 || dom_attribute_ascii(element, "controls") == NULL)
+		return 0;
 
 	/* The band. */
-	bitmap = &media->bitmap;
-	bar = media_bar_height(bitmap->height);
-	top = bitmap->height - bar;
-	media_fill(bitmap, 0, top, bitmap->width, bar, MEDIA_BAR_GROUND, 150U);
-	media->drawn_state = media->status.state;
-	media->drawn_position = (int)(media->status.position * 4.0);
+	bar = media_bar_height(height);
+	top = height - bar;
+	count = media_overlay_add(rects, 0, capacity, 0, top, width, bar, MEDIA_BAR_GROUND);
 
-	/* The sign in a square at the left: two bars while playing, a triangle otherwise. */
+	/* The sign in a square at the left: two bars while playing, a triangle otherwise (a rectangle a row). */
 	mark = bar / 2;
 	if (!media->paused) {
-		media_fill(bitmap, bar / 2 - mark / 2, top + bar / 4, mark / 3, mark, MEDIA_BAR_MARK, 255U);
-		media_fill(bitmap, bar / 2 + mark / 6, top + bar / 4, mark / 3, mark, MEDIA_BAR_MARK, 255U);
+		count = media_overlay_add(rects, count, capacity, bar / 2 - mark / 2, top + bar / 4, mark / 3, mark, MEDIA_BAR_MARK);
+		count = media_overlay_add(rects, count, capacity, bar / 2 + mark / 6, top + bar / 4, mark / 3, mark, MEDIA_BAR_MARK);
 	} else {
 		half = mark / 2;
 		for (row = 0; row < mark; row++) {
@@ -3428,66 +3358,94 @@ media_controls(
 				line = row;
 			else
 				line = mark - 1 - row;
-			media_fill(bitmap, bar / 2 - half / 2, top + bar / 4 + row, line + 1, 1, MEDIA_BAR_MARK, 255U);
+			count = media_overlay_add(rects, count, capacity, bar / 2 - half / 2, top + bar / 4 + row, line + 1, 1, MEDIA_BAR_MARK);
 		}
 	}
 
 	/* The track and the part played. */
-	track_left = bar;
-	track_width = bitmap->width - bar - bar / 2;
+	track_width = width - bar - bar / 2;
 	if (track_width <= 0)
-		return;
-	media_fill(bitmap, track_left, top + bar / 2 - 2, track_width, 4, MEDIA_BAR_TRACK, 255U);
-	played = 0;
-	if (media->status.duration > 0.0)
-		played = (int)((double)track_width * media->status.position / media->status.duration);
-	if (played > track_width)
-		played = track_width;
-	media_fill(bitmap, track_left, top + bar / 2 - 2, played, 4, MEDIA_BAR_PLAYED, 255U);
+		return count;
+	count = media_overlay_add(rects, count, capacity, bar, top + bar / 2 - 2, track_width, 4, MEDIA_BAR_TRACK);
+	return media_overlay_add(rects, count, capacity, bar, top + bar / 2 - 2, media_overlay_played(media, width, bar), 4,
+	    MEDIA_BAR_PLAYED);
 }
 
-/* Blends a colour (0xRRGGBB) at an opacity over a rectangle of a bitmap, within it. */
-static void
-media_fill(
-	struct img_bitmap *bitmap,
+/* Adds a rectangle of the controls, when it has an area and there is room: the count of them after it. */
+static size_t
+media_overlay_add(
+	struct layout_overlay_rect *rects,
+	size_t count,
+	size_t capacity,
 	int x,
 	int y,
 	int width,
 	int height,
-	uint32_t color,
-	unsigned alpha)
+	uint32_t color)
 {
-	uint32_t *pixel;
-	unsigned channel;
-	unsigned below;
-	unsigned over;
-	unsigned shift;
-	uint32_t mixed;
-	int column;
-	int row;
+	if (width <= 0 || height <= 0 || count >= capacity)
+		return count;
+	rects[count].x = x;
+	rects[count].y = y;
+	rects[count].width = width;
+	rects[count].height = height;
+	rects[count].color = color;
+	return count + 1U;
+}
 
-	/* Each pixel inside the bitmap. */
-	for (row = y; row < y + height; row++) {
-		if (row < 0 || row >= bitmap->height)
-			continue;
-		for (column = x; column < x + width; column++) {
-			if (column < 0 || column >= bitmap->width)
-				continue;
+/* The width of the part played of the track of the controls of a picture of a width, whose bar is of a height (pixels). */
+static int
+media_overlay_played(
+	const struct page_media *media,
+	int width,
+	int bar)
+{
+	int track_width;
+	int played;
 
-			/* Each colour channel mixed; the pixel stays opaque. */
-			pixel = &bitmap->pixels[(size_t)row * (size_t)bitmap->width + (size_t)column];
-			mixed = 0xff000000U;
-			for (shift = 0; shift < 24U; shift += 8U) {
-				below = (*pixel >> shift) & 0xffU;
-				over = (color >> shift) & 0xffU;
-				channel = (over * alpha + below * (255U - alpha)) / 255U;
-				mixed |= (uint32_t)channel << shift;
-			}
+	track_width = width - bar - bar / 2;
+	if (track_width <= 0 || !(media->status.duration > 0.0))
+		return 0;
+	played = (int)((double)track_width * media->status.position / media->status.duration);
+	if (played < 0)
+		played = 0;
+	if (played > track_width)
+		played = track_width;
+	return played;
+}
 
-			/* The mixed pixel. */
-			*pixel = mixed;
-		}
-	}
+/*
+ * Tells whether the controls the list draws over a video's picture moved
+ * since the list was last asked to be made again for them: shown or not,
+ * the sign, the picture's size, or the part played (looked at once a
+ * quarter of a second of the video, and only when it is another width).
+ */
+static int
+media_overlay_moved(
+	struct page_media *media)
+{
+	int shown;
+	int quarter;
+	int played;
+
+	/* The controls as they would be drawn now. */
+	shown = media->bitmap.width > 0 && media->bitmap.height > 0 && dom_attribute_ascii(media->element, "controls") != NULL;
+	if (!shown && !media->overlay_shown)
+		return 0;
+	quarter = (int)(media->status.position * 4.0);
+	played = shown ? media_overlay_played(media, media->bitmap.width, media_bar_height(media->bitmap.height)) : 0;
+
+	/* The same as drawn, or only a time within the same quarter of a second. */
+	if (shown == media->overlay_shown && media->paused == media->overlay_paused && media->bitmap.width == media->overlay_width &&
+	    media->bitmap.height == media->overlay_height && (played == media->overlay_played || quarter == media->overlay_quarter))
+		return 0;
+	media->overlay_shown = shown;
+	media->overlay_paused = media->paused;
+	media->overlay_width = media->bitmap.width;
+	media->overlay_height = media->bitmap.height;
+	media->overlay_played = played;
+	media->overlay_quarter = quarter;
+	return 1;
 }
 
 /* Writes one of libmedia's log lines on standard error. */
