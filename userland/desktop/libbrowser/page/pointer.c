@@ -45,6 +45,8 @@
 
 static struct page_pointer_state *pointer_find(struct page *page, int32_t id);
 static int pointer_connected(const struct dom_node *node);
+static int pointer_shown_document(struct page *page, const struct dom_document *document);
+static int pointer_shown(struct page *page, const struct dom_node *node);
 static int pointer_target(struct page *page, const struct page_pointer_state *state, const struct page_pointer *input, int make, struct dom_node **target, int *blank);
 static double pointer_pressure(unsigned buttons);
 static int pointer_held_button(unsigned buttons);
@@ -57,7 +59,7 @@ static size_t pointer_chain(struct dom_node *node, struct dom_node **chain);
 static void pointer_keep_chain(struct page_pointer_state *state, struct dom_node **chain, size_t count);
 static int pointer_hold(struct page *page, struct dom_node **nodes, size_t count);
 static void pointer_let_go(struct page *page, struct dom_node **nodes, size_t count);
-static struct dom_node *pointer_click_target(struct dom_node *down, struct dom_node *up, int captured);
+static struct dom_node *pointer_click_target(struct page *page, struct dom_node *down, struct dom_node *up, int captured);
 static int pointer_boundary_event(struct page *page, struct page_pointer_state *state, int kind, const char *name, struct dom_node *target, struct dom_node *related, const struct page_pointer *input, int button);
 static size_t pointer_frames(struct page *page, struct dom_node *node, struct dom_node **frames);
 static struct dom_node *pointer_chain_parent(struct dom_node *node);
@@ -194,6 +196,27 @@ pointer_connected(
 	if (node->document == NULL)
 		return 0;
 	return dom_is_connected(node);
+}
+
+/* Tells whether the page shows a document: its own, or one shown by an iframe in a document it shows (not one whose iframe left its document). */
+static int
+pointer_shown_document(
+	struct page *page,
+	const struct dom_document *document)
+{
+	int shown;
+
+	(void)page_frame_owner(page, document, &shown);
+	return shown;
+}
+
+/* Tells whether a node is in its document's tree, and the page still shows that document. */
+static int
+pointer_shown(
+	struct page *page,
+	const struct dom_node *node)
+{
+	return pointer_connected(node) && pointer_shown_document(page, node->document);
 }
 
 /*
@@ -515,10 +538,11 @@ pointer_let_go(
 /*
  * Finds the element the click of a release goes to: the element that captured the pointer, or the nearest one around
  * both the element the press landed on and the one the release did, in the flat tree.  There is none (NULL) when the
- * press's element left its document, or the two are in different documents.
+ * press's element left its document (or the page no longer shows that document), or the two are in different documents.
  */
 static struct dom_node *
 pointer_click_target(
+	struct page *page,
 	struct dom_node *down,
 	struct dom_node *up,
 	int captured)
@@ -528,7 +552,7 @@ pointer_click_target(
 	size_t up_depth;
 
 	/* The press's element must still be in the document the release is in. */
-	if (down == NULL || up == NULL || !pointer_connected(down) || down->document != up->document)
+	if (down == NULL || up == NULL || !pointer_shown(page, down) || down->document != up->document)
 		return NULL;
 	if (captured)
 		return up;
@@ -962,8 +986,8 @@ pointer_press(
 		goto done;
 	}
 
-	/* The mousedown goes where pointerdown went, or to the nearest element around it its listeners left in the document. */
-	for (index = 0; index < count && !pointer_connected(chain[index]); index++)
+	/* The mousedown goes where pointerdown went, or to the nearest element around it its listeners left in the document (none when they took out the iframe that showed it). */
+	for (index = 0; index < count && !pointer_shown(page, chain[index]); index++)
 		continue;
 	if (index != 0)
 		state->pressed = NULL;
@@ -1031,8 +1055,8 @@ pointer_release(
 	if (error != 0)
 		goto done;
 
-	/* The mouse event, to the element that had the pointer when it went up. */
-	if (!state->prevent_mouse && !blank) {
+	/* The mouse event, to the element that had the pointer when it went up (none when the listeners took out the iframe that showed its document). */
+	if (!state->prevent_mouse && !blank && pointer_shown_document(page, target->document)) {
 		error = pointer_mouse_event(page, target, "mouseup", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, state->buttons, NULL, canceled);
 		if (error != 0)
 			goto done;
@@ -1040,7 +1064,7 @@ pointer_release(
 
 	/* The click goes to the element both the press and the release were in, as the listeners left them. */
 	if (input->button == 0)
-		state->click = pointer_click_target(state->down, target, captured);
+		state->click = pointer_click_target(page, state->down, target, captured);
 	state->down = NULL;
 
 	/* The last button up ends the press: the mouse events come again, and the capture is given up. */

@@ -153,11 +153,11 @@ page_mouse_click(
 	if (pointer->contact != 0U)
 		return page_mouse_event(page, "click", pointer, canceled);
 
-	/* The mouse's, while the element is in its document; the link around it is found now, as the listeners may move the element out of it. */
+	/* The mouse's, while the element is in its document and the page shows that document; the link around it is found now, as the listeners may move the element out of it. */
 	*canceled = 1;
 	page->pointers[0].link = NULL;
 	target = page->pointers[0].click;
-	if (target == NULL || !input_in_document(target))
+	if (target == NULL || !input_in_document(target) || !input_shown_document(page, target->document, NULL))
 		return 0;
 	page->pointers[0].link = input_anchor_of(target);
 	*canceled = 0;
