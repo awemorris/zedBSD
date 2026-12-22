@@ -118,19 +118,36 @@ const struct bind_interface bind_node_interface = {
 };
 
 /*
- * Reports the window whose realm makes a document's new objects: the document's own view, or for a template's
- * contents that of the document they are for (NULL: neither).
+ * Reports the window whose realm makes a document's new objects: the document's own view, for a template's
+ * contents that of the document they are for, and for a document a factory made (DOMImplementation, DOMParser)
+ * the window whose prototypes it keeps (NULL: none of them, or that window is gone).
  */
 struct bind_window *
 bind_document_window(
 	struct dom_document *document)
 {
+	struct vm_object *global;
+	vm_value entry;
+
 	/* A document with a view makes its objects in its own realm. */
 	if (document->view != NULL)
 		return document->view;
 
 	/* A template's contents have none, and use the view of the document they are for. */
-	return document->template_view;
+	if (document->template_view != NULL)
+		return document->template_view;
+
+	/* A factory's document has none either; its snapshot keeps, past the prototypes, the global of their window. */
+	if (document->binding_prototypes == NULL)
+		return NULL;
+	if (vm_object_get(document->binding_prototypes, vm_value_int32(BIND_INTERFACES), &entry) != 0 || !vm_value_is_object(entry))
+		return NULL;
+	global = (struct vm_object *)vm_value_as_cell(entry);
+	if (!vm_value_is_cell(global->internal))
+		return NULL;
+
+	/* Succeeded: the window of the global's realm (NULL once it released its host). */
+	return bind_window_of((struct vm_realm *)vm_value_as_cell(global->internal));
 }
 
 /*

@@ -263,6 +263,13 @@ implementation_snapshot(
 		}
 	}
 
+	/* Past the prototypes, the window's global, by which a document made from the snapshot finds that window. */
+	status = vm_object_set(document->heap, made, vm_value_int32((int32_t)BIND_INTERFACES), vm_value_cell(window->realm->global), &written);
+	if (status == 0 && !written)
+		status = EINVAL;
+	if (status != 0)
+		goto cleanup;
+
 	/* Lends the completed snapshot to the implementation's traced state. */
 	*snapshot = made;
 
@@ -372,6 +379,7 @@ implementation_document(
 	roots[1] = &document->node.cell;
 	document->binding_prototypes = state->prototypes;
 	document->attribute_changed = bind_environment_attribute_mutation;
+	document->slot_changed = bind_mutation_slot_changed;
 	document->context = state->document->context;
 	dom_document_hooks_follow(document);
 	document->content = DOM_CONTENT_XML;
@@ -508,6 +516,7 @@ implementation_html_document(
 	roots[1] = &document->node.cell;
 	document->binding_prototypes = state->prototypes;
 	document->attribute_changed = bind_environment_attribute_mutation;
+	document->slot_changed = bind_mutation_slot_changed;
 	document->context = state->document->context;
 	dom_document_hooks_follow(document);
 
@@ -940,6 +949,7 @@ implementation_parse(
 	/* Prototypes and context follow the page's; the view stays NULL, so scripting is off and defaultView is null. */
 	document->binding_prototypes = state->prototypes;
 	document->attribute_changed = bind_environment_attribute_mutation;
+	document->slot_changed = bind_mutation_slot_changed;
 	document->context = owner->context;
 	dom_document_hooks_follow(document);
 	document->resource_mime = mime != NULL ? mime : type;
