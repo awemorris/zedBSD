@@ -508,8 +508,9 @@ struct dom_element {
 	struct vm_object *cells_collection;
 	/* Script click suppresses recursion until its activation and callbacks finish. */
 	int click_in_progress;
-	/* One pending details toggle task coalesces changes in the current task. */
+	/* A details toggle task is queued; it tells of every change since the element was open (1) or closed (0). */
 	int toggle_pending;
+	int toggle_was_open;
 	/* Native submission events suppress same-form reentrancy until dispatch completes. */
 	int firing_submission_events;
 	/* A form whose entry list is being constructed submits nothing and builds no other list until it ends. */
