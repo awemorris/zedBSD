@@ -40,6 +40,9 @@
 /* How long the user's scrolls stop before the scrollend event follows (milliseconds). */
 #define GEOMETRY_SCROLL_SETTLE_MS 100.0
 
+/* The most rectangles one getClientRects lists. */
+#define GEOMETRY_RECTS_MAX	1048576U
+
 /*
  * The measures of an element the getters report (the part a getter asks
  * geometry_measure for).
@@ -158,6 +161,8 @@ const struct bind_interface bind_dom_rect_interface = {
 static int geometry_rect_list_of(struct vm_realm *realm, vm_value this_value, struct vm_object **list);
 static int geometry_rect_list_length(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int geometry_rect_list_item(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static struct vm_object *geometry_rect_list_begin(struct vm_realm *realm);
+static void geometry_rect_list_end(struct vm_object *list, uint32_t count, vm_value *result);
 static int geometry_rect_list_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
 static int geometry_rect_list_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
 static int geometry_rect_list_prevent_extensions(struct vm_object *object, int *allowed);
@@ -303,17 +308,14 @@ bind_rect_list_create(
 	uint32_t count,
 	vm_value *result)
 {
-	struct bind_window *window;
 	struct vm_object *list;
 	uint32_t index;
 	int status;
 
 	/* An empty list. */
-	window = bind_window_of(realm);
-	list = vm_object_create(realm->heap, window->prototypes[BIND_DOM_RECT_LIST]);
+	list = geometry_rect_list_begin(realm);
 	if (list == NULL)
 		return ENOMEM;
-	list->kind = VM_KIND_PLATFORM;
 
 	/* Its entries, then its number and its policy. */
 	for (index = 0; index < count; index++) {
@@ -321,12 +323,38 @@ bind_rect_list_create(
 		if (status != 0)
 			return status;
 	}
-	list->reserved = count;
-	list->native_operations = &geometry_rect_list_native;
 
 	/* Succeeded: the list. */
-	*result = vm_value_cell(list);
+	geometry_rect_list_end(list, count, result);
 	return 0;
+}
+
+/* Makes an empty DOMRectList, to which the entries are added before geometry_rect_list_end. */
+static struct vm_object *
+geometry_rect_list_begin(
+	struct vm_realm *realm)
+{
+	struct bind_window *window;
+	struct vm_object *list;
+
+	window = bind_window_of(realm);
+	list = vm_object_create(realm->heap, window->prototypes[BIND_DOM_RECT_LIST]);
+	if (list == NULL)
+		return NULL;
+	list->kind = VM_KIND_PLATFORM;
+	return list;
+}
+
+/* Finishes a DOMRectList made by geometry_rect_list_begin: its number of entries, then its policy. */
+static void
+geometry_rect_list_end(
+	struct vm_object *list,
+	uint32_t count,
+	vm_value *result)
+{
+	list->reserved = count;
+	list->native_operations = &geometry_rect_list_native;
+	*result = vm_value_cell(list);
 }
 
 /*
@@ -345,10 +373,14 @@ bind_get_client_rects(
 	struct bind_window *window;
 	struct dom_element *element;
 	struct bind_box box;
-	vm_value rects[64];
-	struct bind_rect parts[64];
+	struct vm_object *list;
+	struct bind_rect local[64];
+	struct bind_rect *parts;
+	struct bind_rect *grown;
+	vm_value rect;
 	double scroll_x;
 	double scroll_y;
+	size_t capacity;
 	size_t lines;
 	size_t index;
 	int found;
@@ -366,29 +398,52 @@ bind_get_client_rects(
 
 	/* An element without a box has no rectangle. */
 	if (!found)
-		return bind_rect_list_create(realm, rects, 0U, result);
+		return bind_rect_list_create(realm, NULL, 0U, result);
 
-	/* An inline element lists one rectangle for each line it is on. */
+	/* An inline element lists one rectangle for each line it is on: asked again with twice the room while the room is full. */
 	geometry_scroll(window, &scroll_x, &scroll_y);
+	parts = local;
+	capacity = sizeof(local) / sizeof(local[0]);
 	lines = 0;
-	if (window->host.node_rects != NULL &&
-	    window->host.node_rects(window->host.context, &element->node, parts, sizeof(parts) / sizeof(parts[0]), &lines) &&
-	    lines > 1U) {
-		for (index = 0; index < lines; index++) {
-			status = geometry_rect_create(window, parts[index].x - scroll_x, parts[index].y - scroll_y, parts[index].width, parts[index].height, &rects[index]);
-			if (status != 0)
-				return status;
+	while (window->host.node_rects != NULL &&
+	    window->host.node_rects(window->host.context, &element->node, parts, capacity, &lines) &&
+	    lines == capacity && capacity < GEOMETRY_RECTS_MAX) {
+		grown = realloc(parts == local ? NULL : parts, capacity * 2U * sizeof(*parts));
+		if (grown == NULL) {
+			if (parts != local)
+				free(parts);
+			return ENOMEM;
 		}
-		return bind_rect_list_create(realm, rects, (uint32_t)lines, result);
+		parts = grown;
+		capacity *= 2U;
 	}
 
+	/* Each rectangle goes into the list as it is made, which keeps it for the collector. */
+	if (lines > 1U) {
+		list = geometry_rect_list_begin(realm);
+		status = list == NULL ? ENOMEM : 0;
+		for (index = 0; status == 0 && index < lines; index++) {
+			status = geometry_rect_create(window, parts[index].x - scroll_x, parts[index].y - scroll_y, parts[index].width, parts[index].height, &rect);
+			if (status == 0)
+				status = vm_object_define(realm->heap, list, vm_value_int32((int32_t)index), rect, VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
+		}
+		if (parts != local)
+			free(parts);
+		if (status != 0)
+			return status;
+		geometry_rect_list_end(list, (uint32_t)lines, result);
+		return 0;
+	}
+	if (parts != local)
+		free(parts);
+
 	/* The rectangle in the viewport, where it is painted. */
-	status = geometry_rect_create(window, box.drawn.x - scroll_x, box.drawn.y - scroll_y, box.drawn.width, box.drawn.height, &rects[0]);
+	status = geometry_rect_create(window, box.drawn.x - scroll_x, box.drawn.y - scroll_y, box.drawn.width, box.drawn.height, &rect);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the list. */
-	return bind_rect_list_create(realm, rects, 1U, result);
+	return bind_rect_list_create(realm, &rect, 1U, result);
 }
 
 /* Reports the width of an element's padding box, or the viewport's for the root (clientWidth). */
