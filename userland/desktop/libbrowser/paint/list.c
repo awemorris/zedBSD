@@ -6525,10 +6525,21 @@ list_dot(
 	list_round_fill(walk, &dot, color);
 }
 
+/* Whether a side of a box is drawn (it has a width and a style). */
+static int
+list_side_drawn(
+	const struct layout_box *box,
+	int side)
+{
+	return box->border[side] > 0 && box->style->border_style[side] != CSS_BORDER_NONE;
+}
+
 /*
  * Draws one dash of a side of a rounded border, from start to stop along
- * its path.  A dash on the straight run is a rectangle (or a round dot),
- * and one on an arc is a dot (dotted) or round dots along it (dashed).
+ * its path (the ends of the path cut it short).  A dotted dash is a dot
+ * centered on the middle of it.  Otherwise a dash on the straight run is a
+ * rectangle, and one on an arc is round dots along it, placed so that they
+ * touch rather than overlap when the color is not opaque.
  */
 static void
 list_round_dash(
@@ -6548,43 +6559,70 @@ list_round_dash(
 	float y;
 	float end_x;
 	float end_y;
+	int64_t total;
+	int64_t raw_start;
+	int64_t raw_stop;
 	int64_t position;
 	int64_t last;
 	int64_t step;
 	int arc;
 	int index;
 
-	/* Whether the dash touches an arc. */
-	arc = 0;
-	for (index = 1; index < path->count; index++) {
-		if (path->arc[index] && path->at[index] > (float)start && path->at[index - 1] < (float)stop)
-			arc = 1;
-	}
-
-	/* A dot on an arc (the middle of a dotted dash). */
-	if (arc && dotted) {
+	/* A dot (the middle of a dotted dash). */
+	if (dotted) {
 		list_path_point(path, (float)(start + stop) / 2.0f, &x, &y);
 		list_dot(walk, x, y, width, round, color);
 		return;
 	}
 
-	/* Round dots along an arc, from one end of the dash to the other. */
+	/* The part of the dash on the path. */
+	total = (int64_t)(path->at[path->count - 1] + 0.5f);
+	raw_start = start;
+	raw_stop = stop;
+	if (start < 0)
+		start = 0;
+	if (stop > total)
+		stop = total;
+	if (stop <= start)
+		return;
+
+	/* Whether the dash touches an arc (a segment with a length). */
+	arc = 0;
+	for (index = 1; index < path->count; index++) {
+		if (path->arc[index] && path->at[index] > path->at[index - 1] && path->at[index] > (float)start &&
+		    path->at[index - 1] < (float)stop)
+			arc = 1;
+	}
+
+	/*
+	 * Round dots along an arc, from one end of the whole dash to the other.
+	 * A dash across the end of the path has its dots beyond the end drawn
+	 * by the next side, and the one on the end drawn here (the next side's
+	 * first dot is the one after it).
+	 */
 	if (arc) {
-		last = stop - width / 2;
-		position = start + width / 2;
+		position = raw_start + width / 2;
+		last = raw_stop - width / 2;
 		if (last < position) {
-			position = (start + stop) / 2;
+			position = (raw_start + raw_stop) / 2;
 			last = position;
 		}
 		step = width / 2 > LAYOUT_UNIT ? width / 2 : LAYOUT_UNIT;
+		if ((color >> 24) < 255 && width > step)
+			step = width;
 		for (;;) {
-			list_path_point(path, (float)position, &x, &y);
-			list_dot(walk, x, y, width, 1, color);
+			if (position > 0 && position <= total) {
+				list_path_point(path, (float)position, &x, &y);
+				list_dot(walk, x, y, width, 1, color);
+			}
 			if (position >= last || walk->error != 0)
 				break;
 			position += step;
-			if (position > last)
+			if (position > last) {
+				if ((color >> 24) < 255)
+					break;
 				position = last;
+			}
 		}
 		return;
 	}
@@ -6603,22 +6641,42 @@ list_round_dash(
 		rect.x = side == CSS_LEFT ? outer->x : outer->x + outer->width - width;
 		rect.width = width;
 	}
-	if (!round) {
-		list_rect(walk, rect.x, rect.y, rect.width, rect.height, color);
-		return;
-	}
-	for (index = 0; index < 4; index++) {
-		rect.radius[index][0] = width / 2;
-		rect.radius[index][1] = width / 2;
-	}
-	list_round_fill(walk, &rect, color);
+	list_rect(walk, rect.x, rect.y, rect.width, rect.height, color);
 }
 
 /*
- * Paints the dotted or dashed borders of a rounded box, all four sides
- * dotted or dashed.  Each side runs along the center line of the border,
- * its straight run and half of the arc at each end of it, and is divided
- * into dashes as a straight side is.
+ * Fills the square a square corner of the border box leaves between the
+ * end of a side's center line and the corner of the box.
+ */
+static void
+list_round_corner(
+	struct list_walk *walk,
+	const struct list_shape *outer,
+	const struct list_center *center,
+	int corner,
+	uint32_t color)
+{
+	layout_unit corner_x;
+	layout_unit corner_y;
+	layout_unit line_x;
+	layout_unit line_y;
+
+	corner_x = corner == CSS_TOP_LEFT || corner == CSS_BOTTOM_LEFT ? outer->x : outer->x + outer->width;
+	corner_y = corner == CSS_TOP_LEFT || corner == CSS_TOP_RIGHT ? outer->y : outer->y + outer->height;
+	line_x = list_round_unit(corner == CSS_TOP_LEFT || corner == CSS_BOTTOM_LEFT ? center->left : center->right);
+	line_y = list_round_unit(corner == CSS_TOP_LEFT || corner == CSS_TOP_RIGHT ? center->top : center->bottom);
+	list_rect(walk, corner_x < line_x ? corner_x : line_x, corner_y < line_y ? corner_y : line_y,
+	    corner_x < line_x ? line_x - corner_x : corner_x - line_x,
+	    corner_y < line_y ? line_y - corner_y : corner_y - line_y, color);
+}
+
+/*
+ * Paints the dotted and dashed borders of a rounded box, every side that
+ * has a width dotted or dashed.  Each side runs along the center line of
+ * the border, its straight run and half of the arc at each end of it, and
+ * is divided into dashes as a straight side is, except that each end of it
+ * beside a drawn side counts as half a dash (the other half is the next
+ * side's), so a corner has one dash or dot, not two.
  */
 static void
 list_round_dashes(
@@ -6630,11 +6688,14 @@ list_round_dashes(
 	struct list_path path;
 	layout_unit width;
 	int64_t length;
+	int64_t extent;
 	int64_t dash;
 	int64_t gap;
 	int64_t count;
 	int64_t index;
 	int64_t start;
+	int64_t before;
+	int64_t after;
 	int dotted;
 	int round;
 	int side;
@@ -6658,35 +6719,68 @@ list_round_dashes(
 
 	/* Each side along its path. */
 	for (side = 0; side < 4 && walk->error == 0; side++) {
+		if (!list_side_drawn(box, side))
+			continue;
 		width = box->border[side];
 		dotted = box->style->border_style[side] == CSS_BORDER_DOTTED;
 		list_dash_size(box->style->border_style[side], width, &dash, &gap, &round);
 		list_path_build(&center, side, &path);
 		length = (int64_t)(path.at[path.count - 1] + 0.5f);
-		count = list_dash_count(length, dash, gap);
+
+		/* The ends beside a drawn side are half a dash into it. */
+		before = list_side_drawn(box, (side + 3) % 4) ? dash / 2 : 0;
+		after = list_side_drawn(box, (side + 1) % 4) ? dash / 2 : 0;
+		extent = length + before + after;
+		count = list_dash_count(extent, dash, gap);
 		if (count < 2) {
-			dash = length;
-			count = 1;
-			round = 0;
+			list_round_dash(walk, outer, &path, side, width, 0, 0, 0, length, box->style->border_color[side]);
+		} else {
+			/* Each dash, spread evenly from one end to the other; a dot at the start is the side before's. */
+			for (index = 0; index < count && walk->error == 0; index++) {
+				if (dotted && index == 0 && before > 0)
+					continue;
+				start = index * dash + (extent - count * dash) * index / (count - 1) - before;
+				list_round_dash(walk, outer, &path, side, width, dotted, round, start, start + dash,
+				    box->style->border_color[side]);
+			}
 		}
 
-		/* Each dash, spread evenly from one end to the other. */
-		for (index = 0; index < count && walk->error == 0; index++) {
-			start = index * dash;
-			if (count > 1)
-				start += (length - count * dash) * index / (count - 1);
-			list_round_dash(walk, outer, &path, side, width, dotted && count > 1, round, start, start + dash,
-			    box->style->border_color[side]);
+		/* A square corner at the end of a dashed side has its outer square to fill. */
+		corner = (side + 1) % 4;
+		if (!dotted && after > 0 && (outer->radius[corner][0] == 0 || outer->radius[corner][1] == 0))
+			list_round_corner(walk, outer, &center, corner, box->style->border_color[side]);
+	}
+}
+
+/*
+ * Whether every corner beside a side without a width is square (a radius
+ * of 0), as the corners are where a box split across lines is open.
+ */
+static int
+list_round_open_square(
+	const struct layout_box *box,
+	const struct list_shape *outer)
+{
+	int side;
+	int corner;
+
+	for (side = 0; side < 4; side++) {
+		if (list_side_drawn(box, side))
+			continue;
+		for (corner = side; corner <= side + 1; corner++) {
+			if (outer->radius[corner % 4][0] != 0 && outer->radius[corner % 4][1] != 0)
+				return 0;
 		}
 	}
+	return 1;
 }
 
 /*
  * Paints the borders of a box with rounded corners.  Each style is drawn
  * as list_bands divides it, as rings of the rounded shape (a double border
  * is two rings); sides that do not divide alike are all drawn as a ring of
- * their first band's color.  A border all of whose sides are dotted or
- * dashed is drawn as dashes along its center line.
+ * their first band's color.  A border whose sides with a width are all
+ * dotted or dashed is drawn as dashes along its center line.
  */
 static void
 list_round_borders(
@@ -6702,6 +6796,7 @@ list_round_borders(
 	uint32_t colors[4];
 	int counts[4];
 	int dashed;
+	int drawn;
 	int uniform;
 	int rings;
 	int side;
@@ -6717,6 +6812,7 @@ list_round_borders(
 	edges.width = outer->width;
 	edges.height = outer->height;
 	dashed = 0;
+	drawn = 0;
 	uniform = 1;
 	rings = 0;
 	for (side = 0; side < 4; side++) {
@@ -6724,8 +6820,9 @@ list_round_borders(
 		edges.style[side] = box->style->border_style[side];
 		edges.color[side] = box->style->border_color[side];
 		counts[side] = 0;
-		if (box->border[side] <= 0 || edges.style[side] == CSS_BORDER_NONE)
+		if (!list_side_drawn(box, side))
 			continue;
+		drawn++;
 		counts[side] = list_bands(&edges, side, bands[side]);
 		if (counts[side] == 0) {
 			dashed++;
@@ -6737,8 +6834,8 @@ list_round_borders(
 		}
 	}
 
-	/* All four sides dotted or dashed. */
-	if (dashed == 4) {
+	/* Every side with a width dotted or dashed, and square corners beside the sides without one. */
+	if (dashed > 0 && dashed == drawn && list_round_open_square(box, outer)) {
 		list_round_dashes(walk, box, outer);
 		return;
 	}
