@@ -183,7 +183,7 @@ struct list_text_fill {
 	layout_unit bound_height;
 };
 
-/* The most backgrounds cut to text that one run of glyphs shows (those of deeper boxes are left out). */
+/* The most backgrounds cut to text that one run of glyphs shows (the first recorded, those of the outer boxes, are left out). */
 #define LIST_TEXT_FILLS_MAX	8
 
 /* Where in the list the items of one pin start (list_walk.pin_runs). */
