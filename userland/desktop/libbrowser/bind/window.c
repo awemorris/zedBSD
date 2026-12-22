@@ -2187,6 +2187,11 @@ bind_window_install(
 	/* A string name finds a stored property of the window before it asks the document. */
 	window->realm->global->flags |= VM_OBJECT_STRINGS_ORDINARY_FIRST;
 
+	/* The names the global object holds without the prelude, as values made when a page first uses them, and the order of all of its names. */
+	error = bind_surface_install(window, constructors);
+	if (error != 0)
+		return error;
+
 	/* Succeeded: the window is installed. */
 	return 0;
 }
@@ -3475,6 +3480,7 @@ window_release(
 	window = context;
 	html_parser_destroy(window->document_parser);
 	bind_environment_release(window);
+	bind_surface_release(window);
 	bind_style_context_release(window);
 	bind_style_memo_release(window);
 	if (window->realm->host == window)
@@ -3514,6 +3520,7 @@ window_trace(
 	vm_heap_mark(heap, &window->document->node.cell);
 	html_parser_trace_owned(heap, window->document_parser);
 	bind_environment_trace(heap, window);
+	bind_surface_trace(heap, window);
 
 	/* Initial blank fallback metadata belongs to this managed owner. */
 	if (window->base_url != NULL)

@@ -139,6 +139,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/css/media.c \
 	$(LIBBROWSER_DIR)/css/ua.c \
 	$(LIBBROWSER_DIR)/bind/window.c \
+	$(LIBBROWSER_DIR)/bind/surface.c \
 	$(LIBBROWSER_DIR)/bind/frame.c \
 	$(LIBBROWSER_DIR)/bind/frame-resource.c \
 	$(LIBBROWSER_DIR)/bind/csp.c \

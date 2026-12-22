@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  Interfaces whose objects are made when a page first uses their names must look like any other
+  property of the global object (WebIDL: an interface object is a writable, configurable, not
+  enumerable data property of the global object; ECMAScript for in, delete, assignment,
+  defineProperty and the declarations of a script).  Expected values come from those rules, from
+  the observed order of the names (surface-tables.js, written from the observed table), and from
+  hand-worked results.  Prints SURFACE PASS name / SURFACE FAIL name why, and SURFACE DONE at
+  the end.
+-->
+<html><body>
+<iframe id="frame" srcdoc="<p>x</p>"></iframe>
+<script src="surface-tables.js"></script>
+<script>
+var failed = 0, passed = 0;
+function check(name, ok, why) {
+  if (ok) { passed++; console.log('SURFACE PASS ' + name); }
+  else { failed++; console.log('SURFACE FAIL ' + name + ' ' + (why || '')); }
+}
+function thrown(fn) {
+  try { fn(); } catch (e) { return e; }
+  return null;
+}
+var getOwn = Object.getOwnPropertyDescriptor;
+
+// Whether the names of a window that the observed table has are in the observed order, and the names the table
+// does not have come after them (the indexes of the frames come first, as ECMAScript orders keys).
+function orderProblem(win) {
+  var names = Object.getOwnPropertyNames(win);
+  var observed = {};
+  SURFACE_ORDER.forEach(function (name) { observed[name] = true; });
+  var present = {};
+  names.forEach(function (name) { present[name] = true; });
+  var actual = names.filter(function (name) { return observed[name] === true; });
+  var expected = SURFACE_ORDER.filter(function (name) { return present[name] === true; });
+  if (actual.length !== expected.length)
+    return 'count ' + actual.length + ' of ' + expected.length;
+  for (var index = 0; index < actual.length; index++) {
+    if (actual[index] !== expected[index])
+      return 'position ' + index + ' has ' + actual[index] + ', expected ' + expected[index];
+  }
+  var last = -1;
+  names.forEach(function (name, at) { if (observed[name] === true) last = at; });
+  var early = names.slice(0, last + 1).filter(function (name) { return observed[name] !== true && !/^[0-9]+$/.test(name); });
+  if (early.length !== 0)
+    return 'names before the last observed one: ' + early.slice(0, 5).join(',');
+  var lazyCount = SURFACE_LAZY.filter(function (entry) { return present[entry.name] === true; }).length;
+  if (lazyCount !== SURFACE_LAZY.length)
+    return 'only ' + lazyCount + ' of ' + SURFACE_LAZY.length + ' interfaces are there';
+  return '';
+}
+
+// The order of the names, taken first, before the page does anything to them.
+var mainOrder = orderProblem(window);
+check('order-subsequence', mainOrder === '', mainOrder);
+
+// What a name of an interface made when first used is: a writable, configurable, not enumerable data property
+// that holds a function, which a name test finds without making anything.
+var NAMES = ['PerformanceTiming', 'SVGAngle', 'FileList', 'EventCounts', 'CSSMarginRule', 'PerformanceNavigationTiming'];
+NAMES.forEach(function (name) {
+  var d = getOwn(window, name);
+  check('descriptor-' + name, d !== undefined && d.writable === true && d.enumerable === false && d.configurable === true &&
+    typeof d.value === 'function', JSON.stringify(d));
+  check('name-tests-' + name, (name in window) && window.hasOwnProperty(name) && !window.propertyIsEnumerable(name) &&
+    Object.keys(window).indexOf(name) < 0, '');
+  var found = false;
+  for (var key in window) { if (key === name) found = true; }
+  check('for-in-' + name, !found, '');
+});
+check('typeof', typeof PerformanceTiming === 'function' && typeof SVGAngle === 'function', typeof PerformanceTiming);
+
+// The object is made once: every use of the name gives it, and it is its prototype's constructor.
+check('identity', PerformanceTiming === PerformanceTiming && window.PerformanceTiming === PerformanceTiming &&
+  PerformanceTiming.prototype.constructor === PerformanceTiming, '');
+check('function-name-length', PerformanceTiming.name === 'PerformanceTiming' && PerformanceTiming.length === 0, PerformanceTiming.name);
+check('prototype-descriptor', (function () {
+  var d = getOwn(PerformanceTiming, 'prototype');
+  return d.writable === false && d.enumerable === false && d.configurable === false;
+})(), '');
+check('to-string-tag', Object.prototype.toString.call(PerformanceTiming.prototype) === '[object PerformanceTiming]' &&
+  getOwn(PerformanceTiming.prototype, Symbol.toStringTag).configurable === true &&
+  getOwn(PerformanceTiming.prototype, Symbol.toStringTag).writable === false, '');
+
+// An interface that cannot be constructed refuses new and the call, as WebIDL says (TypeError, Illegal constructor).
+var refused = thrown(function () { new PerformanceTiming(); });
+check('new-illegal', refused instanceof TypeError && refused.message === 'Illegal constructor', String(refused));
+var called = thrown(function () { PerformanceTiming(); });
+check('call-illegal', called instanceof TypeError, String(called));
+
+// A member of an interface of which the page can have no object throws when it is used: through the prototype,
+// and through a receiver that is no object of the interface (TypeError, Illegal invocation).
+var attribute = getOwn(PerformanceTiming.prototype, 'navigationStart');
+check('attribute-accessor', attribute !== undefined && typeof attribute.get === 'function' && attribute.set === undefined &&
+  attribute.enumerable === true && attribute.configurable === true && attribute.get.name === 'get navigationStart', JSON.stringify(attribute));
+var got = thrown(function () { return PerformanceTiming.prototype.navigationStart; });
+check('attribute-stub-throws', got instanceof TypeError && got.message === 'Illegal invocation', String(got));
+var viaReceiver = thrown(function () { attribute.get.call({}); });
+check('attribute-receiver-throws', viaReceiver instanceof TypeError, String(viaReceiver));
+var operation = getOwn(PerformanceServerTiming.prototype, 'toJSON');
+check('operation-function', operation !== undefined && typeof operation.value === 'function' && operation.writable === true &&
+  operation.enumerable === true && operation.configurable === true && operation.value.name === 'toJSON' &&
+  operation.value.length === 0, JSON.stringify(operation));
+var run = thrown(function () { PerformanceServerTiming.prototype.toJSON(); });
+check('operation-stub-throws', run instanceof TypeError && run.message === 'Illegal invocation', String(run));
+var setter = getOwn(SVGAngle.prototype, 'value');
+check('attribute-setter', setter !== undefined && typeof setter.set === 'function' && setter.set.name === 'set value', JSON.stringify(setter));
+var assigned = thrown(function () { SVGAngle.prototype.value = 1; });
+check('setter-stub-throws', assigned instanceof TypeError && assigned.message === 'Illegal invocation', String(assigned));
+
+// A constant is on the prototype and the interface object: enumerable, not writable, not configurable (WebIDL).
+var constant = getOwn(SVGAngle, 'SVG_ANGLETYPE_DEG');
+check('constant-value', SVGAngle.SVG_ANGLETYPE_DEG === 2 && SVGAngle.prototype.SVG_ANGLETYPE_RAD === 3, String(SVGAngle.SVG_ANGLETYPE_DEG));
+check('constant-descriptor', constant.writable === false && constant.enumerable === true && constant.configurable === false, JSON.stringify(constant));
+
+// The parents: the prototype and the interface object inherit from the parent's (an interface of the window, a
+// made-later one, a global of the prelude).
+check('parent-window-interface', Object.getPrototypeOf(PerformanceNavigationTiming) === PerformanceResourceTiming &&
+  Object.getPrototypeOf(PerformanceNavigationTiming.prototype) === PerformanceResourceTiming.prototype, '');
+check('parent-window-base', Object.getPrototypeOf(PerformanceResourceTiming.prototype) === PerformanceEntry.prototype &&
+  Object.getPrototypeOf(PerformanceResourceTiming) === PerformanceEntry, '');
+check('parent-global', Object.getPrototypeOf(CSSTransition.prototype) === Animation.prototype &&
+  Object.getPrototypeOf(CSSTransition) === Animation, '');
+check('parent-object', Object.getPrototypeOf(SVGAngle.prototype) === Object.prototype && Object.getPrototypeOf(SVGAngle) === Function.prototype, '');
+
+// Assignment, delete and defineProperty act as on any other property of the global object.
+window.FileList = 7;
+check('assign', FileList === 7 && getOwn(window, 'FileList').enumerable === false, String(FileList));
+check('delete', delete window.DOMStringList && typeof DOMStringList === 'undefined' && !('DOMStringList' in window), typeof DOMStringList);
+Object.defineProperty(window, 'SVGRect', { writable: false });
+window.SVGRect = 1;
+check('define-not-writable', typeof SVGRect === 'function' && getOwn(window, 'SVGRect').writable === false, typeof SVGRect);
+Object.defineProperty(window, 'SVGPoint', { value: 9 });
+check('define-value', SVGPoint === 9 && getOwn(window, 'SVGPoint').enumerable === false && getOwn(window, 'SVGPoint').configurable === true, String(SVGPoint));
+</script>
+<script>
+// A function declaration and a let declaration may take the name of an interface's property, which is configurable.
+function PerformanceServerTiming() { return 1; }
+let LayoutShiftAttribution = 3;
+check('declaration-function', PerformanceServerTiming() === 1 && window.PerformanceServerTiming === PerformanceServerTiming, typeof PerformanceServerTiming);
+check('declaration-let', LayoutShiftAttribution === 3 && typeof window.LayoutShiftAttribution === 'function', String(LayoutShiftAttribution));
+</script>
+<script>
+// A frame has its own interface objects: made from the frame's own table, for the frame's own window.
+window.addEventListener('load', function () {
+  var other = document.getElementById('frame').contentWindow;
+  check('frame-own-object', typeof other.PerformanceTiming === 'function' && other.PerformanceTiming !== PerformanceTiming, typeof other.PerformanceTiming);
+  check('frame-own-prototype', other.PerformanceTiming.prototype !== PerformanceTiming.prototype &&
+    other.PerformanceTiming.prototype.constructor === other.PerformanceTiming, '');
+  check('frame-own-parents', Object.getPrototypeOf(other.PerformanceNavigationTiming) === other.PerformanceResourceTiming &&
+    Object.getPrototypeOf(other.PerformanceNavigationTiming) !== PerformanceResourceTiming, '');
+  var frameOrder = orderProblem(other);
+  check('frame-order', frameOrder === '', frameOrder);
+  check('done', true, '');
+  console.log('SURFACE DONE ' + failed + ' failed ' + passed + ' passed');
+});
+</script>
+</body></html>

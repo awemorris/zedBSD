@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Writes the expected values of the pages of tests/browser-surface/ as a script.
+
+ python3 -I tests/browser-surface-tables.py OUTPUT.js
+
+The values come from the observed surface (bind/surface-chrome.tsv: the names of the global object in the
+order Chromium 156 reports them, and the members of each interface) and from the interfaces this browser
+decided to make when a page first uses their names (bind/surface-expose.tsv), never from what the browser
+makes.  The output defines these globals:
+
+  SURFACE_ORDER   the names of the global object in the observed order
+  SURFACE_LAZY    one entry per interface made when first used: its name, the observed parent, the length of
+                  its interface object, the members of its prototype (without the constructor property) and
+                  of its interface object, each as [name, kind, number], and whether new is refused
+
+zedBSD
+Copyright (C) 2026 Awe Morris
+SPDX-License-Identifier: Zlib
+"""
+import json
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BIND = os.path.join(ROOT, "userland", "desktop", "libbrowser", "bind")
+
+
+def rows(path):
+	"""Returns the rows of a tab separated file whose lines do not start with '#'."""
+	result = []
+	with open(path, "r", encoding="utf-8") as stream:
+		for line in stream:
+			line = line.rstrip("\n")
+			if line == "" or line.startswith("#"):
+				continue
+			result.append(line.split("\t"))
+	return result
+
+
+def number(text):
+	"""Returns a member's length or constant as a number (0 when the file has '-')."""
+	if text == "-":
+		return 0
+	return float(text) if "." in text else int(text)
+
+
+def main():
+	if len(sys.argv) != 2:
+		sys.stderr.write("usage: browser-surface-tables.py OUTPUT.js\n")
+		return 2
+
+	# The observed rows.
+	order = []
+	parents = {}
+	lengths = {}
+	proto = {}
+	statics = {}
+	for row in rows(os.path.join(BIND, "surface-chrome.tsv")):
+		if row[0] == "G":
+			order.append(row[1])
+		elif row[0] == "I":
+			parents[row[1]] = row[2]
+			lengths[row[1]] = number(row[3])
+		elif row[0] == "P" and row[2] != "constructor":
+			proto.setdefault(row[1], []).append([row[2], row[3], number(row[4])])
+		elif row[0] == "S":
+			statics.setdefault(row[1], []).append([row[2], row[3], number(row[4])])
+
+	# The interfaces made when first used.
+	lazy = []
+	for row in rows(os.path.join(BIND, "surface-expose.tsv")):
+		if row[0] == "X" and row[2] == "lazy":
+			name = row[1]
+			lazy.append({"name": name, "parent": parents[name], "length": lengths[name], "illegal": row[3] == "illegal",
+			             "proto": proto.get(name, []), "statics": statics.get(name, [])})
+
+	# The script.
+	with open(sys.argv[1], "w", encoding="utf-8") as stream:
+		stream.write("var SURFACE_ORDER = " + json.dumps(order) + ";\n")
+		stream.write("var SURFACE_LAZY = " + json.dumps(lazy) + ";\n")
+	return 0
+
+
+sys.exit(main())
