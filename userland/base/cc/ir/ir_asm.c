@@ -15,8 +15,10 @@
  * own and a line in ir_asm_target_of.
  *
  * Values referenced: GCC 14 manual, Extended-Asm.html: Simple Constraints
- * (r, m, i, n and the digits), Machine Constraints (the x86 letters a, b,
- * c, d, S, D and x; the RISC-V letter f; the AArch64 letter w) and Generic
+ * (r, m, i, n, g and the digits), Machine Constraints (the x86 letters a, b,
+ * c, d, S, D, q and x and the constant letters I, J, K, L, M, N, O, e and Z;
+ * the RISC-V letter f and the constant letters I, J and K; the AArch64
+ * letter w and the constant letters I, J, K, L, M, N and Z) and Generic
  * Operand Modifiers (the modifier c), AArch64 Operand Modifiers (w, x, b, h,
  * s, d, q); the x86-64 System V psABI, the RISC-V psABI and AAPCS64
  * (General-purpose Registers, SIMD and Floating-Point Registers: the names of
@@ -559,7 +561,9 @@ static const struct ir_asm_target x86_64_target = {
 	x86_64_spellings,
 	"kqwb",
 	"",
-	"c"
+	"c",
+	"q",
+	"IJKLMNOeZ"
 };
 
 static const struct ir_asm_target riscv64_target = {
@@ -571,7 +575,9 @@ static const struct ir_asm_target riscv64_target = {
 	riscv64_spellings,
 	"",
 	"",
-	"c"
+	"c",
+	"",
+	"IJK"
 };
 
 static const struct ir_asm_target arm64_target = {
@@ -583,7 +589,9 @@ static const struct ir_asm_target arm64_target = {
 	arm64_spellings,
 	"wx",
 	"bhsdq",
-	"c"
+	"c",
+	"",
+	"IJKLMNZ"
 };
 
 /*

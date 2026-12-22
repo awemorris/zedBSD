@@ -272,6 +272,8 @@ struct ir_asm_target {
 	const char *general_modifiers;	/* modifiers for a general register */
 	const char *vector_modifiers;	/* modifiers for a vector register */
 	const char *constant_modifiers;	/* modifiers for i and n */
+	const char *register_synonyms;	/* letters the front end reads as r */
+	const char *constant_letters;	/* constant letters dropped beside another alternative */
 };
 
 /* Returns the table of a target that has asm statements, or NULL. */
