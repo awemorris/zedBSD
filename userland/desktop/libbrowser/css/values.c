@@ -16,6 +16,7 @@
 
 #include <errno.h>
 #include <float.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
@@ -1508,6 +1509,7 @@ static int values_four(struct css_parse *parse, int first, const struct css_toke
 static int values_border(struct css_parse *parse, int side, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_border_image(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_border_image_part(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
+static void values_integer(double number, struct css_value *value);
 static int values_border_image_component(int property, const struct css_token *token, struct css_value *value);
 static int values_border_image_uniform(struct css_parse *parse, int kind, int unit, float number, struct css_value *value);
 static size_t values_border_image_run(const struct css_token *tokens, const size_t *starts, const size_t *lengths, size_t components, size_t first, int property);
@@ -4449,8 +4451,7 @@ values_single(
 		if (tokens[0].type != CSS_TOKEN_NUMBER ||
 		    !tokens[0].integer)
 			return EINVAL;
-		value->kind = CSS_VALUE_NUMBER;
-		value->number = (float)tokens[0].number;
+		values_integer(tokens[0].number, value);
 		return 0;
 	}
 
@@ -4533,8 +4534,7 @@ values_single(
 		if (tokens[0].type != CSS_TOKEN_NUMBER ||
 		    !tokens[0].integer)
 			return EINVAL;
-		value->kind = CSS_VALUE_NUMBER;
-		value->number = (float)tokens[0].number;
+		values_integer(tokens[0].number, value);
 		return 0;
 	}
 
@@ -5009,6 +5009,27 @@ values_border_image_uniform(
 	value->kind = CSS_VALUE_INSET;
 	value->inset = inset;
 	return 0;
+}
+
+/*
+ * An integer property's number (z-index's or order's): the nearest integer
+ * held within an int, kept exactly, and the number to a float's precision.
+ */
+static void
+values_integer(
+	double number,
+	struct css_value *value)
+{
+	value->kind = CSS_VALUE_NUMBER;
+	number = floor(number + 0.5);
+	if (number != number)
+		number = 0.0;
+	if (number >= (double)INT_MAX)
+		number = (double)INT_MAX;
+	if (number <= (double)INT_MIN)
+		number = (double)INT_MIN;
+	value->integer = (int)number;
+	value->number = (float)number;
 }
 
 /*
