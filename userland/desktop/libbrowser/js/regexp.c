@@ -69,6 +69,14 @@
 /* How many steps the matcher takes between two calls of the input's poll (the mask of a power of two). */
 #define REGEXP_POLL_MASK	((uint64_t)0xFFFF)
 
+/* What a match keeps on the C stack before it asks for memory: slot and counter words, stack entries and string set candidates. */
+#define REGEXP_INLINE_WORDS	32U
+#define REGEXP_INLINE_FRAMES	64U
+#define REGEXP_INLINE_CANDIDATES	16U
+
+/* How many instructions the search for a match's first characters looks at before it gives up. */
+#define REGEXP_FIRST_VISITS	32U
+
 /* The largest code point. */
 #define REGEXP_CODE_POINT_MAX	0x10FFFFU
 
@@ -279,6 +287,9 @@ struct js_regexp_program {
 	uint32_t *string_back;
 	size_t string_back_count;
 	size_t candidate_max;
+	int first_known;
+	int first_wide;
+	uint8_t first_set[32];
 };
 
 /*
@@ -364,6 +375,7 @@ struct regexp_matcher {
 	size_t *counters;
 	size_t *starts;
 	struct regexp_frame *stack;
+	struct regexp_frame *stack_inline;
 	struct regexp_candidate *candidates;
 	size_t depth;
 	size_t capacity;
@@ -470,6 +482,9 @@ static int regexp_step_backref(struct regexp_matcher *matcher, const uint32_t *w
 static void regexp_look_end(struct regexp_matcher *matcher, int *outcome);
 static int regexp_backtrack(struct regexp_matcher *matcher);
 static int regexp_attempt(struct regexp_matcher *matcher, size_t start, int *matched);
+static void regexp_first_set(struct js_regexp_program *program);
+static void regexp_first_add(struct js_regexp_program *program, const uint32_t *words);
+static size_t regexp_first_skip(const struct js_regexp_program *program, const struct js_regexp_input *input, size_t position);
 
 /* The operand counts of the instructions, in the order of enum regexp_op. */
 static const unsigned regexp_operands[] = {
@@ -691,6 +706,10 @@ js_regexp_compile(
 			made->first_unit = (int32_t)first[1];
 	}
 
+	/* Otherwise the characters every match must start with, when the program's start tells. */
+	if (made->first_unit < 0)
+		regexp_first_set(made);
+
 	/* Succeeded: the program. */
 	*program = made;
 	return 0;
@@ -789,8 +808,13 @@ js_regexp_match(
 	int *matched)
 {
 	struct regexp_matcher matcher;
+	size_t local_words[REGEXP_INLINE_WORDS];
+	struct regexp_frame local_frames[REGEXP_INLINE_FRAMES];
+	struct regexp_candidate local_candidates[REGEXP_INLINE_CANDIDATES];
+	size_t *words;
 	size_t position;
 	size_t slot_count;
+	size_t counter_count;
 	uint32_t unit;
 	uint32_t next;
 	int sticky;
@@ -798,36 +822,38 @@ js_regexp_match(
 	int found;
 	int error;
 
-	/* The matcher's arrays (at least one entry each, so that none is NULL). */
+	/* The slots, the loops' counters and their start positions share one block, on the C stack when it is small. */
 	memset(&matcher, 0, sizeof(matcher));
 	matcher.program = program;
 	matcher.input = input;
 	slot_count = (size_t)program->capture_count * 2U;
-	matcher.slots = malloc(slot_count * sizeof(*matcher.slots));
-	if (matcher.slots == NULL)
-		return ENOMEM;
-	matcher.counters = calloc((size_t)program->counter_count + 1U, sizeof(*matcher.counters));
-	if (matcher.counters == NULL) {
-		free(matcher.slots);
-		return ENOMEM;
+	counter_count = (size_t)program->counter_count + 1U;
+	words = local_words;
+	if (slot_count + counter_count * 2U > REGEXP_INLINE_WORDS) {
+		words = malloc((slot_count + counter_count * 2U) * sizeof(*words));
+		if (words == NULL)
+			return ENOMEM;
 	}
+	matcher.slots = words;
+	matcher.counters = words + slot_count;
+	matcher.starts = words + slot_count + counter_count;
+	memset(matcher.counters, 0, counter_count * 2U * sizeof(*words));
 
-	/* The loops' start positions. */
-	matcher.starts = calloc((size_t)program->counter_count + 1U, sizeof(*matcher.starts));
-	if (matcher.starts == NULL) {
-		free(matcher.counters);
-		free(matcher.slots);
-		return ENOMEM;
-	}
+	/* The stack starts on the C stack and moves to memory when it outgrows it. */
+	matcher.stack = local_frames;
+	matcher.stack_inline = local_frames;
+	matcher.capacity = REGEXP_INLINE_FRAMES;
 
 	/* The ways a string set matches at a position (when the pattern has one). */
 	if (program->candidate_max != 0) {
-		matcher.candidates = malloc(program->candidate_max * sizeof(*matcher.candidates));
-		if (matcher.candidates == NULL) {
-			free(matcher.starts);
-			free(matcher.counters);
-			free(matcher.slots);
-			return ENOMEM;
+		matcher.candidates = local_candidates;
+		if (program->candidate_max > REGEXP_INLINE_CANDIDATES) {
+			matcher.candidates = malloc(program->candidate_max * sizeof(*matcher.candidates));
+			if (matcher.candidates == NULL) {
+				if (words != local_words)
+					free(words);
+				return ENOMEM;
+			}
 		}
 	}
 
@@ -836,6 +862,7 @@ js_regexp_match(
 	error = 0;
 	found = 0;
 	sticky = (program->flags & JS_REGEXP_STICKY) != 0;
+	unicode = regexp_is_unicode(program->flags);
 	position = start;
 	while (position <= input->length) {
 		/* A match that must start with one unit skips the positions without it. */
@@ -850,6 +877,11 @@ js_regexp_match(
 			/* No unit left to start a match with. */
 			if (position >= input->length)
 				break;
+		} else if (!sticky && program->first_known) {
+			/* A match that must start with one of a set of characters skips the positions without one. */
+			position = regexp_first_skip(program, input, position);
+			if (position >= input->length)
+				break;
 		}
 
 		/* The program at this position. */
@@ -861,7 +893,6 @@ js_regexp_match(
 
 		/* The next position; under u a surrogate pair is one step. */
 		next = position + 1U;
-		unicode = regexp_is_unicode(program->flags);
 		if (unicode && position + 1U < input->length) {
 			unit = regexp_input_unit(input, position);
 			if (unit >= 0xD800U && unit <= 0xDBFFU) {
@@ -882,11 +913,12 @@ js_regexp_match(
 	}
 
 	/* The matcher's arrays go. */
-	free(matcher.stack);
-	free(matcher.candidates);
-	free(matcher.starts);
-	free(matcher.counters);
-	free(matcher.slots);
+	if (matcher.stack != matcher.stack_inline)
+		free(matcher.stack);
+	if (matcher.candidates != NULL && matcher.candidates != local_candidates)
+		free(matcher.candidates);
+	if (words != local_words)
+		free(words);
 	if (error != 0)
 		return error;
 
@@ -5180,9 +5212,16 @@ regexp_push(
 		capacity = matcher->capacity * 2U;
 		if (capacity == 0)
 			capacity = 64;
-		grown = realloc(matcher->stack, capacity * sizeof(*grown));
-		if (grown == NULL)
-			return ENOMEM;
+		if (matcher->stack == matcher->stack_inline) {
+			grown = malloc(capacity * sizeof(*grown));
+			if (grown == NULL)
+				return ENOMEM;
+			memcpy(grown, matcher->stack, matcher->depth * sizeof(*grown));
+		} else {
+			grown = realloc(matcher->stack, capacity * sizeof(*grown));
+			if (grown == NULL)
+				return ENOMEM;
+		}
 		matcher->stack = grown;
 		matcher->capacity = capacity;
 	}
@@ -5973,4 +6012,216 @@ regexp_attempt(
 	matcher->slots[1] = matcher->position;
 	*matched = 1;
 	return 0;
+}
+
+/*
+ * Works out the characters every match must start with, from the
+ * instructions at the program's start: each way through the choices and
+ * jumps, past captures and zero-width assertions, must reach an
+ * instruction that takes a character.  first_set then holds the code units
+ * below 256 such an instruction takes, and first_wide whether one of 256
+ * or more might start a match.  When some way reaches anything else
+ * (the match's end, a lookaround, a counted loop, a reference, a string
+ * set), or there are too many ways, first_known stays 0.
+ */
+static void
+regexp_first_set(
+	struct js_regexp_program *program)
+{
+	uint32_t pending[REGEXP_FIRST_VISITS];
+	uint32_t seen[REGEXP_FIRST_VISITS];
+	const uint32_t *words;
+	size_t pending_count;
+	size_t seen_count;
+	size_t index;
+	uint32_t operation;
+	uint32_t pc;
+	int known;
+
+	/* Each way from the start. */
+	memset(program->first_set, 0, sizeof(program->first_set));
+	program->first_wide = 0;
+	program->first_known = 0;
+	pending[0] = 0;
+	pending_count = 1;
+	seen_count = 0;
+	while (pending_count > 0) {
+		pc = pending[--pending_count];
+		for (;;) {
+			/* An instruction already looked at adds nothing; too many give up. */
+			for (index = 0; index < seen_count; index++) {
+				if (seen[index] == pc)
+					break;
+			}
+			if (index < seen_count)
+				break;
+			if (seen_count == REGEXP_FIRST_VISITS || pc >= program->code_length)
+				return;
+			seen[seen_count++] = pc;
+
+			/* What the instruction does; one that reads backwards cannot start a match. */
+			words = &program->code[pc];
+			if ((words[0] & REGEXP_OP_BACKWARD) != 0)
+				return;
+			operation = words[0] & REGEXP_OP_MASK;
+			known = 0;
+			switch (operation) {
+			case REGEXP_OP_CHAR:
+			case REGEXP_OP_CHAR_FOLD:
+			case REGEXP_OP_ANY:
+			case REGEXP_OP_ANY_ALL:
+			case REGEXP_OP_CLASS:
+			case REGEXP_OP_CLASS_FOLD:
+				regexp_first_add(program, words);
+				known = 1;
+				break;
+			case REGEXP_OP_SAVE:
+				pc += 2U;
+				continue;
+			case REGEXP_OP_LINE_START:
+			case REGEXP_OP_LINE_END:
+			case REGEXP_OP_WORD_BOUNDARY:
+			case REGEXP_OP_NOT_WORD_BOUNDARY:
+				pc++;
+				continue;
+			case REGEXP_OP_JUMP:
+				pc = words[1];
+				continue;
+			case REGEXP_OP_SPLIT:
+				if (pending_count == REGEXP_FIRST_VISITS)
+					return;
+				pending[pending_count++] = words[2];
+				pc = words[1];
+				continue;
+			default:
+				return;
+			}
+
+			/* This way takes a character here. */
+			if (known)
+				break;
+		}
+	}
+
+	/* Every way takes a character first. */
+	program->first_known = 1;
+}
+
+/*
+ * Adds the characters an instruction that takes one takes, at the start of
+ * a match, to the program's first characters.  A code unit below 256 is a
+ * whole character even under u (it is never a surrogate), so the
+ * instruction is asked about it exactly as the matcher would ask.
+ */
+static void
+regexp_first_add(
+	struct js_regexp_program *program,
+	const uint32_t *words)
+{
+	const struct regexp_class *class;
+	const struct regexp_range *last;
+	uint32_t operation;
+	uint32_t unit;
+	int unicode;
+	int takes;
+	int fold;
+
+	/* A class with no ranges takes nothing, or (negated) everything, without the matcher's lookup being asked. */
+	operation = words[0] & REGEXP_OP_MASK;
+	class = NULL;
+	if (operation == REGEXP_OP_CLASS || operation == REGEXP_OP_CLASS_FOLD) {
+		class = &program->classes[words[1]];
+		if (class->range_count == 0) {
+			if (class->negated) {
+				memset(program->first_set, 0xFF, sizeof(program->first_set));
+				program->first_wide = 1;
+			}
+			return;
+		}
+	}
+
+	/* Each code unit below 256. */
+	unicode = regexp_is_unicode(program->flags);
+	fold = operation == REGEXP_OP_CLASS_FOLD;
+	for (unit = 0; unit < 256U; unit++) {
+		switch (operation) {
+		case REGEXP_OP_CHAR:
+			takes = unit == words[1];
+			break;
+		case REGEXP_OP_CHAR_FOLD:
+			takes = regexp_canonicalize(unit, unicode) == words[1];
+			break;
+		case REGEXP_OP_ANY:
+			takes = !regexp_is_line_terminator(unit);
+			break;
+		case REGEXP_OP_ANY_ALL:
+			takes = 1;
+			break;
+		default:
+			takes = regexp_class_matches(program, words[1], unit, fold);
+			break;
+		}
+		if (takes)
+			program->first_set[unit >> 3] |= (uint8_t)(1U << (unit & 7U));
+	}
+
+	/*
+	 * A wider unit (or a surrogate starting a pair) might start a match,
+	 * unless the instruction plainly takes only narrow characters.  A
+	 * folding instruction, a negated class and the any-character ones
+	 * are taken to start with wide units too, as some wide characters
+	 * fold to narrow ones.
+	 */
+	if (operation == REGEXP_OP_CHAR) {
+		if (words[1] >= 256U)
+			program->first_wide = 1;
+	} else if (operation == REGEXP_OP_CLASS && !class->negated) {
+		last = &program->ranges[class->range_first + class->range_count - 1U];
+		if (last->last >= 256U)
+			program->first_wide = 1;
+	} else {
+		program->first_wide = 1;
+	}
+}
+
+/* Finds the first position from one where a character a match may start with is; the input's length when there is none. */
+static size_t
+regexp_first_skip(
+	const struct js_regexp_program *program,
+	const struct js_regexp_input *input,
+	size_t position)
+{
+	const unsigned char *latin1;
+	const uint16_t *units;
+	const uint8_t *set;
+	size_t length;
+	uint32_t unit;
+
+	/* Latin-1 bytes are looked up in the set. */
+	set = program->first_set;
+	length = input->length;
+	if (input->units == NULL) {
+		latin1 = input->latin1;
+		while (position < length) {
+			unit = latin1[position];
+			if ((set[unit >> 3] & (1U << (unit & 7U))) != 0)
+				break;
+			position++;
+		}
+		return position;
+	}
+
+	/* UTF-16 units: a wide one is a start when the set says wide ones may be. */
+	units = input->units;
+	while (position < length) {
+		unit = units[position];
+		if (unit >= 256U) {
+			if (program->first_wide)
+				break;
+		} else if ((set[unit >> 3] & (1U << (unit & 7U))) != 0) {
+			break;
+		}
+		position++;
+	}
+	return position;
 }
