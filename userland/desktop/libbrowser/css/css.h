@@ -706,6 +706,15 @@ enum css_background_size {
 };
 
 /*
+ * The relative keywords of font-weight, as the declared value's keyword
+ * carries them; a weight keyword is otherwise the weight itself.
+ */
+enum css_font_weight_relative {
+	CSS_FONT_WEIGHT_BOLDER = -1,
+	CSS_FONT_WEIGHT_LIGHTER = -2
+};
+
+/*
  * How many layers of a multiple background are kept; the layers past it
  * are dropped, as a style with that many is far beyond what a page writes.
  */

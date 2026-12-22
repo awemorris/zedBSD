@@ -1192,6 +1192,7 @@ static const struct css_content *cascade_keep_content(struct css_engine *engine,
 static float cascade_font_size(struct css_engine *engine, const struct css_value *value, float parent_size);
 static float cascade_root_font_size(struct css_engine *engine, const struct css_value *value);
 static int cascade_font_size_keyword(const struct css_value *value, int parent_keyword);
+static float cascade_relative_weight(float parent, int bolder);
 static void cascade_families(struct css_style *style, const struct css_value *value);
 static int cascade_monospace_only(const struct css_style *style);
 static int cascade_generic_is(const struct vm_string *family, const char *generic);
@@ -13982,8 +13983,13 @@ cascade_apply(
 		style->font_size_keyword = cascade_font_size_keyword(value, parent_keyword);
 		break;
 	case CSS_PROP_FONT_WEIGHT:
-		/* A number keeps its fraction; a keyword is its weight. */
-		style->font_weight = value->kind == CSS_VALUE_NUMBER ? value->number : (float)value->keyword;
+		/* A number keeps its fraction; bolder and lighter go from the parent's weight; another keyword is its weight. */
+		if (value->kind == CSS_VALUE_NUMBER)
+			style->font_weight = value->number;
+		else if (value->keyword == CSS_FONT_WEIGHT_BOLDER || value->keyword == CSS_FONT_WEIGHT_LIGHTER)
+			style->font_weight = cascade_relative_weight(parent != NULL ? parent->font_weight : 400.0f, value->keyword == CSS_FONT_WEIGHT_BOLDER);
+		else
+			style->font_weight = (float)value->keyword;
 		break;
 	case CSS_PROP_FONT_STYLE:
 		style->font_italic = value->keyword;
@@ -21050,6 +21056,33 @@ cascade_font_size_keyword(
 
 	/* Any other length is absolute. */
 	return 0;
+}
+
+/* The weight bolder or lighter makes of the parent's weight, by the table of CSS Fonts. */
+static float
+cascade_relative_weight(
+	float parent,
+	int bolder)
+{
+	/* Bolder: 400 below 350, 700 below 550, 900 below 900, and a weight of 900 or more stays. */
+	if (bolder) {
+		if (parent < 350.0f)
+			return 400.0f;
+		if (parent < 550.0f)
+			return 700.0f;
+		if (parent < 900.0f)
+			return 900.0f;
+		return parent;
+	}
+
+	/* Lighter: a weight below 100 stays, 100 below 550, 400 below 750, and 700 from there. */
+	if (parent < 100.0f)
+		return parent;
+	if (parent < 550.0f)
+		return 100.0f;
+	if (parent < 750.0f)
+		return 400.0f;
+	return 700.0f;
 }
 
 /* Tells whether a style's font family is the monospace family and nothing else. */
