@@ -442,6 +442,8 @@ void net_progress_release(struct net_progress *progress);
 /* Moves what a response is so far to the caller's, in the progress callback of the request (the request keeps nothing of it). */
 void net_request_take_progress(struct net_request *request, struct net_progress *progress);
 void net_request_cancel(struct net_request *request);
+/* Whether a request was cancelled (net_request_cancel), from its client's thread. */
+int net_request_cancelled(const struct net_request *request);
 /* Lets a speculative request that something now needs wait for a place as the others do; from its client's thread, before its callback. */
 void net_request_urge(struct net_request *request);
 /* Leaves a request out of its client's pending count (one nothing waits for), from its client's thread. */

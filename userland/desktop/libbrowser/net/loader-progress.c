@@ -34,6 +34,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The most bytes of a gzip header the loader waits to see whole (its name and comment may be long). */
+#define LOADER_GZIP_HEADER_MAX	65536U
+
 /* The steps of the walk through a chunked body (loader_decode's chunk_state). */
 #define LOADER_CHUNK_SIZE	0	/* the hexadecimal digits of a size line */
 #define LOADER_CHUNK_LINE	1	/* the rest of the size line, up to its LF */
@@ -187,6 +190,9 @@ loader_progress_release(
 {
 	z_stream *stream;
 
+	/* The bytes of a gzip header not yet whole. */
+	wb_buffer_release(&request->decode.pending);
+
 	/* No inflater. */
 	stream = request->decode.inflater;
 	if (stream == NULL)
@@ -277,7 +283,6 @@ loader_progress_begin(
 	int *eligible)
 {
 	struct loader_decode *decode;
-	z_stream *stream;
 	int differs;
 	int redirect;
 	int error;
@@ -322,19 +327,6 @@ loader_progress_begin(
 	if (error != 0)
 		return error;
 
-	/* A gzip body is inflated as it comes. */
-	if (head->coding == NET_HTTP_CODING_GZIP) {
-		stream = calloc(1, sizeof(*stream));
-		if (stream == NULL)
-			return ENOMEM;
-		error = inflateInit2(stream, 16 + MAX_WBITS);
-		if (error != Z_OK) {
-			free(stream);
-			return 0;
-		}
-		decode->inflater = stream;
-	}
-
 	/* The body is cut by chunks or by its length, from its first byte. */
 	decode->chunked = head->chunked;
 	decode->coding = head->coding;
@@ -343,6 +335,7 @@ loader_progress_begin(
 		decode->left = head->length;
 	decode->chunk_state = LOADER_CHUNK_SIZE;
 	decode->chunk_left = 0;
+	wb_buffer_init(&decode->pending);
 	decode->at = body_start;
 	decode->head = 1;
 	*eligible = 1;
@@ -492,10 +485,68 @@ loader_progress_dechunk(
 }
 
 /*
+ * Reads a gzip member's header (the ten bytes and the optional fields, as the whole body's decoding reads them) from
+ * the bytes of the start of a body.  Returns 1 with where the deflate data begins in *body, 0 when more bytes are
+ * needed, or -1 when the bytes are no gzip header.
+ */
+static int
+loader_progress_gzip_header(
+	const unsigned char *bytes,
+	size_t length,
+	size_t *body)
+{
+	size_t position;
+	unsigned flags;
+
+	/* The magic number and the method, as far as they have come. */
+	if (length >= 1U && bytes[0] != 0x1fU)
+		return -1;
+	if (length >= 2U && bytes[1] != 0x8bU)
+		return -1;
+	if (length >= 3U && bytes[2] != 8U)
+		return -1;
+	if (length < 10U)
+		return 0;
+
+	/* The optional fields the flags name: extra data, a name, a comment, a header checksum. */
+	flags = bytes[3];
+	position = 10;
+	if ((flags & 4U) != 0U) {
+		if (position + 2U > length)
+			return 0;
+		position += 2U + (size_t)bytes[position] + ((size_t)bytes[position + 1U] << 8);
+	}
+	if ((flags & 8U) != 0U) {
+		while (position < length && bytes[position] != 0)
+			position++;
+		if (position >= length)
+			return 0;
+		position++;
+	}
+	if ((flags & 16U) != 0U) {
+		while (position < length && bytes[position] != 0)
+			position++;
+		if (position >= length)
+			return 0;
+		position++;
+	}
+	if ((flags & 2U) != 0U)
+		position += 2U;
+	if (position > length)
+		return 0;
+
+	/* The deflate data begins here. */
+	*body = position;
+	return 1;
+}
+
+/*
  * Inflates the gzip bytes that have come since the last call (coded) into
- * fresh.  What the inflater cannot read, or a body that grows past the most a
- * response may be, stops the hand-over there (what was inflated is kept);
- * bytes after the end of the gzip stream are not read.  Returns 0, or ENOMEM.
+ * fresh: the header first (kept until it is whole), then the deflate data
+ * as the whole body's decoding reads it.  What the inflater cannot read, or
+ * a body that grows past the most a response may be, stops the hand-over there
+ * (what was inflated is kept); bytes after the end of the deflate data are
+ * not read.  Returns 0, or ENOMEM.
  */
 static int
 loader_progress_inflate(
@@ -504,7 +555,10 @@ loader_progress_inflate(
 	struct wb_buffer *fresh)
 {
 	unsigned char out[LOADER_CHUNK];
+	const unsigned char *bytes;
 	z_stream *stream;
+	size_t count;
+	size_t body;
 	size_t produced;
 	int result;
 	int error;
@@ -513,10 +567,44 @@ loader_progress_inflate(
 	if (decode->z_end)
 		return 0;
 
+	/* Before the deflate data, the header: the bytes wait until it is whole. */
+	bytes = coded->data;
+	count = coded->length;
+	if (decode->inflater == NULL) {
+		error = wb_buffer_append(&decode->pending, coded->data, coded->length);
+		if (error != 0)
+			return error;
+		result = loader_progress_gzip_header(decode->pending.data, decode->pending.length, &body);
+
+		/* Not a gzip header, or one too long to wait for: the rest is left to the end of the request. */
+		if (result < 0 || (result == 0 && decode->pending.length > LOADER_GZIP_HEADER_MAX)) {
+			decode->off = 1;
+			return 0;
+		}
+
+		/* More of the header has to come. */
+		if (result == 0)
+			return 0;
+
+		/* The deflate data has no zlib or gzip wrapper now. */
+		stream = calloc(1, sizeof(*stream));
+		if (stream == NULL)
+			return ENOMEM;
+		result = inflateInit2(stream, -MAX_WBITS);
+		if (result != Z_OK) {
+			free(stream);
+			decode->off = 1;
+			return 0;
+		}
+		decode->inflater = stream;
+		bytes = decode->pending.data + body;
+		count = decode->pending.length - body;
+	}
+
 	/* The bytes in, as many out as they make, a buffer at a time. */
 	stream = decode->inflater;
-	stream->next_in = (Bytef *)(uintptr_t)coded->data;
-	stream->avail_in = (uInt)coded->length;
+	stream->next_in = (Bytef *)(uintptr_t)bytes;
+	stream->avail_in = (uInt)count;
 	for (;;) {
 		stream->next_out = out;
 		stream->avail_out = sizeof(out);
@@ -534,13 +622,13 @@ loader_progress_inflate(
 				return error;
 		}
 
-		/* The end of the gzip stream. */
+		/* The end of the deflate data. */
 		if (result == Z_STREAM_END) {
 			decode->z_end = 1;
 			break;
 		}
 
-		/* A stream that is no gzip stream, or is broken: the rest is left to the end of the request. */
+		/* Data that cannot be read: the rest is left to the end of the request. */
 		if (result != Z_OK && result != Z_BUF_ERROR) {
 			decode->off = 1;
 			break;
@@ -552,6 +640,9 @@ loader_progress_inflate(
 		if (stream->avail_in == 0 && stream->avail_out != 0)
 			break;
 	}
+
+	/* The header's bytes are not needed any more. */
+	wb_buffer_release(&decode->pending);
 
 	/* Succeeded: what the bytes made is in fresh. */
 	return 0;

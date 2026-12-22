@@ -310,7 +310,8 @@ struct loader_entry {
  * through the chunks and chunk_left of the size line or chunk being read;
  * left, of a body cut by its length, how many bytes are still taken), the
  * content coding (a NET_HTTP_CODING_*, with the inflater in inflater until
- * z_end says it saw the end of its stream), how far of the raw bytes the
+ * z_end says it saw the end of its stream; a gzip body's header waits in
+ * pending until it is whole), how far of the raw bytes the
  * walk has gone (at) and how many bytes it has handed over (handed).  For
  * an HTTP/2 request body_start is where its body begins in the raw bytes
  * (once its header lines are whole).  All the network thread's; a request
@@ -329,6 +330,7 @@ struct loader_decode {
 	size_t at;
 	size_t handed;
 	size_t body_start;
+	struct wb_buffer pending;
 };
 
 /*

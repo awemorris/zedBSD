@@ -604,6 +604,15 @@ net_request_cancel(
 	loader_poke(loader);
 }
 
+/* Tells whether a request was cancelled (its callbacks are not called any more), for its client's thread. */
+int
+net_request_cancelled(
+	const struct net_request *request)
+{
+	/* The client thread's own mark. */
+	return request->dropped;
+}
+
 /*
  * Lets a speculative request that something now needs wait for its place
  * as the others do (it went behind them, net_send); one that has its place
