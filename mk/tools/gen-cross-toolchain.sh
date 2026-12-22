@@ -10,11 +10,11 @@
 # before the caller's inputs and some after, so the difference is absorbed here
 # once and every package uses the result.
 #
-# usage: gen-cross-toolchain.sh <triple> <llvm-bin> <sysroot> <dynamic-dir> <outdir>
+# usage: gen-cross-toolchain.sh <triple> <llvm-bin> <sysroot> <dynamic-dir> <outdir> <machine-flags>
 set -eu
 
-test $# -eq 5 || {
-	echo "usage: ${0##*/} <triple> <llvm-bin> <sysroot> <dynamic-dir> <outdir>" >&2
+test $# -eq 6 || {
+	echo "usage: ${0##*/} <triple> <llvm-bin> <sysroot> <dynamic-dir> <outdir> <machine-flags>" >&2
 	exit 1
 }
 
@@ -23,6 +23,7 @@ llvm_bin=$2
 sysroot=$3
 dynamic=$4
 outdir=$5
+machine_flags=$6
 
 for directory in "$llvm_bin" "$sysroot"; do
 	test -d "$directory" || { echo "${0##*/}: missing directory: $directory" >&2; exit 1; }
@@ -53,6 +54,19 @@ armv7-*) abi_flags='-DKERN_USER_ABI_ARMV7 -march=armv7-a -mcpu=cortex-a9 -marm -
 *) abi_flags='' ;;
 esac
 
+# i386, pc9801ns and pc9821 share one triple, yet the first two have no FPU and
+# use soft float while pc9821 has one.  Without the platform's machine flags
+# the compiler builds for its own default CPU, and the way a floating-point
+# value is returned and whether a 64-bit atomic is inlined disagree with the
+# sysroot's C library.
+case $triple in
+i386-*) test -n "$machine_flags" || {
+	echo "${0##*/}: $triple needs the platform's machine flags" >&2; exit 1; } ;;
+esac
+if [ -n "$machine_flags" ]; then
+	abi_flags="${abi_flags:+$abi_flags }$machine_flags"
+fi
+
 
 # ------------------------------------------------------------ compiler driver
 
@@ -66,12 +80,13 @@ write_compiler() {
 # start file and the loader, and asks for the shared C library, so the link
 # line is not rebuilt here.  What is left is what the driver cannot know --
 # which target, which sysroot, and where this build tree keeps its shared
-# libraries -- together with two properties of the target itself: the macro
-# the public headers read to pick the user ABI, and the thread-local storage
-# model.  The loader places the startup set in one static area, so an
-# executable and the libraries loaded with it may use any model; an object
-# that dlopen() brings in later has no place there and can only be reached
-# through the general-dynamic form, which is why it is the default here.
+# libraries -- together with three properties of the target itself: the macro
+# the public headers read to pick the user ABI, the CPU level and floating-point
+# model of the platform, and the thread-local storage model.  The loader places
+# the startup set in one static area, so an executable and the libraries loaded
+# with it may use any model; an object that dlopen() brings in later has no
+# place there and can only be reached through the general-dynamic form, which is
+# why it is the default here.
 set -eu
 
 # Where this build tree keeps its shared libraries is of use only to a link.
