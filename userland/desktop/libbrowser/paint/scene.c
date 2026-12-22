@@ -60,14 +60,14 @@ struct paint_scene_picture {
 #define SCENE_FRAME_DEPTH	8
 
 static int scene_images(struct paint_scene *scene);
+static void scene_pictures_release(struct paint_scene *scene);
+static int scene_pictures_take(struct paint_scene *scene, const struct paint_scene *old);
 static void scene_damage_add(const struct paint_item *item, layout_unit scroll_y, int width, int height, int *left, int *top, int *right, int *bottom);
 static int scene_damage_meets(const struct paint_item *item, layout_unit scroll_y, int left, int top, int right, int bottom);
 static int scene_resolve(const struct paint_list *list, paint_frame_lookup lookup, void *context, struct paint_drawing *drawing,
     const int *faces, layout_unit dx, layout_unit dy, unsigned depth, uint32_t pin, int frame_ok);
 static int scene_face(struct paint_drawing *drawing, const struct paint_scene *scene, int face);
 static struct scene_image *scene_slot(struct scene_image *table, size_t capacity, const struct img_bitmap *bitmap);
-static void scene_pictures_release(struct paint_scene *scene);
-static int scene_pictures_take(struct paint_scene *scene, const struct paint_scene *old);
 
 /*
  * Makes a scene of a list: the list's contents are taken (it is left empty
