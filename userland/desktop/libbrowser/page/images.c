@@ -186,6 +186,9 @@ struct images_deferred {
 };
 
 static int images_walk(struct page *page, const struct dom_node *node, const struct vm_string *src, const struct vm_string *data, int depth);
+static int images_collect(struct page *page, const struct dom_node *node, int depth);
+static int images_element(struct page *page, const struct dom_element *element, const struct vm_string *src, const struct vm_string *data, int depth, int known);
+static int images_list_current(const struct page *page);
 static int images_source(struct page *page, const struct dom_element *element, const struct vm_string *src, struct wb_buffer *location, int *found);
 static int images_source_value(struct page *page, const struct dom_element *element, const struct vm_string *value, struct wb_buffer *location, int *found);
 static int images_shown(struct page *page, const struct dom_element *element, const struct vm_string *value, const struct img_bitmap **bitmap);
@@ -240,6 +243,9 @@ page_images_init(
 	page->images_epoch = 0;
 	wb_vector_init(&page->image_watches, sizeof(struct page_image_watch *));
 	wb_vector_init(&page->images_deferred, sizeof(struct images_deferred));
+	wb_vector_init(&page->images_list, sizeof(struct dom_element *));
+	page->images_list_base = NULL;
+	page->images_list_valid = 0;
 }
 
 /*
@@ -292,8 +298,12 @@ int
 page_load_images(
 	struct page *page)
 {
+	const struct dom_element *element;
 	struct vm_string *src;
 	struct vm_string *data;
+	uint32_t shape;
+	size_t index;
+	int known;
 	int error;
 
 	/* The images that came are decoded first: this layout shows them. */
@@ -307,10 +317,43 @@ page_load_images(
 	if (data == NULL)
 		return ENOMEM;
 
-	/* Every image and object element of the document. */
-	error = images_walk(page, &page->document->node, src, data, 0);
-	if (error != 0)
-		return error;
+	/* The image, object and iframe elements, found in the tree again when one may have gone in or out or the base moved. */
+	known = images_list_current(page);
+	if (!known) {
+		page->images_list_valid = 0;
+		wb_vector_clear(&page->images_list);
+		error = images_collect(page, &page->document->node, 0);
+		if (error != 0)
+			return error;
+	}
+	shape = page->document->shape_generation;
+
+	/* Each of them (an element the last layout loaded, while it is watched, has asked for its source anew at each change). */
+	for (index = 0; index < page->images_list.count; index++) {
+		element = *(const struct dom_element **)wb_vector_at(&page->images_list, index);
+		error = images_element(page, element, src, data, 0, known);
+		if (error != 0) {
+			page->images_list_valid = 0;
+			return error;
+		}
+	}
+
+	/* What the elements were loaded against, kept for the next layout (none when loading changed the tree, or no copy could be made). */
+	page->images_list_valid = 0;
+	if (shape != page->document->shape_generation)
+		return 0;
+	if (page->images_list_base == NULL || page->base == NULL || strcmp(page->images_list_base, page->base) != 0) {
+		free(page->images_list_base);
+		page->images_list_base = NULL;
+		if (page->base != NULL) {
+			page->images_list_base = strdup(page->base);
+			if (page->images_list_base == NULL)
+				return 0;
+		}
+	}
+	page->images_list_shape = shape;
+	page->images_list_base_generation = page->document->base_generation;
+	page->images_list_valid = 1;
 
 	/* Succeeded: every image the document names is in the table. */
 	return 0;
@@ -570,6 +613,12 @@ page_images_release(
 		images_free(image);
 	}
 
+	/* The list of the elements that show them. */
+	wb_vector_release(&page->images_list);
+	free(page->images_list_base);
+	page->images_list_base = NULL;
+	page->images_list_valid = 0;
+
 	/* The table itself, and its index. */
 	wb_vector_release(&page->images);
 	free(page->images_index);
@@ -586,47 +635,18 @@ images_walk(
 	const struct vm_string *data,
 	int depth)
 {
-	const struct dom_element *element;
 	const struct dom_node *child;
-	const struct bind_window *window;
 	int error;
 
 	/* Stops at the depth the parser stops at. */
 	if (depth > IMAGES_DEPTH)
 		return 0;
 
-	/* An HTML <img> loads its source; an <object> tries its data as an image for replaced rendering. */
+	/* The node's own image, when it is an element. */
 	if (node->type == DOM_ELEMENT) {
-		element = (const struct dom_element *)node;
-		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG) {
-			error = images_load(page, element, src);
-			if (error != 0)
-				return error;
-
-			/* An image the scripts have not seen yet gets its event. */
-			if (!element->image_watched) {
-				error = page_image_host(page, (struct dom_element *)element, 0, NULL);
-				if (error != 0)
-					return error;
-			}
-		}
-
-		/* An object tries its data as an image independently of an image before it. */
-		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT) {
-			error = images_load(page, element, data);
-			if (error != 0)
-				return error;
-		}
-
-		/* The document of an iframe of this agent shows its images too (one of another agent loads its own). */
-		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME && element->child_context != NULL) {
-			window = ((const struct vm_realm *)element->child_context)->host;
-			if (window != NULL && !window->detached && window->document != NULL) {
-				error = images_walk(page, &window->document->node, src, data, depth + 1);
-				if (error != 0)
-					return error;
-			}
-		}
+		error = images_element(page, (const struct dom_element *)node, src, data, depth, 0);
+		if (error != 0)
+			return error;
 	}
 
 	/* The children, in document order. */
@@ -638,6 +658,114 @@ images_walk(
 
 	/* Succeeded: the subtree's images are loaded. */
 	return 0;
+}
+
+/* Adds the <img>, <object> and <iframe> elements of a node's subtree to the page's list, in tree order. */
+static int
+images_collect(
+	struct page *page,
+	const struct dom_node *node,
+	int depth)
+{
+	const struct dom_element *element;
+	const struct dom_node *child;
+	int error;
+
+	/* Stops at the depth the parser stops at. */
+	if (depth > IMAGES_DEPTH)
+		return 0;
+
+	/* The node, when it is one of those elements of HTML. */
+	if (node->type == DOM_ELEMENT) {
+		element = (const struct dom_element *)node;
+		if (element->ns == DOM_NS_HTML &&
+		    (element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_IFRAME)) {
+			error = wb_vector_push(&page->images_list, &element);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* The children, in document order. */
+	for (child = node->first_child; child != NULL; child = child->next) {
+		error = images_collect(page, child, depth + 1);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the subtree's elements are listed. */
+	return 0;
+}
+
+/*
+ * Loads the image of an element (an <img>'s source, an <object>'s data, and
+ * the images of a same-agent <iframe>'s document); known tells that the last
+ * layout loaded it and nothing since changed what it resolves to, but for a
+ * change of its own source or CORS mode, which a watched <img> asked for at
+ * once.
+ */
+static int
+images_element(
+	struct page *page,
+	const struct dom_element *element,
+	const struct vm_string *src,
+	const struct vm_string *data,
+	int depth,
+	int known)
+{
+	const struct bind_window *window;
+	int error;
+
+	/* An HTML <img> loads its source (not again while it is watched since the last layout loaded it). */
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG) {
+		if (!known || !element->image_watched) {
+			error = images_load(page, element, src);
+			if (error != 0)
+				return error;
+		}
+
+		/* An image the scripts have not seen yet gets its event. */
+		if (!element->image_watched) {
+			error = page_image_host(page, (struct dom_element *)element, 0, NULL);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* An object tries its data as an image independently of an image before it. */
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT) {
+		error = images_load(page, element, data);
+		if (error != 0)
+			return error;
+	}
+
+	/* The document of an iframe of this agent shows its images too (one of another agent loads its own). */
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME && element->child_context != NULL) {
+		window = ((const struct vm_realm *)element->child_context)->host;
+		if (window != NULL && !window->detached && window->document != NULL) {
+			error = images_walk(page, &window->document->node, src, data, depth + 1);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* Succeeded: the element's images are loaded. */
+	return 0;
+}
+
+/* Tells whether the page's list of image elements, and what they were loaded against, still holds for the document. */
+static int
+images_list_current(
+	const struct page *page)
+{
+	/* No element went in or out, and the base the sources resolve against stayed. */
+	if (!page->images_list_valid ||
+	    page->images_list_shape != page->document->shape_generation ||
+	    page->images_list_base_generation != page->document->base_generation)
+		return 0;
+	if (page->images_list_base == NULL || page->base == NULL)
+		return page->images_list_base == page->base;
+	return strcmp(page->images_list_base, page->base) == 0;
 }
 
 /* Tells the origin of an element's document: its window's, or the page's for a document without one. */
