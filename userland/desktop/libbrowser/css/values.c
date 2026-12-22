@@ -20,11 +20,11 @@
 #include <math.h>
 #include <string.h>
 
-/* The widest supported shorthand expands border's four sides into twelve longhands. */
-#define VALUES_EXPANSION_MAX	16
+/* The widest supported shorthand expands border into its twelve longhands and the five of the border image. */
+#define VALUES_EXPANSION_MAX	24
 
 /* The slots of the property name index: a power of two, over three times the names. */
-#define VALUES_NAME_SLOTS	1024U
+#define VALUES_NAME_SLOTS	2048U
 
 /* values_border's side for a logical side: this plus 0 to 3 (inline-start, inline-end, block-start, block-end). */
 #define VALUES_LOGICAL_SIDE	4
@@ -117,7 +117,8 @@ enum values_shorthand {
 	SHORT_TRANSITION,
 	SHORT_MASK,
 	SHORT_MASK_POSITION,
-	SHORT_MASK_SIZE
+	SHORT_MASK_SIZE,
+	SHORT_BORDER_IMAGE
 };
 
 /*
@@ -451,6 +452,12 @@ static const struct values_name values_names[] = {
 	{ "margin", SHORT_MARGIN },
 	{ "padding", SHORT_PADDING },
 	{ "border", SHORT_BORDER },
+	{ "border-image-source", CSS_PROP_BORDER_IMAGE_SOURCE },
+	{ "border-image-slice", CSS_PROP_BORDER_IMAGE_SLICE },
+	{ "border-image-width", CSS_PROP_BORDER_IMAGE_WIDTH },
+	{ "border-image-outset", CSS_PROP_BORDER_IMAGE_OUTSET },
+	{ "border-image-repeat", CSS_PROP_BORDER_IMAGE_REPEAT },
+	{ "border-image", SHORT_BORDER_IMAGE },
 	{ "border-top", SHORT_BORDER_TOP },
 	{ "border-right", SHORT_BORDER_RIGHT },
 	{ "border-bottom", SHORT_BORDER_BOTTOM },
@@ -636,6 +643,15 @@ static const struct values_keyword values_display[] = {
 static const struct values_keyword values_border_collapse[] = {
 	{ "separate", 0 },
 	{ "collapse", 1 },
+	{ NULL, 0 }
+};
+
+/* The keywords of border-image-repeat, numbered as the style's repeat modes. */
+static const struct values_keyword values_border_image_repeat[] = {
+	{ "stretch", 0 },
+	{ "repeat", 1 },
+	{ "round", 2 },
+	{ "space", 3 },
 	{ NULL, 0 }
 };
 
@@ -1446,6 +1462,11 @@ static int values_scale(const struct css_token *tokens, size_t count, struct css
 static int values_transform_origin(const struct css_token *tokens, size_t count, int first_property, struct css_declaration *out, size_t *made);
 static int values_four(struct css_parse *parse, int first, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_border(struct css_parse *parse, int side, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_border_image(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_border_image_part(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
+static int values_border_image_component(int property, const struct css_token *token, struct css_value *value);
+static int values_border_image_uniform(struct css_parse *parse, int kind, int unit, float number, struct css_value *value);
+static size_t values_border_image_run(const struct css_token *tokens, const size_t *starts, const size_t *lengths, size_t components, size_t first, int property);
 static void values_add(struct css_declaration *out, size_t *made, int property, const struct css_value *value);
 static int values_hex_digit(uint16_t unit);
 static int values_rgb_function(const struct css_token *tokens, size_t count, uint32_t *color);
@@ -1800,6 +1821,8 @@ css_parse_property(
 		return values_four(parse, CSS_PROP_BORDER_TOP_COLOR, tokens, count, out, out_count);
 	case SHORT_BORDER:
 		return values_border(parse, -1, tokens, count, out, out_count);
+	case SHORT_BORDER_IMAGE:
+		return values_border_image(parse, tokens, count, out, out_count);
 	case SHORT_BORDER_TOP:
 		return values_border(parse, CSS_TOP, tokens, count, out, out_count);
 	case SHORT_BORDER_RIGHT:
@@ -2818,6 +2841,13 @@ values_single(
 		property = property == CSS_PROP_MASK_IMAGE ? CSS_PROP_BACKGROUND_IMAGE : CSS_PROP_BACKGROUND_REPEAT;
 	}
 
+	/* A border image's source is one image, read in the background's grammar. */
+	if (property == CSS_PROP_BORDER_IMAGE_SOURCE) {
+		if (values_split_at(tokens, count, CSS_TOKEN_COMMA, 0) != count)
+			return EINVAL;
+		property = CSS_PROP_BACKGROUND_IMAGE;
+	}
+
 	/* A logical side or size takes the grammar of a physical one. */
 	property = values_physical_grammar(property);
 
@@ -2835,6 +2865,13 @@ values_single(
 	if (count == 0)
 		return EINVAL;
 	memset(value, 0, sizeof(*value));
+
+	/* The rest of a border image's longhands have a grammar of their own. */
+	if (property == CSS_PROP_BORDER_IMAGE_SLICE ||
+	    property == CSS_PROP_BORDER_IMAGE_WIDTH ||
+	    property == CSS_PROP_BORDER_IMAGE_OUTSET ||
+	    property == CSS_PROP_BORDER_IMAGE_REPEAT)
+		return values_border_image_part(parse, property, tokens, count, value);
 
 	/* A negative number, percentage or length written out is no value of a property that cannot be negative. */
 	if (count == 1 && values_nonnegative(property) &&
@@ -4382,6 +4419,387 @@ values_border(
 		values_add(out, made, CSS_PROP_BORDER_TOP_COLOR + (int)index, &color);
 	}
 
+	/* The border shorthand of every side also resets the border image to its initial values. */
+	if (side < 0) {
+		memset(&candidate, 0, sizeof(candidate));
+		candidate.kind = CSS_VALUE_INITIAL;
+		for (index = 0; index < 5U; index++)
+			values_add(out, made, CSS_PROP_BORDER_IMAGE_SOURCE + (int)index, &candidate);
+	}
+
+	/* Succeeded: the longhands are declared. */
+	return 0;
+}
+
+/*
+ * Parses one border image component (a number, a percentage, a length or auto)
+ * for the property's grammar: slice takes numbers and percentages, width takes
+ * numbers, lengths, percentages and auto, outset takes numbers and lengths.
+ * None may be negative.
+ */
+static int
+values_border_image_component(
+	int property,
+	const struct css_token *token,
+	struct css_value *value)
+{
+	int unit;
+	int found;
+
+	/* A number is a multiple of the image's pixels (slice) or of the border's width (width, outset); zero too. */
+	memset(value, 0, sizeof(*value));
+	if (token->type == CSS_TOKEN_NUMBER) {
+		if (token->number < 0)
+			return EINVAL;
+		value->kind = CSS_VALUE_NUMBER;
+		value->number = (float)token->number;
+		return 0;
+	}
+
+	/* A percentage: not of an outset. */
+	if (token->type == CSS_TOKEN_PERCENTAGE) {
+		if (property == CSS_PROP_BORDER_IMAGE_OUTSET || token->number < 0)
+			return EINVAL;
+		value->kind = CSS_VALUE_LENGTH;
+		value->unit = CSS_DUNIT_PERCENT;
+		value->number = (float)token->number;
+		return 0;
+	}
+
+	/* A length: not of a slice. */
+	if (token->type == CSS_TOKEN_DIMENSION) {
+		if (property == CSS_PROP_BORDER_IMAGE_SLICE || token->number < 0)
+			return EINVAL;
+		found = values_unit(token, &unit);
+		if (!found)
+			return EINVAL;
+		value->kind = CSS_VALUE_LENGTH;
+		value->unit = unit;
+		value->number = (float)token->number;
+		return 0;
+	}
+
+	/* auto: only a width takes it. */
+	if (token->type == CSS_TOKEN_IDENT && property == CSS_PROP_BORDER_IMAGE_WIDTH && css_ident_equal(token, "auto")) {
+		value->kind = CSS_VALUE_KEYWORD;
+		value->keyword = CSS_UNIT_AUTO;
+		return 0;
+	}
+
+	/* Anything else is no component. */
+	return EINVAL;
+}
+
+/* Makes a border image value that holds the same component on all four sides. */
+static int
+values_border_image_uniform(
+	struct css_parse *parse,
+	int kind,
+	int unit,
+	float number,
+	struct css_value *value)
+{
+	struct css_declared_inset *inset;
+	size_t side;
+
+	/* The four sides, kept in the arena. */
+	inset = wb_arena_zalloc(parse->arena, sizeof(*inset));
+	if (inset == NULL)
+		return ENOMEM;
+	for (side = 0; side < 4U; side++) {
+		inset->lengths[side].kind = kind;
+		inset->lengths[side].unit = unit;
+		inset->lengths[side].number = number;
+	}
+
+	/* Succeeded: the value. */
+	memset(value, 0, sizeof(*value));
+	value->kind = CSS_VALUE_INSET;
+	value->inset = inset;
+	return 0;
+}
+
+/*
+ * Parses the value of border-image-slice, -width, -outset or -repeat.
+ *
+ * The first three are one to four components, copied to the missing sides as
+ * margin copies them (slice also has the word fill, first or last, kept in the
+ * value's keyword); repeat is one or two keywords.
+ */
+static int
+values_border_image_part(
+	struct css_parse *parse,
+	int property,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	struct css_declared_inset *inset;
+	size_t starts[6];
+	size_t lengths[6];
+	size_t components;
+	size_t first;
+	size_t last;
+	size_t index;
+	int found;
+	int across;
+	int down;
+	int fill;
+	int error;
+
+	/* Skips surrounding whitespace. */
+	while (count > 0 && tokens[0].type == CSS_TOKEN_WHITESPACE) {
+		tokens++;
+		count--;
+	}
+	while (count > 0 && tokens[count - 1U].type == CSS_TOKEN_WHITESPACE)
+		count--;
+	if (count == 0)
+		return EINVAL;
+
+	/* The components: at most four sides and fill (or two keywords). */
+	memset(value, 0, sizeof(*value));
+	components = values_components(tokens, count, starts, lengths, 6);
+	if (components == 0 || components > 5U)
+		return EINVAL;
+
+	/* The repeat: one keyword for both axes, or one for each. */
+	if (property == CSS_PROP_BORDER_IMAGE_REPEAT) {
+		if (components > 2U || lengths[0] != 1 || lengths[components - 1U] != 1)
+			return EINVAL;
+		found = values_keyword(values_border_image_repeat, &tokens[starts[0]], &across);
+		if (!found)
+			return EINVAL;
+		down = across;
+		if (components == 2U) {
+			found = values_keyword(values_border_image_repeat, &tokens[starts[1]], &down);
+			if (!found)
+				return EINVAL;
+		}
+		value->kind = CSS_VALUE_KEYWORD;
+		value->keyword = across + 4 * down;
+		return 0;
+	}
+
+	/* A slice's fill is the first or the last component. */
+	first = 0;
+	last = components;
+	fill = 0;
+	if (property == CSS_PROP_BORDER_IMAGE_SLICE) {
+		if (tokens[starts[0]].type == CSS_TOKEN_IDENT && lengths[0] == 1 && css_ident_equal(&tokens[starts[0]], "fill")) {
+			fill = 1;
+			first = 1;
+		} else if (tokens[starts[components - 1U]].type == CSS_TOKEN_IDENT && lengths[components - 1U] == 1 &&
+		    css_ident_equal(&tokens[starts[components - 1U]], "fill")) {
+			fill = 1;
+			last = components - 1U;
+		}
+	}
+	if (last - first < 1U || last - first > 4U)
+		return EINVAL;
+
+	/* The sides, kept in the arena. */
+	inset = wb_arena_zalloc(parse->arena, sizeof(*inset));
+	if (inset == NULL)
+		return ENOMEM;
+	for (index = first; index < last; index++) {
+		if (lengths[index] != 1)
+			return EINVAL;
+		error = values_border_image_component(property, &tokens[starts[index]], &inset->lengths[index - first]);
+		if (error != 0)
+			return error;
+	}
+
+	/* The missing sides, as margin copies its sides. */
+	components = last - first;
+	if (components < 2U)
+		inset->lengths[1] = inset->lengths[0];
+	if (components < 3U)
+		inset->lengths[2] = inset->lengths[0];
+	if (components < 4U)
+		inset->lengths[3] = inset->lengths[1];
+
+	/* Succeeded: the four sides (and fill). */
+	value->kind = CSS_VALUE_INSET;
+	value->inset = inset;
+	value->keyword = fill;
+	return 0;
+}
+
+/*
+ * Counts the components from one on that belong to a part of the border-image
+ * shorthand: for slice the numbers, percentages and fill, for width the
+ * numbers, lengths, percentages and auto, for repeat its keywords.
+ */
+static size_t
+values_border_image_run(
+	const struct css_token *tokens,
+	const size_t *starts,
+	const size_t *lengths,
+	size_t components,
+	size_t first,
+	int property)
+{
+	const struct css_token *token;
+	size_t index;
+	int member;
+	int ignored;
+
+	/* Each component is one token of the part's kinds, or the run ends. */
+	for (index = first; index < components; index++) {
+		if (lengths[index] != 1)
+			break;
+		token = &tokens[starts[index]];
+		member = 0;
+		if (property == CSS_PROP_BORDER_IMAGE_REPEAT) {
+			member = values_keyword(values_border_image_repeat, token, &ignored);
+		} else if (property == CSS_PROP_BORDER_IMAGE_SLICE) {
+			member = token->type == CSS_TOKEN_NUMBER || token->type == CSS_TOKEN_PERCENTAGE;
+			if (token->type == CSS_TOKEN_IDENT && css_ident_equal(token, "fill"))
+				member = 1;
+		} else {
+			member = token->type == CSS_TOKEN_NUMBER || token->type == CSS_TOKEN_PERCENTAGE || token->type == CSS_TOKEN_DIMENSION;
+			if (token->type == CSS_TOKEN_IDENT && css_ident_equal(token, "auto"))
+				member = 1;
+		}
+		if (!member)
+			break;
+	}
+
+	/* How many belong. */
+	return index - first;
+}
+
+/* Parses the border-image shorthand: a source, a slice with its width and outset after slashes, and a repeat, in any order. */
+static int
+values_border_image(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_declaration *out,
+	size_t *made)
+{
+	struct css_value source;
+	struct css_value slice;
+	struct css_value width;
+	struct css_value outset;
+	struct css_value repeat;
+	size_t starts[24];
+	size_t lengths[24];
+	size_t components;
+	size_t index;
+	size_t run;
+	size_t end;
+	int have_source;
+	int have_slice;
+	int have_repeat;
+	int error;
+
+	/* The components, each one token or one function or block. */
+	components = values_components(tokens, count, starts, lengths, 24);
+	if (components == 0 || components >= 24U)
+		return EINVAL;
+
+	/* The initial values of the parts nothing names. */
+	memset(&source, 0, sizeof(source));
+	source.kind = CSS_VALUE_KEYWORD;
+	error = values_border_image_uniform(parse, CSS_VALUE_LENGTH, CSS_DUNIT_PERCENT, 100.0f, &slice);
+	if (error != 0)
+		return error;
+	error = values_border_image_uniform(parse, CSS_VALUE_NUMBER, 0, 1.0f, &width);
+	if (error != 0)
+		return error;
+	error = values_border_image_uniform(parse, CSS_VALUE_NUMBER, 0, 0.0f, &outset);
+	if (error != 0)
+		return error;
+	memset(&repeat, 0, sizeof(repeat));
+	repeat.kind = CSS_VALUE_KEYWORD;
+	have_source = 0;
+	have_slice = 0;
+	have_repeat = 0;
+
+	/* Reads the parts left to right. */
+	index = 0;
+	while (index < components) {
+		/* The source: one image. */
+		if (!have_source) {
+			error = values_single(parse, CSS_PROP_BACKGROUND_IMAGE, tokens + starts[index], lengths[index], &source);
+			if (error == 0) {
+				have_source = 1;
+				index++;
+				continue;
+			}
+			if (error == ENOMEM)
+				return error;
+		}
+
+		/* The slice, with the width and the outset after slashes. */
+		run = 0;
+		if (!have_slice)
+			run = values_border_image_run(tokens, starts, lengths, components, index, CSS_PROP_BORDER_IMAGE_SLICE);
+		if (run > 0) {
+			end = index + run;
+			error = values_border_image_part(parse, CSS_PROP_BORDER_IMAGE_SLICE, tokens + starts[index], starts[end - 1U] + lengths[end - 1U] - starts[index], &slice);
+			if (error != 0)
+				return error;
+			have_slice = 1;
+			index = end;
+			if (index < components && lengths[index] == 1 && tokens[starts[index]].type == CSS_TOKEN_DELIM && tokens[starts[index]].delim == '/') {
+				/* The width, which may be absent when an outset follows. */
+				index++;
+				run = values_border_image_run(tokens, starts, lengths, components, index, CSS_PROP_BORDER_IMAGE_WIDTH);
+				if (run > 0) {
+					end = index + run;
+					error = values_border_image_part(parse, CSS_PROP_BORDER_IMAGE_WIDTH, tokens + starts[index], starts[end - 1U] + lengths[end - 1U] - starts[index], &width);
+					if (error != 0)
+						return error;
+					index = end;
+				}
+
+				/* The outset, after a second slash. */
+				if (index < components && lengths[index] == 1 && tokens[starts[index]].type == CSS_TOKEN_DELIM && tokens[starts[index]].delim == '/') {
+					index++;
+					run = values_border_image_run(tokens, starts, lengths, components, index, CSS_PROP_BORDER_IMAGE_WIDTH);
+					if (run == 0)
+						return EINVAL;
+					end = index + run;
+					error = values_border_image_part(parse, CSS_PROP_BORDER_IMAGE_OUTSET, tokens + starts[index], starts[end - 1U] + lengths[end - 1U] - starts[index], &outset);
+					if (error != 0)
+						return error;
+					index = end;
+				} else if (run == 0) {
+					/* A slash with neither a width nor an outset after it. */
+					return EINVAL;
+				}
+			}
+			continue;
+		}
+
+		/* The repeat: one or two keywords. */
+		run = 0;
+		if (!have_repeat)
+			run = values_border_image_run(tokens, starts, lengths, components, index, CSS_PROP_BORDER_IMAGE_REPEAT);
+		if (run > 0) {
+			end = index + run;
+			error = values_border_image_part(parse, CSS_PROP_BORDER_IMAGE_REPEAT, tokens + starts[index], starts[end - 1U] + lengths[end - 1U] - starts[index], &repeat);
+			if (error != 0)
+				return error;
+			have_repeat = 1;
+			index = end;
+			continue;
+		}
+
+		/* Anything else spoils the shorthand. */
+		return EINVAL;
+	}
+
+	/* The five longhands, in the order of their numbers. */
+	values_add(out, made, CSS_PROP_BORDER_IMAGE_SOURCE, &source);
+	values_add(out, made, CSS_PROP_BORDER_IMAGE_SLICE, &slice);
+	values_add(out, made, CSS_PROP_BORDER_IMAGE_WIDTH, &width);
+	values_add(out, made, CSS_PROP_BORDER_IMAGE_OUTSET, &outset);
+	values_add(out, made, CSS_PROP_BORDER_IMAGE_REPEAT, &repeat);
+
 	/* Succeeded: the longhands are declared. */
 	return 0;
 }
@@ -4653,12 +5071,19 @@ values_wide_keyword(
 		first = CSS_PROP_MARGIN_TOP;
 		break;
 	case SHORT_BORDER:
-		/* The width, style and color of every side. */
+		/* The width, style and color of every side, and the border image. */
 		for (first = CSS_TOP; first <= CSS_LEFT; first++) {
 			values_add(out, made, CSS_PROP_BORDER_TOP_WIDTH + first, value);
 			values_add(out, made, CSS_PROP_BORDER_TOP_STYLE + first, value);
 			values_add(out, made, CSS_PROP_BORDER_TOP_COLOR + first, value);
 		}
+		for (first = 0; first < 5; first++)
+			values_add(out, made, CSS_PROP_BORDER_IMAGE_SOURCE + first, value);
+		return;
+	case SHORT_BORDER_IMAGE:
+		/* The five longhands of the border image. */
+		for (first = 0; first < 5; first++)
+			values_add(out, made, CSS_PROP_BORDER_IMAGE_SOURCE + first, value);
 		return;
 	case SHORT_BORDER_TOP:
 	case SHORT_BORDER_RIGHT:

@@ -2450,6 +2450,10 @@ box_new(
 	if (kind != LAYOUT_TEXT && style->mask_image != NULL && tree->url_lookup != NULL)
 		box->mask = tree->url_lookup(tree->image_context, style->mask_image);
 
+	/* An element's box finds the border image its style names. */
+	if (kind != LAYOUT_TEXT && style->border_image != NULL && style->border_image->image != NULL && tree->url_lookup != NULL)
+		box->border_image = tree->url_lookup(tree->image_context, style->border_image->image);
+
 	/* A background with several layers: each layer after the first finds its own image. */
 	if (kind != LAYOUT_TEXT && css_background_layer_count(style) > 1) {
 		error = box_find_layer_images(tree, box);

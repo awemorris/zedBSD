@@ -204,6 +204,11 @@ enum computed_property {
 	COMPUTED_SHAPE_MARGIN,
 	COMPUTED_SHAPE_IMAGE_THRESHOLD,
 	COMPUTED_SHAPE_OUTSIDE,
+	COMPUTED_BORDER_IMAGE_SOURCE,
+	COMPUTED_BORDER_IMAGE_SLICE,
+	COMPUTED_BORDER_IMAGE_WIDTH,
+	COMPUTED_BORDER_IMAGE_OUTSET,
+	COMPUTED_BORDER_IMAGE_REPEAT,
 
 	/* The flow-relative properties, six families of four (inline-start, inline-end, block-start, block-end): margin, padding, inset, border width, style and color. */
 	COMPUTED_LOGICAL_FIRST,
@@ -292,6 +297,7 @@ static int computed_shape_inset(const struct css_shape *shape, struct wb_units *
 static int computed_shape_radius(const struct css_shape *shape, int axis, struct wb_units *out);
 static void computed_shape_center(const struct css_shape *shape, int axis, struct css_length *center);
 static int computed_write_sides(const struct css_length *const *sides, struct wb_units *out);
+static int computed_border_image(const struct css_style *style, int property, struct wb_units *out);
 static int computed_length_same(const struct css_length *one, const struct css_length *other);
 static int computed_gradient(const struct css_gradient *gradient, struct wb_units *out);
 static int computed_gradient_geometry(const struct css_gradient *gradient, struct wb_units *out, int *written);
@@ -486,6 +492,11 @@ static const struct computed_entry computed_entries[] = {
 	{ "border-right-color", COMPUTED_BORDER_RIGHT_COLOR },
 	{ "border-bottom-color", COMPUTED_BORDER_BOTTOM_COLOR },
 	{ "border-left-color", COMPUTED_BORDER_LEFT_COLOR },
+	{ "border-image-source", COMPUTED_BORDER_IMAGE_SOURCE },
+	{ "border-image-slice", COMPUTED_BORDER_IMAGE_SLICE },
+	{ "border-image-width", COMPUTED_BORDER_IMAGE_WIDTH },
+	{ "border-image-outset", COMPUTED_BORDER_IMAGE_OUTSET },
+	{ "border-image-repeat", COMPUTED_BORDER_IMAGE_REPEAT },
 	{ "color", COMPUTED_COLOR },
 	{ "background-color", COMPUTED_BACKGROUND_COLOR },
 	{ "background-image", COMPUTED_BACKGROUND_IMAGE },
@@ -2868,6 +2879,13 @@ bind_computed_smooth(
 
 	/* The ones whose value decides. */
 	switch (property) {
+	case COMPUTED_BORDER_IMAGE_SOURCE:
+	case COMPUTED_BORDER_IMAGE_SLICE:
+	case COMPUTED_BORDER_IMAGE_WIDTH:
+	case COMPUTED_BORDER_IMAGE_OUTSET:
+	case COMPUTED_BORDER_IMAGE_REPEAT:
+		/* A border image changes at once. */
+		return 0;
 	case COMPUTED_VISIBILITY:
 		return 1;
 	case COMPUTED_Z_INDEX:
@@ -3063,6 +3081,13 @@ computed_write_keyword(
 		break;
 	case COMPUTED_SHAPE_OUTSIDE:
 		error = computed_shape_outside(style->shape_outside, out);
+		break;
+	case COMPUTED_BORDER_IMAGE_SOURCE:
+	case COMPUTED_BORDER_IMAGE_SLICE:
+	case COMPUTED_BORDER_IMAGE_WIDTH:
+	case COMPUTED_BORDER_IMAGE_OUTSET:
+	case COMPUTED_BORDER_IMAGE_REPEAT:
+		error = computed_border_image(style, property, out);
 		break;
 	case COMPUTED_OPACITY:
 		error = computed_number(style->opacity, out);
@@ -4397,6 +4422,61 @@ computed_write_sides(
 	}
 
 	/* Succeeded: the values are written. */
+	return 0;
+}
+
+/* Writes one of the border image's longhands: the source, or the four sides of a slice, width or outset, or the repeat. */
+static int
+computed_border_image(
+	const struct css_style *style,
+	int property,
+	struct wb_units *out)
+{
+	static const char *const repeats[4] = { "stretch", "repeat", "round", "space" };
+	struct css_border_image image;
+	const struct css_length *sides[4];
+	const struct css_length *values;
+	int side;
+	int error;
+
+	/* The source: none, a gradient or the URL in quotes. */
+	css_border_image_get(style, &image);
+	if (property == COMPUTED_BORDER_IMAGE_SOURCE) {
+		if (image.gradient != NULL)
+			return computed_gradient(image.gradient, out);
+		if (image.image == NULL)
+			return computed_ascii("none", out);
+		return computed_write_url(image.image, out);
+	}
+
+	/* The repeat: one word when both axes agree. */
+	if (property == COMPUTED_BORDER_IMAGE_REPEAT) {
+		error = computed_ascii(repeats[image.repeat[0] & 3], out);
+		if (error != 0 || image.repeat[0] == image.repeat[1])
+			return error;
+		error = computed_ascii(" ", out);
+		if (error != 0)
+			return error;
+		return computed_ascii(repeats[image.repeat[1] & 3], out);
+	}
+
+	/* The four sides, as few as say them. */
+	values = image.slice;
+	if (property == COMPUTED_BORDER_IMAGE_WIDTH)
+		values = image.width;
+	if (property == COMPUTED_BORDER_IMAGE_OUTSET)
+		values = image.outset;
+	for (side = 0; side < 4; side++)
+		sides[side] = &values[side];
+	error = computed_write_sides(sides, out);
+	if (error != 0)
+		return error;
+
+	/* A slice also tells whether its middle is kept. */
+	if (property == COMPUTED_BORDER_IMAGE_SLICE && image.fill != 0)
+		return computed_ascii(" fill", out);
+
+	/* Succeeded: the longhand is written. */
 	return 0;
 }
 

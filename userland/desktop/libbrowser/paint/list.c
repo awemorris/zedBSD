@@ -224,6 +224,22 @@ struct list_area {
 	layout_unit height;
 };
 
+/*
+ * One of the nine parts of a border image: the area of the border image area
+ * it is drawn in (layout units, as floats so that scaled sums stay exact) and
+ * the rectangle of the image's pixels it shows.
+ */
+struct list_border_part {
+	float x;
+	float y;
+	float width;
+	float height;
+	float source_x;
+	float source_y;
+	float source_width;
+	float source_height;
+};
+
 static const struct layout_box *list_canvas(const struct layout_tree *tree, uint32_t *color);
 static int paint_build_items(struct paint_list *list, const struct layout_tree *tree);
 static void list_box(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth);
@@ -280,6 +296,11 @@ static float list_layer_opacity(const struct layout_box *layer, const struct lay
 static void list_layer_scale(struct list_walk *walk, size_t first, const struct layout_box *layer, const struct layout_box *top);
 static int list_clip_path(struct list_walk *walk, const struct layout_box *box);
 static void list_borders(struct list_walk *walk, const struct layout_box *box);
+static int list_border_image(struct list_walk *walk, const struct layout_box *box);
+static float list_border_image_length(const struct css_length *length, layout_unit border, float whole, float automatic);
+static void list_border_image_axis(int mode, float length, float tile, float *first, float *step, float *size, size_t *count);
+static void list_border_image_part(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *image, const struct list_border_part *part, int mode_x, int mode_y, float tile_width, float tile_height);
+static void list_border_image_tile(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *image, const struct list_border_part *part, float x, float y, float width, float height);
 static int list_point_borders(struct list_walk *walk, const struct layout_box *box);
 static void list_inline_floats(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth);
 static void list_lines(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth);
@@ -1722,6 +1743,7 @@ list_box_own(
 {
 	struct list_shape shape;
 	int rounded;
+	int imaged;
 	int visible;
 	int own;
 	int before;
@@ -1771,10 +1793,13 @@ list_box_own(
 	if (own)
 		list_inset_shadows(walk, box, 0);
 
-	/* The borders go over the background. */
-	if (own && rounded) {
+	/* The borders go over the background, or the border image in their place (it is not cut by rounded corners). */
+	imaged = 0;
+	if (own)
+		imaged = list_border_image(walk, box);
+	if (own && !imaged && rounded) {
 		list_round_borders(walk, box, &shape);
-	} else if (own) {
+	} else if (own && !imaged) {
 		list_borders(walk, box);
 	}
 
@@ -2481,6 +2506,385 @@ list_borders(
 }
 
 /*
+ * Paints a box's border image in place of its borders; reports 0 when the box
+ * has none or its image is not there to draw (the borders are drawn then).
+ *
+ * The image is cut into nine parts by its slice; the corners are drawn as
+ * they are, the edges and the middle (the middle only with fill) are tiled
+ * as border-image-repeat says.
+ */
+static int
+list_border_image(
+	struct list_walk *walk,
+	const struct layout_box *box)
+{
+	const struct css_border_image *style_image;
+	const struct img_bitmap *image;
+	struct list_border_part part;
+	float outset[4];
+	float slice[4];
+	float width[4];
+	float border_x;
+	float border_y;
+	float border_width;
+	float border_height;
+	float area_x;
+	float area_y;
+	float area_width;
+	float area_height;
+	float image_width;
+	float image_height;
+	float middle_width;
+	float middle_height;
+	float scale;
+	float shrink;
+	float scale_x;
+	float scale_y;
+	float zoom;
+	int side;
+
+	/* Only a box whose style names a border image. */
+	style_image = box->style->border_image;
+	if (style_image == NULL)
+		return 0;
+
+	/* The image: a gradient drawn at the border image area's size, or the decoded picture (not there yet: the borders). */
+	border_x = (float)box->x;
+	border_y = (float)box->y;
+	border_width = (float)(box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT]);
+	border_height = (float)(box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM]);
+	image = NULL;
+	if (style_image->gradient == NULL) {
+		if (style_image->image == NULL || box->border_image == NULL)
+			return 0;
+		image = box->border_image;
+		if (img_natural_width(image) <= 0 || img_natural_height(image) <= 0)
+			return 0;
+	}
+
+	/* The border image area: the border box grown by the outset. */
+	for (side = 0; side < 4; side++)
+		outset[side] = list_border_image_length(&style_image->outset[side], box->border[side], 0.0f, 0.0f);
+	area_x = border_x - outset[CSS_LEFT];
+	area_y = border_y - outset[CSS_TOP];
+	area_width = border_width + outset[CSS_LEFT] + outset[CSS_RIGHT];
+	area_height = border_height + outset[CSS_TOP] + outset[CSS_BOTTOM];
+	if (area_width <= 0.0f || area_height <= 0.0f)
+		return 1;
+
+	/* A gradient is drawn once, over the whole area. */
+	if (style_image->gradient != NULL) {
+		image = list_gradient(walk, style_image->gradient, (layout_unit)area_width, (layout_unit)area_height);
+		if (image == NULL)
+			return walk->error != 0;
+	}
+
+	/* The image's size in its own pixels. */
+	image_width = (float)img_natural_width(image);
+	image_height = (float)img_natural_height(image);
+	if (style_image->gradient != NULL) {
+		image_width = (float)image->width;
+		image_height = (float)image->height;
+	}
+
+	/* The slice: numbers are the image's pixels, percentages a part of its size, neither more than the image. */
+	for (side = 0; side < 4; side++) {
+		scale = side == CSS_TOP || side == CSS_BOTTOM ? image_height : image_width;
+		slice[side] = style_image->slice[side].value;
+		if (style_image->slice[side].unit == CSS_UNIT_PERCENT)
+			slice[side] = slice[side] / 100.0f * scale;
+		if (slice[side] > scale)
+			slice[side] = scale;
+		if (slice[side] < 0.0f)
+			slice[side] = 0.0f;
+	}
+	middle_width = image_width - slice[CSS_LEFT] - slice[CSS_RIGHT];
+	middle_height = image_height - slice[CSS_TOP] - slice[CSS_BOTTOM];
+	if (middle_width < 0.0f)
+		middle_width = 0.0f;
+	if (middle_height < 0.0f)
+		middle_height = 0.0f;
+
+	/* The width of each edge: auto is the slice's own size (the border's width for a gradient). */
+	zoom = box->style->zoom_eff > 0.0f ? box->style->zoom_eff : 1.0f;
+	if (style_image->density > 0.0f)
+		zoom /= style_image->density;
+	for (side = 0; side < 4; side++) {
+		scale = (float)box->border[side];
+		if (style_image->gradient == NULL)
+			scale = (float)layout_from_px(slice[side] * zoom);
+		width[side] = list_border_image_length(&style_image->width[side], box->border[side],
+		    side == CSS_TOP || side == CSS_BOTTOM ? area_height : area_width, scale);
+	}
+
+	/* Widths that do not fit into the area shrink together. */
+	shrink = 1.0f;
+	if (width[CSS_LEFT] + width[CSS_RIGHT] > area_width)
+		shrink = area_width / (width[CSS_LEFT] + width[CSS_RIGHT]);
+	if (width[CSS_TOP] + width[CSS_BOTTOM] > area_height && area_height / (width[CSS_TOP] + width[CSS_BOTTOM]) < shrink)
+		shrink = area_height / (width[CSS_TOP] + width[CSS_BOTTOM]);
+	if (shrink < 1.0f) {
+		for (side = 0; side < 4; side++)
+			width[side] *= shrink;
+	}
+
+	/* The four corners, each as it is. */
+	for (side = 0; side < 4; side++) {
+		part.x = side == 0 || side == 3 ? area_x : area_x + area_width - width[CSS_RIGHT];
+		part.y = side < 2 ? area_y : area_y + area_height - width[CSS_BOTTOM];
+		part.width = side == 0 || side == 3 ? width[CSS_LEFT] : width[CSS_RIGHT];
+		part.height = side < 2 ? width[CSS_TOP] : width[CSS_BOTTOM];
+		part.source_x = side == 0 || side == 3 ? 0.0f : image_width - slice[CSS_RIGHT];
+		part.source_y = side < 2 ? 0.0f : image_height - slice[CSS_BOTTOM];
+		part.source_width = side == 0 || side == 3 ? slice[CSS_LEFT] : slice[CSS_RIGHT];
+		part.source_height = side < 2 ? slice[CSS_TOP] : slice[CSS_BOTTOM];
+		list_border_image_part(walk, box, image, &part, CSS_BORDER_IMAGE_STRETCH, CSS_BORDER_IMAGE_STRETCH, part.width, part.height);
+	}
+
+	/* The top and bottom edges, tiled along the horizontal axis at the edge's height. */
+	for (side = 0; side < 2; side++) {
+		part.x = area_x + width[CSS_LEFT];
+		part.y = side == 0 ? area_y : area_y + area_height - width[CSS_BOTTOM];
+		part.width = area_width - width[CSS_LEFT] - width[CSS_RIGHT];
+		part.height = side == 0 ? width[CSS_TOP] : width[CSS_BOTTOM];
+		part.source_x = slice[CSS_LEFT];
+		part.source_y = side == 0 ? 0.0f : image_height - slice[CSS_BOTTOM];
+		part.source_width = middle_width;
+		part.source_height = side == 0 ? slice[CSS_TOP] : slice[CSS_BOTTOM];
+		if (part.source_height > 0.0f)
+			list_border_image_part(walk, box, image, &part, style_image->repeat[0], CSS_BORDER_IMAGE_STRETCH,
+			    part.source_width * part.height / part.source_height, part.height);
+	}
+
+	/* The left and right edges, tiled along the vertical axis at the edge's width. */
+	for (side = 0; side < 2; side++) {
+		part.x = side == 0 ? area_x : area_x + area_width - width[CSS_RIGHT];
+		part.y = area_y + width[CSS_TOP];
+		part.width = side == 0 ? width[CSS_LEFT] : width[CSS_RIGHT];
+		part.height = area_height - width[CSS_TOP] - width[CSS_BOTTOM];
+		part.source_x = side == 0 ? 0.0f : image_width - slice[CSS_RIGHT];
+		part.source_y = slice[CSS_TOP];
+		part.source_width = side == 0 ? slice[CSS_LEFT] : slice[CSS_RIGHT];
+		part.source_height = middle_height;
+		if (part.source_width > 0.0f)
+			list_border_image_part(walk, box, image, &part, CSS_BORDER_IMAGE_STRETCH, style_image->repeat[1],
+			    part.width, part.source_height * part.width / part.source_width);
+	}
+
+	/* The middle, only with fill, scaled as the edges around it are (the top's and the left's, or the bottom's and the right's). */
+	if (style_image->fill != 0 && middle_width > 0.0f && middle_height > 0.0f) {
+		part.x = area_x + width[CSS_LEFT];
+		part.y = area_y + width[CSS_TOP];
+		part.width = area_width - width[CSS_LEFT] - width[CSS_RIGHT];
+		part.height = area_height - width[CSS_TOP] - width[CSS_BOTTOM];
+		part.source_x = slice[CSS_LEFT];
+		part.source_y = slice[CSS_TOP];
+		part.source_width = middle_width;
+		part.source_height = middle_height;
+		scale_x = part.width;
+		if (slice[CSS_TOP] > 0.0f && width[CSS_TOP] > 0.0f)
+			scale_x = middle_width * width[CSS_TOP] / slice[CSS_TOP];
+		else if (slice[CSS_BOTTOM] > 0.0f && width[CSS_BOTTOM] > 0.0f)
+			scale_x = middle_width * width[CSS_BOTTOM] / slice[CSS_BOTTOM];
+		scale_y = part.height;
+		if (slice[CSS_LEFT] > 0.0f && width[CSS_LEFT] > 0.0f)
+			scale_y = middle_height * width[CSS_LEFT] / slice[CSS_LEFT];
+		else if (slice[CSS_RIGHT] > 0.0f && width[CSS_RIGHT] > 0.0f)
+			scale_y = middle_height * width[CSS_RIGHT] / slice[CSS_RIGHT];
+		list_border_image_part(walk, box, image, &part, style_image->repeat[0], style_image->repeat[1], scale_x, scale_y);
+	}
+
+	/* The border image took the place of the borders. */
+	return 1;
+}
+
+/* Resolves a border image width or outset to layout units: a number times the border's width, pixels, a part of the whole, or the automatic size. */
+static float
+list_border_image_length(
+	const struct css_length *length,
+	layout_unit border,
+	float whole,
+	float automatic)
+{
+	/* A multiple of the border's own width. */
+	if (length->unit == CSS_UNIT_NUMBER)
+		return length->value * (float)border;
+
+	/* A part of the border image area. */
+	if (length->unit == CSS_UNIT_PERCENT)
+		return length->value / 100.0f * whole;
+
+	/* The image's own size. */
+	if (length->unit == CSS_UNIT_AUTO)
+		return automatic;
+
+	/* Pixels. */
+	return (float)layout_from_px(length->value);
+}
+
+/*
+ * Lays tiles of one length along an axis of an area of one length: where the
+ * first starts, the step to the next, how long each is and how many there are.
+ * A tile that cannot be laid (no length to repeat) gives no tile.
+ */
+static void
+list_border_image_axis(
+	int mode,
+	float length,
+	float tile,
+	float *first,
+	float *step,
+	float *size,
+	size_t *count)
+{
+	float gap;
+	float rounds;
+
+	/* Stretch: one tile over the whole length. */
+	*first = 0.0f;
+	*step = length;
+	*size = length;
+	*count = 1;
+	if (mode == CSS_BORDER_IMAGE_STRETCH)
+		return;
+
+	/* The other modes need a tile of some length. */
+	*count = 0;
+	if (tile <= 0.0f || length <= 0.0f)
+		return;
+	*size = tile;
+	*step = tile;
+	if (mode == CSS_BORDER_IMAGE_REPEAT) {
+		/* Centered, and repeated out to both ends. */
+		*first = (length - tile) / 2.0f;
+		if (*first > 0.0f)
+			*first -= ceilf(*first / tile) * tile;
+		rounds = ceilf((length - *first) / tile);
+	} else if (mode == CSS_BORDER_IMAGE_ROUND) {
+		/* Scaled so that a whole number of them fill the length. */
+		rounds = floorf(length / tile + 0.5f);
+		if (rounds < 1.0f)
+			rounds = 1.0f;
+		*size = length / rounds;
+		*step = *size;
+	} else {
+		/* Space: as many whole tiles as fit, with equal gaps between and around them. */
+		rounds = floorf(length / tile);
+		if (rounds < 1.0f)
+			return;
+		gap = (length - rounds * tile) / (rounds + 1.0f);
+		*first = gap;
+		*step = tile + gap;
+	}
+
+	/* No more than a page needs. */
+	if (rounds > (float)LIST_TILES_MAX)
+		rounds = (float)LIST_TILES_MAX;
+	*count = (size_t)rounds;
+}
+
+/* Draws one of the nine parts: its tiles of the given natural size, each showing the part of the image. */
+static void
+list_border_image_part(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	const struct img_bitmap *image,
+	const struct list_border_part *part,
+	int mode_x,
+	int mode_y,
+	float tile_width,
+	float tile_height)
+{
+	float first_x;
+	float first_y;
+	float step_x;
+	float step_y;
+	float size_x;
+	float size_y;
+	size_t count_x;
+	size_t count_y;
+	size_t across;
+	size_t down;
+	size_t tiles;
+
+	/* Nothing to show from an empty part of the image or in an empty area. */
+	if (part->width <= 0.0f || part->height <= 0.0f)
+		return;
+	if (part->source_width <= 0.0f || part->source_height <= 0.0f)
+		return;
+
+	/* The tiles along each axis. */
+	list_border_image_axis(mode_x, part->width, tile_width, &first_x, &step_x, &size_x, &count_x);
+	list_border_image_axis(mode_y, part->height, tile_height, &first_y, &step_y, &size_y, &count_y);
+
+	/* Each tile, up to a number no page needs. */
+	tiles = 0;
+	for (down = 0; down < count_y && tiles < LIST_TILES_MAX; down++) {
+		for (across = 0; across < count_x && tiles < LIST_TILES_MAX; across++) {
+			list_border_image_tile(walk, box, image, part, part->x + first_x + (float)across * step_x,
+			    part->y + first_y + (float)down * step_y, size_x, size_y);
+			tiles++;
+		}
+	}
+}
+
+/*
+ * Draws one tile: the whole image scaled so that the part's slice fills the
+ * tile, cut to the tile where it is inside the part's area.
+ */
+static void
+list_border_image_tile(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	const struct img_bitmap *image,
+	const struct list_border_part *part,
+	float x,
+	float y,
+	float width,
+	float height)
+{
+	struct list_area cut;
+	float scale_x;
+	float scale_y;
+	float image_width;
+	float image_height;
+	float left;
+	float top;
+	float right;
+	float bottom;
+
+	/* The part of the tile inside the part's area. */
+	left = x > part->x ? x : part->x;
+	top = y > part->y ? y : part->y;
+	right = x + width < part->x + part->width ? x + width : part->x + part->width;
+	bottom = y + height < part->y + part->height ? y + height : part->y + part->height;
+	if (right <= left || bottom <= top)
+		return;
+
+	/* The scale that fits the slice to the tile, and the whole image's size at it. */
+	scale_x = width / part->source_width;
+	scale_y = height / part->source_height;
+	image_width = (float)img_natural_width(image) * scale_x;
+	image_height = (float)img_natural_height(image) * scale_y;
+
+	/* A vector picture is drawn again at the size shown: not at one no screen holds. */
+	if (image->vector && (layout_to_px((layout_unit)image_width) > 4096.0f || layout_to_px((layout_unit)image_height) > 4096.0f))
+		return;
+
+	/* The tile's cut, then the image placed so that its slice is on the tile. */
+	cut.x = (layout_unit)floorf(left + 0.5f);
+	cut.y = (layout_unit)floorf(top + 0.5f);
+	cut.width = (layout_unit)floorf(right + 0.5f) - cut.x;
+	cut.height = (layout_unit)floorf(bottom + 0.5f) - cut.y;
+	if (cut.width <= 0 || cut.height <= 0)
+		return;
+	list_clip_rect(walk, &cut);
+	list_image_item(walk, box, image, (layout_unit)floorf(x - part->source_x * scale_x + 0.5f),
+	    (layout_unit)floorf(y - part->source_y * scale_y + 0.5f), (layout_unit)floorf(image_width + 0.5f), (layout_unit)floorf(image_height + 0.5f));
+	list_unclip(walk);
+}
+
+/*
  * Paints borders whose padding box is a point as four triangles, one
  * pixel row at a time.  This is the CSS border construction used for
  * arrows and other generated shapes; ordinary boxes use the rectangular
@@ -3082,6 +3486,7 @@ list_inline_paint(
 {
 	struct list_shape shape;
 	int rounded;
+	int imaged;
 
 	/* The shadows go under the box, then its background color. */
 	list_shadows(walk, placed, open);
@@ -3096,7 +3501,10 @@ list_inline_paint(
 	/* The inset shadows go over the background, under the borders. */
 	list_inset_shadows(walk, placed, open);
 
-	/* The borders go over all of them, rounded as they are. */
+	/* The borders go over all of them, rounded as they are, or the border image in their place. */
+	imaged = list_border_image(walk, placed);
+	if (imaged)
+		return;
 	rounded = list_border_shape(placed, &shape);
 	if (rounded)
 		list_round_borders(walk, placed, &shape);

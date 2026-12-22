@@ -1097,6 +1097,40 @@ struct css_background_layer {
 	struct css_length size[2];
 };
 
+/* How a border image's edge or middle tiles fill their area, along one axis. */
+enum css_border_image_repeat {
+	CSS_BORDER_IMAGE_STRETCH,
+	CSS_BORDER_IMAGE_REPEAT,
+	CSS_BORDER_IMAGE_ROUND,
+	CSS_BORDER_IMAGE_SPACE
+};
+
+/*
+ * The border image of a style: the five border-image longhands as the cascade
+ * computed them.
+ *
+ * A style points at one of these only when some longhand is not its initial
+ * value.  The engine keeps one for each different content, so two styles with
+ * the same border image share it and a byte comparison of the styles stays
+ * right.  Sides are top, right, bottom, left.
+ */
+struct css_border_image {
+	/* The image's URL (an atom; NULL for none or a gradient). */
+	struct vm_string *image;
+	/* The gradient (in the engine's arena; NULL for none or a URL). */
+	const struct css_gradient *gradient;
+	float density;
+	/* The slice: CSS_UNIT_NUMBER (the image's pixels) or CSS_UNIT_PERCENT. */
+	struct css_length slice[4];
+	int fill;
+	/* The width: CSS_UNIT_NUMBER (times the border width), CSS_UNIT_PX, CSS_UNIT_PERCENT or CSS_UNIT_AUTO. */
+	struct css_length width[4];
+	/* The outset: CSS_UNIT_NUMBER (times the border width) or CSS_UNIT_PX. */
+	struct css_length outset[4];
+	/* How the tiles repeat across and down. */
+	int repeat[2];
+};
+
 /* The values of table-layout. */
 enum css_table_layout {
 	CSS_TABLE_LAYOUT_AUTO,
@@ -1354,6 +1388,8 @@ struct css_style {
 	struct css_length mask_position[2];
 	int mask_size_keyword;
 	struct css_length mask_size[2];
+	/* The border image (NULL while all five of its longhands have their initial values). */
+	const struct css_border_image *border_image;
 
 	/*
 	 * The font.  font_size_keyword is 1 while the size still follows the
@@ -1790,6 +1826,8 @@ int css_style_contains_fixed(const struct css_style *style, int root);
 int css_background_layer_count(const struct css_style *style);
 /* Resolves the entries of a style's background lists that belong to a layer (a list shorter than the layers repeats). */
 void css_background_layer(const struct css_style *style, int index, struct css_background_layer *layer);
+/* Resolves a style's border image: the initial values when it has none. */
+void css_border_image_get(const struct css_style *style, struct css_border_image *out);
 int css_custom_value(const struct css_style *style, const struct vm_string *name, struct wb_units *out, int *found);
 
 /* The keywords a touch-action declaration names, as the bits of css_style.touch_action (0 is auto). */

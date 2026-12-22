@@ -25,7 +25,7 @@
 #include <string.h>
 
 /* The most declarations one declaration may expand into (a shorthand's longhands). */
-#define PARSER_EXPANSION_MAX	16U
+#define PARSER_EXPANSION_MAX	24U
 
 /* The deepest blocks whose closing tokens are told apart (deeper ones close at any closing token). */
 #define PARSER_NEST_MAX	64U
