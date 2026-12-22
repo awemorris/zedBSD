@@ -277,11 +277,11 @@ sink_read(
 		return TRUE;
 	}
 
-	/* A directory for wav: an absolute path of a directory that is there. */
+	/* A directory for wav: an absolute path of a directory that is there, short enough to keep. */
 	difference = wcsncmp(value, L"wav:", 4U);
 	if (difference == 0) {
 		directory = value + 4;
-		absolute = sink_absolute(directory);
+		absolute = wcslen(directory) < AUDIO_DIRECTORY_MAX && sink_absolute(directory);
 		attributes = INVALID_FILE_ATTRIBUTES;
 		if (absolute)
 			attributes = GetFileAttributesW(directory);
