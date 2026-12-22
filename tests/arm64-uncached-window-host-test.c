@@ -13,8 +13,9 @@
  *
  * The test includes the real space.c and replaces what is outside the file
  * (the physical allocator, the cache and TLB maintenance, the board's memory
- * map) with a host model.  The direct map starts at 0, so a table page's
- * "physical address" is its host address, and the "RAM" the views point at
+ * map) with a host model.  The direct map starts at a host address below
+ * the table arena, so a table page's host address is its "physical
+ * address" plus the direct map's base, and the "RAM" the views point at
  * is a range of numbers nothing reads.  The arena is made small with
  * ARM64_UNCACHED_ARENA_SIZE so that it fills and is reused within a short
  * run.
@@ -51,10 +52,12 @@
  * user mappings (sync_executable()): an executable map and a prot that
  * adds execution synchronize, unless HAL_SPACE_ISYNCED is given and the
  * cache type lets an earlier synchronization hold; a mapping that does not
- * execute, or is uncached or a device's, never does.  The rules drawn from
- * the cache type (cache-type.h) are checked on their own: a CPU whose
- * instruction cache type differs makes the merged type VIPT, and only a
- * PIPT instruction cache is invalidated by address.
+ * execute, or is uncached or a device's, never does; the range it
+ * synchronizes is the frames' direct map address.  The rules drawn from
+ * the cache type (cache-type.h) are checked on their own: how CPUs' types
+ * merge, that a CPU whose instruction cache type differs makes the merged
+ * type VIPT, and that with no DIC only a PIPT instruction cache is
+ * invalidated by address and any other type whole.
  *
  * A second build with an arena of more than a gigabyte (see the define of
  * ARM64_UNCACHED_ARENA_SIZE below) runs the cases that cross the end of a
@@ -81,9 +84,14 @@
 #include <hal/hal.h>
 #include "../src/hal/arm64/defs.h"
 
-/* The direct map starts at 0: a table page's physical address is its host address. */
+/*
+ * The direct map starts at a base that is not zero, so that a physical
+ * address passed where a direct map address belongs shows: a table page's
+ * host address is its physical address plus the base.  The base is a
+ * multiple of a level-0 entry's span, so a window's indexes stay.
+ */
 #undef ARM64_DIRECT_BASE
-#define ARM64_DIRECT_BASE 0
+#define ARM64_DIRECT_BASE ((uintptr_t)0x100000000000ULL)
 
 /*
  * A small arena: 32 chunks of one level-3 table, 64 MiB.  A build with
@@ -169,8 +177,16 @@ hal_memset(void *dest, int value, size_t size)
 
 /* Table pages live in an arena at a fixed host address. */
 #define TABLE_BASE ((uintptr_t)0x200000000000ULL)
+#define TABLE_PHYS ((uint64_t)(TABLE_BASE - ARM64_DIRECT_BASE))
 #define TABLE_PAGES 2048U
 static unsigned char table_used[TABLE_PAGES];
+
+/* The host address of a physical address, through the direct map's base. */
+static void *
+table_host(uint64_t physical)
+{
+	return (void *)(uintptr_t)(physical + ARM64_DIRECT_BASE);
+}
 
 int
 hal_pmem_alloc(size_t size, size_t align, hal_physaddr_t *block)
@@ -192,7 +208,7 @@ hal_pmem_alloc(size_t size, size_t align, hal_physaddr_t *block)
 	table_used[index] = 1;
 	memset((void *)(TABLE_BASE + (uintptr_t)index * ARM64_PAGE_SIZE), FILL_BYTE, ARM64_PAGE_SIZE);
 	pmem_live++;
-	*block = (hal_physaddr_t)(TABLE_BASE + (uintptr_t)index * ARM64_PAGE_SIZE);
+	*block = (hal_physaddr_t)(TABLE_BASE - ARM64_DIRECT_BASE + (uintptr_t)index * ARM64_PAGE_SIZE);
 	return HAL_OK;
 }
 
@@ -202,12 +218,12 @@ hal_pmem_free(hal_physaddr_t *block, size_t size)
 	unsigned index;
 
 	(void)size;
-	if (*block < TABLE_BASE || *block >= TABLE_BASE + (uint64_t)TABLE_PAGES * ARM64_PAGE_SIZE ||
-	    (*block - TABLE_BASE) % ARM64_PAGE_SIZE != 0) {
+	if (*block < TABLE_PHYS || *block >= TABLE_PHYS + (uint64_t)TABLE_PAGES * ARM64_PAGE_SIZE ||
+	    (*block - TABLE_PHYS) % ARM64_PAGE_SIZE != 0) {
 		FAIL("hal_pmem_free of a page outside the arena: %#llx", (unsigned long long)*block);
 		return HAL_OK;
 	}
-	index = (unsigned)((*block - TABLE_BASE) / ARM64_PAGE_SIZE);
+	index = (unsigned)((*block - TABLE_PHYS) / ARM64_PAGE_SIZE);
 	if (pmem_live == 0 || !table_used[index]) {
 		FAIL("hal_pmem_free of a page that is not live");
 		return HAL_OK;
@@ -216,7 +232,7 @@ hal_pmem_free(hal_physaddr_t *block, size_t size)
 	pmem_live--;
 
 	/* Poisons the page, so a walk that still reaches it finds garbage. */
-	memset((void *)(uintptr_t)*block, 0xdd, ARM64_PAGE_SIZE);
+	memset(table_host(*block), 0xdd, ARM64_PAGE_SIZE);
 	*block = 0;
 	return HAL_OK;
 }
@@ -350,7 +366,7 @@ hal_pmem_get_total_size(void)
 void *
 hal_pmem_to_kernel(hal_physaddr_t paddr)
 {
-	return (void *)(uintptr_t)paddr;
+	return table_host(paddr);
 }
 
 void
@@ -490,15 +506,15 @@ model_table(uint64_t chunk)
 	entry = system_kernel_l0[ARM64_UNCACHED_L0_INDEX];
 	if ((entry & PTE_VALID) == 0)
 		return NULL;
-	level1 = (const uint64_t *)(uintptr_t)(entry & PTE_ADDR);
+	level1 = table_host(entry & PTE_ADDR);
 	entry = level1[(address >> 30) & 511U];
 	if ((entry & PTE_VALID) == 0)
 		return NULL;
-	level2 = (const uint64_t *)(uintptr_t)(entry & PTE_ADDR);
+	level2 = table_host(entry & PTE_ADDR);
 	entry = level2[(address >> 21) & 511U];
 	if ((entry & PTE_VALID) == 0)
 		return NULL;
-	return (const uint64_t *)(uintptr_t)(entry & PTE_ADDR);
+	return table_host(entry & PTE_ADDR);
 }
 
 /* What a view's level-3 entry must hold for a physical page. */
@@ -546,12 +562,12 @@ model_tables(unsigned *level3_count)
 	if ((entry & PTE_VALID) == 0)
 		return 0;
 	count = 1;
-	level1 = (const uint64_t *)(uintptr_t)(entry & PTE_ADDR);
+	level1 = table_host(entry & PTE_ADDR);
 	for (first = 0; first < 512; first++) {
 		if ((level1[first] & PTE_VALID) == 0)
 			continue;
 		count++;
-		level2 = (const uint64_t *)(uintptr_t)(level1[first] & PTE_ADDR);
+		level2 = table_host(level1[first] & PTE_ADDR);
 		for (second = 0; second < 512; second++) {
 			if ((level2[second] & PTE_VALID) == 0)
 				continue;
@@ -1325,10 +1341,10 @@ expect_syncs(const char *what, unsigned long wanted, hal_physaddr_t paddr, size_
 		return;
 	}
 	if (wanted != 0 &&
-	    (sync_last_address != (uintptr_t)arm64_phys_to_direct((uintptr_t)paddr) || sync_last_size != size))
+	    (sync_last_address != (uintptr_t)(ARM64_DIRECT_BASE + paddr) || sync_last_size != size))
 		FAIL("%s: synchronized %#llx+%zu, wanted %#llx+%zu", what,
 		    (unsigned long long)sync_last_address, sync_last_size,
-		    (unsigned long long)paddr, size);
+		    (unsigned long long)(ARM64_DIRECT_BASE + paddr), size);
 }
 
 /* Synchronizes one range as sync_executable() decides, and counts. */
@@ -1484,26 +1500,50 @@ directed_cache_type(void)
 	merged = arm64_cache_type_merge(pipt & ~CTR_DIC, pipt);
 	if ((merged & CTR_DIC) != 0 || (merged & CTR_IDC) == 0)
 		FAIL("IDC or DIC wrong after a CPU without DIC: %#llx", (unsigned long long)merged);
+	merged = arm64_cache_type_merge(pipt, pipt & ~CTR_DIC);
+	if ((merged & CTR_DIC) != 0 || (merged & CTR_IDC) == 0)
+		FAIL("IDC or DIC wrong after a later CPU without DIC: %#llx", (unsigned long long)merged);
+	merged = arm64_cache_type_merge(pipt & ~CTR_IDC, pipt);
+	if ((merged & CTR_IDC) != 0 || (merged & CTR_DIC) == 0)
+		FAIL("IDC or DIC wrong after a later CPU with IDC: %#llx", (unsigned long long)merged);
+
+	/* A later CPU's smaller instruction line and larger data line: the first goes down, the second stays. */
 	merged = arm64_cache_type_merge(pipt, (pipt & ~(CTR_IMINLINE_MASK | CTR_DMINLINE_MASK)) |
 	    3U | ((uint64_t)5U << CTR_DMINLINE_SHIFT));
 	if ((merged & CTR_IMINLINE_MASK) != 3U ||
 	    (merged & CTR_DMINLINE_MASK) != ((uint64_t)4U << CTR_DMINLINE_SHIFT))
 		FAIL("the lines merged into %#llx", (unsigned long long)merged);
 
+	/* A later CPU's larger instruction line and smaller data line: the first stays, the second goes down. */
+	merged = arm64_cache_type_merge(pipt, (pipt & ~(CTR_IMINLINE_MASK | CTR_DMINLINE_MASK)) |
+	    5U | ((uint64_t)3U << CTR_DMINLINE_SHIFT));
+	if ((merged & CTR_IMINLINE_MASK) != 4U ||
+	    (merged & CTR_DMINLINE_MASK) != ((uint64_t)3U << CTR_DMINLINE_SHIFT))
+		FAIL("the lines merged the other way into %#llx", (unsigned long long)merged);
+
 	/* Before every CPU is up, neither IDC, DIC nor PIPT is used. */
 	merged = arm64_cache_type_unconfirmed(pipt);
 	if ((merged & (CTR_IDC | CTR_DIC)) != 0 || (merged & CTR_L1IP_MASK) != CTR_L1IP_VIPT)
 		FAIL("the unconfirmed type is %#llx", (unsigned long long)merged);
-	if (arm64_cache_type_isync_holds(merged) || arm64_cache_type_icache_by_address(merged))
-		FAIL("the unconfirmed type lets a synchronization hold or invalidates by address");
+	if (arm64_cache_type_isync_holds(merged) ||
+	    arm64_cache_type_icache_sync(merged) != ARM64_ICACHE_SYNC_WHOLE)
+		FAIL("the unconfirmed type lets a synchronization hold or is not invalidated whole");
 
-	/* Only PIPT is invalidated by address; DIC or PIPT lets a synchronization hold. */
-	if (!arm64_cache_type_icache_by_address(pipt & ~CTR_DIC))
+	/* DIC needs no invalidation whatever the type; then only PIPT is invalidated by address. */
+	if (arm64_cache_type_icache_sync(pipt) != ARM64_ICACHE_SYNC_NONE ||
+	    arm64_cache_type_icache_sync(vipt) != ARM64_ICACHE_SYNC_NONE ||
+	    arm64_cache_type_icache_sync(pipt & ~CTR_L1IP_MASK) != ARM64_ICACHE_SYNC_NONE)
+		FAIL("an instruction cache with DIC is invalidated");
+	if (arm64_cache_type_icache_sync(pipt & ~CTR_DIC) != ARM64_ICACHE_SYNC_BY_ADDRESS)
 		FAIL("a PIPT instruction cache is not invalidated by address");
-	if (arm64_cache_type_icache_by_address(vipt & ~CTR_DIC) ||
-	    arm64_cache_type_icache_by_address(pipt & ~(CTR_DIC | CTR_L1IP_MASK)) ||
-	    arm64_cache_type_icache_by_address((pipt & ~(CTR_DIC | CTR_L1IP_MASK)) | ((uint64_t)1U << 14)))
-		FAIL("an instruction cache that is not PIPT is invalidated by address");
+	if (arm64_cache_type_icache_sync(vipt & ~CTR_DIC) != ARM64_ICACHE_SYNC_WHOLE ||
+	    arm64_cache_type_icache_sync(pipt & ~(CTR_DIC | CTR_L1IP_MASK)) != ARM64_ICACHE_SYNC_WHOLE ||
+	    arm64_cache_type_icache_sync((pipt & ~(CTR_DIC | CTR_L1IP_MASK)) | ((uint64_t)1U << 14)) !=
+	    ARM64_ICACHE_SYNC_WHOLE)
+		FAIL("an instruction cache that is not PIPT is not invalidated whole");
+	if (arm64_cache_type_icache_sync(arm64_cache_type_merge(pipt & ~CTR_DIC, vipt & ~CTR_DIC)) !=
+	    ARM64_ICACHE_SYNC_WHOLE)
+		FAIL("a PIPT and a VIPT CPU are not invalidated whole");
 	if (!arm64_cache_type_isync_holds(pipt & ~CTR_DIC))
 		FAIL("a synchronization does not hold with PIPT");
 	if (!arm64_cache_type_isync_holds(vipt))
@@ -1515,7 +1555,7 @@ directed_cache_type(void)
 
 	/* The Raspberry Pi 5's Cortex-A76: PIPT, IDC, no DIC. */
 	if (!arm64_cache_type_isync_holds(UINT64_C(0x9444c004)) ||
-	    !arm64_cache_type_icache_by_address(UINT64_C(0x9444c004)))
+	    arm64_cache_type_icache_sync(UINT64_C(0x9444c004)) != ARM64_ICACHE_SYNC_BY_ADDRESS)
 		FAIL("the Cortex-A76's type does not let a synchronization hold");
 }
 
@@ -1530,7 +1570,7 @@ main(int argc, char **argv)
 	operations = (argc > 2) ? strtoul(argv[2], NULL, 0) : 3000;
 	rng_state = seed * 0x9e3779b97f4a7c15ULL + 1;
 
-	/* The table pages live at a fixed host address, so a table entry holds it as a physical address. */
+	/* The table pages live at a fixed host address, the direct map's view of their physical addresses. */
 	base = mmap((void *)TABLE_BASE, (size_t)TABLE_PAGES * ARM64_PAGE_SIZE, PROT_READ | PROT_WRITE,
 	    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
 	if (base != (void *)TABLE_BASE) {

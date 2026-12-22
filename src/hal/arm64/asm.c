@@ -527,15 +527,31 @@ sync_instructions(
 	}
 
 	/* Drops what the instruction caches hold of them, by any address. */
-	if ((ctr & CTR_DIC) == 0) {
-		if (arm64_cache_type_icache_by_address(ctr)) {
-			line = (size_t)4U << (ctr & CTR_IMINLINE_MASK);
-			for (a = start & ~(uintptr_t)(line - 1U); a < end; a += line)
-				__asm__ volatile("ic ivau, %0" :: "r"(a) : "memory");
-		} else {
-			__asm__ volatile("ic ialluis" ::: "memory");
-		}
+	switch (arm64_cache_type_icache_sync(ctr)) {
+	case ARM64_ICACHE_SYNC_NONE:
+		break;
+	case ARM64_ICACHE_SYNC_BY_ADDRESS:
+		line = (size_t)4U << (ctr & CTR_IMINLINE_MASK);
+		for (a = start & ~(uintptr_t)(line - 1U); a < end; a += line)
+			__asm__ volatile("ic ivau, %0" :: "r"(a) : "memory");
 		__asm__ volatile("dsb ish" ::: "memory");
+		break;
+	case ARM64_ICACHE_SYNC_WHOLE:
+	default:
+		/*
+		 * Procedure referenced: Arm Architecture Reference Manual for
+		 * A-profile architecture (DDI 0487), the instruction cache
+		 * types of CTR_EL0.L1Ip and the instruction cache maintenance
+		 * instructions IC IVAU and IC IALLUIS: an invalidation by
+		 * virtual address of an instruction cache that is not PIPT
+		 * need not drop the lines of the same physical bytes under
+		 * other virtual addresses, and IC IALLUIS invalidates every
+		 * instruction cache of the Inner Shareable domain to the
+		 * point of unification.
+		 */
+		__asm__ volatile("ic ialluis" ::: "memory");
+		__asm__ volatile("dsb ish" ::: "memory");
+		break;
 	}
 
 	__asm__ volatile("isb" ::: "memory");

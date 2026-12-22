@@ -10,17 +10,21 @@
  * draws from it.
  *
  * Pure, with no hardware in it, so a host test can run it.
- *
- * Values referenced: Arm Architecture Reference Manual for A-profile
- * architecture (DDI 0487), CTR_EL0 (IminLine at bits 0-3, L1Ip at bits
- * 14-15 with 0b10 VIPT and 0b11 PIPT, DminLine at bits 16-19, IDC at bit
- * 28, DIC at bit 29, bit 31 RES1).
  */
 
 #ifndef KERN_HAL_ARM64_CACHE_TYPE_H
 #define KERN_HAL_ARM64_CACHE_TYPE_H
 
 #include <stdint.h>
+
+/*
+ * The CTR_EL0 fields below.
+ *
+ * Values referenced: Arm Architecture Reference Manual for A-profile
+ * architecture (DDI 0487), CTR_EL0 (IminLine at bits 0-3, L1Ip at bits
+ * 14-15 with 0b10 VIPT and 0b11 PIPT, DminLine at bits 16-19, IDC at bit
+ * 28, DIC at bit 29, bit 31 RES1).
+ */
 
 /* CTR_EL0: no data cache clean, and no instruction cache invalidation, needed for coherence. */
 #define CTR_IDC ((uint64_t)1U << 28)
@@ -78,18 +82,36 @@ arm64_cache_type_unconfirmed(
 	return (ctr & ~(CTR_IDC | CTR_DIC | CTR_L1IP_MASK)) | CTR_L1IP_VIPT;
 }
 
+/* How instruction caches are brought in step with bytes written as data. */
+enum arm64_icache_sync {
+	ARM64_ICACHE_SYNC_NONE,		/* no CPU needs its instruction cache invalidated */
+	ARM64_ICACHE_SYNC_BY_ADDRESS,	/* the lines of the range, by its address */
+	ARM64_ICACHE_SYNC_WHOLE		/* every line of every instruction cache */
+};
+
 /*
- * Tells whether an instruction cache invalidation by one address drops
- * every line of the bytes there, whatever address they are fetched by.
+ * Chooses how instruction caches are invalidated for a range.
  *
- * Only a PIPT instruction cache does: a VIPT one may keep lines of the
- * same bytes under another address, and is invalidated whole instead.
+ * With DIC on every CPU, none needs it.  An invalidation by one address
+ * drops every line of the bytes there, whatever address they are fetched
+ * by, only in a PIPT instruction cache: a VIPT one may keep lines of the
+ * same bytes under another address, so any other type is invalidated
+ * whole.
  */
-static __inline int
-arm64_cache_type_icache_by_address(
+static __inline enum arm64_icache_sync
+arm64_cache_type_icache_sync(
 	uint64_t ctr)
 {
-	return (ctr & CTR_L1IP_MASK) == CTR_L1IP_PIPT;
+	/* No CPU's instruction cache needs invalidating. */
+	if ((ctr & CTR_DIC) != 0)
+		return ARM64_ICACHE_SYNC_NONE;
+
+	/* Every CPU's instruction cache is tagged by the physical address. */
+	if ((ctr & CTR_L1IP_MASK) == CTR_L1IP_PIPT)
+		return ARM64_ICACHE_SYNC_BY_ADDRESS;
+
+	/* An instruction cache that may hold the bytes under another address. */
+	return ARM64_ICACHE_SYNC_WHOLE;
 }
 
 /*
@@ -106,12 +128,8 @@ static __inline int
 arm64_cache_type_isync_holds(
 	uint64_t ctr)
 {
-	/* No CPU's instruction cache needs invalidating. */
-	if ((ctr & CTR_DIC) != 0)
-		return 1;
-
-	/* Every CPU's instruction cache is tagged by the physical address. */
-	return arm64_cache_type_icache_by_address(ctr);
+	/* Holds where no line of the frame can stay under another address. */
+	return arm64_cache_type_icache_sync(ctr) != ARM64_ICACHE_SYNC_WHOLE;
 }
 
 #endif
