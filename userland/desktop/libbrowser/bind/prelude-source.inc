@@ -10,9 +10,13 @@ static const char prelude_source_0[] =
 	"  var OBJECT_DEFINE_PROPERTY_AS_IS = Object.defineProperty, REFLECT_DEFINE_PROPERTY_AS_IS = Reflect.defineProperty;\n"
 	"  // An accessor's getter and setter are named \"get KEY\" and \"set KEY\", as the browser's own are: a function of the prelude that is not\n"
 	"  // named (or is named get, set or after the key, as a function expression of a descriptor is) is given that name when it is defined.\n"
+	"  // It is made a method too (native.method), as the browser's own are: it cannot be constructed and has no prototype property.\n"
+	"  var MAKE_METHOD = native.method;\n"
 	"  function nameAccessor(f, prefix, key) {\n"
 	"    var n;\n"
-	"    if (typeof f !== 'function' || typeof key === 'symbol') return;\n"
+	"    if (typeof f !== 'function') return;\n"
+	"    MAKE_METHOD(f);\n"
+	"    if (typeof key === 'symbol') return;\n"
 	"    n = f.name;\n"
 	"    if (n === '' || n === 'get' || n === 'set' || n === '' + key)\n"
 	"      OBJECT_DEFINE_PROPERTY_AS_IS(f, 'name', { __proto__: null, value: prefix + key });\n"
@@ -225,15 +229,15 @@ static const char prelude_source_0[] =
 	"    for (i = 0; i < 16; i++) {\n"
 	"      if (i === 4 || i === 6 || i === 8 || i === 10) text += '-';\n"
 	"      text += (bytes[i] < 16 ? '0' : '') + bytes[i].toString(16);\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_source_1[] =
 	"    return text;\n"
 	"  }\n"
 	"  function formEncode(s) {\n"
 	"    return encodeURIComponent(s).replace(/%20/g, '+').replace(/[!'()~]/g, function (c) {\n"
 	"      return '%' + c.charCodeAt(0).toString(16).toUpperCase();\n"
 	"    });\n"
-	"  }\n";
-static const char prelude_source_1[] =
+	"  }\n"
 	"  function formDecode(s) {\n"
 	"    s = s.replace(/\\+/g, ' ');\n"
 	"    try { return decodeURIComponent(s); } catch (e) {\n"
@@ -559,10 +563,10 @@ static const char prelude_source_1[] =
 	"        }\n"
 	"        return defaultTagCache;\n"
 	"      }\n"
-	"      function supportedKeyword(key, value) {\n"
-	"        return key === 'ca' ? value === 'gregory' : key === 'nu' ? value === 'latn' : key === 'hc' ? /^h(11|12|23|24)$/.test(value) : false;\n"
-	"      }\n";
+	"      function supportedKeyword(key, value) {\n";
 static const char prelude_source_2[] =
+	"        return key === 'ca' ? value === 'gregory' : key === 'nu' ? value === 'latn' : key === 'hc' ? /^h(11|12|23|24)$/.test(value) : false;\n"
+	"      }\n"
 	"      // The first requested tag whose language has data (else the default's): its data, its language with the region when the language has a locale for it, and the keywords of its extension that apply.\n"
 	"      function resolveLocale(requested, relevant) {\n"
 	"        var info = null, data, i, keys = {}, fallback = false;\n"
@@ -868,10 +872,10 @@ static const char prelude_source_2[] =
 	"      }\n"
 	"      // The pattern for the requested fields (request: slot -> { c, n }): one skeleton when one holds all of them, else the date and the time apart, joined as the width of the month says.\n"
 	"      function buildPattern(data, request) {\n"
-	"        var slots = SLOTS.filter(function (s) { return request[s] !== undefined; }), whole, date, time, datePart, timePart, style, fraction, pattern, done = false;\n"
-	"        if (slots.length === 1 && request.S !== undefined) return repeat('S', request.S.n);\n"
-	"        whole = bestRaw(skeletonList(data), request, slots);\n";
+	"        var slots = SLOTS.filter(function (s) { return request[s] !== undefined; }), whole, date, time, datePart, timePart, style, fraction, pattern, done = false;\n";
 static const char prelude_source_3[] =
+	"        if (slots.length === 1 && request.S !== undefined) return repeat('S', request.S.n);\n"
+	"        whole = bestRaw(skeletonList(data), request, slots);\n"
 	"        if (whole !== null && whole.slots.length === slots.length) {\n"
 	"          pattern = adjustPattern(whole, request);\n"
 	"        } else {\n"
@@ -1106,12 +1110,12 @@ static const char prelude_source_3[] =
 	"        var f = dateFields(t, zoneOffset(state.zone, t)), parts = [], i, token, text, type, last;\n"
 	"        for (i = 0; i < state.tokens.length; i++) {\n"
 	"          token = state.tokens[i];\n"
-	"          if (token.c === '') {\n"
+	"          if (token.c === '') {\n";
+static const char prelude_source_4[] =
 	"            text = token.v;\n"
 	"            type = 'literal';\n"
 	"          } else {\n"
-	"            text = fieldText(state.data, f, state.zone, token.c, token.n);\n";
-static const char prelude_source_4[] =
+	"            text = fieldText(state.data, f, state.zone, token.c, token.n);\n"
 	"            type = PART_TYPE[token.c] || 'literal';\n"
 	"          }\n"
 	"          last = parts.length > 0 ? parts[parts.length - 1] : null;\n"
@@ -1380,11 +1384,11 @@ static const char prelude_source_4[] =
 	"            useGrouping = String(grouping);\n"
 	"            if (useGrouping === 'true' || useGrouping === 'false') useGrouping = notation === 'compact' ? 'min2' : 'auto';\n"
 	"            else if (useGrouping !== 'min2' && useGrouping !== 'auto' && useGrouping !== 'always') throw new RangeError('Value ' + useGrouping + ' out of range for ' + who + ' options property useGrouping');\n"
-	"          }\n"
+	"          }\n";
+static const char prelude_source_5[] =
 	"          signDisplay = getOption(options, 'signDisplay', 'string', ['auto', 'never', 'always', 'exceptZero', 'negative'], 'auto', who);\n"
 	"        }\n"
-	"        keys = [];\n";
-static const char prelude_source_5[] =
+	"        keys = [];\n"
 	"        if (!plural && resolved.keys.nu !== undefined && (numberingSystem === undefined || numberingSystem === resolved.keys.nu)) keys.push('nu-' + resolved.keys.nu);\n"
 	"        state.data = data;\n"
 	"        state.locale = plural && !resolved.fallback ? splitTag(resolved.base).language : resolved.base + (keys.length > 0 ? '-u-' + keys.join('-') : '');\n"
@@ -1645,14 +1649,14 @@ static const char prelude_source_5[] =
 	"        return numberParts(state, x, info);\n"
 	"      }\n"
 	"      function formatNumber(state, value) {\n"
-	"        var parts = formatNumberParts(state, value), out = '', i;\n"
+	"        var parts = formatNumberParts(state, value), out = '', i;\n";
+static const char prelude_source_6[] =
 	"        for (i = 0; i < parts.length; i++) out += parts[i].value;\n"
 	"        return out;\n"
 	"      }\n"
 	"\n"
 	"      // ---- NumberFormat\n"
-	"      var NF_STATE = new SAFE_WEAK_MAP();\n";
-static const char prelude_source_6[] =
+	"      var NF_STATE = new SAFE_WEAK_MAP();\n"
 	"      var NUMBER_WHO = 'Intl.NumberFormat';\n"
 	"      function nfState(object, method) {\n"
 	"        var state = WEAK_MAP_GET(NF_STATE, object);\n"
@@ -1932,9 +1936,9 @@ static const char prelude_source_6[] =
 	"    s.pending = true;\n"
 	"    SET_TIMEOUT(function () {\n"
 	"      var item, ev, left = s.queue.length;\n"
-	"      s.pending = false;\n"
-	"      // The messages that wait now are this task's; one posted meanwhile is left to the next task, so that a handler posting\n";
+	"      s.pending = false;\n";
 static const char prelude_source_7[] =
+	"      // The messages that wait now are this task's; one posted meanwhile is left to the next task, so that a handler posting\n"
 	"      // again lets the timers and the rendering run in between.\n"
 	"      while (s.open && s.queue.length !== 0 && left-- > 0) {\n"
 	"        item = s.queue.shift();\n"
@@ -2227,11 +2231,11 @@ static const char prelude_source_7[] =
 	"        mqlTrack(this, st);\n"
 	"      }\n"
 	"    }\n"
-	"    addListener(f) { var st = mqlOf(this); EVENT_TARGET_ADD(this, 'change', f); mqlAdded(this, st, 'change', f, undefined); }\n"
+	"    addListener(f) { var st = mqlOf(this); EVENT_TARGET_ADD(this, 'change', f); mqlAdded(this, st, 'change', f, undefined); }\n";
+static const char prelude_source_8[] =
 	"    removeListener(f) { var st = mqlOf(this); EVENT_TARGET_REMOVE(this, 'change', f); mqlRemoved(this, st, 'change', f, undefined); }\n"
 	"    addEventListener(type, f, options) {\n"
-	"      var st = mqlOf(this);\n";
-static const char prelude_source_8[] =
+	"      var st = mqlOf(this);\n"
 	"      REFLECT_APPLY(EventTarget.prototype.addEventListener, this, [type, f, options]);\n"
 	"      mqlAdded(this, st, type, f, options);\n"
 	"    }\n"
@@ -2525,11 +2529,11 @@ static const char prelude_source_8[] =
 	"      get formData() { return this.#i.formData; }\n"
 	"      get downloadRequest() { return this.#i.downloadRequest; }\n"
 	"      get info() { return this.#i.info; }\n"
-	"      get hasUAVisualTransition() { return this.#i.hasUAVisualTransition; }\n"
+	"      get hasUAVisualTransition() { return this.#i.hasUAVisualTransition; }\n";
+static const char prelude_source_9[] =
 	"      get sourceElement() { return this.#i.sourceElement; }\n"
 	"      intercept(options = undefined) {\n"
-	"        var n = this.#n, handler, focusReset, scroll;\n";
-static const char prelude_source_9[] =
+	"        var n = this.#n, handler, focusReset, scroll;\n"
 	"        options = dictionary(options, 'NavigationInterceptOptions');\n"
 	"        handler = options.handler;\n"
 	"        if (handler !== undefined && typeof handler !== 'function') throw new TypeError(\"Failed to execute 'intercept' on 'NavigateEvent': The handler is not a function.\");\n"
@@ -2798,10 +2802,10 @@ static const char prelude_source_9[] =
 	"      if (o.type === 'push') state = o.navState;\n"
 	"      else if (o.type === 'replace') state = o.navState !== null && o.navState !== undefined ? o.navState : old.navState;\n"
 	"      else if (o.type === 'reload' && o.navState !== undefined) old.navState = o.navState;\n"
-	"      made = leaveFor(o.type, state, o.type === 'traverse' ? o.entry.h : 0);\n"
-	"      // A traversal needs the frame's history; another navigation without it starts the next document's history afresh.\n"
-	"      if (!made && o.type === 'traverse') return false;\n";
+	"      made = leaveFor(o.type, state, o.type === 'traverse' ? o.entry.h : 0);\n";
 static const char prelude_source_10[] =
+	"      // A traversal needs the frame's history; another navigation without it starts the next document's history afresh.\n"
+	"      if (!made && o.type === 'traverse') return false;\n"
 	"      // A frame of another agent's step is recorded by the document that takes the history (this one's queue to the top ends with it).\n"
 	"      pendingJoint = made && o.type === 'push' && !remoteFrame ? [old.h, made] : null;\n"
 	"      // The frame's element sets the source: the document loads from the attribute.\n"
@@ -3080,10 +3084,10 @@ static const char prelude_source_10[] =
 	"\n"
 	"    // A frame's initial about:blank document is replaced by the document that loads in it, which keeps the window (the\n"
 	"    // Navigation's listeners and handlers stay): the ones set on the initial document wait on the frame element.\n"
-	"    function keepForReuse() {\n"
-	"      var frame = native.frameElement(), all = WEAK_MAP_GET(HANDLER_TABLES, navigation), handlers = OBJECT_CREATE(null), type;\n"
-	"      if (!frame || !initialBlank()) return;\n";
+	"    function keepForReuse() {\n";
 static const char prelude_source_11[] =
+	"      var frame = native.frameElement(), all = WEAK_MAP_GET(HANDLER_TABLES, navigation), handlers = OBJECT_CREATE(null), type;\n"
+	"      if (!frame || !initialBlank()) return;\n"
 	"      if (all) for (type in all) handlers[type] = { f: all[type].f };\n"
 	"      native.keepListeners({ added: navigation._added || [], handlers: handlers });\n"
 	"    }\n"
@@ -3342,12 +3346,12 @@ static const char prelude_source_11[] =
 	"        goJoint(delta);\n"
 	"      },\n"
 	"      pushOrReplace: function (data, url, handling) {\n"
-	"        if (!native.fullyActive()) throw notActive(\"Failed to execute '\" + handling + \"State' on 'History'\");\n"
+	"        if (!native.fullyActive()) throw notActive(\"Failed to execute '\" + handling + \"State' on 'History'\");\n";
+static const char prelude_source_12[] =
 	"        pushOrReplace(data, url, handling);\n"
 	"      }\n"
 	"    };\n"
-	"    function stepsOf(h) {\n";
-static const char prelude_source_12[] =
+	"    function stepsOf(h) {\n"
 	"      if (h === null || typeof h !== 'object' || !OBJECT_HAS_OWN(h, '__zedHistory')) throw new TypeError('Illegal invocation');\n"
 	"      return h.__zedHistory;\n"
 	"    }\n"
@@ -3597,11 +3601,11 @@ static const char prelude_source_12[] =
 	"            native.openWindow(u, name === undefined ? '' : OPEN_STRING(name), true, null, null,\n"
 	"                features === undefined || features === null ? null : OPEN_STRING(features));\n"
 	"        }\n"
-	"        return typeof nativeOpen === 'function' ? REFLECT_APPLY(nativeOpen, this, arguments) : null;\n"
+	"        return typeof nativeOpen === 'function' ? REFLECT_APPLY(nativeOpen, this, arguments) : null;\n";
+static const char prelude_source_13[] =
 	"      });\n"
 	"    })();\n"
-	"\n";
-static const char prelude_source_13[] =
+	"\n"
 	"  // CSS animation events (animationstart, animationiteration, animationend, animationcancel): the page tells, after each layout, which\n"
 	"  // elements have an animation (a name with @keyframes) and for how long; the events come at the animation's times, on the page's timers.\n"
 	"  if (!g.AnimationEvent) {\n"
@@ -3891,9 +3895,9 @@ static const char prelude_source_13[] =
 	"    // Sets the timers of a transition's start and end for the time it has run (past), the ones that have not come (-1 is one that has):\n"
 	"    // a start with no delay is kept where it was set first.\n"
 	"    function arm(element, name, number, state, delay, duration, past) {\n"
-	"      if (state.start === 0 || (state.start !== -1 && delay > 0)) {\n"
-	"        CLEAR_TIMEOUT(state.start);\n";
+	"      if (state.start === 0 || (state.start !== -1 && delay > 0)) {\n";
 static const char prelude_source_14[] =
+	"        CLEAR_TIMEOUT(state.start);\n"
 	"        state.start = SET_TIMEOUT(function () { state.start = -1; fire(element, 'transitionstart', name, 0); }, delay - past > 0 ? delay - past : 0);\n"
 	"      }\n"
 	"      if (state.end === -1)\n"

@@ -771,6 +771,9 @@ struct vm_function {
  */
 #define VM_FUNCTION_FIXED_VALUE	0x1U
 
+/* A function of the browser's own code made a method (vm_function_make_method): it cannot be used with new. */
+#define VM_FUNCTION_METHOD	0x2U
+
 /* The errors of the script or module are muted: the page is told only "Script error." about them. */
 #define VM_SOURCE_MUTED		0x1U
 
@@ -1343,6 +1346,7 @@ int vm_shape_keys(const struct vm_shape *shape, vm_value *keys, uint32_t *slots,
 struct vm_function *vm_function_create_native(struct vm_realm *realm, const char *name, unsigned length, vm_native native);
 int vm_value_is_callable(vm_value value);
 int vm_value_is_constructor(vm_value value);
+int vm_function_make_method(struct vm_heap *heap, struct vm_function *function);
 int vm_construct_this(struct vm_realm *realm, vm_value constructor, vm_value *object);
 int vm_construct_prototype(struct vm_realm *realm, vm_value new_target, struct vm_object *fallback, struct vm_object **prototype);
 int vm_construct(struct vm_realm *realm, vm_value constructor, const vm_value *args, unsigned count, vm_value new_target, vm_value *result);
