@@ -251,6 +251,7 @@ static int i386_emit_modrm16(struct i386_encoded *out, unsigned reg_field, const
 static void i386_put_bytes(struct i386_encoded *out, uint64_t value, unsigned size);
 static int i386_resolve_mnemonic(const char *written, char *base, unsigned *condition);
 static void i386_convert_got_fixup(const struct as_ctx *ctx, struct as_fixup *fixup, unsigned field_offset);
+static int i386_x64_fixup(struct as_ctx *ctx, struct as_fixup *fixup);
 static int i386_text_append(char *text, size_t size, size_t *used, const char *piece);
 static int i386_format_operand(const struct i386_asm_inst *inst, const struct i386_asm_operand *operand, char *text, size_t size, size_t *used);
 static int i386_format_number(char *text, size_t size, size_t *used, int64_t value);
@@ -1473,6 +1474,7 @@ i386_as_instruction(
 	struct as_token token;
 	struct as_relax_request request;
 	char name[I386_MNEMONIC_SIZE];
+	const struct zc_target *target;
 	const struct as_expr *candidate;
 	const char *message;
 	const char *prefix_word;
@@ -1550,8 +1552,13 @@ i386_as_instruction(
 			break;
 	}
 
-	/* An immediate that may end up a constant of a signed byte takes the short form or the wide one as the layout decides. */
-	candidate = i386_relax_candidate(&inst);
+	/*
+	 * An immediate that may end up a constant of a signed byte takes the short form or the wide one as the layout
+	 * decides.  The 16-bit and 32-bit code of an x86_64 object, which is assembled in one pass, takes the wide one.
+	 */
+	candidate = NULL;
+	if (ctx->relax != NULL)
+		candidate = i386_relax_candidate(&inst);
 	if (candidate != NULL) {
 		memset(&request, 0, sizeof(request));
 		request.kind = AS_RELAX_IMM8;
@@ -1559,8 +1566,10 @@ i386_as_instruction(
 		inst.relax_short = as_relax_item(ctx, &request);
 	}
 
-	/* A jump to a label takes the short form or the near one as the layout decides. */
-	candidate = i386_branch_candidate(&inst);
+	/* A jump to a label takes the short form or the near one as the layout decides, or the near one in one pass. */
+	candidate = NULL;
+	if (ctx->relax != NULL)
+		candidate = i386_branch_candidate(&inst);
 	if (candidate != NULL) {
 		memset(&request, 0, sizeof(request));
 		request.kind = AS_RELAX_BRANCH8;
@@ -1594,6 +1603,14 @@ i386_as_instruction(
 
 		/* A reference to the global offset table counts from the place, not from the symbol. */
 		i386_convert_got_fixup(ctx, &fixup, encoded.fixups[fixup_index].offset);
+
+		/* The 16-bit and 32-bit code of an x86_64 object takes the x86_64 relocation of the same field. */
+		target = as_target(ctx);
+		if (target->arch == ZC_ARCH_X86_64) {
+			status = i386_x64_fixup(ctx, &fixup);
+			if (status != 0)
+				return -1;
+		}
 		as_add_fixup(ctx, &fixup);
 	}
 
@@ -1971,6 +1988,64 @@ i386_convert_got_fixup(
 	/* The distance from the start of the instruction to the field is the offset the encoder gave it. */
 	fixup->reloc_type = ZC_R_386_GOTPC;
 	fixup->expr.value += field_offset;
+}
+
+/*
+ * Gives a fixup of the 16-bit or 32-bit code of an x86_64 object (.code16, .code32) the x86_64 relocation that
+ * patches the same field in the same way: 0, or -1 after a diagnostic.  The x86_64 object has no global offset table
+ * or TLS model for such code, so a modifier or a type of those is refused.
+ *
+ * Values referenced: [I386ABI] 3.3.1 Table 3.6 and [X64] 4.4.1 Table 4.9 (8, 16, 32, PC8, PC16, PC32 and PLT32 of
+ * both: S + A or S + A - P in a field of 1, 2 or 4 bytes).
+ */
+static int
+i386_x64_fixup(
+	struct as_ctx *ctx,
+	struct as_fixup *fixup)
+{
+	uint32_t type;
+
+	/* A modifier was read by the x86_64 part, so it means nothing to this encoding. */
+	if (fixup->expr.modifier != 0) {
+		zc_error(as_diag(ctx), as_location(ctx), "a modifier is not supported in 16-bit or 32-bit code of an x86_64 object");
+		return -1;
+	}
+
+	/* The types whose calculation is the same in both. */
+	switch (fixup->reloc_type) {
+	case ZC_R_386_8:
+		type = ZC_R_X86_64_8;
+		break;
+
+	case ZC_R_386_16:
+		type = ZC_R_X86_64_16;
+		break;
+
+	case ZC_R_386_32:
+		type = ZC_R_X86_64_32;
+		break;
+
+	case ZC_R_386_PC8:
+		type = ZC_R_X86_64_PC8;
+		break;
+
+	case ZC_R_386_PC16:
+		type = ZC_R_X86_64_PC16;
+		break;
+
+	case ZC_R_386_PC32:
+	case ZC_R_386_PLT32:
+		type = ZC_R_X86_64_PC32;
+		break;
+
+	default:
+		zc_error(as_diag(ctx), as_location(ctx), "relocation type %u is not supported in 16-bit or 32-bit code of an x86_64 object", (unsigned)fixup->reloc_type);
+		return -1;
+	}
+
+	/* Succeeded: the field takes the x86_64 type. */
+	fixup->reloc_type = type;
+	return 0;
 }
 
 /*

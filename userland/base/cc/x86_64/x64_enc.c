@@ -43,6 +43,7 @@
 #include "cg/cg.h"
 #include "as/as.h"
 #include "x86_64/x64.h"
+#include "i386/i386.h"
 
 /* The architecture's limit on the length of one instruction. */
 #define X64_MAX_INSTRUCTION	15
@@ -83,6 +84,14 @@
 #define X64_ERR_DISPLACEMENT	(-2)
 #define X64_ERR_MODIFIER	(-3)
 #define X64_ERR_IMMEDIATE	(-4)
+
+/*
+ * The slot of the assembler's target state that tells the 64-bit mode (0) from the 16-bit and 32-bit ones (1), whose
+ * instructions the i386 encoder writes in the mode its own slot holds.
+ */
+#define X64_MODE_SLOT		1
+#define X64_MODE_64		0
+#define X64_MODE_LEGACY		1
 
 /*
  * The ids of the control registers: the encoder's own, above every id the code
@@ -193,6 +202,7 @@ static unsigned x64_as_modifier(const char *name);
 static int x64_as_directive(struct as_ctx *ctx, const char *name, struct as_lexer *lex);
 static uint32_t x64_as_data_reloc(unsigned size, int pc_relative, unsigned modifier);
 static int x64_as_fill_code(unsigned char *out, size_t size);
+static int x64_as_fill_code_at(struct as_ctx *ctx, unsigned char *out, size_t size);
 
 /*
  * The forms, grouped by mnemonic; within a mnemonic the shorter encoding first
@@ -817,7 +827,7 @@ const struct as_target_ops x64_as_target_ops = {
 	x64_as_data_reloc,
 	x64_as_fill_code,
 	0,
-	NULL
+	x64_as_fill_code_at
 };
 
 static const struct x64_register_name *x64_register_lookup(const char *text, size_t length);
@@ -1189,6 +1199,12 @@ x64_as_instruction(
 	int status;
 	unsigned prefix;
 	unsigned char byte;
+	int64_t mode;
+
+	/* The 16-bit and 32-bit code (.code16, .code16gcc, .code32) is the i386 encoder's. */
+	mode = as_get_state(ctx, X64_MODE_SLOT);
+	if (mode == X64_MODE_LEGACY)
+		return i386_as_instruction(ctx, mnemonic, lex);
 
 	/* Starts from an instruction with no operands. */
 	memset(&inst, 0, sizeof(inst));
@@ -1340,8 +1356,9 @@ x64_as_apply_fixup(
 		break;
 
 	case ZC_R_X86_64_32:
+		/* Like 8 and 16, the field holds a value worked out here signed or unsigned: -1 is ffffffff. */
 		size = 4;
-		minimum = 0;
+		minimum = -2147483647 - 1;
 		maximum = 4294967295;
 		break;
 
@@ -1435,7 +1452,8 @@ x64_as_modifier(
 }
 
 /*
- * Handles .code64; other .code widths are errors.
+ * Handles .code64, and .code32, .code16 and .code16gcc, which hand the instructions that follow to the i386 encoder
+ * in that mode until the next .code64.
  */
 static int
 x64_as_directive(
@@ -1444,25 +1462,29 @@ x64_as_directive(
 	struct as_lexer *lex)
 {
 	int different;
+	int legacy;
 
-	/* The lexer is not read: .code64 takes no operand. */
-	ZC_UNUSED_PARAMETER(lex);
-
-	/* The only mode the assembler supports. */
+	/* The 64-bit mode, the one a file starts in. */
 	different = strcmp(name, "code64");
-	if (different == 0)
+	if (different == 0) {
+		as_set_state(ctx, X64_MODE_SLOT, X64_MODE_64);
 		return 1;
-
-	/* The 32-bit and 16-bit modes are refused. */
-	different = strcmp(name, "code32");
-	if (different == 0) {
-		zc_error(as_diag(ctx), as_location(ctx), "only .code64 is supported");
-		return -1;
 	}
+
+	/* The 32-bit and 16-bit modes: the i386 encoder keeps which of them is in force. */
+	legacy = 0;
+	different = strcmp(name, "code32");
+	if (different == 0)
+		legacy = 1;
 	different = strcmp(name, "code16");
-	if (different == 0) {
-		zc_error(as_diag(ctx), as_location(ctx), "only .code64 is supported");
-		return -1;
+	if (different == 0)
+		legacy = 1;
+	different = strcmp(name, "code16gcc");
+	if (different == 0)
+		legacy = 1;
+	if (legacy) {
+		as_set_state(ctx, X64_MODE_SLOT, X64_MODE_LEGACY);
+		return i386_as_directive(ctx, name, lex);
 	}
 
 	/* Any other directive is the core's. */
@@ -1535,6 +1557,27 @@ x64_as_fill_code(
 
 	/* Succeeded: any size can be filled. */
 	return 0;
+}
+
+/*
+ * Fills code padding with the no-operation instructions of the mode in force: the i386 encoder's in 16-bit and 32-bit
+ * code.
+ */
+static int
+x64_as_fill_code_at(
+	struct as_ctx *ctx,
+	unsigned char *out,
+	size_t size)
+{
+	int64_t mode;
+
+	/* The 16-bit and 32-bit code pads as the i386 encoder does. */
+	mode = as_get_state(ctx, X64_MODE_SLOT);
+	if (mode == X64_MODE_LEGACY)
+		return i386_as_fill_code_at(ctx, out, size);
+
+	/* The 64-bit code pads with the one-byte instruction. */
+	return x64_as_fill_code(out, size);
 }
 
 /*
