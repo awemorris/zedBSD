@@ -11979,6 +11979,53 @@ css_compute_forbid(
 		cascade_compute_forbidden = 1;
 }
 
+/* Where the item of the text of a comma-separated list that an index falls on starts (the list repeats from its start; leading spaces skipped). */
+static size_t
+cascade_effect_item(
+	const struct vm_string *text,
+	int index)
+{
+	size_t at;
+	size_t start;
+	size_t items;
+	size_t want;
+
+	items = 1;
+	for (at = 0; at < text->length; at++) {
+		if (vm_string_at(text, at) == ',')
+			items++;
+	}
+	want = (size_t)index % items;
+	start = 0;
+	for (at = 0; at < text->length && want > 0; at++) {
+		if (vm_string_at(text, at) == ',') {
+			want--;
+			start = at + 1U;
+		}
+	}
+	while (start < text->length && vm_string_at(text, start) == ' ')
+		start++;
+	return start;
+}
+
+/* How an item of the text of a comma-separated list of compositions composites: 0 replace, 1 add, 2 accumulate. */
+static int
+cascade_composite_item(
+	const struct vm_string *text,
+	int index)
+{
+	size_t start;
+
+	if (text == NULL)
+		return 0;
+	start = cascade_effect_item(text, index);
+
+	/* add and accumulate, without case: a longhand keeps the case it was written in. */
+	if (start + 1U >= text->length || (vm_string_at(text, start) | 0x20) != 'a')
+		return 0;
+	return (vm_string_at(text, start + 1U) | 0x20) == 'd' ? 1 : 2;
+}
+
 /*
  * The progress through the keyframes (0 to 1) at which an animation is shown without a clock: a finite running one
  * as ended, a paused one at the start of the page's time (a running infinite one has none), with its iterations and direction.  Returns 0
@@ -12057,6 +12104,25 @@ cascade_animation_ease(
 	return css_timing_ease(share, text);
 }
 
+/* How a keyframe's values composite onto the value under them: its animation-composition, else the animation's (0 replace, 1 add, 2 accumulate). */
+static int
+cascade_animation_composite(
+	const struct css_animation *animation,
+	const struct css_keyframe *frame)
+{
+	const struct css_declaration *declaration;
+	size_t index;
+	int composite;
+
+	composite = animation->composite;
+	for (index = 0; frame != NULL && index < frame->declaration_count; index++) {
+		declaration = &frame->declarations[index];
+		if (declaration->property == CSS_PROP_ANIMATION_COMPOSITION && declaration->value.kind == CSS_VALUE_KEYWORD)
+			composite = cascade_composite_item(declaration->value.keyword == 2 ? declaration->value.ident : NULL, 0);
+	}
+	return composite;
+}
+
 /* Applies an @keyframes rule's opacity at a progress, mixed between the keyframes around it (the style's own value for a missing end). */
 static void
 cascade_animation_opacity(
@@ -12090,6 +12156,8 @@ cascade_animation_opacity(
 				continue;
 			*scratch = *style;
 			cascade_apply(engine, scratch, parent, &frame->declarations[declaration]);
+			if (cascade_animation_composite(animation, frame) != 0)
+				scratch->opacity += style->opacity;
 			if (frame->offset <= progress && frame->offset >= from_offset) {
 				from_offset = frame->offset;
 				from_frame = frame;
@@ -12139,6 +12207,7 @@ cascade_animation_channel_of(
 static int
 cascade_animation_frame(
 	struct css_engine *engine,
+	const struct css_animation *animation,
 	const struct css_style *style,
 	const struct css_style *parent,
 	const struct css_keyframe *frame,
@@ -12148,6 +12217,7 @@ cascade_animation_frame(
 	size_t declaration;
 	int property;
 	int has;
+	int composite;
 
 	has = 0;
 	for (declaration = 0; declaration < frame->declaration_count; declaration++) {
@@ -12159,6 +12229,11 @@ cascade_animation_frame(
 		has = 1;
 		cascade_apply(engine, out, parent, &frame->declarations[declaration]);
 	}
+	composite = has ? cascade_animation_composite(animation, frame) : 0;
+	if (composite != 0 && channel < 0)
+		out->opacity += style->opacity;
+	else if (composite != 0)
+		(void)css_motion_style_compose(channel, composite == 2, style, engine->intern, out);
 	return has;
 }
 
@@ -12267,7 +12342,7 @@ cascade_animation_motion(
 	at_end = 0;
 	for (index = 0; index < rule->frame_count; index++) {
 		frame = &rule->frames[index];
-		if (!cascade_animation_frame(engine, style, parent, frame, channel, scratch))
+		if (!cascade_animation_frame(engine, animation, style, parent, frame, channel, scratch))
 			continue;
 		sets = 1;
 		if (frame->offset <= 0.0f)
@@ -12295,7 +12370,7 @@ cascade_animation_motion(
 	moved = 0;
 	for (index = 0; index < rule->frame_count; index++) {
 		frame = &rule->frames[index];
-		if (!cascade_animation_frame(engine, style, parent, frame, channel, scratch))
+		if (!cascade_animation_frame(engine, animation, style, parent, frame, channel, scratch))
 			continue;
 		if (!have_ref) {
 			*ref = *scratch;
@@ -12575,6 +12650,100 @@ cascade_animation_length(
 	}
 }
 
+/* Adds two colors with their channels premultiplied by the alpha (the alpha held to 1). */
+static uint32_t
+cascade_color_add(
+	uint32_t a,
+	uint32_t b)
+{
+	float alpha_a;
+	float alpha_b;
+	float alpha;
+	float value;
+	uint32_t out;
+	int shift;
+
+	alpha_a = (float)(a >> 24) / 255.0f;
+	alpha_b = (float)(b >> 24) / 255.0f;
+	alpha = alpha_a + alpha_b;
+	if (alpha <= 0.0f)
+		return 0;
+	if (alpha > 1.0f)
+		alpha = 1.0f;
+	out = (uint32_t)(alpha * 255.0f + 0.5f) << 24;
+	for (shift = 0; shift <= 16; shift += 8) {
+		value = ((float)((a >> shift) & 0xffU) * alpha_a + (float)((b >> shift) & 0xffU) * alpha_b) / alpha;
+		if (value > 255.0f)
+			value = 255.0f;
+		out |= (uint32_t)(value + 0.5f) << shift;
+	}
+	return out;
+}
+
+/*
+ * Composites the value a keyframe gives a group of cascade_animation_others in a style onto the style's own (the value under it) for
+ * add and accumulate: the colors and lengths summed, a rotation about the same axis turned on.  The others are replaced.
+ */
+static void
+cascade_animation_compose(
+	int group,
+	struct css_style *under,
+	struct css_style *value)
+{
+	struct css_length *length;
+	struct css_length *below;
+	int nonnegative;
+	int index;
+
+	switch (group) {
+	case CSS_PROP_COLOR:
+		value->color = cascade_color_add(under->color, value->color);
+		return;
+	case CSS_PROP_BACKGROUND_COLOR:
+		value->background_color = cascade_color_add(cascade_color_resolved(under->background_color, under),
+		    cascade_color_resolved(value->background_color, value));
+		return;
+	case CSS_PROP_BORDER_TOP_COLOR:
+	case CSS_PROP_BORDER_RIGHT_COLOR:
+	case CSS_PROP_BORDER_BOTTOM_COLOR:
+	case CSS_PROP_BORDER_LEFT_COLOR:
+		index = group - CSS_PROP_BORDER_TOP_COLOR;
+		value->border_color[index] = cascade_color_add(cascade_color_resolved(under->border_color[index], under),
+		    cascade_color_resolved(value->border_color[index], value));
+		return;
+	case CSS_PROP_OUTLINE_COLOR:
+		value->outline_color = cascade_color_add(cascade_color_resolved(under->outline_color, under),
+		    cascade_color_resolved(value->outline_color, value));
+		return;
+	case CSS_PROP_ROTATE_X:
+		if ((under->transform_own & CSS_OWN_ROTATE) == 0 || (value->transform_own & CSS_OWN_ROTATE) == 0 ||
+		    memcmp(under->rotate_own, value->rotate_own, 3U * sizeof(float)) != 0)
+			return;
+		value->rotate_own[3] += under->rotate_own[3];
+		return;
+	default:
+		break;
+	}
+	length = cascade_animation_length(value, group, &nonnegative);
+	below = cascade_animation_length(under, group, &nonnegative);
+	if (length == NULL || (below->unit != CSS_UNIT_PX && below->unit != CSS_UNIT_PERCENT) ||
+	    (length->unit != CSS_UNIT_PX && length->unit != CSS_UNIT_PERCENT))
+		return;
+	if (below->unit == length->unit) {
+		length->value += below->value;
+		length->offset += below->offset;
+		return;
+	}
+	if (length->unit == CSS_UNIT_PX) {
+		/* A percentage under a pixel length: a percentage whose pixels are both. */
+		length->offset = length->value + below->offset;
+		length->value = below->value;
+		length->unit = CSS_UNIT_PERCENT;
+		return;
+	}
+	length->offset += below->value;
+}
+
 /*
  * Mixes the value of a group of cascade_animation_others in two styles (the style's own with a keyframe's declarations applied) at a
  * share into a style.  Returns 0, changing nothing, for a value that does not mix (the caller takes the nearer keyframe's).
@@ -12735,9 +12904,13 @@ cascade_animation_others(
 			work[1] = *style;
 			if (from_frame != NULL) {
 				(void)cascade_animation_group_frame(engine, &work[0], parent, from_frame, group, 1);
+				if (cascade_animation_composite(animation, from_frame) != 0)
+					cascade_animation_compose(group, style, &work[0]);
 			}
 			if (to_frame != NULL) {
 				(void)cascade_animation_group_frame(engine, &work[1], parent, to_frame, group, 1);
+				if (cascade_animation_composite(animation, to_frame) != 0)
+					cascade_animation_compose(group, style, &work[1]);
 			}
 			if (cascade_animation_mix(group, &work[0], &work[1], share, style))
 				continue;
@@ -13928,10 +14101,7 @@ cascade_animation_fill(
 	int *forwards,
 	int *backwards)
 {
-	size_t at;
 	size_t start;
-	size_t items;
-	size_t want;
 	unsigned first;
 	unsigned second;
 
@@ -13940,22 +14110,7 @@ cascade_animation_fill(
 	if (fill == NULL)
 		return;
 
-	/* The item: the list repeats from its start. */
-	items = 1;
-	for (at = 0; at < fill->length; at++) {
-		if (vm_string_at(fill, at) == ',')
-			items++;
-	}
-	want = (size_t)index % items;
-	start = 0;
-	for (at = 0; at < fill->length && want > 0; at++) {
-		if (vm_string_at(fill, at) == ',') {
-			want--;
-			start = at + 1U;
-		}
-	}
-	while (start < fill->length && vm_string_at(fill, start) == ' ')
-		start++;
+	start = cascade_effect_item(fill, index);
 
 	/* The keywords are matched without case: a longhand keeps the case it was written in. */
 	first = start < fill->length ? (unsigned)(vm_string_at(fill, start) | 0x20) : 0U;
@@ -13993,6 +14148,7 @@ css_animation_at(
 		out->direction = more->direction[index % more->count[CSS_ANIM_LIST_DIRECTION]];
 	}
 	cascade_animation_fill(style->animation_fill_mode, index, &out->forwards, &out->backwards);
+	out->composite = cascade_composite_item(style->animation_composition, index);
 }
 
 /* Whether some animation of a style has a name: it is not none. */
