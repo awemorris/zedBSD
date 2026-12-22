@@ -1557,6 +1557,7 @@ int vm_async_from_sync_throw(struct vm_realm *realm, vm_value this_value, const 
 
 /* Spreading and destructuring (spread.c). */
 int vm_iter_start(struct vm_realm *realm, vm_value value, vm_value *iterator);
+int vm_iter_start_method(struct vm_realm *realm, vm_value value, vm_value method, vm_value *iterator);
 int vm_async_iter_start(struct vm_realm *realm, vm_value value, vm_value *iterator, int *sync);
 int vm_iter_next(struct vm_realm *realm, vm_value iterator, vm_value *value, int *done);
 int vm_iter_close(struct vm_realm *realm, vm_value iterator, int quiet);

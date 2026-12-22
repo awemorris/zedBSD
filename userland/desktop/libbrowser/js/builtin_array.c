@@ -48,6 +48,8 @@ static int array_call(struct vm_realm *realm, vm_value this_value, const vm_valu
 static int array_is_array(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int array_of(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int array_from(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int array_from_put(struct vm_realm *realm, vm_value target, int construct, uint64_t index, vm_value mapper, vm_value this_arg, vm_value value, struct vm_cell **value_root);
+static int array_is_own_constructor(struct vm_realm *realm, vm_value value);
 static int array_at(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int array_concat(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int array_copy_within(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -367,7 +369,12 @@ array_of(
 	return 0;
 }
 
-/* Array.from(arrayLike, mapper, thisArg): the elements of an array-like object (iterables come later). */
+/*
+ * Array.from(items, mapper, thisArg): an object made by this when it is a
+ * constructor (else an array) given the values of items' iterator, or else
+ * its elements up to its length, each mapped when asked, then its length.
+ * The iterator is closed when the mapper or a definition fails.
+ */
 static int
 array_from(
 	struct vm_realm *realm,
@@ -376,19 +383,22 @@ array_from(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_cell *result_root;
-	struct vm_cell *source_root;
-	vm_value source;
+	struct vm_cell *roots[5];
+	vm_value items;
 	vm_value mapper;
+	vm_value method;
+	vm_value iterator;
 	vm_value value;
-	vm_value call_args[2];
-	uint32_t length;
-	uint32_t index;
+	vm_value length_value;
+	uint64_t length;
+	uint64_t index;
+	unsigned registered;
+	unsigned root_index;
+	int construct;
 	int callable;
-	int iterable;
+	int done;
+	int close_status;
 	int status;
-
-	UNUSED_PARAMETER(this_value);
 
 	/* The mapper, when given, must be a function. */
 	mapper = js_argument(args, count, 1);
@@ -398,82 +408,173 @@ array_from(
 		return status;
 	}
 
-	/* The source as an object, and its length. */
-	status = vm_to_object(realm, js_argument(args, count, 0), &source);
-	if (status != 0)
-		return status;
-	source_root = vm_value_as_cell(source);
-	status = vm_heap_add_root(realm->heap, &source_root);
-	if (status != 0)
-		return status;
-	status = vm_get_method(realm, source, vm_symbol_key(realm, VM_SYMBOL_ITERATOR), &value);
-	if (status != 0)
-		goto release_source;
-	iterable = value != VM_VALUE_UNDEFINED;
-	length = 0;
-	if (!iterable) {
-		status = js_builtin_length(realm, source, &length);
-		if (status != 0)
-			goto release_source;
-	}
-	status = array_new(realm, result);
-	if (status != 0)
-		goto release_source;
-	result_root = vm_value_as_cell(*result);
-	status = vm_heap_add_root(realm->heap, &result_root);
-	if (status != 0)
-		goto release_source;
+	/* A constructor makes the result, except this realm's Array, whose plain array is made here. */
+	construct = vm_value_is_constructor(this_value);
+	if (construct && array_is_own_constructor(realm, this_value))
+		construct = 0;
 
-	/* An iterable's values come from its iterator, then the mapper runs over them. */
-	if (iterable) {
-		status = vm_array_spread(realm, *result, source);
+	/* The items, the result, the iterator, the current value and the method survive every callback. */
+	memset(roots, 0, sizeof(roots));
+	registered = 0;
+	for (root_index = 0; root_index < 5U; root_index++) {
+		status = vm_heap_add_root(realm->heap, &roots[root_index]);
 		if (status != 0)
 			goto cleanup;
-		length = ((struct vm_object *)vm_value_as_cell(*result))->length;
-		if (mapper != VM_VALUE_UNDEFINED) {
-			for (index = 0; index < length; index++) {
-				status = array_get(realm, *result, index, &value);
-				if (status != 0)
-					goto cleanup;
-				call_args[0] = value;
-				call_args[1] = array_index_value(index);
-				status = vm_call(realm, mapper, js_argument(args, count, 2), call_args, 2, &value);
-				if (status != 0)
-					goto cleanup;
-				status = vm_object_define(realm->heap, (struct vm_object *)vm_value_as_cell(*result), vm_value_int32((int32_t)index), value, VM_PROPERTY_DEFAULT);
-				if (status != 0)
-					goto cleanup;
+		registered++;
+	}
+
+	/* undefined and null are refused; anything else may have an iterator method. */
+	items = js_argument(args, count, 0);
+	if (items == VM_VALUE_UNDEFINED || items == VM_VALUE_NULL) {
+		status = vm_to_object(realm, items, &items);
+		goto cleanup;
+	}
+	if (vm_value_is_cell(items))
+		roots[0] = vm_value_as_cell(items);
+	status = vm_get_method(realm, items, vm_symbol_key(realm, VM_SYMBOL_ITERATOR), &method);
+	if (status != 0)
+		goto cleanup;
+
+	/* An iterable: each value of its iterator in turn, mapped and defined before the next is taken. */
+	if (method != VM_VALUE_UNDEFINED) {
+		if (vm_value_is_cell(method))
+			roots[4] = vm_value_as_cell(method);
+		if (construct)
+			status = vm_construct(realm, this_value, NULL, 0, this_value, result);
+		else
+			status = array_new(realm, result);
+		if (status != 0)
+			goto cleanup;
+		roots[1] = vm_value_as_cell(*result);
+		status = vm_iter_start_method(realm, items, method, &iterator);
+		if (status != 0)
+			goto cleanup;
+		roots[2] = vm_value_as_cell(iterator);
+		for (index = 0;; index++) {
+			status = vm_iter_next(realm, iterator, &value, &done);
+			if (status != 0 || done)
+				break;
+			status = array_from_put(realm, *result, construct, index, mapper, js_argument(args, count, 2), value, &roots[3]);
+			if (status != 0) {
+				/* The failure stays; only a failure to close in itself replaces it. */
+				close_status = vm_iter_close(realm, iterator, 1);
+				if (close_status != 0)
+					status = close_status;
+				break;
 			}
 		}
-		length = 0;
-	}
-
-	/* Each element, mapped when asked. */
-	for (index = 0; index < length; index++) {
-		status = array_get(realm, source, index, &value);
-		if (status == 0 && mapper != VM_VALUE_UNDEFINED) {
-			call_args[0] = value;
-			call_args[1] = array_index_value(index);
-			status = vm_call(realm, mapper, js_argument(args, count, 2), call_args, 2, &value);
-		}
-
-		/* The value at the end. */
-		if (status == 0)
-			status = array_append(realm, *result, value);
+		length = index;
+	} else {
+		/* An array-like: its elements up to its length, the constructor given that length. */
+		status = vm_to_object(realm, items, &items);
 		if (status != 0)
 			goto cleanup;
+		roots[0] = vm_value_as_cell(items);
+		status = js_builtin_to_length(realm, items, &length);
+		if (status != 0)
+			goto cleanup;
+		if (construct) {
+			length_value = array_index_value(length);
+			status = vm_construct(realm, this_value, &length_value, 1, this_value, result);
+		} else {
+			status = array_check_create(realm, length);
+			if (status == 0)
+				status = array_new(realm, result);
+		}
+		if (status != 0)
+			goto cleanup;
+		roots[1] = vm_value_as_cell(*result);
+		for (index = 0; index < length; index++) {
+			status = array_get(realm, items, index, &value);
+			if (status != 0)
+				break;
+			status = array_from_put(realm, *result, construct, index, mapper, js_argument(args, count, 2), value, &roots[3]);
+			if (status != 0)
+				break;
+		}
 	}
 
-	/* The completed array is returned to the caller. */
+	/* The length at the end (a refusal throws). */
+	if (status == 0)
+		status = array_set_length(realm, *result, (double)length);
+
+	/* The completed object is returned to the caller. */
 cleanup:
-	vm_heap_remove_root(realm->heap, &result_root);
-release_source:
-	vm_heap_remove_root(realm->heap, &source_root);
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
+	}
+	return status;
+}
+
+/*
+ * Array.from's step: the value, mapped when asked, defined at the index
+ * (CreateDataPropertyOrThrow).  *value_root holds the value meanwhile.
+ */
+static int
+array_from_put(
+	struct vm_realm *realm,
+	vm_value target,
+	int construct,
+	uint64_t index,
+	vm_value mapper,
+	vm_value this_arg,
+	vm_value value,
+	struct vm_cell **value_root)
+{
+	vm_value call_args[2];
+	vm_value key;
+	int status;
+
+	/* The mapper's value replaces the source's. */
+	*value_root = NULL;
+	if (vm_value_is_cell(value))
+		*value_root = vm_value_as_cell(value);
+	if (mapper != VM_VALUE_UNDEFINED) {
+		call_args[0] = value;
+		call_args[1] = array_index_value(index);
+		status = vm_call(realm, mapper, this_arg, call_args, 2, &value);
+		if (status != 0)
+			return status;
+		*value_root = NULL;
+		if (vm_value_is_cell(value))
+			*value_root = vm_value_as_cell(value);
+	}
+
+	/* An array made here (the caller holds it) takes it at once; any other object defines it as its own data property. */
+	status = array_key(realm, index, &key);
 	if (status != 0)
 		return status;
+	if (!construct)
+		status = vm_object_define(realm->heap, (struct vm_object *)vm_value_as_cell(target), key, value, VM_PROPERTY_DEFAULT);
+	else
+		status = vm_define_data(realm, target, key, value);
+	return status;
+}
 
-	/* Succeeded: the array. */
-	return 0;
+/* Tells whether a value is this realm's Array (whose construction with no arguments is a plain array). */
+static int
+array_is_own_constructor(
+	struct vm_realm *realm,
+	vm_value value)
+{
+	struct vm_function *function;
+	struct vm_cell *cell;
+	int is_object;
+
+	/* A native function of this file, of this realm. */
+	is_object = vm_value_is_object(value);
+	if (!is_object)
+		return 0;
+	cell = vm_value_as_cell(value);
+	if (cell->type != &vm_function_type)
+		return 0;
+	function = (struct vm_function *)cell;
+	if (function->native != array_call || function->realm != realm)
+		return 0;
+
+	/* Succeeded: it is. */
+	return 1;
 }
 
 /* Array.prototype.at(index). */
