@@ -1572,6 +1572,14 @@ motion_channel_apply(
 			snprintf(fresh->timing, sizeof(fresh->timing), "%s", item->timing);
 			motion_run_free(run);
 			channel->run = fresh;
+		} else if (run != NULL && ticked && motion_interpolable(kind, &run->from, &base)) {
+			/*
+			 * A value that only follows an animation's step (an ancestor's font-size, say) starts no transition: the one that
+			 * runs keeps its time and runs on to the new value.
+			 */
+			error = motion_keep(&run->to, &base);
+			if (error != 0)
+				return error;
 		} else if (run != NULL) {
 			motion_run_free(run);
 			channel->run = NULL;
