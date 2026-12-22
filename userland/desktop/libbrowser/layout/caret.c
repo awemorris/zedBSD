@@ -690,6 +690,8 @@ layout_text_rects(
 	layout_unit to;
 	layout_unit right;
 	layout_unit bottom;
+	layout_unit pushed;
+	layout_unit pulled;
 	size_t count;
 	size_t index;
 	size_t item;
@@ -709,8 +711,24 @@ layout_text_rects(
 		line = &block->lines[index];
 		found = 0;
 		memset(&line_rect, 0, sizeof(line_rect));
+
+		/*
+		 * The white space hanging past the line's end covers its whole width: what hangs up to a fragment (to its
+		 * left, itself included) pushes it right, and what hangs from it on in a right-to-left run (to its right)
+		 * pulls it left; the fragment's own hang is counted once, so it comes off.
+		 */
+		pushed = 0;
+		pulled = 0;
+		for (item = 0; item < line->fragment_count; item++) {
+			if (line->fragments[item].level == 1)
+				pulled += line->fragments[item].hang;
+		}
 		for (item = 0; item < line->fragment_count; item++) {
 			fragment = &line->fragments[item];
+			if (fragment->level == 1)
+				pulled -= fragment->hang;
+			else
+				pushed += fragment->hang;
 			if (!caret_is_text(fragment) || fragment->box->node != node)
 				continue;
 			if (start >= fragment->source + fragment->source_length || end <= fragment->source)
@@ -718,14 +736,14 @@ layout_text_rects(
 
 			/* The part of the fragment: all of it, or from and to the units of the range inside it. */
 			from = 0;
-			to = fragment->width;
+			to = fragment->width + fragment->hang;
 			if (fragment->unit != SIZE_MAX) {
 				if (start > fragment->source)
 					from = caret_source_advance(tree, fragment, start);
 				if (end < fragment->source + fragment->source_length)
 					to = caret_source_advance(tree, fragment, end);
 			}
-			caret_fragment_rect(block, line, fragment, from, &piece);
+			caret_fragment_rect(block, line, fragment, from + pushed - pulled - fragment->hang, &piece);
 			piece.width = to - from;
 
 			/* The union with the line's other parts. */
