@@ -7816,9 +7816,9 @@ cascade_has_subtree(
 /*
  * Finds which of the :has() that join siblings (+ or ~) and are not yet reached (hit) the neighbours of an element that
  * came in or went out can make match or stop matching: a + is broken between the element siblings either side of the
- * place, or made between them when the child leaves.  The element siblings the child came in between are looked at (the
- * nearest one on each side), or, when it went out and its place is no longer told, the element children of its parent
- * (as many as the limit, and past it every such :has() is reached).
+ * place, or made between them when the child leaves.  The element siblings either side of the child's place are looked
+ * at (the nearest one on each side): where it is now when it came in, or, while its removal is recorded, where it was.
+ * When the place it went out of is not told, every such :has() is reached.
  */
 static void
 cascade_has_near(
@@ -7828,10 +7828,12 @@ cascade_has_near(
 	unsigned char *hit)
 {
 	unsigned char reached[CASCADE_HAS_ENTRIES_MAX];
+	const struct dom_document *document;
+	const struct dom_node *previous;
+	const struct dom_node *next;
 	const struct dom_node *node;
 	size_t unresolved;
 	size_t index;
-	size_t run;
 	int all;
 
 	/* What is left to find: the :has() that join siblings and are not reached. */
@@ -7843,28 +7845,31 @@ cascade_has_near(
 	}
 	all = 0;
 
-	/* The nearest element before and after the child that came in. */
-	if (child->parent != NULL) {
-		for (node = child->previous; node != NULL && node->type != DOM_ELEMENT; node = node->previous)
-			;
-		if (node != NULL)
-			cascade_has_element(engine, (const struct dom_element *)node, reached, &unresolved);
-		for (node = child->next; node != NULL && node->type != DOM_ELEMENT; node = node->next)
+	/* The child's place: where it is now, or, while its removal is recorded, where it was. */
+	document = parent->node.document;
+	previous = NULL;
+	next = NULL;
+	if (child->parent == &parent->node) {
+		previous = child->previous;
+		next = child->next;
+	} else if (child->parent == NULL && document->removing == child &&
+	    (document->removing_next == NULL || document->removing_next->parent == &parent->node)) {
+		next = document->removing_next;
+		previous = next != NULL ? next->previous : parent->node.last_child;
+	} else {
+		all = 1;
+	}
+
+	/* The nearest element before and after the place. */
+	if (!all) {
+		for (node = previous; node != NULL && node->type != DOM_ELEMENT; node = node->previous)
 			;
 		if (node != NULL && unresolved != 0)
 			cascade_has_element(engine, (const struct dom_element *)node, reached, &unresolved);
-	} else {
-		/* The elements that were left either side of the child that went out: the children of the parent. */
-		run = 0;
-		for (node = parent->node.first_child; node != NULL && unresolved != 0; node = node->next) {
-			run++;
-			if (run > CASCADE_HAS_CHILD_RUN) {
-				all = 1;
-				break;
-			}
-			if (node->type == DOM_ELEMENT)
-				cascade_has_element(engine, (const struct dom_element *)node, reached, &unresolved);
-		}
+		for (node = next; node != NULL && node->type != DOM_ELEMENT; node = node->next)
+			;
+		if (node != NULL && unresolved != 0)
+			cascade_has_element(engine, (const struct dom_element *)node, reached, &unresolved);
 	}
 
 	/* What they reach, of the :has() that join siblings. */
