@@ -420,7 +420,7 @@ bind_get_client_rects(
 	}
 
 	/* Each rectangle goes into the list as it is made, which keeps it for the collector. */
-	if (lines > 1U) {
+	if (lines > 0U) {
 		list = geometry_rect_list_begin(realm);
 		status = list == NULL ? ENOMEM : 0;
 		for (index = 0; status == 0 && index < lines; index++) {
