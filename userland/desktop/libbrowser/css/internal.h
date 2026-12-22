@@ -594,6 +594,8 @@ struct css_calc_sum {
 	float em;
 	float ex;
 	float rem;
+	float lh;
+	float rlh;
 	float vw;
 	float vh;
 	float vmin;

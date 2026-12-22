@@ -8712,6 +8712,8 @@ cascade_calc(
 				calc->sums[index].em * font_size +
 				calc->sums[index].ex * font_size * 0.5f +
 				calc->sums[index].rem * engine->root_font_size / engine->root_zoom * engine->work.zoom_eff +
+				calc->sums[index].lh * engine->work.line_px +
+				calc->sums[index].rlh * engine->root_line_px / engine->root_zoom * engine->work.zoom_eff +
 				(calc->sums[index].vw * engine->viewport_width / 100.0f +
 				calc->sums[index].vh * engine->viewport_height / 100.0f +
 				calc->sums[index].vmin * vmin / 100.0f +
