@@ -4692,10 +4692,12 @@ box_is_whitespace(
 	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP)
 		return 0;
 
-	/* Every character must be a space, tab or line feed. */
+	/* Every character must be a space, tab or line feed; under pre-line a line feed is a forced break that stays. */
 	for (index = 0; index < box->text_length; index++) {
 		space = text_is_space(box->text[index]);
 		if (!space)
+			return 0;
+		if (box->text[index] == 0x0aU && box->style->white_space == CSS_WHITE_SPACE_PRE_LINE)
 			return 0;
 	}
 
@@ -5155,8 +5157,8 @@ box_table_children(
 			continue;
 		}
 
-		/* Whitespace between the parts goes. */
-		whitespace = box_is_whitespace(child);
+		/* Whitespace between the parts goes, preserved or not. */
+		whitespace = box_is_blank(child);
 		if (whitespace && cell == NULL) {
 			child = next;
 			continue;
