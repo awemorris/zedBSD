@@ -1978,7 +1978,12 @@ js_builtin_install_typed(
 	if (base_prototype == NULL)
 		return ENOMEM;
 	realm->intrinsics[VM_INTRINSIC_TYPED_ARRAY_PROTOTYPE] = base_prototype;
-	error = js_builtin_constructor(realm, "TypedArray", 0, typed_abstract, typed_abstract, base_prototype, &base);
+	/* %TypedArray% has no global name: it is reached through the concrete constructors and its prototype. */
+	error = js_builtin_function(realm, "TypedArray", 0, typed_abstract, typed_abstract, &base);
+	if (error == 0)
+		error = js_builtin_value(realm, &base->object, "prototype", vm_value_cell(base_prototype), 0);
+	if (error == 0)
+		error = js_builtin_value(realm, base_prototype, "constructor", vm_value_cell(base), JS_BUILTIN_METHOD);
 	if (error != 0)
 		return error;
 	error = js_builtin_species(realm, &base->object);
