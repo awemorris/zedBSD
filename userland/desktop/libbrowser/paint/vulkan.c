@@ -2982,8 +2982,8 @@ gpu_stage_fill(
 		placed = gpu_place_part(gpu, image, &part, &atlas_x, &atlas_y);
 		instance->texels[0] = (float)part.crop_width;
 		instance->texels[1] = (float)part.crop_height;
-		instance->texels[2] /= (float)part.step;
-		instance->texels[3] /= (float)part.step;
+		instance->texels[2] = period_x > 0.0f ? (float)part.crop_width / period_x : 0.0f;
+		instance->texels[3] = period_y > 0.0f ? (float)part.crop_height / period_y : 0.0f;
 	} else {
 		placed = gpu_place_image(gpu, image, &atlas_x, &atlas_y);
 	}
