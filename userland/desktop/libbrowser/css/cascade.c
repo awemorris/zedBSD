@@ -76,6 +76,19 @@ struct cascade_scope_memo {
 /* How deep a subtree is searched to drop its styles before every kept style is dropped instead. */
 #define CASCADE_DROP_DEPTH		2000U
 
+/*
+ * How many keys of the subjects of the selectors that a change of a class or an id reaches behind a combinator are told apart,
+ * and how many elements below the element and after it are looked at for them before all of those are restyled instead.
+ */
+#define CASCADE_NAME_SUBJECTS		32U
+#define CASCADE_NAME_VISITS		8192U
+
+/* The keys of the subjects that a change of a class or an id reaches below the element, or after it (cascade_name_scope). */
+struct cascade_name_subjects {
+	struct vm_string *keys[CASCADE_NAME_SUBJECTS];
+	size_t count;
+};
+
 /* The mark of an entry of a table of styles moved aside, for an element that left the document (it has no style to change from). */
 #define CASCADE_BEFORE_GONE		2
 
@@ -553,6 +566,10 @@ static int cascade_drop_tree(struct css_engine *engine, const struct dom_node *n
 static void cascade_style_retire(struct css_engine *engine, const struct dom_element *element, int drop);
 static int cascade_name_scope(struct css_engine *engine, struct dom_element *element, const struct vm_string *attribute, const struct vm_string *old_value, unsigned features, unsigned *scope);
 static void cascade_children_retire(struct css_engine *engine, struct dom_element *element);
+static void cascade_name_note(unsigned *bits, unsigned position, struct vm_string *subject, struct cascade_name_subjects *below, struct cascade_name_subjects *after);
+static int cascade_name_mark_tree(struct css_engine *engine, struct dom_node *node, struct dom_node *host, const struct cascade_name_subjects *subjects, unsigned depth, size_t *visits);
+static int cascade_name_keyed(struct css_engine *engine, struct dom_element *element, const struct cascade_name_subjects *subjects, int *found);
+static int cascade_name_covered(const struct dom_node *node);
 static void cascade_retire_others(struct css_engine *engine, const struct dom_element *element);
 static unsigned cascade_features(struct css_engine *engine);
 static struct dom_element *cascade_parent_element(struct dom_element *element);
@@ -6950,7 +6967,10 @@ cascade_features(
  * selector (:nth-child(of S)).  A change of a class or an id is told by the
  * words that came or went and where the selectors name them: the element
  * alone (CSS_RESTYLE_SELF) when they stand in the last compound of a
- * selector only.  An attribute that styles nothing the
+ * selector only; behind a combinator, the elements below the element or
+ * after it that the rule indexes look up by the key of such a selector are
+ * marked for a new style instead of all of them (dom_changes_mark_style).
+ * An attribute that styles nothing the
  * sheets do not name (aria-*, data-*, role, tabindex) restyles nothing.
  * With CSS_RESTYLE_LAYOUT in the answer, whatever else it says, the
  * attribute is one an attr() reads: the text of generated content is made
@@ -13510,7 +13530,9 @@ cascade_word_atom(
 
 /*
  * What a change of an element's class or id restyles, by where the selectors name the words that came or went (or the
- * ids before and after): 0 with the scope, or 1 when it cannot be told that way.
+ * ids before and after): 0 with the scope, or 1 when it cannot be told that way.  Where a selector names one behind a
+ * combinator and its subject is filed under a key (an id, a class or a type), the elements below the element (and the element)
+ * or after it that are looked up by that key are marked for a new style, and the scope leaves the rest out.
  */
 static int
 cascade_name_scope(
@@ -13529,8 +13551,12 @@ cascade_name_scope(
 	const struct css_name_test *test;
 	const struct css_index_bucket *bucket;
 	const struct css_name_use *use;
+	struct cascade_name_subjects below;
+	struct cascade_name_subjects after;
+	struct dom_node *sibling;
 	struct vm_string *atom;
 	unsigned bits;
+	size_t visits;
 	size_t old_count;
 	size_t new_count;
 	size_t changed_count;
@@ -13540,7 +13566,7 @@ cascade_name_scope(
 	int is_class;
 	int sense;
 	int before;
-	int after;
+	int now;
 	int may;
 
 	/* A value before the change that is not known cannot be compared with the one after. */
@@ -13588,8 +13614,10 @@ cascade_name_scope(
 	cascade_name_diff(old_words, old_count, new_words, new_count, changed, &changed_count);
 	cascade_name_diff(new_words, new_count, old_words, old_count, changed, &changed_count);
 
-	/* Adds up the positions each sheet names the change at. */
+	/* Adds up the positions each sheet names the change at, and the keys of the subjects behind a combinator. */
 	bits = 0U;
+	below.count = 0;
+	after.count = 0;
 	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
 		/* A sheet without its tables of positions cannot tell. */
 		entry = wb_vector_at(&engine->sheets, sheet);
@@ -13615,13 +13643,13 @@ cascade_name_scope(
 					before = 1;
 
 				/* Its answer after (none: the attribute is not there). */
-				after = 0;
+				now = 0;
 				if (record != NULL && cascade_attribute_matches(record->value, test->simple, sense, 0))
-					after = 1;
+					now = 1;
 
 				/* An answer that changed counts at its position. */
-				if (before != after)
-					bits |= test->position;
+				if (before != now)
+					cascade_name_note(&bits, test->position, test->subject, &below, &after);
 			}
 		}
 
@@ -13651,8 +13679,30 @@ cascade_name_scope(
 				}
 
 				/* The use counts at its position. */
-				bits |= use->position;
+				cascade_name_note(&bits, use->position, use->subject, &below, &after);
 			}
+		}
+	}
+
+	/*
+	 * Below the element, the elements (the element too) looked up by a key of a subject reached there are marked for a new
+	 * style, unless everything there is restyled already, or there are too many to look at: then all of them are restyled.
+	 */
+	visits = CASCADE_NAME_VISITS;
+	if ((bits & (CSS_POSITION_WIDE | CSS_POSITION_SUBTREE)) == 0U && below.count != 0) {
+		if (cascade_name_covered(&element->node))
+			bits |= CSS_POSITION_SUBTREE;
+		else if (cascade_name_mark_tree(engine, &element->node, NULL, &below, 0U, &visits) != 0)
+			bits |= CSS_POSITION_SUBTREE;
+	}
+
+	/* After the element, in the same way: the siblings after it and what is below them. */
+	if ((bits & (CSS_POSITION_WIDE | CSS_POSITION_SIBLINGS)) == 0U && after.count != 0) {
+		if (element->node.parent != NULL && cascade_name_covered(element->node.parent))
+			bits |= CSS_POSITION_SIBLINGS;
+		for (sibling = element->node.next; sibling != NULL && (bits & CSS_POSITION_SIBLINGS) == 0U; sibling = sibling->next) {
+			if (cascade_name_mark_tree(engine, sibling, NULL, &after, 0U, &visits) != 0)
+				bits |= CSS_POSITION_SIBLINGS;
 		}
 	}
 
@@ -13677,5 +13727,180 @@ cascade_name_scope(
 		*scope |= CSS_RESTYLE_SIBLINGS;
 
 	/* Succeeded: the scope is told. */
+	return 0;
+}
+
+/*
+ * Notes where a use of a changed word (or an attribute selector whose answer changed) stands: the element's own position and a
+ * wide one go to the bits; behind a combinator, the key of its selector's subject goes to the keys of the elements below the
+ * element or after it.  With no key, or no room for one, the position goes to the bits (everything there is restyled).
+ */
+static void
+cascade_name_note(
+	unsigned *bits,
+	unsigned position,
+	struct vm_string *subject,
+	struct cascade_name_subjects *below,
+	struct cascade_name_subjects *after)
+{
+	struct cascade_name_subjects *subjects;
+	unsigned where;
+	size_t at;
+	int known;
+
+	/* The element's own position, and one not known. */
+	*bits |= position & (CSS_POSITION_SELF | CSS_POSITION_WIDE);
+	if (subject == NULL) {
+		*bits |= position;
+		return;
+	}
+	if ((position & CSS_POSITION_WIDE) != 0U) {
+		*bits |= position;
+		return;
+	}
+
+	/* Below the element, then after it. */
+	for (where = CSS_POSITION_SUBTREE; where <= CSS_POSITION_SIBLINGS; where <<= 1) {
+		/* A position the use is not at, or one where everything is restyled already. */
+		if ((position & where) == 0U)
+			continue;
+		if ((*bits & where) != 0U)
+			continue;
+		subjects = where == CSS_POSITION_SUBTREE ? below : after;
+
+		/* A key noted already. */
+		known = 0;
+		for (at = 0; at < subjects->count && !known; at++)
+			known = subjects->keys[at] == subject;
+		if (known)
+			continue;
+
+		/* No room for another: everything there is restyled. */
+		if (subjects->count == CASCADE_NAME_SUBJECTS) {
+			*bits |= where;
+			continue;
+		}
+
+		/* Noted. */
+		subjects->keys[subjects->count++] = subject;
+	}
+}
+
+/*
+ * Marks for a new style the elements of a tree (the node, what is below it, and the trees of the shadow roots there) that the rule
+ * indexes look up by one of the keys.  One in a shadow tree marks the host in the document's tree (host, NULL outside) with all
+ * below it instead, as a change inside a shadow tree is recorded.  A node marked with all below it already is passed over.
+ * Returns 1 when the tree is too deep or has too many elements to look at, or memory ran out, which the caller meets by
+ * restyling all of it.
+ */
+static int
+cascade_name_mark_tree(
+	struct css_engine *engine,
+	struct dom_node *node,
+	struct dom_node *host,
+	const struct cascade_name_subjects *subjects,
+	unsigned depth,
+	size_t *visits)
+{
+	struct dom_element *element;
+	struct dom_node *child;
+	int found;
+
+	/* Too deep to look at. */
+	if (depth > CASCADE_DROP_DEPTH)
+		return 1;
+
+	/* Restyled with all below it already (or the host of its shadow tree is). */
+	if ((node->change & DOM_CHANGED_STYLE_SUBTREE) != 0U)
+		return 0;
+	if (host != NULL && (host->change & DOM_CHANGED_STYLE_SUBTREE) != 0U)
+		return 0;
+
+	/* An element: looked up by one of the keys or not (too many elements: all of them are restyled). */
+	if (node->type == DOM_ELEMENT) {
+		if (*visits == 0)
+			return 1;
+		(*visits)--;
+		element = (struct dom_element *)node;
+		if (cascade_name_keyed(engine, element, subjects, &found) != 0)
+			return 1;
+
+		/* In a shadow tree, the host with all below it (which ends the walk of that tree). */
+		if (found && host != NULL) {
+			dom_changes_mark_style(host, DOM_CHANGED_STYLE_SUBTREE);
+			return 0;
+		}
+
+		/* In the document's tree, the element alone (what inherits from it follows when its style comes out different). */
+		if (found)
+			dom_changes_mark_style(node, DOM_CHANGED_STYLE);
+
+		/* The tree of its shadow root, recorded on the host in the document's tree. */
+		if (element->shadow_root != NULL) {
+			for (child = element->shadow_root->first_child; child != NULL; child = child->next) {
+				if (cascade_name_mark_tree(engine, child, host != NULL ? host : node, subjects, depth + 1U, visits) != 0)
+					return 1;
+			}
+		}
+	}
+
+	/* The children. */
+	for (child = node->first_child; child != NULL; child = child->next) {
+		if (cascade_name_mark_tree(engine, child, host, subjects, depth + 1U, visits) != 0)
+			return 1;
+	}
+
+	/* Succeeded: the tree is marked. */
+	return 0;
+}
+
+/* Tells whether the rule indexes look an element up by one of the keys (its id, a class or its type, as the cascade finds them); 1 when memory ran out. */
+static int
+cascade_name_keyed(
+	struct css_engine *engine,
+	struct dom_element *element,
+	const struct cascade_name_subjects *subjects,
+	int *found)
+{
+	struct vm_string *const *classes;
+	struct vm_string *id;
+	struct vm_string *type;
+	size_t key;
+	size_t at;
+
+	/* The keys the element is looked up by. */
+	*found = 0;
+	if (cascade_element_keys(engine, element, &id, &type) != 0)
+		return 1;
+	classes = engine->class_keys.items;
+
+	/* Compares each key with the id, the type and each class. */
+	for (key = 0; key < subjects->count && !*found; key++) {
+		if (subjects->keys[key] == id)
+			*found = 1;
+		else if (subjects->keys[key] == type)
+			*found = 1;
+		for (at = 0; at < engine->class_keys.count && !*found; at++)
+			*found = subjects->keys[key] == classes[at];
+	}
+	return 0;
+}
+
+/* Tells whether everything below a node is to be restyled already: the node or a node above it is marked with all below it, or the whole document is to be restyled. */
+static int
+cascade_name_covered(
+	const struct dom_node *node)
+{
+	const struct dom_node *above;
+
+	/* The whole document. */
+	if (node->document != NULL && node->document->change_full_style != 0U)
+		return 1;
+
+	/* The node or a node above it, with all below it. */
+	for (above = node; above != NULL; above = above->parent) {
+		if ((above->change & DOM_CHANGED_STYLE_SUBTREE) != 0U)
+			return 1;
+	}
 	return 0;
 }

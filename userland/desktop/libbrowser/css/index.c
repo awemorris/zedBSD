@@ -58,7 +58,7 @@ static int index_has_make(struct css_sheet *sheet, struct wb_vector *list, const
 static int index_has_arguments(const struct css_selector *selector, unsigned *flags, struct wb_vector *names);
 static int index_has_name(struct wb_vector *names, int kind, struct vm_string *name);
 static void index_positions_build(struct css_sheet *sheet);
-static int index_positions_selector(struct wb_vector *list, struct wb_vector *tests, const struct css_selector *selector, unsigned outer, const struct css_compound *outer_compound);
+static int index_positions_selector(struct wb_vector *list, struct wb_vector *tests, const struct css_selector *selector, unsigned outer, const struct css_compound *outer_compound, struct vm_string *subject);
 
 /*
  * Builds the rule index of a parsed sheet in its arena.
@@ -906,10 +906,11 @@ index_has_name(
 	return 0;
 }
 
-/* One name a selector mentions on its way into the positions: its kind and key, where it stands, and the compound it is in (and the one around the :is() or :not() it is the last compound of). */
+/* One name a selector mentions on its way into the positions: its kind and key, the key of its selector's subject (css_name_use), where it stands, and the compound it is in (and the one around the :is() or :not() it is the last compound of). */
 struct index_position_item {
 	int kind;
 	struct vm_string *key;
+	struct vm_string *subject;
 	unsigned position;
 	const struct css_compound *compound;
 	const struct css_compound *outer;
@@ -936,7 +937,8 @@ index_positions_add(
 	struct vm_string *key,
 	unsigned position,
 	const struct css_compound *compound,
-	const struct css_compound *outer)
+	const struct css_compound *outer,
+	struct vm_string *subject)
 {
 	struct index_position_item item;
 
@@ -944,20 +946,26 @@ index_positions_add(
 		return 0;
 	item.kind = kind;
 	item.key = key;
+	item.subject = subject;
 	item.position = position;
 	item.compound = compound;
 	item.outer = outer;
 	return wb_vector_push(list, &item) != 0 ? ENOMEM : 0;
 }
 
-/* Lists the classes, ids and attributes a selector names, with their positions (outer: the position of the compound it is an argument of, outer_compound that compound when this selector's last compound is matched against the same element). */
+/*
+ * Lists the classes, ids and attributes a selector names, with their positions (outer: the position of the compound it is an
+ * argument of, outer_compound that compound when this selector's last compound is matched against the same element) and the key
+ * of the subject of the rule's selector it is written in (NULL: any element).
+ */
 static int
 index_positions_selector(
 	struct wb_vector *list,
 	struct wb_vector *tests,
 	const struct css_selector *selector,
 	unsigned outer,
-	const struct css_compound *outer_compound)
+	const struct css_compound *outer_compound,
+	struct vm_string *subject)
 {
 	const struct css_compound *compound;
 	const struct css_compound *around;
@@ -1016,10 +1024,10 @@ index_positions_selector(
 			error = 0;
 			switch (simple->kind) {
 			case CSS_SIMPLE_CLASS:
-				error = index_positions_add(list, INDEX_KIND_CLASS, simple->name, position, compound, around);
+				error = index_positions_add(list, INDEX_KIND_CLASS, simple->name, position, compound, around, subject);
 				break;
 			case CSS_SIMPLE_ID:
-				error = index_positions_add(list, INDEX_KIND_ID, simple->name, position, compound, around);
+				error = index_positions_add(list, INDEX_KIND_ID, simple->name, position, compound, around, subject);
 				break;
 			case CSS_SIMPLE_ATTRIBUTE:
 				/* Only one on class or id is tested by its value. */
@@ -1033,6 +1041,7 @@ index_positions_selector(
 
 				/* Lists it with its position. */
 				test.simple = simple;
+				test.subject = subject;
 				test.position = position;
 				test.is_class = vm_string_equal_ascii(simple->name, "class");
 				error = wb_vector_push(tests, &test) != 0 ? ENOMEM : 0;
@@ -1054,13 +1063,13 @@ index_positions_selector(
 			 */
 			for (argument = 0; argument < simple->argument_count; argument++) {
 				if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS && simple->pseudo == CSS_PSEUDO_HOST_CONTEXT)
-					error = index_positions_selector(list, tests, &simple->arguments[argument], index_position_combine(position, CSS_POSITION_SUBTREE), NULL);
+					error = index_positions_selector(list, tests, &simple->arguments[argument], index_position_combine(position, CSS_POSITION_SUBTREE), NULL, subject);
 				else if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS && simple->pseudo == CSS_PSEUDO_IS)
-					error = index_positions_selector(list, tests, &simple->arguments[argument], position, compound);
+					error = index_positions_selector(list, tests, &simple->arguments[argument], position, compound, subject);
 				else if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS && simple->pseudo == CSS_PSEUDO_NOT)
-					error = index_positions_selector(list, tests, &simple->arguments[argument], position, compound);
+					error = index_positions_selector(list, tests, &simple->arguments[argument], position, compound, subject);
 				else
-					error = index_positions_selector(list, tests, &simple->arguments[argument], position, NULL);
+					error = index_positions_selector(list, tests, &simple->arguments[argument], position, NULL, subject);
 				if (error != 0)
 					return error;
 			}
@@ -1071,7 +1080,7 @@ index_positions_selector(
 	return 0;
 }
 
-/* Orders two position items by kind, key, position and compound. */
+/* Orders two position items by kind, key, position, compound and subject. */
 static int
 index_position_compare(
 	const void *left,
@@ -1092,6 +1101,8 @@ index_position_compare(
 		return (uintptr_t)a->compound < (uintptr_t)b->compound ? -1 : 1;
 	if (a->outer != b->outer)
 		return (uintptr_t)a->outer < (uintptr_t)b->outer ? -1 : 1;
+	if (a->subject != b->subject)
+		return (uintptr_t)a->subject < (uintptr_t)b->subject ? -1 : 1;
 	return 0;
 }
 
@@ -1133,6 +1144,7 @@ index_positions_build(
 	struct wb_vector uses;
 	struct css_name_use use;
 	struct css_index_table *table;
+	struct vm_string *subject;
 	size_t index;
 	size_t at;
 	size_t start;
@@ -1141,6 +1153,7 @@ index_positions_build(
 	size_t conditional;
 	unsigned self;
 	unsigned wide;
+	int kind;
 	int error;
 
 	/* Starts with no tables (not valid) and empty lists. */
@@ -1153,17 +1166,21 @@ index_positions_build(
 	/* Lists the names of each rule's selectors, and of its @scope roots and limits (which stand above the element styled). */
 	error = 0;
 	for (index = 0; index < sheet->rule_count && error == 0; index++) {
-		/* The rule's own selectors. */
+		/* The rule's own selectors, each with the key it is filed under when that is an id, a class or a type (any other: none). */
 		rule = &sheet->rules[index];
-		for (at = 0; at < rule->selector_count && error == 0; at++)
-			error = index_positions_selector(&list, &tests, &rule->selectors[at], CSS_POSITION_SELF, NULL);
+		for (at = 0; at < rule->selector_count && error == 0; at++) {
+			kind = index_kind_of(&rule->selectors[at], &subject);
+			if (kind != INDEX_KIND_ID && kind != INDEX_KIND_CLASS && kind != INDEX_KIND_TAG)
+				subject = NULL;
+			error = index_positions_selector(&list, &tests, &rule->selectors[at], CSS_POSITION_SELF, NULL, subject);
+		}
 
-		/* The roots and limits of each @scope it is in, the innermost first. */
+		/* The roots and limits of each @scope it is in, the innermost first (what they reach is not filed under a key of theirs). */
 		for (scope = rule->scope; scope != NULL && error == 0; scope = scope->parent) {
 			for (at = 0; at < scope->root_count && error == 0; at++)
-				error = index_positions_selector(&list, &tests, &scope->roots[at], CSS_POSITION_SUBTREE, NULL);
+				error = index_positions_selector(&list, &tests, &scope->roots[at], CSS_POSITION_SUBTREE, NULL, NULL);
 			for (at = 0; at < scope->limit_count && error == 0; at++)
-				error = index_positions_selector(&list, &tests, &scope->limits[at], CSS_POSITION_SUBTREE, NULL);
+				error = index_positions_selector(&list, &tests, &scope->limits[at], CSS_POSITION_SUBTREE, NULL, NULL);
 		}
 	}
 
@@ -1213,6 +1230,7 @@ index_positions_build(
 		if ((self | wide) != 0U) {
 			use.compound = NULL;
 			use.outer = NULL;
+			use.subject = NULL;
 			use.position = self | wide;
 			error = wb_vector_push(&uses, &use) != 0 ? ENOMEM : 0;
 		}
@@ -1232,6 +1250,7 @@ index_positions_build(
 			/* Adds the use. */
 			use.compound = items[at].compound;
 			use.outer = items[at].outer;
+			use.subject = items[at].subject;
 			use.position = items[at].position;
 			error = wb_vector_push(&uses, &use) != 0 ? ENOMEM : 0;
 		}
