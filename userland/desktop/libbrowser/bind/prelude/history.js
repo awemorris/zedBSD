@@ -1361,8 +1361,9 @@
   (function () {
     var SAFE_ANIMATION_EVENT = g.AnimationEvent;
     var MAP_DELETE = UNCURRY(Map.prototype.delete), MAP_FOR_EACH = UNCURRY(Map.prototype.forEach), FLOOR = Math.floor;
-    // The animations that run: the element, to the state of its animation.  The hook runs in the layout, so it calls no method the page can
-    // replace and sets no index of an array (a setter the page put on Array.prototype would run); its timers are fields of the state.
+    // The animations that run: the element, to what holds the state of each of its animations (by its name; a name that comes again in the same
+    // list has the number of its place after it).  The hook runs in the layout, so it calls no method the page can replace and sets no index of
+    // an array (a setter the page put on Array.prototype would run); its timers are fields of the state.
     var active = new SAFE_MAP(), pass = 0, waits = 0;
     function fire(element, type, name, seconds) {
       EVENT_TARGET_DISPATCH(element, new SAFE_ANIMATION_EVENT(type, { __proto__: null, bubbles: true, animationName: name, elapsedTime: seconds }));
@@ -1375,7 +1376,9 @@
       CLEAR_TIMEOUT(state.start);
       CLEAR_TIMEOUT(state.end);
       CLEAR_TIMEOUT(state.iteration);
-      MAP_DELETE(active, element);
+      MAP_DELETE(state.own.states, state.key);
+      state.own.count--;
+      if (state.own.count === 0 && MAP_GET(active, element) === state.own) MAP_DELETE(active, element);
       if (!state.ended) SET_TIMEOUT(function () { fire(element, 'animationcancel', state.name, seconds); }, 0);
     }
     // The time an animation has run, in milliseconds: it stands still while the animation is paused.
@@ -1438,11 +1441,12 @@
     }
     // Its timers are set at once (a start with no delay comes before the next frame, as the frame that starts it sends it), and again
     // from the next frame's time, which its style starts at (its time is pending until then), unless it is held.
-    function begin(element, name, delay, duration, iterations, paused) {
-      var state = { name: name, pass: pass, start: 0, end: 0, iteration: 0, iter: 0, started: false, ended: false, again: false,
+    function begin(element, holder, key, name, delay, duration, iterations, paused) {
+      var state = { name: name, key: key, own: holder, pass: pass, start: 0, end: 0, iteration: 0, iter: 0, started: false, ended: false, again: false,
         delay: delay, duration: duration, iterations: iterations, paused: paused, origin: now(), held: paused ? 0 : -1, wait: 0 };
       var token = state.wait = ++waits;
-      MAP_SET(active, element, state);
+      MAP_SET(holder.states, key, state);
+      holder.count++;
       arm(element, state);
       REQUEST_ANIMATION_FRAME(function (time) {
         if (state.wait !== token) return;
@@ -1459,7 +1463,7 @@
       else pumping = false;
     }
     native.setAnimationHook(function (op, element, name, delay, duration, iterations) {
-      var state, first, last, item, paused = op >= 8;
+      var state, first, last, item, holder, key, n, paused = op >= 8;
       if (paused) op -= 8;
       // The times come from single floats: they are taken to the microsecond, as the page wrote them.
       delay = FLOOR(delay * 1000 + 0.5) / 1000;
@@ -1469,10 +1473,34 @@
         return;
       }
       if (op === 0) { pass++; return; }
-      // An element named with op 4 went out of the document since the last layout: what it ran is cancelled, and its animation starts anew.
+      // An element named with op 4 went out of the document since the last layout: what it ran is cancelled, and its animations start anew.
       if (op === 1 || op === 4) {
-        state = MAP_GET(active, element);
-        if (state && state.name === name && op === 1) {
+        holder = MAP_GET(active, element);
+        if (op === 4 && holder) {
+          first = null;
+          last = null;
+          MAP_FOR_EACH(holder.states, function (s) {
+            item = { state: s, next: null };
+            if (last === null) first = item; else last.next = item;
+            last = item;
+          });
+          for (item = first; item !== null; item = item.next) stop(element, item.state);
+          holder = undefined;
+        }
+        if (!holder) {
+          holder = { states: new SAFE_MAP(), count: 0 };
+          MAP_SET(active, element, holder);
+        }
+        // The animation of the name: the first not yet named in this layout (a name twice in a list has the number of its place after it).
+        n = 0;
+        key = name;
+        state = MAP_GET(holder.states, key);
+        while (state && state.pass === pass) {
+          n++;
+          key = name + '\u0000' + n;
+          state = MAP_GET(holder.states, key);
+        }
+        if (state) {
           state.pass = pass;
           // Paused, its time is held; running again, it goes on from there.  A new delay, duration or count is taken from the time it has
           // run (one that had ended and now has time left starts again).  Its timers are set again for the time it has run.
@@ -1490,18 +1518,19 @@
           }
           return;
         }
-        if (state) stop(element, state);
-        begin(element, name, delay, duration, iterations, paused);
+        begin(element, holder, key, name, delay, duration, iterations, paused);
         return;
       }
       // The end of a layout: the animations it did not report are gone (taken first, in a list of their own, then stopped).
       first = null;
       last = null;
-      MAP_FOR_EACH(active, function (s, element) {
-        if (s.pass === pass) return;
-        item = { element: element, state: s, next: null };
-        if (last === null) first = item; else last.next = item;
-        last = item;
+      MAP_FOR_EACH(active, function (h, element) {
+        MAP_FOR_EACH(h.states, function (s) {
+          if (s.pass === pass) return;
+          item = { element: element, state: s, next: null };
+          if (last === null) first = item; else last.next = item;
+          last = item;
+        });
       });
       for (item = first; item !== null; item = item.next) stop(item.element, item.state);
     });
