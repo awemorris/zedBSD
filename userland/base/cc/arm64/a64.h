@@ -266,7 +266,8 @@ enum a64_operand_kind {
 	A64_OPD_SYSREG,		/* tpidr_el0, cntvct_el0, s3_3_c14_c0_2, ... */
 	A64_OPD_BARRIER,	/* ish, ishld, sy, ... */
 	A64_OPD_SYSOP,		/* civac, cvau, ivau, ... (the operation of dc and ic) */
-	A64_OPD_PSTATE		/* daifset, daifclr: a field of the processor state that only msr #imm writes */
+	A64_OPD_PSTATE,		/* daifset, daifclr: a field of the processor state that only msr #imm writes */
+	A64_OPD_LITERAL		/* '=' expr: the value ldr loads from a literal pool, or moves when it fits one movz */
 };
 
 #define A64_MEM_OFFSET		0U	/* [base{, #imm}] */
@@ -288,7 +289,7 @@ struct a64_asm_operand {
 	unsigned shift_amount;		/* SHIFT, EXTEND or MEM register offset */
 	unsigned value;			/* EXTEND: the option (0 uxtb .. 7 sxtx); COND: enum a64_cond; SYSREG: encoded op0:op1:CRn:CRm:op2; BARRIER: CRm option; SYSOP: encoded op1:CRn:CRm:op2 */
 	unsigned pstate;		/* PSTATE, or a SYSREG that msr #imm also writes: the encoded op1:CRn:op2 plus 1; 0 otherwise */
-	struct as_expr expr;		/* IMM value, MEM displacement, TARGET */
+	struct as_expr expr;		/* IMM value, MEM displacement, TARGET, LITERAL value */
 };
 
 /*

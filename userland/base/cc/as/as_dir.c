@@ -116,6 +116,7 @@ static int as_dir_ignore(struct as_ctx *ctx, struct as_lexer *lex, const struct 
 static int as_dir_err(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_message(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_print(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
+static int as_dir_ltorg(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 
 /*
  * The core directives, by name without the leading '.'.
@@ -168,6 +169,8 @@ static const struct as_directive_entry as_directives[] = {
 	{ "set", as_dir_set, 0 },
 	{ "equ", as_dir_set, 0 },
 	{ "file", as_dir_file, 0 },
+	{ "ltorg", as_dir_ltorg, 0 },
+	{ "pool", as_dir_ltorg, 0 },
 	{ "ident", as_dir_ignore, 0 },
 	{ "loc", as_dir_ignore, 0 },
 	{ "addrsig", as_dir_ignore, 0 },
@@ -216,6 +219,8 @@ static int as_read_group(struct as_ctx *ctx, struct as_lexer *lex, char **group_
 static int as_read_symbol_list(struct as_ctx *ctx, struct as_lexer *lex, uint32_t *symbols, size_t capacity, size_t *count);
 static int as_read_symbol_name(struct as_ctx *ctx, struct as_lexer *lex, uint32_t *symbol);
 static int as_pad(struct as_ctx *ctx, uint64_t alignment, int has_fill, uint64_t fill, uint64_t max_skip);
+static int as_literal_shareable(const struct as_expr *expr);
+static int as_literal_same_expr(const struct as_expr *first, const struct as_expr *second);
 static void as_emit_data_value(struct as_ctx *ctx, const struct as_expr *expr, unsigned size);
 static void as_emit_zeros(struct as_ctx *ctx, uint64_t count, unsigned char fill);
 static FILE *as_incbin_open(const struct as_ctx *ctx, const char *path);
@@ -264,6 +269,130 @@ as_directive(
 	lex->position = lex->length;
 	lex->has_peeked = 0;
 	return -1;
+}
+
+/*
+ * Asks for a word of a literal pool of the current section.
+ *
+ * The word is size bytes holding the value of expr, and the returned symbol
+ * names it once the pool is written.  A word still waiting in this section
+ * with the same size and the same value is shared when the value is a number
+ * or a plain symbol, so that such a value loaded twice between two pools is
+ * stored once; any other expression gets a word of its own.
+ */
+uint32_t
+as_literal_add(
+	struct as_ctx *ctx,
+	const struct as_expr *expr,
+	unsigned size)
+{
+	struct as_literal *literal;
+	char name[48];
+	size_t index;
+	int same;
+	int shareable;
+
+	/* Shares the word of an earlier request that is still waiting. */
+	shareable = as_literal_shareable(expr);
+	for (index = 0;
+	     index < ctx->literals.count && shareable;
+	     index++) {
+		literal = zc_vec_at(&ctx->literals, index);
+		if (literal->emitted)
+			continue;
+		if (literal->section != ctx->current || literal->size != size)
+			continue;
+		same = as_literal_same_expr(&literal->expr, expr);
+		if (same)
+			return literal->symbol;
+	}
+
+	/* Names the label of the new word after its place in the list; the name starts with ".L", so it never reaches the symbol table. */
+	sprintf(name, ".L.literal%lu", (unsigned long)ctx->literals.count);
+
+	/* Records the word, to be written when the pool of the section is. */
+	literal = zc_vec_push(&ctx->literals);
+	literal->section = ctx->current;
+	literal->size = size;
+	literal->expr = *expr;
+	literal->symbol = as_symbol_lookup(ctx, name, strlen(name));
+	literal->loc = ctx->loc;
+	literal->emitted = 0;
+
+	/* The label that names the word. */
+	return literal->symbol;
+}
+
+/*
+ * Writes the words asked for in the current section at its end so far.
+ *
+ * Each word is aligned to its own size, labelled, and holds its value the
+ * way a data directive would write it: bytes for a constant, a relocation
+ * for a symbol.  A message about a word names the instruction that asked
+ * for it.
+ */
+void
+as_literal_flush(
+	struct as_ctx *ctx)
+{
+	struct as_literal *literal;
+	struct zc_loc saved;
+	size_t index;
+	int status;
+
+	/* Takes the words of this section in the order they were asked for. */
+	saved = ctx->loc;
+	for (index = 0;
+	     index < ctx->literals.count;
+	     index++) {
+		literal = zc_vec_at(&ctx->literals, index);
+		if (literal->emitted || literal->section != ctx->current)
+			continue;
+
+		/* Marks the word written first, so that a message cannot write it twice. */
+		literal->emitted = 1;
+		ctx->loc = literal->loc;
+
+		/* Aligns the word to its size with zeros, because the padding of a pool is data, then labels it and writes its value. */
+		status = as_pad(ctx, literal->size, 1, 0, AS_NO_MAX_SKIP);
+		if (status != 0)
+			continue;
+		status = as_symbol_define_here(ctx, literal->symbol);
+		if (status != 0)
+			continue;
+		as_emit_data_value(ctx, &literal->expr, literal->size);
+	}
+
+	/* Goes back to the statement that asked for the pool. */
+	ctx->loc = saved;
+}
+
+/*
+ * Writes every word still waiting at the end of its section, the sections in
+ * the order their first words were asked for.
+ */
+void
+as_literal_flush_all(
+	struct as_ctx *ctx)
+{
+	struct as_literal *literal;
+	uint32_t current;
+	size_t index;
+
+	/* Takes the first word that is still waiting, writes the whole pool of its section, and goes on to the next section with a word waiting. */
+	current = ctx->current;
+	for (index = 0;
+	     index < ctx->literals.count;
+	     index++) {
+		literal = zc_vec_at(&ctx->literals, index);
+		if (literal->emitted)
+			continue;
+		ctx->current = literal->section;
+		as_literal_flush(ctx);
+	}
+
+	/* Leaves the current section as the source left it. */
+	ctx->current = current;
 }
 
 /* Reads an expression that must be a constant: 0, or -1 after a diagnostic. */
@@ -1786,6 +1915,62 @@ as_dir_file(
 	/* Anything else is not a file name. */
 	zc_error(ctx->diag, &ctx->loc, "expected a file name");
 	return -1;
+}
+
+/* Tells whether a pool word may serve every request of the same value: a number, or a symbol with nothing added to it. */
+static int
+as_literal_shareable(
+	const struct as_expr *expr)
+{
+	/* A number is its value. */
+	if (expr->is_constant)
+		return 1;
+
+	/* A symbol alone is its address; any addend, difference or modifier makes the word one request's own. */
+	if (expr->symbol != 0 && expr->minus_symbol == 0 && expr->value == 0 && expr->modifier == 0)
+		return 1;
+
+	/* Any other expression is not shared. */
+	return 0;
+}
+
+/* Tells whether two expressions stand for the same value, symbol for symbol. */
+static int
+as_literal_same_expr(
+	const struct as_expr *first,
+	const struct as_expr *second)
+{
+	/* The symbols, the constant and the modifier must all agree. */
+	if (first->symbol != second->symbol)
+		return 0;
+	if (first->minus_symbol != second->minus_symbol)
+		return 0;
+	if (first->value != second->value)
+		return 0;
+	if (first->is_constant != second->is_constant)
+		return 0;
+	if (first->modifier != second->modifier)
+		return 0;
+
+	/* The two expressions are the same. */
+	return 1;
+}
+
+/* .ltorg .pool: writes the words of the literal pool asked for so far here. */
+static int
+as_dir_ltorg(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	const struct as_directive_entry *entry)
+{
+	ZC_UNUSED_PARAMETER(lex);
+	ZC_UNUSED_PARAMETER(entry);
+
+	/* Writes the pool of the current section at this place. */
+	as_literal_flush(ctx);
+
+	/* Succeeded: the pool is written. */
+	return 0;
 }
 
 /* .ident .loc .cfi_*. */

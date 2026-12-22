@@ -57,7 +57,7 @@ struct as_fixup {
 	struct as_expr expr;
 	int pc_relative;
 	unsigned size;
-	unsigned flags;			/* AS_FIXUP_KEEP_SYMBOL, AS_FIXUP_DATA, AS_FIXUP_DIFFERENCE */
+	unsigned flags;			/* AS_FIXUP_KEEP_SYMBOL, AS_FIXUP_DATA, AS_FIXUP_DIFFERENCE, AS_FIXUP_FOLD_ONLY */
 };
 
 /* A temporary target stays a local symbol (riscv64 %pcrel_lo). */
@@ -68,6 +68,9 @@ struct as_fixup {
 
 /* The field holds the difference A - B itself (the PowerPC REL16 family); when the difference folds to a constant, the target gets it as a constant even though the fixup is PC-relative. */
 #define AS_FIXUP_DIFFERENCE	4U
+
+/* The field of an instruction can only hold a number: the expression must fold to a constant by the end of the assembly (a difference of two labels of one section), and is an error when it stays a symbol or crosses sections; the assembler never leaves it to the linker. */
+#define AS_FIXUP_FOLD_ONLY	8U
 
 struct as_block;			/* a text block being recorded (as_macro.c) */
 struct as_ctx;				/* assembler state: object, current section, symbols, diag */
@@ -273,6 +276,23 @@ void as_add_fixup(struct as_ctx *ctx, const struct as_fixup *fixup);
 uint32_t as_current_section(const struct as_ctx *ctx);
 
 /*
+ * Asks for a word of a literal pool of the current section and returns the
+ * assembler symbol id of the label that will name it.
+ *
+ * The word is size bytes holding the value of expr.  The label is defined
+ * when the pool is written, which is at the next as_literal_flush of the
+ * section or at the end of the assembly.  An entry of the same size and
+ * value that is not written yet is shared.
+ */
+uint32_t as_literal_add(struct as_ctx *ctx, const struct as_expr *expr, unsigned size);
+
+/*
+ * Writes the words asked for in the current section so far at the current
+ * offset (the directives .ltorg and .pool).
+ */
+void as_literal_flush(struct as_ctx *ctx);
+
+/*
  * Assembler symbol id (>= 1), created undefined when new.
  */
 uint32_t as_symbol_lookup(struct as_ctx *ctx, const char *name, size_t length);
@@ -413,6 +433,19 @@ struct as_relax_seen {
 	struct zc_loc loc;
 };
 
+/*
+ * One word of a literal pool: a value an instruction loads from memory near
+ * itself, kept until the pool is written into its section.
+ */
+struct as_literal {
+	uint32_t section;		/* the section whose pool holds the word */
+	unsigned size;			/* the width of the word in bytes */
+	struct as_expr expr;		/* the value the word holds */
+	uint32_t symbol;		/* the label that names the word, defined when it is written */
+	struct zc_loc loc;		/* the instruction that asked for it, for the messages */
+	int emitted;			/* 1 once the word is in the section */
+};
+
 #define AS_SECTION_STACK_MAX 16
 
 /* Integer state slots a target may keep across statements (riscv64: .option push depth, label counters). */
@@ -459,7 +492,15 @@ struct as_ctx {
 	int exit_macro;			/* .exitm seen: the rest of the macro's expansion is skipped */
 	struct zc_vec conds;		/* struct as_cond (as_macro.c): the open .if, innermost last */
 	int print_seen;			/* 1 once a muted trial pass met .print, which only the real pass writes */
+	struct zc_vec literals;		/* struct as_literal, in the order asked: the pool words of the whole assembly */
 };
+
+/*
+ * Writes every pool word that is still waiting, each at the end of its
+ * section; the pools of the sections are written in the order their first
+ * words were asked for.
+ */
+void as_literal_flush_all(struct as_ctx *ctx);
 
 /*
  * Processes the statements of one line, split at ';': 0, or -1 when one of
