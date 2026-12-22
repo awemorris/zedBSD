@@ -88,6 +88,7 @@ enum bind_location_part_index {
 	BIND_LOCATION_HASH
 };
 
+struct canvas_surface;
 struct css_canvas_font;
 struct css_engine;
 struct css_style;
@@ -794,6 +795,8 @@ struct bind_host {
 	int (*image_current)(void *context, struct dom_element *element, struct wb_buffer *location);
 	/* A canvas's picture changed: resized 1 when its bitmap came, went or changed size (the page is laid out again), 0 when it was only drawn on (painted again; may be NULL). */
 	void (*canvas_changed)(void *context, struct dom_element *element, int resized);
+	/* The list a canvas is put on while it keeps a spare picture, which the page sweeps (NULL: none). */
+	struct canvas_surface **canvas_spares;
 	/*
 	 * The picture an element gives a canvas to draw (an <img>): its decoded bitmap, or NULL when it has none to draw now
 	 * (not loaded yet, or no source).  *flags is set to BIND_PICTURE_BROKEN for an image that failed to load, and

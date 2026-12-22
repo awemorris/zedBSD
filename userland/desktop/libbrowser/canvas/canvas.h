@@ -50,6 +50,9 @@
 /* The longest side of a canvas, in pixels. */
 #define CANVAS_SIDE_MAX		16384
 
+/* How long a canvas keeps a spare it took nothing from (milliseconds of the page's clock). */
+#define CANVAS_SPARE_KEEP_MS	1000.0
+
 /* How many font families a canvas font names, the longest name kept (in UTF-16 units) and the longest text of a font. */
 #define CANVAS_FAMILIES_MAX	8
 #define CANVAS_FAMILY_UNITS	64
@@ -189,10 +192,21 @@ struct canvas_surface {
 	/*
 	 * The pixels the canvas drew into before a committed frame took them (no pixels when there are none): once no frame
 	 * holds them they are drawn into again, made the picture by copying only the rectangle that differs (dirty: left,
-	 * top, right, bottom; empty when nothing does), and no new pixels are needed.
+	 * top, right, bottom; empty when nothing does), and no new pixels are needed.  Drawing into them once their count of
+	 * holds reads 1 is safe only because nobody takes a hold on them but from the canvas's bitmap, on the page's thread.
 	 */
 	struct img_bitmap spare;
 	int dirty[4];
+	/*
+	 * The list of the page's surfaces that have a spare (NULL: the surface is put on none), the surface's neighbours
+	 * there while it has one, the times a spare was taken, and the count and the time the list's sweep last saw.
+	 */
+	struct canvas_surface **spares;
+	struct canvas_surface *spare_previous;
+	struct canvas_surface *spare_next;
+	unsigned spare_takes;
+	unsigned spare_seen;
+	double spare_seen_at;
 	int width;
 	int height;
 	int opaque;
@@ -243,6 +257,7 @@ void canvas_state_reset(struct canvas_state *state);
 void canvas_surface_init(struct canvas_surface *surface, int opaque);
 void canvas_surface_release(struct canvas_surface *surface);
 int canvas_surface_reset(struct canvas_surface *surface, int width, int height);
+void canvas_spares_sweep(struct canvas_surface **spares, double now);
 int canvas_touch(struct canvas_surface *surface, int left, int top, int right, int bottom, int whole, int *note);
 void canvas_clip_release(struct canvas_clip *clip);
 void canvas_save(struct canvas_surface *surface);

@@ -684,6 +684,8 @@ struct page {
 	/* The canvases drawn on since the page was laid out (a count), and the count when the display list was last made. */
 	uint32_t canvas_generation;
 	uint32_t painted_canvas;
+	/* The canvases that keep a spare picture, for page_set_time to let those no longer drawn go. */
+	struct canvas_surface *canvas_spares;
 	/* The board of the view's video layers the page's videos post to (NULL: none, a video is drawn into the frame), and whether a layer may show them (a frame's page: when its parent's list has a hole for it). */
 	struct view_video *video;
 	int video_layers;
@@ -960,6 +962,7 @@ int page_set_time(struct page *page, double now);
 /* Moves the page's clock, and its frames', to now without running a timer. */
 void page_advance_time(struct page *page, double now);
 int page_next_timer(const struct page *page, double *due);
+int page_canvas_timeout(const struct page *page);
 int page_settle(struct page *page, double budget);
 double page_settle_limit(struct page *page, double budget);
 int page_needs_layout(struct page *page);

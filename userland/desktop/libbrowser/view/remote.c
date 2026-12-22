@@ -4250,6 +4250,11 @@ remote_deadline(
 	if (media >= 0)
 		media_ns = now + (uint64_t)media * 1000000ULL;
 
+	/* A canvas's spare that may go. */
+	media = page_canvas_timeout(remote->own);
+	if (media >= 0 && now + (uint64_t)media * 1000000ULL < media_ns)
+		media_ns = now + (uint64_t)media * 1000000ULL;
+
 	/* The page's next timer, and the sooner of the two. */
 	timer = page_next_timer(remote->own, &due);
 	if (!timer)

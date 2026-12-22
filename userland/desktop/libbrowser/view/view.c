@@ -1485,6 +1485,11 @@ browser_view_timeout(
 	if (media >= 0 && (timeout < 0 || media < timeout))
 		timeout = media;
 
+	/* A canvas's spare that may go. */
+	media = page_canvas_timeout(view->page);
+	if (media >= 0 && (timeout < 0 || media < timeout))
+		timeout = media;
+
 	/* The page's next timer, in the page's own time. */
 	found = page_next_timer(view->page, &due);
 	if (!found)
