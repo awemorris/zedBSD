@@ -175,9 +175,9 @@ page_edit_key(
  * Carries out the activation of a form control (a click on it, or Enter or
  * Space on it): a checkbox or radio button changes, a submit button (or a
  * text field, by implicit submission) submits its form, which the form's
- * window does through its script side.  *handled says the element is a
- * control with an activation (a checkbox or radio button, or a submitter
- * with a form owner); *found is always 0 (no location is given in href,
+ * window does through its script side, and a reset button resets its form.
+ * *handled says the element is a control with an activation (a checkbox or
+ * radio button, or a submit or reset button with a form owner); *found is always 0 (no location is given in href,
  * which is not used).
  */
 int
@@ -215,6 +215,16 @@ page_activate_control(
 	if (kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO) {
 		*handled = 1;
 		error = form_toggle(page, element);
+		return error;
+	}
+
+	/* A reset button with a form owner resets the form (its window fires the reset event). */
+	if (kind == DOM_CONTROL_RESET) {
+		form = dom_form_owner(element);
+		if (form == NULL)
+			return 0;
+		*handled = 1;
+		error = bind_reset_form(page_input_window(page, &form->node), form, &canceled);
 		return error;
 	}
 

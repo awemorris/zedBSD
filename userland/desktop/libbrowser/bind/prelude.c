@@ -97,6 +97,7 @@ static int prelude_fire_form_data(struct vm_realm *realm, vm_value this_value, c
 static int prelude_entry_list_busy(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_form_charset(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_request_submit(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_reset_form(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct dom_element *prelude_form_argument(vm_value value);
 static int prelude_form_newlines(struct wb_units *units, struct wb_units *scratch);
 static int prelude_set_follower(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2390,6 +2391,27 @@ prelude_request_submit(
 	if (node != NULL && node->type == DOM_ELEMENT)
 		submitter = (struct dom_element *)node;
 	return bind_submit_form(bind_window_of(realm), form, submitter, 0, &canceled);
+}
+
+/* resetForm(form): resets a form for a script's reset(): the reset event, then the controls' defaults unless it is canceled. */
+static int
+prelude_reset_form(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *form;
+	int canceled;
+
+	UNUSED_PARAMETER(this_value);
+
+	*result = VM_VALUE_UNDEFINED;
+	form = prelude_form_argument(js_argument(args, count, 0));
+	if (form == NULL)
+		return vm_throw_type_error(realm, "resetForm: parameter 1 is not a form.");
+	return bind_reset_form(bind_window_of(realm), form, &canceled);
 }
 
 /*
@@ -7256,6 +7278,46 @@ bind_submit_form(
 	return status;
 }
 
+/*
+ * Resets a form: fires reset at it (it bubbles and can be canceled) and, unless a listener cancels it, puts
+ * each control the form owns back to its default.  A form of a document shown in no window, or one being
+ * reset already (a reset listener resetting it again), is not reset.  *canceled says it was not reset.
+ */
+int
+bind_reset_form(
+	struct bind_window *window,
+	struct dom_element *form,
+	int *canceled)
+{
+	struct vm_cell *root;
+	struct vm_realm *realm;
+	int status;
+
+	/* The window of the form's document, whose listeners hear of it. */
+	*canceled = 1;
+	if (form->node.document->view == NULL || form->resetting)
+		return 0;
+	window = form->node.document->view;
+	realm = window->realm;
+
+	/* The form stays alive through the listeners (no stack is scanned). */
+	root = &form->node.cell;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+
+	/* The reset event, then the controls' defaults unless a listener canceled it. */
+	form->resetting = 1;
+	status = bind_fire_event(window, &form->node, "reset", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE, canceled);
+	if (status == 0 && !*canceled)
+		status = dom_form_reset(form);
+	form->resetting = 0;
+
+	/* The root, released whatever happened. */
+	vm_heap_remove_root(realm->heap, &root);
+	return status;
+}
+
 /* Cancels the window's pending script requests with its host and forgets them (their callbacks are not called). */
 void
 bind_requests_cancel(
@@ -7856,6 +7918,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "requestSubmit", 2, prelude_request_submit, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "requestSubmit", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "resetForm", 1, prelude_reset_form, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "resetForm", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = bind_media_natives(realm, natives);
 	if (status == 0)

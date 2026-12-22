@@ -1940,6 +1940,9 @@
         native.requestSubmit(this, submitter);
       });
     }
+    // reset() fires reset and, unless a listener cancels it, puts the form's controls back to their defaults.
+    if (g.HTMLFormElement && !g.HTMLFormElement.prototype.reset)
+      def(g.HTMLFormElement.prototype, 'reset', function reset() { native.resetForm(this); });
 
     // window.stop() aborts the navigation under way, then the loading of the document (its parser).
     def(g, 'stop', function stop() { if (ongoingEvent) abortOngoing(); native.stopLoading(); });
