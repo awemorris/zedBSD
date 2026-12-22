@@ -5404,6 +5404,25 @@ view_loader(
 }
 
 /*
+ * Fills the answers of a published state: the page's to the fingers that went
+ * down, whether it has a touch-action, and the view's to the program's scroll
+ * gestures (the rest of the state is not touched).
+ */
+void
+view_fill_answers(
+	const struct browser_view *view,
+	struct view_snapshot *snapshot)
+{
+	memcpy(snapshot->touch_answers, view->touch_answers, sizeof(snapshot->touch_answers));
+	snapshot->touch_answer_next = view->touch_answer_next;
+	snapshot->touch_actions_used = 0;
+	if (view->page != NULL)
+		snapshot->touch_actions_used = view->page->touch_actions_used;
+	memcpy(snapshot->scroll_answers, view->scroll_answers, sizeof(snapshot->scroll_answers));
+	snapshot->scroll_answer_next = view->scroll_answer_next;
+}
+
+/*
  * Fills the state a view of its own threads publishes, on its script
  * thread (the strings are the state's own), but the document's height and
  * the scroll's range, which need the page laid out (the caller fills them).
@@ -5440,15 +5459,8 @@ view_fill_snapshot(
 	snapshot->width = view->width;
 	snapshot->height = view->height;
 
-	/* The page's answers to the fingers that went down, and whether it has a touch-action. */
-	memcpy(snapshot->touch_answers, view->touch_answers, sizeof(snapshot->touch_answers));
-	snapshot->touch_answer_next = view->touch_answer_next;
-	if (view->page != NULL)
-		snapshot->touch_actions_used = view->page->touch_actions_used;
-
-	/* The view's answers to the program's scroll gestures. */
-	memcpy(snapshot->scroll_answers, view->scroll_answers, sizeof(snapshot->scroll_answers));
-	snapshot->scroll_answer_next = view->scroll_answer_next;
+	/* The page's answers to the fingers that went down, whether it has a touch-action, and the view's answers to the program's scroll gestures. */
+	view_fill_answers(view, snapshot);
 
 	/* The text input: its session, its caret, and the value around the caret. */
 	snapshot->text_session = browser_view_text_session(view);
