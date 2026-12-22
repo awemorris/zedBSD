@@ -36,12 +36,22 @@
  * with the page that loads it).  The fallback face is opened when a
  * character first needs it.  The glyph cache is forgotten whole by
  * text_system_trim once it holds more than a limit.
+ *
+ * A text system is used by one thread at a time until it is shared
+ * (text_system_share): then several threads may measure with it at once.
+ * The glyph lookups, the choice of a font's families and the opening of the
+ * faces they need go under the system's lock, a thread's own small cache of
+ * glyphs (text_glyph_l1) answers the lookups it can without it, and the
+ * calls that only read the faces (the metrics, the widths, the ligatures)
+ * need nothing.  Declaring, loading and failing faces, trimming and closing
+ * are not made while the system is shared.
  */
 
 #ifndef KEILAND_BROWSER_TEXT_H
 #define KEILAND_BROWSER_TEXT_H
 
 #include "base/base.h"
+#include "base/thread.h"
 #include "userland/desktop/paths.h"
 
 /* The faces a text system holds: sans, monospace, the fallback, the Japanese fallback, then the page's web fonts. */
@@ -320,6 +330,35 @@ struct text_glyph {
 	const uint8_t *bitmap;
 };
 
+/* The glyphs a thread keeps of the shared text system it looks up in (text_glyph_l1), a power of two. */
+#define TEXT_GLYPH_L1_SLOTS	512U
+
+/*
+ * One place of a thread's glyph cache: the key and outline width of the
+ * glyph it holds, and the glyph as the text system gave it (its bitmap, when
+ * it had been drawn; the bitmap's memory is the text system's).
+ */
+struct text_glyph_l1_slot {
+	uint64_t key;
+	unsigned stroke;
+	int used;
+	struct text_glyph glyph;
+};
+
+/*
+ * The small cache a thread (a lane of the layout) keeps of the glyphs it
+ * looked up in a shared text system, so that a lookup it has made before
+ * takes no lock.  It belongs to one text system and one generation of its
+ * glyphs: it is emptied when either is another, and by the owner when a
+ * build starts.  A thread uses it once text_glyph_l1_enter made it the
+ * thread's.
+ */
+struct text_glyph_l1 {
+	const struct text_system *system;
+	uint64_t generation;
+	struct text_glyph_l1_slot slots[TEXT_GLYPH_L1_SLOTS];
+};
+
 /*
  * The fonts of a page and the cache of the glyphs drawn from them.
  */
@@ -363,6 +402,12 @@ struct text_system {
 	/* Told when a declared face is first wanted, with owner (NULL: nobody); it may open the face at once (text_open_wanted). */
 	void (*face_wanted)(void *owner, int entry);
 	void *owner;
+	/* How many declared faces nothing has asked for yet (TEXT_DECLARED_UNLOADED). */
+	int unloaded;
+	/* Whether several threads use the system at once (text_system_share), and the lock they take then (made by the first sharing). */
+	int shared;
+	int lock_ready;
+	struct wb_mutex lock;
 };
 
 /* Fonts (font.c). */
@@ -389,6 +434,19 @@ int text_system_use_face(struct text_system *system, int face, struct text_bytes
 #define TEXT_GLYPH_CACHE_BYTES	((size_t)4 * 1024 * 1024)
 
 int text_system_trim(struct text_system *system, size_t limit);
+
+/* Sharing a text system between threads, and the glyph caches they keep of it (font.c). */
+int text_system_share(struct text_system *system, int on);
+void text_glyph_l1_clear(struct text_glyph_l1 *l1);
+struct text_glyph_l1 *text_glyph_l1_enter(struct text_glyph_l1 *l1);
+
+/* What the layout asks of a text system while other threads may change it: how many faces are declared, the number text_select_families' picks hold under, whether a face is open. */
+int text_family_count(const struct text_system *system);
+uint64_t text_select_serial(const struct text_system *system);
+int text_face_open(const struct text_system *system, int face);
+
+/* Asks for the declared faces that a text's characters need, as measuring it would (font.c). */
+void text_want_faces(struct text_system *system, const struct text_font *font, const uint16_t *text, size_t length);
 
 /* Web font files (woff.c). */
 int text_font_file(const unsigned char *bytes, size_t length, struct wb_buffer *sfnt);

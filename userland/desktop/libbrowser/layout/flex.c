@@ -770,20 +770,28 @@ flex_pack_free(
 	memset(pack, 0, sizeof(*pack));
 }
 
+/* Whether the layouts of items are made all the same and compared with what they were left out for (BROWSER_LAYOUT_MEMO_VERIFY is 1), read once for the process. */
+static struct wb_once flex_verifying_once = WB_ONCE_INIT;
+static int flex_verifying;
+
+/* Reads whether the environment asks for the comparison, once. */
+static void
+flex_memo_verifying_read(
+	void *argument)
+{
+	const char *value;
+
+	UNUSED_PARAMETER(argument);
+	value = getenv("BROWSER_LAYOUT_MEMO_VERIFY");
+	flex_verifying = value != NULL && strcmp(value, "1") == 0;
+}
+
 /* Tells whether the layouts of items are made all the same and compared with what they were left out for (BROWSER_LAYOUT_MEMO_VERIFY is 1). */
 static int
 flex_memo_verifying(void)
 {
-	static int known;
-	static int verifying;
-	const char *value;
-
-	if (!known) {
-		value = getenv("BROWSER_LAYOUT_MEMO_VERIFY");
-		verifying = value != NULL && strcmp(value, "1") == 0;
-		known = 1;
-	}
-	return verifying;
+	wb_once_run(&flex_verifying_once, flex_memo_verifying_read, NULL);
+	return flex_verifying;
 }
 
 /* Reports where an item differs from the copy made when its layout was left out, and stops. */

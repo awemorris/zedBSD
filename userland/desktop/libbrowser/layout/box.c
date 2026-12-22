@@ -53,6 +53,7 @@ static int box_writable(const struct css_style *style, const struct dom_node *no
 static void box_mark_writable(struct layout_box *box);
 static void box_mark_first_line(struct layout_box *box);
 static void box_mark_vertical(struct layout_tree *tree);
+static void box_fonts_prepare(struct layout_tree *tree);
 static void box_mark_below(struct layout_box *top);
 static int box_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);
 static int box_build_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box, int pseudo);
@@ -96,6 +97,12 @@ static int box_build_tree(struct layout_tree *tree, const struct layout_tree *pr
 
 /* The number the next tree gets (boxes carry the number of the tree that made them). */
 static uint64_t box_serial;
+
+/* Whether the environment asks to stop at a style written late (BROWSER_LAYOUT_LATE_ABORT is 1), read once for the process. */
+static struct wb_once box_late_abort_once = WB_ONCE_INIT;
+static int box_late_abort;
+
+static void box_late_abort_read(void *argument);
 
 /*
  * Builds and lays out the box tree of a document for a viewport of width
@@ -178,6 +185,9 @@ box_build_tree(
 	/* The boxes of a vertical writing mode, and every box in one, have their styles made logical (logical.c). */
 	if (tree->vertical_seen || root->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		box_mark_vertical(tree);
+
+	/* The fonts of the text and the web faces its characters need are picked in the order of the tree before anything measures. */
+	box_fonts_prepare(tree);
 
 	/* Lays the root out in the viewport and makes every position absolute; the flex containers remember what they laid out while it is done. */
 	tree->memo_epoch = tree->serial * 4 + 1;
@@ -346,6 +356,18 @@ layout_release(
 	tree->font_memo = NULL;
 }
 
+/* Reads whether a style written late stops the process, once. */
+static void
+box_late_abort_read(
+	void *argument)
+{
+	const char *value;
+
+	UNUSED_PARAMETER(argument);
+	value = getenv("BROWSER_LAYOUT_LATE_ABORT");
+	box_late_abort = value != NULL && strcmp(value, "1") == 0;
+}
+
 /*
  * Records a write to the style of a box that was not found to be written when it was made: counted once a box,
  * and the process stops when BROWSER_LAYOUT_LATE_ABORT is 1 in the environment.
@@ -354,12 +376,10 @@ void
 layout_style_late(
 	struct layout_box *box)
 {
-	const char *value;
-
-	box->writable = LAYOUT_WRITABLE_LATE;
 	wb_stats_add(WB_STAT_LAYOUT_STYLES_LATE_COUNT, 1);
-	value = getenv("BROWSER_LAYOUT_LATE_ABORT");
-	if (value != NULL && strcmp(value, "1") == 0) {
+	box->writable = LAYOUT_WRITABLE_LATE;
+	wb_once_run(&box_late_abort_once, box_late_abort_read, NULL);
+	if (box_late_abort) {
 		fprintf(stderr, "layout: a box's style is written that was not found to be written (kind %d)\n", box->kind);
 		abort();
 	}
@@ -1114,6 +1134,7 @@ layout_font_of(
 	const void *families[CSS_FAMILIES_MAX];
 	struct layout_font_memo *memo;
 	uintptr_t hash;
+	uint64_t serial;
 	int monospace;
 	int failed;
 	int index;
@@ -1126,18 +1147,19 @@ layout_font_of(
 	layout_font_language(style, font);
 
 	/* The families of the list the page's web fonts have draw before it, in the list's order; a generic family (NULL) is the default face in its place. */
-	if (tree->text->family_count == 0)
+	if (text_family_count(tree->text) == 0)
 		return;
 
 	/* The same list, weight, style and default face picked under the same faces of the text system pick the same again. */
 	memo = NULL;
-	if (tree->font_memo != NULL && tree->text->select_serial != 0) {
+	serial = text_select_serial(tree->text);
+	if (tree->font_memo != NULL && serial != 0) {
 		hash = (uintptr_t)style->family_count * 31U + (uintptr_t)style->font_weight * 7U + (uintptr_t)style->font_italic +
 		    (uintptr_t)font->default_face * 3U;
 		for (index = 0; index < style->family_count; index++)
 			hash = hash * 31U + ((uintptr_t)style->families[index] >> 4);
 		memo = &tree->font_memo[(hash ^ (hash >> 12)) & (LAYOUT_FONT_MEMO - 1)];
-		if (box_font_memo_holds(memo, tree->text->select_serial, style, font->default_face)) {
+		if (box_font_memo_holds(memo, serial, style, font->default_face)) {
 			font->face = memo->face;
 			font->composite = memo->composite;
 			return;
@@ -1152,7 +1174,7 @@ layout_font_of(
 
 	/* Remembered under the faces the text system has now (picking may have opened one); a pick that could not grow the chain is not. */
 	if (memo != NULL && !(failed != 0 && font->composite == 0)) {
-		memo->serial = tree->text->select_serial;
+		memo->serial = text_select_serial(tree->text);
 		for (index = 0; index < style->family_count; index++)
 			memo->families[index] = style->families[index];
 		memo->family_count = style->family_count;
@@ -2837,6 +2859,46 @@ box_mark_first_line(
 		while (child->next == NULL && child->parent != box)
 			child = child->parent;
 		child = child->next;
+	}
+}
+
+/*
+ * Picks the font of each text box's style (the chain of composites a font
+ * draws from) and asks for the declared faces its characters need, walking
+ * the boxes in the order of the tree.  The text system's state a measure of
+ * the text would change (the chains it adds, the faces it makes wanted and
+ * so the slots they open in) is then changed here, in one order, and the
+ * layout that measures (in whatever order or on whatever thread) finds it so.
+ * A page without declared faces has nothing to pick: its fonts are the
+ * default faces.
+ */
+static void
+box_fonts_prepare(
+	struct layout_tree *tree)
+{
+	struct text_font font;
+	struct layout_box *box;
+
+	/* Nothing is declared: no family has a composite. */
+	if (text_family_count(tree->text) == 0)
+		return;
+
+	/* Each text box, down first, then across, then up to the next of an ancestor. */
+	box = tree->root;
+	while (box != NULL) {
+		if (box->kind == LAYOUT_TEXT && box->text != NULL && box->text_length != 0) {
+			layout_font_of(tree, box->style, &font);
+			text_want_faces(tree->text, &font, box->text, box->text_length);
+		}
+		if (box->first_child != NULL) {
+			box = box->first_child;
+			continue;
+		}
+		while (box != tree->root && box->next == NULL)
+			box = box->parent;
+		if (box == tree->root)
+			break;
+		box = box->next;
 	}
 }
 
