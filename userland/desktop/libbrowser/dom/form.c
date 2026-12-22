@@ -912,6 +912,7 @@ form_reset_control(
 	struct dom_node *node;
 	struct dom_element *option;
 	struct wb_units value;
+	int default_checked;
 	int kind;
 	int status;
 
@@ -954,9 +955,13 @@ form_reset_control(
 	/* A checkbox's or radio button's checkedness follows its checked attribute again (a radio button checked so unchecks the rest of its group). */
 	kind = dom_control_kind(element);
 	if (form_html(element, DOM_TAG_INPUT) && (kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO)) {
-		status = dom_input_set_checked(element, dom_attribute_ascii(element, "checked") != NULL, 0);
+		default_checked = dom_attribute_ascii(element, "checked") != NULL;
+		status = dom_input_set_checked(element, default_checked, 0);
 		if (status != 0)
 			return status;
+		/* Later changes of the attribute are followed (a radio button checked by default keeps its group unchecked). */
+		if (kind == DOM_CONTROL_CHECKBOX || !default_checked)
+			element->control->checked_initialized = 0;
 	}
 
 	/* Painting and submission see the default state. */
