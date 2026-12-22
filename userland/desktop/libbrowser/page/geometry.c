@@ -114,6 +114,8 @@ static void geometry_lines_overflow(const struct layout_box *box, layout_unit *l
 static int geometry_layout(struct page *page);
 static const struct layout_box *geometry_first_box(struct page *page, const struct dom_node *node);
 static int geometry_own_place(const struct layout_box *box);
+static void geometry_edges(const struct layout_box *box, layout_unit margin[4], layout_unit padding[4]);
+static layout_unit geometry_side(const struct css_length *length, layout_unit width);
 static void geometry_scale_rect(const struct layout_box *box, struct layout_rect *rect);
 static void geometry_offset_lines(const struct layout_tree *tree, const struct layout_box *first, const struct dom_node *node, struct bind_rect *offset);
 static const struct layout_box *geometry_box_lookup(void *context, const struct dom_node *node);
@@ -1774,6 +1776,58 @@ geometry_offset_lines(
 		free(lines);
 }
 
+/*
+ * Finds the used margins and paddings of a box, in the order top, right, bottom, left.  A box cut around its blocks
+ * has no edges of its own: its parts before and after its blocks have them on all four sides, and without such a
+ * part its style as given is resolved against its containing block's inline size, which is its own.
+ */
+static void
+geometry_edges(
+	const struct layout_box *box,
+	layout_unit margin[4],
+	layout_unit padding[4])
+{
+	const struct layout_box *part;
+	const struct css_style *style;
+	layout_unit basis;
+	int side;
+
+	/* An ordinary box's, or the part's. */
+	part = box;
+	if (layout_inline_split(box))
+		part = box->split_lead != NULL ? box->split_lead : box->split_tail;
+	if (part != NULL) {
+		for (side = 0; side < 4; side++) {
+			margin[side] = part->margin[side];
+			padding[side] = part->padding[side];
+		}
+		return;
+	}
+
+	/* Its style as given, against its own inline size (its height in a vertical writing mode). */
+	style = box->split_style != NULL ? box->split_style : box->style;
+	basis = box->width;
+	if (box->parent->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
+		basis = box->height;
+	for (side = 0; side < 4; side++) {
+		margin[side] = geometry_side(&style->margin[side], basis);
+		padding[side] = geometry_side(&style->padding[side], basis);
+	}
+}
+
+/* Resolves a margin or a padding: pixels, or a percentage of a width; auto is none. */
+static layout_unit
+geometry_side(
+	const struct css_length *length,
+	layout_unit width)
+{
+	if (length->unit == CSS_UNIT_PX)
+		return layout_from_px(length->value);
+	if (length->unit == CSS_UNIT_PERCENT)
+		return (layout_unit)((float)width * length->value / 100.0f) + layout_from_px(length->offset);
+	return 0;
+}
+
 /* Serializes the same actual border/content geometry from primary or child box trees. */
 static int
 geometry_tree_box(
@@ -1784,6 +1838,8 @@ geometry_tree_box(
 {
 	struct layout_rect rect;
 	const struct layout_box *up;
+	layout_unit margin[4];
+	layout_unit padding[4];
 	int own;
 	int found;
 	int block;
@@ -1856,14 +1912,15 @@ geometry_tree_box(
 
 	/* Its used margins and paddings. */
 	if (first != NULL) {
-		box->margin_top = layout_to_px(first->margin[0]);
-		box->margin_right = layout_to_px(first->margin[1]);
-		box->margin_bottom = layout_to_px(first->margin[2]);
-		box->margin_left = layout_to_px(first->margin[3]);
-		box->padding_top = layout_to_px(first->padding[0]);
-		box->padding_right = layout_to_px(first->padding[1]);
-		box->padding_bottom = layout_to_px(first->padding[2]);
-		box->padding_left = layout_to_px(first->padding[3]);
+		geometry_edges(first, margin, padding);
+		box->margin_top = layout_to_px(margin[0]);
+		box->margin_right = layout_to_px(margin[1]);
+		box->margin_bottom = layout_to_px(margin[2]);
+		box->margin_left = layout_to_px(margin[3]);
+		box->padding_top = layout_to_px(padding[0]);
+		box->padding_right = layout_to_px(padding[1]);
+		box->padding_bottom = layout_to_px(padding[2]);
+		box->padding_left = layout_to_px(padding[3]);
 		box->zoom = first->style->zoom_eff;
 		box->device_zoom = first->style->zoom_eff;
 		box->vertical = first->style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
