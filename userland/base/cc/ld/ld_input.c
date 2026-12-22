@@ -34,10 +34,15 @@
 #define LK_ARCHIVE_MAGIC_SIZE	8U
 #define LK_ELF_MAGIC_SIZE	4U
 
+/* e_machine: two bytes at offset 18 in the byte order of e_ident[EI_DATA] ([GABI] 4.1, "ELF Header"). */
+#define LK_ELF_MACHINE_OFFSET	18U
+
 static int load_path(struct lk_ctx *ctx, const char *path, int whole_archive);
 static struct lk_file *add_file(struct lk_ctx *ctx, enum lk_file_kind kind, struct zc_obj *object, const char *name, int owned);
 static int open_archive(struct lk_ctx *ctx, const char *path, const unsigned char *bytes, size_t size, int whole_archive);
 static int index_member(struct lk_ctx *ctx, struct lk_archive *archive, size_t member);
+static const struct zc_target *file_target(const char *path);
+static const struct zc_target *elf_target(const unsigned char *bytes, size_t size);
 static const char *member_display_name(struct lk_ctx *ctx, const char *archive_path, const char *member_name);
 static int is_elf(const unsigned char *bytes, size_t size);
 static int is_archive(const unsigned char *bytes, size_t size);
@@ -233,6 +238,32 @@ lk_load_inputs(
 
 	/* Succeeded: every input is a file or an archive of the link. */
 	return 0;
+}
+
+/*
+ * Returns the target of the first input that names a CPU, or NULL.
+ */
+const struct zc_target *
+lk_inputs_target(
+	const struct lk_input *inputs,
+	size_t count)
+{
+	const struct zc_target *target;
+	size_t index;
+
+	/* The inputs in command order; markers name no CPU. */
+	for (index = 0; index < count; index++) {
+		if (inputs[index].object != NULL)
+			return inputs[index].object->target;
+		if (inputs[index].path == NULL)
+			continue;
+		target = file_target(inputs[index].path);
+		if (target != NULL)
+			return target;
+	}
+
+	/* No input names one. */
+	return NULL;
 }
 
 /*
@@ -594,6 +625,67 @@ member_display_name(
 
 	/* Succeeded: the display name. */
 	return text;
+}
+
+/* The target of an ELF file, or of the first ELF member of an archive; NULL when the file names none. */
+static const struct zc_target *
+file_target(
+	const char *path)
+{
+	const struct zc_target *target;
+	const struct lk_ar_member *member;
+	struct zc_buf contents;
+	struct zc_arena arena;
+	struct zc_vec members;
+	struct zc_diag quiet;
+	size_t index;
+	int status;
+
+	/* A file that cannot be read names nothing; the link says why. */
+	zc_buf_init(&contents);
+	if (zc_file_read(path, &contents) != 0) {
+		zc_buf_free(&contents);
+		return NULL;
+	}
+
+	/* An archive is walked without messages, since the link reads it again and reports a damaged one. */
+	target = NULL;
+	if (is_archive(contents.data, contents.length) != 0) {
+		zc_diag_init(&quiet, "ld", NULL);
+		quiet.muted = 1;
+		zc_arena_init(&arena, 0);
+		zc_vec_init(&members, sizeof(struct lk_ar_member));
+		status = lk_ar_read(contents.data, contents.length, path, &arena, &members, &quiet);
+		for (index = 0; status == 0 && target == NULL && index < members.count; index++) {
+			member = zc_vec_at(&members, index);
+			target = elf_target(member->data, member->size);
+		}
+		zc_vec_free(&members);
+		zc_arena_free(&arena);
+	} else {
+		target = elf_target(contents.data, contents.length);
+	}
+
+	/* The bytes are not kept. */
+	zc_buf_free(&contents);
+	return target;
+}
+
+/* The target of an ELF file's e_machine, or NULL. */
+static const struct zc_target *
+elf_target(
+	const unsigned char *bytes,
+	size_t size)
+{
+	uint16_t machine;
+
+	/* The header must reach past e_machine. */
+	if (is_elf(bytes, size) == 0 || size < LK_ELF_MACHINE_OFFSET + 2U)
+		return NULL;
+
+	/* e_machine in the file's byte order. */
+	machine = (uint16_t)zc_get_endian(bytes + LK_ELF_MACHINE_OFFSET, 2, bytes[ZC_EI_DATA] == ZC_ELFDATA2MSB);
+	return zc_target_for_machine(machine);
 }
 
 /* Tells whether bytes start with the ELF magic. */

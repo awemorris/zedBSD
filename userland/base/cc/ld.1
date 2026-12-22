@@ -470,8 +470,9 @@ Without
 .B \-\-target=
 and
 .B \-m
-the target is the CPU the tool was built for; if both are given the last one
-decides.
+the target is the CPU of the first input that names one (an object, a shared
+object, or the first ELF member of an archive), and the CPU the tool was built
+for when no input does; if both are given the last one decides.
 The inputs must be for the target.
 .SH "LINK OPTIONS"
 These options are read by the link's own option reader; the compiler
