@@ -20,6 +20,7 @@
 
 #include <assert.h>
 #include <errno.h>
+#include <float.h>
 #include <limits.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -15702,6 +15703,35 @@ cascade_animation_pixels(
 	}
 }
 
+/* The plain number a property of a group sets (NULL for one that is not), with the least and the most it may be. */
+static float *
+cascade_animation_number(
+	struct css_style *style,
+	int group,
+	float *least,
+	float *most)
+{
+	*least = 0.0f;
+	*most = 1.0f;
+	switch (group) {
+	case CSS_PROP_FILL_OPACITY:
+		return &style->fill_opacity;
+	case CSS_PROP_STROKE_OPACITY:
+		return &style->stroke_opacity;
+	case CSS_PROP_STOP_OPACITY:
+		return &style->stop_opacity;
+	case CSS_PROP_FLOOD_OPACITY:
+		return &style->flood_opacity;
+	case CSS_PROP_STROKE_MITERLIMIT:
+		/* At least 1, with no most. */
+		*least = 1.0f;
+		*most = FLT_MAX;
+		return &style->stroke_miterlimit;
+	default:
+		return NULL;
+	}
+}
+
 /* Whether a style's value of a group is the length cascade_animation_length gives and not a keyword (of vertical-align). */
 static int
 cascade_animation_lengths(
@@ -15860,6 +15890,9 @@ cascade_animation_compose(
 	struct css_length *length;
 	struct css_length *below;
 	float *pixels;
+	float *number;
+	float least;
+	float most;
 	int nonnegative;
 	int index;
 
@@ -15901,6 +15934,12 @@ cascade_animation_compose(
 	pixels = cascade_animation_pixels(value, group, &nonnegative);
 	if (pixels != NULL) {
 		*pixels += *cascade_animation_pixels(under, group, &nonnegative);
+		return;
+	}
+	number = cascade_animation_number(value, group, &least, &most);
+	if (number != NULL) {
+		/* Held in range when mixed. */
+		*number += *cascade_animation_number(under, group, &least, &most);
 		return;
 	}
 	length = cascade_animation_length(value, group, &nonnegative);
@@ -15989,6 +16028,9 @@ cascade_animation_mix(
 	float *pixels;
 	float *pixels_from;
 	float *pixels_to;
+	float *number;
+	float least;
+	float most;
 	uint32_t paint_a;
 	uint32_t paint_b;
 	float mixed;
@@ -16114,6 +16156,13 @@ cascade_animation_mix(
 			*pixels = 0.0f;
 		if (group == CSS_PROP_FONT_SIZE)
 			style->font_size_keyword = 0;
+		return 1;
+	}
+	number = cascade_animation_number(style, group, &least, &most);
+	if (number != NULL) {
+		mixed = *cascade_animation_number(from, group, &least, &most);
+		mixed += (*cascade_animation_number(to, group, &least, &most) - mixed) * share;
+		*number = mixed < least ? least : mixed > most ? most : mixed;
 		return 1;
 	}
 	length = cascade_animation_length(style, group, &nonnegative);
