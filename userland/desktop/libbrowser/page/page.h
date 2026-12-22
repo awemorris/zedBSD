@@ -214,7 +214,8 @@ struct page_cache_counts {
  * viewport_width and viewport_height its size, with which a script's
  * question lays the page out when it changed, and dark its color scheme
  * (nonzero for the dark one, prefers-color-scheme); scroll_x and scroll_y are
- * how far the view is scrolled, in CSS pixels.  scroll_requested says a
+ * how far the view is scrolled, in device pixels (the layout's; a script
+ * sees them divided by device_scale).  scroll_requested says a
  * script moved them, which the view takes as its scroll.
  * layout_serial counts the layouts; box_index (box_index_capacity slots,
  * open addressing by the node) finds each node's first box of the layout

@@ -1299,8 +1299,9 @@ page_frame_count(
 }
 
 /*
- * Tells the page how far its view is scrolled, in CSS pixels (the
- * scripts' scrollX, scrollY and client rectangles).
+ * Tells the page how far its view is scrolled, in device pixels (the
+ * layout's; the scripts' scrollX, scrollY and client rectangles are these
+ * divided by the page's device_scale).
  */
 void
 page_set_scroll(
@@ -3069,6 +3070,7 @@ page_transition_record(
 	element->transitions[element->transition_count].key = 0.0;
 	element->transitions[element->transition_count].born = 0U;
 	element->transitions[element->transition_count].smooth = 0U;
+	element->transitions[element->transition_count].zoom = 0.0f;
 	return &element->transitions[element->transition_count++];
 }
 
@@ -3137,14 +3139,16 @@ page_transition_report(
 		 * The record is written before the call: the prelude's code runs in it.  A record made here marks that the element had none
 		 * since the pass before (it went out of the document and came back): a transition still running from before is stopped.  So
 		 * does a change between values that cannot be moved (auto and a length, two keywords, values of two kinds), which starts none
-		 * unless the transition allows the discrete values.
+		 * unless the transition allows the discrete values.  A key taken under another zoom of the document (its device pixels for a
+		 * CSS pixel changed) is only taken again: the lengths were scaled, not changed, and start no transition.
 		 */
 		smooth = (uint32_t)bind_computed_smooth(style, entry->property);
-		changed = !added && record->pass + 1U == pass->number && record->key != key;
+		changed = !added && record->pass + 1U == pass->number && record->key != key && record->zoom == style->zoom_base;
 		if (changed && !entry->discrete && (record->smooth == 0U || record->smooth != smooth))
 			record->born = pass->number;
 		record->key = key;
 		record->smooth = smooth;
+		record->zoom = style->zoom_base;
 		record->pass = pass->number;
 		if (added)
 			record->born = pass->number;
@@ -3229,6 +3233,10 @@ page_script_changes(
 	css_motions_script_cancel(page->motions, element, ~plan->script_mask & ((1 << CSS_MOTION_SCRIPTS) - 1));
 	if (plan->script_mask == 0 || before->display == CSS_DISPLAY_NONE || after->display == CSS_DISPLAY_NONE)
 		return;
+
+	/* A new zoom of the document scales the lengths and changes no value: no transition starts from it. */
+	if (before->zoom_base != after->zoom_base)
+		return;
 	animated = before->animation_name != NULL || before->animation_more != NULL || after->animation_name != NULL || after->animation_more != NULL;
 	for (index = 0; index < CSS_MOTION_SCRIPTS; index++) {
 		property = cache->script_properties[index];
@@ -3283,6 +3291,14 @@ page_style_restyling(
 		return;
 	if (before->display == CSS_DISPLAY_NONE || after->display == CSS_DISPLAY_NONE)
 		return;
+
+	/*
+	 * A new zoom of the document (its device pixels for a CSS pixel) scales every length and changes no value: it starts no
+	 * transition, and the transitions that run go on with their values scaled (css_motions_apply).  A change of a value the same
+	 * restyle makes takes the new value at once.
+	 */
+	if (before->zoom_base != after->zoom_base)
+		return;
 	cache = page_transition_cache_of(page);
 	if (cache == NULL || page_transition_plan(cache, after, &plan) != 0)
 		return;
@@ -3302,6 +3318,7 @@ page_style_restyling(
 			continue;
 		record->key = from;
 		record->smooth = (uint32_t)bind_computed_smooth(before, entry->property);
+		record->zoom = before->zoom_base;
 		record->pass = pass;
 	}
 }
