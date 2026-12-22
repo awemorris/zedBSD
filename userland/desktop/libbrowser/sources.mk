@@ -55,6 +55,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/js/dump.c \
 	$(LIBBROWSER_DIR)/js/scope.c \
 	$(LIBBROWSER_DIR)/js/emit.c \
+	$(LIBBROWSER_DIR)/js/infer.c \
 	$(LIBBROWSER_DIR)/js/compile.c \
 	$(LIBBROWSER_DIR)/js/lazy.c \
 	$(LIBBROWSER_DIR)/js/module_graph.c \

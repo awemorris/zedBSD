@@ -227,6 +227,7 @@ vm_code_create(
 	made->arguments_register = model->arguments_register;
 	made->length = model->length;
 	made->name = model->name;
+	made->inferred_name = model->inferred_name;
 	made->source = model->source;
 	made->source_start = model->source_start;
 	made->source_end = model->source_end;
@@ -306,6 +307,7 @@ vm_code_create_stub(
 	made->flags = (model->flags & ~VM_CODE_SHARED) | VM_CODE_LAZY;
 	made->length = model->length;
 	made->name = model->name;
+	made->inferred_name = model->inferred_name;
 	made->source = model->source;
 	made->source_start = model->source_start;
 	made->source_end = model->source_end;
@@ -806,6 +808,8 @@ code_trace(
 	/* The name, and the source (which is never moved). */
 	if (code->name != NULL)
 		VM_HEAP_VISIT_FIELD(heap, code->name);
+	if (code->inferred_name != NULL)
+		VM_HEAP_VISIT_FIELD(heap, code->inferred_name);
 	if (code->source != NULL)
 		vm_heap_mark(heap, &code->source->cell);
 }

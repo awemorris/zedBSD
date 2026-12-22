@@ -626,11 +626,13 @@ js_emit_finish(
 	struct vm_string *string;
 	struct js_compiler *compiler;
 	const struct js_node *node;
+	const uint16_t *inferred;
 	struct vm_handler *handler;
 	struct js_patch *patch;
 	uint32_t *word;
 	uint32_t target;
 	uint32_t bad_offset;
+	size_t inferred_length;
 	size_t index;
 	char message[160];
 	int lazy_root;
@@ -684,6 +686,14 @@ js_emit_finish(
 		model.source = js_emit_source(compiler);
 		model.source_start = node->offset;
 		model.source_end = node->end;
+	}
+
+	/* The name a call stack shows for an anonymous function (the stub being compiled keeps its own). */
+	inferred = js_function_inferred_name(node, &inferred_length);
+	if (!lazy_root && inferred != NULL && inferred_length != 0U) {
+		model.inferred_name = vm_string_from_units(compiler->realm->heap, inferred, inferred_length);
+		if (model.inferred_name == NULL)
+			js_compile_out_of_memory(compiler);
 	}
 
 	/* The stub being compiled takes the unit: all or nothing (a unit that fails the check is the compiler's fault). */

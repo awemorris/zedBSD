@@ -207,6 +207,7 @@ static void compile_hoisted(struct js_function_compiler *fc);
 static void compile_map_arguments(struct js_function_compiler *fc);
 static uint32_t compile_flags(const struct js_compiler *compiler, const struct js_function_info *info);
 static void compile_function_name(const struct js_node *node, const uint16_t **name, size_t *name_length);
+static void compile_infer_names(struct js_compiler *compiler, struct js_node *node, const uint16_t *name, size_t name_length);
 static void compile_statement(struct js_function_compiler *fc, struct js_node *node);
 static void compile_variables(struct js_function_compiler *fc, struct js_node *node);
 static void compile_expression_statement(struct js_function_compiler *fc, struct js_node *node);
@@ -1911,6 +1912,9 @@ js_compile_function(
 	/* The function's scope information. */
 	info = node->scope->function;
 
+	/* The names of the anonymous functions in its body, before they are compiled. */
+	compile_infer_names(compiler, node, name, name_length);
+
 	/* The function's state, in the arena, the innermost being compiled. */
 	fc = wb_arena_zalloc(compiler->arena, sizeof(*fc));
 	if (fc == NULL)
@@ -1970,6 +1974,41 @@ js_compile_function(
 
 	/* Succeeded: the code unit. */
 	return code;
+}
+
+/*
+ * Names the anonymous functions in a function's body (js_infer_names), with
+ * the function's own name: the one given, the node's own, or the stub's
+ * being compiled.
+ */
+static void
+compile_infer_names(
+	struct js_compiler *compiler,
+	struct js_node *node,
+	const uint16_t *name,
+	size_t name_length)
+{
+	const struct vm_string *own;
+	uint16_t *units;
+	size_t index;
+
+	/* The browser's own code shows no frames of its own: nothing to name. */
+	if (compiler->browser)
+		return;
+
+	/* The stub being compiled keeps its function's name. */
+	compile_function_name(node, &name, &name_length);
+	if (name == NULL && compiler->lazy_root != NULL && node == compiler->lazy_root_node && compiler->lazy_root->name != NULL) {
+		own = compiler->lazy_root->name;
+		units = wb_arena_alloc(compiler->arena, ((size_t)own->length + 1U) * sizeof(uint16_t));
+		if (units == NULL)
+			js_compile_out_of_memory(compiler);
+		for (index = 0; index < own->length; index++)
+			units[index] = vm_string_at(own, index);
+		name = units;
+		name_length = own->length;
+	}
+	js_infer_names(compiler->arena, node, name, name_length);
 }
 
 /* Gives a function's name: the one given, or the node's own; the hidden binding of a default export names it default. */
