@@ -14,7 +14,10 @@
  * Mono) and a fallback for the characters the others lack (Droid Sans
  * Fallback, for Japanese).  Serif maps to the sans font until the image has
  * a serif font.  Bold is the regular glyph widened by a pixel; there is no
- * kerning or shaping yet.
+ * kerning.  The only shaping is a face's ligatures (text_ligature): a run
+ * of characters its standard or required ligatures draw as one glyph (an
+ * icon font's name of an icon), which the layout measures and the painting
+ * draws by the glyph's number.
  *
  * A page declares the faces its @font-face rules name, each with the
  * family, weights, style and unicode-range of its rule, and the faces that
@@ -57,6 +60,16 @@
 #define TEXT_PATH_BOLD		TEXT_FACE_WEB
 #define TEXT_PATH_FALLBACK_MONO	(TEXT_FACE_WEB + 1)
 #define TEXT_PATHS		(TEXT_FACE_WEB + 2)
+
+/*
+ * The code points past Unicode's last from which text_glyph takes a glyph
+ * of the font's face by its number (TEXT_GLYPH_NUMBERED + the glyph's
+ * index): the glyph of a ligature, which no character maps to.
+ */
+#define TEXT_GLYPH_NUMBERED	0x110000U
+
+/* The most ligature subtables, and single substitution subtables, of a face that text_ligature reads. */
+#define TEXT_LIGATURE_TABLES	16U
 
 struct truetype_face;
 struct truetype_glyph_outline;
@@ -102,6 +115,27 @@ struct text_face {
 	struct text_bytes *bytes;
 	struct truetype_face *face;
 	int open;
+	/*
+	 * The face's ligatures (text_ligature), read from bytes when first
+	 * asked: the bytes they were read from (NULL: not read yet), and the
+	 * offsets in them of the ligature subtables, then of the single
+	 * substitution subtables that change a ligature's glyph, of the
+	 * features it applies, in the order they apply, with the number of the
+	 * lookup each belongs to (a single substitution changes the glyph of
+	 * a ligature of an earlier lookup only), and how many glyphs
+	 * the face has (a ligature's glyph must be one of them).
+	 */
+	const struct text_bytes *ligature_bytes;
+	unsigned ligature_glyphs;
+	/* The least and most glyph a ligature of the tables starts with. */
+	unsigned ligature_first_least;
+	unsigned ligature_first_most;
+	uint32_t ligature_tables[TEXT_LIGATURE_TABLES];
+	uint16_t ligature_table_lookups[TEXT_LIGATURE_TABLES];
+	unsigned ligature_count;
+	uint32_t ligature_singles[TEXT_LIGATURE_TABLES];
+	uint16_t ligature_single_lookups[TEXT_LIGATURE_TABLES];
+	unsigned ligature_single_count;
 };
 
 /* A range of code points, first to last inclusive. */
@@ -268,9 +302,11 @@ int text_system_trim(struct text_system *system, size_t limit);
 int text_font_file(const unsigned char *bytes, size_t length, struct wb_buffer *sfnt);
 int text_font_metrics(struct text_system *system, const struct text_font *font, struct text_metrics *metrics);
 int text_glyph(struct text_system *system, const struct text_font *font, uint32_t code_point, int with_bitmap, struct text_glyph *glyph);
+unsigned text_glyph_cached(struct text_system *system, const struct text_font *font, uint32_t code_point);
 int text_glyph_advance(struct text_system *system, const struct text_font *font, uint32_t code_point, int *advance);
 int text_glyph_outline(struct text_system *system, const struct text_font *font, uint32_t code_point, struct truetype_glyph_outline *outline, unsigned *units_per_em, int *face);
 int text_font_char_widths(struct text_system *system, const struct text_font *font, int *average, int *maximum);
+int text_ligature(struct text_system *system, const struct text_font *font, const uint16_t *text, size_t length, size_t offset, uint32_t *glyph, size_t *units);
 int text_font_x_height(struct text_system *system, const struct text_font *font, float *x_height);
 
 /* Line breaking (linebreak.c). */

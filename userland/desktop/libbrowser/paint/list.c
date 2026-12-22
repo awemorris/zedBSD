@@ -2562,6 +2562,7 @@ list_fit_prefix(
 {
 	struct text_glyph glyph;
 	uint32_t code_point;
+	uint32_t ligature;
 	layout_unit whole;
 	layout_unit cluster;
 	layout_unit advance;
@@ -2570,6 +2571,7 @@ list_fit_prefix(
 	size_t end;
 	size_t at;
 	size_t used;
+	size_t ligature_units;
 	int error;
 
 	/* Takes the characters one cluster at a time. */
@@ -2580,7 +2582,19 @@ list_fit_prefix(
 		/* The cluster: a character and the ones that continue it, and the letter-spacing after it. */
 		end = text_cluster_end(fragment->text, fragment->length, offset);
 		cluster = letter;
-		for (at = offset; at < end; at += used) {
+		at = offset;
+
+		/* A ligature from it is one glyph, the whole of the characters it covers. */
+		if (text_ligature(walk->text, &fragment->font, fragment->text, fragment->length, offset, &ligature, &ligature_units)) {
+			error = text_glyph(walk->text, &fragment->font, ligature, 0, &glyph);
+			if (error != 0)
+				return error;
+			cluster += (layout_unit)glyph.advance_units;
+			at = offset + ligature_units;
+			if (end < at)
+				end = at;
+		}
+		for (; at < end; at += used) {
 			used = wb_utf16_decode(fragment->text + at, fragment->length - at, &code_point);
 			error = text_glyph(walk->text, &fragment->font, code_point, 0, &glyph);
 			if (error != 0)
@@ -3237,6 +3251,7 @@ list_fragment(
 	struct text_glyph glyph;
 	struct text_cluster cluster;
 	uint32_t code_point;
+	uint32_t ligature;
 	layout_unit pen;
 	layout_unit offset;
 	layout_unit thickness;
@@ -3244,7 +3259,10 @@ list_fragment(
 	size_t count;
 	size_t used;
 	size_t position;
+	size_t ligature_end;
+	size_t ligature_units;
 	float opacity;
+	int inside;
 	int reached;
 	int error;
 
@@ -3283,10 +3301,23 @@ list_fragment(
 	count = 0;
 	pen = 0;
 	position = 0;
+	ligature_end = 0;
 	while (position < fragment->length) {
 		used = wb_utf16_decode(fragment->text + position, fragment->length - position, &code_point);
-		if (letter != 0 && !text_cluster_add(&cluster, code_point) && position != 0)
+		inside = position < ligature_end;
+		if (letter != 0 && !text_cluster_add(&cluster, code_point) && position != 0 && !inside)
 			pen += letter;
+
+		/* A character a ligature covers draws nothing (the ligature's glyph is drawn at its first). */
+		if (inside) {
+			position += used;
+			continue;
+		}
+		if (code_point != 0x09U &&
+		    text_ligature(walk->text, &fragment->font, fragment->text, fragment->length, position, &ligature, &ligature_units)) {
+			code_point = ligature;
+			ligature_end = position + ligature_units;
+		}
 		position += used;
 
 		/* A preserved tab is as wide as several spaces and draws nothing. */
