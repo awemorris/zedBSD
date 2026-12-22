@@ -4305,6 +4305,7 @@ cascade_compute(
 	int key;
 	const struct css_declaration *font_size;
 	const struct css_declaration *font_family;
+	const struct css_declaration *line_height;
 	const struct css_custom *inherited_customs;
 	struct vm_string *language;
 	float font_base;
@@ -4314,6 +4315,7 @@ cascade_compute(
 	float root_font;
 	float root_zoom;
 	float root_line;
+	float root_line_had;
 	uint64_t mark;
 	uint64_t now;
 	size_t index;
@@ -4525,14 +4527,18 @@ cascade_compute(
 	/*
 	 * The font size and family come first: the other lengths in em depend on
 	 * the size, and the monospace family rescales a size on the keyword scale.
+	 * The line height follows them: the lengths in lh and rlh depend on it.
 	 */
 	font_size = NULL;
 	font_family = NULL;
+	line_height = NULL;
 	for (index = 0; index < list.count; index++) {
 		if (matches[index].declaration->property == CSS_PROP_FONT_SIZE)
 			font_size = matches[index].declaration;
 		if (matches[index].declaration->property == CSS_PROP_FONT_FAMILY)
 			font_family = matches[index].declaration;
+		if (matches[index].declaration->property == CSS_PROP_LINE_HEIGHT)
+			line_height = cascade_reverted(matches, index);
 	}
 
 	/*
@@ -4582,12 +4588,14 @@ cascade_compute(
 		style->font_size = engine->work.font_shown;
 
 	/*
-	 * The root's own lengths in rem are measured from that size too: the engine takes it, and the root's zoom, before the other
-	 * declarations.  What it had is compared below (and kept for a cascade made again with the size the root shows).
+	 * The root's own lengths in rem and rlh are measured from that size and its line height too: the engine takes them, and the
+	 * root's zoom, before the other declarations.  What it had is compared below (and kept for a cascade made again with the
+	 * size the root shows).
 	 */
 	is_root = pseudo == CSS_PSEUDO_ELEMENT_NONE && element->node.parent != NULL && element->node.parent->type == DOM_DOCUMENT;
 	root_font = engine->root_font_size;
 	root_zoom = engine->root_zoom;
+	root_line_had = engine->root_line_px;
 	if (is_root && !engine->work.ahead) {
 		if (!engine->work.font_forced && !engine->work.visited_pass) {
 			engine->work.root_kept = element;
@@ -4599,6 +4607,16 @@ cascade_compute(
 		engine->root_font_size = style->font_size;
 		engine->root_zoom = style->zoom_eff;
 	}
+
+	/*
+	 * Applies the winning line height (a length in lh there is the parent's line height, in rem the root's size), then measures
+	 * the element's own line height, which the other lengths in lh are, wherever they are declared.
+	 */
+	if (line_height != NULL)
+		cascade_apply(engine, style, parent, line_height);
+	engine->work.line_px = cascade_line_pixels(style);
+	if (is_root && !engine->work.ahead)
+		engine->root_line_px = engine->work.line_px;
 
 	/* The registered custom properties the element gives a value take their computed values, now that its font size is known. */
 	error = cascade_customs_computed(engine, style, inherited_customs);
@@ -4631,6 +4649,8 @@ cascade_compute(
 		if (matches[index].declaration->property == CSS_PROP_FONT_SIZE)
 			continue;
 		if (matches[index].declaration->property == CSS_PROP_FONT_FAMILY)
+			continue;
+		if (matches[index].declaration->property == CSS_PROP_LINE_HEIGHT)
 			continue;
 		if (matches[index].declaration->property == CSS_PROP_WRITING_MODE ||
 		    matches[index].declaration->property == CSS_PROP_DIRECTION)
@@ -4808,7 +4828,7 @@ cascade_compute(
 			engine->root_moved = 1;
 		else if (root_zoom != style->zoom_eff)
 			engine->root_moved = 1;
-		else if (engine->root_line_px != root_line)
+		else if (root_line_had != root_line)
 			engine->root_moved = 1;
 
 		/* What the others were given was measured from the root's values: a root computed again, whatever its values, ends it. */
