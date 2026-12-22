@@ -10,8 +10,8 @@
  * once it was typed or set (the control's dirty value), else its default
  * text (its children's text), as the form control keeps it for painting
  * and submission.  Setting it makes the value the control's own and ends
- * what an input method was composing.  defaultValue is its children's
- * text.
+ * what an input method was composing.  defaultValue is its text
+ * children's text; setting it replaces the children with one text node.
  */
 
 #include "bind/internal.h"
@@ -21,6 +21,8 @@
 
 static int textarea_value_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int textarea_value_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int textarea_default_value_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int textarea_default_value_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int textarea_this(struct vm_realm *realm, vm_value receiver, struct dom_element **out);
 static int textarea_selection_start_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int textarea_selection_start_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -34,6 +36,7 @@ static int textarea_set_selection_range(struct vm_realm *realm, vm_value receive
 
 /* The textarea's attributes on its prototype.  Constant for the program's life. */
 static const struct bind_attribute textarea_attributes[] = {
+	{ "defaultValue", textarea_default_value_get, textarea_default_value_set },
 	{ "value", textarea_value_get, textarea_value_set },
 	{ "selectionStart", textarea_selection_start_get, textarea_selection_start_set },
 	{ "selectionEnd", textarea_selection_end_get, textarea_selection_end_set },
@@ -148,6 +151,73 @@ textarea_value_set(
 
 	/* Succeeded: the value is set. */
 	return 0;
+}
+
+/* Reads the textarea's default value: the text of its own text children. */
+static int
+textarea_default_value_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct wb_units units;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* Only an actual textarea. */
+	status = textarea_this(realm, receiver, &element);
+	if (status != 0)
+		return status;
+
+	/* The children's text, as a string. */
+	wb_units_init(&units);
+	status = bind_child_text_content(&element->node, &units);
+	if (status == 0)
+		status = bind_units(realm, units.data, units.length, result);
+	wb_units_release(&units);
+	return status;
+}
+
+/*
+ * Sets the textarea's default value: its children are replaced with one text
+ * node (null is the text "null").  The value follows unless it is dirty.
+ */
+static int
+textarea_default_value_set(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct vm_string *text;
+	struct wb_units units;
+	int status;
+
+	/* Only an actual textarea, before a conversion that may run script. */
+	*result = VM_VALUE_UNDEFINED;
+	status = textarea_this(realm, receiver, &element);
+	if (status != 0)
+		return status;
+	status = bind_to_string(realm, js_argument(args, count, 0), &text);
+	if (status != 0)
+		return status;
+
+	/* The frames in the children are unloaded before they go, as for textContent. */
+	wb_units_init(&units);
+	status = vm_string_append_units(text, &units);
+	if (status == 0)
+		status = bind_frames_unload(&element->node, 0);
+	if (status == 0)
+		status = bind_replace_all_text(realm, &element->node, units.data, units.length);
+	wb_units_release(&units);
+	return status;
 }
 
 /* Takes the receiver when it is an actual HTML textarea (exact local name), else throws. */
