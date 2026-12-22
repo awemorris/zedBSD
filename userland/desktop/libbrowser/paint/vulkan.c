@@ -31,6 +31,7 @@
 #include "paint/gpu.h"
 #include "paint/layer-key.h"
 #include "paint/layer.h"
+#include "paint/texture.h"
 #include "paint/shaders.h"
 #include "vector/vec-rrect.h"
 
@@ -306,6 +307,9 @@ paint_gpu_open(
 
 	/* The pictures of groups, with the pipelines that compose and blur them; a pool that failed switched itself off and the frames are drawn without it. */
 	(void)layer_pool_open(gpu, layer_budget);
+
+	/* The textures of large images; a pool that failed switched itself off and every image goes to the atlas. */
+	(void)texture_pool_open(gpu);
 
 	/* Succeeded: display lists can be drawn. */
 	return VK_SUCCESS;
@@ -593,6 +597,9 @@ paint_gpu_close(
 
 		/* The pictures of groups and their objects. */
 		layer_pool_close(gpu);
+
+		/* The textures of large images. */
+		texture_pool_close(gpu);
 
 		/* The drawing objects. */
 		if (gpu->pipeline != VK_NULL_HANDLE)

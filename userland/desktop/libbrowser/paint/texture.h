@@ -1,0 +1,92 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The textures of large images, kept between frames (the GPU renderer's,
+ * vulkan.c).
+ *
+ * An image that is large is drawn from a texture of its own, not from the
+ * atlas: the atlas then holds only glyphs and small images, which fit it for a
+ * long time, and a large image is copied to the GPU once, when it is first
+ * drawn, however many frames show it.  A texture is kept under the serial of
+ * the image it holds (the same serial is the same pixels).  Its objects are the
+ * image, its memory (host-visible, mapped for good), its view and the
+ * descriptor set the image's instances are drawn through.  Only the drawing
+ * thread touches the pool, with the renderer.
+ *
+ * A texture is destroyed, or given another image of the same size, only when
+ * no frame that can still be running reads it: a frame that has not been
+ * staged yet gives a texture up when the frame it was last drawn in is older
+ * than the one being staged (the last frame has finished by then).  The
+ * textures are held to a budget of bytes, which a single frame may exceed up to
+ * twice, and a texture nobody drew for a while is destroyed.
+ */
+
+#ifndef KEILAND_BROWSER_PAINT_TEXTURE_H
+#define KEILAND_BROWSER_PAINT_TEXTURE_H
+
+#include "paint/gpu.h"
+
+/* A texture nobody drew for this long (microseconds) is destroyed. */
+#define TEXTURE_IDLE_US	10000000
+
+/* The textures of one frame's barriers are made in groups of this many. */
+#define TEXTURE_BARRIERS	16U
+
+/*
+ * One image's texture: the serial of the image it holds (0 for a place that
+ * holds none), its size in texels (rounded up), and its Vulkan objects.  map
+ * is where the first row is and pitch the bytes between rows.  used is the
+ * frame it was last drawn in and stamp the time of that, in microseconds.
+ * ready says it left its first layout, written that the host wrote it since
+ * the last barrier, and live that its objects were all made.
+ */
+struct paint_gpu_texture {
+	uint64_t serial;
+	uint32_t width;
+	uint32_t height;
+	VkImage image;
+	VkDeviceMemory memory;
+	size_t memory_bytes;
+	VkImageView view;
+	VkDescriptorSet set;
+	unsigned char *map;
+	size_t pitch;
+	uint64_t used;
+	int64_t stamp;
+	int ready;
+	int written;
+	int live;
+};
+
+/*
+ * The pool of textures: the table of places (an index stays the same for the
+ * life of its texture, and an empty place is used again), how many textures are
+ * live and the bytes of their memory, the descriptor pool their sets come from,
+ * and the largest side a texture may have (0 when none can be made).  disabled
+ * says the pool could not be made: every image then goes to the atlas.
+ */
+struct paint_gpu_textures {
+	struct wb_vector table;
+	size_t count;
+	size_t bytes;
+	uint32_t edge;
+	int disabled;
+	VkDescriptorPool pool;
+};
+
+/* The textures (texture.c). */
+VkResult texture_pool_open(struct paint_gpu *gpu);
+void texture_pool_close(struct paint_gpu *gpu);
+int texture_wanted(const struct paint_gpu *gpu, const struct img_bitmap *image);
+int texture_take(struct paint_gpu *gpu, const struct img_bitmap *image, size_t *index);
+void texture_frame_begin(struct paint_gpu *gpu);
+void texture_record(struct paint_gpu *gpu, VkCommandBuffer commands);
+VkDescriptorSet texture_set(const struct paint_gpu *gpu, size_t index);
+void texture_size(const struct paint_gpu *gpu, size_t index, uint32_t *width, uint32_t *height);
+
+#endif
