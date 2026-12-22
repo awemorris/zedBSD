@@ -22,9 +22,11 @@
  * cascade gives it, inheriting from the element's.
  */
 
+#include "base/os-file.h"
 #include "base/thread.h"
 #include "bind/internal.h"
 #include "css/css.h"
+#include "net/net.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -5779,22 +5781,41 @@ computed_length_same(
 	return 1;
 }
 
-/* Writes a URL as url("...") (background-image). */
+/* Writes a URL as url("...") (background-image); a local file's path, which a local page's URLs resolve to, as its file: URL. */
 static int
 computed_write_url(
 	const struct vm_string *url,
 	struct wb_units *out)
 {
+	struct wb_buffer text;
+	struct wb_buffer location;
 	int error;
 
+	/* The file: URL of a path (ENOMEM fails; a URL is not one). */
+	wb_buffer_init(&text);
+	wb_buffer_init(&location);
+	error = vm_string_to_utf8(url, &text);
+	if (error == 0 && wb_os_path_is_absolute(wb_buffer_string(&text)))
+		error = net_url_from_file_path(wb_buffer_string(&text), &location);
+	if (error != ENOMEM)
+		error = 0;
+
 	/* The function around the quoted URL. */
-	error = computed_ascii("url(", out);
-	if (error != 0)
-		return error;
-	error = computed_write_url_quoted(url, out);
-	if (error != 0)
-		return error;
-	error = computed_ascii(")", out);
+	if (error == 0)
+		error = computed_ascii("url(", out);
+	if (error == 0 && location.length != 0) {
+		error = computed_ascii("\"", out);
+		if (error == 0)
+			error = wb_utf8_to_units((const unsigned char *)location.data, location.length, out);
+		if (error == 0)
+			error = computed_ascii("\"", out);
+	} else if (error == 0) {
+		error = computed_write_url_quoted(url, out);
+	}
+	if (error == 0)
+		error = computed_ascii(")", out);
+	wb_buffer_release(&text);
+	wb_buffer_release(&location);
 	return error;
 }
 

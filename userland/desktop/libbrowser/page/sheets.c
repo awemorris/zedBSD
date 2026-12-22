@@ -1401,7 +1401,10 @@ sheets_resolve_url(
 		else if (lead == text.length)
 			resolving->fragment = 1;
 	}
-	if (error == 0)
+	/* A local file's path, or a URL: a file: URL with a query or a fragment stays whole, for a reference to keep the name of its element. */
+	if (error == 0 && strpbrk(wb_buffer_string(&text), "?#") != NULL)
+		error = page_resolve_document(resolving->location, wb_buffer_string(&text), &location);
+	else if (error == 0)
 		error = page_resolve_location(resolving->location, wb_buffer_string(&text), &location);
 
 	/* The resolved location as an atom. */

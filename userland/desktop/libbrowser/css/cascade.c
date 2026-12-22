@@ -5167,6 +5167,7 @@ cascade_resolve_urls(
 	size_t count)
 {
 	struct css_value *item;
+	struct css_declared_filter *filter;
 	size_t index;
 	size_t entry;
 	int error;
@@ -5175,8 +5176,19 @@ cascade_resolve_urls(
 	if (engine->url_resolve == NULL && engine->element_url_resolve == NULL)
 		return 0;
 
-	/* Only a URL value, or one in a list of backgrounds or the items of a content, is resolved. */
+	/* Only a URL value, or one in a list of backgrounds, the items of a content or a filter list, is resolved. */
 	for (index = 0; index < count; index++) {
+		if (declarations[index].value.kind == CSS_VALUE_FILTERS && declarations[index].value.filters != NULL) {
+			for (entry = 0; entry < declarations[index].value.filters->count; entry++) {
+				filter = &declarations[index].value.filters->filters[entry];
+				if (filter->kind != CSS_FILTER_URL || filter->url == NULL)
+					continue;
+				error = cascade_resolve_url(engine, element, &filter->url);
+				if (error != 0)
+					return error;
+			}
+			continue;
+		}
 		if (declarations[index].value.kind == CSS_VALUE_LAYERS && declarations[index].value.layers != NULL) {
 			for (entry = 0; entry < declarations[index].value.layers->count; entry++) {
 				item = &declarations[index].value.layers->items[entry];
@@ -5209,7 +5221,7 @@ cascade_resolve_urls(
 	return 0;
 }
 
-/* Tells whether declarations have a value cascade_resolve_urls resolves: a URL, or one in a list of backgrounds or the items of a content. */
+/* Tells whether declarations have a value cascade_resolve_urls resolves: a URL, or one in a list of backgrounds, the items of a content or a filter list. */
 static int
 cascade_names_urls(
 	const struct css_declaration *declarations,
@@ -5219,6 +5231,13 @@ cascade_names_urls(
 	size_t entry;
 
 	for (index = 0; index < count; index++) {
+		if (declarations[index].value.kind == CSS_VALUE_FILTERS && declarations[index].value.filters != NULL) {
+			for (entry = 0; entry < declarations[index].value.filters->count; entry++) {
+				if (declarations[index].value.filters->filters[entry].kind == CSS_FILTER_URL && declarations[index].value.filters->filters[entry].url != NULL)
+					return 1;
+			}
+			continue;
+		}
 		if (declarations[index].value.kind == CSS_VALUE_LAYERS && declarations[index].value.layers != NULL) {
 			for (entry = 0; entry < declarations[index].value.layers->count; entry++) {
 				if (declarations[index].value.layers->items[entry].kind == CSS_VALUE_URL && declarations[index].value.layers->items[entry].url != NULL)
