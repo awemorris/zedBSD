@@ -698,6 +698,7 @@ static const struct x64_reloc_vector reloc_vectors[] = {
 	{ "cmpl $foo+4, 8(%rbx)", "81 7B 08 00 00 00 00", 1, { { 10, 3, +4, "foo" }, { 0, 0, 0, NULL } }, "81 /7 id, disp8 before the immediate: R_X86_64_32 (10), addend 4" },
 	{ "addq $foo, %rax", "48 81 C0 00 00 00 00", 1, { { 11, 3, +0, "foo" }, { 0, 0, 0, NULL } }, "the 64-bit form sign-extends: R_X86_64_32S (11)" },
 	{ "movabsq $foo+8, %rax", "48 B8 00 00 00 00 00 00 00 00", 1, { { 1, 2, +8, "foo" }, { 0, 0, 0, NULL } }, "R_X86_64_64 (1)" },
+	{ "movabs $foo, %rcx", "48 B9 00 00 00 00 00 00 00 00", 1, { { 1, 2, +0, "foo" }, { 0, 0, 0, NULL } }, "movabs without the suffix is movabsq: REX.W B8+r, R_X86_64_64 (1)" },
 	{ "addq $foo, %rax", "48 81 C0 00 00 00 00", 1, { { 11, 3, +0, "foo" }, { 0, 0, 0, NULL } }, "81 /0 id with a symbol" },
 	{ "pushq $foo", "68 00 00 00 00", 1, { { 11, 1, +0, "foo" }, { 0, 0, 0, NULL } }, "PUSH imm32 sign-extends to 64 bits: R_X86_64_32S (11)" },
 	{ "movl foo, %eax", "8B 04 25 00 00 00 00", 1, { { 11, 3, +0, "foo" }, { 0, 0, 0, NULL } }, "absolute: mod 00 rm 100, SIB 00 100 101, disp32: R_X86_64_32S" },
@@ -1577,7 +1578,7 @@ static const struct {
  * built from stems and size letters below.
  */
 static const char *const plain_mnemonics[] = {
-	"movb", "movw", "movl", "movq", "movabsq", "movsbw", "movsbl", "movsbq", "movswl", "movswq", "movslq",
+	"movb", "movw", "movl", "movq", "movabsq", "movabs", "movsbw", "movsbl", "movsbq", "movswl", "movswq", "movslq",
 	"movzbw", "movzbl", "movzbq", "movzwl", "movzwq", "leaq", "leal", "pushq", "popq",
 	"cltd", "cqto", "jmp", "call", "ret", "syscall", "int", "ud2", "pause", "nop", "mfence", "cpuid", "rdtsc", "xgetbv",
 	"cli", "sti", "hlt", "sfence", "lfence", "swapgs", "iretq", "sysretq", "lretq", "pushfq", "popfq", "rdmsr", "wrmsr",

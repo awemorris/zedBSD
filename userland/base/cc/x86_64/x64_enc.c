@@ -206,6 +206,7 @@ static const struct x64_form x64_forms[] = {
 	{ "movq", 2, { X64F_RM64, X64F_R64, X64F_NONE }, 0, 0x00, 1, 1, { 0x8B, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 	{ "movq", 2, { X64F_IMM32, X64F_RM64, X64F_NONE }, 0, 0x00, 1, 1, { 0xC7, 0x00, 0x00 }, 0, -1, 1, 0 },
 	{ "movabsq", 2, { X64F_IMM64, X64F_R64, X64F_NONE }, 0, 0x00, 1, 1, { 0xB8, 0x00, 0x00 }, X64_PLUS_R, 1, -1, 0 },
+	{ "movabs", 2, { X64F_IMM64, X64F_R64, X64F_NONE }, 0, 0x00, 1, 1, { 0xB8, 0x00, 0x00 }, X64_PLUS_R, 1, -1, 0 },
 
 	/* Values referenced: [SDM2] Vol.2 MOV instruction page (MOVQ between an XMM register and a 64-bit register is the MOVQ page: 66 REX.W 0F 6E /r and 66 REX.W 0F 7E /r). */
 	{ "movq", 2, { X64F_XMM, X64F_RM64, X64F_NONE }, 0, 0x66, 1, 2, { 0x0F, 0x7E, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
