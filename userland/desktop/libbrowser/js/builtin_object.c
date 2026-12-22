@@ -2166,6 +2166,7 @@ object_set_integrity(
 	int status;
 
 	/* The original object remains live across every separate trap and partial definition. */
+	default_name = 0;
 	object_root = &object->cell;
 	status = vm_heap_add_root(realm->heap, &object_root);
 	if (status != 0)
@@ -2220,10 +2221,12 @@ object_set_integrity(
 	}
 
 	/* All definitions completed in their original key order. */
-	object->flags |= default_name;
 	status = 0;
 
 cleanup:
+	/* The default name stays, whether every key was defined or not. */
+	object->flags |= default_name;
+
 	/* Neither copied keys nor the converted input object remain rooted after completion. */
 	if (traced)
 		vm_heap_remove_tracer(realm->heap, object_trace_values, &keys);

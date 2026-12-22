@@ -182,9 +182,9 @@ struct vm_agent {
 #define VM_OBJECT_BUILTIN_FRAME 0x20U
 /*
  * A bytecode function whose name property is still the empty name its code
- * gave it (a definition of name that changes it, or its attributes, clears
- * it; freezing and sealing do not): a call stack shows the name it was
- * inferred by.
+ * gave it (a definition of name that gives a value, or that changes its
+ * attributes, clears it; freezing and sealing do not): a call stack shows
+ * the name it was inferred by.
  */
 #define VM_OBJECT_DEFAULT_NAME 0x40U
 /*
