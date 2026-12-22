@@ -70,6 +70,7 @@ static const struct ir_inst *first_typed_inst(const struct ir_func *func, enum i
 static unsigned long count_of_type(const struct ir_func *func, enum ir_type type);
 static int defining_op(const struct ir_func *func, const struct ir_operand *operand);
 static void test_irgen_va_list_abi(void);
+static void test_irgen_packed_bitfield_volatile(void);
 
 /*
  * Runs every case on every target and checks the exit status and the output.
@@ -1612,9 +1613,10 @@ test_irgen_packed_bitfields(void)
 		{"struct __attribute__((packed)) T { unsigned char a:7; unsigned short b:10; unsigned char c:7; }; int main(void) { struct T t[3]; unsigned char *p = (unsigned char *)t; unsigned i; for (i = 0; i < 9; i++) p[i] = 0xff; t[1].a = 0; t[1].b = 0x3fe; t[1].b++; t[1].c = 0; t[1].a |= 0x41; t[1].b -= 0x100; t[1].c += 5; return t[1].a == 0x41 && t[1].b == 0x2ff && t[1].c == 5 && t[0].b == 0x3ff && t[2].b == 0x3ff && t[0].a == 0x7f && t[2].c == 0x7f && p[2] == 0xff && p[6] == 0xff; }", {1, 1, 1, 1, 1, 1, 1}},
 		/* The initializers: a = 1, b = 0x3ff, c = 2 are 81 ff 05 (little endian) and 03 ff 82 (big endian). */
 		{"struct __attribute__((packed)) T { unsigned char a:7; unsigned short b:10; unsigned char c:7; }; static struct T g[2] = {{1, 0x3ff, 2}, {3, 0x155, 4}}; int main(void) { unsigned char *p = (unsigned char *)g; return p[2] * (g[1].b == 0x155 && g[1].a == 3 && g[1].c == 4 && g[0].b == 0x3ff); }", {5, 5, 5, 5, 130, 130, 130}},
-		{"struct __attribute__((packed)) T { unsigned char a:7; unsigned short b:10; unsigned char c:7; }; int main(void) { struct T t = {1, 0x3ff, 2}; unsigned char *p = (unsigned char *)&t; return p[0] == (unsigned)0x81 || p[0] == 3 ? p[2] : 0; }", {5, 5, 5, 5, 130, 130, 130}},
+		{"struct __attribute__((packed)) T { unsigned char a:7; unsigned short b:10; unsigned char c:7; }; int main(void) { struct T t = {1, 0x3ff, 2}; unsigned char *p = (unsigned char *)&t; return p[1] == 0xff ? p[0] : 0; }", {129, 129, 129, 129, 3, 3, 3}},
+		{"struct __attribute__((packed)) T { unsigned char a:7; unsigned short b:10; unsigned char c:7; }; int main(void) { struct T t = {1, 0x3ff, 2}; unsigned char *p = (unsigned char *)&t; return p[2]; }", {5, 5, 5, 5, 130, 130, 130}},
 		/* A packed union {unsigned a:20} is 3 bytes; 0xabcde is de bc 0a (little endian) or ab cd e0 (big endian), and the next element stays. */
-		{"union __attribute__((packed)) U { unsigned a:20; }; int main(void) { union U u[2]; unsigned char *p = (unsigned char *)u; unsigned i; for (i = 0; i < 6; i++) p[i] = 0; u[0].a = 0xabcde; return p[2] + (p[3] | p[4] | p[5]) * 100 + (u[0].a == 0xabcde) * 0; }", {10, 10, 10, 10, 224, 224, 224}},
+		{"union __attribute__((packed)) U { unsigned a:20; }; int main(void) { union U u[2]; unsigned char *p = (unsigned char *)u; unsigned i; for (i = 0; i < 6; i++) p[i] = 0; u[0].a = 0xabcde; return u[0].a == 0xabcde ? p[2] + (p[3] | p[4] | p[5]) * 100 : 0; }", {10, 10, 10, 10, 224, 224, 224}},
 		{"union __attribute__((packed)) U { unsigned a:20; }; int main(void) { union U u[2]; u[0].a = 0xabcde; u[1].a = 0x12345; return u[0].a == 0xabcde && u[1].a == 0x12345 && sizeof(union U) == 3; }", {1, 1, 1, 1, 1, 1, 1}},
 		/* A bit-field of 40 bits declared packed, between two chars, is bytes 1 to 5 of 7: 0x1234567890 is 90 78 56 34 12 (little endian) and 12 34 56 78 90 (big endian); the chars stay and a signed field keeps its sign. */
 		{"struct M { char c; long long b:40 __attribute__((packed)); char e; }; int main(void) { struct M s; unsigned char *p = (unsigned char *)&s; s.c = 0x11; s.e = 0x22; s.b = 0x1234567890LL; return p[1]; }", {144, 144, 144, 144, 18, 18, 18}},
@@ -1623,6 +1625,73 @@ test_irgen_packed_bitfields(void)
 	};
 
 	run_target_cases(cases, sizeof(cases) / sizeof(cases[0]));
+	test_irgen_packed_bitfield_volatile();
+}
+
+/*
+ * Checks that every piece of a packed bit-field whose unit reaches beyond
+ * the object is accessed as volatile when the object is.  The field b of
+ * {unsigned a:4, b:32} lies in 5 bytes, loaded and stored as 4 and 1 on
+ * x86_64; the field a of the union {unsigned a:20} lies in 3 bytes, 2 and 1.
+ * Writing b loads the pieces and stores them; reading a loads them.  Each
+ * function also stores its parameter to the parameter's slot and loads it
+ * once, which is not volatile.  The same accesses through an object that is
+ * not volatile carry no mark.
+ */
+static void
+test_irgen_packed_bitfield_volatile(void)
+{
+	static const char source[] =
+	    "struct __attribute__((packed)) D { unsigned a:4; unsigned b:32; };\n"
+	    "union __attribute__((packed)) U { unsigned a:20; };\n"
+	    "void vwrite(volatile struct D *p) { p->b = 0x12345678; }\n"
+	    "unsigned vread(volatile union U *u) { return u->a; }\n"
+	    "void plainwrite(struct D *p) { p->b = 0x12345678; }\n";
+	static const struct {
+		const char *name;
+		unsigned long loads;
+		unsigned long stores;
+		unsigned long volatile_loads;
+		unsigned long volatile_stores;
+	} expected[] = {
+		{"vwrite", 3, 3, 2, 2},
+		{"vread", 3, 1, 2, 0},
+		{"plainwrite", 3, 3, 0, 0}
+	};
+	struct fe_test_unit unit;
+	const struct fe_symbol *symbol;
+	const struct ir_func *func;
+	unsigned index;
+	int status;
+
+	status = fe_test_open(&unit, "x86_64", source, 0);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	for (index = 0;
+	     status == 0 && index < sizeof(expected) / sizeof(expected[0]);
+	     index++) {
+		symbol = find_function(&unit, expected[index].name);
+		CHECK(symbol != NULL);
+		if (symbol == NULL)
+			break;
+
+		status = fe_irgen_function(&unit.ctx, (struct fe_symbol *)symbol, symbol->function);
+		CHECK_I64(status, 0);
+		if (status != 0)
+			break;
+
+		func = ir_symbol_at(&unit.module, symbol->ir_symbol - 1)->func;
+		CHECK_U64(count_accesses(func, IR_LOAD, 0), expected[index].loads);
+		CHECK_U64(count_accesses(func, IR_STORE, 0), expected[index].stores);
+		CHECK_U64(count_accesses(func, IR_LOAD, IR_FLAG_VOLATILE), expected[index].volatile_loads);
+		CHECK_U64(count_accesses(func, IR_STORE, IR_FLAG_VOLATILE), expected[index].volatile_stores);
+	}
+
+	fe_test_close(&unit);
 }
 
 /*
