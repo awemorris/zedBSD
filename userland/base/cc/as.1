@@ -896,7 +896,7 @@ Write each value as four bytes.
 Write each value as eight bytes.
 .TP
 .BI .word " expression" ", ..."
-Write each value as two bytes on x86_64 and four bytes on the other targets.
+Write each value as two bytes on x86_64, i386, PowerPC and m68k, and four bytes on the other targets.
 .PP
 .RS
 The data directives write the bytes in the byte order of the target.
@@ -918,6 +918,31 @@ bytes, filled with the byte
 (zero by default).
 In a section with contents a count is at most 1 GiB; in a section that has
 no contents in the file only zero may be the fill.
+.TP
+.BI .org " offset" ", \fIfill\fP"
+Move forward to
+.I offset
+bytes from the start of the section, writing the byte
+.I fill
+(zero by default, also in code) in the gap.
+The offset may be a distance between two labels of the section that are
+already defined, such as
+.BR "1024 \- (. \- start)" .
+The location cannot move backwards.
+In a section that has no contents in the file the offset only counts.
+.TP
+.BI .fill " repeat" ", \fIsize\fP, \fIvalue\fP"
+Write the
+.I value
+as
+.I size
+bytes (1 by default, at most 8) in the byte order of the target,
+.I repeat
+times.
+The value is zero by default; a size below 8 holds the low bytes of it, and
+a size of 8 the whole 64-bit value.
+The count may be a distance between labels, as in
+.BR .org .
 .TP
 .BI .ascii " string" ", ..."
 Write the bytes of each string.
@@ -1081,6 +1106,15 @@ does nothing.
 .IP \(bu 2
 Branches are never made shorter or longer to suit the distance: on x86_64
 they are always the 32-bit form.
+The assembler can run in passes for a CPU whose instructions have a short
+and a long form, but no CPU asks for it yet.
+A CPU that does gets its text assembled once more for every round of
+instructions that had to be made longer, and at most the number of such
+instructions plus two times in all.
+A distance between two labels that is read at once (as in
+.BR ".fill 8 \- (. \- start)" )
+is a constant to every CPU, so on x86_64 an immediate or displacement made of
+one takes the short form when its value fits a signed byte.
 .IP \(bu 2
 Only the 64-bit mode of x86_64 is assembled, and only the baseline 64-bit
 ARM architecture.

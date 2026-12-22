@@ -725,7 +725,9 @@ const struct as_target_ops x64_as_target_ops = {
 	x64_as_modifier,
 	x64_as_directive,
 	x64_as_data_reloc,
-	x64_as_fill_code
+	x64_as_fill_code,
+	0,
+	NULL
 };
 
 static const struct x64_register_name *x64_register_lookup(const char *text, size_t length);

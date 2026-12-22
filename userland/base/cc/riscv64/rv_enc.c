@@ -704,7 +704,9 @@ const struct as_target_ops rv_as_target_ops = {
 	rv_as_modifier,
 	rv_as_directive,
 	rv_as_data_reloc,
-	rv_as_fill_code
+	rv_as_fill_code,
+	0,
+	NULL
 };
 
 static const struct rv_form *rv_find_form(const char *mnemonic, unsigned *aq, unsigned *rl);
