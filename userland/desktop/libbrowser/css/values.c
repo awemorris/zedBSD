@@ -14490,3 +14490,446 @@ values_transform_origin(
 	values_add(out, made, first_property + 2, &depth);
 	return 0;
 }
+
+/* The texts a computed value of a registered custom property is written with (its tokens point at them). */
+static const uint16_t values_computed_px[] = { 'p', 'x' };
+static const uint16_t values_computed_deg[] = { 'd', 'e', 'g' };
+static const uint16_t values_computed_s[] = { 's' };
+static const uint16_t values_computed_rgba[] = { 'r', 'g', 'b', 'a' };
+static const uint16_t values_computed_calc[] = { 'c', 'a', 'l', 'c' };
+static const uint16_t values_computed_currentcolor[] = { 'c', 'u', 'r', 'r', 'e', 'n', 't', 'c', 'o', 'l', 'o', 'r' };
+
+static int values_computed_sum(const struct css_calc_sum *sum, const struct css_custom_metrics *metrics, double *px, double *percent, int *has_percent);
+static int values_computed_pick(const struct css_calc *calc, const struct css_custom_metrics *metrics, double *px);
+
+/* Makes a token of a computed value. */
+static void
+values_computed_token(
+	struct css_token *token,
+	int type,
+	double number,
+	const uint16_t *text,
+	size_t length)
+{
+	memset(token, 0, sizeof(*token));
+	token->type = type;
+	token->number = number;
+	token->text = text;
+	token->length = length;
+}
+
+/* Rounds a number to six significant digits, as many as a computed value keeps (the calculations are made in single precision). */
+static double
+values_computed_round(
+	double value)
+{
+	double scale;
+	int exponent;
+
+	if (value == 0.0 || !isfinite(value))
+		return value == 0.0 ? 0.0 : value;
+	exponent = (int)floor(log10(fabs(value)));
+	if (exponent > 300 || exponent < -300)
+		return value;
+	scale = pow(10.0, (double)(5 - exponent));
+	return floor(value * scale + 0.5) / scale;
+}
+
+/* The pixels a length of a unit (CSS_DUNIT_*) stands for; 0 when the unit is not one the value can be computed with. */
+static int
+values_computed_unit(
+	int unit,
+	double number,
+	const struct css_custom_metrics *metrics,
+	double *px)
+{
+	switch (unit) {
+	case CSS_DUNIT_PX:
+		*px = number;
+		return 1;
+	case CSS_DUNIT_PT:
+		*px = number * 96.0 / 72.0;
+		return 1;
+	case CSS_DUNIT_PC:
+		*px = number * 16.0;
+		return 1;
+	case CSS_DUNIT_IN:
+		*px = number * 96.0;
+		return 1;
+	case CSS_DUNIT_CM:
+		*px = number * 96.0 / 2.54;
+		return 1;
+	case CSS_DUNIT_MM:
+		*px = number * 96.0 / 25.4;
+		return 1;
+	default:
+		break;
+	}
+
+	/* The relative lengths need what they are measured from. */
+	if (metrics == NULL)
+		return 0;
+	switch (unit) {
+	case CSS_DUNIT_EM:
+		*px = number * metrics->font_size;
+		return 1;
+	case CSS_DUNIT_EX:
+		*px = number * metrics->font_size * 0.5;
+		return 1;
+	case CSS_DUNIT_REM:
+		*px = number * metrics->root_font_size;
+		return 1;
+	case CSS_DUNIT_LH:
+		*px = number * metrics->line_height;
+		return 1;
+	case CSS_DUNIT_VW:
+	case CSS_DUNIT_VI:
+		*px = number * metrics->viewport_width / 100.0;
+		return 1;
+	case CSS_DUNIT_VH:
+	case CSS_DUNIT_VB:
+		*px = number * metrics->viewport_height / 100.0;
+		return 1;
+	case CSS_DUNIT_VMIN:
+		*px = number * fmin(metrics->viewport_width, metrics->viewport_height) / 100.0;
+		return 1;
+	case CSS_DUNIT_VMAX:
+		*px = number * fmax(metrics->viewport_width, metrics->viewport_height) / 100.0;
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/*
+ * The pixels and the percentage of one sum of a calculation of lengths (*has_percent: it has a percentage, even of zero); 0 when it
+ * holds a length the value cannot be computed with (a container's, or a relative one without the metrics).
+ */
+static int
+values_computed_sum(
+	const struct css_calc_sum *sum,
+	const struct css_custom_metrics *metrics,
+	double *px,
+	double *percent,
+	int *has_percent)
+{
+	double nested;
+	double small;
+	double large;
+
+	if (sum->cqw != 0.0f || sum->cqh != 0.0f)
+		return 0;
+	*px = sum->px;
+	if (sum->em != 0.0f || sum->ex != 0.0f || sum->rem != 0.0f || sum->vw != 0.0f || sum->vh != 0.0f || sum->vmin != 0.0f ||
+	    sum->vmax != 0.0f) {
+		if (metrics == NULL)
+			return 0;
+		small = fmin(metrics->viewport_width, metrics->viewport_height);
+		large = fmax(metrics->viewport_width, metrics->viewport_height);
+		*px += (double)sum->em * metrics->font_size + (double)sum->ex * metrics->font_size * 0.5 + (double)sum->rem * metrics->root_font_size +
+		    (double)sum->vw * metrics->viewport_width / 100.0 + (double)sum->vh * metrics->viewport_height / 100.0 +
+		    (double)sum->vmin * small / 100.0 + (double)sum->vmax * large / 100.0;
+	}
+	*percent = sum->percent;
+	*has_percent = sum->has_percent || sum->percent != 0.0f;
+	if (sum->nested != NULL) {
+		if (!values_computed_pick(sum->nested, metrics, &nested))
+			return 0;
+		*px += nested * sum->nested_factor;
+	}
+	return 1;
+}
+
+/* The pixels a min(), max() or clamp() of lengths picks; 0 when one of them holds a percentage or cannot be computed. */
+static int
+values_computed_pick(
+	const struct css_calc *calc,
+	const struct css_custom_metrics *metrics,
+	double *px)
+{
+	double values[CSS_CALC_ARGUMENTS];
+	double percent;
+	double result;
+	size_t index;
+	int has_percent;
+
+	if (calc->count == 0 || calc->count > CSS_CALC_ARGUMENTS)
+		return 0;
+	for (index = 0; index < calc->count; index++) {
+		if (!values_computed_sum(&calc->sums[index], metrics, &values[index], &percent, &has_percent) || has_percent)
+			return 0;
+	}
+	result = values[0];
+	if (calc->operation == CSS_CALC_MIN) {
+		for (index = 1; index < calc->count; index++)
+			result = fmin(result, values[index]);
+	} else if (calc->operation == CSS_CALC_MAX) {
+		for (index = 1; index < calc->count; index++)
+			result = fmax(result, values[index]);
+	} else if (calc->operation == CSS_CALC_CLAMP) {
+		if (calc->count != 3U)
+			return 0;
+		result = fmax(values[0], fmin(values[1], values[2]));
+	}
+	*px = result;
+	return 1;
+}
+
+/* The operation (CSS_CALC_*) of a math function's name token, or -1 for another token. */
+static int
+values_computed_operation(
+	const struct css_token *token)
+{
+	if (token->type != CSS_TOKEN_FUNCTION)
+		return -1;
+	if (css_ident_equal(token, "calc") || css_ident_equal(token, "-webkit-calc"))
+		return CSS_CALC_SUM;
+	if (css_ident_equal(token, "min"))
+		return CSS_CALC_MIN;
+	if (css_ident_equal(token, "max"))
+		return CSS_CALC_MAX;
+	if (css_ident_equal(token, "clamp"))
+		return CSS_CALC_CLAMP;
+	return -1;
+}
+
+/* The computed value of a color: currentcolor, or rgb() (rgba() with an alpha that is not 1). */
+static int
+values_computed_color(
+	const struct css_token *in,
+	size_t count,
+	struct css_token *out,
+	size_t *out_count)
+{
+	uint32_t color;
+	size_t made;
+
+	if ((count == 1U && in[0].type == CSS_TOKEN_IDENT && css_ident_equal(&in[0], "currentcolor")) ||
+	    (css_parse_color(in, count, &color) == 0 && color == CSS_CURRENT_COLOR)) {
+		values_computed_token(&out[0], CSS_TOKEN_IDENT, 0.0, values_computed_currentcolor,
+		    sizeof(values_computed_currentcolor) / sizeof(values_computed_currentcolor[0]));
+		*out_count = 1;
+		return 1;
+	}
+	if (css_parse_color(in, count, &color) != 0)
+		return 0;
+	made = 0;
+	values_computed_token(&out[made++], CSS_TOKEN_FUNCTION, 0.0, values_computed_rgba, (color >> 24) == 0xffU ? 3U : 4U);
+	values_computed_token(&out[made++], CSS_TOKEN_NUMBER, (double)((color >> 16) & 0xffU), NULL, 0);
+	values_computed_token(&out[made++], CSS_TOKEN_COMMA, 0.0, NULL, 0);
+	values_computed_token(&out[made++], CSS_TOKEN_WHITESPACE, 0.0, NULL, 0);
+	values_computed_token(&out[made++], CSS_TOKEN_NUMBER, (double)((color >> 8) & 0xffU), NULL, 0);
+	values_computed_token(&out[made++], CSS_TOKEN_COMMA, 0.0, NULL, 0);
+	values_computed_token(&out[made++], CSS_TOKEN_WHITESPACE, 0.0, NULL, 0);
+	values_computed_token(&out[made++], CSS_TOKEN_NUMBER, (double)(color & 0xffU), NULL, 0);
+	if ((color >> 24) != 0xffU) {
+		values_computed_token(&out[made++], CSS_TOKEN_COMMA, 0.0, NULL, 0);
+		values_computed_token(&out[made++], CSS_TOKEN_WHITESPACE, 0.0, NULL, 0);
+		values_computed_token(&out[made++], CSS_TOKEN_NUMBER, floor((double)(color >> 24) / 255.0 * 1000.0 + 0.5) / 1000.0, NULL, 0);
+	}
+	values_computed_token(&out[made++], CSS_TOKEN_CLOSE_PAREN, 0.0, NULL, 0);
+	*out_count = made;
+	return 1;
+}
+
+/* The computed value of a number, an integer, a percentage, an angle (in degrees) or a time (in seconds). */
+static int
+values_computed_fixed(
+	int syntax,
+	const struct css_token *in,
+	size_t count,
+	struct css_token *out,
+	size_t *out_count)
+{
+	struct values_fixed fixed;
+	float number;
+	int type;
+	int integer;
+
+	/* One token, or one math function of the type. */
+	integer = 0;
+	if (count == 1U) {
+		if (in[0].type == CSS_TOKEN_NUMBER) {
+			fixed.type = VALUES_FIXED_NUMBER;
+			fixed.value = (float)in[0].number;
+			integer = in[0].integer;
+		} else if (in[0].type == CSS_TOKEN_PERCENTAGE) {
+			fixed.type = VALUES_FIXED_PERCENT;
+			fixed.value = (float)in[0].number;
+		} else if (values_time_token(&in[0], &number)) {
+			fixed.type = VALUES_FIXED_TIME;
+			fixed.value = number;
+		} else if (values_angle(&in[0], &number) == 0) {
+			fixed.type = VALUES_FIXED_ANGLE;
+			fixed.value = number;
+		} else {
+			return 0;
+		}
+	} else if (values_computed_operation(&in[0]) < 0 || values_function_length(in, count) != count ||
+	    values_fixed_calc(in, count, &fixed) != 0) {
+		return 0;
+	}
+
+	/* The type the syntax takes, in its canonical unit. */
+	switch (syntax) {
+	case CSS_SYNTAX_NUMBER:
+	case CSS_SYNTAX_INTEGER:
+		type = VALUES_FIXED_NUMBER;
+		break;
+	case CSS_SYNTAX_PERCENTAGE:
+		type = VALUES_FIXED_PERCENT;
+		break;
+	case CSS_SYNTAX_ANGLE:
+		type = VALUES_FIXED_ANGLE;
+		break;
+	default:
+		type = VALUES_FIXED_TIME;
+		break;
+	}
+	if (fixed.type != type)
+		return 0;
+	if (syntax == CSS_SYNTAX_INTEGER) {
+		/* One number is taken at its own precision, so that a large integer is not changed by the float of the calculation. */
+		values_computed_token(&out[0], CSS_TOKEN_NUMBER, count == 1U ? floor(in[0].number + 0.5) : floor((double)fixed.value + 0.5), NULL, 0);
+		out[0].integer = 1;
+	} else if (syntax == CSS_SYNTAX_NUMBER) {
+		/* An integer written as one is kept as it is; another number is rounded to six significant digits. */
+		values_computed_token(&out[0], CSS_TOKEN_NUMBER,
+		    count == 1U ? (integer ? in[0].number : values_computed_round(in[0].number)) : values_computed_round(fixed.value), NULL, 0);
+		out[0].integer = integer;
+	} else if (syntax == CSS_SYNTAX_PERCENTAGE) {
+		values_computed_token(&out[0], CSS_TOKEN_PERCENTAGE, count == 1U ? values_computed_round(in[0].number) : values_computed_round(fixed.value), NULL, 0);
+	} else if (syntax == CSS_SYNTAX_ANGLE) {
+		values_computed_token(&out[0], CSS_TOKEN_DIMENSION, values_computed_round(fixed.value), values_computed_deg, 3U);
+	} else {
+		values_computed_token(&out[0], CSS_TOKEN_DIMENSION, values_computed_round(fixed.value), values_computed_s, 1U);
+	}
+	*out_count = 1;
+	return 1;
+}
+
+/* The computed value of a length, or of a length-percentage (a percentage, or calc() of a percentage and pixels). */
+static int
+values_computed_length(
+	int syntax,
+	const struct css_token *in,
+	size_t count,
+	const struct css_custom_metrics *metrics,
+	struct wb_arena *arena,
+	struct css_token *out,
+	size_t *out_count)
+{
+	struct css_calc calc;
+	double px;
+	double percent;
+	int has_percent;
+	int operation;
+	int unit;
+
+	/* One token: a dimension, a zero or a percentage. */
+	px = 0.0;
+	percent = 0.0;
+	has_percent = 0;
+	if (count == 1U) {
+		if (in[0].type == CSS_TOKEN_NUMBER && in[0].number == 0.0) {
+			px = 0.0;
+		} else if (in[0].type == CSS_TOKEN_PERCENTAGE && syntax == CSS_SYNTAX_LENGTH_PERCENTAGE) {
+			percent = in[0].number;
+			has_percent = 1;
+		} else if (in[0].type == CSS_TOKEN_DIMENSION && css_ident_equal(&in[0], "q")) {
+			px = in[0].number * 96.0 / 101.6;
+		} else if (!values_unit(&in[0], &unit) || !values_computed_unit(unit, in[0].number, metrics, &px)) {
+			return 0;
+		}
+	} else {
+		/* One math function, whose sums are added up (a min(), max() or clamp() of percentages is not). */
+		operation = values_computed_operation(&in[0]);
+		if (operation < 0 || values_function_length(in, count) != count || in[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
+			return 0;
+		memset(&calc, 0, sizeof(calc));
+		if (values_calc_arguments(arena, in + 1, count - 2U, operation, &calc) != 0)
+			return 0;
+		if (calc.count == 0) {
+			if (calc.sums[0].px != 0.0f)
+				return 0;
+		} else if (operation == CSS_CALC_SUM) {
+			if (!values_computed_sum(&calc.sums[0], metrics, &px, &percent, &has_percent))
+				return 0;
+		} else if (!values_computed_pick(&calc, metrics, &px)) {
+			return 0;
+		}
+	}
+
+	/* Pixels alone, a percentage alone, or calc() of the two. */
+	px = values_computed_round(px);
+	percent = values_computed_round(percent);
+	if (has_percent && syntax != CSS_SYNTAX_LENGTH_PERCENTAGE)
+		return 0;
+	if (!has_percent) {
+		values_computed_token(&out[0], CSS_TOKEN_DIMENSION, px, values_computed_px, 2U);
+		*out_count = 1;
+		return 1;
+	}
+	if (px == 0.0) {
+		values_computed_token(&out[0], CSS_TOKEN_PERCENTAGE, percent, NULL, 0);
+		*out_count = 1;
+		return 1;
+	}
+	values_computed_token(&out[0], CSS_TOKEN_FUNCTION, 0.0, values_computed_calc, 4U);
+	values_computed_token(&out[1], CSS_TOKEN_PERCENTAGE, percent, NULL, 0);
+	values_computed_token(&out[2], CSS_TOKEN_WHITESPACE, 0.0, NULL, 0);
+	values_computed_token(&out[3], CSS_TOKEN_DELIM, 0.0, NULL, 0);
+	out[3].delim = px < 0.0 ? '-' : '+';
+	values_computed_token(&out[4], CSS_TOKEN_WHITESPACE, 0.0, NULL, 0);
+	values_computed_token(&out[5], CSS_TOKEN_DIMENSION, fabs(px), values_computed_px, 2U);
+	values_computed_token(&out[6], CSS_TOKEN_CLOSE_PAREN, 0.0, NULL, 0);
+	*out_count = 7;
+	return 1;
+}
+
+/*
+ * Makes the computed value of a registered custom property's value (whitespace around it allowed) of a syntax (CSS_SYNTAX_*) into out
+ * (CSS_CUSTOM_COMPUTED_TOKENS of them; their texts are static): a color as rgb() or rgba() (or currentcolor), a number, a percentage, an
+ * angle in degrees or a time in seconds with its math function worked out, an integer rounded, and a length in pixels (a percentage of
+ * a length-percentage kept, beside the pixels in calc()).  The lengths relative to the element are measured with the metrics (NULL:
+ * those are not computed).  The arena takes what a math function needs while it is read.  Returns 1 when it made the value, 0 when
+ * the value is to be kept as it is: a syntax whose values are kept as written, or a value it cannot compute.
+ */
+int
+css_custom_computed(
+	int syntax,
+	const struct css_token *in,
+	size_t count,
+	const struct css_custom_metrics *metrics,
+	struct wb_arena *arena,
+	struct css_token *out,
+	size_t *out_count)
+{
+	/* The value without the whitespace around it. */
+	*out_count = 0;
+	while (count > 0 && in[0].type == CSS_TOKEN_WHITESPACE) {
+		in++;
+		count--;
+	}
+	while (count > 0 && in[count - 1U].type == CSS_TOKEN_WHITESPACE)
+		count--;
+	if (count == 0)
+		return 0;
+
+	/* Each syntax its own way. */
+	switch (syntax) {
+	case CSS_SYNTAX_COLOR:
+		return values_computed_color(in, count, out, out_count);
+	case CSS_SYNTAX_NUMBER:
+	case CSS_SYNTAX_INTEGER:
+	case CSS_SYNTAX_PERCENTAGE:
+	case CSS_SYNTAX_ANGLE:
+	case CSS_SYNTAX_TIME:
+		return values_computed_fixed(syntax, in, count, out, out_count);
+	case CSS_SYNTAX_LENGTH:
+	case CSS_SYNTAX_LENGTH_PERCENTAGE:
+		return values_computed_length(syntax, in, count, metrics, arena, out, out_count);
+	default:
+		return 0;
+	}
+}
