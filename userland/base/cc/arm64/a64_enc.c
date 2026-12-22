@@ -861,13 +861,15 @@ static const struct a64_form a64_forms[] = {
 	{ "adrp", 2, { A64F_X, A64F_ADRP, 0, 0, 0 }, { A64FK_RD, A64FK_ADR, 0, 0, 0 }, 0, 0x90000000U },
 
 	/*
-	 * SVC, BRK, NOP, WFE (HINT #2), MRS and MSR (the system register fills bits 20:5), DMB and CLREX (CRm = 15 when written without an operand).
+	 * SVC, BRK, HVC, SMC, NOP, WFE (HINT #2), MRS and MSR (the system register fills bits 20:5), DMB and CLREX (CRm = 15 when written without an operand).
 	 *
 	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
 	 * the A64 instruction set description (A64 ISA release 2023-09).
 	 */
 	{ "svc", 1, { A64F_IMM, 0, 0, 0, 0 }, { A64FK_IMM16_SVC, 0, 0, 0, 0 }, 0, 0xD4000001U },
 	{ "brk", 1, { A64F_IMM, 0, 0, 0, 0 }, { A64FK_IMM16_SVC, 0, 0, 0, 0 }, 0, 0xD4200000U },
+	{ "hvc", 1, { A64F_IMM, 0, 0, 0, 0 }, { A64FK_IMM16_SVC, 0, 0, 0, 0 }, 0, 0xD4000002U },
+	{ "smc", 1, { A64F_IMM, 0, 0, 0, 0 }, { A64FK_IMM16_SVC, 0, 0, 0, 0 }, 0, 0xD4000003U },
 	{ "nop", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD503201FU },
 	{ "wfe", 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0xD503205FU },
 	{ "mrs", 2, { A64F_X, A64F_SYSREG, 0, 0, 0 }, { A64FK_RD, A64FK_SYSREG, 0, 0, 0 }, 0, 0xD5200000U },
@@ -1925,6 +1927,33 @@ a64_system_register_lookup(
 		different = strcmp(name, a64_system_register_names[index].name);
 		if (different == 0) {
 			*value = a64_system_register_names[index].value;
+			return 0;
+		}
+	}
+
+	/*
+	 * The breakpoint and watchpoint registers dbg<b|w><v|c>r<n>_el1, n 0 to 15: op0 2, op1 0, CRn 0, CRm n and op2 4
+	 * (bvr), 5 (bcr), 6 (wvr) or 7 (wcr).
+	 *
+	 * Values referenced: [ARMARM] the descriptions of DBGBVR<n>_EL1, DBGBCR<n>_EL1, DBGWVR<n>_EL1 and DBGWCR<n>_EL1.
+	 */
+	different = strncmp(name, "dbg", 3);
+	if (different == 0 &&
+	    (name[3] == 'b' || name[3] == 'w') &&
+	    (name[4] == 'v' || name[4] == 'c') &&
+	    name[5] == 'r') {
+		position = 6;
+		found = a64_system_register_number(name, &position, 15, &crm);
+		different = 1;
+		if (found)
+			different = strcmp(name + position, "_el1");
+		if (different == 0) {
+			op2 = 4U;
+			if (name[3] == 'w')
+				op2 += 2U;
+			if (name[4] == 'c')
+				op2 += 1U;
+			*value = A64_SYSREG(2U, 0U, 0U, crm, op2);
 			return 0;
 		}
 	}
