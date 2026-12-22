@@ -2266,7 +2266,7 @@ css_engine_commit(
 		element->anchor_last = 0;
 
 	/*
-	 * A running transition of the element's transform or of a length shows its value now in place of the cascade's.  Not when a
+	 * A running transition of the element's transform, opacity or a length shows its value now in place of the cascade's.  Not when a
 	 * query container's size was not known to this computation: its values are not final and the layout is made again.
 	 */
 	if (!cascade_animation_suppressed && engine->motions != NULL && !record->container_missed) {
@@ -14354,8 +14354,11 @@ cascade_animation_composite(
 	return composite;
 }
 
-/* Applies an @keyframes rule's opacity at a progress, mixed between the keyframes around it (the style's own value for a missing end). */
-static void
+/*
+ * Applies an @keyframes rule's opacity at a progress, mixed between the keyframes around it (the style's own value for a missing end).
+ * Returns whether a keyframe gave the opacity (the style's own value is left when none does).
+ */
+static int
 cascade_animation_opacity(
 	struct css_engine *engine,
 	struct css_style *style,
@@ -14374,7 +14377,9 @@ cascade_animation_opacity(
 	float share;
 	size_t index;
 	size_t declaration;
+	int given;
 
+	given = 0;
 	from = style->opacity;
 	to = style->opacity;
 	from_offset = 0.0f;
@@ -14385,6 +14390,7 @@ cascade_animation_opacity(
 		for (declaration = 0; declaration < frame->declaration_count; declaration++) {
 			if (frame->declarations[declaration].property != CSS_PROP_OPACITY || cascade_animation_held(engine, style, CSS_PROP_OPACITY))
 				continue;
+			given = 1;
 			*scratch = *style;
 			cascade_apply(engine, scratch, parent, &frame->declarations[declaration]);
 			if (cascade_animation_composite(animation, frame) != 0)
@@ -14407,6 +14413,7 @@ cascade_animation_opacity(
 		style->opacity = 0.0f;
 	if (style->opacity > 1.0f)
 		style->opacity = 1.0f;
+	return given;
 }
 
 /* The motion channel (transform, translate or scale) an @keyframes declaration's property belongs to; -1 for any other. */
@@ -14750,8 +14757,8 @@ cascade_animation_clocked(
 			mask |= 1 << channel;
 		moves |= more;
 	}
-	if (*got)
-		cascade_animation_opacity(engine, style, parent, rule, animation, scratch, *progress);
+	if (*got && cascade_animation_opacity(engine, style, parent, rule, animation, scratch, *progress))
+		mask |= CSS_MOTION_OPACITY_MASK;
 	css_motions_animation_apply(engine->motions, element, index, mask, moves);
 	free(work);
 	return 1;
@@ -15628,7 +15635,7 @@ cascade_animation_one(
 	if (!clocked) {
 		got = cascade_animation_settled(animation, &progress);
 		if (got)
-			cascade_animation_opacity(engine, style, parent, rule, animation, scratch, progress);
+			(void)cascade_animation_opacity(engine, style, parent, rule, animation, scratch, progress);
 	}
 
 	/* The filters and tracks only of an animation with an effect now. */
