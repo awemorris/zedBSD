@@ -170,7 +170,10 @@ changes, or the device is unplugged or disabled, the sound moves to the new defa
 device within about a second; with no device the stream plays to the clock, so that a
 player's clock and its writing go on, and tries the device again each second and when
 Windows says a device came.  A stream is never lost, so `kl_audio_stream_dispatch` does
-not return `EPIPE` and no `KL_AUDIO_EVENT_LOST` comes.  The time of `kl_audio_stream_position`
+not return `EPIPE` and no `KL_AUDIO_EVENT_LOST` comes.  `kl_audio_stream_open` does not
+wait for the device: the stream starts on the clock and moves to the device as soon as it
+opens.  A control that answers `ETIMEDOUT` (the thread was held up by a slow device) is
+still carried out later, and the next control answers `EAGAIN` until it is.  The time of `kl_audio_stream_position`
 is in the nanoseconds of the performance counter, the clock libbrowser's monotonic time
 uses.  What the sound is doing is printed on the standard error and to the debugger, as
 lines that start with `keiland: sound:`.  The system's audio controls (`kl_system_audio_*`)

@@ -3624,7 +3624,7 @@ layout_box_paint_same(
 		return 0;
 	if (style->color != with->color || style->paint_color != with->paint_color)
 		return 0;
-	if (style->background_gradient != with->background_gradient)
+	if (style->background_gradient != with->background_gradient || style->mask_gradient != with->mask_gradient || style->border_image != with->border_image)
 		return 0;
 	if (memcmp(style->border_color, with->border_color, sizeof(style->border_color)) != 0)
 		return 0;
@@ -3690,7 +3690,7 @@ box_patch_colors(
 	style->background_size_keyword = from->background_size_keyword;
 	memcpy(style->object_position, from->object_position, sizeof(style->object_position));
 
-	/* The lists of the layers (only their places and sizes differ): over the box's own copy, which box_own_effects made. */
+	/* The lists of the layers (only their places and sizes, and the gradients of the layers, differ): over the box's own copy, which box_own_effects made. */
 	if (style->background_more != NULL && from->background_more != NULL)
 		memcpy((struct css_background_more *)style->background_more, from->background_more, sizeof(*style->background_more));
 
@@ -3711,9 +3711,13 @@ box_patch_colors(
 	style->paint_color = from->paint_color;
 	css_style_svg_paint_take(style, from);
 
-	/* The gradient: the layout reads only whether there is one, and it is drawn of the style each time. */
-	if (style->background_gradient != NULL && from->background_gradient != NULL && style->background_more == NULL && from->background_more == NULL)
+	/* The gradients of the background, the mask and the border image: the layout reads only whether there is one, and they are drawn of the style each time. */
+	if (style->background_gradient != NULL && from->background_gradient != NULL)
 		style->background_gradient = from->background_gradient;
+	if (style->mask_gradient != NULL && from->mask_gradient != NULL)
+		style->mask_gradient = from->mask_gradient;
+	if (style->border_image != NULL && from->border_image != NULL && style->border_image->gradient != NULL && from->border_image->gradient != NULL)
+		style->border_image = from->border_image;
 
 	/* No shadow. */
 	if (from->shadows == NULL || from->shadow_count <= 0) {

@@ -201,6 +201,44 @@ fe_const_int(
 	return 1;
 }
 
+/*
+ * Tells whether a typed expression folds to a constant for
+ * __builtin_constant_p: 1 or 0, with nothing reported.
+ *
+ * The answer follows GCC and Clang without optimization: an integer, a
+ * floating or a complex value, a null pointer, an integer cast to a pointer
+ * and the address of a string literal are constants; the address of an
+ * object or a function is not, nor is anything with a side effect.
+ */
+int
+fe_const_probe(
+	struct fe_ctx *ctx,
+	const struct fe_expr *expr)
+{
+	struct fe_const constant;
+	int status;
+
+	/* A tree that was never typed has no value to fold. */
+	if (expr == NULL || expr->type == NULL)
+		return 0;
+
+	/* Folds the tree as widely as a static initializer allows, with the error reports switched off. */
+	memset(&constant, 0, sizeof(constant));
+	status = eval_quiet(ctx, expr, FE_CONST_INITIALIZER, &constant);
+	if (status != 1)
+		return 0;
+
+	/* An address is a constant only when it is not that of an object or a function. */
+	if (constant.kind == FE_CONST_ADDRESS && constant.symbol != NULL)
+		return 0;
+
+	/* Succeeded: an integer, a floating value, or an address without a symbol. */
+	if (constant.kind == FE_CONST_NONE)
+		return 0;
+
+	return 1;
+}
+
 /* Evaluates an integer constant expression node. */
 static int
 eval(
