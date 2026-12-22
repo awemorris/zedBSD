@@ -1087,3 +1087,96 @@ layout_clip_path_shape(
 		return 0;
 	}
 }
+
+/*
+ * Finds the rectangle an inline box's clip-path clips its painting to, in the
+ * page's pixels: the shape is worked out over the box's border box where
+ * it stands on all the block's lines (the union of its spans), as the box
+ * would be if it were laid out whole.  0 when the box is not clipped, or
+ * stands in a vertical writing mode.
+ */
+int
+layout_inline_clip_shape(
+	const struct layout_tree *tree,
+	const struct layout_box *block,
+	const struct layout_box *box,
+	struct layout_clip_shape *out)
+{
+	const struct layout_line *line;
+	const struct layout_decoration *decoration;
+	struct layout_box placed;
+	layout_unit origin_x;
+	layout_unit origin_y;
+	layout_unit x0;
+	layout_unit x1;
+	layout_unit top;
+	layout_unit bottom;
+	layout_unit min_x;
+	layout_unit min_y;
+	layout_unit max_x;
+	layout_unit max_y;
+	layout_unit side;
+	size_t index;
+	size_t item;
+	int found;
+
+	memset(out, 0, sizeof(*out));
+	if (box->style->clip_url == NULL && box->style->clip_shape == NULL)
+		return 0;
+	if (block->vertical_inline != 0)
+		return 0;
+
+	/* The spans of the box on each line, each a border box as the line's decoration says. */
+	origin_x = block->x + block->border[CSS_LEFT] + block->padding[CSS_LEFT];
+	origin_y = block->y + block->border[CSS_TOP] + block->padding[CSS_TOP];
+	min_x = 0;
+	min_y = 0;
+	max_x = 0;
+	max_y = 0;
+	found = 0;
+	for (index = 0; index < block->line_count; index++) {
+		line = &block->lines[index];
+		for (item = 0; item < line->decoration_count; item++) {
+			decoration = &line->decorations[item];
+			if (decoration->box != box)
+				continue;
+			x0 = origin_x + line->left + decoration->x;
+			x1 = x0 + decoration->width;
+			if (decoration->has_left)
+				x0 += box->margin[CSS_LEFT];
+			if (decoration->has_right)
+				x1 -= box->margin[CSS_RIGHT];
+			if (x1 <= x0)
+				continue;
+			top = origin_y + line->y + line->baseline + decoration->shift - decoration->ascent - box->padding[CSS_TOP] - box->border[CSS_TOP];
+			bottom = top + box->border[CSS_TOP] + box->padding[CSS_TOP] + decoration->ascent + decoration->descent + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+			if (!found || x0 < min_x)
+				min_x = x0;
+			if (!found || x1 > max_x)
+				max_x = x1;
+			if (!found || top < min_y)
+				min_y = top;
+			if (!found || bottom > max_y)
+				max_y = bottom;
+			found = 1;
+		}
+	}
+	if (!found)
+		return 0;
+
+	/* The box as one piece over the union, its content the border box less its edges. */
+	placed = *box;
+	placed.x = min_x;
+	placed.y = min_y;
+	side = max_x - min_x - box->border[CSS_LEFT] - box->padding[CSS_LEFT] - box->padding[CSS_RIGHT] - box->border[CSS_RIGHT];
+	placed.width = side < 0 ? 0 : side;
+	side = max_y - min_y - box->border[CSS_TOP] - box->padding[CSS_TOP] - box->padding[CSS_BOTTOM] - box->border[CSS_BOTTOM];
+	placed.height = side < 0 ? 0 : side;
+	if (!layout_clip_path_shape(tree, &placed, out))
+		return 0;
+
+	/* In the page's pixels. */
+	out->x += layout_to_px(placed.x);
+	out->y += layout_to_px(placed.y);
+	return 1;
+}

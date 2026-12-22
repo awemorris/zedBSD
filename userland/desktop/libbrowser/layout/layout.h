@@ -1256,6 +1256,8 @@ int layout_shape_build(struct layout_tree *tree, const struct layout_box *box, l
 int layout_shape_extent(const struct layout_shape *shape, layout_unit top, layout_unit bottom, layout_unit *left, layout_unit *right);
 /* clip-path (shape.c): the rectangle with round corners a box's painting is clipped to; 0 when it is not clipped. */
 int layout_clip_path_shape(const struct layout_tree *tree, const struct layout_box *box, struct layout_clip_shape *out);
+/* The same for an inline box of a block's lines, over the spans it has on them, in the page's pixels. */
+int layout_inline_clip_shape(const struct layout_tree *tree, const struct layout_box *block, const struct layout_box *box, struct layout_clip_shape *out);
 void layout_line_room(const struct layout_tree *tree, layout_unit top, layout_unit bottom, layout_unit width, layout_unit *left, layout_unit *right);
 layout_unit layout_below_float(const struct layout_tree *tree, layout_unit top);
 layout_unit layout_clearance(const struct layout_tree *tree, int clear);

@@ -336,6 +336,12 @@ static float list_inline_own_opacity(const struct layout_box *box);
 static float list_layer_opacity(const struct layout_box *layer, const struct layout_box *top);
 static void list_layer_scale(struct list_walk *walk, size_t first, const struct layout_box *layer, const struct layout_box *top);
 static int list_clip_path(struct list_walk *walk, const struct layout_box *box);
+static void list_clip_push(struct list_walk *walk, const struct layout_clip_shape *shape, layout_unit origin_x, layout_unit origin_y);
+static int list_inline_clips(struct list_walk *walk, const struct layout_box *block, const struct layout_box *from);
+static void list_unclips(struct list_walk *walk, int count);
+struct list_clipset;
+static void list_inline_clip_to(struct list_walk *walk, struct list_clipset *set, const struct layout_box *block, const struct layout_box *from);
+static int list_inline_paints(const struct layout_box *box, int outline);
 static void list_borders(struct list_walk *walk, const struct layout_box *box);
 static int list_border_image(struct list_walk *walk, const struct layout_box *box);
 static float list_border_image_length(const struct css_length *length, layout_unit border, float whole, float automatic);
@@ -348,7 +354,7 @@ static float list_fit(float width, float height, float side, float pixels);
 static int list_fit_side(float pixels);
 static void list_gradient_scale(const struct css_gradient *gradient, float factor, struct css_gradient *scaled);
 static int list_point_borders(struct list_walk *walk, const struct layout_box *box);
-static void list_inline_floats(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth);
+static void list_inline_floats(struct list_walk *walk, const struct layout_box *block, const struct layout_box *box, const struct layout_box *layer, int depth);
 static void list_lines(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth);
 static void list_line_fragment(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, const struct layout_line *line, const struct layout_fragment *fragment, layout_unit left, layout_unit top);
 static int list_fit_prefix(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit room, int least, size_t *units, layout_unit *width);
@@ -1723,7 +1729,6 @@ list_clip_path(
 	const struct layout_box *box)
 {
 	struct layout_clip_shape shape;
-	struct paint_item item;
 	struct list_area area;
 	layout_unit width;
 	layout_unit height;
@@ -1761,23 +1766,179 @@ list_clip_path(
 	/* The shape url() names, a circle, an ellipse, inset(), the reference box, or the rectangle around a polygon. */
 	if (walk->error != 0 || !layout_clip_path_shape(walk->source != NULL ? walk->source : walk->tree, box, &shape))
 		return 0;
-	memset(&item, 0, sizeof(item));
-	item.kind = PAINT_CLIP;
-	item.x = box->x + layout_from_px(shape.x);
-	item.y = box->y + layout_from_px(shape.y);
-	item.width = layout_from_px(shape.width);
-	item.height = layout_from_px(shape.height);
-	for (side = 0; side < 4; side++) {
-		if (shape.radius[side][0] > 0.0f && shape.radius[side][1] > 0.0f) {
-			item.rounded = 1;
-			item.radius[side][0] = layout_from_px(shape.radius[side][0]);
-			item.radius[side][1] = layout_from_px(shape.radius[side][1]);
-		}
-	}
-	walk->error = wb_vector_push(&walk->list->items, &item);
+	list_clip_push(walk, &shape, box->x, box->y);
 
 	/* The clip is started. */
 	return 1;
+}
+
+/* Adds the start of a clip to a shape's rectangle (and round corners) that stands from a point. */
+static void
+list_clip_push(
+	struct list_walk *walk,
+	const struct layout_clip_shape *shape,
+	layout_unit origin_x,
+	layout_unit origin_y)
+{
+	struct paint_item item;
+	int side;
+
+	memset(&item, 0, sizeof(item));
+	item.kind = PAINT_CLIP;
+	item.x = origin_x + layout_from_px(shape->x);
+	item.y = origin_y + layout_from_px(shape->y);
+	item.width = layout_from_px(shape->width);
+	item.height = layout_from_px(shape->height);
+	for (side = 0; side < 4; side++) {
+		if (shape->radius[side][0] > 0.0f && shape->radius[side][1] > 0.0f) {
+			item.rounded = 1;
+			item.radius[side][0] = layout_from_px(shape->radius[side][0]);
+			item.radius[side][1] = layout_from_px(shape->radius[side][1]);
+		}
+	}
+	walk->error = wb_vector_push(&walk->list->items, &item);
+}
+
+/*
+ * Starts the clips of the inline boxes from one up to a block (the box itself and the inline boxes around it) that
+ * have a clip-path, and reports how many were started: what a line paints for the box stands inside them.
+ */
+static int
+list_inline_clips(
+	struct list_walk *walk,
+	const struct layout_box *block,
+	const struct layout_box *from)
+{
+	struct layout_clip_shape shape;
+	const struct layout_box *node;
+	int count;
+
+	count = 0;
+	for (node = from; node != NULL && node != block && node->kind == LAYOUT_INLINE; node = node->parent) {
+		if (node->style->clip_url == NULL && node->style->clip_shape == NULL)
+			continue;
+		if (walk->error != 0)
+			break;
+		if (!layout_inline_clip_shape(walk->source != NULL ? walk->source : walk->tree, block, node, &shape))
+			continue;
+		list_clip_push(walk, &shape, 0, 0);
+		count++;
+	}
+	return count;
+}
+
+/* The clip-paths of a block's inline boxes already worked out, and the clips a run of its lines' pieces stands in. */
+struct list_clipset {
+	struct {
+		const struct layout_box *box;
+		struct layout_clip_shape shape;
+		int valid;
+	} *entries;
+	size_t count;
+	size_t capacity;
+	const struct layout_box *key;
+	int open;
+};
+
+/* Tells whether an inline box has a clip-path. */
+static int
+list_inline_clipped(
+	const struct layout_box *box)
+{
+	return box->style->clip_url != NULL || box->style->clip_shape != NULL;
+}
+
+/* Tells whether an inline box paints a background, borders, a shadow (or, for the outline pass, an outline) over its spans. */
+static int
+list_inline_paints(
+	const struct layout_box *box,
+	int outline)
+{
+	int side;
+
+	if (outline)
+		return box->style->outline_width > 0;
+	if ((box->style->background_color >> 24) != 0 || layout_box_has_background(box))
+		return 1;
+	if (box->style->shadow_count != 0)
+		return 1;
+	for (side = 0; side < 4; side++) {
+		if (box->border[side] != 0)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Moves the clips of a run of a block's lines' pieces to those of the inline boxes from one up to the block (NULL
+ * for a piece that is not clipped): the clips stay open while the innermost clipped box stays the same, and each
+ * box's shape is worked out once.
+ */
+static void
+list_inline_clip_to(
+	struct list_walk *walk,
+	struct list_clipset *set,
+	const struct layout_box *block,
+	const struct layout_box *from)
+{
+	const struct layout_box *key;
+	const struct layout_box *node;
+	size_t index;
+	void *grown;
+
+	/* The innermost clipped box. */
+	key = NULL;
+	for (node = from; node != NULL && node != block && node->kind == LAYOUT_INLINE; node = node->parent) {
+		if (list_inline_clipped(node)) {
+			key = node;
+			break;
+		}
+	}
+	if (key == set->key)
+		return;
+
+	/* The clips of the run before end. */
+	list_unclips(walk, set->open);
+	set->open = 0;
+	set->key = key;
+
+	/* Those of the clipped boxes from the innermost out. */
+	for (node = key; node != NULL && node != block && node->kind == LAYOUT_INLINE; node = node->parent) {
+		if (!list_inline_clipped(node) || walk->error != 0)
+			continue;
+		for (index = 0; index < set->count; index++) {
+			if (set->entries[index].box == node)
+				break;
+		}
+		if (index == set->count) {
+			if (set->count == set->capacity) {
+				grown = realloc(set->entries, (set->capacity == 0 ? 8U : set->capacity * 2U) * sizeof(*set->entries));
+				if (grown == NULL) {
+					walk->error = ENOMEM;
+					return;
+				}
+				set->entries = grown;
+				set->capacity = set->capacity == 0 ? 8U : set->capacity * 2U;
+			}
+			set->entries[index].box = node;
+			set->entries[index].valid = layout_inline_clip_shape(walk->source != NULL ? walk->source : walk->tree, block, node, &set->entries[index].shape);
+			set->count++;
+		}
+		if (!set->entries[index].valid)
+			continue;
+		list_clip_push(walk, &set->entries[index].shape, 0, 0);
+		set->open++;
+	}
+}
+
+/* Ends a number of clips. */
+static void
+list_unclips(
+	struct list_walk *walk,
+	int count)
+{
+	while (count-- > 0)
+		list_unclip(walk);
 }
 
 /* Adds a box's own painting (its shadows, background, borders and image or content) to the list. */
@@ -1879,7 +2040,7 @@ list_box_own(
 		list_flow(walk, box, layer, depth, part);
 	} else if (box->children_inline) {
 		/* A block of lines paints the floats among its content, then its text and inline blocks. */
-		list_inline_floats(walk, box, layer, depth + 1);
+		list_inline_floats(walk, box, box, layer, depth + 1);
 		list_lines(walk, box, layer, depth + 1);
 	} else {
 		/* Its flow, phase by phase: the backgrounds of the in-flow blocks, the floats over them, and the inline content over both. */
@@ -1918,7 +2079,7 @@ list_flow(
 	/* A block of lines. */
 	if (box->children_inline) {
 		if (phase == LIST_FLOW_FLOATS)
-			list_inline_floats(walk, box, layer, depth + 1);
+			list_inline_floats(walk, box, box, layer, depth + 1);
 		else if (phase == LIST_FLOW_INLINE)
 			list_lines(walk, box, layer, depth + 1);
 		return;
@@ -2029,6 +2190,7 @@ list_child(
 static void
 list_inline_floats(
 	struct list_walk *walk,
+	const struct layout_box *block,
 	const struct layout_box *box,
 	const struct layout_box *layer,
 	int depth)
@@ -2036,6 +2198,7 @@ list_inline_floats(
 	const struct layout_box *child;
 	size_t first;
 	float opacity;
+	int clips;
 
 	/* Stops at the depth the layout stops at. */
 	if (depth > LAYOUT_DEPTH_MAX)
@@ -2052,15 +2215,17 @@ list_inline_floats(
 			opacity = list_inline_opacity(child);
 			if (opacity <= LIST_OPACITY_NONE)
 				continue;
+			clips = list_inline_clips(walk, block, box);
 			first = walk->list->items.count;
 			list_box(walk, child, layer, depth + 1);
 			if (opacity < 1.0f)
 				list_fade(walk, first, opacity);
+			list_unclips(walk, clips);
 			continue;
 		}
 
 		/* An inline box's content. */
-		list_inline_floats(walk, child, layer, depth + 1);
+		list_inline_floats(walk, block, child, layer, depth + 1);
 	}
 }
 
@@ -3436,12 +3601,15 @@ list_lines(
 	const struct layout_fragment *fragment;
 	layout_unit left;
 	layout_unit top;
+	struct list_clipset set;
 	size_t index;
 	size_t item;
 
 	/* The content box's origin, which the lines are placed from. */
 	left = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
 	top = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
+
+	memset(&set, 0, sizeof(set));
 
 	/* Each fragment of each line, on the line's baseline moved by its vertical alignment. */
 	first_line = walk->first_line;
@@ -3455,6 +3623,7 @@ list_lines(
 		for (item = 0; item < line->decoration_count; item++) {
 			if (list_vt_inline_left_out(walk, line->decorations[item].box, box))
 				continue;
+			list_inline_clip_to(walk, &set, box, list_inline_paints(line->decorations[item].box, 0) ? line->decorations[item].box : NULL);
 			if (box->vertical_inline)
 				list_inline_decoration_vertical(walk, &line->decorations[item], line, left, top, box->height, box->vertical_inline, 0,
 				    list_inline_breaks(box, index, item));
@@ -3464,6 +3633,7 @@ list_lines(
 
 		/* A horizontal line that ends with an ellipsis paints its text its own way. */
 		if (line->ellipsis == LAYOUT_ELLIPSIS_RIGHT && !box->vertical_inline) {
+			list_inline_clip_to(walk, &set, box, NULL);
 			list_line_ellipsis(walk, box, layer, depth, line, left, top);
 			continue;
 		}
@@ -3471,9 +3641,11 @@ list_lines(
 			fragment = &line->fragments[item];
 			if (list_vt_inline_left_out(walk, fragment->box, box))
 				continue;
+			list_inline_clip_to(walk, &set, box, fragment->box->kind == LAYOUT_INLINE ? fragment->box : fragment->box->parent);
 			list_line_fragment(walk, box, layer, depth, line, fragment, left, top);
 		}
 	}
+	list_inline_clip_to(walk, &set, box, NULL);
 	walk->first_line = first_line;
 
 	/* The inline boxes' outlines go over all the lines' text: one closed outline around each line's span of a box. */
@@ -3482,12 +3654,15 @@ list_lines(
 		for (item = 0; item < line->decoration_count; item++) {
 			if (list_vt_inline_left_out(walk, line->decorations[item].box, box))
 				continue;
+			list_inline_clip_to(walk, &set, box, list_inline_paints(line->decorations[item].box, 1) ? line->decorations[item].box : NULL);
 			if (box->vertical_inline)
 				list_inline_decoration_vertical(walk, &line->decorations[item], line, left, top, box->height, box->vertical_inline, 1, 0);
 			else
 				list_inline_decoration(walk, box, index, item, left + line->left, top + line->y + line->baseline, 1);
 		}
 	}
+	list_inline_clip_to(walk, &set, box, NULL);
+	free(set.entries);
 }
 
 /*
