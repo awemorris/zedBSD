@@ -61,6 +61,9 @@
 /* How long after a measure that was not kept the next one may run, in nanoseconds. */
 #define FORK_PROBE_RETRY_NS	100000000ULL
 
+/* How many measures that were not kept are made at most: the last one is kept whatever it saw, so the callers stop paying for the measure. */
+#define FORK_PROBE_MISSES_MAX	4U
+
 /* How long an idle thread polls for a group before it sleeps, when the polling is on, in nanoseconds. */
 #define FORK_SPIN_NS		100000ULL
 
@@ -106,7 +109,8 @@ struct fork_worker {
  * group counted on (spin_taken), the threads to be made (start_want) and
  * whether a caller is making them (starting), ending, and the measure of the
  * wake's cost (and the time before which a measure that was not kept is not
- * made again).  work is signalled to wake a sleeping thread, joined is
+ * made again, and how many measures were not kept).  work is signalled to
+ * wake a sleeping thread, joined is
  * broadcast when a group is finished and when the measure is.  lanes is
  * atomic: 1 plus the threads there may be.  registered is the number of
  * groups in the list, atomic so that a task reads it without the lock.
@@ -137,6 +141,7 @@ struct fork_pool {
 	int probe_state;
 	uint64_t wake_ns;
 	uint64_t probe_retry_ns;
+	unsigned probe_misses;
 	unsigned registered;
 	unsigned generation;
 };
@@ -422,7 +427,10 @@ wb_fork_wake_cost(void)
 	enough = 0;
 	cost = fork_probe_measure(&enough);
 
-	/* Keeps a measure that had enough samples for every later call, drops one made while the pool was busy, and tells the ones that waited. */
+	/*
+	 * Keeps a measure that had enough samples for every later call, drops one made while the pool was busy (the fourth
+	 * one that was dropped is kept all the same), and tells the ones that waited.
+	 */
 	wb_mutex_lock(&pool->lock);
 
 	pool->wake_ns = cost;
@@ -430,8 +438,13 @@ wb_fork_wake_cost(void)
 	if (enough) {
 		pool->probe_state = FORK_PROBE_MADE;
 	} else {
-		now = wb_os_monotonic_ns();
-		pool->probe_retry_ns = now + FORK_PROBE_RETRY_NS;
+		pool->probe_misses++;
+		if (pool->probe_misses >= FORK_PROBE_MISSES_MAX) {
+			pool->probe_state = FORK_PROBE_MADE;
+		} else {
+			now = wb_os_monotonic_ns();
+			pool->probe_retry_ns = now + FORK_PROBE_RETRY_NS;
+		}
 	}
 	wb_cond_broadcast(&pool->joined);
 
