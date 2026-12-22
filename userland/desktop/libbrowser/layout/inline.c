@@ -151,6 +151,7 @@ static int inline_edge_left(const struct layout_box *box, int edge);
 static layout_unit inline_edge_width(const struct layout_box *box, int edge);
 static layout_unit inline_clone_width(const struct inline_piece *pieces, size_t at, int edge);
 static int inline_clone_edges(const struct inline_piece *pieces, size_t at, int edge, struct layout_box **boxes, size_t room);
+static int inline_clone_own(const struct inline_piece *pieces, size_t at, const struct layout_box *node, int edge);
 static int inline_fragment_in(const struct layout_fragment *fragment, const struct layout_box *box);
 static void inline_place_edges(struct layout_line *line, size_t count, int reordered);
 static int inline_bidi_class(uint32_t code_point);
@@ -2456,6 +2457,24 @@ inline_edge_width(
 }
 
 /*
+ * Whether a line's piece is a box's own edge that keeps the box from taking a repeated one: any of its edges at the start of
+ * a line (an end edge there, after a forced break, closes the box rather than opening it again), its end edge at the end.
+ */
+static int
+inline_clone_own(
+	const struct inline_piece *pieces,
+	size_t at,
+	const struct layout_box *node,
+	int edge)
+{
+	if (node != pieces[at].box)
+		return 0;
+	if (edge == 1)
+		return pieces[at].edge != 0;
+	return pieces[at].edge == edge;
+}
+
+/*
  * Lists the inline boxes that repeat their borders and padding on each line (box-decoration-break: clone) and have an edge
  * to add around a line's piece: the boxes the piece is inside, from the innermost out, except the box whose own edge the piece
  * is.  An opening line (edge 1) takes the boxes that began before its first piece; a closing one (edge 2), the boxes that end
@@ -2479,7 +2498,7 @@ inline_clone_edges(
 	for (; node != NULL && node->kind == LAYOUT_INLINE; node = node->parent) {
 		if (node->style->box_decoration_break != CSS_BOX_DECORATION_CLONE)
 			continue;
-		if (node == pieces[at].box && pieces[at].edge == edge)
+		if (inline_clone_own(pieces, at, node, edge))
 			continue;
 		if (inline_edge_width(node, edge) == 0)
 			continue;
@@ -2507,7 +2526,7 @@ inline_clone_width(
 	for (; node != NULL && node->kind == LAYOUT_INLINE; node = node->parent) {
 		if (node->style->box_decoration_break != CSS_BOX_DECORATION_CLONE)
 			continue;
-		if (node == pieces[at].box && pieces[at].edge == edge)
+		if (inline_clone_own(pieces, at, node, edge))
 			continue;
 		sum += inline_edge_width(node, edge);
 	}
