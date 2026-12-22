@@ -9,7 +9,6 @@
  * PC/AT ZBL2 Stage 2: MBR/FAT16 and ELF32/ELF64 loader.
  */
 
-.intel_syntax noprefix
 .code16
 .section .text
 .global stage2_entry
@@ -33,19 +32,6 @@
 .set KERNEL_HIGH_WINDOW_MIN, 0x80000000
 .set KERNEL_HIGH_WINDOW_LIMIT, 0xc0000000
 
-/*
- * LLVM's integrated assembler otherwise selects ELF32 near call/return
- * operands even inside .code16.  Keep hand-written real-mode routines on a
- * true 16-bit near-call ABI; the two .code16gcc C calls below remain 32-bit.
- */
-.macro call16 target
-	.byte 0xe8
-	.word \target - . - 2
-.endm
-.macro ret16
-	.byte 0xc3
-.endm
-
 stage2_header:
 	.long ZBL2_MAGIC
 	.word ZBL2_VERSION
@@ -61,34 +47,34 @@ stage2_header:
 stage2_entry:
 	cli
 	cld
-	mov ax, cs
-	cmp ax, 0x1000
+	movw %cs, %ax
+	cmpw $0x1000, %ax
 	je stage2_resident
 
 	/*
 	 * DOS loaded the MZ module at an arbitrary paragraph.  Remember the
 	 * current DOS drive, then move the complete loader to its fixed address.
 	 */
-	mov ds, ax
+	movw %ax, %ds
 	sti
-	mov ah, 0x19
-	int 0x21
-	add al, 0x7e                  /* DOS C:=02 -> BIOS fixed disk 80h. */
+	movb $0x19, %ah
+	int $0x21
+	addb $0x7e, %al                  /* DOS C:=02 -> BIOS fixed disk 80h. */
 	cli
-	mov dx, cs
-	mov ds, dx
-	push ds
-	xor dx, dx
-	mov ds, dx
-	mov dword ptr [0x0700], 0x3142545a
-	mov byte ptr [0x0704], al
-	pop ds
-	mov ax, 0x1000
-	mov es, ax
-	xor si, si
-	xor di, di
-	mov cx, word ptr [ZBL2_SECTOR_COUNT]
-	shl cx, 8
+	movw %cs, %dx
+	movw %dx, %ds
+	pushw %ds
+	xorw %dx, %dx
+	movw %dx, %ds
+	movl $0x3142545a, 0x0700
+	movb %al, 0x0704
+	popw %ds
+	movw $0x1000, %ax
+	movw %ax, %es
+	xorw %si, %si
+	xorw %di, %di
+	movw ZBL2_SECTOR_COUNT, %cx
+	shlw $8, %cx
 	rep movsw
 
 	/* 16:16 immediate far jump (EA offset16 segment16). */
@@ -97,106 +83,106 @@ stage2_entry:
 	.word 0x1000
 
 stage2_resident:
-	mov ds, ax
-	mov ss, ax
-	mov esp, 0xf000
-	xor eax, eax
+	movw %ax, %ds
+	movw %ax, %ss
+	movl $0xf000, %esp
+	xorl %eax, %eax
 	sti
-	push ds
-	xor ax, ax
-	mov ds, ax
-	cmp dword ptr [0x0700], 0x3142545a
+	pushw %ds
+	xorw %ax, %ax
+	movw %ax, %ds
+	cmpl $0x3142545a, 0x0700
 	jne 9f
-	mov dl, byte ptr [0x0704]
-9:	pop ds
-	mov byte ptr [boot_drive], dl
-	mov si, offset msg_start
-	call16 puts
+	movb 0x0704, %dl
+9:	popw %ds
+	movb %dl, boot_drive
+	movw $msg_start, %si
+	callw puts
 
 	/* Conventional-memory query used by the Multiboot v1 handoff. */
-	mov ax, 0x8800
-	int 0x15
+	movw $0x8800, %ax
+	int $0x15
 	jnc 1f
-	mov ax, 0x3c00
-1:	test ax, ax
+	movw $0x3c00, %ax
+1:	testw %ax, %ax
 	jnz 2f
-	mov ax, 0x3c00
-2:	movzx eax, ax
-	mov dword ptr [mbi_mem_upper], eax
-	call16 sample_vga_font
+	movw $0x3c00, %ax
+2:	movzwl %ax, %eax
+	movl %eax, mbi_mem_upper
+	callw sample_vga_font
 
-	xor eax, eax
-	call16 disk_read_one
-	cmp word ptr es:[MBR_SIGNATURE], 0xaa55
+	xorl %eax, %eax
+	callw disk_read_one
+	cmpw $0xaa55, %es:MBR_SIGNATURE
 	jne fatal_mbr
-	mov si, offset msg_mbr
-	call16 puts
+	movw $msg_mbr, %si
+	callw puts
 
 	/* Validate statuses, then select the first active primary entry. */
-	mov si, MBR_TABLE_OFFSET
-	xor bx, bx
-	mov cx, 4
+	movw $MBR_TABLE_OFFSET, %si
+	xorw %bx, %bx
+	movw $4, %cx
 mbr_loop:
-	mov al, byte ptr es:[si]
-	cmp al, 0
+	movb %es:(%si), %al
+	cmpb $0, %al
 	je mbr_status_ok
-	cmp al, MBR_ACTIVE
+	cmpb $MBR_ACTIVE, %al
 	jne fatal_mbr
-	test bx, bx
+	testw %bx, %bx
 	jnz mbr_status_ok
-	mov bl, 1
-	mov al, byte ptr es:[si + 4]
-	cmp al, MBR_TYPE_FAT16_16M
+	movb $1, %bl
+	movb %es:4(%si), %al
+	cmpb $MBR_TYPE_FAT16_16M, %al
 	je mbr_type_ok
-	cmp al, MBR_TYPE_FAT16
+	cmpb $MBR_TYPE_FAT16, %al
 	je mbr_type_ok
-	cmp al, MBR_TYPE_FAT16_LBA
+	cmpb $MBR_TYPE_FAT16_LBA, %al
 	je mbr_type_ok
-	cmp al, MBR_TYPE_FAT32
+	cmpb $MBR_TYPE_FAT32, %al
 	je mbr_type_ok
-	cmp al, MBR_TYPE_FAT32_LBA
+	cmpb $MBR_TYPE_FAT32_LBA, %al
 	jne fatal_partition
 
 mbr_type_ok:
-	mov eax, dword ptr es:[si + 8]
-	test eax, eax
+	movl %es:8(%si), %eax
+	testl %eax, %eax
 	jz fatal_partition
-	mov dword ptr [partition_lba], eax
-	mov edx, dword ptr es:[si + 12]
-	test edx, edx
+	movl %eax, partition_lba
+	movl %es:12(%si), %edx
+	testl %edx, %edx
 	jz fatal_partition
-	mov dword ptr [partition_blocks], edx
-	add eax, edx
+	movl %edx, partition_blocks
+	addl %edx, %eax
 	jc fatal_partition
-	mov dword ptr [partition_end_lba], eax
-	mov ax, 5
-	sub ax, cx
-	mov byte ptr [partition_index], al
+	movl %eax, partition_end_lba
+	movw $5, %ax
+	subw %cx, %ax
+	movb %al, partition_index
 
 mbr_status_ok:
-	add si, MBR_ENTRY_SIZE
+	addw $MBR_ENTRY_SIZE, %si
 	loop mbr_loop
-	test bx, bx
+	testw %bx, %bx
 	jz fatal_partition
-	mov si, offset msg_partition
-	call16 puts
+	movw $msg_partition, %si
+	callw puts
 
-	call16 fat16_mount
-	call16 load_kern_configuration
-	mov byte ptr [path_role], 1
-	mov si, offset bios_configuration
-	call16 fat_find_path
-	mov si, offset msg_kernel
-	call16 puts
+	callw fat16_mount
+	callw load_kern_configuration
+	movb $1, path_role
+	movw $bios_configuration, %si
+	callw fat_find_path
+	movw $msg_kernel, %si
+	callw puts
 
-	xor eax, eax
-	call16 fat16_read_file_sector
-	cmp dword ptr es:[0], 0x464c457f
+	xorl %eax, %eax
+	callw fat16_read_file_sector
+	cmpl $0x464c457f, %es:0
 	jne fatal_elf
-	mov al, byte ptr es:[EI_CLASS]
-	cmp al, ELFCLASS32
+	movb %es:EI_CLASS, %al
+	cmpb $ELFCLASS32, %al
 	je parse_elf32
-	cmp al, ELFCLASS64
+	cmpb $ELFCLASS64, %al
 	je parse_elf64
 	jmp fatal_elf
 
@@ -206,99 +192,99 @@ mbr_status_ok:
  * ELF32/i386.
  */
 parse_elf32:
-	cmp dword ptr [file_size], 52
+	cmpl $52, file_size
 	jb fatal_elf
-	cmp word ptr es:[18], EM_386
+	cmpw $EM_386, %es:18
 	jne fatal_elf
-	cmp word ptr es:[40], 52
+	cmpw $52, %es:40
 	jne fatal_elf
-	cmp word ptr es:[42], 32
+	cmpw $32, %es:42
 	jne fatal_elf
-	movzx ecx, word ptr es:[44]
-	test ecx, ecx
+	movzwl %es:44, %ecx
+	testl %ecx, %ecx
 	jz fatal_elf
-	cmp ecx, 8
+	cmpl $8, %ecx
 	ja fatal_elf
-	cmp word ptr es:[30], 0
+	cmpw $0, %es:30
 	jne fatal_elf
-	movzx esi, word ptr es:[28]
-	mov eax, ecx
-	shl eax, 5
-	add eax, esi
+	movzwl %es:28, %esi
+	movl %ecx, %eax
+	shll $5, %eax
+	addl %esi, %eax
 	jc fatal_elf
-	cmp eax, dword ptr [file_size]
+	cmpl file_size, %eax
 	ja fatal_elf
-	cmp eax, 512
+	cmpl $512, %eax
 	ja fatal_elf
-	mov eax, dword ptr es:[24]
-	cmp eax, KERNEL_PHYSICAL_MIN
+	movl %es:24, %eax
+	cmpl $KERNEL_PHYSICAL_MIN, %eax
 	jb fatal_elf
-	cmp eax, KERNEL_PHYSICAL_LIMIT
+	cmpl $KERNEL_PHYSICAL_LIMIT, %eax
 	jae fatal_elf
-	mov dword ptr [elf_entry_low], eax
-	mov dword ptr [elf_entry_high], 0
-	mov byte ptr [elf_class], ELFCLASS32
-	mov byte ptr [elf_entry_executable], 0
-	mov word ptr [ph_load_count], 0
-	mov di, offset ph_table
+	movl %eax, elf_entry_low
+	movl $0, elf_entry_high
+	movb $ELFCLASS32, elf_class
+	movb $0, elf_entry_executable
+	movw $0, ph_load_count
+	movw $ph_table, %di
 elf32_ph_loop:
-	cmp dword ptr es:[si], PT_LOAD
+	cmpl $PT_LOAD, %es:(%si)
 	jne elf32_ph_next
-	cmp word ptr [ph_load_count], 8
+	cmpw $8, ph_load_count
 	jae fatal_elf
-	mov eax, dword ptr es:[si + 4]
-	test eax, 511
+	movl %es:4(%si), %eax
+	testl $511, %eax
 	jnz fatal_elf
-	mov dword ptr [di + 0], eax
-	add eax, dword ptr es:[si + 16]
+	movl %eax, 0(%di)
+	addl %es:16(%si), %eax
 	jc fatal_elf
-	cmp eax, dword ptr [file_size]
+	cmpl file_size, %eax
 	ja fatal_elf
-	mov eax, dword ptr es:[si + 12]
-	cmp eax, KERNEL_PHYSICAL_MIN
+	movl %es:12(%si), %eax
+	cmpl $KERNEL_PHYSICAL_MIN, %eax
 	jb fatal_elf
-	cmp eax, KERNEL_PHYSICAL_LIMIT
+	cmpl $KERNEL_PHYSICAL_LIMIT, %eax
 	jae fatal_elf
-	mov dword ptr [di + 4], eax
-	mov eax, dword ptr es:[si + 16]
-	mov dword ptr [di + 8], eax
-	mov edx, dword ptr es:[si + 20]
-	cmp eax, edx
+	movl %eax, 4(%di)
+	movl %es:16(%si), %eax
+	movl %eax, 8(%di)
+	movl %es:20(%si), %edx
+	cmpl %edx, %eax
 	ja fatal_elf
-	mov dword ptr [di + 12], edx
-	mov eax, dword ptr [di + 4]
-	add eax, edx
+	movl %edx, 12(%di)
+	movl 4(%di), %eax
+	addl %edx, %eax
 	jc fatal_elf
-	cmp eax, KERNEL_PHYSICAL_LIMIT
+	cmpl $KERNEL_PHYSICAL_LIMIT, %eax
 	ja fatal_elf
-	mov eax, dword ptr es:[si + 8]
-	mov dword ptr [di + 16], eax
-	mov dword ptr [di + 20], 0
-	mov eax, dword ptr es:[si + 24]
-	mov dword ptr [di + 24], eax
-	test eax, PF_X
+	movl %es:8(%si), %eax
+	movl %eax, 16(%di)
+	movl $0, 20(%di)
+	movl %es:24(%si), %eax
+	movl %eax, 24(%di)
+	testl $PF_X, %eax
 	jz 1f
-	mov eax, dword ptr [elf_entry_low]
-	cmp eax, dword ptr [di + 4]
+	movl elf_entry_low, %eax
+	cmpl 4(%di), %eax
 	jb 1f
-	mov edx, dword ptr [di + 4]
-	add edx, dword ptr [di + 12]
-	cmp eax, edx
+	movl 4(%di), %edx
+	addl 12(%di), %edx
+	cmpl %edx, %eax
 	jae 1f
-	mov byte ptr [elf_entry_executable], 1
+	movb $1, elf_entry_executable
 1:
-	add di, PH_RECORD_SIZE
-	inc word ptr [ph_load_count]
+	addw $PH_RECORD_SIZE, %di
+	incw ph_load_count
 elf32_ph_next:
-	add si, 32
-	dec ecx
+	addw $32, %si
+	decl %ecx
 	jnz elf32_ph_loop
-	cmp word ptr [ph_load_count], 0
+	cmpw $0, ph_load_count
 	je fatal_elf
-	cmp byte ptr [elf_entry_executable], 1
+	cmpb $1, elf_entry_executable
 	jne fatal_elf
-	mov si, offset msg_elf32
-	call16 puts
+	movw $msg_elf32, %si
+	callw puts
 	jmp load_all_segments
 
 /* ------------------------------------------------------------------ */
@@ -307,247 +293,247 @@ elf32_ph_next:
  * ELF64/x86-64, deliberately restricted to a small bootstrap subset.
  */
 parse_elf64:
-	cmp dword ptr [file_size], 64
+	cmpl $64, file_size
 	jb fatal_elf
-	cmp word ptr es:[18], EM_X86_64
+	cmpw $EM_X86_64, %es:18
 	jne fatal_elf
-	cmp word ptr es:[52], 64
+	cmpw $64, %es:52
 	jne fatal_elf
-	cmp word ptr es:[54], 56
+	cmpw $56, %es:54
 	jne fatal_elf
-	movzx ecx, word ptr es:[56]
-	test ecx, ecx
+	movzwl %es:56, %ecx
+	testl %ecx, %ecx
 	jz fatal_elf
-	cmp ecx, 8
+	cmpl $8, %ecx
 	ja fatal_elf
-	cmp dword ptr es:[36], 0
+	cmpl $0, %es:36
 	jne fatal_elf
-	mov esi, dword ptr es:[32]
-	mov eax, ecx
-	imul eax, 56
-	add eax, esi
+	movl %es:32, %esi
+	movl %ecx, %eax
+	imull $56, %eax
+	addl %esi, %eax
 	jc fatal_elf64
-	cmp eax, dword ptr [file_size]
+	cmpl file_size, %eax
 	ja fatal_elf64
-	cmp eax, 512
+	cmpl $512, %eax
 	ja fatal_elf
-	mov eax, dword ptr es:[24]
-	mov edx, dword ptr es:[28]
-	cmp edx, 0xffffffff
+	movl %es:24, %eax
+	movl %es:28, %edx
+	cmpl $0xffffffff, %edx
 	jne fatal_elf64
-	cmp eax, KERNEL_HIGH_WINDOW_MIN
+	cmpl $KERNEL_HIGH_WINDOW_MIN, %eax
 	jb fatal_elf64
-	cmp eax, KERNEL_HIGH_WINDOW_LIMIT
+	cmpl $KERNEL_HIGH_WINDOW_LIMIT, %eax
 	jae fatal_elf64
-	mov dword ptr [elf_entry_low], eax
-	mov dword ptr [elf_entry_high], edx
-	mov byte ptr [elf_class], ELFCLASS64
-	mov byte ptr [elf_entry_executable], 0
-	mov word ptr [ph_load_count], 0
-	mov di, offset ph_table
+	movl %eax, elf_entry_low
+	movl %edx, elf_entry_high
+	movb $ELFCLASS64, elf_class
+	movb $0, elf_entry_executable
+	movw $0, ph_load_count
+	movw $ph_table, %di
 elf64_ph_loop:
-	cmp dword ptr es:[si], PT_LOAD
+	cmpl $PT_LOAD, %es:(%si)
 	jne elf64_ph_next
-	cmp word ptr [ph_load_count], 8
+	cmpw $8, ph_load_count
 	jae fatal_elf
-	cmp dword ptr es:[si + 12], 0
+	cmpl $0, %es:12(%si)
 	jne fatal_elf64
-	mov eax, dword ptr es:[si + 8]
-	test eax, 511
+	movl %es:8(%si), %eax
+	testl $511, %eax
 	jnz fatal_elf64
-	mov dword ptr [di + 0], eax
-	add eax, dword ptr es:[si + 32]
+	movl %eax, 0(%di)
+	addl %es:32(%si), %eax
 	jc fatal_elf64
-	cmp eax, dword ptr [file_size]
+	cmpl file_size, %eax
 	ja fatal_elf64
-	cmp dword ptr es:[si + 28], 0
+	cmpl $0, %es:28(%si)
 	jne fatal_elf64
-	mov eax, dword ptr es:[si + 24]
-	cmp eax, KERNEL_PHYSICAL_MIN
+	movl %es:24(%si), %eax
+	cmpl $KERNEL_PHYSICAL_MIN, %eax
 	jb fatal_elf64
-	cmp eax, KERNEL_PHYSICAL_LIMIT
+	cmpl $KERNEL_PHYSICAL_LIMIT, %eax
 	jae fatal_elf64
-	mov dword ptr [di + 4], eax
-	cmp dword ptr es:[si + 36], 0
+	movl %eax, 4(%di)
+	cmpl $0, %es:36(%si)
 	jne fatal_elf64
-	mov eax, dword ptr es:[si + 32]
-	mov dword ptr [di + 8], eax
-	cmp dword ptr es:[si + 44], 0
+	movl %es:32(%si), %eax
+	movl %eax, 8(%di)
+	cmpl $0, %es:44(%si)
 	jne fatal_elf64
-	mov edx, dword ptr es:[si + 40]
-	cmp eax, edx
+	movl %es:40(%si), %edx
+	cmpl %edx, %eax
 	ja fatal_elf64
-	mov dword ptr [di + 12], edx
-	mov eax, dword ptr [di + 4]
-	add eax, edx
+	movl %edx, 12(%di)
+	movl 4(%di), %eax
+	addl %edx, %eax
 	jc fatal_elf64
-	cmp eax, KERNEL_PHYSICAL_LIMIT
+	cmpl $KERNEL_PHYSICAL_LIMIT, %eax
 	ja fatal_elf64
-	mov eax, dword ptr es:[si + 16]
-	mov edx, dword ptr es:[si + 20]
-	cmp edx, 0xffffffff
+	movl %es:16(%si), %eax
+	movl %es:20(%si), %edx
+	cmpl $0xffffffff, %edx
 	jne fatal_elf64
-	cmp eax, KERNEL_HIGH_WINDOW_MIN
+	cmpl $KERNEL_HIGH_WINDOW_MIN, %eax
 	jb fatal_elf64
-	cmp eax, KERNEL_HIGH_WINDOW_LIMIT
+	cmpl $KERNEL_HIGH_WINDOW_LIMIT, %eax
 	jae fatal_elf64
-	mov ebx, eax
-	sub ebx, KERNEL_HIGH_WINDOW_MIN
-	cmp ebx, dword ptr [di + 4]
+	movl %eax, %ebx
+	subl $KERNEL_HIGH_WINDOW_MIN, %ebx
+	cmpl 4(%di), %ebx
 	jne fatal_elf64
-	mov dword ptr [di + 16], eax
-	mov dword ptr [di + 20], edx
-	mov eax, dword ptr es:[si + 4]
-	mov dword ptr [di + 24], eax
-	test eax, PF_X
+	movl %eax, 16(%di)
+	movl %edx, 20(%di)
+	movl %es:4(%si), %eax
+	movl %eax, 24(%di)
+	testl $PF_X, %eax
 	jz 1f
-	mov eax, dword ptr [elf_entry_low]
-	cmp eax, dword ptr [di + 16]
+	movl elf_entry_low, %eax
+	cmpl 16(%di), %eax
 	jb 1f
-	mov edx, dword ptr [di + 16]
-	add edx, dword ptr [di + 12]
-	cmp eax, edx
+	movl 16(%di), %edx
+	addl 12(%di), %edx
+	cmpl %edx, %eax
 	jae 1f
-	mov byte ptr [elf_entry_executable], 1
+	movb $1, elf_entry_executable
 1:
-	add di, PH_RECORD_SIZE
-	inc word ptr [ph_load_count]
+	addw $PH_RECORD_SIZE, %di
+	incw ph_load_count
 elf64_ph_next:
-	add si, 56
-	dec ecx
+	addw $56, %si
+	decl %ecx
 	jnz elf64_ph_loop
-	cmp word ptr [ph_load_count], 0
+	cmpw $0, ph_load_count
 	je fatal_elf
-	cmp byte ptr [elf_entry_executable], 1
+	cmpb $1, elf_entry_executable
 	jne fatal_elf64
-	mov si, offset msg_elf64
-	call16 puts
+	movw $msg_elf64, %si
+	callw puts
 
 /* ------------------------------------------------------------------ */
 
 load_all_segments:
-	call16 unreal_gs
-	mov word ptr [ph_cursor], offset ph_table
-	mov ax, word ptr [ph_load_count]
-	mov word ptr [ph_remaining], ax
+	callw unreal_gs
+	movw $ph_table, ph_cursor
+	movw ph_load_count, %ax
+	movw %ax, ph_remaining
 
 load_ph_loop:
-	cmp word ptr [ph_remaining], 0
+	cmpw $0, ph_remaining
 	je load_complete
-	mov si, word ptr [ph_cursor]
-	mov eax, dword ptr [si + 0]
-	shr eax, 9
-	mov dword ptr [load_file_sector], eax
-	mov eax, dword ptr [si + 4]
-	mov dword ptr [load_destination], eax
-	mov eax, dword ptr [si + 8]
-	mov dword ptr [load_remaining], eax
+	movw ph_cursor, %si
+	movl 0(%si), %eax
+	shrl $9, %eax
+	movl %eax, load_file_sector
+	movl 4(%si), %eax
+	movl %eax, load_destination
+	movl 8(%si), %eax
+	movl %eax, load_remaining
 
 load_file_loop:
-	mov eax, dword ptr [load_remaining]
-	test eax, eax
+	movl load_remaining, %eax
+	testl %eax, %eax
 	jz zero_bss
-	mov eax, dword ptr [load_file_sector]
-	call16 fat16_read_file_sector
-	mov ecx, 512
-	cmp dword ptr [load_remaining], ecx
+	movl load_file_sector, %eax
+	callw fat16_read_file_sector
+	movl $512, %ecx
+	cmpl %ecx, load_remaining
 	jae 1f
-	mov ecx, dword ptr [load_remaining]
-1:	mov dword ptr [copy_count], ecx
+	movl load_remaining, %ecx
+1:	movl %ecx, copy_count
 	cli
-	xor bx, bx
-	mov edi, dword ptr [load_destination]
+	xorw %bx, %bx
+	movl load_destination, %edi
 
 copy_sector_loop:
-	mov edx, ecx
-	shr ecx, 2
+	movl %ecx, %edx
+	shrl $2, %ecx
 	jz copy_sector_tail
 
 copy_sector_dword:
-	mov eax, dword ptr es:[bx]
-	mov dword ptr gs:[edi], eax
-	add bx, 4
-	add edi, 4
-	dec ecx
+	movl %es:(%bx), %eax
+	movl %eax, %gs:(%edi)
+	addw $4, %bx
+	addl $4, %edi
+	decl %ecx
 	jnz copy_sector_dword
 
 copy_sector_tail:
-	mov ecx, edx
-	and ecx, 3
+	movl %edx, %ecx
+	andl $3, %ecx
 	jz copy_sector_done
 
 copy_sector_byte:
-	mov al, byte ptr es:[bx]
-	mov byte ptr gs:[edi], al
-	inc bx
-	inc edi
-	dec ecx
+	movb %es:(%bx), %al
+	movb %al, %gs:(%edi)
+	incw %bx
+	incl %edi
+	decl %ecx
 	jnz copy_sector_byte
 
 copy_sector_done:
 	sti
-	mov eax, dword ptr [copy_count]
-	add dword ptr [load_destination], eax
-	sub dword ptr [load_remaining], eax
-	inc dword ptr [load_file_sector]
+	movl copy_count, %eax
+	addl %eax, load_destination
+	subl %eax, load_remaining
+	incl load_file_sector
 	jmp load_file_loop
 
 zero_bss:
 	cli
-	cmp byte ptr [elf_class], ELFCLASS64
+	cmpb $ELFCLASS64, elf_class
 	je next_ph
-	mov si, word ptr [ph_cursor]
-	mov ecx, dword ptr [si + 12]
-	sub ecx, dword ptr [si + 8]
-	mov edi, dword ptr [si + 4]
-	add edi, dword ptr [si + 8]
-	mov dword ptr [load_remaining], ecx
+	movw ph_cursor, %si
+	movl 12(%si), %ecx
+	subl 8(%si), %ecx
+	movl 4(%si), %edi
+	addl 8(%si), %edi
+	movl %ecx, load_remaining
 
 zero_bss_chunk:
-	mov ecx, dword ptr [load_remaining]
-	test ecx, ecx
+	movl load_remaining, %ecx
+	testl %ecx, %ecx
 	jz next_ph
-	cmp ecx, 0xfffc
+	cmpl $0xfffc, %ecx
 	jbe 1f
-	mov ecx, 0xfffc
-1:	mov dword ptr [copy_count], ecx
-	mov edx, ecx
-	shr ecx, 2
-	xor eax, eax
+	movl $0xfffc, %ecx
+1:	movl %ecx, copy_count
+	movl %ecx, %edx
+	shrl $2, %ecx
+	xorl %eax, %eax
 	jz zero_bss_tail
 
 zero_bss_dword:
-	mov dword ptr gs:[edi], eax
-	add edi, 4
-	dec ecx
+	movl %eax, %gs:(%edi)
+	addl $4, %edi
+	decl %ecx
 	jnz zero_bss_dword
 
 zero_bss_tail:
-	mov ecx, edx
-	and ecx, 3
+	movl %edx, %ecx
+	andl $3, %ecx
 	jz zero_bss_chunk_done
 
 zero_bss_byte:
-	mov byte ptr gs:[edi], 0
-	inc edi
-	dec ecx
+	movb $0, %gs:(%edi)
+	incl %edi
+	decl %ecx
 	jnz zero_bss_byte
 
 zero_bss_chunk_done:
-	mov eax, dword ptr [copy_count]
-	sub dword ptr [load_remaining], eax
+	movl copy_count, %eax
+	subl %eax, load_remaining
 	jmp zero_bss_chunk
 
 next_ph:
 	sti
-	add word ptr [ph_cursor], PH_RECORD_SIZE
-	dec word ptr [ph_remaining]
+	addw $PH_RECORD_SIZE, ph_cursor
+	decw ph_remaining
 	jmp load_ph_loop
 
 load_complete:
-	mov si, offset msg_loaded
-	call16 puts
-	cmp byte ptr [elf_class], ELFCLASS64
+	movw $msg_loaded, %si
+	callw puts
+	cmpb $ELFCLASS64, elf_class
 	je enter_long_mode
 	jmp enter_protected_mode
 
@@ -557,167 +543,167 @@ load_complete:
  * FAT12/16/32.
  */
 fat16_mount:
-	mov eax, dword ptr [partition_lba]
-	call16 disk_read_one
-	cmp word ptr es:[BPB_BYTES_PER_SECTOR], 512
+	movl partition_lba, %eax
+	callw disk_read_one
+	cmpw $512, %es:BPB_BYTES_PER_SECTOR
 	jne fatal_fat
-	mov al, byte ptr es:[BPB_SECTORS_CLUSTER]
-	test al, al
+	movb %es:BPB_SECTORS_CLUSTER, %al
+	testb %al, %al
 	jz fatal_fat
-	mov ah, al
-	dec ah
-	test al, ah
+	movb %al, %ah
+	decb %ah
+	testb %ah, %al
 	jnz fatal_fat
-	mov byte ptr [fat_spc], al
-	movzx eax, word ptr es:[BPB_TOTAL16]
-	test eax, eax
+	movb %al, fat_spc
+	movzwl %es:BPB_TOTAL16, %eax
+	testl %eax, %eax
 	jnz 1f
-	mov eax, dword ptr es:[BPB_TOTAL32]
-1:	test eax, eax
+	movl %es:BPB_TOTAL32, %eax
+1:	testl %eax, %eax
 	jz fatal_fat
-	cmp eax, dword ptr [partition_blocks]
+	cmpl partition_blocks, %eax
 	ja fatal_fat
-	mov dword ptr [fat_total_sectors], eax
-	add eax, dword ptr [partition_lba]
+	movl %eax, fat_total_sectors
+	addl partition_lba, %eax
 	jc fatal_fat
-	mov dword ptr [fat_volume_end_lba], eax
-	movzx eax, word ptr es:[BPB_RESERVED_SECTORS]
-	test eax, eax
+	movl %eax, fat_volume_end_lba
+	movzwl %es:BPB_RESERVED_SECTORS, %eax
+	testl %eax, %eax
 	jz fatal_fat
-	add eax, dword ptr [partition_lba]
+	addl partition_lba, %eax
 	jc fatal_fat
-	mov dword ptr [fat_lba], eax
-	movzx eax, word ptr es:[BPB_SECTORS_FAT16]
-	test eax, eax
+	movl %eax, fat_lba
+	movzwl %es:BPB_SECTORS_FAT16, %eax
+	testl %eax, %eax
 	jz fat32_mount
-	cmp byte ptr es:[BPB_EXT_SIGNATURE16], 0x29
+	cmpb $0x29, %es:BPB_EXT_SIGNATURE16
 	jne 1f
-	mov edx, dword ptr es:[BPB_VOLUME_SERIAL16]
-	mov dword ptr [boot_volume_serial], edx
-	mov byte ptr [boot_uuid_valid], 1
+	movl %es:BPB_VOLUME_SERIAL16, %edx
+	movl %edx, boot_volume_serial
+	movb $1, boot_uuid_valid
 1:
-	mov dword ptr [fat_sectors], eax
-	mov edx, dword ptr [fat_lba]
-	add edx, eax
+	movl %eax, fat_sectors
+	movl fat_lba, %edx
+	addl %eax, %edx
 	jc fatal_fat
-	cmp edx, dword ptr [fat_volume_end_lba]
+	cmpl fat_volume_end_lba, %edx
 	ja fatal_fat
-	mov dword ptr [fat_end_lba], edx
-	movzx ecx, byte ptr es:[BPB_FAT_COUNT]
-	test ecx, ecx
+	movl %edx, fat_end_lba
+	movzbl %es:BPB_FAT_COUNT, %ecx
+	testl %ecx, %ecx
 	jz fatal_fat
-	mul ecx
-	test edx, edx
+	mull %ecx
+	testl %edx, %edx
 	jnz fatal_fat
-	add eax, dword ptr [fat_lba]
+	addl fat_lba, %eax
 	jc fatal_fat
-	mov dword ptr [root_lba], eax
-	movzx eax, word ptr es:[BPB_ROOT_ENTRIES]
-	test eax, eax
+	movl %eax, root_lba
+	movzwl %es:BPB_ROOT_ENTRIES, %eax
+	testl %eax, %eax
 	jz fatal_fat
-	mov dword ptr [root_entries], eax
-	shl eax, 5
+	movl %eax, root_entries
+	shll $5, %eax
 	jc fatal_fat
-	add eax, 511
+	addl $511, %eax
 	jc fatal_fat
-	shr eax, 9
-	mov dword ptr [root_sectors], eax
-	add eax, dword ptr [root_lba]
+	shrl $9, %eax
+	movl %eax, root_sectors
+	addl root_lba, %eax
 	jc fatal_fat
-	mov dword ptr [data_lba], eax
+	movl %eax, data_lba
 
 	/*
 	 * FAT12 and FAT16 share the fixed-root BPB.  Classify by the Microsoft
 	 * data-cluster thresholds instead of trusting the cosmetic type string.
 	 */
-	mov eax, dword ptr [fat_total_sectors]
-	mov edx, dword ptr [data_lba]
-	sub edx, dword ptr [partition_lba]
-	cmp eax, edx
+	movl fat_total_sectors, %eax
+	movl data_lba, %edx
+	subl partition_lba, %edx
+	cmpl %edx, %eax
 	jbe fatal_fat
-	sub eax, edx
-	movzx ecx, byte ptr [fat_spc]
-	xor edx, edx
-	div ecx
-	mov dword ptr [fat_cluster_count], eax
-	add eax, 2
+	subl %edx, %eax
+	movzbl fat_spc, %ecx
+	xorl %edx, %edx
+	divl %ecx
+	movl %eax, fat_cluster_count
+	addl $2, %eax
 	jc fatal_fat
-	mov dword ptr [fat_cluster_limit], eax
-	mov byte ptr [fat_type], FAT_TYPE_16
-	cmp dword ptr [fat_cluster_count], 4085
+	movl %eax, fat_cluster_limit
+	movb $FAT_TYPE_16, fat_type
+	cmpl $4085, fat_cluster_count
 	jae 2f
-	mov byte ptr [fat_type], FAT_TYPE_12
-	cmp dword ptr [fat_cluster_limit], 0x0ff0
+	movb $FAT_TYPE_12, fat_type
+	cmpl $0x0ff0, fat_cluster_limit
 	jae fatal_fat
 	jmp 3f
-2:	cmp dword ptr [fat_cluster_limit], 0xfff0
+2:	cmpl $0xfff0, fat_cluster_limit
 	jae fatal_fat
 3:
-	ret16
+	retw
 
 fat32_mount:
-	cmp byte ptr es:[BPB_EXT_SIGNATURE32], 0x29
+	cmpb $0x29, %es:BPB_EXT_SIGNATURE32
 	jne 1f
-	mov edx, dword ptr es:[BPB_VOLUME_SERIAL32]
-	mov dword ptr [boot_volume_serial], edx
-	mov byte ptr [boot_uuid_valid], 1
+	movl %es:BPB_VOLUME_SERIAL32, %edx
+	movl %edx, boot_volume_serial
+	movb $1, boot_uuid_valid
 1:
-	mov eax, dword ptr es:[BPB_SECTORS_FAT32]
-	test eax, eax
+	movl %es:BPB_SECTORS_FAT32, %eax
+	testl %eax, %eax
 	jz fatal_fat
-	mov dword ptr [fat_sectors], eax
-	mov edx, dword ptr [fat_lba]
-	add edx, eax
+	movl %eax, fat_sectors
+	movl fat_lba, %edx
+	addl %eax, %edx
 	jc fatal_fat
-	cmp edx, dword ptr [fat_volume_end_lba]
+	cmpl fat_volume_end_lba, %edx
 	ja fatal_fat
-	mov dword ptr [fat_end_lba], edx
-	movzx ecx, byte ptr es:[BPB_FAT_COUNT]
-	test ecx, ecx
+	movl %edx, fat_end_lba
+	movzbl %es:BPB_FAT_COUNT, %ecx
+	testl %ecx, %ecx
 	jz fatal_fat
-	mul ecx
-	test edx, edx
+	mull %ecx
+	testl %edx, %edx
 	jnz fatal_fat
-	add eax, dword ptr [fat_lba]
+	addl fat_lba, %eax
 	jc fatal_fat
-	mov dword ptr [data_lba], eax
-	cmp eax, dword ptr [fat_volume_end_lba]
+	movl %eax, data_lba
+	cmpl fat_volume_end_lba, %eax
 	jae fatal_fat
-	mov eax, dword ptr es:[BPB_ROOT_CLUSTER32]
-	and eax, 0x0fffffff
-	cmp eax, 2
+	movl %es:BPB_ROOT_CLUSTER32, %eax
+	andl $0x0fffffff, %eax
+	cmpl $2, %eax
 	jb fatal_fat
-	mov dword ptr [root_cluster32], eax
-	mov dword ptr [root_entries], 0
-	mov byte ptr [fat_type], FAT_TYPE_32
-	mov eax, dword ptr [data_lba]
-	sub eax, dword ptr [partition_lba]
-	mov edx, dword ptr [fat_total_sectors]
-	cmp edx, eax
+	movl %eax, root_cluster32
+	movl $0, root_entries
+	movb $FAT_TYPE_32, fat_type
+	movl data_lba, %eax
+	subl partition_lba, %eax
+	movl fat_total_sectors, %edx
+	cmpl %eax, %edx
 	jbe fatal_fat
-	sub edx, eax
-	mov eax, edx
-	movzx ecx, byte ptr [fat_spc]
-	xor edx, edx
-	div ecx
-	test eax, eax
+	subl %eax, %edx
+	movl %edx, %eax
+	movzbl fat_spc, %ecx
+	xorl %edx, %edx
+	divl %ecx
+	testl %eax, %eax
 	jz fatal_fat
-	mov dword ptr [fat_cluster_count], eax
-	add eax, 2
+	movl %eax, fat_cluster_count
+	addl $2, %eax
 	jc fatal_fat
-	mov dword ptr [fat_cluster_limit], eax
-	cmp eax, 0x0ffffff0
+	movl %eax, fat_cluster_limit
+	cmpl $0x0ffffff0, %eax
 	jae fatal_fat
-	mov edx, dword ptr [fat_sectors]
-	cmp edx, 0x01ffffff
+	movl fat_sectors, %edx
+	cmpl $0x01ffffff, %edx
 	ja fatal_fat
-	shl edx, 7
-	cmp edx, eax
+	shll $7, %edx
+	cmpl %eax, %edx
 	jb fatal_fat
-	mov eax, dword ptr [root_cluster32]
-	cmp eax, dword ptr [fat_cluster_limit]
+	movl root_cluster32, %eax
+	cmpl fat_cluster_limit, %eax
 	jae fatal_fat
-	ret16
+	retw
 
 /*
  * Resolve a bounded, NUL-terminated selected-volume path.  The configuration
@@ -726,238 +712,238 @@ fat32_mount:
  * malformed filesystem cannot widen that contract.
  */
 fat_find_path:
-	mov byte ptr [file_cache_valid], 0
-	mov byte ptr [fat_cache_valid], 0
-	mov word ptr [path_cursor], si
-	mov byte ptr [directory_is_root], 1
+	movb $0, file_cache_valid
+	movb $0, fat_cache_valid
+	movw %si, path_cursor
+	movb $1, directory_is_root
 
 fat_path_component:
-	mov si, word ptr [path_cursor]
-	mov word ptr [path_component], si
-	xor cx, cx
-1:	mov al, byte ptr [si]
-	test al, al
+	movw path_cursor, %si
+	movw %si, path_component
+	xorw %cx, %cx
+1:	movb (%si), %al
+	testb %al, %al
 	jz 2f
-	cmp al, '/'
+	cmpb $0x2f, %al /* '/' */
 	je 2f
-	inc si
-	inc cx
-	cmp cx, 255
+	incw %si
+	incw %cx
+	cmpw $255, %cx
 	ja fatal_path
 	jmp 1b
-2:	test cx, cx
+2:	testw %cx, %cx
 	jz fatal_path
-	mov word ptr [path_component_length], cx
-	mov al, byte ptr [si]
-	mov byte ptr [path_component_final], 1
-	test al, al
+	movw %cx, path_component_length
+	movb (%si), %al
+	movb $1, path_component_final
+	testb %al, %al
 	jz 3f
-	mov byte ptr [path_component_final], 0
-	inc si
-3:	mov word ptr [path_cursor], si
-	call16 fat_find_directory_component
-	mov al, byte ptr [found_attribute]
-	cmp byte ptr [path_component_final], 0
+	movb $0, path_component_final
+	incw %si
+3:	movw %si, path_cursor
+	callw fat_find_directory_component
+	movb found_attribute, %al
+	cmpb $0, path_component_final
 	je fat_path_directory
-	test al, FAT_ATTRIBUTE_DIRECTORY
+	testb $FAT_ATTRIBUTE_DIRECTORY, %al
 	jnz fatal_path
-	mov eax, dword ptr [found_cluster]
-	cmp eax, 2
+	movl found_cluster, %eax
+	cmpl $2, %eax
 	jb fatal_path
-	cmp eax, dword ptr [fat_cluster_limit]
+	cmpl fat_cluster_limit, %eax
 	jae fatal_path
-	mov word ptr [file_first_cluster], ax
-	mov dword ptr [file_first_cluster32], eax
-	mov eax, dword ptr [found_size]
-	test eax, eax
+	movw %ax, file_first_cluster
+	movl %eax, file_first_cluster32
+	movl found_size, %eax
+	testl %eax, %eax
 	jz fatal_path
-	mov dword ptr [file_size], eax
-	mov byte ptr [file_cache_valid], 0
-	mov byte ptr [fat_cache_valid], 0
-	ret16
+	movl %eax, file_size
+	movb $0, file_cache_valid
+	movb $0, fat_cache_valid
+	retw
 
 fat_path_directory:
-	test al, FAT_ATTRIBUTE_DIRECTORY
+	testb $FAT_ATTRIBUTE_DIRECTORY, %al
 	jz fatal_path
-	mov eax, dword ptr [found_cluster]
-	cmp eax, 2
+	movl found_cluster, %eax
+	cmpl $2, %eax
 	jb fatal_path
-	cmp eax, dword ptr [fat_cluster_limit]
+	cmpl fat_cluster_limit, %eax
 	jae fatal_path
-	mov dword ptr [directory_cluster], eax
-	mov byte ptr [directory_is_root], 0
+	movl %eax, directory_cluster
+	movb $0, directory_is_root
 	jmp fat_path_component
 
 fat_find_directory_component:
-	push es
-	mov ax, ds
-	mov es, ax
-	mov di, offset directory_state
-	xor eax, eax
-	mov cx, ZBL_BIOS_FAT_DIRECTORY_STATE_SIZE / 4
-	rep stosd
-	pop es
-	cmp byte ptr [directory_is_root], 0
+	pushw %es
+	movw %ds, %ax
+	movw %ax, %es
+	movw $directory_state, %di
+	xorl %eax, %eax
+	movw $ZBL_BIOS_FAT_DIRECTORY_STATE_SIZE / 4, %cx
+	rep stosl
+	popw %es
+	cmpb $0, directory_is_root
 	je fat_scan_cluster_directory
-	cmp byte ptr [fat_type], FAT_TYPE_32
+	cmpb $FAT_TYPE_32, fat_type
 	je fat_scan_root32
-	mov eax, dword ptr [root_lba]
-	mov dword ptr [scan_lba], eax
-	mov eax, dword ptr [root_sectors]
-	mov dword ptr [scan_sectors], eax
+	movl root_lba, %eax
+	movl %eax, scan_lba
+	movl root_sectors, %eax
+	movl %eax, scan_sectors
 
 fat_scan_fixed_sector:
-	cmp dword ptr [scan_sectors], 0
+	cmpl $0, scan_sectors
 	je fatal_path
-	mov eax, dword ptr [scan_lba]
-	call16 fat_scan_one_sector
-	cmp eax, -2
+	movl scan_lba, %eax
+	callw fat_scan_one_sector
+	cmpl $-2, %eax
 	je fatal_path
-	cmp eax, -1
+	cmpl $-1, %eax
 	jne fat_scan_found
-	inc dword ptr [scan_lba]
-	dec dword ptr [scan_sectors]
+	incl scan_lba
+	decl scan_sectors
 	jmp fat_scan_fixed_sector
 
 fat_scan_root32:
-	mov eax, dword ptr [root_cluster32]
-	mov dword ptr [directory_cluster], eax
+	movl root_cluster32, %eax
+	movl %eax, directory_cluster
 
 fat_scan_cluster_directory:
-	mov eax, dword ptr [fat_cluster_count]
-	mov dword ptr [scan_clusters], eax
+	movl fat_cluster_count, %eax
+	movl %eax, scan_clusters
 
 fat_scan_cluster:
-	cmp dword ptr [scan_clusters], 0
+	cmpl $0, scan_clusters
 	je fatal_path
-	dec dword ptr [scan_clusters]
-	mov eax, dword ptr [directory_cluster]
-	cmp eax, 2
+	decl scan_clusters
+	movl directory_cluster, %eax
+	cmpl $2, %eax
 	jb fatal_path
-	cmp eax, dword ptr [fat_cluster_limit]
+	cmpl fat_cluster_limit, %eax
 	jae fatal_path
-	sub eax, 2
-	movzx ecx, byte ptr [fat_spc]
-	mul ecx
-	test edx, edx
+	subl $2, %eax
+	movzbl fat_spc, %ecx
+	mull %ecx
+	testl %edx, %edx
 	jnz fatal_path
-	add eax, dword ptr [data_lba]
+	addl data_lba, %eax
 	jc fatal_path
-	mov dword ptr [scan_lba], eax
-	movzx eax, byte ptr [fat_spc]
-	mov dword ptr [scan_sectors], eax
-	add eax, dword ptr [scan_lba]
+	movl %eax, scan_lba
+	movzbl fat_spc, %eax
+	movl %eax, scan_sectors
+	addl scan_lba, %eax
 	jc fatal_path
-	cmp eax, dword ptr [fat_volume_end_lba]
+	cmpl fat_volume_end_lba, %eax
 	ja fatal_path
 
 fat_scan_cluster_sector:
-	cmp dword ptr [scan_sectors], 0
+	cmpl $0, scan_sectors
 	je fat_scan_next_cluster
-	mov eax, dword ptr [scan_lba]
-	call16 fat_scan_one_sector
-	cmp eax, -2
+	movl scan_lba, %eax
+	callw fat_scan_one_sector
+	cmpl $-2, %eax
 	je fatal_path
-	cmp eax, -1
+	cmpl $-1, %eax
 	jne fat_scan_found
-	inc dword ptr [scan_lba]
-	dec dword ptr [scan_sectors]
+	incl scan_lba
+	decl scan_sectors
 	jmp fat_scan_cluster_sector
 
 fat_scan_next_cluster:
-	mov eax, dword ptr [directory_cluster]
-	cmp byte ptr [fat_type], FAT_TYPE_32
+	movl directory_cluster, %eax
+	cmpb $FAT_TYPE_32, fat_type
 	je 1f
-	call16 fat16_next_cluster
-	movzx eax, ax
-	cmp eax, 0xfff8
+	callw fat16_next_cluster
+	movzwl %ax, %eax
+	cmpl $0xfff8, %eax
 	jae fatal_path
 	jmp 2f
-1:	call16 fat32_next_cluster
-	cmp eax, 0x0ffffff8
+1:	callw fat32_next_cluster
+	cmpl $0x0ffffff8, %eax
 	jae fatal_path
-2:	cmp eax, 2
+2:	cmpl $2, %eax
 	jb fatal_path
-	cmp eax, dword ptr [fat_cluster_limit]
+	cmpl fat_cluster_limit, %eax
 	jae fatal_path
-	mov dword ptr [directory_cluster], eax
+	movl %eax, directory_cluster
 	jmp fat_scan_cluster
 
 	/* Return entry offset, -1 for no match, or -2 for directory end. */
 fat_scan_one_sector:
-	call16 fat_read_one
-	xor bx, bx
-	mov di, offset directory_sector
-	mov cx, 512 / 4
-1:	mov eax, dword ptr es:[bx]
-	mov dword ptr [di], eax
-	add bx, 4
-	add di, 4
+	callw fat_read_one
+	xorw %bx, %bx
+	movw $directory_sector, %di
+	movw $512 / 4, %cx
+1:	movl %es:(%bx), %eax
+	movl %eax, (%di)
+	addw $4, %bx
+	addw $4, %di
 	loop 1b
 	.code16gcc
-	movzx eax, word ptr [path_component_length]
-	push eax
-	movzx eax, word ptr [path_component]
-	push eax
+	movzwl path_component_length, %eax
+	pushl %eax
+	movzwl path_component, %eax
+	pushl %eax
 
 	/* LLVM IAS does not apply .code16gcc to immediate pushes. */
 	.byte 0x66, 0x68
 	.long 512
-	mov eax, offset directory_sector
-	push eax
-	mov eax, offset directory_state
-	push eax
-	call zbl_bios_fat_directory_search
-	add esp, 20
+	movl $directory_sector, %eax
+	pushl %eax
+	movl $directory_state, %eax
+	pushl %eax
+	calll zbl_bios_fat_directory_search
+	addl $20, %esp
 	.code16
-	ret16
+	retw
 
 fat_scan_found:
-	mov bx, ax
-	add bx, offset directory_sector
-	mov al, byte ptr [bx + 11]
-	mov byte ptr [found_attribute], al
-	movzx eax, word ptr [bx + 26]
-	cmp byte ptr [fat_type], FAT_TYPE_32
+	movw %ax, %bx
+	addw $directory_sector, %bx
+	movb 11(%bx), %al
+	movb %al, found_attribute
+	movzwl 26(%bx), %eax
+	cmpb $FAT_TYPE_32, fat_type
 	jne 1f
-	movzx edx, word ptr [bx + 20]
-	shl edx, 16
-	or eax, edx
-	and eax, 0x0fffffff
-1:	mov dword ptr [found_cluster], eax
-	mov eax, dword ptr [bx + 28]
-	mov dword ptr [found_size], eax
-	ret16
+	movzwl 20(%bx), %edx
+	shll $16, %edx
+	orl %edx, %eax
+	andl $0x0fffffff, %eax
+1:	movl %eax, found_cluster
+	movl 28(%bx), %eax
+	movl %eax, found_size
+	retw
 
 load_kern_configuration:
-	cmp byte ptr [boot_uuid_valid], 0
+	cmpb $0, boot_uuid_valid
 	je fatal_config
-	call16 format_boot_uuid
-	mov byte ptr [path_role], 0
-	mov si, offset kern_config_path
-	call16 fat_find_path
-	mov eax, dword ptr [file_size]
-	cmp eax, ZBL_KERN_CONFIG_FILE_MAX
+	callw format_boot_uuid
+	movb $0, path_role
+	movw $kern_config_path, %si
+	callw fat_find_path
+	movl file_size, %eax
+	cmpl $ZBL_KERN_CONFIG_FILE_MAX, %eax
 	ja fatal_config
-	mov dword ptr [config_size], eax
-	mov dword ptr [config_read_sector], 0
-	mov word ptr [config_copy_offset], 0
-1:	movzx edx, word ptr [config_copy_offset]
-	cmp edx, dword ptr [config_size]
+	movl %eax, config_size
+	movl $0, config_read_sector
+	movw $0, config_copy_offset
+1:	movzwl config_copy_offset, %edx
+	cmpl config_size, %edx
 	jae 3f
-	mov eax, dword ptr [config_read_sector]
-	call16 fat16_read_file_sector
-	xor bx, bx
-	mov di, word ptr [config_copy_offset]
-	add di, offset config_source
-	mov cx, 512 / 4
-2:	mov eax, dword ptr es:[bx]
-	mov dword ptr [di], eax
-	add bx, 4
-	add di, 4
+	movl config_read_sector, %eax
+	callw fat16_read_file_sector
+	xorw %bx, %bx
+	movw config_copy_offset, %di
+	addw $config_source, %di
+	movw $512 / 4, %cx
+2:	movl %es:(%bx), %eax
+	movl %eax, (%di)
+	addw $4, %bx
+	addw $4, %di
 	loop 2b
-	inc dword ptr [config_read_sector]
-	add word ptr [config_copy_offset], 512
+	incl config_read_sector
+	addw $512, config_copy_offset
 	jmp 1b
 3:
 	.code16gcc
@@ -967,397 +953,397 @@ load_kern_configuration:
 	.long 0
 	.byte 0x66, 0x68
 	.long 10
-	mov eax, offset boot_uuid_text
-	push eax
-	push dword ptr [config_size]
-	mov eax, offset config_source
-	push eax
-	mov eax, offset bios_configuration
-	push eax
-	call zbl_uefi_kern_config_parse
-	add esp, 24
+	movl $boot_uuid_text, %eax
+	pushl %eax
+	pushl config_size
+	movl $config_source, %eax
+	pushl %eax
+	movl $bios_configuration, %eax
+	pushl %eax
+	calll zbl_uefi_kern_config_parse
+	addl $24, %esp
 	.code16
-	test eax, eax
+	testl %eax, %eax
 	jnz fatal_config
-	push es
-	mov ax, ds
-	mov es, ax
-	mov si, offset bios_configuration + \
-		ZBL_KERN_CONFIG_PARAMETER_RECORD_OFFSET
-	mov di, offset long_handoff + ZBL6_HANDOFF_V5_BIOS_PARAMETERS_OFFSET
-	mov cx, KERN_BOOT_PARAMETER_RECORD_SIZE / 4
-	rep movsd
-	pop es
-	mov si, offset msg_config
-	call16 puts
-	mov si, offset boot_uuid_text
-	call16 puts
-	mov si, offset msg_config_kernel
-	call16 puts
-	mov si, offset bios_configuration
-	call16 puts
-	mov si, offset msg_config_parameters
-	call16 puts
-	mov si, offset bios_configuration + \
+	pushw %es
+	movw %ds, %ax
+	movw %ax, %es
+	movw $bios_configuration + \
+		ZBL_KERN_CONFIG_PARAMETER_RECORD_OFFSET, %si
+	movw $long_handoff + ZBL6_HANDOFF_V5_BIOS_PARAMETERS_OFFSET, %di
+	movw $KERN_BOOT_PARAMETER_RECORD_SIZE / 4, %cx
+	rep movsl
+	popw %es
+	movw $msg_config, %si
+	callw puts
+	movw $boot_uuid_text, %si
+	callw puts
+	movw $msg_config_kernel, %si
+	callw puts
+	movw $bios_configuration, %si
+	callw puts
+	movw $msg_config_parameters, %si
+	callw puts
+	movw $bios_configuration + \
 		ZBL_KERN_CONFIG_PARAMETER_RECORD_OFFSET + \
-	    KERN_BOOT_PARAMETER_RECORD_TEXT_OFFSET
-	call16 puts
-	mov al, '\n'
-	call16 putc
-	ret16
+	    KERN_BOOT_PARAMETER_RECORD_TEXT_OFFSET, %si
+	callw puts
+	movb $0x0a, %al /* '\n' */
+	callw putc
+	retw
 
 format_boot_uuid:
-	mov ebx, dword ptr [boot_volume_serial]
-	mov di, offset boot_uuid_text
-	mov cx, 8
-1:	rol ebx, 4
-	mov al, bl
-	and al, 0x0f
-	cmp al, 10
+	movl boot_volume_serial, %ebx
+	movw $boot_uuid_text, %di
+	movw $8, %cx
+1:	roll $4, %ebx
+	movb %bl, %al
+	andb $0x0f, %al
+	cmpb $10, %al
 	jb 2f
-	add al, 'A' - 10
+	addb $0x41 - 10, %al /* 'A' */
 	jmp 3f
-2:	add al, '0'
-3:	mov byte ptr [di], al
-	inc di
-	cmp cx, 5
+2:	addb $0x30, %al /* '0' */
+3:	movb %al, (%di)
+	incw %di
+	cmpw $5, %cx
 	jne 4f
-	mov byte ptr [di], '-'
-	inc di
+	movb $0x2d, (%di) /* '-' */
+	incw %di
 4:	loop 1b
-	mov byte ptr [di], 0
-	ret16
+	movb $0, (%di)
+	retw
 
 /* EAX=file-relative sector; returns it in ES:0000. */
 fat16_read_file_sector:
-	mov edx, dword ptr [file_size]
-	add edx, 511
+	movl file_size, %edx
+	addl $511, %edx
 	jc fatal_fat_chain
-	shr edx, 9
-	cmp eax, edx
+	shrl $9, %edx
+	cmpl %edx, %eax
 	jae fatal_fat_chain
-	cmp byte ptr [fat_type], FAT_TYPE_32
+	cmpb $FAT_TYPE_32, fat_type
 	je fat32_read_file_sector
-	mov dword ptr [desired_sector], eax
+	movl %eax, desired_sector
 
 fat_file_next_request:
-	cmp byte ptr [file_cache_valid], 0
+	cmpb $0, file_cache_valid
 	je fat_file_request_selected
-	mov edx, dword ptr [cached_file_sector]
-	inc edx
-	cmp eax, edx
+	movl cached_file_sector, %edx
+	incl %edx
+	cmpl %edx, %eax
 	je fat_file_request_selected
 	jb fat_file_request_selected
 	/* Keep BIOS disk access sequential even across gaps between PT_LOADs. */
-	mov eax, edx
+	movl %edx, %eax
 
 fat_file_request_selected:
-	mov dword ptr [requested_sector], eax
-	cmp byte ptr [file_cache_valid], 0
+	movl %eax, requested_sector
+	cmpb $0, file_cache_valid
 	je fat_file_walk_from_start
-	mov edx, dword ptr [cached_file_sector]
-	inc edx
-	cmp eax, edx
+	movl cached_file_sector, %edx
+	incl %edx
+	cmpl %edx, %eax
 	jne fat_file_walk_from_start
-	mov ax, word ptr [cached_cluster]
-	mov dl, byte ptr [cached_sector_in_cluster]
-	inc dl
-	cmp dl, byte ptr [fat_spc]
+	movw cached_cluster, %ax
+	movb cached_sector_in_cluster, %dl
+	incb %dl
+	cmpb fat_spc, %dl
 	jb fat_file_cache_ready
-	xor dl, dl
-	call16 fat16_next_cluster
-	movzx eax, ax
-	cmp eax, dword ptr [fat_cluster_limit]
+	xorb %dl, %dl
+	callw fat16_next_cluster
+	movzwl %ax, %eax
+	cmpl fat_cluster_limit, %eax
 	jae fatal_fat_chain
-	xor dl, dl
+	xorb %dl, %dl
 
 fat_file_cache_ready:
-	mov word ptr [cached_cluster], ax
-	mov byte ptr [cached_sector_in_cluster], dl
-	mov eax, dword ptr [requested_sector]
-	mov dword ptr [cached_file_sector], eax
+	movw %ax, cached_cluster
+	movb %dl, cached_sector_in_cluster
+	movl requested_sector, %eax
+	movl %eax, cached_file_sector
 	jmp fat_cluster_cached
 
 fat_file_walk_from_start:
-	mov eax, dword ptr [requested_sector]
-	movzx ecx, byte ptr [fat_spc]
-	xor edx, edx
-	div ecx
-	mov dword ptr [cluster_steps], eax
-	cmp eax, dword ptr [fat_cluster_count]
+	movl requested_sector, %eax
+	movzbl fat_spc, %ecx
+	xorl %edx, %edx
+	divl %ecx
+	movl %eax, cluster_steps
+	cmpl fat_cluster_count, %eax
 	jae fatal_fat_chain
-	mov dword ptr [sector_in_cluster], edx
-	mov ax, word ptr [file_first_cluster]
+	movl %edx, sector_in_cluster
+	movw file_first_cluster, %ax
 
 fat_cluster_walk:
-	cmp dword ptr [cluster_steps], 0
+	cmpl $0, cluster_steps
 	je fat_cluster_found
-	call16 fat16_next_cluster
-	movzx edx, ax
-	cmp edx, dword ptr [fat_cluster_limit]
+	callw fat16_next_cluster
+	movzwl %ax, %edx
+	cmpl fat_cluster_limit, %edx
 	jae fatal_fat_chain
-	dec dword ptr [cluster_steps]
+	decl cluster_steps
 	jmp fat_cluster_walk
 
 fat_cluster_found:
-	cmp ax, 2
+	cmpw $2, %ax
 	jb fatal_fat_chain
-	cmp ax, 0xfff8
+	cmpw $0xfff8, %ax
 	jae fatal_fat_chain
-	mov word ptr [cached_cluster], ax
-	mov dl, byte ptr [sector_in_cluster]
-	mov byte ptr [cached_sector_in_cluster], dl
-	mov eax, dword ptr [requested_sector]
-	mov dword ptr [cached_file_sector], eax
-	mov byte ptr [file_cache_valid], 1
+	movw %ax, cached_cluster
+	movb sector_in_cluster, %dl
+	movb %dl, cached_sector_in_cluster
+	movl requested_sector, %eax
+	movl %eax, cached_file_sector
+	movb $1, file_cache_valid
 
 fat_cluster_cached:
-	mov ax, word ptr [cached_cluster]
-	movzx eax, ax
-	sub eax, 2
-	movzx ecx, byte ptr [fat_spc]
-	mul ecx
-	add eax, dword ptr [data_lba]
+	movw cached_cluster, %ax
+	movzwl %ax, %eax
+	subl $2, %eax
+	movzbl fat_spc, %ecx
+	mull %ecx
+	addl data_lba, %eax
 	jc fatal_fat_chain
-	movzx edx, byte ptr [cached_sector_in_cluster]
-	add eax, edx
+	movzbl cached_sector_in_cluster, %edx
+	addl %edx, %eax
 	jc fatal_fat_chain
-	cmp eax, dword ptr [fat_volume_end_lba]
+	cmpl fat_volume_end_lba, %eax
 	jae fatal_fat_chain
-	call16 fat_read_one
-	mov eax, dword ptr [requested_sector]
-	cmp eax, dword ptr [desired_sector]
+	callw fat_read_one
+	movl requested_sector, %eax
+	cmpl desired_sector, %eax
 	jae fat_file_read_done
-	inc eax
+	incl %eax
 	jmp fat_file_next_request
 
 fat_file_read_done:
-	ret16
+	retw
 
 fat32_read_file_sector:
-	mov dword ptr [desired_sector], eax
-	cmp byte ptr [file_cache_valid], 0
+	movl %eax, desired_sector
+	cmpb $0, file_cache_valid
 	je fat32_file_from_start
-	mov edx, dword ptr [cached_file_sector]
-	inc edx
-	cmp eax, edx
+	movl cached_file_sector, %edx
+	incl %edx
+	cmpl %edx, %eax
 	jne fat32_file_from_start
-	mov eax, dword ptr [cached_cluster32]
-	mov bl, byte ptr [cached_sector_in_cluster]
-	inc bl
-	cmp bl, byte ptr [fat_spc]
+	movl cached_cluster32, %eax
+	movb cached_sector_in_cluster, %bl
+	incb %bl
+	cmpb fat_spc, %bl
 	jb fat32_file_cache_ready
-	xor bl, bl
-	call16 fat32_next_cluster
-	cmp eax, 0x0ffffff8
+	xorb %bl, %bl
+	callw fat32_next_cluster
+	cmpl $0x0ffffff8, %eax
 	jae fatal_fat_chain
-	cmp eax, 2
+	cmpl $2, %eax
 	jb fatal_fat_chain
-	cmp eax, dword ptr [fat_cluster_limit]
+	cmpl fat_cluster_limit, %eax
 	jae fatal_fat_chain
 
 fat32_file_cache_ready:
-	mov dword ptr [cached_cluster32], eax
-	mov byte ptr [cached_sector_in_cluster], bl
-	movzx edx, bl
-	mov dword ptr [sector_in_cluster], edx
-	mov edx, dword ptr [desired_sector]
-	mov dword ptr [cached_file_sector], edx
+	movl %eax, cached_cluster32
+	movb %bl, cached_sector_in_cluster
+	movzbl %bl, %edx
+	movl %edx, sector_in_cluster
+	movl desired_sector, %edx
+	movl %edx, cached_file_sector
 	jmp fat32_file_cluster_cached
 
 fat32_file_from_start:
-	mov eax, dword ptr [desired_sector]
-	movzx ecx, byte ptr [fat_spc]
-	xor edx, edx
-	div ecx
-	mov dword ptr [cluster_steps], eax
-	cmp eax, dword ptr [fat_cluster_count]
+	movl desired_sector, %eax
+	movzbl fat_spc, %ecx
+	xorl %edx, %edx
+	divl %ecx
+	movl %eax, cluster_steps
+	cmpl fat_cluster_count, %eax
 	jae fatal_fat_chain
-	mov dword ptr [sector_in_cluster], edx
-	mov eax, dword ptr [file_first_cluster32]
+	movl %edx, sector_in_cluster
+	movl file_first_cluster32, %eax
 
 fat32_file_walk:
-	cmp dword ptr [cluster_steps], 0
+	cmpl $0, cluster_steps
 	je fat32_file_cluster_ready
-	call16 fat32_next_cluster
-	cmp eax, 0x0ffffff8
+	callw fat32_next_cluster
+	cmpl $0x0ffffff8, %eax
 	jae fatal_fat_chain
-	cmp eax, 2
+	cmpl $2, %eax
 	jb fatal_fat_chain
-	cmp eax, dword ptr [fat_cluster_limit]
+	cmpl fat_cluster_limit, %eax
 	jae fatal_fat_chain
-	dec dword ptr [cluster_steps]
+	decl cluster_steps
 	jmp fat32_file_walk
 
 fat32_file_cluster_ready:
-	cmp eax, 2
+	cmpl $2, %eax
 	jb fatal_fat_chain
-	cmp eax, dword ptr [fat_cluster_limit]
+	cmpl fat_cluster_limit, %eax
 	jae fatal_fat_chain
-	mov dword ptr [cached_cluster32], eax
-	mov edx, dword ptr [sector_in_cluster]
-	mov byte ptr [cached_sector_in_cluster], dl
-	mov edx, dword ptr [desired_sector]
-	mov dword ptr [cached_file_sector], edx
-	mov byte ptr [file_cache_valid], 1
+	movl %eax, cached_cluster32
+	movl sector_in_cluster, %edx
+	movb %dl, cached_sector_in_cluster
+	movl desired_sector, %edx
+	movl %edx, cached_file_sector
+	movb $1, file_cache_valid
 
 fat32_file_cluster_cached:
-	sub eax, 2
-	movzx ecx, byte ptr [fat_spc]
-	mul ecx
-	test edx, edx
+	subl $2, %eax
+	movzbl fat_spc, %ecx
+	mull %ecx
+	testl %edx, %edx
 	jnz fatal_fat_chain
-	add eax, dword ptr [data_lba]
+	addl data_lba, %eax
 	jc fatal_fat_chain
-	add eax, dword ptr [sector_in_cluster]
+	addl sector_in_cluster, %eax
 	jc fatal_fat_chain
-	cmp eax, dword ptr [fat_volume_end_lba]
+	cmpl fat_volume_end_lba, %eax
 	jae fatal_fat_chain
-	call16 fat_read_one
-	mov eax, dword ptr [desired_sector]
-	ret16
+	callw fat_read_one
+	movl desired_sector, %eax
+	retw
 
 fat32_next_cluster:
-	push ebx
-	push edx
-	cmp eax, 2
+	pushl %ebx
+	pushl %edx
+	cmpl $2, %eax
 	jb fatal_fat_chain
-	cmp eax, dword ptr [fat_cluster_limit]
+	cmpl fat_cluster_limit, %eax
 	jae fatal_fat_chain
-	mov edx, eax
-	shl eax, 2
-	mov ebx, eax
-	and ebx, 511
-	mov word ptr [fat_offset32], bx
-	shr eax, 9
-	add eax, dword ptr [fat_lba]
+	movl %eax, %edx
+	shll $2, %eax
+	movl %eax, %ebx
+	andl $511, %ebx
+	movw %bx, fat_offset32
+	shrl $9, %eax
+	addl fat_lba, %eax
 	jc fatal_fat_chain
-	cmp eax, dword ptr [fat_end_lba]
+	cmpl fat_end_lba, %eax
 	jae fatal_fat_chain
-	call16 fat_read_one
-	movzx ebx, word ptr [fat_offset32]
-	mov eax, dword ptr es:[bx]
-	and eax, 0x0fffffff
-	pop edx
-	pop ebx
-	ret16
+	callw fat_read_one
+	movzwl fat_offset32, %ebx
+	movl %es:(%bx), %eax
+	andl $0x0fffffff, %eax
+	popl %edx
+	popl %ebx
+	retw
 
 /* AX=current cluster, AX=next cluster. */
 fat16_next_cluster:
-	mov byte ptr [fat_cluster_odd], al
-	and byte ptr [fat_cluster_odd], 1
-	movzx eax, ax
-	cmp eax, 2
+	movb %al, fat_cluster_odd
+	andb $1, fat_cluster_odd
+	movzwl %ax, %eax
+	cmpl $2, %eax
 	jb fatal_fat_chain
-	cmp eax, dword ptr [fat_cluster_limit]
+	cmpl fat_cluster_limit, %eax
 	jae fatal_fat_chain
-	cmp byte ptr [fat_type], FAT_TYPE_12
+	cmpb $FAT_TYPE_12, fat_type
 	je fat12_next_cluster
-	shl eax, 1
+	shll $1, %eax
 	jmp fat_entry_offset_ready
 
 fat12_next_cluster:
-	mov edx, eax
-	shr edx, 1
-	add eax, edx
+	movl %eax, %edx
+	shrl $1, %edx
+	addl %edx, %eax
 
 fat_entry_offset_ready:
-	mov dx, ax
-	and dx, 511
-	mov word ptr [fat_offset], dx
-	shr eax, 9
-	add eax, dword ptr [fat_lba]
+	movw %ax, %dx
+	andw $511, %dx
+	movw %dx, fat_offset
+	shrl $9, %eax
+	addl fat_lba, %eax
 	jc fatal_fat_chain
-	cmp eax, dword ptr [fat_end_lba]
+	cmpl fat_end_lba, %eax
 	jae fatal_fat_chain
-	cmp byte ptr [fat_cache_valid], 0
+	cmpb $0, fat_cache_valid
 	je fat_cache_fill
-	cmp eax, dword ptr [fat_cache_lba]
+	cmpl fat_cache_lba, %eax
 	je fat_cache_ready
 
 fat_cache_fill:
-	mov dword ptr [fat_cache_lba], eax
-	call16 fat_read_one
-	xor bx, bx
-	mov di, offset fat_cache
-	mov ecx, 512 / 4
+	movl %eax, fat_cache_lba
+	callw fat_read_one
+	xorw %bx, %bx
+	movw $fat_cache, %di
+	movl $512 / 4, %ecx
 
 fat_cache_copy:
-	mov eax, dword ptr es:[bx]
-	mov dword ptr [di], eax
-	add bx, 4
-	add di, 4
-	dec ecx
+	movl %es:(%bx), %eax
+	movl %eax, (%di)
+	addw $4, %bx
+	addw $4, %di
+	decl %ecx
 	jnz fat_cache_copy
-	cmp byte ptr [fat_type], FAT_TYPE_12
+	cmpb $FAT_TYPE_12, fat_type
 	jne fat_cache_mark_valid
-	mov eax, dword ptr [fat_cache_lba]
-	inc eax
-	cmp eax, dword ptr [fat_end_lba]
+	movl fat_cache_lba, %eax
+	incl %eax
+	cmpl fat_end_lba, %eax
 	jae fatal_fat_chain
-	call16 fat_read_one
-	xor bx, bx
-	mov di, offset fat_cache + 512
-	mov ecx, 512 / 4
+	callw fat_read_one
+	xorw %bx, %bx
+	movw $fat_cache + 512, %di
+	movl $512 / 4, %ecx
 
 fat_cache_copy_second:
-	mov eax, dword ptr es:[bx]
-	mov dword ptr [di], eax
-	add bx, 4
-	add di, 4
-	dec ecx
+	movl %es:(%bx), %eax
+	movl %eax, (%di)
+	addw $4, %bx
+	addw $4, %di
+	decl %ecx
 	jnz fat_cache_copy_second
 
 fat_cache_mark_valid:
-	mov byte ptr [fat_cache_valid], 1
+	movb $1, fat_cache_valid
 
 fat_cache_ready:
-	movzx ebx, word ptr [fat_offset]
-	mov ax, word ptr [bx + fat_cache]
-	cmp byte ptr [fat_type], FAT_TYPE_12
+	movzwl fat_offset, %ebx
+	movw fat_cache(%bx), %ax
+	cmpb $FAT_TYPE_12, fat_type
 	jne fat_next_value_ready
-	cmp byte ptr [fat_cluster_odd], 0
+	cmpb $0, fat_cluster_odd
 	jz 1f
-	shr ax, 4
+	shrw $4, %ax
 	jmp 2f
-1:	and ax, 0x0fff
-2:	cmp ax, 0x0ff8
+1:	andw $0x0fff, %ax
+2:	cmpw $0x0ff8, %ax
 	jb fat_next_value_ready
-	mov ax, 0xfff8
+	movw $0xfff8, %ax
 
 fat_next_value_ready:
-	cmp ax, 2
+	cmpw $2, %ax
 	jb fatal_fat_chain
-	ret16
+	retw
 
 /* ------------------------------------------------------------------ */
 
 fat_read_one:
-	cmp eax, dword ptr [partition_lba]
+	cmpl partition_lba, %eax
 	jb fatal_fat_chain
-	cmp eax, dword ptr [fat_volume_end_lba]
+	cmpl fat_volume_end_lba, %eax
 	jae fatal_fat_chain
 	jmp disk_read_one
 
 disk_read_one:
-	mov dword ptr [dap_lba], eax
-	mov dword ptr [dap_lba + 4], 0
-	mov word ptr [dap_offset], 0
-	mov word ptr [dap_segment], ZBL_BOUNCE_SEG
-	mov byte ptr [disk_retry], 3
-1:	mov si, offset dap
-	mov ah, 0x42
-	mov dl, byte ptr [boot_drive]
-	int 0x13
+	movl %eax, dap_lba
+	movl $0, dap_lba + 4
+	movw $0, dap_offset
+	movw $ZBL_BOUNCE_SEG, dap_segment
+	movb $3, disk_retry
+1:	movw $dap, %si
+	movb $0x42, %ah
+	movb boot_drive, %dl
+	int $0x13
 	jnc 2f
-	xor ah, ah
-	int 0x13
-	dec byte ptr [disk_retry]
+	xorb %ah, %ah
+	int $0x13
+	decb disk_retry
 	jnz 1b
 	jmp fatal_disk
-2:	mov ax, ZBL_BOUNCE_SEG
-	mov es, ax
-	ret16
+2:	movw $ZBL_BOUNCE_SEG, %ax
+	movw %ax, %es
+	retw
 
 /*
  * Preserve the BIOS 8x16 ASCII font before entering protected mode.  The
@@ -1366,45 +1352,45 @@ disk_read_one:
 .set VGA_FONT_HANDOFF, 0x7000
 .set VGA_FONT_MAGIC, 0x3854465a        /* "ZFT8" */
 sample_vga_font:
-	push ax
-	push bx
-	push cx
-	push dx
-	push si
-	push di
-	push bp
-	push ds
-	push es
-	xor ax, ax
-	mov es, ax
-	mov dword ptr es:[VGA_FONT_HANDOFF], 0
-	mov ax, 0x1130
-	mov bh, 0x06                    /* ROM 8x16 font */
-	int 0x10
-	cmp cx, 16
+	pushw %ax
+	pushw %bx
+	pushw %cx
+	pushw %dx
+	pushw %si
+	pushw %di
+	pushw %bp
+	pushw %ds
+	pushw %es
+	xorw %ax, %ax
+	movw %ax, %es
+	movl $0, %es:VGA_FONT_HANDOFF
+	movw $0x1130, %ax
+	movb $0x06, %bh                    /* ROM 8x16 font */
+	int $0x10
+	cmpw $16, %cx
 	jne 1f
-	mov ax, es
-	mov ds, ax
-	mov si, bp
-	xor ax, ax
-	mov es, ax
-	mov di, VGA_FONT_HANDOFF + 16
-	mov cx, 128 * 16
+	movw %es, %ax
+	movw %ax, %ds
+	movw %bp, %si
+	xorw %ax, %ax
+	movw %ax, %es
+	movw $VGA_FONT_HANDOFF + 16, %di
+	movw $128 * 16, %cx
 	rep movsb
-	mov dword ptr es:[VGA_FONT_HANDOFF], VGA_FONT_MAGIC
-	mov word ptr es:[VGA_FONT_HANDOFF + 4], 1
-	mov word ptr es:[VGA_FONT_HANDOFF + 6], 16
-	mov word ptr es:[VGA_FONT_HANDOFF + 8], 128
-1:	pop es
-	pop ds
-	pop bp
-	pop di
-	pop si
-	pop dx
-	pop cx
-	pop bx
-	pop ax
-	ret16
+	movl $VGA_FONT_MAGIC, %es:VGA_FONT_HANDOFF
+	movw $1, %es:VGA_FONT_HANDOFF + 4
+	movw $16, %es:VGA_FONT_HANDOFF + 6
+	movw $128, %es:VGA_FONT_HANDOFF + 8
+1:	popw %es
+	popw %ds
+	popw %bp
+	popw %di
+	popw %si
+	popw %dx
+	popw %cx
+	popw %bx
+	popw %ax
+	retw
 
 #include "bootloader/pcat/vbe.inc"
 
@@ -1419,351 +1405,351 @@ sample_vga_font:
  * path_role is 2.
  */
 bios_draw_logo:
-	test word ptr [long_handoff + ZBL6_HANDOFF_FLAGS_OFFSET], 0x0008
+	testw $0x0008, long_handoff + ZBL6_HANDOFF_FLAGS_OFFSET
 	jnz 1f
-	ret16
-1:	pushad
-	push es
-	mov word ptr [bios_logo_sp], sp
+	retw
+1:	pushal
+	pushw %es
+	movw %sp, bios_logo_sp
 
 	/* The logo's path among the parameters. */
 	.code16gcc
 	/* LLVM IAS does not apply .code16gcc to immediate pushes. */
 	.byte 0x66, 0x68
 	.long ZBL_LOGO_PATH_MAX + 1
-	mov eax, offset bios_logo_path
-	push eax
-	movzx eax, word ptr [bios_configuration + ZBL_KERN_CONFIG_PARAMETER_RECORD_OFFSET + KERN_BOOT_PARAMETER_RECORD_LENGTH_OFFSET]
-	push eax
-	mov eax, offset bios_configuration + ZBL_KERN_CONFIG_PARAMETER_RECORD_OFFSET + KERN_BOOT_PARAMETER_RECORD_TEXT_OFFSET
-	push eax
-	call zbl_logo_path
-	add esp, 16
+	movl $bios_logo_path, %eax
+	pushl %eax
+	movzwl bios_configuration + ZBL_KERN_CONFIG_PARAMETER_RECORD_OFFSET + KERN_BOOT_PARAMETER_RECORD_LENGTH_OFFSET, %eax
+	pushl %eax
+	movl $bios_configuration + ZBL_KERN_CONFIG_PARAMETER_RECORD_OFFSET + KERN_BOOT_PARAMETER_RECORD_TEXT_OFFSET, %eax
+	pushl %eax
+	calll zbl_logo_path
+	addl $16, %esp
 	.code16
-	cmp eax, 1
+	cmpl $1, %eax
 	jne bios_logo_abort
 
 	/* The file, not fatally. */
-	mov byte ptr [path_role], 2
-	mov si, offset bios_logo_path
-	call16 fat_find_path
-	mov eax, dword ptr [file_size]
-	add eax, 511
-	shr eax, 9
-	mov dword ptr [bios_logo_sectors], eax
-	mov dword ptr [bios_logo_sector], 0
+	movb $2, path_role
+	movw $bios_logo_path, %si
+	callw fat_find_path
+	movl file_size, %eax
+	addl $511, %eax
+	shrl $9, %eax
+	movl %eax, bios_logo_sectors
+	movl $0, bios_logo_sector
 
 	/* The decoder, for the mode VBE set. */
 	.code16gcc
-	push dword ptr [vbe_best_format]
-	push dword ptr [vbe_best_stride]
-	movzx eax, word ptr [vbe_best_height]
-	push eax
-	movzx eax, word ptr [vbe_best_width]
-	push eax
-	mov eax, offset bios_logo_state
-	push eax
-	call zbl_bios_logo_begin
-	add esp, 20
+	pushl vbe_best_format
+	pushl vbe_best_stride
+	movzwl vbe_best_height, %eax
+	pushl %eax
+	movzwl vbe_best_width, %eax
+	pushl %eax
+	movl $bios_logo_state, %eax
+	pushl %eax
+	calll zbl_bios_logo_begin
+	addl $20, %esp
 	.code16
 
 bios_logo_next_sector:
-	mov eax, dword ptr [bios_logo_sector]
-	cmp eax, dword ptr [bios_logo_sectors]
+	movl bios_logo_sector, %eax
+	cmpl bios_logo_sectors, %eax
 	jae bios_logo_abort
-	call16 fat16_read_file_sector
-	xor bx, bx
-	mov di, offset bios_logo_sector_bytes
-	mov cx, 512 / 4
-1:	mov eax, dword ptr es:[bx]
-	mov dword ptr [di], eax
-	add bx, 4
-	add di, 4
+	callw fat16_read_file_sector
+	xorw %bx, %bx
+	movw $bios_logo_sector_bytes, %di
+	movw $512 / 4, %cx
+1:	movl %es:(%bx), %eax
+	movl %eax, (%di)
+	addw $4, %bx
+	addw $4, %di
 	loop 1b
 
 	/* The bytes of this sector that are the file's. */
-	mov eax, dword ptr [bios_logo_sector]
-	shl eax, 9
-	mov edx, dword ptr [file_size]
-	sub edx, eax
-	cmp edx, 512
+	movl bios_logo_sector, %eax
+	shll $9, %eax
+	movl file_size, %edx
+	subl %eax, %edx
+	cmpl $512, %edx
 	jbe 2f
-	mov edx, 512
-2:	inc dword ptr [bios_logo_sector]
+	movl $512, %edx
+2:	incl bios_logo_sector
 	.code16gcc
-	push edx
-	mov eax, offset bios_logo_sector_bytes
-	push eax
-	mov eax, offset bios_logo_state
-	push eax
-	call zbl_bios_logo_feed
-	add esp, 12
+	pushl %edx
+	movl $bios_logo_sector_bytes, %eax
+	pushl %eax
+	movl $bios_logo_state, %eax
+	pushl %eax
+	calll zbl_bios_logo_feed
+	addl $12, %esp
 	.code16
-	mov dword ptr [bios_logo_result], eax
-	cmp eax, -1
+	movl %eax, bios_logo_result
+	cmpl $-1, %eax
 	je bios_logo_abort
 
 	/* GS reaches the framebuffer (a BIOS call may have reloaded it). */
-	call16 unreal_gs
+	callw unreal_gs
 
 	/* The background over the whole screen, once. */
-	cmp dword ptr [bios_logo_state + ZBL_BIOS_LOGO_FILL_NOW], 0
+	cmpl $0, bios_logo_state + ZBL_BIOS_LOGO_FILL_NOW
 	je 4f
-	mov dword ptr [bios_logo_state + ZBL_BIOS_LOGO_FILL_NOW], 0
-	mov edi, dword ptr [vbe_best_base]
-	mov ecx, dword ptr [vbe_best_size]
-	shr ecx, 2
-	mov eax, dword ptr [bios_logo_state + ZBL_BIOS_LOGO_BACKGROUND]
-3:	mov dword ptr gs:[edi], eax
-	add edi, 4
-	dec ecx
+	movl $0, bios_logo_state + ZBL_BIOS_LOGO_FILL_NOW
+	movl vbe_best_base, %edi
+	movl vbe_best_size, %ecx
+	shrl $2, %ecx
+	movl bios_logo_state + ZBL_BIOS_LOGO_BACKGROUND, %eax
+3:	movl %eax, %gs:(%edi)
+	addl $4, %edi
+	decl %ecx
 	jnz 3b
 
 	/* The writes of this sector. */
-4:	mov ecx, dword ptr [bios_logo_state + ZBL_BIOS_LOGO_COUNT]
-	xor si, si
-5:	test ecx, ecx
+4:	movl bios_logo_state + ZBL_BIOS_LOGO_COUNT, %ecx
+	xorw %si, %si
+5:	testl %ecx, %ecx
 	jz 6f
-	mov edi, dword ptr [bios_logo_state + ZBL_BIOS_LOGO_OFFSETS + si]
-	add edi, dword ptr [vbe_best_base]
-	mov eax, dword ptr [bios_logo_state + ZBL_BIOS_LOGO_PIXELS + si]
-	mov dword ptr gs:[edi], eax
-	add si, 4
-	dec ecx
+	movl bios_logo_state + ZBL_BIOS_LOGO_OFFSETS(%si), %edi
+	addl vbe_best_base, %edi
+	movl bios_logo_state + ZBL_BIOS_LOGO_PIXELS(%si), %eax
+	movl %eax, %gs:(%edi)
+	addw $4, %si
+	decl %ecx
 	jmp 5b
 
 	/* The next sector, until the logo is complete. */
-6:	cmp dword ptr [bios_logo_result], 1
+6:	cmpl $1, bios_logo_result
 	jne bios_logo_next_sector
 
 bios_logo_abort:
-	mov sp, word ptr [bios_logo_sp]
-	mov byte ptr [path_role], 1
-	pop es
-	popad
-	ret16
+	movw bios_logo_sp, %sp
+	movb $1, path_role
+	popw %es
+	popal
+	retw
 
 /* Give GS a flat hidden descriptor while returning to real mode. */
 unreal_gs:
 	cli
-	lgdt [gdt_pointer]
-	mov eax, cr0
-	or eax, 1
-	mov cr0, eax
-	mov ax, 0x10
-	mov gs, ax
-	mov eax, cr0
-	and eax, 0xfffffffe
-	mov cr0, eax
+	lgdt gdt_pointer
+	movl %cr0, %eax
+	orl $1, %eax
+	movl %eax, %cr0
+	movw $0x10, %ax
+	movw %ax, %gs
+	movl %cr0, %eax
+	andl $0xfffffffe, %eax
+	movl %eax, %cr0
 	sti
-	ret16
+	retw
 
 /* ------------------------------------------------------------------ */
 
 enter_protected_mode:
-	mov dword ptr [mbi_flags], 7
-	mov dword ptr [mbi_mem_lower], 640
-	movzx eax, byte ptr [boot_drive]
-	shl eax, 24
-	movzx edx, byte ptr [partition_index]
-	dec edx
-	shl edx, 16
-	or eax, edx
-	or eax, 0x0000ffff
-	mov dword ptr [mbi_boot_device], eax
-	mov si, offset msg_go
-	call16 puts
+	movl $7, mbi_flags
+	movl $640, mbi_mem_lower
+	movzbl boot_drive, %eax
+	shll $24, %eax
+	movzbl partition_index, %edx
+	decl %edx
+	shll $16, %edx
+	orl %edx, %eax
+	orl $0x0000ffff, %eax
+	movl %eax, mbi_boot_device
+	movw $msg_go, %si
+	callw puts
 	cli
-	lgdt [gdt_pointer]
-	mov eax, cr0
-	or eax, 1
-	mov cr0, eax
+	lgdt gdt_pointer
+	movl %cr0, %eax
+	orl $1, %eax
+	movl %eax, %cr0
 	.byte 0x66, 0xea
 	.long 0x10000 + protected_entry
 	.word 0x08
 
 /* Collects complete 20/24-byte E820 records before leaving BIOS services. */
 collect_e820:
-	push es
-	push ds
-	pop es
-	xor ebx, ebx
-	mov dword ptr [e820_count], 0
-	mov dword ptr [e820_count + 4], 0
+	pushw %es
+	pushw %ds
+	popw %es
+	xorl %ebx, %ebx
+	movl $0, e820_count
+	movl $0, e820_count + 4
 .Le820_next:
-	cmp dword ptr [e820_count], ZBL6_MAX_MEMORY_RANGES
+	cmpl $ZBL6_MAX_MEMORY_RANGES, e820_count
 	jae fatal_memory
-	mov eax, dword ptr [e820_count]
-	imul edi, eax, 24
-	add edi, offset e820_raw
-	mov dword ptr [edi + 20], 1
-	mov eax, 0xe820
-	mov edx, 0x534d4150
-	mov ecx, 24
-	push ds
-	push es
-	int 0x15
-	pop es
-	pop ds
-	setc byte ptr [e820_carry]
+	movl e820_count, %eax
+	imull $24, %eax, %edi
+	addl $e820_raw, %edi
+	movl $1, 20(%edi)
+	movl $0xe820, %eax
+	movl $0x534d4150, %edx
+	movl $24, %ecx
+	pushw %ds
+	pushw %es
+	int $0x15
+	popw %es
+	popw %ds
+	setc e820_carry
 .code16gcc
-	push ebx
-	push ecx
-	push eax
-	movzx eax, byte ptr [e820_carry]
-	push eax
-	mov eax, ZBL6_MAX_MEMORY_RANGES
-	push eax
-	mov eax, offset e820_raw
-	push eax
-	mov eax, offset e820_count
-	push eax
-	call zbl_bios_e820_accept
-	add esp, 28
+	pushl %ebx
+	pushl %ecx
+	pushl %eax
+	movzbl e820_carry, %eax
+	pushl %eax
+	movl $ZBL6_MAX_MEMORY_RANGES, %eax
+	pushl %eax
+	movl $e820_raw, %eax
+	pushl %eax
+	movl $e820_count, %eax
+	pushl %eax
+	calll zbl_bios_e820_accept
+	addl $28, %esp
 .code16
-	test eax, eax
+	testl %eax, %eax
 	jz .Le820_next
-	cmp eax, 1
+	cmpl $1, %eax
 	je .Le820_complete
-	cmp eax, 2
+	cmpl $2, %eax
 	jne fatal_memory
 	/* Only an unavailable first call retains the explicit legacy form. */
-	mov si, offset msg_e820_legacy
-	call16 puts
-	pop es
-	ret16
+	movw $msg_e820_legacy, %si
+	callw puts
+	popw %es
+	retw
 .Le820_complete:
 
 	/* C receives offsets in the loader's DS, using its 32-bit call ABI. */
 .code16gcc
-	mov eax, offset long_memory + ZBL6_MEMORY_COUNT_OFFSET
-	push eax
-	mov eax, ZBL6_MAX_MEMORY_RANGES
-	push eax
-	mov eax, offset e820_ranges
-	push eax
-	push dword ptr [e820_count]
-	mov eax, offset e820_raw
-	push eax
-	call zbl_bios_normalize_memory_map
-	add esp, 20
+	movl $long_memory + ZBL6_MEMORY_COUNT_OFFSET, %eax
+	pushl %eax
+	movl $ZBL6_MAX_MEMORY_RANGES, %eax
+	pushl %eax
+	movl $e820_ranges, %eax
+	pushl %eax
+	pushl e820_count
+	movl $e820_raw, %eax
+	pushl %eax
+	calll zbl_bios_normalize_memory_map
+	addl $20, %esp
 
 .code16
-	test eax, eax
+	testl %eax, %eax
 	jnz fatal_memory
 	/* Derives the exact loaded extent from validated ELF64 load records. */
-	mov esi, offset ph_table
-	movzx ecx, word ptr [ph_load_count]
-	mov ebx, 0xffffffff
-	xor edx, edx
+	movl $ph_table, %esi
+	movzwl ph_load_count, %ecx
+	movl $0xffffffff, %ebx
+	xorl %edx, %edx
 .Le820_kernel:
-	mov eax, dword ptr [esi + 4]
-	cmp eax, ebx
+	movl 4(%esi), %eax
+	cmpl %ebx, %eax
 	jae 1f
-	mov ebx, eax
-1:	add eax, dword ptr [esi + 12]
+	movl %eax, %ebx
+1:	addl 12(%esi), %eax
 	jc fatal_memory
-	cmp eax, edx
+	cmpl %edx, %eax
 	jbe 2f
-	mov edx, eax
-2:	add esi, PH_RECORD_SIZE
+	movl %eax, %edx
+2:	addl $PH_RECORD_SIZE, %esi
 	loop .Le820_kernel
-	mov dword ptr [long_memory + ZBL6_MEMORY_KERNEL_START_OFFSET], ebx
-	mov dword ptr [long_memory + ZBL6_MEMORY_KERNEL_END_OFFSET], edx
-	mov dword ptr [e820_allocations], ebx
-	add edx, 4095
+	movl %ebx, long_memory + ZBL6_MEMORY_KERNEL_START_OFFSET
+	movl %edx, long_memory + ZBL6_MEMORY_KERNEL_END_OFFSET
+	movl %ebx, e820_allocations
+	addl $4095, %edx
 	jc fatal_memory
-	and edx, 0xfffff000
-	sub edx, ebx
-	mov dword ptr [e820_allocations + 8], edx
-	mov word ptr [long_handoff + ZBL6_HANDOFF_VERSION_OFFSET], ZBL6_HANDOFF_V6_VERSION
-	mov word ptr [long_handoff + ZBL6_HANDOFF_SIZE_OFFSET], ZBL6_HANDOFF_V6_BIOS_SIZE
-	or word ptr [long_handoff + ZBL6_HANDOFF_FLAGS_OFFSET], ZBL6_HANDOFF_FLAG_MEMORY_MAP | ZBL6_HANDOFF_FLAG_BOOT_ALLOCATIONS
-	mov si, offset msg_e820_ok
-	call16 puts
-	pop es
-	ret16
+	andl $0xfffff000, %edx
+	subl %ebx, %edx
+	movl %edx, e820_allocations + 8
+	movw $ZBL6_HANDOFF_V6_VERSION, long_handoff + ZBL6_HANDOFF_VERSION_OFFSET
+	movw $ZBL6_HANDOFF_V6_BIOS_SIZE, long_handoff + ZBL6_HANDOFF_SIZE_OFFSET
+	orw $ZBL6_HANDOFF_FLAG_MEMORY_MAP | ZBL6_HANDOFF_FLAG_BOOT_ALLOCATIONS, long_handoff + ZBL6_HANDOFF_FLAGS_OFFSET
+	movw $msg_e820_ok, %si
+	callw puts
+	popw %es
+	retw
 
 /*
  * Build a one-GiB identity map and the usual ffffffff80000000 window.
  */
 enter_long_mode:
-	mov eax, 0x80000000
+	movl $0x80000000, %eax
 	cpuid
-	cmp eax, 0x80000001
+	cmpl $0x80000001, %eax
 	jb fatal_elf64
-	mov eax, 0x80000001
+	movl $0x80000001, %eax
 	cpuid
-	and edx, 0x20100000
-	cmp edx, 0x20100000
+	andl $0x20100000, %edx
+	cmpl $0x20100000, %edx
 	jne fatal_elf64
-	call16 vbe_setup_framebuffer
-	call16 bios_draw_logo
-	mov si, offset msg_go
-	call16 puts
-	cmp byte ptr [boot_uuid_valid], 0
+	callw vbe_setup_framebuffer
+	callw bios_draw_logo
+	movw $msg_go, %si
+	callw puts
+	cmpb $0, boot_uuid_valid
 	je 1f
-	or word ptr [long_handoff + ZBL6_HANDOFF_FLAGS_OFFSET], 0x0010
-	mov eax, dword ptr [boot_volume_serial]
-	mov dword ptr [long_handoff + ZBL6_HANDOFF_BOOT_SERIAL_OFFSET], eax
+	orw $0x0010, long_handoff + ZBL6_HANDOFF_FLAGS_OFFSET
+	movl boot_volume_serial, %eax
+	movl %eax, long_handoff + ZBL6_HANDOFF_BOOT_SERIAL_OFFSET
 1:
-	mov al, byte ptr [boot_drive]
-	mov byte ptr [long_handoff + ZBL6_HANDOFF_BOOT_DRIVE_OFFSET], al
-	mov al, byte ptr [partition_index]
-	mov byte ptr [long_handoff + ZBL6_HANDOFF_PARTITION_OFFSET], al
-	mov eax, dword ptr [mbi_mem_lower]
-	mov dword ptr [long_handoff + ZBL6_HANDOFF_MEM_LOWER_OFFSET], eax
-	mov eax, dword ptr [mbi_mem_upper]
-	mov dword ptr [long_handoff + ZBL6_HANDOFF_MEM_UPPER_OFFSET], eax
-	call16 collect_e820
-	call16 unreal_gs
-	mov edi, 0x00050000
-	mov ecx, 0x6000 / 4
-	xor eax, eax
-1:	mov dword ptr gs:[edi], eax
-	add edi, 4
+	movb boot_drive, %al
+	movb %al, long_handoff + ZBL6_HANDOFF_BOOT_DRIVE_OFFSET
+	movb partition_index, %al
+	movb %al, long_handoff + ZBL6_HANDOFF_PARTITION_OFFSET
+	movl mbi_mem_lower, %eax
+	movl %eax, long_handoff + ZBL6_HANDOFF_MEM_LOWER_OFFSET
+	movl mbi_mem_upper, %eax
+	movl %eax, long_handoff + ZBL6_HANDOFF_MEM_UPPER_OFFSET
+	callw collect_e820
+	callw unreal_gs
+	movl $0x00050000, %edi
+	movl $0x6000 / 4, %ecx
+	xorl %eax, %eax
+1:	movl %eax, %gs:(%edi)
+	addl $4, %edi
 	loop 1b
-	mov edi, 0x00050000
-	mov dword ptr gs:[edi], 0x00051003
-	mov dword ptr gs:[edi + 4], 0
-	mov edi, 0x00050000 + 511 * 8
-	mov dword ptr gs:[edi], 0x00053003
-	mov dword ptr gs:[edi + 4], 0
-	mov edi, 0x00051000
-	mov dword ptr gs:[edi], 0x00052003
-	mov edi, 0x00053000 + 510 * 8
-	mov dword ptr gs:[edi], 0x00054003
-	mov edi, 0x00052000
-	mov ebx, 0x00000083
-	mov ecx, 512
-2:	mov dword ptr gs:[edi], ebx
-	mov dword ptr gs:[edi + 4], 0
-	add ebx, 0x00200000
-	add edi, 8
+	movl $0x00050000, %edi
+	movl $0x00051003, %gs:(%edi)
+	movl $0, %gs:4(%edi)
+	movl $0x00050000 + 511 * 8, %edi
+	movl $0x00053003, %gs:(%edi)
+	movl $0, %gs:4(%edi)
+	movl $0x00051000, %edi
+	movl $0x00052003, %gs:(%edi)
+	movl $0x00053000 + 510 * 8, %edi
+	movl $0x00054003, %gs:(%edi)
+	movl $0x00052000, %edi
+	movl $0x00000083, %ebx
+	movl $512, %ecx
+2:	movl %ebx, %gs:(%edi)
+	movl $0, %gs:4(%edi)
+	addl $0x00200000, %ebx
+	addl $8, %edi
 	loop 2b
-	mov edi, 0x00054000
-	mov ebx, 0x00000083
-	mov ecx, 512
-3:	mov dword ptr gs:[edi], ebx
-	mov dword ptr gs:[edi + 4], 0
-	add ebx, 0x00200000
-	add edi, 8
+	movl $0x00054000, %edi
+	movl $0x00000083, %ebx
+	movl $512, %ecx
+3:	movl %ebx, %gs:(%edi)
+	movl $0, %gs:4(%edi)
+	addl $0x00200000, %ebx
+	addl $8, %edi
 	loop 3b
-	call16 vbe_map_framebuffer
+	callw vbe_map_framebuffer
 	cli
-	mov eax, cr4
-	or eax, 0x20
-	mov cr4, eax
-	mov ecx, 0xc0000080
+	movl %cr4, %eax
+	orl $0x20, %eax
+	movl %eax, %cr4
+	movl $0xc0000080, %ecx
 	rdmsr
-	or eax, 0x100
+	orl $0x100, %eax
 	wrmsr
-	mov eax, 0x00050000
-	mov cr3, eax
-	lgdt [gdt_pointer]
-	mov eax, cr0
-	or eax, 0x80000001
-	mov cr0, eax
+	movl $0x00050000, %eax
+	movl %eax, %cr3
+	lgdt gdt_pointer
+	movl %cr0, %eax
+	orl $0x80000001, %eax
+	movl %eax, %cr0
 	.byte 0x66, 0xea
 	.long 0x10000 + long_entry
 	.word 0x18
@@ -1773,62 +1759,72 @@ enter_long_mode:
  */
 .code32
 protected_entry:
-	mov ax, 0x10
-	mov ds, ax
-	mov es, ax
-	mov fs, ax
-	mov gs, ax
-	mov ss, ax
-	mov esp, 0x0009f000
+	/* The operand-size prefix before each segment load is kept as is. */
+	movw $0x10, %ax
+	.byte 0x66
+	movw %ax, %ds
+	.byte 0x66
+	movw %ax, %es
+	.byte 0x66
+	movw %ax, %fs
+	.byte 0x66
+	movw %ax, %gs
+	.byte 0x66
+	movw %ax, %ss
+	movl $0x0009f000, %esp
 	cld
-	mov eax, 0x2badb002
-	mov ebx, offset mbi
-	add ebx, 0x10000
-	jmp dword ptr [0x10000 + elf_entry_low]
+	movl $0x2badb002, %eax
+	movl $mbi, %ebx
+	addl $0x10000, %ebx
+	jmp *0x10000 + elf_entry_low
 
 /*
  * 64-bit entry point
  */
 .code64
 long_entry:
-	mov ax, 0x10
-	mov ds, ax
-	mov es, ax
-	mov ss, ax
-	mov rsp, 0x000000000009f000
-	xor rbp, rbp
+	/* The operand-size prefix before each segment load is kept as is. */
+	movw $0x10, %ax
+	.byte 0x66
+	movw %ax, %ds
+	.byte 0x66
+	movw %ax, %es
+	.byte 0x66
+	movw %ax, %ss
+	movq $0x000000000009f000, %rsp
+	xorq %rbp, %rbp
 	cld
 	/*
 	 * Clear every ELF64 p_memsz - p_filesz range through the native
 	 * identity map.  Do not depend on unreal-mode segment cache state.
 	 */
-	mov ebx, offset ph_load_count
-	add ebx, 0x10000
-	movzx r8d, word ptr [rbx]
-	mov ebx, offset ph_table
-	add ebx, 0x10000
+	movl $ph_load_count, %ebx
+	addl $0x10000, %ebx
+	movzwl (%rbx), %r8d
+	movl $ph_table, %ebx
+	addl $0x10000, %ebx
 .Lzero64_next:
-	test r8d, r8d
+	testl %r8d, %r8d
 	jz .Lzero64_done
-	mov ecx, dword ptr [rbx + 12]
-	sub ecx, dword ptr [rbx + 8]
-	mov edi, dword ptr [rbx + 4]
-	add edi, dword ptr [rbx + 8]
-	xor eax, eax
+	movl 12(%rbx), %ecx
+	subl 8(%rbx), %ecx
+	movl 4(%rbx), %edi
+	addl 8(%rbx), %edi
+	xorl %eax, %eax
 	rep stosb
-	add ebx, PH_RECORD_SIZE
-	dec r8d
+	addl $PH_RECORD_SIZE, %ebx
+	decl %r8d
 	jmp .Lzero64_next
 .Lzero64_done:
-	mov edi, offset long_handoff
-	add edi, 0x10000
-	mov ebx, offset elf_entry_low
-	add ebx, 0x10000
-	mov eax, dword ptr [rbx]
-	mov edx, dword ptr [rbx + 4]
-	shl rdx, 32
-	or rax, rdx
-	jmp rax
+	movl $long_handoff, %edi
+	addl $0x10000, %edi
+	movl $elf_entry_low, %ebx
+	addl $0x10000, %ebx
+	movl (%rbx), %eax
+	movl 4(%rbx), %edx
+	shlq $32, %rdx
+	orq %rdx, %rax
+	jmp *%rax
 
 /*
  * Console output
@@ -1836,72 +1832,72 @@ long_entry:
 .code16
 puts:
 	lodsb
-	test al, al
+	testb %al, %al
 	jz 1f
-	call16 putc
+	callw putc
 	jmp puts
-1:	ret16
+1:	retw
 
 putc:
-	ret16
+	retw
 
 /*
  * Fatal
  */
 
 fatal_mbr:
-	mov al, 'M'
+	movb $0x4d, %al /* 'M' */
 	jmp fatal
 
 fatal_partition:
-	mov al, 'P'
+	movb $0x50, %al /* 'P' */
 	jmp fatal
 
 fatal_fat:
-	mov al, 'F'
+	movb $0x46, %al /* 'F' */
 	jmp fatal
 
 fatal_fat_chain:
-	cmp byte ptr [path_role], 2
+	cmpb $2, path_role
 	je bios_logo_abort
-	mov al, 'K'
+	movb $0x4b, %al /* 'K' */
 	jmp fatal
 
 fatal_path:
-	cmp byte ptr [path_role], 2
+	cmpb $2, path_role
 	je bios_logo_abort
-	cmp byte ptr [path_role], 0
+	cmpb $0, path_role
 	je fatal_config
-	mov al, 'V'
+	movb $0x56, %al /* 'V' */
 	jmp fatal
 
 fatal_config:
-	mov al, 'C'
+	movb $0x43, %al /* 'C' */
 	jmp fatal
 
 fatal_elf:
-	mov al, 'E'
+	movb $0x45, %al /* 'E' */
 	jmp fatal
 
 fatal_elf64:
-	mov al, '6'
+	movb $0x36, %al /* '6' */
 	jmp fatal
 
 fatal_memory:
-	mov al, 'R'
+	movb $0x52, %al /* 'R' */
 	jmp fatal
 
 fatal_disk:
-	mov al, 'D'
+	movb $0x44, %al /* 'D' */
 
 fatal:
-	push ax
-	mov si, offset msg_error
-	call16 puts
-	pop ax
-	call16 putc
-	mov al, '\n'
-	call16 putc
+	pushw %ax
+	movw $msg_error, %si
+	callw puts
+	popw %ax
+	callw putc
+	movb $0x0a, %al /* '\n' */
+	callw putc
 	cli
 1:	hlt
 	jmp 1b

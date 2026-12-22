@@ -365,7 +365,26 @@ Branches and calls are always written with a 32-bit displacement: the
 assembler does not choose a shorter form.
 The instructions known are those the compiler writes and the system's
 assembly sources use: the integer instructions, the x87 instructions, and the
-scalar SSE and SSE2 floating-point instructions.
+scalar SSE and SSE2 floating-point instructions, and a few instructions of
+system programs:
+.BR cli ,
+.BR sti ,
+.BR hlt ,
+.BR sfence ,
+.BR lfence ,
+.B movq
+between a general register and
+.BR %cr0 ,
+.BR %cr2 ,
+.BR %cr3 ,
+.B %cr4
+or
+.BR %cr8 ,
+and
+.B inc
+and
+.B dec
+in the four sizes.
 An instruction outside that set, such as an AVX instruction, is unknown.
 .SS "arm64"
 Registers are

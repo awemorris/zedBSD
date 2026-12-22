@@ -771,6 +771,26 @@ typedef void *hal_space_t;
  * caller (e.g. the Linux-parity ioremap layer), not by the HAL.
  */
 #define HAL_SPACE_WC			(64)
+/*
+ * Hint for an executable mapping: the instruction stream of these frames is
+ * already in step with their contents.
+ *
+ * The caller sets it only when, for every frame of the range, the contents
+ * have not changed since some earlier hal_space_map() or hal_space_prot()
+ * made the frame executable in any space.  Contents change through a store
+ * by any CPU through any mapping, including the direct map, or through
+ * device DMA.
+ *
+ * A port whose instruction caches are tagged by physical address, or that
+ * synchronizes instruction fetch with every such change, may then skip the
+ * instruction stream synchronization it would do for the new translation.
+ * Any other port ignores it and synchronizes as without the hint.
+ *
+ * It is a hint only: it never adds a permission and is not stored with the
+ * mapping.  It means nothing without HAL_SPACE_EXEC, and the port ignores it
+ * with HAL_SPACE_DEVICE.
+ */
+#define HAL_SPACE_ISYNCED		(128)
 
 #define HAL_SPACE_PAGE_PRESENT		0x01U
 #define HAL_SPACE_PAGE_ACCESSED		0x02U
@@ -800,6 +820,11 @@ hal_space_switch(
 
 /*
  * Map an address and complete any required TLB synchronization.
+ *
+ * A mapping with HAL_SPACE_EXEC is coherent with instruction fetch when the
+ * call returns: the port synchronizes the instruction stream for the frames,
+ * unless HAL_SPACE_ISYNCED lets it skip that.  hal_space_prot() does the
+ * same when it adds HAL_SPACE_EXEC.
  *
  * Ordinary user mappings require managed RAM. HAL_SPACE_DEVICE explicitly
  * requests caller-authorized device pages: the caller retains the backing

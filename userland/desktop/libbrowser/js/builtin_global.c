@@ -37,6 +37,8 @@ static int global_is_nan(struct vm_realm *realm, vm_value this_value, const vm_v
 static int global_is_finite(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int global_eval(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int global_evaluate(struct vm_realm *realm, const struct vm_string *source, unsigned how, vm_value metadata, vm_value *result);
+static int global_evaluate_keep(struct vm_realm *realm, const void *key, const struct vm_string *source, unsigned how, vm_value *result);
+static int global_evaluate_static(struct vm_realm *realm, const void *key, const char *text, size_t size, unsigned how, vm_value *result);
 static int global_direct_eval(struct vm_realm *realm, vm_value source, vm_value record, vm_value env, vm_value this_value, struct vm_function *caller, vm_value *result);
 static int global_run_eval(struct vm_realm *realm, const struct vm_string *source, const struct vm_string *record, vm_value env, vm_value this_value, struct vm_function *caller, vm_value *result);
 static uint32_t global_skip_space(const struct vm_string *string, uint32_t index);
@@ -179,47 +181,11 @@ js_builtin_evaluate_keep(
 	int strict,
 	vm_value *result)
 {
-	struct wb_units units;
-	struct js_program program;
-	struct js_syntax_error error;
-	struct vm_function *function;
-	char message[200];
 	int status;
 
-	/* The source's characters. */
-	wb_units_init(&units);
-	status = vm_string_append_units(source, &units);
-	if (status != 0) {
-		wb_units_release(&units);
-		return status;
-	}
-
-	/* The tree, then the code; the tree points into the characters, which are released after the code is made. */
-	*result = VM_VALUE_UNDEFINED;
-	status = js_parse(units.data, units.length, (strict ? JS_PARSE_STRICT : 0U) | JS_PARSE_NO_SOURCE, &program, &error);
-	if (status == 0) {
-		status = js_compile(realm, &program, &function, &error);
-		js_program_release(&program);
-	}
-	wb_units_release(&units);
-
-	/* A syntax error is a SyntaxError; what is not supported yet an Error. */
-	if (status == EINVAL && error.unsupported)
-		return vm_throw_error(realm, VM_ERROR_PLAIN, error.message);
-	if (status == EINVAL) {
-		snprintf(message, sizeof(message), "%s", error.message);
-		return vm_throw_error(realm, VM_ERROR_SYNTAX, message);
-	}
-	if (status != 0)
-		return status;
-
-	/* The code is kept for the other realms of the heap, then run in this one. */
-	vm_heap_keep_code(realm->heap, key, function->code);
-
-	/* The code is also published for the other heaps of the process; failing to is no fault, they compile it themselves. */
-	(void)vm_template_publish(key, function->code);
-	function->source = VM_VALUE_UNDEFINED;
-	return vm_call(realm, vm_value_cell(function), vm_value_cell(realm->global), NULL, 0, result);
+	/* The browser's own code, strict when asked. */
+	status = global_evaluate_keep(realm, key, source, (strict ? JS_PARSE_STRICT : 0U) | JS_PARSE_NO_SOURCE, result);
+	return status;
 }
 
 /*
@@ -237,19 +203,32 @@ js_builtin_evaluate_static(
 	int strict,
 	vm_value *result)
 {
-	struct vm_string *source;
 	int status;
 
-	/* The code kept under the key, which runs without parsing the text again. */
-	status = js_builtin_run_kept(realm, key, result);
-	if (status != ENOENT)
-		return status;
+	/* The browser's own code, strict when asked. */
+	status = global_evaluate_static(realm, key, text, size, (strict ? JS_PARSE_STRICT : 0U) | JS_PARSE_NO_SOURCE, result);
+	return status;
+}
 
-	/* The first time: the text is compiled and its code kept. */
-	source = vm_string_from_utf8(realm->heap, text, size);
-	if (source == NULL)
-		return ENOMEM;
-	return js_builtin_evaluate_keep(realm, key, source, strict, result);
+/*
+ * Runs a part of the language's built-ins written in the language, held in
+ * static storage, as js_builtin_evaluate_static does (not strict at the top
+ * level): its code is marked VM_CODE_BUILTIN, so that the built-in natives
+ * it calls show their frames in a call stack.
+ */
+int
+js_builtin_evaluate_part(
+	struct vm_realm *realm,
+	const void *key,
+	const char *text,
+	size_t size,
+	vm_value *result)
+{
+	int status;
+
+	/* The browser's own code, of the language's built-ins. */
+	status = global_evaluate_static(realm, key, text, size, JS_PARSE_NO_SOURCE | JS_PARSE_BUILTIN, result);
+	return status;
 }
 
 /*
@@ -304,6 +283,87 @@ js_builtin_evaluate_dynamic(
 
 	/* Succeeded: the completion value. */
 	return 0;
+}
+
+/*
+ * Evaluates and keeps the browser's own source text as
+ * js_builtin_evaluate_keep does, parsed as how says (JS_PARSE_NO_SOURCE and
+ * the others).
+ */
+static int
+global_evaluate_keep(
+	struct vm_realm *realm,
+	const void *key,
+	const struct vm_string *source,
+	unsigned how,
+	vm_value *result)
+{
+	struct wb_units units;
+	struct js_program program;
+	struct js_syntax_error error;
+	struct vm_function *function;
+	char message[200];
+	int status;
+
+	/* The source's characters. */
+	wb_units_init(&units);
+	status = vm_string_append_units(source, &units);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
+	}
+
+	/* The tree, then the code; the tree points into the characters, which are released after the code is made. */
+	*result = VM_VALUE_UNDEFINED;
+	status = js_parse(units.data, units.length, how, &program, &error);
+	if (status == 0) {
+		status = js_compile(realm, &program, &function, &error);
+		js_program_release(&program);
+	}
+	wb_units_release(&units);
+
+	/* A syntax error is a SyntaxError; what is not supported yet an Error. */
+	if (status == EINVAL && error.unsupported)
+		return vm_throw_error(realm, VM_ERROR_PLAIN, error.message);
+	if (status == EINVAL) {
+		snprintf(message, sizeof(message), "%s", error.message);
+		return vm_throw_error(realm, VM_ERROR_SYNTAX, message);
+	}
+	if (status != 0)
+		return status;
+
+	/* The code is kept for the other realms of the heap, then run in this one. */
+	vm_heap_keep_code(realm->heap, key, function->code);
+
+	/* The code is also published for the other heaps of the process; failing to is no fault, they compile it themselves. */
+	(void)vm_template_publish(key, function->code);
+	function->source = VM_VALUE_UNDEFINED;
+	return vm_call(realm, vm_value_cell(function), vm_value_cell(realm->global), NULL, 0, result);
+}
+
+/* Runs static source text of the browser's own, kept or compiled now as how says (js_builtin_evaluate_static). */
+static int
+global_evaluate_static(
+	struct vm_realm *realm,
+	const void *key,
+	const char *text,
+	size_t size,
+	unsigned how,
+	vm_value *result)
+{
+	struct vm_string *source;
+	int status;
+
+	/* The code kept under the key, which runs without parsing the text again. */
+	status = js_builtin_run_kept(realm, key, result);
+	if (status != ENOENT)
+		return status;
+
+	/* The first time: the text is compiled and its code kept. */
+	source = vm_string_from_utf8(realm->heap, text, size);
+	if (source == NULL)
+		return ENOMEM;
+	return global_evaluate_keep(realm, key, source, how, result);
 }
 
 /* Evaluates source text as global code with source metadata (see js_builtin_evaluate). */
