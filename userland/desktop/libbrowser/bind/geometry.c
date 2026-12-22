@@ -106,6 +106,7 @@ static void geometry_rects_union(const struct bind_rect *parts, size_t lines, st
 static int geometry_target(struct bind_window *window, struct dom_element *anchor, const double *part, struct bind_box *box);
 static void geometry_reveal(struct bind_window *window, struct dom_element *element, int block_align, int inline_align);
 static void geometry_element_scroll(struct bind_window *window, struct dom_element *element, double x, int given_x, double y, int given_y);
+static double geometry_element_zoom(struct bind_window *window, struct dom_element *element);
 static int geometry_is_root(const struct bind_window *window, const struct dom_element *element);
 static void geometry_scroll(const struct bind_window *window, double *x, double *y);
 static double geometry_round(double value);
@@ -775,7 +776,7 @@ bind_scroll_position_set(
 		geometry_scroll_move(window, geometry_finite(position), scroll_y);
 		return 0;
 	}
-	geometry_element_scroll(window, element, position, 1, 0.0, 0);
+	geometry_element_scroll(window, element, position * geometry_element_zoom(window, element), 1, 0.0, 0);
 
 	/* Succeeded: the content is scrolled. */
 	return 0;
@@ -860,7 +861,7 @@ bind_scroll_top_set(
 	/* The root scrolls with the document; another element's content scrolls where it can. */
 	root = geometry_is_root(window, element);
 	if (!root) {
-		geometry_element_scroll(window, element, 0.0, 0, position, 1);
+		geometry_element_scroll(window, element, 0.0, 0, position * geometry_element_zoom(window, element), 1);
 		return 0;
 	}
 
@@ -1052,6 +1053,7 @@ bind_element_scroll_to(
 {
 	struct bind_window *window;
 	struct dom_element *element;
+	double zoom;
 	double x;
 	double y;
 	int given_x;
@@ -1072,7 +1074,8 @@ bind_element_scroll_to(
 	/* The root scrolls with the document; another element's content scrolls where it can. */
 	root = geometry_is_root(window, element);
 	if (!root) {
-		geometry_element_scroll(window, element, x, given_x, y, given_y);
+		zoom = geometry_element_zoom(window, element);
+		geometry_element_scroll(window, element, x * zoom, given_x, y * zoom, given_y);
 		return 0;
 	}
 
@@ -1095,6 +1098,7 @@ bind_element_scroll_by(
 {
 	struct bind_window *window;
 	struct dom_element *element;
+	double zoom;
 	double x;
 	double y;
 	int given_x;
@@ -1115,7 +1119,8 @@ bind_element_scroll_by(
 	/* The root scrolls with the document; another element's content scrolls where it can. */
 	root = geometry_is_root(window, element);
 	if (!root) {
-		geometry_element_scroll(window, element, element->scroll_x + x, given_x, element->scroll_y + y, given_y);
+		zoom = geometry_element_zoom(window, element);
+		geometry_element_scroll(window, element, element->scroll_x + x * zoom, given_x, element->scroll_y + y * zoom, given_y);
 		return 0;
 	}
 
@@ -1570,7 +1575,7 @@ geometry_measure(
 
 	/*
 	 * A zoomed element reports its box in its own pixels, as other browsers do: the measure is divided by the zoom it is
-	 * under besides its document's.  What the root takes from the viewport or the document, and the scroll positions, stay.
+	 * under besides its document's.  What the root takes from the viewport or the document stays.
 	 */
 	if (found && box.zoom > 0.0 && box.zoom != 1.0 && geometry_measure_zoomed(part, root))
 		value /= box.zoom;
@@ -1580,7 +1585,7 @@ geometry_measure(
 	return 0;
 }
 
-/* Tells whether a measure of an element is of its own box, so under its zoom (not the viewport's or a scroll position). */
+/* Tells whether a measure of an element is of its own box, so under its zoom (not the viewport's or the document's). */
 static int
 geometry_measure_zoomed(
 	int part,
@@ -1591,10 +1596,9 @@ geometry_measure_zoomed(
 	case GEOMETRY_CLIENT_HEIGHT:
 	case GEOMETRY_SCROLL_WIDTH:
 	case GEOMETRY_SCROLL_HEIGHT:
-		return !root;
 	case GEOMETRY_SCROLL_TOP:
 	case GEOMETRY_SCROLL_LEFT:
-		return 0;
+		return !root;
 	default:
 		return 1;
 	}
@@ -1790,6 +1794,22 @@ geometry_element_scroll(
 	element->scroll_y = next_y;
 	dom_note_change(&element->node, DOM_CHANGE_SCROLL, NULL, NULL);
 	(void)bind_note_scroll(&element->node, 0);
+}
+
+/*
+ * Finds the zoom an element is under besides its document's (1 without a box): a scroll position the page gives in the
+ * element's own pixels is this many times the document's CSS pixels the element keeps it in.
+ */
+static double
+geometry_element_zoom(
+	struct bind_window *window,
+	struct dom_element *element)
+{
+	struct bind_box box;
+
+	if (!geometry_box(window, element, &box) || !(box.zoom > 0.0))
+		return 1.0;
+	return box.zoom;
 }
 
 /* Finds how far the document is scrolled, in CSS pixels (0 when the host does not say). */
