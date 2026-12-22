@@ -3450,12 +3450,16 @@ bind_computed_style_text(
 	return computed_write_used(style, &box, 0, property, out) == 0;
 }
 
+_Static_assert(CSS_SHADOWS <= 8 && CSS_FILTERS <= 8, "a list's kind has four bits for each item");
+_Static_assert(CSS_FILTER_URL + 2 <= 15, "a filter function's sort fits in four bits");
+
 /*
  * The kind of the value of a property, for a transition: 0 for a value no transition moves (auto, none, normal or a content size where
  * a length goes, a keyword, a property of keywords, a gradient), and otherwise a kind; two values are moved between only when their
- * kinds are the same (a line height's number and its length are not, nor two grid templates of different numbers of tracks).
+ * kinds agree (bind_computed_smooth_between: a line height's number and its length do not, nor two grid templates of different
+ * numbers of tracks, nor an inset shadow and another, nor two filter functions of different kinds at the same place).
  */
-int
+uint32_t
 bind_computed_smooth(
 	const struct css_style *style,
 	int property)
@@ -3474,8 +3478,11 @@ bind_computed_smooth(
 	};
 	struct css_background_layer layer;
 	const struct css_length *length;
+	const struct css_filter *filters;
 	size_t index;
+	uint32_t kind;
 	int layers;
+	int count;
 	int at;
 
 	if (property >= COMPUTED_MARGIN_TOP && property <= COMPUTED_MARGIN_LEFT)
@@ -3509,6 +3516,22 @@ bind_computed_smooth(
 		return 0;
 	case COMPUTED_VISIBILITY:
 		return 1;
+	case COMPUTED_BOX_SHADOW:
+		/* A list: each shadow's sort (bind_computed_smooth_between's), 3 an inset one, 2 another; none is 1. */
+		for (at = 0, kind = 0U; at < style->shadow_count && style->shadows != NULL; at++)
+			kind |= (style->shadows[at].inset ? 3U : 2U) << (4 * at);
+		return kind != 0U ? kind : 1U;
+	case COMPUTED_FILTER:
+	case COMPUTED_BACKDROP_FILTER:
+		/* A list: each function's sort, its kind and 2; none is 1, and a list with a url() is moved to nothing. */
+		filters = property == COMPUTED_FILTER ? style->filters : style->backdrop_filters;
+		count = property == COMPUTED_FILTER ? style->filter_count : style->backdrop_filter_count;
+		for (at = 0, kind = 0U; at < count && filters != NULL; at++) {
+			if (filters[at].kind == CSS_FILTER_URL)
+				return 0;
+			kind |= ((uint32_t)filters[at].kind + 2U) << (4 * at);
+		}
+		return kind != 0U ? kind : 1U;
 	case COMPUTED_Z_INDEX:
 		return !style->z_index_auto;
 	case COMPUTED_LINE_HEIGHT:
@@ -3544,6 +3567,36 @@ bind_computed_smooth(
 	}
 	for (index = 0; index < sizeof(keywords) / sizeof(keywords[0]); index++) {
 		if (property >= keywords[index][0] && property <= keywords[index][1])
+			return 0;
+	}
+	return 1;
+}
+
+/*
+ * Whether a transition moves a property between two values of the kinds bind_computed_smooth gave.  A shadow or filter list's kind has
+ * a sort for each item, four bits each from the lowest (2 and up; less ends the list): two lists are moved between when the items both
+ * have are of the same sorts, the shorter list taking the other's for the rest.  Any other two kinds only when they are the same.
+ */
+int
+bind_computed_smooth_between(
+	int property,
+	uint32_t from,
+	uint32_t to)
+{
+	uint32_t a;
+	uint32_t b;
+	int shift;
+
+	if (from == 0U || to == 0U)
+		return 0;
+	if (property != COMPUTED_BOX_SHADOW && property != COMPUTED_FILTER && property != COMPUTED_BACKDROP_FILTER)
+		return from == to;
+	for (shift = 0; shift < 32; shift += 4) {
+		a = (from >> shift) & 15U;
+		b = (to >> shift) & 15U;
+		if (a < 2U || b < 2U)
+			break;
+		if (a != b)
 			return 0;
 	}
 	return 1;
