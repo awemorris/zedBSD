@@ -24,9 +24,7 @@
  * registers that end up equal are removed only for instructions the target
  * marks as copies.
  *
- * Procedures referenced: [LSRA] 1999, "The Linear Scan Algorithm"; [LIFETIME]
- * 2005, "Optimized Interval Splitting in a Linear Scan Register Allocator"
- * (the ranges with holes, the active and inactive sets).
+ * Procedure referenced: [LSRA] 1999, "The Linear Scan Algorithm".
  */
 
 #include <stdlib.h>
@@ -57,9 +55,12 @@
 
 /*
  * The scale of the spill weight, which is kept in integers: the weighted
- * references times this, divided by the positions covered.
+ * references times this, divided by the positions covered.  It is large
+ * enough that a value read twice over a million positions still weighs more
+ * than nothing, and small enough that the deepest loop weight (ten to the
+ * fifth) times a hundred million references still fits in 64 bits.
  */
-#define RA_WEIGHT_SCALE		4096U
+#define RA_WEIGHT_SCALE		(1U << 20)
 
 /*
  * The most virtual registers one instruction can name that need a scratch
@@ -181,7 +182,7 @@ static void sort_intervals(struct ra_interval **items, size_t count);
 static void linear_scan(struct ra_state *state, unsigned reg_class);
 static void update_sets(struct ra_state *state, struct ra_interval *current);
 static int interval_covers(struct ra_interval *interval, uint32_t position);
-static int intervals_intersect(const struct ra_interval *left, const struct ra_interval *right);
+static int intervals_intersect(const struct ra_interval *inactive, const struct ra_interval *current);
 static void remove_spilled(struct zc_vec *list);
 static int preg_free_for(struct ra_state *state, cg_reg preg, const struct ra_interval *interval);
 static cg_reg choose_preg(struct ra_state *state, const struct ra_interval *interval);
@@ -612,6 +613,10 @@ build_intervals(
  * is open, and a write closes the open range at the write point (a write
  * that nothing reads is a range of that point alone).  The ranges still
  * open at the top of the block reach back to its first position.
+ *
+ * Procedure referenced: [LIFETIME] 2005, "Optimized Interval Splitting in a
+ * Linear Scan Register Allocator" (the live ranges with holes, built block
+ * by block in reverse order).
  */
 static void
 build_block_ranges(
@@ -1191,27 +1196,36 @@ interval_covers(
 	return 0;
 }
 
-/* Tells whether any range of one interval shares a position with a range of the other. */
+/*
+ * Tells whether any range of an inactive interval shares a position with a
+ * range of the current one.
+ *
+ * The inactive interval's cursor was moved to the start of the current one
+ * when the sets were sorted, and the ranges before it ended earlier; the
+ * current interval has no range before its start, so the walk begins at the
+ * cursor.
+ */
 static int
 intervals_intersect(
-	const struct ra_interval *left,
-	const struct ra_interval *right)
+	const struct ra_interval *inactive,
+	const struct ra_interval *current)
 {
-	const struct ra_range *left_ranges;
-	const struct ra_range *right_ranges;
-	size_t left_index;
-	size_t right_index;
+	const struct ra_range *inactive_ranges;
+	const struct ra_range *current_ranges;
+	size_t inactive_index;
+	size_t current_index;
 
 	/* Walks both lists in order, always moving past the range that ends first. */
-	left_ranges = left->ranges.items;
-	right_ranges = right->ranges.items;
-	left_index = 0;
-	right_index = 0;
-	while (left_index < left->ranges.count && right_index < right->ranges.count) {
-		if (left_ranges[left_index].end < right_ranges[right_index].start) {
-			left_index++;
-		} else if (right_ranges[right_index].end < left_ranges[left_index].start) {
-			right_index++;
+	inactive_ranges = inactive->ranges.items;
+	current_ranges = current->ranges.items;
+	inactive_index = inactive->cursor;
+	current_index = 0;
+	while (inactive_index < inactive->ranges.count &&
+	       current_index < current->ranges.count) {
+		if (inactive_ranges[inactive_index].end < current_ranges[current_index].start) {
+			inactive_index++;
+		} else if (current_ranges[current_index].end < inactive_ranges[inactive_index].start) {
+			current_index++;
 		} else {
 			return 1;
 		}
@@ -1221,7 +1235,14 @@ intervals_intersect(
 	return 0;
 }
 
-/* Sorts the intervals that hold registers for the start of current: drops those that ended, and moves the rest between the active list (live at the start) and the inactive list (in a hole). */
+/*
+ * Sorts the intervals that hold registers for the start of current: drops
+ * those that ended, and moves the rest between the active list (live at the
+ * start) and the inactive list (in a hole).
+ *
+ * Procedure referenced: [LIFETIME] 2005, "Optimized Interval Splitting in a
+ * Linear Scan Register Allocator" (the active and inactive sets).
+ */
 static void
 update_sets(
 	struct ra_state *state,

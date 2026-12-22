@@ -551,7 +551,7 @@ test_ra_pressure_spill(void)
 	cg_reg first;
 	cg_reg results[5];
 
-	/* Six values live together over four registers, each defined once and read once.  A value costs its references per position it covers (4096 times that, in integers), so the longest one is the cheapest to give up: the fifth value (v4, 1024) takes the register of v0 (682), and the sixth (v5, 1365) that of v2 (819, which ends later than v1 at the same cost). */
+	/* Six values live together over four registers, each defined once and read once.  A value costs its references per position it covers (2 to the 20th times that, in integers), so the longest one is the cheapest to give up: the fifth value (v4, 262144) takes the register of v0 (174762), and the sixth (v5, 349525) that of v2 (209715, which ends later than v1 at the same cost). */
 	make_function(&arena, &func);
 	block = cg_block_new(&func);
 	first = append_values(&func, block, 6);
@@ -625,7 +625,7 @@ test_ra_pressure_spill(void)
 		  "ret\n");
 	drop_function(&arena, &func);
 
-	/* Of the active intervals that cost the same to spill, the one that ends last is given up: v0, v1 and v2 cost 682 each and v2 ends last. */
+	/* Of the active intervals that cost the same to spill, the one that ends last is given up: v0, v1 and v2 cost 174762 each and v2 ends last. */
 	make_function(&arena, &func);
 	block = cg_block_new(&func);
 	first = append_values(&func, block, 5);
@@ -654,7 +654,7 @@ test_ra_pressure_spill(void)
 		  "ret\n");
 	drop_function(&arena, &func);
 
-	/* The four active intervals cost 819 each and the current one 1024: the active one that ends last (v3) is given up. */
+	/* The four active intervals cost 209715 each and the current one 262144: the active one that ends last (v3) is given up. */
 	make_function(&arena, &func);
 	block = cg_block_new(&func);
 	first = append_values(&func, block, 5);
@@ -929,7 +929,7 @@ test_ra_tied_spill(void)
 	cg_reg first;
 	cg_reg tied;
 
-	/* The tied value is defined first and read last, with five references over 28 positions (731: the add reads it twice and writes it once), the cheapest of the five values that are live together: it goes to memory when the fifth value (v4, 1365) needs a register, and its two-address instruction reads and writes it through one scratch register. */
+	/* The tied value is defined first and read last, with five references over 28 positions (187245: the add reads it twice and writes it once), the cheapest of the five values that are live together: it goes to memory when the fifth value (v4, 349525) needs a register, and its two-address instruction reads and writes it through one scratch register. */
 	make_function(&arena, &func);
 	block = cg_block_new(&func);
 	tied = cg_vreg_new(&func, 0);
@@ -987,7 +987,7 @@ test_ra_spill_three_address(void)
 	cg_reg right;
 	cg_reg sum;
 
-	/* The two operands and the result all live in memory: the operands are read through scratch registers 5 and 6, the result reuses scratch register 5 and is stored after the instruction.  The three are defined first and read last, with two or three references over 18 to 24 positions (455 to 512), so they are the ones given up when the four values that follow need registers (1024 each). */
+	/* The two operands and the result all live in memory: the operands are read through scratch registers 5 and 6, the result reuses scratch register 5 and is stored after the instruction.  The three are defined first and read last, with two or three references over 18 to 24 positions (116508 to 131072), so they are the ones given up when the four values that follow need registers (262144 each). */
 	make_function(&arena, &func);
 	block = cg_block_new(&func);
 	left = cg_vreg_new(&func, 0);
@@ -1154,7 +1154,7 @@ test_ra_scratch_limit(void)
 		  "ret\n");
 	drop_function(&arena, &func);
 
-	/* When the operand and the early result both live in memory, the operand is read through scratch register 5 and the result is written through register 6, which the operand's reload does not use.  The early result is live from the read point of the add, so it overlaps its operand; both are defined first and read last, so they are given up for the four values that follow (second costs 744 and third 431, against 1024). */
+	/* When the operand and the early result both live in memory, the operand is read through scratch register 5 and the result is written through register 6, which the operand's reload does not use.  The early result is live from the read point of the add, so it overlaps its operand; both are defined first and read last, so they are given up for the four values that follow (second costs 190650 and third 110376, against 262144). */
 	make_function(&arena, &func);
 	block = cg_block_new(&func);
 	second = cg_vreg_new(&func, 0);
@@ -1452,11 +1452,11 @@ test_ra_loop_weight(void)
 	/*
 	 * Two values are live across a loop and a third starts inside it with no
 	 * register left.  The one the loop reads costs 11 references (1 + 10)
-	 * over 37 positions (1217), the one that is read twice after the loop 3
-	 * references over 38 (323), the two that are read five times before the
-	 * loop and once after it 7 over 46 (623) each, so the value read after
+	 * over 37 positions (311738), the one that is read twice after the loop 3
+	 * references over 38 (82782), the two that are read five times before the
+	 * loop and once after it 7 over 46 (159565) each, so the value read after
 	 * the loop goes to memory; with no weight for the loop the value the
-	 * loop reads would cost 221 and go instead.
+	 * loop reads would cost 56679 and go instead.
 	 */
 	make_function(&arena, &func);
 	entry = cg_block_new(&func);
