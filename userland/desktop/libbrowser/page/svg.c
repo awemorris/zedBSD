@@ -4152,6 +4152,10 @@ svg_scan(
 	size_t point;
 	float top;
 	float bottom;
+	float x_min;
+	float x_max;
+	float y_min;
+	float y_max;
 	float scan_y;
 	float x;
 	float start;
@@ -4167,6 +4171,26 @@ svg_scan(
 	int pixel;
 	int pixel_end;
 	int touched;
+
+	/* A point, or an extent, that is not a finite number gives no pixel: the shape is not drawn. */
+	x_min = 0.0f;
+	x_max = 0.0f;
+	y_min = 0.0f;
+	y_max = 0.0f;
+	for (point = 0; point < shape->count; point++) {
+		if (!isfinite(shape->points[point].x) || !isfinite(shape->points[point].y))
+			return 0;
+		if (point == 0U || shape->points[point].x < x_min)
+			x_min = shape->points[point].x;
+		if (point == 0U || shape->points[point].x > x_max)
+			x_max = shape->points[point].x;
+		if (point == 0U || shape->points[point].y < y_min)
+			y_min = shape->points[point].y;
+		if (point == 0U || shape->points[point].y > y_max)
+			y_max = shape->points[point].y;
+	}
+	if (!isfinite(x_max - x_min) || !isfinite(y_max - y_min))
+		return 0;
 
 	/* The edges: every subpath is closed, horizontal edges dropped, the upper end first. */
 	edges = malloc(shape->count * sizeof(*edges));
@@ -4216,13 +4240,17 @@ svg_scan(
 		first = last;
 	}
 
-	/* The rows the shape touches. */
+	/* The rows the shape touches, kept inside the canvas while still a float (a value out of range cannot be turned into an int). */
+	if (top < 0.0f)
+		top = 0.0f;
+	if (top > (float)height)
+		top = (float)height;
+	if (bottom < 0.0f)
+		bottom = 0.0f;
+	if (bottom > (float)height)
+		bottom = (float)height;
 	row_first = (int)floorf(top);
 	row_last = (int)ceilf(bottom);
-	if (row_first < 0)
-		row_first = 0;
-	if (row_last > height)
-		row_last = height;
 	for (row = row_first; row < row_last; row++) {
 		touched = 0;
 		memset(coverage, 0, ((size_t)width + 2U) * sizeof(float));
@@ -4259,7 +4287,8 @@ svg_scan(
 					continue;
 				start = crossings_x[index];
 				end = crossings_x[index + 1U];
-				if (end <= 0.0f || start >= (float)width)
+				/* A crossing that is not a number (an edge's slope can overflow) gives no pixel. */
+				if (!(end > 0.0f) || !(start < (float)width))
 					continue;
 				if (start < 0.0f)
 					start = 0.0f;
