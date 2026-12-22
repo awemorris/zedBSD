@@ -159,6 +159,7 @@ static int media_follow_take(struct page_media *media);
 static int media_take_gpu(struct page_media *media, struct media_frame *frame);
 static int media_take_cpu(struct page_media *media, struct media_frame *frame);
 static int media_picture_done(struct page_media *media);
+static int media_size_follow(struct page_media *media);
 static void media_route_update(struct page_media *media);
 static void media_layer_demote(struct page_media *media, int route);
 static void media_layer_end(struct page_media *media);
@@ -2600,7 +2601,8 @@ media_resolve(
 
 /*
  * Draws an engine's picture: when it opened, the video's picture of its
- * size is made; then the picture whose time has come is scaled into it.
+ * size is made (and made again when the pictures come in another size);
+ * then the picture whose time has come is scaled into it.
  * The engine's state (before: the round before's) is read already.  A video
  * whose pictures are taken as they are (a layer asked for, or shown) takes
  * them instead (media_follow_take).  Returns 1 when the bitmap was drawn.
@@ -2611,6 +2613,7 @@ media_follow(
 	unsigned before)
 {
 	double next;
+	int resized;
 	int drawn;
 	int error;
 
@@ -2625,18 +2628,21 @@ media_follow(
 		}
 	}
 
+	/* The pictures come in another size: the picture follows it. */
+	resized = media_size_follow(media);
+
 	/* The pictures taken as they are. */
 	if (media->route != PAGE_MEDIA_BITMAP)
-		return media_follow_take(media);
+		return media_follow_take(media) | resized;
 
 	/* The picture whose time has come, into the bitmap (a new serial: the GPU takes it anew). */
 	if (media->bitmap.pixels == NULL)
-		return 0;
+		return resized;
 
 	/* Pixels a committed frame still draws are not drawn over: the bitmap gets its own first (without memory, no picture this time). */
 	error = img_bitmap_writable(&media->bitmap);
 	if (error != 0)
-		return 0;
+		return resized;
 	drawn = media_engine_picture(media->engine, media->bitmap.pixels, (size_t)media->bitmap.width, media->bitmap.width,
 	    media->bitmap.height, &next);
 	if (drawn > 0)
@@ -2648,15 +2654,63 @@ media_follow(
 		drawn = media_engine_redraw(media->engine, media->bitmap.pixels, (size_t)media->bitmap.width, media->bitmap.width,
 		    media->bitmap.height);
 	if (!drawn)
-		return 0;
+		return resized;
 
 	/* The controls over it, the new serial, and the first picture's layout. */
 	return media_picture_done(media);
 }
 
 /*
- * Lays out again, for a video's first picture, what its size changes: the
- * video's box alone, for one of the page's own document that had a box in
+ * Follows a change of the size the engine's pictures come in (the one it
+ * told when it opened, or a later picture's): a bitmap with pixels is made
+ * again at the new size with the last picture drawn into it (without
+ * memory the old one is kept, the pictures scaled into it), the layer's
+ * stand-in takes the size, and the video's box is laid out again.  A video
+ * with no bitmap yet has nothing to follow.  Returns 1 when the bitmap
+ * changed (the page is painted again).
+ */
+static int
+media_size_follow(
+	struct page_media *media)
+{
+	struct img_bitmap made;
+	int width;
+	int height;
+
+	/* A bitmap of another size than the pictures'. */
+	width = media->status.width;
+	height = media->status.height;
+	if (width <= 0 || height <= 0 || media->bitmap.width <= 0 || (media->bitmap.width == width && media->bitmap.height == height))
+		return 0;
+
+	/* The layer's stand-in: the size alone. */
+	if (media->bitmap.pixels == NULL) {
+		media->bitmap.width = width;
+		media->bitmap.height = height;
+		img_bitmap_renew(&media->bitmap);
+		media_sized_layout(media);
+		return 1;
+	}
+
+	/* Pixels: a bitmap of the new size in place of the old, with the layer's number the list reads. */
+	if (img_bitmap_create(&made, width, height) != 0)
+		return 0;
+	made.layer = media->layer_id;
+	img_bitmap_release(&media->bitmap);
+	media->bitmap = made;
+
+	/* The last picture into it (the engine's, or the one kept from the CPU's memory), then the controls, the serial and the layout. */
+	if (media->route == PAGE_MEDIA_BITMAP)
+		(void)media_engine_redraw(media->engine, media->bitmap.pixels, (size_t)width, width, height);
+	else if (media->last_cpu != NULL)
+		(void)media_frame_scale(media->last_cpu, &media->scaler, media->bitmap.pixels, (size_t)width * sizeof(uint32_t), width, height);
+	media->sized = 1;
+	return media_picture_done(media);
+}
+
+/*
+ * Lays out again, for a video's first picture or a change of its size,
+ * what its size changes: the video's box alone, for one of the page's own document that had a box in
  * the last layout (the other boxes are taken from it as they were).  One
  * not in its document's tree, or one that had no box (not displayed), is
  * not laid out: a layout that gives it a box makes the box anew, which
@@ -2694,8 +2748,9 @@ media_sized_layout(
 
 /*
  * Finishes a picture drawn into the bitmap: the controls over it, a serial
- * the GPU takes it anew by, and for the first picture the video's box
- * laid out again at its size.  Returns 1 (drawn).
+ * the GPU takes it anew by, and for the first picture (or the first of
+ * another size) the video's box laid out again at its size.  Returns 1
+ * (drawn).
  */
 static int
 media_picture_done(
@@ -2706,7 +2761,7 @@ media_picture_done(
 		media_controls(media);
 	img_bitmap_renew(&media->bitmap);
 
-	/* The first picture: the video's box is laid out again at its size. */
+	/* The first picture, or the first of another size: the video's box is laid out again at its size. */
 	if (media->sized) {
 		media->sized = 0;
 		media_sized_layout(media);
@@ -2987,9 +3042,9 @@ media_present_events(
  * takes: the bitmap is the stand-in the page's list paints a video item
  * for (the video's size, no pixels), made when the engine has told its
  * size.  The first picture lays the video's box out again at its size,
- * and a change of the size the pictures come in is told to the item.  The
- * pictures themselves do not touch the page.  Returns 1 when the page is
- * to be painted again.
+ * and a change of the size the pictures come in is told to the item and
+ * lays the box out again.  The pictures themselves do not touch the page.
+ * Returns 1 when the page is to be painted again.
  */
 static int
 media_present(
@@ -3016,14 +3071,8 @@ media_present(
 		changed = 1;
 	}
 
-	/* The pictures come in another size: the item is painted with it. */
-	if (media->status.width > 0 && media->status.height > 0 &&
-	    (media->bitmap.width != media->status.width || media->bitmap.height != media->status.height)) {
-		media->bitmap.width = media->status.width;
-		media->bitmap.height = media->status.height;
-		img_bitmap_renew(&media->bitmap);
-		changed = 1;
-	}
+	/* The pictures come in another size: the item is painted with it, and the video's box laid out again. */
+	changed |= media_size_follow(media);
 	return changed;
 }
 
