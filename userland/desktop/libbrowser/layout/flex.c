@@ -2235,9 +2235,12 @@ flex_base_size(
 		if (own->min_width.unit == CSS_UNIT_PX || own->min_width.unit == CSS_UNIT_PERCENT)
 			item->minimum = flex_length(&own->min_width, box->width) - sizing;
 
-		/* A finite width maximum limits the eventual hypothetical size. */
-		if (own->max_width.unit == CSS_UNIT_PX || own->max_width.unit == CSS_UNIT_PERCENT)
+		/* A finite width maximum limits the eventual hypothetical size (one the frame exceeds leaves no content, not no limit). */
+		if (own->max_width.unit == CSS_UNIT_PX || own->max_width.unit == CSS_UNIT_PERCENT) {
 			item->maximum = flex_length(&own->max_width, box->width) - sizing;
+			if (item->maximum < 0)
+				item->maximum = 0;
+		}
 
 		/* An intrinsic keyword maximum is the content's width it names (fit-content: the room, within the two). */
 		if (own->max_width.unit == CSS_UNIT_MAX_CONTENT || own->max_width.unit == CSS_UNIT_MIN_CONTENT ||
@@ -2263,10 +2266,13 @@ flex_base_size(
 		    (own->min_height.unit == CSS_UNIT_PERCENT && available >= 0))
 			item->minimum = flex_length(&own->min_height, available) - sizing;
 
-		/* A finite height maximum is independent of the measured base. */
+		/* A finite height maximum is independent of the measured base (one the frame exceeds leaves no content, not no limit). */
 		if (own->max_height.unit == CSS_UNIT_PX ||
-		    (own->max_height.unit == CSS_UNIT_PERCENT && available >= 0))
+		    (own->max_height.unit == CSS_UNIT_PERCENT && available >= 0)) {
 			item->maximum = flex_length(&own->max_height, available) - sizing;
+			if (item->maximum < 0)
+				item->maximum = 0;
+		}
 	}
 
 	/* Ratio items need their content floor before line breaking or flex growth. */
@@ -3372,8 +3378,16 @@ flex_lay_sized(
 	if (own == NULL)
 		return ENOMEM;
 	size = item->size;
-	if (own->box_sizing == CSS_BOX_SIZING_BORDER)
+	if (own->box_sizing == CSS_BOX_SIZING_BORDER && row)
 		size += item->frame;
+
+	/*
+	 * A column's item is laid out in the container's width, which resolves its percentages of padding
+	 * even where a measurement counted them as none: the frame added is the one its layout takes off.
+	 */
+	if (own->box_sizing == CSS_BOX_SIZING_BORDER && !row)
+		size += child->border[CSS_TOP] + flex_length(&own->padding[CSS_TOP], box->width) +
+		    flex_length(&own->padding[CSS_BOTTOM], box->width) + child->border[CSS_BOTTOM];
 	final.size = item->size;
 	final.margin_start = item->margin_start;
 	final.margin_end = item->margin_end;
