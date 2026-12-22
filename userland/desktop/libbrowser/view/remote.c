@@ -1147,14 +1147,15 @@ view_remotes_layers(
 		remote = *(struct view_remote **)wb_vector_at(&remotes->live, index);
 		if (remote->page != page)
 			continue;
-		layers = 0;
+		/* Every item that draws the frame must allow it (none: no layer). */
+		layers = -1;
 		for (other = 0; other < page->paint.items.count; other++) {
 			item = wb_vector_at(&page->paint.items, other);
-			if (item->kind == PAINT_FRAME && item->frame == remote->number) {
+			if (item->kind == PAINT_FRAME && item->frame == remote->number && layers != 0)
 				layers = item->layer_ok != 0;
-				break;
-			}
 		}
+		if (layers < 0)
+			layers = 0;
 		wb_mutex_lock(&remotes->lock);
 		if (layers != remote->layers) {
 			remote->layers = layers;

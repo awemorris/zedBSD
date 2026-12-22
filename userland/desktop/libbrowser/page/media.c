@@ -494,8 +494,12 @@ page_set_video_layers(
 	if (page->video_layers == layers)
 		return;
 	page->video_layers = layers;
-	if (layers)
+
+	/* Given back, the page is drawn again so that its videos are found eligible again. */
+	if (layers) {
+		page->media_generation++;
 		return;
+	}
 	now = wb_stats_now_us();
 	for (index = 0; index < page->media.count; index++) {
 		media = *(struct page_media **)wb_vector_at(&page->media, index);

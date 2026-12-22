@@ -89,6 +89,7 @@ int view_remotes_load(void *context, struct page *page, struct dom_element *elem
 void view_remotes_close(void *context, struct dom_element *element);
 /* Finds again what of each frame of another agent the top-level viewport shows, and tells the frames it changed for. */
 void view_remotes_seen(void *context, struct page *page);
+/* Finds again whether the parent's drawing lets each frame of another agent show its videos as layers, and tells the frames it changed for. */
 void view_remotes_layers(void *context, struct page *page);
 /* A thread that ran windows of the view's agent ends: no frame's list names it, and its queued entries go to the page's thread. */
 void view_remotes_runner_gone(struct view_remotes *remotes, void *runner);
