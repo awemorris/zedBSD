@@ -60,6 +60,8 @@
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
+#include <float.h>
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -443,6 +445,7 @@ static int svg_name_is(const struct dom_element *element, const char *name);
 static int svg_same_name(const struct vm_string *string, const char *name);
 static int svg_number(const char **cursor, float *value);
 static int svg_lone_number(const char **cursor, float *value);
+static int svg_side(float side);
 static void svg_skip(const char **cursor);
 static float svg_length(const char *text, float font_size, int *valid);
 static int svg_unit_size(const char **cursor, float font_size, float *size);
@@ -724,8 +727,8 @@ svg_size(
 	if (!have_view && (has_width || has_height)) {
 		/* Without a viewBox the attributes give the natural size (zero included), the default size the missing one; a zero or missing side leaves no ratio. */
 		natural_set = 1;
-		natural_width = has_width ? (int)(width + 0.5f) : (int)SVG_DEFAULT_WIDTH;
-		natural_height = has_height ? (int)(height + 0.5f) : (int)SVG_DEFAULT_HEIGHT;
+		natural_width = has_width ? svg_side(width) : (int)SVG_DEFAULT_WIDTH;
+		natural_height = has_height ? svg_side(height) : (int)SVG_DEFAULT_HEIGHT;
 		no_size = !has_width || !has_height || width <= 0.0f || height <= 0.0f;
 	} else if (!have_view) {
 		natural_set = 1;
@@ -735,7 +738,7 @@ svg_size(
 		/* A viewBox with a width of zero: the natural width is zero, the height the attribute's (a zero height follows the viewBox's ratio instead). */
 		natural_set = 1;
 		natural_width = 0;
-		natural_height = has_height && height > 0.0f ? (int)(height + 0.5f) : (int)SVG_DEFAULT_HEIGHT;
+		natural_height = has_height && height > 0.0f ? svg_side(height) : (int)SVG_DEFAULT_HEIGHT;
 	}
 	if (width <= 0.0f && height <= 0.0f) {
 		if (have_view) {
@@ -786,13 +789,13 @@ svg_size(
 	/* A picture its attributes size, drawn smaller than that, keeps that size as its natural one (a sprite's offsets are in it). */
 	if (shrink < 1.0f && !natural_set && has_width && has_height) {
 		natural_set = 1;
-		natural_width = (int)(width + 0.5f);
-		natural_height = (int)(height + 0.5f);
+		natural_width = svg_side(width);
+		natural_height = svg_side(height);
 	}
 	width *= shrink;
 	height *= shrink;
-	pixel_width = (int)(width + 0.5f);
-	pixel_height = (int)(height + 0.5f);
+	pixel_width = svg_side(width);
+	pixel_height = svg_side(height);
 	if (pixel_width < 1 || pixel_height < 1)
 		return EINVAL;
 
@@ -2849,9 +2852,25 @@ svg_number(
 		if (*start == '-')
 			parsed = -parsed;
 	}
+
+	/* A number a float cannot hold is not read, as other browsers do not read it. */
+	if (!(parsed >= -FLT_MAX && parsed <= FLT_MAX))
+		return 0;
 	*value = (float)parsed;
 	*cursor = scan;
 	return 1;
+}
+
+/* A side in whole pixels: 0 for one not above zero or not a number, the largest int for one an int cannot hold. */
+static int
+svg_side(
+	float side)
+{
+	if (!(side > 0.0f))
+		return 0;
+	if (side >= (float)INT_MAX)
+		return INT_MAX;
+	return (int)(side + 0.5f);
 }
 
 /* Reads a number that stands alone (not one of a list): white space may come before it, but no comma. */
@@ -3645,8 +3664,10 @@ svg_shape_arc(
 	else if (sweep && delta < 0.0)
 		delta += 2.0 * 3.14159265358979;
 
-	/* Points along it. */
-	steps = (int)(fabs(delta) / (3.14159265358979 / 2.0) * (double)SVG_CURVE_STEPS) + 1;
+	/* Points along it (none when the sweep is not a number, as an end out of range makes it). */
+	steps = 0;
+	if (fabs(delta) < 4.0 * 3.14159265358979)
+		steps = (int)(fabs(delta) / (3.14159265358979 / 2.0) * (double)SVG_CURVE_STEPS) + 1;
 	for (index = 1; index <= steps; index++) {
 		angle = theta + delta * (double)index / (double)steps;
 		error = svg_shape_point(shape, matrix,
@@ -3747,6 +3768,14 @@ svg_shape_points(
 	float y;
 	int first;
 	int error;
+
+	/* A list with something not a number in it (other than a last x alone) gives no points. */
+	cursor = text;
+	while (svg_number(&cursor, &x) && svg_number(&cursor, &y))
+		;
+	svg_skip(&cursor);
+	if (*cursor != '\0')
+		return 0;
 
 	cursor = text;
 	first = 1;
