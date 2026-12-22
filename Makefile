@@ -63,10 +63,19 @@ $(info   pc9801ns (architecture: i386,    board: pc98))
 $(error PLATFORM is not set)
 endif
 
+# The architecture and the board the platform make builds for: the
+# override lines of the platform's defaults.mk, which win over the
+# configuration and the command line there; the configured values when the
+# platform names none.
+PLATFORM_ARCHITECTURE := $(or $(strip $(shell sed -n 's/^override ARCHITECTURE *:= *//p' \
+	mk/platform-$(PLATFORM)/defaults.mk 2>/dev/null)),$(ARCHITECTURE))
+PLATFORM_BOARD := $(or $(strip $(shell sed -n 's/^override BOARD *:= *//p' \
+	mk/platform-$(PLATFORM)/defaults.mk 2>/dev/null)),$(BOARD))
+
 # Show the current configuration.
 $(info PLATFORM:     $(PLATFORM))
-$(info ARCHITECTURE: $(ARCHITECTURE))
-$(info BOARD:        $(BOARD))
+$(info ARCHITECTURE: $(PLATFORM_ARCHITECTURE))
+$(info BOARD:        $(PLATFORM_BOARD))
 
 # Deterimine the build directory.
 USERLAND_TOOLCHAIN ?= llvm
