@@ -139,6 +139,8 @@ struct page_image {
 	 */
 	int sized;
 	int undecodable;
+	/* Whether the pixels that came are of another size than the header gave, which the bitmap took in place. */
+	int resized;
 	/* A vector picture's markup, kept to draw it again at the size it is shown at, and those drawings. */
 	unsigned char *markup;
 	size_t markup_length;
@@ -2260,15 +2262,25 @@ images_note_settled(
 				continue;
 			}
 			image->arriving = 3;
-			dom_note_change(&watch->element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+
+			/*
+			 * An <img> that had no picture is given the one that came where its box stands, when that moves no box
+			 * (page_img_patchable); a bitmap that changed its size in place, and any other element, is laid out.
+			 */
+			if (!image->resized && dom_element_is(&watch->element->node, DOM_NS_HTML, DOM_TAG_IMG))
+				dom_changes_mark_paint(&watch->element->node);
+			else
+				dom_note_change(&watch->element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
 		}
 	}
 	for (index = 0; index < page->images.count; index++) {
 		image = *(struct page_image **)wb_vector_at(&page->images, index);
 		if (image->arriving == 2)
 			whole = 1;
-		if (image->arriving >= 2)
+		if (image->arriving >= 2) {
 			image->arriving = 0;
+			image->resized = 0;
+		}
 	}
 
 	/* An image no watch told of (or none known to have come): every box that shows one is made again. */
@@ -4203,8 +4215,10 @@ images_take_job(
 	}
 
 	/* Another size than its header's: the boxes of the elements watched for it are made again, as when it came. */
-	if (sized)
+	if (sized) {
 		image->arriving = 1;
+		image->resized = 1;
+	}
 	return 1;
 }
 

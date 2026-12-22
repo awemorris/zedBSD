@@ -160,6 +160,7 @@ static const struct css_style *page_paint_contents_kept(struct page *page, const
 static int page_paint_first_letter_above(const struct layout_box *box);
 static void page_paint_patch_fragments(const struct layout_box *box, uint32_t color);
 static int page_svg_picture_box(const struct layout_box *box);
+static int page_img_patchable(struct page *page, struct layout_tree *tree, const struct layout_box *box);
 static void page_style_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after);
 static int page_tree_work(void *argument);
 static int page_list_work(void *argument);
@@ -4330,6 +4331,8 @@ page_paint_patch_walk(
 				return EAGAIN;
 			if (!patch && page_svg_picture_box(box) && (!box->replaced || box->image == NULL || tree->image_lookup == NULL))
 				return EAGAIN;
+			if (!patch && !page_img_patchable(page, tree, box))
+				return EAGAIN;
 			if (!patch && box->style->paint_color != from->paint_color && !page_paint_color_patchable(box, box, 0))
 				return EAGAIN;
 			if (layout_box_transform_differs(box, from)) {
@@ -4454,8 +4457,44 @@ page_paint_patch_box(
 		box->image = image;
 	}
 
+	/* An <img>'s picture, as a layout would find it now (page_img_patchable let one that moves no box differ). */
+	if (dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IMG) && box->replaced && tree->image_lookup != NULL) {
+		box->image = tree->image_lookup(tree->image_context, page->css, (const struct dom_element *)box->node, box->style, &density);
+		box->image_density = density;
+	}
+
 	/* Succeeded: the box and its text boxes paint the new values. */
 	return 0;
+}
+
+/*
+ * Tells whether an <img>'s box can show the picture a layout would find for its element now without the layout: the
+ * picture and its density are the ones it has, or the box comes out of the same size in the same place with any
+ * picture (none, or one of any natural size): its width and height are both lengths of their own, and it is not a
+ * flex or grid item, whose automatic minimum size and stretching read the picture's natural size.
+ */
+static int
+page_img_patchable(
+	struct page *page,
+	struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	const struct img_bitmap *image;
+	float density;
+	int display;
+
+	/* Only an <img>'s box shows a picture its element finds. */
+	if (!dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IMG) || !box->replaced || tree->image_lookup == NULL)
+		return 1;
+	image = tree->image_lookup(tree->image_context, page->css, (const struct dom_element *)box->node, box->style, &density);
+	if (image == box->image && !(density < box->image_density) && !(density > box->image_density))
+		return 1;
+
+	/* Another picture: a box sized by lengths alone, not placed by a flex or grid container. */
+	if (box->control != DOM_CONTROL_NONE || box->parent == NULL || box->style->width.unit != CSS_UNIT_PX || box->style->height.unit != CSS_UNIT_PX)
+		return 0;
+	display = box->parent->style->display;
+	return display != CSS_DISPLAY_FLEX && display != CSS_DISPLAY_INLINE_FLEX && display != CSS_DISPLAY_GRID && display != CSS_DISPLAY_INLINE_GRID;
 }
 
 /* Tells whether a box is an inline svg's (its picture is drawn of what is inside the svg). */
