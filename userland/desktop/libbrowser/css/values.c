@@ -4195,7 +4195,7 @@ values_families(
 	return 0;
 }
 
-/* Splits a value into its space-separated components (functions whole); returns how many. */
+/* Splits a value into its component values (functions and parenthesized blocks whole); returns how many. */
 static size_t
 values_components(
 	const struct css_token *tokens,
@@ -4218,7 +4218,11 @@ values_components(
 			continue;
 		}
 
-		/* The component starts here and runs to whitespace outside a function. */
+		/*
+		 * The component is one component value: a token, or a function or
+		 * parenthesized block whole.  Whitespace between components is
+		 * optional, as when only a comment separates them.
+		 */
 		start = index;
 		depth = 0;
 		do {
@@ -4227,7 +4231,7 @@ values_components(
 			if (tokens[index].type == CSS_TOKEN_CLOSE_PAREN)
 				depth--;
 			index++;
-		} while (index < count && (depth > 0 || tokens[index].type != CSS_TOKEN_WHITESPACE));
+		} while (index < count && depth > 0);
 		starts[made] = start;
 		lengths[made] = index - start;
 		made++;
