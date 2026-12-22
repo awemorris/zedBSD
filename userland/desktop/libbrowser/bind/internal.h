@@ -300,10 +300,14 @@ struct bind_webauthn_pending;
 #define BIND_NAVIGATION_REFUSED_FRAMEBUST	4	/* the top-level window of another origin, from an unsandboxed frame with no user's activation (the console has been told) */
 #define BIND_NAVIGATION_REFUSED_FAMILIAL	5	/* another window that is not the top-level one: the navigator is of an origin neither it nor any ancestor of it has (the console has been told) */
 
-/* A scroll event a rendering update fires: its target (a document node or an element) and its kind. */
+/*
+ * A scroll event a rendering update fires: its target (a document node or an element) and its kind.  A list box a script
+ * chose an option of (BIND_SCROLL_REVEAL) shows the row of its first chosen option in that update, before its events.
+ */
 #define BIND_SCROLL_EVENT	0
 #define BIND_SCROLL_END		1
 #define BIND_SCROLL_SETTLING	2
+#define BIND_SCROLL_REVEAL	3
 struct bind_scroll_pending {
 	struct dom_node *target;
 	int kind;
@@ -1429,6 +1433,7 @@ int bind_scroll_settle(struct bind_window *window);
 int bind_scroll_settle_due(const struct bind_window *window, double *due);
 void bind_scroll_watch(struct bind_window *window, vm_value target, const struct vm_string *type);
 void bind_scroll_trace(struct vm_heap *heap, struct bind_window *window);
+void bind_list_reveal_later(struct dom_element *select);
 int bind_animation_sync(struct bind_window *window, int op, struct dom_element *element, const struct vm_string *name, double delay, double duration, double iterations);
 /*
  * The transition events (prelude.c): a pass of the page's layouts begins (the pass number is counted natively), a property of an element
