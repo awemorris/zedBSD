@@ -55,9 +55,6 @@
 /* The alignment the mark of the variadic register save area carries; a real slot is never this aligned. */
 #define RV_SAVE_MARK_ALIGN	64U
 
-/* The size of the variadic register save area: a0 to a7. */
-#define RV_SAVE_AREA_BYTES	64U
-
 /* The size of the saved ra and caller's s0 pair. */
 #define RV_LINK_BYTES	16U
 

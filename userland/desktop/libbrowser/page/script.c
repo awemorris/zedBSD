@@ -124,6 +124,8 @@ struct page_script {
 struct script_access {
 	int own;
 	int mode;
+	/* A hop to another origin asks leave first whatever its method and headers (the request's preflight). */
+	int preflight;
 	int include;
 	int credentials;
 	int redirect;
@@ -1596,6 +1598,7 @@ script_access_start(
 		access->own = script_access_owns(page, access, location);
 	}
 	access->mode = request->mode;
+	access->preflight = request->preflight != 0;
 	access->redirect = request->redirect;
 	/* The BIND_CACHE_* and the NET_CACHE_* modes have the same values. */
 	access->cache = request->cache;
@@ -2701,10 +2704,10 @@ script_hop_build(
 		wb_buffer_release(&origin);
 	}
 
-	/* A tainted CORS hop with an unsafe method or header asks leave first. */
+	/* A tainted CORS hop with an unsafe method or header, or of a request that asked for it, asks leave first. */
 	if (error == 0 && access->mode == BIND_MODE_CORS && hop->tainted) {
 		error = script_preflight_names(hop->lines, names);
-		*preflight = error == 0 && (!script_method_safelisted(hop->method) || names->length != 0);
+		*preflight = error == 0 && (access->preflight || !script_method_safelisted(hop->method) || names->length != 0);
 	}
 
 	/* What goes; a redirect comes back as the hop's response. */

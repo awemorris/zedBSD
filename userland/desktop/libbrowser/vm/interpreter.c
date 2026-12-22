@@ -472,6 +472,7 @@ vm_interpret_resume(
 	wb_stats_js_leave();
 	vm_global_ic_flush(realm->heap);
 	realm->heap->script_depth--;
+	vm_jit_flush_stats(realm->heap);
 	realm->depth--;
 	*result = run.result;
 	*suspended = run.suspended;
@@ -789,6 +790,7 @@ interpreter_enter(
 	wb_stats_js_leave();
 	vm_global_ic_flush(realm->heap);
 	realm->heap->script_depth--;
+	vm_jit_flush_stats(realm->heap);
 	realm->depth--;
 	if (status != 0) {
 		run->result = VM_VALUE_UNDEFINED;
@@ -886,6 +888,11 @@ interpreter_push(
 		/* The object in its register. */
 		realm->stack[*base + FRAME_HEADER + code->arguments_register] = arguments;
 	}
+
+	/* The entry takes its weight from the code's budget; a budget run out goes to the compilers. */
+	code->jit_budget -= realm->heap->jit.call_weight;
+	if (code->jit_budget < 0)
+		(void)vm_jit_hot(realm, code, VM_JIT_HOT_CALL, 0);
 
 	/* Succeeded: the frame is pushed. */
 	return 0;
@@ -1215,6 +1222,18 @@ interpreter_loop(
 					run->pc = pc;
 					slow = 0;
 					break;
+				}
+
+				/* The head takes one from the code's budget; a budget run out goes to the compilers, which may say where to go on. */
+				code->jit_budget -= 1;
+				if (code->jit_budget < 0) {
+					run->pc = pc;
+					status = vm_jit_hot(realm, code, VM_JIT_HOT_LOOP, pc);
+					if (status != VM_JIT_HOT_GO_ON) {
+						status = 0;
+						slow = 0;
+						break;
+					}
 				}
 
 				/* The next instruction. */

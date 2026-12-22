@@ -658,6 +658,7 @@ body_inlinable(
 			case IR_STACKSAVE:
 			case IR_STACKRESTORE:
 			case IR_FRAMEADDR:
+			case IR_RETADDR:
 				return 0;
 
 			default:

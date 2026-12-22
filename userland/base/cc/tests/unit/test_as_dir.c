@@ -662,8 +662,19 @@ test_dir_data_sizes_and_ranges(void)
 	expect_symbol(&result, "foo", ZC_STB_GLOBAL, ZC_STT_NOTYPE, ZC_STV_DEFAULT, ZC_OBJ_UNDEF, 0, 0);
 	run_free(&result);
 
-	/* An empty list is an error. */
-	expect_failure(".data\n.byte\n", "expected an expression");
+	/* An empty list writes nothing. */
+	run_toy(&result, ".data\n.byte\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(run_section(&result, ".data")->data.length, 0);
+	run_free(&result);
+	run_toy(&result, ".data\n.quad\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(run_section(&result, ".data")->data.length, 0);
+	run_free(&result);
+	run_toy(&result, ".data\n.word\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(run_section(&result, ".data")->data.length, 0);
+	run_free(&result);
 }
 
 /* Checks dir word per target. */
@@ -1497,6 +1508,49 @@ source_uses(
 	return 0;
 }
 
+/* Checks .err, .error, .warning and .print. */
+static void
+test_dir_messages(void)
+{
+	struct run result;
+	int said;
+
+	/* The messages, the fixed texts and the operand that is not a string. */
+	expect_failure(".err\n", ".err encountered");
+	expect_failure(".err junk\n", ".err encountered");
+	expect_failure(".error \"stop here\"\n", "stop here");
+	expect_failure(".error \"a\\tb\"\n", "a\tb");
+	expect_failure(".error\n", ".error directive invoked in source file");
+	expect_failure(".error 1\n", "must be a quoted string");
+	expect_failure(".print 1\n", "expected a quoted string after .print");
+	expect_failure(".error \"x\" junk\n", "junk at the end");
+
+	/* A skipped branch does nothing. */
+	run_toy(&result, ".if 0\n.err\n.error \"never\"\n.warning \"never\"\n.print \"never\"\n.endif\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(result.diag.warning_count, 0);
+	run_free(&result);
+
+	/* A warning does not fail the assembly, with its text or with the fixed one. */
+	run_toy(&result, ".warning \"w\"\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(result.diag.warning_count, 1);
+	said = run_said(&result, "w");
+	CHECK_I64(said, 1);
+	run_free(&result);
+	run_toy(&result, ".warning\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(result.diag.warning_count, 1);
+	said = run_said(&result, ".warning directive invoked in source file");
+	CHECK_I64(said, 1);
+	run_free(&result);
+
+	/* Text after the string gives only the statement's own error. */
+	run_toy(&result, ".warning \"w\" junk\n");
+	CHECK_U64(result.diag.warning_count, 0);
+	run_free(&result);
+}
+
 /* Checks dir every directive used. */
 static void
 test_dir_every_directive_used(void)
@@ -1513,14 +1567,15 @@ test_dir_every_directive_used(void)
 		".ascii \"a\"", ".asciz \"a\"", ".string \"a\"",
 		".comm c, 4", ".lcomm l, 4",
 		".set s, 1", ".equ s, 1", "s = 1",
-		".file \"f\"", ".ident \"x\"", ".loc 1 1", ".addrsig", ".addrsig_sym x", ".cfi_startproc", ".cfi_endproc"
+		".file \"f\"", ".ident \"x\"", ".loc 1 1", ".addrsig", ".addrsig_sym x", ".cfi_startproc", ".cfi_endproc",
+		".warning \"w\"", ".if 0\n.print \"p\"\n.endif", ".if 0\n.err\n.endif", ".if 0\n.error\n.endif"
 	};
 	static const char *const names[] = {
 		"text", "data", "bss", "rodata", "section", "pushsection", "popsection", "previous",
 		"globl", "global", "local", "weak", "hidden", "protected", "internal", "type", "size",
 		"align", "p2align", "balign", "byte", "short", "2byte", "hword", "long", "4byte", "int", "quad", "8byte", "word",
 		"zero", "skip", "space", "org", "fill", "ascii", "asciz", "string", "comm", "lcomm", "set", "equ", "file",
-		"ident", "loc", "addrsig", "addrsig_sym", "cfi_startproc"
+		"ident", "loc", "addrsig", "addrsig_sym", "cfi_startproc", "err", "error", "warning", "print"
 	};
 	struct run result;
 	size_t index;
@@ -1553,7 +1608,7 @@ test_dir_every_directive_used(void)
 		if (!used)
 			printf("directive not used: %s\n", names[index]);
 	}
-	CHECK_U64(ZC_COUNTOF(names), 48);
+	CHECK_U64(ZC_COUNTOF(names), 52);
 }
 
 /*
@@ -1593,6 +1648,7 @@ main(void)
 	test_dir_target_state();
 	test_dir_section_default_lookup_order();
 	test_dir_tls_sections();
+	test_dir_messages();
 	test_dir_every_directive_used();
 
 	/* Prints the summary line the test runner reads. */

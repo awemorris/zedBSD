@@ -7,9 +7,10 @@
 
 /*
  * The transitions of transform, translate, scale, opacity, the flex numbers
- * (flex-grow, flex-shrink and order) and of the lengths (width, height, their
+ * (flex-grow, flex-shrink and order), of the lengths (width, height, their
  * minimums and maximums, the margins, the paddings, the offsets of a
- * positioned box and flex-basis) and of the widths, the colors and the offset of the border and the outline
+ * positioned box and flex-basis) and of the widths, the colors and the
+ * offset of the border and the outline
  * (https://drafts.csswg.org/css-transitions-1/).  The cascade gives a style
  * the value it has now; this table remembers, for the elements that have a
  * transition, the value the cascade gave last time, and when it finds the
@@ -141,9 +142,8 @@ motion_edge_color(
 /* All the channels of a record: the keyframes' ones, the lengths, and the border's and the outline's. */
 #define MOTION_CHANNELS_ALL (MOTION_EDGE_FIRST + (int)(sizeof(motion_edges) / sizeof(motion_edges[0])))
 
-/* The channels of the border and the outline share one bit of the masks of the animations (the channel bits before it fill the rest). */
-#define MOTION_EDGE_BIT (1 << MOTION_EDGE_FIRST)
-typedef char motion_edge_bit_fits[MOTION_EDGE_FIRST < 31 ? 1 : -1];
+/* Every channel has a bit of its own in the masks of the animations. */
+typedef char motion_channel_bits_fit[MOTION_CHANNELS_ALL <= 64 ? 1 : -1];
 
 /* How many items of a list of a transition's longhands are read, and the longest an item may be. */
 #define MOTION_ITEMS 16
@@ -234,7 +234,7 @@ struct motion_clock {
 	double end;
 	double shown;
 	double still_at;
-	int mask;
+	uint64_t mask;
 	int timed;
 	int live;
 	int pending;
@@ -268,7 +268,7 @@ struct motion_record {
 	struct motion_channel channel[MOTION_CHANNELS_ALL];
 	struct motion_clock anim[CSS_ANIMATIONS];
 	int anim_count;
-	int anim_mask;
+	uint64_t anim_mask;
 	int anim_seen;
 	struct motion_script script[CSS_MOTION_SCRIPTS];
 };
@@ -312,12 +312,12 @@ motion_name(
 	return channel < MOTION_LENGTH_FIRST ? motion_names[channel] : motion_lengths[channel - MOTION_LENGTH_FIRST].name;
 }
 
-/* The bit of the masks of the animations for a channel (the border's and the outline's share one). */
-static int
+/* The bit of the masks of the animations for a channel. */
+static uint64_t
 motion_bit(
 	int channel)
 {
-	return channel < MOTION_EDGE_FIRST ? 1 << channel : MOTION_EDGE_BIT;
+	return (uint64_t)1 << channel;
 }
 
 /* The time a transition runs by: the page's clock when it gave one (seconds), else the monotonic clock. */
@@ -1961,7 +1961,10 @@ css_motions_layout_retry(
 	free(found);
 }
 
-/* The channel of a property's name (transform, translate, scale, opacity, a flex number or one of the lengths); -1 for any other. */
+/*
+ * The channel of a property's name (transform, translate, scale, opacity, a flex number, one of the lengths, or a width, a color or
+ * the offset of the border or the outline); -1 for any other.
+ */
 int
 css_motion_channel(
 	const char *name)
@@ -1976,7 +1979,7 @@ css_motion_channel(
 }
 
 /* The bit of css_motions_animation_apply's masks for a channel (css_motion_channel's). */
-int
+uint64_t
 css_motion_channel_bit(
 	int channel)
 {
@@ -2414,7 +2417,7 @@ css_motions_script_find(
 
 /*
  * Tells the table what an element's animation (the index of its name) does to the style the cascade is computing (after
- * css_motions_animation_progress): the channels (a bit for each of transform, translate, scale, opacity and the lengths, the bit of a
+ * css_motions_animation_progress): the channels (a bit for each of transform, translate, scale and opacity, and the bit of any other
  * channel css_motion_channel names) it gives a value now, and whether the values its keyframes give change over its time (moves 1:
  * the page then asks for frames until it ends or is paused), or change only where the layout does not look (2: they turn, and take
  * the steps of css_motions_mark).
@@ -2424,7 +2427,7 @@ css_motions_animation_apply(
 	struct css_motions *motions,
 	const struct dom_element *element,
 	int index,
-	int mask,
+	uint64_t mask,
 	int moves)
 {
 	struct motion_record *record;

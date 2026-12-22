@@ -274,6 +274,9 @@ vm_heap_create(
 	created->pin_seed = 0x9E3779B9U;
 	vm_jobs_init(created);
 
+	/* The compilers' part, before anything can fail (a failure destroys the heap as it is). */
+	vm_jit_heap_init(created);
+
 	/* The root shape, made now so that giving a new object its shape never allocates (no collection between an object's allocation and its first stores). */
 	if (vm_shape_root(created) == NULL) {
 		vm_heap_destroy(created);
@@ -421,6 +424,9 @@ vm_heap_destroy(
 
 	/* What the global variable caches counted since the last entry from C is added. */
 	vm_global_ic_flush(heap);
+
+	/* The compilers' part goes, after every code unit's state went with its cell. */
+	vm_jit_heap_release(heap);
 
 	/* The heap's last live bytes leave the process's sum. */
 	wb_stats_add(WB_STAT_JS_LIVE_BYTES, -(int64_t)heap->stats_live_bytes);
@@ -1466,6 +1472,25 @@ vm_heap_set_pressure(
 {
 	heap->pressure = pressure;
 	heap->pressure_context = context;
+}
+
+void
+vm_heap_set_reactions(struct vm_heap *heap, vm_reactions reactions, void *context)
+{
+	heap->reactions = reactions;
+	heap->reactions_context = context;
+}
+
+void
+vm_heap_reactions_queued(struct vm_heap *heap)
+{
+	heap->reactions_queued++;
+}
+
+int
+vm_heap_in_native(const struct vm_heap *heap)
+{
+	return heap->native_depth != 0;
 }
 
 /*

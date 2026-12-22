@@ -3107,12 +3107,21 @@ test_lower_refusals(void)
 		"}",
 		NULL
 	};
+	static const char *const return_ir[] = {
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = retaddr",
+		"  ret v1",
+		"}",
+		NULL
+	};
 	struct fixture fx;
 	int status;
 
 	/* The operations that become calls say where the call comes from. */
 	expect_refusal("64-bit division", division_ir, "f", 0, "divides 64-bit values by a call");
 	expect_refusal("frame address", frame_ir, "f", 0, "__builtin_frame_address is not supported");
+	expect_refusal("return address", return_ir, "f", 0, "__builtin_return_address is not supported");
 	expect_refusal("64-bit product", product_ir, "f", 0, "multiplies 64-bit values by a call");
 	expect_refusal("64-bit variable shift", shift_ir, "f", 0, "variable count by a call");
 	expect_refusal("software float addition", float_ir, "f", 1, "software floating point does fadd by a call");
@@ -4422,6 +4431,7 @@ test_every_ir_opcode_covered(void)
 		excluded = (op == IR_ASM);
 		switch ((enum ir_op)op) {
 		case IR_FRAMEADDR:
+		case IR_RETADDR:
 		case IR_FADD:
 		case IR_FSUB:
 		case IR_FMUL:

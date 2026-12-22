@@ -789,6 +789,26 @@ static const struct cascade_hint_keyword cascade_clear[] = {
 	{ NULL, NULL }
 };
 
+/* An SVG presentation attribute: its name (the property it sets), the name's length, and whether a bare number is in pixels. */
+struct cascade_svg_hint {
+	const char *name;
+	size_t length;
+	int svg_length;
+};
+
+/* The SVG presentation attributes, in the order their declarations are made. */
+#define CASCADE_SVG_HINT(name, svg_length) { name, sizeof(name) - 1U, svg_length }
+static const struct cascade_svg_hint cascade_svg_hints[] = {
+	CASCADE_SVG_HINT("fill", 0), CASCADE_SVG_HINT("stroke", 0), CASCADE_SVG_HINT("color", 0), CASCADE_SVG_HINT("opacity", 0),
+	CASCADE_SVG_HINT("font-size", 1), CASCADE_SVG_HINT("font-weight", 0), CASCADE_SVG_HINT("font-family", 0),
+	CASCADE_SVG_HINT("visibility", 0), CASCADE_SVG_HINT("fill-opacity", 0), CASCADE_SVG_HINT("stroke-opacity", 0),
+	CASCADE_SVG_HINT("stroke-width", 1), CASCADE_SVG_HINT("stroke-linecap", 0), CASCADE_SVG_HINT("stroke-linejoin", 0),
+	CASCADE_SVG_HINT("stroke-miterlimit", 0), CASCADE_SVG_HINT("fill-rule", 0), CASCADE_SVG_HINT("text-anchor", 0),
+	CASCADE_SVG_HINT("dominant-baseline", 0), CASCADE_SVG_HINT("stop-color", 0), CASCADE_SVG_HINT("stop-opacity", 0),
+	CASCADE_SVG_HINT("flood-color", 0), CASCADE_SVG_HINT("flood-opacity", 0), CASCADE_SVG_HINT("lighting-color", 0)
+};
+#define CASCADE_SVG_HINT_COUNT (sizeof(cascade_svg_hints) / sizeof(cascade_svg_hints[0]))
+
 static int cascade_collect(struct css_engine *engine, struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static int cascade_resolve_url(struct css_engine *engine, struct dom_element *element, struct vm_string **url);
 static int cascade_resolve_urls(struct css_engine *engine, struct dom_element *element, struct css_declaration *declarations, size_t count);
@@ -798,6 +818,8 @@ static int cascade_hint_length(struct wb_units *units, const char *property, con
 static int cascade_hint_color(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_value(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_hint_svg_length(struct wb_units *units, const char *property, const struct vm_string *value);
+static int cascade_svg_hint_of(const struct vm_string *name);
+static const struct vm_string *cascade_html_attribute(const struct dom_element *element, const char *name);
 static int cascade_hint_equal(const struct vm_string *value, const char *keyword);
 static int cascade_hint_keywords(struct wb_units *units, const struct vm_string *value, const struct cascade_hint_keyword *keywords);
 static int cascade_element_keys(struct css_engine *engine, struct dom_element *element, struct vm_string **id, struct vm_string **type);
@@ -885,6 +907,7 @@ static int cascade_decoration_stops(const struct dom_element *element, const str
 static void cascade_sheet_enter(struct css_engine *engine, const struct cascade_sheet *entry);
 static void cascade_sheet_leave(struct css_engine *engine);
 static int cascade_share_hint_possible(const struct dom_element *element);
+static int cascade_share_svg_hinted(const struct dom_element *element);
 static void cascade_share_begin(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct cascade_share *share);
 static int cascade_share_find(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct cascade_share *share, struct css_style *style, struct css_cascade_record *record);
 static void cascade_share_store(struct css_engine *engine, const struct css_style *parent, const struct css_style *style, struct cascade_share *share, unsigned taint, int looked, int contained);
@@ -4731,7 +4754,10 @@ cascade_presentational(
 	int row_group;
 	int text_align;
 	int font;
+	const struct vm_string *svg_values[CASCADE_SVG_HINT_COUNT];
+	size_t index;
 	int dimension;
+	int hint;
 	int error;
 
 	/* Classifies the elements that accept each old HTML attribute. */
@@ -4784,93 +4810,43 @@ cascade_presentational(
 	}
 
 	/* A table's align moves the table; the other old align attributes align text. */
-	value = dom_attribute_ascii(element, "align");
+	value = cascade_html_attribute(element, "align");
 	if (error == 0 && table && value != NULL)
 		error = cascade_hint_keywords(&units, value, cascade_table_align);
 	else if (error == 0 && text_align && value != NULL)
 		error = cascade_hint_keywords(&units, value, cascade_text_align);
 
 	/* Table groups, rows and cells accept their legacy vertical alignment. */
-	value = dom_attribute_ascii(element, "valign");
+	value = cascade_html_attribute(element, "valign");
 	if (error == 0 && (cell || row || row_group) && value != NULL)
 		error = cascade_hint_keywords(&units, value, cascade_vertical_align);
 
 	/* Legacy table colors and font colors are still used by simple pages. */
-	value = dom_attribute_ascii(element, "bgcolor");
+	value = cascade_html_attribute(element, "bgcolor");
 	if (error == 0 && (table || cell || row || row_group) && value != NULL)
 		error = cascade_hint_color(&units, "background-color", value);
-	value = dom_attribute_ascii(element, "color");
+	value = cascade_html_attribute(element, "color");
 	if (error == 0 && font && value != NULL)
 		error = cascade_hint_color(&units, "color", value);
 
-	/* An SVG element's paint, stroke, color, opacity, font, visibility, fill rule, text anchor and stop attributes are presentation attributes: declarations of specificity zero. */
+	/* An SVG element's paint, stroke, color, opacity, font, visibility, fill rule, text anchor and stop attributes are presentation attributes: declarations of specificity zero (found in one pass over its attributes, made in the table's order). */
 	if (error == 0 && element->ns == DOM_NS_SVG) {
-		value = dom_attribute_ascii(element, "fill");
-		if (value != NULL)
-			error = cascade_hint_value(&units, "fill", value);
-		value = dom_attribute_ascii(element, "stroke");
-		if (error == 0 && value != NULL)
-			error = cascade_hint_value(&units, "stroke", value);
-		value = dom_attribute_ascii(element, "color");
-		if (error == 0 && value != NULL)
-			error = cascade_hint_value(&units, "color", value);
-		value = dom_attribute_ascii(element, "opacity");
-		if (error == 0 && value != NULL)
-			error = cascade_hint_value(&units, "opacity", value);
-		value = dom_attribute_ascii(element, "font-size");
-		if (error == 0 && value != NULL)
-			error = cascade_hint_svg_length(&units, "font-size", value);
-		value = dom_attribute_ascii(element, "font-weight");
-		if (error == 0 && value != NULL)
-			error = cascade_hint_value(&units, "font-weight", value);
-		value = dom_attribute_ascii(element, "font-family");
-		if (error == 0 && value != NULL)
-			error = cascade_hint_value(&units, "font-family", value);
-		value = dom_attribute_ascii(element, "visibility");
-		if (error == 0 && value != NULL)
-			error = cascade_hint_value(&units, "visibility", value);
-		value = dom_attribute_ascii(element, "fill-opacity");
-		if (error == 0 && value != NULL)
-			error = cascade_hint_value(&units, "fill-opacity", value);
-		value = dom_attribute_ascii(element, "stroke-opacity");
-		if (error == 0 && value != NULL)
-			error = cascade_hint_value(&units, "stroke-opacity", value);
-		value = dom_attribute_ascii(element, "stroke-width");
-		if (error == 0 && value != NULL)
-			error = cascade_hint_svg_length(&units, "stroke-width", value);
-		value = dom_attribute_ascii(element, "stroke-linecap");
-		if (error == 0 && value != NULL)
-			error = cascade_hint_value(&units, "stroke-linecap", value);
-		value = dom_attribute_ascii(element, "stroke-linejoin");
-		if (error == 0 && value != NULL)
-			error = cascade_hint_value(&units, "stroke-linejoin", value);
-		value = dom_attribute_ascii(element, "stroke-miterlimit");
-		if (error == 0 && value != NULL)
-			error = cascade_hint_value(&units, "stroke-miterlimit", value);
-		value = dom_attribute_ascii(element, "fill-rule");
-		if (error == 0 && value != NULL)
-			error = cascade_hint_value(&units, "fill-rule", value);
-		value = dom_attribute_ascii(element, "text-anchor");
-		if (error == 0 && value != NULL)
-			error = cascade_hint_value(&units, "text-anchor", value);
-		value = dom_attribute_ascii(element, "dominant-baseline");
-		if (error == 0 && value != NULL)
-			error = cascade_hint_value(&units, "dominant-baseline", value);
-		value = dom_attribute_ascii(element, "stop-color");
-		if (error == 0 && value != NULL)
-			error = cascade_hint_value(&units, "stop-color", value);
-		value = dom_attribute_ascii(element, "stop-opacity");
-		if (error == 0 && value != NULL)
-			error = cascade_hint_value(&units, "stop-opacity", value);
-		value = dom_attribute_ascii(element, "flood-color");
-		if (error == 0 && value != NULL)
-			error = cascade_hint_value(&units, "flood-color", value);
-		value = dom_attribute_ascii(element, "flood-opacity");
-		if (error == 0 && value != NULL)
-			error = cascade_hint_value(&units, "flood-opacity", value);
-		value = dom_attribute_ascii(element, "lighting-color");
-		if (error == 0 && value != NULL)
-			error = cascade_hint_value(&units, "lighting-color", value);
+		memset(svg_values, 0, sizeof(svg_values));
+		for (index = 0; index < element->attribute_count; index++) {
+			if (element->attributes[index].ns != DOM_NS_NONE)
+				continue;
+			hint = cascade_svg_hint_of(element->attributes[index].name);
+			if (hint >= 0 && svg_values[hint] == NULL)
+				svg_values[hint] = element->attributes[index].value;
+		}
+		for (index = 0; error == 0 && index < CASCADE_SVG_HINT_COUNT; index++) {
+			if (svg_values[index] == NULL)
+				continue;
+			if (cascade_svg_hints[index].svg_length)
+				error = cascade_hint_svg_length(&units, cascade_svg_hints[index].name, svg_values[index]);
+			else
+				error = cascade_hint_value(&units, cascade_svg_hints[index].name, svg_values[index]);
+		}
 	}
 
 	/* An svg element's width and height are presentation attributes too, so a percentage is one of the containing block. */
@@ -4891,12 +4867,12 @@ cascade_presentational(
 	}
 
 	/* A line break's clear attribute clears the floats beside it. */
-	value = dom_attribute_ascii(element, "clear");
+	value = cascade_html_attribute(element, "clear");
 	if (error == 0 && value != NULL && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_BR))
 		error = cascade_hint_keywords(&units, value, cascade_clear);
 
 	/* A cell's bare nowrap attribute preserves its spaces and lines. */
-	value = dom_attribute_ascii(element, "nowrap");
+	value = cascade_html_attribute(element, "nowrap");
 	if (error == 0 && cell && value != NULL)
 		error = cascade_hint_ascii(&units, "white-space:nowrap;");
 	if (error != 0) {
@@ -5190,6 +5166,32 @@ cascade_hint_svg_length(
 	if (error == 0)
 		error = cascade_hint_ascii(units, "px;");
 	return error;
+}
+
+/* Finds the SVG presentation attribute of a name in cascade_svg_hints (-1: the name is none). */
+static int
+cascade_svg_hint_of(
+	const struct vm_string *name)
+{
+	size_t index;
+
+	/* The lengths tell most names apart before the characters are compared. */
+	for (index = 0; index < CASCADE_SVG_HINT_COUNT; index++) {
+		if (cascade_svg_hints[index].length == name->length && vm_string_equal_ascii(name, cascade_svg_hints[index].name))
+			return (int)index;
+	}
+	return -1;
+}
+
+/* Gives the value of an HTML element's attribute in no namespace (NULL: none, or the element is not an HTML one, whose old attributes make no hint). */
+static const struct vm_string *
+cascade_html_attribute(
+	const struct dom_element *element,
+	const char *name)
+{
+	if (element->ns != DOM_NS_HTML)
+		return NULL;
+	return dom_attribute_ascii(element, name);
 }
 
 /* Compares a legacy keyword after trimming ASCII whitespace, ignoring case. */
@@ -11207,7 +11209,8 @@ cascade_share_put_name(
 
 /*
  * Tells whether an element has an attribute that may make a presentational hint (what cascade_presentational reads): only
- * then is it asked whether it makes one.  An SVG or MathML element is asked whenever it has any attribute.
+ * then is it asked whether it makes one.  A MathML element is asked whenever it has any attribute (an SVG element is not
+ * asked: cascade_share_svg_hinted).
  */
 static int
 cascade_share_hint_possible(
@@ -11236,6 +11239,29 @@ cascade_share_hint_possible(
 	}
 
 	/* None. */
+	return 0;
+}
+
+/*
+ * Tells whether an SVG element has a presentation attribute (or, for an <svg>, a width or height) by its name: one whose
+ * value makes no declaration is counted too, which only refuses an element its sharing.
+ */
+static int
+cascade_share_svg_hinted(
+	const struct dom_element *element)
+{
+	const struct dom_attribute *attribute;
+	size_t index;
+
+	for (index = 0; index < element->attribute_count; index++) {
+		attribute = &element->attributes[index];
+		if (attribute->ns != DOM_NS_NONE)
+			continue;
+		if (cascade_svg_hint_of(attribute->name) >= 0)
+			return 1;
+		if (element->tag == DOM_TAG_SVG && (vm_string_equal_ascii(attribute->name, "width") || vm_string_equal_ascii(attribute->name, "height")))
+			return 1;
+	}
 	return 0;
 }
 
@@ -11309,8 +11335,11 @@ cascade_share_begin(
 	if (!share->refused && cascade_language_declared(element) != NULL)
 		share->refused = 1;
 
-	/* Its presentational hints (the declarations its attributes make), asked only of an element with an attribute that may make one. */
-	if (!share->refused && cascade_share_hint_possible(element)) {
+	/* Its presentational hints (the declarations its attributes make), asked only of an element with an attribute that may make one; an SVG element's are known by their names. */
+	if (!share->refused && element->ns == DOM_NS_SVG) {
+		if (cascade_share_svg_hinted(element))
+			share->refused = 1;
+	} else if (!share->refused && cascade_share_hint_possible(element)) {
 		wb_vector_init(&list, sizeof(struct cascade_match));
 		wb_arena_init(&scratch, 0);
 		error = cascade_presentational(engine, element, &list, &scratch);
@@ -14554,29 +14583,57 @@ css_animation_off(
 	cascade_animation_suppressed = off;
 }
 
+/*
+ * The bit a property (by its CSS name) has in a style's bits of the properties (css_style.animation_held, and those
+ * css_engine_animated_properties gives): that of its group, or of the physical side a logical one names.  A name the parser knows as a
+ * shorthand (transform, transform-origin, a corner's radius, object-position, background-size) has that of its first longhand: those
+ * have no names of their own, so a keyframe declares them all together (of grid-template and position-try, whose parts have names, a
+ * keyframe of a later part alone is not found).  -1 for an unknown name.
+ */
+int
+css_style_animation_bit(
+	const struct css_style *style,
+	const char *name)
+{
+	/* The names the engine reports that the parser does not know (the longhands of mask-position, by their prefixed names). */
+	static const struct {
+		const char *name;
+		int property;
+	} prefixed[] = {
+		{ "-webkit-mask-position-x", CSS_PROP_MASK_POSITION_X },
+		{ "-webkit-mask-position-y", CSS_PROP_MASK_POSITION_Y }
+	};
+	uint16_t units[64];
+	struct css_token token;
+	size_t length;
+	size_t index;
+
+	for (index = 0; index < sizeof(prefixed) / sizeof(prefixed[0]); index++) {
+		if (strcmp(name, prefixed[index].name) == 0)
+			return cascade_animation_held_key(style, prefixed[index].property);
+	}
+
+	/* The name as the parser's token. */
+	for (length = 0; name[length] != '\0'; length++) {
+		if (length == sizeof(units) / sizeof(units[0]))
+			return -1;
+		units[length] = (uint16_t)(unsigned char)name[length];
+	}
+	memset(&token, 0, sizeof(token));
+	token.text = units;
+	token.length = length;
+	return cascade_animation_held_key(style, css_property_first_longhand(css_property_lookup(&token)));
+}
+
 /* Whether an !important declaration of the style's element sets a property (by its CSS name), which the element's animations then leave. */
 int
 css_style_animation_held(
 	const struct css_style *style,
 	const char *name)
 {
-	uint16_t units[64];
-	struct css_token token;
-	size_t length;
 	int key;
 
-	/* The name as the parser's token. */
-	for (length = 0; name[length] != '\0'; length++) {
-		if (length == sizeof(units) / sizeof(units[0]))
-			return 0;
-		units[length] = (uint16_t)(unsigned char)name[length];
-	}
-	memset(&token, 0, sizeof(token));
-	token.text = units;
-	token.length = length;
-
-	/* Its bit, or that of its group. */
-	key = cascade_animation_held_key(style, css_property_lookup(&token));
+	key = css_style_animation_bit(style, name);
 	if (key < 0)
 		return 0;
 	return (style->animation_held[key / 8] & (1U << (key % 8))) != 0;
@@ -15210,11 +15267,11 @@ static const struct {
 
 /*
  * The bits of css_motions_animation_apply's masks for the channels an @keyframes rule gives (a logical property by its physical side)
- * that the clock does not mark: the lengths and the flex numbers, which the cascade mixes after the clock, and the opacity, transform,
- * translate and scale an !important declaration holds, which the animation leaves.  A transition neither follows them nor starts on
- * them while it has an effect.
+ * that the clock does not mark: the lengths, the flex numbers and the widths, colors and offset of the border and the outline, which
+ * the cascade mixes after the clock, and the opacity, transform, translate and scale an !important declaration holds, which the
+ * animation leaves.  A transition neither follows them nor starts on them while it has an effect (each channel has a bit of its own).
  */
-static int
+static uint64_t
 cascade_animation_given_mask(
 	const struct css_engine *engine,
 	const struct css_style *style,
@@ -15225,7 +15282,7 @@ cascade_animation_given_mask(
 	size_t at;
 	int property;
 	int channel;
-	int mask;
+	uint64_t mask;
 
 	mask = 0;
 	for (index = 0; index < rule->frame_count; index++) {
@@ -15235,7 +15292,7 @@ cascade_animation_given_mask(
 			if (property == CSS_PROP_OPACITY || cascade_animation_channel_of(property) >= 0) {
 				if (!cascade_animation_held(engine, style, property))
 					continue;
-				mask |= property == CSS_PROP_OPACITY ? CSS_MOTION_OPACITY_MASK : 1 << cascade_animation_channel_of(property);
+				mask |= property == CSS_PROP_OPACITY ? (uint64_t)CSS_MOTION_OPACITY_MASK : (uint64_t)1 << cascade_animation_channel_of(property);
 				continue;
 			}
 			for (at = 0; at < sizeof(cascade_motion_lengths) / sizeof(cascade_motion_lengths[0]); at++) {
@@ -15274,7 +15331,7 @@ cascade_animation_clocked(
 {
 	struct css_style *work;
 	int channel;
-	int mask;
+	uint64_t mask;
 	int moves;
 	int more;
 
@@ -15293,7 +15350,7 @@ cascade_animation_clocked(
 	mask = 0;
 	for (channel = 0; channel < CSS_MOTION_CHANNELS; channel++) {
 		if (cascade_animation_motion(engine, style, parent, rule, animation, work, scratch, channel, *got, *progress, &more) && *got)
-			mask |= 1 << channel;
+			mask |= (uint64_t)1 << channel;
 		moves |= more;
 	}
 	if (*got && cascade_animation_opacity(engine, style, parent, rule, animation, scratch, *progress))
@@ -15327,6 +15384,81 @@ cascade_keyframes_rule(
 		}
 	}
 	return rule;
+}
+
+/*
+ * Whether an element's animation (the index of its name in its style) has an effect now by its clock in the page's motions (the page's
+ * time, which a style computed before the time went on may not show yet): not before its delay without backwards fill, nor after its
+ * end without forwards fill.  One with no clock counts.
+ */
+static int
+cascade_animation_in_effect(
+	const struct css_engine *engine,
+	const struct dom_element *element,
+	int index,
+	const struct css_animation *animation)
+{
+	double elapsed;
+	double time;
+
+	if (engine->motions == NULL || !css_motions_animation_elapsed(engine->motions, element, index, &elapsed))
+		return 1;
+	time = elapsed - (double)animation->delay;
+	if (time < 0.0)
+		return animation->backwards;
+	if (animation->duration > 0.0f && (animation->iterations < 0.0f || time < (double)animation->duration * (double)animation->iterations))
+		return 1;
+	return animation->forwards;
+}
+
+/*
+ * Adds the bits (css_style_animation_bit's) of the properties the @keyframes animations of an element's style declare: to declared
+ * those of every animation that has a rule, and to bits those of the animations that have an effect now by the element's clocks.
+ * Gives whether it added one.
+ */
+int
+css_engine_animated_properties(
+	const struct css_engine *engine,
+	const struct dom_element *element,
+	const struct css_style *style,
+	unsigned char bits[CSS_STYLE_HELD_BYTES],
+	unsigned char declared[CSS_STYLE_HELD_BYTES])
+{
+	const struct css_keyframes_rule *rule;
+	const struct css_keyframe *frame;
+	struct css_animation animation;
+	size_t at;
+	size_t declaration;
+	int count;
+	int index;
+	int key;
+	int added;
+	int effect;
+
+	if (!css_style_animates(style) || style->display == CSS_DISPLAY_NONE)
+		return 0;
+	added = 0;
+	count = css_animation_count(style);
+	for (index = 0; index < count; index++) {
+		css_animation_at(style, index, &animation);
+		rule = animation.name != NULL ? cascade_keyframes_rule(engine, animation.name) : NULL;
+		if (rule == NULL)
+			continue;
+		effect = cascade_animation_in_effect(engine, element, index, &animation);
+		for (at = 0; at < rule->frame_count; at++) {
+			frame = &rule->frames[at];
+			for (declaration = 0; declaration < frame->declaration_count; declaration++) {
+				key = cascade_animation_held_key(style, frame->declarations[declaration].property);
+				if (key < 0)
+					continue;
+				declared[key / 8] |= (unsigned char)(1U << (key % 8));
+				if (effect)
+					bits[key / 8] |= (unsigned char)(1U << (key % 8));
+				added = 1;
+			}
+		}
+	}
+	return added;
 }
 
 /* The group a property of the keyframes is mixed in by cascade_animation_others (the rotate longhands are one); -1 for one mixed elsewhere or that a keyframe does not move. */
