@@ -997,8 +997,8 @@ static const struct values_keyword values_border_width[] = {
 static const struct values_keyword values_font_weight[] = {
 	{ "normal", 400 },
 	{ "bold", 700 },
-	{ "bolder", 700 },
-	{ "lighter", 300 },
+	{ "bolder", CSS_FONT_WEIGHT_BOLDER },
+	{ "lighter", CSS_FONT_WEIGHT_LIGHTER },
 	{ NULL, 0 }
 };
 
