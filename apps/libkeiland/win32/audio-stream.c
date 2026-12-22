@@ -518,7 +518,14 @@ stream_control(
 		if (answered)
 			break;
 
-		/* No time left: the control stays handed over and the caller is told. */
+		/*
+		 * No time left: the caller is told, and the control stays handed
+		 * over, so the pump still carries it out when it comes to it (a
+		 * pump held up by a slow device catches up with it).  The stream
+		 * is not lost as on Linux, where a time out makes the stream lost
+		 * and the next control answer EPIPE: here the next control answers
+		 * EAGAIN until the pump took this one.
+		 */
 		now = stream_ms();
 		if (now >= deadline) {
 			result = ETIMEDOUT;

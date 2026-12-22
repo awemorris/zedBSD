@@ -485,8 +485,14 @@ never lost: it does not tell `KL_AUDIO_EVENT_LOST` and its controls do not answe
 the stream to the new default when the system tells it changed, and when the device is
 unplugged or disabled (a call of WASAPI fails) it opens the default device again; with
 none, the stream plays to the null clock and WASAPI is tried again each second and when a
-device comes, so a player that depends on the stream's clock keeps running. A device is
-opened before the old one is let go, so a failed switch leaves the stream where it was.
+device comes, so a player that depends on the stream's clock keeps running. When the
+default device changes, the new one is opened before the old one is let go, so a failed
+switch leaves the stream where it was; a device that failed is closed first. A device that
+fails within a second of being opened is not opened again at once: the stream plays to the
+null clock and WASAPI is tried a second later. The open of a stream does not wait for
+WASAPI, whose first open can be slow: it answers with the null clock and the pump opens
+WASAPI right after. A control that times out (`ETIMEDOUT`) is not dropped: the pump still
+carries it out when it comes to it, and the next control answers `EAGAIN` until then.
 The position heard is reckoned from the device clock of WASAPI, with the silence the pump
 adds to keep the device going left out, and its time is in the nanoseconds of the
 performance counter. The system's audio controls (`kl_system_audio_*`) are stubs; Windows'

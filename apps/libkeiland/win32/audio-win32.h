@@ -139,7 +139,6 @@ struct audio_pump_state {
 	/* Whether the stream runs, and whether it plays out what is written. */
 	unsigned running;
 	unsigned draining;
-	uint32_t drain_request;
 
 	/* Whether the ring was found empty since frames were last carried (an underrun is told once). */
 	unsigned empty_told;
@@ -154,6 +153,10 @@ struct audio_pump_state {
 	/* Whether the sound plays to a clock for want of a device, and when WASAPI is tried again (the counter's nanoseconds). */
 	unsigned on_fallback;
 	int64_t retry_due_ns;
+
+	/* Whether WASAPI was not yet tried (the open plays to a clock and tries it next), and when the device was put in (the counter's nanoseconds). */
+	unsigned first_try;
+	int64_t installed_ns;
 
 	/* Whether COM could be used on the thread (WASAPI needs it). */
 	unsigned com;
@@ -223,9 +226,6 @@ struct kl_audio_stream {
 	uint64_t played;
 	int64_t played_ns;
 
-	/* Set when the default device may have changed (by the watch's thread), taken by the pump. */
-	volatile LONG reconsider;
-
 	/* What the pump's thread alone uses. */
 	struct audio_pump_state pump;
 };
@@ -245,10 +245,13 @@ void audio_say(const char *line);
 /* Gives where the process's sound goes (audio-pump.c). */
 const struct audio_sink *audio_sink_get(void);
 
-/* Starts watching the default render device; the mark is set and wake signalled when it may have changed.  Gives NULL when it cannot be watched (audio-wasapi.c). */
-struct audio_watcher *audio_watcher_start(HANDLE wake, volatile LONG *mark);
+/* Starts watching the default render device; the watch's mark is set and wake signalled when it may have changed.  Gives NULL when it cannot be watched (audio-wasapi.c). */
+struct audio_watcher *audio_watcher_start(HANDLE wake);
 
-/* Stops watching (audio-wasapi.c). */
+/* Takes the watch's mark: 1 when a change was told since it was last taken, else 0 (also for NULL) (audio-wasapi.c). */
+LONG audio_watcher_take(struct audio_watcher *watcher);
+
+/* Stops watching and lets go of the pump's reference to the watch (audio-wasapi.c). */
 void audio_watcher_stop(struct audio_watcher *watcher);
 
 /* Tells whether the default render device is not the one a WASAPI device plays on: 1 or 0 (audio-wasapi.c). */
