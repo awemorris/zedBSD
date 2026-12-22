@@ -56,6 +56,9 @@ struct prelude_intl {
 /* The parts of a URL in the order the prelude reads them (enum net_url_part). */
 #define PRELUDE_URL_PARTS	11
 
+/* The most rectangles one textRects lists. */
+#define PRELUDE_RECTS_MAX	1048576U
+
 static int prelude_compile(struct bind_window *window, const struct prelude_piece *pieces, size_t count, vm_value *function);
 static int prelude_set_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_keep_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1792,12 +1795,16 @@ prelude_text_rects(
 {
 	struct bind_window *window;
 	struct dom_node *node;
-	struct bind_rect rects[64];
-	vm_value parts[256];
+	struct bind_rect local[64];
+	struct bind_rect *rects;
+	struct bind_rect *grown;
+	vm_value small[256];
+	vm_value *parts;
 	double scroll_x;
 	double scroll_y;
 	double start;
 	double end;
+	size_t capacity;
 	size_t found;
 	size_t index;
 	int status;
@@ -1816,9 +1823,39 @@ prelude_text_rects(
 		return status;
 	if (!(start >= 0.0) || !(end > start) || end > 4294967295.0)
 		return 0;
+
+	/* The rectangles, asked for again with twice the room while the room is full. */
+	rects = local;
+	capacity = sizeof(local) / sizeof(local[0]);
 	found = 0;
-	if (!window->host.text_rects(window->host.context, node, (uint32_t)start, (uint32_t)end, rects, 64, &found) || found == 0)
+	while (window->host.text_rects(window->host.context, node, (uint32_t)start, (uint32_t)end, rects, capacity, &found) &&
+	    found == capacity && capacity < PRELUDE_RECTS_MAX) {
+		grown = realloc(rects == local ? NULL : rects, capacity * 2U * sizeof(*rects));
+		if (grown == NULL) {
+			if (rects != local)
+				free(rects);
+			return ENOMEM;
+		}
+		rects = grown;
+		capacity *= 2U;
+		found = 0;
+	}
+	if (found == 0) {
+		if (rects != local)
+			free(rects);
 		return 0;
+	}
+
+	/* Four numbers for each rectangle, on the heap when that is more than a few (numbers are not cells, so the collector has nothing to keep). */
+	parts = small;
+	if (found > sizeof(small) / sizeof(small[0]) / 4U) {
+		parts = found <= SIZE_MAX / 4U / sizeof(*parts) ? malloc(found * 4U * sizeof(*parts)) : NULL;
+		if (parts == NULL) {
+			if (rects != local)
+				free(rects);
+			return ENOMEM;
+		}
+	}
 
 	/* The page's places less the scroll. */
 	scroll_x = 0.0;
@@ -1831,9 +1868,14 @@ prelude_text_rects(
 		parts[index * 4U + 2U] = vm_value_number(rects[index].width);
 		parts[index * 4U + 3U] = vm_value_number(rects[index].height);
 	}
+	if (rects != local)
+		free(rects);
 
 	/* Succeeded: the numbers, four for each line. */
-	return js_builtin_array(realm, parts, (uint32_t)(found * 4U), result);
+	status = js_builtin_array(realm, parts, (uint32_t)(found * 4U), result);
+	if (parts != small)
+		free(parts);
+	return status;
 }
 
 /* rectList(array): a DOMRectList of the DOMRects an array holds, in the array's order. */
