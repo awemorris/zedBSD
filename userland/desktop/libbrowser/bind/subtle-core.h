@@ -23,7 +23,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* The hashes: the numbers libcrypto's enum cryc_hash_id has  */
+/* The hashes: the numbers libcrypto's enum cryc_hash_id has. */
 #define SUBTLE_HASH_SHA256	1
 #define SUBTLE_HASH_SHA384	2
 #define SUBTLE_HASH_SHA512	3
