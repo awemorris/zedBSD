@@ -60,8 +60,9 @@ static uintptr_t system_ttbr0;
 
 /*
  * Every user space that exists, the number the next one gets, and how many
- * there are.  Kept under space_registry_lock; a space is looked up here
- * before its own lock is taken, so a destroyed space is never locked.
+ * there are.  Kept under space_registry_lock, which is also held while a
+ * space's own lock is taken and while a destruction marks the space, so a
+ * destroyed space is never locked.
  */
 static int next_space_id = 1;
 static uint32_t space_count;
@@ -630,10 +631,14 @@ kernel_image_wx_valid(
 }
 
 /*
- * Finds a live user space by its handle and takes its lock.
+ * Takes the lock of a live user space named by its handle.
  *
- * The space is looked up under the registry lock, so a space being
- * destroyed is never locked.  Interrupts stay off until space_unlock();
+ * The space is checked under the registry lock, which its destruction
+ * takes to mark it, so a space being destroyed is never locked.  The
+ * record is checked in place rather than looked for in the registry: the
+ * kernel never names a space after destroying it, and a walk of every
+ * space would make each map, unmap and switch cost as many steps as
+ * there are processes.  Interrupts stay off until space_unlock();
  * *irq_enabled tells it whether to turn them back on.  Reports 0 for a
  * handle that names no live space.
  */
@@ -648,15 +653,14 @@ space_lock_handle(
 	bool enabled;
 	bool acquired;
 
-	/* Looks the handle up among the live spaces. */
+	/* Only a record a create marked can be a space. */
+	space = (struct arm64_space *)handle;
+	if (space == NULL)
+		return 0;
 	enabled = arm64_spin_lock(&space_registry_lock);
-	for (space = space_registry; space != NULL; space = space->registry_next) {
-		if ((hal_space_t)space == handle)
-			break;
-	}
 
 	/* A handle that names no live space is refused. */
-	if (space == NULL || space->destroying) {
+	if (space->magic != ARM64_SPACE_MAGIC || space->destroying) {
 		arm64_spin_unlock(&space_registry_lock, enabled);
 		return 0;
 	}

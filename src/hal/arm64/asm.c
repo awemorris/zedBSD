@@ -9,6 +9,10 @@
 #include "asm.h"
 #include "watch.h"
 
+/* CTR_EL0: no data cache clean, and no instruction cache invalidation, needed for coherence. */
+#define CTR_IDC ((uint64_t)1U << 28)
+#define CTR_DIC ((uint64_t)1U << 29)
+
 void
 arm64_irq_mask(
 	void)
@@ -408,23 +412,45 @@ hal_dcache_clean_invalidate_range(
 	hal_dcache_invalidate_range(a, n);
 }
 
+/*
+ * Makes bytes written through the data side visible to instruction fetch.
+ *
+ * CTR_EL0 tells what the CPU needs.  With IDC set, the data cache need not
+ * be cleaned to the point of unification: ordering the stores is enough.
+ * With DIC set, the instruction cache need not be invalidated.  Each loop
+ * steps by the smallest line of its own cache.  The boards this port runs
+ * on have CPUs of one kind, so the calling CPU's register speaks for all.
+ */
 void
 hal_sync_instruction_stream(
 	void *p,
 	size_t n)
 {
-	uintptr_t a = (uintptr_t)p, end = cache_end(a, n);
-	size_t line = cache_line_size();
-	a &= ~(uintptr_t)(line - 1U);
-	for(uintptr_t q = a; q < end; q += line)
-		__asm__ volatile("dc cvau,%0" :: "r"(q) : "memory");
+	uintptr_t start = (uintptr_t)p, end = cache_end(start, n), a;
+	uint64_t ctr;
+	size_t line;
 
-	__asm__ volatile("dsb ish" ::: "memory");
+	__asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
 
-	for(; a < end; a+= line)
-		__asm__ volatile("ic ivau,%0" :: "r"(a) : "memory");
+	/* Brings the written bytes to the point of unification. */
+	if ((ctr & CTR_IDC) != 0) {
+		__asm__ volatile("dsb ishst" ::: "memory");
+	} else {
+		line = (size_t)4U << (ctr >> 16 & 15U);
+		for (a = start & ~(uintptr_t)(line - 1U); a < end; a += line)
+			__asm__ volatile("dc cvau,%0" :: "r"(a) : "memory");
+		__asm__ volatile("dsb ish" ::: "memory");
+	}
 
-	__asm__ volatile("dsb ish\n\tisb" ::: "memory");
+	/* Drops what the instruction caches hold of them. */
+	if ((ctr & CTR_DIC) == 0) {
+		line = (size_t)4U << (ctr & 15U);
+		for (a = start & ~(uintptr_t)(line - 1U); a < end; a += line)
+			__asm__ volatile("ic ivau,%0" :: "r"(a) : "memory");
+		__asm__ volatile("dsb ish" ::: "memory");
+	}
+
+	__asm__ volatile("isb" ::: "memory");
 }
 
 /*

@@ -215,10 +215,14 @@ vm_reclaim_frame(
 	int owned;
 	int killed;
 
-	/* A caller inside the metadata lock must not sleep while others wait on it. */
+	/*
+	 * A caller inside the metadata lock must not sleep while others wait
+	 * on it.  The wait is timed from the first time nothing could be
+	 * reclaimed, so a frame taken at once costs no read of the clock.
+	 */
 	owned = vm_metadata_owned();
 	minimum = vm_free_min_pages();
-	started = sched_ticks();
+	started = 0;
 
 	/* Tries, reclaims and waits until a frame is taken. */
 	for (;;) {
@@ -242,6 +246,10 @@ vm_reclaim_frame(
 		/* A caller that cannot sleep reports the shortage. */
 		if (owned)
 			return ENOMEM;
+
+		/* Starts timing the wait. */
+		if (started == 0)
+			started = sched_ticks();
 
 		/* Sleeps until the worker or a free makes room, briefly. */
 		irq = spin_lock_irqsave(&pageout_lock);
