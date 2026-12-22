@@ -328,7 +328,7 @@ js_function_set_start(
 }
 
 /* The lexer (lexer.c). */
-void js_lexer_init(struct js_lexer *lexer, struct js_parser *parser, const uint16_t *source, size_t length, int module);
+void js_lexer_init(struct js_lexer *lexer, struct js_parser *parser, const uint16_t *source, size_t length, int module, uint32_t line, uint32_t column);
 void js_lexer_init_at(struct js_lexer *lexer, struct js_parser *parser, const uint16_t *source, size_t length, int module, uint32_t origin, uint32_t line, uint32_t column);
 void js_lexer_next(struct js_lexer *lexer, int regexp_allowed);
 void js_lexer_template_continue(struct js_lexer *lexer);
