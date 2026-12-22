@@ -3156,6 +3156,8 @@ page_transition_read(
 		for (script = 0; script < CSS_MOTION_SCRIPTS; script++) {
 			if (style->transition_property != NULL && !page_transition_names(properties[index], page_script_names[script]))
 				continue;
+			if (css_motion_channel(page_script_names[script]) >= 0)
+				continue;
 			if (duration < 0.0 || duration + delay <= 0.0) {
 				plan->script_mask &= ~(1 << script);
 				continue;

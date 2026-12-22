@@ -15297,7 +15297,9 @@ static const struct {
 	{ CSS_PROP_ROW_GAP, "row-gap" },
 	{ CSS_PROP_COLUMN_GAP, "column-gap" },
 	{ CSS_PROP_Z_INDEX, "z-index" },
-	{ CSS_PROP_TEXT_DECORATION_COLOR, "text-decoration-color" }
+	{ CSS_PROP_TEXT_DECORATION_COLOR, "text-decoration-color" },
+	{ CSS_PROP_COLOR, "color" },
+	{ CSS_PROP_BACKGROUND_COLOR, "background-color" }
 };
 
 /*

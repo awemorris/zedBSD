@@ -9,9 +9,9 @@
  * The transitions of transform, translate, scale, opacity, the flex numbers
  * (flex-grow, flex-shrink and order), of the lengths (width, height, their
  * minimums and maximums, the margins, the paddings, the offsets of a
- * positioned box, flex-basis and the gaps), of the widths, the colors and
- * the offset of the border and the outline, of z-index and of the color of
- * the text decoration (https://drafts.csswg.org/css-transitions-1/).  The
+ * positioned box, flex-basis and the gaps), of the color and the background
+ * color, of the widths, the colors and the offset of the border and the
+ * outline, of z-index and of the color of the text decoration (https://drafts.csswg.org/css-transitions-1/).  The
  * cascade gives a style the value it has now; this table remembers, for the
  * elements that have a transition, the value the cascade gave last time, and
  * when it finds the value changed it runs a transition from the old value to
@@ -103,7 +103,9 @@ enum motion_field_kind {
 	MOTION_FIELD_BORDER_COLOR,
 	MOTION_FIELD_OUTLINE_COLOR,
 	MOTION_FIELD_Z_INDEX,
-	MOTION_FIELD_DECORATION_COLOR
+	MOTION_FIELD_DECORATION_COLOR,
+	MOTION_FIELD_COLOR,
+	MOTION_FIELD_BACKGROUND_COLOR
 };
 
 /*
@@ -119,6 +121,8 @@ struct motion_field {
 };
 
 static const struct motion_field motion_fields[] = {
+	{ "color", "", MOTION_FIELD_COLOR, 0 },
+	{ "background-color", "background", MOTION_FIELD_BACKGROUND_COLOR, 0 },
 	{ "border-top-width", "border-width border-top border", MOTION_FIELD_BORDER_WIDTH, CSS_TOP },
 	{ "border-right-width", "border-width border-right border", MOTION_FIELD_BORDER_WIDTH, CSS_RIGHT },
 	{ "border-bottom-width", "border-width border-bottom border", MOTION_FIELD_BORDER_WIDTH, CSS_BOTTOM },
@@ -136,6 +140,10 @@ static const struct motion_field motion_fields[] = {
 
 /* The bit of an outline color in a style's current_colors (the borders' are their sides). */
 #define MOTION_OUTLINE_CURRENT 5
+#define MOTION_BACKGROUND_CURRENT 4
+#define MOTION_STOP_CURRENT 6
+#define MOTION_FLOOD_CURRENT 7
+#define MOTION_LIGHTING_CURRENT 8
 
 /* Whether a channel of a field is a color. */
 static int
@@ -147,7 +155,8 @@ motion_field_color(
 	if (channel < MOTION_FIELD_FIRST)
 		return 0;
 	kind = motion_fields[channel - MOTION_FIELD_FIRST].kind;
-	return kind == MOTION_FIELD_BORDER_COLOR || kind == MOTION_FIELD_OUTLINE_COLOR || kind == MOTION_FIELD_DECORATION_COLOR;
+	return kind == MOTION_FIELD_BORDER_COLOR || kind == MOTION_FIELD_OUTLINE_COLOR || kind == MOTION_FIELD_DECORATION_COLOR ||
+	    kind == MOTION_FIELD_COLOR || kind == MOTION_FIELD_BACKGROUND_COLOR;
 }
 
 /* All the channels of a record: the keyframes' ones, the lengths, and the fields'. */
@@ -224,6 +233,7 @@ struct motion_channel {
 	int has_last;
 	int moved;
 	int animated;
+	int follows;
 	struct motion_run *run;
 };
 
@@ -505,6 +515,13 @@ motion_get(
 				value->color = style->text_decoration_color;
 				value->current = style->text_decoration_current_color;
 				break;
+			case MOTION_FIELD_COLOR:
+				value->color = style->color;
+				break;
+			case MOTION_FIELD_BACKGROUND_COLOR:
+				value->color = style->background_color;
+				value->current = (int)((style->current_colors >> MOTION_BACKGROUND_CURRENT) & 1U);
+				break;
 			default:
 				value->color = style->outline_color;
 				value->current = (int)((style->current_colors >> MOTION_OUTLINE_CURRENT) & 1U);
@@ -531,6 +548,7 @@ motion_put(
 	const struct css_transform_op *items;
 	const struct motion_field *field;
 	int error;
+	int side;
 
 	switch (channel) {
 	case CSS_MOTION_TRANSFORM:
@@ -601,6 +619,33 @@ motion_put(
 			case MOTION_FIELD_DECORATION_COLOR:
 				style->text_decoration_color = value->color;
 				style->text_decoration_current_color = value->current;
+				break;
+			case MOTION_FIELD_COLOR:
+				/* The colors that were currentcolor are the color, the visited link's paint color stays its own. */
+				for (side = 0; side < 4; side++) {
+					if ((style->current_colors & (1U << side)) != 0U)
+						style->border_color[side] = value->color;
+				}
+				if ((style->current_colors & (1U << MOTION_BACKGROUND_CURRENT)) != 0U)
+					style->background_color = value->color;
+				if ((style->current_colors & (1U << MOTION_OUTLINE_CURRENT)) != 0U)
+					style->outline_color = value->color;
+				if ((style->current_colors & (1U << MOTION_STOP_CURRENT)) != 0U)
+					style->stop_color = value->color;
+				if ((style->current_colors & (1U << MOTION_FLOOD_CURRENT)) != 0U)
+					style->flood_color = value->color;
+				if ((style->current_colors & (1U << MOTION_LIGHTING_CURRENT)) != 0U)
+					style->lighting_color = value->color;
+				if (style->paint_color == style->color)
+					style->paint_color = value->color;
+				style->color = value->color;
+				break;
+			case MOTION_FIELD_BACKGROUND_COLOR:
+				style->background_color = value->color;
+				if (value->current)
+					style->current_colors |= 1U << MOTION_BACKGROUND_CURRENT;
+				else
+					style->current_colors &= ~(1U << MOTION_BACKGROUND_CURRENT);
 				break;
 			default:
 				style->outline_color = value->color;
@@ -1751,6 +1796,67 @@ motion_seed(
 	return 0;
 }
 
+/* The channel of the color, which an element's children inherit. */
+#define MOTION_COLOR MOTION_FIELD_FIRST
+
+/* How many ancestors are looked at for the transition of the color a child inherits. */
+#define MOTION_FOLLOW_DEPTH 32
+
+/*
+ * Whether a change of an element's color is only the color it inherits from an ancestor whose transition of the color runs (the
+ * color that one shows now), or the last step of it when that one ended: the element follows it, and starts no transition of its
+ * own.  Its last value is the new color then, and the change is no change.
+ */
+static int
+motion_color_follows(
+	const struct css_motions *motions,
+	struct motion_channel *channel,
+	const struct dom_element *element,
+	const struct css_style *style,
+	double now)
+{
+	struct css_transform_op buffer[CSS_TRANSFORMS];
+	const struct motion_record *above;
+	const struct dom_node *up;
+	struct motion_value shown;
+	int depth;
+
+	if (channel->last.color == style->color) {
+		channel->follows = 0;
+		return 0;
+	}
+	above = NULL;
+	up = dom_flat_parent(&element->node);
+	for (depth = 0; up != NULL && up->type == DOM_ELEMENT && depth < MOTION_FOLLOW_DEPTH; depth++) {
+		above = motion_find(motions, (const struct dom_element *)up);
+		if (above != NULL && (above->channel[MOTION_COLOR].run != NULL || above->channel[MOTION_COLOR].animated))
+			break;
+		above = NULL;
+		up = dom_flat_parent(up);
+	}
+	if (above != NULL) {
+		if (above->channel[MOTION_COLOR].run != NULL)
+			motion_current(MOTION_COLOR, above->channel[MOTION_COLOR].run, now, &shown, buffer);
+		else
+			shown.color = above->channel[MOTION_COLOR].last.color;
+		if (shown.color != style->color) {
+			channel->follows = 0;
+			return 0;
+		}
+		channel->last.color = above->channel[MOTION_COLOR].run != NULL ? above->channel[MOTION_COLOR].run->to.color : style->color;
+		channel->follows = 1;
+	} else if (channel->follows) {
+		channel->last.color = style->color;
+		channel->follows = 0;
+	} else {
+		return 0;
+	}
+	motion_run_free(channel->run);
+	channel->run = NULL;
+	channel->moved = 0;
+	return 1;
+}
+
 /*
  * Starts, runs and ends the transitions of an element's style, which the cascade just computed.  An element is looked at once it
  * has a transition (a duration or a delay that makes a positive time) for one of the properties or an animation that gives values;
@@ -1818,6 +1924,9 @@ css_motions_apply(
 				return ENOMEM;
 		}
 		animated = record->anim_seen && (record->anim_mask & motion_bit(kind)) != 0;
+		if (kind == MOTION_COLOR && eligible && !animated && record->channel[kind].has_last &&
+		    motion_color_follows(motions, &record->channel[kind], element, style, now))
+			continue;
 		error = motion_channel_apply(&record->channel[kind], kind, intern, style, &items[kind], eligible, animated, ticked, now);
 		if (error != 0)
 			return error;
@@ -2091,7 +2200,7 @@ css_motions_cascade_style(
 		return 0;
 	copied = 0;
 	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
-		if (record->channel[kind].run == NULL)
+		if (record->channel[kind].run == NULL && !record->channel[kind].follows)
 			continue;
 		if (!copied)
 			*out = *shown;
