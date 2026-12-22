@@ -3826,6 +3826,7 @@ cascade_compute(
 		style->overflow_wrap = parent->overflow_wrap;
 		style->cursor = parent->cursor;
 		style->pointer_events = parent->pointer_events;
+		style->image_rendering = parent->image_rendering;
 		style->visibility = parent->visibility;
 		style->list_style = parent->list_style;
 		style->list_style_inside = parent->list_style_inside;
@@ -12488,6 +12489,7 @@ cascade_apply(
 		    property == CSS_PROP_TEXT_DECORATION_SKIP_INK ||
 		    property == CSS_PROP_CURSOR ||
 		    property == CSS_PROP_POINTER_EVENTS ||
+		    property == CSS_PROP_IMAGE_RENDERING ||
 		    property == CSS_PROP_VISIBILITY ||
 		    property == CSS_PROP_DIRECTION ||
 		    property == CSS_PROP_WRITING_MODE ||
@@ -13031,6 +13033,9 @@ cascade_apply(
 		break;
 	case CSS_PROP_POINTER_EVENTS:
 		style->pointer_events = value->keyword;
+		break;
+	case CSS_PROP_IMAGE_RENDERING:
+		style->image_rendering = value->keyword;
 		break;
 	case CSS_PROP_TEXT_TRANSFORM:
 		/* Retain the specified keyword without changing the underlying DOM text. */
@@ -13940,6 +13945,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_POINTER_EVENTS:
 		style->pointer_events = parent->pointer_events;
+		break;
+	case CSS_PROP_IMAGE_RENDERING:
+		style->image_rendering = parent->image_rendering;
 		break;
 	case CSS_PROP_TEXT_TRANSFORM:
 		/* Explicit inheritance and initial/unset use the same native computed field. */

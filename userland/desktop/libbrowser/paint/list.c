@@ -409,6 +409,7 @@ static void list_style_font(struct list_walk *walk, const struct css_style *styl
 static void list_text_run(struct list_walk *walk, const struct text_font *font, uint32_t color, const uint16_t *units, size_t length, layout_unit x, layout_unit baseline);
 static void list_image_item(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *image, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static int list_image_live(const struct layout_box *box, const struct img_bitmap *image);
+static int list_image_nearest(const struct layout_box *box);
 static void list_video_item(struct list_walk *walk, const struct img_bitmap *image, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static int list_video_context_ok(const struct list_walk *walk);
 static int list_video_eligible(const struct list_walk *walk, layout_unit width, layout_unit height);
@@ -906,6 +907,8 @@ paint_dump(
 				wb_buffer_printf(out, " texels %d %d %d %d", item->texel_x, item->texel_y, item->texel_width, item->texel_height);
 			if (item->tint)
 				wb_buffer_printf(out, " mask #%08x", (unsigned)item->color);
+			if (item->nearest)
+				wb_buffer_printf(out, " nearest");
 			wb_buffer_printf(out, "\n");
 			continue;
 		}
@@ -3158,6 +3161,7 @@ list_border_image_tile(
 	item.width = (layout_unit)floorf(right + 0.5f) - item.x;
 	item.height = (layout_unit)floorf(bottom + 0.5f) - item.y;
 	item.image = drawn;
+	item.nearest = list_image_nearest(box);
 	if (item.width <= 0 || item.height <= 0)
 		return;
 
@@ -6500,6 +6504,7 @@ list_image_item(
 	item.width = width;
 	item.height = height;
 	item.image = image;
+	item.nearest = list_image_nearest(box);
 	item.live = list_image_live(box, image);
 
 	/* A video the page draws itself (its picture is in the bitmap) says whether a layer could show it, for the page to decide to ask for one. */
@@ -6512,6 +6517,14 @@ list_image_item(
 	error = wb_vector_push(&walk->list->items, &item);
 	if (error != 0)
 		walk->error = error;
+}
+
+/* Tells whether a box's images are scaled by their nearest texels (image-rendering: pixelated or crisp-edges); none without a box. */
+static int
+list_image_nearest(
+	const struct layout_box *box)
+{
+	return box != NULL && box->style != NULL && (box->style->image_rendering == 1 || box->style->image_rendering == 2);
 }
 
 /* Tells whether an image is the picture of a canvas or a video the box shows, which the page draws again while the list stands. */
@@ -7123,10 +7136,13 @@ list_background_layer(
 		for (x = start_x; x < end_x && tiles < LIST_TILES_MAX; x += tile_width) {
 			at = walk->list->items.count;
 			list_image_item(walk, NULL, image, x, y, tile_width, tile_height);
-			if (tint != 0 && walk->list->items.count > at) {
+			if (walk->list->items.count > at) {
 				item = wb_vector_at(&walk->list->items, at);
-				item->tint = 1;
-				item->color = tint;
+				item->nearest = !gradient && list_image_nearest(box);
+				if (tint != 0) {
+					item->tint = 1;
+					item->color = tint;
+				}
 			}
 			tiles++;
 		}

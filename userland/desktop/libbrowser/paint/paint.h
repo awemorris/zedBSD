@@ -148,6 +148,8 @@ struct paint_item {
 	int texel_height;
 	/* An image that is a mask: its texels' alpha covers the item's color (their colors are unused). */
 	uint8_t tint;
+	/* An image item scaled by the texel nearest each pixel's centre (image-rendering: pixelated or crisp-edges), not mixed from the four around it. */
+	uint8_t nearest;
 	/* An image item showing the picture of a canvas or a video, which the page draws again while the list stands (paint_scene_renew takes its pixels as they are then). */
 	uint8_t live;
 	/* A clockwise vertical item's (1) distance from its baseline x to the middle of its em box, where its upright glyphs stand. */
