@@ -1725,6 +1725,125 @@ css_motion_style_mix(
 	return motion_put(intern, out, channel, &mixed);
 }
 
+/* The sum of two lengths: alike units add their numbers, a pixel length and a percentage give a percentage with the pixels in offset. */
+static struct css_length
+motion_add_length(
+	const struct css_length *a,
+	const struct css_length *b)
+{
+	struct css_length out;
+
+	if (a->unit == b->unit) {
+		out = *a;
+		out.value = a->value + b->value;
+		out.offset = a->offset + b->offset;
+		return out;
+	}
+	if (a->unit == CSS_UNIT_PERCENT) {
+		out = *a;
+		out.offset = a->offset + b->value;
+		return out;
+	}
+	out = *b;
+	out.offset = b->offset + a->value;
+	return out;
+}
+
+/* Accumulates two functions of the same kind (motion_op_match): their numbers summed, a scale's as a + b - 1. */
+static void
+motion_accumulate_op(
+	const struct css_transform_op *a,
+	const struct css_transform_op *b,
+	struct css_transform_op *out)
+{
+	int index;
+
+	*out = *a;
+	switch (a->kind) {
+	case CSS_TRANSFORM_TRANSLATE:
+		out->length[0] = motion_add_length(&a->length[0], &b->length[0]);
+		out->length[1] = motion_add_length(&a->length[1], &b->length[1]);
+		out->number[0] = a->number[0] + b->number[0];
+		break;
+	case CSS_TRANSFORM_SCALE:
+		for (index = 0; index < 3; index++)
+			out->number[index] = a->number[index] + b->number[index] - 1.0f;
+		break;
+	case CSS_TRANSFORM_ROTATE3D:
+		out->number[3] = a->number[3] + b->number[3];
+		break;
+	case CSS_TRANSFORM_SKEW:
+		out->number[0] = a->number[0] + b->number[0];
+		out->number[1] = a->number[1] + b->number[1];
+		break;
+	default:
+		out->number[0] = a->number[0] + b->number[0];
+		break;
+	}
+}
+
+/*
+ * Composites the value a keyframe gives a channel in a style onto the value under it (the style before the keyframe applied):
+ * accumulate 0 adds (the functions of transform after the ones under them, translations summed, scales multiplied), 1 accumulates
+ * (matching functions' numbers summed, a scale as a + b - 1; lists that do not match are added).  The result is the engine's shared
+ * value; ENOMEM leaves the keyframe's own value.
+ */
+int
+css_motion_style_compose(
+	int channel,
+	int accumulate,
+	const struct css_style *under,
+	struct css_intern *intern,
+	struct css_style *value)
+{
+	struct css_transform_op buffer[CSS_TRANSFORMS];
+	struct motion_value below;
+	struct motion_value above;
+	struct motion_value out;
+	int matching;
+	int index;
+
+	motion_get(under, channel, &below);
+	motion_get(value, channel, &above);
+	out = above;
+	switch (channel) {
+	case CSS_MOTION_TRANSFORM:
+		matching = accumulate && below.count == above.count;
+		for (index = 0; matching && index < below.count; index++)
+			matching = motion_op_match(&below.ops[index], &above.ops[index]);
+		if (matching) {
+			for (index = 0; index < below.count; index++)
+				motion_accumulate_op(&below.ops[index], &above.ops[index], &buffer[index]);
+			out.count = below.count;
+		} else {
+			if (below.count + above.count > CSS_TRANSFORMS)
+				return 0;
+			for (index = 0; index < below.count; index++)
+				buffer[index] = below.ops[index];
+			for (index = 0; index < above.count; index++)
+				buffer[below.count + index] = above.ops[index];
+			out.count = below.count + above.count;
+		}
+		out.ops = out.count > 0 ? buffer : NULL;
+		out.set = below.set || above.set;
+		break;
+	case CSS_MOTION_TRANSLATE:
+		out.own = below.own | above.own;
+		out.translate[0] = motion_add_length(&below.translate[0], &above.translate[0]);
+		out.translate[1] = motion_add_length(&below.translate[1], &above.translate[1]);
+		out.translate_z = below.translate_z + above.translate_z;
+		break;
+	case CSS_MOTION_SCALE:
+		out.own = below.own | above.own;
+		for (index = 0; index < 3; index++)
+			out.scale[index] = accumulate ? below.scale[index] + above.scale[index] - 1.0f : below.scale[index] * above.scale[index];
+		break;
+	default:
+		return 0;
+	}
+	return motion_put(intern, value, channel, &out);
+}
+
 /* Whether a channel has the same value in two styles. */
 int
 css_motion_style_equal(
