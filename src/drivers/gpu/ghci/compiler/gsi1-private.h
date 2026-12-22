@@ -37,6 +37,13 @@
 #define GSI1_NO_OPERAND			0xffU
 #define GSI1_NOT_DEFINED		UINT32_MAX
 
+/*
+ * A division's mark (struct gsi1_lowering, division): the reciprocal is the
+ * FMUL's second source; and how far after its RCP an FMUL is looked for.
+ */
+#define GSI1_DIVISION_SECOND		0x80000000U
+#define GSI1_DIVISION_REACH		64U
+
 /* The deepest loop nest and skip nest the compiler follows. */
 #define GSI1_LOOP_DEPTH			16U
 #define GSI1_SKIP_DEPTH			32U
@@ -265,6 +272,22 @@ struct gsi1_lowering {
 	/* Each IR instruction whose results nothing reads and that has no other effect: it is not lowered. */
 	uint8_t *dead;
 
+	/*
+	 * Each FMUL by the reciprocal an RCP made of a divisor still in its
+	 * value: the divisor plus one, with GSI1_DIVISION_SECOND when the
+	 * reciprocal is the second source (0: not a division).
+	 */
+	uint32_t *division;
+
+	/*
+	 * Each value made inside a loop and read after it: the LOOP_BEGIN its
+	 * register is taken at (the outermost such loop's), so that nothing in
+	 * the loop, an exec.save that writes every lane least of all, uses the
+	 * register while a lane that left the loop still holds the value there;
+	 * GSI1_NOT_DEFINED for any other value.
+	 */
+	uint32_t *loop_take;
+
 	/* The registers a lane has (at most 63: r63 is the systolic queue), which are taken, and one past the highest ever taken. */
 	uint32_t register_limit;
 	uint8_t taken[GSI1_REGISTERS_MAX];
@@ -315,6 +338,13 @@ struct gsi1_lowering {
 	 * every warp passes each barrier of the loop; GSI1_NO_OPERAND otherwise.
 	 */
 	uint8_t padded_active;
+
+	/*
+	 * Nonzero for a fragment program with a KILL: a killed lane leaves every
+	 * loop at the loop's end (it would otherwise run on, the discard not
+	 * being a way out of the loop to the parser).
+	 */
+	uint8_t kills;
 
 	/* Each uniform of the IR's list: how the program reaches it. */
 	struct gsi1_binding *binding;

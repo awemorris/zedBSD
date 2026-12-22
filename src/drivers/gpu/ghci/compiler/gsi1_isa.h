@@ -171,8 +171,13 @@
 #define GSI1_W1_TEX_DU_SHIFT 22u	/* texture R forms: texel offsets */
 #define GSI1_W1_TEX_DV_SHIFT 26u
 #define GSI1_W1_TEX_DW_SHIFT 10u
-#define GSI1_IMM_MIN (-(1L << 21))	/* the 22-bit signed offsets of I, S, B */
-#define GSI1_IMM_MAX ((1L << 21) - 1)
+/*
+ * The offsets of I, S and B: sext(imm12) + (sext(imm_hi10) << 12), so from
+ * -512 * 4096 - 2048 to 511 * 4096 + 2047.  A value from 2095104 up would
+ * need an imm_hi of 512, which ten signed bits read as -512.
+ */
+#define GSI1_IMM_MIN (-2099200L)
+#define GSI1_IMM_MAX 2095103L
 
 /*
  * Major opcodes (word0[6:0]) and their funct values.

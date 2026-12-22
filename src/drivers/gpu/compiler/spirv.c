@@ -510,11 +510,11 @@
 #define MAX_CONSTRUCT_DEPTH 32U
 
 /*
- * The deepest nesting of loops the parser follows, and the most loops of a
- * function.
+ * The deepest nesting of loops the parser follows, and the entries the list
+ * of the ended loops' value ranges starts with (it grows).
  */
 #define MAX_LOOP_DEPTH 8U
-#define MAX_LOOPS 64U
+#define CLOSED_LOOPS_FIRST 16U
 
 /*
  * The most IR instructions a shader may lower to.  A longer stream is
@@ -529,6 +529,18 @@
 
 /* The most phis a loop header may have. */
 #define MAX_LOOP_PHIS 32U
+
+/*
+ * The scan of a loop's instructions (drv_gpu_spirv_loop_stores()): a
+ * variable the loop may write has LOOP_STORED in its entry; a pointer the
+ * loop makes has its variable plus one.
+ */
+#define LOOP_STORED 0x80000000U
+
+/* Access chains the loop scan follows to their variable. */
+#define OP_IN_BOUNDS_ACCESS_CHAIN 66U
+#define OP_PTR_ACCESS_CHAIN 67U
+#define OP_IN_BOUNDS_PTR_ACCESS_CHAIN 70U
 
 /*
  * The most members a structure type, or constituents a composite constant,
@@ -1138,9 +1150,13 @@ struct drv_gpu_spirv_parser {
 	uint32_t carried_count;
 	uint32_t carried_capacity;
 
-	/* The value ranges of the loops that have ended. */
-	struct drv_gpu_spirv_range closed[MAX_LOOPS];
+	/*
+	 * The value ranges of the loops that have ended, in order and apart (a
+	 * loop's range takes in those of the loops that ended inside it).
+	 */
+	struct drv_gpu_spirv_range *closed;
 	uint32_t closed_count;
+	uint32_t closed_capacity;
 
 	/*
 	 * The shared constants the lowering introduces: 0.0, 1.0 and true, and
@@ -1300,6 +1316,8 @@ static int drv_gpu_spirv_lower_query(struct drv_gpu_spirv_parser *parser, const 
 static int drv_gpu_spirv_lower_label(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_find_loop_merge(struct drv_gpu_spirv_parser *parser, uint32_t offset, uint32_t *merge, uint32_t *continue_target);
 static int drv_gpu_spirv_loop_open(struct drv_gpu_spirv_parser *parser, uint32_t header, uint32_t merge, uint32_t continue_target, uint32_t *predicate, uint32_t opcode, uint32_t offset);
+static int drv_gpu_spirv_loop_stores(struct drv_gpu_spirv_parser *parser, uint32_t offset, uint32_t merge, uint32_t **marks);
+static uint32_t drv_gpu_spirv_loop_variable(struct drv_gpu_spirv_parser *parser, const uint32_t *marks, uint32_t id);
 static void drv_gpu_spirv_loop_begin(struct drv_gpu_spirv_parser *parser, struct drv_gpu_spirv_loop *loop);
 static int drv_gpu_spirv_lower_loop_merge(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_loop_back_edge(struct drv_gpu_spirv_parser *parser, uint32_t predicate, uint32_t opcode, uint32_t offset);
@@ -1364,6 +1382,7 @@ static int drv_gpu_spirv_is_wide_value(struct drv_gpu_spirv_parser *parser, uint
 static int drv_gpu_spirv_store_wide_local(struct drv_gpu_spirv_parser *parser, const struct drv_gpu_spirv_id *pointer, const struct drv_gpu_spirv_id *variable, uint32_t value, uint32_t components);
 static int drv_gpu_spirv_extract_part(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, const uint32_t *composite, uint32_t composite_count, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_escaped(struct drv_gpu_spirv_parser *parser, uint32_t value);
+static int drv_gpu_spirv_grow_closed(struct drv_gpu_spirv_parser *parser);
 static uint32_t drv_gpu_spirv_constant_operand(struct drv_gpu_spirv_parser *parser, struct drv_gpu_spirv_id *record, uint32_t comp[MAX_COMPONENTS]);
 static struct drv_gpu_spirv_id * drv_gpu_spirv_result(struct drv_gpu_spirv_parser *parser, uint32_t id, uint32_t type_id, uint32_t count, int fresh);
 static struct drv_gpu_spirv_id * drv_gpu_spirv_result_wide(struct drv_gpu_spirv_parser *parser, uint32_t id, uint32_t type_id, uint32_t count, int fresh);
@@ -1939,6 +1958,8 @@ drv_gpu_spirv_parse_module(
 		kern_free(parser->carried);
 	if (parser->slots != NULL)
 		kern_free(parser->slots);
+	if (parser->closed != NULL)
+		kern_free(parser->closed);
 
 	/*
 	 * A failed parse reports the refused instruction and releases
@@ -14905,10 +14926,12 @@ drv_gpu_spirv_loop_open(
 	struct drv_gpu_spirv_construct *construct;
 	struct drv_gpu_spirv_id *variable;
 	uint32_t *slot;
+	uint32_t *marks;
 	uint32_t entry;
 	uint32_t id;
 	uint32_t component;
 	uint32_t carried;
+	uint32_t held;
 
 	/* Loops nested deeper than the parser follows are refused. */
 	if (parser->loop_depth >= MAX_LOOP_DEPTH) {
@@ -14960,8 +14983,17 @@ drv_gpu_spirv_loop_open(
 	/* Creates the loop-active scalar before any body reader can use it. */
 	loop->active = drv_gpu_spirv_move_value(parser, NO_VALUE, entry);
 
+	/* Finds the locals and outputs the loop may write. */
+	error = drv_gpu_spirv_loop_stores(parser, offset, merge, &marks);
+	if (error != 0)
+		return error;
+
 	/*
-	 * Every component a local or an output holds becomes a loop variable.
+	 * Every component of a local or an output the loop may write becomes a
+	 * loop variable, one never stored starting as zero bits (its value is
+	 * undefined), so that a pass and the code after the loop read what
+	 * the last pass stored.  What the loop does not write keeps its value,
+	 * which the loop reads as any value made before it.
 	 */
 	for (id = 0U; id < parser->bound; id++) {
 		variable = &parser->ids[id];
@@ -14971,26 +15003,39 @@ drv_gpu_spirv_loop_open(
 		    variable->ptr_kind != PTR_OUTPUT &&
 		    variable->ptr_kind != PTR_OUTPUT_BLOCK)
 			continue;
+		if ((marks[id] & LOOP_STORED) == 0U)
+			continue;
 
 		/*
-		 * Moves each held slot into its loop variable and remembers it.
+		 * Moves each slot into its loop variable and remembers it.
 		 */
 		for (component = 0U; component < variable->slot_count;
 		     component++) {
 			slot = drv_gpu_spirv_variable_slot(parser,
 							   variable,
 							   component);
-			if (slot == NULL || *slot == NO_VALUE)
+			if (slot == NULL)
 				continue;
+			held = *slot;
+			if (held == NO_VALUE) {
+				held = drv_gpu_spirv_shared_constant(
+				    parser,
+				    &parser->zero_value,
+				    DRV_GPU_IR_CONST,
+				    FLOAT_ZERO_BITS);
+			}
 			carried =
-			    drv_gpu_spirv_move_value(parser, NO_VALUE, *slot);
+			    drv_gpu_spirv_move_value(parser, NO_VALUE, held);
 			*slot = carried;
 			error =
 			    drv_gpu_spirv_carry(parser, id, component, carried);
-			if (error != 0)
+			if (error != 0) {
+				kern_free(marks);
 				return error;
+			}
 		}
 	}
+	kern_free(marks);
 
 	/*
 	 * Opens the loop's construct: a break leaves the constructs inside it.
@@ -15007,6 +15052,144 @@ drv_gpu_spirv_loop_open(
 	/* Succeeded: the header runs for the channels in the loop. */
 	*predicate = loop->active;
 	return 0;
+}
+
+/*
+ * Scans a loop's instructions, from its header's label at `offset` to its
+ * merge block's label, for the locals and outputs it may write: an
+ * instruction other than a load or an access chain that names one, or a
+ * pointer into one, as an operand.  A word that only looks like such an id
+ * (a literal) makes a variable a loop variable that need not be one, which
+ * costs moves but is not wrong.  A loop whose merge block is not found
+ * before the function's end may write anything.
+ *
+ * Returns 0 with *marks, a table of an entry per id (LOOP_STORED on each
+ * variable the loop may write) that the caller frees with kern_free(); or
+ * ENOMEM.
+ */
+static int
+drv_gpu_spirv_loop_stores(
+	struct drv_gpu_spirv_parser *parser,
+	uint32_t offset,
+	uint32_t merge,
+	uint32_t **marks)
+{
+	const uint32_t *word;
+	uint32_t *table;
+	uint32_t count;
+	uint32_t opcode;
+	uint32_t variable;
+	uint32_t index;
+	uint32_t id;
+	int ended;
+
+	/* Allocates the table, nothing marked. */
+	table = kern_calloc(parser->bound + 1U, sizeof(*table));
+	if (table == NULL)
+		return ENOMEM;
+
+	/* Walks the loop's instructions up to its merge block's label. */
+	ended = 0;
+	while (offset < parser->words) {
+		word = parser->code + offset;
+		count = word[0] >> 16;
+		opcode = word[0] & 0xFFFFU;
+		if (count == 0U || offset + count > parser->words)
+			break;
+
+		/* The merge block's label ends the loop; the function's end ends the scan. */
+		if (opcode == OP_LABEL && count >= 2U && word[1] == merge) {
+			ended = 1;
+			break;
+		}
+		if (opcode == OP_FUNCTION_END)
+			break;
+
+		/* A load only reads. */
+		if (opcode == OP_LOAD) {
+			offset += count;
+			continue;
+		}
+
+		/* An access chain or a copy names its base's variable. */
+		if ((opcode == OP_ACCESS_CHAIN ||
+		     opcode == OP_IN_BOUNDS_ACCESS_CHAIN ||
+		     opcode == OP_PTR_ACCESS_CHAIN ||
+		     opcode == OP_IN_BOUNDS_PTR_ACCESS_CHAIN ||
+		     opcode == OP_COPY_OBJECT) &&
+		    count >= 4U) {
+			variable = drv_gpu_spirv_loop_variable(parser, table, word[3]);
+			if (word[2] < parser->bound && variable != 0U)
+				table[word[2]] = variable;
+			offset += count;
+			continue;
+		}
+
+		/* Any other instruction may write the variables it names. */
+		for (index = 1U; index < count; index++) {
+			variable = drv_gpu_spirv_loop_variable(parser, table, word[index]);
+			if (variable != 0U)
+				table[variable - 1U] |= LOOP_STORED;
+		}
+		offset += count;
+	}
+
+	/* Without its merge block the loop may write every variable. */
+	if (ended == 0) {
+		for (id = 0U; id < parser->bound; id++)
+			table[id] |= LOOP_STORED;
+	}
+
+	/* Succeeded: the table is the caller's. */
+	*marks = table;
+	return 0;
+}
+
+/*
+ * Returns the local or output variable an id names, plus one: the variable
+ * itself, a pointer into it made before the loop, or one the loop makes
+ * (in `marks`); 0 for any other id.
+ */
+static uint32_t
+drv_gpu_spirv_loop_variable(
+	struct drv_gpu_spirv_parser *parser,
+	const uint32_t *marks,
+	uint32_t id)
+{
+	const struct drv_gpu_spirv_id *record;
+	const struct drv_gpu_spirv_id *variable;
+	uint32_t target;
+
+	/* An id of the module. */
+	if (id >= parser->bound)
+		return 0U;
+
+	/* A pointer the loop makes, a variable, or a pointer made before. */
+	if ((marks[id] & ~LOOP_STORED) != 0U) {
+		target = (marks[id] & ~LOOP_STORED) - 1U;
+	} else {
+		record = &parser->ids[id];
+		if (record->kind == ID_VARIABLE)
+			target = id;
+		else if (record->kind == ID_POINTER)
+			target = record->var;
+		else
+			return 0U;
+	}
+
+	/* Only a local or an output holds slots. */
+	if (target >= parser->bound)
+		return 0U;
+	variable = &parser->ids[target];
+	if (variable->kind != ID_VARIABLE)
+		return 0U;
+	if (variable->ptr_kind != PTR_LOCAL &&
+	    variable->ptr_kind != PTR_OUTPUT &&
+	    variable->ptr_kind != PTR_OUTPUT_BLOCK)
+		return 0U;
+
+	/* Succeeded: the variable plus one. */
+	return target + 1U;
 }
 
 /*
@@ -15270,22 +15453,20 @@ drv_gpu_spirv_loop_close(
 		return error;
 	}
 
-	/* The value range stays for the reads after the loop. */
-	if (parser->closed_count >= MAX_LOOPS) {
-		/*
-		 * Records the unsupported instruction in the caller's
-		 * diagnostic.
-		 */
-		error = drv_gpu_spirv_refuse(parser,
-					     opcode,
-					     offset,
-					     "more loops than supported");
-		return error;
-	}
-
-	/* Marks the scalar range that cannot escape a completed loop. */
+	/*
+	 * Marks the scalar range that cannot escape a completed loop; it takes
+	 * in the ranges of the loops that ended inside this one.
+	 */
 	first = loop->first_value;
 	end = parser->ir->value_count;
+	while (parser->closed_count != 0U &&
+	       parser->closed[parser->closed_count - 1U].first >= first)
+		parser->closed_count--;
+	if (parser->closed_count >= parser->closed_capacity) {
+		error = drv_gpu_spirv_grow_closed(parser);
+		if (error != 0)
+			return error;
+	}
 	parser->closed[parser->closed_count].first = first;
 	parser->closed[parser->closed_count].end = end;
 	parser->closed_count++;
@@ -18057,16 +18238,56 @@ drv_gpu_spirv_escaped(
 	struct drv_gpu_spirv_parser *parser,
 	uint32_t value)
 {
-	uint32_t index;
+	uint32_t low;
+	uint32_t high;
+	uint32_t middle;
 
-	/* Looks for a closed loop whose value range holds it. */
-	for (index = 0U; index < parser->closed_count; index++) {
-		if (value >= parser->closed[index].first &&
-		    value < parser->closed[index].end)
-			return 1;
+	/* The last range that starts at or before the value, by halves (the ranges are in order). */
+	low = 0U;
+	high = parser->closed_count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		if (parser->closed[middle].first <= value)
+			low = middle + 1U;
+		else
+			high = middle;
 	}
 
+	/* The value is made in a closed loop when that range holds it. */
+	if (low != 0U && value < parser->closed[low - 1U].end)
+		return 1;
+
 	/* Succeeded: the value may be read here. */
+	return 0;
+}
+
+/* Grows the list of the ended loops' value ranges: to 16 entries at first, doubling after. */
+static int
+drv_gpu_spirv_grow_closed(
+	struct drv_gpu_spirv_parser *parser)
+{
+	struct drv_gpu_spirv_range *grown;
+	uint32_t capacity;
+
+	/* The new capacity. */
+	capacity = CLOSED_LOOPS_FIRST;
+	if (parser->closed_capacity != 0U)
+		capacity = parser->closed_capacity * 2U;
+
+	/* Allocates the larger list and moves the entries into it. */
+	grown = kern_calloc(capacity, sizeof(*grown));
+	if (grown == NULL)
+		return ENOMEM;
+	if (parser->closed != NULL) {
+		kern_memcpy(grown,
+			    parser->closed,
+			    parser->closed_count * sizeof(*grown));
+		kern_free(parser->closed);
+	}
+	parser->closed = grown;
+	parser->closed_capacity = capacity;
+
+	/* Succeeded: the list has room. */
 	return 0;
 }
 

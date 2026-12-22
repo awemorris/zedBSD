@@ -125,6 +125,8 @@ static int compile_once(const struct drv_gpu_shader_ir *ir, const struct ghci_gs
 static int prepare(struct gsi1_lowering *lowering);
 static int group_is_padded(const struct gsi1_lowering *lowering);
 static int barrier_in_loop(const struct drv_gpu_shader_ir *ir);
+static int padded_in_loops(const struct gsi1_lowering *lowering);
+static int emit_wrapped_index(struct gsi1_lowering *lowering, uint32_t dst);
 static int compute_prologue(struct gsi1_lowering *lowering);
 static int allocate_tables(struct gsi1_lowering *lowering);
 static int check_instructions(struct gsi1_lowering *lowering);
@@ -133,6 +135,10 @@ static uint32_t local_id_operand(const struct drv_gpu_shader_ir *ir, uint32_t co
 static uint32_t special_operand(uint32_t bits);
 static int find_dead(struct gsi1_lowering *lowering);
 static void find_last_uses(struct gsi1_lowering *lowering);
+static int find_divisions(struct gsi1_lowering *lowering);
+static int take_loop_registers(struct gsi1_lowering *lowering, uint32_t start);
+static int division_divisor(const struct gsi1_lowering *lowering, const uint32_t *definer, uint32_t reciprocal, uint32_t at, uint32_t *divisor);
+static int emit_division(struct gsi1_lowering *lowering, uint32_t dst, uint32_t dividend, uint32_t reciprocal, uint32_t divisor);
 static int extend_loops(struct gsi1_lowering *lowering);
 static void extend_body(struct gsi1_lowering *lowering, const uint32_t *first_definition, uint32_t start, uint32_t end);
 static int lower_all(struct gsi1_lowering *lowering);
@@ -1714,6 +1720,25 @@ barrier_in_loop(
 }
 
 /*
+ * Reports whether a padded group keeps its invocations past the workgroup
+ * on (a loop has a barrier): they then run the program with the local
+ * index and IDs of an invocation of the workgroup (the linear index modulo
+ * the workgroup's size), so that a loop that ends on an ID ends for them.
+ */
+static int
+padded_in_loops(
+	const struct gsi1_lowering *lowering)
+{
+	int padded;
+
+	/* A padded group whose loop has a barrier. */
+	padded = group_is_padded(lowering);
+	if (padded == 0)
+		return 0;
+	return barrier_in_loop(lowering->ir);
+}
+
+/*
  * Starts a padded compute program with the Boolean lidn < invocations
  * (sltu t, lidn, invocations): the invocations past the workgroup's own
  * size are switched off (exec.and t), or, when a loop has a barrier, kept
@@ -1726,6 +1751,8 @@ compute_prologue(
 {
 	const struct drv_gpu_shader_ir *ir;
 	uint64_t invocations;
+	uint32_t group[3];
+	uint32_t need;
 	uint32_t reg;
 	uint32_t limit;
 	uint32_t mark;
@@ -1738,6 +1765,14 @@ compute_prologue(
 	padded = group_is_padded(lowering);
 	if (padded == 0)
 		return 0;
+
+	/* A hardware group the pipeline state cannot hold is refused before anything is lowered. */
+	need = lowering->options.unit_lanes - GSI1_UNIT_WARP_LANES + 1U;
+	error = factor_group(need, lowering->options.unit_lanes, group);
+	if (error != 0) {
+		error = gsi1_refuse(lowering, ENOTSUP, "a padded workgroup whose hardware group the pipeline state cannot hold");
+		return error;
+	}
 
 	/* The register of the Boolean. */
 	ir = lowering->ir;
@@ -1787,6 +1822,7 @@ prepare(
 	struct gsi1_lowering *lowering)
 {
 	const struct drv_gpu_shader_ir *ir;
+	uint32_t index;
 	int error;
 
 	/* Names the module being lowered. */
@@ -1840,6 +1876,20 @@ prepare(
 
 	/* Each value's last read, and each input's. */
 	find_last_uses(lowering);
+
+	/* Whether a killed lane must leave the loops. */
+	lowering->kills = 0U;
+	if (ir->stage == DRV_GPU_STAGE_FRAGMENT) {
+		for (index = 0U; index < ir->instruction_count; index++) {
+			if (ir->instructions[index].op == DRV_GPU_IR_KILL && lowering->dead[index] == 0U)
+				lowering->kills = 1U;
+		}
+	}
+
+	/* The divisions, whose divisors live to their FMUL. */
+	error = find_divisions(lowering);
+	if (error != 0)
+		return error;
 
 	/* The inputs and outputs of a graphics program. */
 	error = gsi1_io_prepare(lowering);
@@ -1903,6 +1953,18 @@ allocate_tables(
 	/* Allocates the table of the instructions that are dropped. */
 	lowering->dead = kern_calloc(ir->instruction_count + 1U, sizeof(*lowering->dead));
 	if (lowering->dead == NULL)
+		return ENOMEM;
+
+	/* Allocates the table of the registers taken at a loop's start. */
+	lowering->loop_take = kern_calloc(ir->value_count + 1U, sizeof(*lowering->loop_take));
+	if (lowering->loop_take == NULL)
+		return ENOMEM;
+	for (index = 0U; index <= ir->value_count; index++)
+		lowering->loop_take[index] = GSI1_NOT_DEFINED;
+
+	/* Allocates the table of the divisions. */
+	lowering->division = kern_calloc(ir->instruction_count + 1U, sizeof(*lowering->division));
+	if (lowering->division == NULL)
 		return ENOMEM;
 
 	/* Allocates the table of each uniform's place. */
@@ -2019,9 +2081,11 @@ classify_values(
 	uint32_t bits;
 	int defines;
 	int known;
+	int padded_loops;
 
-	/* Names the module being classified. */
+	/* Names the module being classified, and whether its extra invocations wrap their index. */
 	ir = lowering->ir;
+	padded_loops = padded_in_loops(lowering);
 
 	/* Each instruction that defines one value. */
 	for (index = 0U; index < ir->instruction_count; index++) {
@@ -2071,11 +2135,17 @@ classify_values(
 				/*
 				 * The shader unit's per-axis operands (LIDX, LIDY, LIDZ) are not
 				 * used: an axis of size 1 is zero, the only axis wider than one is
-				 * the linear index, and any other is made from the linear index.
+				 * the linear index, and any other is made from the linear index
+				 * (also the one wider axis of a padded group that keeps its extra
+				 * invocations on, from the index it wraps: lower_local_id()).
 				 */
 				special = local_id_operand(ir, instruction->component);
+				if (special == GSI1_LIDN && padded_loops != 0)
+					special = GSI1_NO_OPERAND;
 			} else if (instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_INDEX) {
 				special = GSI1_LIDN;
+				if (padded_loops != 0)
+					special = GSI1_NO_OPERAND;
 			} else if (instruction->component == DRV_GPU_IR_SYSTEM_GROUP_ID_X) {
 				special = GSI1_WGX;
 			} else if (instruction->component == DRV_GPU_IR_SYSTEM_GROUP_ID_Y) {
@@ -2153,14 +2223,21 @@ classify_values(
 		lowering->kind[dst] = GSI1_VALUE_REGISTER;
 	}
 
-	/* The results of the four-value instructions live in registers. */
+	/*
+	 * The results of the four-value instructions live in registers; an
+	 * operand or constant a one-value definition of the same value gave it
+	 * goes.
+	 */
 	for (index = 0U; index < ir->instruction_count; index++) {
 		instruction = &ir->instructions[index];
 		defines = gsi1_ir_defines(instruction);
 		if (defines != 4)
 			continue;
-		for (dst = 0U; dst < 4U; dst++)
+		for (dst = 0U; dst < 4U; dst++) {
 			lowering->kind[instruction->dst + dst] = GSI1_VALUE_REGISTER;
+			lowering->operand[instruction->dst + dst] = GSI1_NO_OPERAND;
+			lowering->constant[instruction->dst + dst] = 0U;
+		}
 	}
 }
 
@@ -2331,6 +2408,127 @@ find_last_uses(
 }
 
 /*
+ * Finds the divisions: an FMUL one of whose sources is the result of an
+ * RCP shortly before it, with no loop or skippable block boundary and no
+ * new definition of the RCP's source between them.  The divisor then
+ * lives to the FMUL, which emit_division() rounds as a division.
+ */
+static int
+find_divisions(
+	struct gsi1_lowering *lowering)
+{
+	const struct drv_gpu_shader_ir *ir;
+	const struct drv_gpu_shader_ir_inst *instruction;
+	uint32_t *definer;
+	uint32_t index;
+	uint32_t inner;
+	uint32_t divisor;
+	uint32_t second;
+	int defines;
+	int found;
+
+	/* Names the module being scanned. */
+	ir = lowering->ir;
+
+	/* Allocates the table of each value's one definition. */
+	definer = kern_calloc(ir->value_count + 1U, sizeof(*definer));
+	if (definer == NULL)
+		return ENOMEM;
+
+	/* Each value's defining instruction plus one, GSI1_NOT_DEFINED for a value defined more than once. */
+	for (index = 0U; index < ir->instruction_count; index++) {
+		instruction = &ir->instructions[index];
+		defines = gsi1_ir_defines(instruction);
+		for (inner = 0U; inner < (uint32_t)defines; inner++) {
+			if (definer[instruction->dst + inner] == 0U)
+				definer[instruction->dst + inner] = index + 1U;
+			else
+				definer[instruction->dst + inner] = GSI1_NOT_DEFINED;
+		}
+	}
+
+	/* Each FMUL that is lowered, by a reciprocal in its second source or else its first. */
+	for (index = 0U; index < ir->instruction_count; index++) {
+		instruction = &ir->instructions[index];
+		if (instruction->op != DRV_GPU_IR_FMUL || lowering->dead[index] != 0U)
+			continue;
+		if (instruction->src[0] == instruction->src[1])
+			continue;
+		second = GSI1_DIVISION_SECOND;
+		found = division_divisor(lowering, definer, instruction->src[1], index, &divisor);
+		if (found == 0) {
+			second = 0U;
+			found = division_divisor(lowering, definer, instruction->src[0], index, &divisor);
+		}
+		if (found == 0)
+			continue;
+
+		/* The divisor lives to the FMUL. */
+		lowering->division[index] = (divisor + 1U) | second;
+		if (lowering->last_use[divisor] < index + 1U)
+			lowering->last_use[divisor] = index + 1U;
+	}
+
+	/* Releases the definition table. */
+	kern_free(definer);
+
+	/* Succeeded: the divisions are marked. */
+	return 0;
+}
+
+/*
+ * Reports whether `reciprocal`, read by the FMUL at `at`, is the result of
+ * an RCP whose source still holds the same value at the FMUL; the source
+ * is then `*divisor`.
+ */
+static int
+division_divisor(
+	const struct gsi1_lowering *lowering,
+	const uint32_t *definer,
+	uint32_t reciprocal,
+	uint32_t at,
+	uint32_t *divisor)
+{
+	const struct drv_gpu_shader_ir *ir;
+	const struct drv_gpu_shader_ir_inst *rcp;
+	const struct drv_gpu_shader_ir_inst *between;
+	uint32_t start;
+	uint32_t index;
+	uint32_t inner;
+	int defines;
+
+	/* Names the module being scanned. */
+	ir = lowering->ir;
+
+	/* The reciprocal is defined once, by an RCP that is lowered, shortly before. */
+	if (definer[reciprocal] == 0U || definer[reciprocal] == GSI1_NOT_DEFINED)
+		return 0;
+	start = definer[reciprocal] - 1U;
+	if (start >= at || at - start > GSI1_DIVISION_REACH)
+		return 0;
+	rcp = &ir->instructions[start];
+	if (rcp->op != DRV_GPU_IR_RCP || lowering->dead[start] != 0U)
+		return 0;
+
+	/* Nothing between them opens or closes a loop or a block, or defines the divisor again. */
+	for (index = start + 1U; index < at; index++) {
+		between = &ir->instructions[index];
+		if (between->op == DRV_GPU_IR_LOOP_BEGIN || between->op == DRV_GPU_IR_LOOP_END ||
+		    between->op == DRV_GPU_IR_SKIP_BEGIN || between->op == DRV_GPU_IR_SKIP_END)
+			return 0;
+		defines = gsi1_ir_defines(between);
+		for (inner = 0U; inner < (uint32_t)defines; inner++) {
+			if (between->dst + inner == rcp->src[0])
+				return 0;
+		}
+	}
+
+	/* Succeeded: the RCP's source is the divisor. */
+	*divisor = rcp->src[0];
+	return 1;
+}
+
+/*
  * Makes every value and input a loop's body reads that was defined before
  * the loop live to the loop's end, so that the next pass still finds it.
  */
@@ -2438,6 +2636,7 @@ extend_body(
 	uint32_t input_count;
 	uint32_t value;
 	int count;
+	int defines;
 
 	/* Names the module being scanned. */
 	ir = lowering->ir;
@@ -2462,6 +2661,14 @@ extend_body(
 		for (source = 0U; source < input_count; source++) {
 			if (lowering->input_until[inputs[source]] < end + 1U)
 				lowering->input_until[inputs[source]] = end + 1U;
+		}
+
+		/* The values it makes first that are read after the loop take their registers at its start. */
+		defines = gsi1_ir_defines(&ir->instructions[inner]);
+		for (source = 0U; source < (uint32_t)defines; source++) {
+			value = ir->instructions[inner].dst + source;
+			if (first_definition[value] == inner && lowering->last_use[value] > end + 1U)
+				lowering->loop_take[value] = start;
 		}
 	}
 }
@@ -2492,6 +2699,13 @@ lower_all(
 		/* The values the last instruction read may be spilled again. */
 		gsi1_spill_next(lowering);
 
+		/* A loop's start takes the registers of the values its body makes for after it. */
+		if (instruction->op == DRV_GPU_IR_LOOP_BEGIN) {
+			error = take_loop_registers(lowering, index);
+			if (error != 0)
+				return error;
+		}
+
 		/* The destination's register (none for a value that has an operand of its own). */
 		error = define_destination(lowering, instruction, &dst);
 		if (error != 0)
@@ -2518,6 +2732,44 @@ lower_all(
 	}
 
 	/* Succeeded: every instruction is lowered. */
+	return 0;
+}
+
+/*
+ * Gives the values extend_loops() found made in the loop starting at
+ * `start` and read after it their registers now (define_destination()
+ * then keeps them).
+ */
+static int
+take_loop_registers(
+	struct gsi1_lowering *lowering,
+	uint32_t start)
+{
+	uint32_t value;
+	uint32_t reg;
+	int spilled;
+	int error;
+
+	/* Each register value of the loop that has no register yet and is not kept in the scratch memory. */
+	for (value = 0U; value < lowering->ir->value_count; value++) {
+		if (lowering->loop_take[value] != start)
+			continue;
+		if (lowering->kind[value] != GSI1_VALUE_REGISTER || lowering->operand[value] != GSI1_NO_OPERAND)
+			continue;
+		spilled = gsi1_spill_is_spilled(lowering, value);
+		if (spilled != 0)
+			continue;
+
+		/* The lowest free register, which names the value as its owner. */
+		error = gsi1_take_register(lowering, &reg);
+		if (error != 0)
+			return error;
+		lowering->operand[value] = (uint8_t)reg;
+		if (lowering->spill.enabled != 0)
+			lowering->spill.reg_owner[reg] = value;
+	}
+
+	/* Succeeded: the registers are taken. */
 	return 0;
 }
 
@@ -2744,12 +2996,28 @@ emit_divide_constant(
 {
 	uint32_t reg;
 	uint32_t shift;
+	int fits;
 	int error;
 
-	/* A power of two: a shift, or a mask for the remainder. */
+	/* A workgroup has no axis of size 0. */
+	if (divisor == 0U) {
+		error = gsi1_refuse(lowering, EINVAL, "a workgroup axis of size 0");
+		return error;
+	}
+
+	/* A power of two: a shift, or a mask for the remainder (in a register when it is too wide for andi). */
 	if ((divisor & (divisor - 1U)) == 0U) {
 		if (remainder != 0) {
-			gsi1_emit_alu_immediate(lowering, GSI1_F3_AND, dst, value, (int32_t)(divisor - 1U));
+			fits = gsi1_immediate_fits((int64_t)(divisor - 1U));
+			if (fits != 0) {
+				gsi1_emit_alu_immediate(lowering, GSI1_F3_AND, dst, value, (int32_t)(divisor - 1U));
+				return 0;
+			}
+			error = gsi1_scratch(lowering, &reg);
+			if (error != 0)
+				return error;
+			gsi1_emit_constant(lowering, reg, divisor - 1U);
+			gsi1_emit_alu(lowering, GSI1_F3_AND, GSI1_F7_BASE, dst, value, reg);
 			return 0;
 		}
 		shift = 0U;
@@ -2774,6 +3042,37 @@ emit_divide_constant(
 }
 
 /*
+ * Emits dst = the linear index modulo the workgroup's size: the local
+ * index of every invocation of the workgroup, and of each invocation past
+ * it in a padded group, one of the workgroup's.
+ */
+static int
+emit_wrapped_index(
+	struct gsi1_lowering *lowering,
+	uint32_t dst)
+{
+	const uint32_t *size;
+	uint64_t invocations;
+	int error;
+
+	/* The workgroup's size, which a padded group's check kept below the unit. */
+	size = lowering->ir->local_size;
+	invocations = (uint64_t)size[0] * size[1] * size[2];
+	if (invocations == 0U || invocations > UINT32_MAX) {
+		error = gsi1_refuse(lowering, EINVAL, "a workgroup of no invocations or too many");
+		return error;
+	}
+
+	/* The remainder by the size. */
+	error = emit_divide_constant(lowering, dst, GSI1_LIDN, (uint32_t)invocations, 1);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: dst holds the local index. */
+	return 0;
+}
+
+/*
  * Lowers a compute program's local invocation ID along one axis, from the
  * linear index (operand 112) and the workgroup's size: x = n mod X,
  * y = (n / X) mod Y and z = n / (X * Y).  The shader unit's own operands
@@ -2787,6 +3086,7 @@ lower_local_id(
 {
 	const uint32_t *size;
 	uint32_t axis;
+	uint32_t index;
 	uint32_t quotient;
 	int error;
 
@@ -2804,16 +3104,29 @@ lower_local_id(
 		return 0;
 	}
 
+	/*
+	 * The linear index: a padded group that keeps its extra invocations on
+	 * gives them the index modulo the workgroup's size in dst, so that each
+	 * axis's ID (the last's too) is one of the workgroup's.
+	 */
+	index = GSI1_LIDN;
+	if (lowering->padded_active != GSI1_NO_OPERAND) {
+		error = emit_wrapped_index(lowering, dst);
+		if (error != 0)
+			return error;
+		index = dst;
+	}
+
 	/* x: the remainder of the linear index by the width. */
 	if (axis == 0U) {
-		error = emit_divide_constant(lowering, dst, GSI1_LIDN, size[0], 1);
+		error = emit_divide_constant(lowering, dst, index, size[0], 1);
 		return error;
 	}
 
 	/* The linear index over the width into dst, or the linear index itself for a width of 1. */
-	quotient = GSI1_LIDN;
+	quotient = index;
 	if (size[0] > 1U) {
-		error = emit_divide_constant(lowering, dst, GSI1_LIDN, size[0], 0);
+		error = emit_divide_constant(lowering, dst, index, size[0], 0);
 		if (error != 0)
 			return error;
 		quotient = dst;
@@ -2872,6 +3185,12 @@ lower_system(
 		return error;
 	}
 
+	/* The local index a padded group's extra invocations wrap. */
+	if (lowering->ir->stage == DRV_GPU_STAGE_COMPUTE && instruction->component == DRV_GPU_IR_SYSTEM_LOCAL_INDEX) {
+		error = emit_wrapped_index(lowering, dst);
+		return error;
+	}
+
 	/* The view, from its bank word. */
 	if (instruction->component == DRV_GPU_IR_SYSTEM_VIEW_INDEX && lowering->ir->stage != DRV_GPU_STAGE_COMPUTE) {
 		gsi1_emit(lowering, gsi1_encode_i(GSI1_OP_LOAD, GSI1_F3_LWC, dst, GSI1_ZERO, (int32_t)GSI1_ABI_BANK_VIEW, 0U));
@@ -2893,6 +3212,8 @@ lower_float(
 	struct gsi1_extra extra;
 	uint32_t a;
 	uint32_t b;
+	uint32_t division;
+	uint32_t divisor;
 	int error;
 
 	/* The two sources. */
@@ -2914,7 +3235,19 @@ lower_float(
 		gsi1_emit_float(lowering, GSI1_F7_FSUB, GSI1_RM_RNE, dst, a, b, 0U);
 		break;
 	case DRV_GPU_IR_FMUL:
-		gsi1_emit_float(lowering, GSI1_F7_FMUL, GSI1_RM_RNE, dst, a, b, 0U);
+		/* A product by a reciprocal is rounded as the division it is. */
+		division = lowering->division[lowering->index];
+		if (division == 0U) {
+			gsi1_emit_float(lowering, GSI1_F7_FMUL, GSI1_RM_RNE, dst, a, b, 0U);
+			break;
+		}
+		divisor = (division & ~GSI1_DIVISION_SECOND) - 1U;
+		if ((division & GSI1_DIVISION_SECOND) != 0U)
+			error = emit_division(lowering, dst, a, b, divisor);
+		else
+			error = emit_division(lowering, dst, b, a, divisor);
+		if (error != 0)
+			return error;
 		break;
 	case DRV_GPU_IR_FMIN:
 		gsi1_emit_float(lowering, GSI1_F7_FMINMAX, 0U, dst, a, b, 0U);
@@ -2930,6 +3263,68 @@ lower_float(
 	}
 
 	/* Succeeded: the result is in dst. */
+	return 0;
+}
+
+/*
+ * Emits dst = dividend / divisor from the reciprocal an RCP made of the
+ * divisor: the product q, rounded once more with the residual
+ * e = dividend - q * divisor (exact, by fnmsub) as q + e * reciprocal,
+ * which makes a quotient that is an integer exactly that integer (floor,
+ * mod and integer-valued divisions depend on it).  Where e is an infinity
+ * or a NaN (q overflowed, or the divisor is an infinity or 0 that the
+ * reciprocal clamped) the product is kept.
+ */
+static int
+emit_division(
+	struct gsi1_lowering *lowering,
+	uint32_t dst,
+	uint32_t dividend,
+	uint32_t reciprocal,
+	uint32_t divisor)
+{
+	struct gsi1_extra extra;
+	uint32_t quotient;
+	uint32_t residual;
+	uint32_t finite;
+	uint32_t source;
+	int error;
+
+	/* The divisor, which find_divisions() kept alive to here. */
+	error = gsi1_source(lowering, divisor, &source);
+	if (error != 0)
+		return error;
+
+	/* The product goes into dst unless dst is one of the sources still read. */
+	quotient = dst;
+	if (dst == dividend || dst == reciprocal || dst == source) {
+		error = gsi1_scratch(lowering, &quotient);
+		if (error != 0)
+			return error;
+	}
+
+	/* The two registers of the residual and of its test. */
+	error = gsi1_scratch(lowering, &residual);
+	if (error != 0)
+		return error;
+	error = gsi1_scratch(lowering, &finite);
+	if (error != 0)
+		return error;
+
+	/* q = dividend * reciprocal; e = dividend - q * divisor. */
+	gsi1_emit_float(lowering, GSI1_F7_FMUL, GSI1_RM_RNE, quotient, dividend, reciprocal, 0U);
+	gsi1_emit_fused(lowering, GSI1_OP_NMSUB, residual, quotient, source, dividend, 0U);
+
+	/* e - e is 0 where e is finite; e becomes 0 elsewhere. */
+	gsi1_emit_float(lowering, GSI1_F7_FSUB, GSI1_RM_RNE, finite, residual, residual, 0U);
+	gsi1_emit_float(lowering, GSI1_F7_FCMP, GSI1_F3_FEQ, finite, finite, GSI1_ZERO, 0U);
+	kern_memset(&extra, 0, sizeof(extra));
+	gsi1_emit(lowering, gsi1_encode_r4(GSI1_OP_CUSTOM3, GSI1_F3_SEL, residual, finite, residual, GSI1_ZERO, &extra));
+
+	/* dst = q + e * reciprocal. */
+	gsi1_emit_fused(lowering, GSI1_OP_MADD, dst, residual, reciprocal, quotient, 0U);
+
+	/* Succeeded: dst holds the quotient. */
 	return 0;
 }
 
@@ -3423,6 +3818,7 @@ lower_loop(
 	uint32_t save;
 	uint32_t label;
 	uint32_t condition;
+	uint32_t staying;
 	int error;
 
 	/* The start of a loop. */
@@ -3462,6 +3858,19 @@ lower_loop(
 	error = gsi1_source(lowering, instruction->src[0], &condition);
 	if (error != 0)
 		return error;
+
+	/*
+	 * A killed lane leaves too (its condition and not KILLED): a discard
+	 * ends the invocation, and a loop that only the discard ended would
+	 * not end for it.
+	 */
+	if (lowering->kills != 0U) {
+		error = gsi1_scratch(lowering, &staying);
+		if (error != 0)
+			return error;
+		gsi1_emit_alu(lowering, GSI1_F3_AND, GSI1_F7_ALT, staying, condition, GSI1_KILLED);
+		condition = staying;
+	}
 
 	/* Drops the lanes that leave, branches back while any is left, and restores EXEC. */
 	lowering->loop_depth--;
@@ -3657,11 +4066,15 @@ retire(
 			retire_value(lowering, value);
 	}
 
-	/* The values defined here that nothing reads. */
+	/*
+	 * The values defined here that nothing reads after: never read, or a
+	 * loop variable defined again after its last read (a loop that reads it
+	 * again has taken its life to the loop's end).
+	 */
 	defines = gsi1_ir_defines(instruction);
 	for (index = 0U; index < (uint32_t)defines; index++) {
 		value = instruction->dst + index;
-		if (lowering->last_use[value] == 0U)
+		if (lowering->last_use[value] < until)
 			retire_value(lowering, value);
 	}
 
@@ -3876,7 +4289,8 @@ build_program(
 		need = lowering->options.unit_lanes - GSI1_UNIT_WARP_LANES + 1U;
 		error = factor_group(need, lowering->options.unit_lanes, group);
 		if (error != 0) {
-			error = gsi1_refuse(lowering, ENOTSUP, "a padded workgroup whose hardware group the pipeline state cannot hold");
+			/* compute_prologue() refused such a group before the lowering. */
+			error = gsi1_refuse(lowering, EINVAL, "a padded hardware group that does not factor");
 			return error;
 		}
 	}
@@ -3961,9 +4375,11 @@ free_tables(
 	kern_free(lowering->constant);
 	kern_free(lowering->last_use);
 	kern_free(lowering->moved);
+	kern_free(lowering->loop_take);
 
 	/* The per-instruction and per-uniform tables. */
 	kern_free(lowering->dead);
+	kern_free(lowering->division);
 	kern_free(lowering->binding);
 
 	/* The code and the labels. */
