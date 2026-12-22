@@ -1101,6 +1101,9 @@ document_stream_open(
 	status = html_parser_create(&parser, window->document, (window->sandbox & BIND_SANDBOX_SCRIPTS) == 0);
 	if (status != 0)
 		return status;
+
+	/* Everything a stream parses was written by a script. */
+	html_parser_set_written(parser);
 	if (!window->owned && window->host.document_stream_start != NULL) {
 		status = window->host.document_stream_start(window->host.context, parser);
 		if (status != 0) {

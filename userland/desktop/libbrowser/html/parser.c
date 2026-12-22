@@ -194,6 +194,18 @@ html_parser_set_shadow_roots(
 }
 
 /*
+ * Marks the input as written by scripts altogether, as the input of a
+ * document.open stream is: no line of it belongs to a source.
+ */
+void
+html_parser_set_written(
+	struct html_parser *p)
+{
+	/* Read when each script's text starts. */
+	p->all_written = 1;
+}
+
+/*
  * Sets what runs each script element when the parser reaches its end tag.
  */
 void
@@ -512,6 +524,13 @@ tb_script_started(
 	size_t at;
 	size_t end;
 	int written;
+
+	/* A stream of written text only: each script starts its own lines. */
+	if (p->all_written) {
+		p->script_line = 1;
+		p->script_column = 1;
+		return;
+	}
 
 	/* The source's line feeds up to the position, past the text scripts wrote. */
 	end = p->input.position;

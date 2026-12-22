@@ -161,6 +161,8 @@ struct html_parser {
 	/* The ranges of the input that scripts wrote (struct tb_written, in order), not counted as the source's lines, and the first not yet passed. */
 	struct wb_vector written;
 	size_t written_first;
+	/* Nonzero when the whole input was written by scripts: every script starts its own lines. */
+	int all_written;
 	/* The current script's input boundary, or SIZE_MAX outside a script hook. */
 	size_t insertion_point;
 	/* Reentrant writes on the C stack; the parser refuses excessive nesting. */

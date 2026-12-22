@@ -204,6 +204,8 @@ void html_parser_set_script_hook(struct html_parser *parser, html_script_hook ho
 void html_parser_set_image_hook(struct html_parser *parser, html_image_hook hook, void *context);
 void html_parser_set_meta_hook(struct html_parser *parser, html_meta_hook hook, void *context);
 void html_parser_set_shadow_roots(struct html_parser *parser, int allow);
+/* Marks the parser's whole input as written by scripts (a document.open stream), so that no script's text has a place in a source. */
+void html_parser_set_written(struct html_parser *parser);
 /* Owned parsers are traced by their Window, rather than permanently rooting it. */
 void html_parser_transfer_ownership(struct html_parser *parser);
 void html_parser_trace_owned(struct vm_heap *heap, struct html_parser *parser);
