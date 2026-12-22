@@ -3941,12 +3941,15 @@ layout_letter_spacing(
 	return layout_from_px(length->value);
 }
 
-/* Tells whether an inline box paints something of its own: a background, a border, padding, an outline or a shadow. */
+/* Tells whether an inline box paints something of its own (a background, a border, padding, an outline or a shadow) or clips what it holds (clip-path). */
 static int
 inline_decorated(
 	const struct layout_box *box)
 {
 	int side;
+
+	if (box->style->clip_url != NULL || box->style->clip_shape != NULL)
+		return 1;
 
 	if ((box->style->background_color >> 24) != 0 || layout_box_has_background(box))
 		return 1;
