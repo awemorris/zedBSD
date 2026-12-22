@@ -416,6 +416,7 @@ bind_get_client_rects(
 		}
 		parts = grown;
 		capacity *= 2U;
+		lines = 0;
 	}
 
 	/* Each rectangle goes into the list as it is made, which keeps it for the collector. */
