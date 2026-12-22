@@ -1534,6 +1534,18 @@ test_predefines(void)
 	run_text(&config, &result);
 	expect_text(&result, "1 __aarch64__ 1 __x86_64__", 0, 0);
 
+	/* The Arm C language extension macros: arm64 has the architecture and floating point (not NEON); the others have none. */
+	run_config_init(&config, "__ARM_ARCH __ARM_FP __ARM_NEON __ARM_ARCH_ISA_A64\n");
+	config.target = &zc_target_arm64;
+	run_text(&config, &result);
+	expect_text(&result, "8 0xE __ARM_NEON 1", 0, 0);
+	config.target = &zc_target_x86_64;
+	run_text(&config, &result);
+	expect_text(&result, "__ARM_ARCH __ARM_FP __ARM_NEON __ARM_ARCH_ISA_A64", 0, 0);
+	config.target = &zc_target_riscv64;
+	run_text(&config, &result);
+	expect_text(&result, "__ARM_ARCH __ARM_FP __ARM_NEON __ARM_ARCH_ISA_A64", 0, 0);
+
 	/* The wchar_t of each target: int on x86_64 and riscv64, unsigned int on arm64. */
 	run_config_init(&config, "__WCHAR_TYPE__ __WCHAR_MAX__\n");
 	config.target = &zc_target_x86_64;

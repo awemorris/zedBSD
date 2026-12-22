@@ -623,13 +623,13 @@ check_general_regs(
 	unsigned number;
 
 	if (ir_type_is_float(func->ret_type) || agg_has_float(func->ret_agg)) {
-		zc_error(diag, NULL, "%s: a floating-point result is not allowed with -mgeneral-regs-only", name);
+		zc_error(diag, NULL, "%s: a floating-point result is not allowed without the floating-point registers (-mgeneral-regs-only or -mno-sse)", name);
 		return -1;
 	}
 	for (number = 0; number < func->params.count; number++) {
 		param = ir_param_at(func, number);
 		if (ir_type_is_float(param->type) || agg_has_float(param->agg)) {
-			zc_error(diag, NULL, "%s: a floating-point parameter is not allowed with -mgeneral-regs-only", name);
+			zc_error(diag, NULL, "%s: a floating-point parameter is not allowed without the floating-point registers (-mgeneral-regs-only or -mno-sse)", name);
 			return -1;
 		}
 	}
@@ -652,6 +652,6 @@ check_general_regs(
 	return 0;
 
 refused:
-	zc_error(diag, &inst->loc, "%s: floating-point code is not allowed with -mgeneral-regs-only", name);
+	zc_error(diag, &inst->loc, "%s: floating-point code is not allowed without the floating-point registers (-mgeneral-regs-only or -mno-sse)", name);
 	return -1;
 }

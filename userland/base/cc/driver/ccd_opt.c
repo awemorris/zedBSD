@@ -1690,8 +1690,30 @@ apply_lp64_word(
 	unsigned *features,
 	struct zc_diag *diag)
 {
+	static const char *const x86_64_no_vector[] = {
+		"-mno-sse", "-mno-sse2"
+	};
+	static const char *const x86_64_unused_off[] = {
+		"-mno-mmx", "-mno-3dnow", "-mno-sse3", "-mno-ssse3", "-mno-sse4", "-mno-avx"
+	};
+	size_t index;
+	int found;
 	int matched;
 	int different;
+
+	/* x86_64 code without SSE or SSE2 keeps out of the vector registers, as -mgeneral-regs-only does. */
+	found = name_in_list(word, x86_64_no_vector, ZC_COUNTOF(x86_64_no_vector));
+	if (found != 0 && target->arch == ZC_ARCH_X86_64) {
+		*features |= ZC_FEAT_GENERAL_REGS_ONLY;
+		return 0;
+	}
+
+	/* Turning off x86_64 units that the code never uses changes nothing (-mno-sse4 covers -mno-sse4.1 and -mno-sse4.2, -mno-avx every AVX word). */
+	for (index = 0; index < ZC_COUNTOF(x86_64_unused_off) && target->arch == ZC_ARCH_X86_64; index++) {
+		matched = has_prefix(word, x86_64_unused_off[index]);
+		if (matched != 0)
+			return 0;
+	}
 
 	/* The CPU selection of these targets is checked by check_cpu_options; -mtune= takes any value. */
 	matched = has_prefix(word, "-march=");

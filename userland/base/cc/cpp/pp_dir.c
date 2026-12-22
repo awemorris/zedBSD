@@ -406,13 +406,28 @@ static const char *const pp_x87_80_predefines[] = {
 };
 
 /*
- * The predefined macros of arm64 only: the CPU's marks, unsigned char and
- * the unsigned wchar_t of the AArch64 procedure call standard.  Its long
- * double is binary128 (see pp_binary128_predefines).
+ * The predefined macros of arm64 only: the CPU's marks, the architecture
+ * the code is made for (the Armv8.0-A baseline, A64, the A profile), its
+ * procedure call standard and floating point (half, single and double:
+ * 0xE), unsigned char and the unsigned wchar_t of the AArch64 procedure
+ * call standard.  Its long double is binary128 (see
+ * pp_binary128_predefines).  __ARM_NEON is not defined: it promises the
+ * Advanced SIMD intrinsics of <arm_neon.h>, which this cc does not have.
+ *
+ * Values referenced: Arm C Language Extensions (ACLE), the architecture
+ * and floating-point macros of the public specification.
  */
 static const char *const pp_arm64_predefines[] = {
 	"__aarch64__=1",
 	"__AARCH64EL__=1",
+	"__ARM_ARCH=8",
+	"__ARM_ARCH_ISA_A64=1",
+	"__ARM_ARCH_PROFILE='A'",
+	"__ARM_64BIT_STATE=1",
+	"__ARM_PCS_AAPCS64=1",
+	"__ARM_FP=0xE",
+	"__ARM_SIZEOF_WCHAR_T=4",
+	"__ARM_SIZEOF_MINIMAL_ENUM=4",
 	"__CHAR_UNSIGNED__=1",
 	"__WCHAR_TYPE__=unsigned int",
 	"__WCHAR_MAX__=4294967295U",
