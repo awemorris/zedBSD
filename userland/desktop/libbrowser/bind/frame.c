@@ -1479,23 +1479,21 @@ bind_window_find_number(
 }
 
 /*
- * Gives the index-th frame of a window's document as the viewer sees it (undefined when there is none).  A frame of
- * another agent is seen through its element's proxy only by a window that reaches the frame's parent.
+ * Gives a frame element of a window's document as the viewer sees its window (undefined when there is none).  A frame
+ * of another agent is seen through its element's proxy only by a window that reaches the frame's parent.
  */
 int
-bind_window_frame_at(
+bind_window_frame_view(
 	struct vm_realm *realm,
 	struct bind_window *viewer,
 	struct bind_window *window,
-	unsigned index,
+	struct dom_element *element,
 	vm_value *result)
 {
-	struct dom_element *element;
 	struct bind_window *child;
 	int status;
 
 	*result = VM_VALUE_UNDEFINED;
-	element = frame_nth(window, index, NULL);
 	if (element == NULL)
 		return 0;
 	if (element->frame_remote != NULL) {
@@ -1511,6 +1509,50 @@ bind_window_frame_at(
 		return 0;
 	}
 	return bind_window_view(realm, viewer, child, result);
+}
+
+/* Gives the index-th frame of a window's document as the viewer sees it (undefined when there is none). */
+int
+bind_window_frame_at(
+	struct vm_realm *realm,
+	struct bind_window *viewer,
+	struct bind_window *window,
+	unsigned index,
+	vm_value *result)
+{
+	return bind_window_frame_view(realm, viewer, window, frame_nth(window, index, NULL), result);
+}
+
+/*
+ * Finds the first iframe of a window's document (in the document's own tree, not a shadow tree) whose browsing context
+ * has the name, as the name of a window's named property (NULL: none).  Finds a frame of another agent too.
+ */
+struct dom_element *
+bind_window_frame_named(
+	struct bind_window *window,
+	const struct vm_string *name)
+{
+	struct dom_embedder_cursor cursor;
+	struct dom_element *element;
+	const struct vm_realm *child;
+	const struct vm_string *own;
+
+	if (window->detached || window->document == NULL || name->length == 0U)
+		return NULL;
+	for (element = dom_embedder_first(&cursor, window->document); element != NULL; element = dom_embedder_next(&cursor)) {
+		if (element->tag != DOM_TAG_IFRAME)
+			continue;
+		own = frame_element_name(element);
+		if (own == NULL || !vm_string_equal(own, name))
+			continue;
+		if (dom_tree_root(&element->node) != &window->document->node)
+			continue;
+		child = (const struct vm_realm *)element->child_context;
+		if (child != NULL && child->host != NULL && ((const struct bind_window *)child->host)->detached)
+			continue;
+		return element;
+	}
+	return NULL;
 }
 
 /* Builds an initial blank tree under explicit ownership before context installation. */

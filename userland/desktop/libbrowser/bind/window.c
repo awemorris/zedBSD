@@ -55,6 +55,7 @@ static int window_inner_height(struct vm_realm *realm, vm_value this_value, cons
 static int window_named_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
 static int window_frame_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
 static int window_frame_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int window_frame_named_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int window_index_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
 static int window_index_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
 static int window_prevent_extensions(struct vm_object *object, int *allowed);
@@ -2467,6 +2468,7 @@ window_named_get_own(
 	struct vm_string *name;
 	struct vm_string *id;
 	struct vm_function *getter;
+	struct vm_function *setter;
 	struct vm_accessor *accessor;
 	int found;
 	int status;
@@ -2505,6 +2507,26 @@ window_named_get_own(
 	if (window == NULL || window->detached || window->document == NULL)
 		return 0;
 	match = NULL;
+
+	/* A frame of the name comes before an element of the id; it is an accessor, for the frame's window may take a context made now. */
+	if (bind_window_frame_named(window, name) != NULL) {
+		status = js_builtin_function(realm, "", 0, window_frame_named_get, NULL, &getter);
+		if (status != 0)
+			return -status;
+		getter->data = key;
+		status = js_builtin_function(realm, "", 1, window_global_replace, NULL, &setter);
+		if (status != 0)
+			return -status;
+		setter->data = key;
+		accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), vm_value_cell(setter));
+		if (accessor == NULL)
+			return -ENOMEM;
+		property->temporary = vm_value_cell(accessor);
+		property->holder = object;
+		property->value = &property->temporary;
+		property->attributes = VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE;
+		return 1;
+	}
 
 	/* The document's table of ids answers while it can be made; otherwise the tree is walked. */
 	status = dom_document_named_id(window->document, name, &named);
@@ -2590,6 +2612,33 @@ window_frame_get(
 	if (window == NULL)
 		return 0;
 	return bind_window_frame_at(realm, window, window, (unsigned)vm_value_as_int32(js_builtin_callee(realm)->data), result);
+}
+
+/* The getter of a window's named property that a frame of the name gives: that frame's window as the window sees it (undefined when the frame is gone). */
+static int
+window_frame_named_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_string *name;
+	struct dom_element *element;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	if (window == NULL)
+		return 0;
+	name = (struct vm_string *)vm_value_as_cell(js_builtin_callee(realm)->data);
+	element = bind_window_frame_named(window, name);
+	if (element == NULL)
+		return 0;
+	return bind_window_frame_view(realm, window, window, element, result);
 }
 
 /* Refuses the definition of every array index, a frame's or not; other keys are defined as usual. */
