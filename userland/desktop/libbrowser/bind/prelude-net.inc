@@ -320,6 +320,17 @@ static const char prelude_net_source_1[] =
 	"    text() { return PROMISE_RESOLVE(utf8Decode(this._bytes)); }\n"
 	"    arrayBuffer() { return PROMISE_RESOLVE(copyBytes(this._bytes).buffer); }\n"
 	"    bytes() { return PROMISE_RESOLVE(copyBytes(this._bytes)); }\n"
+	"    // The bytes as a stream: one chunk (a copy) when it is first read, then the end; an empty Blob only ends.\n"
+	"    stream() {\n"
+	"      var src = this._bytes;\n"
+	"      return new ReadableStreamClass({\n"
+	"        pull: function (c) {\n"
+	"          if (src.length > 0) c.enqueue(copyBytes(src));\n"
+	"          c.close();\n"
+	"        },\n"
+	"        cancel: function () { }\n"
+	"      }, { highWaterMark: 0 });\n"
+	"    }\n"
 	"    slice(start, end, type) {\n"
 	"      var n = this._bytes.length, s = start === undefined ? 0 : Math.trunc(Number(start)) || 0, e = end === undefined ? n : Math.trunc(Number(end)) || 0;\n"
 	"      if (s < 0) s = Math.max(n + s, 0);\n"
@@ -509,15 +520,15 @@ static const char prelude_net_source_1[] =
 	"      list = entryList(form, submitter, 'UTF-8');\n"
 	"      if (list === null) throw new SAFE_DOM_EXCEPTION(\"Failed to construct 'FormData': The form is constructing entry list.\", 'InvalidStateError');\n"
 	"      this._entries = list;\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_net_source_2[] =
 	"    _make(name, value, filename) {\n"
 	"      if (value instanceof Blob) {\n"
 	"        if (!(value instanceof File) || filename !== undefined) value = new File([value], filename === undefined ? 'blob' : String(filename), { type: value.type });\n"
 	"        return [String(name), value];\n"
 	"      }\n"
 	"      return [String(name), String(value)];\n"
-	"    }\n";
-static const char prelude_net_source_2[] =
+	"    }\n"
 	"    append(name, value, filename) { this._entries.push(this._make(name, value, filename)); }\n"
 	"    delete(name) { name = String(name); this._entries = this._entries.filter(function (e) { return e[0] !== name; }); }\n"
 	"    get(name) { var i; name = String(name); for (i = 0; i < this._entries.length; i++) if (this._entries[i][0] === name) return this._entries[i][1]; return null; }\n"
@@ -811,11 +822,11 @@ static const char prelude_net_source_2[] =
 	"      if (init === undefined || init === null) init = { __proto__: null };\n"
 	"      hidden(this, '_url', absoluteURL(src ? src._url : SAFE_STRING(input), apiBase()));\n"
 	"      method = init.method !== undefined ? String(init.method) : (src ? src._method : 'GET');\n"
-	"      if (METHODS[method.toUpperCase()]) method = method.toUpperCase();\n"
+	"      if (METHODS[method.toUpperCase()]) method = method.toUpperCase();\n";
+static const char prelude_net_source_3[] =
 	"      if (!/^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$/.test(method)) throw new TypeError(\"Failed to construct 'Request': '\" + method + \"' is not a valid HTTP method.\");\n"
 	"      if (/^(connect|trace|track)$/i.test(method)) throw new TypeError(\"Failed to construct 'Request': '\" + method + \"' HTTP method is unsupported.\");\n"
-	"      if (init.mode !== undefined && (MODES.indexOf(String(init.mode)) < 0 || String(init.mode) === 'navigate'))\n";
-static const char prelude_net_source_3[] =
+	"      if (init.mode !== undefined && (MODES.indexOf(String(init.mode)) < 0 || String(init.mode) === 'navigate'))\n"
 	"        throw new TypeError(\"Failed to construct 'Request': Cannot construct a Request with a RequestInit whose mode member is set as '\" + init.mode + \"'.\");\n"
 	"      mode = init.mode !== undefined ? String(init.mode) : (src ? (src._mode === 'navigate' ? 'same-origin' : src._mode) : 'cors');\n"
 	"      // A no-cors request has only a safelisted method and the no-CORS-safelisted headers.\n"
@@ -1082,7 +1093,8 @@ static const char prelude_net_source_3[] =
 	"  [['EMPTY', 0], ['LOADING', 1], ['DONE', 2]].forEach(function (c) {\n"
 	"    Object.defineProperty(FileReader, c[0], { value: c[1], enumerable: true });\n"
 	"    Object.defineProperty(FileReader.prototype, c[0], { value: c[1], enumerable: true });\n"
-	"  });\n"
+	"  });\n";
+static const char prelude_net_source_4[] =
 	"  tag(FileReader, 'FileReader');\n"
 	"  ownHandlers(FileReader.prototype, READER_EVENTS);\n"
 	"  if (!g.FileReader) def(g, 'FileReader', FileReader);\n"
@@ -1094,8 +1106,7 @@ static const char prelude_net_source_3[] =
 	"  }\n"
 	"  class XMLHttpRequestUpload extends XMLHttpRequestEventTarget {}\n"
 	"  tag(XMLHttpRequestEventTarget, 'XMLHttpRequestEventTarget');\n"
-	"  tag(XMLHttpRequestUpload, 'XMLHttpRequestUpload');\n";
-static const char prelude_net_source_4[] =
+	"  tag(XMLHttpRequestUpload, 'XMLHttpRequestUpload');\n"
 	"  ownHandlers(XMLHttpRequestEventTarget.prototype, XHR_EVENTS);\n"
 	"  class XMLHttpRequest extends XMLHttpRequestEventTarget {\n"
 	"    constructor() {\n"
@@ -1384,7 +1395,8 @@ static const char prelude_net_source_4[] =
 	"  tag(XMLHttpRequest, 'XMLHttpRequest');\n"
 	"  ownHandlers(XMLHttpRequest.prototype, ['readystatechange']);\n"
 	"  def(g, 'XMLHttpRequestEventTarget', XMLHttpRequestEventTarget);\n"
-	"  def(g, 'XMLHttpRequestUpload', XMLHttpRequestUpload);\n"
+	"  def(g, 'XMLHttpRequestUpload', XMLHttpRequestUpload);\n";
+static const char prelude_net_source_5[] =
 	"  def(g, 'XMLHttpRequest', XMLHttpRequest);\n"
 	"  native.shared.publishMembers();\n"
 	"})\n"
@@ -1395,4 +1407,5 @@ static const struct prelude_piece prelude_net_source[] = {
 	{ prelude_net_source_2, sizeof(prelude_net_source_2) - 1U },
 	{ prelude_net_source_3, sizeof(prelude_net_source_3) - 1U },
 	{ prelude_net_source_4, sizeof(prelude_net_source_4) - 1U },
+	{ prelude_net_source_5, sizeof(prelude_net_source_5) - 1U },
 };

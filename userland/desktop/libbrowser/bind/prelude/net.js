@@ -321,6 +321,17 @@
     text() { return PROMISE_RESOLVE(utf8Decode(this._bytes)); }
     arrayBuffer() { return PROMISE_RESOLVE(copyBytes(this._bytes).buffer); }
     bytes() { return PROMISE_RESOLVE(copyBytes(this._bytes)); }
+    // The bytes as a stream: one chunk (a copy) when it is first read, then the end; an empty Blob only ends.
+    stream() {
+      var src = this._bytes;
+      return new ReadableStreamClass({
+        pull: function (c) {
+          if (src.length > 0) c.enqueue(copyBytes(src));
+          c.close();
+        },
+        cancel: function () { }
+      }, { highWaterMark: 0 });
+    }
     slice(start, end, type) {
       var n = this._bytes.length, s = start === undefined ? 0 : Math.trunc(Number(start)) || 0, e = end === undefined ? n : Math.trunc(Number(end)) || 0;
       if (s < 0) s = Math.max(n + s, 0);
