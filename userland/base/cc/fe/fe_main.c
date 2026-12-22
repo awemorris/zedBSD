@@ -665,7 +665,9 @@ finish_object(
  * Makes the object that lists a constructor or a destructor for the loader.
  *
  * The object holds the address of the function and sits in .init_array (or
- * .fini_array); a priority adds its five-digit number to the section's name.
+ * .fini_array); a priority adds its five-digit number to the section's name,
+ * the constructor's or the destructor's (a function may be both, each with
+ * a priority of its own), and 0 is a priority like any other.
  * Nothing refers to the object, so it is kept.
  */
 static void
@@ -699,8 +701,10 @@ emit_init_entry(
 	else
 		zc_buf_puts(&text, ".init_array");
 
-	if (entity->attrs.priority != 0)
-		zc_buf_printf(&text, ".%05u", entity->attrs.priority);
+	if (is_destructor != 0 && entity->attrs.has_destructor_priority != 0)
+		zc_buf_printf(&text, ".%05u", entity->attrs.destructor_priority);
+	else if (is_destructor == 0 && entity->attrs.has_constructor_priority != 0)
+		zc_buf_printf(&text, ".%05u", entity->attrs.constructor_priority);
 
 	object = ir_symbol_at(ctx->module, number);
 	object->linkage = IR_LINK_INTERNAL;

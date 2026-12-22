@@ -81,6 +81,19 @@
 #define X64_ERR_MODIFIER	(-3)
 #define X64_ERR_IMMEDIATE	(-4)
 
+/*
+ * The ids of the control registers: the encoder's own, above every id the code
+ * generator uses, so that the hardware number of %crN is the id less
+ * X64_CR_BASE.  The parser gives an id only to the registers the assembler
+ * accepts.
+ */
+#define X64_CR_BASE		X64_REG_LIMIT
+#define X64_CR0			(X64_CR_BASE + 0U)
+#define X64_CR2			(X64_CR_BASE + 2U)
+#define X64_CR3			(X64_CR_BASE + 3U)
+#define X64_CR4			(X64_CR_BASE + 4U)
+#define X64_CR8			(X64_CR_BASE + 8U)
+
 /* The size an x87 register operand carries in x64_asm_operand.size. */
 #define X64_SIZE_X87		10
 
@@ -103,7 +116,8 @@ enum x64_form_operand {
 	X64F_REL32,
 	X64F_CL,	/* the %cl register */
 	X64F_ST0,	/* %st */
-	X64F_STI	/* %st(i) */
+	X64F_STI,	/* %st(i) */
+	X64F_CR		/* a control register: %cr0, %cr2, %cr3, %cr4 or %cr8 */
 };
 
 /* How the ModRM byte and the opcode's low bits are formed. */
@@ -398,6 +412,34 @@ static const struct x64_form x64_forms[] = {
 	{ "mfence", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 3, { 0x0F, 0xAE, 0xF0 }, X64_MODRM_NONE, -1, -1, -1 },
 
 	/*
+	 * Values referenced: [SDM2] Vol.2 CLI, STI, HLT, SFENCE and LFENCE instruction
+	 * pages, Opcode tables (FA, FB, F4, 0F AE F8, 0F AE E8).
+	 */
+	{ "cli", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xFA, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "sti", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xFB, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "hlt", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xF4, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "sfence", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 3, { 0x0F, 0xAE, 0xF8 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "lfence", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 3, { 0x0F, 0xAE, 0xE8 }, X64_MODRM_NONE, -1, -1, -1 },
+
+	/*
+	 * Values referenced: [SDM2] Vol.2 MOV (control registers) instruction page,
+	 * Opcode table (0F 20 /r, 0F 22 /r; in 64-bit mode the operand is a 64-bit
+	 * register, and %cr8 is written with REX.R).
+	 */
+	{ "movq", 2, { X64F_CR, X64F_R64, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x20, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
+	{ "movq", 2, { X64F_R64, X64F_CR, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x22, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 INC and DEC instruction pages, Opcode tables (FE /0, FF /0, FE /1, FF /1). */
+	{ "incb", 1, { X64F_RM8, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xFE, 0x00, 0x00 }, 0, -1, 0, -1 },
+	{ "incw", 1, { X64F_RM16, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0xFF, 0x00, 0x00 }, 0, -1, 0, -1 },
+	{ "incl", 1, { X64F_RM32, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xFF, 0x00, 0x00 }, 0, -1, 0, -1 },
+	{ "incq", 1, { X64F_RM64, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 1, { 0xFF, 0x00, 0x00 }, 0, -1, 0, -1 },
+	{ "decb", 1, { X64F_RM8, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xFE, 0x00, 0x00 }, 1, -1, 0, -1 },
+	{ "decw", 1, { X64F_RM16, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0xFF, 0x00, 0x00 }, 1, -1, 0, -1 },
+	{ "decl", 1, { X64F_RM32, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xFF, 0x00, 0x00 }, 1, -1, 0, -1 },
+	{ "decq", 1, { X64F_RM64, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 1, { 0xFF, 0x00, 0x00 }, 1, -1, 0, -1 },
+
+	/*
 	 * Values referenced: [SDM2] Vol.2 CPUID, RDTSC and XGETBV instruction
 	 * pages, Opcode tables (0F A2, 0F 31, 0F 01 D0).
 	 */
@@ -528,7 +570,8 @@ static const struct x64_condition_name x64_condition_aliases[] = {
  * The register names the parser knows and the id and size of each.
  *
  * Values referenced: [SDM1] Vol.1 3.4.1.1 "General-Purpose Registers in 64-Bit Mode" (Table 3-2) for the
- * names of the 8-, 16-, 32- and 64-bit forms, and 10.2.1 for the sixteen XMM registers.
+ * names of the 8-, 16-, 32- and 64-bit forms, and 10.2.1 for the sixteen XMM registers; [SDM3] Vol.3A
+ * 2.5 "Control Registers" for CR0, CR2, CR3, CR4 and CR8.
  */
 static const struct x64_register_name x64_register_names[] = {
 	/* The 64-bit general registers; the spl, bpl, sil and dil bytes need a REX prefix. */
@@ -621,6 +664,13 @@ static const struct x64_register_name x64_register_names[] = {
 	{ "xmm14", X64_XMM14, 16, 0 },
 	{ "xmm15", X64_XMM15, 16, 0 },
 
+	/* The control registers a system program reads and writes. */
+	{ "cr0", X64_CR0, 8, 0 },
+	{ "cr2", X64_CR2, 8, 0 },
+	{ "cr3", X64_CR3, 8, 0 },
+	{ "cr4", X64_CR4, 8, 0 },
+	{ "cr8", X64_CR8, 8, 0 },
+
 	/* The instruction pointer, which only a memory operand's base may be. */
 	{ "rip", X64_RIP, 8, 0 },
 
@@ -679,6 +729,7 @@ static const struct x64_register_name *x64_register_lookup(const char *text, siz
 static int x64_condition_lookup(const char *text, unsigned *code);
 static int x64_is_gpr(cg_reg reg);
 static int x64_is_xmm(cg_reg reg);
+static int x64_is_control(cg_reg reg);
 static int x64_is_memory(const struct x64_asm_operand *operand);
 static int x64_is_symbolic(const struct as_expr *expr);
 static int x64_mnemonic_known(const char *mnemonic);
@@ -1470,6 +1521,11 @@ x64_operand_matches(
 			return 1;
 		return 0;
 
+	case X64F_CR:
+		if (operand->kind != X64_OPD_REG)
+			return 0;
+		return x64_is_control(operand->reg);
+
 	case X64F_CL:
 		if (!is_general)
 			return 0;
@@ -1588,6 +1644,7 @@ x64_hw_number(
 {
 	int is_vector;
 	int is_general;
+	int is_control;
 
 	/* An XMM register's number is its place among the XMM registers. */
 	is_vector = x64_is_xmm(reg);
@@ -1598,6 +1655,11 @@ x64_hw_number(
 	is_general = x64_is_gpr(reg);
 	if (is_general)
 		return reg - X64_RAX;
+
+	/* A control register's number is the number in its name. */
+	is_control = x64_is_control(reg);
+	if (is_control)
+		return reg - X64_CR_BASE;
 
 	/* The parser and the matching never let any other register reach the encoder. */
 	zc_internal_error(__FILE__, __LINE__, "register without a hardware number");
@@ -1883,6 +1945,21 @@ x64_is_xmm(
 }
 
 /*
+ * Tells whether a register id is a control register.
+ */
+static int
+x64_is_control(
+	cg_reg reg)
+{
+	/* The control registers are numbered from cr0, by their hardware number. */
+	if (reg >= X64_CR_BASE && reg <= X64_CR8)
+		return 1;
+
+	/* Anything else is not one. */
+	return 0;
+}
+
+/*
  * Tells whether an operand is memory: written with parentheses or a segment, or a bare address.
  */
 static int
@@ -1951,14 +2028,14 @@ x64_mnemonic_known(
  * Values referenced: [SDM2] Vol.2 LOCK instruction page (ADD, ADC, AND, BTC,
  * BTR, BTS, CMPXCHG, CMPXCHG8B, CMPXCHG16B, DEC, INC, NEG, NOT, OR, SBB, SUB, XOR,
  * XADD and XCHG with a memory destination operand).  Of these the encoder has
- * add, and, or, sub, xor, xadd, cmpxchg and xchg.
+ * add, and, dec, inc, or, sub, xor, xadd, cmpxchg and xchg.
  */
 static int
 x64_lock_allowed(
 	const struct x64_form *form,
 	const struct x64_asm_inst *inst)
 {
-	static const char *const lockable[] = { "add", "sub", "and", "or", "xor", "xadd", "cmpxchg", "xchg", NULL };
+	static const char *const lockable[] = { "add", "sub", "and", "or", "xor", "inc", "dec", "xadd", "cmpxchg", "xchg", NULL };
 	char name[16];
 	size_t length;
 	unsigned index;

@@ -80,6 +80,12 @@ if ! "$zcc_bin/ld" -pie --dynamic-linker=/lib/ld.so -o "$fixtures/program" "$fix
 	exit 1
 fi
 
+# The static program whose code names the addresses of its symbols.
+if ! "$zcc_bin/ld" -static -o "$fixtures/branch" "$fixtures/branch.o"; then
+	echo "objdump-tests: FAIL (linking the branch program)"
+	exit 1
+fi
+
 # Runs the checks; the last line they print is "checks N" after a pass.
 if ! sh "$script_dir/objdump-test.sh" "$work/objdump" "$fixtures" "$work" > "$work/objdump-test.log" 2>&1; then
 	cat "$work/objdump-test.log"
