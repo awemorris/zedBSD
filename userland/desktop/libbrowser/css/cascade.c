@@ -531,6 +531,11 @@ struct css_engine {
 	uint64_t stat_computed;
 	uint64_t stat_hits;
 	uint64_t stat_dropped;
+	/*
+	 * Grows each time a kept style of an SVG element may come out different (it goes stale, is dropped, changes or is
+	 * kept new) and each time every kept style does: css_engine_svg_epoch.  An engine starts at a value no other starts at.
+	 */
+	uint64_t svg_epoch;
 	/* How many styles css_engine_restyle found current (they are not counted in stat_hits: the layout that follows counts its own). */
 	uint64_t stat_restyle_hits;
 	/* The bytes the engine took from its arena for what it keeps until it goes (custom properties, kept values, grid areas and names, shapes), not counting the tables that find them: css_engine_arena_bytes. */
@@ -1009,6 +1014,8 @@ static int cascade_border_image_gradient_only(const struct css_border_image *kep
  * its own: it belongs to the read the thread makes.
  */
 static PORTABLE_THREAD_LOCAL int cascade_animation_suppressed;
+/* How many engines were made: each starts its svg_epoch from it. */
+static unsigned long long cascade_engine_serial;
 
 /*
  * Whether the calling thread is one the engine's styles must not be computed
@@ -1188,6 +1195,7 @@ css_engine_create(
 	created->root_zoom = 1.0f;
 	created->scripting = 1;
 	created->share_epoch = 1;
+	created->svg_epoch = (uint64_t)portable_atomic_fetch_add(&cascade_engine_serial, 1ULL, PORTABLE_RELAXED) << 32;
 	created->root_line_px = CASCADE_DEFAULT_FONT_SIZE * 1.2f;
 	created->viewport_width = CASCADE_DEFAULT_VIEWPORT_WIDTH;
 	created->viewport_height = CASCADE_DEFAULT_VIEWPORT_HEIGHT;
@@ -2037,6 +2045,14 @@ css_engine_counts(
 	*dropped = engine->stat_dropped;
 }
 
+/* Tells the engine's svg_epoch: while it stays, every style the engine keeps for an SVG element is the same, current one. */
+uint64_t
+css_engine_svg_epoch(
+	const struct css_engine *engine)
+{
+	return engine->svg_epoch;
+}
+
 /*
  * Tells how many query containers' sizes the engine's styles were
  * computed with since the styles were last forgotten.
@@ -2333,6 +2349,8 @@ css_engine_commit(
 				style->custom = cached->style->custom;
 			same = memcmp(cached->style, style, sizeof(*style)) == 0;
 			outcome = CASCADE_LOG_SAME;
+			if (!same && element->ns == DOM_NS_SVG)
+				engine->svg_epoch++;
 			if (!same) {
 				/*
 				 * The children inherit from this style, so what they kept is stale whatever way it differs (a change
@@ -2387,6 +2405,8 @@ css_engine_commit(
 				}
 			}
 			cascade_style_keep(engine, element, style, engine->compute_contained);
+			if (element->ns == DOM_NS_SVG)
+				engine->svg_epoch++;
 			cascade_children_retire(engine, element);
 			same = 0;
 		}
@@ -9197,6 +9217,8 @@ cascade_style_drop(
 	table[hole].element = NULL;
 	engine->style_count--;
 	engine->stat_dropped++;
+	if (element->ns == DOM_NS_SVG)
+		engine->svg_epoch++;
 
 	/* Each element that follows in the run moves back into the hole when its probe passed it. */
 	next = hole;
@@ -9258,6 +9280,8 @@ cascade_style_stale(
 		return;
 	slot->stale = 1;
 	engine->stat_dropped++;
+	if (element->ns == DOM_NS_SVG)
+		engine->svg_epoch++;
 }
 
 /*
@@ -9351,6 +9375,7 @@ css_engine_invalidate(
 			engine->style_table[index].stale = 1;
 			engine->stat_dropped++;
 		}
+		engine->svg_epoch++;
 		engine->restyle_whole = 1;
 		return;
 	}
@@ -10891,6 +10916,7 @@ cascade_style_forget(
 
 	/* Nothing is kept for any element: the walk that brings styles current visits them all. */
 	engine->restyle_whole = 1;
+	engine->svg_epoch++;
 
 	/* The first time since the last layout, with someone told of the changes: the styles move aside, for what they change from. */
 	if (engine->restyling != NULL && engine->before_table == NULL && engine->style_count != 0) {
@@ -19343,6 +19369,7 @@ cascade_retire_others(
 		engine->style_table[index].stale = 1;
 		engine->stat_dropped++;
 	}
+	engine->svg_epoch++;
 	engine->restyle_whole = 1;
 }
 
