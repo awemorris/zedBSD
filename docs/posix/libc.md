@@ -656,7 +656,7 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `scanf` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/scan.c:410`) |
 | `secure_getenv` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:367`) |
 | `seed48` | stdlib.h | XSI | supported | H | same test as `drand48()` |
-| `seekdir` | dirent.h | XSI | supported | R | src/libc/posix.c: `readdir` reads up to 16 records per kernel call; a `telldir` position is an offset the records were read from and the entries to step over from it, kept in the stream, and `seekdir` seeks to the offset and steps over them |
+| `seekdir` | dirent.h | XSI | supported | R | src/libc/posix.c: `readdir` reads up to 16 records per kernel call, and one per call once `telldir` was called; a `telldir` position is the exact offset of the next entry, found by reading again when that entry is inside the records already read; among the mount points listed first, and on a descriptor that cannot report its offset, it is instead the offset the stream was last moved to and the entries to step over from it, kept in the stream until `rewinddir`, which shifts when an entry before it is removed; `seekdir` seeks to the offset and steps over the entries |
 | `setbuf` | stdio.h | Base | supported | P | declared, defined in libc (`src/libc/posix.c:6711`) |
 | `setenv` | stdlib.h | Base | supported | P | declared, defined in libc (`src/libc/environment.c:132`); the environment array grows as variables are set, with no fixed limit (a string that `getenv` returned stays valid, because no function frees a replaced string) |
 | `setgrent` | grp.h | XSI | supported | R | src/libc/account.c: reads `/etc/group` |

@@ -155,8 +155,10 @@ enum {
 #define GETDENTS_BUFFER_RECORDS 8U
 
 /*
- * A position telldir hands out: the descriptor offset to seek to and the
- * entries to step over from there.
+ * A position saved in a stream: the descriptor offset to seek to and the
+ * entries to step over from there.  telldir hands out an even number for
+ * an offset with nothing to step over, twice the offset, and an odd one
+ * for a saved position, twice its number plus one.
  */
 struct dir_position {
 	off_t offset;
@@ -187,10 +189,16 @@ struct __dir_stream {
 	int anchor_known;
 	size_t ordinal;
 
-	/* Set once telldir needs it: every read learns its offset. */
+	/*
+	 * Set once telldir is called: reads take one record a call, so
+	 * that every position is an exact offset.
+	 */
 	int track;
 
-	/* The positions telldir handed out, which seekdir takes by number. */
+	/*
+	 * The positions telldir handed out that are more than an offset,
+	 * which seekdir takes by number.
+	 */
 	struct dir_position *positions;
 	size_t position_count;
 	size_t position_capacity;
@@ -413,6 +421,7 @@ static DIR *dir_stream_open(int fd, off_t offset, int known);
 static void dir_stream_move(DIR *directory, off_t offset, int known);
 static ssize_t dir_stream_fill(DIR *directory);
 static const struct dirent_record *dir_stream_take(DIR *directory);
+static int dir_stream_locate(DIR *directory, off_t *offset);
 static long dir_stream_position_save(DIR *directory, off_t offset, size_t skip);
 static int64_t floor_div(int64_t value, int64_t divisor);
 static void civil_from_days(int64_t days, int *year, unsigned *month, unsigned *day, unsigned *year_day);
@@ -5795,6 +5804,9 @@ rewinddir(
 	/* Moves the descriptor to the start and forgets what was read. */
 	offset = lseek(directory->fd, 0, SEEK_SET);
 	dir_stream_move(directory, 0, offset == 0);
+
+	/* The positions saved before are not valid after a rewind. */
+	directory->position_count = 0;
 }
 
 /*
@@ -5808,6 +5820,7 @@ seekdir(
 	long location)
 {
 	struct dir_position position;
+	unsigned long number;
 	off_t offset;
 	size_t skipped;
 	int saved_errno;
@@ -5815,9 +5828,17 @@ seekdir(
 	/* Takes only a position telldir handed out for this stream. */
 	if (directory == NULL || location < 0)
 		return;
-	if ((unsigned long)location >= directory->position_count)
-		return;
-	position = directory->positions[location];
+	if (location % 2 == 0) {
+		/* An even position is an offset with nothing to step over. */
+		position.offset = (off_t)(location / 2);
+		position.skip = 0;
+	} else {
+		/* An odd one is a position saved in the stream. */
+		number = (unsigned long)(location / 2);
+		if (number >= directory->position_count)
+			return;
+		position = directory->positions[number];
+	}
 
 	/* Moves the descriptor and forgets what was read. */
 	offset = lseek(directory->fd, position.offset, SEEK_SET);
@@ -5847,6 +5868,7 @@ telldir(
 	off_t offset;
 	size_t skip;
 	int known;
+	int saved_errno;
 
 	/* Handles the directory availability. */
 	if (directory == NULL) {
@@ -5856,11 +5878,21 @@ telldir(
 		return -1;
 	}
 
-	/*
-	 * With records unread, the next entry is inside what was read: it
-	 * is that many entries from the offset the buffer was read from.
-	 */
+	/* From now on every read takes one record, at an exact offset. */
+	directory->track = 1;
+	saved_errno = errno;
+
 	if (directory->index < directory->count) {
+		/*
+		 * With records unread, the next entry is inside what was
+		 * read.  Its exact offset is found by reading again, and
+		 * failing that it is that many entries from the offset the
+		 * buffer was read from.
+		 */
+		if (dir_stream_locate(directory, &offset) == 0) {
+			errno = saved_errno;
+			return dir_stream_position_save(directory, offset, 0);
+		}
 		offset = directory->buffer_offset;
 		known = directory->buffer_known;
 		skip = directory->index;
@@ -5868,15 +5900,16 @@ telldir(
 		/* With none, the descriptor is at the next entry. */
 		if (!directory->next_known) {
 			offset = lseek(directory->fd, 0, SEEK_CUR);
-			if (offset < 0)
-				return -1;
-			directory->next_offset = offset;
-			directory->next_known = 1;
+			if (offset >= 0) {
+				directory->next_offset = offset;
+				directory->next_known = 1;
+			}
 		}
 		offset = directory->next_offset;
-		known = 1;
+		known = directory->next_known;
 		skip = 0;
 	}
+	errno = saved_errno;
 
 	/* An offset past the start names the entry. */
 	if (known && offset != 0)
@@ -5885,15 +5918,12 @@ telldir(
 	/*
 	 * Otherwise the entries are counted from where the stream was last
 	 * moved to: a seek to the start lists the mount points again, which
-	 * the count includes.  Without a known offset, later reads learn
-	 * theirs.
+	 * the count includes, and a descriptor that cannot tell its offset
+	 * can still be moved there.
 	 */
-	if (directory->anchor_known) {
-		if (!known)
-			directory->track = 1;
+	if (directory->anchor_known)
 		return dir_stream_position_save(directory,
 		    directory->anchor_offset, directory->ordinal);
-	}
 	if (known)
 		return dir_stream_position_save(directory, offset, skip);
 
@@ -5978,35 +6008,29 @@ static ssize_t
 dir_stream_fill(
 	DIR *directory)
 {
-	off_t offset;
+	size_t length;
 	intptr_t result;
 
-	/* Learns where the read starts when telldir may need to name it. */
-	if (!directory->next_known && directory->track) {
-		offset = lseek(directory->fd, 0, SEEK_CUR);
-		if (offset >= 0) {
-			directory->next_offset = offset;
-			directory->next_known = 1;
-		}
-	}
 	directory->buffer_offset = directory->next_offset;
 	directory->buffer_known = directory->next_known;
 	directory->count = 0;
 	directory->index = 0;
 
 	/*
-	 * Asks for a buffer of records.  A kernel that reads one entry a call
-	 * returns one.
+	 * Asks for a buffer of records, or for one once telldir was called.
+	 * A kernel that reads one entry a call returns one.
 	 */
+	length = sizeof(directory->buffer);
+	if (directory->track)
+		length = sizeof(directory->buffer[0]);
 	result = call(KERN_SYS_getdents, directory->fd,
-		      (uintptr_t)directory->buffer, sizeof(directory->buffer),
-		      0, 0, 0);
+		      (uintptr_t)directory->buffer, length, 0, 0, 0);
 	if (result < 0)
 		return -1;
 
 	/* A reply that is not whole records of the buffer is broken. */
 	if ((size_t)result % sizeof(directory->buffer[0]) != 0U ||
-	    (size_t)result > sizeof(directory->buffer)) {
+	    (size_t)result > length) {
 		errno = EIO;
 		return -1;
 	}
@@ -6042,8 +6066,88 @@ dir_stream_take(
 }
 
 /*
+ * Finds the exact offset of the next unread record of a stream, by
+ * reading again from the offset the buffer, or else the count, starts at
+ * until the record comes, and drops the buffer to read from there.
+ * Leaves the descriptor where it was and reports -1 when the record is
+ * not found past the mount points.
+ */
+static int
+dir_stream_locate(
+	DIR *directory,
+	off_t *offset)
+{
+	const struct dirent_record *target;
+	struct dirent_record record;
+	off_t after;
+	off_t base;
+	off_t here;
+	size_t limit;
+	size_t step;
+	intptr_t result;
+
+	/* Starts from the buffer's offset, or from where the count starts. */
+	if (directory->buffer_known) {
+		base = directory->buffer_offset;
+		limit = directory->index + DIR_BUFFER_RECORDS;
+	} else if (directory->anchor_known) {
+		base = directory->anchor_offset;
+		limit = directory->ordinal + DIR_BUFFER_RECORDS;
+	} else {
+		return -1;
+	}
+
+	/*
+	 * A descriptor still at the start is among the mount points, which
+	 * a seek there would list again: those are counted instead.
+	 */
+	after = lseek(directory->fd, 0, SEEK_CUR);
+	if (after <= 0)
+		return -1;
+	if (lseek(directory->fd, base, SEEK_SET) != base)
+		goto restore;
+
+	/* Reads one record at a time, learning the offset of each. */
+	target = &directory->buffer[directory->index];
+	here = base;
+	for (step = 0; step < limit; step++) {
+		result = call(KERN_SYS_getdents, directory->fd,
+			      (uintptr_t)&record, sizeof(record), 0, 0, 0);
+		if (result != (intptr_t)sizeof(record))
+			goto restore;
+
+		/* The record found is read again from its offset. */
+		if (record.d_ino == target->d_ino &&
+		    strncmp(record.d_name, target->d_name,
+			    sizeof(record.d_name)) == 0) {
+			if (here == 0 ||
+			    lseek(directory->fd, here, SEEK_SET) != here)
+				goto restore;
+			directory->count = 0;
+			directory->index = 0;
+			directory->buffer_known = 0;
+			directory->next_offset = here;
+			directory->next_known = 1;
+			*offset = here;
+			return 0;
+		}
+
+		here = lseek(directory->fd, 0, SEEK_CUR);
+		if (here < 0)
+			goto restore;
+	}
+
+restore:
+	/* Puts the descriptor back after the records read. */
+	(void)lseek(directory->fd, after, SEEK_SET);
+	return -1;
+}
+
+/*
  * Saves a position in a stream and hands out its number, reusing the
- * last one when it is the same.  Reports -1 with errno without memory.
+ * last one when it is the same.  An offset with nothing to step over is
+ * handed out as itself and not saved.  Reports -1 with errno without
+ * memory.
  */
 static long
 dir_stream_position_save(
@@ -6055,15 +6159,19 @@ dir_stream_position_save(
 	struct dir_position *last;
 	size_t capacity;
 
+	/* An offset with nothing to step over is an even number. */
+	if (skip == 0U && offset >= 0 && offset <= (off_t)(LONG_MAX / 2))
+		return (long)offset * 2;
+
 	/* The last position saved may be this one. */
 	if (directory->position_count != 0U) {
 		last = &directory->positions[directory->position_count - 1U];
 		if (last->offset == offset && last->skip == skip)
-			return (long)(directory->position_count - 1U);
+			return (long)(directory->position_count - 1U) * 2 + 1;
 	}
 
 	/* Refuses a number that long cannot hold. */
-	if (directory->position_count >= (size_t)LONG_MAX) {
+	if (directory->position_count >= (size_t)(LONG_MAX / 2)) {
 		errno = EOVERFLOW;
 		return -1;
 	}
@@ -6091,7 +6199,7 @@ dir_stream_position_save(
 	directory->positions[directory->position_count].skip = skip;
 	directory->position_count++;
 
-	return (long)(directory->position_count - 1U);
+	return (long)(directory->position_count - 1U) * 2 + 1;
 }
 
 /*

@@ -3182,9 +3182,18 @@ file_seek(
 		}
 
 		file->f_offset = target;
-		if (file->f_inode->i_type == INODE_DIR && whence == 0 &&
-		    target == 0)
-			file->f_mount_cursor = 0;
+
+		/*
+		 * The mount points come before the first backend entry: a
+		 * seek to the start lists them again, and a seek to any
+		 * other offset is past them.
+		 */
+		if (file->f_inode->i_type == INODE_DIR && whence == 0) {
+			if (target == 0)
+				file->f_mount_cursor = 0;
+			else
+				file->f_mount_cursor = UINT_MAX;
+		}
 		base = target;
 	}
 
