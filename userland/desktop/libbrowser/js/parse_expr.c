@@ -631,7 +631,7 @@ js_to_pattern(
 	case JS_NODE_ASSIGN:
 		/* target = default becomes a pattern with a default. */
 		if (node->op != JS_P_ASSIGN)
-			js_fail_at(parser, node->line, node->column, "invalid destructuring target");
+			js_fail_at(parser, node->first->line, node->first->column, "invalid destructuring target");
 		node->kind = JS_NODE_ASSIGNMENT_PATTERN;
 		node->first = js_to_pattern(parser, node->first, binding);
 		return node;
@@ -699,11 +699,8 @@ expr_assignment_cover(
 		expr_check_simple_target(parser, target, 0);
 	}
 
-	/* The assignment and its value. */
+	/* The assignment (at its operator, where V8 reports a write that fails) and its value. */
 	assign = js_node_new(parser, JS_NODE_ASSIGN);
-	assign->offset = target->offset;
-	assign->line = target->line;
-	assign->column = target->column;
 	assign->op = op;
 	js_next(parser);
 	no_in = parser->no_in;
