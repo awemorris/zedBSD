@@ -576,6 +576,10 @@ print_inst(
 		zc_buf_puts(out, "frameaddr");
 		break;
 
+	case IR_RETADDR:
+		zc_buf_puts(out, "retaddr");
+		break;
+
 	case IR_STACKRESTORE:
 		zc_buf_puts(out, "stackrestore ");
 		print_operand(module, &inst->a[0], ir_pointer_type(module), out);

@@ -1834,7 +1834,9 @@ m68k_lower_inst(
 		break;
 
 	case IR_FRAMEADDR:
-		zc_error(isel->diag, &inst->loc, "__builtin_frame_address is not supported on this target");
+	case IR_RETADDR:
+		zc_error(isel->diag, &inst->loc, "%s is not supported on this target",
+			inst->op == IR_FRAMEADDR ? "__builtin_frame_address" : "__builtin_return_address");
 		break;
 
 	case IR_STACKRESTORE:

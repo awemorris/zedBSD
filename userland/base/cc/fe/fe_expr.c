@@ -99,6 +99,7 @@ static struct fe_expr *parse_arguments(struct fe_ctx *ctx, struct fe_expr *calle
 static struct fe_expr *parse_va_builtin(struct fe_ctx *ctx, enum fe_keyword keyword);
 static void parse_va_start_rest(struct fe_ctx *ctx, struct fe_expr *node);
 static struct fe_expr *parse_offsetof(struct fe_ctx *ctx);
+static struct fe_expr *parse_types_compatible(struct fe_ctx *ctx);
 static enum fe_punct compound_operator(enum fe_punct punct);
 static void dump_expr(const struct fe_expr *expr, struct zc_buf *out);
 static struct fe_expr *parse_compound_literal(struct fe_ctx *ctx, const struct fe_type *type, const struct zc_loc *loc, const struct fe_literal_storage *storage);
@@ -1041,6 +1042,12 @@ parse_primary(
 			return expr;
 		}
 
+		/* The type compatibility builtin names two types and is an integer constant. */
+		if (keyword == FE_KW_TYPES_COMPATIBLE_P) {
+			expr = parse_types_compatible(ctx);
+			return expr;
+		}
+
 		/* A generic selection belongs to the later standards. */
 		if (keyword == FE_KW_GENERIC && ctx->options->standard != FE_STD_C89) {
 			expr = parse_generic(ctx);
@@ -1403,6 +1410,72 @@ parse_offsetof(
 	zc_vec_free(&list);
 
 	/* Succeeded: the offsetof expression. */
+	return node;
+}
+
+/*
+ * Parses __builtin_types_compatible_p(type-name, type-name), from the keyword.
+ *
+ * The value is the int constant 1 when the two types are compatible, ignoring
+ * the qualifiers of each at its outermost level, and 0 when they are not; it
+ * is known here, so no later pass sees the types.
+ */
+static struct fe_expr *
+parse_types_compatible(
+	struct fe_ctx *ctx)
+{
+	struct fe_expr *node;
+	const struct fe_type *first;
+	const struct fe_type *second;
+	const struct fe_token *token;
+	struct zc_loc loc;
+	unsigned long errors_before;
+	int starts_type;
+	int status;
+
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
+	fe_advance(&ctx->lexer);
+
+	node = fe_expr_new(ctx, FE_E_INT, &loc);
+	node->int_type = FE_ICT_INT;
+	node->int_value = 0;
+	errors_before = ctx->diag->error_count;
+
+	status = fe_expect_punct(&ctx->lexer, FE_P_LPAREN, "__builtin_types_compatible_p");
+	if (status == 0)
+		return node;
+
+	/* Reads the first type. */
+	first = ctx->basic[FE_TY_INT];
+	starts_type = fe_is_type_name_start(ctx, 0);
+	if (starts_type != 0) {
+		first = fe_parse_type_name(ctx, NULL);
+	} else {
+		token = fe_peek(&ctx->lexer, 0);
+		zc_error(ctx->diag, &token->loc, "expected a type name in __builtin_types_compatible_p");
+	}
+
+	/* Without the comma there is no second type to read. */
+	second = ctx->basic[FE_TY_INT];
+	status = fe_expect_punct(&ctx->lexer, FE_P_COMMA, "the first type of __builtin_types_compatible_p");
+	if (status != 0) {
+		/* Reads the second type. */
+		starts_type = fe_is_type_name_start(ctx, 0);
+		if (starts_type != 0) {
+			second = fe_parse_type_name(ctx, NULL);
+		} else {
+			token = fe_peek(&ctx->lexer, 0);
+			zc_error(ctx->diag, &token->loc, "expected a type name in __builtin_types_compatible_p");
+		}
+	}
+
+	expect_closing(ctx, FE_P_RPAREN, "the arguments of __builtin_types_compatible_p", errors_before);
+
+	/* The answer is a constant of the node. */
+	node->int_value = (uint64_t)fe_type_compatible_unqualified(first, second);
+
+	/* Succeeded: the constant. */
 	return node;
 }
 

@@ -122,6 +122,7 @@ struct mutation_observer {
 	uint64_t priority;
 	int pending;
 	struct vm_realm *incumbent;
+	int custom;
 };
 
 /*
@@ -329,6 +330,7 @@ static int mutation_notify(struct vm_realm *realm, vm_value this_value, const vm
 static int mutation_notify_queue(struct bind_window *window);
 static int mutation_fire_slots(struct bind_mutation_agent *agent);
 static struct bind_mutation_agent *mutation_agent_of(struct bind_window *window);
+static int mutation_reactions(struct vm_realm *realm, void *context, int deferred);
 static int mutation_agent_requeue(struct bind_mutation_agent *agent);
 
 /*
@@ -510,6 +512,7 @@ mutation_agent_of(
 		wb_vector_init(&agent->slot_firing, sizeof(struct vm_cell *));
 		agent->home = window;
 	}
+	vm_heap_set_reactions(window->realm->heap, mutation_reactions, NULL);
 
 	/* Succeeded: the window counts in the agent's storage. */
 	agent->references++;
@@ -761,6 +764,7 @@ bind_mutation_custom(
 	/* The window's custom elements report to the observer only once the copy is whole. */
 	if (status == 0) {
 		window->custom_observer = &observer->cell;
+		observer->custom = 1;
 		window->custom_names = roots[2];
 	}
 
@@ -2274,6 +2278,20 @@ mutation_record_publish(
 	if (status != 0)
 		return status;
 
+	if (observer->custom && vm_heap_in_native(owner->realm->heap)) {
+		vm_heap_reactions_queued(owner->realm->heap);
+		if (observer->pending)
+			return 0;
+		root = &observer->cell;
+		if (mutation_agent_of(owner) == NULL)
+			return ENOMEM;
+		status = wb_vector_push(&owner->mutation_agent->pending, &root);
+		if (status != 0)
+			return status;
+		observer->pending = 1;
+		return 0;
+	}
+
 	/* The observer is served at the next checkpoint. */
 	status = mutation_pending_add(owner, observer);
 	if (status != 0)
@@ -3291,4 +3309,128 @@ mutation_compare_priority(
 
 	/* Succeeded: observers are never made twice with one number. */
 	return 0;
+}
+
+/*
+ * Finds an observer of the custom elements with records waiting, among the agent's observers; the list is looked
+ * through again each time, as a callback may add to it.
+ */
+static struct mutation_observer *
+mutation_reactions_next(
+	struct bind_mutation_agent *agent)
+{
+	struct mutation_observer *observer;
+	struct vm_cell **items;
+	size_t index;
+
+	items = agent->pending.items;
+	for (index = 0; index < agent->pending.count; index++) {
+		observer = (struct mutation_observer *)items[index];
+		if (observer->custom && observer->records.count != 0)
+			return observer;
+	}
+	return NULL;
+}
+
+/*
+ * Takes the custom elements' observers that were served off the agent's list, so that they queue no notification
+ * of their own; their transient registrations are settled here, as the notification would.  The running
+ * notification walks a list of its own, so the list may shrink now.  One whose registrations cannot be settled
+ * stays for the notification.
+ */
+static void
+mutation_reactions_settle(
+	struct bind_mutation_agent *agent)
+{
+	struct mutation_observer *observer;
+	struct vm_cell **items;
+	size_t index;
+	size_t kept;
+	int settled;
+
+	items = agent->pending.items;
+	kept = 0;
+	for (index = 0; index < agent->pending.count; index++) {
+		observer = (struct mutation_observer *)items[index];
+		settled = observer->custom && observer->records.count == 0;
+		if (settled && observer->core->transient_count != 0U)
+			settled = mutation_purge_core(observer->core, MUTATION_PURGE_TRANSIENT, 0) == 0;
+		if (!settled) {
+			items[kept++] = items[index];
+			continue;
+		}
+		observer->pending = 0;
+	}
+	agent->pending.count = kept;
+}
+
+/*
+ * Delivers the records of the custom elements' observers at the end of the native call that made them, so that
+ * the reactions of an element run inside the call that changed it.  After a call that failed (deferred) nothing
+ * is run: the notification microtask serves them.
+ */
+static int
+mutation_reactions(
+	struct vm_realm *realm,
+	void *context,
+	int deferred)
+{
+	struct vm_incumbent_saved saved;
+	struct bind_mutation_agent *agent;
+	struct bind_window *window;
+	struct bind_window *owner;
+	struct bind_window *callback;
+	struct mutation_observer *observer;
+	struct vm_cell *array_root;
+	vm_value array;
+	vm_value arguments[2];
+	vm_value ignored;
+	int status;
+
+	(void)context;
+	window = bind_window_of(realm);
+	if (window == NULL || window->mutation_agent == NULL)
+		return 0;
+	agent = window->mutation_agent;
+	for (;;) {
+		observer = mutation_reactions_next(agent);
+		if (observer == NULL) {
+			if (!deferred)
+				mutation_reactions_settle(agent);
+			return 0;
+		}
+
+		/* An observer of a window that is gone or retired delivers nothing. */
+		owner = mutation_owner_window(observer);
+		if (owner == NULL) {
+			wb_vector_clear(&observer->records);
+			continue;
+		}
+		if (deferred)
+			return mutation_notify_queue(owner);
+
+		/* The records leave the observer as one array, made in the callback's realm. */
+		callback = mutation_callback_window(observer, owner);
+		status = js_builtin_array(callback->realm, observer->records.items, (uint32_t)observer->records.count, &array);
+		if (status != 0)
+			return status;
+		wb_vector_clear(&observer->records);
+		array_root = vm_value_as_cell(array);
+		status = vm_heap_add_root(realm->heap, &array_root);
+		if (status != 0)
+			return status;
+		arguments[0] = array;
+		arguments[1] = vm_value_cell(observer->wrapper);
+		if (observer->incumbent != NULL)
+			vm_incumbent_enter(realm->heap, observer->incumbent, &saved);
+		status = vm_call(callback->realm, observer->callback, arguments[1], arguments, 2, &ignored);
+		if (observer->incumbent != NULL)
+			vm_incumbent_leave(realm->heap, &saved);
+		vm_heap_remove_root(realm->heap, &array_root);
+
+		/* An exception of the callback is said in its window, and the native call goes on. */
+		status = bind_callback_status(callback, status, "a custom element reaction");
+		if (status != 0)
+			return status;
+	}
 }

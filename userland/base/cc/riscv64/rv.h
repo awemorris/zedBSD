@@ -60,6 +60,9 @@ enum rv_reg {
 #define RV_FT10	RV_F30	/* spill scratch */
 #define RV_FT11	RV_F31	/* spill scratch */
 
+/* The size of the variadic register save area: a0 to a7. */
+#define RV_SAVE_AREA_BYTES	64U
+
 /* Register classes (index into the cg_reg_class table). */
 #define RV_CLASS_GPR	0U
 #define RV_CLASS_FPR	1U

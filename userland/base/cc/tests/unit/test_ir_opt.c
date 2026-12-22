@@ -4954,7 +4954,9 @@ test_inline(void)
 		"func $g local returnstwice (i32 v1) -> i32 {\nb0:\n  v2 = mul.i32 v1, 2\n  ret v2\n}\n",
 		"func $g local saves_all (i32 v1) -> i32 {\nb0:\n  v2 = mul.i32 v1, 2\n  ret v2\n}\n",
 		"func $g local section \".text.g\" (i32 v1) -> i32 {\nb0:\n  v2 = mul.i32 v1, 2\n  ret v2\n}\n",
-		"func $g local (i32 v1) -> i32 {\nb0:\n  v2 = stacksave\n  stackrestore v2\n  v3 = mul.i32 v1, 2\n  ret v3\n}\n"
+		"func $g local (i32 v1) -> i32 {\nb0:\n  v2 = stacksave\n  stackrestore v2\n  v3 = mul.i32 v1, 2\n  ret v3\n}\n",
+		"func $g local (i32 v1) -> i32 {\nb0:\n  v2 = frameaddr\n  v3 = mul.i32 v1, 2\n  ret v3\n}\n",
+		"func $g local (i32 v1) -> i32 {\nb0:\n  v2 = retaddr\n  v3 = mul.i32 v1, 2\n  ret v3\n}\n"
 	};
 	static const char *const mismatched_calls[] = {
 		"func $main global () -> i32 {\nb0:\n  v1 = call.i32 $g(i64 21)\n  ret v1\n}\n",

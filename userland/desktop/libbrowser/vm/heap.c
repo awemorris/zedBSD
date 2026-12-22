@@ -1474,6 +1474,25 @@ vm_heap_set_pressure(
 	heap->pressure_context = context;
 }
 
+void
+vm_heap_set_reactions(struct vm_heap *heap, vm_reactions reactions, void *context)
+{
+	heap->reactions = reactions;
+	heap->reactions_context = context;
+}
+
+void
+vm_heap_reactions_queued(struct vm_heap *heap)
+{
+	heap->reactions_queued++;
+}
+
+int
+vm_heap_in_native(const struct vm_heap *heap)
+{
+	return heap->native_depth != 0;
+}
+
 /*
  * Makes every allocation collect first (on), or goes back to the usual
  * thresholds (off); a test uses it to meet the collector at every point.
