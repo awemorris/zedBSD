@@ -61,7 +61,18 @@ struct canvas_image_shade {
 	double bottom;
 };
 
+/* Where a column of the destination reads the picture: the pixels to blend (from the samples' left), the far one's weight, and how much of the column the drawing covers. */
+struct canvas_image_column {
+	size_t first;
+	size_t second;
+	double far;
+	double cover;
+};
+
 static int canvas_image_whole(double a, double b, double c, double d);
+static int canvas_floor(double value);
+static void canvas_sample_axis(const struct canvas_samples *samples, double point, int low, int high, size_t *first, size_t *second, double *far);
+static uint32_t canvas_blend(uint32_t p0, uint32_t p1, uint32_t p2, uint32_t p3, double tx, double ty);
 static uint32_t canvas_sample(const struct canvas_samples *samples, double x, double y);
 static double canvas_overlap_span(double low, double high, int pixel);
 static int canvas_samples_prepare(const struct canvas_surface *surface, const struct img_bitmap *source, double low_x, double high_x, double low_y, double high_y, struct canvas_samples *samples, uint32_t **copy);
@@ -103,8 +114,14 @@ canvas_draw_image(
 	double right;
 	double top;
 	double bottom;
-	double cover_x;
 	double cover_y;
+	double ty;
+	struct canvas_image_column *columns;
+	struct canvas_image_column *place;
+	const uint32_t *upper;
+	const uint32_t *lower;
+	size_t first_line;
+	size_t second_line;
 	double center_x;
 	double center_y;
 	double u;
@@ -273,7 +290,25 @@ canvas_draw_image(
 		return;
 	}
 
-	/* Each pixel of the destination the picture reaches. */
+	/* Where each column reads the picture, found once for all the rows: the point its center (cut to the rectangle) maps back to. */
+	columns = malloc((size_t)(last_column - first_column) * sizeof(*columns));
+	if (columns == NULL) {
+		free(copy);
+		return;
+	}
+	for (column = first_column; column < last_column; column++) {
+		place = &columns[column - first_column];
+		place->cover = canvas_overlap_span(left, right, column);
+		if (place->cover <= 0.0)
+			continue;
+		span_low = left > (double)column ? left : (double)column;
+		span_high = right < (double)column + 1.0 ? right : (double)column + 1.0;
+		center_x = (span_low + span_high) / 2.0;
+		u = sx + (center_x - dx) / scale_x;
+		canvas_sample_axis(&samples, u, samples.left, samples.right, &place->first, &place->second, &place->far);
+	}
+
+	/* Each pixel of the destination the picture reaches, blended from the two rows its row reads. */
 	for (row = first_row; row < last_row; row++) {
 		cover_y = canvas_overlap_span(top, bottom, row);
 		if (cover_y <= 0.0)
@@ -282,21 +317,20 @@ canvas_draw_image(
 		span_high = bottom < (double)row + 1.0 ? bottom : (double)row + 1.0;
 		center_y = (span_low + span_high) / 2.0;
 		v = sy + (center_y - dy) / scale_y;
+		canvas_sample_axis(&samples, v, samples.top, samples.bottom, &first_line, &second_line, &ty);
+		upper = samples.pixels + first_line * samples.stride;
+		lower = samples.pixels + second_line * samples.stride;
 		pixels = surface->bitmap.pixels + (size_t)row * (size_t)surface->bitmap.width;
 		for (column = first_column; column < last_column; column++) {
-			cover_x = canvas_overlap_span(left, right, column);
-			if (cover_x <= 0.0)
+			place = &columns[column - first_column];
+			if (place->cover <= 0.0)
 				continue;
-			level = (unsigned)(cover_x * cover_y * surface->state.global_alpha * 255.0 + 0.5);
+			level = (unsigned)(place->cover * cover_y * surface->state.global_alpha * 255.0 + 0.5);
 			if (level == 0U)
 				continue;
 			if (level > 255U)
 				level = 255U;
-			span_low = left > (double)column ? left : (double)column;
-			span_high = right < (double)column + 1.0 ? right : (double)column + 1.0;
-			center_x = (span_low + span_high) / 2.0;
-			u = sx + (center_x - dx) / scale_x;
-			color = canvas_sample(&samples, u, v);
+			color = canvas_blend(upper[place->first], upper[place->second], lower[place->first], lower[place->second], place->far, ty);
 			if ((color >> 24) == 0U)
 				continue;
 
@@ -307,6 +341,7 @@ canvas_draw_image(
 				pixels[column] = canvas_composite_pixel(pixels[column], color, level);
 		}
 	}
+	free(columns);
 	free(copy);
 }
 
@@ -323,10 +358,90 @@ canvas_sample(
 	double x,
 	double y)
 {
-	double fx;
-	double fy;
 	double tx;
 	double ty;
+	size_t first_x;
+	size_t second_x;
+	size_t first_y;
+	size_t second_y;
+
+	/* The pixels around the point and its distances from the first, the rows and columns of the samples. */
+	canvas_sample_axis(samples, x, samples->left, samples->right, &first_x, &second_x, &tx);
+	canvas_sample_axis(samples, y, samples->top, samples->bottom, &first_y, &second_y, &ty);
+	first_y *= samples->stride;
+	second_y *= samples->stride;
+	return canvas_blend(samples->pixels[first_y + first_x], samples->pixels[first_y + second_x], samples->pixels[second_y + first_x], samples->pixels[second_y + second_x], tx, ty);
+}
+
+/* Gives the largest whole number not above a value (in the range of an int), as floor does. */
+static int
+canvas_floor(
+	double value)
+{
+	int whole;
+
+	whole = (int)value;
+	if ((double)whole > value)
+		whole--;
+	return whole;
+}
+
+/*
+ * Finds along one axis the two pixels of the samples (counted from low)
+ * a point is blended from and the distance from the first (the far one's
+ * weight): the pixel centers are the half points, and the edge pixels
+ * stand for what lies beyond.  Without smoothing it is the pixel the
+ * point is in, twice, at the distance 0.
+ */
+static void
+canvas_sample_axis(
+	const struct canvas_samples *samples,
+	double point,
+	int low,
+	int high,
+	size_t *first,
+	size_t *second,
+	double *far)
+{
+	int pixel;
+	int next;
+
+	if (samples->smooth) {
+		point -= 0.5;
+		pixel = canvas_floor(point);
+		*far = point - (double)pixel;
+	} else {
+		pixel = canvas_floor(point);
+		*far = 0.0;
+	}
+	next = samples->smooth ? pixel + 1 : pixel;
+	if (pixel < low)
+		pixel = low;
+	if (pixel >= high)
+		pixel = high - 1;
+	if (next < low)
+		next = low;
+	if (next >= high)
+		next = high - 1;
+	*first = (size_t)(pixel - low);
+	*second = (size_t)(next - low);
+}
+
+/*
+ * Blends four pixels (the first two a row, the next two the row below) by
+ * the weights of the distances tx and ty, each weighted again by its
+ * alpha so that a transparent pixel has no color to give.  Four same
+ * pixels are that pixel (nothing when it is transparent).
+ */
+static uint32_t
+canvas_blend(
+	uint32_t p0,
+	uint32_t p1,
+	uint32_t p2,
+	uint32_t p3,
+	double tx,
+	double ty)
+{
 	double weight;
 	double alpha;
 	double red;
@@ -334,34 +449,11 @@ canvas_sample(
 	double blue;
 	double total;
 	uint32_t pixel;
-	int x0;
-	int y0;
-	int px;
-	int py;
 	int corner;
 
-	/* Without smoothing, the pixel the point is in (held inside the samples). */
-	if (!samples->smooth) {
-		px = (int)floor(x);
-		py = (int)floor(y);
-		if (px < samples->left)
-			px = samples->left;
-		if (px >= samples->right)
-			px = samples->right - 1;
-		if (py < samples->top)
-			py = samples->top;
-		if (py >= samples->bottom)
-			py = samples->bottom - 1;
-		return samples->pixels[(size_t)(py - samples->top) * samples->stride + (size_t)(px - samples->left)];
-	}
-
-	/* The pixel centers are the half points: the point is between the pixels x0 and x0 + 1. */
-	fx = x - 0.5;
-	fy = y - 0.5;
-	x0 = (int)floor(fx);
-	y0 = (int)floor(fy);
-	tx = fx - (double)x0;
-	ty = fy - (double)y0;
+	/* The same pixel all round: the weights give its own color back. */
+	if (p0 == p1 && p0 == p2 && p0 == p3)
+		return (p0 >> 24) == 0U ? 0U : p0;
 
 	/* A point on a pixel's center is that pixel's color. */
 	total = 0.0;
@@ -370,20 +462,10 @@ canvas_sample(
 	blue = 0.0;
 	alpha = 0.0;
 	for (corner = 0; corner < 4; corner++) {
-		px = x0 + (corner & 1);
-		py = y0 + (corner >> 1);
 		weight = ((corner & 1) != 0 ? tx : 1.0 - tx) * ((corner >> 1) != 0 ? ty : 1.0 - ty);
 		if (weight <= 0.0)
 			continue;
-		if (px < samples->left)
-			px = samples->left;
-		if (px >= samples->right)
-			px = samples->right - 1;
-		if (py < samples->top)
-			py = samples->top;
-		if (py >= samples->bottom)
-			py = samples->bottom - 1;
-		pixel = samples->pixels[(size_t)(py - samples->top) * samples->stride + (size_t)(px - samples->left)];
+		pixel = corner == 0 ? p0 : corner == 1 ? p1 : corner == 2 ? p2 : p3;
 		total += weight;
 		alpha += weight * (double)(pixel >> 24);
 		red += weight * (double)(pixel >> 24) * (double)((pixel >> 16) & 0xffU);
