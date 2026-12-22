@@ -29,6 +29,9 @@
 #define COLOR_SCALEBITS		16
 #define COLOR_ONE_HALF		((int32_t)1 << (COLOR_SCALEBITS - 1))
 
+/* Where a value of 0 is in the clamp table (whose entries are -256 to 511). */
+#define COLOR_CLAMP_OFFSET	256
+
 /* libjpeg's colour constants: FIX(x) = x * 2^16, rounded. */
 #define FIX_1_40200		((int32_t)91881)
 #define FIX_1_77200		((int32_t)116130)
@@ -675,6 +678,10 @@ decompress_tables(
 		master->cr_g[index] = -FIX_0_71414 * x;
 		master->cb_g[index] = -FIX_0_34414 * x + COLOR_ONE_HALF;
 	}
+
+	/* The clamp of each sum the conversion can make. */
+	for (index = 0; index < (int)sizeof(master->clamp); index++)
+		master->clamp[index] = decompress_clamp(index - COLOR_CLAMP_OFFSET);
 }
 
 /* Makes one output row: each component upsampled, then the colour. */
@@ -877,7 +884,16 @@ decompress_convert(
 	struct jpeg_decomp_master *master;
 	struct color_layout layout;
 	enum color_conversion conversion;
+	const JSAMPLE *luma_row;
+	const JSAMPLE *cb_row;
+	const JSAMPLE *cr_row;
+	const int *cr_r;
+	const int *cb_b;
+	const int32_t *cr_g;
+	const int32_t *cb_g;
+	const JSAMPLE *clamp;
 	JSAMPLE *pixel;
+	JDIMENSION width;
 	JDIMENSION x;
 	int luma;
 	int red;
@@ -937,7 +953,42 @@ decompress_convert(
 		return;
 	}
 
-	/* An RGB order: each pixel's channels, and the filler opaque. */
+	/*
+	 * YCbCr to an RGB order, the common case, with everything it reads
+	 * held in locals (a sample store may alias anything, so the general
+	 * loop below reloads them for every pixel).
+	 */
+	if (conversion == COLOR_YCC_RGB) {
+		luma_row = master->upsampled[0];
+		cb_row = master->upsampled[1];
+		cr_row = master->upsampled[2];
+		cr_r = master->cr_r;
+		cb_b = master->cb_b;
+		cr_g = master->cr_g;
+		cb_g = master->cb_g;
+		clamp = master->clamp + COLOR_CLAMP_OFFSET;
+		width = cinfo->output_width;
+		pixel = out;
+		for (x = 0; x < width; x++) {
+			luma = luma_row[x];
+			cb = cb_row[x];
+			cr = cr_row[x];
+			red = luma + cr_r[cr];
+			green = luma + (int)((cb_g[cb] + cr_g[cr]) >> COLOR_SCALEBITS);
+			blue = luma + cb_b[cb];
+			pixel[layout.red] = clamp[red];
+			pixel[layout.green] = clamp[green];
+			pixel[layout.blue] = clamp[blue];
+			if (layout.filler >= 0)
+				pixel[layout.filler] = MAXJSAMPLE;
+			pixel += layout.size;
+		}
+
+		/* Succeeded: the row is in the output's order. */
+		return;
+	}
+
+	/* Gray or RGB to an RGB order: each pixel's channels, and the filler opaque. */
 	for (x = 0; x < cinfo->output_width; x++) {
 		luma = master->upsampled[0][x];
 		red = luma;

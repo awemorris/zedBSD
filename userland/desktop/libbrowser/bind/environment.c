@@ -817,6 +817,32 @@ bind_environment_install(
 }
 
 /*
+ * Makes the <img> children of a <picture> that follow one of its <source> children choose their picture again (the
+ * source's attributes or its going in changed which they take); each loads anew, its load or error event to follow.
+ * Any other node does nothing.
+ */
+int
+bind_picture_images_restart(
+	struct bind_window *window,
+	struct dom_node *source)
+{
+	struct dom_node *walk;
+	int status;
+
+	if (window == NULL || window->host.image == NULL || source->parent == NULL ||
+	    !dom_element_is(source, DOM_NS_HTML, DOM_TAG_SOURCE) || !dom_element_is(source->parent, DOM_NS_HTML, DOM_TAG_PICTURE))
+		return 0;
+	for (walk = source->next; walk != NULL; walk = walk->next) {
+		if (!dom_element_is(walk, DOM_NS_HTML, DOM_TAG_IMG))
+			continue;
+		status = window->host.image(window->host.context, (struct dom_element *)walk, 1, NULL);
+		if (status != 0)
+			return status;
+	}
+	return 0;
+}
+
+/*
  * Queues ordinary attribute snapshots for the native observer registrations
  * of a Document, with or without an active window.
  */
@@ -852,9 +878,23 @@ bind_environment_attribute_mutation(
 	    element->ns == DOM_NS_HTML &&
 	    element->tag == DOM_TAG_IMG &&
 	    window->host.image != NULL &&
-	    (vm_string_equal_ascii(name, "src") || vm_string_equal_ascii(name, "crossorigin")) &&
+	    (vm_string_equal_ascii(name, "src") || vm_string_equal_ascii(name, "srcset") || vm_string_equal_ascii(name, "sizes") ||
+	     vm_string_equal_ascii(name, "crossorigin")) &&
 	    !bind_template_inert(&element->node)) {
 		status = window->host.image(window->host.context, element, 1, NULL);
+		if (status != 0)
+			return status;
+	}
+
+	/* A source of a picture whose choice changed makes the images after it choose again, a load or error event to follow. */
+	if (window != NULL && ns == DOM_NS_NONE &&
+	    element->ns == DOM_NS_HTML &&
+	    element->tag == DOM_TAG_SOURCE &&
+	    window->host.image != NULL &&
+	    (vm_string_equal_ascii(name, "srcset") || vm_string_equal_ascii(name, "sizes") || vm_string_equal_ascii(name, "media") ||
+	     vm_string_equal_ascii(name, "type") || vm_string_equal_ascii(name, "width") || vm_string_equal_ascii(name, "height")) &&
+	    !bind_template_inert(&element->node)) {
+		status = bind_picture_images_restart(window, &element->node);
 		if (status != 0)
 			return status;
 	}

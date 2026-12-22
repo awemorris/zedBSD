@@ -23,18 +23,20 @@ struct clone_frame {
 	int content_pending;
 };
 
-static int clone_shallow(struct dom_node *source, struct vm_cell **pending, struct dom_node **created);
+static int clone_shallow(struct dom_document *document, struct dom_node *source, struct vm_cell **pending, struct dom_node **created);
 static int clone_descendants(struct dom_node *source, struct dom_node *copy, struct vm_cell **pending);
 static void clone_unroot(struct vm_heap *heap, struct vm_cell **roots, unsigned count);
 
 /*
  * Copies a supported node and optionally its complete ordinary and template subtrees.
  *
- * The caller receives a native node only after every checked allocation succeeds.
+ * The copy is made in the given document: the root there, each descendant in the document of the place it goes
+ * (a template's contents are of their own).  The caller receives a native node only after every checked allocation succeeds.
  */
 int
 bind_clone_node(
 	struct vm_realm *realm,
+	struct dom_document *document,
 	struct dom_node *source,
 	int deep,
 	struct dom_node **created)
@@ -50,8 +52,8 @@ bind_clone_node(
 	    created == NULL)
 		return EINVAL;
 
-	/* Copies share the actual source Document and its collector. */
-	if (source->document == NULL || source->document->heap != realm->heap)
+	/* Copies share the source's collector. */
+	if (document == NULL || source->document == NULL || source->document->heap != realm->heap || document->heap != realm->heap)
 		return EINVAL;
 
 	/* Source, linked copy and pending unlinked copy survive every native allocation. */
@@ -69,7 +71,7 @@ bind_clone_node(
 	}
 
 	/* The first complete node becomes the strongly traced root of the destination graph. */
-	error = clone_shallow(source, &roots[2], &copy);
+	error = clone_shallow(document, source, &roots[2], &copy);
 	if (error != 0) {
 		clone_unroot(realm->heap, roots, 3);
 		return error;
@@ -98,6 +100,7 @@ bind_clone_node(
 /* Copies one native node, retaining it before attribute or form-state initialization. */
 static int
 clone_shallow(
+	struct dom_document *document,
 	struct dom_node *source,
 	struct vm_cell **pending,
 	struct dom_node **created)
@@ -116,7 +119,7 @@ clone_shallow(
 	switch (source->type) {
 	case DOM_ELEMENT:
 		element = (struct dom_element *)source;
-		copy_element = dom_element_create(source->document, element->ns, element->local_name, element->prefix);
+		copy_element = dom_element_create(document, element->ns, element->local_name, element->prefix);
 		if (copy_element == NULL)
 			return ENOMEM;
 
@@ -161,35 +164,35 @@ clone_shallow(
 		break;
 	case DOM_TEXT:
 		text = (struct dom_character_data *)source;
-		copy = dom_text_create(source->document, text->data.data, text->data.length);
+		copy = dom_text_create(document, text->data.data, text->data.length);
 		break;
 	case DOM_CDATA_SECTION:
 		text = (struct dom_character_data *)source;
-		error = dom_cdata_create(source->document, text->data.data, text->data.length, &copy);
+		error = dom_cdata_create(document, text->data.data, text->data.length, &copy);
 		if (error != 0)
 			return error;
 		break;
 	case DOM_PROCESSING_INSTRUCTION:
 		text = (struct dom_character_data *)source;
-		error = dom_pi_create(source->document, text->target, text->data.data, text->data.length, &copy);
+		error = dom_pi_create(document, text->target, text->data.data, text->data.length, &copy);
 		if (error != 0)
 			return error;
 		break;
 	case DOM_COMMENT:
 		text = (struct dom_character_data *)source;
-		copy = dom_comment_create(source->document, text->data.data, text->data.length);
+		copy = dom_comment_create(document, text->data.data, text->data.length);
 		break;
 	case DOM_DOCUMENT_TYPE:
 		doctype = (struct dom_doctype *)source;
-		copy = dom_doctype_create(source->document, doctype->name, doctype->public_id, doctype->system_id);
+		copy = dom_doctype_create(document, doctype->name, doctype->public_id, doctype->system_id);
 		break;
 	case DOM_DOCUMENT_FRAGMENT:
-		copy = dom_fragment_create(source->document);
+		copy = dom_fragment_create(document);
 		break;
 	case DOM_ATTRIBUTE:
 		/* The copy is an Attr on no element, with the source's names and its current value. */
 		record = dom_attr_record((struct dom_attr *)source);
-		made = dom_attr_create(source->document, record->ns, record->namespace_uri, record->prefix, record->name, record->value);
+		made = dom_attr_create(document, record->ns, record->namespace_uri, record->prefix, record->name, record->value);
 		copy = NULL;
 		if (made != NULL)
 			copy = &made->node;
@@ -280,7 +283,7 @@ clone_descendants(
 
 		/* Prepare the following sibling before another frame can move vector storage. */
 		frame->next = child->next;
-		error = clone_shallow(child, pending, &child_copy);
+		error = clone_shallow(frame->destination->document, child, pending, &child_copy);
 		if (error != 0) {
 			wb_vector_release(&frames);
 			return error;

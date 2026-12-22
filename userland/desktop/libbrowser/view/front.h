@@ -177,7 +177,7 @@ int view_front_load(struct browser_view *view, const char *location, int follow)
 int view_front_open(struct browser_view *view, const struct browser_open_request *request);
 int view_front_go(struct browser_view *view, int steps);
 void view_front_stop(struct browser_view *view);
-int view_front_resize(struct browser_view *view, unsigned width, unsigned height);
+int view_front_resize(struct browser_view *view, unsigned width, unsigned height, double scale);
 void view_front_color_scheme(struct browser_view *view, int scheme);
 void view_front_screen(struct browser_view *view, unsigned width, unsigned height);
 int view_front_scroll_to(struct browser_view *view, double x, double y);
@@ -255,6 +255,7 @@ struct net_loader *view_loader(const struct browser_view *view);
 struct view_stats *view_stats_of(struct browser_view *view);
 void view_close_page(struct browser_view *view);
 int view_fill_snapshot(struct browser_view *view, struct view_snapshot *snapshot);
+void view_fill_answers(const struct browser_view *view, struct view_snapshot *snapshot);
 int view_commit_scene(struct browser_view *view, struct paint_scene **scene, struct view_place *place);
 void view_frame_opportunity(struct browser_view *view);
 int view_animation_waiting(struct browser_view *view);

@@ -70,7 +70,7 @@ void view_video_destroy(struct view_video *video);
 /* The board of a view (view.c), NULL for a view of the caller's thread. */
 struct view_video *view_video_of(const struct browser_view *view);
 
-/* The page's side (any of the page's threads, one at a time). */
+/* The pages' side: the view's page and its frames' pages, each on its own thread (a layer is used by the page that made it). */
 uint32_t view_video_layer_new(struct view_video *video);
 int view_video_caps(struct view_video *video);
 int view_video_claim(struct view_video *video, uint32_t layer);

@@ -23,6 +23,7 @@
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -119,6 +120,7 @@ struct page_style_pass {
 static void page_choose_young(struct vm_heap *heap);
 static int page_gather_styles(struct page *page);
 static int page_layout_run(struct page *page, int width, int height);
+static void page_viewport_publish(struct page *page, int width, int height);
 static int page_layout_work(void *argument);
 static int page_restyle_work(void *argument);
 static void page_touch_actions_scan(struct page *page);
@@ -218,6 +220,7 @@ page_create(
 	created = calloc(1, sizeof(*created));
 	if (created == NULL)
 		return ENOMEM;
+	created->device_scale = 1.0;
 	error = vm_heap_create(&created->heap, PAGE_HEAP_LIMIT);
 	if (error != 0) {
 		free(created);
@@ -235,6 +238,7 @@ page_create(
 	page_modules_init(created);
 	page_frames_init(created);
 	wb_vector_init(&created->visited_urls, sizeof(char *));
+	wb_vector_init(&created->base_marks, sizeof(struct page_base_mark));
 
 	/* Makes the document and keeps it alive as a root. */
 	created->document = dom_document_create(created->heap);
@@ -350,6 +354,8 @@ page_destroy(
 		text_system_close(&page->text);
 	page_media_release(page);
 	page_images_release(page);
+	page_base_release(page);
+	wb_vector_release(&page->base_marks);
 	page_icon_cancel(page);
 	page_transition_cache_release(page);
 	page_cache_report(page);
@@ -1052,10 +1058,58 @@ page_set_viewport(
 	int width,
 	int height)
 {
-	/* The size a script's question lays the page out at, and the window object's. */
+	page_viewport_publish(page, width, height);
+}
+
+/*
+ * Tells the page and its scripts the viewport, in device pixels: the size a script's question lays the page out at,
+ * and the window object's, which is the size in CSS pixels (the exact one is not rounded).
+ */
+static void
+page_viewport_publish(
+	struct page *page,
+	int width,
+	int height)
+{
+	double scale;
+
+	scale = page->device_scale > 0.0 ? page->device_scale : 1.0;
+
+	/* The images that chose their picture by the viewport's size or the scale choose again when either changes (a box made before keeps the old one). */
+	if (page->images_responsive && (page->images_view_width != (double)width / scale || page->images_view_height != (double)height / scale ||
+	    page->images_view_scale != scale)) {
+		page->images_whole_generation++;
+		dom_note_change(&page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+	}
+	page->images_view_width = (double)width / scale;
+	page->images_view_height = (double)height / scale;
+	page->images_view_scale = scale;
 	page->viewport_width = width;
 	page->viewport_height = height;
-	bind_window_set_viewport(page->window, width, height);
+	bind_window_set_viewport_exact(page->window, (int)lround((double)width / scale), (int)lround((double)height / scale),
+	    (double)width / scale, (double)height / scale);
+}
+
+/*
+ * Tells the page the device pixels in a CSS pixel: the engines made already are under it, the window object's
+ * devicePixelRatio and viewport follow it.
+ */
+void
+page_set_device_scale(
+	struct page *page,
+	double scale)
+{
+	if (!(scale > 0.0))
+		scale = 1.0;
+	if (scale == page->device_scale)
+		return;
+	page->device_scale = scale;
+	if (page->css != NULL)
+		css_engine_set_base_zoom(page->css, (float)scale);
+	if (page->query_css != NULL)
+		css_engine_set_base_zoom(page->query_css, (float)scale);
+	bind_window_set_device_scale(page->window, scale);
+	page_viewport_publish(page, page->viewport_width, page->viewport_height);
 }
 
 /*
@@ -1480,9 +1534,7 @@ page_layout_run(
 		goto cleanup;
 
 	/* The window's size for the scripts, and the size their questions lay the page out at. */
-	page->viewport_width = width;
-	page->viewport_height = height;
-	bind_window_set_viewport(page->window, width, height);
+	page_viewport_publish(page, width, height);
 
 	/* The images the document names, fetched and decoded when they are new. */
 	error = page_load_images(page);
@@ -2158,7 +2210,9 @@ page_engine_fresh(
 		css_engine_set_view_transition(page->css, page->vt_active, page->vt_types, page->vt_type_count);
 		css_engine_set_color_scheme(page->css, page->dark);
 		css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
+		css_engine_set_base_zoom(page->css, (float)page->device_scale);
 		css_engine_set_container_lookup(page->css, page_container_size, page);
+		css_engine_set_element_url_resolver(page->css, page_style_url, page);
 		css_engine_set_motions(page->css, page->motions);
 		error = page_sheets_add(page);
 	}
@@ -2514,19 +2568,31 @@ page_animations_walk(
 {
 	const struct layout_box *child;
 	struct dom_element *element;
+	struct css_animation animation;
+	int count;
+	int index;
+	int sent;
 
 	if (depth > LAYOUT_DEPTH_MAX)
 		return;
 	for (child = box; child != NULL; child = child->next) {
-		if (child->node != NULL && child->node->type == DOM_ELEMENT && !child->vt_tree && child->style->animation_name != NULL &&
-		    child->continuation == 0 && child->split_of == NULL && child->style->animation_duration > 0.0f &&
-		    css_engine_has_keyframes(page->css, child->style->animation_name)) {
+		if (child->node != NULL && child->node->type == DOM_ELEMENT && !child->vt_tree && css_style_animates(child->style) &&
+		    child->continuation == 0 && child->split_of == NULL) {
+			/* Each animation of the style, the first one named anew when the element left the document. */
 			element = (struct dom_element *)child->node;
-			bind_animation_sync(page->window, (element->animation_left ? 4 : 1) + (child->style->animation_paused ? 8 : 0), element,
-			    child->style->animation_name,
-			    (double)child->style->animation_delay * 1000.0, (double)child->style->animation_duration * 1000.0,
-			    (double)child->style->animation_iterations);
-			element->animation_left = 0U;
+			count = css_animation_count(child->style);
+			sent = 0;
+			for (index = 0; index < count; index++) {
+				css_animation_at(child->style, index, &animation);
+				if (animation.name == NULL || animation.duration <= 0.0f || !css_engine_has_keyframes(page->css, animation.name))
+					continue;
+				bind_animation_sync(page->window, (sent == 0 && element->animation_left ? 4 : 1) + (animation.paused ? 8 : 0), element,
+				    animation.name, (double)animation.delay * 1000.0, (double)animation.duration * 1000.0,
+				    (double)animation.iterations);
+				sent = 1;
+			}
+			if (sent)
+				element->animation_left = 0U;
 		}
 		page_animations_walk(page, child->first_child, depth + 1);
 	}
@@ -3269,6 +3335,10 @@ page_paint(
 	/* The videos the list has, and whether a layer could show each (before the list goes into a scene). */
 	page_media_note_list(page);
 
+	/* The frames of other agents, told whether their videos may be layers where they are. */
+	if (page->frame_calls != NULL && page->frame_calls->remote_layers != NULL)
+		page->frame_calls->remote_layers(page->frame_calls_context, page);
+
 	/* Succeeded: the page has its display list. */
 	return 0;
 }
@@ -3725,6 +3795,11 @@ page_update_styles(
 	int pending;
 	int everything;
 	int error;
+
+	/* The base URL the elements' URLs are resolved against, noted before anything reads it. */
+	error = page_base_note(page);
+	if (error != 0)
+		return error;
 
 	/* Styles that are up to date stay. */
 	if (page->css != NULL &&
@@ -4544,8 +4619,10 @@ page_gather_styles(
 	css_engine_set_view_transition(page->css, page->vt_active, page->vt_types, page->vt_type_count);
 	css_engine_set_color_scheme(page->css, page->dark);
 	css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
+	css_engine_set_base_zoom(page->css, (float)page->device_scale);
 	css_engine_set_restyling(page->css, page_style_restyling, page);
 	css_engine_set_previous(page->css, page->retired_css);
+	css_engine_set_element_url_resolver(page->css, page_style_url, page);
 
 	/* The transitions that run go on through the new engine (without the table the styles are the cascade's alone). */
 	if (page->motions == NULL) {

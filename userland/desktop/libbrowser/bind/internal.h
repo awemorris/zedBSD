@@ -740,6 +740,20 @@ struct bind_event {
 	double pointer_width;
 	double pointer_height;
 	double pressure;
+	/* PointerEvent: the pen's tangential pressure, tilt and twist in degrees, its angles in radians, and the kind a constructor was given (NULL: pointer_type names it). */
+	double tangential_pressure;
+	int32_t tilt_x;
+	int32_t tilt_y;
+	int32_t twist;
+	double altitude;
+	double azimuth;
+	struct vm_string *pointer_kind;
+	/* WheelEvent: the depth and the unit of its distances (deltaZ, deltaMode), the legacy distances (wheelDeltaX, wheelDeltaY; 120 to a notch, positive is up and left) and whether the turn is a fling's (momentum). */
+	double delta_z;
+	uint32_t delta_mode;
+	int32_t wheel_delta_x;
+	int32_t wheel_delta_y;
+	int momentum;
 };
 
 /* Native canonical SVG node classification and text-content interfaces. */
@@ -1070,6 +1084,16 @@ int bind_iframe_allow_fullscreen_set(struct vm_realm *realm, vm_value this_value
 int bind_iframe_loading_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_iframe_loading_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
+/* HTMLImageElement's reflected attributes besides src (html-reflection.c). */
+int bind_image_srcset_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_image_srcset_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_image_sizes_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_image_sizes_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_image_loading_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_image_loading_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_image_decoding_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_image_decoding_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
 /* The listed controls' form owner getters (html-reflection.c). */
 int bind_button_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_fieldset_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1215,6 +1239,7 @@ int bind_split_classes(struct vm_realm *realm, const struct vm_string *classes, 
 /* The geometry of elements and the window's scrolling (geometry.c). */
 int bind_geometry_install(struct bind_window *window);
 int bind_element_padding_origin(struct bind_window *window, struct dom_element *element, double *x, double *y);
+int bind_element_layer_origin(struct bind_window *window, struct dom_element *element, int *found, double *x, double *y);
 void bind_window_scroll(const struct bind_window *window, double *x, double *y);
 void bind_window_scroll_move(struct bind_window *window, double x, double y);
 int bind_get_bounding_client_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1324,6 +1349,7 @@ int bind_wrap(struct bind_window *window, struct dom_node *node, vm_value *value
 int bind_elements_from_point(struct vm_realm *realm, struct dom_node *scope, const char *method, const char *interface, const vm_value *args, unsigned count, int all, vm_value *result);
 int bind_wrap_or_null(struct bind_window *window, struct dom_node *node, vm_value *value);
 struct dom_node *bind_node_of(vm_value value);
+struct bind_window *bind_document_window(struct dom_document *document);
 int bind_interface_prototype(struct bind_window *window, struct dom_document *document, int index, struct vm_object **prototype);
 int bind_this_node(struct vm_realm *realm, vm_value this_value, struct dom_node **node);
 int bind_argument_node(struct vm_realm *realm, vm_value value, struct dom_node **node);
@@ -1334,7 +1360,7 @@ int bind_validate_replace_all(struct vm_realm *realm, struct dom_node *parent, s
 int bind_validate_replace(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *child);
 int bind_validate_insert(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *reference);
 int bind_split_text(struct vm_realm *realm, struct dom_node *node, uint32_t offset, struct dom_node **created);
-int bind_clone_node(struct vm_realm *realm, struct dom_node *source, int deep, struct dom_node **created);
+int bind_clone_node(struct vm_realm *realm, struct dom_document *document, struct dom_node *source, int deep, struct dom_node **created);
 int bind_template_inert(const struct dom_node *node);
 int bind_images_adopted(struct dom_node *node);
 int bind_insert(struct vm_realm *realm, struct dom_node *parent, struct dom_node *node, struct dom_node *reference);
@@ -1448,6 +1474,7 @@ int bind_event_prepare(struct bind_window *window, struct dom_node *target, int 
 int bind_event_construct(struct vm_realm *realm, int interface, const vm_value *args, unsigned count, vm_value *result, struct bind_event **event);
 int bind_event_init_mouse(struct vm_realm *realm, vm_value init, struct bind_event *event);
 void bind_event_set_mouse(struct bind_event *event, const struct bind_mouse *mouse);
+void bind_event_set_pointer(struct bind_event *event, const struct bind_pointer *pointer);
 int bind_event_init_related(struct vm_realm *realm, vm_value init, struct bind_event *event);
 int bind_event_is_mouse(int interface);
 
@@ -1457,6 +1484,8 @@ int bind_event_ctrl_key(struct vm_realm *realm, vm_value this_value, const vm_va
 int bind_event_alt_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_event_meta_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_event_init_modifiers(struct vm_realm *realm, vm_value init, struct bind_event *event);
+int bind_mouse_get_modifier_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_event_init_keyboard(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_listeners_of(struct bind_window *window, vm_value target, int create, struct bind_listeners **listeners);
 int bind_node_listeners(struct dom_node *node, int create, struct bind_listeners **listeners);
 int bind_listeners_add(struct vm_heap *heap, struct bind_listeners *listeners, const struct bind_listener *listener, size_t position);

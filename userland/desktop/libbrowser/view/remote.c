@@ -257,7 +257,7 @@ struct view_remote {
 	int frames_count;
 	/*
 	 * The frames of its parent's document and its top's, as its window names them (struct remote_slot), the number
-	 * its parent's iframe has among its top's (0: its parent is its top), and the documents and their tree generations
+	 * its parent's iframe has among its top's (0: its parent is its top), and the documents and their embed generations
 	 * the lists were made from (NULL: made again at the next look).  The view's agent's holder makes them.
 	 */
 	struct wb_vector parent_slots;
@@ -294,6 +294,9 @@ struct view_remote {
 	double seen[4];
 	int seen_any;
 	int seen_changed;
+	/* Whether the parent's display list lets a layer below the window show the frame's videos (its item has layer_ok), and whether the frame's page has not been told it yet (the frames' lock). */
+	int layers;
+	int layers_changed;
 	/* The history of the iframe's frame, shared with its element (held, so that the next document is told it). */
 	struct bind_session *session;
 	/* Under its own lock: an animation frame of its page waits for a present (the present wakes the frame's thread). */
@@ -390,6 +393,7 @@ static int remote_yield(void *context);
 static uint64_t remote_presents(struct view_remote *remote);
 static int remote_frames_waiting(struct view_remote *remote);
 static void remote_seen_give(struct view_remote *remote, struct page *page, int only_changed);
+static void remote_layers_give(struct view_remote *remote, struct page *page, int only_changed);
 static uint64_t remote_deadline(struct view_remote *remote);
 static double remote_time(const struct view_remote *remote);
 static int remote_count_frames(struct page *page);
@@ -1117,6 +1121,71 @@ view_remotes_seen(
 		wb_mutex_unlock(&remotes->lock);
 	}
 	remotes->seeing = 0;
+}
+
+/*
+ * Finds again whether each frame of other agents of a page has an item in the
+ * page's display list that lets a layer below the window show videos (the
+ * list has just been made), and wakes the thread of the ones it changed for.
+ */
+void
+view_remotes_layers(
+	void *context,
+	struct page *page)
+{
+	struct view_remotes *remotes;
+	struct view_remote *remote;
+	const struct paint_item *item;
+	size_t index;
+	size_t other;
+	int layers;
+
+	remotes = view_frames_remotes(context);
+	if (remotes == NULL || !page->painted)
+		return;
+	for (index = 0; index < remotes->live.count; index++) {
+		remote = *(struct view_remote **)wb_vector_at(&remotes->live, index);
+		if (remote->page != page)
+			continue;
+		/* Every item that draws the frame must allow it (none: no layer). */
+		layers = -1;
+		for (other = 0; other < page->paint.items.count; other++) {
+			item = wb_vector_at(&page->paint.items, other);
+			if (item->kind == PAINT_FRAME && item->frame == remote->number && layers != 0)
+				layers = item->layer_ok != 0;
+		}
+		if (layers < 0)
+			layers = 0;
+		wb_mutex_lock(&remotes->lock);
+		if (layers != remote->layers) {
+			remote->layers = layers;
+			remote->layers_changed = 1;
+			wb_mutex_lock(&remote->lock);
+			remote->rung = 1;
+			wb_cond_signal(&remote->changed);
+			wb_mutex_unlock(&remote->lock);
+		}
+		wb_mutex_unlock(&remotes->lock);
+	}
+}
+
+/* Gives a frame's page whether its videos may be layers (only when it was not given since it changed, if only_changed). */
+static void
+remote_layers_give(
+	struct view_remote *remote,
+	struct page *page,
+	int only_changed)
+{
+	int changed;
+	int layers;
+
+	wb_mutex_lock(&remote->remotes->lock);
+	changed = remote->layers_changed;
+	layers = remote->layers;
+	remote->layers_changed = 0;
+	wb_mutex_unlock(&remote->remotes->lock);
+	if (changed || !only_changed)
+		page_set_video_layers(page, layers);
 }
 
 /* Gives a frame's page what of it the top-level viewport shows (only when it was not given since it changed, if only_changed). */
@@ -2804,8 +2873,8 @@ remote_slots_visit(
 
 /*
  * Makes again the lists of the frames of a frame's parent's document and its top's, which its window names by number
- * (the view's agent held), unless nothing changed in the documents since they were made (force: whatever they were made
- * of).  A list that cannot be made stays as it was.
+ * (the view's agent held), unless no iframe went in or out of the documents since they were made (their embed
+ * generations; force: whatever they were made of).  A list that cannot be made stays as it was.
  */
 static void
 remote_slots_refresh(
@@ -2831,7 +2900,7 @@ remote_slots_refresh(
 	if (parent == NULL || top == NULL || parent->detached || top->detached || parent->document == NULL || top->document == NULL)
 		return;
 	if (!force && remote->slots_parent_document == parent->document && remote->slots_top_document == top->document &&
-	    remote->slots_parent_generation == parent->document->tree_generation && remote->slots_top_generation == top->document->tree_generation)
+	    remote->slots_parent_generation == parent->document->embed_generation && remote->slots_top_generation == top->document->embed_generation)
 		return;
 
 	/* The lists, each in one walk; the number its parent's iframe has among its top's frames. */
@@ -2864,8 +2933,8 @@ remote_slots_refresh(
 	remote->parent_number = parent_number;
 	remote->slots_parent_document = parent->document;
 	remote->slots_top_document = top->document;
-	remote->slots_parent_generation = parent->document->tree_generation;
-	remote->slots_top_generation = top->document->tree_generation;
+	remote->slots_parent_generation = parent->document->embed_generation;
+	remote->slots_top_generation = top->document->embed_generation;
 
 	wb_mutex_unlock(&remotes->lock);
 	wb_vector_release(&old_parent);
@@ -3387,8 +3456,8 @@ remote_presents(
 
 /*
  * A frame's round, one task of its page's agent: the responses to show,
- * the messages and inputs, its requests' callbacks, its timers and images,
- * the navigation its script asked for, the end of its load.
+ * the messages and inputs, its requests' callbacks, its timers, images and
+ * media, the navigation its script asked for, the end of its load.
  */
 static void
 remote_round(
@@ -3478,6 +3547,7 @@ remote_round(
 
 	/* What of the frame is shown moved. */
 	remote_seen_give(remote, remote->own, 1);
+	remote_layers_give(remote, remote->own, 1);
 
 	/*
 	 * The rendering updates an animation frame's chance made due, of the page's window and of the frames inside
@@ -3499,6 +3569,9 @@ remote_round(
 		if (error == 0)
 			error = page_images_checkpoint(remote->own);
 		(void)error;
+
+		/* The media's engines: their states and the pictures due. */
+		page_media_process(remote->own);
 	}
 	vm_agent_task_end(agent);
 
@@ -3594,6 +3667,7 @@ remote_show(
 		return;
 	}
 	remote_seen_give(remote, made, 0);
+	remote_layers_give(remote, made, 0);
 	remote->own = made;
 	remote->told = 0;
 	remote->epoch_ns = wb_os_monotonic_ns();
@@ -3700,6 +3774,7 @@ remote_input(
 			return;
 		}
 		canceled = 0;
+		pointer.contact = entry->contact;
 		if (entry->touch == VIEW_REMOTE_TAP_PRESS) {
 			(void)page_pointer_compat(page, PAGE_POINTER_PRESS, entry->contact, &pointer, &canceled);
 			if (!canceled && pointer.button == BROWSER_BUTTON_PRIMARY)
@@ -4053,7 +4128,7 @@ remote_commit(
 	view_front_wake_drawing(view_front_of(remotes->view));
 }
 
-/* When a frame's next timer, image or picture is due on the monotonic clock (UINT64_MAX: none). */
+/* When a frame's next timer, image, picture or media is due on the monotonic clock (UINT64_MAX: none). */
 static uint64_t
 remote_deadline(
 	struct view_remote *remote)
@@ -4061,6 +4136,9 @@ remote_deadline(
 	double due;
 	double wait;
 	uint64_t now;
+	uint64_t media_ns;
+	uint64_t timer_ns;
+	int media;
 	int ready;
 	int timer;
 
@@ -4074,15 +4152,24 @@ remote_deadline(
 	ready = bind_navigation_pending(remote->own->window);
 	if (ready)
 		return now;
+
+	/* A playing video's next picture, or a media element's choice of a resource. */
+	media_ns = UINT64_MAX;
+	media = page_media_timeout(remote->own);
+	if (media >= 0)
+		media_ns = now + (uint64_t)media * 1000000ULL;
+
+	/* The page's next timer, and the sooner of the two. */
 	timer = page_next_timer(remote->own, &due);
 	if (!timer)
-		return UINT64_MAX;
+		return media_ns;
 	wait = due - remote_time(remote);
 	if (wait <= 0.0)
 		return now;
 	if (wait > 3600000.0)
 		wait = 3600000.0;
-	return now + (uint64_t)(wait * 1000000.0);
+	timer_ns = now + (uint64_t)(wait * 1000000.0);
+	return timer_ns < media_ns ? timer_ns : media_ns;
 }
 
 /* The page's clock of a frame, in milliseconds since its page was made. */

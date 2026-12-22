@@ -1602,6 +1602,7 @@ box_build_element(
 	struct layout_kind kinds;
 	const struct img_bitmap *image;
 	int64_t started;
+	float unused_density;
 	int out_of_flow;
 	int floating;
 	int replaced;
@@ -1668,12 +1669,12 @@ box_build_element(
 	image = NULL;
 	if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG && tree->image_lookup != NULL) {
 		started = layout_profile_construct_start();
-		image = tree->image_lookup(tree->image_context, css, element, style);
+		image = tree->image_lookup(tree->image_context, css, element, style, &unused_density);
 		layout_profile_construct_add(LAYOUT_CONSTRUCT_IMAGE, started);
 	}
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT && tree->image_lookup != NULL) {
 		started = layout_profile_construct_start();
-		image = tree->image_lookup(tree->image_context, css, element, style);
+		image = tree->image_lookup(tree->image_context, css, element, style, &unused_density);
 		layout_profile_construct_add(LAYOUT_CONSTRUCT_IMAGE, started);
 	}
 
@@ -1712,7 +1713,7 @@ box_build_element(
 			box->image = image;
 		else if (tree->image_lookup != NULL) {
 			started = layout_profile_construct_start();
-			box->image = tree->image_lookup(tree->image_context, css, element, box->style);
+			box->image = tree->image_lookup(tree->image_context, css, element, box->style, &box->image_density);
 			layout_profile_construct_add(LAYOUT_CONSTRUCT_IMAGE, started);
 		}
 	}

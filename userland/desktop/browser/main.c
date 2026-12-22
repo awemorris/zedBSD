@@ -145,6 +145,7 @@ struct main_options {
 	unsigned frames;
 	unsigned screen_width;
 	unsigned screen_height;
+	double device_scale;
 };
 
 /*
@@ -235,6 +236,7 @@ static int main_parse_frames(const char *text, unsigned *frames);
 static int main_write_ppm(const char *path, const uint32_t *pixels, unsigned width, unsigned height);
 static int main_parse_size(const char *text, unsigned *size);
 static int main_parse_screen(const char *text, unsigned *width, unsigned *height);
+static int main_parse_scale(const char *text, double *scale);
 static int main_parse_budget(const char *text, double *budget);
 static const char *main_value(const char *argument, const char *name);
 static void main_usage(FILE *stream);
@@ -550,6 +552,16 @@ main_open(
 		fprintf(stderr, "browser: cannot make a view: %s\n", wb_os_error_text(error));
 		main_close(page);
 		return 1;
+	}
+
+	/* The device pixels in a CSS pixel, when --device-scale gave it (the size is the view's, in device pixels). */
+	if (options->device_scale != 1.0) {
+		error = browser_view_resize_scaled(page->view, options->shell.width, options->shell.height, options->device_scale);
+		if (error != 0) {
+			fprintf(stderr, "browser: cannot set the scale: %s\n", wb_os_error_text(error));
+			main_close(page);
+			return 1;
+		}
 	}
 
 	/* The screen's size the pages see, when --screen gave it. */
@@ -1122,6 +1134,7 @@ main_draw_gpu_frame(
 	if (error == 0 && result != VK_SUCCESS)
 		error = EIO;
 	if (error != 0) {
+		browser_view_submitted(view, 0);
 		vkDestroyCommandPool(gpu->device, pool, NULL);
 		return error;
 	}
@@ -1230,6 +1243,7 @@ main_parse(
 	options->shell.height = MAIN_DEFAULT_HEIGHT;
 	options->settle_budget = MAIN_SETTLE_BUDGET;
 	options->frames = 1U;
+	options->device_scale = 1.0;
 
 	/* Takes each word in turn. */
 	for (index = 1; index < argc; index++) {
@@ -1459,6 +1473,16 @@ main_parse(
 			continue;
 		}
 
+		/* The device pixels in a CSS pixel the headless pages are shown in. */
+		value = main_value(argv[index], "--device-scale=");
+		if (value != NULL) {
+			error = main_parse_scale(value, &options->device_scale);
+			if (error != 0)
+				return error;
+
+			continue;
+		}
+
 		/* An unknown option is refused. */
 		if (argv[index][0] == '-') {
 			fprintf(stderr, "browser: unknown option %s\n", argv[index]);
@@ -1544,6 +1568,28 @@ main_parse_size(
 
 	/* Succeeded: the size fits. */
 	*size = (unsigned)value;
+	return 0;
+}
+
+/* Reads a device scale, a number from 0.25 to 8. */
+static int
+main_parse_scale(
+	const char *text,
+	double *scale)
+{
+	double value;
+	char *end;
+
+	/* A number that ends the word, in the range a view takes. */
+	errno = 0;
+	value = strtod(text, &end);
+	if (errno != 0 || end == text || *end != '\0' || !(value >= 0.25 && value <= 8.0)) {
+		fprintf(stderr, "browser: --device-scale takes 0.25 to 8\n");
+		return EINVAL;
+	}
+
+	/* Succeeded: the scale fits. */
+	*scale = value;
 	return 0;
 }
 
@@ -1637,9 +1683,9 @@ main_usage(
 	/* Lists the forms of the command line. */
 	fprintf(stream,
 		"usage: browser [--display=NAME] [--width=N] [--height=N] [--ca-file=PEM] [--no-gpu] [--no-video-layer] [URL]\n"
-		"       browser --dump=dom|style|layout|paint [--width=N] [--height=N] [--font=PATH]\n"
+		"       browser --dump=dom|style|layout|paint [--width=N] [--height=N] [--device-scale=S] [--font=PATH]\n"
 		"                        [--mono-font=PATH] [--fallback-font=PATH] FILE\n"
-		"       browser --run [--width=N] [--height=N] [--screen=WxH] FILE\n"
+		"       browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] FILE\n"
 		"       browser --render|--render-gpu --output=OUT.ppm [--width=N] [--height=N] [--font=PATH] [--async]\n"
 		"                        [--mono-font=PATH] [--fallback-font=PATH] [--render-frames=1..360] FILE\n"
 		"       browser --dump=ast [--module] [--strict] FILE.js\n"

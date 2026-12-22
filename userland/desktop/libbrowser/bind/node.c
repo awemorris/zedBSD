@@ -118,6 +118,22 @@ const struct bind_interface bind_node_interface = {
 };
 
 /*
+ * Reports the window whose realm makes a document's new objects: the document's own view, or for a template's
+ * contents that of the document they are for (NULL: neither).
+ */
+struct bind_window *
+bind_document_window(
+	struct dom_document *document)
+{
+	/* A document with a view makes its objects in its own realm. */
+	if (document->view != NULL)
+		return document->view;
+
+	/* A template's contents have none, and use the view of the document they are for. */
+	return document->template_view;
+}
+
+/*
  * Finds the prototype of an interface for the objects a document's nodes make:
  * the document's own snapshot when it has one, else its window's.
  */
@@ -128,12 +144,14 @@ bind_interface_prototype(
 	int index,
 	struct vm_object **prototype)
 {
+	struct bind_window *owner;
 	vm_value snapshot;
 	int status;
 
-	/* A borrowed method still creates objects in the Document's owning realm. */
-	if (document->view != NULL)
-		window = document->view;
+	/* A borrowed method still creates objects in the Document's owning realm; a template's contents, in that of the document they are for. */
+	owner = bind_document_window(document);
+	if (owner != NULL)
+		window = owner;
 
 	/* XML factory nodes use a traced snapshot even through another realm's method. */
 	if (document->binding_prototypes != NULL) {
@@ -1988,7 +2006,7 @@ node_clone(
 	}
 
 	/* The checked shared helper publishes only a complete native copy. */
-	status = bind_clone_node(realm, node, deep, &clone);
+	status = bind_clone_node(realm, node->document, node, deep, &clone);
 	if (status != 0) {
 		vm_heap_remove_root(realm->heap, &copy_root);
 		vm_heap_remove_root(realm->heap, &source_root);

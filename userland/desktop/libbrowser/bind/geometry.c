@@ -1646,6 +1646,47 @@ bind_element_padding_origin(
 	return 1;
 }
 
+/*
+ * Finds where the layer an element paints in starts on the page, in CSS
+ * pixels (the border box of the element itself or of the nearest ancestor
+ * that is positioned or makes the containing block of fixed boxes); found
+ * says whether there is one.
+ */
+int
+bind_element_layer_origin(
+	struct bind_window *window,
+	struct dom_element *element,
+	int *found,
+	double *x,
+	double *y)
+{
+	struct dom_node *walk;
+	struct bind_box box;
+	int position;
+	int error;
+
+	/* The element and then its ancestors. */
+	*found = 0;
+	for (walk = &element->node; walk != NULL && walk->type == DOM_ELEMENT; walk = dom_flat_parent(walk)) {
+		error = geometry_position(window, (struct dom_element *)walk, &position);
+		if (error != 0)
+			return error;
+		if (position == CSS_POSITION_STATIC)
+			continue;
+
+		/* The first layer with a box. */
+		if (geometry_box(window, (struct dom_element *)walk, &box)) {
+			*found = 1;
+			*x = box.x;
+			*y = box.y;
+			return 0;
+		}
+	}
+
+	/* Succeeded: there is no layer, or the layer's place. */
+	return 0;
+}
+
 /* Tells whether an element is the document's root element (the html element). */
 static int
 geometry_is_root(

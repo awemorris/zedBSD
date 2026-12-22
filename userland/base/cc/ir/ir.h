@@ -406,7 +406,7 @@ struct ir_param {
 	enum ir_type type;
 	enum ir_ext ext;
 	ir_vreg vreg;			/* scalar parameter value */
-	uint32_t slot;			/* IR_BLK: the slot the backend fills from the ABI locations */
+	uint32_t slot;			/* IR_BLK: the slot the backend fills from the ABI locations, of the layout's size and at least the layout's alignment (the front end raises it to that of the type) */
 	const struct ir_agg *agg;	/* IR_BLK only */
 };
 
@@ -439,7 +439,7 @@ struct ir_func {
 	int calls_alloca;
 	int saves_all_callee_saved;	/* __builtin_unwind_init: every callee-saved register is saved in the prologue */
 	enum ir_inline_mode inline_mode;	/* how callers may copy this body; IR_INLINE_DEFAULT by default */
-	int calls_returns_twice;	/* the body calls setjmp or a function like it: a register value does not survive the second return, so no pass may move values across calls; 0 by default */
+	int calls_returns_twice;	/* the body calls setjmp or a function like it: the front end keeps every local variable of such a function in memory, so the passes that turn a slot into a register and the passes that move a value across blocks leave it alone, and no other function copies it or takes its body; 0 by default */
 	struct zc_vec omp_regions;	/* struct ir_omp_region, in the order om_region_begin made them; empty (made by ir_func_new) in a function with no OpenMP region and after outlining */
 };
 
@@ -1315,5 +1315,13 @@ unsigned ir_opt_release_slots(struct ir_func *func);
  * target and the symbols that calls refer to.
  */
 void ir_opt_function(const struct ir_module *module, struct ir_func *func);
+
+/*
+ * Optimizes every function of the module, the callees before their callers,
+ * and copies the bodies of small functions, of functions called once and of
+ * functions declared always_inline into the calls that name them.  The
+ * module must not be marked no_inline; ir_opt_run calls this itself.
+ */
+void ir_inline_run(struct ir_module *module);
 
 #endif

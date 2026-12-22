@@ -1003,6 +1003,117 @@ page_document_base(
 }
 
 /*
+ * Notes the document's base URL as of the document's url_epoch when it is not the one noted last, so that an element's URLs can
+ * be resolved against the base of the epoch they were set in.  It writes nothing while the epoch is the one noted already.  The
+ * oldest are dropped past 64.
+ *
+ * Returns ENOMEM when a copy cannot be made.
+ */
+int
+page_base_note(
+	struct page *page)
+{
+	struct page_base_mark mark;
+	struct page_base_mark *last;
+	const char *base;
+	size_t index;
+	int error;
+
+	/* Nothing to note without a document and a location. */
+	if (page->document == NULL || page->base == NULL)
+		return 0;
+
+	/* Another document starts the notes again. */
+	if (page->base_marks_document != page->document) {
+		page_base_release(page);
+		page->base_marks_document = page->document;
+	}
+
+	/* The epoch noted already. */
+	if (page->base_marks_valid && page->base_marks_epoch == page->document->url_epoch)
+		return 0;
+
+	/* The base of now, kept when it differs from the last one noted. */
+	error = page_document_base(page, &base);
+	if (error != 0)
+		return error;
+	last = page->base_marks.count == 0 ? NULL : wb_vector_at(&page->base_marks, page->base_marks.count - 1U);
+	if (last == NULL || strcmp(last->base, base) != 0) {
+		mark.epoch = page->document->url_epoch;
+		mark.base = strdup(base);
+		if (mark.base == NULL)
+			return ENOMEM;
+		error = wb_vector_push(&page->base_marks, &mark);
+		if (error != 0) {
+			free(mark.base);
+			return error;
+		}
+
+		/* The oldest is dropped past the limit. */
+		if (page->base_marks.count > 64U) {
+			last = wb_vector_at(&page->base_marks, 0);
+			free(last->base);
+			for (index = 1; index < page->base_marks.count; index++) {
+				last = wb_vector_at(&page->base_marks, index);
+				*(struct page_base_mark *)wb_vector_at(&page->base_marks, index - 1U) = *last;
+			}
+			wb_vector_pop(&page->base_marks);
+		}
+	}
+
+	/* Succeeded: the epoch is noted. */
+	page->base_marks_epoch = page->document->url_epoch;
+	page->base_marks_valid = 1;
+	return 0;
+}
+
+/*
+ * Finds the base URL an element's URLs are resolved against: the one of the epoch they were set in.  NULL when it is not known
+ * (the element is of another document, or the base of now is not noted yet): the caller then resolves against the base of now.
+ * It writes nothing.
+ */
+const char *
+page_base_of(
+	struct page *page,
+	const struct dom_element *element)
+{
+	const struct page_base_mark *mark;
+	size_t index;
+
+	/* Only the page's own document, as noted for its epoch of now. */
+	if (page->document == NULL || element->node.document != page->document || page->base_marks_document != page->document ||
+	    !page->base_marks_valid || page->base_marks_epoch != page->document->url_epoch || page->base_marks.count == 0)
+		return NULL;
+
+	/* The latest base noted at or before the element's epoch, or the first when it came before them all. */
+	for (index = page->base_marks.count; index != 0; index--) {
+		mark = wb_vector_at(&page->base_marks, index - 1U);
+		if (mark->epoch <= element->url_epoch)
+			return mark->base;
+	}
+	mark = wb_vector_at(&page->base_marks, 0);
+	return mark->base;
+}
+
+/* Gives back the notes of the base URLs. */
+void
+page_base_release(
+	struct page *page)
+{
+	struct page_base_mark *mark;
+	size_t index;
+
+	/* Each copy, then the table. */
+	for (index = 0; index < page->base_marks.count; index++) {
+		mark = wb_vector_at(&page->base_marks, index);
+		free(mark->base);
+	}
+	wb_vector_clear(&page->base_marks);
+	page->base_marks_document = NULL;
+	page->base_marks_valid = 0;
+}
+
+/*
  * Resolves a target against the document's base URL, as
  * page_resolve_location does against a location: a local file's path,
  * or the URL.

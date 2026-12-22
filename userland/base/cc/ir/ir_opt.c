@@ -341,6 +341,12 @@ ir_opt_run(
 	if (level < 1)
 		return;
 
+	/* The inliner optimizes each function, callees first, and copies the small ones into their callers. */
+	if (module->no_inline == 0) {
+		ir_inline_run(module);
+		return;
+	}
+
 	/* Optimizes the body of each defined function. */
 	symbol_count = ir_symbol_count(module);
 	for (symbol_number = 0;

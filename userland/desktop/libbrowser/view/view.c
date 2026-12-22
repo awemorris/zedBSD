@@ -219,6 +219,9 @@ struct view_prefetch_script {
 	int arrived;
 	/* A preload (late is PAGE_SCAN_PRELOAD) the page keeps a place for while it is on its way (NULL once it ended or the page let it go). */
 	struct page_prefetched *pending;
+	/* The CORS mode it is fetched in (a PAGE_CORS_*), and the origin a CORS one is asked from (NULL for none). */
+	int cors;
+	char *cors_origin;
 	/* The next of the view's preloads kept for a page after its load let the list of the load go (view->preloads). */
 	struct view_prefetch_script *next;
 	int error;
@@ -298,6 +301,8 @@ struct browser_view {
 	layout_unit overscroll_y;
 	unsigned width;
 	unsigned height;
+	/* The device pixels in a CSS pixel (1 at first). */
+	double device_scale;
 	int resized;
 	int dark;
 	/* The screen's size in CSS pixels the program told (0 and 0: not known). */
@@ -585,7 +590,7 @@ static unsigned view_button_bit(int button);
 static void view_pointer_at(const struct browser_view *view, float x, float y, int button, uint32_t modifiers, struct page_pointer *pointer);
 static unsigned view_bind_modifiers(uint32_t modifiers);
 static void view_changed(struct browser_view *view);
-static int view_click(struct browser_view *view, float x, float y, uint32_t modifiers);
+static int view_click(struct browser_view *view, float x, float y, uint32_t modifiers, uint32_t contact);
 static void view_follow_link(struct browser_view *view, const char *href, const char *referrer, int referrer_policy, const char *initiator);
 static int view_refuses_top_data(struct browser_view *view, const char *href);
 static int view_link_runs_script(const char *href);
@@ -713,6 +718,7 @@ browser_view_create(
 	made->stack_base = options->stack_base;
 	made->width = options->width;
 	made->height = options->height;
+	made->device_scale = 1.0;
 	made->fetch = options->fetch;
 	made->press_button = -1;
 	made->has_focus = 1;
@@ -1215,6 +1221,20 @@ browser_view_resize(
 	unsigned width,
 	unsigned height)
 {
+	return browser_view_resize_scaled(view, width, height, 0.0);
+}
+
+/*
+ * Gives the view a new size and the device pixels in a CSS pixel (0: the one it has): the page is laid out
+ * at it again.
+ */
+int
+browser_view_resize_scaled(
+	struct browser_view *view,
+	unsigned width,
+	unsigned height,
+	double scale)
+{
 	int windowed;
 	int error;
 
@@ -1222,19 +1242,25 @@ browser_view_resize(
 	error = view_dimensions(width, height);
 	if (error != 0)
 		return error;
+	if (scale != 0.0 && !(scale >= 0.25 && scale <= 8.0))
+		return EINVAL;
 
-	/* A view of its own threads: the program's thread only queues the size. */
+	/* A view of its own threads: the program's thread only queues the size (and the scale, resolved on the view's thread). */
 	windowed = view_front_window(view);
 	if (windowed) {
-		error = view_front_resize(view, width, height);
+		error = view_front_resize(view, width, height, scale);
 		return error;
 	}
 
 	/* The size, and the page's scripts see it. */
+	if (scale == 0.0)
+		scale = view->device_scale;
 	view->width = width;
 	view->height = height;
+	view->device_scale = scale;
 	if (view->page == NULL)
 		return 0;
+	page_set_device_scale(view->page, scale);
 	page_set_viewport(view->page, (int)width, (int)height);
 
 	/* The page is laid out at the new size when it is drawn next. */
@@ -2191,6 +2217,7 @@ view_pointer_button_run(
 		if (error != 0)
 			return error;
 		view_pointer_at(view, x, y, button, modifiers, &pointer);
+		pointer.contact = contact;
 		error = page_mouse_event(view->page, "contextmenu", &pointer, &menu);
 		if (error != 0)
 			return error;
@@ -2205,7 +2232,7 @@ view_pointer_button_run(
 
 	/* The main button's click. */
 	if (button == BROWSER_BUTTON_PRIMARY) {
-		error = view_click(view, x, y, modifiers);
+		error = view_click(view, x, y, modifiers, contact);
 		if (error != 0)
 			return error;
 		return 0;
@@ -2217,6 +2244,7 @@ view_pointer_button_run(
 		if (error != 0)
 			return error;
 		view_pointer_at(view, x, y, button, modifiers, &pointer);
+		pointer.contact = contact;
 		error = page_mouse_event(view->page, "auxclick", &pointer, &menu);
 		if (error != 0)
 			return error;
@@ -2852,8 +2880,9 @@ browser_view_wheel_notify(
 
 /*
  * A key is pressed (repeat when held) or let go: the page gets keydown or
- * keyup at its focused element, and keypress for a key that types text;
- * unless keydown is canceled, the view does the key's default action.
+ * keyup at its focused element, and keypress for a key that types text
+ * or for Enter; unless keydown is canceled, the view does the key's
+ * default action.
  */
 int
 browser_view_key(
@@ -2871,6 +2900,8 @@ browser_view_key(
 	const char *type;
 	int canceled;
 	int handled;
+	int typing;
+	int entering;
 	int error;
 	int windowed;
 
@@ -2923,13 +2954,15 @@ browser_view_key(
 	if (!pressed || canceled)
 		return 0;
 
-	/* A key that types text without Control, Alt or Meta gets keypress too, with the text as its key. */
+	/* A key that types text without Control, Alt or Meta gets keypress too, with the text as its key; so does Enter, under its own name. */
+	typing = text != NULL && text[0] != '\0';
+	entering = strcmp(event.key, "Enter") == 0;
 	if (view->page != NULL &&
-	    text != NULL &&
-	    text[0] != '\0' &&
+	    (typing || entering) &&
 	    (modifiers & (BROWSER_MOD_CTRL | BROWSER_MOD_ALT | BROWSER_MOD_META)) == 0U) {
 		typed = event;
-		typed.key = text;
+		if (typing && !entering)
+			typed.key = text;
 		error = page_key_event(view->page, "keypress", &typed, &canceled);
 		if (error != 0)
 			return error;
@@ -5402,6 +5435,25 @@ view_loader(
 }
 
 /*
+ * Fills the answers of a published state: the page's to the fingers that went
+ * down, whether it has a touch-action, and the view's to the program's scroll
+ * gestures (the rest of the state is not touched).
+ */
+void
+view_fill_answers(
+	const struct browser_view *view,
+	struct view_snapshot *snapshot)
+{
+	memcpy(snapshot->touch_answers, view->touch_answers, sizeof(snapshot->touch_answers));
+	snapshot->touch_answer_next = view->touch_answer_next;
+	snapshot->touch_actions_used = 0;
+	if (view->page != NULL)
+		snapshot->touch_actions_used = view->page->touch_actions_used;
+	memcpy(snapshot->scroll_answers, view->scroll_answers, sizeof(snapshot->scroll_answers));
+	snapshot->scroll_answer_next = view->scroll_answer_next;
+}
+
+/*
  * Fills the state a view of its own threads publishes, on its script
  * thread (the strings are the state's own), but the document's height and
  * the scroll's range, which need the page laid out (the caller fills them).
@@ -5438,15 +5490,8 @@ view_fill_snapshot(
 	snapshot->width = view->width;
 	snapshot->height = view->height;
 
-	/* The page's answers to the fingers that went down, and whether it has a touch-action. */
-	memcpy(snapshot->touch_answers, view->touch_answers, sizeof(snapshot->touch_answers));
-	snapshot->touch_answer_next = view->touch_answer_next;
-	if (view->page != NULL)
-		snapshot->touch_actions_used = view->page->touch_actions_used;
-
-	/* The view's answers to the program's scroll gestures. */
-	memcpy(snapshot->scroll_answers, view->scroll_answers, sizeof(snapshot->scroll_answers));
-	snapshot->scroll_answer_next = view->scroll_answer_next;
+	/* The page's answers to the fingers that went down, whether it has a touch-action, and the view's answers to the program's scroll gestures. */
+	view_fill_answers(view, snapshot);
 
 	/* The text input: its session, its caret, and the value around the caret. */
 	snapshot->text_session = browser_view_text_session(view);
@@ -5731,6 +5776,7 @@ view_make_page(
 	}
 
 	/* Its scripts see the view's size and its fonts, write their console through the view, and count time from now. */
+	page_set_device_scale(made, view->device_scale);
 	page_set_viewport(made, (int)view->width, (int)view->height);
 	page_set_color_scheme(made, view->dark);
 	page_set_screen(made, (int)view->screen_width, (int)view->screen_height);
@@ -5760,7 +5806,7 @@ view_make_page(
 	page_set_session_areas(made, &view->session_areas);
 
 	/* Its videos may be shown in the layers of the view's board. */
-	page_set_video(made, view->video);
+	page_set_video(made, view->video, 1);
 
 	/* Succeeded: the page is empty. */
 	*page = made;
@@ -5772,7 +5818,7 @@ view_make_page(
  * and agent (no frame calls: its iframes keep its agent and its thread),
  * the size its parent lays it out at, the view's fonts, its console
  * through the view, the view's loader (its requests go through the
- * calling thread's client) and instance.
+ * calling thread's client), instance and board of videos.
  */
 int
 view_make_remote_page(
@@ -5809,6 +5855,9 @@ view_make_remote_page(
 	page_set_instance(made, view->instance);
 	page_set_session_areas(made, &view->session_areas);
 	page_set_window_opener(made, view->callbacks.open_window != NULL);
+
+	/* Its videos' pictures are taken by the view's presenter and drawn by the view's drawing, not by its thread; no layer shows them. */
+	page_set_video(made, view->video, 0);
 
 	/* Succeeded: the page is empty. */
 	*page = made;
@@ -6524,17 +6573,22 @@ view_prefetch_start(
 	const char *mime,
 	size_t mime_length)
 {
-	struct net_send cookies;
+	struct net_send send;
 	struct view_prefetch_script *script;
 	struct wb_vector locations;
 	struct wb_vector kinds;
 	struct wb_vector offsets;
 	struct wb_vector late;
 	struct wb_vector policies;
+	struct wb_vector modes;
+	struct wb_buffer header;
+	struct bind_origin origin;
+	struct net_url parsed;
 	struct page *page;
 	char *location;
 	char *copy;
 	size_t index;
+	size_t step;
 	int policy;
 	int pieces;
 	int error;
@@ -6542,13 +6596,22 @@ view_prefetch_start(
 	/* Nothing waits yet. */
 	view_prefetch_clear(view);
 
+	/* The origin the document's requests are made from, as its page will have it (one its headers sandbox is opaque). */
+	memset(&parsed, 0, sizeof(parsed));
+	if ((view->arrived_sandbox & BIND_SANDBOX_ORIGIN) != 0 || net_url_parse(url, strlen(url), NULL, &parsed) != 0)
+		bind_origin_opaque(&origin);
+	else
+		(void)bind_origin_of_url(&parsed, &origin);
+	net_url_release(&parsed);
+
 	/* The scripts and sheets the document names (a failure to scan leaves the parser to read them). */
 	wb_vector_init(&locations, sizeof(char *));
 	wb_vector_init(&kinds, sizeof(int));
 	wb_vector_init(&offsets, sizeof(size_t));
 	wb_vector_init(&late, sizeof(int));
 	wb_vector_init(&policies, sizeof(int));
-	error = page_scan_scripts(url, bytes, length, &locations, &kinds, &offsets, &late, &policies);
+	wb_vector_init(&modes, sizeof(int));
+	error = page_scan_scripts(url, bytes, length, &locations, &kinds, &offsets, &late, &policies, &modes);
 
 	/* None: the document need not wait. */
 	if (error != 0 || locations.count == 0) {
@@ -6563,12 +6626,20 @@ view_prefetch_start(
 		wb_vector_release(&offsets);
 		wb_vector_release(&late);
 		wb_vector_release(&policies);
+		wb_vector_release(&modes);
 		return error;
 	}
 
-	/* A fetch for each one, before the page is made (its requests need not wait for the realm); one that cannot start is left to the parser. */
+	/*
+	 * A fetch for each one, before the page is made (its requests need not wait for the realm); one that cannot start is left to the parser.
+	 * The ones the parse or the first paint waits for (the parser's scripts and the style sheets) go first, then the ones only the end of
+	 * the parse or a later script needs: the loader serves its requests in the order they come.  Each pass walks the locations once.
+	 */
 	error = 0;
-	for (index = 0; index < locations.count; index++) {
+	for (step = 0; step < 2U * locations.count; step++) {
+		index = step % locations.count;
+		if ((*(const int *)wb_vector_at(&late, index) != 0) != (step >= locations.count))
+			continue;
 		location = *(char **)wb_vector_at(&locations, index);
 
 		/* Without memory the locations only go. */
@@ -6590,6 +6661,7 @@ view_prefetch_start(
 		script->location = location;
 		script->offset = *(const size_t *)wb_vector_at(&offsets, index);
 		script->late = *(const int *)wb_vector_at(&late, index);
+		script->cors = *(const int *)wb_vector_at(&modes, index);
 		wb_buffer_init(&script->mime);
 		wb_buffer_init(&script->headers);
 		wb_buffer_init(&script->bytes);
@@ -6606,14 +6678,26 @@ view_prefetch_start(
 		policy = *(const int *)wb_vector_at(&policies, index);
 		if (policy == 0)
 			policy = net_http_referrer_policy_header(view->arrived_headers, view->arrived_headers_length);
-		memset(&cookies, 0, sizeof(cookies));
-		cookies.cookie_site = url;
-		cookies.cookie_initiator = (view->arrived_sandbox & BIND_SANDBOX_ORIGIN) != 0 ? "null" : url;
-		error = page_net_fetch(view->loader, location, *(const int *)wb_vector_at(&kinds, index), url, policy, &cookies, view_prefetch_arrived, script, &script->request);
+		memset(&send, 0, sizeof(send));
+		send.referrer = url;
+		send.referrer_policy = policy;
+		send.cookie_site = url;
+		send.cookie_initiator = (view->arrived_sandbox & BIND_SANDBOX_ORIGIN) != 0 ? "null" : url;
+
+		/* A crossorigin script is asked for as the CORS request the parser would make, and keeps the origin it was asked from. */
+		wb_buffer_init(&header);
+		if (script->cors != PAGE_CORS_NONE) {
+			script->cors_origin = strdup(origin.text);
+			error = script->cors_origin == NULL ? ENOMEM : page_script_cors_fill(origin.text, script->cors, location, &header, &send);
+		}
+		if (error == 0)
+			error = page_net_fetch_send(view->loader, location, *(const int *)wb_vector_at(&kinds, index), &send, view_prefetch_arrived, script, &script->request);
+		wb_buffer_release(&header);
 		if (error != 0) {
 			script->request = NULL;
 			view->prefetches.count--;
 			free(location);
+			free(script->cors_origin);
 			free(script);
 			error = 0;
 			continue;
@@ -6633,6 +6717,7 @@ view_prefetch_start(
 	wb_vector_release(&offsets);
 	wb_vector_release(&late);
 	wb_vector_release(&policies);
+	wb_vector_release(&modes);
 
 	/* Without memory the waiting ends: the requests started are cancelled and the parser reads what it needs at once. */
 	if (error != 0) {
@@ -6681,7 +6766,7 @@ view_prefetch_start(
 		if (script->arrived)
 			view_prefetch_hand(page, script);
 		else if (script->late == PAGE_SCAN_PRELOAD)
-			(void)page_add_prefetched_pending(page, script->location, &script->pending, &script->request);
+			(void)page_add_prefetched_pending(page, script->location, script->cors, script->cors_origin, &script->pending, &script->request);
 	}
 
 	/* The page has what it was made with. */
@@ -6763,7 +6848,7 @@ view_prefetch_hand(
 	struct view_prefetch_script *script)
 {
 	(void)page_add_prefetched(page, script->location, &script->final_url, script->error, script->status, &script->mime, &script->headers, &script->bytes,
-	    script->late == PAGE_SCAN_PRELOAD);
+	    script->late == PAGE_SCAN_PRELOAD, script->cors, script->cors_origin);
 	wb_buffer_release(&script->mime);
 	wb_buffer_release(&script->headers);
 	wb_buffer_release(&script->bytes);
@@ -7110,6 +7195,7 @@ view_prefetch_free_one(
 		page_net_cancel(script->request);
 	free(script->location);
 	free(script->final_url);
+	free(script->cors_origin);
 	wb_buffer_release(&script->mime);
 	wb_buffer_release(&script->headers);
 	wb_buffer_release(&script->bytes);
@@ -8049,7 +8135,8 @@ view_click(
 	struct browser_view *view,
 	float x,
 	float y,
-	uint32_t modifiers)
+	uint32_t modifiers,
+	uint32_t contact)
 {
 	struct page_pointer pointer;
 	struct wb_buffer href;
@@ -8068,6 +8155,7 @@ view_click(
 
 	/* The page's scripts get the click first; a canceled click opens no link. */
 	view_pointer_at(view, x, y, BROWSER_BUTTON_PRIMARY, modifiers, &pointer);
+	pointer.contact = contact;
 	error = page_mouse_event(view->page, "click", &pointer, &canceled);
 	if (error != 0)
 		return error;

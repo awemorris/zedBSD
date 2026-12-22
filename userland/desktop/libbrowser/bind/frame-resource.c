@@ -488,7 +488,14 @@ bind_frame_install(
 
 		/* Its images are loaded, and drawn on its canvases, by the page that shows it. */
 		host.image = parent->host.image;
+		host.image_current = parent->host.image_current;
 		host.element_bitmap = parent->host.element_bitmap;
+
+		/* Its media are played by the page that shows it. */
+		host.media = parent->host.media;
+		host.media_ranges = parent->host.media_ranges;
+		host.media_text = parent->host.media_text;
+		host.mse = parent->host.mse;
 
 		/* The page that keeps the parent's focus keeps the frame's too (the focus can go into its document). */
 		host.focused = parent->host.focused;

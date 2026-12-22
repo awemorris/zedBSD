@@ -46,14 +46,8 @@
 /* The scratch words and the definitions the lists grow by. */
 #define GSI1_SPILL_GROWTH		64U
 
-/* The registers' values when the lowering looks for room: each register's value, or GSI1_NOT_DEFINED. */
-struct gsi1_owners {
-	uint32_t value[GSI1_REGISTERS_MAX];
-};
-
 static int prepare_lives(struct gsi1_lowering *lowering);
 static int prepare_readers(struct gsi1_lowering *lowering);
-static void find_owners(const struct gsi1_lowering *lowering, struct gsi1_owners *owners);
 static int spillable(const struct gsi1_lowering *lowering, uint32_t value);
 static uint32_t next_read(const struct gsi1_lowering *lowering, uint32_t value);
 static int spill_value(struct gsi1_lowering *lowering, uint32_t value);
@@ -73,6 +67,7 @@ gsi1_spill_prepare(
 	struct gsi1_lowering *lowering)
 {
 	const struct drv_gpu_shader_ir *ir;
+	uint32_t reg;
 	int error;
 
 	/* Only a compile that may spill plans its spills. */
@@ -106,6 +101,10 @@ gsi1_spill_prepare(
 	error = prepare_readers(lowering);
 	if (error != 0)
 		return error;
+
+	/* No register holds a value that may go until the lowering defines one in it. */
+	for (reg = 0U; reg < GSI1_REGISTERS_MAX; reg++)
+		lowering->spill.reg_owner[reg] = GSI1_NOT_DEFINED;
 
 	/* The marks start before the first instruction (stamp 1 is the first one's). */
 	lowering->spill.pin_stamp = 1U;
@@ -212,7 +211,6 @@ gsi1_spill_make_room(
 	uint32_t count,
 	uint32_t *first)
 {
-	struct gsi1_owners owners;
 	uint32_t start;
 	uint32_t reg;
 	uint32_t value;
@@ -230,9 +228,6 @@ gsi1_spill_make_room(
 	if (lowering->spill.enabled == 0)
 		return ENOTSUP;
 
-	/* Which value each register holds. */
-	find_owners(lowering, &owners);
-
 	/* Tries each run in turn. */
 	best = GSI1_NOT_DEFINED;
 	best_cost = 0U;
@@ -247,7 +242,7 @@ gsi1_spill_make_room(
 				continue;
 
 			/* A register held by anything but a value that may go (an input, a scratch, a saved EXEC) ends the try. */
-			value = owners.value[reg];
+			value = lowering->spill.reg_owner[reg];
 			if (value == GSI1_NOT_DEFINED) {
 				feasible = 0;
 				break;
@@ -294,7 +289,7 @@ gsi1_spill_make_room(
 			continue;
 
 		/* The value goes to the scratch memory. */
-		error = spill_value(lowering, owners.value[reg]);
+		error = spill_value(lowering, lowering->spill.reg_owner[reg]);
 		if (error != 0)
 			return error;
 	}
@@ -591,35 +586,6 @@ prepare_readers(
 	return 0;
 }
 
-/* Finds which value each register holds. */
-static void
-find_owners(
-	const struct gsi1_lowering *lowering,
-	struct gsi1_owners *owners)
-{
-	uint32_t reg;
-	uint32_t value;
-	uint32_t operand;
-
-	/* No register holds a value until one is found in it. */
-	for (reg = 0U; reg < GSI1_REGISTERS_MAX; reg++)
-		owners->value[reg] = GSI1_NOT_DEFINED;
-
-	/* Each register value that has a register of its own. */
-	for (value = 0U; value < lowering->ir->value_count; value++) {
-		if (lowering->kind[value] != GSI1_VALUE_REGISTER)
-			continue;
-		if (lowering->spill.slot[value] != 0U)
-			continue;
-		operand = lowering->operand[value];
-		if (operand >= lowering->register_limit)
-			continue;
-
-		/* The register holds the value. */
-		owners->value[operand] = value;
-	}
-}
-
 /*
  * Reports whether a value in a register may go to the scratch memory: the
  * instruction being lowered does not read or define it, its definitions
@@ -751,6 +717,7 @@ spill_value(
 	}
 
 	/* The register goes back, and the value lives in its word from now on. */
+	lowering->spill.reg_owner[lowering->operand[value]] = GSI1_NOT_DEFINED;
 	gsi1_give_register(lowering, lowering->operand[value]);
 	lowering->operand[value] = GSI1_NO_OPERAND;
 	lowering->spill.slot[value] = slot + 1U;

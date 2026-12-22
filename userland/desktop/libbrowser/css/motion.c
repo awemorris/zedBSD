@@ -134,26 +134,37 @@ struct motion_channel {
 };
 
 /*
- * The element's record.  The animation's: its name (a copy of the units of the atom), the time it began (seconds of the clock), how
+ * The clock of one animation of an element: its name (a copy of the units of the atom), the time it began (seconds of the clock), how
  * long it had run when it was paused (-1 while it runs), the time it ends (infinity for an endless one), the channels its keyframes
- * give a value now (a bit each), whether the style asked for it in the computation under way (anim_seen), and whether the page is to
- * ask for frames for it (anim_live): its values move, it is not paused and its time is not out.  One that began since the last frame
- * is pending (anim_pending): its start follows the clock until the next frame fixes it, and it asks for that frame.
+ * give a value now (a bit each), whether it is not paused and its time is not out (timed), and whether the page is to ask for frames
+ * for it (live): its values move, it is timed.  One that began since the last frame is pending: its start follows the clock until the
+ * next frame fixes it, and it asks for that frame.  A clock with no name has no animation.
+ */
+struct motion_clock {
+	uint16_t *name;
+	size_t name_length;
+	double start;
+	double held;
+	double end;
+	int mask;
+	int timed;
+	int live;
+	int pending;
+};
+
+/*
+ * The element's record.  The animations' clocks, one for each name of the style's animation-name (anim_count of them, in its order),
+ * the channels any of them gives a value now (anim_mask), and whether the style asked for animations in the computation under way
+ * (anim_seen).
  */
 struct motion_record {
 	struct dom_element *element;
 	uint32_t born;
 	struct motion_channel channel[MOTION_CHANNELS_ALL];
-	uint16_t *anim_name;
-	size_t anim_name_length;
-	double anim_start;
-	double anim_held;
-	double anim_end;
+	struct motion_clock anim[CSS_ANIMATIONS];
+	int anim_count;
 	int anim_mask;
 	int anim_seen;
-	int anim_timed;
-	int anim_live;
-	int anim_pending;
 };
 
 /* The table: open addressing on the element's address (a power of two of slots), a removal moving the ones behind it back. */
@@ -247,7 +258,8 @@ motion_record_free(
 		motion_value_clear(&record->channel[index].last);
 		motion_run_free(record->channel[index].run);
 	}
-	free(record->anim_name);
+	for (index = 0; index < record->anim_count; index++)
+		free(record->anim[index].name);
 	free(record);
 }
 
@@ -1195,13 +1207,12 @@ css_motions_apply(
 		return 0;
 
 	/* An animation the style no longer asks for is forgotten (a new one with the same name begins again). */
-	if (!record->anim_seen && record->anim_name != NULL) {
-		free(record->anim_name);
-		record->anim_name = NULL;
-		record->anim_name_length = 0;
+	if (!record->anim_seen && record->anim_count > 0) {
+		for (kind = 0; kind < record->anim_count; kind++)
+			free(record->anim[kind].name);
+		memset(record->anim, 0, sizeof(record->anim));
+		record->anim_count = 0;
 		record->anim_mask = 0;
-		record->anim_timed = 0;
-		record->anim_live = 0;
 	}
 	if (!any && !record->anim_seen) {
 		for (kind = 0; kind < MOTION_CHANNELS_ALL && record->channel[kind].run == NULL; kind++)
@@ -1275,11 +1286,13 @@ css_motions_mark(
 				running++;
 			}
 		}
-		if (record->anim_live) {
+		for (kind = 0; kind < record->anim_count; kind++) {
+			if (!record->anim[kind].live)
+				continue;
 			/* An animation whose time is out is computed once more (it ends or fills), and asks for no more frames. */
 			touched = 1;
-			if (now >= record->anim_end)
-				record->anim_live = 0;
+			if (now >= record->anim[kind].end)
+				record->anim[kind].live = 0;
 			else
 				running++;
 		}
@@ -1413,8 +1426,10 @@ css_motions_running(
 	for (index = 0; index < motions->capacity; index++) {
 		if (motions->slots[index] == NULL)
 			continue;
-		if (motions->slots[index]->anim_live)
-			return 1;
+		for (kind = 0; kind < motions->slots[index]->anim_count; kind++) {
+			if (motions->slots[index]->anim[kind].live)
+				return 1;
+		}
 		for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
 			if (motions->slots[index]->channel[kind].run != NULL)
 				return 1;
@@ -1449,52 +1464,113 @@ css_motions_forget_unshown(
 	free(found);
 }
 
-/* Whether the name an animation has is the style's. */
+/* Whether the name a clock has is the name. */
 static int
-motion_animation_named(
-	const struct motion_record *record,
+motion_clock_named(
+	const struct motion_clock *clock,
 	const struct vm_string *name)
 {
 	size_t index;
 
-	if (record->anim_name == NULL || record->anim_name_length != name->length)
+	if (clock->name == NULL || clock->name_length != name->length)
 		return 0;
 	for (index = 0; index < name->length; index++) {
-		if (record->anim_name[index] != vm_string_at(name, index))
+		if (clock->name[index] != vm_string_at(name, index))
 			return 0;
 	}
 	return 1;
 }
 
-/* Whether the first item of animation-fill-mode makes the animation fill forwards or backwards (the keywords are read without case). */
-static void
-motion_animation_fill(
-	const struct css_style *style,
-	int *forwards,
-	int *backwards)
+/*
+ * Gives an element the clocks of the animations its style asks for (the names of its animation-name in order, NULL for one with no
+ * animation to run): a name the element had a clock for keeps it (the last of the same name not yet taken, going from the last
+ * name), any other begins one, and the clocks of names it no longer has are forgotten.  The element has a record from then on.
+ * Returns ENOMEM when it has no room for the record.
+ */
+int
+css_motions_animation_names(
+	struct css_motions *motions,
+	struct dom_element *element,
+	const struct vm_string *const *names,
+	int count)
 {
-	const struct vm_string *fill;
+	struct motion_clock fresh[CSS_ANIMATIONS];
+	struct motion_clock *made;
+	struct motion_record *record;
+	double now;
+	size_t index;
+	int taken[CSS_ANIMATIONS];
+	int found;
+	int old;
+	int at;
 
-	fill = style->animation_fill_mode;
-	*backwards = fill != NULL && (vm_string_at(fill, 0) | 0x20) == 'b';
-	*forwards = fill != NULL &&
-	    ((vm_string_at(fill, 0) | 0x20) == 'f' || (*backwards && (vm_string_at(fill, 1) | 0x20) == 'o'));
+	record = motion_find(motions, element);
+	if (record == NULL) {
+		record = motion_add(motions, element);
+		if (record == NULL)
+			return ENOMEM;
+	}
+	if (count > CSS_ANIMATIONS)
+		count = CSS_ANIMATIONS;
+	now = motion_now(motions);
+	memset(fresh, 0, sizeof(fresh));
+	memset(taken, 0, sizeof(taken));
+	for (at = count - 1; at >= 0; at--) {
+		if (names[at] == NULL)
+			continue;
+
+		/* The clock the element has of the name, if it has one. */
+		found = -1;
+		for (old = record->anim_count - 1; old >= 0 && found < 0; old--) {
+			if (!taken[old] && motion_clock_named(&record->anim[old], names[at]))
+				found = old;
+		}
+		if (found >= 0) {
+			fresh[at] = record->anim[found];
+			taken[found] = 1;
+			continue;
+		}
+
+		/* A new one; with no memory for its name the animation has no clock. */
+		made = &fresh[at];
+		made->name = malloc((names[at]->length != 0U ? names[at]->length : 1U) * sizeof(*made->name));
+		if (made->name == NULL)
+			continue;
+		made->name_length = names[at]->length;
+		for (index = 0; index < made->name_length; index++)
+			made->name[index] = vm_string_at(names[at], index);
+		made->start = now;
+		made->held = -1.0;
+		made->pending = 1;
+	}
+	for (old = 0; old < record->anim_count; old++) {
+		if (!taken[old])
+			free(record->anim[old].name);
+	}
+	memset(record->anim, 0, sizeof(record->anim));
+	memcpy(record->anim, fresh, (size_t)count * sizeof(fresh[0]));
+	record->anim_count = count;
+	record->anim_seen = 1;
+	record->anim_mask = 0;
+	return 0;
 }
 
 /*
- * Gives the progress (0 to 1, with the animation's direction) an element's animation has by the clock: it begins when the style
- * first asks for an animation of the name, and its time stops while it is paused.  The timing functions act between the keyframes,
- * so the cascade applies them.  Gives 0 when the animation has no effect now (before its delay without backwards fill, or after its
- * end without forwards fill).  The element has a record from then on (css_motions_animation_apply says what its keyframes make of it).
+ * Gives the progress (0 to 1, with the animation's direction) an element's animation (the index of its name) has by the clock: it
+ * begins when the style first asks for an animation of the name, and its time stops while it is paused.  The timing functions act
+ * between the keyframes, so the cascade applies them.  Gives 0 when the animation has no effect now (before its delay without
+ * backwards fill, or after its end without forwards fill).  css_motions_animation_names comes first.
  */
 int
 css_motions_animation_progress(
 	struct css_motions *motions,
 	struct dom_element *element,
-	const struct css_style *style,
+	int index,
+	const struct css_animation *animation,
 	float *progress)
 {
 	struct motion_record *record;
+	struct motion_clock *clock;
 	double now;
 	double elapsed;
 	double time;
@@ -1503,67 +1579,45 @@ css_motions_animation_progress(
 	double position;
 	double whole;
 	double at;
-	int forwards;
-	int backwards;
 	int infinite;
 	int ended;
 	int reverse;
 
 	record = motion_find(motions, element);
-	if (record == NULL) {
-		record = motion_add(motions, element);
-		if (record == NULL)
-			return 0;
-	}
-	record->anim_seen = 1;
+	if (record == NULL || index < 0 || index >= record->anim_count)
+		return 0;
+	clock = &record->anim[index];
+	if (clock->name == NULL)
+		return 0;
 	now = motion_now(motions);
-	if (record->anim_name == NULL || !motion_animation_named(record, style->animation_name)) {
-		size_t index;
-
-		free(record->anim_name);
-		record->anim_name_length = style->animation_name->length;
-		record->anim_name = malloc((record->anim_name_length != 0U ? record->anim_name_length : 1U) * sizeof(*record->anim_name));
-		if (record->anim_name == NULL) {
-			record->anim_name_length = 0;
-			record->anim_timed = 0;
-			record->anim_live = 0;
-			return 0;
-		}
-		for (index = 0; index < record->anim_name_length; index++)
-			record->anim_name[index] = vm_string_at(style->animation_name, index);
-		record->anim_start = now;
-		record->anim_held = -1.0;
-		record->anim_pending = 1;
+	if (clock->pending && clock->held < 0.0)
+		clock->start = now;
+	if (animation->paused) {
+		if (clock->held < 0.0)
+			clock->held = now - clock->start;
+	} else if (clock->held >= 0.0) {
+		clock->start = now - clock->held;
+		clock->held = -1.0;
 	}
-	if (record->anim_pending && record->anim_held < 0.0)
-		record->anim_start = now;
-	if (style->animation_paused) {
-		if (record->anim_held < 0.0)
-			record->anim_held = now - record->anim_start;
-	} else if (record->anim_held >= 0.0) {
-		record->anim_start = now - record->anim_held;
-		record->anim_held = -1.0;
-	}
-	elapsed = record->anim_held >= 0.0 ? record->anim_held : now - record->anim_start;
-	time = elapsed - (double)style->animation_delay;
-	duration = (double)style->animation_duration;
-	infinite = style->animation_iterations < 0.0f;
-	span = duration <= 0.0 ? 0.0 : (infinite ? HUGE_VAL : duration * (double)style->animation_iterations);
+	elapsed = clock->held >= 0.0 ? clock->held : now - clock->start;
+	time = elapsed - (double)animation->delay;
+	duration = (double)animation->duration;
+	infinite = animation->iterations < 0.0f;
+	span = duration <= 0.0 ? 0.0 : (infinite ? HUGE_VAL : duration * (double)animation->iterations);
 	ended = time >= span;
-	record->anim_end = record->anim_start + (double)style->animation_delay + span;
-	record->anim_timed = !style->animation_paused && !ended;
-	motion_animation_fill(style, &forwards, &backwards);
+	clock->end = clock->start + (double)animation->delay + span;
+	clock->timed = !animation->paused && !ended;
 	if (time < 0.0) {
 		/* Before its delay. */
-		if (!backwards)
+		if (!animation->backwards)
 			return 0;
 		whole = 0.0;
 		at = 0.0;
 	} else if (ended) {
 		/* After its end: the end of the last iteration, or where a fractional count stops. */
-		if (!forwards)
+		if (!animation->forwards)
 			return 0;
-		at = infinite || duration <= 0.0 ? 1.0 : (double)style->animation_iterations;
+		at = infinite || duration <= 0.0 ? 1.0 : (double)animation->iterations;
 		whole = floor(at);
 		at -= whole;
 		if (at == 0.0 && whole > 0.0) {
@@ -1575,8 +1629,8 @@ css_motions_animation_progress(
 		whole = floor(position);
 		at = position - whole;
 	}
-	reverse = style->animation_direction == 1 || (style->animation_direction == 2 && fmod(whole, 2.0) != 0.0) ||
-	    (style->animation_direction == 3 && fmod(whole, 2.0) == 0.0);
+	reverse = animation->direction == 1 || (animation->direction == 2 && fmod(whole, 2.0) != 0.0) ||
+	    (animation->direction == 3 && fmod(whole, 2.0) == 0.0);
 	if (reverse)
 		at = 1.0 - at;
 	*progress = (float)at;
@@ -1584,24 +1638,30 @@ css_motions_animation_progress(
 }
 
 /*
- * Tells the table what an element's animation does to the style the cascade is computing (after css_motions_animation_progress):
- * the channels (a bit for each of transform, translate and scale) it gives a value now, and whether the values its keyframes give
- * change over its time (the page then asks for frames until it ends or is paused).
+ * Tells the table what an element's animation (the index of its name) does to the style the cascade is computing (after
+ * css_motions_animation_progress): the channels (a bit for each of transform, translate and scale) it gives a value now, and whether
+ * the values its keyframes give change over its time (the page then asks for frames until it ends or is paused).
  */
 void
 css_motions_animation_apply(
 	struct css_motions *motions,
 	const struct dom_element *element,
+	int index,
 	int mask,
 	int moves)
 {
 	struct motion_record *record;
+	struct motion_clock *clock;
 
 	record = motion_find(motions, element);
-	if (record == NULL)
+	if (record == NULL || index < 0 || index >= record->anim_count)
 		return;
-	record->anim_mask = mask;
-	record->anim_live = record->anim_timed && (moves || record->anim_pending);
+	clock = &record->anim[index];
+	if (clock->name == NULL)
+		return;
+	clock->mask = mask;
+	clock->live = clock->timed && (moves || clock->pending);
+	record->anim_mask |= mask;
 }
 
 /*
@@ -1613,6 +1673,7 @@ css_motions_start_pending(
 	struct css_motions *motions)
 {
 	struct motion_record *record;
+	struct motion_clock *clock;
 	struct motion_run *run;
 	double now;
 	size_t index;
@@ -1630,13 +1691,16 @@ css_motions_start_pending(
 				run->start = now;
 			}
 		}
-		if (!record->anim_pending)
-			continue;
-		record->anim_pending = 0;
-		if (record->anim_held >= 0.0)
-			continue;
-		record->anim_end += now - record->anim_start;
-		record->anim_start = now;
+		for (kind = 0; kind < record->anim_count; kind++) {
+			clock = &record->anim[kind];
+			if (!clock->pending)
+				continue;
+			clock->pending = 0;
+			if (clock->held >= 0.0)
+				continue;
+			clock->end += now - clock->start;
+			clock->start = now;
+		}
 	}
 }
 

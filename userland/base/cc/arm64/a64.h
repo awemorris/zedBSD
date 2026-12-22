@@ -259,7 +259,8 @@ enum a64_operand_kind {
 	A64_OPD_IMM,		/* '#' expr, with an optional modifier (:lo12: ...) */
 	A64_OPD_MEM,		/* [base], [base, #imm], [base, #imm]!, [base], #imm, [base, xm{, lsl #s}] */
 	A64_OPD_TARGET,		/* branch or call target expression; or the symbol of adrp/adr */
-	A64_OPD_SHIFT,		/* "lsl #n" / "lsr #n" / "asr #n" after a register (shifted-register forms) */
+	A64_OPD_SHIFT,		/* "lsl #n" / "lsr #n" / "asr #n" / "ror #n" after a register (shifted-register forms) */
+	A64_OPD_EXTEND,		/* "uxtw {#n}", "sxtx {#n}" and the other extensions after the index of an extended register */
 	A64_OPD_COND,		/* a condition name (cset, b.cond is parsed from the mnemonic) */
 	A64_OPD_SYSREG,		/* tpidr_el0, cntvct_el0, s3_3_c14_c0_2, ... */
 	A64_OPD_BARRIER,	/* ish, ishld, sy, ... */
@@ -281,9 +282,9 @@ struct a64_asm_operand {
 	int is_fp;			/* REG: a V register named b/h/s/d/q */
 	unsigned mem_mode;		/* MEM: A64_MEM_* */
 	cg_reg index;			/* MEM register offset */
-	unsigned shift_type;		/* SHIFT: 0 lsl, 1 lsr, 2 asr; MEM register offset: 0 */
-	unsigned shift_amount;		/* SHIFT or MEM register offset */
-	unsigned value;			/* COND: enum a64_cond; SYSREG: encoded op0:op1:CRn:CRm:op2; BARRIER: CRm option; SYSOP: encoded op1:CRn:CRm:op2 */
+	unsigned shift_type;		/* SHIFT: 0 lsl, 1 lsr, 2 asr, 3 ror; MEM register offset: 0 */
+	unsigned shift_amount;		/* SHIFT, EXTEND or MEM register offset */
+	unsigned value;			/* EXTEND: the option (0 uxtb .. 7 sxtx); COND: enum a64_cond; SYSREG: encoded op0:op1:CRn:CRm:op2; BARRIER: CRm option; SYSOP: encoded op1:CRn:CRm:op2 */
 	struct as_expr expr;		/* IMM value, MEM displacement, TARGET */
 };
 

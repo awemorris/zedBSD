@@ -237,7 +237,7 @@ implementation_snapshot(
 	}
 
 	/* An ordinary Document uses its actual owning view, even through a borrowed getter. */
-	window = document->view;
+	window = bind_document_window(document);
 	if (window == NULL)
 		window = bind_window_of(realm);
 
@@ -373,6 +373,7 @@ implementation_document(
 	document->binding_prototypes = state->prototypes;
 	document->attribute_changed = bind_environment_attribute_mutation;
 	document->context = state->document->context;
+	dom_document_hooks_follow(document);
 	document->content = DOM_CONTENT_XML;
 
 	/* Only the exact HTML/SVG namespace identities select their XML MIME types. */
@@ -508,6 +509,7 @@ implementation_html_document(
 	document->binding_prototypes = state->prototypes;
 	document->attribute_changed = bind_environment_attribute_mutation;
 	document->context = state->document->context;
+	dom_document_hooks_follow(document);
 
 	/* The doctype, then the root with its head (and title) and body. */
 	name = vm_atom_from_ascii(document->heap, "html");
@@ -939,6 +941,7 @@ implementation_parse(
 	document->binding_prototypes = state->prototypes;
 	document->attribute_changed = bind_environment_attribute_mutation;
 	document->context = owner->context;
+	dom_document_hooks_follow(document);
 	document->resource_mime = mime != NULL ? mime : type;
 
 	/* The encoding the text was decoded from, when it is told; any other value is ignored. */

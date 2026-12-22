@@ -244,7 +244,7 @@ page_activate_control(
 			if (disabled)
 				return 0;
 			memset(&mouse, 0, sizeof(mouse));
-			error = bind_fire_mouse_event(page_input_window(page, &submitter->node), &submitter->node, "click", &mouse, &canceled);
+			error = bind_fire_pointer_event(page_input_window(page, &submitter->node), &submitter->node, "click", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, &mouse, NULL, NULL, &canceled);
 			if (error != 0)
 				return error;
 			if (canceled)

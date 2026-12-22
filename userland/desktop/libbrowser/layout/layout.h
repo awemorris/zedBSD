@@ -63,7 +63,8 @@ enum layout_box_kind {
  * Finds the decoded image an element shows (NULL when it has none); the
  * page supplies it, so that the layout needs no knowledge of loading.
  */
-typedef const struct img_bitmap *(*layout_image_lookup)(void *context, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
+/* density (never NULL) is set to the picture's pixels per CSS pixel (1 when the element has no picture, or for a kind of element that has none other than 1). */
+typedef const struct img_bitmap *(*layout_image_lookup)(void *context, struct css_engine *css, const struct dom_element *element, const struct css_style *style, float *density);
 
 struct layout_box;
 
@@ -414,6 +415,8 @@ struct layout_box {
 	/* A replaced box (an <img>), and the image it shows (NULL when it has none). */
 	int replaced;
 	const struct img_bitmap *image;
+	/* The image's pixels per CSS pixel (its natural size is the bitmap's divided by it); 0 or less: 1. */
+	float image_density;
 
 	/*
 	 * A form control's box (control.c): its kind (DOM_CONTROL_*, NONE for
@@ -955,6 +958,14 @@ layout_containment(
 	else if (box->style->container_type == CSS_CONTAINER_INLINE_SIZE)
 		bits |= 16U | 2U | 8U;
 	return bits;
+}
+
+/* The density of the image a box shows (the image's pixels per CSS pixel; 1 unless the box's element named another). */
+static inline float
+layout_image_density(
+	const struct layout_box *box)
+{
+	return box->image_density > 0 ? box->image_density : 1.0f;
 }
 
 int layout_contains_fixed(const struct layout_box *box);

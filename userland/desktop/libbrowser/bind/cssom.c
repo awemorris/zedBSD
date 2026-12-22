@@ -891,7 +891,7 @@ cssom_make_root(
 			}
 		}
 	} else {
-		window = document->view;
+		window = bind_document_window(document);
 		if (window == NULL && realm != NULL)
 			window = bind_window_of(realm);
 		if (window == NULL) {

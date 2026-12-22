@@ -4301,6 +4301,21 @@ prelude_set_transition_hook(
 	return 0;
 }
 
+/* Fills what a media query of the window is tested against. */
+void
+bind_window_media_env(
+	const struct bind_window *window,
+	struct css_media_env *env)
+{
+	env->width = (float)window->viewport_exact_width;
+	env->height = (float)window->viewport_exact_height;
+	env->dark = window->dark;
+	env->resolution = (float)window->device_scale;
+	env->device_width = (float)window->screen_width;
+	env->device_height = (float)window->screen_height;
+	env->scripting = (window->sandbox & BIND_SANDBOX_SCRIPTS) == 0;
+}
+
 /*
  * mediaMatches(text): whether a media query list holds at the window's
  * viewport and color scheme (what matchMedia reports).
@@ -4346,13 +4361,7 @@ prelude_media_matches(
 
 	/* The list tested at the viewport, the resolution and the screen. */
 	matches = 0;
-	env.width = (float)window->viewport_exact_width;
-	env.height = (float)window->viewport_exact_height;
-	env.dark = window->dark;
-	env.resolution = (float)window->device_scale;
-	env.device_width = (float)window->screen_width;
-	env.device_height = (float)window->screen_height;
-	env.scripting = (window->sandbox & BIND_SANDBOX_SCRIPTS) == 0;
+	bind_window_media_env(window, &env);
 	status = css_media_text_matches(units.data, units.length, &env, &matches);
 	wb_units_release(&units);
 	if (status != 0)
@@ -5409,7 +5418,7 @@ prelude_custom_tree(
 	struct bind_window *window;
 	struct dom_node *root;
 	struct dom_node **items;
-	const struct vm_string *name;
+	struct vm_string *name;
 	struct vm_object *array;
 	struct vm_object *roots_array;
 	struct wb_vector found;
@@ -5428,9 +5437,13 @@ prelude_custom_tree(
 	if (root == NULL)
 		return 0;
 	argument = js_argument(args, count, 1);
-	name = vm_value_is_string(argument) ? (const struct vm_string *)vm_value_as_cell(argument) : NULL;
+	name = vm_value_is_string(argument) ? (struct vm_string *)vm_value_as_cell(argument) : NULL;
 	argument = js_argument(args, count, 2);
 	roots_array = vm_value_is_object(argument) ? (struct vm_object *)vm_value_as_cell(argument) : NULL;
+
+	/* Nothing to find for a name no element of the document waits for, when no shadow root is asked for or can be met. */
+	if (name != NULL && !dom_custom_waiting(root->document, name) && (roots_array == NULL || !root->document->shadow_attached))
+		return 0;
 
 	/* The nodes first, before any wrapper is made (no script runs while they are found). */
 	wb_vector_init(&found, sizeof(struct dom_node *));

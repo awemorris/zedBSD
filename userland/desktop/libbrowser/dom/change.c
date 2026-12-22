@@ -43,7 +43,9 @@ static int change_name_is(const struct vm_string *name, const char *ascii);
 static int change_name_has_prefix(const struct vm_string *name, const char *ascii);
 static struct dom_node *change_anchor(struct dom_node *node, int *connected);
 static void change_mark(struct dom_node *node, unsigned bits);
+static void change_mark_picture_images(struct dom_node *picture);
 static int change_is_sheet(const struct dom_node *node);
+static int change_is_html_style(const struct dom_node *node);
 static int change_has_sheet(const struct dom_node *node, unsigned depth);
 static int change_has_tag(const struct dom_node *node, enum dom_tag tag, unsigned depth);
 static int change_svg_named(const struct dom_node *node);
@@ -110,6 +112,20 @@ dom_changes_mark_style(
 	change_mark(node, bits & DOM_CHANGED_STYLE_BITS);
 }
 
+/* Tells whether a node is an HTML style element. */
+static int
+change_is_html_style(
+	const struct dom_node *node)
+{
+	const struct dom_element *element;
+
+	/* An element of HTML with the style tag. */
+	if (node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)node;
+	return element->ns == DOM_NS_HTML && element->tag == DOM_TAG_STYLE;
+}
+
 /* Records a change (dom_note_change); ns is the attribute's namespace, or -1 when it is not known. */
 static void
 change_note(
@@ -148,6 +164,7 @@ change_note(
 		document->tree_generation++;
 		document->embed_generation++;
 		document->base_generation++;
+		document->url_epoch++;
 		document->change_count++;
 		document->change_full_style = 1;
 		document->change_full_layout = 1;
@@ -193,6 +210,12 @@ change_note(
 	if (kind == DOM_CHANGE_TEXT && node->type == DOM_COMMENT)
 		return;
 
+	/* A style element whose text changed has new URLs: they are resolved against the base URL of now. */
+	if (kind == DOM_CHANGE_TEXT && node->parent != NULL && change_is_html_style(node->parent))
+		((struct dom_element *)node->parent)->url_epoch = document->url_epoch;
+	else if (kind == DOM_CHANGE_CHILDREN && change_is_html_style(node))
+		((struct dom_element *)node)->url_epoch = document->url_epoch;
+
 	/* The node, or the host a shadow tree's change is recorded on; a tree outside the document records nothing. */
 	anchor = change_anchor(node, &connected);
 	if (!connected) {
@@ -206,11 +229,15 @@ change_note(
 
 	/* The document's base URL follows the HTML base elements: a subtree with one going in or out (a child not known may have one), or one's attribute changing. */
 	if (kind == DOM_CHANGE_CHILDREN) {
-		if (child == NULL || change_has_tag(child, DOM_TAG_BASE, 0U))
+		if (child == NULL || change_has_tag(child, DOM_TAG_BASE, 0U)) {
 			document->base_generation++;
+			document->url_epoch++;
+		}
 	} else if (kind == DOM_CHANGE_ATTRIBUTE) {
-		if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->ns == DOM_NS_HTML && ((struct dom_element *)node)->tag == DOM_TAG_BASE)
+		if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->ns == DOM_NS_HTML && ((struct dom_element *)node)->tag == DOM_TAG_BASE) {
 			document->base_generation++;
+			document->url_epoch++;
+		}
 	}
 
 	/* The document's referrer policy follows its HTML meta elements in the same way. */
@@ -307,6 +334,10 @@ change_note(
 			else if (child->parent == NULL)
 				change_clear_subtree(child);
 		}
+
+		/* The <source>s of a <picture> pick the picture of its <img>: they going in, out or moving lays the <img> out again. */
+		if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_PICTURE))
+			change_mark_picture_images(node);
 		break;
 
 	case DOM_CHANGE_TEXT:
@@ -357,6 +388,11 @@ change_note(
 		else if (ns < 0 || attribute == NULL || change_attribute_direct((const struct dom_element *)node, ns, attribute))
 			bits |= DOM_CHANGED_LAYOUT;
 		change_mark(node, bits);
+
+		/* A <source>'s attributes pick the picture of the <img> after it in its <picture>. */
+		if (kind == DOM_CHANGE_ATTRIBUTE && dom_element_is(node, DOM_NS_HTML, DOM_TAG_SOURCE) && node->parent != NULL &&
+		    dom_element_is(node->parent, DOM_NS_HTML, DOM_TAG_PICTURE))
+			change_mark_picture_images(node->parent);
 		break;
 
 	case DOM_CHANGE_SHADOW:
@@ -381,6 +417,19 @@ change_note(
 		document->change_full_style = 1;
 		document->change_full_layout = 1;
 		break;
+	}
+}
+
+/* Marks the <img> children of a <picture> for a new layout (the <source>s before them pick their picture). */
+static void
+change_mark_picture_images(
+	struct dom_node *picture)
+{
+	struct dom_node *child;
+
+	for (child = picture->first_child; child != NULL; child = child->next) {
+		if (dom_element_is(child, DOM_NS_HTML, DOM_TAG_IMG))
+			change_mark(child, DOM_CHANGED_LAYOUT);
 	}
 }
 
@@ -590,12 +639,12 @@ change_name_has_prefix(
  * names below (or the element in the tags).
  *
  * An HTML <img>'s src, srcset and sizes are the exception: the layout reads
- * only the decoded picture src names (page_image_of), so the page tells
- * when it changes (the recorder's scope compares the pictures of the old
- * and new values, the image's load marks one decoded at once).  A layout
- * that comes to read srcset or sizes, or to tell an image on its way, a
- * failed one and none apart (the alt text of a broken image), must change
- * that test, or bring the names back here.
+ * the decoded picture its selected source names (the sources of its srcset,
+ * sizes and <picture>; page_image_of), so the page tells when it changes (the
+ * recorder's scope compares the pictures and densities before and after,
+ * the image's load marks one decoded at once).  A layout that comes to tell
+ * an image on its way, a failed one and none apart (the alt text of a
+ * broken image), must change that test, or bring the names back here.
  */
 static int
 change_attribute_direct(
@@ -621,7 +670,7 @@ change_attribute_direct(
 	    change_name_has_prefix(name, "aria-") || change_name_has_prefix(name, "data-"))
 		return 0;
 
-	/* An image's sources: the page tells when the picture its box shows changes, and srcset and sizes are read by no layout (above). */
+	/* An image's sources: the page tells when the picture its box shows changes (above). */
 	if (element->tag == DOM_TAG_IMG && (change_name_is(name, "src") || change_name_is(name, "srcset") || change_name_is(name, "sizes")))
 		return 0;
 

@@ -82,9 +82,10 @@ bind_click(
 		return 0;
 
 	/* The click event, rooted with the element until its dispatch ends. */
-	status = bind_event_prepare(window, &element->node, BIND_MOUSE_EVENT, "click", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, &value, &target, &event);
+	status = bind_event_prepare(window, &element->node, BIND_POINTER_EVENT, "click", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, &value, &target, &event);
 	if (status != 0)
 		return status;
+	bind_event_set_pointer(event, NULL);
 	roots[0] = &element->node.cell;
 	roots[1] = vm_value_as_cell(value);
 	status = vm_heap_add_root(window->realm->heap, &roots[0]);

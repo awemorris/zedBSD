@@ -332,6 +332,7 @@ static int front_idle(struct view_front *front);
 static void front_idle_sweep(struct view_front *front, int *timeout);
 static void front_execute(struct view_front *front, struct front_item *item);
 static void front_publish(struct view_front *front);
+static void front_publish_answers(struct view_front *front);
 static int front_commit(struct view_front *front, unsigned width, unsigned height);
 static int front_commit_allowed(struct view_front *front, const struct view_snapshot *next, int64_t now);
 static void front_commit_deadline(struct view_front *front, int *timeout);
@@ -677,16 +678,18 @@ int
 view_front_resize(
 	struct browser_view *view,
 	unsigned width,
-	unsigned height)
+	unsigned height,
+	double scale)
 {
 	struct front_item item;
 	int error;
 
-	/* The entry. */
+	/* The entry (a scale of 0 keeps the view's own). */
 	memset(&item, 0, sizeof(item));
 	item.kind = FRONT_RESIZE;
 	item.width = width;
 	item.height = height;
+	item.x = scale;
 	error = front_push(view, &item);
 	if (error != 0)
 		return error;
@@ -1993,6 +1996,7 @@ front_loop(
 	int64_t opportunity_us;
 	double chain_base;
 	int opportunity;
+	int answering;
 	int changed;
 	int chained;
 	int timeout;
@@ -2048,6 +2052,7 @@ front_loop(
 		/* Each entry in order, as a task, unless the view is ending (a call is answered after the round). */
 		chain_base = 0.0;
 		chained = 0;
+		answering = 0;
 		for (index = 0; index < taken.count; index++) {
 			item = wb_vector_at(&taken, index);
 			ending = portable_atomic_load(&front->ending, PORTABLE_ACQUIRE);
@@ -2066,6 +2071,10 @@ front_loop(
 				unit = vm_agent_unit_begin(&front->agent, 0);
 				front_execute(front, item);
 				vm_agent_unit_end(unit);
+
+				/* A finger that went down or a scroll gesture that began has an answer the program waits for. */
+				if (item->kind == FRONT_TOUCH || (item->kind == FRONT_SCROLL_GESTURE && item->number == 0))
+					answering = 1;
 
 				/* An input run waits for the next committed frame; the oldest of them is the one the frame's wait is measured from. */
 				if (front_input_kind(item->kind)) {
@@ -2103,6 +2112,10 @@ front_loop(
 			view_frames_leave(front->frames);
 			break;
 		}
+
+		/* The answers the entries made go to the program now, not after the round's timers and tasks. */
+		if (answering)
+			front_publish_answers(front);
 
 		/* What the frames of other agents asked of the page's documents, a task. */
 		unit = vm_agent_unit_begin(&front->agent, 0);
@@ -2259,7 +2272,7 @@ front_execute(
 		browser_view_stop(view);
 		break;
 	case FRONT_RESIZE:
-		error = browser_view_resize(view, item->width, item->height);
+		error = browser_view_resize_scaled(view, item->width, item->height, item->x);
 		front->dirty = 1;
 		break;
 	case FRONT_SCHEME:
@@ -2519,6 +2532,55 @@ front_publish(
 	portable_atomic_fetch_add(&stats->update_count, 1, PORTABLE_RELAXED);
 	portable_atomic_fetch_add(&stats->update_us, length, PORTABLE_RELAXED);
 	view_stats_raise(&stats->update_max_us, length);
+}
+
+/*
+ * Publishes the view's answers alone (the page's to the fingers that went
+ * down and the view's to the program's scroll gestures), on the script
+ * thread, with a new number and the program's wake when they are new: the
+ * program waits for them before a gesture moves, and the rest of the state
+ * is published at the round's end.
+ */
+static void
+front_publish_answers(
+	struct view_front *front)
+{
+	struct view_snapshot answers;
+	int wake;
+
+	/* The answers now. */
+	memset(&answers, 0, sizeof(answers));
+	view_fill_answers(front->view, &answers);
+
+	/* They replace the published ones when they are new. */
+	wb_mutex_lock(&front->lock);
+	if (answers.touch_answer_next == front->published.touch_answer_next &&
+	    answers.scroll_answer_next == front->published.scroll_answer_next &&
+	    answers.touch_actions_used == front->published.touch_actions_used) {
+		wb_mutex_unlock(&front->lock);
+		return;
+	}
+	memcpy(front->published.touch_answers, answers.touch_answers, sizeof(answers.touch_answers));
+	front->published.touch_answer_next = answers.touch_answer_next;
+	front->published.touch_actions_used = answers.touch_actions_used;
+	memcpy(front->published.scroll_answers, answers.scroll_answers, sizeof(answers.scroll_answers));
+	front->published.scroll_answer_next = answers.scroll_answer_next;
+	front->serial++;
+	front->published.serial = front->serial;
+
+	/* The program's thread is owed a wake, and one waiting for an answer hears of it. */
+	wake = 0;
+	if (!front->wake_owed) {
+		front->wake_owed = 1;
+		wake = 1;
+	}
+	front->heard = 1;
+	wb_cond_broadcast(&front->answered);
+	wb_mutex_unlock(&front->lock);
+
+	/* The program hears of them. */
+	if (wake && front->options.wake != NULL)
+		front->options.wake(front->options.wake_context);
 }
 
 /*
@@ -2864,6 +2926,10 @@ front_push(
 			/* The newer move, size, scheme or screen stands for both, with the older times (the wait of the first). */
 			older_pushed_us = last->pushed_us;
 			older_stamp_us = last->stamp_us;
+
+			/* A size with no scale of its own keeps the scale of the one it stands for. */
+			if (item->kind == FRONT_RESIZE && item->x == 0.0)
+				item->x = last->x;
 			*last = *item;
 			last->pushed_us = older_pushed_us;
 			last->stamp_us = older_stamp_us;

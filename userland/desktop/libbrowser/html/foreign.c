@@ -333,7 +333,7 @@ tb_insert_foreign(
 	}
 
 	/* Makes the element with its adjusted attributes. */
-	element = dom_element_create(p->document, ns, local_name, NULL);
+	element = dom_element_create(tb_intended_document(p), ns, local_name, NULL);
 	if (element == NULL) {
 		p->failed = 1;
 		return;

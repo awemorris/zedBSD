@@ -635,6 +635,7 @@ rv_fp_load_store(
 	struct cg_operand slot_memory;
 	cg_reg base;
 	cg_reg value;
+	cg_reg bits;
 	int64_t disp;
 	int32_t slot;
 	unsigned size;
@@ -659,6 +660,34 @@ rv_fp_load_store(
 	}
 
 	size = ir_type_size(inst->type);
+
+	/* A float or double whose alignment is less than its size goes through an integer register, which is read or written in pieces no wider than the alignment. */
+	align = inst->align;
+	if (align == 0)
+		align = size;
+
+	if (align < size) {
+		memory = rv_object_address(isel, &inst->a[0], inst->offset, size);
+		bits = rv_new_register(isel, RV_CLASS_GPR);
+		if (inst->op == IR_LOAD) {
+			rv_load_pieces(isel, bits, &memory, size, align);
+			if (size == 4)
+				rv_emit_rr(isel, RV_FMV_W_X, isel->vreg_map[inst->result], bits);
+			else
+				rv_emit_rr(isel, RV_FMV_D_X, isel->vreg_map[inst->result], bits);
+			return;
+		}
+
+		value = rv_fp_register(isel, &inst->a[1]);
+		if (size == 4)
+			rv_emit_rr(isel, RV_FMV_X_W, bits, value);
+		else
+			rv_emit_rr(isel, RV_FMV_X_D, bits, value);
+
+		rv_store_pieces(isel, &memory, bits, size, align);
+		return;
+	}
+
 	rv_address(isel, &inst->a[0], inst->offset, &base, &disp, &slot);
 	memory = rv_memory(base, disp, slot, size);
 

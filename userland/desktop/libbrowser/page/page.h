@@ -74,6 +74,9 @@ struct page_prefetched {
 	struct wb_buffer mime;
 	struct wb_buffer headers;
 	struct wb_buffer bytes;
+	/* The CORS mode it was fetched in (a PAGE_CORS_*) and, for a CORS one, the origin its request was made from (NULL for none). */
+	int cors;
+	char *cors_origin;
 	/* A script fetched for a preload: the first script the page adds with its URL takes it (used), and the parser does not. */
 	int preload;
 	int used;
@@ -271,6 +274,8 @@ struct page_frame_calls {
 	void (*remote_before_unload)(void *context, struct dom_element *const *elements, size_t count, uint32_t milliseconds);
 	/* Tells the frames of other agents the page holds what of them the top-level viewport shows now (the view's agent held). */
 	void (*remote_seen)(void *context, struct page *page);
+	/* Tells the frames of other agents which of their items the page's display list lets a layer below the window show videos in (after each list; the view's agent held). */
+	void (*remote_layers)(void *context, struct page *page);
 };
 
 /*
@@ -305,6 +310,7 @@ struct page_pointer_state {
 #define PAGE_TOUCH_PREVENTS 8U
 struct page_touch_prevent {
 	uint32_t contact;
+	int32_t id;
 	int prevent;
 };
 
@@ -328,6 +334,12 @@ struct page_modules {
 	unsigned busy;
 	/* Whether the modules the graph is loading now come from a script that a policy's nonce or its 'strict-dynamic' let in (the modules they import are then let in too). */
 	int loading_trusted;
+};
+
+/* A base URL of the document and the url_epoch it was first seen at (page_base_note). */
+struct page_base_mark {
+	unsigned long epoch;
+	char *base;
 };
 
 struct page {
@@ -388,6 +400,15 @@ struct page {
 	char *base_url;
 	char *base_url_location;
 	unsigned long base_url_generation;
+	/*
+	 * The base URLs the document had, oldest first (page_base_mark; neighbours differ), each from the url_epoch it was first
+	 * seen at: an element's URLs are resolved against the one of the epoch its source was set in.  The document they were
+	 * kept for, and the url_epoch the last one was noted at (valid: none is noted for another document).
+	 */
+	struct wb_vector base_marks;
+	const struct dom_document *base_marks_document;
+	unsigned long base_marks_epoch;
+	int base_marks_valid;
 	double now;
 	/* The page's time page_layout_run last brought the running transitions and animations to. */
 	double motions_now;
@@ -437,15 +458,20 @@ struct page {
 	struct wb_vector images_deferred;
 	/*
 	 * The document's <img>, <object> and <iframe> elements in tree order (struct dom_element *) as the last layout
-	 * found them, and what they were loaded against then: the document's shape_generation and base_generation and
-	 * the page's location.  While the three stay, no element went in or out and none resolves its source anew, and
+	 * found them, and what they were loaded against then: the document's shape_generation and base_generation.
+	 * While the two stay, no element went in or out and none resolves its source anew, and
 	 * the layout goes through the list in place of the tree (images_list_valid: it may be used).
 	 */
 	struct wb_vector images_list;
 	uint32_t images_list_shape;
 	unsigned long images_list_base_generation;
-	char *images_list_base;
 	int images_list_valid;
+	/* Whether an <img> chose its picture by the window's size (a srcset with widths, a <picture>): a change of the viewport makes the choices anew. */
+	int images_responsive;
+	/* The viewport's size in CSS pixels and the scale the last publication of it had (images_responsive images choose again when they change). */
+	double images_view_width;
+	double images_view_height;
+	double images_view_scale;
 	struct net_loader *loader;
 	/* Wakes the page's thread when a thread of its own work (a decode) is done with something for it (NULL: the loader's own client is rung), with its context. */
 	void (*wake)(void *context);
@@ -600,18 +626,23 @@ struct page {
 	uint32_t painted_focus;
 	/* The media (media.c): struct page_media *, the pictures that came, and their count when painted. */
 	struct wb_vector media;
+	/* The number the last MediaSource was given (media-mse.c): numbers go up and are not used again. */
+	uint32_t media_next_source;
 	uint32_t media_generation;
 	uint32_t painted_media;
 	/* The canvases drawn on since the page was laid out (a count), and the count when the display list was last made. */
 	uint32_t canvas_generation;
 	uint32_t painted_canvas;
-	/* The board of the view's video layers the page's videos post to (NULL: none, a video is drawn into the frame). */
+	/* The board of the view's video layers the page's videos post to (NULL: none, a video is drawn into the frame), and whether a layer may show them (a frame's page: when its parent's list has a hole for it). */
 	struct view_video *video;
+	int video_layers;
 	struct css_engine *query_css;
 	const struct text_font_paths *font_paths;
 	const struct text_font_companions *font_companions;
 	int viewport_width;
 	int viewport_height;
+	/* The device pixels in a CSS pixel the document is shown in (1: a CSS pixel is a pixel); the viewport above is in device pixels. */
+	double device_scale;
 	/* The screen's size in CSS pixels (0 and 0 while not known). */
 	int screen_width;
 	int screen_height;
@@ -672,6 +703,8 @@ struct page_pointer {
 	double delta_x;
 	double delta_y;
 	int clicks;
+	/* The finger's number of a tap's click, 0 for the mouse's. */
+	uint32_t contact;
 };
 
 /* What a pointer did, for page_pointer_mouse. */
@@ -800,12 +833,13 @@ int page_sheets_fire_links(struct page *page);
 int page_sheets_link_state(void *context, struct dom_element *element, struct bind_link_state *state);
 
 /* The parser-blocking scripts and the style sheets fetched before a document is parsed (script.c). */
-int page_scan_scripts(const char *base, const unsigned char *bytes, size_t length, struct wb_vector *locations, struct wb_vector *kinds, struct wb_vector *offsets, struct wb_vector *late, struct wb_vector *policies);
-int page_add_prefetched(struct page *page, const char *location, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes, int preload);
-int page_add_prefetched_pending(struct page *page, const char *location, struct page_prefetched **owner, struct net_request **request);
+int page_scan_scripts(const char *base, const unsigned char *bytes, size_t length, struct wb_vector *locations, struct wb_vector *kinds, struct wb_vector *offsets, struct wb_vector *late, struct wb_vector *policies, struct wb_vector *modes);
+int page_add_prefetched(struct page *page, const char *location, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes, int preload, int cors, const char *cors_origin);
+int page_add_prefetched_pending(struct page *page, const char *location, int cors, const char *cors_origin, struct page_prefetched **owner, struct net_request **request);
 void page_prefetched_fill(struct page_prefetched *entry, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes);
 void page_prefetched_cancel(struct page_prefetched *entry);
 const struct page_prefetched *page_prefetched_find(const struct page *page, const char *location);
+const struct page_prefetched *page_prefetched_find_cors(const struct page *page, const char *location, int cors, const char *origin);
 
 /* Style sheets (sheets.c). */
 void page_sheets_init(struct page *page);
@@ -867,6 +901,7 @@ int page_pointer_mouse(struct page *page, int what, const struct page_pointer *p
 int page_pointer_capture(void *context, struct dom_element *element, int32_t id, int op, int *answer);
 int page_pointer_touch(struct page *page, int what, uint32_t contact, const struct page_pointer *pointer, unsigned *actions);
 int page_pointer_compat(struct page *page, int what, uint32_t contact, const struct page_pointer *pointer, int *canceled);
+void page_pointer_click(const struct page *page, uint32_t contact, struct bind_pointer *pointer);
 unsigned page_touch_action(struct page *page, int x, int y);
 struct dom_node *page_input_element_at(struct page *page, int x, int y, int deep);
 struct bind_window *page_input_window(struct page *page, const struct dom_node *node);
@@ -931,6 +966,10 @@ int page_image_at(struct page *page, int x, int y, const struct img_bitmap **bit
 int page_resolve_file(const char *base, const char *href, struct wb_buffer *out);
 int page_resolve_location(const char *base, const char *href, struct wb_buffer *out);
 int page_document_base(struct page *page, const char **base);
+int page_style_url(void *context, const struct dom_element *element, const struct vm_string *url, struct vm_string **resolved);
+int page_base_note(struct page *page);
+const char *page_base_of(struct page *page, const struct dom_element *element);
+void page_base_release(struct page *page);
 int page_resolve_href(struct page *page, const char *href, struct wb_buffer *out);
 int page_resolve_href_url(struct page *page, const char *href, struct wb_buffer *out);
 int page_url_blank(const char *text);
@@ -982,6 +1021,8 @@ int page_net_result(const struct net_request *request, const unsigned char **byt
 const char *page_net_reason(const struct net_request *request);
 int page_load_images(struct page *page);
 void page_set_viewport(struct page *page, int width, int height);
+/* Tells the page the device pixels in a CSS pixel (its lengths are laid out in them, its scripts see the viewport divided by it). */
+void page_set_device_scale(struct page *page, double scale);
 void page_set_color_scheme(struct page *page, int dark);
 /* Tells the page the screen's size in CSS pixels (0 and 0 when not known): its device-width media queries and its scripts' screen see it. */
 void page_set_screen(struct page *page, int width, int height);
@@ -1100,7 +1141,8 @@ void page_set_authenticator(struct page *page, const struct bind_authenticator_c
 extern const struct bind_authenticator_calls page_authenticator_calls;
 void page_set_script_time(struct page *page, page_script_time script_time, void *context);
 const char *page_failure_reason(const struct page *page);
-const struct img_bitmap *page_image_of(void *context, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
+int page_image_current(void *context, struct dom_element *element, struct wb_buffer *location);
+const struct img_bitmap *page_image_of(void *context, struct css_engine *css, const struct dom_element *element, const struct css_style *style, float *density);
 int page_image_source_moved(struct page *page, const struct dom_element *element, const struct vm_string *attribute, const struct vm_string *old_value);
 
 /* What an inline svg's root takes from the page's style: its color (for currentColor) and its fill and stroke (css_paint_kind and the color of each). */
@@ -1173,8 +1215,9 @@ void page_media_process(struct page *page);
 int page_media_play(struct page *page, const struct dom_element *element, int play);
 int page_media_host(void *context, struct dom_element *element, int request, double value, struct bind_media *state);
 int page_media_click(struct page *page, struct dom_element *element, int x, int y);
-/* The board of video layers the page's videos may show in (NULL for none), and the list the page painted, whose videos tell which may (media.c). */
-void page_set_video(struct page *page, struct view_video *video);
+/* The board of video layers the page's videos post to (NULL for none) and whether a layer may show them, and the list the page painted, whose videos tell which may (media.c). */
+void page_set_video(struct page *page, struct view_video *video, int layers);
+void page_set_video_layers(struct page *page, int layers);
 void page_media_note_list(struct page *page);
 /* The window's calls for a media element's time ranges and text (bind_host.media_ranges and media_text). */
 int page_media_ranges(void *context, struct dom_element *element, int which, struct wb_vector *ranges);
@@ -1190,6 +1233,8 @@ int page_window_fetch_now(struct page *page, struct bind_window *window, const c
 int page_fetch_response_now(struct page *page, const char *location, int kind, struct net_response *response);
 /* The same with a method, headers and body (send; NULL is a plain GET), for a synchronous XMLHttpRequest. */
 int page_send_response_now(struct page *page, const char *location, int kind, const struct net_send *send, struct net_response *response);
+/* Fills the mode, Origin line and credentials of a classic script's CORS request made from origin. */
+int page_script_cors_fill(const char *origin, int cors, const char *location, struct wb_buffer *header, struct net_send *send);
 /* A CORS classic script (its element's crossorigin attribute asked for it) fetched and waited for from a web URL, its response judged against the origin of window: the bytes, the URL they came from, the Content-Type and the status. */
 int page_script_fetch_cors_now(struct page *page, struct bind_window *window, const struct dom_element *element, int cors, const char *location, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, int *status);
 /* Declared MIME essence selects a supported native document kind; failures preserve content. */

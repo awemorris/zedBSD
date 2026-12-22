@@ -17,17 +17,21 @@
  * decoded (and an http source without a loader fetched) at once, and the
  * engine reads those bytes from memory.  Each engine's sound is a source of
  * the process's mixer, its volume the source's gain.  Each engine's wake
- * rings the page's loader (net_loader_ring), whose network thread tells the
- * view, which then follows the engines: the element's state is moved on,
+ * wakes the page's thread (page_wake: the loader's own client, or the
+ * frame's own thread), which then follows the engines (page_media_process,
+ * from the view or the frame's round): the element's state is moved on,
  * when an engine opened the video's size lays the page out again, and when
  * a picture came it is scaled into the element's bitmap (the video's own
  * size, which the layout and the painting take as an <img>'s) and the page
  * is painted again.  The engines go with the page.
  *
- * An element's media are not given up when it leaves the document.
+ * The page also has the media of the documents of its frames of the same
+ * agent; those are given up when the frame's window goes away.  Otherwise
+ * an element's media are not given up when it leaves the document.
  */
 
 #include "page/media-private.h"
+#include "bind/internal.h"
 #include "base/os-file.h"
 #include "base/os-time.h"
 #include "base/stats.h"
@@ -109,6 +113,7 @@ static const struct media_threads media_threads = {
  */
 static struct wb_once media_log_once = WB_ONCE_INIT;
 
+static void media_free(struct page *page, struct page_media *media);
 static int media_walk(struct page *page, struct dom_node *node, int depth);
 static int media_add(struct page *page, struct dom_element *element, struct page_media **added);
 static void media_start(struct page_media *media, const unsigned char *bytes, size_t length);
@@ -160,6 +165,7 @@ static void media_layer_refuse(struct page_media *media);
 static void media_log_line(void *context, const char *line);
 static void media_controls(struct page_media *media);
 static int media_origin_clean(const struct page_media *media);
+static const struct bind_origin *media_document_origin(const struct page_media *media);
 static const struct img_bitmap *media_still_frame(struct page_media *media, const struct media_frame *frame, int from, uint64_t serial);
 static const struct img_bitmap *media_still_redraw(struct page_media *media);
 static const struct img_bitmap *media_still_board(struct page_media *media);
@@ -209,27 +215,36 @@ page_media_release(
 	struct page_media *media;
 	size_t index;
 
-	/*
-	 * Each media: its fetching and engine given up (the block cache is
-	 * stopped first so that the engine's thread does not wait for the
-	 * network; the engine's thread rings the loader, so it stops before the
-	 * loader goes), then the rest.
-	 */
+	/* Each media. */
 	for (index = 0; index < page->media.count; index++) {
 		media = *(struct page_media **)wb_vector_at(&page->media, index);
-		media_mse_release(media);
-		media_engine_stop(media);
-		if (media->board && page->video != NULL)
-			view_video_retire(page->video, media->layer_id);
-		media_fetch_clear(media);
-		vm_heap_remove_root(page->heap, (struct vm_cell **)&media->element);
-		img_bitmap_release(&media->bitmap);
-		media_element_release(media);
-		free(media);
+		media_free(page, media);
 	}
 
 	/* The table itself. */
 	wb_vector_release(&page->media);
+}
+
+/*
+ * Ends a media's engine and frees it: its fetching and engine given up
+ * (the block cache is stopped first so that the engine's thread does not
+ * wait for the network; the engine's thread wakes the page, so it stops
+ * before the page and its loader go), then the rest.
+ */
+static void
+media_free(
+	struct page *page,
+	struct page_media *media)
+{
+	media_mse_release(media);
+	media_engine_stop(media);
+	if (media->board && page->video != NULL)
+		view_video_retire(page->video, media->layer_id);
+	media_fetch_clear(media);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&media->element);
+	img_bitmap_release(&media->bitmap);
+	media_element_release(media);
+	free(media);
 }
 
 /*
@@ -442,17 +457,57 @@ media_still_board(
 }
 
 /*
- * Gives the page the board of the view's video layers its videos may be
- * shown in (NULL: none, every video is drawn into the frame).  The page's
- * media made after it have a layer's number.
+ * Gives the page the board of the view's video layers (NULL: none, every
+ * video is drawn into the frame by the page): the page's media made after
+ * it have a layer's number, and the view's presenter takes their pictures.
+ * layers says whether a layer below the window may show them; a frame's
+ * page has the board without layers until its parent says its frame may
+ * hold them (page_set_video_layers).
  */
 void
 page_set_video(
 	struct page *page,
-	struct view_video *video)
+	struct view_video *video,
+	int layers)
 {
 	/* The board of the view the page is shown in. */
 	page->video = video;
+	page->video_layers = video != NULL && layers;
+}
+
+/*
+ * Tells the page whether a layer below the window may show its videos (a
+ * frame's page, as its parent's drawing allows holes where the frame is).
+ * Taking that away makes the videos it had eligible ineligible now, so
+ * that the layers they were given up after the hold time.
+ */
+void
+page_set_video_layers(
+	struct page *page,
+	int layers)
+{
+	struct page_media *media;
+	int64_t now;
+	size_t index;
+
+	layers = page->video != NULL && layers;
+	if (page->video_layers == layers)
+		return;
+	page->video_layers = layers;
+
+	/* Given back, the page is drawn again so that its videos are found eligible again. */
+	if (layers) {
+		page->media_generation++;
+		return;
+	}
+	now = wb_stats_now_us();
+	for (index = 0; index < page->media.count; index++) {
+		media = *(struct page_media **)wb_vector_at(&page->media, index);
+		if (media->layer_eligible) {
+			media->layer_eligible = 0;
+			media->ineligible_since_us = now;
+		}
+	}
 }
 
 /*
@@ -474,8 +529,8 @@ page_media_note_list(
 	int listed;
 	int ok;
 
-	/* Only a page with a board and videos in it. */
-	if (page->video == NULL || !page->painted || page->paint_taken)
+	/* Only a page with a board whose layers may show its videos, and videos in it. */
+	if (page->video == NULL || !page->video_layers || !page->painted || page->paint_taken)
 		return;
 	now = wb_stats_now_us();
 
@@ -558,6 +613,8 @@ void
 page_media_process(
 	struct page *page)
 {
+	const struct bind_window *window;
+	struct dom_document *document;
 	struct page_media *media;
 	unsigned before;
 	unsigned events;
@@ -565,8 +622,21 @@ page_media_process(
 	int drawn;
 
 	/* Each media. */
-	for (index = 0; index < page->media.count; index++) {
+	index = 0;
+	while (index < page->media.count) {
 		media = *(struct page_media **)wb_vector_at(&page->media, index);
+		index++;
+
+		/* A media of a frame document whose window went (the frame was taken away, or shows another document) is given up. */
+		document = media->element->node.document;
+		window = document->view;
+		if (document != page->document && window != NULL && window->detached) {
+			index--;
+			*(struct page_media **)wb_vector_at(&page->media, index) = *(struct page_media **)wb_vector_at(&page->media, page->media.count - 1U);
+			wb_vector_pop(&page->media);
+			media_free(page, media);
+			continue;
+		}
 
 		/* A resource to choose, at this stable state. */
 		media_element_select_run(media);
@@ -873,6 +943,7 @@ media_walk(
 	struct dom_node *node,
 	int depth)
 {
+	const struct bind_window *window;
 	struct page_media *known;
 	struct page_media *added;
 	struct dom_element *element;
@@ -897,6 +968,16 @@ media_walk(
 					return error;
 			} else {
 				media_element_resume(known);
+			}
+		}
+
+		/* The document of an iframe of this agent has its media played by this page too (one of another agent plays its own). */
+		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME && element->child_context != NULL) {
+			window = ((const struct vm_realm *)element->child_context)->host;
+			if (window != NULL && !window->detached && window->document != NULL) {
+				error = media_walk(page, &window->document->node, depth + 1);
+				if (error != 0)
+					return error;
 			}
 		}
 	}
@@ -1014,7 +1095,7 @@ media_fetch_start(
 		}
 		memset(&send, 0, sizeof(send));
 		wb_buffer_init(&final);
-		error = page_referrer_send(page, NULL, &final, &send);
+		error = page_referrer_send(page, media_window(media), &final, &send);
 		if (error == 0)
 			error = net_loader_client_send(page_client(page), media->location, NET_FETCH_MEDIA, &send, media_arrived, media, &media->request);
 		wb_buffer_release(&final);
@@ -1487,36 +1568,40 @@ media_thread_join(
 }
 
 /*
- * Gives the wake an engine of a media calls: one that rings the page's
- * loader, so that the view hears when the engine's state changed or a
- * picture came (without a loader, none: the engine is followed when the
- * view runs for other reasons, a playing one at its pictures' times).
+ * Gives the wake an engine of a media calls: one that wakes the page's
+ * thread, so that it hears when the engine's state changed or a picture
+ * came (a page with neither a loader nor a wake of its own, none: the
+ * engine is followed when the page runs for other reasons, a playing one
+ * at its pictures' times).
  */
 static media_wake_function
 media_waker(
 	const struct page_media *media)
 {
-	/* A page without a loader has nobody to ring, but a video the presenter takes pictures from. */
-	if (media->page->loader == NULL && (media->page->video == NULL || media->layer_id == 0U))
+	/* A page with nobody to wake has none, but a video the presenter takes pictures from. */
+	if (media->page->loader == NULL && media->page->wake == NULL && (media->page->video == NULL || media->layer_id == 0U))
 		return NULL;
 
-	/* The loader's ring, and the presenter's wake. */
+	/* The page's wake, and the presenter's. */
 	return media_wake;
 }
 
-/* An engine's wake, on the engine's thread or the page's: the presenter is woken and the page's loader is rung. */
+/*
+ * An engine's wake, on the engine's thread or the page's: the presenter is
+ * woken and so is the page's thread (page_wake).  The engines end before
+ * the page goes (page_media_release), so the page outlives every call.
+ */
 static void
 media_wake(
 	void *context)
 {
 	struct page_media *media;
 
-	/* The presenter looks at the engines' pictures, and the loader tells the view. */
+	/* The presenter looks at the engines' pictures, and the page's thread follows the engines. */
 	media = context;
 	if (media->page->video != NULL && media->layer_id != 0U)
 		view_video_source_wake(media->page->video);
-	if (media->page->loader != NULL)
-		net_loader_ring(media->page->loader);
+	page_wake(media->page);
 }
 
 /*
@@ -1541,7 +1626,7 @@ media_note_origin_url(
 	if (url == NULL || url[0] == '\0')
 		url = media->location;
 	media->answered = 1;
-	if (url == NULL || !page_url_own_origin(media->page, url))
+	if (url == NULL || !bind_origin_owns_url(media_document_origin(media), url))
 		media->foreign = 1;
 }
 
@@ -1609,7 +1694,7 @@ media_range_prepare(
 	}
 	wb_buffer_release(&value);
 
-	/* The block cache; the engine's reads ring the page's loader when they lack a block. */
+	/* The block cache; the engine's reads wake the page's thread when they lack a block. */
 	error = media_range_create(MEDIA_RANGE_BUDGET, media_wake, media, &media->range);
 	if (error != 0) {
 		media->range = NULL;
@@ -1766,7 +1851,7 @@ media_range_send(
 	send.method = "GET";
 	send.headers = headers;
 	wb_buffer_init(&referrer);
-	error = page_referrer_send(media->page, NULL, &referrer, &send);
+	error = page_referrer_send(media->page, media_window(media), &referrer, &send);
 	if (error == 0)
 		error = net_loader_client_send(page_client(media->page), media->location, NET_FETCH_MEDIA, &send, media_range_arrived, fetch, &fetch->request);
 	wb_buffer_release(&referrer);
@@ -2356,6 +2441,75 @@ media_find(
 
 	/* Not in the table. */
 	return NULL;
+}
+
+/*
+ * Tells the window of the document a media element is in: a frame's for a
+ * frame document of this agent, NULL when that frame's window went (its
+ * element tells its scripts nothing), and the page's for the page's own
+ * document and a document without a window.
+ */
+struct bind_window *
+media_window(
+	const struct page_media *media)
+{
+	struct bind_window *window;
+
+	window = media->element->node.document->view;
+	if (media->element->node.document == media->page->document || window == NULL)
+		return media->page->window;
+	if (window->detached)
+		return NULL;
+	return window;
+}
+
+/* Tells the origin of the document a media element is in: its window's, or the page's. */
+static const struct bind_origin *
+media_document_origin(
+	const struct page_media *media)
+{
+	const struct bind_window *window;
+
+	window = media->element->node.document->view;
+	if (media->element->node.document == media->page->document || window == NULL)
+		return &media->page->origin;
+	return bind_window_origin(window);
+}
+
+/*
+ * Writes a source of a media element resolved against its document's base
+ * URL (the page's, or a frame document's own).  Returns 0, EINVAL for a
+ * source that is not a URL, or ENOMEM.
+ */
+int
+media_resolve(
+	struct page_media *media,
+	const char *href,
+	struct wb_buffer *location)
+{
+	struct dom_document *document;
+	struct net_url url;
+	struct wb_buffer base;
+	int error;
+
+	/* The page's own document (and one without a window): the page's base. */
+	document = media->element->node.document;
+	if (document == media->page->document || document->view == NULL)
+		return page_resolve_href(media->page, href, location);
+
+	/* A frame's: its document's base. */
+	wb_buffer_init(&base);
+	error = bind_reflection_base(document, &url);
+	if (error == 0) {
+		error = net_url_serialize(&url, 0, &base);
+		net_url_release(&url);
+	} else if (error != ENOMEM) {
+		error = EINVAL;
+	}
+	if (error == 0)
+		error = page_resolve_location(wb_buffer_string(&base), href, location);
+	wb_buffer_release(&base);
+	return error;
 }
 
 /*

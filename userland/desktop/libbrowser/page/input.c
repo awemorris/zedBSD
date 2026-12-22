@@ -117,6 +117,7 @@ page_mouse_event(
 	const struct page_pointer *pointer,
 	int *canceled)
 {
+	struct bind_pointer from;
 	struct bind_mouse mouse;
 	struct dom_node *target;
 	int ignored;
@@ -147,7 +148,8 @@ page_mouse_event(
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&target);
 	if (error != 0)
 		return error;
-	error = bind_fire_mouse_event(page_input_window(page, target), target, type, &mouse, canceled);
+	page_pointer_click(page, pointer->contact, &from);
+	error = bind_fire_pointer_event(page_input_window(page, target), target, type, BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, &mouse, &from, NULL, canceled);
 
 	/* The second click in a row is a double click (the third is not). */
 	if (error == 0 && mouse.detail == 2 && strcmp(type, "click") == 0)
@@ -204,7 +206,8 @@ page_wheel_event(
 /*
  * Fires a key event of a type (keydown, keyup, keypress) at the focused
  * element, or the body; *canceled says whether a listener canceled its
- * default action.
+ * default action.  Enter at a link gets no keypress: the key only
+ * follows the link.
  */
 int
 page_key_event(
@@ -214,6 +217,8 @@ page_key_event(
 	int *canceled)
 {
 	struct dom_node *target;
+	struct wb_buffer href;
+	int found;
 	int error;
 
 	/* The focused element, or the body, or the root element. */
@@ -221,6 +226,18 @@ page_key_event(
 	target = input_key_target(page);
 	if (target == NULL)
 		return 0;
+
+	/* No keypress for Enter at a link (a target in one that is no form control). */
+	if (strcmp(type, "keypress") == 0 && strcmp(key->key, "Enter") == 0 &&
+	    (target->type != DOM_ELEMENT || dom_control_kind((const struct dom_element *)target) == DOM_CONTROL_NONE)) {
+		wb_buffer_init(&href);
+		error = input_link_of(page, target, &href, &found);
+		wb_buffer_release(&href);
+		if (error != 0)
+			return error;
+		if (found)
+			return 0;
+	}
 
 	/* The event, in the window of the target's document. */
 	error = bind_fire_key_event(page_input_window(page, target), target, type, key, canceled);
@@ -1186,7 +1203,7 @@ page_activate_focused(
 	/* The click, from the keyboard: no place and the main button. */
 	memset(&mouse, 0, sizeof(mouse));
 	window = page_input_window(page, &element->node);
-	error = bind_fire_mouse_event(window, &element->node, "click", &mouse, &canceled);
+	error = bind_fire_pointer_event(window, &element->node, "click", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, &mouse, NULL, NULL, &canceled);
 	if (error != 0)
 		return error;
 
@@ -1587,7 +1604,7 @@ input_activate_control(
 
 	/* The click, from the keyboard: no place and the main button. */
 	memset(&mouse, 0, sizeof(mouse));
-	error = bind_fire_mouse_event(page_input_window(page, &element->node), &element->node, "click", &mouse, &canceled);
+	error = bind_fire_pointer_event(page_input_window(page, &element->node), &element->node, "click", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, &mouse, NULL, NULL, &canceled);
 	if (error != 0)
 		return error;
 	if (canceled)

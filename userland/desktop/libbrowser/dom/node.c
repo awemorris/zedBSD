@@ -59,6 +59,7 @@ static struct dom_node *character_data_create(struct dom_document *document, int
 static int node_set_attribute(struct dom_element *element, struct vm_string *name, struct vm_string *value, int *committed);
 static int node_attribute_notify(struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
 static void node_attribute_changed(struct dom_element *element, int ns, const struct vm_string *name, const struct vm_string *old_value);
+static void node_note_url(struct dom_element *element, const struct vm_string *name);
 static void node_keep(struct dom_document *document, const struct dom_node *parent, struct dom_node *child);
 
 /*
@@ -136,6 +137,7 @@ dom_element_create(
 	element->prefix = prefix;
 	element->ns = (uint16_t)ns;
 	element->created = document->generation;
+	element->url_epoch = document->url_epoch;
 
 	/* Finds the tag number from the name folded to lower case (SVG names keep their case). */
 	wb_units_init(&lower);
@@ -155,6 +157,9 @@ dom_element_create(
 
 	/* Frees the folded copy. */
 	wb_units_release(&lower);
+
+	/* An element that waits for a custom element definition is counted. */
+	dom_custom_count(element, document, 1);
 
 	/* Succeeded: the element is detached and has no attributes. */
 	return element;
@@ -276,6 +281,56 @@ dom_fragment_create(
 }
 
 /*
+ * Reports the document the contents of a document's templates are of (the
+ * appropriate template contents owner document), making it the first time:
+ * a document with no view, of the same kind, that is its own.  NULL when
+ * memory ran out.
+ */
+struct dom_document *
+dom_template_owner(
+	struct dom_document *document)
+{
+	struct dom_document *owner;
+
+	/* Such a document, or one that has it already. */
+	if (document->template_inert)
+		return document;
+	if (document->template_owner != NULL)
+		return document->template_owner;
+
+	/* A new one, which takes the binding's hooks but not the page's. */
+	owner = dom_document_create(document->heap);
+	if (owner == NULL)
+		return NULL;
+	owner->template_inert = 1;
+	owner->content = document->content == DOM_CONTENT_HTML ? DOM_CONTENT_HTML : DOM_CONTENT_XML;
+	document->template_owner = owner;
+	dom_document_hooks_follow(document);
+	return owner;
+}
+
+/*
+ * Gives the document its templates' contents are of the binding's hooks the
+ * document has now (prototypes, view, attribute mutation, context), as it takes them
+ * after it may have made that one.  A document with none has nothing to do.
+ */
+void
+dom_document_hooks_follow(
+	struct dom_document *document)
+{
+	struct dom_document *owner;
+
+	/* Only a document that made one has one to follow it. */
+	owner = document->template_owner;
+	if (owner == NULL)
+		return;
+	owner->binding_prototypes = document->binding_prototypes;
+	owner->attribute_changed = document->attribute_changed;
+	owner->context = document->context;
+	owner->template_view = document->view;
+}
+
+/*
  * Makes the empty contents of a template element.
  */
 struct dom_node *
@@ -283,6 +338,7 @@ dom_template_content_create(
 	struct dom_element *host)
 {
 	struct dom_template_content *content;
+	struct dom_document *owner;
 	struct vm_cell *host_root;
 	int error;
 
@@ -291,7 +347,10 @@ dom_template_content_create(
 	error = vm_heap_add_root(host->node.document->heap, &host_root);
 	if (error != 0)
 		return NULL;
-	content = (struct dom_template_content *)node_alloc(host->node.document, &template_content_type, sizeof(*content), DOM_DOCUMENT_FRAGMENT);
+	owner = dom_template_owner(host->node.document);
+	content = NULL;
+	if (owner != NULL)
+		content = (struct dom_template_content *)node_alloc(owner, &template_content_type, sizeof(*content), DOM_DOCUMENT_FRAGMENT);
 	vm_heap_remove_root(host->node.document->heap, &host_root);
 	if (content == NULL)
 		return NULL;
@@ -723,6 +782,10 @@ dom_element_add_attribute(
 		if (is_style)
 			element->inline_style_source = NULL;
 	}
+
+	/* A source URL the element names is resolved against the base URL of now. */
+	if (ns == DOM_NS_NONE)
+		node_note_url(element, name);
 
 	/* Gaining an async attribute turns a script's force-async state off. */
 	if (ns == DOM_NS_NONE &&
@@ -1542,6 +1605,8 @@ node_trace(
 		/* Both fields are cells whose traces preserve prototype and implementation graphs. */
 		if (node->document->binding_prototypes != NULL)
 			vm_heap_mark(heap, &node->document->binding_prototypes->cell);
+		if (node->document->template_owner != NULL)
+			vm_heap_mark(heap, &node->document->template_owner->node.cell);
 
 		/* SameObject caching must survive a collection between getter observations. */
 		if (node->document->implementation != NULL)
@@ -2094,6 +2159,22 @@ node_set_attribute(
 	return 0;
 }
 
+/*
+ * Stamps an element with the document's url_epoch when an attribute of no namespace that holds a URL it shows is set: src, data,
+ * or style (not CSSOM's own commit of it, which keeps the URLs it was given).
+ */
+static void
+node_note_url(
+	struct dom_element *element,
+	const struct vm_string *name)
+{
+	/* The attributes whose URLs are resolved when they are set. */
+	if (vm_string_equal_ascii(name, "src") ||
+	    vm_string_equal_ascii(name, "data") ||
+	    (vm_string_equal_ascii(name, "style") && !element->inline_style_updating))
+		element->url_epoch = element->node.document->url_epoch;
+}
+
 /* Delivers committed ordinary attribute snapshots through an opaque binding-owner hook. */
 static int
 node_attribute_notify(
@@ -2114,6 +2195,10 @@ node_attribute_notify(
 	if (is_style &&
 	    !element->inline_style_updating)
 		element->inline_style_source = NULL;
+
+	/* A source URL the element names is resolved against the base URL of now. */
+	if (ns == DOM_NS_NONE)
+		node_note_url(element, name);
 
 	/* Parser and standalone Documents have no attached notification owner. */
 	document = element->node.document;

@@ -942,6 +942,7 @@ a64_lower_entry(
 	struct cg_operand destination;
 	enum ir_type *types;
 	const struct ir_agg **aggs;
+	cg_reg *pointers;
 	cg_reg pointer;
 	unsigned count;
 	unsigned number;
@@ -955,6 +956,7 @@ a64_lower_entry(
 	/* Lays out the parameters as a caller would have placed them. */
 	types = zc_arena_alloc(isel->arena, ((size_t)count + 1) * sizeof(enum ir_type), sizeof(enum ir_type));
 	aggs = zc_arena_alloc(isel->arena, ((size_t)count + 1) * sizeof(const struct ir_agg *), sizeof(const struct ir_agg *));
+	pointers = zc_arena_alloc(isel->arena, ((size_t)count + 1) * sizeof(cg_reg), sizeof(cg_reg));
 	for (number = 0;
 	     number < count;
 	     number++) {
@@ -986,7 +988,52 @@ a64_lower_entry(
 			a64_emit2(isel, A64_STR_FP, cg_opd_reg(a64_fpr_argument_registers[number], 16), cg_opd_slot((uint32_t)isel->vr_save_slot, 16 * (int64_t)number, 16));
 	}
 
-	/* Copies each parameter from its register or its place on the caller's stack. */
+	/*
+	 * Every parameter that arrives in a register is taken out of it first, in
+	 * one pass without calls, since the copy of a large aggregate calls memcpy
+	 * and that destroys the argument registers still to be read.
+	 */
+	for (number = 0;
+	     number < count;
+	     number++) {
+		param = ir_param_at(func, number);
+		loc = &isel->params.args[number];
+		is_float = ir_type_is_float(param->type);
+		pointers[number] = CG_REG_NONE;
+
+		/* An empty aggregate has nothing to copy, and what is on the stack waits for the second pass. */
+		if (loc->cls.kind == A64_ARG_NONE || loc->on_stack)
+			continue;
+
+		if (param->type == IR_BLK) {
+			if (loc->by_reference) {
+				/* A large aggregate arrives as a pointer to the caller's copy; the pointer waits in a virtual register. */
+				pointers[number] = a64_new_register(isel, A64_CLASS_GPR);
+				a64_emit2(isel, A64_MOV, cg_opd_reg(pointers[number], 8), cg_opd_reg(loc->parts[0].reg, 8));
+			} else {
+				/* An aggregate in registers is rebuilt in its slot. */
+				object = cg_opd_slot(param->slot, 0, 8);
+				for (part_number = 0;
+				     part_number < loc->part_count;
+				     part_number++)
+					a64_store_part(isel, &object, &loc->parts[part_number], loc->parts[part_number].reg);
+			}
+		} else if (param->type == IR_F128) {
+			/* A long double parameter is kept in its slot. */
+			destination = cg_opd_slot((uint32_t)isel->f128_slot[param->vreg], 0, 16);
+			a64_emit2(isel, A64_STR_FP, cg_opd_reg(loc->parts[0].reg, 16), destination);
+		} else if (is_float) {
+			/* A floating-point scalar in a V register is copied to its virtual register. */
+			size = ir_type_size(param->type);
+			a64_emit2(isel, A64_FMOV, cg_opd_reg(isel->vreg_map[param->vreg], size), cg_opd_reg(loc->parts[0].reg, size));
+		} else {
+			/* An integer in an x register is copied to its virtual register. */
+			size = a64_reg_size(param->type);
+			a64_emit2(isel, A64_MOV, cg_opd_reg(isel->vreg_map[param->vreg], size), cg_opd_reg(loc->parts[0].reg, size));
+		}
+	}
+
+	/* Then what the caller left on the stack, and the copies of aggregates that came by address. */
 	for (number = 0;
 	     number < count;
 	     number++) {
@@ -994,8 +1041,11 @@ a64_lower_entry(
 		loc = &isel->params.args[number];
 		is_float = ir_type_is_float(param->type);
 
-		/* A parameter that takes no register and no stack (an empty aggregate) has nothing to copy. */
+		/* A parameter that takes no register and no stack (an empty aggregate) has nothing to copy; one wholly in registers is done. */
 		if (loc->cls.kind == A64_ARG_NONE)
+			continue;
+
+		if (!loc->on_stack && !(param->type == IR_BLK && loc->by_reference))
 			continue;
 
 		/* The stacked arguments of the caller start at the slot that stands for them. */
@@ -1008,32 +1058,22 @@ a64_lower_entry(
 			/* An aggregate parameter is rebuilt in its slot. */
 			object = cg_opd_slot(param->slot, 0, 8);
 			if (loc->by_reference) {
-				/* A large aggregate arrives as a pointer to the caller's copy. */
-				pointer = a64_new_register(isel, A64_CLASS_GPR);
-				if (loc->on_stack)
+				/* The caller's copy is copied again, from the pointer kept above or the one on the stack. */
+				pointer = pointers[number];
+				if (loc->on_stack) {
+					pointer = a64_new_register(isel, A64_CLASS_GPR);
 					a64_emit2(isel, A64_LDR, cg_opd_reg(pointer, 8), source);
-				else
-					a64_emit2(isel, A64_MOV, cg_opd_reg(pointer, 8), cg_opd_reg(loc->parts[0].reg, 8));
+				}
 
 				source = cg_opd_mem(pointer, CG_REG_NONE, 1, 0, 8);
-				a64_copy_memory(isel, &object, &source, param->agg->size);
-			} else if (loc->on_stack) {
-				a64_copy_memory(isel, &object, &source, param->agg->size);
-			} else {
-				for (part_number = 0;
-				     part_number < loc->part_count;
-				     part_number++)
-					a64_store_part(isel, &object, &loc->parts[part_number], loc->parts[part_number].reg);
 			}
+
+			a64_copy_memory(isel, &object, &source, param->agg->size);
 		} else if (param->type == IR_F128) {
 			/* A long double parameter is kept in its slot. */
 			destination = cg_opd_slot((uint32_t)isel->f128_slot[param->vreg], 0, 16);
-			if (loc->on_stack) {
-				a64_copy_memory(isel, &destination, &source, 16);
-			} else {
-				a64_emit2(isel, A64_STR_FP, cg_opd_reg(loc->parts[0].reg, 16), destination);
-			}
-		} else if (loc->on_stack) {
+			a64_copy_memory(isel, &destination, &source, 16);
+		} else {
 			/* A scalar that did not fit in a register is loaded from the stack. */
 			size = ir_type_size(param->type);
 			source.size = size;
@@ -1041,14 +1081,6 @@ a64_lower_entry(
 				a64_emit2(isel, A64_LDR_FP, cg_opd_reg(isel->vreg_map[param->vreg], size), source);
 			else
 				a64_emit2(isel, A64_LDR, cg_opd_reg(isel->vreg_map[param->vreg], a64_reg_size(param->type)), source);
-		} else if (is_float) {
-			/* A floating-point scalar in a V register is copied to its virtual register. */
-			size = ir_type_size(param->type);
-			a64_emit2(isel, A64_FMOV, cg_opd_reg(isel->vreg_map[param->vreg], size), cg_opd_reg(loc->parts[0].reg, size));
-		} else {
-			/* An integer in an x register is copied to its virtual register. */
-			size = a64_reg_size(param->type);
-			a64_emit2(isel, A64_MOV, cg_opd_reg(isel->vreg_map[param->vreg], size), cg_opd_reg(loc->parts[0].reg, size));
 		}
 	}
 

@@ -594,7 +594,7 @@ range_extract_interval(
 			}
 
 			/* A shallow genuine native shell retains attributes/control state without source children. */
-			status = bind_clone_node(realm, child, 0, &copy);
+			status = bind_clone_node(realm, child->document, child, 0, &copy);
 			if (status != 0) {
 				wb_vector_release(&frames);
 				return status;
@@ -1138,7 +1138,7 @@ range_clone_slice(
 	int status;
 
 	/* The shared helper preserves native character kind and exact same-owner data. */
-	status = bind_clone_node(realm, source, 0, &copy);
+	status = bind_clone_node(realm, source->document, source, 0, &copy);
 	if (status != 0)
 		return status;
 	*pending = &copy->cell;
@@ -1336,7 +1336,7 @@ range_clone_interval(
 			}
 
 			/* Complete shallow initialization preserves native names, attributes and supported control state. */
-			status = bind_clone_node(realm, child, 0, &copy);
+			status = bind_clone_node(realm, child->document, child, 0, &copy);
 			if (status != 0) {
 				wb_vector_release(&frames);
 				return status;
@@ -1365,7 +1365,7 @@ range_clone_interval(
 		/* Fully contained children copy their complete ordinary and supported template graphs. */
 		contained = range_contained(child, frame->start, frame->end);
 		if (contained) {
-			status = bind_clone_node(realm, child, 1, &copy);
+			status = bind_clone_node(realm, child->document, child, 1, &copy);
 			if (status != 0) {
 				wb_vector_release(&frames);
 				return status;
@@ -1752,7 +1752,7 @@ range_create(
 		prototype = (struct vm_object *)vm_value_as_cell(snapshot);
 	} else {
 		/* Borrowed factories use the receiver's actual owner before the caller fallback. */
-		window = document->view;
+		window = bind_document_window(document);
 
 		/* A receiver without a view uses the invoking binding owner as its fallback. */
 		if (window == NULL)

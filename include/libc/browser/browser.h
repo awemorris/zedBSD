@@ -703,7 +703,10 @@ struct browser_callbacks {
 /*
  * The program's GPU a view draws with: its instance, its device and a
  * queue family of the device that draws (the view submits on queue 0 of it
- * when it draws by itself).
+ * when it draws by itself).  Whichever way it draws, it also submits on that
+ * queue, from the thread that draws, and waits for it, to make the images it
+ * made for the frame usable: the program uses queue 0 from no other thread
+ * meanwhile.
  */
 struct browser_gpu {
 	VkInstance instance;
@@ -1155,6 +1158,14 @@ int browser_view_load_progress(const struct browser_view *view);
 
 /* The size in pixels. */
 int browser_view_resize(struct browser_view *view, unsigned width, unsigned height);
+
+/*
+ * The size in pixels, and the device pixels in a CSS pixel (0.25 to 8; otherwise EINVAL): the page is laid out in
+ * its CSS pixels at the size divided by the scale, and drawn in device pixels (its devicePixelRatio is the scale).
+ * A scale of 0 keeps the one the view has (1 at first).  The view's options and BROWSER_API_VERSION are
+ * unchanged (a call added).
+ */
+int browser_view_resize_scaled(struct browser_view *view, unsigned width, unsigned height, double scale);
 
 /*
  * The color scheme the pages of a view are shown in, which their
