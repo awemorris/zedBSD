@@ -2002,6 +2002,64 @@ dom_tree_root(
 }
 
 /*
+ * Keeps at most one HTML details element of a name group open: those of one
+ * tree (a shadow tree is one of its own) whose name attributes have the same
+ * value, which is not empty.  With others, the open details closes any other
+ * of its group that is open; without, details closes itself when another of
+ * its group is open.  Returns zero or the error the attribute's removal
+ * reports.
+ */
+int
+dom_details_exclusive(
+	struct dom_element *details,
+	int others)
+{
+	const struct vm_string *name;
+	const struct vm_string *other_name;
+	struct dom_element *other;
+	struct dom_element *closing;
+	struct dom_node *root;
+	struct dom_node *walk;
+	size_t index;
+
+	/* Only an open details with a name that is not empty is in a group. */
+	name = dom_attribute_ascii(details, "name");
+	if (name == NULL || name->length == 0U || dom_attribute_ascii(details, "open") == NULL)
+		return 0;
+
+	/* The first other open details of the group, in tree order (there is at most one). */
+	other = NULL;
+	root = dom_tree_root(&details->node);
+	for (walk = root; walk != NULL && other == NULL; ) {
+		if (walk != &details->node && dom_element_is(walk, DOM_NS_HTML, DOM_TAG_DETAILS)) {
+			other_name = dom_attribute_ascii((struct dom_element *)walk, "name");
+			if (other_name != NULL && vm_string_equal(name, other_name) &&
+			    dom_attribute_ascii((struct dom_element *)walk, "open") != NULL)
+				other = (struct dom_element *)walk;
+		}
+
+		/* The next node in tree order within the root. */
+		if (walk->first_child != NULL) {
+			walk = walk->first_child;
+			continue;
+		}
+		while (walk != NULL && walk != root && walk->next == NULL)
+			walk = walk->parent;
+		walk = walk == NULL || walk == root ? NULL : walk->next;
+	}
+	if (other == NULL)
+		return 0;
+
+	/* The one that closes loses its open attribute, as a script's removal would take it. */
+	closing = others ? other : details;
+	for (index = 0; index < closing->attribute_count; index++) {
+		if (closing->attributes[index].ns == DOM_NS_NONE && vm_string_equal_ascii(closing->attributes[index].name, "open"))
+			return dom_element_remove_attribute_record(closing, &closing->attributes[index]);
+	}
+	return 0;
+}
+
+/*
  * Tells whether a node is of a template's inert contents document: it is
  * marked so, or its shadow-including root is a template's contents.
  */

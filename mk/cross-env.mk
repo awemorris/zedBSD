@@ -42,6 +42,12 @@ CROSS_ENV_TRIPLE := $(strip \
 	$(if $(filter riscv64,$(CROSS_ENV_ARCHITECTURE)),riscv64-unknown-zedbsd,\
 	$(if $(filter armv7,$(CROSS_ENV_ARCHITECTURE)),armv7-unknown-zedbsd-eabihf,))))))
 
+# The CPU level and floating-point model the platform's C library and programs
+# are built for: what its defaults.mk gives the cc driver, without that
+# driver's --target (the wrappers pass the triple in clang's form).
+CROSS_ENV_MACHINE_FLAGS := $(strip $(shell sed -n 's/^ZCC_DEFAULT_TARGET_FLAGS *:= *//p' \
+	mk/platform-$(PLATFORM)/defaults.mk 2>/dev/null | sed 's/--target  *[^ ]*//'))
+
 # The shared libraries a program links against: the C library, and libutil
 # (openpty) where the platform builds it.
 CROSS_ENV_LINK_LIBS := libc.so \
@@ -73,11 +79,12 @@ $(CROSS_ENV_LINK_DIR)/%.so: $(CROSS_ENV_DYNAMIC)/%.so
 	cp '$<' '$@.tmp'
 	@mv '$@.tmp' '$@'
 
-$(CROSS_ENV_STAMP): $(CROSS_ENV_GEN_CROSS) $(CROSS_ENV_SYSROOT)/.zedbsd-sysroot-complete \
+$(CROSS_ENV_STAMP): $(CROSS_ENV_GEN_CROSS) $(wildcard mk/platform-$(PLATFORM)/defaults.mk) \
+	$(CROSS_ENV_SYSROOT)/.zedbsd-sysroot-complete \
 	| $(addprefix $(CROSS_ENV_LINK_DIR)/,$(CROSS_ENV_LINK_LIBS))
 	@test -n '$(CROSS_ENV_TRIPLE)' || \
 		{ echo 'cross-env: no cross environment for $(CROSS_ENV_ARCHITECTURE)' >&2; exit 1; }
-	'$(CROSS_ENV_GEN_CROSS)' '$(CROSS_ENV_TRIPLE)' '$(CROSS_ENV_LLVM_BIN)' '$(CROSS_ENV_SYSROOT)' '$(CROSS_ENV_LINK_DIR)' '$(CROSS_ENV_DIR)'
+	'$(CROSS_ENV_GEN_CROSS)' '$(CROSS_ENV_TRIPLE)' '$(CROSS_ENV_LLVM_BIN)' '$(CROSS_ENV_SYSROOT)' '$(CROSS_ENV_LINK_DIR)' '$(CROSS_ENV_DIR)' '$(CROSS_ENV_MACHINE_FLAGS)'
 	@touch '$@'
 
 $(CROSS_ENV_MESON_STAMP): $(CROSS_ENV_STAMP) $(CROSS_ENV_GEN_MESON)

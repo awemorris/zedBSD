@@ -35,18 +35,22 @@ static int expr_is_anonymous_function(const struct js_node *node);
 static void expr_unary(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_typeof(struct js_function_compiler *fc, struct js_node *operand, uint32_t target);
 static void expr_delete(struct js_function_compiler *fc, struct js_node *operand, uint32_t target);
-static void expr_update(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
+static void expr_update(struct js_function_compiler *fc, struct js_node *node, uint32_t target, uint32_t before_line, uint32_t before_column);
 static uint32_t expr_binary_opcode(int op, int *negate);
 static void expr_binary(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_logical(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_nullish_jump(struct js_function_compiler *fc, uint32_t value, uint32_t label);
 static void expr_conditional(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
-static void expr_assign(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
-static void expr_assign_logical(struct js_function_compiler *fc, struct js_node *node, struct js_node *left, uint32_t target, uint32_t write_line, uint32_t write_column);
+static void expr_assign(struct js_function_compiler *fc, struct js_node *node, uint32_t target, uint32_t before_line, uint32_t before_column);
+static void expr_assign_logical(struct js_function_compiler *fc, struct js_node *node, struct js_node *left, uint32_t target, uint32_t write_line, uint32_t write_column, uint32_t before_line, uint32_t before_column);
 static uint32_t expr_member_base(struct js_function_compiler *fc, const struct js_node *member);
 static void expr_member_parts(struct js_function_compiler *fc, struct js_node *member, uint32_t object, uint32_t key, uint32_t base);
 static void expr_member_get(struct js_function_compiler *fc, struct js_node *member, uint32_t object, uint32_t key, uint32_t base, uint32_t target);
 static void expr_member_at(struct js_function_compiler *fc, const struct js_node *member);
+static void expr_member_read(struct js_function_compiler *fc, struct js_node *member, uint32_t object, uint32_t key, uint32_t base, uint32_t target);
+static int expr_target_has_place(const struct js_node *member);
+static void expr_inherit(struct js_function_compiler *fc);
+static void expr_read_at(struct js_function_compiler *fc, const struct js_node *place, uint32_t before_line, uint32_t before_column);
 static uint16_t expr_source_unit(const struct js_function_compiler *fc, uint32_t offset);
 static void expr_member_put(struct js_function_compiler *fc, struct js_node *member, uint32_t object, uint32_t key, uint32_t base, uint32_t source);
 static void expr_member(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
@@ -153,6 +157,9 @@ js_compile_expression_named(
 		js_load_binding(fc, node->text, node->text_length, target);
 		break;
 	case JS_NODE_PARENTHESIZED:
+		/* Parentheses have no place of their own: what is in them sees the one before. */
+		fc->line = saved_line;
+		fc->column = saved_column;
 		js_compile_expression_named(fc, node->first, target, name, length);
 		break;
 	case JS_NODE_FUNCTION:
@@ -168,7 +175,7 @@ js_compile_expression_named(
 		expr_unary(fc, node, target);
 		break;
 	case JS_NODE_UPDATE:
-		expr_update(fc, node, target);
+		expr_update(fc, node, target, saved_line, saved_column);
 		break;
 	case JS_NODE_BINARY:
 		expr_binary(fc, node, target);
@@ -180,7 +187,7 @@ js_compile_expression_named(
 		expr_conditional(fc, node, target);
 		break;
 	case JS_NODE_ASSIGN:
-		expr_assign(fc, node, target);
+		expr_assign(fc, node, target, saved_line, saved_column);
 		break;
 	case JS_NODE_CALL:
 		expr_call(fc, node, target);
@@ -949,29 +956,58 @@ void
 js_store_target(
 	struct js_function_compiler *fc,
 	struct js_node *target,
-	uint32_t source)
+	uint32_t source,
+	enum js_store_place where)
 {
 	struct js_node *place;
+	struct js_node *object_node;
 	uint32_t mark;
 	uint32_t object;
 	uint32_t key;
 	uint32_t base;
+	uint32_t saved_line;
+	uint32_t saved_column;
 
-	/* A name. */
+	/* A name: an element's or a head's write stands at it. */
 	place = expr_unwrap(target);
+	saved_line = fc->line;
+	saved_column = fc->column;
 	if (place->kind == JS_NODE_IDENTIFIER) {
+		if (where != JS_STORE_HERE && place->line != 0) {
+			fc->line = place->line;
+			fc->column = place->column;
+		}
 		js_store_binding(fc, place, place->text, place->text_length, source);
+		fc->line = saved_line;
+		fc->column = saved_column;
 		return;
 	}
 
-	/* A property: its object and key, then the write. */
+	/*
+	 * A property: its object and key, then the write.  An element's or a
+	 * head's write takes what its parts gave, else an element's its
+	 * object's name, else the key's place.
+	 */
 	if (place->kind == JS_NODE_MEMBER) {
 		mark = fc->temp_top;
 		object = js_temp(fc);
 		key = js_temp(fc);
 		base = expr_member_base(fc, place);
 		expr_member_parts(fc, place, object, key, base);
+		object_node = expr_unwrap(place->first);
+		if (where == JS_STORE_HERE) {
+			/* At the current position. */
+		} else if (expr_target_has_place(place)) {
+			expr_inherit(fc);
+		} else if (where == JS_STORE_ELEMENT && object_node->kind == JS_NODE_IDENTIFIER && object_node->line != 0) {
+			fc->line = object_node->line;
+			fc->column = object_node->column;
+		} else {
+			expr_member_at(fc, place);
+		}
 		expr_member_put(fc, place, object, key, base, source);
+		fc->line = saved_line;
+		fc->column = saved_column;
 		fc->temp_top = mark;
 		return;
 	}
@@ -1495,7 +1531,7 @@ expr_bind_leaf(
 	}
 
 	/* A var's name, or any target of an assignment. */
-	js_store_target(fc, target, value);
+	js_store_target(fc, target, value, JS_STORE_ELEMENT);
 }
 
 /* Binds a pattern with a default: the default replaces a value that is undefined. */
@@ -2258,7 +2294,9 @@ static void
 expr_update(
 	struct js_function_compiler *fc,
 	struct js_node *node,
-	uint32_t target)
+	uint32_t target,
+	uint32_t before_line,
+	uint32_t before_column)
 {
 	struct js_node *place;
 	uint32_t mark;
@@ -2267,9 +2305,13 @@ expr_update(
 	uint32_t base;
 	uint32_t updated;
 	uint32_t opcode;
+	uint32_t write_line;
+	uint32_t write_column;
 	int is_member;
 
-	/* The operand's current value (a property's object and key are kept for the write). */
+	/* The operand's current value (a property's object and key are kept for the write, which stands at the node). */
+	write_line = fc->line;
+	write_column = fc->column;
 	place = expr_unwrap(node->first);
 	mark = fc->temp_top;
 	object = js_temp(fc);
@@ -2280,8 +2322,10 @@ expr_update(
 	if (place->kind == JS_NODE_MEMBER) {
 		is_member = 1;
 		expr_member_parts(fc, place, object, key, base);
-		expr_member_get(fc, place, object, key, base, target);
+		expr_read_at(fc, place, before_line, before_column);
+		expr_member_read(fc, place, object, key, base, target);
 	} else if (place->kind == JS_NODE_IDENTIFIER) {
+		expr_read_at(fc, place, before_line, before_column);
 		js_load_binding(fc, place->text, place->text_length, target);
 	} else {
 		js_compile_expression(fc, place, target);
@@ -2298,6 +2342,8 @@ expr_update(
 	js_emit2(fc, opcode, updated, target);
 
 	/* The new value written back; the prefix form's value is the new one. */
+	fc->line = write_line;
+	fc->column = write_column;
 	if (is_member) {
 		expr_member_put(fc, place, object, key, base, updated);
 	} else {
@@ -2506,7 +2552,9 @@ static void
 expr_assign(
 	struct js_function_compiler *fc,
 	struct js_node *node,
-	uint32_t target)
+	uint32_t target,
+	uint32_t before_line,
+	uint32_t before_column)
 {
 	struct js_node *left;
 	uint32_t mark;
@@ -2531,7 +2579,7 @@ expr_assign(
 	/* The logical assignments short-circuit. */
 	left = expr_unwrap(node->first);
 	if (node->op == JS_P_AND_ASSIGN || node->op == JS_P_OR_ASSIGN || node->op == JS_P_NULLISH_ASSIGN) {
-		expr_assign_logical(fc, node, left, target, write_line, write_column);
+		expr_assign_logical(fc, node, left, target, write_line, write_column, before_line, before_column);
 		return;
 	}
 
@@ -2549,7 +2597,7 @@ expr_assign(
 	/* A call cannot be assigned. */
 	if (left->kind != JS_NODE_IDENTIFIER && left->kind != JS_NODE_MEMBER) {
 		js_compile_expression(fc, node->second, target);
-		js_store_target(fc, left, target);
+		js_store_target(fc, left, target, JS_STORE_HERE);
 		return;
 	}
 
@@ -2577,8 +2625,9 @@ expr_assign(
 		opcode = expr_binary_opcode(node->op, &negate);
 		if (opcode == VM_OPCODE_COUNT)
 			expr_unsupported(fc, node);
+		expr_read_at(fc, left, before_line, before_column);
 		if (is_member) {
-			expr_member_get(fc, left, object, key, base, target);
+			expr_member_read(fc, left, object, key, base, target);
 		} else {
 			js_load_binding(fc, left->text, left->text_length, target);
 		}
@@ -2609,7 +2658,9 @@ expr_assign_logical(
 	struct js_node *left,
 	uint32_t target,
 	uint32_t write_line,
-	uint32_t write_column)
+	uint32_t write_column,
+	uint32_t before_line,
+	uint32_t before_column)
 {
 	uint32_t mark;
 	uint32_t object;
@@ -2631,8 +2682,10 @@ expr_assign_logical(
 	if (left->kind == JS_NODE_MEMBER) {
 		is_member = 1;
 		expr_member_parts(fc, left, object, key, base);
-		expr_member_get(fc, left, object, key, base, target);
+		expr_read_at(fc, left, before_line, before_column);
+		expr_member_read(fc, left, object, key, base, target);
 	} else {
+		expr_read_at(fc, left, before_line, before_column);
 		js_load_binding(fc, left->text, left->text_length, target);
 	}
 
@@ -2772,20 +2825,36 @@ expr_member_get(
 	uint32_t base,
 	uint32_t target)
 {
-	uint32_t constant;
 	uint32_t saved_line;
 	uint32_t saved_column;
+
+	/* The read's place is its key's (super's stays at the current one). */
+	saved_line = fc->line;
+	saved_column = fc->column;
+	if (member->first->kind != JS_NODE_SUPER)
+		expr_member_at(fc, member);
+	expr_member_read(fc, member, object, key, base, target);
+	fc->line = saved_line;
+	fc->column = saved_column;
+}
+
+/* Reads a property whose object and key are in registers, at the current position. */
+static void
+expr_member_read(
+	struct js_function_compiler *fc,
+	struct js_node *member,
+	uint32_t object,
+	uint32_t key,
+	uint32_t base,
+	uint32_t target)
+{
+	uint32_t constant;
 
 	/* super: the property of the super base, with this (the object) as the receiver. */
 	if (member->first->kind == JS_NODE_SUPER) {
 		js_emit4(fc, VM_OP_GET_SUPER, target, base, key, object);
 		return;
 	}
-
-	/* The read's place is its key's. */
-	saved_line = fc->line;
-	saved_column = fc->column;
-	expr_member_at(fc, member);
 
 	/* A private member: only the object's own; a computed key is in its register; a name is a constant. */
 	if (member->second->kind == JS_NODE_PRIVATE_NAME) {
@@ -2796,8 +2865,71 @@ expr_member_get(
 		constant = js_constant_key(fc, member->second->text, member->second->text_length);
 		js_emit3(fc, VM_OP_GET_PROP, target, object, constant);
 	}
-	fc->line = saved_line;
-	fc->column = saved_column;
+}
+
+/*
+ * Tells whether evaluating a property target's parts gave a place that
+ * an operation of the target with none of its own takes (V8 keeps the
+ * last one): a computed key that is not a literal, or an object that is
+ * not a name or this (a property read, a call).
+ */
+static int
+expr_target_has_place(
+	const struct js_node *member)
+{
+	const struct js_node *object;
+	const struct js_node *key;
+
+	/* A computed key evaluated. */
+	key = member->second;
+	if ((member->flags & JS_FLAG_COMPUTED) != 0U && key->kind != JS_NODE_NUMBER && key->kind != JS_NODE_STRING)
+		return 1;
+
+	/* An object that is more than a name or this. */
+	object = member->first;
+	while (object->kind == JS_NODE_PARENTHESIZED)
+		object = object->first;
+	return object->kind != JS_NODE_IDENTIFIER && object->kind != JS_NODE_THIS && object->kind != JS_NODE_SUPER;
+}
+
+/* Makes the place of the last instruction written the current one. */
+static void
+expr_inherit(
+	struct js_function_compiler *fc)
+{
+	const struct vm_position *last;
+
+	/* Nothing written yet keeps the current one. */
+	if (fc->positions.count == 0)
+		return;
+	last = wb_vector_at(&fc->positions, fc->positions.count - 1U);
+	fc->line = last->line;
+	fc->column = last->column;
+}
+
+/*
+ * Makes current the place of a compound assignment's or an update's read
+ * of its target, which V8 gives none of its own: what the target's parts
+ * gave, else the place before the expression (a statement's).
+ */
+static void
+expr_read_at(
+	struct js_function_compiler *fc,
+	const struct js_node *place,
+	uint32_t before_line,
+	uint32_t before_column)
+{
+	/* What the parts gave. */
+	if (place->kind == JS_NODE_MEMBER && expr_target_has_place(place)) {
+		expr_inherit(fc);
+		return;
+	}
+
+	/* The place before. */
+	if (before_line != 0) {
+		fc->line = before_line;
+		fc->column = before_column;
+	}
 }
 
 /* Writes a property whose object and key are in registers. */

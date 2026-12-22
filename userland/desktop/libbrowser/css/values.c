@@ -3638,9 +3638,10 @@ values_single(
 			if (css_ident_equal(&tokens[at], "clip-path") || css_ident_equal(&tokens[at], "mask") ||
 			    css_ident_equal(&tokens[at], "mask-image") || css_ident_equal(&tokens[at], "mix-blend-mode"))
 				value->keyword |= CSS_WILL_CHANGE_BACKDROP | CSS_WILL_CHANGE_CONTEXT;
-			if (css_ident_equal(&tokens[at], "isolation") || css_ident_equal(&tokens[at], "position") ||
-			    css_ident_equal(&tokens[at], "view-transition-name"))
+			if (css_ident_equal(&tokens[at], "isolation") || css_ident_equal(&tokens[at], "view-transition-name"))
 				value->keyword |= CSS_WILL_CHANGE_CONTEXT;
+			if (css_ident_equal(&tokens[at], "position"))
+				value->keyword |= CSS_WILL_CHANGE_ABSOLUTE | CSS_WILL_CHANGE_CONTEXT;
 		}
 		if (error == 0 && joined.length == 0)
 			error = EINVAL;

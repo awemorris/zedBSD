@@ -1520,6 +1520,10 @@ tb_insert_element(
 	tb_insert_node(p, &element->node, NULL);
 	tb_push(p, element);
 
+	/* An open details closes when another of its name group is open already. */
+	if (ns == DOM_NS_HTML && element->tag == DOM_TAG_DETAILS && dom_details_exclusive(element, 0) != 0)
+		parser_nomem(p);
+
 	/* Succeeded: the element is the current node. */
 	return element;
 }

@@ -74,6 +74,14 @@
         });
       }
     });
+    // details reflects name too (its exclusive accordion's group), but it has no disabled.
+    if (g.HTMLDetailsElement && !('name' in g.HTMLDetailsElement.prototype)) {
+      OBJECT_DEFINE_PROPERTY(g.HTMLDetailsElement.prototype, 'name', {
+        get: function () { var v = this.getAttribute('name'); return v === null ? '' : v; },
+        set: function (v) { this.setAttribute('name', String(v)); },
+        configurable: true, enumerable: true
+      });
+    }
     if (g.HTMLTextAreaElement && !('type' in g.HTMLTextAreaElement.prototype))
       OBJECT_DEFINE_PROPERTY(g.HTMLTextAreaElement.prototype, 'type', { get: function () { return 'textarea'; }, configurable: true, enumerable: true });
     if (!g.HTMLSelectElement) return;
