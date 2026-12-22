@@ -719,6 +719,38 @@ wb_os_processor_count(
 }
 
 /*
+ * Reports the processors this process may run on: the bits of its affinity mask, else the processors online.
+ */
+int
+wb_os_processor_usable(
+	unsigned *count)
+{
+	DWORD_PTR process;
+	DWORD_PTR system;
+	unsigned usable;
+
+	/* Refuses a call that names no place for the answer. */
+	if (count == NULL)
+		return EINVAL;
+
+	/* The processors of the mask. */
+	process = 0;
+	system = 0;
+	if (GetProcessAffinityMask(GetCurrentProcess(), &process, &system) && process != 0) {
+		usable = 0;
+		for (; process != 0; process >>= 1) {
+			if ((process & 1U) != 0)
+				usable++;
+		}
+		*count = usable;
+		return 0;
+	}
+
+	/* The processors online. */
+	return wb_os_processor_count(count);
+}
+
+/*
  * Reports that the C library's allocator does not tell what it has handed out.
  */
 int

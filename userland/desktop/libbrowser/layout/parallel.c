@@ -22,6 +22,9 @@
 /* The first values of the nanoseconds a unit of weight takes, before anything was measured. */
 #define LAYOUT_KAPPA_STYLE_FIRST 30000ULL
 #define LAYOUT_KAPPA_PREPARE_FIRST 250ULL
+#define LAYOUT_KAPPA_OWN_FIRST 15000ULL
+#define LAYOUT_KAPPA_CONSUME_FIRST 1500ULL
+#define LAYOUT_KAPPA_RATIO_FIRST 1280ULL
 
 /* A weight under this says too little to be taken for the time of a unit. */
 #define LAYOUT_KAPPA_WEIGHT_LEAST 64ULL
@@ -40,6 +43,7 @@
 static int layout_env_kind = -1;
 static int layout_env_order;
 static uint64_t layout_env_seed;
+static int layout_env_gate;
 
 /*
  * What the environment says of the grain of the style's groups: -1 until it was read, then 0 or 1 (1: BROWSER_LAYOUT_STYLE_GRAIN
@@ -59,7 +63,9 @@ static uint64_t layout_wake_ns;
  * The nanoseconds a unit of weight takes for each kind of work, a moving average of what the passes measured.  It only
  * steers scheduling: two threads noting at once leave one of the two values, which is as good.
  */
-static uint64_t layout_kappas[LAYOUT_KAPPAS] = { LAYOUT_KAPPA_STYLE_FIRST, LAYOUT_KAPPA_PREPARE_FIRST };
+static uint64_t layout_kappas[LAYOUT_KAPPAS] = {
+	LAYOUT_KAPPA_STYLE_FIRST, LAYOUT_KAPPA_PREPARE_FIRST, LAYOUT_KAPPA_OWN_FIRST, LAYOUT_KAPPA_CONSUME_FIRST, LAYOUT_KAPPA_RATIO_FIRST
+};
 
 static uint64_t layout_grain_read(const char *name);
 
@@ -78,6 +84,7 @@ layout_parallel_env(
 	int made;
 	int same;
 	int forward;
+	int gate;
 
 	/* Read once: what was read before is given. */
 	made = portable_atomic_load(&layout_env_kind, PORTABLE_ACQUIRE);
@@ -85,6 +92,7 @@ layout_parallel_env(
 		env->kind = (enum layout_parallel_kind)made;
 		env->order = (enum layout_parallel_order_kind)portable_atomic_load(&layout_env_order, PORTABLE_RELAXED);
 		env->seed = portable_atomic_load(&layout_env_seed, PORTABLE_RELAXED);
+		env->gate = (enum layout_style_gate)portable_atomic_load(&layout_env_gate, PORTABLE_RELAXED);
 		return;
 	}
 
@@ -127,13 +135,27 @@ layout_parallel_env(
 		}
 	}
 
+	/* BROWSER_LAYOUT_STYLE_GATE: off, skip, or on (anything else). */
+	gate = LAYOUT_GATE_ON;
+	value = getenv("BROWSER_LAYOUT_STYLE_GATE");
+	if (value != NULL) {
+		same = strcmp(value, "off") == 0;
+		if (same)
+			gate = LAYOUT_GATE_OFF;
+		same = strcmp(value, "skip") == 0;
+		if (same)
+			gate = LAYOUT_GATE_SKIP;
+	}
+
 	/* Keeps what was read, the kind last: it says the others are there. */
+	portable_atomic_store(&layout_env_gate, gate, PORTABLE_RELAXED);
 	portable_atomic_store(&layout_env_seed, seed, PORTABLE_RELAXED);
 	portable_atomic_store(&layout_env_order, order, PORTABLE_RELAXED);
 	portable_atomic_store(&layout_env_kind, kind, PORTABLE_RELEASE);
 	env->kind = (enum layout_parallel_kind)kind;
 	env->order = (enum layout_parallel_order_kind)order;
 	env->seed = seed;
+	env->gate = (enum layout_style_gate)gate;
 }
 
 /*

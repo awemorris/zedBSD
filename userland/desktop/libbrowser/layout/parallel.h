@@ -32,7 +32,17 @@ enum layout_parallel_order_kind {
 	LAYOUT_ORDER_SEED
 };
 
-/* What BROWSER_LAYOUT_PARALLEL and BROWSER_LAYOUT_PARALLEL_ORDER say. */
+/*
+ * Whether the gain of computing the styles ahead decides it (BROWSER_LAYOUT_STYLE_GATE): the default (on), not asked
+ * (off: only the size of the work decides), or always no once the gain is known (skip).
+ */
+enum layout_style_gate {
+	LAYOUT_GATE_ON,
+	LAYOUT_GATE_OFF,
+	LAYOUT_GATE_SKIP
+};
+
+/* What BROWSER_LAYOUT_PARALLEL, BROWSER_LAYOUT_PARALLEL_ORDER and BROWSER_LAYOUT_STYLE_GATE say. */
 struct layout_parallel_env {
 	/* BROWSER_LAYOUT_PARALLEL. */
 	enum layout_parallel_kind kind;
@@ -40,6 +50,8 @@ struct layout_parallel_env {
 	enum layout_parallel_order_kind order;
 	/* The number of the seed (the order is LAYOUT_ORDER_SEED), else 0. */
 	uint64_t seed;
+	/* BROWSER_LAYOUT_STYLE_GATE. */
+	enum layout_style_gate gate;
 };
 
 /* Tells what the environment says of the layout's threads; it is read once for the process. */
@@ -73,6 +85,12 @@ enum layout_kappa_kind {
 	LAYOUT_KAPPA_STYLE,
 	/* One element of the walk that weighs the elements and makes ready what the lanes only read. */
 	LAYOUT_KAPPA_PREPARE,
+	/* The engine's own style of an element, sharing included (first 15000 ns). */
+	LAYOUT_KAPPA_OWN,
+	/* The engine's taking of a style computed ahead: finding it, checking its parent, copying and committing it (first 1500 ns). */
+	LAYOUT_KAPPA_CONSUME,
+	/* A lane's style of an element over the engine's own style of an element sharing did not give, times 1024 (first 1280). */
+	LAYOUT_KAPPA_RATIO,
 	LAYOUT_KAPPAS
 };
 

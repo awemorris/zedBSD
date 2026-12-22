@@ -339,7 +339,7 @@ style_fork_configure(void)
 
 	/* One fewer thread than processors, none on a machine with one or when the system cannot tell. */
 	processors = 0U;
-	error = wb_os_processor_count(&processors);
+	error = wb_os_processor_usable(&processors);
 	if (error != 0)
 		processors = 0U;
 	most = 0U;

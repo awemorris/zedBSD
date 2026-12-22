@@ -11,7 +11,8 @@ LIBBROWSER_DIR := userland/desktop/libbrowser
 # clocks, random bytes and files.  The Windows files are listed by apps/browser/win32/Makefile.
 LIBBROWSER_OS_SOURCES := $(LIBBROWSER_DIR)/base/os-system-posix.c \
 	$(LIBBROWSER_DIR)/base/os-file-posix.c \
-	$(LIBBROWSER_DIR)/base/os-time-posix.c
+	$(LIBBROWSER_DIR)/base/os-time-posix.c \
+	$(LIBBROWSER_DIR)/base/os-affinity.c
 # Its network (sockets, the waits and the wakers), which only the engine uses.
 LIBBROWSER_OS_NET_SOURCES := $(LIBBROWSER_DIR)/base/os-net-posix.c
 LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
