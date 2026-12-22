@@ -1736,8 +1736,11 @@ test_builtin_hints(void)
 		{ "int main(void) { static const unsigned long s = __builtin_object_size(0, 2); return (int)s + 7; }\n", 7 },
 		/* The queries of the cpu are 0. */
 		{ "int main(void) { __builtin_cpu_init(); return __builtin_cpu_supports(\"avx2\") + __builtin_cpu_is(\"intel\"); }\n", 0 },
-		/* The value of expect_with_probability is that of its first argument. */
+		/* The value of expect_with_probability is that of its first argument, for a probability at either end of the range too. */
 		{ "int main(void) { return (int)__builtin_expect_with_probability(5, 1, 0.5); }\n", 5 },
+		{ "int main(void) { return (int)__builtin_expect_with_probability(5, 1, 1) + (int)__builtin_expect_with_probability(1, 1, 0.0); }\n", 6 },
+		/* The null pointer constant is an address for prefetch and assume_aligned, as it is for a prototype of const void *. */
+		{ "int main(void) { __builtin_prefetch(0); __builtin_prefetch(0, 1, 3); return __builtin_assume_aligned(0, 16) == (void *)0; }\n", 1 },
 		/* The builtin spelling of unreachable ends a path that is not taken. */
 		{ "int g(int x) { if (x) return 1; __builtin_unreachable(); }\nint main(void) { return g(1); }\n", 1 }
 	};
@@ -1763,12 +1766,19 @@ test_builtin_hints(void)
 		{ "void t(void) { __builtin_object_size(1, 0); }\n", 1 },
 		{ "int y; void t(void) { __builtin_expect_with_probability(1, 1, y); }\n", 1 },
 		{ "void t(void) { __builtin_expect_with_probability(1, 1); }\n", 1 },
+		{ "void t(void) { __builtin_expect_with_probability(1, 1, 1.5); }\n", 1 },
+		{ "void t(void) { __builtin_expect_with_probability(1, 1, -0.1); }\n", 1 },
+		{ "void t(void) { __builtin_expect_with_probability(1, 1, 2); }\n", 1 },
+		{ "void t(void) { __builtin_expect_with_probability(1, 1, -1); }\n", 1 },
+		{ "void t(void) { __builtin_expect_with_probability(1, 1, 0.0 / 0.0); }\n", 1 },
+		{ "int n; void t(void) { __builtin_dynamic_object_size(&n, n); }\n", 1 },
 		{ "void t(void) { __builtin_cpu_supports(1); }\n", 1 },
 		{ "const char *s; void t(void) { __builtin_cpu_is(s); }\n", 1 },
 		{ "void t(void) { __builtin_cpu_supports(); }\n", 1 },
 		{ "void t(void) { __builtin_cpu_init(1); }\n", 1 },
 		/* A call that is right is not an error. */
-		{ "int *p; void t(void) { __builtin_prefetch(p); __builtin_prefetch(p, 1); __builtin_prefetch(p, 0, 3); }\n", 0 }
+		{ "int *p; void t(void) { __builtin_prefetch(p); __builtin_prefetch(p, 1); __builtin_prefetch(p, 0, 3); }\n", 0 },
+		{ "void t(void) { __builtin_prefetch((void *)0); (void)__builtin_assume_aligned((void *)0, 8, 0); }\n", 0 }
 	};
 	struct fe_test_unit unit;
 	const struct fe_expr *expr;
@@ -1780,6 +1790,7 @@ test_builtin_hints(void)
 	/* The types of the calls. */
 	check_expression_type("x86_64", "int *p = 0;", "__builtin_assume_aligned(p, 16)", "pointer to void");
 	check_expression_type("x86_64", "int *p = 0;", "__builtin_assume_aligned(p, 16, 4)", "pointer to void");
+	check_expression_type("x86_64", "", "__builtin_assume_aligned(0, 16)", "pointer to void");
 	check_expression_type("x86_64", "int *p = 0;", "__builtin_prefetch(p)", "void");
 	check_expression_type("x86_64", "int *p = 0;", "__builtin_assume(p != 0)", "void");
 	check_expression_type("x86_64", "int *p = 0;", "__builtin_object_size(p, 0)", "unsigned long");
@@ -1850,6 +1861,20 @@ test_builtin_hints(void)
 		if (errors != mistakes[index].errors)
 			printf("  case: %s", mistakes[index].source);
 	}
+
+	/* The report of a probability out of the range says so. */
+	status = open_unit(&unit, "x86_64", "void t(void) { __builtin_expect_with_probability(1, 1, 1.5); }\n", FE_TEST_NO_CODEGEN);
+	CHECK_I64(status, 0);
+	fe_test_parse(&unit);
+	CHECK_I64(fe_test_diag_contains(&unit, "outside the range [0.0, 1.0]"), 1);
+	fe_test_close(&unit);
+
+	/* The report of a kind that is not a constant names the builtin that was called. */
+	status = open_unit(&unit, "x86_64", "int n; void t(void) { __builtin_dynamic_object_size(&n, n); }\n", FE_TEST_NO_CODEGEN);
+	CHECK_I64(status, 0);
+	fe_test_parse(&unit);
+	CHECK_I64(fe_test_diag_contains(&unit, "__builtin_dynamic_object_size is not"), 1);
+	fe_test_close(&unit);
 }
 
 /*
