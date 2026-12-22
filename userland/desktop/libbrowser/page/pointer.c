@@ -59,6 +59,8 @@ static void pointer_let_go(struct page *page, struct dom_node **nodes, size_t co
 static struct dom_node *pointer_click_target(struct dom_node *down, struct dom_node *up, int captured);
 static int pointer_boundary_event(struct page *page, struct page_pointer_state *state, int kind, const char *name, struct dom_node *target, struct dom_node *related, const struct page_pointer *input, int button);
 static size_t pointer_frames(struct page *page, struct dom_node *node, struct dom_node **frames);
+static struct dom_node *pointer_chain_parent(struct dom_node *node);
+static struct dom_node *pointer_exited(struct dom_node **chain, size_t count, int *removed);
 static int pointer_cross_in(struct page *page, struct page_pointer_state *state, struct dom_node *old, struct dom_node *target, const struct page_pointer *input, int button, int kinds);
 static int pointer_cross(struct page *page, struct page_pointer_state *state, struct dom_node *old, struct dom_node *target, const struct page_pointer *input, int button, int kinds);
 static int pointer_exit(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int button, int kinds);
@@ -602,9 +604,47 @@ pointer_frames(
 	return count;
 }
 
+/* The node above one in the flat tree that takes boundary events (an element or the document), or NULL. */
+static struct dom_node *
+pointer_chain_parent(
+	struct dom_node *node)
+{
+	/* Up the flat tree. */
+	for (node = dom_flat_parent(node); node != NULL; node = dom_flat_parent(node)) {
+		if (node->type == DOM_ELEMENT || node->type == DOM_DOCUMENT)
+			return node;
+	}
+	return NULL;
+}
+
+/*
+ * Where the pointer leaves from in a document when its events of one kind begin, from the element it was over and
+ * that element's ancestors as they were (chain): the element, or, when listeners took it out of its place, the
+ * nearest one around it they left in place (*removed: it gets no out).  NULL when none is left.
+ */
+static struct dom_node *
+pointer_exited(
+	struct dom_node **chain,
+	size_t count,
+	int *removed)
+{
+	size_t index;
+
+	/* From the root down, as far as each one is still in the document under the one after it. */
+	index = count;
+	while (index > 0 && pointer_connected(chain[index - 1U]) &&
+	    (index == count || pointer_chain_parent(chain[index - 1U]) == chain[index]))
+		index--;
+	*removed = index != 0;
+	if (index == count)
+		return NULL;
+	return chain[index];
+}
+
 /*
  * The pointer goes from one element (NULL for none) to another (NULL for none) of the same document: out and leave
- * for the ones it leaves, over and enter for the ones it enters, as pointer events and then as mouse events.
+ * for the ones it leaves, over and enter for the ones it enters, as pointer events and then as mouse events.  Each
+ * kind starts from where the listeners before it left the elements, and finds the ancestors after its out.
  */
 static int
 pointer_cross_in(
@@ -616,62 +656,81 @@ pointer_cross_in(
 	int button,
 	int kinds)
 {
+	struct dom_node *before[POINTER_CHAIN_MAX];
 	struct dom_node *old_chain[POINTER_CHAIN_MAX];
 	struct dom_node *new_chain[POINTER_CHAIN_MAX];
+	struct dom_node *exited;
+	size_t before_count;
 	size_t old_count;
 	size_t new_count;
 	size_t left;
 	size_t entered;
 	size_t index;
+	int removed;
 	int kind;
 	int error;
 
-	/* The elements either side, and what they share at the root. */
-	old_count = 0;
+	/* The element it was over and the ones around it, as they are before any listener runs. */
+	before_count = 0;
 	if (old != NULL)
-		old_count = pointer_chain(old, old_chain);
-	new_count = 0;
-	if (target != NULL)
-		new_count = pointer_chain(target, new_chain);
-	left = old_count;
-	entered = new_count;
-	while (left > 0 && entered > 0 && old_chain[left - 1U] == new_chain[entered - 1U]) {
-		left--;
-		entered--;
-	}
+		before_count = pointer_chain(old, before);
+	error = pointer_hold(page, before, before_count);
+	if (error != 0)
+		return error;
 
 	/* The pointer events, then the mouse events (the ones that kinds asks for). */
 	for (kind = POINTER_KIND_POINTER; kind <= POINTER_KIND_MOUSE; kind++) {
 		if ((kind == POINTER_KIND_POINTER && kinds == POINTER_KINDS_MOUSE) || (kind == POINTER_KIND_MOUSE && kinds == POINTER_KINDS_POINTER))
 			continue;
 
-		/* The element it leaves, then the ones that hold it no more (innermost first). */
-		if (old != NULL) {
-			error = pointer_boundary_event(page, state, kind, "out", old, target, input, button);
+		/* The element it leaves, unless listeners took it out. */
+		exited = pointer_exited(before, before_count, &removed);
+		if (exited != NULL && !removed) {
+			error = pointer_boundary_event(page, state, kind, "out", exited, target, input, button);
 			if (error != 0)
-				return error;
-			for (index = 0; index < left; index++) {
-				error = pointer_boundary_event(page, state, kind, "leave", old_chain[index], target, input, button);
-				if (error != 0)
-					return error;
-			}
+				goto done;
 		}
 
-		/* The element it enters, then the ones that hold it now (outermost first). */
-		if (target == NULL)
-			continue;
-		error = pointer_boundary_event(page, state, kind, "over", target, old, input, button);
-		if (error != 0)
-			return error;
-		for (index = entered; index > 0; index--) {
-			error = pointer_boundary_event(page, state, kind, "enter", new_chain[index - 1U], old, input, button);
-			if (error != 0)
-				return error;
+		/* The elements either side as out's listeners left them, and what they share at the root. */
+		old_count = 0;
+		if (exited != NULL && pointer_connected(exited))
+			old_count = pointer_chain(exited, old_chain);
+		new_count = 0;
+		if (target != NULL && pointer_connected(target))
+			new_count = pointer_chain(target, new_chain);
+		left = old_count;
+		entered = new_count;
+		while (left > 0 && entered > 0 && old_chain[left - 1U] == new_chain[entered - 1U]) {
+			left--;
+			entered--;
 		}
+		error = pointer_hold(page, old_chain, left);
+		if (error != 0)
+			goto done;
+		error = pointer_hold(page, new_chain, entered);
+		if (error != 0) {
+			pointer_let_go(page, old_chain, left);
+			goto done;
+		}
+
+		/* The ones that hold it no more (innermost first), then the one it enters and the ones that hold it now (outermost first). */
+		for (index = 0; index < left && error == 0; index++)
+			error = pointer_boundary_event(page, state, kind, "leave", old_chain[index], target, input, button);
+		if (error == 0 && new_count != 0)
+			error = pointer_boundary_event(page, state, kind, "over", target, exited, input, button);
+		for (index = entered; index > 0 && error == 0; index--)
+			error = pointer_boundary_event(page, state, kind, "enter", new_chain[index - 1U], exited, input, button);
+		pointer_let_go(page, new_chain, entered);
+		pointer_let_go(page, old_chain, left);
+		if (error != 0)
+			goto done;
 	}
 
 	/* Succeeded: the crossing is told. */
-	return 0;
+	error = 0;
+done:
+	pointer_let_go(page, before, before_count);
+	return error;
 }
 
 /*
