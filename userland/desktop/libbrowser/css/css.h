@@ -1981,11 +1981,11 @@ uint64_t css_motion_channel_bit(int channel);
 
 /*
  * The transitions of transform, translate, scale, opacity, flex-grow, flex-shrink, order, the lengths (width, height, their
- * minimums and maximums, margins, paddings, offsets, flex-basis, gaps and stroke-width), the color and the background color, the widths,
- * colors and offset of the border and the outline, z-index, the color of the text decoration and the SVG paints, colors, opacities and
- * miter limit (css/motion.c).  A table of the elements that have one, which the
- * page keeps for as long as its document: css_motions_apply changes a computed style to the value a running transition has
- * now, from the time of the clock the page runs on.
+ * minimums and maximums, margins, paddings, offsets, flex-basis, gaps, stroke-width, line-height, text-indent, letter-spacing and
+ * word-spacing), the color and the background color, the widths, colors and offset of the border and the outline, z-index, the
+ * color of the text decoration, the SVG paints, colors, opacities and miter limit, font-size and font-weight (css/motion.c).  A
+ * table of the elements that have one, which the page keeps for as long as its document: css_motions_apply changes a computed
+ * style to the value a running transition has now, from the time of the clock the page runs on.
  */
 int css_motions_create(struct css_motions **motions);
 void css_motions_destroy(struct css_motions *motions);

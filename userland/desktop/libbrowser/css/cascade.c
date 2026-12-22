@@ -16325,7 +16325,13 @@ static const struct {
 	{ CSS_PROP_STOP_OPACITY, "stop-opacity" },
 	{ CSS_PROP_FLOOD_COLOR, "flood-color" },
 	{ CSS_PROP_FLOOD_OPACITY, "flood-opacity" },
-	{ CSS_PROP_LIGHTING_COLOR, "lighting-color" }
+	{ CSS_PROP_LIGHTING_COLOR, "lighting-color" },
+	{ CSS_PROP_LINE_HEIGHT, "line-height" },
+	{ CSS_PROP_TEXT_INDENT, "text-indent" },
+	{ CSS_PROP_LETTER_SPACING, "letter-spacing" },
+	{ CSS_PROP_WORD_SPACING, "word-spacing" },
+	{ CSS_PROP_FONT_SIZE, "font-size" },
+	{ CSS_PROP_FONT_WEIGHT, "font-weight" }
 };
 
 /*
