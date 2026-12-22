@@ -406,11 +406,7 @@ test_attr_unknown(void)
 	check_ok("[[vendor::frob(1)]] int a;\n");
 	check_ok("[[vendor::deprecated]] int a;\nint f(void) { return a; }\n");
 
-<<<<<<< HEAD
 	/* gnu:: names mean what __attribute__ means: deprecated warns at a use, and noreturn on an object has no effect. */
-=======
-	/* gnu:: names mean what __attribute__ means: deprecated marks the name, and noreturn is recorded and dropped for an object. */
->>>>>>> agent/b2795
 	check_warning("[[gnu::deprecated]] int a;\nint f(void) { return a; }\n");
 	check_ok("[[gnu::noreturn]] int a;\n");
 	check_ok("[[gnu::aligned(16)]] int a;\nint b [[__gnu__::__aligned__(32)]];\n");
