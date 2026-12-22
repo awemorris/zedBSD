@@ -88,6 +88,7 @@ enum bind_location_part_index {
 	BIND_LOCATION_HASH
 };
 
+struct canvas_surface;
 struct css_canvas_font;
 struct css_engine;
 struct css_style;
@@ -711,7 +712,7 @@ struct bind_host {
 	int (*pseudo_box)(void *context, struct dom_node *node, int pseudo, struct bind_box *box);
 	/* Paints the document an <iframe> shows now and keeps it, to show while the frame holds its painting. */
 	int (*frame_capture)(void *context, struct dom_element *element);
-	/* A frame's document's view transition: view_transition's steps, and the milliseconds the animations of its shown tree have left, for the <iframe> element holding it. */
+	/* A frame's document's view transition: view_transition's steps, and the milliseconds the animations of its shown tree run in all, for the <iframe> element holding it. */
 	int (*frame_view_transition)(void *context, struct dom_element *element, int step);
 	/*
 	 * An iframe element is leaving its document (before it is unlinked): the page forgets what it kept for it.  It
@@ -813,6 +814,8 @@ struct bind_host {
 	int (*image_current)(void *context, struct dom_element *element, struct wb_buffer *location);
 	/* A canvas's picture changed: resized 1 when its bitmap came, went or changed size (the page is laid out again), 0 when it was only drawn on (painted again; may be NULL). */
 	void (*canvas_changed)(void *context, struct dom_element *element, int resized);
+	/* The list a canvas is put on while it keeps a spare picture, which the page sweeps (NULL: none). */
+	struct canvas_surface **canvas_spares;
 	/*
 	 * The picture an element gives a canvas to draw (an <img>): its decoded bitmap, or NULL when it has none to draw now
 	 * (not loaded yet, or no source).  *flags is set to BIND_PICTURE_BROKEN for an image that failed to load, and
@@ -827,14 +830,17 @@ struct bind_host {
 	void (*view_transition_active)(void *context, int active, struct vm_string **types, size_t count);
 	/* A view transition's step: 1 captures the old state, 2 makes the new one and shows the tree, 0 ends it; returns whether it could be made. */
 	int (*view_transition)(void *context, int step);
-	/* The milliseconds until the shown transition's animations all end (a very large number when one never does). */
+	/* The milliseconds the shown transition's animations run in all, as the last layout tells them; -1 when it does not tell them yet. */
 	double (*view_transition_duration)(void *context);
 	/* What a script's animation of a view transition pseudo-element (CSS_PSEUDO_ELEMENT_VT_*) of a name gives now, as declarations (empty: nothing). */
 	/* Sets how long the shown transition's animations have run. */
 	void (*view_transition_time)(void *context, double milliseconds);
 	void (*view_transition_time_of)(void *context, double milliseconds, int pseudo, const struct vm_string *name);
-	/* Notes the change of the elements with a running transition (the next frame computes their styles again); gives how many still run. */
-	int (*animation_tick)(void *context);
+	/*
+	 * Notes the change of the elements with a running transition (the next frame computes their styles again); gives how many still
+	 * run, and *rest the milliseconds until the next step of the animations that only turn when none does (0: none turns).
+	 */
+	int (*animation_tick)(void *context, int *rest);
 	/* The time an element's @keyframes animation (the index of its name) has run by the page's clock, in seconds; 0 when it has no clock there (may be NULL). */
 	int (*animation_elapsed)(void *context, struct dom_element *element, int index, double *elapsed);
 	/*

@@ -135,28 +135,39 @@ page_view_transition(
 	}
 	page->transition.show = 1;
 	page->transition.elapsed = 0.0f;
+	page->transition_shown = page->now;
+	page->transition_held = 0;
 	page->transition_generation++;
 	return 1;
 }
 
-/* The longest an animation of the transition's pseudo-elements runs below a box, in seconds (a paused one never ends). */
+/* The longest an animation of the transition's pseudo-elements runs below a box, in seconds (a paused or endless one never ends). */
 double
 page_transition_longest(
 	const struct layout_box *box,
 	int depth)
 {
 	const struct layout_box *child;
+	struct css_animation animation;
 	double longest;
 	double length;
+	int count;
+	int index;
 
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0.0;
 	longest = 0.0;
-	if (box->vt_tree && box->style->animation_name != NULL) {
-		if (box->style->animation_paused)
-			longest = 1.0e9;
+	count = box->vt_tree && css_style_animates(box->style) ? css_animation_count(box->style) : 0;
+	for (index = 0; index < count; index++) {
+		css_animation_at(box->style, index, &animation);
+		if (animation.name == NULL)
+			continue;
+		if (animation.paused || animation.iterations < 0.0f)
+			length = 1.0e9;
 		else
-			longest = (double)box->style->animation_duration + (box->style->animation_delay > 0 ? (double)box->style->animation_delay : 0.0);
+			length = (double)animation.duration * (double)animation.iterations + (animation.delay > 0 ? (double)animation.delay : 0.0);
+		if (length > longest)
+			longest = length;
 	}
 	for (child = box->first_child; child != NULL; child = child->next) {
 		length = page_transition_longest(child, depth + 1);
@@ -204,6 +215,7 @@ page_view_transition_time(
 	if (!page->transition_on)
 		return;
 	page->transition.elapsed = (float)(milliseconds / 1000.0);
+	page->transition_held = 1;
 	page->transition_generation++;
 }
 
@@ -264,17 +276,72 @@ page_view_transition_names(
 	return 0;
 }
 
-/* The milliseconds until the animations of the shown tree have all ended. */
+/* The seconds the animations of the shown tree run, from the boxes of the tree in the page's layout; -1 when the layout has none yet. */
+static double
+transition_shown_longest(
+	const struct page *page)
+{
+	const struct layout_box *child;
+	double longest;
+	double length;
+	int found;
+
+	if (!page->laid_out || page->layout.root == NULL)
+		return -1.0;
+	longest = 0.0;
+	found = 0;
+	for (child = page->layout.root->first_child; child != NULL; child = child->next) {
+		if (!child->vt_tree)
+			continue;
+		found = 1;
+		length = page_transition_longest(child, 1);
+		if (length > longest)
+			longest = length;
+	}
+	return found ? longest : -1.0;
+}
+
+/* The milliseconds the animations of the shown tree run, as the last layout tells them (no layout is made); -1 when it does not tell them yet. */
 double
 page_view_transition_duration(
 	void *context)
 {
 	struct page *page;
+	double longest;
 
 	page = context;
-	if (!page->transition_on || transition_layout(page) != 0 || page->layout.root == NULL)
+	if (!page->transition_on || !page->transition.show)
 		return 0.0;
-	return page_transition_longest(page->layout.root, 0) * 1000.0;
+	longest = transition_shown_longest(page);
+	return longest < 0.0 ? -1.0 : longest * 1000.0;
+}
+
+/*
+ * Brings the animations of the shown tree to the page's time, as a frame's update of the animations does (a script that
+ * set their time holds them, and they stay at their end once there); whether the tree is shown.
+ */
+int
+page_view_transition_tick(
+	struct page *page)
+{
+	double longest;
+	float elapsed;
+
+	if (!page->transition_on || !page->transition.show)
+		return 0;
+	if (page->transition_held)
+		return 1;
+	elapsed = (float)((page->now - page->transition_shown) / 1000.0);
+	if (elapsed < 0.0f)
+		elapsed = 0.0f;
+	longest = transition_shown_longest(page);
+	if (longest >= 0.0 && (double)elapsed > longest)
+		elapsed = (float)longest;
+	if (elapsed != page->transition.elapsed) {
+		page->transition.elapsed = elapsed;
+		page->transition_frame++;
+	}
+	return 1;
 }
 
 /*
@@ -537,7 +604,7 @@ transition_vt_work(
 		siblings = CSS_VT_FIRST | CSS_VT_LAST;
 		if (kind == args->pseudo)
 			siblings = args->siblings;
-		error = css_engine_compute_vt_pseudo(args->page->css, args->element, kind, name, classes, siblings, &args->style[level], &args->style[level + 1]);
+		error = css_engine_compute_vt_pseudo(args->page->css, args->element, kind, name, classes, siblings, -1.0f, &args->style[level], &args->style[level + 1]);
 	}
 	if (error != 0)
 		return error;

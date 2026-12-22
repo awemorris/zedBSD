@@ -54,6 +54,7 @@
  * exact horizontal coverage, nonzero or even-odd.
  */
 
+#include "base/stats.h"
 #include "page/page.h"
 #include "svg/svg-conditions.h"
 #include "userland/desktop/portable.h"
@@ -287,6 +288,26 @@ struct svg_run {
 	const struct dom_element *hit;
 };
 
+struct svg_canvas;
+struct svg_record;
+
+/*
+ * Where the drawing of a picture goes: the canvas's pixels (the CPU's
+ * sink), or the shapes of a picture recorded for the GPU (the recording
+ * sink).  fill fills a shape; apart makes a layer of the size of the
+ * model (svg_cpu_apart's work); join puts a layer onto the canvas,
+ * scaled by the mask's alpha (NULL: 1) and the opacity
+ * (svg_cpu_join's work); drop lets a layer go (after a join, or
+ * in place of one when the drawing failed).
+ */
+struct svg_sink {
+	int (*fill)(struct svg_canvas *canvas, const struct svg_shape *shape, uint32_t color, float alpha, enum svg_rule rule,
+	    const struct svg_source *source);
+	int (*apart)(struct svg_canvas *layer, const struct svg_canvas *model);
+	int (*join)(struct svg_canvas *canvas, const struct svg_canvas *layer, const struct svg_canvas *mask, float opacity);
+	void (*drop)(struct svg_canvas *layer);
+};
+
 /* The bitmap being drawn: premultiplied float RGBA, and a row's coverage. */
 struct svg_canvas {
 	float *pixels;
@@ -297,6 +318,34 @@ struct svg_canvas {
 	int top;
 	int bottom;
 	struct svg_run *run;
+	/* Where the drawing goes (svg_sink_cpu, or svg_sink_record). */
+	const struct svg_sink *sink;
+	/* The recording sink's: the picture being recorded, and the layer this canvas is (0: the picture itself). */
+	struct svg_record *record;
+	int frame;
+};
+
+/* An svg's size and its transform from the viewBox to the bitmap (svg_size). */
+struct svg_frame {
+	int pixel_width;
+	int pixel_height;
+	struct svg_matrix matrix;
+	/* What the bitmap tells of its size (img_bitmap's no_ratio, has_natural, natural_width, natural_height). */
+	int no_size;
+	int natural_set;
+	int natural_width;
+	int natural_height;
+	/* The viewport percentage lengths are of (svg_view_width, svg_view_height while it is drawn). */
+	float view_width;
+	float view_height;
+};
+
+/* What the CPU's sink's row composite needs for each row a shape touches (svg_cpu_row). */
+struct svg_row_context {
+	struct svg_canvas *canvas;
+	uint32_t color;
+	float alpha;
+	const struct svg_source *source;
 };
 
 /* One edge for the scanline: its upper end first, and its direction. */
@@ -391,8 +440,13 @@ static void svg_aspect_read(const struct dom_element *element, struct svg_aspect
 static void svg_view_box_matrix(const float box[4], float width, float height, const struct svg_aspect *aspect, struct svg_matrix *matrix);
 static int svg_overflow_clips(const struct dom_element *element);
 static int svg_draw_viewport(struct svg_canvas *canvas, const struct dom_element *element, const struct dom_element *use, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
-static int svg_composite_masked(struct svg_canvas *canvas, const struct svg_canvas *layer, const struct svg_canvas *mask, float opacity);
-static int svg_canvas_like(struct svg_canvas *canvas, const struct svg_canvas *model);
+static int svg_cpu_join(struct svg_canvas *canvas, const struct svg_canvas *layer, const struct svg_canvas *mask, float opacity);
+static int svg_cpu_apart(struct svg_canvas *canvas, const struct svg_canvas *model);
+static void svg_cpu_drop(struct svg_canvas *layer);
+static int svg_cpu_fill(struct svg_canvas *canvas, const struct svg_shape *shape, uint32_t color, float alpha, enum svg_rule rule, const struct svg_source *source);
+static void svg_cpu_row(void *context, int row, const float *coverage);
+static int svg_scan(int width, int height, float *coverage, const struct svg_shape *shape, enum svg_rule rule, void (*emit)(void *context, int row, const float *coverage), void *context);
+static int svg_size(const struct dom_element *svg, int out_width, int out_height, int stretch, const struct page_svg_paint *paint, struct svg_frame *frame);
 static int svg_visit(struct svg_run *run);
 static int svg_layers_allowed(const struct svg_canvas *canvas, int count);
 static int svg_use_circular(const struct svg_run *run, const struct dom_element *use, const struct dom_element *target);
@@ -402,6 +456,14 @@ static int svg_draws_nothing(const struct dom_element *svg);
 static int svg_draw_text(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
 static int svg_paint_shape(struct svg_canvas *canvas, const struct dom_element *element, struct svg_shape *shape, const struct svg_matrix *matrix, const struct svg_style *style);
 static int svg_shape_covers(const struct svg_shape *shape, float x, float y, enum svg_rule rule);
+
+/* The sink that draws on the canvas's own pixels. */
+static const struct svg_sink svg_sink_cpu = {
+	svg_cpu_fill,
+	svg_cpu_apart,
+	svg_cpu_join,
+	svg_cpu_drop
+};
 
 /*
  * Draws an <svg> element into a new bitmap at its width and height (its
@@ -420,6 +482,36 @@ page_svg_render(
 	const struct page_svg_paint *paint)
 {
 	return svg_render(svg, bitmap, out_width, out_height, 0, paint, paint != NULL ? paint->text : NULL, NULL);
+}
+
+/*
+ * Tells the size an inline svg is drawn at when laid out at none
+ * (page_svg_render's with width and height 0), and what the bitmap tells
+ * of it, with no pixels.
+ *
+ * Returns 0, or EINVAL for an svg with no area.
+ */
+int
+page_svg_measure(
+	const struct dom_element *svg,
+	const struct page_svg_paint *paint,
+	struct img_bitmap *bitmap)
+{
+	struct svg_frame frame;
+	int error;
+
+	error = svg_size(svg, 0, 0, 0, paint, &frame);
+	if (error != 0)
+		return error;
+	memset(bitmap, 0, sizeof(*bitmap));
+	bitmap->width = frame.pixel_width;
+	bitmap->height = frame.pixel_height;
+	bitmap->no_ratio = frame.no_size;
+	bitmap->vector = 1;
+	bitmap->has_natural = frame.natural_set;
+	bitmap->natural_width = frame.natural_width;
+	bitmap->natural_height = frame.natural_height;
+	return 0;
 }
 
 /*
@@ -451,25 +543,23 @@ page_svg_hit(
 }
 
 /*
- * Draws an svg into a bitmap (page_svg_render), or with a hit test's run finds what is drawn at its point (page_svg_hit).
- * Drawn at another size with stretch, a picture with no viewBox is stretched from its own size, as an image is.
+ * Works out an svg's size and its transform from the viewBox to the bitmap:
+ * out_width and out_height (not 0) are the size it is shown at, or the
+ * attributes' and the viewBox's give it (page_svg_render, svg_render).
+ *
+ * Returns 0, or EINVAL for an svg with no area.
  */
 static int
-svg_render(
+svg_size(
 	const struct dom_element *svg,
-	struct img_bitmap *bitmap,
 	int out_width,
 	int out_height,
 	int stretch,
 	const struct page_svg_paint *paint,
-	struct text_system *text_system,
-	struct svg_run *hit)
+	struct svg_frame *frame)
 {
 	struct wb_buffer buffer;
-	struct svg_canvas canvas;
-	struct svg_run run;
 	struct svg_matrix matrix;
-	struct svg_style style;
 	const char *text;
 	float box[4];
 	float width;
@@ -497,11 +587,6 @@ svg_render(
 	int pixel_width;
 	int pixel_height;
 	int count;
-	int row;
-	int column;
-	int error;
-	size_t index;
-	float root_opacity;
 	float root_font_size;
 
 	/* The viewBox, when it has four numbers and a size. */
@@ -654,12 +739,67 @@ svg_render(
 		shift_x = fit.e;
 		shift_y = fit.f;
 	}
-	svg_view_width = have_view ? view_width : width / scale_x;
-	svg_view_height = have_view ? view_height : height / scale_y;
+	frame->view_width = have_view ? view_width : width / scale_x;
+	frame->view_height = have_view ? view_height : height / scale_y;
 	matrix.a = scale_x;
 	matrix.d = scale_y;
 	matrix.e = shift_x;
 	matrix.f = shift_y;
+	frame->pixel_width = pixel_width;
+	frame->pixel_height = pixel_height;
+	frame->matrix = matrix;
+	frame->no_size = no_size;
+	frame->natural_set = natural_set;
+	frame->natural_width = natural_width;
+	frame->natural_height = natural_height;
+	return 0;
+}
+
+/*
+ * Draws an svg into a bitmap (page_svg_render), or with a hit test's run finds what is drawn at its point (page_svg_hit).
+ * Drawn at another size with stretch, a picture with no viewBox is stretched from its own size, as an image is.
+ */
+static int
+svg_render(
+	const struct dom_element *svg,
+	struct img_bitmap *bitmap,
+	int out_width,
+	int out_height,
+	int stretch,
+	const struct page_svg_paint *paint,
+	struct text_system *text_system,
+	struct svg_run *hit)
+{
+	struct svg_canvas canvas;
+	struct svg_run run;
+	struct svg_frame frame;
+	struct svg_matrix matrix;
+	struct svg_style style;
+	int no_size;
+	int natural_set;
+	int natural_width;
+	int natural_height;
+	int pixel_width;
+	int pixel_height;
+	int row;
+	int column;
+	int error;
+	size_t index;
+	float root_opacity;
+
+	/* The size and the transform. */
+	error = svg_size(svg, out_width, out_height, stretch, paint, &frame);
+	if (error != 0)
+		return error;
+	pixel_width = frame.pixel_width;
+	pixel_height = frame.pixel_height;
+	matrix = frame.matrix;
+	no_size = frame.no_size;
+	natural_set = frame.natural_set;
+	natural_width = frame.natural_width;
+	natural_height = frame.natural_height;
+	svg_view_width = frame.view_width;
+	svg_view_height = frame.view_height;
 
 	/* A picture of nothing (its children only define or describe): the bitmap is transparent, with no canvas drawn. */
 	if (hit == NULL && svg_draws_nothing(svg)) {
@@ -686,6 +826,9 @@ svg_render(
 	canvas.bottom = 0;
 	canvas.pixels = NULL;
 	canvas.coverage = NULL;
+	canvas.sink = &svg_sink_cpu;
+	canvas.record = NULL;
+	canvas.frame = 0;
 	if (hit == NULL) {
 		canvas.pixels = calloc((size_t)pixel_width * (size_t)pixel_height * 4U, sizeof(float));
 		canvas.coverage = calloc((size_t)pixel_width + 2U, sizeof(float));
@@ -3839,6 +3982,67 @@ svg_fill_source(
 	enum svg_rule rule,
 	const struct svg_source *source)
 {
+	/* A hit test only asks whether the shape covers its point. */
+	if (canvas->run->hit_mode) {
+		if (svg_shape_covers(shape, canvas->run->hit_x, canvas->run->hit_y, rule))
+			canvas->run->hit_covered = 1;
+		return 0;
+	}
+
+	return canvas->sink->fill(canvas, shape, color, alpha, rule, source);
+}
+
+/* The CPU sink's fill: scans the shape and composites each row it touches into the canvas. */
+static int
+svg_cpu_fill(
+	struct svg_canvas *canvas,
+	const struct svg_shape *shape,
+	uint32_t color,
+	float alpha,
+	enum svg_rule rule,
+	const struct svg_source *source)
+{
+	struct svg_row_context context;
+
+	context.canvas = canvas;
+	context.color = color;
+	context.alpha = alpha;
+	context.source = source;
+	return svg_scan(canvas->width, canvas->height, canvas->coverage, shape, rule, svg_cpu_row, &context);
+}
+
+/* Composites one row of a scan into the canvas, and counts its pixels. */
+static void
+svg_cpu_row(
+	void *context,
+	int row,
+	const float *coverage)
+{
+	struct svg_row_context *fill;
+
+	(void)coverage;
+	fill = context;
+	svg_composite_row(fill->canvas, row, fill->color, fill->alpha, fill->source);
+	wb_stats_add(WB_STAT_SVG_RASTER_PIXELS, fill->canvas->width);
+}
+
+/*
+ * Scans a shape (all subpaths together) into rows of coverage of a canvas of
+ * width by height pixels: for each row the shape touches, coverage (width + 2
+ * floats) holds the row's coverage, and emit is called with it.
+ *
+ * Returns 0, or ENOMEM.
+ */
+static int
+svg_scan(
+	int width,
+	int height,
+	float *coverage,
+	const struct svg_shape *shape,
+	enum svg_rule rule,
+	void (*emit)(void *context, int row, const float *coverage),
+	void *context)
+{
 	struct svg_edge *edges;
 	float *crossings_x;
 	int *crossings_direction;
@@ -3867,13 +4071,6 @@ svg_fill_source(
 	int pixel;
 	int pixel_end;
 	int touched;
-
-	/* A hit test only asks whether the shape covers its point. */
-	if (canvas->run->hit_mode) {
-		if (svg_shape_covers(shape, canvas->run->hit_x, canvas->run->hit_y, rule))
-			canvas->run->hit_covered = 1;
-		return 0;
-	}
 
 	/* The edges: every subpath is closed, horizontal edges dropped, the upper end first. */
 	edges = malloc(shape->count * sizeof(*edges));
@@ -3928,11 +4125,11 @@ svg_fill_source(
 	row_last = (int)ceilf(bottom);
 	if (row_first < 0)
 		row_first = 0;
-	if (row_last > canvas->height)
-		row_last = canvas->height;
+	if (row_last > height)
+		row_last = height;
 	for (row = row_first; row < row_last; row++) {
 		touched = 0;
-		memset(canvas->coverage, 0, ((size_t)canvas->width + 2U) * sizeof(float));
+		memset(coverage, 0, ((size_t)width + 2U) * sizeof(float));
 		for (sub = 0; sub < SVG_SUBLINES; sub++) {
 			scan_y = (float)row + ((float)sub + 0.5f) / (float)SVG_SUBLINES;
 
@@ -3966,27 +4163,27 @@ svg_fill_source(
 					continue;
 				start = crossings_x[index];
 				end = crossings_x[index + 1U];
-				if (end <= 0.0f || start >= (float)canvas->width)
+				if (end <= 0.0f || start >= (float)width)
 					continue;
 				if (start < 0.0f)
 					start = 0.0f;
-				if (end > (float)canvas->width)
-					end = (float)canvas->width;
+				if (end > (float)width)
+					end = (float)width;
 				pixel = (int)start;
 				pixel_end = (int)end;
 				touched = 1;
 				if (pixel == pixel_end) {
-					canvas->coverage[pixel] += (end - start) / (float)SVG_SUBLINES;
+					coverage[pixel] += (end - start) / (float)SVG_SUBLINES;
 				} else {
-					canvas->coverage[pixel] += ((float)(pixel + 1) - start) / (float)SVG_SUBLINES;
+					coverage[pixel] += ((float)(pixel + 1) - start) / (float)SVG_SUBLINES;
 					for (pixel++; pixel < pixel_end; pixel++)
-						canvas->coverage[pixel] += 1.0f / (float)SVG_SUBLINES;
-					canvas->coverage[pixel_end] += (end - (float)pixel_end) / (float)SVG_SUBLINES;
+						coverage[pixel] += 1.0f / (float)SVG_SUBLINES;
+					coverage[pixel_end] += (end - (float)pixel_end) / (float)SVG_SUBLINES;
 				}
 			}
 		}
 		if (touched)
-			svg_composite_row(canvas, row, color, alpha, source);
+			emit(context, row, coverage);
 	}
 
 	/* Succeeded: the shape is drawn. */
@@ -5397,15 +5594,18 @@ page_svg_clip_shape(
 	return 1;
 }
 
-/* Allocates a transparent canvas of the size of another. */
+/* The CPU sink's apart: allocates a transparent canvas of the size of another. */
 static int
-svg_canvas_like(
+svg_cpu_apart(
 	struct svg_canvas *canvas,
 	const struct svg_canvas *model)
 {
 	canvas->width = model->width;
 	canvas->height = model->height;
 	canvas->run = model->run;
+	canvas->sink = model->sink;
+	canvas->record = model->record;
+	canvas->frame = model->frame;
 	canvas->top = model->height;
 	canvas->bottom = 0;
 	canvas->pixels = calloc((size_t)model->width * (size_t)model->height * 4U, sizeof(float));
@@ -5416,6 +5616,17 @@ svg_canvas_like(
 		return ENOMEM;
 	}
 	return 0;
+}
+
+/* The CPU sink's drop: lets a layer's pixels go. */
+static void
+svg_cpu_drop(
+	struct svg_canvas *layer)
+{
+	free(layer->pixels);
+	free(layer->coverage);
+	layer->pixels = NULL;
+	layer->coverage = NULL;
 }
 
 /* Counts one more element visited; 0 when the picture has visited its share. */
@@ -5499,13 +5710,12 @@ svg_draw_clipped(
 	/* Clip paths nested too deep, or layers past the picture's share, draw nothing. */
 	if (canvas->run->clip_count >= SVG_CLIP_DEPTH || !svg_layers_allowed(canvas, 2))
 		return 0;
-	error = svg_canvas_like(&layer, canvas);
+	error = canvas->sink->apart(&layer, canvas);
 	if (error != 0)
 		return error;
-	error = svg_canvas_like(&mask, canvas);
+	error = canvas->sink->apart(&mask, canvas);
 	if (error != 0) {
-		free(layer.pixels);
-		free(layer.coverage);
+		canvas->sink->drop(&layer);
 		return error;
 	}
 	error = svg_draw_node(&layer, element, matrix, style, depth);
@@ -5523,11 +5733,9 @@ svg_draw_clipped(
 		canvas->run->clip_count--;
 	}
 	if (error == 0)
-		error = svg_composite_masked(canvas, &layer, &mask, opacity);
-	free(layer.pixels);
-	free(layer.coverage);
-	free(mask.pixels);
-	free(mask.coverage);
+		error = canvas->sink->join(canvas, &layer, &mask, opacity);
+	canvas->sink->drop(&layer);
+	canvas->sink->drop(&mask);
 	return error;
 }
 
@@ -5699,24 +5907,23 @@ svg_draw_faded(
 	    canvas->run->layer_pixels < SVG_LAYER_PIXELS_MAX / 2 &&
 	    (unsigned long)canvas->width * (unsigned long)canvas->height <=
 	    SVG_LAYER_PIXELS_MAX / 2 - canvas->run->layer_pixels &&
-	    svg_layers_allowed(canvas, 1) && svg_canvas_like(&layer, canvas) == 0) {
+	    svg_layers_allowed(canvas, 1) && canvas->sink->apart(&layer, canvas) == 0) {
 		style->opacity = 1.0f;
 		canvas->run->fades++;
 		error = svg_draw_target(&layer, element, use, matrix, style, depth);
 		canvas->run->fades--;
 		if (error == 0)
-			error = svg_composite_masked(canvas, &layer, NULL, opacity);
-		free(layer.pixels);
-		free(layer.coverage);
+			error = canvas->sink->join(canvas, &layer, NULL, opacity);
+		canvas->sink->drop(&layer);
 		return error;
 	}
 	style->opacity = opacity;
 	return svg_draw_target(canvas, element, use, matrix, style, depth);
 }
 
-/* Puts a layer onto a canvas (premultiplied "over"), scaled by the mask's alpha (none: 1) and the opacity. */
+/* The CPU sink's join: puts a layer onto a canvas (premultiplied "over"), scaled by the mask's alpha (none: 1) and the opacity. */
 static int
-svg_composite_masked(
+svg_cpu_join(
 	struct svg_canvas *canvas,
 	const struct svg_canvas *layer,
 	const struct svg_canvas *mask,
@@ -6001,11 +6208,11 @@ svg_draw_viewport(
 		error = svg_walk(canvas, &element->node, &inner, style, depth + 1);
 	} else {
 		/* The mask comes after the children so that nested viewports hold fewer canvases at once. */
-		error = svg_canvas_like(&layer, canvas);
+		error = canvas->sink->apart(&layer, canvas);
 		if (error == 0) {
 			error = svg_walk(&layer, &element->node, &inner, style, depth + 1);
 			if (error == 0)
-				error = svg_canvas_like(&mask, canvas);
+				error = canvas->sink->apart(&mask, canvas);
 			if (error == 0) {
 				memset(&shape, 0, sizeof(shape));
 				error = svg_shape_rect(&shape, matrix, x, y, width, height, 0.0f, 0.0f);
@@ -6013,12 +6220,10 @@ svg_draw_viewport(
 					error = svg_fill(&mask, &shape, 0xffffffffU, 1.0f, SVG_NONZERO);
 				free(shape.points);
 				if (error == 0)
-					error = svg_composite_masked(canvas, &layer, &mask, 1.0f);
-				free(mask.pixels);
-				free(mask.coverage);
+					error = canvas->sink->join(canvas, &layer, &mask, 1.0f);
+				canvas->sink->drop(&mask);
 			}
-			free(layer.pixels);
-			free(layer.coverage);
+			canvas->sink->drop(&layer);
 		}
 	}
 	svg_view_width = saved_width;

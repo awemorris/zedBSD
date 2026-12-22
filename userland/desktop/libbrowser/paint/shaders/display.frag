@@ -4,8 +4,9 @@
 // rectangle covers a pixel by the area of the pixel square it overlaps, and a
 // glyph's coverage is its bitmap's texel at the pixel (the glyph's rectangle is
 // on whole pixels).  An image covers a pixel as a rectangle does, with the
-// color of its texel under the pixel's centre (the same steps as the CPU
-// renderer's, in single precision) and its alpha scaled by the item's.  Either is
+// color of the image under the pixel's centre, the four texels around it mixed by
+// their nearness (a bilinear sampler on texels premultiplied by their alpha; the same steps as the CPU
+// renderer's, in single precision), and its alpha scaled by the item's.  Either is
 // cut by the rounded corners of the clip around it, as the CPU renderer cuts them
 // (one clip's: paint/vulkan.c picks it), each corner's share by area from a
 // formula both renderers evaluate.  A rounded rectangle (kind 5) is also cut by
@@ -15,11 +16,12 @@
 // centred on the pixel covers, in the same steps as paint/software.c's (an inset
 // one without blur, item_atlas.x 0, by the area the rectangle covers), or for an
 // inset shadow (item_atlas.w 1) the share the rectangle leaves.  A glyph that shows an image (item_atlas.w 1)
-// takes the image's texel under the pixel's centre in place of its color: the image's place in the atlas and its
+// takes the image's texel under the pixel's centre in place of its color (un-premultiplied): the image's place in the atlas and its
 // tile's top left in item_shape, its size in texels and its texels to a pixel in item_texels, the tiles repeated.  The color goes out premultiplied (its
 // alpha times the coverage, and the color times that), and the blend state
 // (one, one minus source alpha) mixes it over the target.  The atlas is read
-// through a nearest sampler at a texel's centre (no texelFetch, which the
+// through a bilinear sampler: a glyph's and a tile's texel at its centre (the same value as a nearest one), an
+// image between its texels (no texelFetch, which the
 // Raspberry Pi's V3D compiler does not take).  A large image is in a texture of its own, which the same
 // sampler reads: its size in texels is item_texels.zw (0 for an image in the atlas).  No early return: an optimizer
 // turns one into a break out of a switch, which some GPUs' compilers do not take.
@@ -53,13 +55,6 @@ layout(location = 0) out vec4 color;
 vec4 fetch(vec2 index)
 {
 	return texture(glyphs, (index + 0.5) / frame.size.z);
-}
-
-// The texel at an index of an image's own texture, a size in texels (x, y), or of the atlas when the size is 0.
-vec4 fetch_from(vec2 index, vec2 size)
-{
-	vec2 side = size.x > 0.0 ? size : vec2(frame.size.z);
-	return texture(glyphs, (index + 0.5) / side);
 }
 
 // The share of a pixel one corner of a rounded rectangle leaves (1 outside the
@@ -190,12 +185,12 @@ void main()
 		vec2 low = max(item_rect.xy, pixel);
 		vec2 high = min(item_rect.zw, pixel + 1.0);
 		vec2 overlap = clamp(high - low, 0.0, 1.0);
-		vec2 place = floor((pixel + 0.5 - item_source.xy) * item_source.zw);
-		place = clamp(place, vec2(0.0), item_texels.xy - 1.0);
-		vec4 texel = fetch_from(floor(item_atlas.xy) + place, item_texels.zw);
-		float alpha = texel.a * item_color.a * overlap.x * overlap.y * rounded(pixel);
-		vec3 shade = item_atlas.w > 0.5 ? item_color.rgb : texel.rgb;
-		color = vec4(shade * alpha, alpha);
+		vec2 place = (pixel + 0.5 - item_source.xy) * item_source.zw;
+		place = clamp(place, vec2(0.5), item_texels.xy - 0.5);
+		vec2 side = item_texels.z > 0.0 ? item_texels.zw : vec2(frame.size.z);
+		vec4 texel = texture(glyphs, (floor(item_atlas.xy) + place) / side);
+		float share = item_color.a * overlap.x * overlap.y * rounded(pixel);
+		color = item_atlas.w > 0.5 ? vec4(item_color.rgb, 1.0) * (texel.a * share) : texel * share;
 	} else {
 		if (item_atlas.z < 0.5) {
 			// A rectangle: the overlap of [pixel, pixel + 1) with it, on each axis.
@@ -244,7 +239,7 @@ void main()
 			vec2 place = max(floor((pixel + 0.5 - item_shape.zw) * item_texels.zw), vec2(0.0));
 			place -= item_texels.xy * floor((place + 0.5) / item_texels.xy);
 			vec4 texel = fetch(floor(item_shape.xy) + place);
-			shade = vec4(texel.rgb, texel.a * item_color.a);
+			shade = vec4(texel.a > 0.0 ? texel.rgb / texel.a : vec3(0.0), texel.a * item_color.a);
 		}
 		float alpha = shade.a * coverage * rounded(pixel);
 		color = vec4(shade.rgb * alpha, alpha);

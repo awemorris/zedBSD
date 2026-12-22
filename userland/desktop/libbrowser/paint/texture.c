@@ -389,9 +389,9 @@ texture_fill(
 {
 	size_t row;
 
-	/* The pixels, 0xAARRGGBB, are the texture's B8G8R8A8 texels as they lie in a little-endian memory; the rows' padding is not written (the shader never reads it). */
+	/* The pixels, 0xAARRGGBB, become the texture's B8G8R8A8 texels (their colors premultiplied by their alpha) as they lie in a little-endian memory; the rows' padding is not written (the shader never reads it). */
 	for (row = 0; row < (size_t)image->height; row++)
-		memcpy(texture->map + row * texture->pitch, image->pixels + row * (size_t)image->width, (size_t)image->width * 4U);
+		paint_gpu_premultiply_row((uint32_t *)(void *)(texture->map + row * texture->pitch), image->pixels + row * (size_t)image->width, (size_t)image->width);
 	wb_stats_add(WB_STAT_GPU_TEXTURE_UPLOAD_BYTES, (int64_t)image->width * (int64_t)image->height * 4);
 	gpu->textures->frame_bytes += (size_t)texture->width * (size_t)texture->height * 4U;
 	texture->written = 1;

@@ -1722,6 +1722,45 @@ test_has_builtin_list(void)
 	CHECK_I64(pp_builtin_value(""), 0);
 }
 
+/* Checks that the cpp's list of attributes for __has_attribute agrees with the front end's table of attributes. */
+static void
+test_has_attribute_list(void)
+{
+	const char *name;
+	size_t index;
+	int supported;
+	int expected;
+	long known;
+
+	/* The table is not empty. */
+	supported = 0;
+	CHECK(fe_builtin_attribute_name(0, &supported) != NULL);
+
+	/* Every attribute that is no error to use is known, and every other is not; the cpp's list holds 43 names. */
+	known = 0;
+	for (index = 0; ; index++) {
+		name = fe_builtin_attribute_name(index, &supported);
+		if (name == NULL)
+			break;
+
+		/* fallthrough is left out: __attribute__((fallthrough)) is not read as a statement. */
+		expected = supported;
+		if (strcmp(name, "fallthrough") == 0)
+			expected = 0;
+
+		CHECK_I64(pp_gnu_attribute_value(name), expected);
+		known += expected;
+	}
+
+	CHECK_I64(known, 43);
+
+	/* The spelling with underscores, and the names that are no attribute. */
+	CHECK_I64(pp_gnu_attribute_value("__packed__"), 1);
+	CHECK_I64(pp_gnu_attribute_value("____"), 0);
+	CHECK_I64(pp_gnu_attribute_value("nodiscard"), 0);
+	CHECK_I64(pp_gnu_attribute_value(""), 0);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -1740,6 +1779,7 @@ main(void)
 	test_builtin_extensions_pedantic();
 	test_builtin_system_header();
 	test_has_builtin_list();
+	test_has_attribute_list();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_builtin");

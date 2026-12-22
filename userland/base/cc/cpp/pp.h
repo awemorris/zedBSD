@@ -438,6 +438,7 @@ struct pp_state {
 	const char *name_has_embed;	/* interned "__has_embed" (C23 6.10.2): as name_has_include */
 	const char *name_has_c_attribute;	/* interned "__has_c_attribute" (C23 6.10.2): as name_has_include; 0 for every attribute before C23 */
 	const char *name_has_builtin;	/* interned "__has_builtin": as name_has_include; 1 for a name the compiler knows as a builtin */
+	const char *name_has_attribute;	/* interned "__has_attribute": as name_has_include; 1 for an attribute that __attribute__ takes */
 	struct pp_embed_source *embeds;	/* the #embed expansions being read, innermost first; NULL for none */
 	int in_pragma_line;		/* 1 from the PRAGMA_BEGIN pp_next returned until its PRAGMA_END: a _Pragma operator met then is an error */
 	const char *name_omp;		/* interned "omp": the name space of OpenMP directives ([OMP52] 3.1) */
@@ -648,6 +649,13 @@ long pp_c_attribute_value(const char *prefix, const char *name, enum pp_standard
  * including the type __builtin_va_list.  There is no error.
  */
 int pp_builtin_value(const char *name);
+
+/*
+ * The value __has_attribute gives for a name: 1 for an attribute that the
+ * compiler takes in __attribute__ without an error, written as name or as
+ * __name__; 0 for every other name.  There is no error.
+ */
+int pp_gnu_attribute_value(const char *name);
 
 
 /*

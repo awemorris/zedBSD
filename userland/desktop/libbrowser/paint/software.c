@@ -2679,8 +2679,92 @@ software_shadow_cover(
 }
 
 /*
- * Draws an image item: each pixel it touches takes the image's pixel under
- * the pixel's centre (its texels' alpha scaled by the item's, the opacity it
+ * The color of an image between its texels at a place (in texels from the
+ * rectangle of texels at texel_x, texel_y of width by height, a texel's centre
+ * at its index plus a half): the four texels around it mixed by their nearness
+ * (bilinear), their colors weighed by their alphas, as the GPU's sampler mixes
+ * the premultiplied texels.  Returns the straight 0xAARRGGBB.
+ */
+static uint32_t
+software_bilinear(
+	const struct img_bitmap *image,
+	int texel_x,
+	int texel_y,
+	int width,
+	int height,
+	float place_x,
+	float place_y)
+{
+	const uint32_t *row0;
+	const uint32_t *row1;
+	uint32_t texels[4];
+	uint32_t weights[4];
+	uint32_t alpha;
+	uint32_t sum[4];
+	uint32_t shift;
+	uint32_t share;
+	uint32_t pixel_alpha;
+	float fx;
+	float fy;
+	int u0;
+	int v0;
+	int u1;
+	int v1;
+	int wx;
+	int wy;
+	int at;
+
+	/* The texel to the upper left of the place, the next ones (the last repeats at the edge), and the nearness by 256ths. */
+	fx = place_x - 0.5f;
+	fy = place_y - 0.5f;
+	if (fx < 0.0f)
+		fx = 0.0f;
+	if (fy < 0.0f)
+		fy = 0.0f;
+	if (fx > (float)(width - 1))
+		fx = (float)(width - 1);
+	if (fy > (float)(height - 1))
+		fy = (float)(height - 1);
+	u0 = (int)fx;
+	v0 = (int)fy;
+	wx = (int)((fx - (float)u0) * 256.0f + 0.5f);
+	wy = (int)((fy - (float)v0) * 256.0f + 0.5f);
+	u1 = u0 + 1 < width ? u0 + 1 : u0;
+	v1 = v0 + 1 < height ? v0 + 1 : v0;
+	row0 = image->pixels + (size_t)(texel_y + v0) * (size_t)image->width + (size_t)texel_x;
+	row1 = image->pixels + (size_t)(texel_y + v1) * (size_t)image->width + (size_t)texel_x;
+	texels[0] = row0[u0];
+	if (wx == 0 && wy == 0)
+		return texels[0];
+	texels[1] = row0[u1];
+	texels[2] = row1[u0];
+	texels[3] = row1[u1];
+	weights[0] = (uint32_t)((256 - wx) * (256 - wy));
+	weights[1] = (uint32_t)(wx * (256 - wy));
+	weights[2] = (uint32_t)((256 - wx) * wy);
+	weights[3] = (uint32_t)(wx * wy);
+
+	/* The alpha, and each color weighed by its texel's alpha (sums of up to 255 * 255 * 65536 fit 32 bits only after a shift). */
+	alpha = 0U;
+	sum[0] = sum[1] = sum[2] = 0U;
+	for (at = 0; at < 4; at++) {
+		pixel_alpha = texels[at] >> 24;
+		share = weights[at] * pixel_alpha >> 8;
+		alpha += weights[at] * pixel_alpha;
+		sum[0] += ((texels[at] >> 16) & 0xffU) * share;
+		sum[1] += ((texels[at] >> 8) & 0xffU) * share;
+		sum[2] += (texels[at] & 0xffU) * share;
+	}
+	if (alpha == 0U)
+		return 0U;
+	shift = alpha >> 8;
+	sum[3] = (alpha + 32768U) >> 16;
+	return (sum[3] << 24) | (((sum[0] + shift / 2U) / shift) << 16) | (((sum[1] + shift / 2U) / shift) << 8) | ((sum[2] + shift / 2U) / shift);
+}
+
+/*
+ * Draws an image item: each pixel it touches takes the image's color under
+ * the pixel's centre (mixed from the texels around it, its texels' alpha scaled by the item's, the opacity it
  * is drawn with), weighed by the share of its square the item's
  * rectangle (cut to the clip) covers, as a rectangle's pixels are.  The
  * GPU's fragment shader maps the pixels the same way, in the same
@@ -2716,6 +2800,7 @@ software_image(
 	int last_x;
 	int first_y;
 	int last_y;
+	int direct;
 	int u;
 	int v;
 	int x;
@@ -2775,7 +2860,8 @@ software_image(
 	if (last_y > bitmap->height)
 		last_y = bitmap->height;
 
-	/* Each pixel: the texel under its centre, by the share of its square covered. */
+	/* Each pixel: the image under its centre, by the share of its square covered.  An image drawn at its own size (on whole pixels) has a texel's centre under each pixel's, which it takes as it is. */
+	direct = scale_x == 1.0f && scale_y == 1.0f;
 	for (y = first_y; y < last_y; y++) {
 		coverage_y = software_overlap(top, bottom, y);
 		software_clip_plain(clip, y, &plain_from, &plain_to);
@@ -2787,13 +2873,17 @@ software_image(
 		v += texel_y;
 		for (x = first_x; x < last_x; x++) {
 			coverage_x = software_overlap(left, right, x);
-			u = (int)floorf(((float)x + 0.5f - origin_x) * scale_x);
-			if (u < 0)
-				u = 0;
-			if (u > texel_width - 1)
-				u = texel_width - 1;
-			u += texel_x;
-			texel = image->pixels[(size_t)v * (size_t)image->width + (size_t)u];
+			if (direct) {
+				u = (int)floorf(((float)x + 0.5f - origin_x) * scale_x);
+				if (u < 0)
+					u = 0;
+				if (u > texel_width - 1)
+					u = texel_width - 1;
+				u += texel_x;
+				texel = image->pixels[(size_t)v * (size_t)image->width + (size_t)u];
+			} else {
+				texel = software_bilinear(image, texel_x, texel_y, texel_width, texel_height, ((float)x + 0.5f - origin_x) * scale_x, ((float)y + 0.5f - origin_y) * scale_y);
+			}
 			if (item->tint)
 				texel = (item->color & 0x00ffffffU) | (texel & 0xff000000U);
 			if (fade != 255U)

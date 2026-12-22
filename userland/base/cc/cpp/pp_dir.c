@@ -788,6 +788,7 @@ pp_open_memory(
 	pp->name_has_embed = pp_intern(pp, "__has_embed", 11);
 	pp->name_has_c_attribute = pp_intern(pp, "__has_c_attribute", 17);
 	pp->name_has_builtin = pp_intern(pp, "__has_builtin", 13);
+	pp->name_has_attribute = pp_intern(pp, "__has_attribute", 15);
 	pp->name_omp = pp_intern(pp, "omp", 3);
 	pp->name_gcc = pp_intern(pp, "GCC", 3);
 	pp->name_ivdep = pp_intern(pp, "ivdep", 5);
@@ -3458,6 +3459,8 @@ is_has_operator_name(
 	if (name == pp->name_has_c_attribute)
 		return 1;
 	if (name == pp->name_has_builtin)
+		return 1;
+	if (name == pp->name_has_attribute)
 		return 1;
 
 	/* No other name is. */

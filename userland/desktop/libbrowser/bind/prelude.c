@@ -4559,7 +4559,8 @@ bind_viewport_steps(
 /*
  * Tells the prelude about the animations of the elements after a layout: op 0 starts a round, 1 names an element that has an
  * animation (its name, and its delay, duration and iteration count in milliseconds and times), 2 ends the round (the elements not named stop),
- * 3 says that a transition runs (the prelude asks for frames, and notes the elements' changes at each of them, until none does), and 4 names
+ * 3 says that a transition runs (the prelude asks for frames, and notes the elements' changes at each of them, until none does), 5 that
+ * only animations that turn run (the prelude asks for a frame at each of their steps, as animationTick says), and 4 names
  * an element as 1 does after it went out of the document and came back (an animation it ran is cancelled, and it starts anew).  8 added
  * to 1 or 4 says that the element's animation is paused (its time, and so its events, stand still until it runs again).
  */
@@ -4688,7 +4689,10 @@ prelude_set_transition_live(
 	return 0;
 }
 
-/* animationTick(): notes the change of the elements with a running transition (the frame that follows computes their styles again); whether any still runs. */
+/*
+ * animationTick(): notes the change of the elements with a running transition (the frame that follows computes their styles again);
+ * true when any still runs, else the milliseconds until the next step of the animations that only turn, else false.
+ */
 static int
 prelude_animation_tick(
 	struct vm_realm *realm,
@@ -4698,12 +4702,18 @@ prelude_animation_tick(
 	vm_value *result)
 {
 	struct bind_window *window;
+	int running;
+	int rest;
 
 	UNUSED_PARAMETER(this_value);
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 	window = bind_window_of(realm);
-	*result = vm_value_boolean(window->host.animation_tick != NULL && window->host.animation_tick(window->host.context) != 0);
+	running = 0;
+	rest = 0;
+	if (window->host.animation_tick != NULL)
+		running = window->host.animation_tick(window->host.context, &rest);
+	*result = running == 0 && rest > 0 ? vm_value_int32(rest) : vm_value_boolean(running != 0);
 	return 0;
 }
 
@@ -4833,7 +4843,7 @@ prelude_view_transition_active(
 	return 0;
 }
 
-/* viewTransitionDuration(): the milliseconds until the shown transition's animations have all ended. */
+/* viewTransitionDuration(): the milliseconds the shown transition's animations run in all (-1 when the layout does not tell them yet). */
 static int
 prelude_view_transition_duration(
 	struct vm_realm *realm,

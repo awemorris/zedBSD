@@ -100,6 +100,7 @@ static void test_warning_directive(void);
 static void test_has_include(void);
 static void test_has_c_attribute(void);
 static void test_has_builtin(void);
+static void test_has_attribute(void);
 static void test_if_true_false(void);
 static void test_binary_constants(void);
 static void test_digit_separators(void);
@@ -835,6 +836,30 @@ test_has_builtin(void)
 	expect_if_error(PP_STD_C23, "__has_builtin(x");
 }
 
+/* Checks __has_attribute. */
+static void
+test_has_attribute(void)
+{
+	/* Attributes that __attribute__ takes give 1, in either spelling and in every edition. */
+	expect_if(PP_STD_C89, "__has_attribute(packed) && __has_attribute(__aligned__)", 1);
+	expect_if(PP_STD_C17, "defined(__has_attribute) && __has_attribute(visibility)", 1);
+	expect_if(PP_STD_C23, "__has_attribute(__format__)", 1);
+
+	/* An attribute that is an error to use, a standard attribute the table lacks and an unknown name give 0. */
+	expect_if(PP_STD_C23, "__has_attribute(cleanup) || __has_attribute(fallthrough) || __has_attribute(nodiscard) || __has_attribute(foo)", 0);
+
+	/* The operand is one name that is not expanded. */
+	expect_standard(PP_STD_C23, "#define P packed\n#if __has_attribute(P)\nT\n#else\nF\n#endif\n", "F", 0, 0);
+
+	/* Malformed uses are one error each. */
+	expect_if_error(PP_STD_C23, "__has_attribute");
+	expect_if_error(PP_STD_C23, "__has_attribute()");
+	expect_if_error(PP_STD_C23, "__has_attribute(1)");
+	expect_if_error(PP_STD_C23, "__has_attribute(a b)");
+	expect_if_error(PP_STD_C23, "__has_attribute(gnu::packed)");
+	expect_if_error(PP_STD_C23, "__has_attribute(packed");
+}
+
 /* Checks true and false in #if. */
 static void
 test_if_true_false(void)
@@ -1360,6 +1385,8 @@ test_has_operators_in_ifdef(void)
 	expect_standard(PP_STD_C23, "#ifdef __has_embed\nY\n#endif\n", "Y", 0, 0);
 	expect_standard(PP_STD_C23, "#ifdef __has_builtin\nY\n#endif\n", "Y", 0, 0);
 	expect_standard(PP_STD_C89, "#if defined(__has_builtin)\nY\n#endif\n", "Y", 0, 0);
+	expect_standard(PP_STD_C17, "#ifdef __has_attribute\nY\n#endif\n", "Y", 0, 0);
+	expect_standard(PP_STD_C23, "#if defined(__has_attribute)\nY\n#endif\n", "Y", 0, 0);
 	expect_standard(PP_STD_C23, "#ifndef __has_include\nN\n#else\nY\n#endif\n", "Y", 0, 0);
 	expect_standard(PP_STD_C17, "#ifdef __has_include\nY\n#endif\n", "Y", 0, 0);
 	expect_standard(PP_STD_C89, "#ifdef __has_c_attribute\nY\n#endif\n", "Y", 0, 0);
@@ -1659,6 +1686,7 @@ main(void)
 	test_has_include();
 	test_has_c_attribute();
 	test_has_builtin();
+	test_has_attribute();
 	test_if_true_false();
 	test_binary_constants();
 	test_digit_separators();

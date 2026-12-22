@@ -1826,6 +1826,13 @@ enum fe_builtin fe_builtin_lookup(struct fe_ctx *ctx, const char *name);
 const char *fe_builtin_table_name(size_t index);
 
 /*
+ * The name of the index-th attribute of the table that __attribute__ reads,
+ * or NULL past the last one; *supported is 0 for an attribute that is an
+ * error to use.
+ */
+const char *fe_builtin_attribute_name(size_t index, int *supported);
+
+/*
  * Types a FE_E_BUILTIN_CALL.
  */
 struct fe_expr *fe_builtin_sema(struct fe_ctx *ctx, struct fe_expr *call);
