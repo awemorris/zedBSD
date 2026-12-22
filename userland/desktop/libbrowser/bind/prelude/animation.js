@@ -201,7 +201,6 @@
         this._timer = 0;
         this._finished.resolve(this);
         var ev = new SAFE_EVENT('finish');
-        callOwnHandler(this, 'finish', ev);
         EVENT_TARGET_DISPATCH(this, ev);
         finishedRelevance(this);
       }
@@ -231,7 +230,6 @@
         PROMISE_THEN(this._finished.promise, undefined, function () {});
         SET_DELETE(all, this);
         var ev = new SAFE_EVENT('cancel');
-        callOwnHandler(this, 'cancel', ev);
         EVENT_TARGET_DISPATCH(this, ev);
       }
       reverse() {}
@@ -293,7 +291,6 @@
         a = gone[i];
         tl = a._timeline;
         ev = new PlaybackEvent('remove', { __proto__: null, currentTime: a.currentTime, timelineTime: tl && typeof tl._origin === 'number' ? PERFORMANCE_NOW() - tl._origin : null });
-        callOwnHandler(a, 'remove', ev);
         EVENT_TARGET_DISPATCH(a, ev);
       }
     }
