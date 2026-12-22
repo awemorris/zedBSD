@@ -15008,7 +15008,7 @@ cascade_animation_paints(
 	return turns;
 }
 
-/* The length properties the motions' table has a transition channel for, by the names it knows them. */
+/* The length properties and the flex numbers the motions' table has a transition channel for, by the names it knows them. */
 static const struct {
 	int property;
 	const char *name;
@@ -15030,13 +15030,18 @@ static const struct {
 	{ CSS_PROP_TOP, "top" },
 	{ CSS_PROP_RIGHT, "right" },
 	{ CSS_PROP_BOTTOM, "bottom" },
-	{ CSS_PROP_LEFT, "left" }
+	{ CSS_PROP_LEFT, "left" },
+	{ CSS_PROP_FLEX_BASIS, "flex-basis" },
+	{ CSS_PROP_FLEX_GROW, "flex-grow" },
+	{ CSS_PROP_FLEX_SHRINK, "flex-shrink" },
+	{ CSS_PROP_ORDER, "order" }
 };
 
 /*
  * The bits of css_motions_animation_apply's masks for the channels an @keyframes rule gives (a logical property by its physical side)
- * that the clock does not mark: the lengths, which the cascade mixes after the clock, and the opacity, transform, translate and scale an
- * !important declaration holds, which the animation leaves.  A transition neither follows them nor starts on them while it has an effect.
+ * that the clock does not mark: the lengths and the flex numbers, which the cascade mixes after the clock, and the opacity, transform,
+ * translate and scale an !important declaration holds, which the animation leaves.  A transition neither follows them nor starts on
+ * them while it has an effect.
  */
 static int
 cascade_animation_given_mask(

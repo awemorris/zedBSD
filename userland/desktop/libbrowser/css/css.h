@@ -1926,8 +1926,8 @@ enum css_motion_kind {
 #define CSS_MOTION_OPACITY_MASK (1 << CSS_MOTION_CHANNELS)
 
 /*
- * The transitions of transform, translate, scale, opacity and the lengths (width, height, their minimums and maximums, margins,
- * paddings and offsets) (css/motion.c).  A table of the elements that have one, which the page
+ * The transitions of transform, translate, scale, opacity, flex-grow, flex-shrink, order and the lengths (width, height, their
+ * minimums and maximums, margins, paddings, offsets and flex-basis) (css/motion.c).  A table of the elements that have one, which the page
  * keeps for as long as its document: css_motions_apply changes a computed style to the value a running transition has now,
  * from the time of the clock the page runs on.
  */
@@ -1971,7 +1971,7 @@ int css_motions_animation_progress(struct css_motions *motions, struct dom_eleme
 /* The time an element's animation (the index of its name) has run by the clock, in seconds; 0 when the element has no clock there. */
 int css_motions_animation_elapsed(const struct css_motions *motions, const struct dom_element *element, int index, double *elapsed);
 /* How many properties the page's script moves have their changes kept by the motions (numbered by the caller, from 0). */
-#define CSS_MOTION_SCRIPTS 12
+#define CSS_MOTION_SCRIPTS 8
 /* Notes a change of the cascade's value of such a property: the value before it (units, copied) and how long its transition lasts from its start (delay and duration, in seconds). */
 int css_motions_script_change(struct css_motions *motions, struct dom_element *element, int property, const uint16_t *from, size_t length, double span);
 /* The last change of such a property of an element: 1 with its number, the seconds since it started (0 until its first frame) and the value before it (kept until the next change); 0 when none is kept. */
