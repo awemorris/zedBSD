@@ -4220,6 +4220,76 @@ page_animation_elapsed(
 }
 
 /*
+ * Sets an element's animation a script gave it (state 1 running, 2 held at current) from the block of an @keyframes rule, or ends it
+ * (state 0).  An element outside the page's document has none.  0 or ENOMEM.
+ */
+int
+page_script_animation(
+	void *context,
+	struct dom_element *element,
+	uint32_t id,
+	const uint16_t *keyframes,
+	size_t length,
+	const struct css_animation *timing,
+	const char *easing,
+	double current,
+	int state)
+{
+	static const char head[] = "@keyframes a{";
+	const struct dom_node *walk;
+	struct css_sheet *sheet;
+	struct page *page;
+	uint16_t *units;
+	size_t count;
+	size_t index;
+	int error;
+
+	page = context;
+	if (page->motions == NULL || page->document == NULL)
+		return 0;
+	if (state == 0) {
+		if (css_motions_scripted_remove(page->motions, element, id) && page->window != NULL)
+			return bind_rendering_request(page->window);
+		return 0;
+	}
+	for (walk = &element->node; dom_flat_parent(walk) != NULL; walk = dom_flat_parent(walk))
+		continue;
+	if (walk != &page->document->node)
+		return 0;
+
+	/* The keyframes as a sheet of one @keyframes rule. */
+	count = sizeof(head) - 1U;
+	if (length > SIZE_MAX / sizeof(*units) - count - 1U)
+		return ENOMEM;
+	units = malloc((count + length + 1U) * sizeof(*units));
+	if (units == NULL)
+		return ENOMEM;
+	for (index = 0; index < count; index++)
+		units[index] = (uint16_t)(unsigned char)head[index];
+	if (length != 0U)
+		memcpy(units + count, keyframes, length * sizeof(*units));
+	units[count + length] = '}';
+	error = css_sheet_create(&sheet, page->heap, units, count + length + 1U);
+	free(units);
+	if (error != 0)
+		return error == ENOMEM ? error : 0;
+
+	/* Its urls against the base of the element's epoch. */
+	error = page_sheets_resolve_for_element(page, element, sheet);
+	if (error != 0) {
+		css_sheet_destroy(sheet);
+		return error == ENOMEM ? error : 0;
+	}
+	error = css_motions_scripted_set(page->motions, element, id, sheet, timing, easing, current, state == 1);
+	if (error != 0)
+		return error;
+
+	/* The next frame lays the page out with it (the clock leaps from timer to timer), and asks for the frames it runs in. */
+	page->motions_none = 0;
+	return page->window != NULL ? bind_rendering_request(page->window) : 0;
+}
+
+/*
  * Moves the sticky boxes of the layout for the page's scroll; reports
  * whether any moved (the display list is then built again).
  */

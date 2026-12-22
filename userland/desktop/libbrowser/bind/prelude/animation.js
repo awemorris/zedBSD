@@ -12,6 +12,8 @@
       return d;
     }
     var all = new SAFE_SET();
+    // The numbers of the animations for the page's styles, which show their effects (in the order they were made).
+    var nextNativeId = 1;
     // The brand of a KeyframeEffect (the ones its constructor made) and the check of an Element, which no script of the page can fake.
     var SAFE_WEAK_SET = WeakSet, KE_ADD = UNCURRY(WeakSet.prototype.add), KE_HAS = UNCURRY(WeakSet.prototype.has);
     var NODE_TYPE = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Node.prototype, 'nodeType').get), NODE_CONTAINS = UNCURRY(g.Node.prototype.contains);
@@ -87,13 +89,14 @@
         if (v === undefined) v = null;
         if (v !== null && !isElement(v)) throw new TypeError('The target is not an Element');
         this._target = v;
+        if (this._anim) nativeSync(this._anim);
       }
       get pseudoElement() { return this._pseudo; }
       set pseudoElement(v) { this._pseudo = v === null ? null : String(v); }
       get composite() { return this._composite; }
-      set composite(v) { this._composite = String(v); }
+      set composite(v) { this._composite = String(v); if (this._anim) nativeSync(this._anim); }
       get iterationComposite() { return 'replace'; }
-      setKeyframes(keyframes) { this._keyframes = keyframesFrom(keyframes); }
+      setKeyframes(keyframes) { this._keyframes = keyframesFrom(keyframes); if (this._anim) nativeSync(this._anim); }
       // The keyframes as computed ones: in order, each with its offset (null if not given), computed offset, easing and composite.
       getKeyframes() {
         var frames = this._keyframes, offsets, byOffset = {}, out = [];
@@ -152,6 +155,8 @@
         hidden(this, '_start', 0);
         hidden(this, '_hold', null);
         hidden(this, '_replace', 'active');
+        hidden(this, '_nid', nextNativeId++);
+        hidden(this, '_shownOn', null);
         this.id = '';
         this._ready.resolve(this);
         PROMISE_THEN(this._finished.promise, undefined, function () {});
@@ -179,6 +184,7 @@
         }
         keepRelevant(this);
         this._arm();
+        nativeSync(this);
       }
       _total() {
         var t = this._timing, d = t.duration === 'auto' ? 0 : +t.duration;
@@ -203,6 +209,7 @@
         var ev = new SAFE_EVENT('finish');
         EVENT_TARGET_DISPATCH(this, ev);
         finishedRelevance(this);
+        nativeSync(this);
       }
       get playState() { return this._state; }
       get pending() { return false; }
@@ -215,10 +222,10 @@
         if (this._hold !== null) return this._hold;
         return PERFORMANCE_NOW() - this._start;
       }
-      set currentTime(v) { this._start = PERFORMANCE_NOW() - v; if (this._hold !== null) this._hold = v; this._arm(); }
+      set currentTime(v) { this._start = PERFORMANCE_NOW() - v; if (this._hold !== null) this._hold = v; this._arm(); nativeSync(this); }
       get timeline() { return this._timeline === undefined ? null : this._timeline; }
       play() { playAnimation(this); }
-      pause() { if (this._state === 'running') { this._hold = this.currentTime; this._state = 'paused'; if (this._timer) CLEAR_TIMEOUT(this._timer); this._timer = 0; } }
+      pause() { if (this._state === 'running') { this._hold = this.currentTime; this._state = 'paused'; if (this._timer) CLEAR_TIMEOUT(this._timer); this._timer = 0; nativeSync(this); } }
       finish() { this._finish(); }
       cancel() {
         if (this._state === 'idle') return;
@@ -229,6 +236,7 @@
         this._finished = deferred();
         PROMISE_THEN(this._finished.promise, undefined, function () {});
         SET_DELETE(all, this);
+        nativeSync(this);
         var ev = new SAFE_EVENT('cancel');
         EVENT_TARGET_DISPATCH(this, ev);
       }
@@ -238,6 +246,7 @@
         var was = this._replace;
         this._replace = 'persisted';
         if (was === 'removed' && (this._state === 'running' || this._state === 'paused' || this._state === 'finished')) SET_ADD(all, this);
+        nativeSync(this);
       }
       commitStyles() {}
     }
@@ -285,6 +294,7 @@
       for (i = 0; i < gone.length; i++) {
         gone[i]._replace = 'removed';
         SET_DELETE(all, gone[i]);
+        nativeSync(gone[i]);
       }
       PlaybackEvent = EVENT_INTERFACES.AnimationPlaybackEvent;
       for (i = gone.length - 1; i >= 0; i--) {
@@ -306,6 +316,7 @@
       else if (anim._hold !== null) { anim._start = PERFORMANCE_NOW() - anim._hold; anim._hold = null; }
       anim._state = 'running';
       anim._arm();
+      nativeSync(anim);
     }
     function setEffect(anim, e) {
       if (e !== null && !isKeyframeEffect(e)) throw new TypeError('The effect is not a KeyframeEffect');
@@ -315,6 +326,64 @@
       anim._effect = e;
       if (e) e._anim = anim;
       anim._retime();
+    }
+    // The block of an @keyframes rule for an animation's keyframes, for the page's styles: a keyframe at each computed offset with the
+    // properties it gives (by their CSS names), its easing and its composite.  A value that would end its declaration is left out.
+    function nativeKeyframes(anim) {
+      var frames = anim._keyframes, list = [], byOffset = OBJECT_CREATE(null), text = '', i, j, f, keys, k, v, offsets, at;
+      if (IS_ARRAY(frames)) {
+        offsets = computedOffsets(frames);
+        for (i = 0; i < frames.length; i++) list[list.length] = { offset: offsets[i], f: frames[i] || {} };
+      } else if (frames !== null && typeof frames === 'object') {
+        keys = OBJECT_KEYS(frames);
+        for (j = 0; j < keys.length; j++) {
+          if (keys[j] === 'offset' || keys[j] === 'easing' || keys[j] === 'composite') continue;
+          propertyFrames(anim, keys[j]).forEach(function (p) {
+            if (p.value === null) return;
+            at = byOffset[p.offset];
+            if (at === undefined) { at = byOffset[p.offset] = { offset: p.offset, f: {} }; list[list.length] = at; }
+            at.f[keys[j]] = p.value;
+          });
+        }
+      }
+      for (i = 0; i < list.length; i++) {
+        f = list[i].f;
+        if (!(list[i].offset >= 0 && list[i].offset <= 1)) continue;
+        text += r4(list[i].offset * 100) + '%{';
+        keys = OBJECT_KEYS(f);
+        for (j = 0; j < keys.length; j++) {
+          k = keys[j];
+          if (k === 'offset' || k === 'easing' || k === 'composite' || f[k] === null || f[k] === undefined) continue;
+          v = String(f[k]);
+          if (/[{};]/.test(v)) continue;
+          text += (k === 'cssFloat' ? 'float' : k === 'cssOffset' ? 'offset' : k.charAt(0) === '-' ? k : dashOf(k)) + ':' + v + ';';
+        }
+        // A keyframe eases linearly unless it says otherwise (an @keyframes rule's would follow its animation's, ease).
+        text += 'animation-timing-function:' + (typeof f.easing === 'string' && validEasing(f.easing) ? f.easing : 'linear') + ';';
+        if (f.composite === 'add' || f.composite === 'accumulate' || f.composite === 'replace') text += 'animation-composition:' + f.composite + ';';
+        text += '}';
+      }
+      return text;
+    }
+    var NATIVE_DIRECTIONS = { __proto__: null, normal: 0, reverse: 1, alternate: 2, 'alternate-reverse': 3 };
+    var NATIVE_FILLS = { __proto__: null, backwards: 1, forwards: 2, both: 3 };
+    var NATIVE_COMPOSITES = { __proto__: null, add: 1, accumulate: 2 };
+    // Tells the page's styles what an animation shows now: its keyframes, timing and time on its target while it is relevant (and not
+    // replaced), else nothing.  The animations of a view transition's pseudo-elements show through their own way.
+    function nativeSync(anim) {
+      var shown = anim._shownOn, target = anim._target, t, d;
+      if (typeof native.scriptAnimation !== 'function') return;
+      if (shown !== null && shown !== target) native.scriptAnimation(shown, anim._nid);
+      anim._shownOn = null;
+      if (target === null || effectPseudo(anim) !== null || anim._pseudo || !isRelevant(anim) || anim._replace === 'removed' || anim.currentTime === null) {
+        if (shown !== null && shown === target) native.scriptAnimation(shown, anim._nid);
+        return;
+      }
+      t = anim._timing;
+      d = t.duration === 'auto' ? 0 : +t.duration;
+      native.scriptAnimation(target, anim._nid, nativeKeyframes(anim), d, +t.delay || 0, +t.iterations, NATIVE_DIRECTIONS[t.direction] || 0,
+        NATIVE_FILLS[t.fill] || 0, String(t.easing), NATIVE_COMPOSITES[anim._composite] || 0, anim.currentTime, anim._state === 'running' ? 1 : 2);
+      anim._shownOn = target;
     }
     ownHandler(Animation.prototype, 'finish');
     ownHandler(Animation.prototype, 'cancel');
@@ -1314,6 +1383,8 @@
     var ENGINE_TRANSITIONED = { __proto__: null, 'flex-grow': 1, 'flex-shrink': 1, 'order': 1, 'flex-basis': 1 };
     function animatedValue(el, prop, unused, cs) {
       var st = stateOf(el), value, list = [], v, a, base, shown = null, moved = null, named = cs.getPropertyValue('animation-name') !== 'none', held, unshown = false;
+      // The page's styles show the script's animations too: the value under the animations is read without them.
+      if (!named && SET_SIZE(all) !== 0) SET_FOR_EACH(all, function (x) { if (x._shownOn === el) named = true; });
       // The value without the animation that the style engine gives the filters and the grid tracks at the start of the page's time.
       if (named) {
         if (ENGINE_ANIMATED[prop] === 1) shown = cs.getPropertyValue(prop);
@@ -1336,7 +1407,8 @@
       // A transition comes after the animations and an !important declaration in the cascade: the engine's value has it.
       if (v !== null && !held) value = v;
       else if (moved !== null) value = moved;
-      if (SET_SIZE(all) !== 0 && !held) {
+      // The colors the page's styles give have the script's animations (their computed value is the engine's).
+      if (SET_SIZE(all) !== 0 && !held && ENGINE_ANIMATED[prop] !== 1) {
         SET_FOR_EACH(all, function (x) { if (x._target === el && effectPseudo(x) === null && (x._state === 'running' || x._state === 'paused' || x._state === 'finished')) list.push(x); });
         for (a = 0; a < list.length; a++) {
           v = scriptValue(list[a], el, prop, value);

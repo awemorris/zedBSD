@@ -1337,6 +1337,25 @@ page_style_url(
 	return sheets_resolve_url(&resolving, url, resolved);
 }
 
+/* Resolves the URLs of a sheet a script made for an element against the base URL of the element's epoch (the sheet is as written when no base is known). */
+int
+page_sheets_resolve_for_element(
+	struct page *page,
+	const struct dom_element *element,
+	struct css_sheet *sheet)
+{
+	struct sheets_resolving resolving;
+	const char *base;
+
+	base = page_base_of(page, element);
+	if (base == NULL)
+		return 0;
+	resolving.page = page;
+	resolving.location = base;
+	resolving.fragment = 0;
+	return css_sheet_resolve_urls(sheet, sheets_resolve_url, &resolving);
+}
+
 /* Resolves a URL of an external sheet against the sheet's location, as an atom. */
 static int
 sheets_resolve_url(

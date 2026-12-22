@@ -468,6 +468,8 @@ struct dom_element {
 	uint32_t transition_touched;
 	/* Whether the element went out of the document since a layout last named its animation (named again, the animation starts anew). */
 	uint8_t animation_left;
+	/* Whether a script gave the element an animation (Element.animate) that the page's motions keep: its style is computed alone, with them. */
+	uint8_t animation_scripted;
 	struct dom_attribute *attributes;
 	size_t attribute_count;
 	size_t attribute_capacity;
