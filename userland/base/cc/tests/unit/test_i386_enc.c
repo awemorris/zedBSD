@@ -356,7 +356,7 @@ static const struct i386_vector alu_vectors[] = {
 	{ "addl $1, %eax", "83 C0 01", "ADD r/m32,imm8 = 83 /0 ib; ModRM 11 000 000" },
 	{ "addl $1000, %esi", "81 C6 E8 03 00 00", "81 /0 id; ModRM 11 000 110; 1000 = 03E8" },
 	{ "addl $-129, 4(%ebx)", "81 43 04 7F FF FF FF", "81 /0 id (-129 is not an imm8): ModRM 01 000 011; disp8 04; id FFFFFF7F" },
-	{ "addb $1, %al", "80 C0 01", "ADD r/m8,imm8 = 80 /0 ib; ModRM 11 000 000" },
+	{ "addb $1, %al", "04 01", "ADD AL,imm8 = 04 ib; the accumulator form is the shortest" },
 	{ "addb %cl, %dl", "00 CA", "ADD r/m8,r8 = 00 /r; reg=cl(1) rm=dl(2)" },
 	{ "addb (%eax), %dl", "02 10", "ADD r8,r/m8 = 02 /r; reg=dl(2) rm=(eax)" },
 	{ "addw $1, %ax", "66 83 C0 01", "66 83 /0 ib; ModRM 11 000 000" },
@@ -369,7 +369,7 @@ static const struct i386_vector alu_vectors[] = {
 	{ "orl $1, %eax", "83 C8 01", "OR r/m32,imm8 = 83 /1 ib; ModRM 11 001 000" },
 	{ "orl $1000, %esi", "81 CE E8 03 00 00", "81 /1 id; ModRM 11 001 110; 1000 = 03E8" },
 	{ "orl $-129, 4(%ebx)", "81 4B 04 7F FF FF FF", "81 /1 id (-129 is not an imm8): ModRM 01 001 011; disp8 04; id FFFFFF7F" },
-	{ "orb $1, %al", "80 C8 01", "OR r/m8,imm8 = 80 /1 ib; ModRM 11 001 000" },
+	{ "orb $1, %al", "0C 01", "OR AL,imm8 = 0C ib; the accumulator form is the shortest" },
 	{ "orb %cl, %dl", "08 CA", "OR r/m8,r8 = 08 /r; reg=cl(1) rm=dl(2)" },
 	{ "orb (%eax), %dl", "0A 10", "OR r8,r/m8 = 0A /r; reg=dl(2) rm=(eax)" },
 	{ "orw $1, %ax", "66 83 C8 01", "66 83 /1 ib; ModRM 11 001 000" },
@@ -382,7 +382,7 @@ static const struct i386_vector alu_vectors[] = {
 	{ "adcl $1, %eax", "83 D0 01", "ADC r/m32,imm8 = 83 /2 ib; ModRM 11 010 000" },
 	{ "adcl $1000, %esi", "81 D6 E8 03 00 00", "81 /2 id; ModRM 11 010 110; 1000 = 03E8" },
 	{ "adcl $-129, 4(%ebx)", "81 53 04 7F FF FF FF", "81 /2 id (-129 is not an imm8): ModRM 01 010 011; disp8 04; id FFFFFF7F" },
-	{ "adcb $1, %al", "80 D0 01", "ADC r/m8,imm8 = 80 /2 ib; ModRM 11 010 000" },
+	{ "adcb $1, %al", "14 01", "ADC AL,imm8 = 14 ib; the accumulator form is the shortest" },
 	{ "adcb %cl, %dl", "10 CA", "ADC r/m8,r8 = 10 /r; reg=cl(1) rm=dl(2)" },
 	{ "adcb (%eax), %dl", "12 10", "ADC r8,r/m8 = 12 /r; reg=dl(2) rm=(eax)" },
 	{ "adcw $1, %ax", "66 83 D0 01", "66 83 /2 ib; ModRM 11 010 000" },
@@ -395,7 +395,7 @@ static const struct i386_vector alu_vectors[] = {
 	{ "sbbl $1, %eax", "83 D8 01", "SBB r/m32,imm8 = 83 /3 ib; ModRM 11 011 000" },
 	{ "sbbl $1000, %esi", "81 DE E8 03 00 00", "81 /3 id; ModRM 11 011 110; 1000 = 03E8" },
 	{ "sbbl $-129, 4(%ebx)", "81 5B 04 7F FF FF FF", "81 /3 id (-129 is not an imm8): ModRM 01 011 011; disp8 04; id FFFFFF7F" },
-	{ "sbbb $1, %al", "80 D8 01", "SBB r/m8,imm8 = 80 /3 ib; ModRM 11 011 000" },
+	{ "sbbb $1, %al", "1C 01", "SBB AL,imm8 = 1C ib; the accumulator form is the shortest" },
 	{ "sbbb %cl, %dl", "18 CA", "SBB r/m8,r8 = 18 /r; reg=cl(1) rm=dl(2)" },
 	{ "sbbb (%eax), %dl", "1A 10", "SBB r8,r/m8 = 1A /r; reg=dl(2) rm=(eax)" },
 	{ "sbbw $1, %ax", "66 83 D8 01", "66 83 /3 ib; ModRM 11 011 000" },
@@ -408,7 +408,7 @@ static const struct i386_vector alu_vectors[] = {
 	{ "andl $1, %eax", "83 E0 01", "AND r/m32,imm8 = 83 /4 ib; ModRM 11 100 000" },
 	{ "andl $1000, %esi", "81 E6 E8 03 00 00", "81 /4 id; ModRM 11 100 110; 1000 = 03E8" },
 	{ "andl $-129, 4(%ebx)", "81 63 04 7F FF FF FF", "81 /4 id (-129 is not an imm8): ModRM 01 100 011; disp8 04; id FFFFFF7F" },
-	{ "andb $1, %al", "80 E0 01", "AND r/m8,imm8 = 80 /4 ib; ModRM 11 100 000" },
+	{ "andb $1, %al", "24 01", "AND AL,imm8 = 24 ib; the accumulator form is the shortest" },
 	{ "andb %cl, %dl", "20 CA", "AND r/m8,r8 = 20 /r; reg=cl(1) rm=dl(2)" },
 	{ "andb (%eax), %dl", "22 10", "AND r8,r/m8 = 22 /r; reg=dl(2) rm=(eax)" },
 	{ "andw $1, %ax", "66 83 E0 01", "66 83 /4 ib; ModRM 11 100 000" },
@@ -421,7 +421,7 @@ static const struct i386_vector alu_vectors[] = {
 	{ "subl $1, %eax", "83 E8 01", "SUB r/m32,imm8 = 83 /5 ib; ModRM 11 101 000" },
 	{ "subl $1000, %esi", "81 EE E8 03 00 00", "81 /5 id; ModRM 11 101 110; 1000 = 03E8" },
 	{ "subl $-129, 4(%ebx)", "81 6B 04 7F FF FF FF", "81 /5 id (-129 is not an imm8): ModRM 01 101 011; disp8 04; id FFFFFF7F" },
-	{ "subb $1, %al", "80 E8 01", "SUB r/m8,imm8 = 80 /5 ib; ModRM 11 101 000" },
+	{ "subb $1, %al", "2C 01", "SUB AL,imm8 = 2C ib; the accumulator form is the shortest" },
 	{ "subb %cl, %dl", "28 CA", "SUB r/m8,r8 = 28 /r; reg=cl(1) rm=dl(2)" },
 	{ "subb (%eax), %dl", "2A 10", "SUB r8,r/m8 = 2A /r; reg=dl(2) rm=(eax)" },
 	{ "subw $1, %ax", "66 83 E8 01", "66 83 /5 ib; ModRM 11 101 000" },
@@ -434,7 +434,7 @@ static const struct i386_vector alu_vectors[] = {
 	{ "xorl $1, %eax", "83 F0 01", "XOR r/m32,imm8 = 83 /6 ib; ModRM 11 110 000" },
 	{ "xorl $1000, %esi", "81 F6 E8 03 00 00", "81 /6 id; ModRM 11 110 110; 1000 = 03E8" },
 	{ "xorl $-129, 4(%ebx)", "81 73 04 7F FF FF FF", "81 /6 id (-129 is not an imm8): ModRM 01 110 011; disp8 04; id FFFFFF7F" },
-	{ "xorb $1, %al", "80 F0 01", "XOR r/m8,imm8 = 80 /6 ib; ModRM 11 110 000" },
+	{ "xorb $1, %al", "34 01", "XOR AL,imm8 = 34 ib; the accumulator form is the shortest" },
 	{ "xorb %cl, %dl", "30 CA", "XOR r/m8,r8 = 30 /r; reg=cl(1) rm=dl(2)" },
 	{ "xorb (%eax), %dl", "32 10", "XOR r8,r/m8 = 32 /r; reg=dl(2) rm=(eax)" },
 	{ "xorw $1, %ax", "66 83 F0 01", "66 83 /6 ib; ModRM 11 110 000" },
@@ -447,7 +447,7 @@ static const struct i386_vector alu_vectors[] = {
 	{ "cmpl $1, %eax", "83 F8 01", "CMP r/m32,imm8 = 83 /7 ib; ModRM 11 111 000" },
 	{ "cmpl $1000, %esi", "81 FE E8 03 00 00", "81 /7 id; ModRM 11 111 110; 1000 = 03E8" },
 	{ "cmpl $-129, 4(%ebx)", "81 7B 04 7F FF FF FF", "81 /7 id (-129 is not an imm8): ModRM 01 111 011; disp8 04; id FFFFFF7F" },
-	{ "cmpb $1, %al", "80 F8 01", "CMP r/m8,imm8 = 80 /7 ib; ModRM 11 111 000" },
+	{ "cmpb $1, %al", "3C 01", "CMP AL,imm8 = 3C ib; the accumulator form is the shortest" },
 	{ "cmpb %cl, %dl", "38 CA", "CMP r/m8,r8 = 38 /r; reg=cl(1) rm=dl(2)" },
 	{ "cmpb (%eax), %dl", "3A 10", "CMP r8,r/m8 = 3A /r; reg=dl(2) rm=(eax)" },
 	{ "cmpw $1, %ax", "66 83 F8 01", "66 83 /7 ib; ModRM 11 111 000" },
@@ -460,19 +460,19 @@ static const struct i386_vector alu_vectors[] = {
  * The one-operand arithmetic instructions, multiplication, division, test and exchange.
  */
 static const struct i386_vector unary_vectors[] = {
-	{ "incl %eax", "FF C0", "INC r/m32 = FF /0; ModRM 11 000 000 (the 40+rd form is not written)" },
-	{ "incl %ecx", "FF C1", "ModRM 11 000 001" },
-	{ "incl %edi", "FF C7", "ModRM 11 000 111" },
+	{ "incl %eax", "40", "INC r32 = 40+rd; eax is register 0" },
+	{ "incl %ecx", "41", "INC r32 = 40+rd; ecx is register 1" },
+	{ "incl %edi", "47", "INC r32 = 40+rd; edi is register 7" },
 	{ "incl (%eax)", "FF 00", "ModRM 00 000 000" },
 	{ "incl 4(%ebx)", "FF 43 04", "ModRM 01 000 011; disp8" },
 	{ "incb %al", "FE C0", "INC r/m8 = FE /0" },
 	{ "incb (%eax)", "FE 00", "ModRM 00 000 000" },
-	{ "incw %ax", "66 FF C0", "66 FF /0" },
-	{ "decl %eax", "FF C8", "DEC r/m32 = FF /1; ModRM 11 001 000" },
-	{ "decl %esi", "FF CE", "ModRM 11 001 110" },
+	{ "incw %ax", "66 40", "66 INC r16 = 40+rw" },
+	{ "decl %eax", "48", "DEC r32 = 48+rd" },
+	{ "decl %esi", "4E", "48 + 6: esi is register 6" },
 	{ "decl (%eax)", "FF 08", "ModRM 00 001 000" },
 	{ "decb %cl", "FE C9", "DEC r/m8 = FE /1; ModRM 11 001 001" },
-	{ "decw %dx", "66 FF CA", "66 FF /1; ModRM 11 001 010" },
+	{ "decw %dx", "66 4A", "66 DEC r16 = 48+rw: 48 + 2" },
 	{ "negl %eax", "F7 D8", "NEG r/m32 = F7 /3; ModRM 11 011 000" },
 	{ "negl %edx", "F7 DA", "ModRM 11 011 010" },
 	{ "negl (%eax)", "F7 18", "ModRM 00 011 000" },
@@ -500,25 +500,25 @@ static const struct i386_vector unary_vectors[] = {
 	{ "imulw %cx, %ax", "66 0F AF C1", "66 0F AF /r" },
 	{ "imulw $3, %bx, %cx", "66 6B CB 03", "66 6B /r ib; reg=cx(1) rm=bx(3): ModRM 11 001 011" },
 	{ "testl %ecx, %edx", "85 CA", "TEST = 85 /r; reg=ecx rm=edx" },
-	{ "testl $255, %eax", "F7 C0 FF 00 00 00", "TEST r/m32,imm32 = F7 /0 id; ModRM 11 000 000" },
+	{ "testl $255, %eax", "A9 FF 00 00 00", "TEST EAX,imm32 = A9 id" },
 	{ "testl $1, (%eax)", "F7 00 01 00 00 00", "ModRM 00 000 000" },
 	{ "testb %al, %al", "84 C0", "TEST r/m8,r8 = 84 /r" },
 	{ "testb $1, %cl", "F6 C1 01", "TEST r/m8,imm8 = F6 /0 ib; ModRM 11 000 001" },
 	{ "testb $128, (%ebx)", "F6 03 80", "ModRM 00 000 011; imm8 80" },
 	{ "testw %ax, %ax", "66 85 C0", "66 85 /r" },
 	{ "testw $1, %bx", "66 F7 C3 01 00", "66 F7 /0 iw; ModRM 11 000 011" },
-	{ "xchgl %eax, %ebx", "87 C3", "XCHG r/m32,r32 = 87 /r; reg=eax rm=ebx" },
+	{ "xchgl %eax, %ebx", "93", "XCHG EAX,r32 = 90+rd; ebx is register 3" },
 	{ "xchgl %ecx, (%edx)", "87 0A", "reg=ecx(1) rm=(edx): ModRM 00 001 010" },
 	{ "xchgb %al, (%ebx)", "86 03", "XCHG r/m8,r8 = 86 /r" },
 	{ "xchgw %ax, (%ebx)", "66 87 03", "66 87 /r" },
-	{ "xchgl %ecx, %eax", "87 C8", "87 /r; reg=ecx(1) rm=eax(0): ModRM 11 001 000; the short form 91 is not written" },
-	{ "xchgl %eax, %eax", "87 C0", "87 /r; ModRM 11 000 000; the one-byte nop 90 is not used" },
+	{ "xchgl %ecx, %eax", "91", "90+rd with ecx(1); the accumulator may be either operand" },
+	{ "xchgl %eax, %eax", "90", "90+rd with eax(0) is the one-byte nop" },
 	{ "xchgl (%edx), %ecx", "87 0A", "the other operand order: same bytes as xchgl %ecx, (%edx)" },
 	{ "xchgl 8(%ebp), %edx", "87 55 08", "87 /r; reg=edx(2) rm=8(ebp): ModRM 01 010 101; disp8 08" },
 	{ "xchgb (%ebx), %al", "86 03", "86 /r; the other operand order" },
 	{ "xchgb (%ebx), %cl", "86 0B", "86 /r; reg=cl(1) rm=(ebx): ModRM 00 001 011" },
 	{ "xchgw (%ebx), %ax", "66 87 03", "66 87 /r; the other operand order" },
-	{ "xchgb %ch, %dl", "86 EA", "86 /r; reg=ch(5) rm=dl(2): ModRM 11 101 010" },
+	{ "xchgb %ch, %dl", "86 D5", "XCHG r/m8,r8 = 86 /r; the second operand is the register field: reg=dl(2) rm=ch(5): ModRM 11 010 101" },
 	{ "lock xchgl (%ebx), %eax", "F0 87 03", "LOCK F0, 87 /r; the memory operand first" },
 	{ "lock xchgb (%ebx), %al", "F0 86 03", "LOCK F0, 86 /r" },
 	{ "lock xchgw (%ebx), %ax", "66 F0 87 03", "operand-size prefix 66, then LOCK F0, then 87 /r" },
@@ -529,20 +529,20 @@ static const struct i386_vector unary_vectors[] = {
  * The shifts (by an immediate and by %cl) and the double-precision shifts.
  */
 static const struct i386_vector shift_vectors[] = {
-	{ "shll $1, %eax", "C1 E0 01", "SHL r/m32,imm8 = C1 /4 ib; a count of 1 does not use D1; ModRM 11 100 000" },
+	{ "shll $1, %eax", "D1 E0", "SHL r/m32,1 = D1 /4; ModRM 11 100 000" },
 	{ "shll $2, %ecx", "C1 E1 02", "ModRM 11 100 001" },
 	{ "shrl $31, %eax", "C1 E8 1F", "SHR = C1 /5; ModRM 11 101 000" },
 	{ "sarl $4, %edx", "C1 FA 04", "SAR = C1 /7; ModRM 11 111 010" },
-	{ "sarl $1, %eax", "C1 F8 01", "ModRM 11 111 000" },
+	{ "sarl $1, %eax", "D1 F8", "SAR r/m32,1 = D1 /7; ModRM 11 111 000" },
 	{ "shll %cl, %eax", "D3 E0", "SHL r/m32,CL = D3 /4" },
 	{ "shrl %cl, %edx", "D3 EA", "D3 /5; ModRM 11 101 010" },
 	{ "sarl %cl, %ebx", "D3 FB", "D3 /7; ModRM 11 111 011" },
 	{ "shll $3, (%eax)", "C1 20 03", "ModRM 00 100 000; imm8 03" },
 	{ "shll %cl, 4(%esp)", "D3 64 24 04", "ModRM 01 100 100; SIB 24; disp8 04" },
-	{ "shlb $1, %al", "C0 E0 01", "SHL r/m8,imm8 = C0 /4 ib" },
+	{ "shlb $1, %al", "D0 E0", "SHL r/m8,1 = D0 /4" },
 	{ "shrb %cl, %bl", "D2 EB", "SHR r/m8,CL = D2 /5; ModRM 11 101 011" },
 	{ "sarb $7, (%eax)", "C0 38 07", "SAR = C0 /7; ModRM 00 111 000" },
-	{ "shlw $1, %ax", "66 C1 E0 01", "66 C1 /4 ib" },
+	{ "shlw $1, %ax", "66 D1 E0", "66 D1 /4" },
 	{ "shrw %cl, %dx", "66 D3 EA", "66 D3 /5" },
 	{ "sarw $15, %cx", "66 C1 F9 0F", "66 C1 /7 ib; ModRM 11 111 001" },
 	{ "shldl $4, %edx, %eax", "0F A4 D0 04", "SHLD r/m32,r32,imm8 = 0F A4 /r ib; reg=edx(2) rm=eax(0): ModRM 11 010 000" },
@@ -556,23 +556,23 @@ static const struct i386_vector shift_vectors[] = {
  */
 static const struct i386_vector imm_vectors[] = {
 	{ "addl $127, %eax", "83 C0 7F", "ADD r/m32,imm8 = 83 /0 ib; 127 is the largest imm8" },
-	{ "addl $128, %eax", "81 C0 80 00 00 00", "128 is not an imm8: 81 /0 id" },
+	{ "addl $128, %eax", "05 80 00 00 00", "128 is not an imm8: ADD EAX,imm32 = 05 id" },
 	{ "addl $-128, %eax", "83 C0 80", "the smallest imm8" },
-	{ "addl $-129, %eax", "81 C0 7F FF FF FF", "not an imm8: imm32 FFFFFF7F" },
-	{ "addl $0x7fffffff, %eax", "81 C0 FF FF FF 7F", "the largest signed imm32" },
-	{ "addl $-0x80000000, %eax", "81 C0 00 00 00 80", "the smallest imm32" },
-	{ "xorl $0x80000000, %eax", "81 F0 00 00 00 80", "a 32-bit operation takes up to 2^32-1: XOR /6 id" },
-	{ "andl $0xffffffff, %eax", "81 E0 FF FF FF FF", "2^32-1: all 32 bits" },
-	{ "andl $0xfffffff0, %eax", "81 E0 F0 FF FF FF", "not the imm8 form: only -128..127 shortens" },
+	{ "addl $-129, %eax", "05 7F FF FF FF", "not an imm8: 05 id with FFFFFF7F" },
+	{ "addl $0x7fffffff, %eax", "05 FF FF FF 7F", "the largest signed imm32" },
+	{ "addl $-0x80000000, %eax", "05 00 00 00 80", "the smallest imm32" },
+	{ "xorl $0x80000000, %eax", "35 00 00 00 80", "a 32-bit operation takes up to 2^32-1: XOR EAX,imm32 = 35 id" },
+	{ "andl $0xffffffff, %eax", "83 E0 FF", "2^32-1 is -1 as 32 bits, which fits an imm8: 83 /4 ib" },
+	{ "andl $0xfffffff0, %eax", "83 E0 F0", "the same value as -16: an imm8" },
 	{ "cmpl $0, %eax", "83 F8 00", "CMP /7 ib" },
 	{ "cmpl $-1, (%eax)", "83 38 FF", "ModRM 00 111 000" },
 	{ "cmpl $100000, %ecx", "81 F9 A0 86 01 00", "100000 = 000186A0; ModRM 11 111 001" },
 	{ "addw $127, %ax", "66 83 C0 7F", "66 83 /0 ib" },
-	{ "addw $128, %ax", "66 81 C0 80 00", "66 81 /0 iw" },
+	{ "addw $128, %ax", "66 05 80 00", "66 ADD AX,imm16 = 05 iw" },
 	{ "addw $-1, %ax", "66 83 C0 FF", "-1 is an imm8" },
-	{ "addw $0xffff, %ax", "66 81 C0 FF FF", "65535 is not an imm8" },
-	{ "andb $0xFF, %al", "80 E0 FF", "AND r/m8,imm8 = 80 /4 ib; 255 accepted for a byte operation" },
-	{ "addb $-128, %al", "80 C0 80", "80 /0 ib" },
+	{ "addw $0xffff, %ax", "66 83 C0 FF", "65535 is -1 as 16 bits: an imm8" },
+	{ "andb $0xFF, %al", "24 FF", "AND AL,imm8 = 24 ib; 255 accepted for a byte operation" },
+	{ "addb $-128, %al", "04 80", "ADD AL,imm8 = 04 ib" },
 	{ "orb $128, (%ebx)", "80 0B 80", "OR /1: ModRM 00 001 011" },
 	{ "shll $31, %eax", "C1 E0 1F", "the count byte" },
 	{ "shll $255, %eax", "C1 E0 FF", "the count is taken as written" },
@@ -603,7 +603,7 @@ static const struct i386_vector misc_vectors[] = {
 	{ "sahf", "9E", "SAHF = 9E" },
 	{ "ret $8", "C2 08 00", "RET imm16 = C2 iw" },
 	{ "ret $0", "C2 00 00", "iw 0000" },
-	{ "int $3", "CD 03", "INT imm8 = CD ib (the one-byte CC is not written)" },
+	{ "int $3", "CC", "INT3 = CC" },
 	{ "int $128", "CD 80", "128 = 80" },
 	{ "call *%eax", "FF D0", "CALL r/m32 = FF /2; ModRM 11 010 000" },
 	{ "call *%ebx", "FF D3", "ModRM 11 010 011" },
@@ -726,10 +726,10 @@ static const struct i386_vector atomic_vectors[] = {
  * The %gs segment override (thread-local access).
  */
 static const struct i386_vector gs_vectors[] = {
-	{ "movl %gs:0, %eax", "65 8B 05 00 00 00 00", "segment override GS = 65; MOV = 8B /r; mod 00 rm 101 is a bare disp32: ModRM 00 000 101" },
+	{ "movl %gs:0, %eax", "65 A1 00 00 00 00", "segment override GS = 65; MOV EAX,moffs32 = A1 id: a bare absolute address uses the accumulator form" },
 	{ "movl %gs:4, %ecx", "65 8B 0D 04 00 00 00", "reg=ecx(1): ModRM 00 001 101; disp32 4" },
 	{ "movl %gs:(%eax), %edx", "65 8B 10", "ModRM 00 010 000" },
-	{ "movl %eax, %gs:8", "65 89 05 08 00 00 00", "89 /r; ModRM 00 000 101; disp32 8" },
+	{ "movl %eax, %gs:8", "65 A3 08 00 00 00", "A3 id: MOV moffs32,EAX" },
 	{ "movl %gs:-4(%ebx), %eax", "65 8B 43 FC", "ModRM 01 000 011; disp8 FC" },
 	{ "addl %gs:0, %eax", "65 03 05 00 00 00 00", "ADD r32,r/m32 = 03 /r" },
 	{ "movl %gs:0x10(,%eax,4), %ecx", "65 8B 0C 85 10 00 00 00", "ModRM 00 001 100; SIB scale 4 index eax base 101 (none) = 10 000 101; disp32 10" },
@@ -879,10 +879,10 @@ static const struct i386_vector modrm_vectors[] = {
 	{ "movl 8(,%ebx,2), %ecx", "8B 0C 5D 08 00 00 00", "SIB 01 011 101; disp32 8 (never disp8 without a base)" },
 	{ "movl -4(,%esi,8), %ecx", "8B 0C F5 FC FF FF FF", "SIB 11 110 101; disp32 FFFFFFFC" },
 	{ "movl (,%eax), %ecx", "8B 0C 05 00 00 00 00", "scale 1: SIB 00 000 101" },
-	{ "movl 0x1000, %eax", "8B 05 00 10 00 00", "an absolute address: mod 00 rm 101, disp32" },
+	{ "movl 0x1000, %eax", "A1 00 10 00 00", "an absolute address into eax: A1 id" },
 	{ "movl 0, %ecx", "8B 0D 00 00 00 00", "reg=ecx: ModRM 00 001 101" },
-	{ "movl 0xffffffff, %eax", "8B 05 FF FF FF FF", "the highest 32-bit address" },
-	{ "movl %eax, 0x1234", "89 05 34 12 00 00", "89 /r with a bare disp32" },
+	{ "movl 0xffffffff, %eax", "A1 FF FF FF FF", "the highest 32-bit address" },
+	{ "movl %eax, 0x1234", "A3 34 12 00 00", "A3 id with the address 0x1234" },
 	{ "addl $1, 0x2000", "83 05 00 20 00 00 01", "83 /0 ib: ModRM 00 000 101; disp32 then imm8" },
 };
 
@@ -911,9 +911,9 @@ static const struct i386_reloc_vector reloc_vectors[] = {
 	{ "pushl $foo", "68 00 00 00 00", 1, { { 1, 1, 0, "foo" }, { 0, 0, 0, NULL } }, "PUSH imm32 = 68 id" },
 	{ "addl $foo, %eax", "81 C0 00 00 00 00", 1, { { 1, 2, 0, "foo" }, { 0, 0, 0, NULL } }, "a symbol is never an imm8: 81 /0 id" },
 	{ "cmpl $foo, %ecx", "81 F9 00 00 00 00", 1, { { 1, 2, 0, "foo" }, { 0, 0, 0, NULL } }, "81 /7 id; ModRM 11 111 001" },
-	{ "movl foo, %eax", "8B 05 00 00 00 00", 1, { { 1, 2, 0, "foo" }, { 0, 0, 0, NULL } }, "mod 00 rm 101 disp32: R_386_32 at 2" },
-	{ "movl %eax, foo", "89 05 00 00 00 00", 1, { { 1, 2, 0, "foo" }, { 0, 0, 0, NULL } }, "89 /r; same" },
-	{ "movl foo+4, %eax", "8B 05 00 00 00 00", 1, { { 1, 2, 4, "foo" }, { 0, 0, 0, NULL } }, "addend 4" },
+	{ "movl foo, %eax", "A1 00 00 00 00", 1, { { 1, 1, 0, "foo" }, { 0, 0, 0, NULL } }, "MOV EAX,moffs32 = A1 id: R_386_32 at 1" },
+	{ "movl %eax, foo", "A3 00 00 00 00", 1, { { 1, 1, 0, "foo" }, { 0, 0, 0, NULL } }, "A3 id; same" },
+	{ "movl foo+4, %eax", "A1 00 00 00 00", 1, { { 1, 1, 4, "foo" }, { 0, 0, 0, NULL } }, "addend 4" },
 	{ "movl foo(%ebx), %eax", "8B 83 00 00 00 00", 1, { { 1, 2, 0, "foo" }, { 0, 0, 0, NULL } }, "a symbol is always disp32: ModRM 10 000 011" },
 	{ "movl foo(%esp), %eax", "8B 84 24 00 00 00 00", 1, { { 1, 3, 0, "foo" }, { 0, 0, 0, NULL } }, "ModRM 10 000 100; SIB 24; disp32 at 3" },
 	{ "movl foo(,%eax,4), %ecx", "8B 0C 85 00 00 00 00", 1, { { 1, 3, 0, "foo" }, { 0, 0, 0, NULL } }, "ModRM 00 001 100; SIB 10 000 101; disp32 at 3" },
@@ -931,11 +931,11 @@ static const struct i386_reloc_vector reloc_vectors[] = {
 	{ "nop\naddl $_GLOBAL_OFFSET_TABLE_, %ebx", "90 81 C3 00 00 00 00", 1, { { 10, 3, 2, "_GLOBAL_OFFSET_TABLE_" }, { 0, 0, 0, NULL } }, "the instruction is 1 byte into the section: the field is at 3 but the distance from the start of the instruction is still 2" },
 	{ "foo: movl $_GLOBAL_OFFSET_TABLE_-foo, %eax", "B8 00 00 00 00", 1, { { 2, 1, 1, "_GLOBAL_OFFSET_TABLE_" }, { 0, 0, 0, NULL } }, "a difference with a label of this section is a PC-relative relocation whose addend is the distance from the label to the field (1), not R_386_GOTPC" },
 	{ "addl $foo+(2), %ebx", "81 C3 00 00 00 00", 1, { { 1, 2, 2, "foo" }, { 0, 0, 0, NULL } }, "only the symbol of the global offset table gets R_386_GOTPC: any other symbol stays R_386_32 with the addend as written" },
-	{ "movl %gs:0, %eax\nleal foo@ntpoff(%eax), %eax", "65 8B 05 00 00 00 00 8D 80 00 00 00 00", 1, { { 17, 9, 0, "foo" }, { 0, 0, 0, NULL } }, "the TLS local-exec sequence: LEA = 8D /r, ModRM 10 000 000, R_386_TLS_LE (17) at the disp32" },
+	{ "movl %gs:0, %eax\nleal foo@ntpoff(%eax), %eax", "65 A1 00 00 00 00 8D 80 00 00 00 00", 1, { { 17, 8, 0, "foo" }, { 0, 0, 0, NULL } }, "the TLS local-exec sequence: the thread pointer is 65 A1 id with the address 0, LEA = 8D /r, ModRM 10 000 000, R_386_TLS_LE (17) at the disp32" },
 	{ "leal foo@ntpoff(%eax), %eax", "8D 80 00 00 00 00", 1, { { 17, 2, 0, "foo" }, { 0, 0, 0, NULL } }, "R_386_TLS_LE" },
 	{ "movl $foo@ntpoff, %eax", "B8 00 00 00 00", 1, { { 17, 1, 0, "foo" }, { 0, 0, 0, NULL } }, "an immediate may carry @ntpoff too" },
 	{ "movl foo@indntpoff, %ecx", "8B 0D 00 00 00 00", 1, { { 15, 2, 0, "foo" }, { 0, 0, 0, NULL } }, "MOV r32,r/m32 = 8B /r; a bare disp32 is ModRM 00 001 101 (reg=ecx(1)), not the A1 form; R_386_TLS_IE (15), the absolute address of the slot" },
-	{ "movl foo@indntpoff, %eax", "8B 05 00 00 00 00", 1, { { 15, 2, 0, "foo" }, { 0, 0, 0, NULL } }, "into eax too the encoder writes the ModRM form: ModRM 00 000 101" },
+	{ "movl foo@indntpoff, %eax", "A1 00 00 00 00", 1, { { 15, 1, 0, "foo" }, { 0, 0, 0, NULL } }, "into eax the accumulator form A1 id is used with the modifier too" },
 	{ "movl foo@indntpoff+4, %edx", "8B 15 00 00 00 00", 1, { { 15, 2, 4, "foo" }, { 0, 0, 0, NULL } }, "ModRM 00 010 101; addend 4" },
 	{ "addl foo@indntpoff, %edx", "03 15 00 00 00 00", 1, { { 15, 2, 0, "foo" }, { 0, 0, 0, NULL } }, "ADD r32,r/m32 = 03 /r; ModRM 00 010 101" },
 	{ "movl foo@indntpoff, %ecx\nmovl %gs:0, %edx\naddl %ecx, %edx", "8B 0D 00 00 00 00 65 8B 15 00 00 00 00 01 CA", 1, { { 15, 2, 0, "foo" }, { 0, 0, 0, NULL } }, "the TLS initial-exec sequence: the slot's offset into ecx, the thread pointer (65 8B /r with a bare disp32 0) into edx, then ADD r/m32,r32 = 01 /r with reg=ecx(1) rm=edx(2): ModRM 11 001 010" },
@@ -1017,26 +1017,26 @@ static const struct fixup_case fixup_cases[] = {
 static const char *const rejected_texts[] = {
 	/* An unknown mnemonic or condition. */
 	"foo %eax", "setfoo %al", "jfoo bar", "cmovfool %eax, %ebx", "cmovex %eax, %ebx", "cmoveq %eax, %ebx", "cmovew %ax, %bx", "lockk addl $1, (%eax)", "cmovl %eax, %ebx", "fild (%eax)", "fldt (%eax)",
-	"addq %eax, %ebx", "movq %eax, %ebx", "movsbq %al, %eax", "pushw $1", "cwtl",
+	"addq %eax, %ebx", "movq %eax, %ebx", "movsbq %al, %eax",
 
 	/* An operand of the wrong kind or size for every form of the mnemonic. */
 	"movl %al, %eax", "movb %eax, %al", "movw %eax, %ax", "movl $1, $2", "movl (%eax), (%ebx)", "movl %eax", "movl",
 	"movzbl %ax, %ecx", "movzwl %al, %ecx", "movsbl %eax, %ecx", "movb %ah, %ax", "movw %ah, %ax", "addl %ax, %eax",
-	"setl %eax", "leal %eax, %ebx", "leal (%eax)", "pushl %ax", "pushl %al", "popl $1", "idivb %al", "mulw %ax",
+	"setl %eax", "leal %eax, %ebx", "leal (%eax)", "pushl %ax", "pushl %al", "popl $1",
 	"imull $1, %eax, %ebx, %ecx", "movl %eax, %ebx, %ecx", "shll $1", "shll %eax, %ebx",
 	"shll %ch, %eax", "shll %cx, %eax", "fnstsw %al", "fnstsw %eax", "testl (%eax), %eax", "cmovel %eax, (%ebx)",
 	"bswapw %ax", "bswapl (%eax)", "shldl %cl, %eax, %ebx", "movl %eax, %st", "int %al", "ret %eax",
 
 	/* A register that does not exist in 32-bit code, or one that does not exist. */
 	"movl %rax, %ebx", "movl %eax, %rbx", "movl %r8d, %eax", "movb %sil, %al", "movb %al, %dil", "movl %rip, %eax",
-	"movl %foo, %eax", "movl %ds, %eax", "movl %gs, %eax", "movl %EAX, %ebx",
+	"movl %foo, %eax", "movl %EAX, %ebx",
 	"movl %xmm0, %eax", "movl %st(0), %eax",
 
 	/* A memory operand that cannot be encoded. */
 	"movl (%eax,%esp), %ebx", "movl (%eax,%ebx,3), %ecx", "movl (%ax), %eax", "movl (%rax), %eax", "movl (%eax,%bx), %ecx",
 	"movl (%eax", "movl (%eax,", "movl (%eax,%ebx,2", "movl (%xmm0), %eax", "movl (%al), %eax",
 	"movl 0x100000000(%eax), %ebx", "movl -0x80000001(%eax), %ebx", "movl 0x100000000, %eax", "movl (%eax,%ebx,0), %ecx",
-	"movl (,%esp,1), %eax", "movl %gs:%eax, %ebx", "movl %gs, %ebx",
+	"movl (,%esp,1), %eax", "movl %gs:%eax, %ebx",
 
 	/* An immediate outside the range of the operand. */
 	"addb $256, %al", "addb $-129, %al", "movl $0x100000000, %eax", "movw $65536, %ax", "shll $256, %eax", "int $256",
@@ -1989,6 +1989,16 @@ test_enc_vectors(void)
 			expected[2] = 0xFD;
 			check_expected_text(text, expected, 3);
 			sprintf(text, "%sl $300, %%%s", alu_instructions[alu_index].name, names32[number]);
+			if (number == 0) {
+				/* The accumulator has its own opcode, 05 + 8 * digit. */
+				expected[0] = (unsigned char)(0x05 | (digit << 3));
+				expected[1] = 0x2C;
+				expected[2] = 0x01;
+				expected[3] = 0x00;
+				expected[4] = 0x00;
+				check_expected_text(text, expected, 5);
+				continue;
+			}
 			expected[0] = 0x81;
 			expected[2] = 0x2C;
 			expected[3] = 0x01;
@@ -2021,9 +2031,16 @@ test_enc_vectors(void)
 		expected[2] = (unsigned char)(0xC0 | ((number >> 3) << 3) | (number & 7));
 		check_expected_text(text, expected, 3);
 		sprintf(text, "xchgl %%%s, %%%s", names32[number >> 3], names32[number & 7]);
-		expected[0] = 0x87;
-		expected[1] = (unsigned char)(0xC0 | number);
-		check_expected_text(text, expected, 2);
+		if ((number >> 3) == 0 || (number & 7) == 0) {
+			/* The accumulator with a register is 90 + the register's number (the other register of the pair). */
+			expected[0] = (unsigned char)(0x90 + ((number >> 3) | (number & 7)));
+			check_expected_text(text, expected, 1);
+		} else {
+			/* The second operand is the register field and the first is r/m. */
+			expected[0] = 0x87;
+			expected[1] = (unsigned char)(0xC0 | ((number & 7) << 3) | (number >> 3));
+			check_expected_text(text, expected, 2);
+		}
 		sprintf(text, "testl %%%s, %%%s", names32[number >> 3], names32[number & 7]);
 		expected[0] = 0x85;
 		expected[1] = (unsigned char)(0xC0 | number);
@@ -2067,13 +2084,11 @@ test_enc_vectors(void)
 		expected[1] = (unsigned char)(0xC8 + number);
 		check_expected_text(text, expected, 2);
 		sprintf(text, "incl %%%s", names32[number]);
-		expected[0] = 0xFF;
-		expected[1] = (unsigned char)(0xC0 | number);
-		check_expected_text(text, expected, 2);
+		expected[0] = (unsigned char)(0x40 + number);
+		check_expected_text(text, expected, 1);
 		sprintf(text, "decl %%%s", names32[number]);
-		expected[0] = 0xFF;
-		expected[1] = (unsigned char)(0xC8 | number);
-		check_expected_text(text, expected, 2);
+		expected[0] = (unsigned char)(0x48 + number);
+		check_expected_text(text, expected, 1);
 		sprintf(text, "call *%%%s", names32[number]);
 		expected[0] = 0xFF;
 		expected[1] = (unsigned char)(0xD0 | number);
@@ -2172,9 +2187,8 @@ test_enc_vectors(void)
 		check_expected_text(text, expected, 2);
 		sprintf(text, "decw %%%s", names16[number]);
 		expected[0] = 0x66;
-		expected[1] = 0xFF;
-		expected[2] = (unsigned char)(0xC8 | number);
-		check_expected_text(text, expected, 3);
+		expected[1] = (unsigned char)(0x48 + number);
+		check_expected_text(text, expected, 2);
 	}
 
 	/* The conditions with the sixteen codes and their aliases were worked in the vectors; every name is also an alias-consistent pair. */
@@ -2297,9 +2311,10 @@ test_enc_relocs(void)
 	inst.op[1].size = 4;
 	status = i386_encode(&inst, &encoded, &message);
 	CHECK_I64(status, 0);
-	CHECK_U64(encoded.length, 6);
+	CHECK_U64(encoded.length, 5);
+	CHECK_U64(encoded.bytes[0], 0xA1);
 	CHECK_U64(encoded.fixup_count, 1);
-	CHECK_U64(encoded.fixups[0].offset, 2);
+	CHECK_U64(encoded.fixups[0].offset, 1);
 	CHECK(!encoded.fixups[0].pc_relative);
 	CHECK_U64(encoded.fixups[0].reloc_type, ZC_R_386_32);
 	CHECK_I64(encoded.fixups[0].pc_bias, 0);
@@ -2335,8 +2350,9 @@ test_enc_relocs(void)
 	inst.op[1] = op_reg(I386_EAX, 4);
 	status = i386_encode(&inst, &encoded, &message);
 	CHECK_I64(status, 0);
-	CHECK_U64(encoded.length, 6);
-	CHECK_U64(encoded.bytes[1], 0x05);
+	CHECK_U64(encoded.length, 5);
+	CHECK_U64(encoded.bytes[0], 0xA1);
+	CHECK_U64(encoded.bytes[2], 0x10);
 
 	/* The encoder alone leaves a reference to the global offset table as R_386_32: the assembler hook, which knows names, converts it. */
 	memset(&inst, 0, sizeof(inst));

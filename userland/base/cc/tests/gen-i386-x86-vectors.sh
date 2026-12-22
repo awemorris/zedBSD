@@ -45,7 +45,8 @@ cases_path, header_path, llvm_dir, work_dir = sys.argv[1:5]
 FIELD_SIZE = {
     'R_386_8': 1, 'R_386_PC8': 1,
     'R_386_16': 2, 'R_386_PC16': 2,
-    'R_386_32': 4, 'R_386_PC32': 4, 'R_386_PLT32': 4, 'R_386_GOTOFF': 4, 'R_386_GOTPC': 4,
+    'R_386_32': 4, 'R_386_PC32': 4, 'R_386_PLT32': 4, 'R_386_GOTOFF': 4, 'R_386_GOTPC': 4, 'R_386_GOT32': 4,
+    'R_386_TLS_IE': 4, 'R_386_TLS_LE': 4, 'R_386_TLS_GOTIE': 4, 'R_386_TLS_LDO_32': 4,
 }
 
 def read_cases(path):

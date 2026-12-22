@@ -175,6 +175,7 @@ struct i386_asm_inst {
 	unsigned rep;			/* a repeat prefix written before the mnemonic: 0, 0xF3 (rep, repe, repz) or 0xF2 (repne, repnz) */
 	unsigned code_bits;		/* the mode the instruction is written in: 16 or 32; 0 is 32 */
 	int gcc16;			/* code_bits is 16 and a bare call, ret and the like are 32-bit (the mode of .code16gcc) */
+	int relax_short;		/* an immediate that may end up a constant of a signed byte is written in the short form; 0, the wide form (the assembler's relax request decides) */
 	unsigned operand_count;
 	struct i386_asm_operand op[3];
 };

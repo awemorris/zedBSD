@@ -1604,3 +1604,2908 @@ jmp ext
 jne ext
 call ext
 call ext+4
+== choice-add-16
+.code16
+addb $5, %al
+addb $-1, %al
+addb $0x7f, %al
+addb $0x80, %al
+addb $0xff, %al
+addb $-128, %al
+addb $5, %bl
+addb $5, %ah
+addw $5, %ax
+addw $127, %ax
+addw $128, %ax
+addw $-128, %ax
+addw $-129, %ax
+addw $0xff7f, %ax
+addw $0xff80, %ax
+addw $0xffff, %ax
+addw $0x1234, %ax
+addw $-32768, %ax
+addw $0x1234, %bx
+addw $0xff80, %bx
+addw $0xff7f, %bx
+addw $ext, %ax
+addw $ext, %bx
+addl $5, %eax
+addl $127, %eax
+addl $128, %eax
+addl $-128, %eax
+addl $-129, %eax
+addl $0xffffff7f, %eax
+addl $0xffffff80, %eax
+addl $0xffffffff, %eax
+addl $0x1234, %eax
+addl $0x12345678, %eax
+addl $-2147483648, %eax
+addl $0x12345678, %ebx
+addl $0xffffff80, %ebx
+addl $ext, %eax
+addl $ext, %ebx
+addl $ext+4, %ecx
+addw $0xff80, (%bx)
+addl $0xffffff80, 4(%esi)
+addb $5, (%bx)
+== choice-or-16
+.code16
+orb $5, %al
+orb $-1, %al
+orb $0x7f, %al
+orb $0x80, %al
+orb $0xff, %al
+orb $-128, %al
+orb $5, %bl
+orb $5, %ah
+orw $5, %ax
+orw $127, %ax
+orw $128, %ax
+orw $-128, %ax
+orw $-129, %ax
+orw $0xff7f, %ax
+orw $0xff80, %ax
+orw $0xffff, %ax
+orw $0x1234, %ax
+orw $-32768, %ax
+orw $0x1234, %bx
+orw $0xff80, %bx
+orw $0xff7f, %bx
+orw $ext, %ax
+orw $ext, %bx
+orl $5, %eax
+orl $127, %eax
+orl $128, %eax
+orl $-128, %eax
+orl $-129, %eax
+orl $0xffffff7f, %eax
+orl $0xffffff80, %eax
+orl $0xffffffff, %eax
+orl $0x1234, %eax
+orl $0x12345678, %eax
+orl $-2147483648, %eax
+orl $0x12345678, %ebx
+orl $0xffffff80, %ebx
+orl $ext, %eax
+orl $ext, %ebx
+orl $ext+4, %ecx
+orw $0xff80, (%bx)
+orl $0xffffff80, 4(%esi)
+orb $5, (%bx)
+== choice-adc-16
+.code16
+adcb $5, %al
+adcb $-1, %al
+adcb $0x7f, %al
+adcb $0x80, %al
+adcb $0xff, %al
+adcb $-128, %al
+adcb $5, %bl
+adcb $5, %ah
+adcw $5, %ax
+adcw $127, %ax
+adcw $128, %ax
+adcw $-128, %ax
+adcw $-129, %ax
+adcw $0xff7f, %ax
+adcw $0xff80, %ax
+adcw $0xffff, %ax
+adcw $0x1234, %ax
+adcw $-32768, %ax
+adcw $0x1234, %bx
+adcw $0xff80, %bx
+adcw $0xff7f, %bx
+adcw $ext, %ax
+adcw $ext, %bx
+adcl $5, %eax
+adcl $127, %eax
+adcl $128, %eax
+adcl $-128, %eax
+adcl $-129, %eax
+adcl $0xffffff7f, %eax
+adcl $0xffffff80, %eax
+adcl $0xffffffff, %eax
+adcl $0x1234, %eax
+adcl $0x12345678, %eax
+adcl $-2147483648, %eax
+adcl $0x12345678, %ebx
+adcl $0xffffff80, %ebx
+adcl $ext, %eax
+adcl $ext, %ebx
+adcl $ext+4, %ecx
+adcw $0xff80, (%bx)
+adcl $0xffffff80, 4(%esi)
+adcb $5, (%bx)
+== choice-sbb-16
+.code16
+sbbb $5, %al
+sbbb $-1, %al
+sbbb $0x7f, %al
+sbbb $0x80, %al
+sbbb $0xff, %al
+sbbb $-128, %al
+sbbb $5, %bl
+sbbb $5, %ah
+sbbw $5, %ax
+sbbw $127, %ax
+sbbw $128, %ax
+sbbw $-128, %ax
+sbbw $-129, %ax
+sbbw $0xff7f, %ax
+sbbw $0xff80, %ax
+sbbw $0xffff, %ax
+sbbw $0x1234, %ax
+sbbw $-32768, %ax
+sbbw $0x1234, %bx
+sbbw $0xff80, %bx
+sbbw $0xff7f, %bx
+sbbw $ext, %ax
+sbbw $ext, %bx
+sbbl $5, %eax
+sbbl $127, %eax
+sbbl $128, %eax
+sbbl $-128, %eax
+sbbl $-129, %eax
+sbbl $0xffffff7f, %eax
+sbbl $0xffffff80, %eax
+sbbl $0xffffffff, %eax
+sbbl $0x1234, %eax
+sbbl $0x12345678, %eax
+sbbl $-2147483648, %eax
+sbbl $0x12345678, %ebx
+sbbl $0xffffff80, %ebx
+sbbl $ext, %eax
+sbbl $ext, %ebx
+sbbl $ext+4, %ecx
+sbbw $0xff80, (%bx)
+sbbl $0xffffff80, 4(%esi)
+sbbb $5, (%bx)
+== choice-and-16
+.code16
+andb $5, %al
+andb $-1, %al
+andb $0x7f, %al
+andb $0x80, %al
+andb $0xff, %al
+andb $-128, %al
+andb $5, %bl
+andb $5, %ah
+andw $5, %ax
+andw $127, %ax
+andw $128, %ax
+andw $-128, %ax
+andw $-129, %ax
+andw $0xff7f, %ax
+andw $0xff80, %ax
+andw $0xffff, %ax
+andw $0x1234, %ax
+andw $-32768, %ax
+andw $0x1234, %bx
+andw $0xff80, %bx
+andw $0xff7f, %bx
+andw $ext, %ax
+andw $ext, %bx
+andl $5, %eax
+andl $127, %eax
+andl $128, %eax
+andl $-128, %eax
+andl $-129, %eax
+andl $0xffffff7f, %eax
+andl $0xffffff80, %eax
+andl $0xffffffff, %eax
+andl $0x1234, %eax
+andl $0x12345678, %eax
+andl $-2147483648, %eax
+andl $0x12345678, %ebx
+andl $0xffffff80, %ebx
+andl $ext, %eax
+andl $ext, %ebx
+andl $ext+4, %ecx
+andw $0xff80, (%bx)
+andl $0xffffff80, 4(%esi)
+andb $5, (%bx)
+== choice-sub-16
+.code16
+subb $5, %al
+subb $-1, %al
+subb $0x7f, %al
+subb $0x80, %al
+subb $0xff, %al
+subb $-128, %al
+subb $5, %bl
+subb $5, %ah
+subw $5, %ax
+subw $127, %ax
+subw $128, %ax
+subw $-128, %ax
+subw $-129, %ax
+subw $0xff7f, %ax
+subw $0xff80, %ax
+subw $0xffff, %ax
+subw $0x1234, %ax
+subw $-32768, %ax
+subw $0x1234, %bx
+subw $0xff80, %bx
+subw $0xff7f, %bx
+subw $ext, %ax
+subw $ext, %bx
+subl $5, %eax
+subl $127, %eax
+subl $128, %eax
+subl $-128, %eax
+subl $-129, %eax
+subl $0xffffff7f, %eax
+subl $0xffffff80, %eax
+subl $0xffffffff, %eax
+subl $0x1234, %eax
+subl $0x12345678, %eax
+subl $-2147483648, %eax
+subl $0x12345678, %ebx
+subl $0xffffff80, %ebx
+subl $ext, %eax
+subl $ext, %ebx
+subl $ext+4, %ecx
+subw $0xff80, (%bx)
+subl $0xffffff80, 4(%esi)
+subb $5, (%bx)
+== choice-xor-16
+.code16
+xorb $5, %al
+xorb $-1, %al
+xorb $0x7f, %al
+xorb $0x80, %al
+xorb $0xff, %al
+xorb $-128, %al
+xorb $5, %bl
+xorb $5, %ah
+xorw $5, %ax
+xorw $127, %ax
+xorw $128, %ax
+xorw $-128, %ax
+xorw $-129, %ax
+xorw $0xff7f, %ax
+xorw $0xff80, %ax
+xorw $0xffff, %ax
+xorw $0x1234, %ax
+xorw $-32768, %ax
+xorw $0x1234, %bx
+xorw $0xff80, %bx
+xorw $0xff7f, %bx
+xorw $ext, %ax
+xorw $ext, %bx
+xorl $5, %eax
+xorl $127, %eax
+xorl $128, %eax
+xorl $-128, %eax
+xorl $-129, %eax
+xorl $0xffffff7f, %eax
+xorl $0xffffff80, %eax
+xorl $0xffffffff, %eax
+xorl $0x1234, %eax
+xorl $0x12345678, %eax
+xorl $-2147483648, %eax
+xorl $0x12345678, %ebx
+xorl $0xffffff80, %ebx
+xorl $ext, %eax
+xorl $ext, %ebx
+xorl $ext+4, %ecx
+xorw $0xff80, (%bx)
+xorl $0xffffff80, 4(%esi)
+xorb $5, (%bx)
+== choice-cmp-16
+.code16
+cmpb $5, %al
+cmpb $-1, %al
+cmpb $0x7f, %al
+cmpb $0x80, %al
+cmpb $0xff, %al
+cmpb $-128, %al
+cmpb $5, %bl
+cmpb $5, %ah
+cmpw $5, %ax
+cmpw $127, %ax
+cmpw $128, %ax
+cmpw $-128, %ax
+cmpw $-129, %ax
+cmpw $0xff7f, %ax
+cmpw $0xff80, %ax
+cmpw $0xffff, %ax
+cmpw $0x1234, %ax
+cmpw $-32768, %ax
+cmpw $0x1234, %bx
+cmpw $0xff80, %bx
+cmpw $0xff7f, %bx
+cmpw $ext, %ax
+cmpw $ext, %bx
+cmpl $5, %eax
+cmpl $127, %eax
+cmpl $128, %eax
+cmpl $-128, %eax
+cmpl $-129, %eax
+cmpl $0xffffff7f, %eax
+cmpl $0xffffff80, %eax
+cmpl $0xffffffff, %eax
+cmpl $0x1234, %eax
+cmpl $0x12345678, %eax
+cmpl $-2147483648, %eax
+cmpl $0x12345678, %ebx
+cmpl $0xffffff80, %ebx
+cmpl $ext, %eax
+cmpl $ext, %ebx
+cmpl $ext+4, %ecx
+cmpw $0xff80, (%bx)
+cmpl $0xffffff80, 4(%esi)
+cmpb $5, (%bx)
+== choice-add-32
+.code32
+addb $5, %al
+addb $-1, %al
+addb $0x7f, %al
+addb $0x80, %al
+addb $0xff, %al
+addb $-128, %al
+addb $5, %bl
+addb $5, %ah
+addw $5, %ax
+addw $127, %ax
+addw $128, %ax
+addw $-128, %ax
+addw $-129, %ax
+addw $0xff7f, %ax
+addw $0xff80, %ax
+addw $0xffff, %ax
+addw $0x1234, %ax
+addw $-32768, %ax
+addw $0x1234, %bx
+addw $0xff80, %bx
+addw $0xff7f, %bx
+addw $ext, %ax
+addw $ext, %bx
+addl $5, %eax
+addl $127, %eax
+addl $128, %eax
+addl $-128, %eax
+addl $-129, %eax
+addl $0xffffff7f, %eax
+addl $0xffffff80, %eax
+addl $0xffffffff, %eax
+addl $0x1234, %eax
+addl $0x12345678, %eax
+addl $-2147483648, %eax
+addl $0x12345678, %ebx
+addl $0xffffff80, %ebx
+addl $ext, %eax
+addl $ext, %ebx
+addl $ext+4, %ecx
+addw $0xff80, (%bx)
+addl $0xffffff80, 4(%esi)
+addb $5, (%bx)
+== choice-or-32
+.code32
+orb $5, %al
+orb $-1, %al
+orb $0x7f, %al
+orb $0x80, %al
+orb $0xff, %al
+orb $-128, %al
+orb $5, %bl
+orb $5, %ah
+orw $5, %ax
+orw $127, %ax
+orw $128, %ax
+orw $-128, %ax
+orw $-129, %ax
+orw $0xff7f, %ax
+orw $0xff80, %ax
+orw $0xffff, %ax
+orw $0x1234, %ax
+orw $-32768, %ax
+orw $0x1234, %bx
+orw $0xff80, %bx
+orw $0xff7f, %bx
+orw $ext, %ax
+orw $ext, %bx
+orl $5, %eax
+orl $127, %eax
+orl $128, %eax
+orl $-128, %eax
+orl $-129, %eax
+orl $0xffffff7f, %eax
+orl $0xffffff80, %eax
+orl $0xffffffff, %eax
+orl $0x1234, %eax
+orl $0x12345678, %eax
+orl $-2147483648, %eax
+orl $0x12345678, %ebx
+orl $0xffffff80, %ebx
+orl $ext, %eax
+orl $ext, %ebx
+orl $ext+4, %ecx
+orw $0xff80, (%bx)
+orl $0xffffff80, 4(%esi)
+orb $5, (%bx)
+== choice-adc-32
+.code32
+adcb $5, %al
+adcb $-1, %al
+adcb $0x7f, %al
+adcb $0x80, %al
+adcb $0xff, %al
+adcb $-128, %al
+adcb $5, %bl
+adcb $5, %ah
+adcw $5, %ax
+adcw $127, %ax
+adcw $128, %ax
+adcw $-128, %ax
+adcw $-129, %ax
+adcw $0xff7f, %ax
+adcw $0xff80, %ax
+adcw $0xffff, %ax
+adcw $0x1234, %ax
+adcw $-32768, %ax
+adcw $0x1234, %bx
+adcw $0xff80, %bx
+adcw $0xff7f, %bx
+adcw $ext, %ax
+adcw $ext, %bx
+adcl $5, %eax
+adcl $127, %eax
+adcl $128, %eax
+adcl $-128, %eax
+adcl $-129, %eax
+adcl $0xffffff7f, %eax
+adcl $0xffffff80, %eax
+adcl $0xffffffff, %eax
+adcl $0x1234, %eax
+adcl $0x12345678, %eax
+adcl $-2147483648, %eax
+adcl $0x12345678, %ebx
+adcl $0xffffff80, %ebx
+adcl $ext, %eax
+adcl $ext, %ebx
+adcl $ext+4, %ecx
+adcw $0xff80, (%bx)
+adcl $0xffffff80, 4(%esi)
+adcb $5, (%bx)
+== choice-sbb-32
+.code32
+sbbb $5, %al
+sbbb $-1, %al
+sbbb $0x7f, %al
+sbbb $0x80, %al
+sbbb $0xff, %al
+sbbb $-128, %al
+sbbb $5, %bl
+sbbb $5, %ah
+sbbw $5, %ax
+sbbw $127, %ax
+sbbw $128, %ax
+sbbw $-128, %ax
+sbbw $-129, %ax
+sbbw $0xff7f, %ax
+sbbw $0xff80, %ax
+sbbw $0xffff, %ax
+sbbw $0x1234, %ax
+sbbw $-32768, %ax
+sbbw $0x1234, %bx
+sbbw $0xff80, %bx
+sbbw $0xff7f, %bx
+sbbw $ext, %ax
+sbbw $ext, %bx
+sbbl $5, %eax
+sbbl $127, %eax
+sbbl $128, %eax
+sbbl $-128, %eax
+sbbl $-129, %eax
+sbbl $0xffffff7f, %eax
+sbbl $0xffffff80, %eax
+sbbl $0xffffffff, %eax
+sbbl $0x1234, %eax
+sbbl $0x12345678, %eax
+sbbl $-2147483648, %eax
+sbbl $0x12345678, %ebx
+sbbl $0xffffff80, %ebx
+sbbl $ext, %eax
+sbbl $ext, %ebx
+sbbl $ext+4, %ecx
+sbbw $0xff80, (%bx)
+sbbl $0xffffff80, 4(%esi)
+sbbb $5, (%bx)
+== choice-and-32
+.code32
+andb $5, %al
+andb $-1, %al
+andb $0x7f, %al
+andb $0x80, %al
+andb $0xff, %al
+andb $-128, %al
+andb $5, %bl
+andb $5, %ah
+andw $5, %ax
+andw $127, %ax
+andw $128, %ax
+andw $-128, %ax
+andw $-129, %ax
+andw $0xff7f, %ax
+andw $0xff80, %ax
+andw $0xffff, %ax
+andw $0x1234, %ax
+andw $-32768, %ax
+andw $0x1234, %bx
+andw $0xff80, %bx
+andw $0xff7f, %bx
+andw $ext, %ax
+andw $ext, %bx
+andl $5, %eax
+andl $127, %eax
+andl $128, %eax
+andl $-128, %eax
+andl $-129, %eax
+andl $0xffffff7f, %eax
+andl $0xffffff80, %eax
+andl $0xffffffff, %eax
+andl $0x1234, %eax
+andl $0x12345678, %eax
+andl $-2147483648, %eax
+andl $0x12345678, %ebx
+andl $0xffffff80, %ebx
+andl $ext, %eax
+andl $ext, %ebx
+andl $ext+4, %ecx
+andw $0xff80, (%bx)
+andl $0xffffff80, 4(%esi)
+andb $5, (%bx)
+== choice-sub-32
+.code32
+subb $5, %al
+subb $-1, %al
+subb $0x7f, %al
+subb $0x80, %al
+subb $0xff, %al
+subb $-128, %al
+subb $5, %bl
+subb $5, %ah
+subw $5, %ax
+subw $127, %ax
+subw $128, %ax
+subw $-128, %ax
+subw $-129, %ax
+subw $0xff7f, %ax
+subw $0xff80, %ax
+subw $0xffff, %ax
+subw $0x1234, %ax
+subw $-32768, %ax
+subw $0x1234, %bx
+subw $0xff80, %bx
+subw $0xff7f, %bx
+subw $ext, %ax
+subw $ext, %bx
+subl $5, %eax
+subl $127, %eax
+subl $128, %eax
+subl $-128, %eax
+subl $-129, %eax
+subl $0xffffff7f, %eax
+subl $0xffffff80, %eax
+subl $0xffffffff, %eax
+subl $0x1234, %eax
+subl $0x12345678, %eax
+subl $-2147483648, %eax
+subl $0x12345678, %ebx
+subl $0xffffff80, %ebx
+subl $ext, %eax
+subl $ext, %ebx
+subl $ext+4, %ecx
+subw $0xff80, (%bx)
+subl $0xffffff80, 4(%esi)
+subb $5, (%bx)
+== choice-xor-32
+.code32
+xorb $5, %al
+xorb $-1, %al
+xorb $0x7f, %al
+xorb $0x80, %al
+xorb $0xff, %al
+xorb $-128, %al
+xorb $5, %bl
+xorb $5, %ah
+xorw $5, %ax
+xorw $127, %ax
+xorw $128, %ax
+xorw $-128, %ax
+xorw $-129, %ax
+xorw $0xff7f, %ax
+xorw $0xff80, %ax
+xorw $0xffff, %ax
+xorw $0x1234, %ax
+xorw $-32768, %ax
+xorw $0x1234, %bx
+xorw $0xff80, %bx
+xorw $0xff7f, %bx
+xorw $ext, %ax
+xorw $ext, %bx
+xorl $5, %eax
+xorl $127, %eax
+xorl $128, %eax
+xorl $-128, %eax
+xorl $-129, %eax
+xorl $0xffffff7f, %eax
+xorl $0xffffff80, %eax
+xorl $0xffffffff, %eax
+xorl $0x1234, %eax
+xorl $0x12345678, %eax
+xorl $-2147483648, %eax
+xorl $0x12345678, %ebx
+xorl $0xffffff80, %ebx
+xorl $ext, %eax
+xorl $ext, %ebx
+xorl $ext+4, %ecx
+xorw $0xff80, (%bx)
+xorl $0xffffff80, 4(%esi)
+xorb $5, (%bx)
+== choice-cmp-32
+.code32
+cmpb $5, %al
+cmpb $-1, %al
+cmpb $0x7f, %al
+cmpb $0x80, %al
+cmpb $0xff, %al
+cmpb $-128, %al
+cmpb $5, %bl
+cmpb $5, %ah
+cmpw $5, %ax
+cmpw $127, %ax
+cmpw $128, %ax
+cmpw $-128, %ax
+cmpw $-129, %ax
+cmpw $0xff7f, %ax
+cmpw $0xff80, %ax
+cmpw $0xffff, %ax
+cmpw $0x1234, %ax
+cmpw $-32768, %ax
+cmpw $0x1234, %bx
+cmpw $0xff80, %bx
+cmpw $0xff7f, %bx
+cmpw $ext, %ax
+cmpw $ext, %bx
+cmpl $5, %eax
+cmpl $127, %eax
+cmpl $128, %eax
+cmpl $-128, %eax
+cmpl $-129, %eax
+cmpl $0xffffff7f, %eax
+cmpl $0xffffff80, %eax
+cmpl $0xffffffff, %eax
+cmpl $0x1234, %eax
+cmpl $0x12345678, %eax
+cmpl $-2147483648, %eax
+cmpl $0x12345678, %ebx
+cmpl $0xffffff80, %ebx
+cmpl $ext, %eax
+cmpl $ext, %ebx
+cmpl $ext+4, %ecx
+cmpw $0xff80, (%bx)
+cmpl $0xffffff80, 4(%esi)
+cmpb $5, (%bx)
+== relax-imm-16
+.code16
+start:
+addw $(fwd-start), %si
+addw $(fwd-start), %ax
+addl $(fwd-start), %esi
+addl $(fwd-start), %eax
+addw $(far-start), %si
+addl $(far-start), %eax
+addw $fwd, %ax
+addl $fwd, %eax
+addw $fwd, %si
+addl $fwd, %esi
+subw $(fwd-start), %si
+subw $(fwd-start), %ax
+subl $(fwd-start), %esi
+subl $(fwd-start), %eax
+subw $(far-start), %si
+subl $(far-start), %eax
+subw $fwd, %ax
+subl $fwd, %eax
+subw $fwd, %si
+subl $fwd, %esi
+cmpw $(fwd-start), %si
+cmpw $(fwd-start), %ax
+cmpl $(fwd-start), %esi
+cmpl $(fwd-start), %eax
+cmpw $(far-start), %si
+cmpl $(far-start), %eax
+cmpw $fwd, %ax
+cmpl $fwd, %eax
+cmpw $fwd, %si
+cmpl $fwd, %esi
+andw $(fwd-start), %si
+andw $(fwd-start), %ax
+andl $(fwd-start), %esi
+andl $(fwd-start), %eax
+andw $(far-start), %si
+andl $(far-start), %eax
+andw $fwd, %ax
+andl $fwd, %eax
+andw $fwd, %si
+andl $fwd, %esi
+fwd:
+.space 200
+far:
+== relax-pushimul-16
+.code16
+start:
+pushl $(fwd-start)
+pushw $(fwd-start)
+pushl $(far-start)
+pushw $(far-start)
+pushl $fwd
+pushw $fwd
+imulw $(fwd-start), %bx, %cx
+imull $(fwd-start), %ebx, %ecx
+imulw $(far-start), %bx, %cx
+imull $(far-start), %ebx, %ecx
+imull $(fwd-start), %ecx
+imull $(far-start), %ecx
+imulw $(fwd-start), %cx
+imulw $(far-start), %cx
+imull $fwd, %ebx, %ecx
+imulw $fwd, %bx, %cx
+fwd:
+.space 200
+far:
+== relax-chain-16
+.code16
+start:
+addl $(e0-start), %esi
+.space 14
+e0:
+addl $(e1-start), %esi
+.space 12
+e1:
+addl $(e2-start), %esi
+.space 10
+e2:
+addl $(e3-start), %esi
+.space 8
+e3:
+addl $(e4-start), %esi
+.space 6
+e4:
+addl $(e5-start), %esi
+.space 4
+e5:
+.space 100
+== relax-set-16
+.code16
+.set SMALL, 5
+.set BIG, 0x1234
+.set NEG, -3
+addw $SMALL, %ax
+addw $BIG, %ax
+addw $NEG, %bx
+addl $SMALL, %eax
+addl $BIG, %eax
+addl $NEG, %ebx
+cmpl $SMALL+1, %eax
+pushl $SMALL
+pushl $BIG
+pushw $SMALL
+pushw $BIG
+imull $SMALL, %ebx, %ecx
+imull $BIG, %ebx, %ecx
+== relax-imm-32
+.code32
+start:
+addw $(fwd-start), %si
+addw $(fwd-start), %ax
+addl $(fwd-start), %esi
+addl $(fwd-start), %eax
+addw $(far-start), %si
+addl $(far-start), %eax
+addw $fwd, %ax
+addl $fwd, %eax
+addw $fwd, %si
+addl $fwd, %esi
+subw $(fwd-start), %si
+subw $(fwd-start), %ax
+subl $(fwd-start), %esi
+subl $(fwd-start), %eax
+subw $(far-start), %si
+subl $(far-start), %eax
+subw $fwd, %ax
+subl $fwd, %eax
+subw $fwd, %si
+subl $fwd, %esi
+cmpw $(fwd-start), %si
+cmpw $(fwd-start), %ax
+cmpl $(fwd-start), %esi
+cmpl $(fwd-start), %eax
+cmpw $(far-start), %si
+cmpl $(far-start), %eax
+cmpw $fwd, %ax
+cmpl $fwd, %eax
+cmpw $fwd, %si
+cmpl $fwd, %esi
+andw $(fwd-start), %si
+andw $(fwd-start), %ax
+andl $(fwd-start), %esi
+andl $(fwd-start), %eax
+andw $(far-start), %si
+andl $(far-start), %eax
+andw $fwd, %ax
+andl $fwd, %eax
+andw $fwd, %si
+andl $fwd, %esi
+fwd:
+.space 200
+far:
+== relax-pushimul-32
+.code32
+start:
+pushl $(fwd-start)
+pushw $(fwd-start)
+pushl $(far-start)
+pushw $(far-start)
+pushl $fwd
+pushw $fwd
+imulw $(fwd-start), %bx, %cx
+imull $(fwd-start), %ebx, %ecx
+imulw $(far-start), %bx, %cx
+imull $(far-start), %ebx, %ecx
+imull $(fwd-start), %ecx
+imull $(far-start), %ecx
+imulw $(fwd-start), %cx
+imulw $(far-start), %cx
+imull $fwd, %ebx, %ecx
+imulw $fwd, %bx, %cx
+fwd:
+.space 200
+far:
+== relax-chain-32
+.code32
+start:
+addl $(e0-start), %esi
+.space 14
+e0:
+addl $(e1-start), %esi
+.space 12
+e1:
+addl $(e2-start), %esi
+.space 10
+e2:
+addl $(e3-start), %esi
+.space 8
+e3:
+addl $(e4-start), %esi
+.space 6
+e4:
+addl $(e5-start), %esi
+.space 4
+e5:
+.space 100
+== relax-set-32
+.code32
+.set SMALL, 5
+.set BIG, 0x1234
+.set NEG, -3
+addw $SMALL, %ax
+addw $BIG, %ax
+addw $NEG, %bx
+addl $SMALL, %eax
+addl $BIG, %eax
+addl $NEG, %ebx
+cmpl $SMALL+1, %eax
+pushl $SMALL
+pushl $BIG
+pushw $SMALL
+pushw $BIG
+imull $SMALL, %ebx, %ecx
+imull $BIG, %ebx, %ecx
+== test-acc-16
+.code16
+testb $5, %al
+testb $0xff, %al
+testb $5, %bl
+testb $5, (%bx)
+testb %al, %bl
+testb %bl, (%bx)
+testw $5, %ax
+testw $0x1234, %ax
+testw $0xff80, %ax
+testw $ext, %ax
+testw $5, %bx
+testw $ext, %bx
+testw $5, (%bx)
+testw %ax, %bx
+testw %bx, (%si)
+testl $5, %eax
+testl $0x12345678, %eax
+testl $ext, %eax
+testl $5, %ebx
+testl $ext, %ebx
+testl $5, (%ebx)
+testl %eax, %ebx
+testl %ebx, (%esi)
+== test-acc-32
+.code32
+testb $5, %al
+testb $0xff, %al
+testb $5, %bl
+testb $5, (%bx)
+testb %al, %bl
+testb %bl, (%bx)
+testw $5, %ax
+testw $0x1234, %ax
+testw $0xff80, %ax
+testw $ext, %ax
+testw $5, %bx
+testw $ext, %bx
+testw $5, (%bx)
+testw %ax, %bx
+testw %bx, (%si)
+testl $5, %eax
+testl $0x12345678, %eax
+testl $ext, %eax
+testl $5, %ebx
+testl $ext, %ebx
+testl $5, (%ebx)
+testl %eax, %ebx
+testl %ebx, (%esi)
+== moffs-16
+.code16
+movb 0x10, %al
+movw 0x1234, %ax
+movl 0x1234, %eax
+movb %al, 0x10
+movw %ax, 0x1234
+movl %eax, 0x1234
+movb 0xffff, %al
+movw %ax, 0
+movw 0x10, %bx
+movb 0x10, %bl
+movl 0x10, %ebx
+movw %bx, 0x10
+movw %es:0x10, %ax
+movb %cs:0x10, %al
+movl %fs:0x10, %eax
+movw %ax, %gs:0x10
+movb %al, %ss:0x10
+movw %ds:0x10, %ax
+movw sym, %ax
+movw %ax, sym
+movw sym+2, %ax
+movl sym, %eax
+movl %eax, sym
+movb sym, %al
+movb %al, sym
+movw %es:sym, %ax
+movl %cs:sym+4, %eax
+movw sym, %bx
+movw %bx, sym
+movw (%bx), %ax
+movw 0x10(%bx), %ax
+movw %ax, (%si)
+movw %ax, (%si)
+== moffs-32
+.code32
+movb 0x10, %al
+movw 0x1234, %ax
+movl 0x12345678, %eax
+movb %al, 0x10
+movw %ax, 0x1234
+movl %eax, 0x12345678
+movl 0xffffffff, %eax
+movl %eax, 0
+movl 0x10, %ebx
+movb 0x10, %bl
+movw 0x10, %bx
+movl %ebx, 0x10
+movl %es:0x10, %eax
+movb %cs:0x10, %al
+movl %fs:0x10, %eax
+movl %eax, %gs:0x10
+movw %gs:0, %ax
+movl %gs:0, %eax
+movl sym, %eax
+movl %eax, sym
+movl sym+4, %eax
+movw sym, %ax
+movb sym, %al
+movb %al, sym
+movl %eax, sym-8
+movl %fs:sym, %eax
+movl sym, %ebx
+movl %ebx, sym
+movl (%ebx), %eax
+movl 0x10(%ebx), %eax
+movl %eax, (%esi)
+movl sym@GOT, %eax
+movl sym@GOTOFF, %eax
+movl sym@indntpoff, %eax
+movl sym@ntpoff, %eax
+movl %gs:sym@ntpoff, %eax
+movl sym@indntpoff, %ebx
+movl $sym, %eax
+movl $sym, sym2
+movl %eax, sym@indntpoff
+== moffs-32-addr16
+.code32
+movw (%bx), %ax
+movl 0x10(%bx), %eax
+movb %al, 4(%bx,%si)
+movl %eax, %es:(%si)
+== moffs-16-addr32
+.code16
+movl (%ebx), %eax
+movw 0x10(%ebx), %ax
+movb %al, 4(%ebx,%esi)
+movl %eax, %es:(%esi)
+== incdec-16
+.code16
+incb %al
+incb %bl
+incb %ah
+incw %ax
+incw %bx
+incw %si
+incw %di
+incw %sp
+incw %bp
+incl %eax
+incl %ebx
+incl %esi
+incl %edi
+incl %esp
+incl %ebp
+incb (%bx)
+incw (%bx)
+incl (%bx)
+incb 4(%bx,%si)
+incw 4(%bx,%si)
+incl 4(%bx,%si)
+incb (%ebx)
+incw (%ebx)
+incl (%ebx)
+incb 0x10(%esi)
+incw 0x10(%esi)
+incl 0x10(%esi)
+incb 0x1234
+incw 0x1234
+incl 0x1234
+incb sym
+incw sym
+incl sym
+incb %es:(%bx)
+incw %es:(%bx)
+incl %es:(%bx)
+decb %al
+decb %bl
+decb %ah
+decw %ax
+decw %bx
+decw %si
+decw %di
+decw %sp
+decw %bp
+decl %eax
+decl %ebx
+decl %esi
+decl %edi
+decl %esp
+decl %ebp
+decb (%bx)
+decw (%bx)
+decl (%bx)
+decb 4(%bx,%si)
+decw 4(%bx,%si)
+decl 4(%bx,%si)
+decb (%ebx)
+decw (%ebx)
+decl (%ebx)
+decb 0x10(%esi)
+decw 0x10(%esi)
+decl 0x10(%esi)
+decb 0x1234
+decw 0x1234
+decl 0x1234
+decb sym
+decw sym
+decl sym
+decb %es:(%bx)
+decw %es:(%bx)
+decl %es:(%bx)
+lock incl (%ebx)
+lock decw (%bx)
+lock incb (%bx)
+== incdec-32
+.code32
+incb %al
+incb %bl
+incb %ah
+incw %ax
+incw %bx
+incw %si
+incw %di
+incw %sp
+incw %bp
+incl %eax
+incl %ebx
+incl %esi
+incl %edi
+incl %esp
+incl %ebp
+incb (%bx)
+incw (%bx)
+incl (%bx)
+incb 4(%bx,%si)
+incw 4(%bx,%si)
+incl 4(%bx,%si)
+incb (%ebx)
+incw (%ebx)
+incl (%ebx)
+incb 0x10(%esi)
+incw 0x10(%esi)
+incl 0x10(%esi)
+incb 0x1234
+incw 0x1234
+incl 0x1234
+incb sym
+incw sym
+incl sym
+incb %es:(%bx)
+incw %es:(%bx)
+incl %es:(%bx)
+decb %al
+decb %bl
+decb %ah
+decw %ax
+decw %bx
+decw %si
+decw %di
+decw %sp
+decw %bp
+decl %eax
+decl %ebx
+decl %esi
+decl %edi
+decl %esp
+decl %ebp
+decb (%bx)
+decw (%bx)
+decl (%bx)
+decb 4(%bx,%si)
+decw 4(%bx,%si)
+decl 4(%bx,%si)
+decb (%ebx)
+decw (%ebx)
+decl (%ebx)
+decb 0x10(%esi)
+decw 0x10(%esi)
+decl 0x10(%esi)
+decb 0x1234
+decw 0x1234
+decl 0x1234
+decb sym
+decw sym
+decl sym
+decb %es:(%bx)
+decw %es:(%bx)
+decl %es:(%bx)
+lock incl (%ebx)
+lock decw (%bx)
+lock incb (%bx)
+== shift-choice-16
+.code16
+shlb $1, %al
+shlb $2, %al
+shlb $0x1f, %al
+shlb %cl, %al
+shlb %al
+shlb $1, %bl
+shlb $2, %bl
+shlb $0x1f, %bl
+shlb %cl, %bl
+shlb %bl
+shlb $1, (%bx)
+shlb $3, (%bx)
+shlb %cl, (%bx)
+shlb (%ebx)
+shlw $1, %ax
+shlw $2, %ax
+shlw $0x1f, %ax
+shlw %cl, %ax
+shlw %ax
+shlw $1, %si
+shlw $2, %si
+shlw $0x1f, %si
+shlw %cl, %si
+shlw %si
+shlw $1, (%bx)
+shlw $3, (%bx)
+shlw %cl, (%bx)
+shlw (%ebx)
+shll $1, %eax
+shll $2, %eax
+shll $0x1f, %eax
+shll %cl, %eax
+shll %eax
+shll $1, %esi
+shll $2, %esi
+shll $0x1f, %esi
+shll %cl, %esi
+shll %esi
+shll $1, (%bx)
+shll $3, (%bx)
+shll %cl, (%bx)
+shll (%ebx)
+shrb $1, %al
+shrb $2, %al
+shrb $0x1f, %al
+shrb %cl, %al
+shrb %al
+shrb $1, %bl
+shrb $2, %bl
+shrb $0x1f, %bl
+shrb %cl, %bl
+shrb %bl
+shrb $1, (%bx)
+shrb $3, (%bx)
+shrb %cl, (%bx)
+shrb (%ebx)
+shrw $1, %ax
+shrw $2, %ax
+shrw $0x1f, %ax
+shrw %cl, %ax
+shrw %ax
+shrw $1, %si
+shrw $2, %si
+shrw $0x1f, %si
+shrw %cl, %si
+shrw %si
+shrw $1, (%bx)
+shrw $3, (%bx)
+shrw %cl, (%bx)
+shrw (%ebx)
+shrl $1, %eax
+shrl $2, %eax
+shrl $0x1f, %eax
+shrl %cl, %eax
+shrl %eax
+shrl $1, %esi
+shrl $2, %esi
+shrl $0x1f, %esi
+shrl %cl, %esi
+shrl %esi
+shrl $1, (%bx)
+shrl $3, (%bx)
+shrl %cl, (%bx)
+shrl (%ebx)
+sarb $1, %al
+sarb $2, %al
+sarb $0x1f, %al
+sarb %cl, %al
+sarb %al
+sarb $1, %bl
+sarb $2, %bl
+sarb $0x1f, %bl
+sarb %cl, %bl
+sarb %bl
+sarb $1, (%bx)
+sarb $3, (%bx)
+sarb %cl, (%bx)
+sarb (%ebx)
+sarw $1, %ax
+sarw $2, %ax
+sarw $0x1f, %ax
+sarw %cl, %ax
+sarw %ax
+sarw $1, %si
+sarw $2, %si
+sarw $0x1f, %si
+sarw %cl, %si
+sarw %si
+sarw $1, (%bx)
+sarw $3, (%bx)
+sarw %cl, (%bx)
+sarw (%ebx)
+sarl $1, %eax
+sarl $2, %eax
+sarl $0x1f, %eax
+sarl %cl, %eax
+sarl %eax
+sarl $1, %esi
+sarl $2, %esi
+sarl $0x1f, %esi
+sarl %cl, %esi
+sarl %esi
+sarl $1, (%bx)
+sarl $3, (%bx)
+sarl %cl, (%bx)
+sarl (%ebx)
+rolb $1, %al
+rolb $2, %al
+rolb $0x1f, %al
+rolb %cl, %al
+rolb %al
+rolb $1, %bl
+rolb $2, %bl
+rolb $0x1f, %bl
+rolb %cl, %bl
+rolb %bl
+rolb $1, (%bx)
+rolb $3, (%bx)
+rolb %cl, (%bx)
+rolb (%ebx)
+rolw $1, %ax
+rolw $2, %ax
+rolw $0x1f, %ax
+rolw %cl, %ax
+rolw %ax
+rolw $1, %si
+rolw $2, %si
+rolw $0x1f, %si
+rolw %cl, %si
+rolw %si
+rolw $1, (%bx)
+rolw $3, (%bx)
+rolw %cl, (%bx)
+rolw (%ebx)
+roll $1, %eax
+roll $2, %eax
+roll $0x1f, %eax
+roll %cl, %eax
+roll %eax
+roll $1, %esi
+roll $2, %esi
+roll $0x1f, %esi
+roll %cl, %esi
+roll %esi
+roll $1, (%bx)
+roll $3, (%bx)
+roll %cl, (%bx)
+roll (%ebx)
+rorb $1, %al
+rorb $2, %al
+rorb $0x1f, %al
+rorb %cl, %al
+rorb %al
+rorb $1, %bl
+rorb $2, %bl
+rorb $0x1f, %bl
+rorb %cl, %bl
+rorb %bl
+rorb $1, (%bx)
+rorb $3, (%bx)
+rorb %cl, (%bx)
+rorb (%ebx)
+rorw $1, %ax
+rorw $2, %ax
+rorw $0x1f, %ax
+rorw %cl, %ax
+rorw %ax
+rorw $1, %si
+rorw $2, %si
+rorw $0x1f, %si
+rorw %cl, %si
+rorw %si
+rorw $1, (%bx)
+rorw $3, (%bx)
+rorw %cl, (%bx)
+rorw (%ebx)
+rorl $1, %eax
+rorl $2, %eax
+rorl $0x1f, %eax
+rorl %cl, %eax
+rorl %eax
+rorl $1, %esi
+rorl $2, %esi
+rorl $0x1f, %esi
+rorl %cl, %esi
+rorl %esi
+rorl $1, (%bx)
+rorl $3, (%bx)
+rorl %cl, (%bx)
+rorl (%ebx)
+rclb $1, %al
+rclb $2, %al
+rclb $0x1f, %al
+rclb %cl, %al
+rclb %al
+rclb $1, %bl
+rclb $2, %bl
+rclb $0x1f, %bl
+rclb %cl, %bl
+rclb %bl
+rclb $1, (%bx)
+rclb $3, (%bx)
+rclb %cl, (%bx)
+rclb (%ebx)
+rclw $1, %ax
+rclw $2, %ax
+rclw $0x1f, %ax
+rclw %cl, %ax
+rclw %ax
+rclw $1, %si
+rclw $2, %si
+rclw $0x1f, %si
+rclw %cl, %si
+rclw %si
+rclw $1, (%bx)
+rclw $3, (%bx)
+rclw %cl, (%bx)
+rclw (%ebx)
+rcll $1, %eax
+rcll $2, %eax
+rcll $0x1f, %eax
+rcll %cl, %eax
+rcll %eax
+rcll $1, %esi
+rcll $2, %esi
+rcll $0x1f, %esi
+rcll %cl, %esi
+rcll %esi
+rcll $1, (%bx)
+rcll $3, (%bx)
+rcll %cl, (%bx)
+rcll (%ebx)
+rcrb $1, %al
+rcrb $2, %al
+rcrb $0x1f, %al
+rcrb %cl, %al
+rcrb %al
+rcrb $1, %bl
+rcrb $2, %bl
+rcrb $0x1f, %bl
+rcrb %cl, %bl
+rcrb %bl
+rcrb $1, (%bx)
+rcrb $3, (%bx)
+rcrb %cl, (%bx)
+rcrb (%ebx)
+rcrw $1, %ax
+rcrw $2, %ax
+rcrw $0x1f, %ax
+rcrw %cl, %ax
+rcrw %ax
+rcrw $1, %si
+rcrw $2, %si
+rcrw $0x1f, %si
+rcrw %cl, %si
+rcrw %si
+rcrw $1, (%bx)
+rcrw $3, (%bx)
+rcrw %cl, (%bx)
+rcrw (%ebx)
+rcrl $1, %eax
+rcrl $2, %eax
+rcrl $0x1f, %eax
+rcrl %cl, %eax
+rcrl %eax
+rcrl $1, %esi
+rcrl $2, %esi
+rcrl $0x1f, %esi
+rcrl %cl, %esi
+rcrl %esi
+rcrl $1, (%bx)
+rcrl $3, (%bx)
+rcrl %cl, (%bx)
+rcrl (%ebx)
+shldl $3, %eax, %ebx
+shrdl $3, %eax, (%ebx)
+shldl $1, %eax, %ebx
+== shift-choice-32
+.code32
+shlb $1, %al
+shlb $2, %al
+shlb $0x1f, %al
+shlb %cl, %al
+shlb %al
+shlb $1, %bl
+shlb $2, %bl
+shlb $0x1f, %bl
+shlb %cl, %bl
+shlb %bl
+shlb $1, (%bx)
+shlb $3, (%bx)
+shlb %cl, (%bx)
+shlb (%ebx)
+shlw $1, %ax
+shlw $2, %ax
+shlw $0x1f, %ax
+shlw %cl, %ax
+shlw %ax
+shlw $1, %si
+shlw $2, %si
+shlw $0x1f, %si
+shlw %cl, %si
+shlw %si
+shlw $1, (%bx)
+shlw $3, (%bx)
+shlw %cl, (%bx)
+shlw (%ebx)
+shll $1, %eax
+shll $2, %eax
+shll $0x1f, %eax
+shll %cl, %eax
+shll %eax
+shll $1, %esi
+shll $2, %esi
+shll $0x1f, %esi
+shll %cl, %esi
+shll %esi
+shll $1, (%bx)
+shll $3, (%bx)
+shll %cl, (%bx)
+shll (%ebx)
+shrb $1, %al
+shrb $2, %al
+shrb $0x1f, %al
+shrb %cl, %al
+shrb %al
+shrb $1, %bl
+shrb $2, %bl
+shrb $0x1f, %bl
+shrb %cl, %bl
+shrb %bl
+shrb $1, (%bx)
+shrb $3, (%bx)
+shrb %cl, (%bx)
+shrb (%ebx)
+shrw $1, %ax
+shrw $2, %ax
+shrw $0x1f, %ax
+shrw %cl, %ax
+shrw %ax
+shrw $1, %si
+shrw $2, %si
+shrw $0x1f, %si
+shrw %cl, %si
+shrw %si
+shrw $1, (%bx)
+shrw $3, (%bx)
+shrw %cl, (%bx)
+shrw (%ebx)
+shrl $1, %eax
+shrl $2, %eax
+shrl $0x1f, %eax
+shrl %cl, %eax
+shrl %eax
+shrl $1, %esi
+shrl $2, %esi
+shrl $0x1f, %esi
+shrl %cl, %esi
+shrl %esi
+shrl $1, (%bx)
+shrl $3, (%bx)
+shrl %cl, (%bx)
+shrl (%ebx)
+sarb $1, %al
+sarb $2, %al
+sarb $0x1f, %al
+sarb %cl, %al
+sarb %al
+sarb $1, %bl
+sarb $2, %bl
+sarb $0x1f, %bl
+sarb %cl, %bl
+sarb %bl
+sarb $1, (%bx)
+sarb $3, (%bx)
+sarb %cl, (%bx)
+sarb (%ebx)
+sarw $1, %ax
+sarw $2, %ax
+sarw $0x1f, %ax
+sarw %cl, %ax
+sarw %ax
+sarw $1, %si
+sarw $2, %si
+sarw $0x1f, %si
+sarw %cl, %si
+sarw %si
+sarw $1, (%bx)
+sarw $3, (%bx)
+sarw %cl, (%bx)
+sarw (%ebx)
+sarl $1, %eax
+sarl $2, %eax
+sarl $0x1f, %eax
+sarl %cl, %eax
+sarl %eax
+sarl $1, %esi
+sarl $2, %esi
+sarl $0x1f, %esi
+sarl %cl, %esi
+sarl %esi
+sarl $1, (%bx)
+sarl $3, (%bx)
+sarl %cl, (%bx)
+sarl (%ebx)
+rolb $1, %al
+rolb $2, %al
+rolb $0x1f, %al
+rolb %cl, %al
+rolb %al
+rolb $1, %bl
+rolb $2, %bl
+rolb $0x1f, %bl
+rolb %cl, %bl
+rolb %bl
+rolb $1, (%bx)
+rolb $3, (%bx)
+rolb %cl, (%bx)
+rolb (%ebx)
+rolw $1, %ax
+rolw $2, %ax
+rolw $0x1f, %ax
+rolw %cl, %ax
+rolw %ax
+rolw $1, %si
+rolw $2, %si
+rolw $0x1f, %si
+rolw %cl, %si
+rolw %si
+rolw $1, (%bx)
+rolw $3, (%bx)
+rolw %cl, (%bx)
+rolw (%ebx)
+roll $1, %eax
+roll $2, %eax
+roll $0x1f, %eax
+roll %cl, %eax
+roll %eax
+roll $1, %esi
+roll $2, %esi
+roll $0x1f, %esi
+roll %cl, %esi
+roll %esi
+roll $1, (%bx)
+roll $3, (%bx)
+roll %cl, (%bx)
+roll (%ebx)
+rorb $1, %al
+rorb $2, %al
+rorb $0x1f, %al
+rorb %cl, %al
+rorb %al
+rorb $1, %bl
+rorb $2, %bl
+rorb $0x1f, %bl
+rorb %cl, %bl
+rorb %bl
+rorb $1, (%bx)
+rorb $3, (%bx)
+rorb %cl, (%bx)
+rorb (%ebx)
+rorw $1, %ax
+rorw $2, %ax
+rorw $0x1f, %ax
+rorw %cl, %ax
+rorw %ax
+rorw $1, %si
+rorw $2, %si
+rorw $0x1f, %si
+rorw %cl, %si
+rorw %si
+rorw $1, (%bx)
+rorw $3, (%bx)
+rorw %cl, (%bx)
+rorw (%ebx)
+rorl $1, %eax
+rorl $2, %eax
+rorl $0x1f, %eax
+rorl %cl, %eax
+rorl %eax
+rorl $1, %esi
+rorl $2, %esi
+rorl $0x1f, %esi
+rorl %cl, %esi
+rorl %esi
+rorl $1, (%bx)
+rorl $3, (%bx)
+rorl %cl, (%bx)
+rorl (%ebx)
+rclb $1, %al
+rclb $2, %al
+rclb $0x1f, %al
+rclb %cl, %al
+rclb %al
+rclb $1, %bl
+rclb $2, %bl
+rclb $0x1f, %bl
+rclb %cl, %bl
+rclb %bl
+rclb $1, (%bx)
+rclb $3, (%bx)
+rclb %cl, (%bx)
+rclb (%ebx)
+rclw $1, %ax
+rclw $2, %ax
+rclw $0x1f, %ax
+rclw %cl, %ax
+rclw %ax
+rclw $1, %si
+rclw $2, %si
+rclw $0x1f, %si
+rclw %cl, %si
+rclw %si
+rclw $1, (%bx)
+rclw $3, (%bx)
+rclw %cl, (%bx)
+rclw (%ebx)
+rcll $1, %eax
+rcll $2, %eax
+rcll $0x1f, %eax
+rcll %cl, %eax
+rcll %eax
+rcll $1, %esi
+rcll $2, %esi
+rcll $0x1f, %esi
+rcll %cl, %esi
+rcll %esi
+rcll $1, (%bx)
+rcll $3, (%bx)
+rcll %cl, (%bx)
+rcll (%ebx)
+rcrb $1, %al
+rcrb $2, %al
+rcrb $0x1f, %al
+rcrb %cl, %al
+rcrb %al
+rcrb $1, %bl
+rcrb $2, %bl
+rcrb $0x1f, %bl
+rcrb %cl, %bl
+rcrb %bl
+rcrb $1, (%bx)
+rcrb $3, (%bx)
+rcrb %cl, (%bx)
+rcrb (%ebx)
+rcrw $1, %ax
+rcrw $2, %ax
+rcrw $0x1f, %ax
+rcrw %cl, %ax
+rcrw %ax
+rcrw $1, %si
+rcrw $2, %si
+rcrw $0x1f, %si
+rcrw %cl, %si
+rcrw %si
+rcrw $1, (%bx)
+rcrw $3, (%bx)
+rcrw %cl, (%bx)
+rcrw (%ebx)
+rcrl $1, %eax
+rcrl $2, %eax
+rcrl $0x1f, %eax
+rcrl %cl, %eax
+rcrl %eax
+rcrl $1, %esi
+rcrl $2, %esi
+rcrl $0x1f, %esi
+rcrl %cl, %esi
+rcrl %esi
+rcrl $1, (%bx)
+rcrl $3, (%bx)
+rcrl %cl, (%bx)
+rcrl (%ebx)
+shldl $3, %eax, %ebx
+shrdl $3, %eax, (%ebx)
+shldl $1, %eax, %ebx
+== xchg-choice-16
+.code16
+xchgw %ax, %bx
+xchgw %bx, %ax
+xchgw %ax, %ax
+xchgw %bx, %cx
+xchgw %ax, (%bx)
+xchgw (%bx), %ax
+xchgw %bx, (%si)
+xchgw (%si), %bx
+xchgl %eax, %ebx
+xchgl %ebx, %eax
+xchgl %eax, %eax
+xchgl %ebx, %ecx
+xchgl %ecx, %edx
+xchgl %eax, (%ebx)
+xchgl (%ebx), %eax
+xchgl %ebx, (%esi)
+xchgl (%esi), %ebx
+xchgb %al, %bl
+xchgb %bl, %al
+xchgb %cl, %dl
+xchgb %al, (%bx)
+xchgb (%bx), %al
+xchgb %bl, (%si)
+lock xchgl %eax, (%ebx)
+lock xchgw %bx, (%si)
+lock xchgb %cl, (%bx)
+== xchg-choice-32
+.code32
+xchgw %ax, %bx
+xchgw %bx, %ax
+xchgw %ax, %ax
+xchgw %bx, %cx
+xchgw %ax, (%bx)
+xchgw (%bx), %ax
+xchgw %bx, (%si)
+xchgw (%si), %bx
+xchgl %eax, %ebx
+xchgl %ebx, %eax
+xchgl %eax, %eax
+xchgl %ebx, %ecx
+xchgl %ecx, %edx
+xchgl %eax, (%ebx)
+xchgl (%ebx), %eax
+xchgl %ebx, (%esi)
+xchgl (%esi), %ebx
+xchgb %al, %bl
+xchgb %bl, %al
+xchgb %cl, %dl
+xchgb %al, (%bx)
+xchgb (%bx), %al
+xchgb %bl, (%si)
+lock xchgl %eax, (%ebx)
+lock xchgw %bx, (%si)
+lock xchgb %cl, (%bx)
+== int-16
+.code16
+int $3
+int3
+int $0x10
+int $0xff
+int $0
+int $1
+ud2
+hlt
+== int-32
+.code32
+int $3
+int3
+int $0x10
+int $0xff
+int $0
+int $1
+ud2
+hlt
+== pushpop-choice-16
+.code16
+pushw $5
+pushw $127
+pushw $128
+pushw $-128
+pushw $-129
+pushw $0xff80
+pushw $0xff7f
+pushw $0x1234
+pushw $ext
+pushw $0xffff
+pushl $5
+pushl $127
+pushl $128
+pushl $-128
+pushl $-129
+pushl $0xffffff80
+pushl $0xffffff7f
+pushl $0x12345678
+pushl $ext
+pushl $ext+8
+pushl $0xffffffff
+pushw %ax
+pushw %di
+pushl %eax
+pushl %edi
+pushw (%bx)
+pushl (%bx)
+pushw 4(%bx,%si)
+pushl 4(%esi)
+pushw %es:(%bx)
+pushl sym
+pushw sym
+popw %ax
+popw %di
+popl %eax
+popl %edi
+popw (%bx)
+popl (%bx)
+popw 4(%bx,%si)
+popl 4(%esi)
+popl sym
+popw sym
+pushw %es
+pushw %cs
+pushw %ss
+pushw %ds
+pushw %fs
+pushw %gs
+pushl %es
+pushl %cs
+pushl %ss
+pushl %ds
+pushl %fs
+pushl %gs
+popw %es
+popw %ss
+popw %ds
+popw %fs
+popw %gs
+popl %es
+popl %ss
+popl %ds
+popl %fs
+popl %gs
+== pushpop-choice-32
+.code32
+pushw $5
+pushw $127
+pushw $128
+pushw $-128
+pushw $-129
+pushw $0xff80
+pushw $0xff7f
+pushw $0x1234
+pushw $ext
+pushw $0xffff
+pushl $5
+pushl $127
+pushl $128
+pushl $-128
+pushl $-129
+pushl $0xffffff80
+pushl $0xffffff7f
+pushl $0x12345678
+pushl $ext
+pushl $ext+8
+pushl $0xffffffff
+pushw %ax
+pushw %di
+pushl %eax
+pushl %edi
+pushw (%bx)
+pushl (%bx)
+pushw 4(%bx,%si)
+pushl 4(%esi)
+pushw %es:(%bx)
+pushl sym
+pushw sym
+popw %ax
+popw %di
+popl %eax
+popl %edi
+popw (%bx)
+popl (%bx)
+popw 4(%bx,%si)
+popl 4(%esi)
+popl sym
+popw sym
+pushw %es
+pushw %cs
+pushw %ss
+pushw %ds
+pushw %fs
+pushw %gs
+pushl %es
+pushl %cs
+pushl %ss
+pushl %ds
+pushl %fs
+pushl %gs
+popw %es
+popw %ss
+popw %ds
+popw %fs
+popw %gs
+popl %es
+popl %ss
+popl %ds
+popl %fs
+popl %gs
+== muldiv-16
+.code16
+imulw $5, %bx, %cx
+imulw $127, %bx, %cx
+imulw $128, %bx, %cx
+imulw $-128, %bx, %cx
+imulw $-129, %bx, %cx
+imulw $0xff80, %bx, %cx
+imulw $0x1234, %bx, %cx
+imulw $ext, %bx, %cx
+imulw $5, (%bx), %cx
+imulw $0x1234, 4(%bx,%si), %cx
+imull $5, %ebx, %ecx
+imull $127, %ebx, %ecx
+imull $128, %ebx, %ecx
+imull $-128, %ebx, %ecx
+imull $-129, %ebx, %ecx
+imull $0xffffff80, %ebx, %ecx
+imull $0x12345678, %ebx, %ecx
+imull $ext, %ebx, %ecx
+imull $5, (%ebx), %ecx
+imull $0x1234, 4(%esi), %ecx
+imulw $5, %cx
+imulw $0x1234, %cx
+imull $5, %ecx
+imull $0x12345678, %ecx
+imull $-129, %ecx
+imulw %bx, %cx
+imulw (%bx), %cx
+imull %ebx, %ecx
+imull (%ebx), %ecx
+imulb %bl
+imulw %bx
+imull %ebx
+imulb (%bx)
+imulw (%bx)
+imull (%ebx)
+mulb %bl
+mulw %bx
+mull %ebx
+mulw (%bx)
+divb %bl
+divw %bx
+divl %ebx
+divw (%bx)
+idivb %bl
+idivw %bx
+idivl %ebx
+idivw (%bx)
+notb %al
+notw %ax
+notl %eax
+negb %al
+negw %ax
+negl %eax
+notw (%bx)
+negl (%ebx)
+== muldiv-32
+.code32
+imulw $5, %bx, %cx
+imulw $127, %bx, %cx
+imulw $128, %bx, %cx
+imulw $-128, %bx, %cx
+imulw $-129, %bx, %cx
+imulw $0xff80, %bx, %cx
+imulw $0x1234, %bx, %cx
+imulw $ext, %bx, %cx
+imulw $5, (%bx), %cx
+imulw $0x1234, 4(%bx,%si), %cx
+imull $5, %ebx, %ecx
+imull $127, %ebx, %ecx
+imull $128, %ebx, %ecx
+imull $-128, %ebx, %ecx
+imull $-129, %ebx, %ecx
+imull $0xffffff80, %ebx, %ecx
+imull $0x12345678, %ebx, %ecx
+imull $ext, %ebx, %ecx
+imull $5, (%ebx), %ecx
+imull $0x1234, 4(%esi), %ecx
+imulw $5, %cx
+imulw $0x1234, %cx
+imull $5, %ecx
+imull $0x12345678, %ecx
+imull $-129, %ecx
+imulw %bx, %cx
+imulw (%bx), %cx
+imull %ebx, %ecx
+imull (%ebx), %ecx
+imulb %bl
+imulw %bx
+imull %ebx
+imulb (%bx)
+imulw (%bx)
+imull (%ebx)
+mulb %bl
+mulw %bx
+mull %ebx
+mulw (%bx)
+divb %bl
+divw %bx
+divl %ebx
+divw (%bx)
+idivb %bl
+idivw %bx
+idivl %ebx
+idivw (%bx)
+notb %al
+notw %ax
+notl %eax
+negb %al
+negw %ax
+negl %eax
+notw (%bx)
+negl (%ebx)
+== prefix-order-16
+.code16
+lock addl %eax, %es:(%edi)
+lock addw %ax, %es:(%bx)
+lock addb %al, %fs:(%bx)
+lock addl %eax, %gs:(%ebx)
+lock incl %cs:(%ebx)
+lock decw %ss:(%bx)
+lock xaddl %eax, %es:(%edi)
+lock xaddw %ax, %es:(%bx)
+lock cmpxchgl %eax, %fs:(%esi)
+lock cmpxchgw %ax, %fs:(%si)
+lock xchgw %ax, %es:(%bx)
+lock orl $1, %es:4(%esi)
+lock andw $1, %ds:4(%si)
+lock negl %ds:(%ebx)
+lock notw %es:(%bx)
+lock btsl %eax, (%ebx)
+lock btrw %ax, (%bx)
+lock btcl $3, %fs:(%ebx)
+rep movsb
+rep movsw
+rep movsl
+rep stosb
+rep stosw
+rep stosl
+repe cmpsb
+repne scasb
+repz cmpsw
+repnz scasl
+rep lodsb
+rep insb
+rep outsl
+rep
+repne
+rep nop
+movw %es:(%bx), %ax
+movl %fs:(%ebx), %eax
+movw %ds:(%si), %ax
+movw %cs:4(%bx,%di), %ax
+movb %gs:(%esi), %al
+movb %ss:(%bp), %al
+movl %es:(%si), %eax
+movw %es:(%esi), %ax
+movw %ax, %es:(%edi)
+movl %eax, %es:(%di)
+cmpl $5, %es:(%edi)
+cmpw $5, %es:(%bx)
+== prefix-order-32
+.code32
+lock addl %eax, %es:(%edi)
+lock addw %ax, %es:(%bx)
+lock addb %al, %fs:(%bx)
+lock addl %eax, %gs:(%ebx)
+lock incl %cs:(%ebx)
+lock decw %ss:(%bx)
+lock xaddl %eax, %es:(%edi)
+lock xaddw %ax, %es:(%bx)
+lock cmpxchgl %eax, %fs:(%esi)
+lock cmpxchgw %ax, %fs:(%si)
+lock xchgw %ax, %es:(%bx)
+lock orl $1, %es:4(%esi)
+lock andw $1, %ds:4(%si)
+lock negl %ds:(%ebx)
+lock notw %es:(%bx)
+lock btsl %eax, (%ebx)
+lock btrw %ax, (%bx)
+lock btcl $3, %fs:(%ebx)
+rep movsb
+rep movsw
+rep movsl
+rep stosb
+rep stosw
+rep stosl
+repe cmpsb
+repne scasb
+repz cmpsw
+repnz scasl
+rep lodsb
+rep insb
+rep outsl
+rep
+repne
+rep nop
+movw %es:(%bx), %ax
+movl %fs:(%ebx), %eax
+movw %ds:(%si), %ax
+movw %cs:4(%bx,%di), %ax
+movb %gs:(%esi), %al
+movb %ss:(%bp), %al
+movl %es:(%si), %eax
+movw %es:(%esi), %ax
+movw %ax, %es:(%edi)
+movl %eax, %es:(%di)
+cmpl $5, %es:(%edi)
+cmpw $5, %es:(%bx)
+== system-16
+.code16
+movsb
+movsw
+movsl
+cmpsb
+cmpsw
+cmpsl
+stosb
+stosw
+stosl
+lodsb
+lodsw
+lodsl
+scasb
+scasw
+scasl
+insb
+insw
+insl
+outsb
+outsw
+outsl
+cli
+sti
+cld
+std
+clc
+stc
+cmc
+hlt
+nop
+cpuid
+rdmsr
+wrmsr
+rdtsc
+wbinvd
+invd
+lahf
+sahf
+cbtw
+cwtl
+cwtd
+cltd
+leave
+ud2
+pushf
+popf
+pushfw
+popfw
+pushfl
+popfl
+pusha
+popa
+pushaw
+popaw
+pushal
+popal
+iret
+iretw
+iretl
+ret
+retw
+retl
+ret $4
+retw $4
+retl $4
+lret
+lretw
+lretl
+lret $4
+lretw $4
+lretl $4
+inb $0x60, %al
+inb %dx, %al
+inw $0x60, %ax
+inw %dx, %ax
+inl $0x60, %eax
+inl %dx, %eax
+outb %al, $0x60
+outb %al, %dx
+outw %ax, $0x60
+outw %ax, %dx
+outl %eax, $0x60
+outl %eax, %dx
+inb $0xff, %al
+outb %al, $0xff
+== system-32
+.code32
+movsb
+movsw
+movsl
+cmpsb
+cmpsw
+cmpsl
+stosb
+stosw
+stosl
+lodsb
+lodsw
+lodsl
+scasb
+scasw
+scasl
+insb
+insw
+insl
+outsb
+outsw
+outsl
+cli
+sti
+cld
+std
+clc
+stc
+cmc
+hlt
+nop
+cpuid
+rdmsr
+wrmsr
+rdtsc
+wbinvd
+invd
+lahf
+sahf
+cbtw
+cwtl
+cwtd
+cltd
+leave
+ud2
+pushf
+popf
+pushfw
+popfw
+pushfl
+popfl
+pusha
+popa
+pushaw
+popaw
+pushal
+popal
+iret
+iretw
+iretl
+ret
+retw
+retl
+ret $4
+retw $4
+retl $4
+lret
+lretw
+lretl
+lret $4
+lretw $4
+lretl $4
+inb $0x60, %al
+inb %dx, %al
+inw $0x60, %ax
+inw %dx, %ax
+inl $0x60, %eax
+inl %dx, %eax
+outb %al, $0x60
+outb %al, %dx
+outw %ax, $0x60
+outw %ax, %dx
+outl %eax, $0x60
+outl %eax, %dx
+inb $0xff, %al
+outb %al, $0xff
+== misc-16
+.code16
+leaw (%bx), %ax
+leaw 4(%bx,%si), %cx
+leaw sym, %ax
+leal (%ebx), %eax
+leal 4(%esi), %ecx
+leal (%bx,%si), %eax
+leal sym, %eax
+leaw (%ebx), %ax
+leal 4(%ebx,%esi,2), %eax
+movzbw %al, %ax
+movzbl %al, %eax
+movzwl %ax, %eax
+movsbw %al, %ax
+movsbl %al, %eax
+movswl %ax, %eax
+movzbl (%bx), %eax
+movzwl (%ebx), %eax
+movsbw (%si), %cx
+movswl 4(%bx), %ecx
+btw %ax, %bx
+btl %eax, %ebx
+btw %ax, (%bx)
+btl %eax, (%ebx)
+btsw %ax, %bx
+btsl %eax, %ebx
+btrw %ax, %bx
+btrl %eax, %ebx
+btcw %ax, %bx
+btcl %eax, %ebx
+btw $3, %bx
+btl $3, %ebx
+btw $3, (%bx)
+btl $3, (%ebx)
+btsw $3, %bx
+btsl $31, %ebx
+btrw $3, (%bx)
+btrl $3, %ebx
+btcw $3, %bx
+btcl $3, (%ebx)
+sete %al
+setne (%bx)
+setb %bl
+setge %ah
+seto %dl
+cmovel %eax, %ebx
+cmovnel (%ebx), %eax
+cmovbl %eax, %ecx
+bswapl %eax
+bswapl %esi
+xaddw %ax, %bx
+xaddl %eax, (%ebx)
+cmpxchgb %al, %bl
+cmpxchg8b (%ebx)
+cmpxchg8b 4(%bx)
+== misc-32
+.code32
+leaw (%bx), %ax
+leaw 4(%bx,%si), %cx
+leaw sym, %ax
+leal (%ebx), %eax
+leal 4(%esi), %ecx
+leal (%bx,%si), %eax
+leal sym, %eax
+leaw (%ebx), %ax
+leal 4(%ebx,%esi,2), %eax
+movzbw %al, %ax
+movzbl %al, %eax
+movzwl %ax, %eax
+movsbw %al, %ax
+movsbl %al, %eax
+movswl %ax, %eax
+movzbl (%bx), %eax
+movzwl (%ebx), %eax
+movsbw (%si), %cx
+movswl 4(%bx), %ecx
+btw %ax, %bx
+btl %eax, %ebx
+btw %ax, (%bx)
+btl %eax, (%ebx)
+btsw %ax, %bx
+btsl %eax, %ebx
+btrw %ax, %bx
+btrl %eax, %ebx
+btcw %ax, %bx
+btcl %eax, %ebx
+btw $3, %bx
+btl $3, %ebx
+btw $3, (%bx)
+btl $3, (%ebx)
+btsw $3, %bx
+btsl $31, %ebx
+btrw $3, (%bx)
+btrl $3, %ebx
+btcw $3, %bx
+btcl $3, (%ebx)
+sete %al
+setne (%bx)
+setb %bl
+setge %ah
+seto %dl
+cmovel %eax, %ebx
+cmovnel (%ebx), %eax
+cmovbl %eax, %ecx
+bswapl %eax
+bswapl %esi
+xaddw %ax, %bx
+xaddl %eax, (%ebx)
+cmpxchgb %al, %bl
+cmpxchg8b (%ebx)
+cmpxchg8b 4(%bx)
+== sreg-cr-16
+.code16
+movw %ax, %ds
+movw %bx, %es
+movw %cx, %ss
+movw %dx, %fs
+movw %si, %gs
+movl %eax, %ds
+movl %ebx, %es
+movl %ecx, %ss
+movl %edx, %fs
+movl %esi, %gs
+movw (%bx), %ds
+movw (%bx), %es
+movw 4(%bx,%si), %fs
+movw (%ebx), %gs
+movw sym, %ds
+movw %es:(%bx), %ds
+movw %ds, %ax
+movw %es, %bx
+movw %cs, %cx
+movw %ss, %dx
+movw %fs, %si
+movw %gs, %di
+movl %ds, %eax
+movl %es, %ebx
+movl %cs, %ecx
+movl %ss, %edx
+movl %fs, %esi
+movl %gs, %edi
+movw %ds, (%bx)
+movw %es, 4(%bx,%si)
+movw %cs, (%ebx)
+movw %fs, sym
+movw %gs, %es:(%bx)
+movl %cr0, %eax
+movl %cr2, %ebx
+movl %cr3, %ecx
+movl %cr4, %edx
+movl %cr0, %esi
+movl %eax, %cr0
+movl %ebx, %cr2
+movl %ecx, %cr3
+movl %edx, %cr4
+movl %edi, %cr0
+== sreg-cr-32
+.code32
+movw %ax, %ds
+movw %bx, %es
+movw %cx, %ss
+movw %dx, %fs
+movw %si, %gs
+movl %eax, %ds
+movl %ebx, %es
+movl %ecx, %ss
+movl %edx, %fs
+movl %esi, %gs
+movw (%bx), %ds
+movw (%bx), %es
+movw 4(%bx,%si), %fs
+movw (%ebx), %gs
+movw sym, %ds
+movw %es:(%bx), %ds
+movw %ds, %ax
+movw %es, %bx
+movw %cs, %cx
+movw %ss, %dx
+movw %fs, %si
+movw %gs, %di
+movl %ds, %eax
+movl %es, %ebx
+movl %cs, %ecx
+movl %ss, %edx
+movl %fs, %esi
+movl %gs, %edi
+movw %ds, (%bx)
+movw %es, 4(%bx,%si)
+movw %cs, (%ebx)
+movw %fs, sym
+movw %gs, %es:(%bx)
+movl %cr0, %eax
+movl %cr2, %ebx
+movl %cr3, %ecx
+movl %cr4, %edx
+movl %cr0, %esi
+movl %eax, %cr0
+movl %ebx, %cr2
+movl %ecx, %cr3
+movl %edx, %cr4
+movl %edi, %cr0
+== far-descriptor-16
+.code16
+ljmp $0x18, $0x1234
+ljmp $0, $0
+ljmp $0xffff, $0xffff
+ljmp $8, $sym
+ljmp $8, $sym+4
+ljmpw $0x18, $0x1234
+ljmpw $8, $sym
+ljmpl $0x18, $0x12345678
+ljmpl $8, $sym
+ljmpl $8, $sym+4
+lcall $0x18, $0x1234
+lcall $8, $sym
+lcallw $0x18, $0x1234
+lcallw $8, $sym
+lcalll $0x18, $0x12345678
+lcalll $8, $sym
+ljmp *(%bx)
+ljmp *4(%bx,%si)
+ljmp *(%ebx)
+ljmp *sym
+ljmpw *(%bx)
+ljmpl *(%bx)
+ljmpl *(%ebx)
+ljmpw *(%ebx)
+ljmpl *sym
+ljmpl *%es:(%bx)
+lcall *(%bx)
+lcall *4(%bx,%si)
+lcall *(%ebx)
+lcall *sym
+lcallw *(%bx)
+lcalll *(%bx)
+lcalll *(%ebx)
+lcallw *sym
+jmp *%ax
+jmp *%bx
+jmp *%eax
+jmp *%esi
+jmp *(%bx)
+jmp *(%ebx)
+jmp *sym
+jmp *4(%bx,%si)
+jmp *%es:(%bx)
+jmp *table(,%eax,4)
+call *%ax
+call *%bx
+call *%eax
+call *%esi
+call *(%bx)
+call *(%ebx)
+call *sym
+call *4(%bx,%si)
+call *%es:(%bx)
+call *table(,%eax,4)
+lgdt (%bx)
+lgdt 4(%bx,%si)
+lgdt (%ebx)
+lgdt sym
+lgdtw (%bx)
+lgdtl (%bx)
+lgdtw (%ebx)
+lgdtl (%ebx)
+lgdtl sym
+lgdt %es:(%bx)
+lidt (%bx)
+lidt (%ebx)
+lidt sym
+lidtw (%bx)
+lidtl (%bx)
+lidtl sym
+sgdt (%bx)
+sgdt (%ebx)
+sgdt sym
+sgdtw (%bx)
+sgdtl (%bx)
+sgdtl sym
+sidt (%bx)
+sidt (%ebx)
+sidt sym
+sidtw (%bx)
+sidtl (%bx)
+sidtl sym
+== far-descriptor-32
+.code32
+ljmp $0x18, $0x1234
+ljmp $0, $0
+ljmp $0xffff, $0xffff
+ljmp $8, $sym
+ljmp $8, $sym+4
+ljmpw $0x18, $0x1234
+ljmpw $8, $sym
+ljmpl $0x18, $0x12345678
+ljmpl $8, $sym
+ljmpl $8, $sym+4
+lcall $0x18, $0x1234
+lcall $8, $sym
+lcallw $0x18, $0x1234
+lcallw $8, $sym
+lcalll $0x18, $0x12345678
+lcalll $8, $sym
+ljmp *(%bx)
+ljmp *4(%bx,%si)
+ljmp *(%ebx)
+ljmp *sym
+ljmpw *(%bx)
+ljmpl *(%bx)
+ljmpl *(%ebx)
+ljmpw *(%ebx)
+ljmpl *sym
+ljmpl *%es:(%bx)
+lcall *(%bx)
+lcall *4(%bx,%si)
+lcall *(%ebx)
+lcall *sym
+lcallw *(%bx)
+lcalll *(%bx)
+lcalll *(%ebx)
+lcallw *sym
+jmp *%ax
+jmp *%bx
+jmp *%eax
+jmp *%esi
+jmp *(%bx)
+jmp *(%ebx)
+jmp *sym
+jmp *4(%bx,%si)
+jmp *%es:(%bx)
+jmp *table(,%eax,4)
+call *%ax
+call *%bx
+call *%eax
+call *%esi
+call *(%bx)
+call *(%ebx)
+call *sym
+call *4(%bx,%si)
+call *%es:(%bx)
+call *table(,%eax,4)
+lgdt (%bx)
+lgdt 4(%bx,%si)
+lgdt (%ebx)
+lgdt sym
+lgdtw (%bx)
+lgdtl (%bx)
+lgdtw (%ebx)
+lgdtl (%ebx)
+lgdtl sym
+lgdt %es:(%bx)
+lidt (%bx)
+lidt (%ebx)
+lidt sym
+lidtw (%bx)
+lidtl (%bx)
+lidtl sym
+sgdt (%bx)
+sgdt (%ebx)
+sgdt sym
+sgdtw (%bx)
+sgdtl (%bx)
+sgdtl sym
+sidt (%bx)
+sidt (%ebx)
+sidt sym
+sidtw (%bx)
+sidtl (%bx)
+sidtl sym
+== gcc16-defaults
+.code16gcc
+ret
+ret $4
+retw
+retl
+retw $4
+retl $4
+lret
+lret $4
+lretw
+lretl
+iret
+iretw
+iretl
+pushf
+popf
+pushfw
+popfw
+pushfl
+popfl
+pusha
+popa
+pushaw
+popaw
+pushal
+popal
+leave
+pushl $5
+pushw $5
+pushl $0x1234
+pushw $0x1234
+pushl $ext
+pushw $ext
+call ext
+call *%eax
+call *%ax
+call *(%bx)
+call *(%ebx)
+call *sym
+jmp *%eax
+jmp *%ax
+jmp *(%bx)
+jmp *sym
+ljmp $8, $0x1234
+ljmp $8, $sym
+ljmp *(%bx)
+lcall $8, $0x1234
+lcall *(%bx)
+jmp ext
+je ext
+jne ext
+movl %eax, %ebx
+movw %ax, %bx
+movl 0x10, %eax
+movw (%bx), %ax
+movl (%ebx), %eax
+lgdt (%bx)
+lidt sym
+sgdt (%bx)
+== gcc16-ret-call-mix
+.code16gcc
+start:
+call ext
+ret
+.code16
+call ext
+ret
+.code32
+call ext
+ret
+.code16gcc
+ret
+retw
+== mov-choice-16
+.code16
+movb $5, %al
+movb $5, %bl
+movb $0xff, %cl
+movb $-1, %dh
+movw $5, %ax
+movw $0x1234, %bx
+movw $ext, %cx
+movl $5, %eax
+movl $0x12345678, %ebx
+movl $ext, %ecx
+movb %al, %bl
+movw %ax, %bx
+movl %eax, %ebx
+movb $5, (%bx)
+movw $0x1234, (%bx)
+movl $0x12345678, (%ebx)
+movw $ext, 4(%bx,%si)
+movl $ext, 4(%esi)
+movb %al, (%bx)
+movw %ax, (%bx)
+movl %eax, (%ebx)
+movb (%bx), %al
+movw (%bx), %ax
+movl (%ebx), %eax
+movb %bl, 4(%bx)
+movw %bx, 4(%si)
+movl %ebx, 4(%esi)
+== mov-choice-32
+.code32
+movb $5, %al
+movb $5, %bl
+movb $0xff, %cl
+movb $-1, %dh
+movw $5, %ax
+movw $0x1234, %bx
+movw $ext, %cx
+movl $5, %eax
+movl $0x12345678, %ebx
+movl $ext, %ecx
+movb %al, %bl
+movw %ax, %bx
+movl %eax, %ebx
+movb $5, (%bx)
+movw $0x1234, (%bx)
+movl $0x12345678, (%ebx)
+movw $ext, 4(%bx,%si)
+movl $ext, 4(%esi)
+movb %al, (%bx)
+movw %ax, (%bx)
+movl %eax, (%ebx)
+movb (%bx), %al
+movw (%bx), %ax
+movl (%ebx), %eax
+movb %bl, 4(%bx)
+movw %bx, 4(%si)
+movl %ebx, 4(%esi)
