@@ -513,6 +513,7 @@ static uint16_t cascade_adjacent_flags(const struct css_selector *selector, size
 static int cascade_is_form_element(const struct dom_element *element);
 static int cascade_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
 static int cascade_compute_painted(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
+static int cascade_decoration_stops(const struct dom_element *element, const struct css_style *style, const struct css_style *parent, int pseudo);
 static int cascade_paint_color(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo, int looked);
 static int cascade_compound_matches(struct css_engine *engine, struct dom_element *element, const struct css_compound *compound);
 static int cascade_simple_matches(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
@@ -2073,7 +2074,6 @@ cascade_compute(
 		style->visibility = parent->visibility;
 		style->list_style = parent->list_style;
 		style->list_style_inside = parent->list_style_inside;
-		style->underline = parent->underline;
 		style->text_decoration_skip_ink = parent->text_decoration_skip_ink;
 		style->text_stroke_width = parent->text_stroke_width;
 		style->text_fill_color = parent->text_fill_color;
@@ -2280,6 +2280,19 @@ cascade_compute(
 		style->writing_sideways = parent->writing_sideways;
 	}
 
+	/*
+	 * The lines of text decoration its text draws: its own, and those its
+	 * parent carries on to it, which do not reach into a float, a box out of
+	 * the flow or an atomic inline.  An element without a box of its own
+	 * (display: contents) draws none of its own, only its parent's.
+	 */
+	if (parent != NULL) {
+		if (style->display == CSS_DISPLAY_CONTENTS)
+			style->underline = parent->underline;
+		else if (!cascade_decoration_stops(element, style, parent, pseudo))
+			style->underline |= parent->underline;
+	}
+
 	/* An element without a box forgets the position option that last fit. */
 	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && style->display == CSS_DISPLAY_NONE)
 		((struct dom_element *)element)->anchor_last = 0;
@@ -2297,6 +2310,43 @@ cascade_compute(
 
 	/* Succeeded: the style is computed. */
 	return 0;
+}
+
+/*
+ * Tells whether the text decoration of its parent stops at an element: one
+ * that floats or is out of the flow, or an atomic inline (an inline block,
+ * table, flex or grid container, or a button laid out as an inline block),
+ * unless a flex or grid container makes it a block item.
+ */
+static int
+cascade_decoration_stops(
+	const struct dom_element *element,
+	const struct css_style *style,
+	const struct css_style *parent,
+	int pseudo)
+{
+	int atomic;
+
+	/* A float or a box out of the flow. */
+	if (style->float_side != CSS_FLOAT_NONE)
+		return 1;
+	if (style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED)
+		return 1;
+
+	/* An atomic inline. */
+	atomic = style->display == CSS_DISPLAY_INLINE_BLOCK || style->display == CSS_DISPLAY_INLINE_TABLE ||
+	    style->display == CSS_DISPLAY_INLINE_FLEX || style->display == CSS_DISPLAY_INLINE_GRID;
+	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && element != NULL && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_BUTTON &&
+	    style->display == CSS_DISPLAY_INLINE)
+		atomic = 1;
+	if (!atomic)
+		return 0;
+
+	/* An item of a flex or grid container is a block whatever its display. */
+	if (parent->display == CSS_DISPLAY_FLEX || parent->display == CSS_DISPLAY_INLINE_FLEX ||
+	    parent->display == CSS_DISPLAY_GRID || parent->display == CSS_DISPLAY_INLINE_GRID)
+		return 0;
+	return 1;
 }
 
 /*
