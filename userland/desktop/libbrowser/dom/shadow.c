@@ -565,6 +565,7 @@ shadow_unlink(
 	struct dom_node *parent;
 
 	parent = node->parent;
+	dom_changes_unlinking(node);
 	if (node->previous != NULL)
 		node->previous->next = node->next;
 	else
@@ -610,6 +611,7 @@ dom_adopted_set(
 		else
 			holder->first_child = nodes[index];
 		holder->last_child = nodes[index];
+		dom_changes_linked(nodes[index]);
 	}
 	dom_note_change(&root->document->node, DOM_CHANGE_SHEETS, NULL, NULL);
 }

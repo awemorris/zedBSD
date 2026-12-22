@@ -77,11 +77,13 @@ struct page_layout_args {
 /*
  * What the boxes of the elements painted differently are given in the tree
  * that stands (page_paint_patch_work): the page, and what a walk of the tree
- * found: the boxes of marked elements, how many of them take a new transform,
- * and how many boxes moved.
+ * found: the boxes of marked elements (marked: how many the walk can stop
+ * after, when it has given them all their values), how many of them take a
+ * new transform, and how many boxes moved.
  */
 struct page_paint_patch {
 	struct page *page;
+	size_t marked;
 	size_t found;
 	size_t moving;
 	size_t moved;
@@ -142,7 +144,11 @@ static void page_style_changed(void *context, struct dom_element *element);
 static void page_style_painted(void *context, struct dom_element *element);
 static int page_paint_patch_work(void *argument);
 static int page_paint_patch_walk(struct page *page, struct layout_tree *tree, int patch, struct page_paint_patch *walk);
-static size_t page_paint_marked(struct page *page);
+static size_t page_paint_marked(struct page *page, size_t *contents);
+/* The count of a walk of the marked elements that is not known, so does not let the walk pass any. */
+#define PAGE_PAINT_ALL	(~0U)
+/* The marked count of a walk that does not stop early. */
+#define PAGE_PAINT_NONE	((size_t)-1)
 static int page_paint_anchored(const struct layout_tree *tree);
 static int page_paint_patch_box(struct page *page, struct layout_tree *tree, struct layout_box *box, const struct css_style *from);
 static int page_paint_patch_texts(struct layout_tree *tree, struct layout_box *box, const struct layout_box *element_box, const struct css_style *from, int depth);
@@ -4080,13 +4086,17 @@ page_paint_patch_work(
 	struct page *page;
 	struct layout_tree *tree;
 	size_t marked;
+	size_t contents;
 	int error;
 
 	/* How many elements are marked. */
 	walk = argument;
 	page = walk->page;
 	tree = &page->previous_layout;
-	marked = page_paint_marked(page);
+	marked = page_paint_marked(page, &contents);
+
+	/* The walk may stop at the last marked element's box only when no text box of an element of display: contents is left to be given values. */
+	walk->marked = contents != 0 ? PAGE_PAINT_NONE : marked;
 
 	/* Each has one box, which can take its values; none takes a new transform in a tree an anchor places a box in (the anchor may be in what moves). */
 	error = page_paint_patch_walk(page, tree, 0, walk);
@@ -4109,39 +4119,56 @@ page_paint_patch_work(
 /*
  * Counts a document's nodes marked as painted differently, going down the nodes that have the bit below them; not an
  * element of display: contents with no shadow tree about it (page_paint_contents_kept), which has no box (the walk
- * gives its text boxes its values).
+ * gives its text boxes its values); those are counted in contents.
  */
 static size_t
 page_paint_marked(
-	struct page *page)
+	struct page *page,
+	size_t *contents)
 {
 	const struct dom_document *document;
+	unsigned left[LAYOUT_DEPTH_MAX + 1];
 	const struct dom_node *node;
+	unsigned depth;
 	size_t count;
 
-	/* The nodes in tree order, below a node only when it has the bit below it. */
+	/* The nodes in tree order, below a node only when a child of it has the bit or the bit below it; left is how many children of the parent at each depth are yet to be seen with one (PAGE_PAINT_ALL: not known). */
 	count = 0;
+	*contents = 0;
 	document = page->document;
+	depth = 0;
+	left[0] = PAGE_PAINT_ALL;
 	node = &document->node;
 	for (;;) {
-		if ((node->change & DOM_CHANGED_PAINT) != 0U && page_paint_contents_kept(page, node) == NULL)
-			count++;
+		if ((node->change & DOM_CHANGED_PAINT) != 0U) {
+			if (page_paint_contents_kept(page, node) == NULL)
+				count++;
+			else
+				(*contents)++;
+		}
+		if (depth <= LAYOUT_DEPTH_MAX && left[depth] != PAGE_PAINT_ALL && left[depth] != 0U &&
+		    (node->change & (DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)) != 0U)
+			left[depth]--;
 
 		/* Below it, when something there is marked. */
-		if ((node->change & DOM_CHANGED_PAINT_BELOW) != 0U && node->first_child != NULL) {
+		if ((node->change & DOM_CHANGED_PAINT_BELOW) != 0U && node->changed_layout != 0U && node->first_child != NULL) {
+			depth++;
+			if (depth <= LAYOUT_DEPTH_MAX)
+				left[depth] = node->changed_layout == DOM_CHANGED_UNCOUNTED ? PAGE_PAINT_ALL : node->changed_layout;
 			node = node->first_child;
 			continue;
 		}
 
-		/* The next node after its subtree, or the end. */
+		/* The next node after its subtree (none when no sibling left is marked), or the end. */
 		for (;;) {
 			if (node == &document->node)
 				return count;
-			if (node->next != NULL) {
+			if (node->next != NULL && (depth > LAYOUT_DEPTH_MAX || left[depth] != 0U)) {
 				node = node->next;
 				break;
 			}
 			node = node->parent;
+			depth--;
 		}
 	}
 }
@@ -4199,7 +4226,10 @@ page_paint_patch_walk(
 	struct page_paint_patch *walk)
 {
 	struct layout_box *pending[LAYOUT_DEPTH_MAX + 1];
+	const struct dom_node *seen[LAYOUT_DEPTH_MAX + 1];
+	unsigned left[LAYOUT_DEPTH_MAX + 1];
 	const struct css_style *from;
+	const struct dom_node *node;
 	struct layout_box *box;
 	const struct layout_box *lines;
 	unsigned depth;
@@ -4214,8 +4244,17 @@ page_paint_patch_walk(
 	walk->moved = 0;
 	depth = 0;
 	whole = LAYOUT_DEPTH_MAX + 2U;
+	left[0] = PAGE_PAINT_ALL;
+	seen[0] = NULL;
 	box = tree->root;
 	while (box != NULL) {
+		/* A box of a child of the parent box's element, marked or with a mark below it: one fewer of them is left to see. */
+		node = box->node;
+		if (left[depth] != PAGE_PAINT_ALL && left[depth] != 0U && node != NULL && node != seen[depth] && box->parent != NULL &&
+		    node->parent == box->parent->node && (node->change & (DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)) != 0U) {
+			left[depth]--;
+			seen[depth] = node;
+		}
 		if (box->node_element && box->node != NULL && (box->node->change & DOM_CHANGED_PAINT) != 0U) {
 			walk->found++;
 			from = css_engine_kept_style(page->css, (const struct dom_element *)box->node);
@@ -4237,6 +4276,10 @@ page_paint_patch_walk(
 				error = page_paint_patch_box(page, tree, box, from);
 				if (error != 0)
 					return error;
+
+				/* The boxes the look found are all given their values. */
+				if (walk->found == walk->marked)
+					return 0;
 			}
 		}
 		/* A text box of an element of display: contents marked as painted differently: the element's values. */
@@ -4263,12 +4306,28 @@ page_paint_patch_walk(
 			if (depth < whole && box->node_element && box->node != NULL && ((const struct dom_element *)box->node)->shadow_root != NULL)
 				whole = depth + 1U;
 			pending[depth++] = box->next;
+
+			/*
+			 * Below the box of an element that is not marked itself (its other boxes, of its pseudo-elements, are not
+			 * looked for), out of a shadow host's: the boxes of its marked children are counted, and the rest of the
+			 * boxes are passed once they are all seen.
+			 */
+			left[depth] = PAGE_PAINT_ALL;
+			seen[depth] = NULL;
+			if (depth < whole && box->node_element && box->node != NULL && (box->node->change & DOM_CHANGED_PAINT) == 0U &&
+			    box->node->changed_layout != DOM_CHANGED_UNCOUNTED)
+				left[depth] = box->node->changed_layout;
 			box = box->first_child;
 			continue;
 		}
 		box = box->next;
-		while (box == NULL && depth > 0)
+		if (left[depth] == 0U)
+			box = NULL;
+		while (box == NULL && depth > 0) {
 			box = pending[--depth];
+			if (left[depth] == 0U)
+				box = NULL;
+		}
 		if (depth < whole)
 			whole = LAYOUT_DEPTH_MAX + 2U;
 	}

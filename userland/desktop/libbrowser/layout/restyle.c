@@ -140,7 +140,7 @@ restyle_element(
 	computed = !css_engine_style_current(walk->css, element);
 	element->node.change &= ~DOM_CHANGED_RESTYLE;
 
-	/* Whether every element below is visited: the caller's, or a tree marked whole (its elements carry no marks of their own). */
+	/* Whether every element below is visited: the caller's, or a tree marked whole (its elements carry no marks of their own); the top of such a tree may be current before the walk (a style read earlier computed it), so the chain of computed elements alone does not lead to the ones below it. */
 	below = whole || (element->node.change & DOM_CHANGED_RESTYLE_SUBTREE) != 0U;
 
 	/* The style, current: kept by the engine (ENOENT when it keeps none). */
