@@ -16333,6 +16333,13 @@ cascade_animation(
 	if (cascade_animation_suppressed || !css_style_animates(style))
 		return;
 
+	/*
+	 * An element of no display runs none: its style is the one without them, and no clock begins for it (one below such an element is
+	 * computed with them at their start, as nothing runs its clocks there).
+	 */
+	if (style->display == CSS_DISPLAY_NONE)
+		return;
+
 	/* The last @keyframes rule of each name (an animation without one has no effect). */
 	count = css_animation_count(style);
 	found = 0;
