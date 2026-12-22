@@ -142,6 +142,7 @@ static int segment_reserve(struct heap_allocator *heap);
 static void segment_release_all(struct heap_allocator *heap);
 static void *block_publish(struct heap_allocator *heap, struct heap_block *block, size_t requested);
 static void *dedicated_alloc(struct heap_allocator *heap, size_t capacity, size_t alignment, size_t requested);
+static void *alloc_block(struct heap_allocator *heap, size_t size, int *zeroed);
 static void dedicated_free(struct heap_allocator *heap, size_t index, struct heap_block *block);
 static int dedicated_resize(struct heap_allocator *heap, size_t index, struct heap_block *block, size_t size, size_t capacity);
 static int validate_chain(const struct heap_allocator *heap, struct heap_block *first, const uint8_t *low, const uint8_t *high, size_t *used, size_t *cached, size_t *free_count, struct heap_block **last);
@@ -1221,8 +1222,13 @@ extend_brk(
 	return 1;
 }
 
-void *
-heap_allocator_alloc(struct heap_allocator *heap, size_t size)
+/*
+ * Takes a block for heap_allocator_alloc() and heap_allocator_calloc().
+ * When zeroed is not NULL, it is set to 1 when the block is the start of a
+ * fresh mapping that the system gave already cleared, and to 0 otherwise.
+ */
+static void *
+alloc_block(struct heap_allocator *heap, size_t size, int *zeroed)
 {
 	struct heap_block *block;
 	void *payload;
@@ -1230,6 +1236,8 @@ heap_allocator_alloc(struct heap_allocator *heap, size_t size)
 	size_t capacity;
 	int allow_segment;
 
+	if (zeroed != NULL)
+		*zeroed = 0;
 	if (heap == NULL)
 		return NULL;
 	if (size == 0)
@@ -1251,8 +1259,12 @@ heap_allocator_alloc(struct heap_allocator *heap, size_t size)
 	allow_segment = 1;
 	if (heap->ops != NULL && capacity >= heap->ops->map_threshold) {
 		payload = dedicated_alloc(heap, capacity, HEAP_ALIGNMENT, requested);
-		if (payload != NULL)
+		if (payload != NULL) {
+			/* A new mapping reads as zero past the block header. */
+			if (zeroed != NULL && heap->ops->map_zeroed)
+				*zeroed = 1;
 			return payload;
+		}
 		allow_segment = 0;
 	}
 
@@ -1269,6 +1281,12 @@ heap_allocator_alloc(struct heap_allocator *heap, size_t size)
 	remove_free(heap, block);
 	(void)split_block(heap, block, capacity);
 	return block_publish(heap, block, requested);
+}
+
+void *
+heap_allocator_alloc(struct heap_allocator *heap, size_t size)
+{
+	return alloc_block(heap, size, NULL);
 }
 
 /*
@@ -1417,6 +1435,7 @@ heap_allocator_calloc(struct heap_allocator *heap, size_t count, size_t size)
 {
 	void *pointer;
 	size_t total;
+	int zeroed;
 
 	if (count != 0 && size > SIZE_MAX / count) {
 		if (heap != NULL && SIZE_MAX > heap->largest_failed_allocation)
@@ -1424,8 +1443,14 @@ heap_allocator_calloc(struct heap_allocator *heap, size_t count, size_t size)
 		return NULL;
 	}
 	total = count * size;
-	pointer = heap_allocator_alloc(heap, total);
-	if (pointer != NULL)
+
+	/*
+	 * A block of a new mapping is already zero: clearing it again would
+	 * touch, and so populate, every page of a large block that the program
+	 * may use only a little of.
+	 */
+	pointer = alloc_block(heap, total, &zeroed);
+	if (pointer != NULL && !zeroed)
 		memset(pointer, 0, total);
 	return pointer;
 }
