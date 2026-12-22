@@ -1750,7 +1750,7 @@ page_layout_run(
 	page->reuse_fonts = page->laid_out_fonts;
 	page->reuse_visits = page->visits_generation;
 	page->reuse_transition = page->transition_generation;
-	page->reuse_valid = !page->transition_on;
+	page->reuse_valid = 1;
 
 	/* Succeeded: the page is laid out. */
 	return 0;
@@ -2091,7 +2091,7 @@ page_layout_gate(
 		return 0;
 
 	/* The last complete layout, made as this one would be. */
-	if (!page->previous_laid_out || !page->reuse_valid || page->transition_on)
+	if (!page->previous_laid_out || !page->reuse_valid)
 		return 0;
 	if (page->css != page->reuse_engine || page->gathered != page->reuse_gathered)
 		return 0;
@@ -2158,7 +2158,7 @@ page_layout_previous(
 		return NULL;
 	if (page->images_whole_generation != page->reuse_images_whole || page->fonts_generation != page->reuse_fonts)
 		return NULL;
-	if (page->visits_generation != page->reuse_visits || page->transition_on || page->transition_generation != page->reuse_transition)
+	if (page->visits_generation != page->reuse_visits || page->transition_generation != page->reuse_transition)
 		return NULL;
 
 	/* A page whose last layout (and the styles computed since) asked for the sizes of query containers is laid out whole (the sizes are read from the previous tree). */
