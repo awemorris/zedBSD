@@ -118,6 +118,8 @@ text_ligature(
 			continue;
 		for (single = 0; single < face->ligature_single_count; single++)
 			found = ligature_single(&face->bytes->data, face->ligature_singles[single], found);
+		if (found == 0 || found >= face->ligature_glyphs)
+			return 0;
 		*glyph = TEXT_GLYPH_NUMBERED + found;
 		*units = used + end;
 		return 1;
@@ -185,10 +187,12 @@ ligature_read(
 	size_t lookup_list;
 	size_t record;
 	size_t gsub;
+	size_t maxp;
 	uint32_t table_offset;
 	uint32_t table_count;
 
 	face->ligature_bytes = face->bytes;
+	face->ligature_glyphs = 0;
 	face->ligature_count = 0;
 	face->ligature_single_count = 0;
 	data = &face->bytes->data;
@@ -199,21 +203,32 @@ ligature_read(
 	if (!ligature_u16(data, 4U, &count))
 		return;
 	gsub = 0;
-	for (index = 0; index < count && gsub == 0; index++) {
+	maxp = 0;
+	for (index = 0; index < count && (gsub == 0 || maxp == 0); index++) {
 		record = 12U + (size_t)index * 16U;
 		if (record + 16U > data->length)
 			return;
 		tag = (const unsigned char *)data->data + record;
-		if (memcmp(tag, "GSUB", 4U) != 0)
+		if (memcmp(tag, "GSUB", 4U) != 0 && memcmp(tag, "maxp", 4U) != 0)
 			continue;
 		if (!ligature_u32(data, record + 8U, &table_offset) || !ligature_u32(data, record + 12U, &table_count))
 			return;
-		if (table_offset > data->length || data->length - table_offset < table_count || table_count < 10U)
+		if (table_offset > data->length || data->length - table_offset < table_count)
 			return;
-		gsub = table_offset;
+		if (memcmp(tag, "maxp", 4U) == 0) {
+			if (table_count >= 6U)
+				maxp = table_offset;
+		} else if (table_count >= 10U) {
+			gsub = table_offset;
+		}
 	}
-	if (gsub == 0)
+	if (gsub == 0 || maxp == 0)
 		return;
+
+	/* The face's glyph count (the same as the cmap's glyphs are checked against). */
+	if (!ligature_u16(data, maxp + 4U, &count) || count == 0)
+		return;
+	face->ligature_glyphs = count;
 
 	/* Version 1, and its script, feature and lookup lists. */
 	if (!ligature_u16(data, gsub, &major) || major != 1U)

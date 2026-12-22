@@ -1338,8 +1338,11 @@ font_find(
 
 	/* A glyph by its number (a ligature's) is the font's own face's. */
 	*face_index = font->face;
-	if (code_point >= TEXT_GLYPH_NUMBERED)
+	if (code_point >= TEXT_GLYPH_NUMBERED) {
+		if (font->face < 0 || font->face >= TEXT_FACES || !system->faces[font->face].open)
+			return 0;
 		return code_point - TEXT_GLYPH_NUMBERED;
+	}
 
 	/* A default ignorable code point is drawn as nothing: the font's own space. */
 	if (font_ignorable_is(code_point))

@@ -120,9 +120,11 @@ struct text_face {
 	 * asked: the bytes they were read from (NULL: not read yet), and the
 	 * offsets in them of the ligature subtables, then of the single
 	 * substitution subtables that change a ligature's glyph, of the
-	 * features it applies, in the order they apply.
+	 * features it applies, in the order they apply, and how many glyphs
+	 * the face has (a ligature's glyph must be one of them).
 	 */
 	const struct text_bytes *ligature_bytes;
+	unsigned ligature_glyphs;
 	uint32_t ligature_tables[TEXT_LIGATURE_TABLES];
 	unsigned ligature_count;
 	uint32_t ligature_singles[TEXT_LIGATURE_TABLES];
