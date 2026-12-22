@@ -731,12 +731,12 @@ test_type_bitfield_layout(void)
 		check_member(record, 1, 0, 3);
 		check_member(record, 2, 4, 0);
 
-		/* {char c; int x:8;}: x shares the unit that holds c, at bit 8. */
+		/* {char c; int x:8;}: x is bits 8 to 15 of the unit that holds c, but c is another memory location, so x has the unit of 1 byte at offset 1. */
 		set_member(&members[0], "c", plain_char);
 		set_bitfield(&members[1], "x", plain_int, 8);
 		record = build_record(&unit, FE_TY_STRUCT, "B", members, 2);
 		check_layout(record, 4, 4);
-		check_member(record, 1, 0, 8);
+		check_member(record, 1, 1, 0);
 
 		/* {int a:1; int :0; int b:1;}: the zero width moves b to the next int. */
 		set_bitfield(&members[0], "a", plain_int, 1);
@@ -762,13 +762,13 @@ test_type_bitfield_layout(void)
 		check_member(record, 2, 4, 0);
 		check_layout(record, zero_width_size[index], zero_width_align[index]);
 
-		/* A named and an unnamed bit-field mixed: {char a; int :4; short n:3;}, n in the short unit that starts at bit 0, at bit 12. */
+		/* A named and an unnamed bit-field mixed: {char a; int :4; short n:3;}, n is bits 12 to 14 of the short unit that starts at bit 0, which covers a, so n has the unit of 1 byte at offset 1, at bit 4. */
 		set_member(&members[0], "a", plain_char);
 		set_bitfield(&members[1], NULL, plain_int, 4);
 		set_bitfield(&members[2], "n", basic(&unit, FE_TY_SHORT), 3);
 		record = build_record(&unit, FE_TY_STRUCT, "Mix", members, 3);
 		check_member(record, 1, 0, 8);
-		check_member(record, 2, 0, 12);
+		check_member(record, 2, 1, 4);
 		check_layout(record, mixed_size[index], mixed_align[index]);
 
 		/* The named one first: {short n:3; char :0; char b;}, b at 1; the char container of the zero width adds nothing to short's alignment. */
@@ -999,12 +999,12 @@ test_type_bitfield_targets(void)
 		check_bit(record, 1, 0, pick(kind, 3, 24, 24, 0), pick(kind, 4, 4, 4, 1));
 		check_bit(record, 2, pick(kind, 4, 4, 4, 2), pick(kind, 0, 2, 2, 2), 4);
 
-		/* {char c; int x:8}: x at bit 8 of the unit.  Big endian: 32 - 8 - 8 = 16.  m68k: byte 1, 1 byte, bit 0; the struct is 2 bytes. */
+		/* {char c; int x:8}: x is bits 8 to 15 of the unit, but c is another memory location, so every target gives x the unit of 1 byte at offset 1, at bit 0 (on m68k the struct is 2 bytes). */
 		set_member(&members[0], "c", plain_char);
 		set_bitfield(&members[1], "x", plain_int, 8);
 		record = build_record(&unit, FE_TY_STRUCT, "B", members, 2);
 		check_layout(record, pick(kind, 4, 4, 4, 2), pick(kind, 4, 4, 4, 2));
-		check_bit(record, 1, pick(kind, 0, 0, 0, 1), pick(kind, 8, 16, 16, 0), pick(kind, 4, 4, 4, 1));
+		check_bit(record, 1, 1, 0, 1);
 
 		/* {short a:9; short b:9}: b does not fit 16 bits, so it starts the second short.  Big endian: 16 - 0 - 9 = 7 for both. */
 		set_bitfield(&members[0], "a", plain_short, 9);
@@ -1038,12 +1038,12 @@ test_type_bitfield_targets(void)
 		check_layout(record, pick(kind, 8, 8, 8, 6), pick(kind, 4, 4, 4, 2));
 		check_bit(record, 1, pick(kind, 4, 4, 4, 2), pick(kind, 0, 1, 1, 1), 4);
 
-		/* {short s; unsigned a:20}: i386 and ppc: byte 4 (big endian 32 - 20 = 12).  m68k: the window [16, 48) holds it from bit 16; it touches bytes 2..4, so the unit is bytes 1..4 and a is at 32 - 8 - 20 = 4; 6 bytes. */
+		/* {short s; unsigned a:20}: i386 and ppc: byte 4 (big endian 32 - 20 = 12).  m68k: the window [16, 48) holds it from bit 16; it touches bytes 2..4 and a unit of 4 that ends at byte 4 would cover s, so the unit is bytes 2..5 and a is at 32 - 0 - 20 = 12; 6 bytes. */
 		set_member(&members[0], "s", plain_short);
 		set_bitfield(&members[1], "a", plain_uint, 20);
 		record = build_record(&unit, FE_TY_STRUCT, "G", members, 2);
 		check_layout(record, pick(kind, 8, 8, 8, 6), pick(kind, 4, 4, 4, 2));
-		check_bit(record, 1, pick(kind, 4, 4, 4, 1), pick(kind, 0, 12, 12, 4), 4);
+		check_bit(record, 1, pick(kind, 4, 4, 4, 2), pick(kind, 0, 12, 12, 12), 4);
 
 		/* {char x[3]; unsigned a:9}: i386 and ppc: byte 4 (big endian 32 - 9 = 23), 8 bytes.  m68k: bit 24 fits the window [16, 48); it touches bytes 3 and 4, so the unit is the 2 bytes 3..4 and a is at 16 - 0 - 9 = 7; 6 bytes. */
 		set_member(&members[0], "x", fe_type_array(&unit.ctx, plain_char, 3, 1));
@@ -1123,17 +1123,13 @@ test_type_bitfield_targets(void)
 		check_layout(record, 4, pick(kind, 4, 4, 4, 2));
 		check_bit(record, 0, 0, pick(kind, 0, 15, 15, 15), 4);
 
-		/* {unsigned long long a:40}: 5 bytes.  m68k has no unit of 1, 2, 4 or 8 bytes that stays inside a 6-byte struct, so it refuses the field; the others place it. */
+		/* {unsigned long long a:40}: 5 bytes.  m68k has no unit of 1, 2, 4 or 8 bytes that stays inside a 6-byte struct, so its unit of 8 reaches beyond and 6 bytes of it are read and written; the others place it in the unit of 8. */
 		set_bitfield(&members[0], "a", ull, 40);
 		record = build_record_with(&unit, FE_TY_STRUCT, "N", members, 1, 0, 0, &status);
-		if (kind == 3) {
-			CHECK_I64(status, -1);
-			CHECK_I64(fe_test_diag_contains(&unit, "spans 5 bytes"), 1);
-		} else {
-			CHECK_I64(status, 0);
-			check_layout(record, 8, pick(kind, 4, 8, 8, 2));
-			check_bit(record, 0, 0, pick(kind, 0, 24, 24, 0), 8);
-		}
+		CHECK_I64(status, 0);
+		check_layout(record, pick(kind, 8, 8, 8, 6), pick(kind, 4, 8, 8, 2));
+		check_bit(record, 0, 0, pick(kind, 0, 24, 24, 24), 8);
+		CHECK_U64(record->members[0].bit_avail, pick(kind, 0, 0, 0, 6));
 
 		fe_test_close(&unit);
 	}
@@ -1225,14 +1221,15 @@ test_type_bitfield_leaves(void)
 	const struct ir_agg *agg;
 	int status;
 
-	/* x86_64, packed {double d; unsigned x:24;}: 11 bytes; x's unit of 4 is at byte 7, its bits in bytes 8-10. */
+	/* x86_64, packed {double d; unsigned x:24;}: 11 bytes; x's unit of 4 starts at byte 8, its bits in bytes 8-10, and 3 bytes of it lie before the end. */
 	open_unit(&unit, "x86_64");
 	set_member(&members[0], "d", basic(&unit, FE_TY_DOUBLE));
 	set_bitfield(&members[1], "x", basic(&unit, FE_TY_UINT), 24);
 	record = build_record_with(&unit, FE_TY_STRUCT, "S1", members, 2, 1, 0, &status);
 	CHECK_I64(status, 0);
 	check_layout(record, 11, 1);
-	check_bit(record, 1, 7, 8, 4);
+	check_bit(record, 1, 8, 0, 4);
+	CHECK_U64(record->members[1].bit_avail, 3);
 	agg = fe_type_agg(&unit.ctx, record->type);
 	CHECK_U64(agg->leaf_count, 2);
 	check_leaf(agg, 0, 0, IR_F64);
@@ -1368,7 +1365,7 @@ test_type_packed_bitfield(void)
 	CHECK_U64(agg->leaf_count, 2);
 	check_bit_leaf(agg, 1, 0, IR_I32, 5);
 
-	/* {char c; long long b:40 packed; char e}: b touches bytes 1-5 of 7; its unit of 8 starts at byte 1 and 6 bytes of it lie within the struct. */
+	/* {char c; long long b:40 packed; char e}: b touches bytes 1-5 of 7; its unit of 8 starts at byte 1 and 5 bytes of it, up to e, are read and written. */
 	set_member(&members[0], "c", plain_char);
 	set_bitfield(&members[1], "b", basic(&unit, FE_TY_LLONG), 40);
 	members[1].is_packed = 1;
@@ -1377,7 +1374,7 @@ test_type_packed_bitfield(void)
 	CHECK_I64(status, 0);
 	check_layout(record, 7, 1);
 	check_bit(record, 1, 1, 0, 8);
-	CHECK_U64(record->members[1].bit_avail, 6);
+	CHECK_U64(record->members[1].bit_avail, 5);
 
 	/* A packed union {unsigned a:20}: 3 bytes, a unit of 4 of which 3 bytes lie within the union. */
 	set_bitfield(&members[0], "a", plain_uint, 20);
@@ -1453,6 +1450,119 @@ test_type_packed_bitfield(void)
 	record = build_record_with(&unit, FE_TY_UNION, "I", &members[1], 2, 1, 0, &status);
 	CHECK_I64(status, 0);
 	check_layout(record, 4, 4);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	fe_test_close(&unit);
+}
+
+/* Checks the place and the unit of the bit-fields that lie next to members that are not bit-fields, and across a zero width, on little and big endian targets. */
+static void
+test_type_bitfield_room(void)
+{
+	struct fe_test_unit unit;
+	struct fe_member members[3];
+	struct fe_record *record;
+	const struct fe_type *plain_uint;
+	const struct fe_type *plain_char;
+	int status;
+
+	open_unit(&unit, "x86_64");
+	plain_uint = basic(&unit, FE_TY_UINT);
+	plain_char = basic(&unit, FE_TY_CHAR);
+
+	/* {char c; unsigned x:24;}: x is bits 8 to 31 of the unit of 4, which covers c; it starts at byte 1, and 3 bytes of its unit lie within the struct. */
+	set_member(&members[0], "c", plain_char);
+	set_bitfield(&members[1], "x", plain_uint, 24);
+	record = build_record_with(&unit, FE_TY_STRUCT, "A", members, 2, 0, 0, &status);
+	CHECK_I64(status, 0);
+	check_layout(record, 4, 4);
+	check_bit(record, 1, 1, 0, 4);
+	CHECK_U64(record->members[1].bit_avail, 3);
+
+	/* {char c; unsigned x:8; char d;}: x is byte 1, a unit of 1 byte. */
+	set_bitfield(&members[1], "x", plain_uint, 8);
+	set_member(&members[2], "d", plain_char);
+	record = build_record_with(&unit, FE_TY_STRUCT, "B", members, 3, 0, 0, &status);
+	CHECK_I64(status, 0);
+	check_layout(record, 4, 4);
+	check_bit(record, 1, 1, 0, 1);
+	CHECK_U64(record->members[1].bit_avail, 0);
+
+	/* {char c; unsigned x:16;}: x is bytes 1 and 2, a unit of 2 bytes that is not at a multiple of its size. */
+	set_bitfield(&members[1], "x", plain_uint, 16);
+	record = build_record_with(&unit, FE_TY_STRUCT, "C", members, 2, 0, 0, &status);
+	CHECK_I64(status, 0);
+	check_layout(record, 4, 4);
+	check_bit(record, 1, 1, 0, 2);
+	CHECK_U64(record->members[1].bit_avail, 0);
+
+	/* {unsigned x:24; char d;}: x is bytes 0 to 2 of 4; the unit of 4 would cover d, so 3 bytes of it are read and written. */
+	set_bitfield(&members[0], "x", plain_uint, 24);
+	set_member(&members[1], "d", plain_char);
+	record = build_record_with(&unit, FE_TY_STRUCT, "D", members, 2, 0, 0, &status);
+	CHECK_I64(status, 0);
+	check_layout(record, 4, 4);
+	check_bit(record, 0, 0, 0, 4);
+	CHECK_U64(record->members[0].bit_avail, 3);
+
+	/* {unsigned a:3; unsigned b:5;}: both are in the unit of 4 and nothing else is, so the places stay. */
+	set_bitfield(&members[0], "a", plain_uint, 3);
+	set_bitfield(&members[1], "b", plain_uint, 5);
+	record = build_record_with(&unit, FE_TY_STRUCT, "E", members, 2, 0, 0, &status);
+	CHECK_I64(status, 0);
+	check_layout(record, 4, 4);
+	check_bit(record, 0, 0, 0, 4);
+	check_bit(record, 1, 0, 3, 4);
+	CHECK_U64(record->members[0].bit_avail, 0);
+	CHECK_U64(record->members[1].bit_avail, 0);
+
+	/* The same with the struct packed: {char c; unsigned x:24;} and {char c; unsigned x:24; char d;}, 4 and 5 bytes. */
+	set_member(&members[0], "c", plain_char);
+	set_bitfield(&members[1], "x", plain_uint, 24);
+	record = build_record_with(&unit, FE_TY_STRUCT, "F", members, 2, 1, 0, &status);
+	CHECK_I64(status, 0);
+	check_layout(record, 4, 1);
+	check_bit(record, 1, 1, 0, 4);
+	CHECK_U64(record->members[1].bit_avail, 3);
+	set_member(&members[2], "d", plain_char);
+	record = build_record_with(&unit, FE_TY_STRUCT, "G", members, 3, 1, 0, &status);
+	CHECK_I64(status, 0);
+	check_layout(record, 5, 1);
+	check_bit(record, 1, 1, 0, 4);
+	CHECK_U64(record->members[1].bit_avail, 3);
+
+	/* {unsigned short a:4; unsigned char :0; unsigned short b:4;}: the zero width separates a and b, so each has the byte of its own bits. */
+	set_bitfield(&members[0], "a", basic(&unit, FE_TY_USHORT), 4);
+	set_bitfield(&members[1], NULL, basic(&unit, FE_TY_UCHAR), 0);
+	set_bitfield(&members[2], "b", basic(&unit, FE_TY_USHORT), 4);
+	record = build_record_with(&unit, FE_TY_STRUCT, "Z", members, 3, 0, 0, &status);
+	CHECK_I64(status, 0);
+	check_layout(record, 2, 2);
+	check_bit(record, 0, 0, 0, 1);
+	check_bit(record, 2, 1, 0, 1);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	fe_test_close(&unit);
+
+	/* ppc32, big endian: {char c; unsigned x:24;} has x at bits 8 to 31 from the top of the unit, so its unit of 4 starts at byte 1 and x is at 32 - 0 - 24 = 8 from the bottom. */
+	open_unit(&unit, "ppc32");
+	set_member(&members[0], "c", basic(&unit, FE_TY_CHAR));
+	set_bitfield(&members[1], "x", basic(&unit, FE_TY_UINT), 24);
+	record = build_record_with(&unit, FE_TY_STRUCT, "H", members, 2, 0, 0, &status);
+	CHECK_I64(status, 0);
+	check_layout(record, 4, 4);
+	check_bit(record, 1, 1, 8, 4);
+	CHECK_U64(record->members[1].bit_avail, 3);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	fe_test_close(&unit);
+
+	/* m68k: the window of x starts at bit 8 and gives the same unit and bit position. */
+	open_unit(&unit, "m68k");
+	set_member(&members[0], "c", basic(&unit, FE_TY_CHAR));
+	set_bitfield(&members[1], "x", basic(&unit, FE_TY_UINT), 24);
+	record = build_record_with(&unit, FE_TY_STRUCT, "I", members, 2, 0, 0, &status);
+	CHECK_I64(status, 0);
+	check_layout(record, 4, 2);
+	check_bit(record, 1, 1, 8, 4);
+	CHECK_U64(record->members[1].bit_avail, 3);
 	CHECK_U64(fe_test_error_count(&unit), 0);
 	fe_test_close(&unit);
 }
@@ -2374,6 +2484,7 @@ main(void)
 	test_type_bitfield_targets();
 	test_type_packed_aligned();
 	test_type_packed_bitfield();
+	test_type_bitfield_room();
 	test_type_bitfield_leaves();
 	test_type_compatible();
 	test_type_composite();

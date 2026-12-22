@@ -24,6 +24,7 @@ static void texture_destroy(struct paint_gpu *gpu, struct paint_gpu_textures *te
 static int texture_slot(struct paint_gpu_textures *textures, size_t *index);
 static int texture_oldest(const struct paint_gpu_textures *textures, uint64_t before, size_t *index);
 static uint32_t texture_round(uint32_t value);
+static void texture_fill(struct paint_gpu *gpu, struct paint_gpu_texture *texture, const struct img_bitmap *image, int64_t now);
 
 /*
  * Makes the pool of textures for a renderer: the descriptor pool the textures'
@@ -191,7 +192,6 @@ texture_take(
 	size_t slot;
 	size_t victim;
 	size_t need;
-	size_t row;
 	size_t at;
 	uint32_t width;
 	uint32_t height;
@@ -266,19 +266,139 @@ texture_take(
 	}
 	texture = wb_vector_at(&textures->table, slot);
 
+	/* The texture holds this image now, and the frame draws it. */
+	texture_fill(gpu, texture, image, now);
+	*index = slot;
+	return 1;
+}
+
+/*
+ * Marks the texture an image has as wanted by the frame being staged, so that
+ * nothing gives it up in this frame (the screen the page scrolls to is held
+ * this way): 1 when the image has a texture, 0 when it has none.
+ */
+int
+texture_touch(
+	struct paint_gpu *gpu,
+	const struct img_bitmap *image)
+{
+	struct paint_gpu_texture *texture;
+	struct paint_gpu_textures *textures;
+	size_t at;
+
+	/* No pool, no texture. */
+	textures = gpu->textures;
+	if (textures == NULL)
+		return 0;
+
+	/* A texture made for this image before is the image. */
+	for (at = 0; at < textures->table.count; at++) {
+		texture = wb_vector_at(&textures->table, at);
+		if (!texture->live || texture->serial != image->serial)
+			continue;
+		texture->used = gpu->frame;
+		texture->stamp = wb_stats_now_us();
+		return 1;
+	}
+	return 0;
+}
+
+/*
+ * Makes a texture of an image before any frame draws it, for the image the page
+ * will scroll to: 1 when it was made, 0 when the image goes to the atlas, has
+ * a texture already, would take the frame's uploads past limit bytes (the
+ * first upload of a frame may pass it), or has no room.  Room is made by
+ * giving up the least recently used textures that the frame being staged does
+ * not draw, and only when they make enough room for the image.
+ */
+int
+texture_prefetch(
+	struct paint_gpu *gpu,
+	const struct img_bitmap *image,
+	size_t limit)
+{
+	struct paint_gpu_texture *texture;
+	struct paint_gpu_textures *textures;
+	size_t slot;
+	size_t victim;
+	size_t need;
+	size_t at;
+	size_t gone_count;
+	size_t gone_bytes;
+	int64_t now;
+	VkResult error;
+
+	/* An image the pool does not hold textures of. */
+	if (!texture_wanted(gpu, image))
+		return 0;
+	textures = gpu->textures;
+
+	/* A texture made for this image before is the image. */
+	for (at = 0; at < textures->table.count; at++) {
+		texture = wb_vector_at(&textures->table, at);
+		if (texture->live && texture->serial == image->serial)
+			return 0;
+	}
+
+	/* The frame's uploads are held to the limit, except that its first may be larger. */
+	need = (size_t)texture_round((uint32_t)image->width) * (size_t)texture_round((uint32_t)image->height) * 4U;
+	if (textures->frame_bytes != 0 && textures->frame_bytes + need > limit)
+		return 0;
+
+	/* What the textures the frame does not draw would free: when it is not enough for the image, none of them is given up. */
+	gone_count = 0;
+	gone_bytes = 0;
+	for (at = 0; at < textures->table.count; at++) {
+		texture = wb_vector_at(&textures->table, at);
+		if (texture->live && texture->used < gpu->frame) {
+			gone_count++;
+			gone_bytes += texture->memory_bytes;
+		}
+	}
+	if (textures->count - gone_count >= PAINT_GPU_TEXTURES_MAX || textures->bytes - gone_bytes + need > PAINT_GPU_TEXTURE_BUDGET)
+		return 0;
+
+	/* Room for one more in the table and the budget: the least recently used of them go. */
+	while (textures->count >= PAINT_GPU_TEXTURES_MAX || textures->bytes + need > PAINT_GPU_TEXTURE_BUDGET) {
+		if (!texture_oldest(textures, gpu->frame, &victim))
+			return 0;
+		texture_destroy(gpu, textures, wb_vector_at(&textures->table, victim));
+	}
+	if (!texture_slot(textures, &slot))
+		return 0;
+	texture = wb_vector_at(&textures->table, slot);
+	error = texture_create(gpu, textures, texture_round((uint32_t)image->width), texture_round((uint32_t)image->height), texture);
+	if (error != VK_SUCCESS) {
+		texture_destroy(gpu, textures, texture);
+		return 0;
+	}
+
+	/* Succeeded: the texture holds the image, which the next frame to draw it finds. */
+	now = wb_stats_now_us();
+	texture_fill(gpu, texture, image, now);
+	return 1;
+}
+
+/* Copies an image's pixels into a texture of its size and makes it the texture of the image, drawn in the frame being staged. */
+static void
+texture_fill(
+	struct paint_gpu *gpu,
+	struct paint_gpu_texture *texture,
+	const struct img_bitmap *image,
+	int64_t now)
+{
+	size_t row;
+
 	/* The pixels, 0xAARRGGBB, are the texture's B8G8R8A8 texels as they lie in a little-endian memory; the rows' padding is not written (the shader never reads it). */
 	for (row = 0; row < (size_t)image->height; row++)
 		memcpy(texture->map + row * texture->pitch, image->pixels + row * (size_t)image->width, (size_t)image->width * 4U);
 	wb_stats_add(WB_STAT_GPU_TEXTURE_UPLOAD_BYTES, (int64_t)image->width * (int64_t)image->height * 4);
-
-	/* The texture holds this image now, and the frame draws it. */
+	gpu->textures->frame_bytes += (size_t)texture->width * (size_t)texture->height * 4U;
 	texture->written = 1;
 	texture->serial = image->serial;
 	texture->lineage = image->lineage;
 	texture->used = gpu->frame;
 	texture->stamp = now;
-	*index = slot;
-	return 1;
 }
 
 /*
@@ -301,6 +421,9 @@ texture_frame_begin(
 	textures = gpu->textures;
 	if (textures == NULL)
 		return;
+
+	/* A new frame has uploaded nothing yet. */
+	textures->frame_bytes = 0;
 
 	/* The ones nobody wanted for a while, nor in the last frames (time alone passes while nothing is drawn). */
 	now = wb_stats_now_us();

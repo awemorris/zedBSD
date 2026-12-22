@@ -497,6 +497,25 @@ fe_builtin_lookup(
 }
 
 /*
+ * The name of the builtin at index of the table, in table order; NULL when
+ * index is past the last one.
+ */
+const char *
+fe_builtin_table_name(
+	size_t index)
+{
+	size_t count;
+
+	/* An index past the table has no name. */
+	count = sizeof(builtin_table) / sizeof(builtin_table[0]);
+	if (index >= count)
+		return NULL;
+
+	/* Succeeded: the name of that entry. */
+	return builtin_table[index].name;
+}
+
+/*
  * Types a FE_E_BUILTIN_CALL.
  *
  * The arguments are typed here, since the call node came from a name that was

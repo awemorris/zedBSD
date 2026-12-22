@@ -15,15 +15,18 @@
     if (s.pending || !s.started || s.queue.length === 0) return;
     s.pending = true;
     SET_TIMEOUT(function () {
-      var item, ev;
+      var item, ev, left = s.queue.length;
       s.pending = false;
-      while (s.open && s.queue.length !== 0) {
+      // The messages that wait now are this task's; one posted meanwhile is left to the next task, so that a handler posting
+      // again lets the timers and the rendering run in between.
+      while (s.open && s.queue.length !== 0 && left-- > 0) {
         item = s.queue.shift();
         // A message that could not be written or read only takes its place in the order.
         if (item.failed) continue;
         ev = new MessageEvent('message', { __proto__: null, data: item.data, ports: item.ports });
         EVENT_TARGET_DISPATCH(port, ev);
       }
+      portFlush(port);
     }, 0);
   }
   function portStart(port) {

@@ -764,8 +764,8 @@ typedef int (*layout_frame_paint)(void *context, const struct dom_element *eleme
 typedef uint64_t (*layout_frame_remote)(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom);
 
 /*
- * The rectangle a clip-path url() clips a box's painting to, in pixels from
- * its border box's top left, and the horizontal and vertical radius of its
+ * The rectangle a clip-path clips a box's painting to, in pixels from its
+ * border box's top left, and the horizontal and vertical radius of its
  * corners (half its size for an ellipse).
  */
 struct layout_clip_shape {
@@ -1233,6 +1233,8 @@ int layout_floats_shaped(const struct layout_tree *tree);
 struct layout_shape;
 int layout_shape_build(struct layout_tree *tree, const struct layout_box *box, layout_unit container_width, struct layout_shape **shape);
 int layout_shape_extent(const struct layout_shape *shape, layout_unit top, layout_unit bottom, layout_unit *left, layout_unit *right);
+/* clip-path (shape.c): the rectangle with round corners a box's painting is clipped to; 0 when it is not clipped. */
+int layout_clip_path_shape(const struct layout_tree *tree, const struct layout_box *box, struct layout_clip_shape *out);
 void layout_line_room(const struct layout_tree *tree, layout_unit top, layout_unit bottom, layout_unit width, layout_unit *left, layout_unit *right);
 layout_unit layout_below_float(const struct layout_tree *tree, layout_unit top);
 layout_unit layout_clearance(const struct layout_tree *tree, int clear);

@@ -3455,8 +3455,13 @@ browser_view_settle(
 		if (view->page == NULL)
 			return ENOENT;
 
-		/* A page without a FontFaceSet has no font-ready reactions to release. */
+		/*
+		 * A page without a FontFaceSet has no font-ready reactions to release.  A picture the layout asked for that
+		 * is still being decoded is waited for by the next pass, whose settle takes its pixels in.
+		 */
 		if (view->page->document->font_set == NULL) {
+			if (page_images_decoding(view->page))
+				continue;
 			settled = 1;
 			break;
 		}
@@ -3470,9 +3475,9 @@ browser_view_settle(
 		if (view->page == NULL)
 			return ENOENT;
 
-		/* Only work still inside the caller's original bound starts another layout pass. */
+		/* Only work still inside the caller's original bound, or a picture still being decoded, starts another layout pass. */
 		found = page_next_timer(view->page, &due);
-		if (!found || due > page_settle_limit(view->page, budget)) {
+		if ((!found || due > page_settle_limit(view->page, budget)) && !page_images_decoding(view->page)) {
 			settled = 1;
 			break;
 		}
@@ -4418,6 +4423,7 @@ view_render_cpu(
 	unsigned char *row_start;
 	unsigned row;
 	int placed;
+	int kept;
 	int changed;
 	int error;
 
@@ -4459,12 +4465,14 @@ view_render_cpu(
 	/*
 	 * Draws the scene's display list into the bitmap, leaving the holes the video layers show through; a scene that
 	 * may be drawn in part is drawn into the view's kept picture (only where it changed when that holds a picture of
-	 * the same list) and copied from there.
+	 * the same list) and copied from there: a frame shown again at the same scroll (the window presents one more than
+	 * once) is then not drawn again.
 	 */
 	list = paint_drawing_list(commit->scene, &drawing);
 	if (view->video != NULL)
 		view_video_state_open(view->video, commit->serial, &video);
-	if (list == &commit->scene->list && commit->scene->partial && commit->scene->live.count != 0) {
+	kept = list == &commit->scene->list && commit->scene->partial;
+	if (kept) {
 		error = view_draw_kept(view, commit->scene, &scroll, (int)width, (int)height, view->video != NULL ? &video : NULL);
 		for (row = 0; error == 0 && row < height; row++)
 			memcpy(bitmap.pixels + (size_t)row * width, view->cpu_kept.pixels + (size_t)row * width, (size_t)width * sizeof(uint32_t));
@@ -5056,7 +5064,7 @@ view_settle_state(
 	requests = 0;
 	if (view->loader != NULL)
 		requests = page_net_pending(view->loader);
-	if (requests != 0 || page_fonts_decoding(view->page))
+	if (requests != 0 || page_fonts_decoding(view->page) || page_images_decoding(view->page))
 		busy = 1;
 
 	/* Past the bound, work under way did not end. */
@@ -5806,6 +5814,7 @@ view_make_page(
 	/* In a view of its own threads its animation frames wait for the drawing thread's presents, and its iframes run on threads of their own. */
 	if (view->front != NULL) {
 		page_set_frames_presented(made, 1);
+		page_set_images_defer(made, 1);
 		page_set_yield(made, view_page_yield, view);
 		page_set_frame_calls(made, view_frames_calls(), view_front_frames(view->front));
 	}
@@ -7380,8 +7389,9 @@ view_update(
 }
 
 /*
- * Renews the view's scene in place of painting the page again, when only the pixels of its canvases and videos
- * changed since its list went into the scene (page_paint_pixels_only); reports whether it did.
+ * Renews the view's scene in place of painting the page again, when only the pixels of its canvases and videos, and
+ * those that came to its pictures, changed since its list went into the scene (page_paint_pixels_only); reports
+ * whether it did.
  */
 static int
 view_renew_scene(
@@ -7437,6 +7447,11 @@ view_update_page(
 		sticky = page_sticky_sync(view->page, view->scroll_y);
 		if (!repaint && !sticky)
 			return 0;
+		/* A list not taken into a scene yet points at the records the pixels went into (the videos' pictures did not move: this leaves them). */
+		if (!sticky && page_paint_pixels_follow(view->page)) {
+			page_paint_pixels_same(view->page);
+			return 0;
+		}
 		if (!sticky && view_renew_scene(view))
 			return 0;
 		error = page_paint(view->page);

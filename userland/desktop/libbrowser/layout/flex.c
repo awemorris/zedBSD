@@ -103,7 +103,7 @@ static uint64_t flex_hash(uint64_t hash, const void *data, size_t size);
 static void flex_memo_clean(struct css_length *length);
 static uint64_t flex_memo_style(const struct css_style *style, int core);
 static uint64_t flex_memo_state(const struct layout_box *box);
-static uint64_t flex_memo_context(const struct layout_tree *tree, const struct layout_box *child, int shrink, layout_unit room);
+static uint64_t flex_memo_context(const struct layout_tree *tree, const struct layout_box *child, int shrink, layout_unit room, int heightless);
 static void flex_memo_unrecord(struct layout_box *box);
 static void flex_memo_unscaled(struct layout_box *box);
 static int flex_memo_usable(const struct layout_tree *tree, const struct layout_box *child);
@@ -305,20 +305,26 @@ flex_memo_unrecord(
 	box->content_stretch = 0;
 }
 
-/* Hashes what a layout of an item is given besides its style: the room, the measuring and the sizes the tree and the item carry. */
+/*
+ * Hashes what a layout of an item is given besides its style: the room, the measuring and the sizes the tree and the item carry.
+ * heightless leaves out the containing height, for a measure that does not read it.
+ */
 static uint64_t
 flex_memo_context(
 	const struct layout_tree *tree,
 	const struct layout_box *child,
 	int shrink,
-	layout_unit room)
+	layout_unit room,
+	int heightless)
 {
 	uint64_t context;
 	layout_unit height;
+	int definite;
 	int free_widths;
 
 	/* An indefinite containing height is never read, so its stale value must not split the records. */
-	height = tree->containing_height_definite ? tree->containing_height : 0;
+	definite = heightless ? 0 : tree->containing_height_definite;
+	height = definite ? tree->containing_height : 0;
 	context = FLEX_MEMO_SEED;
 	context = flex_hash(context, &shrink, sizeof(shrink));
 	context = flex_hash(context, &room, sizeof(room));
@@ -326,7 +332,7 @@ flex_memo_context(
 	context = flex_hash(context, &tree->narrowest, sizeof(tree->narrowest));
 	context = flex_hash(context, &tree->narrowest_level, sizeof(tree->narrowest_level));
 	context = flex_hash(context, &height, sizeof(height));
-	context = flex_hash(context, &tree->containing_height_definite, sizeof(tree->containing_height_definite));
+	context = flex_hash(context, &definite, sizeof(definite));
 	context = flex_hash(context, &child->table_wrapper_height, sizeof(child->table_wrapper_height));
 	context = flex_hash(context, &child->grid_orthogonal, sizeof(child->grid_orthogonal));
 	context = flex_hash(context, &child->grid_room, sizeof(child->grid_room));
@@ -347,7 +353,7 @@ flex_memo_usable(
 		return 0;
 	if (child->replaced || child->control != 0 || child->out_of_flow || child->logical_root || child->physical_style != NULL)
 		return 0;
-	if (child->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || layout_containment(child) != 0U)
+	if (child->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		return 0;
 	if (child->vt_tree != 0 || child->vt_old != NULL || child->vt_new != NULL)
 		return 0;
@@ -943,7 +949,7 @@ flex_item_layout(
 	memset(&before, 0, sizeof(before));
 	if (flex_memo_usable(tree, child)) {
 		/* What the layout is given. */
-		context = flex_memo_context(tree, child, shrink, room);
+		context = flex_memo_context(tree, child, shrink, room, 0);
 		style = flex_memo_style(child->style, 0);
 		key = flex_hash(context, &child->height_indefinite, sizeof(child->height_indefinite));
 		key = flex_hash(key, &style, sizeof(style));
@@ -1839,6 +1845,10 @@ flex_content_basis(
 	int cached_known;
 	int error;
 
+	/* A column item's content height is the one its automatic minimum measures. */
+	if (!row && !child->replaced && child->style->writing_mode == container->style->writing_mode)
+		return flex_content_height(tree, container, child, basis);
+
 	own = layout_style_w(tree, child);
 	if (own == NULL)
 		return ENOMEM;
@@ -2148,6 +2158,20 @@ flex_base_size(
 			own->height = saved_height;
 			if (error != 0)
 				return error;
+		}
+	} else if (item->base < 0 && !child->replaced && own->writing_mode == box->style->writing_mode &&
+	    own->height.unit == CSS_UNIT_AUTO && (own->min_height.unit == CSS_UNIT_AUTO || own->min_height.unit == CSS_UNIT_PX) &&
+	    (own->max_height.unit == CSS_UNIT_NONE || own->max_height.unit == CSS_UNIT_PX)) {
+		/* The content's height without the limits, the measurement the automatic minimum takes too; a pixel maximum holds it as the item's layout would. */
+		error = flex_content_height(tree, box, child, &item->base);
+		if (error != 0)
+			return error;
+		if (own->max_height.unit == CSS_UNIT_PX) {
+			resolved = flex_length(&own->max_height, available) - sizing;
+			if (resolved < 0)
+				resolved = 0;
+			if (item->base > resolved)
+				item->base = resolved;
 		}
 	} else if (item->base < 0) {
 		struct css_length saved_min_height;
@@ -3082,6 +3106,7 @@ flex_content_height(
 	uint64_t hash;
 	uint32_t key;
 	layout_unit measured;
+	int heightless;
 	int stretch;
 	int usable;
 	int error;
@@ -3091,7 +3116,13 @@ flex_content_height(
 	stretch = style->width.unit == CSS_UNIT_AUTO && !child->replaced && style->writing_mode == box->style->writing_mode &&
 	    (flex_align_of(box, child) != CSS_ALIGN_STRETCH ||
 	    style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO);
-	hash = flex_memo_context(tree, child, stretch, box->width);
+	/*
+	 * With its own heights left out, a block or flex item that is not replaced and has no columns reads no height
+	 * of its container: what is inside it sees its own height.
+	 */
+	heightless = !child->replaced && style->column_count == 0 && !layout_multicol_wanted(child) &&
+	    (style->display == CSS_DISPLAY_BLOCK || style->display == CSS_DISPLAY_FLEX || style->display == CSS_DISPLAY_LIST_ITEM);
+	hash = flex_memo_context(tree, child, stretch, box->width, heightless);
 	hash = flex_hash(hash, &child->height_indefinite, sizeof(child->height_indefinite));
 	hash = flex_hash(hash, &style->width, sizeof(style->width));
 	hash = flex_hash(hash, &style->min_width, sizeof(style->min_width));

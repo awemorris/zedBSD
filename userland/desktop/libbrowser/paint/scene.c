@@ -20,6 +20,7 @@
  */
 
 #include "paint/paint.h"
+#include "paint/layer-filter.h"
 #include "base/base.h"
 #include "base/stats.h"
 #include "userland/desktop/portable.h"
@@ -40,12 +41,34 @@
 struct scene_image {
 	const struct img_bitmap *bitmap;
 	struct img_bitmap *copy;
+	/* In a renewal: whether the items that show the record stay live (the picture may still change). */
+	int live;
+};
+
+/*
+ * The record of a picture that stopped waiting for its pixels while a
+ * list's scenes were renewed, with its pixels held: the scenes renewed
+ * since point at it, each holding it (refs, changed atomically: a scene is
+ * let go on the drawing thread too).
+ */
+struct paint_scene_picture {
+	unsigned refs;
+	struct img_bitmap bitmap;
+	struct img_hold *hold;
 };
 
 /* The deepest frames committed apart inside one another a drawing resolves. */
 #define SCENE_FRAME_DEPTH	8
 
+/* The items a run of a list takes before it ends where the clips and groups are as at its start, and the groups deep inside one another it follows. */
+#define SCENE_SPAN_ITEMS	64U
+#define SCENE_SPAN_DEPTH	16
+
 static int scene_images(struct paint_scene *scene);
+static void scene_spans(struct paint_list *list);
+static int scene_reach(const struct paint_item *item, int64_t *top, int64_t *bottom);
+static void scene_pictures_release(struct paint_scene *scene);
+static int scene_pictures_take(struct paint_scene *scene, const struct paint_scene *old);
 static void scene_damage_add(const struct paint_item *item, layout_unit scroll_y, int width, int height, int *left, int *top, int *right, int *bottom);
 static int scene_damage_meets(const struct paint_item *item, layout_unit scroll_y, int left, int top, int right, int bottom);
 static int scene_resolve(const struct paint_list *list, paint_frame_lookup lookup, void *context, struct paint_drawing *drawing,
@@ -84,6 +107,7 @@ paint_scene_make(
 	paint_list_init(list);
 	wb_vector_init(&scene->holds, sizeof(struct img_hold *));
 	wb_vector_init(&scene->live, sizeof(struct paint_scene_live));
+	wb_vector_init(&scene->pictures, sizeof(struct paint_scene_picture *));
 	scene->renewable = scene->list.frames.count == 0;
 	scene->partial = 1;
 
@@ -101,6 +125,9 @@ paint_scene_make(
 	/* The font files the glyphs are drawn from, face by face. */
 	for (face = 0; face < TEXT_FACES; face++)
 		scene->faces[face] = text_face_bytes(text, face);
+
+	/* The runs of its items a drawing may pass over (none without memory: every item is walked). */
+	scene_spans(&scene->list);
 
 	/* Succeeded: the scene points at nothing the page changes. */
 	*out = scene;
@@ -171,6 +198,7 @@ scene_put(
 	}
 	wb_vector_release(&scene->holds);
 	wb_vector_release(&scene->live);
+	scene_pictures_release(scene);
 
 	/* The font files. */
 	for (face = 0; face < TEXT_FACES; face++)
@@ -186,11 +214,15 @@ scene_put(
 /*
  * Makes a scene of the same items as old, a scene the page renews in place
  * of painting its list again when only the pixels of its canvases and
- * videos changed: each live image item takes the picture its record has
- * now (held), every other item is old's as it was.  The new scene holds
- * the scene whose arena, frames and pins it shares.  Called on the thread
- * of the page, whose records the live items were copied from and which
- * still stand (the layout the list was made of stands).  Reports 0 (with
+ * videos changed, or pictures got the pixels of the size they had: each
+ * live image item takes the picture its record has now (held, one copy a
+ * record), every other item is old's as it was.  A picture that stopped
+ * waiting for its pixels goes into a record of the scene's pictures,
+ * which the scenes renewed later share, and its items are live no longer.
+ * The new scene holds the scene whose arena, frames and pins it shares.
+ * Called on the thread of the page, whose records the live items were
+ * copied from and which still stand (the layout the list was made of
+ * stands).  Reports 0 (with
  * *out NULL when no picture changed since old took it: old stands as it
  * is), EAGAIN when old may not be renewed or a picture is no longer of the
  * shape the list has (the page paints its list again), or ENOMEM.
@@ -203,10 +235,15 @@ paint_scene_renew(
 {
 	const struct paint_scene_live *live;
 	const struct img_bitmap *source;
+	const struct img_bitmap *shown;
 	struct paint_scene *scene;
+	struct scene_image *table;
+	struct scene_image *slot;
 	struct paint_item *item;
 	struct img_bitmap *copy;
 	struct img_hold *hold;
+	struct paint_scene_picture *picture;
+	size_t capacity;
 	size_t bytes;
 	size_t index;
 	int changed;
@@ -222,10 +259,16 @@ paint_scene_renew(
 		live = wb_vector_at(&old->live, index);
 		item = wb_vector_at(&old->list.items, live->index);
 		source = live->source;
-		if (source->width != item->image->width || source->height != item->image->height ||
-		    source->layer != item->image->layer || (source->pixels == NULL) != (item->image->pixels == NULL))
+		shown = item->image;
+		if (source->width != shown->width || source->height != shown->height || source->layer != shown->layer)
 			return EAGAIN;
-		if (source->serial != item->image->serial || source->pixels != item->image->pixels)
+		/* A picture waiting for its pixels may get them (or stop waiting), as long as nothing the list was made of changed with them. */
+		if (live->pending && (source->vector != shown->vector || source->no_ratio != shown->no_ratio || source->has_natural != shown->has_natural ||
+		    source->natural_width != shown->natural_width || source->natural_height != shown->natural_height))
+			return EAGAIN;
+		if (!live->pending && (source->pixels == NULL) != (shown->pixels == NULL))
+			return EAGAIN;
+		if (source->serial != shown->serial || source->pixels != shown->pixels || source->waiting != shown->waiting)
 			changed = 1;
 	}
 
@@ -233,15 +276,26 @@ paint_scene_renew(
 	if (!changed)
 		return 0;
 
+	/* The table of the records copied, at least twice as large as the live items, a power of two. */
+	capacity = SCENE_IMAGES_MIN;
+	while (capacity < old->live.count * 2U)
+		capacity *= 2U;
+	table = calloc(capacity, sizeof(*table));
+	if (table == NULL)
+		return ENOMEM;
+
 	/* The scene: old's place, its items copied, sharing the root scene. */
 	scene = calloc(1, sizeof(*scene));
-	if (scene == NULL)
+	if (scene == NULL) {
+		free(table);
 		return ENOMEM;
+	}
 	scene->refs = 1U;
 	scene->users = 1U;
 	paint_list_init(&scene->list);
 	wb_vector_init(&scene->holds, sizeof(struct img_hold *));
 	wb_vector_init(&scene->live, sizeof(struct paint_scene_live));
+	wb_vector_init(&scene->pictures, sizeof(struct paint_scene_picture *));
 	scene->renewable = 1;
 	scene->partial = old->partial;
 	scene->backdrops = old->backdrops;
@@ -254,12 +308,16 @@ paint_scene_renew(
 	scene->list.pin_flags = old->list.pin_flags;
 	scene->list.pins = old->list.pins;
 	scene->list.pin_count = old->list.pin_count;
+	scene->list.spans = old->list.spans;
+	scene->list.span_count = old->list.span_count;
+	scene->framed = old->framed;
 	for (face = 0; face < TEXT_FACES; face++)
 		scene->faces[face] = text_face_bytes(text, face);
 	bytes = old->list.items.count * sizeof(struct paint_item);
 	if (bytes != 0) {
 		scene->list.items.items = malloc(bytes);
 		if (scene->list.items.items == NULL) {
+			free(table);
 			paint_scene_release(scene);
 			return ENOMEM;
 		}
@@ -270,11 +328,44 @@ paint_scene_renew(
 	scene->list.stats_bytes = bytes;
 	wb_stats_memory_add(WB_MEMORY_LIST, (int64_t)bytes);
 
-	/* Each live item: the record as the page has it now, held. */
-	error = 0;
+	/* The pictures that stopped waiting before, which old's items point at too. */
+	error = scene_pictures_take(scene, old);
+
+	/*
+	 * Each live item: the record as the page has it now, held, copied once (the tiles of a background share it).  A
+	 * picture that stopped waiting goes into a record of the scene's pictures, its items live no longer.
+	 */
 	for (index = 0; index < old->live.count && error == 0; index++) {
 		live = wb_vector_at(&old->live, index);
 		item = wb_vector_at(&scene->list.items, live->index);
+		slot = scene_slot(table, capacity, live->source);
+		if (slot->bitmap != NULL) {
+			item->image = slot->copy;
+			if (slot->live)
+				error = wb_vector_push(&scene->live, live);
+			continue;
+		}
+		if (live->pending && !live->source->waiting) {
+			picture = calloc(1, sizeof(*picture));
+			if (picture == NULL) {
+				error = ENOMEM;
+				break;
+			}
+			picture->refs = 1U;
+			error = wb_vector_push(&scene->pictures, &picture);
+			if (error != 0) {
+				free(picture);
+				break;
+			}
+			picture->hold = img_hold_retain(live->source);
+			picture->bitmap = *live->source;
+			picture->bitmap.hold = NULL;
+			slot->bitmap = live->source;
+			slot->copy = &picture->bitmap;
+			slot->live = 0;
+			item->image = &picture->bitmap;
+			continue;
+		}
 		copy = wb_arena_alloc(&scene->list.arena, sizeof(*copy));
 		if (copy == NULL) {
 			error = ENOMEM;
@@ -290,9 +381,13 @@ paint_scene_renew(
 		}
 		*copy = *live->source;
 		copy->hold = NULL;
+		slot->bitmap = live->source;
+		slot->copy = copy;
+		slot->live = 1;
 		item->image = copy;
 		error = wb_vector_push(&scene->live, live);
 	}
+	free(table);
 	if (error != 0) {
 		paint_scene_release(scene);
 		return error;
@@ -338,20 +433,23 @@ paint_scene_damage(
 		return 0;
 	if ((drawn->base != NULL ? drawn->base : drawn) != (scene->base != NULL ? scene->base : scene))
 		return 0;
-	if (drawn->list.items.count != scene->list.items.count || drawn->live.count != scene->live.count)
+	if (drawn->list.items.count != scene->list.items.count || drawn->live.count < scene->live.count)
 		return 0;
 	for (face = 0; face < TEXT_FACES; face++) {
 		if (drawn->faces[face] != scene->faces[face])
 			return 0;
 	}
 
-	/* The rectangles of the live images whose picture changed, together. */
+	/*
+	 * The rectangles of the live images whose picture changed, together: drawn's, whose live items are scene's and
+	 * those whose pictures stopped waiting since.
+	 */
 	left = width;
 	top = height;
 	right = 0;
 	bottom = 0;
-	for (index = 0; index < scene->live.count; index++) {
-		live = wb_vector_at(&scene->live, index);
+	for (index = 0; index < drawn->live.count; index++) {
+		live = wb_vector_at(&drawn->live, index);
 		item = wb_vector_at(&scene->list.items, live->index);
 		before = wb_vector_at(&drawn->list.items, live->index);
 		if (item->image == before->image || (item->image->serial == before->image->serial && item->image->pixels == before->image->pixels))
@@ -481,6 +579,8 @@ scene_images(
 	groups = 0;
 	for (index = 0; index < scene->list.items.count; index++) {
 		item = wb_vector_at(&scene->list.items, index);
+		if (item->kind == PAINT_FRAME)
+			scene->framed = 1;
 
 		/* The groups the item is in, and the backdrops (both for a drawing in part). */
 		if (item->kind == PAINT_GROUP)
@@ -502,11 +602,12 @@ scene_images(
 		if (item->image->layer != 0)
 			scene->partial = 0;
 
-		/* A live item: the record it was copied from, for a renewed scene to read again. */
-		if (item->live) {
+		/* A live item, or a picture of the page that waits for its pixels: the record it was copied from, for a renewed scene to read again. */
+		live.pending = !item->live && item->image->waiting && item->image->hold == NULL && item->image->pixels == NULL && item->image->layer == 0;
+		if (item->live || live.pending) {
 			live.index = index;
 			live.source = item->image;
-			live.spread = groups != 0;
+			live.spread = groups != 0 || item->kind != PAINT_IMAGE;
 			error = wb_vector_push(&scene->live, &live);
 			if (error != 0)
 				break;
@@ -551,6 +652,170 @@ scene_images(
 
 	/* Succeeded: every image is the scene's. */
 	return 0;
+}
+
+/*
+ * Divides a list's items into runs (struct paint_span) in its arena: a run
+ * ends where the clips and groups are as at its start once it has
+ * SCENE_SPAN_ITEMS items, or before an item of another pin.  A run that
+ * closes a clip or a group it did not open, or holds an item that may
+ * draw anywhere, or does not end where it started, is never passed over.
+ * Without memory the list has none.
+ */
+static void
+scene_spans(
+	struct paint_list *list)
+{
+	const struct paint_item *item;
+	struct wb_vector runs;
+	struct paint_span *spans;
+	struct paint_span span;
+	int opened[SCENE_SPAN_DEPTH];
+	int64_t top;
+	int64_t bottom;
+	size_t index;
+	uint32_t pin;
+	int open;
+	int clips;
+	int groups;
+	int reach;
+
+	list->spans = NULL;
+	list->span_count = 0;
+	if (list->items.count == 0)
+		return;
+
+	/* Each item, into the run that is open. */
+	wb_vector_init(&runs, sizeof(struct paint_span));
+	memset(&span, 0, sizeof(span));
+	open = 0;
+	pin = 0;
+	clips = 0;
+	groups = 0;
+	for (index = 0; index < list->items.count; index++) {
+		item = wb_vector_at(&list->items, index);
+
+		/* A run that is long enough, or before an item of another pin, ends where the clips and groups are as at its start. */
+		if (open && clips == 0 && groups == 0 && (index - span.first >= SCENE_SPAN_ITEMS || item->pin != pin)) {
+			span.end = index;
+			if (wb_vector_push(&runs, &span) != 0)
+				goto done;
+			open = 0;
+		}
+		if (!open) {
+			span.first = index;
+			span.end = index;
+			span.top = INT64_MAX;
+			span.bottom = INT64_MIN;
+			span.reach = 1;
+			pin = item->pin;
+			open = 1;
+		}
+
+		/* An item of another pin inside clips or groups: the run may be anywhere. */
+		if (item->pin != pin)
+			span.reach = 0;
+
+		/* The clips and groups it opens and closes; one it did not open, or a group that leaves a clip open, makes the run walked. */
+		if (item->kind == PAINT_CLIP) {
+			clips++;
+		} else if (item->kind == PAINT_UNCLIP) {
+			if (clips == 0 || (groups > 0 && groups <= SCENE_SPAN_DEPTH && clips <= opened[groups - 1]))
+				span.reach = 0;
+			if (clips > 0)
+				clips--;
+		} else if (item->kind == PAINT_GROUP) {
+			if (groups < SCENE_SPAN_DEPTH)
+				opened[groups] = clips;
+			else
+				span.reach = 0;
+			groups++;
+		} else if (item->kind == PAINT_GROUP_END) {
+			if (groups == 0 || (groups <= SCENE_SPAN_DEPTH && clips != opened[groups - 1]))
+				span.reach = 0;
+			if (groups > 0)
+				groups--;
+		}
+
+		/* The rows it can draw in. */
+		reach = scene_reach(item, &top, &bottom);
+		if (reach == 0)
+			span.reach = 0;
+		if (reach > 0) {
+			if (top < span.top)
+				span.top = top;
+			if (bottom > span.bottom)
+				span.bottom = bottom;
+		}
+	}
+
+	/* The last run, which ends with the list (left open, it is walked). */
+	span.end = list->items.count;
+	if (clips != 0 || groups != 0)
+		span.reach = 0;
+	if (wb_vector_push(&runs, &span) != 0)
+		goto done;
+
+	/* Succeeded: the runs, in the arena at the size they came to. */
+	spans = wb_arena_alloc(&list->arena, runs.count * sizeof(*spans));
+	if (spans != NULL) {
+		memcpy(spans, runs.items, runs.count * sizeof(*spans));
+		list->spans = spans;
+		list->span_count = runs.count;
+	}
+
+done:
+	wb_vector_release(&runs);
+}
+
+/*
+ * Finds the rows of the document an item can draw in, as the renderers cut
+ * it (layout units at the list's scroll): 1 with them, -1 for an item that
+ * draws nothing itself (a clip, an end), 0 for one that may draw anywhere
+ * (a vertical run, a turned group, a backdrop, a frame, a video).
+ */
+static int
+scene_reach(
+	const struct paint_item *item,
+	int64_t *top,
+	int64_t *bottom)
+{
+	int64_t reach;
+	int left;
+	int up;
+	int right;
+	int down;
+
+	switch (item->kind) {
+	case PAINT_CLIP:
+	case PAINT_UNCLIP:
+	case PAINT_GROUP_END:
+		return -1;
+	case PAINT_RECT:
+	case PAINT_IMAGE:
+		/* Its rectangle (a piece of a shadow is the rectangle of the piece). */
+		*top = item->y;
+		*bottom = (int64_t)item->y + item->height;
+		return 1;
+	case PAINT_TEXT:
+		/* A line's glyphs, within twice the font's size of the baseline, as the renderers pass a run over. */
+		if (item->vertical)
+			return 0;
+		reach = (int64_t)item->font.pixels * 2 * LAYOUT_UNIT;
+		*top = (int64_t)item->y - reach;
+		*bottom = (int64_t)item->y + reach;
+		return 1;
+	case PAINT_GROUP:
+		/* Its rectangle, grown by how far its filters spread it; a turned one may be anywhere. */
+		if (item->transformed)
+			return 0;
+		layer_filter_outset(item->filters, item->filter_count, &left, &up, &right, &down);
+		*top = (int64_t)item->y - (int64_t)up * LAYOUT_UNIT;
+		*bottom = (int64_t)item->y + item->height + (int64_t)down * LAYOUT_UNIT;
+		return 1;
+	default:
+		return 0;
+	}
 }
 
 /* Finds a bitmap's slot in the table (open addressing): its own, or the empty one it goes in. */
@@ -598,9 +863,7 @@ paint_frames_resolve(
 	void *context,
 	struct paint_drawing *drawing)
 {
-	const struct paint_item *item;
 	int faces[TEXT_FACES];
-	size_t index;
 	int face;
 	int error;
 
@@ -611,12 +874,7 @@ paint_frames_resolve(
 	}
 
 	/* A scene without frame items is drawn as it is. */
-	for (index = 0; index < scene->list.items.count; index++) {
-		item = wb_vector_at(&scene->list.items, index);
-		if (item->kind == PAINT_FRAME)
-			break;
-	}
-	if (index == scene->list.items.count || lookup == NULL)
+	if (!scene->framed || lookup == NULL)
 		return 0;
 
 	/* The list, its canvas the scene's, with the frames' items in place of theirs. */
@@ -800,4 +1058,44 @@ scene_face(
 
 	/* None free. */
 	return TEXT_FACE_SANS;
+}
+
+/* Lets go of a scene's holds on the records of its pictures that stopped waiting (the last frees one with its pixels). */
+static void
+scene_pictures_release(
+	struct paint_scene *scene)
+{
+	struct paint_scene_picture *picture;
+	size_t index;
+
+	/* Each record, then the table of them. */
+	for (index = 0; index < scene->pictures.count; index++) {
+		picture = *(struct paint_scene_picture **)wb_vector_at(&scene->pictures, index);
+		if (portable_atomic_sub_fetch(&picture->refs, 1U, PORTABLE_ACQ_REL) != 0U)
+			continue;
+		img_hold_release(picture->hold);
+		free(picture);
+	}
+	wb_vector_release(&scene->pictures);
+}
+
+/* Holds for a renewed scene the records of old's pictures that stopped waiting.  0, or ENOMEM. */
+static int
+scene_pictures_take(
+	struct paint_scene *scene,
+	const struct paint_scene *old)
+{
+	struct paint_scene_picture *picture;
+	size_t index;
+	int error;
+
+	/* Each one, held once more. */
+	for (index = 0; index < old->pictures.count; index++) {
+		picture = *(struct paint_scene_picture **)wb_vector_at(&old->pictures, index);
+		error = wb_vector_push(&scene->pictures, &picture);
+		if (error != 0)
+			return error;
+		portable_atomic_fetch_add(&picture->refs, 1U, PORTABLE_RELAXED);
+	}
+	return 0;
 }

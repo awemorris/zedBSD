@@ -68,6 +68,10 @@ static struct fe_stmt *parse_jump(struct fe_ctx *ctx);
 static struct fe_stmt *parse_labeled(struct fe_ctx *ctx, int is_block_item, const struct fe_attr_seq *label_attrs);
 static struct fe_stmt *parse_label_body(struct fe_ctx *ctx, int is_block_item);
 static int label_follows(struct fe_ctx *ctx);
+static struct fe_expr *computed_goto_operand(struct fe_ctx *ctx, struct fe_expr *expr);
+static struct fe_expr *full_expression(struct fe_ctx *ctx, struct fe_expr *expr);
+static void parse_local_labels(struct fe_ctx *ctx, size_t first, int misplaced);
+static void check_local_labels(struct fe_ctx *ctx, size_t first);
 static int for_symbol_is_allowed(const struct fe_symbol *symbol);
 static void check_for_declaration(struct fe_ctx *ctx, const struct zc_loc *loc, unsigned count);
 static struct fe_stmt *parse_expression_statement(struct fe_ctx *ctx);
@@ -389,12 +393,20 @@ parse_block_items(
 	unsigned index;
 	int seen_statement;
 	int starts_declaration;
+	size_t first_local_label;
 	int is_pending;
 	int is_section;
 
 	/* A nested block is its own scope; a function body shares the scope of its parameters. */
 	if (open_scope != 0)
 		fe_scope_push(ctx, FE_SCOPE_BLOCK);
+
+	/* The local labels (__label__) of the block start at the first declaration of it and end with the block. */
+	first_local_label = 0;
+	if (ctx->function != NULL) {
+		first_local_label = ctx->function->local_labels.count;
+		parse_local_labels(ctx, first_local_label, 0);
+	}
 
 	/* The scopes of the variable length arrays declared in the block end with it (C99 6.8.6.1p1). */
 	outer_vla_scope = NULL;
@@ -427,6 +439,12 @@ parse_block_items(
 			is_section = at_section_pragma(ctx);
 			if (is_section != 0)
 				break;
+		}
+
+		/* A local label declaration after the first item is an error, but the labels it names are still declared. */
+		if (ctx->function != NULL && token->kind == FE_T_KEYWORD && token->keyword == FE_KW_LABEL) {
+			parse_local_labels(ctx, first_local_label, 1);
+			continue;
 		}
 
 		loc = token->loc;
@@ -531,9 +549,104 @@ parse_block_items(
 		ctx->function->vla_scope = outer_vla_scope;
 	}
 
+	/* The local labels end with the block; each that was named by a goto has to be defined in it. */
+	if (ctx->function != NULL)
+		check_local_labels(ctx, first_local_label);
+
 	/* The block's scope ends with the block. */
 	if (open_scope != 0)
 		fe_scope_pop(ctx);
+}
+
+/*
+ * Reads the local label declarations (__label__ a, b;) at the current token
+ * and declares each label in the block whose labels start at first.
+ *
+ * misplaced says that the declaration is not at the start of its block, which
+ * is an error; the labels are declared anyway so their uses do not follow it
+ * with errors of their own.
+ */
+static void
+parse_local_labels(
+	struct fe_ctx *ctx,
+	size_t first,
+	int misplaced)
+{
+	const struct fe_token *token;
+	struct fe_symbol **other;
+	struct zc_loc loc;
+	unsigned long errors_before;
+	size_t index;
+	int duplicate;
+
+	/* One declaration per keyword; several may follow one another. */
+	for (;;) {
+		token = fe_peek(&ctx->lexer, 0);
+		if (token->kind != FE_T_KEYWORD || token->keyword != FE_KW_LABEL)
+			return;
+
+		loc = token->loc;
+		errors_before = ctx->diag->error_count;
+		fe_advance(&ctx->lexer);
+		if (misplaced != 0)
+			zc_error(ctx->diag, &loc, "a local label declaration must come at the start of a block");
+
+		/* The names are separated by commas. */
+		for (;;) {
+			token = fe_peek(&ctx->lexer, 0);
+			if (token->kind != FE_T_IDENT) {
+				zc_error(ctx->diag, &token->loc, "expected a label name in a local label declaration");
+				break;
+			}
+
+			/* A name may be declared once in a block. */
+			duplicate = 0;
+			for (index = first; index < ctx->function->local_labels.count; index++) {
+				other = zc_vec_at(&ctx->function->local_labels, index);
+				if (strcmp((*other)->name, token->spelling) == 0)
+					duplicate = 1;
+			}
+
+			if (duplicate != 0)
+				zc_error(ctx->diag, &token->loc, "label '%s' is declared twice in a block", token->spelling);
+			else
+				fe_label_declare_local(ctx, token->spelling, &token->loc);
+
+			fe_advance(&ctx->lexer);
+			token = fe_peek(&ctx->lexer, 0);
+			if (token->kind != FE_T_PUNCT || token->punct != FE_P_COMMA)
+				break;
+
+			fe_advance(&ctx->lexer);
+		}
+
+		expect_closing(ctx, FE_P_SEMICOLON, "the local label declaration", errors_before);
+	}
+}
+
+/*
+ * Ends the local labels of a block, the ones from index first on: each that a
+ * goto named but no statement defined is an error.
+ */
+static void
+check_local_labels(
+	struct fe_ctx *ctx,
+	size_t first)
+{
+	struct fe_symbol **entry;
+	struct fe_symbol *label;
+	size_t index;
+
+	/* Looks at each label the block declared. */
+	for (index = first; index < ctx->function->local_labels.count; index++) {
+		entry = zc_vec_at(&ctx->function->local_labels, index);
+		label = *entry;
+		if (label->used != 0 && label->label_defined == 0)
+			zc_error(ctx->diag, &label->loc, "label '%s' is used but not defined", label->name);
+	}
+
+	/* The labels are out of scope from here on. */
+	ctx->function->local_labels.count = first;
 }
 
 /*
@@ -608,6 +721,13 @@ fe_parse_function_body(
 	/* Every label that was named by a goto has to be defined somewhere in the function. */
 	check_labels_defined(ctx, function);
 
+	/* The labels whose address was taken move into the arena, where code generation finds them. */
+	function->addr_label_count = (unsigned)function->addr_labels.count;
+	if (function->addr_label_count != 0) {
+		function->addr_label_list = zc_arena_alloc(&ctx->arena, (size_t)function->addr_label_count * sizeof(struct fe_symbol *), 8);
+		memcpy(function->addr_label_list, function->addr_labels.items, (size_t)function->addr_label_count * sizeof(struct fe_symbol *));
+	}
+
 	/* No goto may enter or leave the structured block of an OpenMP construct. */
 	if (ctx->options->openmp != 0)
 		fe_omp_check_function(ctx, function);
@@ -616,6 +736,8 @@ fe_parse_function_body(
 	zc_hash_free(&function->labels);
 	zc_vec_free(&function->switch_stack);
 	zc_vec_free(&function->gotos);
+	zc_vec_free(&function->local_labels);
+	zc_vec_free(&function->addr_labels);
 	ctx->function = NULL;
 
 	/* Reports whether the body had errors. */
@@ -964,6 +1086,29 @@ parse_for(
 }
 
 /*
+ * Types the operand of goto * as a full expression and a pointer value.
+ */
+static struct fe_expr *
+computed_goto_operand(
+	struct fe_ctx *ctx,
+	struct fe_expr *expr)
+{
+	struct fe_expr *typed;
+
+	/* The syntax-only mode has no typing. */
+	if (ctx->options->syntax_only != 0)
+		return expr;
+
+	typed = full_expression(ctx, expr);
+	typed = fe_sema_rvalue(ctx, typed);
+	if (typed->type != NULL && typed->type->kind != FE_TY_POINTER)
+		zc_error(ctx->diag, &typed->loc, "the operand of goto * is not a pointer");
+
+	/* Succeeded: the typed operand. */
+	return typed;
+}
+
+/*
  * Parses goto, continue, break and return (C90 6.6.6) from the keyword.
  *
  * A continue needs an enclosing loop and a break an enclosing loop or switch,
@@ -975,6 +1120,7 @@ parse_jump(
 {
 	struct fe_stmt *stmt;
 	struct fe_symbol *label;
+	struct fe_expr *expr;
 	const struct fe_token *token;
 	struct zc_loc loc;
 	unsigned long errors_before;
@@ -1000,7 +1146,12 @@ parse_jump(
 		stmt->stmt_expr_scope = ctx->function->stmt_expr_scope;
 		*(struct fe_stmt **)zc_vec_push(&ctx->function->gotos) = stmt;
 		token = fe_peek(&ctx->lexer, 0);
-		if (token->kind == FE_T_IDENT) {
+		if (token->kind == FE_T_PUNCT && token->punct == FE_P_STAR) {
+			/* goto *expression (GNU): the label is the one whose address the pointer holds. */
+			fe_advance(&ctx->lexer);
+			expr = fe_parse_expression(ctx);
+			stmt->expr = computed_goto_operand(ctx, expr);
+		} else if (token->kind == FE_T_IDENT) {
 			label = fe_label_lookup(ctx, token->spelling, &token->loc);
 			label->used = 1;
 			stmt->label = label;

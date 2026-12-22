@@ -586,6 +586,97 @@ test_irgen_stmt_expr(void)
 }
 
 /*
+ * Checks the GNU local labels (__label__) and the addresses of labels with the computed goto (&&label, goto *).
+ *
+ * Values referenced: GCC 14 manual, 6.3 Locally Declared Labels (a local label is
+ * declared at the start of a block, is visible only in it, and may be declared in
+ * a macro that is expanded many times) and 6.4 Labels as Values (&&label is a
+ * void * and goto * jumps to the label it holds).
+ */
+static void
+test_irgen_gnu_labels(void)
+{
+	static const struct run_case cases[] = {
+		/* A local label is jumped to inside its block: the return 1 is skipped. */
+		{"int main(void) { { __label__ a; goto a; return 1; a: ; } return 2; }", 2},
+		/* One declaration may name several labels: l2 is reached, l1 is not, so 5 + 1. */
+		{"int main(void) { int r = 5; { __label__ l1, l2; goto l2; l1: r = 0; l2: r += 1; } return r; }", 6},
+		/* The local label hides the function's own label of the same name: 10, then the inner jump gives 5, not a jump to the outer label. */
+		{"int main(void) { int r = 0; goto l; r = 1; l: r += 10; { __label__ l; goto l; r += 100; l: r += 5; } return r; }", 15},
+		/* Two sibling blocks with the same local name are two labels: 0 + 2. */
+		{"int main(void) { int s = 0; { __label__ x; int q = 0; goto x; q = 1; x: s += q; } { __label__ x; int q = 2; goto x; q = 3; x: s += q; } return s; }", 2},
+		/* A jump from an inner block to the label of the enclosing block: 0 + 1 + 2 + 3. */
+		{"int main(void) { int i, r = 0; { __label__ done; for (i = 0; i < 10; i++) { r += i; if (i == 3) goto done; } done: ; } return r; }", 6},
+		/* The macro form used twice in one function: 3 * 2 = 6 and -1 stays, 6 - 1 + 10. */
+		{"#define TWICE(v) ({ __label__ out; int r_ = (v); if (r_ < 0) goto out; r_ *= 2; out: r_; })\nint main(void) { int a = TWICE(3), b = TWICE(-1); return a + b + 10; }", 15},
+		/* The address of a label is not null, also as a statement expression whose last statement is labeled. */
+		{"int main(void) { unsigned long ip = ({ __label__ h; h: (unsigned long)&&h; }); return ip != 0; }", 1},
+		/* goto * to a label held in a pointer: b is reached. */
+		{"int main(void) { void *p = &&b; goto *p; return 1; a: return 2; b: return 3; }", 3},
+		/* The same address always compares equal, and two labels differ. */
+		{"int main(void) { void *p = &&a; return (p == &&a) * 10 + (&&a != &&b); a: ; b: ; }", 11},
+		/* A table of label addresses: 10 + 20 + 30 - 55. */
+		{"int pick(int i) { static void *t[] = { &&x, &&y, &&z }; goto *t[i]; x: return 10; y: return 20; z: return 30; } int main(void) { return pick(0) + pick(1) + pick(2) - 55; }", 5},
+		/* A threaded interpreter: 1, +1, *2, +1 is 5. */
+		{"int main(void) { static void *op[4]; int code[4]; int pc = 0, acc = 1; op[0] = &&inc; op[1] = &&dbl; op[2] = &&end; code[0] = 0; code[1] = 1; code[2] = 0; code[3] = 2; goto *op[code[pc++]]; inc: acc += 1; goto *op[code[pc++]]; dbl: acc *= 2; goto *op[code[pc++]]; end: return acc; }", 5},
+		/* The labels of a function that is inlined into its callers still dispatch correctly: 111 + 110 + 100 - 300. */
+		{"static inline int run(int n) { int acc = 0; void *d[3]; d[0] = &&l0; d[1] = &&l1; d[2] = &&l2; goto *d[n]; l0: acc += 1; l1: acc += 10; l2: acc += 100; return acc; } int main(void) { return run(0) + run(1) + run(2) - 300; }", 21},
+		/* Two functions number their labels separately: 2 + 1 in the first, and the second reaches its own. */
+		{"static int f(void) { void *p = &&q; goto *p; return 0; q: return 2; } static int g(void) { void *a = &&u, *b = &&v; goto *b; u: return 7; v: return 1; } int main(void) { return f() * 10 + g(); }", 21}
+	};
+	struct fe_test_unit unit;
+	int status;
+
+	run_cases(cases, sizeof(cases) / sizeof(cases[0]));
+
+	/* A computed goto out of the scope of a variable length array gives the stack back: 7. */
+	run_c99("static int vla(int n) { void *t = &&out; { int v[n]; v[0] = 5; if (n > 0) goto *t; } return -1; out: return 7; } int main(void) { return vla(4); }", 7);
+
+	/* The declarations and the operand have to be right. */
+	status = compile_status("x86_64", "int main(void) { { __label__ a, a; a: ; } return 0; }", 0, &unit);
+	CHECK_I64(status, -1);
+	CHECK_I64(fe_test_diag_contains(&unit, "label 'a' is declared twice in a block"), 1);
+	fe_test_close(&unit);
+
+	status = compile_status("x86_64", "int main(void) { { __label__ u; goto u; } return 0; }", 0, &unit);
+	CHECK_I64(status, -1);
+	CHECK_I64(fe_test_diag_contains(&unit, "label 'u' is used but not defined"), 1);
+	fe_test_close(&unit);
+
+	/* A local label is not visible outside its block. */
+	status = compile_status("x86_64", "int main(void) { { __label__ in; in: ; } goto in; return 0; }", 0, &unit);
+	CHECK_I64(status, -1);
+	CHECK_I64(fe_test_diag_contains(&unit, "label 'in' is used but not defined"), 1);
+	fe_test_close(&unit);
+
+	status = compile_status("x86_64", "int main(void) { int x = 1; __label__ late; late: ; return x; }", 0, &unit);
+	CHECK_I64(status, -1);
+	CHECK_I64(fe_test_diag_contains(&unit, "a local label declaration must come at the start of a block"), 1);
+	fe_test_close(&unit);
+
+	status = compile_status("x86_64", "int main(void) { int x = 1; goto *x; return 0; }", 0, &unit);
+	CHECK_I64(status, -1);
+	CHECK_I64(fe_test_diag_contains(&unit, "the operand of goto * is not a pointer"), 1);
+	fe_test_close(&unit);
+
+	/* The address of a label that is not defined, and one outside a function. */
+	status = compile_status("x86_64", "int main(void) { void *p = &&nope; return p != 0; }", 0, &unit);
+	CHECK_I64(status, -1);
+	CHECK_I64(fe_test_diag_contains(&unit, "label 'nope' is used but not defined"), 1);
+	fe_test_close(&unit);
+
+	status = compile_status("x86_64", "void *g = &&x; int main(void) { return 0; }", 0, &unit);
+	CHECK_I64(status, -1);
+	CHECK_I64(fe_test_diag_contains(&unit, "the address of a label is taken outside a function"), 1);
+	fe_test_close(&unit);
+
+	/* A static table of label addresses is a constant, which becomes relocations of the function. */
+	status = compile_status("x86_64", "int main(void) { static void *t[2] = { &&a, &&b }; goto *t[1]; a: return 0; b: return 1; }", 0, &unit);
+	CHECK_I64(status, 0);
+	fe_test_close(&unit);
+}
+
+/*
  * Checks objects with static storage in functions (C90 6.1.2.4, 6.5.7): their values last across calls, and each block's static is its own object.
  */
 static void
@@ -1018,6 +1109,7 @@ main(void)
 	test_irgen_switch();
 	test_irgen_goto();
 	test_irgen_stmt_expr();
+	test_irgen_gnu_labels();
 	test_irgen_statics();
 	test_irgen_tentative();
 	test_irgen_unused_static();

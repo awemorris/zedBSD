@@ -214,7 +214,8 @@ struct page_cache_counts {
  * viewport_width and viewport_height its size, with which a script's
  * question lays the page out when it changed, and dark its color scheme
  * (nonzero for the dark one, prefers-color-scheme); scroll_x and scroll_y are
- * how far the view is scrolled, in CSS pixels.  scroll_requested says a
+ * how far the view is scrolled, in device pixels (the layout's; a script
+ * sees them divided by device_scale).  scroll_requested says a
  * script moved them, which the view takes as its scroll.
  * layout_serial counts the layouts; box_index (box_index_capacity slots,
  * open addressing by the node) finds each node's first box of the layout
@@ -471,6 +472,22 @@ struct page {
 	/* How many of those are not decoded yet (queued or being decoded), and how many are decoded and not taken in yet, read and written under the decode threads' lock (images.c). */
 	size_t images_running;
 	size_t images_done;
+	/*
+	 * The tiers of the images (images.c): the number of the display list the images were last found in, the scroll and the
+	 * direction (1: down) the tiers were last made for, whether they are to be made again, whether bodies may be held undecoded
+	 * (the window's view sets it; the other pages decode every picture), whether a picture decoded in place changed its size and
+	 * the layout is to follow, how many bodies are held undecoded,
+	 * and how many near pictures' jobs are queued or running and the pixels they will have (the page's thread alone counts them).
+	 */
+	uint32_t images_note;
+	double images_tier_scroll;
+	int images_scroll_down;
+	int images_tiers_dirty;
+	int images_defer;
+	int images_late;
+	size_t images_held;
+	size_t images_near_running;
+	size_t images_near_bytes;
 	/* How many pictures got their pixels in a bitmap the layout had the size of (images.c), and the count when the display list was last made. */
 	uint32_t images_pixels_generation;
 	uint32_t painted_images_pixels;
@@ -1074,6 +1091,8 @@ int page_net_result(const struct net_request *request, const unsigned char **byt
 const char *page_net_reason(const struct net_request *request);
 int page_load_images(struct page *page);
 void page_images_lazy_check(struct page *page);
+void page_images_note_list(struct page *page);
+void page_images_tiers_check(struct page *page);
 void page_set_viewport(struct page *page, int width, int height);
 /* Tells the page the device pixels in a CSS pixel (its lengths are laid out in them, its scripts see the viewport divided by it). */
 void page_set_device_scale(struct page *page, double scale);
@@ -1083,6 +1102,7 @@ void page_set_screen(struct page *page, int width, int height);
 void page_set_fonts(struct page *page, const struct text_font_paths *paths);
 void page_set_font_companions(struct page *page, const struct text_font_companions *companions);
 void page_set_frames_presented(struct page *page, int presented);
+void page_set_images_defer(struct page *page, int defer);
 void page_set_yield(struct page *page, int (*yield)(void *context), void *context);
 int page_yield(void *context);
 void page_frame_presented(struct page *page);
@@ -1243,12 +1263,14 @@ int page_image_parsed(void *context, struct dom_element *element);
 void page_canvas_changed(void *context, struct dom_element *element, int resized);
 int page_paint_pixels_only(const struct page *page);
 void page_paint_pixels_taken(struct page *page);
+int page_paint_pixels_follow(const struct page *page);
 void page_paint_pixels_same(struct page *page);
 const struct img_bitmap *page_element_bitmap(void *context, struct dom_element *element, unsigned *flags);
 struct text_system *page_text_system(void *context);
 int page_images_checkpoint(struct page *page);
 int page_images_waiting(const struct page *page);
 int page_images_pending(const struct page *page);
+int page_images_decoding(const struct page *page);
 int page_images_ready(const struct page *page);
 
 /* The media of <video> and <audio> (media.c). */

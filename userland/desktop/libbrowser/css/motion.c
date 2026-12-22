@@ -178,11 +178,12 @@ struct motion_script {
 /*
  * The element's record.  The animations' clocks, one for each name of the style's animation-name (anim_count of them, in its order),
  * the channels any of them gives a value now (anim_mask), and whether the style asked for animations in the computation under way
- * (anim_seen).
+ * (anim_seen).  zoom is the zoom of the document its values were taken under (css_style.zoom_base; 0 before the first).
  */
 struct motion_record {
 	struct dom_element *element;
 	uint32_t born;
+	float zoom;
 	struct motion_channel channel[MOTION_CHANNELS_ALL];
 	struct motion_clock anim[CSS_ANIMATIONS];
 	int anim_count;
@@ -1216,6 +1217,117 @@ motion_channel_apply(
 	return motion_put(intern, style, kind, &from);
 }
 
+/* Scales the pixels of a length (a percentage's added pixels too). */
+static void
+motion_scale_length(
+	struct css_length *length,
+	float ratio)
+{
+	if (length->unit == CSS_UNIT_PX)
+		length->value *= ratio;
+	else if (length->unit == CSS_UNIT_PERCENT)
+		length->offset *= ratio;
+}
+
+/*
+ * Scales the pixels of a value the table owns (the functions are copied, and scaled in the copy): the lengths, the translations
+ * of the functions and of a matrix, and the distance of a perspective.  ENOMEM leaves the value as it was.
+ */
+static int
+motion_scale(
+	int channel,
+	struct motion_value *value,
+	float ratio)
+{
+	struct css_transform_op *ops;
+	int index;
+
+	switch (channel) {
+	case CSS_MOTION_TRANSFORM:
+		if (value->count <= 0)
+			return 0;
+		ops = malloc((size_t)value->count * sizeof(*ops));
+		if (ops == NULL)
+			return ENOMEM;
+		memcpy(ops, value->ops, (size_t)value->count * sizeof(*ops));
+		for (index = 0; index < value->count; index++) {
+			switch (ops[index].kind) {
+			case CSS_TRANSFORM_TRANSLATE:
+				motion_scale_length(&ops[index].length[0], ratio);
+				motion_scale_length(&ops[index].length[1], ratio);
+				ops[index].number[0] *= ratio;
+				break;
+			case CSS_TRANSFORM_MATRIX:
+				ops[index].number[4] *= ratio;
+				ops[index].number[5] *= ratio;
+				break;
+			case CSS_TRANSFORM_PERSPECTIVE:
+				ops[index].number[0] *= ratio;
+				break;
+			default:
+				break;
+			}
+		}
+		free((void *)value->ops);
+		value->ops = ops;
+		break;
+	case CSS_MOTION_TRANSLATE:
+		motion_scale_length(&value->translate[0], ratio);
+		motion_scale_length(&value->translate[1], ratio);
+		value->translate_z *= ratio;
+		break;
+	case CSS_MOTION_SCALE:
+	case MOTION_OPACITY:
+		break;
+	default:
+		motion_scale_length(&value->length, ratio);
+		break;
+	}
+	return 0;
+}
+
+/*
+ * The document's zoom changed since an element's record took its values (a device pixel for a CSS pixel is another): its
+ * lengths were scaled, not changed.  Each value the cascade gave last becomes the one it gives now, so that no transition starts,
+ * and a transition that runs goes on to the value the cascade gives now from its first value scaled (the same CSS pixels), at
+ * the time it had.  One that can no longer move there (the same computation changed the value to auto) ends.
+ */
+static int
+motion_rezoom(
+	struct motion_record *record,
+	const struct css_style *style,
+	float ratio)
+{
+	struct motion_channel *channel;
+	struct motion_value base;
+	int kind;
+	int error;
+
+	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
+		channel = &record->channel[kind];
+		if (!channel->has_last || channel->animated)
+			continue;
+		motion_get(style, kind, &base);
+		error = motion_keep(&channel->last, &base);
+		if (error != 0)
+			return error;
+		if (channel->run == NULL)
+			continue;
+		error = motion_scale(kind, &channel->run->from, ratio);
+		if (error != 0)
+			return error;
+		if (!motion_interpolable(kind, &channel->run->from, &base)) {
+			motion_run_free(channel->run);
+			channel->run = NULL;
+			continue;
+		}
+		error = motion_keep(&channel->run->to, &base);
+		if (error != 0)
+			return error;
+	}
+	return 0;
+}
+
 /*
  * Starts, runs and ends the transitions of an element's style, which the cascade just computed.  An element is looked at once it
  * has a transition (a duration or a delay that makes a positive time) for one of the properties or an animation that gives values;
@@ -1240,6 +1352,13 @@ css_motions_apply(
 	record = motion_find(motions, element);
 	if (record == NULL && style->transition_duration == NULL && style->transition_delay == NULL)
 		return 0;
+
+	/* A new zoom of the document scales the values, which is no change of them. */
+	if (record != NULL && record->zoom > 0.0f && style->zoom_base > 0.0f && record->zoom != style->zoom_base) {
+		error = motion_rezoom(record, style, style->zoom_base / record->zoom);
+		if (error != 0)
+			return error;
+	}
 	now = motion_now(motions);
 	motion_items(style, items);
 	any = 0;
@@ -1261,6 +1380,7 @@ css_motions_apply(
 	}
 	if (record == NULL)
 		return 0;
+	record->zoom = style->zoom_base;
 
 	/* An animation the style no longer asks for is forgotten (a new one with the same name begins again). */
 	if (!record->anim_seen && record->anim_count > 0) {

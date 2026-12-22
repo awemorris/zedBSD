@@ -1598,18 +1598,32 @@ its type, and on arm64 gives that alignment to the structure, as GCC and clang
 do.
 .B "struct { char c; unsigned a : 7; unsigned b : 2; } __attribute__((packed))"
 has size 3 and alignment 1.
-Such a bit-field is read and written as the smallest unit of 1, 2, 4 or 8
-bytes inside the structure or union that covers its bytes.
-Where no such unit lies inside the structure or union
+A bit-field is read and written as a unit of 1, 2, 4 or 8 bytes that covers
+its bytes and lies in the bytes it may use: the bit-fields next to it that no
+bit-field of width 0 separates are one memory location with it, and any other
+member, and a bit-field on the other side of a bit-field of width 0, is
+another, so a unit never covers a byte of those.
+.B "struct { char c; unsigned x : 24; }"
+reads and writes x as 3 bytes at offset 1, not as the 4 bytes of an
+.BR unsigned ,
+and
+.B "struct { char c; unsigned x : 8; char d; }"
+as the one byte at offset 1.
+This holds for a bit-field that is not packed too.
+Where no such unit lies in those bytes
 .RB ( "unsigned b : 32"
 after
 .B "unsigned a : 4"
-in a packed structure of 5 bytes, or
+in a packed structure of 5 bytes,
+.B "unsigned x : 24"
+before a
+.BR char ,
+or
 .B "unsigned a : 20"
 in a packed union of 3 bytes),
 the unit starts at the first byte of the bit-field and only the bytes of it
-inside the structure or union are read and written, in pieces of 4, 2 and 1
-bytes, so that nothing outside the structure or union is touched.
+that the bit-field may use are read and written, in pieces of 4, 2 and 1
+bytes, so that nothing else is touched.
 A bit-field that touches 9 bytes is an error.
 The attribute
 .B aligned
@@ -2008,6 +2022,34 @@ outside, to a label inside one is an error.
 The word
 .B __extension__
 before an expression is accepted and has no effect.
+.TP
+.B "a local label"
+The declaration
+.RB \(lq "__label__ " "a, b;" \(rq
+at the start of a block makes labels that only that block can name; a
+label of the same name outside the block is hidden in it.
+Accepted in every revision and never reported.
+Each local label that a
+.B goto
+names has to be defined in its block, and a declaration after the first item of
+a block is an error.
+.TP
+.B "the address of a label"
+.TQ
+.B "a computed goto"
+.RB \(lq && "label" \(rq
+is a
+.B "void *"
+that is not null and is different for each label of the function whose address
+is taken, and
+.RB \(lq "goto *" "expression" ";" \(rq
+jumps to the label whose address the pointer holds.
+Accepted in every revision and never reported.
+The value is the address of the function plus the number of the label in it
+(from 1), so it is a constant that a static initializer can hold, and it is not
+an address in the code itself; a pointer that is not the address of a label of
+the function is not a place the program may jump to.
+A jump out of the scope of a variable length array gives its stack back.
 .TP
 .B __asm__
 .TQ

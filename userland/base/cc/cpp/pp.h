@@ -437,6 +437,7 @@ struct pp_state {
 	const char *name_has_include;	/* interned "__has_include" (C23 6.10.2): an operator of #if and #elif in every standard, and a defined name for #ifdef */
 	const char *name_has_embed;	/* interned "__has_embed" (C23 6.10.2): as name_has_include */
 	const char *name_has_c_attribute;	/* interned "__has_c_attribute" (C23 6.10.2): as name_has_include; 0 for every attribute before C23 */
+	const char *name_has_builtin;	/* interned "__has_builtin": as name_has_include; 1 for a name the compiler knows as a builtin */
 	struct pp_embed_source *embeds;	/* the #embed expansions being read, innermost first; NULL for none */
 	int in_pragma_line;		/* 1 from the PRAGMA_BEGIN pp_next returned until its PRAGMA_END: a _Pragma operator met then is an error */
 	const char *name_omp;		/* interned "omp": the name space of OpenMP directives ([OMP52] 3.1) */
@@ -638,6 +639,15 @@ int pp_has_embed(struct pp_state *pp, const struct pp_token *tokens, size_t coun
  * (__has_c_attribute).
  */
 long pp_c_attribute_value(const char *prefix, const char *name, enum pp_standard standard);
+
+/*
+ * The value __has_builtin gives for a name: 1 for a name the compiler knows
+ * as a builtin function, or as a builtin keyword that is used like a
+ * function (__builtin_va_start, __builtin_va_arg, __builtin_va_end,
+ * __builtin_va_copy and __builtin_offsetof); 0 for every other name,
+ * including the type __builtin_va_list.  There is no error.
+ */
+int pp_builtin_value(const char *name);
 
 
 /*

@@ -235,6 +235,24 @@ struct net_http_framing {
 	int done;
 };
 
+/*
+ * What a response's header lines say of its caching, read before its body
+ * comes (net_http_peek_caching): the status, Cache-Control's max-age (-1
+ * when not given), no-store and no-cache, whether it has an ETag that is
+ * not empty, whether Vary names *, and its Content-Length when it gives
+ * one (has_length).
+ */
+struct net_http_caching {
+	int status;
+	long max_age;
+	int no_store;
+	int no_cache;
+	int etag;
+	int vary_any;
+	int has_length;
+	size_t length;
+};
+
 /* A request of the asynchronous loader, the loader, and a client of it (the requests of one thread). */
 struct net_loader;
 struct net_request;
@@ -332,6 +350,7 @@ int net_http_request_text_send(struct net_cookie_jar *jar, const struct net_url 
 void net_response_init(struct net_response *response);
 void net_http_framing_init(struct net_http_framing *framing);
 void net_http_framing_update(struct net_http_framing *framing, const unsigned char *raw, size_t length);
+int net_http_peek_caching(const unsigned char *raw, size_t length, struct net_http_caching *caching);
 int net_http_parse_response(struct net_cookie_jar *jar, const struct net_url *url, int cookie_context, const struct wb_buffer *raw, struct net_response *response, struct wb_buffer *location);
 int net_http_is_redirect(int status);
 int net_http_is_web(const char *scheme);

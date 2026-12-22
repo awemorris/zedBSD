@@ -1686,6 +1686,42 @@ test_inline_attributes(void)
 	check_function_marks("int setjmp(void *);\nint g(void *p) { return setjmp(p); }\nint h(void) { return 1; }\n", "h", IR_INLINE_DEFAULT, 0);
 }
 
+/* Checks that the cpp's list of builtins for __has_builtin holds every builtin of the front end's table. */
+static void
+test_has_builtin_list(void)
+{
+	const char *name;
+	size_t index;
+	size_t keyword;
+	static const char *const keywords[] = {
+		"__builtin_va_start",
+		"__builtin_va_arg",
+		"__builtin_va_end",
+		"__builtin_va_copy",
+		"__builtin_offsetof"
+	};
+
+	/* Every name of the table is known, and the table is not empty. */
+	CHECK(fe_builtin_table_name(0) != NULL);
+	for (index = 0; ; index++) {
+		name = fe_builtin_table_name(index);
+		if (name == NULL)
+			break;
+
+		CHECK_I64(pp_builtin_value(name), 1);
+	}
+
+	/* The keywords that are used like functions are known too. */
+	for (keyword = 0; keyword < sizeof(keywords) / sizeof(keywords[0]); keyword++)
+		CHECK_I64(pp_builtin_value(keywords[keyword]), 1);
+
+	/* The type and the unknown names are not. */
+	CHECK_I64(pp_builtin_value("__builtin_va_list"), 0);
+	CHECK_I64(pp_builtin_value("__builtin_no_such_function"), 0);
+	CHECK_I64(pp_builtin_value("foo"), 0);
+	CHECK_I64(pp_builtin_value(""), 0);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -1703,6 +1739,7 @@ main(void)
 	test_builtin_object_file();
 	test_builtin_extensions_pedantic();
 	test_builtin_system_header();
+	test_has_builtin_list();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_builtin");

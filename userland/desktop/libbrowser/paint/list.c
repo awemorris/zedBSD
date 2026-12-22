@@ -1710,20 +1710,20 @@ list_layer_groups(
 	}
 }
 
-/* Starts the clip of a box's clip-path inset() or url(), and reports whether there is one to end. */
+/* Starts the clip of a box's clip: rect() or clip-path, and reports whether there is one to end. */
 static int
 list_clip_path(
 	struct list_walk *walk,
 	const struct layout_box *box)
 {
+	struct layout_clip_shape shape;
+	struct paint_item item;
 	struct list_area area;
-	layout_unit inset[4];
 	layout_unit width;
 	layout_unit height;
-	layout_unit whole;
 	int side;
 
-	/* The border box, which the inset moves in from. */
+	/* The border box, which clip: rect() measures. */
 	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
 
@@ -1752,65 +1752,23 @@ list_clip_path(
 		return 1;
 	}
 
-	/* A url() clips to the shape its clipPath has, when it names one. */
-	if (box->style->clip_url != NULL) {
-		const struct layout_tree *tree;
-		const struct layout_box *owner;
-		struct layout_clip_shape shape;
-		struct paint_item item;
-
-		/* A generated box has no node of its own: its nearest ancestor's element names the document. */
-		owner = box;
-		while (owner != NULL && owner->node == NULL)
-			owner = owner->parent;
-		tree = walk->source != NULL ? walk->source : walk->tree;
-		if (walk->error != 0 || tree == NULL || tree->clip_lookup == NULL || owner == NULL || owner->node->type != DOM_ELEMENT)
-			return 0;
-		if (!tree->clip_lookup(tree->image_context, (const struct dom_element *)owner->node, box->style->clip_url, layout_to_px(width), layout_to_px(height), box->style->zoom_eff, &shape))
-			return 0;
-		memset(&item, 0, sizeof(item));
-		item.kind = PAINT_CLIP;
-		item.x = box->x + layout_from_px(shape.x);
-		item.y = box->y + layout_from_px(shape.y);
-		item.width = layout_from_px(shape.width);
-		item.height = layout_from_px(shape.height);
-		if (shape.radius[0] > 0.0f && shape.radius[1] > 0.0f) {
-			item.rounded = 1;
-			for (side = 0; side < 4; side++) {
-				item.radius[side][0] = layout_from_px(shape.radius[0]);
-				item.radius[side][1] = layout_from_px(shape.radius[1]);
-			}
-		}
-		walk->error = wb_vector_push(&walk->list->items, &item);
-		return 1;
-	}
-
-	/* A box without an inset is not clipped. */
-	if (!box->style->clip_inset)
+	/* inset(), the shape url() names, a circle, an ellipse, or the rectangle around a polygon. */
+	if (walk->error != 0 || !layout_clip_path_shape(walk->source != NULL ? walk->source : walk->tree, box, &shape))
 		return 0;
-
-	/* Each side's inset: pixels, or a percentage of the height (top, bottom) or the width (left, right). */
-	for (side = 0; side < 4; side++) {
-		whole = width;
-		if (side == CSS_TOP || side == CSS_BOTTOM)
-			whole = height;
-		inset[side] = 0;
-		if (box->style->clip[side].unit == CSS_UNIT_PX)
-			inset[side] = layout_from_px(box->style->clip[side].value);
-		if (box->style->clip[side].unit == CSS_UNIT_PERCENT)
-			inset[side] = (layout_unit)((float)whole * box->style->clip[side].value / 100.0f) + layout_from_px(box->style->clip[side].offset);
+	memset(&item, 0, sizeof(item));
+	item.kind = PAINT_CLIP;
+	item.x = box->x + layout_from_px(shape.x);
+	item.y = box->y + layout_from_px(shape.y);
+	item.width = layout_from_px(shape.width);
+	item.height = layout_from_px(shape.height);
+	if (shape.radius[0] > 0.0f && shape.radius[1] > 0.0f) {
+		item.rounded = 1;
+		for (side = 0; side < 4; side++) {
+			item.radius[side][0] = layout_from_px(shape.radius[0]);
+			item.radius[side][1] = layout_from_px(shape.radius[1]);
+		}
 	}
-
-	/* The clip's rectangle. */
-	area.x = box->x + inset[CSS_LEFT];
-	area.y = box->y + inset[CSS_TOP];
-	area.width = width - inset[CSS_LEFT] - inset[CSS_RIGHT];
-	area.height = height - inset[CSS_TOP] - inset[CSS_BOTTOM];
-	if (area.width < 0)
-		area.width = 0;
-	if (area.height < 0)
-		area.height = 0;
-	list_clip_rect(walk, &area);
+	walk->error = wb_vector_push(&walk->list->items, &item);
 
 	/* The clip is started. */
 	return 1;
@@ -7153,7 +7111,8 @@ list_backdrop(
 	for (ancestor = box->parent; ancestor != NULL && ancestor->parent != NULL; ancestor = ancestor->parent) {
 		if (ancestor->style->backdrop_filter_count != 0 || ancestor->style->filter_count != 0 ||
 		    ancestor->style->opacity < 1.0f || ancestor->style->mix_blend_mode != 0 ||
-		    ancestor->style->clip_inset != 0 || ancestor->style->clip_url != NULL || ancestor->style->clip_rect != 0 ||
+		    ancestor->style->clip_inset != 0 || ancestor->style->clip_url != NULL || ancestor->style->clip_shape != NULL ||
+		    ancestor->style->clip_rect != 0 ||
 		    ancestor->style->will_change_contains != 0 || ancestor->style->view_transition_name != NULL)
 			return;
 	}
@@ -9904,6 +9863,7 @@ snapshot_image(
 	}
 	if (bitmap->pixels == NULL) {
 		*own = *bitmap;
+		own->waiting = 0;
 		return 0;
 	}
 	error = img_bitmap_create(own, bitmap->width, bitmap->height);
