@@ -528,7 +528,7 @@
     });
     (function () {
       var desc = Object.getOwnPropertyDescriptor(Animation.prototype, 'currentTime');
-      Object.defineProperty(Animation.prototype, 'currentTime', {
+      OBJECT_DEFINE_PROPERTY(Animation.prototype, 'currentTime', {
         get: desc.get,
         set: function (v) { REFLECT_APPLY(desc.set, this, [v]); if (this._pseudo) refreshPseudo(this); },
         configurable: true, enumerable: true

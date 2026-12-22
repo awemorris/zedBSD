@@ -19,7 +19,7 @@
     tag(PerformanceEventTiming, 'PerformanceEventTiming');
     def(g, 'PerformanceEventTiming', PerformanceEventTiming);
     var Wrapped = g.PerformanceObserver, previous = Object.getOwnPropertyDescriptor(Wrapped, 'supportedEntryTypes');
-    Object.defineProperty(Wrapped, 'supportedEntryTypes', {
+    OBJECT_DEFINE_PROPERTY(Wrapped, 'supportedEntryTypes', {
       get: function () { return Object.freeze(REFLECT_APPLY(previous.get, Wrapped, []).concat(['event', 'first-input']).sort()); },
       configurable: true, enumerable: true
     });

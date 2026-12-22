@@ -9,7 +9,7 @@
     var fontsLoad = native.fontsLoad;
     function notFont(font) { return new SAFE_DOM_EXCEPTION("Could not resolve '" + font + "' as a font.", 'SyntaxError'); }
     function netError() { return new SAFE_DOM_EXCEPTION('A network error occurred.', 'NetworkError'); }
-    Object.defineProperty(g.Document.prototype, 'fonts', {
+    OBJECT_DEFINE_PROPERTY(g.Document.prototype, 'fonts', {
       get: function () {
         var doc = this, set = REFLECT_APPLY(desc.get, this, []);
         if (set && typeof set.load !== 'function') {

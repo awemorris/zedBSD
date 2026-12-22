@@ -23,7 +23,7 @@ a newline and has no control character (a tab or a carriage return
 included).  The output is committed; the build does not run this script.
 
 --check exits 0 if both files are as the script would write them, 1 if one
-differs, and 2 if an input is wrong (a message `gen-prelude: <file>: <why>`
+differs, and 2 if an input is wrong (a file of bind/prelude/ that calls the raw Object.defineProperty or Reflect.defineProperty is wrong too; a message `gen-prelude: <file>: <why>`
 goes to the standard error).  Writing a file also touches bind/prelude.c so
 that a build that looks at the times of the .c and .h files rebuilds.
 """
@@ -77,6 +77,23 @@ def read_body(path):
     for char in body:
         if char != "\n" and ord(char) < 0x20:
             raise InputError("%s: a control character (0x%02x) in the body" % (name, ord(char)))
+    return body
+
+
+# A call of the raw Object.defineProperty or Reflect.defineProperty: the files of bind/prelude/ define through the wrapper of head.js (it names the
+# getter and the setter of an accessor), which takes the two functions in its own declaration (a declaration does not call them, so it is not a match).
+RAW_DEFINE = re.compile(r"\b(?:Object|Reflect)\.defineProperty\s*\(")
+
+
+def read_prelude_body(name):
+    """Returns the body of bind/prelude/NAME.js; raises InputError if the file is wrong or defines a property through the raw function."""
+    path = os.path.join(PRELUDE_DIR, name + ".js")
+    body = read_body(path)
+    match = RAW_DEFINE.search(body)
+    if match is not None:
+        line = body.count("\n", 0, match.start()) + 1 + HEADER.count("\n")
+        raise InputError("%s:%d: a call of %s; use OBJECT_DEFINE_PROPERTY or REFLECT_DEFINE_PROPERTY (they name an accessor's functions)" %
+                         (os.path.relpath(path, LIBBROWSER), line, match.group(0).rstrip("( \t")))
     return body
 
 
@@ -151,8 +168,8 @@ def make_group_inc(groups):
 
 def build_outputs():
     """Returns [(path, content)] of the two files."""
-    body = "".join(read_body(os.path.join(PRELUDE_DIR, part + ".js")) for part in PARTS)
-    net = read_body(os.path.join(PRELUDE_DIR, "net.js"))
+    body = "".join(read_prelude_body(part) for part in PARTS)
+    net = read_prelude_body("net")
     languages = []
     for name in sorted(os.listdir(INTL_DIR)):
         tag, extension = os.path.splitext(name)

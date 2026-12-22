@@ -10,9 +10,9 @@
       hidden(this, '_node', node);
       hidden(this, '_offset', offset);
     }
-    Object.defineProperty(CaretPosition.prototype, 'offsetNode', { get: function () { return this._node; }, configurable: true, enumerable: true });
-    Object.defineProperty(CaretPosition.prototype, 'offset', { get: function () { return this._offset; }, configurable: true, enumerable: true });
-    Object.defineProperty(CaretPosition.prototype, Symbol.toStringTag, { value: 'CaretPosition', configurable: true });
+    OBJECT_DEFINE_PROPERTY(CaretPosition.prototype, 'offsetNode', { get: function () { return this._node; }, configurable: true, enumerable: true });
+    OBJECT_DEFINE_PROPERTY(CaretPosition.prototype, 'offset', { get: function () { return this._offset; }, configurable: true, enumerable: true });
+    OBJECT_DEFINE_PROPERTY(CaretPosition.prototype, Symbol.toStringTag, { value: 'CaretPosition', configurable: true });
     def(CaretPosition.prototype, 'getClientRect', function getClientRect() {
       var range = document.createRange(), r, c = native.caretRect ? native.caretRect(this._node, this._offset) : null;
       if (c) return new g.DOMRect(c[0], c[1], 0, c[2]);

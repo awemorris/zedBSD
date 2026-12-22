@@ -4,7 +4,7 @@
 
   // ---- document.scrollingElement: the root element (this engine has no quirks-mode body scrolling)
   if (typeof g.Document === 'function' && !('scrollingElement' in g.Document.prototype)) {
-    Object.defineProperty(g.Document.prototype, 'scrollingElement', {
+    OBJECT_DEFINE_PROPERTY(g.Document.prototype, 'scrollingElement', {
       get: function () { return this.documentElement; }, configurable: true, enumerable: true
     });
   }

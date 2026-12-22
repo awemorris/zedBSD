@@ -182,8 +182,8 @@
     ['STYLE_RULE:1', 'CHARSET_RULE:2', 'IMPORT_RULE:3', 'MEDIA_RULE:4', 'FONT_FACE_RULE:5', 'PAGE_RULE:6', 'KEYFRAMES_RULE:7', 'KEYFRAME_RULE:8',
       'NAMESPACE_RULE:10', 'COUNTER_STYLE_RULE:11', 'SUPPORTS_RULE:12', 'FONT_FEATURE_VALUES_RULE:14'].forEach(function (p) {
       var kv = p.split(':');
-      Object.defineProperty(CSSRule, kv[0], { value: +kv[1], enumerable: true });
-      Object.defineProperty(CSSRule.prototype, kv[0], { value: +kv[1], enumerable: true });
+      OBJECT_DEFINE_PROPERTY(CSSRule, kv[0], { value: +kv[1], enumerable: true });
+      OBJECT_DEFINE_PROPERTY(CSSRule.prototype, kv[0], { value: +kv[1], enumerable: true });
     });
     tag(CSSRule, 'CSSRule');
 
@@ -440,11 +440,17 @@
     }
     tag(CSSPositionTryDescriptors, 'CSSPositionTryDescriptors');
     function camel(p) { return p.replace(/-([a-z])/g, function (m, c) { return c.toUpperCase(); }); }
+    // The accessors of one name of a property (each name has its own getter and setter, named after it).
+    function tryAccessor(name, p) {
+      OBJECT_DEFINE_PROPERTY(CSSPositionTryDescriptors.prototype, name, { __proto__: null,
+        get: function () { return this.getPropertyValue(p); },
+        set: function (v) { this.setProperty(p, v); },
+        enumerable: true, configurable: true
+      });
+    }
     TRY_PROPS.forEach(function (p) {
-      function get() { return this.getPropertyValue(p); }
-      function set(v) { this.setProperty(p, v); }
-      Object.defineProperty(CSSPositionTryDescriptors.prototype, p, { get: get, set: set, enumerable: true, configurable: true });
-      if (camel(p) !== p) Object.defineProperty(CSSPositionTryDescriptors.prototype, camel(p), { get: get, set: set, enumerable: true, configurable: true });
+      tryAccessor(p, p);
+      if (camel(p) !== p) tryAccessor(camel(p), p);
     });
     class CSSPositionTryRule extends CSSRule {
       get name() { return this._prelude; }
@@ -682,8 +688,8 @@
       }
       return l;
     }
-    Object.defineProperty(SheetProto, 'cssRules', { get: function () { REFLECT_APPLY(nativeRules.get, this, []); return sheetList(this); }, enumerable: true, configurable: true });
-    Object.defineProperty(SheetProto, 'rules', {
+    OBJECT_DEFINE_PROPERTY(SheetProto, 'cssRules', { get: function () { REFLECT_APPLY(nativeRules.get, this, []); return sheetList(this); }, enumerable: true, configurable: true });
+    OBJECT_DEFINE_PROPERTY(SheetProto, 'rules', {
       get: function () {
         try { REFLECT_APPLY(nativeRules.get, this, []); } catch (e) {
           if (e && e.name === 'SecurityError') throw new DOMException("Failed to read the 'rules' property from 'CSSStyleSheet': Cannot access rules", 'SecurityError');
@@ -729,15 +735,15 @@
     var P = ML.prototype, sheets = new WeakMap();
     function sheetOf(l) { var s = sheets.get(l); if (!s) throw new TypeError('Illegal invocation'); return s; }
     function text(l) { return items(native.sheetMedia(sheetOf(l))).join(', '); }
-    Object.defineProperty(P, 'mediaText', { get: function () { return text(this); }, set: function (v) { native.sheetMediaSet(sheetOf(this), v === null ? '' : String(v)); }, enumerable: true, configurable: true });
-    Object.defineProperty(P, 'length', { get: function () { return items(native.sheetMedia(sheetOf(this))).length; }, enumerable: true, configurable: true });
+    OBJECT_DEFINE_PROPERTY(P, 'mediaText', { get: function () { return text(this); }, set: function (v) { native.sheetMediaSet(sheetOf(this), v === null ? '' : String(v)); }, enumerable: true, configurable: true });
+    OBJECT_DEFINE_PROPERTY(P, 'length', { get: function () { return items(native.sheetMedia(sheetOf(this))).length; }, enumerable: true, configurable: true });
     def(P, 'item', function item(i) { var l = items(native.sheetMedia(sheetOf(this))); i = i >>> 0; return i < l.length ? l[i] : null; });
     def(P, 'appendMedium', function appendMedium(m) { var s = sheetOf(this), l = items(native.sheetMedia(s)); m = String(m).replace(/\s+/g, ' ').replace(/^ | $/g, ''); if (m === '' || l.indexOf(m) >= 0) return; l.push(m); native.sheetMediaSet(s, l.join(', ')); });
     def(P, 'deleteMedium', function deleteMedium(m) { var s = sheetOf(this), l = items(native.sheetMedia(s)), i; m = String(m).replace(/\s+/g, ' ').replace(/^ | $/g, ''); i = l.indexOf(m); if (i < 0) throw new DOMException("Failed to execute 'deleteMedium' on 'MediaList': Failed to delete '" + m + "'.", 'NotFoundError'); l.splice(i, 1); native.sheetMediaSet(s, l.join(', ')); });
     def(P, 'toString', function toString() { return text(this); });
-    Object.defineProperty(P, Symbol.toStringTag, { value: 'MediaList', configurable: true });
+    OBJECT_DEFINE_PROPERTY(P, Symbol.toStringTag, { value: 'MediaList', configurable: true });
     def(g, 'MediaList', ML);
-    Object.defineProperty(SS.prototype, 'media', {
+    OBJECT_DEFINE_PROPERTY(SS.prototype, 'media', {
       get: function () {
         var l = lists.get(this), self = this;
         native.sheetMedia(this);
@@ -757,7 +763,7 @@
 
   // HTMLLinkElement.disabled reflects the disabled attribute (a disabled link names no sheet).
   if (typeof g.HTMLLinkElement === 'function' && !Object.getOwnPropertyDescriptor(g.HTMLLinkElement.prototype, 'disabled')) {
-    Object.defineProperty(g.HTMLLinkElement.prototype, 'disabled', {
+    OBJECT_DEFINE_PROPERTY(g.HTMLLinkElement.prototype, 'disabled', {
       get: function () { return this.hasAttribute('disabled'); },
       set: function (v) { if (v) this.setAttribute('disabled', ''); else this.removeAttribute('disabled'); },
       configurable: true, enumerable: true
@@ -767,7 +773,7 @@
   ['HTMLStyleElement', 'HTMLLinkElement', 'SVGStyleElement'].forEach(function (name) {
     var C = g[name];
     if (typeof C !== 'function' || !C.prototype || Object.getOwnPropertyDescriptor(C.prototype, 'media')) return;
-    Object.defineProperty(C.prototype, 'media', {
+    OBJECT_DEFINE_PROPERTY(C.prototype, 'media', {
       get: function () { var v = this.getAttribute('media'); return v === null ? '' : v; },
       set: function (v) { this.setAttribute('media', String(v)); },
       configurable: true, enumerable: true
@@ -780,14 +786,14 @@
     d = Object.getOwnPropertyDescriptor(C.prototype, 'sheet');
     sheetGet = d && d.get;
     if (!Object.getOwnPropertyDescriptor(C.prototype, 'type')) {
-      Object.defineProperty(C.prototype, 'type', {
+      OBJECT_DEFINE_PROPERTY(C.prototype, 'type', {
         get: function () { var v = this.getAttribute('type'); return v === null ? '' : v; },
         set: function (v) { this.setAttribute('type', String(v)); },
         configurable: true, enumerable: true
       });
     }
     if (typeof sheetGet !== 'function' || Object.getOwnPropertyDescriptor(C.prototype, 'disabled')) return;
-    Object.defineProperty(C.prototype, 'disabled', {
+    OBJECT_DEFINE_PROPERTY(C.prototype, 'disabled', {
       get: function () { var s = REFLECT_APPLY(sheetGet, this, []); return s ? s.disabled : false; },
       set: function (v) { var s = REFLECT_APPLY(sheetGet, this, []); if (s) s.disabled = !!v; },
       configurable: true, enumerable: true
@@ -811,8 +817,8 @@
       if (options && typeof options === 'object' && options.disabled) sheet.disabled = true;
       return sheet;
     };
-    Object.defineProperty(C, 'prototype', { value: proto, writable: false, enumerable: false, configurable: false });
-    Object.defineProperty(proto, 'constructor', { value: C, writable: true, configurable: true, enumerable: false });
+    OBJECT_DEFINE_PROPERTY(C, 'prototype', { value: proto, writable: false, enumerable: false, configurable: false });
+    OBJECT_DEFINE_PROPERTY(proto, 'constructor', { value: C, writable: true, configurable: true, enumerable: false });
     def(g, 'CSSStyleSheet', C);
     function replaceSync(text) {
       var tmp, ts, n, i, info, a, b;
@@ -890,7 +896,7 @@
    ['CSSKeyframesRule', function (x) { return !!x && x.type === 7; }]].forEach(function (p) {
     if (g[p[0]]) return;
     var C = function () { throw new TypeError('Illegal constructor'); };
-    Object.defineProperty(C, 'name', { value: p[0] });
-    Object.defineProperty(C, Symbol.hasInstance, { value: p[1] });
+    OBJECT_DEFINE_PROPERTY(C, 'name', { value: p[0] });
+    OBJECT_DEFINE_PROPERTY(C, Symbol.hasInstance, { value: p[1] });
     def(g, p[0], C);
   });

@@ -9,7 +9,23 @@
   'use strict';
   var parseURL = native.parseURL;
   // Object.defineProperty as it is before the page's scripts run (the descriptors have no prototype for the page to add members to).
-  var OBJECT_DEFINE_PROPERTY = Object.defineProperty;
+  var OBJECT_DEFINE_PROPERTY_AS_IS = Object.defineProperty, REFLECT_DEFINE_PROPERTY_AS_IS = Reflect.defineProperty;
+  // An accessor's getter and setter are named "get KEY" and "set KEY", as the browser's own are: a function of the prelude that is not
+  // named (or is named get, set or after the key, as a function expression of a descriptor is) is given that name when it is defined.
+  function nameAccessor(f, prefix, key) {
+    var n;
+    if (typeof f !== 'function' || typeof key === 'symbol') return;
+    n = f.name;
+    if (n === '' || n === 'get' || n === 'set' || n === '' + key)
+      OBJECT_DEFINE_PROPERTY_AS_IS(f, 'name', { __proto__: null, value: prefix + key });
+  }
+  function nameAccessors(key, d) {
+    if (d === null || typeof d !== 'object') return;
+    nameAccessor(d.get, 'get ', key);
+    nameAccessor(d.set, 'set ', key);
+  }
+  function OBJECT_DEFINE_PROPERTY(o, key, d) { nameAccessors(key, d); return OBJECT_DEFINE_PROPERTY_AS_IS(o, key, d); }
+  function REFLECT_DEFINE_PROPERTY(o, key, d) { nameAccessors(key, d); return REFLECT_DEFINE_PROPERTY_AS_IS(o, key, d); }
   // A member of the web platform: enumerable as Web IDL makes it, but for an interface object or a namespace on the global object (a name
   // that starts with a capital letter), a symbol and the prelude's own state (a name that starts with _). An interface object put on the
   // global object is kept for publishMembers.
@@ -41,6 +57,7 @@
   // net.js, which runs after this, defines its members with the same def and publishes them when it ends.
   native.shared.def = def;
   native.shared.publishMembers = publishMembers;
+  native.shared.defineProperty = OBJECT_DEFINE_PROPERTY;
   // A Window attribute whose value is fixed for the window: an enumerable, configurable accessor of the global object whose getter
   // (named "get NAME") gives the value.
   function windowValue(name, v) {
@@ -85,7 +102,7 @@
       MAP_HAS = UNCURRY(Map.prototype.has), MAP_DELETE = UNCURRY(Map.prototype.delete);
   var REFLECT_APPLY = Reflect.apply, REFLECT_GET = Reflect.get, REFLECT_SET = Reflect.set, REFLECT_HAS = Reflect.has,
       REFLECT_OWN_KEYS = Reflect.ownKeys, REFLECT_GET_OWN_PROPERTY_DESCRIPTOR = Reflect.getOwnPropertyDescriptor,
-      REFLECT_DEFINE_PROPERTY = Reflect.defineProperty, REFLECT_DELETE_PROPERTY = Reflect.deleteProperty, REFLECT_GET_PROTOTYPE_OF = Reflect.getPrototypeOf;
+      REFLECT_DELETE_PROPERTY = Reflect.deleteProperty, REFLECT_GET_PROTOTYPE_OF = Reflect.getPrototypeOf;
   var SYMBOL_TO_STRING_TAG = Symbol.toStringTag;
   // What the check of a URL another window is navigated to makes (a page may replace the methods of strings and of regular expressions).
   var REGEXP_EXEC = UNCURRY(RegExp.prototype.exec);

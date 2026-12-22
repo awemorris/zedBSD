@@ -8,12 +8,12 @@
     var P = g.HTMLDialogElement.prototype;
     function isOpen(d) { return d.hasAttribute('open'); }
     function modal(d) { return d.__zedModal === true; }
-    Object.defineProperty(P, 'open', {
+    OBJECT_DEFINE_PROPERTY(P, 'open', {
       get: function () { return isOpen(this); },
       set: function (v) { if (v) { if (!isOpen(this)) this.setAttribute('open', ''); } else if (isOpen(this)) this.close(); },
       configurable: true, enumerable: true
     });
-    Object.defineProperty(P, 'returnValue', {
+    OBJECT_DEFINE_PROPERTY(P, 'returnValue', {
       get: function () { return this.__zedReturn === undefined ? '' : this.__zedReturn; },
       set: function (v) { hidden(this, '__zedReturn', String(v)); },
       configurable: true, enumerable: true
