@@ -16193,6 +16193,8 @@ cascade_animation_mix(
 	}
 	number = cascade_animation_number(style, group, &least, &most);
 	if (number != NULL) {
+		float mixed;
+
 		mixed = *cascade_animation_number(from, group, &least, &most);
 		mixed += (*cascade_animation_number(to, group, &least, &most) - mixed) * share;
 		*number = mixed < least ? least : mixed > most ? most : mixed;
