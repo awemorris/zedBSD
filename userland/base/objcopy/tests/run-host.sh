@@ -30,9 +30,9 @@ fail() {
 	exit 1
 }
 
-# The tools of the fixtures: the zcc assembler, linker, nm and archiver.
+# The tools of the fixtures: the zcc compiler, assembler, linker, nm and archiver.
 zcc=$root/build/zcc/bin
-if [ ! -x "$zcc/as" ] || [ ! -x "$zcc/ld" ] || [ ! -x "$zcc/nm" ] || [ ! -x "$zcc/ar" ]; then
+if [ ! -x "$zcc/cc" ] || [ ! -x "$zcc/as" ] || [ ! -x "$zcc/ld" ] || [ ! -x "$zcc/nm" ] || [ ! -x "$zcc/ar" ]; then
 	(cd "$root" && make PLATFORM=x86_64 toolchain-zcc) > "$work/tools.log" 2>&1 ||
 		fail "building the zcc host tools, see $work/tools.log"
 fi
@@ -44,13 +44,29 @@ for source in "$script_dir"/fixtures/*.s; do
 done
 "$zcc/ld" -static -o "$work/fixtures/binary.exe" "$work/fixtures/binary.o" || fail "linking binary.exe"
 
+# Compiles and links the freestanding programs that become UEFI applications:
+# a position-independent file for each machine, and one with no relocation.
+mkdir -p "$work/sysroot"
+for machine in x86_64 aarch64 riscv64; do
+	"$zcc/cc" --target=$machine --sysroot="$work/sysroot" -c -fPIE -ffreestanding \
+		-o "$work/fixtures/pie-$machine.o" "$script_dir/fixtures/efi-app.c" || fail "compiling the $machine UEFI fixture"
+	"$zcc/ld" --target=$machine -pie -e efi_main -o "$work/fixtures/pie-$machine.elf" \
+		"$work/fixtures/pie-$machine.o" || fail "linking the $machine UEFI fixture"
+done
+"$zcc/cc" --target=x86_64 --sysroot="$work/sysroot" -c -fPIE -ffreestanding \
+	-o "$work/fixtures/norel-x86_64.o" "$script_dir/fixtures/efi-norel.c" || fail "compiling the UEFI fixture without relocations"
+"$zcc/ld" --target=x86_64 -pie -e efi_main -o "$work/fixtures/norel-x86_64.elf" \
+	"$work/fixtures/norel-x86_64.o" || fail "linking the UEFI fixture without relocations"
+
 # Builds the command and the test program.
 cflags="-std=c11 -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -I $root"
 common=$root/userland/base/common
 gcc $cflags -o "$work/objcopy" \
 	"$root/userland/base/objcopy/main.c" "$root/userland/base/objcopy/binary.c" \
-	"$root/userland/base/objcopy/rewrite.c" "$common/elf_file.c" "$common/elf_strip.c" \
-	"$common/elf_symbols.c" || fail "building objcopy"
+	"$root/userland/base/objcopy/rewrite.c" "$root/userland/base/objcopy/pe.c" "$common/elf_file.c" \
+	"$common/elf_strip.c" "$common/elf_symbols.c" || fail "building objcopy"
+gcc $cflags -o "$work/pe-test" \
+	"$script_dir/pe-test.c" "$root/userland/base/objcopy/pe.c" "$common/elf_file.c" || fail "building pe-test"
 gcc $cflags -o "$work/objcopy-test" \
 	"$script_dir/objcopy-test.c" "$root/userland/base/objcopy/binary.c" \
 	"$root/userland/base/objcopy/rewrite.c" "$common/elf_file.c" "$common/elf_strip.c" \
@@ -66,6 +82,33 @@ count=$(tail -n 1 "$work/objcopy-test.log" | sed -n 's/^checks \([0-9][0-9]*\)$/
 	cat "$work/objcopy-test.log"
 	fail "objcopy-test printed no check count"
 }
+
+# The UEFI applications: made by the command, then checked on their own by the
+# script that is written from the PE/COFF specification, and by loading.
+for machine in x86_64 aarch64 riscv64; do
+	"$work/objcopy" -O efi-app-$machine "$work/fixtures/pie-$machine.elf" "$work/fixtures/pie-$machine.efi" || fail "-O efi-app-$machine ran"
+	/usr/bin/python3 "$root/mk/tools/check-efi-image.py" --machine $machine --elf "$work/fixtures/pie-$machine.elf" "$work/fixtures/pie-$machine.efi" > "$work/check-$machine.log" 2>&1 || {
+		cat "$work/check-$machine.log"
+		fail "check-efi-image of the $machine fixture"
+	}
+done
+"$work/objcopy" -O efi-app-x86_64 "$work/fixtures/norel-x86_64.elf" "$work/fixtures/norel-x86_64.efi" || fail "-O efi-app-x86_64 of the file with no relocation ran"
+/usr/bin/python3 "$root/mk/tools/check-efi-image.py" --machine x86_64 --elf "$work/fixtures/norel-x86_64.elf" "$work/fixtures/norel-x86_64.efi" > "$work/check-norel.log" 2>&1 || {
+	cat "$work/check-norel.log"
+	fail "check-efi-image of the file with no relocation"
+}
+
+# Runs the tests of the PE loader and of the refusals.
+"$work/pe-test" "$work/fixtures" > "$work/pe-test.log" 2>&1 || {
+	cat "$work/pe-test.log"
+	fail "pe-test"
+}
+pe_count=$(tail -n 1 "$work/pe-test.log" | sed -n 's/^checks \([0-9][0-9]*\)$/\1/p')
+[ -n "$pe_count" ] || {
+	cat "$work/pe-test.log"
+	fail "pe-test printed no check count"
+}
+count=$((count + pe_count + 4))
 
 # The command line tests start here.
 oc=$work/objcopy
@@ -191,5 +234,60 @@ status=$?
 status=$?
 [ "$status" -eq 2 ] || fail "-B gives status 2 (is $status)"
 
-echo "objcopy-tests: PASS ($((count + cli_checks)) checks)"
+# A file with no relative relocation has no .reloc section and an empty directory.
+step
+nsec=$(/usr/bin/python3 -c "
+import struct,sys
+d=open(sys.argv[1],'rb').read()
+pe=struct.unpack_from('<I',d,0x3c)[0]
+print(struct.unpack_from('<H',d,pe+6)[0], struct.unpack_from('<II',d,pe+24+112+40))
+" "$work/fixtures/norel-x86_64.efi")
+[ "$nsec" = "3 (0, 0)" ] || fail "a file with no relocation has 3 sections and an empty relocation directory (is $nsec)"
+
+# The refusals of the command line: the usage status and no output file.
+step
+"$oc" -O efi-app-x86_64 "$fx/pie-x86_64.elf" 2> "$cli/e1.err"
+status=$?
+[ "$status" -eq 2 ] || fail "-O efi-app without an output gives status 2 (is $status)"
+grep 'needs an output file' "$cli/e1.err" > /dev/null || fail "the missing output message"
+step
+"$oc" -O efi-app-x86_64 -j .text "$fx/pie-x86_64.elf" "$cli/e2.efi" 2> "$cli/e2.err"
+status=$?
+[ "$status" -eq 2 ] || fail "-O efi-app with -j gives status 2 (is $status)"
+[ ! -e "$cli/e2.efi" ] || fail "no output is made when -j is refused"
+step
+"$oc" --no-base-relocations "$fx/pie-x86_64.elf" "$cli/e3.efi" 2> "$cli/e3.err"
+status=$?
+[ "$status" -eq 2 ] || fail "--no-base-relocations without -O efi-app gives status 2 (is $status)"
+step
+"$oc" -O efi-app-x86_64 "$fx/binary.exe" "$cli/e4.efi" 2> "$cli/e4.err"
+status=$?
+[ "$status" -eq 1 ] || fail "an executable of a fixed address gives status 1 (is $status)"
+grep 'not a position-independent file (ET_DYN)' "$cli/e4.err" > /dev/null || fail "the fixed address message"
+[ ! -e "$cli/e4.efi" ] || fail "no output is made for a fixed-address executable"
+step
+"$oc" -O efi-app-aarch64 "$fx/pie-x86_64.elf" "$cli/e5.efi" 2> "$cli/e5.err"
+status=$?
+[ "$status" -eq 1 ] || fail "a machine mismatch gives status 1 (is $status)"
+grep 'machine does not match efi-app-aarch64' "$cli/e5.err" > /dev/null || fail "the machine message"
+step
+"$oc" -O efi-app-x86_64 --no-base-relocations "$fx/pie-x86_64.elf" "$cli/e6.efi" 2> "$cli/e6.err"
+status=$?
+[ "$status" -eq 1 ] || fail "--no-base-relocations of an image at 0x200 gives status 1 (is $status)"
+grep 'needs the image to start at 0x1000 (it starts at 0x200)' "$cli/e6.err" > /dev/null || fail "the start address message"
+
+# The converted riscv64 loader is the same bytes as the file of the script it replaces,
+# when the loader's ELF file and flat image of the vf2 build are there (VF2_UEFI_DIR).
+vf2=${VF2_UEFI_DIR:-$root/build/vf2/uefi}
+if [ -f "$vf2/bootriscv64.elf" ] && [ -f "$vf2/bootriscv64.bin" ]; then
+	step
+	"$oc" -O efi-app-riscv64 --no-base-relocations "$vf2/bootriscv64.elf" "$cli/vf2.efi" || fail "the vf2 loader converted"
+	/usr/bin/python3 "$root/mk/platform-vf2/tools/make-bootriscv64.py" --force --elf "$vf2/bootriscv64.elf" --binary "$vf2/bootriscv64.bin" "$cli/vf2-script.efi" || fail "the script made the vf2 loader"
+	cmp "$cli/vf2.efi" "$cli/vf2-script.efi" > /dev/null || fail "the vf2 loader is the same bytes as the script's"
+	vf2_note=" including the vf2 loader"
+else
+	vf2_note=" (vf2 loader not compared: no $vf2/bootriscv64.elf)"
+fi
+
+echo "objcopy-tests: PASS ($((count + cli_checks)) checks)$vf2_note"
 exit 0

@@ -7,7 +7,8 @@
 
 /*
  * Declares the parts of the objcopy command that work on ELF files held in
- * memory: the flat binary image and the rewritten ELF file.
+ * memory: the flat binary image, the rewritten ELF file and the PE32+ file of
+ * a UEFI application.
  *
  * Both parts read a file opened by elf_file_open and never change it.  They
  * return 0, EINVAL when the file or the options cannot be honoured, or
@@ -52,12 +53,13 @@ struct objcopy_renames {
  * EINVAL answer fills with a one-line reason.
  */
 struct objcopy_options {
-	const char *output_format;	/* NULL (same as input) or "binary" or "elf32-powerpc" */
+	const char *output_format;	/* NULL (same as input) or "binary" or "efi-app-x86_64", "efi-app-aarch64", "efi-app-riscv64" */
 	struct objcopy_names only;	/* sections to keep, none given means all */
 	struct objcopy_names remove;	/* sections to remove */
 	struct objcopy_renames renames;	/* symbols to rename */
 	int strip_all;			/* remove what is not needed to run or link */
 	int strip_debug;		/* remove the debugging sections */
+	int no_base_relocations;	/* a UEFI application gets no base relocation table */
 	char *message;
 	size_t message_size;
 };
@@ -79,5 +81,16 @@ int objcopy_write_binary(const struct elf_file *file, const struct objcopy_optio
  * On success *out is a new malloc'd image of *out_size bytes.
  */
 int objcopy_rewrite_elf(const struct elf_file *file, const struct objcopy_options *options, unsigned char **out, size_t *out_size);
+
+/*
+ * Makes the PE32+ file of a UEFI application from a position-independent ELF
+ * file.
+ *
+ * The output format of the options names the machine.  Each loadable segment
+ * becomes one section; the relative relocations of the ELF file become the
+ * base relocation table unless the options ask for none.  On success *out is
+ * a new malloc'd file of *out_size bytes.
+ */
+int objcopy_write_efi(const struct elf_file *file, const struct objcopy_options *options, unsigned char **out, size_t *out_size);
 
 #endif
