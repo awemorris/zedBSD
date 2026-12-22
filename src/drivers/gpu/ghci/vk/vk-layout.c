@@ -1981,10 +1981,12 @@ update_copy(
 	uint32_t index;
 	int error;
 
-	/* Both sets, of the session, and both bindings. */
+	/* Both sets, of the session and of one device (a descriptor holds its device's addresses), and both bindings. */
 	source_object = ghci_vk_object_find(session, GHCI_VK_DESCRIPTOR_SET, (uint64_t)(uintptr_t)copy->srcSet);
 	target_object = ghci_vk_object_find(session, GHCI_VK_DESCRIPTOR_SET, (uint64_t)(uintptr_t)copy->dstSet);
 	if (source_object == NULL || target_object == NULL || source_object->as.set == NULL || target_object->as.set == NULL)
+		return EINVAL;
+	if (source_object->device != target_object->device)
 		return EINVAL;
 	source = source_object->as.set;
 	target = target_object->as.set;

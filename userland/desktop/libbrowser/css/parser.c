@@ -190,6 +190,7 @@ static struct token_range parser_trim(struct token_range range);
 static int parser_keep_data_names(struct css_sheet *sheet, const struct css_token *tokens, size_t count);
 static int parser_data_name(const struct css_token *token);
 static int parser_keep_attr_names(struct css_sheet *sheet, const struct css_token *tokens, size_t count);
+static void parser_note_ordered(struct css_sheet *sheet, const struct css_token *tokens, size_t count);
 static size_t parser_attr_name(const struct css_token *tokens, size_t count, size_t index);
 
 /* A sheet whose first part was parsed (css_sheet_prepare): the sheet, its tokens, and the text they came from. */
@@ -265,6 +266,8 @@ parser_sheet_front(
 	/* The identifiers attr() reads attributes by, wherever they are. */
 	if (error == 0)
 		error = parser_keep_attr_names(sheet, *tokens, *count);
+	if (error == 0)
+		parser_note_ordered(sheet, *tokens, *count);
 	if (error != 0) {
 		wb_arena_loose_free(*tokens);
 		*tokens = NULL;
@@ -771,8 +774,62 @@ css_sheet_rule_count(
 	return sheet->rule_count;
 }
 
+/* Resolves the URL a declaration names (one in each entry of a multiple background's list); one the resolver cannot resolve stays. */
+static int
+parser_resolve_declaration(
+	struct css_declaration *declaration,
+	css_url_resolver resolve,
+	void *context)
+{
+	struct css_value *item;
+	struct vm_string *resolved;
+	size_t entry;
+	int error;
+
+	/* A list of a multiple background carries a URL in each of its entries. */
+	if (declaration->value.kind == CSS_VALUE_LAYERS && declaration->value.layers != NULL) {
+		for (entry = 0; entry < declaration->value.layers->count; entry++) {
+			item = &declaration->value.layers->items[entry];
+			if (item->kind != CSS_VALUE_URL || item->url == NULL)
+				continue;
+			error = resolve(context, item->url, &resolved);
+			if (error == ENOMEM)
+				return error;
+			if (error == 0)
+				item->url = resolved;
+		}
+		return 0;
+	}
+
+	/* A content value carries a URL in each of its url() items. */
+	if (declaration->value.kind == CSS_VALUE_CONTENT && declaration->value.content != NULL) {
+		for (entry = 0; entry < declaration->value.content->count; entry++) {
+			if (declaration->value.content->items[entry].kind != CSS_CONTENT_ITEM_URL)
+				continue;
+			error = resolve(context, declaration->value.content->items[entry].text, &resolved);
+			if (error == ENOMEM)
+				return error;
+			if (error == 0)
+				declaration->value.content->items[entry].text = resolved;
+		}
+		return 0;
+	}
+
+	/* Only a URL value is resolved. */
+	if (declaration->value.kind != CSS_VALUE_URL || declaration->value.url == NULL)
+		return 0;
+
+	/* The resolver's URL replaces the written one. */
+	error = resolve(context, declaration->value.url, &resolved);
+	if (error == ENOMEM)
+		return error;
+	if (error == 0)
+		declaration->value.url = resolved;
+	return 0;
+}
+
 /*
- * Resolves every URL the sheet's declarations name (and its imports)
+ * Resolves every URL the sheet's declarations name (those of its keyframes too, and its imports)
  * with the caller's resolver, so that they no longer depend on where the
  * sheet came from.
  */
@@ -782,8 +839,7 @@ css_sheet_resolve_urls(
 	css_url_resolver resolve,
 	void *context)
 {
-	struct css_declaration *declaration;
-	struct css_value *item;
+	struct css_keyframe *frame;
 	struct vm_string *resolved;
 	size_t rule;
 	size_t position;
@@ -793,33 +849,21 @@ css_sheet_resolve_urls(
 	/* The declarations of every rule. */
 	for (rule = 0; rule < sheet->rule_count; rule++) {
 		for (position = 0; position < sheet->rules[rule].declaration_count; position++) {
-			declaration = &sheet->rules[rule].declarations[position];
-
-			/* A list of a multiple background carries a URL in each of its entries. */
-			if (declaration->value.kind == CSS_VALUE_LAYERS && declaration->value.layers != NULL) {
-				for (entry = 0; entry < declaration->value.layers->count; entry++) {
-					item = &declaration->value.layers->items[entry];
-					if (item->kind != CSS_VALUE_URL || item->url == NULL)
-						continue;
-					error = resolve(context, item->url, &resolved);
-					if (error == ENOMEM)
-						return error;
-					if (error == 0)
-						item->url = resolved;
-				}
-				continue;
-			}
-
-			/* Only a URL value is resolved. */
-			if (declaration->value.kind != CSS_VALUE_URL || declaration->value.url == NULL)
-				continue;
-
-			/* The resolver's URL replaces the written one; one it cannot resolve stays. */
-			error = resolve(context, declaration->value.url, &resolved);
-			if (error == ENOMEM)
+			error = parser_resolve_declaration(&sheet->rules[rule].declarations[position], resolve, context);
+			if (error != 0)
 				return error;
-			if (error == 0)
-				declaration->value.url = resolved;
+		}
+	}
+
+	/* The declarations of every keyframe. */
+	for (rule = 0; rule < sheet->keyframe_count; rule++) {
+		for (entry = 0; entry < sheet->keyframes[rule].frame_count; entry++) {
+			frame = &sheet->keyframes[rule].frames[entry];
+			for (position = 0; position < frame->declaration_count; position++) {
+				error = parser_resolve_declaration(&frame->declarations[position], resolve, context);
+				if (error != 0)
+					return error;
+			}
 		}
 	}
 
@@ -4575,6 +4619,32 @@ parser_keep_data_names(
 
 	/* Succeeded: the names are kept. */
 	return 0;
+}
+
+/* Notes in the sheet whether it writes a counter or a quote, wherever the word is. */
+static void
+parser_note_ordered(
+	struct css_sheet *sheet,
+	const struct css_token *tokens,
+	size_t count)
+{
+	static const char *const words[] = {
+		"counter-reset", "counter-increment", "counter-set", "counter", "counters",
+		"open-quote", "close-quote", "no-open-quote", "no-close-quote"
+	};
+	size_t index;
+	size_t word;
+
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type != CSS_TOKEN_IDENT && tokens[index].type != CSS_TOKEN_FUNCTION)
+			continue;
+		for (word = 0; word < sizeof(words) / sizeof(words[0]); word++) {
+			if (css_ident_equal(&tokens[index], words[word])) {
+				sheet->orders_content = 1;
+				return;
+			}
+		}
+	}
 }
 
 /*

@@ -191,7 +191,7 @@ bind_surface_prototype(
 		return EINVAL;
 
 	/* Reads the interface object's prototype, which no script can change (it is neither writable nor configurable). */
-	key = vm_key_from_ascii(window->realm->heap, "prototype");
+	key = vm_common_key_get(window->realm->heap, VM_COMMON_KEY_PROTOTYPE);
 	if (key == VM_VALUE_EMPTY)
 		return ENOMEM;
 	found = vm_object_get_own_ordinary(constructor, key, &property);
@@ -232,8 +232,9 @@ bind_surface_trace(
 }
 
 /*
- * Frees what the window keeps of the table, and takes the realm's maker back
- * (a value made later then reads as undefined).
+ * Frees what the window keeps of the table.  The realm keeps its maker, which
+ * still makes the language's own built-ins and gives undefined for a name of
+ * the table once the arrays are gone.
  *
  * The objects belong to the collector and are not touched.
  */
@@ -241,10 +242,6 @@ void
 bind_surface_release(
 	struct bind_window *window)
 {
-	/* A realm that has not the maker of this file has none of the window's to take back. */
-	if (window->realm->lazy_make == surface_lazy_make)
-		window->realm->lazy_make = NULL;
-
 	/* The arrays. */
 	free(window->surface_objects);
 	window->surface_objects = NULL;
@@ -276,9 +273,9 @@ surface_lazy_make(
 		return 0;
 	}
 
-	/* A realm whose window is gone makes nothing. */
+	/* A realm whose window is gone, or has let its table go, makes nothing. */
 	window = bind_window_of(realm);
-	if (window == NULL) {
+	if (window == NULL || window->surface_objects == NULL) {
 		*value = VM_VALUE_UNDEFINED;
 		return 0;
 	}
@@ -621,7 +618,9 @@ surface_define_operation(
 	const struct surface_interface *entry,
 	const struct surface_member *member)
 {
+	struct vm_property property;
 	struct vm_function *function;
+	struct vm_object *same;
 	const char *name;
 	vm_native native;
 	vm_value key;
@@ -648,26 +647,44 @@ surface_define_operation(
 		return 0;
 	}
 
-	/* A member keyed by a symbol: iteration's function is named for what it gives (entries of a map-like interface, values of the others). */
+	/*
+	 * A member keyed by a symbol.  Iteration's function is the same object as
+	 * another: the interface's entries (a map-like interface, whose entries
+	 * the table puts before the symbol-keyed members), or else the realm's
+	 * Array.prototype.values (an interface with an indexed getter, as
+	 * NodeList has).  A new function is made only when there is neither.
+	 */
 	name = "[Symbol.asyncIterator]";
 	symbol = VM_SYMBOL_ASYNC_ITERATOR;
+	same = NULL;
 	if (member->symbol == SURFACE_SYMBOL_ITERATOR) {
 		symbol = VM_SYMBOL_ITERATOR;
 		name = "values";
-		if (surface_has_member(entry, "entries"))
+		if (surface_has_member(entry, "entries")) {
 			name = "entries";
+			key = vm_key_from_ascii(realm->heap, "entries");
+			if (key == VM_VALUE_EMPTY)
+				return ENOMEM;
+			if (vm_object_get_own_ordinary(target, key, &property) > 0 && vm_value_is_object(*property.value))
+				same = (struct vm_object *)vm_value_as_cell(*property.value);
+		} else {
+			same = realm->intrinsics[VM_INTRINSIC_ARRAY_VALUES];
+		}
 	} else if (member->symbol != SURFACE_SYMBOL_ASYNC_ITERATOR) {
 		return EINVAL;
 	}
 
-	/* The function. */
-	error = js_builtin_function(realm, name, member->length, native, NULL, &function);
-	if (error != 0)
-		return error;
+	/* The function: the one found, or a new one. */
+	if (same == NULL) {
+		error = js_builtin_function(realm, name, member->length, native, NULL, &function);
+		if (error != 0)
+			return error;
+		same = &function->object;
+	}
 
 	/* The property: writable and configurable, not enumerable. */
 	key = vm_symbol_key(realm, symbol);
-	error = vm_object_define(realm->heap, target, key, vm_value_cell(function), JS_BUILTIN_METHOD);
+	error = vm_object_define(realm->heap, target, key, vm_value_cell(same), JS_BUILTIN_METHOD);
 	if (error != 0)
 		return error;
 
@@ -823,7 +840,7 @@ surface_copy_parents(
 	/* The globals' constructors, then their prototypes (a function's prototype property is its own, which a page may reassign). */
 	realm = window->realm;
 	parents = window->surface_parents;
-	key = vm_key_from_ascii(realm->heap, "prototype");
+	key = vm_common_key_get(realm->heap, VM_COMMON_KEY_PROTOTYPE);
 	if (key == VM_VALUE_EMPTY)
 		return ENOMEM;
 	for (index = 0; index < (uint32_t)SURFACE_GLOBAL_COUNT; index++) {
@@ -840,7 +857,12 @@ surface_copy_parents(
 		parents[(uint32_t)SURFACE_GLOBAL_COUNT + index] = (struct vm_object *)vm_value_as_cell(*property.value);
 	}
 
-	/* The window's interface objects that a name of the table has as its parent or names as what it is. */
+	/*
+	 * The window's interface objects that a name of the table has as its
+	 * parent or names as what it is.  Only parent_kind is read: an interface
+	 * of existing objects whose existing_kind names a window's object must
+	 * be copied here too when the table first has one.
+	 */
 	for (index = 0; index < (uint32_t)SURFACE_INTERFACE_COUNT; index++) {
 		if (surface_interfaces[index].parent_kind != SURFACE_PARENT_BIND)
 			continue;

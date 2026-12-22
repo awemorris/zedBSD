@@ -43,10 +43,11 @@ program runs on Windows or Android, where there is no such compositor, so the wi
 the input come from the system and the devices libkeiland cannot reach are stubs.  A
 stubbed function does not fail the build: it returns `ENOTSUP` (or `NULL`, or 0, or does
 nothing, by its return type), so a program that uses a device must check the result.  The
-sound calls (`kl_audio_*`, `kl_system_audio_*`) are stubs in both layers today.  See
+system's audio controls (`kl_system_audio_*`) are stubs in all of them, and so are the
+playback streams (`kl_audio_*`) on Android.  See
 "Where libkeiland runs" in [docs/architecture/keiland.md](../../docs/architecture/keiland.md).
 
-The Linux layer below is the one that has a way to play sound.
+The Linux layer and the Windows layer below have a way to play sound.
 
 ## The Linux layer (`linux/`)
 
@@ -141,4 +142,40 @@ plays to `null`, with one line on the standard error.  The sink in use is printe
 line that starts with `keiland: sound:`.  `pulse` and `alsa` named explicitly do not
 fall back: if the device cannot be opened, the stream reports an error and the program
 goes on.  The design of the sinks and of the transport under them is in
+[the audio architecture](../../docs/architecture/audio.md#63-libkeiland-without-a-keiland-compositor).
+
+## The Windows layer (`win32/`)
+
+`win32/` builds libkeiland as a Windows program's library: the window, the input, the
+clipboard and the rest come from the system, and what Windows has no counterpart for
+is a stub (`unsupported.c`, written by `tools/stubs.py`).
+
+### Sound
+
+The streams of `kl_audio_*` work.  The program plays them itself, from a thread of the
+library per stream, to the default sound device through WASAPI (shared mode, driven by
+an event).  The audio engine of Windows converts the format and the rate, so a stream is
+opened with the format it asks for.  The environment variable `KEILAND_AUDIO`, read once,
+says where the sound goes:
+
+| Value | Where |
+| --- | --- |
+| unset, empty or `auto` | The default sound device.  Without one the stream runs against a clock, and moves to the device when one comes. |
+| `null` | Nothing is played.  The stream runs at its rate against the clock. |
+| `wav:<absolute directory>` | Each stream is written to a new file `stream-<pid>-<n>.wav` in the directory, which must exist. |
+
+The absolute directory starts with a drive (`C:\` or `C:/`) or `\\`.  A value that means
+nothing plays to `null`, with one line.  A stream follows the default device: when it
+changes, or the device is unplugged or disabled, the sound moves to the new default
+device within about a second; with no device the stream plays to the clock, so that a
+player's clock and its writing go on, and tries the device again each second and when
+Windows says a device came.  A stream is never lost, so `kl_audio_stream_dispatch` does
+not return `EPIPE` and no `KL_AUDIO_EVENT_LOST` comes.  `kl_audio_stream_open` does not
+wait for the device: the stream starts on the clock and moves to the device as soon as it
+opens.  A control that answers `ETIMEDOUT` (the thread was held up by a slow device) is
+still carried out later, and the next control answers `EAGAIN` until it is.  The time of `kl_audio_stream_position`
+is in the nanoseconds of the performance counter, the clock libbrowser's monotonic time
+uses.  What the sound is doing is printed on the standard error and to the debugger, as
+lines that start with `keiland: sound:`.  The system's audio controls (`kl_system_audio_*`)
+are Windows' own settings and are stubs here.  The design is in
 [the audio architecture](../../docs/architecture/audio.md#63-libkeiland-without-a-keiland-compositor).

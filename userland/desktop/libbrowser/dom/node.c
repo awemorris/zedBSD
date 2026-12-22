@@ -467,6 +467,7 @@ dom_insert_before(
 	} else {
 		parent->first_child = child;
 	}
+	dom_changes_linked(child);
 
 	/* A child-list change or new connection retires current inline source identities. */
 	node_style_reset(parent);
@@ -518,6 +519,7 @@ dom_remove(
 		child->document->removed(child->document, child);
 
 	/* Joins its neighbours, or moves the parent's ends past it. */
+	dom_changes_unlinking(child);
 	next = child->next;
 	if (child->previous != NULL) {
 		child->previous->next = child->next;

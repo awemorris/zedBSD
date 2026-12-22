@@ -399,6 +399,7 @@ static int list_shown_x(struct list_walk *walk, const struct text_font *font, co
 static void list_style_font(struct list_walk *walk, const struct css_style *style, struct text_font *font);
 static void list_text_run(struct list_walk *walk, const struct text_font *font, uint32_t color, const uint16_t *units, size_t length, layout_unit x, layout_unit baseline);
 static void list_image_item(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *image, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
+static int list_image_live(const struct layout_box *box, const struct img_bitmap *image);
 static void list_video_item(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *image, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static int list_video_context_ok(const struct list_walk *walk);
 static int list_video_eligible(const struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
@@ -6248,6 +6249,7 @@ list_image_item(
 	item.width = width;
 	item.height = height;
 	item.image = image;
+	item.live = list_image_live(box, image);
 
 	/* A video the page draws itself (its picture is in the bitmap) says whether a layer could show it, for the page to decide to ask for one. */
 	if (image->layer != 0) {
@@ -6259,6 +6261,20 @@ list_image_item(
 	error = wb_vector_push(&walk->list->items, &item);
 	if (error != 0)
 		walk->error = error;
+}
+
+/* Tells whether an image is the picture of a canvas or a video the box shows, which the page draws again while the list stands. */
+static int
+list_image_live(
+	const struct layout_box *box,
+	const struct img_bitmap *image)
+{
+	const struct dom_element *element;
+
+	if (box == NULL || box->image != image || box->node == NULL || box->node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)box->node;
+	return element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_CANVAS || element->tag == DOM_TAG_VIDEO);
 }
 
 /* Adds a video item: the rectangle a video fills, which a layer below the window may show. */
@@ -9067,8 +9083,44 @@ list_grow_shape(
 }
 
 /*
+ * Grows a rounded shape by an amount (less than 0 shrinks it), each round
+ * corner's radii by the amount alone, however small they are; a square
+ * corner stays square, and one brought to 0 on either axis is square.
+ */
+static void
+list_outset_shape(
+	const struct list_shape *shape,
+	layout_unit amount,
+	struct list_shape *grown)
+{
+	int corner;
+	int axis;
+
+	/* The rectangle. */
+	*grown = *shape;
+	grown->x = list_shadow_unit((int64_t)shape->x - amount);
+	grown->y = list_shadow_unit((int64_t)shape->y - amount);
+	grown->width = list_shadow_unit((int64_t)shape->width + 2 * (int64_t)amount);
+	grown->height = list_shadow_unit((int64_t)shape->height + 2 * (int64_t)amount);
+
+	/* Each round corner's radii. */
+	for (corner = 0; corner < 4; corner++) {
+		if (shape->radius[corner][0] <= 0 || shape->radius[corner][1] <= 0)
+			continue;
+		for (axis = 0; axis < 2; axis++)
+			grown->radius[corner][axis] = list_shadow_unit((int64_t)shape->radius[corner][axis] + amount);
+		if (grown->radius[corner][0] <= 0 || grown->radius[corner][1] <= 0) {
+			grown->radius[corner][0] = 0;
+			grown->radius[corner][1] = 0;
+		}
+	}
+}
+
+/*
  * Paints a box's outline: four rectangles of its width around the border box, moved out by its offset.  Around a
- * border box with round corners it follows them, its outer edge the border box grown by the offset and the width.
+ * border box with round corners it follows them, its outer edge the border box grown by the offset and the width,
+ * each radius by the same amount without the spread formula of a shadow (so its inner edge's radii are the border
+ * box's grown by the offset).
  */
 static void
 list_outline(
@@ -9113,7 +9165,7 @@ list_outline(
 
 	/* Round corners: rings (or dashes) of the grown shape. */
 	if (list_border_shape(box, &border)) {
-		list_grow_shape(&border, layout_from_px(box->style->outline_offset) + thickness, &outer);
+		list_outset_shape(&border, layout_from_px(box->style->outline_offset) + thickness, &outer);
 		edges.x = outer.x;
 		edges.y = outer.y;
 		edges.width = outer.width;
@@ -9995,6 +10047,7 @@ paint_transition_capture(
 	for (index = 0; index < list.items.count; index++) {
 		item = wb_vector_at(&list.items, index);
 		snapshot->items[index] = *item;
+		snapshot->items[index].live = 0;
 		if (item->kind == PAINT_TEXT && item->glyph_count != 0) {
 			memcpy(&snapshot->glyphs[used], item->glyphs, item->glyph_count * sizeof(*item->glyphs));
 			snapshot->items[index].glyphs = &snapshot->glyphs[used];

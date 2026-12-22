@@ -77,11 +77,13 @@ struct page_layout_args {
 /*
  * What the boxes of the elements painted differently are given in the tree
  * that stands (page_paint_patch_work): the page, and what a walk of the tree
- * found: the boxes of marked elements, how many of them take a new transform,
- * and how many boxes moved.
+ * found: the boxes of marked elements (marked: how many the walk can stop
+ * after, when it has given them all their values), how many of them take a
+ * new transform, and how many boxes moved.
  */
 struct page_paint_patch {
 	struct page *page;
+	size_t marked;
 	size_t found;
 	size_t moving;
 	size_t moved;
@@ -142,12 +144,20 @@ static void page_style_changed(void *context, struct dom_element *element);
 static void page_style_painted(void *context, struct dom_element *element);
 static int page_paint_patch_work(void *argument);
 static int page_paint_patch_walk(struct page *page, struct layout_tree *tree, int patch, struct page_paint_patch *walk);
-static size_t page_paint_marked(const struct dom_document *document);
+static size_t page_paint_marked(struct page *page, size_t *contents);
+/* The count of a walk of the marked elements that is not known, so does not let the walk pass any. */
+#define PAGE_PAINT_ALL	(~0U)
+/* The marked count of a walk that does not stop early. */
+#define PAGE_PAINT_NONE	((size_t)-1)
 static int page_paint_anchored(const struct layout_tree *tree);
 static int page_paint_patch_box(struct page *page, struct layout_tree *tree, struct layout_box *box, const struct css_style *from);
 static int page_paint_patch_texts(struct layout_tree *tree, struct layout_box *box, const struct layout_box *element_box, const struct css_style *from, int depth);
 static struct layout_box *page_lines_of(const struct layout_box *box);
-static int page_paint_color_patchable(const struct layout_box *box);
+static int page_paint_color_patchable(const struct layout_box *box, const struct layout_box *element_box, int depth);
+static void page_paint_patch_own_lines(struct layout_box *box);
+static const struct css_style *page_paint_contents_text(struct page *page, const struct layout_box *box);
+static const struct css_style *page_paint_contents_kept(struct page *page, const struct dom_node *node);
+static int page_paint_first_letter_above(const struct layout_box *box);
 static void page_paint_patch_fragments(const struct layout_box *box, uint32_t color);
 static int page_svg_picture_box(const struct layout_box *box);
 static void page_style_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after);
@@ -1750,7 +1760,7 @@ page_layout_run(
 	page->reuse_fonts = page->laid_out_fonts;
 	page->reuse_visits = page->visits_generation;
 	page->reuse_transition = page->transition_generation;
-	page->reuse_valid = !page->transition_on;
+	page->reuse_valid = 1;
 
 	/* Succeeded: the page is laid out. */
 	return 0;
@@ -2091,7 +2101,7 @@ page_layout_gate(
 		return 0;
 
 	/* The last complete layout, made as this one would be. */
-	if (!page->previous_laid_out || !page->reuse_valid || page->transition_on)
+	if (!page->previous_laid_out || !page->reuse_valid)
 		return 0;
 	if (page->css != page->reuse_engine || page->gathered != page->reuse_gathered)
 		return 0;
@@ -2158,7 +2168,7 @@ page_layout_previous(
 		return NULL;
 	if (page->images_whole_generation != page->reuse_images_whole || page->fonts_generation != page->reuse_fonts)
 		return NULL;
-	if (page->visits_generation != page->reuse_visits || page->transition_on || page->transition_generation != page->reuse_transition)
+	if (page->visits_generation != page->reuse_visits || page->transition_generation != page->reuse_transition)
 		return NULL;
 
 	/* A page whose last layout (and the styles computed since) asked for the sizes of query containers is laid out whole (the sizes are read from the previous tree). */
@@ -2526,6 +2536,7 @@ page_layout_verify(
 		css_engine_set_restyling(page->css, page_style_restyling, page);
 		css_engine_set_changed(page->css, page_style_changed, page);
 		css_engine_set_painted(page->css, page_style_painted, page);
+		css_engine_set_marks(page->css, 1);
 		if (replaced != NULL)
 			*replaced = 1;
 	} else {
@@ -2668,11 +2679,12 @@ struct page_transition_cache {
 	struct page_transition_plan plans[PAGE_TRANSITION_SLOTS];
 };
 
-/* The pass of the layouts being reported. */
+/* The pass of the layouts being reported, and whether an element of display: contents it reported has a transition (it has no box to tell). */
 struct page_transition_pass {
 	struct page *page;
 	uint32_t number;
 	struct page_transition_cache *cache;
+	int contents_found;
 };
 
 /* The entries being made for a plan. */
@@ -3041,21 +3053,21 @@ page_transition_forget(
 }
 
 /*
- * Reports the properties of one box's transition: a property that was reported by the pass before and has another value now starts its
- * events; the others are only remembered.  Gives the status of the prelude's call, or ENOMEM when a record cannot be kept.
+ * Reports the properties of one element's transition (with the style its box was given, or the element's own when it has no box): a
+ * property that was reported by the pass before and has another value now starts its events; the others are only remembered.  Gives the
+ * status of the prelude's call, or ENOMEM when a record cannot be kept.
  */
 static int
 page_transition_report(
 	struct page_transition_pass *pass,
-	const struct layout_box *box,
+	struct dom_element *element,
+	const struct css_style *given,
 	const struct page_transition_plan *plan)
 {
 	const struct page_transition_entry *entry;
 	struct dom_transition_record *record;
 	const struct css_style *cascaded;
-	const struct css_style *given;
 	struct css_style unmoved;
-	struct dom_element *element;
 	const struct css_style *style;
 	size_t index;
 	double key;
@@ -3064,9 +3076,7 @@ page_transition_report(
 	int changed;
 	int status;
 
-	/* A value a running transition moves is the cascade's here: the transition's own frames are no change.  A box cut around its blocks changes as its style was given. */
-	element = (struct dom_element *)box->node;
-	given = box->split_style != NULL ? box->split_style : box->style;
+	/* A value a running transition moves is the cascade's here: the transition's own frames are no change. */
 	cascaded = NULL;
 	for (index = 0; index < plan->count; index++) {
 		entry = &plan->entries[index];
@@ -3109,9 +3119,10 @@ page_transition_report(
 /*
  * The style of an element changes (told by the engine, with the style it kept and the one that takes its place): the properties that
  * have a transition in the new style and a different value from the old one are recorded with the old value as the last pass's, so
- * that the next pass starts their events.  Only an element that had a box in the last layout is looked at (an element that was not
- * shown has no value to change from), and a property the last layout already reported keeps that report; nothing is recorded while the
- * boxes are walked to tell the transitions (the walk writes the records of its pass then).  Runs no script.
+ * that the next pass starts their events.  Only an element the last layout showed is looked at (it had a box, or it is of display:
+ * contents above one; an element that was not shown has no value to change from), and a property the last layout already reported
+ * keeps that report; nothing is recorded while the boxes are walked to tell the transitions (the walk writes the records of its pass
+ * then).  Runs no script.
  */
 static void
 page_style_restyling(
@@ -3166,8 +3177,52 @@ page_style_restyling(
 }
 
 /*
+ * Reports the transitions of the elements of display: contents above a node that has a box: they have none of their own (their children's
+ * boxes go to their parent's), and are shown when their children are.  Each is marked as the walk marks an element it found a box for, so
+ * it is reported once; the climb ends at an element the pass marked, or at one that is not of display: contents.  Stops at a status the
+ * prelude's call gave.
+ */
+static int
+page_transitions_contents(
+	struct page_transition_pass *pass,
+	const struct dom_node *node)
+{
+	const struct page_transition_plan *plan;
+	const struct css_style *kept;
+	struct dom_element *element;
+	struct dom_node *up;
+	int depth;
+	int status;
+
+	up = node->parent;
+	for (depth = 0; depth <= LAYOUT_DEPTH_MAX && up != NULL && up->type == DOM_ELEMENT; depth++) {
+		element = (struct dom_element *)up;
+		if (element->transition_box_pass == pass->number)
+			return 0;
+		kept = css_engine_kept_style(pass->page->css, element);
+		if (kept == NULL || kept->display != CSS_DISPLAY_CONTENTS)
+			return 0;
+		element->transition_box_pass = pass->number;
+		if (kept->transition_duration != NULL || element->transition_count != 0U)
+			pass->contents_found = 1;
+		if (kept->transition_duration != NULL) {
+			status = page_transition_plan(pass->cache, kept, &plan);
+			if (status == 0)
+				status = page_transition_report(pass, element, kept, plan);
+			if (status != 0)
+				return status;
+		} else if (element->transition_count != 0U) {
+			page_transition_forget(element, pass->number);
+		}
+		up = up->parent;
+	}
+	return 0;
+}
+
+/*
  * Reports the boxes that have a transition (a duration and a delay that make a positive time) to the prelude, which starts the events of
- * a property whose value changed.  Stops at a status the prelude's call gave (the page ended, or no memory).
+ * a property whose value changed, and the elements of display: contents above them.  Stops at a status the prelude's call gave (the page
+ * ended, or no memory).
  */
 static int
 page_transitions_walk(
@@ -3183,13 +3238,19 @@ page_transitions_walk(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
 	for (child = box; child != NULL; child = child->next) {
+		if (child->node != NULL && !child->vt_tree && child->continuation == 0 && child->split_of == NULL) {
+			status = page_transitions_contents(pass, child->node);
+			if (status != 0)
+				return status;
+		}
 		if (child->node != NULL && child->node->type == DOM_ELEMENT && !child->vt_tree && child->continuation == 0 && child->split_of == NULL) {
 			element = (struct dom_element *)child->node;
 			element->transition_box_pass = pass->number;
 			if (child->style->transition_duration != NULL) {
+				/* A box cut around its blocks changes as its style was given. */
 				status = page_transition_plan(pass->cache, child->style, &plan);
 				if (status == 0)
-					status = page_transition_report(pass, child, plan);
+					status = page_transition_report(pass, element, child->split_style != NULL ? child->split_style : child->style, plan);
 				if (status != 0)
 					return status;
 			} else if (element->transition_count != 0U) {
@@ -3204,16 +3265,34 @@ page_transitions_walk(
 	return 0;
 }
 
-/* Whether an element had a box in the walk of a transition pass (the pass is the context). */
+/*
+ * Whether an element is shown by the layout the transition pass walked (the pass is the context): it had a box in the walk, or it is of
+ * display: contents (no box of its own, its children's boxes go to its parent's) and the element above it is shown.  An element above
+ * that has a shadow tree, or a parent that is not an element, gives no answer the walk can tell and counts as not shown.
+ */
 static int
 page_motion_shown(
 	void *context,
 	const struct dom_element *element)
 {
 	const struct page_transition_pass *pass;
+	const struct css_style *kept;
+	const struct dom_node *up;
+	int depth;
 
 	pass = context;
-	return element->transition_box_pass == pass->number;
+	for (depth = 0; depth <= LAYOUT_DEPTH_MAX; depth++) {
+		if (element->transition_box_pass == pass->number)
+			return 1;
+		kept = css_engine_kept_style(pass->page->css, element);
+		if (kept == NULL || kept->display != CSS_DISPLAY_CONTENTS)
+			return 0;
+		up = element->node.parent;
+		if (up == NULL || up->type != DOM_ELEMENT || ((const struct dom_element *)up)->shadow_root != NULL)
+			return 0;
+		element = (const struct dom_element *)up;
+	}
+	return 0;
 }
 
 /* Starts and stops the animation and transition events for the elements the layout shows animated. */
@@ -3237,17 +3316,20 @@ page_animations_sync(
 	if (pass.cache != NULL) {
 		pass.page = page;
 		pass.number = bind_transition_begin(page->window);
+		pass.contents_found = 0;
 		if (page_transitions_walk(&pass, page->layout.root, 0) == 0) {
 			bind_transition_end(page->window);
+			if (pass.contents_found)
+				found = 1;
 
-			/* An element with no box (it is display: none, or below an element that is) has no transition or animation going. */
+			/* An element that is not shown (it is display: none, or below an element that is) has no transition or animation going. */
 			css_motions_forget_unshown(page->motions, page_motion_shown, &pass);
 		} else {
 			found = 1;
 		}
 	}
 
-	/* No box has an animation or a transition: a tree whose boxes only take new painted values has none to tell either. */
+	/* No box (nor element of display: contents) has an animation or a transition: a tree whose boxes only take new painted values has none to tell either. */
 	page->motions_none = !found;
 
 	/* A transition or animation that runs needs a frame after each one, until it ends. */
@@ -3404,6 +3486,33 @@ page_paint_skip(
 }
 
 /*
+ * Takes the renewal of the scene the page's list went into (page_paint_pixels_only): the list shows the canvases and
+ * the videos as they are now, under a new number, and the shared style values go as after a paint.
+ */
+void
+page_paint_pixels_taken(
+	struct page *page)
+{
+	page->paint_generation = portable_atomic_add_fetch(&page_paint_next, 1U, PORTABLE_RELAXED);
+	page->painted_canvas = page->canvas_generation;
+	page->painted_media_picture = page->media_picture_generation;
+	css_engine_sweep_values(page->css);
+}
+
+/*
+ * Takes a renewal that found no picture changed (page_paint_pixels_only, paint_scene_renew with no scene): the scene
+ * the page's list went into shows the canvases and the videos as they are, under the number it has.
+ */
+void
+page_paint_pixels_same(
+	struct page *page)
+{
+	/* The drawings since are in the scene already. */
+	page->painted_canvas = page->canvas_generation;
+	page->painted_media_picture = page->media_picture_generation;
+}
+
+/*
  * Builds the display list of the laid out page with its focus ring and
  * caret (a work lent by page_paint).
  */
@@ -3423,6 +3532,7 @@ page_paint_work(
 	page->paint_generation = portable_atomic_add_fetch(&page_paint_next, 1U, PORTABLE_RELAXED);
 	page->paint_taken = 0;
 	page->painted_media = page->media_generation;
+	page->painted_media_picture = page->media_picture_generation;
 	page->painted_canvas = page->canvas_generation;
 	page->painted_images_pixels = page->images_pixels_generation;
 	page->painted_fonts_hidden = page->fonts_hidden_generation;
@@ -4042,13 +4152,17 @@ page_paint_patch_work(
 	struct page *page;
 	struct layout_tree *tree;
 	size_t marked;
+	size_t contents;
 	int error;
 
 	/* How many elements are marked. */
 	walk = argument;
 	page = walk->page;
 	tree = &page->previous_layout;
-	marked = page_paint_marked(page->document);
+	marked = page_paint_marked(page, &contents);
+
+	/* The walk may stop at the last marked element's box only when no text box of an element of display: contents is left to be given values. */
+	walk->marked = contents != 0 ? PAGE_PAINT_NONE : marked;
 
 	/* Each has one box, which can take its values; none takes a new transform in a tree an anchor places a box in (the anchor may be in what moves). */
 	error = page_paint_patch_walk(page, tree, 0, walk);
@@ -4068,36 +4182,59 @@ page_paint_patch_work(
 	return 0;
 }
 
-/* Counts a document's nodes marked as painted differently, going down the nodes that have the bit below them. */
+/*
+ * Counts a document's nodes marked as painted differently, going down the nodes that have the bit below them; not an
+ * element of display: contents with no shadow tree about it (page_paint_contents_kept), which has no box (the walk
+ * gives its text boxes its values); those are counted in contents.
+ */
 static size_t
 page_paint_marked(
-	const struct dom_document *document)
+	struct page *page,
+	size_t *contents)
 {
+	const struct dom_document *document;
+	unsigned left[LAYOUT_DEPTH_MAX + 1];
 	const struct dom_node *node;
+	unsigned depth;
 	size_t count;
 
-	/* The nodes in tree order, below a node only when it has the bit below it. */
+	/* The nodes in tree order, below a node only when a child of it has the bit or the bit below it; left is how many children of the parent at each depth are yet to be seen with one (PAGE_PAINT_ALL: not known). */
 	count = 0;
+	*contents = 0;
+	document = page->document;
+	depth = 0;
+	left[0] = PAGE_PAINT_ALL;
 	node = &document->node;
 	for (;;) {
-		if ((node->change & DOM_CHANGED_PAINT) != 0U)
-			count++;
+		if ((node->change & DOM_CHANGED_PAINT) != 0U) {
+			if (page_paint_contents_kept(page, node) == NULL)
+				count++;
+			else
+				(*contents)++;
+		}
+		if (depth <= LAYOUT_DEPTH_MAX && left[depth] != PAGE_PAINT_ALL && left[depth] != 0U &&
+		    (node->change & (DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)) != 0U)
+			left[depth]--;
 
 		/* Below it, when something there is marked. */
-		if ((node->change & DOM_CHANGED_PAINT_BELOW) != 0U && node->first_child != NULL) {
+		if ((node->change & DOM_CHANGED_PAINT_BELOW) != 0U && node->changed_layout != 0U && node->first_child != NULL) {
+			depth++;
+			if (depth <= LAYOUT_DEPTH_MAX)
+				left[depth] = node->changed_layout == DOM_CHANGED_UNCOUNTED ? PAGE_PAINT_ALL : node->changed_layout;
 			node = node->first_child;
 			continue;
 		}
 
-		/* The next node after its subtree, or the end. */
+		/* The next node after its subtree (none when no sibling left is marked), or the end. */
 		for (;;) {
 			if (node == &document->node)
 				return count;
-			if (node->next != NULL) {
+			if (node->next != NULL && (depth > LAYOUT_DEPTH_MAX || left[depth] != 0U)) {
 				node = node->next;
 				break;
 			}
 			node = node->parent;
+			depth--;
 		}
 	}
 }
@@ -4155,10 +4292,15 @@ page_paint_patch_walk(
 	struct page_paint_patch *walk)
 {
 	struct layout_box *pending[LAYOUT_DEPTH_MAX + 1];
+	const struct dom_node *seen[LAYOUT_DEPTH_MAX + 1];
+	unsigned left[LAYOUT_DEPTH_MAX + 1];
 	const struct css_style *from;
+	const struct dom_node *node;
 	struct layout_box *box;
+	const struct layout_box *lines;
 	unsigned depth;
 	unsigned whole;
+	int recolored;
 	int below;
 	int error;
 
@@ -4168,8 +4310,17 @@ page_paint_patch_walk(
 	walk->moved = 0;
 	depth = 0;
 	whole = LAYOUT_DEPTH_MAX + 2U;
+	left[0] = PAGE_PAINT_ALL;
+	seen[0] = NULL;
 	box = tree->root;
 	while (box != NULL) {
+		/* A box of a child of the parent box's element, marked or with a mark below it: one fewer of them is left to see. */
+		node = box->node;
+		if (left[depth] != PAGE_PAINT_ALL && left[depth] != 0U && node != NULL && node != seen[depth] && box->parent != NULL &&
+		    node->parent == box->parent->node && (node->change & (DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)) != 0U) {
+			left[depth]--;
+			seen[depth] = node;
+		}
 		if (box->node_element && box->node != NULL && (box->node->change & DOM_CHANGED_PAINT) != 0U) {
 			walk->found++;
 			from = css_engine_kept_style(page->css, (const struct dom_element *)box->node);
@@ -4179,7 +4330,7 @@ page_paint_patch_walk(
 				return EAGAIN;
 			if (!patch && page_svg_picture_box(box) && (!box->replaced || box->image == NULL || tree->image_lookup == NULL))
 				return EAGAIN;
-			if (!patch && box->style->paint_color != from->paint_color && !page_paint_color_patchable(box))
+			if (!patch && box->style->paint_color != from->paint_color && !page_paint_color_patchable(box, box, 0))
 				return EAGAIN;
 			if (layout_box_transform_differs(box, from)) {
 				if (patch)
@@ -4191,6 +4342,27 @@ page_paint_patch_walk(
 				error = page_paint_patch_box(page, tree, box, from);
 				if (error != 0)
 					return error;
+
+				/* The boxes the look found are all given their values. */
+				if (walk->found == walk->marked)
+					return 0;
+			}
+		}
+		/* A text box of an element of display: contents marked as painted differently: the element's values. */
+		from = page_paint_contents_text(page, box);
+		if (from != NULL) {
+			if (!patch && (box->pseudo != 0 || !layout_box_paint_patchable(tree, box, from) || page_paint_first_letter_above(box)))
+				return EAGAIN;
+			lines = page_lines_of(box);
+			if (!patch && box->style->paint_color != from->paint_color && (lines == NULL || lines->fragmented))
+				return EAGAIN;
+			if (patch) {
+				recolored = box->style->paint_color != from->paint_color;
+				error = layout_box_patch_paint(tree, box, from);
+				if (error != 0)
+					return error;
+				if (recolored)
+					page_paint_patch_fragments(box, from->paint_color);
 			}
 		}
 		below = depth >= whole || box->node == NULL || (box->node->change & (DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)) != 0U;
@@ -4200,12 +4372,28 @@ page_paint_patch_walk(
 			if (depth < whole && box->node_element && box->node != NULL && ((const struct dom_element *)box->node)->shadow_root != NULL)
 				whole = depth + 1U;
 			pending[depth++] = box->next;
+
+			/*
+			 * Below the box of an element that is not marked itself (its other boxes, of its pseudo-elements, are not
+			 * looked for), out of a shadow host's: the boxes of its marked children are counted, and the rest of the
+			 * boxes are passed once they are all seen.
+			 */
+			left[depth] = PAGE_PAINT_ALL;
+			seen[depth] = NULL;
+			if (depth < whole && box->node_element && box->node != NULL && (box->node->change & DOM_CHANGED_PAINT) == 0U &&
+			    box->node->changed_layout != DOM_CHANGED_UNCOUNTED)
+				left[depth] = box->node->changed_layout;
 			box = box->first_child;
 			continue;
 		}
 		box = box->next;
-		while (box == NULL && depth > 0)
+		if (left[depth] == 0U)
+			box = NULL;
+		while (box == NULL && depth > 0) {
 			box = pending[--depth];
+			if (left[depth] == 0U)
+				box = NULL;
+		}
 		if (depth < whole)
 			whole = LAYOUT_DEPTH_MAX + 2U;
 	}
@@ -4232,6 +4420,7 @@ page_paint_patch_box(
 	const struct img_bitmap *image;
 	struct img_bitmap was;
 	float density;
+	int recolored;
 	int error;
 
 	/*
@@ -4244,10 +4433,13 @@ page_paint_patch_box(
 			return error;
 	}
 
-	/* The box itself. */
+	/* The box itself, and the marker and the ellipses of its lines, which have its color. */
+	recolored = box->style->paint_color != from->paint_color;
 	error = layout_box_patch_paint(tree, box, from);
 	if (error != 0)
 		return error;
+	if (recolored)
+		page_paint_patch_own_lines(box);
 
 	/*
 	 * An inline svg's picture, drawn again of the styles and the markup of what is inside it (the table draws it again in
@@ -4297,6 +4489,12 @@ page_paint_patch_texts(
 		return 0;
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->kind == LAYOUT_ANONYMOUS_BLOCK && child->node == NULL) {
+			/* Its style has the element's color (box_anonymous_style), and so the marker and the ellipses of its lines. */
+			if (child->style->paint_color != from->paint_color || child->style->color != from->color) {
+				child->own_style->color = from->color;
+				child->own_style->paint_color = from->paint_color;
+				page_paint_patch_own_lines(child);
+			}
 			error = page_paint_patch_texts(tree, child, element_box, from, depth + 1);
 			if (error != 0)
 				return error;
@@ -4339,40 +4537,125 @@ page_lines_of(
 
 /*
  * Tells whether the color an element's box paints its text with can change without a new layout: the lines record it
- * in each fragment of the text (page_paint_patch_fragments gives them the new one), but not when they record it
- * otherwise too: in a marker or an ellipsis of the box's own lines, in a block whose first line has a style of its own,
- * or in an anonymous block's style.
+ * in each fragment of the text (page_paint_patch_fragments gives them the new one), in the marker and the ellipses of
+ * the box's own lines and of the anonymous blocks in it, whose style has it (page_paint_patch_own_lines), but not when
+ * the box or such a block has a ::first-line style of its own, nor when the lines are a fragment's.  element_box is the
+ * element's box, of which box is the box or an anonymous block in it.
  */
 static int
 page_paint_color_patchable(
-	const struct layout_box *box)
+	const struct layout_box *box,
+	const struct layout_box *element_box,
+	int depth)
 {
 	const struct layout_box *child;
 	const struct layout_box *lines;
-	size_t index;
 
 	/* The box's own lines. */
-	if (box->marker_length != 0 || box->first_line_style != NULL)
+	if (box->first_line_style != NULL || box->fragmented)
 		return 0;
-	for (index = 0; index < box->line_count; index++) {
-		if (box->lines[index].ellipsis != 0)
-			return 0;
-	}
 
-	/* The lines its text is in. */
+	/* The lines its text is in, and the anonymous blocks in it. */
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->kind == LAYOUT_ANONYMOUS_BLOCK && child->node == NULL)
-			return 0;
+		if (child->kind == LAYOUT_ANONYMOUS_BLOCK && child->node == NULL) {
+			if (depth >= LAYOUT_DEPTH_MAX || !page_paint_color_patchable(child, element_box, depth + 1))
+				return 0;
+			continue;
+		}
 		if (child->kind != LAYOUT_TEXT)
 			continue;
 		/* A text of the element's shadow root takes the host's style, but the walk that gives texts their color does not reach it. */
-		if (child->pseudo == 0 && child->node != NULL && child->node->parent != box->node)
+		if (child->pseudo == 0 && child->node != NULL && child->node->parent != element_box->node)
 			return 0;
 		lines = page_lines_of(child);
-		if (lines != NULL && (lines->first_line_style != NULL || lines->fragmented))
+		if (lines != NULL && lines->fragmented)
 			return 0;
 	}
 	return 1;
+}
+
+/* Gives the marker of a block's first line and the ellipses of its lines the color the block paints with now (no ::first-line style of its own). */
+static void
+page_paint_patch_own_lines(
+	struct layout_box *box)
+{
+	struct layout_line *line;
+	size_t index;
+	size_t at;
+
+	for (index = 0; index < box->line_count; index++) {
+		line = &box->lines[index];
+		if (line->ellipsis != 0)
+			line->ellipsis_color = box->style->paint_color;
+		for (at = 0; index == 0 && at < line->fragment_count; at++) {
+			if (line->fragments[at].box == box)
+				line->fragments[at].color = box->style->paint_color;
+		}
+	}
+}
+
+/*
+ * Gives the kept style of an element when it is of display: contents (it has no box), and neither it nor an element
+ * above it has a shadow tree (the boxes of its text may be the shadow tree's, with the style of a slot), and it is in
+ * the document's own tree, not a shadow tree; NULL otherwise and for a node that is not an element.
+ */
+static const struct css_style *
+page_paint_contents_kept(
+	struct page *page,
+	const struct dom_node *node)
+{
+	const struct dom_node *up;
+	const struct css_style *kept;
+
+	if (node->type != DOM_ELEMENT)
+		return NULL;
+	kept = css_engine_kept_style(page->css, (const struct dom_element *)node);
+	if (kept == NULL || kept->display != CSS_DISPLAY_CONTENTS)
+		return NULL;
+	for (up = node; up->parent != NULL; up = up->parent) {
+		if (up->type == DOM_ELEMENT && ((const struct dom_element *)up)->shadow_root != NULL)
+			return NULL;
+	}
+
+	/* An element inside a shadow tree has no marks below its host, so the walk may not reach it. */
+	if (up != &page->document->node)
+		return NULL;
+	return kept;
+}
+
+/*
+ * Gives the kept style of the element a text box is of, when the element is of display: contents (page_paint_contents_kept)
+ * and is marked as painted differently; NULL otherwise.
+ */
+static const struct css_style *
+page_paint_contents_text(
+	struct page *page,
+	const struct layout_box *box)
+{
+	const struct dom_node *parent;
+
+	if (box->kind != LAYOUT_TEXT || box->node == NULL || box->node->type == DOM_ELEMENT)
+		return NULL;
+	parent = box->node->parent;
+	if (parent == NULL || (parent->change & DOM_CHANGED_PAINT) == 0U)
+		return NULL;
+	return page_paint_contents_kept(page, parent);
+}
+
+/* Tells whether a box is in a block that has a ::first-letter style: its first letter has a box of its own, with that style. */
+static int
+page_paint_first_letter_above(
+	const struct layout_box *box)
+{
+	int depth;
+
+	for (depth = 0; box != NULL; box = box->parent) {
+		if ((box->style->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_FIRST_LETTER)) != 0)
+			return 1;
+		if (++depth > LAYOUT_DEPTH_MAX)
+			return 1;
+	}
+	return 0;
 }
 
 /* Gives the fragments of a text box, in the lines that hold them, the color it paints with now. */
@@ -4385,15 +4668,19 @@ page_paint_patch_fragments(
 	struct layout_line *line;
 	size_t index;
 	size_t at;
+	uint32_t painted;
 
 	lines = page_lines_of(box);
 	if (lines == NULL)
 		return;
 	for (index = 0; index < lines->line_count; index++) {
 		line = &lines->lines[index];
+		painted = color;
+		if (index == 0 && lines->first_line_style != NULL && color == lines->style->paint_color)
+			painted = lines->first_line_style->paint_color;
 		for (at = 0; at < line->fragment_count; at++) {
 			if (line->fragments[at].box == box)
-				line->fragments[at].color = color;
+				line->fragments[at].color = painted;
 		}
 	}
 }
@@ -4813,6 +5100,7 @@ page_gather_styles(
 	if (page->retired_css == NULL && page->css != NULL) {
 		/* The styles of the last layout stay, for what the new ones change from. */
 		css_engine_set_restyling(page->css, NULL, NULL);
+		css_engine_set_marks(page->css, 0);
 		page->retired_css = page->css;
 	} else {
 		css_engine_destroy(page->css);
@@ -4829,6 +5117,7 @@ page_gather_styles(
 	css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
 	css_engine_set_base_zoom(page->css, (float)page->device_scale);
 	css_engine_set_restyling(page->css, page_style_restyling, page);
+	css_engine_set_marks(page->css, 1);
 	css_engine_set_previous(page->css, page->retired_css);
 	css_engine_set_element_url_resolver(page->css, page_style_url, page);
 

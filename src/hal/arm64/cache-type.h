@@ -97,6 +97,12 @@ enum arm64_icache_sync {
  * by, only in a PIPT instruction cache: a VIPT one may keep lines of the
  * same bytes under another address, so any other type is invalidated
  * whole.
+ *
+ * Whichever is chosen, a synchronization of a frame holds for every
+ * address the frame is later fetched through, as long as its bytes have
+ * not changed: none is needed with DIC, an invalidation by address is
+ * chosen only where every CPU's instruction cache is PIPT, and any other
+ * type drops every line of every instruction cache.
  */
 static __inline enum arm64_icache_sync
 arm64_cache_type_icache_sync(
@@ -112,24 +118,6 @@ arm64_cache_type_icache_sync(
 
 	/* An instruction cache that may hold the bytes under another address. */
 	return ARM64_ICACHE_SYNC_WHOLE;
-}
-
-/*
- * Tells whether an earlier synchronization of a frame's instruction
- * stream holds for any later mapping of it, as long as its bytes have not
- * changed.
- *
- * That is so when no CPU needs its instruction cache invalidated (DIC), or
- * when every CPU's instruction cache is PIPT, since the earlier
- * invalidation by the direct map's address dropped the lines of the frame
- * whatever address code reaches it by.
- */
-static __inline int
-arm64_cache_type_isync_holds(
-	uint64_t ctr)
-{
-	/* Holds where no line of the frame can stay under another address. */
-	return arm64_cache_type_icache_sync(ctr) != ARM64_ICACHE_SYNC_WHOLE;
 }
 
 #endif

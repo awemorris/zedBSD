@@ -469,6 +469,35 @@ or PulseAudio) does the mixing. The system's audio controls (`kl_system_audio_*`
 the list of devices, volume, mute) belong to a Keiland compositor and are stubs
 here, answering "not supported".
 
+**On Windows.** The Windows layer of libkeiland (`apps/libkeiland/win32/`) also plays
+the streams itself, but it does not share the Linux code: its files are standard C
+that every Windows compiler takes, and the stream needs no transport because nothing
+is on the other side of a process. A stream has a ring in the process's memory and a
+pump thread, as above, and the pump plays to the default render device through WASAPI
+in shared mode, driven by an event. The audio engine converts the stream's format and rate
+to the device's, so the library has no resampler. `KEILAND_AUDIO` takes `auto` (WASAPI,
+also the default), `null` and `wav:<absolute directory>`, with the same clock devices
+as on Linux.
+
+Windows has no sound service that goes away while the process runs, so a stream is
+never lost: it does not tell `KL_AUDIO_EVENT_LOST` and its controls do not answer
+`EPIPE`. What changes is the device. The pump follows the default render device: it moves
+the stream to the new default when the system tells it changed, and when the device is
+unplugged or disabled (a call of WASAPI fails) it opens the default device again; with
+none, the stream plays to the null clock and WASAPI is tried again each second and when a
+device comes, so a player that depends on the stream's clock keeps running. When the
+default device changes, the new one is opened before the old one is let go, so a failed
+switch leaves the stream where it was; a device that failed is closed first. A device that
+fails within a second of being opened is not opened again at once: the stream plays to the
+null clock and WASAPI is tried a second later. The open of a stream does not wait for
+WASAPI, whose first open can be slow: it answers with the null clock and the pump opens
+WASAPI right after. A control that times out (`ETIMEDOUT`) is not dropped: the pump still
+carries it out when it comes to it, and the next control answers `EAGAIN` until then.
+The position heard is reckoned from the device clock of WASAPI, with the silence the pump
+adds to keep the device going left out, and its time is in the nanoseconds of the
+performance counter. The system's audio controls (`kl_system_audio_*`) are stubs; Windows'
+own settings do their work.
+
 ---
 
 ## 7. Hot-plug

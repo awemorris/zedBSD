@@ -4061,7 +4061,8 @@ remote_commit(
 
 	wb_mutex_unlock(&remotes->lock);
 
-	/* Laid out again when the page or its size changed, painted again when it shows otherwise. */
+	/* Laid out again when the page or its size changed, painted again when it shows otherwise (or its scene renewed). */
+	made = NULL;
 	changed = width != remote->laid_width || height != remote->laid_height || page_needs_layout(page);
 	if (changed) {
 		page_set_viewport(page, width, height);
@@ -4084,6 +4085,17 @@ remote_commit(
 			changed = 0;
 	} else {
 		needs_paint = page_needs_paint(page);
+		if (needs_paint && remote->scene != NULL && remote->scene_generation == page->paint_generation && page_paint_pixels_only(page) &&
+		    paint_scene_renew(remote->scene, &page->text, &made) == 0) {
+			/* A renewal that found no picture changed keeps the scene as it is. */
+			needs_paint = 0;
+			if (made != NULL) {
+				page_paint_pixels_taken(page);
+				changed = 1;
+			} else {
+				page_paint_pixels_same(page);
+			}
+		}
 		if (needs_paint) {
 			error = page_paint(page);
 			if (error != 0)
@@ -4099,19 +4111,21 @@ remote_commit(
 			remote->frame_tick_ns = wb_os_monotonic_ns() + REMOTE_FRAME_NS;
 		return;
 	}
-	if (!page->painted)
-		return;
-	if (page->paint_taken) {
-		error = page_paint(page);
+	if (made == NULL) {
+		if (!page->painted)
+			return;
+		if (page->paint_taken) {
+			error = page_paint(page);
+			if (error != 0)
+				return;
+		}
+
+		/* The scene, in place of the last one. */
+		error = paint_scene_make(&page->paint, &page->text, &made);
 		if (error != 0)
 			return;
+		page->paint_taken = 1;
 	}
-
-	/* The scene, in place of the last one. */
-	error = paint_scene_make(&page->paint, &page->text, &made);
-	if (error != 0)
-		return;
-	page->paint_taken = 1;
 	wb_mutex_lock(&remotes->lock);
 
 	old = remote->scene;

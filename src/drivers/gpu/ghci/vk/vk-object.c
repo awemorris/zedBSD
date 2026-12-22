@@ -408,7 +408,6 @@ ghci_vk_budget_give(
 	session->budget_used -= bytes;
 }
 
-/* Reports the bucket of a kind and identity. */
 /*
  * Unbinds every buffer and image of the session bound to a memory object
  * that goes: a later memory of the same identity is not theirs, and an
@@ -464,6 +463,7 @@ descriptors_unbind(
 	}
 }
 
+/* Reports the bucket of a kind and identity. */
 static uint32_t
 bucket_of(
 	enum ghci_vk_kind kind,

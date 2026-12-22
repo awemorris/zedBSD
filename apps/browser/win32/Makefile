@@ -5,14 +5,17 @@
 WIN32_ARCH ?= x86_64
 ifeq ($(WIN32_ARCH),x86_64)
 WIN32_NAME := win64
+WIN32_TRIPLE := x86_64-w64-mingw32
 else ifeq ($(WIN32_ARCH),aarch64)
 WIN32_NAME := winarm64
+WIN32_TRIPLE := aarch64-w64-mingw32
 else ifeq ($(WIN32_ARCH),i386)
 WIN32_NAME := win32
+# The toolchains name the 32-bit x86 Windows target i686.
+WIN32_TRIPLE := i686-w64-mingw32
 else
 $(error WIN32_ARCH must be x86_64, aarch64, or i386, not '$(WIN32_ARCH)')
 endif
-WIN32_TRIPLE := $(WIN32_ARCH)-w64-mingw32
 MIKUSCAPE_WIN32_BUILD ?= build/mikuscape-$(WIN32_NAME)
 
 # The compiler and the binutils prefix that goes with it.
@@ -35,6 +38,8 @@ WIN32_AR ?= $(WIN32_TOOL_PREFIX)ar
 WIN32_DLLTOOL ?= $(WIN32_TOOL_PREFIX)dlltool
 ifeq ($(WIN32_ARCH),x86_64)
 WIN32_DLLTOOL_MACHINE := i386:x86-64
+else ifeq ($(WIN32_ARCH),i386)
+WIN32_DLLTOOL_MACHINE := i386
 else
 WIN32_DLLTOOL_MACHINE := arm64
 endif
@@ -149,7 +154,12 @@ LIBKEILAND_WIN32_OWN_SOURCES := \
 	apps/libkeiland/win32/pointer.c \
 	apps/libkeiland/win32/drag.c \
 	apps/libkeiland/win32/drop.c \
-	apps/libkeiland/win32/dialog.c
+	apps/libkeiland/win32/dialog.c \
+	apps/libkeiland/win32/audio-stream.c \
+	apps/libkeiland/win32/audio-pump.c \
+	apps/libkeiland/win32/audio-wasapi.c \
+	apps/libkeiland/win32/audio-clock.c \
+	apps/libkeiland/win32/audio-math.c
 
 LIBKEILAND_WIN32_CRT_SOURCES := userland/desktop/libkeiland/ui/text.c
 LIBKEILAND_WIN32_STUB_SOURCES := apps/libkeiland/win32/unsupported.c

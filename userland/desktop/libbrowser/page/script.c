@@ -23,6 +23,7 @@
 #include "base/os-file.h"
 #include "base/os-time.h"
 #include "base/stats.h"
+#include "base/thread.h"
 #include "net/net.h"
 #include "base/os-error.h"
 
@@ -220,10 +221,12 @@ static const char *const script_types[] = {
 };
 
 static int script_settle_network(struct page *page, double wait, double *elapsed);
+static int script_settle_pause(double wait, double *elapsed);
 static int script_settle_rounds(struct page *page, double budget);
 static int script_requests_waiting(const struct page *page);
 static int page_fire_load_events(struct page *page);
 static void script_layout_fonts(struct page *page);
+static int script_prefetched_same_sheet(const struct page *page, const struct page_prefetched *entry);
 static void script_console(void *context, int level, const char *text, size_t length);
 static void script_time(void *context, const char *name, int known_inline, int64_t microseconds);
 static int script_window_opener(void *context);
@@ -899,6 +902,29 @@ page_sheet_jobs_end(
 	}
 }
 
+/* Whether another sheet fetched ahead, its parse begun, has the text of entry and its location up to the query. */
+static int
+script_prefetched_same_sheet(
+	const struct page *page,
+	const struct page_prefetched *entry)
+{
+	const struct page_prefetched *other;
+	size_t length;
+	size_t index;
+
+	length = strcspn(entry->location, "?#");
+	for (index = 0; index < page->prefetched.count; index++) {
+		other = *(struct page_prefetched **)wb_vector_at(&page->prefetched, index);
+		if (other == entry || other->sheet_job == NULL || other->bytes.length != entry->bytes.length)
+			continue;
+		if (strcspn(other->location, "?#") != length || memcmp(other->location, entry->location, length) != 0)
+			continue;
+		if (entry->bytes.length == 0 || memcmp(other->bytes.data, entry->bytes.data, entry->bytes.length) == 0)
+			return 1;
+	}
+	return 0;
+}
+
 /*
  * Keeps a script or a style sheet the view fetched before the document
  * was parsed: how its fetch ended (an errno value, or the status, the
@@ -980,8 +1006,13 @@ page_add_prefetched(
 	/* How the fetch ended, and the bytes it brought, taken. */
 	script_prefetched_set(entry, final_url, error, response_status, mime, headers, bytes);
 
-	/* A style sheet that came well has the first part of its parse made on the parse thread meanwhile (it is parsed on the page's thread without it when that fails). */
-	if (kind == NET_FETCH_STYLE && !page->sheet_jobs_ended && entry->error == 0 && entry->status >= 200 && entry->status <= 299)
+	/*
+	 * A style sheet that came well has the first part of its parse made on the parse thread meanwhile (it is parsed on
+	 * the page's thread without it when that fails), unless one fetched ahead from the same place up to its query has
+	 * the same text: its sheet is lent the parsed one then.
+	 */
+	if (kind == NET_FETCH_STYLE && !page->sheet_jobs_ended && entry->error == 0 && entry->status >= 200 && entry->status <= 299 &&
+	    !script_prefetched_same_sheet(page, entry))
 		(void)page_sheet_job_start(&entry->mime, entry->bytes.data, entry->bytes.length, &entry->sheet_job);
 
 	/* A module the parser passed before it came has what it imports start coming (the end of the parse tries again). */
@@ -1368,6 +1399,44 @@ script_settle_network(
 	*elapsed = (double)(after - before) / 1000000;
 
 	/* Succeeded: one actual network step completed outside child script/event dispatch. */
+	return 0;
+}
+
+/* Waits about wait milliseconds without a loader (only an engine's thread goes on meanwhile), and says how long it waited. */
+static int
+script_settle_pause(
+	double wait,
+	double *elapsed)
+{
+	struct wb_mutex mutex;
+	struct wb_cond cond;
+	uint64_t before;
+	uint64_t after;
+	int error;
+
+	/* A condition nobody signals, waited on until its limit. */
+	*elapsed = 0;
+	before = wb_os_monotonic_ns();
+	mutex.handle = NULL;
+	cond.handle = NULL;
+	error = wb_mutex_init(&mutex);
+	if (error == 0)
+		error = wb_cond_init(&cond);
+	if (error == 0) {
+		wb_mutex_lock(&mutex);
+		(void)wb_cond_wait_for(&cond, &mutex, (uint32_t)wait + 1U);
+		wb_mutex_unlock(&mutex);
+	}
+	wb_cond_destroy(&cond);
+	wb_mutex_destroy(&mutex);
+	if (error != 0)
+		return error;
+
+	/* The time that went by. */
+	after = wb_os_monotonic_ns();
+	if (after < before)
+		return EIO;
+	*elapsed = (double)(after - before) / 1000000;
 	return 0;
 }
 
@@ -5303,6 +5372,7 @@ script_settle_rounds(
 	int found;
 	int images;
 	int requests;
+	int opening;
 	int error;
 
 	/* Only actual child work slows virtual jumps; ordinary timer-only settling stays fast. */
@@ -5317,6 +5387,12 @@ script_settle_rounds(
 		error = page_images_checkpoint(page);
 		if (error != 0)
 			return error;
+
+		/* The media, found without waiting for a layout and followed as in the window's round: a resource an element waits to choose is chosen now. */
+		error = page_load_media(page);
+		if (error != 0)
+			return error;
+		page_media_process(page);
 		found = page_next_timer(page, &due);
 
 		/* An image on its way is waited for within the bound, but does not keep the page unsettled past it. */
@@ -5325,8 +5401,11 @@ script_settle_rounds(
 		/* A script's request on its way is waited for past the clock's bound, as the window's clock does. */
 		requests = page->loader != NULL && script_requests_waiting(page);
 
+		/* A media's engine opening its file on its own thread is waited for within the bound too. */
+		opening = page_media_opening(page) && page->now < budget && network_waited < SCRIPT_SETTLE_NETWORK_MS;
+
 		/* Pending real responses need descriptor progress before the virtual clock can leap ahead. */
-		if (page->frame_loads.count != 0 || images || requests) {
+		if (page->frame_loads.count != 0 || images || requests || opening) {
 			/* Unfinished real work cannot be reported as settled at an exhausted bound. */
 			limit = SCRIPT_SETTLE_NETWORK_MS;
 			if (requests && budget > 0)
@@ -5344,7 +5423,10 @@ script_settle_rounds(
 				wait = due - page->now;
 			if (wait < 0)
 				wait = 0;
-			error = script_settle_network(page, wait, &elapsed);
+			if (page->loader == NULL && page->frame_loads.count == 0)
+				error = script_settle_pause(wait, &elapsed);
+			else
+				error = script_settle_network(page, wait, &elapsed);
 			if (error != 0)
 				return error;
 
