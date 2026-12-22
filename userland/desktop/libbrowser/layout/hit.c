@@ -689,8 +689,11 @@ hit_inline_reach(
 }
 
 /*
- * Finds the innermost inline box around a fragment of a horizontal line whose own border box holds a point that the
- * fragment itself does not take (a piece cut away by its clip-path, or one the pointer passes through), or NULL.
+ * Finds the innermost inline box around a fragment of a horizontal line whose own border box holds a point that no
+ * fragment takes there (the fragment passes the pointer through, its clip-path cuts the point away, or the point lies
+ * across the line from where the fragment was painted), or NULL.  A box's span along the line is its decoration's, else
+ * the fragment's where the box itself stands: the box does not move with its descendants' relative offsets or a
+ * replaced piece's transform.
  */
 static const struct layout_box *
 hit_inline_behind(
@@ -701,20 +704,56 @@ hit_inline_behind(
 	layout_unit x,
 	layout_unit y)
 {
+	const struct layout_decoration *decoration;
 	const struct layout_box *node;
+	layout_unit origin;
+	layout_unit moved;
 	layout_unit start;
+	layout_unit end;
+	layout_unit dx;
+	layout_unit dy;
 	layout_unit top;
 	layout_unit bottom;
+	size_t item;
 
-	start = block->x + block->border[CSS_LEFT] + block->padding[CSS_LEFT] + line->left + fragment->x;
-	if (block->vertical_inline != 0 || x < start || x >= start + fragment->width)
+	/* A vertical line's boxes are not searched. */
+	if (block->vertical_inline != 0)
 		return NULL;
+
+	/* The line's start, and how far the relative offsets of the fragment's inline boxes and its transform moved it along the line. */
+	origin = block->x + block->border[CSS_LEFT] + block->padding[CSS_LEFT] + line->left;
+	layout_inline_offset(fragment->box, block, &moved, &dy);
+	if (fragment->box->kind == LAYOUT_REPLACED)
+		moved += fragment->box->transform_dx;
+
+	/* Each box around the fragment that the pointer can take, from the innermost. */
 	node = fragment->box->kind == LAYOUT_INLINE ? fragment->box : fragment->box->parent;
 	for (; node != NULL && node != block && node->kind == LAYOUT_INLINE; node = node->parent) {
-		if (hit_target(node) && hit_inline_reach(tree, block, line, node, &top, &bottom) && y >= top && y < bottom &&
+		if (!hit_target(node))
+			continue;
+
+		/* Its span along the line. */
+		decoration = NULL;
+		for (item = 0; item < line->decoration_count && decoration == NULL; item++) {
+			if (line->decorations[item].box == node)
+				decoration = &line->decorations[item];
+		}
+
+		if (decoration != NULL) {
+			start = origin + decoration->x + (decoration->has_left ? node->margin[CSS_LEFT] : 0);
+			end = origin + decoration->x + decoration->width - (decoration->has_right ? node->margin[CSS_RIGHT] : 0);
+		} else {
+			layout_inline_offset(node, block, &dx, &dy);
+			start = origin + fragment->x - moved + dx;
+			end = start + fragment->width;
+		}
+
+		/* Its border box holds the point along and across the line, and its clip keeps the point. */
+		if (x >= start && x < end && hit_inline_reach(tree, block, line, node, &top, &bottom) && y >= top && y < bottom &&
 		    !hit_inline_clip_out(tree, block, node, x, y, 1))
 			return node;
 	}
+
 	return NULL;
 }
 
@@ -782,6 +821,7 @@ hit_lines(
 	const struct layout_fragment *fragment;
 	const struct layout_box *found;
 	const struct layout_box *behind;
+	const struct layout_box *other;
 	layout_unit left;
 	layout_unit top;
 	layout_unit start;
@@ -797,16 +837,18 @@ hit_lines(
 	const struct layout_box *piece;
 	size_t index;
 	size_t item;
+	int taken;
 
 	/* The content box's origin, which the lines are placed from. */
 	left = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
 	top = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
 
-	/* Fragments painted later win, so every line is searched and the last hit is kept. */
+	/* Fragments painted later win, so every line is searched and the last hit is kept (of the boxes behind, the first on the last line that has one). */
 	found = NULL;
 	behind = NULL;
 	for (index = 0; index < box->line_count; index++) {
 		line = &box->lines[index];
+		taken = 0;
 
 		/* The line occupies an x band vertically and a y band horizontally. */
 		if (box->vertical_inline) {
@@ -831,8 +873,12 @@ hit_lines(
 			if (fragment->box->atomic)
 				continue;
 			if (!hit_target(fragment->box)) {
-				if (behind == NULL)
-					behind = hit_inline_behind(tree, box, line, fragment, x, y);
+				if (!taken) {
+					other = hit_inline_behind(tree, box, line, fragment, x, y);
+					behind = other != NULL ? other : behind;
+					taken = other != NULL;
+				}
+
 				continue;
 			}
 
@@ -843,10 +889,14 @@ hit_lines(
 				piece_y = top + line->y + line->baseline + fragment->shift - fragment->ascent + piece->margin[CSS_TOP];
 				if (x >= piece_x && x < piece_x + piece->border[CSS_LEFT] + piece->padding[CSS_LEFT] + piece->width + piece->padding[CSS_RIGHT] + piece->border[CSS_RIGHT] &&
 				    y >= piece_y && y < piece_y + piece->border[CSS_TOP] + piece->padding[CSS_TOP] + piece->height + piece->padding[CSS_BOTTOM] + piece->border[CSS_BOTTOM] &&
-				    !hit_inline_clip_out(tree, box, piece, x, y, 1) && !hit_replaced_clip_out(tree, box, line, fragment, x, y))
+				    !hit_inline_clip_out(tree, box, piece, x, y, 1) && !hit_replaced_clip_out(tree, box, line, fragment, x, y)) {
 					found = piece;
-				else if (behind == NULL)
-					behind = hit_inline_behind(tree, box, line, fragment, x, y);
+				} else if (!taken) {
+					other = hit_inline_behind(tree, box, line, fragment, x, y);
+					behind = other != NULL ? other : behind;
+					taken = other != NULL;
+				}
+
 				continue;
 			}
 
@@ -868,10 +918,13 @@ hit_lines(
 				offset = box->vertical_inline == 1 ? -dy : dy;
 			}
 			if (across >= band + offset && across < band + offset + line->height && !hit_inline_clip_out(tree, box, fragment->box, x, y, 1) &&
-			    !hit_replaced_clip_out(tree, box, line, fragment, x, y))
+			    !hit_replaced_clip_out(tree, box, line, fragment, x, y)) {
 				found = fragment->box;
-			else if (behind == NULL)
-				behind = hit_inline_behind(tree, box, line, fragment, x, y);
+			} else if (!taken) {
+				other = hit_inline_behind(tree, box, line, fragment, x, y);
+				behind = other != NULL ? other : behind;
+				taken = other != NULL;
+			}
 		}
 	}
 
