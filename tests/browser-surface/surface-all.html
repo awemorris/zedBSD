@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  Every interface made when its name is first used is made here (by reading every descriptor of the
+  global object) and compared with the observed surface (surface-tables.js, written from the observed
+  table): the parents, the length, the names of the prototype's and the interface object's members in
+  the observed order, each member's kind (an attribute is an accessor that is enumerable and
+  configurable, with a setter only when it can be assigned; an operation is a function that is
+  enumerable, writable and configurable, with the observed length; a constant is enumerable and
+  neither writable nor configurable), and the class label.  Prints SURFACE PASS name / SURFACE FAIL
+  name why, and SURFACE DONE at the end.
+-->
+<html><body>
+<script src="surface-tables.js"></script>
+<script>
+var failed = 0, passed = 0;
+function check(name, ok, why) {
+  if (ok) { passed++; console.log('SURFACE PASS ' + name); }
+  else { failed++; console.log('SURFACE FAIL ' + name + ' ' + (why || '')); }
+}
+var getOwn = Object.getOwnPropertyDescriptor;
+
+// Reads every descriptor of the global object, which makes every interface of the table.
+var everything = Object.getOwnPropertyDescriptors(window);
+check('descriptors-read', typeof everything === 'object', typeof everything);
+
+// Gives a symbol or a name the way the observed table writes it.
+function keyOf(name) {
+  if (name.substring(0, 2) === '@@') return Symbol[name.substring(2)];
+  return name;
+}
+
+// Describes what is wrong with a member of an object, or '' when it is as observed.
+function memberProblem(object, member, isStatic) {
+  var name = member[0], kind = member[1], number = member[2];
+  var key = keyOf(name);
+  var d = getOwn(object, key);
+  if (d === undefined) return name + ' is missing';
+  if (kind === 'const') {
+    if (d.value !== number || d.writable !== false || d.enumerable !== true || d.configurable !== false)
+      return name + ' is not the constant ' + number + ': ' + JSON.stringify(d);
+    return '';
+  }
+  if (kind === 'op' || kind === 'sop') {
+    var symbolKey = typeof key === 'symbol';
+    if (typeof d.value !== 'function' || d.writable !== true || d.enumerable !== !symbolKey || d.configurable !== true)
+      return name + ' is not an operation: ' + JSON.stringify(d);
+    if (symbolKey) return '';
+    if (d.value.length !== number || d.value.name !== name)
+      return name + ' has length ' + d.value.length + ' and name ' + d.value.name + ', expected ' + number;
+    return '';
+  }
+  if (kind === 'attr' || kind === 'attr-rw' || kind === 'sattr') {
+    if (typeof d.get !== 'function' || d.enumerable !== true || d.configurable !== true)
+      return name + ' is not an attribute: ' + JSON.stringify(d);
+    if (d.get.name !== 'get ' + name) return name + ' has the getter named ' + d.get.name;
+    if (kind === 'attr-rw' && (typeof d.set !== 'function' || d.set.name !== 'set ' + name))
+      return name + ' has no setter named set ' + name;
+    if (kind !== 'attr-rw' && d.set !== undefined) return name + ' has a setter';
+    return '';
+  }
+  return name + ' has the kind ' + kind;
+}
+
+// Compares an interface with the observed surface.
+SURFACE_LAZY.forEach(function (entry) {
+  var name = entry.name;
+  var problem = '';
+  var constructor = window[name];
+  if (typeof constructor !== 'function') {
+    check('interface-' + name, false, 'typeof ' + typeof constructor);
+    return;
+  }
+  var prototype = constructor.prototype;
+
+  // The parents and the length.
+  var parentPrototype = entry.parent === 'Object' ? Object.prototype : window[entry.parent].prototype;
+  var parentConstructor = entry.parent === 'Object' ? Function.prototype : window[entry.parent];
+  if (Object.getPrototypeOf(prototype) !== parentPrototype) problem = 'the prototype does not inherit from ' + entry.parent;
+  else if (Object.getPrototypeOf(constructor) !== parentConstructor) problem = 'the interface object does not inherit from ' + entry.parent;
+  else if (constructor.length !== entry.length) problem = 'length ' + constructor.length + ', expected ' + entry.length;
+  else if (constructor.name !== name) problem = 'name ' + constructor.name;
+  else if (prototype.constructor !== constructor) problem = 'the constructor property is not the interface object';
+
+  // The names of the prototype's own members in the observed order (the constructor property aside), and of the interface object's.
+  var observedProto = entry.proto.filter(function (m) { return m[0].substring(0, 2) !== '@@'; }).map(function (m) { return m[0]; });
+  var actualProto = Object.getOwnPropertyNames(prototype).filter(function (n) { return n !== 'constructor'; });
+  if (problem === '' && actualProto.join(',') !== observedProto.join(','))
+    problem = 'prototype names ' + actualProto.join(',') + ' (expected ' + observedProto.join(',') + ')';
+  var observedStatic = entry.statics.map(function (m) { return m[0]; });
+  var actualStatic = Object.getOwnPropertyNames(constructor).filter(function (n) { return n !== 'length' && n !== 'name' && n !== 'prototype'; });
+  if (problem === '' && actualStatic.join(',') !== observedStatic.join(','))
+    problem = 'static names ' + actualStatic.join(',') + ' (expected ' + observedStatic.join(',') + ')';
+
+  // Each member's kind.
+  if (problem === '') {
+    entry.proto.forEach(function (m) { if (problem === '') problem = memberProblem(prototype, m, false); });
+    entry.statics.forEach(function (m) { if (problem === '') problem = memberProblem(constructor, m, true); });
+  }
+
+  // The class label and what a refused constructor does.
+  var tag = getOwn(prototype, Symbol.toStringTag);
+  if (problem === '' && (tag === undefined || tag.value !== name || tag.writable !== false || tag.enumerable !== false || tag.configurable !== true))
+    problem = 'the class label is ' + (tag && tag.value);
+  if (problem === '' && entry.illegal) {
+    try { new constructor(); problem = 'new did not throw'; } catch (e) {
+      if (!(e instanceof TypeError) || e.message !== 'Illegal constructor') problem = 'new threw ' + e;
+    }
+  }
+  check('interface-' + name, problem === '', problem);
+});
+
+// Reading every descriptor again gives the objects that are there (nothing is made twice).
+var again = Object.getOwnPropertyDescriptors(window);
+check('stable', SURFACE_LAZY.every(function (entry) { return again[entry.name].value === everything[entry.name].value; }), '');
+
+check('done', true, '');
+console.log('SURFACE DONE ' + failed + ' failed ' + passed + ' passed');
+</script>
+</body></html>

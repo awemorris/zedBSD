@@ -31,8 +31,17 @@ if ! "$python" -I "$root/userland/desktop/libbrowser/tools/gen-surface.py" --che
 	failures=$((failures + 1))
 fi
 
+# The pages are copied beside the script that holds their expected values, which come from the tables of the names.
+pages=$work/pages
+mkdir -p "$pages" || exit 1
+cp "$root"/tests/browser-surface/*.html "$pages"/ || exit 1
+if ! "$python" -I "$root/tests/browser-surface-tables.py" "$pages/surface-tables.js"; then
+	echo "FAIL: browser-surface-tables.py"
+	failures=$((failures + 1))
+fi
+
 # Renders one page and counts its lines.
-for page in "$root"/tests/browser-surface/*.html; do
+for page in "$pages"/*.html; do
 	name=$(basename "$page" .html)
 	log=$work/$name.log
 	(cd "$work" && timeout 120 "$browser" --render --settle-ms=500 --output="$name.ppm" --width=200 --height=200 "$page" >/dev/null 2>"$log")
