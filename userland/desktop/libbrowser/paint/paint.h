@@ -247,15 +247,20 @@ struct paint_scene {
 	struct text_bytes *faces[TEXT_FACES];
 	/* The scene a renewed one shares its arena, frames and pins with (held; NULL: none, the scene is made of a list). */
 	struct paint_scene *base;
-	/* The live image items (struct paint_scene_live), and whether the scene may be renewed (no frame of the page painted in, no video layer's hole). */
+	/* The live image items and the pictures waiting for their pixels (struct paint_scene_live), and whether the scene may be renewed (no frame of the page painted in, no video layer's hole). */
 	struct wb_vector live;
 	int renewable;
 };
 
-/* A live image item of a scene: its index, and the record of the page it was copied from. */
+/*
+ * A live image item of a scene: its index, the record of the page it was copied from, and whether it is a picture
+ * that had its size and no pixels yet (the page puts them into the same record when they come, which a renewed scene
+ * takes).
+ */
 struct paint_scene_live {
 	size_t index;
 	const struct img_bitmap *source;
+	int pending;
 };
 
 /*

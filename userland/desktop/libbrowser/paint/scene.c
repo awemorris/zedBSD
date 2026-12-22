@@ -144,8 +144,9 @@ paint_scene_release(
 /*
  * Makes a scene of the same items as old, a scene the page renews in place
  * of painting its list again when only the pixels of its canvases and
- * videos changed: each live image item takes the picture its record has
- * now (held), every other item is old's as it was.  The new scene holds
+ * videos changed, or pictures got the pixels of the size they had: each
+ * live image item takes the picture its record has now (held, one copy a
+ * record), every other item is old's as it was.  The new scene holds
  * the scene whose arena, frames and pins it shares.  Called on the thread
  * of the page, whose records the live items were copied from and which
  * still stand (the layout the list was made of stands).  Reports 0, EAGAIN
@@ -160,10 +161,14 @@ paint_scene_renew(
 {
 	const struct paint_scene_live *live;
 	const struct img_bitmap *source;
+	const struct img_bitmap *shown;
 	struct paint_scene *scene;
+	struct scene_image *table;
+	struct scene_image *slot;
 	struct paint_item *item;
 	struct img_bitmap *copy;
 	struct img_hold *hold;
+	size_t capacity;
 	size_t bytes;
 	size_t index;
 	int face;
@@ -177,15 +182,31 @@ paint_scene_renew(
 		live = wb_vector_at(&old->live, index);
 		item = wb_vector_at(&old->list.items, live->index);
 		source = live->source;
-		if (source->width != item->image->width || source->height != item->image->height ||
-		    source->layer != item->image->layer || (source->pixels == NULL) != (item->image->pixels == NULL))
+		shown = item->image;
+		if (source->width != shown->width || source->height != shown->height || source->layer != shown->layer)
+			return EAGAIN;
+		/* A picture waiting for its pixels may get them, as long as nothing the list was made of changed with them. */
+		if (live->pending && (source->vector != shown->vector || source->no_ratio != shown->no_ratio || source->has_natural != shown->has_natural ||
+		    source->natural_width != shown->natural_width || source->natural_height != shown->natural_height))
+			return EAGAIN;
+		if (!live->pending && (source->pixels == NULL) != (shown->pixels == NULL))
 			return EAGAIN;
 	}
 
+	/* The table of the records copied, at least twice as large as the live items, a power of two. */
+	capacity = SCENE_IMAGES_MIN;
+	while (capacity < old->live.count * 2U)
+		capacity *= 2U;
+	table = calloc(capacity, sizeof(*table));
+	if (table == NULL)
+		return ENOMEM;
+
 	/* The scene: old's place, its items copied, sharing the root scene. */
 	scene = calloc(1, sizeof(*scene));
-	if (scene == NULL)
+	if (scene == NULL) {
+		free(table);
 		return ENOMEM;
+	}
 	scene->refs = 1U;
 	paint_list_init(&scene->list);
 	wb_vector_init(&scene->holds, sizeof(struct img_hold *));
@@ -206,6 +227,7 @@ paint_scene_renew(
 	if (bytes != 0) {
 		scene->list.items.items = malloc(bytes);
 		if (scene->list.items.items == NULL) {
+			free(table);
 			paint_scene_release(scene);
 			return ENOMEM;
 		}
@@ -216,11 +238,17 @@ paint_scene_renew(
 	scene->list.stats_bytes = bytes;
 	wb_stats_memory_add(WB_MEMORY_LIST, (int64_t)bytes);
 
-	/* Each live item: the record as the page has it now, held. */
+	/* Each live item: the record as the page has it now, held, copied once (the tiles of a background share it). */
 	error = 0;
 	for (index = 0; index < old->live.count && error == 0; index++) {
 		live = wb_vector_at(&old->live, index);
 		item = wb_vector_at(&scene->list.items, live->index);
+		slot = scene_slot(table, capacity, live->source);
+		if (slot->bitmap != NULL) {
+			item->image = slot->copy;
+			error = wb_vector_push(&scene->live, live);
+			continue;
+		}
 		copy = wb_arena_alloc(&scene->list.arena, sizeof(*copy));
 		if (copy == NULL) {
 			error = ENOMEM;
@@ -236,9 +264,12 @@ paint_scene_renew(
 		}
 		*copy = *live->source;
 		copy->hold = NULL;
+		slot->bitmap = live->source;
+		slot->copy = copy;
 		item->image = copy;
 		error = wb_vector_push(&scene->live, live);
 	}
+	free(table);
 	if (error != 0) {
 		paint_scene_release(scene);
 		return error;
@@ -287,8 +318,9 @@ scene_images(
 		if (item->kind == PAINT_VIDEO || item->image == NULL)
 			continue;
 
-		/* A live item: the record it was copied from, for a renewed scene to read again. */
-		if (item->live) {
+		/* A live item, or a picture that has its size and no pixels yet: the record it was copied from, for a renewed scene to read again. */
+		live.pending = !item->live && item->image->hold == NULL && item->image->pixels == NULL && item->image->layer == 0;
+		if (item->live || live.pending) {
 			live.index = index;
 			live.source = item->image;
 			error = wb_vector_push(&scene->live, &live);

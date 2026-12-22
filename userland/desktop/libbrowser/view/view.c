@@ -7378,6 +7378,10 @@ view_update_page(
 		sticky = page_sticky_sync(view->page, view->scroll_y);
 		if (!repaint && !sticky)
 			return 0;
+		if (!sticky && page_paint_pixels_follow(view->page)) {
+			page_paint_pixels_kept(view->page);
+			return 0;
+		}
 		if (!sticky && view_renew_scene(view))
 			return 0;
 		error = page_paint(view->page);

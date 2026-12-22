@@ -1443,8 +1443,9 @@ page_needs_paint(
 
 /*
  * Tells whether the only change since the display list was made is in the
- * pixels of the canvases drawn on and of the videos' pictures, the list
- * having gone into a scene: the scene is renewed (paint_scene_renew,
+ * pixels of the canvases drawn on, of the videos' pictures and of the
+ * pictures that got the pixels of the size they had, the list having gone
+ * into a scene: the scene is renewed (paint_scene_renew,
  * page_paint_pixels_taken) in place of painting the list again.
  */
 int
@@ -1457,11 +1458,37 @@ page_paint_pixels_only(
 
 	/* Nothing else moved since. */
 	if (page->painted_focus != page->focus_generation || page->painted_media != page->media_generation ||
-	    page->painted_images_pixels != page->images_pixels_generation || page->painted_fonts_hidden != page->fonts_hidden_generation)
+	    page->painted_fonts_hidden != page->fonts_hidden_generation)
 		return 0;
 
-	/* A canvas drawn on, or a video's picture. */
-	return page->painted_canvas != page->canvas_generation || page->painted_media_picture != page->media_picture_generation;
+	/* A canvas drawn on, a video's picture, or a picture's pixels. */
+	return page->painted_canvas != page->canvas_generation || page->painted_media_picture != page->media_picture_generation ||
+	    page->painted_images_pixels != page->images_pixels_generation;
+}
+
+/*
+ * Tells whether the only change since the display list was made is in the
+ * pixels of the canvases drawn on and of the pictures that got the pixels
+ * of the size they had, the list not having gone into a scene yet: its
+ * items point at the records the pixels went into, and the scene made of
+ * it copies them as they are then, so the list stands
+ * (page_paint_pixels_kept).  A list with frames painted in is painted again.
+ */
+int
+page_paint_pixels_follow(
+	const struct page *page)
+{
+	/* Only a list painted and not taken into a scene, without frames. */
+	if (!page->painted || page->paint_taken || page->paint.frames.count != 0)
+		return 0;
+
+	/* Nothing else moved since (a video's picture may change the item that shows it). */
+	if (page->painted_focus != page->focus_generation || page->painted_media != page->media_generation ||
+	    page->painted_media_picture != page->media_picture_generation || page->painted_fonts_hidden != page->fonts_hidden_generation)
+		return 0;
+
+	/* A canvas drawn on, or a picture's pixels. */
+	return page->painted_canvas != page->canvas_generation || page->painted_images_pixels != page->images_pixels_generation;
 }
 
 /*
