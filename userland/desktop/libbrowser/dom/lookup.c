@@ -32,6 +32,7 @@
 
 #include <errno.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* How many entries a table of ids starts with (a power of two). */
 #define LOOKUP_IDS_MINIMUM	16U
@@ -47,6 +48,7 @@ static int lookup_ids_make(struct dom_document *document);
 static int lookup_ids_insert(struct dom_id_slot *slots, size_t capacity, uint32_t hash, struct dom_element *element, uint32_t count);
 static int lookup_ids_grow(struct dom_document *document);
 static uint32_t lookup_hash(const struct vm_string *string);
+static int lookup_any_ids_make(struct dom_document *document);
 
 /*
  * Reports the node after a node in tree order within root's subtree, or
@@ -475,6 +477,115 @@ dom_document_named_id(
 	}
 }
 
+/*
+ * Makes the table of the ids of the document's elements of any namespace
+ * again: one walk counts them, a second keeps each id's first element in
+ * tree order.  Reports 0, or ENOMEM (the table is then not valid).
+ */
+static int
+lookup_any_ids_make(
+	struct dom_document *document)
+{
+	struct dom_node *walk;
+	struct dom_element *element;
+	struct vm_string *id;
+	size_t count;
+	size_t capacity;
+
+	/* How many elements have an id that is not empty. */
+	document->any_ids_valid = 0;
+	count = 0;
+	for (walk = document->node.first_child; walk != NULL; walk = lookup_following(walk, &document->node)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		id = dom_attribute_ascii((struct dom_element *)walk, "id");
+		if (id != NULL && id->length != 0U)
+			count++;
+	}
+
+	/* A table at most half full. */
+	capacity = LOOKUP_IDS_MINIMUM;
+	while (capacity < count * 2U)
+		capacity *= 2U;
+	if (capacity != document->any_id_capacity) {
+		free(document->any_ids);
+		document->any_id_capacity = 0;
+		document->any_ids = calloc(capacity, sizeof(*document->any_ids));
+		if (document->any_ids == NULL)
+			return ENOMEM;
+		document->any_id_capacity = capacity;
+	} else {
+		memset(document->any_ids, 0, capacity * sizeof(*document->any_ids));
+	}
+
+	/* Each id's first element in tree order. */
+	for (walk = document->node.first_child; walk != NULL; walk = lookup_following(walk, &document->node)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		element = (struct dom_element *)walk;
+		id = dom_attribute_ascii(element, "id");
+		if (id != NULL && id->length != 0U)
+			(void)lookup_ids_insert(document->any_ids, capacity, lookup_hash(id), element, 1U);
+	}
+
+	/* Succeeded: the table is as of the tree now. */
+	document->any_ids_generation = document->tree_generation;
+	document->any_ids_valid = 1;
+	return 0;
+}
+
+/*
+ * Finds the first element in tree order of any namespace whose id is the
+ * ASCII name (the document's tree, shadow trees not entered); *element is
+ * NULL when none has it.  Reports 0, or ENOMEM (the table could not be made:
+ * the caller walks the tree itself).
+ */
+int
+dom_document_first_id(
+	struct dom_document *document,
+	const char *name,
+	struct dom_element **element)
+{
+	struct dom_id_slot *slot;
+	struct vm_string *id;
+	uint32_t hash;
+	size_t index;
+	int error;
+
+	/* The table as of the tree now. */
+	*element = NULL;
+	if (!document->any_ids_valid || document->any_ids_generation != document->tree_generation) {
+		error = lookup_any_ids_make(document);
+		if (error != 0)
+			return error;
+	}
+	if (name[0] == '\0')
+		return 0;
+
+	/* The hash of the name's units, as lookup_hash folds a string's. */
+	hash = LOOKUP_HASH_BASIS;
+	for (index = 0; name[index] != '\0'; index++) {
+		hash ^= (unsigned char)name[index];
+		hash *= LOOKUP_HASH_PRIME;
+	}
+
+	/* The entry of this id, or a free one. */
+	index = hash & (document->any_id_capacity - 1U);
+	for (;;) {
+		slot = &document->any_ids[index];
+		if (slot->element == NULL)
+			return 0;
+		if (slot->hash == hash) {
+			id = dom_attribute_ascii(slot->element, "id");
+			if (id != NULL && vm_string_equal_ascii(id, name)) {
+				*element = slot->element;
+				return 0;
+			}
+		}
+		index = (index + 1U) & (document->any_id_capacity - 1U);
+	}
+}
+
 /* Frees what a document remembers (the document is going away). */
 void
 dom_lookup_release(
@@ -491,4 +602,8 @@ dom_lookup_release(
 	document->id_capacity = 0;
 	document->id_used = 0;
 	document->ids_valid = 0;
+	free(document->any_ids);
+	document->any_ids = NULL;
+	document->any_id_capacity = 0;
+	document->any_ids_valid = 0;
 }

@@ -821,6 +821,11 @@ struct dom_document {
 	size_t id_used;
 	uint32_t ids_generation;
 	int ids_valid;
+	/* The elements of any namespace by their id, the first in tree order kept, as of any_ids_generation (a tree_generation; lookup.c): what a url(#id) names. */
+	struct dom_id_slot *any_ids;
+	size_t any_id_capacity;
+	uint32_t any_ids_generation;
+	int any_ids_valid;
 	/* The number the page gave the document's web fonts (0: none), and the generation (plus one; 0: none) and number of sheets whose faces were declared for a frame's document. */
 	uint32_t font_scope;
 	uint32_t font_sheets;
@@ -927,6 +932,7 @@ int dom_document_named_id(struct dom_document *document, const struct vm_string 
 #define DOM_LOOKUP_ID		0x2U
 unsigned dom_lookup_affected_by(const struct dom_node *root);
 void dom_lookup_inserted(struct dom_document *document, struct dom_node *child);
+int dom_document_first_id(struct dom_document *document, const char *name, struct dom_element **element);
 void dom_lookup_release(struct dom_document *document);
 
 /* The HTML serialization of nodes (serialize.c). */

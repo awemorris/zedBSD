@@ -5620,6 +5620,7 @@ page_svg_clip_shape(
 	const struct dom_node *top;
 	const struct dom_node *child;
 	const struct dom_element *clip;
+	struct dom_element *found_any;
 	const struct dom_element *only;
 	const struct dom_element *element_child;
 	struct svg_matrix only_matrix;
@@ -5641,7 +5642,10 @@ page_svg_clip_shape(
 	top = &element->node;
 	while (top->parent != NULL)
 		top = top->parent;
-	clip = svg_find_id(top, reference, 0);
+	if (top != &element->node.document->node || dom_document_first_id(element->node.document, reference, &found_any) != 0)
+		clip = svg_find_id(top, reference, 0);
+	else
+		clip = found_any;
 	if (clip == NULL || !svg_name_is(clip, "clipPath"))
 		return 0;
 
