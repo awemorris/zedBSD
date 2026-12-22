@@ -124,6 +124,11 @@ struct inline_cutter {
 	/* The cluster walk's state before the word's first character, when it continues a cluster (zeroed otherwise). */
 	struct text_cluster word_cluster;
 	int after_space;
+	/*
+	 * Whether anything but text has been met since the last forced break: the end edges after it then stay after the
+	 * break, on the next line, rather than going before it.
+	 */
+	int after_break;
 	struct text_font font;
 	int error;
 };
@@ -679,6 +684,10 @@ inline_collect(
 	size_t lone_mark;
 	size_t mark;
 
+	/* An end edge closes on a forced break's line only right after it; text after it adds pieces or nothing. */
+	if (box->kind != LAYOUT_TEXT)
+		cutter->after_break = 1;
+
 	/* A box out of the flow, or a float, is no part of the lines. */
 	if (box->out_of_flow || box->floating != CSS_FLOAT_NONE)
 		return;
@@ -831,8 +840,8 @@ inline_add_edge(
 
 /*
  * Where an inline box's end edge goes among the pieces so far: after them, or, when they end with a forced break
- * inside the box, before that break and the collapsed spaces before it that the line drops, so that the box ends
- * on the line the break ends rather than at the start of the next.
+ * inside the box and nothing but text has come after it, before that break and the collapsed spaces before it that
+ * the line drops, so that the box ends on the line the break ends rather than at the start of the next.
  */
 static size_t
 inline_edge_place(
@@ -844,7 +853,7 @@ inline_edge_place(
 
 	at = cutter->pieces.count;
 	pieces = cutter->pieces.items;
-	if (at == 0 || !pieces[at - 1U].forced_break || !inline_within(pieces[at - 1U].box, box))
+	if (at == 0 || !pieces[at - 1U].forced_break || cutter->after_break || !inline_within(pieces[at - 1U].box, box))
 		return at;
 	at--;
 	while (at > 0 && pieces[at - 1U].space && inline_within(pieces[at - 1U].box, box))
@@ -1379,6 +1388,8 @@ inline_add_piece(
 	piece.space = space;
 	piece.forced_break = forced_break;
 	piece.font = cutter->font;
+	if (forced_break)
+		cutter->after_break = 0;
 
 	/* A word drawn partly in the fallback face remembers it for the line's height. */
 	if (text != NULL && !space)
