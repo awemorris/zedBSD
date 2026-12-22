@@ -3058,7 +3058,7 @@ compile_for_in(
 	if (lexical) {
 		js_bind_pattern(fc, left, key, JS_BIND_INIT);
 	} else {
-		js_store_target(fc, left, key);
+		js_store_target(fc, left, key, JS_STORE_HEAD);
 	}
 
 	/* The body, then back for the next key; break lands after, outside the left side's scope. */
@@ -3155,7 +3155,7 @@ compile_for_of(
 	if (lexical) {
 		js_bind_pattern(fc, left, value, JS_BIND_INIT);
 	} else {
-		js_store_target(fc, left, value);
+		js_store_target(fc, left, value, JS_STORE_HEAD);
 	}
 
 	/* The body, then back for the next value. */
@@ -3299,7 +3299,7 @@ compile_for_await(
 	if (lexical) {
 		js_bind_pattern(fc, left, value, JS_BIND_INIT);
 	} else {
-		js_store_target(fc, left, value);
+		js_store_target(fc, left, value, JS_STORE_HEAD);
 	}
 	compile_statement(fc, node->fourth);
 	js_emit_jump(fc, VM_OP_JUMP, 0, target->continue_label);

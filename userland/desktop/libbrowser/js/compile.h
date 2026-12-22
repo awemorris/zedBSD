@@ -50,6 +50,17 @@ enum js_bind_mode {
 	JS_BIND_INIT
 };
 
+/*
+ * Where js_store_target's write stands: at the current position, at a
+ * pattern element's place, or at a for-in or for-of head's (the places
+ * V8 reports a failed write at).
+ */
+enum js_store_place {
+	JS_STORE_HERE,
+	JS_STORE_ELEMENT,
+	JS_STORE_HEAD
+};
+
 /* The kinds of binding. */
 enum js_binding_kind {
 	JS_BINDING_PARAMETER,
@@ -494,6 +505,6 @@ void js_scope_enter(struct js_function_compiler *fc, struct js_scope *scope, str
 void js_scope_leave(struct js_function_compiler *fc, struct js_scope *saved_scope, uint32_t saved_env);
 const uint16_t *js_private_name(struct js_compiler *compiler, struct js_node *node, size_t *length);
 void js_emit_throw_error(struct js_function_compiler *fc, int kind, const char *text);
-void js_store_target(struct js_function_compiler *fc, struct js_node *target, uint32_t source);
+void js_store_target(struct js_function_compiler *fc, struct js_node *target, uint32_t source, enum js_store_place where);
 
 #endif
