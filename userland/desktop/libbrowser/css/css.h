@@ -620,7 +620,9 @@ enum css_white_space {
 
 /*
  * The values of border-style this pass tells apart (each style is drawn as itself, except that a rounded
- * dotted or dashed border is drawn solid, and a form control whose borders
+ * border is drawn as one ring when its sides do not all divide into the same number of bands, or are
+ * dotted or dashed beside others (a double beside a solid, a double under 3 pixels beside a wider one, a
+ * groove of 1 pixel beside a thicker one, a dashed beside a solid), and a form control whose borders
  * are all inset or outset, as the user agent's sheet gives it, is drawn
  * the way the platform draws such a control).
  */
