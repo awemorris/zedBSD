@@ -27,8 +27,11 @@
 
 #include <vulkan/vulkan.h>
 
-/* The atlas's width and height, in texels (glyphs and images share it). */
+/* The atlas's width and height to begin with, in texels (glyphs and images share it). */
 #define PAINT_GPU_ATLAS_SIZE	2048U
+
+/* The largest side the atlas grows to, when a frame alone needs more and the device takes an image of that size. */
+#define PAINT_GPU_ATLAS_MAX	4096U
 
 /* The most groups drawn as pictures in one frame, nested or not (more are drawn flat). */
 #define PAINT_GPU_LAYERS_FRAME	32U
@@ -111,6 +114,10 @@ struct paint_gpu {
 	unsigned char *atlas_map;
 	size_t atlas_pitch;
 	int atlas_ready;
+	/* The atlas's side now, in texels. */
+	uint32_t atlas_size;
+	/* How many places the frame being staged was refused for lack of room (counted into the statistics when the frame is ready). */
+	uint32_t dropped;
 
 	/*
 	 * The atlas's packing: glyphs go left to right on shelves as tall as

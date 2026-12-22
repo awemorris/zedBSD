@@ -46,8 +46,6 @@
 #define GPU_TIMEOUT		10000000000ULL
 
 /* The unit square: two triangles of six corners, four floats each; each item has its own six vertices. */
-_Static_assert(PAINT_GPU_ATLAS_SIZE == 2048U, "paint/shaders/display.frag names the atlas size");
-
 #define GPU_CORNERS		6U
 
 /* The fewest instances the instance buffer is made for. */
@@ -197,7 +195,9 @@ static size_t gpu_commands_run(struct paint_gpu *gpu, VkCommandBuffer commands, 
 static int gpu_region(const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, VkExtent2D extent, int *first_x, int *first_y, int *width, int *height);
 static int gpu_stage_backdrop(struct gpu_stager *stager, const struct paint_item *item, layout_unit item_scroll, const struct paint_clip *clip, int *outcome);
 static VkResult gpu_descriptors(struct paint_gpu *gpu);
-static VkResult gpu_atlas(struct paint_gpu *gpu);
+static VkResult gpu_atlas(struct paint_gpu *gpu, uint32_t size);
+static void gpu_atlas_free(struct paint_gpu *gpu);
+static VkResult gpu_atlas_grow(struct paint_gpu *gpu, int *grown);
 static void gpu_vertices(struct paint_gpu *gpu);
 static VkResult gpu_instances(struct paint_gpu *gpu, size_t count);
 static void gpu_instances_free(struct paint_gpu *gpu);
@@ -283,7 +283,7 @@ paint_gpu_open(
 		return error;
 
 	/* The atlas. */
-	error = gpu_atlas(gpu);
+	error = gpu_atlas(gpu, PAINT_GPU_ATLAS_SIZE);
 	if (error != VK_SUCCESS)
 		return error;
 
@@ -387,6 +387,7 @@ gpu_prepare(
 	size_t count;
 	int status;
 	int fresh;
+	int grown;
 	VkResult error;
 
 	/* The last frame has finished: the pictures over the budget go, and the new frame is counted. */
@@ -401,6 +402,7 @@ gpu_prepare(
 	fresh = gpu_atlas_empty(gpu);
 	for (count = 0; count < GPU_STAGE_COUNTS; count++)
 		counts[count] = wb_stats_get(gpu_stage_counts[count]);
+	gpu->dropped = 0U;
 	status = gpu_stage(gpu, list, text, scroll, extent, video);
 
 	/* The atlas filled up with earlier frames' glyphs: it starts over, and the frame is staged again from an empty atlas (the pictures it took are given back first). */
@@ -409,6 +411,22 @@ gpu_prepare(
 		layer_frame_reset(gpu);
 		for (count = 0; count < GPU_STAGE_COUNTS; count++)
 			wb_stats_set(gpu_stage_counts[count], counts[count]);
+		gpu->dropped = 0U;
+		status = gpu_stage(gpu, list, text, scroll, extent, video);
+	}
+
+	/* The frame alone needs more than the atlas: a larger one, when the device takes it, and the frame is staged again over it. */
+	while (status == 0 && gpu->full) {
+		error = gpu_atlas_grow(gpu, &grown);
+		if (error != VK_SUCCESS)
+			return error;
+		if (!grown)
+			break;
+		gpu_atlas_reset(gpu);
+		layer_frame_reset(gpu);
+		for (count = 0; count < GPU_STAGE_COUNTS; count++)
+			wb_stats_set(gpu_stage_counts[count], counts[count]);
+		gpu->dropped = 0U;
 		status = gpu_stage(gpu, list, text, scroll, extent, video);
 	}
 
@@ -421,6 +439,8 @@ gpu_prepare(
 	/* What did not fit the atlas is left out of the pictures drawn in this frame: they are not kept as the pictures of their groups. */
 	if (gpu->full)
 		layer_frame_discard(gpu);
+	if (gpu->dropped != 0U)
+		wb_stats_add(WB_STAT_GPU_ATLAS_DROPPED_COUNT, (int64_t)gpu->dropped);
 
 	/* A buffer large enough for them. */
 	if (gpu->staged.count > gpu->instance_capacity) {
@@ -597,15 +617,7 @@ paint_gpu_close(
 			vkDestroyRenderPass(gpu->device, gpu->pass, NULL);
 
 		/* The atlas. */
-		if (gpu->atlas_view != VK_NULL_HANDLE)
-			vkDestroyImageView(gpu->device, gpu->atlas_view, NULL);
-		if (gpu->atlas != VK_NULL_HANDLE)
-			vkDestroyImage(gpu->device, gpu->atlas, NULL);
-		if (gpu->atlas_memory != VK_NULL_HANDLE) {
-			vkFreeMemory(gpu->device, gpu->atlas_memory, NULL);
-			wb_stats_memory_add(WB_MEMORY_GPU, -(int64_t)gpu->atlas_memory_bytes);
-			gpu->atlas_memory_bytes = 0;
-		}
+		gpu_atlas_free(gpu);
 
 		/* The commands and the fence. */
 		if (gpu->pool != VK_NULL_HANDLE)
@@ -1101,10 +1113,11 @@ gpu_descriptors(
 	return VK_SUCCESS;
 }
 
-/* Makes the atlas (linear, host-written, mapped for good, cleared) and binds it to the set. */
+/* Makes the atlas of size texels on a side (linear, host-written, mapped for good, cleared) and binds it to the set. */
 static VkResult
 gpu_atlas(
-	struct paint_gpu *gpu)
+	struct paint_gpu *gpu,
+	uint32_t size)
 {
 	VkImageCreateInfo image;
 	VkMemoryRequirements requirements;
@@ -1122,8 +1135,8 @@ gpu_atlas(
 	image.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
 	image.imageType = VK_IMAGE_TYPE_2D;
 	image.format = VK_FORMAT_B8G8R8A8_UNORM;
-	image.extent.width = PAINT_GPU_ATLAS_SIZE;
-	image.extent.height = PAINT_GPU_ATLAS_SIZE;
+	image.extent.width = size;
+	image.extent.height = size;
 	image.extent.depth = 1U;
 	image.mipLevels = 1U;
 	image.arrayLayers = 1U;
@@ -1163,10 +1176,11 @@ gpu_atlas(
 	gpu->atlas_map = (unsigned char *)map + layout.offset;
 	gpu->atlas_pitch = (size_t)layout.rowPitch;
 	gpu->atlas_ready = 0;
+	gpu->atlas_size = size;
 
 	/* Clears it: no glyph is placed yet. */
-	for (row = 0U; row < PAINT_GPU_ATLAS_SIZE; row++)
-		memset(gpu->atlas_map + (size_t)row * gpu->atlas_pitch, 0, (size_t)PAINT_GPU_ATLAS_SIZE * 4U);
+	for (row = 0U; row < size; row++)
+		memset(gpu->atlas_map + (size_t)row * gpu->atlas_pitch, 0, (size_t)size * 4U);
 
 	/* The view the shader samples. */
 	memset(&view, 0, sizeof(view));
@@ -1198,6 +1212,75 @@ gpu_atlas(
 
 	/* Succeeded: glyphs can be copied into the atlas. */
 	return VK_SUCCESS;
+}
+
+/* Gives the atlas back (its view, image and memory, each if it was made). */
+static void
+gpu_atlas_free(
+	struct paint_gpu *gpu)
+{
+	if (gpu->atlas_view != VK_NULL_HANDLE)
+		vkDestroyImageView(gpu->device, gpu->atlas_view, NULL);
+	gpu->atlas_view = VK_NULL_HANDLE;
+	if (gpu->atlas != VK_NULL_HANDLE)
+		vkDestroyImage(gpu->device, gpu->atlas, NULL);
+	gpu->atlas = VK_NULL_HANDLE;
+	if (gpu->atlas_memory != VK_NULL_HANDLE) {
+		vkFreeMemory(gpu->device, gpu->atlas_memory, NULL);
+		wb_stats_memory_add(WB_MEMORY_GPU, -(int64_t)gpu->atlas_memory_bytes);
+	}
+	gpu->atlas_memory = VK_NULL_HANDLE;
+	gpu->atlas_memory_bytes = 0;
+	gpu->atlas_map = NULL;
+	gpu->atlas_ready = 0;
+}
+
+/*
+ * Makes the atlas twice as large on a side, when the device takes an image of that size (up to PAINT_GPU_ATLAS_MAX);
+ * *grown says whether it was made.  What the old atlas held is gone (the caller starts it over).  A larger atlas is
+ * kept for the renderer's life.
+ */
+static VkResult
+gpu_atlas_grow(
+	struct paint_gpu *gpu,
+	int *grown)
+{
+	VkImageFormatProperties properties;
+	uint32_t limit;
+	uint32_t size;
+	VkResult error;
+
+	*grown = 0;
+
+	/* The largest side the device takes for a linear sampled image of the atlas's format, and the renderer's own limit. */
+	size = gpu->atlas_size * 2U;
+	limit = PAINT_GPU_ATLAS_MAX;
+	memset(&properties, 0, sizeof(properties));
+	gpu->operation = "vkGetPhysicalDeviceImageFormatProperties";
+	if (vkGetPhysicalDeviceImageFormatProperties(gpu->physical, VK_FORMAT_B8G8R8A8_UNORM, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_LINEAR, VK_IMAGE_USAGE_SAMPLED_BIT, 0U, &properties) != VK_SUCCESS)
+		return VK_SUCCESS;
+	if (properties.maxExtent.width < limit)
+		limit = properties.maxExtent.width;
+	if (properties.maxExtent.height < limit)
+		limit = properties.maxExtent.height;
+	if (size > limit)
+		return VK_SUCCESS;
+
+	/* The device is idle before the atlas it may still read goes (it is rare enough). */
+	gpu->operation = "vkDeviceWaitIdle";
+	error = vkDeviceWaitIdle(gpu->device);
+	if (error != VK_SUCCESS)
+		return error;
+	gpu_atlas_free(gpu);
+	error = gpu_atlas(gpu, size);
+	if (error == VK_SUCCESS) {
+		*grown = 1;
+		return VK_SUCCESS;
+	}
+
+	/* Not made: the old size again, and the frame goes on as it would have. */
+	gpu_atlas_free(gpu);
+	return gpu_atlas(gpu, size / 2U);
 }
 
 /* Writes the staged items into the buffer, six vertices each. */
@@ -1345,7 +1428,7 @@ gpu_pipeline(
 
 	/* The layout: the atlas's set and the target's size. */
 	memset(&push, 0, sizeof(push));
-	push.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+	push.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 	push.offset = 0U;
 	push.size = 4U * sizeof(float);
 	memset(&layout, 0, sizeof(layout));
@@ -2992,11 +3075,11 @@ gpu_stage_fill(
 	instance->texels[3] = period_y > 0.0f ? (float)image->height / period_y : 0.0f;
 
 	/* Its pixels in the atlas: the whole image, or every step-th texel of one larger than the atlas. */
-	if (image->width > (int)PAINT_GPU_ATLAS_SIZE || image->height > (int)PAINT_GPU_ATLAS_SIZE) {
+	if (image->width > (int)gpu->atlas_size || image->height > (int)gpu->atlas_size) {
 		memset(&part, 0, sizeof(part));
 		part.serial = image->serial;
 		part.step = 1U;
-		while ((uint32_t)image->width > part.step * PAINT_GPU_ATLAS_SIZE || (uint32_t)image->height > part.step * PAINT_GPU_ATLAS_SIZE)
+		while ((uint32_t)image->width > part.step * gpu->atlas_size || (uint32_t)image->height > part.step * gpu->atlas_size)
 			part.step++;
 		part.crop_width = ((uint32_t)image->width + part.step - 1U) / part.step;
 		part.crop_height = ((uint32_t)image->height + part.step - 1U) / part.step;
@@ -3158,7 +3241,7 @@ gpu_stage_image(
 	 * its first); an image larger than the atlas puts there only the part the
 	 * cut shows.
 	 */
-	if (item->image->width > (int)PAINT_GPU_ATLAS_SIZE || item->image->height > (int)PAINT_GPU_ATLAS_SIZE) {
+	if (item->image->width > (int)gpu->atlas_size || item->image->height > (int)gpu->atlas_size) {
 		placed = gpu_stage_part(gpu, item, extent, &instance, texel_x, texel_y, &atlas_x, &atlas_y);
 	} else {
 		placed = gpu_place_image(gpu, item->image, &atlas_x, &atlas_y);
@@ -3245,7 +3328,7 @@ gpu_stage_part(
 	part.crop_x = texel_x + (uint32_t)first_x;
 	part.crop_y = texel_y + (uint32_t)first_y;
 	part.step = 1U;
-	while (width > part.step * PAINT_GPU_ATLAS_SIZE || height > part.step * PAINT_GPU_ATLAS_SIZE)
+	while (width > part.step * gpu->atlas_size || height > part.step * gpu->atlas_size)
 		part.step++;
 	part.crop_width = (width + part.step - 1U) / part.step;
 	part.crop_height = (height + part.step - 1U) / part.step;
@@ -3356,7 +3439,7 @@ gpu_place_image(
 	/* An image larger than the atlas never fits (drawing it is left for later). */
 	width = (uint32_t)image->width;
 	height = (uint32_t)image->height;
-	if (width > PAINT_GPU_ATLAS_SIZE || height > PAINT_GPU_ATLAS_SIZE)
+	if (width > gpu->atlas_size || height > gpu->atlas_size)
 		return 0;
 
 	/* Room on the shelves. */
@@ -3396,19 +3479,20 @@ gpu_shelf(
 	uint32_t *y)
 {
 	/* Nothing larger than the atlas ever fits. */
-	if (width > PAINT_GPU_ATLAS_SIZE || height > PAINT_GPU_ATLAS_SIZE)
+	if (width > gpu->atlas_size || height > gpu->atlas_size)
 		return 0;
 
 	/* A rectangle past the shelf's end starts the next shelf. */
-	if (gpu->shelf_x + width > PAINT_GPU_ATLAS_SIZE) {
+	if (gpu->shelf_x + width > gpu->atlas_size) {
 		gpu->shelf_y += gpu->shelf_height;
 		gpu->shelf_x = 0U;
 		gpu->shelf_height = 0U;
 	}
 
 	/* A rectangle below the last shelf does not fit until the atlas starts over. */
-	if (gpu->shelf_y + height > PAINT_GPU_ATLAS_SIZE) {
+	if (gpu->shelf_y + height > gpu->atlas_size) {
 		gpu->full = 1;
+		gpu->dropped++;
 		return 0;
 	}
 
@@ -3599,17 +3683,17 @@ gpu_bind(
 	VkDeviceSize offsets[1];
 	float size[4];
 
-	/* The target's size is what the vertex shader divides by. */
+	/* The target's size is what the vertex shader divides by; the atlas's side is what the fragment shader does. */
 	size[0] = (float)extent.width;
 	size[1] = (float)extent.height;
-	size[2] = 0.0f;
+	size[2] = (float)gpu->atlas_size;
 	size[3] = 0.0f;
 	buffers[0] = gpu->instances;
 	offsets[0] = 0U;
 	vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->pipeline);
 	vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->layout, 0U, 1U, &gpu->set, 0U, NULL);
 	vkCmdBindVertexBuffers(commands, 0U, 1U, buffers, offsets);
-	vkCmdPushConstants(commands, gpu->layout, VK_SHADER_STAGE_VERTEX_BIT, 0U, sizeof(size), size);
+	vkCmdPushConstants(commands, gpu->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0U, sizeof(size), size);
 }
 
 /*
