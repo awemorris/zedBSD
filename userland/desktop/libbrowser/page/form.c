@@ -176,8 +176,9 @@ page_edit_key(
  * Space on it): a checkbox or radio button changes, a submit button (or a
  * text field, by implicit submission) submits its form, which the form's
  * window does through its script side.  *handled says the element is a
- * control with an activation; *found is always 0 (no location is given in
- * href, which is not used).
+ * control with an activation (a checkbox or radio button, or a submitter
+ * with a form owner); *found is always 0 (no location is given in href,
+ * which is not used).
  */
 int
 page_activate_control(
@@ -226,11 +227,11 @@ page_activate_control(
 	if (submitter == NULL)
 		return 0;
 
-	/* The form it belongs to (its form attribute counts); a control outside a form submits nothing. */
-	*handled = 1;
+	/* The form it belongs to (its form attribute counts); a control outside a form submits nothing, and has no activation. */
 	form = dom_form_owner(element);
 	if (form == NULL)
 		return 0;
+	*handled = 1;
 
 	/*
 	 * A field submits through its form's default button: that button's click
