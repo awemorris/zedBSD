@@ -142,25 +142,33 @@
   }
   // The Event interfaces of the events the browser fires (a page may replace the globals): the native ones here, the ones events.js makes or finds by name.
   var SAFE_EVENT = g.Event, SAFE_SUBMIT_EVENT = g.SubmitEvent, EVENT_INTERFACES = OBJECT_CREATE(null);
-  // The event handlers (onabort and the like) that objects of the prelude's classes call themselves, by object and type: each is
-  // { f: the function, t: native.incumbent() of the script that set it }, and callOwnHandler calls f with that script's realm as the
-  // incumbent (HTML's callback context), as the browser calls the handlers of its own objects.
+  // The event handlers (onabort and the like) of the prelude's classes, by object and type: each is { f: the function, t: native.incumbent()
+  // of the script that set it, l: the listener that calls f with that script's realm as the incumbent (HTML's callback context) }. The
+  // listener is added where the handler was first set, so it runs in its place among the other listeners; a new value keeps the place,
+  // and null takes the listener away (the next value is added at the end). Adding it first makes a this that is not an EventTarget
+  // (a prototype) a TypeError, as Chrome's.
   var OWN_HANDLERS = new SAFE_WEAK_MAP();
   function ownHandler(proto, type) {
     REFLECT_DEFINE_PROPERTY(proto, 'on' + type, {
       __proto__: null,
       get: function () { var all = WEAK_MAP_GET(OWN_HANDLERS, this), h = all && all[type]; return h ? h.f : null; },
       set: function (v) {
-        var all = WEAK_MAP_GET(OWN_HANDLERS, this);
+        var self = this, all = WEAK_MAP_GET(OWN_HANDLERS, this), h = all && all[type];
+        if (typeof v !== 'function' && (typeof v !== 'object' || v === null)) v = null;
+        if (v === null) {
+          if (h) { EVENT_TARGET_REMOVE(this, type, h.l); all[type] = null; }
+          return;
+        }
+        if (h) { h.f = v; h.t = native.incumbent(); return; }
+        h = { f: v, t: native.incumbent(), l: null };
+        h.l = function (e) {
+          if (typeof h.f !== 'function') return;
+          if (native.callAs(h.t, h.f, self, e) === false) e.preventDefault();
+        };
+        EVENT_TARGET_ADD(this, type, h.l);
         if (!all) { all = OBJECT_CREATE(null); WEAK_MAP_SET(OWN_HANDLERS, this, all); }
-        all[type] = typeof v === 'function' || (typeof v === 'object' && v !== null) ? { f: v, t: native.incumbent() } : null;
+        all[type] = h;
       },
       configurable: true, enumerable: true
     });
-  }
-  function callOwnHandler(target, type, ev) {
-    var all = WEAK_MAP_GET(OWN_HANDLERS, target), h = all && all[type];
-    if (h && typeof h.f === 'function') {
-      try { native.callAs(h.t, h.f, target, ev); } catch (e) { SET_TIMEOUT(function () { throw e; }, 0); }
-    }
   }
