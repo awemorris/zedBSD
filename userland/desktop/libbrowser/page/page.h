@@ -1235,7 +1235,7 @@ void page_canvas_changed(void *context, struct dom_element *element, int resized
 int page_paint_pixels_only(const struct page *page);
 void page_paint_pixels_taken(struct page *page);
 int page_paint_pixels_follow(const struct page *page);
-void page_paint_pixels_kept(struct page *page);
+void page_paint_pixels_same(struct page *page);
 const struct img_bitmap *page_element_bitmap(void *context, struct dom_element *element, unsigned *flags);
 struct text_system *page_text_system(void *context);
 int page_images_checkpoint(struct page *page);

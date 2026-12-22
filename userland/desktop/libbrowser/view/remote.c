@@ -4087,9 +4087,14 @@ remote_commit(
 		needs_paint = page_needs_paint(page);
 		if (needs_paint && remote->scene != NULL && remote->scene_generation == page->paint_generation && page_paint_pixels_only(page) &&
 		    paint_scene_renew(remote->scene, &page->text, &made) == 0) {
-			page_paint_pixels_taken(page);
+			/* A renewal that found no picture changed keeps the scene as it is. */
 			needs_paint = 0;
-			changed = 1;
+			if (made != NULL) {
+				page_paint_pixels_taken(page);
+				changed = 1;
+			} else {
+				page_paint_pixels_same(page);
+			}
 		}
 		if (needs_paint) {
 			error = page_paint(page);

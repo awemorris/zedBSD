@@ -147,7 +147,9 @@ struct paint_item {
 	int texel_width;
 	int texel_height;
 	/* An image that is a mask: its texels' alpha covers the item's color (their colors are unused). */
-	int tint;
+	uint8_t tint;
+	/* An image item showing the picture of a canvas or a video, which the page draws again while the list stands (paint_scene_renew takes its pixels as they are then). */
+	uint8_t live;
 	/* A clockwise vertical item's (1) distance from its baseline x to the middle of its em box, where its upright glyphs stand. */
 	layout_unit middle;
 	/* A backdrop item's filter functions (the box's style, kept by the page). */
@@ -183,8 +185,6 @@ struct paint_item {
 	layout_unit fill_y;
 	layout_unit fill_width;
 	layout_unit fill_height;
-	/* An image item showing the picture of a canvas or a video, which the page draws again while the list stands (paint_scene_renew takes its pixels as they are then). */
-	int live;
 };
 
 /* Whether an image item names a rectangle of its image's texels, inside the image, to stretch over it (or else the whole image). */

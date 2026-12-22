@@ -157,9 +157,10 @@ paint_scene_release(
  * record), every other item is old's as it was.  The new scene holds
  * the scene whose arena, frames and pins it shares.  Called on the thread
  * of the page, whose records the live items were copied from and which
- * still stand (the layout the list was made of stands).  Reports 0, EAGAIN
- * when old may not be renewed or a picture is no longer of the shape the
- * list has (the page paints its list again), or ENOMEM.
+ * still stand (the layout the list was made of stands).  Reports 0 (with
+ * *out NULL when no picture changed since old took it: old stands as it
+ * is), EAGAIN when old may not be renewed or a picture is no longer of the
+ * shape the list has (the page paints its list again), or ENOMEM.
  */
 int
 paint_scene_renew(
@@ -179,6 +180,7 @@ paint_scene_renew(
 	size_t capacity;
 	size_t bytes;
 	size_t index;
+	int changed;
 	int face;
 	int error;
 
@@ -186,6 +188,7 @@ paint_scene_renew(
 	*out = NULL;
 	if (!old->renewable)
 		return EAGAIN;
+	changed = 0;
 	for (index = 0; index < old->live.count; index++) {
 		live = wb_vector_at(&old->live, index);
 		item = wb_vector_at(&old->list.items, live->index);
@@ -199,7 +202,13 @@ paint_scene_renew(
 			return EAGAIN;
 		if (!live->pending && (source->pixels == NULL) != (shown->pixels == NULL))
 			return EAGAIN;
+		if (source->serial != shown->serial || source->pixels != shown->pixels)
+			changed = 1;
 	}
+
+	/* No live picture changed (what changed is not in the list, such as a canvas it does not show): old stands. */
+	if (!changed)
+		return 0;
 
 	/* The table of the records copied, at least twice as large as the live items, a power of two. */
 	capacity = SCENE_IMAGES_MIN;

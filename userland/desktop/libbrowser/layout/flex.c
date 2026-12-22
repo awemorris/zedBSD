@@ -341,7 +341,7 @@ flex_memo_usable(
 	const struct layout_tree *tree,
 	const struct layout_box *child)
 {
-	if (!tree->memo_on || tree->transition != NULL || tree->vertical_seen || tree->logical_mode != CSS_WRITING_HORIZONTAL_TB)
+	if (!tree->memo_on || tree->vertical_seen || tree->logical_mode != CSS_WRITING_HORIZONTAL_TB)
 		return 0;
 	if (child->kind != LAYOUT_BLOCK && child->kind != LAYOUT_ANONYMOUS_BLOCK)
 		return 0;

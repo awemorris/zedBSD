@@ -1472,7 +1472,7 @@ page_paint_pixels_only(
  * of the size they had, the list not having gone into a scene yet: its
  * items point at the records the pixels went into, and the scene made of
  * it copies them as they are then, so the list stands
- * (page_paint_pixels_kept).  A list with frames painted in is painted again.
+ * (page_paint_pixels_same).  A list with frames painted in is painted again.
  */
 int
 page_paint_pixels_follow(

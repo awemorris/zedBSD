@@ -2665,7 +2665,9 @@ page_images_sweep(
  * Takes a canvas's change (bind_host.canvas_changed; its context is the
  * page): a picture that came, went or changed size lays the page out
  * again (the box's image is another), one only drawn on paints it again.
- * A canvas of a document the page does not show changes nothing.
+ * A canvas of a document the page does not show, or one not in its
+ * document (which has no box until it is put in, and that lays it out),
+ * changes nothing.
  */
 void
 page_canvas_changed(
@@ -2678,6 +2680,10 @@ page_canvas_changed(
 	/* Only a document the page shows: its own, or that of one of its iframes. */
 	page = context;
 	if (!page_document_shown(page, element->node.document))
+		return;
+
+	/* Only a canvas in its document's tree. */
+	if (!dom_is_connected(&element->node))
 		return;
 
 	/* A drawn-on picture is painted again. */
