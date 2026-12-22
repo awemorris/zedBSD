@@ -13451,7 +13451,8 @@ cascade_apply(
 		style->animation_composition = value->keyword == 2 ? value->ident : NULL;
 		break;
 	case CSS_PROP_DISPLAY:
-		style->display = value->keyword;
+		style->display = value->keyword & ~CSS_DISPLAY_ROOT;
+		style->display_root = (value->keyword & CSS_DISPLAY_ROOT) != 0;
 		break;
 	case CSS_PROP_POSITION:
 		style->position = value->keyword;
@@ -14243,6 +14244,7 @@ cascade_inherit(
 	switch (property) {
 	case CSS_PROP_DISPLAY:
 		style->display = parent->display;
+		style->display_root = parent->display_root;
 		break;
 	case CSS_PROP_POSITION:
 		style->position = parent->position;

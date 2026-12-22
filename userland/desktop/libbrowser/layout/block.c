@@ -809,7 +809,7 @@ block_owns_context(
 	if (clips)
 		return 1;
 
-	/* The displays that make a formatting context (an inline block, and the table cells laid out as blocks in this pass). */
+	/* The displays that make a formatting context (an inline block, a flow-root, and the table cells laid out as blocks in this pass). */
 	if (box->atomic)
 		return 1;
 	if (box->style->display == CSS_DISPLAY_INLINE_BLOCK)
@@ -823,6 +823,9 @@ block_owns_context(
 	if (box->style->display == CSS_DISPLAY_TABLE || box->style->display == CSS_DISPLAY_INLINE_TABLE)
 		return 1;
 	if (box->style->display == CSS_DISPLAY_TABLE_CAPTION)
+		return 1;
+	if (box->style->display_root &&
+	    (box->style->display == CSS_DISPLAY_BLOCK || box->style->display == CSS_DISPLAY_LIST_ITEM))
 		return 1;
 
 	/* A box with columns. */

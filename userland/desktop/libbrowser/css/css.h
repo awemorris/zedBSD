@@ -385,6 +385,13 @@ enum css_display {
 	CSS_DISPLAY_INLINE_FLEX
 };
 
+/*
+ * The flag a parsed display value carries with block or list-item when its
+ * inner type is flow-root; the cascade gives the rest as the display and
+ * sets the style's display_root.
+ */
+#define CSS_DISPLAY_ROOT 0x100
+
 /* The values of position. */
 enum css_position {
 	CSS_POSITION_STATIC,
@@ -1266,8 +1273,9 @@ enum css_table_layout {
  * 0xAARRGGBB, not premultiplied.
  */
 struct css_style {
-	/* The box. */
+	/* The box; display_root is set when a block or list-item display's inner type is flow-root. */
 	int display;
+	int display_root;
 	int position;
 	int float_side;
 	int clear;

@@ -647,7 +647,7 @@ static const struct values_keyword values_display[] = {
 	{ "grid", CSS_DISPLAY_GRID },
 	{ "inline-grid", CSS_DISPLAY_INLINE_GRID },
 	{ "flow", CSS_DISPLAY_BLOCK },
-	{ "flow-root", CSS_DISPLAY_BLOCK },
+	{ "flow-root", CSS_DISPLAY_BLOCK | CSS_DISPLAY_ROOT },
 	{ "contents", CSS_DISPLAY_CONTENTS },
 	{ NULL, 0 }
 };
@@ -662,7 +662,7 @@ static const struct {
 	int inline_value;
 } values_display_inner[] = {
 	{ "flow", CSS_DISPLAY_BLOCK, CSS_DISPLAY_INLINE },
-	{ "flow-root", CSS_DISPLAY_BLOCK, CSS_DISPLAY_INLINE_BLOCK },
+	{ "flow-root", CSS_DISPLAY_BLOCK | CSS_DISPLAY_ROOT, CSS_DISPLAY_INLINE_BLOCK },
 	{ "table", CSS_DISPLAY_TABLE, CSS_DISPLAY_INLINE_TABLE },
 	{ "flex", CSS_DISPLAY_FLEX, CSS_DISPLAY_INLINE_FLEX },
 	{ "grid", CSS_DISPLAY_GRID, CSS_DISPLAY_INLINE_GRID },
@@ -3003,7 +3003,7 @@ values_display_words(
 	if (inner < 0)
 		inner = 0;
 	if (item)
-		value->keyword = CSS_DISPLAY_LIST_ITEM;
+		value->keyword = CSS_DISPLAY_LIST_ITEM | (inner == 1 ? CSS_DISPLAY_ROOT : 0);
 	else if (outer == 1)
 		value->keyword = values_display_inner[inner].inline_value;
 	else
