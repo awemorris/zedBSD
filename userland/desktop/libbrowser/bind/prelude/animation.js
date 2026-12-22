@@ -1212,10 +1212,15 @@
       st.anim = kept;
       return given ? value : null;
     }
+    // Whether an item of transition-property names a property the prelude moves: its own name, all, or a shorthand that stands for it.
+    var TRANSITION_SHORTHANDS = { 'background-color': 'background' };
+    function transitionNames(item, prop) {
+      return item === prop || item === 'all' || TRANSITION_SHORTHANDS[prop] === item;
+    }
     // The transition the item of the element's transition lists that names a property asks for (the last one), or null when none does.
     function transitionItem(prop, cs) {
       var props = cs.getPropertyValue('transition-property').split(',').map(function (s) { return s.trim(); }), i, n, index = -1, dur, delay;
-      for (i = 0, n = props.length; i < n; i++) if (props[i] === prop || props[i] === 'all') index = i;
+      for (i = 0, n = props.length; i < n; i++) if (transitionNames(props[i], prop)) index = i;
       if (index < 0 || props[0] === 'none') return null;
       dur = seconds(nth(cs.getPropertyValue('transition-duration'), index));
       delay = seconds(nth(cs.getPropertyValue('transition-delay'), index));
@@ -1270,7 +1275,7 @@
       if (last !== undefined && last !== base && !tr) {
         props = cs.getPropertyValue('transition-property').split(',').map(function (s) { return s.trim(); });
         index = -1;
-        for (i = 0, n = props.length; i < n; i++) if (props[i] === prop || props[i] === 'all') index = i;
+        for (i = 0, n = props.length; i < n; i++) if (transitionNames(props[i], prop)) index = i;
         if (index >= 0 && props[0] !== 'none') {
           dur = seconds(nth(cs.getPropertyValue('transition-duration'), index));
           delay = seconds(nth(cs.getPropertyValue('transition-delay'), index));
