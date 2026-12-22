@@ -2535,6 +2535,15 @@ loader_handshake(
 
 	/* What the server chose: h2 makes the connection an HTTP/2 one that carries the request. */
 	protocol = net_tls_protocol(request->tls);
+	if (protocol == NET_TLS_PROTOCOL_H2 && loader_h2_origin(request->loader, request->key) == LOADER_PROTOCOL_H1) {
+		/* The place was found to need HTTP/1.1 while this connection was made: it is let go, and the request goes again over HTTP/1.1, with the requests that waited. */
+		loader_close(request);
+		error = loader_begin(request);
+		if (error != 0)
+			return error;
+		loader_release_waiters(request->loader, request->key);
+		return EAGAIN;
+	}
 	if (protocol == NET_TLS_PROTOCOL_H2) {
 		loader_h2_remember(request->loader, request->key, LOADER_PROTOCOL_H2);
 		error = loader_h2_promote(request);
@@ -3267,8 +3276,8 @@ loader_release_place(
 	int differs;
 	int error;
 
-	/* A place without a key (a request that never started) frees nothing. */
-	if (key[0] == '\0')
+	/* A place without a key (a request that never started) frees nothing; neither does a loader that holds the releases. */
+	if (key[0] == '\0' || loader->hold_release != 0)
 		return;
 
 	/* The request that goes first among those waiting for the place. */
