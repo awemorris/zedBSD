@@ -48,6 +48,8 @@ struct images_job {
 	unsigned char *bytes;
 	size_t length;
 	struct img_bitmap bitmap;
+	/* The loader the page's thread is told by when the job is done (NULL: none is rung); fixed when the job is queued, and not read after the page's thread drops the job. */
+	struct net_loader *loader;
 	int error;
 	int stage;
 	int dropped;
@@ -130,6 +132,8 @@ struct page_image {
 	size_t arrived_length;
 	/* The job that decodes the body of the response on the decode threads (NULL: none does). */
 	struct images_job *job;
+	/* Whether the size of the picture is known from its header while its job decodes the pixels: the bitmap then has its size and no pixels. */
+	int sized;
 	/* A vector picture's markup, kept to draw it again at the size it is shown at, and those drawings. */
 	unsigned char *markup;
 	size_t markup_length;
@@ -221,6 +225,7 @@ static struct page_image *images_of_element(struct page *page, const struct dom_
 static int images_defer(struct page *page, const char *location, int mode, int policy, struct bind_window *window);
 static void images_arrived(void *context, struct net_request *request);
 static int images_on_way(const struct page_image *image);
+static int images_probe_size(struct page_image *image, const unsigned char *bytes, size_t length);
 static void images_decode_arrived(struct page *page, int marking);
 static void images_note_settled(struct page *page, int marking);
 static int images_decode(struct page *page, struct page_image *image, const unsigned char *bytes, size_t length);
@@ -228,7 +233,9 @@ static int images_decode_later(struct page_image *image, const unsigned char *by
 static void images_worker(void *argument);
 static void images_job_free(struct images_job *job);
 static void images_drop_job(struct page_image *image);
-static int images_take_decoded(struct page *page);
+static int images_take_decoded(struct page *page, int wait);
+static int images_take_job(struct page *page, struct page_image *image);
+static void images_wait_pixels(struct page *page, struct page_image *image);
 static void images_queue_remove(struct images_job *job);
 static void images_free(struct page_image *image);
 static int images_watch(struct page *page, struct dom_element *element, const char *location, int mode, const struct bind_origin *requester);
@@ -1534,9 +1541,15 @@ images_arrived(
 			return;
 		}
 
-		/* A raster picture is decoded by the decode threads, which the page's thread waits for before its layout and its events. */
+		/*
+		 * A raster picture is decoded by the decode threads.  Its size comes from its header at once: the page is
+		 * laid out with the size (and its load event fires) while the pixels are still being decoded, and shows them
+		 * when they come.  A picture whose header gives no size is waited for, as one that is decoded.
+		 */
 		if (img_sniff(response->body.data, response->body.length) != IMG_UNKNOWN && images_decode_later(image, response->body.data, response->body.length) == 0) {
 			image->page->images_decoding++;
+			if (images_probe_size(image, response->body.data, response->body.length))
+				images_note_settled(image->page, 0);
 			return;
 		}
 		image->arrived = malloc(response->body.length);
@@ -1562,12 +1575,39 @@ images_arrived(
 	images_note_settled(image->page, 0);
 }
 
-/* Tells whether an image is still on its way: fetched, or come and not decoded yet (here or on the decode threads). */
+/* Tells whether an image is still on its way: fetched, or come and not decoded yet (here or on the decode threads) and with no size yet. */
 static int
 images_on_way(
 	const struct page_image *image)
 {
-	return image->request != NULL || image->arrived != NULL || image->job != NULL;
+	return image->request != NULL || image->arrived != NULL || (image->job != NULL && !image->sized);
+}
+
+/*
+ * Gives a picture whose job is queued the size its header tells, as a bitmap without pixels, so that the layout
+ * can use it before the pixels come.  Reports whether it did (a header that gives no size, or one the decoder does
+ * not read the same way, leaves the picture on its way until it is decoded).
+ */
+static int
+images_probe_size(
+	struct page_image *image,
+	const unsigned char *bytes,
+	size_t length)
+{
+	int width;
+	int height;
+
+	width = 0;
+	height = 0;
+	if (img_probe(bytes, length, &width, &height) != 0 || width <= 0 || height <= 0)
+		return 0;
+
+	/* The size, and no pixels yet. */
+	memset(&image->bitmap, 0, sizeof(image->bitmap));
+	image->bitmap.width = width;
+	image->bitmap.height = height;
+	image->sized = 1;
+	return 1;
 }
 
 /*
@@ -1589,8 +1629,11 @@ images_decode_arrived(
 	if (page->images_arrived == 0 && page->images_decoding == 0)
 		return;
 
-	/* The pictures the decode threads have (this thread decodes the ones that wait for a thread, and waits for the others). */
-	changed = images_take_decoded(page);
+	/*
+	 * The pictures the decode threads are done with.  The page's thread waits for the rest only while it settles (a
+	 * page made for a picture, whose layout is to have every image); otherwise their pixels are taken when they come.
+	 */
+	changed = images_take_decoded(page, page->settling != 0);
 
 	/* Each one that came (its response let the requester read it), its bytes let go once decoded. */
 	if (page->images_arrived != 0) {
@@ -2785,6 +2828,11 @@ page_element_bitmap(
 	image = images_of_element(page, element);
 	if (image == NULL || image->failed || images_on_way(image))
 		return NULL;
+
+	/* A picture whose size is known and whose pixels are still being decoded is waited for: the script reads them. */
+	images_wait_pixels(page, image);
+	if (image->failed)
+		return NULL;
 	if (!images_clean(image, images_element_origin(page, element)))
 		*flags |= BIND_PICTURE_TAINTED;
 	return &image->bitmap;
@@ -3157,6 +3205,10 @@ images_decode_later(
 	job->stage = IMAGES_JOB_QUEUED;
 	job->page = image->page;
 
+	/* The page's thread is told when it is done, unless the page settles (it waits for the job then). */
+	if (image->page->settling == 0)
+		job->loader = image->page->loader;
+
 	/* Queued last (the lock was made above), and a waiting thread woken. */
 	(void)wb_static_mutex_lock(&images_jobs_lock);
 	job->previous = images_jobs_last;
@@ -3238,12 +3290,13 @@ images_worker(
 			continue;
 		}
 
-		/* Done: the page's thread, if it waits for its last one, hears it (the loader's ring is not rung: it takes the job at its checkpoint). */
+		/* Done: the page's thread hears it, if it waits for the job, and from its loader (rung under the lock, so that its page cannot go meanwhile). */
 		job->error = error;
 		job->stage = IMAGES_JOB_DONE;
 		job->page->images_running--;
-		if (job->page->images_running == 0)
-			wb_cond_broadcast(&images_jobs_done);
+		wb_cond_broadcast(&images_jobs_done);
+		if (job->loader != NULL)
+			net_loader_ring(job->loader);
 	}
 }
 
@@ -3295,17 +3348,20 @@ images_drop_job(
 }
 
 /*
- * Takes in the pictures of a page the decode threads have: the page's jobs,
- * queued or being decoded, are waited for (this thread decodes none), and
- * each done job's bitmap becomes its picture's (or the picture fails).
- * Only the page's thread calls it.  Returns whether any picture was taken.
+ * Takes in the pictures of a page the decode threads are done with, each done
+ * job's bitmap becoming its picture's (or the picture failing); with wait,
+ * the page's jobs not done yet are waited for first (this thread decodes
+ * none).  A picture whose size was taken from its header, and that comes out
+ * the same size, gets its pixels in the bitmap it has, with no layout (the
+ * display list is made again).  Only the page's thread calls it.  Returns
+ * whether any picture changed what its layout needs.
  */
 static int
 images_take_decoded(
-	struct page *page)
+	struct page *page,
+	int wait)
 {
 	struct page_image *image;
-	struct images_job *job;
 	size_t index;
 	int taken;
 	int stage;
@@ -3314,34 +3370,104 @@ images_take_decoded(
 	if (page->images_decoding == 0)
 		return 0;
 
-	/* The page's jobs not done yet, waited for. */
-	(void)wb_static_mutex_lock(&images_jobs_lock);
-	while (page->images_running != 0)
-		wb_cond_wait(&images_jobs_done, &images_jobs_lock.mutex);
-	wb_static_mutex_unlock(&images_jobs_lock);
+	/* The page's jobs not done yet, waited for when asked. */
+	if (wait) {
+		(void)wb_static_mutex_lock(&images_jobs_lock);
+		while (page->images_running != 0)
+			wb_cond_wait(&images_jobs_done, &images_jobs_lock.mutex);
+		wb_static_mutex_unlock(&images_jobs_lock);
+	}
 
 	/* Each done job's bitmap, moved to its picture. */
 	taken = 0;
 	for (index = 0; index < page->images.count; index++) {
 		image = *(struct page_image **)wb_vector_at(&page->images, index);
-		job = image->job;
-		if (job == NULL)
+		if (image->job == NULL)
 			continue;
 		(void)wb_static_mutex_lock(&images_jobs_lock);
-		stage = job->stage;
+		stage = image->job->stage;
 		wb_static_mutex_unlock(&images_jobs_lock);
 		if (stage != IMAGES_JOB_DONE)
 			continue;
-		image->job = NULL;
-		page->images_decoding--;
-		if (job->error != 0) {
-			image->failed = 1;
-		} else {
-			image->bitmap = job->bitmap;
-			memset(&job->bitmap, 0, sizeof(job->bitmap));
-		}
-		images_job_free(job);
-		taken = 1;
+		if (images_take_job(page, image))
+			taken = 1;
 	}
 	return taken;
+}
+
+/*
+ * Takes in the bitmap of a picture's job that is done.  Returns 1 when the
+ * layout has to be made again for it, 0 when the pixels went into the bitmap
+ * the layout already has the size of.
+ */
+static int
+images_take_job(
+	struct page *page,
+	struct page_image *image)
+{
+	struct images_job *job;
+	int sized;
+	int same;
+
+	/* The job leaves the picture. */
+	job = image->job;
+	image->job = NULL;
+	page->images_decoding--;
+	sized = image->sized;
+	image->sized = 0;
+
+	/* A failure: the size it had is gone. */
+	if (job->error != 0) {
+		image->failed = 1;
+		memset(&image->bitmap, 0, sizeof(image->bitmap));
+		images_job_free(job);
+		return 1;
+	}
+
+	/* The pixels, at the bitmap's own address (the display list points at it), when the size is what the layout used. */
+	same = sized && job->bitmap.width == image->bitmap.width && job->bitmap.height == image->bitmap.height;
+	image->bitmap = job->bitmap;
+	memset(&job->bitmap, 0, sizeof(job->bitmap));
+	images_job_free(job);
+	if (same) {
+		page->images_pixels_generation++;
+		return 0;
+	}
+	return 1;
+}
+
+/*
+ * Waits for the pixels of a picture whose job is not done (it goes to the
+ * front of the queue), and takes them in; for the scripts, which read them.
+ */
+static void
+images_wait_pixels(
+	struct page *page,
+	struct page_image *image)
+{
+	struct images_job *job;
+
+	/* The job, first in the queue when no thread has it, and waited for. */
+	job = image->job;
+	if (job == NULL)
+		return;
+	(void)wb_static_mutex_lock(&images_jobs_lock);
+	if (job->stage == IMAGES_JOB_QUEUED && images_jobs_first != job) {
+		images_queue_remove(job);
+		job->next = images_jobs_first;
+		if (images_jobs_first != NULL)
+			images_jobs_first->previous = job;
+		else
+			images_jobs_last = job;
+		images_jobs_first = job;
+		images_jobs_queued++;
+		wb_cond_signal(&images_jobs_wake);
+	}
+	while (job->stage != IMAGES_JOB_DONE)
+		wb_cond_wait(&images_jobs_done, &images_jobs_lock.mutex);
+	wb_static_mutex_unlock(&images_jobs_lock);
+
+	/* Its bitmap is the picture's; a layout that has to follow is noted. */
+	if (images_take_job(page, image))
+		images_note_settled(page, 0);
 }

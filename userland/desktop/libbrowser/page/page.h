@@ -401,6 +401,9 @@ struct page {
 	size_t images_decoding;
 	/* How many of those are not decoded yet (queued or being decoded), read and written under the decode threads' lock (images.c). */
 	size_t images_running;
+	/* How many pictures got their pixels in a bitmap the layout had the size of (images.c), and the count when the display list was last made. */
+	uint32_t images_pixels_generation;
+	uint32_t painted_images_pixels;
 	/* The <img> elements (heap roots) whose load or error event is still to be fired (struct page_image_watch *). */
 	struct wb_vector image_watches;
 	/* The locations and CORS modes (struct images_deferred, images.c) of the http, https and object URL images a work lent to the style thread met new, fetched by the page's thread when the work came back. */
