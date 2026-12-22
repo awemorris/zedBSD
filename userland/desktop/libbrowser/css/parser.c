@@ -191,6 +191,17 @@ static int parser_data_name(const struct css_token *token);
 static int parser_keep_attr_names(struct css_sheet *sheet, const struct css_token *tokens, size_t count);
 static size_t parser_attr_name(const struct css_token *tokens, size_t count, size_t index);
 
+/* A sheet whose first part was parsed (css_sheet_prepare): the sheet, its tokens, and the text they came from. */
+struct css_prepared {
+	struct css_sheet *sheet;
+	struct css_token *tokens;
+	size_t count;
+	const uint16_t *units;
+};
+
+static int parser_sheet_front(const uint16_t *units, size_t length, int origin, struct css_sheet *sheet, struct css_token **tokens, size_t *count);
+static int parser_sheet_back(struct vm_heap *heap, const uint16_t *units, struct css_sheet *sheet, struct css_token *tokens, size_t count);
+
 /*
  * Parses a style sheet into its rules.
  */
@@ -203,27 +214,62 @@ css_parse_sheet(
 	struct css_sheet *sheet)
 {
 	struct css_token *tokens;
-	struct parser_state state;
 	size_t count;
+	int error;
+
+	/* The part that touches no heap, then the part that makes atoms. */
+	error = parser_sheet_front(units, length, origin, sheet, &tokens, &count);
+	if (error != 0)
+		return error;
+	return parser_sheet_back(heap, units, sheet, tokens, count);
+}
+
+/*
+ * The first part of a sheet's parse, which touches no heap: its tokens, in
+ * the sheet's arena, and the identifiers that name attributes.
+ */
+static int
+parser_sheet_front(
+	const uint16_t *units,
+	size_t length,
+	int origin,
+	struct css_sheet *sheet,
+	struct css_token **tokens,
+	size_t *count)
+{
 	int error;
 
 	/* Tokenizes the text into the sheet's arena. */
 	memset(sheet, 0, sizeof(*sheet));
 	wb_arena_init(&sheet->arena, 0);
 	sheet->origin = origin;
-	error = css_tokenize(&sheet->arena, units, length, &tokens, &count);
+	error = css_tokenize(&sheet->arena, units, length, tokens, count);
 	if (error != 0)
 		return error;
 
 	/* The identifiers that may name a data-* attribute, wherever they are. */
-	error = parser_keep_data_names(sheet, tokens, count);
+	error = parser_keep_data_names(sheet, *tokens, *count);
 	if (error != 0)
 		return error;
 
 	/* The identifiers attr() reads attributes by, wherever they are. */
-	error = parser_keep_attr_names(sheet, tokens, count);
-	if (error != 0)
-		return error;
+	return parser_keep_attr_names(sheet, *tokens, *count);
+}
+
+/*
+ * The rest of a sheet's parse: the rules (atoms made in the heap) and their
+ * index.
+ */
+static int
+parser_sheet_back(
+	struct vm_heap *heap,
+	const uint16_t *units,
+	struct css_sheet *sheet,
+	struct css_token *tokens,
+	size_t count)
+{
+	struct parser_state state;
+	int error;
 
 	/* Reads the rules, the ones in @media and @supports blocks too. */
 	state.heap = heap;
@@ -374,6 +420,83 @@ css_sheet_create(
 	/* Succeeded: the caller owns the sheet. */
 	*sheet = made;
 	return 0;
+}
+
+/*
+ * Parses the first part of an author style sheet, which touches no heap, so
+ * any thread may run it.  The text must stay until css_sheet_finish (or
+ * css_prepared_destroy).  Returns 0 with the prepared sheet, or an error.
+ */
+int
+css_sheet_prepare(
+	const uint16_t *units,
+	size_t length,
+	struct css_prepared **prepared)
+{
+	struct css_prepared *made;
+	int error;
+
+	made = calloc(1, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	made->sheet = calloc(1, sizeof(*made->sheet));
+	if (made->sheet == NULL) {
+		free(made);
+		return ENOMEM;
+	}
+	made->units = units;
+	error = parser_sheet_front(units, length, CSS_ORIGIN_AUTHOR, made->sheet, &made->tokens, &made->count);
+	if (error != 0) {
+		css_sheet_release(made->sheet);
+		free(made->sheet);
+		free(made);
+		return error;
+	}
+
+	/* Succeeded: the caller finishes or destroys it. */
+	*prepared = made;
+	return 0;
+}
+
+/*
+ * Parses the rest of a prepared sheet (on the thread of the heap) into a
+ * sheet the caller owns, the same as css_sheet_create would have made.  The
+ * prepared sheet is freed whatever the result.
+ */
+int
+css_sheet_finish(
+	struct css_prepared *prepared,
+	struct vm_heap *heap,
+	struct css_sheet **sheet)
+{
+	int error;
+
+	error = parser_sheet_back(heap, prepared->units, prepared->sheet, prepared->tokens, prepared->count);
+	if (error != 0) {
+		css_sheet_release(prepared->sheet);
+		free(prepared->sheet);
+		free(prepared);
+		return error;
+	}
+
+	/* Succeeded: the caller owns the sheet. */
+	*sheet = prepared->sheet;
+	free(prepared);
+	return 0;
+}
+
+/*
+ * Frees a prepared sheet that is not finished.
+ */
+void
+css_prepared_destroy(
+	struct css_prepared *prepared)
+{
+	if (prepared == NULL)
+		return;
+	css_sheet_release(prepared->sheet);
+	free(prepared->sheet);
+	free(prepared);
 }
 
 /*

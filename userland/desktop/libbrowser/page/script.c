@@ -371,6 +371,7 @@ page_scripts_release(
 			*prefetched->request = NULL;
 			*prefetched->owner = NULL;
 		}
+		page_sheet_job_drop(prefetched->sheet_job);
 		free(prefetched->location);
 		free(prefetched->final_url);
 		free(prefetched->cors_origin);
@@ -822,6 +823,28 @@ script_prefetched_set(
 }
 
 /*
+ * Lets go the parse begun on another thread of each sheet fetched ahead, once
+ * the parse of the document ended and its sheets were taken: one that is still
+ * not used (a link the parser passes over, as in a template, a response the
+ * sheet refuses, or a preload nothing took yet) is parsed on the page's thread
+ * if it ever is.  A sheet that comes later has none begun.
+ */
+void
+page_sheet_jobs_end(
+	struct page *page)
+{
+	struct page_prefetched *entry;
+	size_t index;
+
+	page->sheet_jobs_ended = 1;
+	for (index = 0; index < page->prefetched.count; index++) {
+		entry = *(struct page_prefetched **)wb_vector_at(&page->prefetched, index);
+		page_sheet_job_drop(entry->sheet_job);
+		entry->sheet_job = NULL;
+	}
+}
+
+/*
  * Keeps a script or a style sheet the view fetched before the document
  * was parsed: how its fetch ended (an errno value, or the status, the
  * Content-Type and the headers of the response, NULL for none) and its bytes, under the
@@ -832,7 +855,9 @@ script_prefetched_set(
  * is taken by the first script, sheet or font of its kind (a NET_FETCH_*) the
  * page adds with its URL, not by the parser.
  * cors is the CORS mode it was fetched in (a PAGE_CORS_*), and cors_origin the
- * origin a CORS one's request was made from (copied; NULL for none).
+ * origin a CORS one's request was made from (copied; NULL for none).  A style
+ * sheet that came before the parse of the document ended has its parse begun
+ * on another thread.
  */
 int
 page_add_prefetched(
@@ -886,6 +911,10 @@ page_add_prefetched(
 
 	/* How the fetch ended, and the bytes it brought, taken. */
 	script_prefetched_set(entry, final_url, error, response_status, mime, headers, bytes);
+
+	/* A style sheet that came well has the first part of its parse made on the parse thread meanwhile (it is parsed on the page's thread without it when that fails). */
+	if (kind == NET_FETCH_STYLE && !page->sheet_jobs_ended && entry->error == 0 && entry->status >= 200 && entry->status <= 299)
+		(void)page_sheet_job_start(&entry->mime, entry->bytes.data, entry->bytes.length, &entry->sheet_job);
 
 	/* Succeeded: the parser finds the script here. */
 	return 0;

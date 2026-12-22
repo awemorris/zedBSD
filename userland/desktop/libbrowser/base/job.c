@@ -1,0 +1,186 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The queue of jobs and the thread that runs them (base/job.h).
+ *
+ * One thread is started the first time a job is queued and runs for the rest
+ * of the process.  A job is queued, running or done; a job dropped while it
+ * runs is freed by the thread that ran it.
+ */
+
+#include "base/job.h"
+#include "base/thread.h"
+#include "base/base.h"
+
+#include <errno.h>
+#include <stddef.h>
+
+/* The stack of the parse thread (0 is the system's default). */
+#define JOB_STACK	0U
+
+/* Where a job is: waiting for a thread, running, or done. */
+enum job_stage {
+	JOB_QUEUED,
+	JOB_RUNNING,
+	JOB_DONE
+};
+
+/* The queue (first to last), its lock, the wake of the thread and the wake of the waiters, and whether the thread was started. */
+static struct wb_static_mutex job_lock = WB_STATIC_MUTEX_INIT;
+static struct wb_cond job_wake;
+static struct wb_cond job_done;
+static struct wb_job *job_first;
+static struct wb_job *job_last;
+static int job_started;
+
+static void job_thread(void *argument);
+
+/*
+ * Queues a job for the parse thread, which is started by the first one.
+ * Returns 0 when it is queued, or an error (ENOTSUP without the program's
+ * threads) when it is not: its owner then does the work itself.
+ */
+int
+wb_job_queue(
+	struct wb_job *job)
+{
+	struct wb_thread thread;
+	int error;
+
+	error = wb_static_mutex_lock(&job_lock);
+	if (error != 0)
+		return error;
+	if (job_wake.handle == NULL)
+		error = wb_cond_init(&job_wake);
+	if (error == 0 && job_done.handle == NULL)
+		error = wb_cond_init(&job_done);
+	if (error == 0 && !job_started) {
+		error = wb_thread_start("browser-parse", JOB_STACK, job_thread, NULL, &thread);
+		if (error == 0)
+			job_started = 1;
+	}
+	if (error != 0) {
+		wb_static_mutex_unlock(&job_lock);
+		return error;
+	}
+
+	/* Queued last, and the thread woken. */
+	job->stage = JOB_QUEUED;
+	job->dropped = 0;
+	job->next = NULL;
+	job->previous = job_last;
+	if (job_last != NULL)
+		job_last->next = job;
+	else
+		job_first = job;
+	job_last = job;
+	wb_cond_signal(&job_wake);
+	wb_static_mutex_unlock(&job_lock);
+	return 0;
+}
+
+/* Takes a job out of the queue (under the lock). */
+static void
+job_remove(
+	struct wb_job *job)
+{
+	if (job->previous != NULL)
+		job->previous->next = job->next;
+	else
+		job_first = job->next;
+	if (job->next != NULL)
+		job->next->previous = job->previous;
+	else
+		job_last = job->previous;
+	job->next = NULL;
+	job->previous = NULL;
+}
+
+/*
+ * Waits for a job: one no thread took yet is taken out of the queue and run
+ * here, one that runs is waited for.  Returns with the job done.
+ */
+void
+wb_job_wait(
+	struct wb_job *job)
+{
+	/* The lock exists, for the job was queued. */
+	(void)wb_static_mutex_lock(&job_lock);
+	if (job->stage == JOB_QUEUED) {
+		job_remove(job);
+		job->stage = JOB_RUNNING;
+		wb_static_mutex_unlock(&job_lock);
+		job->work(job);
+		(void)wb_static_mutex_lock(&job_lock);
+		job->stage = JOB_DONE;
+		wb_cond_broadcast(&job_done);
+		wb_static_mutex_unlock(&job_lock);
+		return;
+	}
+	while (job->stage != JOB_DONE)
+		wb_cond_wait(&job_done, &job_lock.mutex);
+	wb_static_mutex_unlock(&job_lock);
+}
+
+/*
+ * Lets a job go: one that waits or is done is freed now, one that runs is
+ * freed by the thread that runs it once it ends.
+ */
+void
+wb_job_drop(
+	struct wb_job *job)
+{
+	(void)wb_static_mutex_lock(&job_lock);
+	if (job->stage == JOB_RUNNING) {
+		job->dropped = 1;
+		wb_static_mutex_unlock(&job_lock);
+		return;
+	}
+	if (job->stage == JOB_QUEUED)
+		job_remove(job);
+	wb_static_mutex_unlock(&job_lock);
+	job->free(job);
+}
+
+/*
+ * The parse thread: takes the queue's jobs in order and runs each outside
+ * the lock; a job dropped meanwhile is freed, any other is done and its
+ * waiter woken.  Runs for the rest of the process.
+ */
+static void
+job_thread(
+	void *argument)
+{
+	struct wb_job *job;
+
+	UNUSED_PARAMETER(argument);
+
+	/* The lock, which the thread that started it holds until it waits. */
+	if (wb_static_mutex_lock(&job_lock) != 0)
+		return;
+	for (;;) {
+		while (job_first == NULL)
+			wb_cond_wait(&job_wake, &job_lock.mutex);
+		job = job_first;
+		job_remove(job);
+		job->stage = JOB_RUNNING;
+		wb_static_mutex_unlock(&job_lock);
+
+		job->work(job);
+
+		(void)wb_static_mutex_lock(&job_lock);
+		if (job->dropped) {
+			wb_static_mutex_unlock(&job_lock);
+			job->free(job);
+			(void)wb_static_mutex_lock(&job_lock);
+			continue;
+		}
+		job->stage = JOB_DONE;
+		wb_cond_broadcast(&job_done);
+	}
+}

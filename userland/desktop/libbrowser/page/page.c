@@ -698,7 +698,11 @@ page_load_end(
 	if (error != 0)
 		return error;
 	wb_buffer_release(&page->parse_source);
-	return page_update_styles(page);
+	error = page_update_styles(page);
+
+	/* The sheets the document links were taken: the parses begun ahead that none used go. */
+	page_sheet_jobs_end(page);
+	return error;
 }
 
 /* Gives up the parse under way, if any (the document stays as far as it came). */
@@ -744,6 +748,7 @@ page_finish_html(
 		error = page_update_styles(page);
 	else
 		error = page_wait_sheets(page);
+	page_sheet_jobs_end(page);
 
 	/* An aborted parse has no end: no deferred script, no event, no load of what the document refers to. */
 	if (error == 0 && page->parse_aborted)
