@@ -43,6 +43,7 @@ static int data_is_token(int c);
 static int data_is_quoted_token(int c);
 static int data_append_lower(struct wb_buffer *out, const char *text, size_t length);
 static int data_find_base64(const char *input, size_t start, size_t end, size_t *cut);
+static int data_sextet(int c);
 static int data_base64(const unsigned char *text, size_t length, struct wb_buffer *out);
 static int data_mime(const char *text, size_t length, struct wb_buffer *out);
 static int data_parameter(struct data_mime_parser *parser, struct wb_buffer *value);
@@ -118,11 +119,10 @@ net_data_parse(
 		if (error != 0)
 			goto release_buffers;
 
-		/* Replaces percent-decoded input only after base64 decoding succeeds. */
-		wb_buffer_clear(&data->body);
-		error = wb_buffer_append(&data->body, decoded.data, decoded.length);
-		if (error != 0)
-			goto release_buffers;
+		/* Replaces percent-decoded input only after base64 decoding succeeds (the decoded storage moves, uncopied). */
+		wb_buffer_release(&data->body);
+		data->body = decoded;
+		wb_buffer_init(&decoded);
 
 		/* Excludes the marker from the MIME declaration. */
 		end = cut;
@@ -346,6 +346,27 @@ data_find_base64(
 	return 1;
 }
 
+/* Tells a base64 character's six bits, or -1 for a character outside the alphabet. */
+static int
+data_sextet(
+	int c)
+{
+	/* The letters, the digits, then + and /. */
+	if (c >= 'A' && c <= 'Z')
+		return c - 'A';
+	if (c >= 'a' && c <= 'z')
+		return c - 'a' + 26;
+	if (c >= '0' && c <= '9')
+		return c - '0' + 52;
+	if (c == '+')
+		return 62;
+	if (c == '/')
+		return 63;
+
+	/* Not base64. */
+	return -1;
+}
+
 /* Decodes forgiving base64 (whitespace skipped, one or two = at the end allowed); EINVAL when it is not base64. */
 static int
 data_base64(
@@ -353,26 +374,31 @@ data_base64(
 	size_t length,
 	struct wb_buffer *out)
 {
-	static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 	struct wb_buffer clean;
-	const char *found;
+	unsigned char *write;
 	uint32_t bits;
 	size_t index;
+	int sextet;
 	int space;
 	int count;
 	int error;
 
-	/* The characters without whitespace. */
+	/* Nothing to decode: no bytes (and no storage) out. */
+	if (length == 0)
+		return 0;
+
+	/* The characters without whitespace, copied into room for all of them at once. */
 	wb_buffer_init(&clean);
-	error = 0;
+	error = wb_buffer_reserve(&clean, length);
+	if (error != 0)
+		return error;
+	write = clean.data;
 	for (index = 0; index < length; index++) {
 		space = data_is_space(text[index], DATA_ASCII_SPACE);
-		if (!space) {
-			error = wb_buffer_append_byte(&clean, text[index]);
-			if (error != 0)
-				goto release_clean;
-		}
+		if (!space)
+			*write++ = text[index];
 	}
+	clean.length = (size_t)(write - clean.data);
 
 	/* One or two = at the end of a whole number of quartets go. */
 	if (clean.length % 4U == 0U &&
@@ -389,28 +415,36 @@ data_base64(
 		goto release_clean;
 	}
 
+	/* Room for every byte out (three for each whole quartet, two at most for the rest). */
+	if (clean.length == 0)
+		goto release_clean;
+	error = wb_buffer_reserve(out, clean.length / 4U * 3U + 2U);
+	if (error != 0)
+		goto release_clean;
+
 	/* Six bits a character, a byte out for each eight. */
+	write = out->data + out->length;
 	bits = 0;
 	count = 0;
 	for (index = 0; index < clean.length; index++) {
-		found = NULL;
-		if (clean.data[index] != 0)
-			found = strchr(alphabet, clean.data[index]);
-		if (found == NULL) {
+		sextet = data_sextet(clean.data[index]);
+		if (sextet < 0) {
 			error = EINVAL;
 			goto release_clean;
 		}
 
 		/* The six bits join the ones waiting; a whole byte goes out. */
-		bits = (bits << 6) | (uint32_t)(found - alphabet);
+		bits = (bits << 6) | (uint32_t)sextet;
 		count += 6;
 		if (count >= 8) {
 			count -= 8;
-			error = wb_buffer_append_byte(out, (unsigned char)(bits >> count));
-			if (error != 0)
-				goto release_clean;
+			*write++ = (unsigned char)(bits >> count);
 		}
 	}
+
+	/* The bytes written, with the NUL kept after them. */
+	out->length = (size_t)(write - out->data);
+	out->data[out->length] = '\0';
 
 release_clean:
 	/* The cleaned copy goes. */
