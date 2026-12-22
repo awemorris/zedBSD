@@ -68,6 +68,12 @@
 /* Pi, for the wave of a wavy decoration. */
 #define LIST_PI			3.14159265f
 
+/* The most a decoration line keeps away from the ink it skips on each side, in pixels (its thickness when thinner). */
+#define LIST_SKIP_INK_MARGIN	13.0f
+
+/* The coverage at which a glyph's pixel is ink that an underline or an overline skips. */
+#define LIST_SKIP_INK_COVERAGE	64U
+
 /* The visibility value that hides a box's own painting. */
 #define LIST_VISIBILITY_HIDDEN	1
 
@@ -295,7 +301,12 @@ static const struct layout_box *list_deco_box(const struct layout_fragment *frag
 static void list_deco_column(struct list_walk *walk, layout_unit x, layout_unit width, float top, float bottom, uint32_t color);
 static void list_deco_fade(struct list_walk *walk, layout_unit x, layout_unit width, float row, float cover, uint32_t color);
 static void list_deco_line(struct list_walk *walk, const struct list_deco *deco, layout_unit left, layout_unit right, layout_unit edge, int away);
-static void list_text_decoration(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, uint32_t color, float opacity);
+static int list_ink_kept(uint32_t code_point);
+static int list_glyph_ink(struct text_system *text, const struct text_font *font, uint32_t code_point, float top, float bottom, int *left, int *right);
+static void list_deco_skipping(struct list_walk *walk, const struct list_deco *deco, const struct layout_fragment *fragment,
+    const struct paint_glyph *glyphs, size_t count, layout_unit x, layout_unit baseline, layout_unit edge, int away);
+static void list_text_decoration(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_glyph *glyphs, size_t count,
+    layout_unit x, layout_unit baseline, uint32_t color, float opacity);
 static void list_replaced(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
 static void list_replaced_vertical(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit baseline_x, layout_unit top);
 static void list_image(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
@@ -3443,7 +3454,7 @@ list_fragment(
 
 	/* The lines of its text decoration (a vertical line keeps its underline as it was). */
 	if (fragment->underline != 0 && !vertical) {
-		list_text_decoration(walk, fragment, x, baseline, item.color, opacity);
+		list_text_decoration(walk, fragment, glyphs, count, x, baseline, item.color, opacity);
 		return;
 	}
 	if ((fragment->underline & CSS_DECORATION_UNDERLINE) != 0) {
@@ -3686,17 +3697,241 @@ list_deco_line(
 }
 
 /*
+ * Tells whether a line that skips ink as auto does runs through a
+ * character's glyph all the same: the ideographs, kana, hangul and the
+ * other CJK letters and symbols, whose ink is dense and reaches low, and
+ * the solidus, the reverse solidus and the low line, which an underline
+ * is meant to join.
+ */
+static int
+list_ink_kept(
+	uint32_t c)
+{
+	if (c == 0x2fU || c == 0x5cU || c == 0x5fU)
+		return 1;
+
+	/* Hangul jamo, the CJK radicals to the ideographs and their symbols, kana, bopomofo and hangul (not the hangul tone marks). */
+	if (c >= 0x1100U && c <= 0x11ffU)
+		return 1;
+	if (c >= 0x2e80U && c <= 0x302dU)
+		return 1;
+	if (c >= 0x3031U && c <= 0x9fffU)
+		return 1;
+	if ((c >= 0xa960U && c <= 0xa97fU) || (c >= 0xac00U && c <= 0xd7ffU))
+		return 1;
+
+	/* The compatibility ideographs, the CJK compatibility and small forms, and the halfwidth and fullwidth forms. */
+	if (c >= 0xf900U && c <= 0xfaffU)
+		return 1;
+	if ((c >= 0xfe30U && c <= 0xfe6fU) || (c >= 0xff00U && c <= 0xffefU))
+		return 1;
+
+	/* Tangut, the kana supplements and nushu, and the ideographs of the supplementary planes. */
+	if ((c >= 0x16fe0U && c <= 0x18affU) || (c >= 0x1b000U && c <= 0x1b2ffU))
+		return 1;
+	if (c >= 0x20000U && c <= 0x3ffffU)
+		return 1;
+	return 0;
+}
+
+/*
+ * Finds where a glyph's ink crosses a band of rows, top to bottom in
+ * pixels down from the baseline's pixel row: its leftmost pixel with ink
+ * and the pixel past its rightmost, from the pen's pixel, as the renderers
+ * place its bitmap.  1 when it crosses, 0 when it does not, else an error
+ * (an error number below 0).  Only a glyph whose box reaches the band has
+ * its bitmap drawn.
+ */
+static int
+list_glyph_ink(
+	struct text_system *text,
+	const struct text_font *font,
+	uint32_t code_point,
+	float top,
+	float bottom,
+	int *left,
+	int *right)
+{
+	struct text_glyph glyph;
+	struct text_font run;
+	const uint8_t *pixels;
+	int first;
+	int last;
+	int row;
+	int column;
+	int error;
+
+	/* The glyph's rows the band covers; a glyph without ink, or whose box misses the band, crosses nothing. */
+	error = text_glyph(text, font, code_point, 0, &glyph);
+	if (error != 0)
+		return -error;
+	if (glyph.width <= 0 || glyph.height <= 0)
+		return 0;
+	first = (int)floorf(top) + glyph.top;
+	last = (int)floorf(bottom) + glyph.top;
+	if (first < 0)
+		first = 0;
+	if (last > glyph.height - 1)
+		last = glyph.height - 1;
+	if (first > last)
+		return 0;
+
+	/* Its bitmap, from the member face that draws it when the font is a composite (the one its text item is drawn with). */
+	run = *font;
+	if (run.composite != 0) {
+		run.face = glyph.face;
+		run.composite = 0;
+	}
+	error = text_glyph(text, &run, code_point, 1, &glyph);
+	if (error != 0)
+		return -error;
+	if (glyph.bitmap == NULL)
+		return 0;
+
+	/* The leftmost and rightmost of its pixels in those rows with enough coverage. */
+	*left = glyph.width;
+	*right = -1;
+	for (row = first; row <= last; row++) {
+		pixels = glyph.bitmap + (size_t)row * (size_t)glyph.width;
+		for (column = 0; column < *left; column++) {
+			if (pixels[column] >= LIST_SKIP_INK_COVERAGE) {
+				*left = column;
+				break;
+			}
+		}
+		for (column = glyph.width - 1; column > *right; column--) {
+			if (pixels[column] >= LIST_SKIP_INK_COVERAGE) {
+				*right = column;
+				break;
+			}
+		}
+	}
+	if (*right < *left)
+		return 0;
+	*left += glyph.left;
+	*right += glyph.left + 1;
+	return 1;
+}
+
+/*
+ * Draws an underline or an overline of a fragment as list_deco_line does,
+ * cut where the ink of its glyphs crosses the band the line takes: a gap
+ * from each glyph's leftmost to its rightmost ink in the band, widened on
+ * each side by the line's thickness (at most LIST_SKIP_INK_MARGIN) and set
+ * on whole pixels.  A crossing thinner than half a pixel at the band's
+ * top or bottom is not cut, and the glyphs list_ink_kept names keep the
+ * line unless the style skips all ink.
+ */
+static void
+list_deco_skipping(
+	struct list_walk *walk,
+	const struct list_deco *deco,
+	const struct layout_fragment *fragment,
+	const struct paint_glyph *glyphs,
+	size_t count,
+	layout_unit x,
+	layout_unit baseline,
+	layout_unit edge,
+	int away)
+{
+	layout_unit height;
+	layout_unit start;
+	layout_unit right;
+	layout_unit cut_left;
+	layout_unit cut_right;
+	layout_unit gap_left;
+	layout_unit gap_right;
+	float base;
+	float top;
+	float bottom;
+	float margin;
+	float pen;
+	size_t index;
+	int all;
+	int ink_left;
+	int ink_right;
+	int crossed;
+	int pending;
+
+	/* The band the line takes, as list_deco_line draws it, in pixels down from the baseline's pixel row. */
+	if (deco->style == CSS_DECORATION_WAVY) {
+		top = layout_to_px(edge) + (float)away * (deco->amplitude + deco->thickness / 2.0f) - deco->amplitude - deco->thickness / 2.0f;
+		bottom = top + 2.0f * deco->amplitude + deco->thickness;
+	} else {
+		height = deco->style == CSS_DECORATION_DOTTED || deco->style == CSS_DECORATION_DASHED ? deco->dot : deco->line;
+		top = layout_to_px(away > 0 ? edge : edge - height);
+		bottom = top + layout_to_px(height);
+		if (deco->style == CSS_DECORATION_DOUBLE && away > 0)
+			bottom += layout_to_px(deco->gap);
+		else if (deco->style == CSS_DECORATION_DOUBLE)
+			top -= layout_to_px(deco->gap);
+	}
+	base = floorf(layout_to_px(baseline) + 0.5f);
+	top = top - base + 0.5f;
+	bottom = bottom - base - 0.5f;
+	if (bottom < top) {
+		top = (top + bottom) / 2.0f;
+		bottom = top;
+	}
+	margin = deco->thickness < LIST_SKIP_INK_MARGIN ? deco->thickness : LIST_SKIP_INK_MARGIN;
+	all = fragment->box->style->text_decoration_skip_ink == CSS_DECORATION_SKIP_ALL;
+
+	/* The line from the fragment's start to each gap, the gaps of glyphs that overlap joined into one. */
+	start = x;
+	right = x + fragment->width;
+	gap_left = 0;
+	gap_right = 0;
+	pending = 0;
+	for (index = 0; index < count && walk->error == 0; index++) {
+		if (!all && list_ink_kept(glyphs[index].code_point))
+			continue;
+		crossed = list_glyph_ink(walk->text, &fragment->font, glyphs[index].code_point, top, bottom, &ink_left, &ink_right);
+		if (crossed < 0) {
+			walk->error = -crossed;
+			return;
+		}
+		if (crossed == 0)
+			continue;
+		pen = floorf(layout_to_px(x + glyphs[index].x) + 0.5f);
+		cut_left = layout_from_px(floorf(pen + (float)ink_left - margin + 0.5f));
+		cut_right = layout_from_px(floorf(pen + (float)ink_right + margin + 0.5f));
+		if (pending && cut_left <= gap_right) {
+			gap_left = cut_left < gap_left ? cut_left : gap_left;
+			gap_right = cut_right > gap_right ? cut_right : gap_right;
+			continue;
+		}
+		if (pending && gap_left > start)
+			list_deco_line(walk, deco, start, gap_left < right ? gap_left : right, edge, away);
+		if (pending && gap_right > start)
+			start = gap_right;
+		gap_left = cut_left;
+		gap_right = cut_right;
+		pending = 1;
+	}
+	if (pending && gap_left > start)
+		list_deco_line(walk, deco, start, gap_left < right ? gap_left : right, edge, away);
+	if (pending && gap_right > start)
+		start = gap_right;
+	if (start < right && walk->error == 0)
+		list_deco_line(walk, deco, start, right, edge, away);
+}
+
+/*
  * Paints a fragment's text decoration: each line it carries, in the style,
  * the colour and the thickness of the box that set the line.  The thickness
  * is the length given (a percentage is of the font size), else a tenth of the
  * font size, at least a pixel.  An underline keeps a gap of half of it (at
  * least a pixel) below the baseline, an overline stands on the font's ascent,
- * and a line-through is a third of the ascent up from the baseline.
+ * and a line-through is a third of the ascent up from the baseline.  An
+ * underline and an overline are cut where the fragment's glyphs cross them
+ * (list_deco_skipping) unless text-decoration-skip-ink is none.
  */
 static void
 list_text_decoration(
 	struct list_walk *walk,
 	const struct layout_fragment *fragment,
+	const struct paint_glyph *glyphs,
+	size_t count,
 	layout_unit x,
 	layout_unit baseline,
 	uint32_t color,
@@ -3760,7 +3995,11 @@ list_text_decoration(
 			    deco.line / 2;
 			away = 0;
 		}
-		list_deco_line(walk, &deco, x, x + fragment->width, edge, away);
+		/* An underline and an overline skip the ink of the glyphs they cross, unless the style keeps them whole. */
+		if (away != 0 && fragment->box->style->text_decoration_skip_ink != CSS_DECORATION_SKIP_NONE)
+			list_deco_skipping(walk, &deco, fragment, glyphs, count, x, baseline, edge, away);
+		else
+			list_deco_line(walk, &deco, x, x + fragment->width, edge, away);
 	}
 }
 
