@@ -3011,6 +3011,7 @@ css_style_paint_only(
 		mixed.transform_ops = kept->transform_ops;
 		mixed.transform_op_count = kept->transform_op_count;
 		memcpy(mixed.transform_origin, kept->transform_origin, sizeof(mixed.transform_origin));
+		mixed.transform_origin_z = kept->transform_origin_z;
 		mixed.transform_set = kept->transform_set;
 		memcpy(mixed.translate_own, kept->translate_own, sizeof(mixed.translate_own));
 		mixed.translate_own_z = kept->translate_own_z;
@@ -3068,7 +3069,8 @@ css_style_transform_same(
 	/* The origin and the individual properties. */
 	if (kept->transform_set != style->transform_set || kept->transform_own != style->transform_own)
 		return 0;
-	if (memcmp(kept->transform_origin, style->transform_origin, sizeof(kept->transform_origin)) != 0)
+	if (memcmp(kept->transform_origin, style->transform_origin, sizeof(kept->transform_origin)) != 0 ||
+	    kept->transform_origin_z != style->transform_origin_z)
 		return 0;
 	if (memcmp(kept->translate_own, style->translate_own, sizeof(kept->translate_own)) != 0 || kept->translate_own_z != style->translate_own_z)
 		return 0;
@@ -12646,6 +12648,15 @@ cascade_apply(
 	case CSS_PROP_TRANSFORM_ORIGIN_Y:
 		style->transform_origin[property - CSS_PROP_TRANSFORM_ORIGIN_X] = cascade_length(engine, value, style->font_size);
 		break;
+	case CSS_PROP_TRANSFORM_ORIGIN_Z:
+		/* Only a length in pixels sets the depth. */
+		style->transform_origin_z = 0.0f;
+		if (value->kind != CSS_VALUE_KEYWORD) {
+			length = cascade_length(engine, value, style->font_size);
+			if (length.unit == CSS_UNIT_PX)
+				style->transform_origin_z = length.value;
+		}
+		break;
 	case CSS_PROP_TRANSLATE_X:
 		/* none is no translation. */
 		if (value->kind == CSS_VALUE_KEYWORD) {
@@ -13554,6 +13565,9 @@ cascade_inherit(
 	case CSS_PROP_TRANSFORM_ORIGIN_X:
 	case CSS_PROP_TRANSFORM_ORIGIN_Y:
 		style->transform_origin[property - CSS_PROP_TRANSFORM_ORIGIN_X] = parent->transform_origin[property - CSS_PROP_TRANSFORM_ORIGIN_X];
+		break;
+	case CSS_PROP_TRANSFORM_ORIGIN_Z:
+		style->transform_origin_z = parent->transform_origin_z;
 		break;
 	case CSS_PROP_TRANSLATE_X:
 	case CSS_PROP_TRANSLATE_Y:

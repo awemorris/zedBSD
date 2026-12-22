@@ -5247,6 +5247,7 @@ values_wide_keyword(
 	case SHORT_TRANSFORM_ORIGIN:
 		values_add(out, made, CSS_PROP_TRANSFORM_ORIGIN_X, value);
 		values_add(out, made, CSS_PROP_TRANSFORM_ORIGIN_Y, value);
+		values_add(out, made, CSS_PROP_TRANSFORM_ORIGIN_Z, value);
 		return;
 	case SHORT_TRANSLATE:
 		values_add(out, made, CSS_PROP_TRANSLATE_X, value);
@@ -13329,7 +13330,7 @@ static int
 values_transform_origin_component(
 	struct css_parse *parse,
 	const struct values_part *part,
-	int *vertical,
+	int *keyword,
 	int *axis,
 	struct css_value *value)
 {
@@ -13338,6 +13339,7 @@ values_transform_origin_component(
 
 	/* A keyword fixes its axis (center fits either). */
 	*axis = -1;
+	*keyword = 0;
 	token = &part->tokens[0];
 	if (part->count == 1U && token->type == CSS_TOKEN_IDENT) {
 		if (css_ident_equal(token, "left")) {
@@ -13357,7 +13359,7 @@ values_transform_origin_component(
 		} else {
 			return EINVAL;
 		}
-		*vertical = 0;
+		*keyword = 1;
 		value->kind = CSS_VALUE_LENGTH;
 		value->unit = CSS_DUNIT_PERCENT;
 		value->number = percent;
@@ -13366,7 +13368,7 @@ values_transform_origin_component(
 	return values_position_length(parse, part, value);
 }
 
-/* Parses transform-origin: one or two components (a third, z, is accepted and ignored). */
+/* Parses transform-origin: one or two components, and a third, z, a length in depth that is zero when it is not given. */
 static int
 values_transform_origin(
 	struct css_parse *parse,
@@ -13378,11 +13380,13 @@ values_transform_origin(
 {
 	struct css_value first;
 	struct css_value second;
+	struct css_value depth;
 	struct values_part part[VALUES_POSITION_PARTS];
 	size_t parts;
 	int first_axis;
 	int second_axis;
-	int vertical;
+	int first_keyword;
+	int second_keyword;
 	int error;
 
 	/* The components: single tokens, or calculations with their arguments. */
@@ -13391,8 +13395,7 @@ values_transform_origin(
 		return error;
 	if (parts == 0 || parts > 3U)
 		return EINVAL;
-	vertical = 0;
-	error = values_transform_origin_component(parse, &part[0], &vertical, &first_axis, &first);
+	error = values_transform_origin_component(parse, &part[0], &first_keyword, &first_axis, &first);
 	if (error != 0)
 		return error;
 	memset(&second, 0, sizeof(second));
@@ -13400,21 +13403,38 @@ values_transform_origin(
 	second.unit = CSS_DUNIT_PERCENT;
 	second.number = 50.0f;
 	second_axis = -1;
+	second_keyword = 1;
 	if (parts > 1U) {
-		error = values_transform_origin_component(parse, &part[1], &vertical, &second_axis, &second);
+		error = values_transform_origin_component(parse, &part[1], &second_keyword, &second_axis, &second);
 		if (error != 0)
 			return error;
 	}
 
-	/* A vertical keyword first (or a horizontal one second) swaps the two. */
+	/* The third is a length, with no percentage in it. */
+	memset(&depth, 0, sizeof(depth));
+	depth.kind = CSS_VALUE_LENGTH;
+	depth.unit = CSS_DUNIT_PX;
+	depth.number = 0.0f;
+	if (parts == 3U) {
+		error = values_position_length(parse, &part[2], &depth);
+		if (error != 0)
+			return error;
+		if ((part[2].count > 1U && depth.unit != CSS_DUNIT_CALC) || depth.unit == CSS_DUNIT_PERCENT ||
+		    (depth.unit == CSS_DUNIT_CALC && values_calc_has_percent(depth.calc)))
+			return EINVAL;
+	}
+
+	/* A vertical keyword first (or a horizontal one second) swaps the two, which must then both be keywords. */
 	if (first_axis == 1 || second_axis == 0) {
-		if (first_axis == 0 || second_axis == 1)
+		if (first_axis == 0 || second_axis == 1 || !first_keyword || !second_keyword)
 			return EINVAL;
 		values_add(out, made, first_property, &second);
 		values_add(out, made, first_property + 1, &first);
+		values_add(out, made, first_property + 2, &depth);
 		return 0;
 	}
 	values_add(out, made, first_property, &first);
 	values_add(out, made, first_property + 1, &second);
+	values_add(out, made, first_property + 2, &depth);
 	return 0;
 }

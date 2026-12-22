@@ -3021,6 +3021,7 @@ box_transform_take(
 
 	/* The origin and the individual properties. */
 	memcpy(style->transform_origin, from->transform_origin, sizeof(style->transform_origin));
+	style->transform_origin_z = from->transform_origin_z;
 	style->transform_set = from->transform_set;
 	memcpy(style->translate_own, from->translate_own, sizeof(style->translate_own));
 	style->translate_own_z = from->translate_own_z;
