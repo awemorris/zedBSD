@@ -2450,6 +2450,10 @@ test_enc_apply_fixup(void)
 	check_rejected("ljmp $foo, $0");
 	check_rejected("int $foo");
 
+	/* A selector is unsigned: a distance after that folds below 0, or past 65535, is refused like the same constant. */
+	check_rejected("ljmp $(a - b), $0\na: .quad 0\nb:");
+	check_rejected("ljmp $(b - a), $0\na: .skip 65536\nb:");
+
 	/* A 32-bit PC-relative field wraps modulo 2^32: a distance back by 2^31 or more lands where the matching distance forward does. */
 	check_expected_text("jmp .+2147483648", (const unsigned char *)"\xE9\xFB\xFF\xFF\x7F", 5);
 	check_expected_text("jmp .-2147483648", (const unsigned char *)"\xE9\xFB\xFF\xFF\x7F", 5);
