@@ -406,11 +406,38 @@ test_attr_unknown(void)
 	check_ok("[[vendor::frob(1)]] int a;\n");
 	check_ok("[[vendor::deprecated]] int a;\nint f(void) { return a; }\n");
 
-	/* gnu:: names mean what __attribute__ means; deprecated and noreturn have no effect in the GNU table here. */
-	check_ok("[[gnu::deprecated]] int a;\nint f(void) { return a; }\n");
+	/* gnu:: names mean what __attribute__ means: deprecated marks the name, and noreturn is recorded and dropped for an object. */
+	check_warning("[[gnu::deprecated]] int a;\nint f(void) { return a; }\n");
 	check_ok("[[gnu::noreturn]] int a;\n");
 	check_ok("[[gnu::aligned(16)]] int a;\nint b [[__gnu__::__aligned__(32)]];\n");
-	check_text("[[gnu::unknown_thing]] int a;\n", 0, 1, "unknown attribute 'unknown_thing' ignored");
+
+	/* The diagnostics of a gnu:: name give it with its prefix. */
+	check_text("[[gnu::unknown_thing]] int a;\n", 0, 1, "unknown attribute 'gnu::unknown_thing' ignored");
+	check_text("[[__gnu__::bogus(1)]] int a;\n", 0, 1, "unknown attribute '__gnu__::bogus' ignored");
+	check_text("[[gnu::cleanup]] int a;\n", 1, 0, "attribute 'gnu::cleanup' is not supported");
+
+	/* An enumeration constant keeps only unused and deprecated. */
+	check_text("enum E { E0 [[gnu::aligned(8)]] };\n", 0, 1, "'gnu::aligned' attribute is ignored here");
+	check_text("enum E { E0 [[gnu::section(\"x\")]] };\n", 0, 1, "'gnu::section' attribute is ignored here");
+	check_ok("enum E { E0 [[gnu::unused]] };\n");
+	check_text("enum E { E0 [[gnu::deprecated]] };\nint f(void) { return E0; }\n", 0, 1, "'E0' is deprecated");
+
+	/* A tag keeps the marks and the layout attributes, and its declaration decides whether they lay a type out. */
+	check_text("struct [[gnu::weak]] W { int a; };\n", 0, 1, "'gnu::weak' attribute is ignored here");
+	check_text("struct [[gnu::packed]] S;\n", 0, 1, "'gnu::packed' attribute is ignored in a declaration of 'struct S' without its members");
+	check_ok("struct [[gnu::aligned(16)]] S;\nstruct S { int a; };\n");
+	check_text("struct S { int a; };\nstruct [[gnu::aligned(16)]] S;\n", 0, 1, "'gnu::aligned' attribute is ignored after 'struct S' is defined");
+	check_text("enum [[gnu::aligned(8)]] E { E0 };\n", 0, 1, "'gnu::aligned' attribute is ignored on an enumeration");
+
+	/* A label keeps only unused. */
+	check_ok("int f(void) {\n[[gnu::unused]] L: return 0;\n}\n");
+	check_text("int f(void) {\n[[gnu::aligned(8)]] L: return 0;\n}\n", 0, 1, "'gnu::aligned' attribute is ignored here");
+	check_text("int f(void) {\n[[gnu::deprecated]] L: return 0;\n}\n", 0, 1, "'gnu::deprecated' attribute is ignored here");
+
+	/* gnu::fallthrough is the standard fallthrough. */
+	check_ok("int f(int x) {\nswitch (x) { case 1: x++; [[gnu::fallthrough]]; case 2: break; }\nreturn x;\n}\n");
+	check_text("void f(void) { [[gnu::fallthrough]]; }\n", 1, 0, "fallthrough declaration outside a switch");
+	check_text("int f(int x) {\nswitch (x) { case 1: x++; [[gnu::fallthrough(1)]]; case 2: break; }\nreturn x;\n}\n", 1, 0, "the 'gnu::fallthrough' attribute takes no argument clause");
 
 	/* Where nothing records a GNU attribute, it warns. */
 	check_text("int [[gnu::aligned(16)]] a;\n", 0, 1, "'gnu::aligned' attribute is ignored here");

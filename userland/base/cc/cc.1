@@ -2404,9 +2404,39 @@ register of their slot.
 The same attributes written in the standard syntax (\fB[[gnu::ms_abi]]\fP) are not
 read; they give a warning.
 Any other attribute written as \fB[[gnu::name]]\fP or \fB[[__gnu__::name]]\fP means what
-\fB__attribute__((name))\fP means at the same place.
-Where an attribute cannot record anything (in front of a declarator's pointer
-or array part, or on a statement, for instance), it is ignored with a warning.
+\fB__attribute__((name))\fP means at the start of a declaration, after the
+identifier of a declarator, at the start of a member or parameter declaration,
+after
+.BR struct ,
+.B union
+or
+.BR enum ,
+after an enumeration constant and before the identifier of a label;
+\fB[[gnu::fallthrough]]\fP is \fB[[fallthrough]]\fP.
+After the type specifiers, after
+.BR * ,
+after
+.B [ ]
+or a function's parameter list, and on a statement, it is ignored with a
+warning, unlike \fB__attribute__\fP, which may take effect there.
+A label keeps only
+.BR unused ,
+an enumeration constant only
+.B unused
+and
+.BR deprecated ,
+and a tag those and
+.B packed
+and
+.BR aligned ;
+any other attribute there is ignored with a warning.
+On a tag,
+.B packed
+lays out only a definition and is ignored with a warning in a declaration
+without the members, and
+.B aligned
+also raises the alignment of a definition to come, but is ignored with a
+warning on an enumeration or once the type is defined.
 .PP
 A function with
 .B constructor

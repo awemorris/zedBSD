@@ -1736,6 +1736,15 @@ parse_struct_or_union(
 	 * type), 6.7.3.4 EXAMPLE 1 (void g(struct [[deprecated]] S s) is invalid).
 	 */
 	if (has_semicolon != 0) {
+		/* packed lays out only a definition, as in GCC; aligned raises the alignment of the definition to come, as in GCC and Clang. */
+		if (tag_attrs.packed != 0)
+			zc_warning(ctx->diag, &tag_loc, "'gnu::packed' attribute is ignored in a declaration of '%s %s' without its members", kind_name, tag);
+
+		if (tag_attrs.aligned != 0 && record->complete != 0)
+			zc_warning(ctx->diag, &tag_loc, "'gnu::aligned' attribute is ignored after '%s %s' is defined", kind_name, tag);
+
+		tag_attrs.packed = 0;
+		fe_builtin_apply_record_attrs(ctx, record, &tag_attrs);
 		apply_tag_attrs(ctx, record, &tag_attrs, 0, &tag_loc);
 	} else if (has_tag_seq != 0) {
 		zc_error(ctx->diag, &tag_loc, "attributes cannot be written in a reference to '%s %s'", kind_name, tag);
@@ -2086,6 +2095,10 @@ parse_enum(
 		/* Succeeded: the enumeration type. */
 		return symbol->record->type;
 	}
+
+	/* An enumeration keeps the alignment of its underlying type. */
+	if (tag_attrs.aligned != 0)
+		zc_warning(ctx->diag, &tag_loc, "'gnu::aligned' attribute is ignored on an enumeration");
 
 	/* An enumerator list or an enum type specifier defines or declares the type; packed may stand in either list of attributes after the keyword. */
 	packed = 0;
