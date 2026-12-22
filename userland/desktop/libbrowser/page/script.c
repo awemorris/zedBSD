@@ -337,6 +337,7 @@ page_scripts_init(
 	wb_vector_init(&page->scripts, sizeof(struct page_script *));
 	wb_vector_init(&page->fetches, sizeof(struct page_fetch_request *));
 	wb_vector_init(&page->prefetched, sizeof(struct page_prefetched *));
+	wb_vector_init(&page->prefetch_coming, sizeof(char *));
 }
 
 /* Cancels and frees the page's dynamic external scripts. */
@@ -381,10 +382,15 @@ page_scripts_release(
 		free(prefetched);
 	}
 
+	/* The locations of the scripts the view was still fetching. */
+	for (index = 0; index < page->prefetch_coming.count; index++)
+		free(*(char **)wb_vector_at(&page->prefetch_coming, index));
+
 	/* The tables themselves. */
 	wb_vector_release(&page->scripts);
 	wb_vector_release(&page->fetches);
 	wb_vector_release(&page->prefetched);
+	wb_vector_release(&page->prefetch_coming);
 }
 
 /*
@@ -876,7 +882,20 @@ page_add_prefetched(
 	const char *cors_origin)
 {
 	struct page_prefetched *entry;
+	size_t index;
+	char *coming;
 	int status;
+
+	/* The script is no longer on its way. */
+	for (index = 0; index < page->prefetch_coming.count; index++) {
+		coming = *(char **)wb_vector_at(&page->prefetch_coming, index);
+		if (strcmp(coming, location) != 0)
+			continue;
+		free(coming);
+		*(char **)wb_vector_at(&page->prefetch_coming, index) = *(char **)wb_vector_at(&page->prefetch_coming, page->prefetch_coming.count - 1);
+		wb_vector_pop(&page->prefetch_coming);
+		break;
+	}
 
 	/* The entry. */
 	entry = calloc(1, sizeof(*entry));
@@ -979,6 +998,43 @@ page_add_prefetched_pending(
 	*owner = entry;
 
 	/* Succeeded: the preload's end fills it in. */
+	return 0;
+}
+
+/*
+ * Notes that the view is fetching a CORS script for the parse whose result
+ * has not come (page_add_prefetched forgets it when it comes): a module
+ * the parser reaches waits for it instead of fetching it again.
+ */
+int
+page_add_prefetch_coming(
+	struct page *page,
+	const char *location)
+{
+	char *copy;
+	int status;
+
+	copy = strdup(location);
+	if (copy == NULL)
+		return ENOMEM;
+	status = wb_vector_push(&page->prefetch_coming, &copy);
+	if (status != 0)
+		free(copy);
+	return status;
+}
+
+/* Tells whether the view is still fetching a CORS script for the parse from a location (page_add_prefetch_coming). */
+int
+page_prefetch_coming(
+	const struct page *page,
+	const char *location)
+{
+	size_t index;
+
+	for (index = 0; index < page->prefetch_coming.count; index++) {
+		if (strcmp(*(char *const *)wb_vector_at(&page->prefetch_coming, index), location) == 0)
+			return 1;
+	}
 	return 0;
 }
 

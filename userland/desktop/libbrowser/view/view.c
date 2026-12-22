@@ -6775,6 +6775,8 @@ view_prefetch_start(
 			view_prefetch_hand(page, script);
 		else if (script->late == PAGE_SCAN_PRELOAD)
 			(void)page_add_prefetched_pending(page, script->location, script->kind, script->cors, script->cors_origin, &script->pending, &script->request);
+		else if (script->kind == NET_FETCH_SCRIPT && script->cors != PAGE_CORS_NONE)
+			(void)page_add_prefetch_coming(page, script->location);
 	}
 
 	/* The page has what it was made with. */
