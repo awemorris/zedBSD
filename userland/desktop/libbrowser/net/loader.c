@@ -1941,9 +1941,9 @@ loader_begin(
 	else
 		fresh = loader_cache_fresh(entry, now);
 
-	/* The answer of the request this one waited for, just kept, is taken as it is (once). */
+	/* The answer of the request this one waited for, just kept, is taken as it is (once), unless it is to be validated each time. */
 	if (request->unshared == LOADER_UNSHARED_TAKE) {
-		if (entry != NULL && (mode == NET_CACHE_DEFAULT || mode == NET_CACHE_FORCE_CACHE))
+		if (entry != NULL && (mode == NET_CACHE_DEFAULT || mode == NET_CACHE_FORCE_CACHE) && !entry->no_cache && entry->max_age != 0)
 			fresh = 1;
 		request->unshared = LOADER_UNSHARED_ALONE;
 	}
@@ -1973,6 +1973,9 @@ loader_begin(
 				loader_h2_reprioritize(leader);
 		}
 		loader_wait(request, 0);
+
+		/* What it held of the place (after a redirect, the kept connection it leaves idle) may go to one waiting for it. */
+		loader_release_place(loader, request->key);
 		return 0;
 	}
 
@@ -2787,11 +2790,14 @@ loader_finish(
 	struct wb_buffer url_text;
 	struct wb_buffer merged;
 	struct wb_buffer old_headers;
+	struct wb_buffer old_text;
+	struct wb_buffer new_text;
 	struct net_url next;
 	char old_key[LOADER_KEY_MAX];
 	int64_t delta;
 	long number;
 	int differs;
+	int moved;
 	int recording;
 	int redirected;
 	int is_web;
@@ -2941,6 +2947,15 @@ loader_finish(
 	if (request->credentials == NET_CREDENTIALS_SAME_ORIGIN && !net_url_same_origin(&request->url, &next))
 		request->cookies_off = 1;
 
+	/* Whether the URL changes (not a redirect to itself). */
+	moved = 1;
+	wb_buffer_init(&old_text);
+	wb_buffer_init(&new_text);
+	if (net_url_serialize(&request->url, 1, &old_text) == 0 && net_url_serialize(&next, 1, &new_text) == 0)
+		moved = strcmp(wb_buffer_string(&old_text), wb_buffer_string(&new_text)) != 0;
+	wb_buffer_release(&old_text);
+	wb_buffer_release(&new_text);
+
 	/* The request starts again there, its times from the start; the place it held is given up, which another request may take. */
 	net_url_release(&request->url);
 	request->url = next;
@@ -2950,8 +2965,13 @@ loader_finish(
 	request->state = LOADER_READY;
 	request->wants = 0;
 
-	/* Those that waited for its answer at the old URL begin again: they need not wait for the new one's. */
-	loader_release_followers(request, LOADER_FOLLOWERS_AGAIN);
+	/*
+	 * Those that waited for its answer at the old URL go there on their own, all at once (its answer, a redirect, is not
+	 * kept).  At a new URL the request may wait for another's answer again; redirected to itself, it goes on its own, or
+	 * the requests of the URL would each wait for the next in turn.
+	 */
+	loader_release_followers(request, LOADER_FOLLOWERS_ENDED);
+	request->unshared = moved ? LOADER_UNSHARED_NONE : LOADER_UNSHARED_ALONE;
 	error = loader_begin(request);
 	differs = strcmp(old_key, request->key);
 	if (differs != 0)
@@ -3046,8 +3066,15 @@ loader_end(
 	    (request->state == LOADER_RESOLVING || request->state == LOADER_CONNECTING || request->state == LOADER_HANDSHAKE);
 	opening = unreached && request->offer == NET_TLS_OFFER_H2;
 
-	/* Whether those that waited for its answer fail as it did: its URL's place could not be reached, or was silent. */
-	unreached = (unreached || error == ETIMEDOUT) && request->redirects == 0;
+	/*
+	 * Whether those that waited for its answer fail as it did: its URL's place could not be reached (but not when the
+	 * place's requests go on without the HTTP/2 connection it opened: loader_h2_opener_failed), or was silent, or the
+	 * request failed with the one it waited for, or while the loader holds the releases (nothing may start then).
+	 */
+	if (opening && (loader_h2_origin(request->loader, request->key) == LOADER_PROTOCOL_H1 || loader_h2_usable(request->loader, request->key) != NULL))
+		unreached = 0;
+	unreached = unreached || error == ETIMEDOUT || request->unshared == LOADER_UNSHARED_FAILED;
+	unreached = error != 0 && (unreached || request->loader->hold_release != 0);
 
 	/* When the request ended, and how long its steps took. */
 	request->timing.finished_us = wb_stats_now_us();
@@ -3122,8 +3149,8 @@ loader_shareable(
 
 /*
  * Finds the request whose answer a request waits for: another one of the
- * same URL (without its fragment), the same kind and the same use of
- * cookies, which may share too, under way and not itself waiting for
+ * same URL (without its fragment), the same kind, the same header lines of
+ * the script's and the same use of cookies, which may share too, under way and not itself waiting for
  * another's; NULL for none, and for one that goes on its own.  Only a
  * request that waits for none is chosen, so the waits make trees, never a
  * circle (one waited for may come to wait itself, as it begins again).
@@ -3144,6 +3171,8 @@ loader_leader(
 		if (other == request || other->cancelled || other->retired || other->awaits != NULL || other->kind != request->kind)
 			continue;
 		if (other->state == LOADER_ENDED || other->state == LOADER_READY || other->cookies_off != request->cookies_off)
+			continue;
+		if (strcmp(other->headers != NULL ? other->headers : "", request->headers != NULL ? request->headers : "") != 0)
 			continue;
 		if (strcmp(other->key, request->key) != 0 || other->url.path == NULL || request->url.path == NULL
 		    || strcmp(other->url.path, request->url.path) != 0 || !loader_shareable(other))
@@ -3166,12 +3195,12 @@ loader_leader(
 
 /*
  * Lets go the requests that waited for a request's answer (how is a
- * LOADER_FOLLOWERS_*).  Again (it was cancelled, or goes on at another
- * URL): they begin again, and may wait for another.  Ended: they begin
- * again on their own, all at once; the cache answers those it kept the
- * answer for, as it is when it was the answer of a 200.  Failed (its
- * place was not reached, or was silent): they end as it did.  One that
- * cannot begin ends.
+ * LOADER_FOLLOWERS_*).  Again (it was cancelled): they begin again, and
+ * may wait for another.  Ended (or redirected): they begin again on their
+ * own, all at once; the cache answers those it kept the answer for, as it
+ * is when it was the answer of a 200 that need not be validated each time.
+ * Failed (its place was not reached, or was silent): they end as it did,
+ * and so do those that waited for them.  One that cannot begin ends.
  */
 static void
 loader_release_followers(
@@ -3189,6 +3218,7 @@ loader_release_followers(
 			continue;
 		if (how == LOADER_FOLLOWERS_FAILED) {
 			snprintf(request->reason, sizeof(request->reason), "%s", leader->reason);
+			request->unshared = LOADER_UNSHARED_FAILED;
 			loader_end(request, leader->error);
 			continue;
 		}
