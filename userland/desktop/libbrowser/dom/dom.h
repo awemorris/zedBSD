@@ -47,7 +47,8 @@
  * + after another +), and anything before it (~, a third +, or its place from the start: :nth-child(),
  * :nth-of-type()).  SCAN on a node says one of its children is marked PRECEDING or TYPE_FIRST.  OF on a node says one
  * of its children was matched with an :nth-child(of S) or :nth-last-child(of S): which of the children S matches
- * decides the places of them all.
+ * decides the places of them all.  FROM_END on a node says one of its children was matched with an :nth-last-child()
+ * or :nth-last-of-type(): a child coming in or going out moves the places, counted from the end, of those before it.
  */
 #define DOM_NODE_PLACE_FIRST 0x0040U
 #define DOM_NODE_PLACE_LAST 0x0080U
@@ -58,6 +59,7 @@
 #define DOM_NODE_PLACE_PRECEDING 0x1000U
 #define DOM_NODE_PLACE_SCAN 0x2000U
 #define DOM_NODE_PLACE_OF 0x4000U
+#define DOM_NODE_PLACE_FROM_END 0x8000U
 
 /*
  * The style engine asked a :has() of the element when it matched a selector that could match by it (never cleared,

@@ -6578,7 +6578,7 @@ cascade_nth(
 	    simple->pseudo == CSS_PSEUDO_LAST_OF_TYPE)
 		from_end = 1;
 
-	/* What the place depends on (what :nth-last-*() asks of the elements before it is left to the sheet's features). */
+	/* What the place depends on (what :nth-last-*() asks of the elements before it is told to the parent). */
 	if (simple->pseudo == CSS_PSEUDO_FIRST_OF_TYPE)
 		cascade_children_note(engine, element, DOM_NODE_PLACE_TYPE_FIRST);
 	else if (simple->pseudo == CSS_PSEUDO_LAST_OF_TYPE)
@@ -6587,6 +6587,8 @@ cascade_nth(
 		cascade_children_note(engine, element, DOM_NODE_PLACE_TYPE_FIRST | DOM_NODE_PLACE_TYPE_LAST);
 	else if (!from_end)
 		cascade_children_note(engine, element, DOM_NODE_PLACE_PRECEDING);
+	else if (element->node.parent != NULL)
+		cascade_children_note_parent(engine, element->node.parent, DOM_NODE_PLACE_FROM_END);
 
 	/* A root, or an element without an element parent, is not counted among siblings. */
 	other = cascade_parent_element(element);
@@ -7369,8 +7371,9 @@ cascade_change_scope(
 			return CSS_RESTYLE_SUBTREE;
 		}
 
-		/* A child whose place is known reaches only the siblings around that place (none counts from the end by a number). */
-		if (!details && (features & CASCADE_FEATURE_NTH_LAST) == 0U && cascade_children_mark(element, child, features) == 0)
+		/* A child whose place is known reaches only the siblings around that place (when none of them counts from the end by a number). */
+		if (!details && ((features & CASCADE_FEATURE_NTH_LAST) == 0U || (element->node.flags & DOM_NODE_PLACE_FROM_END) == 0U) &&
+		    cascade_children_mark(element, child, features) == 0)
 			return CSS_RESTYLE_NONE;
 
 		/* Otherwise everything below the element, and the siblings after it when it may have been empty or be empty now. */
@@ -8228,15 +8231,69 @@ cascade_has_try(
 }
 
 /*
+ * Tells whether an element that did not change, the child of an element on
+ * the way up from a change, can match the first compound of an argument of a
+ * :has() whose arguments all begin with > (CSS_HAS_CHILD_LEAD): the element
+ * above it can be the anchor only then.  An attribute compared by = is
+ * compared by its value too (without case, which matches more).  Any other
+ * :has(), and an element not known (NULL), can be.
+ */
+static int
+cascade_has_lead_may_match(
+	struct css_engine *engine,
+	const struct css_has_entry *entry,
+	const struct dom_node *node)
+{
+	const struct css_compound *lead;
+	const struct css_simple *simple;
+	const struct dom_element *element;
+	const struct dom_attribute *attribute;
+	size_t index;
+	size_t at;
+	int matches;
+
+	/* Not traced by its arguments' first compounds, or not an element that is known. */
+	if ((entry->flags & CSS_HAS_CHILD_LEAD) == 0U || node == NULL || node->type != DOM_ELEMENT)
+		return 1;
+	element = (const struct dom_element *)node;
+
+	/* The first compound of each argument. */
+	for (index = 0; index < entry->has->argument_count; index++) {
+		lead = &entry->has->arguments[index].compounds[0];
+		if (!cascade_has_anchor_may_match(engine, element, lead))
+			continue;
+
+		/* The values of the attributes it compares by = (an element whose names keep their case is taken to match). */
+		matches = 1;
+		for (at = 0; at < lead->count && matches && !cascade_type_folds(element) && !cascade_names_exact(element); at++) {
+			simple = &lead->simples[at];
+			if (simple->kind != CSS_SIMPLE_ATTRIBUTE || simple->match != CSS_MATCH_EQUAL || simple->any_namespace)
+				continue;
+			attribute = dom_element_find_attribute(element, DOM_NS_NONE, simple->name);
+			if (attribute != NULL && !cascade_attribute_matches(attribute->value, simple, 1, 0))
+				matches = 0;
+		}
+		if (matches)
+			return 1;
+	}
+	return 0;
+}
+
+/*
  * Marks for a new style the elements a :has() may be asked of that a change
- * reaches: from start (the element that changed, or the parent of the child
- * that came in or went out) up through its ancestors, and the siblings
- * before each of them when the :has() joins siblings.  An element that
- * changed is a descendant of the one its :has() is asked of, as far down as
- * the chain of child combinators the :has() has reaches; the parent of a
- * child is one level nearer.  A run of siblings longer than the limit is
- * not looked at one by one: their parent is marked, which restyles them all.
- * ENOSPC says the change has looked at more elements than the budget has.
+ * reaches: from start (the element that changed, or the parent of child, the
+ * child that came in or went out, NULL when it is not an element known) up
+ * through its ancestors, and the siblings before each of them when an
+ * argument of the :has() begins with + or ~.  An element that changed is a
+ * descendant of the one its :has() is asked of, as far down as the chain of
+ * child combinators the :has() has reaches; the parent of a child is one
+ * level nearer.  When every argument begins with > and joins no siblings, an
+ * ancestor is asked only when its child on the way up can match a first
+ * compound (but the element that changed, whose attributes were others, and
+ * a child that came in when the places among siblings or :empty are read).
+ * A run of siblings longer than the limit is not looked at one by one: their
+ * parent is marked, which restyles them all.  ENOSPC says the change has
+ * looked at more elements than the budget has.
  */
 static int
 cascade_has_mark(
@@ -8244,10 +8301,13 @@ cascade_has_mark(
 	const struct css_has_entry *entry,
 	struct dom_element *start,
 	int children,
+	struct dom_node *child,
 	unsigned bits,
 	size_t *budget)
 {
 	struct dom_node *node;
+	struct dom_node *below;
+	struct dom_node *path;
 	struct dom_node *sibling;
 	size_t distance;
 	size_t lowest;
@@ -8270,18 +8330,33 @@ cascade_has_mark(
 
 	/* Walks the start and its ancestors (an element only: a shadow tree's root, or the document, ends it). */
 	distance = 0;
-	for (node = &start->node; node != NULL && node->type == DOM_ELEMENT && distance <= highest; node = node->parent, distance++) {
+	below = NULL;
+	for (node = &start->node; node != NULL && node->type == DOM_ELEMENT && distance <= highest; below = node, node = node->parent, distance++) {
 		if (distance >= lowest) {
-			error = cascade_has_try(engine, entry, node, bits, budget);
-			if (error != 0)
-				return error;
+			/* The node's child on the way up, unless it is the element that changed or a child whose siblings' places moved. */
+			path = distance == 0 ? child : below;
+			if ((distance == 1 && !children) || (distance == 0 && (entry->flags & (CSS_HAS_STRUCT | CSS_HAS_TEXT)) != 0U))
+				path = NULL;
+			if (cascade_has_lead_may_match(engine, entry, path)) {
+				error = cascade_has_try(engine, entry, node, bits, budget);
+				if (error != 0)
+					return error;
+			}
 		}
-		if ((entry->flags & CSS_HAS_SIBLING) == 0U)
+		if ((entry->flags & CSS_HAS_SIBLING_LEAD) == 0U)
 			continue;
 		run = 0;
 
-		/* Marks the siblings before the node, which a + or ~ reaches back from. */
-		for (sibling = node->previous; sibling != NULL; sibling = sibling->previous) {
+		/*
+		 * Marks the siblings before the node, which a + or ~ reaches back from.  Not those of a parent whose children
+		 * changed when the :has() looks at siblings alone and not at :empty, places or states: the parent matches as
+		 * it did.
+		 */
+		sibling = node->previous;
+		if (children && distance == 0 && (entry->flags & CSS_HAS_SIBLINGS_ONLY) != 0U &&
+		    (entry->flags & (CSS_HAS_TEXT | CSS_HAS_STRUCT | CSS_HAS_STATE | CSS_HAS_ANYATTR)) == 0U)
+			sibling = NULL;
+		for (; sibling != NULL; sibling = sibling->previous) {
 			run++;
 			if (run > CASCADE_HAS_RUN) {
 				/* A long run: their parent is marked instead, which restyles them all (it must be an element to be marked). */
@@ -8484,7 +8559,7 @@ cascade_has_invalidate(
 		if (!hit[index])
 			continue;
 		entry = engine->has_entries[index];
-		error = cascade_has_mark(engine, entry, element, children,
+		error = cascade_has_mark(engine, entry, element, children, child_known ? child : NULL,
 		    (entry->flags & CSS_HAS_ANCHOR_ALONE) != 0U ? bits & ~DOM_CHANGED_STYLE_SIBLINGS : bits, &budget);
 		if (error != 0)
 			return error;

@@ -949,6 +949,8 @@ struct css_keyframes_rule {
 #define CSS_HAS_STRUCT		0x40U	/* the place among siblings or whether there are children (:first-child, :nth-child, :empty), which a child coming in or going out changes */
 #define CSS_HAS_SIBLINGS_ONLY	0x80U	/* every relative selector joins siblings only (each combinator + or ~): the anchor is a sibling of what it looks at */
 #define CSS_HAS_ANCHOR_ALONE	0x100U	/* no + or ~ follows the anchor's compound in its selector: the anchor's following siblings match as they did */
+#define CSS_HAS_SIBLING_LEAD	0x200U	/* a relative selector begins with + or ~: the anchor can be a sibling of what it looks at, or of an element above it */
+#define CSS_HAS_CHILD_LEAD	0x400U	/* every relative selector begins with > and joins no siblings: the anchor is the parent of an element its first compound matches */
 
 /* One name a :has() argument looks at: a tag (the element's local name), a class, an id or an attribute (all atoms). */
 enum css_has_kind {
@@ -969,12 +971,14 @@ struct css_has_name {
  * last compound of (outer, NULL for none: the element matches it too),
  * what it looks at (CSS_HAS_*), how deep below the anchor
  * its arguments reach when each of them is a chain of child combinators
- * (0 when one is not), and the names its arguments mention.  Everything
- * lives in the sheet's arena.
+ * (0 when one is not), and the names its arguments mention.  has is the
+ * :has() itself, whose arguments' first compounds are read with
+ * CSS_HAS_CHILD_LEAD.  Everything lives in the sheet's arena.
  */
 struct css_has_entry {
 	const struct css_compound *anchor;
 	const struct css_compound *outer;
+	const struct css_simple *has;
 	unsigned flags;
 	unsigned child_depth;
 	const struct css_has_name *names;
