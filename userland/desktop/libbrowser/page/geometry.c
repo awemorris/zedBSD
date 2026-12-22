@@ -2240,8 +2240,9 @@ geometry_list_row(
 	box->drawn.height = layout_to_px(rect.height);
 	geometry_rect_unscale(&box->drawn, zoom);
 
-	/* A block without borders; an option's text is drawn past its start and a pixel is left below it. */
+	/* A block without borders; an option's text is drawn past its start and a pixel is left below it (its style tells its own). */
 	box->block = 1;
+	box->spacing_styled = 1;
 	if (option) {
 		unit = (double)first->style->zoom_eff / zoom;
 		box->padding_left = (double)(inside ? LAYOUT_LIST_NESTED : LAYOUT_LIST_START) * unit;
