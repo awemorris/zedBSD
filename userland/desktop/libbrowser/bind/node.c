@@ -463,6 +463,7 @@ bind_insert_nodes(
 	struct dom_node *reference,
 	struct bind_node_snapshot *inserted)
 {
+	struct dom_document *origin;
 	size_t index;
 	int status;
 
@@ -492,8 +493,11 @@ bind_insert_nodes(
 	}
 
 	/* Each child, now out of the fragment, joins the parent's document. */
+	origin = node->document;
 	for (index = 0; index < inserted->count; index++) {
 		status = dom_adopt(parent->document, inserted->nodes[index]);
+		if (status == 0)
+			status = bind_mutation_adopted(origin, inserted->nodes[index]);
 		if (status != 0)
 			return status;
 	}

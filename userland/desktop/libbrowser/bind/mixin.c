@@ -882,6 +882,7 @@ bind_adopt_with_removal(
 	struct dom_node *node)
 {
 	struct bind_window *source_window;
+	struct dom_document *origin;
 	struct dom_node *source;
 	struct dom_node *previous;
 	struct dom_node *next;
@@ -894,6 +895,7 @@ bind_adopt_with_removal(
 
 	/* Capture source ownership and boundaries before checked adoption changes any Document. */
 	source = node->parent;
+	origin = node->document;
 	previous = node->previous;
 	next = node->next;
 	source_window = bind_window_of(realm);
@@ -928,6 +930,8 @@ bind_adopt_with_removal(
 	/* Detached nodes need no source record, but their Document ownership still changes. */
 	if (source == NULL) {
 		status = dom_adopt(parent->document, node);
+		if (status == 0)
+			status = bind_mutation_adopted(origin, node);
 		if (status != 0)
 			return status;
 
@@ -965,6 +969,11 @@ bind_adopt_with_removal(
 
 	/* Source observers receive this removal before the later target replacement record. */
 	status = bind_environment_children_mutation(source_window, source, NULL, 0, &node, 1, previous, next);
+	if (status != 0)
+		goto cleanup;
+
+	/* Its custom elements hear of the new Document after the removal. */
+	status = bind_mutation_adopted(origin, node);
 	if (status != 0)
 		goto cleanup;
 

@@ -527,6 +527,7 @@ static int view_start_load(struct browser_view *view, const char *path, int step
 static void view_document_arrived(void *context, struct net_request *request);
 static void view_stop_load(struct browser_view *view, int report);
 static int view_prefetch_start(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length);
+static size_t view_prefetch_pass(int late, int kind);
 static void view_prefetch_arrived(void *context, struct net_request *request);
 static void view_prefetch_hand(struct page *page, struct view_prefetch_script *script);
 static void view_prefetch_clear(struct browser_view *view);
@@ -6638,13 +6639,13 @@ view_prefetch_start(
 
 	/*
 	 * A fetch for each one, before the page is made (its requests need not wait for the realm); one that cannot start is left to the parser.
-	 * The ones the parse or the first paint waits for (the parser's scripts and the style sheets) go first, then the ones only the end of
-	 * the parse or a later script needs: the loader serves its requests in the order they come.  Each pass walks the locations once.
+	 * The loader serves its requests in the order they come, so they go in the passes view_prefetch_pass tells, each of which walks the
+	 * locations once.
 	 */
 	error = 0;
-	for (step = 0; step < 2U * locations.count; step++) {
+	for (step = 0; step < 3U * locations.count; step++) {
 		index = step % locations.count;
-		if ((*(const int *)wb_vector_at(&late, index) != 0) != (step >= locations.count))
+		if (view_prefetch_pass(*(const int *)wb_vector_at(&late, index), *(const int *)wb_vector_at(&kinds, index)) != step / locations.count)
 			continue;
 		location = *(char **)wb_vector_at(&locations, index);
 
@@ -6774,6 +6775,8 @@ view_prefetch_start(
 			view_prefetch_hand(page, script);
 		else if (script->late == PAGE_SCAN_PRELOAD)
 			(void)page_add_prefetched_pending(page, script->location, script->kind, script->cors, script->cors_origin, &script->pending, &script->request);
+		else if (script->kind == NET_FETCH_SCRIPT && script->cors != PAGE_CORS_NONE)
+			(void)page_add_prefetch_coming(page, script->location);
 	}
 
 	/* The page has what it was made with. */
@@ -6785,6 +6788,32 @@ view_prefetch_start(
 
 	/* Succeeded: the document is parsed as they come. */
 	return 0;
+}
+
+/*
+ * Tells in which pass a resource the document names is fetched ahead, given
+ * late and kind as page_scan_scripts gives them: first the ones the parse or
+ * the first paint waits for (the parser's scripts and the style sheets), then
+ * the ones the end of the parse needs (the deferred and the module scripts)
+ * and the preloaded sheets and fonts, in the order the document names them,
+ * last the preloaded scripts and modules, which only a later script or a
+ * module's imports may use.
+ */
+static size_t
+view_prefetch_pass(
+	int late,
+	int kind)
+{
+	/* What the parse or the first paint waits for. */
+	if (late == 0)
+		return 0;
+
+	/* A preloaded script or module. */
+	if (late == PAGE_SCAN_PRELOAD && kind == NET_FETCH_SCRIPT)
+		return 2;
+
+	/* What the end of the parse needs, and a preloaded sheet or font. */
+	return 1;
 }
 
 /* The loader's callback for a script or a sheet fetched ahead: its result goes to the page that parses, and the parse goes on at the next turn. */

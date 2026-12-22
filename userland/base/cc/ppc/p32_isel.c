@@ -3745,6 +3745,10 @@ p32_prepare_argument(
 		if (align < 4)
 			align = 4;
 
+		/* The stack keeps 16 bytes of alignment, which is all the copy can have. */
+		if (align > 16)
+			align = 16;
+
 		slot = cg_slot_new(isel->out, arg->agg->size, align);
 		ir_slot = state->ir_slot_count;
 		isel->slot_map[ir_slot] = (int32_t)slot;

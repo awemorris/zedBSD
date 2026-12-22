@@ -2070,7 +2070,8 @@ module_ahead_run(
  * NULL for none), the page cannot fetch it through its loader, or a policy that has not let its root in could refuse it
  * (that is judged, and reported, once, when the graph loads it).  What the view fetched ahead is read where it is, and a
  * preload of the view on its way is waited for while the page's parser modules are fetched.  A root whose fetch by the view
- * has not come while the page's document is parsed is left for the end of the parse.  A request that cannot be made leaves
+ * has not come while the page's document is parsed is left until it comes (or the end of the parse); one the view does not
+ * fetch is fetched at once.  A request that cannot be made leaves
  * the module to the graph.
  */
 static int
@@ -2118,7 +2119,7 @@ module_ahead_start(
 		return status == ENOMEM ? status : 0;
 	}
 	view = page_prefetched_find_cors(m->page, url, cors, wb_buffer_string(&origin));
-	if (view == NULL && root == 2 && m->page->parser != NULL) {
+	if (view == NULL && root == 2 && m->page->parser != NULL && page_prefetch_coming(m->page, url)) {
 		wb_buffer_release(&origin);
 		return 0;
 	}
@@ -2373,6 +2374,35 @@ page_modules_fetch(
 	if (status == 0)
 		status = module_ahead_run(m);
 	return status;
+}
+
+/*
+ * A script the view fetched ahead came while the page's document is parsed: a root of the parser's named by its location,
+ * left until it came, is put into the table now, and what it imports starts coming.
+ */
+int
+page_modules_prefetched(
+	struct page *page,
+	const char *location)
+{
+	struct page_inline_module *entry;
+	struct page_modules *m;
+	size_t index;
+	int status;
+
+	m = &page->modules;
+	if (page->parser == NULL || page->parse_aborted || !m->fetching)
+		return 0;
+	for (index = 0; index < m->scripts.count; index++) {
+		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
+		if (!entry->external || entry->dynamic || entry->ran || strcmp(entry->url, location) != 0 || module_ahead_find(m, entry->url) != NULL)
+			continue;
+		status = module_ahead_root(m, entry);
+		if (status == 0)
+			status = module_ahead_run(m);
+		return status;
+	}
+	return 0;
 }
 
 /* Tells whether a module the graph of a root the page's parser queued will load is still on its way. */

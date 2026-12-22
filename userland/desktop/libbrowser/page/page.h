@@ -546,6 +546,8 @@ struct page {
 	struct wb_vector fetches;
 	/* The parser-blocking scripts the view fetched before the document was parsed (struct page_prefetched *). */
 	struct wb_vector prefetched;
+	/* The locations of the CORS scripts the view is still fetching for the parse, which have no entry there yet (char *). */
+	struct wb_vector prefetch_coming;
 	/* Whether the parse of the document ended, after which no sheet fetched ahead has its parse begun on the parse thread (page_sheet_jobs_end). */
 	int sheet_jobs_ended;
 	/* Pending child responses own temporary native roots until task completion. */
@@ -829,6 +831,7 @@ int page_modules_run_before(struct page *page, size_t end);
 void page_modules_drop(struct page *page);
 void page_modules_prune(struct page *page);
 int page_modules_fetch(struct page *page);
+int page_modules_prefetched(struct page *page, const char *location);
 int page_modules_fetching(struct page *page);
 void page_modules_fetch_end(struct page *page);
 void page_modules_preload_end(struct page_modules *m, struct page_prefetched *entry);
@@ -865,6 +868,8 @@ int page_sheets_link_state(void *context, struct dom_element *element, struct bi
 int page_scan_scripts(const char *base, const unsigned char *bytes, size_t length, struct wb_vector *locations, struct wb_vector *kinds, struct wb_vector *offsets, struct wb_vector *late, struct wb_vector *policies, struct wb_vector *modes);
 int page_add_prefetched(struct page *page, const char *location, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes, int preload, int kind, int cors, const char *cors_origin);
 int page_add_prefetched_pending(struct page *page, const char *location, int kind, int cors, const char *cors_origin, struct page_prefetched **owner, struct net_request **request);
+int page_add_prefetch_coming(struct page *page, const char *location);
+int page_prefetch_coming(const struct page *page, const char *location);
 int page_sheet_job_start(const struct wb_buffer *mime, const unsigned char *bytes, size_t length, struct page_sheet_job **job);
 void page_sheet_job_drop(struct page_sheet_job *job);
 void page_sheet_jobs_end(struct page *page);

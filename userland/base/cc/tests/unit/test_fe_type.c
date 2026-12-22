@@ -1282,6 +1282,24 @@ test_type_bitfield_leaves(void)
 	CHECK_U64(agg->leaf_count, 2);
 	check_leaf(agg, 0, 0, IR_F32);
 	check_bit_leaf(agg, 1, 4, IR_I64, 3);
+
+	/* {float f; unsigned :4;}: the unnamed bit-field is an integer leaf on riscv64, over byte 4. */
+	set_member(&members[0], "f", basic(&unit, FE_TY_FLOAT));
+	set_bitfield(&members[1], NULL, basic(&unit, FE_TY_UINT), 4);
+	record = build_record(&unit, FE_TY_STRUCT, "T4", members, 2);
+	check_layout(record, 8, 4);
+	agg = fe_type_agg(&unit.ctx, record->type);
+	CHECK_U64(agg->leaf_count, 2);
+	check_leaf(agg, 0, 0, IR_F32);
+	check_bit_leaf(agg, 1, 4, IR_I32, 1);
+
+	/* {float f; unsigned :0;}: a zero-width one is no leaf. */
+	set_bitfield(&members[1], NULL, basic(&unit, FE_TY_UINT), 0);
+	record = build_record(&unit, FE_TY_STRUCT, "T5", members, 2);
+	check_layout(record, 4, 4);
+	agg = fe_type_agg(&unit.ctx, record->type);
+	CHECK_U64(agg->leaf_count, 1);
+	check_leaf(agg, 0, 0, IR_F32);
 	CHECK_U64(fe_test_error_count(&unit), 0);
 	fe_test_close(&unit);
 }

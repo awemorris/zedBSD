@@ -459,6 +459,31 @@ or
 .B sxtx
 and an optional amount from 0 to 4, as in
 .BR "add x0, x1, w2, sxtw #2" .
+An
+.BR add ,
+.BR sub ,
+.BR adds ,
+.BR subs ,
+.B cmp
+or
+.B cmn
+of a negative immediate is the opposite instruction of its magnitude
+.RB ( "add x0, x1, #-1"
+is
+.BR "sub x0, x1, #1" ),
+and
+.BR bic ,
+.BR bics ,
+.B orn
+and
+.B eon
+take an immediate as
+.BR and ,
+.BR ands ,
+.B orr
+and
+.B eor
+of its complement in the register width.
 A conditional branch is written with the condition after a dot
 .RB ( b.eq ,
 .BR b.ne ).

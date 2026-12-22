@@ -3813,9 +3813,13 @@ a64_lower_call(
 		if (!layout.args[number].by_reference)
 			continue;
 
+		/* The copy is aligned as its layout asks, from 8 up to the 16 the stack keeps. */
 		align = aggs[number]->align;
 		if (align < 8)
 			align = 8;
+
+		if (align > 16)
+			align = 16;
 
 		copy_slot = cg_slot_new(isel->out, aggs[number]->size, align);
 		destination = cg_opd_slot(copy_slot, 0, 8);

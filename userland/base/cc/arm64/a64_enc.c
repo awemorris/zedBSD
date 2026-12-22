@@ -201,6 +201,16 @@ struct a64_barrier_name {
 };
 
 /*
+ * One instruction that stands for another when its last operand is a constant: the negated constant, or the complement.
+ */
+struct a64_immediate_alias {
+	const char *mnemonic;
+	const char *target;
+	unsigned char position;		/* the operand that holds the constant */
+	unsigned char inverted;		/* 1: the complement in the register width, 0: the negated value of a negative constant */
+};
+
+/*
  * One name of a system register and its encoded op0:op1:CRn:CRm:op2.
  */
 struct a64_sysreg_name {
@@ -1662,6 +1672,7 @@ static const struct a64_form *a64_find_form(const struct a64_asm_inst *inst, con
 static int a64_operand_matches(const struct a64_asm_operand *operand, unsigned form_operand, unsigned scale_log2);
 static int a64_put_field(uint32_t *word, unsigned field_kind, const struct a64_asm_operand *operand, unsigned scale_log2, unsigned size, const char **message);
 static int a64_resolve_alias(struct a64_asm_inst *inst, const char **message);
+static int a64_resolve_immediate_alias(struct a64_asm_inst *inst, const char **message);
 static uint32_t a64_reloc_for(const struct a64_form *form, const struct a64_asm_operand *operand);
 static unsigned a64_hw_number(cg_reg reg);
 static int a64_parse_memory(struct as_ctx *ctx, struct as_lexer *lex, struct a64_asm_operand *operand);
@@ -1692,7 +1703,8 @@ static int a64_check_overlap(const struct a64_form *form, const struct a64_asm_i
  * a64_put_field), the aliases of the mov, cmp, tst, neg, mvn, mul, mneg,
  * smull, smnegl, umull, umnegl, lsl, lsr, asr, ror, sxt, uxt, ubfx, sbfx,
  * bfxil, ubfiz, sbfiz, bfi, bfc, cset, csetm, cinc, cinv and cneg
- * instructions, and the
+ * instructions, the negative immediates of add, sub, adds, subs, cmp and
+ * cmn, the immediates of bic, bics, orn and eon, and the
  * CONSTRAINED UNPREDICTABLE register overlaps of the load and store pairs,
  * the write-back forms and the store-exclusives.
  */
@@ -1718,7 +1730,7 @@ a64_encode(
 	*message = NULL;
 	work = *inst;
 
-	/* Rewrites a mov of an immediate to the movz, movn or orr that stands for it. */
+	/* Rewrites a mov of an immediate to the movz, movn or orr that stands for it, and the other immediate aliases. */
 	status = a64_resolve_alias(&work, message);
 	if (status != 0)
 		return -1;
@@ -3156,7 +3168,98 @@ a64_put_field(
 }
 
 /*
- * Rewrites a mov of an immediate to the instruction that stands for it, and leaves any other instruction alone.
+ * The aliases of the immediates: add, sub, adds, subs, cmp and cmn of a
+ * negative constant are the opposite instruction of the negated constant,
+ * and bic, bics, orn and eon, which have no immediate form, are and, ands,
+ * orr and eor of the complement.
+ *
+ * Values referenced: the assemblers of the GNU and LLVM projects accept
+ * these aliases (add x0, x1, #-1 is sub x0, x1, #1; bic x0, x1, #1 is
+ * and x0, x1, #0xfffffffffffffffe).
+ */
+static const struct a64_immediate_alias a64_immediate_aliases[] = {
+	{ "add", "sub", 2, 0 },
+	{ "sub", "add", 2, 0 },
+	{ "adds", "subs", 2, 0 },
+	{ "subs", "adds", 2, 0 },
+	{ "cmp", "cmn", 1, 0 },
+	{ "cmn", "cmp", 1, 0 },
+	{ "bic", "and", 2, 1 },
+	{ "bics", "ands", 2, 1 },
+	{ "orn", "orr", 2, 1 },
+	{ "eon", "eor", 2, 1 }
+};
+
+/*
+ * Rewrites an instruction of a64_immediate_aliases with a constant immediate to the instruction it stands for: 0, or -1 with message set.
+ *
+ * A negative value is negated only down to -(2^24 - 1), the reach of the
+ * 12-bit immediate and its lsl #12 (an explicit lsl #12 shifts the negated
+ * value); any other value is left for the error of the immediate.
+ */
+static int
+a64_resolve_immediate_alias(
+	struct a64_asm_inst *inst,
+	const char **message)
+{
+	const struct a64_immediate_alias *alias;
+	struct a64_asm_operand *operand;
+	int64_t value;
+	unsigned index;
+	int different;
+
+	/* Finds the row of the mnemonic. */
+	alias = NULL;
+	for (index = 0;
+	     index < sizeof(a64_immediate_aliases) / sizeof(a64_immediate_aliases[0]);
+	     index++) {
+		different = strcmp(inst->mnemonic, a64_immediate_aliases[index].mnemonic);
+		if (different == 0) {
+			alias = &a64_immediate_aliases[index];
+			break;
+		}
+	}
+	if (alias == NULL || inst->operand_count <= alias->position || inst->op[0].kind != A64_OPD_REG)
+		return 0;
+	operand = &inst->op[alias->position];
+	if (operand->kind != A64_OPD_IMM)
+		return 0;
+	if (operand->expr.modifier != 0 || !a64_is_constant(&operand->expr)) {
+		if (!alias->inverted)
+			return 0;
+		*message = "the immediate must be a constant";
+		return -1;
+	}
+	value = operand->expr.value;
+
+	/* A negative constant is the magnitude of the opposite instruction. */
+	if (!alias->inverted) {
+		if (value >= 0 || value <= -0x1000000)
+			return 0;
+		inst->mnemonic = alias->target;
+		operand->expr.value = -value;
+		return 0;
+	}
+
+	/* The complement of a 32-bit value (signed or unsigned) stays in 32 bits. */
+	if (inst->op[0].size == 4) {
+		if (value < -2147483647 - 1 || value > 4294967295) {
+			*message = "the immediate does not fit in 32 bits";
+			return -1;
+		}
+		value = (int64_t)(~(uint64_t)value & 0xFFFFFFFFUL);
+	} else {
+		value = ~value;
+	}
+	inst->mnemonic = alias->target;
+	operand->expr.value = value;
+	return 0;
+}
+
+/*
+ * Rewrites a mov of an immediate to the instruction that stands for it,
+ * and the other aliases of an immediate (a64_resolve_immediate_alias), and
+ * leaves any other instruction alone.
  *
  * Procedure referenced: [ARMARM] MOV (wide immediate), MOV (inverted wide
  * immediate) and MOV (bitmask immediate): the value is one 16-bit chunk
@@ -3181,6 +3284,11 @@ a64_resolve_alias(
 	unsigned imms;
 	int different;
 	int status;
+
+	/* The arithmetic instructions with a negative immediate, and the logical ones without an immediate form. */
+	status = a64_resolve_immediate_alias(inst, message);
+	if (status != 0)
+		return -1;
 
 	/* Only mov with a register and an immediate needs rewriting. */
 	different = strcmp(inst->mnemonic, "mov");
