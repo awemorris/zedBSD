@@ -1209,13 +1209,14 @@
       return given ? value : null;
     }
     // CSS transitions: a change of the computed value of a property that has a transition (read at the style recalculation, here the
-    // next read after the change) starts one from the value before the change.
+    // next read after the change) starts one from the value before the change.  One reading of the clock serves the whole call, so a
+    // transition started here is at time 0 exactly.
     function transitionValue(el, prop, base, st, cs) {
-      var last = st.last[prop], tr = st.trans[prop], current = base, type = TYPE_OF[prop] || 'discrete', props, i, n, index, dur, delay, behavior, timing, from;
+      var last = st.last[prop], tr = st.trans[prop], current = base, type = TYPE_OF[prop] || 'discrete', props, i, n, index, dur, delay, behavior, timing, from, now = nowSeconds();
       if (tr) {
         if (tr.to !== base) { delete st.trans[prop]; tr = null; }
         else {
-          current = transitionAt(tr, el, prop);
+          current = transitionAt(tr, el, prop, now);
           if (current === null) { delete st.trans[prop]; tr = null; current = base; }
         }
       }
@@ -1230,8 +1231,8 @@
           timing = nth(cs.getPropertyValue('transition-timing-function'), index);
           if (dur + delay > 0 && (behavior === 'allow-discrete' || interpolable(type, last, base))) {
             from = last;
-            tr = st.trans[prop] = { from: from, to: base, dur: dur, delay: delay, timing: timing, start: nowSeconds(), type: type, discrete: type === 'discrete' };
-            current = transitionAt(tr, el, prop);
+            tr = st.trans[prop] = { from: from, to: base, dur: dur, delay: delay, timing: timing, start: now, type: type, discrete: type === 'discrete' };
+            current = transitionAt(tr, el, prop, now);
             if (current === null) { delete st.trans[prop]; current = base; }
           }
         }
@@ -1246,8 +1247,8 @@
       b = parseValue(type, bText);
       return !!(a && b && mixValues(a, b, 0.5) !== null);
     }
-    function transitionAt(tr, el, prop) {
-      var elapsed = nowSeconds() - tr.start - tr.delay, x;
+    function transitionAt(tr, el, prop, now) {
+      var elapsed = now - tr.start - tr.delay, x;
       if (elapsed >= tr.dur) return null;
       x = elapsed < 0 ? 0 : elapsed / tr.dur;
       if (elapsed < 0) return tr.from;
