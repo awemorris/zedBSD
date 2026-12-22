@@ -1607,47 +1607,13 @@ bind_window_of_global(
 	vm_value value,
 	struct bind_window **window)
 {
-	struct bind_window *owner;
-	struct vm_object *object;
-	struct vm_property property;
-	struct dom_node *node;
-	vm_value key;
-	int found;
+	UNUSED_PARAMETER(realm);
 
 	/* No property getter or user code runs while the value is branded. */
 	*window = NULL;
 	if (!vm_value_is_object(value))
 		return 0;
-
-	/* Real Window.document is an own, immutable data property in this binding. */
-	object = (struct vm_object *)vm_value_as_cell(value);
-	key = vm_key_from_ascii(realm->heap, "document");
-	if (key == VM_VALUE_EMPTY)
-		return ENOMEM;
-	found = vm_object_get_own_ordinary(object, key, &property);
-	if (!found)
-		return 0;
-
-	/* An arbitrary accessor property cannot impersonate a real Window. */
-	if ((property.attributes & VM_PROPERTY_ACCESSOR) != 0)
-		return 0;
-
-	/* A fake object with somebody else's Document still fails global identity. */
-	node = bind_node_of(*property.value);
-	if (node == NULL || node->type != DOM_DOCUMENT)
-		return 0;
-
-	/* Saved detached windows retain their owner, but released primaries do not. */
-	owner = node->document->view;
-	if (owner == NULL)
-		return 0;
-
-	/* The Document must name this exact global, not merely a copied property. */
-	if (owner->realm->global != object)
-		return 0;
-
-	/* Succeeded: this value has a live retained Window record. */
-	*window = owner;
+	*window = bind_window_of_object((const struct vm_object *)vm_value_as_cell(value));
 	return 0;
 }
 

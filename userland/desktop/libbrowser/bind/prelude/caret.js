@@ -37,7 +37,7 @@
       el = doc.elementFromPoint(x, y);
       return el ? [el, 0] : null;
     }
-    def(g.Document.prototype, 'caretPositionFromPoint', function caretPositionFromPoint(x, y, options) {
+    def(g.Document.prototype, 'caretPositionFromPoint', function caretPositionFromPoint(x, y) {
       var p;
       if (arguments.length < 2) throw new TypeError("Failed to execute 'caretPositionFromPoint' on 'Document': 2 arguments required, but only " + arguments.length + ' present.');
       p = pointAt(this, number(x, 'caretPositionFromPoint'), number(y, 'caretPositionFromPoint'));

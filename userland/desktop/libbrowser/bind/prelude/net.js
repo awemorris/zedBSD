@@ -914,7 +914,8 @@
     return id;
   }
   function networkError() { return new TypeError('Failed to fetch'); }
-  def(g, 'fetch', function fetch(input, init) {
+  def(g, 'fetch', function fetch(input) {
+    var init = arguments[1];
     return new SAFE_PROMISE(function (resolve, reject) {
       var request, signal, headers, body, id, finished = false, headed = false, live = null, onabort, abortReason, response;
       try { request = new Request(input, init); } catch (e) { reject(e); return; }

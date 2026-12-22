@@ -4351,13 +4351,8 @@ event_window_value(
 	vm_value given,
 	vm_value *view)
 {
-	struct vm_object *object;
-	struct vm_property property;
-	struct dom_node *node;
 	struct bind_window *window;
-	vm_value key;
 	int is_object;
-	int found;
 	int error;
 
 	/* Omitted and explicitly nullable arguments both name no view. */
@@ -4372,30 +4367,10 @@ event_window_value(
 		return error;
 	}
 
-	/* An own data property is read without evaluating a forged document getter. */
-	object = (struct vm_object *)vm_value_as_cell(given);
-	key = vm_key_from_ascii(realm->heap, "document");
-	if (key == VM_VALUE_EMPTY)
-		return ENOMEM;
-
-	/* Missing or accessor document properties cannot establish a Window brand. */
-	found = vm_object_get_own_ordinary(object, key, &property);
-	if (!found || (property.attributes & VM_PROPERTY_ACCESSOR) != 0) {
+	/* The global object of a live window, found without running a getter. */
+	window = bind_window_of_object((const struct vm_object *)vm_value_as_cell(given));
+	if (window == NULL) {
 		error = vm_throw_type_error(realm, "UIEvent view requires an actual Window.");
-		return error;
-	}
-
-	/* The property's value must wrap an actual Document node. */
-	node = bind_node_of(*property.value);
-	if (node == NULL || node->type != DOM_DOCUMENT) {
-		error = vm_throw_type_error(realm, "UIEvent view requires a Window document.");
-		return error;
-	}
-
-	/* Copied documents or released primary views do not identify a global owner. */
-	window = node->document->view;
-	if (window == NULL || window->realm->global != object) {
-		error = vm_throw_type_error(realm, "UIEvent view requires its document's Window.");
 		return error;
 	}
 

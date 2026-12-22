@@ -528,6 +528,12 @@ function_to_string(
 		return 0;
 	}
 
+	/* A bound function has the native form without a name, as V8 gives it. */
+	if (object->kind == VM_KIND_FUNCTION && ((struct vm_function *)object)->bound_target != VM_VALUE_UNDEFINED) {
+		status = js_builtin_string(realm, "function () { [native code] }", result);
+		return status;
+	}
+
 	/* A script function (a class too) has the source text it was compiled from. */
 	if (object->kind == VM_KIND_FUNCTION && ((struct vm_function *)object)->code != NULL &&
 	    ((struct vm_function *)object)->code->source != NULL) {

@@ -706,6 +706,9 @@ vm_set_cached(
 /* The depth of an entry that holds only the count of failures: no read or write hits it. */
 #define ACCESS_GLOBAL_DEPTH_NONE	2U
 
+/* The depth of an entry for a read of an own accessor of the global object: its getter is called with the global object. */
+#define ACCESS_GLOBAL_DEPTH_ACCESSOR	3U
+
 /*
  * Tells whether an instruction has stopped trying to cache its name, and
  * counts the read or write that it leaves to the general path.  Only the
@@ -818,8 +821,20 @@ access_global_fill(
 		return &global->slots[slot];
 	}
 
+	/* An own accessor of the global object, for a read: the instruction calls its getter. */
+	if (!for_write && access_global_plain(global) && vm_shape_find(global->shape, key, &slot, &attributes) &&
+	    (attributes & VM_PROPERTY_ACCESSOR) != 0U) {
+		cache->tag = offset + 1U;
+		cache->slot = slot;
+		cache->depth = ACCESS_GLOBAL_DEPTH_ACCESSOR;
+		cache->shapes[0] = lexicals->shape;
+		cache->shapes[1] = global->shape;
+		cache->reserved = 0;
+		return &global->slots[slot];
+	}
+
 none:
-	/* An accessor, a name the prototypes have or none, a read-only one when writing: the entry takes the count. */
+	/* A name the prototypes have or none, a read-only one when writing: the entry takes the count. */
 	if (cache->tag != offset + 1U) {
 		cache->tag = offset + 1U;
 		cache->reserved = 1U;
@@ -831,6 +846,23 @@ none:
 	cache->depth = ACCESS_GLOBAL_DEPTH_NONE;
 	cache->shapes[0] = NULL;
 	return NULL;
+}
+
+/* Calls the getter of an accessor of the global object with the global object as this (undefined when it has none). */
+static int
+access_global_getter(
+	struct vm_realm *realm,
+	vm_value accessor_value,
+	vm_value *result)
+{
+	const struct vm_accessor *accessor;
+
+	accessor = (const struct vm_accessor *)vm_value_as_cell(accessor_value);
+	if (accessor->getter == VM_VALUE_UNDEFINED) {
+		*result = VM_VALUE_UNDEFINED;
+		return 0;
+	}
+	return vm_call(realm, accessor->getter, vm_value_cell(realm->global), NULL, 0, result);
 }
 
 /*
@@ -887,6 +919,10 @@ vm_get_global_cached(
 			heap->ic_global_counts[0]++;
 			*result = global->slots[cache->slot];
 			return 0;
+		} else if (cache->depth == ACCESS_GLOBAL_DEPTH_ACCESSOR && global->shape == cache->shapes[1] && access_global_plain(global)) {
+			heap->ic_global_counts[0]++;
+			status = access_global_getter(realm, global->slots[cache->slot], result);
+			return status;
 		}
 	}
 
@@ -900,6 +936,10 @@ vm_get_global_cached(
 
 	/* What is there now is read, and remembered when it can be. */
 	place = access_global_fill(realm, cache, offset, key, 0);
+	if (place != NULL && cache->depth == ACCESS_GLOBAL_DEPTH_ACCESSOR) {
+		status = access_global_getter(realm, *place, result);
+		return status;
+	}
 	if (place != NULL) {
 		*result = *place;
 		return 0;

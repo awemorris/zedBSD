@@ -678,7 +678,7 @@ static int environment_install_mark_fields(struct bind_window *window);
 static int environment_install_performance(struct bind_window *window);
 static int environment_install_image(struct bind_window *window);
 static int environment_install_window(struct bind_window *window);
-static int environment_instance(struct bind_window *window, int interface, const char *global, struct vm_object **object);
+static int environment_instance(struct bind_window *window, int interface, const char *global, int replaceable, struct vm_object **object);
 static int environment_numbers(struct vm_realm *realm, struct vm_object *object, const struct environment_number *table);
 static int environment_part_accessor(struct vm_realm *realm, struct vm_object *object, const char *name, vm_native getter, vm_native setter, int part);
 static int environment_empty_array(struct vm_realm *realm, vm_value *value);
@@ -1314,7 +1314,7 @@ environment_install_navigator(
 		return error;
 
 	/* The window's navigator, which its members know by its identity. */
-	error = environment_instance(window, BIND_NAVIGATOR, "navigator", &navigator);
+	error = environment_instance(window, BIND_NAVIGATOR, "navigator", 0, &navigator);
 	if (error != 0)
 		return error;
 	navigator->native_operations = &environment_navigator_native;
@@ -1349,7 +1349,7 @@ environment_install_screen(
 	}
 
 	/* The window's screen. */
-	error = environment_instance(window, BIND_SCREEN, "screen", &screen);
+	error = environment_instance(window, BIND_SCREEN, "screen", 1, &screen);
 	if (error != 0)
 		return error;
 
@@ -1379,7 +1379,7 @@ environment_install_performance(
 		return error;
 
 	/* The ordinary global performance property retains this wrapper during initialization. */
-	error = environment_instance(window, BIND_PERFORMANCE, "performance", &performance);
+	error = environment_instance(window, BIND_PERFORMANCE, "performance", 1, &performance);
 	if (error != 0)
 		return error;
 
@@ -1492,7 +1492,7 @@ environment_install_location(
 	}
 
 	/* The window's location, which document.location reports as well. */
-	error = environment_instance(window, BIND_LOCATION, "location", &window->location);
+	error = environment_instance(window, BIND_LOCATION, "location", 0, &window->location);
 	if (error != 0)
 		return error;
 
@@ -1545,7 +1545,8 @@ static const char environment_structured_clone[] =
 	"    Uint32Array: typeof Uint32Array === 'function' ? Uint32Array : null, Float32Array: typeof Float32Array === 'function' ? Float32Array : null,\n"
 	"    Float64Array: typeof Float64Array === 'function' ? Float64Array : null, BigInt64Array: typeof BigInt64Array === 'function' ? BigInt64Array : null,\n"
 	"    BigUint64Array: typeof BigUint64Array === 'function' ? BigUint64Array : null };\n"
-	"  return function structuredClone(value, options) {\n"
+	"  return function structuredClone(value) {\n"
+	"    var options = arguments[1];\n"
 	"    var seen = new Map(), list = [], i, t;\n"
 	"    function copy(x) {\n"
 	"      var r, tag, i, keys, C;\n"
@@ -1728,7 +1729,7 @@ environment_install_crypto(
 	if (error == 0)
 		error = bind_define_operation(realm, crypto, "randomUUID", 0, environment_random_uuid);
 	if (error == 0)
-		error = js_builtin_value(realm, realm->global, "crypto", vm_value_cell(crypto), VM_PROPERTY_DEFAULT);
+		error = bind_window_global_value(realm, "crypto", vm_value_cell(crypto), VM_PROPERTY_CONFIGURABLE, 0);
 	return error;
 }
 
@@ -1813,18 +1814,18 @@ environment_install_window(
 		return error;
 
 	/* The window's place on the screen is its corner. */
-	error = js_builtin_value(realm, global, "screenX", vm_value_int32(0), VM_PROPERTY_DEFAULT);
+	error = bind_window_global_value(realm, "screenX", vm_value_int32(0), VM_PROPERTY_CONFIGURABLE, 1);
 	if (error == 0)
-		error = js_builtin_value(realm, global, "screenY", vm_value_int32(0), VM_PROPERTY_DEFAULT);
+		error = bind_window_global_value(realm, "screenY", vm_value_int32(0), VM_PROPERTY_CONFIGURABLE, 1);
 	if (error == 0)
-		error = js_builtin_value(realm, global, "screenLeft", vm_value_int32(0), VM_PROPERTY_DEFAULT);
+		error = bind_window_global_value(realm, "screenLeft", vm_value_int32(0), VM_PROPERTY_CONFIGURABLE, 1);
 	if (error == 0)
-		error = js_builtin_value(realm, global, "screenTop", vm_value_int32(0), VM_PROPERTY_DEFAULT);
+		error = bind_window_global_value(realm, "screenTop", vm_value_int32(0), VM_PROPERTY_CONFIGURABLE, 1);
 	if (error != 0)
 		return error;
 
 	/* Browsing-context relatives are live accessors on Window's prototype. */
-	error = js_builtin_value(realm, global, "opener", VM_VALUE_NULL, VM_PROPERTY_DEFAULT);
+	error = bind_window_global_value(realm, "opener", VM_VALUE_NULL, VM_PROPERTY_CONFIGURABLE, 1);
 	if (error != 0)
 		return error;
 
@@ -1850,6 +1851,7 @@ environment_instance(
 	struct bind_window *window,
 	int interface,
 	const char *global,
+	int replaceable,
 	struct vm_object **object)
 {
 	struct vm_realm *realm;
@@ -1872,7 +1874,7 @@ environment_instance(
 
 	/* A reentrant collection during global publication cannot orphan the newborn wrapper. */
 	root = &(*object)->cell;
-	error = js_builtin_value(realm, realm->global, global, vm_value_cell(*object), VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
+	error = bind_window_global_value(realm, global, vm_value_cell(*object), VM_PROPERTY_CONFIGURABLE, replaceable);
 	vm_heap_remove_root(realm->heap, &root);
 
 	/* Failed publication leaves environment installation incomplete. */

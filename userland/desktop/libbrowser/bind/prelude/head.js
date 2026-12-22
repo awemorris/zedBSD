@@ -41,6 +41,12 @@
   // net.js, which runs after this, defines its members with the same def and publishes them when it ends.
   native.shared.def = def;
   native.shared.publishMembers = publishMembers;
+  // A Window attribute whose value is fixed for the window: an enumerable, configurable accessor of the global object whose getter
+  // (named "get NAME") gives the value.
+  function windowValue(name, v) {
+    var get = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get [name]() { return v; } }, name).get;
+    OBJECT_DEFINE_PROPERTY(g, name, { __proto__: null, get: get, set: undefined, enumerable: true, configurable: true });
+  }
   function hidden(o, name, v) { OBJECT_DEFINE_PROPERTY(o, name, { __proto__: null, value: v, writable: true, configurable: true, enumerable: false }); }
   function tag(C, name) { OBJECT_DEFINE_PROPERTY(C.prototype, SYMBOL_TO_STRING_TAG, { __proto__: null, value: name, configurable: true }); }
   var KEY = {};
