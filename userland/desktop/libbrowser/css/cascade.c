@@ -429,6 +429,15 @@ struct cascade_work {
 	/* Nonzero while the cascade is made again with the font size the element shows: font_shown, which the other lengths are measured from. */
 	int font_forced;
 	float font_shown;
+	/*
+	 * The root whose cascade began last (NULL: none since its commit) and the engine's root values before it: a cascade of the
+	 * root made again with the font size it shows is compared with them, not with the ones the first gave.
+	 */
+	const struct dom_element *root_kept;
+	float root_kept_font;
+	float root_kept_zoom;
+	float root_kept_line;
+	int root_kept_moved;
 	/* Where the cascades add their times (NULL: none). */
 	struct css_cascade_times *times;
 	/*
@@ -2382,6 +2391,13 @@ cascade_font_shown(
 	share_taint = engine->work.share_taint;
 	visited_looked = engine->work.visited_looked;
 	engine->work.share_rec = NULL;
+	if (engine->work.root_kept == element) {
+		/* The root's values are written again from the size it shows, compared with those it had before its first cascade. */
+		engine->root_font_size = engine->work.root_kept_font;
+		engine->root_zoom = engine->work.root_kept_zoom;
+		engine->root_line_px = engine->work.root_kept_line;
+		engine->root_moved = engine->work.root_kept_moved;
+	}
 	engine->work.font_forced = 1;
 	engine->work.font_shown = style->font_size;
 	error = cascade_run(engine, element, parent, again, &again_record);
@@ -2469,6 +2485,7 @@ css_engine_commit(
 				return error;
 		}
 	}
+	engine->work.root_kept = NULL;
 
 	/* Whether a query container's size went into it. */
 	engine->compute_contained = record->contained;
@@ -3974,6 +3991,9 @@ cascade_compute(
 	const struct css_declaration *font_family;
 	struct vm_string *language;
 	float font_base;
+	float root_font;
+	float root_zoom;
+	float root_line;
 	uint64_t mark;
 	uint64_t now;
 	size_t index;
@@ -4206,6 +4226,25 @@ cascade_compute(
 	if (engine->work.font_forced && pseudo == CSS_PSEUDO_ELEMENT_NONE)
 		style->font_size = engine->work.font_shown;
 
+	/*
+	 * The root's own lengths in rem are measured from that size too: the engine takes it, and the root's zoom, before the other
+	 * declarations.  What it had is compared below (and kept for a cascade made again with the size the root shows).
+	 */
+	is_root = pseudo == CSS_PSEUDO_ELEMENT_NONE && element->node.parent != NULL && element->node.parent->type == DOM_DOCUMENT;
+	root_font = engine->root_font_size;
+	root_zoom = engine->root_zoom;
+	if (is_root && !engine->work.ahead) {
+		if (!engine->work.font_forced && !engine->work.visited_pass) {
+			engine->work.root_kept = element;
+			engine->work.root_kept_font = root_font;
+			engine->work.root_kept_zoom = root_zoom;
+			engine->work.root_kept_line = engine->root_line_px;
+			engine->work.root_kept_moved = engine->root_moved;
+		}
+		engine->root_font_size = style->font_size;
+		engine->root_zoom = style->zoom_eff;
+	}
+
 	/* The final inherited flow determines which physical edge every logical margin uses. */
 	for (index = 0; index < list.count; index++) {
 		if (matches[index].declaration->property == CSS_PROP_WRITING_MODE ||
@@ -4378,9 +4417,6 @@ cascade_compute(
 	}
 
 	/* The root's font size is what rem measures (its pseudo-elements do not change it). */
-	is_root = 0;
-	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->node.parent != NULL && element->node.parent->type == DOM_DOCUMENT)
-		is_root = 1;
 	if (is_root && engine->work.ahead) {
 		/* The root's values are the engine's: a lane gives the style up before it writes them. */
 		cascade_stop(engine, CSS_STOP_ROOT);
@@ -4388,14 +4424,23 @@ cascade_compute(
 	}
 	if (is_root) {
 		/*
+		 * The size the root shows: the one the cascade is made again with (which a transition gives), else the style's
+		 * (which an animation gives).  A line height of a number or normal is measured from it.
+		 */
+		font_base = style->font_size;
+		if (engine->work.font_forced)
+			style->font_size = engine->work.font_shown;
+		root_line = cascade_line_pixels(style);
+
+		/*
 		 * A new font size, zoom or line height of the root makes what the other elements kept stale (root_moved).  A
 		 * value of the root kept below for the units of other elements, and not inherited, must be compared here too.
 		 */
-		if (engine->root_font_size != style->font_size)
+		if (root_font != style->font_size)
 			engine->root_moved = 1;
-		else if (engine->root_zoom != style->zoom_eff)
+		else if (root_zoom != style->zoom_eff)
 			engine->root_moved = 1;
-		else if (engine->root_line_px != cascade_line_pixels(style))
+		else if (engine->root_line_px != root_line)
 			engine->root_moved = 1;
 
 		/* What the others were given was measured from the root's values: a root computed again, whatever its values, ends it. */
@@ -4404,8 +4449,9 @@ cascade_compute(
 		/* Keeps the root's values that the units of the other elements are measured from. */
 		engine->root_font_size = style->font_size;
 		engine->root_zoom = style->zoom_eff;
-		engine->root_line_px = cascade_line_pixels(style);
+		engine->root_line_px = root_line;
 		engine->root_vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+		style->font_size = font_base;
 	}
 	if (engine->work.times != NULL) {
 		now = cascade_clock(engine);
