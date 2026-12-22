@@ -717,15 +717,15 @@ pointer_construct(
 	if (status != 0)
 		goto cleanup;
 
-	/* The tilt and the angles describe one lean: the one that was not given follows the other. */
-	if ((has_tilt_x || has_tilt_y) && !has_altitude)
+	/* The tilt and the angles describe one lean: when only one pair was given, the other follows it (when both were, neither moves). */
+	if ((has_tilt_x || has_tilt_y) && !has_altitude && !has_azimuth) {
 		event->altitude = pointer_altitude_of(event->tilt_x, event->tilt_y);
-	if ((has_tilt_x || has_tilt_y) && !has_azimuth)
 		event->azimuth = pointer_azimuth_of(event->tilt_x, event->tilt_y);
-	if ((has_altitude || has_azimuth) && !has_tilt_x)
+	}
+	if ((has_altitude || has_azimuth) && !has_tilt_x && !has_tilt_y) {
 		event->tilt_x = pointer_tilt_of(event->altitude, event->azimuth, 0);
-	if ((has_altitude || has_azimuth) && !has_tilt_y)
 		event->tilt_y = pointer_tilt_of(event->altitude, event->azimuth, 1);
+	}
 
 	/* The initialized event now belongs to the constructor's caller. */
 cleanup:

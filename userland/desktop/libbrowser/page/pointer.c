@@ -457,7 +457,7 @@ pointer_boundary_event(
 	if (strcmp(name, "over") == 0 || strcmp(name, "out") == 0)
 		flags = BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED;
 
-	/* A pointer event has the button of the input that brings it (none: -1); a mouse event's is the main button's number. */
+	/* A pointer event has the button of the input that brings it (none: -1); a mouse event's is the number of a button held, or -1 when none is. */
 	if (kind == POINTER_KIND_POINTER) {
 		snprintf(type, sizeof(type), "pointer%s", name);
 		error = pointer_event(page, state, target, type, flags, input, button, state->buttons, related, &canceled);
