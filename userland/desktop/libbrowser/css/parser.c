@@ -482,6 +482,64 @@ css_declaration_valid(
 }
 
 /*
+ * Tells whether the condition of CSS.supports() with one argument holds:
+ * the text read as an @supports condition, or else read as one
+ * declaration in parentheses ("color: red").  Reports 0 with the answer
+ * in *holds, or ENOMEM.
+ */
+int
+css_supports_condition(
+	struct vm_heap *heap,
+	const uint16_t *units,
+	size_t length,
+	int *holds)
+{
+	struct parser_state state;
+	struct css_sheet sheet;
+	struct css_token *tokens;
+	struct css_token *wrapped;
+	size_t count;
+	int error;
+
+	/* The text's tokens, in an arena of their own, without the end-of-file token. */
+	*holds = 0;
+	memset(&sheet, 0, sizeof(sheet));
+	wb_arena_init(&sheet.arena, 0);
+	error = css_tokenize(&sheet.arena, units, length, &tokens, &count);
+	if (error != 0) {
+		wb_arena_release(&sheet.arena);
+		return error == ENOMEM ? error : 0;
+	}
+	if (count > 0)
+		count--;
+
+	/* A condition; what a group reads (a calculation, selectors) stays in the arena. */
+	memset(&state, 0, sizeof(state));
+	state.heap = heap;
+	state.sheet = &sheet;
+	*holds = parser_supports(&state, tokens, count, &error);
+
+	/* Or the text in parentheses: a declaration. */
+	if (error == 0 && !*holds && count > 0) {
+		wrapped = wb_arena_alloc(&sheet.arena, (count + 2U) * sizeof(*wrapped));
+		if (wrapped == NULL) {
+			error = ENOMEM;
+		} else {
+			memset(&wrapped[0], 0, sizeof(wrapped[0]));
+			wrapped[0].type = CSS_TOKEN_OPEN_PAREN;
+			memcpy(wrapped + 1, tokens, count * sizeof(*wrapped));
+			memset(&wrapped[count + 1U], 0, sizeof(wrapped[0]));
+			wrapped[count + 1U].type = CSS_TOKEN_CLOSE_PAREN;
+			*holds = parser_supports(&state, wrapped, count + 2U, &error);
+		}
+	}
+	wb_arena_release(&sheet.arena);
+	if (error != 0)
+		*holds = 0;
+	return error;
+}
+
+/*
  * Frees a selector list made by css_query_parse.
  */
 void
@@ -1743,8 +1801,9 @@ parser_supports(
 	int is_and;
 	int is_or;
 	int joined_by_or;
+	int joined;
 
-	/* not in front turns the rest round. */
+	/* not in front turns round the one group after it; nothing may follow the group. */
 	index = 0;
 	while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
 		index++;
@@ -1754,15 +1813,28 @@ parser_supports(
 		is_not = css_ident_equal(&tokens[index], "not");
 		if (!is_not)
 			return 0;
-		holds = parser_supports(state, tokens + index + 1U, count - index - 1U, status);
+		index++;
+		while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
+			index++;
+		if (index >= count)
+			return 0;
+		if (tokens[index].type != CSS_TOKEN_OPEN_PAREN && tokens[index].type != CSS_TOKEN_FUNCTION)
+			return 0;
+		end = parser_skip_block(tokens, count, index);
+		group = parser_supports_group(state, tokens + index, end - index, status);
 		if (*status != 0)
 			return 0;
-		return !holds;
+		while (end < count && tokens[end].type == CSS_TOKEN_WHITESPACE)
+			end++;
+		if (end < count)
+			return 0;
+		return !group;
 	}
 
 	/* Groups joined by and or by or. */
 	holds = 1;
 	joined_by_or = 0;
+	joined = 0;
 	for (;;) {
 		/* One group: a parenthesis or a function to its end. */
 		if (index >= count)
@@ -1793,6 +1865,11 @@ parser_supports(
 		if (!is_and && !is_or)
 			return 0;
 
+		/* and and or cannot be mixed without parentheses. */
+		if (joined && joined_by_or != is_or)
+			return 0;
+		joined = 1;
+
 		/* An or after the first group makes the answer the first that holds. */
 		if (is_or)
 			joined_by_or = 1;
@@ -1818,79 +1895,75 @@ parser_supports_group(
 	size_t count,
 	int *status)
 {
-	struct css_declaration expanded[PARSER_EXPANSION_MAX];
-	struct css_parse parse;
+	struct css_declaration *declarations;
+	struct css_selector *selectors;
 	struct token_range value;
 	const struct css_token *inner;
 	size_t inner_count;
 	size_t index;
 	size_t made;
 	int is_selector;
-	int custom;
-	int property;
 	int holds;
+	int type;
 	int error;
 
-	/* selector() holds: the selectors this pass reads are the ones it cannot fail on. */
-	if (tokens[0].type == CSS_TOKEN_FUNCTION) {
-		is_selector = css_ident_equal(&tokens[0], "selector");
-		return is_selector;
-	}
-
-	/* The tokens inside the parentheses. */
+	/* The tokens inside the parentheses (or the function's arguments). */
 	inner = tokens + 1;
 	inner_count = count - 1U;
 	if (inner_count > 0 && tokens[count - 1U].type == CSS_TOKEN_CLOSE_PAREN)
 		inner_count--;
+
+	/* selector() holds when this pass reads its selector list; other functions do not hold. */
+	if (tokens[0].type == CSS_TOKEN_FUNCTION) {
+		is_selector = css_ident_equal(&tokens[0], "selector");
+		if (!is_selector)
+			return 0;
+		value.tokens = inner;
+		value.count = inner_count;
+		value = parser_trim(value);
+		if (value.count == 0)
+			return 0;
+		error = parser_selectors(state->heap, &state->sheet->arena, value, &selectors, &made);
+		if (error == ENOMEM)
+			*status = error;
+		return error == 0;
+	}
 	index = 0;
 	while (index < inner_count && inner[index].type == CSS_TOKEN_WHITESPACE)
 		index++;
 	if (index >= inner_count)
 		return 0;
 
-	/* A nested condition. */
-	if (inner[index].type != CSS_TOKEN_IDENT) {
+	/* A nested condition, not in front of one too. */
+	if (inner[index].type != CSS_TOKEN_IDENT || css_ident_equal(&inner[index], "not")) {
 		holds = parser_supports(state, inner, inner_count, status);
 		return holds;
 	}
 
 	/*
-	 * A declaration: a property this pass knows and a value it reads.
-	 * Custom properties are supported too; sites use (--css: variables)
-	 * as the feature query for CSS variables.
+	 * One declaration, read as a style rule's block reads it (with
+	 * !important, var() and custom properties, which sites use as the
+	 * feature query for CSS variables); a semicolon makes it more than one.
 	 */
-	custom = inner[index].length > 2U &&
-	    inner[index].text[0] == '-' && inner[index].text[1] == '-';
-	property = css_property_lookup(&inner[index]);
-	if (property < 0 && !custom)
-		return 0;
-	index++;
-	while (index < inner_count && inner[index].type == CSS_TOKEN_WHITESPACE)
-		index++;
-	if (index >= inner_count || inner[index].type != CSS_TOKEN_COLON)
-		return 0;
-	value.tokens = inner + index + 1U;
-	value.count = inner_count - index - 1U;
-	value = parser_trim(value);
-	if (custom)
-		return value.count > 0;
-
-	/* Parses the value; a calculation it makes stays in the sheet's arena. */
-	parse.heap = state->heap;
-	parse.arena = &state->sheet->arena;
-	made = 0;
-	error = css_parse_property(&parse, property, value.tokens, value.count, expanded, &made);
+	while (index < inner_count) {
+		type = inner[index].type;
+		if (type == CSS_TOKEN_SEMICOLON)
+			return 0;
+		if (type == CSS_TOKEN_OPEN_PAREN || type == CSS_TOKEN_OPEN_SQUARE || type == CSS_TOKEN_FUNCTION || type == CSS_TOKEN_OPEN_CURLY)
+			index = parser_skip_block(inner, inner_count, index);
+		else
+			index++;
+	}
+	value.tokens = inner;
+	value.count = inner_count;
+	error = parser_declarations(state->heap, &state->sheet->arena, value, 0, &declarations, &made);
 	if (error == ENOMEM) {
 		*status = error;
 		return 0;
 	}
 
-	/* An unsupported value simply makes the condition false. */
-	if (error != 0 || made == 0)
-		return 0;
-
-	/* The declaration is supported. */
-	return 1;
+	/* An unsupported property or value simply makes the condition false. */
+	return error == 0 && made > 0;
 }
 
 /*

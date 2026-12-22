@@ -2301,10 +2301,11 @@ cascade_compute(
 	wb_vector_release(&list);
 	wb_arena_release(&scratch);
 
-	/* currentcolor in the border colors becomes the color. */
+	/* currentcolor in the border colors becomes the color; a side of no style has no width, but inherit passes on the cascaded one. */
 	for (side = 0; side < 4; side++) {
 		if (style->border_color[side] == CSS_CURRENT_COLOR)
 			style->border_color[side] = style->color;
+		style->border_width_cascaded[side] = style->border_width[side];
 		if (style->border_style[side] == CSS_BORDER_NONE)
 			style->border_width[side] = 0;
 	}
@@ -2326,9 +2327,10 @@ cascade_compute(
 	if (style->background_color == CSS_CURRENT_COLOR)
 		style->background_color = style->color;
 
-	/* And in the outline's color; an outline of no style has no width. */
+	/* And in the outline's color; an outline of no style has no width, but inherit passes on the cascaded one. */
 	if (style->outline_color == CSS_CURRENT_COLOR)
 		style->outline_color = style->color;
+	style->outline_width_cascaded = style->outline_width;
 	if (style->outline_style == CSS_BORDER_NONE)
 		style->outline_width = 0;
 
@@ -2571,6 +2573,7 @@ css_initial_style(
 		style->padding[side].unit = CSS_UNIT_PX;
 		style->offset[side].unit = CSS_UNIT_AUTO;
 		style->border_width[side] = 3;
+		style->border_width_cascaded[side] = 3;
 		style->border_style[side] = CSS_BORDER_NONE;
 		style->border_color[side] = CSS_CURRENT_COLOR;
 	}
@@ -2665,6 +2668,7 @@ css_initial_style(
 	/* The decoration's initial values that are not zero: opaque, a medium outline of no style in currentcolor. */
 	style->opacity = 1;
 	style->outline_width = 3;
+	style->outline_width_cascaded = 3;
 	style->outline_style = CSS_BORDER_NONE;
 	style->outline_color = CSS_CURRENT_COLOR;
 	style->text_decoration_current_color = 1;
@@ -9968,7 +9972,7 @@ cascade_inherit(
 		style->text_shadow_set = parent->text_shadow_set;
 		break;
 	case CSS_PROP_OUTLINE_WIDTH:
-		style->outline_width = parent->outline_width;
+		style->outline_width = parent->outline_width_cascaded;
 		break;
 	case CSS_PROP_TEXT_STROKE_WIDTH:
 		style->text_stroke_width = parent->text_stroke_width;
@@ -10155,7 +10159,7 @@ cascade_inherit(
 	case CSS_PROP_BORDER_RIGHT_WIDTH:
 	case CSS_PROP_BORDER_BOTTOM_WIDTH:
 	case CSS_PROP_BORDER_LEFT_WIDTH:
-		style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] = parent->border_width[property - CSS_PROP_BORDER_TOP_WIDTH];
+		style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] = parent->border_width_cascaded[property - CSS_PROP_BORDER_TOP_WIDTH];
 		break;
 	case CSS_PROP_BORDER_TOP_STYLE:
 	case CSS_PROP_BORDER_RIGHT_STYLE:
