@@ -29,7 +29,7 @@
 
 #include "ir/ir.h"
 
-/* The legacy registers, r8 to r15 and the vector registers of x86_64, with the spellings a clobber may use. */
+/* The legacy registers, r8 to r15 and the vector registers (xmm and ymm) of x86_64, with the spellings a clobber may use. */
 static const struct ir_asm_spelling x86_64_spellings[] = {
 	/* The legacy registers, in every size they are written in. */
 	{ "rax", "rax", IR_ASM_FREE },
@@ -112,6 +112,27 @@ static const struct ir_asm_spelling x86_64_spellings[] = {
 	{ "xmm13", "xmm13", IR_ASM_FREE },
 	{ "xmm14", "xmm14", IR_ASM_FREE },
 	{ "xmm15", "xmm15", IR_ASM_FREE },
+
+	/*
+	 * The 256-bit names of the same registers.  The code generator keeps no
+	 * value in the upper half, so a clobber of ymmN is a clobber of xmmN.
+	 */
+	{ "ymm0", "xmm0", IR_ASM_FREE },
+	{ "ymm1", "xmm1", IR_ASM_FREE },
+	{ "ymm2", "xmm2", IR_ASM_FREE },
+	{ "ymm3", "xmm3", IR_ASM_FREE },
+	{ "ymm4", "xmm4", IR_ASM_FREE },
+	{ "ymm5", "xmm5", IR_ASM_FREE },
+	{ "ymm6", "xmm6", IR_ASM_FREE },
+	{ "ymm7", "xmm7", IR_ASM_FREE },
+	{ "ymm8", "xmm8", IR_ASM_FREE },
+	{ "ymm9", "xmm9", IR_ASM_FREE },
+	{ "ymm10", "xmm10", IR_ASM_FREE },
+	{ "ymm11", "xmm11", IR_ASM_FREE },
+	{ "ymm12", "xmm12", IR_ASM_FREE },
+	{ "ymm13", "xmm13", IR_ASM_FREE },
+	{ "ymm14", "xmm14", IR_ASM_FREE },
+	{ "ymm15", "xmm15", IR_ASM_FREE },
 
 	/* The stack pointer, the frame pointer and the instruction pointer: a clobber cannot name them. */
 	{ "rsp", "rsp", IR_ASM_RESERVED_STACK },
