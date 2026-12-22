@@ -1154,13 +1154,19 @@ void bind_style_memo_release(struct bind_window *window);
 void bind_environment_release(struct bind_window *window);
 void bind_environment_trace(struct vm_heap *heap, struct bind_window *window);
 
-/* The interfaces made when a page first uses their names (surface.c). */
-int bind_surface_install(struct bind_window *window, struct vm_function *const *constructors);
-int bind_surface_object(struct bind_window *window, uint32_t number, struct vm_object **object);
-int bind_surface_prototype(struct bind_window *window, uint32_t number, struct vm_object **prototype);
-void bind_surface_trace(struct vm_heap *heap, struct bind_window *window);
-void bind_surface_release(struct bind_window *window);
 void bind_environment_disconnect(struct bind_window *window);
+
+/* The interfaces made when a page first uses their names (surface.c). */
+/* Puts the table's names on the global object in the observed order, once, after the prelude (0 or ENOMEM). */
+int bind_surface_install(struct bind_window *window, struct vm_function *const *constructors);
+/* Gives a surface number's interface object, making it and its parents when needed (0, EINVAL or ENOMEM). */
+int bind_surface_object(struct bind_window *window, uint32_t number, struct vm_object **object);
+/* Gives a surface number's interface prototype; a namespace has none (0, EINVAL or ENOMEM). */
+int bind_surface_prototype(struct bind_window *window, uint32_t number, struct vm_object **prototype);
+/* Visits the slots of the objects the window keeps of the table. */
+void bind_surface_trace(struct vm_heap *heap, struct bind_window *window);
+/* Frees the window's arrays of the table; the realm's maker stays. */
+void bind_surface_release(struct bind_window *window);
 /* The rendering update's observer steps: the ResizeObservers report, then the IntersectionObservers' entries are made (environment.c). */
 int bind_environment_rendering(struct bind_window *window);
 /* Asks for a rendering update when none is asked for (timer.c). */
