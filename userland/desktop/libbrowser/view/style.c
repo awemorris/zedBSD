@@ -20,6 +20,8 @@
 
 #include "view/style.h"
 #include "base/base.h"
+#include "base/forkjoin.h"
+#include "base/os-system.h"
 #include "base/os-time.h"
 #include "base/thread.h"
 #include "css/css.h"
@@ -32,6 +34,10 @@
 /* The stack of the style thread: the layout's recursion, as deep as the script thread's. */
 #define STYLE_STACK_64		(8U * 1024U * 1024U)
 #define STYLE_STACK_32		(2U * 1024U * 1024U)
+
+/* The stack of a thread of the layout's fork-join pool: it runs parts of the tree no taller than a bound, so it needs less. */
+#define STYLE_FORK_STACK_64	(2U * 1024U * 1024U)
+#define STYLE_FORK_STACK_32	(512U * 1024U)
 
 /*
  * One work lent to the style thread, on its lender's stack: the work and its
@@ -72,6 +78,8 @@ struct view_style {
 };
 
 static void style_run(void *argument);
+static void style_fork_enter(void);
+static void style_fork_configure(void);
 
 /*
  * Starts the style thread, which first makes the call given on itself;
@@ -108,6 +116,9 @@ view_style_start(
 		free(made);
 		return error;
 	}
+
+	/* The pool of threads the layout's groups run on, made once for the process. */
+	style_fork_configure();
 
 	/* The thread, with a stack for deep layouts (smaller where the address space is). */
 	stack = STYLE_STACK_64;
@@ -301,4 +312,61 @@ style_run(
 	}
 
 	wb_mutex_unlock(&style->lock);
+}
+
+/*
+ * Configures the process's fork-join pool for the layout: threads of a small
+ * stack, one fewer than the processors there are (the style thread is the
+ * other), or the number BROWSER_LAYOUT_THREADS gives (0 for none).  The pool
+ * keeps the first configuration, and makes its threads only when a group
+ * wants them.
+ */
+static void
+style_fork_configure(void)
+{
+	const char *setting;
+	unsigned long number;
+	unsigned processors;
+	unsigned most;
+	size_t stack;
+	char *end;
+
+	/* One fewer thread than processors, none on a machine with one or when the system cannot tell. */
+	processors = 0U;
+	if (wb_os_processor_count(&processors) != 0)
+		processors = 0U;
+	most = 0U;
+	if (processors >= 2U)
+		most = processors - 1U;
+
+	/* The setting of the environment replaces it when it is a number. */
+	setting = getenv("BROWSER_LAYOUT_THREADS");
+	if (setting != NULL && setting[0] != '\0') {
+		number = strtoul(setting, &end, 10);
+		if (*end == '\0') {
+			most = 65535U;
+			if (number < 65535UL)
+				most = (unsigned)number;
+		}
+	}
+
+	/* A smaller stack where the address space is. */
+	stack = STYLE_FORK_STACK_64;
+	if (sizeof(void *) < 8U)
+		stack = STYLE_FORK_STACK_32;
+
+	/* The first configuration is kept; a later one reports that and changes nothing. */
+	(void)wb_fork_configure(stack, most, style_fork_enter);
+}
+
+/*
+ * The first call of a thread of the fork-join pool: it runs no script and
+ * never collects, like the style thread, and its animations are on.
+ */
+static void
+style_fork_enter(void)
+{
+	/* The thread's mark and its state. */
+	vm_thread_set_borrower(1);
+	css_animation_off(0);
 }
