@@ -2714,7 +2714,7 @@ page_animations_walk(
 #define PAGE_TRANSITION_ENTRIES	8U
 #define PAGE_TRANSITION_SLOTS	64U
 #define PAGE_TRANSITION_PROBES	4U
-#define PAGE_TRANSITION_ALL	50U
+#define PAGE_TRANSITION_ALL	61U
 
 /*
  * One property of a transition: its name (the engine's table has it), its number (bind_computed_property's), the channel of the
@@ -2769,7 +2769,7 @@ struct page_transition_cache {
 	struct page_transition_plan plans[PAGE_TRANSITION_SLOTS];
 };
 
-/* The pass of the layouts being reported, and whether an element of display: contents it reported has a transition (it has no box to tell). */
+/* The pass of the layouts being reported, and whether an element of display: contents or inside an svg it reported has a transition (it has no box to tell). */
 struct page_transition_pass {
 	struct page *page;
 	uint32_t number;
@@ -2841,7 +2841,9 @@ page_transition_cache_of(
 		"min-width", "max-width", "min-height", "max-height", "translate", "scale", "rotate", "font-size", "font-weight", "line-height",
 		"letter-spacing", "word-spacing", "text-indent", "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
 		"outline-width", "outline-offset", "z-index", "row-gap", "column-gap", "border-top-color", "border-right-color",
-		"border-bottom-color", "border-left-color", "outline-color", "box-shadow", "text-shadow", "filter", "text-decoration-color"
+		"border-bottom-color", "border-left-color", "outline-color", "box-shadow", "text-shadow", "filter", "text-decoration-color",
+		"fill", "stroke", "stroke-width", "stroke-miterlimit", "fill-opacity", "stroke-opacity", "stop-color", "stop-opacity",
+		"flood-color", "flood-opacity", "lighting-color"
 	};
 	struct page_transition_cache *cache;
 	const char *name;
@@ -3921,9 +3923,56 @@ page_transitions_contents(
 }
 
 /*
+ * Reports the transitions of the elements inside an svg that has a box (they have none: the svg's box draws them), with the styles the
+ * engine keeps, as the walk reports a box's: each is marked as shown by the pass, but not one of display: none nor any below it.  A
+ * foreignObject has a box of its own, which the walk reports.  Stops at a status the prelude's call gave.
+ */
+static int
+page_transitions_svg(
+	struct page_transition_pass *pass,
+	const struct dom_element *svg,
+	int depth)
+{
+	const struct page_transition_plan *plan;
+	const struct css_style *kept;
+	struct dom_element *element;
+	struct dom_node *node;
+	int status;
+
+	if (depth > LAYOUT_DEPTH_MAX)
+		return 0;
+	for (node = svg->node.first_child; node != NULL; node = node->next) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		element = (struct dom_element *)node;
+		if (element->ns != DOM_NS_SVG || element->tag == DOM_TAG_FOREIGNOBJECT)
+			continue;
+		kept = css_engine_kept_style(pass->page->css, element);
+		if (kept == NULL || kept->display == CSS_DISPLAY_NONE)
+			continue;
+		element->transition_box_pass = pass->number;
+		if (kept->transition_duration != NULL || element->transition_count != 0U)
+			pass->contents_found = 1;
+		if (kept->transition_duration != NULL) {
+			status = page_transition_plan(pass->cache, kept, &plan);
+			if (status == 0)
+				status = page_transition_report(pass, element, kept, plan);
+			if (status != 0)
+				return status;
+		} else if (element->transition_count != 0U) {
+			page_transition_forget(element, pass->number);
+		}
+		status = page_transitions_svg(pass, element, depth + 1);
+		if (status != 0)
+			return status;
+	}
+	return 0;
+}
+
+/*
  * Reports the boxes that have a transition (a duration and a delay that make a positive time) to the prelude, which starts the events of
- * a property whose value changed, and the elements of display: contents above them.  Stops at a status the prelude's call gave (the page
- * ended, or no memory).
+ * a property whose value changed, and the elements of display: contents above them and inside an svg.  Stops at a status the prelude's
+ * call gave (the page ended, or no memory).
  */
 static int
 page_transitions_walk(
@@ -3957,6 +4006,11 @@ page_transitions_walk(
 			} else if (element->transition_count != 0U) {
 				/* Another box of the element may have reported in this pass. */
 				page_transition_forget(element, pass->number);
+			}
+			if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG) {
+				status = page_transitions_svg(pass, element, depth + 1);
+				if (status != 0)
+					return status;
 			}
 		}
 		status = page_transitions_walk(pass, child->first_child, depth + 1);
