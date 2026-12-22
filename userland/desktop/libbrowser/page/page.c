@@ -1442,6 +1442,15 @@ page_layout_run(
 		page->laid_out = 0;
 	}
 
+	/*
+	 * The transitions and animations that run are brought to the page's time first, as a frame's tick does (the styles of their
+	 * elements are computed again): a layout made before the tick shows them as they are now, not as they were at the last one.
+	 */
+	if (page->motions != NULL && page->now != page->motions_now && css_motions_running(page->motions)) {
+		page->motions_now = page->now;
+		(void)css_motions_mark(page->motions);
+	}
+
 	/* The style sheets again when the document or its sheets changed since they were gathered. */
 	started = wb_stats_now_us();
 	error = page_update_styles(page);

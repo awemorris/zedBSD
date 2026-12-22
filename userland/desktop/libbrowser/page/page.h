@@ -365,6 +365,8 @@ struct page {
 	char *base_url_location;
 	unsigned long base_url_generation;
 	double now;
+	/* The page's time page_layout_run last brought the running transitions and animations to. */
+	double motions_now;
 	/*
 	 * When the document's bytes were in hand for the page to read (a
 	 * document read at once, as the loader's response is for a fetched
