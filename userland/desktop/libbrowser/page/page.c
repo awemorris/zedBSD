@@ -2724,6 +2724,7 @@ page_animations_walk(
 struct page_transition_entry {
 	int property;
 	int motion;
+	int animated;
 	int discrete;
 	double delay;
 	double duration;
@@ -2971,6 +2972,7 @@ page_transition_add_entry(
 		entry = &build->entries[build->count++];
 		entry->property = property;
 		entry->motion = css_motion_channel(name);
+		entry->animated = css_animation_property(name);
 		entry->name = name;
 	}
 	entry->discrete = discrete;
@@ -3036,7 +3038,9 @@ static const char *const page_transition_shorthands[][2] = {
 	{ "place-self", "align-self justify-self" },
 	{ "grid-row", "grid-row-start grid-row-end" },
 	{ "grid-column", "grid-column-start grid-column-end" },
-	{ "grid-area", "grid-row-start grid-column-start grid-row-end grid-column-end" }
+	{ "grid-area", "grid-row-start grid-column-start grid-row-end grid-column-end" },
+	{ "grid-template", "grid-template-columns grid-template-rows grid-template-areas" },
+	{ "grid", "grid-template-columns grid-template-rows grid-template-areas grid-auto-flow grid-auto-columns grid-auto-rows" }
 };
 
 /* The longhands a shorthand of a transition stands for; NULL when the name is no shorthand. */
@@ -3425,10 +3429,32 @@ page_transition_bases_take(
 	return NULL;
 }
 
+/* Whether the style of an element changed since the pass before (a pass's number) only as animations and transitions moved (its own or its parents'). */
+static int
+page_transition_ticked(
+	const struct dom_element *element,
+	uint32_t number)
+{
+	return element->transition_ticked + 1U == number && element->transition_touched + 1U != number;
+}
+
+/*
+ * Whether the record of a property holds the base the element still has (for a value an animation still covers): the record of the
+ * pass before took the base, and the element's style changed since then only as the animations moved (page_transition_ticked).
+ */
+static int
+page_transition_base_held(
+	const struct dom_transition_record *record,
+	uint32_t number,
+	int ticked)
+{
+	return ticked && record->animated == PAGE_KEY_BASE && record->pass + 1U == number;
+}
+
 /*
  * Whether the report of an element's transition needs its base (by its style's bits of the properties its @keyframes animations
- * declare, css_engine_animated_properties's): a property of the transition that an animation covers now, or that one of the style
- * declares and whose record keeps its base.
+ * declare, css_engine_animated_properties's): a property of the transition that an animation covers now (unless its record holds its
+ * base, page_transition_base_held), or that one of the style declares and whose record keeps its base.
  */
 static int
 page_transition_base_wanted(
@@ -3436,26 +3462,33 @@ page_transition_base_wanted(
 	const struct css_style *given,
 	const struct page_transition_plan *plan,
 	const unsigned char animated[CSS_STYLE_HELD_BYTES],
-	const unsigned char declared[CSS_STYLE_HELD_BYTES])
+	const unsigned char declared[CSS_STYLE_HELD_BYTES],
+	uint32_t number)
 {
 	const struct page_transition_entry *entry;
+	const struct dom_transition_record *record;
 	size_t index;
 	size_t at;
+	int ticked;
+	int moving;
 	int bit;
 
+	ticked = page_transition_ticked(element, number);
 	for (index = 0; index < plan->count; index++) {
 		entry = &plan->entries[index];
-		bit = css_style_animation_bit(given, entry->name);
-		if (bit < 0)
+		bit = css_style_animation_key(given, entry->animated);
+		if (bit < 0 || (declared[bit / 8] & (1U << (bit % 8))) == 0)
 			continue;
-		if ((animated[bit / 8] & (1U << (bit % 8))) != 0)
-			return 1;
-		if ((declared[bit / 8] & (1U << (bit % 8))) == 0)
-			continue;
-		for (at = 0; at < element->transition_count; at++) {
-			if (element->transitions[at].property == entry->property && element->transitions[at].animated == PAGE_KEY_BASE)
-				return 1;
+		moving = (animated[bit / 8] & (1U << (bit % 8))) != 0;
+		record = NULL;
+		if (index < element->transition_count && element->transitions[index].property == entry->property)
+			record = &element->transitions[index];
+		for (at = 0; at < element->transition_count && record == NULL; at++) {
+			if (element->transitions[at].property == entry->property)
+				record = &element->transitions[at];
 		}
+		if (moving ? record == NULL || !page_transition_base_held(record, number, ticked) : record != NULL && record->animated == PAGE_KEY_BASE)
+			return 1;
 	}
 	return 0;
 }
@@ -3489,7 +3522,7 @@ page_transition_bases_collect(
 			memset(declared, 0, sizeof(declared));
 			if (page_transition_plan(pass->cache, child->style, &plan) == 0 &&
 			    css_engine_animated_properties(pass->page->css, element, given, animated, declared) &&
-			    page_transition_base_wanted(element, given, plan, animated, declared) && !page_transition_bases_add(pass->bases, element))
+			    page_transition_base_wanted(element, given, plan, animated, declared, pass->number) && !page_transition_bases_add(pass->bases, element))
 				return;
 		}
 		page_transition_bases_collect(pass, child->first_child, depth + 1);
@@ -3534,6 +3567,7 @@ page_transition_report(
 	int have_base;
 	int added;
 	int changed;
+	int started;
 	int status;
 	int bit;
 
@@ -3553,7 +3587,7 @@ page_transition_report(
 	status = 0;
 
 	/* The style changed since the pass before only as the animations moved: no value changed for a transition. */
-	ticked = element->transition_ticked + 1U == pass->number && element->transition_touched + 1U != pass->number;
+	ticked = page_transition_ticked(element, pass->number);
 	for (index = 0; index < plan->count; index++) {
 		entry = &plan->entries[index];
 		if (entry->motion >= 0 && cascaded == NULL)
@@ -3573,9 +3607,15 @@ page_transition_report(
 		 * Whether an animation covers the value now, and whether one of the style declares it (one that covered it at the pass before
 		 * and ended by its time, or has not begun); the base of such a value, when it is had.
 		 */
-		bit = animating ? css_style_animation_bit(given, entry->name) : -1;
+		bit = animating ? css_style_animation_key(given, entry->animated) : -1;
 		moving = bit >= 0 && (animated[bit / 8] & (1U << (bit % 8))) != 0;
 		covered = bit >= 0 && (declared[bit / 8] & (1U << (bit % 8))) != 0;
+
+		/* The base of a value an animation still covers is the one its record holds, when nothing but the animations moved since. */
+		if (moving && !added && page_transition_base_held(record, pass->number, ticked)) {
+			record->pass = pass->number;
+			continue;
+		}
 		if (based == 0 && (moving || (covered && record->animated == PAGE_KEY_BASE))) {
 			base = page_transition_bases_take(pass->bases, element, &based);
 			if (based == 0) {
@@ -3633,14 +3673,20 @@ page_transition_report(
 		    record->zoom == compared->zoom_base;
 		if (changed && !entry->discrete && !bind_computed_smooth_between(entry->property, record->smooth, smooth))
 			record->born = pass->number;
+
+		/*
+		 * A value with no record whose transition the motions run: the element's style was computed before any layout showed it
+		 * (a script read it), the motions started the transition from that style, and its events start as the change's would.
+		 */
+		started = added && entry->motion >= 0 && !moving && css_motions_channel_runs(pass->page->motions, element, entry->motion);
 		record->key = taken_key;
 		record->smooth = taken == compared ? smooth : bind_computed_smooth(taken, entry->property);
 		record->zoom = taken->zoom_base;
 		record->pass = pass->number;
 		record->animated = how;
-		if (added)
+		if (added && !started)
 			record->born = pass->number;
-		if (!changed || record->born == pass->number)
+		if ((!changed && !started) || record->born == pass->number)
 			continue;
 		status = bind_transition_start(pass->page->window, element, entry->name, entry->property, entry->delay, entry->duration);
 		if (status != 0)
@@ -3745,9 +3791,10 @@ page_script_changes(
  * The style of an element changes (told by the engine, with the style it kept and the one that takes its place): the properties that
  * have a transition in the new style and a different value from the old one are recorded with the old value as the last pass's, so
  * that the next pass starts their events.  Only an element the last layout showed is looked at (it had a box, or it is of display:
- * contents above one; an element that was not shown has no value to change from), and a property the last layout already reported
- * keeps that report; nothing is recorded while the boxes are walked to tell the transitions (the walk writes the records of its pass
- * then).  Runs no script.
+ * contents above one; an element that was shown before and not by it has no value to change from), or one no layout has shown yet
+ * (its style was computed for a script, before any layout or since it came into the document: the value to change from is that
+ * style's, as the motions take it), and a property the last layout already reported keeps that report; nothing is recorded while
+ * the boxes are walked to tell the transitions (the walk writes the records of its pass then).  Runs no script.
  */
 static void
 page_style_restyling(
@@ -3787,7 +3834,7 @@ page_style_restyling(
 	if (page->window == NULL || !bind_transition_enabled(page->window))
 		return;
 	pass = page->window->transition_pass;
-	if (pass == 0U || element->transition_box_pass != pass || page->animations_syncing)
+	if ((element->transition_box_pass != pass && element->transition_box_pass != 0U) || page->animations_syncing)
 		return;
 	if (before->display == CSS_DISPLAY_NONE || after->display == CSS_DISPLAY_NONE)
 		return;
@@ -3921,7 +3968,8 @@ page_transitions_walk(
 
 /*
  * Whether an element is shown by the layout the transition pass walked (the pass is the context): it had a box in the walk, or it is of
- * display: contents (no box of its own, its children's boxes go to its parent's) and the element above it is shown.  An element above
+ * display: contents (no box of its own, its children's boxes go to its parent's) or an element inside an svg (the svg's box draws it)
+ * and the element above it is shown.  An element above
  * that has a shadow tree, or a parent that is not an element, gives no answer the walk can tell and counts as not shown.
  */
 static int
@@ -3939,10 +3987,13 @@ page_motion_shown(
 		if (element->transition_box_pass == pass->number)
 			return 1;
 		kept = css_engine_kept_style(pass->page->css, element);
-		if (kept == NULL || kept->display != CSS_DISPLAY_CONTENTS)
-			return 0;
 		up = element->node.parent;
-		if (up == NULL || up->type != DOM_ELEMENT || ((const struct dom_element *)up)->shadow_root != NULL)
+		if (kept == NULL || up == NULL || up->type != DOM_ELEMENT || ((const struct dom_element *)up)->shadow_root != NULL)
+			return 0;
+
+		/* An element inside an svg has no box (the svg's box draws it): it is shown when the svg is, but not one of display: none. */
+		if (kept->display != CSS_DISPLAY_CONTENTS &&
+		    (element->ns != DOM_NS_SVG || ((const struct dom_element *)up)->ns != DOM_NS_SVG || kept->display == CSS_DISPLAY_NONE))
 			return 0;
 		element = (const struct dom_element *)up;
 	}
@@ -5572,7 +5623,8 @@ page_change_scope(
 
 /*
  * Forgets what the layouts reported of the transitions of a subtree that went out of the document (the trees of its shadow roots
- * too): an element put back has no value to change from, as one made new, and its animation starts anew when a layout names it.
+ * too): an element put back has no value to change from, as one made new (no layout has shown it), and its animation starts anew
+ * when a layout names it.
  */
 static void
 page_transitions_drop_tree(
@@ -5590,6 +5642,7 @@ page_transitions_drop_tree(
 			element->transitions = NULL;
 			element->transition_count = 0U;
 			element->transition_capacity = 0U;
+			element->transition_box_pass = 0U;
 			element->animation_left = 1U;
 			if (element->shadow_root != NULL && depth < PAGE_SHADOW_DEPTH_MAX)
 				page_transitions_drop_tree(element->shadow_root, depth + 1U);

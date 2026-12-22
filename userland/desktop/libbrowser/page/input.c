@@ -197,6 +197,12 @@ input_mouse_event_at(
 	int ignored;
 	int error;
 
+	/* A click in a disabled form control is not dispatched (nor its dblclick), and it activates nothing. */
+	if (strcmp(type, "click") == 0 && page_input_disabled_around(target)) {
+		*canceled = 1;
+		return 0;
+	}
+
 	/* The event, with the pointer's place, the button and the modifiers. */
 	input_mouse_place(page, target, pointer, &mouse);
 
@@ -2126,6 +2132,29 @@ page_input_frame_point(
 	mouse->page_y = (double)(y - offset_y);
 	mouse->client_x = mouse->page_x - layout_to_px(tree->scroll_x);
 	mouse->client_y = mouse->page_y - layout_to_px(tree->scroll_y);
+}
+
+/*
+ * Tells whether a node is a disabled form control or in one, in the flat tree.  A disabled fieldset is not one of
+ * them: what is in it outside a control still gets the user's clicks.
+ */
+int
+page_input_disabled_around(
+	const struct dom_node *node)
+{
+	const struct dom_element *element;
+
+	/* The node, then the ones around it, the host of a shadow tree and the slot of a slotted node included. */
+	for (; node != NULL; node = dom_flat_parent(node)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		element = (const struct dom_element *)node;
+		if (element->tag != DOM_TAG_FIELDSET && dom_element_disabled(element))
+			return 1;
+	}
+
+	/* Succeeded: no disabled control is around it. */
+	return 0;
 }
 
 /*

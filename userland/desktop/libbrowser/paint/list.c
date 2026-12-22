@@ -81,6 +81,9 @@
 /* An opacity at or under which a box and its content are not painted at all. */
 #define LIST_OPACITY_NONE	0.002f
 
+/* How many stacking contexts that hold a blend are kept in a table (more are searched for). */
+#define LIST_ISOLATORS_MAX	16
+
 /* The most tiles one background image, or one box's border image, is painted in (a tiny tile over a huge page stops there). */
 #define LIST_TILES_MAX		16384U
 
@@ -158,6 +161,12 @@ struct list_walk {
 	const struct layout_tree *source;
 	const struct layout_transition *transition;
 	int vt_hide;
+	/* How many boxes of the tree blend with what is under them (mix-blend-mode): only then do stacking contexts isolate what they hold. */
+	int blends;
+	/* The stacking contexts (not the root) that hold a box that blends, as many as fit; when more do, isolators_full is set and the tree is searched for each. */
+	const struct layout_box *isolators[LIST_ISOLATORS_MAX];
+	int isolator_count;
+	int isolators_full;
 	int vt_capturing;
 	const struct layout_box *vt_capture;
 	/* Whether the loop over the layers opens and closes a layer's filter group (so its positioned descendants are inside it). */
@@ -311,7 +320,11 @@ static void list_groups_close(struct list_walk *walk, const struct layout_box *l
 static void list_layer_groups(struct list_walk *walk, const struct layout_box *layer);
 static int list_filter_grouped(const struct layout_box *box);
 static int list_box_turns(const struct layout_box *box);
-static int list_effect_grouped(const struct layout_box *box);
+static int list_effect_grouped(const struct list_walk *walk, const struct layout_box *box);
+static int list_box_isolates(const struct list_walk *walk, const struct layout_box *box);
+static int list_box_blends(const struct layout_box *box);
+static int list_box_holds_blend(const struct layout_box *box);
+static void list_isolators_collect(struct list_walk *walk, const struct layout_box *root);
 static int list_mask_grouped(const struct layout_box *box);
 static void list_group_mask(struct list_walk *walk, const struct layout_box *box, size_t at);
 static void list_mask_layer(const struct layout_box *box, struct css_background_layer *layer);
@@ -566,6 +579,7 @@ paint_build_items(
 		wb_vector_release(&walk.pin_runs);
 		return 0;
 	}
+	list_isolators_collect(&walk, tree->root);
 	wb_vector_init(&order_vt, sizeof(struct layout_stack_entry));
 
 	/* While a view transition is shown the boxes it names are painted by its images; with the root named, only its tree is painted (over the white page). */
@@ -1575,7 +1589,7 @@ list_box_grouped(
 	const struct layout_box *layer,
 	int part)
 {
-	if ((part == LIST_BOX_DECORATION && box != layer) || !list_effect_grouped(box))
+	if ((part == LIST_BOX_DECORATION && box != layer) || !list_effect_grouped(walk, box))
 		return 0;
 	if (walk->loop_groups && box == layer)
 		return 0;
@@ -1607,7 +1621,13 @@ list_group_begin(
 		return;
 	if (list_mask_grouped(box))
 		list_group_mask(walk, box, at);
-	if (walk->error != 0 || !list_box_turns(box))
+	if (walk->error != 0)
+		return;
+	item = wb_vector_at(&walk->list->items, at);
+	if (walk->blends != 0 && list_box_blends(box))
+		item->blend = (uint8_t)box->style->mix_blend_mode;
+	item->isolate = list_box_isolates(walk, box);
+	if (!list_box_turns(box))
 		return;
 
 	/* The map of the box's transform. */
@@ -1764,21 +1784,31 @@ list_group_open(const struct list_walk *walk)
 	return walk->groups[walk->group_depth - 1];
 }
 
-/* Tells whether a box's painting is a group: a filter's or a transform's that turns it. */
+/* Tells whether a box's painting is a group: a filter's or a transform's that turns it, a blend with what is under it, an isolated stacking context, or a mask. */
 static int
-list_effect_grouped(const struct layout_box *box)
+list_effect_grouped(
+	const struct list_walk *walk,
+	const struct layout_box *box)
 {
-	return list_filter_grouped(box) || list_box_turns(box) || list_mask_grouped(box);
+	return list_filter_grouped(box) || list_box_turns(box) || (walk->blends != 0 && list_box_blends(box)) || list_box_isolates(walk, box) || list_mask_grouped(box);
 }
 
+/* Tells whether a box's mask makes its painting a group (one that paints only its background color is masked by list_mask instead). */
 static int
-list_mask_grouped(const struct layout_box *box)
+list_mask_grouped(
+	const struct layout_box *box)
 {
 	if (box->style->mask_image == NULL && box->style->mask_gradient == NULL)
 		return 0;
 	return box->parent != NULL && !list_mask_solid(box);
 }
 
+/*
+ * Marks a box's group (the item at) as masked and pushes its mask's first layer right after it, as items that cover
+ * the group rather than paint: placed in the border box, or for an inline box in the union of its spans.  A mask
+ * image that is not there leaves the group with no mask items, which shows nothing.  An inline box whose spans cannot
+ * be found is painted as if it had no mask.
+ */
 static void
 list_group_mask(
 	struct list_walk *walk,
@@ -1787,29 +1817,21 @@ list_group_mask(
 {
 	struct css_background_layer layer;
 	struct list_area area;
+	struct layout_box placed;
 	struct paint_item *item;
+	const struct layout_box *block;
 	const struct layout_box *fill_owner;
 	size_t first;
 	size_t index;
 
-	item = wb_vector_at(&walk->list->items, at);
-	item->masked = 1;
-	first = walk->list->items.count;
-	if (box->style->mask_gradient == NULL && box->mask == NULL)
-		return;
-	list_mask_layer(box, &layer);
+	/* The mask's area: the border box, or an inline box's spans as one piece. */
 	area.x = box->x;
 	area.y = box->y;
 	area.width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	area.height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-
-	/* An inline box's mask covers the union of its spans. */
 	if (box->kind == LAYOUT_INLINE) {
-		const struct layout_box *block;
-		struct layout_box placed;
-
 		for (block = box->parent; block != NULL && block->kind == LAYOUT_INLINE; block = block->parent)
-			;
+			continue;
 		if (block == NULL || !layout_inline_border_union(block, box, &placed))
 			return;
 		area.x = placed.x;
@@ -1817,6 +1839,14 @@ list_group_mask(
 		area.width = placed.border[CSS_LEFT] + placed.padding[CSS_LEFT] + placed.width + placed.padding[CSS_RIGHT] + placed.border[CSS_RIGHT];
 		area.height = placed.border[CSS_TOP] + placed.padding[CSS_TOP] + placed.height + placed.padding[CSS_BOTTOM] + placed.border[CSS_BOTTOM];
 	}
+	item = wb_vector_at(&walk->list->items, at);
+	item->masked = 1;
+	if (box->style->mask_gradient == NULL && box->mask == NULL)
+		return;
+
+	/* The layer's tiles in white, their alpha kept (a box's background-clip: text does not take them). */
+	list_mask_layer(box, &layer);
+	first = walk->list->items.count;
 	fill_owner = walk->fill_owner;
 	walk->fill_owner = NULL;
 	list_background_layer(walk, box, &layer, box->style->mask_gradient != NULL ? NULL : box->mask, &area, &area, NULL, 0xffffffffU);
@@ -1824,6 +1854,109 @@ list_group_mask(
 	for (index = first; index < walk->list->items.count; index++) {
 		item = wb_vector_at(&walk->list->items, index);
 		item->masking = 1;
+	}
+}
+
+/* Tells whether a box blends with what is under it (the boxes of a view transition's tree are composed by their own animation, not drawn apart). */
+static int
+list_box_blends(
+	const struct layout_box *box)
+{
+	return box->parent != NULL && box->style->mix_blend_mode != 0 && !box->vt_tree;
+}
+
+/* Tells whether a box is a stacking context (not the root). */
+static int
+list_box_context(
+	const struct layout_box *box)
+{
+	return box->parent != NULL && (layout_z_index_applies(box) || layout_makes_context(box));
+}
+
+/* Tells whether a stacking context holds a box that blends with what it paints (searching down through the boxes that are not stacking contexts). */
+static int
+list_box_holds_blend(
+	const struct layout_box *box)
+{
+	const struct layout_box *node;
+
+	/* Walk the boxes the context holds, but not those of the contexts inside it. */
+	node = box->first_child;
+	while (node != NULL && node != box) {
+		if (node->style != NULL && list_box_blends(node))
+			return 1;
+		if (node->first_child != NULL && !layout_z_index_applies(node) && !layout_makes_context(node)) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != box && node->next == NULL)
+			node = node->parent;
+		if (node == box)
+			break;
+		node = node->next;
+	}
+	return 0;
+}
+
+/* Tells whether a stacking context (not the root) holds a box that blends, so that it is drawn apart over nothing and the blends inside see only what it holds. */
+static int
+list_box_isolates(
+	const struct list_walk *walk,
+	const struct layout_box *box)
+{
+	int index;
+
+	if (walk->blends == 0 || !list_box_context(box))
+		return 0;
+	if (walk->isolators_full)
+		return list_box_holds_blend(box);
+
+	/* Look it up in the table. */
+	for (index = 0; index < walk->isolator_count; index++) {
+		if (walk->isolators[index] == box)
+			return 1;
+	}
+	return 0;
+}
+
+/* Finds the boxes of a tree that blend, and for each the stacking context it blends within, once. */
+static void
+list_isolators_collect(
+	struct list_walk *walk,
+	const struct layout_box *root)
+{
+	const struct layout_box *node;
+	const struct layout_box *up;
+	int index;
+
+	/* Walk every box of the tree. */
+	node = root;
+	while (node != NULL) {
+		if (node != root && node->style != NULL && list_box_blends(node)) {
+			walk->blends++;
+
+			/* The nearest stacking context above it (none when it is the root's). */
+			up = node->parent;
+			while (up != NULL && !list_box_context(up))
+				up = up->parent;
+			for (index = 0; up != NULL && index < walk->isolator_count; index++) {
+				if (walk->isolators[index] == up)
+					up = NULL;
+			}
+			if (up != NULL && walk->isolator_count < LIST_ISOLATORS_MAX)
+				walk->isolators[walk->isolator_count++] = up;
+			else if (up != NULL)
+				walk->isolators_full = 1;
+		}
+		if (node->first_child != NULL) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		if (node == root)
+			break;
+		node = node->next;
 	}
 }
 
@@ -1849,7 +1982,7 @@ list_layer_groups(
 	list_groups_close(walk, layer);
 	count = 0;
 	for (up = layer; up != NULL; up = up->parent) {
-		if (!list_effect_grouped(up))
+		if (!list_effect_grouped(walk, up))
 			continue;
 		for (open = 0; open < walk->group_depth; open++) {
 			if (walk->groups[open] == up)
@@ -7606,7 +7739,7 @@ list_backdrop(
 		    ancestor->style->opacity < 1.0f || ancestor->style->mix_blend_mode != 0 ||
 		    ancestor->style->clip_url != NULL || ancestor->style->clip_shape != NULL ||
 		    ancestor->style->clip_rect != 0 ||
-		    ancestor->style->will_change_contains != 0 || ancestor->style->view_transition_name != NULL)
+		    (ancestor->style->will_change_contains & CSS_WILL_CHANGE_BACKDROP) != 0 || ancestor->style->view_transition_name != NULL)
 			return;
 	}
 	list_filter_items(walk, box, box->style->backdrop_filters, box->style->backdrop_filter_count, PAINT_BACKDROP);

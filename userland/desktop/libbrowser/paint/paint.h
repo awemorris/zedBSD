@@ -67,6 +67,24 @@ enum paint_kind {
  */
 #define PAINT_PIN_TRANSITION	0x200U	/* a view transition is shown (its items are in the viewport's coordinates) */
 
+/* The blend of a group with what is under it (paint_item.blend): 0 is normal, and the others are a style's mix_blend_mode numbers. */
+#define PAINT_BLEND_PLUS_LIGHTER	1
+#define PAINT_BLEND_MULTIPLY		2
+#define PAINT_BLEND_SCREEN		3
+#define PAINT_BLEND_OVERLAY		4
+#define PAINT_BLEND_DARKEN		5
+#define PAINT_BLEND_LIGHTEN		6
+#define PAINT_BLEND_COLOR_DODGE		7
+#define PAINT_BLEND_COLOR_BURN		8
+#define PAINT_BLEND_HARD_LIGHT		9
+#define PAINT_BLEND_SOFT_LIGHT		10
+#define PAINT_BLEND_DIFFERENCE		11
+#define PAINT_BLEND_EXCLUSION		12
+#define PAINT_BLEND_HUE			13
+#define PAINT_BLEND_SATURATION		14
+#define PAINT_BLEND_COLOR		15
+#define PAINT_BLEND_LUMINOSITY		16
+
 /* The deepest nesting of clips the renderers keep (deeper clips are ignored). */
 #define PAINT_CLIP_DEPTH	64
 
@@ -173,6 +191,9 @@ struct paint_item {
 	int video_height;
 	/* A clip's axes it leaves open (PAINT_CLIP_OPEN_*): its edges on them do not cut (PAINT_CLIP). */
 	unsigned open;
+	/* A group's blend with what is under it (PAINT_GROUP): 0 normal, 1 plus-lighter, 2 and up css_blend_names; and whether it is drawn apart over nothing (isolate), so that blends inside see only what it holds. */
+	uint8_t blend;
+	uint8_t isolate;
 	/* A group of a transformed box (PAINT_GROUP): what is in it is mapped by map (a, b, c, d: x' = a x + c y, y' = b x + d y) about the point (map_x, map_y). */
 	int transformed;
 	float map[4];
@@ -547,6 +568,7 @@ const struct img_bitmap *paint_video_picture(const struct paint_item *item, layo
 int paint_group_draws(const struct paint_item *group);
 size_t paint_group_end(const struct paint_list *list, size_t start, size_t last);
 int paint_software_group(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, int target_width, int target_height, const struct paint_clip *clip, const struct paint_video_state *video, struct paint_group_picture *out);
+int paint_software_blended(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, int target_width, int target_height, const struct paint_clip *clip, const struct paint_video_state *video, struct paint_group_picture *out);
 int paint_software_backdrop(const struct paint_list *list, struct text_system *text, size_t at, const struct paint_scroll *scroll, int target_width, int target_height, const struct paint_clip *clip, const struct paint_video_state *video, struct paint_group_picture *out);
 int paint_write_ppm(const struct paint_bitmap *bitmap, const char *path);
 uint32_t paint_canvas_pixel(uint32_t color);

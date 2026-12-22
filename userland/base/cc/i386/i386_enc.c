@@ -121,14 +121,14 @@ enum i386_form_operand {
 	I386F_M,	/* memory of any size (lea, push, the x87 loads and stores) */
 	I386F_IMM8S16,	/* sign-extended 8-bit immediate of an operation of 16 bits: -128..127 or 0xff80..0xffff, or an expression that may end there */
 	I386F_IMM8S32,	/* the same of an operation of 32 bits: -128..127 or 0xffffff80..0xffffffff */
-	I386F_IMM8U,	/* 8-bit (byte operations, int, shift counts): -128..255 */
+	I386F_IMM8U,	/* 8-bit (byte operations, int, shift counts): -128..255, or an expression that must fold to one by the end of the assembly */
 	I386F_IMM16,
 	I386F_IMM32,	/* 32-bit or a symbol (R_386_32) */
 	I386F_IMM16C,	/* a constant of 16 bits that is not a symbol and not a distance of labels (the accumulator forms) */
 	I386F_IMM32C,	/* the same of 32 bits */
 	I386F_ONE,	/* the constant 1 (shifts and rotates by one) */
 	I386F_THREE,	/* the constant 3 (the breakpoint) */
-	I386F_FARSEL,	/* the selector of a far pointer: a constant 0..65535, written first */
+	I386F_FARSEL,	/* the selector of a far pointer: a constant 0..65535, or an expression that must fold to one by the end of the assembly; written first */
 	I386F_IMMV,	/* an immediate of the size of the operands (the offset of a far pointer) */
 	I386F_MOFFS,	/* a memory operand without registers (the address of the accumulator forms of mov) */
 	I386F_REL32,	/* the target of a call or a jump: rel16 or rel32 by the size of the operands */
@@ -1070,6 +1070,7 @@ i386_encode(
 	int is_condition;
 	int implicit_address;
 	int known;
+	int symbolic;
 	int status;
 
 	/* Starts with nothing encoded and no complaint. */
@@ -1184,9 +1185,21 @@ i386_encode(
 		}
 	}
 
-	/* A far pointer has its selector after the offset. */
-	if (form->operands[0] == I386F_FARSEL)
-		i386_put_bytes(&body, (uint64_t)inst->op[0].expr.value, 2);
+	/* A far pointer has its selector after the offset; one that still holds a symbol must fold to a number by the end of the assembly. */
+	if (form->operands[0] == I386F_FARSEL) {
+		symbolic = i386_is_symbolic(&inst->op[0].expr);
+		if (symbolic) {
+			if (inst->op[0].expr.modifier != 0) {
+				*message = i386_error_message(I386_ERR_MODIFIER);
+				return -1;
+			}
+			i386_add_fixup(&body, body.length, 2, 0, ZC_R_386_16, &inst->op[0].expr);
+			body.fixups[body.fixup_count - 1].flags = AS_FIXUP_FOLD_ONLY;
+			i386_put_bytes(&body, 0, 2);
+		} else {
+			i386_put_bytes(&body, (uint64_t)inst->op[0].expr.value, 2);
+		}
+	}
 
 	/* Writes the prefixes in a fixed order: repeat, segment, address size, operand size, LOCK. */
 	if (inst->rep != 0)
@@ -1600,6 +1613,7 @@ i386_as_instruction(
 		fixup.expr.value += encoded.fixups[fixup_index].pc_bias;
 		fixup.pc_relative = encoded.fixups[fixup_index].pc_relative;
 		fixup.size = encoded.fixups[fixup_index].size;
+		fixup.flags = encoded.fixups[fixup_index].flags;
 
 		/* A reference to the global offset table counts from the place, not from the symbol. */
 		i386_convert_got_fixup(ctx, &fixup, encoded.fixups[fixup_index].offset);
@@ -2317,7 +2331,8 @@ i386_operand_matches(
  * Tells whether an immediate fits a form's immediate width.
  *
  * A constant is judged by its range; a symbol fits the 16-bit and the 32-bit widths, the ones a relocation exists for
- * in the encoder's forms.  The forms of a signed byte take a constant that fits it, and an expression that is no
+ * in the encoder's forms, and the unsigned byte and the selector of a far pointer, whose fixup must fold to a number
+ * by the end of the assembly.  The forms of a signed byte take a constant that fits it, and an expression that is no
  * constant yet when relax_short says it may end as one.  The forms for the accumulator take only constants that are
  * not symbols and not distances of labels, because a symbol is written in the form of the wide immediate.
  */
@@ -2351,21 +2366,33 @@ i386_immediate_fits(
 		return expr->value >= 4294967168 && expr->value <= 4294967295;
 	}
 
+	/*
+	 * The selector of a far pointer has the same length whatever its value: a distance of labels is taken as it is
+	 * now, and an expression that still holds a symbol is a field that must fold to a number by the end of the
+	 * assembly.
+	 */
+	if (form_operand == I386F_FARSEL) {
+		if (symbolic)
+			return 1;
+		return expr->value >= 0 && expr->value <= 65535;
+	}
+
 	/* The forms for constants alone take nothing that a relocation or the layout decides. */
-	if (form_operand == I386F_IMM16C || form_operand == I386F_IMM32C || form_operand == I386F_ONE || form_operand == I386F_THREE || form_operand == I386F_FARSEL) {
+	if (form_operand == I386F_IMM16C || form_operand == I386F_IMM32C || form_operand == I386F_ONE || form_operand == I386F_THREE) {
 		if (!strict)
 			return 0;
 		if (form_operand == I386F_ONE)
 			return expr->value == 1;
 		if (form_operand == I386F_THREE)
 			return expr->value == 3;
-		if (form_operand == I386F_FARSEL)
-			return expr->value >= 0 && expr->value <= 65535;
 	}
 
-	/* A value known only to the linker needs a relocation, which the 16-bit and the 32-bit fields have. */
+	/*
+	 * A value known only later needs a field that a fixup finishes: the 16-bit and the 32-bit fields take a
+	 * relocation, and the 8-bit field one that must fold to a number by the end of the assembly.
+	 */
 	if (symbolic) {
-		if (form_operand == I386F_IMM32 || form_operand == I386F_IMM16)
+		if (form_operand == I386F_IMM32 || form_operand == I386F_IMM16 || form_operand == I386F_IMM8U)
 			return 1;
 		return 0;
 	}
@@ -3251,6 +3278,7 @@ i386_add_fixup(
 	fixup->reloc_type = type;
 	fixup->expr = *expr;
 	fixup->pc_bias = 0;
+	fixup->flags = 0;
 }
 
 /*
@@ -3321,6 +3349,12 @@ i386_immediate_type(
 {
 	/* A signed byte holds a symbol that the assembler worked out to be a constant, as it is. */
 	if ((form_operand == I386F_IMM8S16 || form_operand == I386F_IMM8S32) && expr->modifier == 0) {
+		*type = ZC_R_386_8;
+		return 0;
+	}
+
+	/* An unsigned byte holds an expression that the end of the assembly folds into a number. */
+	if (form_operand == I386F_IMM8U && expr->modifier == 0) {
 		*type = ZC_R_386_8;
 		return 0;
 	}
@@ -3462,6 +3496,8 @@ i386_emit_immediate(
 	if (status != 0)
 		return status;
 	i386_add_fixup(body, body->length, size, 0, type, &operand->expr);
+	if (form_operand == I386F_IMM8U)
+		body->fixups[body->fixup_count - 1].flags = AS_FIXUP_FOLD_ONLY;
 	i386_put_bytes(body, 0, size);
 
 	/* Succeeded: the immediate is written. */

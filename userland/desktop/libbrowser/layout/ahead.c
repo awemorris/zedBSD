@@ -808,7 +808,7 @@ ahead_compute_inline(
 		*style = ahead->lane_style;
 		ahead->counts.consumed++;
 		*part = LAYOUT_CONSTRUCT_COMMIT;
-		error = css_engine_commit(css, element, style, &ahead->lane_record);
+		error = css_engine_commit(css, element, parent, style, &ahead->lane_record);
 		return error;
 	}
 
@@ -879,7 +879,7 @@ ahead_compute_serial(
 			slot->outcome = AHEAD_CONSUMED;
 			ahead->counts.consumed++;
 			*part = LAYOUT_CONSTRUCT_COMMIT;
-			error = css_engine_commit(css, element, style, &slot->result->record);
+			error = css_engine_commit(css, element, parent, style, &slot->result->record);
 			return error;
 		}
 	}
@@ -972,7 +972,7 @@ ahead_restyle_inline(
 	if (moves) {
 		*scratch = ahead->lane_style;
 		ahead->counts.consumed++;
-		error = css_engine_restyle_commit(css, element, scratch, &ahead->lane_record, style);
+		error = css_engine_restyle_commit(css, element, parent, scratch, &ahead->lane_record, style);
 		return error;
 	}
 
@@ -1048,7 +1048,7 @@ ahead_restyle_serial(
 			*scratch = slot->result->style;
 			slot->outcome = AHEAD_CONSUMED;
 			ahead->counts.consumed++;
-			error = css_engine_restyle_commit(css, element, scratch, &slot->result->record, style);
+			error = css_engine_restyle_commit(css, element, parent, scratch, &slot->result->record, style);
 			return error;
 		}
 	}

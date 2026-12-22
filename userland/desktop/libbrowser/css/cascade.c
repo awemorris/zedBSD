@@ -157,6 +157,9 @@ struct cascade_kept {
 	uint64_t hash;
 };
 
+/* How many custom properties the animations of an element can give it at one time (the others are dropped). */
+#define CASCADE_ANIM_CUSTOMS 16
+
 /* How many places the memo of custom property lookups has (a power of two). */
 #define CASCADE_CUSTOM_MEMO 2048U
 
@@ -405,6 +408,10 @@ struct cascade_work {
 	const struct dom_node *apply_tree;
 	/* While the animations are applied: the properties an !important declaration sets, by cascade_animation_key (NULL: none). */
 	const unsigned char *animation_held;
+	/* The custom property declarations the animations of the element being styled show now (the cascade is computed again with them), and whether that second computation runs. */
+	const struct css_declaration *anim_customs[CASCADE_ANIM_CUSTOMS];
+	int anim_custom_count;
+	int anim_custom_again;
 	/*
 	 * Which elements are roots of which @scope (allocated when first used;
 	 * NULL before), and the generation that makes its entries current:
@@ -419,6 +426,9 @@ struct cascade_work {
 	int ahead;
 	/* Where a lane's cascade leaves what it would have set outside the style (NULL while none runs). */
 	struct css_cascade_record *record;
+	/* Nonzero while the cascade is made again with the font size the element shows: font_shown, which the other lengths are measured from. */
+	int font_forced;
+	float font_shown;
 	/* Where the cascades add their times (NULL: none). */
 	struct css_cascade_times *times;
 	/*
@@ -846,6 +856,7 @@ static int cascade_scope_root_compute(struct css_engine *engine, struct dom_elem
 static int cascade_in_scope(struct css_engine *engine, struct dom_element *element, struct dom_element *root, const struct css_scope *scope);
 static int cascade_compare(const void *left, const void *right);
 static int cascade_customs(struct css_engine *engine, struct css_style *style, const struct cascade_match *matches, size_t count);
+static int cascade_custom_declare(struct css_style *style, const struct css_custom *inherited, struct wb_arena *drafts, struct wb_vector *owned, struct wb_vector *made, struct vm_string *name, const struct css_token *tokens, size_t count);
 static int cascade_customs_equal(const struct css_custom *left, const struct css_custom *right);
 static int cascade_customs_make(struct css_engine *engine, struct css_style *style, const struct cascade_match *matches, size_t count, const struct css_custom *inherited, struct wb_arena *drafts, struct wb_vector *owned, struct wb_vector *made, struct wb_vector *tokens);
 static int cascade_tokens_same(const struct css_token *left, const struct css_token *right, size_t count);
@@ -1054,6 +1065,7 @@ static void cascade_log_word(struct css_engine *engine, uint32_t value);
 static void cascade_log_entry(struct css_engine *engine, const struct dom_element *element, int outcome, unsigned calls, uint32_t retired, int contained);
 static void cascade_record_start(struct css_cascade_record *record);
 static int cascade_run(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, struct css_cascade_record *record);
+static int cascade_font_shown(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style);
 static uint64_t cascade_clock(const struct css_engine *engine);
 static void cascade_stop(struct css_engine *engine, int reason);
 static void cascade_node_flags(struct css_engine *engine, struct dom_node *node, uint32_t flags);
@@ -1655,7 +1667,7 @@ css_engine_parse_media(
 	return 0;
 }
 
-/* Tells whether any sheet has an @keyframes rule of a name (an animation of that name runs). */
+/* Tells whether any sheet has an @keyframes rule of a name (an animation of that name runs), or of any name when name is NULL. */
 int
 css_engine_has_keyframes(
 	const struct css_engine *engine,
@@ -1669,7 +1681,9 @@ css_engine_has_keyframes(
 	for (index = 0; index < engine->sheets.count; index++) {
 		if (sheets[index].sheet == NULL)
 			continue;
-		for (at = 0; at < sheets[index].sheet->keyframe_count; at++) {
+		if (name == NULL && sheets[index].sheet->keyframe_count != 0)
+			return 1;
+		for (at = 0; name != NULL && at < sheets[index].sheet->keyframe_count; at++) {
 			if (vm_string_equal(sheets[index].sheet->keyframes[at].name, name))
 				return 1;
 		}
@@ -2192,6 +2206,7 @@ cascade_record_start(
 	record->contained = 0;
 	record->container_missed = 0;
 	record->stop = CSS_STOP_NONE;
+	record->em_size = 0.0f;
 }
 
 /*
@@ -2293,7 +2308,7 @@ css_engine_compute(
 	}
 
 	/* Keeps the style, compares it with the one kept before, and tells those who want to know. */
-	error = css_engine_commit(engine, element, style, &record);
+	error = css_engine_commit(engine, element, parent, style, &record);
 	if (error != 0)
 		return error;
 
@@ -2305,6 +2320,48 @@ css_engine_compute(
 }
 
 /*
+ * Makes the cascade of an element again with the font size its style shows (an animation's or a transition's) in place of the
+ * cascade's, for the lengths in font-relative units, and puts the values of the running transitions in it.  The style the cascade
+ * gave first stays the one the motions compared.  When the cascade cannot be made again (no memory), the style is left.
+ */
+static int
+cascade_font_shown(
+	struct css_engine *engine,
+	struct dom_element *element,
+	const struct css_style *parent,
+	struct css_style *style)
+{
+	struct css_cascade_record again_record;
+	struct cascade_share *share_rec;
+	struct css_style *again;
+	unsigned share_taint;
+	int visited_looked;
+	int error;
+
+	again = malloc(sizeof(*again));
+	if (again == NULL)
+		return 0;
+	share_rec = engine->work.share_rec;
+	share_taint = engine->work.share_taint;
+	visited_looked = engine->work.visited_looked;
+	engine->work.share_rec = NULL;
+	engine->work.font_forced = 1;
+	engine->work.font_shown = style->font_size;
+	error = cascade_run(engine, element, parent, again, &again_record);
+	engine->work.font_forced = 0;
+	engine->work.share_rec = share_rec;
+	engine->work.share_taint = share_taint;
+	engine->work.visited_looked = visited_looked;
+	if (error == 0 && again_record.stop == CSS_STOP_NONE && !again_record.container_missed) {
+		if (engine->motions != NULL)
+			css_motions_keep_moved(engine->motions, element, style, again);
+		*style = *again;
+	}
+	free(again);
+	return error;
+}
+
+/*
  * Makes a computed style the engine's: applies what the cascade noted (the marks on nodes, the element's anchor
  * option), lets the page's running transitions change it, keeps it or compares it with the one kept (retiring what
  * inherits from it when it differs) and tells the layout.
@@ -2313,11 +2370,13 @@ int
 css_engine_commit(
 	struct css_engine *engine,
 	struct dom_element *element,
+	const struct css_style *parent,
 	struct css_style *style,
 	const struct css_cascade_record *record)
 {
 	struct cascade_cached *cached;
 	const struct css_style *before;
+	float em_size;
 	uint64_t dropped;
 	unsigned calls;
 	int outcome;
@@ -2361,9 +2420,17 @@ css_engine_commit(
 			cached = engine->style_capacity != 0 ? cascade_style_slot(engine, element) : NULL;
 			before = cached != NULL && cached->element != NULL ? cached->style : cascade_style_before(engine, element);
 		}
+		em_size = record->em_size > 0.0f ? record->em_size : style->font_size;
 		error = css_motions_apply(engine->motions, engine->intern, element, before, style, ticked);
 		if (error != 0)
 			return error;
+
+		/* A font size the animations or the transitions moved is the one the lengths in font-relative units are measured from. */
+		if (style->font_size != em_size) {
+			error = cascade_font_shown(engine, element, parent, style);
+			if (error != 0)
+				return error;
+		}
 	}
 
 	/* Whether a query container's size went into it. */
@@ -2553,6 +2620,7 @@ int
 css_engine_restyle_commit(
 	struct css_engine *engine,
 	struct dom_element *element,
+	const struct css_style *parent,
 	struct css_style *scratch,
 	const struct css_cascade_record *record,
 	const struct css_style **style)
@@ -2568,7 +2636,7 @@ css_engine_restyle_commit(
 		return ENOENT;
 
 	/* Keeps the style computed. */
-	error = css_engine_commit(engine, element, scratch, record);
+	error = css_engine_commit(engine, element, parent, scratch, record);
 	if (error != 0)
 		return error;
 
@@ -3022,7 +3090,8 @@ css_style_makes_context(
 {
 	/* The effects that paint the box and its content as one. */
 	if (style->opacity < 1.0f || style->filter_count != 0 || style->backdrop_filter_count != 0 || style->clip_url != NULL ||
-	    style->clip_shape != NULL || style->transform_set || style->transform_own != 0 || style->isolation != 0 || style->mix_blend_mode != 0 || style->will_change_contains != 0 ||
+	    style->clip_shape != NULL || style->transform_set || style->transform_own != 0 || style->isolation != 0 || style->mix_blend_mode != 0 ||
+	    (style->will_change_contains & CSS_WILL_CHANGE_CONTEXT) != 0 ||
 	    style->mask_image != NULL || style->mask_gradient != NULL)
 		return 1;
 
@@ -3684,6 +3753,9 @@ cascade_compute_painted(
 	struct css_style *style,
 	int pseudo)
 {
+	size_t container_uses;
+	int container_missed;
+	size_t flag_count;
 	int outer;
 	int looked;
 	int error;
@@ -3691,7 +3763,28 @@ cascade_compute_painted(
 	/* What this cascade looks at, apart from what the computation around it looked at. */
 	outer = engine->work.visited_looked;
 	engine->work.visited_looked = 0;
+	engine->work.anim_custom_count = 0;
+	container_uses = engine->container_uses.count;
+	container_missed = engine->container_missed;
+	flag_count = engine->work.record != NULL ? engine->work.record->flag_count : 0U;
 	error = cascade_compute(engine, element, parent, style, pseudo);
+
+	/*
+	 * The custom properties the element's animations show now are known only after the cascade, which has taken the values the
+	 * element's own list gave: it is computed again with them (what the first computation noted of the containers is put back,
+	 * as the second notes it again).
+	 */
+	if (error == 0 && engine->work.anim_custom_count > 0 &&
+	    (engine->work.record == NULL || engine->work.record->stop == CSS_STOP_NONE)) {
+		engine->container_uses.count = container_uses;
+		engine->container_missed = container_missed;
+		if (engine->work.record != NULL)
+			engine->work.record->flag_count = flag_count;
+		engine->work.anim_custom_again = 1;
+		error = cascade_compute(engine, element, parent, style, pseudo);
+		engine->work.anim_custom_again = 0;
+	}
+	engine->work.anim_custom_count = 0;
 	looked = engine->work.visited_looked;
 	engine->work.visited_looked = outer | looked;
 	if (error != 0)
@@ -3813,6 +3906,7 @@ cascade_compute(
 	const struct css_declaration *font_size;
 	const struct css_declaration *font_family;
 	struct vm_string *language;
+	float font_base;
 	uint64_t mark;
 	uint64_t now;
 	size_t index;
@@ -4034,6 +4128,16 @@ cascade_compute(
 	/* Rescales a keyword-scale size for a change to or from the monospace family. */
 	cascade_monospace_size(style, parent, font_size);
 
+	/*
+	 * The size the other lengths are measured from: the one the element shows when the cascade is made again for it (the
+	 * animations then start from the cascade's own size, put back below).
+	 */
+	font_base = style->font_size;
+	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && !engine->work.visited_pass && engine->work.record != NULL)
+		engine->work.record->em_size = style->font_size;
+	if (engine->work.font_forced && pseudo == CSS_PSEUDO_ELEMENT_NONE)
+		style->font_size = engine->work.font_shown;
+
 	/* The final inherited flow determines which physical edge every logical margin uses. */
 	for (index = 0; index < list.count; index++) {
 		if (matches[index].declaration->property == CSS_PROP_WRITING_MODE ||
@@ -4103,6 +4207,7 @@ cascade_compute(
 	/* The opacity and filters an @keyframes animation gives; the style keeps which properties the animations leave. */
 	memcpy(style->animation_held, held, sizeof(held));
 	engine->work.animation_held = any_held ? held : NULL;
+	style->font_size = font_base;
 	cascade_animation(engine, element, style, parent, pseudo);
 	engine->work.animation_held = NULL;
 
@@ -4523,7 +4628,7 @@ css_style_contains_fixed(
 	int root)
 {
 	/* A transform, or a will-change that names a property that makes one. */
-	if (style->transform_set || style->transform_own != 0 || (style->will_change_contains & 1) != 0)
+	if (style->transform_set || style->transform_own != 0 || (style->will_change_contains & CSS_WILL_CHANGE_FIXED) != 0)
 		return 1;
 
 	/* A filter or a backdrop filter, except the root's. */
@@ -6214,6 +6319,68 @@ cascade_customs(
 	return error;
 }
 
+/*
+ * Puts a custom property declaration in front of the element's list (the node is made in the draft arena and noted in made).  A CSS-wide
+ * keyword is settled here (initial makes the property invalid, the others take the parent's value); any other value is noted in owned,
+ * for its var() references to be replaced.
+ */
+static int
+cascade_custom_declare(
+	struct css_style *style,
+	const struct css_custom *inherited,
+	struct wb_arena *drafts,
+	struct wb_vector *owned,
+	struct wb_vector *made,
+	struct vm_string *name,
+	const struct css_token *tokens,
+	size_t count)
+{
+	const struct css_custom *parent;
+	struct css_custom *node;
+	int keyword;
+	int error;
+
+	/* A node for the declaration, its tokens as written for now. */
+	node = wb_arena_zalloc(drafts, sizeof(*node));
+	if (node == NULL)
+		return ENOMEM;
+
+	/* The node is the list's first now. */
+	node->name = name;
+	node->tokens = tokens;
+	node->count = count;
+	node->next = style->custom;
+	style->custom = node;
+	error = wb_vector_push(made, &node);
+	if (error != 0)
+		return ENOMEM;
+
+	/* A CSS-wide keyword is no value to replace: initial makes the property invalid, the others take the parent's. */
+	keyword = cascade_custom_keyword(node->tokens, node->count);
+	if (keyword == 1) {
+		node->invalid = 1;
+		node->tokens = NULL;
+		node->count = 0;
+		return 0;
+	}
+	if (keyword == 2) {
+		parent = cascade_custom_lookup(inherited, node->name);
+		node->tokens = NULL;
+		node->count = 0;
+		if (parent != NULL && !parent->invalid) {
+			node->tokens = parent->tokens;
+			node->count = parent->count;
+		} else {
+			node->invalid = 1;
+		}
+		return 0;
+	}
+	error = wb_vector_push(owned, &node);
+	if (error != 0)
+		return ENOMEM;
+	return 0;
+}
+
 /* Makes the element's custom properties (the work of cascade_customs, with its buffers). */
 static int
 cascade_customs_make(
@@ -6227,59 +6394,41 @@ cascade_customs_make(
 	struct wb_vector *made,
 	struct wb_vector *tokens)
 {
-	const struct css_custom *parent;
 	const struct css_custom *kept;
 	struct css_custom *node;
 	struct css_custom **own;
 	struct css_custom **drafted;
 	struct css_token *copy;
+	const struct css_declaration *shown;
 	size_t index;
-	int keyword;
+	size_t at;
+	int held;
 	int error;
 
 	/* The element's own properties go in front of the inherited list, in cascade order. */
 	for (index = 0; index < count; index++) {
 		if (matches[index].declaration->property != CSS_PROP_CUSTOM)
 			continue;
-
-		/* A node for the declaration, its tokens as written for now. */
-		node = wb_arena_zalloc(drafts, sizeof(*node));
-		if (node == NULL)
-			return ENOMEM;
-
-		/* The node is the list's first now. */
-		node->name = matches[index].declaration->custom_name;
-		node->tokens = matches[index].declaration->raw;
-		node->count = matches[index].declaration->raw_count;
-		node->next = style->custom;
-		style->custom = node;
-		error = wb_vector_push(made, &node);
+		error = cascade_custom_declare(style, inherited, drafts, owned, made, matches[index].declaration->custom_name,
+		    matches[index].declaration->raw, matches[index].declaration->raw_count);
 		if (error != 0)
-			return ENOMEM;
+			return error;
+	}
 
-		/* A CSS-wide keyword is no value to replace: initial makes the property invalid, the others take the parent's. */
-		keyword = cascade_custom_keyword(node->tokens, node->count);
-		if (keyword == 1) {
-			node->invalid = 1;
-			node->tokens = NULL;
-			node->count = 0;
-			continue;
+	/* The ones the element's animations show now come last, so that they win over the declared ones (but not over an !important one). */
+	for (index = 0; engine->work.anim_custom_again && index < (size_t)engine->work.anim_custom_count; index++) {
+		shown = engine->work.anim_customs[index];
+		held = 0;
+		for (at = 0; at < count; at++) {
+			if (matches[at].declaration->property == CSS_PROP_CUSTOM && matches[at].declaration->important &&
+			    vm_string_equal(matches[at].declaration->custom_name, shown->custom_name))
+				held = 1;
 		}
-		if (keyword == 2) {
-			parent = cascade_custom_lookup(inherited, node->name);
-			node->tokens = NULL;
-			node->count = 0;
-			if (parent != NULL && !parent->invalid) {
-				node->tokens = parent->tokens;
-				node->count = parent->count;
-			} else {
-				node->invalid = 1;
-			}
+		if (held)
 			continue;
-		}
-		error = wb_vector_push(owned, &node);
+		error = cascade_custom_declare(style, inherited, drafts, owned, made, shown->custom_name, shown->raw, shown->raw_count);
 		if (error != 0)
-			return ENOMEM;
+			return error;
 	}
 
 	/* An element that declares none shares its parent's list. */
@@ -14633,15 +14782,14 @@ css_animation_off(
 }
 
 /*
- * The bit a property (by its CSS name) has in a style's bits of the properties (css_style.animation_held, and those
- * css_engine_animated_properties gives): that of its group, or of the physical side a logical one names.  A name the parser knows as a
- * shorthand (transform, transform-origin, a corner's radius, object-position, background-size) has that of its first longhand: those
- * have no names of their own, so a keyframe declares them all together (of grid-template and position-try, whose parts have names, a
- * keyframe of a later part alone is not found).  -1 for an unknown name.
+ * The property whose bit a property (by its CSS name) has in a style's bits of the properties (css_style.animation_held, and those
+ * css_engine_animated_properties gives).  A name the parser knows as a shorthand (transform, transform-origin, a corner's radius,
+ * object-position, background-size) has that of its first longhand: those have no names of their own, so a keyframe declares them all
+ * together (of grid-template and position-try, whose parts have names, a keyframe of a later part alone is not found).  -1 for an
+ * unknown name.
  */
 int
-css_style_animation_bit(
-	const struct css_style *style,
+css_animation_property(
 	const char *name)
 {
 	/* The names the engine reports that the parser does not know (the longhands of mask-position, by their prefixed names). */
@@ -14659,7 +14807,7 @@ css_style_animation_bit(
 
 	for (index = 0; index < sizeof(prefixed) / sizeof(prefixed[0]); index++) {
 		if (strcmp(name, prefixed[index].name) == 0)
-			return cascade_animation_held_key(style, prefixed[index].property);
+			return prefixed[index].property;
 	}
 
 	/* The name as the parser's token. */
@@ -14671,7 +14819,25 @@ css_style_animation_bit(
 	memset(&token, 0, sizeof(token));
 	token.text = units;
 	token.length = length;
-	return cascade_animation_held_key(style, css_property_first_longhand(css_property_lookup(&token)));
+	return css_property_first_longhand(css_property_lookup(&token));
+}
+
+/* The bit a property (css_animation_property's) has in a style's bits of the properties: that of its group, or of the physical side a logical one names.  -1 for none. */
+int
+css_style_animation_key(
+	const struct css_style *style,
+	int property)
+{
+	return cascade_animation_held_key(style, property);
+}
+
+/* The bit a property (by its CSS name) has in a style's bits of the properties (css_animation_property's, css_style_animation_key's). */
+int
+css_style_animation_bit(
+	const struct css_style *style,
+	const char *name)
+{
+	return cascade_animation_held_key(style, css_animation_property(name));
 }
 
 /* Whether an !important declaration of the style's element sets a property (by its CSS name), which the element's animations then leave. */
@@ -15262,7 +15428,7 @@ cascade_animation_paints(
 	for (index = 0; index < rule->frame_count; index++) {
 		for (declaration = 0; declaration < rule->frames[index].declaration_count; declaration++) {
 			property = rule->frames[index].declarations[declaration].property;
-			if (property == CSS_PROP_FILTER || property == CSS_PROP_BACKDROP_FILTER ||
+			if (property == CSS_PROP_CUSTOM || property == CSS_PROP_FILTER || property == CSS_PROP_BACKDROP_FILTER ||
 			    property == CSS_PROP_GRID_TEMPLATE_COLUMNS || property == CSS_PROP_GRID_TEMPLATE_ROWS)
 				return 1;
 			if (cascade_animation_group(property) == CSS_PROP_ROTATE_X)
@@ -15317,7 +15483,18 @@ static const struct {
 	{ CSS_PROP_Z_INDEX, "z-index" },
 	{ CSS_PROP_TEXT_DECORATION_COLOR, "text-decoration-color" },
 	{ CSS_PROP_COLOR, "color" },
-	{ CSS_PROP_BACKGROUND_COLOR, "background-color" }
+	{ CSS_PROP_BACKGROUND_COLOR, "background-color" },
+	{ CSS_PROP_STROKE_WIDTH, "stroke-width" },
+	{ CSS_PROP_FILL, "fill" },
+	{ CSS_PROP_STROKE, "stroke" },
+	{ CSS_PROP_FILL_OPACITY, "fill-opacity" },
+	{ CSS_PROP_STROKE_OPACITY, "stroke-opacity" },
+	{ CSS_PROP_STROKE_MITERLIMIT, "stroke-miterlimit" },
+	{ CSS_PROP_STOP_COLOR, "stop-color" },
+	{ CSS_PROP_STOP_OPACITY, "stop-opacity" },
+	{ CSS_PROP_FLOOD_COLOR, "flood-color" },
+	{ CSS_PROP_FLOOD_OPACITY, "flood-opacity" },
+	{ CSS_PROP_LIGHTING_COLOR, "lighting-color" }
 };
 
 /*
@@ -16896,6 +17073,114 @@ cascade_animation_one(
 	return 1;
 }
 
+/* The last declaration of a custom property of a name in a keyframe (NULL when it sets none). */
+static const struct css_declaration *
+cascade_keyframe_custom(
+	const struct css_keyframe *frame,
+	const struct vm_string *name)
+{
+	const struct css_declaration *found;
+	size_t index;
+
+	found = NULL;
+	for (index = 0; index < frame->declaration_count; index++) {
+		if (frame->declarations[index].property == CSS_PROP_CUSTOM && vm_string_equal(frame->declarations[index].custom_name, name))
+			found = &frame->declarations[index];
+	}
+	return found;
+}
+
+/*
+ * Notes the custom properties an @keyframes animation shows at a progress, for the cascade to be computed again with them (an
+ * unregistered custom property does not mix: it takes the value of the keyframe before the progress, and of the one after it from
+ * the halfway point of the two).  A name a later animation shows too takes that one's value; a name no keyframe before (or after) the
+ * progress sets, where the progress asks for that one, keeps the element's value.
+ */
+static void
+cascade_animation_customs(
+	struct css_engine *engine,
+	const struct css_keyframes_rule *rule,
+	const struct css_animation *animation,
+	float progress)
+{
+	const struct css_keyframe *frame;
+	const struct css_keyframe *from_frame;
+	const struct css_keyframe *to_frame;
+	const struct css_keyframe *chosen;
+	const struct css_declaration *declaration;
+	const struct css_declaration *earlier;
+	const struct css_declaration *shown;
+	float from_offset;
+	float to_offset;
+	float share;
+	size_t index;
+	size_t at;
+	size_t before;
+	size_t seen;
+	int slot;
+
+	for (index = 0; index < rule->frame_count; index++) {
+		for (at = 0; at < rule->frames[index].declaration_count; at++) {
+			declaration = &rule->frames[index].declarations[at];
+			if (declaration->property != CSS_PROP_CUSTOM)
+				continue;
+
+			/* Each name once: its first declaration stands for it. */
+			earlier = NULL;
+			for (before = 0; before <= index && earlier == NULL; before++) {
+				for (seen = 0; seen < rule->frames[before].declaration_count; seen++) {
+					if (before == index && seen >= at)
+						break;
+					if (rule->frames[before].declarations[seen].property == CSS_PROP_CUSTOM &&
+					    vm_string_equal(rule->frames[before].declarations[seen].custom_name, declaration->custom_name)) {
+						earlier = &rule->frames[before].declarations[seen];
+						break;
+					}
+				}
+			}
+			if (earlier != NULL)
+				continue;
+
+			/* The nearest keyframes before and after the progress that set it. */
+			from_frame = NULL;
+			to_frame = NULL;
+			from_offset = 0.0f;
+			to_offset = 1.0f;
+			for (before = 0; before < rule->frame_count; before++) {
+				frame = &rule->frames[before];
+				if (cascade_keyframe_custom(frame, declaration->custom_name) == NULL)
+					continue;
+				if (frame->offset <= progress && (from_frame == NULL || frame->offset >= from_offset)) {
+					from_offset = frame->offset;
+					from_frame = frame;
+				}
+				if (frame->offset >= progress && (to_frame == NULL || frame->offset < to_offset)) {
+					to_offset = frame->offset;
+					to_frame = frame;
+				}
+			}
+			share = to_offset > from_offset ? (progress - from_offset) / (to_offset - from_offset) : 0.0f;
+			share = cascade_animation_ease(animation, from_frame, share);
+			chosen = share < 0.5f ? from_frame : to_frame;
+			if (chosen == NULL)
+				continue;
+			shown = cascade_keyframe_custom(chosen, declaration->custom_name);
+
+			/* The value replaces the one an animation before this one gave, else it is added. */
+			for (slot = 0; slot < engine->work.anim_custom_count; slot++) {
+				if (vm_string_equal(engine->work.anim_customs[slot]->custom_name, declaration->custom_name))
+					break;
+			}
+			if (slot == engine->work.anim_custom_count) {
+				if (slot >= CASCADE_ANIM_CUSTOMS)
+					continue;
+				engine->work.anim_custom_count++;
+			}
+			engine->work.anim_customs[slot] = shown;
+		}
+	}
+}
+
 /*
  * Applies the @keyframes animations of a style, each by the clock of the page's motions where it has them (the last of them over
  * the ones before it: each begins from the style the animations before it made).
@@ -16966,6 +17251,16 @@ cascade_animation(
 			continue;
 		css_animation_at(style, index, &animation);
 		got[index] = cascade_animation_one(engine, element, style, parent, &animation, index, rules[index], clocks, &progress[index]);
+	}
+
+	/* The custom properties they show, which the cascade is computed again with (not in the pass of a link's visited color, which keeps the ordinary ones). */
+	if (!engine->work.anim_custom_again && !engine->work.visited_pass) {
+		for (index = 0; index < count; index++) {
+			if (!got[index])
+				continue;
+			css_animation_at(style, index, &animation);
+			cascade_animation_customs(engine, rules[index], &animation, progress[index]);
+		}
 	}
 
 	/* The color of all of them, then their other properties, so that currentcolor in those is the color the animations end with. */

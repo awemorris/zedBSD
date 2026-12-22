@@ -79,7 +79,11 @@ static const struct dump_case dump_cases[] = {
 	{ "{ __asm__(\"%%\" ::: \"r8d\", \"r15b\", \"xmm9\", \"%ah\"); }",
 	  "(block (asm \"%%\" (clobber \"r8\" \"r15\" \"xmm9\" \"rax\")))" },
 	{ "{ __asm__(\"a\\\"b\\\\c\"); }",
-	  "(block (asm basic \"a\\\"b\\\\c\"))" }
+	  "(block (asm basic \"a\\\"b\\\\c\"))" },
+	{ "{ __asm__ volatile(\"inb %w1, %0\" : \"=a\"(a) : \"Nd\"(p)); }",
+	  "(block (asm volatile \"inb %w1, %0\" (out \"=a\" a) (in \"d\" p)))" },
+	{ "{ __asm__(\"x\" : \"=qm\"(a), \"=rm\"(b), \"=g\"(c), \"=q\"(d) : \"ir\"(1), \"mi\"(e), \"Ir\"(2)); }",
+	  "(block (asm \"x\" (out \"=r\" a) (out \"=r\" b) (out \"=r\" c) (out \"=r\" d) (in \"r\" 1) (in \"m\" e) (in \"r\" 2)))" }
 };
 
 /*
@@ -94,10 +98,11 @@ static const struct error_case error_cases[] = {
 	{ "__asm__(\"x\" : L\"=r\"(a));", "an asm constraint must be an ordinary string literal" },
 	{ "__asm__(\"x\" : : : L\"memory\");", "an asm clobber must be an ordinary string literal" },
 	{ "__asm__(\"a\\0b\");", "the asm template contains a null character" },
-	{ "__asm__(\"x\" : \"=rm\"(a));", "unsupported asm constraint '=rm'" },
-	{ "__asm__(\"x\" : \"=g\"(a));", "unsupported asm constraint '=g'" },
-	{ "__asm__(\"x\" : \"=q\"(a));", "unsupported asm constraint '=q'" },
-	{ "__asm__(\"x\" : : \"Nd\"(a));", "unsupported asm constraint 'Nd'" },
+	{ "__asm__(\"x\" : \"=r,m\"(a));", "unsupported asm constraint '=r,m'" },
+	{ "__asm__(\"x\" : \"=Q\"(a));", "unsupported asm constraint '=Q'" },
+	{ "__asm__(\"x\" : : \"N\"(1));", "unsupported asm constraint 'N'" },
+	{ "__asm__(\"x\" : \"=r\"(a) : \"0r\"(b));", "unsupported asm constraint '0r'" },
+	{ "__asm__(\"x\" : \"=ri\"(a));", "unsupported asm constraint '=ri'" },
 	{ "__asm__(\"x\" : \"=&m\"(a));", "unsupported asm constraint '=&m'" },
 	{ "__asm__(\"x\" : \"=i\"(a));", "unsupported asm constraint '=i'" },
 	{ "__asm__(\"x\" : \"r\"(a));", "an asm output constraint must begin with '=' or '+'" },
@@ -106,6 +111,9 @@ static const struct error_case error_cases[] = {
 	{ "__asm__(\"x\" : : \"&r\"(a));", "'&' is only allowed in an asm output constraint" },
 	{ "__asm__(\"x\" : \"=r\"(1));", "asm output operand 0 is not a modifiable lvalue" },
 	{ "__asm__(\"x\" : : \"m\"(1));", "asm memory operand 0 is not an lvalue" },
+	{ "const char c[4]; __asm__(\"x\" : \"+m\"(c));", "asm output operand 0 is not a modifiable lvalue" },
+	{ "const char c[2][4]; __asm__(\"x\" : \"=m\"(c));", "asm output operand 0 is not a modifiable lvalue" },
+	{ "__asm__(\"x\" : \"=m\"(f));", "asm memory operand 0 is not an lvalue" },
 	{ "__asm__(\"x\" : \"=r\"(z));", "the type of asm operand 0 does not fit its constraint" },
 	{ "__asm__(\"x\" : \"=x\"(a));", "the type of asm operand 0 does not fit its constraint" },
 	{ "__asm__(\"x\" : : \"r\"(s));", "the type of asm operand 0 does not fit its constraint" },
@@ -149,6 +157,8 @@ static const char *const ok_cases[] = {
 	"__asm__(\"x\" : \"+&a\"(a));",
 	"__asm__(\"x\" : \"+m\"(a));",
 	"__asm__(\"x\" : \"=m\"(a) : \"m\"(b));",
+	"__asm__(\"x\" : \"+m\"(buf));",
+	"__asm__(\"x\" : \"=m\"(buf) : \"m\"(buf));",
 	"__asm__(\"x\" : : \"i\"(40));",
 	"__asm__(\"x\" : : \"n\"(-1));",
 	"__asm__(\"x\" : \"=x\"(z) : \"x\"(z));",
@@ -160,7 +170,9 @@ static const char *const ok_cases[] = {
 	"__asm__(\"movl %c1, %0\" : \"=r\"(a) : \"i\"(5));",
 	"__asm__(\"x\" : : : \"memory\", \"cc\", \"rbx\", \"r12d\", \"xmm0\");",
 	"__asm__(\"x\" : \"=x\"(z) : \"0\"(z));",
-	"__asm__(\"movq %q1, %w0 # %b0 %k1\" : \"=r\"(a) : \"r\"(b));"
+	"__asm__(\"movq %q1, %w0 # %b0 %k1\" : \"=r\"(a) : \"r\"(b));",
+	"__asm__(\"inb %w1, %b0\" : \"=a\"(a) : \"Nd\"(0x60));",
+	"__asm__(\"x %w1\" : \"=qm\"(a) : \"Nd\"(b));"
 };
 
 /*
@@ -611,8 +623,8 @@ test_syntax_recovery(void)
 	const struct fe_stmt *stmt;
 	int status;
 
-	/* Two mistakes of meaning (the letter q, the register foo): exactly two errors, and both statements read as null. */
-	status = open_source(&unit, "x86_64", "unsigned a, b;\nvoid f(void)\n{ __asm__(\"x\" : \"=q\"(a)); b = 1; __asm__(\"y\" : : : \"foo\"); b = 2; }\n", FE_STD_C89, FE_TEST_SYNTAX_ONLY);
+	/* Two mistakes of meaning (the letter Q, the register foo): exactly two errors, and both statements read as null. */
+	status = open_source(&unit, "x86_64", "unsigned a, b;\nvoid f(void)\n{ __asm__(\"x\" : \"=Q\"(a)); b = 1; __asm__(\"y\" : : : \"foo\"); b = 2; }\n", FE_STD_C89, FE_TEST_SYNTAX_ONLY);
 	if (status == 0) {
 		fe_test_parse(&unit);
 		CHECK_U64(fe_test_error_count(&unit), 2);

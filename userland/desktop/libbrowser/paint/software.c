@@ -62,6 +62,8 @@ struct software_memo_entry {
 
 struct software_memo {
 	struct wb_vector entries;
+	/* What the pass is drawn over where nothing is yet: 0 black, 1 white. */
+	int ground;
 };
 
 /* A blurred shadow's rounded rectangle for the coverage sum: its Gaussian's scale, how far it reaches, and the bands where a window meets no corner. */
@@ -134,6 +136,7 @@ static int software_drop_shadow(float *pixels, float *alpha, int width, int heig
 static int software_region(const struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, int *first_x, int *first_y, int *width, int *height);
 static int software_region_touched(const struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, int *first_x, int *first_y, int *width, int *height);
 static void software_blend(struct paint_bitmap *bitmap, int x, int y, uint32_t color, float coverage, int nearest);
+static void software_group_mix(struct paint_bitmap *bitmap, int first_x, int first_y, int width, int height, const float *pixels, const float *alpha, int mode, int ground);
 static uint32_t software_alpha(uint32_t alpha_byte, uint32_t target_alpha);
 static float software_overlap(float start, float end, int pixel);
 static void software_clip_plain(const struct paint_clip *clip, int y, float *from, float *to);
@@ -1680,9 +1683,9 @@ software_group_colors(
 		return error;
 	}
 	for (index = 0; index < source_width * source_height; index++) {
-		dark.pixels[index] = 0xff000000U;
+		dark.pixels[index] = 0x00000000U;
 		if (!single)
-			light.pixels[index] = 0xffffffffU;
+			light.pixels[index] = 0x00ffffffU;
 	}
 	memset(&inner, 0, sizeof(inner));
 	if (video != NULL) {
@@ -1690,7 +1693,9 @@ software_group_colors(
 		inner.picture_context = video->picture_context;
 	}
 	wb_vector_init(&memo.entries, sizeof(struct software_memo_entry));
+	memo.ground = 0;
 	error = software_items(&shifted, text, 0, shifted.items.count, &moved, &dark, &inner, &memo, NULL);
+	memo.ground = 1;
 	if (error == 0 && !single)
 		error = software_items(&shifted, text, 0, shifted.items.count, &moved, &light, &inner, &memo, NULL);
 	for (index = 0; (size_t)index < memo.entries.count; index++) {
@@ -2011,8 +2016,8 @@ software_group_turned(
 		return error;
 	}
 	for (index = 0; index < source_width * source_height; index++) {
-		dark.pixels[index] = 0xff000000U;
-		light.pixels[index] = 0xffffffffU;
+		dark.pixels[index] = 0x00000000U;
+		light.pixels[index] = 0x00ffffffU;
 	}
 	memset(&inner, 0, sizeof(inner));
 	if (video != NULL) {
@@ -2020,7 +2025,9 @@ software_group_turned(
 		inner.picture_context = video->picture_context;
 	}
 	wb_vector_init(&memo.entries, sizeof(struct software_memo_entry));
+	memo.ground = 0;
 	error = software_items(&shifted, text, 0, shifted.items.count, &still, &dark, &inner, &memo, NULL);
+	memo.ground = 1;
 	if (error == 0)
 		error = software_items(&shifted, text, 0, shifted.items.count, &still, &light, &inner, &memo, NULL);
 	for (index = 0; (size_t)index < memo.entries.count; index++) {
@@ -2139,6 +2146,7 @@ software_group(
 	struct software_memo *memo)
 {
 	const struct software_memo_entry *known;
+	const struct paint_item *group;
 	struct software_memo_entry entry;
 	float *pixels;
 	float *alpha;
@@ -2149,6 +2157,8 @@ software_group(
 	int index;
 	int error;
 
+	group = wb_vector_at(&list->items, start);
+
 	/* The drawing an earlier pass made. */
 	if (memo != NULL) {
 		for (index = 0; (size_t)index < memo->entries.count; index++) {
@@ -2157,14 +2167,20 @@ software_group(
 				break;
 		}
 		if ((size_t)index < memo->entries.count) {
-			software_group_over(bitmap, known->first_x, known->first_y, known->width, known->height, known->colors, known->coverage);
+			if (group->blend != 0)
+				software_group_mix(bitmap, known->first_x, known->first_y, known->width, known->height, known->colors, known->coverage, group->blend, memo->ground);
+			else
+				software_group_over(bitmap, known->first_x, known->first_y, known->width, known->height, known->colors, known->coverage);
 			return 0;
 		}
 	}
 	error = software_group_colors(list, text, start, end, scroll, bitmap, clip, video, &first_x, &first_y, &width, &height, &pixels, &alpha);
 	if (error != 0 || width == 0)
 		return error;
-	software_group_over(bitmap, first_x, first_y, width, height, pixels, alpha);
+	if (group->blend != 0)
+		software_group_mix(bitmap, first_x, first_y, width, height, pixels, alpha, group->blend, memo != NULL ? memo->ground : 0);
+	else
+		software_group_over(bitmap, first_x, first_y, width, height, pixels, alpha);
 
 	/* Kept for the next pass, or freed. */
 	if (memo != NULL) {
@@ -2224,6 +2240,276 @@ software_group_over(
 	}
 }
 
+/* Gives the luminosity of a color (the compositing spec's Lum). */
+static float
+software_lum(const float *c)
+{
+	return 0.3f * c[0] + 0.59f * c[1] + 0.11f * c[2];
+}
+
+/* Brings a color inside [0, 1] keeping its luminosity (ClipColor). */
+static void
+software_clip_color(float *c)
+{
+	float l;
+	float n;
+	float x;
+	int i;
+
+	l = software_lum(c);
+	n = c[0] < c[1] ? c[0] : c[1];
+	n = n < c[2] ? n : c[2];
+	x = c[0] > c[1] ? c[0] : c[1];
+	x = x > c[2] ? x : c[2];
+	for (i = 0; i < 3; i++) {
+		if (n < 0.0f && l - n > 0.0f)
+			c[i] = l + (c[i] - l) * l / (l - n);
+		if (x > 1.0f && x - l > 0.0f)
+			c[i] = l + (c[i] - l) * (1.0f - l) / (x - l);
+	}
+}
+
+/* Gives a color the luminosity of another (SetLum). */
+static void
+software_set_lum(float *c, float l)
+{
+	float d;
+	int i;
+
+	d = l - software_lum(c);
+	for (i = 0; i < 3; i++)
+		c[i] += d;
+	software_clip_color(c);
+}
+
+/* Gives the saturation of a color (Sat). */
+static float
+software_sat(const float *c)
+{
+	float n;
+	float x;
+
+	n = c[0] < c[1] ? c[0] : c[1];
+	n = n < c[2] ? n : c[2];
+	x = c[0] > c[1] ? c[0] : c[1];
+	x = x > c[2] ? x : c[2];
+	return x - n;
+}
+
+/* Gives a color a saturation, its hue kept (SetSat). */
+static void
+software_set_sat(float *c, float s)
+{
+	int order[3];
+	int t;
+
+	order[0] = 0;
+	order[1] = 1;
+	order[2] = 2;
+
+	/* Order the channels from the least to the greatest. */
+	if (c[order[0]] > c[order[1]]) {
+		t = order[0];
+		order[0] = order[1];
+		order[1] = t;
+	}
+	if (c[order[1]] > c[order[2]]) {
+		t = order[1];
+		order[1] = order[2];
+		order[2] = t;
+	}
+	if (c[order[0]] > c[order[1]]) {
+		t = order[0];
+		order[0] = order[1];
+		order[1] = t;
+	}
+	if (c[order[2]] > c[order[0]]) {
+		c[order[1]] = (c[order[1]] - c[order[0]]) * s / (c[order[2]] - c[order[0]]);
+		c[order[2]] = s;
+	} else {
+		c[order[1]] = 0.0f;
+		c[order[2]] = 0.0f;
+	}
+	c[order[0]] = 0.0f;
+}
+
+/* Gives the color-dodge of a backdrop channel by a source channel. */
+static float
+software_dodge(
+	float b,
+	float s)
+{
+	if (b <= 0.0f)
+		return 0.0f;
+	if (s >= 1.0f)
+		return 1.0f;
+	return b / (1.0f - s) > 1.0f ? 1.0f : b / (1.0f - s);
+}
+
+/* Gives the color-burn of a backdrop channel by a source channel. */
+static float
+software_burn(
+	float b,
+	float s)
+{
+	if (b >= 1.0f)
+		return 1.0f;
+	if (s <= 0.0f)
+		return 0.0f;
+	return 1.0f - ((1.0f - b) / s > 1.0f ? 1.0f : (1.0f - b) / s);
+}
+
+/* Gives the soft-light of a backdrop channel by a source channel. */
+static float
+software_soft_light(
+	float b,
+	float s)
+{
+	float d;
+
+	if (s <= 0.5f)
+		return b - (1.0f - 2.0f * s) * b * (1.0f - b);
+	d = b <= 0.25f ? ((16.0f * b - 12.0f) * b + 4.0f) * b : sqrtf(b);
+	return b + (2.0f * s - 1.0f) * (d - b);
+}
+
+/* Gives one channel of a separable blend of a backdrop and a source (PAINT_BLEND_MULTIPLY to PAINT_BLEND_EXCLUSION). */
+static float
+software_mix_channel(
+	int mode,
+	float b,
+	float s)
+{
+	/* The formula of the mode. */
+	switch (mode) {
+	case PAINT_BLEND_MULTIPLY:
+		return b * s;
+	case PAINT_BLEND_SCREEN:
+		return b + s - b * s;
+	case PAINT_BLEND_OVERLAY:
+		return b <= 0.5f ? s * 2.0f * b : s + (2.0f * b - 1.0f) - s * (2.0f * b - 1.0f);
+	case PAINT_BLEND_DARKEN:
+		return b < s ? b : s;
+	case PAINT_BLEND_LIGHTEN:
+		return b > s ? b : s;
+	case PAINT_BLEND_COLOR_DODGE:
+		return software_dodge(b, s);
+	case PAINT_BLEND_COLOR_BURN:
+		return software_burn(b, s);
+	case PAINT_BLEND_HARD_LIGHT:
+		return s <= 0.5f ? b * 2.0f * s : b + (2.0f * s - 1.0f) - b * (2.0f * s - 1.0f);
+	case PAINT_BLEND_SOFT_LIGHT:
+		return software_soft_light(b, s);
+	case PAINT_BLEND_DIFFERENCE:
+		return b > s ? b - s : s - b;
+	case PAINT_BLEND_EXCLUSION:
+		return b + s - 2.0f * b * s;
+	default:
+		return s;
+	}
+}
+
+/* Gives the blend of a source color with a backdrop color by a mode (PAINT_BLEND_MULTIPLY and up). */
+static void
+software_mix_color(
+	int mode,
+	const float *b,
+	const float *s,
+	float *out)
+{
+	int i;
+
+	/* A separable mode blends each channel by itself. */
+	if (mode < PAINT_BLEND_HUE) {
+		for (i = 0; i < 3; i++)
+			out[i] = software_mix_channel(mode, b[i], s[i]);
+		return;
+	}
+
+	/* Hue and color take the backdrop's luminosity (hue also its saturation). */
+	if (mode == PAINT_BLEND_HUE || mode == PAINT_BLEND_COLOR) {
+		for (i = 0; i < 3; i++)
+			out[i] = s[i];
+		if (mode == PAINT_BLEND_HUE)
+			software_set_sat(out, software_sat(b));
+		software_set_lum(out, software_lum(b));
+		return;
+	}
+
+	/* Saturation keeps the backdrop's hue and luminosity; luminosity keeps its color. */
+	for (i = 0; i < 3; i++)
+		out[i] = b[i];
+	if (mode == PAINT_BLEND_SATURATION) {
+		software_set_sat(out, software_sat(s));
+		software_set_lum(out, software_lum(b));
+		return;
+	}
+	software_set_lum(out, software_lum(s));
+}
+
+/*
+ * Lays a group's drawing over the page blended by a mode (PAINT_BLEND_*): each pixel of the
+ * page is the backdrop, its alpha its coverage, over the ground of the pass where it is not covered (0 black, 1 white).
+ */
+static void
+software_group_mix(
+	struct paint_bitmap *bitmap,
+	int first_x,
+	int first_y,
+	int width,
+	int height,
+	const float *pixels,
+	const float *alpha,
+	int mode,
+	int ground)
+{
+	float backdrop[3];
+	float source[3];
+	float mixed[3];
+	float result;
+	float under;
+	float over;
+	float out;
+	uint32_t base;
+	size_t at;
+	int index;
+	int channel;
+	int x;
+	int y;
+
+	for (y = 0; y < height; y++) {
+		for (x = 0; x < width; x++) {
+			index = y * width + x;
+			if (alpha[index] <= 0.0f)
+				continue;
+			at = (size_t)(first_y + y) * (size_t)bitmap->width + (size_t)(first_x + x);
+			over = alpha[index] > 1.0f ? 1.0f : alpha[index];
+			under = (float)(bitmap->pixels[at] >> 24) / 255.0f;
+			for (channel = 0; channel < 3; channel++) {
+				backdrop[channel] = (float)((bitmap->pixels[at] >> (16 - 8 * channel)) & 0xffU) / 255.0f;
+				if (under > 0.0f)
+					backdrop[channel] = (backdrop[channel] - (1.0f - under) * (float)ground) / under;
+				backdrop[channel] = backdrop[channel] < 0.0f ? 0.0f : backdrop[channel] > 1.0f ? 1.0f : backdrop[channel];
+				source[channel] = pixels[3 * index + channel];
+			}
+			if (mode >= PAINT_BLEND_MULTIPLY)
+				software_mix_color(mode, backdrop, source, mixed);
+			out = mode == PAINT_BLEND_PLUS_LIGHTER ? (over + under > 1.0f ? 1.0f : over + under) : over + under * (1.0f - over);
+			base = (uint32_t)(out * 255.0f + 0.5f) << 24;
+			for (channel = 0; channel < 3; channel++) {
+				if (mode == PAINT_BLEND_PLUS_LIGHTER)
+					result = over * source[channel] + under * backdrop[channel];
+				else
+					result = over * ((1.0f - under) * source[channel] + under * mixed[channel]) + (1.0f - over) * under * backdrop[channel];
+				result = result > 1.0f ? 1.0f : result;
+				result += (1.0f - out) * (float)ground;
+				base |= (uint32_t)(result * 255.0f + 0.5f) << (16 - 8 * channel);
+			}
+			bitmap->pixels[at] = base;
+		}
+	}
+}
+
 /*
  * Reports whether a group's mark changes what is drawn: whether it turns what it holds, or has a filter the CPU renderer
  * draws (a url is not drawn).  A group that has none is only its items, drawn as they are by every renderer.
@@ -2234,8 +2520,8 @@ paint_group_draws(
 {
 	int index;
 
-	/* A group that turns what it holds, or that is masked, is drawn apart. */
-	if (group->transformed || group->masked)
+	/* A group that turns what it holds, is masked, blends with what is under it or isolates what it holds is drawn apart. */
+	if (group->transformed || group->masked || group->blend != 0 || group->isolate)
 		return 1;
 	for (index = 0; index < group->filter_count; index++) {
 		if (group->filters[index].kind != CSS_FILTER_URL)
@@ -2319,6 +2605,96 @@ paint_software_group(
 	}
 	free(pixels);
 	free(alpha);
+	return 0;
+}
+
+/*
+ * Draws a group that blends with what is under it, over the page up to it, into an opaque picture of the group's
+ * rectangle (cut to the clip) in the target's pixels.  A rectangle of no pixels gives a width of 0.  The caller frees
+ * the pixels.
+ */
+int
+paint_software_blended(
+	const struct paint_list *list,
+	struct text_system *text,
+	size_t start,
+	size_t end,
+	const struct paint_scroll *scroll,
+	int target_width,
+	int target_height,
+	const struct paint_clip *clip,
+	const struct paint_video_state *video,
+	struct paint_group_picture *out)
+{
+	const struct paint_item *group;
+	struct paint_video_state inner;
+	struct paint_bitmap target;
+	struct paint_clip region;
+	float *pixels;
+	float *alpha;
+	uint32_t canvas;
+	int x;
+	int y;
+	int error;
+
+	memset(out, 0, sizeof(*out));
+	memset(&target, 0, sizeof(target));
+	target.width = target_width;
+	target.height = target_height;
+	group = wb_vector_at(&list->items, start);
+	error = software_group_colors(list, text, start, end, scroll, &target, clip, video, &out->x, &out->y, &out->width, &out->height, &pixels, &alpha);
+	if (error != 0 || out->width == 0) {
+		memset(out, 0, sizeof(*out));
+		return error;
+	}
+
+	/* What is painted before it, over the canvas, inside the group's rectangle only. */
+	error = paint_bitmap_create(&target, target_width, target_height);
+	if (error != 0) {
+		free(pixels);
+		free(alpha);
+		memset(out, 0, sizeof(*out));
+		return error;
+	}
+	canvas = paint_canvas_pixel(list->canvas_color);
+	for (y = out->y; y < out->y + out->height; y++) {
+		for (x = out->x; x < out->x + out->width; x++)
+			target.pixels[(size_t)y * (size_t)target_width + (size_t)x] = canvas;
+	}
+	memset(&region, 0, sizeof(region));
+	region.left = (float)out->x;
+	region.top = (float)out->y;
+	region.right = (float)(out->x + out->width);
+	region.bottom = (float)(out->y + out->height);
+	region.pixel_left = out->x;
+	region.pixel_top = out->y;
+	region.pixel_right = out->x + out->width;
+	region.pixel_bottom = out->y + out->height;
+	memset(&inner, 0, sizeof(inner));
+	if (video != NULL) {
+		inner.picture = video->picture;
+		inner.picture_context = video->picture_context;
+	}
+	error = software_items(list, text, 0, start, scroll, &target, &inner, NULL, &region);
+	if (error == 0) {
+		software_group_mix(&target, out->x, out->y, out->width, out->height, pixels, alpha, group->blend, 0);
+		out->pixels = malloc((size_t)out->width * (size_t)out->height * sizeof(uint32_t));
+		if (out->pixels == NULL)
+			error = ENOMEM;
+	}
+	free(pixels);
+	free(alpha);
+	if (error != 0) {
+		paint_bitmap_release(&target);
+		memset(out, 0, sizeof(*out));
+		return error;
+	}
+	for (y = 0; y < out->height; y++) {
+		for (x = 0; x < out->width; x++)
+			out->pixels[(size_t)y * (size_t)out->width + (size_t)x] =
+			    target.pixels[(size_t)(out->y + y) * (size_t)target_width + (size_t)(out->x + x)] | 0xff000000U;
+	}
+	paint_bitmap_release(&target);
 	return 0;
 }
 
