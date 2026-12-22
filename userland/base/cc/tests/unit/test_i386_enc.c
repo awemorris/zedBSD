@@ -2435,6 +2435,14 @@ test_enc_apply_fixup(void)
 	check_expected_text("call foo\nfoo:", (const unsigned char *)"\xE8\x00\x00\x00\x00", 5);
 	check_expected_text("jmp 2f\n1: nop\n2: jmp 1b", (const unsigned char *)"\xEB\x01\x90\xEB\xFD", 5);
 
+	/* A selector of a far pointer and an unsigned byte that are distances of labels, before or after, fold into numbers. */
+	check_expected_text("a: .quad 0\nb: ljmp $(b - a), $0", (const unsigned char *)"\0\0\0\0\0\0\0\0\xEA\0\0\0\0\x08\0", 15);
+	check_expected_text("ljmp $(b - a), $0\na: .quad 0\nb:", (const unsigned char *)"\xEA\0\0\0\0\x08\0\0\0\0\0\0\0\0\0", 15);
+	check_expected_text("a: int $(b - a - 2)\nnop\nb:", (const unsigned char *)"\xCD\x01\x90", 3);
+	check_expected_text("a: movb $(b - a), %al\nb:", (const unsigned char *)"\xB0\x02", 2);
+	check_rejected("ljmp $foo, $0");
+	check_rejected("int $foo");
+
 	/* A 32-bit PC-relative field wraps modulo 2^32: a distance back by 2^31 or more lands where the matching distance forward does. */
 	check_expected_text("jmp .+2147483648", (const unsigned char *)"\xE9\xFB\xFF\xFF\x7F", 5);
 	check_expected_text("jmp .-2147483648", (const unsigned char *)"\xE9\xFB\xFF\xFF\x7F", 5);
