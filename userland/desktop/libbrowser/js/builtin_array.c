@@ -349,7 +349,11 @@ array_is_array(
 	return 0;
 }
 
-/* Array.of(...items). */
+/*
+ * Array.of(...items): an object made by this when it is a constructor
+ * (else an array) given the number of items, each item defined in turn,
+ * then its length.
+ */
 static int
 array_of(
 	struct vm_realm *realm,
@@ -358,15 +362,53 @@ array_of(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_cell *roots[2];
+	vm_value length_value;
+	unsigned registered;
+	unsigned root_index;
+	unsigned index;
+	int construct;
 	int status;
 
-	UNUSED_PARAMETER(this_value);
+	/* A constructor makes the result, except this realm's Array, whose plain array is built by js_builtin_array. */
+	construct = vm_value_is_constructor(this_value);
+	if (!construct || array_is_own_constructor(realm, this_value))
+		return js_builtin_array(realm, args, count, result);
 
-	/* The items as an array. */
-	status = js_builtin_array(realm, args, count, result);
+	/* The result and the current value survive every callback. */
+	memset(roots, 0, sizeof(roots));
+	registered = 0;
+	for (root_index = 0; root_index < 2U; root_index++) {
+		status = vm_heap_add_root(realm->heap, &roots[root_index]);
+		if (status != 0)
+			goto cleanup;
+		registered++;
+	}
+
+	/* The constructor given the number of items. */
+	length_value = array_index_value(count);
+	status = vm_construct(realm, this_value, &length_value, 1, this_value, result);
 	if (status != 0)
-		return status;
-	return 0;
+		goto cleanup;
+	roots[0] = vm_value_as_cell(*result);
+
+	/* Each item as an own data property (a refusal throws). */
+	for (index = 0; index < count; index++) {
+		status = array_from_put(realm, *result, 1, index, VM_VALUE_UNDEFINED, VM_VALUE_UNDEFINED, args[index], &roots[1]);
+		if (status != 0)
+			goto cleanup;
+	}
+
+	/* The length at the end (a refusal throws). */
+	status = array_set_length(realm, *result, (double)count);
+
+	/* The completed object is returned to the caller. */
+cleanup:
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
+	}
+	return status;
 }
 
 /*
