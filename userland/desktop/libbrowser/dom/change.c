@@ -308,6 +308,13 @@ change_note(
 
 	case DOM_CHANGE_ATTRIBUTE:
 	case DOM_CHANGE_STATE:
+		/*
+		 * The hook is told the name alone, which it reads as the attribute of no namespace: the value an attribute of
+		 * another namespace had is not that one's, so it is not told (not known).
+		 */
+		if (ns != DOM_NS_NONE)
+			old_value = NULL;
+
 		/* Selectors look at attributes and states of the element, its ancestors and its preceding siblings: what they can restyle, unless the engine says. */
 		scope = DOM_RESTYLE_SUBTREE | DOM_RESTYLE_SIBLINGS;
 		if (document->change_scope != NULL && node->type == DOM_ELEMENT)
@@ -318,6 +325,8 @@ change_note(
 		} else {
 			if ((scope & DOM_RESTYLE_SUBTREE) != 0U)
 				bits |= DOM_CHANGED_STYLE_SUBTREE;
+			else if ((scope & DOM_RESTYLE_SELF) != 0U)
+				bits |= DOM_CHANGED_STYLE;
 			if ((scope & DOM_RESTYLE_SIBLINGS) != 0U)
 				bits |= DOM_CHANGED_STYLE_SIBLINGS;
 		}

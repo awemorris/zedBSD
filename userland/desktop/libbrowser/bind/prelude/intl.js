@@ -516,11 +516,65 @@
       function digitsTag(value, name) {
         if (value !== undefined && !/^[a-z0-9]{3,8}(-[a-z0-9]{3,8})*$/i.test(value)) throw new RangeError('Invalid ' + name + ' : ' + value);
       }
+      // The pattern of a format as tokens, and the fields it shows as resolvedOptions says them.
+      function makeFormat(data, dateStyle, timeStyle, hc, request) {
+        var pattern, extra, tokens, fields = {}, i, t;
+        if (dateStyle !== undefined || timeStyle !== undefined) {
+          pattern = dateStyle !== undefined ? data.dates.dateStyles[dateStyle] : '';
+          if (timeStyle !== undefined) {
+            extra = styleTimePattern(data, timeStyle, hc);
+            pattern = dateStyle !== undefined ? data.dates.dateTime[dateStyle].replace(/\{([01])\}/g, function (m, d) { return d === '0' ? extra : pattern; }) : extra;
+          }
+        } else {
+          pattern = buildPattern(data, request);
+        }
+        pattern = mapFields(pattern, function (c, n) { return repeat(slotOf(c) === 'h' ? HOUR_SYMBOL[hc] : c, n); });
+        tokens = parseTokens(pattern);
+        for (i = 0; i < tokens.length; i++) {
+          t = tokens[i];
+          switch (t.c) {
+            case 'G': fields.era = t.n === 4 ? 'long' : t.n === 5 ? 'narrow' : 'short'; break;
+            case 'y': fields.year = t.n === 2 ? '2-digit' : 'numeric'; break;
+            case 'M': case 'L': fields.month = t.n === 1 ? 'numeric' : t.n === 2 ? '2-digit' : t.n === 3 ? 'short' : t.n === 4 ? 'long' : 'narrow'; break;
+            case 'E': case 'e': case 'c': fields.weekday = t.n === 4 ? 'long' : t.n >= 5 ? 'narrow' : 'short'; break;
+            case 'd': fields.day = t.n === 2 ? '2-digit' : 'numeric'; break;
+            case 'h': case 'H': case 'K': case 'k':
+              fields.hour = t.n === 2 ? '2-digit' : 'numeric';
+              fields.hourCycle = t.c === 'h' ? 'h12' : t.c === 'K' ? 'h11' : t.c === 'H' ? 'h23' : 'h24';
+              break;
+            case 'm': fields.minute = t.n === 2 ? '2-digit' : 'numeric'; break;
+            case 's': fields.second = t.n === 2 ? '2-digit' : 'numeric'; break;
+            case 'S': fields.fractionalSecondDigits = t.n; break;
+            case 'z': fields.timeZoneName = t.n >= 4 ? 'long' : 'short'; break;
+            case 'O': fields.timeZoneName = t.n >= 4 ? 'longOffset' : 'shortOffset'; break;
+            case 'v': fields.timeZoneName = t.n >= 4 ? 'longGeneric' : 'shortGeneric'; break;
+          }
+        }
+        return { tokens: tokens, fields: fields };
+      }
+      // The most formats a language keeps; past it the kept ones are dropped and made again when asked for.
+      var FORMATS_MAX = 256;
+      // The format of makeFormat, made once for each language and each key of the styles, the hour cycle and the fields (the formats share it, and nothing changes it).
+      function formatOf(data, dateStyle, timeStyle, hc, request) {
+        var kept = data._formats, key, made;
+        if (request === undefined) key = 'style ' + dateStyle + ' ' + timeStyle + ' ' + hc;
+        else key = hc + ' ' + SLOTS.map(function (s) { return request[s] === undefined ? '' : request[s].c + request[s].n; }).join(' ');
+        if (kept === undefined || kept.count >= FORMATS_MAX) {
+          kept = { count: 0, formats: OBJECT_CREATE(null) };
+          hidden(data, '_formats', kept);
+        }
+        made = kept.formats[key];
+        if (made === undefined) {
+          made = makeFormat(data, dateStyle, timeStyle, hc, request);
+          kept.formats[key] = made;
+          kept.count++;
+        }
+        return made;
+      }
       // What a format is: the options read as the specification reads them, the pattern for them and the options as resolved.
       function createState(locales, options, required, defaults) {
-        var requested = canonicalizeLocaleList(locales), calendar, numberingSystem, hour12, hourCycle, zone, resolved, data, extra;
-        var weekday, era, year, month, day, dayPeriod, hour, minute, second, fraction, zoneName, dateStyle, timeStyle, needDefaults, hc, i, request, pattern, tokens, keys;
-        var resolvedFields = {}, t;
+        var requested = canonicalizeLocaleList(locales), calendar, numberingSystem, hour12, hourCycle, zone, resolved, data;
+        var weekday, era, year, month, day, dayPeriod, hour, minute, second, fraction, zoneName, dateStyle, timeStyle, needDefaults, hc, request, made, keys;
         options = options === undefined ? OBJECT_CREATE(null) : toObject(options);
         getOption(options, 'localeMatcher', 'string', ['lookup', 'best fit'], 'best fit', WHO);
         calendar = getOption(options, 'calendar', 'string', undefined, undefined, WHO);
@@ -565,14 +619,8 @@
         // The hour cycle: the option, else the extension's, else the locale's.
         hc = hour12 !== undefined ? (hour12 ? data.hourCycle12 : data.hourCycle24) : hourCycle !== undefined ? hourCycle : resolved.keys.hc !== undefined ? resolved.keys.hc : data.hourCycle;
 
-        // The pattern.
-        if (dateStyle !== undefined || timeStyle !== undefined) {
-          pattern = dateStyle !== undefined ? data.dates.dateStyles[dateStyle] : '';
-          if (timeStyle !== undefined) {
-            extra = styleTimePattern(data, timeStyle, hc);
-            pattern = dateStyle !== undefined ? data.dates.dateTime[dateStyle].replace(/\{([01])\}/g, function (m, d) { return d === '0' ? extra : pattern; }) : extra;
-          }
-        } else {
+        // The pattern and the fields it shows: the same for every format of the language with the same styles, hour cycle and fields.
+        if (dateStyle === undefined && timeStyle === undefined) {
           request = {};
           if (weekday !== undefined) request.E = { c: 'E', n: weekday === 'long' ? 4 : weekday === 'narrow' ? 5 : 3 };
           if (era !== undefined) request.G = { c: 'G', n: era === 'long' ? 4 : era === 'narrow' ? 5 : 1 };
@@ -584,30 +632,8 @@
           if (second !== undefined) request.s = { c: 's', n: second === '2-digit' ? 2 : 1 };
           if (fraction !== undefined) request.S = { c: 'S', n: fraction };
           if (zoneName !== undefined) request.z = { c: zoneName === 'short' || zoneName === 'long' ? 'z' : zoneName.indexOf('Offset') >= 0 ? 'O' : 'v', n: zoneName.indexOf('short') === 0 ? 1 : 4 };
-          pattern = buildPattern(data, request);
         }
-        pattern = mapFields(pattern, function (c, n) { return repeat(slotOf(c) === 'h' ? HOUR_SYMBOL[hc] : c, n); });
-        tokens = parseTokens(pattern);
-        for (i = 0; i < tokens.length; i++) {
-          t = tokens[i];
-          switch (t.c) {
-            case 'G': resolvedFields.era = t.n === 4 ? 'long' : t.n === 5 ? 'narrow' : 'short'; break;
-            case 'y': resolvedFields.year = t.n === 2 ? '2-digit' : 'numeric'; break;
-            case 'M': case 'L': resolvedFields.month = t.n === 1 ? 'numeric' : t.n === 2 ? '2-digit' : t.n === 3 ? 'short' : t.n === 4 ? 'long' : 'narrow'; break;
-            case 'E': case 'e': case 'c': resolvedFields.weekday = t.n === 4 ? 'long' : t.n >= 5 ? 'narrow' : 'short'; break;
-            case 'd': resolvedFields.day = t.n === 2 ? '2-digit' : 'numeric'; break;
-            case 'h': case 'H': case 'K': case 'k':
-              resolvedFields.hour = t.n === 2 ? '2-digit' : 'numeric';
-              resolvedFields.hourCycle = t.c === 'h' ? 'h12' : t.c === 'K' ? 'h11' : t.c === 'H' ? 'h23' : 'h24';
-              break;
-            case 'm': resolvedFields.minute = t.n === 2 ? '2-digit' : 'numeric'; break;
-            case 's': resolvedFields.second = t.n === 2 ? '2-digit' : 'numeric'; break;
-            case 'S': resolvedFields.fractionalSecondDigits = t.n; break;
-            case 'z': resolvedFields.timeZoneName = t.n >= 4 ? 'long' : 'short'; break;
-            case 'O': resolvedFields.timeZoneName = t.n >= 4 ? 'longOffset' : 'shortOffset'; break;
-            case 'v': resolvedFields.timeZoneName = t.n >= 4 ? 'longGeneric' : 'shortGeneric'; break;
-          }
-        }
+        made = formatOf(data, dateStyle, timeStyle, hc, request);
 
         // The locale as resolved: the keywords of the extension that no option overrides.
         keys = [];
@@ -618,8 +644,8 @@
           data: data,
           locale: resolved.base + (keys.length > 0 ? '-u-' + keys.join('-') : ''),
           zone: zone,
-          tokens: tokens,
-          fields: resolvedFields,
+          tokens: made.tokens,
+          fields: made.fields,
           dateStyle: dateStyle,
           timeStyle: timeStyle,
           bound: null

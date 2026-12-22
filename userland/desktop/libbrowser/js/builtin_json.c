@@ -743,7 +743,7 @@ json_object_inner(
 		json_skip_space(parser);
 		unit = json_peek(parser);
 		if (unit != '"') {
-			status = json_fail(parser, "Expected a property roots->name in JSON");
+			status = json_fail(parser, "Expected property name or '}' in JSON");
 			if (status != 0)
 				return status;
 

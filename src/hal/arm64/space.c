@@ -33,6 +33,9 @@ _Static_assert(ARM64_USER_LIMIT - 1U <= (uintptr_t)INTPTR_MAX,
 #define BLOCK_FLAGS (PTE_VALID | PTE_AF | PTE_SH_INNER)
 #define PAGE_FLAGS (PTE_VALID | PTE_TABLE | PTE_AF | PTE_SH_INNER)
 
+/* Most pages a change drops from the TLBs one by one before it flushes them all. */
+#define ARM64_TLBI_PAGES_MAX 64U
+
 static uint64_t system_user_l0[512] __attribute__((aligned(ARM64_PAGE_SIZE)));
 static uint64_t system_kernel_l0[512] __attribute__((aligned(ARM64_PAGE_SIZE)));
 static uint64_t system_kernel_l1[512] __attribute__((aligned(ARM64_PAGE_SIZE)));
@@ -728,6 +731,39 @@ flush_locked(
 }
 
 /*
+ * Drops the stale translations of some pages of a space whose entries the
+ * caller has written invalid, on every CPU that has the space selected.
+ *
+ * The pages are named one by one; a range longer than that is worth, or one
+ * whose tables were unlinked, flushes everything, since a last-level
+ * invalidation leaves the cached walks that lead to an unlinked table.
+ */
+static void
+flush_pages_locked(
+	hal_space_t handle,
+	uintptr_t address,
+	size_t size,
+	bool tables_unlinked)
+{
+	bool active;
+
+	/* A space selected nowhere has nothing cached. */
+	active = space_active_anywhere(handle);
+	if (!active)
+		return;
+
+	/* An unlinked table or a long range: everything. */
+	if (tables_unlinked || size > ARM64_TLBI_PAGES_MAX * ARM64_PAGE_SIZE) {
+		arm64_flush_tlb();
+		return;
+	}
+
+	/* The pages alone. */
+	if (size != 0)
+		arm64_flush_tlb_pages(address, size / ARM64_PAGE_SIZE);
+}
+
+/*
  * Reports whether any CPU has a space selected.
  *
  * The caller has just changed the space's tables; the full barrier
@@ -851,6 +887,12 @@ walk_leaf(
 			if (page == NULL)
 				return NULL;
 			entry = (uintptr_t)page->memory | PTE_VALID | PTE_TABLE;
+
+			/*
+			 * Another CPU may walk the space meanwhile: the cleared
+			 * table must be visible before the entry leading to it.
+			 */
+			hal_wmb();
 			table[index] = entry;
 		}
 
@@ -864,73 +906,144 @@ walk_leaf(
 	return &table[(address >> 12) & 511U];
 }
 
-/* Reports whether a table has no valid entry. */
+/*
+ * Reports whether a table has no valid entry.  The search starts at one
+ * index, next to a cleared entry, where a table still in use most likely
+ * has its other entries.
+ */
 static int
 table_empty(
-	const uint64_t *table)
+	const uint64_t *table,
+	unsigned start)
 {
+	unsigned count;
 	unsigned index;
 
-	/* Looks for any valid entry. */
-	for (index = 0; index < 512U; index++) {
+	/* Looks for any valid entry, from the start round to the one before. */
+	index = start & 511U;
+	for (count = 0; count < 512U; count++) {
 		if ((table[index] & PTE_VALID) != 0)
 			return 0;
+		index = (index + 1U) & 511U;
 	}
 
 	/* The table is empty. */
 	return 1;
 }
 
-/*
- * Unlinks every empty table of a space, repeating until none is left
- * whose children all went, and reports them for freeing after the flush.
- */
+/* Takes the record of one of a space's tables out of the space's list. */
 static struct arm64_table_page *
-detach_empty_tables(
-	struct arm64_space *space)
+take_table_record(
+	struct arm64_space *space,
+	hal_physaddr_t memory)
 {
-	struct arm64_table_page *detached;
 	struct arm64_table_page **link;
 	struct arm64_table_page *page;
-	uint64_t parent_entry;
-	int again;
-	int empty;
 
-	/* Passes over the tables until a pass detaches nothing. */
-	detached = NULL;
-	do {
-		again = 0;
-		link = &space->tables;
-		while (*link != NULL) {
-			page = *link;
+	/* Finds the record of the table. */
+	link = &space->tables;
+	while (*link != NULL && (*link)->memory != memory)
+		link = &(*link)->next;
+	if (*link == NULL)
+		HAL_FATAL("detaching an unknown arm64 page table");
 
-			/* A table that still maps something stays. */
-			empty = table_empty(hal_pmem_to_kernel(page->memory));
-			if (!empty) {
-				link = &page->next;
-				continue;
-			}
+	/* Unlinks it from the list. */
+	page = *link;
+	*link = page->next;
+	page->next = NULL;
 
-			/* The parent entry must point at this very table. */
-			parent_entry = page->parent[page->parent_index];
-			if ((parent_entry & PTE_VALID) == 0 ||
-			    (parent_entry & PTE_ADDR) != (uintptr_t)page->memory)
-				HAL_FATAL("detaching an unlinked arm64 page table");
-
-			/* Unlinks the table from its parent and from the space's list. */
-			page->parent[page->parent_index] = 0;
-			*link = page->next;
-			page->next = detached;
-			detached = page;
-			again = 1;
-		}
-	} while (again);
-
-	/* Succeeded: the tables to free once no walker can reach them. */
-	return detached;
+	/* Succeeded: the record, in no list. */
+	return page;
 }
 
-/* Frees tables detached by detach_empty_tables(). */
+/*
+ * Unlinks the tables on the path to a user address that hold no valid
+ * entry, deepest first, prepends them to a list to free after the flush and
+ * reports how many went.  A table is looked for in the space's list only
+ * once it is found empty, so a path that keeps its tables reads one table.
+ */
+static unsigned
+detach_path(
+	struct arm64_space *space,
+	uintptr_t address,
+	struct arm64_table_page **detached)
+{
+	static const unsigned shifts[3] = {39, 30, 21};
+	struct arm64_table_page *page;
+	hal_physaddr_t memory;
+	uint64_t *entry[3];
+	uint64_t *table;
+	unsigned depth;
+	unsigned count;
+	unsigned start;
+	int empty;
+
+	/* Collects the table entries on the path, from level 0 down. */
+	table = space->l0;
+	for (depth = 0; depth < 3; depth++) {
+		entry[depth] = &table[(address >> shifts[depth]) & 511U];
+		if ((*entry[depth] & (PTE_VALID | PTE_TABLE)) != (PTE_VALID | PTE_TABLE))
+			break;
+		table = arm64_phys_to_direct((uintptr_t)(*entry[depth] & PTE_ADDR));
+	}
+
+	/* Unlinks the empty tables the entries lead to, deepest first. */
+	count = 0;
+	while (depth > 0) {
+		depth--;
+
+		/* A table that still maps something keeps the ones above it. */
+		memory = (hal_physaddr_t)(*entry[depth] & PTE_ADDR);
+		start = (unsigned)(address >> (shifts[depth] - 9U)) & 511U;
+		empty = table_empty(arm64_phys_to_direct((uintptr_t)memory), start);
+		if (!empty)
+			break;
+
+		/* The record must name this very entry as the table's parent. */
+		page = take_table_record(space, memory);
+		if (&page->parent[page->parent_index] != entry[depth])
+			HAL_FATAL("detaching an unlinked arm64 page table");
+
+		/* Unlinks the table and queues it. */
+		*entry[depth] = 0;
+		page->next = *detached;
+		*detached = page;
+		count++;
+	}
+
+	/* Succeeded: the number of tables unlinked. */
+	return count;
+}
+
+/*
+ * Unlinks the tables of a cleared range that hold no valid entry, prepends
+ * them to a list to free after the flush and reports how many went.  Only
+ * the tables on the range's paths can have become empty, one path for each
+ * last-level table the range touches.
+ */
+static unsigned
+detach_range_tables(
+	struct arm64_space *space,
+	uintptr_t address,
+	size_t size,
+	struct arm64_table_page **detached)
+{
+	uintptr_t end;
+	unsigned count;
+
+	/* Walks one path in each 2 MiB the range touches. */
+	count = 0;
+	end = address + size;
+	while (address < end) {
+		count += detach_path(space, address, detached);
+		address = (address | (uintptr_t)0x1fffffU) + 1U;
+	}
+
+	/* Succeeded: the number of tables unlinked. */
+	return count;
+}
+
+/* Frees tables detached by detach_range_tables(). */
 static void
 free_detached_tables(
 	struct arm64_table_page *page)
@@ -1175,17 +1288,91 @@ static uint64_t leaf_flags(uint32_t attr)
 	if(attr&HAL_SPACE_DEVICE)f|=PTE_ATTR(1);else if(attr&HAL_SPACE_NOCACHE)f|=PTE_ATTR(ARM64_ATTR_NORMAL_NC);
 	return f;
 }
-int hal_space_map(hal_space_t h,void *v,hal_physaddr_t p,size_t n,uint32_t attr)
+/*
+ * Maps managed RAM into a user space.
+ *
+ * Every entry the map writes was invalid, and no TLB holds a translation
+ * that faults, so no translation is dropped: the entries are only made
+ * visible to the table walkers before the caller goes on.
+ */
+int
+hal_space_map(
+	hal_space_t handle,
+	void *vaddr,
+	hal_physaddr_t paddr,
+	size_t size,
+	uint32_t attr)
 {
-	struct arm64_space *s=h;uintptr_t a=(uintptr_t)v,o;bool enabled;
-	if(!s||!valid_user(a,n)||(p&4095)||p>=hal_pmem_get_total_size()||n>hal_pmem_get_total_size()-p||
-	   !(attr&(HAL_SPACE_READ|HAL_SPACE_WRITE|HAL_SPACE_EXEC)))return HAL_ERR_INVALID;
-	if(!space_lock_handle(h,&s,&enabled))return HAL_ERR_STATE;
-	for(o=0;o<n;o+=4096){uint64_t *l=walk_leaf(s,a+o,0);if(l&&(*l&PTE_VALID)){space_unlock(s,enabled);return HAL_ERR_INVALID;}}
+	struct arm64_table_page *detached;
+	struct arm64_space *space;
+	uint64_t *leaf;
+	uintptr_t address;
+	uintptr_t offset;
+	uintptr_t rollback;
+	unsigned unlinked;
+	bool enabled;
+	int locked;
+
+	/* Requires a user range, a page-aligned range of RAM and some access. */
+	address = (uintptr_t)vaddr;
+	if (handle == NULL || !valid_user(address, size))
+		return HAL_ERR_INVALID;
+	if ((paddr & 4095U) != 0 || paddr >= hal_pmem_get_total_size() ||
+	    size > hal_pmem_get_total_size() - paddr)
+		return HAL_ERR_INVALID;
+	if ((attr & (HAL_SPACE_READ | HAL_SPACE_WRITE | HAL_SPACE_EXEC)) == 0)
+		return HAL_ERR_INVALID;
+
+	/* Holds the space for the whole change. */
+	locked = space_lock_handle(handle, &space, &enabled);
+	if (!locked)
+		return HAL_ERR_STATE;
+
+	/* Refuses a range of which any page is mapped already. */
+	for (offset = 0; offset < size; offset += ARM64_PAGE_SIZE) {
+		leaf = walk_leaf(space, address + offset, 0);
+		if (leaf != NULL && (*leaf & PTE_VALID) != 0) {
+			space_unlock(space, enabled);
+			return HAL_ERR_INVALID;
+		}
+	}
+
 	/* Code in the pages is fetched correctly once they are executable. */
-	sync_executable(p,n,attr);
-	for(o=0;o<n;o+=4096){uint64_t *l=walk_leaf(s,a+o,1);if(!l){struct arm64_table_page *detached;uintptr_t rollback;for(rollback=0;rollback<o;rollback+=4096){l=walk_leaf(s,a+rollback,0);if(l)*l=0;}detached=detach_empty_tables(s);hal_wmb();flush_locked(s);free_detached_tables(detached);space_unlock(s,enabled);return HAL_ERR_NOMEM;}*l=(p+o)|leaf_flags(attr);}
-	flush_locked(s);space_unlock(s,enabled);return HAL_OK;
+	sync_executable(paddr, size, attr);
+
+	/* Writes a leaf for each page, unwinding them all if a table cannot be made. */
+	for (offset = 0; offset < size; offset += ARM64_PAGE_SIZE) {
+		leaf = walk_leaf(space, address + offset, 1);
+		if (leaf == NULL) {
+			/* Clears the leaves written so far. */
+			for (rollback = 0; rollback < offset; rollback += ARM64_PAGE_SIZE) {
+				leaf = walk_leaf(space, address + rollback, 0);
+				if (leaf != NULL)
+					*leaf = 0;
+			}
+
+			/*
+			 * Unlinks the tables left empty, the failed page's own
+			 * among them, drops what another CPU of the space may
+			 * have cached of the leaves meanwhile, and fails.
+			 */
+			detached = NULL;
+			unlinked = detach_range_tables(space, address,
+			    offset + ARM64_PAGE_SIZE, &detached);
+			flush_pages_locked(space, address, offset, unlinked != 0);
+			free_detached_tables(detached);
+			space_unlock(space, enabled);
+			return HAL_ERR_NOMEM;
+		}
+		*leaf = (paddr + offset) | leaf_flags(attr);
+	}
+
+	/* Makes the leaves visible to every table walker; none was cached. */
+	arm64_publish_tables();
+	space_unlock(space, enabled);
+
+	/* Succeeded: the range is mapped. */
+	return HAL_OK;
 }
 int hal_space_prot_query(hal_space_t h,void *v,size_t n,uint32_t attr,uint32_t *flags)
 {
@@ -1202,23 +1389,70 @@ int hal_space_prot_query(hal_space_t h,void *v,size_t n,uint32_t attr,uint32_t *
 		if((old&PTE_RO)==0)old|=PTE_SW_DIRTY;
 		if(old&PTE_SW_DIRTY)observed|=HAL_SPACE_PAGE_DIRTY;
 		*l=old&~PTE_VALID;}
-	hal_wmb();flush_locked(s);
+	flush_pages_locked(s,a,n,false);
 	/* Pages that become executable get their code synchronized first. */
 	for(o=0;o<n;o+=4096){uint64_t *l=walk_leaf(s,a+o,0);sync_executable((hal_physaddr_t)(*l&PTE_ADDR),4096,attr);}
 	for(o=0;o<n;o+=4096){uint64_t *l=walk_leaf(s,a+o,0),old=*l;*l=(old&PTE_ADDR)|leaf_flags(attr)|(old&PTE_SW_DIRTY);}
-	hal_wmb();flush_locked(s);
+	/* The entries were invalid and are dropped from every TLB: only made visible. */
+	arm64_publish_tables();
 	for(o=0;o<n;o+=4096){uint64_t *l=walk_leaf(s,a+o,0),entry=*l;if(entry&PTE_AF)observed|=HAL_SPACE_PAGE_ACCESSED;if(entry&PTE_SW_DIRTY)observed|=HAL_SPACE_PAGE_DIRTY;}
 	if(flags)*flags=observed;
 	space_unlock(s,enabled);return HAL_OK;
 }
 int hal_space_prot(hal_space_t h,void *v,size_t n,uint32_t attr){return hal_space_prot_query(h,v,n,attr,NULL);}
-int hal_space_unmap(hal_space_t h,void *v,size_t n)
+/*
+ * Removes a user range's mappings.
+ *
+ * Only the tables on the range's paths are looked at for emptiness, and the
+ * TLBs drop the range's pages alone unless a table went with them.
+ */
+int
+hal_space_unmap(
+	hal_space_t handle,
+	void *vaddr,
+	size_t size)
 {
-	struct arm64_space *s=h;struct arm64_table_page *detached;uintptr_t a=(uintptr_t)v,o;bool enabled;if(!n)return HAL_OK;if(!s||!valid_user(a,n))return HAL_ERR_INVALID;
-	if(!space_lock_handle(h,&s,&enabled))return HAL_ERR_STATE;
-	for(o=0;o<n;o+=4096){uint64_t *l=walk_leaf(s,a+o,0);if(l)*l=0;}
-	detached=detach_empty_tables(s);hal_wmb();flush_locked(s);
-	free_detached_tables(detached);space_unlock(s,enabled);return HAL_OK;
+	struct arm64_table_page *detached;
+	struct arm64_space *space;
+	uint64_t *leaf;
+	uintptr_t address;
+	uintptr_t offset;
+	unsigned unlinked;
+	bool enabled;
+	int locked;
+
+	/* An empty range is nothing to remove. */
+	if (size == 0)
+		return HAL_OK;
+
+	/* Requires a user range. */
+	address = (uintptr_t)vaddr;
+	if (handle == NULL || !valid_user(address, size))
+		return HAL_ERR_INVALID;
+
+	/* Holds the space for the whole change. */
+	locked = space_lock_handle(handle, &space, &enabled);
+	if (!locked)
+		return HAL_ERR_STATE;
+
+	/* Clears each leaf. */
+	for (offset = 0; offset < size; offset += ARM64_PAGE_SIZE) {
+		leaf = walk_leaf(space, address + offset, 0);
+		if (leaf != NULL)
+			*leaf = 0;
+	}
+
+	/* Unlinks the tables that became empty, then drops the stale translations. */
+	detached = NULL;
+	unlinked = detach_range_tables(space, address, size, &detached);
+	flush_pages_locked(space, address, size, unlinked != 0);
+
+	/* Frees the tables once no walker can reach them. */
+	free_detached_tables(detached);
+	space_unlock(space, enabled);
+
+	/* Succeeded: the range is unmapped. */
+	return HAL_OK;
 }
 int hal_space_query(hal_space_t h,void *v,uint32_t *flags)
 {
@@ -1234,7 +1468,7 @@ int hal_space_clear_flags(hal_space_t h,void *v,uint32_t flags)
 	/* AF is deliberately conservative.  DIRTY can become clean only after
 	 * write permission has already been revoked. */
 	if((flags&HAL_SPACE_PAGE_DIRTY)&&(*l&PTE_RO))*l&=~PTE_SW_DIRTY;
-	hal_wmb();flush_locked(s);space_unlock(s,enabled);return HAL_OK;
+	flush_pages_locked(s,(uintptr_t)v,4096,false);space_unlock(s,enabled);return HAL_OK;
 }
 /*
  * Drops the stale translations of a space on every CPU that may hold them.
@@ -1263,7 +1497,43 @@ hal_space_flush_tlb(
 	flush_locked(space);
 	space_unlock(space, enabled);
 }
-void hal_space_flush_tlb_range(hal_space_t h,void*v,size_t n){(void)v;if(n)hal_space_flush_tlb(h);}
+
+/*
+ * Drops the stale translations of a range of a space on every CPU that may
+ * hold them; the kernel's tables are flushed whole.
+ */
+void
+hal_space_flush_tlb_range(
+	hal_space_t handle,
+	void *vaddr,
+	size_t size)
+{
+	struct arm64_space *space;
+	uintptr_t first;
+	uintptr_t end;
+	bool enabled;
+	int locked;
+
+	/* An empty range has nothing stale. */
+	if (size == 0)
+		return;
+
+	/* The kernel's tables, and a range past the user half, go whole. */
+	first = (uintptr_t)vaddr & ~(uintptr_t)(ARM64_PAGE_SIZE - 1U);
+	end = (uintptr_t)vaddr + size;
+	if (handle == HAL_SPACE_SYS || end < first || end > ARM64_USER_LIMIT) {
+		hal_space_flush_tlb(handle);
+		return;
+	}
+	end = (end + ARM64_PAGE_SIZE - 1U) & ~(uintptr_t)(ARM64_PAGE_SIZE - 1U);
+
+	/* A user space is flushed under its lock, its pages alone. */
+	locked = space_lock_handle(handle, &space, &enabled);
+	if (!locked)
+		HAL_FATAL("invalid arm64 space flush");
+	flush_pages_locked(space, first, end - first, false);
+	space_unlock(space, enabled);
+}
 size_t hal_space_get_page_size(int level){if(level==1)return 4096;if(level==2)return 0x200000;if(level==3)return 0x40000000;return 0;}
 void hal_space_get_user_range(uintptr_t *minimum,uintptr_t *limit){if(minimum)*minimum=4096;if(limit)*limit=ARM64_USER_LIMIT;}
 /*

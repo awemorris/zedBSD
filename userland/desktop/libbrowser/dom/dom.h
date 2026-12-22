@@ -872,7 +872,7 @@ struct dom_node *dom_fragment_create(struct dom_document *document);
 struct dom_node *dom_template_content_create(struct dom_element *host);
 struct dom_element *dom_fragment_host(const struct dom_node *node);
 
-/* The bits of a node's change (change.c). */
+/* The bits of a node's change (change.c): STYLE is the node's own style, SUBTREE its descendants' as well. */
 #define DOM_CHANGED_STYLE		0x01U
 #define DOM_CHANGED_STYLE_SUBTREE	0x02U
 #define DOM_CHANGED_STYLE_SIBLINGS	0x04U
@@ -924,7 +924,8 @@ enum dom_change_kind {
 
 /*
  * What a change of an element's attribute or state can restyle (the answer of a document's change_scope hook, which the
- * style engine gives): nothing, the element and its descendants, its following siblings and theirs, or every element.
+ * style engine gives): nothing, the element alone, the element and its descendants, its following siblings and theirs, or every
+ * element.
  */
 #define DOM_RESTYLE_NONE	0x0U
 #define DOM_RESTYLE_SUBTREE	0x1U
@@ -932,6 +933,8 @@ enum dom_change_kind {
 #define DOM_RESTYLE_ALL		0x4U
 /* With the others: the change reaches what a box is made of apart from its style (the text of an attr(), for one). */
 #define DOM_RESTYLE_LAYOUT	0x8U
+/* The element itself, not what is below it (the elements that inherit from it are reached if its style comes out different). */
+#define DOM_RESTYLE_SELF	0x40U
 
 /* Called by dom_changes_take_style for a node with style bits: returns 0 to go on, or another value to stop (which is returned). */
 typedef int (*dom_change_visit)(void *context, struct dom_node *node, unsigned bits);

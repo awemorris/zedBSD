@@ -57,6 +57,8 @@ static int index_has_selector(struct css_sheet *sheet, struct wb_vector *list, c
 static int index_has_make(struct css_sheet *sheet, struct wb_vector *list, const struct css_compound *anchor, const struct css_compound *outer, const struct css_simple *has, int alone, unsigned *features);
 static int index_has_arguments(const struct css_selector *selector, unsigned *flags, struct wb_vector *names);
 static int index_has_name(struct wb_vector *names, int kind, struct vm_string *name);
+static void index_positions_build(struct css_sheet *sheet);
+static int index_positions_selector(struct wb_vector *list, struct wb_vector *tests, const struct css_selector *selector, unsigned outer, const struct css_compound *outer_compound);
 
 /*
  * Builds the rule index of a parsed sheet in its arena.
@@ -84,6 +86,9 @@ css_index_build(
 	error = index_has_build(sheet);
 	if (error != 0)
 		return error;
+
+	/* The positions of its classes and ids (without the memory for them, a change of a class or an id restyles as any other attribute's does). */
+	index_positions_build(sheet);
 
 	/* Files every selector of every rule under its key. */
 	index = &sheet->index;
@@ -899,4 +904,375 @@ index_has_name(
 	if (error != 0)
 		return ENOMEM;
 	return 0;
+}
+
+/* One name a selector mentions on its way into the positions: its kind and key, where it stands, and the compound it is in (and the one around the :is() or :not() it is the last compound of). */
+struct index_position_item {
+	int kind;
+	struct vm_string *key;
+	unsigned position;
+	const struct css_compound *compound;
+	const struct css_compound *outer;
+};
+
+/* Combines the position of a compound inside an argument with the position of the compound the argument is written in. */
+static unsigned
+index_position_combine(
+	unsigned outer,
+	unsigned inner)
+{
+	if (inner == CSS_POSITION_SELF)
+		return outer;
+	if ((outer & CSS_POSITION_WIDE) != 0U)
+		return outer | inner;
+	return inner;
+}
+
+/* Adds one name with its position to the list. */
+static int
+index_positions_add(
+	struct wb_vector *list,
+	int kind,
+	struct vm_string *key,
+	unsigned position,
+	const struct css_compound *compound,
+	const struct css_compound *outer)
+{
+	struct index_position_item item;
+
+	if (key == NULL)
+		return 0;
+	item.kind = kind;
+	item.key = key;
+	item.position = position;
+	item.compound = compound;
+	item.outer = outer;
+	return wb_vector_push(list, &item) != 0 ? ENOMEM : 0;
+}
+
+/* Lists the classes, ids and attributes a selector names, with their positions (outer: the position of the compound it is an argument of, outer_compound that compound when this selector's last compound is matched against the same element). */
+static int
+index_positions_selector(
+	struct wb_vector *list,
+	struct wb_vector *tests,
+	const struct css_selector *selector,
+	unsigned outer,
+	const struct css_compound *outer_compound)
+{
+	const struct css_compound *compound;
+	const struct css_compound *around;
+	const struct css_simple *simple;
+	struct css_name_test test;
+	unsigned position;
+	unsigned inner;
+	size_t index;
+	size_t at;
+	size_t argument;
+	int error;
+	int last;
+	int sibling;
+	int is_attribute;
+
+	/* Lists the names of each compound of the selector. */
+	for (index = 0; index < selector->count; index++) {
+		/*
+		 * Where the compound stands as the element it is matched against relates to the one styled: the last compound
+		 * is that element (with the compound around it when it is an argument of :is() or :not()), one before a sibling
+		 * combinator a sibling before it, any other an ancestor.
+		 */
+		compound = &selector->compounds[index];
+		around = NULL;
+		last = index + 1U == selector->count;
+		sibling = 0;
+		if (!last && selector->compounds[index + 1U].combinator == CSS_COMBINATOR_NEXT)
+			sibling = 1;
+		else if (!last && selector->compounds[index + 1U].combinator == CSS_COMBINATOR_SUBSEQUENT)
+			sibling = 1;
+		if (last) {
+			inner = CSS_POSITION_SELF;
+			around = outer_compound;
+		} else if (sibling) {
+			inner = CSS_POSITION_SIBLINGS;
+		} else {
+			inner = CSS_POSITION_SUBTREE;
+		}
+		position = index_position_combine(outer, inner);
+
+		/* A ::slotted() reaches elements of another tree (wide), and a ::part() the ones below the host. */
+		for (at = 0; at < compound->count; at++) {
+			/* A ::slotted() styles the nodes a slot was given, not the element. */
+			if (compound->simples[at].kind == CSS_SIMPLE_SLOTTED)
+				position |= CSS_POSITION_WIDE;
+
+			/* A ::part() styles an element of the shadow tree below the one it matches. */
+			if (compound->simples[at].kind == CSS_SIMPLE_PART && position == CSS_POSITION_SELF)
+				position = CSS_POSITION_SUBTREE;
+		}
+
+		/* Lists each class and id of the compound, and each attribute selector on class or id, then the names of its arguments. */
+		for (at = 0; at < compound->count; at++) {
+			/* Tells the simple selector apart by what it names. */
+			simple = &compound->simples[at];
+			error = 0;
+			switch (simple->kind) {
+			case CSS_SIMPLE_CLASS:
+				error = index_positions_add(list, INDEX_KIND_CLASS, simple->name, position, compound, around);
+				break;
+			case CSS_SIMPLE_ID:
+				error = index_positions_add(list, INDEX_KIND_ID, simple->name, position, compound, around);
+				break;
+			case CSS_SIMPLE_ATTRIBUTE:
+				/* Only one on class or id is tested by its value. */
+				is_attribute = 0;
+				if (simple->name != NULL && vm_string_equal_ascii(simple->name, "class"))
+					is_attribute = 1;
+				else if (simple->name != NULL && vm_string_equal_ascii(simple->name, "id"))
+					is_attribute = 1;
+				if (!is_attribute)
+					break;
+
+				/* Lists it with its position. */
+				test.simple = simple;
+				test.position = position;
+				test.is_class = vm_string_equal_ascii(simple->name, "class");
+				error = wb_vector_push(tests, &test) != 0 ? ENOMEM : 0;
+				break;
+			default:
+				break;
+			}
+			if (error != 0)
+				return error;
+
+			/* A :has() is traced apart (its arguments are another element's). */
+			if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS && simple->pseudo == CSS_PSEUDO_HAS)
+				continue;
+
+			/*
+			 * Lists the names of each argument: one of :host-context() at an ancestor of the host, one of :is() or :not()
+			 * at the compound's own position (its last compound matched against the same element), and any other at the
+			 * compound's position.
+			 */
+			for (argument = 0; argument < simple->argument_count; argument++) {
+				if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS && simple->pseudo == CSS_PSEUDO_HOST_CONTEXT)
+					error = index_positions_selector(list, tests, &simple->arguments[argument], index_position_combine(position, CSS_POSITION_SUBTREE), NULL);
+				else if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS && simple->pseudo == CSS_PSEUDO_IS)
+					error = index_positions_selector(list, tests, &simple->arguments[argument], position, compound);
+				else if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS && simple->pseudo == CSS_PSEUDO_NOT)
+					error = index_positions_selector(list, tests, &simple->arguments[argument], position, compound);
+				else
+					error = index_positions_selector(list, tests, &simple->arguments[argument], position, NULL);
+				if (error != 0)
+					return error;
+			}
+		}
+	}
+
+	/* Succeeded: every name is listed. */
+	return 0;
+}
+
+/* Orders two position items by kind, key, position and compound. */
+static int
+index_position_compare(
+	const void *left,
+	const void *right)
+{
+	const struct index_position_item *a;
+	const struct index_position_item *b;
+
+	a = left;
+	b = right;
+	if (a->kind != b->kind)
+		return a->kind < b->kind ? -1 : 1;
+	if (a->key != b->key)
+		return (uintptr_t)a->key < (uintptr_t)b->key ? -1 : 1;
+	if (a->position != b->position)
+		return a->position < b->position ? -1 : 1;
+	if (a->compound != b->compound)
+		return (uintptr_t)a->compound < (uintptr_t)b->compound ? -1 : 1;
+	if (a->outer != b->outer)
+		return (uintptr_t)a->outer < (uintptr_t)b->outer ? -1 : 1;
+	return 0;
+}
+
+/* Counts the distinct keys of one kind among sorted position items. */
+static size_t
+index_position_keys(
+	const struct index_position_item *items,
+	size_t count,
+	int kind)
+{
+	size_t keys;
+	size_t position;
+
+	keys = 0;
+	for (position = 0; position < count; position++) {
+		if (items[position].kind != kind)
+			continue;
+		if (position > 0 && items[position - 1U].kind == kind && items[position - 1U].key == items[position].key)
+			continue;
+		keys++;
+	}
+	return keys;
+}
+
+/*
+ * Builds the tables of the positions of the names a sheet's selectors (and @scope roots and limits) name.  Without the
+ * memory for them the sheet has none (not valid): a change of a class or an id is then told without them.
+ */
+static void
+index_positions_build(
+	struct css_sheet *sheet)
+{
+	struct css_name_positions *positions;
+	const struct css_rule *rule;
+	const struct css_scope *scope;
+	struct index_position_item *items;
+	struct wb_vector list;
+	struct wb_vector tests;
+	struct wb_vector uses;
+	struct css_name_use use;
+	struct css_index_table *table;
+	size_t index;
+	size_t at;
+	size_t start;
+	size_t position;
+	size_t first;
+	size_t conditional;
+	unsigned self;
+	unsigned wide;
+	int error;
+
+	/* Starts with no tables (not valid) and empty lists. */
+	positions = &sheet->positions;
+	memset(positions, 0, sizeof(*positions));
+	wb_vector_init(&list, sizeof(struct index_position_item));
+	wb_vector_init(&tests, sizeof(struct css_name_test));
+	wb_vector_init(&uses, sizeof(struct css_name_use));
+
+	/* Lists the names of each rule's selectors, and of its @scope roots and limits (which stand above the element styled). */
+	error = 0;
+	for (index = 0; index < sheet->rule_count && error == 0; index++) {
+		/* The rule's own selectors. */
+		rule = &sheet->rules[index];
+		for (at = 0; at < rule->selector_count && error == 0; at++)
+			error = index_positions_selector(&list, &tests, &rule->selectors[at], CSS_POSITION_SELF, NULL);
+
+		/* The roots and limits of each @scope it is in, the innermost first. */
+		for (scope = rule->scope; scope != NULL && error == 0; scope = scope->parent) {
+			for (at = 0; at < scope->root_count && error == 0; at++)
+				error = index_positions_selector(&list, &tests, &scope->roots[at], CSS_POSITION_SUBTREE, NULL);
+			for (at = 0; at < scope->limit_count && error == 0; at++)
+				error = index_positions_selector(&list, &tests, &scope->limits[at], CSS_POSITION_SUBTREE, NULL);
+		}
+	}
+
+	/* Sorts the names so that each key's uses are one run. */
+	items = list.items;
+	if (error == 0 && list.count != 0)
+		qsort(items, list.count, sizeof(*items), index_position_compare);
+
+	/* Makes the tables of ids and classes, one bucket for each key. */
+	if (error == 0)
+		error = index_table_make(&sheet->arena, &positions->ids, index_position_keys(items, list.count, INDEX_KIND_ID));
+	if (error == 0)
+		error = index_table_make(&sheet->arena, &positions->classes, index_position_keys(items, list.count, INDEX_KIND_CLASS));
+
+	/* Each key's uses: one for every position that needs no test (the element's own, or too many to test), then the compounds to test. */
+	start = 0;
+	while (error == 0 && start < list.count) {
+		/* Sorts the key's run into the positions that need no test and the count of those that do. */
+		self = 0U;
+		wide = 0U;
+		conditional = 0;
+		for (position = start; position < list.count; position++) {
+			/* The run ends at another kind or key. */
+			if (items[position].kind != items[start].kind)
+				break;
+			if (items[position].key != items[start].key)
+				break;
+
+			/* The element's own position and a wide one need no test; any other does. */
+			if (items[position].position == CSS_POSITION_SELF)
+				self = CSS_POSITION_SELF;
+			else if ((items[position].position & CSS_POSITION_WIDE) != 0U)
+				wide |= items[position].position;
+			else
+				conditional++;
+		}
+
+		/* Too many to test one by one: they all count without a test. */
+		first = uses.count;
+		if (conditional > CSS_NAME_USES_MAX) {
+			for (at = start; at < position; at++)
+				wide |= items[at].position;
+			conditional = 0;
+		}
+
+		/* One use for the positions that need no test. */
+		if ((self | wide) != 0U) {
+			use.compound = NULL;
+			use.outer = NULL;
+			use.position = self | wide;
+			error = wb_vector_push(&uses, &use) != 0 ? ENOMEM : 0;
+		}
+
+		/* One use for each distinct compound to test at another position. */
+		for (at = start; error == 0 && conditional != 0 && at < position; at++) {
+			/* The element's own position and a wide one are counted already. */
+			if (items[at].position == CSS_POSITION_SELF)
+				continue;
+			if ((items[at].position & CSS_POSITION_WIDE) != 0U)
+				continue;
+
+			/* One the same as the one before it is there already. */
+			if (at > start && index_position_compare(&items[at - 1U], &items[at]) == 0)
+				continue;
+
+			/* Adds the use. */
+			use.compound = items[at].compound;
+			use.outer = items[at].outer;
+			use.position = items[at].position;
+			error = wb_vector_push(&uses, &use) != 0 ? ENOMEM : 0;
+		}
+
+		/* Files the run of uses under the key, and goes on to the next key. */
+		table = items[start].kind == INDEX_KIND_ID ? &positions->ids : &positions->classes;
+		if (error == 0)
+			index_table_insert(table, items[start].key, (uint32_t)first, (uint32_t)(uses.count - first));
+		start = position;
+	}
+
+	/* Copies the uses into the sheet's arena. */
+	if (error == 0 && uses.count != 0) {
+		positions->uses = wb_arena_alloc(&sheet->arena, uses.count * sizeof(struct css_name_use));
+		if (positions->uses == NULL)
+			error = ENOMEM;
+		else
+			memcpy(positions->uses, uses.items, uses.count * sizeof(struct css_name_use));
+	}
+
+	/* Copies the attribute selectors on class and id into the sheet's arena. */
+	if (error == 0 && tests.count != 0) {
+		positions->tests = wb_arena_alloc(&sheet->arena, tests.count * sizeof(struct css_name_test));
+		if (positions->tests == NULL)
+			error = ENOMEM;
+		else
+			memcpy(positions->tests, tests.items, tests.count * sizeof(struct css_name_test));
+		positions->test_count = tests.count;
+	}
+
+	/* Frees the lists. */
+	wb_vector_release(&list);
+	wb_vector_release(&tests);
+	wb_vector_release(&uses);
+
+	/* Leaves none of what was made without the memory for the rest (what the arena gave stays with the sheet). */
+	if (error != 0) {
+		memset(positions, 0, sizeof(*positions));
+		return;
+	}
+
+	/* Succeeded: the tables can be read. */
+	positions->valid = 1;
 }

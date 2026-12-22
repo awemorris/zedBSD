@@ -169,4 +169,12 @@ int wb_os_heap_in_use(size_t *bytes);
  */
 int wb_os_physical_memory(uint64_t *bytes);
 
+/*
+ * Reports the processors the system has online (*count).  Returns 0, or
+ * ENOTSUP when the system does not tell it (*count is then 0).
+ * POSIX: sysconf's _SC_NPROCESSORS_ONLN, where defined.
+ * Windows: GetSystemInfo's dwNumberOfProcessors.
+ */
+int wb_os_processor_count(unsigned *count);
+
 #endif
