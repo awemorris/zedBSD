@@ -131,6 +131,8 @@ struct net_send {
 	int mode;
 	/* Whether it loads a document nested in another (an iframe). */
 	int frame;
+	/* How it uses the HTTP cache: a NET_CACHE_* (0 is the default mode). */
+	int cache;
 };
 
 /* The modes of a request (net_send). */
@@ -196,6 +198,20 @@ enum net_referrer_policy {
  */
 #define NET_REDIRECT_FOLLOW 0
 #define NET_REDIRECT_MANUAL 1
+
+/*
+ * How a request uses the HTTP cache (net_send cache; the cache modes of
+ * Fetch): the default (a fresh response answers, a stale one with a
+ * validator is revalidated), neither reading nor writing it, bypassing it
+ * for reading, always revalidating, taking any response kept, or taking one
+ * kept and failing when there is none.
+ */
+#define NET_CACHE_DEFAULT	0
+#define NET_CACHE_NO_STORE	1
+#define NET_CACHE_RELOAD	2
+#define NET_CACHE_NO_CACHE	3
+#define NET_CACHE_FORCE_CACHE	4
+#define NET_CACHE_ONLY_IF_CACHED 5
 
 /*
  * How far the bytes of a response read so far go (net_http_framing_update):

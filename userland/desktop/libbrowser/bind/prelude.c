@@ -5529,6 +5529,9 @@ static const char *const prelude_mode_names[] = {"cors", "same-origin", "no-cors
 /* The names of a request's redirect mode, in the order of the BIND_REDIRECT_* values.  Read only, for the life of the program. */
 static const char *const prelude_redirect_names[] = {"follow", "error", "manual"};
 
+/* The names of a request's cache mode, in the order of the BIND_CACHE_* values.  Read only, for the life of the program. */
+static const char *const prelude_cache_names[] = {"default", "no-store", "reload", "no-cache", "force-cache", "only-if-cached"};
+
 /* A script request under way: its number, the script's callback (a heap root) and the host's handle. */
 struct bind_request_pending {
 	struct bind_request_pending *next;
@@ -5956,10 +5959,11 @@ prelude_request_headers(
 }
 
 /*
- * send(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy): starts a request; returns
+ * send(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache): starts a request; returns
  * its number.  The body is a string (as UTF-8), an ArrayBuffer or a view (as bytes), or undefined or null for none.
  * referrer is "about:client" or absent for the document, "" for none, or a URL of the document's origin;
- * referrerPolicy is a referrer policy's token, or "" or absent for the document's.
+ * referrerPolicy is a referrer policy's token, or "" or absent for the document's; cache is a cache mode's name, or
+ * absent for the default.
  */
 static int
 prelude_send(
@@ -5993,6 +5997,7 @@ prelude_send(
 	int credentials;
 	int mode;
 	int redirect;
+	int cache;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -6024,6 +6029,8 @@ prelude_send(
 		status = prelude_utf8_argument(args, count, 8, &policy, &has_policy);
 	if (status == 0)
 		status = prelude_choice_argument(realm, args, count, 9, prelude_redirect_names, 3, &redirect);
+	if (status == 0)
+		status = prelude_choice_argument(realm, args, count, 10, prelude_cache_names, 6, &cache);
 	if (status == 0 && has_referrer && strcmp(wb_buffer_string(&referrer), "about:client") == 0)
 		has_referrer = 0;
 	wb_buffer_init(&origin);
@@ -6068,6 +6075,7 @@ prelude_send(
 		request.origin = has_origin ? wb_buffer_string(&origin) : NULL;
 		request.window = window;
 		request.redirect = redirect;
+		request.cache = cache;
 		handle = NULL;
 		if (status == 0) {
 			status = ENOSYS;

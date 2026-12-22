@@ -164,11 +164,24 @@ static int loader_cache_fresh(const struct loader_entry *entry, uint64_t now);
 static int loader_cache_answer(struct net_request *request, const struct loader_entry *entry);
 static void loader_cache_store(struct net_request *request);
 static void loader_cache_free(struct net_loader *loader, struct loader_entry *entry);
-static struct loader_entry *loader_cache_insert(struct net_loader *loader, const char *url, const struct wb_storage_cache_entry *record);
+static struct loader_entry *loader_cache_insert(struct net_loader *loader, const char *url, const struct wb_storage_cache_entry *record, const struct wb_buffer *vary, int memory_only, int credentialed);
 static struct loader_entry *loader_cache_load(struct net_loader *loader, const char *url);
 static void loader_cache_persist(struct net_loader *loader, const struct loader_entry *entry);
 static size_t loader_entry_bytes(const struct loader_entry *entry);
 static void loader_cache_trim(struct net_loader *loader, const struct loader_entry *keep);
+static void loader_cache_use(struct net_request *request, const struct net_send *send);
+static void loader_cache_invalidate(struct net_request *request);
+static int loader_request_text(struct net_request *request, const char *extra, struct wb_buffer *out);
+static int loader_lines_next(const char **cursor, const char *name, size_t name_length, const char **value, size_t *length);
+static int loader_value_token(const char *value, size_t length, const char *token);
+static int loader_lines_have(const char *lines, const char *name);
+static int loader_lines_value(const char *lines, const char *name, size_t name_length, struct wb_buffer *out);
+static int loader_lines_token(const char *lines, const char *name, const char *token);
+static int loader_vary_names(const char *headers, struct wb_buffer *names);
+static int loader_vary_key(const char *names, const char *text, struct wb_buffer *key, int *others, int *any);
+static int loader_vary_response_key(const char *headers, const char *text, struct wb_buffer *key, int *others, int *any);
+static int loader_vary_matches(struct net_request *request, const struct loader_entry *entry);
+static int loader_vary_changed(struct net_request *request, const struct loader_entry *entry);
 static size_t loader_header_next(const unsigned char *data, size_t length, size_t at, size_t *name_length);
 static int loader_header_named(const unsigned char *name, size_t length, const char *const *names, size_t count, const char *const *prefixes, size_t prefix_count);
 static int loader_headers_keep(const struct wb_buffer *headers, struct wb_buffer *kept);
@@ -332,8 +345,9 @@ net_loader_fetch_kind(
 
 /*
  * Starts a request with a method, header lines and a body (send; NULL is
- * a plain GET).  Only a plain GET is answered from or kept in the cache,
- * and a redirect of a POST becomes a GET as a browser's does.  A request
+ * a plain GET).  Only a GET without a body or a conditional or range line
+ * is answered from or kept in the cache (as its cache mode says), and a
+ * redirect of a POST becomes a GET as a browser's does.  A request
  * that cannot even start fails here; one that fails later ends with its
  * error through its callback.  The request is the loader's own client's.
  */
@@ -428,15 +442,14 @@ loader_start(
 	made->kind = kind;
 	made->done = done;
 	made->context = context;
-	made->plain = 1;
+	made->cache_write = 1;
+	made->cache_read = 1;
 	wb_buffer_init(&made->request);
 	wb_buffer_init(&made->raw);
 	net_response_init(&made->response);
 
 	/* What a script added: the method, the header lines and the body, copied. */
 	if (send != NULL) {
-		made->plain = (send->method == NULL || strcmp(send->method, "GET") == 0) && send->headers == NULL && send->body == NULL
-		    && send->credentials != NET_CREDENTIALS_OMIT && send->redirect == NET_REDIRECT_FOLLOW;
 		made->credentials = send->credentials;
 		made->redirect_manual = send->redirect == NET_REDIRECT_MANUAL;
 		made->cookies_off = send->credentials == NET_CREDENTIALS_OMIT;
@@ -472,6 +485,9 @@ loader_start(
 
 		/* Whether a body was given, even an empty one. */
 		made->has_body = send->body != NULL;
+
+		/* What of the cache it uses. */
+		loader_cache_use(made, send);
 	}
 
 	/* Its URL, which must be http or https. */
@@ -1756,6 +1772,7 @@ loader_begin(
 	size_t running;
 	uint64_t now;
 	int fresh;
+	int mode;
 	int active;
 	int replaying;
 	int error;
@@ -1781,17 +1798,33 @@ loader_begin(
 		return error;
 	}
 
-	/* The URL's entry, in memory or else in the persistent cache, answering when it is fresh. */
+	/*
+	 * The URL's entry, in memory or else in the persistent cache, when the request may read the cache; one kept for a
+	 * request that went otherwise with its cookies (with them, or without), or one that varies on what the request does
+	 * not have, is not the request's.
+	 */
 	entry = NULL;
-	if (request->plain && !request->cookies_off) {
+	if (request->cache_read) {
 		entry = loader_cache_find(loader, wb_buffer_string(&url));
 		if (entry == NULL)
 			entry = loader_cache_load(loader, wb_buffer_string(&url));
+		if (entry != NULL && (entry->credentialed != !request->cookies_off || !loader_vary_matches(request, entry)))
+			entry = NULL;
 	}
 
-	/* Whether the entry may be used as it is. */
+	/* A request that takes only what is kept fails when nothing is. */
 	wb_buffer_release(&url);
-	fresh = loader_cache_fresh(entry, now);
+	mode = request->cache_mode;
+	if (mode == NET_CACHE_ONLY_IF_CACHED && entry == NULL)
+		return ENOENT;
+
+	/* Whether the entry may be used as it is: by its freshness, always (a request that takes what is kept), or never (one that revalidates). */
+	if (mode == NET_CACHE_FORCE_CACHE || mode == NET_CACHE_ONLY_IF_CACHED)
+		fresh = entry != NULL;
+	else if (mode == NET_CACHE_NO_CACHE)
+		fresh = 0;
+	else
+		fresh = loader_cache_fresh(entry, now);
 	if (fresh) {
 		error = loader_cache_answer(request, entry);
 		if (error != 0)
@@ -1801,10 +1834,10 @@ loader_begin(
 		return 0;
 	}
 
-	/* A stale entry with an ETag is revalidated. */
+	/* A stale entry with an ETag is revalidated, but not for a request that takes only what is kept. */
 	request->validating = NULL;
 	request->revalidated = 0;
-	if (entry != NULL && entry->etag.length != 0)
+	if (entry != NULL && entry->etag.length != 0 && (mode == NET_CACHE_DEFAULT || mode == NET_CACHE_NO_CACHE))
 		request->validating = entry;
 
 	/* A replay answers from the recording: no lookup, no connection and no place among the host's. */
@@ -2621,8 +2654,16 @@ loader_finish(
 			return error;
 		}
 
-		/* The persistent cache keeps the response as freshly revalidated. */
-		loader_cache_persist(request->loader, request->validating);
+		/*
+		 * Lines that now vary on other headers leave the entry a key that is not theirs: it goes, and the response is
+		 * kept anew below.  Else the persistent cache keeps the response as freshly revalidated.
+		 */
+		if (loader_vary_changed(request, request->validating)) {
+			loader_cache_free(request->loader, request->validating);
+			request->validating = NULL;
+		} else {
+			loader_cache_persist(request->loader, request->validating);
+		}
 	}
 
 	/* A response that is not a redirect with a place to go, or a redirect the request takes as its response, ends it at this URL. */
@@ -2633,10 +2674,14 @@ loader_finish(
 		error = net_url_serialize(&request->url, 0, &request->response.url);
 		if (error != 0)
 			return error;
+		loader_cache_invalidate(request);
 		loader_cache_store(request);
 		loader_end(request, 0);
 		return 0;
 	}
+
+	/* A redirect to a request of an unsafe method makes the URL's kept response out of date too, before the method may become GET. */
+	loader_cache_invalidate(request);
 
 	/* Too many redirects. */
 	if (request->redirects == LOADER_REDIRECTS) {
@@ -2908,14 +2953,14 @@ loader_free(
 
 /*
  * Prepares a request to go out over its connection: its text (keeping the
- * connection, and If-None-Match for a revalidation), nothing sent or read
+ * connection, If-None-Match for a revalidation, and the lines its cache
+ * mode adds), nothing sent or read
  * yet, and a new time out.
  */
 static int
 loader_prepare(
 	struct net_request *request)
 {
-	struct net_send send;
 	struct wb_buffer extra;
 	const char *lines;
 	int error;
@@ -2923,40 +2968,32 @@ loader_prepare(
 	/* If-None-Match with the kept response's ETag, for a revalidation. */
 	wb_buffer_init(&extra);
 	lines = NULL;
-	if (request->validating != NULL) {
+	error = 0;
+	if (request->validating != NULL)
 		error = wb_buffer_printf(&extra, "If-None-Match: %s\r\n", wb_buffer_string(&request->validating->etag));
-		if (error != 0) {
-			wb_buffer_release(&extra);
-			return error;
-		}
 
-		/* The line goes after the fixed headers. */
-		lines = wb_buffer_string(&extra);
+	/* What the cache mode the script gave says to the servers in between, unless the script's own lines say it. */
+	if (error == 0 && (request->cache_given == NET_CACHE_NO_STORE || request->cache_given == NET_CACHE_RELOAD)) {
+		if (!loader_lines_have(request->headers, "pragma"))
+			error = wb_buffer_append_string(&extra, "Pragma: no-cache\r\n");
+		if (error == 0 && !loader_lines_have(request->headers, "cache-control"))
+			error = wb_buffer_append_string(&extra, "Cache-Control: no-cache\r\n");
+	} else if (error == 0 && (request->cache_given == NET_CACHE_NO_CACHE || request->conditional)) {
+		if (!loader_lines_have(request->headers, "cache-control"))
+			error = wb_buffer_append_string(&extra, "Cache-Control: max-age=0\r\n");
 	}
+	if (error != 0) {
+		wb_buffer_release(&extra);
+		return error;
+	}
+
+	/* The lines go after the fixed headers. */
+	if (extra.length != 0)
+		lines = wb_buffer_string(&extra);
 
 	/* The text, keeping the connection. */
 	wb_buffer_clear(&request->request);
-	memset(&send, 0, sizeof(send));
-	send.method = request->method;
-	send.headers = request->headers;
-	send.referrer = request->referrer;
-	send.referrer_policy = request->referrer_policy;
-	send.cookie_site = request->cookie_site;
-	send.cookie_initiator = request->cookie_initiator;
-	send.cookie_top_level = request->cookie_top_level;
-	send.mode = request->mode;
-	send.frame = request->frame;
-	send.body = NULL;
-	if (request->has_body) {
-		send.body = (const unsigned char *)"";
-		if (request->body != NULL)
-			send.body = request->body;
-	}
-
-	/* The text of the request. */
-	send.body_length = request->body_length;
-	request->cookie_context = net_cookie_context(&request->url, &send);
-	error = net_http_request_text_send(request->cookies_off ? NULL : request->loader->cookies, &request->url, &request->request, 1, lines, request->kind, &send);
+	error = loader_request_text(request, lines, &request->request);
 	wb_buffer_release(&extra);
 	if (error != 0)
 		return error;
@@ -3299,12 +3336,16 @@ loader_cache_store(
 	struct net_cache *disk;
 	struct wb_buffer url;
 	struct wb_buffer kept;
+	struct wb_buffer vary;
+	int credentialed;
+	int memory_only;
+	int any;
 	int keep;
 	int error;
 
-	/* Only the 200 of a plain GET that went with its cookies concerns the cache. */
+	/* Only the 200 of a request that may write the cache concerns it. */
 	loader = request->loader;
-	if (!request->plain || request->cookies_off || request->response.status != 200)
+	if (!request->cache_write || request->response.status != 200)
 		return;
 
 	/* The URL, the key. */
@@ -3341,12 +3382,28 @@ loader_cache_store(
 	if (request->response.body.length + kept.length > LOADER_CACHE_MAX)
 		keep = 0;
 
+	/* What the response varies on, as the request had it: one that varies on anything (Vary: *) is not kept; one that varies on more than the coding stays in memory. */
+	wb_buffer_init(&vary);
+	memory_only = 0;
+	any = 0;
+	if (keep) {
+		error = loader_vary_response_key(wb_buffer_string(&request->response.headers), wb_buffer_string(&request->request), &vary, &memory_only, &any);
+		if (error != 0 || any)
+			keep = 0;
+	}
+
+	/* One that went without its cookies stays in memory too: the persistent cache keeps only those that went with them, whose record it leaves alone. */
+	credentialed = !request->cookies_off;
+	if (!credentialed)
+		memory_only = 1;
+
 	/* One that may not be kept leaves the URL out of the persistent cache too. */
 	if (!keep) {
 		disk = loader_disk(loader);
-		if (disk != NULL)
+		if (disk != NULL && credentialed)
 			net_cache_remove(disk, wb_buffer_string(&url), url.length);
 		wb_buffer_release(&kept);
+		wb_buffer_release(&vary);
 		wb_buffer_release(&url);
 		return;
 	}
@@ -3370,14 +3427,20 @@ loader_cache_store(
 	record.body_length = request->response.body.length;
 
 	/* The memory cache takes it, the least recently used going when the bodies are too many. */
-	entry = loader_cache_insert(loader, record.url, &record);
+	entry = loader_cache_insert(loader, record.url, &record, &vary, memory_only, credentialed);
 	wb_buffer_release(&kept);
+	wb_buffer_release(&vary);
 	if (entry == NULL) {
 		wb_buffer_release(&url);
 		return;
 	}
 
-	/* The persistent cache queues it to be stored too. */
+	/* The persistent cache queues it to be stored too, unless it is kept in memory only: its older record (of one that went with its cookies) goes. */
+	if (memory_only && credentialed) {
+		disk = loader_disk(loader);
+		if (disk != NULL)
+			net_cache_remove(disk, wb_buffer_string(&url), url.length);
+	}
 	loader_cache_persist(loader, entry);
 	wb_buffer_release(&url);
 }
@@ -3385,7 +3448,8 @@ loader_cache_store(
 /*
  * Puts a response in the memory cache, at the front, and drops the least
  * recently used entries until the bodies and header lines fit.  The
- * entry's URL, type, ETag, header lines and body are copies; its time is the response's stored time on
+ * entry's URL, type, ETag, header lines, key of the Vary fields (vary, which may be NULL) and body are copies; memory_only and
+ * credentialed are as the entry's (loader_entry); its time is the response's stored time on
  * the wall clock and now on the monotonic one.  Returns the entry, or
  * NULL for lack of memory (nothing is kept).  The response's body and
  * header lines are at most LOADER_CACHE_MAX together.
@@ -3394,7 +3458,10 @@ static struct loader_entry *
 loader_cache_insert(
 	struct net_loader *loader,
 	const char *url,
-	const struct wb_storage_cache_entry *record)
+	const struct wb_storage_cache_entry *record,
+	const struct wb_buffer *vary,
+	int memory_only,
+	int credentialed)
 {
 	struct loader_entry *entry;
 	int error;
@@ -3410,6 +3477,9 @@ loader_cache_insert(
 	wb_buffer_init(&entry->body);
 	wb_buffer_init(&entry->etag);
 	wb_buffer_init(&entry->headers);
+	wb_buffer_init(&entry->vary);
+	entry->memory_only = memory_only;
+	entry->credentialed = credentialed;
 	error = ENOMEM;
 	if (entry->url != NULL)
 		error = wb_buffer_append(&entry->content_type, record->content_type, record->content_type_length);
@@ -3419,6 +3489,8 @@ loader_cache_insert(
 		error = wb_buffer_append(&entry->etag, record->etag, record->etag_length);
 	if (error == 0)
 		error = wb_buffer_append(&entry->headers, record->headers, record->headers_length);
+	if (error == 0 && vary != NULL)
+		error = wb_buffer_append(&entry->vary, vary->data, vary->length);
 
 	/* Its time and freshness. */
 	entry->stored_at = loader_clock();
@@ -3459,6 +3531,11 @@ loader_cache_load(
 	struct loader_entry *entry;
 	struct net_cache *disk;
 	struct wb_buffer bytes;
+	struct wb_buffer names;
+	struct wb_buffer lines;
+	struct wb_buffer key;
+	int others;
+	int any;
 	int found;
 	int error;
 
@@ -3466,6 +3543,7 @@ loader_cache_load(
 	disk = loader_disk(loader);
 	if (disk == NULL)
 		return NULL;
+	wb_buffer_init(&key);
 
 	/* The URL's record, checked to be the URL's. */
 	wb_buffer_init(&bytes);
@@ -3483,8 +3561,25 @@ loader_cache_load(
 		return NULL;
 	}
 
-	/* The memory cache takes it, dated by the wall clock until it is revalidated. */
-	entry = loader_cache_insert(loader, url, &record);
+	/* A record that varies on more than the coding is not the request's (an older run kept it without a key). */
+	wb_buffer_init(&names);
+	wb_buffer_init(&lines);
+	error = wb_buffer_append(&lines, record.headers, record.headers_length);
+	if (error == 0)
+		error = loader_vary_names(wb_buffer_string(&lines), &names);
+	if (error == 0)
+		error = loader_vary_key(wb_buffer_string(&names), "", &key, &others, &any);
+	wb_buffer_release(&names);
+	wb_buffer_release(&lines);
+	if (error != 0 || others || any) {
+		wb_buffer_release(&key);
+		wb_buffer_release(&bytes);
+		return NULL;
+	}
+	wb_buffer_release(&key);
+
+	/* The memory cache takes it (the persistent cache keeps only responses that went with their cookies), dated by the wall clock until it is revalidated. */
+	entry = loader_cache_insert(loader, url, &record, NULL, 0, 1);
 	wb_buffer_release(&bytes);
 	if (entry == NULL)
 		return NULL;
@@ -3506,6 +3601,10 @@ loader_cache_persist(
 {
 	struct wb_storage_cache_entry record;
 	struct net_cache *disk;
+
+	/* An entry that varies on more than the coding is not kept across runs. */
+	if (entry->memory_only)
+		return;
 
 	/* No persistent cache (or one that is left alone). */
 	disk = loader_disk(loader);
@@ -3598,16 +3697,17 @@ loader_cache_free(
 	wb_buffer_release(&entry->body);
 	wb_buffer_release(&entry->etag);
 	wb_buffer_release(&entry->headers);
+	wb_buffer_release(&entry->vary);
 	free(entry);
 }
 
-/* Tells how many bytes of the cache an entry takes: its body and its header lines. */
+/* Tells how many bytes of the cache an entry takes: its body, its header lines and its key of the Vary fields. */
 static size_t
 loader_entry_bytes(
 	const struct loader_entry *entry)
 {
 	/* The bytes the entry holds that count against LOADER_CACHE_MAX. */
-	return entry->body.length + entry->headers.length;
+	return entry->body.length + entry->headers.length + entry->vary.length;
 }
 
 /* Drops the least recently used entries until the bodies and header lines fit; the entry to keep is never dropped. */
@@ -3962,6 +4062,493 @@ loader_headers_merge(
 
 	/* Succeeded: merged has the fields. */
 	return 0;
+}
+
+/*
+ * Works out what a request does with the cache from the script's cache
+ * mode and lines.  It reads and writes the cache when it is a GET without a
+ * body, its mode is not no-store, and the script's lines have no condition
+ * (If-None-Match and the like) and no Range; it does not read it for
+ * reload, and when the script's own Cache-Control or Pragma says no-cache.
+ * A script's max-age=0 makes the default mode revalidate; a condition of
+ * its own in the default mode makes the request say max-age=0 itself.
+ */
+static void
+loader_cache_use(
+	struct net_request *request,
+	const struct net_send *send)
+{
+	int cacheable;
+	int conditional;
+
+	/* Only a GET without a body, whose mode lets it. */
+	request->cache_mode = send->cache;
+	request->cache_given = send->cache;
+	cacheable = (send->method == NULL || strcmp(send->method, "GET") == 0) && send->body == NULL && send->cache != NET_CACHE_NO_STORE;
+
+	/* A condition of the script's own is the script's to answer, and so is a range. */
+	conditional = loader_lines_have(send->headers, "if-none-match") || loader_lines_have(send->headers, "if-modified-since")
+	    || loader_lines_have(send->headers, "if-unmodified-since") || loader_lines_have(send->headers, "if-match")
+	    || loader_lines_have(send->headers, "if-range");
+	if (cacheable && conditional && send->cache == NET_CACHE_DEFAULT)
+		request->conditional = 1;
+	if (conditional || loader_lines_have(send->headers, "range"))
+		cacheable = 0;
+	request->cache_write = cacheable;
+	request->cache_read = cacheable && send->cache != NET_CACHE_RELOAD;
+	if (!cacheable)
+		return;
+
+	/* What the script's own lines say. */
+	if (loader_lines_token(send->headers, "cache-control", "no-cache") || loader_lines_token(send->headers, "pragma", "no-cache"))
+		request->cache_read = 0;
+	else if (send->cache == NET_CACHE_DEFAULT && loader_lines_token(send->headers, "cache-control", "max-age=0"))
+		request->cache_mode = NET_CACHE_NO_CACHE;
+}
+
+/*
+ * A response to a request of an unsafe method (not one of the safe GET, HEAD,
+ * OPTIONS and TRACE, so not a CORS preflight) that is not an error takes the
+ * URL's kept response out of the memory and the persistent cache: it is out
+ * of date.
+ */
+static void
+loader_cache_invalidate(
+	struct net_request *request)
+{
+	struct loader_entry *entry;
+	struct net_cache *disk;
+	struct wb_buffer url;
+	int error;
+
+	/* Only an unsafe method that succeeded. */
+	if (request->method == NULL || strcmp(request->method, "GET") == 0 || strcmp(request->method, "HEAD") == 0
+	    || strcmp(request->method, "OPTIONS") == 0 || strcmp(request->method, "TRACE") == 0)
+		return;
+	if (request->response.status >= 400)
+		return;
+
+	/* The URL's entry goes, and its record. */
+	wb_buffer_init(&url);
+	error = net_url_serialize(&request->url, 1, &url);
+	if (error == 0) {
+		entry = loader_cache_find(request->loader, wb_buffer_string(&url));
+		if (entry != NULL)
+			loader_cache_free(request->loader, entry);
+		disk = loader_disk(request->loader);
+		if (disk != NULL)
+			net_cache_remove(disk, wb_buffer_string(&url), url.length);
+	}
+	wb_buffer_release(&url);
+}
+
+/*
+ * Writes the text a request sends at its URL now: the fixed headers, the
+ * script's lines, extra lines (NULL for none), and the cookies it has.  Also
+ * the context its cookies are judged in.  Returns 0 or an error number.
+ */
+static int
+loader_request_text(
+	struct net_request *request,
+	const char *extra,
+	struct wb_buffer *out)
+{
+	struct net_send send;
+
+	/* What the request sends. */
+	memset(&send, 0, sizeof(send));
+	send.method = request->method;
+	send.headers = request->headers;
+	send.referrer = request->referrer;
+	send.referrer_policy = request->referrer_policy;
+	send.cookie_site = request->cookie_site;
+	send.cookie_initiator = request->cookie_initiator;
+	send.cookie_top_level = request->cookie_top_level;
+	send.mode = request->mode;
+	send.frame = request->frame;
+	send.body = NULL;
+	if (request->has_body) {
+		send.body = (const unsigned char *)"";
+		if (request->body != NULL)
+			send.body = request->body;
+	}
+
+	/* The text of the request, keeping the connection. */
+	send.body_length = request->body_length;
+	request->cookie_context = net_cookie_context(&request->url, &send);
+	return net_http_request_text_send(request->cookies_off ? NULL : request->loader->cookies, &request->url, out, 1, extra, request->kind, &send);
+}
+
+/*
+ * Finds the next field of a block of lines (each ending in LF, CR LF
+ * too; the block ends at an empty line or at its end) that is named name,
+ * ASCII case ignored: *cursor is where to look from, and moves past the
+ * field; *value is its value without the white space around it, *length its
+ * length.  Returns 1 for a field found, else 0.
+ */
+static int
+loader_lines_next(
+	const char **cursor,
+	const char *name,
+	size_t name_length,
+	const char **value,
+	size_t *length)
+{
+	const char *line;
+	const char *next;
+	const char *end;
+	const char *colon;
+	const char *start;
+	int same;
+
+	/* Each line. */
+	line = *cursor;
+	while (line != NULL && *line != '\0') {
+		next = strchr(line, '\n');
+		end = next == NULL ? line + strlen(line) : next;
+		next = next == NULL ? end : next + 1;
+		if (end != line && end[-1] == '\r')
+			end--;
+
+		/* An empty line ends the block. */
+		if (end == line)
+			break;
+
+		/* A field with a name, the one asked for. */
+		colon = memchr(line, ':', (size_t)(end - line));
+		same = 0;
+		if (colon != NULL && colon != line)
+			same = loader_header_same((const unsigned char *)line, (size_t)(colon - line), (const unsigned char *)name, name_length);
+		if (!same) {
+			line = next;
+			continue;
+		}
+
+		/* Its value, without the white space around it. */
+		start = colon + 1;
+		while (start < end && (*start == ' ' || *start == '\t'))
+			start++;
+		while (end > start && (end[-1] == ' ' || end[-1] == '\t'))
+			end--;
+		*cursor = next;
+		*value = start;
+		*length = (size_t)(end - start);
+		return 1;
+	}
+
+	/* No more. */
+	*cursor = line;
+	return 0;
+}
+
+/* Tells whether the lines (NULL for none) have a field of the name, ASCII case ignored. */
+static int
+loader_lines_have(
+	const char *lines,
+	const char *name)
+{
+	const char *value;
+	size_t length;
+
+	return loader_lines_next(&lines, name, strlen(name), &value, &length);
+}
+
+/*
+ * Appends the value of the fields of a name (name_length bytes, ASCII case
+ * ignored) in the lines to out: the values of all the fields of the name in
+ * order, joined by ", " (nothing when there is none).  Returns 0 or ENOMEM.
+ */
+static int
+loader_lines_value(
+	const char *lines,
+	const char *name,
+	size_t name_length,
+	struct wb_buffer *out)
+{
+	const char *value;
+	size_t length;
+	int first;
+	int error;
+
+	/* Each field of the name. */
+	first = 1;
+	error = 0;
+	while (error == 0 && loader_lines_next(&lines, name, name_length, &value, &length)) {
+		if (!first)
+			error = wb_buffer_append_string(out, ", ");
+		if (error == 0)
+			error = wb_buffer_append(out, value, length);
+		first = 0;
+	}
+	return error;
+}
+
+/* Tells whether a comma separated value (length bytes) has the token, ASCII case ignored (the token in lower case). */
+static int
+loader_value_token(
+	const char *value,
+	size_t length,
+	const char *token)
+{
+	const char *end;
+	const char *stop;
+	size_t span;
+	size_t at;
+	int same;
+
+	/* Each item between the commas, without the white space around it. */
+	end = value + length;
+	while (value <= end) {
+		stop = memchr(value, ',', (size_t)(end - value));
+		if (stop == NULL)
+			stop = end;
+		while (value < stop && (*value == ' ' || *value == '\t'))
+			value++;
+		span = (size_t)(stop - value);
+		while (span != 0 && (value[span - 1U] == ' ' || value[span - 1U] == '\t'))
+			span--;
+		same = strlen(token) == span;
+		for (at = 0; same && at < span; at++)
+			same = loader_ascii_lower((unsigned char)value[at]) == token[at];
+		if (same)
+			return 1;
+		value = stop + 1;
+	}
+
+	/* Not among them. */
+	return 0;
+}
+
+/* Tells whether a field of the name in the lines (NULL for none) has the token among its comma separated values. */
+static int
+loader_lines_token(
+	const char *lines,
+	const char *name,
+	const char *token)
+{
+	const char *value;
+	size_t length;
+	int found;
+
+	/* Each field of the name. */
+	while (loader_lines_next(&lines, name, strlen(name), &value, &length)) {
+		found = loader_value_token(value, length, token);
+		if (found)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Writes the names a response's Vary fields give (a block of lines, each
+ * ending in LF) to names: each in lower case, ending in LF.  Returns 0 or
+ * ENOMEM.
+ */
+static int
+loader_vary_names(
+	const char *headers,
+	struct wb_buffer *names)
+{
+	const char *value;
+	const char *end;
+	const char *stop;
+	size_t length;
+	size_t at;
+	int error;
+
+	/* Each Vary field, each name in it. */
+	error = 0;
+	while (error == 0 && loader_lines_next(&headers, "vary", 4, &value, &length)) {
+		end = value + length;
+		while (error == 0 && value <= end) {
+			stop = memchr(value, ',', (size_t)(end - value));
+			if (stop == NULL)
+				stop = end;
+			while (value < stop && (*value == ' ' || *value == '\t'))
+				value++;
+			length = (size_t)(stop - value);
+			while (length != 0 && (value[length - 1U] == ' ' || value[length - 1U] == '\t'))
+				length--;
+			for (at = 0; error == 0 && at < length; at++)
+				error = wb_buffer_append_byte(names, (unsigned char)loader_ascii_lower((unsigned char)value[at]));
+			if (error == 0 && length != 0)
+				error = wb_buffer_append_string(names, "\n");
+			value = stop + 1;
+		}
+	}
+	return error;
+}
+
+/*
+ * Makes the key of what a response varies on, from the names of its Vary
+ * fields (loader_vary_names) and the text of the request it answered: a
+ * line "name: value" for each name but Accept-Encoding (which every request
+ * has the same), and one for Authorization when the request has it and no
+ * name is it (a response to it is not another's, whatever its Vary says).
+ * *others is 1 when there is such a line, *any when there is "*" (the
+ * response varies on everything).  Returns 0 or ENOMEM.
+ */
+static int
+loader_vary_key(
+	const char *names,
+	const char *text,
+	struct wb_buffer *key,
+	int *others,
+	int *any)
+{
+	const char *end;
+	size_t length;
+	int authorization;
+	int error;
+
+	/* Each name. */
+	*others = 0;
+	*any = 0;
+	authorization = 0;
+	error = 0;
+	while (error == 0 && *names != '\0') {
+		end = strchr(names, '\n');
+		length = (size_t)(end - names);
+		if (length == 1U && names[0] == '*') {
+			*any = 1;
+		} else if (length != 15U || memcmp(names, "accept-encoding", 15) != 0) {
+			*others = 1;
+			if (length == 13U && memcmp(names, "authorization", 13) == 0)
+				authorization = 1;
+			error = wb_buffer_append(key, names, length);
+			if (error == 0)
+				error = wb_buffer_append_string(key, ": ");
+
+			/* The value the request has (none: empty). */
+			if (error == 0)
+				error = loader_lines_value(text, names, length, key);
+			if (error == 0)
+				error = wb_buffer_append_string(key, "\n");
+		}
+		names = end + 1;
+	}
+
+	/* The Authorization the request has, when no name was it. */
+	if (error == 0 && !authorization && loader_lines_have(text, "authorization")) {
+		*others = 1;
+		error = wb_buffer_append_string(key, "authorization: ");
+		if (error == 0)
+			error = loader_lines_value(text, "authorization", 13, key);
+		if (error == 0)
+			error = wb_buffer_append_string(key, "\n");
+	}
+	return error;
+}
+
+/*
+ * Makes the key of what a response with the header lines (a block of lines,
+ * each ending in LF) varies on, for the request whose text it answered (the
+ * text as it was sent, with the cookies it had then).  *others and *any are
+ * as loader_vary_key's.  Returns 0 or ENOMEM.
+ */
+static int
+loader_vary_response_key(
+	const char *headers,
+	const char *text,
+	struct wb_buffer *key,
+	int *others,
+	int *any)
+{
+	struct wb_buffer names;
+	int error;
+
+	/* The names, then the key. */
+	wb_buffer_init(&names);
+	error = loader_vary_names(headers, &names);
+	if (error == 0)
+		error = loader_vary_key(wb_buffer_string(&names), text, key, others, any);
+	wb_buffer_release(&names);
+	return error;
+}
+
+/*
+ * Tells whether a request is one the entry's response may answer, as far as
+ * what the response varies on goes: the key the entry's names make with the
+ * request's values is the entry's.
+ */
+static int
+loader_vary_matches(
+	struct net_request *request,
+	const struct loader_entry *entry)
+{
+	struct wb_buffer names;
+	struct wb_buffer text;
+	struct wb_buffer now;
+	const char *key;
+	const char *end;
+	const char *colon;
+	int others;
+	int any;
+	int same;
+	int error;
+
+	/* A response that varies on nothing answers any request without an Authorization. */
+	if (entry->vary.length == 0 && !loader_lines_have(request->headers, "authorization"))
+		return 1;
+
+	/* The names of the key. */
+	wb_buffer_init(&names);
+	wb_buffer_init(&text);
+	wb_buffer_init(&now);
+	key = wb_buffer_string(&entry->vary);
+	error = 0;
+	while (error == 0 && *key != '\0') {
+		end = strchr(key, '\n');
+		colon = memchr(key, ':', (size_t)(end - key));
+		if (colon == NULL) {
+			error = EINVAL;
+			break;
+		}
+		error = wb_buffer_append(&names, key, (size_t)(colon - key));
+		if (error == 0)
+			error = wb_buffer_append_string(&names, "\n");
+		key = end + 1;
+	}
+
+	/* The key they make with what the request would send. */
+	if (error == 0)
+		error = loader_request_text(request, NULL, &text);
+	if (error == 0)
+		error = loader_vary_key(wb_buffer_string(&names), wb_buffer_string(&text), &now, &others, &any);
+
+	/* The same key, or the entry is not the request's. */
+	same = error == 0 && now.length == entry->vary.length && (now.length == 0 || memcmp(now.data, entry->vary.data, now.length) == 0);
+	wb_buffer_release(&now);
+	wb_buffer_release(&text);
+	wb_buffer_release(&names);
+	return same;
+}
+
+/*
+ * Tells whether the key of an entry the request revalidated is no longer
+ * what its header lines (a 304's merged in) make for the text the request
+ * sent: they vary on other headers, or on everything.  One that cannot be
+ * told is taken as changed.
+ */
+static int
+loader_vary_changed(
+	struct net_request *request,
+	const struct loader_entry *entry)
+{
+	struct wb_buffer key;
+	int others;
+	int any;
+	int changed;
+	int error;
+
+	/* The key the lines make now. */
+	wb_buffer_init(&key);
+	error = loader_vary_response_key(wb_buffer_string(&entry->headers), wb_buffer_string(&request->request), &key, &others, &any);
+
+	/* Another one, or none that may be kept. */
+	changed = error != 0 || any || key.length != entry->vary.length || (key.length != 0 && memcmp(key.data, entry->vary.data, key.length) != 0);
+	wb_buffer_release(&key);
+	return changed;
 }
 
 /* Does a client's dispatch (net_loader_client_dispatch_until), each callback between the units begin and end make, when given. */

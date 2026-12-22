@@ -358,6 +358,14 @@ struct bind_image {
 #define BIND_REDIRECT_ERROR		1
 #define BIND_REDIRECT_MANUAL		2
 
+/* How a request uses the HTTP cache (bind_request.cache, from the request's cache mode).  0 is the default. */
+#define BIND_CACHE_DEFAULT		0
+#define BIND_CACHE_NO_STORE		1
+#define BIND_CACHE_RELOAD		2
+#define BIND_CACHE_NO_CACHE		3
+#define BIND_CACHE_FORCE_CACHE		4
+#define BIND_CACHE_ONLY_IF_CACHED	5
+
 /*
  * A request a script makes (fetch and XMLHttpRequest): the
  * method, the URL (resolved by the host against the page), the header lines
@@ -371,7 +379,8 @@ struct bind_image {
  * an opaque one, or scheme://host[:port]); NULL for the page's.  window is
  * the window whose document makes the request (NULL: the page's own).
  * redirect (a BIND_REDIRECT_*) says whether a redirect is followed, fails the
- * request, or is the response (an opaque redirect).
+ * request, or is the response (an opaque redirect).  cache (a BIND_CACHE_*)
+ * is the request's cache mode.
  */
 struct bind_request {
 	const char *method;
@@ -384,6 +393,7 @@ struct bind_request {
 	const char *origin;
 	struct bind_window *window;
 	int redirect;
+	int cache;
 };
 
 /* The type of a request's response (as Response.type names it). */
