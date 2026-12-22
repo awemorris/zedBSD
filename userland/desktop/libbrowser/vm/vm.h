@@ -185,9 +185,9 @@ struct vm_agent {
 /*
  * A global object whose data properties may hold values made later
  * (VM_VALUE_LAZY_TAG); its internal value is its realm, whose lazy_make
- * makes them.  One flag bit of the low 8 is left after it (0x80).
+ * makes them.  No flag bit of the low 8 is left after it.
  */
-#define VM_OBJECT_LAZY_SLOTS 0x40U
+#define VM_OBJECT_LAZY_SLOTS 0x80U
 /*
  * The flags take the low 8 bits; the high 24 hold the object's identity, a
  * number given the first time something needs one that stays when the
