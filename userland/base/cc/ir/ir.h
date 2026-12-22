@@ -37,8 +37,21 @@ typedef uint32_t ir_vreg;		/* 0 = no register; 1.. = function's registers */
 enum ir_type {
 	IR_VOID, IR_I8, IR_I16, IR_I32, IR_I64,
 	IR_F32, IR_F64, IR_F80, IR_F128,
-	IR_BLK				/* aggregate in memory; size and layout in an ir_agg */
+	IR_BLK,				/* aggregate in memory; size and layout in an ir_agg */
+	IR_I128				/* a 128-bit integer: lives only between the front end and ir_wide_run */
 };
+
+/*
+ * The 128-bit integer type exists only inside the front end.
+ *
+ * The front end writes IR_I128 registers, operations, parameters, results
+ * and call arguments, and ir_wide_run, which runs at the end of the
+ * translation of a unit and before ir_verify, rewrites all of them into
+ * 64-bit halves: no other pass, back end or interpreter sees the type, and
+ * ir_verify rejects it.  An immediate operand of an IR_I128 instruction
+ * stands for its 64 bits zero-extended to 128; a wider constant is an
+ * IR_CONST.  IR_I128 is not an integer type of ir_type_is_int.
+ */
 
 /*
  * One scalar part of an aggregate, for calling-convention classification.
@@ -726,8 +739,8 @@ void ir_data_add_reloc(struct ir_module *module, struct ir_data *data, uint64_t 
 const struct ir_agg *ir_agg_new(struct ir_module *module, uint64_t size, unsigned align, unsigned leaf_count, const struct ir_agg_leaf *leaves);
 
 /*
- * Returns the size in bytes of a value of type: 1, 2, 4, 8, 4, 8, 16, 16, and
- * 0 for VOID and BLK.
+ * Returns the size in bytes of a value of type: 1, 2, 4, 8, 4, 8, 16, 16, 0
+ * for VOID and BLK, and 16 for I128.
  */
 unsigned ir_type_size(enum ir_type type);
 
@@ -1261,6 +1274,23 @@ void ir_opt_run(struct ir_module *module, int level);
  * -1 after a diagnostic.
  */
 int ir_lower_run(struct ir_module *module);
+
+/*
+ * Rewrites every 128-bit integer of the module into 64-bit halves.
+ *
+ * Each IR_I128 register becomes two IR_I64 registers (the low half keeps
+ * the number of the register), every operation on one becomes operations on
+ * the halves, and a 128-bit parameter, result or call argument becomes an
+ * IR_BLK of 16 bytes aligned to 16 whose two leaves are I64 at offsets 0 and
+ * 8, which the three 64-bit targets pass the way their ABIs pass __int128.
+ * Division, remainder and the conversions to and from floating point become
+ * calls of the runtime functions (__divti3, __floattidf, ...).  No block is
+ * added or removed.  Runs once per translation unit, before ir_verify.
+ *
+ * A function that uses 128-bit integers and holds an OpenMP region is
+ * refused.  Returns 0, or -1 after a diagnostic.
+ */
+int ir_wide_run(struct ir_module *module);
 
 /*
  * Removes unreachable blocks, folds constant branches, threads empty

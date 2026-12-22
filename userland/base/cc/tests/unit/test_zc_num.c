@@ -743,6 +743,374 @@ test_random_against_wide(void)
 	}
 }
 
+/* Builds a 128-bit value from its halves. */
+static struct zc_int128
+wide(
+	uint64_t high,
+	uint64_t low)
+{
+	struct zc_int128 value;
+
+	/* Fills both halves. */
+	value.high = high;
+	value.low = low;
+
+	/* The assembled value. */
+	return value;
+}
+
+/* Runs one 128-bit operation on operands the caller wrote already wrapped, and checks the status and both halves of the result. */
+static void
+check_wide(
+	enum zc_int_op op,
+	struct zc_int128 left,
+	struct zc_int128 right,
+	unsigned width,
+	int is_signed,
+	enum zc_int_status expected_status,
+	uint64_t expected_high,
+	uint64_t expected_low)
+{
+	struct zc_int128 result;
+	enum zc_int_status status;
+
+	/* Runs the operation. */
+	status = zc_int128_binary(op, left, right, width, is_signed, &result);
+
+	/* The status and the two halves are what the hand-worked answer says. */
+	CHECK(status == expected_status);
+	CHECK_U64(result.high, expected_high);
+	CHECK_U64(result.low, expected_low);
+}
+
+/* Checks the wrap of 128-bit values at several widths. */
+static void
+test_wide_wrap(void)
+{
+	struct zc_int128 value;
+
+	/* 0xff at 8 bits signed is -1: both halves are ones. */
+	value = wide(0, 0xff);
+	zc_int128_wrap(&value, 8, 1);
+	CHECK_U64(value.high, ALL_ONES);
+	CHECK_U64(value.low, ALL_ONES);
+
+	/* 0xff at 8 bits unsigned stays 255. */
+	value = wide(0, 0xff);
+	zc_int128_wrap(&value, 8, 0);
+	CHECK_U64(value.high, 0);
+	CHECK_U64(value.low, 0xff);
+
+	/* All ones at 100 bits unsigned keeps 100 ones: 36 ones in the high half. */
+	value = wide(ALL_ONES, ALL_ONES);
+	zc_int128_wrap(&value, 100, 0);
+	CHECK_U64(value.high, BITS64(0xfUL, 0xffffffffUL));
+	CHECK_U64(value.low, ALL_ONES);
+
+	/* Bit 99 set at 100 bits signed makes the value negative: the high half fills with ones above bit 35. */
+	value = wide(BITS64(0x8UL, 0), 0);
+	zc_int128_wrap(&value, 100, 1);
+	CHECK_U64(value.high, BITS64(0xfffffff8UL, 0));
+	CHECK_U64(value.low, 0);
+
+	/* A width of 128 leaves the value alone. */
+	value = wide(BITS64(0x80000000UL, 1), 2);
+	zc_int128_wrap(&value, 128, 1);
+	CHECK_U64(value.high, BITS64(0x80000000UL, 1));
+	CHECK_U64(value.low, 2);
+}
+
+/* Checks the 128-bit arithmetic against answers worked out by hand. */
+static void
+test_wide_arithmetic(void)
+{
+	struct zc_int128 maximum;
+	struct zc_int128 minimum;
+	struct zc_int128 ones;
+	struct zc_int128 one;
+	struct zc_int128 zero;
+	struct zc_int128 two_64;
+
+	maximum = wide(BITS64(0x7fffffffUL, 0xffffffffUL), ALL_ONES);
+	minimum = wide(BITS64(0x80000000UL, 0), 0);
+	ones = wide(ALL_ONES, ALL_ONES);
+	one = wide(0, 1);
+	zero = wide(0, 0);
+	two_64 = wide(1, 0);
+
+	/* A carry out of the low half: (2^64 - 1) + 1 = 2^64. */
+	check_wide(ZC_INT_ADD, wide(0, ALL_ONES), one, 128, 0, ZC_INT_OK, 1, 0);
+
+	/* Unsigned addition wraps: (2^128 - 1) + 1 = 0. */
+	check_wide(ZC_INT_ADD, ones, one, 128, 0, ZC_INT_OK, 0, 0);
+
+	/* The largest signed value plus 1 overflows to the smallest. */
+	check_wide(ZC_INT_ADD, maximum, one, 128, 1, ZC_INT_OVERFLOW, BITS64(0x80000000UL, 0), 0);
+
+	/* The smallest signed value minus 1 overflows to the largest. */
+	check_wide(ZC_INT_SUB, minimum, one, 128, 1, ZC_INT_OVERFLOW, BITS64(0x7fffffffUL, 0xffffffffUL), ALL_ONES);
+
+	/* A borrow from the high half: 2^64 - 1 = 2^64 - 1 in the low half. */
+	check_wide(ZC_INT_SUB, two_64, one, 128, 0, ZC_INT_OK, 0, ALL_ONES);
+
+	/* Unsigned 0 - 1 wraps to all ones. */
+	check_wide(ZC_INT_SUB, zero, one, 128, 0, ZC_INT_OK, ALL_ONES, ALL_ONES);
+
+	/* (2^64 - 1)^2 = 2^128 - 2^65 + 1: high 2^64 - 2, low 1. */
+	check_wide(ZC_INT_MUL, wide(0, ALL_ONES), wide(0, ALL_ONES), 128, 0, ZC_INT_OK, ALL_ONES - 1, 1);
+
+	/* 2^64 * 2^64 = 2^128 wraps to 0 without a status. */
+	check_wide(ZC_INT_MUL, two_64, two_64, 128, 0, ZC_INT_OK, 0, 0);
+
+	/* (-1) * (-1) = 1 signed. */
+	check_wide(ZC_INT_MUL, ones, ones, 128, 1, ZC_INT_OK, 0, 1);
+
+	/* The smallest value times -1 overflows and wraps to itself. */
+	check_wide(ZC_INT_MUL, minimum, ones, 128, 1, ZC_INT_OVERFLOW, BITS64(0x80000000UL, 0), 0);
+
+	/* 2^64 * 2^63 = 2^127 is one past the largest signed value. */
+	check_wide(ZC_INT_MUL, two_64, wide(0, (uint64_t)1 << 63), 128, 1, ZC_INT_OVERFLOW, BITS64(0x80000000UL, 0), 0);
+
+	/* 2^64 * 2^62 = 2^126 fits. */
+	check_wide(ZC_INT_MUL, two_64, wide(0, (uint64_t)1 << 62), 128, 1, ZC_INT_OK, (uint64_t)1 << 62, 0);
+
+	/* (2^64 + 1) * (2^64 + 1) = 2^128 + 2^65 + 1 wraps to 2^65 + 1. */
+	check_wide(ZC_INT_MUL, wide(1, 1), wide(1, 1), 128, 0, ZC_INT_OK, 2, 1);
+
+	/* (2^128 - 1) / (2^64 + 1) = 2^64 - 1, since (2^64 - 1)(2^64 + 1) = 2^128 - 1. */
+	check_wide(ZC_INT_DIV, ones, wide(1, 1), 128, 0, ZC_INT_OK, 0, ALL_ONES);
+	check_wide(ZC_INT_REM, ones, wide(1, 1), 128, 0, ZC_INT_OK, 0, 0);
+
+	/* (2^128 - 1) / (2^64 - 1) = 2^64 + 1. */
+	check_wide(ZC_INT_DIV, ones, wide(0, ALL_ONES), 128, 0, ZC_INT_OK, 1, 1);
+
+	/* (2^100 + 5) / 2^50 = 2^50 remainder 5. */
+	check_wide(ZC_INT_DIV, wide((uint64_t)1 << 36, 5), wide(0, (uint64_t)1 << 50), 128, 0, ZC_INT_OK, 0, (uint64_t)1 << 50);
+	check_wide(ZC_INT_REM, wide((uint64_t)1 << 36, 5), wide(0, (uint64_t)1 << 50), 128, 0, ZC_INT_OK, 0, 5);
+
+	/* -7 / 2 = -3 and -7 % 2 = -1 in signed arithmetic. */
+	check_wide(ZC_INT_DIV, wide(ALL_ONES, ALL_ONES - 6), wide(0, 2), 128, 1, ZC_INT_OK, ALL_ONES, ALL_ONES - 2);
+	check_wide(ZC_INT_REM, wide(ALL_ONES, ALL_ONES - 6), wide(0, 2), 128, 1, ZC_INT_OK, ALL_ONES, ALL_ONES);
+
+	/* The smallest value divided by -1 overflows: the quotient is the value, the remainder 0. */
+	check_wide(ZC_INT_DIV, minimum, ones, 128, 1, ZC_INT_OVERFLOW, BITS64(0x80000000UL, 0), 0);
+	check_wide(ZC_INT_REM, minimum, ones, 128, 1, ZC_INT_OVERFLOW, 0, 0);
+
+	/* Division by zero reports itself with a zero result. */
+	check_wide(ZC_INT_DIV, one, zero, 128, 0, ZC_INT_DIVIDE_BY_ZERO, 0, 0);
+	check_wide(ZC_INT_REM, one, zero, 128, 1, ZC_INT_DIVIDE_BY_ZERO, 0, 0);
+
+	/* The bit operations work half by half. */
+	check_wide(ZC_INT_AND, wide(0xf0f0, 0xff00), wide(0x0ff0, 0x0ff0), 128, 0, ZC_INT_OK, 0x00f0, 0x0f00);
+	check_wide(ZC_INT_OR, wide(0xf0f0, 0xff00), wide(0x0ff0, 0x0ff0), 128, 0, ZC_INT_OK, 0xfff0, 0xfff0);
+	check_wide(ZC_INT_XOR, wide(0xf0f0, 0xff00), wide(0x0ff0, 0x0ff0), 128, 0, ZC_INT_OK, 0xff00, 0xf0f0);
+
+	/* Narrower widths: 100-bit unsigned addition wraps at 2^100. */
+	check_wide(ZC_INT_ADD, wide(BITS64(0xfUL, 0xffffffffUL), ALL_ONES), one, 100, 0, ZC_INT_OK, 0, 0);
+
+	/* 100-bit signed: the largest value plus 1 overflows to the smallest, -2^99. */
+	check_wide(ZC_INT_ADD, wide(BITS64(0x7UL, 0xffffffffUL), ALL_ONES), one, 100, 1, ZC_INT_OVERFLOW, BITS64(0xfffffff8UL, 0), 0);
+
+	/* A 32-bit signed addition is the 64-bit one, extended: 0x7fffffff + 1 overflows to -2^31. */
+	check_wide(ZC_INT_ADD, wide(0, 0x7fffffffUL), one, 32, 1, ZC_INT_OVERFLOW, ALL_ONES, BITS64(0xffffffffUL, 0x80000000UL));
+}
+
+/* Checks the 128-bit shifts and comparisons. */
+static void
+test_wide_shift_compare(void)
+{
+	struct zc_int128 minimum;
+	struct zc_int128 maximum;
+	struct zc_int128 ones;
+	struct zc_int128 one;
+
+	minimum = wide(BITS64(0x80000000UL, 0), 0);
+	maximum = wide(BITS64(0x7fffffffUL, 0xffffffffUL), ALL_ONES);
+	ones = wide(ALL_ONES, ALL_ONES);
+	one = wide(0, 1);
+
+	/* 1 << 127 puts the bit at the top. */
+	check_wide(ZC_INT_SHL, one, wide(0, 127), 128, 0, ZC_INT_OK, (uint64_t)1 << 63, 0);
+
+	/* 1 << 64 moves the bit into the high half. */
+	check_wide(ZC_INT_SHL, one, wide(0, 64), 128, 0, ZC_INT_OK, 1, 0);
+
+	/* 1 << 63 stays in the low half. */
+	check_wide(ZC_INT_SHL, one, wide(0, 63), 128, 0, ZC_INT_OK, 0, (uint64_t)1 << 63);
+
+	/* A shift by 0 changes nothing. */
+	check_wide(ZC_INT_SHL, maximum, wide(0, 0), 128, 1, ZC_INT_OK, BITS64(0x7fffffffUL, 0xffffffffUL), ALL_ONES);
+
+	/* A shift by 128 is undefined, and so is a count whose high half is not zero. */
+	check_wide(ZC_INT_SHL, one, wide(0, 128), 128, 0, ZC_INT_BAD_SHIFT, 0, 0);
+	check_wide(ZC_INT_SHR, one, wide(1, 0), 128, 0, ZC_INT_BAD_SHIFT, 0, 0);
+
+	/* A signed shift left drops the bits that leave the width: 1 << 127 is the smallest value. */
+	check_wide(ZC_INT_SHL, one, wide(0, 127), 128, 1, ZC_INT_OK, BITS64(0x80000000UL, 0), 0);
+
+	/* A logical right shift of all ones by 127 leaves a single 1. */
+	check_wide(ZC_INT_SHR, ones, wide(0, 127), 128, 0, ZC_INT_OK, 0, 1);
+
+	/* 2^64 >> 1 = 2^63. */
+	check_wide(ZC_INT_SHR, wide(1, 0), one, 128, 0, ZC_INT_OK, 0, (uint64_t)1 << 63);
+
+	/* The smallest value shifted right by 127, arithmetically, is -1. */
+	check_wide(ZC_INT_SHR, minimum, wide(0, 127), 128, 1, ZC_INT_OK, ALL_ONES, ALL_ONES);
+
+	/* A negative value shifted right by 5 stays -1. */
+	check_wide(ZC_INT_SHR, ones, wide(0, 5), 128, 1, ZC_INT_OK, ALL_ONES, ALL_ONES);
+
+	/* The smallest value shifted right by 64 is -2^63: the high half is ones and the low half has only its top bit clear of the extension. */
+	check_wide(ZC_INT_SHR, minimum, wide(0, 64), 128, 1, ZC_INT_OK, ALL_ONES, BITS64(0x80000000UL, 0));
+
+	/* All ones compare below 0 as signed and above as unsigned. */
+	CHECK(zc_int128_compare(ones, wide(0, 0), 1) == -1);
+	CHECK(zc_int128_compare(ones, wide(0, 0), 0) == 1);
+
+	/* 2^64 is above 2^64 - 1 either way. */
+	CHECK(zc_int128_compare(wide(1, 0), wide(0, ALL_ONES), 1) == 1);
+	CHECK(zc_int128_compare(wide(1, 0), wide(0, ALL_ONES), 0) == 1);
+
+	/* Equal values compare equal. */
+	CHECK(zc_int128_compare(maximum, maximum, 1) == 0);
+
+	/* The smallest signed value is below the largest, and above it as unsigned. */
+	CHECK(zc_int128_compare(minimum, maximum, 1) == -1);
+	CHECK(zc_int128_compare(minimum, maximum, 0) == 1);
+}
+
+/* Checks the conversions between 128-bit integers and binary64 and binary128. */
+static void
+test_wide_float(void)
+{
+	struct zc_fp value;
+	struct zc_int128 integer;
+	unsigned char bytes[16];
+	unsigned status;
+	unsigned char encoded[16];
+	unsigned index;
+
+	/* 2^100 to binary64 is exact: exponent 1023 + 100 = 0x463, fraction 0. */
+	status = zc_fp_from_int128(wide((uint64_t)1 << 36, 0), 0, ZC_FP_BINARY64, &value);
+	CHECK(status == ZC_FP_EXACT);
+	zc_fp_encode(&value, ZC_FP_BINARY64, bytes);
+	CHECK(bytes[7] == 0x46);
+	CHECK(bytes[6] == 0x30);
+	for (index = 0; index < 6; index++)
+		CHECK(bytes[index] == 0);
+
+	/* 2^127 as unsigned to binary64: exponent 0x47e. */
+	status = zc_fp_from_int128(wide((uint64_t)1 << 63, 0), 0, ZC_FP_BINARY64, &value);
+	CHECK(status == ZC_FP_EXACT);
+	zc_fp_encode(&value, ZC_FP_BINARY64, bytes);
+	CHECK(bytes[7] == 0x47);
+	CHECK(bytes[6] == 0xe0);
+
+	/* The same bits as signed are -2^127: the sign bit comes on. */
+	status = zc_fp_from_int128(wide((uint64_t)1 << 63, 0), 1, ZC_FP_BINARY64, &value);
+	CHECK(status == ZC_FP_EXACT);
+	zc_fp_encode(&value, ZC_FP_BINARY64, bytes);
+	CHECK(bytes[7] == 0xc7);
+	CHECK(bytes[6] == 0xe0);
+
+	/* 2^100 + 1 does not fit 53 bits: it rounds to 2^100 and is inexact. */
+	status = zc_fp_from_int128(wide((uint64_t)1 << 36, 1), 0, ZC_FP_BINARY64, &value);
+	CHECK(status == ZC_FP_INEXACT);
+	zc_fp_encode(&value, ZC_FP_BINARY64, bytes);
+	CHECK(bytes[7] == 0x46);
+	CHECK(bytes[6] == 0x30);
+
+	/* 2^128 - 1 rounds up to 2^128: exponent 0x47f. */
+	status = zc_fp_from_int128(wide(ALL_ONES, ALL_ONES), 0, ZC_FP_BINARY64, &value);
+	CHECK(status == ZC_FP_INEXACT);
+	zc_fp_encode(&value, ZC_FP_BINARY64, bytes);
+	CHECK(bytes[7] == 0x47);
+	CHECK(bytes[6] == 0xf0);
+
+	/* Zero converts to +0 exactly. */
+	status = zc_fp_from_int128(wide(0, 0), 1, ZC_FP_BINARY64, &value);
+	CHECK(status == ZC_FP_EXACT);
+	CHECK(value.kind == ZC_FP_ZERO);
+
+	/* A value of 113 bits or fewer is exact in binary128: 2^112 + 1. */
+	status = zc_fp_from_int128(wide((uint64_t)1 << 48, 1), 0, ZC_FP_BINARY128, &value);
+	CHECK(status == ZC_FP_EXACT);
+
+	/* The conversion back: binary64 2^100 (0x4630000000000000, little-endian) is high 2^36, low 0. */
+	memset(encoded, 0, sizeof(encoded));
+	encoded[7] = 0x46;
+	encoded[6] = 0x30;
+	zc_fp_decode(encoded, ZC_FP_BINARY64, &value);
+	status = zc_fp_to_int128(&value, 128, 0, &integer);
+	CHECK(status == ZC_FP_EXACT);
+	CHECK_U64(integer.high, (uint64_t)1 << 36);
+	CHECK_U64(integer.low, 0);
+
+	/* 2^127 does not fit a signed 128-bit integer, and fits an unsigned one. */
+	memset(encoded, 0, sizeof(encoded));
+	encoded[7] = 0x47;
+	encoded[6] = 0xe0;
+	zc_fp_decode(encoded, ZC_FP_BINARY64, &value);
+	status = zc_fp_to_int128(&value, 128, 1, &integer);
+	CHECK(status == ZC_FP_INVALID);
+	status = zc_fp_to_int128(&value, 128, 0, &integer);
+	CHECK(status == ZC_FP_EXACT);
+	CHECK_U64(integer.high, (uint64_t)1 << 63);
+	CHECK_U64(integer.low, 0);
+
+	/* -2^127 is the smallest signed value and fits exactly. */
+	encoded[7] = 0xc7;
+	zc_fp_decode(encoded, ZC_FP_BINARY64, &value);
+	status = zc_fp_to_int128(&value, 128, 1, &integer);
+	CHECK(status == ZC_FP_EXACT);
+	CHECK_U64(integer.high, (uint64_t)1 << 63);
+	CHECK_U64(integer.low, 0);
+
+	/* A negative value has no unsigned integer value. */
+	status = zc_fp_to_int128(&value, 128, 0, &integer);
+	CHECK(status == ZC_FP_INVALID);
+
+	/* 1.5 (0x3ff8000000000000) truncates to 1 and drops a fraction. */
+	memset(encoded, 0, sizeof(encoded));
+	encoded[7] = 0x3f;
+	encoded[6] = 0xf8;
+	zc_fp_decode(encoded, ZC_FP_BINARY64, &value);
+	status = zc_fp_to_int128(&value, 128, 1, &integer);
+	CHECK(status == ZC_FP_INEXACT);
+	CHECK_U64(integer.high, 0);
+	CHECK_U64(integer.low, 1);
+
+	/* -3.0 (0xc008000000000000) is -3, sign-extended across both halves. */
+	memset(encoded, 0, sizeof(encoded));
+	encoded[7] = 0xc0;
+	encoded[6] = 0x08;
+	zc_fp_decode(encoded, ZC_FP_BINARY64, &value);
+	status = zc_fp_to_int128(&value, 128, 1, &integer);
+	CHECK(status == ZC_FP_EXACT);
+	CHECK_U64(integer.high, ALL_ONES);
+	CHECK_U64(integer.low, ALL_ONES - 2);
+
+	/* 2^100 does not fit 100 bits signed (the limit is 2^99 - 1) and fits 101 bits. */
+	memset(encoded, 0, sizeof(encoded));
+	encoded[7] = 0x46;
+	encoded[6] = 0x30;
+	zc_fp_decode(encoded, ZC_FP_BINARY64, &value);
+	status = zc_fp_to_int128(&value, 100, 1, &integer);
+	CHECK(status == ZC_FP_INVALID);
+	status = zc_fp_to_int128(&value, 102, 1, &integer);
+	CHECK(status == ZC_FP_EXACT);
+
+	/* A width of 64 or less gives the 64-bit conversion, extended: -3.0 at 32 bits is -3. */
+	memset(encoded, 0, sizeof(encoded));
+	encoded[7] = 0xc0;
+	encoded[6] = 0x08;
+	zc_fp_decode(encoded, ZC_FP_BINARY64, &value);
+	status = zc_fp_to_int128(&value, 32, 1, &integer);
+	CHECK(status == ZC_FP_EXACT);
+	CHECK_U64(integer.high, ALL_ONES);
+	CHECK_U64(integer.low, ALL_ONES - 2);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -760,6 +1128,10 @@ main(void)
 	test_compare();
 	test_parse();
 	test_random_against_wide();
+	test_wide_wrap();
+	test_wide_arithmetic();
+	test_wide_shift_compare();
+	test_wide_float();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_zc_num");

@@ -9,7 +9,7 @@
  * Checking a module against the IR rules.
  *
  * Every broken rule is reported as one diagnostic that names the rule
- * (V1 to V26) at the instruction's location, or at the symbol's name when
+ * (V1 to V27) at the instruction's location, or at the symbol's name when
  * there is no location, and checking goes on so that one run lists every
  * problem.
  *
@@ -65,6 +65,7 @@ static int verify_references(const struct ir_module *module, const struct ir_fun
 static int verify_alignment(const struct ir_inst *inst, int zero_allowed, struct zc_diag *diag);
 static int verify_return(const struct ir_module *module, const struct ir_func *func, const struct ir_inst *inst, struct zc_diag *diag);
 static int verify_params(const struct ir_func *func, struct zc_diag *diag);
+static int verify_no_wide(const struct ir_module *module, const struct ir_func *func, struct zc_diag *diag);
 static enum ir_type vreg_type_of(const struct ir_func *func, ir_vreg vreg);
 static unsigned order_rank(enum ir_memory_order order);
 static const char *func_name(const struct ir_module *module, const struct ir_func *func);
@@ -1734,6 +1735,11 @@ verify_func_body(
 
 	problems = 0;
 
+	/* V27: no 128-bit integer is left; ir_wide_run rewrote them all, and the rules below do not know the type. */
+	problems += verify_no_wide(module, func, diag);
+	if (problems != 0)
+		return problems;
+
 	/* V26: the Microsoft x64 convention belongs to an x86_64 module. */
 	if (func->call_conv == IR_CC_MS_X64 && module->target->arch != ZC_ARCH_X86_64) {
 		report_format(diag, NULL, "V26", "%s: function of the Microsoft x64 convention in a module for another target", func_name(module, func));
@@ -2359,6 +2365,91 @@ verify_params(
 	}
 
 	/* Reports how many rules the parameters break. */
+	return problems;
+}
+
+/* Checks that no register, instruction, parameter, result or call argument still has the 128-bit type (V27). */
+static int
+verify_no_wide(
+	const struct ir_module *module,
+	const struct ir_func *func,
+	struct zc_diag *diag)
+{
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	const struct ir_param *param;
+	const enum ir_type *stored;
+	const struct ir_call *call;
+	size_t index;
+	uint32_t block_number;
+	uint32_t inst_number;
+	unsigned arg_number;
+	int problems;
+
+	problems = 0;
+
+	/* The registers' types. */
+	for (index = 1;
+	     index < func->vreg_types.count;
+	     index++) {
+		stored = zc_vec_at(&func->vreg_types, index);
+		if (*stored == IR_I128) {
+			report_format(diag, NULL, "V27", "%s: register %lu has the 128-bit type", func_name(module, func), (unsigned long)index);
+			problems++;
+		}
+	}
+
+	/* The result and the parameters. */
+	if (func->ret_type == IR_I128) {
+		report_format(diag, NULL, "V27", "%s: result has the 128-bit type", func_name(module, func));
+		problems++;
+	}
+
+	for (index = 0;
+	     index < func->params.count;
+	     index++) {
+		param = zc_vec_at(&func->params, index);
+		if (param->type == IR_I128) {
+			report_format(diag, NULL, "V27", "%s: parameter %lu has the 128-bit type", func_name(module, func), (unsigned long)index);
+			problems++;
+		}
+	}
+
+	/* Every instruction's types and every call's arguments and result. */
+	for (block_number = 0;
+	     block_number < func->blocks.count;
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		for (inst_number = 0;
+		     inst_number < ir_inst_count(block);
+		     inst_number++) {
+			inst = ir_inst_at(block, inst_number);
+			if (inst->type == IR_I128 || inst->from_type == IR_I128) {
+				report_format(diag, &inst->loc, "V27", "%s: %s has the 128-bit type", func_name(module, func), ir_op_name(inst->op));
+				problems++;
+			}
+
+			call = inst->call;
+			if (inst->op != IR_CALL || call == NULL)
+				continue;
+
+			if (call->ret_type == IR_I128) {
+				report_format(diag, &inst->loc, "V27", "%s: call result has the 128-bit type", func_name(module, func));
+				problems++;
+			}
+
+			for (arg_number = 0;
+			     arg_number < call->arg_count;
+			     arg_number++) {
+				if (call->args[arg_number].type == IR_I128) {
+					report_format(diag, &inst->loc, "V27", "%s: call argument %u has the 128-bit type", func_name(module, func), arg_number);
+					problems++;
+				}
+			}
+		}
+	}
+
+	/* Reports how many 128-bit types are left. */
 	return problems;
 }
 
