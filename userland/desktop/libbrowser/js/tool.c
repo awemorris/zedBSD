@@ -45,6 +45,7 @@ static int tool_hook_gc(struct vm_realm *realm, vm_value this_value, const vm_va
 static int tool_hook_stress(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int tool_hook_stats(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int tool_hook_verify(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int tool_hook_move(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /*
  * Runs a JavaScript file, or writes its syntax tree or its code, as the
@@ -398,8 +399,9 @@ tool_define_hook(
 
 /*
  * Defines the functions a heap test script uses: gc() collects, gcstress(on)
- * makes every allocation collect first, heapstats() reports the heap, and
- * gcverify(mode) checks the write barrier at each collection.
+ * makes every allocation collect first, heapstats() reports the heap,
+ * gcverify(mode) checks the write barrier at each collection, and
+ * gcmove(on) has every collection move what it may.
  */
 static int
 tool_define_hooks(
@@ -415,6 +417,8 @@ tool_define_hooks(
 		error = tool_define_hook(realm, "heapstats", 0, tool_hook_stats);
 	if (error == 0)
 		error = tool_define_hook(realm, "gcverify", 1, tool_hook_verify);
+	if (error == 0)
+		error = tool_define_hook(realm, "gcmove", 1, tool_hook_move);
 	return error;
 }
 
@@ -464,6 +468,27 @@ tool_hook_verify(
 		mode = VM_GC_VERIFY_REPORT;
 	vm_heap_set_verify(realm->heap, mode, 0);
 	*result = vm_value_double((double)vm_heap_verify_violations(realm->heap));
+	return 0;
+}
+
+/*
+ * gcmove(on): while on is true, every collection moves each cell it may and
+ * poisons the old places (the test of moving).  The result is how many
+ * cells were moved so far.
+ */
+static int
+tool_hook_move(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+
+	/* The switch, and the count. */
+	vm_heap_set_move_stress(realm->heap, count > 0 && vm_to_boolean(args[0]), 0);
+	*result = vm_value_double((double)vm_heap_moved_cells(realm->heap));
 	return 0;
 }
 

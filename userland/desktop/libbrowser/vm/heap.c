@@ -21,6 +21,14 @@
  * finalize at all) are not swept by the collection: their dead cells are
  * finalized when an allocation takes the block, when the heap is idle
  * (vm_heap_idle_sweep), or just before the next collection marks.
+ *
+ * A collection may move a cell that it reached only through slots it was
+ * given (vm_heap_visit): it marks first, with every cell reached by value
+ * or by a stack word pinned, then copies the cells it moves, leaving each
+ * old place forwarded to the new one, and then traces again from the roots
+ * and through every live cell, writing the new addresses into the slots
+ * (the phases of struct vm_heap_head).  The test of moving
+ * (vm_heap_set_move_stress) moves every such cell at every collection.
  */
 
 #include "vm/internal.h"
@@ -86,6 +94,13 @@
 /* The most ephemerons an index holds, so that an index into it fits in 32 bits with room for its chains. */
 #define HEAP_EPHEMERON_MAX	(0x40000000U)
 
+/* The byte the test of moving fills the old places of the cells it moved with. */
+#define HEAP_POISON		0xDBU
+
+/* How the running collection reaches a cell: by value or a stack word (pinned), and precisely (not a stack word's guess). */
+#define HEAP_REACH_PIN		0x1U
+#define HEAP_REACH_PRECISE	0x2U
+
 /*
  * The sizes of the small cells, smallest first.
  *
@@ -95,6 +110,20 @@
 static const uint32_t heap_class_sizes[VM_SIZE_CLASSES] = {
 	16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 256,
 	320, 384, 448, 512, 640, 768, 896, 1024, 1280, 1536, 2048, 3072, 4096
+};
+
+/* A cell a collection moved, until it ends (struct vm_forwarded): nothing to trace or finalize. */
+const struct vm_cell_type vm_forwarded_type = {
+	"forwarded", NULL, NULL, 0
+};
+
+/* The old place of a cell the test of moving moved, poisoned until the next collection frees it, with the type the cell had. */
+static const struct vm_cell_type heap_moved_type = {
+	"moved", NULL, NULL, 0
+};
+struct heap_moved {
+	struct vm_cell cell;
+	const struct vm_cell_type *was;
 };
 
 /* Whether the calling thread is one heaps are lent to (vm_thread_set_borrower): each thread's own. */
@@ -150,6 +179,16 @@ static void heap_verify(struct vm_heap *heap);
 static int heap_verify_skips(const struct vm_heap *heap, const struct vm_cell *cell);
 static void heap_verify_target(struct vm_heap *heap, const struct vm_cell *target, int allocated);
 static void heap_clean_cards(struct vm_heap *heap);
+static void heap_mark_cell(struct vm_heap *heap, struct vm_cell *cell, unsigned reach);
+static struct vm_cell *heap_fix_cell(struct vm_heap *heap, struct vm_cell *cell);
+static void heap_move_marked(struct vm_heap *heap);
+static int heap_movable(const struct vm_heap *heap, const struct vm_cell *cell);
+static struct vm_cell *heap_take_cell(struct vm_heap *heap, unsigned size_class, unsigned eager);
+static void heap_fix_roots(struct vm_heap *heap);
+static void heap_fix_live(struct vm_heap *heap);
+static void heap_poison_moved(struct vm_heap *heap);
+static void heap_clear_pins(struct vm_heap *heap);
+PORTABLE_NORETURN static void heap_report_stale(const struct vm_heap *heap, const struct vm_cell *cell, const char *what);
 
 /* The names of the common keys, in the order of VM_COMMON_KEY_*. */
 static const char *const heap_common_key_names[VM_COMMON_KEY_COUNT] = {
@@ -189,6 +228,7 @@ vm_heap_create(
 	wb_vector_init(&created->tracers, sizeof(struct vm_tracer_entry));
 	wb_vector_init(&created->always, sizeof(struct vm_cell *));
 	wb_vector_init(&created->weak, sizeof(struct vm_weak_entry));
+	wb_vector_init(&created->moved, sizeof(struct vm_cell *));
 	vm_jobs_init(created);
 
 	/* The root shape, made now so that giving a new object its shape never allocates (no collection between an object's allocation and its first stores). */
@@ -209,6 +249,16 @@ vm_heap_create(
 			every = (size_t)strtoul(verify, NULL, 10);
 		vm_heap_set_verify(created, mode, every);
 		created->verify_armed = 1;
+	}
+
+	/* The test of moving, when the environment asks for it: every collection moves what it may. */
+	verify = getenv("VM_GC_MOVE");
+	if (verify != NULL && verify[0] != '\0' && strcmp(verify, "0") != 0) {
+		every = 0;
+		verify = getenv("VM_GC_MOVE_EVERY");
+		if (verify != NULL)
+			every = (size_t)strtoul(verify, NULL, 10);
+		vm_heap_set_move_stress(created, 1, every);
 	}
 
 	/* Makes the atoms of the common keys, which the atom table then keeps for the heap's life. */
@@ -302,6 +352,7 @@ vm_heap_destroy(
 	wb_vector_release(&heap->always);
 	free(heap->mark_items);
 	wb_vector_release(&heap->weak);
+	wb_vector_release(&heap->moved);
 	heap_ephemeron_release(heap);
 	vm_jobs_release(heap);
 	free(heap);
@@ -568,6 +619,12 @@ vm_heap_collect(
 	 */
 	PORTABLE_SPILL_REGISTERS();
 
+	/* A collection that moves cells pins what it reaches by value. */
+	if (heap->move_stress) {
+		heap->head.gc_phase = VM_GC_PHASE_MARK;
+		heap_clear_pins(heap);
+	}
+
 	/* Marks from the roots, the tracers and the stack, and follows the cells marked. */
 	heap_mark_roots(heap);
 	heap_scan_stack(heap);
@@ -576,6 +633,16 @@ vm_heap_collect(
 	/* Marks what the weak cells keep for their marked keys, and drops what the dead keys held. */
 	heap_settle_weak(heap);
 
+	/* The test of moving: each cell that may move moves, the slots are fixed, and the old places are poisoned. */
+	if (heap->move_stress) {
+		heap_move_marked(heap);
+		heap->head.gc_phase = VM_GC_PHASE_FIX;
+		heap_fix_roots(heap);
+		heap_fix_live(heap);
+		heap->head.gc_phase = VM_GC_PHASE_NONE;
+		heap_poison_moved(heap);
+	}
+
 	/* Frees what was not marked and sets the next threshold. */
 	heap_sweep(heap);
 	heap->threshold = heap->live_bytes;
@@ -583,6 +650,8 @@ vm_heap_collect(
 		heap->threshold = HEAP_MIN_THRESHOLD;
 	if (heap->verify_every != 0U)
 		heap->threshold = heap->verify_every;
+	if (heap->move_every != 0U && (heap->verify_every == 0U || heap->move_every < heap->threshold))
+		heap->threshold = heap->move_every;
 	if (heap->stress)
 		heap->threshold = 0;
 	heap->allocated_since = 0;
@@ -618,6 +687,33 @@ vm_heap_mark(
 	struct vm_heap *heap,
 	struct vm_cell *cell)
 {
+	/* A missing reference marks nothing. */
+	if (cell == NULL)
+		return;
+
+	/* While the slots are fixed, a cell given by value was pinned and stays where it is (one that moved was missed by the marks). */
+	if (heap->head.gc_phase == VM_GC_PHASE_FIX) {
+		if (heap_fix_cell(heap, cell) != cell)
+			heap_report_stale(heap, cell, "a moved cell given by value");
+		return;
+	}
+
+	/* Marked and pinned, precisely. */
+	heap_mark_cell(heap, cell, HEAP_REACH_PIN | HEAP_REACH_PRECISE);
+}
+
+/*
+ * Marks a cell the running collection reached (reach, HEAP_REACH_*): pinned
+ * when it was reached by value or by a stack word, and checked for a cell a
+ * collection moved when it was reached precisely.  A cell this heap does not
+ * collect marks nothing.
+ */
+static void
+heap_mark_cell(
+	struct vm_heap *heap,
+	struct vm_cell *cell,
+	unsigned reach)
+{
 	struct vm_block *block;
 	struct vm_large *large;
 	struct vm_cell **items;
@@ -625,14 +721,12 @@ vm_heap_mark(
 	uint32_t index;
 	int marked;
 
-	/* A missing reference marks nothing. */
-	if (cell == NULL)
-		return;
-
-	/* Finds the cell's mark and stops when it is already set. */
+	/* Finds the cell's mark and stops when it is already set (a collection that moves cells pins it first). */
 	block = heap_block_of(heap, (uintptr_t)cell);
 	if (block != NULL) {
 		index = vm_block_cell_index(block, (uint32_t)((unsigned char *)cell - (unsigned char *)block - block->first_offset));
+		if ((reach & HEAP_REACH_PIN) != 0U && heap->head.gc_phase == VM_GC_PHASE_MARK)
+			heap_set_bit(block->pinned, index);
 		marked = heap_bit(block->marked, index);
 		if (marked)
 			return;
@@ -641,6 +735,13 @@ vm_heap_mark(
 		if (heap->verify_owner != NULL) {
 			heap_verify_target(heap, cell, heap_bit(block->allocated, index));
 			return;
+		}
+
+		/* The old place of a moved cell: a stack word's guess is passed over, a precise reference is a fault. */
+		if (cell->type == &heap_moved_type) {
+			if ((reach & HEAP_REACH_PRECISE) == 0U)
+				return;
+			heap_report_stale(heap, cell, "a reference to the old place of a moved cell");
 		}
 
 		/* The mark says the cell is reached and queued; it is traced once. */
@@ -683,6 +784,85 @@ vm_heap_mark(
 }
 
 /*
+ * Takes a cell a slot or a value refers to while the slots are fixed: the
+ * new address of a cell the collection moved, or the cell itself.  The old
+ * place of a cell moved by an earlier collection is a fault (a slot the
+ * earlier one did not fix).
+ */
+static struct vm_cell *
+heap_fix_cell(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	/* Only a cell of a block can have moved (a large cell, a realm outside the heap never does). */
+	if (heap_block_of(heap, (uintptr_t)cell) == NULL)
+		return cell;
+
+	/* A moved cell's new place. */
+	if (cell->type == &vm_forwarded_type)
+		return ((struct vm_forwarded *)cell)->to;
+
+	/* A slot left pointing at the poisoned old place of a cell moved before. */
+	if (cell->type == &heap_moved_type) {
+		heap_report_stale(heap, cell, "a reference to the old place of a moved cell");
+	}
+
+	/* A cell that stayed. */
+	return cell;
+}
+
+/*
+ * Visits a cell slot while a collection may move cells (vm_heap_visit):
+ * marks the cell without pinning it, or writes its new address into the
+ * slot once it moved.
+ */
+void
+vm_heap_visit_cell(
+	struct vm_heap *heap,
+	struct vm_cell **slot)
+{
+	struct vm_cell *cell;
+
+	/* An empty slot refers to nothing. */
+	cell = *slot;
+	if (cell == NULL)
+		return;
+
+	/* Marking: the cell may move. */
+	if (heap->head.gc_phase == VM_GC_PHASE_MARK) {
+		heap_mark_cell(heap, cell, HEAP_REACH_PRECISE);
+		return;
+	}
+
+	/* Fixing: the new address, when it moved. */
+	cell = heap_fix_cell(heap, cell);
+	if (cell != *slot)
+		*slot = cell;
+}
+
+/* Visits a value slot that refers to a cell while a collection may move cells (vm_heap_visit_value). */
+void
+vm_heap_visit_slot_value(
+	struct vm_heap *heap,
+	vm_value *slot)
+{
+	struct vm_cell *cell;
+	struct vm_cell *fixed;
+
+	/* Marking: the cell may move. */
+	cell = vm_value_as_cell(*slot);
+	if (heap->head.gc_phase == VM_GC_PHASE_MARK) {
+		heap_mark_cell(heap, cell, HEAP_REACH_PRECISE);
+		return;
+	}
+
+	/* Fixing: the new address, when it moved. */
+	fixed = heap_fix_cell(heap, cell);
+	if (fixed != cell)
+		*slot = vm_value_cell(fixed);
+}
+
+/*
  * Marks the cell a word points into, if it points into a live cell, and
  * pins it.
  *
@@ -696,10 +876,14 @@ vm_heap_mark_word(
 {
 	struct vm_cell *cell;
 
-	/* Finds the cell, if any, and marks it. */
+	/* While the slots are fixed, the cell a word pinned stayed where it is. */
+	if (heap->head.gc_phase == VM_GC_PHASE_FIX)
+		return;
+
+	/* Finds the cell, if any, and marks and pins it (the word may be a stale guess). */
 	cell = vm_heap_find_cell(heap, word);
 	if (cell != NULL)
-		vm_heap_mark(heap, cell);
+		heap_mark_cell(heap, cell, HEAP_REACH_PIN);
 }
 
 /*
@@ -724,10 +908,30 @@ vm_heap_visit_word(
 	if ((vm_value)word != *slot)
 		return;
 
-	/* Finds the cell, if any, and marks it (no cell moves yet, so the slot keeps its word). */
+	/* Finds the cell, if any. */
 	cell = vm_heap_find_cell(heap, word);
-	if (cell != NULL)
+	if (cell == NULL)
+		return;
+
+	/* A collection that moves nothing marks it. */
+	if (heap->head.gc_phase == VM_GC_PHASE_NONE) {
 		vm_heap_mark(heap, cell);
+		return;
+	}
+
+	/* Marking: a word at the cell's start refers to it and lets it move; one inside it pins it. */
+	if (heap->head.gc_phase == VM_GC_PHASE_MARK) {
+		if ((uintptr_t)cell == word) {
+			heap_mark_cell(heap, cell, HEAP_REACH_PRECISE);
+		} else {
+			heap_mark_cell(heap, cell, HEAP_REACH_PIN | HEAP_REACH_PRECISE);
+		}
+		return;
+	}
+
+	/* Fixing: the new address of a cell that moved (only one referred to at its start can have). */
+	if ((uintptr_t)cell == word && cell->type == &vm_forwarded_type)
+		*slot = vm_value_cell(((struct vm_forwarded *)cell)->to);
 }
 
 /*
@@ -749,6 +953,12 @@ vm_heap_add_weak(
 	/* The check of the barrier reads every key and value at once (vm_heap_mark_ephemeron). */
 	if (heap->verify_owner != NULL) {
 		type->visit(heap, cell);
+		return;
+	}
+
+	/* While the slots are fixed, the cell's keys and values are found at their new places. */
+	if (heap->head.gc_phase == VM_GC_PHASE_FIX) {
+		type->update(heap, cell);
 		return;
 	}
 
@@ -822,10 +1032,11 @@ vm_heap_mark_ephemeron(
 		return;
 	}
 
-	/* A marked key keeps its value. */
+	/* A marked key keeps its value (which may move: the weak type's update fixes its slot). */
 	marked = vm_heap_is_marked(heap, key);
 	if (marked) {
-		vm_heap_mark_value(heap, value);
+		if (vm_value_is_cell(value))
+			heap_mark_cell(heap, vm_value_as_cell(value), HEAP_REACH_PRECISE);
 		return;
 	}
 
@@ -1286,6 +1497,63 @@ vm_heap_verify_violations(
 {
 	/* The count. */
 	return heap->verify_violations;
+}
+
+/*
+ * Begins or ends the test of moving: while it is on, every collection moves
+ * each cell it reached only through visited slots (and that may move: not
+ * of a type made old, not an atom, not large) to another free cell of its
+ * size, fixes every slot, and poisons the old place, which it keeps out of
+ * use until the next collection; a precise reference that reaches a
+ * poisoned place then aborts.  every asks for a collection each time so
+ * many bytes were allocated (0: the usual threshold).
+ */
+void
+vm_heap_set_move_stress(
+	struct vm_heap *heap,
+	int on,
+	size_t every)
+{
+	/* The switch, and the collections it asks for. */
+	heap->move_stress = on != 0;
+	heap->move_every = 0;
+	if (!heap->move_stress)
+		return;
+	heap->move_every = every;
+	if (every != 0U && heap->threshold > every)
+		heap->threshold = every;
+}
+
+/* Reports how many cells the test of moving moved. */
+size_t
+vm_heap_moved_cells(
+	const struct vm_heap *heap)
+{
+	/* The count. */
+	return heap->moved_cells;
+}
+
+/*
+ * Begins a scope in which every cell is made among the old cells, never
+ * young (the global object and the intrinsics of a realm, which C
+ * structures keep by their addresses); scopes nest.
+ */
+void
+vm_heap_pretenure_begin(
+	struct vm_heap *heap)
+{
+	/* One deeper. */
+	heap->pretenure++;
+}
+
+/* Ends a scope vm_heap_pretenure_begin began. */
+void
+vm_heap_pretenure_end(
+	struct vm_heap *heap)
+{
+	/* One shallower. */
+	assert(heap->pretenure > 0U);
+	heap->pretenure--;
 }
 
 /*
@@ -2180,8 +2448,11 @@ heap_mark_roots(
 
 	/* Lets each subsystem mark the cells it holds. */
 	entries = heap->tracers.items;
-	for (index = 0; index < heap->tracers.count; index++)
+	for (index = 0; index < heap->tracers.count; index++) {
+		heap->tracing_tracer = entries[index].tracer;
 		entries[index].tracer(heap, entries[index].context);
+	}
+	heap->tracing_tracer = NULL;
 }
 
 /* Marks every cell a word of the C stack points into, from this frame to the stack base. */
@@ -2306,6 +2577,7 @@ heap_drain(
 	struct vm_cell *cell;
 
 	/* Takes the most recently marked cell and lets its type mark what it refers to. */
+	heap->tracing = NULL;
 	while (heap->mark_count > 0) {
 		cell = heap->mark_items[--heap->mark_count];
 
@@ -2314,9 +2586,12 @@ heap_drain(
 			heap_ephemeron_fire(heap, cell);
 
 		/* Lets the cell mark what it refers to. */
-		if (cell->type != NULL && cell->type->trace != NULL)
+		if (cell->type != NULL && cell->type->trace != NULL) {
+			heap->tracing = cell;
 			cell->type->trace(heap, cell);
+		}
 	}
+	heap->tracing = NULL;
 }
 
 /*
@@ -2486,9 +2761,10 @@ heap_ephemeron_fire(
 		if (entry->key != cell)
 			continue;
 
-		/* The key is reached, so its value is too; the entry is spent. */
+		/* The key is reached, so its value is too (it may move: the weak type's update fixes its slot); the entry is spent. */
 		entry->key = NULL;
-		vm_heap_mark_value(heap, entry->value);
+		if (vm_value_is_cell(entry->value))
+			heap_mark_cell(heap, vm_value_as_cell(entry->value), HEAP_REACH_PRECISE);
 	}
 }
 
@@ -2981,6 +3257,275 @@ heap_unit_noted(
 
 	/* The hook counts it. */
 	agent->unit_hook(agent->unit_context, length, agent->unit_weak == 0U);
+}
+
+/*
+ * Reports a reference the collector found to a cell it must not reach (the
+ * old place of a moved cell, a moved cell given by value), with the cell or
+ * the tracer that holds it, and aborts.
+ */
+static void
+heap_report_stale(
+	const struct vm_heap *heap,
+	const struct vm_cell *cell,
+	const char *what)
+{
+	const char *owner;
+	const char *was;
+
+	/* The holder: the cell being traced, else a tracer (by its address), else a root slot. */
+	owner = "a root slot or a stack word";
+	if (heap->tracing_tracer != NULL)
+		owner = "a tracer";
+	else if (heap->tracing != NULL && heap->tracing->type != NULL)
+		owner = heap->tracing->type->name;
+	was = "";
+	if (cell->type == &heap_moved_type && ((const struct heap_moved *)cell)->was != NULL)
+		was = ((const struct heap_moved *)cell)->was->name;
+	fprintf(stderr, "browser: gc: %s %p (%s), held by %s (tracer %p, cell %p)\n", what, (const void *)cell, was, owner,
+	    (void *)(uintptr_t)heap->tracing_tracer, (const void *)heap->tracing);
+	abort();
+}
+
+/* Clears the pins of every block, before a collection that may move cells marks. */
+static void
+heap_clear_pins(
+	struct vm_heap *heap)
+{
+	struct vm_block *block;
+
+	/* The pins of the last such collection are stale. */
+	for (block = heap->blocks; block != NULL; block = block->next)
+		memset(block->pinned, 0, sizeof(block->pinned));
+}
+
+/*
+ * Tells whether a cell may move: not a cell of a type made old (which C
+ * structures keep by address), not an atom (the atom table and the shapes
+ * keep it), not a place a collection moved from.
+ */
+static int
+heap_movable(
+	const struct vm_heap *heap,
+	const struct vm_cell *cell)
+{
+	const struct vm_cell_type *type;
+
+	UNUSED_PARAMETER(heap);
+
+	/* A cell without a type, a type made old, a forwarded or poisoned place. */
+	type = cell->type;
+	if (type == NULL || (type->flags & VM_CELL_PRETENURE) != 0U)
+		return 0;
+	if (type == &vm_forwarded_type || type == &heap_moved_type)
+		return 0;
+
+	/* An atom. */
+	if (type == &vm_string_type && (((const struct vm_string *)cell)->flags & VM_STRING_ATOM) != 0U)
+		return 0;
+
+	/* Any other cell. */
+	return 1;
+}
+
+/*
+ * Takes a free cell of a size class and kind during a collection, for a cell
+ * it moves: marked (it is live) and pinned (it is not moved again), and
+ * counted in its block.  Returns NULL when no block can be had.
+ */
+static struct vm_cell *
+heap_take_cell(
+	struct vm_heap *heap,
+	unsigned size_class,
+	unsigned eager)
+{
+	struct vm_block *block;
+	struct vm_cell *cell;
+	void **free_list;
+	uint32_t index;
+
+	/* A free cell of the class and kind, from an unswept block or a new one if none is left. */
+	free_list = &heap->free_lists[eager][size_class];
+	while (*free_list == NULL) {
+		block = NULL;
+		if (!eager)
+			block = heap->unswept[size_class];
+		if (block != NULL) {
+			heap_sweep_unswept(heap, block);
+			continue;
+		}
+		if (heap_add_block(heap, size_class, eager) != 0)
+			return NULL;
+	}
+
+	/* Unlinks it and counts it as a live cell of its block. */
+	cell = *free_list;
+	*free_list = *(void **)cell;
+	block = heap_block_of(heap, (uintptr_t)cell);
+	index = vm_block_cell_index(block, (uint32_t)((unsigned char *)cell - (unsigned char *)block - block->first_offset));
+	heap_set_bit(block->allocated, index);
+	heap_set_bit(block->marked, index);
+	heap_set_bit(block->pinned, index);
+	block->used++;
+	block->live++;
+
+	/* Succeeded: the cell, whose bytes the caller writes. */
+	return cell;
+}
+
+/*
+ * Moves each marked cell that is not pinned and may move (the test of
+ * moving): copies it to another free cell of its size class and kind and
+ * forwards the old place to it, which is no longer marked.  The blocks
+ * added for the copies come before the first block and are not walked.
+ */
+static void
+heap_move_marked(
+	struct vm_heap *heap)
+{
+	struct vm_forwarded *forwarded;
+	struct vm_block *block;
+	struct vm_cell *cell;
+	struct vm_cell *to;
+	uint32_t index;
+	uint32_t at;
+	unsigned movable;
+	unsigned bit;
+	int error;
+
+	/* Each block there was before the first copy. */
+	for (block = heap->blocks; block != NULL; block = block->next) {
+		for (at = 0; at < (block->cell_count + 7U) / 8U; at++) {
+			movable = (unsigned)block->allocated[at] & (unsigned)block->marked[at] & ~(unsigned)block->pinned[at] & 0xFFU;
+			for (bit = 0; movable != 0U && bit < 8U; bit++) {
+				if ((movable & (1U << bit)) == 0U)
+					continue;
+				index = at * 8U + bit;
+				cell = (struct vm_cell *)heap_block_cell(block, index);
+				if (!heap_movable(heap, cell))
+					continue;
+
+				/* The copy; without room the cell stays. */
+				to = heap_take_cell(heap, block->size_class, block->eager);
+				if (to == NULL)
+					continue;
+				memcpy(to, cell, block->cell_size);
+
+				/* The old place forwards to it and is no longer a live cell. */
+				forwarded = (struct vm_forwarded *)cell;
+				forwarded->cell.type = &vm_forwarded_type;
+				forwarded->to = to;
+				heap_clear_bit(block->marked, index);
+				block->live--;
+				error = wb_vector_push(&heap->moved, &cell);
+				if (error != 0) {
+					fprintf(stderr, "browser: out of memory while collecting\n");
+					abort();
+				}
+				heap->moved_cells++;
+			}
+		}
+	}
+}
+
+/* Fixes the slots of the roots, the microtasks and the tracers (the slots of the atoms and the kept code refer to cells that never move). */
+static void
+heap_fix_roots(
+	struct vm_heap *heap)
+{
+	struct vm_tracer_entry *entries;
+	struct vm_cell ***slots;
+	size_t index;
+
+	/* The root slots. */
+	slots = heap->roots.items;
+	for (index = 0; index < heap->roots.count; index++)
+		vm_heap_visit(heap, slots[index]);
+
+	/* The agent's microtasks and the realms with rejections waiting. */
+	vm_jobs_trace(heap);
+
+	/* Each subsystem's cells. */
+	entries = heap->tracers.items;
+	for (index = 0; index < heap->tracers.count; index++) {
+		heap->tracing_tracer = entries[index].tracer;
+		entries[index].tracer(heap, entries[index].context);
+	}
+	heap->tracing_tracer = NULL;
+}
+
+/* Fixes the slots of every live cell: each marked cell of the blocks (the copies too) and each marked large cell is traced again. */
+static void
+heap_fix_live(
+	struct vm_heap *heap)
+{
+	struct vm_block *block;
+	struct vm_cell *cell;
+	uint32_t index;
+	uint32_t at;
+	unsigned live;
+	unsigned bit;
+	size_t item;
+
+	/* The small cells. */
+	for (block = heap->blocks; block != NULL; block = block->next) {
+		for (at = 0; at < (block->cell_count + 7U) / 8U; at++) {
+			live = (unsigned)block->allocated[at] & (unsigned)block->marked[at] & 0xFFU;
+			for (bit = 0; live != 0U && bit < 8U; bit++) {
+				if ((live & (1U << bit)) == 0U)
+					continue;
+				index = at * 8U + bit;
+				cell = (struct vm_cell *)heap_block_cell(block, index);
+				if (cell->type != NULL && cell->type->trace != NULL) {
+					heap->tracing = cell;
+					cell->type->trace(heap, cell);
+				}
+			}
+		}
+	}
+
+	/* The large cells. */
+	for (item = 0; item < heap->large_count; item++) {
+		cell = heap_large_cell(heap->large[item]);
+		if (heap->large[item]->marked && cell->type != NULL && cell->type->trace != NULL) {
+			heap->tracing = cell;
+			cell->type->trace(heap, cell);
+		}
+	}
+	heap->tracing = NULL;
+}
+
+/*
+ * Poisons the old places of the cells the test of moving moved, once every
+ * slot is fixed: each becomes a cell of its own type with its bytes filled,
+ * kept marked so that this collection does not free it and the next one
+ * does (a precise reference that reaches it then aborts).
+ */
+static void
+heap_poison_moved(
+	struct vm_heap *heap)
+{
+	const struct vm_cell_type *type;
+	struct vm_cell **cells;
+	struct vm_block *block;
+	struct vm_cell *cell;
+	uint32_t index;
+	size_t item;
+
+	/* Each old place, which keeps the moved cell's type for the report of a stale reference. */
+	cells = heap->moved.items;
+	for (item = 0; item < heap->moved.count; item++) {
+		cell = cells[item];
+		block = heap_block_of(heap, (uintptr_t)cell);
+		index = vm_block_cell_index(block, (uint32_t)((unsigned char *)cell - (unsigned char *)block - block->first_offset));
+		type = ((struct vm_forwarded *)cell)->to->type;
+		memset((unsigned char *)cell + sizeof(*cell), HEAP_POISON, block->cell_size - sizeof(*cell));
+		((struct heap_moved *)cell)->was = type;
+		cell->type = &heap_moved_type;
+		heap_set_bit(block->marked, index);
+		block->live++;
+	}
+	wb_vector_clear(&heap->moved);
 }
 
 /*

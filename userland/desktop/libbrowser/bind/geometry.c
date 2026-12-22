@@ -303,30 +303,44 @@ bind_rect_list_create(
 	uint32_t count,
 	vm_value *result)
 {
+	struct vm_value_list held;
 	struct bind_window *window;
 	struct vm_object *list;
 	uint32_t index;
 	int status;
 
+	/* The rectangles stay where they are while their addresses are in the caller's array. */
+	held.values = rects;
+	held.count = count;
+	status = vm_heap_add_tracer(realm->heap, vm_value_list_trace, &held);
+	if (status != 0)
+		return status;
+
 	/* An empty list. */
 	window = bind_window_of(realm);
 	list = vm_object_create(realm->heap, window->prototypes[BIND_DOM_RECT_LIST]);
-	if (list == NULL)
-		return ENOMEM;
+	if (list == NULL) {
+		status = ENOMEM;
+		goto done;
+	}
 	list->kind = VM_KIND_PLATFORM;
 
 	/* Its entries, then its number and its policy. */
 	for (index = 0; index < count; index++) {
 		status = vm_object_define(realm->heap, list, vm_value_int32((int32_t)index), rects[index], VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
 		if (status != 0)
-			return status;
+			goto done;
 	}
 	list->reserved = count;
 	list->native_operations = &geometry_rect_list_native;
 
 	/* Succeeded: the list. */
 	*result = vm_value_cell(list);
-	return 0;
+	status = 0;
+
+done:
+	vm_heap_remove_tracer(realm->heap, vm_value_list_trace, &held);
+	return status;
 }
 
 /*

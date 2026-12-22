@@ -171,7 +171,6 @@ struct vm_agent {
  * object moves (0 until then): a Map or a Set hashes an object key by it,
  * not by its address.  Flags are only ever set and cleared with | and &.
  */
-#define VM_OBJECT_FLAG_BITS 0xFFU
 #define VM_OBJECT_IDENTITY_SHIFT 8U
 
 /* The hints of ToPrimitive: which of valueOf and toString is tried first. */
@@ -488,11 +487,15 @@ typedef void (*vm_pressure)(void *context);
  * heap calls visit, which marks what the cell holds for its marked keys
  * (vm_heap_mark_ephemeron), and goes on until a round marks nothing new.
  * Then it calls clear, which drops what the cell holds for its unmarked
- * keys, before the sweep frees them.  Neither may allocate in the heap.
+ * keys, before the sweep frees them.  A collection that moved cells then
+ * calls update, which visits every key and value the cell still holds
+ * (vm_heap_visit_value), so that a moved one is found at its new address.
+ * None of them may allocate in the heap.
  */
 struct vm_weak_type {
 	void (*visit)(struct vm_heap *heap, struct vm_cell *cell);
 	void (*clear)(struct vm_heap *heap, struct vm_cell *cell);
+	void (*update)(struct vm_heap *heap, struct vm_cell *cell);
 };
 
 /*
@@ -503,7 +506,8 @@ struct vm_weak_type {
  * ranges are empty while the heap has no young cells, so the barrier
  * returns at its first compare.  slow_flags is 0, or VM_CELL_SIZED while
  * the barrier is checked (vm_heap_set_verify): then every owner takes the
- * slow path, which makes sure it is a cell of the heap.
+ * slow path, which makes sure it is a cell of the heap.  gc_phase tells the
+ * inline visits what the running collection does (VM_GC_PHASE_*).
  */
 struct vm_heap_head {
 	uintptr_t target_base;
@@ -511,7 +515,19 @@ struct vm_heap_head {
 	uintptr_t owner_base;
 	uintptr_t owner_size;
 	unsigned slow_flags;
+	unsigned gc_phase;
 };
+
+/*
+ * The phases of a collection, for the visits: NONE while no cell moves (no
+ * collection runs, or one that only marks and sweeps), MARK while a
+ * collection that may move cells finds what is reached (a visit marks, a
+ * mark by value pins), and FIX while it writes the new addresses of the
+ * cells it moved into the slots that refer to them.
+ */
+#define VM_GC_PHASE_NONE	0U
+#define VM_GC_PHASE_MARK	1U
+#define VM_GC_PHASE_FIX		2U
 
 /*
  * The cards of the write barrier: a block (64 KiB, aligned) begins with one
@@ -964,6 +980,8 @@ void vm_heap_set_pressure(struct vm_heap *heap, vm_pressure pressure, void *cont
 void vm_heap_mark(struct vm_heap *heap, struct vm_cell *cell);
 void vm_heap_mark_word(struct vm_heap *heap, uintptr_t word);
 void vm_heap_visit_word(struct vm_heap *heap, vm_value *slot);
+void vm_heap_visit_cell(struct vm_heap *heap, struct vm_cell **slot);
+void vm_heap_visit_slot_value(struct vm_heap *heap, vm_value *slot);
 void vm_heap_add_weak(struct vm_heap *heap, struct vm_cell *cell, const struct vm_weak_type *type);
 void vm_heap_mark_ephemeron(struct vm_heap *heap, struct vm_cell *key, vm_value value);
 int vm_heap_is_marked(struct vm_heap *heap, struct vm_cell *cell);
@@ -983,6 +1001,10 @@ int vm_heap_scan_always(struct vm_heap *heap, struct vm_cell *cell);
 void vm_heap_scan_always_remove(struct vm_heap *heap, struct vm_cell *cell);
 void vm_heap_set_verify(struct vm_heap *heap, int mode, size_t every);
 size_t vm_heap_verify_violations(const struct vm_heap *heap);
+void vm_heap_set_move_stress(struct vm_heap *heap, int on, size_t every);
+size_t vm_heap_moved_cells(const struct vm_heap *heap);
+void vm_heap_pretenure_begin(struct vm_heap *heap);
+void vm_heap_pretenure_end(struct vm_heap *heap);
 
 /* The tasks of an agent and their termination from another thread (heap.c). */
 void vm_agent_init(struct vm_agent *agent);
@@ -1039,6 +1061,17 @@ struct vm_string *vm_atom_find_units(struct vm_heap *heap, const uint16_t *units
 
 /* Values and keys (object.c). */
 void vm_heap_mark_value(struct vm_heap *heap, vm_value value);
+
+/*
+ * Values a C array keeps while cells are made (count of them, which may grow
+ * as the array is filled), for the tracer vm_value_list_trace: it marks them
+ * by value, so no collection frees or moves them while the array is used.
+ */
+struct vm_value_list {
+	const vm_value *values;
+	size_t count;
+};
+void vm_value_list_trace(struct vm_heap *heap, void *context);
 int vm_value_is_object(vm_value value);
 int vm_value_is_htmldda(vm_value value);
 int vm_value_is_string(vm_value value);
@@ -1550,21 +1583,33 @@ vm_value_as_cell(
  * slot the reference is kept in: the collector marks the cell and may move
  * it, writing its new address into the slot.  The slot must stay where it
  * is until the collection ends (a field of a cell, an element of an array a
- * cell owns, a root), and nothing else may keep the old address (a copy in
- * a C structure, a key of a table made from the address).  A visited word
+ * cell owns, a root), and nothing else may keep the old address unless it
+ * is marked by value in every collection that may move the cell (a copy in
+ * a C structure that a tracer marks) or the cell is one that is never moved;
+ * a key of a table made from the address is not allowed.  A visited word
  * is a value, or a raw number that never equals the address of a cell's
- * start; one that points inside a cell pins that cell.
+ * start; one that points inside a cell pins that cell.  A slot may hold
+ * NULL (or a value that is no cell), which refers to nothing.
  *
- * While the heap moves no cell (it has no young cells), visiting is
- * marking.
+ * While no collection moves cells (the phase is VM_GC_PHASE_NONE), visiting
+ * is marking, inline.
  */
 static __inline void
 vm_heap_visit(
 	struct vm_heap *heap,
 	struct vm_cell **slot)
 {
-	/* The cell, which stays where it is. */
-	vm_heap_mark(heap, *slot);
+	const struct vm_heap_head *head;
+
+	/* A collection that moves nothing marks the cell, which stays where it is. */
+	head = (const struct vm_heap_head *)(const void *)heap;
+	if (head->gc_phase == VM_GC_PHASE_NONE) {
+		vm_heap_mark(heap, *slot);
+		return;
+	}
+
+	/* One that may move it marks it or writes its new address into the slot. */
+	vm_heap_visit_cell(heap, slot);
 }
 
 /* Visits the cell a value slot refers to, if it refers to one. */
@@ -1573,6 +1618,7 @@ vm_heap_visit_value(
 	struct vm_heap *heap,
 	vm_value *slot)
 {
+	const struct vm_heap_head *head;
 	int is_cell;
 
 	/* Numbers and constants refer to nothing. */
@@ -1580,15 +1626,25 @@ vm_heap_visit_value(
 	if (!is_cell)
 		return;
 
-	/* The cell, which stays where it is. */
-	vm_heap_mark(heap, vm_value_as_cell(*slot));
+	/* A collection that moves nothing marks the cell, which stays where it is. */
+	head = (const struct vm_heap_head *)(const void *)heap;
+	if (head->gc_phase == VM_GC_PHASE_NONE) {
+		vm_heap_mark(heap, vm_value_as_cell(*slot));
+		return;
+	}
+
+	/* One that may move it marks it or writes its new address into the slot. */
+	vm_heap_visit_slot_value(heap, slot);
 }
 
 /*
  * Visits a field of a cell (or of a structure the collector reaches through
  * a cell) that points to a cell of a particular type: the pointer is taken
  * into a local, visited, and stored back only when it moved, so the field
- * is written through its own type.
+ * is written through its own type.  The field's type must be a structure
+ * that begins with its struct vm_cell (a pointer to it is a pointer to the
+ * cell); the cast hides any other type from the compiler, so the macro is
+ * only for the cell structures.
  */
 #define VM_HEAP_VISIT_FIELD(heap, field)					\
 	do {									\

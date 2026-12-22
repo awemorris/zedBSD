@@ -27,7 +27,8 @@
 struct function_roots {
 	struct vm_heap *heap;
 	struct vm_cell **cells;
-	size_t registered;
+	size_t count;
+	int traced;
 };
 
 /* One Proxy invocation snapshots revocable edges and owns fresh trap methods and argument lists. */
@@ -67,6 +68,7 @@ const struct vm_cell_type vm_import_binding_type = {
 
 static int function_retain(struct vm_realm *realm, const vm_value *values, unsigned value_count, const vm_value *args, unsigned count, struct function_roots *roots);
 static void function_release(struct function_roots *roots);
+static void function_roots_trace(struct vm_heap *heap, void *context);
 static int function_add_prototype(struct vm_realm *realm, struct vm_function *function);
 static int function_add_generator_prototype(struct vm_realm *realm, struct vm_function *function);
 static int function_default_prototype(struct vm_realm *realm, vm_value target, struct vm_object *fallback, struct vm_object **prototype);
@@ -1056,7 +1058,8 @@ function_retain(
 	/* Initializes resumable cleanup before validating or allocating the temporary slot array. */
 	roots->heap = realm->heap;
 	roots->cells = NULL;
-	roots->registered = 0;
+	roots->count = 0;
+	roots->traced = 0;
 
 	/* Nonempty direct argument lists must have actual storage to snapshot into roots. */
 	if (count != 0 && args == NULL)
@@ -1095,20 +1098,36 @@ function_retain(
 			roots->cells[index] = vm_value_as_cell(value);
 	}
 
-	/* Registration uses ordinary C allocation, so no VM participant can collect during acquisition. */
-	for (index = 0; index < total; index++) {
-		status = vm_heap_add_root_fast(roots->heap, &roots->cells[index]);
-		if (status != 0) {
-			function_release(roots);
-			return status;
-		}
-
-		/* Only successful registrations belong to subsequent cleanup. */
-		roots->registered++;
+	/*
+	 * The cells are marked by value, never moved: the caller's argument
+	 * list (which may be C memory) still holds them.  Registration uses
+	 * ordinary C allocation, so no VM participant can collect during
+	 * acquisition.
+	 */
+	roots->count = total;
+	status = vm_heap_add_tracer_fast(roots->heap, function_roots_trace, roots);
+	if (status != 0) {
+		function_release(roots);
+		return status;
 	}
+	roots->traced = 1;
 
 	/* Succeeded: all direct cell inputs and the collectible realm have invocation ownership. */
 	return 0;
+}
+
+/* Marks the cells an invocation retains, by value (pinned where they are). */
+static void
+function_roots_trace(
+	struct vm_heap *heap,
+	void *context)
+{
+	struct function_roots *roots;
+	size_t index;
+
+	roots = context;
+	for (index = 0; index < roots->count; index++)
+		vm_heap_mark(heap, roots->cells[index]);
 }
 
 /* Releases only roots acquired by the matching invocation's successful registrations. */
@@ -1116,10 +1135,10 @@ static void
 function_release(
 	struct function_roots *roots)
 {
-	/* Remove registry pointers before releasing the C storage that contains them. */
-	while (roots->registered != 0) {
-		roots->registered--;
-		vm_heap_remove_root_fast(roots->heap, &roots->cells[roots->registered]);
+	/* Remove the tracer before releasing the C storage it reads. */
+	if (roots->traced) {
+		vm_heap_remove_tracer_fast(roots->heap, function_roots_trace, roots);
+		roots->traced = 0;
 	}
 
 	/* Root storage is no longer referenced by the collector registry. */

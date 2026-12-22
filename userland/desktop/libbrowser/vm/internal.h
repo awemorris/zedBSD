@@ -40,7 +40,10 @@
  * One 64 KiB block of cells of one size.
  *
  * The cells start at first_offset.  A cell is in use when its allocated
- * bit is set; the marked bits are only meaningful during a collection.
+ * bit is set; the marked bits are only meaningful during a collection, and
+ * so are the pinned bits, which a collection that may move cells sets for
+ * the cells it must leave where they are (one reached by a mark by value or
+ * a stack word).
  * Free cells are chained through their first word in the heap's free list
  * for the block's size class and kind: eager is 1 for the cells of types
  * whose finalize runs at the collection and 0 for the cells that may be
@@ -75,7 +78,20 @@ struct vm_block {
 	struct vm_block *unswept_next;
 	uint8_t allocated[VM_BLOCK_CELLS_MAX / 8U];
 	uint8_t marked[VM_BLOCK_CELLS_MAX / 8U];
+	uint8_t pinned[VM_BLOCK_CELLS_MAX / 8U];
 };
+
+/*
+ * A cell a collection moved, until the collection ends: its type is
+ * vm_forwarded_type and its second word the cell's new address (every cell
+ * has two words).
+ */
+struct vm_forwarded {
+	struct vm_cell cell;
+	struct vm_cell *to;
+};
+
+extern const struct vm_cell_type vm_forwarded_type;
 
 /* The barrier (vm_heap_barrier_card) finds the cards and the clean byte at the block's start without the structure. */
 _Static_assert(offsetof(struct vm_block, cards) == 0, "the cards begin the block");
@@ -281,6 +297,25 @@ struct vm_heap {
 
 	/* Whether every allocation collects first (a test's way to meet the collector at each point). */
 	int stress;
+
+	/*
+	 * The test of moving (vm_heap_set_move_stress): whether every collection
+	 * moves each cell it may move, the bytes allocated between two such
+	 * collections (0: the usual threshold), the cells the running one moved
+	 * (their old places, poisoned and kept out of use until the next
+	 * collection), and how many it moved in all.
+	 */
+	int move_stress;
+	size_t move_every;
+	struct wb_vector moved;
+	size_t moved_cells;
+
+	/* The cell or the tracer the collector is tracing now, to name the holder of a reference it must not find. */
+	const struct vm_cell *tracing;
+	vm_tracer tracing_tracer;
+
+	/* How deep the pretenure scopes are (vm_heap_pretenure_begin): every cell is made old inside one. */
+	unsigned pretenure;
 
 	/*
 	 * The check of the write barrier (vm_heap_set_verify): its mode
