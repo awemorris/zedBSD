@@ -759,6 +759,8 @@ void vm_interpreter_trace_stack(struct vm_heap *heap, struct vm_realm *realm);
 void vm_transfer_exception(struct vm_realm *caller, struct vm_realm *callee, int status);
 /* Calls an ordinary native of the calling frame's realm with arguments in the frame's registers (function.c). */
 int vm_call_native_frame(struct vm_realm *realm, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* Constructs with an ordinary native of the calling frame's realm, new.target and arguments in the frame's registers (function.c). */
+int vm_construct_native_frame(struct vm_realm *realm, struct vm_function *function, const vm_value *args, unsigned count, vm_value new_target, vm_value *result);
 
 /* Generators (generator.c). */
 extern const struct vm_cell_type vm_generator_type;
