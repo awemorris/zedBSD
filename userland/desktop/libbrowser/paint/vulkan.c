@@ -2862,15 +2862,19 @@ gpu_stage_text(
 		if (glyph.width <= 0 || glyph.height <= 0)
 			continue;
 
-		/* The box's top left, from the pen and the baseline, on whole pixels. */
+		/*
+		 * The box's top left, from the pen and the baseline, on whole pixels.  A vertical
+		 * run's pen is added to the run's start before it is rounded, once, as a horizontal
+		 * run's is and as the CPU renderer puts it.
+		 */
 		if (item->vertical == 2) {
 			origin_x = (int)floorf(layout_to_px(item->x) + 0.5f) - glyph.top;
-			origin_y = baseline -
-			    (int)floorf(layout_to_px(item->glyphs[index].x) + 0.5f) - glyph.left - glyph.width;
+			origin_y = (int)floorf(layout_to_px(item->y - scroll_y - item->glyphs[index].x) + 0.5f) -
+			    glyph.left - glyph.width;
 		} else if (item->vertical) {
 			origin_x = (int)floorf(layout_to_px(item->x) + 0.5f) + glyph.top - glyph.height;
-			origin_y = baseline +
-			    (int)floorf(layout_to_px(item->glyphs[index].x) + 0.5f) + glyph.left;
+			origin_y = (int)floorf(layout_to_px(item->y - scroll_y + item->glyphs[index].x) + 0.5f) +
+			    glyph.left;
 		} else {
 			origin_x = (int)floorf(layout_to_px(item->x + item->glyphs[index].x) + 0.5f) + glyph.left;
 			origin_y = baseline - glyph.top;

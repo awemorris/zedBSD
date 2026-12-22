@@ -759,6 +759,10 @@ inline_cut_text(
 	int continues;
 	struct text_cluster before;
 	layout_unit letter;
+	uint32_t ligature;
+	size_t ligature_end;
+	size_t ligature_units;
+	int inside;
 	int tab;
 
 	/* The font, the letter-spacing and the white-space behaviour of the text. */
@@ -787,8 +791,9 @@ inline_cut_text(
 	cutter->box = box;
 	cutter->font = font;
 
-	/* Walks the code points. */
+	/* Walks the code points (none is inside a ligature yet). */
 	offset = 0;
+	ligature_end = 0;
 	while (offset < box->text_length && cutter->error == 0) {
 		used = wb_utf16_decode(box->text + offset, box->text_length - offset, &code_point);
 		space = text_is_space(code_point);
@@ -837,7 +842,8 @@ inline_cut_text(
 			opportunity = text_break_keep_all(cutter->previous, code_point);
 		else
 			opportunity = text_break_between(cutter->previous, code_point);
-		if (continues)
+		inside = offset < ligature_end;
+		if (continues || inside)
 			opportunity = 0;
 		if (cutter->word != NULL && opportunity && wrap_lines)
 			inline_flush_word(cutter);
@@ -862,12 +868,18 @@ inline_cut_text(
 			tab = 1;
 		if (tab) {
 			cutter->word_width += inline_advance(cutter, 0x20U) * INLINE_TAB_SPACES;
+		} else if (inside) {
+			/* A character the ligature before it covers adds nothing. */
+		} else if (text_ligature(cutter->tree->text, &cutter->font, box->text, box->text_length, offset, &ligature, &ligature_units)) {
+			/* The face draws this character and the ones after it as one glyph. */
+			cutter->word_width += inline_advance(cutter, ligature);
+			ligature_end = offset + ligature_units;
 		} else {
 			cutter->word_width += inline_advance(cutter, code_point);
 		}
 
-		/* The letter-spacing follows each cluster, counted from the word's start. */
-		if (!joins || cutter->word_length == used)
+		/* The letter-spacing follows each cluster (a ligature is one), counted from the word's start. */
+		if (!inside && (!joins || cutter->word_length == used))
 			cutter->word_width += letter;
 
 		/* The next character follows a character that is not collapsed whitespace. */
@@ -1620,7 +1632,10 @@ inline_split_point(
 	layout_unit letter;
 	struct text_cluster walk;
 	uint32_t last;
+	uint32_t ligature;
 	size_t fit;
+	size_t ligature_end;
+	size_t ligature_units;
 	layout_unit fit_width;
 	int letters;
 	int joined;
@@ -1639,14 +1654,21 @@ inline_split_point(
 	offset = 0;
 	whole = 0;
 	while (offset < piece->length) {
-		/* The cluster: this character and the ones that continue it, and the letter-spacing after it. */
+		/* The cluster: this character and the ones that continue it (and those a ligature from it covers), and the letter-spacing after it. */
 		end = offset;
 		cluster = letter;
+		ligature_end = 0;
+		if (text_ligature(tree->text, &piece->font, piece->text, piece->length, offset, &ligature, &ligature_units))
+			ligature_end = offset + ligature_units;
 		for (;;) {
+			if (end == offset && ligature_end != 0)
+				code_point = ligature;
 			error = text_glyph(tree->text, &piece->font, code_point, 0, &glyph);
 			if (error != 0)
 				return error;
 			advance = (layout_unit)glyph.advance_units;
+			if (end > offset && end < ligature_end)
+				advance = 0;
 			if (code_point == 0x09U) {
 				error = text_glyph(tree->text, &piece->font, 0x20U, 0, &glyph);
 				if (error != 0)
@@ -1659,7 +1681,7 @@ inline_split_point(
 			if (end >= piece->length)
 				break;
 			used = wb_utf16_decode(piece->text + end, piece->length - end, &code_point);
-			if (!text_cluster_add(&walk, code_point))
+			if (!text_cluster_add(&walk, code_point) && end >= ligature_end)
 				break;
 		}
 

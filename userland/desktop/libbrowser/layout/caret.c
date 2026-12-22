@@ -200,24 +200,39 @@ caret_advance(
 	struct text_glyph glyph;
 	struct text_cluster cluster;
 	uint32_t code_point;
+	uint32_t ligature;
 	layout_unit pen;
 	layout_unit letter;
 	size_t position;
 	size_t used;
+	size_t ligature_end;
+	size_t ligature_units;
+	int inside;
 
 	letter = layout_letter_spacing(fragment->box->style);
 	memset(&cluster, 0, sizeof(cluster));
 	pen = 0;
 	position = 0;
+	ligature_end = 0;
 	if (count > fragment->length)
 		count = fragment->length;
 	while (position < count) {
 		used = wb_utf16_decode(fragment->text + position, fragment->length - position, &code_point);
-		position += used;
 
-		/* Each cluster begun before the count is followed by the letter-spacing. */
-		if (letter != 0 && !text_cluster_add(&cluster, code_point))
+		/* Each cluster begun before the count is followed by the letter-spacing (a ligature is one cluster). */
+		inside = position < ligature_end;
+		if (letter != 0 && !text_cluster_add(&cluster, code_point) && !inside)
 			pen += letter;
+
+		/* A ligature's glyph is its first character's; the others it covers take no room. */
+		if (!inside && code_point != 0x09U &&
+		    text_ligature(tree->text, &fragment->font, fragment->text, fragment->length, position, &ligature, &ligature_units)) {
+			ligature_end = position + ligature_units;
+			code_point = ligature;
+		}
+		position += used;
+		if (inside)
+			continue;
 		if (code_point == 0x09U) {
 			if (text_glyph(tree->text, &fragment->font, 0x20U, 0, &glyph) == 0)
 				pen += (layout_unit)glyph.advance_units * 8;
@@ -828,11 +843,15 @@ caret_pick_text(
 	struct text_glyph glyph;
 	struct text_cluster cluster;
 	uint32_t code_point;
+	uint32_t ligature;
 	layout_unit pen;
 	layout_unit advance;
 	layout_unit letter;
 	size_t position;
 	size_t used;
+	size_t ligature_end;
+	size_t ligature_units;
+	int inside;
 
 	*node = fragment->box->node;
 
@@ -851,18 +870,27 @@ caret_pick_text(
 	memset(&cluster, 0, sizeof(cluster));
 	pen = 0;
 	position = 0;
+	ligature_end = 0;
 	while (position < fragment->length) {
 		used = wb_utf16_decode(fragment->text + position, fragment->length - position, &code_point);
 		advance = 0;
-		if (letter != 0 && !text_cluster_add(&cluster, code_point))
+		inside = position < ligature_end;
+		if (letter != 0 && !text_cluster_add(&cluster, code_point) && !inside)
 			advance = letter;
-		if (code_point == 0x09U) {
+		if (!inside && code_point != 0x09U &&
+		    text_ligature(tree->text, &fragment->font, fragment->text, fragment->length, position, &ligature, &ligature_units)) {
+			ligature_end = position + ligature_units;
+			code_point = ligature;
+		}
+		if (inside) {
+			/* A character a ligature covers takes no room: the ligature's glyph is at its first. */
+		} else if (code_point == 0x09U) {
 			if (text_glyph(tree->text, &fragment->font, 0x20U, 0, &glyph) == 0)
 				advance += (layout_unit)glyph.advance_units * 8;
 		} else if (text_glyph(tree->text, &fragment->font, code_point, 0, &glyph) == 0) {
 			advance += (layout_unit)glyph.advance_units;
 		}
-		if (x - fragment->x < pen + advance / 2)
+		if (!inside && x - fragment->x < pen + advance / 2)
 			break;
 		pen += advance;
 		position += used;
