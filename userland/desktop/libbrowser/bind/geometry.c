@@ -2757,6 +2757,53 @@ bind_scroll_watch(
 	}
 }
 
+/*
+ * Asks the next rendering update of a select's window to show the row of its first chosen option when it is a list box (a
+ * script chose an option of it: the layout it waits for is done then, once).  A failure for memory loses that scroll only.
+ */
+void
+bind_list_reveal_later(
+	struct dom_element *select)
+{
+	struct bind_window *window;
+
+	window = select->node.document != NULL ? select->node.document->view : NULL;
+	if (window == NULL || window->detached || window->document != select->node.document)
+		return;
+	if (geometry_scroll_add(window, &select->node, BIND_SCROLL_REVEAL) == 0)
+		(void)bind_rendering_request(window);
+}
+
+/*
+ * Scrolls a list box so that the row of its first chosen option is wholly shown, as little as it takes; its document does not
+ * move.  The boxes are in the pixels of the zoom the list box is under, its scroll position in its own.
+ */
+static void
+geometry_list_reveal(
+	struct bind_window *window,
+	struct dom_element *select)
+{
+	struct dom_node *option;
+	struct bind_box port;
+	struct bind_box box;
+	double dy;
+
+	if (dom_select_list_rows(select) == 0)
+		return;
+	for (option = dom_select_option_next(&select->node, NULL); option != NULL; option = dom_select_option_next(&select->node, option)) {
+		if (((struct dom_element *)option)->option_selected)
+			break;
+	}
+	if (option == NULL || !geometry_box(window, select, &port) || !port.scrolls || !geometry_box(window, (struct dom_element *)option, &box))
+		return;
+	dy = geometry_align_distance(ALIGN_NEAREST, port.scroll_flip_y, box.y, box.y + box.height, port.y + port.border_top,
+	    port.y + port.height - port.border_bottom);
+	if (port.zoom > 0.0)
+		dy /= port.zoom;
+	if (dy != 0.0)
+		geometry_element_scroll(window, select, select->scroll_x, 0, select->scroll_y + dy, 1);
+}
+
 /* Marks the targets of the scroll events that wait. */
 void
 bind_scroll_trace(
@@ -2792,6 +2839,20 @@ bind_scroll_steps(
 
 	if (window->scroll_pending.count == 0 || window->detached)
 		return 0;
+
+	/* The list boxes to show a row of scroll first (a connected one is the document's, which holds it); their events join the rest. */
+	index = 0;
+	while (index < window->scroll_pending.count) {
+		item = wb_vector_at(&window->scroll_pending, index);
+		if (item->kind != BIND_SCROLL_REVEAL) {
+			index++;
+			continue;
+		}
+		kept = *item;
+		geometry_scroll_remove(window, index);
+		if (kept.target->document == window->document && dom_is_connected(kept.target))
+			geometry_list_reveal(window, (struct dom_element *)kept.target);
+	}
 
 	/* The ones to fire leave the list; a settling one stays. */
 	wb_vector_init(&taken, sizeof(struct bind_scroll_pending));

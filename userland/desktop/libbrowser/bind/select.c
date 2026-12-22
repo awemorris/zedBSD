@@ -401,6 +401,7 @@ option_selected_set(
 	vm_value *result)
 {
 	struct dom_element *option;
+	struct dom_node *owner;
 	int selected;
 	int status;
 
@@ -411,6 +412,9 @@ option_selected_set(
 		return status;
 	selected = vm_to_boolean(js_argument(args, count, 0));
 	dom_option_set_selected(option, selected, 1);
+	owner = dom_option_select(&option->node);
+	if (selected && owner != NULL)
+		bind_list_reveal_later((struct dom_element *)owner);
 
 	/* Succeeded: selection, dirtiness and current peers are updated without default reflection. */
 	return 0;
@@ -527,6 +531,7 @@ select_index_set(
 
 	/* Deliberately skip fallback: invalid or negative indices preserve an empty selected state. */
 	dom_note_change(&select->node, DOM_CHANGE_STATE, NULL, NULL);
+	bind_list_reveal_later(select);
 	select_unroot(realm->heap, roots, 2);
 
 	/* Succeeded: current owned selection is published and both temporary root slots are released. */
