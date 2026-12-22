@@ -113,6 +113,7 @@ static int geometry_measure_zoomed(int part, int root);
 static int geometry_position(struct bind_window *window, struct dom_element *element, int *position);
 static int geometry_offset_parent(struct bind_window *window, struct dom_element *element, struct dom_element **parent);
 static int geometry_fixed_container(struct bind_window *window, struct dom_element *element, int *contains);
+static int geometry_zoom_differs(struct bind_window *window, struct dom_element *ancestor, double zoom);
 static int geometry_offset(struct vm_realm *realm, vm_value this_value, int top, vm_value *result);
 static int geometry_scroll_arguments(struct vm_realm *realm, const vm_value *args, unsigned count, double *x, double *y, int *given_x, int *given_y);
 static void geometry_scroll_move(struct bind_window *window, double x, double y);
@@ -2206,11 +2207,31 @@ geometry_fixed_container(
 	return error;
 }
 
+/* Tells whether an ancestor's box is under another whole zoom than zoom (an ancestor without a box, or a zoom not known, is not). */
+static int
+geometry_zoom_differs(
+	struct bind_window *window,
+	struct dom_element *ancestor,
+	double zoom)
+{
+	struct bind_box box;
+	int found;
+
+	if (zoom <= 0.0)
+		return 0;
+	found = geometry_box(window, ancestor, &box);
+	if (!found || box.device_zoom <= 0.0)
+		return 0;
+	return box.device_zoom != zoom;
+}
+
 /*
  * Finds an element's offset parent (CSSOM View): none for the root, the
  * body, an element without a box or a fixed one; otherwise its nearest
  * ancestor that is positioned, the body, or a td, th or table element of
- * static position.
+ * static position.  As in the other engines (an extension of WebKit, not
+ * in CSSOM View), the search also stops at the nearest ancestor whose box
+ * is under another zoom than the element's, a fixed element's included.
  */
 static int
 geometry_offset_parent(
@@ -2250,6 +2271,12 @@ geometry_offset_parent(
 		/* Unless an ancestor the layout makes the containing block of fixed boxes holds what is fixed inside it. */
 		for (walk = dom_flat_parent(&element->node); walk != NULL && walk->type == DOM_ELEMENT; walk = dom_flat_parent(walk)) {
 			ancestor = (struct dom_element *)walk;
+
+			/* Or one under another zoom comes first. */
+			if (geometry_zoom_differs(window, ancestor, box.device_zoom)) {
+				*parent = ancestor;
+				return 0;
+			}
 			error = geometry_fixed_container(window, ancestor, &stops);
 			if (error != 0)
 				return error;
@@ -2277,6 +2304,12 @@ geometry_offset_parent(
 		/* The body, a table cell or a table. */
 		stops = geometry_stops_offset(walk);
 		if (stops) {
+			*parent = ancestor;
+			return 0;
+		}
+
+		/* One under another zoom. */
+		if (geometry_zoom_differs(window, ancestor, box.device_zoom)) {
 			*parent = ancestor;
 			return 0;
 		}
