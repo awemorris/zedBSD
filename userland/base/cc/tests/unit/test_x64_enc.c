@@ -540,6 +540,27 @@ static const struct x64_vector atomic_vectors[] = {
 	{ "cpuid", "0F A2", "CPUID = 0F A2" },
 	{ "rdtsc", "0F 31", "RDTSC = 0F 31" },
 	{ "xgetbv", "0F 01 D0", "XGETBV = 0F 01 D0" },
+	{ "cld", "FC", "CLD = FC" },
+	{ "std", "FD", "STD = FD" },
+	{ "movsb", "A4", "MOVSB = A4" },
+	{ "movsw", "66 A5", "MOVSW = 66 A5" },
+	{ "movsl", "A5", "MOVSD (AT&T movsl) = A5" },
+	{ "movsq", "48 A5", "MOVSQ = REX.W A5" },
+	{ "stosb", "AA", "STOSB = AA" },
+	{ "stosl", "AB", "STOSD (AT&T stosl) = AB" },
+	{ "stosq", "48 AB", "STOSQ = REX.W AB" },
+	{ "rep movsb", "F3 A4", "REP = F3 before the string instruction" },
+	{ "rep movsl", "F3 A5", "REP MOVSD" },
+	{ "rep stosq", "F3 48 AB", "REP before REX.W" },
+	{ "repz cmpsb", "F3 A6", "REPE/REPZ = F3; CMPSB = A6" },
+	{ "repne scasb", "F2 AE", "REPNE = F2; SCASB = AE" },
+	{ "rep\nmovsb", "F3 A4", "a prefix alone in its statement is its byte" },
+	{ "stmxcsr (%rdi)", "0F AE 1F", "STMXCSR m32 = 0F AE /3: ModRM 00 011 111" },
+	{ "ldmxcsr 8(%rsp)", "0F AE 54 24 08", "LDMXCSR m32 = 0F AE /2: ModRM 01 010 100, SIB 24, disp8" },
+	{ "sqrtsd %xmm1, %xmm0", "F2 0F 51 C1", "SQRTSD xmm1, xmm2/m64 = F2 0F 51 /r" },
+	{ "sqrtss (%rax), %xmm2", "F3 0F 51 10", "SQRTSS xmm1, xmm2/m32 = F3 0F 51 /r" },
+	{ "jmpq *%rax", "FF E0", "jmpq is jmp: FF /4" },
+	{ "callq *%rax", "FF D0", "callq is call: FF /2" },
 	{ "movq %fs:0, %rax", "64 48 8B 04 25 00 00 00 00", "segment prefix 64, REX.W, 8B /r, ModRM 00 000 100, SIB 00 100 101, disp32 0" },
 	{ "movq %fs:8, %rbx", "64 48 8B 1C 25 08 00 00 00", "reg=rbx(3): ModRM 00 011 100" },
 	{ "movq %fs:(%rax), %rbx", "64 48 8B 18", "segment prefix then the ordinary memory operand" },
@@ -810,6 +831,9 @@ static const struct fixup_case fixup_cases[] = {
 static const char *const rejected_texts[] = {
 	/* An unknown mnemonic or condition. */
 	"foo %rax", "setfoo %al", "jfoo bar", "lockk addl $1, (%rax)",
+
+	/* A repeat prefix on what is not a string instruction, and the MXCSR forms with a register. */
+	"rep addq %rax, %rbx", "rep nop", "stmxcsr %eax", "ldmxcsr %xmm0",
 
 	/* An operand of the wrong kind or size for every form of the mnemonic. */
 	"movq %eax, %rbx", "movq $1, $2", "movq (%rax), (%rbx)", "movq %rax", "movq", "movb %rax, %al", "movl %ax, %eax",

@@ -318,6 +318,7 @@ static void check_riscv64_march(const char *value, struct zc_diag *diag);
 static void check_riscv64_mcpu(const char *value, struct zc_diag *diag);
 static const char *skip_isa_version(const char *text);
 static int read_source_epoch(struct ccd_options *options);
+static int uses_target_files(const struct ccd_options *options);
 static int has_prefix(const char *word, const char *prefix);
 
 static int option_argument(int argc, char **argv, int *index, const char *option, const char **value, struct zc_diag *diag);
@@ -528,8 +529,8 @@ ccd_finish_options(
 			zc_error(diag, NULL, "a dynamic link needs position independent code: do not give -fno-pic or -fno-pie, or link with -static");
 	}
 
-	/* A program built for zedBSD finds the headers in the running system; a cross compiler must be told where the target's files are. */
-	if (options->sysroot == NULL) {
+	/* A program built for zedBSD finds the headers in the running system; a cross compiler must be told where the target's files are when it uses them. */
+	if (options->sysroot == NULL && uses_target_files(options) != 0) {
 #if defined(__ZEDBSD__)
 		/* The running system's files are the target's only when the target is the CPU it runs on. */
 		if (options->target == zc_target_default())
@@ -903,6 +904,39 @@ apply_preprocessor_list(
 	/* The words are in the arena; the list is not needed. */
 	zc_vec_free(&words);
 	return result;
+}
+
+/*
+ * Tells whether the command reads the target's own files under the sysroot:
+ * the headers unless -nostdinc, and at a link the start files, the default
+ * libraries and the directories -l searches; 1 or 0.
+ */
+static int
+uses_target_files(
+	const struct ccd_options *options)
+{
+	const struct ccd_operand *operand;
+	size_t index;
+
+	/* The headers. */
+	if (options->no_standard_includes == 0)
+		return 1;
+
+	/* Nothing else before the link. */
+	if (options->mode != CCD_MODE_LINK)
+		return 0;
+
+	/* The start files, the default libraries and the libraries named by -l. */
+	if (options->no_start_files == 0 || options->no_default_libraries == 0)
+		return 1;
+	for (index = 0; index < options->operands.count; index++) {
+		operand = zc_vec_at(&options->operands, index);
+		if (operand->kind == CCD_OPERAND_LIBRARY)
+			return 1;
+	}
+
+	/* The command names every file it reads. */
+	return 0;
 }
 
 /* Tells whether word is a -f or -W option that the driver takes and does nothing for: 1 or 0. */
@@ -1683,6 +1717,11 @@ apply_lp64_word(
 			zc_error(diag, NULL, "`%s' is not supported: the target is 64 bit with hardware floating point", word);
 		return -1;
 	}
+
+	/* riscv64 code reaches thread-local storage only by the traditional sequences, which is what -mtls-dialect=trad asks for. */
+	different = strcmp(word, "-mtls-dialect=trad");
+	if (different == 0 && target->arch == ZC_ARCH_RISCV64)
+		return 0;
 
 	/* The 64-bit targets have hardware floating point only. */
 	different = strcmp(word, "-msoft-float");

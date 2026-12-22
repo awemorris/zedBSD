@@ -308,6 +308,7 @@ struct x64_asm_operand {
 struct x64_asm_inst {
 	const char *mnemonic;		/* exactly as written, e.g. "movq", "cvtsi2sdq", "jae" */
 	int lock;			/* "lock" written before the mnemonic (C17 atomics) */
+	unsigned char rep;		/* 0, or the 0xF3 of rep, repe and repz or the 0xF2 of repne and repnz before a string instruction */
 	unsigned operand_count;
 	struct x64_asm_operand op[3];
 };

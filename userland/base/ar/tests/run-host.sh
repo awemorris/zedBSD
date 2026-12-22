@@ -187,6 +187,18 @@ cmp k1.a k3.a > /dev/null || fail "ar -r -c is ar rc"
 "$ar" -c -r k4.a m1.txt m2.txt || fail "ar -c -r ran"
 cmp k1.a k4.a > /dev/null || fail "ar -c -r is ar rc"
 
+# An archive created with no member operand is written as an empty
+# archive (the build makes the empty libm.a and its kin this way), and an
+# existing archive is left as it is.
+step
+"$ar" rcsD empty.a || fail "ar rcsD with no member ran"
+[ "$(head -c 8 empty.a)" = '!<arch>' ] || fail "ar rcsD with no member writes an archive"
+"$ar" t empty.a > empty.t || fail "ar t of the empty archive ran"
+[ ! -s empty.t ] || fail "the empty archive lists a member (is '$(cat empty.t)')"
+cp k1.a kept.a
+"$ar" rc kept.a || fail "ar rc of an existing archive with no member ran"
+cmp k1.a kept.a > /dev/null || fail "ar rc with no member changed an existing archive"
+
 # Three words, and the verbose form names the added members.
 step
 "$ar" -r -c -v k5.a m1.txt m2.txt > k5.out || fail "ar -r -c -v ran"
