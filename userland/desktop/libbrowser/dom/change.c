@@ -556,6 +556,15 @@ change_attribute_direct(
 	    change_name_has_prefix(name, "aria-") || change_name_has_prefix(name, "data-"))
 		return 0;
 
+	/*
+	 * An image's sources: the page tells when the picture its box shows
+	 * changes (the recorder's scope when the old one goes, the image's
+	 * load when the new one is there), and srcset and sizes are read by no
+	 * layout.
+	 */
+	if (element->tag == DOM_TAG_IMG && (change_name_is(name, "src") || change_name_is(name, "srcset") || change_name_is(name, "sizes")))
+		return 0;
+
 	/* An attribute of the names the layout and the paint read. */
 	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
 		if (change_name_is(name, names[index]))

@@ -3562,12 +3562,18 @@ page_change_scope(
 	const struct vm_string *old_value)
 {
 	struct page *page;
+	unsigned scope;
 
 	/* Without an engine, what could be reached is everything below the element and its siblings, and the text of generated content. */
 	page = context;
 	if (page->css == NULL)
 		return DOM_RESTYLE_SUBTREE | DOM_RESTYLE_SIBLINGS | DOM_RESTYLE_LAYOUT;
-	return css_engine_change_scope(page->css, element, kind, attribute, child, old_value);
+	scope = css_engine_change_scope(page->css, element, kind, attribute, child, old_value);
+
+	/* An image's box is laid out again for a new source when the picture it showed goes (the new one marks it when it is there, images.c). */
+	if (kind == DOM_CHANGE_ATTRIBUTE && page_image_source_moved(page, element, attribute, old_value))
+		scope |= DOM_RESTYLE_LAYOUT;
+	return scope;
 }
 
 /*
