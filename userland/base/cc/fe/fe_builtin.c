@@ -546,6 +546,7 @@ static void overflow_split(struct fe_irgen *gen, struct ir_operand value, int is
 static struct fe_expr *builtin_complex(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_unreachable(struct fe_ctx *ctx, struct fe_expr *call);
 static unsigned builtin_optional_arguments(enum fe_builtin builtin);
+static int is_address_argument(struct fe_ctx *ctx, const struct fe_expr *argument);
 static struct fe_expr *builtin_expect_probability(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_assume_aligned(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_assume(struct fe_ctx *ctx, struct fe_expr *call);
@@ -2399,7 +2400,26 @@ builtin_optional_arguments(
 }
 
 /*
- * Types __builtin_expect_with_probability(e, c, p): typed as __builtin_expect(e, c) once p is known to be a constant.
+ * Tells whether an argument can stand for a parameter of the type const void *: a pointer, or a null pointer constant, which a prototype converts.
+ */
+static int
+is_address_argument(
+	struct fe_ctx *ctx,
+	const struct fe_expr *argument)
+{
+	int is_null;
+
+	/* A pointer of any type converts. */
+	if (argument->type->kind == FE_TY_POINTER)
+		return 1;
+
+	/* Otherwise only the null pointer constant (0, (void *)0 or nullptr) does. */
+	is_null = fe_is_null_pointer_constant(ctx, argument);
+	return is_null;
+}
+
+/*
+ * Types __builtin_expect_with_probability(e, c, p): typed as __builtin_expect(e, c) once p is known to be a constant from 0.0 to 1.0.
  *
  * The probability is a hint that is not used, so the third argument is dropped.
  */
@@ -2408,15 +2428,49 @@ builtin_expect_probability(
 	struct fe_ctx *ctx,
 	struct fe_expr *call)
 {
+	struct fe_const constant;
 	struct fe_expr *node;
+	struct zc_fp zero;
+	struct zc_fp one;
 	int is_arithmetic;
-	int is_constant;
+	int in_range;
+	int status;
 
 	/* The probability is a number that is a constant. */
 	is_arithmetic = fe_type_is_arithmetic(call->args[2]->type);
-	is_constant = fe_const_probe(ctx, call->args[2]);
-	if (is_arithmetic == 0 || is_constant != 1) {
+	status = 0;
+	if (is_arithmetic != 0)
+		status = fe_const_eval(ctx, call->args[2], FE_CONST_INITIALIZER, &constant);
+
+	/* An error found while folding, such as a division by zero, has been reported already. */
+	if (status < 0) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* Anything else that is not a constant number is refused. */
+	if (status == 0 || (constant.kind != FE_CONST_INT && constant.kind != FE_CONST_FLOAT)) {
 		zc_error(ctx->diag, &call->args[2]->loc, "the third argument of '%s' is not a constant number", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The probability lies from 0.0 to 1.0; a NaN does not. */
+	if (constant.kind == FE_CONST_INT) {
+		in_range = constant.bits <= 1;
+	} else {
+		zc_fp_from_int(0, 0, ZC_FP_BINARY128, &zero);
+		zc_fp_from_int(1, 0, ZC_FP_BINARY128, &one);
+		status = zc_fp_compare(&constant.fp, &zero);
+		in_range = status == 0 || status == 1;
+		status = zc_fp_compare(&constant.fp, &one);
+		if (status != 0 && status != -1)
+			in_range = 0;
+	}
+
+	/* A probability outside the range is an error, as it is for clang. */
+	if (in_range == 0) {
+		zc_error(ctx->diag, &call->args[2]->loc, "the probability of '%s' is outside the range [0.0, 1.0]", call->name);
 		node = fe_sema_error(ctx, &call->loc);
 		return node;
 	}
@@ -2442,9 +2496,11 @@ builtin_assume_aligned(
 	struct fe_expr *node;
 	const struct fe_type *pointer;
 	unsigned index;
+	int is_address;
 
-	/* The first argument is a pointer. */
-	if (call->args[0]->type->kind != FE_TY_POINTER) {
+	/* The first argument is a pointer or the null pointer constant. */
+	is_address = is_address_argument(ctx, call->args[0]);
+	if (is_address == 0) {
 		zc_error(ctx->diag, &call->args[0]->loc, "the first argument of '%s' is not a pointer", call->name);
 		node = fe_sema_error(ctx, &call->loc);
 		return node;
@@ -2510,11 +2566,13 @@ builtin_prefetch(
 	struct fe_expr *node;
 	uint64_t value;
 	unsigned index;
+	int is_address;
 	int is_integer;
 	int status;
 
-	/* The address is a pointer. */
-	if (call->args[0]->type->kind != FE_TY_POINTER) {
+	/* The address is a pointer or the null pointer constant. */
+	is_address = is_address_argument(ctx, call->args[0]);
+	if (is_address == 0) {
 		zc_error(ctx->diag, &call->args[0]->loc, "the first argument of '%s' is not a pointer", call->name);
 		node = fe_sema_error(ctx, &call->loc);
 		return node;
@@ -2565,13 +2623,14 @@ builtin_object_size(
 	struct fe_expr *node;
 	uint64_t type;
 	uint64_t bytes;
+	const char *what;
+	int is_address;
 	int is_integer;
-	int is_null;
 	int status;
 
 	/* The first argument is a pointer; the null pointer constant 0 is one, as it is for a prototype. */
-	is_null = fe_is_null_pointer_constant(ctx, call->args[0]);
-	if (call->args[0]->type->kind != FE_TY_POINTER && is_null == 0) {
+	is_address = is_address_argument(ctx, call->args[0]);
+	if (is_address == 0) {
 		zc_error(ctx->diag, &call->args[0]->loc, "the first argument of '%s' is not a pointer", call->name);
 		node = fe_sema_error(ctx, &call->loc);
 		return node;
@@ -2585,7 +2644,13 @@ builtin_object_size(
 		return node;
 	}
 
-	status = fe_const_int(ctx, call->args[1], "the second argument of __builtin_object_size", &type);
+	/* The report of a kind that is not a constant names the builtin that was called. */
+	what = "the second argument of __builtin_object_size";
+	if (call->builtin == FE_BUILTIN_DYNAMIC_OBJECT_SIZE)
+		what = "the second argument of __builtin_dynamic_object_size";
+
+	/* Folds the kind. */
+	status = fe_const_int(ctx, call->args[1], what, &type);
 	if (status == 0) {
 		node = fe_sema_error(ctx, &call->loc);
 		return node;
