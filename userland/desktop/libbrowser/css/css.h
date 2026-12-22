@@ -1556,7 +1556,7 @@ struct css_style {
 	 */
 	float font_size;
 	int font_size_keyword;
-	int font_weight;
+	float font_weight;
 	int font_italic;
 	int generic_family;
 	struct vm_string *families[CSS_FAMILIES_MAX];
