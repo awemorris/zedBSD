@@ -982,7 +982,8 @@ static void cascade_try_styles(struct css_engine *engine, struct css_style *styl
 static void cascade_animation(struct css_engine *engine, struct dom_element *element, struct css_style *style, const struct css_style *parent, int pseudo);
 static int cascade_animation_group(int property);
 static int cascade_animation_key(int property);
-static int cascade_animation_held(const struct css_engine *engine, int property);
+static int cascade_animation_held_key(const struct css_style *style, int property);
+static int cascade_animation_held(const struct css_engine *engine, const struct css_style *style, int property);
 
 /*
  * Whether a script reads a style without the animation filters and tracks
@@ -3763,7 +3764,7 @@ cascade_compute(
 	memset(held, 0, sizeof(held));
 	any_held = 0;
 	for (index = 0; index < list.count; index++) {
-		key = cascade_animation_key(matches[index].declaration->property);
+		key = cascade_animation_held_key(style, matches[index].declaration->property);
 		if (!matches[index].declaration->important || key < 0)
 			continue;
 		held[key / 8] |= (unsigned char)(1U << (key % 8));
@@ -14119,7 +14120,7 @@ css_style_animation_held(
 	token.length = length;
 
 	/* Its bit, or that of its group. */
-	key = cascade_animation_key(css_property_lookup(&token));
+	key = cascade_animation_held_key(style, css_property_lookup(&token));
 	if (key < 0)
 		return 0;
 	return (style->animation_held[key / 8] & (1U << (key % 8))) != 0;
@@ -14318,7 +14319,7 @@ cascade_animation_opacity(
 	for (index = 0; index < rule->frame_count; index++) {
 		frame = &rule->frames[index];
 		for (declaration = 0; declaration < frame->declaration_count; declaration++) {
-			if (frame->declarations[declaration].property != CSS_PROP_OPACITY || cascade_animation_held(engine, CSS_PROP_OPACITY))
+			if (frame->declarations[declaration].property != CSS_PROP_OPACITY || cascade_animation_held(engine, style, CSS_PROP_OPACITY))
 				continue;
 			*scratch = *style;
 			cascade_apply(engine, scratch, parent, &frame->declarations[declaration]);
@@ -14387,15 +14388,25 @@ cascade_animation_key(
 	}
 }
 
-/* Whether an !important declaration of the element being styled sets a keyframe's property (or its channel or group): the animation leaves it. */
+/* The bit of the held properties a property has in a style: a logical one that of the physical side it names in the style's writing mode. */
+static int
+cascade_animation_held_key(
+	const struct css_style *style,
+	int property)
+{
+	return cascade_animation_key(cascade_margin_property(property, style->writing_mode, style->direction, style->writing_sideways));
+}
+
+/* Whether an !important declaration of the element being styled sets a keyframe's property (or its channel or group; a logical property and its physical side are one): the animation leaves it. */
 static int
 cascade_animation_held(
 	const struct css_engine *engine,
+	const struct css_style *style,
 	int property)
 {
 	int key;
 
-	key = cascade_animation_key(property);
+	key = cascade_animation_held_key(style, property);
 	if (engine->work.animation_held == NULL || key < 0)
 		return 0;
 	return (engine->work.animation_held[key / 8] & (1U << (key % 8))) != 0;
@@ -14425,7 +14436,7 @@ cascade_animation_frame(
 		property = frame->declarations[declaration].property;
 		if (channel < 0 ? property != CSS_PROP_OPACITY : cascade_animation_channel_of(property) != channel)
 			continue;
-		if (cascade_animation_held(engine, property))
+		if (cascade_animation_held(engine, style, property))
 			continue;
 		if (!has)
 			*out = *style;
@@ -15436,7 +15447,7 @@ cascade_animation_others(
 		for (declaration = 0; declaration < rule->frames[index].declaration_count; declaration++) {
 			group = cascade_animation_group(rule->frames[index].declarations[declaration].property);
 			if (group < 0 || (group == CSS_PROP_COLOR) != (colors != 0) || (seen[group / 8] & (1U << (group % 8))) != 0 ||
-			    cascade_animation_held(engine, group) || cascade_animation_layered(style, parent, rule, group))
+			    cascade_animation_held(engine, style, group) || cascade_animation_layered(style, parent, rule, group))
 				continue;
 			seen[group / 8] |= (unsigned char)(1U << (group % 8));
 
@@ -15581,7 +15592,7 @@ cascade_animation_one(
 		for (index = 0; index < rule->frame_count; index++) {
 			frame = &rule->frames[index];
 			for (declaration = 0; declaration < frame->declaration_count; declaration++) {
-				if (frame->declarations[declaration].property != property || cascade_animation_held(engine, property))
+				if (frame->declarations[declaration].property != property || cascade_animation_held(engine, style, property))
 					continue;
 				*scratch = *style;
 				cascade_apply(engine, scratch, parent, &frame->declarations[declaration]);
@@ -15641,7 +15652,7 @@ cascade_animation_one(
 		for (index = 0; index < rule->frame_count; index++) {
 			frame = &rule->frames[index];
 			for (declaration = 0; declaration < frame->declaration_count; declaration++) {
-				if (frame->declarations[declaration].property != property || cascade_animation_held(engine, property))
+				if (frame->declarations[declaration].property != property || cascade_animation_held(engine, style, property))
 					continue;
 				*scratch = *style;
 				cascade_apply(engine, scratch, parent, &frame->declarations[declaration]);
