@@ -270,6 +270,10 @@ woff2_decode(
 	if (face != 0U)
 		return EINVAL;
 
+	/* No limit above what sizes and the sfnt's 32-bit offsets both hold. */
+	if (limit > WOFF2_LIMIT_MAX)
+		limit = WOFF2_LIMIT_MAX;
+
 	/* Prepares the state of this decoding. */
 	memset(&job, 0, sizeof(job));
 	job.bytes = bytes;
