@@ -2005,6 +2005,25 @@ flex_base_size(
 		/* A finite width maximum limits the eventual hypothetical size. */
 		if (own->max_width.unit == CSS_UNIT_PX || own->max_width.unit == CSS_UNIT_PERCENT)
 			item->maximum = flex_length(&own->max_width, box->width) - sizing;
+
+		/* An intrinsic keyword maximum is the content's width it names (fit-content: the room, within the two). */
+		if (own->max_width.unit == CSS_UNIT_MAX_CONTENT || own->max_width.unit == CSS_UNIT_MIN_CONTENT ||
+		    own->max_width.unit == CSS_UNIT_FIT_CONTENT) {
+			layout_unit most;
+			layout_unit least;
+
+			error = layout_max_content_unlimited(tree, child, &most);
+			if (error == 0)
+				error = flex_min_content(tree, child, &least);
+			if (error != 0)
+				return error;
+			item->maximum = own->max_width.unit == CSS_UNIT_MIN_CONTENT ? least : most;
+			if (own->max_width.unit == CSS_UNIT_FIT_CONTENT && available >= 0 &&
+			    available - item->frame - item->margin_start - item->margin_end < most)
+				item->maximum = available - item->frame - item->margin_start - item->margin_end;
+			if (item->maximum < least)
+				item->maximum = least;
+		}
 	} else {
 		/* Explicit height limits apply on a column main axis (percentages of a definite height). */
 		if (own->min_height.unit == CSS_UNIT_PX ||
