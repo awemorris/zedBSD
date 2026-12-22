@@ -14343,7 +14343,7 @@ cascade_apply(
 		style->flex_basis = cascade_flex_basis(engine, value, style->font_size);
 		break;
 	case CSS_PROP_ORDER:
-		style->order = (int)value->number;
+		style->order = cascade_z_index_round((double)value->number);
 		break;
 	case CSS_PROP_RADIUS_TOP_LEFT_X:
 	case CSS_PROP_RADIUS_TOP_LEFT_Y:
