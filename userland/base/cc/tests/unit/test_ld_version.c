@@ -86,6 +86,7 @@ struct table_view {
 	unsigned count;			/* entries, the null one included */
 	char names[NAMES_MAX][32];
 	unsigned bindings[NAMES_MAX];
+	unsigned visibilities[NAMES_MAX];	/* the low two bits of st_other */
 	unsigned info;			/* the section header's sh_info */
 };
 
@@ -360,6 +361,7 @@ read_table(
 		entry = result->bytes + le(header + 0x18, 8) + (uint64_t)index * SYM_SIZE;
 		strncpy(view->names[index], (const char *)strings + le(entry, 4), sizeof(view->names[index]) - 1U);
 		view->bindings[index] = (unsigned)(entry[4] >> 4);
+		view->visibilities[index] = (unsigned)(entry[5] & 3U);
 	}
 }
 
@@ -448,6 +450,20 @@ test_comment(void)
 	CHECK_STR(*(const char **)zc_vec_at(&script.global_patterns, 0), "a");
 	lk_version_free(&script);
 
+	/* A "#" comment runs to the end of its line, before, inside and after the node, and at the end of the file. */
+	status = load_text("# head\n{ global: a; # tail; b;\n\tlocal: *; #\n};\n# end", &script, message, sizeof(message));
+	CHECK_I64(status, 0);
+	CHECK_U64(script.global_patterns.count, 1);
+	CHECK_U64(script.local_patterns.count, 1);
+	CHECK_STR(*(const char **)zc_vec_at(&script.global_patterns, 0), "a");
+	lk_version_free(&script);
+
+	/* The line of a mistake after a "#" comment is counted. */
+	status = load_text("# one\n# two\n{ global: a };", &script, message, sizeof(message));
+	CHECK_I64(status, -1);
+	CHECK(contains(message, ":3:"));
+	lk_version_free(&script);
+
 	/* A comment that never ends. */
 	status = load_text("{ global: a; /* never", &script, message, sizeof(message));
 	CHECK_I64(status, -1);
@@ -473,6 +489,12 @@ test_refusals(void)
 	status = load_text("{ global: extern \"C++\" { x; }; };", &script, message, sizeof(message));
 	CHECK_I64(status, -1);
 	CHECK(contains(message, "extern"));
+	lk_version_free(&script);
+
+	/* A name in double quotes. */
+	status = load_text("{ global: \"api_x\"; };", &script, message, sizeof(message));
+	CHECK_I64(status, -1);
+	CHECK(contains(message, "names in double quotes"));
 	lk_version_free(&script);
 
 	/* A second node after the first. */
@@ -626,6 +648,61 @@ test_precedence(void)
 		CHECK(view_find(&dynsym, "api_y") != 0);
 		CHECK(view_find(&dynsym, "internal_z") != 0);
 	}
+	release(&result);
+
+	/* The lone "*" of "global:" comes after every wildcard of "local:", as in GNU ld and lld. */
+	link_text(&result, LK_OUTPUT_SHARED, "{ global: *; local: internal_*; };", NULL, THREE_FUNCTIONS);
+	CHECK_I64(result.status, 0);
+	if (result.bytes != NULL) {
+		read_table(&result, ".dynsym", &dynsym);
+		CHECK(view_find(&dynsym, "api_x") != 0);
+		CHECK(view_find(&dynsym, "api_y") != 0);
+		CHECK_U64(view_find(&dynsym, "internal_z"), 0);
+	}
+	release(&result);
+
+	/* A wildcard of "global:" still beats the lone "*" of "local:", and an exact local name beats the lone "*" of "global:". */
+	link_text(&result, LK_OUTPUT_SHARED, "{ local: *; api_y; global: *; api_?; };", NULL, THREE_FUNCTIONS);
+	CHECK_I64(result.status, 0);
+	if (result.bytes != NULL) {
+		read_table(&result, ".dynsym", &dynsym);
+		CHECK(view_find(&dynsym, "api_x") != 0);
+		CHECK_U64(view_find(&dynsym, "api_y"), 0);
+		CHECK(view_find(&dynsym, "internal_z") != 0);
+	}
+	release(&result);
+}
+
+/* A hidden definition is a local symbol of the static symbol table that keeps its visibility, and stays out of the dynamic one. */
+static void
+test_hidden_local(void)
+{
+	struct linked result;
+	struct table_view dynsym;
+	struct table_view symtab;
+	unsigned index;
+
+	/* A shared object with a hidden function besides the three. */
+	link_text(&result, LK_OUTPUT_SHARED, NULL, NULL, THREE_FUNCTIONS "\t.globl hid\n\t.hidden hid\n\t.type hid,@function\nhid:\tret\n");
+	CHECK_I64(result.status, 0);
+	if (result.bytes == NULL)
+		return;
+
+	read_table(&result, ".dynsym", &dynsym);
+	CHECK_U64(view_find(&dynsym, "hid"), 0);
+	read_table(&result, ".symtab", &symtab);
+	index = view_find(&symtab, "hid");
+	CHECK(index != 0);
+	CHECK_U64(symtab.bindings[index], BIND_LOCAL);
+	CHECK_U64(symtab.visibilities[index], ZC_STV_HIDDEN);
+	CHECK(index < symtab.info);
+	CHECK_U64(symtab.bindings[view_find(&symtab, "api_x")], BIND_GLOBAL);
+
+	/* Every entry before sh_info is local, and every one from it on is not. */
+	for (index = 1; index < symtab.info; index++)
+		CHECK_U64(symtab.bindings[index], BIND_LOCAL);
+	for (index = symtab.info; index < symtab.count; index++)
+		CHECK(symtab.bindings[index] != BIND_LOCAL);
 	release(&result);
 }
 
@@ -805,6 +882,7 @@ main(void)
 	test_real_scripts();
 	test_shared_link();
 	test_precedence();
+	test_hidden_local();
 	test_conflict_and_no_local();
 	test_local_data();
 	test_pie_unchanged();

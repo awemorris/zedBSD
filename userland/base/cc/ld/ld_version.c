@@ -13,7 +13,9 @@
  * that says which defined names the shared object exports.  A name that
  * matches a "global:" pattern is exported; a name that matches a "local:"
  * pattern is bound inside the shared object and left out of its dynamic
- * symbol table.  Spaces and C comments between the words are ignored.
+ * symbol table.  Spaces, C comments and "#" comments (to the end of the
+ * line) between the words are ignored.  A pattern that is only "*" is tried
+ * after every other pattern, as GNU ld and lld do.
  *
  * Values referenced: the script format is that of the tree's own
  * exports.map files (userland/desktop); the patterns are the shell
@@ -72,6 +74,7 @@ static int add_pattern(struct zc_vec *list, char **pool, const struct token *wor
 static int is_glob(const char *pattern);
 static int has_exact(const struct zc_vec *list, const char *name);
 static int has_glob_match(const struct zc_vec *list, const char *name);
+static int has_star(const struct zc_vec *list);
 static int symbol_is_local(const struct lk_version_script *script, const char *name);
 
 /*
@@ -143,7 +146,12 @@ lk_version_load(
 		if (token.kind == TOKEN_RBRACE)
 			break;
 
-		/* Anything but a word is wrong here. */
+		/* A name in double quotes is not read, and anything else but a word is wrong here. */
+		if (token.kind == TOKEN_STRING) {
+			reader_error(&reader, token.line, "names in double quotes in a version script are not supported");
+			failed = 1;
+			break;
+		}
 		if (token.kind != TOKEN_WORD) {
 			if (token.kind != TOKEN_BAD)
 				reader_error(&reader, token.line, "expected a pattern or `}' in the version script");
@@ -327,6 +335,10 @@ next_token(
 				return;
 			}
 			cursor += 2;
+		} else if (*cursor == '#') {
+			/* A comment that runs to the end of the line, which the newline ends and is read as one. */
+			while (*cursor != '\0' && *cursor != '\n')
+				cursor++;
 		} else {
 			break;
 		}
@@ -457,10 +469,12 @@ has_glob_match(
 	const char *pattern;
 	size_t index;
 
-	/* Matches the name with each wildcard pattern. */
+	/* Matches the name with each wildcard pattern but the lone "*", which comes last of all. */
 	for (index = 0; index < list->count; index++) {
 		pattern = *(const char **)zc_vec_at(list, index);
 		if (is_glob(pattern) == 0)
+			continue;
+		if (strcmp(pattern, "*") == 0)
 			continue;
 		if (fnmatch(pattern, name, 0) == 0)
 			return 1;
@@ -470,7 +484,33 @@ has_glob_match(
 	return 0;
 }
 
-/* Tells whether the script makes a name local: 1 or 0.  An exact global name comes first, then an exact local one, then a wildcard global one, then a wildcard local one; a name no pattern matches is exported. */
+/* Tells whether the list holds the pattern that is only "*": 1 or 0. */
+static int
+has_star(
+	const struct zc_vec *list)
+{
+	const char *pattern;
+	size_t index;
+
+	/* Looks for the lone "*". */
+	for (index = 0; index < list->count; index++) {
+		pattern = *(const char **)zc_vec_at(list, index);
+		if (strcmp(pattern, "*") == 0)
+			return 1;
+	}
+
+	/* The list has none. */
+	return 0;
+}
+
+/*
+ * Tells whether the script makes a name local: 1 or 0.  An exact global name comes first, then an exact local one,
+ * then a wildcard global one, then a wildcard local one, then a global "*", then a local "*"; a name no pattern
+ * matches is exported.
+ *
+ * Procedure referenced: GNU ld and lld try a pattern that is only "*" after every other pattern, so that
+ * "{ global: *; local: foo_*; };" keeps foo_a local.
+ */
 static int
 symbol_is_local(
 	const struct lk_version_script *script,
@@ -490,6 +530,14 @@ symbol_is_local(
 
 	/* A wildcard of "local:" matches. */
 	if (has_glob_match(&script->local_patterns, name) != 0)
+		return 1;
+
+	/* "global:" has the lone "*". */
+	if (has_star(&script->global_patterns) != 0)
+		return 0;
+
+	/* "local:" has the lone "*". */
+	if (has_star(&script->local_patterns) != 0)
 		return 1;
 
 	/* Nothing names it: it stays exported. */
