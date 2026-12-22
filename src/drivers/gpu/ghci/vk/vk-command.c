@@ -537,10 +537,11 @@ buffer_reset(
 	commands->demand = 0U;
 	ghci_vk_execute_unbake(object->device, commands);
 
-	/* No command, no failure, the initial state. */
+	/* No command, no failure, the initial state; a wait in a pass is taken to be there until its end converts it. */
 	commands->used = 0U;
 	commands->commands = 0U;
 	commands->failed = 0;
+	commands->waits_in_pass = 1;
 	commands->state = GHCI_VK_RECORD_INITIAL;
 }
 

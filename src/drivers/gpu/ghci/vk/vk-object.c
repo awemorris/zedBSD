@@ -32,6 +32,7 @@ static uint32_t bucket_of(enum ghci_vk_kind kind, uint64_t identity);
 static void destroy_matching(struct ghci_vk_session *session, struct ghci_vk_device *device, int devices);
 static void device_release(struct ghci_vk_session *session, struct ghci_vk_object *object);
 static void memory_unbind(struct ghci_vk_session *session, uint64_t identity);
+static void descriptors_unbind(struct ghci_vk_set *set, uint64_t identity);
 
 /*
  * Opens the executor's side of a node session: the object table, the
@@ -273,13 +274,13 @@ ghci_vk_object_destroy(
 		position = &(*position)->next;
 	if (*position == object)
 		*position = object->next;
-	session->object_count--;
 
-	/* The record goes, or waits with its memory for the device's held submissions. */
+	/* The record goes, or waits with its memory for the device's held submissions (counted until then). */
 	if (kept) {
 		ghci_vk_memory_keep(object);
 		return;
 	}
+	session->object_count--;
 	kern_free(object);
 }
 
@@ -412,6 +413,10 @@ ghci_vk_budget_give(
  * Unbinds every buffer and image of the session bound to a memory object
  * that goes: a later memory of the same identity is not theirs, and an
  * object whose memory went is used no more (its address is refused).
+ * What keeps an address in that memory goes with it: the image and
+ * buffer views made of it are marked gone (refused from then on), and
+ * the descriptors written of it are unwritten (a draw or dispatch that
+ * reads one is skipped).
  */
 static void
 memory_unbind(
@@ -421,14 +426,41 @@ memory_unbind(
 	struct ghci_vk_object *object;
 	uint32_t bucket;
 
-	/* Each bucket's buffers and images. */
+	/* Each bucket's buffers, images, views and descriptor sets. */
 	for (bucket = 0U; bucket < GHCI_VK_BUCKETS; bucket++) {
 		for (object = session->buckets[bucket]; object != NULL; object = object->next) {
 			if (object->kind == GHCI_VK_BUFFER && object->as.buffer.memory == identity)
 				object->as.buffer.memory = 0U;
 			else if (object->kind == GHCI_VK_IMAGE && object->as.image.memory == identity)
 				object->as.image.memory = 0U;
+			else if (object->kind == GHCI_VK_IMAGE_VIEW && object->as.image_view.memory == identity)
+				object->as.image_view.gone = 1;
+			else if (object->kind == GHCI_VK_BUFFER_VIEW && object->as.buffer_view.memory == identity)
+				object->as.buffer_view.gone = 1;
+			else if (object->kind == GHCI_VK_DESCRIPTOR_SET && object->as.set != NULL)
+				descriptors_unbind(object->as.set, identity);
 		}
+	}
+}
+
+/* Unwrites every descriptor of a set written of a memory object that goes: its addresses are zero. */
+static void
+descriptors_unbind(
+	struct ghci_vk_set *set,
+	uint64_t identity)
+{
+	struct ghci_vk_descriptor *descriptor;
+	uint32_t index;
+
+	/* Each descriptor of the set; an immutable sampler stays. */
+	for (index = 0U; index < set->layout->descriptor_count; index++) {
+		descriptor = &set->descriptors[index];
+		if (descriptor->written == 0U || descriptor->memory != identity)
+			continue;
+		descriptor->written = 0U;
+		descriptor->memory = 0U;
+		kern_memset(descriptor->texture, 0, sizeof(descriptor->texture));
+		kern_memset(descriptor->buffer, 0, sizeof(descriptor->buffer));
 	}
 }
 

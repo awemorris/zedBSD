@@ -80,6 +80,7 @@
 #include <drivers/kapi/kcrt.h>
 #include <drivers/kapi/klog.h>
 #include <drivers/kapi/kmem.h>
+#include <drivers/kapi/lock.h>
 #include <uapi/errno.h>
 #include <uapi/gpu-op.h>
 
@@ -349,7 +350,10 @@ struct event_write {
  * the dword the first of them begins at), the command buffer's state as
  * a multiview pass began (view_state, which each view starts from), the
  * hardware tables of the bind being made, the events written, and the
- * first error, which refuses the submission.  quiet says that the log
+ * first error, which refuses the submission.  waits_in_pass says that
+ * the conversion met a wait for events inside a render pass, and
+ * buffer_waits that the primary buffer being converted has one (its
+ * end's conversion found it).  quiet says that the log
  * shows nothing of it (the conversion at the end of a command buffer),
  * skipped that a command was skipped (a buffer with one is not baked,
  * so that its submissions show the skip), and host_cleared that an
@@ -372,6 +376,8 @@ struct exec {
 	struct ghci_vk_tables tables;
 	struct event_write events[EVENTS_MAX];
 	uint32_t event_count;
+	int waits_in_pass;
+	int buffer_waits;
 	int quiet;
 	int skipped;
 	int host_cleared;
@@ -448,6 +454,7 @@ static int has_fill_blitter(struct exec *exec);
 static int clear_draw_wanted(struct exec *exec, uint32_t format, uint32_t samples);
 static int clear_draw_alone(const struct ghci_vk_pass_references *references);
 static int host_color_clear(struct exec *exec, const struct ghci_vk_image_view *view, uint32_t format, uint32_t samples, const uint32_t *value);
+static int device_busy(struct exec *exec);
 static void clear_draw(struct exec *exec, enum ghci_vk_meta_kind kind, const uint32_t *rect, const uint32_t *value);
 static void clear_draw_tile(struct exec *exec, const uint32_t *rect, const uint32_t *value);
 static int rect_unclipped(struct exec *exec, const uint32_t *rect);
@@ -678,8 +685,10 @@ ghci_vk_execute_prepare(
 	exec->submission = &measured;
 	exec->quiet = 1;
 
-	/* The buffer converted as its submission will be: its programs placed, its temporary memory taken. */
+	/* The buffer converted as its submission will be: its programs placed, its temporary memory taken, its waits in a pass found. */
 	(void)buffer_convert(exec, object, 0);
+	if (exec->error == 0)
+		commands->waits_in_pass = exec->waits_in_pass;
 
 	/* Packets that stand on their own are the buffer's, with what they read. */
 	baked = buffer_bake(session, commands, exec, &measured);
@@ -1004,9 +1013,10 @@ buffer_convert(
 	saved = exec->state;
 	exec->state = state;
 	if (!secondary) {
-		/* A primary buffer begins outside a render pass, with no query of its own active. */
+		/* A primary buffer begins outside a render pass, with no query of its own active; its end found its waits in a pass. */
 		kern_memset(&exec->pass, 0, sizeof(exec->pass));
 		exec->queries = 0U;
+		exec->buffer_waits = commands->waits_in_pass;
 	}
 
 	/* Each command: [u32 number][u32 flags][u64 command buffer], then its arguments. */
@@ -1915,9 +1925,9 @@ buffer_va(
 	struct ghci_vk_object *object;
 	int error;
 
-	/* A buffer of the session, bound, and an offset within it. */
+	/* A buffer of the session and the device, bound, and an offset within it. */
 	object = ghci_vk_object_find(exec->session, GHCI_VK_BUFFER, identity);
-	if (object == NULL || object->as.buffer.memory == 0U || offset > object->as.buffer.size)
+	if (object == NULL || object->device != exec->device || object->as.buffer.memory == 0U || offset > object->as.buffer.size)
 		return ENOENT;
 	error = ghci_vk_bound_va(exec->session, object->as.buffer.memory, object->as.buffer.offset + offset, va);
 	if (error != 0)
@@ -2268,7 +2278,7 @@ tables_place(
 
 	/* The tables and the bank of the bind. */
 	tables = &exec->tables;
-	error = ghci_vk_layout_tables(exec->session, pipeline, bind->sets, bind->dynamic, pipeline->dynamic_count, state->push, GSI1_ABI_PUSH_BYTES, tables);
+	error = ghci_vk_layout_tables(exec->session, exec->device, pipeline, bind->sets, bind->dynamic, pipeline->dynamic_count, state->push, GSI1_ABI_PUSH_BYTES, tables);
 	if (error == ENOENT) {
 		skip_command(exec, "a draw or dispatch whose descriptors cannot be made into the tables");
 		return ENOENT;
@@ -3522,7 +3532,11 @@ subpass_resolve_depth(
 	}
 }
 
-/* Finds the framebuffer's view of an attachment.  Returns 0, or EINVAL (the submission is refused). */
+/*
+ * Finds the framebuffer's view of an attachment: still of the session,
+ * of the device, and its memory not freed.  Returns 0, or EINVAL (the
+ * submission is refused).
+ */
 static int
 view_of(
 	struct exec *exec,
@@ -3531,10 +3545,14 @@ view_of(
 {
 	struct ghci_vk_object *object;
 
-	/* The view, still of the session. */
+	/* The view, still of the session and the device, in memory not freed. */
 	object = ghci_vk_object_find(exec->session, GHCI_VK_IMAGE_VIEW, exec->pass.framebuffer->views[attachment]);
-	if (object == NULL) {
+	if (object == NULL || object->device != exec->device) {
 		refuse(exec, EINVAL, "a framebuffer whose view the session no longer has");
+		return EINVAL;
+	}
+	if (object->as.image_view.gone) {
+		refuse(exec, EINVAL, "a framebuffer whose view's memory was freed");
 		return EINVAL;
 	}
 
@@ -3545,7 +3563,8 @@ view_of(
 
 /*
  * Checks a framebuffer against the render pass it is begun with: each
- * view still of the session, of its attachment's format and samples, and
+ * view still of the session and the device, in memory not freed, of its
+ * attachment's format and samples, and
  * at least as large as the framebuffer in width, height and layers.
  * Returns 0, or EINVAL (the submission is refused).
  */
@@ -3562,8 +3581,12 @@ framebuffer_check(
 	/* Each attachment's view. */
 	for (index = 0U; index < pass->attachment_count; index++) {
 		object = ghci_vk_object_find(exec->session, GHCI_VK_IMAGE_VIEW, framebuffer->views[index]);
-		if (object == NULL) {
+		if (object == NULL || object->device != exec->device) {
 			refuse(exec, EINVAL, "a framebuffer whose view the session no longer has");
+			return EINVAL;
+		}
+		if (object->as.image_view.gone) {
+			refuse(exec, EINVAL, "a framebuffer whose view's memory was freed");
 			return EINVAL;
 		}
 		view = &object->as.image_view;
@@ -4151,9 +4174,9 @@ image_of(
 	struct ghci_vk_object *object;
 	int error;
 
-	/* An image of the session, bound. */
+	/* An image of the session and the device, bound. */
 	object = ghci_vk_object_find(exec->session, GHCI_VK_IMAGE, identity);
-	if (object == NULL || object->as.image.memory == 0U)
+	if (object == NULL || object->device != exec->device || object->as.image.memory == 0U)
 		return ENOENT;
 	error = ghci_vk_bound_va(exec->session, object->as.image.memory, object->as.image.offset, va);
 	if (error != 0)
@@ -4464,9 +4487,14 @@ clear_byte_srgb(
  * earlier frame has completed, before it submits the pass.  Within the
  * submission nothing may come before it: a pass after packets of the
  * submission (an earlier pass, transfer or command buffer, which may use
- * the image), one after a wait for an event, and one of a device that
- * holds submissions back (placed after the clear is written) are cleared
- * by the draw.  The colour is the words of a VkClearColorValue (floats).
+ * the image), one after a wait for an event, one of a buffer that waits
+ * for events inside a pass (a held wait holds the whole pass), one of a
+ * device that holds submissions back (placed after the clear is written),
+ * and one of a device whose last work has not passed (which may still
+ * draw into the image) are cleared by the draw.  The conversion at the
+ * end of the recording asks only what the recording decides: the
+ * submission's conversion asks the rest again.  The colour is the words
+ * of a VkClearColorValue (floats).
  * Returns 1 when the bytes are written, or would be by a submission (the
  * pass loads the attachment and no draw is needed), or 0 for any other
  * case (the clear draw runs).
@@ -4518,6 +4546,10 @@ host_color_clear(
 
 	/* The first packets of the submission, which waits for nothing and follows no held work. */
 	if (exec->pass_at != exec->first_at || exec->submission->waiting != 0U || exec->device->holds != NULL)
+		return 0;
+
+	/* A submission's: no wait in a pass of the buffer, and no work of the device still to run. */
+	if (!exec->quiet && (exec->buffer_waits || device_busy(exec)))
 		return 0;
 
 	/* The whole attachment, one layer, in the first subpass of the pass. */
@@ -4589,6 +4621,35 @@ host_color_clear(
 	kern_io_write_barrier();
 
 	/* Succeeded: the attachment is cleared. */
+	return 1;
+}
+
+/*
+ * Reports whether the device's last work placed in the ring has not
+ * passed yet (it may still read or write what the processor would
+ * write now).  Returns 1 when so.
+ */
+static int
+device_busy(
+	struct exec *exec)
+{
+	struct ghci_ticket last;
+	unsigned long irq;
+	int submitted;
+
+	/* The device's last ticket, under the interrupt's lock. */
+	irq = spin_lock_irqsave(&exec->session->device->irq_lock);
+
+	last = exec->device->last;
+	submitted = exec->device->submitted;
+
+	spin_unlock_irqrestore(&exec->session->device->irq_lock, irq);
+
+	/* Nothing placed, or placed and passed (or ended by a reset). */
+	if (!submitted || ghci_cp_ticket(exec->session->device, &last) != GHCI_TICKET_PENDING)
+		return 0;
+
+	/* Succeeded: still to run. */
 	return 1;
 }
 
@@ -6675,8 +6736,10 @@ wait_events(
 	 * section 7.3).
 	 */
 	cut_at = exec->submission->used;
-	if (exec->pass.active)
+	if (exec->pass.active) {
 		cut_at = exec->pass_at;
+		exec->waits_in_pass = 1;
+	}
 	if (exec->queries != 0U && exec->query_at < cut_at)
 		cut_at = exec->query_at;
 	if (held_count != 0U)

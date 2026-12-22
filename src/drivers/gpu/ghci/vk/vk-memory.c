@@ -403,7 +403,8 @@ ghci_vk_memory_held(
 /*
  * Keeps the record of a VkDeviceMemory that left the session's table
  * while its device held submissions back: its mapping and allocation go
- * with ghci_vk_memory_flush() once nothing is held.
+ * with ghci_vk_memory_flush() once nothing is held, and until then it
+ * counts among the session's objects (GHCI_VK_OBJECTS_MAX bounds them).
  */
 void
 ghci_vk_memory_keep(
@@ -422,7 +423,7 @@ ghci_vk_memory_keep(
  * every held packet is placed or ended by then, so the unmap is placed
  * after the last work that may read the memory.  While the device still
  * holds submissions, nothing goes.  The caller holds the session's
- * hold_lock.
+ * hold_lock, or has the session alone (its close).
  */
 void
 ghci_vk_memory_flush(
@@ -440,6 +441,7 @@ ghci_vk_memory_flush(
 		object = device->freed;
 		device->freed = object->next;
 		ghci_vk_memory_release(session, object);
+		session->object_count--;
 		kern_free(object);
 	}
 }

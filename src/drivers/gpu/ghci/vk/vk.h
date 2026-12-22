@@ -632,7 +632,9 @@ struct ghci_vk_command_pool {
  * baked_charged what the packets take of the session's budget, and
  * baked_epoch the session's bake_epoch when they were made: once an
  * object goes the packets may name what it held, and the buffer's
- * submissions convert it again.
+ * submissions convert it again.  waits_in_pass says that the conversion
+ * at its end met a wait for events inside a render pass (a held wait
+ * holds the whole pass, so the processor clears none of its attachments).
  */
 struct ghci_vk_command_buffer {
 	uint64_t pool;
@@ -651,6 +653,7 @@ struct ghci_vk_command_buffer {
 	uint32_t baked_temp_count;
 	uint64_t baked_charged;
 	uint64_t baked_epoch;
+	int waits_in_pass;
 };
 
 /* A VkSampler: its sampler descriptor (section 8.3 of the specification). */
@@ -665,7 +668,10 @@ struct ghci_vk_sampler {
  * of the view alone, linear, one level, for a storage image and an input
  * attachment).  va is the address of the first level and layer, where an
  * attachment of the view starts, row_pitch its row, and layer_stride the
- * bytes from one layer of the image to the next.
+ * bytes from one layer of the image to the next.  memory is the identity
+ * of the VkDeviceMemory the address is in, and gone says that it was
+ * freed: the address and the descriptors name freed pages, and the view
+ * is refused from then on.
  */
 struct ghci_vk_image_view {
 	uint64_t image;
@@ -682,6 +688,8 @@ struct ghci_vk_image_view {
 	uint32_t row_pitch;
 	uint32_t layer_stride;
 	uint64_t va;
+	uint64_t memory;
+	int gone;
 	uint8_t sampled[GHCI_TEXTURE_DESC_BYTES];
 	uint8_t single[GHCI_TEXTURE_DESC_BYTES];
 };
@@ -689,12 +697,16 @@ struct ghci_vk_image_view {
 /*
  * A VkBufferView: the buffer descriptor of the view (stride = the texel's
  * bytes) and, for a uniform texel buffer, the texture descriptor of the
- * view read as a linear 2D image 256 texels wide.
+ * view read as a linear 2D image 256 texels wide.  memory and gone are an
+ * image view's: the memory the descriptors' address is in, and that it
+ * was freed.
  */
 struct ghci_vk_buffer_view {
 	uint64_t buffer;
 	uint32_t format;
 	uint32_t elements;
+	uint64_t memory;
+	int gone;
 	uint8_t buffer_descriptor[GHCI_BUFFER_DESC_BYTES];
 	uint8_t texture[GHCI_TEXTURE_DESC_BYTES];
 };
@@ -768,10 +780,14 @@ struct ghci_vk_descriptor_pool {
  * One descriptor of a set as the hardware tables take it: its type (as
  * written), the texture descriptor of an image or texel buffer, the
  * sampler descriptor, and the buffer descriptor of a buffer or texel
- * buffer.  An unwritten descriptor is zero.
+ * buffer, and the identity of the VkDeviceMemory their address is in (0
+ * for a sampler alone): once that memory is freed the descriptor is
+ * unwritten again, its texture and buffer descriptors zero.  An unwritten
+ * descriptor is zero (but for a layout's immutable sampler).
  */
 struct ghci_vk_descriptor {
 	uint32_t written;
+	uint64_t memory;
 	uint8_t texture[GHCI_TEXTURE_DESC_BYTES];
 	uint8_t sampler[GHCI_SAMPLER_DESC_BYTES];
 	uint8_t buffer[GHCI_BUFFER_DESC_BYTES];
@@ -1223,7 +1239,7 @@ int ghci_vk_bound_va(struct ghci_vk_session *session, uint64_t memory, uint64_t 
 void ghci_vk_layout_release(struct ghci_vk_session *session, struct ghci_vk_object *object);
 void ghci_vk_set_layout_hold(struct ghci_vk_set_layout *layout);
 void ghci_vk_set_layout_unhold(struct ghci_vk_set_layout *layout);
-int ghci_vk_layout_tables(struct ghci_vk_session *session, const struct ghci_vk_pipeline *pipeline, const uint64_t *sets, const uint32_t *dynamic_offsets, uint32_t dynamic_count, const uint8_t *push, uint32_t push_bytes, struct ghci_vk_tables *tables);
+int ghci_vk_layout_tables(struct ghci_vk_session *session, const struct ghci_vk_device *device, const struct ghci_vk_pipeline *pipeline, const uint64_t *sets, const uint32_t *dynamic_offsets, uint32_t dynamic_count, const uint8_t *push, uint32_t push_bytes, struct ghci_vk_tables *tables);
 
 /* vk-pass.c: render passes and framebuffers. */
 int ghci_vk_pass_route(struct ghci_vk_session *session, uint32_t opcode, uint32_t requested, struct i915_wire_reader *reader, struct i915_wire_writer *reply, int *handled);

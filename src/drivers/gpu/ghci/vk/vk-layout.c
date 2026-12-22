@@ -90,11 +90,11 @@
 
 static int create_sampler(struct ghci_vk_session *session, uint32_t requested, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int create_image_view(struct ghci_vk_session *session, uint32_t requested, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
-static uint32_t image_view_admit(struct ghci_vk_session *session, const VkImageViewCreateInfo *info, struct ghci_vk_image_view *view);
+static uint32_t image_view_admit(struct ghci_vk_session *session, const struct ghci_vk_device *device, const VkImageViewCreateInfo *info, struct ghci_vk_image_view *view);
 static uint32_t image_view_type_admit(struct ghci_vk_session *session, const struct ghci_vk_image *image, const VkImageViewCreateInfo *info, uint32_t layers);
 static uint32_t image_view_descriptors(const struct ghci_vk_image *image, const VkImageViewCreateInfo *info, struct ghci_vk_image_view *view);
 static int create_buffer_view(struct ghci_vk_session *session, uint32_t requested, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
-static uint32_t buffer_view_admit(struct ghci_vk_session *session, const VkBufferViewCreateInfo *info, struct ghci_vk_buffer_view *view);
+static uint32_t buffer_view_admit(struct ghci_vk_session *session, const struct ghci_vk_device *device, const VkBufferViewCreateInfo *info, struct ghci_vk_buffer_view *view);
 static int create_set_layout(struct ghci_vk_session *session, uint32_t requested, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int set_layout_fill(struct ghci_vk_session *session, const VkDescriptorSetLayoutCreateInfo *info, struct ghci_vk_set_layout *layout);
 static int create_pipeline_layout(struct ghci_vk_session *session, uint32_t requested, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
@@ -106,7 +106,7 @@ static uint32_t set_make(struct ghci_vk_session *session, struct ghci_vk_object 
 static int free_sets(struct ghci_vk_session *session, uint32_t requested, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int update_sets(struct ghci_vk_session *session, uint32_t requested, struct i915_wire_reader *reader, struct i915_wire_writer *reply);
 static int update_write(struct ghci_vk_session *session, struct i915_wire_reader *reader);
-static int write_one(struct ghci_vk_session *session, uint32_t type, uint32_t immutable, uint64_t sampler, uint64_t view, const VkDescriptorBufferInfo *buffer, struct ghci_vk_descriptor *descriptor);
+static int write_one(struct ghci_vk_session *session, const struct ghci_vk_device *device, uint32_t type, uint32_t immutable, uint64_t sampler, uint64_t view, const VkDescriptorBufferInfo *buffer, struct ghci_vk_descriptor *descriptor);
 static int update_copy(struct ghci_vk_session *session, const VkCopyDescriptorSet *copy);
 static int destroy_object(struct ghci_vk_session *session, enum ghci_vk_kind kind, struct i915_wire_reader *reader);
 static struct ghci_vk_descriptor *descriptor_at(struct ghci_vk_set *set, uint32_t binding, uint32_t element, const struct ghci_vk_layout_binding **found);
@@ -315,10 +315,11 @@ ghci_vk_layout_release(
 
 /*
  * Makes the hardware tables and the constant-bank words of a draw or a
- * dispatch with a pipeline: the texture and sampler descriptors of its
- * slots and its resource table from the Vulkan sets bound at 0 to 3
- * (sets[i] the identity, 0 for none), its push constants, and its
- * dynamic offsets in the pipeline layout's order.  Returns 0, ENOENT
+ * dispatch with a pipeline on a device: the texture and sampler
+ * descriptors of its slots and its resource table from the Vulkan sets
+ * bound at 0 to 3 (sets[i] the identity, 0 for none; a set of another
+ * device is none), its push constants, and its dynamic offsets in the
+ * pipeline layout's order.  Returns 0, ENOENT
  * when a slot or an entry names a set or a binding that is not bound, a
  * binding of a type the slot or entry does not take, or a descriptor
  * not written, or EINVAL for dynamic offsets that are not the pipeline
@@ -327,6 +328,7 @@ ghci_vk_layout_release(
 int
 ghci_vk_layout_tables(
 	struct ghci_vk_session *session,
+	const struct ghci_vk_device *device,
 	const struct ghci_vk_pipeline *pipeline,
 	const uint64_t *sets,
 	const uint32_t *dynamic_offsets,
@@ -350,11 +352,11 @@ ghci_vk_layout_tables(
 	if (dynamic_count != pipeline->dynamic_count || push_bytes > GSI1_ABI_PUSH_BYTES)
 		return EINVAL;
 
-	/* The bound sets of the session. */
+	/* The bound sets of the session and the device. */
 	for (index = 0U; index < GHCI_VK_SETS; index++) {
 		bound[index] = NULL;
 		object = ghci_vk_object_find(session, GHCI_VK_DESCRIPTOR_SET, sets[index]);
-		if (object != NULL)
+		if (object != NULL && object->device == device)
 			bound[index] = object->as.set;
 	}
 
@@ -602,7 +604,7 @@ create_image_view(
 
 	/* The view and its descriptors; an image that is not the session's or not bound fails the command. */
 	kern_memset(&view, 0, sizeof(view));
-	result = image_view_admit(session, &info, &view);
+	result = image_view_admit(session, device, &info, &view);
 	if (result == LAYOUT_INVALID)
 		return EINVAL;
 
@@ -622,15 +624,17 @@ create_image_view(
 }
 
 /*
- * Checks an image view (its image of the session, bound, the subresource
- * range within it, a format the hardware takes, no cube array, no
- * stencil-only input attachment) and fills its record.
+ * Checks an image view (its image of the session and of the view's
+ * device, bound, the subresource range within it, a format the hardware
+ * takes, no cube array, no stencil-only input attachment) and fills its
+ * record.
  * Returns the VkResult, or LAYOUT_INVALID for a view no valid client
  * makes.
  */
 static uint32_t
 image_view_admit(
 	struct ghci_vk_session *session,
+	const struct ghci_vk_device *device,
 	const VkImageViewCreateInfo *info,
 	struct ghci_vk_image_view *view)
 {
@@ -644,9 +648,9 @@ image_view_admit(
 	uint32_t result;
 	int error;
 
-	/* The image, of the session and bound to memory. */
+	/* The image, of the session and the device, and bound to memory. */
 	object = ghci_vk_object_find(session, GHCI_VK_IMAGE, (uint64_t)(uintptr_t)info->image);
-	if (object == NULL || object->as.image.memory == 0U)
+	if (object == NULL || object->device != device || object->as.image.memory == 0U)
 		return LAYOUT_INVALID;
 	image = &object->as.image;
 	error = ghci_vk_bound_va(session, image->memory, image->offset, &va);
@@ -704,8 +708,9 @@ image_view_admit(
 		}
 	}
 
-	/* The record: the image, the range, and the address of its first level and layer. */
+	/* The record: the image, the range, and the address of its first level and layer, in the image's memory. */
 	view->image = (uint64_t)(uintptr_t)info->image;
+	view->memory = image->memory;
 	view->format = info->format;
 	view->view_type = info->viewType;
 	view->aspect = info->subresourceRange.aspectMask;
@@ -922,7 +927,7 @@ create_buffer_view(
 
 	/* The view and its descriptors; a buffer that is not the session's or not bound fails the command. */
 	kern_memset(&view, 0, sizeof(view));
-	result = buffer_view_admit(session, &info, &view);
+	result = buffer_view_admit(session, device, &info, &view);
 	if (result == LAYOUT_INVALID)
 		return EINVAL;
 
@@ -942,7 +947,8 @@ create_buffer_view(
 }
 
 /*
- * Checks a buffer view (its buffer of the session, bound, the range
+ * Checks a buffer view (its buffer of the session and of the view's
+ * device, bound, the range
  * within it, a texel format the hardware takes, at most
  * maxTexelBufferElements) and fills its buffer descriptor and the texture
  * descriptor of a uniform texel buffer: the view's texels as a linear 2D
@@ -952,6 +958,7 @@ create_buffer_view(
 static uint32_t
 buffer_view_admit(
 	struct ghci_vk_session *session,
+	const struct ghci_vk_device *device,
 	const VkBufferViewCreateInfo *info,
 	struct ghci_vk_buffer_view *view)
 {
@@ -966,9 +973,9 @@ buffer_view_admit(
 	uint32_t block;
 	int error;
 
-	/* The buffer, of the session and bound to memory. */
+	/* The buffer, of the session and the device, and bound to memory. */
 	object = ghci_vk_object_find(session, GHCI_VK_BUFFER, (uint64_t)(uintptr_t)info->buffer);
-	if (object == NULL || object->as.buffer.memory == 0U)
+	if (object == NULL || object->device != device || object->as.buffer.memory == 0U)
 		return LAYOUT_INVALID;
 	buffer = &object->as.buffer;
 	error = ghci_vk_bound_va(session, buffer->memory, buffer->offset + info->offset, &va);
@@ -1037,8 +1044,9 @@ buffer_view_admit(
 	if (error != 0)
 		return (uint32_t)VK_ERROR_FORMAT_NOT_SUPPORTED;
 
-	/* Succeeded: the record. */
+	/* Succeeded: the record, with the memory the descriptors' address is in. */
 	view->buffer = (uint64_t)(uintptr_t)info->buffer;
+	view->memory = buffer->memory;
 	view->format = info->format;
 	view->elements = (uint32_t)elements;
 	return (uint32_t)VK_SUCCESS;
@@ -1796,7 +1804,7 @@ update_write(
 		binding = &set->layout->bindings[place];
 		if (binding->type != type)
 			return EINVAL;
-		error = write_one(session, type, binding->immutable, images[0], images[1], NULL, &set->descriptors[binding->first + element]);
+		error = write_one(session, object->device, type, binding->immutable, images[0], images[1], NULL, &set->descriptors[binding->first + element]);
 		if (error != 0)
 			return error;
 		element++;
@@ -1816,7 +1824,7 @@ update_write(
 		binding = &set->layout->bindings[place];
 		if (binding->type != type)
 			return EINVAL;
-		error = write_one(session, type, 0U, 0U, 0U, &buffers[0], &set->descriptors[binding->first + element]);
+		error = write_one(session, object->device, type, 0U, 0U, 0U, &buffers[0], &set->descriptors[binding->first + element]);
 		if (error != 0)
 			return error;
 		element++;
@@ -1836,7 +1844,7 @@ update_write(
 		binding = &set->layout->bindings[place];
 		if (binding->type != type)
 			return EINVAL;
-		error = write_one(session, type, 0U, 0U, texel, NULL, &set->descriptors[binding->first + element]);
+		error = write_one(session, object->device, type, 0U, 0U, texel, NULL, &set->descriptors[binding->first + element]);
 		if (error != 0)
 			return error;
 		element++;
@@ -1855,12 +1863,15 @@ update_write(
  * the image view's texture descriptor (the sampled one, or the single one
  * of a storage image or an input attachment), a buffer view's
  * descriptors, or a buffer descriptor of a buffer range (read only for a
- * uniform buffer).  Returns 0, or EINVAL for an object the session does
- * not have.
+ * uniform buffer), with the memory their address is in.  The objects are
+ * of the set's device, and a view whose memory was freed is not written.
+ * Returns 0, or EINVAL for an object the session or the device does not
+ * have.
  */
 static int
 write_one(
 	struct ghci_vk_session *session,
+	const struct ghci_vk_device *device,
 	uint32_t type,
 	uint32_t immutable,
 	uint64_t sampler,
@@ -1870,6 +1881,7 @@ write_one(
 {
 	struct ghci_buffer_desc desc;
 	struct ghci_vk_object *object;
+	uint64_t memory;
 	uint64_t range;
 	uint64_t va;
 	int error;
@@ -1877,34 +1889,38 @@ write_one(
 	/* The sampler of a sampler or a combined image sampler, unless the layout's is immutable. */
 	if ((type == (uint32_t)VK_DESCRIPTOR_TYPE_SAMPLER || type == (uint32_t)VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) && immutable == 0U) {
 		object = ghci_vk_object_find(session, GHCI_VK_SAMPLER, sampler);
-		if (object == NULL)
+		if (object == NULL || object->device != device)
 			return EINVAL;
 		kern_memcpy(descriptor->sampler, object->as.sampler.descriptor, GHCI_SAMPLER_DESC_BYTES);
 	}
 
-	/* What each type takes. */
+	/* What each type takes, and the memory its address is in (none for a sampler). */
+	memory = 0U;
 	switch (type) {
 	case VK_DESCRIPTOR_TYPE_SAMPLER:
 		break;
 	case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
 	case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
 		object = ghci_vk_object_find(session, GHCI_VK_IMAGE_VIEW, view);
-		if (object == NULL)
+		if (object == NULL || object->device != device || object->as.image_view.gone)
 			return EINVAL;
 		kern_memcpy(descriptor->texture, object->as.image_view.sampled, GHCI_TEXTURE_DESC_BYTES);
+		memory = object->as.image_view.memory;
 		break;
 	case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
 	case VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT:
 		object = ghci_vk_object_find(session, GHCI_VK_IMAGE_VIEW, view);
-		if (object == NULL)
+		if (object == NULL || object->device != device || object->as.image_view.gone)
 			return EINVAL;
 		kern_memcpy(descriptor->texture, object->as.image_view.single, GHCI_TEXTURE_DESC_BYTES);
+		memory = object->as.image_view.memory;
 		break;
 	case VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER:
 	case VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER:
 		object = ghci_vk_object_find(session, GHCI_VK_BUFFER_VIEW, view);
-		if (object == NULL)
+		if (object == NULL || object->device != device || object->as.buffer_view.gone)
 			return EINVAL;
+		memory = object->as.buffer_view.memory;
 		kern_memcpy(descriptor->texture, object->as.buffer_view.texture, GHCI_TEXTURE_DESC_BYTES);
 		kern_memcpy(descriptor->buffer, object->as.buffer_view.buffer_descriptor, GHCI_BUFFER_DESC_BYTES);
 		if (type == (uint32_t)VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER)
@@ -1913,8 +1929,9 @@ write_one(
 	default:
 		/* A buffer: its range at its address, the rest of the buffer for VK_WHOLE_SIZE. */
 		object = ghci_vk_object_find(session, GHCI_VK_BUFFER, (uint64_t)(uintptr_t)buffer->buffer);
-		if (object == NULL || object->as.buffer.memory == 0U || buffer->offset > object->as.buffer.size)
+		if (object == NULL || object->device != device || object->as.buffer.memory == 0U || buffer->offset > object->as.buffer.size)
 			return EINVAL;
+		memory = object->as.buffer.memory;
 		error = ghci_vk_bound_va(session, object->as.buffer.memory, object->as.buffer.offset + buffer->offset, &va);
 		if (error != 0)
 			return EINVAL;
@@ -1937,6 +1954,7 @@ write_one(
 	}
 
 	/* Succeeded: the descriptor is written. */
+	descriptor->memory = memory;
 	descriptor->written = 1U;
 	return 0;
 }
