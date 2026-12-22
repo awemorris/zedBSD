@@ -3119,6 +3119,7 @@ x64_emit_call(
 	int64_t *copy_slots;
 	cg_reg hidden_address;
 	cg_reg address;
+	cg_reg saved_stack;
 	unsigned number;
 	unsigned passes_al;
 	uint64_t packed;
@@ -3153,6 +3154,18 @@ x64_emit_call(
 	hidden_address = CG_REG_NONE;
 	if (layout.ret.by_hidden_pointer)
 		hidden_address = x64_memory_address(isel, &request->result_memory);
+
+	/*
+	 * rsp is only kept a multiple of 16; a stack argument aligned to more needs rsp rounded down to its alignment for
+	 * the call.  The arguments still end inside the outgoing area, and rsp takes its value back after the call.
+	 */
+	saved_stack = CG_REG_NONE;
+	if (layout.stack_align > 16) {
+		saved_stack = x64_new_register(isel, X64_CLASS_GPR);
+		x64_emit2(isel, X64_MOV, cg_opd_reg(saved_stack, 8), cg_opd_reg(X64_RSP, 8));
+		x64_emit2(isel, X64_AND, cg_opd_reg(X64_RSP, 8), cg_opd_imm(-(int64_t)layout.stack_align, 8));
+		isel->out->needs_frame_pointer = 1;
+	}
 
 	/* The arguments on the stack are stored first. */
 	for (number = 0;
@@ -3220,6 +3233,10 @@ x64_emit_call(
 	call->op[0] = request->callee;
 	call->op[1] = cg_opd_imm((int64_t)packed, 8);
 	isel->out->has_calls = 1;
+
+	/* A stack pointer rounded down for the call returns to where it was. */
+	if (saved_stack != CG_REG_NONE)
+		x64_emit2(isel, X64_MOV, cg_opd_reg(X64_RSP, 8), cg_opd_reg(saved_stack, 8));
 
 	/* Takes the result from where it comes back. */
 	x64_take_call_result(isel, request, &layout);
@@ -3691,7 +3708,7 @@ x64_lower_va_overflow(
 
 	list_memory = cg_opd_mem(list, CG_REG_NONE, 1, 0, 8);
 
-	/* Takes the pointer to the next argument; an argument that needs more than 8-byte alignment starts on a 16-byte boundary. */
+	/* Takes the pointer to the next argument; one that needs more than 8-byte alignment starts at a multiple of its alignment, where the caller put it. */
 	pointer = x64_new_register(isel, X64_CLASS_GPR);
 	x64_emit2(isel, X64_MOV, cg_opd_reg(pointer, 8), x64_memory_at(&list_memory, 8, 8));
 	if (inst->type == IR_BLK) {
@@ -3703,8 +3720,8 @@ x64_lower_va_overflow(
 	}
 
 	if (align > 8) {
-		x64_emit2(isel, X64_ADD, cg_opd_reg(pointer, 8), cg_opd_imm(15, 8));
-		x64_emit2(isel, X64_AND, cg_opd_reg(pointer, 8), cg_opd_imm(-16, 8));
+		x64_emit2(isel, X64_ADD, cg_opd_reg(pointer, 8), cg_opd_imm((int64_t)align - 1, 8));
+		x64_emit2(isel, X64_AND, cg_opd_reg(pointer, 8), cg_opd_imm(-(int64_t)align, 8));
 	}
 
 	/* Reads the argument where the pointer is. */
