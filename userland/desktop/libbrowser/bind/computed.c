@@ -211,6 +211,13 @@ enum computed_property {
 	COMPUTED_BORDER_IMAGE_WIDTH,
 	COMPUTED_BORDER_IMAGE_OUTSET,
 	COMPUTED_BORDER_IMAGE_REPEAT,
+	COMPUTED_TEXT_STROKE_COLOR,
+	COMPUTED_TEXT_FILL_COLOR,
+	COMPUTED_OUTLINE_OFFSET,
+	COMPUTED_BORDER_SPACING,
+	COMPUTED_OBJECT_POSITION,
+	COMPUTED_TRANSFORM_ORIGIN,
+	COMPUTED_STROKE_WIDTH,
 
 	/* The flow-relative properties, six families of four (inline-start, inline-end, block-start, block-end): margin, padding, inset, border width, style and color. */
 	COMPUTED_LOGICAL_FIRST,
@@ -280,6 +287,8 @@ static int computed_layout_bound(int property);
 static int computed_write_used(const struct css_style *style, const struct bind_box *box, int found, int property, struct wb_units *out);
 static int computed_write_keyword(const struct css_style *style, int property, struct wb_units *out);
 static int computed_write_transform(const struct css_style *style, const struct bind_box *box, int found, struct wb_units *out);
+static int computed_write_origin(const struct css_style *style, const struct bind_box *box, int found, struct wb_units *out);
+static int computed_write_pair(const struct css_length *pair, struct wb_units *out);
 static int computed_overflow_axis(int own, int other);
 /* The zoom the style being written was laid out in (lengths are reported without it); each thread's own, as above. */
 static PORTABLE_THREAD_LOCAL float computed_zoom = 1.0f;
@@ -399,7 +408,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "counter-reset", "none" },
 	{ "list-style-image", "none" },
 	{ "empty-cells", "show" },
-	{ "stroke-width", "1px" },
 	/* The caret takes the text color (its value "auto" is currentcolor). */
 	{ "caret-color", NULL },
 	{ NULL, NULL }
@@ -412,9 +420,12 @@ static const struct computed_fallback computed_fallbacks[] = {
 static const struct computed_entry computed_entries[] = {
 	{ "content", COMPUTED_CONTENT },
 	{ "-webkit-text-stroke-width", COMPUTED_TEXT_STROKE_WIDTH },
+	{ "-webkit-text-stroke-color", COMPUTED_TEXT_STROKE_COLOR },
+	{ "-webkit-text-fill-color", COMPUTED_TEXT_FILL_COLOR },
 	{ "touch-action", COMPUTED_TOUCH_ACTION },
 	{ "fill", COMPUTED_FILL },
 	{ "stroke", COMPUTED_STROKE },
+	{ "stroke-width", COMPUTED_STROKE_WIDTH },
 	{ "border-top-left-radius", COMPUTED_RADIUS_FIRST + 0 },
 	{ "border-top-right-radius", COMPUTED_RADIUS_FIRST + 1 },
 	{ "border-bottom-right-radius", COMPUTED_RADIUS_FIRST + 2 },
@@ -567,7 +578,9 @@ static const struct computed_entry computed_entries[] = {
 	{ "outline-width", COMPUTED_OUTLINE_WIDTH },
 	{ "outline-style", COMPUTED_OUTLINE_STYLE },
 	{ "outline-color", COMPUTED_OUTLINE_COLOR },
+	{ "outline-offset", COMPUTED_OUTLINE_OFFSET },
 	{ "transform", COMPUTED_TRANSFORM },
+	{ "transform-origin", COMPUTED_TRANSFORM_ORIGIN },
 	{ "translate", COMPUTED_TRANSLATE },
 	{ "rotate", COMPUTED_ROTATE },
 	{ "scale", COMPUTED_SCALE },
@@ -621,6 +634,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "shape-margin", COMPUTED_SHAPE_MARGIN },
 	{ "shape-image-threshold", COMPUTED_SHAPE_IMAGE_THRESHOLD },
 	{ "shape-outside", COMPUTED_SHAPE_OUTSIDE },
+	{ "object-position", COMPUTED_OBJECT_POSITION },
 	{ NULL, 0 }
 };
 
@@ -1430,7 +1444,7 @@ static const struct { const char *name; const char *sides[4]; } computed_border_
 #define COMPUTED_SHORTHAND_SLOTS	64U
 #define COMPUTED_GROUP_SLOTS	8U
 #define COMPUTED_SPECIAL_SLOTS	16U
-#define COMPUTED_SPECIAL_COUNT	5U
+#define COMPUTED_SPECIAL_COUNT	6U
 #define COMPUTED_NO_ENTRY	((size_t)-1)
 
 /* The names find reports without a member of their own: the shorthands that can be read, and the legacy name of overflow-wrap. */
@@ -1440,6 +1454,7 @@ static const struct computed_entry computed_specials[] = {
 	{ "word-wrap", COMPUTED_OVERFLOW_WRAP },
 	{ "animation", COMPUTED_ANIMATION },
 	{ "transition", COMPUTED_TRANSITION },
+	{ "border-spacing", COMPUTED_BORDER_SPACING },
 	{ NULL, 0 }
 };
 
@@ -1766,6 +1781,12 @@ computed_find(
 	}
 	if (vm_string_equal_ascii(name, "transition")) {
 		*property = COMPUTED_TRANSITION;
+		return 1;
+	}
+
+	/* border-spacing can be read, but item() does not list it (other browsers list two -webkit- longhands in its place). */
+	if (vm_string_equal_ascii(name, "border-spacing")) {
+		*property = COMPUTED_BORDER_SPACING;
 		return 1;
 	}
 
@@ -2209,6 +2230,7 @@ computed_layout_bound(
 	case COMPUTED_BOTTOM:
 	case COMPUTED_LEFT:
 	case COMPUTED_TRANSFORM:
+	case COMPUTED_TRANSFORM_ORIGIN:
 	case COMPUTED_GRID_TEMPLATE_COLUMNS:
 	case COMPUTED_GRID_TEMPLATE_ROWS:
 	case COMPUTED_GRID_TEMPLATE:
@@ -2621,6 +2643,8 @@ computed_write_used(
 	/* The transform is a matrix; its percentages are the box's. */
 	if (property == COMPUTED_TRANSFORM)
 		return computed_write_transform(style, box, found, out);
+	if (property == COMPUTED_TRANSFORM_ORIGIN)
+		return computed_write_origin(style, box, found, out);
 
 	/* Every other property's computed value. */
 	error = computed_write_keyword(style, property, out);
@@ -2629,6 +2653,56 @@ computed_write_used(
 
 	/* Succeeded: the value is written. */
 	return 0;
+}
+
+/* Writes two computed lengths (a position's x and y) with a space between them. */
+static int
+computed_write_pair(
+	const struct css_length *pair,
+	struct wb_units *out)
+{
+	int error;
+
+	error = computed_length(&pair[0], out);
+	if (error == 0)
+		error = computed_ascii(" ", out);
+	if (error == 0)
+		error = computed_length(&pair[1], out);
+	return error;
+}
+
+/*
+ * Writes transform-origin in pixels, its percentages taken of the border box (an inline box's reference box is empty, as in other
+ * browsers); an element with no box has its computed value.
+ */
+static int
+computed_write_origin(
+	const struct css_style *style,
+	const struct bind_box *box,
+	int found,
+	struct wb_units *out)
+{
+	const struct css_length *origin;
+	double size;
+	double value;
+	int axis;
+	int error;
+
+	if (!found || style->display == CSS_DISPLAY_NONE)
+		return computed_write_pair(style->transform_origin, out);
+	error = 0;
+	for (axis = 0; error == 0 && axis < 2; axis++) {
+		origin = &style->transform_origin[axis];
+		size = box->block ? (axis == 0 ? box->width : box->height) : 0.0;
+		value = origin->value;
+		if (origin->unit == CSS_UNIT_PERCENT)
+			value = origin->value * size / 100.0 + origin->offset;
+		if (axis != 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_pixels(value, out);
+	}
+	return error;
 }
 
 /* Writes the six numbers of a matrix as matrix(a, b, c, d, e, f), its translation in the unzoomed pixels (the leading text is up to the caller). */
@@ -3114,6 +3188,30 @@ computed_write_keyword(
 		break;
 	case COMPUTED_TEXT_STROKE_WIDTH:
 		error = computed_pixels(style->text_stroke_width, out);
+		break;
+	case COMPUTED_TEXT_STROKE_COLOR:
+		error = computed_color(style->text_stroke_set ? style->text_stroke_color : style->color, out);
+		break;
+	case COMPUTED_TEXT_FILL_COLOR:
+		error = computed_color(style->text_fill_set ? style->text_fill_color : style->color, out);
+		break;
+	case COMPUTED_STROKE_WIDTH:
+		error = computed_length(&style->stroke_width, out);
+		break;
+	case COMPUTED_OUTLINE_OFFSET:
+		error = computed_pixels(style->outline_offset, out);
+		break;
+	case COMPUTED_BORDER_SPACING:
+		/* One length when the two are alike. */
+		error = computed_pixels(style->border_spacing[0], out);
+		if (error == 0 && style->border_spacing[1] != style->border_spacing[0]) {
+			error = computed_ascii(" ", out);
+			if (error == 0)
+				error = computed_pixels(style->border_spacing[1], out);
+		}
+		break;
+	case COMPUTED_OBJECT_POSITION:
+		error = computed_write_pair(style->object_position, out);
 		break;
 	case COMPUTED_WIDTH:
 		error = computed_length(&style->width, out);
