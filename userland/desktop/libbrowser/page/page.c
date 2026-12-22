@@ -2664,7 +2664,20 @@ struct page_transition_plan {
 	int used;
 	size_t count;
 	struct page_transition_entry *entries;
+	int script_mask;
+	double script_span[CSS_MOTION_SCRIPTS];
 };
+
+/*
+ * The properties the prelude moves itself (its transitions give their values to getComputedStyle), in the order of the numbers of the
+ * page's motions; the colors are the ones an animation of the engine gives values too.  The grid templates, which the prelude moves as
+ * well, are read from the layout and are left to the prelude.
+ */
+static const char *const page_script_names[CSS_MOTION_SCRIPTS] = {
+	"flex-grow", "flex-shrink", "order", "flex-basis", "backdrop-filter", "background-color", "color", "anchor-name", "position-anchor",
+	"position-area", "position-try-fallbacks", "position-try-order"
+};
+#define PAGE_SCRIPT_COLORS ((1 << 5) | (1 << 6))
 
 /*
  * The plans of a page, found by the four lists of a style (the lists are atoms, which the heap never frees or gives to another
@@ -2676,6 +2689,7 @@ struct page_transition_cache {
 	size_t all_count;
 	int all_properties[PAGE_TRANSITION_ALL];
 	const char *all_names[PAGE_TRANSITION_ALL];
+	int script_properties[CSS_MOTION_SCRIPTS];
 	struct page_transition_plan plans[PAGE_TRANSITION_SLOTS];
 };
 
@@ -2746,6 +2760,8 @@ page_transition_cache_of(
 			cache->all_properties[cache->all_count] = property;
 			cache->all_names[cache->all_count++] = name;
 		}
+		for (index = 0; index < CSS_MOTION_SCRIPTS; index++)
+			cache->script_properties[index] = bind_computed_property(page_script_names[index], NULL);
 		cache->document = page->document;
 		page->transition_cache = cache;
 	}
@@ -2903,6 +2919,7 @@ page_transition_read(
 	size_t index;
 	size_t first;
 	int discrete;
+	int script;
 	double duration;
 	double delay;
 
@@ -2915,9 +2932,22 @@ page_transition_read(
 	count = style->transition_property == NULL ? 1U : property_count;
 	if (duration_count == 0U)
 		count = 0U;
+	plan->script_mask = 0;
 	for (index = 0; index < count; index++) {
 		duration = page_transition_time(durations[index % duration_count], 0.0);
 		delay = delay_count == 0U ? 0.0 : page_transition_time(delays[index % delay_count], 0.0);
+
+		/* The properties the prelude moves: the last item that names one decides (one of no time takes it out). */
+		for (script = 0; script < CSS_MOTION_SCRIPTS; script++) {
+			if (style->transition_property != NULL && strcmp(properties[index], "all") != 0 && strcmp(properties[index], page_script_names[script]) != 0)
+				continue;
+			if (duration < 0.0 || duration + delay <= 0.0) {
+				plan->script_mask &= ~(1 << script);
+				continue;
+			}
+			plan->script_mask |= 1 << script;
+			plan->script_span[script] = (delay + duration) / 1000.0;
+		}
 		if (duration < 0.0 || duration + delay <= 0.0)
 			continue;
 		first = build.count;
@@ -3118,6 +3148,47 @@ page_transition_report(
 }
 
 /*
+ * The style of an element changes: the properties the prelude moves that have a transition in the new style and a different value from
+ * the old one are noted in the page's motions with the old value, so that the prelude starts their transitions from it at the time of
+ * the change (as the style engine does its own), whenever the script reads them.  Not for an element that has no box before or after
+ * (display: none), nor for a color an animation of the engine may give values (its frames are no change).  Runs no script.
+ */
+static void
+page_script_changes(
+	struct page *page,
+	struct dom_element *element,
+	const struct css_style *before,
+	const struct css_style *after)
+{
+	const struct page_transition_plan *plan;
+	struct page_transition_cache *cache;
+	struct wb_units units;
+	double from;
+	double to;
+	int animated;
+	int property;
+	int index;
+
+	if (page->motions == NULL || before->display == CSS_DISPLAY_NONE || after->display == CSS_DISPLAY_NONE)
+		return;
+	cache = page_transition_cache_of(page);
+	if (cache == NULL || page_transition_plan(cache, after, &plan) != 0 || plan->script_mask == 0)
+		return;
+	animated = before->animation_name != NULL || before->animation_more != NULL || after->animation_name != NULL || after->animation_more != NULL;
+	for (index = 0; index < CSS_MOTION_SCRIPTS; index++) {
+		property = cache->script_properties[index];
+		if ((plan->script_mask & (1 << index)) == 0 || property < 0 || (animated && (PAGE_SCRIPT_COLORS & (1 << index)) != 0))
+			continue;
+		if (!bind_computed_key(before, property, &from) || !bind_computed_key(after, property, &to) || from == to)
+			continue;
+		wb_units_init(&units);
+		if (bind_computed_style_text(before, property, &units))
+			(void)css_motions_script_change(page->motions, element, index, units.data, units.length, plan->script_span[index]);
+		wb_units_release(&units);
+	}
+}
+
+/*
  * The style of an element changes (told by the engine, with the style it kept and the one that takes its place): the properties that
  * have a transition in the new style and a different value from the old one are recorded with the old value as the last pass's, so
  * that the next pass starts their events.  Only an element that had a box in the last layout is looked at (an element that was not
@@ -3146,6 +3217,7 @@ page_style_restyling(
 	page = context;
 	if (after->transition_duration == NULL)
 		return;
+	page_script_changes(page, element, before, after);
 	if (page->window == NULL || !bind_transition_enabled(page->window))
 		return;
 	pass = page->window->transition_pass;
@@ -3308,6 +3380,39 @@ page_animation_tick(
 		return 0;
 	css_motions_start_pending(page->motions);
 	return css_motions_mark(page->motions);
+}
+
+/*
+ * The last change of a property the prelude moves (by its CSS name) of an element of the page's document that the page's styles saw
+ * (page_script_changes): 1 with its number, the seconds its transition has run (0 until its first frame) and the value before it; 0
+ * when none is kept; -1 when the page does not keep them (another document's element, another property).
+ */
+int
+page_transition_change(
+	void *context,
+	struct dom_element *element,
+	const char *name,
+	uint32_t *serial,
+	double *elapsed,
+	const uint16_t **from,
+	size_t *length)
+{
+	const struct dom_node *walk;
+	struct page *page;
+	int index;
+
+	page = context;
+	if (page->motions == NULL || page->document == NULL)
+		return -1;
+	for (walk = &element->node; dom_flat_parent(walk) != NULL; walk = dom_flat_parent(walk))
+		continue;
+	if (walk != &page->document->node)
+		return -1;
+	for (index = 0; index < CSS_MOTION_SCRIPTS; index++) {
+		if (strcmp(page_script_names[index], name) == 0)
+			return css_motions_script_find(page->motions, element, index, serial, elapsed, from, length);
+	}
+	return -1;
 }
 
 /* The time an element's @keyframes animation (the index of its name) has run by the page's clock; 0 when it has no clock there. */

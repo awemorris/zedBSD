@@ -5032,6 +5032,67 @@ prelude_animation_elapsed(
 	return 0;
 }
 
+/*
+ * transitionChange(declaration, name, out): the last change the page's styles saw of a property the prelude moves (by its CSS name) of
+ * a computed declaration's element: its value before the change, with its number and the seconds its transition has run in out[0]
+ * and out[1]; null when none was seen; undefined when the page cannot tell.
+ */
+static int
+prelude_transition_change(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_string *string;
+	struct vm_object *out;
+	const uint16_t *from;
+	size_t length;
+	char name[64];
+	double elapsed;
+	uint32_t serial;
+	uint32_t index;
+	uint16_t unit;
+	int found;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	if (count < 3U || !vm_value_is_object(args[2]))
+		return 0;
+	out = (struct vm_object *)vm_value_as_cell(args[2]);
+
+	/* The property's name, in ASCII. */
+	status = vm_to_string(realm, args[1], &string);
+	if (status != 0)
+		return status;
+	if (string->length >= sizeof(name))
+		return 0;
+	for (index = 0; index < string->length; index++) {
+		unit = vm_string_at(string, index);
+		if (unit == 0 || unit > 0x7fU)
+			return 0;
+		name[index] = (char)unit;
+	}
+	name[index] = '\0';
+
+	/* The change, the numbers first (the string is made last). */
+	found = bind_computed_transition_change(realm, args[0], name, &serial, &elapsed, &from, &length);
+	if (found < 0)
+		return 0;
+	if (found == 0) {
+		*result = VM_VALUE_NULL;
+		return 0;
+	}
+	status = vm_object_define(realm->heap, out, vm_value_int32(0), vm_value_number((double)serial), VM_PROPERTY_DEFAULT);
+	if (status == 0)
+		status = vm_object_define(realm->heap, out, vm_value_int32(1), vm_value_number(elapsed), VM_PROPERTY_DEFAULT);
+	if (status == 0)
+		status = bind_units(realm, from, length, result);
+	return status;
+}
+
 /* viewTransitionTime(ms): sets how long the shown transition's animations have run. */
 static int
 prelude_view_transition_time(
@@ -7232,6 +7293,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "animationElapsed", 2, prelude_animation_elapsed, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "animationElapsed", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "transitionChange", 3, prelude_transition_change, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "transitionChange", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "viewTransitionTime", 3, prelude_view_transition_time, NULL, &function);
 	if (status == 0)
