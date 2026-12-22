@@ -108,6 +108,7 @@ struct script_access {
 	int include;
 	int credentials;
 	int redirect;
+	int cache;
 	char origin[SCRIPT_ORIGIN_MAX];
 	/* The site for cookies of a frame's document that makes the request ("": the page's). */
 	char site[SCRIPT_ORIGIN_MAX];
@@ -1028,6 +1029,8 @@ script_access_start(
 	}
 	access->mode = request->mode;
 	access->redirect = request->redirect;
+	/* The BIND_CACHE_* and the NET_CACHE_* modes have the same values. */
+	access->cache = request->cache;
 	access->include = request->credentials == BIND_CREDENTIALS_INCLUDE;
 	if (request->credentials == BIND_CREDENTIALS_INCLUDE)
 		access->credentials = NET_CREDENTIALS_INCLUDE;
@@ -1955,6 +1958,7 @@ script_hop_build(
 	else
 		send->credentials = access->credentials;
 	send->redirect = NET_REDIRECT_MANUAL;
+	send->cache = access->cache;
 	script_access_cookie_send(page, access, send);
 	send->mode = access->mode == BIND_MODE_NO_CORS ? NET_MODE_NO_CORS : access->mode == BIND_MODE_SAME_ORIGIN ? NET_MODE_SAME_ORIGIN : NET_MODE_CORS;
 	return error;

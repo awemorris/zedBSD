@@ -171,6 +171,14 @@ struct loader_entry {
 	int wall_clock;
 	long max_age;
 	int no_cache;
+
+	/*
+	 * What the response varies on: a line "name: value" (the name in lower case, the value the request had) for each header
+	 * the response's Vary names but Accept-Encoding, which every request of the loader sends the same; empty when it varies
+	 * on nothing else.  An entry with a key is kept in memory only.
+	 */
+	struct wb_buffer vary;
+	int memory_only;
 };
 
 /*
@@ -206,6 +214,13 @@ struct loader_entry {
  * name its lookup waits for or whose addresses it connects to (the
  * request's addresses are the name's, borrowed), which the network thread
  * lets go of when the connection is made or the request closes.
+ *
+ * What the request does with the cache (loader_cache_use): whether it may
+ * write it (cache_write) and read it (cache_read), the mode it works by
+ * (cache_mode: the one the script gave, or no-cache when its own
+ * Cache-Control says max-age=0), the mode the script gave (cache_given),
+ * and whether the script's own conditional lines make it say max-age=0
+ * (conditional).
  */
 struct net_request {
 	struct net_loader *loader;
@@ -266,10 +281,14 @@ struct net_request {
 	unsigned char *body;
 	size_t body_length;
 	int has_body;
-	int plain;
 	int credentials;
 	int cookies_off;
 	int redirect_manual;
+	int cache_write;
+	int cache_read;
+	int cache_mode;
+	int cache_given;
+	int conditional;
 	struct net_timing timing;
 	uint64_t wait_order;
 	uint64_t step_round;
