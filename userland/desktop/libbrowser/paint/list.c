@@ -1433,6 +1433,7 @@ list_replaced_turn(
 	const struct layout_line *line;
 	size_t index;
 	size_t item;
+	int clips;
 
 	/* The block whose lines hold it. */
 	for (block = box->parent; block != NULL && block->kind == LAYOUT_INLINE; block = block->parent)
@@ -1440,16 +1441,18 @@ list_replaced_turn(
 	if (block == NULL || list_vt_inline_left_out(walk, box, block))
 		return;
 
-	/* Its fragment, painted as its line paints it. */
+	/* Its fragment, painted as its line paints it, inside the clip-paths of the inline boxes around it. */
 	for (index = 0; index < block->line_count; index++) {
 		line = &block->lines[index];
 		for (item = 0; item < line->fragment_count; item++) {
 			if (line->fragments[item].box != box)
 				continue;
+			clips = list_inline_clips(walk, block, box->parent);
 			walk->replaced_turn = box;
 			list_line_fragment(walk, block, box, 0, line, &line->fragments[item],
 			    block->x + block->border[CSS_LEFT] + block->padding[CSS_LEFT], block->y + block->border[CSS_TOP] + block->padding[CSS_TOP]);
 			walk->replaced_turn = NULL;
+			list_unclips(walk, clips);
 			return;
 		}
 	}
@@ -3518,6 +3521,7 @@ list_fit_prefix(
 	layout_unit cluster;
 	layout_unit advance;
 	layout_unit letter;
+	layout_unit word;
 	size_t offset;
 	size_t end;
 	size_t at;
@@ -3527,6 +3531,7 @@ list_fit_prefix(
 
 	/* Takes the characters one cluster at a time. */
 	letter = layout_letter_spacing(fragment->box->style);
+	word = layout_word_spacing(fragment->box->style);
 	offset = 0;
 	whole = 0;
 	while (offset < fragment->length) {
@@ -3558,6 +3563,8 @@ list_fit_prefix(
 				advance = (layout_unit)glyph.advance_units * LIST_TAB_SPACES;
 			}
 			cluster += advance;
+			if (layout_word_separator(code_point))
+				cluster += word;
 		}
 
 		/* A cluster that does not fit ends the front part (the first one is taken only when least asks). */
@@ -4324,6 +4331,7 @@ list_fragment(
 	uint32_t ligature;
 	layout_unit pen;
 	layout_unit letter;
+	layout_unit word;
 	size_t count;
 	size_t used;
 	size_t position;
@@ -4378,6 +4386,7 @@ list_fragment(
 	 * runs); the fragments whose characters have their faces show.
 	 */
 	letter = layout_letter_spacing(fragment->box->style);
+	word = layout_word_spacing(fragment->box->style);
 	memset(&cluster, 0, sizeof(cluster));
 	count = 0;
 	pen = 0;
@@ -4429,6 +4438,8 @@ list_fragment(
 		glyphs[count].x = pen;
 		count++;
 		pen += (layout_unit)glyph.advance_units;
+		if (layout_word_separator(code_point))
+			pen += word;
 		if (!hidden && glyph.waiting != 0)
 			hidden = text_glyph_hidden(walk->text, &glyph);
 	}
@@ -6867,8 +6878,9 @@ list_fill_add(
 
 /*
  * Tells whether the text of a box shows a background its owner cuts to text: the box is the owner or inside it, and
- * no box between them (the box itself included) is painted in a turn of its own (a positioned inline box's turn
- * paints the text of its owner's lines, which shows it).
+ * no box between them (the box itself included) is out of the flow: absolutely positioned or fixed, or a float painted
+ * in a turn of its own.  A box in the flow painted in its own turn (relatively positioned, or a stacking context)
+ * shows it, as a float in the flow does.
  */
 static int
 list_fill_reaches(
@@ -6880,7 +6892,7 @@ list_fill_reaches(
 	for (up = box; up != NULL; up = up->parent) {
 		if (up == owner)
 			return 1;
-		if (up->kind != LAYOUT_INLINE && layout_is_layered(up))
+		if (up->out_of_flow || (up->floating != CSS_FLOAT_NONE && layout_is_layered(up)))
 			return 0;
 	}
 	return 0;

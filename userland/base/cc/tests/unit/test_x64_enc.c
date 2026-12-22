@@ -569,11 +569,14 @@ static const struct x64_vector atomic_vectors[] = {
 };
 
 /*
- * The system instructions: the interrupt flag, halt, the store and load fences, the control registers, and increment and decrement.
+ * The system instructions: the interrupt flag, halt, the store and load fences, the control registers, increment and
+ * decrement, and the instructions of a kernel's entry and exit paths.
  *
  * Values referenced: [SDM2] Vol.2 CLI (FA), STI (FB), HLT (F4), SFENCE (0F AE F8), LFENCE (0F AE E8), MOV to and from
  * control registers (0F 20 /r and 0F 22 /r: reg is the control register, rm the general register; %cr8 sets REX.R),
- * INC (FE /0, FF /0) and DEC (FE /1, FF /1).
+ * INC (FE /0, FF /0), DEC (FE /1, FF /1), SWAPGS (0F 01 F8), IRET (REX.W CF), SYSRET (REX.W 0F 07), RET far (REX.W CB),
+ * PUSHF (9C), POPF (9D), RDMSR (0F 32), WRMSR (0F 30), LGDT (0F 01 /2), LIDT (0F 01 /3), LTR (0F 00 /3), PUSH (6A ib,
+ * 68 id, FF /6), the GS segment override (65, 2.1.1) and MOVDQU (F3 0F 6F /r, F3 0F 7F /r).
  */
 static const struct x64_vector system_vectors[] = {
 	{ "cli", "FA", "CLI = FA" },
@@ -636,7 +639,42 @@ static const struct x64_vector system_vectors[] = {
 	{ "lock incw (%rdi)", "F0 66 FF 07", "LOCK, then 66" },
 	{ "lock decq (%rdi)", "F0 48 FF 0F", "F0 REX.W FF /1" },
 	{ "lock decb (%rdi)", "F0 FE 0F", "F0 FE /1" },
-	{ "cli\nsti\nhlt", "FA FB F4", "three one-byte instructions in a row" }
+	{ "cli\nsti\nhlt", "FA FB F4", "three one-byte instructions in a row" },
+	{ "swapgs", "0F 01 F8", "SWAPGS = 0F 01 F8" },
+	{ "iretq", "48 CF", "IRETQ = REX.W CF" },
+	{ "sysretq", "48 0F 07", "SYSRET to 64-bit code = REX.W 0F 07" },
+	{ "lretq", "48 CB", "far RET with a 64-bit operand = REX.W CB" },
+	{ "pushfq", "9C", "PUSHFQ = 9C" },
+	{ "popfq", "9D", "POPFQ = 9D" },
+	{ "rdmsr", "0F 32", "RDMSR = 0F 32" },
+	{ "wrmsr", "0F 30", "WRMSR = 0F 30" },
+	{ "lgdt (%rdi)", "0F 01 17", "LGDT m = 0F 01 /2: ModRM 00 010 111" },
+	{ "lidt 8(%rax)", "0F 01 58 08", "LIDT m = 0F 01 /3: ModRM 01 011 000, disp8" },
+	{ "ltr %ax", "0F 00 D8", "LTR r/m16 = 0F 00 /3 with no operand-size prefix: ModRM 11 011 000" },
+	{ "ltr %r9w", "41 0F 00 D9", "REX.B; rm=r9w (001)" },
+	{ "pushq $0", "6A 00", "PUSH imm8 = 6A ib" },
+	{ "pushq $-128", "6A 80", "the lowest imm8" },
+	{ "pushq $128", "68 80 00 00 00", "PUSH imm32 = 68 id once the value leaves the imm8" },
+	{ "pushq $-0x80000000", "68 00 00 00 80", "the lowest sign-extended imm32" },
+	{ "pushq 8(%r12)", "41 FF 74 24 08", "PUSH r/m64 = FF /6: REX.B, ModRM 01 110 100, SIB 24, disp8" },
+	{ "pushq %gs:16", "65 FF 34 25 10 00 00 00", "GS override 65, then FF /6 with an absolute disp32" },
+	{ "movq %gs:8, %rsp", "65 48 8B 24 25 08 00 00 00", "65 before REX.W; mod 00 rm 100, SIB 00 100 101" },
+	{ "movl %ecx, %gs:4(%r13,%r14,8)", "65 43 89 4C F5 04", "65, REX.X+B; ModRM 01 001 100, SIB 11 110 101, disp8" },
+	{ "movdqu (%rdi), %xmm0", "F3 0F 6F 07", "MOVDQU xmm, xmm/m128 = F3 0F 6F /r" },
+	{ "movdqu %xmm15, 16(%r8)", "F3 45 0F 7F 78 10", "MOVDQU xmm/m128, xmm = F3 0F 7F /r; F3 before REX.R+B" },
+	{ "movw %ax, %ds", "8E D8", "MOV Sreg, r/m16 = 8E /r without 66: reg=3 (ds) rm=ax: ModRM 11 011 000" },
+	{ "movw %ax, %es", "8E C0", "reg=0 (es): ModRM 11 000 000" },
+	{ "movw %ax, %ss", "8E D0", "reg=2 (ss): ModRM 11 010 000" },
+	{ "movl %eax, %ds", "8E D8", "the 32-bit register names the same load" },
+	{ "movq %rax, %ss", "48 8E D0", "REX.W + 8E /r" },
+	{ "movw (%rax), %gs", "8E 28", "a load from memory: reg=5 (gs), ModRM 00 101 000" },
+	{ "movw %ds, %ax", "66 8C D8", "MOV r16, Sreg = 66 8C /r: reg=3 rm=ax" },
+	{ "movl %ds, %eax", "8C D8", "MOV r32, Sreg = 8C /r" },
+	{ "movq %ds, %rax", "48 8C D8", "MOV r64, Sreg = REX.W + 8C /r" },
+	{ "movq %fs, %rax", "48 8C E0", "%fs without ':' is the register: reg=4" },
+	{ "movl %gs, %r9d", "41 8C E9", "reg=5 (gs), REX.B for r9d: ModRM 11 101 001" },
+	{ "movw %fs, (%rax)", "8C 20", "a store to memory is 16 bits wide without 66: ModRM 00 100 000" },
+	{ "movw %cs, %ax", "66 8C C8", "%cs may be stored: reg=1" }
 };
 
 /*
@@ -673,7 +711,9 @@ static const struct x64_reloc_vector reloc_vectors[] = {
 	{ "cmpl $foo+4, 8(%rbx)", "81 7B 08 00 00 00 00", 1, { { 10, 3, +4, "foo" }, { 0, 0, 0, NULL } }, "81 /7 id, disp8 before the immediate: R_X86_64_32 (10), addend 4" },
 	{ "addq $foo, %rax", "48 81 C0 00 00 00 00", 1, { { 11, 3, +0, "foo" }, { 0, 0, 0, NULL } }, "the 64-bit form sign-extends: R_X86_64_32S (11)" },
 	{ "movabsq $foo+8, %rax", "48 B8 00 00 00 00 00 00 00 00", 1, { { 1, 2, +8, "foo" }, { 0, 0, 0, NULL } }, "R_X86_64_64 (1)" },
+	{ "movabs $foo, %rcx", "48 B9 00 00 00 00 00 00 00 00", 1, { { 1, 2, +0, "foo" }, { 0, 0, 0, NULL } }, "movabs without the suffix is movabsq: REX.W B8+r, R_X86_64_64 (1)" },
 	{ "addq $foo, %rax", "48 81 C0 00 00 00 00", 1, { { 11, 3, +0, "foo" }, { 0, 0, 0, NULL } }, "81 /0 id with a symbol" },
+	{ "pushq $foo", "68 00 00 00 00", 1, { { 11, 1, +0, "foo" }, { 0, 0, 0, NULL } }, "PUSH imm32 sign-extends to 64 bits: R_X86_64_32S (11)" },
 	{ "movl foo, %eax", "8B 04 25 00 00 00 00", 1, { { 11, 3, +0, "foo" }, { 0, 0, 0, NULL } }, "absolute: mod 00 rm 100, SIB 00 100 101, disp32: R_X86_64_32S" },
 	{ "movl foo+4(,%rax,4), %ebx", "8B 1C 85 00 00 00 00", 1, { { 11, 3, +4, "foo" }, { 0, 0, 0, NULL } }, "no base: mod 00 rm 100, SIB 10 000 101" },
 	{ "movl foo(%rax), %ebx", "8B 98 00 00 00 00", 1, { { 11, 2, +0, "foo" }, { 0, 0, 0, NULL } }, "base with a symbol: mod 10, disp32" },
@@ -838,12 +878,14 @@ static const char *const rejected_texts[] = {
 	/* An operand of the wrong kind or size for every form of the mnemonic. */
 	"movq %eax, %rbx", "movq $1, $2", "movq (%rax), (%rbx)", "movq %rax", "movq", "movb %rax, %al", "movl %ax, %eax",
 	"movzbl %ax, %ecx", "movslq %rax, %rbx", "movss %rax, %xmm0", "cvtsi2sdq %xmm0, %xmm1", "movq %xmm0, %xmm1",
-	"addss %xmm0", "xorps $1, %xmm0", "setl %eax", "leaq %rax, %rbx", "leaq (%rax)", "pushq %eax", "pushq (%rax)",
+	"addss %xmm0", "xorps $1, %xmm0", "setl %eax", "leaq %rax, %rbx", "leaq (%rax)", "pushq %eax", "pushq $0x80000000",
+	"pushq $0xffffffff", "lgdt %rax", "ltr %eax", "movdqu %rax, %xmm0",
 	"popq $1", "idivb %al", "imulq $1, %rax, %rbx, %rcx", "movq %rax, %rbx, %rcx", "xchgl (%rax), %eax",
 
 	/* A register the encoder does not use, or one that does not exist. */
-	"movq %ah, %rax", "movb %ah, %al", "movq %rip, %rax", "movq %foo, %rax", "movq %gs:0, %rax", "movq %cs:0, %rax",
-	"movq %fs, %rax", "movq %RAX, %rbx", "movq %xmm16, %xmm0",
+	"movq %ah, %rax", "movb %ah, %al", "movq %rip, %rax", "movq %foo, %rax", "movq %ds:0, %rax", "movq %cs:0, %rax",
+	"movq %RAX, %rbx", "movq %xmm16, %xmm0", "movw %ax, %cs", "movq %rax, %cs", "movw %ds, %es", "movw $1, %ds",
+	"movb %al, %ds", "movw %ax, %DS", "movq %ss:0, %rax", "movq %es:(%rax), %rbx", "addw %ax, %ds",
 
 	/* A memory operand that cannot be encoded. */
 	"movq (%rax,%rsp), %rbx", "movq (%rax,%rbx,3), %rcx", "movq (%eax), %rbx", "movq (%rax,%ebx), %rcx",
@@ -1550,10 +1592,11 @@ static const struct {
  * built from stems and size letters below.
  */
 static const char *const plain_mnemonics[] = {
-	"movb", "movw", "movl", "movq", "movabsq", "movsbw", "movsbl", "movsbq", "movswl", "movswq", "movslq",
+	"movb", "movw", "movl", "movq", "movabsq", "movabs", "movsbw", "movsbl", "movsbq", "movswl", "movswq", "movslq",
 	"movzbw", "movzbl", "movzbq", "movzwl", "movzwq", "leaq", "leal", "pushq", "popq",
 	"cltd", "cqto", "jmp", "call", "ret", "syscall", "int", "ud2", "pause", "nop", "mfence", "cpuid", "rdtsc", "xgetbv",
-	"cli", "sti", "hlt", "sfence", "lfence",
+	"cli", "sti", "hlt", "sfence", "lfence", "swapgs", "iretq", "sysretq", "lretq", "pushfq", "popfq", "rdmsr", "wrmsr",
+	"lgdt", "lidt", "ltr", "movdqu",
 	"movss", "movsd", "movaps", "addss", "addsd", "subss", "subsd", "mulss", "mulsd", "divss", "divsd",
 	"ucomiss", "ucomisd", "xorps", "cvtsi2ssl", "cvtsi2ssq", "cvtsi2sdl", "cvtsi2sdq",
 	"cvttss2sil", "cvttss2siq", "cvttsd2sil", "cvttsd2siq", "cvtss2sd", "cvtsd2ss",

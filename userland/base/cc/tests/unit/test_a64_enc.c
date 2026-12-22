@@ -1213,7 +1213,7 @@ static const struct a64_vector fp_vectors[] = {
 };
 
 /*
- * SVC, BRK, the hints, MRS and MSR, the barriers, DC and IC.
+ * SVC, BRK, the hints, MRS and MSR, the barriers, DC, IC, TLBI and ERET.
  */
 static const struct a64_vector system_vectors[] = {
 	{ "svc #0", 0xD4000001U, "SVC imm16=0: 0xD4000001" },
@@ -1300,6 +1300,26 @@ static const struct a64_vector system_vectors[] = {
 	{ "dc cvau, x30", 0xD50B7B3EU, "DC CVAU with Rt=30" },
 	{ "dc cvau, x9", 0xD50B7B29U, "DC CVAU with Rt=9" },
 	{ "ic ivau, x9", 0xD50B7529U, "IC IVAU with Rt=9" },
+	{ "ic iallu", 0xD508751FU, "IC IALLU: SYS op1=0 CRn=7 CRm=5 op2=0, Rt=31: 0xD5080000 | 7<<12 | 5<<8 | 31" },
+	{ "ic ialluis", 0xD508711FU, "IC IALLUIS: CRm=1" },
+	{ "tlbi vmalle1", 0xD508871FU, "TLBI VMALLE1: SYS op1=0 CRn=8 CRm=7 op2=0, Rt=31" },
+	{ "tlbi vmalle1is", 0xD508831FU, "TLBI VMALLE1IS: CRm=3" },
+	{ "tlbi vae1, x0", 0xD5088720U, "TLBI VAE1: CRm=7 op2=1, Rt=0" },
+	{ "tlbi vale1is, x9", 0xD50883A9U, "TLBI VALE1IS: CRm=3 op2=5, Rt=9" },
+	{ "tlbi aside1, x2", 0xD5088742U, "TLBI ASIDE1: op2=2, Rt=2" },
+	{ "tlbi vaale1, x8", 0xD50887E8U, "TLBI VAALE1: op2=7, Rt=8" },
+	{ "eret", 0xD69F03E0U, "ERET: the fixed word" },
+	{ "mrs x1, CurrentEL", 0xD5384241U, "a system register in any case: CurrentEL op0=3 op1=0 CRn=4 CRm=2 op2=2, Rt=1" },
+	{ "msr daifset, #0xf", 0xD5034FDFU, "MSR (immediate) DAIFSet: op1=3 CRn=4 CRm=15 op2=6" },
+	{ "msr daifclr, #6", 0xD50346FFU, "MSR (immediate) DAIFClr: op1=3 CRm=6 op2=7" },
+	{ "msr spsel, #1", 0xD50041BFU, "MSR (immediate) SPSel: op1=0 CRm=1 op2=5" },
+	{ "msr pan, #1", 0xD500419FU, "MSR (immediate) PAN: op1=0 op2=4" },
+	{ "msr uao, #1", 0xD500417FU, "MSR (immediate) UAO: op1=0 op2=3" },
+	{ "msr dit, #1", 0xD503415FU, "MSR (immediate) DIT: op1=3 op2=2" },
+	{ "msr ssbs, #1", 0xD503413FU, "MSR (immediate) SSBS: op1=3 op2=1" },
+	{ "msr DAIFSet, #2", 0xD50342DFU, "a processor state field in any case" },
+	{ "msr spsel, x0", 0xD5184200U, "MSR (register) SPSel: the register form stays" },
+	{ "mrs x0, TPIDR_EL0", 0xD53BD040U, "TPIDR_EL0 written in upper case is the same register" },
 	{ "add w9, w9, 40", 0x1100A129U, "ADD of an immediate written without the hash: the same word as #40" },
 	{ "mov x9, 40", 0xD2800509U, "MOVZ x9, #40 written without the hash" }
 };
@@ -1638,7 +1658,7 @@ static const char *const rejected_texts[] = {
 	"ldr x0, [x1], #8!", "ldp x0, x1, [sp, x2]", "stp x0, x1, [sp], x2", "ret,", "ret x30,", "mov x0, x1,", "bl", "b.eq", "svc #", "svc #0 #1", "add x0, x1, x2 x3",
 	"add x0, x1, #1 + ", "add x0, x1, x2, x3, x4, x5", "add x0, x1, :lo12_lo12_lo12_lo12_lo12_lo12_lo12_lo12:foo", "add x0, x1, :lo12:foo@got", "add x0, x1, #(1", "mov x0, #0x", "mov x0, #1e", "add X0, X1, #1", "ADD x0, x1, #1", "add x0, x1, #1, LSL #12", "mov x0, XZR", "ldr x0, [SP]", "cset w0, EQ",
 	"add fp, sp, #16", "add x0, x31, #1", "add x0, x1, x32", "add w0, w1, w31", "ldr x0, [x31]", "mov v0, v1", "fadd v0, v1, v2", "ldr b0, [x0]", "ldr h0, [x0]", "fmov h0, h1", "fadd h0, h1, h2",
-	"mov x0, x1 x2", "nop nop", "wfe wfe", "dmb ish ish", "dmb isb", "dmb ISH", "mrs x0, TPIDR_EL0", "mrs x0, tpidr_el9", 
+	"mov x0, x1 x2", "nop nop", "wfe wfe", "dmb ish ish", "dmb isb", "dmb ISH", "mrs x0, tpidr_el9", 
 	"fmov d0, #1.0", "fcmp d0, #0.0", "fadd d0, d1, #1", "ldr d0, =1.0", "ldr x0, =foo", "adr x0, foo, lsl #1", "clrex #3", "clrex x0",
 
 	/* The conditional, multiply, bitfield, extract, exclusive, prefetch, sign-extending and floating-point instructions with operands they do not take. */
@@ -2604,19 +2624,20 @@ test_a64_enc_fp(void)
 }
 
 /*
- * Checks svc, brk, the hints, mrs, msr, the barriers, dc and ic.
+ * Checks svc, brk, the hints, mrs, msr (register and immediate), the barriers, dc, ic, tlbi and eret.
  */
 static void
 test_a64_enc_system(void)
 {
 	static const char *const refused[] = {
 		"svc #65536", "svc #-1", "svc", "svc x0", "brk #-1", "brk #foo", "brk", "wfe #1", "nop #0", "mrs x0", "mrs w0, tpidr_el0",
-		"mrs x0, tpidr_el9", "mrs x0, TPIDR_EL0", "mrs tpidr_el0, x0", "dmb", "dmb #11", "dmb isb", "dmb ISH", "dmb ish, sy", "clrex #3",
+		"mrs x0, tpidr_el9", "mrs tpidr_el0, x0", "dmb", "dmb #11", "dmb isb", "dmb ISH", "dmb ish, sy", "clrex #3",
 		"clrex x0",
-		"mrs x0, s1_0_c0_c0_0", "mrs x0, s3_8_c0_c0_0", "mrs x0, s3_0_c16_c0_0", "mrs x0, CNTVCT_EL0", "msr cntvct_el0, w0", "mrs w0, cntvct_el0",
+		"mrs x0, s1_0_c0_c0_0", "mrs x0, s3_8_c0_c0_0", "mrs x0, s3_0_c16_c0_0", "msr cntvct_el0, w0", "mrs w0, cntvct_el0",
 		"dsb", "dsb #11", "isb sy", "isb #3", "yield x0", "hint #128", "hint x0", "hint", "wfi x0", "sev #1",
 		"dc zzz, x0", "ic civac, x0", "dc civac", "dc civac, w0", "ic ivau, sp", "dc ivau, x0", "dc x0, x1", "msr tpidr_el0, #1", "msr x0, x1",
-		"bti x0", "bti k", "bti c, j", "bti #34", "psb", "psb x0", "tsb c", "paciasp x0", "csdb #1", "mrs x0, MIDR_EL1", "mrs x0, midr_el9"
+		"bti x0", "bti k", "bti c, j", "bti #34", "psb", "psb x0", "tsb c", "paciasp x0", "csdb #1", "mrs x0, midr_el9", "eret x0", "tlbi x0", "tlbi zzz", "tlbi vae1, w0",
+		"msr daifset, #16", "msr daifset, #-1", "msr daifset, x0", "mrs x0, daifset", "msr daifclr, #foo"
 	};
 	char text[TEXT_SIZE];
 	unsigned immediate;
@@ -4788,7 +4809,7 @@ test_a64_enc_every_mnemonic_has_vector(void)
 		"fsub", "fmul", "fdiv", "fneg", "fcmp", "scvtf", "ucvtf", "fcvtzs", "fcvtzu", "fcvt", "ldar", "ldarb", "ldarh", "stlr", "stlrb", "stlrh", "ldaxr",
 		"ldaxrb", "ldaxrh", "stlxr", "stlxrb", "stlxrh", "clrex", "dmb", "b.eq", "b.ne", "b.hs", "b.lo", "b.mi", "b.pl", "b.vs", "b.vc", "b.hi", "b.ls",
 		"b.ge", "b.lt", "b.gt", "b.le", "b.al", "b.cs", "b.cc",
-		"msr", "isb", "dsb", "yield", "wfi", "sev", "sevl", "hint", "dc", "ic",
+		"msr", "isb", "dsb", "yield", "wfi", "sev", "sevl", "hint", "dc", "ic", "tlbi", "eret",
 		"csel", "csinc", "csinv", "csneg", "csetm", "cinc", "cinv", "cneg", "ccmn", "ccmp", "madd", "msub", "mneg", "smaddl", "smsubl", "umaddl",
 		"umsubl", "smull", "smnegl", "umull", "umnegl", "smulh", "umulh", "rbit", "rev32", "rev64", "clz", "cls", "lslv", "lsrv", "asrv", "rorv",
 		"crc32b", "crc32h", "crc32w", "crc32x", "crc32cb", "crc32ch", "crc32cw", "crc32cx", "sbfm", "bfm", "ubfm", "sbfx", "bfxil", "ubfx", "sbfiz",

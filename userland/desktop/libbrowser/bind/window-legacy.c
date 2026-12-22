@@ -474,6 +474,7 @@ bind_window_report_error(
 {
 	struct bind_window *window;
 	struct vm_function *function;
+	vm_value source;
 	uint32_t line;
 	uint32_t column;
 	int status;
@@ -487,11 +488,18 @@ bind_window_report_error(
 
 	/*
 	 * The report is the window's own, as for an exception a script threw.  A value that was not thrown just now
-	 * is reported from the place of the page's script that called reportError (a call from the browser's own code,
-	 * as a custom element's reaction, goes back to the page's frame under it), which its error event then names.
+	 * is reported from the place an Error object was made at, as V8 reports it, while the error still keeps its call
+	 * stack; otherwise from the place of the page's script that called reportError (a call from the browser's own
+	 * code, as a custom element's reaction, goes back to the page's frame under it), which its error event then names.
 	 */
 	window = bind_window_of(realm);
-	if (realm->throw_value != args[0]) {
+	if (realm->throw_value != args[0] && vm_error_site(args[0], &source, &line, &column)) {
+		realm->throw_value = args[0];
+		realm->throw_source = source;
+		realm->throw_line = line;
+		realm->throw_column = column;
+		realm->throw_stack[0] = '\0';
+	} else if (realm->throw_value != args[0]) {
 		function = vm_incumbent_frame_position(realm->heap, &line, &column);
 		if (function != NULL && line != 0U) {
 			realm->throw_value = args[0];

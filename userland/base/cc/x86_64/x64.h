@@ -210,6 +210,13 @@ void x64_layout_call_ms(unsigned count, const enum ir_type *types, const struct 
 #define X64_FUNC_MS_ABI	1U
 
 /*
+ * The bit of cg_func.target_flags that says a function keeps to the general
+ * registers (-mgeneral-regs-only): a function of the Microsoft convention
+ * then saves no vector register, since none is touched.
+ */
+#define X64_FUNC_GENERAL_REGS_ONLY	2U
+
+/*
  * Lays out the frame of an allocated function: slot offsets from rbp,
  * callee-saved saves, the outgoing argument area, prologue and epilogues.
  */
@@ -298,10 +305,11 @@ struct x64_asm_operand {
 	unsigned scale;			/* MEM: 1, 2, 4, 8 */
 	struct as_expr expr;		/* IMM value, MEM displacement, TARGET */
 	int indirect;			/* '*' before a register or memory operand of call/jmp */
-	unsigned segment;		/* MEM: 0, or X64_SEGMENT_FS for "%fs:" (C17 TLS) */
+	unsigned segment;		/* MEM: 0, X64_SEGMENT_FS for "%fs:" (C17 TLS) or X64_SEGMENT_GS for "%gs:" (a kernel's per-CPU data) */
 };
 
 #define X64_SEGMENT_FS	1U
+#define X64_SEGMENT_GS	2U
 
 /*
  * One parsed instruction, operands in AT&T order (source first, destination

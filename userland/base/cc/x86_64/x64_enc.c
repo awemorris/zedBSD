@@ -55,6 +55,7 @@
 #define X64_PREFIX_REP		0xF3	/* rep, repe, repz */
 #define X64_PREFIX_REPNE	0xF2	/* repne, repnz */
 #define X64_PREFIX_SEGMENT_FS	0x64
+#define X64_PREFIX_SEGMENT_GS	0x65
 #define X64_PREFIX_OPERAND_SIZE	0x66
 
 /*
@@ -96,6 +97,16 @@
 #define X64_CR4			(X64_CR_BASE + 4U)
 #define X64_CR8			(X64_CR_BASE + 8U)
 
+/*
+ * The ids of the segment registers, after those of the control registers, so
+ * that the hardware number (es 0, cs 1, ss 2, ds 3, fs 4, gs 5) is the id less
+ * X64_SREG_BASE.
+ */
+#define X64_SREG_BASE		(X64_CR_BASE + 16U)
+#define X64_SREG_CS		(X64_SREG_BASE + 1U)
+#define X64_SREG_FS		(X64_SREG_BASE + 4U)
+#define X64_SREG_GS		(X64_SREG_BASE + 5U)
+
 /* The size an x87 register operand carries in x64_asm_operand.size. */
 #define X64_SIZE_X87		10
 
@@ -119,7 +130,9 @@ enum x64_form_operand {
 	X64F_CL,	/* the %cl register */
 	X64F_ST0,	/* %st */
 	X64F_STI,	/* %st(i) */
-	X64F_CR		/* a control register: %cr0, %cr2, %cr3, %cr4 or %cr8 */
+	X64F_CR,	/* a control register: %cr0, %cr2, %cr3, %cr4 or %cr8 */
+	X64F_SREG,	/* a segment register, the source of a store */
+	X64F_SREG_LOAD	/* a segment register other than %cs, the destination of a load */
 };
 
 /* How the ModRM byte and the opcode's low bits are formed. */
@@ -205,6 +218,7 @@ static const struct x64_form x64_forms[] = {
 	{ "movq", 2, { X64F_RM64, X64F_R64, X64F_NONE }, 0, 0x00, 1, 1, { 0x8B, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 	{ "movq", 2, { X64F_IMM32, X64F_RM64, X64F_NONE }, 0, 0x00, 1, 1, { 0xC7, 0x00, 0x00 }, 0, -1, 1, 0 },
 	{ "movabsq", 2, { X64F_IMM64, X64F_R64, X64F_NONE }, 0, 0x00, 1, 1, { 0xB8, 0x00, 0x00 }, X64_PLUS_R, 1, -1, 0 },
+	{ "movabs", 2, { X64F_IMM64, X64F_R64, X64F_NONE }, 0, 0x00, 1, 1, { 0xB8, 0x00, 0x00 }, X64_PLUS_R, 1, -1, 0 },
 
 	/* Values referenced: [SDM2] Vol.2 MOV instruction page (MOVQ between an XMM register and a 64-bit register is the MOVQ page: 66 REX.W 0F 6E /r and 66 REX.W 0F 7E /r). */
 	{ "movq", 2, { X64F_XMM, X64F_RM64, X64F_NONE }, 0, 0x66, 1, 2, { 0x0F, 0x7E, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
@@ -223,10 +237,13 @@ static const struct x64_form x64_forms[] = {
 	{ "movzwl", 2, { X64F_RM16, X64F_R32, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0xB7, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 	{ "movzwq", 2, { X64F_RM16, X64F_R64, X64F_NONE }, 0, 0x00, 1, 2, { 0x0F, 0xB7, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 
-	/* Values referenced: [SDM2] Vol.2 LEA instruction page, Opcode table (8D /r), and PUSH and POP pages (50+rd, 58+rd). */
+	/* Values referenced: [SDM2] Vol.2 LEA instruction page, Opcode table (8D /r), and PUSH and POP pages (50+rd, 6A ib, 68 id, FF /6, 58+rd; the immediate is sign-extended to 64 bits). */
 	{ "leaq", 2, { X64F_M, X64F_R64, X64F_NONE }, 0, 0x00, 1, 1, { 0x8D, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 	{ "leal", 2, { X64F_M, X64F_R32, X64F_NONE }, 0, 0x00, 0, 1, { 0x8D, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 	{ "pushq", 1, { X64F_R64, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0x50, 0x00, 0x00 }, X64_PLUS_R, 0, -1, -1 },
+	{ "pushq", 1, { X64F_IMM8, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0x6A, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, 0 },
+	{ "pushq", 1, { X64F_IMM32, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0x68, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, 0 },
+	{ "pushq", 1, { X64F_RM64, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xFF, 0x00, 0x00 }, 6, -1, 0, -1 },
 	{ "popq", 1, { X64F_R64, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0x58, 0x00, 0x00 }, X64_PLUS_R, 0, -1, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 ADD instruction page, Opcode table (80 /0 ib, 81 /0 iw/id, 83 /0 ib, 00, 01, 02, 03). */
@@ -452,6 +469,28 @@ static const struct x64_form x64_forms[] = {
 	{ "scasl", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xAF, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
 	{ "scasq", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 1, { 0xAF, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
 
+	/*
+	 * The instructions of a kernel's entry and exit paths.
+	 *
+	 * Values referenced: [SDM2] Vol.2 SWAPGS, IRET, SYSRET, RET (far), PUSHF, POPF,
+	 * RDMSR, WRMSR, LGDT/LIDT, LTR and MOVDQU instruction pages, Opcode tables
+	 * (0F 01 F8, REX.W CF, REX.W 0F 07, REX.W CB, 9C, 9D, 0F 32, 0F 30, 0F 01 /2,
+	 * 0F 01 /3, 0F 00 /3, F3 0F 6F /r, F3 0F 7F /r).
+	 */
+	{ "swapgs", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 3, { 0x0F, 0x01, 0xF8 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "iretq", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 1, { 0xCF, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "sysretq", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 2, { 0x0F, 0x07, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "lretq", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 1, { 0xCB, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "pushfq", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0x9C, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "popfq", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0x9D, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "rdmsr", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x32, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "wrmsr", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x30, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "lgdt", 1, { X64F_M, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x01, 0x00 }, 2, -1, 0, -1 },
+	{ "lidt", 1, { X64F_M, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x01, 0x00 }, 3, -1, 0, -1 },
+	{ "ltr", 1, { X64F_RM16, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x00, 0x00 }, 3, -1, 0, -1 },
+	{ "movdqu", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0xF3, 0, 2, { 0x0F, 0x6F, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movdqu", 2, { X64F_XMM, X64F_XMM_M128, X64F_NONE }, 0, 0xF3, 0, 2, { 0x0F, 0x7F, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
+
 	/* Values referenced: [SDM2] Vol.2 LDMXCSR and STMXCSR instruction pages, Opcode tables (0F AE /2, 0F AE /3; the operand is a 32-bit memory location). */
 	{ "ldmxcsr", 1, { X64F_M32, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0xAE, 0x00 }, 2, -1, 0, -1 },
 	{ "stmxcsr", 1, { X64F_M32, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0xAE, 0x00 }, 3, -1, 0, -1 },
@@ -466,6 +505,19 @@ static const struct x64_form x64_forms[] = {
 	{ "movq", 2, { X64F_R64, X64F_CR, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x22, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 	{ "mov", 2, { X64F_CR, X64F_R64, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x20, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
 	{ "mov", 2, { X64F_R64, X64F_CR, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x22, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+
+	/*
+	 * Values referenced: [SDM2] Vol.2 MOV instruction page, Opcode table (8C /r
+	 * stores a segment register, 8E /r loads one; a load or a store to memory is
+	 * always 16 bits wide and takes no 66 prefix, REX.W widens the register).
+	 */
+	{ "movw", 2, { X64F_RM16, X64F_SREG_LOAD, X64F_NONE }, 0, 0x00, 0, 1, { 0x8E, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movl", 2, { X64F_R32, X64F_SREG_LOAD, X64F_NONE }, 0, 0x00, 0, 1, { 0x8E, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movq", 2, { X64F_R64, X64F_SREG_LOAD, X64F_NONE }, 0, 0x00, 1, 1, { 0x8E, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movw", 2, { X64F_SREG, X64F_R16, X64F_NONE }, 2, 0x00, 0, 1, { 0x8C, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
+	{ "movw", 2, { X64F_SREG, X64F_M16, X64F_NONE }, 0, 0x00, 0, 1, { 0x8C, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
+	{ "movl", 2, { X64F_SREG, X64F_R32, X64F_NONE }, 0, 0x00, 0, 1, { 0x8C, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
+	{ "movq", 2, { X64F_SREG, X64F_R64, X64F_NONE }, 0, 0x00, 1, 1, { 0x8C, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 INC and DEC instruction pages, Opcode tables (FE /0, FF /0, FE /1, FF /1). */
 	{ "incb", 1, { X64F_RM8, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xFE, 0x00, 0x00 }, 0, -1, 0, -1 },
@@ -739,10 +791,10 @@ static const struct x64_modifier_name x64_modifier_names[] = {
 };
 
 /*
- * The segment registers other than %fs, which the encoder refuses (64-bit code does not use them).
+ * The segment registers, in the order of their hardware numbers.
  */
-static const char *const x64_other_segment_names[] = {
-	"cs", "ds", "es", "gs", "ss", NULL
+static const char *const x64_segment_names[] = {
+	"es", "cs", "ss", "ds", "fs", "gs", NULL
 };
 
 /*
@@ -826,7 +878,7 @@ x64_encode(
 	unsigned header_length;
 	unsigned fixup_index;
 	unsigned char byte;
-	int has_segment;
+	unsigned segment_prefix;
 	int is_condition;
 	int is_general;
 	int known;
@@ -886,7 +938,7 @@ x64_encode(
 		rex |= X64_REX_W;
 
 	/* Asks for a REX prefix when an operand is the spl, bpl, sil or dil byte register, and notes a segment override. */
-	has_segment = 0;
+	segment_prefix = 0;
 	for (operand_index = 0;
 	     operand_index < inst->operand_count;
 	     operand_index++) {
@@ -900,7 +952,9 @@ x64_encode(
 			}
 		}
 		if (operand->segment == X64_SEGMENT_FS)
-			has_segment = 1;
+			segment_prefix = X64_PREFIX_SEGMENT_FS;
+		if (operand->segment == X64_SEGMENT_GS)
+			segment_prefix = X64_PREFIX_SEGMENT_GS;
 	}
 
 	/* Takes the reg field, and the register added to the opcode, from the form. */
@@ -949,8 +1003,8 @@ x64_encode(
 		x64_put_bytes(out, X64_PREFIX_LOCK, 1);
 	if (inst->rep != 0)
 		x64_put_bytes(out, inst->rep, 1);
-	if (has_segment)
-		x64_put_bytes(out, X64_PREFIX_SEGMENT_FS, 1);
+	if (segment_prefix != 0)
+		x64_put_bytes(out, segment_prefix, 1);
 	if (form->operand_size == 2)
 		x64_put_bytes(out, X64_PREFIX_OPERAND_SIZE, 1);
 	if (form->mandatory_prefix != 0)
@@ -1020,8 +1074,9 @@ x64_parse_operand(
 	struct as_token token;
 	char name[16];
 	int status;
+	unsigned segment;
 	int different;
-	int is_other_segment;
+	int accepted;
 
 	/* Starts from an operand that is nothing yet, with the scale a memory operand has when none is written. */
 	memset(operand, 0, sizeof(*operand));
@@ -1071,26 +1126,32 @@ x64_parse_operand(
 	memcpy(name, token.text, token.length);
 	name[token.length] = '\0';
 
-	/* "%fs:" overrides the segment of the memory operand that follows. */
-	different = strcmp(name, "fs");
-	if (different == 0) {
-		status = as_lex_accept(lex, ':');
-		if (!status) {
-			zc_error(as_diag(ctx), as_location(ctx), "the %%fs register can only override the segment of a memory operand");
+	/* A segment register: "%fs:" and "%gs:" override the segment of the memory operand that follows, and one without ':' is the register itself (mov). */
+	for (segment = 0;
+	     x64_segment_names[segment] != NULL;
+	     segment++) {
+		different = strcmp(name, x64_segment_names[segment]);
+		if (different != 0)
+			continue;
+		accepted = as_lex_accept(lex, ':');
+		if (!accepted) {
+			operand->kind = X64_OPD_REG;
+			operand->reg = X64_SREG_BASE + segment;
+			operand->size = 2;
+			return 0;
+		}
+		if (X64_SREG_BASE + segment < X64_SREG_FS) {
+			/* An override of cs, ds, es or ss means nothing in 64-bit code and is not supported. */
+			zc_error(as_diag(ctx), as_location(ctx), "the segment register %%%s cannot override the segment of a memory operand", name);
 			return -1;
 		}
 		operand->segment = X64_SEGMENT_FS;
+		if (X64_SREG_BASE + segment == X64_SREG_GS)
+			operand->segment = X64_SEGMENT_GS;
 		status = x64_parse_memory(ctx, lex, operand);
 		if (status != 0)
 			return -1;
 		return 0;
-	}
-
-	/* The other segment registers are not used in 64-bit code and are not supported. */
-	is_other_segment = x64_name_listed(name, x64_other_segment_names);
-	if (is_other_segment) {
-		zc_error(as_diag(ctx), as_location(ctx), "the segment register %%%s is not supported", name);
-		return -1;
 	}
 
 	/* Anything else is a register. */
@@ -1663,6 +1724,16 @@ x64_operand_matches(
 			return 0;
 		return x64_is_control(operand->reg);
 
+	case X64F_SREG:
+	case X64F_SREG_LOAD:
+		if (operand->kind != X64_OPD_REG)
+			return 0;
+		if (operand->reg < X64_SREG_BASE || operand->reg > X64_SREG_GS)
+			return 0;
+		if (form_operand == X64F_SREG_LOAD && operand->reg == X64_SREG_CS)
+			return 0;
+		return 1;
+
 	case X64F_CL:
 		if (!is_general)
 			return 0;
@@ -1797,6 +1868,10 @@ x64_hw_number(
 	is_control = x64_is_control(reg);
 	if (is_control)
 		return reg - X64_CR_BASE;
+
+	/* A segment register's number is its place among the segment registers. */
+	if (reg >= X64_SREG_BASE && reg <= X64_SREG_GS)
+		return reg - X64_SREG_BASE;
 
 	/* The parser and the matching never let any other register reach the encoder. */
 	zc_internal_error(__FILE__, __LINE__, "register without a hardware number");
@@ -2243,8 +2318,8 @@ x64_form_matches(
 		if (!matched)
 			return 0;
 
-		/* A 64-bit operation takes a sign-extended 32-bit immediate: no larger than 2^31 - 1. */
-		if (form->operands[index] == X64F_IMM32 && form->rex_w) {
+		/* A 64-bit operation (push included, which needs no REX.W) takes a sign-extended 32-bit immediate: no larger than 2^31 - 1. */
+		if (form->operands[index] == X64F_IMM32 && (form->rex_w || strcmp(form->mnemonic, "pushq") == 0)) {
 			if (inst->op[index].expr.is_constant && inst->op[index].expr.value > 2147483647)
 				return 0;
 		}
@@ -2433,7 +2508,7 @@ x64_emit_immediate(
 	type = ZC_R_X86_64_32S;
 	if (form_operand == X64F_IMM32U)
 		type = ZC_R_X86_64_32;
-	if (form_operand == X64F_IMM32 && form->rex_w == 0) {
+	if (form_operand == X64F_IMM32 && form->rex_w == 0 && strcmp(form->mnemonic, "pushq") != 0) {
 		/* The operand is 32 bits wide, so the value is not sign-extended and a 32-bit address is zero-extended. */
 		type = ZC_R_X86_64_32;
 	}

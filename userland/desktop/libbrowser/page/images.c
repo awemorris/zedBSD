@@ -4142,6 +4142,46 @@ images_map_of(
 }
 
 /*
+ * Finds the img an area is drawn with: the first img in tree order of the area's tree whose usemap names the map the
+ * area is in (its nearest map ancestor), as Chromium does.  NULL for none (the area is then not drawn).
+ */
+const struct dom_element *
+page_area_image(
+	const struct dom_element *area)
+{
+	const struct dom_element *element;
+	const struct dom_element *map;
+	const struct dom_node *root;
+	const struct dom_node *walk;
+
+	/* The nearest map ancestor. */
+	map = NULL;
+	for (walk = area->node.parent; walk != NULL && map == NULL; walk = walk->parent) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		element = (const struct dom_element *)walk;
+		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_MAP)
+			map = element;
+	}
+	if (map == NULL)
+		return NULL;
+
+	/* The first img of the tree that uses that map. */
+	for (root = &map->node; root->parent != NULL; root = root->parent)
+		;
+	for (walk = bind_following(root, root); walk != NULL; walk = bind_following(walk, root)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		element = (const struct dom_element *)walk;
+		if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG)
+			continue;
+		if (images_map_of(element) == map)
+			return element;
+	}
+	return NULL;
+}
+
+/*
  * Reads an area's coords as a list of numbers: tokens between ASCII whitespace, commas and semicolons, each the number
  * its start makes (an optional sign, digits, a fraction), or 0 when it starts with none.  Returns how many were read.
  */

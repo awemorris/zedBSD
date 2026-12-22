@@ -381,6 +381,12 @@ typedef void (*bind_request_head)(void *context, int status, const char *url, co
 typedef void (*bind_request_chunk)(void *context, const unsigned char *bytes, size_t length);
 
 /*
+ * How much of a request's body went out so far (sent bytes of total, from the
+ * body's first byte), which only grows.
+ */
+typedef void (*bind_request_sent)(void *context, size_t sent, size_t total);
+
+/*
  * A request a script makes (fetch and XMLHttpRequest): the
  * method, the URL (resolved by the host against the page), the header lines
  * (each "Name: value" ending in CR LF, or NULL; the script's, less the forbidden
@@ -398,7 +404,10 @@ typedef void (*bind_request_chunk)(void *context, const unsigned char *bytes, si
  * the completion's context while the response of an asynchronous request is
  * still coming, before the completion, which still gives the whole body: head
  * at most once, then the chunks, whose bytes are the start of that body.  A
- * request made without them is told only of its completion.
+ * request made without them is told only of its completion.  sent (NULL for
+ * none) is called with the same context, before head, as more of the body goes
+ * out; it is not called for a request without a body, nor for one without head
+ * and chunk.
  */
 struct bind_request {
 	const char *method;
@@ -414,6 +423,7 @@ struct bind_request {
 	int cache;
 	bind_request_head head;
 	bind_request_chunk chunk;
+	bind_request_sent sent;
 };
 
 /* The type of a request's response (as Response.type names it). */

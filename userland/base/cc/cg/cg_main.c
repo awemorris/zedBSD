@@ -38,8 +38,10 @@ static void mark_symbol(const struct ir_module *module, uint32_t symbol, unsigne
 static void mark_operand(const struct ir_module *module, const struct ir_operand *operand, unsigned char *referenced, struct zc_vec *worklist);
 static int is_discardable_definition(const struct ir_symbol *symbol);
 static int verify_symbols(const struct ir_module *module, const struct cg_func *machine, struct zc_diag *diag);
-static int check_general_regs(const struct ir_func *func, const char *name, struct zc_diag *diag);
-static int agg_has_float(const struct ir_agg *agg);
+static int check_general_regs(const struct ir_module *module, const struct ir_func *func, const char *name, struct zc_diag *diag);
+static int agg_needs_fp(const struct ir_module *module, const struct ir_agg *agg, enum ir_call_conv conv, int is_result);
+static int asm_needs_fp(const struct ir_module *module, const struct ir_asm *inline_asm, const char **clobber);
+static const struct zc_loc *func_loc(const struct ir_func *func);
 
 /*
  * Returns the code generator of arch, or NULL when the tools have none for it.
@@ -251,7 +253,7 @@ compile_function(
 	/* Code that keeps to the general registers has no floating-point value. */
 	failed = 0;
 	if ((module->features & ZC_FEAT_GENERAL_REGS_ONLY) != 0) {
-		status = check_general_regs(entry->func, entry->name, diag);
+		status = check_general_regs(module, entry->func, entry->name, diag);
 		if (status != 0)
 			failed = 1;
 	}
@@ -592,25 +594,110 @@ verify_symbols(
 	return 0;
 }
 
-/* Tells whether an aggregate passed by value has a floating-point member: 1 or 0. */
+/*
+ * Tells whether an aggregate passed by value under the convention conv, or
+ * returned when is_result is 1, travels in a floating-point or vector register:
+ * 1 or 0.
+ *
+ * The answer is the classification of the target's calling convention, so a
+ * floating-point member alone does not count: on x86_64 an eightbyte that also
+ * holds an integer is INTEGER, an aggregate over 16 bytes is in memory and a
+ * long double is passed in memory but comes back in st(0); on arm64 only a
+ * homogeneous floating-point aggregate goes to V registers.  i386 passes and
+ * returns every aggregate in memory or in general registers.
+ */
 static int
-agg_has_float(
-	const struct ir_agg *agg)
+agg_needs_fp(
+	const struct ir_module *module,
+	const struct ir_agg *agg,
+	enum ir_call_conv conv,
+	int is_result)
 {
+	struct x64_classification x64;
+	struct a64_classification a64;
 	unsigned index;
 
 	if (agg == NULL)
 		return 0;
-	for (index = 0; index < agg->leaf_count; index++) {
-		if (ir_type_is_float(agg->leaves[index].type))
+	switch (module->target->arch) {
+	case ZC_ARCH_X86_64:
+		/* The Microsoft convention passes and returns an aggregate in a general register or by its address. */
+		if (conv == IR_CC_MS_X64)
+			return 0;
+		x64_classify_agg(agg, &x64);
+		if (x64.is_x87 || x64.is_complex_x87)
+			return is_result;
+		for (index = 0; index < x64.eightbyte_count; index++) {
+			if (x64.classes[index] == X64_CLASS_SSE || x64.classes[index] == X64_CLASS_SSEUP)
+				return 1;
+		}
+		return 0;
+	case ZC_ARCH_ARM64:
+		a64_classify(IR_BLK, agg, &a64);
+		return a64.kind == A64_ARG_HFA || a64.kind == A64_ARG_FPR;
+	default:
+		return 0;
+	}
+}
+
+/*
+ * Tells whether an inline assembly statement uses a floating-point or vector
+ * register: 1 or 0.  *clobber is the clobber that names one, or NULL when an
+ * operand is in one.  A register letter of the vector kind ("x" on x86_64,
+ * "w" on arm64) is what gives an operand the type F32 or F64; a clobber is a
+ * canonical name of the target's table, xmm<N> or v<N> for a vector register.
+ */
+static int
+asm_needs_fp(
+	const struct ir_module *module,
+	const struct ir_asm *inline_asm,
+	const char **clobber)
+{
+	const char *name;
+	unsigned number;
+
+	*clobber = NULL;
+	for (number = 0; number < inline_asm->operand_count; number++) {
+		if (ir_type_is_float(inline_asm->operands[number].type))
 			return 1;
 	}
+	for (number = 0; number < inline_asm->clobber_count; number++) {
+		name = inline_asm->clobbers[number];
+		if (name == NULL)
+			continue;
+		if ((module->target->arch == ZC_ARCH_X86_64 && strncmp(name, "xmm", 3) == 0) || (module->target->arch == ZC_ARCH_ARM64 && name[0] == 'v')) {
+			*clobber = name;
+			return 1;
+		}
+	}
 	return 0;
+}
+
+/* Returns the place of the first instruction of a function that has one, for a diagnostic about the whole function, or NULL. */
+static const struct zc_loc *
+func_loc(
+	const struct ir_func *func)
+{
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	uint32_t block_number;
+	uint32_t inst_number;
+
+	for (block_number = 0; block_number < ir_block_count(func); block_number++) {
+		block = ir_block_at(func, block_number);
+		for (inst_number = 0; inst_number < ir_inst_count(block); inst_number++) {
+			inst = ir_inst_at(block, inst_number);
+			if (inst->loc.file != NULL)
+				return &inst->loc;
+		}
+	}
+	return NULL;
 }
 
 /* Refuses a function that needs a floating-point register under -mgeneral-regs-only: 0, or -1 after a diagnostic. */
 static int
 check_general_regs(
+	const struct ir_module *module,
 	const struct ir_func *func,
 	const char *name,
 	struct zc_diag *diag)
@@ -618,18 +705,19 @@ check_general_regs(
 	const struct ir_block *block;
 	const struct ir_inst *inst;
 	const struct ir_param *param;
+	const char *clobber;
 	uint32_t block_number;
 	uint32_t inst_number;
 	unsigned number;
 
-	if (ir_type_is_float(func->ret_type) || agg_has_float(func->ret_agg)) {
-		zc_error(diag, NULL, "%s: a floating-point result is not allowed without the floating-point registers (-mgeneral-regs-only or -mno-sse)", name);
+	if (ir_type_is_float(func->ret_type) || agg_needs_fp(module, func->ret_agg, func->call_conv, 1)) {
+		zc_error(diag, func_loc(func), "%s: a floating-point result is not allowed without the floating-point registers (-mgeneral-regs-only or -mno-sse)", name);
 		return -1;
 	}
 	for (number = 0; number < func->params.count; number++) {
 		param = ir_param_at(func, number);
-		if (ir_type_is_float(param->type) || agg_has_float(param->agg)) {
-			zc_error(diag, NULL, "%s: a floating-point parameter is not allowed without the floating-point registers (-mgeneral-regs-only or -mno-sse)", name);
+		if (ir_type_is_float(param->type) || agg_needs_fp(module, param->agg, func->call_conv, 0)) {
+			zc_error(diag, func_loc(func), "%s: a floating-point parameter is not allowed without the floating-point registers (-mgeneral-regs-only or -mno-sse)", name);
 			return -1;
 		}
 	}
@@ -637,14 +725,22 @@ check_general_regs(
 		block = ir_block_at(func, block_number);
 		for (inst_number = 0; inst_number < ir_inst_count(block); inst_number++) {
 			inst = ir_inst_at(block, inst_number);
-			if (ir_type_is_float(inst->type) || ir_type_is_float(inst->from_type) || agg_has_float(inst->agg))
+			if (ir_type_is_float(inst->type) || ir_type_is_float(inst->from_type) || agg_needs_fp(module, inst->agg, IR_CC_DEFAULT, 0))
 				goto refused;
+			if (inst->op == IR_ASM && inst->inline_asm != NULL && asm_needs_fp(module, inst->inline_asm, &clobber)) {
+				/* An operand would be given a vector register, and the frame would save a clobbered callee-saved one with a floating-point instruction, or not at all. */
+				if (clobber != NULL)
+					zc_error(diag, &inst->loc, "%s: the asm clobber '%s' is not allowed without the floating-point registers (-mgeneral-regs-only or -mno-sse)", name, clobber);
+				else
+					zc_error(diag, &inst->loc, "%s: an asm operand in a floating-point register is not allowed without the floating-point registers (-mgeneral-regs-only or -mno-sse)", name);
+				return -1;
+			}
 			if (inst->op != IR_CALL)
 				continue;
-			if (ir_type_is_float(inst->call->ret_type) || agg_has_float(inst->call->ret_agg))
+			if (ir_type_is_float(inst->call->ret_type) || agg_needs_fp(module, inst->call->ret_agg, inst->call->call_conv, 1))
 				goto refused;
 			for (number = 0; number < inst->call->arg_count; number++) {
-				if (ir_type_is_float(inst->call->args[number].type) || agg_has_float(inst->call->args[number].agg))
+				if (ir_type_is_float(inst->call->args[number].type) || agg_needs_fp(module, inst->call->args[number].agg, inst->call->call_conv, 0))
 					goto refused;
 			}
 		}

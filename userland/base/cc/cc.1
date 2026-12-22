@@ -949,9 +949,27 @@ Not supported: the 64-bit targets have hardware floating point only.
 .B \-mgeneral-regs-only
 Keep the code out of the floating-point and vector registers (x86_64 and arm64;
 i386 takes it as well).
-A function that needs a floating-point value is an error.
+A function that needs a floating-point value is an error: a floating-point
+operation, constant, variable argument or scalar parameter, argument or result,
+and a structure or union passed, returned or taken by
+.B va_arg
+that the calling convention puts in a floating-point register (on x86_64 an
+eightbyte of class SSE, or a long double result; on arm64 a homogeneous
+floating-point aggregate).
+A structure or union that only holds a floating-point member is not an error
+when the convention passes it in general registers or in memory.
+An
+.B asm
+statement with an operand of a floating-point or vector constraint
+.RB ( x
+on x86_64,
+.B w
+on arm64) or a clobber of a vector register (xmm0 to xmm15, v0 to v31)
+is an error as well.
 The prologue of a function with a variable argument list does not save the
-floating-point argument registers.
+floating-point argument registers, and a function of the Microsoft x64
+convention does not save xmm6 to xmm15; the code it calls is expected to keep
+to the general registers as well.
 On x86_64 the macros
 .B __SSE__
 and

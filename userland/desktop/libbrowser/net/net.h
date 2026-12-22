@@ -303,11 +303,15 @@ typedef void (*net_request_progress)(void *context, struct net_request *request)
  * head (status, header lines and URL) when it is the first time, and the
  * body bytes (after the transfer and content codings) that came since the
  * last time.  The body bytes are always a prefix of the body the callback of
- * the request's end gives, and follow one another without a gap.
+ * the request's end gives, and follow one another without a gap.  A request
+ * with a body is also told how much of the body went out: sent_moved says it
+ * grew since the last time, and sent is how many bytes of the body went.
  */
 struct net_progress {
 	int head;
 	int status;
+	int sent_moved;
+	size_t sent;
 	struct wb_buffer headers;
 	struct wb_buffer url;
 	struct wb_buffer bytes;

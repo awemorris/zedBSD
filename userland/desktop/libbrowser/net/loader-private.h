@@ -418,6 +418,10 @@ struct loader_decode {
  * (linked by progress_next), given_head says the head is waiting (1) or was
  * taken (2) with given_status, given_headers and given_url, and
  * given_bytes the body bytes that came since the callback last took them.
+ * Of the request's own body that went out: sent_told is how many bytes of it
+ * were handed over at the most (the network thread's own; it only grows, a
+ * start again does not take it back), and under the lock given_sent is the
+ * last of them and given_sent_moved says the callback has not taken it.
  */
 struct net_request {
 	struct net_loader *loader;
@@ -529,6 +533,9 @@ struct net_request {
 	struct wb_buffer given_headers;
 	struct wb_buffer given_url;
 	struct wb_buffer given_bytes;
+	size_t sent_told;
+	size_t given_sent;
+	int given_sent_moved;
 };
 
 /*
@@ -691,12 +698,17 @@ void loader_release_waiters(struct net_loader *loader, const char *key);
  *   is where the body begins in its raw bytes, the response's header lines
  *   being whole): the head the first time, then the body decoded since, to
  *   the client's progressed list.  0, or ENOMEM (the request fails).
+ * loader_progress_sent: hands over how many bytes of the request's own body
+ *   went out (sent, from the body's first byte), to the client's progressed
+ *   list; nothing when the request is told of no progress, has no body, was
+ *   told of its head already, or that many were handed over.
  * loader_progress_reset: clears what a request keeps of the response it
  *   starts again; ECONNRESET when the head was handed over already (the
  *   callback cannot be told of a second response).
  * loader_progress_release: lets go of what a request keeps for it.
  */
 int loader_progress(struct net_request *request, size_t body_start);
+void loader_progress_sent(struct net_request *request, size_t sent);
 int loader_progress_reset(struct net_request *request);
 void loader_progress_release(struct net_request *request);
 

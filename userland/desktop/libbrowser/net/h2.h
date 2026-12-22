@@ -651,6 +651,13 @@ int h2_session_heard_settings(const struct h2_session *session);
  */
 uint64_t h2_session_progress(const struct h2_session *session, uint32_t id);
 
+/*
+ * The octets of a stream's request body that DATA frames made so far (the
+ * frames are made as the connection takes them).  It only grows.  0 for an
+ * identifier that is not an open stream.  session: not NULL.
+ */
+size_t h2_session_body_sent(const struct h2_session *session, uint32_t id);
+
 /* Tells whether the answer to the last PING has come (1), or a PING still waits or none was sent (0).  session: not NULL. */
 int h2_session_ping_answered(const struct h2_session *session);
 
