@@ -19,6 +19,7 @@
  */
 
 #include "layout/layout.h"
+#include "layout/ahead.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -27,6 +28,7 @@
 struct restyle_walk {
 	struct css_engine *css;
 	struct css_style *scratch;
+	struct layout_ahead *ahead;
 };
 
 static int restyle_element(struct restyle_walk *walk, struct dom_element *element, const struct css_style *parent_style, int depth);
@@ -112,7 +114,7 @@ restyle_element(
 		return 0;
 
 	/* The style, current: kept by the engine (ENOENT when it keeps none). */
-	error = css_engine_restyle(walk->css, element, parent_style, walk->scratch, &style);
+	error = layout_ahead_restyle(walk->ahead, walk->css, element, parent_style, walk->scratch, &style);
 	if (error != 0)
 		return error;
 
@@ -138,6 +140,10 @@ restyle_element(
 	contents = style->display == CSS_DISPLAY_CONTENTS && depth > 0;
 	if (layout_element_childless(element, contents))
 		return 0;
+
+	/* The styles of the root's descendants are computed ahead, before the walk asks for them. */
+	if (depth == 0)
+		layout_ahead_run(walk->ahead, element, style, depth + 1);
 
 	/* The children inherit from this style (a display: contents element's children do too). */
 	return restyle_children(walk, &element->node, style, depth + 1);
@@ -169,6 +175,12 @@ layout_restyle(
 	if (walk.scratch == NULL)
 		return ENOMEM;
 
+	/* The styles may be computed ahead of the walk; without memory for it the walk computes them itself. */
+	walk.ahead = NULL;
+	error = layout_ahead_open(css, document, LAYOUT_AHEAD_RESTYLE, 0, &walk.ahead);
+	if (error != 0)
+		walk.ahead = NULL;
+
 	/* The root element is the first element of the document (box_build_tree takes it too). */
 	error = 0;
 	for (node = document->node.first_child; node != NULL; node = node->next) {
@@ -177,6 +189,7 @@ layout_restyle(
 		error = restyle_element(&walk, (struct dom_element *)node, NULL, 0);
 		break;
 	}
+	layout_ahead_close(walk.ahead);
 	free(walk.scratch);
 	return error;
 }

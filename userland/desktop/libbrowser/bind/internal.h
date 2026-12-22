@@ -392,6 +392,8 @@ struct bind_window {
 	/* The (observer, target) pairs IntersectionObservers and ResizeObservers watch, and the document's generation the last rendering update's observers saw. */
 	size_t intersection_count;
 	size_t resize_count;
+	/* The count of <img> elements with loading=lazy that wait to come near the viewport (the host tells it). */
+	size_t lazy_pending;
 	uint32_t observer_generation;
 	/* The document's generation the host's frames_note last saw. */
 	uint32_t frames_generation;
@@ -748,9 +750,12 @@ struct bind_event {
 	double altitude;
 	double azimuth;
 	struct vm_string *pointer_kind;
-	/* WheelEvent: the depth and the unit of its distances (deltaZ, deltaMode). */
+	/* WheelEvent: the depth and the unit of its distances (deltaZ, deltaMode), the legacy distances (wheelDeltaX, wheelDeltaY; 120 to a notch, positive is up and left) and whether the turn is a fling's (momentum). */
 	double delta_z;
 	uint32_t delta_mode;
+	int32_t wheel_delta_x;
+	int32_t wheel_delta_y;
+	int momentum;
 };
 
 /* Native canonical SVG node classification and text-content interfaces. */
@@ -1081,6 +1086,16 @@ int bind_iframe_allow_fullscreen_set(struct vm_realm *realm, vm_value this_value
 int bind_iframe_loading_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_iframe_loading_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
+/* HTMLImageElement's reflected attributes besides src (html-reflection.c). */
+int bind_image_srcset_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_image_srcset_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_image_sizes_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_image_sizes_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_image_loading_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_image_loading_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_image_decoding_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_image_decoding_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+
 /* The listed controls' form owner getters (html-reflection.c). */
 int bind_button_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_fieldset_form_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -1336,6 +1351,7 @@ int bind_wrap(struct bind_window *window, struct dom_node *node, vm_value *value
 int bind_elements_from_point(struct vm_realm *realm, struct dom_node *scope, const char *method, const char *interface, const vm_value *args, unsigned count, int all, vm_value *result);
 int bind_wrap_or_null(struct bind_window *window, struct dom_node *node, vm_value *value);
 struct dom_node *bind_node_of(vm_value value);
+struct bind_window *bind_document_window(struct dom_document *document);
 int bind_interface_prototype(struct bind_window *window, struct dom_document *document, int index, struct vm_object **prototype);
 int bind_this_node(struct vm_realm *realm, vm_value this_value, struct dom_node **node);
 int bind_argument_node(struct vm_realm *realm, vm_value value, struct dom_node **node);
@@ -1463,8 +1479,10 @@ void bind_event_set_mouse(struct bind_event *event, const struct bind_mouse *mou
 void bind_event_set_pointer(struct bind_event *event, const struct bind_pointer *pointer);
 int bind_event_init_related(struct vm_realm *realm, vm_value init, struct bind_event *event);
 int bind_event_is_mouse(int interface);
+int bind_interface_parent(int interface);
+int bind_event_this(struct vm_realm *realm, vm_value this_value, int interface, struct bind_event **event);
 
-/* The modifiers' getters of MouseEvent and KeyboardEvent, and the modifiers of an event's init (input.c). */
+/* The modifiers' getters of MouseEvent, and the modifiers of an event's init (input.c). */
 int bind_event_shift_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_event_ctrl_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_event_alt_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

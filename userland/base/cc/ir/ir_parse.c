@@ -430,6 +430,7 @@ parse_agg(
 	uint64_t size;
 	uint64_t align;
 	uint64_t offset;
+	uint64_t bit_bytes;
 	unsigned flags;
 	struct zc_vec leaves;
 	struct ir_agg_leaf *leaf;
@@ -519,9 +520,27 @@ parse_agg(
 				return status;
 			}
 
+			/* A bit-field's leaf ends in /bytes: 1 to 8 bytes of an integer type, inside the layout. */
+			bit_bytes = 0;
+			if (peek(state) == '/') {
+				state->position++;
+				status = parse_uint(state, &bit_bytes);
+				if (status != 0) {
+					zc_vec_free(&leaves);
+					return status;
+				}
+
+				if (bit_bytes == 0 || bit_bytes > 8 || !ir_type_is_int(type) || offset + bit_bytes > size) {
+					parse_error(state, "bit-field leaf out of range");
+					zc_vec_free(&leaves);
+					return -1;
+				}
+			}
+
 			leaf = zc_vec_push(&leaves);
 			leaf->offset = offset;
 			leaf->type = type;
+			leaf->bit_bytes = (unsigned)bit_bytes;
 		}
 	}
 
@@ -1108,16 +1127,21 @@ parse_slot(
 		has_name = 1;
 	}
 
-	/* A slot the head made is completed: an aggregate parameter's must agree, room made between parameters takes the line's values. */
+	/*
+	 * A slot the head made is completed: an aggregate parameter's must have
+	 * the size of its layout and at least its alignment, and takes the line's
+	 * alignment; room made between parameters takes the line's values.
+	 */
 	if (number < state->param_slots) {
 		slot = ir_slot_at(state->func, (uint32_t)number);
 		entry = zc_vec_at(&state->slot_state, number);
 		if (*entry == PARSE_SLOT_PARAM) {
-			if (slot->size != size || slot->align != align || !taken) {
+			if (slot->size != size || align < slot->align || !taken) {
 				parse_error(state, "slot does not agree with its aggregate parameter");
 				return -1;
 			}
 
+			slot->align = (unsigned)align;
 			*entry = PARSE_SLOT_MADE;
 		} else if (*entry == PARSE_SLOT_PENDING) {
 			slot->size = size;

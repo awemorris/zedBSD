@@ -38,11 +38,16 @@
 #define VARYINGS_MAX			16U
 #define LDS_BYTES_MAX			16384U
 #define ATTRIBUTE_OFFSET_MAX		524287U
-#define LOCAL_SIZE_XY_MAX		1024U
+#define LOCAL_SIZE_XY_MAX		1023U
 #define LOCAL_SIZE_Z_MAX		64U
+#define LOCAL_INVOCATIONS_MAX		256U
+
+/* The largest dynamic vertex stride a binding carries. */
+#define VERTEX_STRIDE_MAX		4095U
 
 static void put64(uint32_t *out, uint64_t value);
 static uint32_t pack_xy(uint32_t x, uint32_t y);
+static int xy_fits(uint32_t x, uint32_t y);
 static void store8(uint8_t *out, uint32_t offset, uint32_t value);
 static void store16(uint8_t *out, uint32_t offset, uint32_t value);
 static void store32(uint8_t *out, uint32_t offset, uint32_t value);
@@ -425,6 +430,17 @@ ghci_cmd_bind_vertex_buffers(
 		return 0U;
 
 	/*
+	 * Refuses a stride the command does not carry: 0 to 4095, or the
+	 * pipeline state's marker.  The marker on a binding past the first
+	 * four is left to the GPU, which faults it as an invalid command.
+	 */
+	for (index = 0U; index < count; index++) {
+		if (bindings[index].stride != GHCI_STRIDE_FROM_PSO &&
+		    bindings[index].stride > VERTEX_STRIDE_MAX)
+			return 0U;
+	}
+
+	/*
 	 * Values referenced: amaterrace-gpu cb937e6 docs/ghci.md
 	 * (section 7.3, CMD_BIND_VERTEX_BUFFERS: 2 + 4N dwords).
 	 */
@@ -452,6 +468,12 @@ ghci_cmd_bind_index_buffer(
 	uint64_t va,
 	uint32_t index_32bit)
 {
+	/* Refuses an address not on the index's size. */
+	if (index_32bit != 0U && (va & 3U) != 0U)
+		return 0U;
+	if ((va & 1U) != 0U)
+		return 0U;
+
 	/* Writes the address and the index type (0 16-bit, 1 32-bit). */
 	out[0] = ghci_cmd_header(GHCI_OP_BIND_INDEX_BUFFER, GHCI_DW_BIND_INDEX_BUFFER, 0U);
 	put64(&out[1], va);
@@ -1054,6 +1076,12 @@ ghci_cmd_copy_buffer(
 	if (bytes == 0U || (bytes & 3U) != 0U)
 		return 0U;
 
+	/* Refuses a destination, or a source that is read, not on a dword. */
+	if ((dst_va & 3U) != 0U)
+		return 0U;
+	if ((flags & GHCI_COPY_FILL_PATTERN) == 0U && (src_va & 3U) != 0U)
+		return 0U;
+
 	/*
 	 * Values referenced: amaterrace-gpu cb937e6 docs/ghci.md
 	 * (section 7.3, CMD_COPY_BUFFER, 8 dwords).
@@ -1081,6 +1109,12 @@ ghci_cmd_copy_image(
 
 	/* Refuses an empty extent and a format past the byte. */
 	if (transfer->width == 0U || transfer->height == 0U || transfer->format > 0xFFU)
+		return 0U;
+
+	/* Refuses a corner or an extent the 16-bit fields do not hold. */
+	if (!xy_fits(transfer->src.x, transfer->src.y) || !xy_fits(transfer->dst.x, transfer->dst.y))
+		return 0U;
+	if (!xy_fits(transfer->width, transfer->height))
 		return 0U;
 
 	/* Packs the format with the two tiling bits. */
@@ -1120,6 +1154,12 @@ ghci_cmd_blit(
 
 	/* Refuses formats past the byte. */
 	if (transfer->format > 0xFFU || transfer->dst_format > 0xFFU)
+		return 0U;
+
+	/* Refuses a corner the 16-bit fields do not hold. */
+	if (!xy_fits(transfer->src.x, transfer->src.y) || !xy_fits(transfer->src_x1, transfer->src_y1))
+		return 0U;
+	if (!xy_fits(transfer->dst.x, transfer->dst.y) || !xy_fits(transfer->dst_x1, transfer->dst_y1))
 		return 0U;
 
 	/* Packs the two formats, the filter and the two tiling bits. */
@@ -1196,6 +1236,12 @@ ghci_cmd_resolve_image(
 
 	/* Refuses a format past the byte and a mode past sample zero. */
 	if (transfer->format > 0xFFU || transfer->resolve_mode > 3U)
+		return 0U;
+
+	/* Refuses a corner or an extent the 16-bit fields do not hold. */
+	if (!xy_fits(transfer->src.x, transfer->src.y) || !xy_fits(transfer->dst.x, transfer->dst.y))
+		return 0U;
+	if (!xy_fits(transfer->width, transfer->height))
 		return 0U;
 
 	/* Packs the format, the resolve mode and the sample count. */
@@ -1878,6 +1924,20 @@ pack_xy(
 	return (x & 0xFFFFU) | ((y & 0xFFFFU) << 16);
 }
 
+/* Reports whether two coordinates each fit in 16 bits. */
+static int
+xy_fits(
+	uint32_t x,
+	uint32_t y)
+{
+	/* Either past 16 bits. */
+	if (x > 0xFFFFU || y > 0xFFFFU)
+		return 0;
+
+	/* Both fit. */
+	return 1;
+}
+
 /* Stores one byte of a record. */
 static void
 store8(
@@ -2074,6 +2134,7 @@ pso_check(
 	const struct ghci_pso *pso,
 	int patches)
 {
+	uint64_t invocations;
 	uint32_t index;
 
 	/* The topology: a primitive, or the patch list of tessellation. */
@@ -2116,6 +2177,11 @@ pso_check(
 	if (pso->varyings > VARYINGS_MAX || pso->lds_bytes > LDS_BYTES_MAX)
 		return EINVAL;
 	if (pso->local_size[0] > LOCAL_SIZE_XY_MAX || pso->local_size[1] > LOCAL_SIZE_XY_MAX || pso->local_size[2] > LOCAL_SIZE_Z_MAX)
+		return EINVAL;
+
+	/* A hardware group runs 256 invocations at most. */
+	invocations = (uint64_t)pso->local_size[0] * pso->local_size[1] * pso->local_size[2];
+	if (invocations > LOCAL_INVOCATIONS_MAX)
 		return EINVAL;
 
 	/* The attributes: sixteen at most, each with a format, binding and offset that fit. */
@@ -2418,6 +2484,10 @@ buffer_image(
 
 	/* Refuses an empty extent and a format past the byte. */
 	if (transfer->width == 0U || transfer->height == 0U || transfer->format > 0xFFU)
+		return 0U;
+
+	/* Refuses a corner or an extent the 16-bit fields do not hold. */
+	if (!xy_fits(image->x, image->y) || !xy_fits(transfer->width, transfer->height))
 		return 0U;
 
 	/* Packs the format with the image's tiling bit. */

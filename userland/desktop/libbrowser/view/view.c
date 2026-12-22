@@ -2880,8 +2880,9 @@ browser_view_wheel_notify(
 
 /*
  * A key is pressed (repeat when held) or let go: the page gets keydown or
- * keyup at its focused element, and keypress for a key that types text;
- * unless keydown is canceled, the view does the key's default action.
+ * keyup at its focused element, and keypress for a key that types text
+ * or for Enter; unless keydown is canceled, the view does the key's
+ * default action.
  */
 int
 browser_view_key(
@@ -2899,6 +2900,8 @@ browser_view_key(
 	const char *type;
 	int canceled;
 	int handled;
+	int typing;
+	int entering;
 	int error;
 	int windowed;
 
@@ -2951,13 +2954,15 @@ browser_view_key(
 	if (!pressed || canceled)
 		return 0;
 
-	/* A key that types text without Control, Alt or Meta gets keypress too, with the text as its key. */
+	/* A key that types text without Control, Alt or Meta gets keypress too, with the text as its key; so does Enter, under its own name. */
+	typing = text != NULL && text[0] != '\0';
+	entering = strcmp(event.key, "Enter") == 0;
 	if (view->page != NULL &&
-	    text != NULL &&
-	    text[0] != '\0' &&
+	    (typing || entering) &&
 	    (modifiers & (BROWSER_MOD_CTRL | BROWSER_MOD_ALT | BROWSER_MOD_META)) == 0U) {
 		typed = event;
-		typed.key = text;
+		if (typing && !entering)
+			typed.key = text;
 		error = page_key_event(view->page, "keypress", &typed, &canceled);
 		if (error != 0)
 			return error;
@@ -6583,6 +6588,7 @@ view_prefetch_start(
 	char *location;
 	char *copy;
 	size_t index;
+	size_t step;
 	int policy;
 	int pieces;
 	int error;
@@ -6624,9 +6630,16 @@ view_prefetch_start(
 		return error;
 	}
 
-	/* A fetch for each one, before the page is made (its requests need not wait for the realm); one that cannot start is left to the parser. */
+	/*
+	 * A fetch for each one, before the page is made (its requests need not wait for the realm); one that cannot start is left to the parser.
+	 * The ones the parse or the first paint waits for (the parser's scripts and the style sheets) go first, then the ones only the end of
+	 * the parse or a later script needs: the loader serves its requests in the order they come.  Each pass walks the locations once.
+	 */
 	error = 0;
-	for (index = 0; index < locations.count; index++) {
+	for (step = 0; step < 2U * locations.count; step++) {
+		index = step % locations.count;
+		if ((*(const int *)wb_vector_at(&late, index) != 0) != (step >= locations.count))
+			continue;
 		location = *(char **)wb_vector_at(&locations, index);
 
 		/* Without memory the locations only go. */
@@ -6753,7 +6766,7 @@ view_prefetch_start(
 		if (script->arrived)
 			view_prefetch_hand(page, script);
 		else if (script->late == PAGE_SCAN_PRELOAD)
-			(void)page_add_prefetched_pending(page, script->location, &script->pending, &script->request);
+			(void)page_add_prefetched_pending(page, script->location, script->cors, script->cors_origin, &script->pending, &script->request);
 	}
 
 	/* The page has what it was made with. */

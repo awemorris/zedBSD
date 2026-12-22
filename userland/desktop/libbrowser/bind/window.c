@@ -791,6 +791,23 @@ bind_window_set_device_scale(
 }
 
 /*
+ * Tells the window how many images with loading=lazy wait to come near the viewport; a rendering update is asked for
+ * when the first of them starts to wait (the page looks at them in it), and scrolls and layouts ask for more after it.
+ */
+void
+bind_window_set_lazy_pending(
+	struct bind_window *window,
+	size_t count)
+{
+	size_t before;
+
+	before = window->lazy_pending;
+	window->lazy_pending = count;
+	if (before == 0 && count != 0 && !window->rendering_active)
+		(void)bind_rendering_request(window);
+}
+
+/*
  * Tells the window the size of the screen in CSS pixels (0 and 0 when it
  * is not known), which screen and device-width see.
  */
@@ -1236,7 +1253,7 @@ bind_checkpoint(
 
 	/* A script that changed the document moves what an observer watches: its own, and the ones of the frames above it (their roots or targets may be in it). */
 	for (walk = window, depth = 0; status == 0 && walk != NULL && depth < 64; walk = bind_window_frame_parent(walk), depth++) {
-		if ((walk->intersection_count != 0 || walk->resize_count != 0) && walk->document != NULL &&
+		if ((walk->intersection_count != 0 || walk->resize_count != 0 || walk->lazy_pending != 0) && walk->document != NULL &&
 		    bind_observer_generation(walk) != walk->observer_generation)
 			status = bind_layout_observer_note(walk);
 	}
@@ -2372,6 +2389,19 @@ window_prevent_extensions(
 	UNUSED_PARAMETER(object);
 	*allowed = 0;
 	return 0;
+}
+
+/* Finds the parent of an interface, or BIND_NO_PARENT for a root or an interface out of range. */
+int
+bind_interface_parent(
+	int interface)
+{
+	/* An index outside the table has no parent. */
+	if (interface < 0 || interface >= BIND_INTERFACES)
+		return BIND_NO_PARENT;
+
+	/* The table says which interface this one extends. */
+	return window_interfaces[interface]->parent;
 }
 
 /*

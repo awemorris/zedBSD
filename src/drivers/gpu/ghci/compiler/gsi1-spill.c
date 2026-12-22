@@ -40,8 +40,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* The most scratch words: the offset of the last one fits the 22-bit immediate of lw and sw. */
-#define GSI1_SPILL_SLOTS_MAX		16383U
+/*
+ * The most scratch words: the offset of the last one, 128 x 16367 =
+ * 2094976, is at most GSI1_IMM_MAX, the largest offset of lw and sw (128 x
+ * 16368 would be past it).
+ */
+#define GSI1_SPILL_SLOTS_MAX		16368U
 
 /* The scratch words and the definitions the lists grow by. */
 #define GSI1_SPILL_GROWTH		64U

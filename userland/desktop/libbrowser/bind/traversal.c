@@ -230,7 +230,7 @@ bind_create_tree_walker(
 		prototype = (struct vm_object *)vm_value_as_cell(snapshot);
 	} else {
 		/* Borrowed methods resolve the actual Document's ordinary binding owner. */
-		window = document->view;
+		window = bind_document_window(document);
 		if (window == NULL)
 			window = bind_window_of(realm);
 		prototype = window->prototypes[BIND_TREE_WALKER];

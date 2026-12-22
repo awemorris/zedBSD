@@ -106,6 +106,7 @@ static int event_screen_y(struct vm_realm *realm, vm_value this_value, const vm_
 static int event_movement_x(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_movement_y(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_detail(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int event_message_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_message_origin(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_message_last_id(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int event_message_source(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -279,7 +280,7 @@ const struct bind_interface bind_custom_event_interface = {
  * them to distinguish messages from different browsing contexts.
  */
 static const struct bind_attribute message_event_attributes[] = {
-	{ "data", event_detail, NULL },
+	{ "data", event_message_data, NULL },
 	{ "origin", event_message_origin, NULL },
 	{ "lastEventId", event_message_last_id, NULL },
 	{ "source", event_message_source, NULL },
@@ -334,6 +335,7 @@ static int event_retargets(struct bind_window *window, vm_value target, const st
 static int event_closed_bits(struct bind_window *window, const struct vm_object *path, struct vm_object **closed);
 static int event_path_closed(const struct bind_event *event, uint32_t index);
 static int event_invoke(struct bind_window *window, vm_value current, vm_value event_value, int phase, unsigned kinds);
+static int event_legacy_type(struct bind_window *window, vm_value current, const struct bind_event *event, struct vm_string **type);
 static int event_call_listener(struct bind_window *window, vm_value callback, struct vm_realm *incumbent, vm_value current, vm_value event_value, int legacy_error, vm_value *returned);
 static int event_is_window_error(struct bind_window *window, vm_value current, const struct bind_event *event, int handler);
 static int event_fire(struct bind_window *window, struct dom_node *target, int interface, const char *type, unsigned flags, const struct bind_mouse *mouse, vm_value related, int *canceled);
@@ -919,8 +921,8 @@ bind_listeners_find_handler(
 
 /*
  * Tells whether a list of listeners has one that may cancel a wheel: a wheel
- * listener that is not passive (a handler whose text is not compiled yet is
- * one).
+ * or legacy mousewheel listener that is not passive (a handler whose text is
+ * not compiled yet is one).
  */
 static int
 event_wheel_cancels(
@@ -936,7 +938,7 @@ event_wheel_cancels(
 			continue;
 		if (listener->callback == VM_VALUE_NULL && !(listener->handler && listener->source != NULL))
 			continue;
-		if (vm_string_equal_ascii(listener->type, "wheel"))
+		if (vm_string_equal_ascii(listener->type, "wheel") || vm_string_equal_ascii(listener->type, "mousewheel"))
 			return 1;
 	}
 
@@ -960,12 +962,16 @@ bind_wheel_held(
 	struct dom_node *parent;
 	struct vm_string *type;
 	struct vm_string *name;
+	struct vm_string *legacy_type;
+	struct vm_string *legacy_name;
 	uint32_t length;
 	int status;
 
-	/* The type and its handler attribute's name. */
+	/* The type and its handler attribute's name, and the legacy mousewheel's that a trusted wheel may run instead. */
 	type = vm_atom_from_ascii(window->realm->heap, "wheel");
 	name = vm_atom_from_ascii(window->realm->heap, "onwheel");
+	legacy_type = vm_atom_from_ascii(window->realm->heap, "mousewheel");
+	legacy_name = vm_atom_from_ascii(window->realm->heap, "onmousewheel");
 
 	/* The node and its ancestors, nearest first, up to the document. */
 	node = target;
@@ -977,6 +983,8 @@ bind_wheel_held(
 		if (listeners != NULL && event_wheel_cancels(listeners))
 			return 1;
 		if (type != NULL && name != NULL && bind_handler_attribute_pending(node, listeners, type, name))
+			return 1;
+		if (legacy_type != NULL && legacy_name != NULL && bind_handler_attribute_pending(node, listeners, legacy_type, legacy_name))
 			return 1;
 		parent = dom_event_parent(node, target, 1);
 		if (parent == NULL)
@@ -1839,6 +1847,38 @@ event_this(
 
 	/* Succeeded: the event is found. */
 	return 0;
+}
+
+/*
+ * Finds the event state a getter's this value stands for when the event is
+ * of an interface or derives from it, throwing a TypeError otherwise.
+ */
+int
+bind_event_this(
+	struct vm_realm *realm,
+	vm_value this_value,
+	int interface,
+	struct bind_event **event)
+{
+	int walk;
+	int status;
+
+	/* The state, or the error of a getter on the wrong object. */
+	*event = bind_event_of(this_value);
+	if (*event == NULL) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* The event's interface must be the one the getter belongs to, or derive from it. */
+	for (walk = (*event)->interface; walk != BIND_NO_PARENT; walk = bind_interface_parent(walk)) {
+		if (walk == interface)
+			return 0;
+	}
+
+	/* An event of an unrelated interface is the wrong kind of object. */
+	status = bind_throw_illegal(realm);
+	return status;
 }
 
 /* Makes an event target of its own, with an empty set of listeners (new EventTarget()). */
@@ -3117,7 +3157,7 @@ event_client_x(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MOUSE_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -3142,7 +3182,7 @@ event_client_y(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MOUSE_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -3167,7 +3207,7 @@ event_page_x(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MOUSE_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -3192,7 +3232,7 @@ event_page_y(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MOUSE_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -3222,7 +3262,7 @@ event_offset(
 	int status;
 
 	/* The event. */
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MOUSE_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -3314,7 +3354,7 @@ event_buttons(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MOUSE_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -3340,7 +3380,7 @@ event_button(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MOUSE_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -3377,7 +3417,7 @@ event_related_target(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MOUSE_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -3410,7 +3450,7 @@ event_layer(
 	int status;
 
 	/* The event. */
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MOUSE_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -3507,7 +3547,7 @@ event_crossing(
 
 	/* The event. */
 	*result = VM_VALUE_NULL;
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MOUSE_EVENT, &event);
 	if (status != 0)
 		return status;
 	if (event->interface == BIND_POINTER_EVENT)
@@ -4085,7 +4125,7 @@ event_screen_x(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MOUSE_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -4110,7 +4150,7 @@ event_screen_y(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MOUSE_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -4135,7 +4175,7 @@ event_movement_x(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MOUSE_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -4160,7 +4200,7 @@ event_movement_y(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MOUSE_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -4501,11 +4541,36 @@ event_detail(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_CUSTOM_EVENT, &event);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the detail is reported. */
+	*result = event->detail;
+	return 0;
+}
+
+/* Reports the data of a message (data). */
+static int
+event_message_data(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The event. */
+	status = bind_event_this(realm, this_value, BIND_MESSAGE_EVENT, &event);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the data is reported. */
 	*result = event->detail;
 	return 0;
 }
@@ -4524,7 +4589,7 @@ event_message_origin(
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MESSAGE_EVENT, &event);
 	if (status != 0)
 		return status;
 	if (event->origin == NULL) {
@@ -4553,7 +4618,7 @@ event_message_last_id(
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MESSAGE_EVENT, &event);
 	if (status != 0)
 		return status;
 	if (event->last_event_id == NULL) {
@@ -4582,7 +4647,7 @@ event_message_source(
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MESSAGE_EVENT, &event);
 	if (status != 0)
 		return status;
 	*result = event->source;
@@ -4603,7 +4668,7 @@ event_message_ports(
 
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
-	status = event_this(realm, this_value, &event);
+	status = bind_event_this(realm, this_value, BIND_MESSAGE_EVENT, &event);
 	if (status != 0)
 		return status;
 	if (event->ports == VM_VALUE_NULL) {
@@ -4845,6 +4910,65 @@ event_is_window_error(
 	return 1;
 }
 
+/*
+ * Finds the type whose listeners a target runs for an event: a trusted wheel
+ * runs the target's legacy mousewheel listeners, as that type, when the
+ * target has no wheel listener and has a mousewheel one; any other event
+ * runs its own type's.
+ */
+static int
+event_legacy_type(
+	struct bind_window *window,
+	vm_value current,
+	const struct bind_event *event,
+	struct vm_string **type)
+{
+	struct bind_listeners *listeners;
+	struct vm_string *legacy;
+	size_t index;
+	int wheel;
+	int mousewheel;
+	int status;
+
+	/* The event's own type, unless it is a trusted wheel. */
+	*type = event->type;
+	if (!event->trusted || !vm_string_equal_ascii(event->type, "wheel"))
+		return 0;
+	legacy = vm_atom_from_ascii(window->realm->heap, "mousewheel");
+	if (legacy == NULL)
+		return ENOMEM;
+
+	/* Both handler attributes become listeners first, so that an uncompiled one counts. */
+	status = bind_handler_prepare(window, current, event->type);
+	if (status != 0)
+		return status;
+	status = bind_handler_prepare(window, current, legacy);
+	if (status != 0)
+		return status;
+
+	/* Which of the two types the target listens to (a null handler is no listener). */
+	status = bind_listeners_of(window, current, 0, &listeners);
+	if (status == EINVAL || listeners == NULL)
+		return 0;
+	if (status != 0)
+		return status;
+	wheel = 0;
+	mousewheel = 0;
+	for (index = 0; index < listeners->count; index++) {
+		if (listeners->items[index].callback == VM_VALUE_NULL)
+			continue;
+		if (listeners->items[index].type == event->type)
+			wheel = 1;
+		if (listeners->items[index].type == legacy)
+			mousewheel = 1;
+	}
+
+	/* Succeeded: the legacy type only when the target has no listener of the event's own. */
+	if (!wheel && mousewheel)
+		*type = legacy;
+	return 0;
+}
+
 /* Runs the listeners of one target of the path, of the kinds a phase invokes (handlers are of the bubble kind). */
 static int
 event_invoke(
@@ -4860,6 +4984,8 @@ event_invoke(
 	struct vm_object *snapshot;
 	struct vm_cell *snapshot_root;
 	struct vm_realm *incumbent;
+	struct vm_string *own_type;
+	struct vm_string *type;
 	vm_value callback;
 	vm_value returned;
 	size_t index;
@@ -4887,19 +5013,31 @@ event_invoke(
 			return status;
 	}
 
-	/* The listeners of the event's type and the phase's kind as they are now (ones added while they run wait). */
+	/* The type whose listeners run here, which the event says while they run. */
+	status = event_legacy_type(window, current, event, &type);
+	if (status != 0)
+		return status;
+
+	/* The listeners of that type and the phase's kind as they are now (ones added while they run wait). */
 	status = bind_listeners_of(window, current, 0, &listeners);
 	if (status == EINVAL || listeners == NULL)
 		return 0;
 	if (status != 0)
 		return status;
+	own_type = event->type;
+	event->type = type;
+	vm_heap_barrier(window->realm->heap, &event->cell, type);
 	status = bind_array_create(window->realm, &snapshot);
-	if (status != 0)
+	if (status != 0) {
+		event->type = own_type;
 		return status;
+	}
 	snapshot_root = &snapshot->cell;
 	status = vm_heap_add_root(window->realm->heap, &snapshot_root);
-	if (status != 0)
+	if (status != 0) {
+		event->type = own_type;
 		return status;
+	}
 	for (index = 0; status == 0 && index < listeners->count; index++) {
 		listener = &listeners->items[index];
 		if (listener->type != event->type)
@@ -4968,9 +5106,10 @@ event_invoke(
 		}
 	}
 
-	/* The detached callback snapshot no longer spans user code. */
+	/* The detached callback snapshot no longer spans user code, and the event says its own type again. */
 cleanup:
 	vm_heap_remove_root(window->realm->heap, &snapshot_root);
+	event->type = own_type;
 	if (status != 0)
 		return status;
 

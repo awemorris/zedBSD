@@ -250,7 +250,8 @@ struct wb_storage_cache_entry;
  * When the steps of a request of the loader happened (microseconds of the
  * engine's monotonic clock; 0 for a step that did not happen, such as the
  * lookup of a kept connection or the TLS of http).  The times are of the
- * last redirect's request.
+ * last redirect's request.  protocol is how the response came: 0 from the
+ * cache or a replay, 1 over HTTP/1.1, 2 over HTTP/2.
  */
 struct net_timing {
 	int64_t begun_us;
@@ -261,6 +262,7 @@ struct net_timing {
 	int64_t first_byte_us;
 	int64_t finished_us;
 	int waited_for_host;
+	int protocol;
 };
 
 /* A request's callback: called once when it ends (net_request_error tells how), from net_loader_dispatch. */

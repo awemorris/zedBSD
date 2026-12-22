@@ -432,6 +432,7 @@ test_v04_align(void)
 
 	/* An aggregate layout with a bad alignment breaks V4. */
 	fixture_open_default(&f);
+	memset(&leaf, 0, sizeof(leaf));
 	leaf.offset = 0;
 	leaf.type = IR_I64;
 	agg = ir_agg_new(&f.module, 8, 8, 1, &leaf);
@@ -971,6 +972,7 @@ test_v11_calls(void)
 	fixture_close(&f);
 
 	fixture_open_default(&f);
+	memset(&leaf, 0, sizeof(leaf));
 	leaf.offset = 0;
 	leaf.type = IR_I64;
 	agg = ir_agg_new(&f.module, 8, 8, 1, &leaf);
@@ -1077,6 +1079,7 @@ test_v12_return(void)
 	/* An aggregate function returns the address: an I64 passes, an I32 and a missing layout break V12. */
 	fixture_open_default(&f);
 	finish(&f);
+	memset(&leaf, 0, sizeof(leaf));
 	leaf.offset = 0;
 	leaf.type = IR_I64;
 	agg = ir_agg_new(&f.module, 8, 8, 1, &leaf);
@@ -1693,6 +1696,7 @@ test_v24_discardable(void)
 
 	/* A complex aggregate has two leaves of one floating type. */
 	fixture_open_default(&f);
+	memset(leaves, 0, sizeof(leaves));
 	leaves[0].offset = 0;
 	leaves[0].type = IR_F64;
 	leaves[1].offset = 8;
@@ -1882,6 +1886,7 @@ test_pointer_type(void)
 		/* An aggregate function returns its address: a register of the pointer type passes, one of the other width breaks V12. */
 		fixture_open(&f, cases[index].target, IR_I32, 0);
 		finish(&f);
+		memset(&leaf, 0, sizeof(leaf));
 		leaf.offset = 0;
 		leaf.type = IR_I32;
 		agg = ir_agg_new(&f.module, 4, 4, 1, &leaf);

@@ -189,7 +189,7 @@ layout_reuse_replayable(
 		return 0;
 	if (!box->reuse_recorded || box->fragmented || box->continuation || box->kind != LAYOUT_BLOCK || box->out_of_flow || box->replaced)
 		return 0;
-	if (box->style->animation_name != NULL)
+	if (css_style_animates(box->style))
 		return 0;
 
 	/* Nor one with an element under it painted differently: the earlier tree's boxes have the old values (the box is in this tree, so its element is alive). */
@@ -316,7 +316,7 @@ reuse_local_ok(
 	}
 
 	/* No animated generated content, first line or letter of its own, columns, other writing mode, containment, shape, transform. */
-	if ((box->pseudo != 0 && box->style->animation_name != NULL) || box->continuation != 0 || box->fragmented != 0 || box->logical_root != 0)
+	if ((box->pseudo != 0 && css_style_animates(box->style)) || box->continuation != 0 || box->fragmented != 0 || box->logical_root != 0)
 		return 0;
 	if (box->first_line_style != NULL || box->physical_style != NULL || box->try_base != NULL)
 		return 0;
@@ -500,7 +500,7 @@ reuse_sealed_local(
 			return 0;
 		}
 	}
-	if ((box->pseudo != 0 && box->style->animation_name != NULL) || box->logical_root != 0)
+	if ((box->pseudo != 0 && css_style_animates(box->style)) || box->logical_root != 0)
 		return 0;
 	if (box->first_line_style != NULL || box->physical_style != NULL || box->try_base != NULL)
 		return 0;
@@ -704,7 +704,7 @@ layout_reuse_take(
 		return NULL;
 	if (!box->reuse_recorded || !(box->reuse_plain || (reuse_whole(box) && tree->reuse_sealed_ok)) || box->kind != LAYOUT_BLOCK || box->out_of_flow || box->replaced)
 		return NULL;
-	if (box->style->animation_name != NULL)
+	if (css_style_animates(box->style))
 		return NULL;
 
 	/* An item its flex or grid container made a block of is not one under a parent that is no flex container. */

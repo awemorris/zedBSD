@@ -78,11 +78,11 @@ static int count_storm(struct ghci_device *device, unsigned count, int culprits)
 static int count_window(uint64_t *ticks, unsigned capacity, unsigned *count, uint64_t now);
 static int reset_and_check(struct ghci_device *device);
 static uint64_t end_tickets(struct ghci_device *device);
-static uint64_t culprit_fences(struct ghci_device *device, uint64_t word, uint64_t *failed, unsigned *failed_count);
+static uint64_t culprit_fences(struct ghci_device *device, uint64_t word, int owners, uint64_t *failed, unsigned *failed_count);
 static int fence_back(struct ghci_device *device);
 static int last_check(struct ghci_device *device, unsigned fault_seen);
 static enum recovery_outcome check_failed(struct ghci_device *device, const char *what);
-static void lose(struct ghci_device *device, const char *reason);
+static void lose(struct ghci_device *device, const char *reason, int owners);
 static void hang_check(struct ghci_device *device);
 static void unlock_outer(struct ghci_device *device);
 static void placing(struct ghci_device *device, int on, unsigned fault_seen);
@@ -309,7 +309,7 @@ ghci_recover_fault(
 
 	spin_unlock_irqrestore(&device->irq_lock, irq);
 	if (!lost)
-		lose(device, "the GPU core gave it up");
+		lose(device, "the GPU core gave it up", 0);
 
 	mutex_unlock(&device->cp_lock);
 }
@@ -423,9 +423,11 @@ ghci_poll_main(
 
 /*
  * Stops the poll thread and waits a bounded time for it to leave; it
- * comes before the fence page goes back, which the poll reads.
+ * comes before the fence page goes back, which the poll reads.  Returns
+ * 0 when no thread runs, or ETIMEDOUT for a thread that did not leave
+ * (it may still read the device and its memory).
  */
-void
+int
 ghci_poll_stop(
 	struct ghci_device *device)
 {
@@ -443,7 +445,7 @@ ghci_poll_stop(
 
 	/* A device that was never polled has no thread to wait for. */
 	if (!running)
-		return;
+		return 0;
 	waitq_wake_all(&device->poll_wake);
 
 	/* Waits until it says it has left. */
@@ -456,7 +458,7 @@ ghci_poll_stop(
 
 		/* The thread has left. */
 		if (!running)
-			return;
+			return 0;
 
 		/* Sleeps before the next look. */
 		ghci_sleep_ms(10U);
@@ -464,6 +466,7 @@ ghci_poll_stop(
 
 	/* A thread that does not leave is reported. */
 	kern_logf("ghci: %s: poll thread did not stop\n", device->name);
+	return ETIMEDOUT;
 }
 
 /*
@@ -534,7 +537,7 @@ recover_once(
 	/* Faults no session caused that come too often lose the device. */
 	storm = count_storm(device, count, culprits);
 	if (storm) {
-		lose(device, "faults too often");
+		lose(device, "faults too often", 1);
 		mutex_unlock(&device->cp_lock);
 		unlock_outer(device);
 		return RECOVERY_LOST;
@@ -543,7 +546,7 @@ recover_once(
 	/* Step 3: the reset, and the registers it keeps. */
 	error = reset_and_check(device);
 	if (error != 0) {
-		lose(device, "reset did not end");
+		lose(device, "reset did not end", 1);
 		mutex_unlock(&device->cp_lock);
 		unlock_outer(device);
 		return RECOVERY_LOST;
@@ -871,7 +874,7 @@ end_tickets(
 
 	/* The fence the device wrote before the reset, and the culprits' fences in it. */
 	word = ghci_fence_read(device);
-	end = culprit_fences(device, word, failed, &failed_count);
+	end = culprit_fences(device, word, 1, failed, &failed_count);
 
 	/* Ends the generation and starts the next with every fence placed counted as written. */
 	irq = spin_lock_irqsave(&device->irq_lock);
@@ -901,17 +904,21 @@ end_tickets(
  * their work was skipped, so their tickets fail.  Their sequences go to
  * failed, at most GHCI_CULPRIT_FENCES of them; more than that end the
  * generation before the first one instead, with none in failed.  The
- * caller holds cp_lock, with the submission log as the device left it.
+ * caller holds cp_lock, with the submission log as the device left it,
+ * and with owners set the device's lock too, under which the sessions'
+ * records are read; without it no session is read and none is a culprit.
  * Returns the fence the generation ends at.
  */
 static uint64_t
 culprit_fences(
 	struct ghci_device *device,
 	uint64_t word,
+	int owners,
 	uint64_t *failed,
 	unsigned *failed_count)
 {
 	struct ghci_submit_entry *entry;
+	struct ghci_vm *vm;
 	unsigned count;
 	unsigned index;
 	uint64_t end;
@@ -920,10 +927,13 @@ culprit_fences(
 	/* Each submission of the log whose fence the device wrote, of a culprit. */
 	end = word;
 	count = 0U;
-	for (index = 0U; index < device->submit_count; index++) {
+	for (index = 0U; owners && index < device->submit_count; index++) {
 		entry = &device->submit_log[(device->submit_first + index) % GHCI_SUBMIT_LOG];
 		passed = ghci_fence64_passed(word, entry->seq);
-		if (!passed || entry->owner == NULL || entry->owner->state != GHCI_VM_FAULTED)
+		if (!passed)
+			continue;
+		vm = ghci_vm_submit_owner(device, entry);
+		if (vm == NULL || vm->state != GHCI_VM_FAULTED)
 			continue;
 		if (count == GHCI_CULPRIT_FENCES) {
 			end = failed[0] - 1U;
@@ -1047,7 +1057,7 @@ check_failed(
 	/* Too many in a row lose the device. */
 	outcome = RECOVERY_AGAIN;
 	if (device->recovery_failures >= GHCI_RECOVERY_TRIES) {
-		lose(device, "recovery checks failed");
+		lose(device, "recovery checks failed", 1);
 		outcome = RECOVERY_LOST;
 	}
 
@@ -1062,12 +1072,15 @@ check_failed(
 /*
  * Makes the device lost: every ticket still pending ends with an error,
  * and so does a culprit's whose fence the device wrote, the gate answers
- * LOST, and whoever waits wakes.  The caller holds cp_lock.
+ * LOST, and whoever waits wakes.  The caller holds cp_lock, and with
+ * owners set the device's lock too (a culprit is found only then: the
+ * sessions' records retire under the device's lock).
  */
 static void
 lose(
 	struct ghci_device *device,
-	const char *reason)
+	const char *reason,
+	int owners)
 {
 	struct ghci_reset_record *record;
 	uint64_t failed[GHCI_CULPRIT_FENCES];
@@ -1082,7 +1095,7 @@ lose(
 	 * which fail as a reset fails them (their work was skipped).
 	 */
 	word = ghci_fence_read(device);
-	end = culprit_fences(device, word, failed, &failed_count);
+	end = culprit_fences(device, word, owners, failed, &failed_count);
 
 	/* Ends the generation with every pending ticket failed, and the device's life. */
 	irq = spin_lock_irqsave(&device->irq_lock);
@@ -1106,8 +1119,9 @@ lose(
 }
 
 /*
- * Finds a hang: a fence placed and not written while neither the fence
- * page nor RING_RPTR moved for GHCI_HANG_MS.  It reads only registers
+ * Finds a hang: a fence placed and not written, or a placement waiting
+ * for the ring's room, while neither the fence page nor RING_RPTR moved
+ * for GHCI_HANG_MS.  It reads only registers
  * and the fence page under the interrupt's lock, so that it needs no
  * lock a thread waiting for the ring's room holds.
  */
@@ -1135,6 +1149,8 @@ hang_check(
 
 	hung = 0;
 	idle = ghci_fence64_passed(word, device->issued);
+	if (device->room_waiters != 0U)
+		idle = 0;
 	if (device->recovering || device->state != GHCI_STATE_RUNNING) {
 		/* A recovery or a lost device needs no hang check. */
 		hung = 0;
@@ -1297,7 +1313,7 @@ core_reset(
 	/* The reset, and the registers it keeps. */
 	error = reset_and_check(device);
 	if (error != 0) {
-		lose(device, "the core's reset did not end");
+		lose(device, "the core's reset did not end", 1);
 		mutex_unlock(&device->cp_lock);
 		unlock_outer(device);
 		return EIO;
@@ -1313,7 +1329,7 @@ core_reset(
 	ghci_vm_after_reset(device);
 	error = ghci_vm_arm_prot(device);
 	if (error != 0) {
-		lose(device, "PROT table arm failed");
+		lose(device, "PROT table arm failed", 1);
 		mutex_unlock(&device->cp_lock);
 		mutex_unlock(&device->lock);
 		return EIO;
@@ -1330,7 +1346,7 @@ core_reset(
 		error = last_check(device, fault_seen);
 	placing(device, 0, fault_seen);
 	if (error != 0) {
-		lose(device, "no fence after the core's reset");
+		lose(device, "no fence after the core's reset", 1);
 		mutex_unlock(&device->cp_lock);
 		mutex_unlock(&device->lock);
 		return EIO;

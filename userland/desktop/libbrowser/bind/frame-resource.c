@@ -488,6 +488,7 @@ bind_frame_install(
 
 		/* Its images are loaded, and drawn on its canvases, by the page that shows it. */
 		host.image = parent->host.image;
+		host.image_current = parent->host.image_current;
 		host.element_bitmap = parent->host.element_bitmap;
 
 		/* Its media are played by the page that shows it. */

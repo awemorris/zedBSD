@@ -18,6 +18,9 @@
 
 #include "ghci-words.h"
 
+/* The end of the addresses a run records: its start is 32 bits. */
+#define RANGE_ADDRESS_END	(1ULL << 32)
+
 /*
  * Starts an allocator over [base, limit) with the caller's table.
  */
@@ -74,8 +77,10 @@ ghci_range_alloc(
 	mask = (uint64_t)alignment - 1U;
 	candidate = map->base;
 	for (slot = 0U; slot <= map->count; slot++) {
-		/* The gap ends at the next run, or at the range's limit. */
+		/* The gap ends at the next run, or at the range's limit within what a run records. */
 		gap_end = map->limit;
+		if (gap_end > RANGE_ADDRESS_END)
+			gap_end = RANGE_ADDRESS_END;
 		if (slot < map->count)
 			gap_end = map->extents[slot].address;
 

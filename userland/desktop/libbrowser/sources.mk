@@ -212,6 +212,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/net/cookie.c \
 	$(LIBBROWSER_DIR)/net/cache.c \
 	$(LIBBROWSER_DIR)/net/loader.c \
+	$(LIBBROWSER_DIR)/net/loader-h2.c \
 	$(LIBBROWSER_DIR)/net/record.c \
 	$(LIBBROWSER_DIR)/storage/records.c \
 	$(LIBBROWSER_DIR)/storage/files.c \
@@ -296,6 +297,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/layout/control.c \
 	$(LIBBROWSER_DIR)/layout/dump.c \
 	$(LIBBROWSER_DIR)/layout/profile.c \
+	$(LIBBROWSER_DIR)/layout/ahead.c \
 	$(LIBBROWSER_DIR)/layout/hit.c \
 	$(LIBBROWSER_DIR)/layout/bounds.c \
 	$(LIBBROWSER_DIR)/layout/caret.c \

@@ -49,12 +49,24 @@ static int input_delta_x(struct vm_realm *realm, vm_value this_value, const vm_v
 static int input_delta_y(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int input_delta_z(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int input_delta_mode(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int input_wheel_delta_x(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int input_wheel_delta_y(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int input_wheel_delta(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int input_momentum(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int input_wheel_legacy(struct vm_realm *realm, vm_value this_value, int which, vm_value *result);
+static int32_t input_wheel_from_delta(double delta);
+static double input_delta_from_wheel(int32_t wheel);
+static int input_init_long(struct vm_realm *realm, vm_value init, const char *name, int32_t *number);
 static int input_related_target(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int input_construct_keyboard(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int input_construct_wheel(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int input_construct_focus(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int input_event_this(struct vm_realm *realm, vm_value this_value, struct bind_event **event);
-static int input_modifier(struct vm_realm *realm, vm_value this_value, unsigned modifier, vm_value *result);
+static int input_key_shift_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int input_key_ctrl_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int input_key_alt_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int input_key_meta_key(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int input_event_this(struct vm_realm *realm, vm_value this_value, int interface, struct bind_event **event);
+static int input_modifier(struct vm_realm *realm, vm_value this_value, int interface, unsigned modifier, vm_value *result);
 static int input_modifier_state(struct vm_realm *realm, vm_value this_value, int keyboard, const vm_value *args, unsigned count, vm_value *result);
 static int input_get_modifier_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int input_init_string(struct vm_realm *realm, vm_value init, const char *name, struct vm_string **string);
@@ -131,10 +143,10 @@ static const struct bind_attribute keyboard_event_attributes[] = {
 	{ "isComposing", input_key_composing, NULL },
 	{ "charCode", input_key_char, NULL },
 	{ "keyCode", input_key_number, NULL },
-	{ "shiftKey", bind_event_shift_key, NULL },
-	{ "ctrlKey", bind_event_ctrl_key, NULL },
-	{ "altKey", bind_event_alt_key, NULL },
-	{ "metaKey", bind_event_meta_key, NULL },
+	{ "shiftKey", input_key_shift_key, NULL },
+	{ "ctrlKey", input_key_ctrl_key, NULL },
+	{ "altKey", input_key_alt_key, NULL },
+	{ "metaKey", input_key_meta_key, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -203,7 +215,8 @@ const struct bind_interface bind_focus_event_interface = {
 };
 
 /*
- * The attributes of WheelEvent: the distances and the unit they are in.
+ * The attributes of WheelEvent: the distances and the unit they are in, then
+ * the legacy distances and whether the turn is a fling's.
  * The table is constant for the life of the program.
  */
 static const struct bind_attribute wheel_event_attributes[] = {
@@ -211,6 +224,10 @@ static const struct bind_attribute wheel_event_attributes[] = {
 	{ "deltaY", input_delta_y, NULL },
 	{ "deltaZ", input_delta_z, NULL },
 	{ "deltaMode", input_delta_mode, NULL },
+	{ "wheelDeltaX", input_wheel_delta_x, NULL },
+	{ "wheelDeltaY", input_wheel_delta_y, NULL },
+	{ "wheelDelta", input_wheel_delta, NULL },
+	{ "momentum", input_momentum, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -285,10 +302,12 @@ bind_fire_key_event(
 	/* The legacy number of the key's code. */
 	event->key_code = (uint32_t)input_string_code(event->code);
 
-	/* A keypress tells the character it types instead: the first UTF-16 unit of its key, as charCode and keyCode. */
+	/* A keypress tells the character it types instead: the first UTF-16 unit of its key, or Enter's carriage return, as charCode and keyCode. */
 	if (strcmp(type, "keypress") == 0) {
 		event->char_code = 0U;
-		if (event->key->length > 0U)
+		if (strcmp(key->key, "Enter") == 0)
+			event->char_code = 13U;
+		else if (event->key->length > 0U)
 			event->char_code = vm_string_at(event->key, 0);
 		event->key_code = event->char_code;
 	}
@@ -341,8 +360,10 @@ bind_fire_wheel_event(
 	if (status != 0)
 		return status;
 
-	/* The pointer and the distances. */
+	/* The pointer and the distances, and the legacy ones: 120 to a notch of 100 pixels, the other way. */
 	bind_event_set_mouse(event, mouse);
+	event->wheel_delta_x = input_wheel_from_delta(-mouse->delta_x * 120.0 / 100.0);
+	event->wheel_delta_y = input_wheel_from_delta(-mouse->delta_y * 120.0 / 100.0);
 
 	/* The dispatch. */
 	status = bind_dispatch(window, target_value, event_value, canceled);
@@ -403,7 +424,7 @@ bind_fire_focus_event(
 	return 0;
 }
 
-/* Reports whether Shift was held (shiftKey). */
+/* Reports whether Shift was held on a MouseEvent (shiftKey). */
 int
 bind_event_shift_key(
 	struct vm_realm *realm,
@@ -418,7 +439,7 @@ bind_event_shift_key(
 	UNUSED_PARAMETER(count);
 
 	/* The modifier's flag. */
-	status = input_modifier(realm, this_value, BIND_MOD_SHIFT, result);
+	status = input_modifier(realm, this_value, BIND_MOUSE_EVENT, BIND_MOD_SHIFT, result);
 	if (status != 0)
 		return status;
 
@@ -426,7 +447,7 @@ bind_event_shift_key(
 	return 0;
 }
 
-/* Reports whether Control was held (ctrlKey). */
+/* Reports whether Control was held on a MouseEvent (ctrlKey). */
 int
 bind_event_ctrl_key(
 	struct vm_realm *realm,
@@ -441,7 +462,7 @@ bind_event_ctrl_key(
 	UNUSED_PARAMETER(count);
 
 	/* The modifier's flag. */
-	status = input_modifier(realm, this_value, BIND_MOD_CTRL, result);
+	status = input_modifier(realm, this_value, BIND_MOUSE_EVENT, BIND_MOD_CTRL, result);
 	if (status != 0)
 		return status;
 
@@ -449,7 +470,7 @@ bind_event_ctrl_key(
 	return 0;
 }
 
-/* Reports whether Alt was held (altKey). */
+/* Reports whether Alt was held on a MouseEvent (altKey). */
 int
 bind_event_alt_key(
 	struct vm_realm *realm,
@@ -464,7 +485,7 @@ bind_event_alt_key(
 	UNUSED_PARAMETER(count);
 
 	/* The modifier's flag. */
-	status = input_modifier(realm, this_value, BIND_MOD_ALT, result);
+	status = input_modifier(realm, this_value, BIND_MOUSE_EVENT, BIND_MOD_ALT, result);
 	if (status != 0)
 		return status;
 
@@ -472,7 +493,7 @@ bind_event_alt_key(
 	return 0;
 }
 
-/* Reports whether Meta was held (metaKey). */
+/* Reports whether Meta was held on a MouseEvent (metaKey). */
 int
 bind_event_meta_key(
 	struct vm_realm *realm,
@@ -487,7 +508,99 @@ bind_event_meta_key(
 	UNUSED_PARAMETER(count);
 
 	/* The modifier's flag. */
-	status = input_modifier(realm, this_value, BIND_MOD_META, result);
+	status = input_modifier(realm, this_value, BIND_MOUSE_EVENT, BIND_MOD_META, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the flag is reported. */
+	return 0;
+}
+
+/* Reports whether Shift was held on a KeyboardEvent (shiftKey). */
+static int
+input_key_shift_key(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The modifier's flag. */
+	status = input_modifier(realm, this_value, BIND_KEYBOARD_EVENT, BIND_MOD_SHIFT, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the flag is reported. */
+	return 0;
+}
+
+/* Reports whether Control was held on a KeyboardEvent (ctrlKey). */
+static int
+input_key_ctrl_key(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The modifier's flag. */
+	status = input_modifier(realm, this_value, BIND_KEYBOARD_EVENT, BIND_MOD_CTRL, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the flag is reported. */
+	return 0;
+}
+
+/* Reports whether Alt was held on a KeyboardEvent (altKey). */
+static int
+input_key_alt_key(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The modifier's flag. */
+	status = input_modifier(realm, this_value, BIND_KEYBOARD_EVENT, BIND_MOD_ALT, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the flag is reported. */
+	return 0;
+}
+
+/* Reports whether Meta was held on a KeyboardEvent (metaKey). */
+static int
+input_key_meta_key(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The modifier's flag. */
+	status = input_modifier(realm, this_value, BIND_KEYBOARD_EVENT, BIND_MOD_META, result);
 	if (status != 0)
 		return status;
 
@@ -553,7 +666,7 @@ input_key_key(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = input_event_this(realm, this_value, &event);
+	status = input_event_this(realm, this_value, BIND_KEYBOARD_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -584,7 +697,7 @@ input_key_code(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = input_event_this(realm, this_value, &event);
+	status = input_event_this(realm, this_value, BIND_KEYBOARD_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -615,7 +728,7 @@ input_key_repeat(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = input_event_this(realm, this_value, &event);
+	status = input_event_this(realm, this_value, BIND_KEYBOARD_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -640,7 +753,7 @@ input_key_location(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = input_event_this(realm, this_value, &event);
+	status = input_event_this(realm, this_value, BIND_KEYBOARD_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -665,7 +778,7 @@ input_key_composing(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = input_event_this(realm, this_value, &event);
+	status = input_event_this(realm, this_value, BIND_KEYBOARD_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -690,7 +803,7 @@ input_key_number(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = input_event_this(realm, this_value, &event);
+	status = input_event_this(realm, this_value, BIND_KEYBOARD_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -715,7 +828,7 @@ input_key_char(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = input_event_this(realm, this_value, &event);
+	status = input_event_this(realm, this_value, BIND_KEYBOARD_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -740,7 +853,7 @@ input_delta_x(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = input_event_this(realm, this_value, &event);
+	status = input_event_this(realm, this_value, BIND_WHEEL_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -765,7 +878,7 @@ input_delta_y(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = input_event_this(realm, this_value, &event);
+	status = input_event_this(realm, this_value, BIND_WHEEL_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -790,7 +903,7 @@ input_delta_z(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = input_event_this(realm, this_value, &event);
+	status = input_event_this(realm, this_value, BIND_WHEEL_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -815,13 +928,152 @@ input_delta_mode(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = input_event_this(realm, this_value, &event);
+	status = input_event_this(realm, this_value, BIND_WHEEL_EVENT, &event);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the unit is reported. */
 	*result = vm_value_number((double)event->delta_mode);
 	return 0;
+}
+
+/* Reports the wheel's legacy horizontal distance (wheelDeltaX). */
+static int
+input_wheel_delta_x(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The distance. */
+	status = input_wheel_legacy(realm, this_value, 0, result);
+	return status;
+}
+
+/* Reports the wheel's legacy vertical distance (wheelDeltaY). */
+static int
+input_wheel_delta_y(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The distance. */
+	status = input_wheel_legacy(realm, this_value, 1, result);
+	return status;
+}
+
+/* Reports the wheel's legacy distance (wheelDelta: the vertical one, or the horizontal one when that is 0). */
+static int
+input_wheel_delta(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The distance. */
+	status = input_wheel_legacy(realm, this_value, 2, result);
+	return status;
+}
+
+/* Reports whether the turn is a fling's (momentum). */
+static int
+input_momentum(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The event. */
+	status = input_event_this(realm, this_value, BIND_WHEEL_EVENT, &event);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: whether it is a fling's is reported. */
+	*result = vm_value_boolean(event->momentum);
+	return 0;
+}
+
+/* Reports one of the wheel's legacy distances (which: 0 wheelDeltaX, 1 wheelDeltaY, 2 wheelDelta). */
+static int
+input_wheel_legacy(
+	struct vm_realm *realm,
+	vm_value this_value,
+	int which,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int32_t number;
+	int status;
+
+	/* The event. */
+	status = input_event_this(realm, this_value, BIND_WHEEL_EVENT, &event);
+	if (status != 0)
+		return status;
+
+	/* The horizontal distance, or the vertical one (wheelDelta's, unless it is 0). */
+	number = event->wheel_delta_x;
+	if (which == 1)
+		number = event->wheel_delta_y;
+	else if (which == 2 && event->wheel_delta_y != 0)
+		number = event->wheel_delta_y;
+
+	/* Succeeded: the distance is reported. */
+	*result = vm_value_number((double)number);
+	return 0;
+}
+
+/* Takes a distance into a legacy one: the whole part, held to a long's range. */
+static int32_t
+input_wheel_from_delta(
+	double delta)
+{
+	/* Beyond the range, its end. */
+	if (delta >= 2147483647.0)
+		return INT32_MAX;
+	if (delta <= -2147483648.0)
+		return INT32_MIN;
+
+	/* The whole part (toward 0). */
+	return (int32_t)delta;
+}
+
+/* Takes a legacy distance into a distance: the other way, held to a long's range. */
+static double
+input_delta_from_wheel(
+	int32_t wheel)
+{
+	/* The least long has no long the other way. */
+	if (wheel == INT32_MIN)
+		return 2147483647.0;
+
+	/* The other way. */
+	return (double)-wheel;
 }
 
 /* Reports the other target of a focus change (relatedTarget), or null. */
@@ -840,7 +1092,7 @@ input_related_target(
 	UNUSED_PARAMETER(count);
 
 	/* The event. */
-	status = input_event_this(realm, this_value, &event);
+	status = input_event_this(realm, this_value, BIND_FOCUS_EVENT, &event);
 	if (status != 0)
 		return status;
 
@@ -947,6 +1199,10 @@ input_construct_wheel(
 	struct bind_event *event;
 	struct vm_cell *event_root;
 	vm_value init;
+	vm_value value;
+	int32_t wheel_x;
+	int32_t wheel_y;
+	int present;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -979,6 +1235,34 @@ input_construct_wheel(
 	status = input_init_finite(realm, init, "deltaZ", &event->delta_z);
 	if (status != 0)
 		goto cleanup;
+
+	/* Whether it is a fling's, then the legacy distances. */
+	status = bind_get_option(realm, init, "momentum", &present, &value);
+	if (status != 0)
+		goto cleanup;
+	event->momentum = vm_to_boolean(value);
+	wheel_x = 0;
+	status = input_init_long(realm, init, "wheelDeltaX", &wheel_x);
+	if (status != 0)
+		goto cleanup;
+	wheel_y = 0;
+	status = input_init_long(realm, init, "wheelDeltaY", &wheel_y);
+	if (status != 0)
+		goto cleanup;
+
+	/* A legacy distance not given (0) is the distance's whole part. */
+	event->wheel_delta_x = wheel_x;
+	if (wheel_x == 0)
+		event->wheel_delta_x = input_wheel_from_delta(event->mouse.delta_x);
+	event->wheel_delta_y = wheel_y;
+	if (wheel_y == 0)
+		event->wheel_delta_y = input_wheel_from_delta(event->mouse.delta_y);
+
+	/* A distance not given (0) is the given legacy one the other way. */
+	if (event->mouse.delta_x == 0.0)
+		event->mouse.delta_x = input_delta_from_wheel(wheel_x);
+	if (event->mouse.delta_y == 0.0)
+		event->mouse.delta_y = input_delta_from_wheel(wheel_y);
 
 	/* The initialized event now belongs to the constructor's caller. */
 cleanup:
@@ -1018,21 +1302,23 @@ input_construct_focus(
 	return 0;
 }
 
-/* Finds the event state a getter's this value stands for, throwing a TypeError otherwise. */
+/*
+ * Finds the event state a getter's this value stands for when the event is
+ * of an interface or derives from it, throwing a TypeError otherwise.
+ */
 static int
 input_event_this(
 	struct vm_realm *realm,
 	vm_value this_value,
+	int interface,
 	struct bind_event **event)
 {
 	int status;
 
 	/* The state, or the error of a getter on the wrong object. */
-	*event = bind_event_of(this_value);
-	if (*event == NULL) {
-		status = bind_throw_illegal(realm);
+	status = bind_event_this(realm, this_value, interface, event);
+	if (status != 0)
 		return status;
-	}
 
 	/* Succeeded: the event is found. */
 	return 0;
@@ -1043,6 +1329,7 @@ static int
 input_modifier(
 	struct vm_realm *realm,
 	vm_value this_value,
+	int interface,
 	unsigned modifier,
 	vm_value *result)
 {
@@ -1050,7 +1337,7 @@ input_modifier(
 	int status;
 
 	/* The event. */
-	status = input_event_this(realm, this_value, &event);
+	status = input_event_this(realm, this_value, interface, &event);
 	if (status != 0)
 		return status;
 
@@ -1247,6 +1534,34 @@ input_init_unsigned(
 
 	/* Its number. */
 	status = vm_to_uint32(realm, value, number);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the number is taken. */
+	return 0;
+}
+
+/* Takes a long member of an event's init, when it is there (it stays as it was otherwise). */
+static int
+input_init_long(
+	struct vm_realm *realm,
+	vm_value init,
+	const char *name,
+	int32_t *number)
+{
+	vm_value value;
+	int present;
+	int status;
+
+	/* The member. */
+	status = bind_get_option(realm, init, name, &present, &value);
+	if (status != 0)
+		return status;
+	if (!present)
+		return 0;
+
+	/* Its number. */
+	status = vm_to_int32(realm, value, number);
 	if (status != 0)
 		return status;
 

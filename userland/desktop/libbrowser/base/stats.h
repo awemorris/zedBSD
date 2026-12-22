@@ -40,7 +40,10 @@ enum wb_memory {
  * pass, the root's absolute places, the second pass (the boxes out of the flow) and the rest (scroll, scale, sticky);
  * layout.arena.bytes sums the bytes the arenas of the builds hold.  The layout.flex.* and layout.grid.* counters
  * (BROWSER_LAYOUT_PAR_PROFILE=1 only) add up the containers that no other flex or grid container encloses: their
- * number, their time, and the time of each of their phases.
+ * number, their time, and the time of each of their phases.  The layout.style.ahead.* counters add up what the
+ * passes computed ahead of the walks that keep the styles: the time of the walk that computes them, and the numbers of
+ * styles it computed, predicted to be kept, gave up, saw consumed by the walk that keeps them, saw computed again because
+ * its prediction was wrong, left unused, never visited, or failed.
  */
 enum wb_stat {
 	WB_STAT_JS_LIVE_BYTES,
@@ -88,6 +91,9 @@ enum wb_stat {
 	WB_STAT_NET_BODY_BYTES,
 	WB_STAT_NET_REPLAY_HITS_COUNT,
 	WB_STAT_NET_REPLAY_MISSES_COUNT,
+	WB_STAT_NET_H2_LINKS_COUNT,
+	WB_STAT_NET_H2_STREAMS_COUNT,
+	WB_STAT_NET_H2_FALLBACKS_COUNT,
 	WB_STAT_GPU_FRAMES_COUNT,
 	WB_STAT_GPU_ITEMS_COUNT,
 	WB_STAT_GPU_VERTEX_BYTES,
@@ -164,6 +170,15 @@ enum wb_stat {
 	WB_STAT_LAYOUT_GRID_L_US,
 	WB_STAT_LAYOUT_GRID_ROWS_US,
 	WB_STAT_LAYOUT_GRID_S_US,
+	WB_STAT_LAYOUT_STYLE_AHEAD_US,
+	WB_STAT_LAYOUT_STYLE_AHEAD_COMPUTED_COUNT,
+	WB_STAT_LAYOUT_STYLE_AHEAD_KEPT_COUNT,
+	WB_STAT_LAYOUT_STYLE_AHEAD_STOPPED_COUNT,
+	WB_STAT_LAYOUT_STYLE_AHEAD_CONSUMED_COUNT,
+	WB_STAT_LAYOUT_STYLE_AHEAD_MISPREDICTED_COUNT,
+	WB_STAT_LAYOUT_STYLE_AHEAD_UNUSED_COUNT,
+	WB_STAT_LAYOUT_STYLE_AHEAD_UNVISITED_COUNT,
+	WB_STAT_LAYOUT_STYLE_AHEAD_FAILED_COUNT,
 	WB_STAT_COUNT
 };
 

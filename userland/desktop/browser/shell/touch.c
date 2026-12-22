@@ -74,6 +74,7 @@ static void touch_to_page(struct shell_touch *touch, uint64_t now, unsigned acti
 static unsigned touch_direction(double dx, double dy);
 static uint32_t touch_first_contact(const struct shell_touch *touch);
 static void touch_cancel_fingers(struct shell_touch *touch);
+static void touch_drop_waiting(struct shell_touch *touch);
 
 /*
  * Makes the gestures and the scroller.
@@ -315,6 +316,7 @@ shell_touch_event(
 		kl_gesture_cancel(touch->gesture);
 		touch->followed = 0;
 		touch->held = 0;
+		touch_drop_waiting(touch);
 		touch_cancel_fingers(touch);
 		printf("ZBROWSER TOUCH cancel\n");
 		fflush(stdout);
@@ -786,6 +788,7 @@ touch_gestures(
 
 	/* The touch is over with its last finger. */
 	if (touch->followed == 0U) {
+		touch_drop_waiting(touch);
 		touch->owner = SHELL_TOUCH_OWNER_NONE;
 		memset(touch->fingers, 0, sizeof(touch->fingers));
 	}
@@ -947,6 +950,27 @@ touch_cancel_fingers(
 
 	/* Nobody has the fingers any more. */
 	touch->owner = SHELL_TOUCH_OWNER_NONE;
+}
+
+/*
+ * The fingers left while their drag waited for an answer (the view's of which scroller it moves, or the page's touch-action): the drag
+ * moved nothing, so the view's question for it is closed as the page's scroll.  The view is told the gesture ended once it was asked; a
+ * question it was not given yet is dropped.
+ */
+static void
+touch_drop_waiting(
+	struct shell_touch *touch)
+{
+	if (touch->owner != SHELL_TOUCH_OWNER_WAITING || touch->target != SHELL_TOUCH_TARGET_ASKING || touch->guessed)
+		return;
+	printf("ZBROWSER TOUCH target=page gesture=%u lifted\n", (unsigned)touch->scroll_gesture);
+	fflush(stdout);
+	if (touch->asked)
+		touch->asked = 0;
+	else
+		touch->ended = touch->scroll_gesture;
+	touch->target = SHELL_TOUCH_TARGET_PAGE;
+	touch->scroll_gesture = 0U;
 }
 
 /* Which way the page scrolls for a drag of the fingers by (dx, dy): a bit of SHELL_TOUCH_PAN_* (the fingers up scroll it down). */

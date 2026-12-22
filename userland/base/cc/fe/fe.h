@@ -555,6 +555,17 @@ struct fe_member {
 };
 
 /*
+ * The layout of a struct or union for a type whose alignment is below the
+ * natural alignment of its tag (an aligned attribute of a typedef that lowers
+ * it): one per alignment, kept in a list of the record.
+ */
+struct fe_record_agg {
+	unsigned align;
+	const struct ir_agg *agg;
+	struct fe_record_agg *next;
+};
+
+/*
  * Tag information: what a struct, union or enum declares, shared by every type
  * that names the tag.
  */
@@ -572,7 +583,8 @@ struct fe_record {
 	int has_const_member;		/* any member (recursively) const: not a modifiable lvalue (6.2.2.1) */
 	int has_flexible_member;	/* the last member is a flexible array */
 	int enum_unsigned;		/* ENUM only: no enumerator is negative, so a bit-field of this type reads as unsigned */
-	const struct ir_agg *agg;	/* built on first need by fe_type_agg */
+	const struct ir_agg *agg;	/* built on first need by fe_type_agg, for the natural alignment of the tag only */
+	struct fe_record_agg *aligned_aggs;	/* the layouts built by fe_type_agg for the lower alignments (arena) */
 	const struct fe_type *type;	/* the unqualified type of this tag */
 	struct zc_loc loc;
 	const struct fe_type *enum_underlying;	/* ENUM only: the unqualified integer type the enum is compatible with, whose size, alignment, promotion and arithmetic it has (C23 6.7.3.3p2, p13, p16): the fixed underlying type, or the type chosen when a C23 enum is completed; NULL means int (every enum before C23, and a C23 enum all of whose values fit int) */

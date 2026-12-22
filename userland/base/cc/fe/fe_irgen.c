@@ -37,6 +37,8 @@ static int irgen_stmt_nested(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static void set_scalar(struct fe_value *value, enum ir_type type, struct ir_operand operand);
 static void set_address(struct fe_value *value, struct ir_operand operand, enum ir_type type, int64_t offset, unsigned align, int is_volatile);
 static unsigned reduce_align(unsigned align, int64_t offset);
+static unsigned copy_align(unsigned type_align, unsigned first, unsigned second);
+static void raise_slot_align(struct fe_irgen *gen, uint32_t slot, unsigned align);
 static int type_is_volatile(const struct fe_type *type);
 static int lvalue_is_volatile(const struct fe_expr *expr);
 static int is_float_type(const struct fe_type *type);
@@ -1050,6 +1052,49 @@ reduce_align(
 
 	/* Succeeded: the alignment that survives the move. */
 	return align;
+}
+
+/*
+ * Returns the alignment a copy of an aggregate may assume: the lowest of the
+ * alignment of its type and the known alignments of the two objects.  An
+ * object of a packed structure, or one reached through a pointer to a type of
+ * lower alignment, has a known alignment below that of its type; an alignment
+ * of 0 is not known and lowers nothing.
+ */
+static unsigned
+copy_align(
+	unsigned type_align,
+	unsigned first,
+	unsigned second)
+{
+	unsigned align;
+
+	/* Starts from the type and takes each lower alignment that is known. */
+	align = type_align;
+	if (first != 0 && first < align)
+		align = first;
+
+	/* The second object can lower it further. */
+	if (second != 0 && second < align)
+		align = second;
+
+	/* Succeeded: the alignment both objects have. */
+	return align;
+}
+
+/* Raises the alignment of a frame slot to align; a slot aligned that much already stays. */
+static void
+raise_slot_align(
+	struct fe_irgen *gen,
+	uint32_t slot,
+	unsigned align)
+{
+	struct ir_slot *frame_slot;
+
+	/* Only a lower alignment is raised. */
+	frame_slot = ir_slot_at(gen->func, slot);
+	if (frame_slot->align < align)
+		frame_slot->align = align;
 }
 
 /* Tells whether a read or write of an object of the type must not be removed or merged: 1 or 0. */
@@ -2882,6 +2927,7 @@ gen_conditional(
 	enum ir_type ir_type;
 	ir_vreg result;
 	unsigned align;
+	unsigned arm_align;
 	int is_void;
 	int is_aggregate;
 	int status;
@@ -2890,6 +2936,7 @@ gen_conditional(
 	is_void = 0;
 	is_aggregate = 0;
 	result = 0;
+	arm_align = 0;
 	if (ir_type == IR_VOID)
 		is_void = 1;
 	else if (ir_type == IR_BLK)
@@ -2918,8 +2965,10 @@ gen_conditional(
 
 	if (is_void == 0) {
 		operand = arm.operand;
-		if (is_aggregate != 0)
+		if (is_aggregate != 0) {
 			operand = address_operand(gen, &arm);
+			arm_align = arm.align;
+		}
 
 		if (is_aggregate != 0)
 			emit_copy_to(gen, result, address_ir_type(gen), operand);
@@ -2938,8 +2987,10 @@ gen_conditional(
 
 	if (is_void == 0) {
 		operand = arm.operand;
-		if (is_aggregate != 0)
+		if (is_aggregate != 0) {
 			operand = address_operand(gen, &arm);
+			arm_align = copy_align(fe_type_align(gen->ctx, expr->type), arm_align, arm.align);
+		}
 
 		if (is_aggregate != 0)
 			emit_copy_to(gen, result, address_ir_type(gen), operand);
@@ -2955,7 +3006,8 @@ gen_conditional(
 	if (is_void != 0) {
 		set_none(value);
 	} else if (is_aggregate != 0) {
-		align = fe_type_align(gen->ctx, expr->type);
+		/* The result is the storage of either arm, so it has the lower of their alignments. */
+		align = copy_align(fe_type_align(gen->ctx, expr->type), arm_align, 0);
 		set_address(value, ir_opd_vreg(result), IR_BLK, 0, align, 0);
 	} else {
 		set_scalar(value, ir_type, ir_opd_vreg(result));
@@ -3016,8 +3068,8 @@ gen_assign(
 		source = address_operand(gen, &right);
 		size = fe_type_size(gen->ctx, expr->type, &expr->loc);
 		align = fe_type_align(gen->ctx, expr->type);
-		copy_aggregate(gen, destination, source, size, align, left.is_volatile);
-		set_address(value, destination, IR_BLK, 0, align, 0);
+		copy_aggregate(gen, destination, source, size, copy_align(align, left.align, right.align), left.is_volatile);
+		set_address(value, destination, IR_BLK, 0, copy_align(align, left.align, 0), 0);
 		return 0;
 	}
 
@@ -3328,7 +3380,7 @@ gen_call(
 			slot = temporary_slot(gen, size, align);
 			copy = emit_slot_address(gen, slot);
 			source = address_operand(gen, &argument);
-			copy_aggregate(gen, copy, source, size, align, 0);
+			copy_aggregate(gen, copy, source, size, copy_align(align, argument.align, 0), 0);
 			call_arg->value = copy;
 			call_arg->type = IR_BLK;
 			call_arg->agg = fe_type_agg(gen->ctx, expr->args[index]->type);
@@ -3936,10 +3988,16 @@ gen_function_entry(
 
 		ir_type = fe_type_ir(gen->ctx, parameter_type);
 
-		/* An aggregate arrives in a slot the parameter owns, which is the object's slot. */
+		/*
+		 * An aggregate arrives in a slot the parameter owns, which is the
+		 * object's slot; the slot has the alignment of the type, which an
+		 * aligned attribute of a typedef can make higher than that of the
+		 * layout.
+		 */
 		if (ir_type == IR_BLK) {
 			number = ir_param_add(gen->func, IR_BLK, fe_type_agg(gen->ctx, parameter_type));
 			param = ir_param_at(gen->func, number);
+			raise_slot_align(gen, param->slot, fe_type_align(gen->ctx, parameter_type));
 			if (object != NULL)
 				object->slot = param->slot + 1;
 
@@ -4261,6 +4319,7 @@ gen_initialization(
 			destination = memory_address(gen, base, (int64_t)item->offset);
 			text = address_operand(gen, &source);
 			item_align = fe_type_align(gen->ctx, item->type);
+			item_align = copy_align(item_align, reduce_align(align, (int64_t)item->offset), source.align);
 			copy_aggregate(gen, destination, text, size, item_align, 0);
 			continue;
 		}
@@ -4298,8 +4357,13 @@ gen_return(
 	struct fe_irgen *gen,
 	const struct fe_stmt *stmt)
 {
+	const struct fe_type *return_type;
 	struct fe_value value;
 	struct ir_operand result;
+	struct ir_operand copy;
+	uint64_t size;
+	unsigned align;
+	uint32_t slot;
 	int status;
 
 	/* A return with no value leaves a function that returns nothing, or a value that must not be used. */
@@ -4322,6 +4386,23 @@ gen_return(
 	result = value.operand;
 	if (value.kind == FE_VALUE_ADDRESS)
 		result = address_operand(gen, &value);
+
+	/*
+	 * The code generators read a returned aggregate as an object of the
+	 * alignment of the return type, so one of a lower alignment (a member of a
+	 * packed structure) is copied to a temporary of that alignment first.
+	 */
+	if (value.kind == FE_VALUE_ADDRESS && value.type == IR_BLK) {
+		return_type = gen->function->type->base;
+		align = fe_type_align(gen->ctx, return_type);
+		if (value.align != 0 && value.align < align) {
+			size = fe_type_size(gen->ctx, return_type, &stmt->loc);
+			slot = temporary_slot(gen, size, align);
+			copy = emit_slot_address(gen, slot);
+			copy_aggregate(gen, copy, result, size, value.align, 0);
+			result = copy;
+		}
+	}
 
 	current_block(gen);
 	ir_emit_ret(&gen->builder, result);
@@ -6581,7 +6662,7 @@ gen_complex_compound(
 		real = convert_operand(gen, real, part, left_part);
 		imag = convert_operand(gen, imag, part, left_part);
 		complex_store(gen, &left, left_type, real, imag);
-		align = fe_type_align(gen->ctx, left_type);
+		align = copy_align(fe_type_align(gen->ctx, left_type), left.align, 0);
 		set_address(value, address_operand(gen, &left), IR_BLK, 0, align, 0);
 		return 0;
 	}

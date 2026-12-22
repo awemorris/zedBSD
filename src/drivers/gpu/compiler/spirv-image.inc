@@ -167,9 +167,11 @@ drv_gpu_spirv_add_constant_uniform(
 		return error;
 	}
 
-	/* The uniform, with what its kind needs. */
+	/* The uniform, with what its kind needs; a full list refuses it. */
 	uniform = &parser->ir->uniforms[parser->ir->uniform_count];
-	drv_gpu_spirv_add_uniform(parser, id, kind);
+	error = drv_gpu_spirv_add_uniform(parser, id, kind);
+	if (error != 0)
+		return error;
 	uniform->format = format;
 	if (kind == DRV_GPU_IR_UNIFORM_INPUT_ATTACHMENT) {
 		if (variable->input_attachment_index == 0U) {

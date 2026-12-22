@@ -109,6 +109,9 @@ static const char *const stats_names[] = {
 	"net.body.bytes",
 	"net.replay.hits.count",
 	"net.replay.misses.count",
+	"net.h2.links.count",
+	"net.h2.streams.count",
+	"net.h2.fallbacks.count",
 	"gpu.frames.count",
 	"gpu.items.count",
 	"gpu.vertex.bytes",
@@ -184,7 +187,16 @@ static const char *const stats_names[] = {
 	"layout.grid.columns.us",
 	"layout.grid.l.us",
 	"layout.grid.rows.us",
-	"layout.grid.s.us"
+	"layout.grid.s.us",
+	"layout.style.ahead.us",
+	"layout.style.ahead.computed",
+	"layout.style.ahead.kept",
+	"layout.style.ahead.stopped",
+	"layout.style.ahead.consumed",
+	"layout.style.ahead.mispredicted",
+	"layout.style.ahead.unused",
+	"layout.style.ahead.unvisited",
+	"layout.style.ahead.failed"
 };
 
 _Static_assert(sizeof(stats_names) / sizeof(stats_names[0]) == WB_STAT_COUNT, "every counter has a name, in the order of enum wb_stat");

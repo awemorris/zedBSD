@@ -510,11 +510,11 @@
 #define MAX_CONSTRUCT_DEPTH 32U
 
 /*
- * The deepest nesting of loops the parser follows, and the most loops of a
- * function.
+ * The deepest nesting of loops the parser follows, and the entries the list
+ * of the ended loops' value ranges starts with (it grows).
  */
 #define MAX_LOOP_DEPTH 8U
-#define MAX_LOOPS 64U
+#define CLOSED_LOOPS_FIRST 16U
 
 /*
  * The most IR instructions a shader may lower to.  A longer stream is
@@ -529,6 +529,18 @@
 
 /* The most phis a loop header may have. */
 #define MAX_LOOP_PHIS 32U
+
+/*
+ * The scan of a loop's instructions (drv_gpu_spirv_loop_stores()): a
+ * variable the loop may write has LOOP_STORED in its entry; a pointer the
+ * loop makes has its variable plus one.
+ */
+#define LOOP_STORED 0x80000000U
+
+/* Access chains the loop scan follows to their variable. */
+#define OP_IN_BOUNDS_ACCESS_CHAIN 66U
+#define OP_PTR_ACCESS_CHAIN 67U
+#define OP_IN_BOUNDS_PTR_ACCESS_CHAIN 70U
 
 /*
  * The most members a structure type, or constituents a composite constant,
@@ -579,6 +591,23 @@
 
 /* The deepest nesting of arrays and structures a type may have. */
 #define MAX_TYPE_DEPTH 8U
+
+/*
+ * The deepest nesting a type declaration may have, counting every vector,
+ * matrix, array, pointer and structure level (see
+ * drv_gpu_spirv_type_nesting()).  Every walk of a type recurses at most this
+ * deep, so a module cannot exhaust the stack with a chain of types; it is
+ * twice what any walk that measures a type follows.
+ */
+#define MAX_DECLARED_TYPE_DEPTH (2U * MAX_TYPE_DEPTH)
+
+/*
+ * The most IR instructions the stream may hold at any moment.  The stream is
+ * refused past MAX_IR_INSTRUCTIONS after each SPIR-V instruction; this bound
+ * stops one instruction's lowering from growing the stream without limit
+ * before that check is reached.
+ */
+#define MAX_IR_STREAM (4U * MAX_IR_INSTRUCTIONS)
 
 /*
  * The interface locations a shader's own inputs and outputs may use: below the
@@ -850,6 +879,41 @@ struct drv_gpu_spirv_id {
 	uint32_t stride;
 
 	/*
+	 * A type: how deeply it nests, every vector, matrix, array, pointer and
+	 * structure level counted (drv_gpu_spirv_type_nesting()); set when the
+	 * type is declared.
+	 */
+	uint8_t nesting;
+
+	/*
+	 * A type, once measured (drv_gpu_spirv_type_measure()): `measured` is 1
+	 * when it is made of scalars, 2 when it is not, 0 before the first
+	 * measure; `measured_scalars` and `measured_locations` are its scalars
+	 * and interface locations, and `measured_depth` how deeply its arrays
+	 * and structures nest.  A declared type never changes, so its first
+	 * measure holds for the rest of the parse.
+	 */
+	uint8_t measured;
+	uint8_t measured_depth;
+	uint32_t measured_scalars;
+	uint32_t measured_locations;
+
+	/*
+	 * A type: whether it holds a 16-bit integer at any depth, 1 when not,
+	 * 2 when it does, 0 before it is first asked
+	 * (drv_gpu_spirv_type_int16_anywhere()).
+	 */
+	uint8_t int16_state;
+
+	/*
+	 * A type: its bytes in shared memory's layout once measured
+	 * (drv_gpu_spirv_shared_bytes(), 0 when it is not laid out), and
+	 * whether it has been (`shared_measured` nonzero).
+	 */
+	uint8_t shared_measured;
+	uint32_t shared_size;
+
+	/*
 	 * Uniform blocks and storage buffers: the index of the block in the
 	 * IR's uniform list; an array of descriptors: of its first element's,
 	 * and once a pointer chose a constant element, of that element's.
@@ -1070,6 +1134,15 @@ struct drv_gpu_spirv_parser {
 	/* What the parse lowers beyond the shared profile (DRV_GPU_SPIRV_FEATURE_*). */
 	uint32_t features;
 
+	/*
+	 * The entries of every structure's and composite constant's member
+	 * table together (drv_gpu_spirv_members_reserve()), held to the
+	 * module's word count: a structure or a composite names each member in
+	 * a word of its own, so a module that asks for more names members that
+	 * do not exist.
+	 */
+	uint32_t member_entries;
+
 	/* Instruction slots of ir->instructions. */
 	uint32_t capacity;
 
@@ -1138,9 +1211,13 @@ struct drv_gpu_spirv_parser {
 	uint32_t carried_count;
 	uint32_t carried_capacity;
 
-	/* The value ranges of the loops that have ended. */
-	struct drv_gpu_spirv_range closed[MAX_LOOPS];
+	/*
+	 * The value ranges of the loops that have ended, in order and apart (a
+	 * loop's range takes in those of the loops that ended inside it).
+	 */
+	struct drv_gpu_spirv_range *closed;
 	uint32_t closed_count;
+	uint32_t closed_capacity;
 
 	/*
 	 * The shared constants the lowering introduces: 0.0, 1.0 and true, and
@@ -1214,17 +1291,20 @@ static int drv_gpu_spirv_declare_entry_point(struct drv_gpu_spirv_parser *parser
 static int drv_gpu_spirv_declare_decoration(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_declare_member_decoration(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_declare_type(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
+static struct drv_gpu_spirv_id *drv_gpu_spirv_declared_type(struct drv_gpu_spirv_parser *parser, uint32_t type_id);
+static struct drv_gpu_spirv_id *drv_gpu_spirv_member_type(struct drv_gpu_spirv_parser *parser, uint32_t type_id);
 static int drv_gpu_spirv_declare_constant(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_declare_constant_bool(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode);
 static int drv_gpu_spirv_declare_undef(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_declare_constant_null(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_null_scalars(struct drv_gpu_spirv_parser *parser, uint32_t type_id, uint32_t *scalars, uint32_t capacity, uint32_t *filled, uint32_t depth);
 static int drv_gpu_spirv_declare_constant_composite(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
+static int drv_gpu_spirv_constituent_fits(struct drv_gpu_spirv_parser *parser, uint32_t constituent_type, uint32_t part_type);
 static int drv_gpu_spirv_declare_variable(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_decoration_ignored(uint32_t decoration);
 static int drv_gpu_spirv_add_io(struct drv_gpu_spirv_parser *parser, uint32_t id, uint32_t type_id, int is_input, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_add_io_run(struct drv_gpu_spirv_parser *parser, int is_input, uint32_t location, uint32_t count, uint32_t components, uint32_t flat, uint32_t noperspective, uint32_t centroid);
-static void drv_gpu_spirv_add_uniform(struct drv_gpu_spirv_parser *parser, uint32_t id, uint32_t kind);
+static int drv_gpu_spirv_add_uniform(struct drv_gpu_spirv_parser *parser, uint32_t id, uint32_t kind);
 static int drv_gpu_spirv_pass_body(struct drv_gpu_spirv_parser *parser);
 static int drv_gpu_spirv_lower(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
 static void drv_gpu_spirv_mark_no_contraction(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t first);
@@ -1232,6 +1312,8 @@ static int drv_gpu_spirv_lower_variable(struct drv_gpu_spirv_parser *parser, con
 static int drv_gpu_spirv_declare_private(struct drv_gpu_spirv_parser *parser, struct drv_gpu_spirv_id *record, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_lower_access_chain(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_chain_block(struct drv_gpu_spirv_parser *parser, struct drv_gpu_spirv_id *record, struct drv_gpu_spirv_id *pointee, struct drv_gpu_spirv_id *index_record, uint32_t index_id, uint32_t opcode, uint32_t offset);
+static int drv_gpu_spirv_offset_add(uint32_t *byte_offset, uint64_t step);
+static int drv_gpu_spirv_block_place(const struct drv_gpu_spirv_id *pointer, uint32_t columns, uint32_t column_index, uint32_t row, uint32_t *place);
 static int drv_gpu_spirv_chain_scalars(struct drv_gpu_spirv_parser *parser, struct drv_gpu_spirv_id *record, struct drv_gpu_spirv_id *pointee, struct drv_gpu_spirv_id *index_record, uint32_t index_id, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_chain_dynamic(struct drv_gpu_spirv_parser *parser, struct drv_gpu_spirv_id *record, struct drv_gpu_spirv_id *pointee, uint32_t index_id, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_lower_load(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
@@ -1300,6 +1382,8 @@ static int drv_gpu_spirv_lower_query(struct drv_gpu_spirv_parser *parser, const 
 static int drv_gpu_spirv_lower_label(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_find_loop_merge(struct drv_gpu_spirv_parser *parser, uint32_t offset, uint32_t *merge, uint32_t *continue_target);
 static int drv_gpu_spirv_loop_open(struct drv_gpu_spirv_parser *parser, uint32_t header, uint32_t merge, uint32_t continue_target, uint32_t *predicate, uint32_t opcode, uint32_t offset);
+static int drv_gpu_spirv_loop_stores(struct drv_gpu_spirv_parser *parser, uint32_t offset, uint32_t merge, uint32_t **marks);
+static uint32_t drv_gpu_spirv_loop_variable(struct drv_gpu_spirv_parser *parser, const uint32_t *marks, uint32_t id);
 static void drv_gpu_spirv_loop_begin(struct drv_gpu_spirv_parser *parser, struct drv_gpu_spirv_loop *loop);
 static int drv_gpu_spirv_lower_loop_merge(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_loop_back_edge(struct drv_gpu_spirv_parser *parser, uint32_t predicate, uint32_t opcode, uint32_t offset);
@@ -1333,12 +1417,14 @@ static uint32_t drv_gpu_spirv_int_components(struct drv_gpu_spirv_parser *parser
 static uint32_t drv_gpu_spirv_bool_components(struct drv_gpu_spirv_parser *parser, uint32_t type_id);
 static uint32_t drv_gpu_spirv_value_components(struct drv_gpu_spirv_parser *parser, uint32_t type_id);
 static int drv_gpu_spirv_type_has_int16(struct drv_gpu_spirv_parser *parser, uint32_t type_id, uint32_t depth);
+static int drv_gpu_spirv_type_int16_anywhere(struct drv_gpu_spirv_parser *parser, struct drv_gpu_spirv_id *type);
 static uint32_t drv_gpu_spirv_int_width(struct drv_gpu_spirv_parser *parser, uint32_t type_id);
 static uint32_t drv_gpu_spirv_operand_int_width(struct drv_gpu_spirv_parser *parser, uint32_t id);
 static uint32_t drv_gpu_spirv_extend16(struct drv_gpu_spirv_parser *parser, uint32_t value, uint32_t width, int is_signed);
 static uint32_t drv_gpu_spirv_matrix_components(struct drv_gpu_spirv_parser *parser, uint32_t type_id);
 static uint32_t drv_gpu_spirv_float_components_wide(struct drv_gpu_spirv_parser *parser, uint32_t type_id);
 static int drv_gpu_spirv_type_size(struct drv_gpu_spirv_parser *parser, uint32_t type_id, uint32_t depth, uint32_t *scalars, uint32_t *locations);
+static int drv_gpu_spirv_type_measure(struct drv_gpu_spirv_parser *parser, uint32_t type_id, uint32_t *scalars, uint32_t *locations);
 static uint32_t drv_gpu_spirv_aggregate_scalars(struct drv_gpu_spirv_parser *parser, uint32_t type_id);
 static int drv_gpu_spirv_type_step(struct drv_gpu_spirv_parser *parser, uint32_t type_id, uint32_t index, uint32_t *next_type, uint32_t *scalar_offset, uint32_t *io_offset, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_io_map(struct drv_gpu_spirv_parser *parser, uint32_t type_id, uint32_t depth, uint32_t base, uint32_t *map, uint32_t *count, uint32_t capacity);
@@ -1357,6 +1443,7 @@ static uint32_t drv_gpu_spirv_new_value(struct drv_gpu_spirv_parser *parser);
 static uint32_t drv_gpu_spirv_operand(struct drv_gpu_spirv_parser *parser, uint32_t id, uint32_t comp[4]);
 static uint32_t drv_gpu_spirv_operand_wide(struct drv_gpu_spirv_parser *parser, uint32_t id, uint32_t comp[MAX_COMPONENTS]);
 static uint32_t drv_gpu_spirv_operand_scalars(struct drv_gpu_spirv_parser *parser, uint32_t id, uint32_t *comp, uint32_t capacity);
+static uint32_t drv_gpu_spirv_operand_scalars_at(struct drv_gpu_spirv_parser *parser, uint32_t id, uint32_t *comp, uint32_t capacity, uint32_t depth);
 static uint32_t *drv_gpu_spirv_value_scalars(struct drv_gpu_spirv_id *record);
 static uint32_t drv_gpu_spirv_operand_aggregate(struct drv_gpu_spirv_parser *parser, uint32_t id, uint32_t small[MAX_COMPONENTS], uint32_t **scalars, uint32_t **table);
 static int drv_gpu_spirv_insert_part(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, const uint32_t *object, uint32_t object_count, const uint32_t *composite, uint32_t composite_count, uint32_t opcode, uint32_t offset);
@@ -1364,6 +1451,7 @@ static int drv_gpu_spirv_is_wide_value(struct drv_gpu_spirv_parser *parser, uint
 static int drv_gpu_spirv_store_wide_local(struct drv_gpu_spirv_parser *parser, const struct drv_gpu_spirv_id *pointer, const struct drv_gpu_spirv_id *variable, uint32_t value, uint32_t components);
 static int drv_gpu_spirv_extract_part(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, const uint32_t *composite, uint32_t composite_count, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_escaped(struct drv_gpu_spirv_parser *parser, uint32_t value);
+static int drv_gpu_spirv_grow_closed(struct drv_gpu_spirv_parser *parser);
 static uint32_t drv_gpu_spirv_constant_operand(struct drv_gpu_spirv_parser *parser, struct drv_gpu_spirv_id *record, uint32_t comp[MAX_COMPONENTS]);
 static struct drv_gpu_spirv_id * drv_gpu_spirv_result(struct drv_gpu_spirv_parser *parser, uint32_t id, uint32_t type_id, uint32_t count, int fresh);
 static struct drv_gpu_spirv_id * drv_gpu_spirv_result_wide(struct drv_gpu_spirv_parser *parser, uint32_t id, uint32_t type_id, uint32_t count, int fresh);
@@ -1382,6 +1470,7 @@ static int drv_gpu_spirv_lower_array_length(struct drv_gpu_spirv_parser *parser,
 static const char *drv_gpu_spirv_compute_refusal(uint32_t opcode);
 static int drv_gpu_spirv_declare_shared(struct drv_gpu_spirv_parser *parser, struct drv_gpu_spirv_id *record, uint32_t opcode, uint32_t offset);
 static uint32_t drv_gpu_spirv_shared_bytes(struct drv_gpu_spirv_parser *parser, uint32_t type_id);
+static uint32_t drv_gpu_spirv_shared_bytes_of(struct drv_gpu_spirv_parser *parser, struct drv_gpu_spirv_id *type);
 static int drv_gpu_spirv_chain_shared(struct drv_gpu_spirv_parser *parser, struct drv_gpu_spirv_id *record, struct drv_gpu_spirv_id *pointee, struct drv_gpu_spirv_id *index_record, uint32_t index_id, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_lower_shared(struct drv_gpu_spirv_parser *parser, const uint32_t *word, const struct drv_gpu_spirv_id *pointer, const uint32_t *scalars, uint32_t components, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_semantics(struct drv_gpu_spirv_parser *parser, uint32_t semantics_id, uint32_t *fences, uint32_t opcode, uint32_t offset);
@@ -1429,7 +1518,7 @@ static int drv_gpu_spirv_lower_image_read(struct drv_gpu_spirv_parser *parser, c
 static int drv_gpu_spirv_lower_image_write(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_lower_query_samples(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
 static int drv_gpu_spirv_lower_texel_pointer(struct drv_gpu_spirv_parser *parser, const uint32_t *word, uint32_t count, uint32_t opcode, uint32_t offset);
-static int drv_gpu_spirv_members_reserve(struct drv_gpu_spirv_id *record, uint32_t count);
+static int drv_gpu_spirv_members_reserve(struct drv_gpu_spirv_parser *parser, struct drv_gpu_spirv_id *record, uint32_t count);
 static const struct drv_gpu_spirv_member *drv_gpu_spirv_member_of(const struct drv_gpu_spirv_id *record, uint32_t index);
 static void drv_gpu_spirv_free_ids(struct drv_gpu_spirv_parser *parser);
 static void drv_gpu_spirv_mark_invariant(struct drv_gpu_spirv_parser *parser);
@@ -1898,6 +1987,13 @@ drv_gpu_spirv_parse_module(
 		parser->capacity =
 		    parser->body_instructions * IR_PER_INSTRUCTION +
 		    IR_PER_INSTRUCTION;
+
+		/*
+		 * A body of many instructions that lower to nothing (a debug
+		 * line, a no-op) starts no larger than a shader may lower to.
+		 */
+		if (parser->body_instructions > MAX_IR_INSTRUCTIONS / IR_PER_INSTRUCTION)
+			parser->capacity = MAX_IR_INSTRUCTIONS + IR_PER_INSTRUCTION;
 		ir->instructions =
 		    kern_calloc(parser->capacity, sizeof(*ir->instructions));
 		if (ir->instructions == NULL)
@@ -1939,6 +2035,8 @@ drv_gpu_spirv_parse_module(
 		kern_free(parser->carried);
 	if (parser->slots != NULL)
 		kern_free(parser->slots);
+	if (parser->closed != NULL)
+		kern_free(parser->closed);
 
 	/*
 	 * A failed parse reports the refused instruction and releases
@@ -2295,11 +2393,14 @@ drv_gpu_spirv_declare(
 		return 0;
 
 	case OP_EXT_INST_IMPORT:
-		/* An extended instruction set: only its id is recorded. */
+		/*
+		 * An extended instruction set: only its id, which must not be
+		 * defined yet, is recorded.
+		 */
 		record = NULL;
 		if (count >= 2U)
 			record = drv_gpu_spirv_id(parser, word[1]);
-		if (record == NULL)
+		if (record == NULL || record->kind != ID_NONE)
 			return EINVAL;
 		record->kind = ID_EXT_SET;
 		return 0;
@@ -2553,6 +2654,13 @@ drv_gpu_spirv_declare_member_decoration(
 	if (record == NULL)
 		return EINVAL;
 
+	/*
+	 * Only a structure has members: the decoration comes before the
+	 * structure is declared, or names one declared already.
+	 */
+	if (record->kind != ID_NONE && record->kind != ID_TYPE_STRUCT)
+		return EINVAL;
+
 	/* Refuses a member beyond the member table. */
 	member = word[2];
 	if (member >= MAX_MEMBERS) {
@@ -2569,7 +2677,7 @@ drv_gpu_spirv_declare_member_decoration(
 	}
 
 	/* Makes room in the structure's table for the member. */
-	error = drv_gpu_spirv_members_reserve(record, member + 1U);
+	error = drv_gpu_spirv_members_reserve(parser, record, member + 1U);
 	if (error != 0)
 		return error;
 	entry = &record->members[member];
@@ -2621,7 +2729,12 @@ drv_gpu_spirv_declare_member_decoration(
 	return 0;
 }
 
-/* Records one type declaration. */
+/*
+ * Records one type declaration.  Its id must be fresh, and every type it is
+ * made of declared before it, as SPIR-V orders them: a type never names
+ * itself or a later one, so every walk of a type ends, and its nesting is
+ * bounded by MAX_DECLARED_TYPE_DEPTH.
+ */
 static int
 drv_gpu_spirv_declare_type(
 	struct drv_gpu_spirv_parser *parser,
@@ -2633,16 +2746,19 @@ drv_gpu_spirv_declare_type(
 	int error;
 	struct drv_gpu_spirv_id *record;
 	struct drv_gpu_spirv_id *length;
+	struct drv_gpu_spirv_id *part;
+	uint32_t nesting;
 	uint32_t index;
 
-	/* Resolves the declared type's id. */
+	/* Resolves the declared type's id, which must not be defined yet. */
 	record = NULL;
 	if (count >= 2U)
 		record = drv_gpu_spirv_id(parser, word[1]);
-	if (record == NULL)
+	if (record == NULL || record->kind != ID_NONE)
 		return EINVAL;
 
-	/* Records the type by its kind. */
+	/* Records the type by its kind; a leaf nests nothing. */
+	nesting = 0U;
 	switch (opcode) {
 	case OP_TYPE_VOID:
 		record->kind = ID_TYPE_VOID;
@@ -2659,9 +2775,16 @@ drv_gpu_spirv_declare_type(
 	case OP_TYPE_IMAGE:
 		/*
 		 * An image: the type of its texels, its Dim and whether it is
-		 * Arrayed.
+		 * Arrayed.  The texel type is a numeric scalar or void.
 		 */
 		if (count < 9U)
+			return EINVAL;
+		part = drv_gpu_spirv_declared_type(parser, word[2]);
+		if (part == NULL)
+			return EINVAL;
+		if (part->kind != ID_TYPE_INT &&
+		    part->kind != ID_TYPE_FLOAT &&
+		    part->kind != ID_TYPE_VOID)
 			return EINVAL;
 		record->kind = ID_TYPE_IMAGE;
 		record->type = word[2];
@@ -2692,14 +2815,22 @@ drv_gpu_spirv_declare_type(
 		break;
 
 	case OP_TYPE_VECTOR:
-		/* A vector of two to four components. */
+		/* A vector of two to four components of a scalar type. */
 		if (count < 4U)
 			return EINVAL;
 		if (word[3] < 2U || word[3] > 4U)
 			return EINVAL;
+		part = drv_gpu_spirv_declared_type(parser, word[2]);
+		if (part == NULL)
+			return EINVAL;
+		if (part->kind != ID_TYPE_INT &&
+		    part->kind != ID_TYPE_FLOAT &&
+		    part->kind != ID_TYPE_BOOL)
+			return EINVAL;
 		record->kind = ID_TYPE_VECTOR;
 		record->type = word[2];
 		record->count = (uint8_t)word[3];
+		nesting = part->nesting + 1U;
 		break;
 
 	case OP_TYPE_MATRIX:
@@ -2708,14 +2839,21 @@ drv_gpu_spirv_declare_type(
 			return EINVAL;
 		if (word[3] < 2U || word[3] > 4U)
 			return EINVAL;
+		part = drv_gpu_spirv_declared_type(parser, word[2]);
+		if (part == NULL || part->kind != ID_TYPE_VECTOR)
+			return EINVAL;
 		record->kind = ID_TYPE_MATRIX;
 		record->type = word[2];
 		record->count = (uint8_t)word[3];
+		nesting = part->nesting + 1U;
 		break;
 
 	case OP_TYPE_SAMPLED_IMAGE:
 		/* A combined image sampler of an image type. */
 		if (count < 3U)
+			return EINVAL;
+		part = drv_gpu_spirv_declared_type(parser, word[2]);
+		if (part == NULL || part->kind != ID_TYPE_IMAGE)
 			return EINVAL;
 		record->kind = ID_TYPE_SAMPLED_IMAGE;
 		record->type = word[2];
@@ -2727,14 +2865,16 @@ drv_gpu_spirv_declare_type(
 		 */
 		if (count < 4U)
 			return EINVAL;
+		part = drv_gpu_spirv_member_type(parser, word[2]);
 		length = drv_gpu_spirv_id(parser, word[3]);
-		if (length == NULL)
+		if (part == NULL || length == NULL)
 			return EINVAL;
 		record->kind = ID_TYPE_ARRAY;
 		record->type = word[2];
 		record->length = 0U;
 		if (length->kind == ID_CONSTANT)
 			record->length = length->constant;
+		nesting = part->nesting + 1U;
 		break;
 
 	case OP_TYPE_RUNTIME_ARRAY:
@@ -2744,9 +2884,13 @@ drv_gpu_spirv_declare_type(
 		 */
 		if (count < 3U)
 			return EINVAL;
+		part = drv_gpu_spirv_member_type(parser, word[2]);
+		if (part == NULL)
+			return EINVAL;
 		record->kind = ID_TYPE_ARRAY;
 		record->type = word[2];
 		record->length = 0U;
+		nesting = part->nesting + 1U;
 		break;
 
 	case OP_TYPE_STRUCT:
@@ -2764,8 +2908,17 @@ drv_gpu_spirv_declare_type(
 			return error;
 		}
 
+		/* Every member is a type declared before; the deepest decides. */
+		for (index = 0U; index < count - 2U; index++) {
+			part = drv_gpu_spirv_member_type(parser, word[2U + index]);
+			if (part == NULL)
+				return EINVAL;
+			if (part->nesting + 1U > nesting)
+				nesting = part->nesting + 1U;
+		}
+
 		/* Makes room for every member beside its decorations. */
-		error = drv_gpu_spirv_members_reserve(record, count - 2U);
+		error = drv_gpu_spirv_members_reserve(parser, record, count - 2U);
 		if (error != 0)
 			return error;
 
@@ -2782,9 +2935,13 @@ drv_gpu_spirv_declare_type(
 		/* A pointer: its storage class and pointee type. */
 		if (count < 4U)
 			return EINVAL;
+		part = drv_gpu_spirv_member_type(parser, word[3]);
+		if (part == NULL)
+			return EINVAL;
 		record->kind = ID_TYPE_POINTER;
 		record->storage = (uint16_t)word[2];
 		record->type = word[3];
+		nesting = part->nesting + 1U;
 		break;
 
 	default:
@@ -2792,8 +2949,68 @@ drv_gpu_spirv_declare_type(
 		return EINVAL;
 	}
 
+	/* Refuses a type nested deeper than any walk of it may go. */
+	if (nesting > MAX_DECLARED_TYPE_DEPTH) {
+		record->kind = ID_NONE;
+
+		/* Records the refusal in the caller's diagnostic. */
+		error = drv_gpu_spirv_refuse(parser,
+					     opcode,
+					     offset,
+					     "type nested deeper than supported");
+		return error;
+	}
+	record->nesting = (uint8_t)nesting;
+
 	/* Succeeded: the type is recorded. */
 	return 0;
+}
+
+/*
+ * Returns the record of a type declared before, or NULL for an id that is
+ * not one.
+ */
+static struct drv_gpu_spirv_id *
+drv_gpu_spirv_declared_type(
+	struct drv_gpu_spirv_parser *parser,
+	uint32_t type_id)
+{
+	struct drv_gpu_spirv_id *type;
+
+	/* Resolves the id, which must be a type. */
+	type = drv_gpu_spirv_id(parser, type_id);
+	if (type == NULL)
+		return NULL;
+	if (type->kind < ID_TYPE_VOID || type->kind > ID_TYPE_FUNCTION)
+		return NULL;
+
+	/* Succeeded: the id names a declared type. */
+	return type;
+}
+
+/*
+ * Returns the record of a type declared before that may be what an array,
+ * a structure or a pointer holds -- any type but void and a function type
+ * -- or NULL.
+ */
+static struct drv_gpu_spirv_id *
+drv_gpu_spirv_member_type(
+	struct drv_gpu_spirv_parser *parser,
+	uint32_t type_id)
+{
+	struct drv_gpu_spirv_id *type;
+
+	/* Resolves the declared type. */
+	type = drv_gpu_spirv_declared_type(parser, type_id);
+	if (type == NULL)
+		return NULL;
+
+	/* Void and a function type hold no data. */
+	if (type->kind == ID_TYPE_VOID || type->kind == ID_TYPE_FUNCTION)
+		return NULL;
+
+	/* Succeeded: a type that data can be of. */
+	return type;
 }
 
 /* Records a scalar constant: 32-bit int or float. */
@@ -2807,12 +3024,20 @@ drv_gpu_spirv_declare_constant(
 {
 	int error;
 	struct drv_gpu_spirv_id *record;
+	struct drv_gpu_spirv_id *type;
 
-	/* Resolves the constant's result id. */
+	/* Resolves the constant's result id, which must not be defined yet. */
 	record = NULL;
 	if (count >= 4U)
 		record = drv_gpu_spirv_id(parser, word[2]);
-	if (record == NULL)
+	if (record == NULL || record->kind != ID_NONE)
+		return EINVAL;
+
+	/* The constant is of a numeric scalar type declared before. */
+	type = drv_gpu_spirv_declared_type(parser, word[1]);
+	if (type == NULL)
+		return EINVAL;
+	if (type->kind != ID_TYPE_INT && type->kind != ID_TYPE_FLOAT)
 		return EINVAL;
 
 	/*
@@ -2852,12 +3077,18 @@ drv_gpu_spirv_declare_constant_bool(
 	uint32_t opcode)
 {
 	struct drv_gpu_spirv_id *record;
+	struct drv_gpu_spirv_id *type;
 
-	/* Resolves the constant's result id. */
+	/* Resolves the constant's result id, which must not be defined yet. */
 	record = NULL;
 	if (count >= 3U)
 		record = drv_gpu_spirv_id(parser, word[2]);
-	if (record == NULL)
+	if (record == NULL || record->kind != ID_NONE)
+		return EINVAL;
+
+	/* The constant is of the Boolean type declared before. */
+	type = drv_gpu_spirv_declared_type(parser, word[1]);
+	if (type == NULL || type->kind != ID_TYPE_BOOL)
 		return EINVAL;
 
 	/* Records the constant's type and the bits of its value. */
@@ -2890,11 +3121,11 @@ drv_gpu_spirv_declare_undef(
 	struct drv_gpu_spirv_id *record;
 	uint32_t components;
 
-	/* Resolves the undefined value's result id. */
+	/* Resolves the undefined value's result id, which must not be defined yet. */
 	record = NULL;
 	if (count == 3U)
 		record = drv_gpu_spirv_id(parser, word[2]);
-	if (record == NULL)
+	if (record == NULL || record->kind != ID_NONE)
 		return EINVAL;
 
 	/* Only a scalar or a vector reads as one repeated constant. */
@@ -2940,11 +3171,11 @@ drv_gpu_spirv_declare_constant_null(
 	uint32_t components;
 	uint32_t scalars;
 
-	/* Resolves the constant's result id. */
+	/* Resolves the constant's result id, which must not be defined yet. */
 	record = NULL;
 	if (count == 3U)
 		record = drv_gpu_spirv_id(parser, word[2]);
-	if (record == NULL)
+	if (record == NULL || record->kind != ID_NONE)
 		return EINVAL;
 
 	/* A scalar or a vector is one repeated constant of zero bits. */
@@ -3079,7 +3310,10 @@ drv_gpu_spirv_null_scalars(
  * Records a composite constant: a vector of scalar constants, a matrix of
  * vector constants, or an array or a structure of constants.  Its scalars
  * are its constituents' in order, as a value's are (see
- * drv_gpu_spirv_type_size()).
+ * drv_gpu_spirv_type_size()).  The id must be fresh, and each constituent a
+ * constant declared before whose shape is the part of the type it stands
+ * for (drv_gpu_spirv_constituent_fits()), so the composite has as many
+ * scalars as its type and nests no deeper than its type does.
  */
 static int
 drv_gpu_spirv_declare_constant_composite(
@@ -3091,14 +3325,18 @@ drv_gpu_spirv_declare_constant_composite(
 {
 	int error;
 	struct drv_gpu_spirv_id *record;
+	struct drv_gpu_spirv_id *type;
 	struct drv_gpu_spirv_id *constituent;
+	uint32_t parts;
+	uint32_t part_type;
 	uint32_t index;
+	int fits;
 
-	/* Resolves the constant's result id. */
+	/* Resolves the constant's result id, which must not be defined yet. */
 	record = NULL;
 	if (count >= 3U)
 		record = drv_gpu_spirv_id(parser, word[2]);
-	if (record == NULL)
+	if (record == NULL || record->kind != ID_NONE)
 		return EINVAL;
 
 	/*
@@ -3115,6 +3353,34 @@ drv_gpu_spirv_declare_constant_composite(
 		    opcode,
 		    offset,
 		    "constant composite of more constituents than supported");
+		return error;
+	}
+
+	/*
+	 * The type is a vector, a matrix, an array or a structure declared
+	 * before, with as many parts as the composite has constituents.
+	 */
+	type = drv_gpu_spirv_declared_type(parser, word[1]);
+	if (type == NULL)
+		return EINVAL;
+	parts = 0U;
+	if (type->kind == ID_TYPE_VECTOR ||
+	    type->kind == ID_TYPE_MATRIX ||
+	    type->kind == ID_TYPE_STRUCT) {
+		parts = type->count;
+	} else if (type->kind == ID_TYPE_ARRAY) {
+		parts = type->length;
+	}
+	if (parts == 0U || parts != count - 3U) {
+		/*
+		 * Records the unsupported instruction in the caller's
+		 * diagnostic.
+		 */
+		error = drv_gpu_spirv_refuse(
+		    parser,
+		    opcode,
+		    offset,
+		    "constant composite whose constituents are not its type's parts");
 		return error;
 	}
 
@@ -3138,13 +3404,35 @@ drv_gpu_spirv_declare_constant_composite(
 			    "constant");
 			return error;
 		}
+
+		/* The part of the type the constituent stands for. */
+		part_type = type->type;
+		if (type->kind == ID_TYPE_STRUCT)
+			part_type = type->members[index - 3U].type;
+
+		/* Refuses a constituent of another shape than its part. */
+		fits = drv_gpu_spirv_constituent_fits(parser,
+						      constituent->type,
+						      part_type);
+		if (fits == 0) {
+			/*
+			 * Records the unsupported instruction in the caller's
+			 * diagnostic.
+			 */
+			error = drv_gpu_spirv_refuse(
+			    parser,
+			    opcode,
+			    offset,
+			    "constant composite whose constituents are not its type's parts");
+			return error;
+		}
 	}
 
 	/*
 	 * Records the type and the constituents; each becomes IR the first time
 	 * it is used.
 	 */
-	error = drv_gpu_spirv_members_reserve(record, count - 3U);
+	error = drv_gpu_spirv_members_reserve(parser, record, count - 3U);
 	if (error != 0)
 		return error;
 	record->kind = ID_CONSTANT_COMPOSITE;
@@ -3155,6 +3443,56 @@ drv_gpu_spirv_declare_constant_composite(
 
 	/* Succeeded: the composite constant is recorded. */
 	return 0;
+}
+
+/*
+ * Tells whether a constituent of type `constituent_type` may stand for a
+ * part of type `part_type` of a composite constant: the same type, or a
+ * type declared apart with as many scalars that nests no deeper (two
+ * declarations of one structure).  Returns 1 or 0.
+ */
+static int
+drv_gpu_spirv_constituent_fits(
+	struct drv_gpu_spirv_parser *parser,
+	uint32_t constituent_type,
+	uint32_t part_type)
+{
+	struct drv_gpu_spirv_id *constituent;
+	struct drv_gpu_spirv_id *part;
+	uint32_t constituent_scalars;
+	uint32_t part_scalars;
+	uint32_t locations;
+	int constituent_error;
+	int part_error;
+
+	/* The same type fits. */
+	if (constituent_type == part_type)
+		return 1;
+
+	/* Both must be types, the constituent's no deeper than the part's. */
+	constituent = drv_gpu_spirv_declared_type(parser, constituent_type);
+	part = drv_gpu_spirv_declared_type(parser, part_type);
+	if (constituent == NULL || part == NULL)
+		return 0;
+	if (constituent->nesting > part->nesting)
+		return 0;
+
+	/* Both must be made of as many scalars. */
+	constituent_error = drv_gpu_spirv_type_measure(parser,
+							constituent_type,
+							&constituent_scalars,
+							&locations);
+	part_error = drv_gpu_spirv_type_measure(parser,
+						 part_type,
+						 &part_scalars,
+						 &locations);
+	if (constituent_error != 0 || part_error != 0)
+		return 0;
+	if (constituent_scalars != part_scalars)
+		return 0;
+
+	/* Succeeded: the constituent has the part's shape. */
+	return 1;
 }
 
 /* Records a module-level (interface) variable. */
@@ -3175,11 +3513,11 @@ drv_gpu_spirv_declare_variable(
 	uint32_t locations;
 	int buffer_block;
 
-	/* Resolves the variable and its pointer type. */
+	/* Resolves the variable, which must not be defined yet, and its pointer type. */
 	record = NULL;
 	if (count >= 4U)
 		record = drv_gpu_spirv_id(parser, word[2]);
-	if (record == NULL)
+	if (record == NULL || record->kind != ID_NONE)
 		return EINVAL;
 	type = drv_gpu_spirv_id(parser, word[1]);
 	if (type == NULL)
@@ -3736,15 +4074,20 @@ drv_gpu_spirv_add_io_run(
 
 /*
  * Adds a uniform slot for a variable id: a sampled image, or a uniform
- * block whose read range the loads widen (none read yet).
+ * block whose read range the loads widen (none read yet).  Returns ENOSPC
+ * when the list is full.
  */
-static void
+static int
 drv_gpu_spirv_add_uniform(
 	struct drv_gpu_spirv_parser *parser,
 	uint32_t id,
 	uint32_t kind)
 {
 	struct drv_gpu_shader_ir_uniform *slot;
+
+	/* Refuses a uniform past the list's room. */
+	if (parser->ir->uniform_count >= parser->uniform_capacity)
+		return ENOSPC;
 
 	/* Takes the next slot of the uniform list. */
 	slot = &parser->ir->uniforms[parser->ir->uniform_count];
@@ -3759,7 +4102,7 @@ drv_gpu_spirv_add_uniform(
 	slot->size = 0U;
 
 	/* Succeeded: the bound resource is recorded in the shader interface. */
-	return;
+	return 0;
 }
 
 /* Lowers the body of the entry function. */
@@ -3857,6 +4200,10 @@ drv_gpu_spirv_pass_body(
 						     offset);
 		if (error != 0)
 			return error;
+
+		/* A failure an emitter latched ends the lowering here. */
+		if (parser->error != 0)
+			return parser->error;
 
 		/* Refuses a shader whose stream has grown past what a backend takes. */
 		if (parser->ir->instruction_count > MAX_IR_INSTRUCTIONS) {
@@ -5554,6 +5901,67 @@ drv_gpu_spirv_lower_access_chain(
 }
 
 /*
+ * Adds step to a block pointer's byte offset, or to a local's scalar
+ * index (*byte_offset).  Returns 0, or EINVAL when the sum is past 32
+ * bits (decorations no block or local has).
+ */
+static int
+drv_gpu_spirv_offset_add(
+	uint32_t *byte_offset,
+	uint64_t step)
+{
+	uint64_t sum;
+
+	/* An offset past 32 bits is of decorations no block has. */
+	sum = (uint64_t)*byte_offset + step;
+	if (sum > UINT32_MAX)
+		return EINVAL;
+
+	/* Succeeded. */
+	*byte_offset = (uint32_t)sum;
+	return 0;
+}
+
+/*
+ * Finds the byte of a block pointer's scalar at row of column_index (of
+ * columns): by the matrix layout, or by the vector's stride.  Returns 0
+ * with it in *place, or EINVAL when it is past the 32-bit offsets of a
+ * block.
+ */
+static int
+drv_gpu_spirv_block_place(
+	const struct drv_gpu_spirv_id *pointer,
+	uint32_t columns,
+	uint32_t column_index,
+	uint32_t row,
+	uint32_t *place)
+{
+	uint64_t sum;
+
+	/* The scalar's byte, in 64 bits. */
+	if (columns > 1U && pointer->row_major != 0U) {
+		sum = (uint64_t)pointer->byte_offset +
+		      (uint64_t)row * pointer->matrix_stride +
+		      (uint64_t)column_index * 4U;
+	} else if (columns > 1U) {
+		sum = (uint64_t)pointer->byte_offset +
+		      (uint64_t)column_index * pointer->matrix_stride +
+		      (uint64_t)row * 4U;
+	} else {
+		sum = (uint64_t)pointer->byte_offset +
+		      (uint64_t)row * pointer->component_stride;
+	}
+
+	/* A byte past 32 bits is of decorations no block has. */
+	if (sum > UINT32_MAX)
+		return EINVAL;
+
+	/* Succeeded. */
+	*place = (uint32_t)sum;
+	return 0;
+}
+
+/*
  * Steps a pointer into push constants or a uniform block one index down:
  * a member by its Offset, an element by the array's ArrayStride (a dynamic
  * index is kept for the load), a column by the matrix's MatrixStride and
@@ -5630,7 +6038,9 @@ drv_gpu_spirv_chain_block(
 		}
 
 		/* Adds the selected member's decorated byte offset to the access chain. */
-		record->byte_offset += pointee->members[selected].offset;
+		error = drv_gpu_spirv_offset_add(&record->byte_offset, pointee->members[selected].offset);
+		if (error != 0)
+			return error;
 		record->member = (int32_t)selected;
 		record->matrix_stride = pointee->members[selected].matrix_stride;
 		record->row_major = pointee->members[selected].row_major;
@@ -5660,7 +6070,9 @@ drv_gpu_spirv_chain_block(
 			if (pointee->length != 0U &&
 			    selected >= pointee->length)
 				return EINVAL;
-			record->byte_offset += selected * pointee->stride;
+			error = drv_gpu_spirv_offset_add(&record->byte_offset, (uint64_t)selected * pointee->stride);
+			if (error != 0)
+				return error;
 		} else {
 			/*
 			 * One dynamic index, over an array short enough to
@@ -5806,12 +6218,14 @@ drv_gpu_spirv_chain_block(
 
 		/* Applies the decorated matrix row or column stride. */
 		if (record->row_major != 0U) {
-			record->byte_offset += selected * 4U;
+			error = drv_gpu_spirv_offset_add(&record->byte_offset, (uint64_t)selected * 4U);
 			record->component_stride = record->matrix_stride;
 		} else {
-			record->byte_offset += selected * record->matrix_stride;
+			error = drv_gpu_spirv_offset_add(&record->byte_offset, (uint64_t)selected * record->matrix_stride);
 			record->component_stride = 4U;
 		}
+		if (error != 0)
+			return error;
 
 		/* What follows the column is addressed from it. */
 		record->pointee = pointee->type;
@@ -5821,7 +6235,9 @@ drv_gpu_spirv_chain_block(
 		/* A component: its stride apart. */
 		if (selected >= pointee->count)
 			return EINVAL;
-		record->byte_offset += selected * record->component_stride;
+		error = drv_gpu_spirv_offset_add(&record->byte_offset, (uint64_t)selected * record->component_stride);
+		if (error != 0)
+			return error;
 		record->pointee = pointee->type;
 		break;
 
@@ -6326,6 +6742,7 @@ drv_gpu_spirv_lower_load_local(
 	uint32_t index;
 	uint32_t value;
 	uint32_t candidate;
+	uint32_t at;
 
 	/* The first scalar the pointer addresses. */
 	first = 0U;
@@ -6376,10 +6793,11 @@ drv_gpu_spirv_lower_load_local(
 
 		/* Selects the addressed array element from the already loaded candidates. */
 		for (element = 1U; element < elements; element++) {
-			candidate = drv_gpu_spirv_local_scalar(
-			    parser,
-			    variable,
-			    first + element * pointer->dynamic_stride + index);
+			at = first;
+			error = drv_gpu_spirv_offset_add(&at, (uint64_t)element * pointer->dynamic_stride + index);
+			if (error != 0)
+				return error;
+			candidate = drv_gpu_spirv_local_scalar(parser, variable, at);
 			if (candidate == NO_VALUE)
 				return EINVAL;
 			value = drv_gpu_spirv_select_value(parser,
@@ -6699,6 +7117,7 @@ drv_gpu_spirv_lower_load_block(
 	uint32_t row;
 	uint32_t element;
 	uint32_t place;
+	uint32_t at;
 	uint32_t number;
 	uint32_t value;
 	uint32_t candidate;
@@ -6804,17 +7223,11 @@ drv_gpu_spirv_lower_load_block(
 			 * The scalar's byte in the value: by the matrix layout,
 			 * or by the vector's stride.
 			 */
-			if (columns > 1U && pointer->row_major != 0U) {
-				place = pointer->byte_offset +
-					row * pointer->matrix_stride +
-					column_index * 4U;
-			} else if (columns > 1U) {
-				place = pointer->byte_offset +
-					column_index * pointer->matrix_stride +
-					row * 4U;
-			} else {
-				place = pointer->byte_offset +
-					row * pointer->component_stride;
+			error = drv_gpu_spirv_block_place(pointer, columns, column_index, row, &place);
+			if (error != 0) {
+				if (selects != NULL)
+					kern_free(selects);
+				return error;
 			}
 
 			/*
@@ -6825,10 +7238,13 @@ drv_gpu_spirv_lower_load_block(
 							pointer,
 							place);
 			for (element = 1U; element < elements; element++) {
-				candidate = drv_gpu_spirv_load_word(
-				    parser,
-				    pointer,
-				    place + element * pointer->dynamic_stride);
+				at = place;
+				error = drv_gpu_spirv_offset_add(&at, (uint64_t)element * pointer->dynamic_stride);
+				if (error != 0) {
+					kern_free(selects);
+					return error;
+				}
+				candidate = drv_gpu_spirv_load_word(parser, pointer, at);
 				merged = drv_gpu_spirv_new_value(parser);
 				inst = drv_gpu_spirv_emit(parser,
 							  DRV_GPU_IR_SELECT,
@@ -6948,6 +7364,7 @@ drv_gpu_spirv_load_block_indirect(
 	uint32_t value;
 	uint32_t end;
 	uint64_t end64;
+	int error;
 
 	/* An empty array or non-4-byte-aligned stride is invalid. */
 	length = pointer->dynamic_length;
@@ -6978,17 +7395,10 @@ drv_gpu_spirv_load_block_indirect(
 	for (column_index = 0U; column_index < columns; column_index++) {
 		for (row = 0U; row < rows; row++) {
 			/* The scalar's byte in the first element, by the matrix layout or the vector's stride. */
-			if (columns > 1U && pointer->row_major != 0U) {
-				place = pointer->byte_offset +
-					row * pointer->matrix_stride +
-					column_index * 4U;
-			} else if (columns > 1U) {
-				place = pointer->byte_offset +
-					column_index * pointer->matrix_stride +
-					row * 4U;
-			} else {
-				place = pointer->byte_offset +
-					row * pointer->component_stride;
+			error = drv_gpu_spirv_block_place(pointer, columns, column_index, row, &place);
+			if (error != 0) {
+				parser->error = error;
+				return;
 			}
 			if ((place & 3U) != 0U) {
 				parser->error = EINVAL;
@@ -7047,6 +7457,7 @@ drv_gpu_spirv_lower_storage(
 	struct drv_gpu_spirv_id *type;
 	struct drv_gpu_shader_ir_inst *inst;
 	uint32_t index;
+	uint32_t byte;
 	uint32_t place;
 	uint32_t value;
 
@@ -7084,10 +7495,11 @@ drv_gpu_spirv_lower_storage(
 
 	/* Each scalar at its byte. */
 	for (index = 0U; index < components; index++) {
-		place = drv_gpu_spirv_storage_offset(
-		    parser,
-		    pointer,
-		    pointer->byte_offset + index * pointer->component_stride);
+		byte = pointer->byte_offset;
+		error = drv_gpu_spirv_offset_add(&byte, (uint64_t)index * pointer->component_stride);
+		if (error != 0)
+			return error;
+		place = drv_gpu_spirv_storage_offset(parser, pointer, byte);
 		if (scalars == NULL) {
 			value = drv_gpu_spirv_new_value(parser);
 			inst = drv_gpu_spirv_emit(parser,
@@ -7587,6 +7999,7 @@ drv_gpu_spirv_lower_store_local(
 	uint32_t hit;
 	uint32_t old;
 	uint32_t value;
+	uint32_t at;
 
 	/* The first scalar the pointer addresses. */
 	first = 0U;
@@ -7627,10 +8040,10 @@ drv_gpu_spirv_lower_store_local(
 		hit =
 		    drv_gpu_spirv_predicate_and(parser, parser->predicate, hit);
 		for (index = 0U; index < components; index++) {
-			slot = drv_gpu_spirv_variable_slot(
-			    parser,
-			    variable,
-			    first + element * pointer->dynamic_stride + index);
+			at = first;
+			if (drv_gpu_spirv_offset_add(&at, (uint64_t)element * pointer->dynamic_stride + index) != 0)
+				return EINVAL;
+			slot = drv_gpu_spirv_variable_slot(parser, variable, at);
 			if (slot == NULL)
 				return EINVAL;
 			old = *slot;
@@ -9162,6 +9575,21 @@ drv_gpu_spirv_lower_matrix_product(
 		return error;
 	}
 
+	/* Each operand has every scalar its shape names. */
+	if (left_count != left_columns * left_rows ||
+	    right_count != right_columns * right_rows) {
+		/*
+		 * Records the unsupported instruction in the caller's
+		 * diagnostic.
+		 */
+		error = drv_gpu_spirv_refuse(
+		    parser,
+		    opcode,
+		    offset,
+		    "matrix product of operands that are not the shape of their types");
+		return error;
+	}
+
 	/*
 	 * Declares the result; its scalars are named by the products and the
 	 * sums.
@@ -9340,7 +9768,9 @@ drv_gpu_spirv_lower_transpose(
 	/* Resolves the matrix and its shape. */
 	matrix_count = drv_gpu_spirv_operand_wide(parser, word[3], matrix);
 	drv_gpu_spirv_operand_shape(parser, word[3], &columns, &rows);
-	if (matrix_count == 0U || columns < 2U) {
+	if (matrix_count == 0U ||
+	    columns < 2U ||
+	    matrix_count != columns * rows) {
 		/*
 		 * Records the unsupported instruction in the caller's
 		 * diagnostic.
@@ -9829,7 +10259,7 @@ drv_gpu_spirv_extract_part(
 					     offset);
 	if (error != 0)
 		return error;
-	if (first + length > composite_count)
+	if (first > composite_count || length > composite_count - first)
 		return EINVAL;
 
 	/* The result must be what the indices select. */
@@ -9973,7 +10403,9 @@ drv_gpu_spirv_insert_part(
 					     offset);
 	if (error != 0)
 		return error;
-	if (first + length > composite_count || length != object_count) {
+	if (first > composite_count ||
+	    length > composite_count - first ||
+	    length != object_count) {
 		/*
 		 * Records the unsupported instruction in the caller's
 		 * diagnostic.
@@ -14905,10 +15337,12 @@ drv_gpu_spirv_loop_open(
 	struct drv_gpu_spirv_construct *construct;
 	struct drv_gpu_spirv_id *variable;
 	uint32_t *slot;
+	uint32_t *marks;
 	uint32_t entry;
 	uint32_t id;
 	uint32_t component;
 	uint32_t carried;
+	uint32_t held;
 
 	/* Loops nested deeper than the parser follows are refused. */
 	if (parser->loop_depth >= MAX_LOOP_DEPTH) {
@@ -14960,8 +15394,17 @@ drv_gpu_spirv_loop_open(
 	/* Creates the loop-active scalar before any body reader can use it. */
 	loop->active = drv_gpu_spirv_move_value(parser, NO_VALUE, entry);
 
+	/* Finds the locals and outputs the loop may write. */
+	error = drv_gpu_spirv_loop_stores(parser, offset, merge, &marks);
+	if (error != 0)
+		return error;
+
 	/*
-	 * Every component a local or an output holds becomes a loop variable.
+	 * Every component of a local or an output the loop may write becomes a
+	 * loop variable, one never stored starting as zero bits (its value is
+	 * undefined), so that a pass and the code after the loop read what
+	 * the last pass stored.  What the loop does not write keeps its value,
+	 * which the loop reads as any value made before it.
 	 */
 	for (id = 0U; id < parser->bound; id++) {
 		variable = &parser->ids[id];
@@ -14971,26 +15414,39 @@ drv_gpu_spirv_loop_open(
 		    variable->ptr_kind != PTR_OUTPUT &&
 		    variable->ptr_kind != PTR_OUTPUT_BLOCK)
 			continue;
+		if ((marks[id] & LOOP_STORED) == 0U)
+			continue;
 
 		/*
-		 * Moves each held slot into its loop variable and remembers it.
+		 * Moves each slot into its loop variable and remembers it.
 		 */
 		for (component = 0U; component < variable->slot_count;
 		     component++) {
 			slot = drv_gpu_spirv_variable_slot(parser,
 							   variable,
 							   component);
-			if (slot == NULL || *slot == NO_VALUE)
+			if (slot == NULL)
 				continue;
+			held = *slot;
+			if (held == NO_VALUE) {
+				held = drv_gpu_spirv_shared_constant(
+				    parser,
+				    &parser->zero_value,
+				    DRV_GPU_IR_CONST,
+				    FLOAT_ZERO_BITS);
+			}
 			carried =
-			    drv_gpu_spirv_move_value(parser, NO_VALUE, *slot);
+			    drv_gpu_spirv_move_value(parser, NO_VALUE, held);
 			*slot = carried;
 			error =
 			    drv_gpu_spirv_carry(parser, id, component, carried);
-			if (error != 0)
+			if (error != 0) {
+				kern_free(marks);
 				return error;
+			}
 		}
 	}
+	kern_free(marks);
 
 	/*
 	 * Opens the loop's construct: a break leaves the constructs inside it.
@@ -15007,6 +15463,144 @@ drv_gpu_spirv_loop_open(
 	/* Succeeded: the header runs for the channels in the loop. */
 	*predicate = loop->active;
 	return 0;
+}
+
+/*
+ * Scans a loop's instructions, from its header's label at `offset` to its
+ * merge block's label, for the locals and outputs it may write: an
+ * instruction other than a load or an access chain that names one, or a
+ * pointer into one, as an operand.  A word that only looks like such an id
+ * (a literal) makes a variable a loop variable that need not be one, which
+ * costs moves but is not wrong.  A loop whose merge block is not found
+ * before the function's end may write anything.
+ *
+ * Returns 0 with *marks, a table of an entry per id (LOOP_STORED on each
+ * variable the loop may write) that the caller frees with kern_free(); or
+ * ENOMEM.
+ */
+static int
+drv_gpu_spirv_loop_stores(
+	struct drv_gpu_spirv_parser *parser,
+	uint32_t offset,
+	uint32_t merge,
+	uint32_t **marks)
+{
+	const uint32_t *word;
+	uint32_t *table;
+	uint32_t count;
+	uint32_t opcode;
+	uint32_t variable;
+	uint32_t index;
+	uint32_t id;
+	int ended;
+
+	/* Allocates the table, nothing marked. */
+	table = kern_calloc(parser->bound + 1U, sizeof(*table));
+	if (table == NULL)
+		return ENOMEM;
+
+	/* Walks the loop's instructions up to its merge block's label. */
+	ended = 0;
+	while (offset < parser->words) {
+		word = parser->code + offset;
+		count = word[0] >> 16;
+		opcode = word[0] & 0xFFFFU;
+		if (count == 0U || offset + count > parser->words)
+			break;
+
+		/* The merge block's label ends the loop; the function's end ends the scan. */
+		if (opcode == OP_LABEL && count >= 2U && word[1] == merge) {
+			ended = 1;
+			break;
+		}
+		if (opcode == OP_FUNCTION_END)
+			break;
+
+		/* A load only reads. */
+		if (opcode == OP_LOAD) {
+			offset += count;
+			continue;
+		}
+
+		/* An access chain or a copy names its base's variable. */
+		if ((opcode == OP_ACCESS_CHAIN ||
+		     opcode == OP_IN_BOUNDS_ACCESS_CHAIN ||
+		     opcode == OP_PTR_ACCESS_CHAIN ||
+		     opcode == OP_IN_BOUNDS_PTR_ACCESS_CHAIN ||
+		     opcode == OP_COPY_OBJECT) &&
+		    count >= 4U) {
+			variable = drv_gpu_spirv_loop_variable(parser, table, word[3]);
+			if (word[2] < parser->bound && variable != 0U)
+				table[word[2]] = variable;
+			offset += count;
+			continue;
+		}
+
+		/* Any other instruction may write the variables it names. */
+		for (index = 1U; index < count; index++) {
+			variable = drv_gpu_spirv_loop_variable(parser, table, word[index]);
+			if (variable != 0U)
+				table[variable - 1U] |= LOOP_STORED;
+		}
+		offset += count;
+	}
+
+	/* Without its merge block the loop may write every variable. */
+	if (ended == 0) {
+		for (id = 0U; id < parser->bound; id++)
+			table[id] |= LOOP_STORED;
+	}
+
+	/* Succeeded: the table is the caller's. */
+	*marks = table;
+	return 0;
+}
+
+/*
+ * Returns the local or output variable an id names, plus one: the variable
+ * itself, a pointer into it made before the loop, or one the loop makes
+ * (in `marks`); 0 for any other id.
+ */
+static uint32_t
+drv_gpu_spirv_loop_variable(
+	struct drv_gpu_spirv_parser *parser,
+	const uint32_t *marks,
+	uint32_t id)
+{
+	const struct drv_gpu_spirv_id *record;
+	const struct drv_gpu_spirv_id *variable;
+	uint32_t target;
+
+	/* An id of the module. */
+	if (id >= parser->bound)
+		return 0U;
+
+	/* A pointer the loop makes, a variable, or a pointer made before. */
+	if ((marks[id] & ~LOOP_STORED) != 0U) {
+		target = (marks[id] & ~LOOP_STORED) - 1U;
+	} else {
+		record = &parser->ids[id];
+		if (record->kind == ID_VARIABLE)
+			target = id;
+		else if (record->kind == ID_POINTER)
+			target = record->var;
+		else
+			return 0U;
+	}
+
+	/* Only a local or an output holds slots. */
+	if (target >= parser->bound)
+		return 0U;
+	variable = &parser->ids[target];
+	if (variable->kind != ID_VARIABLE)
+		return 0U;
+	if (variable->ptr_kind != PTR_LOCAL &&
+	    variable->ptr_kind != PTR_OUTPUT &&
+	    variable->ptr_kind != PTR_OUTPUT_BLOCK)
+		return 0U;
+
+	/* Succeeded: the variable plus one. */
+	return target + 1U;
 }
 
 /*
@@ -15114,6 +15708,10 @@ drv_gpu_spirv_loop_back_edge(
 	uint32_t component;
 	uint32_t index;
 	uint32_t current;
+
+	/* A back edge is a loop's: outside every loop the module is malformed. */
+	if (parser->loop_depth == 0U)
+		return EINVAL;
 
 	/* A loop has one back edge. */
 	loop = &parser->loops[parser->loop_depth - 1U];
@@ -15270,22 +15868,20 @@ drv_gpu_spirv_loop_close(
 		return error;
 	}
 
-	/* The value range stays for the reads after the loop. */
-	if (parser->closed_count >= MAX_LOOPS) {
-		/*
-		 * Records the unsupported instruction in the caller's
-		 * diagnostic.
-		 */
-		error = drv_gpu_spirv_refuse(parser,
-					     opcode,
-					     offset,
-					     "more loops than supported");
-		return error;
-	}
-
-	/* Marks the scalar range that cannot escape a completed loop. */
+	/*
+	 * Marks the scalar range that cannot escape a completed loop; it takes
+	 * in the ranges of the loops that ended inside this one.
+	 */
 	first = loop->first_value;
 	end = parser->ir->value_count;
+	while (parser->closed_count != 0U &&
+	       parser->closed[parser->closed_count - 1U].first >= first)
+		parser->closed_count--;
+	if (parser->closed_count >= parser->closed_capacity) {
+		error = drv_gpu_spirv_grow_closed(parser);
+		if (error != 0)
+			return error;
+	}
 	parser->closed[parser->closed_count].first = first;
 	parser->closed[parser->closed_count].end = end;
 	parser->closed_count++;
@@ -15814,6 +16410,7 @@ drv_gpu_spirv_lower_branch_conditional(
 	uint32_t taken;
 	uint32_t other;
 	uint32_t header;
+	int in_loop;
 
 	/*
 	 * The instruction names the condition and both targets; branch weights
@@ -15837,16 +16434,22 @@ drv_gpu_spirv_lower_branch_conditional(
 		return error;
 	}
 
-	/* Notes the innermost loop's header, which a branch may go back to. */
+	/*
+	 * Notes the innermost loop's header, which a branch may go back to;
+	 * outside a loop no target is a header, whatever its id.
+	 */
 	header = NO_VALUE;
-	if (parser->loop_depth != 0U)
+	in_loop = 0;
+	if (parser->loop_depth != 0U) {
 		header = parser->loops[parser->loop_depth - 1U].header;
+		in_loop = 1;
+	}
 
 	/*
 	 * A header opens its construct before its edges are checked against it.
 	 */
 	if (parser->pending_merge != NO_VALUE) {
-		if (word[2] == header || word[3] == header) {
+		if (in_loop != 0 && (word[2] == header || word[3] == header)) {
 			/*
 			 * Records the unsupported instruction in the caller's
 			 * diagnostic.
@@ -15889,7 +16492,7 @@ drv_gpu_spirv_lower_branch_conditional(
 	 * block ends.
 	 */
 	if (word[2] == word[3]) {
-		if (word[2] == header) {
+		if (in_loop != 0 && word[2] == header) {
 			error = drv_gpu_spirv_loop_back_edge(parser,
 							     parser->predicate,
 							     opcode,
@@ -15926,7 +16529,7 @@ drv_gpu_spirv_lower_branch_conditional(
 	 * The edge that leaves the loop is recorded before the back edge ends
 	 * the pass.
 	 */
-	if (word[2] == header) {
+	if (in_loop != 0 && word[2] == header) {
 		error = drv_gpu_spirv_edge_add(parser,
 					       word[3],
 					       other,
@@ -15936,7 +16539,7 @@ drv_gpu_spirv_lower_branch_conditional(
 			return error;
 		error =
 		    drv_gpu_spirv_loop_back_edge(parser, taken, opcode, offset);
-	} else if (word[3] == header) {
+	} else if (in_loop != 0 && word[3] == header) {
 		error = drv_gpu_spirv_edge_add(parser,
 					       word[2],
 					       taken,
@@ -16751,18 +17354,30 @@ drv_gpu_spirv_id(
 /*
  * Makes the member table of `record` hold at least `count` entries, the new
  * ones zero; the entries it held keep their place.  Returns ENOMEM when the
- * larger table cannot be had (the old one is kept then).
+ * larger table cannot be had (the old one is kept then), ENOTSUP when the
+ * tables of the module together would hold more entries than the module
+ * has words.
  */
 static int
 drv_gpu_spirv_members_reserve(
+	struct drv_gpu_spirv_parser *parser,
 	struct drv_gpu_spirv_id *record,
 	uint32_t count)
 {
 	struct drv_gpu_spirv_member *grown;
+	uint32_t added;
 
 	/* A table already this large is kept. */
 	if (count <= record->member_capacity)
 		return 0;
+
+	/*
+	 * Refuses entries past the module's words: each member a structure or
+	 * a composite has is a word of the module.
+	 */
+	added = count - record->member_capacity;
+	if (added > parser->words - parser->member_entries)
+		return ENOTSUP;
 
 	/* Allocates the larger table and moves the entries into it. */
 	grown = kern_calloc(count, sizeof(*grown));
@@ -16775,9 +17390,10 @@ drv_gpu_spirv_members_reserve(
 		kern_free(record->members);
 	}
 
-	/* Publishes the larger table. */
+	/* Publishes the larger table and counts its entries in the module's. */
 	record->members = grown;
 	record->member_capacity = count;
+	parser->member_entries += added;
 
 	/* Succeeded: the table holds `count` entries. */
 	return 0;
@@ -16968,7 +17584,8 @@ drv_gpu_spirv_value_components(
 /*
  * Tells whether a type holds a 16-bit integer anywhere: a scalar, a
  * vector's, a matrix's, an array's, a pointer's pointee or a structure's
- * member.  A type nested past MAX_TYPE_DEPTH is taken to.
+ * member.  A type nested past MAX_TYPE_DEPTH, counted from `depth`, is
+ * taken to.
  */
 static int
 drv_gpu_spirv_type_has_int16(
@@ -16976,63 +17593,86 @@ drv_gpu_spirv_type_has_int16(
 	uint32_t type_id,
 	uint32_t depth)
 {
-	int contains_int16;
 	struct drv_gpu_spirv_id *type;
-	uint32_t index;
 	int found;
 
 	/* Bounded, and a type of the module. */
 	if (depth > MAX_TYPE_DEPTH)
 		return 1;
-	type = drv_gpu_spirv_id(parser, type_id);
+	type = drv_gpu_spirv_declared_type(parser, type_id);
 	if (type == NULL)
 		return 0;
 
-	/* The kinds that hold others, and the integer itself. */
+	/* A type that reaches past the bound from here is taken to. */
+	if (depth + type->nesting > MAX_TYPE_DEPTH)
+		return 1;
+
+	/* Succeeded: whether a 16-bit integer is anywhere in it. */
+	found = drv_gpu_spirv_type_int16_anywhere(parser, type);
+	return found;
+}
+
+/*
+ * Tells whether a declared type holds a 16-bit integer at any depth,
+ * remembering the answer in the type: a structure whose members share a
+ * type is asked about that type once.
+ */
+static int
+drv_gpu_spirv_type_int16_anywhere(
+	struct drv_gpu_spirv_parser *parser,
+	struct drv_gpu_spirv_id *type)
+{
+	struct drv_gpu_spirv_id *part;
+	uint32_t index;
+	int found;
+
+	/* A type asked about before has its answer. */
+	if (type->int16_state == 2U)
+		return 1;
+	if (type->int16_state == 1U)
+		return 0;
+
+	/* Looks for the integer by what the type holds. */
+	found = 0;
 	switch (type->kind) {
 	case ID_TYPE_INT:
-		/*
-		 * A scalar integer contains a narrow component only at this
-		 * width.
-		 */
+		/* A scalar integer is narrow only at this width. */
 		if (type->width == 16U)
-			return 1;
+			found = 1;
+		break;
 
-		/* Succeeded: this integer has no 16-bit component. */
-		return 0;
 	case ID_TYPE_VECTOR:
 	case ID_TYPE_MATRIX:
 	case ID_TYPE_ARRAY:
 	case ID_TYPE_POINTER:
-		/*
-		 * Classifies the nested type using the same bounded type walk.
-		 */
-		contains_int16 = drv_gpu_spirv_type_has_int16(parser,
-							      type->type,
-							      depth + 1U);
+		/* The one type it is made of, declared before it. */
+		part = drv_gpu_spirv_declared_type(parser, type->type);
+		if (part != NULL)
+			found = drv_gpu_spirv_type_int16_anywhere(parser, part);
+		break;
 
-		/*
-		 * Succeeded: reports whether the nested type contains a 16-bit
-		 * integer.
-		 */
-		return contains_int16;
 	case ID_TYPE_STRUCT:
-		for (index = 0U; index < type->count && index < MAX_MEMBERS;
-		     index++) {
-			found = drv_gpu_spirv_type_has_int16(
-			    parser,
-			    type->members[index].type,
-			    depth + 1U);
-			if (found != 0)
-				return 1;
+		/* Every member, declared before the structure. */
+		for (index = 0U; index < type->count && found == 0; index++) {
+			part = drv_gpu_spirv_declared_type(parser,
+							   type->members[index].type);
+			if (part != NULL)
+				found = drv_gpu_spirv_type_int16_anywhere(parser, part);
 		}
+		break;
 
-		/* Succeeded: this structure contains no narrow integer component. */
-		return 0;
 	default:
-		/* Succeeded: no integer in it. */
-		return 0;
+		/* No integer in it. */
+		break;
 	}
+
+	/* Remembers the answer for the next question about the type. */
+	type->int16_state = 1U;
+	if (found != 0)
+		type->int16_state = 2U;
+
+	/* Succeeded: whether the type holds a 16-bit integer. */
+	return found;
 }
 
 /*
@@ -17207,8 +17847,9 @@ drv_gpu_spirv_float_components_wide(
  * Measures a type made of 32-bit scalars: how many scalars it holds, its
  * aggregates flattened member after member and element after element, and
  * how many interface locations it takes (a scalar or a vector one, a matrix
- * one per column).  Returns ENOTSUP for any other type, one nested deeper
- * than MAX_TYPE_DEPTH or one larger than the parser follows.
+ * one per column).  Returns ENOTSUP for any other type, one whose arrays
+ * and structures nest past MAX_TYPE_DEPTH counted from `depth`, or one
+ * larger than the parser follows (see drv_gpu_spirv_type_measure()).
  */
 static int
 drv_gpu_spirv_type_size(
@@ -17220,76 +17861,137 @@ drv_gpu_spirv_type_size(
 {
 	int error;
 	struct drv_gpu_spirv_id *type;
-	uint32_t member_scalars;
-	uint32_t member_locations;
+
+	/* A type nested too deep is not measured. */
+	if (depth > MAX_TYPE_DEPTH)
+		return ENOTSUP;
+
+	/* Measures the type, or finds its measure. */
+	error = drv_gpu_spirv_type_measure(parser, type_id, scalars, locations);
+	if (error != 0)
+		return ENOTSUP;
+
+	/* Refuses arrays and structures that reach past the bound from here. */
+	type = drv_gpu_spirv_id(parser, type_id);
+	if (type == NULL || depth + type->measured_depth > MAX_TYPE_DEPTH)
+		return ENOTSUP;
+
+	/* Succeeded: the type's scalars and locations. */
+	return 0;
+}
+
+/*
+ * Measures a declared type as drv_gpu_spirv_type_size() does, from no depth,
+ * remembering the measure in the type (with how deeply its arrays and
+ * structures nest, `measured_depth`), so a structure whose members share a
+ * type measures that type once.  An array has from 1 to MAX_VARIABLE_SLOTS
+ * elements, a structure at least one member, and neither more than
+ * MAX_VARIABLE_SLOTS scalars; a structure of no member holds no scalar and
+ * is not made of scalars either.  Returns ENOTSUP for a type that is not
+ * measured.
+ */
+static int
+drv_gpu_spirv_type_measure(
+	struct drv_gpu_spirv_parser *parser,
+	uint32_t type_id,
+	uint32_t *scalars,
+	uint32_t *locations)
+{
+	int error;
+	struct drv_gpu_spirv_id *type;
+	struct drv_gpu_spirv_id *part;
+	uint32_t part_scalars;
+	uint32_t part_locations;
+	uint32_t total_scalars;
+	uint32_t total_locations;
+	uint32_t depth;
 	uint32_t components;
 	uint32_t member;
 
-	/* A type nested too deep, or not declared, is not measured. */
-	if (depth > MAX_TYPE_DEPTH)
-		return ENOTSUP;
-	type = drv_gpu_spirv_id(parser, type_id);
+	/* Only a declared type is measured. */
+	type = drv_gpu_spirv_declared_type(parser, type_id);
 	if (type == NULL)
 		return ENOTSUP;
 
-	/* A scalar or a vector is one location of its components. */
+	/* A type measured before has its measure. */
+	if (type->measured == 2U)
+		return ENOTSUP;
+	if (type->measured == 1U) {
+		*scalars = type->measured_scalars;
+		*locations = type->measured_locations;
+		return 0;
+	}
+
+	/* Until measured below, the type is not made of scalars. */
+	type->measured = 2U;
+	total_scalars = 0U;
+	total_locations = 0U;
+	depth = 0U;
+
+	/* Measures by what the type is. */
 	components = drv_gpu_spirv_value_components(parser, type_id);
 	if (components != 0U) {
-		*scalars = components;
-		*locations = 1U;
-		return 0;
+		/* A scalar or a vector is one location of its components. */
+		total_scalars = components;
+		total_locations = 1U;
+	} else {
+		/* A matrix is a location to a column. */
+		components = drv_gpu_spirv_matrix_components(parser, type_id);
+		total_scalars = components;
+		total_locations = type->count;
 	}
-
-	/* A matrix is a location to a column. */
-	components = drv_gpu_spirv_matrix_components(parser, type_id);
-	if (components != 0U) {
-		*scalars = components;
-		*locations = type->count;
-		return 0;
-	}
-
-	/* An array is its elements, one after another. */
-	if (type->kind == ID_TYPE_ARRAY) {
+	if (components == 0U && type->kind == ID_TYPE_ARRAY) {
+		/* An array is its elements, one after another. */
 		if (type->length == 0U || type->length > MAX_VARIABLE_SLOTS)
 			return ENOTSUP;
-		error = drv_gpu_spirv_type_size(parser,
-						type->type,
-						depth + 1U,
-						&member_scalars,
-						&member_locations);
+		error = drv_gpu_spirv_type_measure(parser,
+						   type->type,
+						   &part_scalars,
+						   &part_locations);
 		if (error != 0)
-			return error;
-		*scalars = type->length * member_scalars;
-		*locations = type->length * member_locations;
-		if (*scalars > MAX_VARIABLE_SLOTS)
 			return ENOTSUP;
-		return 0;
+		total_scalars = type->length * part_scalars;
+		total_locations = type->length * part_locations;
+		if (total_scalars > MAX_VARIABLE_SLOTS)
+			return ENOTSUP;
+		part = drv_gpu_spirv_id(parser, type->type);
+		depth = part->measured_depth + 1U;
+	} else if (components == 0U && type->kind == ID_TYPE_STRUCT) {
+		/* A structure is its members in order, one at least. */
+		if (type->count == 0U)
+			return ENOTSUP;
+		total_locations = 0U;
+		for (member = 0U; member < type->count; member++) {
+			error = drv_gpu_spirv_type_measure(parser,
+							   type->members[member].type,
+							   &part_scalars,
+							   &part_locations);
+			if (error != 0)
+				return ENOTSUP;
+
+			/* A structure larger than a variable holds is not followed. */
+			total_scalars += part_scalars;
+			total_locations += part_locations;
+			if (total_scalars > MAX_VARIABLE_SLOTS)
+				return ENOTSUP;
+			part = drv_gpu_spirv_id(parser, type->members[member].type);
+			if (part->measured_depth + 1U > depth)
+				depth = part->measured_depth + 1U;
+		}
+	} else if (components == 0U) {
+		/* Anything else is not made of scalars. */
+		return ENOTSUP;
 	}
 
-	/* Anything else but a structure is not made of scalars. */
-	if (type->kind != ID_TYPE_STRUCT)
-		return ENOTSUP;
+	/* Remembers the measure for every later walk of the type. */
+	type->measured = 1U;
+	type->measured_depth = (uint8_t)depth;
+	type->measured_scalars = total_scalars;
+	type->measured_locations = total_locations;
+	*scalars = total_scalars;
+	*locations = total_locations;
 
-	/* A structure is its members in order. */
-	*scalars = 0U;
-	*locations = 0U;
-	for (member = 0U; member < type->count; member++) {
-		error = drv_gpu_spirv_type_size(parser,
-						type->members[member].type,
-						depth + 1U,
-						&member_scalars,
-						&member_locations);
-		if (error != 0)
-			return error;
-		*scalars += member_scalars;
-		*locations += member_locations;
-	}
-
-	/* A structure larger than a variable holds is not followed. */
-	if (*scalars > MAX_VARIABLE_SLOTS)
-		return ENOTSUP;
-
-	/* Succeeded: the structure's scalars and locations. */
+	/* Succeeded: the type's scalars and locations. */
 	return 0;
 }
 
@@ -17339,6 +18041,8 @@ drv_gpu_spirv_type_step(
 	int error;
 	struct drv_gpu_spirv_id *type;
 	struct drv_gpu_spirv_id *column;
+	uint64_t scalar_place;
+	uint64_t io_place;
 	uint32_t scalars;
 	uint32_t locations;
 	uint32_t member;
@@ -17377,9 +18081,16 @@ drv_gpu_spirv_type_step(
 				return error;
 			}
 
-			/* Places the selected member after the preceding members' scalar storage. */
+			/*
+			 * Places the selected member after the preceding
+			 * members' scalar storage; a member past every scalar a
+			 * value or an interface holds is no part of one.
+			 */
 			*scalar_offset += scalars;
 			*io_offset += 4U * locations;
+			if (*scalar_offset > MAX_VALUE_SCALARS ||
+			    *io_offset > 4U * MAX_VARIABLE_SLOTS)
+				return EINVAL;
 		}
 
 		/* The member's type. */
@@ -17408,9 +18119,18 @@ drv_gpu_spirv_type_step(
 			return error;
 		}
 
-		/* Locates the selected array element in its contiguous scalar storage. */
-		*scalar_offset = index * scalars;
-		*io_offset = 4U * index * locations;
+		/*
+		 * Locates the selected array element in its contiguous scalar
+		 * storage; an element past every scalar a value or an interface
+		 * holds is no part of one.
+		 */
+		scalar_place = (uint64_t)index * scalars;
+		io_place = (uint64_t)index * locations * 4U;
+		if (scalar_place > MAX_VALUE_SCALARS ||
+		    io_place > 4U * MAX_VARIABLE_SLOTS)
+			return EINVAL;
+		*scalar_offset = (uint32_t)scalar_place;
+		*io_offset = (uint32_t)io_place;
 		*next_type = type->type;
 		break;
 
@@ -17795,14 +18515,20 @@ drv_gpu_spirv_emit(
 	 * shader.
 	 */
 	if (parser->ir->instruction_count >= parser->capacity) {
-		/* Refuses a stream that cannot double any more. */
-		if (parser->capacity > 0x7FFFFFFFU / 2U) {
-			parser->error = EINVAL;
+		/*
+		 * Refuses a stream past what any shader lowers to: the parse
+		 * refuses it past MAX_IR_INSTRUCTIONS after the instruction
+		 * anyway.
+		 */
+		if (parser->capacity >= MAX_IR_STREAM) {
+			parser->error = ENOTSUP;
 			return NULL;
 		}
 
-		/* Allocates the larger stream. */
+		/* Allocates the larger stream, no larger than that. */
 		capacity = parser->capacity * 2U;
+		if (capacity > MAX_IR_STREAM)
+			capacity = MAX_IR_STREAM;
 		grown = kern_calloc(capacity, sizeof(*grown));
 		if (grown == NULL) {
 			parser->error = ENOMEM;
@@ -17961,6 +18687,33 @@ drv_gpu_spirv_operand_scalars(
 	uint32_t *comp,
 	uint32_t capacity)
 {
+	uint32_t components;
+
+	/* Takes the operand's scalars from the top of any composite. */
+	components = drv_gpu_spirv_operand_scalars_at(parser,
+						      id,
+						      comp,
+						      capacity,
+						      0U);
+
+	/* Succeeded: the operand's scalars, or 0. */
+	return components;
+}
+
+/*
+ * Returns the IR scalars of an operand as drv_gpu_spirv_operand_scalars()
+ * does, `depth` levels down a composite constant.  A composite nests no
+ * deeper than its type (drv_gpu_spirv_declare_constant_composite()), so one
+ * nested past MAX_DECLARED_TYPE_DEPTH gives 0.
+ */
+static uint32_t
+drv_gpu_spirv_operand_scalars_at(
+	struct drv_gpu_spirv_parser *parser,
+	uint32_t id,
+	uint32_t *comp,
+	uint32_t capacity,
+	uint32_t depth)
+{
 	struct drv_gpu_spirv_id *record;
 	struct drv_gpu_spirv_id *constituent;
 	const uint32_t *scalars;
@@ -17971,7 +18724,9 @@ drv_gpu_spirv_operand_scalars(
 	int escaped;
 	int error;
 
-	/* Resolves the operand. */
+	/* Resolves the operand, no deeper than a type nests. */
+	if (depth > MAX_DECLARED_TYPE_DEPTH)
+		return 0U;
 	record = drv_gpu_spirv_id(parser, id);
 	if (record == NULL)
 		return 0U;
@@ -18002,11 +18757,12 @@ drv_gpu_spirv_operand_scalars(
 					     record->members[index].type);
 			if (constituent == NULL)
 				return 0U;
-			components = drv_gpu_spirv_operand_scalars(
+			components = drv_gpu_spirv_operand_scalars_at(
 			    parser,
 			    record->members[index].type,
 			    comp + filled,
-			    capacity - filled);
+			    capacity - filled,
+			    depth + 1U);
 			if (components == 0U)
 				return 0U;
 			filled += components;
@@ -18057,16 +18813,56 @@ drv_gpu_spirv_escaped(
 	struct drv_gpu_spirv_parser *parser,
 	uint32_t value)
 {
-	uint32_t index;
+	uint32_t low;
+	uint32_t high;
+	uint32_t middle;
 
-	/* Looks for a closed loop whose value range holds it. */
-	for (index = 0U; index < parser->closed_count; index++) {
-		if (value >= parser->closed[index].first &&
-		    value < parser->closed[index].end)
-			return 1;
+	/* The last range that starts at or before the value, by halves (the ranges are in order). */
+	low = 0U;
+	high = parser->closed_count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		if (parser->closed[middle].first <= value)
+			low = middle + 1U;
+		else
+			high = middle;
 	}
 
+	/* The value is made in a closed loop when that range holds it. */
+	if (low != 0U && value < parser->closed[low - 1U].end)
+		return 1;
+
 	/* Succeeded: the value may be read here. */
+	return 0;
+}
+
+/* Grows the list of the ended loops' value ranges: to 16 entries at first, doubling after. */
+static int
+drv_gpu_spirv_grow_closed(
+	struct drv_gpu_spirv_parser *parser)
+{
+	struct drv_gpu_spirv_range *grown;
+	uint32_t capacity;
+
+	/* The new capacity. */
+	capacity = CLOSED_LOOPS_FIRST;
+	if (parser->closed_capacity != 0U)
+		capacity = parser->closed_capacity * 2U;
+
+	/* Allocates the larger list and moves the entries into it. */
+	grown = kern_calloc(capacity, sizeof(*grown));
+	if (grown == NULL)
+		return ENOMEM;
+	if (parser->closed != NULL) {
+		kern_memcpy(grown,
+			    parser->closed,
+			    parser->closed_count * sizeof(*grown));
+		kern_free(parser->closed);
+	}
+	parser->closed = grown;
+	parser->closed_capacity = capacity;
+
+	/* Succeeded: the list has room. */
 	return 0;
 }
 

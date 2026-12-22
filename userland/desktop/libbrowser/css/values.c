@@ -1494,7 +1494,7 @@ static int values_effect_list(struct css_parse *parse, int property, const struc
 static int values_animation_single(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_animation_list(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_animation(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
-static int values_animation_one(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
+static int values_animation_one(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made, const char **fill_text);
 static void values_ident_text(const struct css_token *token, int property_name, char *text, size_t size);
 static int values_transition(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_repeat_parts(const struct css_token *const *parts, size_t count, struct css_value *value);
@@ -6010,8 +6010,9 @@ values_animation_single(
 }
 
 /*
- * Reads an animation longhand that lists a value for each animation, separated by commas.  The style keeps one
- * animation, the first, as the shorthand does; the others are checked and left out.
+ * Reads an animation longhand that lists a value for each animation, separated by commas.  A list of more than one
+ * entry is a list value with an entry for each animation (the entries past the animations a style keeps are only
+ * checked).
  */
 static int
 values_animation_list(
@@ -6022,15 +6023,40 @@ values_animation_list(
 	struct css_value *value)
 {
 	struct css_value scratch;
+	struct css_value_layers *list;
 	struct css_value *into;
 	size_t start;
 	size_t end;
 	size_t first;
 	size_t last;
+	size_t entries;
+	size_t entry;
 	int kind;
 	int error;
 
-	into = value;
+	/* How many entries the list has. */
+	entries = 1;
+	start = 0;
+	for (;;) {
+		end = start + values_split_at(tokens + start, count - start, CSS_TOKEN_COMMA, 0);
+		if (end >= count)
+			break;
+		entries++;
+		start = end + 1U;
+	}
+
+	/* The list of the entries a style keeps. */
+	list = NULL;
+	if (entries > 1) {
+		if (entries > CSS_ANIMATIONS)
+			error = values_layers_value(parse, CSS_ANIMATIONS, &list, value);
+		else
+			error = values_layers_value(parse, entries, &list, value);
+		if (error != 0)
+			return error;
+		list->count = entries > CSS_ANIMATIONS ? CSS_ANIMATIONS : entries;
+	}
+	entry = 0;
 	start = 0;
 	for (;;) {
 		/* One item, without the whitespace around it; an empty one or a CSS-wide keyword is not a value. */
@@ -6045,13 +6071,18 @@ values_animation_list(
 			return EINVAL;
 		if (last - first == 1U && values_keyword(values_wide, &tokens[first], &kind))
 			return EINVAL;
+		into = &scratch;
+		if (list == NULL)
+			into = value;
+		else if (entry < list->count)
+			into = &list->items[entry];
 		memset(into, 0, sizeof(*into));
 		error = values_animation_single(parse, property, tokens + first, last - first, into);
 		if (error != 0)
 			return error;
+		entry++;
 		if (end >= count)
 			return 0;
-		into = &scratch;
 		start = end + 1U;
 	}
 }
@@ -6063,8 +6094,8 @@ const char *const css_blend_names[] = {
 };
 
 /*
- * Parses the animation shorthand: animations separated by commas.  The style keeps one animation, the first; the
- * others are checked and left out.
+ * Parses the animation shorthand: animations separated by commas.  One animation gives each longhand its value; more
+ * give each a list with an entry for each animation (the animation-fill-mode as the text of its items joined by ", ").
  */
 static int
 values_animation(
@@ -6074,27 +6105,113 @@ values_animation(
 	struct css_declaration *out,
 	size_t *made)
 {
+	static const int properties[7] = {
+		CSS_PROP_ANIMATION_NAME, CSS_PROP_ANIMATION_TIMING_FUNCTION, CSS_PROP_ANIMATION_DURATION,
+		CSS_PROP_ANIMATION_DELAY, CSS_PROP_ANIMATION_PLAY_STATE, CSS_PROP_ANIMATION_DIRECTION,
+		CSS_PROP_ANIMATION_ITERATION_COUNT
+	};
 	struct css_declaration scratch[VALUES_EXPANSION_MAX];
+	struct css_value_layers *lists[7];
+	struct css_value listed[7];
+	struct css_value value;
+	struct wb_units joined;
+	uint16_t units[16];
+	const char *fill;
+	const char *text;
 	size_t start;
 	size_t end;
 	size_t used;
+	size_t entries;
+	size_t entry;
+	size_t kept;
+	size_t part;
+	size_t at;
+	size_t length;
 	int error;
 
-	end = values_split_at(tokens, count, CSS_TOKEN_COMMA, 0);
-	error = values_animation_one(parse, tokens, end, out, made);
-	while (error == 0 && end < count) {
+	/* How many animations there are. */
+	entries = 1;
+	start = 0;
+	for (;;) {
+		end = start + values_split_at(tokens + start, count - start, CSS_TOKEN_COMMA, 0);
+		if (end >= count)
+			break;
+		entries++;
 		start = end + 1U;
+	}
+
+	/* One animation: each longhand has its value. */
+	if (entries == 1)
+		return values_animation_one(parse, tokens, end, out, made, NULL);
+
+	/* A list for each longhand, with room for the animations a style keeps. */
+	kept = entries > CSS_ANIMATIONS ? CSS_ANIMATIONS : entries;
+	for (part = 0; part < 7U; part++) {
+		error = values_layers_value(parse, kept, &lists[part], &listed[part]);
+		if (error != 0)
+			return error;
+		lists[part]->count = kept;
+	}
+	wb_units_init(&joined);
+	error = 0;
+	entry = 0;
+	start = 0;
+	for (;;) {
+		/* One animation: its longhands' values go into the entry of each list. */
 		end = start + values_split_at(tokens + start, count - start, CSS_TOKEN_COMMA, 0);
 		used = 0;
-		error = values_animation_one(parse, tokens + start, end - start, scratch, &used);
+		fill = NULL;
+		error = values_animation_one(parse, tokens + start, end - start, scratch, &used, &fill);
+		if (error != 0)
+			break;
+		if (entry < kept) {
+			for (at = 0; at < used; at++) {
+				for (part = 0; part < 7U; part++) {
+					if (scratch[at].property == properties[part])
+						lists[part]->items[entry] = scratch[at].value;
+				}
+			}
+			length = 0;
+			if (entry != 0) {
+				units[length++] = ',';
+				units[length++] = ' ';
+			}
+			text = fill != NULL ? fill : "none";
+			for (at = 0; text[at] != '\0'; at++)
+				units[length++] = (uint16_t)(unsigned char)text[at];
+			error = wb_units_append(&joined, units, length);
+			if (error != 0)
+				break;
+		}
+		entry++;
+		if (end >= count)
+			break;
+		start = end + 1U;
 	}
+
+	/* The lists, and the fill modes as their text (one for each animation, none where it has no fill mode). */
+	if (error == 0) {
+		for (part = 0; part < 7U; part++)
+			values_add(out, made, properties[part], &listed[part]);
+		memset(&value, 0, sizeof(value));
+		value.kind = CSS_VALUE_KEYWORD;
+		value.keyword = 2;
+		value.ident = vm_atom_from_units(parse->heap, joined.data, joined.length);
+		if (value.ident == NULL)
+			error = ENOMEM;
+		if (error == 0)
+			values_add(out, made, CSS_PROP_ANIMATION_FILL_MODE, &value);
+	}
+	wb_units_release(&joined);
 	return error;
 }
 
 /*
  * Parses one animation of the animation shorthand: a duration, then a delay, a timing function, an iteration count, a
- * direction, a fill mode, a play state and a name in any order (the composition is not kept).  Every longhand it makes
- * is reset first.
+ * direction, a fill mode, a play state and a name in any order (the composition is not kept).  A keyword goes to the first
+ * of those longhands it is a value of that has none yet, and to the name only after them (so none is the fill mode before
+ * it is the name).  Every longhand it makes is reset first; the fill mode's text comes back through fill_text when it is
+ * wanted.
  */
 static int
 values_animation_one(
@@ -6102,7 +6219,8 @@ values_animation_one(
 	const struct css_token *tokens,
 	size_t count,
 	struct css_declaration *out,
-	size_t *made)
+	size_t *made,
+	const char **fill_text)
 {
 	struct css_value value;
 	float seconds;
@@ -6115,8 +6233,12 @@ values_animation_one(
 	int state;
 	int error;
 	char timing[96];
+	char spare[96];
 	size_t used;
 	int have_timing;
+	int have_iterations;
+	int have_direction;
+	int have_fill;
 	float iterations;
 	int direction;
 	const char *fill;
@@ -6125,6 +6247,9 @@ values_animation_one(
 	fill = NULL;
 	any = 0;
 	have_timing = 0;
+	have_iterations = 0;
+	have_direction = 0;
+	have_fill = 0;
 	iterations = 1.0f;
 	direction = 0;
 	times = 0;
@@ -6151,56 +6276,58 @@ values_animation_one(
 			times++;
 			continue;
 		}
-		used = values_timing(tokens + index, count - index, timing, sizeof(timing));
-		if (used != 0) {
+		used = values_timing(tokens + index, count - index, have_timing ? spare : timing, sizeof(timing));
+		if (used != 0 && !have_timing) {
 			have_timing = 1;
 			index += used - 1U;
 			continue;
 		}
+		if (used != 0 && tokens[index].type != CSS_TOKEN_IDENT)
+			return EINVAL;
 		if (tokens[index].type == CSS_TOKEN_NUMBER && tokens[index].number >= 0) {
+			if (have_iterations)
+				return EINVAL;
 			iterations = (float)tokens[index].number;
+			have_iterations = 1;
 			continue;
 		}
 		if (tokens[index].type != CSS_TOKEN_IDENT)
 			continue;
-		if (css_ident_equal(&tokens[index], "infinite")) {
+		if (!have_iterations && css_ident_equal(&tokens[index], "infinite")) {
 			iterations = -1.0f;
+			have_iterations = 1;
 			continue;
 		}
-		if (css_ident_equal(&tokens[index], "reverse") || css_ident_equal(&tokens[index], "alternate") ||
-		    css_ident_equal(&tokens[index], "alternate-reverse")) {
-			direction = css_ident_equal(&tokens[index], "reverse") ? 1 : css_ident_equal(&tokens[index], "alternate") ? 2 : 3;
+		if (!have_direction && (css_ident_equal(&tokens[index], "normal") ||
+		    css_ident_equal(&tokens[index], "reverse") || css_ident_equal(&tokens[index], "alternate") ||
+		    css_ident_equal(&tokens[index], "alternate-reverse"))) {
+			direction = css_ident_equal(&tokens[index], "reverse") ? 1 : css_ident_equal(&tokens[index], "alternate") ? 2 :
+			    css_ident_equal(&tokens[index], "alternate-reverse") ? 3 : 0;
+			have_direction = 1;
 			continue;
 		}
-		if (css_ident_equal(&tokens[index], "paused") || css_ident_equal(&tokens[index], "running")) {
+		if (!have_fill && (css_ident_equal(&tokens[index], "none") ||
+		    css_ident_equal(&tokens[index], "forwards") || css_ident_equal(&tokens[index], "backwards") ||
+		    css_ident_equal(&tokens[index], "both"))) {
+			fill = css_ident_equal(&tokens[index], "forwards") ? "forwards" : css_ident_equal(&tokens[index], "both") ? "both" :
+			    css_ident_equal(&tokens[index], "backwards") ? "backwards" : NULL;
+			have_fill = 1;
+			continue;
+		}
+		if (!have_state && (css_ident_equal(&tokens[index], "paused") ||
+		    css_ident_equal(&tokens[index], "running"))) {
 			state = css_ident_equal(&tokens[index], "paused");
 			have_state = 1;
 			continue;
 		}
-		if (css_ident_equal(&tokens[index], "forwards") || css_ident_equal(&tokens[index], "backwards") ||
-		    css_ident_equal(&tokens[index], "both")) {
-			if (fill != NULL)
-				return EINVAL;
-			fill = css_ident_equal(&tokens[index], "forwards") ? "forwards" :
-			    css_ident_equal(&tokens[index], "both") ? "both" : "backwards";
-			continue;
-		}
+
+		/* An identifier no longhand above can still take is the name (a second timing keyword too); none is no name. */
+		if (have_name)
+			return EINVAL;
 		if (css_ident_equal(&tokens[index], "none")) {
-			if (have_name)
-				return EINVAL;
 			have_name = 1;
 			continue;
 		}
-		if (css_ident_equal(&tokens[index], "infinite") || css_ident_equal(&tokens[index], "normal") ||
-		    css_ident_equal(&tokens[index], "reverse") || css_ident_equal(&tokens[index], "alternate") ||
-		    css_ident_equal(&tokens[index], "alternate-reverse") || css_ident_equal(&tokens[index], "ease") ||
-		    css_ident_equal(&tokens[index], "ease-in") || css_ident_equal(&tokens[index], "ease-out") ||
-		    css_ident_equal(&tokens[index], "ease-in-out") ||
-		    css_ident_equal(&tokens[index], "linear") || css_ident_equal(&tokens[index], "step-start") ||
-		    css_ident_equal(&tokens[index], "step-end"))
-			continue;
-		if (have_name)
-			return EINVAL;
 		have_name = 2;
 		error = values_animation_single(parse, CSS_PROP_ANIMATION_NAME, &tokens[index], 1, &value);
 		if (error != 0)
@@ -6231,6 +6358,8 @@ values_animation_one(
 		if (value.ident == NULL)
 			return ENOMEM;
 	}
+	if (fill_text != NULL)
+		*fill_text = fill;
 	values_add(out, made, CSS_PROP_ANIMATION_FILL_MODE, &value);
 	memset(&value, 0, sizeof(value));
 	value.kind = CSS_VALUE_NUMBER;

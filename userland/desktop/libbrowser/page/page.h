@@ -274,6 +274,8 @@ struct page_frame_calls {
 	void (*remote_before_unload)(void *context, struct dom_element *const *elements, size_t count, uint32_t milliseconds);
 	/* Tells the frames of other agents the page holds what of them the top-level viewport shows now (the view's agent held). */
 	void (*remote_seen)(void *context, struct page *page);
+	/* Tells the frames of other agents which of their items the page's display list lets a layer below the window show videos in (after each list; the view's agent held). */
+	void (*remote_layers)(void *context, struct page *page);
 };
 
 /*
@@ -466,6 +468,8 @@ struct page {
 	int images_list_valid;
 	/* Whether an <img> chose its picture by the window's size (a srcset with widths, a <picture>): a change of the viewport makes the choices anew. */
 	int images_responsive;
+	/* The count of <img> elements with loading=lazy that wait to come near the viewport, as the last load pass found it. */
+	size_t images_lazy_pending;
 	/* The viewport's size in CSS pixels and the scale the last publication of it had (images_responsive images choose again when they change). */
 	double images_view_width;
 	double images_view_height;
@@ -631,7 +635,7 @@ struct page {
 	/* The canvases drawn on since the page was laid out (a count), and the count when the display list was last made. */
 	uint32_t canvas_generation;
 	uint32_t painted_canvas;
-	/* The board of the view's video layers the page's videos post to (NULL: none, a video is drawn into the frame), and whether a layer may show them (not a frame's: its parent's drawing makes no hole in it). */
+	/* The board of the view's video layers the page's videos post to (NULL: none, a video is drawn into the frame), and whether a layer may show them (a frame's page: when its parent's list has a hole for it). */
 	struct view_video *video;
 	int video_layers;
 	struct css_engine *query_css;
@@ -833,10 +837,11 @@ int page_sheets_link_state(void *context, struct dom_element *element, struct bi
 /* The parser-blocking scripts and the style sheets fetched before a document is parsed (script.c). */
 int page_scan_scripts(const char *base, const unsigned char *bytes, size_t length, struct wb_vector *locations, struct wb_vector *kinds, struct wb_vector *offsets, struct wb_vector *late, struct wb_vector *policies, struct wb_vector *modes);
 int page_add_prefetched(struct page *page, const char *location, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes, int preload, int cors, const char *cors_origin);
-int page_add_prefetched_pending(struct page *page, const char *location, struct page_prefetched **owner, struct net_request **request);
+int page_add_prefetched_pending(struct page *page, const char *location, int cors, const char *cors_origin, struct page_prefetched **owner, struct net_request **request);
 void page_prefetched_fill(struct page_prefetched *entry, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes);
 void page_prefetched_cancel(struct page_prefetched *entry);
 const struct page_prefetched *page_prefetched_find(const struct page *page, const char *location);
+const struct page_prefetched *page_prefetched_find_cors(const struct page *page, const char *location, int cors, const char *origin);
 
 /* Style sheets (sheets.c). */
 void page_sheets_init(struct page *page);
@@ -1017,6 +1022,7 @@ void page_net_cancel(struct net_request *request);
 int page_net_result(const struct net_request *request, const unsigned char **bytes, size_t *length, const char **url);
 const char *page_net_reason(const struct net_request *request);
 int page_load_images(struct page *page);
+void page_images_lazy_check(struct page *page);
 void page_set_viewport(struct page *page, int width, int height);
 /* Tells the page the device pixels in a CSS pixel (its lengths are laid out in them, its scripts see the viewport divided by it). */
 void page_set_device_scale(struct page *page, double scale);
@@ -1138,6 +1144,7 @@ void page_set_authenticator(struct page *page, const struct bind_authenticator_c
 extern const struct bind_authenticator_calls page_authenticator_calls;
 void page_set_script_time(struct page *page, page_script_time script_time, void *context);
 const char *page_failure_reason(const struct page *page);
+int page_image_current(void *context, struct dom_element *element, struct wb_buffer *location);
 const struct img_bitmap *page_image_of(void *context, struct css_engine *css, const struct dom_element *element, const struct css_style *style, float *density);
 int page_image_source_moved(struct page *page, const struct dom_element *element, const struct vm_string *attribute, const struct vm_string *old_value);
 
@@ -1213,6 +1220,7 @@ int page_media_host(void *context, struct dom_element *element, int request, dou
 int page_media_click(struct page *page, struct dom_element *element, int x, int y);
 /* The board of video layers the page's videos post to (NULL for none) and whether a layer may show them, and the list the page painted, whose videos tell which may (media.c). */
 void page_set_video(struct page *page, struct view_video *video, int layers);
+void page_set_video_layers(struct page *page, int layers);
 void page_media_note_list(struct page *page);
 /* The window's calls for a media element's time ranges and text (bind_host.media_ranges and media_text). */
 int page_media_ranges(void *context, struct dom_element *element, int which, struct wb_vector *ranges);

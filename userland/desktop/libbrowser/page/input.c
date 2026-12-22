@@ -206,7 +206,8 @@ page_wheel_event(
 /*
  * Fires a key event of a type (keydown, keyup, keypress) at the focused
  * element, or the body; *canceled says whether a listener canceled its
- * default action.
+ * default action.  Enter at a link gets no keypress: the key only
+ * follows the link.
  */
 int
 page_key_event(
@@ -216,6 +217,8 @@ page_key_event(
 	int *canceled)
 {
 	struct dom_node *target;
+	struct wb_buffer href;
+	int found;
 	int error;
 
 	/* The focused element, or the body, or the root element. */
@@ -223,6 +226,18 @@ page_key_event(
 	target = input_key_target(page);
 	if (target == NULL)
 		return 0;
+
+	/* No keypress for Enter at a link (a target in one that is no form control). */
+	if (strcmp(type, "keypress") == 0 && strcmp(key->key, "Enter") == 0 &&
+	    (target->type != DOM_ELEMENT || dom_control_kind((const struct dom_element *)target) == DOM_CONTROL_NONE)) {
+		wb_buffer_init(&href);
+		error = input_link_of(page, target, &href, &found);
+		wb_buffer_release(&href);
+		if (error != 0)
+			return error;
+		if (found)
+			return 0;
+	}
 
 	/* The event, in the window of the target's document. */
 	error = bind_fire_key_event(page_input_window(page, target), target, type, key, canceled);

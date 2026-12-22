@@ -52,85 +52,85 @@
 /* The leaves of the aggregates the cases pass, in offset order; a union lists the leaves of its alternatives at the same offsets. */
 
 /* struct { double a, b; } */
-static const struct ir_agg_leaf leaves_two_doubles[] = { {0, IR_F64}, {8, IR_F64} };
+static const struct ir_agg_leaf leaves_two_doubles[] = { {0, IR_F64, 0}, {8, IR_F64, 0} };
 
 /* struct { float a, b; } */
-static const struct ir_agg_leaf leaves_two_floats[] = { {0, IR_F32}, {4, IR_F32} };
+static const struct ir_agg_leaf leaves_two_floats[] = { {0, IR_F32, 0}, {4, IR_F32, 0} };
 
 /* struct { float a; } */
-static const struct ir_agg_leaf leaves_one_float[] = { {0, IR_F32} };
+static const struct ir_agg_leaf leaves_one_float[] = { {0, IR_F32, 0} };
 
 /* struct { float a, b, c; } */
-static const struct ir_agg_leaf leaves_three_floats[] = { {0, IR_F32}, {4, IR_F32}, {8, IR_F32} };
+static const struct ir_agg_leaf leaves_three_floats[] = { {0, IR_F32, 0}, {4, IR_F32, 0}, {8, IR_F32, 0} };
 
 /* struct { float a[8]; } */
 static const struct ir_agg_leaf leaves_eight_floats[] = {
-	{0, IR_F32}, {4, IR_F32}, {8, IR_F32}, {12, IR_F32}, {16, IR_F32}, {20, IR_F32}, {24, IR_F32}, {28, IR_F32}
+	{0, IR_F32, 0}, {4, IR_F32, 0}, {8, IR_F32, 0}, {12, IR_F32, 0}, {16, IR_F32, 0}, {20, IR_F32, 0}, {24, IR_F32, 0}, {28, IR_F32, 0}
 };
 
 /* struct { float a[9]; } */
 static const struct ir_agg_leaf leaves_nine_floats[] = {
-	{0, IR_F32}, {4, IR_F32}, {8, IR_F32}, {12, IR_F32}, {16, IR_F32}, {20, IR_F32}, {24, IR_F32}, {28, IR_F32}, {32, IR_F32}
+	{0, IR_F32, 0}, {4, IR_F32, 0}, {8, IR_F32, 0}, {12, IR_F32, 0}, {16, IR_F32, 0}, {20, IR_F32, 0}, {24, IR_F32, 0}, {28, IR_F32, 0}, {32, IR_F32, 0}
 };
 
 /* struct { double a[4]; } */
-static const struct ir_agg_leaf leaves_four_doubles[] = { {0, IR_F64}, {8, IR_F64}, {16, IR_F64}, {24, IR_F64} };
+static const struct ir_agg_leaf leaves_four_doubles[] = { {0, IR_F64, 0}, {8, IR_F64, 0}, {16, IR_F64, 0}, {24, IR_F64, 0} };
 
 /* struct { double a[8]; } */
 static const struct ir_agg_leaf leaves_eight_doubles[] = {
-	{0, IR_F64}, {8, IR_F64}, {16, IR_F64}, {24, IR_F64}, {32, IR_F64}, {40, IR_F64}, {48, IR_F64}, {56, IR_F64}
+	{0, IR_F64, 0}, {8, IR_F64, 0}, {16, IR_F64, 0}, {24, IR_F64, 0}, {32, IR_F64, 0}, {40, IR_F64, 0}, {48, IR_F64, 0}, {56, IR_F64, 0}
 };
 
 /* struct { int a; double b; }, the sparm of Figure 2.20. */
-static const struct ir_agg_leaf leaves_int_double[] = { {0, IR_I32}, {8, IR_F64} };
+static const struct ir_agg_leaf leaves_int_double[] = { {0, IR_I32, 0}, {8, IR_F64, 0} };
 
 /* struct { float a; double b; } */
-static const struct ir_agg_leaf leaves_float_double[] = { {0, IR_F32}, {8, IR_F64} };
+static const struct ir_agg_leaf leaves_float_double[] = { {0, IR_F32, 0}, {8, IR_F64, 0} };
 
 /* struct { long a, b; } */
-static const struct ir_agg_leaf leaves_two_longs[] = { {0, IR_I64}, {8, IR_I64} };
+static const struct ir_agg_leaf leaves_two_longs[] = { {0, IR_I64, 0}, {8, IR_I64, 0} };
 
 /* struct { long a, b, c; } */
-static const struct ir_agg_leaf leaves_three_longs[] = { {0, IR_I64}, {8, IR_I64}, {16, IR_I64} };
+static const struct ir_agg_leaf leaves_three_longs[] = { {0, IR_I64, 0}, {8, IR_I64, 0}, {16, IR_I64, 0} };
 
 /* struct { char a[3]; } */
-static const struct ir_agg_leaf leaves_three_chars[] = { {0, IR_I8}, {1, IR_I8}, {2, IR_I8} };
+static const struct ir_agg_leaf leaves_three_chars[] = { {0, IR_I8, 0}, {1, IR_I8, 0}, {2, IR_I8, 0} };
 
 /* union { double a; double b[2]; } */
-static const struct ir_agg_leaf leaves_union_doubles[] = { {0, IR_F64}, {0, IR_F64}, {8, IR_F64} };
+static const struct ir_agg_leaf leaves_union_doubles[] = { {0, IR_F64, 0}, {0, IR_F64, 0}, {8, IR_F64, 0} };
 
 /* union { float a; double b; } */
-static const struct ir_agg_leaf leaves_union_float_double[] = { {0, IR_F32}, {0, IR_F64} };
+static const struct ir_agg_leaf leaves_union_float_double[] = { {0, IR_F32, 0}, {0, IR_F64, 0} };
 
 /* union { float a; float b[3]; } */
-static const struct ir_agg_leaf leaves_union_floats[] = { {0, IR_F32}, {0, IR_F32}, {4, IR_F32}, {8, IR_F32} };
+static const struct ir_agg_leaf leaves_union_floats[] = { {0, IR_F32, 0}, {0, IR_F32, 0}, {4, IR_F32, 0}, {8, IR_F32, 0} };
 
 /* struct { float a; <4 bytes of padding>; float b; } */
-static const struct ir_agg_leaf leaves_float_gap_float[] = { {0, IR_F32}, {8, IR_F32} };
+static const struct ir_agg_leaf leaves_float_gap_float[] = { {0, IR_F32, 0}, {8, IR_F32, 0} };
 
 /* struct { long double a, b; } where long double is the extended type of another target. */
-static const struct ir_agg_leaf leaves_two_extended[] = { {0, IR_F128}, {16, IR_F128} };
+static const struct ir_agg_leaf leaves_two_extended[] = { {0, IR_F128, 0}, {16, IR_F128, 0} };
 
 /* struct { float a; float b; } with b misplaced at offset 2. */
-static const struct ir_agg_leaf leaves_misplaced_floats[] = { {0, IR_F32}, {2, IR_F32} };
+static const struct ir_agg_leaf leaves_misplaced_floats[] = { {0, IR_F32, 0}, {2, IR_F32, 0} };
 
 /* A malformed struct of two floats that both claim offset 0. */
-static const struct ir_agg_leaf leaves_overlapping_floats[] = { {0, IR_F32}, {0, IR_F32} };
+static const struct ir_agg_leaf leaves_overlapping_floats[] = { {0, IR_F32, 0}, {0, IR_F32, 0} };
 
 /* A malformed layout with a float outside its size. */
-static const struct ir_agg_leaf leaves_outside_floats[] = { {0, IR_F32}, {8, IR_F32} };
+static const struct ir_agg_leaf leaves_outside_floats[] = { {0, IR_F32, 0}, {8, IR_F32, 0} };
 
 /* A malformed struct of 8 bytes with a third float at offset 8, one member too many. */
-static const struct ir_agg_leaf leaves_one_float_too_many[] = { {0, IR_F32}, {4, IR_F32}, {8, IR_F32} };
+static const struct ir_agg_leaf leaves_one_float_too_many[] = { {0, IR_F32, 0}, {4, IR_F32, 0}, {8, IR_F32, 0} };
 
 /* A malformed struct of 8 bytes where two floats claim offset 0 and a third is at 4: every place is covered but one twice. */
-static const struct ir_agg_leaf leaves_overlap_covered[] = { {0, IR_F32}, {0, IR_F32}, {4, IR_F32} };
+static const struct ir_agg_leaf leaves_overlap_covered[] = { {0, IR_F32, 0}, {0, IR_F32, 0}, {4, IR_F32, 0} };
 
 /* A struct of 8 bytes with its only float at offset 4: the first member place has no scalar. */
-static const struct ir_agg_leaf leaves_second_float_only[] = { {4, IR_F32} };
+static const struct ir_agg_leaf leaves_second_float_only[] = { {4, IR_F32, 0} };
 
 /* Two integer leaves under the complex flag, which makes no sense. */
-static const struct ir_agg_leaf leaves_two_ints[] = { {0, IR_I32}, {4, IR_I32} };
+static const struct ir_agg_leaf leaves_two_ints[] = { {0, IR_I32, 0}, {4, IR_I32, 0} };
 
 /* The layouts: size, alignment, leaf count, leaves, flags. */
 

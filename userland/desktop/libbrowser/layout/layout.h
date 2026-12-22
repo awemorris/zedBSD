@@ -739,6 +739,7 @@ struct layout_pin {
 #define LAYOUT_PIN_ODD		0x4U	/* a fixed or sticky box the painting does not paint as a layer of its own (not a block) inside a moving box */
 
 struct layout_tree;
+struct layout_ahead;
 struct paint_frame;
 typedef int (*layout_frame_paint)(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom, struct paint_frame **out);
 typedef uint64_t (*layout_frame_remote)(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom);
@@ -777,6 +778,8 @@ struct layout_tree {
 	/* The text system's select_serial the fonts of every box were prepared under (box_fonts_prepare; 0: not all were), and whether the build gave a list item taken from the previous tree another marker. */
 	uint64_t font_prepared;
 	int marker_taken;
+	/* The computing ahead of the styles while the boxes are built (NULL otherwise). */
+	struct layout_ahead *ahead;
 	layout_unit viewport_width;
 	layout_unit viewport_height;
 	layout_unit document_height;
@@ -888,6 +891,28 @@ int layout_restyle(struct css_engine *css, struct dom_document *document);
 /* Whether an element is a loaded <object>, and whether it has no boxes of its children's (contents: its display is contents). */
 int layout_element_loaded_object(const struct dom_element *element);
 int layout_element_childless(const struct dom_element *element, int contents);
+
+/* What box_build_element makes of an element of a style: its kind and how it stands. */
+struct layout_kind {
+	int kind;		/* LAYOUT_BLOCK, LAYOUT_INLINE, LAYOUT_LINE_BREAK or LAYOUT_REPLACED */
+	int replaced;
+	int is_control;
+	int is_bare;		/* a checkbox or radio of appearance none: its own ::before and ::after only */
+	int is_iframe;
+	int is_loaded_object;
+	int atomic;
+	int out_of_flow;
+	int floating;		/* CSS_FLOAT_* */
+};
+
+/*
+ * Fills kind for an element of a style (the button's change made: layout_button_style).  root: the element has no
+ * parent box.  imaged: an image was found for it (an <svg> or an <object>).
+ */
+void layout_kind_of(const struct dom_element *element, const struct css_style *style, int root, int imaged, struct layout_kind *kind);
+
+/* Makes an HTML button of an inline-level display an inline block (HTML's button layout), in place. */
+void layout_button_style(const struct dom_element *element, struct css_style *style);
 int layout_build(struct layout_tree *tree, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition);
 void layout_box_model(struct layout_box *box, layout_unit containing_width);
 void layout_auto_margins(struct layout_box *box, layout_unit containing_width);

@@ -1039,13 +1039,40 @@ with the scale 1.
 .B .code16gcc
 is the mode of the compiler's 16-bit code: the same, except that
 .BR call ,
-.B ret
+.BR ret ,
+.BR lret ,
+.BR iret ,
+.BR pushf ,
+.BR popf ,
+.BR pusha ,
+.BR popa ,
+.BR ljmp ,
+.BR lcall ,
+.BR lgdt ,
+.BR lidt ,
+.BR sgdt ,
+.B sidt
 and an indirect
 .B jmp
 or
 .B call
 through memory, written with no size, have 32 bits (the operand-size prefix
 is written), while the jumps to a label are 16-bit.
+In every mode an instruction is written in the shortest form there is, as
+the LLVM assembler writes it: the accumulator forms of the arithmetic group,
+.BR test ,
+.B xchg
+and the moves to and from an absolute address
+.RB ( "movl foo, %eax" ),
+the one-byte
+.B inc
+and
+.BR dec ,
+the shift by one,
+.B int $3
+as
+.BR int3 ,
+and the sign-extended byte immediate when the value fits.
 The prefixes of an instruction are written in this order: a repeat prefix
 .RB ( rep ,
 .BR repe ,
@@ -1188,11 +1215,16 @@ does nothing.
 Branches are never made shorter or longer to suit the distance: on x86_64
 they are always the 32-bit form, and on i386 the form of the mode (32 bits,
 or 16 bits in 16-bit code).
-The assembler can run in passes for a CPU whose instructions have a short
-and a long form, but no CPU asks for it yet.
-A CPU that does gets its text assembled once more for every round of
-instructions that had to be made longer, and at most the number of such
-instructions plus two times in all.
+The assembler runs in passes for a CPU whose instructions have a short and a
+long form; the i386 asks for it for the arithmetic, compare,
+.BR push ,
+.B imul
+and the like with an immediate that is not yet known at once, such as a
+difference of labels, which are written with the byte immediate when the
+distance fits a signed byte.
+The text is assembled once more for every round of instructions that had to
+be made longer, and at most the number of such instructions plus two times in
+all.
 A distance between two labels that is read at once (as in
 .BR ".fill 8 \- (. \- start)" )
 is a constant to every CPU, so on x86_64 an immediate or displacement made of

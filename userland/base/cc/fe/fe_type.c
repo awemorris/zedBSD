@@ -116,7 +116,8 @@ static int param_survives(const struct fe_type *type);
 static enum ir_type int_ir_type(unsigned size);
 static enum ir_type long_double_ir_type(struct fe_ctx *ctx);
 static int type_contains_union(const struct fe_type *type);
-static void leaf_add(struct zc_vec *leaves, uint64_t offset, enum ir_type type, int skip_duplicate);
+static void leaf_add(struct zc_vec *leaves, uint64_t offset, enum ir_type type);
+static void bitfield_leaf_add(struct fe_ctx *ctx, const struct fe_member *member, uint64_t base, struct zc_vec *leaves);
 static void print_qualifiers(unsigned quals, struct zc_buf *out);
 static const char *basic_name(enum fe_type_kind kind);
 static int has_named_member(const struct fe_member *members, unsigned count);
@@ -1478,7 +1479,9 @@ fe_type_ir(
  * Returns the layout of a struct, union or array for the code generators to classify.
  *
  * The leaves are the scalar parts in offset order; an aggregate larger than 64
- * bytes has none.  The layout of a struct or union is kept in its record.
+ * bytes has none.  The layout of a struct or union is kept in its record: one
+ * of the natural alignment of the tag, and one for each lower alignment a type
+ * of the tag has.
  */
 const struct ir_agg *
 fe_type_agg(
@@ -1489,6 +1492,7 @@ fe_type_agg(
 	const struct ir_agg *agg;
 	struct ir_agg *flagged;
 	struct fe_record *record;
+	struct fe_record_agg *other;
 	uint64_t size;
 	unsigned align;
 	unsigned flags;
@@ -1496,20 +1500,40 @@ fe_type_agg(
 	int has_union;
 	int is_complex;
 
-	/* A struct or union that was laid out before has its answer. */
+	/*
+	 * The code generators take the alignment of the layout for the alignment
+	 * of the object, so a type whose aligned attribute lowers it has a layout
+	 * of its own.  A higher alignment (an aligned attribute of a typedef, or
+	 * an atomic type aligned to its size) keeps the layout of the plain tag:
+	 * the object is aligned at least that much, and the calling conventions
+	 * pass and return the type as the plain tag, as GCC and clang do.
+	 */
+	align = fe_type_align(ctx, type);
+
+	/* A struct or union that was laid out before for this alignment has its answer. */
 	record = NULL;
 	if (type->kind == FE_TY_STRUCT || type->kind == FE_TY_UNION) {
 		record = type->record;
-		if (record->agg != NULL)
+		if (align > record->align)
+			align = record->align;
+
+		/* The layout of the natural alignment is the one most types share. */
+		if (align == record->align && record->agg != NULL)
 			return record->agg;
+
+		/* So does one laid out before for another alignment. */
+		for (other = record->aligned_aggs;
+		     other != NULL;
+		     other = other->next) {
+			if (other->align == align)
+				return other->agg;
+		}
 	}
 
 	/* The layout needs the size, so the type must be complete. */
 	status = type_size_status(ctx, type, &size);
 	if (status != SIZE_OK)
 		zc_internal_error(__FILE__, __LINE__, "aggregate layout of a type with no size");
-
-	align = fe_type_align(ctx, type);
 
 	/* Collects the scalar leaves of an aggregate small enough to be described by them. */
 	zc_vec_init(&leaves, sizeof(struct ir_agg_leaf));
@@ -1535,9 +1559,16 @@ fe_type_agg(
 	flagged = (struct ir_agg *)agg;
 	flagged->flags = flags;
 
-	/* Keeps the layout of a tagged type with its record. */
-	if (record != NULL)
+	/* Keeps the layout of a tagged type with its record, under the alignment it was built for. */
+	if (record != NULL && align == record->align) {
 		record->agg = agg;
+	} else if (record != NULL) {
+		other = zc_arena_alloc(&ctx->arena, sizeof(*other), 8);
+		other->align = align;
+		other->agg = agg;
+		other->next = record->aligned_aggs;
+		record->aligned_aggs = other;
+	}
 
 	/* Succeeded: the layout. */
 	return agg;
@@ -2329,7 +2360,14 @@ layout_union(
  * and of ppc32 and i386 but long long) the window is the S-aligned unit, and
  * the code below places the field in it.  Where A is below S (long long on
  * i386, and every type on m68k) place_window_bitfield places it and
- * choose_window_units picks the unit that is read and written.
+ * choose_window_units picks the unit that is read and written.  Where A is
+ * above S (a typedef that raises the alignment of an integer type) the code
+ * below follows clang: the field lies in the S-aligned unit of S bytes and
+ * moves to the next multiple of A only when it would cross the end of that
+ * unit, while the type still gives A to the struct.  GCC differs there:
+ * S / A is 0 in its excess_unit_span, so every such field starts at the next
+ * multiple of A.  With I16 an int aligned to 16, struct { char c; I16 b : 4; }
+ * has size 16 in clang and here, and 32 in GCC.
  *
  * The targets differ in two things.
  *
@@ -2759,20 +2797,11 @@ agg_collect(
 				continue;
 			}
 
-			/* A bit-field is the unit that holds it, once; unnamed and zero-width ones hold no data. */
+			/* Each named bit-field is one leaf over the bytes of its bits; unnamed and zero-width ones hold no data. */
 			if (member->name == NULL || member->bit_width == 0)
 				continue;
 
-			/* A packed record's unit off a multiple of its size is its bytes: a bit-field is never a misaligned scalar to the psABI. */
-			if (member_packed(record, member) != 0 && (base + member->offset) % member->bit_unit != 0) {
-				for (index = 0; index < member->bit_unit; index++)
-					leaf_add(leaves, base + member->offset + index, IR_I8, 1);
-
-				continue;
-			}
-
-			scalar_type = int_ir_type(member->bit_unit);
-			leaf_add(leaves, base + member->offset, scalar_type, 1);
+			bitfield_leaf_add(ctx, member, base, leaves);
 		}
 
 		return;
@@ -2789,8 +2818,8 @@ agg_collect(
 			part_type = long_double_ir_type(ctx);
 
 		part_size = basic_size(ctx, type->kind) / 2;
-		leaf_add(leaves, base, part_type, 0);
-		leaf_add(leaves, base + part_size, part_type, 0);
+		leaf_add(leaves, base, part_type);
+		leaf_add(leaves, base + part_size, part_type);
 		return;
 
 	default:
@@ -2799,7 +2828,7 @@ agg_collect(
 
 	/* Every other type is one scalar. */
 	scalar_type = fe_type_ir(ctx, type);
-	leaf_add(leaves, base, scalar_type, 0);
+	leaf_add(leaves, base, scalar_type);
 }
 
 /* Stable insertion sort by offset. */
@@ -3699,31 +3728,69 @@ type_contains_union(
 	return 0;
 }
 
-/* Appends a leaf, or skips it when skip_duplicate is set and the same leaf is there already. */
+/* Appends the leaf of a scalar that is not a bit-field. */
 static void
 leaf_add(
 	struct zc_vec *leaves,
 	uint64_t offset,
-	enum ir_type type,
-	int skip_duplicate)
+	enum ir_type type)
 {
-	struct ir_agg_leaf *items;
 	struct ir_agg_leaf *leaf;
-	size_t index;
 
-	/* Bit-fields of one unit give the same leaf many times. */
-	if (skip_duplicate != 0) {
-		items = leaves->items;
-		for (index = 0; index < leaves->count; index++) {
-			if (items[index].offset == offset && items[index].type == type)
-				return;
-		}
-	}
-
-	/* Records the leaf. */
+	/* Records the leaf; the vector gives it zeroed, so bit_bytes is 0. */
 	leaf = zc_vec_push(leaves);
 	leaf->offset = offset;
 	leaf->type = type;
+}
+
+/*
+ * Appends the leaf of a named bit-field of a record at base: its declared
+ * integer type at the first byte that holds one of its bits, and the bytes
+ * up to the last such byte.
+ *
+ * The calling conventions classify a bit-field by the bytes its bits touch,
+ * not by the unit that is read and written, which may begin in a byte of
+ * another member: x86_64 puts INTEGER only in the eightbytes of those bytes,
+ * and the riscv64 floating-point flattening counts each bit-field as one
+ * integer member of its declared type at the byte of its first bit.
+ *
+ * Values referenced: [X64] 3.2.3 "Parameter Passing" (a bit-field is of
+ * class INTEGER in the eightbytes it occupies); [RVPSABI] "Hardware
+ * Floating-point Calling Convention" (a bit-field is an integer member of
+ * its declared type; one wider than XLEN, 64 bits, counts as XLEN).
+ */
+static void
+bitfield_leaf_add(
+	struct fe_ctx *ctx,
+	const struct fe_member *member,
+	uint64_t base,
+	struct zc_vec *leaves)
+{
+	struct ir_agg_leaf *leaf;
+	uint64_t declared_size;
+	unsigned first_bit;
+	unsigned last_bit;
+	enum ir_type type;
+	int status;
+
+	/* The bits in memory order from the start of the unit: a big endian target counts bit_offset from the unit's least significant end, which is its last byte. */
+	first_bit = member->bit_offset;
+	if (ctx->target->big_endian != 0)
+		first_bit = member->bit_unit * 8 - member->bit_offset - member->bit_width;
+
+	last_bit = first_bit + member->bit_width - 1;
+
+	/* The declared type gives the integer type; one wider than 8 bytes (a long _BitInt) is taken as 8, which holds any unit. */
+	type = IR_I64;
+	status = type_size_status(ctx, member->type, &declared_size);
+	if (status == SIZE_OK && (declared_size == 1 || declared_size == 2 || declared_size == 4 || declared_size == 8))
+		type = int_ir_type((unsigned)declared_size);
+
+	/* Records the leaf over the bytes of the bits. */
+	leaf = zc_vec_push(leaves);
+	leaf->offset = base + member->offset + first_bit / 8;
+	leaf->type = type;
+	leaf->bit_bytes = last_bit / 8 - first_bit / 8 + 1;
 }
 
 /* Writes the qualifier words of a type, each followed by a space. */

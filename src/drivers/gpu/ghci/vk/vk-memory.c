@@ -210,7 +210,9 @@ ghci_vk_heap_take(
 			}
 		}
 
-		/* No block has room: one more, large enough. */
+		/* No block has room: one more, large enough, its size within 32 bits. */
+		if ((uint64_t)bytes + alignment > UINT32_MAX)
+			return ENOSPC;
 		error = heap_grow(session, device, heap, bytes + alignment);
 		if (error != 0)
 			return error;
@@ -230,9 +232,11 @@ ghci_vk_heap_give(
 
 /*
  * Lets a run of the executor heap go once the work placed until now has
- * passed: once ticket has (NULL: the device's last submission), or at
- * once when the device has placed nothing.  A record that cannot be made
- * keeps the run until the device's heap goes.
+ * passed: once ticket has (NULL: the device's last submission, or, while
+ * the device holds submissions back, the last one held, whose packets may
+ * read the run when they are placed later), or at once when the device
+ * has placed and holds nothing.  A record that cannot be made keeps the
+ * run until the device's heap goes.
  */
 void
 ghci_vk_heap_retire(
@@ -245,12 +249,14 @@ ghci_vk_heap_retire(
 	struct ghci_ticket last;
 	unsigned long irq;
 	int submitted;
+	int held;
 
 	/* Nothing to let go. */
 	if (block == NULL)
 		return;
 
-	/* The ticket the run waits for. */
+	/* The ticket the run waits for: the last held submission's while the device holds any. */
+	held = 0;
 	if (ticket != NULL) {
 		last = *ticket;
 		submitted = 1;
@@ -259,12 +265,13 @@ ghci_vk_heap_retire(
 
 		last = device->last;
 		submitted = device->submitted;
+		held = ghci_vk_held_ticket(device, &last);
 
 		spin_unlock_irqrestore(&device->session->device->irq_lock, irq);
 	}
 
-	/* Nothing placed reads it, or its ticket has passed. */
-	if (!submitted || ghci_cp_ticket(device->session->device, &last) != GHCI_TICKET_PENDING) {
+	/* Nothing placed reads it, or its ticket has passed (a held ticket waits for its submission). */
+	if (!held && (!submitted || ghci_cp_ticket(device->session->device, &last) != GHCI_TICKET_PENDING)) {
 		(void)ghci_range_free(&block->map, offset);
 		return;
 	}
@@ -289,10 +296,14 @@ ghci_vk_heap_reclaim(
 	struct ghci_vk_retired **position;
 	struct ghci_vk_retired *retired;
 
-	/* Each run, in turn. */
+	/* Each run, in turn; one that waits for a held submission waits until it is placed. */
 	position = &device->retired;
 	while (*position != NULL) {
 		retired = *position;
+		if (retired->ticket.generation == GHCI_VK_HELD_GENERATION) {
+			position = &retired->next;
+			continue;
+		}
 		if (ghci_cp_ticket(session->device, &retired->ticket) == GHCI_TICKET_PENDING) {
 			position = &retired->next;
 			continue;
@@ -854,12 +865,20 @@ image_admit(
 	if ((info->samples & limits.sampleCounts) == 0U || (info->samples & (info->samples - 1U)) != 0U)
 		return (uint32_t)VK_ERROR_FORMAT_NOT_SUPPORTED;
 
-	/* A bound on the bytes before the layout is computed in 32 bits: every level twice the first is more. */
+	/*
+	 * A bound on the bytes before the layout is computed in 32 bits:
+	 * every level twice the first is more.  A layer's bound is within
+	 * 32 bits, which the layout's offsets and the descriptors' pitches
+	 * are, and the whole image's within the heap.
+	 */
 	error = ghci_vk_format_size(info->format, &bytes, &block);
 	if (error != 0)
 		return (uint32_t)VK_ERROR_FORMAT_NOT_SUPPORTED;
 	bound = ((uint64_t)info->extent.width * info->samples * bytes + GHCI_LAYOUT_ALIGN) * 2U;
-	bound *= (uint64_t)info->extent.height * info->extent.depth * info->arrayLayers;
+	bound *= (uint64_t)info->extent.height * info->extent.depth;
+	if (bound > UINT32_MAX)
+		return (uint32_t)VK_ERROR_OUT_OF_DEVICE_MEMORY;
+	bound *= info->arrayLayers;
 	if (bound > ghci_vk_caps_heap_bytes(&session->device->caps) * 2U)
 		return (uint32_t)VK_ERROR_OUT_OF_DEVICE_MEMORY;
 
@@ -1116,13 +1135,14 @@ round_up(
 }
 
 /*
- * Adds a block to one of a device's executor heaps: twice that heap's
- * bytes (the first is GHCI_VK_HEAP_FIRST_BYTES), at least least bytes, at
- * most GHCI_VK_HEAP_BLOCK_MAX, mapped into the device's session (the
- * code heap executable and read-only to the GPU, the data heap writable
- * and not executable).  Returns 0, ENOSPC when the GPU's memory, its
+ * Adds a block to one of a device's executor heaps: as large as that
+ * heap's bytes so far (doubling them; the first is
+ * GHCI_VK_HEAP_FIRST_BYTES), but no larger than GHCI_VK_HEAP_BLOCK_MAX
+ * once they reach it, and at least least bytes, mapped into the device's
+ * session (the code heap executable and read-only to the GPU, the data
+ * heap writable and not executable).  Returns 0, ENOSPC when the GPU's memory, its
  * addresses or its page-table memory is used up (or the block would pass
- * GHCI_VK_HEAP_BLOCK_MAX), ENOMEM when the kernel has no memory for the
+ * GHCI_VK_HEAP_BLOCK_MAX, or the heap GHCI_VK_HEAP_BYTES_MAX), ENOMEM when the kernel has no memory for the
  * block's record, or EIO for a session or a device the GPU lost.
  */
 static int
@@ -1138,13 +1158,19 @@ heap_grow(
 	uint32_t flags;
 	int error;
 
-	/* The block's size. */
+	/* The block's size: the heap's bytes so far, at most the largest block, and at least least. */
 	bytes = GHCI_VK_HEAP_FIRST_BYTES;
 	if (device->heap_bytes[heap] != 0U)
 		bytes = device->heap_bytes[heap];
+	if (bytes > GHCI_VK_HEAP_BLOCK_MAX)
+		bytes = GHCI_VK_HEAP_BLOCK_MAX;
 	while (bytes < least)
 		bytes <<= 1;
 	if (bytes > GHCI_VK_HEAP_BLOCK_MAX)
+		return ENOSPC;
+
+	/* A heap past the most bytes one takes. */
+	if (device->heap_bytes[heap] + bytes > GHCI_VK_HEAP_BYTES_MAX)
 		return ENOSPC;
 
 	/* The record. */

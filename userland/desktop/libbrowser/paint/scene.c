@@ -45,7 +45,7 @@ struct scene_image {
 
 static int scene_images(struct paint_scene *scene);
 static int scene_resolve(const struct paint_list *list, paint_frame_lookup lookup, void *context, struct paint_drawing *drawing,
-    const int *faces, layout_unit dx, layout_unit dy, unsigned depth, uint32_t pin);
+    const int *faces, layout_unit dx, layout_unit dy, unsigned depth, uint32_t pin, int frame_ok);
 static int scene_face(struct paint_drawing *drawing, const struct paint_scene *scene, int face);
 static struct scene_image *scene_slot(struct scene_image *table, size_t capacity, const struct img_bitmap *bitmap);
 
@@ -284,7 +284,7 @@ paint_frames_resolve(
 	drawing->list.canvas_set = scene->list.canvas_set;
 	drawing->list.width = scene->list.width;
 	drawing->list.height = scene->list.height;
-	error = scene_resolve(&scene->list, lookup, context, drawing, faces, 0, 0, 0, 0U);
+	error = scene_resolve(&scene->list, lookup, context, drawing, faces, 0, 0, 0, 0U, 1);
 	if (error != 0) {
 		paint_drawing_release(drawing);
 		paint_drawing_init(drawing);
@@ -335,6 +335,9 @@ paint_drawing_release(
  * (no deeper than SCENE_FRAME_DEPTH).  The items of a frame take the pin of
  * the frame's item in the list of the page (pin; the page's own items keep
  * theirs): a frame's boxes are placed in the frame, which moves as one.
+ * frame_ok says whether the frames above allow a layer below the window
+ * (the frame's item has layer_ok): the videos of a frame it does not allow
+ * are drawn by the page.
  */
 static int
 scene_resolve(
@@ -346,7 +349,8 @@ scene_resolve(
 	layout_unit dx,
 	layout_unit dy,
 	unsigned depth,
-	uint32_t pin)
+	uint32_t pin,
+	int frame_ok)
 {
 	const struct paint_item *source;
 	struct paint_scene *frame;
@@ -368,9 +372,9 @@ scene_resolve(
 			item.map_y += dy;
 		}
 
-		/* A video inside a frame's document is not shown by a layer, and its box moves as the frame's item does. */
+		/* A video inside a frame's document is shown by a layer only where the frame's item lets it, and its box moves as the frame's item does. */
 		if (depth != 0) {
-			item.layer_ok = 0;
+			item.layer_ok = item.layer_ok && frame_ok;
 			item.pin = pin;
 		}
 
@@ -414,7 +418,7 @@ scene_resolve(
 		}
 		for (face = 0; face < TEXT_FACES; face++)
 			inner[face] = scene_face(drawing, frame, face);
-		error = scene_resolve(&frame->list, lookup, context, drawing, inner, source->x + dx - scroll_x, source->y + dy - scroll_y, depth + 1U, depth == 0 ? source->pin : pin);
+		error = scene_resolve(&frame->list, lookup, context, drawing, inner, source->x + dx - scroll_x, source->y + dy - scroll_y, depth + 1U, depth == 0 ? source->pin : pin, frame_ok && source->layer_ok);
 		if (error != 0)
 			return error;
 	}

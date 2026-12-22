@@ -42,10 +42,15 @@ enum ir_type {
 
 /*
  * One scalar part of an aggregate, for calling-convention classification.
+ *
+ * A bit-field is one leaf of its declared integer type at the first byte that
+ * holds its bits, with bit_bytes the bytes from there that hold them; the
+ * declared type may reach past those bytes and is not read or written there.
  */
 struct ir_agg_leaf {
 	uint64_t offset;
-	enum ir_type type;		/* I8..I64, F32..F128 */
+	enum ir_type type;		/* I8..I64, F32..F128; a bit-field: I8..I64 */
+	unsigned bit_bytes;		/* a bit-field: 1..8 bytes from offset hold its bits; 0 for any other leaf */
 };
 
 /* Flags of an aggregate layout (struct ir_agg). */
@@ -406,7 +411,7 @@ struct ir_param {
 	enum ir_type type;
 	enum ir_ext ext;
 	ir_vreg vreg;			/* scalar parameter value */
-	uint32_t slot;			/* IR_BLK: the slot the backend fills from the ABI locations */
+	uint32_t slot;			/* IR_BLK: the slot the backend fills from the ABI locations, of the layout's size and at least the layout's alignment (the front end raises it to that of the type) */
 	const struct ir_agg *agg;	/* IR_BLK only */
 };
 

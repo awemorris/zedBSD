@@ -185,6 +185,7 @@ test_print_example(void)
 	ir_data_add_reloc(&module, data, 24, msg, 2);
 
 	/* The layout the call passes. */
+	memset(leaves, 0, sizeof(leaves));
 	leaves[0].offset = 8;
 	leaves[0].type = IR_F64;
 	leaves[1].offset = 0;
@@ -414,6 +415,37 @@ static const char pointer_program_tail[] =
 	"  v8 = call.i32 v3(i32 v4)\n"
 	"  ret v8\n"
 	"}\n";
+
+/* Checks that the leaf of a bit-field, offset:type/bytes, reads and prints as itself. */
+static void
+test_bitfield_leaf_roundtrip(void)
+{
+	static const char text[] = "agg A0 size 7 align 1 leaves 0:f32 4:i32/3\ndeclare func $g\nfunc $f global (i64 v1) -> void {\nb0:\n  call.void $g(blk A0 v1)\n  ret\n}\n";
+	struct zc_buf first;
+	struct zc_buf second;
+	int status;
+
+	/* The layout reads, and prints with the bytes of the bit-field. */
+	status = read_and_print(&zc_target_riscv64, text, strlen(text), &first);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	CHECK(strstr((const char *)first.data, "agg A0 size 7 align 1 leaves 0:f32 4:i32/3\n") != NULL);
+
+	/* The printed text reads and prints as itself. */
+	status = read_and_print(&zc_target_riscv64, (const char *)first.data, first.length, &second);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		CHECK_U64(second.length, first.length);
+		if (second.length == first.length)
+			CHECK_MEM(second.data, first.data, first.length);
+
+		zc_buf_free(&second);
+	}
+
+	zc_buf_free(&first);
+}
 
 /*
  * Checks that a module of a 32-bit target reads, prints and reads again as
@@ -979,6 +1011,9 @@ test_parse_errors(void)
 		{ "unsorted cases", "func $f global (i32 v1) -> void {\nb0:\n  switch.i32 v1 [5: b0, 3: b0] default b0\n}\n", 0, "rise strictly" },
 		{ "undefined layout", "declare func $g\nfunc $f global (i64 v1) -> void {\nb0:\n  call.void $g(blk A3 v1)\n  ret\n}\n", 0, "layout A3 is not defined" },
 		{ "bad byte", "object $o size 1 align 1 global {\n  bytes zz\n}\n", 0, "two hexadecimal digits" },
+		{ "bit-field leaf past the layout", "agg A0 size 7 align 1 leaves 4:i32/4\ndeclare func $g\n", 0, "bit-field leaf out of range" },
+		{ "bit-field leaf of a float", "agg A0 size 8 align 4 leaves 4:f32/2\ndeclare func $g\n", 0, "bit-field leaf out of range" },
+		{ "bit-field leaf of 9 bytes", "agg A0 size 16 align 1 leaves 0:i64/9\ndeclare func $g\n", 0, "bit-field leaf out of range" },
 		{ "result of br", "func $f global () -> void {\nb0:\n  v1 = br b0\n}\n", 0, "gives no result" },
 		{ "missing result", "func $f global (i32 v1) -> void {\nb0:\n  add.i32 v1, v1\n  ret\n}\n", 0, "needs a result register" },
 		{ "only a comment", "; nothing here\n", 0, "no declarations" },
@@ -1877,6 +1912,7 @@ main(void)
 	test_asm_roundtrip_arm64();
 	test_parse_errors();
 	test_pointer_roundtrip();
+	test_bitfield_leaf_roundtrip();
 	test_frame_roundtrip();
 	test_inline_words_roundtrip();
 	test_msabi_roundtrip();

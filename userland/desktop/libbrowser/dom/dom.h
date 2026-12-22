@@ -506,6 +506,10 @@ struct dom_element {
 	int constructing_entry_list;
 	/* An image's load is watched for its load or error event once its source is first seen. */
 	int image_watched;
+	/* An <img> with loading=lazy that came into view once (or was told to load): it no longer waits for it. */
+	int image_lazy_released;
+	/* The document generation just after the element was last made to choose its picture again by a change around it (a picture's source or its own going in), so that one change does it once. */
+	uint32_t image_restart_generation;
 	/* The document's url_epoch when the element was made, when its src, data or style attribute was last set (not by CSSOM's own commit), or when a style element's text last changed.  The element's URLs are resolved against the base URL of that epoch. */
 	unsigned long url_epoch;
 	/* A connected iframe retains its child realm until synchronous removal. */

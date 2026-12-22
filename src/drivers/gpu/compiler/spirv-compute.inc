@@ -734,9 +734,9 @@ drv_gpu_spirv_lower_elect(
 		return error;
 	}
 
-	/* The result is the Boolean constant true. */
+	/* The result, a fresh id, is the Boolean constant true. */
 	record = drv_gpu_spirv_id(parser, word[2]);
-	if (record == NULL)
+	if (record == NULL || record->kind != ID_NONE)
 		return EINVAL;
 	record->kind = ID_CONSTANT;
 	record->type = word[1];
@@ -811,6 +811,12 @@ drv_gpu_spirv_system_uniform(
 	/* The buffer is added once; the parser keeps its index plus one. */
 	if (parser->system_uniform != 0U)
 		return parser->system_uniform - 1U;
+
+	/* A full uniform list fails the parse (the error is latched). */
+	if (parser->ir->uniform_count >= parser->uniform_capacity) {
+		parser->error = ENOSPC;
+		return 0U;
+	}
 
 	/*
 	 * Takes the next slot of the uniform list for the three group counts.
@@ -1623,7 +1629,10 @@ drv_gpu_spirv_declare_shared(
  * columns for a matrix, the element's times the length for an array, the
  * members' in order for a structure (a 16-bit integer takes 4 bytes too).
  * 0 for anything else (a Boolean, a run-time array, another width, more
- * than SHARED_MEASURE_LIMIT bytes), which is refused.
+ * than SHARED_MEASURE_LIMIT bytes), which is refused.  The answer is kept in
+ * the type, so a structure whose members share a type measures it once;
+ * a type names only types declared before it, so the walk ends within
+ * MAX_DECLARED_TYPE_DEPTH levels.
  */
 static uint32_t
 drv_gpu_spirv_shared_bytes(
@@ -1631,14 +1640,35 @@ drv_gpu_spirv_shared_bytes(
 	uint32_t type_id)
 {
 	struct drv_gpu_spirv_id *type;
+	uint32_t bytes;
+
+	/* Resolves the type; anything but a declared type is not laid out. */
+	type = drv_gpu_spirv_declared_type(parser, type_id);
+	if (type == NULL)
+		return 0U;
+
+	/* A type measured before has its bytes. */
+	if (type->shared_measured != 0U)
+		return type->shared_size;
+
+	/* Measures the type and remembers its bytes. */
+	bytes = drv_gpu_spirv_shared_bytes_of(parser, type);
+	type->shared_size = bytes;
+	type->shared_measured = 1U;
+
+	/* Succeeded: the type's bytes, or 0 when it is not laid out. */
+	return bytes;
+}
+
+/* Measures a declared type's bytes in shared memory's layout (see drv_gpu_spirv_shared_bytes()). */
+static uint32_t
+drv_gpu_spirv_shared_bytes_of(
+	struct drv_gpu_spirv_parser *parser,
+	struct drv_gpu_spirv_id *type)
+{
 	uint32_t total;
 	uint32_t part;
 	uint32_t member;
-
-	/* Resolves the type; an unknown id is not laid out. */
-	type = drv_gpu_spirv_id(parser, type_id);
-	if (type == NULL)
-		return 0U;
 
 	/* Measures by the kind of type. */
 	switch (type->kind) {
