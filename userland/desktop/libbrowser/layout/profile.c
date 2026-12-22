@@ -11,6 +11,8 @@
 
 #include "layout/layout.h"
 #include "layout/profile.h"
+#include "layout/ahead.h"
+#include "base/os-time.h"
 #include "base/stats.h"
 
 #include <stdio.h>
@@ -102,10 +104,20 @@ struct profile_build {
 	int64_t outer_span[PROFILE_VARIANTS];
 };
 
+/* The parts of the building of the boxes: the time each took and how many times, the cascade's parts, and the tree and the way the styles were given. */
+struct profile_construct {
+	int64_t ns[LAYOUT_CONSTRUCT_PARTS];
+	uint64_t count[LAYOUT_CONSTRUCT_PARTS];
+	struct css_cascade_times cascade;
+	uint64_t tree;
+	int mode;
+};
+
 static struct layout_profile profile_records[PROFILE_NEST];
 static size_t profile_nest;
 static int64_t profile_overhead;
 static struct profile_build profile_build;
+static struct profile_construct profile_construct;
 
 /* The stack of the build: the address its frame is taken at, the lowest and highest address of the pattern, and the window. */
 static uintptr_t profile_base;
@@ -139,6 +151,7 @@ struct profile_tree {
 };
 
 static int64_t profile_real(void);
+static void profile_write_construct(int64_t build_us);
 static int64_t profile_threshold(int index);
 static int64_t profile_span(const struct layout_profile *profile, int64_t total, int variant);
 static unsigned profile_log2(uint64_t value);
@@ -192,6 +205,7 @@ layout_profile_build_begin(
 	if (!layout_profile_on())
 		return;
 	memset(&profile_build, 0, sizeof(profile_build));
+	memset(&profile_construct, 0, sizeof(profile_construct));
 	profile_nest = 0;
 	profile_stack_clear((uintptr_t)&marker);
 }
@@ -286,7 +300,83 @@ layout_profile_build_end(
 	for (index = 0; index < PROFILE_VARIANTS; index++)
 		fprintf(stderr, "%s%lld", index == 0 ? "" : ",", (long long)profile_build.outer_span[index]);
 	fprintf(stderr, "\n");
+	profile_write_construct(build_us);
 	profile_overhead += profile_real() - began;
+}
+
+/* The names of the parts of the building of the boxes, in the order of enum layout_construct_part. */
+static const char *const profile_construct_names[LAYOUT_CONSTRUCT_PARTS] = {
+	"ahead", "kept", "commit", "miss", "reuse", "box", "text", "image", "pseudo", "fix"
+};
+
+/* Reads the clock for a part of the building of the boxes that starts now (0 when the profile is off). */
+int64_t
+layout_profile_construct_start(
+	void)
+{
+	if (!layout_profile_on())
+		return 0;
+	return wb_os_monotonic_ns();
+}
+
+/* Adds the time since start to a part. */
+void
+layout_profile_construct_add(
+	enum layout_construct_part part,
+	int64_t start)
+{
+	if (!layout_profile_on())
+		return;
+	profile_construct.ns[part] += wb_os_monotonic_ns() - start;
+	profile_construct.count[part]++;
+}
+
+/* Where the cascades of the build add their times. */
+struct css_cascade_times *
+layout_profile_cascade_times(
+	void)
+{
+	if (!layout_profile_on())
+		return NULL;
+	return &profile_construct.cascade;
+}
+
+/* Notes the tree and the way the styles are given. */
+void
+layout_profile_construct_note(
+	uint64_t tree,
+	int mode)
+{
+	if (!layout_profile_on())
+		return;
+	profile_construct.tree = tree;
+	profile_construct.mode = mode;
+}
+
+/* Writes the line of the parts of the building of the boxes (one line, key=value). */
+static void
+profile_write_construct(
+	int64_t build_us)
+{
+	const struct css_cascade_times *times;
+	size_t index;
+
+	/* The tree's number, how the styles were given, the build's own time, and each part. */
+	times = &profile_construct.cascade;
+	fprintf(stderr, "layout-profile-construct: tree=%llu mode=%s build_us=%lld", (unsigned long long)profile_construct.tree,
+	    profile_construct.mode == LAYOUT_AHEAD_SERIAL ? "serial" : profile_construct.mode == LAYOUT_AHEAD_INLINE ? "inline" : "off",
+	    (long long)build_us);
+	for (index = 0; index < LAYOUT_CONSTRUCT_PARTS; index++)
+		fprintf(stderr, " %s_ns=%lld %s_n=%llu", profile_construct_names[index], (long long)profile_construct.ns[index],
+		    profile_construct_names[index], (unsigned long long)profile_construct.count[index]);
+
+	/* The parts of the cascade the styles computed took, and what it looked at. */
+	fprintf(stderr, " c_collect_ns=%llu c_candidates_ns=%llu c_inline_ns=%llu c_sort_ns=%llu c_custom_ns=%llu c_apply_ns=%llu "
+	    "c_tail_ns=%llu c_cascades=%llu c_candidates=%llu c_matches=%llu\n",
+	    (unsigned long long)times->collect_ns, (unsigned long long)times->candidates_ns, (unsigned long long)times->inline_ns,
+	    (unsigned long long)times->sort_ns, (unsigned long long)times->custom_ns, (unsigned long long)times->apply_ns,
+	    (unsigned long long)times->tail_ns, (unsigned long long)times->cascades, (unsigned long long)times->candidates,
+	    (unsigned long long)times->matches);
 }
 
 /* Starts a container's record. */

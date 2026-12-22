@@ -141,6 +141,10 @@ restyle_element(
 	if (layout_element_childless(element, contents))
 		return 0;
 
+	/* The styles of the root's descendants are computed ahead, before the walk asks for them. */
+	if (depth == 0)
+		layout_ahead_run(walk->ahead, element, style, depth + 1);
+
 	/* The children inherit from this style (a display: contents element's children do too). */
 	return restyle_children(walk, &element->node, style, depth + 1);
 }

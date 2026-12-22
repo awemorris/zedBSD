@@ -177,6 +177,7 @@ box_build_tree(
 	error = layout_ahead_open(css, document, LAYOUT_AHEAD_BUILD, image_lookup != NULL, &tree->ahead);
 	if (error != 0)
 		tree->ahead = NULL;
+	layout_profile_construct_note(tree->serial, (int)layout_ahead_mode_of(tree->ahead));
 
 	/* Builds the boxes of the root element. */
 	for (node = document->node.first_child; node != NULL; node = node->next) {
@@ -1472,6 +1473,120 @@ layout_element_childless(
 	    element->tag == DOM_TAG_INPUT || element->tag == DOM_TAG_TEXTAREA || element->tag == DOM_TAG_SELECT;
 }
 
+/* Makes an HTML button of an inline-level display an inline block (HTML's button layout), in place. */
+void
+layout_button_style(
+	const struct dom_element *element,
+	struct css_style *style)
+{
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_BUTTON && style->display == CSS_DISPLAY_INLINE)
+		style->display = CSS_DISPLAY_INLINE_BLOCK;
+}
+
+/* Fills kind for an element of a style (box_build_element makes the box of it so). */
+void
+layout_kind_of(
+	const struct dom_element *element,
+	const struct css_style *style,
+	int root,
+	int imaged,
+	struct layout_kind *kind)
+{
+	int control;
+
+	/* The kind of box: blocks for every block-level display in this pass, inline otherwise. */
+	kind->kind = LAYOUT_BLOCK;
+	if (style->display == CSS_DISPLAY_INLINE)
+		kind->kind = LAYOUT_INLINE;
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_BR)
+		kind->kind = LAYOUT_LINE_BREAK;
+
+	/* An <img>, a <video>, a <canvas>, or an <svg> or <object> whose data decoded as an image, is a replaced box. */
+	kind->replaced = 0;
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG)
+		kind->replaced = 1;
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_VIDEO)
+		kind->replaced = 1;
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_CANVAS)
+		kind->replaced = 1;
+	if (imaged)
+		kind->replaced = 1;
+	if (kind->replaced && (kind->kind == LAYOUT_INLINE || style->display == CSS_DISPLAY_INLINE_BLOCK))
+		kind->kind = LAYOUT_REPLACED;
+
+	/*
+	 * An <input> or a <textarea> is a replaced box too, drawn by the
+	 * painting from its state: an atomic piece of its line when it is inline
+	 * or an inline block, as the user agent's sheet makes it.
+	 */
+	kind->is_control = 0;
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_INPUT)
+		kind->is_control = 1;
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_TEXTAREA)
+		kind->is_control = 1;
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_SELECT)
+		kind->is_control = 1;
+
+	/*
+	 * A checkbox or a radio button whose appearance is none is not the
+	 * theme's square: it is an empty box sized and drawn by its style alone,
+	 * whose ::before and ::after boxes are its only content.
+	 */
+	kind->is_bare = 0;
+	if (kind->is_control && style->appearance == CSS_APPEARANCE_NONE) {
+		control = dom_control_kind(element);
+		if (control == DOM_CONTROL_CHECKBOX || control == DOM_CONTROL_RADIO) {
+			kind->is_control = 0;
+			kind->is_bare = 1;
+		}
+	}
+	if (kind->is_control) {
+		kind->replaced = 1;
+		if (kind->kind == LAYOUT_INLINE || style->display == CSS_DISPLAY_INLINE_BLOCK)
+			kind->kind = LAYOUT_REPLACED;
+	}
+
+	/* An <iframe> is a replaced box of 300 by 150 pixels unless its style says otherwise; the paint list draws its document in its content box. */
+	kind->is_iframe = element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME;
+	kind->is_loaded_object = layout_element_loaded_object(element);
+	if (kind->is_iframe && !kind->replaced) {
+		kind->replaced = 1;
+		if (kind->kind == LAYOUT_INLINE || style->display == CSS_DISPLAY_INLINE_BLOCK)
+			kind->kind = LAYOUT_REPLACED;
+	}
+
+	/* The root is a block. */
+	if (root)
+		kind->kind = LAYOUT_BLOCK;
+
+	/* An inline block that is not replaced is a block placed as one piece of its line. */
+	kind->atomic = 0;
+	if (!root && kind->kind == LAYOUT_BLOCK && !kind->replaced && style->display == CSS_DISPLAY_INLINE_BLOCK)
+		kind->atomic = 1;
+	if (!root && kind->kind == LAYOUT_BLOCK && !kind->replaced && style->display == CSS_DISPLAY_INLINE_TABLE)
+		kind->atomic = 1;
+	if (!root && kind->kind == LAYOUT_BLOCK && !kind->replaced && style->display == CSS_DISPLAY_INLINE_GRID)
+		kind->atomic = 1;
+	if (!root && kind->kind == LAYOUT_BLOCK && !kind->replaced && style->display == CSS_DISPLAY_INLINE_FLEX)
+		kind->atomic = 1;
+
+	/* An absolutely positioned or fixed box is a block out of the flow (the root stays in it). */
+	kind->out_of_flow = 0;
+	if (!root && (style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED)) {
+		kind->kind = LAYOUT_BLOCK;
+		kind->out_of_flow = 1;
+		kind->atomic = 0;
+	}
+
+	/* A float that is not out of the flow is a block beside the flow. */
+	kind->floating = CSS_FLOAT_NONE;
+	if (!root && !kind->out_of_flow && style->float_side != CSS_FLOAT_NONE) {
+		kind->kind = LAYOUT_BLOCK;
+		kind->floating = style->float_side;
+		kind->atomic = 0;
+	}
+}
+
 /* Builds the box of an element (none for display: none) and of its children. */
 static int
 box_build_element(
@@ -1484,7 +1599,9 @@ box_build_element(
 {
 	struct css_style *style;
 	struct layout_box *box;
+	struct layout_kind kinds;
 	const struct img_bitmap *image;
+	int64_t started;
 	int out_of_flow;
 	int floating;
 	int replaced;
@@ -1494,7 +1611,6 @@ box_build_element(
 	int is_loaded_object;
 	int atomic;
 	int kind;
-	int control;
 	int error;
 
 	/* Boxes past the depth limit are dropped. */
@@ -1503,7 +1619,9 @@ box_build_element(
 
 	/* A block the previous tree made, with nothing changed in it, goes under its parent as it is. */
 	if (tree->reuse != NULL && parent != NULL) {
+		started = layout_profile_construct_start();
 		box = layout_reuse_take(tree, css, element, parent);
+		layout_profile_construct_add(LAYOUT_CONSTRUCT_REUSE, started);
 		if (box != NULL) {
 			box_append(parent, box);
 			return 0;
@@ -1544,103 +1662,30 @@ box_build_element(
 	}
 
 	/* A button whose display is inline-level is laid out as an inline block (HTML's button layout). */
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_BUTTON && style->display == CSS_DISPLAY_INLINE)
-		style->display = CSS_DISPLAY_INLINE_BLOCK;
+	layout_button_style(element, style);
 
-	/* The kind of box: blocks for every block-level display in this pass, inline otherwise. */
-	kind = LAYOUT_BLOCK;
-	if (style->display == CSS_DISPLAY_INLINE)
-		kind = LAYOUT_INLINE;
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_BR)
-		kind = LAYOUT_LINE_BREAK;
-
-	/* An <img>, a <video>, or an <object> whose data decoded as an image, is a replaced box (the image of an <svg> or an <object> is kept for its box). */
-	replaced = 0;
+	/* The image of an <svg>, or of an <object> whose data decoded as an image, is kept for its box. */
 	image = NULL;
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG)
-		replaced = 1;
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_VIDEO)
-		replaced = 1;
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_CANVAS)
-		replaced = 1;
-	if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG && tree->image_lookup != NULL)
+	if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG && tree->image_lookup != NULL) {
+		started = layout_profile_construct_start();
 		image = tree->image_lookup(tree->image_context, css, element, style);
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT && tree->image_lookup != NULL)
+		layout_profile_construct_add(LAYOUT_CONSTRUCT_IMAGE, started);
+	}
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT && tree->image_lookup != NULL) {
+		started = layout_profile_construct_start();
 		image = tree->image_lookup(tree->image_context, css, element, style);
-	if (image != NULL)
-		replaced = 1;
-	if (replaced && (kind == LAYOUT_INLINE || style->display == CSS_DISPLAY_INLINE_BLOCK))
-		kind = LAYOUT_REPLACED;
-
-	/*
-	 * An <input> or a <textarea> is a replaced box too, drawn by the
-	 * painting from its state: an atomic piece of its line when it is inline
-	 * or an inline block, as the user agent's sheet makes it.
-	 */
-	is_control = 0;
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_INPUT)
-		is_control = 1;
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_TEXTAREA)
-		is_control = 1;
-	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_SELECT)
-		is_control = 1;
-
-	/*
-	 * A checkbox or a radio button whose appearance is none is not the
-	 * theme's square: it is an empty box sized and drawn by its style alone,
-	 * whose ::before and ::after boxes are its only content.
-	 */
-	is_bare = 0;
-	if (is_control && style->appearance == CSS_APPEARANCE_NONE) {
-		control = dom_control_kind(element);
-		if (control == DOM_CONTROL_CHECKBOX || control == DOM_CONTROL_RADIO) {
-			is_control = 0;
-			is_bare = 1;
-		}
-	}
-	if (is_control) {
-		replaced = 1;
-		if (kind == LAYOUT_INLINE || style->display == CSS_DISPLAY_INLINE_BLOCK)
-			kind = LAYOUT_REPLACED;
+		layout_profile_construct_add(LAYOUT_CONSTRUCT_IMAGE, started);
 	}
 
-	/* An <iframe> is a replaced box of 300 by 150 pixels unless its style says otherwise; the paint list draws its document in its content box. */
-	if (is_iframe && !replaced) {
-		replaced = 1;
-		if (kind == LAYOUT_INLINE || style->display == CSS_DISPLAY_INLINE_BLOCK)
-			kind = LAYOUT_REPLACED;
-	}
-
-	/* The root is a block. */
-	if (parent == NULL)
-		kind = LAYOUT_BLOCK;
-
-	/* An inline block that is not replaced is a block placed as one piece of its line. */
-	atomic = 0;
-	if (parent != NULL && kind == LAYOUT_BLOCK && !replaced && style->display == CSS_DISPLAY_INLINE_BLOCK)
-		atomic = 1;
-	if (parent != NULL && kind == LAYOUT_BLOCK && !replaced && style->display == CSS_DISPLAY_INLINE_TABLE)
-		atomic = 1;
-	if (parent != NULL && kind == LAYOUT_BLOCK && !replaced && style->display == CSS_DISPLAY_INLINE_GRID)
-		atomic = 1;
-	if (parent != NULL && kind == LAYOUT_BLOCK && !replaced && style->display == CSS_DISPLAY_INLINE_FLEX)
-		atomic = 1;
-
-	/* An absolutely positioned or fixed box is a block out of the flow (the root stays in it). */
-	out_of_flow = 0;
-	if (parent != NULL && (style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED)) {
-		kind = LAYOUT_BLOCK;
-		out_of_flow = 1;
-		atomic = 0;
-	}
-
-	/* A float that is not out of the flow is a block beside the flow. */
-	floating = CSS_FLOAT_NONE;
-	if (parent != NULL && !out_of_flow && style->float_side != CSS_FLOAT_NONE) {
-		kind = LAYOUT_BLOCK;
-		floating = style->float_side;
-		atomic = 0;
-	}
+	/* What kind of box it makes and how it stands. */
+	layout_kind_of(element, style, parent == NULL, image != NULL, &kinds);
+	kind = kinds.kind;
+	replaced = kinds.replaced;
+	is_control = kinds.is_control;
+	is_bare = kinds.is_bare;
+	atomic = kinds.atomic;
+	out_of_flow = kinds.out_of_flow;
+	floating = kinds.floating;
 
 	/*
 	 * Makes the box and places it in the tree.  The computed style is kept
@@ -1648,12 +1693,14 @@ box_build_element(
 	 * change), not from the box's copy, whose shared values are the tree's own
 	 * and whose anchor functions are resolved.
 	 */
+	started = layout_profile_construct_start();
 	box = box_new(tree, kind, &element->node, style, box_writable(style, &element->node, parent, replaced, out_of_flow, floating, atomic));
 	if (box == NULL) {
 		error = ENOMEM;
 		goto done;
 	}
 	layout_reuse_expand(tree, &element->node);
+	layout_profile_construct_add(LAYOUT_CONSTRUCT_BOX, started);
 	box->out_of_flow = out_of_flow;
 	box->floating = floating;
 	box->atomic = atomic;
@@ -1663,8 +1710,11 @@ box_build_element(
 		box->replaced = 1;
 		if (image != NULL)
 			box->image = image;
-		else if (tree->image_lookup != NULL)
+		else if (tree->image_lookup != NULL) {
+			started = layout_profile_construct_start();
 			box->image = tree->image_lookup(tree->image_context, css, element, box->style);
+			layout_profile_construct_add(LAYOUT_CONSTRUCT_IMAGE, started);
+		}
 	}
 
 	/* A control's box has the natural size of its text and attributes instead. */
@@ -1701,8 +1751,17 @@ box_build_element(
 		goto done;
 	}
 
+	/* The styles of the root's descendants are computed ahead, before anything of theirs is asked for. */
+	if (parent == NULL && !is_bare) {
+		started = layout_profile_construct_start();
+		layout_ahead_run(tree->ahead, element, style, depth + 1);
+		layout_profile_construct_add(LAYOUT_CONSTRUCT_AHEAD, started);
+	}
+
 	/* The ::before box, the children, the ::after box, then the fix-ups a block needs. */
+	started = layout_profile_construct_start();
 	error = box_build_pseudo(tree, css, element, box, CSS_PSEUDO_ELEMENT_BEFORE);
+	layout_profile_construct_add(LAYOUT_CONSTRUCT_PSEUDO, started);
 	if (error != 0)
 		goto done;
 	if (!is_bare) {
@@ -1710,16 +1769,15 @@ box_build_element(
 		if (error != 0)
 			goto done;
 	}
+	started = layout_profile_construct_start();
 	error = box_details_content(tree, css, element, box);
-	if (error != 0)
-		goto done;
-	error = box_build_pseudo(tree, css, element, box, CSS_PSEUDO_ELEMENT_AFTER);
-	if (error != 0)
-		goto done;
-	error = box_first_letter(tree, css, element, box);
-	if (error != 0)
-		goto done;
-	error = box_first_line(tree, css, element, box);
+	if (error == 0)
+		error = box_build_pseudo(tree, css, element, box, CSS_PSEUDO_ELEMENT_AFTER);
+	if (error == 0)
+		error = box_first_letter(tree, css, element, box);
+	if (error == 0)
+		error = box_first_line(tree, css, element, box);
+	layout_profile_construct_add(LAYOUT_CONSTRUCT_PSEUDO, started);
 	if (error != 0)
 		goto done;
 
@@ -1729,7 +1787,9 @@ box_build_element(
 		if (error != 0)
 			goto done;
 	}
+	started = layout_profile_construct_start();
 	error = box_fix_children(tree, box);
+	layout_profile_construct_add(LAYOUT_CONSTRUCT_FIX, started);
 	if (error != 0)
 		goto done;
 
@@ -2393,6 +2453,7 @@ box_build_child(
 	struct layout_box *target;
 	uint16_t saved[8];
 	size_t saved_length;
+	int64_t started;
 	int taken;
 	int error;
 
@@ -2437,12 +2498,14 @@ box_build_child(
 		return 0;
 
 	/* A text box takes its element's style. */
+	started = layout_profile_construct_start();
 	text_box = box_new(tree, LAYOUT_TEXT, child, style, LAYOUT_WRITABLE_NO);
 	if (text_box == NULL)
 		return ENOMEM;
 	text_box->text = text->data.data;
 	text_box->text_length = text->data.length;
 	box_append(box, text_box);
+	layout_profile_construct_add(LAYOUT_CONSTRUCT_TEXT, started);
 	return 0;
 }
 

@@ -17,7 +17,10 @@
  * line of its own (the time of its stages, the memory of its arena, the stack
  * it used, the histograms of the sizes of the parts).  The times leave out the
  * time the measuring itself takes (the clock of the profile stands still while
- * it works), so the lines of nested containers add up.  The profile is of the
+ * it works), so the lines of nested containers add up.  A build also writes a line of the parts of
+ * the building of its boxes (the styles kept, committed or computed, the boxes, the texts, the images, the
+ * pseudo-elements, the fix-ups) and of the parts of the cascade; those times are the process's clock as it is,
+ * as they are only compared with the build's.  The profile is of the
  * layout that runs on one thread: its records are statics.
  *
  * The phases of a flex container are its items' base sizes (M1), their
@@ -33,6 +36,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+struct css_cascade_times;
 struct layout_box;
 struct layout_tree;
 
@@ -102,5 +106,32 @@ void layout_profile_add(struct layout_profile *profile, enum layout_profile_phas
 
 /* Ends a container's record: writes its line, and adds its times to the process's counters when no container encloses it. */
 void layout_profile_end(struct layout_profile *profile, int error);
+
+/* The parts of the building of the boxes the construct line tells. */
+enum layout_construct_part {
+	LAYOUT_CONSTRUCT_AHEAD,		/* layout_ahead_run */
+	LAYOUT_CONSTRUCT_KEPT,		/* styles the walk was given from the kept ones */
+	LAYOUT_CONSTRUCT_COMMIT,	/* styles computed ahead and committed */
+	LAYOUT_CONSTRUCT_MISS,		/* styles the walk computed itself */
+	LAYOUT_CONSTRUCT_REUSE,		/* layout_reuse_take */
+	LAYOUT_CONSTRUCT_BOX,		/* box_new of an element, with layout_reuse_expand */
+	LAYOUT_CONSTRUCT_TEXT,		/* box_new of a text */
+	LAYOUT_CONSTRUCT_IMAGE,		/* the image lookups */
+	LAYOUT_CONSTRUCT_PSEUDO,	/* ::before, ::after, ::details-content, ::first-letter, ::first-line */
+	LAYOUT_CONSTRUCT_FIX,		/* box_fix_children */
+	LAYOUT_CONSTRUCT_PARTS
+};
+
+/* The monotonic clock in nanoseconds for a part that starts now (0 when the profile is off). */
+int64_t layout_profile_construct_start(void);
+
+/* Adds the time since start to a part, and one to its count (nothing when the profile is off). */
+void layout_profile_construct_add(enum layout_construct_part part, int64_t start);
+
+/* Where the cascades of the build add their times (NULL when the profile is off). */
+struct css_cascade_times *layout_profile_cascade_times(void);
+
+/* Notes the tree's number and the way the styles are given (a layout_ahead_mode) for the construct line, which layout_profile_build_end writes. */
+void layout_profile_construct_note(uint64_t tree, int mode);
 
 #endif

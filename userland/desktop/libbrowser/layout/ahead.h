@@ -58,8 +58,10 @@ struct layout_ahead;
 /*
  * Opens a pass's computing ahead.
  *  - images: the pass looks images up (an <svg> or <object> may be shown as one)
- *  - *ahead is NULL, with 0, when the mode is off and the log (BROWSER_LAYOUT_STYLE_LOG) is 0: then nothing is done
+ *  - *ahead is NULL, with 0, when the mode is off, the log (BROWSER_LAYOUT_STYLE_LOG) is 0 and the profile
+ *    (BROWSER_LAYOUT_PAR_PROFILE) is off or the pass is not BUILD: then nothing is done
  *  - when the log is on, the engine's log begins (css_engine_style_log_begin)
+ *  - when the pass is BUILD and the profile is on, the engine's times go to the profile
  *  - a BUILD pass notes whether the engine keeps no style now (css_engine_kept_styles): only then does serial run
  * Returns 0 or ENOMEM (*ahead NULL).
  */
@@ -68,14 +70,27 @@ int layout_ahead_open(struct css_engine *css, struct dom_document *document, enu
 /*
  * Closes a pass's computing ahead.
  *  - when the log is on: writes the log's line and the counts' line on standard error
- *  - frees all
+ *  - adds its counts to the process's counters (base/stats.h) and frees all
  * A NULL ahead is nothing.
  */
 void layout_ahead_close(struct layout_ahead *ahead);
 
+/* Tells how the styles are given in a pass (off for a NULL ahead). */
+enum layout_ahead_mode layout_ahead_mode_of(const struct layout_ahead *ahead);
+
+/*
+ * Serial mode only (otherwise nothing): computes ahead the styles of the elements below root that the pass will ask
+ * for, walking the flat tree as the pass does.
+ *  - children: the style root's children inherit from, as the pass gives it them; it stays as it is until close
+ *  - depth: the children's depth as the pass counts it
+ * Never fails the pass: what it cannot compute is left to the pass, and nothing is used when the lane was faulty.
+ */
+void layout_ahead_run(struct layout_ahead *ahead, struct dom_element *root, const struct css_style *children, int depth);
+
 /*
  * Gives an element its style for the building of the boxes: what css_engine_compute would give, with the same counts,
- * marks and callbacks, in the same order.  parent is NULL for the root.  ahead may be NULL.
+ * marks and callbacks, in the same order.  It is the kept style, or the one computed ahead when the parent's style is
+ * the one it was computed from, or one computed now (always for the root, whose parent is NULL).  ahead may be NULL.
  */
 int layout_ahead_compute(struct layout_ahead *ahead, struct css_engine *css, struct dom_element *element, const struct css_style *parent, struct css_style *style);
 
