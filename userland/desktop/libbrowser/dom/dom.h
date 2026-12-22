@@ -1109,6 +1109,7 @@ int dom_is_node(const struct vm_cell *cell);
 int dom_element_set_attribute(struct dom_element *element, struct vm_string *name, struct vm_string *value);
 int dom_element_set_style_attribute(struct dom_element *element, struct vm_string *source, struct vm_string *value);
 int dom_element_remove_attribute(struct dom_element *element, struct vm_string *name);
+int dom_element_attribute_made(struct dom_element *element, struct dom_attribute *record);
 
 /* Attr nodes, and attributes of any namespace (node.c, attribute.c). */
 struct dom_attr *dom_attr_create(struct dom_document *document, int ns, struct vm_string *namespace_uri, struct vm_string *prefix, struct vm_string *name, struct vm_string *value);

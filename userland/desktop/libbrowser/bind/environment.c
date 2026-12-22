@@ -962,6 +962,7 @@ bind_environment_attribute_mutation(
 	struct bind_window *window;
 	int handler_type;
 	int existed;
+	int toggled;
 	int status;
 
 	window = document->view;
@@ -973,6 +974,13 @@ bind_environment_attribute_mutation(
 	if (ns == DOM_NS_NONE)
 		handler_type = bind_handler_attribute_type(element, name);
 	existed = old_value != NULL;
+
+	/* Whether a details element's open attribute came or went (not a new value of one it had), also decided first. */
+	toggled = 0;
+	if (window != NULL && ns == DOM_NS_NONE &&
+	    element->ns == DOM_NS_HTML && element->tag == DOM_TAG_DETAILS &&
+	    vm_string_equal_ascii(name, "open"))
+		toggled = existed != (dom_element_find_attribute(element, DOM_NS_NONE, name) != NULL);
 
 	/*
 	 * An image whose source or CORS mode changed loads it again, its load or error event to follow, once the script is done.
@@ -1042,6 +1050,13 @@ bind_environment_attribute_mutation(
 	/* An event handler content attribute's change reaches its handler. */
 	if (handler_type >= 0) {
 		status = bind_handler_attribute_changed(window, element, handler_type, existed);
+		if (status != 0)
+			return status;
+	}
+
+	/* A details element that opened or closed tells of it in a toggle task (one for all the changes before it runs). */
+	if (toggled) {
+		status = bind_details_queue_toggle(window, element);
 		if (status != 0)
 			return status;
 	}
