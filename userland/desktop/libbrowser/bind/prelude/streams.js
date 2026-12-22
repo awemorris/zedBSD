@@ -50,11 +50,11 @@
       if (!shouldCallPull(c)) return;
       if (c._pulling) { c._pullAgain = true; return; }
       c._pulling = true;
-      try { result = PROMISE_RESOLVE(u.pull ? native.callAs(u.t, u.pull, u.source, c) : undefined); } catch (e) { c._pulling = false; c.error(e); return; }
+      try { result = PROMISE_RESOLVE(u.pull ? native.callAs(u.t, u.pull, u.source, c) : undefined); } catch (e) { c._pulling = false; rcError(c, e); return; }
       PROMISE_THEN(result, function () {
         c._pulling = false;
         if (c._pullAgain) { c._pullAgain = false; callPullIfNeeded(c); }
-      }, function (e) { c.error(e); });
+      }, function (e) { rcError(c, e); });
     }
     function rsCancel(stream, reason) {
       var c = stream._controller, u = WEAK_MAP_GET(SOURCES, c), result;
@@ -67,12 +67,13 @@
       try { result = u.cancel ? native.callAs(u.t, u.cancel, u.source, reason) : undefined; } catch (e) { return rsReject(e); }
       return PROMISE_THEN(PROMISE_RESOLVE(result), function () { return undefined; });
     }
-    function rsRead(reader) {
+    // Reads a chunk and hands the result to resolve({ value, done }) or reject(e), with no promise in between.
+    function rsReadWith(reader, resolve, reject) {
       var s = reader._stream, c, entry;
-      if (!s) return rsReject(new TypeError('This readable stream reader has been released and cannot be used to read from its previous owner stream'));
+      if (!s) { reject(new TypeError('This readable stream reader has been released and cannot be used to read from its previous owner stream')); return; }
       s._disturbed = true;
-      if (s._state === 'closed') return PROMISE_RESOLVE({ value: undefined, done: true });
-      if (s._state === 'errored') return rsReject(s._storedError);
+      if (s._state === 'closed') { resolve({ value: undefined, done: true }); return; }
+      if (s._state === 'errored') { reject(s._storedError); return; }
       c = s._controller;
       if (c._queue.length > 0) {
         entry = c._queue.shift();
@@ -80,12 +81,14 @@
         if (c._queueTotalSize < 0) c._queueTotalSize = 0;
         if (c._closeRequested && c._queue.length === 0) rsClose(s);
         else callPullIfNeeded(c);
-        return PROMISE_RESOLVE({ value: entry.value, done: false });
+        resolve({ value: entry.value, done: false });
+        return;
       }
-      return new SAFE_PROMISE(function (resolve, reject) {
-        reader._requests.push({ resolve: resolve, reject: reject });
-        callPullIfNeeded(c);
-      });
+      reader._requests.push({ resolve: resolve, reject: reject });
+      callPullIfNeeded(c);
+    }
+    function rsRead(reader) {
+      return new SAFE_PROMISE(function (resolve, reject) { rsReadWith(reader, resolve, reject); });
     }
     function rsReleaseReader(reader) {
       var s = reader._stream, e, requests;
@@ -207,7 +210,7 @@
         PROMISE_THEN(PROMISE_RESOLVE(start ? native.callAs(by, start, source, c) : undefined), function () {
           c._started = true;
           callPullIfNeeded(c);
-        }, function (e) { c.error(e); });
+        }, function (e) { rcError(c, e); });
       }
       get locked() { return this._reader !== null && this._reader !== undefined; }
       getReader(options) {
@@ -222,6 +225,14 @@
     }
     tag(ReadableStream, 'ReadableStream');
     def(g, 'ReadableStream', ReadableStream);
+
+    // The class an object was made by (a brand), so a method called on another object is refused.
+    var BRANDS = new SAFE_WEAK_MAP();
+    var B_COUNT = {}, B_BYTES = {}, B_WS = {}, B_WS_WRITER = {}, B_WS_CONTROLLER = {}, B_TS = {}, B_TS_CONTROLLER = {};
+    function brand(o, k) { WEAK_MAP_SET(BRANDS, o, k); }
+    function isBrand(o, k) { return WEAK_MAP_GET(BRANDS, o) === k; }
+    function checkBrand(o, k) { if (WEAK_MAP_GET(BRANDS, o) !== k) throw new TypeError('Illegal invocation'); }
+    function brandReject() { return rsReject(new TypeError('Illegal invocation')); }
 
     // ---- Settled-state promises (a deferred with its state), for the ready and closed promises of a writer and the requests of a writable stream
     function dNew() {
@@ -247,24 +258,24 @@
     }
 
     // ---- Queuing strategies
-    function countSize() { return 1; }
-    function byteLengthSize(chunk) { return chunk.byteLength; }
+    var countSize = function size() { return 1; };
+    var byteLengthSize = function size(chunk) { return chunk.byteLength; };
     function strategyInit(init, name) {
       if ((typeof init !== 'object' && typeof init !== 'function') || init === null) throw new TypeError("Failed to construct '" + name + "': The provided value is not of type 'QueuingStrategyInit'");
       if (init.highWaterMark === undefined) throw new TypeError("Failed to construct '" + name + "': Required member is undefined: highWaterMark");
       return Number(init.highWaterMark);
     }
     class CountQueuingStrategy {
-      constructor(init) { hidden(this, '_hwm', strategyInit(init, 'CountQueuingStrategy')); }
-      get highWaterMark() { return this._hwm; }
-      get size() { return countSize; }
+      constructor(init) { hidden(this, '_hwm', strategyInit(init, 'CountQueuingStrategy')); brand(this, B_COUNT); }
+      get highWaterMark() { checkBrand(this, B_COUNT); return this._hwm; }
+      get size() { checkBrand(this, B_COUNT); return countSize; }
     }
     tag(CountQueuingStrategy, 'CountQueuingStrategy');
     def(g, 'CountQueuingStrategy', CountQueuingStrategy);
     class ByteLengthQueuingStrategy {
-      constructor(init) { hidden(this, '_hwm', strategyInit(init, 'ByteLengthQueuingStrategy')); }
-      get highWaterMark() { return this._hwm; }
-      get size() { return byteLengthSize; }
+      constructor(init) { hidden(this, '_hwm', strategyInit(init, 'ByteLengthQueuingStrategy')); brand(this, B_BYTES); }
+      get highWaterMark() { checkBrand(this, B_BYTES); return this._hwm; }
+      get size() { checkBrand(this, B_BYTES); return byteLengthSize; }
     }
     tag(ByteLengthQueuingStrategy, 'ByteLengthQueuingStrategy');
     def(g, 'ByteLengthQueuingStrategy', ByteLengthQueuingStrategy);
@@ -481,9 +492,11 @@
         hidden(this, '_started', false);
         hidden(this, '_hwm', 1);
         hidden(this, '_abort', new AbortController());
+        brand(this, B_WS_CONTROLLER);
       }
-      get signal() { return this._abort._s; }
+      get signal() { checkBrand(this, B_WS_CONTROLLER); return this._abort._s; }
       error(e) {
+        checkBrand(this, B_WS_CONTROLLER);
         if (this._stream._state === 'writable') wsStartErroring(this._stream, e);
       }
     }
@@ -493,9 +506,10 @@
     class WritableStreamDefaultWriter {
       constructor(stream) {
         var state;
-        if (!(stream instanceof WritableStream)) throw new TypeError("Failed to construct 'WritableStreamDefaultWriter': parameter 1 is not of type 'WritableStream'");
+        if (!isBrand(stream, B_WS)) throw new TypeError("Failed to construct 'WritableStreamDefaultWriter': parameter 1 is not of type 'WritableStream'");
         if (stream._writer) throw new TypeError("Failed to construct 'WritableStreamDefaultWriter': This stream has already been locked for exclusive writing by another writer");
         hidden(this, '_stream', stream);
+        brand(this, B_WS_WRITER);
         stream._writer = this;
         state = stream._state;
         if (state === 'writable') {
@@ -515,21 +529,23 @@
           hidden(this, '_closed', rejectedD(stream._storedError));
         }
       }
-      get closed() { return this._closed.promise; }
-      get ready() { return this._ready.promise; }
-      get desiredSize() { return wrDesiredSize(this); }
+      get closed() { return isBrand(this, B_WS_WRITER) ? this._closed.promise : brandReject(); }
+      get ready() { return isBrand(this, B_WS_WRITER) ? this._ready.promise : brandReject(); }
+      get desiredSize() { checkBrand(this, B_WS_WRITER); return wrDesiredSize(this); }
       abort(reason) {
+        if (!isBrand(this, B_WS_WRITER)) return brandReject();
         if (!this._stream) return rsReject(new TypeError('Failed to execute \'abort\' on \'WritableStreamDefaultWriter\': This writable stream writer has been released and cannot be used to abort its previous owner stream'));
         return wsAbort(this._stream, reason);
       }
       close() {
         var s = this._stream;
+        if (!isBrand(this, B_WS_WRITER)) return brandReject();
         if (!s) return rsReject(new TypeError('Failed to execute \'close\' on \'WritableStreamDefaultWriter\': This writable stream writer has been released and cannot be used to close its previous owner stream'));
         if (wsCloseQueuedOrInFlight(s)) return rsReject(new TypeError('Failed to execute \'close\' on \'WritableStreamDefaultWriter\': Cannot close a closing or closed stream'));
         return wsClose(s);
       }
-      releaseLock() { wrRelease(this); }
-      write(chunk) { return wrWrite(this, chunk); }
+      releaseLock() { checkBrand(this, B_WS_WRITER); wrRelease(this); }
+      write(chunk) { return isBrand(this, B_WS_WRITER) ? wrWrite(this, chunk) : brandReject(); }
     }
     tag(WritableStreamDefaultWriter, 'WritableStreamDefaultWriter');
     def(g, 'WritableStreamDefaultWriter', WritableStreamDefaultWriter);
@@ -542,6 +558,7 @@
         st = strategyOf(strategy, 1, 'WritableStream');
         start = sinkMethod(sink, 'start', 'WritableStream');
         by = native.incumbent();
+        brand(this, B_WS);
         hidden(this, '_state', 'writable');
         hidden(this, '_storedError', undefined);
         hidden(this, '_writer', null);
@@ -568,17 +585,19 @@
           wsDealWithRejection(self, e);
         });
       }
-      get locked() { return this._writer !== null && this._writer !== undefined; }
+      get locked() { checkBrand(this, B_WS); return this._writer !== null && this._writer !== undefined; }
       abort(reason) {
-        if (this.locked) return rsReject(new TypeError("Failed to execute 'abort' on 'WritableStream': Cannot abort a locked stream"));
+        if (!isBrand(this, B_WS)) return brandReject();
+        if (this._writer !== null) return rsReject(new TypeError("Failed to execute 'abort' on 'WritableStream': Cannot abort a locked stream"));
         return wsAbort(this, reason);
       }
       close() {
-        if (this.locked) return rsReject(new TypeError("Failed to execute 'close' on 'WritableStream': Cannot close a locked stream"));
+        if (!isBrand(this, B_WS)) return brandReject();
+        if (this._writer !== null) return rsReject(new TypeError("Failed to execute 'close' on 'WritableStream': Cannot close a locked stream"));
         if (wsCloseQueuedOrInFlight(this)) return rsReject(new TypeError("Failed to execute 'close' on 'WritableStream': Cannot close a closing or closed stream"));
         return wsClose(this);
       }
-      getWriter() { return new WritableStreamDefaultWriter(this); }
+      getWriter() { checkBrand(this, B_WS); return new WritableStreamDefaultWriter(this); }
     }
     tag(WritableStream, 'WritableStream');
     def(g, 'WritableStream', WritableStream);
@@ -679,12 +698,15 @@
         hidden(this, '_flush', undefined);
         hidden(this, '_cancel', undefined);
         hidden(this, '_finish', null);
+        brand(this, B_TS_CONTROLLER);
       }
-      get desiredSize() { return desiredSize(this._stream._rc); }
-      enqueue(chunk) { tsEnqueue(this, chunk); }
-      error(e) { tsError(this._stream, e); }
+      get desiredSize() { checkBrand(this, B_TS_CONTROLLER); return desiredSize(this._stream._rc); }
+      enqueue(chunk) { checkBrand(this, B_TS_CONTROLLER); tsEnqueue(this, chunk); }
+      error(e) { checkBrand(this, B_TS_CONTROLLER); tsError(this._stream, e); }
       terminate() {
-        var s = this._stream;
+        var s;
+        checkBrand(this, B_TS_CONTROLLER);
+        s = this._stream;
         rcClose(s._rc);
         tsErrorWritable(s, new TypeError('TransformStream terminated'));
       }
@@ -702,6 +724,7 @@
         ws = strategyOf(writableStrategy, 1, 'TransformStream');
         rs = strategyOf(readableStrategy, 0, 'TransformStream');
         by = native.incumbent();
+        brand(this, B_TS);
         c = new TransformStreamDefaultController(TOKEN, this);
         c._transformer = obj;
         c._t = by;
@@ -728,8 +751,8 @@
         tsSetBackpressure(this, true);
         dResolve(startD, start ? native.callAs(by, start, obj, c) : undefined);
       }
-      get readable() { return this._readable; }
-      get writable() { return this._writable; }
+      get readable() { checkBrand(this, B_TS); return this._readable; }
+      get writable() { checkBrand(this, B_TS); return this._writable; }
     }
     tag(TransformStream, 'TransformStream');
     def(g, 'TransformStream', TransformStream);
@@ -796,24 +819,26 @@
           });
         } else shutdown(false);
       }
-      function next() {
-        if (shuttingDown) return PROMISE_RESOLVE(true);
-        return PROMISE_THEN(writer._ready.promise, function () {
-          if (shuttingDown) return true;
-          return PROMISE_THEN(rsRead(reader), function (r) {
-            if (r.done) return true;
+      function loop() {
+        if (shuttingDown) return;
+        PROMISE_THEN(writer._ready.promise, function () {
+          if (shuttingDown) return;
+          rsReadWith(reader, function (r) {
+            if (r.done) return;
             currentWrite = PROMISE_THEN(wrWrite(writer, r.value), undefined, noop);
-            return false;
-          }, function () { return true; });
-        }, function () { return true; });
+            loop();
+          }, noop);
+        }, noop);
       }
-      function loop() { PROMISE_THEN(next(), function (done) { if (!done) loop(); }); }
       if (signal) {
         onAbort = function () {
-          var e = signal.reason, actions = [];
-          if (!o.abort) actions.push(dest._state === 'writable' ? wsAbort(dest, e) : PROMISE_RESOLVE(undefined));
-          if (!o.cancel) actions.push(source._state === 'readable' ? rsCancel(source, e) : PROMISE_RESOLVE(undefined));
-          shutdownWithAction(function () { return pAll(actions); }, true, e);
+          var e = signal.reason;
+          shutdownWithAction(function () {
+            var actions = [];
+            if (!o.abort) actions.push(dest._state === 'writable' ? wsAbort(dest, e) : PROMISE_RESOLVE(undefined));
+            if (!o.cancel) actions.push(source._state === 'readable' ? rsCancel(source, e) : PROMISE_RESOLVE(undefined));
+            return pAll(actions);
+          }, true, e);
         };
         if (signal.aborted) { onAbort(); return d.promise; }
         EVENT_TARGET_ADD(signal, 'abort', onAbort);
@@ -823,7 +848,7 @@
       if (dest._state === 'errored') destErrored(dest._storedError);
       else PROMISE_THEN(wclosed, undefined, function (e) { if (!shuttingDown) destErrored(e); });
       if (source._state === 'closed') sourceClosed();
-      else PROMISE_THEN(rclosed, function () { if (!shuttingDown) sourceClosed(); });
+      else PROMISE_THEN(rclosed, function () { if (!shuttingDown) sourceClosed(); }, noop);
       if (wsCloseQueuedOrInFlight(dest) || dest._state === 'closed') {
         var closing = new TypeError('the destination writable stream closed before all data could be piped to it');
         destErrored(closing);
@@ -834,7 +859,8 @@
     ReadableStream.prototype.pipeTo = function pipeTo(destination, options) {
       var o;
       try {
-        if (!(destination instanceof WritableStream)) throw new TypeError("Failed to execute 'pipeTo' on 'ReadableStream': Parameter 1 is not of type 'WritableStream'.");
+        if (!(this instanceof ReadableStream)) throw new TypeError('Illegal invocation');
+        if (!isBrand(destination, B_WS)) throw new TypeError("Failed to execute 'pipeTo' on 'ReadableStream': Parameter 1 is not of type 'WritableStream'.");
         o = pipeOptions(options, 'pipeTo');
         if (this.locked) throw new TypeError("Failed to execute 'pipeTo' on 'ReadableStream': Cannot pipe a locked stream");
         if (destination.locked) throw new TypeError("Failed to execute 'pipeTo' on 'ReadableStream': Cannot pipe to a locked stream");
@@ -843,11 +869,12 @@
     };
     ReadableStream.prototype.pipeThrough = function pipeThrough(transform, options) {
       var readable, writable, o;
+      if (!(this instanceof ReadableStream)) throw new TypeError('Illegal invocation');
       if (transform === undefined || transform === null || (typeof transform !== 'object' && typeof transform !== 'function')) throw new TypeError("Failed to execute 'pipeThrough' on 'ReadableStream': The provided value is not of type 'ReadableWritablePair'");
       readable = transform.readable;
       writable = transform.writable;
       if (!(readable instanceof ReadableStream)) throw new TypeError("Failed to execute 'pipeThrough' on 'ReadableStream': Failed to read the 'readable' property from 'ReadableWritablePair': Failed to convert value to 'ReadableStream'.");
-      if (!(writable instanceof WritableStream)) throw new TypeError("Failed to execute 'pipeThrough' on 'ReadableStream': Failed to read the 'writable' property from 'ReadableWritablePair': Failed to convert value to 'WritableStream'.");
+      if (!isBrand(writable, B_WS)) throw new TypeError("Failed to execute 'pipeThrough' on 'ReadableStream': Failed to read the 'writable' property from 'ReadableWritablePair': Failed to convert value to 'WritableStream'.");
       o = pipeOptions(options, 'pipeThrough');
       if (this.locked) throw new TypeError("Failed to execute 'pipeThrough' on 'ReadableStream': Cannot pipe a locked stream");
       if (writable.locked) throw new TypeError("Failed to execute 'pipeThrough' on 'ReadableStream': Cannot pipe to a locked stream");
@@ -857,16 +884,30 @@
 
     // ---- TextDecoderStream and TextEncoderStream, on the native TextDecoder and TextEncoder
     if (typeof g.TextDecoder === 'function' && typeof g.TextEncoder === 'function') (function () {
-      var NATIVE_DECODER = g.TextDecoder, NATIVE_ENCODER = g.TextEncoder, ARRAY_BUFFER = ArrayBuffer, IS_VIEW = ArrayBuffer.isView,
+      var NATIVE_DECODER = g.TextDecoder, NATIVE_ENCODER = g.TextEncoder, IS_VIEW = ArrayBuffer.isView,
           DECODE = UNCURRY(NATIVE_DECODER.prototype.decode), ENCODE = UNCURRY(NATIVE_ENCODER.prototype.encode),
           DEC_ENCODING = UNCURRY(Object.getOwnPropertyDescriptor(NATIVE_DECODER.prototype, 'encoding').get),
           DEC_FATAL = UNCURRY(Object.getOwnPropertyDescriptor(NATIVE_DECODER.prototype, 'fatal').get),
           DEC_IGNORE_BOM = UNCURRY(Object.getOwnPropertyDescriptor(NATIVE_DECODER.prototype, 'ignoreBOM').get),
-          STATES = new SAFE_WEAK_MAP();
-      function stateOf(o) {
-        var st = WEAK_MAP_GET(STATES, o);
+          SAFE_STRING = String, UINT8_ARRAY = Uint8Array, DECODER_STATES = new SAFE_WEAK_MAP(), ENCODER_STATES = new SAFE_WEAK_MAP(),
+          AB_BYTE_LENGTH = UNCURRY(Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength').get),
+          TA_BUFFER = UNCURRY(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'buffer').get),
+          DV_BUFFER = UNCURRY(Object.getOwnPropertyDescriptor(DataView.prototype, 'buffer').get);
+      function stateOf(map, o) {
+        var st = WEAK_MAP_GET(map, o);
         if (!st) throw new TypeError('Illegal invocation');
         return st;
+      }
+      // Whether a value is an ArrayBuffer (of any realm, not a SharedArrayBuffer) or a view on one.
+      function isBytes(chunk) {
+        var buffer = chunk;
+        try {
+          if (IS_VIEW(chunk)) {
+            try { buffer = TA_BUFFER(chunk); } catch (e) { buffer = DV_BUFFER(chunk); }
+          }
+          AB_BYTE_LENGTH(buffer);
+          return true;
+        } catch (e) { return false; }
       }
       class TextDecoderStream {
         constructor(label, options) {
@@ -879,7 +920,7 @@
             __proto__: null,
             transform: function (chunk, controller) {
               var text;
-              if (!(chunk instanceof ARRAY_BUFFER) && !IS_VIEW(chunk)) throw new TypeError("Failed to execute 'write' on 'TextDecoderStream': The provided value is not of type '(ArrayBuffer or ArrayBufferView)'");
+              if (!isBytes(chunk)) throw new TypeError("Failed to execute 'write' on 'TextDecoderStream': The provided value is not of type '(ArrayBuffer or ArrayBufferView)'");
               text = DECODE(dec, chunk, { __proto__: null, stream: true });
               if (text.length > 0) tsEnqueue(controller, text);
             },
@@ -888,13 +929,13 @@
               if (text.length > 0) tsEnqueue(controller, text);
             }
           });
-          WEAK_MAP_SET(STATES, this, { dec: dec, ts: ts });
+          WEAK_MAP_SET(DECODER_STATES, this, { dec: dec, ts: ts });
         }
-        get encoding() { return DEC_ENCODING(stateOf(this).dec); }
-        get fatal() { return DEC_FATAL(stateOf(this).dec); }
-        get ignoreBOM() { return DEC_IGNORE_BOM(stateOf(this).dec); }
-        get readable() { return stateOf(this).ts._readable; }
-        get writable() { return stateOf(this).ts._writable; }
+        get encoding() { return DEC_ENCODING(stateOf(DECODER_STATES, this).dec); }
+        get fatal() { return DEC_FATAL(stateOf(DECODER_STATES, this).dec); }
+        get ignoreBOM() { return DEC_IGNORE_BOM(stateOf(DECODER_STATES, this).dec); }
+        get readable() { return stateOf(DECODER_STATES, this).ts._readable; }
+        get writable() { return stateOf(DECODER_STATES, this).ts._writable; }
       }
       tag(TextDecoderStream, 'TextDecoderStream');
       def(g, 'TextDecoderStream', TextDecoderStream);
@@ -904,7 +945,7 @@
           ts = new TransformStream({
             __proto__: null,
             transform: function (chunk, controller) {
-              var text = String(chunk), last, bytes;
+              var text = SAFE_STRING(chunk), last, bytes;
               if (pending !== null) { text = pending + text; pending = null; }
               if (text.length > 0) {
                 last = text.charCodeAt(text.length - 1);
@@ -913,18 +954,18 @@
                   text = STRING_SLICE(text, 0, text.length - 1);
                 }
               }
-              bytes = ENCODE(enc, text);
+              bytes = new UINT8_ARRAY(ENCODE(enc, text));
               if (bytes.length > 0) tsEnqueue(controller, bytes);
             },
             flush: function (controller) {
-              if (pending !== null) tsEnqueue(controller, new Uint8Array([0xEF, 0xBF, 0xBD]));
+              if (pending !== null) tsEnqueue(controller, new UINT8_ARRAY([0xEF, 0xBF, 0xBD]));
             }
           });
-          WEAK_MAP_SET(STATES, this, { ts: ts });
+          WEAK_MAP_SET(ENCODER_STATES, this, { ts: ts });
         }
-        get encoding() { stateOf(this); return 'utf-8'; }
-        get readable() { return stateOf(this).ts._readable; }
-        get writable() { return stateOf(this).ts._writable; }
+        get encoding() { stateOf(ENCODER_STATES, this); return 'utf-8'; }
+        get readable() { return stateOf(ENCODER_STATES, this).ts._readable; }
+        get writable() { return stateOf(ENCODER_STATES, this).ts._writable; }
       }
       tag(TextEncoderStream, 'TextEncoderStream');
       def(g, 'TextEncoderStream', TextEncoderStream);
