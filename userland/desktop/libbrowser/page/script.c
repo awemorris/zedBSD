@@ -407,7 +407,9 @@ page_scripts_release(
  * when it is an http or https URL, each once and at most
  * SCRIPT_PREFETCH_MAX.  A disabled link, or one whose media is not all or
  * screen, is left to the parser, which fetches it when it reaches it and
- * holds the scripts after it only when its media hold.  One it misses (a
+ * holds the scripts after it only when its media hold.  The content of a
+ * <template> (but a declarative shadow root's) is inert and that of a
+ * <noscript> is text when scripts run, so nothing in either is named.  One it misses (a
  * script writes it) is read as before; one it finds that is not used is
  * only fetched.  locations receives a copy (char *) of each, which the
  * caller frees; kinds receives what each is for (an int, NET_FETCH_STYLE
@@ -470,6 +472,7 @@ page_scan_scripts(
 	size_t known;
 	size_t preloads;
 	size_t modules;
+	size_t templates;
 	int based;
 	int has_src;
 	int has_type;
@@ -498,6 +501,7 @@ page_scan_scripts(
 	based = 0;
 	at = 0;
 	meta = 0;
+	templates = 0;
 	error = 0;
 
 	/* Each tag or comment, up to the end of the document or the most scripts (the preloads and the module preloads named have their own room). */
@@ -511,6 +515,50 @@ page_scan_scripts(
 			if (end == length)
 				break;
 			at = end + 3U;
+			continue;
+		}
+
+		/* A noscript's content is text when scripts run: on past its end tag. */
+		found = script_scan_starts(bytes, length, at, "<noscript");
+		if (found && script_scan_tag_end(bytes, length, at + 9U)) {
+			at = script_scan_find(bytes, length, at + 9U, "</noscript");
+			continue;
+		}
+
+		/* A template's start tag: one in inert content, or one that is not a declarative shadow root, makes what follows inert up to its end tag (an unclosed tag ends the document). */
+		found = script_scan_starts(bytes, length, at, "<template");
+		if (found && script_scan_tag_end(bytes, length, at + 9U)) {
+			at += 9U;
+			wb_buffer_clear(&type);
+			wb_buffer_clear(&src_unused);
+			error = script_scan_tag(bytes, length, &at, "shadowrootmode", &type, &has_type, "shadowrootclonable", &src_unused, &has_cors);
+			if (error == EINVAL) {
+				error = 0;
+				break;
+			}
+			if (error != 0)
+				break;
+			if (templates != 0 || !has_type || (!script_scan_value_is(&type, "open") && !script_scan_value_is(&type, "closed")))
+				templates++;
+			continue;
+		}
+
+		/* A template's end tag ends the inert content it opened (a declarative shadow root's opened none). */
+		found = script_scan_starts(bytes, length, at, "</template");
+		if (found && script_scan_tag_end(bytes, length, at + 10U)) {
+			if (templates != 0)
+				templates--;
+			at += 10U;
+			continue;
+		}
+
+		/* Inert content names nothing: a script's text is passed over whole, anything else a byte at a time. */
+		if (templates != 0) {
+			found = script_scan_starts(bytes, length, at, "<script");
+			if (found && script_scan_tag_end(bytes, length, at + 7U))
+				at = script_scan_find(bytes, length, at + 7U, "</script");
+			else
+				at++;
 			continue;
 		}
 
