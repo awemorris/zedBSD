@@ -29,6 +29,7 @@
 #include "page/page.h"
 #include "bind/internal.h"
 #include "net/net.h"
+#include "base/job.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -109,6 +110,20 @@ struct sheets_resolving {
 	const char *location;
 };
 
+/* The size of a sheet's text from which its parse begins on the parse thread. */
+#define SHEETS_PREPARE_MIN	(32U * 1024U)
+
+/* A sheet's job: the job (first, so that the job's pointer is the struct's), the text without its byte order mark (its own copy), the units it decodes to, the sheet prepared from them, how that ended, and whether the sheet took it. */
+struct page_sheet_job {
+	struct wb_job job;
+	unsigned char *bytes;
+	size_t length;
+	struct wb_units units;
+	struct css_prepared *prepared;
+	int error;
+	int taken;
+};
+
 static int sheets_add_adopted(struct page *page, struct dom_node *root);
 static int sheets_walk(struct page *page, struct dom_node *node, int depth);
 static int sheets_add_style(struct page *page, struct dom_element *element);
@@ -129,6 +144,8 @@ static int sheets_resolve_url(void *context, const struct vm_string *url, struct
 static void sheets_arrived(void *context, struct net_request *request);
 static int sheets_request(struct page *page, struct page_sheet *entry);
 static int sheets_take_ahead(struct page *page, struct page_sheet *entry, const struct page_prefetched *ahead);
+static int sheets_resolve_sheet(struct page *page, struct page_sheet *entry);
+static int sheets_parse_prepared(struct page *page, struct page_sheet *entry, struct page_sheet_job *job);
 static int sheets_css_mime(const struct wb_buffer *content_type);
 static void sheets_fetch_imports(struct page *page, struct page_sheet *entry);
 static void sheets_drop_unused(struct page *page);
@@ -1140,7 +1157,6 @@ sheets_parse(
 	const unsigned char *bytes,
 	size_t length)
 {
-	struct sheets_resolving resolving;
 	struct wb_units units;
 	int error;
 
@@ -1174,6 +1190,21 @@ sheets_parse(
 	wb_units_release(&units);
 	if (error != 0)
 		return error;
+
+	/* Succeeded: the sheet is parsed. */
+	return sheets_resolve_sheet(page, entry);
+}
+
+/*
+ * Makes the URLs of a parsed sheet independent of where it came from.
+ */
+static int
+sheets_resolve_sheet(
+	struct page *page,
+	struct page_sheet *entry)
+{
+	struct sheets_resolving resolving;
+	int error;
 
 	/* Its URLs no longer depend on where it came from. */
 	resolving.page = page;
@@ -1417,9 +1448,141 @@ sheets_take_ahead(
 	if (error != 0)
 		return error;
 
-	/* The sheet. */
+	/* The sheet: the first part of its parse was made when it arrived, unless this is its second use. */
+	if (ahead->sheet_job != NULL && !ahead->sheet_job->taken)
+		return sheets_parse_prepared(page, entry, ahead->sheet_job);
 	error = sheets_parse(page, entry, ahead->bytes.data, ahead->bytes.length);
 	return error;
+}
+
+/*
+ * Parses a sheet whose first part the parse thread made (or makes now, when
+ * it did not begin): the rest is made here, on the page's thread.
+ */
+static int
+sheets_parse_prepared(
+	struct page *page,
+	struct page_sheet *entry,
+	struct page_sheet_job *job)
+{
+	int error;
+
+	/* The first part, waited for. */
+	wb_job_wait(&job->job);
+	job->taken = 1;
+
+	/* Keeps the text as it came, for the CSSOM of a link's sheet (the job's copy, which is no longer its own). */
+	free(entry->bytes);
+	entry->bytes = job->bytes;
+	entry->bytes_length = job->length;
+	job->bytes = NULL;
+	job->length = 0;
+
+	/* The rest of it, whatever the first part's result was. */
+	error = job->error;
+	if (error == 0) {
+		error = css_sheet_finish(job->prepared, page->heap, &entry->sheet);
+		job->prepared = NULL;
+	}
+	wb_units_release(&job->units);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the sheet is parsed. */
+	return sheets_resolve_sheet(page, entry);
+}
+
+/*
+ * The work of a sheet's job: the text decoded, and the first part of the
+ * parse made, on the parse thread.
+ */
+static void
+sheets_job_work(
+	struct wb_job *job)
+{
+	struct page_sheet_job *sheet;
+
+	sheet = (struct page_sheet_job *)job;
+	wb_units_init(&sheet->units);
+	sheet->error = wb_utf8_to_units(sheet->bytes, sheet->length, &sheet->units);
+	if (sheet->error == 0)
+		sheet->error = css_sheet_prepare(sheet->units.data, sheet->units.length, &sheet->prepared);
+}
+
+/* Frees a sheet's job: its text, the decoded units and the prepared sheet. */
+static void
+sheets_job_free(
+	struct wb_job *job)
+{
+	struct page_sheet_job *sheet;
+
+	sheet = (struct page_sheet_job *)job;
+	free(sheet->bytes);
+	wb_units_release(&sheet->units);
+	css_prepared_destroy(sheet->prepared);
+	free(sheet);
+}
+
+/*
+ * Begins the parse of a sheet that arrived on the parse thread, with a copy
+ * of its text; mime is its response's Content-Type (empty for none).  A small
+ * sheet, one whose Content-Type is not CSS, or one the thread cannot take, begins nothing
+ * (*job is NULL; the sheet is parsed on the page's thread when it is used).
+ * Returns 0, or ENOMEM only for what the page can do without.
+ */
+int
+page_sheet_job_start(
+	const struct wb_buffer *mime,
+	const unsigned char *bytes,
+	size_t length,
+	struct page_sheet_job **job)
+{
+	struct page_sheet_job *made;
+
+	*job = NULL;
+
+	/* A response whose Content-Type is not CSS is not one a sheet is likely to use. */
+	if (mime->length != 0 && !sheets_css_mime(mime))
+		return 0;
+
+	/* Drops a UTF-8 byte order mark. */
+	if (length >= 3 && bytes[0] == 0xefU && bytes[1] == 0xbbU && bytes[2] == 0xbfU) {
+		bytes += 3;
+		length -= 3;
+	}
+	if (length < SHEETS_PREPARE_MIN)
+		return 0;
+
+	/* The job, with its own copy of the text. */
+	made = calloc(1, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	made->bytes = malloc(length);
+	if (made->bytes == NULL) {
+		free(made);
+		return ENOMEM;
+	}
+	memcpy(made->bytes, bytes, length);
+	made->length = length;
+	made->job.work = sheets_job_work;
+	made->job.free = sheets_job_free;
+
+	/* Queued; one the thread cannot take is not kept. */
+	if (wb_job_queue(&made->job) != 0) {
+		sheets_job_free(&made->job);
+		return 0;
+	}
+	*job = made;
+	return 0;
+}
+
+/* Lets a sheet's job go (NULL is none). */
+void
+page_sheet_job_drop(
+	struct page_sheet_job *job)
+{
+	if (job != NULL)
+		wb_job_drop(&job->job);
 }
 
 /* Checks the MIME essence of an HTTP stylesheet response. */

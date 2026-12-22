@@ -1,0 +1,43 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Jobs for the engine's parse thread.
+ *
+ * A job is work that touches nothing but what the job owns (never a heap
+ * of a page); the owner queues it, and a thread of the process runs it in
+ * the order queued.  The owner later waits for it, which runs a job no thread
+ * has taken yet on the owner's own thread (never behind other jobs), or
+ * drops it.
+ *
+ * Only the job's owner waits for it and drops it, one call at a time: no two
+ * threads wait for or drop the same job at once (a job dropped while another
+ * thread runs it for its wait would never be freed).
+ */
+
+#ifndef KEILAND_BROWSER_BASE_JOB_H
+#define KEILAND_BROWSER_BASE_JOB_H
+
+/*
+ * A job.  work runs the job's work on the parse thread or on the thread that
+ * waits for it; free frees the job (called when a job is dropped).  The links,
+ * stage and flag belong to job.c and are touched only under its lock.
+ */
+struct wb_job {
+	void (*work)(struct wb_job *job);
+	void (*free)(struct wb_job *job);
+	struct wb_job *next;
+	struct wb_job *previous;
+	int stage;
+	int dropped;
+};
+
+int wb_job_queue(struct wb_job *job);
+void wb_job_wait(struct wb_job *job);
+void wb_job_drop(struct wb_job *job);
+
+#endif

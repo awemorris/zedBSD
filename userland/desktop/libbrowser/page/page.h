@@ -53,6 +53,7 @@ struct view_video;
 struct net_response;
 struct page_box_slot;
 struct page_transition_cache;
+struct page_sheet_job;
 struct net_url;
 
 /* A request's callback, as the loader calls it (net_request_done). */
@@ -94,6 +95,8 @@ struct page_prefetched {
 	struct page_font *font_waiter;
 	struct page_prefetched **owner;
 	struct net_request **request;
+	/* A style sheet the first part of whose parse was prepared when it arrived (NULL for none). */
+	struct page_sheet_job *sheet_job;
 };
 
 struct page_script;
@@ -534,6 +537,8 @@ struct page {
 	struct wb_vector fetches;
 	/* The parser-blocking scripts the view fetched before the document was parsed (struct page_prefetched *). */
 	struct wb_vector prefetched;
+	/* Whether the parse of the document ended, after which no sheet fetched ahead has its parse begun on the parse thread (page_sheet_jobs_end). */
+	int sheet_jobs_ended;
 	/* Pending child responses own temporary native roots until task completion. */
 	struct wb_vector frame_loads;
 	/* The URLs of the documents of another agent that embed this page's document, fragments excluded, nearest first, each ended by LF (empty for a top-level page). */
@@ -846,6 +851,9 @@ int page_sheets_link_state(void *context, struct dom_element *element, struct bi
 int page_scan_scripts(const char *base, const unsigned char *bytes, size_t length, struct wb_vector *locations, struct wb_vector *kinds, struct wb_vector *offsets, struct wb_vector *late, struct wb_vector *policies, struct wb_vector *modes);
 int page_add_prefetched(struct page *page, const char *location, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes, int preload, int kind, int cors, const char *cors_origin);
 int page_add_prefetched_pending(struct page *page, const char *location, int kind, int cors, const char *cors_origin, struct page_prefetched **owner, struct net_request **request);
+int page_sheet_job_start(const struct wb_buffer *mime, const unsigned char *bytes, size_t length, struct page_sheet_job **job);
+void page_sheet_job_drop(struct page_sheet_job *job);
+void page_sheet_jobs_end(struct page *page);
 void page_prefetched_fill(struct page_prefetched *entry, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes);
 void page_prefetched_cancel(struct page_prefetched *entry);
 const struct page_prefetched *page_prefetched_find(const struct page *page, const char *location);
