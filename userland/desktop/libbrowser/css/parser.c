@@ -3412,7 +3412,7 @@ parser_shadow_pseudo(
 	return error;
 }
 
-/* Reads a pseudo-element's name: ::before and ::after make boxes, any other never matches. */
+/* Reads a pseudo-element's name: the ones this pass styles (::before and ::after make boxes), any other never matches. */
 static void
 parser_pseudo_element(
 	const struct css_token *token,
@@ -3461,6 +3461,11 @@ parser_pseudo_element(
 		return;
 	simple->pseudo = CSS_PSEUDO_ELEMENT_FIRST_LINE;
 	if (css_ident_equal(token, "first-line"))
+		return;
+
+	/* A list item's marker. */
+	simple->pseudo = CSS_PSEUDO_ELEMENT_MARKER;
+	if (css_ident_equal(token, "marker"))
 		return;
 
 	/* Any other (::placeholder, ::-webkit-scrollbar ...) is not drawn. */
