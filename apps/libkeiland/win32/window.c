@@ -1830,6 +1830,9 @@ window_wheel(
 {
 	struct kl_window_event *input;
 	POINT point;
+	UINT setting;
+	UINT lines;
+	BOOL read;
 	int delta;
 	int taken;
 
@@ -1837,6 +1840,15 @@ window_wheel(
 	taken = keiui_win32_titlebar_wheel(window, wparam, lparam, horizontal);
 	if (taken)
 		return;
+
+	/* What the system's setting says a notch scrolls, read at each turn as it may change; Windows' default when it cannot be read. */
+	setting = SPI_GETWHEELSCROLLLINES;
+	if (horizontal)
+		setting = SPI_GETWHEELSCROLLCHARS;
+	lines = KEIUI_WIN32_NOTCH_LINES;
+	read = SystemParametersInfoW(setting, 0, &lines, 0);
+	if (!read)
+		lines = KEIUI_WIN32_NOTCH_LINES;
 
 	/* The point, from the screen's to the content's. */
 	point.x = (LONG)(short)LOWORD(lparam);
@@ -1852,9 +1864,9 @@ window_wheel(
 	input->y = (double)point.y;
 	input->axis_source = KL_AXIS_SOURCE_WHEEL;
 	if (horizontal)
-		input->dx = keiui_win32_wheel_pixels(delta, 1);
+		input->dx = keiui_win32_wheel_pixels(delta, 1, (unsigned)lines, (double)window->width);
 	else
-		input->dy = keiui_win32_wheel_pixels(delta, 0);
+		input->dy = keiui_win32_wheel_pixels(delta, 0, (unsigned)lines, (double)window->height);
 }
 
 /* The pointer over the caption buttons: the one under it, the one pressed, and a click. */
