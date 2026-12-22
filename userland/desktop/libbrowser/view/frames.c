@@ -328,6 +328,20 @@ view_frames_enter(
 	frames_reap(frames);
 }
 
+/* Whether a frame's thread waits for the agent the page's own thread holds. */
+int
+view_frames_waited(
+	struct view_frames *frames)
+{
+	int waited;
+
+	/* The count of the waiting frames' threads, under the lock. */
+	wb_mutex_lock(&frames->lock);
+	waited = frames->frame_waiting != 0;
+	wb_mutex_unlock(&frames->lock);
+	return waited;
+}
+
 /* The page's own thread gives the agent back. */
 void
 view_frames_leave(

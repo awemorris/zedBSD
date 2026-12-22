@@ -43,6 +43,7 @@
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -71,6 +72,9 @@
 
 /* How far away the next timer must be for a collection that is due soon to run while the script thread waits, in milliseconds. */
 #define FRONT_IDLE_COLLECT_MS	30
+
+/* How long the script thread finalizes the dead cells the last collection left before it looks at its mailbox again, in microseconds. */
+#define FRONT_IDLE_SWEEP_US	2000
 
 /* What an entry of the mailbox asks the script thread. */
 enum front_kind {
@@ -316,6 +320,8 @@ static PORTABLE_THREAD_LOCAL struct view_front *front_current;
 static void front_run(void *argument);
 static void front_enter(void *context);
 static void front_loop(struct view_front *front);
+static int front_idle(struct view_front *front);
+static void front_idle_sweep(struct view_front *front, int *timeout);
 static void front_execute(struct view_front *front, struct front_item *item);
 static void front_publish(struct view_front *front);
 static int front_commit(struct view_front *front, unsigned width, unsigned height);
@@ -2091,9 +2097,7 @@ front_loop(
 		 * (the time it took is then taken off the wait).
 		 */
 		if (timeout < 0 || timeout >= FRONT_IDLE_COLLECT_MS) {
-			wb_mutex_lock(&front->lock);
-			idle = front->items.count == 0 && !front->rung && !front->ending && !front->opportunity;
-			wb_mutex_unlock(&front->lock);
+			idle = front_idle(front);
 			if (idle && view_idle_collect(front->view, timeout)) {
 				timeout = browser_view_timeout(front->view);
 				if (front->settling != NULL)
@@ -2101,7 +2105,67 @@ front_loop(
 				front_commit_deadline(front, &timeout);
 			}
 		}
+
+		/* Nothing queued: the dead cells the last collection left are finalized now, not by the allocations of the next input. */
+		if (timeout != 0)
+			front_idle_sweep(front, &timeout);
 		view_frames_leave(front->frames);
+	}
+}
+
+/* Whether the script thread has nothing to take: no entry, no news, no present, and no end. */
+static int
+front_idle(
+	struct view_front *front)
+{
+	int idle;
+
+	/* The mailbox, under its lock. */
+	wb_mutex_lock(&front->lock);
+	idle = front->items.count == 0 && !front->rung && !front->ending && !front->opportunity;
+	wb_mutex_unlock(&front->lock);
+	return idle;
+}
+
+/*
+ * Finalizes the dead cells the page's last collection left, a slice at a
+ * time while the script thread would wait: until none is left, an entry,
+ * news or a present comes, an iframe's thread waits for the agent, or the
+ * next timer is too near for another slice.  The time it took is taken off
+ * the wait (timeout, in milliseconds; negative: no bound).
+ */
+static void
+front_idle_sweep(
+	struct view_front *front,
+	int *timeout)
+{
+	int64_t began;
+	int64_t spent;
+	size_t before;
+	size_t left;
+
+	/* Slice after slice. */
+	began = wb_stats_now_us();
+	before = SIZE_MAX;
+	for (;;) {
+		/* The next timer is not held up, nor what came meanwhile. */
+		spent = wb_stats_now_us() - began;
+		if (*timeout >= 0 && spent + FRONT_IDLE_SWEEP_US >= (int64_t)*timeout * 1000)
+			break;
+		if (!front_idle(front) || view_frames_waited(front->frames))
+			break;
+
+		/* A heap that sweeps nothing (lent to another thread) is left until the next round. */
+		left = view_idle_sweep(front->view, FRONT_IDLE_SWEEP_US);
+		if (left == 0 || left >= before)
+			break;
+		before = left;
+	}
+
+	/* The wait is shorter by the time taken. */
+	if (*timeout > 0) {
+		spent = (wb_stats_now_us() - began) / 1000;
+		*timeout = spent >= *timeout ? 0 : *timeout - (int)spent;
 	}
 }
 

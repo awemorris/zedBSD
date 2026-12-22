@@ -48,6 +48,8 @@ void view_frames_destroy(struct view_frames *frames);
 /* The page's own thread takes the agent for its tasks, and gives it back with the frames' due work woken. */
 void view_frames_enter(struct view_frames *frames);
 void view_frames_leave(struct view_frames *frames);
+/* Whether a frame's thread waits for the agent the page's own thread holds. */
+int view_frames_waited(struct view_frames *frames);
 
 /*
  * Wakes out of their waited requests the frames' threads, the frames of
