@@ -3775,7 +3775,9 @@ page_paint_work(
 
 	/* Walks the layout into a new list. */
 	page = argument;
+	page->images_svg_list = 1;
 	error = paint_build(&page->paint, &page->layout);
+	page->images_svg_list = 0;
 	if (error != 0)
 		return error;
 	page->painted = 1;

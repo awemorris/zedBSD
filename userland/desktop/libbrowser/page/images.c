@@ -121,12 +121,27 @@ static unsigned images_idle;
  * that a bitmap the layout and the display list point at does not move
  * when the table grows.
  */
+/*
+ * An inline svg's drawing that waits until its items come near the viewport (its bitmap has the size and no pixels):
+ * whether it waits, the box the display list asked for it with, and where the list's items that show it stand (the
+ * number of the list, the extent, and whether one is fixed or transformed).
+ */
+struct images_wait {
+	int pending;
+	const struct layout_box *box;
+	uint32_t noted;
+	layout_unit top;
+	layout_unit bottom;
+	int pinned;
+};
+
 struct page_image_variant {
 	int width;
 	int height;
 	/* An inline svg's: whether its markup or style changed since it was drawn (drawn again where it is next asked for). */
 	int stale;
 	struct img_bitmap bitmap;
+	struct images_wait wait;
 };
 
 struct page_image {
@@ -196,6 +211,8 @@ struct page_image {
 	/* The body of a response whose decoding waits until the picture is near the viewport (its size is known from the header; NULL: none is held). */
 	unsigned char *held;
 	size_t held_length;
+	/* An inline svg's own picture's drawing, when it waits. */
+	struct images_wait base_wait;
 };
 
 /*
@@ -207,6 +224,7 @@ struct page_image {
 struct images_mark_slot {
 	const struct img_bitmap *bitmap;
 	struct page_image *image;
+	struct images_wait *wait;
 };
 
 struct page_image_marks {
@@ -290,6 +308,8 @@ static int images_job_queue(struct page_image *image, const unsigned char *copy,
 static unsigned images_limit_get(void);
 static int images_tier_of(const struct page *page, const struct page_image *image);
 static int images_item_tier(const struct page *page, layout_unit top, layout_unit bottom, int pinned);
+static void images_publish_waiting(struct page *page);
+static int images_svg_wait_draw(struct page *page, struct page_image *image, struct page_image_variant *variant);
 static int images_visible_busy(const struct page *page);
 static void images_classify(struct page *page);
 static void images_publish_waiting(struct page *page);
@@ -2103,6 +2123,81 @@ page_image_svg_pixels(
 	return images_svg_base_draw(page, image, box);
 }
 
+/* Finds the svg element of a box that shows an inline svg's own picture (NULL: the box shows no such picture). */
+static const struct dom_element *
+images_svg_element(
+	const struct page_image *image,
+	const struct layout_box *box)
+{
+	const struct dom_element *element;
+
+	if (box == NULL || box->image != &image->bitmap || box->node == NULL || box->node->type != DOM_ELEMENT)
+		return NULL;
+	element = (const struct dom_element *)box->node;
+	if (element->ns != DOM_NS_SVG || element->tag != DOM_TAG_SVG)
+		return NULL;
+	return element;
+}
+
+/* Tells whether an inline svg's drawing the page's display list asks for may wait until its items come near the viewport. */
+static int
+images_svg_defers(
+	const struct page *page)
+{
+	return page->images_defer && page->images_svg_list && page->settling == 0;
+}
+
+/* Makes a bitmap wait for its drawing: the size and description page_svg_render gives it at a size, no pixels. */
+static int
+images_svg_wait_start(
+	struct page *page,
+	struct page_image *image,
+	const struct layout_box *box,
+	struct img_bitmap *bitmap,
+	struct images_wait *wait,
+	int width,
+	int height)
+{
+	struct img_bitmap sized;
+	struct page_svg_paint paint;
+	int error;
+
+	images_svg_paint(&page->text, image->svg_css, box->style, &paint);
+	error = page_svg_measure_at((const struct dom_element *)box->node, width, height, &paint, &sized);
+	if (error != 0)
+		return error;
+	sized.waiting = 1;
+	img_bitmap_release(bitmap);
+	*bitmap = sized;
+	wait->pending = 1;
+	wait->box = box;
+	wait->noted = 0;
+	page->images_svg_waiting = 1;
+	return 0;
+}
+
+/* The base's drawing for a box: now, or (when it may) when its items come near the viewport. */
+static void
+images_svg_base_ask(
+	struct page *page,
+	struct page_image *image,
+	const struct layout_box *box)
+{
+	if (!image->inline_svg || image->bitmap.pixels != NULL || image->blank)
+		return;
+	if (images_svg_defers(page) && images_svg_element(image, box) != NULL) {
+		image->bitmap.waiting = 1;
+		if (!image->base_wait.pending) {
+			image->base_wait.pending = 1;
+			image->base_wait.noted = 0;
+			page->images_svg_waiting = 1;
+		}
+		image->base_wait.box = box;
+		return;
+	}
+	images_svg_base_draw(page, image, box);
+}
+
 /*
  * Finds a vector picture of the table drawn at a pixel size (layout_image_variant;
  * its context is the page): the picture itself when it is not one of the
@@ -2136,7 +2231,7 @@ page_image_variant(
 		if (base->pixels == NULL && base->vector)
 			image = images_of_bitmap(page, base);
 		if (image != NULL)
-			images_svg_base_draw(page, image, box);
+			images_svg_base_ask(page, image, box);
 		return base;
 	}
 
@@ -2161,6 +2256,18 @@ page_image_variant(
 	for (index = 0; index < image->variant_count; index++) {
 		if (image->variants[index]->width != width || image->variants[index]->height != height)
 			continue;
+		if (image->variants[index]->wait.pending) {
+			image->variants[index]->wait.box = box;
+			image->variants[index]->stale = 0;
+			if (!images_svg_defers(page))
+				(void)images_svg_wait_draw(page, image, image->variants[index]);
+			return &image->variants[index]->bitmap;
+		}
+		if (image->variants[index]->stale && images_svg_defers(page) &&
+		    images_svg_wait_start(page, image, box, &image->variants[index]->bitmap, &image->variants[index]->wait, width, height) == 0) {
+			image->variants[index]->stale = 0;
+			return &image->variants[index]->bitmap;
+		}
 		if (image->variants[index]->stale) {
 			memset(&drawn, 0, sizeof(drawn));
 			images_svg_paint(&page->text, image->svg_css, box->style, &paint);
@@ -2174,12 +2281,28 @@ page_image_variant(
 	}
 	if (image->variant_count >= IMAGES_VARIANTS) {
 		if (image->inline_svg)
-			images_svg_base_draw(page, image, box);
+			images_svg_base_ask(page, image, box);
 		return base;
 	}
 
 	/* A new drawing; the bitmap keeps its natural size's description. */
 	memset(&drawn, 0, sizeof(drawn));
+	if (element != NULL && images_svg_defers(page)) {
+		made = calloc(1, sizeof(*made));
+		grown = made != NULL ? realloc(image->variants, (image->variant_count + 1U) * sizeof(*grown)) : NULL;
+		if (grown == NULL || images_svg_wait_start(page, image, box, &made->bitmap, &made->wait, width, height) != 0) {
+			if (grown != NULL)
+				image->variants = grown;
+			free(made);
+			images_svg_base_ask(page, image, box);
+			return base;
+		}
+		made->width = width;
+		made->height = height;
+		image->variants = grown;
+		image->variants[image->variant_count++] = made;
+		return &made->bitmap;
+	}
 	if (element != NULL) {
 		images_svg_paint(&page->text, image->svg_css, box->style, &paint);
 		error = page_svg_render(element, &drawn, width, height, &paint);
@@ -2189,7 +2312,7 @@ page_image_variant(
 		if (error == 0)
 			img_bitmap_release(&drawn);
 		if (image->inline_svg)
-			images_svg_base_draw(page, image, box);
+			images_svg_base_ask(page, image, box);
 		return base;
 	}
 	grown = realloc(image->variants, (image->variant_count + 1U) * sizeof(*grown));
@@ -2197,7 +2320,7 @@ page_image_variant(
 		free(made);
 		img_bitmap_release(&drawn);
 		if (image->inline_svg)
-			images_svg_base_draw(page, image, box);
+			images_svg_base_ask(page, image, box);
 		return base;
 	}
 
@@ -2642,6 +2765,7 @@ images_svg(
 		image->bitmap = drawn;
 		image->failed = 0;
 		image->blank = page_svg_draws_nothing(element);
+		image->base_wait.pending = 0;
 
 		/* The drawings at the sizes it was laid out at are each drawn again where one is asked for. */
 		for (index = 0; index < image->variant_count; index++)
@@ -4632,7 +4756,7 @@ images_publish_waiting(
 	struct page *page)
 {
 	if (page->window != NULL)
-		bind_window_set_lazy_pending(page->window, page->images_lazy_pending + page->images_held);
+		bind_window_set_lazy_pending(page->window, page->images_lazy_pending + page->images_held + (page->images_svg_waiting ? 1U : 0U));
 }
 
 /*
@@ -4907,6 +5031,210 @@ images_classify(
 	images_publish_waiting(page);
 }
 
+/* Draws a waiting drawing of an inline svg (the base's when variant is NULL) in its bitmap: 1 when it took pixels. */
+static int
+images_svg_wait_draw(
+	struct page *page,
+	struct page_image *image,
+	struct page_image_variant *variant)
+{
+	struct img_bitmap *bitmap;
+	struct images_wait *wait;
+	const struct layout_box *box;
+	const struct dom_element *element;
+	struct img_bitmap drawn;
+	struct page_svg_paint paint;
+	int error;
+
+	bitmap = variant != NULL ? &variant->bitmap : &image->bitmap;
+	wait = variant != NULL ? &variant->wait : &image->base_wait;
+	box = wait->box;
+	wait->pending = 0;
+	if (bitmap->pixels != NULL)
+		return 0;
+	element = images_svg_element(image, box);
+	memset(&drawn, 0, sizeof(drawn));
+	error = EINVAL;
+	if (element != NULL) {
+		images_svg_paint(&page->text, image->svg_css, box->style, &paint);
+		error = page_svg_render(element, &drawn, variant != NULL ? variant->width : 0, variant != NULL ? variant->height : 0, &paint);
+	}
+	if (error != 0) {
+		/* Nothing to show: the scene stops waiting. */
+		bitmap->waiting = 0;
+		return 1;
+	}
+	img_bitmap_release(bitmap);
+	*bitmap = drawn;
+	return 1;
+}
+
+/* Tells whether a waiting drawing is to be drawn now: its items in the page's last display list are on or near the viewport. */
+static int
+images_svg_wait_due(
+	const struct page *page,
+	const struct images_wait *wait)
+{
+	int tier;
+
+	if (!wait->pending || wait->noted != page->images_svg_note)
+		return 0;
+	tier = images_item_tier(page, wait->top, wait->bottom, wait->pinned);
+	return tier == IMAGES_TIER_VISIBLE || tier == IMAGES_TIER_NEAR;
+}
+
+/* Draws the waiting drawings whose items are on or near the viewport; tells how many took pixels, and leaves page->images_svg_waiting set while others wait. */
+static size_t
+images_svg_draw_due(
+	struct page *page)
+{
+	struct page_image *image;
+	size_t index;
+	size_t variant;
+	size_t drawn;
+	int waiting;
+
+	drawn = 0;
+	waiting = 0;
+	for (index = 0; index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (!image->inline_svg)
+			continue;
+		if (images_svg_wait_due(page, &image->base_wait))
+			drawn += (size_t)images_svg_wait_draw(page, image, NULL);
+		else if (image->base_wait.pending)
+			waiting = 1;
+		for (variant = 0; variant < image->variant_count; variant++) {
+			if (images_svg_wait_due(page, &image->variants[variant]->wait))
+				drawn += (size_t)images_svg_wait_draw(page, image, image->variants[variant]);
+			else if (image->variants[variant]->wait.pending)
+				waiting = 1;
+		}
+	}
+	page->images_svg_waiting = waiting;
+	page->images_svg_scroll = page->scroll_y;
+	images_publish_waiting(page);
+	return drawn;
+}
+
+/*
+ * Notes where the waiting inline svg drawings the page's new display list shows stand, and draws the ones on or near
+ * the viewport before the list goes into a scene (the scene made of it copies them as they are).
+ */
+static void
+images_svg_note_list(
+	struct page *page)
+{
+	struct page_image_marks marks;
+	struct images_mark_slot *slot;
+	const struct paint_item *item;
+	struct page_image *image;
+	struct images_wait *wait;
+	size_t count;
+	size_t index;
+	size_t variant;
+	size_t depth;
+	size_t mapped;
+
+	if (!page->images_svg_waiting)
+		return;
+
+	/* The table of the waiting drawings by bitmap. */
+	count = 0;
+	for (index = 0; index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (!image->inline_svg)
+			continue;
+		count += image->base_wait.pending ? 1U : 0U;
+		for (variant = 0; variant < image->variant_count; variant++)
+			count += image->variants[variant]->wait.pending ? 1U : 0U;
+	}
+	if (count == 0) {
+		page->images_svg_waiting = 0;
+		return;
+	}
+	memset(&marks, 0, sizeof(marks));
+	marks.capacity = 16U;
+	while (marks.capacity < count * 2U)
+		marks.capacity *= 2U;
+	marks.slots = calloc(marks.capacity, sizeof(*marks.slots));
+	if (marks.slots == NULL) {
+		/* No room to tell where they stand: all are drawn now, as before. */
+		for (index = 0; index < page->images.count; index++) {
+			image = *(struct page_image **)wb_vector_at(&page->images, index);
+			if (!image->inline_svg)
+				continue;
+			if (image->base_wait.pending)
+				(void)images_svg_wait_draw(page, image, NULL);
+			for (variant = 0; variant < image->variant_count; variant++)
+				if (image->variants[variant]->wait.pending)
+					(void)images_svg_wait_draw(page, image, image->variants[variant]);
+		}
+		page->images_svg_waiting = 0;
+		return;
+	}
+	for (index = 0; index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (!image->inline_svg)
+			continue;
+		if (image->base_wait.pending) {
+			slot = images_mark_slot(&marks, &image->bitmap);
+			slot->bitmap = &image->bitmap;
+			slot->wait = &image->base_wait;
+		}
+		for (variant = 0; variant < image->variant_count; variant++) {
+			if (!image->variants[variant]->wait.pending)
+				continue;
+			slot = images_mark_slot(&marks, &image->variants[variant]->bitmap);
+			slot->bitmap = &image->variants[variant]->bitmap;
+			slot->wait = &image->variants[variant]->wait;
+		}
+	}
+
+	/* The extent of each one's items (those in a transformed group taken as on the viewport), under the list's number. */
+	depth = 0;
+	mapped = 0;
+	page->images_svg_note++;
+	if (page->images_svg_note == 0U)
+		page->images_svg_note++;
+	for (index = 0; index < page->paint.items.count; index++) {
+		item = wb_vector_at(&page->paint.items, index);
+		if (item->kind == PAINT_GROUP) {
+			depth++;
+			if (mapped == 0 && item->transformed)
+				mapped = depth;
+			continue;
+		}
+		if (item->kind == PAINT_GROUP_END) {
+			if (mapped == depth)
+				mapped = 0;
+			if (depth != 0)
+				depth--;
+			continue;
+		}
+		if (item->image == NULL)
+			continue;
+		wait = images_mark_slot(&marks, item->image)->wait;
+		if (wait == NULL)
+			continue;
+		if (wait->noted != page->images_svg_note) {
+			wait->noted = page->images_svg_note;
+			wait->top = item->y;
+			wait->bottom = item->y + item->height;
+			wait->pinned = item->pin != 0U || mapped != 0;
+			continue;
+		}
+		if (item->y < wait->top)
+			wait->top = item->y;
+		if (item->y + item->height > wait->bottom)
+			wait->bottom = item->y + item->height;
+		if (item->pin != 0U || mapped != 0)
+			wait->pinned = 1;
+	}
+	free(marks.slots);
+	(void)images_svg_draw_due(page);
+}
+
 /*
  * Notes where the pictures the display list shows stand (its items that name an image, by the bitmap they point at: the extent of the items, and whether
  * one is fixed), and puts the pictures in their tiers.  The items of frames are not looked at (their pictures are not known).
@@ -4926,6 +5254,7 @@ page_images_note_list(
 
 	if (!page->painted || page->images.count == 0 || !page->images_defer)
 		return;
+	images_svg_note_list(page);
 
 	/* The table of the raster pictures by bitmap (open addressing, at most half used). */
 	raster = 0;
@@ -5005,6 +5334,15 @@ page_images_tiers_check(
 	struct page *page)
 {
 	double moved;
+
+	/* The inline svg drawings that came near the viewport, while the list they were noted in stands (its boxes do). */
+	if (page->images_svg_waiting && page->painted) {
+		moved = page->scroll_y - page->images_svg_scroll;
+		if (moved < 0.0)
+			moved = -moved;
+		if (moved * 8.0 >= (double)page->viewport_height && images_svg_draw_due(page) != 0)
+			page->images_pixels_generation++;
+	}
 
 	if (page->images_held == 0 && page->images_near_running == 0)
 		return;

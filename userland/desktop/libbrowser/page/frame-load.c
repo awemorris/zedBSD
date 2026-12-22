@@ -4000,6 +4000,7 @@ page_frame_paint(
 	struct bind_window *window;
 	struct frame_cache_entry *entry;
 	int status;
+	int own;
 
 	page = context;
 	*out = NULL;
@@ -4015,7 +4016,11 @@ page_frame_paint(
 		*out = entry->frame;
 		return 0;
 	}
+	/* A frame's list is not the page's: its pictures are drawn as it is made. */
+	own = page->images_svg_list;
+	page->images_svg_list = 0;
 	status = frame_make(page, element, width, height, zoom, out);
+	page->images_svg_list = own;
 	entry = frame_cache_find(page, element);
 	if (entry != NULL)
 		entry->seen = 1;
