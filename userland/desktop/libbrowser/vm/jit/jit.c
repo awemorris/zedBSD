@@ -64,6 +64,10 @@
 /* The nanoseconds of a millisecond. */
 #define JIT_NS_PER_MS			1000000U
 
+/* The calls and the loop weights of the measurement's points (VM_JIT_MEASURE_CALLS_COUNT, VM_JIT_MEASURE_WEIGHTS_COUNT). */
+static const uint64_t jit_measure_calls[VM_JIT_MEASURE_CALLS_COUNT] = { 2U, 8U, 32U, 128U, 1024U };
+static const uint64_t jit_measure_weights[VM_JIT_MEASURE_WEIGHTS_COUNT] = { 10U, 100U, 1000U };
+
 /* The counters of the measurement's points follow one another in the order of the points. */
 _Static_assert(WB_STAT_JS_JIT_M_HOT_N1024K1000_COUNT - WB_STAT_JS_JIT_M_HOT_N2K10_COUNT + 1 == VM_JIT_MEASURE_POINTS,
 	       "a counter for each point of the measurement, in its order");
@@ -84,6 +88,10 @@ static uint32_t jit_clamp(uint64_t number, uint32_t low, uint32_t high);
 static void jit_heap_configure(struct vm_jit_heap *jit, const struct vm_jit_config *config);
 static int32_t jit_initial_budget(const struct vm_jit_heap *jit);
 static void jit_stats_add(enum wb_stat stat, uint64_t count);
+static struct vm_jit_measure *jit_measure_of(struct vm_jit_heap *jit, struct vm_code *code);
+static uint32_t jit_measure_traits(const struct vm_jit_config *config, const struct vm_code *code);
+static int jit_measure_opt_words(const struct vm_code *code);
+static void jit_measure_reach(const struct vm_jit_config *config, struct vm_jit_measure *measure);
 
 /*
  * Tells whether this build can run the machine code the compilers make:
@@ -376,15 +384,23 @@ vm_jit_hot(
 	uint32_t pc)
 {
 	struct vm_jit_heap *jit;
+	struct vm_jit_measure *measure;
 
-	UNUSED_PARAMETER(why);
 	UNUSED_PARAMETER(pc);
 
 	/* The heap's part. */
 	jit = &realm->heap->jit;
 
-	/* The measurement looks at every entry and loop head. */
+	/* The measurement counts every entry and loop head, and the points they make the unit reach. */
 	if (jit->config.measure != 0U) {
+		measure = jit_measure_of(jit, code);
+		if (measure != NULL) {
+			if (why == VM_JIT_HOT_CALL)
+				measure->calls++;
+			else
+				measure->loops++;
+			jit_measure_reach(&jit->config, measure);
+		}
 		code->jit_budget = 0;
 		return VM_JIT_HOT_GO_ON;
 	}
@@ -412,7 +428,9 @@ vm_jit_hot(
 
 /*
  * Counts the instructions a code unit ran between two places the
- * measurement divides its run at.
+ * measurement divides its run at: to the unit, and to the heap's counts of
+ * all instructions, of Wasm's, of those after each point the unit reached,
+ * and of those the compilers configured would have run.
  */
 void
 vm_jit_measure_segment(
@@ -420,9 +438,43 @@ vm_jit_measure_segment(
 	struct vm_code *code,
 	uint64_t count)
 {
-	UNUSED_PARAMETER(heap);
-	UNUSED_PARAMETER(code);
-	UNUSED_PARAMETER(count);
+	struct vm_jit_heap *jit;
+	struct vm_jit_measure *measure;
+	unsigned point;
+
+	/* An empty segment counts nothing. */
+	if (count == 0U)
+		return;
+
+	/* The unit's record; without one the instructions are lost. */
+	jit = &heap->jit;
+	measure = jit_measure_of(jit, code);
+	if (measure == NULL) {
+		jit->counts.m_lost += count;
+		jit->counts.dirty = 1;
+		return;
+	}
+
+	/* Every instruction, and Wasm's. */
+	measure->insns += count;
+	jit->counts.m_insns += count;
+	if ((measure->traits & VM_JIT_TRAIT_RAW) != 0U)
+		jit->counts.m_raw += count;
+
+	/* The ones after each point the unit reached. */
+	for (point = 0; point < VM_JIT_MEASURE_POINTS; point++) {
+		if ((measure->reached & (1U << point)) != 0U)
+			jit->counts.m_hot[point] += count;
+	}
+
+	/* The ones the baseline compiler and the optimizing one would have run. */
+	if ((measure->reached & (1U << VM_JIT_MEASURE_BASE_BIT)) != 0U &&
+	    (measure->traits & VM_JIT_TRAIT_BASE) != 0U)
+		jit->counts.m_base += count;
+	if ((measure->reached & (1U << VM_JIT_MEASURE_OPT_BIT)) != 0U &&
+	    (measure->traits & VM_JIT_TRAIT_OPT) != 0U)
+		jit->counts.m_opt += count;
+	jit->counts.dirty = 1;
 }
 
 /*
@@ -801,4 +853,167 @@ jit_stats_add(
 
 	/* The process's counter. */
 	wb_stats_add(stat, (int64_t)count);
+}
+
+/*
+ * Gives a code unit's record of the measurement, made at its first use: the
+ * unit's state of the compilers on the heap's list, and the record with the
+ * unit's traits.  NULL when the memory for them is not there.
+ */
+static struct vm_jit_measure *
+jit_measure_of(
+	struct vm_jit_heap *jit,
+	struct vm_code *code)
+{
+	struct vm_jit_code *state;
+	struct vm_jit_measure *measure;
+
+	/* Made before. */
+	state = code->jit;
+	if (state != NULL && state->measure != NULL)
+		return state->measure;
+
+	/* The record. */
+	measure = calloc(1, sizeof(*measure));
+	if (measure == NULL)
+		return NULL;
+
+	/* The unit's state, on the heap's list as the newest. */
+	if (state == NULL) {
+		state = calloc(1, sizeof(*state));
+		if (state == NULL) {
+			free(measure);
+			return NULL;
+		}
+		state->tier = VM_JIT_TIER_NONE;
+		state->next = jit->codes;
+		if (jit->codes != NULL)
+			jit->codes->prev = state;
+		jit->codes = state;
+		code->jit = state;
+	}
+
+	/* What the unit is, and one more unit counted. */
+	measure->traits = jit_measure_traits(&jit->config, code);
+	state->measure = measure;
+	jit->counts.m_codes++;
+	jit->counts.dirty = 1;
+	return measure;
+}
+
+/*
+ * Tells what the measurement sorts a code unit's instructions by: Wasm's,
+ * those the baseline compiler would take (not Wasm's, not too long), and
+ * those the first optimizing compiler would take (no handlers, neither a
+ * generator nor an async function, none of the instructions of arguments
+ * objects, eval and with, and not too long).
+ */
+static uint32_t
+jit_measure_traits(
+	const struct vm_jit_config *config,
+	const struct vm_code *code)
+{
+	uint32_t traits;
+	int plain;
+
+	/* Wasm's: neither compiler of the first versions takes it. */
+	if ((code->flags & VM_CODE_RAW) != 0U)
+		return VM_JIT_TRAIT_RAW;
+
+	/* The baseline compiler takes a unit up to its length. */
+	traits = 0;
+	if (code->word_count <= config->max_words)
+		traits |= VM_JIT_TRAIT_BASE;
+
+	/* The optimizing compiler, a shorter unit of plain control and scopes. */
+	if (code->word_count > config->opt_max_words)
+		return traits;
+	if (code->handler_count != 0U)
+		return traits;
+	if ((code->flags & (VM_CODE_GENERATOR | VM_CODE_ASYNC)) != 0U)
+		return traits;
+	plain = jit_measure_opt_words(code);
+	if (plain)
+		traits |= VM_JIT_TRAIT_OPT;
+
+	return traits;
+}
+
+/*
+ * Tells whether a code unit's instructions are all ones the first
+ * optimizing compiler takes: none that makes an arguments object of mapped
+ * parameters, runs a direct eval or looks a name up in a with statement's
+ * or eval's scopes.
+ */
+static int
+jit_measure_opt_words(
+	const struct vm_code *code)
+{
+	uint32_t pc;
+	uint32_t opcode;
+
+	/* Instruction after instruction, by each opcode's width. */
+	pc = 0;
+	while (pc < code->word_count) {
+		/* An opcode outside the table (a unit's check makes none). */
+		opcode = code->words[pc];
+		if (opcode >= VM_OPCODE_COUNT)
+			return 0;
+
+		/* The instructions the optimizing compiler leaves to the interpreter. */
+		switch (opcode) {
+		case VM_OP_MAP_ARGUMENTS:
+		case VM_OP_DIRECT_EVAL:
+		case VM_OP_FIND_SCOPE:
+		case VM_OP_HAS_BINDING:
+		case VM_OP_EVAL_VARS:
+		case VM_OP_IS_EVAL:
+			return 0;
+		default:
+			break;
+		}
+
+		/* The next instruction. */
+		pc += 1U + vm_opcodes[opcode].operand_count;
+	}
+
+	return 1;
+}
+
+/*
+ * Marks the points a code unit's entries and loop heads made it reach: a
+ * point (N, k) when calls times k and loops are N times k or more, and the
+ * baseline and optimizing points of the configuration by its loop weight.
+ */
+static void
+jit_measure_reach(
+	const struct vm_jit_config *config,
+	struct vm_jit_measure *measure)
+{
+	uint64_t weight;
+	uint64_t count;
+	unsigned calls;
+	unsigned weights;
+	unsigned point;
+
+	/* The points of the table. */
+	for (calls = 0; calls < VM_JIT_MEASURE_CALLS_COUNT; calls++) {
+		for (weights = 0; weights < VM_JIT_MEASURE_WEIGHTS_COUNT; weights++) {
+			point = calls * VM_JIT_MEASURE_WEIGHTS_COUNT + weights;
+			if ((measure->reached & (1U << point)) != 0U)
+				continue;
+			weight = jit_measure_weights[weights];
+			count = measure->calls * weight + measure->loops;
+			if (count >= jit_measure_calls[calls] * weight)
+				measure->reached |= 1U << point;
+		}
+	}
+
+	/* The configuration's points. */
+	weight = config->loop_weight;
+	count = measure->calls * weight + measure->loops;
+	if (count >= (uint64_t)config->baseline_calls * weight)
+		measure->reached |= 1U << VM_JIT_MEASURE_BASE_BIT;
+	if (count >= ((uint64_t)config->baseline_calls + config->opt_calls) * weight)
+		measure->reached |= 1U << VM_JIT_MEASURE_OPT_BIT;
 }
