@@ -1422,6 +1422,8 @@ struct css_style {
 	 */
 	int clip_inset;
 	struct css_length clip[4];
+	/* clip-path: url(): the reference as written (an atom; NULL for none), which the painting looks up. */
+	struct vm_string *clip_url;
 	/*
 	 * clip: rect() of a positioned box: whether it is clipped, and the
 	 * rectangle's edges from the border box's top left (top, right, bottom,

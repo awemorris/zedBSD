@@ -10378,6 +10378,10 @@ values_clip_path(
 	int is_round;
 	int error;
 
+	/* A reference to a clipPath. */
+	if (tokens[0].type == CSS_TOKEN_URL || (tokens[0].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[0], "url")))
+		return values_url(parse, tokens, count, value);
+
 	/* Anything but inset() clips nothing in this pass. */
 	value->kind = CSS_VALUE_KEYWORD;
 	value->keyword = 0;

@@ -2952,7 +2952,7 @@ css_style_makes_context(
 	const struct css_style *style)
 {
 	/* The effects that paint the box and its content as one. */
-	if (style->opacity < 1.0f || style->filter_count != 0 || style->backdrop_filter_count != 0 || style->clip_inset ||
+	if (style->opacity < 1.0f || style->filter_count != 0 || style->backdrop_filter_count != 0 || style->clip_inset || style->clip_url != NULL ||
 	    style->transform_set || style->transform_own != 0 || style->isolation != 0 || style->mix_blend_mode != 0 || style->will_change_contains != 0)
 		return 1;
 
@@ -13221,6 +13221,7 @@ cascade_apply(
 	case CSS_PROP_CLIP_PATH:
 		/* An inset's four lengths, or no clip. */
 		style->clip_inset = 0;
+		style->clip_url = value->kind == CSS_VALUE_URL ? value->url : NULL;
 		if (value->kind == CSS_VALUE_INSET && value->inset != NULL) {
 			style->clip_inset = 1;
 			for (side = 0; side < 4; side++)
@@ -13467,6 +13468,7 @@ cascade_inherit(
 	case CSS_PROP_CLIP_PATH:
 		style->clip_inset = parent->clip_inset;
 		memcpy(style->clip, parent->clip, sizeof(style->clip));
+		style->clip_url = parent->clip_url;
 		break;
 	case CSS_PROP_CLIP:
 		style->clip_rect = parent->clip_rect;
