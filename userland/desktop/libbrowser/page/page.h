@@ -397,6 +397,8 @@ struct page {
 	uint32_t images_epoch;
 	/* How many images of the table have a body that came and waits to be decoded (images.c). */
 	size_t images_arrived;
+	/* How many images of the table have their bytes on the decode threads (images.c). */
+	size_t images_decoding;
 	/* The <img> elements (heap roots) whose load or error event is still to be fired (struct page_image_watch *). */
 	struct wb_vector image_watches;
 	/* The locations and CORS modes (struct images_deferred, images.c) of the http, https and object URL images a work lent to the style thread met new, fetched by the page's thread when the work came back. */
