@@ -72,6 +72,7 @@ static struct dom_document *input_focus_document(struct page *page);
 static int input_shown(struct page *page, const struct dom_node *node);
 static int input_set_focus(struct page *page, struct dom_element *element, int visible);
 static int input_set_focus_in(struct page *page, struct dom_document *document, struct dom_element *element, int visible);
+static int input_window_focus_event(struct page *page, struct dom_document *document, const char *type);
 static int input_paint_ring(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 static int input_focusable(struct page *page, const struct dom_element *element, long *order);
 static void input_autofocus_inserted(void *context, struct dom_node *node);
@@ -1995,6 +1996,20 @@ input_set_focus_in(
 	if (document != old_document) {
 		page->focus_document = document == page->document ? NULL : document;
 		page->focus_generation++;
+
+		/* The old document's window loses the focus, then the new one's gains it; a listener that moved the focus, or took the document or element away, ends the move. */
+		if (page->window_focused) {
+			error = input_window_focus_event(page, old_document, "blur");
+			if (error != 0)
+				return error;
+			if (page->focused != NULL || input_focus_document(page) != document || !input_shown_document(page, document, element))
+				return 0;
+			error = input_window_focus_event(page, document, "focus");
+			if (error != 0)
+				return error;
+			if (page->focused != NULL || input_focus_document(page) != document || !input_shown_document(page, document, element))
+				return 0;
+		}
 	}
 
 	/* No new element hears nothing more. */
@@ -2021,6 +2036,25 @@ input_set_focus_in(
 
 	/* Succeeded: the focus moved. */
 	return 0;
+}
+
+/*
+ * Fires blur or focus (a plain Event that does not bubble, as Chromium's) at
+ * the window of a document the page shows, when the document that has the
+ * focus changes.
+ */
+static int
+input_window_focus_event(
+	struct page *page,
+	struct dom_document *document,
+	const char *type)
+{
+	int canceled;
+
+	/* A document no longer shown (its window gone) hears nothing; the page's own window, or the frame's, does. */
+	if (!input_shown_document(page, document, NULL))
+		return 0;
+	return bind_fire_event(page_input_window(page, &document->node), NULL, type, 0, &canceled);
 }
 
 /*
