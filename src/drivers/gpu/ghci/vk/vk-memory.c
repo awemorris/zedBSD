@@ -382,6 +382,68 @@ ghci_vk_memory_release(
 	memory->allocation = NULL;
 }
 
+/*
+ * Reports whether a VkDeviceMemory that goes must keep its mapping and
+ * allocation for a while: its device holds submissions back, whose
+ * packets were made while the memory was there and may read it when
+ * they are placed, after an unmap placed now.  Returns 1 when so.
+ */
+int
+ghci_vk_memory_held(
+	const struct ghci_vk_object *object)
+{
+	/* The device's held submissions. */
+	if (object->device == NULL || object->device->holds == NULL)
+		return 0;
+
+	/* Succeeded: the memory waits for them. */
+	return 1;
+}
+
+/*
+ * Keeps the record of a VkDeviceMemory that left the session's table
+ * while its device held submissions back: its mapping and allocation go
+ * with ghci_vk_memory_flush() once nothing is held.
+ */
+void
+ghci_vk_memory_keep(
+	struct ghci_vk_object *object)
+{
+	struct ghci_vk_device *device;
+
+	/* On its device's list. */
+	device = object->device;
+	object->next = device->freed;
+	device->freed = object;
+}
+
+/*
+ * Lets the VkDeviceMemory a device kept go once it holds nothing back:
+ * every held packet is placed or ended by then, so the unmap is placed
+ * after the last work that may read the memory.  While the device still
+ * holds submissions, nothing goes.  The caller holds the session's
+ * hold_lock.
+ */
+void
+ghci_vk_memory_flush(
+	struct ghci_vk_session *session,
+	struct ghci_vk_device *device)
+{
+	struct ghci_vk_object *object;
+
+	/* Held packets may still read the memory. */
+	if (device->holds != NULL)
+		return;
+
+	/* Each kept memory: its mapping and hold, then its record. */
+	while (device->freed != NULL) {
+		object = device->freed;
+		device->freed = object->next;
+		ghci_vk_memory_release(session, object);
+		kern_free(object);
+	}
+}
+
 /* Fills the linear layout of an image (the caller checked that it fits the heap's size). */
 void
 ghci_vk_image_layout(
