@@ -745,6 +745,8 @@ int page_fonts_next_period(const struct page *page, double *due);
 int page_fonts_family_same(const void *left, const void *right);
 int page_fonts_load(void *context, struct dom_document *document, const struct css_canvas_font *font, const uint32_t *points, size_t count, int start, int *state);
 int page_fonts_pending_scope(const struct page *page, uint32_t scope);
+int page_fonts_decoding(const struct page *page);
+void page_fonts_take(struct page *page);
 void page_fonts_release(struct page *page);
 
 /* Scripts, events and time (script.c). */

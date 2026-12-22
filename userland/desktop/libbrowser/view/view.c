@@ -4842,7 +4842,7 @@ view_settle_state(
 	requests = 0;
 	if (view->loader != NULL)
 		requests = page_net_pending(view->loader);
-	if (requests != 0)
+	if (requests != 0 || page_fonts_decoding(view->page))
 		busy = 1;
 
 	/* Past the bound, work under way did not end. */
@@ -7038,6 +7038,8 @@ view_settle_network(
 	/* Each round, while a request runs. */
 	for (;;) {
 		pending = page_net_pending(view->loader);
+		if (pending == 0 && view->page != NULL && page_fonts_decoding(view->page))
+			pending = 1;
 		if (pending == 0)
 			break;
 
@@ -7053,6 +7055,8 @@ view_settle_network(
 			wait = timer;
 		page_net_wait(view->loader, wait);
 		page_net_process(view->loader);
+		if (view->page != NULL)
+			page_fonts_take(view->page);
 		view_finish_check(view);
 		view_parse_timers(view);
 		view_parse_navigation(view);

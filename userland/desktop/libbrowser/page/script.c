@@ -4320,7 +4320,7 @@ script_settle_rounds(
 		found = page_next_timer(page, &due);
 
 		/* An image on its way is waited for within the bound, but does not keep the page unsettled past it. */
-		images = (page_images_waiting(page) || page->load_pending) && page->now < budget && network_waited < SCRIPT_SETTLE_NETWORK_MS && page->loader != NULL;
+		images = (page_images_waiting(page) || page->load_pending || page_fonts_decoding(page)) && page->now < budget && network_waited < SCRIPT_SETTLE_NETWORK_MS && page->loader != NULL;
 
 		/* A script's request on its way is waited for past the clock's bound, as the window's clock does. */
 		requests = page->loader != NULL && script_requests_waiting(page);
