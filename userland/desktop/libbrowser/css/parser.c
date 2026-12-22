@@ -786,7 +786,7 @@ css_sheet_rule_count(
 	return sheet->rule_count;
 }
 
-/* Resolves the URL a declaration names (one in each entry of a multiple background's list); one the resolver cannot resolve stays. */
+/* Resolves the URL a declaration names (one in each entry of a multiple background's list or a filter list); one the resolver cannot resolve stays. */
 static int
 parser_resolve_declaration(
 	struct css_declaration *declaration,
@@ -794,6 +794,7 @@ parser_resolve_declaration(
 	void *context)
 {
 	struct css_value *item;
+	struct css_declared_filter *filter;
 	struct vm_string *resolved;
 	size_t entry;
 	int error;
@@ -823,6 +824,21 @@ parser_resolve_declaration(
 				return error;
 			if (error == 0)
 				declaration->value.content->items[entry].text = resolved;
+		}
+		return 0;
+	}
+
+	/* A filter list carries a URL in each reference to an SVG filter. */
+	if (declaration->value.kind == CSS_VALUE_FILTERS && declaration->value.filters != NULL) {
+		for (entry = 0; entry < declaration->value.filters->count; entry++) {
+			filter = &declaration->value.filters->filters[entry];
+			if (filter->kind != CSS_FILTER_URL || filter->url == NULL)
+				continue;
+			error = resolve(context, filter->url, &resolved);
+			if (error == ENOMEM)
+				return error;
+			if (error == 0)
+				filter->url = resolved;
 		}
 		return 0;
 	}

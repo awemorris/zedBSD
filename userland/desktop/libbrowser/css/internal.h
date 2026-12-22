@@ -651,8 +651,8 @@ struct css_value {
 		const struct css_quotes *quotes;
 		/* CSS_VALUE_SHADOWS. */
 		const struct css_shadow_list *shadows;
-		/* CSS_VALUE_FILTERS. */
-		const struct css_filter_list *filters;
+		/* CSS_VALUE_FILTERS (the URLs of a sheet's references are resolved in place). */
+		struct css_filter_list *filters;
 		/* CSS_VALUE_TRANSFORMS. */
 		const struct css_transform_list *transforms;
 		/* CSS_VALUE_INSET. */
@@ -760,7 +760,7 @@ struct css_declared_filter {
 	int kind;
 	struct css_value amount;
 	struct css_declared_shadow shadow;
-	const struct vm_string *url;
+	struct vm_string *url;
 };
 
 /* A declared filter list, kept in the parse's arena (none is an empty list). */
