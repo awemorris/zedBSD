@@ -14748,10 +14748,13 @@ values_computed_fixed(
 	if (fixed.type != type)
 		return 0;
 	if (syntax == CSS_SYNTAX_INTEGER) {
-		values_computed_token(&out[0], CSS_TOKEN_NUMBER, floor((double)fixed.value + 0.5), NULL, 0);
+		/* One number is taken at its own precision, so that a large integer is not changed by the float of the calculation. */
+		values_computed_token(&out[0], CSS_TOKEN_NUMBER, count == 1U ? floor(in[0].number + 0.5) : floor((double)fixed.value + 0.5), NULL, 0);
 		out[0].integer = 1;
 	} else if (syntax == CSS_SYNTAX_NUMBER) {
-		values_computed_token(&out[0], CSS_TOKEN_NUMBER, count == 1U ? values_computed_round(in[0].number) : values_computed_round(fixed.value), NULL, 0);
+		/* An integer written as one is kept as it is; another number is rounded to six significant digits. */
+		values_computed_token(&out[0], CSS_TOKEN_NUMBER,
+		    count == 1U ? (integer ? in[0].number : values_computed_round(in[0].number)) : values_computed_round(fixed.value), NULL, 0);
 		out[0].integer = integer;
 	} else if (syntax == CSS_SYNTAX_PERCENTAGE) {
 		values_computed_token(&out[0], CSS_TOKEN_PERCENTAGE, count == 1U ? values_computed_round(in[0].number) : values_computed_round(fixed.value), NULL, 0);

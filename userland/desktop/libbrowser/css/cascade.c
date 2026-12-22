@@ -161,7 +161,7 @@ struct cascade_kept {
 #define CASCADE_ANIM_CUSTOMS 16
 /* The most tokens a mixed value of a registered custom property takes (rgba(r, g, b, a)). */
 #define CASCADE_ANIM_MIXED_TOKENS 12
-/* The most custom properties of its own an element's registered ones are given their computed values among (with more, none are). */
+/* How many custom properties of its own an element's registered ones are given their computed values among without taking memory for the list. */
 #define CASCADE_CUSTOMS_COMPUTED 64
 
 /* An @property rule of one of the engine's sheets (the sheet by its place in the engine's list, whose media lists it is under too). */
@@ -7397,7 +7397,8 @@ cascade_customs_computed(
 	struct css_style *style,
 	const struct css_custom *inherited)
 {
-	const struct css_custom *nodes[CASCADE_CUSTOMS_COMPUTED];
+	const struct css_custom *few[CASCADE_CUSTOMS_COMPUTED];
+	const struct css_custom **nodes;
 	struct css_token computed[CSS_CUSTOM_COMPUTED_TOKENS];
 	struct css_custom_metrics metrics;
 	const struct css_property_rule *rule;
@@ -7415,19 +7416,29 @@ cascade_customs_computed(
 	if (engine->registry.count == 0 || style->custom == inherited)
 		return 0;
 
-	/* The element's own nodes, from the first. */
+	/* How many nodes the element has of its own. */
 	count = 0;
-	for (node = style->custom; node != NULL && node != inherited; node = node->next) {
-		if (count == CASCADE_CUSTOMS_COMPUTED)
-			return 0;
-		nodes[count++] = node;
-	}
+	for (node = style->custom; node != NULL && node != inherited; node = node->next)
+		count++;
 	if (node != inherited)
 		return 0;
 
+	/* The element's own nodes, from the first: in the arena when there are more than the array holds (a page's root may have hundreds). */
+	wb_arena_init(&arena, 0);
+	nodes = few;
+	if (count > CASCADE_CUSTOMS_COMPUTED) {
+		nodes = wb_arena_alloc(&arena, count * sizeof(*nodes));
+		if (nodes == NULL) {
+			wb_arena_release(&arena);
+			return ENOMEM;
+		}
+	}
+	index = 0;
+	for (node = style->custom; node != inherited; node = node->next)
+		nodes[index++] = node;
+
 	/* From the lowest up: a node whose value changes, and every node above it, is made again. */
 	cascade_custom_metrics(engine, style, &metrics);
-	wb_arena_init(&arena, 0);
 	kept = inherited;
 	changed = 0;
 	error = 0;
