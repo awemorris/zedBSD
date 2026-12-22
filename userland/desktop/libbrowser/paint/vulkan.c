@@ -487,17 +487,33 @@ gpu_prepare(
 }
 
 /*
+ * The rectangles of the clips a prefetch walk is inside, in the target's
+ * pixels as gpu_stage's clips are (the top is the intersection of them all, a
+ * rounded clip taken by the rectangle round it).  Clips nested deeper than the
+ * stack are only counted, and what they hold cannot be placed.
+ */
+struct gpu_prefetch_clips {
+	float left[PAINT_CLIP_DEPTH + 1];
+	float top[PAINT_CLIP_DEPTH + 1];
+	float right[PAINT_CLIP_DEPTH + 1];
+	float bottom[PAINT_CLIP_DEPTH + 1];
+	int depth;
+	int ignored;
+};
+
+/*
  * Makes the textures of the images in the screen after the one shown, the way
  * the page scrolls (the last frames' way; down at first), so that they are
  * ready when it gets there.  The screen's images that have textures are marked
  * first, so that the ones made for the rest cannot give them up.  Only the
  * images that are drawn as the page's own are taken: not those in a group
- * drawn as a picture, in a clip, outside the target's width, held by a pin, or
- * drawn again with each frame (a new serial each time).  What a frame makes is
- * held to GPU_PREFETCH_BYTES (GPU_PREFETCH_BYTES_SMALL on a small device),
- * counting what the frame drew and made already; an image that would pass it
- * waits for a later frame, unless it is the first the frame makes, so that a
- * large image is made too.
+ * drawn as a picture, held by a pin, or drawn again with each frame (a new
+ * serial each time), and only those whose rectangle, cut to the clips round
+ * it, is in the screen and the target's width.  What a frame makes is held to
+ * GPU_PREFETCH_BYTES (GPU_PREFETCH_BYTES_SMALL on a small device), counting
+ * what the frame drew and made already; an image that would pass it waits for
+ * a later frame, unless it is the first the frame makes, so that a large image
+ * is made too.
  */
 static void
 gpu_prefetch_textures(
@@ -506,19 +522,21 @@ gpu_prefetch_textures(
 	const struct paint_scroll *scroll,
 	VkExtent2D extent)
 {
+	struct gpu_prefetch_clips clips;
 	const struct paint_item *item;
 	layout_unit moved;
+	layout_unit item_scroll;
 	float top;
 	float bottom;
-	float item_top;
-	float item_bottom;
 	float left;
 	float right;
+	float first;
+	float last;
+	float value;
 	size_t index;
 	size_t limit;
 	size_t end;
 	int pass;
-	int clips;
 
 	/*
 	 * The way the page is scrolled: the last way when it did not move.  A page that is not the one drawn before, the
@@ -542,24 +560,26 @@ gpu_prefetch_textures(
 	if (gpu->textures == NULL)
 		return;
 
-	/* The screen next to the one shown, in the page's pixels. */
-	top = layout_to_px(scroll->scroll_y);
+	/* The screen next to the one shown, in the target's pixels (the screen shown is from 0 to the target's height). */
 	if (gpu->prefetch_up) {
-		bottom = top;
-		top -= (float)extent.height;
+		top = -(float)extent.height;
+		bottom = 0.0f;
 	} else {
-		top += (float)extent.height;
-		bottom = top + (float)extent.height;
+		top = (float)extent.height;
+		bottom = 2.0f * (float)extent.height;
 	}
 	limit = GPU_PREFETCH_BYTES;
 	if (gpu->layers != NULL && gpu->layers->budget <= PAINT_GPU_LAYER_BUDGET_SMALL)
 		limit = GPU_PREFETCH_BYTES_SMALL;
-	left = 0.0f;
-	right = (float)extent.width;
 
 	/* The images in the screen in painting order: first the ones that have textures, then the others as far as the frame's bytes go. */
 	for (pass = 0; pass < 2; pass++) {
-		clips = 0;
+		clips.depth = 0;
+		clips.ignored = 0;
+		clips.left[0] = -1e30f;
+		clips.top[0] = -1e30f;
+		clips.right[0] = 1e30f;
+		clips.bottom[0] = 1e30f;
 		for (index = 0; index < list->items.count; index++) {
 			item = wb_vector_at(&list->items, index);
 
@@ -571,26 +591,73 @@ gpu_prefetch_textures(
 				index = end;
 				continue;
 			}
+
+			/* A clip starts: its rectangle, cut to the one around it, on the axes it cuts, at the scroll of its pin. */
 			if (item->kind == PAINT_CLIP) {
-				clips++;
+				if (clips.depth >= PAINT_CLIP_DEPTH) {
+					clips.ignored++;
+					continue;
+				}
+				clips.depth++;
+				clips.left[clips.depth] = clips.left[clips.depth - 1];
+				clips.top[clips.depth] = clips.top[clips.depth - 1];
+				clips.right[clips.depth] = clips.right[clips.depth - 1];
+				clips.bottom[clips.depth] = clips.bottom[clips.depth - 1];
+				item_scroll = paint_item_scroll(scroll, item);
+				if ((item->open & PAINT_CLIP_OPEN_X) == 0U) {
+					value = layout_to_px(item->x);
+					if (value > clips.left[clips.depth])
+						clips.left[clips.depth] = value;
+					value = layout_to_px(item->x + item->width);
+					if (value < clips.right[clips.depth])
+						clips.right[clips.depth] = value;
+				}
+				if ((item->open & PAINT_CLIP_OPEN_Y) == 0U) {
+					value = layout_to_px(item->y - item_scroll);
+					if (value > clips.top[clips.depth])
+						clips.top[clips.depth] = value;
+					value = layout_to_px(item->y - item_scroll + item->height);
+					if (value < clips.bottom[clips.depth])
+						clips.bottom[clips.depth] = value;
+				}
 				continue;
 			}
 			if (item->kind == PAINT_UNCLIP) {
-				if (clips > 0)
-					clips--;
+				if (clips.ignored > 0)
+					clips.ignored--;
+				else if (clips.depth > 0)
+					clips.depth--;
 				continue;
 			}
-			if (item->kind != PAINT_IMAGE || clips > 0 || item->pin != 0U || item->image == NULL)
+			if (item->kind != PAINT_IMAGE || clips.ignored > 0 || item->pin != 0U || item->image == NULL)
 				continue;
 			if (item->image->pixels == NULL || item->image->serial != item->image->lineage)
 				continue;
 
-			/* In the screen, as far as the target's width goes. */
-			item_top = layout_to_px(item->y);
-			item_bottom = layout_to_px(item->y + item->height);
-			if (item_bottom <= top || item_top >= bottom)
+			/* The part of the image that the clips leave, in the screen and the target's width: nothing of it, no texture. */
+			left = layout_to_px(item->x);
+			if (left < clips.left[clips.depth])
+				left = clips.left[clips.depth];
+			if (left < 0.0f)
+				left = 0.0f;
+			right = layout_to_px(item->x + item->width);
+			if (right > clips.right[clips.depth])
+				right = clips.right[clips.depth];
+			if (right > (float)extent.width)
+				right = (float)extent.width;
+			if (right <= left)
 				continue;
-			if (layout_to_px(item->x + item->width) <= left || layout_to_px(item->x) >= right)
+			first = layout_to_px(item->y - scroll->scroll_y);
+			if (first < clips.top[clips.depth])
+				first = clips.top[clips.depth];
+			if (first < top)
+				first = top;
+			last = layout_to_px(item->y - scroll->scroll_y + item->height);
+			if (last > clips.bottom[clips.depth])
+				last = clips.bottom[clips.depth];
+			if (last > bottom)
+				last = bottom;
+			if (last <= first)
 				continue;
 
 			/* The first pass keeps the textures the images have, the second makes the others. */
