@@ -107,6 +107,7 @@ static int box_transform_contained(const struct layout_box *box, int still, int 
 static void box_transform_place(struct layout_box *box, layout_unit *moved_x, layout_unit *moved_y);
 static void box_transform_take(struct css_style *style, const struct css_style *from, struct css_transform_op *ops);
 static layout_unit box_transform_reach(const struct layout_box *box);
+static void box_transform_translation(const struct layout_box *box, const struct css_style *style, layout_unit *dx, layout_unit *dy);
 static void box_static_inline(const struct layout_box *block, struct layout_box *box, layout_unit x, layout_unit y, size_t *breaks);
 static int box_build_tree(struct layout_tree *tree, const struct layout_tree *previous, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition);
 
@@ -3492,15 +3493,21 @@ layout_box_transform_differs(
  * stacking context either way), not the root, nor an atomic or replaced
  * piece of a line, whose transform scales, turns or skews when it did if
  * something is inside it (whether the boxes inside it are painted in their
- * own turns depends on that), that no scrolled container holds (it holds its scroll within the
- * boxes inside it) and that is not in a pinned box (a sticky or a fixed
- * one), nor placed by an anchor or in a tree any anchor places a box in.
+ * own turns depends on that), that is not in a sticky box (whose pin is made
+ * of where it and its containing block stand), nor placed by an anchor or in
+ * a tree any anchor places a box in.  A box in a fixed one that the viewport
+ * holds, or that is one, can take it: that pin moves it by the page's scroll
+ * alone.  A scrolled container that holds it holds its scroll within where
+ * the boxes inside it reach down before a scale, so the new transform must
+ * move the box as far down as the old one did there (one that turns or
+ * scales it, or moves it across).
  * Inside it is nothing that is placed apart from it (box_transform_contained),
  * but the boxes out of the flow that it contains when the new transform does
  * not move what is inside it (one that only turns it).
  * A box with nothing inside was scaled by the layout as its old transform
- * says; one with something inside has its content box where the final pass
- * put it (the content moves by what that moves).  A box out of the flow does
+ * says; one with something inside whose content moves has its content box
+ * where the final pass put it (the content moves by what that moves; a
+ * scrolled container above moved the box but not that place).  A box out of the flow does
  * not make the document taller with the new transform, and when the document
  * is as tall as it reaches, it reaches as far with the new transform (one
  * that moves it across, or turns it, leaves the document as tall).
@@ -3522,6 +3529,11 @@ box_transform_patchable(
 	layout_unit reach;
 	layout_unit dx;
 	layout_unit dy;
+	layout_unit old_x;
+	layout_unit old_y;
+	layout_unit new_x;
+	layout_unit new_y;
+	int scrolled;
 	int scaled;
 
 	/* A block with a transform before and after, not the root, nor a piece of a line. */
@@ -3532,13 +3544,22 @@ box_transform_patchable(
 	if (!layout_bakes_scale(box) && box_linear_part(box->style, &matrix) != box_linear_part(from, &matrix))
 		return 0;
 
-	/* Not placed by an anchor, and not held by a scrolled container or a pinned box. */
+	/* Not placed by an anchor, nor held by a sticky box (a fixed one in the viewport moves by the scroll alone); whether a scrolled container holds it. */
 	if (box->anchored || box->anchor_box != NULL)
 		return 0;
+	scrolled = 0;
 	for (up = box; up != NULL; up = up->parent) {
-		if (up->pin != 0 || up->style->position == CSS_POSITION_STICKY)
+		if ((up->pin != 0 && !layout_fixed_to_viewport(up)) || up->style->position == CSS_POSITION_STICKY)
 			return 0;
 		if (up != box && layout_scroll_offset(up, &scroll_x, &scroll_y))
+			scrolled = 1;
+	}
+
+	/* In a scrolled container, the box reaches as far down before a scale with the new transform (the container holds its scroll within that). */
+	if (scrolled) {
+		box_transform_translation(box, box->style, &old_x, &old_y);
+		box_transform_translation(box, from, &new_x, &new_y);
+		if (new_y != old_y)
 			return 0;
 	}
 
@@ -3560,8 +3581,8 @@ box_transform_patchable(
 		scaled = !(scale_x == 1.0f && scale_y == 1.0f) && scale_x >= 0 && scale_y >= 0;
 		if (scaled != box->unscaled)
 			return 0;
-	} else if (box->abs_x != box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] ||
-	    box->abs_y != box->y + box->border[CSS_TOP] + box->padding[CSS_TOP]) {
+	} else if ((dx != 0 || dy != 0) && (box->abs_x != box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] ||
+	    box->abs_y != box->y + box->border[CSS_TOP] + box->padding[CSS_TOP])) {
 		return 0;
 	}
 
@@ -3612,6 +3633,32 @@ box_transform_reach(
 	placed = box->y - box->transform_dy + dy + base.border[CSS_TOP] + base.padding[CSS_TOP] + base.height + base.padding[CSS_BOTTOM] +
 	    base.border[CSS_BOTTOM] + base.margin[CSS_BOTTOM];
 	return placed > standing ? placed : standing;
+}
+
+/*
+ * Tells how far a transform's translation moves a box from where the layout
+ * placed it, with the box's sizes before a scale (a box with nothing inside
+ * that the layout scaled has them kept) and the transform of style.
+ */
+static void
+box_transform_translation(
+	const struct layout_box *box,
+	const struct css_style *style,
+	layout_unit *dx,
+	layout_unit *dy)
+{
+	struct layout_box base;
+
+	memcpy(&base, box, sizeof(base));
+	base.style = style;
+	if (layout_bakes_scale(box) && box->unscaled) {
+		memcpy(base.border, box->unscaled_border, sizeof(base.border));
+		base.width = box->unscaled_width;
+		base.height = box->unscaled_height;
+	}
+	*dx = 0;
+	*dy = 0;
+	box_transform_offset(&base, dx, dy);
 }
 
 /*
