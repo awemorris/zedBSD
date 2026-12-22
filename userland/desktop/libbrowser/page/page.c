@@ -146,6 +146,7 @@ static int page_paint_patch_walk(struct page *page, struct layout_tree *tree, in
 static size_t page_paint_marked(const struct dom_document *document);
 static int page_paint_patch_box(struct page *page, struct layout_tree *tree, struct layout_box *box, const struct css_style *from);
 static int page_paint_patch_texts(struct layout_tree *tree, struct layout_box *box, const struct layout_box *element_box, const struct css_style *from, int depth);
+static int page_svg_picture_box(const struct layout_box *box);
 static void page_style_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after);
 static int page_tree_work(void *argument);
 static int page_list_work(void *argument);
@@ -3994,8 +3995,10 @@ page_style_painted(
  * the boxes are looked at first, and only then changed.  The tree's nodes are
  * all alive: the gate let the tree stand, so no node left the document since
  * it was made (a child that leaves marks its parent for a new layout, and one
- * that is not marked has no box).  Returns 0, EAGAIN when a box cannot take
- * them (or an element has none, or more than one), or ENOMEM.
+ * that is not marked has no box).  An inline svg marked for what is drawn
+ * inside it has its picture drawn again.  Returns 0, EAGAIN when a box
+ * cannot take them (or an element has none, or more than one, or a picture
+ * comes out of another size), or ENOMEM.
  */
 static int
 page_paint_patch_work(
@@ -4105,6 +4108,8 @@ page_paint_patch_walk(
 				return EAGAIN;
 			if (!patch && !layout_box_paint_patchable(tree, box, from))
 				return EAGAIN;
+			if (!patch && page_svg_picture_box(box) && (!box->replaced || box->image == NULL || tree->image_lookup == NULL))
+				return EAGAIN;
 			if (layout_box_transform_differs(box, from)) {
 				if (patch)
 					walk->moved++;
@@ -4137,7 +4142,9 @@ page_paint_patch_walk(
  * Gives a box of an element the values of what is painted of it that the
  * element's style has, and so the text boxes of the element's text that
  * have the box's values (a text box has its element's style; one of a
- * pseudo-element's text, or of text given to a slot, has another's).
+ * pseudo-element's text, or of text given to a slot, has another's), and
+ * an inline svg's box its picture drawn again.  Returns 0, EAGAIN for a
+ * picture that comes out of another size or not at all, or ENOMEM.
  */
 static int
 page_paint_patch_box(
@@ -4146,13 +4153,15 @@ page_paint_patch_box(
 	struct layout_box *box,
 	const struct css_style *from)
 {
+	const struct img_bitmap *image;
+	struct img_bitmap was;
+	float density;
 	int error;
 
 	/*
 	 * The text boxes first, compared with the box's values before it takes the new ones.  A shadow host's are of the text its
 	 * slots were given (the slot's style, the default one's display: contents putting them under the host's box).
 	 */
-	(void)page;
 	if (((const struct dom_element *)box->node)->shadow_root == NULL) {
 		error = page_paint_patch_texts(tree, box, box, from, 0);
 		if (error != 0)
@@ -4164,8 +4173,34 @@ page_paint_patch_box(
 	if (error != 0)
 		return error;
 
+	/*
+	 * An inline svg's picture, drawn again of the styles and the markup of what is inside it (the table draws it again in
+	 * place).  One that comes out of another size, or not at all, is laid out.
+	 */
+	if (page_svg_picture_box(box)) {
+		was = *box->image;
+		image = tree->image_lookup(tree->image_context, page->css, (const struct dom_element *)box->node, box->style, &density);
+		if (image == NULL || image->width != was.width || image->height != was.height || image->no_ratio != was.no_ratio ||
+		    image->has_natural != was.has_natural || image->natural_width != was.natural_width || image->natural_height != was.natural_height)
+			return EAGAIN;
+		box->image = image;
+	}
+
 	/* Succeeded: the box and its text boxes paint the new values. */
 	return 0;
+}
+
+/* Tells whether a box is an inline svg's (its picture is drawn of what is inside the svg). */
+static int
+page_svg_picture_box(
+	const struct layout_box *box)
+{
+	const struct dom_element *element;
+
+	if (box->node == NULL || box->node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)box->node;
+	return element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG;
 }
 
 /* Gives the text boxes of an element's text under box (the element's box, or an anonymous block in it) the element's new values when they have its box's. */

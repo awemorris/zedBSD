@@ -51,6 +51,7 @@ static int change_has_tag(const struct dom_node *node, enum dom_tag tag, unsigne
 static int change_svg_named(const struct dom_node *node);
 static int change_has_svg_id(const struct dom_node *node, unsigned depth);
 static int change_in_svg(const struct dom_node *node);
+static struct dom_node *change_svg_picture(struct dom_node *node);
 static int change_is_inert(const struct dom_node *parent, const struct dom_node *child);
 static int change_has_svg(const struct dom_node *node, unsigned depth);
 static void change_clear_subtree(struct dom_node *root);
@@ -139,6 +140,7 @@ change_note(
 	struct dom_document *document;
 	struct dom_node *anchor;
 	struct dom_node *parent;
+	struct dom_node *picture;
 	unsigned scope;
 	unsigned bits;
 	unsigned affected;
@@ -387,6 +389,15 @@ change_note(
 			bits |= DOM_CHANGED_LAYOUT;
 		else if (ns < 0 || attribute == NULL || change_attribute_direct((const struct dom_element *)node, ns, attribute))
 			bits |= DOM_CHANGED_LAYOUT;
+
+		/* An attribute of an element drawn in an inline svg's picture (it has no box of its own): the svg's box draws it again. */
+		if (kind == DOM_CHANGE_ATTRIBUTE && (bits & DOM_CHANGED_LAYOUT) != 0U) {
+			picture = change_svg_picture(node);
+			if (picture != NULL && picture != node) {
+				bits &= ~DOM_CHANGED_LAYOUT;
+				change_mark(picture, DOM_CHANGED_PAINT);
+			}
+		}
 		change_mark(node, bits);
 
 		/* A <source>'s attributes pick the picture of the <img> after it in its <picture>. */
@@ -540,23 +551,33 @@ done:
 
 /*
  * Marks an element whose style came out different only in what is painted
- * of its box, for the box to take the new values without a new layout.  One
- * whose box the mark cannot tell of is marked for a new layout instead: one
- * inside a shadow tree (any change there is one of its host's), and an SVG
- * element or one under an SVG element (an inline svg is drawn as the layout
- * makes its box, from the styles of the elements in it).
+ * of its box, for the box to take the new values without a new layout.  An
+ * inline svg and the elements drawn in its picture mark the svg, whose box
+ * draws the picture again.  One whose box the mark cannot tell of is marked
+ * for a new layout instead: one inside a shadow tree (any change there is
+ * one of its host's), and any other SVG element or one under an SVG element.
  */
 void
 dom_changes_mark_paint(
 	struct dom_node *node)
 {
 	struct dom_node *anchor;
+	struct dom_node *picture;
 	int connected;
 
 	/* Only a node in the document is marked. */
 	anchor = change_anchor(node, &connected);
 	if (!connected)
 		return;
+
+	/* One drawn in an inline svg's picture, or the svg itself. */
+	if (anchor == node && node->type == DOM_ELEMENT) {
+		picture = change_svg_picture(node);
+		if (picture != NULL) {
+			change_mark(picture, DOM_CHANGED_PAINT);
+			return;
+		}
+	}
 
 	/* One the paint bit cannot tell of. */
 	if (anchor != node || node->type != DOM_ELEMENT || ((const struct dom_element *)node)->ns != DOM_NS_HTML || change_in_svg(node)) {
@@ -950,6 +971,31 @@ change_in_svg(
 			return 1;
 	}
 	return 0;
+}
+
+/*
+ * Finds the inline svg whose picture draws a node: the outermost SVG element
+ * at or above it, when that is an svg (its box is the picture of all inside
+ * it).  NULL for a node under no SVG element, under one that is not an svg,
+ * or in too deep a tree.
+ */
+static struct dom_node *
+change_svg_picture(
+	struct dom_node *node)
+{
+	struct dom_node *outermost;
+	unsigned depth;
+
+	outermost = NULL;
+	for (depth = 0U; node != NULL; node = node->parent, depth++) {
+		if (depth >= CHANGE_SCAN_DEPTH)
+			return NULL;
+		if (node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns == DOM_NS_SVG)
+			outermost = node;
+	}
+	if (outermost == NULL || ((const struct dom_element *)outermost)->tag != DOM_TAG_SVG)
+		return NULL;
+	return outermost;
 }
 
 /* Tells whether a subtree (and the shadow trees in it) has an SVG element; too deep a tree says yes. */
