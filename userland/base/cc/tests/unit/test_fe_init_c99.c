@@ -46,6 +46,7 @@ struct image_case {
 	struct store stores[12];
 };
 
+static int open_target(struct fe_test_unit *unit, const char *target, const char *source, unsigned flags, enum fe_standard standard);
 static int open_standard(struct fe_test_unit *unit, const char *source, unsigned flags, enum fe_standard standard);
 static unsigned long count_errors_with(const char *source, enum fe_standard standard, unsigned flags, unsigned long *warnings, const char *text, int *found);
 static unsigned long count_errors(const char *source, enum fe_standard standard);
@@ -57,14 +58,15 @@ static void check_value(const char *source, int expected);
 static void check_item_count(const char *source, unsigned expected);
 
 /*
- * Opens source for a translation under standard: 0, or -1.
+ * Opens source for a translation for target under standard: 0, or -1.
  *
  * The test library opens every unit as C90, so the lexer is made again after
  * the standard is set.
  */
 static int
-open_standard(
+open_target(
 	struct fe_test_unit *unit,
+	const char *target,
 	const char *source,
 	unsigned flags,
 	enum fe_standard standard)
@@ -72,7 +74,7 @@ open_standard(
 	int status;
 
 	/* Opens the unit with the flags. */
-	status = fe_test_open(unit, "x86_64", source, flags);
+	status = fe_test_open(unit, target, source, flags);
 	CHECK_I64(status, 0);
 	if (status != 0)
 		return -1;
@@ -90,6 +92,22 @@ open_standard(
 
 	/* Succeeded: the unit is ready. */
 	return 0;
+}
+
+/* Opens source for a translation for x86_64 under standard: 0, or -1. */
+static int
+open_standard(
+	struct fe_test_unit *unit,
+	const char *source,
+	unsigned flags,
+	enum fe_standard standard)
+{
+	int status;
+
+	status = open_target(unit, "x86_64", source, flags, standard);
+
+	/* Succeeded or failed as the opening did. */
+	return status;
 }
 
 /*
@@ -557,6 +575,74 @@ test_designated_override(void)
 	check_item_count("void f(void) { int a[3] = { [0] = 1, [0] = 2 }; }\n", 1);
 	check_item_count("void f(void) { char d[4] = { [2] = 'x', [2] = 'y' }; }\n", 1);
 	check_item_count("void f(void) { struct P { int a, b; } t[1] = { [0] = { 1, 2 }, [0].b = 5 }; }\n", 2);
+}
+
+/*
+ * Checks designations of the members next to a bit-field, which lie in the
+ * bit-field's unit: naming them keeps the bit-field's value, on a target
+ * that fills a unit from its low bit and on one that fills it from its high
+ * bit.
+ *
+ * Values referenced: [C99] 6.7.8p19 (an initializer overrides only the
+ * earlier initializer of the same subobject); the layouts by the x86_64
+ * psABI (bit-fields from the low bit, little-endian) and the 64-bit ELF
+ * ABI of Power (bit-fields from the high bit, big-endian), with unsigned
+ * int 4, short 2 and char 1.
+ */
+static void
+test_designated_bitfield_neighbour(void)
+{
+	static const struct {
+		const char *target;
+		const char *source;
+		unsigned char bytes[4];
+	} cases[] = {
+		{ "x86_64", "struct { unsigned a:4, b:4; char c; short s; } v = { .a = 1, .b = 2, .c = 3, .s = 4 };\n", { 0x21, 3, 4, 0 } },
+		{ "ppc64", "struct { unsigned a:4, b:4; char c; short s; } v = { .a = 1, .b = 2, .c = 3, .s = 4 };\n", { 0x12, 3, 0, 4 } },
+		{ "x86_64", "struct { char c; unsigned x:3; char d; } v = { .c = 1, .x = 7, .d = 2 };\n", { 1, 7, 2, 0 } },
+		{ "ppc64", "struct { char c; unsigned x:3; char d; } v = { .c = 1, .x = 7, .d = 2 };\n", { 1, 0xe0, 2, 0 } },
+		{ "x86_64", "struct { unsigned len:12; unsigned char type; } v = { .len = 100, .type = 3 };\n", { 0x64, 0, 3, 0 } },
+		{ "ppc64", "struct { unsigned len:12; unsigned char type; } v = { .len = 100, .type = 3 };\n", { 0x06, 0x40, 3, 0 } }
+	};
+	struct fe_test_unit unit;
+	const struct ir_symbol *symbol;
+	unsigned long before;
+	size_t index;
+	int status;
+
+	/* The image of each static object has every member's value. */
+	for (index = 0; index < ZC_COUNTOF(cases); index++) {
+		before = check_failures;
+		status = open_target(&unit, cases[index].target, cases[index].source, 0, FE_STD_C99);
+		if (status != 0)
+			continue;
+
+		fe_test_parse(&unit);
+		CHECK_U64(fe_test_error_count(&unit), 0);
+		symbol = find_symbol(&unit, "v");
+		CHECK(symbol != NULL);
+		if (symbol != NULL) {
+			CHECK_U64(symbol->size, 4);
+			CHECK(symbol->data != NULL);
+			if (symbol->data != NULL) {
+				CHECK_U64(symbol->data->bytes.length, 4);
+				if (symbol->data->bytes.length == 4)
+					CHECK_MEM(symbol->data->bytes.data, cases[index].bytes, 4);
+			}
+		}
+
+		if (check_failures != before)
+			printf("  in the source for %s: %s\n", cases[index].target, cases[index].source);
+
+		fe_test_close(&unit);
+	}
+
+	/* An automatic object keeps a store for each member, and holds the values when it runs. */
+	check_item_count("void f(void) { struct { unsigned a:4, b:4; char c; short s; } v = { .a = 1, .b = 2, .c = 3, .s = 4 }; }\n", 4);
+	check_item_count("void f(void) { struct { char c; unsigned x:3; char d; } v = { .c = 1, .x = 7, .d = 2 }; }\n", 3);
+	check_value("int main(void) { struct { unsigned a:4, b:4; char c; short s; } v = { .a = 1, .b = 2, .c = 3, .s = 4 }; return v.a * 64 + v.b * 16 + v.c * 4 + v.s; }\n", 112);
+	check_value("int main(void) { struct { char c; unsigned x:3; char d; } v = { .c = 1, .x = 7, .d = 2 }; return v.c * 100 + v.x * 10 + v.d; }\n", 172);
+	check_value("int main(void) { struct { unsigned len:12; unsigned char type; } v = { .len = 100, .type = 3 }; return v.len + v.type; }\n", 103);
 }
 
 /*
@@ -1029,6 +1115,7 @@ main(void)
 	test_designated_struct();
 	test_designated_nested();
 	test_designated_override();
+	test_designated_bitfield_neighbour();
 	test_designated_unknown_size();
 	test_designated_union();
 	test_designated_union_member_again();

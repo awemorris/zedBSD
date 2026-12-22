@@ -1980,7 +1980,8 @@ resolve_designator(
  *
  * What a designation names is initialized anew: the initializers written
  * before for it or for a part of it have no effect (6.7.8p19).  A store is
- * measured by its type, or by its unit when it is a bit-field.
+ * measured by its type, or, when it is a bit-field, by the bytes its bits
+ * are in: the rest of its unit may hold other members.
  */
 static void
 clear_range(
@@ -1993,6 +1994,8 @@ clear_range(
 	const struct fe_init_item *item;
 	struct zc_loc loc;
 	uint64_t end;
+	uint64_t first_bit;
+	uint64_t item_start;
 	uint64_t item_size;
 	size_t index;
 	size_t kept;
@@ -2008,12 +2011,21 @@ clear_range(
 	kept = 0;
 	for (index = 0; index < init->item_count; index++) {
 		item = &init->items[index];
-		if (item->bit_width != 0)
-			item_size = item->bit_unit;
-		else
-			item_size = fe_type_size(ctx, item->type, &loc);
+		item_start = item->offset;
+		if (item->bit_width != 0) {
+			/* The bit offset counts from the low end of the unit's value, which is its last byte on a big-endian target. */
+			if (ctx->target->big_endian != 0)
+				first_bit = (uint64_t)item->bit_unit * 8 - item->bit_offset - item->bit_width;
+			else
+				first_bit = item->bit_offset;
 
-		if (item->offset < end && item->offset + item_size > offset)
+			item_start = item->offset + first_bit / 8;
+			item_size = (first_bit + item->bit_width - 1) / 8 + 1 - first_bit / 8;
+		} else {
+			item_size = fe_type_size(ctx, item->type, &loc);
+		}
+
+		if (item_start < end && item_start + item_size > offset)
 			continue;
 
 		if (kept != index)
