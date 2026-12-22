@@ -71,26 +71,41 @@
     }
     // The rectangle a node paints in the viewport, clipped to it, or null.
     function visible(node) { return clip(native.nodeRect(node)); }
-    function shown(element) {
-      for (var e = element; e && e.nodeType === 1; e = e.parentElement) {
-        var s = getComputedStyle(e);
-        if (s.display === 'none' || Number(s.opacity) === 0) return false;
-        if (e === element && s.visibility !== 'visible') return false;
-      }
-      return true;
+    // The computed style's values a scan reads, each element's once a scan (each value read costs a cascade): element to
+    // { s: its CSSStyleDeclaration, and the values read }; and whether an element and its ancestors are all painted
+    // (none of display none or of no opacity).  Both live for one scan.
+    var values = null, paintedOnes = null;
+    function css(element, name) {
+      var v = MAP_GET(values, element);
+      if (!v) { v = { __proto__: null, s: getComputedStyle(element) }; MAP_SET(values, element, v); }
+      return name in v ? v[name] : (v[name] = v.s[name]);
     }
-    function transparent(s) {
-      var c = s.color.replace(/\s/g, '');
+    function painted(element) {
+      var chain = [], n = 0, e, ok = true, known;
+      for (e = element; e && e.nodeType === 1; e = e.parentElement) {
+        if ((known = MAP_GET(paintedOnes, e)) !== undefined) { ok = known; break; }
+        chain[n++] = e;
+      }
+      while (n > 0) {
+        e = chain[--n];
+        ok = ok && css(e, 'display') !== 'none' && Number(css(e, 'opacity')) !== 0;
+        MAP_SET(paintedOnes, e, ok);
+      }
+      return ok;
+    }
+    function shown(element) { return css(element, 'visibility') === 'visible' && painted(element); }
+    function transparent(e) {
+      var c = css(e, 'color').replace(/\s/g, ''), shadow, stroke;
       if (c !== 'transparent' && !/^rgba\(\d+,\d+,\d+,0\)$/.test(c)) return false;
-      if (s.textShadow && s.textShadow !== 'none') return false;
-      if (s.webkitTextStrokeWidth && parseFloat(s.webkitTextStrokeWidth) > 0) return false;
+      if ((shadow = css(e, 'textShadow')) && shadow !== 'none') return false;
+      if ((stroke = css(e, 'webkitTextStrokeWidth')) && parseFloat(stroke) > 0) return false;
       return true;
     }
     // The element a text node's paint counts for: its nearest ancestor that is not inline (a MathML element is its own).
     function holder(element) {
       if (element.namespaceURI === 'http://www.w3.org/1998/Math/MathML') return element;
       for (var e = element; e; e = e.parentElement) {
-        var d = getComputedStyle(e).display;
+        var d = css(e, 'display');
         if (d !== 'inline' && d !== 'contents') return e;
       }
       return element;
@@ -116,12 +131,16 @@
       scheduled = false;
       if (ended && paints.length) return;
       if (!document.body) return schedule();
+      var began = PERFORMANCE_NOW();
       var candidates = [], texts = new Map(), walker = document.createTreeWalker(document.body, 5), node;
+      values = new SAFE_MAP(); paintedOnes = new SAFE_MAP();
       while ((node = walker.nextNode())) {
         if (node.nodeType === 3) {
           if (!/\S/.test(node.data) || !node.parentElement) continue;
-          var parent = node.parentElement, h = holder(parent);
-          if (!shown(parent) || transparent(getComputedStyle(parent))) continue;
+          var parent = node.parentElement, h = holder(parent), seen = reported.get(h);
+          // A text whose block was reported adds nothing.
+          if (seen && seen.indexOf('#text') >= 0) continue;
+          if (!shown(parent) || transparent(parent)) continue;
           var r = visible(node);
           if (!r) continue;
           var u = texts.get(h);
@@ -129,9 +148,11 @@
           continue;
         }
         var name = node.localName, element = node;
-        if (name === 'script' || name === 'style' || name === 'iframe') continue;
-        var s = getComputedStyle(element);
-        if (s.display === 'none') continue;
+        // Nothing in an element of display none, or in a script, a style or an iframe, is painted: the walk goes past it.
+        if (name === 'script' || name === 'style' || name === 'iframe' || css(element, 'display') === 'none') {
+          while (walker.lastChild()) continue;
+          continue;
+        }
         if (name === 'img' && element.complete && element.naturalWidth > 0 && element.namespaceURI === 'http://www.w3.org/1999/xhtml') {
           if (shown(element)) image(candidates, element, element.currentSrc || element.src, element);
         } else if (name === 'video' && element.getAttribute('poster')) {
@@ -142,24 +163,29 @@
           var p = href && picture(new URL(href, (document.baseURI || location.href)).href);
           if (p && shown(element)) image(candidates, element, p.src, p);
         }
-        var bgs = s.backgroundImage || '', bg = bgs.indexOf('url(', bgs.indexOf('url(') + 1) < 0 ? /^\s*url\(\s*(["']?)([\s\S]*)\1\s*\)\s*$/.exec(bgs) : /url\(\s*["']?([^"')]+)["']?\s*\)/.exec(bgs);
+        var bgs = css(element, 'backgroundImage') || '', bg = bgs.indexOf('url(', bgs.indexOf('url(') + 1) < 0 ? /^\s*url\(\s*(["']?)([\s\S]*)\1\s*\)\s*$/.exec(bgs) : /url\(\s*["']?([^"')]+)["']?\s*\)/.exec(bgs);
         if (bg && bg.length === 3) bg = [bg[0], bg[2]];
         if (bg && element !== document.body && element !== document.documentElement) {
           var b = picture(new URL(bg[1], (document.baseURI || location.href)).href);
           if (b && shown(element)) image(candidates, element, b.src, b);
         }
+        var hb = holder(element), seenb = reported.get(hb);
+        if (seenb && seenb.indexOf('#text') >= 0) continue;
         var before = getComputedStyle(element, '::before').content;
         if (before && before !== 'none' && before !== 'normal' && /^["']|attr\(/.test(before) && shown(element)) {
-          var rb = visible(element) || visible(holder(element));
+          var rb = visible(element) || visible(hb);
           if (rb) {
             // The generated text's own width (about 0.55 em a character), not its block's.
             var made = /^["']/.test(before) ? before.slice(1, -1) : (element.getAttribute(before.slice(5, -1)) || ''),
               em = parseFloat(getComputedStyle(element, '::before').fontSize) || 16;
             rb = [rb[0], rb[1], Math.min(rb[2], rb[0] + made.length * em * 0.55), rb[3]];
           }
-          if (rb && !texts.has(holder(element))) texts.set(holder(element), rb);
+          if (rb && !texts.has(hb)) texts.set(hb, rb);
         }
       }
+      values = paintedOnes = null;
+      rested = PERFORMANCE_NOW();
+      rested += 3 * (rested - began);
       texts.forEach(function (rect, element) { consider(candidates, element, '', area(rect)); });
       var now = PERFORMANCE_NOW(), best = null;
       candidates.forEach(function (c) {
@@ -217,10 +243,13 @@
       if (done && done.indexOf(key) >= 0) return;
       candidates.push({ element: element, url: url, size: Math.floor(a + 1e-6), key: key });
     }
+    // A scan holds the page's thread: the next one starts no sooner than three times the last one's length after it ended
+    // (the scans take at most a quarter of the thread).
+    var rested = 0;
     function schedule() {
       if (scheduled || !active || (ended && paints.length)) return;
       scheduled = true;
-      REQUEST_ANIMATION_FRAME(function () { SET_TIMEOUT(scan, 0); });
+      REQUEST_ANIMATION_FRAME(function () { var wait = rested - PERFORMANCE_NOW(); SET_TIMEOUT(scan, wait > 0 ? wait : 0); });
     }
     function end(event) { if (event.isTrusted) ended = true; }
     function start() {
