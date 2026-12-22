@@ -1207,6 +1207,24 @@ int css_parse_value(struct css_parse *parse, const struct css_token *tokens, siz
 int css_parse_property(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);
 int css_parse_color(const struct css_token *tokens, size_t count, uint32_t *color);
 int css_syntax_matches(int syntax, const struct css_token *tokens, size_t count);
+
+/*
+ * What the lengths of a value relative to an element are measured from, all in CSS pixels without the zoom: the element's font
+ * size, the root's, the element's line height and the viewport's size.
+ */
+struct css_custom_metrics {
+	float font_size;
+	float root_font_size;
+	float line_height;
+	float viewport_width;
+	float viewport_height;
+};
+
+/* The most tokens the computed value of a registered custom property takes (css_custom_computed). */
+#define CSS_CUSTOM_COMPUTED_TOKENS 16
+
+int css_custom_computed(int syntax, const struct css_token *in, size_t count, const struct css_custom_metrics *metrics, struct wb_arena *arena,
+    struct css_token *out, size_t *out_count);
 int css_gradient_function(const struct css_token *token);
 int css_gradient_parse(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_gradient **gradient);
 int css_parse_value_as(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);

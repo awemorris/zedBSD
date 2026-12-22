@@ -161,6 +161,8 @@ struct cascade_kept {
 #define CASCADE_ANIM_CUSTOMS 16
 /* The most tokens a mixed value of a registered custom property takes (rgba(r, g, b, a)). */
 #define CASCADE_ANIM_MIXED_TOKENS 12
+/* The most custom properties of its own an element's registered ones are given their computed values among (with more, none are). */
+#define CASCADE_CUSTOMS_COMPUTED 64
 
 /* An @property rule of one of the engine's sheets (the sheet by its place in the engine's list, whose media lists it is under too). */
 struct cascade_registration {
@@ -965,6 +967,9 @@ static int cascade_customs_make(struct css_engine *engine, struct css_style *sty
 static int cascade_tokens_same(const struct css_token *left, const struct css_token *right, size_t count);
 static uint32_t cascade_custom_hash(const struct css_custom *node);
 static int cascade_custom_intern(struct css_engine *engine, const struct css_custom *draft, const struct css_custom **kept);
+static void cascade_custom_metrics(const struct css_engine *engine, const struct css_style *style, struct css_custom_metrics *metrics);
+static int cascade_tokens_alike(const struct css_token *left, size_t left_count, const struct css_token *right, size_t right_count);
+static int cascade_customs_computed(struct css_engine *engine, struct css_style *style, const struct css_custom *inherited);
 static int cascade_substitute(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_vector *out);
 static const struct css_custom *cascade_custom_cached(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *name);
 static const struct css_custom *cascade_custom_find(const struct css_custom *list, const struct css_token *name);
@@ -4274,6 +4279,7 @@ cascade_compute(
 	int key;
 	const struct css_declaration *font_size;
 	const struct css_declaration *font_family;
+	const struct css_custom *inherited_customs;
 	struct vm_string *language;
 	float font_base;
 	float root_font;
@@ -4461,6 +4467,7 @@ cascade_compute(
 	engine->work.line_px = cascade_line_pixels(style);
 
 	/* The element's custom properties, then the declarations that wait for them. */
+	inherited_customs = style->custom;
 	error = cascade_customs(engine, style, matches, list.count);
 	if (error == 0)
 		error = cascade_resolve_pending(engine, style, &list, &scratch);
@@ -4529,6 +4536,14 @@ cascade_compute(
 		}
 		engine->root_font_size = style->font_size;
 		engine->root_zoom = style->zoom_eff;
+	}
+
+	/* The registered custom properties the element gives a value take their computed values, now that its font size is known. */
+	error = cascade_customs_computed(engine, style, inherited_customs);
+	if (error != 0) {
+		wb_vector_release(&list);
+		wb_arena_release(&scratch);
+		return error;
 	}
 
 	/* The final inherited flow determines which physical edge every logical margin uses. */
@@ -7326,6 +7341,121 @@ cascade_customs_make(
 	}
 
 	/* Succeeded: the element has its custom properties. */
+	style->custom = kept;
+	return 0;
+}
+
+/* What the lengths of a style's values relative to it are measured from (cascade_custom_mix, cascade_customs_computed). */
+static void
+cascade_custom_metrics(
+	const struct css_engine *engine,
+	const struct css_style *style,
+	struct css_custom_metrics *metrics)
+{
+	float zoom;
+
+	zoom = style->zoom_eff > 0.0f ? style->zoom_eff : 1.0f;
+	metrics->font_size = style->font_size / zoom;
+	metrics->root_font_size = engine->root_zoom > 0.0f ? engine->root_font_size / engine->root_zoom : engine->root_font_size;
+	metrics->line_height = engine->work.line_px / zoom;
+	metrics->viewport_width = engine->viewport_width;
+	metrics->viewport_height = engine->viewport_height;
+}
+
+/* Tells whether two values have the same tokens by what they stand for: kind, number, delimiter and text (not where they were written). */
+static int
+cascade_tokens_alike(
+	const struct css_token *left,
+	size_t left_count,
+	const struct css_token *right,
+	size_t right_count)
+{
+	size_t index;
+
+	if (left_count != right_count)
+		return 0;
+	for (index = 0; index < left_count; index++) {
+		if (left[index].type != right[index].type || left[index].number != right[index].number ||
+		    left[index].delim != right[index].delim || left[index].length != right[index].length)
+			return 0;
+		if (left[index].length != 0U && left[index].text != right[index].text &&
+		    memcmp(left[index].text, right[index].text, left[index].length * sizeof(uint16_t)) != 0)
+			return 0;
+	}
+	return 1;
+}
+
+/*
+ * Gives the registered custom properties an element gives a value (the nodes of its list in front of the one it inherits) their computed
+ * values (css_custom_computed), with its lengths measured from the element's font size: the ones it inherits already have theirs.  The
+ * list is made again from the lowest node whose value changes up, each node through the engine's table, so that an element styled
+ * again gets the same list.  A page with no registered custom property, and an element that gives none a value, cost nothing.
+ */
+static int
+cascade_customs_computed(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct css_custom *inherited)
+{
+	const struct css_custom *nodes[CASCADE_CUSTOMS_COMPUTED];
+	struct css_token computed[CSS_CUSTOM_COMPUTED_TOKENS];
+	struct css_custom_metrics metrics;
+	const struct css_property_rule *rule;
+	const struct css_custom *node;
+	const struct css_custom *kept;
+	struct css_custom draft;
+	struct wb_arena arena;
+	size_t count;
+	size_t made;
+	size_t index;
+	int converted;
+	int changed;
+	int error;
+
+	if (engine->registry.count == 0 || style->custom == inherited)
+		return 0;
+
+	/* The element's own nodes, from the first. */
+	count = 0;
+	for (node = style->custom; node != NULL && node != inherited; node = node->next) {
+		if (count == CASCADE_CUSTOMS_COMPUTED)
+			return 0;
+		nodes[count++] = node;
+	}
+	if (node != inherited)
+		return 0;
+
+	/* From the lowest up: a node whose value changes, and every node above it, is made again. */
+	cascade_custom_metrics(engine, style, &metrics);
+	wb_arena_init(&arena, 0);
+	kept = inherited;
+	changed = 0;
+	error = 0;
+	for (index = count; index-- > 0 && error == 0;) {
+		node = nodes[index];
+		rule = node->invalid ? NULL : cascade_registration_find(engine, node->name);
+		made = 0;
+		converted = rule != NULL && rule->syntax != CSS_SYNTAX_ANY && rule->syntax != CSS_SYNTAX_OTHER &&
+		    css_custom_computed(rule->syntax, node->tokens, node->count, &metrics, &arena, computed, &made) &&
+		    !cascade_tokens_alike(computed, made, node->tokens, node->count);
+		if (!converted && !changed) {
+			kept = node;
+			continue;
+		}
+		draft = *node;
+		draft.next = kept;
+		if (converted) {
+			draft.tokens = computed;
+			draft.count = made;
+		}
+		error = cascade_custom_intern(engine, &draft, &kept);
+		changed = 1;
+	}
+	wb_arena_release(&arena);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the list with the computed values. */
 	style->custom = kept;
 	return 0;
 }
@@ -18235,8 +18365,12 @@ cascade_custom_mix(
 {
 	const struct css_custom *own;
 	const struct css_token *ends[2];
+	struct css_token computed[2][CSS_CUSTOM_COMPUTED_TOKENS];
+	struct css_custom_metrics metrics;
 	struct css_declaration *out;
 	struct css_token *tokens;
+	struct wb_arena arena;
+	size_t made;
 	size_t counts[2];
 	double values[2];
 	double mixed;
@@ -18299,7 +18433,16 @@ cascade_custom_mix(
 		return 1;
 	}
 
-	/* A number of a unit: both ends in the same one. */
+	/* A number of a unit: both ends in the same one, each first made its computed value (a keyframe's may be relative or calculated). */
+	cascade_custom_metrics(engine, style, &metrics);
+	wb_arena_init(&arena, 0);
+	for (end = 0; end < 2; end++) {
+		if (css_custom_computed(rule->syntax, ends[end], counts[end], &metrics, &arena, computed[end], &made)) {
+			ends[end] = computed[end];
+			counts[end] = made;
+		}
+	}
+	wb_arena_release(&arena);
 	for (end = 0; end < 2; end++) {
 		if (!cascade_custom_scalar(rule->syntax, ends[end], counts[end], &values[end], &percents[end]))
 			return 0;
