@@ -698,6 +698,9 @@ struct page {
 	int (*yield)(void *context);
 	void *yield_context;
 	int settling;
+	/* The time the page's scripts had read when it was first settled (its load, however long it took): a settle's budget counts from there. */
+	int settle_based;
+	double settle_base;
 	uint32_t layout_serial;
 	struct page_box_slot *box_index;
 	size_t box_index_capacity;
@@ -937,6 +940,7 @@ int page_set_time(struct page *page, double now);
 void page_advance_time(struct page *page, double now);
 int page_next_timer(const struct page *page, double *due);
 int page_settle(struct page *page, double budget);
+double page_settle_limit(struct page *page, double budget);
 int page_needs_layout(struct page *page);
 
 /* The user's input and the focus (input.c). */
