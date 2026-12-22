@@ -1002,6 +1002,7 @@ static int cascade_intern_filters(struct css_engine *engine, const struct css_fi
 static int cascade_intern_transforms(struct css_engine *engine, const struct css_transform_op *ops, int count, const struct css_transform_op **items);
 static int cascade_intern_shadows(struct css_engine *engine, const struct css_shadow *shadows, int count, const struct css_shadow **items);
 static int cascade_motion_style_mix(struct css_engine *engine, int channel, const struct css_style *a, const struct css_style *b, float t, struct css_style *out);
+static uint32_t cascade_color_mix_current(uint32_t from, uint32_t to, float share, const struct css_style *style);
 static int cascade_motion_style_compose(struct css_engine *engine, int channel, int accumulate, const struct css_style *under, struct css_style *value);
 static const void *cascade_keep(struct css_engine *engine, const void *data, size_t size);
 static const struct css_anchor_expr *cascade_anchor_resolve(struct css_engine *engine, const struct css_style *style, const struct css_anchor_expr *expr);
@@ -14557,20 +14558,25 @@ cascade_try_styles(
 	free(copy);
 }
 
-/* The amount of a filter function that changes nothing. */
-static float
-cascade_filter_identity(
+/* A filter function of a kind that changes nothing: the amount of the identity, and a drop shadow of no offset, no blur and transparent. */
+static struct css_filter
+cascade_filter_neutral(
 	int kind)
 {
+	struct css_filter neutral;
+
+	memset(&neutral, 0, sizeof(neutral));
+	neutral.kind = kind;
 	if (kind == CSS_FILTER_BRIGHTNESS || kind == CSS_FILTER_CONTRAST || kind == CSS_FILTER_OPACITY ||
 	    kind == CSS_FILTER_SATURATE)
-		return 1.0f;
-	return 0.0f;
+		neutral.amount = 1.0f;
+	return neutral;
 }
 
 /*
- * Mixes two filter lists by a share (0 to 1): functions of the same kinds in the same order mix their amounts; a list
- * against none mixes with the identity of its functions; anything else switches halfway.
+ * Mixes two filter lists by a share (0 to 1).  With no url, and functions of the same kinds where both lists have one, the shorter
+ * list (none being the shortest) is filled with the neutral functions of the longer's kinds and each function mixes its amount, and a
+ * drop shadow its offset, blur and color (currentcolor at both ends staying currentcolor); anything else switches halfway.
  */
 static void
 cascade_filter_mix(
@@ -14579,32 +14585,42 @@ cascade_filter_mix(
 	const struct css_filter *to,
 	int to_count,
 	float share,
+	const struct css_style *style,
 	struct css_filter *out,
 	int *count)
 {
-	const struct css_filter *shape;
-	float start;
-	float end;
+	const struct css_filter *longer;
+	struct css_filter start;
+	struct css_filter end;
+	int shorter;
 	int index;
 
-	if (from_count != to_count && from_count != 0 && to_count != 0) {
-		shape = share < 0.5f ? from : to;
+	longer = from_count > to_count ? from : to;
+	shorter = from_count < to_count ? from_count : to_count;
+	*count = from_count > to_count ? from_count : to_count;
+	for (index = 0; index < *count; index++) {
+		if (longer[index].kind == CSS_FILTER_URL || (index < shorter && from[index].kind != to[index].kind))
+			break;
+	}
+	if (index < *count) {
 		*count = share < 0.5f ? from_count : to_count;
 		for (index = 0; index < *count; index++)
-			out[index] = shape[index];
+			out[index] = share < 0.5f ? from[index] : to[index];
 		return;
 	}
-	*count = from_count > to_count ? from_count : to_count;
-	shape = from_count != 0 ? from : to;
 	for (index = 0; index < *count; index++) {
-		if (from_count != 0 && to_count != 0 && from[index].kind != to[index].kind) {
-			out[index] = share < 0.5f ? from[index] : to[index];
+		start = index < from_count ? from[index] : cascade_filter_neutral(to[index].kind);
+		end = index < to_count ? to[index] : cascade_filter_neutral(from[index].kind);
+		out[index] = start;
+		out[index].amount = start.amount + (end.amount - start.amount) * share;
+		if (start.kind != CSS_FILTER_DROP_SHADOW)
 			continue;
-		}
-		start = from_count != 0 ? from[index].amount : cascade_filter_identity(shape[index].kind);
-		end = to_count != 0 ? to[index].amount : cascade_filter_identity(shape[index].kind);
-		out[index] = shape[index];
-		out[index].amount = start + (end - start) * share;
+		out[index].dx = start.dx + (end.dx - start.dx) * share;
+		out[index].dy = start.dy + (end.dy - start.dy) * share;
+		out[index].blur = start.blur + (end.blur - start.blur) * share;
+		if (out[index].blur < 0.0f)
+			out[index].blur = 0.0f;
+		out[index].color = cascade_color_mix_current(start.color, end.color, share, style);
 	}
 }
 
@@ -16761,7 +16777,7 @@ cascade_animation_one(
 		if (share > 1.0f)
 			share = 1.0f;
 		memset(mixed, 0, sizeof(mixed));
-		cascade_filter_mix(from, from_count, to, to_count, share, mixed, &count);
+		cascade_filter_mix(from, from_count, to, to_count, share, style, mixed, &count);
 
 		/* The mixed functions as the engine's shared value; with no memory for it the style keeps its own. */
 		error = cascade_intern_filters(engine, mixed, count, &filter_items);
