@@ -3240,6 +3240,7 @@ page_script_changes(
 	struct wb_units units;
 	double from;
 	double to;
+	int zoomed;
 	int animated;
 	int property;
 	int index;
@@ -3255,10 +3256,18 @@ page_script_changes(
 	if (plan->script_mask == 0 || before->display == CSS_DISPLAY_NONE || after->display == CSS_DISPLAY_NONE)
 		return;
 
+	/*
+	 * A new zoom of the document (its device pixels for a CSS pixel) scales the lengths: their text, of CSS pixels to six digits,
+	 * may round otherwise under it, which is no change, so only the colors are compared then.  A length the same restyle changed
+	 * (a media query of the resolution) takes the new value at once.
+	 */
+	zoomed = before->zoom_base != after->zoom_base;
 	animated = before->animation_name != NULL || before->animation_more != NULL || after->animation_name != NULL || after->animation_more != NULL;
 	for (index = 0; index < CSS_MOTION_SCRIPTS; index++) {
 		property = cache->script_properties[index];
 		if ((plan->script_mask & (1 << index)) == 0 || property < 0 || (animated && (PAGE_SCRIPT_COLORS & (1 << index)) != 0))
+			continue;
+		if (zoomed && (PAGE_SCRIPT_COLORS & (1 << index)) == 0)
 			continue;
 		if (page_script_same(before, after, index))
 			continue;
@@ -3314,8 +3323,11 @@ page_style_restyling(
 	/*
 	 * A new zoom of the document (its device pixels for a CSS pixel) scales every length, which is no change: the key of a length
 	 * the motions move is of device pixels then, and only the motions (which scale what they kept) tell whether its value changed
-	 * too (a media query of the resolution).  A record of a change is of the new zoom, so that the next pass compares its key; a
-	 * key of the old zoom that nothing changed is only taken again there.
+	 * too (a media query of the resolution).  The key of another length is of its text, of CSS pixels to six digits, which may
+	 * round otherwise under the new zoom: only the keys that no zoom changes (a color, an opacity, a visibility) are compared
+	 * then, and a length the motions do not move that the same restyle changed takes the new value at once.  A record of a change
+	 * is of the new zoom, so that the next pass compares its key; a key of the old zoom that nothing changed is only taken again
+	 * there.
 	 */
 	zoomed = before->zoom_base != after->zoom_base;
 	cache = page_transition_cache_of(page);
@@ -3326,7 +3338,9 @@ page_style_restyling(
 
 		/* A value a running transition moves changed when the cascade's did (the styles have the transition's frames). */
 		moved = entry->motion >= 0 ? css_motions_moved(page->motions, element, entry->motion) : -1;
-		if (moved == 0 || (zoomed && entry->motion >= 0 && moved < 0) || !bind_computed_key(before, entry->property, &from))
+		if (moved == 0 || !bind_computed_key(before, entry->property, &from))
+			continue;
+		if (zoomed && moved < 0 && (entry->motion >= 0 || !bind_computed_zoomless(entry->property)))
 			continue;
 		if (moved < 0 && (!bind_computed_key(after, entry->property, &to) || from == to))
 			continue;

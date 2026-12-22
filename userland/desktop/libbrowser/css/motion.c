@@ -95,8 +95,13 @@ static const struct motion_length motion_lengths[] = {
 /* Pi, as the angles' degrees need it. */
 #define MOTION_PI 3.14159265358979323846
 
-/* The device pixels a number scaled to another zoom may differ from the cascade's by its float's error, and be the same. */
+/*
+ * How far a number scaled to another zoom may differ from the cascade's by its float's error, and be the same: device pixels, or
+ * a part of a large number (a few roundings of a float, with room).
+ */
 #define MOTION_ZOOM_SLACK (1.0f / 64.0f)
+#define MOTION_ZOOM_RELATIVE 1e-6f
+#define MOTION_ZOOM_HUGE 16.0f
 
 /* How long an animation whose values only turn shows each step, in seconds: its frames come at this rate, not at every one. */
 #define MOTION_TURN_STEP 0.08
@@ -1231,13 +1236,26 @@ motion_channel_apply(
 	return motion_put(intern, style, kind, &from);
 }
 
-/* Takes a number scaled to another zoom as the one it nears by less than MOTION_ZOOM_SLACK (the float's error, not a change). */
+/* Whether a number is infinite, or so large that a zoom (up to MOTION_ZOOM_HUGE times another) could make it infinite. */
+static int
+motion_huge(
+	float value)
+{
+	return isinf(value * MOTION_ZOOM_HUGE);
+}
+
+/*
+ * Takes a number scaled to another zoom as the one it nears by less than the float's error (MOTION_ZOOM_SLACK, or
+ * MOTION_ZOOM_RELATIVE of a large one), which is no change.  When either is infinite (a zoom made it overflow, and what it was
+ * is lost), two numbers of a sign that are both huge are taken as the same too.
+ */
 static void
 motion_snap(
 	float *value,
 	float near)
 {
-	if (fabsf(*value - near) <= MOTION_ZOOM_SLACK)
+	if (fabsf(*value - near) <= fmaxf(MOTION_ZOOM_SLACK, fabsf(near) * MOTION_ZOOM_RELATIVE) ||
+	    ((isinf(*value) || isinf(near)) && motion_huge(*value) && motion_huge(near) && (*value > 0.0f) == (near > 0.0f)))
 		*value = near;
 }
 

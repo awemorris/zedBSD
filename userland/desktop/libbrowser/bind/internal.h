@@ -1342,6 +1342,8 @@ int bind_transition_end(struct bind_window *window);
 /* A key of the resolved value of a property (a number bind_computed_property gives) of a laid-out style (computed.c): equal keys, equal values; 0 for a property not reported. */
 int bind_computed_property(const char *name, const char **canonical);
 int bind_computed_key(const struct css_style *style, int property, double *key);
+/* Whether the key of such a property is the same under any zoom of the document (computed.c): a color, an opacity, a visibility. */
+int bind_computed_zoomless(int property);
 /* Writes the resolved value of such a property of a style when the layout does not decide it (computed.c): 1, or 0 for one it decides (or no memory). */
 int bind_computed_style_text(const struct css_style *style, int property, struct wb_units *out);
 /* The kind of the value of such a property for a transition (computed.c): 0, or two different kinds, give none unless it allows the discrete. */
