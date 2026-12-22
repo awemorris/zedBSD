@@ -3889,7 +3889,12 @@ computed_write_keyword(
 	/* Chooses by the property. */
 	switch (property) {
 	case COMPUTED_DISPLAY:
-		error = computed_name(computed_displays, sizeof(computed_displays) / sizeof(computed_displays[0]), style->display, out);
+		if (style->display_root && style->display == CSS_DISPLAY_BLOCK)
+			error = computed_ascii("flow-root", out);
+		else if (style->display_root && style->display == CSS_DISPLAY_LIST_ITEM)
+			error = computed_ascii("flow-root list-item", out);
+		else
+			error = computed_name(computed_displays, sizeof(computed_displays) / sizeof(computed_displays[0]), style->display, out);
 		break;
 	case COMPUTED_POSITION:
 		error = computed_name(computed_positions, sizeof(computed_positions) / sizeof(computed_positions[0]), style->position, out);
