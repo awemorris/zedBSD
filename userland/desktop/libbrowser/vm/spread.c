@@ -17,11 +17,11 @@
  * object and a string whose Symbol.iterator is still the built-in one are
  * iterated directly instead (their elements by index, the length read at
  * each step; a string by code point), which is what the built-in iterator
- * would do.  So is a typed array whose Symbol.iterator is still
- * %TypedArray%.prototype.values while the array iterators' next is still
- * the built-in one and nothing they inherit has a return: its own length
- * read at each step, out of bounds or detached a TypeError as the built-in
- * iterator's.
+ * would do, while that iterator's next is still the built-in one and
+ * nothing it inherits has a return.  So is a typed array whose
+ * Symbol.iterator is still %TypedArray%.prototype.values, under the same
+ * condition on the array iterators: its own length read at each step, out
+ * of bounds or detached a TypeError as the built-in iterator's.
  */
 
 #include "vm/internal.h"
@@ -62,7 +62,7 @@ static void spread_call_args_trace(struct vm_heap *heap, void *context);
 static int spread_length(struct vm_realm *realm, vm_value source, uint32_t *length);
 static int spread_iterable(vm_value value);
 static int spread_is_builtin(struct vm_realm *realm, vm_value value, vm_value method);
-static int spread_array_iterators_intact(struct vm_realm *realm);
+static int spread_iterators_intact(struct vm_realm *realm, unsigned prototype_index, unsigned next_index);
 static int spread_typed_is_builtin(struct vm_realm *realm, vm_value method);
 static int spread_protocol_next(struct vm_realm *realm, struct spread_iterator *state, vm_value *value, int *done);
 static int spread_is_excluded(struct vm_realm *realm, vm_value excluded, vm_value key, int *found);
@@ -1258,7 +1258,8 @@ cleanup:
 /*
  * Tells whether a value is iterated by the built-in iteration: an array,
  * an arguments object or a string whose Symbol.iterator is still the
- * built-in one (any of them before the built-ins exist).
+ * built-in one, while its iterators are still as built (any of them before
+ * the built-ins exist).
  */
 static int
 spread_is_builtin(
@@ -1285,7 +1286,7 @@ spread_is_builtin(
 			return 1;
 		expected = vm_value_cell(builtin);
 		if (method == expected)
-			return 1;
+			return spread_iterators_intact(realm, VM_INTRINSIC_STRING_ITERATOR_PROTOTYPE, VM_INTRINSIC_STRING_ITERATOR_NEXT);
 		return 0;
 	}
 
@@ -1300,21 +1301,23 @@ spread_is_builtin(
 		return 1;
 	expected = vm_value_cell(builtin);
 	if (method == expected)
-		return 1;
+		return spread_iterators_intact(realm, VM_INTRINSIC_ARRAY_ITERATOR_PROTOTYPE, VM_INTRINSIC_ARRAY_ITERATOR_NEXT);
 
 	/* A user's iterator. */
 	return 0;
 }
 
 /*
- * Tells whether the array iterators are still the built-in ones: the
- * %ArrayIteratorPrototype%'s own next is still the built-in data property,
- * and no object of its prototype chain (all ordinary) has a return.
- * Nothing a script sees is run.
+ * Tells whether a family of built-in iterators (the array or the string
+ * ones) is still as built: the family prototype's own next is still the
+ * built-in data property, and no object of its prototype chain (all
+ * ordinary) has a return.  Nothing a script sees is run.
  */
 static int
-spread_array_iterators_intact(
-	struct vm_realm *realm)
+spread_iterators_intact(
+	struct vm_realm *realm,
+	unsigned prototype_index,
+	unsigned next_index)
 {
 	struct vm_property property;
 	struct vm_object *next;
@@ -1322,9 +1325,9 @@ spread_array_iterators_intact(
 	vm_value key;
 	int found;
 
-	/* The array iterators must exist. */
-	next = realm->intrinsics[VM_INTRINSIC_ARRAY_ITERATOR_NEXT];
-	object = realm->intrinsics[VM_INTRINSIC_ARRAY_ITERATOR_PROTOTYPE];
+	/* The iterators must exist. */
+	next = realm->intrinsics[next_index];
+	object = realm->intrinsics[prototype_index];
 	if (next == NULL || object == NULL)
 		return 0;
 
@@ -1370,7 +1373,7 @@ spread_typed_is_builtin(
 		return 0;
 
 	/* The built-in iteration does what the protocol would. */
-	return spread_array_iterators_intact(realm);
+	return spread_iterators_intact(realm, VM_INTRINSIC_ARRAY_ITERATOR_PROTOTYPE, VM_INTRINSIC_ARRAY_ITERATOR_NEXT);
 }
 
 /*

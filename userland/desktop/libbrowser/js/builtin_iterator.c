@@ -96,10 +96,11 @@ js_builtin_install_iterator(
 		return error;
 	realm->intrinsics[VM_INTRINSIC_ARRAY_ITERATOR_PROTOTYPE] = prototype;
 	realm->intrinsics[VM_INTRINSIC_ARRAY_ITERATOR_NEXT] = &function->object;
-	error = iterator_family_prototype(realm, iterator_prototype, "String Iterator", iterator_string_next, &prototype, NULL);
+	error = iterator_family_prototype(realm, iterator_prototype, "String Iterator", iterator_string_next, &prototype, &function);
 	if (error != 0)
 		return error;
 	realm->intrinsics[VM_INTRINSIC_STRING_ITERATOR_PROTOTYPE] = prototype;
+	realm->intrinsics[VM_INTRINSIC_STRING_ITERATOR_NEXT] = &function->object;
 	error = iterator_family_prototype(realm, iterator_prototype, "Map Iterator", iterator_map_next, &prototype, NULL);
 	if (error != 0)
 		return error;
