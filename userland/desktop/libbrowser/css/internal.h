@@ -969,6 +969,39 @@ struct css_has_entry {
 	size_t name_count;
 };
 
+/* Where a name stands in the selectors of a sheet, as the element it is matched against relates to the element styled (index.c). */
+#define CSS_POSITION_SELF	0x1U
+#define CSS_POSITION_SUBTREE	0x2U
+#define CSS_POSITION_SIBLINGS	0x4U
+#define CSS_POSITION_WIDE	0x8U
+
+/* One use of a name: where it stands, and the compound it is in (with the one around the :is() or :not() it is the last compound of), which the element that changed must be able to match; a NULL compound needs no test. */
+struct css_name_use {
+	const struct css_compound *compound;
+	const struct css_compound *outer;
+	unsigned position;
+};
+
+/* How many uses of one name at a position other than the element's own are tested one by one before they all count. */
+#define CSS_NAME_USES_MAX 16U
+
+struct css_name_test {
+	const struct css_simple *simple;
+	unsigned position;
+	int is_class;
+};
+
+/* The positions of the classes and ids a sheet's selectors name: each table's bucket for a name holds the run of its uses (start and count). */
+struct css_name_positions {
+	struct css_index_table classes;
+	struct css_index_table ids;
+	/* The attribute selectors on class and id, with their positions: a change counts at a position when one of them matches the value before and not after, or after and not before. */
+	struct css_name_test *tests;
+	size_t test_count;
+	struct css_name_use *uses;
+	int valid;
+};
+
 struct css_sheet {
 	struct wb_arena arena;
 	struct css_rule *rules;
@@ -1009,6 +1042,7 @@ struct css_sheet {
 	/* The :has() of the sheet that can be traced (css_has_entry), found with the features. */
 	struct css_has_entry *has_entries;
 	size_t has_entry_count;
+	struct css_name_positions positions;
 };
 
 /*

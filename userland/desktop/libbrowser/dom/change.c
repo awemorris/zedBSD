@@ -318,6 +318,8 @@ change_note(
 		} else {
 			if ((scope & DOM_RESTYLE_SUBTREE) != 0U)
 				bits |= DOM_CHANGED_STYLE_SUBTREE;
+			else if ((scope & DOM_RESTYLE_SELF) != 0U)
+				bits |= DOM_CHANGED_STYLE;
 			if ((scope & DOM_RESTYLE_SIBLINGS) != 0U)
 				bits |= DOM_CHANGED_STYLE_SIBLINGS;
 		}
