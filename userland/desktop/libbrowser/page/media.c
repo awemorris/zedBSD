@@ -25,7 +25,9 @@
  * size, which the layout and the painting take as an <img>'s) and the page
  * is painted again.  The engines go with the page.
  *
- * An element's media are not given up when it leaves the document.
+ * The page also has the media of the documents of its frames of the same
+ * agent; those are given up when the frame's window goes away.  Otherwise
+ * an element's media are not given up when it leaves the document.
  */
 
 #include "page/media-private.h"

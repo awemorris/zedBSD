@@ -277,7 +277,7 @@ media_mse_ranges(
 /*
  * Attaches a new MediaSource to a media element: its store is made and the
  * element is given its number.  Returns 0, EINVAL when the element has no
- * media entry or has a MediaSource already, ENOSPC when the table is too
+ * media entry or has a MediaSource already, ENOSPC when the numbers are used up
  * large to number it, or the store's error (ENOTSUP without threads).
  */
 static int
@@ -288,9 +288,7 @@ mse_attach(
 {
 	struct media_mse *mse;
 	struct page_media *media;
-	struct page_media *entry;
 	struct page *page;
-	size_t index;
 	int error;
 
 	/* The element's media entry, which has no MediaSource yet. */
@@ -299,20 +297,15 @@ mse_attach(
 	if (media == NULL || media->mse != NULL)
 		return EINVAL;
 
-	/* The MediaSource's number is the place of its element in the table, from 1. */
-	for (index = 0; index < page->media.count; index++) {
-		entry = *(struct page_media **)wb_vector_at(&page->media, index);
-		if (entry == media)
-			break;
-	}
-	if (index >= 0xfffffffeU)
+	/* The MediaSource's number goes up and is not used again, so a number an old script keeps cannot name another element. */
+	if (page->media_next_source >= 0xfffffffeU)
 		return ENOSPC;
 
 	/* The record, with the duration not known. */
 	mse = calloc(1, sizeof(*mse));
 	if (mse == NULL)
 		return ENOMEM;
-	mse->id = (uint32_t)index + 1U;
+	mse->id = ++page->media_next_source;
 	mse->next_buffer = 1U;
 	mse->duration = NAN;
 
@@ -858,18 +851,15 @@ media_mse_find(
 	struct page_media *media;
 	size_t index;
 
-	/* The number is the place in the table, from 1. */
-	if (source == 0U || (size_t)source > page->media.count)
+	/* The element whose MediaSource has the number (the table is small). */
+	if (source == 0U)
 		return NULL;
-	index = (size_t)source - 1U;
-	media = *(struct page_media **)wb_vector_at(&page->media, index);
-
-	/* The element must have the MediaSource still (it lets go at each load). */
-	if (media->mse == NULL || media->mse->id != source)
-		return NULL;
-
-	/* Succeeded: the element. */
-	return media;
+	for (index = 0; index < page->media.count; index++) {
+		media = *(struct page_media **)wb_vector_at(&page->media, index);
+		if (media->mse != NULL && media->mse->id == source)
+			return media;
+	}
+	return NULL;
 }
 
 /* Finds the place of a SourceBuffer in its MediaSource's record, -1 for one it does not have. */
