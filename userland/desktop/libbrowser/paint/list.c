@@ -2916,6 +2916,7 @@ list_border_image_tile(
 	float pixel_height;
 	float texels_x;
 	float texels_y;
+	float round;
 	float fit;
 	int clipped;
 	int error;
@@ -2935,10 +2936,13 @@ list_border_image_tile(
 	drawn = image;
 	pixel_width = (float)img_natural_width(image) * (right - x) / part->source_width / (float)LAYOUT_UNIT;
 	pixel_height = (float)img_natural_height(image) * (bottom - y) / part->source_height / (float)LAYOUT_UNIT;
-	if (image->vector && walk->source != NULL && walk->source->image_variant != NULL && pixel_width >= 1.0f && pixel_height >= 1.0f) {
+	if (image->vector && walk->source != NULL && walk->source->image_variant != NULL && isfinite(pixel_width) &&
+	    isfinite(pixel_height) && pixel_width >= 1.0f && pixel_height >= 1.0f) {
+		/* A size made smaller to fit is rounded down, so the drawing stays within the limit. */
 		fit = list_fit(pixel_width, pixel_height, LIST_VECTOR_SIDE, LIST_VECTOR_PIXELS);
-		drawn = walk->source->image_variant(walk->source->image_context, box, image, list_fit_side(pixel_width * fit + 0.5f),
-		    list_fit_side(pixel_height * fit + 0.5f));
+		round = fit < 1.0f ? 0.0f : 0.5f;
+		drawn = walk->source->image_variant(walk->source->image_context, box, image, list_fit_side(pixel_width * fit + round),
+		    list_fit_side(pixel_height * fit + round));
 	}
 	if (drawn == NULL || drawn->width <= 0 || drawn->height <= 0)
 		return;
