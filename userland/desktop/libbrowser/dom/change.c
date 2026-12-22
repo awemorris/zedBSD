@@ -151,6 +151,9 @@ change_note(
 
 	/* The generation, as before. */
 	document = node->document;
+
+	/* The tree may have changed shape: a node remembered for marking may no longer have every node above it marked. */
+	document->restyle_chain = NULL;
 	if (kind != DOM_CHANGE_RESOURCE)
 		document->generation++;
 
@@ -860,8 +863,10 @@ change_mark(
  * Sets restyle bits on a node and DOM_CHANGED_RESTYLE_BELOW on every ancestor, through the hosts of the shadow trees it
  * is in, up to the root.  Unlike change_mark it does not stop at an ancestor that has the bit already: the walk that
  * brings styles current takes an element's bit below without visiting all that is below it (an element it does not go
- * into keeps its own), so an ancestor with the bit does not tell that the ones above it have it.  The ancestors are
- * found as they are marked (a node out of the document is marked too, which only makes a walk visit more).
+ * into keeps its own), so an ancestor with the bit does not tell that the ones above it have it.  It stops only at the
+ * node the document remembers (restyle_chain), which has the bit with every node above it; it then remembers the lowest
+ * node it gave the bit, when the climb reached the document (one out of the document is not remembered).  The ancestors
+ * are found as they are marked (a node out of the document is marked too, which only makes a walk visit more).
  */
 static void
 change_mark_restyle(
@@ -869,21 +874,73 @@ change_mark_restyle(
 	unsigned bits)
 {
 	struct dom_shadow_root *shadow;
+	struct dom_document *document;
+	struct dom_node *lowest;
 	struct dom_node *at;
 
+	/* The node, and the one remembered: what is above it is marked. */
+	document = node->document;
 	node->change |= bits;
+	if (node == document->restyle_chain)
+		return;
+
+	/* Each ancestor up to the root, or up to the node remembered (the root's, or a host's when it is a shadow root). */
+	lowest = (bits & DOM_CHANGED_RESTYLE_BELOW) != 0U ? node : NULL;
 	at = node;
 	for (;;) {
-		while (at->parent != NULL) {
+		if (at->parent != NULL) {
 			at = at->parent;
-			at->change |= DOM_CHANGED_RESTYLE_BELOW;
+		} else {
+			shadow = dom_shadow_of(at);
+			if (shadow == NULL || shadow->host == NULL)
+				break;
+			at = &shadow->host->node;
 		}
-		shadow = dom_shadow_of(at);
-		if (shadow == NULL || shadow->host == NULL)
+		if (at == document->restyle_chain) {
+			if (lowest != NULL)
+				document->restyle_chain = lowest;
 			return;
-		at = &shadow->host->node;
+		}
 		at->change |= DOM_CHANGED_RESTYLE_BELOW;
+		if (lowest == NULL)
+			lowest = at;
 	}
+
+	/* The whole way up to the document: the lowest node marked has every node above it marked. */
+	if (at == &document->node)
+		document->restyle_chain = lowest;
+}
+
+/*
+ * Takes the restyle bits below an element of a document's tree that the walk goes into (or past).  When the node the
+ * document remembers is the element (or its shadow root), the element's parent (or host) is remembered instead: it and
+ * every node above it have the bit still.  Any other node is forgotten, as the element may be above it.
+ */
+void
+dom_changes_take_restyle_below(
+	struct dom_document *document,
+	struct dom_node *node)
+{
+	struct dom_shadow_root *shadow;
+	struct dom_node *remembered;
+
+	/* The bits. */
+	node->change &= ~(DOM_CHANGED_RESTYLE_BELOW | DOM_CHANGED_RESTYLE_SUBTREE);
+
+	/* The node remembered, when it is the element or its shadow root, moves up to what is above the element. */
+	remembered = document->restyle_chain;
+	if (remembered == NULL)
+		return;
+	if (remembered != node && (node->type != DOM_ELEMENT || remembered != ((struct dom_element *)node)->shadow_root)) {
+		document->restyle_chain = NULL;
+		return;
+	}
+	if (node->parent != NULL) {
+		document->restyle_chain = node->parent;
+		return;
+	}
+	shadow = dom_shadow_of(node);
+	document->restyle_chain = shadow != NULL && shadow->host != NULL ? &shadow->host->node : NULL;
 }
 
 /* Tells whether a node is an element that brings a style sheet: an HTML style or link, or an SVG style. */

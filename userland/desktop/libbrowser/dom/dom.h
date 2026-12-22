@@ -820,6 +820,13 @@ struct dom_document {
 	/* Grows each time the style pass takes the style bits (dom_changes_take_style): what was marked before it is marked no more. */
 	uint32_t style_taken;
 	/*
+	 * A node in the document's tree that has DOM_CHANGED_RESTYLE_BELOW, as every node above it has (through the hosts of
+	 * the shadow trees it is in), or NULL: marking a node for the walk that brings styles current stops climbing there
+	 * (change.c).  It is forgotten at every change of the document and when the walk takes the bit from it or above it;
+	 * it does not keep the node alive (a node in the tree is kept by the tree).
+	 */
+	struct dom_node *restyle_chain;
+	/*
 	 * Tells what a change of an element's attribute (the name given, and the value it had: the dom_attribute_absent for one it
 	 * did not have, NULL when it is not known), of its state (kind), or of its children (the child that came in or went out,
 	 * NULL when it is not known) can restyle; NULL: everything below it (DOM_RESTYLE_*).  It may mark other elements for a new
@@ -1021,6 +1028,8 @@ void dom_changes_mark_restyle(struct dom_node *node);
 void dom_changes_mark_restyle_tree(struct dom_node *node);
 /* Marks the element children of a node (an element, a shadow root, or a shadow host's light tree), and the ancestors above them once. */
 void dom_changes_mark_restyle_children(struct dom_node *node);
+/* Takes DOM_CHANGED_RESTYLE_BELOW and DOM_CHANGED_RESTYLE_SUBTREE from an element of the document's tree that the walk that brings styles current goes into (or past). */
+void dom_changes_take_restyle_below(struct dom_document *document, struct dom_node *node);
 
 /* Shadow trees (shadow.c). */
 struct dom_shadow_root *dom_shadow_attach(struct dom_element *host, int closed, int delegates_focus);
