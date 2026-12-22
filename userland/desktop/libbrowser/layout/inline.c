@@ -134,6 +134,8 @@ static const uint16_t inline_space[1] = { 0x20U };
 
 static void inline_collect(struct inline_cutter *cutter, struct layout_box *box);
 static void inline_add_edge(struct inline_cutter *cutter, struct layout_box *box, int edge);
+static size_t inline_edge_place(const struct inline_cutter *cutter, const struct layout_box *box);
+static int inline_within(const struct layout_box *node, const struct layout_box *box);
 static int inline_decorations(struct layout_tree *tree, struct layout_box *box, struct layout_line *line, size_t count);
 static void *inline_store_take(struct layout_tree *tree, struct layout_box *box, size_t size, int clear);
 static void inline_cut_text(struct inline_cutter *cutter, struct layout_box *box);
@@ -650,8 +652,10 @@ inline_add_edge(
 	struct layout_box *box,
 	int edge)
 {
+	struct inline_piece *pieces;
 	struct inline_piece piece;
 	layout_unit width;
+	size_t at;
 	int error;
 
 	/* The sides are resolved against the block's width. */
@@ -668,10 +672,18 @@ inline_add_edge(
 	piece.edge = edge;
 	piece.unit = SIZE_MAX;
 	layout_font_of(cutter->tree, box->style, &piece.font);
+	at = cutter->pieces.count;
+	if (edge == 2)
+		at = inline_edge_place(cutter, box);
 	error = wb_vector_push(&cutter->pieces, &piece);
 	if (error != 0) {
 		cutter->error = error;
 		return;
+	}
+	if (at + 1U < cutter->pieces.count) {
+		pieces = cutter->pieces.items;
+		memmove(&pieces[at + 1U], &pieces[at], (cutter->pieces.count - 1U - at) * sizeof(*pieces));
+		pieces[at] = piece;
 	}
 
 	/* A start edge goes with the content after it; an end edge ends that. */
@@ -679,6 +691,42 @@ inline_add_edge(
 		cutter->open_edge = cutter->pieces.count - 1U;
 	if (edge == 2)
 		cutter->open_edge = SIZE_MAX;
+}
+
+/*
+ * Where an inline box's end edge goes among the pieces so far: after them, or, when they end with a forced break
+ * inside the box, before that break and the collapsed spaces before it that the line drops, so that the box ends
+ * on the line the break ends rather than at the start of the next.
+ */
+static size_t
+inline_edge_place(
+	const struct inline_cutter *cutter,
+	const struct layout_box *box)
+{
+	const struct inline_piece *pieces;
+	size_t at;
+
+	at = cutter->pieces.count;
+	pieces = cutter->pieces.items;
+	if (at == 0 || !pieces[at - 1U].forced_break || !inline_within(pieces[at - 1U].box, box))
+		return at;
+	at--;
+	while (at > 0 && pieces[at - 1U].space && inline_within(pieces[at - 1U].box, box))
+		at--;
+	return at;
+}
+
+/* Whether a box is inside another (or is it). */
+static int
+inline_within(
+	const struct layout_box *node,
+	const struct layout_box *box)
+{
+	for (; node != NULL; node = node->parent) {
+		if (node == box)
+			return 1;
+	}
+	return 0;
 }
 
 /* Cuts a text box's text into words, collapsed spaces and forced breaks. */
