@@ -316,6 +316,8 @@ struct page_pointer_state {
 	struct dom_element *over;
 	struct dom_element *capture;
 	struct dom_element *pending;
+	/* The node a press of the mouse landed on, which its focus moves to (NULL for none). */
+	struct dom_node *pressed;
 };
 
 /* The fingers that were lifted, whose pointerdown's cancelation the tap that follows still asks (touch_prevents). */
@@ -994,6 +996,7 @@ int page_needs_layout(struct page *page);
 /* The user's input and the focus (input.c). */
 int page_mouse_event(struct page *page, const char *type, const struct page_pointer *pointer, int *canceled);
 int page_wheel_event(struct page *page, const struct page_pointer *pointer, int cancelable, int *canceled);
+int page_wheel_turn(struct page *page, const struct page_pointer *pointer, int *canceled, int *scrolled);
 int page_pointer_mouse(struct page *page, int what, const struct page_pointer *pointer, int *canceled);
 int page_pointer_capture(void *context, struct dom_element *element, int32_t id, int op, int *answer);
 int page_pointer_touch(struct page *page, int what, uint32_t contact, const struct page_pointer *pointer, unsigned *actions);
@@ -1012,6 +1015,7 @@ struct bind_window *page_input_window(struct page *page, const struct dom_node *
 void page_input_frame_point(struct page *page, const struct dom_node *target, int x, int y, struct bind_mouse *mouse);
 int page_key_event(struct page *page, const char *type, const struct bind_key *key, int *canceled);
 int page_focus_at(struct page *page, int x, int y);
+int page_focus_pressed(struct page *page, int x, int y);
 int page_focus_move(struct page *page, int backward);
 int page_focus_field(struct page *page, const char *token);
 int page_window_focus(struct page *page, int focused);
@@ -1031,7 +1035,7 @@ int page_close(struct page *page);
 int page_activate_focused(struct page *page, struct wb_buffer *href, int *found);
 int page_click_control(struct page *page, int x, int y, struct wb_buffer *href, int *found);
 int page_click_follow(struct page *page, int x, int y, int frames_only, int *handled);
-int page_click_follow_targeted(struct page *page, int x, int y, int *handled);
+int page_click_activate(struct page *page, int x, int y, struct wb_buffer *href, int *follow);
 int page_focus_pressable(struct page *page);
 int page_focus_rect(struct page *page, struct layout_rect *rect);
 int page_needs_paint(const struct page *page);
@@ -1065,7 +1069,7 @@ void page_compose_end(struct page *page, struct dom_element *element);
 int page_compose_commit(struct page *page, struct dom_element *element);
 
 /* Links (link.c). */
-int page_link_at(struct page *page, int x, int y, struct wb_buffer *href, int *found);
+int page_link_of(struct page *page, const struct dom_node *node, struct wb_buffer *href, int *found);
 int page_image_at(struct page *page, int x, int y, const struct img_bitmap **bitmap, struct wb_buffer *source);
 int page_resolve_file(const char *base, const char *href, struct wb_buffer *out);
 int page_resolve_location(const char *base, const char *href, struct wb_buffer *out);
