@@ -1277,7 +1277,9 @@ struct css_style {
 	/* One inherited sharp text shadow; blur and lists are added by a later phase. */
 	struct css_shadow text_shadow;
 	int text_shadow_set;
+	/* The outline's width as used (0 for a style of none), and as the cascade gave it: what inherit passes on. */
 	float outline_width;
+	float outline_width_cascaded;
 	/* -webkit-text-stroke-width, the width of the outline drawn over the glyphs (0: none). */
 	float text_stroke_width;
 	/* -webkit-text-stroke-color, the outline's color when set (not set: currentcolor, the color). */

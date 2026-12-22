@@ -1803,7 +1803,7 @@ parser_supports(
 	int joined_by_or;
 	int joined;
 
-	/* not in front turns the rest round. */
+	/* not in front turns round the one group after it; nothing may follow the group. */
 	index = 0;
 	while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
 		index++;
@@ -1813,10 +1813,22 @@ parser_supports(
 		is_not = css_ident_equal(&tokens[index], "not");
 		if (!is_not)
 			return 0;
-		holds = parser_supports(state, tokens + index + 1U, count - index - 1U, status);
+		index++;
+		while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
+			index++;
+		if (index >= count)
+			return 0;
+		if (tokens[index].type != CSS_TOKEN_OPEN_PAREN && tokens[index].type != CSS_TOKEN_FUNCTION)
+			return 0;
+		end = parser_skip_block(tokens, count, index);
+		group = parser_supports_group(state, tokens + index, end - index, status);
 		if (*status != 0)
 			return 0;
-		return !holds;
+		while (end < count && tokens[end].type == CSS_TOKEN_WHITESPACE)
+			end++;
+		if (end < count)
+			return 0;
+		return !group;
 	}
 
 	/* Groups joined by and or by or. */

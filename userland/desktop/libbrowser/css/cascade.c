@@ -2326,9 +2326,10 @@ cascade_compute(
 	if (style->background_color == CSS_CURRENT_COLOR)
 		style->background_color = style->color;
 
-	/* And in the outline's color; an outline of no style has no width. */
+	/* And in the outline's color; an outline of no style has no width, but inherit passes on the cascaded one. */
 	if (style->outline_color == CSS_CURRENT_COLOR)
 		style->outline_color = style->color;
+	style->outline_width_cascaded = style->outline_width;
 	if (style->outline_style == CSS_BORDER_NONE)
 		style->outline_width = 0;
 
@@ -2666,6 +2667,7 @@ css_initial_style(
 	/* The decoration's initial values that are not zero: opaque, a medium outline of no style in currentcolor. */
 	style->opacity = 1;
 	style->outline_width = 3;
+	style->outline_width_cascaded = 3;
 	style->outline_style = CSS_BORDER_NONE;
 	style->outline_color = CSS_CURRENT_COLOR;
 	style->text_decoration_current_color = 1;
@@ -9919,7 +9921,7 @@ cascade_inherit(
 		style->text_shadow_set = parent->text_shadow_set;
 		break;
 	case CSS_PROP_OUTLINE_WIDTH:
-		style->outline_width = parent->outline_width;
+		style->outline_width = parent->outline_width_cascaded;
 		break;
 	case CSS_PROP_TEXT_STROKE_WIDTH:
 		style->text_stroke_width = parent->text_stroke_width;
