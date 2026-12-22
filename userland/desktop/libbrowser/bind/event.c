@@ -39,6 +39,15 @@
 #define EVENT_INVOKE_CAPTURE	0x1U
 #define EVENT_INVOKE_BUBBLE	0x2U
 
+/*
+ * An event type, and the legacy type whose listeners its trusted event runs
+ * on a target that has none of its own.
+ */
+struct event_legacy {
+	const char *type;
+	const char *legacy;
+};
+
 static void event_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void listeners_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void listeners_finalize(struct vm_heap *heap, struct vm_cell *cell);
@@ -317,6 +326,16 @@ static const struct bind_attribute page_transition_event_attributes[] = {
 /* The PageTransitionEvent interface. */
 const struct bind_interface bind_page_transition_event_interface = {
 	"PageTransitionEvent", BIND_EVENT, 1, event_construct_page_transition, page_transition_event_attributes, NULL, NULL
+};
+
+/* The event types with a legacy type.  The table is constant for the life of the program and ends with a NULL type. */
+static const struct event_legacy event_legacy_types[] = {
+	{ "wheel", "mousewheel" },
+	{ "transitionend", "webkitTransitionEnd" },
+	{ "animationstart", "webkitAnimationStart" },
+	{ "animationiteration", "webkitAnimationIteration" },
+	{ "animationend", "webkitAnimationEnd" },
+	{ NULL, NULL }
 };
 
 /* Helpers not referenced by constant initializers follow the file-scope tables. */
@@ -4911,10 +4930,11 @@ event_is_window_error(
 }
 
 /*
- * Finds the type whose listeners a target runs for an event: a trusted wheel
- * runs the target's legacy mousewheel listeners, as that type, when the
- * target has no wheel listener and has a mousewheel one; any other event
- * runs its own type's.
+ * Finds the type whose listeners a target runs for an event: a trusted event
+ * of a type with a legacy type (mousewheel for wheel, webkitTransitionEnd
+ * for transitionend and the like) runs the target's listeners of the legacy
+ * type, as that type, when the target has no listener of the event's own
+ * type and has one of the legacy type; any other event runs its own type's.
  */
 static int
 event_legacy_type(
@@ -4926,15 +4946,21 @@ event_legacy_type(
 	struct bind_listeners *listeners;
 	struct vm_string *legacy;
 	size_t index;
-	int wheel;
-	int mousewheel;
+	int own;
+	int older;
 	int status;
 
-	/* The event's own type, unless it is a trusted wheel. */
+	/* The event's own type, unless it is a trusted event of a type with a legacy type. */
 	*type = event->type;
-	if (!event->trusted || !vm_string_equal_ascii(event->type, "wheel"))
+	if (!event->trusted)
 		return 0;
-	legacy = vm_atom_from_ascii(window->realm->heap, "mousewheel");
+	for (index = 0; event_legacy_types[index].type != NULL; index++) {
+		if (vm_string_equal_ascii(event->type, event_legacy_types[index].type))
+			break;
+	}
+	if (event_legacy_types[index].type == NULL)
+		return 0;
+	legacy = vm_atom_from_ascii(window->realm->heap, event_legacy_types[index].legacy);
 	if (legacy == NULL)
 		return ENOMEM;
 
@@ -4952,19 +4978,19 @@ event_legacy_type(
 		return 0;
 	if (status != 0)
 		return status;
-	wheel = 0;
-	mousewheel = 0;
+	own = 0;
+	older = 0;
 	for (index = 0; index < listeners->count; index++) {
 		if (listeners->items[index].callback == VM_VALUE_NULL)
 			continue;
 		if (listeners->items[index].type == event->type)
-			wheel = 1;
+			own = 1;
 		if (listeners->items[index].type == legacy)
-			mousewheel = 1;
+			older = 1;
 	}
 
 	/* Succeeded: the legacy type only when the target has no listener of the event's own. */
-	if (!wheel && mousewheel)
+	if (!own && older)
 		*type = legacy;
 	return 0;
 }

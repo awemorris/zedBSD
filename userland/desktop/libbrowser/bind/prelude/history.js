@@ -1366,7 +1366,7 @@
     // an array (a setter the page put on Array.prototype would run); its timers are fields of the state.
     var active = new SAFE_MAP(), pass = 0, waits = 0;
     function fire(element, type, name, seconds) {
-      EVENT_TARGET_DISPATCH(element, new SAFE_ANIMATION_EVENT(type, { __proto__: null, bubbles: true, animationName: name, elapsedTime: seconds }));
+      native.fire(element, new SAFE_ANIMATION_EVENT(type, { __proto__: null, bubbles: true, animationName: name, elapsedTime: seconds }), type);
     }
     // Stops an animation that has not ended, in its delay too: its timers go, and it is cancelled at the time it has run (the event comes
     // after the layout, as the others do).
@@ -1582,7 +1582,7 @@
     // The transitions that run: the element, to the properties (by number) of it, to the state of the transition.
     var running = new SAFE_MAP(), runningCount = 0, waits = 0;
     function fire(element, type, property, seconds) {
-      EVENT_TARGET_DISPATCH(element, new SAFE_TRANSITION_EVENT(type, { __proto__: null, bubbles: true, propertyName: property, elapsedTime: seconds }));
+      native.fire(element, new SAFE_TRANSITION_EVENT(type, { __proto__: null, bubbles: true, propertyName: property, elapsedTime: seconds }), type);
     }
     function setLive() { native.setTransitionLive(runningCount > 0); }
     // Takes a transition out of the ones that run.

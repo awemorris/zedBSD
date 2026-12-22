@@ -48,10 +48,12 @@ struct handler_type {
 
 /*
  * The event types whose handlers the interfaces have.  The table is
- * constant for the life of the program and ends with a NULL name.  The
- * touch handlers are left out until the engine fires a TouchEvent, so that
- * a page which picks its input path by testing for them (such as
- * 'ontouchstart' in window) does not wait for events that never come.
+ * constant for the life of the program and ends with a NULL name.  A
+ * handler's name, and its content attribute's, is on and the type in lower
+ * case (onwebkittransitionend for webkitTransitionEnd).  The touch handlers
+ * are left out until the engine fires a TouchEvent, so that a page which
+ * picks its input path by testing for them (such as 'ontouchstart' in
+ * window) does not wait for events that never come.
  */
 static const struct handler_type handler_types[] = {
 	{ "abort", HANDLER_GLOBAL }, { "blur", HANDLER_GLOBAL | HANDLER_REFLECT }, { "change", HANDLER_GLOBAL },
@@ -81,6 +83,8 @@ static const struct handler_type handler_types[] = {
 	{ "transitionrun", HANDLER_GLOBAL }, { "transitionstart", HANDLER_GLOBAL }, { "animationcancel", HANDLER_GLOBAL },
 	{ "animationend", HANDLER_GLOBAL }, { "animationiteration", HANDLER_GLOBAL }, { "animationstart", HANDLER_GLOBAL },
 	{ "volumechange", HANDLER_GLOBAL }, { "waiting", HANDLER_GLOBAL },
+	{ "webkitAnimationEnd", HANDLER_GLOBAL }, { "webkitAnimationIteration", HANDLER_GLOBAL }, { "webkitAnimationStart", HANDLER_GLOBAL },
+	{ "webkitTransitionEnd", HANDLER_GLOBAL },
 	{ "pointerdown", HANDLER_GLOBAL }, { "pointermove", HANDLER_GLOBAL }, { "pointerup", HANDLER_GLOBAL },
 	{ "pointercancel", HANDLER_GLOBAL }, { "pointerover", HANDLER_GLOBAL }, { "pointerout", HANDLER_GLOBAL },
 	{ "pointerenter", HANDLER_GLOBAL }, { "pointerleave", HANDLER_GLOBAL }, { "gotpointercapture", HANDLER_GLOBAL },
@@ -105,6 +109,8 @@ static int handler_has_attributes(const struct dom_element *element);
 static int handler_is_body(const struct dom_element *element);
 static struct dom_element *handler_body(const struct bind_window *window);
 static int handler_attribute_name(struct vm_heap *heap, const struct vm_string *type, struct vm_string **name);
+static void handler_lower(char *text);
+static uint16_t handler_lower_unit(uint16_t unit);
 static int handler_standalone_changed(struct dom_element *element, struct vm_string *type, int existed);
 static int handler_scope(struct bind_window *window, struct dom_element *element, struct vm_object **scope, struct vm_cell **root);
 static int handler_compile(struct bind_window *window, struct dom_node *node, struct vm_string *type, const struct vm_string *source, vm_value *handler);
@@ -439,7 +445,7 @@ bind_handler_attribute_type(
 		if (name->length != length + 2U)
 			continue;
 		for (at = 0; at < length; at++) {
-			if (vm_string_at(name, at + 2U) != (uint16_t)(unsigned char)handler_types[index].name[at])
+			if (vm_string_at(name, at + 2U) != handler_lower_unit((uint16_t)(unsigned char)handler_types[index].name[at]))
 				break;
 		}
 		if (at == length)
@@ -801,6 +807,7 @@ handler_define(
 
 	/* The getter. */
 	snprintf(name, sizeof(name), "get on%s", type);
+	handler_lower(name);
 	getter = vm_function_create_native(realm, name, 0, handler_get);
 	if (getter == NULL)
 		return ENOMEM;
@@ -808,6 +815,7 @@ handler_define(
 
 	/* The setter. */
 	snprintf(name, sizeof(name), "set on%s", type);
+	handler_lower(name);
 	setter = vm_function_create_native(realm, name, 1, handler_set);
 	if (setter == NULL)
 		return ENOMEM;
@@ -818,6 +826,7 @@ handler_define(
 	if (accessor == NULL)
 		return ENOMEM;
 	snprintf(name, sizeof(name), "on%s", type);
+	handler_lower(name);
 	key = vm_key_from_ascii(realm->heap, name);
 	if (key == VM_VALUE_EMPTY)
 		return ENOMEM;
@@ -915,7 +924,7 @@ handler_body(
 	return NULL;
 }
 
-/* Makes the atom of a handler's content attribute: on and the type. */
+/* Makes the atom of a handler's content attribute: on and the type in lower case. */
 static int
 handler_attribute_name(
 	struct vm_heap *heap,
@@ -923,9 +932,10 @@ handler_attribute_name(
 	struct vm_string **name)
 {
 	struct wb_units units;
+	size_t at;
 	int error;
 
-	/* The units of on and the type. */
+	/* The units of on and the type, in lower case. */
 	wb_units_init(&units);
 	error = wb_units_append_code_point(&units, 'o');
 	if (error == 0)
@@ -936,6 +946,8 @@ handler_attribute_name(
 		wb_units_release(&units);
 		return error;
 	}
+	for (at = 2; at < units.length; at++)
+		units.data[at] = handler_lower_unit(units.data[at]);
 
 	/* Their atom. */
 	*name = vm_atom_from_units(heap, units.data, units.length);
@@ -1166,4 +1178,23 @@ handler_compile(
 
 	/* Succeeded: the handler is compiled. */
 	return 0;
+}
+
+/* Turns the ASCII capital letters of a handler's name into small ones, in place. */
+static void
+handler_lower(
+	char *text)
+{
+	for (; *text != '\0'; text++)
+		*text = (char)handler_lower_unit((uint16_t)(unsigned char)*text);
+}
+
+/* Reports a unit with an ASCII capital letter turned into its small one. */
+static uint16_t
+handler_lower_unit(
+	uint16_t unit)
+{
+	if (unit >= 'A' && unit <= 'Z')
+		return (uint16_t)(unit - 'A' + 'a');
+	return unit;
 }
