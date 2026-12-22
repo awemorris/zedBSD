@@ -159,6 +159,7 @@ static void loader_release_place(struct net_loader *loader, const char *key);
 static void loader_keep(struct net_request *request);
 static void loader_expire_idle(struct net_loader *loader, uint64_t now);
 static struct loader_entry *loader_cache_find(struct net_loader *loader, const char *url);
+static int64_t loader_cache_left(const struct loader_entry *entry, uint64_t now);
 static int loader_cache_fresh(const struct loader_entry *entry, uint64_t now);
 static int loader_cache_answer(struct net_request *request, const struct loader_entry *entry);
 static void loader_cache_store(struct net_request *request);
@@ -3184,37 +3185,62 @@ loader_cache_find(
 	return NULL;
 }
 
+/*
+ * The milliseconds an entry stays fresh from now: its max-age less its
+ * age, or 0 when it is stale or has no max-age.  An entry of an earlier
+ * run is as old as the wall clock says; a clock set back makes it stale.
+ */
+static int64_t
+loader_cache_left(
+	const struct loader_entry *entry,
+	uint64_t now)
+{
+	int64_t lifetime;
+	int64_t age;
+
+	/* No max-age. */
+	if (entry->max_age <= 0)
+		return 0;
+	lifetime = (int64_t)entry->max_age * 1000;
+
+	/* Its age, by the wall clock for an entry of an earlier run, else by the loader's. */
+	if (entry->wall_clock) {
+		age = loader_wall() - entry->stored_wall;
+		if (age < 0)
+			return 0;
+	} else if (now > entry->stored_at) {
+		age = (int64_t)(now - entry->stored_at);
+	} else {
+		age = 0;
+	}
+
+	/* Stale, or what is left of its max-age. */
+	if (age >= lifetime)
+		return 0;
+	return lifetime - age;
+}
+
 /* Tells whether an entry answers without the network: kept for less than its max-age, and not no-cache. */
 static int
 loader_cache_fresh(
 	const struct loader_entry *entry,
 	uint64_t now)
 {
-	int64_t age;
-
-	/* No entry, no max-age, or no-cache. */
-	if (entry == NULL || entry->max_age <= 0 || entry->no_cache)
+	/* No entry, or no-cache. */
+	if (entry == NULL || entry->no_cache)
 		return 0;
-
-	/* An entry of an earlier run is as old as the wall clock says; a clock set back makes it stale. */
-	if (entry->wall_clock) {
-		age = loader_wall() - entry->stored_wall;
-		if (age < 0)
-			return 0;
-		if (age < (int64_t)entry->max_age * 1000)
-			return 1;
-		return 0;
-	}
 
 	/* Younger than its max-age. */
-	if (now < entry->stored_at + (uint64_t)entry->max_age * 1000U)
-		return 1;
-
-	/* Stale. */
-	return 0;
+	return loader_cache_left(entry, now) > 0;
 }
 
-/* Answers a request from a cache entry: a 200 with its Content-Type, header lines and body. */
+/*
+ * Answers a request from a cache entry: a 200 with its Content-Type,
+ * header lines, body and ETag, and what it says of caching, in place of
+ * what an earlier response of the request (a redirect's) said: the
+ * seconds it stays fresh from now (-1 without a max-age, 0 when stale),
+ * its no-cache, and never no-store (such a response is not kept).
+ */
 static int
 loader_cache_answer(
 	struct net_request *request,
@@ -3227,6 +3253,7 @@ loader_cache_answer(
 	wb_buffer_clear(&request->response.content_type);
 	wb_buffer_clear(&request->response.body);
 	wb_buffer_clear(&request->response.headers);
+	wb_buffer_clear(&request->response.etag);
 	wb_buffer_clear(&request->response.url);
 	error = wb_buffer_append(&request->response.content_type, entry->content_type.data, entry->content_type.length);
 	if (error == 0)
@@ -3234,9 +3261,18 @@ loader_cache_answer(
 	if (error == 0)
 		error = wb_buffer_append(&request->response.headers, entry->headers.data, entry->headers.length);
 	if (error == 0)
+		error = wb_buffer_append(&request->response.etag, entry->etag.data, entry->etag.length);
+	if (error == 0)
 		error = net_url_serialize(&request->url, 0, &request->response.url);
 	if (error != 0)
 		return error;
+
+	/* What it says of caching. */
+	request->response.max_age = -1;
+	if (entry->max_age >= 0)
+		request->response.max_age = (long)(loader_cache_left(entry, loader_clock()) / 1000);
+	request->response.no_store = 0;
+	request->response.no_cache = entry->no_cache != 0;
 
 	/* Succeeded: the request has its response. */
 	return 0;
