@@ -3387,8 +3387,8 @@ remote_presents(
 
 /*
  * A frame's round, one task of its page's agent: the responses to show,
- * the messages and inputs, its requests' callbacks, its timers and images,
- * the navigation its script asked for, the end of its load.
+ * the messages and inputs, its requests' callbacks, its timers, images and
+ * media, the navigation its script asked for, the end of its load.
  */
 static void
 remote_round(
@@ -3499,6 +3499,9 @@ remote_round(
 		if (error == 0)
 			error = page_images_checkpoint(remote->own);
 		(void)error;
+
+		/* The media's engines: their states and the pictures due. */
+		page_media_process(remote->own);
 	}
 	vm_agent_task_end(agent);
 
@@ -4053,7 +4056,7 @@ remote_commit(
 	view_front_wake_drawing(view_front_of(remotes->view));
 }
 
-/* When a frame's next timer, image or picture is due on the monotonic clock (UINT64_MAX: none). */
+/* When a frame's next timer, image, picture or media is due on the monotonic clock (UINT64_MAX: none). */
 static uint64_t
 remote_deadline(
 	struct view_remote *remote)
@@ -4061,6 +4064,9 @@ remote_deadline(
 	double due;
 	double wait;
 	uint64_t now;
+	uint64_t media_ns;
+	uint64_t timer_ns;
+	int media;
 	int ready;
 	int timer;
 
@@ -4074,15 +4080,24 @@ remote_deadline(
 	ready = bind_navigation_pending(remote->own->window);
 	if (ready)
 		return now;
+
+	/* A playing video's next picture, or a media element's choice of a resource. */
+	media_ns = UINT64_MAX;
+	media = page_media_timeout(remote->own);
+	if (media >= 0)
+		media_ns = now + (uint64_t)media * 1000000ULL;
+
+	/* The page's next timer, and the sooner of the two. */
 	timer = page_next_timer(remote->own, &due);
 	if (!timer)
-		return UINT64_MAX;
+		return media_ns;
 	wait = due - remote_time(remote);
 	if (wait <= 0.0)
 		return now;
 	if (wait > 3600000.0)
 		wait = 3600000.0;
-	return now + (uint64_t)(wait * 1000000.0);
+	timer_ns = now + (uint64_t)(wait * 1000000.0);
+	return timer_ns < media_ns ? timer_ns : media_ns;
 }
 
 /* The page's clock of a frame, in milliseconds since its page was made. */
