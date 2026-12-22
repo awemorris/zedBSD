@@ -531,6 +531,14 @@ change_name_has_prefix(
  *
  * A layout or a paint that reads an attribute of its own must have it in the
  * names below (or the element in the tags).
+ *
+ * An HTML <img>'s src, srcset and sizes are the exception: the layout reads
+ * only the decoded picture src names (page_image_of), so the page tells
+ * when it changes (the recorder's scope compares the pictures of the old
+ * and new values, the image's load marks one decoded at once).  A layout
+ * that comes to read srcset or sizes, or to tell an image on its way, a
+ * failed one and none apart (the alt text of a broken image), must change
+ * that test, or bring the names back here.
  */
 static int
 change_attribute_direct(
@@ -554,6 +562,10 @@ change_attribute_direct(
 	if (change_name_is(name, "class") || change_name_is(name, "style") || change_name_is(name, "id") ||
 	    change_name_is(name, "role") || change_name_is(name, "title") || change_name_is(name, "tabindex") ||
 	    change_name_has_prefix(name, "aria-") || change_name_has_prefix(name, "data-"))
+		return 0;
+
+	/* An image's sources: the page tells when the picture its box shows changes, and srcset and sizes are read by no layout (above). */
+	if (element->tag == DOM_TAG_IMG && (change_name_is(name, "src") || change_name_is(name, "srcset") || change_name_is(name, "sizes")))
 		return 0;
 
 	/* An attribute of the names the layout and the paint read. */
