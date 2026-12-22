@@ -505,8 +505,9 @@ struct page {
 	uint64_t frames_pruned;
 	/*
 	 * The iframe elements of the page's own document and how deep each is (struct frame_element), found by walking it when
-	 * its generation was frame_elements_generation: kept for as long as the document's generation stays, so that asking
-	 * whether the frames changed does not walk the whole tree each time.
+	 * its embed_generation was frame_elements_generation: kept for as long as that stays (no subtree with an iframe went
+	 * in or out, which is the only way one comes, goes or moves), so that asking whether the frames changed does not
+	 * walk the whole tree each time.
 	 */
 	struct wb_vector frame_elements;
 	uint32_t frame_elements_generation;

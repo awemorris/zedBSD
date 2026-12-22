@@ -1491,7 +1491,9 @@ page_layout_run(
 	/* The styles of every element a tree is made of, made current before it (the previous layout is the one container sizes come from, so after it was moved aside). */
 	page->restyled = 0;
 	if (page_cache_mode() != PAGE_CACHE_OFF) {
+		started = wb_stats_now_us();
 		error = page_lend(page, page_restyle_work, page);
+		wb_stats_add(WB_STAT_STYLE_RESTYLE_US, wb_stats_now_us() - started);
 		if (error != 0)
 			goto cleanup;
 	}

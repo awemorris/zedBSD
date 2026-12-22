@@ -752,13 +752,15 @@ struct dom_document {
 	int keep_removed;
 	/* Grows only when what the lookup tables below hold may change: a subtree that goes in or out holds an HTML iframe or object or an element with a non-empty id, an attribute named id changes, or the whole document changes.  It is not a generation of the tree's shape in general: a child going in or out without those does not grow it. */
 	uint32_t tree_generation;
+	/* Grows only when which HTML iframe and object elements the trees hold, or where, may change: a subtree that goes in or out holds one, a child not known goes in or out, or the whole document changes (it grows with tree_generation, but not for an id). */
+	uint32_t embed_generation;
 	/* Grows when what an SVG reference by id (a <use>, a clip-path, a url(#id) paint) draws may change: an SVG element with an id goes in or out, an SVG element's id changes, or a node under an SVG element with an id changes (change.c). */
 	uint32_t svg_reference_generation;
 	/* Grows when the markup an inline svg's picture is drawn from may change: a node in or under an SVG element changes, goes in or out, or a subtree with an SVG element goes into the document (change.c). */
 	uint32_t svg_markup_generation;
 	/* Grows only when what the document's base URL is made of may change: a subtree that goes in or out holds an HTML base element, an HTML base element's attribute changes, or the whole document changes.  It stays 0 while no HTML base was ever in the document. */
 	unsigned long base_generation;
-	/* The HTML iframe and object elements of the tree, in shadow-including tree order, as of embedders_generation (lookup.c). */
+	/* The HTML iframe and object elements of the tree, in shadow-including tree order, as of embedders_generation (an embed_generation, lookup.c). */
 	struct dom_element **embedders;
 	size_t embedder_count;
 	size_t embedder_capacity;
@@ -858,7 +860,10 @@ void dom_removal_release(struct dom_document *document);
 struct dom_element *dom_embedder_first(struct dom_embedder_cursor *cursor, struct dom_document *document);
 struct dom_element *dom_embedder_next(struct dom_embedder_cursor *cursor);
 int dom_document_named_id(struct dom_document *document, const struct vm_string *name, struct dom_element **element);
-int dom_lookup_affected_by(const struct dom_node *root);
+/* What dom_lookup_affected_by finds in a subtree: an HTML iframe or object, an element with an id. */
+#define DOM_LOOKUP_EMBEDDER	0x1U
+#define DOM_LOOKUP_ID		0x2U
+unsigned dom_lookup_affected_by(const struct dom_node *root);
 void dom_lookup_inserted(struct dom_document *document, struct dom_node *child);
 void dom_lookup_release(struct dom_document *document);
 

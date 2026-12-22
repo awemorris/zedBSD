@@ -8,12 +8,14 @@
 /*
  * What a document remembers about the shape of its tree.
  *
- * Two lists are made by one walk of the tree and kept until what they hold
- * may change (the document's tree_generation, grown by change.c only when a
- * subtree going in or out holds an HTML iframe or object or an element with
- * an id, when an id attribute changes, or when the whole document changes;
- * not on every change of the tree's shape): the HTML iframe and object
- * elements in tree order, and a table of the elements by their id.  What
+ * Two lists are made by walks of the tree and kept until what they hold
+ * may change: the HTML iframe and object elements in tree order, until the
+ * document's embed_generation grows (change.c grows it only when a subtree
+ * going in or out holds such an element, or when the whole document
+ * changes), and a table of the elements by their id, until its
+ * tree_generation grows (as embed_generation does, and also when such a
+ * subtree holds an element with an id or an id attribute changes); neither
+ * grows on every change of the tree's shape.  What
  * asks for them (the timers of the frames, the load of a frame's source, the
  * names a Window answers) asks on every task, and the tree changes far less
  * often than that.  A subtree that comes into the document's tree is
@@ -90,34 +92,35 @@ lookup_is_embedder(
 }
 
 /*
- * Tells whether the subtree of a node that went into the tree or out of it
- * holds what the lists remember: an HTML iframe or object, or an element
- * with an id.  A subtree that does not leaves both lists as they are.
+ * Tells what the subtree of a node that went into the tree or out of it
+ * holds of what the lists remember: DOM_LOOKUP_EMBEDDER for an HTML iframe
+ * or object, DOM_LOOKUP_ID for an element with an id.  A subtree of
+ * neither (0) leaves both lists as they are.
  */
-int
+unsigned
 dom_lookup_affected_by(
 	const struct dom_node *root)
 {
 	const struct dom_node *walk;
 	const struct vm_string *id;
+	unsigned found;
 
-	/* The subtree, the root first. */
+	/* The subtree, the root first, until both are found. */
+	found = 0U;
 	walk = root;
-	while (walk != NULL) {
+	while (walk != NULL && found != (DOM_LOOKUP_EMBEDDER | DOM_LOOKUP_ID)) {
 		if (lookup_is_embedder(walk))
-			return 1;
-		if (walk->type == DOM_ELEMENT) {
+			found |= DOM_LOOKUP_EMBEDDER;
+		if (walk->type == DOM_ELEMENT && (found & DOM_LOOKUP_ID) == 0U) {
 			id = dom_attribute_ascii((const struct dom_element *)walk, "id");
 			if (id != NULL && id->length != 0U)
-				return 1;
+				found |= DOM_LOOKUP_ID;
 		}
 
 		/* The next node below the root, through its shadow trees. */
 		walk = dom_shadow_following(walk, root);
 	}
-
-	/* Nothing the lists know of. */
-	return 0;
+	return found;
 }
 
 /*
@@ -153,7 +156,7 @@ lookup_embedders_make(
 	}
 
 	/* Succeeded: the list is as of the tree now. */
-	document->embedders_generation = document->tree_generation;
+	document->embedders_generation = document->embed_generation;
 	document->embedders_valid = 1;
 	return 0;
 }
@@ -174,10 +177,10 @@ dom_embedder_first(
 	cursor->document = document;
 	cursor->last = NULL;
 	cursor->index = 0;
-	cursor->generation = document->tree_generation;
+	cursor->generation = document->embed_generation;
 	cursor->cached = 0;
 	error = 0;
-	if (!document->embedders_valid || document->embedders_generation != document->tree_generation)
+	if (!document->embedders_valid || document->embedders_generation != document->embed_generation)
 		error = lookup_embedders_make(document);
 
 	/* The list holds them. */
@@ -217,7 +220,7 @@ dom_embedder_next(
 
 	/* The list, while the tree is as it was when the walk started. */
 	if (cursor->cached) {
-		if (document->tree_generation == cursor->generation) {
+		if (document->embed_generation == cursor->generation) {
 			cursor->index++;
 			if (cursor->index >= document->embedder_count) {
 				cursor->last = NULL;
