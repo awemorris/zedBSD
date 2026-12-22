@@ -810,6 +810,7 @@ pointer_press(
 	state->buttons = input->buttons;
 	state->down = NULL;
 	state->click = NULL;
+	state->link = NULL;
 	error = pointer_process_capture(page, state, input, input->button);
 	if (error != 0)
 		return error;
@@ -895,6 +896,7 @@ pointer_release(
 	/* The buttons held now; a capture asked for takes hold first. */
 	state->pressed = NULL;
 	state->click = NULL;
+	state->link = NULL;
 	state->buttons = input->buttons;
 	error = pointer_process_capture(page, state, input, input->button);
 	if (error == 0)
@@ -939,7 +941,8 @@ pointer_release(
 	}
 
 	/* The click goes to the element both the press and the release were in, as the listeners left them. */
-	state->click = pointer_click_target(state->down, target, captured);
+	if (input->button == 0)
+		state->click = pointer_click_target(state->down, target, captured);
 	state->down = NULL;
 
 	/* The last button up ends the press: the mouse events come again, and the capture is given up. */
@@ -1103,6 +1106,7 @@ page_pointer_compat(
 	state = &page->pointers[0];
 	state->down = NULL;
 	state->click = NULL;
+	state->link = NULL;
 	prevented = pointer_touch_prevented(page, contact);
 	error = page_input_target_at(page, pointer->x, pointer->y, what == PAGE_POINTER_PRESS, &target, &blank);
 	if (error != 0 || target == NULL || blank)
@@ -1364,6 +1368,7 @@ pointer_touch_free(
 	state->pressed = NULL;
 	state->down = NULL;
 	state->click = NULL;
+	state->link = NULL;
 }
 
 /*

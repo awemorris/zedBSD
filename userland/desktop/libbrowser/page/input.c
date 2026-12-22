@@ -106,7 +106,8 @@ static int input_scope_order(struct page *page, struct layout_tree *tree, struct
 static int input_activate_control(struct page *page, struct dom_element *element, struct wb_buffer *href, int *found);
 static int input_element_at(struct page *page, int x, int y, int deep, int make, struct dom_node **target, int *blank);
 static int input_mouse_event_at(struct page *page, struct dom_node *target, const char *type, const struct page_pointer *pointer, int *canceled);
-static int pointer_in_document(const struct dom_node *node);
+static int input_in_document(const struct dom_node *node);
+static struct dom_node *input_anchor_of(struct page *page, struct dom_node *node);
 
 /*
  * Fires a mouse event of a type (click, auxclick, contextmenu) at the
@@ -148,11 +149,13 @@ page_mouse_click(
 	if (pointer->contact != 0U)
 		return page_mouse_event(page, "click", pointer, canceled);
 
-	/* The mouse's, while the element is in its document. */
+	/* The mouse's, while the element is in its document; the link around it is found now, as the listeners may take both out of the document. */
 	*canceled = 1;
+	page->pointers[0].link = NULL;
 	target = page->pointers[0].click;
-	if (target == NULL || !pointer_in_document(target))
+	if (target == NULL || !input_in_document(target))
 		return 0;
+	page->pointers[0].link = input_anchor_of(page, target);
 	*canceled = 0;
 	return input_mouse_event_at(page, target, "click", pointer, canceled);
 }
@@ -1573,6 +1576,7 @@ page_click_activate(
 	int *follow)
 {
 	struct dom_node *target;
+	struct dom_node *link;
 	int blank;
 	int error;
 
@@ -1581,9 +1585,18 @@ page_click_activate(
 	blank = 0;
 	if (pointer->contact == 0U) {
 		target = page->pointers[0].click;
+		link = page->pointers[0].link;
 		page->pointers[0].click = NULL;
-		if (target == NULL || !pointer_in_document(target))
+		page->pointers[0].link = NULL;
+		if (target == NULL)
 			return 0;
+
+		/* Out of the document, the element still follows the link around it (a link may be followed when it is not in the document); a control or an area does nothing then. */
+		if (!input_in_document(target)) {
+			if (link == NULL)
+				return 0;
+			target = link;
+		}
 	} else {
 		error = input_element_at(page, pointer->x, pointer->y, 1, 0, &target, &blank);
 		if (error != 0)
@@ -1603,9 +1616,29 @@ page_click_activate(
 	return 0;
 }
 
+/* Finds the nearest <a> with an href among a node's inclusive ancestors in the flat tree (NULL for none). */
+static struct dom_node *
+input_anchor_of(
+	struct page *page,
+	struct dom_node *node)
+{
+	struct dom_attribute *attribute;
+	int depth;
+
+	/* The node, then its ancestors. */
+	for (depth = 0; node != NULL && depth < INPUT_DEPTH; depth++) {
+		if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_A) && input_has_attribute(page, (const struct dom_element *)node, "href", &attribute))
+			return node;
+		node = dom_flat_parent(node);
+	}
+
+	/* No link around it. */
+	return NULL;
+}
+
 /* Tells whether a node is in its document's tree. */
 static int
-pointer_in_document(
+input_in_document(
 	const struct dom_node *node)
 {
 	return node->document != NULL && dom_is_connected(node);

@@ -321,6 +321,8 @@ struct page_pointer_state {
 	/* The element the mouse's press landed on, which the click of its release needs (NULL for none), and the element that click goes to, which the release chose (NULL: no click). */
 	struct dom_node *down;
 	struct dom_node *click;
+	/* The link around that element when the click was fired (NULL for none), which the click follows when its listeners took the element out of the document. */
+	struct dom_node *link;
 };
 
 /* The fingers that were lifted, whose pointerdown's cancelation the tap that follows still asks (touch_prevents). */

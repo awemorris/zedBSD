@@ -8421,8 +8421,11 @@ view_click(
 	if (error != 0)
 		return error;
 	view_changed(view);
-	if (canceled)
+	if (canceled) {
+		view->page->pointers[0].click = NULL;
+		view->page->pointers[0].link = NULL;
 		return 0;
+	}
 
 	/* A page the listeners changed is laid out again before the element the click landed on is looked for. */
 	error = view_update(view);
