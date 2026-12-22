@@ -107,13 +107,17 @@ struct motion_value {
 	struct css_length length;
 };
 
-/* A transition that runs: its values, when it started (seconds of the clock) and its length, delay and timing function. */
+/*
+ * A transition that runs: its values, when it started (seconds of the clock) and its length, delay and timing function; one made
+ * since the last frame is pending (its start follows the clock until the next frame fixes it).
+ */
 struct motion_run {
 	struct motion_value from;
 	struct motion_value to;
 	double start;
 	double duration;
 	double delay;
+	int pending;
 	char timing[MOTION_TIMING];
 };
 
@@ -133,7 +137,8 @@ struct motion_channel {
  * The element's record.  The animation's: its name (a copy of the units of the atom), the time it began (seconds of the clock), how
  * long it had run when it was paused (-1 while it runs), the time it ends (infinity for an endless one), the channels its keyframes
  * give a value now (a bit each), whether the style asked for it in the computation under way (anim_seen), and whether the page is to
- * ask for frames for it (anim_live): its values move, it is not paused and its time is not out.
+ * ask for frames for it (anim_live): its values move, it is not paused and its time is not out.  One that began since the last frame
+ * is pending (anim_pending): its start follows the clock until the next frame fixes it, and it asks for that frame.
  */
 struct motion_record {
 	struct dom_element *element;
@@ -148,6 +153,7 @@ struct motion_record {
 	int anim_seen;
 	int anim_timed;
 	int anim_live;
+	int anim_pending;
 };
 
 /* The table: open addressing on the element's address (a power of two of slots), a removal moving the ones behind it back. */
@@ -1112,6 +1118,7 @@ motion_channel_apply(
 				return error;
 			}
 			fresh->start = now;
+			fresh->pending = 1;
 			fresh->duration = item->duration;
 			fresh->delay = item->delay;
 			snprintf(fresh->timing, sizeof(fresh->timing), "%s", item->timing);
@@ -1130,6 +1137,8 @@ motion_channel_apply(
 	run = channel->run;
 	if (run == NULL)
 		return 0;
+	if (run->pending)
+		run->start = now;
 	if (now - run->start - run->delay >= run->duration) {
 		motion_run_free(run);
 		channel->run = NULL;
@@ -1509,7 +1518,10 @@ css_motions_animation_progress(
 			record->anim_name[index] = vm_string_at(style->animation_name, index);
 		record->anim_start = now;
 		record->anim_held = -1.0;
+		record->anim_pending = 1;
 	}
+	if (record->anim_pending && record->anim_held < 0.0)
+		record->anim_start = now;
 	if (style->animation_paused) {
 		if (record->anim_held < 0.0)
 			record->anim_held = now - record->anim_start;
@@ -1574,7 +1586,43 @@ css_motions_animation_apply(
 	if (record == NULL)
 		return;
 	record->anim_mask = mask;
-	record->anim_live = record->anim_timed && moves;
+	record->anim_live = record->anim_timed && (moves || record->anim_pending);
+}
+
+/*
+ * The animations and transitions that began since the last frame start at this one (the pending play of Web Animations): their
+ * time runs from now.
+ */
+void
+css_motions_start_pending(
+	struct css_motions *motions)
+{
+	struct motion_record *record;
+	struct motion_run *run;
+	double now;
+	size_t index;
+	int kind;
+
+	now = motion_now(motions);
+	for (index = 0; index < motions->capacity; index++) {
+		record = motions->slots[index];
+		if (record == NULL)
+			continue;
+		for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
+			run = record->channel[kind].run;
+			if (run != NULL && run->pending) {
+				run->pending = 0;
+				run->start = now;
+			}
+		}
+		if (!record->anim_pending)
+			continue;
+		record->anim_pending = 0;
+		if (record->anim_held >= 0.0)
+			continue;
+		record->anim_end += now - record->anim_start;
+		record->anim_start = now;
+	}
 }
 
 /* Mixes the value a channel has in two styles at t (0 is a, 1 is b) into a style, as the engine's shared value; ENOMEM leaves it as it was. */

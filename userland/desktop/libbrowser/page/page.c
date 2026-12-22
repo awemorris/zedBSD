@@ -3179,6 +3179,7 @@ page_animation_tick(
 	page = context;
 	if (page->motions == NULL)
 		return 0;
+	css_motions_start_pending(page->motions);
 	return css_motions_mark(page->motions);
 }
 
