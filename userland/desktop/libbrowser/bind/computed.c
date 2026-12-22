@@ -222,6 +222,7 @@ enum computed_property {
 	COMPUTED_OBJECT_POSITION,
 	COMPUTED_TRANSFORM_ORIGIN,
 	COMPUTED_STROKE_WIDTH,
+	COMPUTED_MASK_IMAGE,
 
 	/* The flow-relative properties, six families of four (inline-start, inline-end, block-start, block-end): margin, padding, inset, border width, style and color. */
 	COMPUTED_LOGICAL_FIRST,
@@ -407,7 +408,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "backface-visibility", "visible" },
 	{ "perspective", "none" },
 	{ "transform-style", "flat" },
-	{ "mask-image", "none" },
 	/* The engine places every background image in the padding box. */
 	{ "background-origin", "padding-box" },
 	{ "list-style-image", "none" },
@@ -530,6 +530,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "background-position-x", COMPUTED_BACKGROUND_POSITION_X },
 	{ "background-position-y", COMPUTED_BACKGROUND_POSITION_Y },
 	{ "background-size", COMPUTED_BACKGROUND_SIZE },
+	{ "mask-image", COMPUTED_MASK_IMAGE },
 	{ "opacity", COMPUTED_OPACITY },
 	{ "box-shadow", COMPUTED_BOX_SHADOW },
 	{ "text-shadow", COMPUTED_TEXT_SHADOW },
@@ -3270,7 +3271,8 @@ bind_computed_smooth(
 	case COMPUTED_BORDER_IMAGE_WIDTH:
 	case COMPUTED_BORDER_IMAGE_OUTSET:
 	case COMPUTED_BORDER_IMAGE_REPEAT:
-		/* A border image changes at once. */
+	case COMPUTED_MASK_IMAGE:
+		/* A border image and a mask's image change at once. */
 		return 0;
 	case COMPUTED_VISIBILITY:
 		return 1;
@@ -3601,6 +3603,15 @@ computed_write_keyword(
 		break;
 	case COMPUTED_SHAPE_OUTSIDE:
 		error = computed_shape_outside(style->shape_outside, out);
+		break;
+	case COMPUTED_MASK_IMAGE:
+		/* The mask's first layer, the only one the engine keeps: a gradient, the URL in quotes, or none. */
+		if (style->mask_gradient != NULL)
+			error = computed_gradient(style->mask_gradient, out);
+		else if (style->mask_image != NULL)
+			error = computed_write_url(style->mask_image, out);
+		else
+			error = computed_ascii("none", out);
 		break;
 	case COMPUTED_BORDER_IMAGE_SOURCE:
 	case COMPUTED_BORDER_IMAGE_SLICE:
