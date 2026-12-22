@@ -2679,11 +2679,12 @@ struct page_transition_cache {
 	struct page_transition_plan plans[PAGE_TRANSITION_SLOTS];
 };
 
-/* The pass of the layouts being reported. */
+/* The pass of the layouts being reported, and whether an element of display: contents it reported has a transition (it has no box to tell). */
 struct page_transition_pass {
 	struct page *page;
 	uint32_t number;
 	struct page_transition_cache *cache;
+	int contents_found;
 };
 
 /* The entries being made for a plan. */
@@ -3052,21 +3053,21 @@ page_transition_forget(
 }
 
 /*
- * Reports the properties of one box's transition: a property that was reported by the pass before and has another value now starts its
- * events; the others are only remembered.  Gives the status of the prelude's call, or ENOMEM when a record cannot be kept.
+ * Reports the properties of one element's transition (with the style its box was given, or the element's own when it has no box): a
+ * property that was reported by the pass before and has another value now starts its events; the others are only remembered.  Gives the
+ * status of the prelude's call, or ENOMEM when a record cannot be kept.
  */
 static int
 page_transition_report(
 	struct page_transition_pass *pass,
-	const struct layout_box *box,
+	struct dom_element *element,
+	const struct css_style *given,
 	const struct page_transition_plan *plan)
 {
 	const struct page_transition_entry *entry;
 	struct dom_transition_record *record;
 	const struct css_style *cascaded;
-	const struct css_style *given;
 	struct css_style unmoved;
-	struct dom_element *element;
 	const struct css_style *style;
 	size_t index;
 	double key;
@@ -3075,9 +3076,7 @@ page_transition_report(
 	int changed;
 	int status;
 
-	/* A value a running transition moves is the cascade's here: the transition's own frames are no change.  A box cut around its blocks changes as its style was given. */
-	element = (struct dom_element *)box->node;
-	given = box->split_style != NULL ? box->split_style : box->style;
+	/* A value a running transition moves is the cascade's here: the transition's own frames are no change. */
 	cascaded = NULL;
 	for (index = 0; index < plan->count; index++) {
 		entry = &plan->entries[index];
@@ -3120,9 +3119,10 @@ page_transition_report(
 /*
  * The style of an element changes (told by the engine, with the style it kept and the one that takes its place): the properties that
  * have a transition in the new style and a different value from the old one are recorded with the old value as the last pass's, so
- * that the next pass starts their events.  Only an element that had a box in the last layout is looked at (an element that was not
- * shown has no value to change from), and a property the last layout already reported keeps that report; nothing is recorded while the
- * boxes are walked to tell the transitions (the walk writes the records of its pass then).  Runs no script.
+ * that the next pass starts their events.  Only an element the last layout showed is looked at (it had a box, or it is of display:
+ * contents above one; an element that was not shown has no value to change from), and a property the last layout already reported
+ * keeps that report; nothing is recorded while the boxes are walked to tell the transitions (the walk writes the records of its pass
+ * then).  Runs no script.
  */
 static void
 page_style_restyling(
@@ -3177,8 +3177,52 @@ page_style_restyling(
 }
 
 /*
+ * Reports the transitions of the elements of display: contents above a node that has a box: they have none of their own (their children's
+ * boxes go to their parent's), and are shown when their children are.  Each is marked as the walk marks an element it found a box for, so
+ * it is reported once; the climb ends at an element the pass marked, or at one that is not of display: contents.  Stops at a status the
+ * prelude's call gave.
+ */
+static int
+page_transitions_contents(
+	struct page_transition_pass *pass,
+	const struct dom_node *node)
+{
+	const struct page_transition_plan *plan;
+	const struct css_style *kept;
+	struct dom_element *element;
+	struct dom_node *up;
+	int depth;
+	int status;
+
+	up = node->parent;
+	for (depth = 0; depth <= LAYOUT_DEPTH_MAX && up != NULL && up->type == DOM_ELEMENT; depth++) {
+		element = (struct dom_element *)up;
+		if (element->transition_box_pass == pass->number)
+			return 0;
+		kept = css_engine_kept_style(pass->page->css, element);
+		if (kept == NULL || kept->display != CSS_DISPLAY_CONTENTS)
+			return 0;
+		element->transition_box_pass = pass->number;
+		if (kept->transition_duration != NULL || element->transition_count != 0U)
+			pass->contents_found = 1;
+		if (kept->transition_duration != NULL) {
+			status = page_transition_plan(pass->cache, kept, &plan);
+			if (status == 0)
+				status = page_transition_report(pass, element, kept, plan);
+			if (status != 0)
+				return status;
+		} else if (element->transition_count != 0U) {
+			page_transition_forget(element, pass->number);
+		}
+		up = up->parent;
+	}
+	return 0;
+}
+
+/*
  * Reports the boxes that have a transition (a duration and a delay that make a positive time) to the prelude, which starts the events of
- * a property whose value changed.  Stops at a status the prelude's call gave (the page ended, or no memory).
+ * a property whose value changed, and the elements of display: contents above them.  Stops at a status the prelude's call gave (the page
+ * ended, or no memory).
  */
 static int
 page_transitions_walk(
@@ -3194,13 +3238,19 @@ page_transitions_walk(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
 	for (child = box; child != NULL; child = child->next) {
+		if (child->node != NULL && !child->vt_tree && child->continuation == 0 && child->split_of == NULL) {
+			status = page_transitions_contents(pass, child->node);
+			if (status != 0)
+				return status;
+		}
 		if (child->node != NULL && child->node->type == DOM_ELEMENT && !child->vt_tree && child->continuation == 0 && child->split_of == NULL) {
 			element = (struct dom_element *)child->node;
 			element->transition_box_pass = pass->number;
 			if (child->style->transition_duration != NULL) {
+				/* A box cut around its blocks changes as its style was given. */
 				status = page_transition_plan(pass->cache, child->style, &plan);
 				if (status == 0)
-					status = page_transition_report(pass, child, plan);
+					status = page_transition_report(pass, element, child->split_style != NULL ? child->split_style : child->style, plan);
 				if (status != 0)
 					return status;
 			} else if (element->transition_count != 0U) {
@@ -3266,8 +3316,11 @@ page_animations_sync(
 	if (pass.cache != NULL) {
 		pass.page = page;
 		pass.number = bind_transition_begin(page->window);
+		pass.contents_found = 0;
 		if (page_transitions_walk(&pass, page->layout.root, 0) == 0) {
 			bind_transition_end(page->window);
+			if (pass.contents_found)
+				found = 1;
 
 			/* An element that is not shown (it is display: none, or below an element that is) has no transition or animation going. */
 			css_motions_forget_unshown(page->motions, page_motion_shown, &pass);
@@ -3276,7 +3329,7 @@ page_animations_sync(
 		}
 	}
 
-	/* No box has an animation or a transition: a tree whose boxes only take new painted values has none to tell either. */
+	/* No box (nor element of display: contents) has an animation or a transition: a tree whose boxes only take new painted values has none to tell either. */
 	page->motions_none = !found;
 
 	/* A transition or animation that runs needs a frame after each one, until it ends. */
