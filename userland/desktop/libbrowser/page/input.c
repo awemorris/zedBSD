@@ -420,7 +420,8 @@ page_focus_at(
 
 /*
  * Moves the focus to what the mouse's press landed on, as its pointer events found it; the node the listeners took out
- * of the document, or a press the page did not keep, is looked for again at the point (page_focus_at).
+ * of the document (or whose document the page no longer shows, as when they took out its iframe), or a press the page
+ * did not keep, is looked for again at the point (page_focus_at).
  */
 int
 page_focus_pressed(
@@ -433,7 +434,7 @@ page_focus_pressed(
 	/* The node the press landed on, taken only once. */
 	node = page->pointers[0].pressed;
 	page->pointers[0].pressed = NULL;
-	if (node == NULL || node->document == NULL || !dom_is_connected(node))
+	if (node == NULL || node->document == NULL || !dom_is_connected(node) || !input_shown_document(page, node->document, NULL))
 		return page_focus_at(page, x, y);
 	return input_focus_node(page, node, x, y);
 }
@@ -1331,6 +1332,8 @@ page_activate_focused(
  * click itself was fired and not canceled): a checkbox or radio button
  * changes, a submit button submits its form (the form's window does it
  * through its script side, so *found stays 0 and href is not used).
+ * *activated says the control took the click's activation, which then
+ * follows no link around it.
  */
 static int
 input_click_control(
@@ -1339,13 +1342,15 @@ input_click_control(
 	int x,
 	int y,
 	struct wb_buffer *href,
-	int *found)
+	int *found,
+	int *activated)
 {
 	int handled;
 	int error;
 
 	/* The element. */
 	*found = 0;
+	*activated = 0;
 	if (node == NULL || node->type != DOM_ELEMENT)
 		return 0;
 
@@ -1355,7 +1360,7 @@ input_click_control(
 		return 0;
 
 	/* Its activation as a control (nothing for another element). */
-	error = page_activate_control(page, (struct dom_element *)node, 0, href, found, &handled);
+	error = page_activate_control(page, (struct dom_element *)node, 0, href, found, activated);
 	if (error != 0)
 		return error;
 
@@ -1376,11 +1381,12 @@ page_click_control(
 	int *found)
 {
 	struct dom_node *node;
+	int activated;
 
 	/* The element under the point. */
 	*found = 0;
 	node = page_input_element_at(page, x, y, 0);
-	return input_click_control(page, node, x, y, href, found);
+	return input_click_control(page, node, x, y, href, found, &activated);
 }
 
 /* Follows the link a click landed in by the activation of the clicked element's own window. */
@@ -1475,6 +1481,7 @@ input_click_run(
 	struct wb_buffer *href,
 	int *follow)
 {
+	int activated;
 	int found;
 	int error;
 
@@ -1484,13 +1491,17 @@ input_click_run(
 		return error;
 
 	/* A form control under the click does what it does (a submit button's form goes where it submits). */
-	error = input_click_control(page, target, x, y, href, &found);
+	error = input_click_control(page, target, x, y, href, &found, &activated);
 	if (error != 0)
 		return error;
 	if (found) {
 		*follow = 1;
 		return 0;
 	}
+
+	/* A control that took the click's activation (a checkbox that changed, a form submitted) follows no link around it. */
+	if (activated)
+		return 0;
 
 	/* A link that names a browsing context to open in, or one the page's window follows, is followed by the page's script. */
 	error = input_click_follow_targeted(page, target, &found);

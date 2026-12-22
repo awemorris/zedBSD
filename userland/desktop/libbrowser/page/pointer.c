@@ -716,6 +716,9 @@ pointer_press(
 	int blank;
 	int error;
 
+	/* No press is kept until this one finds its element (an earlier press's node is not used for this one's focus). */
+	state->pressed = NULL;
+
 	/* The buttons held now; a capture asked for takes hold first.  A press goes into a blank document (its context is made). */
 	before = state->buttons;
 	state->buttons = input->buttons;
@@ -727,7 +730,6 @@ pointer_press(
 		return error;
 
 	/* The press moves the focus to the element it landed on (not one the pointer's capture chose). */
-	state->pressed = NULL;
 	if (state->capture == NULL && !blank)
 		state->pressed = target;
 
