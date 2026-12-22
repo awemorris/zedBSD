@@ -244,8 +244,12 @@ ghci_memory_free(
  * may still reach (until the GPU is reset or bus mastering is off), one
  * a display may still read (scan_unsure, until that display is seen to
  * turn or bus mastering is off), or one whose free failed (until a later
- * release tries again).  The caller holds the device's lock or owns the
- * device alone.
+ * release tries again).  A run a command placed on the ring of a device
+ * not lost may still write carries no mark: the next release frees it
+ * (a display's turn, a recovery's end or the stop), so the caller must
+ * know that every such release comes after the command ran (a turn's
+ * dark command placed after it, or a reset).  The caller holds the
+ * device's lock or owns the device alone.
  */
 void
 ghci_memory_quarantine(

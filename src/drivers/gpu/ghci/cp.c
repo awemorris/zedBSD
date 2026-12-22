@@ -1019,7 +1019,10 @@ ghci_cp_await_fence(
 
 /*
  * Empties the ring as a reset left it: RING_WPTR and RING_RPTR are 0
- * and no submission is outstanding.  The caller holds cp_lock.
+ * and no submission is outstanding.  Only for a ring a reset that ended
+ * left IDLE, before it runs: on a running ring the write of RING_WPTR is
+ * a doorbell that winds the write index back to 0.  The caller holds
+ * cp_lock.
  */
 void
 ghci_cp_ring_reset(

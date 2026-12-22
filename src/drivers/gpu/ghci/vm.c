@@ -1010,15 +1010,19 @@ ghci_vm_reclaim(
 }
 
 /*
- * Finds the culprits of a fault (the recovery's step 2): with a walker,
- * the session the fault names when the fault is one a session's work
- * causes, and every confirmed open session the device no longer shows
- * active (the processor reported only the first fault);
- * without a walker, the session of the first submission whose fence the
- * device had not written.  Faults of the processor itself and of session
- * 0 have no culprit.  Each culprit becomes
- * FAULTED.  The caller holds the device's lock and cp_lock.  Returns the
- * number of culprits.
+ * Finds the culprits of a fault (the recovery's step 2).  Without
+ * isolation every session runs as session 0: a fault of a kind the work
+ * causes (an invalid operation, a protection, page or permission fault,
+ * or a watchdog expiry) has as its culprit the open session of the first
+ * submission whose fence the device had not written, and none when that
+ * submission is the driver's own.  With isolation the culprit is the
+ * client session the fault names, whatever its kind, but for the kinds
+ * that are the bus's or the driver's (none, a bus error, a locked
+ * register), when that session is open or waits for its replay; a fault
+ * that names session 0 (the device's own and session 0's) has none.
+ * active and halted are not used.  Each culprit becomes FAULTED.  The
+ * caller holds the device's lock and cp_lock.  Returns the number of
+ * culprits.
  */
 int
 ghci_vm_find_culprits(
@@ -1032,7 +1036,6 @@ ghci_vm_find_culprits(
 	struct ghci_submit_entry *entry;
 	struct ghci_vm *vm;
 	uint32_t kind;
-	uint32_t unit;
 	uint32_t session;
 	unsigned index;
 	int attributable;
@@ -1045,14 +1048,12 @@ ghci_vm_find_culprits(
 
 	/*
 	 * Values referenced: amaterrace-gpu d9252e4 docs/ghci.md (section
-	 * 3.5, FAULT_INFO's kinds and units: a unit other than the processor
-	 * reporting an invalid operation, a protection, page or permission
-	 * fault is the session's work, as is a watchdog expiry; the
-	 * processor's own faults are the driver's or the device's).
+	 * 3.5, FAULT_INFO's kinds: an invalid operation, a protection, page
+	 * or permission fault and a watchdog expiry are the work's, whatever
+	 * unit reports them; without isolation the other kinds have no
+	 * culprit).
 	 */
 	kind = fault_info & GHCI_FAULT_KIND_MASK;
-	unit = (fault_info >> GHCI_FAULT_UNIT_SHIFT) & GHCI_FAULT_UNIT_MASK;
-	(void)unit;
 	session = fault_session & 0xFFFFU;
 	attributable = kind == GHCI_FAULT_KIND_WATCHDOG ||
 	    kind == GHCI_FAULT_KIND_INVALID_OP ||
@@ -1536,9 +1537,14 @@ ghci_vm_mmu_start(
 		error = ghci_cp_await_fence(device, ticket.seq, GHCI_LIVENESS_MS);
 	if (error != 0) {
 		/*
-		 * The record goes back when the query was never placed; once it
-		 * was, the processor may still write it, and it waits in the
-		 * quarantine for the stop's reset.
+		 * The record goes back when the query was never placed.  Once it
+		 * was, the processor may still write it, and it joins the
+		 * quarantine unmarked: nothing there keeps it until a reset, and
+		 * the next release on a device not lost frees it.  On this path
+		 * that is a display's turn in the detach or the release after the
+		 * stop's reset.  A turn is seen only when a dark command
+		 * completes, and that command is placed on the ring after the
+		 * query, so the query has run by then.
 		 */
 		kern_logf("ghci: %s: page-table sizes not written (%d)\n", device->name, error);
 		if (asked)
