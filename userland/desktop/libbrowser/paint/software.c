@@ -2957,7 +2957,7 @@ software_image(
 				continue;
 			}
 			coverage_x = software_overlap(left, right, x);
-			if (direct) {
+			if (direct || item->nearest) {
 				u = (int)floorf(((float)x + 0.5f - origin_x) * scale_x);
 				if (u < 0)
 					u = 0;

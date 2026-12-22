@@ -235,6 +235,7 @@ static const struct values_name values_names[] = {
 	{ "text-transform", CSS_PROP_TEXT_TRANSFORM },
 	{ "cursor", CSS_PROP_CURSOR },
 	{ "pointer-events", CSS_PROP_POINTER_EVENTS },
+	{ "image-rendering", CSS_PROP_IMAGE_RENDERING },
 	{ "text-decoration-line", CSS_PROP_TEXT_DECORATION_LINE },
 	{ "text-decoration-style", CSS_PROP_TEXT_DECORATION_STYLE },
 	{ "text-decoration-skip-ink", CSS_PROP_TEXT_DECORATION_SKIP_INK },
@@ -904,6 +905,15 @@ static const struct values_keyword values_dominant_baseline[] = {
 	{ "ideographic", 6 },
 	{ "text-before-edge", 7 },
 	{ "text-after-edge", 8 },
+	{ NULL, 0 }
+};
+
+/* The keywords of image-rendering, those Chrome takes. */
+static const struct values_keyword values_image_rendering[] = {
+	{ "auto", 0 },
+	{ "pixelated", 1 },
+	{ "crisp-edges", 2 },
+	{ "-webkit-optimize-contrast", 3 },
 	{ NULL, 0 }
 };
 
@@ -3963,6 +3973,9 @@ values_single(
 		break;
 	case CSS_PROP_POINTER_EVENTS:
 		table = values_pointer_events;
+		break;
+	case CSS_PROP_IMAGE_RENDERING:
+		table = values_image_rendering;
 		break;
 	case CSS_PROP_STROKE_LINECAP:
 		table = values_stroke_linecap;

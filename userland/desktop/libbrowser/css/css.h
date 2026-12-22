@@ -1563,6 +1563,8 @@ struct css_style {
 	int cursor;
 	/* pointer-events: 0 auto (and the SVG values, which hit like it here), 1 none (the box is not the target of the pointer). */
 	int pointer_events;
+	/* image-rendering: 0 auto (and -webkit-optimize-contrast, which Chrome smooths like it), 1 pixelated, 2 crisp-edges (an image is scaled by its nearest texels), 3 -webkit-optimize-contrast (named apart only for the computed value). */
+	int image_rendering;
 	/* The lines of text decoration its text draws (CSS_DECORATION_UNDERLINE, _OVERLINE and _LINE_THROUGH): those its text-decoration-line sets, and those its parent carries on to it (the cascade decides where they stop). */
 	int underline;
 	int text_decoration_line;

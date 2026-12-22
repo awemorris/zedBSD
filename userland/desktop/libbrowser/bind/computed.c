@@ -101,6 +101,7 @@ enum computed_property {
 	COMPUTED_WHITE_SPACE,
 	COMPUTED_CURSOR,
 	COMPUTED_POINTER_EVENTS,
+	COMPUTED_IMAGE_RENDERING,
 	COMPUTED_VERTICAL_ALIGN,
 	COMPUTED_LIST_STYLE_TYPE,
 	COMPUTED_LIST_STYLE_POSITION,
@@ -410,7 +411,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "accent-color", "auto" },
 	{ "forced-color-adjust", "auto" },
 	{ "print-color-adjust", "economy" },
-	{ "image-rendering", "auto" },
 	{ "backface-visibility", "visible" },
 	{ "perspective", "none" },
 	{ "transform-style", "flat" },
@@ -575,6 +575,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "overflow-wrap", COMPUTED_OVERFLOW_WRAP },
 	{ "cursor", COMPUTED_CURSOR },
 	{ "pointer-events", COMPUTED_POINTER_EVENTS },
+	{ "image-rendering", COMPUTED_IMAGE_RENDERING },
 	{ "vertical-align", COMPUTED_VERTICAL_ALIGN },
 	{ "list-style-type", COMPUTED_LIST_STYLE_TYPE },
 	{ "list-style-position", COMPUTED_LIST_STYLE_POSITION },
@@ -696,6 +697,9 @@ static const char *const computed_visibilities[] = { "visible", "hidden" };
 
 /* The names of pointer-events, by its computed number (the SVG values compute to auto here). */
 static const char *const computed_pointer_events[] = { "auto", "none" };
+
+/* The names of image-rendering, by its computed number. */
+static const char *const computed_image_renderings[] = { "auto", "pixelated", "crisp-edges", "-webkit-optimize-contrast" };
 
 /* The names of overflow, by enum css_overflow. */
 static const char *const computed_overflows[] = { "visible", "hidden", "clip", "scroll", "auto" };
@@ -3355,7 +3359,7 @@ bind_computed_smooth(
 	static const short keywords[][2] = {
 		{ COMPUTED_DISPLAY, COMPUTED_CONTENT_VISIBILITY }, { COMPUTED_BORDER_TOP_STYLE, COMPUTED_BORDER_LEFT_STYLE },
 		{ COMPUTED_OUTLINE_STYLE, COMPUTED_OUTLINE_STYLE }, { COMPUTED_FONT_STYLE, COMPUTED_FONT_FAMILY },
-		{ COMPUTED_TEXT_ALIGN, COMPUTED_TEXT_ALIGN }, { COMPUTED_DIRECTION, COMPUTED_POINTER_EVENTS },
+		{ COMPUTED_TEXT_ALIGN, COMPUTED_TEXT_ALIGN }, { COMPUTED_DIRECTION, COMPUTED_IMAGE_RENDERING },
 		{ COMPUTED_LIST_STYLE_TYPE, COMPUTED_TABLE_LAYOUT }, { COMPUTED_COLUMN_FILL, COMPUTED_FLEX_WRAP },
 		{ COMPUTED_JUSTIFY_CONTENT, COMPUTED_ALIGN_CONTENT }, { COMPUTED_TEXT_TRANSFORM, COMPUTED_TEXT_TRANSFORM },
 		{ COMPUTED_TEXT_DECORATION_LINE, COMPUTED_TEXT_DECORATION_SKIP_INK }, { COMPUTED_WRITING_MODE, COMPUTED_TEXT_ORIENTATION },
@@ -3829,6 +3833,9 @@ computed_write_keyword(
 		break;
 	case COMPUTED_POINTER_EVENTS:
 		error = computed_name(computed_pointer_events, 2, style->pointer_events, out);
+		break;
+	case COMPUTED_IMAGE_RENDERING:
+		error = computed_name(computed_image_renderings, 4, style->image_rendering, out);
 		break;
 	case COMPUTED_TEXT_TRANSFORM:
 		/* Serialize the actual cascaded keyword in CSS and camel-case accessors alike. */

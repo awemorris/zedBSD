@@ -4025,6 +4025,10 @@ gpu_image_finish(
 {
 	instance->atlas[2] = GPU_KIND_IMAGE;
 
+	/* An image scaled by its nearest texels reads the texel under each pixel's centre. */
+	if (item->nearest)
+		instance->shape[0] = 1.0f;
+
 	/* The image's alpha scales its texels'; a mask's texels cover the item's color. */
 	instance->color[3] = (float)(item->color >> 24) / 255.0f;
 	if (item->tint) {
