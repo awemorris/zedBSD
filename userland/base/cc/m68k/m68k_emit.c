@@ -1031,6 +1031,10 @@ m68k_emit_inst(
 		m68k_emit_line0(out, "rts");
 		break;
 
+	case M68K_ILLEGAL:
+		m68k_emit_line0(out, "illegal");
+		break;
+
 	case M68K_LINK:
 		/* A frame of up to 32 KiB takes the word form and a larger one the long form. */
 		suffix = "w";

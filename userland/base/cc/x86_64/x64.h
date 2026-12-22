@@ -83,6 +83,8 @@ enum x64_op {
 	X64_MFENCE, X64_TLS_GD, X64_FS_BASE,
 	/* An inline assembly statement: no operands; cg_inst.inline_asm describes it. */
 	X64_ASM,
+	/* ud2: no operands; the trap of __builtin_trap */
+	X64_UD2,
 	X64_OP_LIMIT
 };
 

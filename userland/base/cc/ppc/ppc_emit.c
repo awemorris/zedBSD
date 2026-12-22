@@ -946,6 +946,8 @@ ppc_plain_mnemonic(
 		return "lwsync";
 	case PPC_ISYNC:
 		return "isync";
+	case PPC_TRAP:
+		return "trap";
 	case PPC_FADD:
 		if (single)
 			return "fadds";

@@ -832,7 +832,7 @@ static const char *const opcode_names[X64_OP_LIMIT] = {
 	"FLD", "FSTP", "FILD", "FISTP", "FARITH", "FCHS", "FUCOMIP", "FPOP",
 	"FNSTCW", "FLDCW",
 	"XCHG", "LOCK_XADD", "LOCK_CMPXCHG", "LOCK_ADD", "LOCK_AND", "LOCK_OR", "LOCK_XOR",
-	"MFENCE", "TLS_GD", "FS_BASE", "ASM"
+	"MFENCE", "TLS_GD", "FS_BASE", "ASM", "UD2"
 };
 
 /*
@@ -842,7 +842,7 @@ static const char *const opcode_names[X64_OP_LIMIT] = {
  */
 static const unsigned excluded_forms[] = {
 	X64_XCHG, X64_LOCK_XADD, X64_LOCK_CMPXCHG, X64_LOCK_ADD, X64_LOCK_AND, X64_LOCK_OR, X64_LOCK_XOR,
-	X64_MFENCE, X64_FS_BASE, X64_TLS_GD, X64_ASM
+	X64_MFENCE, X64_FS_BASE, X64_TLS_GD, X64_ASM, X64_UD2
 };
 
 /*

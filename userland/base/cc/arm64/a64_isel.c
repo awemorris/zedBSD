@@ -521,6 +521,7 @@ a64_operand_info(
 	case A64_BCOND:
 	case A64_JT_TARGET:
 	case A64_DMB:
+	case A64_TRAP:
 		break;
 
 	case A64_BL:
@@ -1355,7 +1356,10 @@ a64_lower_inst(
 		break;
 
 	case IR_UNREACHABLE:
-		/* Nothing can reach here; a branch to itself keeps the block well formed. */
+		/* Nothing can reach here; a branch to itself keeps the block well formed, after the trap when there is one. */
+		if ((inst->flags & IR_FLAG_TRAP) != 0)
+			a64_append(isel, A64_TRAP, 0);
+
 		a64_emit1(isel, A64_B, cg_opd_block(isel->current));
 		break;
 

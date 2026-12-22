@@ -105,6 +105,7 @@ struct parse_state {
 	const char *last_file;		/* the file name of the last position read, to share it */
 	enum ir_rmw_op rmw_op;		/* the operation named by an atomic.rmw opcode */
 	int signal_fence;		/* the opcode was fence.signal */
+	int trap_marker;		/* the opcode was unreachable.trap */
 	int saves_all;			/* the attribute words just read held saves_all */
 	int inline_mode_word;		/* the attribute words just read named an inline mode: an enum ir_inline_mode, IR_INLINE_DEFAULT when none */
 	int returns_twice;		/* the attribute words just read held returnstwice */
@@ -1751,6 +1752,9 @@ parse_inst(
 
 	case IR_UNREACHABLE:
 		status = 0;
+		if (state->trap_marker)
+			draft.flags |= IR_FLAG_TRAP;
+
 		break;
 
 	default:
@@ -1939,6 +1943,20 @@ parse_opcode(
 			}
 
 			state->signal_fence = 1;
+		}
+
+		break;
+
+	case IR_UNREACHABLE:
+		/* An optional .trap. */
+		state->trap_marker = 0;
+		if (first) {
+			if (segment_length != 4 || memcmp(segment, "trap", 4) != 0) {
+				parse_error(state, "expected unreachable or unreachable.trap");
+				return -1;
+			}
+
+			state->trap_marker = 1;
 		}
 
 		break;

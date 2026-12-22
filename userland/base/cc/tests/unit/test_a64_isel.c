@@ -133,6 +133,7 @@ opcode_name(
 	case A64_TLS_IE: return "TLS_IE";
 	case A64_TLS_GD: return "TLS_GD";
 	case A64_ASM: return "ASM";
+	case A64_TRAP: return "TRAP";
 	default: return "?";
 	}
 }
@@ -3927,7 +3928,8 @@ static const struct info_row info_rows[] = {
 	{ A64_DMB, "I", 0, 0, 0, 0, 0 },
 	{ A64_MRS_TP, "R", CG_DEF, 0, 0, 0, 0 },
 	{ A64_TLS_LE, "RRS", CG_DEF, CG_USE, 0, 0, 0 },
-	{ A64_TLS_IE, "RS", CG_DEF, 0, 0, 0, 0 }
+	{ A64_TLS_IE, "RS", CG_DEF, 0, 0, 0, 0 },
+	{ A64_TRAP, "", 0, 0, 0, 0, 0 }
 };
 
 /* Asks the target about an instruction, the way the code generator does. */

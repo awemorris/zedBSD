@@ -591,6 +591,7 @@ x64_operand_info(
 	case X64_FNSTCW:
 	case X64_FLDCW:
 	case X64_MFENCE:
+	case X64_UD2:
 		/* The x87 stack and memory are touched, but no register is named. */
 		break;
 
@@ -3529,6 +3530,9 @@ x64_lower_branch(
 
 	/* An unreachable block ends in a jump to itself, since a block needs a terminator. */
 	if (inst->op == IR_UNREACHABLE) {
+		if ((inst->flags & IR_FLAG_TRAP) != 0)
+			x64_append(isel, X64_UD2, 0);
+
 		x64_emit1(isel, X64_JMP, cg_opd_block(isel->current));
 		return;
 	}

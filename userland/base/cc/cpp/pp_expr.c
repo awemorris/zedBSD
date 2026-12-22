@@ -236,6 +236,7 @@ static const char *const known_builtins[] = {
 	"__builtin_mul_overflow",
 	"__zcc_complex",
 	"__zcc_unreachable",
+	"__builtin_trap",
 	"__zcc_atomic_load",
 	"__zcc_atomic_store",
 	"__zcc_atomic_exchange",

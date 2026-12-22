@@ -164,6 +164,7 @@ opcode_name(
 	case PPC_SYNC: return "SYNC";
 	case PPC_LWSYNC: return "LWSYNC";
 	case PPC_ISYNC: return "ISYNC";
+	case PPC_TRAP: return "TRAP";
 	case PPC_ATOMIC_RMW_LOOP: return "ATOMIC_RMW_LOOP";
 	case PPC_CMPXCHG_LOOP: return "CMPXCHG_LOOP";
 	default: return "?";
@@ -4410,6 +4411,7 @@ static const struct info_case info_cases[] = {
 	{ PPC_SYNC, "", 0, 0, "", "", "", 0, 0, 0 },
 	{ PPC_LWSYNC, "", 0, 0, "", "", "", 0, 0, 0 },
 	{ PPC_ISYNC, "", 0, 0, "", "", "", 0, 0, 0 },
+	{ PPC_TRAP, "", 0, 0, "", "", "", 0, 0, 0 },
 	{ PPC_ATOMIC_RMW_LOOP, "i", 0x401, 0, "-", "%r3,%r4", "%r5", 0, 0, 0 },
 	{ PPC_CMPXCHG_LOOP, "i", 4, 0, "-", "%r3,%r4,%r5", "%r6", 0, 0, 0 }
 };

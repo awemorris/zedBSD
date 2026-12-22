@@ -109,6 +109,7 @@ enum ppc_op {
 	PPC_FCTIWZ, PPC_FCTIDZ, PPC_FCFID,
 	/* C11 atomics */
 	PPC_LWARX, PPC_STWCX, PPC_LDARX, PPC_STDCX, PPC_SYNC, PPC_LWSYNC, PPC_ISYNC,
+	PPC_TRAP,		/* trap (tw 31,0,0): no operands */
 	/*
 	 * The reservation loops, one pseudo-instruction each that the text writer expands, so that no spill code can
 	 * come between the load-and-reserve and the store-conditional.  They work in fixed registers.
