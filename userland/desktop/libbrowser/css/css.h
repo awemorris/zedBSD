@@ -72,6 +72,9 @@ struct css_filter {
 /* The most box shadows a style keeps (the ones after are dropped). */
 #define CSS_SHADOWS 4
 
+/* Reserved currentcolor encoding (no real color has it, alpha being zero), resolved against the text color. */
+#define CSS_CURRENT_COLOR 0x00000001U
+
 /* The corners of border-radius, in the order its shorthand lists them. */
 #define CSS_TOP_LEFT 0
 #define CSS_TOP_RIGHT 1
@@ -1331,7 +1334,10 @@ struct css_style {
 	/* A gradient stop's color (currentcolor made the element's color) and opacity (neither inherited). */
 	uint32_t stop_color;
 	float stop_opacity;
-	/* text-shadow (inherited): the first text_shadow_count shadows in their declared order, the first drawn on top (the rest zeroed). */
+	/*
+	 * text-shadow (inherited): the first text_shadow_count shadows in their declared order, the first drawn on top (the rest
+	 * zeroed).  A color may be CSS_CURRENT_COLOR, which each user resolves against its own text's color.
+	 */
 	struct css_shadow text_shadows[CSS_SHADOWS];
 	int text_shadow_count;
 	/* The outline's width as used (0 for a style of none), and as the cascade gave it: what inherit passes on. */
