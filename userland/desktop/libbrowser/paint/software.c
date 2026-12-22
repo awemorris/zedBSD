@@ -92,6 +92,13 @@ struct software_shadow_column {
 	float value;
 };
 
+/* Where a place falls along one axis of an image's texels: the texel before it, the one after (the last repeats at the edge), and the nearness to the one after by 256ths. */
+struct software_texel_axis {
+	int first;
+	int second;
+	int weight;
+};
+
 static void software_rect(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
 static void software_shadow_rect(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
 static void software_shadow_span(const struct vec_rrect *shape, float y, float *left, float *right);
@@ -103,6 +110,8 @@ static float software_shadow_cover(const struct software_shadow *shadow, const s
 static int software_text(struct paint_bitmap *bitmap, struct text_system *text, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
 static void software_image(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
 static void software_image_run(struct paint_bitmap *bitmap, int y, int from, int to, const uint32_t *texels, uint32_t fade);
+static void software_texel_axis(float place, int size, struct software_texel_axis *axis);
+static uint32_t software_bilinear(const uint32_t *row0, const uint32_t *row1, const struct software_texel_axis *across, const struct software_texel_axis *down);
 static void software_video(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, struct paint_video_state *video);
 static int software_backdrop(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
 static size_t software_group_end(const struct paint_list *list, size_t start, size_t last);
@@ -2740,24 +2749,43 @@ software_shadow_cover(
 }
 
 /*
- * The color of an image between its texels at a place (in texels from the
- * rectangle of texels at texel_x, texel_y of width by height, a texel's centre
- * at its index plus a half): the four texels around it mixed by their nearness
- * (bilinear), their colors weighed by their alphas, as the GPU's sampler mixes
- * the premultiplied texels.  Returns the straight 0xAARRGGBB.
+ * Finds where a place (in texels, a texel's centre at its index plus a half)
+ * falls along one axis of a rectangle of size texels: the texel to the left
+ * of it (or above), the next one, and the nearness to the next by 256ths.
+ */
+static void
+software_texel_axis(
+	float place,
+	int size,
+	struct software_texel_axis *axis)
+{
+	float near;
+
+	/* The texel before the place, within the rectangle, and the next (the last repeats at the edge). */
+	near = place - 0.5f;
+	if (near < 0.0f)
+		near = 0.0f;
+	if (near > (float)(size - 1))
+		near = (float)(size - 1);
+	axis->first = (int)near;
+	axis->weight = (int)((near - (float)axis->first) * 256.0f + 0.5f);
+	axis->second = axis->first + 1 < size ? axis->first + 1 : axis->first;
+}
+
+/*
+ * The color of an image between its texels: the four texels around a place
+ * (in rows row0 and row1, at the columns and nearness across and down give)
+ * mixed by their nearness (bilinear), their colors weighed by their alphas,
+ * as the GPU's sampler mixes the premultiplied texels.  Returns the straight
+ * 0xAARRGGBB.
  */
 static uint32_t
 software_bilinear(
-	const struct img_bitmap *image,
-	int texel_x,
-	int texel_y,
-	int width,
-	int height,
-	float place_x,
-	float place_y)
+	const uint32_t *row0,
+	const uint32_t *row1,
+	const struct software_texel_axis *across,
+	const struct software_texel_axis *down)
 {
-	const uint32_t *row0;
-	const uint32_t *row1;
 	uint32_t texels[4];
 	uint32_t weights[4];
 	uint32_t alpha;
@@ -2765,41 +2793,19 @@ software_bilinear(
 	uint32_t shift;
 	uint32_t share;
 	uint32_t pixel_alpha;
-	float fx;
-	float fy;
-	int u0;
-	int v0;
-	int u1;
-	int v1;
 	int wx;
 	int wy;
 	int at;
 
-	/* The texel to the upper left of the place, the next ones (the last repeats at the edge), and the nearness by 256ths. */
-	fx = place_x - 0.5f;
-	fy = place_y - 0.5f;
-	if (fx < 0.0f)
-		fx = 0.0f;
-	if (fy < 0.0f)
-		fy = 0.0f;
-	if (fx > (float)(width - 1))
-		fx = (float)(width - 1);
-	if (fy > (float)(height - 1))
-		fy = (float)(height - 1);
-	u0 = (int)fx;
-	v0 = (int)fy;
-	wx = (int)((fx - (float)u0) * 256.0f + 0.5f);
-	wy = (int)((fy - (float)v0) * 256.0f + 0.5f);
-	u1 = u0 + 1 < width ? u0 + 1 : u0;
-	v1 = v0 + 1 < height ? v0 + 1 : v0;
-	row0 = image->pixels + (size_t)(texel_y + v0) * (size_t)image->width + (size_t)texel_x;
-	row1 = image->pixels + (size_t)(texel_y + v1) * (size_t)image->width + (size_t)texel_x;
-	texels[0] = row0[u0];
+	/* The texel to the upper left of the place, the next ones, and the nearness by 256ths. */
+	wx = across->weight;
+	wy = down->weight;
+	texels[0] = row0[across->first];
 	if (wx == 0 && wy == 0)
 		return texels[0];
-	texels[1] = row0[u1];
-	texels[2] = row1[u0];
-	texels[3] = row1[u1];
+	texels[1] = row0[across->second];
+	texels[2] = row1[across->first];
+	texels[3] = row1[across->second];
 	weights[0] = (uint32_t)((256 - wx) * (256 - wy));
 	weights[1] = (uint32_t)(wx * (256 - wy));
 	weights[2] = (uint32_t)((256 - wx) * wy);
@@ -2843,6 +2849,12 @@ software_image(
 	const struct paint_clip *clip)
 {
 	const struct img_bitmap *image;
+	const struct software_texel_axis *place;
+	struct software_texel_axis *columns;
+	struct software_texel_axis across;
+	struct software_texel_axis down;
+	const uint32_t *row0;
+	const uint32_t *row1;
 	float origin_x;
 	float origin_y;
 	float scale_x;
@@ -2928,8 +2940,16 @@ software_image(
 	if (last_y > bitmap->height)
 		last_y = bitmap->height;
 
-	/* Each pixel: the image under its centre, by the share of its square covered.  An image drawn at its own size (on whole pixels) has a texel's centre under each pixel's, which it takes as it is. */
+	/* A scaled image's columns of texels, found once for its rows (each found per pixel if there is no room). */
 	direct = scale_x == 1.0f && scale_y == 1.0f;
+	columns = NULL;
+	if (!direct && !item->nearest && last_x > first_x) {
+		columns = malloc((size_t)(last_x - first_x) * sizeof(*columns));
+		for (x = first_x; columns != NULL && x < last_x; x++)
+			software_texel_axis(((float)x + 0.5f - origin_x) * scale_x, texel_width, &columns[x - first_x]);
+	}
+
+	/* Each pixel: the image under its centre, by the share of its square covered.  An image drawn at its own size (on whole pixels) has a texel's centre under each pixel's, which it takes as it is. */
 	for (y = first_y; y < last_y; y++) {
 		coverage_y = software_overlap(top, bottom, y);
 		software_clip_plain(clip, y, &plain_from, &plain_to);
@@ -2939,6 +2959,11 @@ software_image(
 		if (v > texel_height - 1)
 			v = texel_height - 1;
 		v += texel_y;
+		if (!direct && !item->nearest) {
+			software_texel_axis(((float)y + 0.5f - origin_y) * scale_y, texel_height, &down);
+			row0 = image->pixels + (size_t)(texel_y + down.first) * (size_t)image->width + (size_t)texel_x;
+			row1 = image->pixels + (size_t)(texel_y + down.second) * (size_t)image->width + (size_t)texel_x;
+		}
 
 		/* A row an image at its own size covers wholly takes the texels in a run where the clip leaves the pixels whole. */
 		run_from = last_x;
@@ -2971,7 +2996,10 @@ software_image(
 				u += texel_x;
 				texel = image->pixels[(size_t)v * (size_t)image->width + (size_t)u];
 			} else {
-				texel = software_bilinear(image, texel_x, texel_y, texel_width, texel_height, ((float)x + 0.5f - origin_x) * scale_x, ((float)y + 0.5f - origin_y) * scale_y);
+				place = columns != NULL ? &columns[x - first_x] : &across;
+				if (columns == NULL)
+					software_texel_axis(((float)x + 0.5f - origin_x) * scale_x, texel_width, &across);
+				texel = software_bilinear(row0, row1, place, &down);
 			}
 			if (item->tint)
 				texel = (item->color & 0x00ffffffU) | (texel & 0xff000000U);
@@ -2988,6 +3016,7 @@ software_image(
 				software_blend(bitmap, x, y, texel, coverage, 0);
 		}
 	}
+	free(columns);
 }
 
 /*
