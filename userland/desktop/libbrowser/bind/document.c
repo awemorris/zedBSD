@@ -2427,6 +2427,7 @@ document_adopt_node(
 	vm_value *result)
 {
 	struct dom_document *document;
+	struct dom_document *origin;
 	struct dom_node *node;
 	struct dom_node *walk;
 	struct dom_attr *attr;
@@ -2468,8 +2469,12 @@ document_adopt_node(
 	}
 	if (status == 0 && node->type == DOM_DOCUMENT_FRAGMENT) {
 		/* A template's contents stay with their template; another fragment has no parent to leave. */
-		if (dom_fragment_host(node) == NULL)
+		if (dom_fragment_host(node) == NULL) {
+			origin = node->document;
 			status = dom_adopt(document, node);
+			if (status == 0)
+				status = bind_mutation_adopted(origin, node);
+		}
 	} else if (status == 0) {
 		status = bind_adopt_with_removal(realm, &document->node, node);
 	}

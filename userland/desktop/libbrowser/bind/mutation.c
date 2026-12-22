@@ -59,7 +59,9 @@
 enum mutation_record_kind {
 	MUTATION_RECORD_ATTRIBUTES,
 	MUTATION_RECORD_CHILD_LIST,
-	MUTATION_RECORD_CHARACTER_DATA
+	MUTATION_RECORD_CHARACTER_DATA,
+	/* A built custom element changed Documents: previous is the old Document and next the new one (the custom elements' observer only). */
+	MUTATION_RECORD_ADOPTED
 };
 
 /* Which registrations of one observer a purge removes from a list. */
@@ -656,6 +658,80 @@ bind_mutation_custom(
 
 	/* Succeeded: the window's custom elements report to the observer. */
 	return 0;
+}
+
+/*
+ * Tells the custom elements' observers of the windows of the Document a node
+ * left and of the one it is in now of each built custom element of its
+ * shadow-including subtree, one record each, in tree order (the adopting
+ * steps).  A window whose registry did not build an element runs nothing.
+ */
+int
+bind_mutation_adopted(
+	struct dom_document *origin,
+	struct dom_node *node)
+{
+	struct bind_window *windows[2];
+	struct mutation_observer *observer;
+	struct mutation_record *record;
+	struct bind_window *owner;
+	struct dom_node *walk;
+	struct vm_cell *roots[2];
+	unsigned index;
+	unsigned registered;
+	int status;
+
+	/* Only a window with a definition watches, and only a change of Documents is an adoption. */
+	if (origin == node->document)
+		return 0;
+	windows[0] = bind_document_window(origin);
+	windows[1] = bind_document_window(node->document);
+	for (index = 0; index < 2U; index++) {
+		if (windows[index] != NULL && (windows[index]->detached || windows[index]->custom_observer == NULL))
+			windows[index] = NULL;
+	}
+	if (windows[1] == windows[0])
+		windows[1] = NULL;
+	if (windows[0] == NULL && windows[1] == NULL)
+		return 0;
+
+	/* The old Document and the subtree stay alive while the records are allocated. */
+	roots[0] = &origin->node.cell;
+	roots[1] = &node->cell;
+	registered = 0;
+	status = 0;
+	for (index = 0; index < 2U && status == 0; index++) {
+		status = vm_heap_add_root(origin->heap, &roots[index]);
+		if (status == 0)
+			registered++;
+	}
+
+	/* The target is the element, the siblings are the old and the new Document. */
+	for (walk = node; walk != NULL && status == 0; walk = dom_shadow_following(walk, node)) {
+		if (walk->type != DOM_ELEMENT || ((struct dom_element *)walk)->custom_state != DOM_CUSTOM_BUILT)
+			continue;
+		for (index = 0; index < 2U && status == 0; index++) {
+			if (windows[index] == NULL)
+				continue;
+			observer = (struct mutation_observer *)windows[index]->custom_observer;
+			owner = mutation_owner_window(observer);
+			if (owner == NULL)
+				continue;
+			status = mutation_record_create(owner->realm->heap, MUTATION_RECORD_ADOPTED, walk, &record);
+			if (status != 0)
+				break;
+			record->previous = &origin->node;
+			record->next = &walk->document->node;
+			status = mutation_record_publish(observer, owner, record);
+		}
+	}
+
+	/* The temporary roots end after the last record owns what it reports. */
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(origin->heap, &roots[registered]);
+	}
+	return status;
 }
 
 /*
@@ -2187,6 +2263,8 @@ mutation_record_type_get(
 		status = bind_string(realm, "attributes", result);
 	} else if (record->kind == MUTATION_RECORD_CHARACTER_DATA) {
 		status = bind_string(realm, "characterData", result);
+	} else if (record->kind == MUTATION_RECORD_ADOPTED) {
+		status = bind_string(realm, "adopted", result);
 	} else {
 		status = bind_string(realm, "childList", result);
 	}

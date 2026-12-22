@@ -59,6 +59,7 @@
       if (typeof f !== 'function') return;
       try {
         if (args.length === 0) native.callAs(p.by, f, element);
+        else if (args.length === 2) native.callAs(p.by, f, element, args[0], args[1]);
         else native.callAs(p.by, f, element, args[0], args[1], args[2], args[3]);
       } catch (e) { report(e); }
     }
@@ -124,6 +125,12 @@
           n = r.target;
           if (n._ce && n._ce.observedAttributes.indexOf(r.attributeName) >= 0)
             callback(n, 'attributeChangedCallback', [r.attributeName, r.oldValue, r.attributeNamespace === null ? REFLECT_APPLY(getAttribute, n, [r.attributeName]) : REFLECT_APPLY(getAttributeNS, n, [r.attributeNamespace, r.attributeName]), r.attributeNamespace]);
+          continue;
+        }
+        // A built custom element that changed documents (the old one, then the new one).
+        if (r.type === 'adopted') {
+          n = r.target;
+          if (n._ce) { callback(n, 'adoptedCallback', [r.previousSibling, r.nextSibling]); touched.push(n); }
           continue;
         }
         for (j = 0; j < r.removedNodes.length; j++) if (r.removedNodes[j].nodeType === 1) disconnectedTree(r.removedNodes[j]);
@@ -194,7 +201,8 @@
         else REFLECT_DEFINE_PROPERTY(next, next.length, { __proto__: null, value: list[i], writable: true, enumerable: true, configurable: true });
         grown = true;
       }
-      if (grown) {
+      // The first definition makes the observer the one of the window's custom elements (an adoption reaches it wherever the element is).
+      if (grown || !watching) {
         native.customAttributes(observer, nextUnfiltered ? null : next);
         filterNames = next;
         unfiltered = nextUnfiltered;
