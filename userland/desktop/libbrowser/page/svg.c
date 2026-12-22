@@ -596,6 +596,14 @@ page_svg_measure(
 	return 0;
 }
 
+/* Tells whether an inline svg's picture is transparent at every size: 1 when none of its children is drawn, else 0. */
+int
+page_svg_draws_nothing(
+	const struct dom_element *svg)
+{
+	return svg_draws_nothing(svg);
+}
+
 /*
  * Finds the SVG element drawn topmost at a point of an inline svg's
  * picture, the point in the pixels of the bitmap page_svg_render draws at
