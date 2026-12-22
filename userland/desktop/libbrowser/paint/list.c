@@ -265,6 +265,7 @@ static const struct layout_box **list_children_ordered(const struct layout_box *
 static const struct layout_box *list_child(const struct layout_box *from, const struct layout_box **ordered, size_t index);
 static void list_backdrop(struct list_walk *walk, const struct layout_box *box);
 static void list_group_end(struct list_walk *walk, size_t start);
+static void list_blur_begin(struct list_walk *walk, const struct paint_item *inside, float blur);
 static void list_group_fit(struct list_walk *walk, size_t start);
 static void list_group_turned_bounds(const struct paint_item *group, layout_unit *x, layout_unit *y, layout_unit *width, layout_unit *height);
 static void list_group_begin(struct list_walk *walk, const struct layout_box *box);
@@ -3991,6 +3992,8 @@ list_fragment(
 	float opacity;
 	float width;
 	uint32_t decoration;
+	size_t group;
+	int blurred;
 	int inside;
 	int hidden;
 	int error;
@@ -4118,10 +4121,24 @@ list_fragment(
 		if (opacity < 1.0f)
 			shadow.color = (shadow.color & 0x00ffffffU) |
 			    ((uint32_t)((float)(shadow.color >> 24) * opacity + 0.5f) << 24);
+
+		/* A blurred shadow is drawn in a group of its own that blurs it. */
+		group = walk->list->items.count;
+		blurred = fragment->box->style->text_shadow.blur > 0.0f;
+		if (blurred) {
+			list_blur_begin(walk, &shadow, fragment->box->style->text_shadow.blur);
+			if (walk->error != 0)
+				return;
+		}
 		error = list_push_text(walk, &shadow);
 		if (error != 0) {
 			walk->error = error;
 			return;
+		}
+		if (blurred) {
+			list_group_end(walk, group);
+			if (walk->error != 0)
+				return;
 		}
 	}
 
@@ -7017,6 +7034,42 @@ list_group_end(
 	list_group_fit(walk, start);
 	memset(&item, 0, sizeof(item));
 	item.kind = PAINT_GROUP_END;
+	error = wb_vector_push(&walk->list->items, &item);
+	if (error != 0)
+		walk->error = error;
+}
+
+/*
+ * Starts a group that blurs what it holds by a shadow's blur radius (twice the
+ * standard deviation, as a box shadow's is), at the item it is drawn around.
+ */
+static void
+list_blur_begin(
+	struct list_walk *walk,
+	const struct paint_item *inside,
+	float blur)
+{
+	struct css_filter *filter;
+	struct paint_item item;
+	int error;
+
+	/* The filter is the list's own, in its arena. */
+	filter = wb_arena_alloc(&walk->list->arena, sizeof(*filter));
+	if (filter == NULL) {
+		walk->error = ENOMEM;
+		return;
+	}
+	memset(filter, 0, sizeof(*filter));
+	filter->kind = CSS_FILTER_BLUR;
+	filter->amount = blur / 2.0f;
+
+	/* The group is fitted to what it holds when it ends (list_group_fit). */
+	memset(&item, 0, sizeof(item));
+	item.kind = PAINT_GROUP;
+	item.x = inside->x;
+	item.y = inside->y;
+	item.filters = filter;
+	item.filter_count = 1;
 	error = wb_vector_push(&walk->list->items, &item);
 	if (error != 0)
 		walk->error = error;
