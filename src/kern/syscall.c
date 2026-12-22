@@ -10235,8 +10235,10 @@ sys_ptrace_call(
  * Handles wait4(2).
  *
  * Reaps a child as waitpid does, and reports what that child spent while it
- * ran.  The cost has to be read before the event is committed: committing
- * releases the child, and what it spent goes with it.
+ * ran, together with what the children it waited for spent: the same time
+ * the reaping charges to the caller's RUSAGE_CHILDREN.  The commit of the
+ * event reads it, after the child's threads were reaped and before the child
+ * is freed.
  */
 static SYSCALL_EXT intptr_t
 sys_wait4_call(
@@ -10246,6 +10248,8 @@ sys_wait4_call(
 	struct process_wait_event event;
 	struct uaccess_pin pin;
 	struct rusage usage;
+	uint64_t user_ticks;
+	uint64_t system_ticks;
 	int status;
 	pid_t result;
 	int error;
@@ -10253,6 +10257,8 @@ sys_wait4_call(
 	process = current_process();
 	status = 0;
 	error = 0;
+	user_ticks = 0;
+	system_ticks = 0;
 	kern_memset(&usage, 0, sizeof(usage));
 
 	/* Rejects options this kernel does not know, and unused arguments. */
@@ -10273,21 +10279,11 @@ sys_wait4_call(
 	result = process_wait_select(process, (pid_t)args[0], (int)args[2],
 	    &event);
 
-	/*
-	 * What the child spent is read here, while the event still holds it.
-	 * A caller that asked for nothing is not charged for the reading.
-	 */
-	if (result > 0 && args[3] != 0 && event.child != NULL) {
-		ticks_to_timeval(atomic_u64_load_acquire(
-		    &event.child->user_ticks), &usage.ru_utime);
-		ticks_to_timeval(atomic_u64_load_acquire(
-		    &event.child->system_ticks), &usage.ru_stime);
-	}
-
 	/* Commits the event straight away when no status is wanted. */
 	if (result <= 0 || args[1] == 0) {
 		if (result > 0) {
-			error = process_wait_commit(&event);
+			error = process_wait_commit_usage(&event, &user_ticks,
+			    &system_ticks);
 			if (error != 0) {
 				process_wait_abort(&event);
 				result = -error;
@@ -10297,6 +10293,8 @@ sys_wait4_call(
 
 		/* The cost is reported once the child has been reaped. */
 		if (result > 0 && args[3] != 0) {
+			ticks_to_timeval(user_ticks, &usage.ru_utime);
+			ticks_to_timeval(system_ticks, &usage.ru_stime);
 			error = copyout(&usage, args[3], sizeof(usage));
 			if (error != 0)
 				return -error;
@@ -10308,7 +10306,8 @@ sys_wait4_call(
 	status = event.status;
 	error = copyout_pinned(&pin, 0, &status, sizeof(status));
 	if (error == 0)
-		error = process_wait_commit(&event);
+		error = process_wait_commit_usage(&event, &user_ticks,
+		    &system_ticks);
 	if (error != 0)
 		process_wait_abort(&event);
 	uaccess_unpin(&pin);
@@ -10317,6 +10316,8 @@ sys_wait4_call(
 
 	/* Handles a caller that wanted the cost as well as the status. */
 	if (args[3] != 0) {
+		ticks_to_timeval(user_ticks, &usage.ru_utime);
+		ticks_to_timeval(system_ticks, &usage.ru_stime);
 		error = copyout(&usage, args[3], sizeof(usage));
 		if (error != 0)
 			return -error;
