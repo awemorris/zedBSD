@@ -612,14 +612,17 @@ vm_function_make_method(
 	    (function->code->flags & (VM_CODE_BROWSER | VM_CODE_CONSTRUCTOR | VM_CODE_CLASS)) != (VM_CODE_BROWSER | VM_CODE_CONSTRUCTOR) ||
 	    (function->object.reserved & VM_FUNCTION_METHOD) != 0U)
 		return 0;
-	function->object.reserved |= VM_FUNCTION_METHOD;
 
-	/* Its prototype property, which a script cannot delete, is made configurable and deleted. */
+	/* Its prototype property, which a script cannot delete, is made configurable and deleted; only then is it marked, so a failure leaves it as it was to be tried again. */
 	key = vm_common_key(heap, VM_COMMON_KEY_PROTOTYPE);
 	error = vm_object_define(heap, &function->object, key, VM_VALUE_UNDEFINED, VM_PROPERTY_CONFIGURABLE);
 	if (error != 0)
 		return error;
-	return vm_object_delete(heap, &function->object, key, &deleted);
+	error = vm_object_delete(heap, &function->object, key, &deleted);
+	if (error != 0)
+		return error;
+	function->object.reserved |= VM_FUNCTION_METHOD;
+	return 0;
 }
 
 /*
