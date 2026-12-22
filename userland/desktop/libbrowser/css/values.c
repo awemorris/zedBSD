@@ -1462,7 +1462,7 @@ static int values_aspect_ratio(const struct css_token *tokens, size_t count, str
 static int values_translate(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_rotate(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_scale(const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
-static int values_transform_origin(const struct css_token *tokens, size_t count, int first_property, struct css_declaration *out, size_t *made);
+static int values_transform_origin(struct css_parse *parse, const struct css_token *tokens, size_t count, int first_property, struct css_declaration *out, size_t *made);
 static int values_four(struct css_parse *parse, int first, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_border(struct css_parse *parse, int side, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_border_image(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
@@ -1953,7 +1953,7 @@ css_parse_property(
 	case SHORT_TRANSFORM:
 		return values_transform(parse, tokens, count, out, out_count);
 	case SHORT_TRANSFORM_ORIGIN:
-		return values_transform_origin(tokens, count, CSS_PROP_TRANSFORM_ORIGIN_X, out, out_count);
+		return values_transform_origin(parse, tokens, count, CSS_PROP_TRANSFORM_ORIGIN_X, out, out_count);
 	case SHORT_TRANSLATE:
 		return values_translate(parse, tokens, count, out, out_count);
 	case SHORT_ROTATE:
@@ -13345,19 +13345,22 @@ values_aspect_ratio(
 	return 0;
 }
 
-/* Parses one component of transform-origin: left, center or right (top and bottom on the other axis), or a length. */
+/* Parses one component of transform-origin: left, center or right (top and bottom on the other axis), or a length or calculation. */
 static int
 values_transform_origin_component(
-	const struct css_token *token,
+	struct css_parse *parse,
+	const struct values_part *part,
 	int *vertical,
 	int *axis,
 	struct css_value *value)
 {
+	const struct css_token *token;
 	float percent;
 
 	/* A keyword fixes its axis (center fits either). */
 	*axis = -1;
-	if (token->type == CSS_TOKEN_IDENT) {
+	token = &part->tokens[0];
+	if (part->count == 1U && token->type == CSS_TOKEN_IDENT) {
 		if (css_ident_equal(token, "left")) {
 			percent = 0.0f;
 			*axis = 0;
@@ -13381,12 +13384,13 @@ values_transform_origin_component(
 		value->number = percent;
 		return 0;
 	}
-	return values_length(token, 0, value);
+	return values_position_length(parse, part, value);
 }
 
 /* Parses transform-origin: one or two components (a third, z, is accepted and ignored). */
 static int
 values_transform_origin(
+	struct css_parse *parse,
 	const struct css_token *tokens,
 	size_t count,
 	int first_property,
@@ -13395,27 +13399,21 @@ values_transform_origin(
 {
 	struct css_value first;
 	struct css_value second;
-	const struct css_token *part[3];
-	size_t index;
+	struct values_part part[VALUES_POSITION_PARTS];
 	size_t parts;
 	int first_axis;
 	int second_axis;
 	int vertical;
 	int error;
 
-	/* The components. */
-	parts = 0;
-	for (index = 0; index < count; index++) {
-		if (tokens[index].type == CSS_TOKEN_WHITESPACE)
-			continue;
-		if (parts == 3U)
-			return EINVAL;
-		part[parts++] = &tokens[index];
-	}
-	if (parts == 0)
+	/* The components: single tokens, or calculations with their arguments. */
+	error = values_position_split(tokens, count, part, &parts);
+	if (error != 0)
+		return error;
+	if (parts == 0 || parts > 3U)
 		return EINVAL;
 	vertical = 0;
-	error = values_transform_origin_component(part[0], &vertical, &first_axis, &first);
+	error = values_transform_origin_component(parse, &part[0], &vertical, &first_axis, &first);
 	if (error != 0)
 		return error;
 	memset(&second, 0, sizeof(second));
@@ -13424,7 +13422,7 @@ values_transform_origin(
 	second.number = 50.0f;
 	second_axis = -1;
 	if (parts > 1U) {
-		error = values_transform_origin_component(part[1], &vertical, &second_axis, &second);
+		error = values_transform_origin_component(parse, &part[1], &vertical, &second_axis, &second);
 		if (error != 0)
 			return error;
 	}
