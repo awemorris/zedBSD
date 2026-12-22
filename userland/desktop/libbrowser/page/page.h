@@ -55,6 +55,7 @@ struct page_box_slot;
 struct page_transition_cache;
 struct page_sheet_job;
 struct net_url;
+struct page_modules;
 
 /* A request's callback, as the loader calls it (net_request_done). */
 typedef void (*page_request_done)(void *context, struct net_request *request);
@@ -93,6 +94,8 @@ struct page_prefetched {
 	struct page_script *waiter;
 	struct page_sheet *sheet_waiter;
 	struct page_font *font_waiter;
+	/* The module states whose graph waits for it (the page's own, which fetches its modules while its document is parsed). */
+	struct page_modules *module_waiter;
 	struct page_prefetched **owner;
 	struct net_request **request;
 	/* A style sheet the first part of whose parse was prepared when it arrived (NULL for none). */
@@ -345,6 +348,12 @@ struct page_modules {
 	/* The modules fetched ahead for the graph that is about to run (struct page_module_ahead *), and the runs under way that use them. */
 	struct wb_vector ahead;
 	unsigned ahead_users;
+	/* The fetch of the parser's modules is under way (it holds the table for their run), how many entries are on their way, and the mark of the last walk over them. */
+	int fetching;
+	size_t ahead_pending;
+	unsigned ahead_scan;
+	/* The entries that came are being made into modules now (a callback during that waits for it to go on). */
+	int ahead_running;
 };
 
 /* A base URL of the document and the url_epoch it was first seen at (page_base_note). */
@@ -819,6 +828,11 @@ int page_modules_run_before(struct page *page, size_t end);
 /* Drops the page's own parser-inserted modules that have not run (module.c). */
 void page_modules_drop(struct page *page);
 void page_modules_prune(struct page *page);
+int page_modules_fetch(struct page *page);
+int page_modules_fetching(struct page *page);
+void page_modules_fetch_end(struct page *page);
+void page_modules_preload_end(struct page_modules *m, struct page_prefetched *entry);
+void page_modules_cancel(struct page *page);
 int page_script_module(const struct dom_element *script);
 int page_script_classic(const struct dom_element *script);
 

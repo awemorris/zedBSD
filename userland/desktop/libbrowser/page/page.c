@@ -379,6 +379,7 @@ page_destroy(
 		free(*url);
 	}
 	wb_vector_release(&page->visited_urls);
+	page_modules_cancel(page);
 	page_scripts_release(page);
 	page_modules_release(page);
 	bind_window_destroy(page->window);
@@ -690,6 +691,7 @@ page_load_end(
 	struct page *page)
 {
 	int error;
+	int fetch_error;
 
 	/* No parse under way. */
 	if (page->parser == NULL)
@@ -698,11 +700,17 @@ page_load_end(
 	if (error != 0)
 		return error;
 	wb_buffer_release(&page->parse_source);
+	/* The modules the parser queued are fetched while the document waits for them and its sheets. */
+	fetch_error = 0;
+	if (!page->parse_aborted)
+		fetch_error = page_modules_fetch(page);
+	else
+		page_modules_fetch_end(page);
 	error = page_update_styles(page);
 
 	/* The sheets the document links were taken: the parses begun ahead that none used go. */
 	page_sheet_jobs_end(page);
-	return error;
+	return error != 0 ? error : fetch_error;
 }
 
 /* Gives up the parse under way, if any (the document stays as far as it came). */
