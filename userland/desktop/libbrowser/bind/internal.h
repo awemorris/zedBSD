@@ -407,6 +407,8 @@ struct bind_window {
 	double base_now;
 	uint64_t base_ns;
 	double clock_seen;
+	/* What Date reads at the window's time 0, in milliseconds since 1970, once the page's clock goes apart from the system's (0: Date reads the system's clock). */
+	double clock_origin;
 	int viewport_width;
 	int viewport_height;
 	/* The size the window's resize event last reported (valid once viewport_reported is set; it follows the size until the load event has ended). */
@@ -1009,6 +1011,8 @@ int bind_frame_parent(struct vm_realm *realm, vm_value this_value, const vm_valu
 struct bind_window *bind_frame_child(const struct dom_node *node);
 /* The time a script sees now: the later of the window's time and the live clock, never going back; the window's own time is not moved. */
 double bind_window_current_time(struct bind_window *window);
+/* Makes Date follow the window's time from now on (the page's clock may leap ahead of the system's), from what it reads now. */
+void bind_window_follow_page_clock(struct bind_window *window);
 /* The window of the document that holds the window's embedding element, or NULL. */
 struct bind_window *bind_window_frame_parent(struct bind_window *window);
 /* The generation of what the window's observers measure (its document's and those of the other documents their roots are in). */

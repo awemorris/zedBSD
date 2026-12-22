@@ -4308,6 +4308,9 @@ page_settle(
 {
 	int error;
 
+	/* Date follows the page's clock from now on, which leaps to the timers. */
+	bind_window_follow_page_clock(page->window);
+
 	/* The rounds, with the early end of a round off. */
 	page->settling++;
 	error = script_settle_rounds(page, budget);
