@@ -492,6 +492,7 @@ enum css_property {
 	CSS_PROP_MASK_SIZE_WIDTH,
 	CSS_PROP_MASK_SIZE_HEIGHT,
 	CSS_PROP_LETTER_SPACING,
+	CSS_PROP_WORD_SPACING,
 	/* The border image's five longhands, in this order (the shorthand writes them as one run). */
 	CSS_PROP_BORDER_IMAGE_SOURCE,
 	CSS_PROP_BORDER_IMAGE_SLICE,

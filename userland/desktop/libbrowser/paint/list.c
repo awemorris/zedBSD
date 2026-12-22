@@ -3470,6 +3470,7 @@ list_fit_prefix(
 	layout_unit cluster;
 	layout_unit advance;
 	layout_unit letter;
+	layout_unit word;
 	size_t offset;
 	size_t end;
 	size_t at;
@@ -3479,6 +3480,7 @@ list_fit_prefix(
 
 	/* Takes the characters one cluster at a time. */
 	letter = layout_letter_spacing(fragment->box->style);
+	word = layout_word_spacing(fragment->box->style);
 	offset = 0;
 	whole = 0;
 	while (offset < fragment->length) {
@@ -3510,6 +3512,8 @@ list_fit_prefix(
 				advance = (layout_unit)glyph.advance_units * LIST_TAB_SPACES;
 			}
 			cluster += advance;
+			if (layout_word_separator(code_point))
+				cluster += word;
 		}
 
 		/* A cluster that does not fit ends the front part (the first one is taken only when least asks). */
@@ -4234,6 +4238,7 @@ list_fragment(
 	uint32_t ligature;
 	layout_unit pen;
 	layout_unit letter;
+	layout_unit word;
 	size_t count;
 	size_t used;
 	size_t position;
@@ -4288,6 +4293,7 @@ list_fragment(
 	 * runs); the fragments whose characters have their faces show.
 	 */
 	letter = layout_letter_spacing(fragment->box->style);
+	word = layout_word_spacing(fragment->box->style);
 	memset(&cluster, 0, sizeof(cluster));
 	count = 0;
 	pen = 0;
@@ -4339,6 +4345,8 @@ list_fragment(
 		glyphs[count].x = pen;
 		count++;
 		pen += (layout_unit)glyph.advance_units;
+		if (layout_word_separator(code_point))
+			pen += word;
 		if (!hidden && glyph.waiting != 0)
 			hidden = text_glyph_hidden(walk->text, &glyph);
 	}

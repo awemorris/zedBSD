@@ -203,6 +203,7 @@ caret_advance(
 	uint32_t ligature;
 	layout_unit pen;
 	layout_unit letter;
+	layout_unit word;
 	size_t position;
 	size_t used;
 	size_t ligature_end;
@@ -210,6 +211,7 @@ caret_advance(
 	int inside;
 
 	letter = layout_letter_spacing(fragment->box->style);
+	word = layout_word_spacing(fragment->box->style);
 	memset(&cluster, 0, sizeof(cluster));
 	pen = 0;
 	position = 0;
@@ -240,6 +242,8 @@ caret_advance(
 		}
 		if (text_glyph(tree->text, &fragment->font, code_point, 0, &glyph) == 0)
 			pen += (layout_unit)glyph.advance_units;
+		if (layout_word_separator(code_point))
+			pen += word;
 	}
 	return pen;
 }
@@ -847,6 +851,7 @@ caret_pick_text(
 	layout_unit pen;
 	layout_unit advance;
 	layout_unit letter;
+	layout_unit word;
 	size_t position;
 	size_t used;
 	size_t ligature_end;
@@ -867,6 +872,7 @@ caret_pick_text(
 
 	/* The boundary before the first unit whose middle the point has not passed (a cluster's first unit holds the letter-spacing after it). */
 	letter = layout_letter_spacing(fragment->box->style);
+	word = layout_word_spacing(fragment->box->style);
 	memset(&cluster, 0, sizeof(cluster));
 	pen = 0;
 	position = 0;
@@ -890,6 +896,8 @@ caret_pick_text(
 		} else if (text_glyph(tree->text, &fragment->font, code_point, 0, &glyph) == 0) {
 			advance += (layout_unit)glyph.advance_units;
 		}
+		if (!inside && layout_word_separator(code_point))
+			advance += word;
 		if (!inside && x - fragment->x < pen + advance / 2)
 			break;
 		pen += advance;
