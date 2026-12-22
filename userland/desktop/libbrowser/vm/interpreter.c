@@ -76,6 +76,9 @@
 /* What a step reports when the run's entry frame returned. */
 #define INTERPRETER_DONE	(-2)
 
+/* What a helper of interpreter_loop gives for an instruction it leaves to interpreter_step. */
+#define INTERPRETER_SLOW	(-3)
+
 /* The most frames of a call stack that one error keeps, whatever Error.stackTraceLimit says. */
 #define INTERPRETER_STACK_MAX	100U
 
@@ -123,6 +126,7 @@ static int interpreter_numbers(vm_value left, vm_value right);
 static int interpreter_loose(vm_value left, vm_value right);
 static int interpreter_is_plain_object(vm_value value);
 static struct vm_string *interpreter_string(vm_value value);
+static PORTABLE_NOINLINE int interpreter_join(struct vm_realm *realm, const uint32_t *op, vm_value *registers);
 static struct vm_env *interpreter_env_holder(vm_value value, uint32_t hops, uint32_t index);
 static struct vm_object *interpreter_element(vm_value base, vm_value key, uint32_t *index);
 static vm_value interpreter_whole(int64_t number);
@@ -1086,13 +1090,13 @@ interpreter_run(
 /*
  * The loop of a run.  The running frame's code, constants, registers and pc
  * are kept in locals; the loop finishes the common instructions itself (the
- * moves, the jumps, the operators on int32s and numbers, the environments'
- * slots, the property instructions' caches and an element of an array) and
- * hands any other instruction, and any of these whose operands it does not
- * take, to interpreter_step with the pc written back to the run.  Before
- * anything that can throw, call script or collect, run->pc is the
- * instruction's offset, as interpreter_step has it.  After the step or a
- * failure the locals are read again from the run, whose frame may have
+ * moves, the jumps, the operators on int32s and numbers, + on two strings,
+ * the environments' slots, the property instructions' caches and an element
+ * of an array) and hands any other instruction, and any of these whose
+ * operands it does not take, to interpreter_step with the pc written back to
+ * the run.  Before anything that can throw, call script or collect, run->pc
+ * is the instruction's offset, as interpreter_step has it.  After the step or
+ * a failure the locals are read again from the run, whose frame may have
  * changed.  An instruction's width is its opcode's word and its operands
  * (vm_opcodes).  What the loop finishes means what interpreter_step and the
  * operators give for the same operands: a change to one is made to both.
@@ -1259,10 +1263,24 @@ interpreter_loop(
 					continue;
 				}
 
-				/* Two numbers give their double's; anything else is the step's. */
+				/* Two strings join (out of the loop, which they would slow); anything else that is no two numbers is the step's. */
 				numbers = interpreter_numbers(left, right);
-				if (!numbers)
-					break;
+				if (!numbers) {
+					if (op[0] != VM_OP_ADD)
+						break;
+					run->pc = pc;
+					status = interpreter_join(realm, op, registers);
+					if (status == INTERPRETER_SLOW)
+						break;
+					if (status != 0) {
+						slow = 0;
+						break;
+					}
+					pc += 4U;
+					continue;
+				}
+
+				/* Two numbers give their double's. */
 				left_number = vm_value_as_number(left);
 				right_number = vm_value_as_number(right);
 				if (op[0] == VM_OP_ADD) {
@@ -1759,6 +1777,36 @@ interpreter_is_plain_object(
 	    cell->type == &vm_array_type ||
 	    cell->type == &vm_function_type)
 		return 1;
+	return 0;
+}
+
+/*
+ * Runs + on two strings as vm_add runs it, for interpreter_loop: the joined
+ * string in the instruction's register, or the failure (the join may throw
+ * or collect), or INTERPRETER_SLOW for operands that are no two strings.
+ */
+static PORTABLE_NOINLINE int
+interpreter_join(
+	struct vm_realm *realm,
+	const uint32_t *op,
+	vm_value *registers)
+{
+	struct vm_string *left;
+	struct vm_string *right;
+	struct vm_string *joined;
+	int status;
+
+	/* Only two strings. */
+	left = interpreter_string(registers[op[2]]);
+	right = interpreter_string(registers[op[3]]);
+	if (left == NULL || right == NULL)
+		return INTERPRETER_SLOW;
+
+	/* The joined string (both stay in their registers while it is made). */
+	status = vm_concat(realm, left, right, &joined);
+	if (status != 0)
+		return status;
+	registers[op[1]] = vm_value_cell(joined);
 	return 0;
 }
 
