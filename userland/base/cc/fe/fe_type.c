@@ -2403,7 +2403,7 @@ layout_union(
  * The unit a bit-field is placed in may cover bytes of members that are not
  * bit-fields ({char c; unsigned x:24;} places x in the unit of 4 bytes at
  * offset 0 after c's byte, and {char c; unsigned x:8; char d;} in a unit of 4
- * that holds c and d).  Those bytes are other memory locations ([C11] 6.7.2.1p11),
+ * that holds c and d).  Those bytes are other memory locations ([C11] 3.14),
  * so choose_window_units narrows the unit of every named bit-field of a
  * struct that does not lie where it may be written.
  */
