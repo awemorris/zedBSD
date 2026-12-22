@@ -300,6 +300,8 @@ struct css_engine {
 	const struct dom_node *apply_tree;
 	struct vm_string *atom_part;
 	struct vm_string *atom_exportparts;
+	/* The generic family the initial font-family names, as the UA sheet's root does. */
+	struct vm_string *atom_serif;
 	/*
 	 * Which elements are roots of which @scope (allocated when first used;
 	 * NULL before), and the generation that makes its entries current:
@@ -645,8 +647,10 @@ css_engine_create(
 	created->atom_href = vm_atom_from_ascii(heap, "href");
 	created->atom_part = vm_atom_from_ascii(heap, "part");
 	created->atom_exportparts = vm_atom_from_ascii(heap, "exportparts");
+	created->atom_serif = vm_atom_from_ascii(heap, "serif");
 	created->scope_any = 1;
-	if (created->atom_id == NULL || created->atom_class == NULL || created->atom_style == NULL || created->atom_href == NULL) {
+	if (created->atom_id == NULL || created->atom_class == NULL || created->atom_style == NULL || created->atom_href == NULL ||
+	    created->atom_serif == NULL) {
 		free(created);
 		return ENOMEM;
 	}
@@ -8788,6 +8792,17 @@ cascade_apply(
 	if (value->kind == CSS_VALUE_INITIAL || value->kind == CSS_VALUE_UNSET) {
 		css_initial_style(&initial);
 		cascade_inherit(engine, style, &initial, property);
+
+		/* The initial size is medium, a keyword: sized in the element's zoom like a declared medium. */
+		if (property == CSS_PROP_FONT_SIZE)
+			style->font_size *= engine->zoom_eff;
+
+		/* The initial family is the UA's default, the serif generic. */
+		if (property == CSS_PROP_FONT_FAMILY) {
+			style->families[0] = engine->atom_serif;
+			style->family_count = 1;
+			style->generic_family = CSS_FAMILY_SERIF;
+		}
 		return;
 	}
 
@@ -12777,13 +12792,15 @@ cascade_monospace_size(
 	if (!style->font_size_keyword)
 		return;
 
-	/* The family the size was measured for: the parent's, or the others' for a keyword declared here. */
+	/* The family the size was measured for: the parent's, or the others' for a keyword (or initial, which is medium) declared here. */
 	reference_monospace = 0;
 	if (parent != NULL)
 		reference_monospace = cascade_monospace_only(parent);
 	if (font_size != NULL &&
 	    font_size->value.kind == CSS_VALUE_LENGTH &&
 	    font_size->value.unit == CSS_DUNIT_FONT_KEYWORD)
+		reference_monospace = 0;
+	if (font_size != NULL && font_size->value.kind == CSS_VALUE_INITIAL)
 		reference_monospace = 0;
 
 	/* Nothing changes while the family stays on the same side. */
