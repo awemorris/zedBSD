@@ -114,6 +114,7 @@ static const char *const stats_names[] = {
 	"gpu.vertex.bytes",
 	"gpu.atlas.upload.bytes",
 	"gpu.atlas.resets.count",
+	"gpu.atlas.dropped.count",
 	"gpu.prepare.us",
 	"gpu.record.us",
 	"gpu.pipeline.us",
