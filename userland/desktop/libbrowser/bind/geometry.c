@@ -359,8 +359,9 @@ geometry_rect_list_end(
 
 /*
  * Lists the rectangles of an element's boxes in the viewport
- * (getClientRects): one, their union, for an element with a box, and none
- * for one without.
+ * (getClientRects): those the page lists for an inline element (one for
+ * each line, or for each piece of its content when it has no box of its
+ * own), else one for an element with a box, and none for one without.
  */
 int
 bind_get_client_rects(
@@ -420,7 +421,7 @@ bind_get_client_rects(
 	}
 
 	/* Each rectangle goes into the list as it is made, which keeps it for the collector. */
-	if (lines > 1U) {
+	if (lines > 0U) {
 		list = geometry_rect_list_begin(realm);
 		status = list == NULL ? ENOMEM : 0;
 		for (index = 0; status == 0 && index < lines; index++) {

@@ -204,7 +204,8 @@ layout_block(
 	 * it does not establish a containing block: keep the nearest block
 	 * ancestor's definite height through that generated wrapper.  A flex or
 	 * grid item that started inline is blockified by its container and does
-	 * establish one.
+	 * establish one, and so do a float, a positioned box and the root, which
+	 * are blocks whatever their display says.
 	 */
 	written = NULL;
 	if (box->style->height.unit == CSS_UNIT_PERCENT) {
@@ -214,11 +215,7 @@ layout_block(
 	}
 	saved_containing_height = tree->containing_height;
 	saved_height_definite = tree->containing_height_definite;
-	if (!height_definite && box->kind == LAYOUT_BLOCK && box->style->display == CSS_DISPLAY_INLINE &&
-	    box->parent != NULL && box->parent->style->display != CSS_DISPLAY_FLEX &&
-	    box->parent->style->display != CSS_DISPLAY_INLINE_FLEX &&
-	    box->parent->style->display != CSS_DISPLAY_GRID &&
-	    box->parent->style->display != CSS_DISPLAY_INLINE_GRID) {
+	if (!height_definite && layout_inline_split(box)) {
 		tree->containing_height = saved_containing_height;
 		tree->containing_height_definite = saved_height_definite;
 	} else {
