@@ -224,6 +224,7 @@ static int script_settle_rounds(struct page *page, double budget);
 static int script_requests_waiting(const struct page *page);
 static int page_fire_load_events(struct page *page);
 static void script_layout_fonts(struct page *page);
+static int script_prefetched_same_sheet(const struct page *page, const struct page_prefetched *entry);
 static void script_console(void *context, int level, const char *text, size_t length);
 static void script_time(void *context, const char *name, int known_inline, int64_t microseconds);
 static int script_window_opener(void *context);
@@ -899,6 +900,29 @@ page_sheet_jobs_end(
 	}
 }
 
+/* Whether another sheet fetched ahead, its parse begun, has the text of entry and its location up to the query. */
+static int
+script_prefetched_same_sheet(
+	const struct page *page,
+	const struct page_prefetched *entry)
+{
+	const struct page_prefetched *other;
+	size_t length;
+	size_t index;
+
+	length = strcspn(entry->location, "?#");
+	for (index = 0; index < page->prefetched.count; index++) {
+		other = *(struct page_prefetched **)wb_vector_at(&page->prefetched, index);
+		if (other == entry || other->sheet_job == NULL || other->bytes.length != entry->bytes.length)
+			continue;
+		if (strcspn(other->location, "?#") != length || memcmp(other->location, entry->location, length) != 0)
+			continue;
+		if (entry->bytes.length == 0 || memcmp(other->bytes.data, entry->bytes.data, entry->bytes.length) == 0)
+			return 1;
+	}
+	return 0;
+}
+
 /*
  * Keeps a script or a style sheet the view fetched before the document
  * was parsed: how its fetch ended (an errno value, or the status, the
@@ -980,8 +1004,13 @@ page_add_prefetched(
 	/* How the fetch ended, and the bytes it brought, taken. */
 	script_prefetched_set(entry, final_url, error, response_status, mime, headers, bytes);
 
-	/* A style sheet that came well has the first part of its parse made on the parse thread meanwhile (it is parsed on the page's thread without it when that fails). */
-	if (kind == NET_FETCH_STYLE && !page->sheet_jobs_ended && entry->error == 0 && entry->status >= 200 && entry->status <= 299)
+	/*
+	 * A style sheet that came well has the first part of its parse made on the parse thread meanwhile (it is parsed on
+	 * the page's thread without it when that fails), unless one fetched ahead from the same place up to its query has
+	 * the same text: its sheet is lent the parsed one then.
+	 */
+	if (kind == NET_FETCH_STYLE && !page->sheet_jobs_ended && entry->error == 0 && entry->status >= 200 && entry->status <= 299 &&
+	    !script_prefetched_same_sheet(page, entry))
 		(void)page_sheet_job_start(&entry->mime, entry->bytes.data, entry->bytes.length, &entry->sheet_job);
 
 	/* A module the parser passed before it came has what it imports start coming (the end of the parse tries again). */
