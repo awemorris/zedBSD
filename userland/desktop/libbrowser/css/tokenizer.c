@@ -95,8 +95,8 @@ css_tokenize(
 
 /*
  * Tokenizes as css_tokenize does, but asks stop(stop_context) now and then
- * (and before the tokens are copied); once it returns non-zero, makes no
- * more tokens and returns ECANCELED.
+ * (and before the tokens are handed to the arena); once it returns non-zero,
+ * makes no more tokens and returns ECANCELED.
  */
 int
 css_tokenize_stop(
@@ -109,10 +109,8 @@ css_tokenize_stop(
 	size_t *count)
 {
 	struct css_lexer lexer;
-	struct css_token *copy;
 	struct css_token *last;
 	size_t made;
-	size_t size;
 	int stopped;
 
 	/* Starts at the beginning with no tokens. */
@@ -147,27 +145,22 @@ css_tokenize_stop(
 		}
 	}
 
-	/* Asks once more before the tokens are copied, when they would be held twice. */
+	/* Asks once more before the tokens are handed to the arena. */
 	if (!lexer.failed && stop != NULL && stop(stop_context)) {
 		stopped = 1;
 		lexer.failed = 1;
 	}
 
-	/* Moves the tokens into the arena. */
-	size = lexer.token_count * sizeof(struct css_token);
-	copy = NULL;
-	if (!lexer.failed)
-		copy = wb_arena_alloc(arena, size);
-	if (copy != NULL)
-		memcpy(copy, lexer.tokens, size);
-	free(lexer.tokens);
+	/* Frees the scratch, and the tokens of a tokenization that failed or was stopped. */
 	wb_units_release(&lexer.scratch);
-	if (copy == NULL)
+	if (lexer.failed) {
+		wb_arena_loose_free(lexer.tokens);
 		return stopped ? ECANCELED : ENOMEM;
+	}
 
-	/* Succeeded: the tokens are in the arena. */
-	*tokens = copy;
-	*count = size / sizeof(struct css_token);
+	/* Hands the array to the arena where it is: a copy would hold every token twice for a moment. */
+	*tokens = wb_arena_keep(arena, lexer.tokens, lexer.token_count * sizeof(struct css_token));
+	*count = lexer.token_count;
 	return 0;
 }
 
@@ -685,8 +678,8 @@ lex_reserve(
 	if (capacity > SIZE_MAX / sizeof(struct css_token))
 		return ENOMEM;
 
-	/* Grows the array. */
-	grown = realloc(lexer->tokens, capacity * sizeof(struct css_token));
+	/* Grows the array, a loose piece until the arena is given it. */
+	grown = wb_arena_loose_resize(lexer->tokens, capacity * sizeof(struct css_token));
 	if (grown == NULL)
 		return ENOMEM;
 	lexer->tokens = grown;
