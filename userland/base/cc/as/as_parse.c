@@ -40,7 +40,6 @@ static int as_assemble_run(const char *source_name, const char *text, size_t len
 static int as_run_pass(const char *source_name, const char *text, size_t length, const struct zc_target *target, const struct as_target_ops *ops, const char *const *include_dirs, size_t include_dir_count, struct zc_obj *obj, struct zc_diag *diag, struct as_relax_state *relax, struct zc_diag *finish_diag, int *finished);
 static int as_line_marker(struct as_ctx *ctx, const char *line, size_t length);
 static size_t as_strip_comment(const struct as_ctx *ctx, const char *line, size_t length);
-static int as_split_statements(struct as_ctx *ctx, const char *line, size_t length);
 static int as_statement(struct as_ctx *ctx, const char *text, size_t length);
 static int as_labels(struct as_ctx *ctx, struct as_lexer *lex);
 static int as_assignment(struct as_ctx *ctx, const struct as_token *name, struct as_lexer *lex);
@@ -461,6 +460,7 @@ as_ctx_init(
 	zc_vec_init(&ctx->numeric_labels, sizeof(struct as_numeric_label));
 	zc_vec_init(&ctx->fixups, sizeof(struct as_pending_fixup));
 	zc_vec_init(&ctx->relax_seen, sizeof(struct as_relax_seen));
+	as_macro_init(ctx);
 
 	/* The object carries the target's header flags. */
 	obj->elf_flags = target->elf_flags;
@@ -589,6 +589,9 @@ as_run_pass(
 	/* Assembles every line of the source. */
 	as_process_text(&ctx, source_name, text, length);
 
+	/* Reports a block that the source left open. */
+	as_macro_finish(&ctx);
+
 	/* Warns that a .pushsection was never popped. */
 	if (ctx.section_depth != 0)
 		zc_warning(diag, &ctx.loc, "unbalanced .pushsection");
@@ -650,6 +653,7 @@ as_ctx_free(
 	zc_hash_free(&ctx->symbol_index);
 	zc_vec_free(&ctx->fixups);
 	zc_vec_free(&ctx->relax_seen);
+	as_macro_free_all(ctx);
 	zc_intern_free(&ctx->names);
 
 	/* Frees the table of section symbols, which may not have been made. */
@@ -917,7 +921,7 @@ as_strip_comment(
 }
 
 /* Splits a line at ';' outside strings and processes each statement. */
-static int
+int
 as_split_statements(
 	struct as_ctx *ctx,
 	const char *line,
@@ -985,7 +989,18 @@ as_statement(
 	char *name;
 	int equals;
 	int at_end;
+	int macro_status;
 	int status;
+
+	/*
+	 * A statement inside a block being recorded is part of its body, and is
+	 * not read: the body may hold \name and other text the lexer refuses.
+	 */
+	status = as_macro_record(ctx, text, length);
+	if (status < 0)
+		return -1;
+	if (status > 0)
+		return 0;
 
 	as_lex_init(&lex, text, length, &ctx->loc, ctx->diag);
 
@@ -1018,14 +1033,29 @@ as_statement(
 
 	/* "name = expression" assigns a value to the name. */
 	equals = as_next_is_assignment(&lex);
+	macro_status = 0;
+	if (!equals) {
+		/* A macro of that name is expanded before a directive or a mnemonic is considered. */
+		macro_status = as_macro_call(ctx, token.text, token.length, lex.text + lex.position, lex.length - lex.position);
+	}
 	if (equals) {
 		as_lex_accept(&lex, '=');
 		status = as_assignment(ctx, &token, &lex);
+	} else if (macro_status != 0) {
+		/* The call took the rest of the statement as its arguments. */
+		status = macro_status;
+		lex.position = lex.length;
+		lex.has_peeked = 0;
 	} else if (token.text[0] == '.' && token.length > 1) {
-		/* A name that begins with '.' is a directive: the target's first, then the core's. */
+		/* A name that begins with '.' is a directive: the block directives, the target's, then the core's. */
 		name = zc_xstrndup(token.text + 1, token.length - 1);
-		status = 0;
-		if (ctx->ops->directive != NULL)
+		status = as_macro_directive(ctx, name, lex.text + lex.position, lex.length - lex.position);
+		if (status != 0) {
+			/* A block directive took the rest of the statement as its operands. */
+			lex.position = lex.length;
+			lex.has_peeked = 0;
+		}
+		if (status == 0 && ctx->ops->directive != NULL)
 			status = ctx->ops->directive(ctx, name, &lex);
 		if (status == 0)
 			status = as_directive(ctx, name, &lex);

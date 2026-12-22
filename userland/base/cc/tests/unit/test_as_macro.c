@@ -1,0 +1,546 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Unit tests of the assembler's text blocks: .macro, .rept, .irp and .irpc,
+ * .exitm and .purgem.
+ *
+ * Every program below puts its result in the bytes of .text with .byte, so
+ * that the expected bytes are worked out by hand from the arguments: the
+ * test never copies what the assembler wrote.
+ */
+
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#define CHECK_IMPLEMENTATION
+#include "tests/check.h"
+#include "lib/zc.h"
+#include "lib/zc_obj.h"
+#include "lib/zc_target.h"
+#include "as/as.h"
+#include "tests/unit/as_toy.h"
+
+/*
+ * One assembly run: the object it built, the diagnostics it wrote to a
+ * stream the test can read back, and the status as_assemble_ops returned.
+ */
+struct run {
+	struct zc_obj obj;
+	struct zc_diag diag;
+	FILE *stream;
+	int status;
+};
+
+/* Assembles text with an operation table into result. */
+static void
+run_with(
+	struct run *result,
+	const struct as_target_ops *ops,
+	const char *text)
+{
+	/* Starts diagnostics that write to a stream the test reads back. */
+	result->stream = tmpfile();
+	zc_diag_init(&result->diag, "as", result->stream);
+
+	/* Assembles the text into a fresh object. */
+	zc_obj_init(&result->obj, ops->target);
+	result->status = as_assemble_ops("t.s", text, strlen(text), ops->target, ops, &result->obj, &result->diag);
+}
+
+/* Frees what a run holds. */
+static void
+run_free(
+	struct run *result)
+{
+	zc_obj_free(&result->obj);
+	fclose(result->stream);
+}
+
+/* Tells whether the diagnostics of a run contain the text: 1 or 0. */
+static int
+run_said(
+	struct run *result,
+	const char *needle)
+{
+	char buffer[16384];
+	size_t count;
+	const char *found;
+
+	/* Reads back everything written so far. */
+	fflush(result->stream);
+	rewind(result->stream);
+	count = fread(buffer, 1, sizeof(buffer) - 1, result->stream);
+	buffer[count] = '\0';
+	fseek(result->stream, 0, SEEK_END);
+
+	/* Looks for the text. */
+	found = strstr(buffer, needle);
+	if (found == NULL)
+		return 0;
+
+	/* Succeeded: the text is in the messages. */
+	return 1;
+}
+
+/* Checks that a finished run's .text holds exactly the bytes. */
+static void
+expect_text(
+	struct run *result,
+	const unsigned char *expected,
+	size_t size)
+{
+	const struct zc_obj_section *section;
+	uint32_t index;
+
+	index = zc_obj_find_section(&result->obj, ".text");
+	CHECK(index != ZC_OBJ_NONE);
+	if (index == ZC_OBJ_NONE)
+		return;
+	section = zc_obj_section_at(&result->obj, index);
+	CHECK_U64(section->data.length, size);
+	if (section->data.length == size && size > 0)
+		CHECK_MEM(section->data.data, expected, size);
+}
+
+/* Assembles text with the toy target and checks the bytes of .text. */
+static void
+expect_bytes(
+	const char *source,
+	const unsigned char *expected,
+	size_t size)
+{
+	struct run result;
+
+	run_with(&result, &as_toy_ops, source);
+	CHECK_I64(result.status, 0);
+	CHECK_U64(result.diag.error_count, 0);
+	expect_text(&result, expected, size);
+	run_free(&result);
+}
+
+/* Checks that assembling text fails with a message containing needle. */
+static void
+expect_failure(
+	const char *source,
+	const char *needle)
+{
+	struct run result;
+	int said;
+
+	run_with(&result, &as_toy_ops, source);
+	CHECK_I64(result.status, -1);
+	said = run_said(&result, needle);
+	CHECK_I64(said, 1);
+	run_free(&result);
+}
+
+/* Checks a macro with a default value, a call that omits it and one that gives it. */
+static void
+test_macro_default_value(void)
+{
+	static const unsigned char expected[] = { 1, 7, 2, 3 };
+
+	/* m 1 leaves b at its default 7; m 2, 3 gives b the value 3. */
+	expect_bytes(".macro m a, b=7\n"
+		     ".byte \\a, \\b\n"
+		     ".endm\n"
+		     "m 1\n"
+		     "m 2, 3\n",
+		     expected, sizeof(expected));
+}
+
+/* Checks keyword arguments, an empty argument, and arguments separated by blanks. */
+static void
+test_macro_argument_forms(void)
+{
+	static const unsigned char keyword[] = { 6, 5 };
+	static const unsigned char empty[] = { 1, 7, 3 };
+	static const unsigned char blanks[] = { 1, 2, 3 };
+	static const unsigned char with_operator[] = { 3, 3 };
+
+	/* b=5 and a=6 are given by name, in any order: the bytes are a then b. */
+	expect_bytes(".macro m a, b:req\n"
+		     ".byte \\a\n"
+		     ".byte \\b\n"
+		     ".endm\n"
+		     "m b=5, a=6\n",
+		     keyword, sizeof(keyword));
+
+	/* An empty second argument keeps the default 7. */
+	expect_bytes(".macro m a, b=7, c\n"
+		     ".byte \\a, \\b, \\c\n"
+		     ".endm\n"
+		     "m 1,,3\n",
+		     empty, sizeof(empty));
+
+	/* Blanks between arguments separate them. */
+	expect_bytes(".macro m a, b, c\n"
+		     ".byte \\a, \\b, \\c\n"
+		     ".endm\n"
+		     "m 1 2 3\n",
+		     blanks, sizeof(blanks));
+
+	/* A blank next to an operator does not: the first argument is "1 + 2", which is 3. */
+	expect_bytes(".macro m a, b\n"
+		     ".byte \\a, \\b\n"
+		     ".endm\n"
+		     "m 1 + 2, 3\n",
+		     with_operator, sizeof(with_operator));
+}
+
+/* Checks a vararg parameter, \() and an argument that keeps its quotes. */
+static void
+test_macro_vararg_separator_quotes(void)
+{
+	static const unsigned char vararg[] = { 1, 2, 3 };
+	static const unsigned char separator[] = { 10 };
+	static const unsigned char quoted[] = { 'a', 'b' };
+
+	/* The vararg parameter takes "2, 3" whole, so the body is ".byte 2, 3". */
+	expect_bytes(".macro v first, rest:vararg\n"
+		     ".byte \\first\n"
+		     ".byte \\rest\n"
+		     ".endm\n"
+		     "v 1, 2, 3\n",
+		     vararg, sizeof(vararg));
+
+	/* \n\() is the text "1" then "0": the byte is ten. */
+	expect_bytes(".macro m n\n"
+		     ".byte \\n\\()0\n"
+		     ".endm\n"
+		     "m 1\n",
+		     separator, sizeof(separator));
+
+	/* The quotes stay, so .ascii receives a string; without them it would be an error. */
+	expect_bytes(".macro s x\n"
+		     ".ascii \\x\n"
+		     ".endm\n"
+		     "s \"ab\"\n",
+		     quoted, sizeof(quoted));
+}
+
+/* Checks that \@ counts macro expansions and nothing else. */
+static void
+test_macro_expansion_number(void)
+{
+	static const unsigned char expected[] = { 0, 1, 2 };
+
+	/* A .rept in between does not count: the third expansion is number 2. */
+	expect_bytes(".macro n\n"
+		     ".byte \\@\n"
+		     ".endm\n"
+		     "n\n"
+		     "n\n"
+		     ".rept 2\n"
+		     ".endr\n"
+		     "n\n",
+		     expected, sizeof(expected));
+}
+
+/* Checks .exitm in a macro, and in a repetition inside it. */
+static void
+test_macro_exit(void)
+{
+	static const unsigned char plain[] = { 5 };
+	static const unsigned char inside[] = { 1, 9 };
+
+	/* The statement after .exitm is skipped. */
+	expect_bytes(".macro e x\n"
+		     ".byte \\x\n"
+		     ".exitm\n"
+		     ".byte 99\n"
+		     ".endm\n"
+		     "e 5\n",
+		     plain, sizeof(plain));
+
+	/* .exitm in a .rept leaves the macro and not just the repetition: 1 once, and 9 after the call. */
+	expect_bytes(".macro m\n"
+		     ".rept 5\n"
+		     ".byte 1\n"
+		     ".exitm\n"
+		     ".endr\n"
+		     ".byte 2\n"
+		     ".endm\n"
+		     "m\n"
+		     ".byte 9\n",
+		     inside, sizeof(inside));
+}
+
+/* Checks macros that define and call macros. */
+static void
+test_macro_nesting(void)
+{
+	static const unsigned char defined[] = { 4 };
+	static const unsigned char called[] = { 3, 9 };
+	static const unsigned char wins[] = { 7 };
+	static const unsigned char again[] = { 2 };
+	static const unsigned char inner_rept[] = { 1, 1 };
+
+	/* Calling outer defines inner. */
+	expect_bytes(".macro outer\n"
+		     ".macro inner v\n"
+		     ".byte \\v\n"
+		     ".endm\n"
+		     ".endm\n"
+		     "outer\n"
+		     "inner 4\n",
+		     defined, sizeof(defined));
+
+	/* A macro calls another with its own argument and with a fixed one. */
+	expect_bytes(".macro a x\n"
+		     ".byte \\x\n"
+		     ".endm\n"
+		     ".macro b y\n"
+		     "a \\y\n"
+		     "a 9\n"
+		     ".endm\n"
+		     "b 3\n",
+		     called, sizeof(called));
+
+	/* A macro is looked up before the mnemonics. */
+	expect_bytes(".macro t.nop\n"
+		     ".byte 7\n"
+		     ".endm\n"
+		     "t.nop\n",
+		     wins, sizeof(wins));
+
+	/* A purged macro can be defined again. */
+	expect_bytes(".macro m\n"
+		     ".byte 1\n"
+		     ".endm\n"
+		     ".purgem m\n"
+		     ".macro m\n"
+		     ".byte 2\n"
+		     ".endm\n"
+		     "m\n",
+		     again, sizeof(again));
+
+	/* A .rept inside a macro is text of the body until the macro is called. */
+	expect_bytes(".macro m\n"
+		     ".rept 2\n"
+		     ".byte 1\n"
+		     ".endr\n"
+		     ".endm\n"
+		     "m\n",
+		     inner_rept, sizeof(inner_rept));
+}
+
+/* Checks .rept, .irp and .irpc, including nesting. */
+static void
+test_repeat_blocks(void)
+{
+	static const unsigned char rept[] = { 7, 7, 7 };
+	static const unsigned char irp[] = { 1, 2, 3 };
+	static const unsigned char irpc[] = { 4, 5, 6 };
+	static const unsigned char nested[] = { 3, 3, 4, 3, 3, 4 };
+	static const unsigned char mixed[] = { 7, 8, 7, 8 };
+	static const unsigned char empty_list[] = { 9 };
+
+	/* The body is run three times. */
+	expect_bytes(".rept 3\n.byte 7\n.endr\n", rept, sizeof(rept));
+
+	/* A count of zero runs it never. */
+	expect_bytes(".rept 0\n.byte 7\n.endr\n", NULL, 0);
+
+	/* The count is an expression, here 1 + 2. */
+	expect_bytes(".rept 1 + 2\n.byte 7\n.endr\n", rept, sizeof(rept));
+
+	/* Each value, with commas or with blanks. */
+	expect_bytes(".irp r, 1, 2, 3\n.byte \\r\n.endr\n", irp, sizeof(irp));
+	expect_bytes(".irp r, 1 2 3\n.byte \\r\n.endr\n", irp, sizeof(irp));
+
+	/* Each character of the text. */
+	expect_bytes(".irpc c, 456\n.byte \\c\n.endr\n", irpc, sizeof(irpc));
+
+	/* An empty list still runs the body once. */
+	expect_bytes(".irp r\n.byte 9\n.endr\n", empty_list, sizeof(empty_list));
+
+	/* An inner .endr belongs to the inner block: (3, 3, then 4) twice. */
+	expect_bytes(".rept 2\n"
+		     ".rept 2\n"
+		     ".byte 3\n"
+		     ".endr\n"
+		     ".byte 4\n"
+		     ".endr\n",
+		     nested, sizeof(nested));
+
+	/* An .irp inside a .rept runs in every repetition. */
+	expect_bytes(".rept 2\n"
+		     ".irp q, 7 8\n"
+		     ".byte \\q\n"
+		     ".endr\n"
+		     ".endr\n",
+		     mixed, sizeof(mixed));
+}
+
+/* Checks the mistakes of the block directives. */
+static void
+test_block_errors(void)
+{
+	/* A closing directive with nothing open. */
+	expect_failure(".endm\n", "'.endm' without '.macro'");
+	expect_failure(".endr\n", "'.endr' without");
+	expect_failure(".exitm\n", "'.exitm' outside a macro");
+
+	/* A block that the source does not close. */
+	expect_failure(".macro m\n", "'.macro' without '.endm'");
+	expect_failure(".rept 2\n.byte 1\n", "'.rept' without '.endr'");
+	expect_failure(".irp x, 1\n", "'.irp' without '.endr'");
+	expect_failure(".irpc x, 1\n", "'.irpc' without '.endr'");
+
+	/* Nothing may follow the closing directive. */
+	expect_failure(".macro m\n.endm x\n", "junk at the end of the statement");
+
+	/* The operands of the opening directive. */
+	expect_failure(".macro m a:bogus\n.endm\n", "unknown qualifier");
+	expect_failure(".macro m a, a\n.endm\n", "appears twice");
+	expect_failure(".macro m a:vararg, b\n.endm\n", "must be the last");
+	expect_failure(".macro\n.endm\n", "expected the name of the macro");
+	expect_failure(".rept -1\n.endr\n", "negative");
+	expect_failure(".rept undefined_symbol\n.endr\n", "must be a constant");
+	expect_failure(".rept 2 3\n.endr\n", "junk at the end of the statement");
+	expect_failure(".irp\n.endr\n", "expected the name of a parameter");
+
+	/* Defining a name twice, and forgetting one that does not exist. */
+	expect_failure(".macro m\n.endm\n.macro m\n.endm\n", "macro 'm' is already defined");
+	expect_failure(".purgem nothing\n", "no macro 'nothing' to purge");
+}
+
+/* Checks the mistakes of a call. */
+static void
+test_call_errors(void)
+{
+	/* More arguments than parameters. */
+	expect_failure(".macro m a\n.endm\nm 1, 2\n", "too many arguments to macro 'm'");
+
+	/* A required parameter without a value. */
+	expect_failure(".macro m a:req\n.endm\nm\n", "needs a value for 'a'");
+
+	/* A name differs by case: "m" is no macro, so it is read as an instruction. */
+	expect_failure(".macro M\n.byte 1\n.endm\nm\n", "unknown");
+
+	/* A block that the expansion opens must end in it. */
+	expect_failure(".macro m\n.rept 2\n.endm\nm\n.endr\n", "not ended in the same expansion");
+
+	/* A macro that calls itself without end stops at the limit. */
+	expect_failure(".macro r\nr\n.endm\nr\n", "nested more than 100 deep");
+}
+
+/* Checks that an error in an expansion points at the body and names the macro. */
+static void
+test_expansion_diagnostics(void)
+{
+	struct run result;
+	int said;
+
+	/* The bad directive is on line 2 of the source; the call is on line 4. */
+	run_with(&result,
+		 &as_toy_ops,
+		 ".macro m\n"
+		 ".nosuchdirective\n"
+		 ".endm\n"
+		 "m\n");
+	CHECK_I64(result.status, -1);
+	said = run_said(&result, "t.s:2");
+	CHECK_I64(said, 1);
+	said = run_said(&result, "in the expansion of macro 'm'");
+	CHECK_I64(said, 1);
+	said = run_said(&result, "t.s:4");
+	CHECK_I64(said, 1);
+	run_free(&result);
+
+	/* The body of a block whose opening line was wrong is skipped and not assembled. */
+	run_with(&result, &as_toy_ops, ".macro m a, a\n.byte 1\n.endm\n");
+	CHECK_I64(result.status, -1);
+	expect_text(&result, NULL, 0);
+	run_free(&result);
+}
+
+/* Checks the CPUs that assemble in passes. */
+static void
+test_passes(void)
+{
+	struct run result;
+	static const unsigned char numbered[] = { 0xB0, 0xFE, 0, 1 };
+	int said;
+
+	/*
+	 * The branch to itself takes two passes to settle on its short form
+	 * 0xB0 0xFE; the numbers of the expansions start again in each pass, so
+	 * the final bytes are 0 and 1.
+	 */
+	run_with(&result,
+		 &as_toy_relax_ops,
+		 "top:\n"
+		 "t.br top\n"
+		 ".macro n\n"
+		 ".byte \\@\n"
+		 ".endm\n"
+		 "n\n"
+		 "n\n");
+	CHECK_I64(result.status, 0);
+	expect_text(&result, numbered, sizeof(numbered));
+	run_free(&result);
+
+	/* A count that is a distance between two labels is refused where the layout is chosen later. */
+	run_with(&result,
+		 &as_toy_relax_ops,
+		 "a:\n"
+		 "t.nop\n"
+		 "b:\n"
+		 ".rept b - a\n"
+		 ".byte 5\n"
+		 ".endr\n");
+	CHECK_I64(result.status, -1);
+	said = run_said(&result, "known before the layout");
+	CHECK_I64(said, 1);
+	run_free(&result);
+}
+
+/* Checks the same distance as a count where the layout is final at once. */
+static void
+test_label_distance_count(void)
+{
+	static const unsigned char expected[] = { 0, 5 };
+
+	/* One t.nop between a and b: the distance is 1, so the body runs once. */
+	expect_bytes("a:\n"
+		     "t.nop\n"
+		     "b:\n"
+		     ".rept b - a\n"
+		     ".byte 5\n"
+		     ".endr\n",
+		     expected, sizeof(expected));
+}
+
+int
+main(void)
+{
+	int status;
+
+	/* Runs the tests in the order they are written. */
+	test_macro_default_value();
+	test_macro_argument_forms();
+	test_macro_vararg_separator_quotes();
+	test_macro_expansion_number();
+	test_macro_exit();
+	test_macro_nesting();
+	test_repeat_blocks();
+	test_block_errors();
+	test_call_errors();
+	test_expansion_diagnostics();
+	test_passes();
+	test_label_distance_count();
+
+	/* Prints the summary line the test runner reads. */
+	status = check_report("test_as_macro");
+
+	/* Reports PASS, FAIL or TODO as the exit status. */
+	return status;
+}
