@@ -1018,6 +1018,23 @@ static const struct a64_vector system_vectors[] = {
 	{ "hint #5", 0xD50320BFU, "HINT #5 is SEVL" },
 	{ "hint #34", 0xD503245FU, "HINT #34: 0xD503201F | 34<<5" },
 	{ "hint #127", 0xD5032FFFU, "HINT #127: 0xD503201F | 127<<5" },
+	{ "bti", 0xD503241FU, "BTI is HINT #32: 0xD503201F | 32<<5" },
+	{ "bti c", 0xD503245FU, "BTI c is HINT #34" },
+	{ "bti j", 0xD503249FU, "BTI j is HINT #36" },
+	{ "bti jc", 0xD50324DFU, "BTI jc is HINT #38" },
+	{ "paciasp", 0xD503233FU, "PACIASP is HINT #25" },
+	{ "autiasp", 0xD50323BFU, "AUTIASP is HINT #29" },
+	{ "xpaclri", 0xD50320FFU, "XPACLRI is HINT #7" },
+	{ "dgh", 0xD50320DFU, "DGH is HINT #6" },
+	{ "esb", 0xD503221FU, "ESB is HINT #16" },
+	{ "csdb", 0xD503229FU, "CSDB is HINT #20" },
+	{ "psb csync", 0xD503223FU, "PSB CSYNC is HINT #17" },
+	{ "tsb csync", 0xD503225FU, "TSB CSYNC is HINT #18" },
+	{ "mrs x0, midr_el1", 0xD5380000U, "MRS MIDR_EL1: op0=3 op1=0 CRn=0 CRm=0 op2=0: 0xD5200000 | 3<<19" },
+	{ "mrs x1, sctlr_el1", 0xD5381001U, "MRS SCTLR_EL1: CRn=1, Rt=1" },
+	{ "msr vbar_el1, x0", 0xD518C000U, "MSR VBAR_EL1: op0=3 op1=0 CRn=12: 0xD5000000 | 3<<19 | 12<<12" },
+	{ "msr tpidr_el1, x2", 0xD518D082U, "MSR TPIDR_EL1: CRn=13 op2=4, Rt=2" },
+	{ "mrs x3, mdscr_el1", 0xD5300243U, "MRS MDSCR_EL1: op0=2 op1=0 CRn=0 CRm=2 op2=2, Rt=3" },
 	{ "dc civac, x0", 0xD50B7E20U, "DC CIVAC: SYS op1=3 CRn=7 CRm=14 op2=1: 0xD5080000 | 3<<16 | 7<<12 | 14<<8 | 1<<5 | 0" },
 	{ "dc cvau, x1", 0xD50B7B21U, "DC CVAU: CRm=11, Rt=1" },
 	{ "dc cvac, x2", 0xD50B7A22U, "DC CVAC: CRm=10, Rt=2" },
@@ -1347,7 +1364,7 @@ static const char *const rejected_texts[] = {
 	"ldr x0, [x1], #8!", "ldp x0, x1, [sp, x2]", "stp x0, x1, [sp], x2", "ret,", "ret x30,", "mov x0, x1,", "bl", "b.eq", "svc #", "svc #0 #1", "add x0, x1, x2 x3",
 	"add x0, x1, #1 + ", "add x0, x1, x2, x3, x4, x5", "add x0, x1, :lo12_lo12_lo12_lo12_lo12_lo12_lo12_lo12:foo", "add x0, x1, :lo12:foo@got", "add x0, x1, #(1", "mov x0, #0x", "mov x0, #1e", "add X0, X1, #1", "ADD x0, x1, #1", "add x0, x1, #1, LSL #12", "mov x0, XZR", "ldr x0, [SP]", "cset w0, EQ",
 	"add fp, sp, #16", "add x0, x31, #1", "add x0, x1, x32", "add w0, w1, w31", "ldr x0, [x31]", "mov v0, v1", "fadd v0, v1, v2", "ldr b0, [x0]", "ldr h0, [x0]", "fmov h0, h1", "fadd h0, h1, h2",
-	"mov x0, x1 x2", "nop nop", "wfe wfe", "dmb ish ish", "dmb isb", "dmb ISH", "mrs x0, TPIDR_EL0", "mrs x0, tpidr_el1", 
+	"mov x0, x1 x2", "nop nop", "wfe wfe", "dmb ish ish", "dmb isb", "dmb ISH", "mrs x0, TPIDR_EL0", "mrs x0, tpidr_el9", 
 	"fmov d0, #1.0", "fcmp d0, #0.0", "fadd d0, d1, #1", "ldr d0, =1.0", "ldr x0, =foo", "adr x0, foo, lsl #1", "clrex #3", "clrex x0",
 
 	/* Directives and sentences for the wrong target. */
@@ -2295,11 +2312,12 @@ test_a64_enc_system(void)
 {
 	static const char *const refused[] = {
 		"svc #65536", "svc #-1", "svc", "svc x0", "brk #-1", "brk #foo", "brk", "wfe #1", "nop #0", "mrs x0", "mrs w0, tpidr_el0",
-		"mrs x0, tpidr_el1", "mrs x0, TPIDR_EL0", "mrs tpidr_el0, x0", "dmb", "dmb #11", "dmb isb", "dmb ISH", "dmb ish, sy", "clrex #3",
+		"mrs x0, tpidr_el9", "mrs x0, TPIDR_EL0", "mrs tpidr_el0, x0", "dmb", "dmb #11", "dmb isb", "dmb ISH", "dmb ish, sy", "clrex #3",
 		"clrex x0",
 		"mrs x0, s1_0_c0_c0_0", "mrs x0, s3_8_c0_c0_0", "mrs x0, s3_0_c16_c0_0", "mrs x0, CNTVCT_EL0", "msr cntvct_el0, w0", "mrs w0, cntvct_el0",
 		"dsb", "dsb #11", "isb sy", "isb #3", "yield x0", "hint #128", "hint x0", "hint", "wfi x0", "sev #1",
-		"dc zzz, x0", "ic civac, x0", "dc civac", "dc civac, w0", "ic ivau, sp", "dc ivau, x0", "dc x0, x1", "msr tpidr_el0, #1", "msr x0, x1"
+		"dc zzz, x0", "ic civac, x0", "dc civac", "dc civac, w0", "ic ivau, sp", "dc ivau, x0", "dc x0, x1", "msr tpidr_el0, #1", "msr x0, x1",
+		"bti x0", "bti k", "bti c, j", "bti #34", "psb", "psb x0", "tsb c", "paciasp x0", "csdb #1", "mrs x0, MIDR_EL1", "mrs x0, midr_el9"
 	};
 	char text[TEXT_SIZE];
 	unsigned immediate;

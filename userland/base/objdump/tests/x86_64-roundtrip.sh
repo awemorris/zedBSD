@@ -34,7 +34,8 @@ work=$5/roundtrip
 rm -rf "$work"
 mkdir -p "$work"
 
-# The texts of the encoder tests: the first string of each row of the instruction tables.
+# The texts of the encoder tests: the first string of each row of the instruction tables,
+# a text of several instructions (written with \n) split into one line each.
 awk '
 	/^static const struct x64_vector [a-z_0-9]*\[\] = \{/ { in_table = 1; next }
 	/^};/ { in_table = 0; next }
@@ -42,6 +43,7 @@ awk '
 		line = $0
 		sub(/^\t\{ "/, "", line)
 		sub(/", ".*$/, "", line)
+		gsub(/\\n/, "\n", line)
 		print line
 	}
 ' "$encoder_tests" > "$work/encoder-texts.all"

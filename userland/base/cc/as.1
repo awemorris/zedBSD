@@ -373,6 +373,8 @@ system programs:
 .BR sfence ,
 .BR lfence ,
 .B movq
+(or
+.BR mov )
 between a general register and
 .BR %cr0 ,
 .BR %cr2 ,
@@ -441,19 +443,19 @@ The condition codes, the options of the barrier instructions
 .BR ld ,
 and the others) and the names of the system registers are names that are read
 as such where an instruction expects them.
-The system registers that have a name are
+The system registers that have a name are those
+.BR objdump (1)
+writes by name, such as
 .BR tpidr_el0 ,
-.BR tpidrro_el0 ,
-.BR cntfrq_el0 ,
-.BR cntpct_el0 ,
 .BR cntvct_el0 ,
-.BR ctr_el0 ,
-.BR dczid_el0 ,
 .BR nzcv ,
-.B fpcr
+.BR fpcr ,
+.BR midr_el1 ,
+.BR sctlr_el1 ,
+.B vbar_el1
 and
-.BR fpsr ;
-any other system register, including those of EL1 and above, is written
+.BR tpidr_el1 ;
+any other system register is written
 .BI s op0 _ op1 _c CRn _c CRm _ op2
 in lower case (op0 is 2 or 3, op1 and op2 0 to 7, CRn and CRm 0 to 15), as in
 .BR "mrs x0, s3_0_c13_c0_4" ,
@@ -470,7 +472,20 @@ and that of
 .B ic
 is
 .BR ivau ;
-they are names only as the first operand of those two instructions.
+the target of
+.B bti
+is
+.BR c ,
+.B j
+or
+.BR jc ,
+and the operation of
+.B psb
+and
+.B tsb
+is
+.BR csync ;
+they are names only as the first operand of those instructions.
 A constant needs no
 .BR # ,
 so
@@ -516,6 +531,18 @@ instructions:
 .BR wfi ,
 .BR sev ,
 .BR sevl ,
+the other hints that have a name
+.RB ( bti ,
+.BR paciasp ,
+.B autiasp
+and the other pointer authentication hints,
+.BR xpaclri ,
+.BR dgh ,
+.BR esb ,
+.BR csdb ,
+.B psb
+and
+.BR tsb ),
 .B dc
 and
 .BR ic .
@@ -1017,7 +1044,8 @@ as \-\-target=arm64 \-o start.o start.s
 .SH "SEE ALSO"
 .BR cc (1),
 .BR cpp (1),
-.BR ld (1)
+.BR ld (1),
+.BR objdump (1)
 .SH BUGS
 .IP \(bu 2
 Subsections are not supported.
