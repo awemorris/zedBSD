@@ -9,8 +9,8 @@
  * The Brotli decoder: a whole stream of RFC 7932 decoded into a buffer the
  * caller holds.  The buffer is also the history the stream's backward
  * references read, so no window of its own is kept.  The prefix codes are
- * decoded one bit at a time along the canonical code (RFC 3.2), with no
- * lookup table.
+ * decoded with a table indexed by their first bits, and a code longer than the
+ * table is finished one bit at a time along the canonical code (RFC 3.2).
  *
  * Every number read from the stream is checked before it is used as an index
  * or a length, and every failure is EINVAL (an allocation that fails is
@@ -42,6 +42,9 @@
 /* The longest code of a prefix code (RFC 3.5). */
 #define BROTLI_CODE_LENGTH_MAX		15U
 
+/* The bits of a code that a prefix code's table is indexed by. */
+#define BROTLI_TABLE_BITS		8U
+
 /* The three categories of block types: literals, insert-and-copy lengths and distances. */
 #define BROTLI_BLOCK_LITERAL		0U
 #define BROTLI_BLOCK_INSERT		1U
@@ -70,12 +73,21 @@ struct brotli_bits {
  * have a code of n bits, and symbols lists the symbols ordered by length and,
  * within one length, by value, which is the order their codes are assigned in.
  * A code of a single symbol takes no bits (is_single).
+ *
+ * table is indexed by the next BROTLI_TABLE_BITS bits of the input, the first
+ * bit read being the least significant.  An entry holds the symbol shifted up
+ * by four and the length of its code below, or zero when the code is longer
+ * than the table.  A longer code goes on from long_first, the first code of
+ * BROTLI_TABLE_BITS + 1 bits, and long_index, where its symbols start.
  */
 struct brotli_code {
 	uint16_t count[16];
 	uint16_t *symbols;
 	unsigned single;
 	int is_single;
+	int long_first;
+	int long_index;
+	uint16_t table[1U << BROTLI_TABLE_BITS];
 };
 
 /*
@@ -419,6 +431,12 @@ brotli_code_build(
 	unsigned offsets[17];
 	unsigned symbol;
 	unsigned length;
+	unsigned first;
+	unsigned index;
+	unsigned reversed;
+	unsigned bit;
+	unsigned slot;
+	unsigned n;
 
 	/* Starts with no symbol of any length. */
 	memset(code, 0, sizeof(*code));
@@ -444,15 +462,39 @@ brotli_code_build(
 		}
 	}
 
+	/*
+	 * Fills the table with the codes that fit it: a code of n bits takes every
+	 * entry whose low n bits are the code read in the order of the input.  A
+	 * code past the last of its length (lengths that overfill the space, which
+	 * the callers refuse) is left out, as the walk bit by bit never finds it.
+	 */
+	first = 0;
+	index = 0;
+	for (length = 1; length <= BROTLI_TABLE_BITS; length++) {
+		for (n = 0; n < code->count[length]; n++) {
+			if (first + n >= (1U << length))
+				break;
+			reversed = 0;
+			for (bit = 0; bit < length; bit++)
+				reversed |= (((first + n) >> bit) & 1U) << (length - 1U - bit);
+			for (slot = reversed; slot < (1U << BROTLI_TABLE_BITS); slot += 1U << length)
+				code->table[slot] = (uint16_t)((storage[index + n] << 4) | length);
+		}
+		index += code->count[length];
+		first = (first + code->count[length]) << 1;
+	}
+	code->long_first = (int)first;
+	code->long_index = (int)index;
+
 	/* Succeeded: the code is ready to decode with. */
 	return 0;
 }
 
 /*
- * Decodes one symbol: the code's bits are read from the first to the last,
- * and the code is found by counting along the symbols of each length (RFC
- * 3.2).  Returns the symbol, or -1 for the end of the input or a code no
- * symbol has.
+ * Decodes one symbol: a code that fits the table is looked up by the next
+ * bits, and a longer one is read on bit by bit, the code being found by
+ * counting along the symbols of each length (RFC 3.2).  Returns the symbol,
+ * or -1 for the end of the input or a code no symbol has.
  */
 static int
 brotli_read_symbol(
@@ -460,6 +502,7 @@ brotli_read_symbol(
 	const struct brotli_code *code)
 {
 	unsigned length;
+	unsigned entry;
 	int value;
 	int first;
 	int index;
@@ -476,11 +519,31 @@ brotli_read_symbol(
 		bits->count += 8U;
 	}
 
-	/* Walks the lengths from 1 bit up, tracking the first code of each length. */
+	/* Looks the code up when the accumulator holds the bits the table is indexed by. */
 	value = 0;
 	first = 0;
 	index = 0;
-	for (length = 1; length <= BROTLI_CODE_LENGTH_MAX; length++) {
+	length = 1;
+	if (bits->count >= BROTLI_TABLE_BITS) {
+		entry = code->table[bits->acc & ((1U << BROTLI_TABLE_BITS) - 1U)];
+		if (entry != 0) {
+			bits->acc >>= entry & 15U;
+			bits->count -= entry & 15U;
+			return (int)(entry >> 4);
+		}
+
+		/* A longer code: its first bits are no code, so they are taken as they are, and the walk goes on after them. */
+		for (length = 1; length <= BROTLI_TABLE_BITS; length++) {
+			value = (value << 1) | (int)(bits->acc & 1U);
+			bits->acc >>= 1;
+		}
+		bits->count -= BROTLI_TABLE_BITS;
+		first = code->long_first;
+		index = code->long_index;
+	}
+
+	/* Walks the lengths from 1 bit up, tracking the first code of each length. */
+	for (; length <= BROTLI_CODE_LENGTH_MAX; length++) {
 		/* Takes the next bit of the code, as the less significant end of the value so far. */
 		if (bits->count == 0) {
 			bits->overrun = 1;

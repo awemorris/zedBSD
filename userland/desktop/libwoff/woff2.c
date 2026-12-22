@@ -56,6 +56,12 @@
 #define WOFF2_SFNT_RECORD	16U
 #define WOFF2_GLYF_HEADER	36U
 
+/*
+ * The most tables a file may have: the sfnt header keeps 16 times the largest
+ * power of two not above the number of tables in 16 bits.
+ */
+#define WOFF2_TABLE_COUNT_MAX	4095U
+
 /* The value the checksum of the whole sfnt adds up to, with head's checkSumAdjustment. */
 #define WOFF2_CHECKSUM_MAGIC	0xB1B0AFBAU
 
@@ -134,15 +140,15 @@ struct woff2_glyf_streams {
 };
 
 /*
- * One point of a simple glyph while it is rebuilt: where it is, how far it is
- * from the point before it, whether it is on the curve, and the flag byte it
- * is written with.
+ * One point of a simple glyph while it is rebuilt: how far it is from the
+ * point before it, whether it is on the curve, the flag byte it is written
+ * with, and, for the first point of a run of equal flags, how many points the
+ * run has.
  */
 struct woff2_point {
-	int32_t x;
-	int32_t y;
 	int32_t dx;
 	int32_t dy;
+	uint32_t run;
 	unsigned char on_curve;
 	unsigned char flag;
 };
@@ -776,7 +782,7 @@ woff2_read_header(
 	error = woff2_read16(reader, &table_count);
 	if (error != 0)
 		return error;
-	if (table_count == 0U)
+	if (table_count == 0U || table_count > WOFF2_TABLE_COUNT_MAX)
 		return EINVAL;
 	job->table_count = table_count;
 	error = woff2_read16(reader, &ignored);
@@ -1612,6 +1618,7 @@ woff2_rebuild_simple_glyph(
 	int16_t *x_min)
 {
 	struct woff2_point *grown_points;
+	struct woff2_point *point;
 	uint32_t *grown_ends;
 	const unsigned char *flags;
 	const unsigned char *instructions;
@@ -1621,6 +1628,8 @@ woff2_rebuild_simple_glyph(
 	uint32_t contour;
 	uint32_t index;
 	uint32_t run;
+	uint32_t run_start;
+	uint32_t run_end;
 	uint32_t instruction_length;
 	int32_t box[4];
 	int32_t x;
@@ -1670,12 +1679,24 @@ woff2_rebuild_simple_glyph(
 		job->point_capacity = (size_t)point_count;
 	}
 
-	/* Reads the flag bytes, then the step each flag says how to read; the points are the sums of the steps. */
+	/*
+	 * Reads the flag bytes, then the step each flag says how to read; the points are the sums of the steps.
+	 * Each point's TrueType flag, the bytes the flags and the coordinates take, and the extent of the points
+	 * are worked out on the way.
+	 */
 	error = woff2_read_bytes(&streams->point_flags, (size_t)point_count, &flags);
 	if (error != 0)
 		return error;
 	x = 0;
 	y = 0;
+	box[0] = 32767;
+	box[1] = 32767;
+	box[2] = -32768;
+	box[3] = -32768;
+	flag_bytes = 0;
+	x_bytes = 0;
+	y_bytes = 0;
+	run_start = 0;
 	for (index = 0;
 	     index < point_count;
 	     index++) {
@@ -1683,14 +1704,49 @@ woff2_rebuild_simple_glyph(
 		if (error != 0)
 			return error;
 
-		/* A point outside the range of 16 bits cannot be a coordinate of a glyph. */
+		/* A point outside the range of 16 bits cannot be a coordinate of a glyph, and a step outside it cannot be written. */
 		x += dx;
 		y += dy;
-		if (x < -32768 || x > 32767 || y < -32768 || y > 32767)
+		if (x < -32768 || x > 32767 ||
+		    y < -32768 || y > 32767)
 			return EINVAL;
-		job->points[index].x = x;
-		job->points[index].y = y;
-		job->points[index].on_curve = (unsigned char)((flags[index] & 0x80U) == 0U);
+		if (dx < -32768 || dx > 32767 ||
+		    dy < -32768 || dy > 32767)
+			return EINVAL;
+
+		/* The extent of the points is the bounding box when the stream does not give one. */
+		if (!has_box) {
+			if (x < box[0])
+				box[0] = x;
+			if (y < box[1])
+				box[1] = y;
+			if (x > box[2])
+				box[2] = x;
+			if (y > box[3])
+				box[3] = y;
+		}
+
+		/* The point's step and flag, and the bytes its coordinates take. */
+		point = &job->points[index];
+		point->dx = dx;
+		point->dy = dy;
+		point->on_curve = (unsigned char)((flags[index] & 0x80U) == 0U);
+		point->flag = woff2_point_flag(point, (index == 0U && overlap));
+		x_bytes += woff2_coordinate_size(dx);
+		y_bytes += woff2_coordinate_size(dy);
+
+		/* A flag equal to its run's joins it (up to 256 flags, written as a flag and a count); another starts a run. */
+		if (index > 0U &&
+		    point->flag == job->points[run_start].flag &&
+		    job->points[run_start].run < 256U) {
+			job->points[run_start].run++;
+			if (job->points[run_start].run == 2U)
+				flag_bytes++;
+		} else {
+			run_start = index;
+			point->run = 1;
+			flag_bytes++;
+		}
 	}
 
 	/* The instructions: how many (in the glyph stream) and which (in their own stream). */
@@ -1701,7 +1757,7 @@ woff2_rebuild_simple_glyph(
 	if (error != 0)
 		return error;
 
-	/* The bounding box: given in the stream, or the extent of the points. */
+	/* The bounding box given in the stream. */
 	if (has_box) {
 		for (index = 0;
 		     index < 4U;
@@ -1710,62 +1766,8 @@ woff2_rebuild_simple_glyph(
 			if (error != 0)
 				return error;
 		}
-	} else {
-		box[0] = job->points[0].x;
-		box[1] = job->points[0].y;
-		box[2] = job->points[0].x;
-		box[3] = job->points[0].y;
-		for (index = 1;
-		     index < point_count;
-		     index++) {
-			if (job->points[index].x < box[0])
-				box[0] = job->points[index].x;
-			if (job->points[index].y < box[1])
-				box[1] = job->points[index].y;
-			if (job->points[index].x > box[2])
-				box[2] = job->points[index].x;
-			if (job->points[index].y > box[3])
-				box[3] = job->points[index].y;
-		}
 	}
 	*x_min = (int16_t)box[0];
-
-	/* Works out the step and the flag of each point, and how many bytes the two coordinate lists take. */
-	x = 0;
-	y = 0;
-	x_bytes = 0;
-	y_bytes = 0;
-	for (index = 0;
-	     index < point_count;
-	     index++) {
-		dx = job->points[index].x - x;
-		dy = job->points[index].y - y;
-		x = job->points[index].x;
-		y = job->points[index].y;
-
-		/* A step that does not fit 16 bits cannot be written. */
-		if (dx < -32768 || dx > 32767 || dy < -32768 || dy > 32767)
-			return EINVAL;
-		job->points[index].dx = dx;
-		job->points[index].dy = dy;
-		job->points[index].flag = woff2_point_flag(&job->points[index], (index == 0U && overlap));
-		x_bytes += woff2_coordinate_size(dx);
-		y_bytes += woff2_coordinate_size(dy);
-	}
-
-	/* Counts the bytes of the flags, a run of equal flags (up to 256) being one flag and a count. */
-	flag_bytes = 0;
-	index = 0;
-	while (index < point_count) {
-		run = 1;
-		while (index + run < point_count && run < 256U && job->points[index + run].flag == job->points[index].flag)
-			run++;
-		if (run > 1U)
-			flag_bytes += 2U;
-		else
-			flag_bytes += 1U;
-		index += run;
-	}
 
 	/* Makes room for the whole glyph: its header, end points, instructions, flags and coordinates, and the padding. */
 	worst = 10U + (size_t)contour_count * 2U + 2U + (size_t)instruction_length + flag_bytes + x_bytes + y_bytes + 3U;
@@ -1797,14 +1799,15 @@ woff2_rebuild_simple_glyph(
 		memcpy(out + place, instructions, (size_t)instruction_length);
 	place += (size_t)instruction_length;
 
-	/* Writes the flags, a run of equal flags as the flag with the repeat bit and the number of repeats. */
+	/*
+	 * Writes the flags, a run of equal flags as the flag with the repeat bit and the number of repeats, and
+	 * the x and the y coordinates of the run's points, each as the step from the point before.
+	 */
 	x_place = place + flag_bytes;
 	y_place = x_place + x_bytes;
 	index = 0;
 	while (index < point_count) {
-		run = 1;
-		while (index + run < point_count && run < 256U && job->points[index + run].flag == job->points[index].flag)
-			run++;
+		run = job->points[index].run;
 		if (run > 1U) {
 			out[place] = (unsigned char)(job->points[index].flag | 0x08U);
 			out[place + 1U] = (unsigned char)(run - 1U);
@@ -1813,15 +1816,13 @@ woff2_rebuild_simple_glyph(
 			out[place] = job->points[index].flag;
 			place += 1U;
 		}
-		index += run;
-	}
-
-	/* Writes the x coordinates, then the y coordinates, each as the step from the point before. */
-	for (index = 0;
-	     index < point_count;
-	     index++) {
-		x_place += woff2_write_coordinate(out + x_place, job->points[index].dx);
-		y_place += woff2_write_coordinate(out + y_place, job->points[index].dy);
+		run_end = index + run;
+		for (;
+		     index < run_end;
+		     index++) {
+			x_place += woff2_write_coordinate(out + x_place, job->points[index].dx);
+			y_place += woff2_write_coordinate(out + y_place, job->points[index].dy);
+		}
 	}
 
 	/* Succeeded: the glyph is written, and the y coordinates end where it ends. */
