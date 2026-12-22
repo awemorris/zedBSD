@@ -246,6 +246,46 @@ test_lex_numbers(void)
 	expect_one_error("02000000000000000000000");
 	expect_one_error("0b10000000000000000000000000000000000000000000000000000000000000000");
 
+	/* The suffixes of a C integer constant, as a preprocessed header leaves them, are skipped and keep the value. */
+	lex_start(&lex, sink, "0xffffffffc2000000ULL 10UL 1u 0xffULL 0xfful 7L 8LL 9llu 10LU 11Ul 017u 0b11u 0u 0xbU");
+	expect_number(&lex, 0xffffffffc2000000UL);
+	expect_number(&lex, 10);
+	expect_number(&lex, 1);
+	expect_number(&lex, 0xff);
+	expect_number(&lex, 0xff);
+	expect_number(&lex, 7);
+	expect_number(&lex, 8);
+	expect_number(&lex, 9);
+	expect_number(&lex, 10);
+	expect_number(&lex, 11);
+	expect_number(&lex, 15);
+	expect_number(&lex, 3);
+	expect_number(&lex, 0);
+	expect_number(&lex, 11);
+	expect_end(&lex);
+	CHECK_U64(lex_diag.error_count, 0);
+
+	/* A suffix ends an expression term like the digits do. */
+	as_lex_free(&lex);
+	lex_start(&lex, sink, "1u+0x10UL");
+	expect_number(&lex, 1);
+	expect_punct(&lex, '+');
+	expect_number(&lex, 16);
+	expect_end(&lex);
+	CHECK_U64(lex_diag.error_count, 0);
+
+	/* What is not a suffix of C stays a bad number: a repeated letter, ll of mixed case, a suffix with no digits, letters after it. */
+	as_lex_free(&lex);
+	expect_one_error("1uu");
+	expect_one_error("1lll");
+	expect_one_error("1lL");
+	expect_one_error("1ulu");
+	expect_one_error("1ux");
+	expect_one_error("1xu");
+	expect_one_error("0xu");
+	expect_one_error("08u");
+	expect_one_error("0x1g");
+
 	/* A number is followed by an operator without a space. */
 	lex_start(&lex, sink, "0x10+3");
 	expect_number(&lex, 16);

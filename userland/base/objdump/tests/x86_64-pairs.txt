@@ -1148,16 +1148,16 @@ F2 0F F0 C1	-	LDDQU takes a memory operand
 0F 34	sysenter	SYSENTER = 0F 34
 0F 35	sysexitl	SYSEXIT = 0F 35
 48 0F 35	sysexitq	SYSEXIT with REX.W = 48 0F 35
-0F 20 C0	mov %cr0, %rax	MOV r64,CR0 = 0F 20 /r; ModRM 11 000 000: reg=cr0 rm=rax
-0F 20 D8	mov %cr3, %rax	ModRM 11 011 000: reg=cr3
-0F 20 E0	mov %cr4, %rax	ModRM 11 100 000: reg=cr4
-44 0F 20 C0	mov %cr8, %rax	REX.R = 44 makes reg 8: cr8
-41 0F 20 C0	mov %cr0, %r8	REX.B = 41 makes rm 8: r8
-0F 22 C0	mov %rax, %cr0	MOV CR0,r64 = 0F 22 /r
-0F 22 D8	mov %rax, %cr3	ModRM 11 011 000: reg=cr3
-0F 21 C0	mov %dr0, %rax	MOV r64,DR0 = 0F 21 /r
-0F 21 F8	mov %dr7, %rax	ModRM 11 111 000: reg=dr7
-0F 23 C0	mov %rax, %dr0	MOV DR0,r64 = 0F 23 /r
+0F 20 C0	movq %cr0, %rax	MOV r64,CR0 = 0F 20 /r; ModRM 11 000 000: reg=cr0 rm=rax
+0F 20 D8	movq %cr3, %rax	ModRM 11 011 000: reg=cr3
+0F 20 E0	movq %cr4, %rax	ModRM 11 100 000: reg=cr4
+44 0F 20 C0	movq %cr8, %rax	REX.R = 44 makes reg 8: cr8
+41 0F 20 C0	movq %cr0, %r8	REX.B = 41 makes rm 8: r8
+0F 22 C0	movq %rax, %cr0	MOV CR0,r64 = 0F 22 /r
+0F 22 D8	movq %rax, %cr3	ModRM 11 011 000: reg=cr3
+0F 21 C0	movq %dr0, %rax	MOV r64,DR0 = 0F 21 /r
+0F 21 F8	movq %dr7, %rax	ModRM 11 111 000: reg=dr7
+0F 23 C0	movq %rax, %dr0	MOV DR0,r64 = 0F 23 /r
 0F 20 C8	-	CR1 does not exist
 0F 20 00	-	the move from a control register takes a register operand
 44 0F 21 C0	-	DR8 does not exist
