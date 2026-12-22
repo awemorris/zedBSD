@@ -66,20 +66,44 @@ adler32(
 	const Bytef *buf,
 	uInt len)
 {
+	/*
+	 * The most bytes the sums take before they must be brought below the
+	 * modulus: from sums below 65536, 5552 bytes of 255 keep the high one
+	 * within 32 bits, which an unsigned long always holds.
+	 */
+	const uInt run_max = 5552U;
 	unsigned long low;
 	unsigned long high;
+	uInt run;
 	uInt index;
 
 	/* The starting value. */
 	if (buf == NULL)
 		return 1UL;
 
-	/* The two sums, each byte added to the low one and the low one to the high one. */
+	/*
+	 * The two sums, each byte added to the low one and the low one to the
+	 * high one, reduced once a run instead of at every byte.
+	 */
 	low = adler & 0xffffUL;
 	high = (adler >> 16) & 0xffffUL;
-	for (index = 0; index < len; index++) {
-		low = (low + buf[index]) % ADLER_BASE;
-		high = (high + low) % ADLER_BASE;
+	while (len > 0U) {
+		/* A run of at most run_max bytes. */
+		run = len;
+		if (run > run_max)
+			run = run_max;
+		len -= run;
+
+		/* Its bytes summed without reduction. */
+		for (index = 0; index < run; index++) {
+			low += buf[index];
+			high += low;
+		}
+		buf += run;
+
+		/* The sums brought below the modulus once for the run. */
+		low %= ADLER_BASE;
+		high %= ADLER_BASE;
 	}
 
 	/* The high sum above the low one. */
