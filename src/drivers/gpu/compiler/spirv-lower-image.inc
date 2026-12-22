@@ -1288,9 +1288,9 @@ drv_gpu_image_lower_atomic(
 
 	/* The texel pointer and its image. */
 	opcode = word[0] & 0xFFFFU;
-	pointer = word[3];
-	if (opcode == OP_ATOMIC_STORE)
-		pointer = word[1];
+	pointer = word[1];
+	if (opcode != OP_ATOMIC_STORE)
+		pointer = word[3];
 	image = &lower->images[lower->image_of[pointer]];
 	element = lower->element_of[pointer];
 
@@ -2485,7 +2485,9 @@ drv_gpu_image_lower_type(
 	while (offset < lower->functions_begin) {
 		word = lower->code + offset;
 		length = word[0] >> 16;
-		dropped = drv_gpu_image_lower_dropped(lower, word[1]);
+		dropped = 0;
+		if (length >= 2U)
+			dropped = drv_gpu_image_lower_dropped(lower, word[1]);
 		if ((word[0] & 0xFFFFU) == opcode && length == count + 2U && dropped == 0) {
 			same = 1;
 			for (index = 0U; index < count; index++) {

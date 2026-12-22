@@ -17,6 +17,8 @@
  *   image-variable-id     an OpVariable whose result id is past the bound is refused as malformed
  *   image-redefined       a storage image type declared again as a shorter type is refused as malformed
  *   image-operand-id      an OpImageRead whose coordinate id is past the bound is read without leaving the tables
+ *   image-nop-end         a module of no function whose last instruction is one word is read without leaving it
+ *   image-atomic-short    an OpAtomicStore of two words at the end of a module is refused without leaving it
  *   input-read-first      reads of an input attachment before the load they name are all rewritten, in room
  *   inline-nested         a function of one block that calls one of several blocks splits its caller's block, and
  *                         the phi after the call names the block it is reached from
@@ -36,6 +38,7 @@
 #include <string.h>
 
 /* The opcodes the built modules use. */
+#define T_OP_NOP 0U
 #define T_OP_CAPABILITY 17U
 #define T_OP_MEMORY_MODEL 14U
 #define T_OP_ENTRY_POINT 15U
@@ -58,7 +61,9 @@
 #define T_OP_VARIABLE 59U
 #define T_OP_LOAD 61U
 #define T_OP_IMAGE_FETCH 95U
+#define T_OP_IMAGE_TEXEL_POINTER 60U
 #define T_OP_IMAGE_READ 98U
+#define T_OP_ATOMIC_STORE 228U
 #define T_OP_F_ADD 129U
 #define T_OP_F_ORD_GREATER_THAN 186U
 #define T_OP_PHI 245U
@@ -94,6 +99,8 @@ static int test_image_type_id(void);
 static int test_image_variable_id(void);
 static int test_image_redefined(void);
 static int test_image_operand_id(void);
+static int test_image_nop_end(void);
+static int test_image_atomic_short(void);
 static int test_input_read_first(void);
 static void t_nested_module(struct t_module *module);
 static int test_inline_nested(void);
@@ -142,6 +149,8 @@ static const struct {
 	{ "image-variable-id", test_image_variable_id },
 	{ "image-redefined", test_image_redefined },
 	{ "image-operand-id", test_image_operand_id },
+	{ "image-nop-end", test_image_nop_end },
+	{ "image-atomic-short", test_image_atomic_short },
 	{ "input-read-first", test_input_read_first },
 	{ "inline-nested", test_inline_nested },
 	{ "inline-deep", test_inline_deep },
@@ -450,6 +459,81 @@ test_image_operand_id(void)
 
 	/* Any answer but a crash (the sanitizer stops at the read past a table) passes. */
 	printf("PASS image-operand-id (the lowering gives %d)\n", error);
+	return 0;
+}
+
+/* A module of no function whose last instruction is one word is read without leaving it. */
+static int
+test_image_nop_end(void)
+{
+	struct t_module module;
+	uint32_t *words;
+	uint32_t *out;
+	size_t out_count;
+	int error;
+
+	/* A storage image of R32ui and its variable, then an OpNop of one word and no function. */
+	t_header(&module, 40U);
+	t_entry(&module, 5U, 20U);
+	t_op(&module, T_OP_DECORATE, 3U, 12U, 34U, 0U);
+	t_op(&module, T_OP_DECORATE, 3U, 12U, 33U, 0U);
+	t_op(&module, T_OP_TYPE_INT, 3U, 5U, 32U, 0U);
+	t_op(&module, T_OP_TYPE_IMAGE, 8U, 10U, 5U, 1U, 0U, 0U, 0U, 2U, 33U);
+	t_op(&module, T_OP_TYPE_POINTER, 3U, 11U, 0U, 10U);
+	t_op(&module, T_OP_VARIABLE, 3U, 11U, 12U, 0U);
+	t_op(&module, T_OP_NOP, 0U);
+	words = t_copy(&module);
+	out = NULL;
+	error = drv_gpu_spirv_lower_storage_images(words, module.count, &out, &out_count, NULL);
+	free(out);
+	free(words);
+
+	/* Any answer but a crash (the sanitizer stops at the read past the module) passes. */
+	printf("PASS image-nop-end (the lowering gives %d)\n", error);
+	return 0;
+}
+
+/* An OpAtomicStore of two words to a texel pointer, at the end of a module, is refused without leaving it. */
+static int
+test_image_atomic_short(void)
+{
+	struct t_module module;
+	uint32_t *words;
+	uint32_t *out;
+	size_t out_count;
+	int error;
+
+	/* A compute shader taking a texel pointer of an R32ui image, then an OpAtomicStore of only the pointer. */
+	t_header(&module, 40U);
+	t_entry(&module, 5U, 20U);
+	t_op(&module, T_OP_DECORATE, 3U, 12U, 34U, 0U);
+	t_op(&module, T_OP_DECORATE, 3U, 12U, 33U, 0U);
+	t_op(&module, T_OP_TYPE_VOID, 1U, 1U);
+	t_op(&module, T_OP_TYPE_FUNCTION, 2U, 2U, 1U);
+	t_op(&module, T_OP_TYPE_INT, 3U, 5U, 32U, 0U);
+	t_op(&module, T_OP_TYPE_INT, 3U, 6U, 32U, 1U);
+	t_op(&module, T_OP_TYPE_VECTOR, 3U, 7U, 6U, 2U);
+	t_op(&module, T_OP_TYPE_IMAGE, 8U, 10U, 5U, 1U, 0U, 0U, 0U, 2U, 33U);
+	t_op(&module, T_OP_TYPE_POINTER, 3U, 11U, 0U, 10U);
+	t_op(&module, T_OP_VARIABLE, 3U, 11U, 12U, 0U);
+	t_op(&module, T_OP_TYPE_POINTER, 3U, 13U, 11U, 5U);
+	t_op(&module, T_OP_CONSTANT, 3U, 6U, 14U, 0U);
+	t_op(&module, T_OP_CONSTANT_COMPOSITE, 4U, 7U, 15U, 14U, 14U);
+	t_op(&module, T_OP_CONSTANT, 3U, 5U, 16U, 0U);
+	t_op(&module, T_OP_FUNCTION, 4U, 1U, 20U, 0U, 2U);
+	t_op(&module, T_OP_LABEL, 1U, 21U);
+	t_op(&module, T_OP_IMAGE_TEXEL_POINTER, 5U, 13U, 22U, 12U, 15U, 16U);
+	t_op(&module, T_OP_ATOMIC_STORE, 1U, 22U);
+	words = t_copy(&module);
+	out = NULL;
+	error = drv_gpu_spirv_lower_storage_images(words, module.count, &out, &out_count, NULL);
+	free(out);
+	free(words);
+	if (error != EINVAL) {
+		printf("FAIL image-atomic-short: the lowering gives %d\n", error);
+		return 1;
+	}
+	printf("PASS image-atomic-short\n");
 	return 0;
 }
 
