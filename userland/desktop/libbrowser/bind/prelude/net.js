@@ -1060,6 +1060,24 @@
       new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: total, lengthComputable: total > 0 });
     EVENT_TARGET_DISPATCH(target, ev);
   }
+  // An event of the upload object of an XMLHttpRequest: the events of its start and end tell the body's length even when it
+  // is 0 (total), and those of a failure (no total) tell of nothing.
+  function fireUpload(xhr, type, loaded, total) {
+    EVENT_TARGET_DISPATCH(xhr._upload, new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: total || 0, lengthComputable: total !== undefined }));
+  }
+  // The length of a request's body as it is sent: a string goes as UTF-8 (an unpaired surrogate as U+FFFD).
+  function sentLength(src) {
+    var n, i, c, d;
+    if (typeof src !== 'string') return src.length;
+    for (n = 0, i = 0; i < src.length; i++) {
+      c = src.charCodeAt(i);
+      if (c < 0x80) n += 1;
+      else if (c < 0x800) n += 2;
+      else if (c >= 0xd800 && c < 0xdc00 && i + 1 < src.length && (d = src.charCodeAt(i + 1)) >= 0xdc00 && d < 0xe000) { n += 4; i++; }
+      else n += 3;
+    }
+    return n;
+  }
   function setState(xhr, state) {
     xhr._state = state;
     fire(xhr, 'readystatechange');
@@ -1163,6 +1181,8 @@
       hidden(this, '_lastBeat', 0);
       hidden(this, '_told', 0);
       hidden(this, '_upload', new XMLHttpRequestUpload());
+      // The length of the body of an asynchronous request whose upload object has yet to tell of its end, else -1.
+      hidden(this, '_uploadLength', -1);
     }
     get readyState() { return this._state; }
     get status() { return this._status; }
@@ -1267,7 +1287,7 @@
       this._url = absoluteURL(SAFE_STRING(url), apiBase());
       this._async = async === undefined ? true : !!async;
       this._headers = new Headers();
-      this._status = 0; this._statusText = ''; this._clear(); this._responseHeaders = new Headers(); this._sent = false;
+      this._status = 0; this._statusText = ''; this._clear(); this._responseHeaders = new Headers(); this._sent = false; this._uploadLength = -1;
       if (this._state !== 1) setState(this, 1); else fire(this, 'readystatechange');
     }
     setRequestHeader(name, value) {
@@ -1286,6 +1306,24 @@
       if (this._state < 2) return '';
       this._responseHeaders._list.forEach(function (p) { out += p[0] + ': ' + p[1] + '\r\n'; });
       return out;
+    }
+    // The body was sent (the head of the response came): the upload object tells of its end once (Chromium tells of no end
+    // for an empty body).
+    _uploadEnd() {
+      var n = this._uploadLength;
+      if (n < 0) return;
+      this._uploadLength = -1;
+      if (n === 0) return;
+      fireUpload(this, 'progress', n, n);
+      fireUpload(this, 'load', n, n);
+      fireUpload(this, 'loadend', n, n);
+    }
+    // A request that ended before its body was known to be sent: the upload object tells of the failure (error, abort or timeout).
+    _uploadFail(type) {
+      if (this._uploadLength < 0) return;
+      this._uploadLength = -1;
+      fireUpload(this, type);
+      fireUpload(this, 'loadend');
     }
     _abortQuiet() {
       if (this._id) { native.cancel(this._id); this._id = 0; }
@@ -1309,6 +1347,8 @@
     // The head of a response that is still coming (id is the request it is of: a script may have ended it).
     _onHead(id, status, finalUrl, lines) {
       if (this._headed) return;
+      this._uploadEnd();
+      if (this._id !== id) return;
       this._headed = true;
       this._head(status, finalUrl, lines);
       this._chunks = [];
@@ -1341,7 +1381,12 @@
       fire(this, 'progress', this._received, this._contentLength);
     }
     _finish(error, status, finalUrl, lines, buffer) {
-      var length;
+      var length, id = this._id;
+      // A response whose head did not come before its end tells of the body's being sent first (a handler may end the request).
+      if (error === 0 && this._async && !this._headed) {
+        this._uploadEnd();
+        if (this._id !== id || this._state !== 1) return;
+      }
       this._id = 0;
       if (this._timer) { CLEAR_TIMEOUT(this._timer); this._timer = 0; }
       if (error !== 0) {
@@ -1349,6 +1394,7 @@
         // A synchronous request that fails fires nothing: its send throws.
         if (!this._async) { this._state = 4; return; }
         setState(this, 4);
+        this._uploadFail('error');
         fire(this, 'error', 0, 0);
         fire(this, 'loadend', 0, 0);
         return;
@@ -1388,7 +1434,15 @@
       if (!headers.has('x-requested-with') && false) headers.set('x-requested-with', 'XMLHttpRequest');
       if (/^(data|blob|file):/i.test(this._url)) headers = new Headers();
       this._sent = true;
-      if (this._async) fire(this, 'loadstart', 0, 0);
+      // An asynchronous request with a body tells of its upload (to the listeners added after send as well: Chromium tells
+      // only those there at send).  A handler may end the request, or open and send another.
+      this._uploadLength = this._async && b.src !== null ? sentLength(b.src) : -1;
+      if (this._async) {
+        fire(this, 'loadstart', 0, 0);
+        if (this._state !== 1 || !this._sent || this._id !== 0) return;
+        if (this._uploadLength >= 0) fireUpload(this, 'loadstart', 0, this._uploadLength);
+        if (this._state !== 1 || !this._sent || this._id !== 0) return;
+      }
       if (!this._async) {
         // A web resource is requested with its method, headers and body, and its status and headers are reported.
         if (native.syncSend && isWebURL(this._url, g.location.href)) {
@@ -1409,6 +1463,7 @@
           if (self._id) { native.cancel(self._id); self._id = 0; }
           self._status = 0; self._clear();
           setState(self, 4);
+          self._uploadFail('timeout');
           fire(self, 'timeout');
           fire(self, 'loadend');
         }, this._timeout);
@@ -1429,6 +1484,7 @@
       if (active || this._state === 2 || this._state === 3 || this._sent) {
         this._status = 0; this._clear(); this._responseHeaders = new Headers();
         setState(this, 4);
+        this._uploadFail('abort');
         fire(this, 'abort');
         fire(this, 'loadend');
       }
