@@ -158,8 +158,8 @@ struct list_walk {
  * A background layer (image set) or a background color (image NULL) that its box's background-clip cuts to the
  * glyphs of the text the box paints: the tile and its place (from the first tile at or before the painting area),
  * the painting area (rounded as the border box is) and, for an image that does not repeat on an axis, the tile's
- * extent that bounds it (bounded).  A box's fills are given up (owner NULL) when its background is painted again
- * (an inline box's, on each line).
+ * extent that bounds it (bounded).  A box's fills are dropped from the walk's list when its background is painted
+ * again (an inline box's, on each line).
  */
 struct list_text_fill {
 	struct list_text_fill *next;
@@ -4752,18 +4752,21 @@ list_box_background(
 
 /*
  * Starts painting the background of a box (owner): its fills recorded before (an inline box's on the line before) are
- * given up, and the backgrounds cut to text that it paints now become its fills.
+ * dropped, and the backgrounds cut to text that it paints now become its fills.
  */
 static void
 list_fill_begin(
 	struct list_walk *walk,
 	const struct layout_box *owner)
 {
-	struct list_text_fill *fill;
+	struct list_text_fill **link;
 
-	for (fill = walk->fills; fill != NULL; fill = fill->next) {
-		if (fill->owner == owner)
-			fill->owner = NULL;
+	link = &walk->fills;
+	while (*link != NULL) {
+		if ((*link)->owner == owner)
+			*link = (*link)->next;
+		else
+			link = &(*link)->next;
 	}
 	walk->fill_owner = owner;
 }
@@ -4845,7 +4848,7 @@ list_text_fills(
 	/* The fills that reach the text, the last recorded first. */
 	count = 0;
 	for (fill = walk->fills; fill != NULL && count < LIST_TEXT_FILLS_MAX; fill = fill->next) {
-		if (fill->owner != NULL && list_fill_reaches(fill->owner, box))
+		if (list_fill_reaches(fill->owner, box))
 			found[count++] = fill;
 	}
 	reached = count;
