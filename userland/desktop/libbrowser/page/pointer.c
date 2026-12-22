@@ -66,6 +66,7 @@ static size_t pointer_frames(struct page *page, struct dom_node *node, struct do
 static size_t pointer_kept_frames(struct page *page, const struct page_pointer_state *state, struct dom_node *node, struct dom_node **frames);
 static struct dom_node *pointer_chain_parent(struct dom_node *node);
 static struct dom_node *pointer_exited(struct dom_node **chain, size_t count, int *removed);
+static int pointer_kept_moved(struct page_pointer_state *state, size_t level, struct dom_node *node);
 static int pointer_cross_in(struct page *page, struct page_pointer_state *state, size_t level, struct dom_node *inner, struct dom_node *old, struct dom_node *target, const struct page_pointer *input, int button, int kinds);
 static int pointer_cross(struct page *page, struct page_pointer_state *state, struct dom_node *old, struct dom_node *target, const struct page_pointer *input, int button, int kinds);
 static int pointer_exit(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int button, int kinds);
@@ -498,7 +499,8 @@ pointer_kept_count(
 
 /*
  * Keeps the chain of the element a pointer is over in the document of a level (count nodes ending with the document,
- * none for NULL) in place of the ones it kept from that level in; it keeps none of it when it lacks the levels before.
+ * none for NULL) in place of the ones it kept from that level in; it keeps none of it, and keeps the levels it has,
+ * when it lacks the levels before.
  */
 static void
 pointer_keep_chain(
@@ -513,7 +515,7 @@ pointer_keep_chain(
 	/* The new ones after the levels before, then nothing where the old ones were past them (so that they are let go of). */
 	start = pointer_kept_start(state, level);
 	if (start == SIZE_MAX) {
-		start = 0;
+		start = state->over_count;
 	} else if (count != 0 && chain[count - 1U]->type == DOM_DOCUMENT && count <= POINTER_CHAIN_MAX - start) {
 		for (index = 0; index < count; index++)
 			state->over_chain[start + index] = chain[index];
@@ -758,6 +760,27 @@ pointer_exited(
 }
 
 /*
+ * Whether the chain the pointer kept at a level, which begins with node, is no longer where node is: listeners took
+ * node or an element around it out of its place since (the levels that do not begin with node are never moved).
+ */
+static int
+pointer_kept_moved(
+	struct page_pointer_state *state,
+	size_t level,
+	struct dom_node *node)
+{
+	size_t start;
+	int removed;
+
+	/* The kept chain, as far as each one is still in place. */
+	start = pointer_kept_start(state, level);
+	if (start >= state->over_count || state->over_chain[start] != node)
+		return 0;
+	(void)pointer_exited(&state->over_chain[start], pointer_kept_count(state, start), &removed);
+	return removed;
+}
+
+/*
  * The pointer goes from one element (NULL for none) to another (NULL for none) of the same document: out and leave
  * for the ones it leaves, over and enter for the ones it enters, as pointer events and then as mouse events.  The
  * element it was over is where its last boundary events found it (listeners may have taken it out since); each kind
@@ -890,21 +913,31 @@ pointer_cross(
 	size_t old_count;
 	size_t new_count;
 	size_t shared;
+	size_t limit;
 	size_t level;
 	int crossed;
 	int error;
 
-	/* The elements either side in each document, and the documents where they are the same. */
+	/*
+	 * The elements either side in each document, and the documents where they are the same: up to the last one the
+	 * pointer kept, when the page no longer shows the old element's document and listeners moved that last one (it
+	 * crosses into the iframe's new place there).
+	 */
 	old_count = 0;
 	if (old != NULL)
 		old_count = pointer_frames(page, old, old_frames);
-	if (old_count == 1 && old->document != page->document)
+	limit = old_count;
+	if (old_count == 1 && old->document != page->document) {
 		old_count = pointer_kept_frames(page, state, old, old_frames);
+		limit = old_count;
+		if (pointer_kept_moved(state, old_count - 1U, old_frames[old_count - 1U]))
+			limit--;
+	}
 	new_count = 0;
 	if (target != NULL)
 		new_count = pointer_frames(page, target, new_frames);
 	shared = 0;
-	while (shared < old_count && shared < new_count && old_frames[shared] == new_frames[shared])
+	while (shared < limit && shared < new_count && old_frames[shared] == new_frames[shared])
 		shared++;
 	crossed = shared < old_count && shared < new_count && old_frames[shared]->document == new_frames[shared]->document;
 
