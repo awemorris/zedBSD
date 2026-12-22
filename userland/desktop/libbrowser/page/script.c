@@ -256,7 +256,8 @@ static int script_scan_type_runs(const struct wb_buffer *type);
 static int script_scan_add(const char *base, const struct wb_buffer *src, int kind, int policy, struct wb_vector *locations, struct wb_vector *kinds, struct wb_vector *policies, size_t *known);
 static int script_scan_policy(const unsigned char *bytes, size_t length, size_t start, int meta, struct wb_buffer *scratch);
 static int script_scan_value_is(const struct wb_buffer *value, const char *lower);
-static int script_scan_note(size_t count, size_t known, size_t tag, int deferred, const struct wb_vector *locations, struct wb_vector *offsets, struct wb_vector *late);
+static int script_scan_note(size_t count, size_t known, size_t tag, int deferred, int cors, const struct wb_vector *locations, struct wb_vector *offsets, struct wb_vector *late, struct wb_vector *modes);
+static const struct page_prefetched *script_prefetched_find(const struct page *page, const char *location, int cors);
 static int script_fetch_sync(void *context, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url);
 static void script_fetch_sync_done(void *context, int error, int status, const char *url, const char *headers, const unsigned char *bytes, size_t length, int type);
 static int script_request_sync(void *context, const struct bind_request *request, bind_request_done done, void *done_context);
@@ -371,6 +372,7 @@ page_scripts_release(
 		}
 		free(prefetched->location);
 		free(prefetched->final_url);
+		free(prefetched->cors_origin);
 		wb_buffer_release(&prefetched->mime);
 		wb_buffer_release(&prefetched->headers);
 		wb_buffer_release(&prefetched->bytes);
@@ -419,6 +421,11 @@ page_scripts_release(
  * before its tag nor at its end (a script tag of the same URL makes it an
  * ordinary one).  At most SCRIPT_PRELOAD_MAX preloads are named, besides the
  * SCRIPT_PREFETCH_MAX others.
+ *
+ * modes receives the CORS mode each is fetched in (an int, a PAGE_CORS_*: a
+ * script's crossorigin attribute asks for one; PAGE_CORS_NONE for the others),
+ * at the same index.  A location named again in another mode is not named
+ * again: the later tag reads it at once.
  */
 int
 page_scan_scripts(
@@ -429,7 +436,8 @@ page_scan_scripts(
 	struct wb_vector *kinds,
 	struct wb_vector *offsets,
 	struct wb_vector *late,
-	struct wb_vector *policies)
+	struct wb_vector *policies,
+	struct wb_vector *modes)
 {
 	struct wb_buffer src;
 	struct wb_buffer type;
@@ -454,6 +462,7 @@ page_scan_scripts(
 	int has_cors;
 	int has_disabled;
 	int deferred;
+	int cors;
 	int runs;
 	int preload;
 	int found;
@@ -522,7 +531,7 @@ page_scan_scripts(
 					policy = script_scan_policy(bytes, length, attributes, 0, &src_unused);
 					error = script_scan_add(use, &src, NET_FETCH_SCRIPT, policy != 0 ? policy : meta, locations, kinds, policies, &known);
 					if (error == 0)
-						error = script_scan_note(count, known, tag_at, PAGE_SCAN_PRELOAD, locations, offsets, late);
+						error = script_scan_note(count, known, tag_at, PAGE_SCAN_PRELOAD, PAGE_CORS_NONE, locations, offsets, late, modes);
 					if (error == 0 && locations->count != count)
 						preloads++;
 				}
@@ -551,7 +560,7 @@ page_scan_scripts(
 				policy = script_scan_policy(bytes, length, attributes, 0, &src_unused);
 				error = script_scan_add(use, &src, NET_FETCH_STYLE, policy != 0 ? policy : meta, locations, kinds, policies, &known);
 				if (error == 0)
-					error = script_scan_note(count, known, tag_at, 0, locations, offsets, late);
+					error = script_scan_note(count, known, tag_at, 0, PAGE_CORS_NONE, locations, offsets, late, modes);
 			}
 			if (error != 0)
 				break;
@@ -622,6 +631,7 @@ page_scan_scripts(
 
 		/* A classic script with a nomodule attribute does not run, and an async one is handed to the loader by the parser: neither is fetched ahead. */
 		deferred = 0;
+		cors = PAGE_CORS_NONE;
 		if (has_src && runs && src.length != 0) {
 			wb_buffer_clear(&type);
 			wb_buffer_clear(&src_unused);
@@ -640,8 +650,9 @@ page_scan_scripts(
 					break;
 				deferred = has_defer;
 
-				/* One that asks for a CORS request is fetched as that request when the parser reaches it, not ahead as a plain one. */
-				runs = !has_cors;
+				/* One that asks for a CORS request is fetched ahead as that request. */
+				if (has_cors)
+					cors = script_scan_value_is(&type, "use-credentials") ? PAGE_CORS_CREDENTIALS : PAGE_CORS_ANONYMOUS;
 			}
 		}
 
@@ -651,7 +662,7 @@ page_scan_scripts(
 			policy = script_scan_policy(bytes, length, attributes, 0, &src_unused);
 			error = script_scan_add(use, &src, NET_FETCH_SCRIPT, policy != 0 ? policy : meta, locations, kinds, policies, &known);
 			if (error == 0)
-				error = script_scan_note(count, known, tag_at, deferred, locations, offsets, late);
+				error = script_scan_note(count, known, tag_at, deferred, cors, locations, offsets, late, modes);
 			if (error != 0)
 				break;
 		}
@@ -677,7 +688,8 @@ page_scan_scripts(
 
 /*
  * Notes where the tag of the resource script_scan_add just added starts (when
- * locations grew past count) and whether only the end of the parse needs it.
+ * locations grew past count), whether only the end of the parse needs it, and
+ * the CORS mode it is fetched in.
  */
 static int
 script_scan_note(
@@ -685,15 +697,20 @@ script_scan_note(
 	size_t known,
 	size_t tag,
 	int deferred,
+	int cors,
 	const struct wb_vector *locations,
 	struct wb_vector *offsets,
-	struct wb_vector *late)
+	struct wb_vector *late,
+	struct wb_vector *modes)
 {
 	int error;
 
-	/* A resource already named is needed as early as the earlier tag needs it: late only when both are; one that is not fetched adds nothing. */
+	/*
+	 * A resource already named is needed as early as the earlier tag needs it: late only when both are; one that is not
+	 * fetched adds nothing, and nor does one named in another mode (that fetch is not this tag's).
+	 */
 	if (locations->count == count) {
-		if (known == (size_t)-1 || deferred == PAGE_SCAN_PRELOAD)
+		if (known == (size_t)-1 || deferred == PAGE_SCAN_PRELOAD || *(const int *)wb_vector_at(modes, known) != cors)
 			return 0;
 
 		/* A script the parser needs, named by an earlier preload, is needed where its own tag is. */
@@ -706,11 +723,13 @@ script_scan_note(
 		return 0;
 	}
 
-	/* Its place and when it is needed, at the same index as its location. */
+	/* Its place, when it is needed and its mode, at the same index as its location. */
 	error = wb_vector_push(offsets, &tag);
+	if (error == 0)
+		error = wb_vector_push(late, &deferred);
 	if (error != 0)
 		return error;
-	return wb_vector_push(late, &deferred);
+	return wb_vector_push(modes, &cors);
 }
 
 /*
@@ -757,6 +776,8 @@ script_prefetched_set(
  * response came from after its redirects.  The entry takes final_url, mime,
  * headers and bytes when it is kept (they are then left empty).  A preload
  * is taken by the first script the page adds with its URL, not by the parser.
+ * cors is the CORS mode it was fetched in (a PAGE_CORS_*), and cors_origin the
+ * origin a CORS one's request was made from (copied; NULL for none).
  */
 int
 page_add_prefetched(
@@ -768,7 +789,9 @@ page_add_prefetched(
 	struct wb_buffer *mime,
 	struct wb_buffer *headers,
 	struct wb_buffer *bytes,
-	int preload)
+	int preload,
+	int cors,
+	const char *cors_origin)
 {
 	struct page_prefetched *entry;
 	int status;
@@ -782,10 +805,15 @@ page_add_prefetched(
 	wb_buffer_init(&entry->headers);
 	entry->preload = preload;
 	entry->page = page;
+	entry->cors = cors;
 
-	/* Its location. */
+	/* Its location, and the origin a CORS one was asked from. */
 	entry->location = strdup(location);
-	if (entry->location == NULL) {
+	if (cors_origin != NULL)
+		entry->cors_origin = strdup(cors_origin);
+	if (entry->location == NULL || (cors_origin != NULL && entry->cors_origin == NULL)) {
+		free(entry->location);
+		free(entry->cors_origin);
 		free(entry);
 		return ENOMEM;
 	}
@@ -794,6 +822,7 @@ page_add_prefetched(
 	status = wb_vector_push(&page->prefetched, &entry);
 	if (status != 0) {
 		free(entry->location);
+		free(entry->cors_origin);
 		free(entry);
 		return status;
 	}
@@ -2035,8 +2064,27 @@ script_cors_send(
 	error = bind_window_request_origin(window != NULL ? window : page->window, origin, &given);
 	if (error == 0 && !given)
 		error = page_origin_text(page, origin);
-	if (error == 0)
-		error = wb_buffer_printf(header, "Origin: %s\r\n", wb_buffer_string(origin));
+	if (error != 0)
+		return error;
+	return page_script_cors_fill(wb_buffer_string(origin), cors, location, header, send);
+}
+
+/*
+ * Fills what a classic script's CORS request to a location made from an origin (serialized) needs: the mode, the Origin
+ * line (kept in header, which send then points into) and the credentials (an anonymous one sends cookies only to its own
+ * origin).  The view's fetch ahead makes the same request as the parser would.  Returns 0 or ENOMEM.
+ */
+int
+page_script_cors_fill(
+	const char *origin,
+	int cors,
+	const char *location,
+	struct wb_buffer *header,
+	struct net_send *send)
+{
+	int error;
+
+	error = wb_buffer_printf(header, "Origin: %s\r\n", origin);
 	if (error != 0)
 		return error;
 
@@ -2044,7 +2092,7 @@ script_cors_send(
 	send->headers = wb_buffer_string(header);
 	send->mode = NET_MODE_CORS;
 	if (cors == PAGE_CORS_ANONYMOUS)
-		send->credentials = page_origin_owns(wb_buffer_string(origin), location) ? NET_CREDENTIALS_SAME_ORIGIN : NET_CREDENTIALS_OMIT;
+		send->credentials = page_origin_owns(origin, location) ? NET_CREDENTIALS_SAME_ORIGIN : NET_CREDENTIALS_OMIT;
 	return 0;
 }
 
@@ -5697,30 +5745,53 @@ script_fetch_file(
 {
 	const struct page_prefetched *entry;
 	struct wb_buffer location;
+	struct wb_buffer origin;
 	int status;
+	int given;
 	int cors;
 	int error;
 
-	/* The script's location, resolved as the view resolved it when it fetched the scripts ahead. */
+	/* The script's location, resolved as the view resolved it when it fetched the scripts ahead, and what was fetched ahead in its mode. */
 	entry = NULL;
 	wb_buffer_init(&location);
+	wb_buffer_init(&origin);
 	error = page_resolve_href(page, href, &location);
-
-	/* A crossorigin script was not fetched ahead: it is fetched now as the CORS request it is. */
 	cors = page_cors_mode(element);
-	if (error == 0 && cors != PAGE_CORS_NONE && net_loader_takes(wb_buffer_string(&location))) {
+	if (error == 0)
+		entry = script_prefetched_find(page, wb_buffer_string(&location), cors);
+
+	/* A CORS one fetched ahead is this script's response only when it was asked from the origin the script's request is made from. */
+	if (entry != NULL && cors != PAGE_CORS_NONE) {
+		given = 0;
+		status = bind_window_request_origin(page->window, &origin, &given);
+		if (status == 0 && !given)
+			status = page_origin_text(page, &origin);
+		if (status == 0 && (entry->cors_origin == NULL || strcmp(entry->cors_origin, wb_buffer_string(&origin)) != 0))
+			entry = NULL;
+		wb_buffer_release(&origin);
+		if (status != 0) {
+			wb_buffer_release(&location);
+			return status;
+		}
+	}
+
+	/* A crossorigin script not fetched ahead is fetched now as the CORS request it is. */
+	if (error == 0 && entry == NULL && cors != PAGE_CORS_NONE && net_loader_takes(wb_buffer_string(&location))) {
 		error = page_script_fetch_cors_now(page, page->window, element, cors, wb_buffer_string(&location), bytes, final_url, mime, &status);
 		wb_buffer_release(&location);
 		if (error == 0 && (status < 200 || status > 299))
 			error = EINVAL;
 		return error;
 	}
-	if (error == 0)
-		entry = page_prefetched_find(page, wb_buffer_string(&location));
-	wb_buffer_release(&location);
 
-	/* A script fetched ahead ends as its fetch ended, without the network. */
+	/* A script fetched ahead ends as its fetch ended, without the network; a CORS one's ok response is judged as one fetched now is. */
 	if (entry != NULL) {
+		if (entry->error == 0 && entry->status >= 200 && entry->status <= 299 && cors != PAGE_CORS_NONE)
+			error = script_cors_check(page, cors, entry->cors_origin, entry->final_url != NULL ? entry->final_url : wb_buffer_string(&location),
+			    (const char *)entry->headers.data, entry->headers.length);
+		wb_buffer_release(&location);
+		if (error != 0)
+			return error;
 		if (entry->error != 0)
 			return entry->error;
 		if (entry->status < 200 || entry->status > 299)
@@ -5744,6 +5815,7 @@ script_fetch_file(
 		/* Succeeded: the bytes fetched ahead. */
 		return 0;
 	}
+	wb_buffer_release(&location);
 
 	/* Any other (a local file, or one the scan did not find) is read now: a web one through the loader, waited for. */
 	error = page_fetch_now(page, href, NET_FETCH_SCRIPT, bytes, final_url, mime, &status);
@@ -5756,20 +5828,30 @@ script_fetch_file(
 	return 0;
 }
 
-/* Finds the script or sheet fetched ahead from a location; NULL when there is none. */
+/* Finds the script or sheet fetched ahead without CORS from a location; NULL when there is none. */
 const struct page_prefetched *
 page_prefetched_find(
 	const struct page *page,
 	const char *location)
 {
+	return script_prefetched_find(page, location, PAGE_CORS_NONE);
+}
+
+/* Finds the script or sheet fetched ahead in a CORS mode (a PAGE_CORS_*) from a location; NULL when there is none. */
+static const struct page_prefetched *
+script_prefetched_find(
+	const struct page *page,
+	const char *location,
+	int cors)
+{
 	const struct page_prefetched *entry;
 	size_t index;
 	int same;
 
-	/* Each script fetched ahead, by its location. */
+	/* Each script fetched ahead, by its location and mode. */
 	for (index = 0; index < page->prefetched.count; index++) {
 		entry = *(const struct page_prefetched **)wb_vector_at(&page->prefetched, index);
-		if (entry->preload)
+		if (entry->preload || entry->cors != cors)
 			continue;
 		same = strcmp(entry->location, location);
 		if (same == 0)
