@@ -411,6 +411,8 @@ struct layout_box {
 	/* The list marker of a list item ("•" or "1."), empty when none. */
 	uint16_t marker[8];
 	size_t marker_length;
+	/* An ol, ul or menu's count of its items once they were built (its list-item counter's value), given to the counter again when the box is taken from the tree. */
+	int list_end;
 
 	/* A replaced box (an <img>), and the image it shows (NULL when it has none). */
 	int replaced;
@@ -763,12 +765,16 @@ struct layout_font_memo {
 	int composite;
 };
 
-/* One counter in scope while the boxes are built: its name (an atom), its value, the depth of the element that made it (its siblings and their descendants see it), and whether it counts down (a reversed list's). */
+/*
+ * One counter in scope while the boxes are built: its name (an atom), its value, the depth of the element that made it (its
+ * siblings and their descendants see it), whether it counts down (a reversed list's), and whether an ol, ul or menu started it.
+ */
 struct layout_counter {
 	const struct vm_string *name;
 	int value;
 	int depth;
 	int reversed;
+	int list;
 };
 
 struct layout_tree {

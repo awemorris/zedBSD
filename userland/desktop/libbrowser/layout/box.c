@@ -91,6 +91,8 @@ static int box_flex_items(struct layout_tree *tree, struct layout_box *box);
 static int box_build_transition(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *root);
 static void box_anonymous_style(const struct css_style *parent, struct css_style *style);
 static void box_marker(struct layout_box *box, int number);
+static void box_list_end_take(struct layout_tree *tree, const struct dom_element *element, struct layout_box *box, int depth);
+static void box_list_end_give(struct layout_tree *tree, const struct dom_element *element, const struct layout_box *box, int depth);
 static struct layout_box *box_marker_target(struct layout_box *item);
 static void box_relative_offset(const struct layout_box *box, layout_unit *dx, layout_unit *dy);
 static void box_relative_within(const struct layout_box *box, const struct layout_box *containing, layout_unit *dx, layout_unit *dy);
@@ -1642,8 +1644,12 @@ box_build_element(
 		if (tree->construct_profile)
 			layout_profile_construct_add(LAYOUT_CONSTRUCT_REUSE, started);
 		if (box != NULL) {
-			/* Its own counters are set; those below it end in it (box_counters_apply stops taking from a tree where they do not). */
+			/*
+			 * Its own counters are set, and a list's count is where its items left it; those below it end in it
+			 * (box_counters_apply stops taking from a tree where they do not).
+			 */
 			box_counters_apply(tree, element, box->style, depth);
+			box_list_end_give(tree, element, box, depth);
 			box_counters_leave(tree, depth);
 			box_append(parent, box);
 			return 0;
@@ -1845,8 +1851,10 @@ box_build_element(
 		goto done;
 
 done:
-	/* The counters the element's descendants made go out of scope; a list item's number is its own again. */
+	/* The counters the element's descendants made go out of scope; a list's count is kept with its box; a list item's number is its own again. */
 	box_counters_leave(tree, depth);
+	if (error == 0 && box != NULL)
+		box_list_end_take(tree, element, box, depth);
 	if (style->display == CSS_DISPLAY_LIST_ITEM)
 		tree->list_value = list_value;
 
@@ -2184,6 +2192,7 @@ box_counter_push(
 	tree->counters[tree->counter_count].value = value;
 	tree->counters[tree->counter_count].depth = depth;
 	tree->counters[tree->counter_count].reversed = 0;
+	tree->counters[tree->counter_count].list = 0;
 	tree->counter_count++;
 	return &tree->counters[tree->counter_count - 1U];
 }
@@ -2202,6 +2211,7 @@ box_counter_reset(
 	if (counter != NULL && counter->depth == depth) {
 		counter->value = value;
 		counter->reversed = 0;
+		counter->list = 0;
 		return counter;
 	}
 	return box_counter_push(tree, key, value, depth);
@@ -2331,7 +2341,10 @@ box_list_element(
 	return element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_OL || element->tag == DOM_TAG_UL || element->tag == DOM_TAG_MENU);
 }
 
-/* Counts a list's items for a reversed count: its li children that are not hidden. */
+/*
+ * Counts a list's items for a reversed count: its li children that are not hidden.  HTML counts the li elements the list owns,
+ * those under another element in it (as <ol reversed><div><li>) too; only the children are counted here.
+ */
 static int
 box_list_items(
 	const struct dom_element *list)
@@ -2398,8 +2411,10 @@ box_counters_apply(
 		if (element->tag != DOM_TAG_OL || !box_attribute_integer(element, "start", &start))
 			start = reversed ? box_list_items(element) : 1;
 		counter = box_counter_reset(tree, NULL, reversed ? (start < 2147483647 ? start + 1 : start) : start - 1, depth);
-		if (counter != NULL)
+		if (counter != NULL) {
 			counter->reversed = reversed;
+			counter->list = 1;
+		}
 	}
 
 	list = style->counter_reset;
@@ -2411,16 +2426,23 @@ box_counters_apply(
 
 	/*
 	 * A list item counts itself (down in a reversed list) unless counter-increment says what list-item does; a summary does
-	 * not.  An ol's item with a value attribute takes it as its number.  An item that changes a count its parent list did not
-	 * start changes what follows its parent, which a box taken from the tree would not do: such a tree is not taken from.
+	 * not.  An li with a value attribute takes it as its number (HTML's hint of counter-set: list-item, in whatever list holds
+	 * it), unless the author's counter-set takes the hint's place.
+	 *
+	 * The boxes taken from the tree do not pass through here, so a tree is not taken from when an item changes a count its
+	 * parent list did not start: that changes what follows its parent.  Nor when a numbered item counts with one no list
+	 * started (one made in its place or by an earlier sibling item): a list or item put before it later would carry the count
+	 * on to it.  A count an earlier sibling list started is given back from the list's box when the list is taken.
 	 */
 	if (style->display == CSS_DISPLAY_LIST_ITEM) {
 		counter = box_counter_innermost(tree, NULL);
 		counts = !box_counter_listed(style->counter_increment, NULL) && (element == NULL || !dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SUMMARY));
-		numbered = element != NULL && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_LI) && dom_element_is(element->node.parent, DOM_NS_HTML, DOM_TAG_OL) &&
+		numbered = element != NULL && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_LI) && style->counter_set == NULL &&
 		    box_attribute_integer(element, "value", &start);
 		if ((counts || numbered) && counter != NULL && counter->depth < depth &&
 		    (counter->depth != depth - 1 || element == NULL || !box_list_element(element->node.parent)))
+			tree->ordered_content = 1;
+		if ((counts || numbered) && style->list_style == CSS_LIST_DECIMAL && (counter == NULL || (counter->depth == depth && !counter->list)))
 			tree->ordered_content = 1;
 		if (counts)
 			box_counter_add(tree, NULL, counter != NULL && counter->reversed ? -1 : 1, depth);
@@ -2446,6 +2468,50 @@ box_counters_leave(
 {
 	while (tree->counter_count > 0 && tree->counters[tree->counter_count - 1U].depth > depth)
 		tree->counter_count--;
+}
+
+/*
+ * Keeps with the box of an ol, ul or menu the count its items left (after box_counters_leave): the count stays in scope for
+ * the list's later siblings, and a box taken from the tree does not pass through the items.  A list that started no count
+ * (the stack was full) is not taken from the tree.
+ */
+static void
+box_list_end_take(
+	struct layout_tree *tree,
+	const struct dom_element *element,
+	struct layout_box *box,
+	int depth)
+{
+	const struct layout_counter *counter;
+
+	if (!box_list_element(&element->node))
+		return;
+	counter = box_counter_innermost(tree, NULL);
+	if (counter == NULL || counter->depth != depth || !counter->list) {
+		tree->ordered_content = 1;
+		return;
+	}
+	box->list_end = counter->value;
+}
+
+/*
+ * Gives the count of a list whose box is taken from the tree the value its items left: the list's own attributes and its
+ * children are as they were, and only its children changed the count (the items that change it from deeper stop the taking).
+ */
+static void
+box_list_end_give(
+	struct layout_tree *tree,
+	const struct dom_element *element,
+	const struct layout_box *box,
+	int depth)
+{
+	struct layout_counter *counter;
+
+	if (!box_list_element(&element->node))
+		return;
+	counter = box_counter_innermost(tree, NULL);
+	if (counter != NULL && counter->depth == depth && counter->list)
+		counter->value = box->list_end;
 }
 
 /* Appends a decimal number's digits (with the sign), at least a number of digits wide. */
