@@ -225,7 +225,10 @@ struct front_note {
  * which the drawing thread draws before the script thread runs it, and
  * taken_serial, the number of the latest committed frame the drawing
  * thread took to draw (0 for none): a frame replaced before it was taken
- * is never drawn.
+ * is never drawn; and the picture the drawing thread draws or drew last
+ * (the frame's number, 0 for none, and the scroll and the scroll of the
+ * boxes that stay with the viewport it is drawn at: picture_serial,
+ * picture_scroll, picture_pin).
  *
  * The script thread's alone: dirty (the view asked for a redraw since the
  * last committed frame), serial (the number of the last state), the
@@ -300,6 +303,9 @@ struct view_front {
 	double place_last_y;
 	struct view_draw draw;
 	uint64_t taken_serial;
+	uint64_t picture_serial;
+	layout_unit picture_scroll;
+	layout_unit picture_pin;
 	uint64_t commit_serial;
 	struct view_style *style;
 	struct view_presenter *presenter;
@@ -333,7 +339,8 @@ static void front_idle_sweep(struct view_front *front, int *timeout);
 static void front_execute(struct view_front *front, struct front_item *item);
 static void front_publish(struct view_front *front);
 static void front_publish_answers(struct view_front *front);
-static int front_commit(struct view_front *front, unsigned width, unsigned height);
+static int front_commit(struct view_front *front, unsigned width, unsigned height, int *shown);
+static int front_commit_shown(struct view_front *front, const struct view_commit *old, const struct view_commit *commit);
 static int front_commit_allowed(struct view_front *front, const struct view_snapshot *next, int64_t now);
 static void front_commit_deadline(struct view_front *front, int *timeout);
 static int front_push(struct browser_view *view, struct front_item *item);
@@ -1600,6 +1607,37 @@ view_front_drawn(
 	portable_atomic_store(&front->drawn_serial, commit->serial, PORTABLE_RELEASE);
 }
 
+/*
+ * Notes, from the drawing thread, the picture it starts to draw: a committed
+ * frame at a scroll and the scroll of the boxes that stay with the
+ * viewport, or none (commit NULL: a drawing that failed, or one that
+ * differs at each drawing).  A frame
+ * committed since with the same scene at that scroll is not drawn again.
+ */
+void
+view_front_drawing(
+	struct browser_view *view,
+	const struct view_commit *commit,
+	layout_unit scroll,
+	layout_unit pin)
+{
+	struct view_front *front;
+
+	/* A view of the caller's thread has no front. */
+	front = view_front_of(view);
+	if (front == NULL)
+		return;
+
+	/* The picture, under the lock the commits look at it with. */
+	wb_mutex_lock(&front->lock);
+
+	front->picture_serial = commit != NULL ? commit->serial : 0U;
+	front->picture_scroll = scroll;
+	front->picture_pin = pin;
+
+	wb_mutex_unlock(&front->lock);
+}
+
 /* Reports the scroll the drawing thread drew last, from any thread (0 before the first drawing). */
 layout_unit
 view_front_drawn_scroll(
@@ -2422,6 +2460,7 @@ front_publish(
 	int64_t length;
 	int changed;
 	int painted;
+	int shown;
 	int deferred;
 	int waiting;
 	int wake;
@@ -2460,12 +2499,17 @@ front_publish(
 		next.range_error = browser_view_scroll_range(front->view, &next.largest_x, &next.largest_y);
 	}
 
-	/* A committed frame at the view's size, when the page changed and the drawing thread is ready for one. */
+	/*
+	 * A committed frame at the view's size, when the page changed and the drawing thread is ready for one; one the
+	 * window shows already (the drawing thread drew its scene at its scroll) is not drawn again, unless an animation
+	 * frame waits for its present.
+	 */
 	painted = 0;
+	shown = 0;
 	deferred = 0;
 	if (front->dirty || front->latest == NULL || front->latest->width != next.width || front->latest->height != next.height) {
 		if (front_commit_allowed(front, &next, started)) {
-			error = front_commit(front, next.width, next.height);
+			error = front_commit(front, next.width, next.height, waiting ? NULL : &shown);
 			if (error == 0)
 				painted = 1;
 		} else {
@@ -2520,7 +2564,7 @@ front_publish(
 		front_snapshot_free(&next);
 
 	/* The drawing side hears of a new committed frame, the program of the rest. */
-	if (painted && front->options.frame_wake != NULL)
+	if (painted && !shown && front->options.frame_wake != NULL)
 		front->options.frame_wake(front->options.frame_wake_context);
 	if (wake && front->options.wake != NULL)
 		front->options.wake(front->options.wake_context);
@@ -2587,22 +2631,30 @@ front_publish_answers(
  * Commits the page as it is now at a size, on the script thread: its scene
  * (a new one when the page painted again), the scroll and the size, as the
  * latest committed frame; the one before goes when nobody draws from it.
- * Reports 0, or an error (no page: ENOENT; the latest stays).
+ * With shown, *shown tells whether the window shows the frame already (the
+ * drawing thread drew the frame before with the same scene at the same
+ * size and scroll, as it draws a placement the program made): its inputs
+ * then wait for no present, and a present that came stays seen.  Reports
+ * 0, or an error (no page: ENOENT; the latest stays).
  */
 static int
 front_commit(
 	struct view_front *front,
 	unsigned width,
-	unsigned height)
+	unsigned height,
+	int *shown)
 {
 	struct view_commit *commit;
 	struct view_commit *old;
 	struct view_stats *stats;
 	struct paint_scene *scene;
 	struct view_place place;
+	int same;
 	int error;
 
 	/* A view without a size has nothing to commit. */
+	if (shown != NULL)
+		*shown = 0;
 	front->dirty = 0;
 	if (width == 0 || height == 0)
 		return EINVAL;
@@ -2651,6 +2703,9 @@ front_commit(
 		if (commit->input_us == 0 || old->input_us < commit->input_us)
 			commit->input_us = old->input_us;
 	}
+	same = shown != NULL && front_commit_shown(front, old, commit);
+	if (same)
+		commit->input_us = 0;
 	front->latest = commit;
 
 	wb_mutex_unlock(&front->lock);
@@ -2662,12 +2717,45 @@ front_commit(
 	front->input_oldest_us = 0;
 	front->input_pending = 0;
 	front->commit_us = wb_stats_now_us();
-	front->present_seen = 0;
+	if (!same)
+		front->present_seen = 0;
 	portable_atomic_fetch_add(&stats->commit_count, 1, PORTABLE_RELAXED);
 	view_stats_note_list(stats, &scene->list, place.scroll_y, height);
 
-	/* Succeeded: the drawing thread draws this one next. */
+	/* Succeeded: the drawing thread draws this one next (when the window does not show it already). */
+	if (shown != NULL)
+		*shown = same;
 	return 0;
+}
+
+/*
+ * Tells, on the script thread with the front's lock held, whether the
+ * picture the drawing thread draws or drew last is what a new committed
+ * frame would draw (1): the frame before it, the one drawn, has the same
+ * scene and size, and is drawn at the new frame's scroll (a placement of
+ * the program's the view's thread has run since, or the frame's own scroll
+ * that did not change).
+ */
+static int
+front_commit_shown(
+	struct view_front *front,
+	const struct view_commit *old,
+	const struct view_commit *commit)
+{
+	/* The same scene at the same size. */
+	if (old == NULL || old->scene != commit->scene)
+		return 0;
+	if (old->width != commit->width || old->height != commit->height)
+		return 0;
+
+	/* Drawn last (or being drawn), at the same scroll. */
+	if (front->picture_serial != old->serial)
+		return 0;
+	if (front->picture_scroll != commit->scroll_y || front->picture_pin != commit->layout_scroll)
+		return 0;
+
+	/* The window shows it. */
+	return 1;
 }
 
 /*
@@ -2788,7 +2876,7 @@ front_commit_now(
 	memset(&now, 0, sizeof(now));
 	error = view_fill_snapshot(front->view, &now);
 	if (error == 0)
-		error = front_commit(front, now.width, now.height);
+		error = front_commit(front, now.width, now.height, NULL);
 	front_snapshot_free(&now);
 	if (error != 0)
 		return error;

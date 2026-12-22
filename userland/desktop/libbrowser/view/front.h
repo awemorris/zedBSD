@@ -230,6 +230,9 @@ void view_front_presented(struct browser_view *view, uint64_t serial);
 /* The drawing thread's note that it drew a committed frame at a scroll (view.c, once the frame is drawn): a present of it is the one its input waits for. */
 void view_front_drawn(struct browser_view *view, const struct view_commit *commit, layout_unit drawn_scroll, int64_t place_us);
 
+/* The drawing thread's note of the picture it starts to draw, a committed frame at a scroll (view.c; NULL when the drawing failed or is drawn again at each drawing). */
+void view_front_drawing(struct browser_view *view, const struct view_commit *commit, layout_unit scroll, layout_unit pin);
+
 /* The scroll the drawing thread drew last (front.c), from any thread. */
 layout_unit view_front_drawn_scroll(const struct browser_view *view);
 
