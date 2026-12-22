@@ -1168,8 +1168,9 @@
     }
     // The value the animations of the element's animation-name give a property: each one, in the order of the list, mixes over the value the
     // ones before it gave (the last one wins).  An animation's clock is kept by its name (a name twice in the list has its place after it).
+    // One reading of the clock serves the whole call, so an animation first seen here is at time 0 exactly (a paused one stays there).
     function cssAnimationValue(el, prop, underlying, st, cs) {
-      var names = cs.getPropertyValue('animation-name'), list, i, n, name, key, count, seen, last, kept, frames, a, elapsed, p, v, timing, value = underlying, given = false;
+      var names = cs.getPropertyValue('animation-name'), list, i, n, name, key, count, seen, last, kept, frames, a, elapsed, p, v, timing, value = underlying, given = false, now = nowSeconds();
       if (!names || names === 'none') { st.anim = null; return null; }
       list = String(names).split(',');
       last = st.anim;
@@ -1181,11 +1182,10 @@
         count = seen[name] === undefined ? 0 : seen[name] + 1;
         seen[name] = count;
         key = count === 0 ? name : name + '\u0000' + count;
-        a = last && last[key] ? last[key] : { start: nowSeconds() };
+        a = last && last[key] ? last[key] : { start: now };
         kept[key] = a;
-        frames = keyframesFor(name, prop);
-        if (frames.length === 0) continue;
-        elapsed = nowSeconds() - a.start;
+        // The clock follows the play state whichever property is read, also one the animation's keyframes do not have.
+        elapsed = now - a.start;
         if (nth(cs.getPropertyValue('animation-play-state'), i) === 'paused') {
           if (a.pausedAt === undefined) a.pausedAt = elapsed;
           elapsed = a.pausedAt;
@@ -1194,6 +1194,8 @@
           elapsed = a.pausedAt;
           a.pausedAt = undefined;
         }
+        frames = keyframesFor(name, prop);
+        if (frames.length === 0) continue;
         timing = nth(cs.getPropertyValue('animation-timing-function'), i);
         v = nth(cs.getPropertyValue('animation-iteration-count'), i);
         p = timingProgress(seconds(nth(cs.getPropertyValue('animation-delay'), i)), seconds(nth(cs.getPropertyValue('animation-duration'), i)),
