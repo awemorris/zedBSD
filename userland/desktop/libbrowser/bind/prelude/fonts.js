@@ -13,6 +13,27 @@
       get: function () {
         var doc = this, set = REFLECT_APPLY(desc.get, this, []);
         if (set && typeof set.load !== 'function') {
+          // The load() calls whose faces are on their way while ready is pending: when ready is released, the ones whose
+          // faces are in by then settle first, as a face's fetch ends before the set is done loading.
+          var waiting = [], ready;
+          ready = new SAFE_PROMISE(function (resolve) {
+            PROMISE_THEN(set.ready, function (value) {
+              var list = waiting, i;
+              waiting = null;
+              for (i = 0; i < list.length; i++) if (!list[i].done) settle(list[i]);
+              resolve(value);
+            });
+          });
+          OBJECT_DEFINE_PROPERTY(set, 'ready', { __proto__: null, value: ready, writable: false, enumerable: true, configurable: true });
+          // Whether a load() call is settled now (its faces in, or one failed); false while one is still on its way.
+          var settle = function (w) {
+            var now;
+            try { now = fontsLoad(doc, w.f, w.t, 0); } catch (e) { w.done = true; w.reject(e); return true; }
+            if (now === 1) return false;
+            w.done = true;
+            if (now === 3) w.reject(netError()); else w.resolve([]);
+            return true;
+          };
           def(set, 'load', function load(font, text) {
             var f, t, state;
             if (arguments.length < 1) return PROMISE_REJECT(new TypeError("Failed to execute 'load' on 'FontFaceSet': 1 argument required, but only 0 present."));
@@ -28,13 +49,11 @@
             if (state === 3) return PROMISE_REJECT(netError());
             if (state !== 1) return PROMISE_RESOLVE([]);
             return new SAFE_PROMISE(function (resolve, reject) {
+              var w = { f: f, t: t, resolve: resolve, reject: reject, done: false };
               function poll() {
-                var now;
-                try { now = fontsLoad(doc, f, t, 0); } catch (e) { reject(e); return; }
-                if (now === 1) { SET_TIMEOUT(poll, 16); return; }
-                if (now === 3) { reject(netError()); return; }
-                resolve([]);
+                if (!w.done && !settle(w)) SET_TIMEOUT(poll, 16);
               }
+              if (waiting) waiting[waiting.length] = w;
               SET_TIMEOUT(poll, 16);
             });
           });

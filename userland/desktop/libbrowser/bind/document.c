@@ -1637,8 +1637,9 @@ document_fonts(
 		goto cleanup;
 	}
 	roots[2] = &key->cell;
+	/* Configurable: the prelude puts its own ready in its place, released after the load() calls it settles. */
 	status = vm_object_define(realm->heap, set, vm_value_cell(key), promise,
-	                          VM_PROPERTY_ENUMERABLE);
+	                          VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
 	if (status != 0)
 		goto cleanup;
 
