@@ -844,6 +844,98 @@ test_irgen_raised_parameter_slot(void)
 	run_cases_on(cases, sizeof(cases) / sizeof(cases[0]), LP64_TARGET_COUNT);
 }
 
+/* Returns the largest alignment of a slot of a function of a module, or 0 when it has none. */
+static unsigned
+largest_slot_align(
+	const struct ir_module *module,
+	const char *name)
+{
+	const struct ir_func *func;
+	unsigned align;
+	uint32_t number;
+	size_t index;
+
+	/* Finds the function. */
+	number = ir_symbol_find(module, name);
+	CHECK(number != IR_NONE);
+	if (number == IR_NONE)
+		return 0;
+
+	func = ir_symbol_at(module, number)->func;
+	CHECK(func != NULL);
+	if (func == NULL)
+		return 0;
+
+	/* Takes the largest alignment of all its slots. */
+	align = 0;
+	for (index = 0;
+	     index < func->slots.count;
+	     index++) {
+		if (ir_slot_at(func, (uint32_t)index)->align > align)
+			align = ir_slot_at(func, (uint32_t)index)->align;
+	}
+
+	/* Succeeded: the largest alignment. */
+	return align;
+}
+
+/*
+ * Checks the slots of a parameter and of a returned value of a type aligned
+ * above 16: x86_64 gives them the alignment of the type, as its back end
+ * rounds their addresses up, and the other targets the 16 the stack keeps.
+ */
+static void
+test_irgen_overaligned_slots(void)
+{
+	static const char source[] =
+		"struct S { int x __attribute__((aligned(64))); int y[3]; };"
+		" struct S r(void);"
+		" int f0(struct S s) { return s.x; }"
+		" int c0(void) { return r().x; }";
+	static const struct {
+		const char *target;
+		unsigned align;
+	} cases[] = {
+		{"x86_64", 64},
+		{"arm64", 16},
+		{"riscv64", 16}
+	};
+	struct fe_test_unit unit;
+	unsigned align;
+	size_t index;
+	int status;
+
+	for (index = 0;
+	     index < sizeof(cases) / sizeof(cases[0]);
+	     index++) {
+		status = fe_test_open(&unit, cases[index].target, source, 0);
+		CHECK_I64(status, 0);
+		if (status != 0)
+			continue;
+
+		status = fe_test_compile(&unit);
+		CHECK_I64(status, 0);
+		if (status != 0) {
+			fe_test_close(&unit);
+			continue;
+		}
+
+		/* The parameter arrives in a slot of the alignment the target can give. */
+		align = first_param_slot_align(&unit.module, "f0");
+		if (align != cases[index].align)
+			printf("  %s: the parameter slot is aligned to %u\n", cases[index].target, align);
+		CHECK_U64(align, cases[index].align);
+
+		/* So does the slot the returned value is kept in. */
+		align = largest_slot_align(&unit.module, "c0");
+		if (align != cases[index].align)
+			printf("  %s: the returned value slot is aligned to %u\n", cases[index].target, align);
+		CHECK_U64(align, cases[index].align);
+
+		fe_test_close(&unit);
+	}
+}
+
 /*
  * Checks calls with and without prototypes (C90 6.3.2.2).
  */
@@ -1900,6 +1992,7 @@ main(void)
 	test_irgen_structs();
 	test_irgen_low_align_copies();
 	test_irgen_raised_parameter_slot();
+	test_irgen_overaligned_slots();
 	test_irgen_calls();
 	test_irgen_varargs();
 	test_irgen_va_list_abi();
