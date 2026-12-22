@@ -461,8 +461,8 @@ layout_transition_elapsed(
 
 /*
  * How far an animation of a pseudo-element has run, 0 to 1 and eased, once the transition has run for elapsed
- * seconds: it fills both ways, so before its start it is at 0 and after its end at 1.  A script sets the time (every animation of
- * the tree is at it, paused or not).
+ * seconds: it fills both ways, so before its start it is at 0 and after its end at 1.  The time runs by the page's clock; a script
+ * that sets it holds it there (every animation of the tree is at it, paused or not).
  */
 float
 layout_transition_progress(

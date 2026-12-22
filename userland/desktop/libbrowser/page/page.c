@@ -1659,6 +1659,7 @@ page_layout_run(
 		page->laid_out_frames = frames;
 		page->laid_out_iframes = iframes;
 		page->laid_out_transition = page->transition_generation;
+		page->laid_out_transition_frame = page->transition_frame;
 		page->laid_out_visits = page->visits_generation;
 
 		/* The display list was made of the boxes as they were painted before some took new values. */
@@ -1765,6 +1766,7 @@ page_layout_run(
 	page_styles_settle(page);
 	page_animations_sync(page);
 	page->laid_out_transition = page->transition_generation;
+	page->laid_out_transition_frame = page->transition_frame;
 	page->laid_out_visits = page->visits_generation;
 	page->layout_serial++;
 
@@ -1781,6 +1783,7 @@ page_layout_run(
 	page->reuse_fonts = page->laid_out_fonts;
 	page->reuse_visits = page->visits_generation;
 	page->reuse_transition = page->transition_generation;
+	page->reuse_transition_frame = page->transition_frame;
 	page->reuse_valid = 1;
 
 	/* Succeeded: the page is laid out. */
@@ -2131,6 +2134,8 @@ page_layout_gate(
 	if (page->images_whole_generation != page->reuse_images_whole || page->fonts_generation != page->reuse_fonts)
 		return 0;
 	if (page->visits_generation != page->reuse_visits || page->transition_generation != page->reuse_transition)
+		return 0;
+	if (page->transition_frame != page->reuse_transition_frame)
 		return 0;
 
 	/* The viewport and the scroll it was made for. */
@@ -3511,12 +3516,14 @@ page_animation_tick(
 	void *context)
 {
 	struct page *page;
+	int running;
 
 	page = context;
+	running = page_view_transition_tick(page);
 	if (page->motions == NULL)
-		return 0;
+		return running;
 	css_motions_start_pending(page->motions);
-	return css_motions_mark(page->motions);
+	return css_motions_mark(page->motions) + running;
 }
 
 /*

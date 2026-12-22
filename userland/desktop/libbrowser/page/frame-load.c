@@ -4982,7 +4982,7 @@ page_frame_view_transition(
 	return result;
 }
 
-/* The milliseconds until the animations of a frame's shown transition tree have all ended, the cache held. */
+/* The milliseconds the animations of a frame's shown transition tree run in all, the cache held. */
 static double
 frame_view_transition_duration_held(
 	struct page *page,
@@ -5003,7 +5003,7 @@ frame_view_transition_duration_held(
 	return longest;
 }
 
-/* The milliseconds until the animations of a frame's shown transition tree have all ended. */
+/* The milliseconds the animations of a frame's shown transition tree run in all. */
 double
 page_frame_view_transition_duration(
 	void *context,

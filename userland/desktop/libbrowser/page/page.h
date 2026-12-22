@@ -553,6 +553,7 @@ struct page {
 	uint32_t reuse_fonts;
 	uint32_t reuse_visits;
 	uint32_t reuse_transition;
+	uint32_t reuse_transition_frame;
 	int reuse_valid;
 	/* Whether the styles of the whole document were made current for the layout being made (page_restyle_work): only then may it take boxes of the previous one. */
 	int restyled;
@@ -728,9 +729,23 @@ struct page {
 	/* The view transition (transition.c): its state, whether there is one, and the counts that tell the layout it changed. */
 	struct layout_transition transition;
 	int transition_on;
-	/* Advanced whenever anything a layout reads of the view transition changes, before the next layout: a layout kept or reused across the same generation relies on it. */
+	/*
+	 * Advanced whenever anything a layout reads of the view transition changes, before the next layout: a layout kept or
+	 * reused across the same generation relies on it.  What the clock moves of the shown tree (the elapsed time) is the
+	 * exception: it advances transition_frame instead, which only the boxes of the tree read, and neither those nor the
+	 * root's are taken from a previous layout.
+	 */
 	uint32_t transition_generation;
 	uint32_t laid_out_transition;
+	/*
+	 * Advanced when only the time of the shown tree's animations moved (only the boxes of the tree change, and a layout may
+	 * take the others from the last one), the count the last layout was made at, the page's time the tree was shown at, and
+	 * whether a script holds that time (it set it).
+	 */
+	uint32_t transition_frame;
+	uint32_t laid_out_transition_frame;
+	double transition_shown;
+	int transition_held;
 	/* Whether a view transition is active and its types (for :active-view-transition; the style engines are told). */
 	int vt_active;
 	const struct vm_string *vt_types[8];
@@ -1154,6 +1169,7 @@ int page_text_rects(void *context, struct dom_node *node, uint32_t start, uint32
 int page_view_transition(void *context, int step);
 int page_vt_pseudo_style(void *context, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style);
 double page_view_transition_duration(void *context);
+int page_view_transition_tick(struct page *page);
 void page_view_transition_time(void *context, double milliseconds);
 /* Notes the change of the elements that have a transition running (the script's frame callback); gives how many transitions still run. */
 int page_animation_tick(void *context);
