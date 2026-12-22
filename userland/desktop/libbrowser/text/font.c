@@ -1114,6 +1114,10 @@ text_want_faces(
 		if (code_point == before)
 			continue;
 		before = code_point;
+
+		/* A tab, a line feed, a form feed or a carriage return is white space the lines make into spaces or breaks: no face draws it, so it asks for none. */
+		if (code_point == 0x09U || code_point == 0x0aU || code_point == 0x0cU || code_point == 0x0dU)
+			continue;
 		bit = 0;
 		if (seen != NULL && code_point < 0x10000U) {
 			bit = 1U << (code_point & 31U);

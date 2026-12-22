@@ -2119,6 +2119,14 @@ loader_replay(
 	struct wb_buffer url;
 	int error;
 
+	/*
+	 * The request's text, as it would be sent: the cache keys a response that varies on a header (Vary: Origin) by what
+	 * the text carried, so a replayed one is kept under the same key as one that came from the network.
+	 */
+	error = loader_prepare(request);
+	if (error != 0)
+		return error;
+
 	/* The request's URL, as the recording lists it. */
 	wb_buffer_init(&url);
 	error = net_url_serialize(&request->url, 0, &url);
