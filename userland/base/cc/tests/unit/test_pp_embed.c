@@ -580,6 +580,8 @@ test_embed_limit(void)
 	expect_c23("#embed \"r.bin\" limit(1 + 1)\n", "65 , 0", 0);
 	expect_c23("#embed \"r.bin\" limit((2))\n", "65 , 0", 0);
 	expect_c23("#define TWO 1+1\n#embed \"r.bin\" limit(TWO)\n", "65 , 0", 0);
+	expect_c23("#embed \"r.bin\" limit(__has_builtin(__builtin_expect))\n", "65", 0);
+	expect_c23("#define HB(x) __has_builtin(x)\n#embed \"r.bin\" limit(HB(__builtin_expect) + 1)\n", "65 , 0", 0);
 
 	/* A negative value is an error, and the directive gives no token. */
 	expect_c23("#embed \"r.bin\" limit(-1)\nz\n", "z", 1);
