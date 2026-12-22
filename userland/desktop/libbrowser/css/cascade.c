@@ -5455,6 +5455,9 @@ cascade_hint_parse(
 	if (length != 0 && length <= CASCADE_HINT_LONGEST) {
 		hash = wb_hash_units(text, length);
 		kept = cascade_hints_find(&engine->home->hints[kind], text, length, hash);
+		/* With no scratch arena the declarations must outlive the sharing, so a lane's own table is not used. */
+		if (kept == NULL && engine->lanes_lock != NULL && scratch == NULL)
+			return ENOENT;
 		if (kept == NULL && engine->lanes_lock != NULL)
 			kept = cascade_hints_find(&engine->work.hints[kind], text, length, hash);
 
@@ -12242,7 +12245,7 @@ cascade_share_inline(
 	wb_units_init(&units);
 	error = vm_string_append_units(source, &units);
 	if (error == 0 && units.length != 0)
-		error = cascade_hint_parse(engine, NULL, units.data, units.length, declarations, count);
+		error = cascade_hint_parse(engine, NULL, CASCADE_HINT_STYLE, units.data, units.length, declarations, count);
 	wb_units_release(&units);
 	if (error != 0) {
 		*declarations = NULL;
