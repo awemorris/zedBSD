@@ -619,6 +619,10 @@ int
 layout_contains_absolute(
 	const struct layout_box *box)
 {
+	/* A block whose will-change names position contains them as if it were positioned. */
+	if (box->kind == LAYOUT_BLOCK && (box->style->will_change_contains & CSS_WILL_CHANGE_ABSOLUTE) != 0)
+		return 1;
+
 	/* Positioned, or transformed, or an svg with the boxes of its foreignObject elements under it. */
 	return layout_is_positioned(box) || layout_contains_fixed(box) || box->svg_foreign;
 }

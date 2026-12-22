@@ -2136,6 +2136,11 @@ geometry_position(
 		/* An element the layout makes the containing block of fixed boxes (a transform, a filter, containment) is as good as positioned here. */
 		if (*position == CSS_POSITION_STATIC && css_style_contains_fixed(style, geometry_is_root(window, element)) && geometry_box(window, element, &box) && box.contains_fixed)
 			*position = CSS_POSITION_RELATIVE;
+
+		/* So is one whose will-change names position, which the layout makes the containing block of absolute boxes. */
+		if (*position == CSS_POSITION_STATIC && (style->will_change_contains & CSS_WILL_CHANGE_ABSOLUTE) != 0 &&
+		    geometry_box(window, element, &box) && box.contains_absolute)
+			*position = CSS_POSITION_RELATIVE;
 	}
 	free(style);
 

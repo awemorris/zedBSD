@@ -2285,13 +2285,15 @@ int css_custom_value(const struct css_style *style, const struct vm_string *name
  * containment, an offset path), a backdrop root (a filter, a backdrop
  * filter, opacity, a clip-path, a mask, a blend mode), a stacking context of
  * an inline box (opacity, a filter, a backdrop filter: what gives one its
- * layer), and a stacking context of a block (all of those, isolation, a
- * position, a view transition name).
+ * layer), a stacking context of a block (all of those, isolation, a
+ * position, a view transition name), and a containing block of absolute
+ * boxes only (a position; the fixed ones contain those too).
  */
 #define CSS_WILL_CHANGE_FIXED 0x01
 #define CSS_WILL_CHANGE_BACKDROP 0x02
 #define CSS_WILL_CHANGE_INLINE 0x04
 #define CSS_WILL_CHANGE_CONTEXT 0x08
+#define CSS_WILL_CHANGE_ABSOLUTE 0x10
 
 /* The keywords a touch-action declaration names, as the bits of css_style.touch_action (0 is auto). */
 #define CSS_TOUCH_ACTION_NONE 0x001U
