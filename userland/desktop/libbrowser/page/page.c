@@ -2744,6 +2744,7 @@ page_transition_report(
 	const struct page_transition_entry *entry;
 	struct dom_transition_record *record;
 	const struct css_style *cascaded;
+	const struct css_style *given;
 	struct css_style unmoved;
 	struct dom_element *element;
 	const struct css_style *style;
@@ -2754,14 +2755,15 @@ page_transition_report(
 	int changed;
 	int status;
 
-	/* A value a running transition moves is the cascade's here: the transition's own frames are no change. */
+	/* A value a running transition moves is the cascade's here: the transition's own frames are no change.  A box cut around its blocks changes as its style was given. */
 	element = (struct dom_element *)box->node;
+	given = box->split_style != NULL ? box->split_style : box->style;
 	cascaded = NULL;
 	for (index = 0; index < plan->count; index++) {
 		entry = &plan->entries[index];
 		if (entry->motion >= 0 && cascaded == NULL)
-			cascaded = css_motions_cascade_style(pass->page->motions, element, box->style, &unmoved) ? &unmoved : box->style;
-		style = entry->motion >= 0 ? cascaded : box->style;
+			cascaded = css_motions_cascade_style(pass->page->motions, element, given, &unmoved) ? &unmoved : given;
+		style = entry->motion >= 0 ? cascaded : given;
 		if (!bind_computed_key(style, entry->property, &key))
 			continue;
 		record = page_transition_record(element, entry->property, &added);

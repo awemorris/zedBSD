@@ -67,6 +67,7 @@ static int box_first_letter_in(struct layout_tree *tree, struct layout_box *pare
 static int box_is_blank(const struct layout_box *box);
 static int box_fix_children(struct layout_tree *tree, struct layout_box *box);
 static int box_split_hoist(struct layout_tree *tree, struct layout_box *box);
+static int box_split_inline(struct layout_tree *tree, struct layout_box *split);
 static struct layout_box *box_split_part(struct layout_tree *tree, struct layout_box *split, int edges);
 static void box_split_take(struct layout_box *part, struct layout_box *from);
 static void box_split_move(struct layout_box *part, struct layout_box *walk, struct layout_box *stop);
@@ -3094,6 +3095,53 @@ box_fix_children(
 	return 0;
 }
 
+/*
+ * Takes out of the style of a box cut around its blocks what applies to a block and not to an inline box: the
+ * sizes, the aspect ratio, the transform, the overflow, the size, layout and paint containment and the columns
+ * (CSS 2.1 10.3.1 and 10.6.1, css-transforms-1 transformable element, css-overflow-3, css-contain-2,
+ * css-multicol-1).  The style as given is kept for scripts and transitions.  Returns 0 or ENOMEM.
+ */
+static int
+box_split_inline(
+	struct layout_tree *tree,
+	struct layout_box *split)
+{
+	struct css_style *given;
+	struct css_style *style;
+	struct css_length length;
+
+	given = wb_arena_alloc(&tree->arena, sizeof(*given));
+	if (given == NULL)
+		return ENOMEM;
+	*given = *split->style;
+	split->split_style = given;
+	box_mark_writable(split);
+	style = split->own_style;
+	length.value = 0.0f;
+	length.offset = 0.0f;
+	length.unit = CSS_UNIT_AUTO;
+	style->width = length;
+	style->height = length;
+	style->min_width = length;
+	style->min_height = length;
+	length.unit = CSS_UNIT_NONE;
+	style->max_width = length;
+	style->max_height = length;
+	style->aspect_ratio = 0.0f;
+	style->aspect_auto = 1;
+	style->transform_ops = NULL;
+	style->transform_op_count = 0;
+	style->transform_set = 0;
+	style->transform_own = 0;
+	style->overflow_x = CSS_OVERFLOW_VISIBLE;
+	style->overflow_y = CSS_OVERFLOW_VISIBLE;
+	style->contain &= 8U;
+	style->content_visibility = 0;
+	style->multicol_count = 0;
+	style->multicol_width = 0.0f;
+	return 0;
+}
+
 /* Makes a part of a box cut around its blocks: a box of the same node and style, with no edge on the sides of edges. */
 static struct layout_box *
 box_split_part(
@@ -3170,6 +3218,8 @@ box_split_hoist(
 		if (!layout_inline_split(child) || child->split_done)
 			continue;
 		child->split_done = 1;
+		if (box_split_inline(tree, child) != 0)
+			return ENOMEM;
 		first_block = NULL;
 		last_block = NULL;
 		for (walk = child->first_child; walk != NULL; walk = walk->next) {
