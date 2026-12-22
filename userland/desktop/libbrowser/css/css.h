@@ -1801,6 +1801,10 @@ void css_engine_invalidate(struct css_engine *engine, struct dom_element *elemen
 int css_engine_style_current(struct css_engine *engine, const struct dom_element *element);
 /* Brings an element's kept style up to date (computing it into scratch when stale or new) and gives the kept one: 0, ENOENT when the engine keeps none for it, or the error of the computation. */
 int css_engine_restyle(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *scratch, const struct css_style **style);
+/* Tells whether the walk that brings the styles current must visit every element (otherwise only those marked by dom_changes_mark_restyle, and the ones below an element computed); takes the answer. */
+int css_engine_restyle_begin(struct css_engine *engine);
+/* The walk stopped before its end: the next one visits every element. */
+void css_engine_restyle_abort(struct css_engine *engine);
 /* How many styles css_engine_restyle found current. */
 uint64_t css_engine_restyle_hits(const struct css_engine *engine);
 /* The bytes the engine keeps until it goes: what it took of its arena for computed values, and the tables that find them. */

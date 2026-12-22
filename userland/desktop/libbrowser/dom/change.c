@@ -589,6 +589,19 @@ dom_changes_mark_paint(
 	change_mark(node, DOM_CHANGED_PAINT);
 }
 
+/* Marks an element whose kept style is stale or missing; one inside a shadow tree marks its host (the walk goes through the whole of a host's tree). */
+void
+dom_changes_mark_restyle(
+	struct dom_node *node)
+{
+	struct dom_node *anchor;
+	int connected;
+
+	anchor = change_anchor(node, &connected);
+	if (connected)
+		change_mark(anchor, DOM_CHANGED_RESTYLE);
+}
+
 /* Marks a node for a new layout of its box; one inside a shadow tree marks its host, as any change in it does. */
 void
 dom_changes_mark_layout(
@@ -792,6 +805,8 @@ change_mark(
 		below |= DOM_CHANGED_LAYOUT_BELOW;
 	if ((bits & DOM_CHANGED_PAINT) != 0U)
 		below |= DOM_CHANGED_PAINT_BELOW;
+	if ((bits & DOM_CHANGED_RESTYLE) != 0U)
+		below |= DOM_CHANGED_RESTYLE_BELOW;
 	for (ancestor = node->parent; ancestor != NULL; ancestor = ancestor->parent) {
 		if ((ancestor->change & below) == below)
 			break;
@@ -1034,7 +1049,7 @@ change_clear_subtree(
 		node->change = 0U;
 
 		/* Below it, when something there has bits. */
-		if ((bits & (DOM_CHANGED_STYLE_BELOW | DOM_CHANGED_LAYOUT_BELOW | DOM_CHANGED_PAINT_BELOW)) != 0U && node->first_child != NULL) {
+		if ((bits & (DOM_CHANGED_STYLE_BELOW | DOM_CHANGED_LAYOUT_BELOW | DOM_CHANGED_PAINT_BELOW | DOM_CHANGED_RESTYLE_BELOW)) != 0U && node->first_child != NULL) {
 			node = node->first_child;
 			continue;
 		}

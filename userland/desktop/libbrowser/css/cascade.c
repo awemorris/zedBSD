@@ -461,6 +461,12 @@ struct css_engine {
 	 * mode, which vi and vb follow, is inherited, so it reaches them through their parents).
 	 */
 	int root_moved;
+	/*
+	 * Whether the walk that brings the styles current must visit every element: the engine is new, or something made styles
+	 * stale without telling which elements (all of them dropped or retired, or one that could not be kept).  Otherwise the
+	 * elements that went stale carry a mark on their nodes (dom_changes_mark_restyle), and only those are visited.
+	 */
+	int restyle_whole;
 	/* The zoom the whole document is under (a frame's zoom: the root starts from it). */
 	float base_zoom;
 	/* The root element's zoom, which rem units are unscaled by. */
@@ -902,8 +908,8 @@ static void cascade_media_env(const struct css_engine *engine, struct css_media_
 static size_t cascade_style_home_in(size_t capacity, const struct dom_element *element);
 static size_t cascade_style_home(const struct css_engine *engine, const struct dom_element *element);
 static void cascade_style_drop(struct css_engine *engine, const struct dom_element *element);
-static int cascade_drop_tree(struct css_engine *engine, const struct dom_node *node, unsigned depth, int drop);
-static void cascade_style_retire(struct css_engine *engine, const struct dom_element *element, int drop);
+static int cascade_drop_tree(struct css_engine *engine, struct dom_node *node, unsigned depth, int drop);
+static void cascade_style_retire(struct css_engine *engine, struct dom_element *element, int drop);
 static int cascade_name_scope(struct css_engine *engine, struct dom_element *element, const struct vm_string *attribute, const struct vm_string *old_value, unsigned features, unsigned *scope);
 static unsigned cascade_name_finish(struct css_engine *engine, struct dom_element *element, unsigned bits, const struct cascade_name_subjects *below, const struct cascade_name_subjects *after, unsigned features);
 static int cascade_attribute_scope(struct css_engine *engine, struct dom_element *element, const struct vm_string *attribute, const struct vm_string *old_value, unsigned features, unsigned *scope);
@@ -1161,6 +1167,7 @@ css_engine_create(
 		return ENOMEM;
 	created->home = created;
 	created->heap = heap;
+	created->restyle_whole = 1;
 	created->root_font_size = CASCADE_DEFAULT_FONT_SIZE;
 	created->base_zoom = 1.0f;
 	created->root_zoom = 1.0f;
@@ -3184,8 +3191,10 @@ css_engine_restyle(
 	int error;
 
 	/* Nothing is kept without a table, or while the animations' values are left out. */
-	if (engine->style_capacity == 0 || cascade_animation_suppressed)
+	if (engine->style_capacity == 0 || cascade_animation_suppressed) {
+		engine->restyle_whole = 1;
 		return ENOENT;
+	}
 
 	/* A current style is the one to give. */
 	cached = cascade_style_slot(engine, element);
@@ -3197,13 +3206,40 @@ css_engine_restyle(
 
 	/* Otherwise it is computed now (and kept, when the engine can). */
 	error = css_engine_compute(engine, element, parent, scratch);
-	if (error != 0)
+	if (error != 0) {
+		engine->restyle_whole = 1;
 		return error;
+	}
 	cached = cascade_style_slot(engine, element);
-	if (cached->element == NULL)
+	if (cached->element == NULL) {
+		engine->restyle_whole = 1;
 		return ENOENT;
+	}
 	*style = cached->style;
 	return 0;
+}
+
+/*
+ * Tells whether the walk that brings the styles current must visit every element (and takes the answer: from here on the
+ * elements that go stale are the ones to find, by their marks, until something asks for the whole again).
+ */
+int
+css_engine_restyle_begin(
+	struct css_engine *engine)
+{
+	int whole;
+
+	whole = engine->restyle_whole;
+	engine->restyle_whole = 0;
+	return whole;
+}
+
+/* The walk that brought the styles current stopped before its end: the next one visits every element. */
+void
+css_engine_restyle_abort(
+	struct css_engine *engine)
+{
+	engine->restyle_whole = 1;
 }
 
 /* Tells how many styles css_engine_restyle found current since the engine was made. */
@@ -8976,7 +9012,7 @@ cascade_style_drop(
 static void
 cascade_style_retire(
 	struct css_engine *engine,
-	const struct dom_element *element,
+	struct dom_element *element,
 	int drop)
 {
 	struct cascade_cached *slot;
@@ -8987,6 +9023,9 @@ cascade_style_retire(
 		cascade_before_drop(engine, element);
 		return;
 	}
+
+	/* The walk that brings styles current finds the element by the mark, one with no entry too (it is computed there). */
+	dom_changes_mark_restyle(&element->node);
 
 	/* Marked, once. */
 	if (engine->style_capacity == 0 || engine->style_count == 0)
@@ -9007,12 +9046,12 @@ cascade_style_retire(
 static int
 cascade_drop_tree(
 	struct css_engine *engine,
-	const struct dom_node *node,
+	struct dom_node *node,
 	unsigned depth,
 	int drop)
 {
-	const struct dom_node *child;
-	const struct dom_element *element;
+	struct dom_node *child;
+	struct dom_element *element;
 
 	/* Too deep: the caller drops every style. */
 	if (depth > CASCADE_DROP_DEPTH)
@@ -9020,7 +9059,7 @@ cascade_drop_tree(
 
 	/* The element's own. */
 	if (node->type == DOM_ELEMENT) {
-		element = (const struct dom_element *)node;
+		element = (struct dom_element *)node;
 		cascade_style_retire(engine, element, drop);
 
 		/* The tree of its shadow root. */
@@ -9059,7 +9098,7 @@ css_engine_invalidate(
 	struct dom_element *element,
 	unsigned scope)
 {
-	const struct dom_node *sibling;
+	struct dom_node *sibling;
 	size_t index;
 	int too_deep;
 	int drop;
@@ -9078,6 +9117,7 @@ css_engine_invalidate(
 			engine->style_table[index].stale = 1;
 			engine->stat_dropped++;
 		}
+		engine->restyle_whole = 1;
 		return;
 	}
 
@@ -10535,14 +10575,18 @@ cascade_style_keep(
 	/* Grows the table when adding would fill more than half of it. */
 	if ((engine->style_count + 1U) * 2U > engine->style_capacity) {
 		error = cascade_style_grow(engine);
-		if (error != 0)
+		if (error != 0) {
+			engine->restyle_whole = 1;
 			return;
+		}
 	}
 
 	/* The copy. */
 	copy = malloc(sizeof(*copy));
-	if (copy == NULL)
+	if (copy == NULL) {
+		engine->restyle_whole = 1;
 		return;
+	}
 	*copy = *style;
 
 	/* Its slot (an element kept already keeps its first copy). */
@@ -10610,6 +10654,9 @@ cascade_style_forget(
 
 	/* The styles the entries of the shared styles stand for, and the tokens, go with them. */
 	engine->share_epoch++;
+
+	/* Nothing is kept for any element: the walk that brings styles current visits them all. */
+	engine->restyle_whole = 1;
 
 	/* The first time since the last layout, with someone told of the changes: the styles move aside, for what they change from. */
 	if (engine->restyling != NULL && engine->before_table == NULL && engine->style_count != 0) {
@@ -18314,6 +18361,7 @@ cascade_retire_others(
 		engine->style_table[index].stale = 1;
 		engine->stat_dropped++;
 	}
+	engine->restyle_whole = 1;
 }
 
 /* Tells whether an element can match a compound before or after a change of its class (or id): the classes that changed (or the id) are taken to match, and so is everything but tags, ids, classes and attributes. */
