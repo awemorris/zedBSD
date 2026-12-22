@@ -1268,6 +1268,35 @@ or
 belongs to a conditional opened there; the exception is
 .BR .exitm ,
 which leaves the conditionals of the expansion it ends.
+.TP
+.B .err
+Report the error ".err encountered".
+.TP
+.B .error
+.TQ
+.BI .error " string"
+Report an error with the message in the double-quoted string, whose escapes
+are resolved; without a string the message says that the directive was
+invoked.
+.TP
+.B .warning
+.TQ
+.BI .warning " string"
+The same as
+.B .error
+but as a warning, which is an error under
+.BR --fatal-warnings .
+.TP
+.BI .print " string"
+Write the double-quoted string, its escapes resolved, and a newline to the
+standard output.
+On a CPU that assembles in passes the text is written once, by the last pass.
+.B .err ,
+.B .error ,
+.B .warning
+and
+.B .print
+do nothing in a skipped branch of a conditional.
 .SS "Directives of the targets"
 .TP
 .B .code64
