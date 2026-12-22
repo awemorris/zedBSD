@@ -55,6 +55,7 @@ static int bounds_has_wbr(const struct layout_box *box);
 static const struct layout_box *bounds_after(const struct layout_box *box, const struct layout_box *block, int into);
 static int bounds_wbr_between(struct bounds_memo *memo, const struct layout_box *block, const struct layout_line *line, const struct dom_node *node, const struct layout_box *from, const struct layout_box *to, const struct layout_fragment *at, int end, struct layout_rect *rects, size_t max, size_t *count);
 static void bounds_line_end(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, struct layout_rect *rect);
+static void bounds_list(struct layout_rect *rects, size_t max, size_t *count, const struct layout_rect *rect);
 
 /*
  * Finds a node's rectangle in layout units from the document's top left.
@@ -393,7 +394,8 @@ bounds_add(
  * pieces there and as tall as its own font (bounds_put).  Any other inline box makes no box of its own, and lists
  * what its content makes instead: each run of a text node's pieces on a line, each forced line break, each <wbr>,
  * and each such boxed inline box below it on a line.  An inline box that holds blocks also lists a rectangle for
- * each run of its blocks (bounds_split_walk).  Returns how many were written to rects (at most max).
+ * each run of its blocks (bounds_split_walk).  Writes the first max of them to rects, and returns how many there
+ * are, more than max when rects has too little room for them all.
  */
 size_t
 layout_node_line_rects(
@@ -727,8 +729,20 @@ bounds_put(
 			rect->height = band->border[CSS_TOP] + band->padding[CSS_TOP] + ascent + descent + band->padding[CSS_BOTTOM] + band->border[CSS_BOTTOM];
 		}
 	}
+	bounds_list(rects, max, count, rect);
+}
+
+/* Counts a rectangle of the list, and writes it to rects while they have room for it. */
+static void
+bounds_list(
+	struct layout_rect *rects,
+	size_t max,
+	size_t *count,
+	const struct layout_rect *rect)
+{
 	if (*count < max)
-		rects[(*count)++] = *rect;
+		rects[*count] = *rect;
+	(*count)++;
 }
 
 /* Tells whether a box is a <wbr>'s. */
@@ -892,8 +906,7 @@ bounds_wbr_between(
 				rect.width = 0;
 				rect.height = ascent + descent;
 			}
-			if (*count < max)
-				rects[(*count)++] = rect;
+			bounds_list(rects, max, count, &rect);
 		}
 		if (walk != to || found == 0)
 			return 0;
@@ -934,8 +947,8 @@ bounds_split_walk(
 		if (child->floating || child->out_of_flow)
 			continue;
 		if (child->kind == LAYOUT_ANONYMOUS_BLOCK || layout_inline_split(child)) {
-			if (found && *count < max)
-				rects[(*count)++] = run;
+			if (found)
+				bounds_list(rects, max, count, &run);
 			found = 0;
 			if (child->kind == LAYOUT_ANONYMOUS_BLOCK)
 				bounds_line_walk(memo, child, node, NULL, culled, wbr, rects, max, count, depth + 1);
@@ -960,8 +973,8 @@ bounds_split_walk(
 		if (bottom > run.y + run.height)
 			run.height = bottom - run.y;
 	}
-	if (found && *count < max)
-		rects[(*count)++] = run;
+	if (found)
+		bounds_list(rects, max, count, &run);
 }
 
 /* Adds the rectangles of a block's lines, and of the blocks below it. */
@@ -1080,10 +1093,9 @@ bounds_line_walk(
 
 			/* A culled node lists the forced break of its own that ends the line. */
 			if (culled && line->break_box != NULL && line->break_box->node != NULL &&
-			    dom_is_inclusive_ancestor(node, line->break_box->node) && bounds_unit(memo, line->break_box, node) == line->break_box &&
-			    *count < max) {
+			    dom_is_inclusive_ancestor(node, line->break_box->node) && bounds_unit(memo, line->break_box, node) == line->break_box) {
 				bounds_line_end(tree, box, line, &rect);
-				rects[(*count)++] = rect;
+				bounds_list(rects, max, count, &rect);
 			}
 		}
 	}
