@@ -1069,6 +1069,8 @@ void bind_window_advance_time(struct bind_window *window, double now);
 void bind_window_set_viewport(struct bind_window *window, int width, int height);
 /* The viewport's whole sizes (innerWidth, innerHeight) and its real sizes in CSS pixels (visualViewport, media queries). */
 void bind_window_set_viewport_exact(struct bind_window *window, int width, int height, double exact_width, double exact_height);
+/* Gives the viewport's real sizes in CSS pixels (the ones bind_window_set_viewport_exact told). */
+void bind_window_viewport_exact(const struct bind_window *window, double *width, double *height);
 /* The device pixels per CSS pixel (devicePixelRatio); a value that is not positive is 1. */
 void bind_window_set_device_scale(struct bind_window *window, double scale);
 /* The screen's size in CSS pixels (0 and 0: not known, the viewport stands for it). */

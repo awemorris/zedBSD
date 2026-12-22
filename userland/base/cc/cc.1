@@ -2023,6 +2023,34 @@ The word
 .B __extension__
 before an expression is accepted and has no effect.
 .TP
+.B "a local label"
+The declaration
+.RB \(lq "__label__ " "a, b;" \(rq
+at the start of a block makes labels that only that block can name; a
+label of the same name outside the block is hidden in it.
+Accepted in every revision and never reported.
+Each local label that a
+.B goto
+names has to be defined in its block, and a declaration after the first item of
+a block is an error.
+.TP
+.B "the address of a label"
+.TQ
+.B "a computed goto"
+.RB \(lq && "label" \(rq
+is a
+.B "void *"
+that is not null and is different for each label of the function whose address
+is taken, and
+.RB \(lq "goto *" "expression" ";" \(rq
+jumps to the label whose address the pointer holds.
+Accepted in every revision and never reported.
+The value is the address of the function plus the number of the label in it
+(from 1), so it is a constant that a static initializer can hold, and it is not
+an address in the code itself; a pointer that is not the address of a label of
+the function is not a place the program may jump to.
+A jump out of the scope of a variable length array gives its stack back.
+.TP
 .B __asm__
 .TQ
 .B __asm

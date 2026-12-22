@@ -2953,7 +2953,7 @@ css_style_makes_context(
 {
 	/* The effects that paint the box and its content as one. */
 	if (style->opacity < 1.0f || style->filter_count != 0 || style->backdrop_filter_count != 0 || style->clip_inset || style->clip_url != NULL ||
-	    style->transform_set || style->transform_own != 0 || style->isolation != 0 || style->mix_blend_mode != 0 || style->will_change_contains != 0)
+	    style->clip_shape != NULL || style->transform_set || style->transform_own != 0 || style->isolation != 0 || style->mix_blend_mode != 0 || style->will_change_contains != 0)
 		return 1;
 
 	/* Layout or paint containment. */
@@ -13228,6 +13228,9 @@ cascade_apply(
 		/* An inset's four lengths, or no clip. */
 		style->clip_inset = 0;
 		style->clip_url = value->kind == CSS_VALUE_URL ? value->url : NULL;
+		style->clip_shape = NULL;
+		if (value->kind == CSS_VALUE_SHAPE && value->shape != NULL)
+			style->clip_shape = cascade_shape(engine, value->shape, style->font_size);
 		if (value->kind == CSS_VALUE_INSET && value->inset != NULL) {
 			style->clip_inset = 1;
 			for (side = 0; side < 4; side++)
@@ -13475,6 +13478,7 @@ cascade_inherit(
 		style->clip_inset = parent->clip_inset;
 		memcpy(style->clip, parent->clip, sizeof(style->clip));
 		style->clip_url = parent->clip_url;
+		style->clip_shape = parent->clip_shape;
 		break;
 	case CSS_PROP_CLIP:
 		style->clip_rect = parent->clip_rect;

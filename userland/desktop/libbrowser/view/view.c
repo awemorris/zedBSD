@@ -3455,8 +3455,13 @@ browser_view_settle(
 		if (view->page == NULL)
 			return ENOENT;
 
-		/* A page without a FontFaceSet has no font-ready reactions to release. */
+		/*
+		 * A page without a FontFaceSet has no font-ready reactions to release.  A picture the layout asked for that
+		 * is still being decoded is waited for by the next pass, whose settle takes its pixels in.
+		 */
 		if (view->page->document->font_set == NULL) {
+			if (page_images_decoding(view->page))
+				continue;
 			settled = 1;
 			break;
 		}
@@ -3470,9 +3475,9 @@ browser_view_settle(
 		if (view->page == NULL)
 			return ENOENT;
 
-		/* Only work still inside the caller's original bound starts another layout pass. */
+		/* Only work still inside the caller's original bound, or a picture still being decoded, starts another layout pass. */
 		found = page_next_timer(view->page, &due);
-		if (!found || due > page_settle_limit(view->page, budget)) {
+		if ((!found || due > page_settle_limit(view->page, budget)) && !page_images_decoding(view->page)) {
 			settled = 1;
 			break;
 		}
@@ -5059,7 +5064,7 @@ view_settle_state(
 	requests = 0;
 	if (view->loader != NULL)
 		requests = page_net_pending(view->loader);
-	if (requests != 0 || page_fonts_decoding(view->page))
+	if (requests != 0 || page_fonts_decoding(view->page) || page_images_decoding(view->page))
 		busy = 1;
 
 	/* Past the bound, work under way did not end. */
@@ -5809,6 +5814,7 @@ view_make_page(
 	/* In a view of its own threads its animation frames wait for the drawing thread's presents, and its iframes run on threads of their own. */
 	if (view->front != NULL) {
 		page_set_frames_presented(made, 1);
+		page_set_images_defer(made, 1);
 		page_set_yield(made, view_page_yield, view);
 		page_set_frame_calls(made, view_frames_calls(), view_front_frames(view->front));
 	}

@@ -7072,6 +7072,8 @@ function_new(
 	zc_hash_init(&function->labels);
 	zc_vec_init(&function->switch_stack, sizeof(struct fe_switch_info *));
 	zc_vec_init(&function->gotos, sizeof(struct fe_stmt *));
+	zc_vec_init(&function->local_labels, sizeof(struct fe_symbol *));
+	zc_vec_init(&function->addr_labels, sizeof(struct fe_symbol *));
 
 	/* Succeeded: the function record. */
 	return function;

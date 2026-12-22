@@ -787,6 +787,7 @@ pp_open_memory(
 	pp->name_has_include = pp_intern(pp, "__has_include", 13);
 	pp->name_has_embed = pp_intern(pp, "__has_embed", 11);
 	pp->name_has_c_attribute = pp_intern(pp, "__has_c_attribute", 17);
+	pp->name_has_builtin = pp_intern(pp, "__has_builtin", 13);
 	pp->name_omp = pp_intern(pp, "omp", 3);
 	pp->name_gcc = pp_intern(pp, "GCC", 3);
 	pp->name_ivdep = pp_intern(pp, "ivdep", 5);
@@ -3443,7 +3444,7 @@ directive_warning(
 	zc_vec_free(&line);
 }
 
-/* Tells whether a name is one of the three operators of #if that count as defined macros (C23 6.10.2 paragraph 11). */
+/* Tells whether a name is one of the operators of #if that count as defined macros (C23 6.10.2 paragraph 11). */
 static int
 is_has_operator_name(
 	const struct pp_state *pp,
@@ -3455,6 +3456,8 @@ is_has_operator_name(
 	if (name == pp->name_has_embed)
 		return 1;
 	if (name == pp->name_has_c_attribute)
+		return 1;
+	if (name == pp->name_has_builtin)
 		return 1;
 
 	/* No other name is. */

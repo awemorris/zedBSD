@@ -125,6 +125,8 @@ static int gen_for(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static int gen_switch(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static int gen_case(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static int gen_goto(struct fe_irgen *gen, const struct fe_stmt *stmt);
+static int gen_computed_goto(struct fe_irgen *gen, const struct fe_stmt *stmt);
+static int gen_label_address(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
 static int gen_label(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static void enter_label(struct fe_irgen *gen, struct fe_symbol *label);
 static int gen_break_continue(struct fe_irgen *gen, const struct fe_stmt *stmt);
@@ -683,6 +685,10 @@ irgen_expr_nested(
 
 	case FE_E_STMT_EXPR:
 		status = gen_statement_expression(gen, expr, value);
+		break;
+
+	case FE_E_LABEL_ADDR:
+		status = gen_label_address(gen, expr, value);
 		break;
 
 	default:
@@ -5088,6 +5094,13 @@ gen_goto(
 	struct ir_block *target;
 	unsigned goto_depth;
 	unsigned label_depth;
+	int status;
+
+	/* A goto * jumps to a label by the address it holds. */
+	if (stmt->label == NULL) {
+		status = gen_computed_goto(gen, stmt);
+		return status;
+	}
 
 	/* How many variable length arrays are in scope at the goto and at the label (none when no node). */
 	goto_depth = 0;
@@ -5110,6 +5123,118 @@ gen_goto(
 	target = label_block(gen, stmt->label);
 	current_block(gen);
 	ir_emit_br(&gen->builder, target);
+
+	/* Succeeded: the block ends with the jump. */
+	return 0;
+}
+
+/*
+ * Generates the address of a label: the address of its function plus the
+ * number the label has in the function.
+ */
+static int
+gen_label_address(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr,
+	struct fe_value *value)
+{
+	struct ir_operand address;
+	uint32_t number;
+
+	number = fe_irgen_symbol(gen->ctx, expr->symbol->label_function);
+	address = emit_global_address(gen, number, (int64_t)expr->symbol->label_ordinal);
+	set_scalar(value, address_ir_type(gen), address);
+
+	/* Succeeded: the address of the label. */
+	return 0;
+}
+
+/*
+ * Generates goto * (GNU): the pointer minus the address of the function is the
+ * number of a label whose address was taken, and a switch jumps to its block.
+ *
+ * Any other value is not the address of a label, so it is a place control never
+ * reaches.  A jump out of the scope of a variable length array gives its stack
+ * back, in a block of its own for each label.
+ */
+static int
+gen_computed_goto(
+	struct fe_irgen *gen,
+	const struct fe_stmt *stmt)
+{
+	struct fe_value value;
+	struct fe_symbol *label;
+	struct ir_switch *table;
+	struct ir_operand base;
+	struct ir_operand number;
+	struct ir_block *block;
+	enum ir_type type;
+	unsigned goto_depth;
+	unsigned label_depth;
+	unsigned index;
+	unsigned count;
+	int status;
+
+	status = fe_irgen_rvalue(gen, stmt->expr, &value);
+	if (status != 0)
+		return -1;
+
+	count = gen->function->addr_label_count;
+	goto_depth = 0;
+	if (stmt->vla_scope != NULL)
+		goto_depth = stmt->vla_scope->depth;
+
+	if (goto_depth != gen->vla_saves.count)
+		zc_internal_error(__FILE__, __LINE__, "the variable length array scopes of the parser and the code generator differ");
+
+	/* The number of the label is the distance from the function. */
+	type = address_ir_type(gen);
+	base = emit_global_address(gen, fe_irgen_symbol(gen->ctx, gen->function->symbol), 0);
+	number = emit_binary(gen, IR_SUB, type, value.operand, base);
+
+	/* The cases are the numbers 1 to count, which is the order the table needs. */
+	table = ir_switch_new(gen->module, count);
+	block = new_block(gen);
+	table->default_block = block->index;
+	for (index = 0; index < count; index++) {
+		label = gen->function->addr_label_list[index];
+		label_depth = 0;
+		if (label->vla_scope != NULL)
+			label_depth = label->vla_scope->depth;
+
+		/* A label in an enclosing scope needs the stack restored first. */
+		if (goto_depth > label_depth)
+			block = new_block(gen);
+		else
+			block = label_block(gen, label);
+
+		table->cases[index].value = label->label_ordinal;
+		table->cases[index].block = block->index;
+	}
+
+	current_block(gen);
+	ir_emit_switch(&gen->builder, type, number, table);
+
+	/* The default block ends in a place that control never reaches. */
+	block = ir_block_at(gen->func, table->default_block);
+	start_block(gen, block);
+	ir_emit_unreachable(&gen->builder);
+
+	/* The blocks that restore the stack end with the jump to the label. */
+	for (index = 0; index < count; index++) {
+		label = gen->function->addr_label_list[index];
+		label_depth = 0;
+		if (label->vla_scope != NULL)
+			label_depth = label->vla_scope->depth;
+
+		if (goto_depth <= label_depth)
+			continue;
+
+		block = ir_block_at(gen->func, table->cases[index].block);
+		start_block(gen, block);
+		gen_vla_restore_to(gen, label_depth);
+		ir_emit_br(&gen->builder, label_block(gen, label));
+	}
 
 	/* Succeeded: the block ends with the jump. */
 	return 0;

@@ -54,6 +54,9 @@ struct images_job {
 	int error;
 	int stage;
 	int dropped;
+	/* Whether the picture was not on the screen when the job was queued (it waits behind the jobs of those that were), and the bytes of pixels it counts for the page's near ones. */
+	int near;
+	size_t near_bytes;
 };
 
 /* Where a job is: waiting for a thread, being decoded, or done. */
@@ -73,6 +76,21 @@ static size_t images_jobs_queued;
 static unsigned images_workers;
 static unsigned images_limit;
 static int images_limit_known;
+
+/*
+ * The pixels the pictures near the viewport (below it, or above it after a scroll up) that are decoded ahead may take together,
+ * and the number of the largest count of decode threads a test may ask for.
+ */
+#define IMAGES_NEAR_BYTES	((size_t)32 * 1024U * 1024U)
+#define IMAGES_WORKERS_MOST	64U
+
+/* How far from the viewport a picture is: on it, a screen ahead of it (and a quarter of a screen behind), or further. */
+enum images_tier {
+	IMAGES_TIER_UNKNOWN = 0,
+	IMAGES_TIER_VISIBLE,
+	IMAGES_TIER_NEAR,
+	IMAGES_TIER_FAR
+};
 static unsigned images_idle;
 
 /* The deepest element nesting the walk descends (the parser caps nesting too). */
@@ -166,6 +184,14 @@ struct page_image {
 	 */
 	int unwatched_use;
 	int arriving;
+	/* The display list it was last found in (page's images_note; 0: never), and where it stood there (its items' extent, and whether any is fixed). */
+	uint32_t noted;
+	layout_unit note_top;
+	layout_unit note_bottom;
+	int note_pinned;
+	/* The body of a response whose decoding waits until the picture is near the viewport (its size is known from the header; NULL: none is held). */
+	unsigned char *held;
+	size_t held_length;
 };
 
 /*
@@ -256,7 +282,18 @@ static int images_probe_size(struct page_image *image, const unsigned char *byte
 static void images_decode_arrived(struct page *page, int marking);
 static void images_note_settled(struct page *page, int marking);
 static int images_decode(struct page *page, struct page_image *image, const unsigned char *bytes, size_t length);
-static int images_decode_later(struct page_image *image, const unsigned char *bytes, size_t length);
+static int images_job_queue(struct page_image *image, const unsigned char *copy, unsigned char *own, size_t length, int near, size_t near_bytes);
+static unsigned images_limit_get(void);
+static int images_tier_of(const struct page *page, const struct page_image *image);
+static int images_item_tier(const struct page *page, layout_unit top, layout_unit bottom, int pinned);
+static int images_visible_busy(const struct page *page);
+static void images_classify(struct page *page);
+static void images_publish_waiting(struct page *page);
+static int images_hold(struct page_image *image, const unsigned char *bytes, size_t length, int *near, size_t *near_bytes);
+static void images_release(struct page *page, struct page_image *image, int near);
+static void images_release_all(struct page *page);
+static int images_unqueue(struct page *page, struct page_image *image);
+static void images_job_count_end(struct page *page, const struct images_job *job);
 static void images_worker(void *argument);
 static void images_job_free(struct images_job *job);
 static void images_drop_job(struct page_image *image);
@@ -284,6 +321,13 @@ page_images_init(
 	page->images_arrived = 0;
 	page->images_decoding = 0;
 	page->images_running = 0;
+	page->images_note = 0;
+	page->images_tier_scroll = 0.0;
+	page->images_scroll_down = 1;
+	page->images_tiers_dirty = 0;
+	page->images_held = 0;
+	page->images_near_running = 0;
+	page->images_near_bytes = 0;
 	page->images_epoch = 0;
 	wb_vector_init(&page->image_watches, sizeof(struct page_image_watch *));
 	wb_vector_init(&page->images_deferred, sizeof(struct images_deferred));
@@ -387,8 +431,7 @@ page_load_images(
 	}
 
 	/* The images that wait to come near the viewport. */
-	if (page->window != NULL)
-		bind_window_set_lazy_pending(page->window, page->images_lazy_pending);
+	images_publish_waiting(page);
 
 	/* The base the elements were loaded against, kept for the next layout. */
 	page->images_list_valid = 0;
@@ -1944,6 +1987,11 @@ images_free(
 	}
 	free(image->variants);
 	images_drop_job(image);
+	if (image->held != NULL) {
+		free(image->held);
+		image->page->images_held--;
+		images_publish_waiting(image->page);
+	}
 	free(image->arrived);
 	free(image->markup);
 	free(image->final_url);
@@ -2074,11 +2122,17 @@ images_arrived(
 {
 	const struct net_response *response;
 	struct page_image *image;
+	size_t near_bytes;
+	int near;
 	int error;
 
 	/* The image, which waits no longer. */
 	image = context;
 	image->request = NULL;
+
+	/* A request of the viewport that ends (whatever came) lets the held near ones be looked at again. */
+	if (image->page->images_held != 0)
+		image->page->images_tiers_dirty = 1;
 
 	/* A response with the image's bytes. */
 	error = net_request_error(request);
@@ -2105,11 +2159,20 @@ images_arrived(
 		 * laid out with the size (and its load event fires) while the pixels are still being decoded, and shows them
 		 * when they come.  A picture whose header gives no size is waited for, as one that is decoded.
 		 */
-		if (img_sniff(response->body.data, response->body.length) != IMG_UNKNOWN && images_decode_later(image, response->body.data, response->body.length) == 0) {
-			image->page->images_decoding++;
-			if (images_probe_size(image, response->body.data, response->body.length))
+		if (img_sniff(response->body.data, response->body.length) != IMG_UNKNOWN) {
+			/* One far from the viewport (or near it while those on it wait) keeps its body undecoded, with the size its header tells. */
+			near = 0;
+			near_bytes = 0U;
+			if (images_hold(image, response->body.data, response->body.length, &near, &near_bytes)) {
 				images_note_settled(image->page, 0);
-			return;
+				return;
+			}
+			if (images_job_queue(image, response->body.data, NULL, response->body.length, near, near_bytes) == 0) {
+				image->page->images_decoding++;
+				if (images_probe_size(image, response->body.data, response->body.length))
+					images_note_settled(image->page, 0);
+				return;
+			}
 		}
 		image->arrived = malloc(response->body.length);
 		if (image->arrived != NULL) {
@@ -2185,15 +2248,30 @@ images_decode_arrived(
 	int changed;
 	int error;
 
-	/* None came since the last time. */
-	if (page->images_arrived == 0 && page->images_decoding == 0)
+	/* A page that settles has every picture decoded for its layout: the bodies held go to the decode threads. */
+	if (page->settling != 0 && page->images_held != 0)
+		images_release_all(page);
+
+	/* None came since the last time (a request that ended, or a near picture's room, may still free the held ones). */
+	if (page->images_arrived == 0 && page->images_decoding == 0) {
+		if (page->images_late != 0) {
+			page->images_late = 0;
+			images_note_settled(page, marking);
+		}
+		if (page->images_held != 0 && page->images_tiers_dirty)
+			images_classify(page);
 		return;
+	}
 
 	/*
 	 * The pictures the decode threads are done with.  The page's thread waits for the rest only while it settles (a
 	 * page made for a picture, whose layout is to have every image); otherwise their pixels are taken when they come.
 	 */
 	changed = images_take_decoded(page, page->settling != 0);
+	if (page->images_late != 0) {
+		page->images_late = 0;
+		changed = 1;
+	}
 
 	/* Each one that came (its response let the requester read it), its bytes let go once decoded. */
 	if (page->images_arrived != 0) {
@@ -2215,6 +2293,10 @@ images_decode_arrived(
 	/* The page is laid out again with them (once for them all). */
 	if (changed)
 		images_note_settled(page, marking);
+
+	/* The near pictures that were decoded make room for the next ones. */
+	if (page->images_held != 0 && page->images_tiers_dirty)
+		images_classify(page);
 }
 
 /*
@@ -3012,6 +3094,18 @@ page_images_pending(
 	return 0;
 }
 
+/*
+ * Tells whether a picture of the document is still with the decode threads: its size may be known (and its load
+ * event fired), but its pixels are not taken in yet.
+ */
+int
+page_images_decoding(
+	const struct page *page)
+{
+	/* Each picture with a job counts until its bitmap is taken in or its job is dropped. */
+	return page->images_decoding != 0;
+}
+
 /* Tells whether a watched <img> waits for an image still on its way. */
 int
 page_images_waiting(
@@ -3542,8 +3636,7 @@ page_images_lazy_check(
 	free(items);
 
 	/* What still waits. */
-	if (page->window != NULL)
-		bind_window_set_lazy_pending(page->window, page->images_lazy_pending);
+	images_publish_waiting(page);
 }
 
 /* Finds the table's image an <img> element shows, or NULL. */
@@ -3926,36 +4019,75 @@ page_hit_image_map(
 }
 
 /*
- * Hands a raster picture's bytes to the decode threads, a copy of them
- * queued: a thread is started when the waiting ones are fewer than the jobs
- * no thread took, this one counted, and fewer than the limit run.  Returns
- * 0, ENOMEM, ENOTSUP when the process uses no decode thread, or what
- * starting the first thread reported (the caller then decodes the picture
- * itself; nothing was copied but on ENOMEM).
+ * Reads how many decode threads there may be (once, under the queue's lock): the processors there are, one left to the
+ * page's thread (BROWSER_DECODE_WORKERS, from 1 to IMAGES_WORKERS_MOST, sets it for a test).  The lock is held.
+ */
+static void
+images_limit_make(void)
+{
+	const char *setting;
+	unsigned long value;
+	unsigned processors;
+
+	if (images_limit_known)
+		return;
+
+	/* The threads' number, fixed by the processors there are: one is left to the page's thread, and one thread there is even on a single processor (the page's thread does not decode). */
+	processors = 0U;
+	if (wb_os_processor_count(&processors) != 0)
+		processors = 0U;
+	images_limit = processors >= 2U ? processors - 1U : 1U;
+	setting = getenv("BROWSER_DECODE_WORKERS");
+	if (setting != NULL) {
+		value = strtoul(setting, NULL, 10);
+		if (value >= 1UL && value <= (unsigned long)IMAGES_WORKERS_MOST)
+			images_limit = (unsigned)value;
+	}
+	images_limit_known = 1;
+}
+
+/* Gives the number of decode threads there may be (a failure to lock gives 1). */
+static unsigned
+images_limit_get(void)
+{
+	unsigned limit;
+
+	if (wb_static_mutex_lock(&images_jobs_lock) != 0)
+		return 1U;
+	images_limit_make();
+	limit = images_limit;
+	wb_static_mutex_unlock(&images_jobs_lock);
+	return limit;
+}
+
+/*
+ * Hands a raster picture's bytes to the decode threads, queued: a thread is started when the waiting ones are fewer
+ * than the jobs no thread took, this one counted, and fewer than the limit run.  With own, those bytes (allocated by
+ * malloc) are the job's, otherwise it has a copy of the ones given.  A job of a picture on the screen goes before the
+ * jobs of the near ones (near; near_bytes is the pixels it will have), which wait in the order they were queued.
+ * Returns 0, ENOMEM, ENOTSUP when the process uses no decode thread, or what starting the first thread reported (the
+ * caller then decodes the picture itself; nothing was copied but on ENOMEM, and the bytes given as own stay its).
  */
 static int
-images_decode_later(
+images_job_queue(
 	struct page_image *image,
-	const unsigned char *bytes,
-	size_t length)
+	const unsigned char *copy,
+	unsigned char *own,
+	size_t length,
+	int near,
+	size_t near_bytes)
 {
 	struct images_job *job;
+	struct images_job *walk;
+	struct images_job *after;
 	struct wb_thread thread;
-	unsigned processors;
 	int error;
 
 	/* The queue's lock (none before the program gave its threads), and its wakes made the first time. */
 	error = wb_static_mutex_lock(&images_jobs_lock);
 	if (error != 0)
 		return error;
-	if (!images_limit_known) {
-		/* The threads' number, fixed by the processors there are: one is left to the page's thread, and one thread there is even on a single processor (the page's thread does not decode). */
-		processors = 0U;
-		if (wb_os_processor_count(&processors) != 0)
-			processors = 0U;
-		images_limit = processors >= 2U ? processors - 1U : 1U;
-		images_limit_known = 1;
-	}
+	images_limit_make();
 	if (error == 0 && images_jobs_wake.handle == NULL)
 		error = wb_cond_init(&images_jobs_wake);
 	if (error == 0 && images_jobs_done.handle == NULL)
@@ -3976,31 +4108,47 @@ images_decode_later(
 	if (error != 0)
 		return error;
 
-	/* The job, with its own copy of the bytes. */
+	/* The job, with the bytes (its own copy of them unless they are given). */
 	job = calloc(1, sizeof(*job));
 	if (job == NULL)
 		return ENOMEM;
-	job->bytes = malloc(length);
-	if (job->bytes == NULL) {
-		free(job);
-		return ENOMEM;
+	if (own != NULL)
+		job->bytes = own;
+	else {
+		job->bytes = malloc(length);
+		if (job->bytes == NULL) {
+			free(job);
+			return ENOMEM;
+		}
+		memcpy(job->bytes, copy, length);
 	}
-	memcpy(job->bytes, bytes, length);
 	job->length = length;
 	job->stage = IMAGES_JOB_QUEUED;
 	job->page = image->page;
+	job->near = near;
+	job->near_bytes = near ? near_bytes : 0U;
 
 	/* The page's thread is woken when it is done, unless the page settles (it waits for the job then). */
 	job->wakes = image->page->settling == 0;
 
-	/* Queued last (the lock was made above), and a waiting thread woken. */
+	/* Queued (the lock was made above): last, or before the first of the near ones for a picture on the screen; and a waiting thread woken. */
 	(void)wb_static_mutex_lock(&images_jobs_lock);
-	job->previous = images_jobs_last;
-	if (images_jobs_last != NULL)
-		images_jobs_last->next = job;
+	after = images_jobs_last;
+	if (!near) {
+		after = NULL;
+		for (walk = images_jobs_first; walk != NULL && !walk->near; walk = walk->next)
+			after = walk;
+	}
+	job->previous = after;
+	job->next = after != NULL ? after->next : images_jobs_first;
+	if (job->next != NULL)
+		job->next->previous = job;
+	else
+		images_jobs_last = job;
+	if (after != NULL)
+		after->next = job;
 	else
 		images_jobs_first = job;
-	images_jobs_last = job;
 	images_jobs_queued++;
 	job->page->images_running++;
 	wb_cond_signal(&images_jobs_wake);
@@ -4008,6 +4156,10 @@ images_decode_later(
 
 	/* Succeeded: the picture decodes. */
 	image->job = job;
+	if (near) {
+		image->page->images_near_running++;
+		image->page->images_near_bytes += job->near_bytes;
+	}
 	return 0;
 }
 
@@ -4112,6 +4264,7 @@ images_drop_job(
 		return;
 	image->job = NULL;
 	image->page->images_decoding--;
+	images_job_count_end(image->page, job);
 
 	/* Out of the queue, or left to the thread that has it. */
 	owned = 1;
@@ -4203,6 +4356,7 @@ images_take_job(
 	job = image->job;
 	image->job = NULL;
 	page->images_decoding--;
+	images_job_count_end(page, job);
 	sized = image->sized;
 	image->sized = 0;
 
@@ -4253,6 +4407,10 @@ images_wait_pixels(
 {
 	struct images_job *job;
 
+	/* A body held goes to the threads, first in their queue: a script reads the pixels. */
+	if (image->held != NULL)
+		images_release(page, image, 0);
+
 	/* The job, first in the queue when no thread has it, and waited for. */
 	job = image->job;
 	if (job == NULL)
@@ -4277,4 +4435,483 @@ images_wait_pixels(
 	/* Its bitmap is the picture's; a layout that has to follow is noted. */
 	if (images_take_job(page, image))
 		images_note_settled(page, 0);
+}
+
+/* Ends a job's count in the page's near ones (the job is taken in, dropped or taken back); the tiers are made again, as a near picture's room is free (or what the viewport waited for is done). */
+static void
+images_job_count_end(
+	struct page *page,
+	const struct images_job *job)
+{
+	if (!job->near) {
+		/* A job of the others that ends may be the last the viewport waited for: the held near ones are looked at again. */
+		if (page->images_held != 0)
+			page->images_tiers_dirty = 1;
+		return;
+	}
+	if (page->images_near_running != 0)
+		page->images_near_running--;
+	page->images_near_bytes = page->images_near_bytes >= job->near_bytes ? page->images_near_bytes - job->near_bytes : 0U;
+	page->images_tiers_dirty = 1;
+}
+
+/*
+ * Tells how far from the viewport a picture stands, the extent of its items in the display list (and whether one is
+ * fixed): on the viewport; near it (the screen after it in the direction of the last scroll, and a quarter of one
+ * behind it); or far.  Sideways it is not looked at.
+ */
+static int
+images_item_tier(
+	const struct page *page,
+	layout_unit top,
+	layout_unit bottom,
+	int pinned)
+{
+	layout_unit view_top;
+	layout_unit height;
+	layout_unit from;
+	layout_unit to;
+
+	view_top = layout_from_px((float)page->scroll_y);
+	height = layout_from_px((float)page->viewport_height);
+	if (pinned || (bottom > view_top && top < view_top + height))
+		return IMAGES_TIER_VISIBLE;
+	if (page->images_scroll_down) {
+		from = view_top - height / 4;
+		to = view_top + 2 * height;
+	} else {
+		from = view_top - height;
+		to = view_top + height + height / 4;
+	}
+	if (bottom >= from && top < to)
+		return IMAGES_TIER_NEAR;
+	return IMAGES_TIER_FAR;
+}
+
+/* Tells the tier of an image of the table: where its items were found in the last display list that had it (not found since: far; never found: not known, as when no list was made). */
+static int
+images_tier_of(
+	const struct page *page,
+	const struct page_image *image)
+{
+	if (image->noted == 0U)
+		return IMAGES_TIER_UNKNOWN;
+	if (image->noted != page->images_note)
+		return IMAGES_TIER_FAR;
+	return images_item_tier(page, image->note_top, image->note_bottom, image->note_pinned);
+}
+
+/*
+ * Tells whether a picture on the viewport still waits: it is fetched, its body waits to be decoded, or its job is not
+ * done.  (One not known to be anywhere is decoded as it comes, and is not waited for.)
+ */
+static int
+images_visible_busy(
+	const struct page *page)
+{
+	const struct page_image *image;
+	size_t index;
+	int busy;
+
+	busy = 0;
+	if (wb_static_mutex_lock(&images_jobs_lock) != 0)
+		return 1;
+	for (index = 0; index < page->images.count && !busy; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (images_tier_of(page, image) != IMAGES_TIER_VISIBLE)
+			continue;
+		if (image->request != NULL || image->arrived != NULL || (image->job != NULL && image->job->stage != IMAGES_JOB_DONE))
+			busy = 1;
+	}
+	wb_static_mutex_unlock(&images_jobs_lock);
+	return busy;
+}
+
+/* Tells the window how many images wait to come near the viewport, to load or to be decoded (a scroll then asks for a rendering update). */
+static void
+images_publish_waiting(
+	struct page *page)
+{
+	if (page->window != NULL)
+		bind_window_set_lazy_pending(page->window, page->images_lazy_pending + page->images_held);
+}
+
+/*
+ * Decides for a body that came whether it is kept undecoded: its picture is far from the viewport, or near it while the ones on it wait or the near ones
+ * have their share.  The size is read from its header and the picture has it (as one whose job decodes).  Reports whether it is held; if not, near and
+ * near_bytes say whether the job it is to have counts as a near one, and the pixels it counts.
+ */
+static int
+images_hold(
+	struct page_image *image,
+	const unsigned char *bytes,
+	size_t length,
+	int *near,
+	size_t *near_bytes)
+{
+	struct page *page;
+	unsigned char *copy;
+	size_t pixels;
+	int width;
+	int height;
+	int tier;
+
+	/* A page that settles has every picture decoded for its layout, and so has one that is not the window's. */
+	page = image->page;
+	if (page->settling != 0 || !page->images_defer)
+		return 0;
+	tier = images_tier_of(page, image);
+	if (tier != IMAGES_TIER_FAR && tier != IMAGES_TIER_NEAR)
+		return 0;
+	width = 0;
+	height = 0;
+	if (img_probe(bytes, length, &width, &height) != 0 || width <= 0 || height <= 0)
+		return 0;
+	pixels = (size_t)width * (size_t)height * 4U;
+
+	/* A near one is decoded when the ones on the viewport are done and the near ones' share is not used. */
+	if (tier == IMAGES_TIER_NEAR && !images_visible_busy(page) && page->images_near_running < images_limit_get() && (page->images_near_bytes == 0U || page->images_near_bytes + pixels <= IMAGES_NEAR_BYTES)) {
+		*near = 1;
+		*near_bytes = pixels;
+		return 0;
+	}
+
+	/* Held: the body, and the size. */
+	copy = malloc(length);
+	if (copy == NULL)
+		return 0;
+	memcpy(copy, bytes, length);
+	if (!images_probe_size(image, copy, length)) {
+		free(copy);
+		return 0;
+	}
+	image->held = copy;
+	image->held_length = length;
+	page->images_held++;
+	images_publish_waiting(page);
+	return 1;
+}
+
+/* Gives a held body to the decode threads (a near one's job counts in the near ones); when none takes it, it is decoded here. */
+static void
+images_release(
+	struct page *page,
+	struct page_image *image,
+	int near)
+{
+	struct img_bitmap decoded;
+	unsigned char *bytes;
+	size_t length;
+	size_t pixels;
+	int same;
+
+	pixels = (size_t)image->bitmap.width * (size_t)image->bitmap.height * 4U;
+	if (images_job_queue(image, NULL, image->held, image->held_length, near, pixels) == 0) {
+		image->held = NULL;
+		image->held_length = 0;
+		page->images_held--;
+		page->images_decoding++;
+		return;
+	}
+
+	/* Decoded here, as a job that failed to be queued is. */
+	bytes = image->held;
+	length = image->held_length;
+	image->held = NULL;
+	image->held_length = 0;
+	page->images_held--;
+	image->sized = 0;
+	memset(&decoded, 0, sizeof(decoded));
+	if (img_decode(bytes, length, &decoded) != 0) {
+		/* No pixels will come: a scene renewed of the list stops waiting for them. */
+		free(bytes);
+		image->undecodable = 1;
+		image->bitmap.waiting = 0;
+		page->images_pixels_generation++;
+		return;
+	}
+	free(bytes);
+	same = decoded.width == image->bitmap.width && decoded.height == image->bitmap.height;
+	image->bitmap = decoded;
+	if (same) {
+		page->images_pixels_generation++;
+		return;
+	}
+
+	/* The layout follows when the page's thread next looks at the images (this may be a painting, which makes no layout). */
+	image->arriving = 1;
+	image->resized = 1;
+	page->images_late = 1;
+}
+
+/* Gives every held body to the decode threads. */
+static void
+images_release_all(
+	struct page *page)
+{
+	struct page_image *image;
+	size_t index;
+
+	for (index = 0; index < page->images.count && page->images_held != 0; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (image->held != NULL)
+			images_release(page, image, 0);
+	}
+	images_publish_waiting(page);
+}
+
+/* Takes a picture's job back from the queue when no thread has it, its body held again (a picture whose size is known only). Reports whether it did. */
+static int
+images_unqueue(
+	struct page *page,
+	struct page_image *image)
+{
+	struct images_job *job;
+
+	job = image->job;
+	if (job == NULL || !image->sized)
+		return 0;
+	if (wb_static_mutex_lock(&images_jobs_lock) != 0)
+		return 0;
+	if (job->stage != IMAGES_JOB_QUEUED) {
+		wb_static_mutex_unlock(&images_jobs_lock);
+		return 0;
+	}
+	images_queue_remove(job);
+	page->images_running--;
+	wb_static_mutex_unlock(&images_jobs_lock);
+
+	image->held = job->bytes;
+	image->held_length = job->length;
+	job->bytes = NULL;
+	image->job = NULL;
+	page->images_decoding--;
+	page->images_held++;
+	images_job_count_end(page, job);
+	images_job_free(job);
+	return 1;
+}
+
+/* What a held near picture is sorted by when the next ones are chosen: how far it is ahead of the viewport in the direction of the scroll (those behind it last). */
+struct images_ahead {
+	struct page_image *image;
+	long long key;
+};
+
+static int
+images_ahead_compare(
+	const void *left,
+	const void *right)
+{
+	long long a;
+	long long b;
+
+	a = ((const struct images_ahead *)left)->key;
+	b = ((const struct images_ahead *)right)->key;
+	return a < b ? -1 : (a > b ? 1 : 0);
+}
+
+/*
+ * Puts every picture in its tier for the viewport as it is now: a held body whose picture is on the viewport goes to the
+ * threads at once; a queued job of a far picture (or of a near one while those on the viewport wait) is taken back; and
+ * when none on the viewport waits, the near pictures are decoded, the ones ahead of the viewport first, a thread's worth at a time
+ * and the near ones' pixels within their share.
+ */
+static void
+images_classify(
+	struct page *page)
+{
+	struct images_ahead *ahead;
+	struct page_image *image;
+	layout_unit view_top;
+	layout_unit height;
+	size_t index;
+	size_t count;
+	size_t pixels;
+	unsigned limit;
+	double moved;
+	int tier;
+	int busy;
+
+	/* A page that settles (or that is not the window's) has every picture decoded for its layout. */
+	if (page->settling != 0 || !page->images_defer) {
+		images_release_all(page);
+		return;
+	}
+
+	/* The direction of the scroll since the last time. */
+	moved = page->scroll_y - page->images_tier_scroll;
+	if (moved >= 1.0 || moved <= -1.0)
+		page->images_scroll_down = moved > 0.0;
+	limit = images_limit_get();
+
+	/* The pictures on the viewport are decoded at once, those of the near ones that wait in the queue before them. */
+	for (index = 0; index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		tier = images_tier_of(page, image);
+		if (tier != IMAGES_TIER_VISIBLE && tier != IMAGES_TIER_UNKNOWN)
+			continue;
+		if (image->job != NULL && image->job->near)
+			(void)images_unqueue(page, image);
+		if (image->held != NULL)
+			images_release(page, image, 0);
+	}
+
+	/* What waits on the viewport holds back the near ones. */
+	busy = images_visible_busy(page);
+	count = 0;
+	for (index = 0; index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		tier = images_tier_of(page, image);
+		if (image->job != NULL && (tier == IMAGES_TIER_FAR || (tier == IMAGES_TIER_NEAR && busy)))
+			(void)images_unqueue(page, image);
+		if (image->held != NULL && tier == IMAGES_TIER_NEAR)
+			count++;
+	}
+
+	/* The near ones, in order of the distance ahead of the viewport, while the threads and the share have room. */
+	if (!busy && count != 0) {
+		ahead = malloc(count * sizeof(*ahead));
+		if (ahead != NULL) {
+			view_top = layout_from_px((float)page->scroll_y);
+			height = layout_from_px((float)page->viewport_height);
+			count = 0;
+			for (index = 0; index < page->images.count; index++) {
+				image = *(struct page_image **)wb_vector_at(&page->images, index);
+				if (image->held == NULL || images_tier_of(page, image) != IMAGES_TIER_NEAR)
+					continue;
+				ahead[count].image = image;
+				if (page->images_scroll_down)
+					ahead[count].key = image->note_top >= view_top + height ? (long long)(image->note_top - (view_top + height)) : (long long)3 * height + (view_top - image->note_bottom);
+				else
+					ahead[count].key = image->note_bottom <= view_top ? (long long)(view_top - image->note_bottom) : (long long)3 * height + (image->note_top - (view_top + height));
+				count++;
+			}
+			qsort(ahead, count, sizeof(*ahead), images_ahead_compare);
+			for (index = 0; index < count; index++) {
+				image = ahead[index].image;
+				pixels = (size_t)image->bitmap.width * (size_t)image->bitmap.height * 4U;
+				if (page->images_near_running >= limit)
+					break;
+
+				/* One bigger than the share goes alone (a picture that large would hold back the rest for good). */
+				if (page->images_near_bytes != 0U && page->images_near_bytes + pixels > IMAGES_NEAR_BYTES)
+					continue;
+				images_release(page, image, 1);
+			}
+			free(ahead);
+		}
+	}
+
+	page->images_tier_scroll = page->scroll_y;
+	page->images_tiers_dirty = 0;
+	images_publish_waiting(page);
+}
+
+/*
+ * Notes where the pictures the display list shows stand (its items that name an image, by the bitmap they point at: the extent of the items, and whether
+ * one is fixed), and puts the pictures in their tiers.  The items of frames are not looked at (their pictures are not known).
+ */
+void
+page_images_note_list(
+	struct page *page)
+{
+	struct page_image_marks marks;
+	struct images_mark_slot *slot;
+	const struct paint_item *item;
+	struct page_image *image;
+	size_t raster;
+	size_t index;
+	size_t depth;
+	size_t mapped;
+
+	if (!page->painted || page->images.count == 0 || !page->images_defer)
+		return;
+
+	/* The table of the raster pictures by bitmap (open addressing, at most half used). */
+	raster = 0;
+	for (index = 0; index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (image->markup == NULL && !image->inline_svg)
+			raster++;
+	}
+	if (raster == 0)
+		return;
+	memset(&marks, 0, sizeof(marks));
+	marks.capacity = 16U;
+	while (marks.capacity < raster * 2U)
+		marks.capacity *= 2U;
+	marks.slots = calloc(marks.capacity, sizeof(*marks.slots));
+	if (marks.slots == NULL)
+		return;
+	for (index = 0; index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (image->markup != NULL || image->inline_svg)
+			continue;
+		slot = images_mark_slot(&marks, &image->bitmap);
+		slot->bitmap = &image->bitmap;
+		slot->image = image;
+	}
+
+	/* The extent of each one's items (those in a transformed group are where the transform puts them: taken as on the viewport). */
+	depth = 0;
+	mapped = 0;
+	page->images_note++;
+	if (page->images_note == 0U)
+		page->images_note++;
+	for (index = 0; index < page->paint.items.count; index++) {
+		item = wb_vector_at(&page->paint.items, index);
+		if (item->kind == PAINT_GROUP) {
+			depth++;
+			if (mapped == 0 && item->transformed)
+				mapped = depth;
+			continue;
+		}
+		if (item->kind == PAINT_GROUP_END) {
+			if (mapped == depth)
+				mapped = 0;
+			if (depth != 0)
+				depth--;
+			continue;
+		}
+		if (item->image == NULL)
+			continue;
+		slot = images_mark_slot(&marks, item->image);
+		image = slot->image;
+		if (image == NULL)
+			continue;
+		if (image->noted != page->images_note) {
+			image->noted = page->images_note;
+			image->note_top = item->y;
+			image->note_bottom = item->y + item->height;
+			image->note_pinned = item->pin != 0U || mapped != 0;
+			continue;
+		}
+		if (item->y < image->note_top)
+			image->note_top = item->y;
+		if (item->y + item->height > image->note_bottom)
+			image->note_bottom = item->y + item->height;
+		if (item->pin != 0U || mapped != 0)
+			image->note_pinned = 1;
+	}
+	free(marks.slots);
+
+	page->images_tiers_dirty = 1;
+	images_classify(page);
+}
+
+/* Puts the pictures in their tiers again when the page scrolled by an eighth of the viewport since, or a near one's room was freed. */
+void
+page_images_tiers_check(
+	struct page *page)
+{
+	double moved;
+
+	if (page->images_held == 0 && page->images_near_running == 0)
+		return;
+	moved = page->scroll_y - page->images_tier_scroll;
+	if (moved < 0.0)
+		moved = -moved;
+	if (page->images_tiers_dirty || moved * 8.0 >= (double)page->viewport_height)
+		images_classify(page);
 }

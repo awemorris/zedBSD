@@ -134,6 +134,10 @@ static const struct url_special url_specials[] = {
 static struct wb_once url_agent_once = WB_ONCE_INIT;
 static char url_agent[256];
 
+/* The greasy brand's name (net_agent_brands), made once: any thread may ask for the brands. */
+static struct wb_once url_grease_once = WB_ONCE_INIT;
+static char url_grease_name[16];
+
 /*
  * The user's language: what the program gave (as a normalized tag), whether
  * the engine has read its language, and the lists made from it once.  The
@@ -151,6 +155,7 @@ static char url_language_header[17U + NET_LANGUAGES_MAX * (NET_LANGUAGE_TAG_MAX 
 
 static void url_parts_init(struct url_parts *parts);
 static void url_agent_make(void *argument);
+static void url_grease_make(void *argument);
 static void url_language_make(void *argument);
 static void url_parts_release(struct url_parts *parts);
 static int url_clean(const char *input, size_t length, struct wb_buffer *cleaned);
@@ -819,22 +824,20 @@ size_t
 net_agent_brands(
 	struct net_agent_brand out[3])
 {
-	static const char separators[] = { ' ', '(', ':', '-', '.', '/', ')', ';', '=', '?', '_' };
 	static const char *const versions[] = { "8", "99", "24" };
-	static char grease_name[16];
 	unsigned seed;
 	unsigned grease;
 	unsigned chromium;
 
-	/* The greasy brand's name: "Not", a separator, "A", another separator and "Brand". */
-	seed = WB_AGENT_MAJOR_NUMBER;
-	snprintf(grease_name, sizeof(grease_name), "Not%cA%cBrand", separators[seed % 11U], separators[(seed + 1U) % 11U]);
+	/* The greasy brand's name, made on the first call (threads share it). */
+	wb_once_run(&url_grease_once, url_grease_make, NULL);
 
 	/* The two take their places by the seed. */
+	seed = WB_AGENT_MAJOR_NUMBER;
 	grease = seed % 2U;
 	chromium = (seed + 1U) % 2U;
 	memset(out, 0, 3U * sizeof(out[0]));
-	out[grease].name = grease_name;
+	out[grease].name = url_grease_name;
 	snprintf(out[grease].major, sizeof(out[grease].major), "%s", versions[seed % 3U]);
 	snprintf(out[grease].full, sizeof(out[grease].full), "%s.0.0.0", versions[seed % 3U]);
 	out[chromium].name = "Chromium";
@@ -2546,6 +2549,21 @@ url_agent_make(
 		sizeof(url_agent),
 		"Mozilla/5.0 (%s) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/" WB_AGENT_FULL " Safari/537.36",
 		system);
+}
+
+/* Makes the greasy brand's name from the major version: "Not", a separator, "A", another separator and "Brand". */
+static void
+url_grease_make(
+	void *argument)
+{
+	static const char separators[] = { ' ', '(', ':', '-', '.', '/', ')', ';', '=', '?', '_' };
+	unsigned seed;
+
+	UNUSED_PARAMETER(argument);
+
+	/* The two separators by the seed. */
+	seed = WB_AGENT_MAJOR_NUMBER;
+	snprintf(url_grease_name, sizeof(url_grease_name), "Not%cA%cBrand", separators[seed % 11U], separators[(seed + 1U) % 11U]);
 }
 
 /* Whether two parts of URLs are the same (a part one URL lacks is the same only as a part the other lacks). */
