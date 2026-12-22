@@ -299,7 +299,6 @@ static int declspec_is_empty(const struct fe_declspec *spec);
 static int declares_nothing(const struct fe_declspec *spec);
 static int in_system_header(struct fe_ctx *ctx);
 static int attrs_present(const struct fe_attrs *attrs);
-static void merge_attrs(struct fe_attrs *into, const struct fe_attrs *from);
 static int parse_attributes_if_present(struct fe_ctx *ctx, struct fe_attrs *attrs);
 static void merge_marks(struct fe_attrs *into, const struct fe_attrs *from);
 static int has_marks(const struct fe_attrs *attrs);
@@ -1683,6 +1682,9 @@ parse_struct_or_union(
 		has_attrs = attrs_present(&attrs);
 		if (has_attrs != 0)
 			fe_builtin_apply_record_attrs(ctx, record, &attrs);
+
+		/* packed and aligned in the standard syntax after the keyword lay the type out the same way. */
+		fe_builtin_apply_record_attrs(ctx, record, &tag_attrs);
 
 		record->being_defined = 1;
 		status = parse_member_declarations(ctx, record);
@@ -3278,7 +3280,7 @@ parse_declarator_nested(
 			declarator->loc = inner->loc;
 			call_conv = declarator->attrs.call_conv;
 			call_conv_conflict = declarator->attrs.call_conv_conflict;
-			merge_attrs(&declarator->attrs, &inner->attrs);
+			fe_decl_merge_attrs(&declarator->attrs, &inner->attrs);
 			declarator->attrs.call_conv = call_conv;
 			declarator->attrs.call_conv_conflict = call_conv_conflict;
 		} else if (allow_abstract == 0) {
@@ -3731,7 +3733,7 @@ parse_parameter_list(
 		/* The attributes after the parameter's name are those of the parameter; nodiscard and noreturn are for functions only. */
 		reject_function_attrs(ctx, &declarator->attrs, &loc);
 		clear_function_attrs(&declarator->attrs);
-		merge_attrs(&param_attrs, &declarator->attrs);
+		fe_decl_merge_attrs(&param_attrs, &declarator->attrs);
 
 		/* A named parameter lives in a stack slot, which an aligned attribute cannot ask more of than the slots of the targets give. */
 		if (param_attrs.aligned > AUTOMATIC_ALIGN_LIMIT && declarator->name != NULL)
@@ -4824,7 +4826,7 @@ declare(
 		 * function type takes none, and a variably modified one keeps its own.
 		 */
 		typedef_attrs = spec->attrs;
-		merge_attrs(&typedef_attrs, &declarator->attrs);
+		fe_decl_merge_attrs(&typedef_attrs, &declarator->attrs);
 		if (typedef_attrs.aligned != 0 && is_vm == 0 &&
 		    type->kind != FE_TY_FUNCTION && type->kind != FE_TY_VOID)
 			type = fe_type_aligned(ctx, type, typedef_attrs.aligned);
@@ -4856,7 +4858,7 @@ declare(
 		symbol->type = type;
 		symbol->storage = FE_SC_TYPEDEF;
 		symbol->attrs = spec->attrs;
-		merge_attrs(&symbol->attrs, &declarator->attrs);
+		fe_decl_merge_attrs(&symbol->attrs, &declarator->attrs);
 		clear_function_attrs(&symbol->attrs);
 
 		/* The sizes of a variably modified typedef are those of this declaration, and its scope begins here. */
@@ -4918,7 +4920,7 @@ declare(
 	symbol->is_thread_local = is_thread_local;
 	symbol->alignas = spec->alignas;
 	symbol->attrs = spec->attrs;
-	merge_attrs(&symbol->attrs, &declarator->attrs);
+	fe_decl_merge_attrs(&symbol->attrs, &declarator->attrs);
 	if (kind != FE_SYM_FUNCTION)
 		clear_function_attrs(&symbol->attrs);
 
@@ -6622,9 +6624,10 @@ parse_member_declarator(
 	declarator = NULL;
 	type = base;
 
-	/* The packed and aligned attributes among the specifiers are the member's, as those after its declarator and its width are. */
+	/* The packed and aligned attributes among the specifiers are the member's, as those at the start of the declaration and after its declarator and its width are. */
 	entry.forced_align = spec_attrs->aligned;
 	entry.is_packed = spec_attrs->packed;
+	merge_member_layout_attrs(&entry, member_attrs);
 
 	/* A declarator with a name, unless the member is an unnamed bit-field. */
 	has_colon = token_is_punct(ctx, 0, FE_P_COLON);
@@ -7333,8 +7336,8 @@ attrs_present(
 }
 
 /* Adds the attributes of from to into. */
-static void
-merge_attrs(
+void
+fe_decl_merge_attrs(
 	struct fe_attrs *into,
 	const struct fe_attrs *from)
 {

@@ -51,6 +51,7 @@ static void check_one_error(const char *source, const char *text);
 static void test_decl_nested_redefinition(void);
 static void test_decl_typedef_aligned(void);
 static void test_decl_member_packed(void);
+static void test_decl_member_gnu_attr(void);
 static void check_type(struct fe_test_unit *unit, const char *name, const char *expected);
 static void print_type(const struct fe_type *type, char *text, size_t size);
 static const struct fe_record *tag_record_of(struct fe_test_unit *unit, const char *tag);
@@ -1317,6 +1318,68 @@ test_decl_member_packed(void)
 	}
 }
 
+/*
+ * Checks the packed and aligned attributes of the gnu prefix on members, tags,
+ * typedefs and objects, which mean what the same names mean in __attribute__.
+ *
+ * Values referenced: every expected number is what GCC 14 and clang 19 give for
+ * the same declarations on x86_64; a false check is an array of size -1.
+ */
+static void
+test_decl_member_gnu_attr(void)
+{
+	static const char members[] =
+		"struct A { char c; [[gnu::packed]] int x; };\n"
+		"struct B { char c; int x [[gnu::packed]]; };\n"
+		"struct D { char c; [[gnu::aligned(8)]] int x; };\n"
+		"struct E { char c; int x [[gnu::aligned(8)]]; };\n"
+		"struct F { char c; [[__gnu__::__packed__]] int x; };\n"
+		"struct [[gnu::packed]] G { char c; int x; };\n";
+	static const char more_members[] =
+		"struct I { char c; [[gnu::aligned]] int x; };\n"
+		"struct J { char c; [[gnu::packed, gnu::aligned(2)]] int x; };\n"
+		"typedef int T8 [[gnu::aligned(8)]];\n"
+		"struct L { char c; T8 x; };\n"
+		"enum [[gnu::packed]] P { P0 };\n";
+	static const char *const conditions[] = {
+		"__builtin_offsetof(struct A, x) == 1 && sizeof(struct A) == 5 && _Alignof(struct A) == 1",
+		"__builtin_offsetof(struct B, x) == 1 && sizeof(struct B) == 5",
+		"__builtin_offsetof(struct D, x) == 8 && sizeof(struct D) == 16 && _Alignof(struct D) == 8",
+		"__builtin_offsetof(struct E, x) == 8 && sizeof(struct E) == 16 && _Alignof(struct E) == 8",
+		"__builtin_offsetof(struct F, x) == 1 && sizeof(struct F) == 5",
+		"__builtin_offsetof(struct G, x) == 1 && sizeof(struct G) == 5 && _Alignof(struct G) == 1",
+		"__builtin_offsetof(struct I, x) == 16 && sizeof(struct I) == 32 && _Alignof(struct I) == 16",
+		"__builtin_offsetof(struct J, x) == 2 && sizeof(struct J) == 6 && _Alignof(struct J) == 2",
+		"__builtin_offsetof(struct L, x) == 8 && sizeof(struct L) == 16 && _Alignof(struct L) == 8",
+		"sizeof(enum P) == 1"
+	};
+	struct fe_test_unit unit;
+	char source[2048];
+	unsigned long errors;
+	size_t index;
+	int status;
+
+	/* Each condition is checked in a unit of its own. */
+	for (index = 0; index < ZC_COUNTOF(conditions); index++) {
+		sprintf(source, "%s%stypedef char check[(%s) ? 1 : -1];\n", members, more_members, conditions[index]);
+		status = fe_test_open(&unit, "x86_64", source, 0);
+		CHECK_I64(status, 0);
+		if (status != 0)
+			continue;
+
+		/* _Alignof needs C17, so the standard is changed and the lexer made again before the first token. */
+		unit.options.standard = FE_STD_C23;
+		unit.pp_options.standard = PP_STD_C23;
+		fe_lexer_init(&unit.ctx.lexer, unit.pp, &unit.ctx.arena, unit.target, &unit.options, &unit.diag);
+		fe_test_parse(&unit);
+		errors = fe_test_error_count(&unit);
+		fe_test_close(&unit);
+		CHECK_U64(errors, 0);
+		if (errors != 0)
+			printf("  gnu attribute case: %s\n", conditions[index]);
+	}
+}
+
 /* Checks decl recovery. */
 static void
 test_decl_recovery(void)
@@ -1770,6 +1833,7 @@ main(void)
 	test_decl_attributes_syntax();
 	test_decl_typedef_aligned();
 	test_decl_member_packed();
+	test_decl_member_gnu_attr();
 	test_decl_recovery();
 	test_decl_anonymous_flexible();
 	test_decl_bitfield_types();

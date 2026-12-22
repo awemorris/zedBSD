@@ -908,12 +908,10 @@ parse_one_attribute(
 	struct fe_attrs *attrs)
 {
 	const struct fe_token *token;
-	const struct attribute_entry *entry;
 	struct zc_loc loc;
 	const char *name;
-	size_t count;
-	size_t index;
-	int different;
+	size_t length;
+	int status;
 
 	/* An attribute starts with its name, which is a word even when it is also a keyword (const). */
 	token = fe_peek(&ctx->lexer, 0);
@@ -923,8 +921,43 @@ parse_one_attribute(
 	}
 
 	loc = token->loc;
-	name = attribute_base_name(ctx, token->spelling, token->length);
+	name = token->spelling;
+	length = token->length;
 	fe_advance(&ctx->lexer);
+
+	/* The meaning of the name and its arguments are the same in the standard syntax. */
+	status = fe_builtin_parse_named_attribute(ctx, &loc, name, length, attrs);
+	if (status < 0)
+		return -1;
+
+	/* Succeeded: the attribute is read. */
+	return 0;
+}
+
+/*
+ * Reads the arguments of the attribute whose name was read and adds it to attrs: 1, or 0 when it has no effect.
+ *
+ * The name may have the underscores of the __name__ form.  An unknown name
+ * warns, a wrong argument is reported and the attribute is dropped, and the
+ * stream is left after the arguments.  [[gnu::name]] comes here too.
+ */
+int
+fe_builtin_parse_named_attribute(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc_in,
+	const char *spelling,
+	size_t length,
+	struct fe_attrs *attrs)
+{
+	const struct attribute_entry *entry;
+	struct zc_loc loc;
+	const char *name;
+	size_t count;
+	size_t index;
+	int different;
+
+	loc = *loc_in;
+	name = attribute_base_name(ctx, spelling, length);
 
 	/* Looks the name up in the table. */
 	entry = NULL;
@@ -1013,16 +1046,16 @@ parse_one_attribute(
 
 	case ATTRIBUTE_IGNORED:
 		skip_attribute_arguments(ctx);
-		break;
+		return 0;
 
 	default:
 		zc_error(ctx->diag, &loc, "attribute '%s' is not supported", name);
 		skip_attribute_arguments(ctx);
-		break;
+		return 0;
 	}
 
-	/* Succeeded: the attribute is read. */
-	return 0;
+	/* Succeeded: the attribute is read and recorded. */
+	return 1;
 }
 
 /*

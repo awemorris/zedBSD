@@ -2391,6 +2391,10 @@ the floating arguments of the variable part of a call are also in the integer
 register of their slot.
 The same attributes written in the standard syntax (\fB[[gnu::ms_abi]]\fP) are not
 read; they give a warning.
+Any other attribute written as \fB[[gnu::name]]\fP or \fB[[__gnu__::name]]\fP means what
+\fB__attribute__((name))\fP means at the same place.
+Where an attribute cannot record anything (in front of a declarator's pointer
+or array part, or on a statement, for instance), it is ignored with a warning.
 .PP
 A function with
 .B constructor
