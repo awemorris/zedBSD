@@ -536,13 +536,16 @@ struct layout_box {
 	 * runs of inline content before, between and after them go in parts of it: boxes of the same node and style.
 	 * split_part is the sides a part has no edge on (bit 1: start, bit 2: end; a lead part has 2, a tail part 1, one
 	 * between blocks 3), split_of the cut box a part belongs to, split_lead and split_tail the parts a cut box has
-	 * before and after its blocks, split_done that its parts are made.
+	 * before and after its blocks, split_done that its parts are made.  A cut box's style loses what applies to a
+	 * block and not to an inline box (its sizes, transform, overflow and containment); split_style keeps the style as
+	 * given, for scripts and transitions (NULL in other boxes).
 	 */
 	int split_part;
 	struct layout_box *split_of;
 	struct layout_box *split_lead;
 	struct layout_box *split_tail;
 	int split_done;
+	const struct css_style *split_style;
 	/* A flex container gave a table its whole height (captions included), not its grid box's (set while it is laid out). */
 	int table_wrapper_height;
 	/* A table's column elements (NULL: none). */

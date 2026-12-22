@@ -1269,7 +1269,7 @@ page_computed_style(
 	if (laid_out && !css_animation_is_off())
 		box = geometry_first_box(page, &element->node);
 	if (box != NULL) {
-		*style = *box->style;
+		*style = box->split_style != NULL ? *box->split_style : *box->style;
 		return 0;
 	}
 
@@ -1766,10 +1766,10 @@ geometry_tree_box(
 		box->moved_y += layout_to_px(up->transform_dy);
 	}
 
-	/* The first box: a block (or a replaced or atomic box) has a client area and borders, an inline box not. */
+	/* The first box: a block (or a replaced or atomic box) has a client area and borders, an inline box (one cut around its blocks too) not. */
 	block = 0;
 	if (first != NULL) {
-		if (first->kind == LAYOUT_BLOCK) {
+		if (first->kind == LAYOUT_BLOCK && !layout_inline_split(first)) {
 			block = 1;
 		} else if (first->kind == LAYOUT_REPLACED) {
 			block = 1;
