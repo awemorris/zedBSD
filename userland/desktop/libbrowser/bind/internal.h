@@ -354,6 +354,8 @@ struct bind_window {
 	struct bind_host host;
 	/* This child-only C cache owns engine storage without registering VM roots. */
 	struct bind_style_context *style_context;
+	/* The sheets made for the custom properties a script registered (struct css_sheet *, owned), in the order they were registered. */
+	struct wb_vector registered_sheets;
 	/* The answers the style engine gave for declarations of inline style (style.c owns it), or NULL until the first. */
 	struct style_memo *style_memo;
 	/* A script-created parser is traced and destroyed only through its Window owner. */

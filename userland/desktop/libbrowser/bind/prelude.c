@@ -168,6 +168,7 @@ static int prelude_view_transition_duration(struct vm_realm *realm, vm_value thi
 static int prelude_view_transition_time(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition_names(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition_style(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_register_property(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sheet_mark(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sheet_adopt(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_rule_info(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -5398,6 +5399,74 @@ prelude_view_transition_style(
 }
 
 /*
+ * registerProperty(name, syntax, inherits, initial): registers a custom property for the window's cascade (initial undefined:
+ * none); false when the registration is not valid (an initial value its syntax does not take, or one that is not
+ * computationally independent).  The caller has checked the rest, and that the name is not registered yet.
+ */
+static int
+prelude_register_property(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	static const uint16_t none[1];
+	struct bind_window *window;
+	struct vm_string *string;
+	struct css_sheet *sheet;
+	struct wb_units name;
+	struct wb_units syntax;
+	struct wb_units initial;
+	vm_value value;
+	int present;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_boolean(0);
+	window = bind_window_of(realm);
+	wb_units_init(&name);
+	wb_units_init(&syntax);
+	wb_units_init(&initial);
+	status = vm_to_string(realm, js_argument(args, count, 0), &string);
+	if (status == 0)
+		status = vm_string_append_units(string, &name);
+	if (status == 0)
+		status = vm_to_string(realm, js_argument(args, count, 1), &string);
+	if (status == 0)
+		status = vm_string_append_units(string, &syntax);
+	value = js_argument(args, count, 3);
+	present = value != VM_VALUE_UNDEFINED;
+	if (status == 0 && present)
+		status = vm_to_string(realm, value, &string);
+	if (status == 0 && present)
+		status = vm_string_append_units(string, &initial);
+	sheet = NULL;
+	if (status == 0)
+		status = css_sheet_create_property(&sheet, realm->heap, name.data, name.length, syntax.data, syntax.length,
+		    vm_to_boolean(js_argument(args, count, 2)), present ? (initial.data != NULL ? initial.data : none) : NULL,
+		    initial.length);
+	wb_units_release(&name);
+	wb_units_release(&syntax);
+	wb_units_release(&initial);
+	if (status == EINVAL)
+		return 0;
+	if (status != 0)
+		return status;
+
+	/* The window keeps the sheet; the document is styled again with it (its sheets are gathered anew). */
+	status = wb_vector_push(&window->registered_sheets, &sheet);
+	if (status != 0) {
+		css_sheet_destroy(sheet);
+		return ENOMEM;
+	}
+	if (window->document != NULL)
+		dom_note_change(&window->document->node, DOM_CHANGE_SHEETS, NULL, NULL);
+	*result = vm_value_boolean(1);
+	return 0;
+}
+
+/*
  * fontsLoad(document, font, text, start): where the web faces of the
  * document that a font names for a text are (-1: the font is not one, else
  * an enum bind_fonts_state); start fetches the faces not asked for yet.
@@ -7652,6 +7721,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "viewTransitionStyle", 3, prelude_view_transition_style, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "viewTransitionStyle", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "registerProperty", 4, prelude_register_property, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "registerProperty", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "sheetMark", 1, prelude_sheet_mark, NULL, &function);
 	if (status == 0)
