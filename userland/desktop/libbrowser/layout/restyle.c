@@ -143,8 +143,10 @@ restyle_element(
 	/* Whether every element below is visited: the caller's, or a tree marked whole (its elements carry no marks of their own); the top of such a tree may be current before the walk (a style read earlier computed it), so the chain of computed elements alone does not lead to the ones below it. */
 	below = whole || (element->node.change & DOM_CHANGED_RESTYLE_SUBTREE) != 0U;
 
-	/* The style, current: kept by the engine (ENOENT when it keeps none). */
+	/* The style, current: kept by the engine (ENOENT when it keeps none); what it marks below the element is marked up to the element alone. */
+	element->node.document->restyle_computing = &element->node;
 	error = layout_ahead_restyle(walk->ahead, walk->css, element, parent_style, walk->scratch, &style);
+	element->node.document->restyle_computing = NULL;
 	if (error != 0)
 		return error;
 
@@ -153,7 +155,7 @@ restyle_element(
 		struct dom_node *child;
 
 		/* Every column is visited: what is marked below is taken now (as below an element walked into). */
-		element->node.change &= ~(DOM_CHANGED_RESTYLE_BELOW | DOM_CHANGED_RESTYLE_SUBTREE);
+		dom_changes_take_restyle_below(&element->node);
 		for (child = element->node.first_child; child != NULL; child = child->next) {
 			if (child->type != DOM_ELEMENT || !dom_element_is(child, DOM_NS_HTML, DOM_TAG_COL))
 				continue;
@@ -181,8 +183,8 @@ restyle_element(
 	if (depth == 0 && !walk->prune)
 		layout_ahead_run(walk->ahead, element, style, depth + 1);
 
-	/* What is marked below is taken now: a mark the walk sets again below (a style it computes retires its children) is for the next walk. */
-	element->node.change &= ~(DOM_CHANGED_RESTYLE_BELOW | DOM_CHANGED_RESTYLE_SUBTREE);
+	/* What is marked below is taken now, after the style was computed (the children it retired are visited now); a style computed below marks no higher than its own element. */
+	dom_changes_take_restyle_below(&element->node);
 
 	/* The children inherit from this style (a display: contents element's children do too). */
 	return restyle_children(walk, &element->node, style, depth + 1, computed, below || element->shadow_root != NULL);

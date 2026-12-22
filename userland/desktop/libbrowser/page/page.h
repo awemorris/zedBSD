@@ -269,7 +269,7 @@ struct page_remote_response {
  * document loaded (page_remote_loaded); remote_close ends it (the iframe
  * left its document, shows a document of the page's agent again, or the
  * page is put away); remote_frame gives the number of its frame item,
- * told the size the page lays it out at (on any of the page's threads, the
+ * told the size the page lays it out at and the zoom it is under (on any of the page's threads, the
  * style thread's too; 0: none).  The calls that change it are made with the
  * page's tasks held.
  */
@@ -279,7 +279,7 @@ struct page_frame_calls {
 	void (*ring)(void *context, void *runner);
 	int (*remote_load)(void *context, struct page *page, struct dom_element *element, const struct page_remote_response *response);
 	void (*remote_close)(void *context, struct dom_element *element);
-	uint64_t (*remote_frame)(void *context, const struct dom_element *element, int width, int height);
+	uint64_t (*remote_frame)(void *context, const struct dom_element *element, int width, int height, float zoom);
 	const struct bind_remote_calls *remote;
 	/* Has the frames of other agents some iframes show fire beforeunload, all at once, and waits up to milliseconds for them (the view's agent held). */
 	void (*remote_before_unload)(void *context, struct dom_element *const *elements, size_t count, uint32_t milliseconds);
@@ -1161,9 +1161,11 @@ void page_scroll_clamp(double *value, double low, double high);
 int page_scroll_wheel(struct page *page, int x, int y, double delta_x, double delta_y);
 /*
  * A scroller the person moves (an element or a frame's document): where it is scrolled (x, y), how far it goes
- * (low_x..high_x, low_y..high_y, from the scroll origin) and the size it shows (width, height), in the page's pixels.
+ * (low_x..high_x, low_y..high_y, from the scroll origin) and the size it shows (width, height), in the page's pixels;
+ * zoom is how many of them an element's own scroll (CSS pixels of its document) counts for (0: not an element's).
  */
 struct page_scroll_state {
+	double zoom;
 	double x;
 	double y;
 	double low_x;

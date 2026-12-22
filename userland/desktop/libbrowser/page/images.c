@@ -2680,11 +2680,14 @@ page_images_sweep(
 
 /*
  * Takes a canvas's change (bind_host.canvas_changed; its context is the
- * page): a picture that came, went or changed size lays the page out
- * again (the box's image is another), one only drawn on paints it again.
+ * page): a picture that came, went or changed size lays the canvas's box
+ * out again (its image is another), one only drawn on paints it again.
  * A canvas of a document the page does not show, or one not in its
  * document (which has no box until it is put in, and that lays it out),
- * changes nothing.
+ * changes nothing; nor does a new picture lay out one of the page's own
+ * document that had no box in the last layout (not displayed): a layout
+ * that gives it one makes the box anew, which takes the picture it has
+ * then.
  */
 void
 page_canvas_changed(
@@ -2709,10 +2712,19 @@ page_canvas_changed(
 		return;
 	}
 
-	/* A bitmap that came or changed size: laid out again, as an image that arrived. */
+	/* A bitmap that came or changed size, of a canvas of the page's own document: its box alone is laid out again, when it had one. */
+	page->canvas_generation++;
+	if (element->node.document == page->document) {
+		if (page->laid_out && !page->laying_out && !page->gate_verifying && page->painting == 0 && !page_node_has_box(page, &element->node))
+			return;
+		page->images_generation++;
+		dom_note_change(&element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+		return;
+	}
+
+	/* One of a frame's document, whose boxes this page's layout is not made of: every box that shows an image, as for one that arrived. */
 	page->images_generation++;
 	page->images_whole_generation++;
-	page->canvas_generation++;
 	dom_note_change(&page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
 }
 

@@ -52,6 +52,8 @@ int js_typed_bytes(vm_value value, unsigned char **bytes, size_t *length);
  * may hold, or ENOMEM.
  */
 int js_typed_buffer_from(struct vm_realm *realm, const unsigned char *bytes, size_t length, vm_value *result);
+/* The same bytes as a Uint8Array over a new ArrayBuffer of the realm, with the same results. */
+int js_typed_uint8_from(struct vm_realm *realm, const unsigned char *bytes, size_t length, vm_value *result);
 int js_typed_random_fill(vm_value value);
 /* IEEE 754 binary16 (Float16Array, DataView's getFloat16, Math.f16round). */
 double js_half_to_double(uint16_t half);

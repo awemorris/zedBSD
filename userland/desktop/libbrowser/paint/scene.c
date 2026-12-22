@@ -68,6 +68,7 @@ static int scene_resolve(const struct paint_list *list, paint_frame_lookup looku
     const int *faces, layout_unit dx, layout_unit dy, unsigned depth, uint32_t pin, int frame_ok);
 static int scene_face(struct paint_drawing *drawing, const struct paint_scene *scene, int face);
 static struct scene_image *scene_slot(struct scene_image *table, size_t capacity, const struct img_bitmap *bitmap);
+static void scene_put(struct paint_scene *scene);
 
 /*
  * Makes a scene of a list: the list's contents are taken (it is left empty
@@ -94,6 +95,7 @@ paint_scene_make(
 		return ENOMEM;
 	}
 	scene->refs = 1U;
+	scene->users = 1U;
 	scene->list = *list;
 	paint_list_init(list);
 	wb_vector_init(&scene->holds, sizeof(struct img_hold *));
@@ -127,13 +129,46 @@ void
 paint_scene_retain(
 	struct paint_scene *scene)
 {
-	/* One hold more. */
+	/* One user more, and one hold more. */
+	portable_atomic_fetch_add(&scene->users, 1U, PORTABLE_RELAXED);
 	portable_atomic_fetch_add(&scene->refs, 1U, PORTABLE_RELAXED);
 }
 
-/* Lets go of a hold on a scene, from any thread (NULL is nothing); the last frees it. */
+/*
+ * Lets go of a hold on a scene, from any thread (NULL is nothing).  When
+ * no one draws or keeps it any longer, its items go even while renewed
+ * scenes still share its arena, frames and pins (theirs are their own);
+ * the last hold frees it.
+ */
 void
 paint_scene_release(
+	struct paint_scene *scene)
+{
+	size_t bytes;
+	unsigned users;
+
+	/* Nothing held. */
+	if (scene == NULL)
+		return;
+
+	/* The last user: the items, and the bytes counted for them. */
+	users = portable_atomic_sub_fetch(&scene->users, 1U, PORTABLE_ACQ_REL);
+	if (users == 0U) {
+		bytes = scene->list.items.capacity * scene->list.items.item_size;
+		if (bytes > scene->list.stats_bytes)
+			bytes = scene->list.stats_bytes;
+		wb_stats_memory_add(WB_MEMORY_LIST, -(int64_t)bytes);
+		scene->list.stats_bytes -= bytes;
+		wb_vector_release(&scene->list.items);
+	}
+
+	/* The hold. */
+	scene_put(scene);
+}
+
+/* Lets go of a hold on a scene, a user's or a renewed scene's; the last frees it. */
+static void
+scene_put(
 	struct paint_scene *scene)
 {
 	struct img_hold **hold;
@@ -141,9 +176,7 @@ paint_scene_release(
 	unsigned refs;
 	int face;
 
-	/* Nothing held, or held by others still. */
-	if (scene == NULL)
-		return;
+	/* Held by others still. */
 	refs = portable_atomic_sub_fetch(&scene->refs, 1U, PORTABLE_ACQ_REL);
 	if (refs != 0U)
 		return;
@@ -163,7 +196,8 @@ paint_scene_release(
 
 	/* The list, its frames' documents with it, and the scene it shares them with. */
 	paint_release(&scene->list);
-	paint_scene_release(scene->base);
+	if (scene->base != NULL)
+		scene_put(scene->base);
 	free(scene);
 }
 
@@ -247,6 +281,7 @@ paint_scene_renew(
 		return ENOMEM;
 	}
 	scene->refs = 1U;
+	scene->users = 1U;
 	paint_list_init(&scene->list);
 	wb_vector_init(&scene->holds, sizeof(struct img_hold *));
 	wb_vector_init(&scene->live, sizeof(struct paint_scene_live));
@@ -255,7 +290,7 @@ paint_scene_renew(
 	scene->partial = old->partial;
 	scene->backdrops = old->backdrops;
 	scene->base = old->base != NULL ? old->base : (struct paint_scene *)old;
-	paint_scene_retain(scene->base);
+	portable_atomic_fetch_add(&scene->base->refs, 1U, PORTABLE_RELAXED);
 	scene->list.canvas_color = old->list.canvas_color;
 	scene->list.width = old->list.width;
 	scene->list.height = old->list.height;
