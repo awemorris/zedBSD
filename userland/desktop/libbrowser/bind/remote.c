@@ -771,6 +771,7 @@ bind_window_request_navigation(
 	if (initiator != NULL)
 		window->top_navigation_policy = referrer_policy != 0 ? referrer_policy : NET_REFERRER_STRICT_ORIGIN_WHEN_CROSS_ORIGIN;
 	window->top_navigation_foreign = initiator != NULL;
+	window->top_navigation_scripted = 0;
 	if (initiator != NULL)
 		window->top_navigation_initiator = *initiator;
 	return 0;
@@ -789,6 +790,14 @@ bind_navigation_initiator(
 		return 0;
 	*origin = window->top_navigation_initiator;
 	return 1;
+}
+
+/* Tells whether the navigation a top-level window has not handed over yet was asked for by a script without a user's activation. */
+int
+bind_navigation_scripted(
+	const struct bind_window *window)
+{
+	return window != NULL && window->top_navigation != NULL && window->top_navigation_scripted;
 }
 
 /* Appends the referrer URL the window whose script asked for a pending navigation gave (1; empty: none), else 0 (the page's own is used). */
