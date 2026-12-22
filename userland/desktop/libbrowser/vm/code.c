@@ -357,7 +357,7 @@ vm_code_fill(
 		return EINVAL;
 
 	/* A stub has run nothing: it has no caches yet. */
-	assert(stub->caches == NULL && stub->cache_state == 0);
+	assert(stub->caches == NULL && stub->cache_state == 0 && stub->literals == NULL);
 
 	/* The model must pass the check before anything is copied. */
 	error = code_check(model, bad_offset, &raw);
@@ -799,6 +799,10 @@ code_trace(
 	for (index = 0; code->constants != NULL && index < code->constant_count; index++)
 		vm_heap_visit_value(heap, &code->constants[index]);
 
+	/* The compiled patterns of the regular expression literals. */
+	for (index = 0; code->literals != NULL && index < code->constant_count; index++)
+		vm_heap_visit_value(heap, &code->literals[index]);
+
 	/* The name, and the source (which is never moved). */
 	if (code->name != NULL)
 		VM_HEAP_VISIT_FIELD(heap, code->name);
@@ -827,7 +831,9 @@ code_finalize(
 	/* The constants and the caches, which are the cell's own. */
 	free(code->constants);
 	free(code->caches);
+	free(code->literals);
 	code->caches = NULL;
+	code->literals = NULL;
 	code->words = NULL;
 	code->constants = NULL;
 	code->handlers = NULL;

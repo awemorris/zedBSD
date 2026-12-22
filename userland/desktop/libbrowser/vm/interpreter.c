@@ -1467,6 +1467,7 @@ interpreter_property(
 	struct vm_object *object;
 	struct vm_string *string;
 	vm_value literal[2];
+	vm_value compiled;
 	vm_value value;
 	vm_value key;
 	int strict;
@@ -1585,16 +1586,29 @@ interpreter_property(
 		break;
 	case VM_OP_NEW_REGEXP:
 		/* A new object of the realm's RegExp from the literal's pattern and flags (the built-ins install it). */
-		if (realm->intrinsics[VM_INTRINSIC_REGEXP] == NULL) {
+		if (realm->regexp_literal == NULL) {
 			status = vm_throw_type_error(realm, "regular expressions are not available");
 			return status;
 		}
 
-		/* RegExp(pattern, flags) with itself as new.target. */
-		value = vm_value_cell(realm->intrinsics[VM_INTRINSIC_REGEXP]);
+		/* The literal's compiled pattern is kept at its pattern constant's index, made the first time (none without memory). */
 		literal[0] = run->code->constants[words[2]];
 		literal[1] = run->code->constants[words[3]];
-		status = vm_construct(realm, value, literal, 2, value, &value);
+		if (run->code->literals == NULL)
+			run->code->literals = calloc((size_t)run->code->constant_count + 1U, sizeof(vm_value));
+		if (run->code->literals == NULL) {
+			compiled = VM_VALUE_EMPTY;
+			status = realm->regexp_literal(realm, literal[0], literal[1], &compiled, &value);
+			break;
+		}
+
+		/* The object, then the pattern it was made from kept for the next evaluation (the code cell may be old). */
+		compiled = run->code->literals[words[2]];
+		status = realm->regexp_literal(realm, literal[0], literal[1], &compiled, &value);
+		if (status == 0 && compiled != run->code->literals[words[2]]) {
+			run->code->literals[words[2]] = compiled;
+			vm_heap_barrier_value(realm->heap, &run->code->cell, compiled);
+		}
 		break;
 	case VM_OP_TO_STRING:
 		/* ToString: a template's substitution. */

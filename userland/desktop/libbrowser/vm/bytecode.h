@@ -305,6 +305,8 @@ struct vm_code {
 	struct vm_inline_cache *caches;
 	uint32_t cache_mask;
 	uint32_t cache_state;
+	/* The compiled pattern of each regular expression literal, at its pattern constant's index (NULL until one runs; VM_VALUE_EMPTY for none). */
+	vm_value *literals;
 	/* A stub's way back to its source: the line and column of its text's start, and the parser's state there (the compiler defines its bits). */
 	uint32_t source_line;
 	uint32_t source_column;

@@ -89,6 +89,7 @@ static int regexp_get_flag(struct vm_realm *realm, vm_value this_value, unsigned
 static struct regexp_state *regexp_state_of(vm_value value);
 static int regexp_pattern_flags(struct vm_realm *realm, vm_value *pattern, vm_value *flags, int is_regexp);
 static int regexp_make(struct vm_realm *realm, vm_value new_target, vm_value pattern, vm_value flags, vm_value *result);
+static int regexp_literal(struct vm_realm *realm, vm_value pattern, vm_value flags, vm_value *compiled, vm_value *result);
 static int regexp_initialize(struct vm_realm *realm, struct vm_object *object, vm_value pattern, vm_value flags);
 static int regexp_builtin_exec(struct vm_realm *realm, vm_value regexp, struct vm_string *string, vm_value *result);
 static int regexp_result(struct vm_realm *realm, const struct js_regexp_program *program, struct vm_string *string, const size_t *captures, vm_value *result);
@@ -165,6 +166,7 @@ js_builtin_install_regexp(
 		return error;
 	realm->intrinsics[VM_INTRINSIC_REGEXP_PROTOTYPE] = prototype;
 	realm->intrinsics[VM_INTRINSIC_REGEXP] = &constructor->object;
+	realm->regexp_literal = regexp_literal;
 
 	/* The methods. */
 	error = js_builtin_method(realm, prototype, "exec", 1, regexp_exec);
@@ -1665,6 +1667,65 @@ regexp_make(
 
 	/* The pattern compiled. */
 	error = regexp_initialize(realm, object, pattern, flags);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the regular expression. */
+	*result = vm_value_cell(object);
+	return 0;
+}
+
+/*
+ * Makes a regular expression literal's new object (the interpreter's
+ * hook): RegExpCreate with the realm's RegExp.  A state never changes once
+ * it is made (compile gives the object a new one), so the state an earlier
+ * evaluation of the literal made, when it has the same pattern and flags,
+ * is shared, and the pattern is compiled once for each literal.
+ */
+static int
+regexp_literal(
+	struct vm_realm *realm,
+	vm_value pattern,
+	vm_value flags,
+	vm_value *compiled,
+	vm_value *result)
+{
+	struct regexp_state *state;
+	struct vm_object *object;
+	vm_value constructor;
+	vm_value key;
+	int error;
+
+	/* The earlier state, when it is of the same pattern and flags. */
+	state = NULL;
+	if (*compiled != VM_VALUE_EMPTY) {
+		state = (struct regexp_state *)vm_value_as_cell(*compiled);
+		if (vm_value_cell(state->source) != pattern || vm_value_cell(state->flags) != flags)
+			state = NULL;
+	}
+
+	/* None: the object made as new RegExp(pattern, flags) makes it, and its state is the one kept. */
+	if (state == NULL) {
+		constructor = vm_value_cell(realm->intrinsics[VM_INTRINSIC_REGEXP]);
+		error = regexp_make(realm, constructor, pattern, flags, result);
+		if (error != 0)
+			return error;
+		object = (struct vm_object *)vm_value_as_cell(*result);
+		*compiled = object->internal;
+		return 0;
+	}
+
+	/* The object from RegExp.prototype, with lastIndex 0 (writable, not enumerable, not configurable) and the state. */
+	object = vm_object_create(realm->heap, realm->intrinsics[VM_INTRINSIC_REGEXP_PROTOTYPE]);
+	if (object == NULL)
+		return ENOMEM;
+	object->kind = VM_KIND_REGEXP;
+	object->internal = *compiled;
+	vm_heap_barrier(realm->heap, &object->cell, &state->cell);
+	key = vm_key_from_ascii(realm->heap, "lastIndex");
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
+	error = vm_object_define(realm->heap, object, key, vm_value_int32(0), VM_PROPERTY_WRITABLE);
 	if (error != 0)
 		return error;
 
