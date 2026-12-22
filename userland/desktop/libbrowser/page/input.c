@@ -105,6 +105,9 @@ static int input_order(struct page *page, struct dom_document *document, struct 
 static int input_scope_order(struct page *page, struct layout_tree *tree, struct dom_node *scope, struct input_stop *stops, size_t *count, int depth, int nesting);
 static int input_activate_control(struct page *page, struct dom_element *element, struct wb_buffer *href, int *found);
 static int input_element_at(struct page *page, int x, int y, int deep, int make, struct dom_node **target, int *blank);
+static int input_mouse_event_at(struct page *page, struct dom_node *target, const char *type, const struct page_pointer *pointer, int *canceled);
+static int input_in_document(const struct dom_node *node);
+static struct dom_node *input_anchor_of(struct page *page, struct dom_node *node);
 
 /*
  * Fires a mouse event of a type (click, auxclick, contextmenu) at the
@@ -119,17 +122,57 @@ page_mouse_event(
 	const struct page_pointer *pointer,
 	int *canceled)
 {
-	struct bind_pointer from;
-	struct bind_mouse mouse;
 	struct dom_node *target;
-	int ignored;
-	int error;
 
 	/* The element under the point, or the document's root element. */
 	*canceled = 0;
 	target = page_input_element_at(page, pointer->x, pointer->y, 1);
 	if (target == NULL)
 		return 0;
+	return input_mouse_event_at(page, target, type, pointer, canceled);
+}
+
+/*
+ * Fires the click of the main button's release: the mouse's goes to the element its release chose (page_pointer_mouse;
+ * none when the element its press landed on left the document), a tap's to the element under it (page_mouse_event).
+ * *canceled says a listener canceled it, or that there was nothing to click.
+ */
+int
+page_mouse_click(
+	struct page *page,
+	const struct page_pointer *pointer,
+	int *canceled)
+{
+	struct dom_node *target;
+
+	/* A tap's. */
+	if (pointer->contact != 0U)
+		return page_mouse_event(page, "click", pointer, canceled);
+
+	/* The mouse's, while the element is in its document; the link around it is found now, as the listeners may take both out of the document. */
+	*canceled = 1;
+	page->pointers[0].link = NULL;
+	target = page->pointers[0].click;
+	if (target == NULL || !input_in_document(target))
+		return 0;
+	page->pointers[0].link = input_anchor_of(page, target);
+	*canceled = 0;
+	return input_mouse_event_at(page, target, "click", pointer, canceled);
+}
+
+/* Fires a mouse event of a type (click, auxclick, contextmenu) at an element, as page_mouse_event says. */
+static int
+input_mouse_event_at(
+	struct page *page,
+	struct dom_node *target,
+	const char *type,
+	const struct page_pointer *pointer,
+	int *canceled)
+{
+	struct bind_pointer from;
+	struct bind_mouse mouse;
+	int ignored;
+	int error;
 
 	/* The event, with the pointer's place, the button and the modifiers. */
 	memset(&mouse, 0, sizeof(mouse));
@@ -1528,30 +1571,77 @@ input_click_run(
 int
 page_click_activate(
 	struct page *page,
-	int x,
-	int y,
+	const struct page_pointer *pointer,
 	struct wb_buffer *href,
 	int *follow)
 {
 	struct dom_node *target;
+	struct dom_node *link;
 	int blank;
 	int error;
 
-	/* The element under the point, held while the activations run. */
+	/* The mouse's click is the element its release chose, taken once (when the listeners took it out of the document, only the link around it is followed); a tap's is the element under it. */
 	*follow = 0;
-	error = input_element_at(page, x, y, 1, 0, &target, &blank);
-	if (error != 0)
-		return error;
+	blank = 0;
+	if (pointer->contact == 0U) {
+		target = page->pointers[0].click;
+		link = page->pointers[0].link;
+		page->pointers[0].click = NULL;
+		page->pointers[0].link = NULL;
+		if (target == NULL)
+			return 0;
+
+		/* Out of the document, the element still follows the link around it (a link may be followed when it is not in the document); a control or an area does nothing then. */
+		if (!input_in_document(target)) {
+			if (link == NULL)
+				return 0;
+			target = link;
+		}
+	} else {
+		error = input_element_at(page, pointer->x, pointer->y, 1, 0, &target, &blank);
+		if (error != 0)
+			return error;
+	}
+
+	/* The element, held while the activations run. */
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&target);
 	if (error != 0)
 		return error;
-	error = input_click_run(page, target, blank, x, y, href, follow);
+	error = input_click_run(page, target, blank, pointer->x, pointer->y, href, follow);
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&target);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the click is carried out. */
 	return 0;
+}
+
+/* Finds the nearest <a> with an href among a node's inclusive ancestors in the flat tree (NULL for none). */
+static struct dom_node *
+input_anchor_of(
+	struct page *page,
+	struct dom_node *node)
+{
+	struct dom_attribute *attribute;
+	int depth;
+
+	/* The node, then its ancestors. */
+	for (depth = 0; node != NULL && depth < INPUT_DEPTH; depth++) {
+		if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_A) && input_has_attribute(page, (const struct dom_element *)node, "href", &attribute))
+			return node;
+		node = dom_flat_parent(node);
+	}
+
+	/* No link around it. */
+	return NULL;
+}
+
+/* Tells whether a node is in its document's tree. */
+static int
+input_in_document(
+	const struct dom_node *node)
+{
+	return node->document != NULL && dom_is_connected(node);
 }
 
 /*

@@ -318,6 +318,11 @@ struct page_pointer_state {
 	struct dom_element *pending;
 	/* The node a press of the mouse landed on, which its focus moves to (NULL for none). */
 	struct dom_node *pressed;
+	/* The element the mouse's press landed on, which the click of its release needs (NULL for none), and the element that click goes to, which the release chose (NULL: no click). */
+	struct dom_node *down;
+	struct dom_node *click;
+	/* The link around that element when the click was fired (NULL for none), which the click follows when its listeners took the element out of the document. */
+	struct dom_node *link;
 };
 
 /* The fingers that were lifted, whose pointerdown's cancelation the tap that follows still asks (touch_prevents). */
@@ -1039,7 +1044,8 @@ int page_close(struct page *page);
 int page_activate_focused(struct page *page, struct wb_buffer *href, int *found);
 int page_click_control(struct page *page, int x, int y, struct wb_buffer *href, int *found);
 int page_click_follow(struct page *page, int x, int y, int frames_only, int *handled);
-int page_click_activate(struct page *page, int x, int y, struct wb_buffer *href, int *follow);
+int page_click_activate(struct page *page, const struct page_pointer *pointer, struct wb_buffer *href, int *follow);
+int page_mouse_click(struct page *page, const struct page_pointer *pointer, int *canceled);
 int page_focus_pressable(struct page *page);
 int page_focus_rect(struct page *page, struct layout_rect *rect);
 int page_needs_paint(const struct page *page);

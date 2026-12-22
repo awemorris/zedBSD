@@ -299,6 +299,12 @@ page_create(
 			error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].pending);
 		if (error == 0)
 			error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].pressed);
+		if (error == 0)
+			error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].down);
+		if (error == 0)
+			error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].click);
+		if (error == 0)
+			error = vm_heap_add_root(created->heap, (struct vm_cell **)&created->pointers[index].link);
 		if (error != 0) {
 			vm_heap_destroy(created->heap);
 			free(created);
