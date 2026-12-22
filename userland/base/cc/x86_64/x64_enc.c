@@ -132,7 +132,9 @@ enum x64_form_operand {
 	X64F_STI,	/* %st(i) */
 	X64F_CR,	/* a control register: %cr0, %cr2, %cr3, %cr4 or %cr8 */
 	X64F_SREG,	/* a segment register, the source of a store */
-	X64F_SREG_LOAD	/* a segment register other than %cs, the destination of a load */
+	X64F_SREG_LOAD,	/* a segment register other than %cs, the destination of a load */
+	X64F_YMM,	/* a YMM register (VEX.256) */
+	X64F_YMM_M256	/* a YMM register or 256-bit memory */
 };
 
 /* How the ModRM byte and the opcode's low bits are formed. */
@@ -618,6 +620,31 @@ static const struct x64_form x64_forms[] = {
 };
 
 /*
+ * The forms written with a VEX prefix instead of the mandatory prefix, REX and
+ * escape bytes.  The mandatory prefix and the escape bytes of a row give the pp
+ * and map fields; a YMM operand sets VEX.L.  vvvv is unused (1111).
+ *
+ * Values referenced: [SDM2] Vol.2 2.3 "Intel Advanced Vector Extensions (Intel AVX)"
+ * (2.3.5, Figure 2-9) and the MOVDQU/VMOVDQU instruction page (VEX.128.F3.0F.WIG 6F /r,
+ * VEX.128.F3.0F.WIG 7F /r, VEX.256.F3.0F.WIG 6F /r, VEX.256.F3.0F.WIG 7F /r).
+ */
+static const struct x64_form x64_vex_forms[] = {
+	{ "vmovdqu", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0xF3, 0, 2, { 0x0F, 0x6F, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "vmovdqu", 2, { X64F_XMM, X64F_XMM_M128, X64F_NONE }, 0, 0xF3, 0, 2, { 0x0F, 0x7F, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
+	{ "vmovdqu", 2, { X64F_YMM_M256, X64F_YMM, X64F_NONE }, 0, 0xF3, 0, 2, { 0x0F, 0x6F, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "vmovdqu", 2, { X64F_YMM, X64F_YMM_M256, X64F_NONE }, 0, 0xF3, 0, 2, { 0x0F, 0x7F, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
+
+	/* The terminating row. */
+	{ NULL, 0, { 0, 0, 0 }, 0, 0, 0, 0, { 0, 0, 0 }, 0, 0, 0, 0 }
+};
+
+/* The form tables in the order they are searched; the one at X64_VEX_TABLE takes a VEX prefix. */
+#define X64_VEX_TABLE	1
+static const struct x64_form *const x64_form_tables[] = {
+	x64_forms, x64_vex_forms, NULL
+};
+
+/*
  * The condition names and aliases of j<cc> and set<cc>, with the tttn field they put in the opcode.
  *
  * Values referenced: [SDM2] Vol.2 Appendix B.1.4.7 "Condition Test (tttn) Field Encodings" (Table B-10) and the
@@ -757,6 +784,24 @@ static const struct x64_register_name x64_register_names[] = {
 	{ "xmm14", X64_XMM14, 16, 0 },
 	{ "xmm15", X64_XMM15, 16, 0 },
 
+	/* The YMM registers: the XMM registers at their full 256 bits, with the same numbers. */
+	{ "ymm0", X64_XMM0, 32, 0 },
+	{ "ymm1", X64_XMM1, 32, 0 },
+	{ "ymm2", X64_XMM2, 32, 0 },
+	{ "ymm3", X64_XMM3, 32, 0 },
+	{ "ymm4", X64_XMM4, 32, 0 },
+	{ "ymm5", X64_XMM5, 32, 0 },
+	{ "ymm6", X64_XMM6, 32, 0 },
+	{ "ymm7", X64_XMM7, 32, 0 },
+	{ "ymm8", X64_XMM8, 32, 0 },
+	{ "ymm9", X64_XMM9, 32, 0 },
+	{ "ymm10", X64_XMM10, 32, 0 },
+	{ "ymm11", X64_XMM11, 32, 0 },
+	{ "ymm12", X64_XMM12, 32, 0 },
+	{ "ymm13", X64_XMM13, 32, 0 },
+	{ "ymm14", X64_XMM14, 32, 0 },
+	{ "ymm15", X64_XMM15, 32, 0 },
+
 	/* The control registers a system program reads and writes. */
 	{ "cr0", X64_CR0, 8, 0 },
 	{ "cr2", X64_CR2, 8, 0 },
@@ -843,7 +888,8 @@ static int x64_parse_address_registers(struct as_ctx *ctx, struct as_lexer *lex,
 static int x64_read_register_token(struct as_ctx *ctx, struct as_lexer *lex, const struct x64_register_name **entry);
 static int x64_names_equal_folded(const char *written, const char *lower);
 static int x64_name_listed(const char *name, const char *const *list);
-static const struct x64_form *x64_find_form(const struct x64_asm_inst *inst, const char *mnemonic, unsigned condition);
+static const struct x64_form *x64_find_form(const struct x64_asm_inst *inst, const char *mnemonic, unsigned condition, int *is_vex);
+static void x64_put_vex(struct x64_encoded *out, const struct x64_form *form, unsigned rex);
 static int x64_operand_matches(const struct x64_asm_operand *operand, unsigned form_operand);
 static int x64_immediate_fits(const struct as_expr *expr, unsigned form_operand);
 static unsigned x64_hw_number(cg_reg reg);
@@ -879,7 +925,9 @@ x64_encode(
 	unsigned fixup_index;
 	unsigned char byte;
 	unsigned segment_prefix;
+	unsigned opcode_start;
 	int is_condition;
+	int is_vex;
 	int is_general;
 	int known;
 	int different;
@@ -905,7 +953,7 @@ x64_encode(
 	}
 
 	/* Finds the first form of the mnemonic that takes these operands. */
-	form = x64_find_form(inst, base, condition);
+	form = x64_find_form(inst, base, condition, &is_vex);
 	if (form == NULL) {
 		known = x64_mnemonic_known(base);
 		*message = "operand combination not supported";
@@ -1005,19 +1053,26 @@ x64_encode(
 		x64_put_bytes(out, inst->rep, 1);
 	if (segment_prefix != 0)
 		x64_put_bytes(out, segment_prefix, 1);
-	if (form->operand_size == 2)
-		x64_put_bytes(out, X64_PREFIX_OPERAND_SIZE, 1);
-	if (form->mandatory_prefix != 0)
-		x64_put_bytes(out, form->mandatory_prefix, 1);
+	opcode_start = 0;
+	if (is_vex) {
+		/* A VEX prefix stands for the mandatory prefix, REX and the 0F escape, which the opcode then leaves out. */
+		x64_put_vex(out, form, rex);
+		opcode_start = 1;
+	} else {
+		if (form->operand_size == 2)
+			x64_put_bytes(out, X64_PREFIX_OPERAND_SIZE, 1);
+		if (form->mandatory_prefix != 0)
+			x64_put_bytes(out, form->mandatory_prefix, 1);
 
-	/* Writes the REX prefix, which comes after every other prefix and just before the opcode. */
-	if (rex != 0) {
-		byte = (unsigned char)(0x40 | (rex & 0x0F));
-		x64_put_bytes(out, byte, 1);
+		/* Writes the REX prefix, which comes after every other prefix and just before the opcode. */
+		if (rex != 0) {
+			byte = (unsigned char)(0x40 | (rex & 0x0F));
+			x64_put_bytes(out, byte, 1);
+		}
 	}
 
 	/* Writes the opcode, adding the condition, register or st(i) number to its last byte. */
-	for (opcode_index = 0;
+	for (opcode_index = opcode_start;
 	     opcode_index < form->opcode_length;
 	     opcode_index++) {
 		byte = form->opcode[opcode_index];
@@ -1544,30 +1599,89 @@ static const struct x64_form *
 x64_find_form(
 	const struct x64_asm_inst *inst,
 	const char *mnemonic,
-	unsigned condition)
+	unsigned condition,
+	int *is_vex)
 {
 	const struct x64_form *form;
+	unsigned table;
 	int different;
 	int matched;
 
 	/* A condition code is four bits. */
+	*is_vex = 0;
 	if (condition > 15)
 		return NULL;
 
-	/* Tries the forms in table order and takes the first that accepts the operands. */
-	for (form = x64_forms;
-	     form->mnemonic != NULL;
-	     form++) {
-		different = strcmp(form->mnemonic, mnemonic);
-		if (different != 0)
-			continue;
-		matched = x64_form_matches(form, inst);
-		if (matched)
-			return form;
+	/* Tries the forms in table order and takes the first that accepts the operands, noting whether it takes a VEX prefix. */
+	for (table = 0;
+	     x64_form_tables[table] != NULL;
+	     table++) {
+		for (form = x64_form_tables[table];
+		     form->mnemonic != NULL;
+		     form++) {
+			different = strcmp(form->mnemonic, mnemonic);
+			if (different != 0)
+				continue;
+			matched = x64_form_matches(form, inst);
+			if (matched) {
+				*is_vex = (table == X64_VEX_TABLE);
+				return form;
+			}
+		}
 	}
 
 	/* No form of the mnemonic takes these operands. */
 	return NULL;
+}
+
+/*
+ * Writes the VEX prefix of a form of the VEX table, whose opcode is 0F and one byte.
+ *
+ * The R, X and B bits of rex are stored inverted; vvvv is 1111 (unused).  The
+ * two-byte C5 form is used when X, B and W are clear, the three-byte C4 form
+ * otherwise (map 00001, the 0F escape).
+ *
+ * Values referenced: [SDM2] Vol.2 2.3.5 "The VEX Prefix" (Figure 2-9) and 2.3.6 (Table 2-9, pp).
+ */
+static void
+x64_put_vex(
+	struct x64_encoded *out,
+	const struct x64_form *form,
+	unsigned rex)
+{
+	unsigned pp;
+	unsigned vex_l;
+	unsigned operand_index;
+	unsigned last;
+
+	/* The mandatory prefix gives pp: none 00, 66 01, F3 10, F2 11. */
+	pp = 0;
+	if (form->mandatory_prefix == 0x66)
+		pp = 1;
+	else if (form->mandatory_prefix == 0xF3)
+		pp = 2;
+	else if (form->mandatory_prefix == 0xF2)
+		pp = 3;
+
+	/* A YMM operand makes the instruction 256 bits wide. */
+	vex_l = 0;
+	for (operand_index = 0;
+	     operand_index < form->operand_count;
+	     operand_index++) {
+		if (form->operands[operand_index] == X64F_YMM || form->operands[operand_index] == X64F_YMM_M256)
+			vex_l = 1;
+	}
+
+	/* The last byte is the same in both forms: W (or R in C5) aside, ~vvvv, L and pp. */
+	last = (0xFU << 3) | (vex_l << 2) | pp;
+	if ((rex & (X64_REX_X | X64_REX_B | X64_REX_W)) == 0) {
+		x64_put_bytes(out, 0xC5, 1);
+		x64_put_bytes(out, ((rex & X64_REX_R) ? 0x00U : 0x80U) | last, 1);
+		return;
+	}
+	x64_put_bytes(out, 0xC4, 1);
+	x64_put_bytes(out, ((rex & X64_REX_R) ? 0x00U : 0x80U) | ((rex & X64_REX_X) ? 0x00U : 0x40U) | ((rex & X64_REX_B) ? 0x00U : 0x20U) | 0x01U, 1);
+	x64_put_bytes(out, ((rex & X64_REX_W) ? 0x80U : 0x00U) | last, 1);
 }
 
 /* Tells whether a form is one of the string instructions a repeat prefix applies to: 1 or 0. */
@@ -1690,16 +1804,20 @@ x64_operand_matches(
 		return 0;
 
 	case X64F_XMM:
-		if (is_vector)
+	case X64F_YMM:
+		size = (form_operand == X64F_YMM) ? 32U : 16U;
+		if (is_vector && operand->size == size)
 			return 1;
 		return 0;
 
 	case X64F_XMM_M32:
 	case X64F_XMM_M64:
 	case X64F_XMM_M128:
+	case X64F_YMM_M256:
+		size = (form_operand == X64F_YMM_M256) ? 32U : 16U;
 		if (is_memory)
 			return 1;
-		if (is_vector)
+		if (is_vector && operand->size == size)
 			return 1;
 		return 0;
 
@@ -2219,15 +2337,20 @@ x64_mnemonic_known(
 	const char *mnemonic)
 {
 	const struct x64_form *form;
+	unsigned table;
 	int different;
 
-	/* Looks for any form with the name. */
-	for (form = x64_forms;
-	     form->mnemonic != NULL;
-	     form++) {
-		different = strcmp(form->mnemonic, mnemonic);
-		if (different == 0)
-			return 1;
+	/* Looks for any form with the name in every table. */
+	for (table = 0;
+	     x64_form_tables[table] != NULL;
+	     table++) {
+		for (form = x64_form_tables[table];
+		     form->mnemonic != NULL;
+		     form++) {
+			different = strcmp(form->mnemonic, mnemonic);
+			if (different == 0)
+				return 1;
+		}
 	}
 
 	/* No form has this name. */

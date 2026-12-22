@@ -662,6 +662,13 @@ static const struct x64_vector system_vectors[] = {
 	{ "movl %ecx, %gs:4(%r13,%r14,8)", "65 43 89 4C F5 04", "65, REX.X+B; ModRM 01 001 100, SIB 11 110 101, disp8" },
 	{ "movdqu (%rdi), %xmm0", "F3 0F 6F 07", "MOVDQU xmm, xmm/m128 = F3 0F 6F /r" },
 	{ "movdqu %xmm15, 16(%r8)", "F3 45 0F 7F 78 10", "MOVDQU xmm/m128, xmm = F3 0F 7F /r; F3 before REX.R+B" },
+	{ "vmovdqu (%rdi), %ymm0", "C5 FE 6F 07", "VMOVDQU ymm, ymm/m256 = VEX.256.F3.0F 6F /r; two-byte VEX: R=1 vvvv=1111 L=1 pp=10 -> FE" },
+	{ "vmovdqu %ymm0, (%rdi)", "C5 FE 7F 07", "VMOVDQU ymm/m256, ymm = VEX.256.F3.0F 7F /r" },
+	{ "vmovdqu (%r8), %ymm9", "C4 41 7E 6F 08", "REX.R+B: three-byte VEX, ~R=0 ~X=1 ~B=0 map 00001 -> 41; W=0 vvvv=1111 L=1 pp=10 -> 7E" },
+	{ "vmovdqu %xmm1, (%rdi)", "C5 FA 7F 0F", "VMOVDQU xmm/m128, xmm = VEX.128.F3.0F 7F /r; L=0 -> FA" },
+	{ "vmovdqu 32(%rdi,%r9,4), %ymm3", "C4 A1 7E 6F 5C 8F 20", "REX.X: ~R=1 ~X=0 ~B=1 -> A1; ModRM 01 011 100, SIB 10 001 111, disp8" },
+	{ "vmovdqu %ymm12, 64(%r13)", "C4 41 7E 7F 65 40", "REX.R+B: ~R=0 ~X=1 ~B=0 -> 41; ModRM 01 100 101, disp8" },
+	{ "vmovdqu %gs:8(%rax), %ymm0", "65 C5 FE 6F 40 08", "the segment override 65 comes before the VEX prefix" },
 	{ "movw %ax, %ds", "8E D8", "MOV Sreg, r/m16 = 8E /r without 66: reg=3 (ds) rm=ax: ModRM 11 011 000" },
 	{ "movw %ax, %es", "8E C0", "reg=0 (es): ModRM 11 000 000" },
 	{ "movw %ax, %ss", "8E D0", "reg=2 (ss): ModRM 11 010 000" },
@@ -880,11 +887,13 @@ static const char *const rejected_texts[] = {
 	"movzbl %ax, %ecx", "movslq %rax, %rbx", "movss %rax, %xmm0", "cvtsi2sdq %xmm0, %xmm1", "movq %xmm0, %xmm1",
 	"addss %xmm0", "xorps $1, %xmm0", "setl %eax", "leaq %rax, %rbx", "leaq (%rax)", "pushq %eax", "pushq $0x80000000",
 	"pushq $0xffffffff", "lgdt %rax", "ltr %eax", "movdqu %rax, %xmm0",
+	"movdqu (%rdi), %ymm0", "vmovdqu %xmm0, %ymm1", "vmovdqu %ymm0, %rax", "movaps %ymm1, %xmm2", "lock vmovdqu %ymm0, (%rdi)",
+	"vmovdqu (%ymm0), %ymm1", "addsd %ymm1, %xmm0", "movq %ymm0, %rax",
 	"popq $1", "idivb %al", "imulq $1, %rax, %rbx, %rcx", "movq %rax, %rbx, %rcx", "xchgl (%rax), %eax",
 
 	/* A register the encoder does not use, or one that does not exist. */
 	"movq %ah, %rax", "movb %ah, %al", "movq %rip, %rax", "movq %foo, %rax", "movq %ds:0, %rax", "movq %cs:0, %rax",
-	"movq %RAX, %rbx", "movq %xmm16, %xmm0", "movw %ax, %cs", "movq %rax, %cs", "movw %ds, %es", "movw $1, %ds",
+	"movq %RAX, %rbx", "movq %xmm16, %xmm0", "movq %ymm16, %ymm0", "movw %ax, %cs", "movq %rax, %cs", "movw %ds, %es", "movw $1, %ds",
 	"movb %al, %ds", "movw %ax, %DS", "movq %ss:0, %rax", "movq %es:(%rax), %rbx", "addw %ax, %ds",
 
 	/* A memory operand that cannot be encoded. */
@@ -1596,7 +1605,7 @@ static const char *const plain_mnemonics[] = {
 	"movzbw", "movzbl", "movzbq", "movzwl", "movzwq", "leaq", "leal", "pushq", "popq",
 	"cltd", "cqto", "jmp", "call", "ret", "syscall", "int", "ud2", "pause", "nop", "mfence", "cpuid", "rdtsc", "xgetbv",
 	"cli", "sti", "hlt", "sfence", "lfence", "swapgs", "iretq", "sysretq", "lretq", "pushfq", "popfq", "rdmsr", "wrmsr",
-	"lgdt", "lidt", "ltr", "movdqu",
+	"lgdt", "lidt", "ltr", "movdqu", "vmovdqu",
 	"movss", "movsd", "movaps", "addss", "addsd", "subss", "subsd", "mulss", "mulsd", "divss", "divsd",
 	"ucomiss", "ucomisd", "xorps", "cvtsi2ssl", "cvtsi2ssq", "cvtsi2sdl", "cvtsi2sdq",
 	"cvttss2sil", "cvttss2siq", "cvttsd2sil", "cvttsd2siq", "cvtss2sd", "cvtsd2ss",
