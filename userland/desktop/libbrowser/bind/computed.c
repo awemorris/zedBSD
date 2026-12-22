@@ -3159,8 +3159,8 @@ computed_hash_length(
 }
 
 /*
- * Hashes the style's fields a property of the ones a transition most often names is made of; returns 0 for any other property (its
- * text is hashed then).  The hash is of the specified value, as the text of it would be.
+ * Hashes the style's fields a property of the ones a transition most often names (and the ones of numbers "all" stands for) is made
+ * of; returns 0 for any other property (its text is hashed then).  The hash is of the computed value, as the text of it would be.
  */
 static int
 computed_hash_fields(
@@ -3180,6 +3180,8 @@ computed_hash_fields(
 		value = computed_hash_length(value, &style->margin[property - COMPUTED_MARGIN_TOP]);
 	} else if (property >= COMPUTED_PADDING_TOP && property <= COMPUTED_PADDING_LEFT) {
 		value = computed_hash_length(value, &style->padding[property - COMPUTED_PADDING_TOP]);
+	} else if (property >= COMPUTED_BORDER_TOP_WIDTH && property <= COMPUTED_BORDER_LEFT_WIDTH) {
+		value = computed_hash_bytes(value, &style->border_width[property - COMPUTED_BORDER_TOP_WIDTH], sizeof(style->border_width[0]));
 	} else if (property >= COMPUTED_TOP && property <= COMPUTED_LEFT) {
 		/* A relative box's auto side follows the one across from it. */
 		side = property - COMPUTED_TOP;
@@ -3195,6 +3197,52 @@ computed_hash_fields(
 			break;
 		case COMPUTED_HEIGHT:
 			value = computed_hash_length(value, &style->height);
+			break;
+		case COMPUTED_MIN_WIDTH:
+			value = computed_hash_length(value, &style->min_width);
+			break;
+		case COMPUTED_MIN_HEIGHT:
+			value = computed_hash_length(value, &style->min_height);
+			break;
+		case COMPUTED_MAX_WIDTH:
+			value = computed_hash_length(value, &style->max_width);
+			break;
+		case COMPUTED_MAX_HEIGHT:
+			value = computed_hash_length(value, &style->max_height);
+			break;
+		case COMPUTED_FONT_SIZE:
+			value = computed_hash_bytes(value, &style->font_size, sizeof(style->font_size));
+			break;
+		case COMPUTED_FONT_WEIGHT:
+			value = computed_hash_bytes(value, &style->font_weight, sizeof(style->font_weight));
+			break;
+		case COMPUTED_LINE_HEIGHT:
+			/* A number is kept as the number: a new font size is no change of it. */
+			value = computed_hash_length(value, &style->line_height);
+			break;
+		case COMPUTED_TEXT_INDENT:
+			value = computed_hash_length(value, &style->text_indent);
+			break;
+		case COMPUTED_LETTER_SPACING:
+			value = computed_hash_length(value, &style->letter_spacing);
+			break;
+		case COMPUTED_OUTLINE_WIDTH:
+			value = computed_hash_bytes(value, &style->outline_width, sizeof(style->outline_width));
+			break;
+		case COMPUTED_OUTLINE_OFFSET:
+			value = computed_hash_bytes(value, &style->outline_offset, sizeof(style->outline_offset));
+			break;
+		case COMPUTED_Z_INDEX:
+			/* Auto has no level. */
+			value = computed_hash_bytes(value, &style->z_index_auto, sizeof(style->z_index_auto));
+			if (!style->z_index_auto)
+				value = computed_hash_bytes(value, &style->z_index, sizeof(style->z_index));
+			break;
+		case COMPUTED_ROW_GAP:
+			value = computed_hash_length(value, &style->row_gap);
+			break;
+		case COMPUTED_COLUMN_GAP:
+			value = computed_hash_length(value, &style->column_gap);
 			break;
 		case COMPUTED_OPACITY:
 			value = computed_hash_bytes(value, &style->opacity, sizeof(style->opacity));
