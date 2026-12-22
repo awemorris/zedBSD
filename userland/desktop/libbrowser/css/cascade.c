@@ -8073,7 +8073,15 @@ cascade_has_invalidate(
 		/* Tells what the kind of change reaches. */
 		switch (kind) {
 		case DOM_CHANGE_CHILDREN:
-			if ((entry->flags & (CSS_HAS_SIBLING | CSS_HAS_STRUCT)) != 0U || !child_known) {
+			if (!child_known) {
+				hit[index] = 1;
+			} else if (child_type == DOM_COMMENT) {
+				/* No selector sees a comment: neither + nor ~, nor the place among siblings, nor :empty. */
+				hit[index] = 0;
+			} else if (child_type == DOM_TEXT) {
+				/* + and ~ and the place among siblings count elements only; text is seen by :empty alone. */
+				hit[index] = (entry->flags & (CSS_HAS_TEXT | CSS_HAS_STRUCT)) != 0U;
+			} else if ((entry->flags & (CSS_HAS_SIBLING | CSS_HAS_STRUCT)) != 0U) {
 				hit[index] = 1;
 			} else if (child_type == DOM_ELEMENT) {
 				/* A subtree that came in or went out: the names in it. */
@@ -8081,7 +8089,7 @@ cascade_has_invalidate(
 					hit[index] = 1;
 				else
 					subtree = 1;
-			} else if (child_type != DOM_TEXT && child_type != DOM_COMMENT) {
+			} else {
 				hit[index] = 1;
 			}
 			break;
@@ -8410,11 +8418,44 @@ cascade_has_class(
 	const struct vm_string *classes,
 	const struct vm_string *name)
 {
+	const unsigned char *text;
+	const unsigned char *word;
 	size_t start;
 	size_t end;
 	size_t index;
 	uint16_t unit;
 	uint16_t wanted;
+
+	/* A list shorter than the word cannot hold it. */
+	if (name->length == 0 || classes->length < name->length)
+		return 0;
+
+	/* Both narrow (the usual case): walks the bytes and compares a word of the same length at once. */
+	if (((classes->flags | name->flags) & VM_STRING_WIDE) == 0) {
+		text = vm_string_latin1(classes);
+		word = vm_string_latin1(name);
+		start = 0;
+		while (start < classes->length) {
+			/* Skips whitespace. */
+			if (cascade_has_space(text[start])) {
+				start++;
+				continue;
+			}
+
+			/* Finds the end of the word. */
+			end = start + 1;
+			while (end < classes->length && !cascade_has_space(text[end]))
+				end++;
+
+			/* A word of the same length and bytes is the class. */
+			if (end - start == name->length && memcmp(text + start, word, name->length) == 0)
+				return 1;
+			start = end;
+		}
+
+		/* The word is not in the list. */
+		return 0;
+	}
 
 	/* Walks the words. */
 	start = 0;
