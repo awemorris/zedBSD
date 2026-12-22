@@ -38,6 +38,7 @@ static void set_scalar(struct fe_value *value, enum ir_type type, struct ir_oper
 static void set_address(struct fe_value *value, struct ir_operand operand, enum ir_type type, int64_t offset, unsigned align, int is_volatile);
 static unsigned reduce_align(unsigned align, int64_t offset);
 static unsigned copy_align(unsigned type_align, unsigned first, unsigned second);
+static void raise_slot_align(struct fe_irgen *gen, uint32_t slot, unsigned align);
 static int type_is_volatile(const struct fe_type *type);
 static int lvalue_is_volatile(const struct fe_expr *expr);
 static int is_float_type(const struct fe_type *type);
@@ -1078,6 +1079,21 @@ copy_align(
 
 	/* Succeeded: the alignment both objects have. */
 	return align;
+}
+
+/* Raises the alignment of a frame slot to align; a slot aligned that much already stays. */
+static void
+raise_slot_align(
+	struct fe_irgen *gen,
+	uint32_t slot,
+	unsigned align)
+{
+	struct ir_slot *frame_slot;
+
+	/* Only a lower alignment is raised. */
+	frame_slot = ir_slot_at(gen->func, slot);
+	if (frame_slot->align < align)
+		frame_slot->align = align;
 }
 
 /* Tells whether a read or write of an object of the type must not be removed or merged: 1 or 0. */
@@ -3958,10 +3974,16 @@ gen_function_entry(
 
 		ir_type = fe_type_ir(gen->ctx, parameter_type);
 
-		/* An aggregate arrives in a slot the parameter owns, which is the object's slot. */
+		/*
+		 * An aggregate arrives in a slot the parameter owns, which is the
+		 * object's slot; the slot has the alignment of the type, which an
+		 * aligned attribute of a typedef can make higher than that of the
+		 * layout.
+		 */
 		if (ir_type == IR_BLK) {
 			number = ir_param_add(gen->func, IR_BLK, fe_type_agg(gen->ctx, parameter_type));
 			param = ir_param_at(gen->func, number);
+			raise_slot_align(gen, param->slot, fe_type_align(gen->ctx, parameter_type));
 			if (object != NULL)
 				object->slot = param->slot + 1;
 

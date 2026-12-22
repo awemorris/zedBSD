@@ -1477,8 +1477,9 @@ fe_type_ir(
  * Returns the layout of a struct, union or array for the code generators to classify.
  *
  * The leaves are the scalar parts in offset order; an aggregate larger than 64
- * bytes has none.  The layout of a struct or union is kept in its record, one
- * for each alignment a type of the tag has.
+ * bytes has none.  The layout of a struct or union is kept in its record: one
+ * of the natural alignment of the tag, and one for each lower alignment a type
+ * of the tag has.
  */
 const struct ir_agg *
 fe_type_agg(
@@ -1498,10 +1499,12 @@ fe_type_agg(
 	int is_complex;
 
 	/*
-	 * The alignment is part of the layout: the code generators classify by it
-	 * and take it for the alignment of the object, so a type whose aligned
-	 * attribute (or atomic qualifier) changes it must not share the layout of
-	 * the plain tag.
+	 * The code generators take the alignment of the layout for the alignment
+	 * of the object, so a type whose aligned attribute lowers it has a layout
+	 * of its own.  A higher alignment (an aligned attribute of a typedef, or
+	 * an atomic type aligned to its size) keeps the layout of the plain tag:
+	 * the object is aligned at least that much, and the calling conventions
+	 * pass and return the type as the plain tag, as GCC and clang do.
 	 */
 	align = fe_type_align(ctx, type);
 
@@ -1509,6 +1512,10 @@ fe_type_agg(
 	record = NULL;
 	if (type->kind == FE_TY_STRUCT || type->kind == FE_TY_UNION) {
 		record = type->record;
+		if (align > record->align)
+			align = record->align;
+
+		/* The layout of the natural alignment is the one most types share. */
 		if (align == record->align && record->agg != NULL)
 			return record->agg;
 

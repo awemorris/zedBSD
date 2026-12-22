@@ -1705,9 +1705,10 @@ test_type_agg(void)
 	CHECK(again == agg);
 
 	/*
-	 * {int a, b, c;} through typedefs aligned to 16 and to 1: each alignment has
-	 * a layout of its own, and the one of the plain tag keeps the natural
-	 * alignment whichever type is asked for first.
+	 * {int a, b, c;} through typedefs aligned to 16 and to 1: the lower
+	 * alignment has a layout of its own, the higher one shares the layout of
+	 * the plain tag, and that keeps the natural alignment whichever type is
+	 * asked for first.
 	 */
 	set_member(&members[0], "a", plain_int);
 	set_member(&members[1], "b", plain_int);
@@ -1715,7 +1716,7 @@ test_type_agg(void)
 	record = build_record(&unit, FE_TY_STRUCT, "S", members, 3);
 	over = fe_type_agg(&unit.ctx, fe_type_aligned(&unit.ctx, record->type, 16));
 	CHECK_U64(over->size, 12);
-	CHECK_U64(over->align, 16);
+	CHECK_U64(over->align, 4);
 	CHECK_U64(over->leaf_count, 3);
 	agg = fe_type_agg(&unit.ctx, record->type);
 	CHECK_U64(agg->size, 12);
@@ -1725,7 +1726,7 @@ test_type_agg(void)
 	under = fe_type_agg(&unit.ctx, fe_type_aligned(&unit.ctx, record->type, 1));
 	CHECK_U64(under->align, 1);
 	CHECK_U64(under->leaf_count, 3);
-	CHECK(over != agg);
+	CHECK(over == agg);
 	CHECK(under != agg);
 	again = fe_type_agg(&unit.ctx, fe_type_aligned(&unit.ctx, record->type, 16));
 	CHECK(again == over);
