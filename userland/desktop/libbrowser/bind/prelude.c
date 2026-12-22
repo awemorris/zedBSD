@@ -92,6 +92,7 @@ static int prelude_form_newlines(struct wb_units *units, struct wb_units *scratc
 static int prelude_set_follower(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_submitter(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_paint_candidates(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_focus(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_focused(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_caret_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -5431,6 +5432,89 @@ prelude_node_rect(
 }
 
 /*
+ * paintCandidates(largest): the text and the pictures the page paints that are larger than largest, from the boxes the
+ * layout made.  A flat array: first 1 when a background picture is still on its way and 0 otherwise, then for each
+ * candidate its element, its kind (0 text of the element's block, 1 an <img>, 2 a background picture), its area
+ * (a picture's scaled down to its natural size) and the URL a background picture names (null for the others); or
+ * null when the page cannot say (the window is a frame's).
+ */
+static int
+prelude_paint_candidates(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct bind_paint_candidate *items;
+	struct vm_object *array;
+	struct wb_vector list;
+	double scroll_x;
+	double scroll_y;
+	double largest;
+	size_t index;
+	int waiting;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only a window whose page lays its own document out can say. */
+	window = bind_window_of(realm);
+	*result = VM_VALUE_NULL;
+	if (window->host.paint_candidates == NULL)
+		return 0;
+	status = vm_to_number(realm, js_argument(args, count, 0), &largest);
+	if (status != 0)
+		return status;
+	status = bind_frame_viewport(window);
+	if (status != 0)
+		return status;
+
+	/* The page's list, under the scroll. */
+	scroll_x = 0.0;
+	scroll_y = 0.0;
+	bind_window_scroll(window, &scroll_x, &scroll_y);
+	wb_vector_init(&list, sizeof(struct bind_paint_candidate));
+	waiting = 0;
+	status = window->host.paint_candidates(window->host.context, window->document, scroll_x, scroll_y,
+	    (double)window->viewport_width, (double)window->viewport_height, largest, &list, &waiting);
+	if (status < 0) {
+		wb_vector_release(&list);
+		return 0;
+	}
+	if (status != 0) {
+		wb_vector_release(&list);
+		return status;
+	}
+
+	/* The flat array; the elements' wrappers are made while the array is held. */
+	status = bind_array_create(realm, &array);
+	if (status == 0)
+		status = vm_object_define(realm->heap, array, vm_value_int32(0), vm_value_int32(waiting != 0), VM_PROPERTY_DEFAULT);
+	items = list.items;
+	for (index = 0; status == 0 && index < list.count; index++) {
+		if (items[index].kind == BIND_PAINT_NONE)
+			continue;
+		status = bind_array_push_node(window, array, items[index].node);
+		if (status == 0)
+			status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)array->length), vm_value_int32(items[index].kind), VM_PROPERTY_DEFAULT);
+		if (status == 0)
+			status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)array->length), vm_value_number(items[index].size), VM_PROPERTY_DEFAULT);
+		if (status == 0)
+			status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)array->length),
+			    items[index].url != NULL ? vm_value_cell(items[index].url) : VM_VALUE_NULL, VM_PROPERTY_DEFAULT);
+	}
+	wb_vector_release(&list);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the candidates. */
+	*result = vm_value_cell(array);
+	return 0;
+}
+
+/*
  * The names of a request's credentials mode, in the order of the BIND_CREDENTIALS_* values (a name's position is its
  * value).  Read only, for the life of the program.
  */
@@ -6759,6 +6843,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "nodeRect", 1, prelude_node_rect, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "nodeRect", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "paintCandidates", 1, prelude_paint_candidates, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "paintCandidates", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "focus", 2, prelude_focus, NULL, &function);
 	if (status == 0)

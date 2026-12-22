@@ -110,6 +110,8 @@
       }
       return element;
     }
+    // A URL against the document's base, or '' for one that does not parse (it names no picture).
+    function absolute(url, base) { try { return new URL(url, base).href; } catch (e) { return ''; } }
     function picture(url) {
       var p = MAP_GET(pictures, url);
       if (!p) {
@@ -127,13 +129,45 @@
       candidates.push({ element: element, url: url, size: Math.floor(area), key: key });
     }
     function area(rect) { return rect ? (rect[2] - rect[0]) * (rect[3] - rect[1]) : 0; }
-    function scan() {
-      scheduled = false;
-      if (ended && paints.length) return;
-      if (!document.body) return schedule();
-      var began = PERFORMANCE_NOW();
-      var candidates = [], texts = new Map(), walker = document.createTreeWalker(document.body, 5), node;
-      values = new SAFE_MAP(); paintedOnes = new SAFE_MAP();
+    // The candidates the boxes of the layout give (the text of each block, each <img>, each background picture), with the
+    // pictures the boxes do not hold (a <video>'s poster, an SVG <image>) found as before; true while a background picture
+    // is still on its way.  found: what the native side listed (waiting, then element, kind, area and URL of each), which
+    // leaves out what it found before at any size, as the reported ones are left out here.
+    function collect(candidates, found) {
+      var blocks = [], base = document.baseURI || location.href, i, el, kind, size, url, done, list, n, e, p, href;
+      for (i = 1; i + 3 < found.length; i += 4) {
+        el = found[i]; kind = found[i + 1]; size = found[i + 2]; url = found[i + 3];
+        if (kind === 0) { blocks.push(el, size); continue; }
+        if (kind === 1) url = el.currentSrc || el.src;
+        else if (!(url = absolute(url, base))) continue;
+        if (!loads.has(el)) loads.set(el, PERFORMANCE_NOW());
+        done = reported.get(el);
+        if (done && done.indexOf(url) >= 0) continue;
+        candidates.push({ element: el, url: url, size: Math.floor(size + 1e-6), key: url });
+      }
+      list = document.getElementsByTagName('video');
+      for (n = 0; n < list.length; n++) {
+        e = list[n];
+        if (!e.getAttribute('poster')) continue;
+        href = absolute(e.getAttribute('poster'), base);
+        p = href && picture(href);
+        if (p && shown(e)) image(candidates, e, p.src, p);
+      }
+      list = document.getElementsByTagName('image');
+      for (n = 0; n < list.length; n++) {
+        e = list[n];
+        if (e.namespaceURI !== 'http://www.w3.org/2000/svg') continue;
+        href = e.getAttribute('href') || e.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
+        href = href && absolute(href, base);
+        p = href && picture(href);
+        if (p && shown(e)) image(candidates, e, p.src, p);
+      }
+      for (i = 0; i < blocks.length; i += 2) consider(candidates, blocks[i], '', blocks[i + 1]);
+      return found[0] !== 0;
+    }
+    // The walk of the document by the elements' styles, for a window whose layout the native side cannot list (a frame's).
+    function walk(candidates, texts) {
+      var walker = document.createTreeWalker(document.body, 5), node;
       while ((node = walker.nextNode())) {
         if (node.nodeType === 3) {
           if (!/\S/.test(node.data) || !node.parentElement) continue;
@@ -156,17 +190,17 @@
         if (name === 'img' && element.complete && element.naturalWidth > 0 && element.namespaceURI === 'http://www.w3.org/1999/xhtml') {
           if (shown(element)) image(candidates, element, element.currentSrc || element.src, element);
         } else if (name === 'video' && element.getAttribute('poster')) {
-          var poster = picture(new URL(element.getAttribute('poster'), (document.baseURI || location.href)).href);
+          var posterUrl = absolute(element.getAttribute('poster'), (document.baseURI || location.href)), poster = posterUrl && picture(posterUrl);
           if (poster && shown(element)) image(candidates, element, poster.src, poster);
         } else if (name === 'image' && element.namespaceURI === 'http://www.w3.org/2000/svg') {
           var href = element.getAttribute('href') || element.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
-          var p = href && picture(new URL(href, (document.baseURI || location.href)).href);
+          var hrefUrl = href && absolute(href, (document.baseURI || location.href)), p = hrefUrl && picture(hrefUrl);
           if (p && shown(element)) image(candidates, element, p.src, p);
         }
         var bgs = css(element, 'backgroundImage') || '', bg = bgs.indexOf('url(', bgs.indexOf('url(') + 1) < 0 ? /^\s*url\(\s*(["']?)([\s\S]*)\1\s*\)\s*$/.exec(bgs) : /url\(\s*["']?([^"')]+)["']?\s*\)/.exec(bgs);
         if (bg && bg.length === 3) bg = [bg[0], bg[2]];
         if (bg && element !== document.body && element !== document.documentElement) {
-          var b = picture(new URL(bg[1], (document.baseURI || location.href)).href);
+          var bgUrl = absolute(bg[1], (document.baseURI || location.href)), b = bgUrl && picture(bgUrl);
           if (b && shown(element)) image(candidates, element, b.src, b);
         }
         var hb = holder(element), seenb = reported.get(hb);
@@ -183,10 +217,22 @@
           if (rb && !texts.has(hb)) texts.set(hb, rb);
         }
       }
+      texts.forEach(function (rect, element) { consider(candidates, element, '', area(rect)); });
+    }
+    function scan() {
+      scheduled = false;
+      if (ended && paints.length) return;
+      if (!document.body) return schedule();
+      var began = PERFORMANCE_NOW();
+      var candidates = [], found = native.paintCandidates(largest), waiting = false;
+      values = new SAFE_MAP(); paintedOnes = new SAFE_MAP();
+      if (found) waiting = collect(candidates, found);
+      else walk(candidates, new Map());
       values = paintedOnes = null;
       rested = PERFORMANCE_NOW();
       rested += 3 * (rested - began);
-      texts.forEach(function (rect, element) { consider(candidates, element, '', area(rect)); });
+      // A background picture on its way is looked for again.
+      if (waiting) SET_TIMEOUT(schedule, 250);
       var now = PERFORMANCE_NOW(), best = null;
       candidates.forEach(function (c) {
         var done = reported.get(c.element) || [];

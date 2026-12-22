@@ -122,6 +122,23 @@ struct bind_rect {
 	double height;
 };
 
+/*
+ * One candidate of the largest contentful paint (bind_host.paint_candidates): the element it is for, its kind
+ * (BIND_PAINT_NONE for a place the list keeps for one that was not found), its area in CSS pixels (a picture's scaled
+ * down to its natural size), and the URL a background picture names (NULL for the others).
+ */
+#define BIND_PAINT_NONE		(-1)
+#define BIND_PAINT_TEXT		0
+#define BIND_PAINT_IMAGE	1
+#define BIND_PAINT_BACKGROUND	2
+
+struct bind_paint_candidate {
+	struct dom_node *node;
+	int kind;
+	double size;
+	const struct vm_string *url;
+};
+
 struct bind_box {
 	double x;
 	double y;
@@ -679,6 +696,15 @@ struct bind_host {
 	 * count is of them all, more than max when rects has too little room.
 	 */
 	int (*node_rects)(void *context, struct dom_node *node, struct bind_rect *rects, size_t max, size_t *count);
+	/*
+	 * Appends the contentful paints of the document that are larger than largest to list (struct bind_paint_candidate):
+	 * a block's text (its nodes' places joined), each picture and each background picture, in the order of the boxes,
+	 * from the boxes the layout made, clipped to a viewport of width by height under the scroll.  What an earlier call
+	 * found (larger than largest or not) is not listed again: a block's text once, a picture until it shows another
+	 * one.  *waiting is set when a background picture that could be listed is still on its way.  Returns 0, a
+	 * negative number when the page cannot answer (the document is not its own), or an error number.
+	 */
+	int (*paint_candidates)(void *context, const struct dom_document *document, double scroll_x, double scroll_y, double width, double height, double largest, struct wb_vector *list, int *waiting);
 	/* The caret's rectangle at a boundary point, in the page's pixels; 0 when it has none. */
 	int (*caret_rect)(void *context, struct dom_node *node, uint32_t offset, struct bind_rect *rect);
 	/* The boundary point nearest a point of the viewport among the boxes inside the root node (all when NULL); 0 when the page has no line there. */

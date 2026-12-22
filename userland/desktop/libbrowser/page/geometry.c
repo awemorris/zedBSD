@@ -60,6 +60,50 @@ struct geometry_cascade_args {
 	int *hidden;
 };
 
+/*
+ * The text of one block that the contentful paint's walk joins (bind_host.paint_candidates): the block's element,
+ * the place the list keeps for its candidate, and the area its text covers in CSS pixels, clipped to the viewport.
+ */
+struct geometry_paint_holder {
+	struct dom_node *node;
+	size_t slot;
+	int has;
+	double x0;
+	double y0;
+	double x1;
+	double y1;
+};
+
+/*
+ * What the walk keeps of one paint: the list it fills, the page, the viewport and the scroll it measures against, the
+ * least size a candidate may have, whether a background picture is on its way, and the error that stopped it.
+ */
+struct geometry_paint {
+	struct wb_vector *list;
+	struct page *page;
+	double scroll_x;
+	double scroll_y;
+	double width;
+	double height;
+	double largest;
+	int waiting;
+	int error;
+};
+
+/*
+ * The fragments of one text node the walk of a block's lines has met in a row: the node (a generated text's box),
+ * whether any has a word, and where they reach in layout units.
+ */
+struct geometry_paint_run {
+	const void *key;
+	int has;
+	int words;
+	layout_unit x0;
+	layout_unit y0;
+	layout_unit x1;
+	layout_unit y1;
+};
+
 static int geometry_tree_box(const struct layout_tree *tree, const struct layout_box *first, struct dom_node *node, struct bind_box *box);
 static int geometry_child_box(struct page *page, struct dom_node *node, struct bind_box *box);
 static int geometry_child_tree(struct page *page, struct bind_window *window, struct layout_tree *tree, int *width, int *height);
@@ -82,6 +126,16 @@ static int geometry_computed_style(struct page *page, struct dom_element *elemen
 static int geometry_hidden(struct page *page, struct dom_node *node);
 static int geometry_cascade_work(void *argument);
 static int geometry_root_flow(struct page *page, struct dom_element *root, struct css_style *style, int *bound);
+static int geometry_paint_space(uint16_t unit);
+static int geometry_paint_dimmed(const struct layout_box *box, const struct layout_box *block);
+static void geometry_paint_push(struct geometry_paint *paint, int kind, struct dom_node *node, double size, const struct vm_string *url);
+static int geometry_paint_clip(const struct geometry_paint *paint, layout_unit x, layout_unit y, layout_unit width, layout_unit height, double *x0, double *y0, double *x1, double *y1);
+static void geometry_paint_picture(struct geometry_paint *paint, struct dom_node *node, int kind, const struct vm_string *url, const struct img_bitmap *bitmap, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
+static void geometry_paint_replaced(struct geometry_paint *paint, const struct layout_box *box, layout_unit x, layout_unit y);
+static void geometry_paint_background(struct geometry_paint *paint, const struct layout_box *box);
+static void geometry_paint_flush(const struct geometry_paint *paint, struct geometry_paint_holder *holder, const struct geometry_paint_run *run);
+static void geometry_paint_lines(struct geometry_paint *paint, const struct layout_box *block, struct geometry_paint_holder *holder);
+static void geometry_paint_walk(struct geometry_paint *paint, const struct layout_box *box, struct geometry_paint_holder *holder, int depth);
 
 /*
  * Finds or creates the script selector engine for bind_host.selector_engine.
@@ -2978,4 +3032,446 @@ geometry_textarea_size(
 		box->scroll_width = layout_to_px(width);
 	if (layout_to_px(height) > box->scroll_height)
 		box->scroll_height = layout_to_px(height);
+}
+
+/*
+ * Lists the text and the pictures the page paints that are larger than largest, for bind_host.paint_candidates:
+ * from the layout's boxes, without a question to each element, and leaving out what an earlier call found.  Reports
+ * a negative number for a document that is not the page's own (the caller asks the elements).
+ */
+int
+page_paint_candidates(
+	void *context,
+	const struct dom_document *document,
+	double scroll_x,
+	double scroll_y,
+	double width,
+	double height,
+	double largest,
+	struct wb_vector *list,
+	int *waiting)
+{
+	struct geometry_paint paint;
+	struct page *page;
+
+	/* Only the page's own document has boxes in its layout. */
+	page = context;
+	*waiting = 0;
+	if (document != page->document)
+		return -1;
+
+	/* A page with no layout paints nothing. */
+	if (!geometry_layout(page) || page->layout.root == NULL)
+		return 0;
+
+	/* The walk. */
+	memset(&paint, 0, sizeof(paint));
+	paint.list = list;
+	paint.page = page;
+	paint.scroll_x = scroll_x;
+	paint.scroll_y = scroll_y;
+	paint.width = width;
+	paint.height = height;
+	paint.largest = largest;
+	geometry_paint_walk(&paint, page->layout.root, NULL, 0);
+
+	/* Succeeded: the list, and whether a background picture is still to come. */
+	*waiting = paint.waiting;
+	return paint.error;
+}
+
+/* Tells whether a UTF-16 unit is white space as a script's /\s/ takes it. */
+static int
+geometry_paint_space(
+	uint16_t unit)
+{
+	if (unit <= 0x20U)
+		return unit == 0x20U || (unit >= 0x09U && unit <= 0x0DU);
+	return unit == 0xA0U || unit == 0x1680U || (unit >= 0x2000U && unit <= 0x200AU) || unit == 0x2028U ||
+	    unit == 0x2029U || unit == 0x202FU || unit == 0x205FU || unit == 0x3000U || unit == 0xFEFFU;
+}
+
+/* Tells whether a box between a fragment's box and the block that holds its line has no opacity. */
+static int
+geometry_paint_dimmed(
+	const struct layout_box *box,
+	const struct layout_box *block)
+{
+	const struct layout_box *up;
+
+	for (up = box->parent; up != NULL && up != block; up = up->parent) {
+		if (up->style->opacity <= 0.0f)
+			return 1;
+	}
+	return 0;
+}
+
+/* Puts a candidate at the end of the list. */
+static void
+geometry_paint_push(
+	struct geometry_paint *paint,
+	int kind,
+	struct dom_node *node,
+	double size,
+	const struct vm_string *url)
+{
+	struct bind_paint_candidate item;
+
+	if (paint->error != 0)
+		return;
+	item.node = node;
+	item.kind = kind;
+	item.size = size;
+	item.url = url;
+	paint->error = wb_vector_push(paint->list, &item);
+}
+
+/* Clips a rectangle of the document (layout units) to the viewport (CSS pixels); tells whether any of it is left. */
+static int
+geometry_paint_clip(
+	const struct geometry_paint *paint,
+	layout_unit x,
+	layout_unit y,
+	layout_unit width,
+	layout_unit height,
+	double *x0,
+	double *y0,
+	double *x1,
+	double *y1)
+{
+	double left;
+	double top;
+
+	left = (double)x / LAYOUT_UNIT - paint->scroll_x;
+	top = (double)y / LAYOUT_UNIT - paint->scroll_y;
+	*x0 = left > 0.0 ? left : 0.0;
+	*y0 = top > 0.0 ? top : 0.0;
+	*x1 = left + (double)width / LAYOUT_UNIT;
+	if (*x1 > paint->width)
+		*x1 = paint->width;
+	*y1 = top + (double)height / LAYOUT_UNIT;
+	if (*y1 > paint->height)
+		*y1 = paint->height;
+	return *x1 > *x0 && *y1 > *y0;
+}
+
+/*
+ * Notes a picture's place: its area in the viewport, scaled down to the picture's natural size when it is shown
+ * larger; one that covers the whole viewport is a background, not content.  A picture found before (of any size) is
+ * not a candidate again; one still on its way (bitmap NULL) is waited for when it could be one.
+ */
+static void
+geometry_paint_picture(
+	struct geometry_paint *paint,
+	struct dom_node *node,
+	int kind,
+	const struct vm_string *url,
+	const struct img_bitmap *bitmap,
+	layout_unit x,
+	layout_unit y,
+	layout_unit width,
+	layout_unit height)
+{
+	struct dom_element *element;
+	const void *key;
+	double x0;
+	double y0;
+	double x1;
+	double y1;
+	double left;
+	double top;
+	double shown_width;
+	double shown_height;
+	double shown;
+	double natural;
+	double area;
+
+	/* Nothing of it is in the viewport. */
+	if (!geometry_paint_clip(paint, x, y, width, height, &x0, &y0, &x1, &y1))
+		return;
+
+	/* One that covers the viewport. */
+	left = (double)x / LAYOUT_UNIT - paint->scroll_x;
+	top = (double)y / LAYOUT_UNIT - paint->scroll_y;
+	shown_width = (double)width / LAYOUT_UNIT;
+	shown_height = (double)height / LAYOUT_UNIT;
+	if (left <= 0.0 && top <= 0.0 && left + shown_width >= paint->width && top + shown_height >= paint->height)
+		return;
+
+	/* The same picture of the element was found before. */
+	element = (struct dom_element *)node;
+	key = url != NULL ? (const void *)url : (const void *)bitmap;
+	if (element->paint_seen_picture == key)
+		return;
+
+	/* Its area; one on its way is no larger than its place, and is waited for when that is large enough. */
+	area = (x1 - x0) * (y1 - y0);
+	if (bitmap == NULL) {
+		if (area + 1.0 >= paint->largest)
+			paint->waiting = 1;
+		return;
+	}
+
+	/* No more than the picture itself has; found now, whether it is a candidate or not. */
+	shown = shown_width * shown_height;
+	natural = (double)bitmap->width * (double)bitmap->height;
+	if (shown > natural && shown > 0.0)
+		area = area * natural / shown;
+	element->paint_seen_picture = key;
+	if (area + 1.0 < paint->largest)
+		return;
+	geometry_paint_push(paint, kind, node, area, url);
+}
+
+/* Notes a picture of an <img> that stands as a block, or in a line (its fragment's place). */
+static void
+geometry_paint_replaced(
+	struct geometry_paint *paint,
+	const struct layout_box *box,
+	layout_unit x,
+	layout_unit y)
+{
+	if (box->node == NULL || box->node->type != DOM_ELEMENT || !dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IMG))
+		return;
+	if (box->image == NULL || box->image->width <= 0 || box->image->height <= 0 || box->style->visibility != 0)
+		return;
+	geometry_paint_picture(paint, box->node, BIND_PAINT_IMAGE, NULL, box->image, x, y,
+	    box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT],
+	    box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM]);
+}
+
+/* Notes the background picture of a block: its first layer that names one, shown over the block's border box. */
+static void
+geometry_paint_background(
+	struct geometry_paint *paint,
+	const struct layout_box *box)
+{
+	struct css_background_layer layer;
+	const struct img_bitmap *bitmap;
+	int layers;
+	int index;
+
+	/* Only an element's own box with a background that names a picture, and neither the body nor the root's. */
+	if (box->pseudo != 0 || box->node == NULL || box->node->type != DOM_ELEMENT || box->style->visibility != 0)
+		return;
+	if (box->style->background_image == NULL && box->style->background_more == NULL)
+		return;
+	if (dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_BODY) || dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_HTML))
+		return;
+
+	/* The first layer that names a picture. */
+	layers = css_background_layer_count(box->style);
+	for (index = 0; index < layers; index++) {
+		css_background_layer(box->style, index, &layer);
+		if (layer.image != NULL)
+			break;
+	}
+	if (index >= layers)
+		return;
+
+	/* Its picture; one that is not decoded yet counts only while it is on its way. */
+	bitmap = index == 0 ? box->background : (box->background_layers != NULL ? box->background_layers[index] : NULL);
+	if (bitmap == NULL || bitmap->width <= 0 || bitmap->height <= 0) {
+		if (!page_image_url_pending(paint->page, layer.image))
+			return;
+		bitmap = NULL;
+	}
+	geometry_paint_picture(paint, box->node, BIND_PAINT_BACKGROUND, layer.image, bitmap, box->x, box->y,
+	    box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT],
+	    box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM]);
+}
+
+/* Joins a run of one text node's fragments (clipped to the viewport) into its block's text. */
+static void
+geometry_paint_flush(
+	const struct geometry_paint *paint,
+	struct geometry_paint_holder *holder,
+	const struct geometry_paint_run *run)
+{
+	double x0;
+	double y0;
+	double x1;
+	double y1;
+
+	if (holder == NULL || !run->has || !run->words)
+		return;
+	if (!geometry_paint_clip(paint, run->x0, run->y0, run->x1 - run->x0, run->y1 - run->y0, &x0, &y0, &x1, &y1))
+		return;
+	if (!holder->has) {
+		holder->x0 = x0;
+		holder->y0 = y0;
+		holder->x1 = x1;
+		holder->y1 = y1;
+		holder->has = 1;
+		return;
+	}
+	if (x0 < holder->x0)
+		holder->x0 = x0;
+	if (y0 < holder->y0)
+		holder->y0 = y0;
+	if (x1 > holder->x1)
+		holder->x1 = x1;
+	if (y1 > holder->y1)
+		holder->y1 = y1;
+}
+
+/* Walks the lines of a block: the text its fragments show, and the pictures that stand among them. */
+static void
+geometry_paint_lines(
+	struct geometry_paint *paint,
+	const struct layout_box *block,
+	struct geometry_paint_holder *holder)
+{
+	const struct layout_line *line;
+	const struct layout_fragment *fragment;
+	const struct layout_box *piece;
+	struct geometry_paint_run run;
+	const void *key;
+	layout_unit left;
+	layout_unit top;
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	size_t index;
+	size_t item;
+	size_t at;
+
+	left = block->x + block->border[CSS_LEFT] + block->padding[CSS_LEFT];
+	top = block->y + block->border[CSS_TOP] + block->padding[CSS_TOP];
+	memset(&run, 0, sizeof(run));
+	for (index = 0; index < block->line_count; index++) {
+		line = &block->lines[index];
+		for (item = 0; item < line->fragment_count; item++) {
+			fragment = &line->fragments[item];
+			piece = fragment->box;
+			if (piece == NULL)
+				continue;
+
+			/* A piece of text. */
+			if (piece->kind == LAYOUT_TEXT && !fragment->edge) {
+				key = piece->node != NULL ? (const void *)piece->node : (const void *)piece->parent;
+				if (key != run.key) {
+					geometry_paint_flush(paint, holder, &run);
+					memset(&run, 0, sizeof(run));
+					run.key = key;
+				}
+
+				/* Hidden, or of no colour (and no shadow or outline to show), it paints nothing. */
+				if (piece->style->visibility != 0 || geometry_paint_dimmed(piece, block))
+					continue;
+				if ((fragment->color >> 24) == 0U && !piece->style->text_shadow_set && !(piece->style->text_stroke_width > 0.0f))
+					continue;
+
+				/* Where the run is, and whether it has a word. */
+				if (block->vertical_inline) {
+					x = left + line->y;
+					y = top + line->left + fragment->x;
+					width = line->height;
+					height = fragment->width;
+				} else {
+					x = left + line->left + fragment->x;
+					y = top + line->y + line->baseline + fragment->shift - fragment->ascent;
+					width = fragment->width;
+					height = fragment->ascent + fragment->descent;
+				}
+				for (at = 0; at < fragment->length; at++) {
+					if (!geometry_paint_space(fragment->text[at])) {
+						run.words = 1;
+						break;
+					}
+				}
+				if (width <= 0 || height <= 0)
+					continue;
+				if (!run.has) {
+					run.x0 = x;
+					run.y0 = y;
+					run.x1 = x + width;
+					run.y1 = y + height;
+					run.has = 1;
+					continue;
+				}
+				if (x < run.x0)
+					run.x0 = x;
+				if (y < run.y0)
+					run.y0 = y;
+				if (x + width > run.x1)
+					run.x1 = x + width;
+				if (y + height > run.y1)
+					run.y1 = y + height;
+				continue;
+			}
+
+			/* A picture among the text, the piece's margin box being its place. */
+			if (piece->kind == LAYOUT_REPLACED && !block->vertical_inline && !geometry_paint_dimmed(piece, block)) {
+				x = left + line->left + fragment->x + piece->margin[CSS_LEFT];
+				y = top + line->y + line->baseline + fragment->shift - fragment->ascent + piece->margin[CSS_TOP];
+				geometry_paint_replaced(paint, piece, x, y);
+			}
+		}
+	}
+	geometry_paint_flush(paint, holder, &run);
+}
+
+/*
+ * Walks a box and its descendants in tree order.  An element's block keeps a place in the list for the text it
+ * holds (BIND_PAINT_NONE unless it has some), unless its text was found before; a box of no opacity, and what is in
+ * it, paints nothing.
+ */
+static void
+geometry_paint_walk(
+	struct geometry_paint *paint,
+	const struct layout_box *box,
+	struct geometry_paint_holder *holder,
+	int depth)
+{
+	struct geometry_paint_holder own;
+	struct geometry_paint_holder *use;
+	struct bind_paint_candidate *items;
+	struct dom_element *element;
+	const struct layout_box *child;
+	double area;
+
+	if (depth > LAYOUT_DEPTH_MAX || paint->error != 0 || box->style->opacity <= 0.0f)
+		return;
+
+	/*
+	 * A block of an element takes the text of its lines (and its anonymous and generated blocks') as its own; once
+	 * found, none of it is a candidate again.
+	 */
+	use = holder;
+	element = NULL;
+	if (box->kind == LAYOUT_BLOCK && box->pseudo == 0 && box->node != NULL && box->node->type == DOM_ELEMENT && !layout_inline_split(box)) {
+		element = (struct dom_element *)box->node;
+		use = NULL;
+		if (!element->paint_seen_text) {
+			memset(&own, 0, sizeof(own));
+			own.node = box->node;
+			own.slot = paint->list->count;
+			geometry_paint_push(paint, BIND_PAINT_NONE, NULL, 0.0, NULL);
+			use = &own;
+		}
+	}
+
+	/* The box's own pictures and text. */
+	if (box->kind == LAYOUT_BLOCK && !layout_inline_split(box))
+		geometry_paint_background(paint, box);
+	else if (box->kind == LAYOUT_REPLACED && (box->parent == NULL || !box->parent->children_inline))
+		geometry_paint_replaced(paint, box, box->x, box->y);
+	if (box->children_inline)
+		geometry_paint_lines(paint, box, use);
+	for (child = box->first_child; child != NULL; child = child->next)
+		geometry_paint_walk(paint, child, use, depth + 1);
+
+	/* The block's text, once all of it is joined: found now, whether it is a candidate or not. */
+	if (element != NULL && use == &own && paint->error == 0 && own.has) {
+		element->paint_seen_text = 1;
+		area = (own.x1 - own.x0) * (own.y1 - own.y0);
+		if (area + 1.0 >= paint->largest) {
+			items = paint->list->items;
+			items[own.slot].node = own.node;
+			items[own.slot].kind = BIND_PAINT_TEXT;
+			items[own.slot].size = area;
+		}
+	}
 }

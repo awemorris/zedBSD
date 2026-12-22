@@ -404,6 +404,50 @@ page_image_by_url(
 }
 
 /*
+ * Tells whether the image a style's URL names (as page_image_by_url finds it) is still being fetched, so that
+ * a layout made now has none of it and one made later will.
+ */
+int
+page_image_url_pending(
+	void *context,
+	const struct vm_string *url)
+{
+	struct page *page;
+	struct page_image *image;
+	struct wb_buffer text;
+	struct wb_buffer location;
+	int error;
+	int pending;
+
+	/* A page without a location resolves nothing. */
+	page = context;
+	if (page->base == NULL)
+		return 0;
+
+	/* The URL's location against the page's. */
+	wb_buffer_init(&text);
+	wb_buffer_init(&location);
+	error = vm_string_to_utf8(url, &text);
+	if (error == 0 && page_url_blank(wb_buffer_string(&text)))
+		error = EINVAL;
+	if (error == 0)
+		error = page_resolve_href(page, wb_buffer_string(&text), &location);
+	wb_buffer_release(&text);
+	if (error != 0) {
+		wb_buffer_release(&location);
+		return 0;
+	}
+
+	/* The image of that location, when the table has it, and whether its request is still on its way. */
+	image = images_find(page, wb_buffer_string(&location), IMAGES_MODE_NONE, &page->origin);
+	wb_buffer_release(&location);
+	pending = image != NULL && image->request != NULL;
+
+	/* Succeeded: whether it is on its way. */
+	return pending;
+}
+
+/*
  * Frees the page's images.
  */
 void
