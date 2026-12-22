@@ -303,6 +303,8 @@ struct css_gradient {
 	unsigned corner;
 	/* Whether the stops repeat along the line (repeating-*-gradient). */
 	unsigned repeating;
+	/* A -webkit- form: a linear one to a corner runs from the corner across to it rather than at the standard angle. */
+	unsigned legacy;
 	unsigned circle;
 	unsigned extent[2];
 	struct css_gradient_length radius[2];
@@ -1547,6 +1549,7 @@ void css_query_destroy(struct css_query *query);
 /* The inline style of scripts (parser.c, values.c). */
 int css_declaration_valid(struct vm_heap *heap, const uint16_t *units, size_t length, int *valid);
 const char *css_property_name(size_t index);
+const char *css_property_standard_name(const uint16_t *name, size_t length);
 int css_number_serialize(const uint16_t *units, size_t length, struct wb_units *out, int *handled);
 int css_decoration_line_parse(const uint16_t *units, size_t length, int *lines);
 int css_serialize_ident(const struct vm_string *name, struct wb_units *out);

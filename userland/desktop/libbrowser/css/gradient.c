@@ -12,7 +12,11 @@
  * https://drafts.csswg.org/css-images-4/#gradients).  A gradient is an
  * optional first argument that sets its geometry (a direction, a shape with a
  * size and a center, or a rotation with a center) and a list of color stops
- * with transition hints between them.
+ * with transition hints between them.  The -webkit- forms of the linear and
+ * radial ones keep the older grammar other browsers still read: a linear
+ * one names the side or corner it starts from and measures its angle from the
+ * right counterclockwise, and a radial one has its center, then its shape and
+ * size, as arguments of their own; their stops have no transition hints.
  */
 
 #include "css/internal.h"
@@ -31,22 +35,27 @@ struct gradient_name {
 	const char *name;
 	int kind;
 	unsigned repeating;
+	unsigned legacy;
 };
 
 /*
- * The six gradient functions, looked up by name.
+ * The gradient functions, looked up by name.
  *
  * It is a constant table: the order does not matter, and every name stands for one kind of gradient
  * and for whether its stops repeat.
  */
 static const struct gradient_name gradient_names[] = {
-	{ "linear-gradient", CSS_GRADIENT_LINEAR, 0 },
-	{ "repeating-linear-gradient", CSS_GRADIENT_LINEAR, 1 },
-	{ "radial-gradient", CSS_GRADIENT_RADIAL, 0 },
-	{ "repeating-radial-gradient", CSS_GRADIENT_RADIAL, 1 },
-	{ "conic-gradient", CSS_GRADIENT_CONIC, 0 },
-	{ "repeating-conic-gradient", CSS_GRADIENT_CONIC, 1 },
-	{ NULL, 0, 0 }
+	{ "linear-gradient", CSS_GRADIENT_LINEAR, 0, 0 },
+	{ "repeating-linear-gradient", CSS_GRADIENT_LINEAR, 1, 0 },
+	{ "radial-gradient", CSS_GRADIENT_RADIAL, 0, 0 },
+	{ "repeating-radial-gradient", CSS_GRADIENT_RADIAL, 1, 0 },
+	{ "conic-gradient", CSS_GRADIENT_CONIC, 0, 0 },
+	{ "repeating-conic-gradient", CSS_GRADIENT_CONIC, 1, 0 },
+	{ "-webkit-linear-gradient", CSS_GRADIENT_LINEAR, 0, 1 },
+	{ "-webkit-repeating-linear-gradient", CSS_GRADIENT_LINEAR, 1, 1 },
+	{ "-webkit-radial-gradient", CSS_GRADIENT_RADIAL, 0, 1 },
+	{ "-webkit-repeating-radial-gradient", CSS_GRADIENT_RADIAL, 1, 1 },
+	{ NULL, 0, 0, 0 }
 };
 
 static const struct gradient_name *gradient_name_of(const struct css_token *token);
@@ -67,6 +76,10 @@ static int gradient_radial(const struct css_token *tokens, size_t count, struct 
 static int gradient_conic(const struct css_token *tokens, size_t count, struct css_gradient *made);
 static int gradient_position(const struct css_token *token, int kind, struct css_gradient_stop *stop);
 static int gradient_entry(const struct css_token *tokens, size_t count, struct css_gradient *made);
+static unsigned gradient_opposite(unsigned side);
+static int gradient_legacy_direction(const struct css_token *tokens, size_t count, struct css_gradient *made);
+static int gradient_legacy_shape(const struct css_token *tokens, size_t count, struct css_gradient *made);
+static int gradient_legacy_radial(const struct css_token *tokens, size_t count, struct css_gradient *made, int *first);
 
 /*
  * Tells whether a token is the function token of one of the gradient functions.
@@ -84,7 +97,7 @@ css_gradient_function(
 	if (found == NULL)
 		return 0;
 
-	/* Succeeded: it is one of the six. */
+	/* Succeeded: it is one of them. */
 	return 1;
 }
 
@@ -123,6 +136,7 @@ css_gradient_parse(
 	memset(made, 0, sizeof(*made));
 	made->kind = name->kind;
 	made->repeating = name->repeating;
+	made->legacy = name->legacy;
 
 	/* A linear gradient points to the bottom unless told otherwise. */
 	if (made->kind == CSS_GRADIENT_LINEAR)
@@ -158,16 +172,22 @@ css_gradient_parse(
 		if (span == 0)
 			return EINVAL;
 
-		/* The first argument sets the geometry when it is one that does. */
+		/* The first argument sets the geometry when it is one that does (a -webkit- radial gradient's first two can). */
 		if (first) {
-			first = 0;
 			error = EINVAL;
-			if (made->kind == CSS_GRADIENT_LINEAR)
-				error = gradient_direction(tokens + start, span, made);
-			if (made->kind == CSS_GRADIENT_RADIAL)
-				error = gradient_radial(tokens + start, span, made);
-			if (made->kind == CSS_GRADIENT_CONIC)
-				error = gradient_conic(tokens + start, span, made);
+			if (made->legacy && made->kind == CSS_GRADIENT_RADIAL) {
+				error = gradient_legacy_radial(tokens + start, span, made, &first);
+			} else {
+				first = 0;
+				if (made->legacy && made->kind == CSS_GRADIENT_LINEAR)
+					error = gradient_legacy_direction(tokens + start, span, made);
+				if (!made->legacy && made->kind == CSS_GRADIENT_LINEAR)
+					error = gradient_direction(tokens + start, span, made);
+				if (!made->legacy && made->kind == CSS_GRADIENT_RADIAL)
+					error = gradient_radial(tokens + start, span, made);
+				if (made->kind == CSS_GRADIENT_CONIC)
+					error = gradient_conic(tokens + start, span, made);
+			}
 			if (error == 0) {
 				start = index + 1U;
 				continue;
@@ -186,6 +206,12 @@ css_gradient_parse(
 		return EINVAL;
 	if (made->stops[made->count - 1U].hint != 0)
 		return EINVAL;
+
+	/* A -webkit- gradient has no hints at all. */
+	for (index = 0; made->legacy && index < made->count; index++) {
+		if (made->stops[index].hint != 0)
+			return EINVAL;
+	}
 
 	/* Succeeded: the gradient. */
 	*gradient = made;
@@ -420,6 +446,204 @@ gradient_direction(
 	made->corner = first | second;
 	made->angle = 0.0f;
 	return 0;
+}
+
+/* Gives the side across from a side. */
+static unsigned
+gradient_opposite(
+	unsigned side)
+{
+	/* Each side's opposite. */
+	if (side == CSS_GRADIENT_TOP)
+		return CSS_GRADIENT_BOTTOM;
+	if (side == CSS_GRADIENT_BOTTOM)
+		return CSS_GRADIENT_TOP;
+	if (side == CSS_GRADIENT_LEFT)
+		return CSS_GRADIENT_RIGHT;
+	return CSS_GRADIENT_LEFT;
+}
+
+/*
+ * Reads the first argument of a -webkit- linear gradient: an angle from the
+ * right counterclockwise (0deg points right, as 90deg of the standard
+ * form), or the side or corner it starts from without "to" (left runs to the
+ * right); EINVAL when it is not one.
+ */
+static int
+gradient_legacy_direction(
+	const struct css_token *tokens,
+	size_t count,
+	struct css_gradient *made)
+{
+	const struct css_token *words[GRADIENT_WORDS];
+	unsigned first;
+	unsigned second;
+	size_t found;
+	float degrees;
+	int error;
+
+	/* One or two words. */
+	error = gradient_words(tokens, count, words, &found);
+	if (error != 0)
+		return error;
+	if (found == 0 || found > 2U)
+		return EINVAL;
+
+	/* An angle alone, or the unitless zero, turned to the standard form's. */
+	if (found == 1U) {
+		error = gradient_angle_or_zero(words[0], &degrees);
+		if (error == 0) {
+			made->angle = 90.0f - degrees;
+			made->corner = 0;
+			return 0;
+		}
+	}
+
+	/* A side, or two sides of different axes in either order. */
+	error = gradient_side(words[0], &first);
+	if (error != 0)
+		return error;
+	second = 0;
+	if (found == 2U) {
+		error = gradient_side(words[1], &second);
+		if (error != 0)
+			return error;
+		if (((first | second) & (CSS_GRADIENT_TOP | CSS_GRADIENT_BOTTOM)) == (first | second))
+			return EINVAL;
+		if (((first | second) & (CSS_GRADIENT_LEFT | CSS_GRADIENT_RIGHT)) == (first | second))
+			return EINVAL;
+		second = gradient_opposite(second);
+	}
+
+	/* Succeeded: it runs to the sides across from the ones it names. */
+	made->corner = gradient_opposite(first) | second;
+	made->angle = 0.0f;
+	return 0;
+}
+
+/*
+ * Reads the shape and size of a -webkit- radial gradient: a shape, a size
+ * keyword (contain is closest-side and cover farthest-corner), or both in
+ * either order; or the two radii of an ellipse.  EINVAL for any other.
+ */
+static int
+gradient_legacy_shape(
+	const struct css_token *tokens,
+	size_t count,
+	struct css_gradient *made)
+{
+	const struct css_token *words[GRADIENT_WORDS];
+	struct css_gradient_length radii[2];
+	unsigned extent;
+	size_t found;
+	size_t index;
+	int shape;
+	int sized;
+	int error;
+
+	/* One or two words. */
+	error = gradient_words(tokens, count, words, &found);
+	if (error != 0)
+		return error;
+	if (found == 0 || found > 2U)
+		return EINVAL;
+
+	/* Two lengths: the radii of an ellipse, neither negative. */
+	error = EINVAL;
+	if (found == 2U) {
+		error = gradient_length(words[0], &radii[0]);
+		if (error == 0)
+			error = gradient_length(words[1], &radii[1]);
+	}
+	if (error == 0) {
+		/* Neither radius is negative. */
+		for (index = 0; index < 2U; index++) {
+			if (radii[index].percent < 0.0f || radii[index].pixels < 0.0f || radii[index].ems < 0.0f)
+				return EINVAL;
+		}
+		made->circle = 0;
+		made->extent[0] = CSS_GRADIENT_EXTENT_NONE;
+		made->extent[1] = CSS_GRADIENT_EXTENT_NONE;
+		made->radius[0] = radii[0];
+		made->radius[1] = radii[1];
+		return 0;
+	}
+
+	/* A shape and a size keyword, each at most once. */
+	shape = 0;
+	sized = 0;
+	extent = CSS_GRADIENT_FARTHEST_CORNER;
+	for (index = 0; index < found; index++) {
+		if (shape == 0 && words[index]->type == CSS_TOKEN_IDENT && css_ident_equal(words[index], "circle")) {
+			shape = 1;
+			continue;
+		}
+		if (shape == 0 && words[index]->type == CSS_TOKEN_IDENT && css_ident_equal(words[index], "ellipse")) {
+			shape = 2;
+			continue;
+		}
+		if (sized || words[index]->type != CSS_TOKEN_IDENT)
+			return EINVAL;
+		sized = 1;
+		if (css_ident_equal(words[index], "contain")) {
+			extent = CSS_GRADIENT_CLOSEST_SIDE;
+			continue;
+		}
+		if (css_ident_equal(words[index], "cover")) {
+			extent = CSS_GRADIENT_FARTHEST_CORNER;
+			continue;
+		}
+		error = gradient_extent_keyword(words[index], &extent);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: an ellipse unless it names a circle, which has one radius. */
+	made->circle = 0;
+	if (shape == 1)
+		made->circle = 1;
+	made->extent[0] = extent;
+	made->extent[1] = extent;
+	if (made->circle != 0)
+		made->extent[1] = CSS_GRADIENT_EXTENT_NONE;
+	return 0;
+}
+
+/*
+ * Reads a geometry argument of a -webkit- radial gradient: the first may be
+ * its center (a position of one or two words), and then the one after it,
+ * or else the first, its shape and size.  first is 1 at the first argument,
+ * 2 after a center, and 0 once no more geometry can follow.
+ */
+static int
+gradient_legacy_radial(
+	const struct css_token *tokens,
+	size_t count,
+	struct css_gradient *made,
+	int *first)
+{
+	const struct css_token *words[GRADIENT_WORDS];
+	struct css_gradient_length place[2];
+	size_t found;
+	int error;
+
+	/* The center, only as the first argument. */
+	if (*first == 1) {
+		error = gradient_words(tokens, count, words, &found);
+		if (error == 0 && (found == 1U || found == 2U)) {
+			error = gradient_center(words, found, place);
+			if (error == 0) {
+				made->at[0] = place[0];
+				made->at[1] = place[1];
+				*first = 2;
+				return 0;
+			}
+		}
+	}
+
+	/* The shape and size, after which only stops follow. */
+	*first = 0;
+	return gradient_legacy_shape(tokens, count, made);
 }
 
 /* Collects the words of an argument (its tokens separated by whitespace); EINVAL for a function or too many. */

@@ -128,6 +128,12 @@ struct values_name {
 	int property;
 };
 
+/* An alias among the property names and the standard name it stands for. */
+struct values_alias {
+	const char *alias;
+	const char *standard;
+};
+
 /*
  * One keyword of a property and the value it stands for.
  */
@@ -208,6 +214,7 @@ static const struct values_name values_names[] = {
 	{ "background-repeat", CSS_PROP_BACKGROUND_REPEAT },
 	{ "background-attachment", CSS_PROP_BACKGROUND_ATTACHMENT },
 	{ "background-clip", CSS_PROP_BACKGROUND_CLIP },
+	{ "-webkit-background-clip", CSS_PROP_BACKGROUND_CLIP },
 	{ "background-position-x", CSS_PROP_BACKGROUND_POSITION_X },
 	{ "background-position-y", CSS_PROP_BACKGROUND_POSITION_Y },
 	{ "font-size", CSS_PROP_FONT_SIZE },
@@ -270,12 +277,14 @@ static const struct values_name values_names[] = {
 	{ "align-items", CSS_PROP_ALIGN_ITEMS },
 	{ "-webkit-align-items", CSS_PROP_ALIGN_ITEMS },
 	{ "align-content", CSS_PROP_ALIGN_CONTENT },
+	{ "-webkit-align-content", CSS_PROP_ALIGN_CONTENT },
 	{ "align-self", CSS_PROP_ALIGN_SELF },
 	{ "-webkit-align-self", CSS_PROP_ALIGN_SELF },
 	{ "justify-self", CSS_PROP_JUSTIFY_SELF },
 	{ "row-gap", CSS_PROP_ROW_GAP },
 	{ "grid-row-gap", CSS_PROP_ROW_GAP },
 	{ "column-gap", CSS_PROP_COLUMN_GAP },
+	{ "-webkit-column-gap", CSS_PROP_COLUMN_GAP },
 	{ "grid-column-gap", CSS_PROP_COLUMN_GAP },
 	{ "flex-grow", CSS_PROP_FLEX_GROW },
 	{ "-webkit-flex-grow", CSS_PROP_FLEX_GROW },
@@ -284,8 +293,10 @@ static const struct values_name values_names[] = {
 	{ "flex-basis", CSS_PROP_FLEX_BASIS },
 	{ "-webkit-flex-basis", CSS_PROP_FLEX_BASIS },
 	{ "order", CSS_PROP_ORDER },
+	{ "-webkit-order", CSS_PROP_ORDER },
 	{ "vertical-align", CSS_PROP_VERTICAL_ALIGN },
 	{ "opacity", CSS_PROP_OPACITY },
+	{ "-webkit-opacity", CSS_PROP_OPACITY },
 	{ "box-shadow", CSS_PROP_BOX_SHADOW },
 	{ "text-shadow", CSS_PROP_TEXT_SHADOW },
 	{ "-webkit-box-shadow", CSS_PROP_BOX_SHADOW },
@@ -299,8 +310,11 @@ static const struct values_name values_names[] = {
 	{ "clip-path", CSS_PROP_CLIP_PATH },
 	{ "clip", CSS_PROP_CLIP },
 	{ "shape-outside", CSS_PROP_SHAPE_OUTSIDE },
+	{ "-webkit-shape-outside", CSS_PROP_SHAPE_OUTSIDE },
 	{ "shape-margin", CSS_PROP_SHAPE_MARGIN },
+	{ "-webkit-shape-margin", CSS_PROP_SHAPE_MARGIN },
 	{ "shape-image-threshold", CSS_PROP_SHAPE_IMAGE_THRESHOLD },
+	{ "-webkit-shape-image-threshold", CSS_PROP_SHAPE_IMAGE_THRESHOLD },
 	{ "direction", CSS_PROP_DIRECTION },
 	{ "writing-mode", CSS_PROP_WRITING_MODE },
 	{ "text-orientation", CSS_PROP_TEXT_ORIENTATION },
@@ -319,10 +333,14 @@ static const struct values_name values_names[] = {
 	{ "caption-side", CSS_PROP_CAPTION_SIDE },
 	{ "table-layout", CSS_PROP_TABLE_LAYOUT },
 	{ "column-count", CSS_PROP_COLUMN_COUNT },
+	{ "-webkit-column-count", CSS_PROP_COLUMN_COUNT },
 	{ "column-width", CSS_PROP_COLUMN_WIDTH },
+	{ "-webkit-column-width", CSS_PROP_COLUMN_WIDTH },
 	{ "column-fill", CSS_PROP_COLUMN_FILL },
 	{ "column-span", CSS_PROP_COLUMN_SPAN },
+	{ "-webkit-column-span", CSS_PROP_COLUMN_SPAN },
 	{ "columns", SHORT_COLUMNS },
+	{ "-webkit-columns", SHORT_COLUMNS },
 	{ "break-before", CSS_PROP_BREAK_BEFORE },
 	{ "break-after", CSS_PROP_BREAK_AFTER },
 	{ "break-inside", CSS_PROP_BREAK_INSIDE },
@@ -359,6 +377,7 @@ static const struct values_name values_names[] = {
 	{ "flex", SHORT_FLEX },
 	{ "-webkit-flex", SHORT_FLEX },
 	{ "flex-flow", SHORT_FLEX_FLOW },
+	{ "-webkit-flex-flow", SHORT_FLEX_FLOW },
 	{ "gap", SHORT_GAP },
 	{ "grid-gap", SHORT_GAP },
 	{ "border-radius", SHORT_BORDER_RADIUS },
@@ -393,23 +412,37 @@ static const struct values_name values_names[] = {
 	{ "view-transition-class", CSS_PROP_VIEW_TRANSITION_CLASS },
 	{ "zoom", CSS_PROP_ZOOM },
 	{ "animation-name", CSS_PROP_ANIMATION_NAME },
+	{ "-webkit-animation-name", CSS_PROP_ANIMATION_NAME },
 	{ "animation-duration", CSS_PROP_ANIMATION_DURATION },
+	{ "-webkit-animation-duration", CSS_PROP_ANIMATION_DURATION },
 	{ "animation-delay", CSS_PROP_ANIMATION_DELAY },
+	{ "-webkit-animation-delay", CSS_PROP_ANIMATION_DELAY },
 	{ "animation-play-state", CSS_PROP_ANIMATION_PLAY_STATE },
+	{ "-webkit-animation-play-state", CSS_PROP_ANIMATION_PLAY_STATE },
 	{ "animation-timing-function", CSS_PROP_ANIMATION_TIMING_FUNCTION },
+	{ "-webkit-animation-timing-function", CSS_PROP_ANIMATION_TIMING_FUNCTION },
 	{ "mix-blend-mode", CSS_PROP_MIX_BLEND_MODE },
 	{ "animation-iteration-count", CSS_PROP_ANIMATION_ITERATION_COUNT },
+	{ "-webkit-animation-iteration-count", CSS_PROP_ANIMATION_ITERATION_COUNT },
 	{ "animation-direction", CSS_PROP_ANIMATION_DIRECTION },
+	{ "-webkit-animation-direction", CSS_PROP_ANIMATION_DIRECTION },
 	{ "isolation", CSS_PROP_ISOLATION },
 	{ "transition-property", CSS_PROP_TRANSITION_PROPERTY },
+	{ "-webkit-transition-property", CSS_PROP_TRANSITION_PROPERTY },
 	{ "transition-duration", CSS_PROP_TRANSITION_DURATION },
+	{ "-webkit-transition-duration", CSS_PROP_TRANSITION_DURATION },
 	{ "transition-delay", CSS_PROP_TRANSITION_DELAY },
+	{ "-webkit-transition-delay", CSS_PROP_TRANSITION_DELAY },
 	{ "transition-timing-function", CSS_PROP_TRANSITION_TIMING_FUNCTION },
+	{ "-webkit-transition-timing-function", CSS_PROP_TRANSITION_TIMING_FUNCTION },
 	{ "transition-behavior", CSS_PROP_TRANSITION_BEHAVIOR },
 	{ "animation-fill-mode", CSS_PROP_ANIMATION_FILL_MODE },
+	{ "-webkit-animation-fill-mode", CSS_PROP_ANIMATION_FILL_MODE },
 	{ "animation-composition", CSS_PROP_ANIMATION_COMPOSITION },
 	{ "animation", SHORT_ANIMATION },
+	{ "-webkit-animation", SHORT_ANIMATION },
 	{ "transition", SHORT_TRANSITION },
+	{ "-webkit-transition", SHORT_TRANSITION },
 	{ "container", SHORT_CONTAINER },
 	{ "border-spacing", SHORT_BORDER_SPACING },
 	{ "margin", SHORT_MARGIN },
@@ -425,6 +458,7 @@ static const struct values_name values_names[] = {
 	{ "background", SHORT_BACKGROUND },
 	{ "background-position", SHORT_BACKGROUND_POSITION },
 	{ "background-size", SHORT_BACKGROUND_SIZE },
+	{ "-webkit-background-size", SHORT_BACKGROUND_SIZE },
 	{ "mask-image", CSS_PROP_MASK_IMAGE },
 	{ "-webkit-mask-image", CSS_PROP_MASK_IMAGE },
 	{ "mask-repeat", CSS_PROP_MASK_REPEAT },
@@ -490,6 +524,78 @@ static const struct values_name values_names[] = {
 	{ "inset-inline", SHORT_INSET_INLINE },
 	{ "inset-block", SHORT_INSET_BLOCK },
 	{ NULL, 0 }
+};
+
+/*
+ * The aliases among the property names: each is read as the property of its
+ * standard name, which scripts see in its place (as other browsers show
+ * -webkit-transform as transform).  A legacy name that is a shorthand of its
+ * own (page-break-before) and a prefixed property with no standard one
+ * (-webkit-text-stroke) are not aliases.
+ */
+static const struct values_alias values_aliases[] = {
+	{ "-webkit-transform", "transform" },
+	{ "-webkit-transform-origin", "transform-origin" },
+	{ "-webkit-box-sizing", "box-sizing" },
+	{ "-webkit-flex", "flex" },
+	{ "-webkit-flex-direction", "flex-direction" },
+	{ "-webkit-flex-wrap", "flex-wrap" },
+	{ "-webkit-flex-flow", "flex-flow" },
+	{ "-webkit-flex-grow", "flex-grow" },
+	{ "-webkit-flex-shrink", "flex-shrink" },
+	{ "-webkit-flex-basis", "flex-basis" },
+	{ "-webkit-order", "order" },
+	{ "-webkit-justify-content", "justify-content" },
+	{ "-webkit-align-items", "align-items" },
+	{ "-webkit-align-self", "align-self" },
+	{ "-webkit-align-content", "align-content" },
+	{ "grid-gap", "gap" },
+	{ "grid-row-gap", "row-gap" },
+	{ "grid-column-gap", "column-gap" },
+	{ "-webkit-box-shadow", "box-shadow" },
+	{ "-moz-box-shadow", "box-shadow" },
+	{ "-webkit-appearance", "appearance" },
+	{ "word-wrap", "overflow-wrap" },
+	{ "-webkit-filter", "filter" },
+	{ "-webkit-backdrop-filter", "backdrop-filter" },
+	{ "-webkit-clip-path", "clip-path" },
+	{ "-webkit-opacity", "opacity" },
+	{ "-webkit-border-radius", "border-radius" },
+	{ "-moz-border-radius", "border-radius" },
+	{ "-webkit-border-top-left-radius", "border-top-left-radius" },
+	{ "-webkit-border-top-right-radius", "border-top-right-radius" },
+	{ "-webkit-border-bottom-right-radius", "border-bottom-right-radius" },
+	{ "-webkit-border-bottom-left-radius", "border-bottom-left-radius" },
+	{ "-webkit-background-clip", "background-clip" },
+	{ "-webkit-background-size", "background-size" },
+	{ "-webkit-mask", "mask" },
+	{ "-webkit-mask-image", "mask-image" },
+	{ "-webkit-mask-repeat", "mask-repeat" },
+	{ "-webkit-mask-position", "mask-position" },
+	{ "-webkit-mask-size", "mask-size" },
+	{ "-webkit-columns", "columns" },
+	{ "-webkit-column-count", "column-count" },
+	{ "-webkit-column-width", "column-width" },
+	{ "-webkit-column-gap", "column-gap" },
+	{ "-webkit-column-span", "column-span" },
+	{ "-webkit-shape-outside", "shape-outside" },
+	{ "-webkit-shape-margin", "shape-margin" },
+	{ "-webkit-shape-image-threshold", "shape-image-threshold" },
+	{ "-webkit-transition", "transition" },
+	{ "-webkit-transition-property", "transition-property" },
+	{ "-webkit-transition-duration", "transition-duration" },
+	{ "-webkit-transition-delay", "transition-delay" },
+	{ "-webkit-transition-timing-function", "transition-timing-function" },
+	{ "-webkit-animation", "animation" },
+	{ "-webkit-animation-name", "animation-name" },
+	{ "-webkit-animation-duration", "animation-duration" },
+	{ "-webkit-animation-delay", "animation-delay" },
+	{ "-webkit-animation-direction", "animation-direction" },
+	{ "-webkit-animation-fill-mode", "animation-fill-mode" },
+	{ "-webkit-animation-iteration-count", "animation-iteration-count" },
+	{ "-webkit-animation-play-state", "animation-play-state" },
+	{ "-webkit-animation-timing-function", "animation-timing-function" },
+	{ NULL, NULL }
 };
 
 /* The keywords of display. */
@@ -1566,6 +1672,32 @@ css_property_lookup(
 
 	/* The property is not one this pass knows. */
 	return -1;
+}
+
+/*
+ * Reports the standard name of a property name (in lower case) the engine
+ * reads as an alias of another, or NULL for any other name.
+ */
+const char *
+css_property_standard_name(
+	const uint16_t *name,
+	size_t length)
+{
+	const char *alias;
+	size_t index;
+	size_t at;
+
+	/* Compares the name with each alias. */
+	for (index = 0; values_aliases[index].alias != NULL; index++) {
+		alias = values_aliases[index].alias;
+		for (at = 0; at < length && alias[at] != '\0' && name[at] == (uint16_t)(unsigned char)alias[at]; at++)
+			continue;
+		if (at == length && alias[at] == '\0')
+			return values_aliases[index].standard;
+	}
+
+	/* Not an alias. */
+	return NULL;
 }
 
 /*
