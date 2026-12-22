@@ -1258,6 +1258,7 @@ int page_origin_owns(const char *origin, const char *url);
 #define PAGE_CORS_CREDENTIALS	2
 int page_cors_mode(const struct dom_element *element);
 int page_media_timeout(const struct page *page);
+int page_media_opening(const struct page *page);
 void page_media_process(struct page *page);
 int page_media_play(struct page *page, const struct dom_element *element, int play);
 int page_media_host(void *context, struct dom_element *element, int request, double value, struct bind_media *state);
