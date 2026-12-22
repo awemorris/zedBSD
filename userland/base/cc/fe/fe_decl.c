@@ -225,6 +225,17 @@ static const enum fe_type_kind enum_unsigned_ladder[3] = {FE_TY_UINT, FE_TY_ULON
  */
 static const enum fe_type_kind enum_completion_ladder[6] = {FE_TY_INT, FE_TY_UINT, FE_TY_LONG, FE_TY_ULONG, FE_TY_LLONG, FE_TY_ULLONG};
 
+/*
+ * The integer types a packed enumeration may be compatible with, from the
+ * narrowest: the signed ones when an enumerator is negative, and the unsigned
+ * ones otherwise.
+ *
+ * Values referenced: the packed attribute of GCC on an enumerated type (the
+ * smallest integral type that holds every value).
+ */
+static const enum fe_type_kind enum_packed_signed_ladder[5] = {FE_TY_SCHAR, FE_TY_SHORT, FE_TY_INT, FE_TY_LONG, FE_TY_LLONG};
+static const enum fe_type_kind enum_packed_unsigned_ladder[5] = {FE_TY_UCHAR, FE_TY_USHORT, FE_TY_UINT, FE_TY_ULONG, FE_TY_ULLONG};
+
 static int parse_external_declaration(struct fe_ctx *ctx);
 static int parse_declspec(struct fe_ctx *ctx, struct fe_declspec *spec, int allow_storage, int allow_implicit);
 static int parse_declspec_nested(struct fe_ctx *ctx, struct fe_declspec *spec, int allow_storage, int allow_implicit);
@@ -314,7 +325,8 @@ static int parse_member_declarator(struct fe_ctx *ctx, struct zc_vec *members, c
 static struct fe_record *tag_record(struct fe_ctx *ctx, const char *tag, enum fe_type_kind kind, const struct zc_loc *loc, int declare_here);
 static struct fe_symbol *declare_enumerator(struct fe_ctx *ctx, const char *name, const struct zc_loc *loc, uint64_t value, const struct fe_type *type, const struct fe_attrs *attrs);
 static struct fe_record *new_tag_record(struct fe_ctx *ctx, enum fe_type_kind kind, const char *tag, const struct zc_loc *loc);
-static const struct fe_type *parse_enum_definition(struct fe_ctx *ctx, const char *tag, const struct zc_loc *tag_loc, const struct zc_loc *loc, int has_spec);
+static const struct fe_type *parse_enum_definition(struct fe_ctx *ctx, const char *tag, const struct zc_loc *tag_loc, const struct zc_loc *loc, int has_spec, int packed);
+static void mark_enum_packed(struct fe_ctx *ctx, struct fe_record *record, const struct zc_loc *loc);
 static int enum_type_specifier_follows(struct fe_ctx *ctx);
 static int parse_enumerators(struct fe_ctx *ctx, struct fe_record *record, const struct fe_record *old_record, const struct zc_loc *loc);
 static void complete_enumeration(struct fe_ctx *ctx, struct fe_record *record, const struct fe_record *old_record, const struct enum_entry *entries, unsigned count, int has_negative, const struct zc_loc *loc);
@@ -325,7 +337,7 @@ static int enum_value_fits(struct fe_ctx *ctx, const struct enum_value *value, c
 static const struct fe_type *enum_expression_type(struct fe_ctx *ctx, const struct enum_value *value, const struct zc_loc *loc);
 static const struct fe_type *enum_wider_type(struct fe_ctx *ctx, const struct enum_value *value, const struct fe_type *previous_type, const struct zc_loc *loc);
 static const struct fe_type *enum_first_fit(struct fe_ctx *ctx, const struct enum_value *value, const struct zc_loc *loc);
-static const struct fe_type *enum_completed_type(struct fe_ctx *ctx, const struct enum_entry *entries, unsigned count, const struct zc_loc *loc);
+static const struct fe_type *enum_completed_type(struct fe_ctx *ctx, const enum fe_type_kind *ladder, unsigned length, const struct enum_entry *entries, unsigned count, const struct zc_loc *loc);
 static int enum_has_enumerator(const struct fe_record *record, const char *name, uint64_t bits);
 static int same_enumeration(const struct fe_record *old_record, const struct fe_record *new_record);
 static int types_identical(const struct fe_type *left, const struct fe_type *right);
@@ -1999,6 +2011,7 @@ parse_enum(
 	int has_brace;
 	int has_spec;
 	int has_tag_seq;
+	int packed;
 	int status;
 
 	/* Takes the keyword. */
@@ -2062,8 +2075,12 @@ parse_enum(
 		return symbol->record->type;
 	}
 
-	/* An enumerator list or an enum type specifier defines or declares the type. */
-	type = parse_enum_definition(ctx, tag, &tag_loc, &loc, has_spec);
+	/* An enumerator list or an enum type specifier defines or declares the type; packed may stand in either list of attributes after the keyword. */
+	packed = 0;
+	if (attrs.packed != 0 || tag_attrs.packed != 0)
+		packed = 1;
+
+	type = parse_enum_definition(ctx, tag, &tag_loc, &loc, has_spec, packed);
 
 	/*
 	 * The attributes after the keyword mark the enumeration, and so the
@@ -2112,13 +2129,13 @@ parse_enum_definition(
 	const char *tag,
 	const struct zc_loc *tag_loc,
 	const struct zc_loc *loc,
-	int has_spec)
+	int has_spec,
+	int packed)
 {
 	struct fe_record *record;
 	struct fe_record *old_record;
 	struct fe_record *fresh;
 	struct fe_symbol *symbol;
-	struct fe_attrs attrs;
 	int c23;
 	int pre_existing;
 	int use_fresh;
@@ -2220,6 +2237,10 @@ parse_enum_definition(
 		}
 	}
 
+	/* A packed attribute after the keyword narrows the enumeration, which is sized when its list ends. */
+	if (packed != 0)
+		mark_enum_packed(ctx, record, loc);
+
 	/* Takes the opening brace and reads the enumerators. */
 	fe_advance(&ctx->lexer);
 	record->being_defined = 1;
@@ -2227,10 +2248,6 @@ parse_enum_definition(
 	record->being_defined = 0;
 	if (status != 0)
 		return record->type;
-
-	/* Attributes after the list are read and not applied. */
-	memset(&attrs, 0, sizeof(attrs));
-	parse_attributes_if_present(ctx, &attrs);
 
 	/* A second definition in the same scope declares the first type when it agrees with it, and is a redefinition when it does not. */
 	if (old_record != NULL) {
@@ -2243,6 +2260,29 @@ parse_enum_definition(
 
 	/* Succeeded: the enumeration type. */
 	return record->type;
+}
+
+/*
+ * Records a packed attribute on an enumeration that is being defined.
+ *
+ * The narrowest type is chosen when the list ends (complete_enumeration). An
+ * enumeration with a fixed underlying type keeps that type, so the attribute
+ * is ignored there with a warning, as GCC does.
+ */
+static void
+mark_enum_packed(
+	struct fe_ctx *ctx,
+	struct fe_record *record,
+	const struct zc_loc *loc)
+{
+	/* A fixed underlying type already gives the size. */
+	if (record->enum_fixed != 0) {
+		zc_warning(ctx->diag, loc, "'packed' attribute is ignored on an enumeration with a fixed underlying type");
+		return;
+	}
+
+	/* Succeeded: the enumeration is narrowed when it is completed. */
+	record->packed = 1;
 }
 
 /*
@@ -2417,6 +2457,7 @@ parse_enumerators(
 	struct enum_value value;
 	struct enum_value previous;
 	struct fe_attrs enumerator_attrs;
+	struct fe_attrs trailing;
 	struct fe_attr_seq sequence;
 	struct zc_vec entries;
 	struct zc_loc name_loc;
@@ -2616,6 +2657,12 @@ parse_enumerators(
 	if (status == 0)
 		skip_declaration(ctx);
 
+	/* Attributes after the list are read before the enumeration is completed, since packed changes its size; the others are not applied. */
+	memset(&trailing, 0, sizeof(trailing));
+	parse_attributes_if_present(ctx, &trailing);
+	if (trailing.packed != 0)
+		mark_enum_packed(ctx, record, loc);
+
 	/* An enumeration has at least one enumerator. */
 	count = (unsigned)entries.count;
 	if (count == 0)
@@ -2654,6 +2701,7 @@ complete_enumeration(
 {
 	struct fe_member *members;
 	const struct fe_type *compatible;
+	const enum fe_type_kind *ladder;
 	uint64_t size;
 	unsigned index;
 	int c23;
@@ -2664,7 +2712,7 @@ complete_enumeration(
 
 	/* An enumeration without a fixed underlying type picks the type that holds every value. */
 	if (c23 != 0 && record->enum_fixed == 0) {
-		compatible = enum_completed_type(ctx, entries, count, loc);
+		compatible = enum_completed_type(ctx, enum_completion_ladder, 6, entries, count, loc);
 		if (compatible == NULL) {
 			zc_error(ctx->diag, loc, "no integer type can represent every value of the enumeration");
 			compatible = ctx->basic[FE_TY_INT];
@@ -2683,6 +2731,25 @@ complete_enumeration(
 						entries[index].symbol->type = record->type;
 				}
 			}
+		}
+	}
+
+	/*
+	 * A packed enumeration without a fixed underlying type is compatible with
+	 * the narrowest integer type that holds every value, signed only when a
+	 * value is negative, in every standard; its constants keep the type the
+	 * rule above gave them.
+	 */
+	if (record->packed != 0 && record->enum_fixed == 0) {
+		ladder = enum_packed_unsigned_ladder;
+		if (has_negative != 0)
+			ladder = enum_packed_signed_ladder;
+
+		compatible = enum_completed_type(ctx, ladder, 5, entries, count, loc);
+		if (compatible != NULL) {
+			record->enum_underlying = compatible;
+			record->size = fe_type_size(ctx, compatible, loc);
+			record->align = fe_type_align(ctx, compatible);
 		}
 	}
 
@@ -2940,10 +3007,12 @@ enum_first_fit(
 	return NULL;
 }
 
-/* Returns the first integer type of the completion ladder that holds every value of the enumerators; NULL when none does. */
+/* Returns the first integer type of a ladder of length kinds that holds every value of the enumerators; NULL when none does. */
 static const struct fe_type *
 enum_completed_type(
 	struct fe_ctx *ctx,
+	const enum fe_type_kind *ladder,
+	unsigned length,
 	const struct enum_entry *entries,
 	unsigned count,
 	const struct zc_loc *loc)
@@ -2955,8 +3024,8 @@ enum_completed_type(
 	int all_fit;
 
 	/* Tries each type of the ladder against every value. */
-	for (index = 0; index < 6; index++) {
-		type = fe_type_basic(ctx, enum_completion_ladder[index]);
+	for (index = 0; index < length; index++) {
+		type = fe_type_basic(ctx, ladder[index]);
 		all_fit = 1;
 		for (entry_index = 0; entry_index < count; entry_index++) {
 			fits = enum_value_fits(ctx, &entries[entry_index].value, type, loc);
