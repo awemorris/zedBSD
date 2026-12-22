@@ -368,10 +368,13 @@ trace_write(
 	/*
 	 * A page that stayed executable while it was written (one that was
 	 * writable and executable already) is made visible to instruction
-	 * fetch here.
+	 * fetch here.  The address belongs to the traced process, not to the
+	 * caller, so the frames are synchronized through their kernel alias.
+	 * A page that can no longer be pinned executable is no longer mapped
+	 * so, and the mapping that makes it executable again synchronizes it.
 	 */
 	if (error == 0 && !raised && (prot & HAL_SPACE_EXEC) != 0)
-		hal_icache_invalidate_range(address, length);
+		(void)vmspace_sync_instructions(vmspace, address, length);
 
 	vmspace_put(vmspace);
 
