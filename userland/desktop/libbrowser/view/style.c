@@ -35,6 +35,10 @@
 #define STYLE_STACK_64		(8U * 1024U * 1024U)
 #define STYLE_STACK_32		(2U * 1024U * 1024U)
 
+/* The most threads BROWSER_LAYOUT_THREADS may ask for, and the most it may ask for a processor. */
+#define STYLE_FORK_MOST		256U
+#define STYLE_FORK_PER_CPU	4U
+
 /* The stack of a thread of the layout's fork-join pool: it runs parts of the tree no taller than a bound, so it needs less. */
 #define STYLE_FORK_STACK_64	(2U * 1024U * 1024U)
 #define STYLE_FORK_STACK_32	(512U * 1024U)
@@ -327,25 +331,31 @@ style_fork_configure(void)
 	const char *setting;
 	unsigned long number;
 	unsigned processors;
+	unsigned limit;
 	unsigned most;
 	size_t stack;
 	char *end;
+	int error;
 
 	/* One fewer thread than processors, none on a machine with one or when the system cannot tell. */
 	processors = 0U;
-	if (wb_os_processor_count(&processors) != 0)
+	error = wb_os_processor_count(&processors);
+	if (error != 0)
 		processors = 0U;
 	most = 0U;
 	if (processors >= 2U)
 		most = processors - 1U;
 
-	/* The setting of the environment replaces it when it is a number. */
+	/* The setting of the environment replaces it when it is a number (not a negative one), up to a few threads for each processor. */
+	limit = STYLE_FORK_MOST;
+	if (processors != 0U && processors * STYLE_FORK_PER_CPU < limit)
+		limit = processors * STYLE_FORK_PER_CPU;
 	setting = getenv("BROWSER_LAYOUT_THREADS");
-	if (setting != NULL && setting[0] != '\0') {
+	if (setting != NULL && setting[0] != '\0' && setting[0] != '-') {
 		number = strtoul(setting, &end, 10);
 		if (*end == '\0') {
-			most = 65535U;
-			if (number < 65535UL)
+			most = limit;
+			if (number < (unsigned long)limit)
 				most = (unsigned)number;
 		}
 	}

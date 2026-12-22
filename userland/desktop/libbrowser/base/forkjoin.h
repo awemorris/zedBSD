@@ -28,6 +28,22 @@
  * its caller gave for the tasks the caller runs, and 1 to the number of
  * threads for a pool thread (the same number for the thread's whole life).
  * Tasks keep their per-thread state by lane.
+ *
+ * Two rules the users of the pool keep:
+ *
+ *  - A pool thread has its own lane, but the callers choose theirs, and
+ *    callers that run groups at the same time (such as the style threads of
+ *    two views) may all give lane 0: a lane is exclusive among the pool's
+ *    threads, not among callers.  State kept by lane must therefore belong
+ *    to the build of the outermost group (made by its caller and handed to
+ *    the tasks through the context) or be thread-local, not be a table
+ *    shared by every caller.
+ *  - A group's tasks may run on a pool thread, whose stack is the stack
+ *    given to wb_fork_configure (2 MiB, 512 KiB where the address space is
+ *    small), whatever the depth of the group: the pool hands the shallowest
+ *    groups out first, so even the tasks of an outermost group may land
+ *    there.  A task that needs more stack than that must not be put in a
+ *    group; its caller runs it directly.
  */
 
 #ifndef KEILAND_BROWSER_BASE_FORKJOIN_H
@@ -45,7 +61,11 @@ typedef int (*wb_fork_task)(void *context, size_t index, unsigned lane);
 
 /*
  * Configures the process's pool, once (the first call wins; a later one
- * reports EBUSY): the stack of the pool's threads (0 for the system's), how
+ * reports EBUSY), before any thread uses the pool: the configuring thread
+ * and the threads that go on to use the pool must be ordered (the threads
+ * are started, or synchronised, after the call returned), since a call made
+ * while another thread configures reports EBUSY at once and the number of
+ * lanes is read only after the configuration is over.  The stack of the pool's threads (0 for the system's), how
  * many threads there may be at most (0: none, every group runs on its
  * caller) and a call each thread makes first on itself (may be NULL).
  * Reports 0, ENOTSUP (the program gave no threads yet), ENOMEM or EBUSY.
@@ -76,22 +96,26 @@ unsigned wb_fork_idle(void);
 /*
  * Reports the nanoseconds from handing a group to the pool until a thread
  * of it runs a task, measured on the first call (a few empty groups) and
- * kept.  Reports 0 when the pool has no thread.
+ * kept.  A measure made while the pool was busy (too few answers) is not
+ * kept: the call reports what it saw and the next call measures again.
+ * Reports 0 when the pool has no thread.
  */
 uint64_t wb_fork_wake_cost(void);
 
 /*
  * Turns the short wait of an idle thread on (on is not 0) or off (the
- * default): a thread that found no task polls a little while for one before
- * it sleeps, which spares the wake of the system when groups follow each
- * other quickly.
+ * default): a thread that found no task polls a little while for a group
+ * to be handed to the pool before it sleeps, which spares the wake of the
+ * system when groups follow each other quickly.  A group counts the polling
+ * threads as threads that need no wake.
  */
 void wb_fork_spin(int on);
 
 /*
  * Ends the pool's threads and forgets the configuration (the next
- * wb_fork_configure makes a new pool).  Called when no group runs, by a
- * program that wants the threads gone or by a test.
+ * wb_fork_configure makes a new pool).  Must not be called while any other
+ * call of the pool is under way on any thread: it is for a program that
+ * wants the threads gone when no group runs, or for a test.
  */
 void wb_fork_shutdown(void);
 

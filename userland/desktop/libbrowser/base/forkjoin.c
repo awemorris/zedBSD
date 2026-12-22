@@ -43,9 +43,17 @@
 #define FORK_PROBE_MAKING	1
 #define FORK_PROBE_MADE		2
 
-/* How many empty groups the measure runs (the first one only starts the thread), and how long a probe task waits for another thread, in nanoseconds. */
+/*
+ * How many empty groups the measure runs at most (the first one it runs only
+ * starts the thread), how many samples make a measure worth keeping (half of
+ * the groups that can give one), how long a probe task waits for another
+ * thread, and how long the groups of the measure may take together, in
+ * nanoseconds.
+ */
 #define FORK_PROBE_ROUNDS	8U
+#define FORK_PROBE_ENOUGH	4U
 #define FORK_PROBE_WAIT_NS	2000000ULL
+#define FORK_PROBE_BUDGET_NS	4000000ULL
 
 /* What the measure reports when no thread answered in time: the wait it gave up after. */
 #define FORK_PROBE_LATE_NS	FORK_PROBE_WAIT_NS
@@ -91,11 +99,15 @@ struct fork_worker {
  * configuration (most, stack, enter, workers).  Under lock: the list of the
  * groups (first, last), the threads made (started, whether making one
  * failed), the threads asleep (idle) and the wakes sent that no thread took
- * yet (pending), ending, and the measure of the wake's cost.  work is
- * signalled to wake a sleeping thread, joined is broadcast when a group is
- * finished and when the measure is.  lanes is atomic: 1 plus the threads
- * there may be.  registered is the number of groups in the list, atomic so
- * that a polling thread reads it without the lock.
+ * yet (pending), the threads that poll (spinning) and the ones of them a
+ * group counted on (spin_taken), the threads to be made (start_want) and
+ * whether a caller is making them (starting), ending, and the measure of the
+ * wake's cost.  work is signalled to wake a sleeping thread, joined is
+ * broadcast when a group is finished and when the measure is.  lanes is
+ * atomic: 1 plus the threads there may be.  registered is the number of
+ * groups in the list, atomic so that a task reads it without the lock.
+ * generation is atomic and counts the groups linked, so that a polling
+ * thread sees a new one without the lock.
  */
 struct fork_pool {
 	int state;
@@ -113,10 +125,15 @@ struct fork_pool {
 	int start_failed;
 	unsigned idle;
 	unsigned pending;
+	unsigned spinning;
+	unsigned spin_taken;
+	unsigned start_want;
+	int starting;
 	int ending;
 	int probe_state;
 	uint64_t wake_ns;
 	unsigned registered;
+	unsigned generation;
 };
 
 /* The process's pool, all zero (not configured) until wb_fork_configure. */
@@ -141,13 +158,13 @@ struct fork_probe {
 static size_t fork_work(struct fork_group *group, size_t slot, unsigned lane);
 static void fork_fail(struct fork_group *group, size_t index, int error);
 static struct fork_group *fork_pick(struct fork_pool *pool, size_t *slot);
-static void fork_publish(struct fork_pool *pool, struct fork_group *group);
-static void fork_start_workers(struct fork_pool *pool, size_t want);
+static int fork_publish(struct fork_pool *pool, struct fork_group *group);
+static void fork_start_workers(struct fork_pool *pool);
 static void fork_worker_main(void *argument);
-static void fork_poll(struct fork_pool *pool);
+static void fork_poll(struct fork_pool *pool, unsigned seen);
 static void fork_unlink(struct fork_pool *pool, struct fork_group *group);
 static int fork_probe_task(void *context, size_t index, unsigned lane);
-static uint64_t fork_probe_measure(void);
+static uint64_t fork_probe_measure(int *enough);
 
 /*
  * Configures the process's pool, once: the first call wins and a later one
@@ -254,6 +271,7 @@ wb_fork_run(
 	size_t handled;
 	size_t slot;
 	unsigned lanes;
+	int start;
 	int state;
 	int error;
 
@@ -284,9 +302,13 @@ wb_fork_run(
 	/* Links the group and wakes or makes the threads it can use. */
 	wb_mutex_lock(&pool->lock);
 
-	fork_publish(pool, &group);
+	start = fork_publish(pool, &group);
 
 	wb_mutex_unlock(&pool->lock);
+
+	/* The threads the group has no thread for, made outside the lock. */
+	if (start)
+		fork_start_workers(pool);
 
 	/* Takes tasks of the group, like the threads do. */
 	slot = portable_atomic_fetch_add(&group.cursor, 1U, PORTABLE_RELAXED);
@@ -324,12 +346,13 @@ wb_fork_idle(void)
 	if (state != FORK_READY)
 		return 0U;
 
-	/* The sleeping threads that no wake was sent to, and the threads that may still be made. */
+	/* The sleeping and the polling threads that nothing was sent to, and the threads that may still be made. */
 	wb_mutex_lock(&pool->lock);
 
 	waiting = 0U;
 	if (pool->idle > pool->pending)
 		waiting = pool->idle - pool->pending;
+	waiting += pool->spinning - pool->spin_taken;
 	more = 0U;
 	if (!pool->start_failed)
 		more = pool->most - pool->started;
@@ -350,6 +373,8 @@ wb_fork_wake_cost(void)
 	struct fork_pool *pool;
 	uint64_t cost;
 	unsigned lanes;
+	int waited;
+	int enough;
 	int state;
 
 	/* A pool without threads has no wake. */
@@ -364,9 +389,12 @@ wb_fork_wake_cost(void)
 	/* The first caller measures; the others wait for it, or read what it kept. */
 	wb_mutex_lock(&pool->lock);
 
-	while (pool->probe_state == FORK_PROBE_MAKING)
+	waited = 0;
+	while (pool->probe_state == FORK_PROBE_MAKING) {
 		wb_cond_wait(&pool->joined, &pool->lock);
-	if (pool->probe_state == FORK_PROBE_MADE) {
+		waited = 1;
+	}
+	if (pool->probe_state == FORK_PROBE_MADE || waited) {
 		cost = pool->wake_ns;
 		wb_mutex_unlock(&pool->lock);
 		return cost;
@@ -376,13 +404,16 @@ wb_fork_wake_cost(void)
 	wb_mutex_unlock(&pool->lock);
 
 	/* The measure runs outside the lock, with groups of its own. */
-	cost = fork_probe_measure();
+	enough = 0;
+	cost = fork_probe_measure(&enough);
 
-	/* Keeps the answer for every later call and tells the ones that waited. */
+	/* Keeps a measure that had enough samples for every later call, drops one made while the pool was busy, and tells the ones that waited. */
 	wb_mutex_lock(&pool->lock);
 
 	pool->wake_ns = cost;
-	pool->probe_state = FORK_PROBE_MADE;
+	pool->probe_state = FORK_PROBE_NONE;
+	if (enough)
+		pool->probe_state = FORK_PROBE_MADE;
 	wb_cond_broadcast(&pool->joined);
 
 	wb_mutex_unlock(&pool->lock);
@@ -507,10 +538,12 @@ fork_fail(
 	int error)
 {
 	struct fork_pool *pool;
+	unsigned registered;
 
 	/* A group that runs on its caller alone has no other thread to tell. */
 	pool = &fork_pool;
-	if (portable_atomic_load(&pool->registered, PORTABLE_ACQUIRE) == 0U) {
+	registered = portable_atomic_load(&pool->registered, PORTABLE_ACQUIRE);
+	if (registered == 0U) {
 		if (group->error == 0 || index < group->error_index) {
 			group->error = error;
 			group->error_index = index;
@@ -576,10 +609,12 @@ fork_pick(
 
 /*
  * Links a group in the pool's list and sends it help (under the lock): the
- * sleeping threads are woken, one for each task the caller will not take
- * itself, and for the tasks that still have no thread, threads are made.
+ * polling threads and then the sleeping threads are counted on (the sleeping
+ * ones are woken), one for each task the caller will not take itself, and
+ * the tasks that still have no thread are added to the threads to be made.
+ * Reports whether the caller is to make them (once the lock is let go).
  */
-static void
+static int
 fork_publish(
 	struct fork_pool *pool,
 	struct fork_group *group)
@@ -587,8 +622,9 @@ fork_publish(
 	size_t remaining;
 	size_t wakes;
 	unsigned waiting;
+	unsigned polling;
 
-	/* The group goes last in the list. */
+	/* The group goes last in the list, and the polling threads see a new one. */
 	group->previous = pool->last;
 	group->next = NULL;
 	if (pool->last != NULL)
@@ -597,9 +633,18 @@ fork_publish(
 		pool->first = group;
 	pool->last = group;
 	portable_atomic_add_fetch(&pool->registered, 1U, PORTABLE_RELEASE);
+	portable_atomic_add_fetch(&pool->generation, 1U, PORTABLE_RELEASE);
 
 	/* The caller takes one task, the others may go to threads. */
 	remaining = group->count - 1U;
+
+	/* The threads that poll take a task without a wake, each counted on once. */
+	polling = pool->spinning - pool->spin_taken;
+	wakes = remaining;
+	if (wakes > polling)
+		wakes = polling;
+	pool->spin_taken += (unsigned)wakes;
+	remaining -= wakes;
 
 	/* A wake for each sleeping thread that has none yet, up to the tasks left. */
 	waiting = 0U;
@@ -615,44 +660,62 @@ fork_publish(
 		wakes--;
 	}
 
-	/* A thread more for each task that no thread was woken for. */
-	if (remaining > 0U)
-		fork_start_workers(pool, remaining);
+	/* A thread more for each task that no thread was counted on; one caller makes them all. */
+	if (remaining == 0U || pool->start_failed || pool->started >= pool->most)
+		return 0;
+	pool->start_want += (unsigned)remaining;
+	if (pool->starting)
+		return 0;
+	pool->starting = 1;
+	return 1;
 }
 
 /*
- * Makes up to want threads (under the lock), as many as the pool may
- * have.  A thread that cannot be made ends the making for good: the pool
- * keeps the threads it has.
+ * Makes the threads the groups asked for, as many as the pool may have, one
+ * after the other and outside the lock (only one caller does it at a time,
+ * which keeps the lanes without a hole).  A thread that cannot be made ends
+ * the making for good: the pool keeps the threads it has.
  */
 static void
 fork_start_workers(
-	struct fork_pool *pool,
-	size_t want)
+	struct fork_pool *pool)
 {
 	struct fork_worker *worker;
 	int error;
 
 	/* One thread at a time, while there are tasks without one. */
-	while (want > 0U && pool->started < pool->most && !pool->start_failed) {
+	wb_mutex_lock(&pool->lock);
+
+	while (pool->start_want > 0U && pool->started < pool->most && !pool->start_failed) {
+		pool->start_want--;
 		worker = &pool->workers[pool->started];
 		worker->lane = pool->started + 1U;
+
+		wb_mutex_unlock(&pool->lock);
+
 		error = wb_thread_start("browser-fork", pool->stack, fork_worker_main, worker, &worker->thread);
+
+		wb_mutex_lock(&pool->lock);
+
 		if (error != 0) {
 			/* The lanes the groups may use are the threads there are. */
 			pool->start_failed = 1;
 			portable_atomic_store(&pool->lanes, 1U + pool->started, PORTABLE_RELEASE);
-			return;
+			break;
 		}
 		pool->started++;
-		want--;
 	}
+	pool->start_want = 0U;
+	pool->starting = 0;
+
+	wb_mutex_unlock(&pool->lock);
 }
 
 /*
  * The loop of a thread of the pool: takes a task of the shallowest group
- * that has one and runs the tasks of that group while it can, sleeps when
- * no group has a task, and ends when the pool ends.
+ * that has one and runs the tasks of that group while it can, polls for a
+ * new group once and sleeps when no group has a task, and ends when the pool
+ * ends.
  */
 static void
 fork_worker_main(
@@ -663,6 +726,8 @@ fork_worker_main(
 	struct fork_pool *pool;
 	size_t handled;
 	size_t slot;
+	unsigned seen;
+	int spin;
 	int polled;
 
 	/* The pool and the call the pool asked each thread to make first. */
@@ -697,15 +762,22 @@ fork_worker_main(
 			continue;
 		}
 
-		/* No task: first a short poll when it is on, once, then the sleep. */
-		if (!polled && portable_atomic_load(&fork_spin, PORTABLE_RELAXED) != 0) {
+		/* No task: first a short poll for a new group when it is on, once, then the sleep. */
+		spin = portable_atomic_load(&fork_spin, PORTABLE_RELAXED);
+		if (!polled && spin != 0) {
 			polled = 1;
+			seen = portable_atomic_load(&pool->generation, PORTABLE_RELAXED);
+			pool->spinning++;
 
 			wb_mutex_unlock(&pool->lock);
 
-			fork_poll(pool);
+			fork_poll(pool, seen);
 
 			wb_mutex_lock(&pool->lock);
+
+			pool->spinning--;
+			if (pool->spin_taken > 0U)
+				pool->spin_taken--;
 			continue;
 		}
 		pool->idle++;
@@ -713,26 +785,29 @@ fork_worker_main(
 		pool->idle--;
 		if (pool->pending > 0U)
 			pool->pending--;
+		polled = 0;
 	}
 	wb_mutex_unlock(&pool->lock);
 }
 
 /*
- * Polls a little while for a group to be linked (the lock is not held).
+ * Polls a little while for a group to be linked after the one the pool had
+ * when the thread began (the lock is not held).
  */
 static void
 fork_poll(
-	struct fork_pool *pool)
+	struct fork_pool *pool,
+	unsigned seen)
 {
 	uint64_t started;
 	uint64_t now;
-	unsigned groups;
+	unsigned generation;
 
 	/* Until a group is linked or the time is up. */
 	started = wb_os_monotonic_ns();
 	for (;;) {
-		groups = portable_atomic_load(&pool->registered, PORTABLE_ACQUIRE);
-		if (groups != 0U)
+		generation = portable_atomic_load(&pool->generation, PORTABLE_ACQUIRE);
+		if (generation != seen)
 			return;
 		now = wb_os_monotonic_ns();
 		if (now - started >= FORK_SPIN_NS)
@@ -776,6 +851,7 @@ fork_probe_task(
 	struct fork_probe *probe;
 	uint64_t started;
 	uint64_t now;
+	int woke;
 
 	UNUSED_PARAMETER(index);
 
@@ -791,7 +867,8 @@ fork_probe_task(
 	/* The caller waits for it, and gives up after a while. */
 	started = now;
 	for (;;) {
-		if (portable_atomic_load(&probe->woke, PORTABLE_ACQUIRE) != 0)
+		woke = portable_atomic_load(&probe->woke, PORTABLE_ACQUIRE);
+		if (woke != 0)
 			return 0;
 		now = wb_os_monotonic_ns();
 		if (now - started >= FORK_PROBE_WAIT_NS)
@@ -801,40 +878,66 @@ fork_probe_task(
 
 /*
  * Measures the wake's cost: the median of the times a pool thread took to
- * begin a task of an empty group of two, over several groups (the first
- * only makes the thread).  Reports the wait the measure gives up after when
- * no thread answered in time.
+ * begin a task of an empty group of two, over several groups (the first one
+ * run only makes the thread).  A group is not run when no thread is free for
+ * it, and the groups stop once they took too long together.  Sets enough
+ * when there were samples enough to keep the answer; reports the wait the
+ * measure gives up after when no thread answered at all.
  */
 static uint64_t
-fork_probe_measure(void)
+fork_probe_measure(
+	int *enough)
 {
 	struct fork_probe probe;
 	uint64_t samples[FORK_PROBE_ROUNDS];
+	uint64_t begun;
+	uint64_t spent;
 	uint64_t held;
 	unsigned count;
 	unsigned round;
+	unsigned made;
 	unsigned left;
 	unsigned right;
+	unsigned free_threads;
+	int woke;
 
 	/* Group after group; each answered one gives a sample. */
 	count = 0U;
+	made = 0U;
+	spent = 0U;
+	*enough = 0;
 	for (round = 0U; round < FORK_PROBE_ROUNDS; round++) {
+		/* A group no thread is free for would only wait out its time. */
+		free_threads = wb_fork_idle();
+		if (free_threads == 0U)
+			continue;
+
 		memset(&probe, 0, sizeof(probe));
 		probe.handed_ns = wb_os_monotonic_ns();
+		begun = probe.handed_ns;
 		(void)wb_fork_run(2U, NULL, fork_probe_task, &probe, 0U);
+		made++;
 
-		/* The first round makes the thread and is not a sample. */
-		if (round == 0U)
+		/* The first group run makes the thread and is not a sample. */
+		if (made == 1U)
 			continue;
-		if (portable_atomic_load(&probe.woke, PORTABLE_ACQUIRE) == 0)
-			continue;
-		samples[count] = probe.woke_ns;
-		count++;
+
+		/* The groups together may take only so long. */
+		spent += wb_os_monotonic_ns() - begun;
+		woke = portable_atomic_load(&probe.woke, PORTABLE_ACQUIRE);
+		if (woke != 0) {
+			samples[count] = probe.woke_ns;
+			count++;
+		}
+		if (spent >= FORK_PROBE_BUDGET_NS)
+			break;
 	}
 
 	/* No answer in time. */
 	if (count == 0U)
 		return FORK_PROBE_LATE_NS;
+	if (count >= FORK_PROBE_ENOUGH)
+		*enough = 1;
 
 	/* The samples in order (a few, so by insertion), and the middle one. */
 	for (left = 1U; left < count; left++) {
