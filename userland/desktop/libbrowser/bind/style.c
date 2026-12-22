@@ -4699,21 +4699,53 @@ style_view_ident(
 	size_t starts[1];
 	size_t ends[1];
 	uint16_t first;
+	uint16_t next;
 
 	if (style_units_parts(view->data, view->length, 1, starts, ends, 0) != 1U)
 		return 0;
+
 	first = view->data[0];
-	if ((first >= '0' && first <= '9') || first == '.' || first == '+' || first == '-')
+	if ((first >= '0' && first <= '9') || first == '.' || first == '+')
 		return 0;
+
+	/* A minus starts a number only before a digit or a point (-a and --a are identifiers). */
+	if (first == '-') {
+		next = view->length > 1U ? view->data[1] : 0;
+		if (next == 0 || (next >= '0' && next <= '9') || next == '.')
+			return 0;
+	}
+
 	return !style_view_is(view, "auto") && !style_view_is(view, "span") && !style_units_wide(view->data, view->length);
 }
 
-/* Tells whether a grid line is the one a line implies when it is left out after another: the same identifier, or auto. */
+/* Tells whether a run of characters has an escape (whose words the join cannot tell apart). */
+static int
+style_view_has_escape(
+	const struct style_view *view)
+{
+	size_t at;
+
+	for (at = 0; at < view->length; at++) {
+		if (view->data[at] == '\\')
+			return 1;
+	}
+
+	return 0;
+}
+
+/*
+ * Tells whether a grid line is the one a line implies when it is left out
+ * after another: the same identifier, or auto.  A line after an escaped
+ * one is never left out, so that reading the join back cannot change it.
+ */
 static int
 style_line_implied(
 	const struct style_view *line,
 	const struct style_view *other)
 {
+	if (style_view_has_escape(other))
+		return 0;
+
 	if (style_view_ident(other))
 		return style_view_same(line, other);
 	return style_view_is(line, "auto");
