@@ -359,8 +359,9 @@ geometry_rect_list_end(
 
 /*
  * Lists the rectangles of an element's boxes in the viewport
- * (getClientRects): one, their union, for an element with a box, and none
- * for one without.
+ * (getClientRects): those the page lists for an inline element (one for
+ * each line, or for each piece of its content when it has no box of its
+ * own), else one for an element with a box, and none for one without.
  */
 int
 bind_get_client_rects(

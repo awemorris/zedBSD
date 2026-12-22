@@ -214,11 +214,7 @@ layout_block(
 	}
 	saved_containing_height = tree->containing_height;
 	saved_height_definite = tree->containing_height_definite;
-	if (!height_definite && box->kind == LAYOUT_BLOCK && box->style->display == CSS_DISPLAY_INLINE &&
-	    box->parent != NULL && box->parent->style->display != CSS_DISPLAY_FLEX &&
-	    box->parent->style->display != CSS_DISPLAY_INLINE_FLEX &&
-	    box->parent->style->display != CSS_DISPLAY_GRID &&
-	    box->parent->style->display != CSS_DISPLAY_INLINE_GRID) {
+	if (!height_definite && layout_inline_split(box)) {
 		tree->containing_height = saved_containing_height;
 		tree->containing_height_definite = saved_height_definite;
 	} else {
