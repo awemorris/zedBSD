@@ -1114,7 +1114,10 @@ paint_clip_round_span(
 /*
  * Measures how much of a pixel one corner of a clip's rounded rectangle
  * leaves (1 outside the corner's box): the formula of the fragment shader's
- * corner function, which the rectangle clip's own edges do not repeat.
+ * corner function, which the rectangle clip's own edges do not repeat.  The
+ * corner's box reaches from the ellipse's centre out past the rectangle's
+ * edges, so a pixel whose centre is outside the rectangle beside the corner
+ * (a fractional edge) is cut by the curve, not only by the edge's overlap.
  */
 static float
 paint_clip_corner_cover(
@@ -1143,14 +1146,14 @@ paint_clip_corner_cover(
 	if (!(rx > 0.0f) || !(ry > 0.0f))
 		return 1.0f;
 
-	/* The ellipse's centre, by the side the corner is on, and the corner's box between it and the corner. */
+	/* The ellipse's centre, by the side the corner is on, and the corner's box from it out on that side. */
 	far_x = corner == CSS_TOP_RIGHT || corner == CSS_BOTTOM_RIGHT;
 	far_y = corner == CSS_BOTTOM_RIGHT || corner == CSS_BOTTOM_LEFT;
 	ex = far_x ? round->right - rx : round->left + rx;
 	ey = far_y ? round->bottom - ry : round->top + ry;
-	if (far_x ? (cx < ex || cx >= round->right) : (cx < round->left || cx >= ex))
+	if (far_x ? cx < ex : cx >= ex)
 		return 1.0f;
-	if (far_y ? (cy < ey || cy >= round->bottom) : (cy < round->top || cy >= ey))
+	if (far_y ? cy < ey : cy >= ey)
 		return 1.0f;
 
 	/* The distance of the centre to the ellipse to first order, as a ramp of half a pixel each side of the curve. */

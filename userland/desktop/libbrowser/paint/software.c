@@ -3356,9 +3356,8 @@ software_clip_plain(
 			if (!(rx > 0.0f) || !(ry > 0.0f))
 				continue;
 
-			/* A corner's box holds the centres from its side to its ellipse's centre, as paint_clip_cover tests them. */
-			if (corner == CSS_TOP_LEFT || corner == CSS_TOP_RIGHT ? (centre < round->top || centre >= round->top + ry) :
-			    (centre < round->bottom - ry || centre >= round->bottom))
+			/* A corner's box holds the centres from its ellipse's centre out past its side, as paint_clip_cover tests them. */
+			if (corner == CSS_TOP_LEFT || corner == CSS_TOP_RIGHT ? centre >= round->top + ry : centre < round->bottom - ry)
 				continue;
 			if (corner == CSS_TOP_LEFT || corner == CSS_BOTTOM_LEFT) {
 				if (round->left + rx > *from)
