@@ -219,6 +219,8 @@ struct view_prefetch_script {
 	int arrived;
 	/* A preload (late is PAGE_SCAN_PRELOAD) the page keeps a place for while it is on its way (NULL once it ended or the page let it go). */
 	struct page_prefetched *pending;
+	/* The next of the view's preloads kept for a page after its load let the list of the load go (view->preloads). */
+	struct view_prefetch_script *next;
 	int error;
 	int status;
 	struct wb_buffer mime;
@@ -335,6 +337,12 @@ struct browser_view {
 	struct page *parsing_feeding;
 	struct page *parsing_dead;
 	struct wb_vector prefetches;
+	/*
+	 * The preloads of pages whose load is over or gone, still on their way
+	 * to a script that page adds: the page's end or the preload's own end
+	 * lets each go (a new load does not, as the page it was for may stay).
+	 */
+	struct view_prefetch_script *preloads;
 	size_t prefetch_waiting;
 	struct wb_buffer title;
 	struct browser_callbacks callbacks;
@@ -510,8 +518,10 @@ static int view_prefetch_start(struct browser_view *view, const unsigned char *b
 static void view_prefetch_arrived(void *context, struct net_request *request);
 static void view_prefetch_hand(struct page *page, struct view_prefetch_script *script);
 static void view_prefetch_clear(struct browser_view *view);
-static void view_prefetch_settle(struct browser_view *view);
+static int view_prefetch_unkeep(struct browser_view *view, struct view_prefetch_script *script);
 static void view_prefetch_free(struct wb_vector *scripts);
+static void view_prefetch_free_one(struct view_prefetch_script *script);
+static void view_preloads_free(struct browser_view *view, int all);
 static size_t view_parse_cut(const struct browser_view *view, int *complete);
 static int view_parse_due(const struct browser_view *view);
 static void view_parse_advance(struct browser_view *view);
@@ -702,6 +712,7 @@ browser_view_create(
 	made->has_focus = 1;
 	wb_buffer_init(&made->title);
 	wb_vector_init(&made->prefetches, sizeof(struct view_prefetch_script *));
+	made->preloads = NULL;
 	if (options->callbacks != NULL)
 		made->callbacks = *options->callbacks;
 
@@ -885,10 +896,11 @@ browser_view_destroy(
 	/* The iframes' threads ended with the pages; their clients, then the loader, once no page uses it, then the view. */
 	if (view->front != NULL)
 		view_frames_close(view_front_frames(view->front));
+	view_prefetch_free(&view->prefetches);
+	view_preloads_free(view, 1);
 	if (view->loader != NULL)
 		page_net_destroy(view->loader);
 	wb_buffer_release(&view->title);
-	view_prefetch_free(&view->prefetches);
 
 	/*
 	 * The statistics lock goes last: the threads of other agents' frames take
@@ -6671,12 +6683,9 @@ view_prefetch_arrived(
 	struct page_prefetched *pending;
 	const struct net_response *response;
 	const unsigned char *bytes;
-	struct wb_buffer mime;
-	struct wb_buffer headers;
-	struct wb_buffer body;
 	const char *url;
-	char *final_url;
 	size_t length;
+	int kept;
 	int error;
 
 	/* The request is over: its error, or its body (of any status, as reading it at once gives) with the status and the type a sheet is checked by. */
@@ -6704,22 +6713,19 @@ view_prefetch_arrived(
 	if (script->late != PAGE_SCAN_PRELOAD)
 		script->view->prefetch_waiting--;
 
-	/* A preload the page keeps a place for fills it; the script waiting for it goes on, which may let the entry go, so what it brought is taken from the entry first. */
+	/*
+	 * A preload the page keeps a place for fills it, which takes what it
+	 * brought.  The script waiting for it goes on, and may start a new load
+	 * that lets the view's lists go: one kept for its page leaves the view's
+	 * preloads first and goes after; one of the load under way is not
+	 * touched after.
+	 */
 	if (script->pending != NULL) {
 		pending = script->pending;
-		mime = script->mime;
-		headers = script->headers;
-		body = script->bytes;
-		final_url = script->final_url;
-		wb_buffer_init(&script->mime);
-		wb_buffer_init(&script->headers);
-		wb_buffer_init(&script->bytes);
-		script->final_url = NULL;
-		page_prefetched_fill(pending, final_url, error, script->status, wb_buffer_string(&mime), (const char *)headers.data, headers.length, body.data, body.length);
-		wb_buffer_release(&mime);
-		wb_buffer_release(&headers);
-		wb_buffer_release(&body);
-		free(final_url);
+		kept = view_prefetch_unkeep(script->view, script);
+		page_prefetched_fill(pending, &script->final_url, error, script->status, &script->mime, &script->headers, &script->bytes);
+		if (kept)
+			view_prefetch_free_one(script);
 		return;
 	}
 
@@ -6734,8 +6740,8 @@ view_prefetch_hand(
 	struct page *page,
 	struct view_prefetch_script *script)
 {
-	(void)page_add_prefetched(page, script->location, script->final_url, script->error, script->status, wb_buffer_string(&script->mime),
-	    (const char *)script->headers.data, script->headers.length, script->bytes.data, script->bytes.length, script->late == PAGE_SCAN_PRELOAD);
+	(void)page_add_prefetched(page, script->location, &script->final_url, script->error, script->status, &script->mime, &script->headers, &script->bytes,
+	    script->late == PAGE_SCAN_PRELOAD);
 	wb_buffer_release(&script->mime);
 	wb_buffer_release(&script->headers);
 	wb_buffer_release(&script->bytes);
@@ -6883,7 +6889,7 @@ view_parse_advance(
 	view->finishing_since = view_clock();
 	view->parsing = NULL;
 	view->parsing_url = NULL;
-	view_prefetch_settle(view);
+	view_prefetch_clear(view);
 }
 
 /* Lets the document that is parsed go, with its page. */
@@ -6972,53 +6978,85 @@ view_parse_timeout(
 	return (int)wait;
 }
 
-/* Lets the resources fetched ahead go, cancelling the requests still running. */
+/*
+ * Lets the resources fetched ahead for the load go, cancelling the requests
+ * still running, but the preloads a page keeps a place for: those go to the
+ * view's preloads, and their page or their end lets them go (the page may
+ * stay: a new document may fail, or be kept for the history).
+ */
 static void
 view_prefetch_clear(
 	struct browser_view *view)
 {
-	/* The entries, with their requests cancelled; the list stays for the next load. */
-	view_prefetch_free(&view->prefetches);
+	struct view_prefetch_script *script;
+	size_t index;
+
+	/* The preloads that ended or whose page went, which nothing points at now. */
+	view_preloads_free(view, 0);
+
+	/* Each entry: kept for its page while on its way, else let go. */
+	for (index = 0; index < view->prefetches.count; index++) {
+		script = *(struct view_prefetch_script **)wb_vector_at(&view->prefetches, index);
+		if (script->pending != NULL) {
+			script->next = view->preloads;
+			view->preloads = script;
+		} else {
+			view_prefetch_free_one(script);
+		}
+	}
+
+	/* The list is empty for the next load. */
+	wb_vector_release(&view->prefetches);
 	wb_vector_init(&view->prefetches, sizeof(struct view_prefetch_script *));
 
 	/* None is waited for. */
 	view->prefetch_waiting = 0;
 }
 
-/*
- * Lets go of the scripts and sheets fetched ahead once the document is parsed,
- * except the preloads still on their way: a script the page adds takes them
- * when they come (they go with the next load, or with the page).
- */
-static void
-view_prefetch_settle(
-	struct browser_view *view)
+/* Takes a script out of the view's preloads: 1 when it was there (the caller then frees it), 0 when it is of the load under way. */
+static int
+view_prefetch_unkeep(
+	struct browser_view *view,
+	struct view_prefetch_script *script)
 {
-	struct view_prefetch_script *script;
-	struct wb_vector keep;
-	struct wb_vector rest;
-	size_t index;
-	int error;
+	struct view_prefetch_script **link;
 
-	/* Each one: kept while its preload is on its way, else let go. */
-	wb_vector_init(&keep, sizeof(struct view_prefetch_script *));
-	wb_vector_init(&rest, sizeof(struct view_prefetch_script *));
-	for (index = 0; index < view->prefetches.count; index++) {
-		script = *(struct view_prefetch_script **)wb_vector_at(&view->prefetches, index);
-		error = 1;
-		if (script->pending != NULL)
-			error = wb_vector_push(&keep, &script);
-		if (error != 0)
-			(void)wb_vector_push(&rest, &script);
+	/* Each kept preload, by the link to it. */
+	for (link = &view->preloads; *link != NULL; link = &(*link)->next) {
+		if (*link == script) {
+			*link = script->next;
+			script->next = NULL;
+			return 1;
+		}
 	}
 
-	/* One that fits neither list is lost with its list; the others go. */
-	wb_vector_release(&view->prefetches);
-	view->prefetches = keep;
-	view_prefetch_free(&rest);
+	/* Not kept. */
+	return 0;
+}
 
-	/* None is waited for. */
-	view->prefetch_waiting = 0;
+/*
+ * Frees the view's preloads: the ones that ended or whose page went, or all
+ * (a pending one's page entry then hears that it was let go).
+ */
+static void
+view_preloads_free(
+	struct browser_view *view,
+	int all)
+{
+	struct view_prefetch_script **link;
+	struct view_prefetch_script *script;
+
+	/* Each kept preload, by the link to it. */
+	link = &view->preloads;
+	while (*link != NULL) {
+		script = *link;
+		if (!all && script->pending != NULL) {
+			link = &script->next;
+			continue;
+		}
+		*link = script->next;
+		view_prefetch_free_one(script);
+	}
 }
 
 /* Frees a list of scripts fetched ahead and the list's storage, cancelling their requests still running (their callbacks are not called). */
@@ -7029,23 +7067,31 @@ view_prefetch_free(
 	struct view_prefetch_script *script;
 	size_t index;
 
-	/* Each script: its request, its location and bytes. */
+	/* Each script. */
 	for (index = 0; index < scripts->count; index++) {
 		script = *(struct view_prefetch_script **)wb_vector_at(scripts, index);
-		if (script->pending != NULL)
-			page_prefetched_cancel(script->pending);
-		if (script->request != NULL)
-			page_net_cancel(script->request);
-		free(script->location);
-		free(script->final_url);
-		wb_buffer_release(&script->mime);
-		wb_buffer_release(&script->headers);
-		wb_buffer_release(&script->bytes);
-		free(script);
+		view_prefetch_free_one(script);
 	}
 
 	/* The list's storage. */
 	wb_vector_release(scripts);
+}
+
+/* Frees a script fetched ahead: its page entry hears it was let go, its request still running is cancelled (its callback is not called), and its location and bytes go. */
+static void
+view_prefetch_free_one(
+	struct view_prefetch_script *script)
+{
+	if (script->pending != NULL)
+		page_prefetched_cancel(script->pending);
+	if (script->request != NULL)
+		page_net_cancel(script->request);
+	free(script->location);
+	free(script->final_url);
+	wb_buffer_release(&script->mime);
+	wb_buffer_release(&script->headers);
+	wb_buffer_release(&script->bytes);
+	free(script);
 }
 
 /* Stops the page being fetched, if any; report tells the load callback. */
