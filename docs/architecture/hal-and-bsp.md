@@ -257,10 +257,12 @@ The HAL manages page tables and hardware address translations:
     the direct map's address. On riscv64 the hart orders its stores
     (`fence rw, rw`) before its own and the remote `fence.i`. `HAL_SPACE_ISYNCED`
     is a hint the kernel adds when the frames' bytes have not changed since
-    an earlier executable mapping of them in any space: arm64 then skips the
-    synchronization when every CPU's instruction cache is PIPT or has DIC
-    (a VIPT instruction cache is not trusted), riscv64 skips its fence.i on
-    every hart, and other ports ignore it. The kernel keeps the knowledge
+    an earlier executable mapping of them in any space: arm64 and riscv64
+    skip the synchronization, since theirs holds for every address the
+    frame is later fetched through (arm64 invalidates by address only where
+    every CPU's instruction cache is PIPT, otherwise whole or not at all
+    with DIC; riscv64 runs fence.i on every hart), and other ports ignore
+    it. The kernel keeps the knowledge
     per page-cache page (`VM_OBJECT_PAGE_ISYNCED` in
     `include/kern/vm-object.h`): every change of the bytes drops it first,
     an executable mapping that synchronized sets it, and no hint is given

@@ -50,10 +50,12 @@
  *
  * Another directed case counts the instruction stream synchronizations of
  * user mappings (sync_executable()): an executable map and a prot that
- * adds execution synchronize, unless HAL_SPACE_ISYNCED is given and the
- * cache type lets an earlier synchronization hold; a mapping that does not
- * execute, or is uncached or a device's, never does; the range it
- * synchronizes is the frames' direct map address.  The rules drawn from
+ * adds execution synchronize, unless HAL_SPACE_ISYNCED is given; a
+ * mapping that does not execute, or is uncached or a device's, never does;
+ * the range it
+ * synchronizes is the frames' direct map address; where the instruction
+ * caches are invalidated whole, a map or a prot of several pages does that
+ * once.  The rules drawn from
  * the cache type (cache-type.h) are checked on their own: how CPUs' types
  * merge, that a CPU whose instruction cache type differs makes the merged
  * type VIPT, and that with no DIC only a PIPT instruction cache is
@@ -128,9 +130,12 @@ static unsigned long sync_calls;
 static uintptr_t sync_last_address;
 static size_t sync_last_size;
 
-/* What arm64_isync_holds_for_frame() answers, and how often it was asked. */
-static int isync_holds_answer;
-static unsigned long isync_holds_calls;
+/*
+ * Which ranges leave the whole invalidation, bit i for the i-th since
+ * sync_calls was cleared, and the whole invalidations.
+ */
+static unsigned sync_whole_answer;
+static unsigned long sync_whole_calls;
 
 /* The size of RAM hal_space_map() checks frames against; none until a case sets it. */
 static size_t pmem_total_size;
@@ -369,19 +374,19 @@ hal_pmem_to_kernel(hal_physaddr_t paddr)
 	return table_host(paddr);
 }
 
-void
-hal_sync_instruction_stream(void *addr, size_t size)
+int
+arm64_sync_instruction_stream_part(void *addr, size_t size)
 {
 	sync_calls++;
 	sync_last_address = (uintptr_t)addr;
 	sync_last_size = size;
+	return (int)((sync_whole_answer >> ((sync_calls - 1U) % 32U)) & 1U);
 }
 
-int
-arm64_isync_holds_for_frame(void)
+void
+arm64_sync_instruction_stream_whole(void)
 {
-	isync_holds_calls++;
-	return isync_holds_answer;
+	sync_whole_calls++;
 }
 
 void
@@ -1347,17 +1352,23 @@ expect_syncs(const char *what, unsigned long wanted, hal_physaddr_t paddr, size_
 		    (unsigned long long)(ARM64_DIRECT_BASE + paddr), size);
 }
 
-/* Synchronizes one range as sync_executable() decides, and counts. */
+/*
+ * Synchronizes one range as sync_executable() decides, and counts.  The
+ * range leaves the whole invalidation, so the answer tells it is still to
+ * be done exactly when the range was synchronized.
+ */
 static void
-check_sync_attr(const char *what, uint32_t attr, int holds, unsigned long wanted, unsigned long holds_asked)
+check_sync_attr(const char *what, uint32_t attr, unsigned long wanted)
 {
+	int whole;
+
 	sync_calls = 0;
-	isync_holds_calls = 0;
-	isync_holds_answer = holds;
-	sync_executable(RAM_BASE, 2 * ARM64_PAGE_SIZE, attr);
+	sync_whole_answer = ~0U;
+	whole = sync_executable(RAM_BASE, 2 * ARM64_PAGE_SIZE, attr);
+	sync_whole_answer = 0;
 	expect_syncs(what, wanted, RAM_BASE, 2 * ARM64_PAGE_SIZE);
-	if (isync_holds_calls != holds_asked)
-		FAIL("%s: the cache type was asked %lu times, wanted %lu", what, isync_holds_calls, holds_asked);
+	if ((unsigned long)whole != wanted)
+		FAIL("%s: left the whole invalidation %d, wanted %lu", what, whole, wanted);
 }
 
 /*
@@ -1365,14 +1376,13 @@ check_sync_attr(const char *what, uint32_t attr, int holds, unsigned long wanted
  * a map that succeeds is removed again.
  */
 static void
-check_sync_map(hal_space_t space, const char *what, uint32_t attr, int holds, unsigned long wanted)
+check_sync_map(hal_space_t space, const char *what, uint32_t attr, unsigned long wanted)
 {
 	void *address;
 	int error;
 
 	address = (void *)(uintptr_t)0x400000U;
 	sync_calls = 0;
-	isync_holds_answer = holds;
 	error = hal_space_map(space, address, RAM_BASE, ARM64_PAGE_SIZE, attr);
 	if (error != HAL_OK) {
 		FAIL("%s: the map failed with %d", what, error);
@@ -1397,21 +1407,18 @@ directed_instruction_stream(void)
 	void *address;
 
 	/* The attributes alone, through the rule every map and prot follows. */
-	check_sync_attr("read only", HAL_SPACE_READ, 0, 0, 0);
-	check_sync_attr("read and write", HAL_SPACE_READ | HAL_SPACE_WRITE, 0, 0, 0);
-	check_sync_attr("hint without execution", HAL_SPACE_READ | HAL_SPACE_ISYNCED, 1, 0, 0);
-	check_sync_attr("executable", HAL_SPACE_READ | HAL_SPACE_EXEC, 0, 1, 0);
-	check_sync_attr("executable, holds but no hint", HAL_SPACE_READ | HAL_SPACE_EXEC, 1, 1, 0);
-	check_sync_attr("executable with the hint, holds",
-	    HAL_SPACE_READ | HAL_SPACE_EXEC | HAL_SPACE_ISYNCED, 1, 0, 1);
-	check_sync_attr("executable with the hint, does not hold",
-	    HAL_SPACE_READ | HAL_SPACE_EXEC | HAL_SPACE_ISYNCED, 0, 1, 1);
-	check_sync_attr("uncached executable", HAL_SPACE_READ | HAL_SPACE_EXEC | HAL_SPACE_NOCACHE, 0, 0, 0);
+	check_sync_attr("read only", HAL_SPACE_READ, 0);
+	check_sync_attr("read and write", HAL_SPACE_READ | HAL_SPACE_WRITE, 0);
+	check_sync_attr("hint without execution", HAL_SPACE_READ | HAL_SPACE_ISYNCED, 0);
+	check_sync_attr("executable", HAL_SPACE_READ | HAL_SPACE_EXEC, 1);
+	check_sync_attr("writable executable", HAL_SPACE_READ | HAL_SPACE_WRITE | HAL_SPACE_EXEC, 1);
+	check_sync_attr("executable with the hint", HAL_SPACE_READ | HAL_SPACE_EXEC | HAL_SPACE_ISYNCED, 0);
+	check_sync_attr("uncached executable", HAL_SPACE_READ | HAL_SPACE_EXEC | HAL_SPACE_NOCACHE, 0);
 	check_sync_attr("uncached executable with the hint",
-	    HAL_SPACE_READ | HAL_SPACE_EXEC | HAL_SPACE_NOCACHE | HAL_SPACE_ISYNCED, 1, 0, 0);
-	check_sync_attr("device executable", HAL_SPACE_READ | HAL_SPACE_EXEC | HAL_SPACE_DEVICE, 0, 0, 0);
+	    HAL_SPACE_READ | HAL_SPACE_EXEC | HAL_SPACE_NOCACHE | HAL_SPACE_ISYNCED, 0);
+	check_sync_attr("device executable", HAL_SPACE_READ | HAL_SPACE_EXEC | HAL_SPACE_DEVICE, 0);
 	check_sync_attr("device executable with the hint",
-	    HAL_SPACE_READ | HAL_SPACE_EXEC | HAL_SPACE_DEVICE | HAL_SPACE_ISYNCED, 1, 0, 0);
+	    HAL_SPACE_READ | HAL_SPACE_EXEC | HAL_SPACE_DEVICE | HAL_SPACE_ISYNCED, 0);
 
 	/* The same through hal_space_map() and hal_space_prot() of a user space. */
 	pmem_total_size = (size_t)(RAM_BASE + RAM_SIZE);
@@ -1423,54 +1430,92 @@ directed_instruction_stream(void)
 		pmem_total_size = 0;
 		return;
 	}
-	check_sync_map(space, "map read only", HAL_SPACE_READ, 0, 0);
-	check_sync_map(space, "map executable", HAL_SPACE_READ | HAL_SPACE_EXEC, 0, 1);
-	check_sync_map(space, "map executable with the hint, holds",
-	    HAL_SPACE_READ | HAL_SPACE_EXEC | HAL_SPACE_ISYNCED, 1, 0);
-	check_sync_map(space, "map executable with the hint, does not hold",
-	    HAL_SPACE_READ | HAL_SPACE_EXEC | HAL_SPACE_ISYNCED, 0, 1);
-	check_sync_map(space, "map uncached executable", HAL_SPACE_READ | HAL_SPACE_EXEC | HAL_SPACE_NOCACHE, 0, 0);
+	check_sync_map(space, "map read only", HAL_SPACE_READ, 0);
+	check_sync_map(space, "map executable", HAL_SPACE_READ | HAL_SPACE_EXEC, 1);
+	check_sync_map(space, "map executable with the hint", HAL_SPACE_READ | HAL_SPACE_EXEC | HAL_SPACE_ISYNCED, 0);
+	check_sync_map(space, "map uncached executable", HAL_SPACE_READ | HAL_SPACE_EXEC | HAL_SPACE_NOCACHE, 0);
 
-	/* Two pages made executable by prot, each synchronized; with the hint and holding, none. */
+	/* Two pages made executable by prot, each synchronized; with the hint, none. */
 	address = (void *)(uintptr_t)0x800000U;
 	if (hal_space_map(space, address, RAM_BASE, 2 * ARM64_PAGE_SIZE, HAL_SPACE_READ) != HAL_OK) {
 		FAIL("the pages for prot could not be mapped");
 	} else {
 		sync_calls = 0;
-		isync_holds_answer = 0;
 		if (hal_space_prot(space, address, 2 * ARM64_PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_EXEC) != HAL_OK)
 			FAIL("prot to executable failed");
 		expect_syncs("prot to executable", 2, RAM_BASE + ARM64_PAGE_SIZE, ARM64_PAGE_SIZE);
 		sync_calls = 0;
-		isync_holds_answer = 1;
 		if (hal_space_prot(space, address, 2 * ARM64_PAGE_SIZE,
 		    HAL_SPACE_READ | HAL_SPACE_EXEC | HAL_SPACE_ISYNCED) != HAL_OK)
 			FAIL("prot to executable with the hint failed");
-		expect_syncs("prot to executable with the hint, holds", 0, RAM_BASE, ARM64_PAGE_SIZE);
+		expect_syncs("prot to executable with the hint", 0, RAM_BASE, ARM64_PAGE_SIZE);
 		sync_calls = 0;
 		if (hal_space_prot(space, address, 2 * ARM64_PAGE_SIZE, HAL_SPACE_READ) != HAL_OK)
 			FAIL("prot to read only failed");
 		expect_syncs("prot to read only", 0, RAM_BASE, ARM64_PAGE_SIZE);
+
+		/* Caches invalidated whole: once for the two pages, by prot and by map. */
+		sync_calls = 0;
+		sync_whole_calls = 0;
+		sync_whole_answer = ~0U;
+		if (hal_space_prot(space, address, 2 * ARM64_PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_EXEC) != HAL_OK)
+			FAIL("prot to executable, whole, failed");
+		expect_syncs("prot to executable, whole", 2, RAM_BASE + ARM64_PAGE_SIZE, ARM64_PAGE_SIZE);
+		if (sync_whole_calls != 1)
+			FAIL("prot of two pages invalidated whole %lu times, wanted 1", sync_whole_calls);
+		sync_whole_calls = 0;
+		if (hal_space_prot(space, address, 2 * ARM64_PAGE_SIZE, HAL_SPACE_READ) != HAL_OK ||
+		    sync_whole_calls != 0)
+			FAIL("prot to read only invalidated whole %lu times", sync_whole_calls);
+		sync_calls = 0;
+		sync_whole_answer = 1U;
+		if (hal_space_prot(space, address, 2 * ARM64_PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_EXEC) != HAL_OK ||
+		    sync_whole_calls != 1)
+			FAIL("prot whose first page left it invalidated whole %lu times", sync_whole_calls);
+		sync_whole_calls = 0;
+		sync_whole_answer = 0;
+		if (hal_space_prot(space, address, 2 * ARM64_PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_EXEC) != HAL_OK ||
+		    sync_whole_calls != 0)
+			FAIL("prot by address invalidated whole %lu times", sync_whole_calls);
 		if (hal_space_unmap(space, address, 2 * ARM64_PAGE_SIZE) != HAL_OK)
 			FAIL("the prot pages could not be unmapped");
 	}
 
+	/* A map whose range leaves it invalidates whole once; none without it. */
+	sync_whole_answer = ~0U;
+	sync_whole_calls = 0;
+	check_sync_map(space, "map executable, whole", HAL_SPACE_READ | HAL_SPACE_EXEC, 1);
+	if (sync_whole_calls != 1)
+		FAIL("an executable map invalidated whole %lu times, wanted 1", sync_whole_calls);
+	sync_whole_calls = 0;
+	check_sync_map(space, "map read only, whole", HAL_SPACE_READ, 0);
+	if (sync_whole_calls != 0)
+		FAIL("a map that does not execute invalidated whole %lu times", sync_whole_calls);
+	sync_whole_answer = 0;
+
 	/* The space goes with every table it took. */
 	hal_space_destroy(space);
 	pmem_total_size = 0;
-	isync_holds_answer = 0;
 	if (pmem_live != live_before || page_table_count != tables_before)
 		FAIL("the user space left %lu pages and %u tables (before %lu and %u)",
 		    pmem_live, (unsigned)page_table_count, live_before, tables_before);
 }
 
-/* The rules drawn from the cache type: the merge of CPUs and what may be skipped. */
+/*
+ * The rules drawn from the cache type: the merge of CPUs, and that every
+ * choice of invalidation holds for any address the frame is fetched
+ * through (by address only with PIPT).
+ */
 static void
 directed_cache_type(void)
 {
+	enum arm64_icache_sync wanted;
 	uint64_t pipt;
 	uint64_t vipt;
 	uint64_t merged;
+	uint64_t ctr;
+	unsigned l1ip;
+	unsigned dic;
 
 	/* RES1, IDC, DIC, lines of 16 words, PIPT; the same with VIPT. */
 	pipt = ((uint64_t)1U << 31) | CTR_IDC | CTR_DIC | ((uint64_t)4U << CTR_DMINLINE_SHIFT) | 4U | CTR_L1IP_PIPT;
@@ -1525,9 +1570,8 @@ directed_cache_type(void)
 	merged = arm64_cache_type_unconfirmed(pipt);
 	if ((merged & (CTR_IDC | CTR_DIC)) != 0 || (merged & CTR_L1IP_MASK) != CTR_L1IP_VIPT)
 		FAIL("the unconfirmed type is %#llx", (unsigned long long)merged);
-	if (arm64_cache_type_isync_holds(merged) ||
-	    arm64_cache_type_icache_sync(merged) != ARM64_ICACHE_SYNC_WHOLE)
-		FAIL("the unconfirmed type lets a synchronization hold or is not invalidated whole");
+	if (arm64_cache_type_icache_sync(merged) != ARM64_ICACHE_SYNC_WHOLE)
+		FAIL("the unconfirmed type is not invalidated whole");
 
 	/* DIC needs no invalidation whatever the type; then only PIPT is invalidated by address. */
 	if (arm64_cache_type_icache_sync(pipt) != ARM64_ICACHE_SYNC_NONE ||
@@ -1544,19 +1588,28 @@ directed_cache_type(void)
 	if (arm64_cache_type_icache_sync(arm64_cache_type_merge(pipt & ~CTR_DIC, vipt & ~CTR_DIC)) !=
 	    ARM64_ICACHE_SYNC_WHOLE)
 		FAIL("a PIPT and a VIPT CPU are not invalidated whole");
-	if (!arm64_cache_type_isync_holds(pipt & ~CTR_DIC))
-		FAIL("a synchronization does not hold with PIPT");
-	if (!arm64_cache_type_isync_holds(vipt))
-		FAIL("a synchronization does not hold with DIC");
-	if (arm64_cache_type_isync_holds(vipt & ~CTR_DIC))
-		FAIL("a synchronization holds with VIPT and no DIC");
-	if (arm64_cache_type_isync_holds(arm64_cache_type_merge(pipt & ~CTR_DIC, vipt & ~CTR_DIC)))
-		FAIL("a synchronization holds after a PIPT and a VIPT CPU");
+
+	/* Every L1Ip, with DIC and without: none with DIC, by address only with PIPT, otherwise whole. */
+	for (dic = 0; dic < 2; dic++) {
+		for (l1ip = 0; l1ip < 4; l1ip++) {
+			ctr = (pipt & ~(CTR_DIC | CTR_L1IP_MASK)) | ((uint64_t)l1ip << 14);
+			if (dic != 0) {
+				ctr |= CTR_DIC;
+				wanted = ARM64_ICACHE_SYNC_NONE;
+			} else if ((ctr & CTR_L1IP_MASK) == CTR_L1IP_PIPT) {
+				wanted = ARM64_ICACHE_SYNC_BY_ADDRESS;
+			} else {
+				wanted = ARM64_ICACHE_SYNC_WHOLE;
+			}
+			if (arm64_cache_type_icache_sync(ctr) != wanted)
+				FAIL("L1Ip %u with DIC %u is invalidated as %d, wanted %d", l1ip, dic,
+				    (int)arm64_cache_type_icache_sync(ctr), (int)wanted);
+		}
+	}
 
 	/* The Raspberry Pi 5's Cortex-A76: PIPT, IDC, no DIC. */
-	if (!arm64_cache_type_isync_holds(UINT64_C(0x9444c004)) ||
-	    arm64_cache_type_icache_sync(UINT64_C(0x9444c004)) != ARM64_ICACHE_SYNC_BY_ADDRESS)
-		FAIL("the Cortex-A76's type does not let a synchronization hold");
+	if (arm64_cache_type_icache_sync(UINT64_C(0x9444c004)) != ARM64_ICACHE_SYNC_BY_ADDRESS)
+		FAIL("the Cortex-A76's type is not invalidated by address");
 }
 
 int
