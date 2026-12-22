@@ -169,6 +169,7 @@ box_build_tree(
 	tree->serial = portable_atomic_add_fetch(&box_serial, 1, PORTABLE_RELAXED);
 	tree->cached = cached || previous != NULL;
 	tree->trace = layout_trace_enabled();
+	tree->construct_profile = layout_profile_on();
 	if (previous != NULL)
 		(void)layout_reuse_open(tree, previous);
 	css_engine_set_viewport(css, (float)width / css_engine_base_zoom(css), (float)height / css_engine_base_zoom(css));
@@ -1620,9 +1621,12 @@ box_build_element(
 
 	/* A block the previous tree made, with nothing changed in it, goes under its parent as it is. */
 	if (tree->reuse != NULL && parent != NULL) {
-		started = layout_profile_construct_start();
+		started = 0;
+		if (tree->construct_profile)
+			started = layout_profile_construct_start();
 		box = layout_reuse_take(tree, css, element, parent);
-		layout_profile_construct_add(LAYOUT_CONSTRUCT_REUSE, started);
+		if (tree->construct_profile)
+			layout_profile_construct_add(LAYOUT_CONSTRUCT_REUSE, started);
 		if (box != NULL) {
 			box_append(parent, box);
 			return 0;
@@ -1668,14 +1672,20 @@ box_build_element(
 	/* The image of an <svg>, or of an <object> whose data decoded as an image, is kept for its box. */
 	image = NULL;
 	if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG && tree->image_lookup != NULL) {
-		started = layout_profile_construct_start();
+		started = 0;
+		if (tree->construct_profile)
+			started = layout_profile_construct_start();
 		image = tree->image_lookup(tree->image_context, css, element, style, &unused_density);
-		layout_profile_construct_add(LAYOUT_CONSTRUCT_IMAGE, started);
+		if (tree->construct_profile)
+			layout_profile_construct_add(LAYOUT_CONSTRUCT_IMAGE, started);
 	}
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT && tree->image_lookup != NULL) {
-		started = layout_profile_construct_start();
+		started = 0;
+		if (tree->construct_profile)
+			started = layout_profile_construct_start();
 		image = tree->image_lookup(tree->image_context, css, element, style, &unused_density);
-		layout_profile_construct_add(LAYOUT_CONSTRUCT_IMAGE, started);
+		if (tree->construct_profile)
+			layout_profile_construct_add(LAYOUT_CONSTRUCT_IMAGE, started);
 	}
 
 	/* What kind of box it makes and how it stands. */
@@ -1694,14 +1704,17 @@ box_build_element(
 	 * change), not from the box's copy, whose shared values are the tree's own
 	 * and whose anchor functions are resolved.
 	 */
-	started = layout_profile_construct_start();
+	started = 0;
+	if (tree->construct_profile)
+		started = layout_profile_construct_start();
 	box = box_new(tree, kind, &element->node, style, box_writable(style, &element->node, parent, replaced, out_of_flow, floating, atomic));
 	if (box == NULL) {
 		error = ENOMEM;
 		goto done;
 	}
 	layout_reuse_expand(tree, &element->node);
-	layout_profile_construct_add(LAYOUT_CONSTRUCT_BOX, started);
+	if (tree->construct_profile)
+		layout_profile_construct_add(LAYOUT_CONSTRUCT_BOX, started);
 	box->out_of_flow = out_of_flow;
 	box->floating = floating;
 	box->atomic = atomic;
@@ -1712,9 +1725,12 @@ box_build_element(
 		if (image != NULL)
 			box->image = image;
 		else if (tree->image_lookup != NULL) {
-			started = layout_profile_construct_start();
+			started = 0;
+			if (tree->construct_profile)
+				started = layout_profile_construct_start();
 			box->image = tree->image_lookup(tree->image_context, css, element, box->style, &box->image_density);
-			layout_profile_construct_add(LAYOUT_CONSTRUCT_IMAGE, started);
+			if (tree->construct_profile)
+				layout_profile_construct_add(LAYOUT_CONSTRUCT_IMAGE, started);
 		}
 	}
 
@@ -1754,15 +1770,21 @@ box_build_element(
 
 	/* The styles of the root's descendants are computed ahead, before anything of theirs is asked for. */
 	if (parent == NULL && !is_bare) {
-		started = layout_profile_construct_start();
+		started = 0;
+		if (tree->construct_profile)
+			started = layout_profile_construct_start();
 		layout_ahead_run(tree->ahead, element, style, depth + 1);
-		layout_profile_construct_add(LAYOUT_CONSTRUCT_AHEAD, started);
+		if (tree->construct_profile)
+			layout_profile_construct_add(LAYOUT_CONSTRUCT_AHEAD, started);
 	}
 
 	/* The ::before box, the children, the ::after box, then the fix-ups a block needs. */
-	started = layout_profile_construct_start();
+	started = 0;
+	if (tree->construct_profile)
+		started = layout_profile_construct_start();
 	error = box_build_pseudo(tree, css, element, box, CSS_PSEUDO_ELEMENT_BEFORE);
-	layout_profile_construct_add(LAYOUT_CONSTRUCT_PSEUDO, started);
+	if (tree->construct_profile)
+		layout_profile_construct_add(LAYOUT_CONSTRUCT_PSEUDO, started);
 	if (error != 0)
 		goto done;
 	if (!is_bare) {
@@ -1770,7 +1792,9 @@ box_build_element(
 		if (error != 0)
 			goto done;
 	}
-	started = layout_profile_construct_start();
+	started = 0;
+	if (tree->construct_profile)
+		started = layout_profile_construct_start();
 	error = box_details_content(tree, css, element, box);
 	if (error == 0)
 		error = box_build_pseudo(tree, css, element, box, CSS_PSEUDO_ELEMENT_AFTER);
@@ -1778,7 +1802,8 @@ box_build_element(
 		error = box_first_letter(tree, css, element, box);
 	if (error == 0)
 		error = box_first_line(tree, css, element, box);
-	layout_profile_construct_add(LAYOUT_CONSTRUCT_PSEUDO, started);
+	if (tree->construct_profile)
+		layout_profile_construct_add(LAYOUT_CONSTRUCT_PSEUDO, started);
 	if (error != 0)
 		goto done;
 
@@ -1788,9 +1813,12 @@ box_build_element(
 		if (error != 0)
 			goto done;
 	}
-	started = layout_profile_construct_start();
+	started = 0;
+	if (tree->construct_profile)
+		started = layout_profile_construct_start();
 	error = box_fix_children(tree, box);
-	layout_profile_construct_add(LAYOUT_CONSTRUCT_FIX, started);
+	if (tree->construct_profile)
+		layout_profile_construct_add(LAYOUT_CONSTRUCT_FIX, started);
 	if (error != 0)
 		goto done;
 
@@ -2499,14 +2527,17 @@ box_build_child(
 		return 0;
 
 	/* A text box takes its element's style. */
-	started = layout_profile_construct_start();
+	started = 0;
+	if (tree->construct_profile)
+		started = layout_profile_construct_start();
 	text_box = box_new(tree, LAYOUT_TEXT, child, style, LAYOUT_WRITABLE_NO);
 	if (text_box == NULL)
 		return ENOMEM;
 	text_box->text = text->data.data;
 	text_box->text_length = text->data.length;
 	box_append(box, text_box);
-	layout_profile_construct_add(LAYOUT_CONSTRUCT_TEXT, started);
+	if (tree->construct_profile)
+		layout_profile_construct_add(LAYOUT_CONSTRUCT_TEXT, started);
 	return 0;
 }
 

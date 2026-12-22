@@ -1907,6 +1907,7 @@ enum css_stop {
 	CSS_STOP_ROOT,		/* the root element (its values are the engine's) */
 	CSS_STOP_RECORD,	/* more node marks than a record holds */
 	CSS_STOP_SUPPRESSED,	/* animations were suppressed on the thread (css_animation_off) */
+	CSS_STOP_READONLY,	/* a table the lane may only read while lanes share the engine lacked an entry (css_engine_prepare_element) */
 	CSS_STOPS
 };
 
@@ -2046,6 +2047,45 @@ int css_lane_cascade(struct css_lane *lane, struct dom_element *element, const s
 
 /* Sets where the lane's cascades add their times (NULL: none, the default). */
 void css_lane_set_times(struct css_lane *lane, struct css_cascade_times *times);
+
+/*
+ * Shares an engine among lanes on several threads until css_engine_concurrent_end.  The lanes opened from now on take the
+ * engine's lock around its tables of values (the arena, the kept values, areas and names, the custom property nodes,
+ * the interned values), take the process's lock of the atoms around what they make in the heap (and the URL resolvers),
+ * and only read the class table: an entry it lacks gives the style up (CSS_STOP_READONLY).
+ * Preconditions: on the thread that uses the engine, with no computation of the engine under way and no lane open.
+ * Returns 0, EBUSY (the engine is already shared: nothing changes), or ENOMEM (a lock could not be made: nothing is shared).
+ */
+int css_engine_concurrent_begin(struct css_engine *engine);
+
+/* Ends what css_engine_concurrent_begin began; every lane's cascade is over.  A call without a begin does nothing. */
+void css_engine_concurrent_end(struct css_engine *engine);
+
+/*
+ * Makes the entries a lane's cascade would add for an element to the tables a lane may only read while the engine is
+ * shared: the class table's entry of the element's class attribute (and the hash kept in its string).
+ * On the thread that uses the engine, not while it is shared.  Returns 0 or ENOMEM.
+ */
+int css_engine_prepare_element(struct css_engine *engine, struct dom_element *element);
+
+/*
+ * Tells how many kept styles were dropped or invalidated (css_engine_counts' dropped) since the mark was last set, and
+ * sets the mark to now when set is not 0.  The mark starts at 0.
+ */
+uint64_t css_engine_drops_since(struct css_engine *engine, int set);
+
+/* How many times the lane's cascades took the engine's lock (0 while the engine is not shared). */
+uint64_t css_lane_locks(const struct css_lane *lane);
+
+/* How many times the process's lock of the atoms was taken (only while an engine is shared), from the start of the process. */
+uint64_t css_atom_locks(void);
+
+/* The level of the engine's log of the styles (css_engine_style_log_begin; 0: none). */
+int css_engine_style_log_level(const struct css_engine *engine);
+
+/* Where the engine's own cascades add their times (css_engine_set_times; NULL: none). */
+struct css_cascade_times *css_engine_times(const struct css_engine *engine);
+
 /*
  * Computes the style of an element shown in a copy of the subtree under root (root itself or below it), as an
  * SVG <use> shows the element it names: the selectors see no parent and no sibling of root, it inherits from the

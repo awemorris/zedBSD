@@ -12,7 +12,9 @@
 #include "layout/layout.h"
 #include "layout/ahead.h"
 #include "layout/profile.h"
+#include "base/os-time.h"
 #include "base/stats.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -51,8 +53,10 @@
  *  - stopped, failed: styles the lane gave up or could not make (the elements below them are left to the pass: unvisited)
  *  - hits: styles the engine gave from the ones it kept; consumed: styles computed ahead that were committed
  *  - own: styles the engine computed; of them mispredicted: the slot was predicted kept, or computed from another parent style
- *    (parent_differs); unvisited: no slot (the walk did not reach the element)
+ *    (parent_differs); unvisited: no slot, or one the walk that computes ahead did not reach
  *  - unused: styles computed ahead that were not committed
+ *  - parent_retired: of the own ones in a restyle, the ones the walk that computes ahead did not reach, whose flat parent or host retires
+ *    the styles that inherit from it (the weight of a restyle the walk could not take)
  * The root, which a lane never computes, is among the unvisited ones.
  */
 struct ahead_counts {
@@ -68,19 +72,32 @@ struct ahead_counts {
 	uint64_t lane_differs;
 	uint64_t mispredicted;
 	uint64_t parent_differs;
+	uint64_t parent_retired;
 	uint64_t unused;
 	uint64_t unvisited;
 	uint64_t capped;
 	uint64_t skipped;
+	uint64_t skip_small;
+	uint64_t skip_serial;
 	uint64_t discarded;
 	uint64_t lane_violations;
+	uint64_t forks;
+	uint64_t tasks;
+	uint64_t lanes;
+	uint64_t lane_ns;
+	uint64_t locks;
+	uint64_t atom_locks;
+	uint64_t style_verified;
+	uint64_t style_differ;
 	size_t bytes;
 	uint64_t results_max;
+	int64_t weigh_us;
 	int64_t us;
 };
 
 /* What the walk that computes ahead knows of an element. */
 enum ahead_state {
+	AHEAD_NONE,		/* the walk that computes ahead has not reached it (a slot made by the weighing walk) */
 	AHEAD_ROOT,		/* the root of the pass: its style was given by the walk that keeps the styles */
 	AHEAD_KEPT,		/* the engine keeps a style that is current and the prediction is that the walk gets it */
 	AHEAD_COMPUTED,		/* computed on the lane */
@@ -102,19 +119,56 @@ struct ahead_result {
 	struct css_cascade_record record;
 };
 
-/* An element of the walk that computes ahead (in the arena of the pass). */
+/*
+ * An element of the walk that computes ahead (in the arena of the pass): the weighing walk makes it with what is known
+ * of the element before any style is computed, the walk that computes ahead fills in what it did.
+ */
 struct ahead_slot {
-	const struct dom_element *element;
+	struct dom_element *element;
 	/* The flat parent's slot (the root's own for the root's children). */
 	const struct ahead_slot *parent;
+	/* The first child in the walk's order, the next sibling, and (while the weighing walk builds the list) the last child so far. */
+	struct ahead_slot *first;
+	struct ahead_slot *next;
+	struct ahead_slot *last;
+	/* For a light child given to a slot: its host's slot (unknown_host when it has none); else NULL. */
+	const struct ahead_slot *host;
+	/* The kept style that was current when the pass began (NULL: none), which a style predicted kept is. */
+	const struct css_style *kept;
 	/* The style the children were computed from (NULL: none were). */
 	const struct css_style *children;
 	struct ahead_result *result;
+	/* The weight of the element itself, of its subtree (itself included), and the elements of its subtree (itself included). */
+	uint32_t own;
+	uint32_t sub;
+	uint32_t all;
+	/* Its number in the weighing walk's preorder (the root's first child is 0). */
+	uint32_t order;
+	int depth;
+	/* AHEAD_NONE until the walk that computes ahead reaches it. */
 	unsigned char state;
-	/* Whether the commit of this element retires the styles the engine keeps for what inherits from it. */
+	/* Whether the commit of this element retires the styles the engine keeps for what inherits from it; 1 until it is known (an element not reached does not let its children be predicted kept). */
 	unsigned char retires;
 	unsigned char outcome;
 	unsigned char stop;
+};
+
+/*
+ * What one lane of a pass keeps: the lane itself, whether it was used, the memory its results are in and what it counted
+ * and timed.  The pass adds these up when the lanes are done.
+ */
+struct ahead_lane {
+	/* The lane of the engine (NULL once closed, or when it could not be opened: broken). */
+	struct css_lane *lane;
+	int broken;
+	/* Whether the lane computed anything in the pass. */
+	int used;
+	/* The results of the lane's computations, the copies of buttons' styles, and what else the lane makes: kept until the pass closes. */
+	struct wb_arena arena;
+	int arena_used;
+	/* The parts of the cascades that ran on the lane. */
+	struct css_cascade_times times;
+	struct ahead_counts counts;
 };
 
 /*
@@ -135,25 +189,40 @@ struct layout_ahead {
 	/* The times of the cascade go to the profile (NULL: not measured); whether the parts of the build are measured. */
 	struct css_cascade_times *times;
 	int profile;
+	/* Whether this pass began the engine's log and the engine's times (an outer pass's are left as they are). */
+	int log_owned;
+	int times_owned;
 	/* Whether the walk that computes ahead ran and its slots may be used. */
 	int ran;
 	/* The style and the record of a lane's computation in inline mode; they stay here, not on the stack, which a worker's is small. */
 	struct css_style lane_style;
 	struct css_cascade_record lane_record;
-	/* The walk that computes ahead: its lane (only while it runs), the root, the slots (by element) and the arena they and their results are in. */
-	struct css_lane *lane;
+	/* The lanes of the walk that computes ahead (lane_count of them; NULL before the walk). */
+	struct ahead_lane *lanes;
+	unsigned lane_count;
+	/* The walk that computes ahead: the root, the slots (by element) and the arena they are in. */
 	const struct dom_element *root;
 	struct ahead_slot **table;
 	size_t capacity;
 	size_t count;
 	struct wb_arena arena;
 	int arena_used;
+	/* The bytes the pass took for slots and results, against LAYOUT_AHEAD_BYTES_MAX; atomic, as the lanes add to it at once. */
 	size_t taken;
+	/* The number the weighing walk gives the next slot. */
+	uint32_t order_next;
 	struct ahead_slot root_slot;
 	/* Stands for the slot of a host that was not visited: the styles of its light children are not predicted kept. */
 	struct ahead_slot unknown_host;
 	struct ahead_counts counts;
 };
+
+/*
+ * How the styles are given and how much of the log is asked for, as the environment says: -1 until it was read, then the
+ * value.  They are read once for the process; a race between two readers writes the same value.
+ */
+static int ahead_mode_state = -1;
+static int ahead_log_state = -1;
 
 static enum layout_ahead_mode ahead_mode_read(void);
 static int ahead_log_read(void);
@@ -170,10 +239,17 @@ static struct ahead_slot *ahead_find(struct layout_ahead *ahead, const struct do
 static struct ahead_slot *ahead_slot_new(struct layout_ahead *ahead, const struct dom_element *element, const struct ahead_slot *parent);
 static int ahead_table_grow(struct layout_ahead *ahead);
 static size_t ahead_hash(const struct dom_element *element);
-static void *ahead_alloc(struct layout_ahead *ahead, size_t size, int zero);
-static void ahead_children_walk(struct layout_ahead *ahead, struct dom_node *node, const struct ahead_slot *slot, const struct css_style *style, int depth);
-static void ahead_child(struct layout_ahead *ahead, struct dom_node *node, const struct ahead_slot *slot, const struct css_style *style, const struct ahead_slot *host_slot, int depth);
-static void ahead_element(struct layout_ahead *ahead, struct dom_element *element, const struct ahead_slot *parent_slot, const struct css_style *parent_style, const struct ahead_slot *host_slot, int depth);
+static int ahead_take(struct layout_ahead *ahead, size_t size);
+static void *ahead_alloc(struct wb_arena *arena, size_t size, int zero);
+static void ahead_weigh(struct layout_ahead *ahead, struct dom_element *root, int depth);
+static void ahead_weigh_children(struct layout_ahead *ahead, struct dom_node *node, struct ahead_slot *slot, int depth);
+static void ahead_weigh_child(struct layout_ahead *ahead, struct dom_node *node, struct ahead_slot *slot, const struct ahead_slot *host_slot, int depth);
+static void ahead_weigh_element(struct layout_ahead *ahead, struct dom_element *element, struct ahead_slot *parent_slot, const struct ahead_slot *host_slot, int depth);
+static void ahead_visit(struct layout_ahead *ahead, struct ahead_lane *lc, struct ahead_slot *slot, const struct css_style *parent_style);
+static void ahead_visit_children(struct layout_ahead *ahead, struct ahead_lane *lc, struct ahead_slot *slot, const struct css_style *given);
+static int ahead_child_skipped(const struct layout_ahead *ahead, const struct ahead_slot *slot, const struct ahead_slot *child);
+static void ahead_lanes_join(struct layout_ahead *ahead);
+static void ahead_times_add(struct css_cascade_times *to, const struct css_cascade_times *from);
 static int ahead_children_wanted(const struct layout_ahead *ahead, const struct dom_element *element, const struct css_style *given);
 static void ahead_hash_word(uint64_t *hash, uint32_t value);
 static void ahead_hash_tree(uint64_t *hash, const struct dom_node *root);
@@ -191,8 +267,10 @@ layout_ahead_open(
 	struct layout_ahead **ahead)
 {
 	struct layout_ahead *opened;
+	struct css_cascade_times *current;
 	enum layout_ahead_mode mode;
 	int profile;
+	int level;
 	int log;
 
 	/* Nothing is done when the styles are not computed ahead, no log is asked for and no part of the build is measured. */
@@ -223,14 +301,24 @@ layout_ahead_open(
 		opened->fresh = 1;
 	opened->unknown_host.retires = 1;
 
-	/* The engine's log of the styles given and committed in this pass. */
-	if (log != 0)
-		css_engine_style_log_begin(css, log);
+	/* The root's children are predicted kept from the style the pass gave them: the root's own commit is not asked about. */
+	opened->root_slot.retires = 0;
 
-	/* The times of the cascades the build asks for go to the profile. */
+	/* The engine's log of the styles given and committed in this pass, unless a pass this one is inside of has begun it (that one ends it). */
+	level = css_engine_style_log_level(css);
+	if (log != 0 && level == 0) {
+		css_engine_style_log_begin(css, log);
+		opened->log_owned = 1;
+	}
+
+	/* The times of the cascades the build asks for go to the profile, unless an outer pass has set them. */
 	if (profile) {
-		opened->times = layout_profile_cascade_times();
-		css_engine_set_times(css, opened->times);
+		current = css_engine_times(css);
+		if (current == NULL) {
+			opened->times = layout_profile_cascade_times();
+			css_engine_set_times(css, opened->times);
+			opened->times_owned = 1;
+		}
 	}
 
 	/* Succeeded: the pass has its computing ahead. */
@@ -250,6 +338,7 @@ layout_ahead_close(
 	uint64_t hash;
 	uint64_t marks;
 	size_t at;
+	unsigned lane;
 
 	/* A NULL ahead is nothing to close. */
 	if (ahead == NULL)
@@ -265,21 +354,30 @@ layout_ahead_close(
 	}
 	if (ahead->arena_used)
 		counts->bytes = wb_arena_bytes(&ahead->arena);
+	for (lane = 0; lane < ahead->lane_count; lane++) {
+		if (ahead->lanes[lane].arena_used)
+			counts->bytes += wb_arena_bytes(&ahead->lanes[lane].arena);
+	}
 
-	/* The log of what the engine gave and committed, and the marks the cascades left on the nodes. */
+	/* The log of what the engine gave and committed, and the marks the cascades left on the nodes: told by the pass that began the log. */
 	if (ahead->log != 0) {
-		css_engine_style_log_end(ahead->css, &entries, &hash);
-		marks = AHEAD_HASH_BASIS;
-		ahead_hash_tree(&marks, &ahead->document->node);
-		fprintf(stderr, "layout-style-log: pass=%s mode=%s entries=%llu hash=%016llx dom=%016llx\n",
-		    ahead->pass == LAYOUT_AHEAD_BUILD ? "build" : "restyle", ahead_mode_name(ahead->mode),
-		    (unsigned long long)entries, (unsigned long long)hash, (unsigned long long)marks);
+		if (ahead->log_owned) {
+			css_engine_style_log_end(ahead->css, &entries, &hash);
+			marks = AHEAD_HASH_BASIS;
+			ahead_hash_tree(&marks, &ahead->document->node);
+			fprintf(stderr, "layout-style-log: pass=%s mode=%s entries=%llu hash=%016llx dom=%016llx\n",
+			    ahead->pass == LAYOUT_AHEAD_BUILD ? "build" : "restyle", ahead_mode_name(ahead->mode),
+			    (unsigned long long)entries, (unsigned long long)hash, (unsigned long long)marks);
+		}
 
 		/* What the pass counted. */
 		fprintf(stderr, "layout-style-ahead: pass=%s mode=%s computed=%llu kept=%llu stopped=%llu stop_container=%llu stop_clock=%llu "
 		    "stop_visited=%llu stop_root=%llu stop_record=%llu stop_suppressed=%llu failed=%llu hits=%llu consumed=%llu own=%llu "
 		    "compared=%llu lane_differs=%llu mispredicted=%llu parent_differs=%llu unused=%llu unvisited=%llu capped=%llu "
-		    "skipped=%llu discarded=%llu lane_violations=%llu bytes=%zu results_max=%llu us=%lld\n",
+		    "skipped=%llu discarded=%llu lane_violations=%llu bytes=%zu results_max=%llu us=%lld "
+		    "stop_readonly=%llu forks=%llu tasks=%llu lanes=%u lane_ns=%llu weigh_us=%lld locks=%llu atom_locks=%llu "
+		    "style_verified=%llu style_differ=%llu skip_small=%llu skip_serial=%llu kappa_ns=%llu task_ns=%llu group_ns=%llu "
+		    "parent_retired=%llu\n",
 		    ahead->pass == LAYOUT_AHEAD_BUILD ? "build" : "restyle", ahead_mode_name(ahead->mode),
 		    (unsigned long long)counts->computed, (unsigned long long)counts->kept, (unsigned long long)counts->stopped,
 		    (unsigned long long)counts->stops[CSS_STOP_CONTAINER], (unsigned long long)counts->stops[CSS_STOP_CLOCK],
@@ -290,7 +388,14 @@ layout_ahead_close(
 		    (unsigned long long)counts->mispredicted, (unsigned long long)counts->parent_differs, (unsigned long long)counts->unused,
 		    (unsigned long long)counts->unvisited, (unsigned long long)counts->capped, (unsigned long long)counts->skipped,
 		    (unsigned long long)counts->discarded, (unsigned long long)counts->lane_violations, counts->bytes,
-		    (unsigned long long)counts->results_max, (long long)counts->us);
+		    (unsigned long long)counts->results_max, (long long)counts->us,
+		    (unsigned long long)counts->stops[CSS_STOP_READONLY], (unsigned long long)counts->forks,
+		    (unsigned long long)counts->tasks, (unsigned)counts->lanes, (unsigned long long)counts->lane_ns,
+		    (long long)counts->weigh_us, (unsigned long long)counts->locks, (unsigned long long)counts->atom_locks,
+		    (unsigned long long)counts->style_verified, (unsigned long long)counts->style_differ,
+		    (unsigned long long)counts->skip_small, (unsigned long long)counts->skip_serial,
+		    0ULL, 0ULL, 0ULL,
+		    (unsigned long long)counts->parent_retired);
 	}
 
 	/* The process's counters get what the pass counted. */
@@ -304,11 +409,19 @@ layout_ahead_close(
 	wb_stats_add(WB_STAT_LAYOUT_STYLE_AHEAD_UNVISITED_COUNT, (int64_t)counts->unvisited);
 	wb_stats_add(WB_STAT_LAYOUT_STYLE_AHEAD_FAILED_COUNT, (int64_t)counts->failed);
 
-	/* The times of the cascades are the engine's own again. */
-	if (ahead->times != NULL)
+	/* The times of the cascades are the engine's own again (an outer pass's are left as they are). */
+	if (ahead->times_owned)
 		css_engine_set_times(ahead->css, NULL);
 
+	/* The styles that are dropped from now on are the ones the next pass has to look at. */
+	(void)css_engine_drops_since(ahead->css, 1);
+
 	/* Frees the pass's state. */
+	for (lane = 0; lane < ahead->lane_count; lane++) {
+		if (ahead->lanes[lane].arena_used)
+			wb_arena_release(&ahead->lanes[lane].arena);
+	}
+	free(ahead->lanes);
 	if (ahead->arena_used)
 		wb_arena_release(&ahead->arena);
 	free(ahead->table);
@@ -335,8 +448,10 @@ layout_ahead_run(
 	const struct css_style *children,
 	int depth)
 {
-	struct css_lane *lane;
+	struct ahead_lane *lc;
+	uint64_t drops;
 	int64_t began;
+	int64_t weighed;
 	int closed;
 	int off;
 	int error;
@@ -354,20 +469,22 @@ layout_ahead_run(
 		return;
 	}
 
-	/* The lane the styles are computed on, and the table of the slots. */
+	/* A restyle has something to compute only when styles were dropped or invalidated since the last pass: otherwise every style is current. */
+	if (ahead->pass == LAYOUT_AHEAD_RESTYLE) {
+		drops = css_engine_drops_since(ahead->css, 0);
+		if (drops == 0) {
+			ahead->counts.skipped++;
+			return;
+		}
+	}
+
+	/* The table of the slots, and the memory of the pass. */
 	began = wb_stats_now_us();
-	error = css_lane_open(ahead->css, &lane);
-	if (error != 0)
-		return;
-	if (ahead->times != NULL)
-		css_lane_set_times(lane, ahead->times);
 	wb_arena_init(&ahead->arena, 0);
 	ahead->arena_used = 1;
 	ahead->table = calloc(AHEAD_TABLE_INITIAL, sizeof(*ahead->table));
-	if (ahead->table == NULL) {
-		(void)css_lane_close(lane);
+	if (ahead->table == NULL)
 		return;
-	}
 	ahead->capacity = AHEAD_TABLE_INITIAL;
 
 	/* The root's own slot: its children are computed from the style the pass gave them. */
@@ -376,21 +493,45 @@ layout_ahead_run(
 	ahead->root_slot.state = AHEAD_ROOT;
 	ahead->root_slot.outcome = AHEAD_HIT;
 	ahead->root_slot.children = children;
-	ahead->lane = lane;
 
-	/* The walk, as the pass walks the flat tree. */
-	ahead_children_walk(ahead, &root->node, &ahead->root_slot, children, depth);
-	ahead->lane = NULL;
-	ahead->counts.results_max = ahead->counts.computed;
+	/* The weighing walk makes the slots of the flat tree and says what each is worth. */
+	ahead_weigh(ahead, root, depth);
+	weighed = wb_stats_now_us();
+	ahead->counts.weigh_us += weighed - began;
+
+	/* The lane the styles are computed on, opened here for the one walk. */
+	ahead->lanes = calloc(1, sizeof(*ahead->lanes));
+	if (ahead->lanes == NULL)
+		return;
+	ahead->lane_count = 1;
+	lc = &ahead->lanes[0];
+	wb_arena_init(&lc->arena, 0);
+	lc->arena_used = 1;
+	error = css_lane_open(ahead->css, &lc->lane);
+	if (error != 0) {
+		lc->broken = 1;
+		return;
+	}
+	if (ahead->times != NULL)
+		css_lane_set_times(lc->lane, &lc->times);
+	lc->used = 1;
+
+	/* The walk that computes ahead, as the pass walks the flat tree. */
+	ahead_visit_children(ahead, lc, &ahead->root_slot, children);
 
 	/* A lane that wrote the engine's fields gave nothing that can be used: the pass computes every style itself. */
-	closed = css_lane_close(lane);
+	closed = css_lane_close(lc->lane);
+	lc->lane = NULL;
 	if (closed != 0) {
 		ahead->counts.lane_violations++;
 		ahead->counts.discarded = 1;
 	} else {
 		ahead->ran = 1;
 	}
+
+	/* What the lane counted and timed is the pass's. */
+	ahead_lanes_join(ahead);
+	ahead->counts.results_max = ahead->counts.computed;
 	ahead->counts.us += wb_stats_now_us() - began;
 }
 
@@ -586,7 +727,7 @@ ahead_compute_serial(
 	}
 
 	/* The prediction was wrong, or there was none: the engine computes, and it is told why. */
-	if (slot == NULL) {
+	if (slot == NULL || slot->state == AHEAD_NONE) {
 		ahead->counts.unvisited++;
 	} else if (slot->state == AHEAD_KEPT) {
 		ahead->counts.mispredicted++;
@@ -700,6 +841,7 @@ ahead_restyle_serial(
 	const struct css_style **style)
 {
 	struct ahead_slot *slot;
+	int unreached;
 	int current;
 	int usable;
 	int off;
@@ -718,6 +860,7 @@ ahead_restyle_serial(
 		error = css_engine_restyle(css, element, parent, scratch, style);
 		return error;
 	}
+	unreached = 0;
 
 	/* A style that is current is the one to give (the engine counts it). */
 	slot = ahead_find(ahead, element);
@@ -743,13 +886,25 @@ ahead_restyle_serial(
 	}
 
 	/* The prediction was wrong, or there was none: the engine computes, and it is told why. */
-	if (slot == NULL) {
+	if (slot == NULL || slot->state == AHEAD_NONE) {
 		ahead->counts.unvisited++;
+		unreached = 1;
 	} else if (slot->state == AHEAD_KEPT) {
 		ahead->counts.mispredicted++;
 	} else if (slot->state == AHEAD_COMPUTED) {
 		ahead->counts.mispredicted++;
 		ahead->counts.parent_differs++;
+	}
+
+	/*
+	 * An element the walk did not reach whose flat parent or host was computed and retires what inherits from it is a
+	 * restyle the walk could not take (a parent the walk did not reach says nothing: its retiring is not known).
+	 */
+	if (unreached && slot != NULL) {
+		if (slot->parent != NULL && slot->parent->state == AHEAD_COMPUTED && slot->parent->retires != 0)
+			ahead->counts.parent_retired++;
+		else if (slot->host != NULL && slot->host->state == AHEAD_COMPUTED && slot->host->retires != 0)
+			ahead->counts.parent_retired++;
 	}
 	if (slot != NULL)
 		slot->outcome = AHEAD_OWN;
@@ -829,7 +984,7 @@ ahead_find(
 	return NULL;
 }
 
-/* Makes the slot of an element (NULL for no memory, or when it has one already). */
+/* Makes the slot of an element (NULL for no memory, past the limit of the pass's memory, or when it has one already). */
 static struct ahead_slot *
 ahead_slot_new(
 	struct layout_ahead *ahead,
@@ -840,6 +995,7 @@ ahead_slot_new(
 	size_t mask;
 	size_t at;
 	int grown;
+	int fitted;
 
 	/* The table keeps at most half full. */
 	if ((ahead->count + 1U) * 2U > ahead->capacity) {
@@ -856,10 +1012,17 @@ ahead_slot_new(
 			return NULL;
 		at = (at + 1U) & mask;
 	}
-	slot = ahead_alloc(ahead, sizeof(*slot), 1);
+
+	/* The pass's memory is limited: past it the elements are left to the pass, with what is below them. */
+	fitted = ahead_take(ahead, sizeof(*slot));
+	if (!fitted) {
+		ahead->counts.capped++;
+		return NULL;
+	}
+	slot = ahead_alloc(&ahead->arena, sizeof(*slot), 1);
 	if (slot == NULL)
 		return NULL;
-	slot->element = element;
+	slot->element = (struct dom_element *)element;
 	slot->parent = parent;
 	ahead->table[at] = slot;
 	ahead->count++;
@@ -910,17 +1073,53 @@ ahead_hash(
 	return (size_t)((value * AHEAD_TABLE_MULTIPLIER) >> 20);
 }
 
-/* Takes memory from the pass's arena, counting it against the pass's limit. */
+/*
+ * Counts bytes against the pass's limit (LAYOUT_AHEAD_BYTES_MAX) before they are taken; returns 0, taking nothing, when
+ * they would pass it.  The lanes count at once, so the count is atomic.
+ */
+static int
+ahead_take(
+	struct layout_ahead *ahead,
+	size_t size)
+{
+	size_t total;
+
+	/* The bytes are counted first, and given back when they do not fit. */
+	total = portable_atomic_add_fetch(&ahead->taken, size, PORTABLE_RELAXED);
+	if (total > LAYOUT_AHEAD_BYTES_MAX) {
+		portable_atomic_sub_fetch(&ahead->taken, size, PORTABLE_RELAXED);
+		return 0;
+	}
+
+	/* The bytes fit. */
+	return 1;
+}
+
+/* Takes memory from an arena of the pass (the bytes were counted by ahead_take). */
 static void *
 ahead_alloc(
-	struct layout_ahead *ahead,
+	struct wb_arena *arena,
 	size_t size,
 	int zero)
 {
-	ahead->taken += size;
+	/* Zeroed or not, as asked. */
 	if (zero)
-		return wb_arena_zalloc(&ahead->arena, size);
-	return wb_arena_alloc(&ahead->arena, size);
+		return wb_arena_zalloc(arena, size);
+	return wb_arena_alloc(arena, size);
+}
+
+/*
+ * Makes the slots of the flat tree below the root, and says what each is worth: the weighing walk, which runs on the
+ * thread that makes the pass before any style is computed (the slots are only read afterwards).
+ */
+static void
+ahead_weigh(
+	struct layout_ahead *ahead,
+	struct dom_element *root,
+	int depth)
+{
+	/* The root's children hang from the root's own slot, which is the sum of theirs. */
+	ahead_weigh_children(ahead, &root->node, &ahead->root_slot, depth);
 }
 
 /*
@@ -928,11 +1127,10 @@ ahead_alloc(
  * a slot was given (its own children when none), or the ordinary children.
  */
 static void
-ahead_children_walk(
+ahead_weigh_children(
 	struct layout_ahead *ahead,
 	struct dom_node *node,
-	const struct ahead_slot *slot,
-	const struct css_style *style,
+	struct ahead_slot *slot,
 	int depth)
 {
 	const struct ahead_slot *host_slot;
@@ -943,7 +1141,7 @@ ahead_children_walk(
 	/* An element with a shadow tree stands for the shadow tree's children. */
 	if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->shadow_root != NULL) {
 		for (child = ((struct dom_element *)node)->shadow_root->first_child; child != NULL; child = child->next)
-			ahead_child(ahead, child, slot, style, NULL, depth);
+			ahead_weigh_child(ahead, child, slot, NULL, depth);
 		return;
 	}
 
@@ -959,7 +1157,7 @@ ahead_children_walk(
 				if (dom_slot_of(child) != (struct dom_element *)node)
 					continue;
 				assigned = 1;
-				ahead_child(ahead, child, slot, style, host_slot, depth);
+				ahead_weigh_child(ahead, child, slot, host_slot, depth);
 			}
 			if (assigned)
 				return;
@@ -968,116 +1166,268 @@ ahead_children_walk(
 
 	/* Each child. */
 	for (child = node->first_child; child != NULL; child = child->next)
-		ahead_child(ahead, child, slot, style, NULL, depth);
+		ahead_weigh_child(ahead, child, slot, NULL, depth);
 }
 
-/* Computes the style of the element a child stands for (only elements have styles), and of what is below it. */
+/* Weighs the element a child stands for (only elements have styles), and what is below it. */
 static void
-ahead_child(
+ahead_weigh_child(
 	struct layout_ahead *ahead,
 	struct dom_node *node,
-	const struct ahead_slot *slot,
-	const struct css_style *style,
+	struct ahead_slot *slot,
 	const struct ahead_slot *host_slot,
 	int depth)
 {
 	if (node->type != DOM_ELEMENT)
 		return;
-	ahead_element(ahead, (struct dom_element *)node, slot, style, host_slot, depth);
+	ahead_weigh_element(ahead, (struct dom_element *)node, slot, host_slot, depth);
 }
 
 /*
- * Computes the style of an element on the lane unless it is predicted to be kept, then goes on to its children when
- * the pass will build them.  What the lane gives up or fails is left to the pass, with the elements below it.
+ * Makes the slot of an element: its kept style when it is current, its weight (what computing it costs: 1 for an
+ * element with no current kept style), and the sums over what is below it.  Whether the walk that computes ahead goes
+ * below is not known yet (it depends on the style), so every element below counts.
  */
 static void
-ahead_element(
+ahead_weigh_element(
 	struct layout_ahead *ahead,
 	struct dom_element *element,
-	const struct ahead_slot *parent_slot,
-	const struct css_style *parent_style,
+	struct ahead_slot *parent_slot,
 	const struct ahead_slot *host_slot,
 	int depth)
 {
-	struct ahead_result *result;
 	struct ahead_slot *slot;
-	const struct css_style *kept;
-	const struct css_style *style;
-	const struct css_style *given;
-	struct css_style *fixed;
-	int predicted;
-	int wanted;
-	int error;
 
 	/* Boxes past the depth limit are dropped. */
 	if (depth > LAYOUT_DEPTH_MAX)
 		return;
-
-	/* The pass's memory is limited: past it the elements are left to the pass, with what is below them. */
-	if (ahead->taken + sizeof(*slot) + sizeof(*result) > LAYOUT_AHEAD_BYTES_MAX) {
-		ahead->counts.capped++;
-		return;
-	}
 	slot = ahead_slot_new(ahead, element, parent_slot);
 	if (slot == NULL)
 		return;
 
+	/* The style the engine keeps for it that is current now: nothing writes the engine's styles while the lanes run, so it is what the lane will see. */
+	slot->kept = css_engine_kept_style(ahead->css, element);
+	slot->depth = depth;
+	slot->order = ahead->order_next;
+	ahead->order_next++;
+	slot->host = host_slot;
+	slot->retires = 1;
+
+	/* A build computes every style (the engine kept none); a restyle only those that have no current kept style. */
+	slot->own = 1;
+	if (ahead->pass == LAYOUT_AHEAD_RESTYLE && slot->kept != NULL)
+		slot->own = 0;
+	slot->sub = slot->own;
+	slot->all = 1;
+
+	/* It is the parent's last child so far. */
+	if (parent_slot->last == NULL)
+		parent_slot->first = slot;
+	else
+		parent_slot->last->next = slot;
+	parent_slot->last = slot;
+
+	/* What is below it, and then its sums go to its parent's. */
+	ahead_weigh_children(ahead, &element->node, slot, depth + 1);
+	parent_slot->sub += slot->sub;
+	parent_slot->all += slot->all;
+}
+
+/*
+ * Tells whether the walk that computes ahead leaves a child alone: in a restyle, a child whose subtree has every style
+ * kept and current, and that is predicted to be given as kept, because neither its parent's nor its host's commit
+ * retires what it inherits.  The pass finds those styles current.
+ */
+static int
+ahead_child_skipped(
+	const struct layout_ahead *ahead,
+	const struct ahead_slot *slot,
+	const struct ahead_slot *child)
+{
+	/* A build computes every style. */
+	if (ahead->pass != LAYOUT_AHEAD_RESTYLE)
+		return 0;
+
+	/* Something in the subtree has no current kept style. */
+	if (child->sub != 0U)
+		return 0;
+
+	/* The child's own style is kept, and the commit of its parent (or its host) may retire it. */
+	if (child->kept == NULL)
+		return 0;
+	if (slot->retires != 0)
+		return 0;
+	if (child->host != NULL && child->host->retires != 0)
+		return 0;
+
+	/* The child's subtree is left to the pass. */
+	return 1;
+}
+
+/*
+ * Computes the style of an element's slot on the lane unless it is predicted to be kept, then goes on to its children
+ * when the pass will build them.  What the lane gives up or fails is left to the pass, with the elements below it.
+ */
+static void
+ahead_visit(
+	struct layout_ahead *ahead,
+	struct ahead_lane *lc,
+	struct ahead_slot *slot,
+	const struct css_style *parent_style)
+{
+	const struct ahead_slot *parent_slot;
+	struct ahead_result *result;
+	const struct css_style *style;
+	const struct css_style *given;
+	struct css_style *fixed;
+	uint64_t began;
+	int predicted;
+	int fitted;
+	int wanted;
+	int error;
+
 	/* A style the engine keeps that is current is predicted to be given as it is, unless the commit of an element it inherits from is predicted to retire it. */
-	kept = css_engine_kept_style(ahead->css, element);
-	predicted = kept != NULL && parent_slot->retires == 0;
-	if (predicted && host_slot != NULL && host_slot->retires != 0)
+	parent_slot = slot->parent;
+	predicted = slot->kept != NULL && parent_slot->retires == 0;
+	if (predicted && slot->host != NULL && slot->host->retires != 0)
 		predicted = 0;
 	if (predicted) {
 		slot->state = AHEAD_KEPT;
-		ahead->counts.kept++;
-		style = kept;
+		slot->retires = 0;
+		lc->counts.kept++;
+		style = slot->kept;
 	} else {
-		/* Otherwise it is computed on the lane. */
-		result = ahead_alloc(ahead, sizeof(*result), 0);
-		if (result == NULL) {
+		/* Otherwise it is computed on the lane: where the result is kept counts against the pass's memory. */
+		if (lc->lane == NULL) {
 			slot->state = AHEAD_FAILED;
-			ahead->counts.failed++;
+			lc->counts.failed++;
 			return;
 		}
-		error = css_lane_cascade(ahead->lane, element, parent_style, &result->style, &result->record);
+		fitted = ahead_take(ahead, sizeof(*result));
+		if (!fitted) {
+			lc->counts.capped++;
+			return;
+		}
+		result = ahead_alloc(&lc->arena, sizeof(*result), 0);
+		if (result == NULL) {
+			slot->state = AHEAD_FAILED;
+			lc->counts.failed++;
+			return;
+		}
+		began = wb_os_monotonic_ns();
+		error = css_lane_cascade(lc->lane, slot->element, parent_style, &result->style, &result->record);
+		lc->counts.lane_ns += wb_os_monotonic_ns() - began;
 		if (error != 0) {
 			slot->state = AHEAD_FAILED;
-			ahead->counts.failed++;
+			lc->counts.failed++;
 			return;
 		}
 		if (result->record.stop != CSS_STOP_NONE) {
 			slot->state = AHEAD_STOPPED;
 			slot->stop = (unsigned char)result->record.stop;
-			ahead->counts.stopped++;
+			lc->counts.stopped++;
 			if (result->record.stop > 0 && result->record.stop < CSS_STOPS)
-				ahead->counts.stops[result->record.stop]++;
+				lc->counts.stops[result->record.stop]++;
 			return;
 		}
 		slot->state = AHEAD_COMPUTED;
 		slot->result = result;
-		slot->retires = (unsigned char)css_engine_retires(ahead->css, element, &result->style);
-		ahead->counts.computed++;
+		slot->retires = (unsigned char)css_engine_retires(ahead->css, slot->element, &result->style);
+		lc->counts.computed++;
 		style = &result->style;
 	}
 
 	/* What the children inherit from: the style, with a button's change when the pass builds boxes. */
 	given = style;
-	if (ahead->pass == LAYOUT_AHEAD_BUILD && style->display == CSS_DISPLAY_INLINE && element->ns == DOM_NS_HTML &&
-	    element->tag == DOM_TAG_BUTTON) {
-		fixed = ahead_alloc(ahead, sizeof(*fixed), 0);
+	if (ahead->pass == LAYOUT_AHEAD_BUILD && style->display == CSS_DISPLAY_INLINE && slot->element->ns == DOM_NS_HTML &&
+	    slot->element->tag == DOM_TAG_BUTTON) {
+		fitted = ahead_take(ahead, sizeof(*fixed));
+		if (!fitted) {
+			lc->counts.capped++;
+			return;
+		}
+		fixed = ahead_alloc(&lc->arena, sizeof(*fixed), 0);
 		if (fixed == NULL)
 			return;
 		*fixed = *style;
-		layout_button_style(element, fixed);
+		layout_button_style(slot->element, fixed);
 		given = fixed;
 	}
 
 	/* Whether the pass builds the children, and from what style the walk goes on below. */
-	wanted = ahead_children_wanted(ahead, element, given);
+	wanted = ahead_children_wanted(ahead, slot->element, given);
 	if (!wanted)
 		return;
 	slot->children = given;
-	ahead_children_walk(ahead, &element->node, slot, given, depth + 1);
+	ahead_visit_children(ahead, lc, slot, given);
+}
+
+/* Visits the children of a slot in the walk's order, but those a restyle leaves alone. */
+static void
+ahead_visit_children(
+	struct layout_ahead *ahead,
+	struct ahead_lane *lc,
+	struct ahead_slot *slot,
+	const struct css_style *given)
+{
+	struct ahead_slot *child;
+	int skipped;
+
+	/* Each child, in the order the weighing walk met them. */
+	for (child = slot->first; child != NULL; child = child->next) {
+		skipped = ahead_child_skipped(ahead, slot, child);
+		if (skipped)
+			continue;
+		ahead_visit(ahead, lc, child, given);
+	}
+}
+
+/* Adds what the lanes counted and timed to the pass's. */
+static void
+ahead_lanes_join(
+	struct layout_ahead *ahead)
+{
+	struct ahead_counts *to;
+	struct ahead_counts *from;
+	unsigned lane;
+	unsigned stop;
+
+	/* Each lane in turn: the pass was the only reader of the lanes' numbers, and the lanes are done. */
+	to = &ahead->counts;
+	for (lane = 0; lane < ahead->lane_count; lane++) {
+		from = &ahead->lanes[lane].counts;
+		to->computed += from->computed;
+		to->kept += from->kept;
+		to->stopped += from->stopped;
+		for (stop = 0; stop < CSS_STOPS; stop++)
+			to->stops[stop] += from->stops[stop];
+		to->failed += from->failed;
+		to->capped += from->capped;
+		to->lane_ns += from->lane_ns;
+		if (ahead->lanes[lane].used)
+			to->lanes++;
+		if (ahead->times != NULL)
+			ahead_times_add(ahead->times, &ahead->lanes[lane].times);
+	}
+}
+
+/* Adds the times of one lane's cascades to another's. */
+static void
+ahead_times_add(
+	struct css_cascade_times *to,
+	const struct css_cascade_times *from)
+{
+	/* Each part. */
+	to->collect_ns += from->collect_ns;
+	to->candidates_ns += from->candidates_ns;
+	to->inline_ns += from->inline_ns;
+	to->sort_ns += from->sort_ns;
+	to->custom_ns += from->custom_ns;
+	to->apply_ns += from->apply_ns;
+	to->tail_ns += from->tail_ns;
+	to->cascades += from->cascades;
+	to->candidates += from->candidates;
+	to->matches += from->matches;
 }
 
 /*
@@ -1135,24 +1485,32 @@ static enum layout_ahead_mode
 ahead_mode_read(void)
 {
 	const char *value;
+	int mode;
 	int same;
 
-	/* The environment's choice, if it names a mode. */
-	value = getenv("BROWSER_LAYOUT_STYLE_AHEAD");
-	if (value == NULL)
-		return LAYOUT_AHEAD_DEFAULT;
-	same = strcmp(value, "off") == 0;
-	if (same)
-		return LAYOUT_AHEAD_OFF;
-	same = strcmp(value, "inline") == 0;
-	if (same)
-		return LAYOUT_AHEAD_INLINE;
-	same = strcmp(value, "serial") == 0;
-	if (same)
-		return LAYOUT_AHEAD_SERIAL;
+	/* Read once: what was read before is given. */
+	mode = portable_atomic_load(&ahead_mode_state, PORTABLE_ACQUIRE);
+	if (mode >= 0)
+		return (enum layout_ahead_mode)mode;
 
-	/* The mode used when nothing is asked for. */
-	return LAYOUT_AHEAD_DEFAULT;
+	/* The environment's choice, if it names a mode; otherwise the mode used when nothing is asked for. */
+	mode = LAYOUT_AHEAD_DEFAULT;
+	value = getenv("BROWSER_LAYOUT_STYLE_AHEAD");
+	if (value != NULL) {
+		same = strcmp(value, "off") == 0;
+		if (same)
+			mode = LAYOUT_AHEAD_OFF;
+		same = strcmp(value, "inline") == 0;
+		if (same)
+			mode = LAYOUT_AHEAD_INLINE;
+		same = strcmp(value, "serial") == 0;
+		if (same)
+			mode = LAYOUT_AHEAD_SERIAL;
+	}
+
+	/* Keeps it for the next pass. */
+	portable_atomic_store(&ahead_mode_state, mode, PORTABLE_RELEASE);
+	return (enum layout_ahead_mode)mode;
 }
 
 /* Reads how much of the log of the styles is asked for (BROWSER_LAYOUT_STYLE_LOG: 1 the lines of a pass, 2 a line for each style too); anything else is 0. */
@@ -1160,21 +1518,29 @@ static int
 ahead_log_read(void)
 {
 	const char *value;
+	int log;
 	int same;
 
-	/* The environment's choice. */
-	value = getenv("BROWSER_LAYOUT_STYLE_LOG");
-	if (value == NULL)
-		return 0;
-	same = strcmp(value, "1") == 0;
-	if (same)
-		return 1;
-	same = strcmp(value, "2") == 0;
-	if (same)
-		return 2;
+	/* Read once: what was read before is given. */
+	log = portable_atomic_load(&ahead_log_state, PORTABLE_ACQUIRE);
+	if (log >= 0)
+		return log;
 
-	/* No log. */
-	return 0;
+	/* The environment's choice; anything else is no log. */
+	log = 0;
+	value = getenv("BROWSER_LAYOUT_STYLE_LOG");
+	if (value != NULL) {
+		same = strcmp(value, "1") == 0;
+		if (same)
+			log = 1;
+		same = strcmp(value, "2") == 0;
+		if (same)
+			log = 2;
+	}
+
+	/* Keeps it for the next pass. */
+	portable_atomic_store(&ahead_log_state, log, PORTABLE_RELEASE);
+	return log;
 }
 
 /*

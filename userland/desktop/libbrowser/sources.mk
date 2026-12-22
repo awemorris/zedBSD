@@ -130,6 +130,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/css/flex-text.c \
 	$(LIBBROWSER_DIR)/css/anchor.c \
 	$(LIBBROWSER_DIR)/css/gradient.c \
+	$(LIBBROWSER_DIR)/css/atom.c \
 	$(LIBBROWSER_DIR)/css/cascade.c \
 	$(LIBBROWSER_DIR)/css/intern.c \
 	$(LIBBROWSER_DIR)/css/transform.c \
@@ -299,6 +300,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/layout/dump.c \
 	$(LIBBROWSER_DIR)/layout/profile.c \
 	$(LIBBROWSER_DIR)/layout/ahead.c \
+	$(LIBBROWSER_DIR)/layout/parallel.c \
 	$(LIBBROWSER_DIR)/layout/hit.c \
 	$(LIBBROWSER_DIR)/layout/bounds.c \
 	$(LIBBROWSER_DIR)/layout/caret.c \

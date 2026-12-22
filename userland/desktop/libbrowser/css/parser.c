@@ -1139,7 +1139,7 @@ parser_layer_path(
 		return 0;
 
 	/* A name the sheet has is its place; a new one is added at the end. */
-	name = vm_atom_from_units(state->heap, units, length);
+	name = css_atom_from_units(state->heap, units, length);
 	if (name == NULL)
 		return ENOMEM;
 	names = state->layers.items;
@@ -1219,7 +1219,7 @@ parser_layer_block(
 			units[length++] = (uint16_t)('0' + number % 10U);
 			number /= 10U;
 		} while (number != 0 && length < 15U);
-		name = vm_atom_from_units(state->heap, units, length);
+		name = css_atom_from_units(state->heap, units, length);
 		if (name == NULL || wb_vector_push(&state->layers, &name) != 0)
 			return state->layer;
 		return (int)state->layers.count;
@@ -1396,7 +1396,7 @@ parser_keyframes(
 	if (name == prelude_count)
 		return 0;
 	memset(&rule, 0, sizeof(rule));
-	rule.name = vm_atom_from_units(state->heap, prelude[name].text, prelude[name].length);
+	rule.name = css_atom_from_units(state->heap, prelude[name].text, prelude[name].length);
 	if (rule.name == NULL)
 		return ENOMEM;
 
@@ -1483,7 +1483,7 @@ parser_position_try(
 		return 0;
 	memset(&rule, 0, sizeof(rule));
 	rule.layer = state->layer;
-	rule.name = vm_atom_from_units(state->heap, prelude[name].text, prelude[name].length);
+	rule.name = css_atom_from_units(state->heap, prelude[name].text, prelude[name].length);
 	if (rule.name == NULL)
 		return ENOMEM;
 
@@ -2130,7 +2130,7 @@ parser_import(
 	/* A string, a url token, or url("...") with a string inside. */
 	url = NULL;
 	if (tokens[index].type == CSS_TOKEN_STRING || tokens[index].type == CSS_TOKEN_URL) {
-		url = vm_atom_from_units(heap, tokens[index].text, tokens[index].length);
+		url = css_atom_from_units(heap, tokens[index].text, tokens[index].length);
 		if (url == NULL)
 			return ENOMEM;
 	} else if (tokens[index].type == CSS_TOKEN_FUNCTION) {
@@ -2139,7 +2139,7 @@ parser_import(
 		while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
 			index++;
 		if (is_url && index < count && tokens[index].type == CSS_TOKEN_STRING) {
-			url = vm_atom_from_units(heap, tokens[index].text, tokens[index].length);
+			url = css_atom_from_units(heap, tokens[index].text, tokens[index].length);
 			if (url == NULL)
 				return ENOMEM;
 		}
@@ -3273,7 +3273,7 @@ parser_type_list(
 	}
 	if (used == 0 || expect_ident)
 		return EINVAL;
-	simple->value = vm_atom_from_units(heap, joined, used);
+	simple->value = css_atom_from_units(heap, joined, used);
 	return simple->value == NULL ? ENOMEM : 0;
 }
 
@@ -3328,7 +3328,7 @@ parser_shadow_pseudo(
 		for (at = 0; at < arguments.tokens[position].length; at++)
 			joined[used++] = arguments.tokens[position].text[at];
 	}
-	simple->value = vm_atom_from_units(heap, joined, used);
+	simple->value = css_atom_from_units(heap, joined, used);
 	error = simple->value == NULL ? ENOMEM : 0;
 	return error;
 }
@@ -3926,7 +3926,7 @@ parser_special(
 		if (!parser_declaration_value(value))
 			return EINVAL;
 		out->property = CSS_PROP_CUSTOM;
-		out->custom_name = vm_atom_from_units(heap, name->text, name->length);
+		out->custom_name = css_atom_from_units(heap, name->text, name->length);
 		if (out->custom_name == NULL)
 			return ENOMEM;
 		out->raw = value.tokens;
@@ -3978,7 +3978,7 @@ parser_atom(
 
 	/* Long names and names kept as they are are interned directly. */
 	if (!lower || token->length > 256U) {
-		atom = vm_atom_from_units(heap, token->text, token->length);
+		atom = css_atom_from_units(heap, token->text, token->length);
 		return atom;
 	}
 
@@ -3990,7 +3990,7 @@ parser_atom(
 	}
 
 	/* Interns the folded name. */
-	atom = vm_atom_from_units(heap, folded, token->length);
+	atom = css_atom_from_units(heap, folded, token->length);
 
 	/* Reports the atom (NULL when memory ran out). */
 	return atom;
@@ -4274,7 +4274,7 @@ parser_font_family(
 
 	/* A string is the name. */
 	if (tokens[0].type == CSS_TOKEN_STRING) {
-		*family = vm_atom_from_units(state->heap, tokens[0].text, tokens[0].length);
+		*family = css_atom_from_units(state->heap, tokens[0].text, tokens[0].length);
 		if (*family == NULL)
 			return ENOMEM;
 		return 0;
@@ -4302,7 +4302,7 @@ parser_font_family(
 
 	/* The name as an atom. */
 	if (error == 0) {
-		*family = vm_atom_from_units(state->heap, units.data, units.length);
+		*family = css_atom_from_units(state->heap, units.data, units.length);
 		if (*family == NULL)
 			error = ENOMEM;
 	}
@@ -4357,7 +4357,7 @@ parser_font_sources(
 
 		/* An unquoted url(...). */
 		if (tokens[index].type == CSS_TOKEN_URL) {
-			url = vm_atom_from_units(state->heap, tokens[index].text, tokens[index].length);
+			url = css_atom_from_units(state->heap, tokens[index].text, tokens[index].length);
 			if (url == NULL)
 				return ENOMEM;
 			index++;
@@ -4380,7 +4380,7 @@ parser_font_sources(
 		if (inner < count && tokens[inner].type == CSS_TOKEN_STRING)
 			format = &tokens[inner];
 		if (is_url && format != NULL) {
-			url = vm_atom_from_units(state->heap, format->text, format->length);
+			url = css_atom_from_units(state->heap, format->text, format->length);
 			if (url == NULL)
 				return ENOMEM;
 		}

@@ -2966,9 +2966,9 @@ values_single(
 			return EINVAL;
 		value->keyword = 2;
 		if (css_ident_equal(&tokens[0], "match-element")) {
-			value->ident = vm_atom_from_ascii(parse->heap, "match-element");
+			value->ident = css_atom_from_ascii(parse->heap, "match-element");
 		} else {
-			value->ident = vm_atom_from_units(parse->heap, tokens[0].text, tokens[0].length);
+			value->ident = css_atom_from_units(parse->heap, tokens[0].text, tokens[0].length);
 		}
 		if (value->ident == NULL)
 			return ENOMEM;
@@ -3052,7 +3052,7 @@ values_single(
 		}
 		if (tokens[0].type != CSS_TOKEN_IDENT || tokens[0].length < 3 || tokens[0].text[0] != '-' || tokens[0].text[1] != '-')
 			return EINVAL;
-		value->ident = vm_atom_from_units(parse->heap, tokens[0].text, tokens[0].length);
+		value->ident = css_atom_from_units(parse->heap, tokens[0].text, tokens[0].length);
 		if (value->ident == NULL)
 			return ENOMEM;
 		value->kind = CSS_VALUE_KEYWORD;
@@ -4189,7 +4189,7 @@ values_families(
 			while (name.length > 0 && name.data[name.length - 1U] == ' ')
 				name.length--;
 			if (name.length != 0 && value->family_count < CSS_DECLARED_FAMILIES) {
-				value->families[value->family_count] = vm_atom_from_units(parse->heap, name.data, name.length);
+				value->families[value->family_count] = css_atom_from_units(parse->heap, name.data, name.length);
 				if (value->families[value->family_count] == NULL) {
 					wb_units_release(&name);
 					return ENOMEM;
@@ -5908,7 +5908,7 @@ values_animation_single(
 		if (css_ident_equal(&tokens[0], "none"))
 			return 0;
 		value->keyword = 2;
-		value->ident = vm_atom_from_units(parse->heap, tokens[0].text, tokens[0].length);
+		value->ident = css_atom_from_units(parse->heap, tokens[0].text, tokens[0].length);
 		return value->ident == NULL ? ENOMEM : 0;
 	}
 	if (property == CSS_PROP_ANIMATION_DURATION || property == CSS_PROP_ANIMATION_DELAY) {
@@ -5940,7 +5940,7 @@ values_animation_single(
 			return EINVAL;
 		value->kind = CSS_VALUE_KEYWORD;
 		value->keyword = 2;
-		value->ident = vm_atom_from_ascii(parse->heap, text);
+		value->ident = css_atom_from_ascii(parse->heap, text);
 		return value->ident == NULL ? ENOMEM : 0;
 	}
 
@@ -6195,7 +6195,7 @@ values_animation(
 		memset(&value, 0, sizeof(value));
 		value.kind = CSS_VALUE_KEYWORD;
 		value.keyword = 2;
-		value.ident = vm_atom_from_units(parse->heap, joined.data, joined.length);
+		value.ident = css_atom_from_units(parse->heap, joined.data, joined.length);
 		if (value.ident == NULL)
 			error = ENOMEM;
 		if (error == 0)
@@ -6344,7 +6344,7 @@ values_animation_one(
 	value.kind = CSS_VALUE_KEYWORD;
 	if (have_timing) {
 		value.keyword = 2;
-		value.ident = vm_atom_from_ascii(parse->heap, timing);
+		value.ident = css_atom_from_ascii(parse->heap, timing);
 		if (value.ident == NULL)
 			return ENOMEM;
 	}
@@ -6353,7 +6353,7 @@ values_animation_one(
 	value.kind = CSS_VALUE_KEYWORD;
 	if (fill != NULL) {
 		value.keyword = 2;
-		value.ident = vm_atom_from_ascii(parse->heap, fill);
+		value.ident = css_atom_from_ascii(parse->heap, fill);
 		if (value.ident == NULL)
 			return ENOMEM;
 	}
@@ -6517,7 +6517,7 @@ values_effect_list(
 	if (error == 0) {
 		value->kind = CSS_VALUE_KEYWORD;
 		value->keyword = 2;
-		value->ident = vm_atom_from_units(parse->heap, joined.data, joined.length);
+		value->ident = css_atom_from_units(parse->heap, joined.data, joined.length);
 		if (value->ident == NULL)
 			error = ENOMEM;
 	}
@@ -6653,7 +6653,7 @@ values_transition(
 		memset(&value, 0, sizeof(value));
 		value.kind = CSS_VALUE_KEYWORD;
 		value.keyword = 2;
-		value.ident = vm_atom_from_units(parse->heap, joined[part].data, joined[part].length);
+		value.ident = css_atom_from_units(parse->heap, joined[part].data, joined[part].length);
 		if (value.ident == NULL)
 			error = ENOMEM;
 		else
@@ -6708,7 +6708,7 @@ values_view_transition_class(
 		error = EINVAL;
 	if (error == 0) {
 		value->keyword = 2;
-		value->ident = vm_atom_from_units(parse->heap, joined.data, joined.length);
+		value->ident = css_atom_from_units(parse->heap, joined.data, joined.length);
 		if (value->ident == NULL)
 			error = ENOMEM;
 	}
@@ -6751,7 +6751,7 @@ values_image_set(
 		return EINVAL;
 	}
 	if (tokens[index].type == CSS_TOKEN_STRING) {
-		value->url = vm_atom_from_units(parse->heap, tokens[index].text, tokens[index].length);
+		value->url = css_atom_from_units(parse->heap, tokens[index].text, tokens[index].length);
 		if (value->url == NULL)
 			return ENOMEM;
 		value->kind = CSS_VALUE_URL;
@@ -6800,7 +6800,7 @@ values_url(
 
 	/* A URL token carries its text. */
 	if (count == 1 && tokens[0].type == CSS_TOKEN_URL) {
-		value->url = vm_atom_from_units(parse->heap, tokens[0].text, tokens[0].length);
+		value->url = css_atom_from_units(parse->heap, tokens[0].text, tokens[0].length);
 		if (value->url == NULL)
 			return ENOMEM;
 		value->kind = CSS_VALUE_URL;
@@ -6830,7 +6830,7 @@ values_url(
 	}
 
 	/* The string's text. */
-	value->url = vm_atom_from_units(parse->heap, tokens[text].text, tokens[text].length);
+	value->url = css_atom_from_units(parse->heap, tokens[text].text, tokens[text].length);
 	if (value->url == NULL)
 		return ENOMEM;
 
@@ -8842,7 +8842,7 @@ values_content(
 		/* A string. */
 		if (tokens[index].type == CSS_TOKEN_STRING) {
 			items[made].is_attribute = 0;
-			items[made].text = vm_atom_from_units(parse->heap, tokens[index].text, tokens[index].length);
+			items[made].text = css_atom_from_units(parse->heap, tokens[index].text, tokens[index].length);
 			if (items[made].text == NULL)
 				return ENOMEM;
 			made++;
@@ -8857,7 +8857,7 @@ values_content(
 			name = values_skip_space(tokens, index + used, index + 1U);
 			if (name < index + used && tokens[name].type == CSS_TOKEN_IDENT) {
 				items[made].is_attribute = 1;
-				items[made].text = vm_atom_from_units(parse->heap, tokens[name].text, tokens[name].length);
+				items[made].text = css_atom_from_units(parse->heap, tokens[name].text, tokens[name].length);
 				if (items[made].text == NULL)
 					return ENOMEM;
 				made++;
@@ -11145,7 +11145,7 @@ values_area_row(
 			/* Any other character makes the value invalid. */
 			if (at == start)
 				return EINVAL;
-			name = vm_atom_from_units(parse->heap, text + start, at - start);
+			name = css_atom_from_units(parse->heap, text + start, at - start);
 			if (name == NULL)
 				return ENOMEM;
 		}
@@ -11698,7 +11698,7 @@ values_custom_ident(
 	}
 
 	/* The name, as an atom. */
-	*name = vm_atom_from_units(parse->heap, token->text, token->length);
+	*name = css_atom_from_units(parse->heap, token->text, token->length);
 	if (*name == NULL)
 		return ENOMEM;
 
