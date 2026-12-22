@@ -1809,6 +1809,11 @@ void fe_builtin_apply_symbol_attrs(struct fe_ctx *ctx, struct fe_symbol *symbol,
 enum fe_builtin fe_builtin_lookup(struct fe_ctx *ctx, const char *name);
 
 /*
+ * The name of the index-th builtin of the table, or NULL past the last one.
+ */
+const char *fe_builtin_table_name(size_t index);
+
+/*
  * Types a FE_E_BUILTIN_CALL.
  */
 struct fe_expr *fe_builtin_sema(struct fe_ctx *ctx, struct fe_expr *call);
