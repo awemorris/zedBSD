@@ -488,6 +488,7 @@ check_list(
 	unsigned long bad;
 	int outcome;
 	int compare;
+	int failed;
 
 	/* The list is the file, or standard input. */
 	shown = path;
@@ -513,9 +514,11 @@ check_list(
 		if (length < 0)
 			break;
 
-		/* The newline is not part of the line. */
+		/* The newline (and a carriage return before it) is not part of the line. */
 		if (length > 0 && line[length - 1] == '\n')
-			line[length - 1] = '\0';
+			line[--length] = '\0';
+		if (length > 0 && line[length - 1] == '\r')
+			line[--length] = '\0';
 		outcome = check_line(line);
 		if (outcome == CHECK_BAD) {
 			bad++;
@@ -528,8 +531,16 @@ check_list(
 		}
 	}
 	free(line);
+
+	/* A list that could not be read to its end checked only a part of it: it fails. */
+	failed = ferror(list);
 	if (list != stdin)
 		fclose(list);
+	if (failed) {
+		fflush(stdout);
+		fprintf(stderr, "%s: %s: read error\n", program, shown);
+		return -1;
+	}
 
 	/* A list with no proper line checks nothing, and its bad lines are not counted. */
 	if (proper == 0) {
