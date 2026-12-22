@@ -10418,6 +10418,10 @@ values_filters(
 	size_t index;
 	size_t used;
 	size_t name;
+	size_t parts;
+	size_t part_start;
+	size_t part_length;
+	size_t part_end;
 	int found;
 	int error;
 
@@ -10499,10 +10503,16 @@ values_filters(
 		filter->amount.unit = CSS_DUNIT_PX;
 		if (filter->kind != CSS_FILTER_BLUR && filter->kind != CSS_FILTER_HUE_ROTATE)
 			filter->amount.number = 1.0f;
-		if (used > 2U) {
-			if (used != 3U)
+
+		/* Otherwise one token, with whitespace around it allowed. */
+		parts = values_components(tokens + index + 1U, used - 2U, &part_start, &part_length, 1U);
+		if (parts > 0) {
+			part_end = index + 1U + part_start + part_length;
+			while (part_end < index + used - 1U && tokens[part_end].type == CSS_TOKEN_WHITESPACE)
+				part_end++;
+			if (part_length != 1U || part_end != index + used - 1U)
 				return EINVAL;
-			error = values_filter_argument(&tokens[index + 1U], filter->kind, &filter->amount);
+			error = values_filter_argument(&tokens[index + 1U + part_start], filter->kind, &filter->amount);
 			if (error != 0)
 				return error;
 		}
