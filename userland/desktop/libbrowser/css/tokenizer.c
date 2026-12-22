@@ -90,10 +90,30 @@ css_tokenize(
 	struct css_token **tokens,
 	size_t *count)
 {
+	return css_tokenize_stop(arena, units, length, NULL, NULL, tokens, count);
+}
+
+/*
+ * Tokenizes as css_tokenize does, but asks stop(stop_context) now and then
+ * (and before the tokens are copied); once it returns non-zero, makes no
+ * more tokens and returns ECANCELED.
+ */
+int
+css_tokenize_stop(
+	struct wb_arena *arena,
+	const uint16_t *units,
+	size_t length,
+	int (*stop)(void *context),
+	void *stop_context,
+	struct css_token **tokens,
+	size_t *count)
+{
 	struct css_lexer lexer;
 	struct css_token *copy;
 	struct css_token *last;
+	size_t made;
 	size_t size;
+	int stopped;
 
 	/* Starts at the beginning with no tokens. */
 	memset(&lexer, 0, sizeof(lexer));
@@ -101,6 +121,8 @@ css_tokenize(
 	lexer.length = length;
 	lexer.arena = arena;
 	wb_units_init(&lexer.scratch);
+	made = 0;
+	stopped = 0;
 
 	/* Makes room for the tokens a typical text yields, so the array seldom grows. */
 	if (lex_reserve(&lexer, length / 3U + 8U) != 0)
@@ -116,6 +138,19 @@ css_tokenize(
 		last = &lexer.tokens[lexer.token_count - 1U];
 		if (last->type == CSS_TOKEN_EOF)
 			break;
+
+		/* Asks every 4096 tokens whether to go on. */
+		if (stop != NULL && (++made & 4095U) == 0 && stop(stop_context)) {
+			stopped = 1;
+			lexer.failed = 1;
+			break;
+		}
+	}
+
+	/* Asks once more before the tokens are copied, when they would be held twice. */
+	if (!lexer.failed && stop != NULL && stop(stop_context)) {
+		stopped = 1;
+		lexer.failed = 1;
 	}
 
 	/* Moves the tokens into the arena. */
@@ -128,7 +163,7 @@ css_tokenize(
 	free(lexer.tokens);
 	wb_units_release(&lexer.scratch);
 	if (copy == NULL)
-		return ENOMEM;
+		return stopped ? ECANCELED : ENOMEM;
 
 	/* Succeeded: the tokens are in the arena. */
 	*tokens = copy;

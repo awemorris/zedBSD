@@ -1670,9 +1670,9 @@ size_t css_sheet_rule_count(const struct css_sheet *sheet);
 const struct css_media *css_sheet_import_media(const struct css_sheet *sheet, size_t index);
 int css_sheet_resolve_urls(struct css_sheet *sheet, css_url_resolver resolve, void *context);
 
-/* A sheet whose first part (no heap) was parsed on another thread (parser.c). */
+/* A sheet whose first part (no heap) was parsed on another thread (parser.c); css_sheet_prepare asks stop now and then and ends with ECANCELED once it returns non-zero. */
 struct css_prepared;
-int css_sheet_prepare(const uint16_t *units, size_t length, struct css_prepared **prepared);
+int css_sheet_prepare(const uint16_t *units, size_t length, int (*stop)(void *context), void *stop_context, struct css_prepared **prepared);
 int css_sheet_finish(struct css_prepared *prepared, struct vm_heap *heap, struct css_sheet **sheet);
 void css_prepared_destroy(struct css_prepared *prepared);
 

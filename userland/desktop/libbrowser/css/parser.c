@@ -199,7 +199,7 @@ struct css_prepared {
 	const uint16_t *units;
 };
 
-static int parser_sheet_front(const uint16_t *units, size_t length, int origin, struct css_sheet *sheet, struct css_token **tokens, size_t *count);
+static int parser_sheet_front(const uint16_t *units, size_t length, int origin, int (*stop)(void *context), void *stop_context, struct css_sheet *sheet, struct css_token **tokens, size_t *count);
 static int parser_sheet_back(struct vm_heap *heap, const uint16_t *units, struct css_sheet *sheet, struct css_token *tokens, size_t count);
 
 /*
@@ -218,7 +218,7 @@ css_parse_sheet(
 	int error;
 
 	/* The part that touches no heap, then the part that makes atoms. */
-	error = parser_sheet_front(units, length, origin, sheet, &tokens, &count);
+	error = parser_sheet_front(units, length, origin, NULL, NULL, sheet, &tokens, &count);
 	if (error != 0)
 		return error;
 	return parser_sheet_back(heap, units, sheet, tokens, count);
@@ -233,6 +233,8 @@ parser_sheet_front(
 	const uint16_t *units,
 	size_t length,
 	int origin,
+	int (*stop)(void *context),
+	void *stop_context,
 	struct css_sheet *sheet,
 	struct css_token **tokens,
 	size_t *count)
@@ -243,14 +245,18 @@ parser_sheet_front(
 	memset(sheet, 0, sizeof(*sheet));
 	wb_arena_init(&sheet->arena, 0);
 	sheet->origin = origin;
-	error = css_tokenize(&sheet->arena, units, length, tokens, count);
+	error = css_tokenize_stop(&sheet->arena, units, length, stop, stop_context, tokens, count);
 	if (error != 0)
 		return error;
+	if (stop != NULL && stop(stop_context))
+		return ECANCELED;
 
 	/* The identifiers that may name a data-* attribute, wherever they are. */
 	error = parser_keep_data_names(sheet, *tokens, *count);
 	if (error != 0)
 		return error;
+	if (stop != NULL && stop(stop_context))
+		return ECANCELED;
 
 	/* The identifiers attr() reads attributes by, wherever they are. */
 	return parser_keep_attr_names(sheet, *tokens, *count);
@@ -425,12 +431,16 @@ css_sheet_create(
 /*
  * Parses the first part of an author style sheet, which touches no heap, so
  * any thread may run it.  The text must stay until css_sheet_finish (or
- * css_prepared_destroy).  Returns 0 with the prepared sheet, or an error.
+ * css_prepared_destroy).  stop (if not NULL) is asked now and then, and once
+ * it returns non-zero the work ends with ECANCELED.  Returns 0 with the
+ * prepared sheet, or an error.
  */
 int
 css_sheet_prepare(
 	const uint16_t *units,
 	size_t length,
+	int (*stop)(void *context),
+	void *stop_context,
 	struct css_prepared **prepared)
 {
 	struct css_prepared *made;
@@ -445,7 +455,7 @@ css_sheet_prepare(
 		return ENOMEM;
 	}
 	made->units = units;
-	error = parser_sheet_front(units, length, CSS_ORIGIN_AUTHOR, made->sheet, &made->tokens, &made->count);
+	error = parser_sheet_front(units, length, CSS_ORIGIN_AUTHOR, stop, stop_context, made->sheet, &made->tokens, &made->count);
 	if (error != 0) {
 		css_sheet_release(made->sheet);
 		free(made->sheet);
