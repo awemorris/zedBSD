@@ -1682,7 +1682,7 @@ apply_machine_word(
 	return status;
 }
 
-/* Applies one -m word of x86_64, arm64 or riscv64: -march=, -mcpu= and -mtune= are judged elsewhere, -m32 and -msoft-float are refused. */
+/* Applies one -m word of x86_64, arm64 or riscv64: -march=, -mcpu= and -mtune= are judged elsewhere, -mcmodel= takes the models the code satisfies, -m32 and -msoft-float are refused. */
 static int
 apply_lp64_word(
 	const struct zc_target *target,
@@ -1696,6 +1696,18 @@ apply_lp64_word(
 	static const char *const x86_64_unused_off[] = {
 		"-mno-mmx", "-mno-3dnow", "-mno-sse3", "-mno-ssse3", "-mno-sse4", "-mno-avx"
 	};
+	static const char *const x86_64_models[] = {
+		"-mcmodel=small", "-mcmodel=kernel"
+	};
+	static const char *const arm64_models[] = {
+		"-mcmodel=small"
+	};
+	static const char *const riscv64_models[] = {
+		"-mcmodel=medium", "-mcmodel=medany"
+	};
+	const char *const *models;
+	const char *model_names;
+	size_t model_count;
 	size_t index;
 	int found;
 	int matched;
@@ -1766,6 +1778,39 @@ apply_lp64_word(
 	different = strcmp(word, "-mlong-double-128");
 	if (different == 0 && target->arch == ZC_ARCH_X86_64) {
 		zc_error(diag, NULL, "`%s' is not supported: long double is binary64 or the x87 80-bit format", word);
+		return -1;
+	}
+
+	/*
+	 * The code model.  The code reaches every symbol relative to the pc or
+	 * through the GOT (within 2 GiB on x86_64 and riscv64, 4 GiB on arm64)
+	 * and makes no absolute 32-bit address, so it is already what these
+	 * models ask for; medium is the newer name of riscv64 medany.
+	 */
+	matched = has_prefix(word, "-mcmodel=");
+	if (matched != 0) {
+		/* The models the target's code satisfies, and their names for the message. */
+		models = x86_64_models;
+		model_count = ZC_COUNTOF(x86_64_models);
+		model_names = "small or kernel";
+		if (target->arch == ZC_ARCH_ARM64) {
+			models = arm64_models;
+			model_count = ZC_COUNTOF(arm64_models);
+			model_names = "small";
+		}
+		if (target->arch == ZC_ARCH_RISCV64) {
+			models = riscv64_models;
+			model_count = ZC_COUNTOF(riscv64_models);
+			model_names = "medany";
+		}
+
+		/* Looks the word up among the models of the target. */
+		found = name_in_list(word, models, model_count);
+		if (found != 0)
+			return 0;
+
+		/* Any other model needs code this cc does not make. */
+		zc_error(diag, NULL, "`%s' is not supported: the code reaches its symbols relative to the pc (-mcmodel=%s)", word, model_names);
 		return -1;
 	}
 
