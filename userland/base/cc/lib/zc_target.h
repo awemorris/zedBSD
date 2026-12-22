@@ -82,6 +82,7 @@ struct zc_target {
 #define ZC_FEAT_M68K_040	0x0020U	/* 68040 FPU subset: no FINTRZ and the other trapped instructions */
 #define ZC_FEAT_M68K_881	0x0040U	/* a 68881/68882 coprocessor with a 68030 */
 #define ZC_FEAT_GENERAL_REGS_ONLY	0x0080U	/* no floating-point or vector register (-mgeneral-regs-only) */
+#define ZC_FEAT_LONG_DOUBLE_64	0x0100U	/* x86_64: long double is binary64, the same as double (-mlong-double-64) */
 
 /*
  * The targets.  Each is an object of its own, so that constant tables
@@ -89,6 +90,13 @@ struct zc_target {
  * tables) can hold its address.
  */
 extern const struct zc_target zc_target_x86_64;
+
+/*
+ * The x86_64 target with a binary64 long double.  It is not a member of the
+ * lookup table: zc_target_find, zc_target_for_machine and zc_target_default
+ * never return it.
+ */
+extern const struct zc_target zc_target_x86_64_ld64;
 extern const struct zc_target zc_target_arm64;
 extern const struct zc_target zc_target_riscv64;
 extern const struct zc_target zc_target_i386;
@@ -117,6 +125,14 @@ const struct zc_target *zc_target_default(void);
  * Looks up a target by its ELF e_machine value: NULL when unknown.
  */
 const struct zc_target *zc_target_for_machine(uint16_t machine);
+
+/*
+ * Returns the target whose type layout the front end and the preprocessor use:
+ * the target itself, or the binary64 long double variant of x86_64 when the
+ * features have ZC_FEAT_LONG_DOUBLE_64.  The code generator, the assembler and
+ * the linker keep the target.
+ */
+const struct zc_target *zc_target_for_features(const struct zc_target *target, unsigned features);
 
 /*
  * Returns the widest atomic access, in bytes, that code for the target with

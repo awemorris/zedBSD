@@ -2130,6 +2130,17 @@ test_machine_i386(void)
 	expect_features("--sysroot=/s --target x86_64 -mgeneral-regs-only a.c", &zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY);
 	expect_features("--sysroot=/s --target arm64 -mgeneral-regs-only a.c", &zc_target_arm64, ZC_FEAT_GENERAL_REGS_ONLY);
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mgeneral-regs-only a.c", "not supported");
+
+	/* -mlong-double-64 and -mlong-double-80: x86_64 only, and the later word wins. */
+	expect_features("--sysroot=/s --target x86_64 -mlong-double-64 a.c", &zc_target_x86_64, ZC_FEAT_LONG_DOUBLE_64);
+	expect_features("--sysroot=/s --target x86_64 -mlong-double-80 a.c", &zc_target_x86_64, 0);
+	expect_features("--sysroot=/s --target x86_64 -mlong-double-64 -mlong-double-80 a.c", &zc_target_x86_64, 0);
+	expect_features("--sysroot=/s --target x86_64 -mlong-double-80 -mlong-double-64 a.c", &zc_target_x86_64, ZC_FEAT_LONG_DOUBLE_64);
+	expect_features("--sysroot=/s --target x86_64 -mlong-double-64 -mgeneral-regs-only a.c", &zc_target_x86_64, ZC_FEAT_LONG_DOUBLE_64 | ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mlong-double-128 a.c", "binary64 or the x87");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mlong-double-64 a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mlong-double-64 a.c", "unknown option");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mlong-double-128 a.c", "unknown option");
 }
 
 /* Checks the ppc32 options: any 32-bit PowerPC CPU name, and the refusals of what the code does not use. */
