@@ -534,13 +534,15 @@ struct css_engine {
 	struct wb_vector class_atoms;
 	struct wb_buffer class_text;
 	/*
-	 * The declarations the text of one presentational hint parses to (struct cascade_hint), each text parsed once for the
-	 * engine's life: a table of open addressing probed from the text's hash (a free place has no text), the texts and the
-	 * declarations in hint_arena.  Only the thread that uses the engine adds to it, while no lane shares the engine.
+	 * The declarations the text of one presentational hint, or of a style attribute, parses to (struct cascade_hint),
+	 * each text parsed once for the engine's life: a table of open addressing probed from the text's hash (a free place
+	 * has no text), the texts and the declarations in hint_arena; hint_units counts the characters of the texts kept.
+	 * Only the thread that uses the engine adds to it, while no lane shares the engine.
 	 */
 	struct cascade_hint *hint_table;
 	size_t hint_capacity;
 	size_t hint_count;
+	size_t hint_units;
 	struct wb_arena hint_arena;
 	struct cascade_cached *style_table;
 	size_t style_capacity;
@@ -743,7 +745,7 @@ struct cascade_classes {
 	uint32_t flags;
 };
 
-/* The text of one presentational hint's declaration (up to its semicolon), its hash, and what it parses to. */
+/* The text of one presentational hint's declaration (up to its semicolon) or of a style attribute, its hash, and what it parses to. */
 struct cascade_hint {
 	const uint16_t *text;
 	size_t length;
@@ -752,8 +754,13 @@ struct cascade_hint {
 	size_t count;
 };
 
-/* How many hint texts the engine keeps parsed at most (a page whose values all differ parses the rest each time). */
+/*
+ * How many texts the engine keeps parsed at most, the longest text it keeps, and how many characters all the texts it
+ * keeps may have (what a text parses to grows with its length): a text past them is parsed each time.
+ */
 #define CASCADE_HINT_MAX 1024U
+#define CASCADE_HINT_LONGEST 512U
+#define CASCADE_HINT_UNITS 65536U
 
 /* cascade_classes.flags: the entry is used, and its characters are UTF-16 units (else Latin-1 bytes). */
 #define CASCADE_CLASSES_USED 0x1U
@@ -856,6 +863,7 @@ static int cascade_hint_svg_length(struct wb_units *units, const char *property,
 static int cascade_svg_hint_of(const struct vm_string *name);
 static int cascade_hint_add(struct css_engine *engine, struct wb_arena *scratch, const struct wb_units *units, struct wb_vector *matches);
 static int cascade_hint_parse(struct css_engine *engine, struct wb_arena *scratch, const uint16_t *text, size_t length, const struct css_declaration **declarations, size_t *count);
+static int cascade_names_urls(const struct css_declaration *declarations, size_t count);
 static struct cascade_hint *cascade_hint_slot(struct css_engine *engine, const uint16_t *text, size_t length, uint32_t hash);
 static const struct vm_string *cascade_html_attribute(const struct dom_element *element, const char *name);
 static int cascade_hint_equal(const struct vm_string *value, const char *keyword);
@@ -4781,6 +4789,36 @@ cascade_resolve_urls(
 	return 0;
 }
 
+/* Tells whether declarations have a value cascade_resolve_urls resolves: a URL, or one in a list of backgrounds or the items of a content. */
+static int
+cascade_names_urls(
+	const struct css_declaration *declarations,
+	size_t count)
+{
+	size_t index;
+	size_t entry;
+
+	for (index = 0; index < count; index++) {
+		if (declarations[index].value.kind == CSS_VALUE_LAYERS && declarations[index].value.layers != NULL) {
+			for (entry = 0; entry < declarations[index].value.layers->count; entry++) {
+				if (declarations[index].value.layers->items[entry].kind == CSS_VALUE_URL && declarations[index].value.layers->items[entry].url != NULL)
+					return 1;
+			}
+			continue;
+		}
+		if (declarations[index].value.kind == CSS_VALUE_CONTENT && declarations[index].value.content != NULL) {
+			for (entry = 0; entry < declarations[index].value.content->count; entry++) {
+				if (declarations[index].value.content->items[entry].kind == CSS_CONTENT_ITEM_URL)
+					return 1;
+			}
+			continue;
+		}
+		if (declarations[index].value.kind == CSS_VALUE_URL && declarations[index].value.url != NULL)
+			return 1;
+	}
+	return 0;
+}
+
 /* Gathers every declaration that applies to an element: the matching rules' and the style attribute's. */
 static int
 cascade_collect(
@@ -4790,6 +4828,7 @@ cascade_collect(
 	struct wb_arena *scratch)
 {
 	const struct cascade_sheet *sheets;
+	const struct css_declaration *parsed;
 	struct css_declaration *declarations;
 	struct dom_attribute *attribute;
 	struct vm_string *inline_source;
@@ -4860,22 +4899,29 @@ cascade_collect(
 	wb_units_init(&units);
 	error = vm_string_append_units(inline_source, &units);
 
-	/* Parses the attribute's declarations. */
+	/* Parses the attribute's declarations, each text once for the engine. */
 	if (error == 0)
+		error = cascade_hint_parse(engine, scratch, units.data, units.length, &parsed, &declaration_count);
+
+	/*
+	 * The URLs it names are resolved against the base URL of the element's own (a frame's document has another than the
+	 * page's), and of the time its source was set: in declarations of the element's own, parsed again into the scratch arena.
+	 */
+	if (error == 0 && (engine->url_resolve != NULL || engine->element_url_resolve != NULL) && cascade_names_urls(parsed, declaration_count)) {
 		error = css_parse_declarations(engine->heap, scratch, units.data, units.length, &declarations, &declaration_count);
+		if (error == 0)
+			error = cascade_resolve_urls(engine, element, declarations, declaration_count);
+		if (error == 0)
+			parsed = declarations;
+	}
 	wb_units_release(&units);
 	if (error == ENOMEM)
 		return error;
 	if (error != 0)
 		return 0;
 
-	/* The URLs it names are resolved against the base URL of the element's own (a frame's document has another than the page's). */
-	error = cascade_resolve_urls(engine, element, declarations, declaration_count);
-	if (error != 0)
-		return error;
-
 	/* They come after every sheet's rules. */
-	error = cascade_add_declarations(matches, declarations, declaration_count, CSS_ORIGIN_AUTHOR, 0xffffffffU, CASCADE_UNSCOPED, 0, (uint64_t)engine->sheets.count << 44,
+	error = cascade_add_declarations(matches, parsed, declaration_count, CSS_ORIGIN_AUTHOR, 0xffffffffU, CASCADE_UNSCOPED, 0, (uint64_t)engine->sheets.count << 44,
 	    engine->shadow_scopes ? cascade_tree_scope(element) : NULL);
 	if (engine->work.times != NULL)
 		engine->work.times->inline_ns += cascade_clock(engine) - mark;
@@ -5111,8 +5157,9 @@ cascade_hint_add(
 
 /*
  * Gives the declarations one hint's text parses to: the ones the engine keeps for the text, or else parsed and kept in
- * its table.  While lanes share the engine, or once the table holds CASCADE_HINT_MAX texts, a text the table lacks is
- * parsed into the scratch arena for this element only.
+ * its table.  While lanes share the engine, once the table is full (CASCADE_HINT_MAX, CASCADE_HINT_UNITS), and for an
+ * empty text or one longer than CASCADE_HINT_LONGEST, a text the table lacks is parsed into the scratch arena for this
+ * element only.  What the engine keeps is never written: one who would change a declaration changes a copy.
  */
 static int
 cascade_hint_parse(
@@ -5146,7 +5193,8 @@ cascade_hint_parse(
 	}
 
 	/* Only the thread that uses the engine adds to the table, and only while no lane reads it. */
-	if (engine->lanes_lock != NULL || home->hint_count >= CASCADE_HINT_MAX) {
+	if (engine->lanes_lock != NULL || home->hint_count >= CASCADE_HINT_MAX || length == 0 || length > CASCADE_HINT_LONGEST ||
+	    home->hint_units + length > CASCADE_HINT_UNITS) {
 		error = css_parse_declarations(engine->heap, scratch, text, length, &parsed, count);
 		*declarations = parsed;
 		return error;
@@ -5187,6 +5235,7 @@ cascade_hint_parse(
 	slot->declarations = parsed;
 	slot->count = *count;
 	home->hint_count++;
+	home->hint_units += length;
 	*declarations = parsed;
 	return 0;
 }
