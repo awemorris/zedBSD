@@ -1319,6 +1319,11 @@ environment_install_navigator(
 		return error;
 	navigator->native_operations = &environment_navigator_native;
 
+	/* clientInformation is the navigator, under its older name. */
+	error = bind_window_global_value(window->realm, "clientInformation", vm_value_cell(navigator), VM_PROPERTY_CONFIGURABLE, 1);
+	if (error != 0)
+		return error;
+
 	/* Succeeded: navigator is on the global object. */
 	return 0;
 }

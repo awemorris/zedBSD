@@ -1363,6 +1363,7 @@ uint32_t vm_running_base(const struct vm_realm *realm);
 void vm_script_source_set_origin(struct vm_heap *heap, struct vm_script_source *source, struct vm_string *name, vm_value origin, uint32_t line, uint32_t column);
 struct vm_realm *vm_incumbent_realm(const struct vm_heap *heap);
 vm_value vm_incumbent_source(const struct vm_heap *heap);
+struct vm_function *vm_incumbent_frame_position(const struct vm_heap *heap, uint32_t *line, uint32_t *column);
 
 /* What vm_incumbent_enter replaced, for vm_incumbent_leave to put back. */
 struct vm_incumbent_saved {

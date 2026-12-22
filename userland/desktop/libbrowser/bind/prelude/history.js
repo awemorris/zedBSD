@@ -1181,7 +1181,7 @@
       if (d && d.configurable) {
         OBJECT_DEFINE_PROPERTY(g, 'location', { get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get location() { return loc; } }, 'location').get,
           set: navigationEntry('set location', function (v) { setHref(String(v)); }),
-          configurable: true, enumerable: true });
+          configurable: false, enumerable: true });
       }
       for (proto = document; proto && !Object.prototype.hasOwnProperty.call(proto, 'location'); proto = Object.getPrototypeOf(proto));
       dd = proto ? Object.getOwnPropertyDescriptor(proto, 'location') : null;

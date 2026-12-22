@@ -482,6 +482,12 @@ struct bind_window {
 	double time_origin;
 	struct vm_object *local_storage;
 	struct vm_object *session_storage;
+	/* window.status, which holds what the page sets (NULL: the empty string). */
+	struct vm_string *status_text;
+	/* window.styleMedia, made when it is first read (NULL until then). */
+	struct vm_object *style_media;
+	/* The event whose listener runs now, which window.event reads (NULL: none). */
+	struct vm_cell *current_event;
 	struct bind_request_pending *requests;
 	unsigned long next_request;
 	/* The WebAuthn requests under way (webauthn.c) and the number the next one the engine answers itself has. */
@@ -1193,6 +1199,30 @@ int bind_cssom_media_set(struct vm_realm *realm, vm_value receiver, const vm_val
 
 /* Window-owned child CSS cascade and connected ancestor inheritance. */
 int bind_frame_viewport(struct bind_window *window);
+/* Publishes an object's Symbol.toStringTag label (window.c). */
+int bind_define_tag(struct vm_realm *realm, struct vm_object *object, const char *name);
+/* The members of the Window interface a window without a screen or a user answers by doing nothing or saying it has none (window-legacy.c). */
+int bind_window_status_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_window_status_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_window_event_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_window_event_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_window_offscreen_buffering_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_window_offscreen_buffering_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_window_style_media(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_window_cross_origin_isolated(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_window_origin_agent_cluster(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_window_ignore(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_window_confirm(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_window_prompt(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_window_move_by(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_window_move_to(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_window_resize_by(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_window_resize_to(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int bind_window_report_error(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+/* Defines the window's members that are not in the Window table's shape (window-legacy.c). */
+int bind_window_legacy_install(struct bind_window *window);
+/* Tells whether a media query list written as text holds at the window's viewport, resolution, screen and color scheme (prelude.c). */
+int bind_window_media_matches(struct bind_window *window, const struct vm_string *text, int *matches);
 int bind_style_context_engine(struct bind_window *window, struct css_engine **engine);
 int bind_style_context_compute(struct bind_window *window, struct dom_element *element, struct css_style *style);
 void bind_style_context_release(struct bind_window *window);

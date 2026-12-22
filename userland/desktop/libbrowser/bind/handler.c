@@ -89,6 +89,8 @@ static const struct handler_type handler_types[] = {
 	{ "pointercancel", HANDLER_GLOBAL }, { "pointerover", HANDLER_GLOBAL }, { "pointerout", HANDLER_GLOBAL },
 	{ "pointerenter", HANDLER_GLOBAL }, { "pointerleave", HANDLER_GLOBAL }, { "gotpointercapture", HANDLER_GLOBAL },
 	{ "lostpointercapture", HANDLER_GLOBAL },
+	{ "command", HANDLER_GLOBAL }, { "contentvisibilityautostatechange", HANDLER_GLOBAL }, { "contextlost", HANDLER_GLOBAL },
+	{ "contextrestored", HANDLER_GLOBAL }, { "pointerrawupdate", HANDLER_GLOBAL },
 	{ "copy", HANDLER_ELEMENT }, { "cut", HANDLER_ELEMENT }, { "paste", HANDLER_ELEMENT },
 	{ "afterprint", HANDLER_WINDOW }, { "beforeprint", HANDLER_WINDOW }, { "beforeunload", HANDLER_WINDOW },
 	{ "hashchange", HANDLER_WINDOW }, { "languagechange", HANDLER_WINDOW }, { "message", HANDLER_WINDOW },

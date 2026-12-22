@@ -86,6 +86,11 @@ static const struct bind_attribute window_attributes[] = {
 	{ "pageYOffset", bind_window_scroll_y, NULL },
 	{ "localStorage", bind_local_storage, NULL },
 	{ "sessionStorage", bind_session_storage, NULL },
+	{ "status", bind_window_status_get, bind_window_status_set },
+	{ "event", bind_window_event_get, bind_window_event_set },
+	{ "styleMedia", bind_window_style_media, NULL },
+	{ "crossOriginIsolated", bind_window_cross_origin_isolated, NULL },
+	{ "originAgentCluster", bind_window_origin_agent_cluster, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -106,14 +111,37 @@ static const struct bind_operation window_operations[] = {
 	{ "scrollTo", 0, bind_window_scroll_to },
 	{ "scroll", 0, bind_window_scroll_to },
 	{ "scrollBy", 0, bind_window_scroll_by },
+	{ "alert", 0, bind_window_ignore },
+	{ "confirm", 0, bind_window_confirm },
+	{ "prompt", 0, bind_window_prompt },
+	{ "print", 0, bind_window_ignore },
+	{ "captureEvents", 0, bind_window_ignore },
+	{ "releaseEvents", 0, bind_window_ignore },
+	{ "moveBy", 2, bind_window_move_by },
+	{ "moveTo", 2, bind_window_move_to },
+	{ "resizeBy", 2, bind_window_resize_by },
+	{ "resizeTo", 2, bind_window_resize_to },
+	{ "reportError", 1, bind_window_report_error },
+	{ "webkitRequestAnimationFrame", 1, bind_request_animation_frame },
+	{ "webkitCancelAnimationFrame", 1, bind_cancel_animation_frame },
 	{ NULL, 0, NULL }
+};
+
+/*
+ * The constants of the Window interface: the values of the storage types of a retired file system API, which its
+ * interface object and its prototype still have.  The table is constant for the life of the program.
+ */
+static const struct bind_constant window_constants[] = {
+	{ "TEMPORARY", 0 },
+	{ "PERSISTENT", 1 },
+	{ NULL, 0 }
 };
 
 /*
  * The Window interface, whose prototype the global object gets.
  */
 const struct bind_interface bind_window_interface = {
-	"Window", BIND_EVENT_TARGET, 0, NULL, window_attributes, window_operations, NULL
+	"Window", BIND_EVENT_TARGET, 0, NULL, window_attributes, window_operations, window_constants
 };
 
 /*
@@ -289,7 +317,6 @@ static int window_document_base(struct bind_window *window, struct vm_string **b
 static int window_script_muted(struct bind_window *window, const char *url);
 static struct vm_cell *window_exception_cell(vm_value value);
 static int window_report_event(struct bind_window *window, vm_value exception, vm_value source, const struct wb_buffer *message, uint32_t line, uint32_t column, int *canceled);
-static int window_define_tag(struct vm_realm *realm, struct vm_object *object, const char *name);
 static int window_make_interface(struct bind_window *window, int index, struct vm_function **constructors);
 static int window_define_globals(struct bind_window *window);
 static int window_make_console(struct bind_window *window);
@@ -2423,7 +2450,7 @@ bind_window_install(
 		return ENOMEM;
 	window->prototypes[BIND_WINDOW]->prototype = properties;
 	vm_heap_barrier(window->realm->heap, &window->prototypes[BIND_WINDOW]->cell, properties);
-	error = window_define_tag(window->realm, properties, "WindowProperties");
+	error = bind_define_tag(window->realm, properties, "WindowProperties");
 	if (error != 0)
 		return error;
 	window->realm->global->prototype = window->prototypes[BIND_WINDOW];
@@ -2929,8 +2956,8 @@ bind_define_operation(
 }
 
 /* Publishes an object's Symbol.toStringTag label while retaining the newborn string through allocation. */
-static int
-window_define_tag(
+int
+bind_define_tag(
 	struct vm_realm *realm,
 	struct vm_object *object,
 	const char *name)
@@ -2980,6 +3007,7 @@ window_make_interface(
 	struct vm_object *target;
 	struct vm_function *constructor;
 	vm_native construct;
+	uint32_t flags;
 	int error;
 
 	/* The prototype inherits from the parent's, or from Object.prototype. */
@@ -3006,14 +3034,25 @@ window_make_interface(
 
 	/* The attributes, accessors on the prototype, enumerable and configurable as WebIDL's are. */
 	for (attribute = table->attributes; attribute != NULL && attribute->name != NULL; attribute++) {
-		error = js_builtin_accessor_flags(realm, target, attribute->name, attribute->getter, attribute->setter,
-		    VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
+		flags = VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE;
+
+		/* The window's top cannot be redefined or deleted: it is [LegacyUnforgeable]. */
+		if (index == BIND_WINDOW && strcmp(attribute->name, "top") == 0)
+			flags = VM_PROPERTY_ENUMERABLE;
+		error = js_builtin_accessor_flags(realm, target, attribute->name, attribute->getter, attribute->setter, flags);
+		if (error != 0)
+			return error;
+	}
+
+	/* The members of the window that are not enumerable, or that need state of their own. */
+	if (index == BIND_WINDOW) {
+		error = bind_window_legacy_install(window);
 		if (error != 0)
 			return error;
 	}
 
 	/* Every interface prototype supplies its WebIDL class label. */
-	error = window_define_tag(realm, prototype, table->name);
+	error = bind_define_tag(realm, prototype, table->name);
 	if (error != 0)
 		return error;
 
@@ -3152,7 +3191,7 @@ window_make_console(
 		return error;
 
 	/* Its tag names the namespace. */
-	error = window_define_tag(realm, console, "console");
+	error = bind_define_tag(realm, console, "console");
 	if (error != 0)
 		return error;
 
@@ -3834,6 +3873,12 @@ window_trace(
 		vm_heap_mark(heap, &window->base_url->cell);
 	if (window->target_name != NULL)
 		vm_heap_mark(heap, &window->target_name->cell);
+	if (window->status_text != NULL)
+		vm_heap_mark(heap, &window->status_text->cell);
+	if (window->style_media != NULL)
+		vm_heap_mark(heap, &window->style_media->cell);
+	if (window->current_event != NULL)
+		vm_heap_mark(heap, window->current_event);
 
 	/* Saved child Windows retain their ancestors and their connected frame. */
 	if (window->parent_global != NULL)

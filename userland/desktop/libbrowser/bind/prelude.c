@@ -4380,6 +4380,45 @@ bind_window_media_env(
 }
 
 /*
+ * Tells whether a media query list written as text holds at the window's
+ * viewport, resolution, screen and color scheme (what matchMedia reports);
+ * *matches is 1 when it does.  Returns 0, or an error.
+ */
+int
+bind_window_media_matches(
+	struct bind_window *window,
+	const struct vm_string *text,
+	int *matches)
+{
+	struct wb_units units;
+	struct css_media_env env;
+	size_t index;
+	int status;
+
+	/* A frame's viewport is its element's content box now. */
+	*matches = 0;
+	status = bind_frame_viewport(window);
+	if (status != 0)
+		return status;
+
+	/* The text as UTF-16 units. */
+	wb_units_init(&units);
+	for (index = 0; index < text->length; index++) {
+		status = wb_units_append_code_point(&units, vm_string_at(text, index));
+		if (status != 0) {
+			wb_units_release(&units);
+			return status;
+		}
+	}
+
+	/* The list tested at the viewport, the resolution and the screen. */
+	bind_window_media_env(window, &env);
+	status = css_media_text_matches(units.data, units.length, &env, matches);
+	wb_units_release(&units);
+	return status;
+}
+
+/*
  * mediaMatches(text): whether a media query list holds at the window's
  * viewport and color scheme (what matchMedia reports).
  */
@@ -4392,41 +4431,20 @@ prelude_media_matches(
 	vm_value *result)
 {
 	struct bind_window *window;
-	struct vm_string *text;
-	struct wb_units units;
-	struct css_media_env env;
 	vm_value argument;
-	size_t index;
 	int matches;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 
-	/* A frame's viewport is its element's content box now. */
+	/* The text to test. */
 	window = bind_window_of(realm);
-	status = bind_frame_viewport(window);
-	if (status != 0)
-		return status;
-
-	/* The text as UTF-16 units. */
 	argument = js_argument(args, count, 0);
 	if (!vm_value_is_string(argument))
 		return vm_throw_type_error(realm, "mediaMatches: parameter 1 is not a string.");
-	text = (struct vm_string *)vm_value_as_cell(argument);
-	wb_units_init(&units);
-	for (index = 0; index < text->length; index++) {
-		status = wb_units_append_code_point(&units, vm_string_at(text, index));
-		if (status != 0) {
-			wb_units_release(&units);
-			return status;
-		}
-	}
 
 	/* The list tested at the viewport, the resolution and the screen. */
-	matches = 0;
-	bind_window_media_env(window, &env);
-	status = css_media_text_matches(units.data, units.length, &env, &matches);
-	wb_units_release(&units);
+	status = bind_window_media_matches(window, (struct vm_string *)vm_value_as_cell(argument), &matches);
 	if (status != 0)
 		return status;
 
