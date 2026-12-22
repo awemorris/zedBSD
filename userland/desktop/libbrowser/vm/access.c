@@ -29,6 +29,13 @@
 /* Native fallback chains and script getters share a finite property-operation budget per realm. */
 #define ACCESS_RECURSION_MAX 256U
 
+/* The depth of a property read's entry for an own property of a global object, whose native view or values made later keep it off the plain chains. */
+#define ACCESS_GET_DEPTH_GLOBAL_OWN	(VM_INLINE_CACHE_DEPTH_MAX + 1U)
+
+/* What such an entry's reserved says the property is: a data property, or an accessor. */
+#define ACCESS_GET_GLOBAL_DATA		0U
+#define ACCESS_GET_GLOBAL_ACCESSOR	1U
+
 /* The four distinct key lists preserve evaluation order before any Proxy own-key invariant is checked. */
 enum access_own_key_list {
 	ACCESS_OWN_TRAP_KEYS,
@@ -481,6 +488,44 @@ access_cache_plain(
 }
 
 /*
+ * Tells whether a global object's own stored properties are what a read of
+ * a string name finds: it is not a Proxy, and its native view, if any,
+ * answers a name only when no stored property has it.
+ */
+static int
+access_global_plain(
+	const struct vm_object *global)
+{
+	if (global->kind == VM_KIND_PROXY)
+		return 0;
+	if (global->native_operations == NULL)
+		return 1;
+	return (global->flags & VM_OBJECT_STRINGS_ORDINARY_FIRST) != 0U;
+}
+
+/*
+ * Tells whether a global name, or the name of a property read from a global
+ * object, can be cached: a string that is not empty and not an array index
+ * (an index may be in the elements, which no shape names).
+ */
+static int
+access_global_key(
+	vm_value key)
+{
+	const struct vm_string *name;
+	uint32_t index;
+
+	if (!vm_value_is_string(key))
+		return 0;
+	name = (const struct vm_string *)vm_value_as_cell(key);
+	if (name->length == 0U)
+		return 0;
+	if (vm_value_is_array_index(key, &index))
+		return 0;
+	return 1;
+}
+
+/*
  * Gives what a getter of a fixed value (VM_FUNCTION_FIXED_VALUE) gives
  * with receiver as this, without calling it.  Returns 1 with the value, or
  * 0 when the getter is not one or receiver is not its realm's global object
@@ -498,6 +543,10 @@ access_fixed_getter(
 		return 0;
 	function = (const struct vm_function *)vm_value_as_cell(getter);
 	if (function->object.kind != VM_KIND_FUNCTION || (function->object.reserved & VM_FUNCTION_FIXED_VALUE) == 0U)
+		return 0;
+
+	/* The mark is a promise of a native function's: a bytecode function never keeps it. */
+	if (function->code != NULL || function->native == NULL)
 		return 0;
 	if (function->realm == NULL || receiver != vm_value_cell(function->realm->global))
 		return 0;
@@ -600,11 +649,86 @@ access_string_holder(
 }
 
 /*
+ * Reads the own property of a global object that a property read's entry
+ * (ACCESS_GET_DEPTH_GLOBAL_OWN) names, for an object of the entry's shape
+ * whose stored properties are what a read finds (access_global_plain):
+ * returns 1 with a data property's value, or with what a getter of a fixed
+ * value gives receiver; 0 when the general read must read (a value made
+ * later, or a getter that must be called).  Nothing here allocates a cell
+ * or calls script.
+ */
+static int
+access_get_global_own(
+	const struct vm_inline_cache *cache,
+	const struct vm_object *object,
+	vm_value receiver,
+	vm_value *result)
+{
+	const struct vm_accessor *accessor;
+	vm_value value;
+
+	/* A data property, unless its value is made later (only the general read makes it). */
+	value = object->slots[cache->slot];
+	if (cache->reserved == ACCESS_GET_GLOBAL_DATA) {
+		if (vm_value_is_lazy(value))
+			return 0;
+		*result = value;
+		return 1;
+	}
+
+	/* An accessor whose getter gives its data to this receiver without a call. */
+	accessor = (const struct vm_accessor *)vm_value_as_cell(value);
+	return access_fixed_getter(accessor->getter, receiver, result);
+}
+
+/*
+ * Remembers an own property of a global object for a property read, which
+ * the plain chains (access_get_fill) leave out: a data property whose value
+ * is made, or an accessor.  Returns 1 with the value when it could be read
+ * here (see access_get_global_own), or 0 when the general read must read,
+ * whether or not the entry was made.
+ */
+static int
+access_get_global_fill(
+	struct vm_inline_cache *cache,
+	uint32_t offset,
+	const struct vm_object *object,
+	vm_value receiver,
+	vm_value key,
+	vm_value *result)
+{
+	uint32_t attributes;
+	uint32_t slot;
+
+	/* Only an object that the plain chains leave out, whose stored property is what a read of a string name finds. */
+	if (cache == NULL || access_cache_plain(object) || !access_global_plain(object) || !access_global_key(key))
+		return 0;
+
+	/* Its own property: a value made later is made by the general read, after which the next read remembers it. */
+	if (!vm_shape_find(object->shape, key, &slot, &attributes))
+		return 0;
+	if ((attributes & VM_PROPERTY_ACCESSOR) == 0U && vm_value_is_lazy(object->slots[slot]))
+		return 0;
+	cache->tag = offset + 1U;
+	cache->slot = slot;
+	cache->depth = ACCESS_GET_DEPTH_GLOBAL_OWN;
+	cache->reserved = ACCESS_GET_GLOBAL_DATA;
+	if ((attributes & VM_PROPERTY_ACCESSOR) != 0U)
+		cache->reserved = ACCESS_GET_GLOBAL_ACCESSOR;
+	cache->shapes[0] = object->shape;
+
+	/* The value, as the next read of an object of this shape gives it. */
+	return access_get_global_own(cache, object, receiver, result);
+}
+
+/*
  * Gets a property for the get_prop instruction at a word offset of a code
  * unit: the data property an earlier read found, when the receiver and the
  * prototypes it was found through still have the shapes it was found with
  * (for a string's key that is not its own, String.prototype stands for the
- * receiver); otherwise the general read.
+ * receiver), or the own data property or getter of a fixed value an earlier
+ * read found on a global object of the receiver's shape; otherwise the
+ * general read.
  */
 int
 vm_get_cached(
@@ -634,23 +758,37 @@ vm_get_cached(
 	cache = vm_code_cache(code, offset);
 
 	/* The receiver of the shape the entry was made for. */
-	if (cache != NULL && cache->tag == offset + 1U && object->shape == cache->shapes[0] && access_cache_plain(object)) {
-		/* Each prototype up to the one with the property is the cached one, of the cached shape. */
-		holder = object;
-		for (level = 0; level < cache->depth; level++) {
-			holder = holder->prototype;
-			if (holder != cache->objects[level] || holder->shape != cache->shapes[level + 1U] || !access_cache_plain(holder))
-				goto miss;
+	if (cache != NULL && cache->tag == offset + 1U && object->shape == cache->shapes[0]) {
+		if (cache->depth <= VM_INLINE_CACHE_DEPTH_MAX && access_cache_plain(object)) {
+			/* Each prototype up to the one with the property is the cached one, of the cached shape. */
+			holder = object;
+			for (level = 0; level < cache->depth; level++) {
+				holder = holder->prototype;
+				if (holder != cache->objects[level] || holder->shape != cache->shapes[level + 1U] || !access_cache_plain(holder))
+					goto miss;
+			}
+
+			/* The value in its slot. */
+			*result = holder->slots[cache->slot];
+			return 0;
 		}
 
-		/* The value in its slot. */
-		*result = holder->slots[cache->slot];
-		return 0;
+		/* A global object's own property; what this cannot read (a value made later, a getter to call) the general read reads. */
+		if (cache->depth == ACCESS_GET_DEPTH_GLOBAL_OWN && access_global_plain(object)) {
+			if (access_get_global_own(cache, object, base, result))
+				return 0;
+			status = vm_get(realm, base, key, result);
+			return status;
+		}
 	}
 
 miss:
 	/* A plain chain is read, and remembered, with no tracer. */
 	if (access_get_fill(cache, offset, object, key, result))
+		return 0;
+
+	/* A global object's own property is remembered, and read when it needs no call. */
+	if (access_get_global_fill(cache, offset, object, base, key, result))
 		return 0;
 
 	/* A Proxy, a native view or an accessor is on the chain. */
@@ -750,44 +888,6 @@ access_global_given_up(
 	    cache->reserved >= ACCESS_GLOBAL_GIVE_UP + ACCESS_GLOBAL_RETRY)
 		return 0;
 	cache->reserved++;
-	return 1;
-}
-
-/*
- * Tells whether a global object's own stored properties are what a read of
- * a string name finds: it is not a Proxy, and its native view, if any,
- * answers a name only when no stored property has it.
- */
-static int
-access_global_plain(
-	const struct vm_object *global)
-{
-	if (global->kind == VM_KIND_PROXY)
-		return 0;
-	if (global->native_operations == NULL)
-		return 1;
-	return (global->flags & VM_OBJECT_STRINGS_ORDINARY_FIRST) != 0U;
-}
-
-/*
- * Tells whether a global name can be cached: a string that is not empty
- * and not an array index (an index may be in the elements, which no shape
- * names).
- */
-static int
-access_global_key(
-	vm_value key)
-{
-	const struct vm_string *name;
-	uint32_t index;
-
-	if (!vm_value_is_string(key))
-		return 0;
-	name = (const struct vm_string *)vm_value_as_cell(key);
-	if (name->length == 0U)
-		return 0;
-	if (vm_value_is_array_index(key, &index))
-		return 0;
 	return 1;
 }
 

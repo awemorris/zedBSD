@@ -219,15 +219,15 @@ static const char prelude_group_subtle_0[] =
 	"  }\n"
 	"\n"
 	"  function hashNumber(name) {\n"
-	"    return name === 'SHA-256' ? 1 : (name === 'SHA-384' ? 2 : 3);\n"
+	"    return name === 'SHA-1' ? 4 : (name === 'SHA-256' ? 1 : (name === 'SHA-384' ? 2 : 3));\n"
 	"  }\n"
 	"\n"
 	"  function hashBytes(name) {\n"
-	"    return name === 'SHA-256' ? 32 : (name === 'SHA-384' ? 48 : 64);\n"
+	"    return name === 'SHA-1' ? 20 : (name === 'SHA-256' ? 32 : (name === 'SHA-384' ? 48 : 64));\n"
 	"  }\n"
 	"\n"
 	"  function blockBits(name) {\n"
-	"    return name === 'SHA-256' ? 512 : 1024;\n"
+	"    return name === 'SHA-1' || name === 'SHA-256' ? 512 : 1024;\n"
 	"  }\n"
 	"\n"
 	"  function isAes(name) {\n"
@@ -243,7 +243,7 @@ static const char prelude_group_subtle_0[] =
 	"      return 'A' + bits + 'GCM';\n"
 	"    if (name === 'AES-CTR')\n"
 	"      return 'A' + bits + 'CTR';\n"
-	"    return hash === 'SHA-256' ? 'HS256' : (hash === 'SHA-384' ? 'HS384' : 'HS512');\n"
+	"    return hash === 'SHA-1' ? 'HS1' : hash === 'SHA-256' ? 'HS256' : (hash === 'SHA-384' ? 'HS384' : 'HS512');\n"
 	"  }\n"
 	"\n"
 	"  // The parameters an algorithm's dictionary gave, normalized (the members are read in the order its definition lists\n"
@@ -431,12 +431,12 @@ static const char prelude_group_subtle_0[] =
 	"  function checkTarget(target) {\n"
 	"    if (isAes(target.name))\n"
 	"      checkAesLength(target.bits);\n"
-	"    else if (target.name === 'HMAC' && target.bits === 0)\n"
+	"    else if (target.name === 'HMAC' && target.bits === 0)\n";
+static const char prelude_group_subtle_1[] =
 	"      throw new host.TypeError('HMAC key length must not be zero');\n"
 	"  }\n"
 	"\n"
-	"  // The values an encryption's parameters must have.\n";
-static const char prelude_group_subtle_1[] =
+	"  // The values an encryption's parameters must have.\n"
 	"  function checkCrypt(params) {\n"
 	"    if (params.name === 'AES-GCM') {\n"
 	"      var tag = params.tag;\n"
@@ -806,11 +806,11 @@ static const char prelude_group_subtle_1[] =
 	"      },\n"
 	"\n"
 	"      importKey(receiver, format, keyData, algorithm, extractable, usages) {\n"
-	"        var given = arguments.length - 1;\n"
+	"        var given = arguments.length - 1;\n";
+static const char prelude_group_subtle_2[] =
 	"        return promise(function () {\n"
 	"          brand(receiver, 'importKey');\n"
-	"          need('importKey', given, 5);\n";
-static const char prelude_group_subtle_2[] =
+	"          need('importKey', given, 5);\n"
 	"          var input = readKeyData('importKey', keyData);\n"
 	"          var list = readUsageList('importKey', usages);\n"
 	"          var kind = readFormat('importKey', format);\n"

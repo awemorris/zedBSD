@@ -224,6 +224,8 @@ struct css_motions {
 	size_t count;
 	double (*clock)(void *context);
 	void *clock_context;
+	int (*shown)(void *context, const struct dom_element *element);
+	void *shown_context;
 	double turn_at;
 	uint32_t epoch;
 	uint32_t serial;
@@ -1141,6 +1143,17 @@ css_motions_set_clock(
 	motions->clock_context = context;
 }
 
+/* Sets the test of whether the last layout showed an element (without one, every element is taken as shown). */
+void
+css_motions_set_shown(
+	struct css_motions *motions,
+	int (*shown)(void *context, const struct dom_element *element),
+	void *context)
+{
+	motions->shown = shown;
+	motions->shown_context = context;
+}
+
 /* Frees the table and what it keeps. */
 void
 css_motions_destroy(
@@ -1437,15 +1450,51 @@ motion_rezoom(
 }
 
 /*
+ * Gives the channels of an element's record that have no value yet the ones of the style the element had before, so that the change
+ * that comes with its first transition starts it as any other change does.  Not when that style is not one to change from: of
+ * display: none, of another zoom (its lengths are other device pixels), or of an element the last layout did not show.
+ */
+static int
+motion_seed(
+	const struct css_motions *motions,
+	struct motion_record *record,
+	const struct css_style *before,
+	const struct css_style *style)
+{
+	struct motion_channel *channel;
+	struct motion_value value;
+	int kind;
+	int error;
+
+	if (before->display == CSS_DISPLAY_NONE || before->zoom_base != style->zoom_base)
+		return 0;
+	if (motions->shown != NULL && !motions->shown(motions->shown_context, record->element))
+		return 0;
+	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
+		channel = &record->channel[kind];
+		if (channel->has_last)
+			continue;
+		motion_get(before, kind, &value);
+		error = motion_keep(&channel->last, &value);
+		if (error != 0)
+			return error;
+		channel->has_last = 1;
+	}
+	return 0;
+}
+
+/*
  * Starts, runs and ends the transitions of an element's style, which the cascade just computed.  An element is looked at once it
  * has a transition (a duration or a delay that makes a positive time) for one of the properties or an animation that gives values;
- * it is forgotten when it has none and nothing runs.
+ * it is forgotten when it has none and nothing runs.  The style the element had before (NULL: none) gives the values a first change
+ * starts from.
  */
 int
 css_motions_apply(
 	struct css_motions *motions,
 	struct css_intern *intern,
 	struct dom_element *element,
+	const struct css_style *before,
 	struct css_style *style)
 {
 	struct motion_record *record;
@@ -1468,6 +1517,25 @@ css_motions_apply(
 	}
 	now = motion_now(motions);
 	motion_items(style, items);
+
+	/*
+	 * An element seen for the first time with a style before it changes from that style's values (a record is
+	 * made for a transition).
+	 */
+	if (before != NULL && (record == NULL || !record->channel[0].has_last)) {
+		for (kind = 0; record == NULL && kind < MOTION_CHANNELS_ALL; kind++) {
+			if (items[kind].found && items[kind].duration + items[kind].delay > 0.0) {
+				record = motion_add(motions, element);
+				if (record == NULL)
+					return ENOMEM;
+			}
+		}
+		if (record != NULL) {
+			error = motion_seed(motions, record, before, style);
+			if (error != 0)
+				return error;
+		}
+	}
 	any = 0;
 	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
 		eligible = items[kind].found && items[kind].duration + items[kind].delay > 0.0;

@@ -1439,6 +1439,16 @@ struct css_style {
 	float border_width_cascaded[4];
 	int border_style[4];
 	uint32_t border_color[4];
+	/*
+	 * The colors that were currentcolor before the cascade put the color in (a transition compares the keyword, not the color,
+	 * and inherit passes on the keyword): bits 0 to 3 the border sides, bit 4 the background color, bit 5 the outline's color,
+	 * bit 6 the stop color; then bit n of each list, its n-th item's color (the box shadows, the filters' drop shadows, the
+	 * backdrop filters' drop shadows).
+	 */
+	unsigned current_colors;
+	unsigned current_shadows;
+	unsigned current_filters;
+	unsigned current_backdrops;
 
 	/* The colors. */
 	uint32_t color;
@@ -1937,8 +1947,14 @@ int css_motions_create(struct css_motions **motions);
 void css_motions_destroy(struct css_motions *motions);
 /* Sets the clock the transitions run by, in seconds (without one, the monotonic clock). */
 void css_motions_set_clock(struct css_motions *motions, double (*clock)(void *context), void *context);
-/* Starts, runs and ends the transitions of an element's style (just computed from the cascade); gives ENOMEM when it cannot. */
-int css_motions_apply(struct css_motions *motions, struct css_intern *intern, struct dom_element *element, struct css_style *style);
+/* Sets the test of whether the last layout showed an element, which a first change from the style before needs (NULL: all are). */
+void css_motions_set_shown(struct css_motions *motions, int (*shown)(void *context, const struct dom_element *element), void *context);
+/*
+ * Starts, runs and ends the transitions of an element's style (just computed from the cascade), the style it had before (NULL: none)
+ * giving the values a first change starts from; gives ENOMEM when it cannot.
+ */
+int css_motions_apply(struct css_motions *motions, struct css_intern *intern, struct dom_element *element, const struct css_style *before,
+    struct css_style *style);
 /* Forgets the elements of a subtree that went out of the document (the node and its descendants, shadow trees included). */
 void css_motions_drop_tree(struct css_motions *motions, const struct dom_node *node);
 /*

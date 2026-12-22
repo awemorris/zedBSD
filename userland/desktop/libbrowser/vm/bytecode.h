@@ -238,6 +238,13 @@ struct vm_position {
  * is the receiver's shape and objects[level - 1] and shapes[level] are the
  * prototype and its shape at each level, whose last one holds the value; the
  * objects between name no such property because their shapes are cached.
+ * A read of an own property of a global object, which a native view or
+ * values made later keep off those chains, has depth three
+ * (VM_INLINE_CACHE_DEPTH_MAX plus one, past objects[]): shapes[0] is the
+ * object's shape and reserved is zero for a data property, read unless its
+ * value is still to be made, or one for an accessor, whose getter of a
+ * fixed value gives its data to its realm's global object without a call
+ * (any other getter is called by the general read).
  * A write caches only an existing writable data property of the receiver
  * itself (depth zero).  Shapes are never freed while the heap lives, and a
  * prototype is only compared with the receiver's current one, so nothing
@@ -251,8 +258,8 @@ struct vm_position {
  * the global object, and three (reads only) when it is an own accessor of
  * the global object, whose getter is called with the global object as this
  * (a getter of a fixed value gives its data without a call).  reserved
- * counts the times the name could not be cached (a name the prototypes have,
- * or none), after which the instruction stops trying for a while; such an
+ * counts the times the name could not be cached (a name the prototypes have
+ * or none, and when writing an accessor or a read-only one), after which the instruction stops trying for a while; such an
  * entry has a depth (two) that no read or write hits, and only the
  * instruction whose tag it has counts in it.
  *

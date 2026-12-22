@@ -50,10 +50,14 @@ static void first_visit(struct target *target, const struct variable_scope *scop
 static int update_double_colon(struct target *target);
 static int update_rule(struct target *target, const struct variable_scope *scope, const char *parent, int always);
 static int update_prerequisites(struct target *target, const struct variable_scope *scope);
+static int update_group_prerequisites(struct target *target);
+static int out_of_date(const struct target *target);
+static int group_out_of_date(const struct target *target);
 static int is_newer(const struct target *prerequisite, const struct target *target);
 static int no_rule(struct target *target, const char *parent);
 static int remake(struct target *target, const struct variable_scope *scope);
 static void remade_time(struct target *target);
+static void group_follow(struct target *target, enum target_state state, int failed);
 static void build_automatic(struct target *target, struct automatic *automatic, struct buffer *newer, struct buffer *unique, struct buffer *all, struct buffer *order_only);
 static int listed(const struct buffer *list, const char *name);
 static void explicit_stem(struct target *target);
@@ -132,9 +136,10 @@ update_recipe_done(
 	/* The time of what the recipe made. */
 	remade_time(target);
 
-	/* The target is done, made or not. */
+	/* The target is done, made or not, and so are those it was made with. */
 	target->failed = failed;
 	target->state = TARGET_DONE;
+	group_follow(target, TARGET_DONE, failed);
 }
 
 /*
@@ -343,11 +348,9 @@ update_rule(
 	const char *parent,
 	int always)
 {
-	struct dependency *dependency;
 	int failed;
 	int must;
 	int present;
-	int newer;
 
 	/* The prerequisites first. */
 	failed = update_prerequisites(target, scope);
@@ -356,19 +359,21 @@ update_rule(
 	if (failed)
 		return 1;
 
-	/* The target is out of date when it is phony, missing, or older than a prerequisite. */
-	must = always;
-	if (target->phony || !target->exists)
-		must = 1;
-	for (dependency = target->dependencies;
-	     dependency != NULL && !must;
-	     dependency = dependency->next) {
-		if (dependency->order_only)
-			continue;
-		newer = is_newer(dependency->target, target);
-		if (newer)
-			must = 1;
+	/* The others of its group need theirs too before the one recipe runs. */
+	if (target->group != NULL) {
+		failed = update_group_prerequisites(target);
+		if (failed == UPDATE_PENDING)
+			return UPDATE_PENDING;
+		if (failed)
+			return 1;
 	}
+
+	/* The target is out of date when it, or another of its group, is. */
+	must = always;
+	if (!must)
+		must = out_of_date(target);
+	if (!must && target->group != NULL)
+		must = group_out_of_date(target);
 
 	/* A target that is up to date needs nothing more. */
 	if (!must)
@@ -472,6 +477,108 @@ update_prerequisites(
 	return 0;
 }
 
+/*
+ * Makes the prerequisites of the other targets of a target's group, which
+ * one run of the recipe makes with it.  A member is looked at first, as
+ * the target was, in the variables of what needed the target.  Returns 0,
+ * 1 when any failed, or UPDATE_PENDING while any is not done.
+ */
+static int
+update_group_prerequisites(
+	struct target *target)
+{
+	const struct variable_scope *outer;
+	struct target *member;
+	size_t index;
+	int result;
+	int any_failed;
+
+	/* The scope the target was looked at in, before its own variables. */
+	outer = target->scope;
+	if (target->variables != NULL)
+		outer = target->own_scope.parent;
+
+	/* Each other member that is not done, running or on the walk's path. */
+	any_failed = 0;
+	for (index = 0; index < target->group->count; index++) {
+		member = target->group->members[index];
+		if (member == target || member->in_walk)
+			continue;
+		if (member->state == TARGET_DONE || member->state == TARGET_RUNNING)
+			continue;
+		if (member->state == TARGET_UNVISITED)
+			first_visit(member, outer);
+
+		/* Its prerequisites, as far as they can go now. */
+		member->in_walk = 1;
+		result = update_prerequisites(member, member->scope);
+		member->in_walk = 0;
+		if (result == UPDATE_PENDING)
+			return UPDATE_PENDING;
+		if (!result)
+			continue;
+		any_failed = 1;
+		if (!make_options.keep_going)
+			break;
+	}
+
+	/* Succeeded: 0, or 1 when any failed. */
+	return any_failed;
+}
+
+/*
+ * Reports whether a target is out of date: phony, missing, or older than
+ * a prerequisite that is not order-only.
+ */
+static int
+out_of_date(
+	const struct target *target)
+{
+	struct dependency *dependency;
+	int newer;
+
+	/* Phony or missing. */
+	if (target->phony || !target->exists)
+		return 1;
+
+	/* A newer prerequisite. */
+	for (dependency = target->dependencies;
+	     dependency != NULL;
+	     dependency = dependency->next) {
+		if (dependency->order_only)
+			continue;
+		newer = is_newer(dependency->target, target);
+		if (newer)
+			return 1;
+	}
+
+	/* Up to date. */
+	return 0;
+}
+
+/* Reports whether another target of a target's group is out of date. */
+static int
+group_out_of_date(
+	const struct target *target)
+{
+	struct target *member;
+	size_t index;
+	int must;
+
+	/* Any one of them makes the recipe run. */
+	for (index = 0; index < target->group->count; index++) {
+		member = target->group->members[index];
+		if (member == target)
+			continue;
+		must = out_of_date(member);
+		if (must)
+			return 1;
+	}
+
+	/* All up to date. */
+	return 0;
+}
+
 /* Reports whether a prerequisite makes a target out of date. */
 static int
 is_newer(
@@ -544,8 +651,11 @@ remake(
 	const struct variable_scope *scope)
 {
 	struct recipe_variables *variables;
+	struct target *member;
+	size_t index;
 	int present;
 	int failed;
+	int error;
 	int ignore;
 	int silent;
 	int slot;
@@ -563,10 +673,21 @@ remake(
 	if (!present)
 		return 0;
 
-	/* -t: the file is touched, not made. */
+	/* -t: the file is touched, not made, with the others of its group that are not phony. */
 	if (make_options.touch && !target->phony) {
 		failed = touch_target(target);
 		update_time_of(target);
+		if (target->group != NULL) {
+			for (index = 0; index < target->group->count; index++) {
+				member = target->group->members[index];
+				if (member == target || member->phony)
+					continue;
+				error = touch_target(member);
+				if (error)
+					failed = 1;
+			}
+		}
+		group_follow(target, TARGET_DONE, failed);
 		return failed;
 	}
 
@@ -610,11 +731,13 @@ remake(
 	failed = job_start(target, target->recipe, variables, scope, ignore, silent);
 	if (failed == UPDATE_PENDING) {
 		target->state = TARGET_RUNNING;
+		group_follow(target, TARGET_RUNNING, 0);
 		return UPDATE_PENDING;
 	}
 
-	/* The recipe ended at once: the time of what it made. */
+	/* The recipe ended at once: the time of what it made, and of the others of its group. */
 	remade_time(target);
+	group_follow(target, TARGET_DONE, failed);
 
 	/* Reports a failed recipe. */
 	if (failed)
@@ -639,6 +762,38 @@ remade_time(
 	if (!target->exists) {
 		target->seconds = UPDATE_TIME_NEW;
 		target->nanoseconds = 0;
+	}
+}
+
+/*
+ * Gives the other targets of a target's group the state of the run of
+ * the recipe that makes them all: running while it runs, and done, with
+ * its result and the times of their files, when it ends.
+ */
+static void
+group_follow(
+	struct target *target,
+	enum target_state state,
+	int failed)
+{
+	struct target *member;
+	size_t index;
+
+	/* A target in no group makes only itself. */
+	if (target->group == NULL)
+		return;
+
+	/* Each other member was remade by this run. */
+	for (index = 0; index < target->group->count; index++) {
+		member = target->group->members[index];
+		if (member == target)
+			continue;
+		member->remade = 1;
+		member->state = state;
+		if (state != TARGET_DONE)
+			continue;
+		remade_time(member);
+		member->failed = failed;
 	}
 }
 

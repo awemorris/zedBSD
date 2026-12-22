@@ -18,6 +18,7 @@
 #ifndef LIBCRYPTO_CRYC_HASH_H
 #define LIBCRYPTO_CRYC_HASH_H
 
+#include "cryc-sha1.h"
 #include "cryc-sha2.h"
 
 /* The largest digest and block of any hash here (SHA-512's). */
@@ -29,7 +30,8 @@ enum cryc_hash_id {
 	CRYC_HASH_NONE = 0,
 	CRYC_HASH_SHA256 = 1,
 	CRYC_HASH_SHA384 = 2,
-	CRYC_HASH_SHA512 = 3
+	CRYC_HASH_SHA512 = 3,
+	CRYC_HASH_SHA1 = 4
 };
 
 /*
@@ -41,6 +43,7 @@ enum cryc_hash_id {
 struct cryc_hash {
 	enum cryc_hash_id id;
 	union {
+		struct cryc_sha1 sha1;
 		struct cryc_sha256 sha256;
 		struct cryc_sha512 sha512;
 	} state;
@@ -57,7 +60,7 @@ struct cryc_hmac {
 	struct cryc_hash outer;
 };
 
-/* Returns the digest size in bytes of id (32, 48, 64), or 0 for CRYC_HASH_NONE or an unknown value. */
+/* Returns the digest size in bytes of id (20, 32, 48, 64), or 0 for CRYC_HASH_NONE or an unknown value. */
 size_t cryc_hash_size(enum cryc_hash_id id);
 
 /* Returns the block size in bytes of id (64 or 128), or 0 for CRYC_HASH_NONE or an unknown value. */

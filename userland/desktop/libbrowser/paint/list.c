@@ -195,6 +195,8 @@ struct list_walk {
 	size_t blur_pins;
 	/* While the first line of a block with a ::first-line style is painted, the block (NULL otherwise). */
 	const struct layout_box *first_line;
+	/* While a positioned inline replaced box is painted in its own turn, the box (NULL otherwise). */
+	const struct layout_box *replaced_turn;
 };
 
 /* The most items after a text shadow group that a fragment's shadow is moved in front of to join it (past it, a new group starts). */
@@ -283,6 +285,7 @@ static void list_box(struct list_walk *walk, const struct layout_box *box, const
 static void list_box_part(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, int part);
 static void list_box_own(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, int part);
 static void list_layer_turn(struct list_walk *walk, const struct layout_stack_entry *turn);
+static void list_replaced_turn(struct list_walk *walk, const struct layout_box *box);
 static void list_flow(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, int phase);
 static const struct layout_box **list_children_ordered(const struct layout_box *box);
 static const struct layout_box *list_child(const struct layout_box *from, const struct layout_box **ordered, size_t index);
@@ -1395,12 +1398,50 @@ list_layer_turn(
 	struct list_walk *walk,
 	const struct layout_stack_entry *turn)
 {
-	if (turn->part == LAYOUT_STACK_BACKGROUND)
+	if (turn->box->kind == LAYOUT_REPLACED)
+		list_replaced_turn(walk, turn->box);
+	else if (turn->part == LAYOUT_STACK_BACKGROUND)
 		list_box_part(walk, turn->box, turn->box, 0, LIST_BOX_DECORATION);
 	else if (turn->part == LAYOUT_STACK_CONTENT)
 		list_box_part(walk, turn->box, turn->box, 0, LIST_BOX_INLINE);
 	else
 		list_box(walk, turn->box, turn->box, 0);
+}
+
+/*
+ * Paints a positioned inline replaced box in its own turn, where its line put
+ * it (its line skipped it).  The layer's ancestors' opacity, the inline boxes'
+ * around it among them, is applied by the loop over the layers.
+ */
+static void
+list_replaced_turn(
+	struct list_walk *walk,
+	const struct layout_box *box)
+{
+	const struct layout_box *block;
+	const struct layout_line *line;
+	size_t index;
+	size_t item;
+
+	/* The block whose lines hold it. */
+	for (block = box->parent; block != NULL && block->kind == LAYOUT_INLINE; block = block->parent)
+		;
+	if (block == NULL || list_vt_inline_left_out(walk, box, block))
+		return;
+
+	/* Its fragment, painted as its line paints it. */
+	for (index = 0; index < block->line_count; index++) {
+		line = &block->lines[index];
+		for (item = 0; item < line->fragment_count; item++) {
+			if (line->fragments[item].box != box)
+				continue;
+			walk->replaced_turn = box;
+			list_line_fragment(walk, block, box, 0, line, &line->fragments[item],
+			    block->x + block->border[CSS_LEFT] + block->padding[CSS_LEFT], block->y + block->border[CSS_TOP] + block->padding[CSS_TOP]);
+			walk->replaced_turn = NULL;
+			return;
+		}
+	}
 }
 
 /* Adds all or one painting-order part of a block and applies its common clipping, outline and opacity. */
@@ -4210,6 +4251,10 @@ list_fragment(
 	if (fragment->box->style->visibility == LIST_VISIBILITY_HIDDEN)
 		return;
 
+	/* A positioned replaced box is painted in its own turn, not in its line's. */
+	if (fragment->box->kind == LAYOUT_REPLACED && fragment->box != walk->replaced_turn && layout_is_layered(fragment->box))
+		return;
+
 	/* An inline replaced box's margin box stands on the baseline (in a vertical line, its block-start side to the right). */
 	if (fragment->box->kind == LAYOUT_REPLACED && vertical == 2) {
 		/* Where the line runs up from the bottom, with the ascent to the left of the baseline. */
@@ -5229,8 +5274,8 @@ list_replaced(
 	int rounded;
 	int clipped;
 
-	/* Its opacity and the inline boxes' around it fade all it paints; none paints nothing. */
-	opacity = box->style->opacity * list_inline_opacity(box);
+	/* Its opacity and the inline boxes' around it fade all it paints (in its own turn, the loop over the layers fades it by theirs); none paints nothing. */
+	opacity = box->style->opacity * (box == walk->replaced_turn ? 1.0f : list_inline_opacity(box));
 	if (opacity <= LIST_OPACITY_NONE)
 		return;
 	first = walk->list->items.count;

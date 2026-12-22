@@ -8,7 +8,6 @@
     signal.aborted = true;
     signal.reason = reason === undefined ? new DOMException('signal is aborted without reason', 'AbortError') : reason;
     var ev = new SAFE_EVENT('abort');
-    callOwnHandler(signal, 'abort', ev);
     EVENT_TARGET_DISPATCH(signal, ev);
   }
   class AbortSignal extends EventTarget {

@@ -1159,6 +1159,18 @@ enum fe_builtin {
 	FE_BUILTIN_UNREACHABLE,
 	/* __builtin_trap(): no argument, type void; the target's trapping instruction, after which control never goes on */
 	FE_BUILTIN_TRAP,
+	/* __builtin_expect_with_probability(e, c, p) is typed as __builtin_expect(e, c) once p is known to be a constant */
+	FE_BUILTIN_EXPECT_PROBABILITY,
+	/* __builtin_assume_aligned(p, a[, m]): the pointer p as a void pointer; the alignment is not used */
+	FE_BUILTIN_ASSUME_ALIGNED,
+	/* __builtin_assume(e): type void; e is not evaluated */
+	FE_BUILTIN_ASSUME,
+	/* __builtin_prefetch(p[, rw[, locality]]): type void; p is evaluated and the hint dropped */
+	FE_BUILTIN_PREFETCH,
+	/* __builtin_object_size(p, t) and __builtin_dynamic_object_size(p, t): folded by sema to a size_t constant; p is never evaluated */
+	FE_BUILTIN_OBJECT_SIZE, FE_BUILTIN_DYNAMIC_OBJECT_SIZE,
+	/* __builtin_cpu_init(): type void, no code; __builtin_cpu_supports("f") and __builtin_cpu_is("c"): folded by sema to the int 0 */
+	FE_BUILTIN_CPU_INIT, FE_BUILTIN_CPU_SUPPORTS, FE_BUILTIN_CPU_IS,
 	FE_BUILTIN_COUNT
 };
 

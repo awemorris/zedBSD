@@ -201,7 +201,6 @@
         this._timer = 0;
         this._finished.resolve(this);
         var ev = new SAFE_EVENT('finish');
-        callOwnHandler(this, 'finish', ev);
         EVENT_TARGET_DISPATCH(this, ev);
         finishedRelevance(this);
       }
@@ -231,7 +230,6 @@
         PROMISE_THEN(this._finished.promise, undefined, function () {});
         SET_DELETE(all, this);
         var ev = new SAFE_EVENT('cancel');
-        callOwnHandler(this, 'cancel', ev);
         EVENT_TARGET_DISPATCH(this, ev);
       }
       reverse() {}
@@ -293,7 +291,6 @@
         a = gone[i];
         tl = a._timeline;
         ev = new PlaybackEvent('remove', { __proto__: null, currentTime: a.currentTime, timelineTime: tl && typeof tl._origin === 'number' ? PERFORMANCE_NOW() - tl._origin : null });
-        callOwnHandler(a, 'remove', ev);
         EVENT_TARGET_DISPATCH(a, ev);
       }
     }
@@ -1212,10 +1209,15 @@
       st.anim = kept;
       return given ? value : null;
     }
+    // Whether an item of transition-property names a property the prelude moves: its own name, all, or a shorthand that stands for it.
+    var TRANSITION_SHORTHANDS = { 'background-color': 'background' };
+    function transitionNames(item, prop) {
+      return item === prop || item === 'all' || TRANSITION_SHORTHANDS[prop] === item;
+    }
     // The transition the item of the element's transition lists that names a property asks for (the last one), or null when none does.
     function transitionItem(prop, cs) {
       var props = cs.getPropertyValue('transition-property').split(',').map(function (s) { return s.trim(); }), i, n, index = -1, dur, delay;
-      for (i = 0, n = props.length; i < n; i++) if (props[i] === prop || props[i] === 'all') index = i;
+      for (i = 0, n = props.length; i < n; i++) if (transitionNames(props[i], prop)) index = i;
       if (index < 0 || props[0] === 'none') return null;
       dur = seconds(nth(cs.getPropertyValue('transition-duration'), index));
       delay = seconds(nth(cs.getPropertyValue('transition-delay'), index));
@@ -1270,7 +1272,7 @@
       if (last !== undefined && last !== base && !tr) {
         props = cs.getPropertyValue('transition-property').split(',').map(function (s) { return s.trim(); });
         index = -1;
-        for (i = 0, n = props.length; i < n; i++) if (props[i] === prop || props[i] === 'all') index = i;
+        for (i = 0, n = props.length; i < n; i++) if (transitionNames(props[i], prop)) index = i;
         if (index >= 0 && props[0] !== 'none') {
           dur = seconds(nth(cs.getPropertyValue('transition-duration'), index));
           delay = seconds(nth(cs.getPropertyValue('transition-delay'), index));
