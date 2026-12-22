@@ -11,7 +11,9 @@
  * table of forms grouped by mnemonic (the shorter encoding first), and the
  * fixups of fields that hold symbols.
  *
- * Branches and calls are always rel32: the assembler does not relax.
+ * Branches and calls are always rel32: the assembler does not relax.  The
+ * i386 encoder hands its 64-bit code (.code64) here, and then a field left to
+ * the linker takes the i386 relocation that patches it in the same way.
  *
  * An instruction is written in this order: the LOCK prefix, a segment
  * override, the operand-size prefix, the mandatory prefix of an SSE
@@ -209,6 +211,7 @@ struct x64_modifier_name {
 
 static int x64_as_instruction(struct as_ctx *ctx, const char *mnemonic, struct as_lexer *lex);
 static int x64_reloc_uses_got(uint32_t type);
+static int x64_i386_fixup(struct as_ctx *ctx, struct as_fixup *fixup);
 static int x64_as_apply_fixup(struct as_ctx *ctx, const struct as_fixup *fixup, unsigned char *place, int64_t value);
 static unsigned x64_as_modifier(const char *name);
 static int x64_as_directive(struct as_ctx *ctx, const char *name, struct as_lexer *lex);
@@ -1419,6 +1422,13 @@ x64_as_instruction(
 		uses_got = x64_reloc_uses_got(fixup.reloc_type);
 		if (uses_got)
 			fixup.flags = AS_FIXUP_KEEP_SYMBOL;
+
+		/* The 64-bit code of an i386 object (.code64) takes the i386 relocation of the field. */
+		if (as_target(ctx)->arch == ZC_ARCH_I386) {
+			status = x64_i386_fixup(ctx, &fixup);
+			if (status != 0)
+				return -1;
+		}
 		as_add_fixup(ctx, &fixup);
 	}
 
@@ -1451,6 +1461,69 @@ x64_reloc_uses_got(
 	}
 
 	/* Any other type is computed from the symbol's address or offset and may name its section. */
+	return 0;
+}
+
+/*
+ * Gives a fixup of the 64-bit code of an i386 object (.code64) the i386 relocation that patches the same field in the
+ * same way: 0, or -1 after a diagnostic.  A sign-extended 32-bit field is R_386_32, whose 32 bits are the same.  The
+ * i386 object has no 64-bit field, and no global offset table or TLS model for such code, so a modifier or a type of
+ * those is refused.
+ *
+ * Values referenced: [X64] 4.4.1 Table 4.9 and [I386ABI] 3.3.1 Table 3.6 (8, 16, 32, 32S, PC8, PC16, PC32 and PLT32:
+ * S + A or S + A - P in a field of 1, 2 or 4 bytes).
+ */
+static int
+x64_i386_fixup(
+	struct as_ctx *ctx,
+	struct as_fixup *fixup)
+{
+	uint32_t type;
+
+	/* A modifier was read by the i386 part, so it means nothing to this encoding. */
+	if (fixup->expr.modifier != 0) {
+		zc_error(as_diag(ctx), as_location(ctx), "a modifier is not supported in 64-bit code of an i386 object");
+		return -1;
+	}
+
+	/* The types whose calculation is the same in both. */
+	switch (fixup->reloc_type) {
+	case ZC_R_X86_64_8:
+		type = ZC_R_386_8;
+		break;
+
+	case ZC_R_X86_64_16:
+		type = ZC_R_386_16;
+		break;
+
+	case ZC_R_X86_64_32:
+	case ZC_R_X86_64_32S:
+		type = ZC_R_386_32;
+		break;
+
+	case ZC_R_X86_64_PC8:
+		type = ZC_R_386_PC8;
+		break;
+
+	case ZC_R_X86_64_PC16:
+		type = ZC_R_386_PC16;
+		break;
+
+	case ZC_R_X86_64_PC32:
+		type = ZC_R_386_PC32;
+		break;
+
+	case ZC_R_X86_64_PLT32:
+		type = ZC_R_386_PLT32;
+		break;
+
+	default:
+		zc_error(as_diag(ctx), as_location(ctx), "relocation type %u is not supported in 64-bit code of an i386 object", (unsigned)fixup->reloc_type);
+		return -1;
+	}
+
+	/* Succeeded: the field takes the i386 type. */
+	fixup->reloc_type = type;
 	return 0;
 }
 
