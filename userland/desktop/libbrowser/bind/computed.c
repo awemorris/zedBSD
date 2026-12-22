@@ -3381,7 +3381,7 @@ computed_hash_fields(
 
 	value = 14695981039346656037ULL;
 
-	/* A color that may be currentcolor (the cascade put the color in for the keyword, which is the computed value). */
+	/* A color that may be currentcolor (the cascade put the color in for the keyword, which is the computed value), and the numbers no zoom scales. */
 	if (property >= COMPUTED_BORDER_TOP_COLOR && property <= COMPUTED_BORDER_LEFT_COLOR) {
 		side = property - COMPUTED_BORDER_TOP_COLOR;
 		*hash = computed_hash_color(value, style->border_color[side], (style->current_colors & (1U << side)) != 0U);
@@ -3399,6 +3399,41 @@ computed_hash_fields(
 		return 1;
 	case COMPUTED_TEXT_FILL_COLOR:
 		*hash = computed_hash_color(value, style->text_fill_color, !style->text_fill_set);
+		return 1;
+	case COMPUTED_FILL:
+	case COMPUTED_STROKE:
+		/* none, currentcolor or a color (a paint of a url has its text hashed). */
+		side = property == COMPUTED_FILL ? style->fill_kind : style->stroke_kind;
+		if ((property == COMPUTED_FILL ? style->fill_url : style->stroke_url) != NULL)
+			return 0;
+		value = computed_hash_bytes(value, &side, sizeof(side));
+		if (side != CSS_PAINT_NONE)
+			value = computed_hash_color(value, property == COMPUTED_FILL ? style->fill_color : style->stroke_color, side == CSS_PAINT_CURRENT);
+		*hash = value;
+		return 1;
+	case COMPUTED_STOP_COLOR:
+		*hash = computed_hash_color(value, style->stop_color, (style->current_colors & (1U << 6)) != 0U);
+		return 1;
+	case COMPUTED_FLOOD_COLOR:
+		*hash = computed_hash_color(value, style->flood_color, (style->current_colors & (1U << 7)) != 0U);
+		return 1;
+	case COMPUTED_LIGHTING_COLOR:
+		*hash = computed_hash_color(value, style->lighting_color, (style->current_colors & (1U << 8)) != 0U);
+		return 1;
+	case COMPUTED_FILL_OPACITY:
+		*hash = computed_hash_bytes(value, &style->fill_opacity, sizeof(style->fill_opacity));
+		return 1;
+	case COMPUTED_STROKE_OPACITY:
+		*hash = computed_hash_bytes(value, &style->stroke_opacity, sizeof(style->stroke_opacity));
+		return 1;
+	case COMPUTED_STOP_OPACITY:
+		*hash = computed_hash_bytes(value, &style->stop_opacity, sizeof(style->stop_opacity));
+		return 1;
+	case COMPUTED_FLOOD_OPACITY:
+		*hash = computed_hash_bytes(value, &style->flood_opacity, sizeof(style->flood_opacity));
+		return 1;
+	case COMPUTED_STROKE_MITERLIMIT:
+		*hash = computed_hash_bytes(value, &style->stroke_miterlimit, sizeof(style->stroke_miterlimit));
 		return 1;
 	default:
 		break;
@@ -3483,6 +3518,9 @@ computed_hash_fields(
 			break;
 		case COMPUTED_COLUMN_GAP:
 			value = computed_hash_length(value, &style->column_gap);
+			break;
+		case COMPUTED_STROKE_WIDTH:
+			value = computed_hash_length(value, &style->stroke_width);
 			break;
 		case COMPUTED_OPACITY:
 			value = computed_hash_bytes(value, &style->opacity, sizeof(style->opacity));
