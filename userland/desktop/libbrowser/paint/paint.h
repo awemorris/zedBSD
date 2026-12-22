@@ -197,6 +197,21 @@ paint_item_texels(
 }
 
 /*
+ * A run of the items of a scene's list that leaves the clips and the
+ * groups as it found them, all of one pin: items first to end (not
+ * included), and the rows of the document its items can draw in (top to
+ * bottom, layout units at the scroll the list was painted at).  A run
+ * whose items may draw anywhere (reach 0) is never passed over.
+ */
+struct paint_span {
+	size_t first;
+	size_t end;
+	int64_t top;
+	int64_t bottom;
+	int reach;
+};
+
+/*
  * A display list: the items in painting order, the arena their glyphs
  * live in, the color under everything and the size of the document.
  */
@@ -217,6 +232,9 @@ struct paint_list {
 	/* How far the boxes that stay with the viewport move for another scroll, by the items' pin (in the arena; pins[0] is none; a drawing's resolved list has none: the scene's list is the one to read). */
 	const struct layout_pin *pins;
 	uint32_t pin_count;
+	/* The runs its items fall in, in order (in the arena, made with its scene; NULL: none, every item is walked). */
+	const struct paint_span *spans;
+	size_t span_count;
 };
 
 /* One frame's document painted into a list: kept as long as the list is. */
@@ -261,6 +279,8 @@ struct paint_scene {
 	/* Whether a picture of the scene may be drawn again in part where only its live images changed (no video, no layer's hole), and whether it has backdrops (which read what is drawn around them). */
 	int partial;
 	int backdrops;
+	/* Whether its list has frame items (PAINT_FRAME) for a drawing to resolve. */
+	int framed;
 	/*
 	 * The records of the pictures that stopped waiting while the scene's list stood (struct paint_scene_picture *,
 	 * held, each with its pixels): the items of a renewed scene, and of the scenes renewed from it, point at them.

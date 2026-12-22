@@ -203,6 +203,7 @@ static void gpu_pass_split(struct paint_gpu *gpu, VkImageLayout final_layout);
 static size_t gpu_commands_run(struct paint_gpu *gpu, VkCommandBuffer commands, const struct wb_vector *list, size_t first, VkExtent2D extent);
 static int gpu_region(const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, VkExtent2D extent, int *first_x, int *first_y, int *width, int *height);
 static int gpu_stage_backdrop(struct gpu_stager *stager, const struct paint_item *item, layout_unit item_scroll, const struct paint_clip *clip, int *outcome);
+static int gpu_span_away(const struct paint_list *list, const struct paint_span *span, const struct paint_scroll *scroll, VkExtent2D extent);
 static VkResult gpu_descriptors(struct paint_gpu *gpu);
 static VkResult gpu_atlas(struct paint_gpu *gpu, uint32_t size);
 static void gpu_atlas_free(struct paint_gpu *gpu);
@@ -2741,6 +2742,7 @@ gpu_stage(
 	size_t index;
 	size_t end;
 	size_t whole;
+	size_t span;
 	int outcome;
 	int skipped;
 	int status;
@@ -2776,7 +2778,18 @@ gpu_stage(
 	memset(&level->job, 0, sizeof(level->job));
 
 	/* Each item in painting order, cut to the clips the list starts and ends. */
+	span = 0;
 	for (index = 0; index < list->items.count; index++) {
+		/* A run of the page's items that draws only above or below the target is passed over. */
+		if (stager.depth == 0 && list->spans != NULL) {
+			while (span < list->span_count && list->spans[span].end <= index)
+				span++;
+			if (span < list->span_count && list->spans[span].first == index && gpu_span_away(list, &list->spans[span], scroll, extent)) {
+				index = list->spans[span].end - 1U;
+				continue;
+			}
+		}
+
 		/* The end of the group drawn as a picture that is open: the picture is complete. */
 		if (stager.depth > 0 && index == gpu_level_top(&stager)->end) {
 			while (stager.depth > 0 && index == gpu_level_top(&stager)->end) {
@@ -2936,6 +2949,33 @@ gpu_stage(
 failed:
 	gpu_stager_release(&stager);
 	return status;
+}
+
+/*
+ * Tells whether a run of a list's items draws nothing in a target: every row
+ * it can draw in is above or below it at the run's scroll (a pixel of
+ * margin each way for the renderers' rounding).
+ */
+static int
+gpu_span_away(
+	const struct paint_list *list,
+	const struct paint_span *span,
+	const struct paint_scroll *scroll,
+	VkExtent2D extent)
+{
+	layout_unit item_scroll;
+	float top;
+	float bottom;
+
+	/* A run that may draw anywhere, or that draws nothing, is walked. */
+	if (!span->reach || span->top > span->bottom)
+		return 0;
+
+	/* Its rows at its items' scroll (they have one pin), in pixels. */
+	item_scroll = paint_item_scroll(scroll, wb_vector_at(&list->items, span->first));
+	top = (float)(span->top - item_scroll) / (float)LAYOUT_UNIT;
+	bottom = (float)(span->bottom - item_scroll) / (float)LAYOUT_UNIT;
+	return bottom < -1.0f || top > (float)extent.height + 1.0f;
 }
 
 /* Hashes pixels: 64-bit FNV-1a over each pixel as one word. */
