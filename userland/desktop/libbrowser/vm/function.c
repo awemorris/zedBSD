@@ -1570,6 +1570,7 @@ struct function_invocation {
 	vm_value saved[2];
 	const vm_value *args;
 	unsigned count;
+	const vm_value *result;
 };
 
 /* Marks, by value (pinned where they are), what a running native invocation keeps. */
@@ -1586,6 +1587,8 @@ function_invocation_trace(
 	vm_heap_mark_value(heap, invocation->saved[1]);
 	for (index = 0; index < invocation->count; index++)
 		vm_heap_mark_value(heap, invocation->args[index]);
+	if (invocation->result != NULL)
+		vm_heap_mark_value(heap, *invocation->result);
 }
 
 /* Runs a native in its selected execution realm while retaining scoped callee/new.target state. */
@@ -1602,6 +1605,7 @@ function_run_native(
 {
 	struct vm_native_frame frame;
 	struct function_invocation invocation;
+	uint64_t queued;
 	int status;
 
 	/* A native nested too deep for the C stack is a stack overflow for the script. */
@@ -1624,6 +1628,8 @@ function_run_native(
 	invocation.saved[1] = realm->new_target;
 	invocation.args = args;
 	invocation.count = count;
+	invocation.result = NULL;
+	queued = realm->heap->reactions_queued;
 	status = vm_heap_add_tracer_fast(realm->heap, function_invocation_trace, &invocation);
 	if (status != 0)
 		return status;
@@ -1637,17 +1643,25 @@ function_run_native(
 	realm->callee = vm_value_cell(function);
 	realm->new_target = new_target;
 	realm->natives = &frame;
+	realm->heap->native_depth++;
 	status = native(realm, this_value, args, count, result);
+	realm->heap->native_depth--;
 	realm->natives = frame.outer;
 	if (status != 0) {
 		realm->callee = invocation.saved[0];
 		realm->new_target = invocation.saved[1];
+		if (realm->heap->reactions_queued != queued && realm->heap->reactions != NULL)
+			(void)realm->heap->reactions(realm, realm->heap->reactions_context, 1);
 		goto cleanup;
 	}
 
 	/* Lets the suspended outer native observe its original invocation again. */
 	realm->callee = invocation.saved[0];
 	realm->new_target = invocation.saved[1];
+	if (realm->heap->reactions_queued != queued && realm->heap->reactions != NULL) {
+		invocation.result = result;
+		status = realm->heap->reactions(realm, realm->heap->reactions_context, 0);
+	}
 
 cleanup:
 	/* Suspended state returns to the realm before temporary roots are released. */
