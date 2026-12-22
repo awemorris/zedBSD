@@ -466,8 +466,14 @@ The condition codes, the options of the barrier instructions
 .RB ( sy ,
 .BR ish ,
 .BR ld ,
-and the others) and the names of the system registers are names that are read
-as such where an instruction expects them.
+and the others), the operations of
+.B prfm
+and
+.B prfum
+.RB ( pldl1keep ,
+.BR pstl3strm ,
+and the others, or a number from 0 to 31) and the names of the system
+registers are names that are read as such where an instruction expects them.
 The system registers that have a name are those
 .BR objdump (1)
 writes by name, such as
