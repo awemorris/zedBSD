@@ -2712,10 +2712,10 @@ struct page_transition_plan {
  * well, are read from the layout and are left to the prelude.
  */
 static const char *const page_script_names[CSS_MOTION_SCRIPTS] = {
-	"flex-grow", "flex-shrink", "order", "flex-basis", "backdrop-filter", "background-color", "color", "anchor-name", "position-anchor",
-	"position-area", "position-try-fallbacks", "position-try-order"
+	"backdrop-filter", "background-color", "color", "anchor-name", "position-anchor", "position-area", "position-try-fallbacks",
+	"position-try-order"
 };
-#define PAGE_SCRIPT_COLORS ((1 << 5) | (1 << 6))
+#define PAGE_SCRIPT_COLORS ((1 << 1) | (1 << 2))
 
 /*
  * The plans of a page, found by the four lists of a style (the lists are atoms, which the heap never frees or gives to another
@@ -2910,7 +2910,8 @@ page_transition_add(
 	page_transition_add_entry(build, property, canonical, delay, duration);
 }
 
-/* Adds the entries of a property name of a transition (the longhands a name stands for: all, inset, margin and padding give theirs). */
+/* Adds the entries of a property name of a transition
+ * (the longhands a name stands for: all, inset, margin, padding and flex give theirs). */
 static void
 page_transition_expand(
 	struct page_transition_build *build,
@@ -2919,6 +2920,7 @@ page_transition_expand(
 	double duration)
 {
 	static const char *const sides[] = { "top", "right", "bottom", "left" };
+	static const char *const flex[] = { "flex-grow", "flex-shrink", "flex-basis" };
 	char longhand[PAGE_TRANSITION_NAME + 16U];
 	size_t index;
 
@@ -2932,6 +2934,11 @@ page_transition_expand(
 	if (strcmp(name, "inset") == 0) {
 		for (index = 0; index < 4U; index++)
 			page_transition_add(build, sides[index], delay, duration);
+		return;
+	}
+	if (strcmp(name, "flex") == 0) {
+		for (index = 0; index < 3U; index++)
+			page_transition_add(build, flex[index], delay, duration);
 		return;
 	}
 	if (strcmp(name, "margin") == 0 || strcmp(name, "padding") == 0) {
@@ -3207,29 +3214,20 @@ page_script_same(
 {
 	switch (index) {
 	case 0:
-		return before->flex_grow == after->flex_grow;
-	case 1:
-		return before->flex_shrink == after->flex_shrink;
-	case 2:
-		return before->order == after->order;
-	case 3:
-		return before->flex_basis.value == after->flex_basis.value && before->flex_basis.unit == after->flex_basis.unit &&
-		    before->flex_basis.offset == after->flex_basis.offset && before->zoom_eff == after->zoom_eff;
-	case 4:
 		return before->backdrop_filters == after->backdrop_filters && before->backdrop_filter_count == after->backdrop_filter_count;
-	case 5:
+	case 1:
 		return before->background_color == after->background_color;
-	case 6:
+	case 2:
 		return before->color == after->color;
-	case 7:
+	case 3:
 		return before->anchor_names == after->anchor_names;
-	case 8:
+	case 4:
 		return before->position_anchor == after->position_anchor && before->position_anchor_kind == after->position_anchor_kind;
-	case 9:
+	case 5:
 		return before->position_area == after->position_area;
-	case 10:
+	case 6:
 		return before->position_try == after->position_try;
-	case 11:
+	case 7:
 		return before->position_try_order == after->position_try_order;
 	default:
 		return 0;
@@ -3576,7 +3574,8 @@ page_animation_tick(
 /*
  * The last change of a property the prelude moves (by its CSS name) of an element of the page's document that the page's styles saw
  * (page_script_changes): 1 with its number, the seconds its transition has run (0 until its first frame) and the value before it; 0
- * when none is kept; -1 when the page does not keep them (another document's element, another property).
+ * when none is kept, and for a property the page's motions move (its styles have the transition's value); -1 when the page does not
+ * keep them (another document's element, another property).
  */
 int
 page_transition_change(
@@ -3599,6 +3598,8 @@ page_transition_change(
 		continue;
 	if (walk != &page->document->node)
 		return -1;
+	if (css_motion_channel(name) >= 0)
+		return 0;
 	for (index = 0; index < CSS_MOTION_SCRIPTS; index++) {
 		if (strcmp(page_script_names[index], name) == 0)
 			return css_motions_script_find(page->motions, element, index, serial, elapsed, from, length);

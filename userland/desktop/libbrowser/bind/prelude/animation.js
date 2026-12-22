@@ -1303,11 +1303,14 @@
     }
     // The properties whose CSS animations the style engine gives by the page's clock (its computed value has them).
     var ENGINE_ANIMATED = { __proto__: null, 'background-color': 1, 'color': 1 };
+    // The properties whose CSS transitions the style engine runs (its computed value has them, but not when read without the animations).
+    var ENGINE_TRANSITIONED = { __proto__: null, 'flex-grow': 1, 'flex-shrink': 1, 'order': 1, 'flex-basis': 1 };
     function animatedValue(el, prop, unused, cs) {
-      var st = stateOf(el), value, list = [], v, a, base, shown = null, named = cs.getPropertyValue('animation-name') !== 'none', held, unshown = false;
+      var st = stateOf(el), value, list = [], v, a, base, shown = null, moved = null, named = cs.getPropertyValue('animation-name') !== 'none', held, unshown = false;
       // The value without the animation that the style engine gives the filters and the grid tracks at the start of the page's time.
       if (named) {
         if (ENGINE_ANIMATED[prop] === 1) shown = cs.getPropertyValue(prop);
+        if (ENGINE_TRANSITIONED[prop] === 1) moved = cs.getPropertyValue(prop);
         // An element whose display without the animations is none runs no CSS animation (the style engine gives it none either).
         unshown = cs.getPropertyValue('display') === 'none';
         native.animationOff(1);
@@ -1323,7 +1326,9 @@
       // An !important declaration of the property comes after the animations in the cascade: they leave it (their clocks still run).
       held = (named || SET_SIZE(all) !== 0) && native.animationHeld(cs, prop);
       v = unshown ? null : shown !== null ? (shown !== base ? shown : null) : cssAnimationValue(el, prop, value, st, cs);
+      // A transition comes after the animations and an !important declaration in the cascade: the engine's value has it.
       if (v !== null && !held) value = v;
+      else if (moved !== null) value = moved;
       if (SET_SIZE(all) !== 0 && !held) {
         SET_FOR_EACH(all, function (x) { if (x._target === el && effectPseudo(x) === null && (x._state === 'running' || x._state === 'paused' || x._state === 'finished')) list.push(x); });
         for (a = 0; a < list.length; a++) {
