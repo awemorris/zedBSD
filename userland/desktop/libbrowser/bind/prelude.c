@@ -118,6 +118,7 @@ static int prelude_custom_tree(struct vm_realm *realm, vm_value this_value, cons
 static int prelude_javascript_url_allowed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_frame_proxy_maker(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_global(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_frame_window_made(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_attribute_navigator(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_frame_attribute_navigate(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_joint_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2562,6 +2563,37 @@ prelude_frame_global(
 	child = prelude_frame_window(realm, args, count);
 	*result = child != NULL && !child->detached ? vm_value_cell(child->realm->global) : VM_VALUE_NULL;
 	return 0;
+}
+
+/*
+ * frameWindowMade(element): the window a connected <iframe> element of any document of this agent shows, as its parent
+ * sees it (what its contentWindow gives), or null when it has none yet: unlike contentWindow, this makes none.
+ */
+static int
+prelude_frame_window_made(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct bind_window *child;
+	struct bind_window *parent;
+
+	/* An iframe whose document is gone, one not in it and one that shows a frame of another agent have none of this agent. */
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_NULL;
+	node = vm_value_is_object(js_argument(args, count, 0)) ? bind_node_of(js_argument(args, count, 0)) : NULL;
+	if (node == NULL || !dom_element_is(node, DOM_NS_HTML, DOM_TAG_IFRAME) || ((struct dom_element *)node)->frame_remote != NULL)
+		return 0;
+	parent = node->document->view;
+	if (parent == NULL || parent->detached || !dom_is_connected(node))
+		return 0;
+	child = bind_frame_child(node);
+	if (child == NULL)
+		return 0;
+	return bind_window_view(realm, parent, child, result);
 }
 
 /* setAttributeNavigator(function): the function that fires this window's navigate event before its frame's element loads another source. */
@@ -7523,6 +7555,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "frameGlobal", 1, prelude_frame_global, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "frameGlobal", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "frameWindowMade", 1, prelude_frame_window_made, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "frameWindowMade", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setAttributeNavigator", 1, prelude_set_attribute_navigator, NULL, &function);
 	if (status == 0)
