@@ -13648,6 +13648,7 @@ cascade_apply(
 		break;
 	case CSS_PROP_WILL_CHANGE:
 		style->will_change_contains = value->kind == CSS_VALUE_KEYWORD ? value->keyword : 0;
+		style->will_change_names = value->kind == CSS_VALUE_KEYWORD ? value->ident : NULL;
 		break;
 	case CSS_PROP_CONTAIN:
 		style->contain = value->kind == CSS_VALUE_KEYWORD ? (unsigned)value->keyword : 0U;
