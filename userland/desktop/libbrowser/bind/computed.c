@@ -1024,6 +1024,52 @@ bind_computed_value(
 	return computed_value_of(realm, element, property, result);
 }
 
+/*
+ * Tells whether an !important declaration of a computed declaration's
+ * element sets a property (by its CSS name), which the element's animations
+ * then leave; not for a value that is no computed declaration of an element,
+ * or an element outside the document.
+ */
+int
+bind_computed_held(
+	struct vm_realm *realm,
+	vm_value declaration,
+	const char *name,
+	int *held)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+	struct css_style *style;
+	int error;
+
+	/* The element of a computed declaration of no pseudo-element. */
+	*held = 0;
+	if (!bind_computed_element(declaration, &element) || element == NULL || computed_pseudo != 0)
+		return 0;
+	window = bind_window_of(realm);
+	if (element->node.document->view != NULL)
+		window = element->node.document->view;
+	if (window->host.computed_style == NULL && (!window->owned || window->context_depth == 0 || window->detached))
+		return 0;
+
+	/* Its style (on the heap: it is large), which keeps the bits. */
+	style = malloc(sizeof(*style));
+	if (style == NULL)
+		return ENOMEM;
+	if (window->host.cascaded_style != NULL)
+		error = window->host.cascaded_style(window->host.context, element, style);
+	else if (window->host.computed_style != NULL)
+		error = window->host.computed_style(window->host.context, element, style);
+	else
+		error = bind_style_context_compute(window, element, style);
+	if (error == 0)
+		*held = css_style_animation_held(style, name);
+	free(style);
+	if (error == ENOENT)
+		return 0;
+	return error;
+}
+
 /* Reports the resolved value of one of the table's properties as a string. */
 static int
 computed_value_of(

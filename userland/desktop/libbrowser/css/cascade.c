@@ -3330,7 +3330,7 @@ cascade_compute(
 	struct cascade_match *matches;
 	struct wb_vector list;
 	struct wb_arena scratch;
-	unsigned char held[(CSS_PROP_COUNT + 7) / 8];
+	unsigned char held[(CSS_PROP_COUNT + 7) / 8 <= CSS_STYLE_HELD_BYTES ? (CSS_PROP_COUNT + 7) / 8 : -1];
 	int any_held;
 	int key;
 	const struct css_declaration *font_size;
@@ -3614,7 +3614,8 @@ cascade_compute(
 	/* The fallbacks of anchor positioning with their @position-try rules applied. */
 	cascade_try_styles(engine, style, parent);
 
-	/* The opacity and filters an @keyframes animation gives. */
+	/* The opacity and filters an @keyframes animation gives; the style keeps which properties the animations leave. */
+	memcpy(style->animation_held, held, sizeof(held));
 	engine->work.animation_held = any_held ? held : NULL;
 	cascade_animation(engine, element, style, parent, pseudo);
 	engine->work.animation_held = NULL;
@@ -13823,6 +13824,34 @@ css_animation_off(
 	int off)
 {
 	cascade_animation_suppressed = off;
+}
+
+/* Whether an !important declaration of the style's element sets a property (by its CSS name), which the element's animations then leave. */
+int
+css_style_animation_held(
+	const struct css_style *style,
+	const char *name)
+{
+	uint16_t units[64];
+	struct css_token token;
+	size_t length;
+	int key;
+
+	/* The name as the parser's token. */
+	for (length = 0; name[length] != '\0'; length++) {
+		if (length == sizeof(units) / sizeof(units[0]))
+			return 0;
+		units[length] = (uint16_t)(unsigned char)name[length];
+	}
+	memset(&token, 0, sizeof(token));
+	token.text = units;
+	token.length = length;
+
+	/* Its bit, or that of its group. */
+	key = cascade_animation_key(css_property_lookup(&token));
+	if (key < 0)
+		return 0;
+	return (style->animation_held[key / 8] & (1U << (key % 8))) != 0;
 }
 
 int

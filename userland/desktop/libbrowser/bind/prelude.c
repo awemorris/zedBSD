@@ -4961,6 +4961,50 @@ prelude_animation_off(
 	return 0;
 }
 
+/* animationHeld(declaration, name): whether an !important declaration of a computed declaration's element sets the property its animations leave. */
+static int
+prelude_animation_held(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_string *string;
+	char name[64];
+	uint32_t index;
+	uint16_t unit;
+	int held;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_FALSE;
+	if (count < 2U)
+		return 0;
+
+	/* The property's name, in ASCII. */
+	status = vm_to_string(realm, args[1], &string);
+	if (status != 0)
+		return status;
+	if (string->length >= sizeof(name))
+		return 0;
+	for (index = 0; index < string->length; index++) {
+		unit = vm_string_at(string, index);
+		if (unit == 0 || unit > 0x7fU)
+			return 0;
+		name[index] = (char)unit;
+	}
+	name[index] = '\0';
+
+	/* Succeeded: whether it is held. */
+	status = bind_computed_held(realm, args[0], name, &held);
+	if (status != 0)
+		return status;
+	if (held)
+		*result = VM_VALUE_TRUE;
+	return 0;
+}
+
 /* viewTransitionTime(ms): sets how long the shown transition's animations have run. */
 static int
 prelude_view_transition_time(
@@ -7153,6 +7197,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "animationOff", 1, prelude_animation_off, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "animationOff", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "animationHeld", 2, prelude_animation_held, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "animationHeld", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "viewTransitionTime", 3, prelude_view_transition_time, NULL, &function);
 	if (status == 0)

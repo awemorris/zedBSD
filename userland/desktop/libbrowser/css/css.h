@@ -1194,6 +1194,9 @@ enum css_table_layout {
 #define CSS_OWN_ROTATE 2
 #define CSS_OWN_SCALE 4
 
+/* The bytes of a style's bits of the properties an !important declaration sets (css_style.animation_held). */
+#define CSS_STYLE_HELD_BYTES 40
+
 /*
  * The computed style of one element: every property this pass knows, with
  * lengths in pixels where they do not depend on the layout.  Colors are
@@ -1594,6 +1597,9 @@ struct css_style {
 	 * computed the style lives.
 	 */
 	const struct css_custom *custom;
+
+	/* The properties an !important declaration sets, one bit per property (by the cascade's number, a group by its first): animations leave them. */
+	unsigned char animation_held[CSS_STYLE_HELD_BYTES];
 };
 
 /*
@@ -1727,6 +1733,7 @@ void css_engine_set_owner_from(struct css_engine *engine, size_t first, struct d
 
 /* Turns off (1) or on (0) the value an @keyframes animation gives to the filters and the grid tracks of a computed style (a script reading the unanimated value). */
 void css_animation_off(int off);
+int css_style_animation_held(const struct css_style *style, const char *name);
 int css_animation_is_off(void);
 /* Forbids (1) or allows (0) the calling thread to compute styles; a compute on a thread that is forbidden stops at an assertion (it is the thread of a layout's subtree, not the one that holds the lend). */
 void css_compute_forbid(int forbid);

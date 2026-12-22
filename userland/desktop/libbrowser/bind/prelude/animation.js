@@ -1254,9 +1254,9 @@
     // The properties whose CSS animations the style engine gives by the page's clock (its computed value has them).
     var ENGINE_ANIMATED = { __proto__: null, 'background-color': 1, 'color': 1 };
     function animatedValue(el, prop, unused, cs) {
-      var st = stateOf(el), value, list = [], v, a, base, shown = null;
+      var st = stateOf(el), value, list = [], v, a, base, shown = null, named = cs.getPropertyValue('animation-name') !== 'none', held;
       // The value without the animation that the style engine gives the filters and the grid tracks at the start of the page's time.
-      if (cs.getPropertyValue('animation-name') !== 'none') {
+      if (named) {
         if (ENGINE_ANIMATED[prop] === 1) shown = cs.getPropertyValue(prop);
         native.animationOff(1);
         base = cs.getPropertyValue(prop);
@@ -1265,9 +1265,11 @@
         base = cs.getPropertyValue(prop);
       }
       value = transitionValue(el, prop, base, st, cs);
+      // An !important declaration of the property comes after the animations in the cascade: they leave it (their clocks still run).
+      held = (named || SET_SIZE(all) !== 0) && native.animationHeld(cs, prop);
       v = shown !== null ? (shown !== base ? shown : null) : cssAnimationValue(el, prop, value, st, cs);
-      if (v !== null) value = v;
-      if (SET_SIZE(all) !== 0) {
+      if (v !== null && !held) value = v;
+      if (SET_SIZE(all) !== 0 && !held) {
         SET_FOR_EACH(all, function (x) { if (x._target === el && effectPseudo(x) === null && (x._state === 'running' || x._state === 'paused' || x._state === 'finished')) list.push(x); });
         for (a = 0; a < list.length; a++) {
           v = scriptValue(list[a], el, prop, value);
