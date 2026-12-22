@@ -1026,6 +1026,7 @@ media_element_select_resource(
 		}
 
 		/* The MediaSource was attached: the blob URL is the current source, and the element stays loading until the stream ends. */
+		free(media->current_src);
 		media->current_src = strdup(wb_buffer_string(&location));
 		wb_buffer_release(&location);
 		if (media->current_src == NULL)
@@ -1034,6 +1035,7 @@ media_element_select_resource(
 	}
 
 	/* The location is the current source, and its fetching starts. */
+	free(media->current_src);
 	media->current_src = strdup(wb_buffer_string(&location));
 	wb_buffer_release(&location);
 	if (media->current_src == NULL) {
