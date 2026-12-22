@@ -3187,10 +3187,10 @@ interpreter_call(
 		return 0;
 	}
 
-	/* Uses the shared native call boundary to preserve reentrant callee state. */
-	status = vm_call(
+	/* A native of this realm: the frame's registers keep its callee, receiver and arguments. */
+	status = vm_call_native_frame(
 	    run->realm,
-	    callee,
+	    function,
 	    registers[words[3]],
 	    &registers[words[4]],
 	    words[5],
