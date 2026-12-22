@@ -275,7 +275,8 @@ texture_take(
 /*
  * Makes a texture of an image before any frame draws it, for the image the page
  * will scroll to: 1 when it was made, 0 when the image has one already or there
- * is no room (nothing is given up for it, as the images drawn now come first).
+ * is no room (only textures the frame being staged does not draw are given up
+ * for it).
  */
 int
 texture_prefetch(
@@ -285,6 +286,7 @@ texture_prefetch(
 	struct paint_gpu_texture *texture;
 	struct paint_gpu_textures *textures;
 	size_t slot;
+	size_t victim;
 	size_t need;
 	size_t at;
 	int64_t now;
@@ -302,10 +304,13 @@ texture_prefetch(
 			return 0;
 	}
 
-	/* Room for one more in the table and the budget, without giving another up. */
+	/* Room for one more in the table and the budget: the least recently used textures that the frame being staged does not draw go, none of the ones it draws. */
 	need = (size_t)texture_round((uint32_t)image->width) * (size_t)texture_round((uint32_t)image->height) * 4U;
-	if (textures->count >= PAINT_GPU_TEXTURES_MAX || textures->bytes + need > PAINT_GPU_TEXTURE_BUDGET)
-		return 0;
+	while (textures->count >= PAINT_GPU_TEXTURES_MAX || textures->bytes + need > PAINT_GPU_TEXTURE_BUDGET) {
+		if (!texture_oldest(textures, gpu->frame, &victim))
+			return 0;
+		texture_destroy(gpu, textures, wb_vector_at(&textures->table, victim));
+	}
 	if (!texture_slot(textures, &slot))
 		return 0;
 	texture = wb_vector_at(&textures->table, slot);

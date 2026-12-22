@@ -488,7 +488,8 @@ gpu_prepare(
  * the page scrolls (the last frames' way; down at first), so that they are
  * ready when it gets there.  The images that sit in a group or follow a pin
  * are left to the frame that draws them, and what is made in a frame is held
- * to GPU_PREFETCH_BYTES (an image that would pass it waits for a later frame).
+ * to GPU_PREFETCH_BYTES (an image that would pass it waits for a later frame,
+ * unless it is the first made in the frame, so that a large image is made too).
  */
 static void
 gpu_prefetch_textures(
@@ -549,7 +550,7 @@ gpu_prefetch_textures(
 		if (item_bottom <= top || item_top >= bottom)
 			continue;
 		need = (size_t)item->image->width * (size_t)item->image->height * 4U;
-		if (bytes + need > GPU_PREFETCH_BYTES)
+		if (bytes != 0 && bytes + need > GPU_PREFETCH_BYTES)
 			continue;
 		if (texture_prefetch(gpu, item->image))
 			bytes += need;
