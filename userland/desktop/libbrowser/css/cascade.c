@@ -14936,11 +14936,12 @@ static const struct {
 };
 
 /*
- * The bits of css_motions_animation_apply's masks for the lengths an @keyframes rule gives (a logical property by its physical side),
- * which the cascade mixes after the clock: a transition does not follow them.  Not those an !important declaration holds.
+ * The bits of css_motions_animation_apply's masks for the channels an @keyframes rule gives (a logical property by its physical side)
+ * that the clock does not mark: the lengths, which the cascade mixes after the clock, and the opacity, transform, translate and scale an
+ * !important declaration holds, which the animation leaves.  A transition neither follows them nor starts on them while it has an effect.
  */
 static int
-cascade_animation_length_mask(
+cascade_animation_given_mask(
 	const struct css_engine *engine,
 	const struct css_style *style,
 	const struct css_keyframes_rule *rule)
@@ -14957,11 +14958,17 @@ cascade_animation_length_mask(
 		for (declaration = 0; declaration < rule->frames[index].declaration_count; declaration++) {
 			property = cascade_margin_property(rule->frames[index].declarations[declaration].property, style->writing_mode,
 			    style->direction, style->writing_sideways);
+			if (property == CSS_PROP_OPACITY || cascade_animation_channel_of(property) >= 0) {
+				if (!cascade_animation_held(engine, style, property))
+					continue;
+				mask |= property == CSS_PROP_OPACITY ? CSS_MOTION_OPACITY_MASK : 1 << cascade_animation_channel_of(property);
+				continue;
+			}
 			for (at = 0; at < sizeof(cascade_motion_lengths) / sizeof(cascade_motion_lengths[0]); at++) {
 				if (cascade_motion_lengths[at].property == property)
 					break;
 			}
-			if (at == sizeof(cascade_motion_lengths) / sizeof(cascade_motion_lengths[0]) || cascade_animation_held(engine, style, property))
+			if (at == sizeof(cascade_motion_lengths) / sizeof(cascade_motion_lengths[0]))
 				continue;
 			channel = css_motion_channel(cascade_motion_lengths[at].name);
 			if (channel >= 0)
@@ -14975,7 +14982,7 @@ cascade_animation_length_mask(
  * Applies the opacity and the transform, translate and scale an @keyframes animation (the index of its name) gives by the page's
  * clock (the table of the element's motions keeps when the animation began), and tells the table whether the page is to go on asking
  * for frames.  *got gets whether the animation has an effect now and *progress where it is (for the properties the caller mixes).
- * The lengths it gives are marked to the table too, which the caller mixes.
+ * The lengths it gives are marked to the table too, which the caller mixes, and the channels an !important declaration holds.
  * Returns 0, changing nothing, when it could not (no memory).
  */
 static int
@@ -15018,7 +15025,7 @@ cascade_animation_clocked(
 	if (*got && cascade_animation_opacity(engine, style, parent, rule, animation, scratch, *progress))
 		mask |= CSS_MOTION_OPACITY_MASK;
 	if (*got)
-		mask |= cascade_animation_length_mask(engine, style, rule);
+		mask |= cascade_animation_given_mask(engine, style, rule);
 	css_motions_animation_apply(engine->motions, element, index, mask, moves);
 	free(work);
 	return 1;
