@@ -2102,8 +2102,8 @@ test_a64_lower_entry_params(void)
 		"0: MOV v5.4, %x5.4",
 		"0: MOV v6.4, %x6.4",
 		"0: MOV v7.4, %x7.4",
-		"0: LDR v8.4, [s0+0].4",
 		"0: FMOV v9.8, %v0.8",
+		"0: LDR v8.4, [s0+0].4",
 		"0: B b1",
 		"1: MOV %x0.4, v8.4",
 		"1: RET mask=1",
@@ -2128,13 +2128,13 @@ test_a64_lower_entry_params(void)
 		"0: STR_FP %v0.8, [s1+0].8",
 		"0: STR_FP %v1.8, [s1+8].8",
 		"0: MOV v1.8, %x2.8",
+		"0: FMOV v0.8, %v2.8",
 		"0: LDR v2.8, [v1+0].8",
 		"0: STR v2.8, [s2+0].8",
 		"0: LDR v2.8, [v1+8].8",
 		"0: STR v2.8, [s2+8].8",
 		"0: LDR v2.8, [v1+16].8",
 		"0: STR v2.8, [s2+16].8",
-		"0: FMOV v0.8, %v2.8",
 		"0: B b1",
 		"1: RET mask=0",
 		NULL
@@ -2151,6 +2151,29 @@ test_a64_lower_entry_params(void)
 		"0: MOV v0.8, %x0.8",
 		"0: B b1",
 		"1: RET mask=0",
+		NULL
+	};
+	static const char *const large_ir[] = {
+		"agg A0 size 160 align 8",
+		"func $m global (blk A0 s0, i64 v1, f64 v2) -> i64 {",
+		"  slot s0 size 160 align 8 taken",
+		"b0:",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const large_expected[] = {
+		"0: MOV v2.8, %x0.8",
+		"0: MOV v0.8, %x1.8",
+		"0: FMOV v1.8, %v0.8",
+		"0: ADD v3.8, [s0+0].8",
+		"0: MOV %x0.8, v3.8",
+		"0: MOV %x1.8, v2.8",
+		"0: MOVZ %x2.8, $160, $0",
+		"0: BL $memcpy call, {gpr=7 fpr=0 x8=0 stack=0}",
+		"0: B b1",
+		"1: MOV %x0.8, v0.8",
+		"1: RET mask=1",
 		NULL
 	};
 	static const char *const odd_ir[] = {
@@ -2176,6 +2199,9 @@ test_a64_lower_entry_params(void)
 
 	/* {long, long} takes x0 and x1; two doubles take v0 and v1; 24 bytes come by address in x2 and are copied; the next floating-point parameter is v2. */
 	expect_function("aggregates", aggregate_ir, "g", aggregate_expected);
+
+	/* An aggregate copied by memcpy comes after every register is read: memcpy destroys x0 to x2 and v0. */
+	expect_function("large aggregate", large_ir, "m", large_expected);
 
 	/* A long double arrives whole in q0 and lives in a slot. */
 	expect_function("long double", long_double_ir, "h", long_double_expected);
