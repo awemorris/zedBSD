@@ -10075,6 +10075,12 @@ cascade_apply(
 		if (property == CSS_PROP_FONT_SIZE)
 			style->font_size *= engine->zoom_eff;
 
+		/* The initial medium widths of the borders and the outline are lengths in the element's zoom too. */
+		if (property >= CSS_PROP_BORDER_TOP_WIDTH && property <= CSS_PROP_BORDER_LEFT_WIDTH)
+			style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] = 3.0f * engine->zoom_eff;
+		if (property == CSS_PROP_OUTLINE_WIDTH)
+			style->outline_width = 3.0f * engine->zoom_eff;
+
 		/* The initial family is the UA's default, the serif generic. */
 		if (property == CSS_PROP_FONT_FAMILY) {
 			style->families[0] = engine->atom_serif;
