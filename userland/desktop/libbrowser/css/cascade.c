@@ -3011,6 +3011,10 @@ css_style_paint_only(
 	mixed.paint_color = kept->paint_color;
 	css_style_svg_paint_take(&mixed, kept);
 
+	/* A gradient that differs only in its colors (a currentcolor one follows the color): the layout reads only whether there is one. */
+	if (kept->background_gradient != NULL && style->background_gradient != NULL && kept->background_more == NULL && style->background_more == NULL)
+		mixed.background_gradient = kept->background_gradient;
+
 	/* A transform that changes, when both have one (the box contains the boxes out of the flow inside it either way). */
 	if (!css_style_transform_same(kept, style)) {
 		if (!(kept->transform_set || kept->transform_own != 0) || !(style->transform_set || style->transform_own != 0))

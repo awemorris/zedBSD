@@ -3046,6 +3046,8 @@ layout_box_paint_same(
 		return 0;
 	if (style->color != with->color || style->paint_color != with->paint_color)
 		return 0;
+	if (style->background_gradient != with->background_gradient)
+		return 0;
 	if (memcmp(style->border_color, with->border_color, sizeof(style->border_color)) != 0)
 		return 0;
 
@@ -3123,6 +3125,10 @@ box_patch_colors(
 	style->color = from->color;
 	style->paint_color = from->paint_color;
 	css_style_svg_paint_take(style, from);
+
+	/* The gradient, which only its colors differ of. */
+	if (style->background_gradient != NULL && from->background_gradient != NULL && style->background_more == NULL && from->background_more == NULL)
+		style->background_gradient = from->background_gradient;
 
 	/* No shadow. */
 	if (from->shadows == NULL || from->shadow_count <= 0) {
@@ -4494,6 +4500,7 @@ box_anonymous_style(
 	css_initial_style(style);
 	style->display = CSS_DISPLAY_BLOCK;
 	style->color = parent->color;
+	style->paint_color = parent->paint_color;
 	style->font_size = parent->font_size;
 	style->font_size_keyword = parent->font_size_keyword;
 	style->font_weight = parent->font_weight;
