@@ -201,6 +201,9 @@ and of the bytes 0x80 to 0xFF (so that a name may be written in UTF-8).
 It does not begin with a digit or
 .BR $ .
 Names are case sensitive.
+Mnemonics, registers and directives are written in lower case; only the
+names of the arm64 system registers and processor state fields may be
+written in any case.
 .PP
 A number is decimal, or hexadecimal with the prefix
 .B 0x
@@ -297,7 +300,7 @@ strongest:
 &&
 ==  !=  <>  <  <=  >  >=
 +  \-
-|  &  ^
+|  &  ^  !
 *  /  %  <<  >>
 unary  \-  +  ~  !
 .fi
@@ -306,9 +309,10 @@ unary  \-  +  ~  !
 The operators on one line bind equally and are taken from left to right.
 This is the order of the GNU assembler and LLVM, not that of C:
 .BR | ,
-.B &
-and
+.BR & ,
 .B ^
+and
+.B !
 bind more strongly than
 .B +
 and
@@ -327,7 +331,17 @@ and
 round toward zero, and the remainder takes the sign of the dividend; a
 division by zero is an error.
 .B >>
-is an arithmetic shift, and a shift count must be from 0 to 63.
+is a logical shift, as
+.B <<
+is, so that
+.B \-1>>60
+is 15; a shift count must be from 0 to 63.
+.B !
+between two operands is or-not:
+.B a!b
+is
+.BR a|~b .
+Before a single operand,
 .B !
 gives 1 for 0 and 0 for any other value.
 A comparison is signed and gives \-1 when it holds and 0 when it does not;
@@ -588,9 +602,29 @@ and
 .BR tpidr_el1 ;
 any other system register is written
 .BI s op0 _ op1 _c CRn _c CRm _ op2
-in lower case (op0 is 2 or 3, op1 and op2 0 to 7, CRn and CRm 0 to 15), as in
+(op0 is 2 or 3, op1 and op2 0 to 7, CRn and CRm 0 to 15), as in
 .BR "mrs x0, s3_0_c13_c0_4" ,
 and the assembler does not check whether it can be read or written.
+The processor state fields that
+.B msr
+writes with an immediate are
+.BR daifset ,
+.BR daifclr ,
+.BR spsel ,
+.BR pan ,
+.BR uao ,
+.B ssbs
+and
+.BR dit ,
+as in
+.BR "msr daifset, #2" .
+The names of the system registers and of the processor state fields, and the
+general form, are read without regard to case, so
+.BR CurrentEL ,
+.B DAIFSet
+and
+.B S3_0_C13_C0_4
+are accepted as well.
 The operations of
 .B dc
 are
@@ -629,6 +663,49 @@ The target of a branch and of
 and
 .B adrp
 is always a symbol, so a symbol with one of those names can be used there.
+.PP
+The immediate of
+.BR mov ,
+.BR add ,
+.BR sub ,
+.BR cmp ,
+.B adds
+and
+.B subs
+may also be the difference of two labels of one section, as in
+.BR "mov x6, #(end \- start)" ;
+the labels need not be defined before the instruction.
+The difference is worked out at the end of the assembly and must be a constant
+that fits the field (0 to 65535 for
+.BR mov ,
+0 to 4095 for the others), otherwise it is an error: it is never left to
+the linker.
+.PP
+.B ldr
+.I Xt\fB, =\fIvalue
+(and
+.IR Wt )
+loads a constant or an address.
+A number that is one 16-bit chunk of the register, with the other chunks
+zero, is written as a
+.BR movz .
+Any other number and every symbol is a word of the literal pool of the
+current section, which
+.B ldr
+reads relative to itself.
+The pool is written where
+.B .ltorg
+or
+.B .pool
+is, and at the end of every section whose words are not yet written.
+Each word is aligned to its size (4 bytes for
+.IR Wt ,
+8 for
+.IR Xt ),
+and a word of a symbol is an absolute relocation.
+A number or a plain symbol asked for twice before the pool is written has one
+word; any other expression has a word for each request.
+The word must be within 1 MiB of the instruction.
 .PP
 A symbol operand may carry a relocation operator in front, with or without the
 .BR # :
@@ -1020,6 +1097,7 @@ Write each value as two bytes on x86_64, i386, PowerPC and m68k, and four bytes 
 .PP
 .RS
 The data directives write the bytes in the byte order of the target.
+An empty list writes nothing.
 A constant must fit the size, as a signed or an unsigned number.
 A value with a symbol is written as zeros with a relocation, for the sizes
 where the target has one: 1, 2, 4 and 8 bytes on x86_64, 2, 4 and 8 on
@@ -1090,6 +1168,15 @@ Give the name a value (see
 Name the source file of the object: the object gets a symbol of type file
 with this name.
 The form that begins with a number is accepted and dropped.
+.TP
+.B .ltorg
+.TQ
+.B .pool
+Write here the words of the literal pool that the instructions of the current
+section have asked for so far (see the
+.B ldr
+\&= form of arm64).
+Padding before a word is zero bytes.
 .TP
 .B .ident
 .TQ
@@ -1268,6 +1355,35 @@ or
 belongs to a conditional opened there; the exception is
 .BR .exitm ,
 which leaves the conditionals of the expansion it ends.
+.TP
+.B .err
+Report the error ".err encountered".
+.TP
+.B .error
+.TQ
+.BI .error " string"
+Report an error with the message in the double-quoted string, whose escapes
+are resolved; without a string the message says that the directive was
+invoked.
+.TP
+.B .warning
+.TQ
+.BI .warning " string"
+The same as
+.B .error
+but as a warning, which is an error under
+.BR --fatal-warnings .
+.TP
+.BI .print " string"
+Write the double-quoted string, its escapes resolved, and a newline to the
+standard output.
+On a CPU that assembles in passes the text is written once, by the last pass.
+.B .err ,
+.B .error ,
+.B .warning
+and
+.B .print
+do nothing in a skipped branch of a conditional.
 .SS "Directives of the targets"
 .TP
 .B .code64

@@ -58,7 +58,7 @@ static void box_mark_vertical(struct layout_tree *tree);
 static void box_fonts_prepare(struct layout_tree *tree, const struct layout_tree *previous);
 static void box_fonts_prepare_box(struct layout_tree *tree, const struct layout_box *box);
 static int box_fonts_inline_level(const struct layout_box *box);
-static int box_positioned_replaced(const struct layout_box *box);
+static int box_positioned_inline(const struct layout_box *box);
 static void box_mark_below(struct layout_box *top);
 static int box_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);
 static int box_build_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box, int pseudo, int depth);
@@ -160,6 +160,7 @@ box_build_tree(
 	memset(tree, 0, sizeof(*tree));
 	wb_arena_init(&tree->arena, 0);
 	tree->text = text;
+	tree->line_height_quirk = document->quirks != DOM_NO_QUIRKS;
 	tree->font_scope = document->font_scope;
 	tree->font_memo = wb_arena_zalloc(&tree->arena, LAYOUT_FONT_MEMO * sizeof(*tree->font_memo));
 	tree->image_lookup = image_lookup;
@@ -638,8 +639,8 @@ layout_z_index_applies(
 	if (box->style->z_index_auto)
 		return 0;
 
-	/* Positioned boxes, an inline replaced one among them. */
-	if (layout_is_positioned(box) || box_positioned_replaced(box))
+	/* Positioned boxes, an inline replaced box and a relatively or stickily positioned inline box among them. */
+	if (layout_is_positioned(box) || box_positioned_inline(box))
 		return 1;
 
 	/* An in-flow flex or grid item of a block under the root. */
@@ -828,8 +829,9 @@ layout_makes_context(
 
 /*
  * Tells whether a box is painted in its own turn of its stacking context:
- * a positioned box (an inline replaced one too), a flex or grid item with a z-index (which stacks as
- * a positioned box does without being positioned), or a block that makes
+ * a positioned box (an inline replaced box and a relatively or stickily
+ * positioned inline box too), a flex or grid item with a z-index (which
+ * stacks as a positioned box does without being positioned), or a block that makes
  * a stacking context (layout_makes_context; stacked as a positioned box
  * with z-index 0) unless a box around it, up to the nearest
  * layer (that one included), applies an effect (a scale, a filter, a
@@ -845,8 +847,11 @@ layout_is_layered(
 {
 	const struct layout_box *up;
 
-	/* Positioned boxes (an inline replaced one too), and flex and grid items with a z-index. */
-	if (layout_is_positioned(box) || box_positioned_replaced(box) || layout_z_index_applies(box))
+	/*
+	 * Positioned boxes (an inline replaced box and a relatively or stickily positioned inline box too), and flex and grid
+	 * items with a z-index.
+	 */
+	if (layout_is_positioned(box) || box_positioned_inline(box) || layout_z_index_applies(box))
 		return 1;
 
 	/* Only a block or an inline replaced box under the root that makes a stacking context is layered otherwise. */
@@ -867,17 +872,115 @@ layout_is_layered(
 
 /*
  * Tells whether a box is an inline replaced box (an image, a frame or a
- * control in its line) that is relatively or stickily positioned: it is
- * painted in its own turn as a positioned box is, where its line put it.
+ * control in its line) or an inline box that is relatively or stickily
+ * positioned: it is painted in its own turn as a positioned box is, where its
+ * lines put it.  A part of an inline box cut around its blocks that stands
+ * between them is painted with the cut box (a block of its own) instead.
  * https://drafts.csswg.org/css2/#elaborate-stacking-contexts
  */
 static int
-box_positioned_replaced(
+box_positioned_inline(
 	const struct layout_box *box)
 {
-	if (box->kind != LAYOUT_REPLACED)
+	if (box->kind != LAYOUT_REPLACED && (box->kind != LAYOUT_INLINE || box->split_part == 3))
 		return 0;
 	return box->style->position == CSS_POSITION_RELATIVE || box->style->position == CSS_POSITION_STICKY;
+}
+
+/* Tells whether a line holds a piece of an inline box of its block (the box's own, or one of a box inside it). */
+int
+layout_line_has(
+	const struct layout_line *line,
+	const struct layout_box *block,
+	const struct layout_box *box)
+{
+	const struct layout_box *node;
+	size_t item;
+
+	for (item = 0; item < line->fragment_count; item++) {
+		for (node = line->fragments[item].box; node != NULL && node != block; node = node->parent) {
+			if (node == box)
+				return 1;
+		}
+	}
+	for (item = 0; item < line->decoration_count; item++) {
+		if (line->decorations[item].box == box)
+			return 1;
+	}
+	return 0;
+}
+
+/* Finds the run of a block's lines that hold pieces of an inline box, searching outwards from the hint. */
+int
+layout_inline_line_run(
+	const struct layout_box *block,
+	const struct layout_box *box,
+	struct layout_run_hint *hint,
+	size_t *from,
+	size_t *to)
+{
+	size_t start;
+	size_t index;
+	size_t distance;
+	size_t next;
+	int found;
+
+	/* A line of the run: the hint's, then the lines either side of it, one further out each time. */
+	start = hint->block == block && hint->line < block->line_count ? hint->line : 0;
+	found = 0;
+	index = start;
+	for (distance = 0; !found && (start + distance < block->line_count || distance <= start); distance++) {
+		if (start + distance < block->line_count && layout_line_has(&block->lines[start + distance], block, box)) {
+			index = start + distance;
+			found = 1;
+		} else if (distance > 0 && distance <= start && layout_line_has(&block->lines[start - distance], block, box)) {
+			index = start - distance;
+			found = 1;
+		}
+	}
+	if (!found)
+		return 0;
+
+	/*
+	 * The whole run around it, over the empty lines (a break's, which hold no piece) between its lines: an empty line
+	 * joins the run only when a line beyond it holds a piece too.
+	 */
+	*from = index;
+	for (next = index; next > 0; next--) {
+		if (layout_line_has(&block->lines[next - 1U], block, box))
+			*from = next - 1U;
+		else if (block->lines[next - 1U].fragment_count != 0)
+			break;
+	}
+	*to = index + 1U;
+	for (next = index + 1U; next < block->line_count; next++) {
+		if (layout_line_has(&block->lines[next], block, box))
+			*to = next + 1U;
+		else if (block->lines[next].fragment_count != 0)
+			break;
+	}
+	hint->block = block;
+	hint->line = *from;
+	return 1;
+}
+
+/*
+ * Finds the innermost positioned inline box around a piece of a block's lines
+ * (the piece itself when it is one), up to the block: the layer whose turn
+ * paints the piece, or NULL when the block's own painting does.
+ */
+const struct layout_box *
+layout_line_layer(
+	const struct layout_box *piece,
+	const struct layout_box *block)
+{
+	const struct layout_box *node;
+
+	for (node = piece->kind == LAYOUT_INLINE ? piece : piece->parent; node != NULL && node != block && node->kind == LAYOUT_INLINE; node = node->parent) {
+		if (layout_is_layered(node))
+			return node;
+	}
+	return NULL;
 }
 
 /* The position of a box out of the flow (what it escapes up to its containing block), else 0. */

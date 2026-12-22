@@ -197,6 +197,12 @@ struct list_walk {
 	const struct layout_box *first_line;
 	/* While a positioned inline replaced box is painted in its own turn, the box (NULL otherwise). */
 	const struct layout_box *replaced_turn;
+	/* While a positioned inline box is painted in its own turn, the box (NULL: the lines paint what no such box holds). */
+	const struct layout_box *inline_turn;
+	/* The block whose lines that box's turn paints (what is inside a box of its lines is painted as a block of its own). */
+	const struct layout_box *inline_block;
+	/* Where the last run of lines of such a box started (where the next one is looked for first). */
+	struct layout_run_hint run;
 };
 
 /* The most items after a text shadow group that a fragment's shadow is moved in front of to join it (past it, a new group starts). */
@@ -286,6 +292,7 @@ static void list_box_part(struct list_walk *walk, const struct layout_box *box, 
 static void list_box_own(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, int part);
 static void list_layer_turn(struct list_walk *walk, const struct layout_stack_entry *turn);
 static void list_replaced_turn(struct list_walk *walk, const struct layout_box *box);
+static void list_inline_turn(struct list_walk *walk, const struct layout_box *box);
 static void list_flow(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, int phase);
 static const struct layout_box **list_children_ordered(const struct layout_box *box);
 static const struct layout_box *list_child(const struct layout_box *from, const struct layout_box **ordered, size_t index);
@@ -334,7 +341,7 @@ static void list_inset_shadow(struct list_walk *walk, const struct list_shape *p
 static struct paint_shadow *list_shadow_scaled(struct wb_arena *arena, const struct paint_shadow *source, float scale_x, float scale_y);
 static void list_grow_shape(const struct list_shape *shape, layout_unit amount, struct list_shape *grown);
 static void list_outline(struct list_walk *walk, const struct layout_box *box);
-static float list_inline_opacity(const struct layout_box *box);
+static float list_inline_opacity(const struct layout_box *box, const struct layout_box *top);
 static float list_inline_own_opacity(const struct layout_box *box);
 static float list_layer_opacity(const struct layout_box *layer, const struct layout_box *top);
 static void list_layer_scale(struct list_walk *walk, size_t first, const struct layout_box *layer, const struct layout_box *top);
@@ -358,7 +365,9 @@ static int list_fit_side(float pixels);
 static void list_gradient_scale(const struct css_gradient *gradient, float factor, struct css_gradient *scaled);
 static int list_point_borders(struct list_walk *walk, const struct layout_box *box);
 static void list_inline_floats(struct list_walk *walk, const struct layout_box *block, const struct layout_box *box, const struct layout_box *layer, int depth);
-static void list_lines(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth);
+static void list_lines(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, size_t from, size_t to);
+static int list_line_holds(const struct list_walk *walk, const struct layout_box *piece, const struct layout_box *block);
+static const struct layout_box *list_block_turn(const struct list_walk *walk, const struct layout_box *block);
 static void list_line_fragment(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, const struct layout_line *line, const struct layout_fragment *fragment, layout_unit left, layout_unit top);
 static int list_fit_prefix(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit room, int least, size_t *units, layout_unit *width);
 static void list_line_ellipsis(struct list_walk *walk, const struct layout_box *box, const struct layout_box *layer, int depth, const struct layout_line *line, layout_unit left, layout_unit top);
@@ -1400,6 +1409,8 @@ list_layer_turn(
 {
 	if (turn->box->kind == LAYOUT_REPLACED)
 		list_replaced_turn(walk, turn->box);
+	else if (turn->box->kind == LAYOUT_INLINE)
+		list_inline_turn(walk, turn->box);
 	else if (turn->part == LAYOUT_STACK_BACKGROUND)
 		list_box_part(walk, turn->box, turn->box, 0, LIST_BOX_DECORATION);
 	else if (turn->part == LAYOUT_STACK_CONTENT)
@@ -1445,6 +1456,41 @@ list_replaced_turn(
 			return;
 		}
 	}
+}
+
+/*
+ * Paints a positioned inline box in its own turn: what the lines of the block
+ * that holds it paint for it and for what is inside it (its backgrounds and
+ * borders, text, inline blocks and outlines), where the lines put them.  The
+ * opacity of the box's ancestors is applied by the loop over the layers.
+ */
+static void
+list_inline_turn(
+	struct list_walk *walk,
+	const struct layout_box *box)
+{
+	const struct layout_box *block;
+	const struct layout_box *saved;
+	const struct layout_box *saved_block;
+	size_t from;
+	size_t to;
+
+	/* The block whose lines hold it. */
+	for (block = box->parent; block != NULL && block->kind == LAYOUT_INLINE; block = block->parent)
+		;
+	if (block == NULL || box->anchor_hidden)
+		return;
+
+	/* The floats inside it, then its lines, painting only what the box's turn holds. */
+	saved = walk->inline_turn;
+	saved_block = walk->inline_block;
+	walk->inline_turn = box;
+	walk->inline_block = block;
+	list_inline_floats(walk, block, box, box, 1);
+	if (layout_inline_line_run(block, box, &walk->run, &from, &to))
+		list_lines(walk, block, box, 1, from, to);
+	walk->inline_turn = saved;
+	walk->inline_block = saved_block;
 }
 
 /* Adds all or one painting-order part of a block and applies its common clipping, outline and opacity. */
@@ -2088,7 +2134,7 @@ list_box_own(
 	} else if (box->children_inline) {
 		/* A block of lines paints the floats among its content, then its text and inline blocks. */
 		list_inline_floats(walk, box, box, layer, depth + 1);
-		list_lines(walk, box, layer, depth + 1);
+		list_lines(walk, box, layer, depth + 1, 0, box->line_count);
 	} else {
 		/* Its flow, phase by phase: the backgrounds of the in-flow blocks, the floats over them, and the inline content over both. */
 		list_flow(walk, box, layer, depth, LIST_FLOW_BLOCKS);
@@ -2128,7 +2174,7 @@ list_flow(
 		if (phase == LIST_FLOW_FLOATS)
 			list_inline_floats(walk, box, box, layer, depth + 1);
 		else if (phase == LIST_FLOW_INLINE)
-			list_lines(walk, box, layer, depth + 1);
+			list_lines(walk, box, layer, depth + 1, 0, box->line_count);
 		return;
 	}
 
@@ -2259,7 +2305,7 @@ list_inline_floats(
 		if (child->out_of_flow || child->atomic)
 			continue;
 		if (child->floating != CSS_FLOAT_NONE) {
-			opacity = list_inline_opacity(child);
+			opacity = list_inline_opacity(child, walk->inline_turn);
 			if (opacity <= LIST_OPACITY_NONE)
 				continue;
 			clips = list_inline_clips(walk, block, box);
@@ -2271,7 +2317,9 @@ list_inline_floats(
 			continue;
 		}
 
-		/* An inline box's content. */
+		/* An inline box's content (a positioned one's is painted in its own turn). */
+		if (child->kind == LAYOUT_INLINE && layout_is_layered(child))
+			continue;
 		list_inline_floats(walk, block, child, layer, depth + 1);
 	}
 }
@@ -3423,7 +3471,7 @@ list_line_fragment(
 
 	/* An inline block paints itself where the line put it, faded by the inline boxes around it. */
 	if (fragment->box->atomic) {
-		opacity = list_inline_opacity(fragment->box);
+		opacity = list_inline_opacity(fragment->box, walk->inline_turn);
 		if (opacity <= LIST_OPACITY_NONE)
 			return;
 		first = walk->list->items.count;
@@ -3640,13 +3688,40 @@ list_line_ellipsis(
 	list_fragment(walk, &mark, left + line->left + end, top + line->y + line->baseline, 0);
 }
 
-/* Adds the text of a block's lines, and the inline blocks on them. */
+/*
+ * Tells whether a walk paints a piece of a block's lines now: in the turn of
+ * the innermost positioned inline box around it, or in the block's painting
+ * when there is none.  The capture of a named inline box paints all of it.
+ */
+static int
+list_line_holds(
+	const struct list_walk *walk,
+	const struct layout_box *piece,
+	const struct layout_box *block)
+{
+	if (walk->vt_capturing && walk->vt_capture != NULL && walk->vt_capture->kind == LAYOUT_INLINE)
+		return 1;
+	return layout_line_layer(piece, block) == list_block_turn(walk, block);
+}
+
+/* The positioned inline box whose turn is painting the lines of a block (NULL: none, the block's own painting). */
+static const struct layout_box *
+list_block_turn(
+	const struct list_walk *walk,
+	const struct layout_box *block)
+{
+	return block == walk->inline_block ? walk->inline_turn : NULL;
+}
+
+/* Adds the text of a block's lines from one to another (past the last), and the inline blocks on them. */
 static void
 list_lines(
 	struct list_walk *walk,
 	const struct layout_box *box,
 	const struct layout_box *layer,
-	int depth)
+	int depth,
+	size_t from,
+	size_t to)
 {
 	const struct layout_box *first_line;
 	const struct layout_line *line;
@@ -3656,6 +3731,7 @@ list_lines(
 	struct list_clipset set;
 	size_t index;
 	size_t item;
+	int whole;
 
 	/* The content box's origin, which the lines are placed from. */
 	left = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
@@ -3665,8 +3741,13 @@ list_lines(
 
 	/* Each fragment of each line, on the line's baseline moved by its vertical alignment. */
 	first_line = walk->first_line;
-	for (index = 0; index < box->line_count; index++) {
+	for (index = from; index < to; index++) {
 		line = &box->lines[index];
+
+		/* A horizontal line that ends with an ellipsis is painted whole with the block, the positioned inline boxes on it too. */
+		whole = line->ellipsis == LAYOUT_ELLIPSIS_RIGHT && !box->vertical_inline;
+		if (whole && list_block_turn(walk, box) != NULL)
+			continue;
 
 		/* The block, on its first line when it has a ::first-line style (its shadows go to the text there). */
 		walk->first_line = index == 0 && box->first_line_style != NULL ? box : NULL;
@@ -3674,6 +3755,8 @@ list_lines(
 		/* The inline boxes' backgrounds and borders go under the line's text. */
 		for (item = 0; item < line->decoration_count; item++) {
 			if (list_vt_inline_left_out(walk, line->decorations[item].box, box))
+				continue;
+			if (!whole && !list_line_holds(walk, line->decorations[item].box, box))
 				continue;
 			list_inline_clip_to(walk, &set, box, list_inline_paints(line->decorations[item].box, 0) ? line->decorations[item].box : NULL);
 			if (box->vertical_inline)
@@ -3684,7 +3767,7 @@ list_lines(
 		}
 
 		/* A horizontal line that ends with an ellipsis paints its text its own way. */
-		if (line->ellipsis == LAYOUT_ELLIPSIS_RIGHT && !box->vertical_inline) {
+		if (whole) {
 			list_inline_clip_to(walk, &set, box, NULL);
 			list_line_ellipsis(walk, box, layer, depth, line, left, top);
 			continue;
@@ -3692,6 +3775,8 @@ list_lines(
 		for (item = 0; item < line->fragment_count; item++) {
 			fragment = &line->fragments[item];
 			if (list_vt_inline_left_out(walk, fragment->box, box))
+				continue;
+			if (!list_line_holds(walk, fragment->box, box))
 				continue;
 			list_inline_clip_to(walk, &set, box, fragment->box->kind == LAYOUT_INLINE ? fragment->box : fragment->box->parent);
 			list_line_fragment(walk, box, layer, depth, line, fragment, left, top);
@@ -3701,10 +3786,15 @@ list_lines(
 	walk->first_line = first_line;
 
 	/* The inline boxes' outlines go over all the lines' text: one closed outline around each line's span of a box. */
-	for (index = 0; index < box->line_count; index++) {
+	for (index = from; index < to; index++) {
 		line = &box->lines[index];
+		whole = line->ellipsis == LAYOUT_ELLIPSIS_RIGHT && !box->vertical_inline;
+		if (whole && list_block_turn(walk, box) != NULL)
+			continue;
 		for (item = 0; item < line->decoration_count; item++) {
 			if (list_vt_inline_left_out(walk, line->decorations[item].box, box))
+				continue;
+			if (!whole && !list_line_holds(walk, line->decorations[item].box, box))
 				continue;
 			list_inline_clip_to(walk, &set, box, list_inline_paints(line->decorations[item].box, 1) ? line->decorations[item].box : NULL);
 			if (box->vertical_inline)
@@ -3764,7 +3854,7 @@ list_inline_decoration(
 		return;
 
 	/* Its opacity and the inline boxes' around it fade it; none paints nothing. */
-	opacity = list_inline_own_opacity(decoration->box) * list_inline_opacity(decoration->box);
+	opacity = list_inline_own_opacity(decoration->box) * list_inline_opacity(decoration->box, walk->inline_turn);
 	if (opacity <= LIST_OPACITY_NONE)
 		return;
 
@@ -4037,7 +4127,7 @@ list_inline_decoration_vertical(
 		return;
 
 	/* Its opacity and the inline boxes' around it fade it; none paints nothing. */
-	opacity = list_inline_own_opacity(decoration->box) * list_inline_opacity(decoration->box);
+	opacity = list_inline_own_opacity(decoration->box) * list_inline_opacity(decoration->box, walk->inline_turn);
 	if (opacity <= LIST_OPACITY_NONE)
 		return;
 
@@ -4365,7 +4455,7 @@ list_fragment(
 	item.font = fragment->font;
 	item.glyphs = glyphs;
 	item.glyph_count = count;
-	opacity = list_inline_opacity(fragment->box);
+	opacity = list_inline_opacity(fragment->box, walk->inline_turn);
 
 	/* The backgrounds cut to text that reach it go under its shadow. */
 	if (walk->fills != NULL && !hidden)
@@ -5286,7 +5376,7 @@ list_replaced(
 	int clipped;
 
 	/* Its opacity and the inline boxes' around it fade all it paints (in its own turn, the loop over the layers fades it by theirs); none paints nothing. */
-	opacity = box->style->opacity * (box == walk->replaced_turn ? 1.0f : list_inline_opacity(box));
+	opacity = box->style->opacity * (box == walk->replaced_turn ? 1.0f : list_inline_opacity(box, walk->inline_turn));
 	if (opacity <= LIST_OPACITY_NONE)
 		return;
 	first = walk->list->items.count;
@@ -7836,20 +7926,29 @@ list_scale(
 	}
 }
 
-/* Multiplies the opacities of the inline boxes around a text box, up to the block that holds its line. */
+/*
+ * Multiplies the opacities of the inline boxes around a text box, up to the
+ * block that holds its line, or up to and with top (the positioned inline box
+ * whose turn paints it: the loop over the layers applies those around top).
+ */
 static float
 list_inline_opacity(
-	const struct layout_box *box)
+	const struct layout_box *box,
+	const struct layout_box *top)
 {
 	const struct layout_box *ancestor;
 	float opacity;
 
-	/* The inline boxes up to the first box that is not one. */
+	/* The inline boxes up to the first box that is not one, or up to top. */
 	opacity = 1.0f;
+	if (box == top)
+		return opacity;
 	for (ancestor = box->parent; ancestor != NULL; ancestor = ancestor->parent) {
 		if (ancestor->kind != LAYOUT_INLINE)
 			break;
 		opacity *= list_inline_own_opacity(ancestor);
+		if (ancestor == top)
+			break;
 	}
 
 	/* The product. */
@@ -9876,7 +9975,7 @@ list_vt_paint(
 		for (block = capture->parent; block != NULL && block->kind == LAYOUT_INLINE; block = block->parent)
 			;
 		if (block != NULL)
-			list_lines(&sub, block, block, 0);
+			list_lines(&sub, block, block, 0, 0, block->line_count);
 	} else {
 		sub.canvas_box = NULL;
 
@@ -9907,7 +10006,10 @@ list_vt_paint(
 				continue;
 			clips = list_layer_clips(&sub, layer, capture, 1);
 			first = sub.list->items.count;
-			list_box(&sub, layer, layer, 0);
+			if (layer->kind == LAYOUT_INLINE || layer->kind == LAYOUT_REPLACED)
+				list_layer_turn(&sub, turn);
+			else
+				list_box(&sub, layer, layer, 0);
 			list_layer_scale(&sub, first, layer, capture);
 			if (fade < 1.0f)
 				list_fade(&sub, first, fade);

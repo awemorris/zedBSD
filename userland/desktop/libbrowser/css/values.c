@@ -384,6 +384,9 @@ static const struct values_name values_names[] = {
 	{ "dominant-baseline", CSS_PROP_DOMINANT_BASELINE },
 	{ "stop-color", CSS_PROP_STOP_COLOR },
 	{ "stop-opacity", CSS_PROP_STOP_OPACITY },
+	{ "flood-color", CSS_PROP_FLOOD_COLOR },
+	{ "flood-opacity", CSS_PROP_FLOOD_OPACITY },
+	{ "lighting-color", CSS_PROP_LIGHTING_COLOR },
 	{ "filter", CSS_PROP_FILTER },
 	{ "-webkit-filter", CSS_PROP_FILTER },
 	{ "-webkit-backdrop-filter", CSS_PROP_BACKDROP_FILTER },
@@ -1721,6 +1724,28 @@ css_property_lookup(
 
 	/* The property is not one this pass knows. */
 	return -1;
+}
+
+/*
+ * Gives the first longhand a property stands for: a longhand itself, a
+ * shorthand the first of those a CSS-wide keyword of it declares.  -1 for
+ * an unknown property or a shorthand that declares none.
+ */
+int
+css_property_first_longhand(
+	int property)
+{
+	struct css_declaration expanded[VALUES_EXPANSION_MAX];
+	struct css_value value;
+	size_t made;
+
+	if (property < CSS_PROP_COUNT)
+		return property;
+	memset(&value, 0, sizeof(value));
+	value.kind = CSS_VALUE_INITIAL;
+	made = 0;
+	values_wide_keyword(property, &value, expanded, &made);
+	return made == 0 ? -1 : expanded[0].property;
 }
 
 /*
@@ -3365,6 +3390,8 @@ values_single(
 	    property == CSS_PROP_TEXT_FILL_COLOR ||
 	    property == CSS_PROP_TEXT_STROKE_COLOR ||
 	    property == CSS_PROP_STOP_COLOR ||
+	    property == CSS_PROP_FLOOD_COLOR ||
+	    property == CSS_PROP_LIGHTING_COLOR ||
 	    (property >= CSS_PROP_BORDER_TOP_COLOR && property <= CSS_PROP_BORDER_LEFT_COLOR)) {
 		error = css_parse_color(tokens, count, &value->color);
 		if (error != 0)
@@ -4128,9 +4155,9 @@ values_single(
 		return 0;
 	}
 
-	/* opacity (and the SVG fill, stroke and stop opacities): a number or a percentage, held between 0 and 1. */
+	/* opacity (and the SVG fill, stroke, stop and flood opacities): a number or a percentage, held between 0 and 1. */
 	if (property == CSS_PROP_OPACITY || property == CSS_PROP_FILL_OPACITY || property == CSS_PROP_STROKE_OPACITY ||
-	    property == CSS_PROP_STOP_OPACITY) {
+	    property == CSS_PROP_STOP_OPACITY || property == CSS_PROP_FLOOD_OPACITY) {
 		value->kind = CSS_VALUE_NUMBER;
 		if (tokens[0].type == CSS_TOKEN_NUMBER) {
 			value->number = (float)tokens[0].number;

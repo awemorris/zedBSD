@@ -1395,6 +1395,10 @@ struct css_style {
 	/* A gradient stop's color (currentcolor made the element's color) and opacity (neither inherited). */
 	uint32_t stop_color;
 	float stop_opacity;
+	/* A filter primitive's flood color and opacity and its lighting color (currentcolor made the element's color; none inherited). */
+	uint32_t flood_color;
+	float flood_opacity;
+	uint32_t lighting_color;
 	/*
 	 * text-shadow (inherited): the first text_shadow_count shadows in their declared order, the first drawn on top (the rest
 	 * zeroed).  A color may be CSS_CURRENT_COLOR, which each user resolves against its own text's color.
@@ -1447,7 +1451,7 @@ struct css_style {
 	/*
 	 * The colors that were currentcolor before the cascade put the color in (a transition compares the keyword, not the color,
 	 * and inherit passes on the keyword): bits 0 to 3 the border sides, bit 4 the background color, bit 5 the outline's color,
-	 * bit 6 the stop color; then bit n of each list, its n-th item's color (the box shadows, the filters' drop shadows, the
+	 * bit 6 the stop color, bit 7 the flood color, bit 8 the lighting color; then bit n of each list, its n-th item's color (the box shadows, the filters' drop shadows, the
 	 * backdrop filters' drop shadows).
 	 */
 	unsigned current_colors;
@@ -1819,6 +1823,10 @@ void css_engine_set_owner_from(struct css_engine *engine, size_t first, struct d
 /* Turns off (1) or on (0) the value an @keyframes animation gives to the filters and the grid tracks of a computed style (a script reading the unanimated value). */
 void css_animation_off(int off);
 int css_style_animation_held(const struct css_style *style, const char *name);
+/* The bit of a property (by its CSS name) in a style's bits of the properties; -1 for an unknown name. */
+int css_style_animation_bit(const struct css_style *style, const char *name);
+/* Adds the bits of the properties an element's @keyframes animations declare (by its style): all of them to declared, those of the ones with an effect now to bits; gives whether it added one. */
+int css_engine_animated_properties(const struct css_engine *engine, const struct dom_element *element, const struct css_style *style, unsigned char bits[CSS_STYLE_HELD_BYTES], unsigned char declared[CSS_STYLE_HELD_BYTES]);
 int css_animation_is_off(void);
 /* Forbids (1) or allows (0) the calling thread to compute styles; a compute on a thread that is forbidden stops at an assertion (it is the thread of a layout's subtree, not the one that holds the lend). */
 void css_compute_forbid(int forbid);
@@ -1932,6 +1940,8 @@ uint64_t css_engine_kept_styles(const struct css_engine *engine);
 uint64_t css_engine_detached_styles(const struct css_engine *engine);
 /* How many styles the engine computed, how many it gave from the ones it kept and how many it dropped, since it was made. */
 void css_engine_counts(const struct css_engine *engine, uint64_t *computed, uint64_t *hits, uint64_t *dropped);
+/* A value that stays while every style the engine keeps for an SVG element stays the same and current (no two engines give the same). */
+uint64_t css_engine_svg_epoch(const struct css_engine *engine);
 void css_engine_set_view_transition(struct css_engine *engine, int active, const struct vm_string *const *types, int count);
 
 /* The properties the table moves (css_motion_channel names them); css_motions_animation_apply's masks have a bit for each. */
@@ -1943,15 +1953,14 @@ enum css_motion_kind {
 };
 /* The bit of css_motions_animation_apply's masks for the opacity, which an animation gives apart from those channels. */
 #define CSS_MOTION_OPACITY_MASK (1 << CSS_MOTION_CHANNELS)
-/* The bit of css_motions_animation_apply's masks for a channel css_motion_channel names. */
-int css_motion_channel_bit(int channel);
+/* The bit of css_motions_animation_apply's masks for a channel css_motion_channel names (each channel has one of its own). */
+uint64_t css_motion_channel_bit(int channel);
 
 /*
- * The transitions of transform, translate, scale, opacity, flex-grow, flex-shrink, order and the lengths (width, height, their
+ * The transitions of transform, translate, scale, opacity, flex-grow, flex-shrink, order, the lengths (width, height, their
  * minimums and maximums, margins, paddings, offsets and flex-basis) and the widths, colors and offset of the border and the outline
- * (css/motion.c).  A table of the elements that have one, which the page
- * keeps for as long as its document: css_motions_apply changes a computed style to the value a running transition has now,
- * from the time of the clock the page runs on.
+ * (css/motion.c).  A table of the elements that have one, which the page keeps for as long as its document: css_motions_apply
+ * changes a computed style to the value a running transition has now, from the time of the clock the page runs on.
  */
 int css_motions_create(struct css_motions **motions);
 void css_motions_destroy(struct css_motions *motions);
@@ -2007,7 +2016,7 @@ int css_motions_script_find(const struct css_motions *motions, const struct dom_
 /* Ends the changes kept of the properties of a mask (a bit each) of an element, so that their transitions stop (the properties left its transition list). */
 void css_motions_script_cancel(struct css_motions *motions, const struct dom_element *element, int mask);
 /* What an element's animation gives the style being computed: the channels (a bit each) it gives a value, and whether its values change over time. */
-void css_motions_animation_apply(struct css_motions *motions, const struct dom_element *element, int index, int mask, int moves);
+void css_motions_animation_apply(struct css_motions *motions, const struct dom_element *element, int index, uint64_t mask, int moves);
 /* Mixes a channel's value in two styles into a style; ENOMEM leaves it as it was. */
 int css_motion_style_mix(int channel, const struct css_style *a, const struct css_style *b, float t, struct css_intern *intern, struct css_style *out);
 /* Whether a channel has the same value in two styles. */

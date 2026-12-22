@@ -531,6 +531,11 @@ struct css_engine {
 	uint64_t stat_computed;
 	uint64_t stat_hits;
 	uint64_t stat_dropped;
+	/*
+	 * Grows each time a kept style of an SVG element may come out different (it goes stale, is dropped, changes or is
+	 * kept new) and each time every kept style does: css_engine_svg_epoch.  An engine starts at a value no other starts at.
+	 */
+	uint64_t svg_epoch;
 	/* How many styles css_engine_restyle found current (they are not counted in stat_hits: the layout that follows counts its own). */
 	uint64_t stat_restyle_hits;
 	/* The bytes the engine took from its arena for what it keeps until it goes (custom properties, kept values, grid areas and names, shapes), not counting the tables that find them: css_engine_arena_bytes. */
@@ -1009,6 +1014,8 @@ static int cascade_border_image_gradient_only(const struct css_border_image *kep
  * its own: it belongs to the read the thread makes.
  */
 static PORTABLE_THREAD_LOCAL int cascade_animation_suppressed;
+/* How many engines were made: each starts its svg_epoch from it. */
+static unsigned long long cascade_engine_serial;
 
 /*
  * Whether the calling thread is one the engine's styles must not be computed
@@ -1188,6 +1195,7 @@ css_engine_create(
 	created->root_zoom = 1.0f;
 	created->scripting = 1;
 	created->share_epoch = 1;
+	created->svg_epoch = (uint64_t)portable_atomic_fetch_add(&cascade_engine_serial, 1ULL, PORTABLE_RELAXED) << 32;
 	created->root_line_px = CASCADE_DEFAULT_FONT_SIZE * 1.2f;
 	created->viewport_width = CASCADE_DEFAULT_VIEWPORT_WIDTH;
 	created->viewport_height = CASCADE_DEFAULT_VIEWPORT_HEIGHT;
@@ -2037,6 +2045,14 @@ css_engine_counts(
 	*dropped = engine->stat_dropped;
 }
 
+/* Tells the engine's svg_epoch: while it stays, every style the engine keeps for an SVG element is the same, current one. */
+uint64_t
+css_engine_svg_epoch(
+	const struct css_engine *engine)
+{
+	return engine->svg_epoch;
+}
+
 /*
  * Tells how many query containers' sizes the engine's styles were
  * computed with since the styles were last forgotten.
@@ -2333,6 +2349,8 @@ css_engine_commit(
 				style->custom = cached->style->custom;
 			same = memcmp(cached->style, style, sizeof(*style)) == 0;
 			outcome = CASCADE_LOG_SAME;
+			if (!same && element->ns == DOM_NS_SVG)
+				engine->svg_epoch++;
 			if (!same) {
 				/*
 				 * The children inherit from this style, so what they kept is stale whatever way it differs (a change
@@ -2387,6 +2405,8 @@ css_engine_commit(
 				}
 			}
 			cascade_style_keep(engine, element, style, engine->compute_contained);
+			if (element->ns == DOM_NS_SVG)
+				engine->svg_epoch++;
 			cascade_children_retire(engine, element);
 			same = 0;
 		}
@@ -4082,10 +4102,18 @@ cascade_compute(
 		style->current_colors |= 1U << 5;
 	}
 
-	/* And in a gradient stop's color. */
+	/* And in a gradient stop's color and a filter primitive's flood and lighting colors. */
 	if (style->stop_color == CSS_CURRENT_COLOR) {
 		style->stop_color = style->color;
 		style->current_colors |= 1U << 6;
+	}
+	if (style->flood_color == CSS_CURRENT_COLOR) {
+		style->flood_color = style->color;
+		style->current_colors |= 1U << 7;
+	}
+	if (style->lighting_color == CSS_CURRENT_COLOR) {
+		style->lighting_color = style->color;
+		style->current_colors |= 1U << 8;
 	}
 
 	/* And in the stops of the gradients of the background, the mask, the border image and shape-outside. */
@@ -4358,6 +4386,9 @@ css_initial_style(
 	style->stroke_miterlimit = 4.0f;
 	style->stop_color = 0xff000000U;
 	style->stop_opacity = 1.0f;
+	style->flood_color = 0xff000000U;
+	style->flood_opacity = 1.0f;
+	style->lighting_color = 0xffffffffU;
 	style->background_color = 0;
 	style->background_image = NULL;
 	style->background_more = NULL;
@@ -4831,6 +4862,15 @@ cascade_presentational(
 		value = dom_attribute_ascii(element, "stop-opacity");
 		if (error == 0 && value != NULL)
 			error = cascade_hint_value(&units, "stop-opacity", value);
+		value = dom_attribute_ascii(element, "flood-color");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "flood-color", value);
+		value = dom_attribute_ascii(element, "flood-opacity");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "flood-opacity", value);
+		value = dom_attribute_ascii(element, "lighting-color");
+		if (error == 0 && value != NULL)
+			error = cascade_hint_value(&units, "lighting-color", value);
 	}
 
 	/* An svg element's width and height are presentation attributes too, so a percentage is one of the containing block. */
@@ -9197,6 +9237,8 @@ cascade_style_drop(
 	table[hole].element = NULL;
 	engine->style_count--;
 	engine->stat_dropped++;
+	if (element->ns == DOM_NS_SVG)
+		engine->svg_epoch++;
 
 	/* Each element that follows in the run moves back into the hole when its probe passed it. */
 	next = hole;
@@ -9258,6 +9300,8 @@ cascade_style_stale(
 		return;
 	slot->stale = 1;
 	engine->stat_dropped++;
+	if (element->ns == DOM_NS_SVG)
+		engine->svg_epoch++;
 }
 
 /*
@@ -9351,6 +9395,7 @@ css_engine_invalidate(
 			engine->style_table[index].stale = 1;
 			engine->stat_dropped++;
 		}
+		engine->svg_epoch++;
 		engine->restyle_whole = 1;
 		return;
 	}
@@ -10891,6 +10936,7 @@ cascade_style_forget(
 
 	/* Nothing is kept for any element: the walk that brings styles current visits them all. */
 	engine->restyle_whole = 1;
+	engine->svg_epoch++;
 
 	/* The first time since the last layout, with someone told of the changes: the styles move aside, for what they change from. */
 	if (engine->restyling != NULL && engine->before_table == NULL && engine->style_count != 0) {
@@ -13237,6 +13283,15 @@ cascade_apply(
 	case CSS_PROP_STOP_OPACITY:
 		style->stop_opacity = value->number;
 		break;
+	case CSS_PROP_FLOOD_COLOR:
+		style->flood_color = value->color;
+		break;
+	case CSS_PROP_FLOOD_OPACITY:
+		style->flood_opacity = value->number;
+		break;
+	case CSS_PROP_LIGHTING_COLOR:
+		style->lighting_color = value->color;
+		break;
 	case CSS_PROP_STROKE_WIDTH:
 		style->stroke_width = cascade_length(engine, value, style->font_size);
 		break;
@@ -14120,6 +14175,15 @@ cascade_inherit(
 	case CSS_PROP_STOP_OPACITY:
 		style->stop_opacity = parent->stop_opacity;
 		break;
+	case CSS_PROP_FLOOD_COLOR:
+		style->flood_color = (parent->current_colors & (1U << 7)) != 0U ? CSS_CURRENT_COLOR : parent->flood_color;
+		break;
+	case CSS_PROP_FLOOD_OPACITY:
+		style->flood_opacity = parent->flood_opacity;
+		break;
+	case CSS_PROP_LIGHTING_COLOR:
+		style->lighting_color = (parent->current_colors & (1U << 8)) != 0U ? CSS_CURRENT_COLOR : parent->lighting_color;
+		break;
 	case CSS_PROP_FILL_RULE:
 		style->fill_rule = parent->fill_rule;
 		break;
@@ -14490,29 +14554,57 @@ css_animation_off(
 	cascade_animation_suppressed = off;
 }
 
+/*
+ * The bit a property (by its CSS name) has in a style's bits of the properties (css_style.animation_held, and those
+ * css_engine_animated_properties gives): that of its group, or of the physical side a logical one names.  A name the parser knows as a
+ * shorthand (transform, transform-origin, a corner's radius, object-position, background-size) has that of its first longhand: those
+ * have no names of their own, so a keyframe declares them all together (of grid-template and position-try, whose parts have names, a
+ * keyframe of a later part alone is not found).  -1 for an unknown name.
+ */
+int
+css_style_animation_bit(
+	const struct css_style *style,
+	const char *name)
+{
+	/* The names the engine reports that the parser does not know (the longhands of mask-position, by their prefixed names). */
+	static const struct {
+		const char *name;
+		int property;
+	} prefixed[] = {
+		{ "-webkit-mask-position-x", CSS_PROP_MASK_POSITION_X },
+		{ "-webkit-mask-position-y", CSS_PROP_MASK_POSITION_Y }
+	};
+	uint16_t units[64];
+	struct css_token token;
+	size_t length;
+	size_t index;
+
+	for (index = 0; index < sizeof(prefixed) / sizeof(prefixed[0]); index++) {
+		if (strcmp(name, prefixed[index].name) == 0)
+			return cascade_animation_held_key(style, prefixed[index].property);
+	}
+
+	/* The name as the parser's token. */
+	for (length = 0; name[length] != '\0'; length++) {
+		if (length == sizeof(units) / sizeof(units[0]))
+			return -1;
+		units[length] = (uint16_t)(unsigned char)name[length];
+	}
+	memset(&token, 0, sizeof(token));
+	token.text = units;
+	token.length = length;
+	return cascade_animation_held_key(style, css_property_first_longhand(css_property_lookup(&token)));
+}
+
 /* Whether an !important declaration of the style's element sets a property (by its CSS name), which the element's animations then leave. */
 int
 css_style_animation_held(
 	const struct css_style *style,
 	const char *name)
 {
-	uint16_t units[64];
-	struct css_token token;
-	size_t length;
 	int key;
 
-	/* The name as the parser's token. */
-	for (length = 0; name[length] != '\0'; length++) {
-		if (length == sizeof(units) / sizeof(units[0]))
-			return 0;
-		units[length] = (uint16_t)(unsigned char)name[length];
-	}
-	memset(&token, 0, sizeof(token));
-	token.text = units;
-	token.length = length;
-
-	/* Its bit, or that of its group. */
-	key = cascade_animation_held_key(style, css_property_lookup(&token));
+	key = css_style_animation_bit(style, name);
 	if (key < 0)
 		return 0;
 	return (style->animation_held[key / 8] & (1U << (key % 8))) != 0;
@@ -15146,11 +15238,11 @@ static const struct {
 
 /*
  * The bits of css_motions_animation_apply's masks for the channels an @keyframes rule gives (a logical property by its physical side)
- * that the clock does not mark: the lengths and the flex numbers, which the cascade mixes after the clock, and the opacity, transform,
- * translate and scale an !important declaration holds, which the animation leaves.  A transition neither follows them nor starts on
- * them while it has an effect.
+ * that the clock does not mark: the lengths, the flex numbers and the widths, colors and offset of the border and the outline, which
+ * the cascade mixes after the clock, and the opacity, transform, translate and scale an !important declaration holds, which the
+ * animation leaves.  A transition neither follows them nor starts on them while it has an effect (each channel has a bit of its own).
  */
-static int
+static uint64_t
 cascade_animation_given_mask(
 	const struct css_engine *engine,
 	const struct css_style *style,
@@ -15161,7 +15253,7 @@ cascade_animation_given_mask(
 	size_t at;
 	int property;
 	int channel;
-	int mask;
+	uint64_t mask;
 
 	mask = 0;
 	for (index = 0; index < rule->frame_count; index++) {
@@ -15171,7 +15263,7 @@ cascade_animation_given_mask(
 			if (property == CSS_PROP_OPACITY || cascade_animation_channel_of(property) >= 0) {
 				if (!cascade_animation_held(engine, style, property))
 					continue;
-				mask |= property == CSS_PROP_OPACITY ? CSS_MOTION_OPACITY_MASK : 1 << cascade_animation_channel_of(property);
+				mask |= property == CSS_PROP_OPACITY ? (uint64_t)CSS_MOTION_OPACITY_MASK : (uint64_t)1 << cascade_animation_channel_of(property);
 				continue;
 			}
 			for (at = 0; at < sizeof(cascade_motion_lengths) / sizeof(cascade_motion_lengths[0]); at++) {
@@ -15210,7 +15302,7 @@ cascade_animation_clocked(
 {
 	struct css_style *work;
 	int channel;
-	int mask;
+	uint64_t mask;
 	int moves;
 	int more;
 
@@ -15229,7 +15321,7 @@ cascade_animation_clocked(
 	mask = 0;
 	for (channel = 0; channel < CSS_MOTION_CHANNELS; channel++) {
 		if (cascade_animation_motion(engine, style, parent, rule, animation, work, scratch, channel, *got, *progress, &more) && *got)
-			mask |= 1 << channel;
+			mask |= (uint64_t)1 << channel;
 		moves |= more;
 	}
 	if (*got && cascade_animation_opacity(engine, style, parent, rule, animation, scratch, *progress))
@@ -15263,6 +15355,81 @@ cascade_keyframes_rule(
 		}
 	}
 	return rule;
+}
+
+/*
+ * Whether an element's animation (the index of its name in its style) has an effect now by its clock in the page's motions (the page's
+ * time, which a style computed before the time went on may not show yet): not before its delay without backwards fill, nor after its
+ * end without forwards fill.  One with no clock counts.
+ */
+static int
+cascade_animation_in_effect(
+	const struct css_engine *engine,
+	const struct dom_element *element,
+	int index,
+	const struct css_animation *animation)
+{
+	double elapsed;
+	double time;
+
+	if (engine->motions == NULL || !css_motions_animation_elapsed(engine->motions, element, index, &elapsed))
+		return 1;
+	time = elapsed - (double)animation->delay;
+	if (time < 0.0)
+		return animation->backwards;
+	if (animation->duration > 0.0f && (animation->iterations < 0.0f || time < (double)animation->duration * (double)animation->iterations))
+		return 1;
+	return animation->forwards;
+}
+
+/*
+ * Adds the bits (css_style_animation_bit's) of the properties the @keyframes animations of an element's style declare: to declared
+ * those of every animation that has a rule, and to bits those of the animations that have an effect now by the element's clocks.
+ * Gives whether it added one.
+ */
+int
+css_engine_animated_properties(
+	const struct css_engine *engine,
+	const struct dom_element *element,
+	const struct css_style *style,
+	unsigned char bits[CSS_STYLE_HELD_BYTES],
+	unsigned char declared[CSS_STYLE_HELD_BYTES])
+{
+	const struct css_keyframes_rule *rule;
+	const struct css_keyframe *frame;
+	struct css_animation animation;
+	size_t at;
+	size_t declaration;
+	int count;
+	int index;
+	int key;
+	int added;
+	int effect;
+
+	if (!css_style_animates(style) || style->display == CSS_DISPLAY_NONE)
+		return 0;
+	added = 0;
+	count = css_animation_count(style);
+	for (index = 0; index < count; index++) {
+		css_animation_at(style, index, &animation);
+		rule = animation.name != NULL ? cascade_keyframes_rule(engine, animation.name) : NULL;
+		if (rule == NULL)
+			continue;
+		effect = cascade_animation_in_effect(engine, element, index, &animation);
+		for (at = 0; at < rule->frame_count; at++) {
+			frame = &rule->frames[at];
+			for (declaration = 0; declaration < frame->declaration_count; declaration++) {
+				key = cascade_animation_held_key(style, frame->declarations[declaration].property);
+				if (key < 0)
+					continue;
+				declared[key / 8] |= (unsigned char)(1U << (key % 8));
+				if (effect)
+					bits[key / 8] |= (unsigned char)(1U << (key % 8));
+				added = 1;
+			}
+		}
+	}
+	return added;
 }
 
 /* The group a property of the keyframes is mixed in by cascade_animation_others (the rotate longhands are one); -1 for one mixed elsewhere or that a keyframe does not move. */
@@ -15814,6 +15981,12 @@ cascade_animation_mix(
 		return 1;
 	case CSS_PROP_STOP_COLOR:
 		style->stop_color = cascade_color_mix_current(from->stop_color, to->stop_color, share, style);
+		return 1;
+	case CSS_PROP_FLOOD_COLOR:
+		style->flood_color = cascade_color_mix_current(from->flood_color, to->flood_color, share, style);
+		return 1;
+	case CSS_PROP_LIGHTING_COLOR:
+		style->lighting_color = cascade_color_mix_current(from->lighting_color, to->lighting_color, share, style);
 		return 1;
 	case CSS_PROP_VISIBILITY:
 		/* Between visible and another value it is visible, but at the ends. */
@@ -19343,6 +19516,7 @@ cascade_retire_others(
 		engine->style_table[index].stale = 1;
 		engine->stat_dropped++;
 	}
+	engine->svg_epoch++;
 	engine->restyle_whole = 1;
 }
 

@@ -8417,12 +8417,15 @@ view_click(
 	/* The page's scripts get the click first; a canceled click opens no link. */
 	view_pointer_at(view, x, y, BROWSER_BUTTON_PRIMARY, modifiers, &pointer);
 	pointer.contact = contact;
-	error = page_mouse_event(view->page, "click", &pointer, &canceled);
+	error = page_mouse_click(view->page, &pointer, &canceled);
 	if (error != 0)
 		return error;
 	view_changed(view);
-	if (canceled)
+	if (canceled) {
+		view->page->pointers[0].click = NULL;
+		view->page->pointers[0].link = NULL;
 		return 0;
+	}
 
 	/* A page the listeners changed is laid out again before the element the click landed on is looked for. */
 	error = view_update(view);
@@ -8432,7 +8435,7 @@ view_click(
 	/* What the click does to that element (found once): a link in an iframe's document, a form control, a link the page follows, or the link the view follows itself. */
 	wb_buffer_init(&href);
 	follow = 0;
-	error = page_click_activate(view->page, pointer.x, pointer.y, &href, &follow);
+	error = page_click_activate(view->page, &pointer, &href, &follow);
 	view_changed(view);
 	if (error == 0 && follow)
 		view_follow_link(view, wb_buffer_string(&href), NULL, 0, NULL);

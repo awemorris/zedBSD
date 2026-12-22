@@ -43,7 +43,11 @@ enum wb_memory {
  * number, their time, and the time of each of their phases.  The layout.style.ahead.* counters add up what the
  * passes computed ahead of the walks that keep the styles: the time of the walk that computes them, and the numbers of
  * styles it computed, predicted to be kept, gave up, saw consumed by the walk that keeps them, saw computed again because
- * its prediction was wrong, left unused, never visited, or failed.
+ * its prediction was wrong, left unused, never visited, or failed.  The js.jit.* counters are the just-in-time
+ * compilers': the units whose budget ran out, the code memory committed, its seals (and the bytes they gave up at the
+ * end of a page), flushes and failures; the js.jit.m.* ones are the measurement's (BROWSER_JIT_MEASURE=1 only): the
+ * instructions run, those of raw-number code, those run after each point (N calls of k loop heads each), those the
+ * compilers would have taken, the units counted, and the instructions that could not be counted.
  */
 enum wb_stat {
 	WB_STAT_JS_LIVE_BYTES,
@@ -160,6 +164,33 @@ enum wb_stat {
 	WB_STAT_JS_IC_GLOBAL_HIT_COUNT,
 	WB_STAT_JS_IC_GLOBAL_MISS_COUNT,
 	WB_STAT_JS_IC_GLOBAL_GIVEUP_COUNT,
+	WB_STAT_JS_JIT_HOT_COUNT,
+	WB_STAT_JS_JIT_CODE_BYTES,
+	WB_STAT_JS_JIT_SEAL_COUNT,
+	WB_STAT_JS_JIT_SEAL_WASTE_BYTES,
+	WB_STAT_JS_JIT_FLUSH_COUNT,
+	WB_STAT_JS_JIT_FAIL_COUNT,
+	WB_STAT_JS_JIT_M_INSNS_COUNT,
+	WB_STAT_JS_JIT_M_RAW_COUNT,
+	WB_STAT_JS_JIT_M_HOT_N2K10_COUNT,
+	WB_STAT_JS_JIT_M_HOT_N2K100_COUNT,
+	WB_STAT_JS_JIT_M_HOT_N2K1000_COUNT,
+	WB_STAT_JS_JIT_M_HOT_N8K10_COUNT,
+	WB_STAT_JS_JIT_M_HOT_N8K100_COUNT,
+	WB_STAT_JS_JIT_M_HOT_N8K1000_COUNT,
+	WB_STAT_JS_JIT_M_HOT_N32K10_COUNT,
+	WB_STAT_JS_JIT_M_HOT_N32K100_COUNT,
+	WB_STAT_JS_JIT_M_HOT_N32K1000_COUNT,
+	WB_STAT_JS_JIT_M_HOT_N128K10_COUNT,
+	WB_STAT_JS_JIT_M_HOT_N128K100_COUNT,
+	WB_STAT_JS_JIT_M_HOT_N128K1000_COUNT,
+	WB_STAT_JS_JIT_M_HOT_N1024K10_COUNT,
+	WB_STAT_JS_JIT_M_HOT_N1024K100_COUNT,
+	WB_STAT_JS_JIT_M_HOT_N1024K1000_COUNT,
+	WB_STAT_JS_JIT_M_BASE_COUNT,
+	WB_STAT_JS_JIT_M_OPT_COUNT,
+	WB_STAT_JS_JIT_M_CODES_COUNT,
+	WB_STAT_JS_JIT_M_LOST_COUNT,
 	WB_STAT_LAYOUT_BUILD_US,
 	WB_STAT_LAYOUT_PASS1_US,
 	WB_STAT_LAYOUT_ABSOLUTE_US,

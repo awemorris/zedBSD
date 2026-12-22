@@ -1732,6 +1732,22 @@ float_constant(
 	return ir_opd_vreg(result);
 }
 
+/*
+ * Emits a floating constant of the type and returns its register.
+ */
+struct ir_operand
+fe_irgen_float_constant(
+	struct fe_irgen *gen,
+	const struct fe_type *type,
+	const struct zc_fp *value)
+{
+	struct ir_operand operand;
+
+	/* The constant is made as the front end makes its own. */
+	operand = float_constant(gen, type, value);
+	return operand;
+}
+
 /* Emits the constant 1 of a floating type. */
 static struct ir_operand
 float_one(

@@ -311,10 +311,12 @@ iterator_array_next(
 	if (js_typed_view_detached(state->source))
 		return vm_throw_type_error(realm, "Cannot perform %ArrayIteratorPrototype%.next on a detached ArrayBuffer");
 
-	/* The length, read at each step; past it the iterator ends. */
-	status = js_builtin_length(realm, state->source, &length);
-	if (status != 0)
-		return status;
+	/* The length, read at each step (a typed array's own, never its length property); past it the iterator ends. */
+	if (!js_typed_view_length(state->source, &length)) {
+		status = js_builtin_length(realm, state->source, &length);
+		if (status != 0)
+			return status;
+	}
 	if (state->index >= length) {
 		state->source = VM_VALUE_UNDEFINED;
 		status = js_iterator_result(realm, VM_VALUE_UNDEFINED, 1, result);

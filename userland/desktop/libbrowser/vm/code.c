@@ -216,6 +216,7 @@ vm_code_create(
 	made = vm_heap_alloc(heap, &vm_code_type, sizeof(*made));
 	if (made == NULL)
 		return ENOMEM;
+	vm_jit_code_init(heap, made);
 	made->word_count = model->word_count;
 	made->register_count = model->register_count;
 	made->parameter_count = model->parameter_count;
@@ -303,6 +304,7 @@ vm_code_create_stub(
 		free(constants);
 		return ENOMEM;
 	}
+	vm_jit_code_init(heap, made);
 	made->parameter_count = model->parameter_count;
 	made->flags = (model->flags & ~VM_CODE_SHARED) | VM_CODE_LAZY;
 	made->length = model->length;
@@ -359,7 +361,7 @@ vm_code_fill(
 		return EINVAL;
 
 	/* A stub has run nothing: it has no caches yet. */
-	assert(stub->caches == NULL && stub->cache_state == 0 && stub->literals == NULL);
+	assert(stub->caches == NULL && stub->cache_state == 0 && stub->literals == NULL && stub->jit == NULL);
 
 	/* The model must pass the check before anything is copied. */
 	error = code_check(model, bad_offset, &raw);
@@ -822,8 +824,6 @@ code_finalize(
 {
 	struct vm_code *code;
 
-	UNUSED_PARAMETER(heap);
-
 	/* The words, the handlers and the positions, unless a template of the process owns them. */
 	code = (struct vm_code *)cell;
 	if ((code->flags & VM_CODE_SHARED) == 0U) {
@@ -841,6 +841,9 @@ code_finalize(
 	code->words = NULL;
 	code->constants = NULL;
 	code->handlers = NULL;
+
+	/* The compilers' state, which is the cell's own too. */
+	vm_jit_code_free(heap, code);
 }
 
 /* Checks a model of a code unit; returns EINVAL with the fault's offset, or 0 and whether it has instructions of raw numbers. */

@@ -958,6 +958,14 @@ eightbyte of class SSE, or a long double result; on arm64 a homogeneous
 floating-point aggregate).
 A structure or union that only holds a floating-point member is not an error
 when the convention passes it in general registers or in memory.
+An
+.B asm
+statement with an operand of a floating-point or vector constraint
+.RB ( x
+on x86_64,
+.B w
+on arm64) or a clobber of a vector register (xmm0 to xmm15, v0 to v31)
+is an error as well.
 The prologue of a function with a variable argument list does not save the
 floating-point argument registers, and a function of the Microsoft x64
 convention does not save xmm6 to xmm15; the code it calls is expected to keep
@@ -2677,6 +2685,7 @@ A static function with one of the two is kept even if nothing calls it.
 .PP
 The builtins
 .BR __builtin_frame_address ,
+.BR __builtin_return_address ,
 .BR __builtin_unwind_init ,
 .B __builtin___clear_cache
 and the three
@@ -2730,6 +2739,10 @@ preference.
 .B __builtin_frame_address
 takes the level 0 only and gives the frame pointer of the function (x86_64, arm64 and
 riscv64; the other targets report an error).
+.B __builtin_return_address
+takes the level 0 only and gives the address the function returns to (x86_64, arm64 and
+riscv64; the other targets report an error).
+A function that uses it is not inlined.
 .B __builtin_unwind_init
 makes the prologue of the function save every register that a call preserves.
 .B __builtin___clear_cache

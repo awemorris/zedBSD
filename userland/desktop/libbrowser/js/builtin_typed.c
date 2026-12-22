@@ -105,7 +105,7 @@ static const struct vm_native_operations typed_operations = {
  * and has no prototype property.
  */
 static const char typed_prelude[] =
-	"(function (P, T, A, S, C) {\n"
+	"(function (P, T, A, S, C, N) {\n"
 	"  var AP = Array.prototype;\n"
 	"  function def(o, name, f) { Object.defineProperty(o, name, { value: f, writable: true, configurable: true, enumerable: false }); }\n"
 	"  function named(f, name) { Object.defineProperty(f, 'name', { value: name, configurable: true }); return f; }\n"
@@ -117,40 +117,6 @@ static const char typed_prelude[] =
 	"  function len(o) { A(o); return apply(lengthOf, o, []); }\n"
 	"  function toInt(v) { v = +v; return v === 1 / 0 || v === -1 / 0 ? v : v - v % 1 || 0; }\n"
 	"  function str(v) { if (typeof v === 'symbol') throw new TypeError('Cannot convert a Symbol value to a string'); return string(v); }\n"
-	"  function start(n, v) { v = toInt(v); return v < 0 ? (n + v < 0 ? 0 : n + v) : v; }\n"
-	/* The searches: only the index's conversion runs page code, so the length after it holds for the whole loop. */
-	"  def(P, 'indexOf', { indexOf(x) {\n"
-	"    var n = len(this), k, m;\n"
-	"    if (n === 0) return -1;\n"
-	"    k = start(n, arguments[1]);\n"
-	"    m = apply(lengthOf, this, []);\n"
-	"    for (n = m < n ? m : n; k < n; k++) if (this[k] === x) return k;\n"
-	"    return -1;\n"
-	"  } }.indexOf);\n"
-	"  def(P, 'lastIndexOf', { lastIndexOf(x) {\n"
-	"    var n = len(this), k, m;\n"
-	"    if (n === 0) return -1;\n"
-	"    k = arguments.length > 1 ? toInt(arguments[1]) : n - 1;\n"
-	"    m = apply(lengthOf, this, []);\n"
-	"    for (k = k < 0 ? n + k : k < n ? k : n - 1, k = k < m ? k : m - 1; k >= 0; k--) if (this[k] === x) return k;\n"
-	"    return -1;\n"
-	"  } }.lastIndexOf);\n"
-	"  def(P, 'includes', { includes(x) {\n"
-	"    var n = len(this), k, m;\n"
-	"    if (n === 0) return false;\n"
-	"    k = start(n, arguments[1]);\n"
-	"    m = apply(lengthOf, this, []);\n"
-	"    if (x === undefined) return k < n && m < n;\n"
-	"    n = m < n ? m : n;\n"
-	"    if (x !== x) { for (; k < n; k++) if (this[k] !== this[k]) return true; return false; }\n"
-	"    for (; k < n; k++) if (this[k] === x) return true;\n"
-	"    return false;\n"
-	"  } }.includes);\n"
-	"  def(P, 'join', { join(sep) {\n"
-	"    var n = len(this), s = sep === undefined ? ',' : str(sep), r = '', k, v;\n"
-	"    for (k = 0; k < n; k++) { v = this[k]; r += (k > 0 ? s : '') + (v === undefined ? '' : v); }\n"
-	"    return r;\n"
-	"  } }.join);\n"
 	"  var reverse = { reverse() {\n"
 	"    var n = len(this), lo = 0, hi = n - 1, t;\n"
 	"    for (; lo < hi; lo++, hi--) { t = this[lo]; this[lo] = this[hi]; this[hi] = t; }\n"
@@ -236,14 +202,14 @@ static const char typed_prelude[] =
 	"    for (i = 0; i < kept.length; i++) r[i] = kept[i];\n"
 	"    return r;\n"
 	"  } }.filter);\n"
-	/* The default order: numeric, -0 before +0, NaN last. */
-	"  function order(x, y) { return x !== x ? (y !== y ? 0 : 1) : y !== y ? -1 : x < y ? -1 : x > y ? 1 : x === 0 ? (1 / y < 0) - (1 / x < 0) : 0; }\n"
 	"  function comparer(f) { if (f !== undefined && typeof f !== 'function') throw new TypeError('The comparison function must be either a function or undefined'); }\n"
 	"  var sort = { sort(cmp) {\n"
 	"    comparer(cmp);\n"
+	/* No comparator: the default order, natively (no page code runs, so in place). */
+	"    if (cmp === undefined) return N(this);\n"
 	"    var n = len(this), a = [], i;\n"
 	"    for (i = 0; i < n; i++) a[i] = this[i];\n"
-	"    apply(sortA, a, [cmp === undefined ? order : cmp]);\n"
+	"    apply(sortA, a, [cmp]);\n"
 	"    for (i = 0; i < n; i++) this[i] = a[i];\n"
 	"    return this;\n"
 	"  } }.sort;\n"
@@ -251,15 +217,25 @@ static const char typed_prelude[] =
 	"  def(P, 'toSorted', { toSorted(cmp) { comparer(cmp); A(this); return apply(sort, C(this), [cmp]); } }.toSorted);\n"
 	"  def(P, 'toReversed', { toReversed() { A(this); return apply(reverse, C(this), []); } }.toReversed);\n"
 	"  def(P, 'toString', AP.toString);\n"
-	"  def(P, 'keys', { keys() { A(this); return AP.keys.call(this); } }.keys);\n"
-	"  def(P, 'entries', { entries() { A(this); return AP.entries.call(this); } }.entries);\n"
-	"  var values = { values() { A(this); return AP.values.call(this); } }.values;\n"
-	"  def(P, 'values', values);\n"
-	"  def(P, Symbol.iterator, values);\n"
-	"  def(T, 'of', { of() { var r = new this(arguments.length), i; for (i = 0; i < arguments.length; i++) r[i] = arguments[i]; return r; } }.of);\n"
-	"  def(T, 'from', { from(source, mapFn, thisArg) {\n"
-	"    var list = Array.from(source), r = new this(list.length), i;\n"
-	"    for (i = 0; i < list.length; i++) r[i] = mapFn ? mapFn.call(thisArg, list[i], i) : list[i];\n"
+	/* TypedArrayCreateFromConstructor: the constructor must make a usable typed array of at least n elements. */
+	"  function create(C, n) { var r = new C(n); if (len(r) < n) throw new TypeError('The constructor made a typed array that is too short'); return r; }\n"
+	"  def(T, 'of', { of() { var n = arguments.length, r = create(this, n), i; for (i = 0; i < n; i++) r[i] = arguments[i]; return r; } }.of);\n"
+	/* An iterable is listed by Array.from through a holder whose iterator method is the one read from the source (read once). */
+	"  var arrayFrom = Array.from, iteratorKey = Symbol.iterator, object = Object;\n"
+	"  def(T, 'from', { from(source) {\n"
+	"    var C = this, f = arguments[1], t = arguments[2], using, holder, list, n, r, i, v;\n"
+	"    if (f !== undefined) callable(f);\n"
+	"    using = source[iteratorKey];\n"
+	"    if (using !== undefined && using !== null) {\n"
+	"      callable(using);\n"
+	"      holder = {}; holder[iteratorKey] = function () { return apply(using, source, []); };\n"
+	"      list = apply(arrayFrom, undefined, [holder]);\n"
+	"      n = list.length; r = create(C, n);\n"
+	"      for (i = 0; i < n; i++) r[i] = f === undefined ? list[i] : apply(f, t, [list[i], i]);\n"
+	"      return r;\n"
+	"    }\n"
+	"    list = object(source); n = toInt(list.length); n = n < 0 ? 0 : n > 9007199254740991 ? 9007199254740991 : n; r = create(C, n);\n"
+	"    for (i = 0; i < n; i++) { v = list[i]; r[i] = f === undefined ? v : apply(f, t, [v, i]); }\n"
 	"    return r;\n"
 	"  } }.from);\n"
 	"})";
@@ -618,6 +594,21 @@ js_typed_view_detached(
 	/* A DataView is not asked: an iterator over a detached one ends at once. */
 	view = typed_view_of(value);
 	return view != NULL && typed_view_out_of_bounds(view);
+}
+
+/* Reports a typed array's own length (0 for a detached or out-of-bounds one), after which it returns 1; 0 for any other value. */
+int
+js_typed_view_length(
+	vm_value value,
+	uint32_t *length)
+{
+	struct typed_view *view;
+
+	view = typed_view_of(value);
+	if (view == NULL)
+		return 0;
+	*length = typed_view_length(view);
+	return 1;
 }
 
 /* Tells whether an ArrayBuffer was detached. */
@@ -1079,6 +1070,57 @@ typed_validate(
 	if (typed_view_out_of_bounds(view))
 		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype method on a detached ArrayBuffer");
 	return 0;
+}
+
+/* keys, values and entries: an array iterator over a validated typed array (its next reads the array's own length). */
+static int
+typed_iterate(struct vm_realm *realm, vm_value this_value, uint32_t kind, vm_value *result)
+{
+	int status;
+
+	status = typed_validate(realm, VM_VALUE_UNDEFINED, &this_value, 1, result);
+	if (status != 0)
+		return status;
+	return js_iterator_create(realm, JS_ITERATOR_ARRAY, this_value, kind, result);
+}
+
+static int
+typed_keys(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	return typed_iterate(realm, this_value, JS_ITERATE_KEYS, result);
+}
+
+static int
+typed_values(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	return typed_iterate(realm, this_value, JS_ITERATE_VALUES, result);
+}
+
+static int
+typed_entries(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	return typed_iterate(realm, this_value, JS_ITERATE_ENTRIES, result);
+}
+
+/* get %TypedArray%.prototype[Symbol.toStringTag]: the type's name for a typed array (detached or not), undefined for any other value. */
+static int
+typed_tag_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	struct typed_view *view;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = VM_VALUE_UNDEFINED;
+	view = typed_view_of(this_value);
+	if (view == NULL)
+		return 0;
+	return js_builtin_string(realm, typed_names[view->type], result);
 }
 
 /* A relative index argument clamped into [0, length]. */
@@ -1791,6 +1833,495 @@ typed_with(struct vm_realm *realm, vm_value this_value, const vm_value *args, un
 	for (at = reach; at < length; at++)
 		typed_store((int)view->type, copy->buffer->data + at * size, NAN, 0);
 	typed_store((int)view->type, copy->buffer->data + (size_t)index * size, number, big);
+	return 0;
+}
+
+/* What a search looks for, as the elements hold it. */
+enum typed_key {
+	TYPED_KEY_NONE,		/* no element can equal it */
+	TYPED_KEY_BYTES,	/* an element's bytes */
+	TYPED_KEY_NUMBER,	/* a float element's value */
+	TYPED_KEY_NAN		/* NaN: only includes finds it */
+};
+
+/* The searches over a view's elements. */
+enum typed_search {
+	TYPED_SEARCH_INDEX,
+	TYPED_SEARCH_LAST,
+	TYPED_SEARCH_INCLUDES
+};
+
+/* Reads a float element (Float16, Float32 or Float64) as a number. */
+static double
+typed_load_float(
+	const unsigned char *bytes,
+	int type)
+{
+	uint16_t u16;
+	float f32;
+	double f64;
+
+	if (type == TYPED_FLOAT32) {
+		memcpy(&f32, bytes, 4);
+		return (double)f32;
+	}
+	if (type == TYPED_FLOAT16) {
+		memcpy(&u16, bytes, 2);
+		return js_half_to_double(u16);
+	}
+	memcpy(&f64, bytes, 8);
+	return f64;
+}
+
+/* Tells whether an integer element type holds a number exactly (a whole number in its range). */
+static int
+typed_integer_holds(
+	int type,
+	double number)
+{
+	if (number != trunc(number))
+		return 0;
+	switch (type) {
+	case TYPED_INT8:
+		return number >= -128.0 && number <= 127.0;
+	case TYPED_UINT8:
+	case TYPED_UINT8_CLAMPED:
+		return number >= 0.0 && number <= 255.0;
+	case TYPED_INT16:
+		return number >= -32768.0 && number <= 32767.0;
+	case TYPED_UINT16:
+		return number >= 0.0 && number <= 65535.0;
+	case TYPED_INT32:
+		return number >= -2147483648.0 && number <= 2147483647.0;
+	default:
+		return number >= 0.0 && number <= 4294967295.0;
+	}
+}
+
+/* Turns a searched value into what the elements hold: the bytes of an integer element, or a float's number. */
+static int
+typed_search_key(
+	int type,
+	vm_value wanted,
+	unsigned char *bytes,
+	double *number)
+{
+	struct vm_bigint *big;
+	uint64_t low;
+
+	/* A BigInt type: a BigInt in its range (its low 64 bits then carry the sign). */
+	if (typed_type_is_bigint((uint32_t)type)) {
+		big = vm_value_as_bigint(wanted);
+		if (big == NULL || big->length > 2U)
+			return TYPED_KEY_NONE;
+		low = vm_bigint_to_uint64(big);
+		if (type == TYPED_BIGUINT64 ? big->negative != 0U : (low >> 63) != (uint64_t)(big->negative != 0U))
+			return TYPED_KEY_NONE;
+		memcpy(bytes, &low, 8);
+		return TYPED_KEY_BYTES;
+	}
+
+	/* A number type: only numbers; a float type compares values (+0 equals -0). */
+	if (!vm_value_is_number(wanted))
+		return TYPED_KEY_NONE;
+	*number = vm_value_as_number(wanted);
+	if (*number != *number)
+		return TYPED_KEY_NAN;
+	if (type == TYPED_FLOAT16 || type == TYPED_FLOAT32 || type == TYPED_FLOAT64)
+		return TYPED_KEY_NUMBER;
+	if (!typed_integer_holds(type, *number))
+		return TYPED_KEY_NONE;
+	typed_store(type, bytes, *number, 0);
+	return TYPED_KEY_BYTES;
+}
+
+/* Tells whether the element at bytes is the key. */
+static int
+typed_key_matches(
+	const unsigned char *element,
+	int type,
+	int kind,
+	const unsigned char *bytes,
+	double number)
+{
+	double value;
+
+	/* The bytes, by each width (a fixed width compiles to one comparison). */
+	if (kind == TYPED_KEY_BYTES) {
+		switch (typed_sizes[type]) {
+		case 1:
+			return element[0] == bytes[0];
+		case 2:
+			return memcmp(element, bytes, 2) == 0;
+		case 4:
+			return memcmp(element, bytes, 4) == 0;
+		default:
+			return memcmp(element, bytes, 8) == 0;
+		}
+	}
+	value = typed_load_float(element, type);
+	if (kind == TYPED_KEY_NAN)
+		return value != value;
+	return value == number;
+}
+
+/* %TypedArray%.prototype.indexOf, lastIndexOf and includes over the elements the view reaches after fromIndex's conversion. */
+static int
+typed_search(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	int search,
+	vm_value *result)
+{
+	static const char *const failures[] = {
+		"Cannot perform %TypedArray%.prototype.indexOf on a detached ArrayBuffer",
+		"Cannot perform %TypedArray%.prototype.lastIndexOf on a detached ArrayBuffer",
+		"Cannot perform %TypedArray%.prototype.includes on a detached ArrayBuffer"};
+	struct typed_view *view;
+	const unsigned char *data;
+	const unsigned char *hit;
+	unsigned char bytes[8];
+	double number;
+	double from;
+	size_t size;
+	uint32_t length;
+	uint32_t reach;
+	uint32_t index;
+	int type;
+	int kind;
+	int status;
+
+	/* The array, its length and where to start (lastIndexOf with no fromIndex: the last element). */
+	*result = search == TYPED_SEARCH_INCLUDES ? VM_VALUE_FALSE : vm_value_int32(-1);
+	status = typed_this(realm, this_value, &view);
+	if (status != 0)
+		return status;
+	if (typed_view_out_of_bounds(view))
+		return vm_throw_type_error(realm, failures[search]);
+	length = typed_view_length(view);
+	if (length == 0U)
+		return 0;
+	from = (double)length - 1.0;
+	if (search != TYPED_SEARCH_LAST || count > 1U) {
+		status = js_builtin_integer(realm, js_argument(args, count, 1), &from);
+		if (status != 0)
+			return status;
+	}
+	if (search == TYPED_SEARCH_LAST) {
+		from = from < 0.0 ? (double)length + from : fmin(from, (double)length - 1.0);
+		if (from < 0.0)
+			return 0;
+	} else {
+		if (from < 0.0)
+			from = fmax((double)length + from, 0.0);
+		if (from >= (double)length)
+			return 0;
+	}
+
+	/* The conversion may have shrunk or detached the buffer: the elements past what the view reaches read undefined. */
+	reach = typed_view_length(view);
+	type = (int)view->type;
+	if (search == TYPED_SEARCH_INCLUDES && js_argument(args, count, 0) == VM_VALUE_UNDEFINED) {
+		if (fmax(from, (double)reach) < (double)length)
+			*result = VM_VALUE_TRUE;
+		return 0;
+	}
+	kind = typed_search_key(type, js_argument(args, count, 0), bytes, &number);
+	if (kind == TYPED_KEY_NONE || (kind == TYPED_KEY_NAN && search != TYPED_SEARCH_INCLUDES))
+		return 0;
+	size = typed_sizes[type];
+	data = view->buffer->data + view->offset;
+
+	/* lastIndexOf: back from the start. */
+	if (search == TYPED_SEARCH_LAST) {
+		if (reach == 0U)
+			return 0;
+		index = (uint32_t)fmin(from, (double)reach - 1.0) + 1U;
+		if (size == 1U && kind == TYPED_KEY_BYTES) {
+			while (index > 0U && data[index - 1U] != bytes[0])
+				index--;
+		} else {
+			while (index > 0U && !typed_key_matches(data + (size_t)(index - 1U) * size, type, kind, bytes, number))
+				index--;
+		}
+		if (index > 0U)
+			*result = vm_value_int32((int32_t)(index - 1U));
+		return 0;
+	}
+
+	/* indexOf and includes: forward to the end (a byte element by memchr). */
+	if (reach < length)
+		length = reach;
+	index = (uint32_t)from;
+	if (index >= length)
+		return 0;
+	if (size == 1U && kind == TYPED_KEY_BYTES) {
+		hit = memchr(data + index, bytes[0], length - index);
+		if (hit == NULL)
+			return 0;
+		index = (uint32_t)(hit - data);
+	} else {
+		while (index < length && !typed_key_matches(data + (size_t)index * size, type, kind, bytes, number))
+			index++;
+		if (index >= length)
+			return 0;
+	}
+	*result = search == TYPED_SEARCH_INCLUDES ? VM_VALUE_TRUE : vm_value_int32((int32_t)index);
+	return 0;
+}
+
+static int
+typed_index_of(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	return typed_search(realm, this_value, args, count, TYPED_SEARCH_INDEX, result);
+}
+
+static int
+typed_last_index_of(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	return typed_search(realm, this_value, args, count, TYPED_SEARCH_LAST, result);
+}
+
+static int
+typed_includes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	return typed_search(realm, this_value, args, count, TYPED_SEARCH_INCLUDES, result);
+}
+
+/* Writes an element's decimal text (Number::toString or BigInt::toString in radix 10) after what the buffer holds. */
+static int
+typed_element_text(
+	struct vm_heap *heap,
+	const unsigned char *element,
+	int type,
+	struct wb_buffer *out)
+{
+	char digits[24];
+	uint64_t magnitude;
+	vm_value value;
+	size_t start;
+	int negative;
+	int status;
+
+	/* A number element (its load makes no cell). */
+	if (!typed_type_is_bigint((uint32_t)type)) {
+		status = typed_load(heap, element, type, &value);
+		if (status != 0)
+			return status;
+		return vm_number_to_text(vm_value_as_number(value), 10, out);
+	}
+
+	/* A BigInt element: its sign and digits, without making a BigInt. */
+	memcpy(&magnitude, element, 8);
+	negative = type == TYPED_BIGINT64 && (magnitude >> 63) != 0U;
+	if (negative)
+		magnitude = (uint64_t)0 - magnitude;
+	start = sizeof(digits);
+	do {
+		start--;
+		digits[start] = (char)('0' + magnitude % 10U);
+		magnitude /= 10U;
+	} while (magnitude != 0U);
+	if (negative) {
+		start--;
+		digits[start] = '-';
+	}
+	return wb_buffer_append(out, digits + start, sizeof(digits) - start);
+}
+
+/* %TypedArray%.prototype.join(separator): the elements' text; those past what the view reaches after the separator's conversion are empty. */
+static int
+typed_join(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	static const uint16_t comma = ',';
+	struct typed_view *view;
+	struct vm_string *separator;
+	struct vm_string *joined;
+	struct wb_units text;
+	struct wb_units between;
+	struct wb_buffer digits;
+	const unsigned char *data;
+	size_t size;
+	size_t unit;
+	uint32_t length;
+	uint32_t reach;
+	uint32_t index;
+	int status;
+
+	/* The array, its length and the separator ("," by default; its conversion may run page code). */
+	status = typed_this(realm, this_value, &view);
+	if (status != 0)
+		return status;
+	if (typed_view_out_of_bounds(view))
+		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype.join on a detached ArrayBuffer");
+	length = typed_view_length(view);
+	wb_units_init(&between);
+	if (js_argument(args, count, 0) == VM_VALUE_UNDEFINED) {
+		status = wb_units_append(&between, &comma, 1);
+	} else {
+		status = vm_to_string(realm, args[0], &separator);
+		if (status == 0)
+			status = vm_string_append_units(separator, &between);
+	}
+	if (status != 0) {
+		wb_units_release(&between);
+		return status;
+	}
+
+	/* Each element's text after the separator. */
+	reach = typed_view_length(view);
+	size = typed_sizes[view->type];
+	data = view->buffer->data + view->offset;
+	wb_units_init(&text);
+	wb_buffer_init(&digits);
+	for (index = 0; status == 0 && index < length; index++) {
+		if (index > 0U) {
+			status = vm_string_room(realm, text.length, between.length);
+			if (status == 0)
+				status = wb_units_append(&text, between.data, between.length);
+		}
+		if (status != 0 || index >= reach)
+			continue;
+		wb_buffer_clear(&digits);
+		status = typed_element_text(realm->heap, data + (size_t)index * size, (int)view->type, &digits);
+		if (status == 0)
+			status = vm_string_room(realm, text.length, digits.length);
+		if (status == 0)
+			status = wb_units_reserve(&text, digits.length);
+		for (unit = 0; status == 0 && unit < digits.length; unit++)
+			text.data[text.length++] = digits.data[unit];
+	}
+	if (status == 0)
+		status = vm_units_string(realm, text.data, text.length, &joined);
+	wb_buffer_release(&digits);
+	wb_units_release(&text);
+	wb_units_release(&between);
+	if (status != 0)
+		return status;
+	*result = vm_value_cell(joined);
+	return 0;
+}
+
+/* The default order of numbers: numeric, -0 before +0, NaN last. */
+static int
+typed_order_number(
+	const void *left,
+	const void *right)
+{
+	double x;
+	double y;
+
+	memcpy(&x, left, sizeof(x));
+	memcpy(&y, right, sizeof(y));
+	if (x != x)
+		return y != y ? 0 : 1;
+	if (y != y)
+		return -1;
+	if (x != y)
+		return x < y ? -1 : 1;
+	return (signbit(y) != 0) - (signbit(x) != 0);
+}
+
+/* The default order of BigInt64 elements. */
+static int
+typed_order_int64(
+	const void *left,
+	const void *right)
+{
+	int64_t x;
+	int64_t y;
+
+	memcpy(&x, left, sizeof(x));
+	memcpy(&y, right, sizeof(y));
+	return (x > y) - (x < y);
+}
+
+/* The default order of BigUint64 elements. */
+static int
+typed_order_uint64(
+	const void *left,
+	const void *right)
+{
+	uint64_t x;
+	uint64_t y;
+
+	memcpy(&x, left, sizeof(x));
+	memcpy(&y, right, sizeof(y));
+	return (x > y) - (x < y);
+}
+
+/* The prelude's sort with no comparator: the elements in their default order, in place (no page code runs). */
+static int
+typed_prelude_sort(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct typed_view *view;
+	unsigned char *data;
+	double *numbers;
+	size_t counts[256];
+	size_t index;
+	size_t at;
+	uint32_t length;
+	vm_value value;
+	unsigned flip;
+	unsigned byte;
+	int type;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = js_argument(args, count, 0);
+	view = typed_view_of(*result);
+	if (view == NULL)
+		return vm_throw_type_error(realm, "this is not a typed array.");
+	if (typed_view_out_of_bounds(view))
+		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype.sort on a detached ArrayBuffer");
+	length = typed_view_length(view);
+	if (length < 2U)
+		return 0;
+	type = (int)view->type;
+	data = view->buffer->data + view->offset;
+
+	/* Bytes: counted (Int8's sign bit flipped, so that its order is the bytes' order). */
+	if (typed_sizes[type] == 1U) {
+		flip = type == TYPED_INT8 ? 0x80U : 0U;
+		memset(counts, 0, sizeof(counts));
+		for (index = 0; index < length; index++)
+			counts[data[index] ^ flip]++;
+		for (byte = 0, at = 0; byte < 256U; byte++) {
+			memset(data + at, (int)(byte ^ flip), counts[byte]);
+			at += counts[byte];
+		}
+		return 0;
+	}
+
+	/* BigInts: their 64 bits, in place. */
+	if (type == TYPED_BIGINT64 || type == TYPED_BIGUINT64) {
+		qsort(data, length, 8, type == TYPED_BIGINT64 ? typed_order_int64 : typed_order_uint64);
+		return 0;
+	}
+
+	/* The other numbers: as doubles (each type's values are exact in one), then stored back. */
+	numbers = malloc((size_t)length * sizeof(*numbers));
+	if (numbers == NULL)
+		return ENOMEM;
+	for (index = 0; index < length; index++) {
+		status = typed_load(realm->heap, data + index * typed_sizes[type], type, &value);
+		if (status != 0) {
+			free(numbers);
+			return status;
+		}
+		numbers[index] = vm_value_as_number(value);
+	}
+	qsort(numbers, length, sizeof(*numbers), typed_order_number);
+	for (index = 0; index < length; index++)
+		typed_store(type, data + index * typed_sizes[type], numbers[index], 0);
+	free(numbers);
 	return 0;
 }
 
@@ -2838,8 +3369,12 @@ js_builtin_install_typed(
 	struct vm_function *validate;
 	struct vm_function *species;
 	struct vm_function *copy;
+	struct vm_function *sort;
+	struct vm_function *values;
+	struct vm_function *tag;
+	struct vm_accessor *accessor;
 	vm_value function;
-	vm_value arguments[5];
+	vm_value arguments[6];
 	vm_value ignored;
 	int type;
 	int status;
@@ -2911,6 +3446,35 @@ js_builtin_install_typed(
 		error = js_builtin_method(realm, base_prototype, "copyWithin", 2, typed_copy_within);
 	if (error == 0)
 		error = js_builtin_method(realm, base_prototype, "with", 2, typed_with);
+	if (error == 0)
+		error = js_builtin_method(realm, base_prototype, "indexOf", 1, typed_index_of);
+	if (error == 0)
+		error = js_builtin_method(realm, base_prototype, "lastIndexOf", 1, typed_last_index_of);
+	if (error == 0)
+		error = js_builtin_method(realm, base_prototype, "includes", 1, typed_includes);
+	if (error == 0)
+		error = js_builtin_method(realm, base_prototype, "join", 1, typed_join);
+	if (error == 0)
+		error = js_builtin_method(realm, base_prototype, "keys", 0, typed_keys);
+	if (error == 0)
+		error = js_builtin_method(realm, base_prototype, "entries", 0, typed_entries);
+	if (error != 0)
+		return error;
+
+	/* values, which is also Symbol.iterator, and the Symbol.toStringTag getter (no setter). */
+	error = js_builtin_function(realm, "values", 0, typed_values, NULL, &values);
+	if (error == 0)
+		error = js_builtin_value(realm, base_prototype, "values", vm_value_cell(values), JS_BUILTIN_METHOD);
+	if (error == 0)
+		error = js_builtin_symbol_value(realm, base_prototype, VM_SYMBOL_ITERATOR, vm_value_cell(values), JS_BUILTIN_METHOD);
+	if (error == 0)
+		error = js_builtin_function(realm, "get [Symbol.toStringTag]", 0, typed_tag_get, NULL, &tag);
+	if (error != 0)
+		return error;
+	accessor = vm_accessor_create(realm->heap, vm_value_cell(tag), VM_VALUE_UNDEFINED);
+	if (accessor == NULL)
+		return ENOMEM;
+	error = js_builtin_symbol_value(realm, base_prototype, VM_SYMBOL_TO_STRING_TAG, vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
 	if (error != 0)
 		return error;
 
@@ -2931,8 +3495,6 @@ js_builtin_install_typed(
 		error = js_builtin_value(realm, &constructor->object, "BYTES_PER_ELEMENT", vm_value_int32((int32_t)typed_sizes[type]), 0);
 		if (error == 0)
 			error = js_builtin_value(realm, prototype, "BYTES_PER_ELEMENT", vm_value_int32((int32_t)typed_sizes[type]), 0);
-		if (error == 0)
-			error = js_builtin_tag(realm, prototype, typed_names[type]);
 		if (error != 0)
 			return error;
 	}
@@ -3017,7 +3579,11 @@ js_builtin_install_typed(
 	if (copy == NULL)
 		return ENOMEM;
 	arguments[4] = vm_value_cell(copy);
-	status = vm_call(realm, function, VM_VALUE_UNDEFINED, arguments, 5, &ignored);
+	sort = vm_function_create_native(realm, "sort", 1, typed_prelude_sort);
+	if (sort == NULL)
+		return ENOMEM;
+	arguments[5] = vm_value_cell(sort);
+	status = vm_call(realm, function, VM_VALUE_UNDEFINED, arguments, 6, &ignored);
 	if (status != 0)
 		return status;
 

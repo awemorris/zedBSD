@@ -1310,6 +1310,15 @@ static const struct a64_vector system_vectors[] = {
 	{ "tlbi vaale1, x8", 0xD50887E8U, "TLBI VAALE1: op2=7, Rt=8" },
 	{ "eret", 0xD69F03E0U, "ERET: the fixed word" },
 	{ "mrs x1, CurrentEL", 0xD5384241U, "a system register in any case: CurrentEL op0=3 op1=0 CRn=4 CRm=2 op2=2, Rt=1" },
+	{ "msr daifset, #0xf", 0xD5034FDFU, "MSR (immediate) DAIFSet: op1=3 CRn=4 CRm=15 op2=6" },
+	{ "msr daifclr, #6", 0xD50346FFU, "MSR (immediate) DAIFClr: op1=3 CRm=6 op2=7" },
+	{ "msr spsel, #1", 0xD50041BFU, "MSR (immediate) SPSel: op1=0 CRm=1 op2=5" },
+	{ "msr pan, #1", 0xD500419FU, "MSR (immediate) PAN: op1=0 op2=4" },
+	{ "msr uao, #1", 0xD500417FU, "MSR (immediate) UAO: op1=0 op2=3" },
+	{ "msr dit, #1", 0xD503415FU, "MSR (immediate) DIT: op1=3 op2=2" },
+	{ "msr ssbs, #1", 0xD503413FU, "MSR (immediate) SSBS: op1=3 op2=1" },
+	{ "msr DAIFSet, #2", 0xD50342DFU, "a processor state field in any case" },
+	{ "msr spsel, x0", 0xD5184200U, "MSR (register) SPSel: the register form stays" },
 	{ "mrs x0, TPIDR_EL0", 0xD53BD040U, "TPIDR_EL0 written in upper case is the same register" },
 	{ "add w9, w9, 40", 0x1100A129U, "ADD of an immediate written without the hash: the same word as #40" },
 	{ "mov x9, 40", 0xD2800509U, "MOVZ x9, #40 written without the hash" }
@@ -1581,6 +1590,17 @@ static const struct patch_case patch_cases[] = {
 	{ ZC_R_AARCH64_TLSLE_LDST8_TPREL_LO12_NC, 0x39000000U, 0x7, 1, 0x39001C00U, "LDRB local-exec: 7" },
 	{ ZC_R_AARCH64_TLSLE_LDST64_TPREL_LO12, 0xF9000000U, 0x1000, 0, 0, "LDR local-exec with check: 0x1000 is out of range" },
 	{ ZC_R_AARCH64_TLSLE_LDST64_TPREL_LO12, 0xF9000000U, 0x20, 1, 0xF9001000U, "LDR local-exec with check: 0x20 >> 3 = 4" },
+	{ ZC_R_AARCH64_LD_PREL_LO19, 0x58FFFFE1U, 8, 1, 0x58000041U, "LDR literal: 8 bytes is imm19 = 2 at bit 5, the register kept" },
+	{ ZC_R_AARCH64_LD_PREL_LO19, 0x58FFFFE1U, -4, 1, 0x58FFFFE1U, "LDR literal: -4 bytes is imm19 = 0x7FFFF" },
+	{ ZC_R_AARCH64_LD_PREL_LO19, 0x58000001U, 1048572, 1, 0x587FFFE1U, "LDR literal: the largest forward offset 2^20 - 4 is imm19 = 0x3FFFF" },
+	{ ZC_R_AARCH64_LD_PREL_LO19, 0x58000001U, -1048576, 1, 0x58800001U, "LDR literal: the largest backward offset -2^20 is imm19 = 0x40000" },
+	{ ZC_R_AARCH64_LD_PREL_LO19, 0x58000001U, 1048576, 0, 0, "LDR literal: 2^20 is out of range" },
+	{ ZC_R_AARCH64_LD_PREL_LO19, 0x58000001U, 6, 0, 0, "LDR literal: a misaligned offset" },
+	{ ZC_R_AARCH64_MOVW_UABS_G0, 0xD29FFFE3U, 0xF0, 1, 0xD2801E03U, "MOVZ: 0xF0 at bit 5 replaces the field, the register kept" },
+	{ ZC_R_AARCH64_MOVW_UABS_G0, 0xD2800003U, 65535, 1, 0xD29FFFE3U, "MOVZ: the largest value 0xFFFF" },
+	{ ZC_R_AARCH64_MOVW_UABS_G0, 0xD29FFFE3U, 0, 1, 0xD2800003U, "MOVZ: zero clears the field" },
+	{ ZC_R_AARCH64_MOVW_UABS_G0, 0xD2800003U, 65536, 0, 0, "MOVZ: 2^16 is out of range" },
+	{ ZC_R_AARCH64_MOVW_UABS_G0, 0xD2800003U, -1, 0, 0, "MOVZ: a negative value is out of range" },
 	{ ZC_R_AARCH64_ABS64, 0xD503201FU, 0, 0, 0, "a data relocation is not an instruction field" },
 	{ ZC_R_AARCH64_NONE, 0xD503201FU, 0, 0, 0, "no relocation is not a field either" },
 	{ 4242, 0xD503201FU, 0, 0, 0, "an unknown type is refused" }
@@ -1650,7 +1670,7 @@ static const char *const rejected_texts[] = {
 	"add x0, x1, #1 + ", "add x0, x1, x2, x3, x4, x5", "add x0, x1, :lo12_lo12_lo12_lo12_lo12_lo12_lo12_lo12:foo", "add x0, x1, :lo12:foo@got", "add x0, x1, #(1", "mov x0, #0x", "mov x0, #1e", "add X0, X1, #1", "ADD x0, x1, #1", "add x0, x1, #1, LSL #12", "mov x0, XZR", "ldr x0, [SP]", "cset w0, EQ",
 	"add fp, sp, #16", "add x0, x31, #1", "add x0, x1, x32", "add w0, w1, w31", "ldr x0, [x31]", "mov v0, v1", "fadd v0, v1, v2", "ldr b0, [x0]", "ldr h0, [x0]", "fmov h0, h1", "fadd h0, h1, h2",
 	"mov x0, x1 x2", "nop nop", "wfe wfe", "dmb ish ish", "dmb isb", "dmb ISH", "mrs x0, tpidr_el9", 
-	"fmov d0, #1.0", "fcmp d0, #0.0", "fadd d0, d1, #1", "ldr d0, =1.0", "ldr x0, =foo", "adr x0, foo, lsl #1", "clrex #3", "clrex x0",
+	"fmov d0, #1.0", "fcmp d0, #0.0", "fadd d0, d1, #1", "ldr d0, =1.0", "adr x0, foo, lsl #1", "clrex #3", "clrex x0",
 
 	/* The conditional, multiply, bitfield, extract, exclusive, prefetch, sign-extending and floating-point instructions with operands they do not take. */
 	"csel x0, x1, w2, eq", "csel x0, x1, x2", "csel sp, x1, x2, eq", "csel x0, x1, x2, #1", "cinc x0, x1, al", "cinc x0, x1, x2, eq", "csetm x0, al",
@@ -2615,7 +2635,7 @@ test_a64_enc_fp(void)
 }
 
 /*
- * Checks svc, brk, the hints, mrs, msr, the barriers, dc, ic, tlbi and eret.
+ * Checks svc, brk, the hints, mrs, msr (register and immediate), the barriers, dc, ic, tlbi and eret.
  */
 static void
 test_a64_enc_system(void)
@@ -2627,7 +2647,8 @@ test_a64_enc_system(void)
 		"mrs x0, s1_0_c0_c0_0", "mrs x0, s3_8_c0_c0_0", "mrs x0, s3_0_c16_c0_0", "msr cntvct_el0, w0", "mrs w0, cntvct_el0",
 		"dsb", "dsb #11", "isb sy", "isb #3", "yield x0", "hint #128", "hint x0", "hint", "wfi x0", "sev #1",
 		"dc zzz, x0", "ic civac, x0", "dc civac", "dc civac, w0", "ic ivau, sp", "dc ivau, x0", "dc x0, x1", "msr tpidr_el0, #1", "msr x0, x1",
-		"bti x0", "bti k", "bti c, j", "bti #34", "psb", "psb x0", "tsb c", "paciasp x0", "csdb #1", "mrs x0, midr_el9", "eret x0", "tlbi x0", "tlbi zzz", "tlbi vae1, w0"
+		"bti x0", "bti k", "bti c, j", "bti #34", "psb", "psb x0", "tsb c", "paciasp x0", "csdb #1", "mrs x0, midr_el9", "eret x0", "tlbi x0", "tlbi zzz", "tlbi vae1, w0",
+		"msr daifset, #16", "msr daifset, #-1", "msr daifset, x0", "mrs x0, daifset", "msr daifclr, #foo"
 	};
 	char text[TEXT_SIZE];
 	unsigned immediate;
@@ -2901,6 +2922,11 @@ static const struct fixup_case fixup_cases[] = {
 	{ ZC_R_AARCH64_CONDBR19, 4, 134217728, 0x54000000U, -1, 0, "CONDBR19 out of range" },
 	{ ZC_R_AARCH64_ADR_PREL_LO21, 4, 5, 0x10000000U, 0, 0x30000020U, "ADR_PREL_LO21 resolved: +5" },
 	{ ZC_R_AARCH64_ADD_ABS_LO12_NC, 4, 0x123, 0x91000000U, 0, 0x91048C00U, "ADD_ABS_LO12_NC of a constant" },
+	{ ZC_R_AARCH64_ADD_ABS_LO12_NC, 4, 4095, 0x91000000U, 0, 0x913FFC00U, "ADD_ABS_LO12_NC of a difference: the largest immediate" },
+	{ ZC_R_AARCH64_ADD_ABS_LO12_NC, 4, 4096, 0x91000000U, -1, 0, "ADD_ABS_LO12_NC of a difference: one past 12 bits" },
+	{ ZC_R_AARCH64_ADD_ABS_LO12_NC, 4, -1, 0x91000000U, -1, 0, "ADD_ABS_LO12_NC of a difference: a negative value" },
+	{ ZC_R_AARCH64_MOVW_UABS_G0, 4, 0xF0, 0xD2800006U, 0, 0xD2801E06U, "MOVW_UABS_G0 of a difference" },
+	{ ZC_R_AARCH64_LD_PREL_LO19, 4, 8, 0x58000001U, 0, 0x58000041U, "LD_PREL_LO19 resolved: ldr literal +8" },
 	{ ZC_R_AARCH64_ADR_PREL_PG_HI21, 4, 4096, 0x90000000U, 1, 0, "ADR_PREL_PG_HI21 stays a relocation" },
 	{ ZC_R_AARCH64_ADR_GOT_PAGE, 4, 4096, 0x90000000U, 1, 0, "ADR_GOT_PAGE stays a relocation" },
 	{ ZC_R_AARCH64_LD64_GOT_LO12_NC, 4, 8, 0xF9400000U, 1, 0, "LD64_GOT_LO12_NC stays a relocation" },
@@ -3215,6 +3241,136 @@ test_a64_patch_field(void)
 			check_fail(__FILE__, __LINE__, check_message);
 		}
 	}
+}
+
+/*
+ * Checks the differences of two labels in a mov or an add, and the literal pool of "ldr Xt, =value".
+ *
+ * Every word is worked out by hand: a movz is 0xD2800000 (0x52800000 for a
+ * 32-bit register) with the chunk at bit 5 and the register in bits 4:0, an
+ * add of an immediate is 0x91000000 with the immediate at bit 10, a load of a
+ * literal is 0x58000000 (0x18000000 for a 32-bit register) with the offset
+ * in words at bit 5 from the instruction to the word, and a pool word is
+ * aligned to its size.
+ */
+static void
+test_a64_enc_literals_and_differences(void)
+{
+	static const char difference_text[] =
+		"a:\n\tmov x6, #(b - a)\n\tmov w7, #(b - a)\n\tadd x9, x2, #(b - a)\n\tsub x9, x2, #(b - a)\n\tcmp x2, #(b - a)\n\tadds x3, x4, #(b - a)\n\t.skip 200\nb:\n\tnop\n";
+	static const uint32_t difference_words[] = {
+		0xD2801C06U, 0x52801C07U, 0x91038049U, 0xD1038049U, 0xF103805FU, 0xB1038083U
+	};
+	static const char *const literal_text[] = {
+		/* A symbol: the load at 0 reaches the pool at 8, after the nop. */
+		"\tldr x0, =sym\n\tnop\n",
+		/* A pool word written where the directive is: the padding takes the word to 8. */
+		"\tldr x0, =sym\n\t.ltorg\n\tnop\n",
+		/* The same directive under its other name. */
+		"\tldr x0, =sym\n\t.pool\n\tnop\n",
+		/* A 32-bit value: the load of a 32-bit register reads a word of 4 bytes. */
+		"\tldr w0, =0x12345678\n\tnop\n",
+		/* A 64-bit constant, asked for twice: one word serves both. */
+		"\tldr x0, =0x123456789\n\tldr x1, =0x123456789\n",
+		/* A symbol with an addend: every request has a word of its own. */
+		"\tldr x0, =sym+8\n\tldr x1, =sym+8\n"
+	};
+	static const uint32_t literal_words_0[] = { 0x58000040U, 0xD503201FU, 0, 0 };
+	static const uint32_t literal_words_1[] = { 0x58000040U, 0, 0, 0, 0xD503201FU };
+	static const uint32_t literal_words_3[] = { 0x18000040U, 0xD503201FU, 0x12345678U };
+	static const uint32_t literal_words_4[] = { 0x58000040U, 0x58000021U, 0x23456789U, 0x00000001U };
+	static const uint32_t literal_words_5[] = { 0x58000040U, 0x58000061U, 0, 0, 0, 0 };
+	static const uint32_t move_words[] = { 0xD2800000U, 0xD2A00020U, 0xD2C00040U, 0xD2E00060U, 0x52800080U, 0x52A000A5U, 0xD29FFFE7U };
+	static const char move_text[] = "\tldr x0, =0\n\tldr x0, =0x10000\n\tldr x0, =0x200000000\n\tldr x0, =0x3000000000000\n\tldr w0, =4\n\tldr w5, =0x50000\n\tldr x7, =0xffff\n";
+	static const char *const refused[] = {
+		"str x0, =1", "ldr sp, =1", "ldr w0, =0x100000000", "ldr x0, =:lo12:foo", "mov x0, =1", "add x0, x1, =1", "ldr x0, =", "ldr q0, =1",
+		"add x0, x1, #(foo - 1b)"
+	};
+	static const char *const too_far[] = {
+		"a:\n\tmov x1, #(b - a)\n\t.skip 70000\nb:\n",
+		"a:\n\tmov x1, #(a - b)\n\t.skip 8\nb:\n",
+		"a:\n\tadd x1, x2, #(b - a)\n\t.skip 5000\nb:\n",
+		"a:\n\tadd x1, x2, #(a - b)\n\t.skip 8\nb:\n",
+		"a:\n\tadd x1, x2, #(b - a), lsl #12\n\t.skip 8\nb:\n",
+		"a:\n\tmov x1, #(far - a)\n\t.section .other, \"ax\"\nfar:\n\tnop\n",
+		"a:\n\tadd x1, x2, #(far - a)\n\t.section .other, \"ax\"\nfar:\n\tnop\n",
+		"a:\n\tmov x1, #(ext - a)\n",
+		"a:\n\tmovk x1, #(b - a)\n\t.skip 8\nb:\n",
+		"a:\n\tmovn x1, #(b - a)\n\t.skip 8\nb:\n",
+		"a:\n\tldr x1, [x2, #(b - a)]\n\t.skip 8\nb:\n",
+		"a:\n\tb (b - a)\n\t.skip 8\nb:\n"
+	};
+	struct zc_obj obj;
+	struct zc_diag diag;
+	const struct zc_obj_section *section;
+	const struct zc_obj_reloc *reloc;
+	unsigned index;
+	int status;
+
+	/* A difference of two labels of one section in an immediate is a number once the labels are placed. */
+	status = assemble_text(difference_text, &obj, &diag);
+	check_count++;
+	section = text_section(&obj);
+	if (status != 0 || diag.error_count != 0 || section->relocs.count != 0) {
+		check_fail(__FILE__, __LINE__, "the differences of two labels in a mov and an add assemble without a relocation");
+	} else {
+		for (index = 0;
+		     index < sizeof(difference_words) / sizeof(difference_words[0]);
+		     index++) {
+			check_count++;
+			if (word_at(section, index) != difference_words[index]) {
+				sprintf(check_message, "difference %u is 0x%08lX, expected 0x%08lX", index, (unsigned long)word_at(section, index), (unsigned long)difference_words[index]);
+				check_fail(__FILE__, __LINE__, check_message);
+			}
+		}
+	}
+	zc_obj_free(&obj);
+
+	/* A difference that cannot be a number there, or that does not fit, is an error and never a relocation. */
+	for (index = 0;
+	     index < sizeof(too_far) / sizeof(too_far[0]);
+	     index++) {
+		status = assemble_text(too_far[index], &obj, &diag);
+		check_count++;
+		if (status == 0 && diag.error_count == 0) {
+			sprintf(check_message, "[%.100s] was accepted", too_far[index]);
+			check_fail(__FILE__, __LINE__, check_message);
+		}
+		zc_obj_free(&obj);
+	}
+
+	/* The values that are one chunk of the register are moves, and read no memory. */
+	check_program(move_text, move_words, sizeof(move_words) / sizeof(move_words[0]), 0);
+
+	/* The loads from the pool: where the pool is written, the alignment, the sharing and the relocations. */
+	check_program(literal_text[0], literal_words_0, 4, 1);
+	check_program(literal_text[1], literal_words_1, 5, 1);
+	check_program(literal_text[2], literal_words_1, 5, 1);
+	check_program(literal_text[3], literal_words_3, 3, 0);
+	check_program(literal_text[4], literal_words_4, 4, 0);
+	check_program(literal_text[5], literal_words_5, 6, 2);
+
+	/* The relocation of a pool word is the absolute address of its symbol, with the addend, at the word. */
+	status = assemble_text(literal_text[0], &obj, &diag);
+	check_count++;
+	section = text_section(&obj);
+	if (status != 0 || section->relocs.count != 1) {
+		check_fail(__FILE__, __LINE__, "a symbol in the literal pool leaves one relocation");
+	} else {
+		reloc = zc_vec_at(&section->relocs, 0);
+		check_count++;
+		if (reloc->type != ZC_R_AARCH64_ABS64 || reloc->offset != 8 || reloc->addend != 0) {
+			sprintf(check_message, "the pool word's relocation is type %u at %lu with addend %ld", (unsigned)reloc->type, (unsigned long)reloc->offset, (long)reloc->addend);
+			check_fail(__FILE__, __LINE__, check_message);
+		}
+	}
+	zc_obj_free(&obj);
+
+	/* The words that cannot be loaded this way. */
+	for (index = 0;
+	     index < sizeof(refused) / sizeof(refused[0]);
+	     index++)
+		check_rejected(refused[index]);
 }
 
 /*
@@ -4851,6 +5007,7 @@ main(void)
 	test_a64_logical_immediate_vectors();
 	test_a64_add_immediate_vectors();
 	test_a64_patch_field();
+	test_a64_enc_literals_and_differences();
 	test_a64_enc_atomics_tls();
 	test_a64_enc_tls_local_symbol();
 	test_a64_enc_got_local_symbol();
