@@ -11,6 +11,7 @@ as.1
 as/as.h
 as/as_dir.c
 as/as_lex.c
+as/as_macro.c
 as/as_main.c
 as/as_parse.c
 as/as_sym.c
@@ -443,6 +444,7 @@ tests/unit/test_as_i386_x86.c
 tests/unit/test_as_lex.c
 tests/unit/test_as_line.c
 tests/unit/test_as_m68k_tree.c
+tests/unit/test_as_macro.c
 tests/unit/test_as_main.c
 tests/unit/test_as_pipeline.c
 tests/unit/test_as_relax.c

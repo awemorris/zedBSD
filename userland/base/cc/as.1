@@ -18,9 +18,14 @@ as \- the assembler
 .SH DESCRIPTION
 .B as
 reads assembly text and writes one ELF relocatable object.
-The text is read as it stands: there is no preprocessing, so macros,
+The text is read as it stands: there is no preprocessing, so the C macros,
 .B #include
-and conditional lines are not carried out.
+and conditional lines are not carried out (the assembler's own
+.B .macro
+and
+.B .rept
+blocks are; see
+.BR DIRECTIVES ).
 A source file with the suffix
 .B .S
 has to be run through
@@ -1069,6 +1074,82 @@ Accepted, with whatever follows them on the line, and dropped.
 The last is the whole family of directives whose name begins with
 .BR .cfi_ .
 No unwind information is made.
+.TP
+.BI .macro " name " "[parameter[=default][:req|:vararg] ...]"
+.TQ
+.B .endm
+Define a macro, whose body is every statement up to the matching
+.BR .endm .
+The parameters are separated by commas or blanks.
+.B :req
+makes a value required, and
+.B :vararg
+(on the last parameter only) takes the rest of the line.
+A macro is called by writing its name as the first word of a statement,
+with the arguments separated by commas, or by blanks that do not sit next to
+an operator; an argument written
+.IB name = value
+gives the parameter of that name its value, and an empty argument keeps the
+default.
+An argument, or a default value, that is exactly one string loses its outer
+quotes, so that it can hold blanks and commas.
+In the body,
+.BI \e name
+is replaced by the argument,
+.B \e()
+by nothing (to end a name), and
+.B \e@
+by the number of the macro expansions made so far, counted from 0; a
+.BI \e name
+that no parameter has is kept as it is.
+The name of a macro is matched exactly, and a macro is looked up before the
+directives and the instructions.
+A macro cannot be defined again while it is defined; the name of a macro is
+free again after
+.BR .purgem .
+.TP
+.BI .rept " count"
+.TQ
+.BI .irp " name" ", " values
+.TQ
+.BI .irpc " name" ", " characters
+.TQ
+.B .endr
+Repeat the statements up to the matching
+.B .endr
+.I count
+times, once for each of the values (separated like the arguments of a
+macro), or once for each character (blanks are skipped), with
+.BI \e name
+replaced by the value or the character.
+An
+.B .irp
+with no value runs the body once with an empty value.
+The count of
+.B .rept
+is a constant known when the statement is read and is not negative; on a
+CPU that assembles in passes (the i386) it must not depend on the distance
+between labels, because the number of instructions would change from pass to
+pass.
+.B .rept
+replaces nothing in its body.
+Blocks of the same family nest.
+The blocks and the macros may be defined and used inside the expansion of
+one another, to a depth of 100; a block that an expansion opens must end in
+the same expansion.
+.TP
+.B .exitm
+Leave the innermost expansion, which is a macro or one of the blocks
+.BR .rept ,
+.B .irp
+or
+.BR .irpc ;
+the statements of its body that follow, and the repetitions of the block that
+remain, are skipped.
+It is an error outside every expansion.
+.TP
+.BI .purgem " name"
+Forget the macro, which is an error when there is none.
 .SS "Directives of the targets"
 .TP
 .B .code64
@@ -1311,7 +1392,7 @@ as \-\-target=arm64 \-o start.o start.s
 .IP \(bu 2
 Subsections are not supported.
 .IP \(bu 2
-There are no macros, no repetition and no conditional assembly (use
+There is no conditional assembly (use
 .BR cpp (1)),
 no
 .B .include

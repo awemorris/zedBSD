@@ -73,7 +73,7 @@ them.
 | `ir/` | The intermediate representation, its verifier, a text form, an interpreter and the optimization passes. It does not depend on the target, except for the properties the target table gives. |
 | `cg/` | Code generation that does not depend on the target: the machine-level representation, liveness analysis, linear scan register allocation with spilling, and the frame helpers. |
 | `x86_64/`, `arm64/`, `riscv64/`, `i386/`, `ppc/`, `m68k/` | One directory per CPU family. Each holds the calling convention, the instruction selection, the writer of assembly text, the instruction encoder that `as` uses, and the relocations that `ld` applies. |
-| `as/` | The assembler: lexing, statements, directives, symbols and fixups. The syntax of instructions belongs to the CPU's encoder. |
+| `as/` | The assembler: lexing, statements, directives, text blocks (macros and repetitions), symbols and fixups. The syntax of instructions belongs to the CPU's encoder. |
 | `ld/` | The linker: input files, symbol resolution, layout, relocation, the dynamic sections, thread-local storage and the output file. |
 | `omp/` | The lowering of OpenMP constructs. It is built into the driver programs, but `-fopenmp` does not switch it on: the option is accepted and the program is compiled as sequential code. |
 | `driver/` | Option parsing, the stages applied to each operand, the default paths of the target, and the `main` of the six driver programs. |
