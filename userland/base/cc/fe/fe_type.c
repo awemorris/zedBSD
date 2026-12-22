@@ -1477,7 +1477,8 @@ fe_type_ir(
  * Returns the layout of a struct, union or array for the code generators to classify.
  *
  * The leaves are the scalar parts in offset order; an aggregate larger than 64
- * bytes has none.  The layout of a struct or union is kept in its record.
+ * bytes has none.  The layout of a struct or union is kept in its record, one
+ * for each alignment a type of the tag has.
  */
 const struct ir_agg *
 fe_type_agg(
@@ -1488,6 +1489,7 @@ fe_type_agg(
 	const struct ir_agg *agg;
 	struct ir_agg *flagged;
 	struct fe_record *record;
+	struct fe_record_agg *other;
 	uint64_t size;
 	unsigned align;
 	unsigned flags;
@@ -1495,20 +1497,34 @@ fe_type_agg(
 	int has_union;
 	int is_complex;
 
-	/* A struct or union that was laid out before has its answer. */
+	/*
+	 * The alignment is part of the layout: the code generators classify by it
+	 * and take it for the alignment of the object, so a type whose aligned
+	 * attribute (or atomic qualifier) changes it must not share the layout of
+	 * the plain tag.
+	 */
+	align = fe_type_align(ctx, type);
+
+	/* A struct or union that was laid out before for this alignment has its answer. */
 	record = NULL;
 	if (type->kind == FE_TY_STRUCT || type->kind == FE_TY_UNION) {
 		record = type->record;
-		if (record->agg != NULL)
+		if (align == record->align && record->agg != NULL)
 			return record->agg;
+
+		/* So does one laid out before for another alignment. */
+		for (other = record->aligned_aggs;
+		     other != NULL;
+		     other = other->next) {
+			if (other->align == align)
+				return other->agg;
+		}
 	}
 
 	/* The layout needs the size, so the type must be complete. */
 	status = type_size_status(ctx, type, &size);
 	if (status != SIZE_OK)
 		zc_internal_error(__FILE__, __LINE__, "aggregate layout of a type with no size");
-
-	align = fe_type_align(ctx, type);
 
 	/* Collects the scalar leaves of an aggregate small enough to be described by them. */
 	zc_vec_init(&leaves, sizeof(struct ir_agg_leaf));
@@ -1534,9 +1550,16 @@ fe_type_agg(
 	flagged = (struct ir_agg *)agg;
 	flagged->flags = flags;
 
-	/* Keeps the layout of a tagged type with its record. */
-	if (record != NULL)
+	/* Keeps the layout of a tagged type with its record, under the alignment it was built for. */
+	if (record != NULL && align == record->align) {
 		record->agg = agg;
+	} else if (record != NULL) {
+		other = zc_arena_alloc(&ctx->arena, sizeof(*other), 8);
+		other->align = align;
+		other->agg = agg;
+		other->next = record->aligned_aggs;
+		record->aligned_aggs = other;
+	}
 
 	/* Succeeded: the layout. */
 	return agg;

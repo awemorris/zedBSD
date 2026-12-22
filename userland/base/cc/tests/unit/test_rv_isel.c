@@ -1626,6 +1626,267 @@ test_rv_lower_misaligned_access(void)
 	expect_function("misaligned access", ir, "f", expected);
 }
 
+/* Checks rv lower misaligned parts: the parts of an aggregate of low alignment in registers and on the stack are read and written in pieces no wider than the alignment. */
+static void
+test_rv_lower_misaligned_parts(void)
+{
+	static const char *const ir[] = {
+		"agg A0 size 9 align 1 leaves 0:i8 1:f64",
+		"declare func $g",
+		"func $p global (blk A0 s0) -> void {",
+		"  slot s0 size 9 align 1 taken",
+		"b0:",
+		"  ret",
+		"}",
+		"func $r global (i64 v1) -> blk A0 {",
+		"b0:",
+		"  ret v1",
+		"}",
+		"func $a global (i64 v1) -> void {",
+		"b0:",
+		"  call.void $g(blk A0 v1)",
+		"  ret",
+		"}",
+		"func $c global (i64 v1) -> void {",
+		"b0:",
+		"  call.blk $g() ret A0 [v1]",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const zero_ir[] = {
+		"func $z global (i64 v1) -> void {",
+		"b0:",
+		"  store.i32 [v1+1], 0 align 1",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const zero_expected[] = {
+		"0: MV v0, %a0",
+		"0: J b1",
+		"1: SB [v0+1].1, %zero",
+		"1: SB [v0+2].1, %zero",
+		"1: SB [v0+3].1, %zero",
+		"1: SB [v0+4].1, %zero",
+		"1: RET mask=0",
+		NULL
+	};
+	static const char *const stack_ir[] = {
+		"agg A0 size 12 align 4 leaves 0:i32 4:i32 8:i32",
+		"agg A1 size 12 align 2 leaves 0:i16 2:i16 4:i16 6:i16 8:i16 10:i16",
+		"func $whole global (i64 v1, i64 v2, i64 v3, i64 v4, i64 v5, i64 v6, i64 v7, i64 v8, blk A0 s0) -> void {",
+		"  slot s0 size 12 align 4 taken",
+		"b0:",
+		"  ret",
+		"}",
+		"func $split global (i64 v1, i64 v2, i64 v3, i64 v4, i64 v5, i64 v6, i64 v7, blk A1 s0) -> void {",
+		"  slot s0 size 12 align 2 taken",
+		"b0:",
+		"  ret",
+		"}",
+		"declare func $g",
+		"func $call global (i64 v1, i64 v2) -> void {",
+		"b0:",
+		"  call.void $g(i64 v1, i64 v1, i64 v1, i64 v1, i64 v1, i64 v1, i64 v1, blk A1 v2)",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const param_expected[] = {
+		"0: SB [slot0+0].1, %a0",
+		"0: FMV_X_D v0, %fa0",
+		"0: SB [slot0+1].1, v0",
+		"0: SRLI v1, v0, $8",
+		"0: SB [slot0+2].1, v1",
+		"0: SRLI v2, v0, $16",
+		"0: SB [slot0+3].1, v2",
+		"0: SRLI v3, v0, $24",
+		"0: SB [slot0+4].1, v3",
+		"0: SRLI v4, v0, $32",
+		"0: SB [slot0+5].1, v4",
+		"0: SRLI v5, v0, $40",
+		"0: SB [slot0+6].1, v5",
+		"0: SRLI v6, v0, $48",
+		"0: SB [slot0+7].1, v6",
+		"0: SRLI v7, v0, $56",
+		"0: SB [slot0+8].1, v7",
+		"0: J b1",
+		"1: RET mask=0",
+		NULL
+	};
+	static const char *const return_expected[] = {
+		"0: MV v0, %a0",
+		"0: J b1",
+		"1: LBU %a0, [v0+0].1",
+		"1: LBU v1, [v0+1].1",
+		"1: LBU v2, [v0+2].1",
+		"1: SLLI v2, v2, $8",
+		"1: OR v1, v1, v2",
+		"1: LBU v3, [v0+3].1",
+		"1: SLLI v3, v3, $16",
+		"1: OR v1, v1, v3",
+		"1: LBU v4, [v0+4].1",
+		"1: SLLI v4, v4, $24",
+		"1: OR v1, v1, v4",
+		"1: LBU v5, [v0+5].1",
+		"1: SLLI v5, v5, $32",
+		"1: OR v1, v1, v5",
+		"1: LBU v6, [v0+6].1",
+		"1: SLLI v6, v6, $40",
+		"1: OR v1, v1, v6",
+		"1: LBU v7, [v0+7].1",
+		"1: SLLI v7, v7, $48",
+		"1: OR v1, v1, v7",
+		"1: LBU v8, [v0+8].1",
+		"1: SLLI v8, v8, $56",
+		"1: OR v1, v1, v8",
+		"1: FMV_D_X %fa0, v1",
+		"1: RET mask=5",
+		NULL
+	};
+	static const char *const argument_expected[] = {
+		"0: MV v0, %a0",
+		"0: J b1",
+		"1: LBU %a0, [v0+0].1",
+		"1: LBU v1, [v0+1].1",
+		"1: LBU v2, [v0+2].1",
+		"1: SLLI v2, v2, $8",
+		"1: OR v1, v1, v2",
+		"1: LBU v3, [v0+3].1",
+		"1: SLLI v3, v3, $16",
+		"1: OR v1, v1, v3",
+		"1: LBU v4, [v0+4].1",
+		"1: SLLI v4, v4, $24",
+		"1: OR v1, v1, v4",
+		"1: LBU v5, [v0+5].1",
+		"1: SLLI v5, v5, $32",
+		"1: OR v1, v1, v5",
+		"1: LBU v6, [v0+6].1",
+		"1: SLLI v6, v6, $40",
+		"1: OR v1, v1, v6",
+		"1: LBU v7, [v0+7].1",
+		"1: SLLI v7, v7, $48",
+		"1: OR v1, v1, v7",
+		"1: LBU v8, [v0+8].1",
+		"1: SLLI v8, v8, $56",
+		"1: OR v1, v1, v8",
+		"1: FMV_D_X %fa0, v1",
+		"1: CALL $g call, {gp=1 fp=1 stack=0}",
+		"1: RET mask=0",
+		NULL
+	};
+	static const char *const result_expected[] = {
+		"0: MV v0, %a0",
+		"0: J b1",
+		"1: CALL $g call, {gp=0 fp=0 stack=0}",
+		"1: SB [v0+0].1, %a0",
+		"1: FMV_X_D v1, %fa0",
+		"1: SB [v0+1].1, v1",
+		"1: SRLI v2, v1, $8",
+		"1: SB [v0+2].1, v2",
+		"1: SRLI v3, v1, $16",
+		"1: SB [v0+3].1, v3",
+		"1: SRLI v4, v1, $24",
+		"1: SB [v0+4].1, v4",
+		"1: SRLI v5, v1, $32",
+		"1: SB [v0+5].1, v5",
+		"1: SRLI v6, v1, $40",
+		"1: SB [v0+6].1, v6",
+		"1: SRLI v7, v1, $48",
+		"1: SB [v0+7].1, v7",
+		"1: SRLI v8, v1, $56",
+		"1: SB [v0+8].1, v8",
+		"1: RET mask=0",
+		NULL
+	};
+	static const char *const whole_expected[] = {
+		"0: MV v0, %a0",
+		"0: MV v1, %a1",
+		"0: MV v2, %a2",
+		"0: MV v3, %a3",
+		"0: MV v4, %a4",
+		"0: MV v5, %a5",
+		"0: MV v6, %a6",
+		"0: MV v7, %a7",
+		"0: LW v8, [%s0+0].4",
+		"0: SW [slot0+0].4, v8",
+		"0: LW v8, [%s0+4].4",
+		"0: SW [slot0+4].4, v8",
+		"0: LW v9, [%s0+8].4",
+		"0: SW [slot0+8].4, v9",
+		"0: J b1",
+		"1: RET mask=0",
+		NULL
+	};
+	static const char *const split_expected[] = {
+		"0: MV v0, %a0",
+		"0: MV v1, %a1",
+		"0: MV v2, %a2",
+		"0: MV v3, %a3",
+		"0: MV v4, %a4",
+		"0: MV v5, %a5",
+		"0: MV v6, %a6",
+		"0: SH [slot0+0].2, %a7",
+		"0: SRLI v7, %a7, $16",
+		"0: SH [slot0+2].2, v7",
+		"0: SRLI v8, %a7, $32",
+		"0: SH [slot0+4].2, v8",
+		"0: SRLI v9, %a7, $48",
+		"0: SH [slot0+6].2, v9",
+		"0: LH v10, [%s0+0].2",
+		"0: SH [slot0+8].2, v10",
+		"0: LH v10, [%s0+2].2",
+		"0: SH [slot0+10].2, v10",
+		"0: J b1",
+		"1: RET mask=0",
+		NULL
+	};
+	static const char *const call_expected[] = {
+		"0: MV v0, %a0",
+		"0: MV v1, %a1",
+		"0: J b1",
+		"1: LH v2, [v1+8].2",
+		"1: SH [%sp+0].2, v2",
+		"1: LH v2, [v1+10].2",
+		"1: SH [%sp+2].2, v2",
+		"1: MV %a0, v0",
+		"1: MV %a1, v0",
+		"1: MV %a2, v0",
+		"1: MV %a3, v0",
+		"1: MV %a4, v0",
+		"1: MV %a5, v0",
+		"1: MV %a6, v0",
+		"1: LHU %a7, [v1+0].2",
+		"1: LHU v3, [v1+2].2",
+		"1: SLLI v3, v3, $16",
+		"1: OR %a7, %a7, v3",
+		"1: LHU v4, [v1+4].2",
+		"1: SLLI v4, v4, $32",
+		"1: OR %a7, %a7, v4",
+		"1: LHU v5, [v1+6].2",
+		"1: SLLI v5, v5, $48",
+		"1: OR %a7, %a7, v5",
+		"1: CALL $g call, {gp=8 fp=0 stack=16}",
+		"1: RET mask=0",
+		NULL
+	};
+
+	/* A floating part of a packed {char; double} is put together in an integer register a byte at a time and moved to or from fa0. */
+	expect_function("packed parameter", ir, "p", param_expected);
+	expect_function("packed return", ir, "r", return_expected);
+	expect_function("packed argument", ir, "a", argument_expected);
+	expect_function("packed result", ir, "c", result_expected);
+
+	/* Zero is stored from the zero register in every piece, with no shift. */
+	expect_function("zero in pieces", zero_ir, "z", zero_expected);
+
+	/* A parameter that came on the stack is copied to its slot in pieces of the alignment its offset in the object keeps. */
+	expect_function("parameter on the stack", stack_ir, "whole", whole_expected);
+	expect_function("parameter split to the stack", stack_ir, "split", split_expected);
+	expect_function("argument split to the stack", stack_ir, "call", call_expected);
+}
+
 /* Checks rv lower large offset: a displacement that does not fit 12 bits is added to the base in a register. */
 static void
 test_rv_lower_large_offset(void)
@@ -5042,6 +5303,7 @@ main(void)
 	test_rv_lower_sext_zext_trunc();
 	test_rv_lower_load_store_sizes();
 	test_rv_lower_misaligned_access();
+	test_rv_lower_misaligned_parts();
 	test_rv_lower_large_offset();
 	test_rv_lower_global_local_vs_got();
 	test_rv_lower_call_direct();

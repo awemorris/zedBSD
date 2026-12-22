@@ -1437,9 +1437,17 @@ structure, an object of a type that such a
 .B typedef
 names, or one reached through a pointer to either) is read and written on
 riscv64 in pieces no wider than its alignment, as GCC does, because a riscv64
-processor may trap on a misaligned access; so are the parts of a structure
-that is passed or returned in registers.
-The other targets read and write it as they read and write an aligned object.
+processor may trap on a misaligned access.
+A structure or union of such an alignment is copied (assigned, used to
+initialize another, or passed as an argument) on the assumption of the lower
+of the alignments of the two objects: riscv64, ppc32, ppc64 and m68k copy it
+in pieces no wider than that, and i386, x86_64 and arm64, which accept any
+address, in pieces of any width.
+On riscv64 its parts that are passed or returned in registers are read and
+written in such pieces, and one returned from a function whose result type
+has a higher alignment is first copied to a temporary of that alignment.
+The other targets read and write a scalar of such an object as they read and
+write an aligned one.
 A union member read through another member of a different type gives the
 stored bytes read as that type.
 .PP

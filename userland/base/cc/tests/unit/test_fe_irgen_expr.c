@@ -533,6 +533,140 @@ test_irgen_structs(void)
 	run_cases_on(lp64_cases, sizeof(lp64_cases) / sizeof(lp64_cases[0]), LP64_TARGET_COUNT);
 }
 
+/* Returns the alignment of the first copy of an aggregate in a function the unit defines, or 0 when it has none. */
+static unsigned
+first_copy_align(
+	struct fe_test_unit *unit,
+	const char *name)
+{
+	const struct fe_symbol *symbol;
+	const struct ir_func *func;
+	const struct ir_inst *copy;
+	int status;
+
+	/* Generates the function and looks for its first copy. */
+	symbol = find_function(unit, name);
+	CHECK(symbol != NULL);
+	if (symbol == NULL)
+		return 0;
+
+	status = fe_irgen_function(&unit->ctx, (struct fe_symbol *)symbol, symbol->function);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return 0;
+
+	func = ir_symbol_at(&unit->module, symbol->ir_symbol - 1)->func;
+	copy = first_inst(func, IR_MEMCPY);
+	if (copy == NULL)
+		return 0;
+
+	/* Succeeded: the alignment the copy may assume. */
+	return copy->align;
+}
+
+/*
+ * Checks copies of a structure that is a member of a packed structure, or is
+ * reached through a type of lower alignment: the copy assumes the lower
+ * alignment, and a returned one is first copied to a temporary of the
+ * alignment of the return type.
+ */
+static void
+test_irgen_low_align_copies(void)
+{
+	static const char copy_source[] =
+		"struct S { int a, b, c; };"
+		" struct __attribute__((packed)) P { char c; struct S s; };"
+		" void g(struct S); struct S h(void);"
+		" void argument(struct P *p) { g(p->s); }"
+		" void store(struct P *p, struct S s) { p->s = s; }"
+		" void store_result(struct P *p) { p->s = h(); }"
+		" void load(struct P *p, struct S *q) { *q = p->s; }"
+		" void initialize(struct P *p) { struct S x = p->s; g(x); }"
+		" void choose(int c, struct P *p, struct S *q) { g(c ? *q : p->s); }"
+		" void plain(struct S *p, struct S *q) { *q = *p; }";
+	static const char return_source[] =
+		"struct S { int a, b, c; };"
+		" struct __attribute__((packed)) P { char c; struct S s; };"
+		" typedef struct S S1 __attribute__((aligned(1)));"
+		" struct S member(struct P *p) { return p->s; }"
+		" struct S through(void *q) { return *(S1 *)q; }"
+		" struct S natural(struct S *q) { return *q; }";
+	static const struct run_case cases[] = {
+		{"struct S { int a, b, c; }; struct __attribute__((packed)) P { char c; struct S s; };"
+		 " struct S get(struct P *p) { return p->s; } int sum(struct S s) { return s.a + s.b + s.c; }"
+		 " int main(void) { struct P p; struct S t; t.a = 1; t.b = 2; t.c = 3; p.s = t; t = get(&p); return sum(p.s) * 10 + t.c; }", 63, -1, NULL}
+	};
+	struct fe_test_unit unit;
+	const struct fe_symbol *symbol;
+	const struct ir_func *func;
+	const struct ir_inst *copy;
+	const struct ir_inst *ret;
+	unsigned align;
+	int status;
+
+	status = fe_test_open(&unit, "riscv64", copy_source, 0);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		/* The packed member is at offset 1, so every copy of it is a byte at a time. */
+		align = first_copy_align(&unit, "argument");
+		CHECK_U64(align, 1);
+		align = first_copy_align(&unit, "store");
+		CHECK_U64(align, 1);
+		align = first_copy_align(&unit, "store_result");
+		CHECK_U64(align, 1);
+		align = first_copy_align(&unit, "load");
+		CHECK_U64(align, 1);
+		align = first_copy_align(&unit, "initialize");
+		CHECK_U64(align, 1);
+		align = first_copy_align(&unit, "choose");
+		CHECK_U64(align, 1);
+
+		/* Objects of the type's own alignment are copied in words. */
+		align = first_copy_align(&unit, "plain");
+		CHECK_U64(align, 4);
+	}
+
+	fe_test_close(&unit);
+	status = fe_test_open(&unit, "riscv64", return_source, 0);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		/* A returned member is copied to a temporary first, and the temporary is returned. */
+		align = first_copy_align(&unit, "member");
+		CHECK_U64(align, 1);
+		symbol = find_function(&unit, "member");
+		func = ir_symbol_at(&unit.module, symbol->ir_symbol - 1)->func;
+		copy = first_inst(func, IR_MEMCPY);
+		ret = first_inst(func, IR_RET);
+		CHECK(copy != NULL && ret != NULL);
+		if (copy != NULL && ret != NULL) {
+			CHECK_U64(ret->a[0].kind, IR_OPD_VREG);
+			CHECK_U64(ret->a[0].u.vreg, copy->a[0].u.vreg);
+		}
+
+		align = first_copy_align(&unit, "through");
+		CHECK_U64(align, 1);
+
+		/* An object of the alignment of the return type is returned where it is. */
+		align = first_copy_align(&unit, "natural");
+		CHECK_U64(align, 0);
+	}
+
+	fe_test_close(&unit);
+
+	/* The values survive the copies. */
+	run_cases(cases, sizeof(cases) / sizeof(cases[0]));
+}
+
 /*
  * Checks calls with and without prototypes (C90 6.3.2.2).
  */
@@ -1337,6 +1471,7 @@ main(void)
 	test_irgen_assign();
 	test_irgen_bitfields();
 	test_irgen_structs();
+	test_irgen_low_align_copies();
 	test_irgen_calls();
 	test_irgen_varargs();
 	test_irgen_va_list_abi();

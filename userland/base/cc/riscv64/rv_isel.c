@@ -2905,12 +2905,12 @@ rv_store_pieces(
 	unsigned offset;
 	unsigned piece;
 
-	/* Each piece is shifted down to the low end of a register and stored. */
+	/* Each piece is shifted down to the low end of a register and stored; the zero register is stored as it is. */
 	offset = 0;
 	while (offset < size) {
 		piece = rv_piece_size(size - offset, align);
 		shifted = src;
-		if (offset != 0) {
+		if (offset != 0 && src != RV_ZERO) {
 			shifted = rv_new_register(isel, RV_CLASS_GPR);
 			rv_emit_rri(isel, RV_SRLI, shifted, src, (int64_t)offset * 8);
 		}
@@ -2981,8 +2981,11 @@ rv_place_stack_part(
 	/* An aggregate and a long double are copied word by word out of the object. */
 	if (type == IR_BLK || type == IR_F128) {
 		align = 8;
-		if (type == IR_BLK && request->aggs[number]->align < 8)
-			align = request->aggs[number]->align;
+		if (type == IR_BLK) {
+			align = rv_offset_align(request->aggs[number]->align, part->value_offset);
+			if (align > 8)
+				align = 8;
+		}
 
 		source = rv_memory_at(value, (int64_t)part->value_offset, part->size);
 		destination.size = part->size;
