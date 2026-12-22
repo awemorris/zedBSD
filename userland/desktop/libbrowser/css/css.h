@@ -1889,6 +1889,8 @@ size_t css_engine_sweep_values(struct css_engine *engine);
 #define CSS_RESTYLE_DROP	0x10U
 /* Alone: every kept style is retired (computed again when asked for and compared with the kept one), none is forgotten. */
 #define CSS_RESTYLE_RETIRE_ALL	0x20U
+/* With SELF: the element changes only because its animations or transitions moved. */
+#define CSS_RESTYLE_TICK	0x80U
 unsigned css_engine_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 void css_engine_invalidate(struct css_engine *engine, struct dom_element *element, unsigned scope);
 int css_engine_style_current(struct css_engine *engine, const struct dom_element *element);
@@ -1922,7 +1924,7 @@ void css_engine_set_changed(struct css_engine *engine, void (*changed)(void *con
  * Sets the function told, just before the engine keeps a style in place of another one it kept for an element, of both (the style
  * change of CSS transitions).  It does not run script, and it may be called on the style thread.
  */
-void css_engine_set_restyling(struct css_engine *engine, void (*restyling)(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after), void *context);
+void css_engine_set_restyling(struct css_engine *engine, void (*restyling)(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after, int ticked), void *context);
 /*
  * Sets the motions (the running transitions of the page's elements) the engine's computed styles are changed by.  They belong to
  * the page, which keeps them as it makes its engine again; NULL: the styles are the cascade's alone.
@@ -1973,7 +1975,7 @@ void css_motions_set_shown(struct css_motions *motions, int (*shown)(void *conte
  * giving the values a first change starts from; gives ENOMEM when it cannot.
  */
 int css_motions_apply(struct css_motions *motions, struct css_intern *intern, struct dom_element *element, const struct css_style *before,
-    struct css_style *style);
+    struct css_style *style, int ticked);
 /* Forgets the elements of a subtree that went out of the document (the node and its descendants, shadow trees included). */
 void css_motions_drop_tree(struct css_motions *motions, const struct dom_node *node);
 /*

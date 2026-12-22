@@ -557,7 +557,7 @@ struct css_engine {
 	void (*painted)(void *context, struct dom_element *element);
 	void *painted_context;
 	/* Told of the style kept before and the one that takes its place, just before it does. */
-	void (*restyling)(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after);
+	void (*restyling)(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after, int ticked);
 	void *restyling_context;
 	/* The page's running transitions, which change the styles the cascade gave (NULL: none). */
 	struct css_motions *motions;
@@ -696,6 +696,8 @@ struct cascade_cached {
 	int contained;
 	/* The element's styles were invalidated: the kept style is the one to compare the new one with. */
 	int stale;
+	/* It was invalidated only because animations or transitions moved (its own, or those of what it inherits from). */
+	int ticked;
 	/* What the element's key stood for when its style was computed, valid while share_epoch is the engine's (0: nothing). */
 	uint64_t share_token;
 	uint64_t share_epoch;
@@ -943,8 +945,8 @@ static size_t cascade_style_home_in(size_t capacity, const struct dom_element *e
 static size_t cascade_style_home(const struct css_engine *engine, const struct dom_element *element);
 static void cascade_style_drop(struct css_engine *engine, const struct dom_element *element);
 static int cascade_drop_tree(struct css_engine *engine, struct dom_node *node, unsigned depth, int drop, int mark);
-static void cascade_style_retire(struct css_engine *engine, struct dom_element *element, int drop);
-static void cascade_style_stale(struct css_engine *engine, const struct dom_element *element);
+static void cascade_style_retire(struct css_engine *engine, struct dom_element *element, int drop, int ticked);
+static void cascade_style_stale(struct css_engine *engine, const struct dom_element *element, int ticked);
 static int cascade_name_scope(struct css_engine *engine, struct dom_element *element, const struct vm_string *attribute, const struct vm_string *old_value, unsigned features, unsigned *scope);
 static unsigned cascade_name_finish(struct css_engine *engine, struct dom_element *element, unsigned bits, const struct cascade_name_subjects *below, const struct cascade_name_subjects *after, unsigned features);
 static int cascade_attribute_scope(struct css_engine *engine, struct dom_element *element, const struct vm_string *attribute, const struct vm_string *old_value, unsigned features, unsigned *scope);
@@ -952,7 +954,7 @@ static int cascade_attribute_value_matches(const struct vm_string *value, const 
 static int cascade_attribute_reaches(const struct dom_element *element, const struct vm_string *attribute);
 static uint64_t cascade_attribute_pseudos(const struct vm_string *attribute);
 static int cascade_folded_atom(struct css_engine *engine, const struct vm_string *string, struct vm_string **atom);
-static void cascade_children_retire(struct css_engine *engine, struct dom_element *element);
+static void cascade_children_retire(struct css_engine *engine, struct dom_element *element, int ticked);
 static void cascade_name_note(unsigned *bits, unsigned position, struct vm_string *subject, int deep, struct cascade_name_subjects *below, struct cascade_name_subjects *after);
 static void cascade_name_walks(struct css_engine *engine, struct dom_element *element, unsigned *bits, const struct cascade_name_subjects *below, const struct cascade_name_subjects *after);
 static struct cascade_name_walk *cascade_name_walk_find(struct css_engine *engine, const struct dom_element *element, uint32_t shape);
@@ -961,7 +963,7 @@ static int cascade_name_known(const struct cascade_name_subjects *subjects, cons
 static int cascade_name_mark_tree(struct css_engine *engine, struct dom_node *node, struct dom_node *host, const struct cascade_name_subjects *subjects, unsigned depth, size_t *visits);
 static int cascade_name_keyed(struct css_engine *engine, struct dom_element *element, const struct cascade_name_subjects *subjects, int deep_only, int *found);
 static int cascade_name_covered(const struct dom_node *node);
-static void cascade_retire_others(struct css_engine *engine, const struct dom_element *element);
+static void cascade_retire_others(struct css_engine *engine, const struct dom_element *element, int ticked);
 static unsigned cascade_features(struct css_engine *engine);
 static struct dom_element *cascade_parent_element(struct dom_element *element);
 static struct dom_element *cascade_selector_parent(const struct css_engine *engine, struct dom_element *element);
@@ -1978,7 +1980,7 @@ css_engine_set_changed(
 void
 css_engine_set_restyling(
 	struct css_engine *engine,
-	void (*restyling)(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after),
+	void (*restyling)(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after, int ticked),
 	void *context)
 {
 	engine->restyling = restyling;
@@ -2318,6 +2320,7 @@ css_engine_commit(
 	unsigned calls;
 	int outcome;
 	int paint_only;
+	int ticked;
 	int same;
 	int error;
 	size_t at;
@@ -2325,6 +2328,10 @@ css_engine_commit(
 	/* Only the thread that holds the lend computes styles. */
 	assert(!cascade_compute_forbidden);
 	assert(record->stop == CSS_STOP_NONE);
+
+	/* Whether the kept style was retired only because animations or transitions moved (a new style is not). */
+	cached = engine->style_capacity != 0 && !cascade_animation_suppressed ? cascade_style_slot(engine, element) : NULL;
+	ticked = cached != NULL && cached->element != NULL && cached->stale && cached->ticked;
 
 	/* The element itself. */
 	engine->stat_computed++;
@@ -2352,7 +2359,7 @@ css_engine_commit(
 			cached = engine->style_capacity != 0 ? cascade_style_slot(engine, element) : NULL;
 			before = cached != NULL && cached->element != NULL ? cached->style : cascade_style_before(engine, element);
 		}
-		error = css_motions_apply(engine->motions, engine->intern, element, before, style);
+		error = css_motions_apply(engine->motions, engine->intern, element, before, style, ticked);
 		if (error != 0)
 			return error;
 	}
@@ -2379,7 +2386,7 @@ css_engine_commit(
 				 * The children inherit from this style, so what they kept is stale whatever way it differs (a change
 				 * of the custom properties alone reaches them too).
 				 */
-				cascade_children_retire(engine, element);
+				cascade_children_retire(engine, element, ticked);
 
 				/*
 				 * A style that differs only in its custom properties changes nothing a box is made of (they reach
@@ -2406,13 +2413,14 @@ css_engine_commit(
 						outcome = CASCADE_LOG_PAINTED;
 					if (engine->restyling != NULL) {
 						calls |= CASCADE_LOG_CALL_RESTYLING;
-						engine->restyling(engine->restyling_context, element, cached->style, style);
+						engine->restyling(engine->restyling_context, element, cached->style, style, ticked);
 					}
 				}
 				*cached->style = *style;
 			}
 			cached->contained = engine->compute_contained;
 			cached->stale = 0;
+			cached->ticked = 0;
 
 			/* What the element's key stands for is told again by css_engine_compute (a style a lane computed stands for nothing). */
 			cached->share_epoch = 0;
@@ -2424,13 +2432,13 @@ css_engine_commit(
 				before = cascade_style_before(engine, element);
 				if (before != NULL) {
 					calls |= CASCADE_LOG_CALL_RESTYLING;
-					engine->restyling(engine->restyling_context, element, before, style);
+					engine->restyling(engine->restyling_context, element, before, style, 0);
 				}
 			}
 			cascade_style_keep(engine, element, style, engine->compute_contained);
 			if (element->ns == DOM_NS_SVG)
 				engine->svg_epoch++;
-			cascade_children_retire(engine, element);
+			cascade_children_retire(engine, element, 0);
 			same = 0;
 		}
 
@@ -2438,7 +2446,7 @@ css_engine_commit(
 		if (engine->root_moved) {
 			engine->root_moved = 0;
 			calls |= CASCADE_LOG_CALL_ROOT;
-			cascade_retire_others(engine, element);
+			cascade_retire_others(engine, element, ticked);
 		}
 		if (!same && paint_only) {
 			calls |= CASCADE_LOG_CALL_PAINTED;
@@ -9271,7 +9279,8 @@ static void
 cascade_style_retire(
 	struct css_engine *engine,
 	struct dom_element *element,
-	int drop)
+	int drop,
+	int ticked)
 {
 	/* For good. */
 	if (drop) {
@@ -9283,24 +9292,31 @@ cascade_style_retire(
 	/* The walk that brings styles current finds the element by the mark, one with no entry too (it is computed there). */
 	if (engine->marks)
 		dom_changes_mark_restyle(&element->node);
-	cascade_style_stale(engine, element);
+	cascade_style_stale(engine, element, ticked);
 }
 
 /* Marks the style kept for an element stale (to be compared with the one computed next), without marking its node. */
 static void
 cascade_style_stale(
 	struct css_engine *engine,
-	const struct dom_element *element)
+	const struct dom_element *element,
+	int ticked)
 {
 	struct cascade_cached *slot;
 
-	/* Marked, once. */
+	/* Marked, once; a reason other than the motions is kept over theirs. */
 	if (engine->style_capacity == 0 || engine->style_count == 0)
 		return;
 	slot = cascade_style_slot(engine, element);
-	if (slot->element == NULL || slot->stale)
+	if (slot->element == NULL)
 		return;
+	if (slot->stale) {
+		if (!ticked)
+			slot->ticked = 0;
+		return;
+	}
 	slot->stale = 1;
+	slot->ticked = ticked;
 	engine->stat_dropped++;
 	if (element->ns == DOM_NS_SVG)
 		engine->svg_epoch++;
@@ -9334,11 +9350,11 @@ cascade_drop_tree(
 	if (node->type == DOM_ELEMENT) {
 		element = (struct dom_element *)node;
 		if (drop) {
-			cascade_style_retire(engine, element, drop);
+			cascade_style_retire(engine, element, drop, 0);
 		} else {
 			if (mark && engine->marks)
 				dom_changes_mark_restyle_tree(node);
-			cascade_style_stale(engine, element);
+			cascade_style_stale(engine, element, 0);
 		}
 		mark = 0;
 
@@ -9392,6 +9408,7 @@ css_engine_invalidate(
 	/* Every style, kept to be compared with the one computed next. */
 	if ((scope & CSS_RESTYLE_RETIRE_ALL) != 0U) {
 		for (index = 0; index < engine->style_capacity; index++) {
+			engine->style_table[index].ticked = 0;
 			if (engine->style_table[index].element == NULL || engine->style_table[index].stale)
 				continue;
 			engine->style_table[index].stale = 1;
@@ -9413,10 +9430,10 @@ css_engine_invalidate(
 	too_deep = 0;
 	if ((scope & CSS_RESTYLE_SUBTREE) != 0U)
 		too_deep = cascade_drop_tree(engine, &element->node, 0U, drop, 1);
-	else if ((scope & ~CSS_RESTYLE_DROP) == CSS_RESTYLE_NONE)
+	else if ((scope & ~(CSS_RESTYLE_DROP | CSS_RESTYLE_TICK)) == CSS_RESTYLE_NONE)
 		return;
 	else
-		cascade_style_retire(engine, element, drop);
+		cascade_style_retire(engine, element, drop, (scope & ~(CSS_RESTYLE_DROP | CSS_RESTYLE_TICK)) == CSS_RESTYLE_SELF && (scope & CSS_RESTYLE_TICK) != 0U);
 
 	/* The following siblings, each with what is below it. */
 	if (!too_deep && (scope & CSS_RESTYLE_SIBLINGS) != 0U) {
@@ -19483,7 +19500,8 @@ cascade_before_drop_all(
 static void
 cascade_children_retire(
 	struct css_engine *engine,
-	struct dom_element *element)
+	struct dom_element *element,
+	int ticked)
 {
 	struct dom_element *host;
 	struct dom_node *child;
@@ -19499,7 +19517,7 @@ cascade_children_retire(
 	for (child = element->node.first_child; child != NULL; child = child->next) {
 		/* Only an element has a style of its own. */
 		if (child->type == DOM_ELEMENT)
-			cascade_style_stale(engine, (struct dom_element *)child);
+			cascade_style_stale(engine, (struct dom_element *)child, ticked);
 	}
 
 	/* Retires what the children of its shadow tree kept, which inherit from the host. */
@@ -19509,7 +19527,7 @@ cascade_children_retire(
 		for (child = element->shadow_root->first_child; child != NULL; child = child->next) {
 			/* Only an element has a style of its own. */
 			if (child->type == DOM_ELEMENT)
-				cascade_style_stale(engine, (struct dom_element *)child);
+				cascade_style_stale(engine, (struct dom_element *)child, ticked);
 		}
 	}
 
@@ -19527,7 +19545,7 @@ cascade_children_retire(
 	for (child = host->node.first_child; child != NULL; child = child->next) {
 		/* Only an element has a style of its own. */
 		if (child->type == DOM_ELEMENT)
-			cascade_style_stale(engine, (struct dom_element *)child);
+			cascade_style_stale(engine, (struct dom_element *)child, ticked);
 	}
 }
 
@@ -19535,15 +19553,15 @@ cascade_children_retire(
 static void
 cascade_retire_others(
 	struct css_engine *engine,
-	const struct dom_element *element)
+	const struct dom_element *element,
+	int ticked)
 {
 	size_t index;
 
 	for (index = 0; index < engine->style_capacity; index++) {
-		if (engine->style_table[index].element == NULL || engine->style_table[index].element == element || engine->style_table[index].stale)
+		if (engine->style_table[index].element == NULL || engine->style_table[index].element == element)
 			continue;
-		engine->style_table[index].stale = 1;
-		engine->stat_dropped++;
+		cascade_style_stale(engine, engine->style_table[index].element, ticked);
 	}
 	engine->svg_epoch++;
 	engine->restyle_whole = 1;

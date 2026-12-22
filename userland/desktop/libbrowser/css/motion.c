@@ -1389,6 +1389,7 @@ motion_channel_apply(
 	const struct motion_item *item,
 	int eligible,
 	int animated,
+	int ticked,
 	double now)
 {
 	struct css_transform_op buffer[CSS_TRANSFORMS];
@@ -1439,7 +1440,7 @@ motion_channel_apply(
 		run = NULL;
 	}
 	if (run == NULL || !motion_equal(kind, &run->to, &base)) {
-		if (eligible && item->duration > 0.0 && channel->moved && motion_interpolable(kind, run != NULL ? &run->to : &channel->last, &base)) {
+		if (eligible && !ticked && item->duration > 0.0 && channel->moved && motion_interpolable(kind, run != NULL ? &run->to : &channel->last, &base)) {
 			/* From what is shown now, or the last value when nothing runs. */
 			if (run != NULL)
 				motion_current(kind, run, now, &from, buffer);
@@ -1698,7 +1699,8 @@ css_motions_apply(
 	struct css_intern *intern,
 	struct dom_element *element,
 	const struct css_style *before,
-	struct css_style *style)
+	struct css_style *style,
+	int ticked)
 {
 	struct motion_record *record;
 	struct motion_item items[MOTION_CHANNELS_ALL];
@@ -1752,7 +1754,7 @@ css_motions_apply(
 				return ENOMEM;
 		}
 		animated = record->anim_seen && (record->anim_mask & motion_bit(kind)) != 0;
-		error = motion_channel_apply(&record->channel[kind], kind, intern, style, &items[kind], eligible, animated, now);
+		error = motion_channel_apply(&record->channel[kind], kind, intern, style, &items[kind], eligible, animated, ticked, now);
 		if (error != 0)
 			return error;
 	}
