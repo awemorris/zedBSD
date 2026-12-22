@@ -983,6 +983,93 @@ test_asm_roundtrip_arm64(void)
 	zc_buf_free(&first);
 }
 
+/*
+ * Checks that an alias, a declared symbol with the name of a defined one,
+ * reads, verifies, prints as the text below and reads again as itself.
+ */
+static void
+test_alias_roundtrip(void)
+{
+	static const char text[] =
+		"declare func $f_alias hidden alias \"f\"\n"
+		"declare object $o_alias weak alias \"o\"\n"
+		"func $f global () -> void {\n"
+		"b0:\n"
+		"  ret\n"
+		"}\n"
+		"object $o size 4 align 4 global zero\n";
+	struct zc_buf first;
+	struct zc_buf second;
+	int status;
+
+	/* The text reads and verifies, and prints as itself. */
+	status = read_and_print(&zc_target_x86_64, text, sizeof(text) - 1, &first);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	CHECK_U64(first.length, sizeof(text) - 1);
+	if (first.length == sizeof(text) - 1)
+		CHECK_MEM(first.data, text, first.length);
+
+	/* The printed text reads and prints as itself. */
+	status = read_and_print(&zc_target_x86_64, (const char *)first.data, first.length, &second);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		CHECK_U64(second.length, first.length);
+		if (second.length == first.length)
+			CHECK_MEM(second.data, first.data, first.length);
+
+		zc_buf_free(&second);
+	}
+
+	zc_buf_free(&first);
+}
+
+/*
+ * Checks that the asm operands of a register variable read, verify, print as
+ * the text below, with the register after the letter, and read again as
+ * themselves.
+ */
+static void
+test_asm_roundtrip_register_variable(void)
+{
+	static const char text[] =
+		"func $f global (i64 v1) -> void {\n"
+		"  slot s0 size 8 align 8 taken\n"
+		"b0:\n"
+		"  v2 = slotaddr s0\n"
+		"  asm \"smc #0\" (out r@x0.i64 [v2], in r@x1.i64 v1, in 0.i64 v1) clobber(\"x2\") !volatile\n"
+		"  ret\n"
+		"}\n";
+	struct zc_buf first;
+	struct zc_buf second;
+	int status;
+
+	/* The text reads and verifies, and prints as itself. */
+	status = read_and_print(&zc_target_arm64, text, sizeof(text) - 1, &first);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	CHECK_U64(first.length, sizeof(text) - 1);
+	if (first.length == sizeof(text) - 1)
+		CHECK_MEM(first.data, text, first.length);
+
+	/* The printed text reads and prints as itself. */
+	status = read_and_print(&zc_target_arm64, (const char *)first.data, first.length, &second);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		CHECK_U64(second.length, first.length);
+		if (second.length == first.length)
+			CHECK_MEM(second.data, first.data, first.length);
+
+		zc_buf_free(&second);
+	}
+
+	zc_buf_free(&first);
+}
+
 /* Checks parse errors. */
 static void
 test_parse_errors(void)
@@ -1912,6 +1999,8 @@ main(void)
 	test_asm_roundtrip();
 	test_asm_roundtrip_riscv64();
 	test_asm_roundtrip_arm64();
+	test_alias_roundtrip();
+	test_asm_roundtrip_register_variable();
 	test_parse_errors();
 	test_pointer_roundtrip();
 	test_bitfield_leaf_roundtrip();

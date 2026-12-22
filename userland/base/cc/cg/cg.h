@@ -549,6 +549,12 @@ void cg_emit_data(const struct ir_module *module, uint32_t symbol, struct zc_buf
  */
 void cg_emit_weak_reference(const struct ir_module *module, uint32_t symbol, struct zc_buf *out);
 
+/*
+ * Writes an alias: its linkage, visibility and type, and the line that
+ * gives it the value of its target.
+ */
+void cg_emit_alias(const struct ir_module *module, uint32_t symbol, struct zc_buf *out);
+
 /* The whole module with a given backend (cg_main.c); cg_compile uses the module's target. */
 /*
  * 0, or -1.

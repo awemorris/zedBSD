@@ -227,6 +227,31 @@ cg_emit_weak_reference(
 	zc_buf_printf(out, "\t.weak %s\n", entry->name);
 }
 
+/*
+ * Writes an alias: its linkage, visibility and type, and the line that
+ * gives it the value of its target.
+ */
+void
+cg_emit_alias(
+	const struct ir_module *module,
+	uint32_t symbol,
+	struct zc_buf *out)
+{
+	const struct ir_symbol *entry;
+	const char *type_name;
+
+	entry = ir_symbol_at(module, symbol);
+	emit_linkage(module, entry, entry->name, out);
+
+	/* The type is the target's kind, which the assembler does not copy. */
+	type_name = "object";
+	if (entry->kind == IR_SYM_FUNCTION)
+		type_name = "function";
+
+	zc_buf_printf(out, "\t.type %s, %s%s\n", entry->name, type_marker(module), type_name);
+	zc_buf_printf(out, "\t.set %s, %s\n", entry->name, entry->alias);
+}
+
 /* Returns the kind of section an object goes to by its flags and data. */
 static unsigned
 data_kind(

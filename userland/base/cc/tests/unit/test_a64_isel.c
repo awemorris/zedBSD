@@ -4843,7 +4843,86 @@ test_a64_lower_asm(void)
 	fixture_close(&fx);
 }
 
-/* Checks that an inline assembly statement that needs more registers than the target has is refused with one diagnostic that names the operand. */
+/* Checks that an operand of a register variable is put in the register its variable names, and that a callee-saved one is recorded for the prologue. */
+static void
+test_a64_lower_asm_register_variable(void)
+{
+	static const char *const fixed_ir[] = {
+		"func $f global (i64 v1) -> i64 {",
+		"  slot s0 size 8 align 8 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  asm \"T\" (out r@x1.i64 [v2], in r@x2.i64 v1) !volatile",
+		"  v3 = load.i64 [v2+0] align 8",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	static const char *const fixed_expected[] = {
+		"0: MOV v0.8, %x0.8",
+		"0: B b1",
+		"1: ADD v1.8, [s0+0].8",
+		"1: MOV %x2.8, v0.8",
+		"1: ASM",
+		"1: STR %x1.8, [v1+0].8",
+		"1: LDR v2.8, [v1+0].8",
+		"1: MOV %x0.8, v2.8",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const saved_ir[] = {
+		"func $g global () -> i64 {",
+		"  slot s0 size 8 align 8 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  asm \"T\" (out r@x19.i64 [v1]) !volatile",
+		"  v2 = load.i64 [v1+0] align 8",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const saved_expected[] = {
+		"0: B b1",
+		"1: ADD v0.8, [s0+0].8",
+		"1: ASM",
+		"1: STR %x19.8, [v0+0].8",
+		"1: LDR v1.8, [v0+0].8",
+		"1: MOV %x0.8, v1.8",
+		"1: RET mask=1",
+		NULL
+	};
+	static const cg_reg fixed_uses[] = { A64_X2 };
+	static const cg_reg fixed_defs[] = { A64_X1 };
+	static const cg_reg saved_defs[] = { A64_X19 };
+	struct fixture fx;
+	const struct cg_inst *inst;
+
+	/* The output is in x1 and the input in x2, as the variables name them. */
+	inst = lower_asm_function(&fx, "asm register variables", fixed_ir, "f", fixed_expected);
+	CHECK(inst != NULL);
+	if (inst != NULL) {
+		CHECK_U64(inst->inline_asm->operand_count, 2);
+		check_asm_operand(inst->inline_asm, 0, CG_ASM_REG, A64_X1, 8, 0);
+		check_asm_operand(inst->inline_asm, 1, CG_ASM_REG, A64_X2, 8, 0);
+		check_asm_lists(inst->inline_asm, fixed_uses, 1, fixed_defs, 1, NULL, 0);
+		CHECK_U64(fx.func.used_callee_saved, 0);
+	}
+
+	fixture_close(&fx);
+
+	/* An output in a callee-saved register is saved by the prologue. */
+	inst = lower_asm_function(&fx, "asm register variable saved", saved_ir, "g", saved_expected);
+	CHECK(inst != NULL);
+	if (inst != NULL) {
+		check_asm_operand(inst->inline_asm, 0, CG_ASM_REG, A64_X19, 8, 0);
+		check_asm_lists(inst->inline_asm, NULL, 0, saved_defs, 1, NULL, 0);
+		CHECK_U64(fx.func.used_callee_saved, (uint64_t)1 << A64_X19);
+	}
+
+	fixture_close(&fx);
+}
+
+/* Checks that an inline assembly statement that needs more registers than the target has, or that has a register variable in a spill scratch register, is refused with one diagnostic. */
 static void
 test_a64_lower_asm_no_register(void)
 {
@@ -4853,6 +4932,14 @@ test_a64_lower_asm_no_register(void)
 		"b0:",
 		"  v2 = slotaddr s0",
 		"  asm \"x\" (out r.i64 [v2], in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1, in r.i64 v1) !volatile",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const scratch_ir[] = {
+		"func $f global (i64 v1) -> void {",
+		"b0:",
+		"  asm \"x\" (in r@x16.i64 v1) !volatile",
 		"  ret",
 		"}",
 		NULL
@@ -4879,6 +4966,29 @@ test_a64_lower_asm_no_register(void)
 			CHECK_U64(fx.diag.error_count, 1);
 			fclose(stream);
 			CHECK(message != NULL && strstr(message, "f: no register is left for asm operand 25") != NULL);
+			free(message);
+		}
+	}
+
+	fixture_close(&fx);
+
+	/* A register variable in a spill scratch register would be overwritten by the reload of a later input. */
+	fixture_parse(&fx, scratch_ir);
+	if (fx.parsed) {
+		message = NULL;
+		message_size = 0;
+		stream = open_memstream(&message, &message_size);
+		CHECK(stream != NULL);
+		if (stream != NULL) {
+			fx.diag.stream = stream;
+			fx.ir = fixture_function(&fx, "f");
+			cg_func_init(&fx.func, &fx.arena, "f");
+			fx.lowered = 1;
+			status = a64_lower_function(&fx.func, &fx.module, fx.ir, &fx.diag);
+			CHECK_I64(status, -1);
+			CHECK_U64(fx.diag.error_count, 1);
+			fclose(stream);
+			CHECK(message != NULL && strstr(message, "f: register variable in x16, which this compiler keeps for spill code, is not supported") != NULL);
 			free(message);
 		}
 	}
@@ -4959,6 +5069,7 @@ main(void)
 	test_a64_lower_switch_limits();
 	test_a64_lower_narrow_shapes();
 	test_a64_lower_asm();
+	test_a64_lower_asm_register_variable();
 	test_a64_lower_asm_no_register();
 	test_a64_uses_per_class_limit();
 	test_a64_class_tables();

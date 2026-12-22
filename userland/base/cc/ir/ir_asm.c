@@ -709,3 +709,25 @@ ir_asm_is_clobber_name(
 	/* Succeeded: no such register. */
 	return 0;
 }
+
+/*
+ * Tells whether a canonical register name is a floating or vector register:
+ * xmm on x86_64, v on arm64 and f on riscv64.
+ */
+int
+ir_asm_register_is_vector(
+	const struct ir_asm_target *target,
+	const char *name)
+{
+	if (target->arch == ZC_ARCH_X86_64)
+		return strncmp(name, "xmm", 3) == 0;
+
+	if (target->arch == ZC_ARCH_ARM64)
+		return name[0] == 'v';
+
+	if (target->arch == ZC_ARCH_RISCV64)
+		return name[0] == 'f';
+
+	/* Succeeded: no other target has asm statements. */
+	return 0;
+}

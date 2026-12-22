@@ -2637,6 +2637,8 @@ parse_asm_inst(
 	struct ir_asm_operand operands[IR_ASM_MAX_OPERANDS];
 	const char *clobbers[IR_ASM_MAX_CLOBBERS];
 	const char *text;
+	char name[16];
+	size_t length;
 	struct ir_asm_operand *operand;
 	struct ir_asm *inline_asm;
 	unsigned operand_count;
@@ -2712,6 +2714,29 @@ parse_asm_inst(
 
 			state->position++;
 			operand->letter = (char)letter;
+
+			/* A register variable names its register after an @. */
+			if (peek(state) == '@') {
+				state->position++;
+				length = 0;
+				while ((peek(state) >= 'a' && peek(state) <= 'z') || (peek(state) >= '0' && peek(state) <= '9')) {
+					if (length >= sizeof(name) - 1) {
+						parse_error(state, "the register name is too long");
+						return -1;
+					}
+
+					name[length++] = (char)peek(state);
+					state->position++;
+				}
+
+				if (length == 0) {
+					parse_error(state, "expected a register name after @");
+					return -1;
+				}
+
+				operand->reg = zc_arena_strndup(&state->module->arena, name, length);
+			}
+
 			status = expect_char(state, '.');
 			if (status != 0)
 				return status;
@@ -3626,6 +3651,15 @@ parse_attrs(
 
 			copy = zc_arena_strndup(&state->module->arena, (const char *)state->string.data, state->string.length);
 			symbol->section = copy;
+		} else if (at_word(state, "alias")) {
+			expect_word(state, "alias");
+			zc_buf_reset(&state->string);
+			status = parse_string(state, &state->string);
+			if (status != 0)
+				return status;
+
+			copy = zc_arena_strndup(&state->module->arena, (const char *)state->string.data, state->string.length);
+			symbol->alias = copy;
 		} else {
 			break;
 		}
