@@ -170,6 +170,24 @@ bind_interface_prototype(
 	if (owner != NULL)
 		window = owner;
 
+	/* An interface of the surface table is numbered past the binding's: its window makes it, and a factory's snapshot, which holds only the binding's, gives the nearest of those. */
+	if (index >= BIND_INTERFACES) {
+		if (document->binding_prototypes != NULL) {
+			status = bind_surface_bind_ancestor((uint32_t)(index - BIND_INTERFACES), &index);
+			if (status != 0)
+				return status;
+		} else {
+			if (window == NULL)
+				return EINVAL;
+			status = bind_surface_prototype(window, (uint32_t)(index - BIND_INTERFACES), prototype);
+			if (status != 0)
+				return status;
+
+			/* Succeeded: the surface interface's prototype is found. */
+			return 0;
+		}
+	}
+
 	/* XML factory nodes use a traced snapshot even through another realm's method. */
 	if (document->binding_prototypes != NULL) {
 		status = vm_object_get(document->binding_prototypes, vm_value_int32(index), &snapshot);
@@ -2174,6 +2192,7 @@ node_prototype_index(
 {
 	const struct dom_element *element;
 	int form;
+	uint32_t number;
 	const char *table_name;
 
 	/* The kind of node decides, and an element's namespace. */
@@ -2307,6 +2326,10 @@ node_prototype_index(
 		/* Canonical SVG namespace and exact local case select actual native text interfaces. */
 		if (element->ns == DOM_NS_SVG) {
 			form = bind_svg_node_interface(element);
+
+			/* A generic SVG element of a local name the surface table knows has that name's interface (numbered past the binding's). */
+			if (form == BIND_SVG_ELEMENT && bind_surface_svg_element(element->local_name, &number) == 0)
+				return BIND_INTERFACES + (int)number;
 			return form;
 		}
 
