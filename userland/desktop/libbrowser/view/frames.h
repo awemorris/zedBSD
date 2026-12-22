@@ -50,6 +50,8 @@ void view_frames_enter(struct view_frames *frames);
 void view_frames_leave(struct view_frames *frames);
 /* Whether a frame's thread waits for the agent the page's own thread holds. */
 int view_frames_waited(struct view_frames *frames);
+/* Whether the page's own thread waits for the agent (from any thread; 0 on that thread while it holds it). */
+int view_frames_top_waiting(struct view_frames *frames);
 
 /*
  * Wakes out of their waited requests the frames' threads, the frames of

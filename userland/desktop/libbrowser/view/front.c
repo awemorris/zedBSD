@@ -1658,10 +1658,12 @@ view_front_queued(
 }
 
 /*
- * Tells, on the script thread, whether the work of a round should yield
- * now (1): an entry waits in the mailbox for the thread, or a frame owed is
- * waiting to be committed (the drawing thread presented since).  The
- * round then ends early and the rest of its work comes in the next one.
+ * Tells, on the script thread or an iframe's, whether the work of a round
+ * should yield now (1): an entry waits in the mailbox for the thread, a
+ * frame owed is waiting to be committed (the drawing thread presented
+ * since), or, on an iframe's thread, the script thread waits for the agent
+ * (it took its entries, or its news, present or timers came).  The round
+ * then ends early and the rest of its work comes in the next one.
  */
 int
 view_front_yield_wanted(
@@ -1683,6 +1685,10 @@ view_front_yield_wanted(
 		wanted = 1;
 
 	wb_mutex_unlock(&front->lock);
+
+	/* The script thread waits for the agent an iframe's thread holds. */
+	if (!wanted)
+		wanted = view_frames_top_waiting(front->frames);
 
 	/* Whether the round should end. */
 	return wanted;

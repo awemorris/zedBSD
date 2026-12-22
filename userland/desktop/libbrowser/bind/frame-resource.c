@@ -468,6 +468,9 @@ bind_frame_install(
 		host.child_scroll_to = parent->host.child_scroll_to;
 		host.pointer_capture = parent->host.pointer_capture;
 		host.frame_count = parent->host.frame_count;
+
+		/* Its rounds of timers end early as the page's do (an input waits, or the page's own thread waits for the agent). */
+		host.yield = parent->host.yield;
 		host.frame_removed = parent->host.frame_removed;
 		host.frame = element;
 		host.frame_tally = parent->host.frame_tally;

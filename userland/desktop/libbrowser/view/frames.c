@@ -91,6 +91,8 @@ struct view_frame {
 /*
  * The frames of a view.  Under lock: held and holder (the agent),
  * top_waiting (the page's own thread waits for it: it goes there next),
+ * top_wanting (the page's own thread asked for it, its turn or not: a
+ * frame's round ends early for it),
  * frame_waiting (how many frames' threads wait for it), frame_holds (how
  * many times a frame's thread took it) and top_mark (frame_holds when the
  * page's own thread last gave it back: a frame that waits has its turn
@@ -109,6 +111,7 @@ struct view_frames {
 	struct wb_cond freed;
 	int held;
 	int top_waiting;
+	int top_wanting;
 	size_t frame_waiting;
 	uint64_t frame_holds;
 	uint64_t top_mark;
@@ -340,6 +343,22 @@ view_frames_waited(
 	waited = frames->frame_waiting != 0;
 	wb_mutex_unlock(&frames->lock);
 	return waited;
+}
+
+/* Whether the page's own thread waits for the agent, its turn or not (0 on that thread while it holds it). */
+int
+view_frames_top_waiting(
+	struct view_frames *frames)
+{
+	int waiting;
+
+	/* Its wait, under the lock. */
+	if (frames == NULL)
+		return 0;
+	wb_mutex_lock(&frames->lock);
+	waiting = frames->top_wanting != 0;
+	wb_mutex_unlock(&frames->lock);
+	return waiting;
 }
 
 /* The page's own thread gives the agent back. */
@@ -823,6 +842,7 @@ frames_acquire(
 	/* The page's own thread lets a frame's thread that waits have it once since the page's own gave it back. */
 	ending = 0;
 	if (frame == NULL) {
+		frames->top_wanting++;
 		while (frames->frame_waiting != 0 && frames->frame_holds == frames->top_mark)
 			wb_cond_wait(&frames->freed, &frames->lock);
 		frames->top_waiting++;
@@ -838,10 +858,12 @@ frames_acquire(
 	}
 
 	/* The caller is no longer waiting for it. */
-	if (frame == NULL)
+	if (frame == NULL) {
 		frames->top_waiting--;
-	else
+		frames->top_wanting--;
+	} else {
 		frames->frame_waiting--;
+	}
 
 	/* Holds it for the caller, unless the frame was told to end (the page's own thread may wait for that frame's turn). */
 	if (!ending) {

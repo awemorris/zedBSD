@@ -369,6 +369,7 @@ static void remote_menu(struct view_remote *remote, const struct page_pointer *p
 static void remote_loaded_check(struct view_remote *remote);
 static void remote_script_navigation(struct view_remote *remote);
 static void remote_commit(struct view_remote *remote);
+static int remote_yield(void *context);
 static void remote_seen_give(struct view_remote *remote, struct page *page, int only_changed);
 static uint64_t remote_deadline(struct view_remote *remote);
 static double remote_time(const struct view_remote *remote);
@@ -3231,6 +3232,26 @@ remote_unload(
 	vm_agent_task_end(agent);
 }
 
+/* Tells, on a frame's thread, whether the round of its page's timers should end now: an entry waits in its inbox, or the frame ends. */
+static int
+remote_yield(
+	void *context)
+{
+	struct view_remote *remote;
+	int wanted;
+
+	/* The inbox, under the frame's lock. */
+	remote = context;
+	wb_mutex_lock(&remote->lock);
+
+	wanted = remote->inbox.count != 0 || portable_atomic_load(&remote->ending, PORTABLE_ACQUIRE);
+
+	wb_mutex_unlock(&remote->lock);
+
+	/* Whether the round should end. */
+	return wanted;
+}
+
 /*
  * A frame's round, one task of its page's agent: the responses to show,
  * the messages and inputs, its requests' callbacks, its timers and images,
@@ -3375,6 +3396,9 @@ remote_show(
 	error = view_make_remote_page(remotes->view, PORTABLE_FRAME_ADDRESS(), width, height, remote->dark, screen_width, screen_height, &made);
 	if (error != 0)
 		return;
+
+	/* Its rounds of timers end early when an entry waits in its inbox (an input, a message). */
+	page_set_yield(made, remote_yield, remote);
 
 	/* The documents that embed the frame, which its iframes may not name again. */
 	if (entry->ancestor_urls_length != 0) {
