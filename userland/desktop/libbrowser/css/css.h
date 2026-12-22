@@ -1093,6 +1093,28 @@ struct css_content {
 	size_t count;
 };
 
+/* The most operations a counter-reset, counter-increment or counter-set keeps, and the most strings a quotes keeps. */
+#define CSS_COUNTER_OPS 8
+#define CSS_QUOTE_STRINGS 16
+
+/* One counter operation: the counter's name (an atom) and the number it is reset to, incremented by or set to. */
+struct css_counter_op {
+	struct vm_string *name;
+	int value;
+};
+
+/* The operations of one counter-reset, counter-increment or counter-set, in order. */
+struct css_counter_list {
+	size_t count;
+	struct css_counter_op ops[CSS_COUNTER_OPS];
+};
+
+/* A quotes value: the strings in pairs (open, close) from the outermost; count 0 is none. */
+struct css_quotes {
+	size_t count;
+	struct vm_string *strings[CSS_QUOTE_STRINGS];
+};
+
 /*
  * The layers of a multiple background beyond the first, with the lists they
  * come from.
@@ -1567,6 +1589,11 @@ struct css_style {
 	 */
 	int content_kind;
 	const struct css_content *content;
+	/* quotes (NULL is auto), and the counter lists (NULL is none), in the engine's arena. */
+	const struct css_quotes *quotes;
+	const struct css_counter_list *counter_reset;
+	const struct css_counter_list *counter_increment;
+	const struct css_counter_list *counter_set;
 	int pseudo_elements;
 	/*
 	 * For an element: a sum that tells which rules for its pseudo-elements match it (it differs

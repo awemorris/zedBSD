@@ -58,6 +58,8 @@ const char css_user_agent_sheet[] =
 	"body { margin: 8px; }\n"
 	"p, blockquote, figure, listing, plaintext, pre, xmp, dl { margin-block-start: 1em; margin-block-end: 1em; }\n"
 	"blockquote, figure { margin-inline-start: 40px; margin-inline-end: 40px; }\n"
+	"q::before { content: open-quote; }\n"
+	"q::after { content: close-quote; }\n"
 	"dd { margin-inline-start: 40px; }\n"
 	"h1 { font-size: 2em; margin-block-start: 0.67em; margin-block-end: 0.67em; font-weight: bold; }\n"
 	"h2 { font-size: 1.5em; margin-block-start: 0.83em; margin-block-end: 0.83em; font-weight: bold; }\n"

@@ -1015,6 +1015,8 @@ static void cascade_work_release(struct cascade_work *work);
 static const struct css_try_rule *cascade_try_rule(const struct css_engine *engine, const struct vm_string *name, const void *tree);
 static void cascade_anchor(struct css_engine *engine, struct css_style *style, int property, const struct css_anchor_expr *expr);
 static const struct css_grid_areas *cascade_keep_areas(struct css_engine *engine, const struct css_grid_areas *areas);
+static const struct css_quotes *cascade_keep_quotes(struct css_engine *engine, const struct css_quotes *quotes);
+static const struct css_counter_list *cascade_keep_counters(struct css_engine *engine, const struct css_value *value);
 static const struct css_content *cascade_keep_content(struct css_engine *engine, const struct css_content *content);
 static float cascade_font_size(struct css_engine *engine, const struct css_value *value, float parent_size);
 static int cascade_font_size_keyword(const struct css_value *value, int parent_keyword);
@@ -3691,6 +3693,7 @@ cascade_compute(
 		style->visibility = parent->visibility;
 		style->list_style = parent->list_style;
 		style->list_style_inside = parent->list_style_inside;
+		style->quotes = parent->quotes;
 		style->text_decoration_skip_ink = parent->text_decoration_skip_ink;
 		style->text_stroke_width = parent->text_stroke_width;
 		style->text_fill_color = parent->text_fill_color;
@@ -12325,6 +12328,7 @@ cascade_apply(
 		    property == CSS_PROP_BORDER_COLLAPSE ||
 		    property == CSS_PROP_CAPTION_SIDE ||
 		    property == CSS_PROP_LIST_STYLE_TYPE ||
+		    property == CSS_PROP_QUOTES ||
 		    property == CSS_PROP_LIST_STYLE_POSITION)
 			inherited = 1;
 
@@ -13139,6 +13143,21 @@ cascade_apply(
 
 		/* The content is set. */
 		break;
+	case CSS_PROP_QUOTES:
+		/* auto is NULL; none is a list without strings. */
+		style->quotes = NULL;
+		if (value->kind == CSS_VALUE_QUOTES && value->quotes != NULL)
+			style->quotes = cascade_keep_quotes(engine, value->quotes);
+		break;
+	case CSS_PROP_COUNTER_RESET:
+		style->counter_reset = cascade_keep_counters(engine, value);
+		break;
+	case CSS_PROP_COUNTER_INCREMENT:
+		style->counter_increment = cascade_keep_counters(engine, value);
+		break;
+	case CSS_PROP_COUNTER_SET:
+		style->counter_set = cascade_keep_counters(engine, value);
+		break;
 	default:
 		break;
 	}
@@ -13197,6 +13216,18 @@ cascade_inherit(
 	case CSS_PROP_CONTENT:
 		style->content_kind = parent->content_kind;
 		style->content = parent->content;
+		break;
+	case CSS_PROP_QUOTES:
+		style->quotes = parent->quotes;
+		break;
+	case CSS_PROP_COUNTER_RESET:
+		style->counter_reset = parent->counter_reset;
+		break;
+	case CSS_PROP_COUNTER_INCREMENT:
+		style->counter_increment = parent->counter_increment;
+		break;
+	case CSS_PROP_COUNTER_SET:
+		style->counter_set = parent->counter_set;
 		break;
 	case CSS_PROP_FLEX_DIRECTION:
 		style->flex_direction = parent->flex_direction;
@@ -14840,6 +14871,10 @@ cascade_animation_group(
 	case CSS_PROP_DIRECTION:
 	case CSS_PROP_WRITING_MODE:
 	case CSS_PROP_CONTENT:
+	case CSS_PROP_QUOTES:
+	case CSS_PROP_COUNTER_RESET:
+	case CSS_PROP_COUNTER_INCREMENT:
+	case CSS_PROP_COUNTER_SET:
 	case CSS_PROP_TEXT_ORIENTATION:
 	case CSS_PROP_ZOOM:
 	case CSS_PROP_VIEW_TRANSITION_NAME:
@@ -17986,6 +18021,45 @@ cascade_keep_content(
 	made.count = content->count;
 
 	/* Succeeded: the list lives as long as the engine. */
+	return cascade_keep(engine, &made, sizeof(made));
+}
+
+/* Keeps a quotes value in the engine's arena (one copy of each distinct value); NULL when there is no memory. */
+static const struct css_quotes *
+cascade_keep_quotes(
+	struct css_engine *engine,
+	const struct css_quotes *quotes)
+{
+	struct css_quotes made;
+	size_t index;
+
+	/* Rebuilt field by field so the bytes compared for a copy kept before hold no padding. */
+	memset(&made, 0, sizeof(made));
+	made.count = quotes->count > CSS_QUOTE_STRINGS ? CSS_QUOTE_STRINGS : quotes->count;
+	for (index = 0; index < made.count; index++)
+		made.strings[index] = quotes->strings[index];
+	return cascade_keep(engine, &made, sizeof(made));
+}
+
+/* Keeps the counter list of a declared value (NULL for none) in the engine's arena (one copy of each distinct list). */
+static const struct css_counter_list *
+cascade_keep_counters(
+	struct css_engine *engine,
+	const struct css_value *value)
+{
+	struct css_counter_list made;
+	size_t index;
+
+	if (value->kind != CSS_VALUE_COUNTERS || value->counters == NULL || value->counters->count == 0)
+		return NULL;
+
+	/* Rebuilt field by field so the bytes compared for a copy kept before hold no padding. */
+	memset(&made, 0, sizeof(made));
+	made.count = value->counters->count > CSS_COUNTER_OPS ? CSS_COUNTER_OPS : value->counters->count;
+	for (index = 0; index < made.count; index++) {
+		made.ops[index].name = value->counters->ops[index].name;
+		made.ops[index].value = value->counters->ops[index].value;
+	}
 	return cascade_keep(engine, &made, sizeof(made));
 }
 
