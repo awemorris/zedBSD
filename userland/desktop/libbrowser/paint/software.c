@@ -107,6 +107,7 @@ static int software_backdrop(struct paint_bitmap *bitmap, const struct paint_ite
 static size_t software_group_end(const struct paint_list *list, size_t start, size_t last);
 static int software_items(const struct paint_list *list, struct text_system *text, size_t first, size_t last, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video, struct software_memo *memo, const struct paint_clip *base);
 static void software_group_split(const struct paint_bitmap *dark, const struct paint_bitmap *light, int first_x, int first_y, int width, int height, float *pixels, float *alpha);
+static int software_group_single(const struct paint_list *list, size_t start, size_t end, uint32_t *color);
 static int software_group_turned(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, const struct paint_bitmap *bitmap, const struct paint_clip *clip, const struct paint_video_state *video, int *first_x, int *first_y, int *width, int *height, float **colors, float **coverage, int *flat);
 static int software_group(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, const struct paint_clip *clip, const struct paint_video_state *video, struct software_memo *memo);
 static void software_group_over(struct paint_bitmap *bitmap, int first_x, int first_y, int width, int height, const float *pixels, const float *alpha);
@@ -1188,6 +1189,37 @@ software_group_split(
 }
 
 /*
+ * Reports whether a group is only blurred and holds only runs of glyphs in one color (not an image's), and gives the
+ * color.  Such a group's color is that one wherever it covers a pixel, so only its coverage needs drawing (once) and
+ * blurring.
+ */
+static int
+software_group_single(
+	const struct paint_list *list,
+	size_t start,
+	size_t end,
+	uint32_t *color)
+{
+	const struct paint_item *group;
+	const struct paint_item *item;
+	size_t index;
+
+	group = wb_vector_at(&list->items, start);
+	if (group->transformed || group->filter_count != 1 || group->filters[0].kind != CSS_FILTER_BLUR)
+		return 0;
+	for (index = start + 1; index < end; index++) {
+		item = wb_vector_at(&list->items, index);
+		if (item->kind != PAINT_TEXT || item->image != NULL)
+			return 0;
+		if (index == start + 1)
+			*color = item->color;
+		else if (((item->color ^ *color) & 0x00ffffffU) != 0)
+			return 0;
+	}
+	return end > start + 1;
+}
+
+/*
  * Draws the items of a filtered group apart from the page: twice, over black and over white, which gives each pixel's
  * color and coverage (the bitmaps have no alpha).  The filter functions work on that color.  The result is the group's
  * rectangle (cut to the clip) as a color (three floats per pixel) and a coverage for each pixel, which the caller frees;
@@ -1242,6 +1274,8 @@ software_group_colors(
 	int right;
 	int bottom;
 	int flat;
+	int single;
+	uint32_t single_color;
 	int x;
 	int y;
 
@@ -1250,6 +1284,8 @@ software_group_colors(
 	*colors = NULL;
 	*coverage = NULL;
 	group = wb_vector_at(&list->items, start);
+	single_color = 0;
+	single = software_group_single(list, start, end, &single_color);
 
 	/* A group that turns what it holds is drawn by its map (one too large to draw apart is drawn as it is, not turned). */
 	if (group->transformed) {
@@ -1306,6 +1342,10 @@ software_group_colors(
 		item.x -= shift_x;
 		if (item.kind == PAINT_GROUP)
 			item.map_x -= shift_x;
+
+		/* Glyphs in one color are drawn in white (their alpha kept) over black: each pixel is their coverage. */
+		if (single)
+			item.color |= 0x00ffffffU;
 		error = wb_vector_push(&shifted.items, &item);
 		if (error != 0) {
 			wb_vector_release(&shifted.items);
@@ -1315,13 +1355,15 @@ software_group_colors(
 	moved = *scroll;
 	moved.scroll_y += layout_from_px((float)source_y);
 
-	/* The group's items over black and over white, the whole part drawn. */
+	/* The group's items over black and over white (glyphs in one color over black only), the whole part drawn. */
 	error = paint_bitmap_create(&dark, source_width, source_height);
 	if (error != 0) {
 		wb_vector_release(&shifted.items);
 		return error;
 	}
-	error = paint_bitmap_create(&light, source_width, source_height);
+	memset(&light, 0, sizeof(light));
+	if (!single)
+		error = paint_bitmap_create(&light, source_width, source_height);
 	if (error != 0) {
 		paint_bitmap_release(&dark);
 		wb_vector_release(&shifted.items);
@@ -1329,7 +1371,8 @@ software_group_colors(
 	}
 	for (index = 0; index < source_width * source_height; index++) {
 		dark.pixels[index] = 0xff000000U;
-		light.pixels[index] = 0xffffffffU;
+		if (!single)
+			light.pixels[index] = 0xffffffffU;
 	}
 	memset(&inner, 0, sizeof(inner));
 	if (video != NULL) {
@@ -1338,7 +1381,7 @@ software_group_colors(
 	}
 	wb_vector_init(&memo.entries, sizeof(struct software_memo_entry));
 	error = software_items(&shifted, text, 0, shifted.items.count, &moved, &dark, &inner, &memo, NULL);
-	if (error == 0)
+	if (error == 0 && !single)
 		error = software_items(&shifted, text, 0, shifted.items.count, &moved, &light, &inner, &memo, NULL);
 	for (index = 0; (size_t)index < memo.entries.count; index++) {
 		entry = wb_vector_at(&memo.entries, (size_t)index);
@@ -1350,19 +1393,27 @@ software_group_colors(
 
 	/* Each pixel's color and alpha, from how far white shows through, filtered over the whole part. */
 	count = source_width * source_height;
-	source_colors = malloc((size_t)count * 3U * sizeof(float));
+	source_colors = single ? NULL : malloc((size_t)count * 3U * sizeof(float));
 	source_alpha = malloc((size_t)count * sizeof(float));
 	count = *width * *height;
 	pixels = malloc((size_t)count * 3U * sizeof(float));
 	alpha = malloc((size_t)count * sizeof(float));
-	if (error == 0 && (source_colors == NULL || source_alpha == NULL || pixels == NULL || alpha == NULL))
+	if (error == 0 && ((!single && source_colors == NULL) || source_alpha == NULL || pixels == NULL || alpha == NULL))
 		error = ENOMEM;
-	if (error == 0) {
+	if (error == 0 && single) {
+		/* Glyphs in one color: only the coverage is blurred, the color stays theirs. */
+		for (index = 0; index < source_width * source_height; index++)
+			source_alpha[index] = (float)(dark.pixels[index] & 0xffU) / 255.0f;
+		error = software_blur(source_alpha, 1, source_width, source_height, software_sigma(group->filters[0].amount), 0);
+		for (index = 0; index < source_width * source_height; index++)
+			source_alpha[index] = source_alpha[index] < 0.0f ? 0.0f : (source_alpha[index] > 1.0f ? 1.0f : source_alpha[index]);
+	} else if (error == 0) {
 		software_group_split(&dark, &light, 0, 0, source_width, source_height, source_colors, source_alpha);
 		error = software_filter_colors(source_colors, source_alpha, source_width, source_height, group->filters, group->filter_count);
 	}
 	paint_bitmap_release(&dark);
-	paint_bitmap_release(&light);
+	if (!single)
+		paint_bitmap_release(&light);
 	if (error != 0) {
 		free(source_colors);
 		free(source_alpha);
@@ -1378,9 +1429,15 @@ software_group_colors(
 		for (x = 0; x < *width; x++) {
 			index = y * *width + x;
 			at = (size_t)(*first_y - source_y + y) * (size_t)source_width + (size_t)(*first_x - source_x + x);
-			pixels[3 * index] = source_colors[3U * at];
-			pixels[3 * index + 1] = source_colors[3U * at + 1U];
-			pixels[3 * index + 2] = source_colors[3U * at + 2U];
+			if (single) {
+				pixels[3 * index] = (float)((single_color >> 16) & 0xffU) / 255.0f;
+				pixels[3 * index + 1] = (float)((single_color >> 8) & 0xffU) / 255.0f;
+				pixels[3 * index + 2] = (float)(single_color & 0xffU) / 255.0f;
+			} else {
+				pixels[3 * index] = source_colors[3U * at];
+				pixels[3 * index + 1] = source_colors[3U * at + 1U];
+				pixels[3 * index + 2] = source_colors[3U * at + 2U];
+			}
 			alpha[index] = source_alpha[at];
 			if (clip->round_count > 0)
 				alpha[index] *= paint_clip_cover(clip, *first_x + x, *first_y + y);
