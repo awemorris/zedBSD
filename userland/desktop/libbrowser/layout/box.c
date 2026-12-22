@@ -6015,6 +6015,9 @@ box_static_line(
 	size_t at;
 	int depth;
 	int after;
+	int broke;
+	int broke_solid;
+	int inline_level;
 	int hit;
 	int rtl;
 
@@ -6036,11 +6039,15 @@ box_static_line(
 	found_solid = SIZE_MAX;
 	along = 0;
 	along_solid = 0;
+	broke = 0;
+	broke_solid = 0;
 	if (before != NULL && before->kind != LAYOUT_LINE_BREAK) {
 		/*
 		 * Its lines follow the ones of that content; a line of only other
 		 * content after them ends the search (a line of a forced break alone
-		 * holds no fragment).
+		 * holds no fragment).  A line that a forced break of that content
+		 * ends (a <br> inside it, or a preserved line feed of its text) puts
+		 * what follows on the next line, even when the line holds none of it.
 		 */
 		for (index = walk->line; index < block->line_count; index++) {
 			line = &block->lines[index];
@@ -6059,11 +6066,25 @@ box_static_line(
 					if (found != index || edge > along)
 						along = edge;
 					found = index;
+					broke = 0;
 				} else {
 					if (found_solid != index || edge > along_solid)
 						along_solid = edge;
 					found_solid = index;
+					broke_solid = 0;
 				}
+			}
+			owner = line->break_box;
+			for (depth = 0; owner != NULL && owner != before && owner != solid && owner != block && depth < 64; depth++)
+				owner = owner->parent;
+			if (owner != NULL && owner == before) {
+				hit = 1;
+				found = index;
+				broke = 1;
+			} else if (owner != NULL && owner == solid) {
+				hit = 1;
+				found_solid = index;
+				broke_solid = 1;
 			}
 			if (!hit && line->fragment_count != 0 && (found != SIZE_MAX || found_solid != SIZE_MAX))
 				break;
@@ -6071,20 +6092,30 @@ box_static_line(
 		if (found == SIZE_MAX) {
 			found = found_solid;
 			along = along_solid;
+			broke = broke_solid;
 		}
 		if (found != SIZE_MAX)
 			walk->line = found;
 	}
 
 	/*
-	 * A box that was block-level before it left the flow would have started
-	 * a line of its own after that content: the next line's block start, at
+	 * After a forced break that ends that content's line it starts the next
+	 * line (where the line's content starts, unless it was block-level), or,
+	 * when no line follows, where a next line would begin.  A box that was
+	 * block-level before it left the flow would otherwise have started a
+	 * line of its own after that content: the next line's block start, at
 	 * the line's inline start.
 	 */
 	after = 0;
-	if (found != SIZE_MAX && child->style->display != CSS_DISPLAY_INLINE && child->style->display != CSS_DISPLAY_INLINE_BLOCK &&
-	    child->style->display != CSS_DISPLAY_INLINE_TABLE && child->style->display != CSS_DISPLAY_INLINE_FLEX &&
-	    child->style->display != CSS_DISPLAY_INLINE_GRID) {
+	inline_level = child->style->display == CSS_DISPLAY_INLINE || child->style->display == CSS_DISPLAY_INLINE_BLOCK ||
+	    child->style->display == CSS_DISPLAY_INLINE_TABLE || child->style->display == CSS_DISPLAY_INLINE_FLEX ||
+	    child->style->display == CSS_DISPLAY_INLINE_GRID;
+	if (found != SIZE_MAX && broke && found + 1U < block->line_count) {
+		found++;
+		along = 0;
+		if (inline_level && block->lines[found].fragment_count != 0)
+			along = block->lines[found].fragments[0].x;
+	} else if (found != SIZE_MAX && (broke || !inline_level)) {
 		after = 1;
 		along = 0;
 	}
