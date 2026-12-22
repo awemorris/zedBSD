@@ -1058,9 +1058,11 @@ write_fallback(
  * Zeroes a page past its first keep bytes, before its write-back.
  *
  * Bytes a mapping stored there change when they are cleared; the page
- * then no longer has the instruction stream in step with it, which is
- * dropped first under the owner's lock.  A tail already zero is left as
- * it is.
+ * then no longer has the instruction stream in step with it.  The note is
+ * dropped and the bytes cleared under one hold of the owner's lock, so
+ * that an executable mapping made in between cannot note the page as in
+ * step again before the bytes change.  A tail already zero is left as it
+ * is.
  */
 static void
 clear_past_end(
@@ -1081,16 +1083,22 @@ clear_past_end(
 	if (index == PAGE_SIZE)
 		return;
 
-	/* Drops the note that instruction fetch follows the bytes. */
+	/* A page no object owns carries no note to drop. */
 	object = page->owner;
-	if (object != NULL) {
-		irq = spin_lock_irqsave(&object->lock);
-		vm_object_page_isync_drop(page);
-		spin_unlock_irqrestore(&object->lock, irq);
+	if (object == NULL) {
+		kern_memset((uint8_t *)hal_pmem_to_kernel(page->pmem.paddr) + keep, 0, PAGE_SIZE - keep);
+		return;
 	}
 
-	/* Clears the bytes past the end of file. */
+	/*
+	 * Drops the note that instruction fetch follows the bytes, and clears
+	 * the bytes past the end of file before letting the lock go (less
+	 * than a page).
+	 */
+	irq = spin_lock_irqsave(&object->lock);
+	vm_object_page_isync_drop(page);
 	kern_memset((uint8_t *)hal_pmem_to_kernel(page->pmem.paddr) + keep, 0, PAGE_SIZE - keep);
+	spin_unlock_irqrestore(&object->lock, irq);
 }
 
 /* Zeroes whole pages. */

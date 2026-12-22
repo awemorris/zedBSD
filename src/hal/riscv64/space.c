@@ -1618,6 +1618,13 @@ hal_sync_instruction_stream(
 	if (size == 0)
 		return;
 
+	/*
+	 * fence.i covers only the stores the executing hart can see.  Make
+	 * the stores of this hart visible to the others before they are
+	 * asked to fence: the caller may have written the code just now.
+	 */
+	hal_mb();
+
 	/* The calling hart, then every other hart that is up. */
 	riscv64_fence_i();
 	others = other_ready_harts();

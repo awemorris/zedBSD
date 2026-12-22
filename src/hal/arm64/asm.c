@@ -7,33 +7,8 @@
 
 #include <hal/hal.h>
 #include "asm.h"
+#include "cache-type.h"
 #include "watch.h"
-
-/*
- * The CTR_EL0 fields below.
- *
- * Values referenced: Arm Architecture Reference Manual for A-profile
- * architecture (DDI 0487), CTR_EL0 (IminLine at bits 0-3, L1Ip at bits
- * 14-15 with 0b10 VIPT and 0b11 PIPT, DminLine at bits 16-19, IDC at bit
- * 28, DIC at bit 29, bit 31 RES1).
- */
-
-/* CTR_EL0: no data cache clean, and no instruction cache invalidation, needed for coherence. */
-#define CTR_IDC ((uint64_t)1U << 28)
-#define CTR_DIC ((uint64_t)1U << 29)
-
-/* CTR_EL0: log2 of the smallest instruction and data cache lines, in words. */
-#define CTR_IMINLINE_MASK ((uint64_t)15U)
-
-/*
- * CTR_EL0: how the level 1 instruction cache is indexed and tagged.  Only
- * PIPT matters here; a type that is not known to be PIPT is taken as VIPT.
- */
-#define CTR_L1IP_MASK ((uint64_t)3U << 14)
-#define CTR_L1IP_VIPT ((uint64_t)2U << 14)
-#define CTR_L1IP_PIPT ((uint64_t)3U << 14)
-#define CTR_DMINLINE_SHIFT 16U
-#define CTR_DMINLINE_MASK ((uint64_t)15U << CTR_DMINLINE_SHIFT)
 
 /*
  * The cache type the cache maintenance follows, and the cache types of
@@ -383,34 +358,6 @@ hal_io_outp32(
 	port_io_fatal();
 }
 
-/*
- * Merges one CPU's cache type into a merged one: IDC and DIC stay only if
- * both have them, the instruction cache type only if both have the same,
- * and each smallest line is the smaller of the two.
- */
-static uint64_t
-cache_type_merge(
-	uint64_t merged,
-	uint64_t ctr)
-{
-	/* What one of the two needs, the merged type needs. */
-	if ((ctr & CTR_IDC) == 0)
-		merged &= ~CTR_IDC;
-	if ((ctr & CTR_DIC) == 0)
-		merged &= ~CTR_DIC;
-	if ((ctr & CTR_L1IP_MASK) != (merged & CTR_L1IP_MASK))
-		merged = (merged & ~CTR_L1IP_MASK) | CTR_L1IP_VIPT;
-
-	/* Each loop steps by the smaller line. */
-	if ((ctr & CTR_IMINLINE_MASK) < (merged & CTR_IMINLINE_MASK))
-		merged = (merged & ~CTR_IMINLINE_MASK) | (ctr & CTR_IMINLINE_MASK);
-	if ((ctr & CTR_DMINLINE_MASK) < (merged & CTR_DMINLINE_MASK))
-		merged = (merged & ~CTR_DMINLINE_MASK) | (ctr & CTR_DMINLINE_MASK);
-
-	/* Succeeded: the type that suits both. */
-	return merged;
-}
-
 /* Merges one CPU's cache type into a shared merged type. */
 static void
 cache_type_fold(
@@ -423,20 +370,9 @@ cache_type_fold(
 	/* Retries until no other CPU changed the word in between. */
 	old = __atomic_load_n(shared, __ATOMIC_RELAXED);
 	do {
-		merged = cache_type_merge(old, ctr);
+		merged = arm64_cache_type_merge(old, ctr);
 	} while (!__atomic_compare_exchange_n(shared, &old, merged, false,
 					      __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
-}
-
-/*
- * Leaves out of a cache type what may be used only once every CPU is up:
- * IDC and DIC, and an instruction cache type of PIPT.
- */
-static uint64_t
-cache_type_unconfirmed(
-	uint64_t ctr)
-{
-	return (ctr & ~(CTR_IDC | CTR_DIC | CTR_L1IP_MASK)) | CTR_L1IP_VIPT;
 }
 
 /* Reads the calling CPU's own cache type. */
@@ -464,7 +400,7 @@ cache_type(
 
 	ctr = __atomic_load_n(&cache_type_used, __ATOMIC_ACQUIRE);
 	if (ctr == 0)
-		ctr = cache_type_unconfirmed(cache_type_local());
+		ctr = arm64_cache_type_unconfirmed(cache_type_local());
 	return ctr;
 }
 
@@ -479,7 +415,7 @@ arm64_cache_type_boot(
 
 	ctr = cache_type_local();
 	__atomic_store_n(&cache_type_seen, ctr, __ATOMIC_RELAXED);
-	__atomic_store_n(&cache_type_used, cache_type_unconfirmed(ctr), __ATOMIC_RELEASE);
+	__atomic_store_n(&cache_type_used, arm64_cache_type_unconfirmed(ctr), __ATOMIC_RELEASE);
 }
 
 /*
@@ -499,7 +435,7 @@ arm64_cache_type_join(
 	ctr = cache_type_local();
 	boot = __atomic_load_n(&cache_type_seen, __ATOMIC_RELAXED);
 	cache_type_fold(&cache_type_seen, ctr);
-	cache_type_fold(&cache_type_used, cache_type_unconfirmed(ctr));
+	cache_type_fold(&cache_type_used, arm64_cache_type_unconfirmed(ctr));
 	if (ctr != boot)
 		hal_printf("hal: CPU %u cache type %x differs from %x seen so far\n",
 			   cpu, (uint32_t)ctr, (uint32_t)boot);
@@ -534,21 +470,8 @@ int
 arm64_isync_holds_for_frame(
 	void)
 {
-	uint64_t ctr;
-
 	/* The type every CPU shares, once all are up. */
-	ctr = cache_type();
-
-	/* No CPU's instruction cache needs invalidating. */
-	if ((ctr & CTR_DIC) != 0)
-		return 1;
-
-	/* Every CPU's instruction cache is tagged by the physical address. */
-	if ((ctr & CTR_L1IP_MASK) == CTR_L1IP_PIPT)
-		return 1;
-
-	/* Otherwise every mapping synchronizes again. */
-	return 0;
+	return arm64_cache_type_isync_holds(cache_type());
 }
 
 /* Reports the smallest data cache line of every CPU, in bytes. */
@@ -575,6 +498,12 @@ cache_end(
  * point of unification: ordering the stores is enough.  With DIC set on
  * every CPU, the instruction cache need not be invalidated.  Each loop
  * steps by the smallest line of its own cache on any CPU.
+ *
+ * Invalidating by address drops only the lines of that address when an
+ * instruction cache is not PIPT: a VIPT cache may keep lines of the same
+ * bytes under another address, such as a user mapping of a frame the
+ * caller reaches through the direct map.  Unless every CPU's instruction
+ * cache is PIPT, the whole of every instruction cache is invalidated.
  */
 static void
 sync_instructions(
@@ -597,11 +526,15 @@ sync_instructions(
 		__asm__ volatile("dsb ish" ::: "memory");
 	}
 
-	/* Drops what the instruction caches hold of them. */
+	/* Drops what the instruction caches hold of them, by any address. */
 	if ((ctr & CTR_DIC) == 0) {
-		line = (size_t)4U << (ctr & CTR_IMINLINE_MASK);
-		for (a = start & ~(uintptr_t)(line - 1U); a < end; a += line)
-			__asm__ volatile("ic ivau, %0" :: "r"(a) : "memory");
+		if (arm64_cache_type_icache_by_address(ctr)) {
+			line = (size_t)4U << (ctr & CTR_IMINLINE_MASK);
+			for (a = start & ~(uintptr_t)(line - 1U); a < end; a += line)
+				__asm__ volatile("ic ivau, %0" :: "r"(a) : "memory");
+		} else {
+			__asm__ volatile("ic ialluis" ::: "memory");
+		}
 		__asm__ volatile("dsb ish" ::: "memory");
 	}
 
