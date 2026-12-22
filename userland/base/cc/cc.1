@@ -1619,6 +1619,11 @@ register, as GCC and clang do.
 So
 .B "struct { double d; unsigned x : 24; } __attribute__((packed))"
 is passed in xmm0 and rdi on x86_64.
+An unnamed bit-field of nonzero width counts on riscv64 as such a member too,
+as GCC and clang do, so
+.B "struct { float f; unsigned : 4; unsigned x : 4; }"
+has three members there and is passed in a0; on x86_64 it counts for nothing,
+as clang does (GCC makes its eightbytes INTEGER).
 .PP
 The value of a bit-field in an expression is promoted by this rule: if the
 width is less than that of
