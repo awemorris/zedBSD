@@ -543,8 +543,9 @@ struct css_engine {
 	uint64_t stat_hits;
 	uint64_t stat_dropped;
 	/*
-	 * Grows each time a kept style of an SVG element may come out different (it goes stale, is dropped, changes or is
-	 * kept new) and each time every kept style does: css_engine_svg_epoch.  An engine starts at a value no other starts at.
+	 * Grows each time a kept style of an SVG element may come out different (it goes stale, is dropped or changes) and
+	 * each time every kept style does: css_engine_svg_epoch.  A style kept new is no change of one kept before.  An
+	 * engine starts at a value no other starts at.
 	 */
 	uint64_t svg_epoch;
 	/* How many styles css_engine_restyle found current (they are not counted in stat_hits: the layout that follows counts its own). */
@@ -2504,9 +2505,11 @@ css_engine_commit(
 					engine->restyling(engine->restyling_context, element, before, style, 0);
 				}
 			}
+			/*
+			 * A style kept new leaves svg_epoch as it is: no style kept before changes, and one an element had and lost
+			 * moved it then (an inline svg's picture, worked out from kept styles alone, keeps its own new ones).
+			 */
 			cascade_style_keep(engine, element, style, engine->compute_contained);
-			if (element->ns == DOM_NS_SVG)
-				engine->svg_epoch++;
 			cascade_children_retire(engine, element, 0);
 			same = 0;
 		}
