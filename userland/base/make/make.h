@@ -14,7 +14,8 @@
  * targets (read.c, variable.c, rule.c), then brings each goal up to date
  * (update.c), running the recipes through the shell (job.c).  Text is
  * expanded by expand.c.  util.c holds the allocation, the messages and the
- * growable buffer that everything uses.
+ * growable buffer that everything uses, and dircache.c the directories
+ * that $(wildcard) has read since the last command.
  */
 
 #ifndef USERLAND_BASE_MAKE_MAKE_H
