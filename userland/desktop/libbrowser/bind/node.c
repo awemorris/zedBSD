@@ -1988,7 +1988,7 @@ node_clone(
 	}
 
 	/* The checked shared helper publishes only a complete native copy. */
-	status = bind_clone_node(realm, node, deep, &clone);
+	status = bind_clone_node(realm, node->document, node, deep, &clone);
 	if (status != 0) {
 		vm_heap_remove_root(realm->heap, &copy_root);
 		vm_heap_remove_root(realm->heap, &source_root);

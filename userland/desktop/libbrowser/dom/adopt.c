@@ -42,7 +42,7 @@ dom_adopt(
 	if (node->document->heap != document->heap || node->type == DOM_DOCUMENT)
 		return EINVAL;
 
-	/* Every part of a node's graph shares its Document, so within that Document adoption only takes the node out of its parent. */
+	/* A node's graph follows its Document (a template's contents are of its owner document), so within that Document adoption only takes the node out of its parent. */
 	if (node->document == document) {
 		dom_remove(node);
 		return 0;
@@ -142,19 +142,47 @@ adopt_prepare(
 	struct dom_node *node)
 {
 	struct dom_node *walk;
+	struct dom_document *owner;
+	int has_template;
+	int to_document;
+	int to_owner;
 	int status;
 
+	has_template = 0;
+	to_document = 0;
+	to_owner = 0;
 	for (walk = node; walk != NULL; walk = adopt_next(node, walk)) {
 		/* Native heaps cannot share collectible cells, and Document nodes cannot be adopted. */
 		if (walk->document->heap != document->heap || walk->type == DOM_DOCUMENT)
 			return EINVAL;
 
-		/* A possible iterator migration performs its only allocation before the first removal. */
-		if (walk->document != document && walk->document->removals != NULL) {
-			status = dom_removal_prepare(document);
+		/* A template's contents go to the destination's template contents owner document. */
+		if (walk->type == DOM_ELEMENT && ((struct dom_element *)walk)->content != NULL)
+			has_template = 1;
+
+		/* A possible iterator migration needs the registry of the Document it goes to, which is known only after the walk. */
+		if (walk->document->removals != NULL) {
+			to_owner = 1;
+			if (walk->document != document)
+				to_document = 1;
+		}
+	}
+
+	/* The owner document is made now: nothing after the unlinking may allocate. */
+	if (has_template) {
+		owner = dom_template_owner(document);
+		if (owner == NULL)
+			return ENOMEM;
+		if (to_owner) {
+			status = dom_removal_prepare(owner);
 			if (status != 0)
 				return status;
 		}
+	}
+	if (to_document) {
+		status = dom_removal_prepare(document);
+		if (status != 0)
+			return status;
 	}
 
 	/* Succeeded: committing this graph needs no later registry allocation. */
@@ -171,24 +199,40 @@ adopt_tree(
 	struct dom_element *element;
 	size_t index;
 	int status;
+	struct dom_document *target;
+	struct dom_element *host;
 
 	for (walk = node; walk != NULL; walk = adopt_next(node, walk)) {
+		/* A node goes where its parent went (the walk visits a parent first); a template's contents go to its template's owner document. */
+		target = document;
+		if (walk != node && walk->parent != NULL) {
+			target = walk->parent->document;
+		} else if (walk != node) {
+			host = dom_fragment_host(walk);
+			target = host->node.document;
+			/* The owner document was made in adopt_prepare, so this allocates nothing. */
+			if (host->content == walk)
+				target = dom_template_owner(target);
+		}
+
 		/* Native wrappers and cache identities remain intact while their current owner changes. */
-		if (walk->document != document) {
-			status = dom_removal_move_root(walk, document);
+		if (walk->document != target) {
+			status = dom_removal_move_root(walk, target);
 			if (status != 0)
 				return status;
 
 			/* Publish the owner only after all subscriptions follow the destination. */
-			walk->document = document;
+			walk->document = target;
 		}
 
 		/* An Attr a script saw for an attribute belongs to the element's Document. */
 		if (walk->type == DOM_ELEMENT) {
 			element = (struct dom_element *)walk;
+			if (element->shadow_root != NULL)
+				target->shadow_attached = 1;
 			for (index = 0; index < element->attribute_count; index++) {
 				if (element->attributes[index].attr != NULL)
-					element->attributes[index].attr->node.document = document;
+					element->attributes[index].attr->node.document = target;
 			}
 		}
 	}

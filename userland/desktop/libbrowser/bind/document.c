@@ -2393,7 +2393,7 @@ document_import_node(
 	deep = vm_to_boolean(js_argument(args, count, 1));
 
 	/* The copy is complete and rooted before it changes documents. */
-	status = bind_clone_node(realm, node, deep, &clone);
+	status = bind_clone_node(realm, document, node, deep, &clone);
 	if (status != 0)
 		return status;
 	clone_root = &clone->cell;

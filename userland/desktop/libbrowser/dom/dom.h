@@ -762,6 +762,9 @@ struct dom_document {
 	uint32_t svg_markup_generation;
 	/* Set, and never cleared, once an element of the document got a shadow root, or nodes came from a document where one had (dom_adopt). */
 	int shadow_attached;
+	/* The document a template's contents are of, made when first needed (NULL: none yet); template_inert is set in such a document, which is its own. */
+	struct dom_document *template_owner;
+	int template_inert;
 	/* Grows only when what the document's base URL is made of may change: a subtree that goes in or out holds an HTML base element, an HTML base element's attribute changes, or the whole document changes.  It stays 0 while no HTML base was ever in the document. */
 	unsigned long base_generation;
 	/* The HTML iframe and object elements of the tree, in shadow-including tree order, as of embedders_generation (an embed_generation, lookup.c). */
@@ -889,6 +892,8 @@ int dom_is_text(const struct dom_node *node);
 struct dom_node *dom_doctype_create(struct dom_document *document, struct vm_string *name, struct vm_string *public_id, struct vm_string *system_id);
 struct dom_node *dom_fragment_create(struct dom_document *document);
 struct dom_node *dom_template_content_create(struct dom_element *host);
+struct dom_document *dom_template_owner(struct dom_document *document);
+void dom_document_hooks_follow(struct dom_document *document);
 struct dom_element *dom_fragment_host(const struct dom_node *node);
 
 /* The bits of a node's change (change.c): STYLE is the node's own style, SUBTREE its descendants' as well. */
