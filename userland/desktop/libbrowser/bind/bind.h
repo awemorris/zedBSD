@@ -162,6 +162,12 @@ struct bind_box {
 	int vertical;
 	/* Where the box is painted: x, y, width and height with the transforms' scales of it and its ancestors. */
 	struct bind_rect drawn;
+	/*
+	 * What offsetLeft, offsetTop, offsetWidth and offsetHeight measure, where the layout places it: for an inline
+	 * box, the top left corner of its first line's rectangle and the size of its lines' rectangles together; else
+	 * x, y, width and height.
+	 */
+	struct bind_rect offset;
 	/* How far the transforms of the box and of the boxes around it moved x and y from where the layout places the box. */
 	double moved_x;
 	double moved_y;
