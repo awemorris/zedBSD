@@ -274,6 +274,13 @@ uint32_t i386_as_data_reloc(unsigned size, int pc_relative, unsigned modifier);
 int i386_as_fill_code(unsigned char *out, size_t size);
 
 /*
+ * Fills size bytes of padding in an executable section with the no-operation
+ * instructions of the mode in force (the longer ones of the 16-bit mode among
+ * them): 0, or -1 when size cannot be filled.
+ */
+int i386_as_fill_code_at(struct as_ctx *ctx, unsigned char *out, size_t size);
+
+/*
  * Calling convention (i386_abi.c)
  */
 

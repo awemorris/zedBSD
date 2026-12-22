@@ -1017,7 +1017,7 @@ struct alt_pattern {
 /*
  * Instructions in the encodings the encoder does not write, with the encoder's encodings of the same instructions worked out by hand.
  *
- * The encoder writes the one-byte forms of inc, dec, xchg with the accumulator, the ALU operations, test and the moves with an absolute address when they exist, D0 and D1 for a shift by one, CC for int 3, 83 /n ib when an immediate fits a signed byte, and a 32-bit relative displacement for every branch.
+ * The encoder writes the one-byte forms of inc, dec, xchg with the accumulator, the ALU operations, test and the moves with an absolute address when they exist, D0 and D1 for a shift by one, CC for int 3, 83 /n ib when an immediate fits a signed byte, and the 8-bit displacement of a jump to a target it reaches.
  */
 static const struct alt_vector alt_vectors[] = {
 	/* INC and DEC through ModRM. */
@@ -1063,13 +1063,13 @@ static const struct alt_vector alt_vectors[] = {
 	{ "C1 65 FC 01", "shll\t$1, -4(%ebp)", "D1 65 FC", "C1 /4 with ModRM 01:100:101 and disp8 FC against D1 /4" },
 	{ "66 C1 E0 01", "shlw\t$1, %ax", "66 D1 E0", "66 C1 /4 ib against 66 D1 /4" },
 
-	/* Branches with an 8-bit displacement: the text gives the target from the start, the encoder writes a 32-bit displacement from the end of the longer instruction. */
-	{ "70 10", "jo\t.+18", "0F 80 0C 00 00 00", "70+cc cb Jcc rel8 against 0F 80+cc cd: 18 - 6 = 12" },
-	{ "74 05", "je\t.+7", "0F 84 01 00 00 00", "74 JE: target 2 + 5 = 7; the 6-byte form's displacement is 7 - 6 = 1" },
-	{ "75 FE", "jne\t.+0", "0F 85 FA FF FF FF", "75 FE jumps to itself: displacement -6 in the 6-byte form" },
-	{ "7F F0", "jg\t.-14", "0F 8F EC FF FF FF", "7F F0: target 2 - 16 = -14; the 6-byte form's displacement is -14 - 6 = -20 = FFFFFFEC" },
-	{ "EB 00", "jmp\t.+2", "E9 FD FF FF FF", "EB cb JMP rel8 against E9 cd: 2 - 5 = -3" },
-	{ "EB FE", "jmp\t.+0", "E9 FB FF FF FF", "EB FE jumps to itself: -5 in the 5-byte form" },
+	/* Branches with a 32-bit displacement to a target within reach of the 8-bit form: the text gives the target from the start, and the encoder writes the short form (the assembler picks it when the target is a distance it reaches). */
+	{ "0F 80 0C 00 00 00", "jo\t.+18", "70 10", "0F 80+cc cd against 70+cc cb: 6 + 12 = 18 = 2 + 16" },
+	{ "0F 84 01 00 00 00", "je\t.+7", "74 05", "0F 84 JE: target 6 + 1 = 7 = 2 + 5" },
+	{ "0F 85 FA FF FF FF", "jne\t.+0", "75 FE", "0F 85 jumps to itself: displacement -6 in the 6-byte form, -2 in the 2-byte form" },
+	{ "0F 8F EC FF FF FF", "jg\t.-14", "7F F0", "0F 8F: target 6 - 20 = -14 = 2 - 16" },
+	{ "E9 FD FF FF FF", "jmp\t.+2", "EB 00", "E9 cd JMP rel32 against EB cb: 5 - 3 = 2 = 2 + 0" },
+	{ "E9 FB FF FF FF", "jmp\t.+0", "EB FE", "E9 jumps to itself: -5 in the 5-byte form, -2 in the 2-byte form" },
 
 	/* Exchange with the accumulator, the accumulator moves to and from an absolute address, and the interrupt. */
 	{ "87 C8", "xchgl\t%ecx, %eax", "91", "87 /r XCHG r/m32,r32: ModRM 11:001:000 against 90+rd XCHG EAX,r32: ecx is register 1" },
@@ -1086,8 +1086,7 @@ static const struct alt_vector alt_vectors[] = {
  * The opcodes of the encodings the encoder does not write, for the byte round trip: whatever decodes from random bytes with one of these opcodes and is written differently is accepted.
  */
 static const struct alt_pattern alt_patterns[] = {
-	{ "conditional jump with an 8-bit displacement (70 to 7F)", 0xF0, 0x70 },
-	{ "jump with an 8-bit displacement (EB)", 0xFF, 0xEB }
+	{ "jump with a 32-bit displacement to a target the short form reaches (E9)", 0xFF, 0xE9 }
 };
 
 /*
@@ -1102,8 +1101,8 @@ static const struct alt_vector wrap_vectors[] = {
 	{ "E8 FA FF FF 7F", "call\t.+2147483647", "E8 FA FF FF 7F", "5 + 7FFFFFFA = 7FFFFFFF: the highest signed 32-bit target" },
 	{ "0F 85 FF FF FF 7F", "jne\t.-2147483643", "0F 85 FF FF FF 7F", "6 + 7FFFFFFF = 80000005: wraps to -2147483643" },
 	{ "0F 85 00 00 00 80", "jne\t.-2147483642", "0F 85 00 00 00 80", "6 + 80000000 = 80000006: wraps to -2147483642" },
-	{ "E9 00 00 00 00", "jmp\t.+5", "E9 00 00 00 00", "the next instruction" },
-	{ "E9 FB FF FF FF", "jmp\t.+0", "E9 FB FF FF FF", "the instruction itself" }
+	{ "E9 00 00 00 00", "jmp\t.+5", "EB 03", "the next instruction: the short form reaches it, 2 + 3" },
+	{ "E9 FB FF FF FF", "jmp\t.+0", "EB FE", "the instruction itself: the short form reaches it, 2 - 2" }
 };
 
 /* The state of the generator that drives the round trips: a fixed seed, so a failure repeats. */
@@ -2554,6 +2553,10 @@ explain_difference(
 				return alt_patterns[index].name;
 		}
 	}
+
+	/* A conditional jump with a 32-bit displacement to a target the short form reaches is written with the short form. */
+	if (two_byte != 0 && (opcode & 0xF0U) == 0x80U)
+		return "conditional jump with a 32-bit displacement to a target the short form reaches";
 
 	/* INT with the count 3 is the one-byte INT3. */
 	if (two_byte == 0 && opcode == 0xCD && length == position + 2 && bytes[position + 1] == 3U)
