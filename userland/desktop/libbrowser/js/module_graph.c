@@ -39,6 +39,7 @@ struct js_module_graph {
 	js_module_fetch fetch_json;
 	js_module_source source;
 	js_module_meta meta;
+	js_module_take take;
 	void *context;
 	struct js_module_graph_entry *entries;
 };
@@ -203,17 +204,24 @@ module_graph_get(
 	}
 	found->json = json;
 	wb_units_init(&source);
-	if (json && graph->fetch_json == NULL)
-		status = ENOTSUP;
-	else if (json)
-		status = graph->fetch_json(graph->context, url, &source);
-	else
-		status = graph->fetch(graph->context, url, &source);
-	if (status == 0 && json)
-		status = module_graph_json_source(&source);
-	if (status == 0)
-		status = js_module_create(graph->realm, source.data, source.length,
-		    &found->module, error);
+
+	/* A module the host already fetched and parsed is used as it is. */
+	status = 0;
+	if (!json && graph->take != NULL)
+		status = graph->take(graph->context, url, &found->module);
+	if (status == 0 && found->module == NULL) {
+		if (json && graph->fetch_json == NULL)
+			status = ENOTSUP;
+		else if (json)
+			status = graph->fetch_json(graph->context, url, &source);
+		else
+			status = graph->fetch(graph->context, url, &source);
+		if (status == 0 && json)
+			status = module_graph_json_source(&source);
+		if (status == 0)
+			status = js_module_create(graph->realm, source.data, source.length,
+			    &found->module, error);
+	}
 	wb_units_release(&source);
 
 	/* The host's metadata for the module's code, before any function is made in it (a JSON module has no code of the page's). */
@@ -490,6 +498,36 @@ js_module_graph_set_meta(
 	if (graph == NULL)
 		return EINVAL;
 	graph->meta = meta;
+	return 0;
+}
+
+/* Gives the graph the host's way to hand over a module it has already parsed. */
+int
+js_module_graph_set_take(
+	struct js_module_graph *graph,
+	js_module_take take)
+{
+	if (graph == NULL)
+		return EINVAL;
+	graph->take = take;
+	return 0;
+}
+
+/* Tells whether the graph already owns the module at a canonical URL. */
+int
+js_module_graph_has(
+	const struct js_module_graph *graph,
+	const char *url,
+	int json)
+{
+	const struct js_module_graph_entry *entry;
+
+	if (graph == NULL)
+		return 0;
+	for (entry = graph->entries; entry != NULL; entry = entry->next) {
+		if (entry->json == json && strcmp(entry->url, url) == 0)
+			return 1;
+	}
 	return 0;
 }
 
