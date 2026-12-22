@@ -59,6 +59,13 @@ struct img_bitmap {
 	 * not made by img_bitmap_create.
 	 */
 	uint64_t lineage;
+	/*
+	 * Where the pixels may differ from the picture the bitmap had at the serial changed_since (changed: left, top,
+	 * right, bottom; empty when nowhere), for a drawing that keeps a picture of the lineage of that serial or a later
+	 * one; changed_since 0 when that is not known (the whole picture may differ).
+	 */
+	uint64_t changed_since;
+	int changed[4];
 	/* Set for a vector picture that has no size and no ratio of its own (the default size stands in). */
 	int no_ratio;
 	/* A vector picture whose width or height attribute is zero, or that is drawn smaller than its attributes' size, has that natural size apart from its bitmap's (has_natural). */
