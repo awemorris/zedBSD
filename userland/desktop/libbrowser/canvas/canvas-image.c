@@ -61,6 +61,7 @@ struct canvas_image_shade {
 	double bottom;
 };
 
+static int canvas_image_whole(double a, double b, double c, double d);
 static uint32_t canvas_sample(const struct canvas_samples *samples, double x, double y);
 static double canvas_overlap_span(double low, double high, int pixel);
 static int canvas_samples_prepare(const struct canvas_surface *surface, const struct img_bitmap *source, double low_x, double high_x, double low_y, double high_y, struct canvas_samples *samples, uint32_t **copy);
@@ -91,6 +92,7 @@ canvas_draw_image(
 	struct canvas_samples samples;
 	uint32_t *copy;
 	uint32_t *pixels;
+	const uint32_t *picture;
 	double scale_x;
 	double scale_y;
 	double source_low_x;
@@ -246,6 +248,31 @@ canvas_draw_image(
 		return;
 	}
 
+	/*
+	 * A picture drawn at its own size from whole pixels to whole pixels:
+	 * each pixel of the destination is wholly covered and its center maps
+	 * to the center of one pixel of the picture, which the sampling gives
+	 * as it is (nothing when it is transparent).  The bounds keep the
+	 * mapping exact in a double.
+	 */
+	if (scale_x == 1.0 && scale_y == 1.0 && surface->state.global_alpha >= 1.0 && canvas_image_whole(sx, sy, dx, dy) && canvas_image_whole(left, top, right, bottom)) {
+		for (row = first_row; row < last_row; row++) {
+			pixels = surface->bitmap.pixels + (size_t)row * (size_t)surface->bitmap.width;
+			picture = samples.pixels + (size_t)((double)row - top) * samples.stride + (size_t)((double)first_column - left);
+			for (column = first_column; column < last_column; column++) {
+				color = picture[column - first_column];
+				if ((color >> 24) == 0U)
+					continue;
+				if ((color >> 24) == 0xffU)
+					pixels[column] = color;
+				else
+					pixels[column] = canvas_composite_pixel(pixels[column], color, 255U);
+			}
+		}
+		free(copy);
+		return;
+	}
+
 	/* Each pixel of the destination the picture reaches. */
 	for (row = first_row; row < last_row; row++) {
 		cover_y = canvas_overlap_span(top, bottom, row);
@@ -372,6 +399,28 @@ canvas_sample(
 	blue /= alpha;
 	alpha /= total;
 	return ((uint32_t)(alpha + 0.5) << 24) | ((uint32_t)(red + 0.5) << 16) | ((uint32_t)(green + 0.5) << 8) | (uint32_t)(blue + 0.5);
+}
+
+/* Tells whether four numbers are whole and small enough (below 2^30) for sums of them and half pixels to be exact. */
+static int
+canvas_image_whole(
+	double a,
+	double b,
+	double c,
+	double d)
+{
+	double values[4];
+	int index;
+
+	values[0] = a;
+	values[1] = b;
+	values[2] = c;
+	values[3] = d;
+	for (index = 0; index < 4; index++) {
+		if (values[index] != floor(values[index]) || fabs(values[index]) >= 1073741824.0)
+			return 0;
+	}
+	return 1;
 }
 
 /* Measures how much of the pixel starting at pixel (one unit long) a span from low to high covers: 0 to 1. */
