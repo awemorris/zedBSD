@@ -2818,6 +2818,10 @@ software_bilinear(
 	}
 	if (alpha == 0U)
 		return 0U;
+
+	/* Opaque texels (the weights sum to 65536) divide by a fixed 255 * 256, which needs no division. */
+	if (alpha == 255U * 65536U)
+		return 0xff000000U | (((sum[0] + 32640U) / 65280U) << 16) | (((sum[1] + 32640U) / 65280U) << 8) | ((sum[2] + 32640U) / 65280U);
 	shift = alpha >> 8;
 	sum[3] = (alpha + 32768U) >> 16;
 	return (sum[3] << 24) | (((sum[0] + shift / 2U) / shift) << 16) | (((sum[1] + shift / 2U) / shift) << 8) | ((sum[2] + shift / 2U) / shift);
@@ -2849,6 +2853,7 @@ software_image(
 	float bottom;
 	float coverage_x;
 	float coverage_y;
+	float coverage;
 	float plain_from;
 	float plain_to;
 	uint32_t texel;
@@ -2974,7 +2979,13 @@ software_image(
 				texel = (texel & 0x00ffffffU) | ((((texel >> 24) * fade + 127U) / 255U) << 24);
 			if (!((float)x + 0.5f >= plain_from && (float)x + 0.5f < plain_to))
 				coverage_x *= software_clip_within(clip, x, y, coverage_x * coverage_y);
-			software_blend(bitmap, x, y, texel, coverage_x * coverage_y, 0);
+
+			/* An opaque texel over the whole pixel takes its place, as software_blend would leave it. */
+			coverage = coverage_x * coverage_y;
+			if (coverage >= 1.0f && texel >> 24 == 255U)
+				bitmap->pixels[(size_t)y * (size_t)bitmap->width + (size_t)x] = texel;
+			else
+				software_blend(bitmap, x, y, texel, coverage, 0);
 		}
 	}
 }
