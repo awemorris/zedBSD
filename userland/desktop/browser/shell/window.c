@@ -120,6 +120,13 @@ shell_window_open(
 	if (window->kui == NULL)
 		return -1;
 
+	/*
+	 * The window is drawn at the system's scale from now on (the size, the
+	 * input's places and the frames are in pixels; a system whose windows
+	 * are at 100 % or follow the dpi already keeps it so).
+	 */
+	(void)kl_window_follow_scale(window->kui);
+
 	/* The window's size as the first configure left it, and its scale. */
 	kl_window_size(window->kui, &window->width, &window->height);
 	window->scale = kl_window_scale(window->kui);

@@ -319,8 +319,9 @@ struct bind_scroll_pending {
  * keeps the cells it holds alive. A managed child is traced and finalized by
  * its realm, so saved script references retain both records.  ready_state is a static string.
  * location is the window's Location object (document.location reports it
- * too), and time_origin the moment the window was made, in milliseconds
- * since 1970 (performance.timeOrigin).  local_storage and session_storage
+ * too), and time_origin the moment of the window's time 0, in milliseconds
+ * since 1970 (performance.timeOrigin; the moment the window was made until
+ * the first time it is told fixes it).  local_storage and session_storage
  * are the window's Storage objects, made when a script first asks for them
  * (NULL until then).
  */
@@ -414,6 +415,8 @@ struct bind_window {
 	/* The window's time and the monotonic clock's reading in nanoseconds when it was last given (0: never, the time only moves when the page says so), and the last time the script was given. */
 	double base_now;
 	uint64_t base_ns;
+	/* Whether the window was told its time and so has fixed performance.timeOrigin. */
+	int origin_fixed;
 	double clock_seen;
 	/* What Date reads at the window's time 0, in milliseconds since 1970, once the page's clock goes apart from the system's (0: Date reads the system's clock). */
 	double clock_origin;
@@ -1299,6 +1302,7 @@ int bind_window_scroll_y(struct vm_realm *realm, vm_value this_value, const vm_v
 
 /* The window's environment: navigator, screen, performance, location and Image (environment.c). */
 int bind_environment_install(struct bind_window *window);
+void bind_environment_rebase_timing(struct bind_window *window);
 double bind_epoch_milliseconds(void);
 int bind_document_create_event(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_location_part(struct bind_window *window, int part, vm_value *value);

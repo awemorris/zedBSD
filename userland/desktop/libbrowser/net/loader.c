@@ -113,7 +113,7 @@ static void loader_poke(struct net_loader *loader);
 static void loader_release(struct net_loader *loader);
 static void loader_free_queue(struct net_request *queue);
 static void loader_forget(struct net_request *request);
-static int loader_start(struct net_loader_client *client, const char *url, int kind, const struct net_send *send, int waited, net_request_done done, void *context, struct net_request **request);
+static int loader_start(struct net_loader_client *client, const char *url, int kind, const struct net_send *send, int waited, net_request_done done, net_request_progress progress, void *context, struct net_request **request);
 static void loader_abort_marked(struct net_request *request);
 static void loader_unlink_live(struct net_request *request);
 static int loader_locks(struct net_loader *loader);
@@ -386,7 +386,33 @@ net_loader_client_send(
 	int error;
 
 	/* A request called back. */
-	error = loader_start(client, url, kind, send, 0, done, context, request);
+	error = loader_start(client, url, kind, send, 0, done, NULL, context, request);
+	return error;
+}
+
+/*
+ * Starts a request of a client as net_loader_client_send does, and also
+ * calls progress (from the client's dispatch, before done) while its
+ * response is still coming: any number of times, or never (a cache's answer,
+ * a replay and the answers of requests the loader does not run come with
+ * done alone).  Each time, net_request_take_progress gives what the response
+ * is so far; done still gives the whole.
+ */
+int
+net_loader_client_send_progress(
+	struct net_loader_client *client,
+	const char *url,
+	int kind,
+	const struct net_send *send,
+	net_request_done done,
+	net_request_progress progress,
+	void *context,
+	struct net_request **request)
+{
+	int error;
+
+	/* A request called back, and told of its progress. */
+	error = loader_start(client, url, kind, send, 0, done, progress, context, request);
 	return error;
 }
 
@@ -407,7 +433,7 @@ net_loader_client_start_waited(
 	int error;
 
 	/* A request waited for. */
-	error = loader_start(client, url, kind, send, 1, NULL, NULL, request);
+	error = loader_start(client, url, kind, send, 1, NULL, NULL, NULL, request);
 	return error;
 }
 
@@ -420,6 +446,7 @@ loader_start(
 	const struct net_send *send,
 	int waited,
 	net_request_done done,
+	net_request_progress progress,
 	void *context,
 	struct net_request **request)
 {
@@ -442,11 +469,15 @@ loader_start(
 	made->socket = WB_OS_SOCKET_NONE;
 	made->kind = kind;
 	made->done = done;
+	made->on_progress = progress;
 	made->context = context;
 	made->cache_write = 1;
 	made->cache_read = 1;
 	wb_buffer_init(&made->request);
 	wb_buffer_init(&made->raw);
+	wb_buffer_init(&made->given_headers);
+	wb_buffer_init(&made->given_url);
+	wb_buffer_init(&made->given_bytes);
 	net_response_init(&made->response);
 
 	/* What a script added: the method, the header lines and the body, copied. */
@@ -572,6 +603,15 @@ net_request_cancel(
 
 	/* The network thread wakes to do so. */
 	loader_poke(loader);
+}
+
+/* Tells whether a request was cancelled (its callbacks are not called any more), for its client's thread. */
+int
+net_request_cancelled(
+	const struct net_request *request)
+{
+	/* The client thread's own mark. */
+	return request->dropped;
 }
 
 /*
@@ -831,6 +871,8 @@ net_loader_client_close(
 	taken = client->completed;
 	client->completed = NULL;
 	client->completed_last = NULL;
+	client->progressed = NULL;
+	client->progressed_last = NULL;
 
 	wb_mutex_unlock(&loader->lock);
 
@@ -1643,8 +1685,8 @@ loader_publish(
 	/* The ended requests leave the network thread's list. */
 	loader_reap(loader);
 
-	/* Nothing ended and nothing rang: nothing to tell. */
-	if (loader->ended == NULL && !loader->rang)
+	/* Nothing ended, nothing rang and no response came in part: nothing to tell. */
+	if (loader->ended == NULL && !loader->rang && !loader->progress_news)
 		return;
 
 	/* Each ended request to its client, and the clients to tell. */
@@ -1713,6 +1755,7 @@ loader_publish(
 	loader->ended = NULL;
 	loader->ended_last = NULL;
 	loader->rang = 0;
+	loader->progress_news = 0;
 
 	/* The closing clients' requests. */
 	while (gone != NULL) {
@@ -2808,6 +2851,13 @@ loader_receive(
 		return error;
 	}
 
+	/* A response still coming is handed over as far as it has come, to a request that asked to be told. */
+	if (request->framing.headers_done && request->on_progress != NULL) {
+		error = loader_progress(request, request->framing.body_start);
+		if (error != 0)
+			return error;
+	}
+
 	/* A step that read its share gives way; the rest is read at the next round. */
 	if (request->step_bytes >= LOADER_STEP_BYTES)
 		return LOADER_YIELD;
@@ -2871,6 +2921,10 @@ loader_finish(
 	/* The response, parsed from its bytes (its cookies kept, unless they were as its header lines came). */
 	error = net_http_parse_response(request->cookies_off || request->cookies_kept ? NULL : request->loader->cookies, &request->url, request->cookie_context, &request->raw, &request->response, &location);
 	wb_buffer_clear(&request->raw);
+
+	/* A body that was handed over decoded cannot end as it came: what was handed over is its prefix. */
+	if (error == 0 && request->response.undecoded && request->decode.handed != 0)
+		error = EILSEQ;
 	if (error != 0) {
 		wb_buffer_release(&url_text);
 		wb_buffer_release(&location);
@@ -3502,6 +3556,10 @@ loader_free(
 	net_url_release(&request->url);
 	wb_buffer_release(&request->request);
 	wb_buffer_release(&request->raw);
+	loader_progress_release(request);
+	wb_buffer_release(&request->given_headers);
+	wb_buffer_release(&request->given_url);
+	wb_buffer_release(&request->given_bytes);
 	net_response_release(&request->response);
 	free(request->method);
 	free(request->headers);
@@ -3559,7 +3617,10 @@ loader_prepare(
 	if (error != 0)
 		return error;
 
-	/* Nothing sent or read, and a new time out. */
+	/* Nothing sent or read, nothing of a response handed over, and a new time out. */
+	error = loader_progress_reset(request);
+	if (error != 0)
+		return error;
 	request->sent = 0;
 	wb_buffer_clear(&request->raw);
 	net_http_framing_init(&request->framing);
@@ -5243,21 +5304,54 @@ loader_client_dispatch(
 	struct net_request *taken;
 	struct net_request *request;
 	struct net_request *last;
+	struct net_request *progressed;
 	void *unit;
 	uint64_t now;
 
-	/* The ended requests, all of them, each with whether it was aborted, and the client is told of the next news again. */
+	/*
+	 * The ended requests, all of them, each with whether it was aborted, and those whose responses came in part (taken
+	 * together: a request is on the second list only until it ends, and one that ended is not on it after the first
+	 * dispatch that has it), and the client is told of the next news again.
+	 */
 	loader = client->loader;
 	wb_mutex_lock(&loader->lock);
 
 	taken = client->completed;
 	client->completed = NULL;
 	client->completed_last = NULL;
+	progressed = client->progressed;
+	client->progressed = NULL;
+	client->progressed_last = NULL;
 	client->notified = 0;
 	for (request = taken; request != NULL; request = request->queue_next)
 		request->aborted = request->asked_cancel;
 
 	wb_mutex_unlock(&loader->lock);
+
+	/* What the responses that are still coming are so far, before any request's end. */
+	while (progressed != NULL) {
+		/*
+		 * The network thread may put the request on the list again as soon as it is off: it stays on (queued) until
+		 * the dispatch has read where the list goes on, and is taken off, under the lock.
+		 */
+		request = progressed;
+		wb_mutex_lock(&loader->lock);
+		progressed = request->progress_next;
+		request->progress_next = NULL;
+		request->progress_queued = 0;
+		request->aborted = request->asked_cancel;
+		wb_mutex_unlock(&loader->lock);
+
+		/* One cancelled or aborted meanwhile, even by an earlier callback, is told nothing. */
+		if (request->dropped || request->aborted)
+			continue;
+		unit = NULL;
+		if (begin != NULL)
+			unit = begin(context);
+		request->on_progress(request->context, request);
+		if (end != NULL)
+			end(context, unit);
+	}
 
 	/* Each request in turn: its callback, then it goes. */
 	while (taken != NULL) {

@@ -41,8 +41,12 @@
 struct scene_image {
 	const struct img_bitmap *bitmap;
 	struct img_bitmap *copy;
-	/* In a renewal: whether the items that show the record stay live (the picture may still change). */
+	/*
+	 * Whether the items that show the record are live: in a renewal, whether they stay live (the picture may still
+	 * change); while a scene is made of a list, whether only live items show it, and the hold on its pixels.
+	 */
 	int live;
+	struct img_hold *hold;
 };
 
 /*
@@ -77,6 +81,7 @@ static int scene_resolve(const struct paint_list *list, paint_frame_lookup looku
 static int scene_face(struct paint_drawing *drawing, const struct paint_scene *scene, int face);
 static struct scene_image *scene_slot(struct scene_image *table, size_t capacity, const struct img_bitmap *bitmap);
 static void scene_put(struct paint_scene *scene);
+static void scene_holds_release(struct wb_vector *holds);
 
 /*
  * Makes a scene of a list: the list's contents are taken (it is left empty
@@ -107,6 +112,7 @@ paint_scene_make(
 	scene->list = *list;
 	paint_list_init(list);
 	wb_vector_init(&scene->holds, sizeof(struct img_hold *));
+	wb_vector_init(&scene->live_holds, sizeof(struct img_hold *));
 	wb_vector_init(&scene->live, sizeof(struct paint_scene_live));
 	wb_vector_init(&scene->pictures, sizeof(struct paint_scene_picture *));
 	scene->renewable = scene->list.frames.count == 0;
@@ -147,9 +153,9 @@ paint_scene_retain(
 
 /*
  * Lets go of a hold on a scene, from any thread (NULL is nothing).  When
- * no one draws or keeps it any longer, its items go even while renewed
- * scenes still share its arena, frames and pins (theirs are their own);
- * the last hold frees it.
+ * no one draws or keeps it any longer, its items and the pixels of its
+ * live images go even while renewed scenes still share its arena, frames
+ * and pins (theirs are their own); the last hold frees it.
  */
 void
 paint_scene_release(
@@ -171,6 +177,7 @@ paint_scene_release(
 		wb_stats_memory_add(WB_MEMORY_LIST, -(int64_t)bytes);
 		scene->list.stats_bytes -= bytes;
 		wb_vector_release(&scene->list.items);
+		scene_holds_release(&scene->live_holds);
 	}
 
 	/* The hold. */
@@ -182,8 +189,6 @@ static void
 scene_put(
 	struct paint_scene *scene)
 {
-	struct img_hold **hold;
-	size_t index;
 	unsigned refs;
 	int face;
 
@@ -193,11 +198,8 @@ scene_put(
 		return;
 
 	/* The pixels of its images. */
-	for (index = 0; index < scene->holds.count; index++) {
-		hold = wb_vector_at(&scene->holds, index);
-		img_hold_release(*hold);
-	}
-	wb_vector_release(&scene->holds);
+	scene_holds_release(&scene->holds);
+	scene_holds_release(&scene->live_holds);
 	wb_vector_release(&scene->live);
 	scene_pictures_release(scene);
 
@@ -210,6 +212,18 @@ scene_put(
 	if (scene->base != NULL)
 		scene_put(scene->base);
 	free(scene);
+}
+
+/* Lets go of the holds on pixels in a vector (struct img_hold *), which is left empty. */
+static void
+scene_holds_release(
+	struct wb_vector *holds)
+{
+	size_t index;
+
+	for (index = 0; index < holds->count; index++)
+		img_hold_release(*(struct img_hold **)wb_vector_at(holds, index));
+	wb_vector_release(holds);
 }
 
 /*
@@ -295,6 +309,7 @@ paint_scene_renew(
 	scene->users = 1U;
 	paint_list_init(&scene->list);
 	wb_vector_init(&scene->holds, sizeof(struct img_hold *));
+	wb_vector_init(&scene->live_holds, sizeof(struct img_hold *));
 	wb_vector_init(&scene->live, sizeof(struct paint_scene_live));
 	wb_vector_init(&scene->pictures, sizeof(struct paint_scene_picture *));
 	scene->renewable = 1;
@@ -566,6 +581,7 @@ scene_images(
 	size_t index;
 	size_t groups;
 	int error;
+	int pushed;
 
 	/* The table, at least twice as large as the items, a power of two. */
 	capacity = SCENE_IMAGES_MIN;
@@ -622,6 +638,7 @@ scene_images(
 		slot = scene_slot(table, capacity, item->image);
 		if (slot->bitmap != NULL) {
 			item->image = slot->copy;
+			slot->live = slot->live && item->live;
 			continue;
 		}
 
@@ -631,19 +648,29 @@ scene_images(
 			error = ENOMEM;
 			break;
 		}
-		hold = img_hold_retain(item->image);
-		if (hold != NULL) {
-			error = wb_vector_push(&scene->holds, &hold);
-			if (error != 0) {
-				img_hold_release(hold);
-				break;
-			}
-		}
+		slot->hold = img_hold_retain(item->image);
 		*copy = *item->image;
 		copy->hold = NULL;
 		slot->bitmap = item->image;
 		slot->copy = copy;
+		slot->live = item->live;
 		item->image = copy;
+	}
+
+	/*
+	 * The holds, kept by the scene: those of the records only live items show go when no one draws it any longer
+	 * (a scene renewed from it shows pictures it holds itself), the others with the scene.
+	 */
+	for (index = 0; index < capacity; index++) {
+		hold = table[index].hold;
+		if (hold == NULL)
+			continue;
+		pushed = wb_vector_push(table[index].live ? &scene->live_holds : &scene->holds, &hold);
+		if (pushed != 0) {
+			img_hold_release(hold);
+			if (error == 0)
+				error = pushed;
+		}
 	}
 
 	/* The table goes. */

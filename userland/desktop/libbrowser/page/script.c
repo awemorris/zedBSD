@@ -117,6 +117,10 @@ struct page_script {
 /* The most bytes the responses held for a page put away for the history hold together (past it, the page is not shown again as it was). */
 #define SCRIPT_HELD_MAX 1024000U
 
+/* Why script_access_readable refuses a response: the request's mode was same-origin, or the response does not allow the request's origin. */
+#define SCRIPT_REFUSED_MODE	1
+#define SCRIPT_REFUSED_CORS	2
+
 struct script_access {
 	int own;
 	int mode;
@@ -164,6 +168,16 @@ struct page_fetch_request {
 	void *done_context;
 	struct script_access access;
 	struct script_hop hop;
+
+	/*
+	 * What tells the script of a response as it comes (NULL when it asked for none), whether it was told of the
+	 * head (headed), and whether the rest is left to the completion (progress_off: the response is not one the
+	 * script may read, or a part of it was not handed over).
+	 */
+	bind_request_head head;
+	bind_request_chunk chunk;
+	int headed;
+	int progress_off;
 
 	/* The unsafe header names of a hop whose preflight is out (NULL otherwise; the entry's own). */
 	char *names;
@@ -266,6 +280,8 @@ static int script_fetch_sync(void *context, const char *href, struct wb_buffer *
 static void script_fetch_sync_done(void *context, int error, int status, const char *url, const char *headers, const unsigned char *bytes, size_t length, int type);
 static int script_request_sync(void *context, const struct bind_request *request, bind_request_done done, void *done_context);
 static void script_fetch_arrived(void *context, struct net_request *request);
+static void script_fetch_progress(void *context, struct net_request *request);
+static int script_access_readable(struct page *page, const struct script_access *access, const struct script_hop *hop, const char *url, const char *headers, size_t length, int *opaque, int *cors);
 static int script_access_start(struct page *page, const struct bind_request *request, const char *location, struct script_access *access);
 static int script_access_check(struct page *page, const struct script_access *access, const struct script_hop *hop, const char *location, const char *url, const char *headers, size_t length, int *opaque, int *cors);
 static int script_cors_headers(const char *headers, size_t length, int include, struct wb_buffer *out);
@@ -1641,20 +1657,18 @@ script_access_owns(
 }
 
 /*
- * Checks the last response to a script's request against its access: a
- * response of a request whose hops all stayed in its origin is given as it
- * is; any other is made opaque for the no-cors mode (*opaque is 1), refused
- * for the same-origin mode, and otherwise given only when its headers let
- * the request's origin ("null" after a redirect crossed origins) read it
- * (*cors is 1 then, and script_cors_headers() narrows what it reads).
- * url is the response's last URL.  Returns 0 or EACCES.
+ * Judges the last response to a script's request against its access without saying why in the console: a response of
+ * a request whose hops all stayed in its origin is given as it is; any other is made opaque for the no-cors mode
+ * (*opaque is 1), refused for the same-origin mode, and otherwise given only when its headers let the request's origin
+ * ("null" after a redirect crossed origins) read it (*cors is 1 then, and script_cors_headers() narrows what it
+ * reads).  url is the response's last URL.  Returns 0, SCRIPT_REFUSED_MODE (the same-origin mode) or
+ * SCRIPT_REFUSED_CORS.
  */
 static int
-script_access_check(
+script_access_readable(
 	struct page *page,
 	const struct script_access *access,
 	const struct script_hop *hop,
-	const char *location,
 	const char *url,
 	const char *headers,
 	size_t length,
@@ -1672,10 +1686,8 @@ script_access_check(
 		*opaque = 1;
 		return 0;
 	}
-	if (access->mode == BIND_MODE_SAME_ORIGIN) {
-		script_access_refused(page, access, location, "the request's mode is same-origin and it was redirected to another origin");
-		return EACCES;
-	}
+	if (access->mode == BIND_MODE_SAME_ORIGIN)
+		return SCRIPT_REFUSED_MODE;
 	wb_buffer_init(&origin);
 	allowed = script_hop_origin(page, access, hop, &origin) == 0 &&
 	    page_cors_allows_origin(wb_buffer_string(&origin), headers, length, access->include);
@@ -1684,10 +1696,39 @@ script_access_check(
 		*cors = 1;
 		return 0;
 	}
-	script_access_refused(page, access, location, access->include ?
-	    "the response does not allow it with credentials (Access-Control-Allow-Origin, Access-Control-Allow-Credentials)" :
-	    "the response does not allow it (Access-Control-Allow-Origin)");
-	return EACCES;
+	return SCRIPT_REFUSED_CORS;
+}
+
+/*
+ * Checks the last response to a script's request against its access as script_access_readable does, and says in the
+ * console why a response is refused.  location is what the message names.  Returns 0 or EACCES.
+ */
+static int
+script_access_check(
+	struct page *page,
+	const struct script_access *access,
+	const struct script_hop *hop,
+	const char *location,
+	const char *url,
+	const char *headers,
+	size_t length,
+	int *opaque,
+	int *cors)
+{
+	int refused;
+
+	refused = script_access_readable(page, access, hop, url, headers, length, opaque, cors);
+	if (refused == SCRIPT_REFUSED_MODE) {
+		script_access_refused(page, access, location, "the request's mode is same-origin and it was redirected to another origin");
+		return EACCES;
+	}
+	if (refused == SCRIPT_REFUSED_CORS) {
+		script_access_refused(page, access, location, access->include ?
+		    "the response does not allow it with credentials (Access-Control-Allow-Origin, Access-Control-Allow-Credentials)" :
+		    "the response does not allow it (Access-Control-Allow-Origin)");
+		return EACCES;
+	}
+	return 0;
 }
 
 /* Tells whether a header name (name_length bytes) is one of the comma-separated tokens of list. */
@@ -3053,6 +3094,8 @@ script_request(
 			entry->page = page;
 			entry->done = done;
 			entry->done_context = done_context;
+			entry->head = request->head;
+			entry->chunk = request->chunk;
 			entry->access = access;
 			error = script_hop_init(&entry->hop, wb_buffer_string(&location), request);
 			if (error == 0)
@@ -3235,6 +3278,77 @@ script_fetch_arrived(
 }
 
 /*
+ * Tells a script's request of its response as it comes (the loader's progress for the hop sent): the head, once the
+ * response is one the script may read, then its body as far as it has come.  A response the script may not read
+ * (opaque, refused, or a failed check) is left to the completion, which says why; so is everything after a part that
+ * was not handed over (while the page is put away, the completion has the whole).  The script may end the request in a
+ * callback.
+ */
+static void
+script_fetch_progress(
+	void *context,
+	struct net_request *request)
+{
+	struct net_progress progress;
+	struct page_fetch_request *entry;
+	struct wb_buffer exposed;
+	struct page *page;
+	const char *headers;
+	int told;
+	int opaque;
+	int cors;
+	int error;
+
+	/* What came, taken out of the loader's request. */
+	entry = context;
+	page = entry->page;
+	told = 0;
+	net_progress_init(&progress);
+	net_request_take_progress(request, &progress);
+
+	/* A page put away holds the outcome whole (page_bring_back): what came meanwhile is not handed over, nor anything after it. */
+	if (page->put_away)
+		entry->progress_off = 1;
+	if (entry->progress_off || entry->hop.opaque_redirect) {
+		net_progress_release(&progress);
+		return;
+	}
+
+	/* The head, if the response is one the script may read. */
+	if (progress.head) {
+		wb_buffer_init(&exposed);
+		error = script_access_readable(page, &entry->access, &entry->hop, wb_buffer_string(&progress.url),
+		    wb_buffer_string(&progress.headers), progress.headers.length, &opaque, &cors);
+		if (error == 0 && !opaque && cors)
+			error = script_cors_headers(wb_buffer_string(&progress.headers), progress.headers.length, entry->access.include, &exposed);
+		if (error != 0 || opaque) {
+			entry->progress_off = 1;
+			wb_buffer_release(&exposed);
+			net_progress_release(&progress);
+			return;
+		}
+		headers = cors ? wb_buffer_string(&exposed) : wb_buffer_string(&progress.headers);
+		entry->headed = 1;
+		entry->head(entry->done_context, progress.status, wb_buffer_string(&progress.url), headers,
+		    cors ? BIND_RESPONSE_CORS : BIND_RESPONSE_BASIC);
+		wb_buffer_release(&exposed);
+		told = 1;
+
+	}
+
+	/* The body that came, when the script has its head and has not ended the request in its callback (its entry may be gone). */
+	if (!net_request_cancelled(request) && entry->headed && progress.bytes.length != 0) {
+		entry->chunk(entry->done_context, progress.bytes.data, progress.bytes.length);
+		told = 1;
+	}
+	net_progress_release(&progress);
+
+	/* Promise jobs the script's callbacks queued run now, as at the request's end. */
+	if (told)
+		(void)bind_checkpoint(page->window);
+}
+
+/*
  * Ends a script's request with its outcome: its callback hears of it in this task, or, while the page is put away
  * for the history, the outcome is held for page_bring_back.  Past SCRIPT_HELD_MAX held, the page is one not to be
  * shown again: nothing of it is held or fetched any more.  The entry is gone when this returns.
@@ -3381,8 +3495,8 @@ script_fetch_go(
 			error = net_loader_client_send(page_client(entry->page), entry->hop.location, NET_FETCH_SCRIPT_API, &send,
 			    script_preflight_arrived, entry, &entry->request);
 	} else if (error == 0) {
-		error = net_loader_client_send(page_client(entry->page), entry->hop.location, NET_FETCH_SCRIPT_API, &send,
-		    script_fetch_arrived, entry, &entry->request);
+		error = net_loader_client_send_progress(page_client(entry->page), entry->hop.location, NET_FETCH_SCRIPT_API, &send,
+		    script_fetch_arrived, entry->head != NULL ? script_fetch_progress : NULL, entry, &entry->request);
 	}
 	wb_buffer_release(&asked);
 	wb_buffer_release(&names);

@@ -147,6 +147,7 @@ static int http_receive(const struct http_connection *connection, unsigned char 
 static int http_is_web(const char *scheme);
 static int http_header(struct net_cookie_jar *jar, const struct net_url *url, int cookie_context, const char *line, size_t length, struct net_response *response, struct wb_buffer *location, struct http_headers *headers);
 static int http_header_value(const char *line, size_t length, const char *name, const char **value, size_t *value_length);
+static int http_status_line(const char *text, size_t length, int *status, const char **lines);
 static int http_dechunk(const unsigned char *body, size_t length, struct wb_buffer *out);
 static void http_cache_control(const char *value, size_t length, struct net_response *response);
 static int http_find_header(const unsigned char *raw, size_t end, const char *name, const char **value, size_t *value_length);
@@ -1574,25 +1575,18 @@ net_http_parse_response(
 	const unsigned char *body;
 	size_t line_length;
 	size_t body_length;
-	int differs;
 	int error;
 
 	/* The status line: HTTP/1.x, a space, the three digits. */
 	wb_buffer_clear(&response->headers);
+	response->undecoded = 0;
 	text = (const char *)raw->data;
-	if (raw->length < 12U)
-		return EINVAL;
-	differs = strncmp(text, "HTTP/1.", 7);
-	if (differs != 0 || text[8] != ' ')
-		return EINVAL;
-	response->status = (text[9] - '0') * 100 + (text[10] - '0') * 10 + (text[11] - '0');
+	error = http_status_line(text, raw->length, &response->status, &line);
+	if (error != 0)
+		return error;
 
 	/* The headers, a line each, up to the empty line. */
 	end = text + raw->length;
-	newline = memchr(text, '\n', raw->length);
-	if (newline == NULL)
-		return EINVAL;
-	line = newline + 1;
 	memset(&headers, 0, sizeof(headers));
 	error = 0;
 	while (error == 0 && line < end) {
@@ -1643,6 +1637,116 @@ net_http_parse_response(
 		return error;
 
 	/* Succeeded: the response is parsed. */
+	return 0;
+}
+
+/*
+ * Reads the head of a response whose body has not all come: raw is the
+ * response from its status line, and length the bytes of its status line
+ * and header lines with the empty line after them.  The body's decoding
+ * facts go to head, and the header lines (a line each ending in LF, as
+ * net_response keeps them: no Set-Cookie) to headers, which the caller
+ * releases.  No cookie is kept.  Returns 0, EINVAL for a status line that
+ * is not HTTP/1.x with three digits, or EMSGSIZE for headers too large.
+ */
+int
+net_http_parse_head(
+	const struct net_url *url,
+	const unsigned char *raw,
+	size_t length,
+	struct net_http_head *head,
+	struct wb_buffer *headers)
+{
+	struct net_response response;
+	struct wb_buffer location;
+	struct http_headers read;
+	const char *text;
+	const char *line;
+	const char *end;
+	const char *newline;
+	size_t line_length;
+	int error;
+
+	/* The status line. */
+	text = (const char *)raw;
+	error = http_status_line(text, length, &head->status, &line);
+	if (error != 0)
+		return error;
+
+	/* The header lines, up to the empty line. */
+	net_response_init(&response);
+	wb_buffer_init(&location);
+	memset(&read, 0, sizeof(read));
+	end = text + length;
+	error = 0;
+	while (error == 0 && line < end) {
+		newline = memchr(line, '\n', (size_t)(end - line));
+		if (newline == NULL)
+			newline = end;
+		if ((size_t)(newline - text) + 1U > NET_HTTP_MAX_HEADERS) {
+			error = EMSGSIZE;
+			break;
+		}
+		line_length = (size_t)(newline - line);
+		if (line_length > 0 && line[line_length - 1U] == '\r')
+			line_length--;
+		if (line_length == 0)
+			break;
+
+		/* The header, with no jar to keep a cookie in. */
+		error = http_header(NULL, url, 0, line, line_length, &response, &location, &read);
+		line = newline + 1;
+	}
+
+	/* What the body's decoding needs. */
+	head->chunked = read.chunked;
+	head->coding = NET_HTTP_CODING_NONE;
+	if (read.encoding == HTTP_ENCODING_GZIP)
+		head->coding = NET_HTTP_CODING_GZIP;
+	if (read.encoding == HTTP_ENCODING_DEFLATE)
+		head->coding = NET_HTTP_CODING_DEFLATE;
+	head->has_length = read.has_length;
+	head->length = read.content_length;
+
+	/* The header lines go to the caller. */
+	wb_buffer_release(&location);
+	if (error == 0) {
+		wb_buffer_release(headers);
+		*headers = response.headers;
+		wb_buffer_init(&response.headers);
+	}
+	net_response_release(&response);
+	return error;
+}
+
+/*
+ * Reads the status line of a response (HTTP/1.x, a space, three digits) from
+ * the first length bytes of text: the status, and where the header lines
+ * begin.  Returns 0 or EINVAL.
+ */
+static int
+http_status_line(
+	const char *text,
+	size_t length,
+	int *status,
+	const char **lines)
+{
+	const char *newline;
+	int differs;
+
+	/* HTTP/1.x, a space, the three digits. */
+	if (length < 12U)
+		return EINVAL;
+	differs = strncmp(text, "HTTP/1.", 7);
+	if (differs != 0 || text[8] != ' ')
+		return EINVAL;
+	*status = (text[9] - '0') * 100 + (text[10] - '0') * 10 + (text[11] - '0');
+
+	/* The line's end: the header lines begin after it. */
+	newline = memchr(text, '\n', length);
+	if (newline == NULL)
+		return EINVAL;
+	*lines = newline + 1;
 	return 0;
 }
 
@@ -2018,6 +2122,7 @@ http_decode_body(
 	if (encoding == HTTP_ENCODING_GZIP) {
 		if (length < 18U || bytes[0] != 0x1fU || bytes[1] != 0x8bU || bytes[2] != 8U) {
 			wb_buffer_release(&decoded);
+			response->undecoded = 1;
 			return 0;
 		}
 		flags = bytes[3];
@@ -2038,6 +2143,7 @@ http_decode_body(
 			position += 2U;
 		if (position >= length) {
 			wb_buffer_release(&decoded);
+			response->undecoded = 1;
 			return 0;
 		}
 		error = http_inflate(bytes + position, length - position, -MAX_WBITS, &decoded);
@@ -2053,6 +2159,7 @@ http_decode_body(
 	/* A body that is no stream stays as it came. */
 	if (error == EINVAL) {
 		wb_buffer_release(&decoded);
+		response->undecoded = 1;
 		return 0;
 	}
 	if (error != 0) {

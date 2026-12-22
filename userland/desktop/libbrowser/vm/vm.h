@@ -1132,6 +1132,7 @@ int vm_heap_add_tracer(struct vm_heap *heap, vm_tracer tracer, void *context);
 void vm_heap_remove_tracer(struct vm_heap *heap, vm_tracer tracer, void *context);
 struct vm_cell *vm_heap_find_cell(struct vm_heap *heap, uintptr_t word);
 void vm_heap_stats(const struct vm_heap *heap, struct vm_heap_stats *stats);
+int vm_heap_has_room(struct vm_heap *heap, size_t size, int collect);
 
 /* The write barrier's slow paths, the cells traced whole, and the check of the barrier (heap.c). */
 void vm_heap_barrier_card(struct vm_heap *heap, struct vm_cell *owner);

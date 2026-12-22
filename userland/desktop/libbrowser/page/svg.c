@@ -348,6 +348,71 @@ struct svg_row_context {
 	const struct svg_source *source;
 };
 
+/* The most layers a recording keeps open at once (a layer's frame stays open while what it holds is drawn). */
+#define SVG_RECORD_LAYERS	(SVG_CLIP_DEPTH + SVG_FADE_DEPTH + 8)
+
+/*
+ * A shape of the picture being recorded: where its points and subpath
+ * starts are in the record's arrays, its rule, its straight color and its
+ * alpha (not yet rounded to a byte), the layer it was drawn on, and the
+ * pixels it may cover ([left, right) by [top, bottom)).
+ */
+struct svg_rshape {
+	size_t first_point;
+	size_t first_start;
+	uint32_t point_count;
+	uint32_t start_count;
+	int evenodd;
+	uint32_t color;
+	float alpha;
+	int frame;
+	int left;
+	int top;
+	int right;
+	int bottom;
+};
+
+/* A layer being recorded: the number of shapes when it was made, and whether it is still being drawn. */
+struct svg_rframe {
+	size_t first;
+	int open;
+};
+
+/*
+ * A picture being recorded (svg_sink_record): the shapes drawn so far, with
+ * their points (x, y pairs) and subpath starts (each from its shape's first
+ * point), and the layers (frame 0 is the picture itself).  ineligible is set
+ * by what cannot be recorded, error by memory that could not be had.
+ */
+struct svg_record {
+	int width;
+	int height;
+	struct svg_rshape *shapes;
+	size_t shape_count;
+	size_t shape_capacity;
+	float *points;
+	size_t point_count;
+	size_t point_capacity;
+	uint32_t *starts;
+	size_t start_count;
+	size_t start_capacity;
+	struct svg_rframe *frames;
+	size_t frame_count;
+	size_t frame_capacity;
+	size_t open_count;
+	int ineligible;
+	int error;
+};
+
+/* What a coverage scan keeps of a shape's extent (svg_coverage_row). */
+struct svg_coverage_context {
+	float *cover;
+	int left;
+	int top;
+	int width;
+	int height;
+};
+
 /* One edge for the scanline: its upper end first, and its direction. */
 struct svg_edge {
 	float x0;
@@ -445,6 +510,12 @@ static int svg_cpu_apart(struct svg_canvas *canvas, const struct svg_canvas *mod
 static void svg_cpu_drop(struct svg_canvas *layer);
 static int svg_cpu_fill(struct svg_canvas *canvas, const struct svg_shape *shape, uint32_t color, float alpha, enum svg_rule rule, const struct svg_source *source);
 static void svg_cpu_row(void *context, int row, const float *coverage);
+static int svg_record_fill(struct svg_canvas *canvas, const struct svg_shape *shape, uint32_t color, float alpha, enum svg_rule rule, const struct svg_source *source);
+static int svg_record_apart(struct svg_canvas *layer, const struct svg_canvas *model);
+static int svg_record_join(struct svg_canvas *canvas, const struct svg_canvas *layer, const struct svg_canvas *mask, float opacity);
+static void svg_record_drop(struct svg_canvas *layer);
+static void svg_style_start(const struct dom_element *svg, const struct page_svg_paint *paint, int stretch, struct svg_run *run, struct svg_style *style);
+static void svg_coverage_row(void *context, int row, const float *coverage);
 static int svg_scan(int width, int height, float *coverage, const struct svg_shape *shape, enum svg_rule rule, void (*emit)(void *context, int row, const float *coverage), void *context);
 static int svg_size(const struct dom_element *svg, int out_width, int out_height, int stretch, const struct page_svg_paint *paint, struct svg_frame *frame);
 static int svg_visit(struct svg_run *run);
@@ -463,6 +534,14 @@ static const struct svg_sink svg_sink_cpu = {
 	svg_cpu_apart,
 	svg_cpu_join,
 	svg_cpu_drop
+};
+
+/* The sink that records the shapes of a picture. */
+static const struct svg_sink svg_sink_record = {
+	svg_record_fill,
+	svg_record_apart,
+	svg_record_join,
+	svg_record_drop
 };
 
 /*
@@ -756,6 +835,88 @@ svg_size(
 }
 
 /*
+ * Sets up what a drawing of an svg starts from: the run's styling (the page's
+ * engine and the root's own style, with scratch styles the caller frees), and
+ * the root's style (the initial one, the page's settled color, fill and
+ * stroke, and the presentation attributes of the root itself).
+ */
+static void
+svg_style_start(
+	const struct dom_element *svg,
+	const struct page_svg_paint *paint,
+	int stretch,
+	struct svg_run *run,
+	struct svg_style *style)
+{
+	/* The SVG elements are styled by the page's engine, from the root's own style. */
+	if (paint != NULL && paint->css != NULL && paint->style != NULL) {
+		run->css = paint->css;
+		run->root_style = paint->style;
+		run->root = svg;
+		run->scratch = malloc(2U * sizeof(*run->scratch));
+	}
+
+	/* The initial style: black fill, opaque. */
+	style->fill = 0xff000000U;
+	style->fill_none = 0;
+	style->fill_opacity = 1.0f;
+	style->opacity = 1.0f;
+	style->rule = SVG_NONZERO;
+	style->stroke = 0xff000000U;
+	style->stroke_none = 1;
+	style->stroke_width = 1.0f;
+	style->stroke_opacity = 1.0f;
+	style->stroke_cap = 0;
+	style->stroke_join = 0;
+	style->stroke_miterlimit = 4.0f;
+	style->color = 0xff000000U;
+	style->fill_current = 0;
+	style->stroke_current = 0;
+	style->font_size = 16.0f;
+	style->font_weight = 400;
+	style->monospace = 0;
+	style->anchor = 0;
+	style->baseline = SVG_BASELINE_AUTO;
+	style->align = SVG_BASELINE_AUTO;
+	style->invisible = 0;
+	style->fill_ref[0] = '\0';
+	style->stroke_ref[0] = '\0';
+	style->fill_fallback = 0;
+	style->stroke_fallback = 0;
+	style->css = run->scratch != NULL ? run->root_style : NULL;
+
+	/* The page's CSS has settled the root's color, fill and stroke; the rest of its presentation attributes are read here. */
+	if (paint != NULL) {
+		int hidden_root;
+
+		style->color = paint->color;
+		style->fill = paint->fill;
+		style->fill_none = paint->fill_kind == CSS_PAINT_NONE;
+		style->fill_current = paint->fill_kind == CSS_PAINT_CURRENT;
+		style->stroke = paint->stroke;
+		style->stroke_none = paint->stroke_kind == CSS_PAINT_NONE;
+		style->stroke_current = paint->stroke_kind == CSS_PAINT_CURRENT;
+		if (paint->font_size > 0.0f)
+			style->font_size = paint->font_size;
+		if (paint->font_weight > 0)
+			style->font_weight = paint->font_weight;
+		style->monospace = paint->monospace;
+		hidden_root = 0;
+		svg_style_read(svg, style, &hidden_root, 1);
+
+		/* An image's root opacity is its computed one. */
+		if (stretch && paint->style != NULL)
+			style->opacity = paint->style->opacity;
+	} else {
+		int hidden_root;
+
+		/* An image's root is read in full. */
+		hidden_root = 0;
+		svg_style_read(svg, style, &hidden_root, 0);
+	}
+}
+
+/*
  * Draws an svg into a bitmap (page_svg_render), or with a hit test's run finds what is drawn at its point (page_svg_hit).
  * Drawn at another size with stretch, a picture with no viewBox is stretched from its own size, as an image is.
  */
@@ -839,72 +1000,7 @@ svg_render(
 		}
 	}
 
-	/* The SVG elements are styled by the page's engine, from the root's own style. */
-	if (paint != NULL && paint->css != NULL && paint->style != NULL) {
-		run.css = paint->css;
-		run.root_style = paint->style;
-		run.root = svg;
-		run.scratch = malloc(2U * sizeof(*run.scratch));
-	}
-
-	/* The initial style: black fill, opaque. */
-	style.fill = 0xff000000U;
-	style.fill_none = 0;
-	style.fill_opacity = 1.0f;
-	style.opacity = 1.0f;
-	style.rule = SVG_NONZERO;
-	style.stroke = 0xff000000U;
-	style.stroke_none = 1;
-	style.stroke_width = 1.0f;
-	style.stroke_opacity = 1.0f;
-	style.stroke_cap = 0;
-	style.stroke_join = 0;
-	style.stroke_miterlimit = 4.0f;
-	style.color = 0xff000000U;
-	style.fill_current = 0;
-	style.stroke_current = 0;
-	style.font_size = 16.0f;
-	style.font_weight = 400;
-	style.monospace = 0;
-	style.anchor = 0;
-	style.baseline = SVG_BASELINE_AUTO;
-	style.align = SVG_BASELINE_AUTO;
-	style.invisible = 0;
-	style.fill_ref[0] = '\0';
-	style.stroke_ref[0] = '\0';
-	style.fill_fallback = 0;
-	style.stroke_fallback = 0;
-	style.css = run.scratch != NULL ? run.root_style : NULL;
-
-	/* The page's CSS has settled the root's color, fill and stroke; the rest of its presentation attributes are read here. */
-	if (paint != NULL) {
-		int hidden_root;
-
-		style.color = paint->color;
-		style.fill = paint->fill;
-		style.fill_none = paint->fill_kind == CSS_PAINT_NONE;
-		style.fill_current = paint->fill_kind == CSS_PAINT_CURRENT;
-		style.stroke = paint->stroke;
-		style.stroke_none = paint->stroke_kind == CSS_PAINT_NONE;
-		style.stroke_current = paint->stroke_kind == CSS_PAINT_CURRENT;
-		if (paint->font_size > 0.0f)
-			style.font_size = paint->font_size;
-		if (paint->font_weight > 0)
-			style.font_weight = paint->font_weight;
-		style.monospace = paint->monospace;
-		hidden_root = 0;
-		svg_style_read(svg, &style, &hidden_root, 1);
-
-		/* An image's root opacity is its computed one. */
-		if (stretch && paint->style != NULL)
-			style.opacity = paint->style->opacity;
-	} else {
-		int hidden_root;
-
-		/* An image's root is read in full. */
-		hidden_root = 0;
-		svg_style_read(svg, &style, &hidden_root, 0);
-	}
+	svg_style_start(svg, paint, stretch, &run, &style);
 
 	/* The children, in document order; the root's opacity (an image's) fades the whole picture at the end (a hit test's is not faded). */
 	root_opacity = style.opacity;
@@ -5627,6 +5723,617 @@ svg_cpu_drop(
 	free(layer->coverage);
 	layer->pixels = NULL;
 	layer->coverage = NULL;
+}
+
+/* Grows an array of elements to hold at least needed of them (doubling); ENOMEM when it cannot. */
+static int
+svg_record_grow(
+	void **array,
+	size_t *capacity,
+	size_t needed,
+	size_t element)
+{
+	void *grown;
+	size_t size;
+
+	if (needed <= *capacity)
+		return 0;
+	size = *capacity != 0U ? *capacity : 8U;
+	while (size < needed)
+		size *= 2U;
+	grown = realloc(*array, size * element);
+	if (grown == NULL)
+		return ENOMEM;
+	*array = grown;
+	*capacity = size;
+	return 0;
+}
+
+/* Lets the shapes from the index on go, with their points and subpath starts (the last ones made). */
+static void
+svg_record_cut(
+	struct svg_record *record,
+	size_t first)
+{
+	if (first >= record->shape_count)
+		return;
+	record->point_count = record->shapes[first].first_point;
+	record->start_count = record->shapes[first].first_start;
+	record->shape_count = first;
+}
+
+/* Whether the pixels any two of the shapes may cover are shared. */
+static int
+svg_record_overlap(
+	const struct svg_rshape *shapes,
+	size_t count)
+{
+	size_t first;
+	size_t second;
+
+	for (first = 0; first < count; first++) {
+		for (second = first + 1U; second < count; second++) {
+			if (shapes[first].left < shapes[second].right && shapes[second].left < shapes[first].right &&
+			    shapes[first].top < shapes[second].bottom && shapes[second].top < shapes[first].bottom)
+				return 1;
+		}
+	}
+	return 0;
+}
+
+/*
+ * Folds an opacity into the alpha of the shapes from the index on, the
+ * layer or picture they make being composited with it: possible for one
+ * shape, or for a few whose pixels do not meet (so that no pixel has two of
+ * them to composite first).
+ *
+ * Returns 0, or ECANCELED with ineligible set when the shapes cannot be
+ * recorded so.
+ */
+static int
+svg_record_fade(
+	struct svg_record *record,
+	size_t first,
+	float opacity)
+{
+	size_t count;
+	size_t index;
+
+	if (!(opacity > 0.0f)) {
+		svg_record_cut(record, first);
+		return 0;
+	}
+	count = record->shape_count - first;
+	if (opacity >= 1.0f || count == 0U)
+		return 0;
+	if (count > 1U && (count > PAGE_SVG_FOLD_MAX || svg_record_overlap(&record->shapes[first], count))) {
+		record->ineligible = 1;
+		return ECANCELED;
+	}
+	for (index = first; index < record->shape_count; index++)
+		record->shapes[index].alpha *= opacity;
+	return 0;
+}
+
+/* The recording sink's fill: puts a single-color shape, its extent and its subpaths among the record's. */
+static int
+svg_record_fill(
+	struct svg_canvas *canvas,
+	const struct svg_shape *shape,
+	uint32_t color,
+	float alpha,
+	enum svg_rule rule,
+	const struct svg_source *source)
+{
+	struct svg_record *record;
+	struct svg_rshape *added;
+	size_t first;
+	size_t last;
+	size_t point;
+	size_t next;
+	size_t index;
+	uint32_t starts;
+	float x_min;
+	float x_max;
+	float y_min;
+	float y_max;
+	float shape_alpha;
+	int edges;
+
+	record = canvas->record;
+	if (record->ineligible)
+		return ECANCELED;
+
+	/* A gradient or an image paints per pixel from its source. */
+	if (source != NULL) {
+		record->ineligible = 1;
+		return ECANCELED;
+	}
+
+	/* Nothing seen: a transparent color or alpha. */
+	if ((color >> 24) == 0U || !(alpha > 0.0f))
+		return 0;
+
+	/* A page's svg cannot be trusted to give points that a pixel's coordinate comes of. */
+	for (index = 0; index < shape->count; index++) {
+		if (!isfinite(shape->points[index].x) || !isfinite(shape->points[index].y)) {
+			record->ineligible = 1;
+			return ECANCELED;
+		}
+	}
+
+	/* The extent: the edges the scan crosses (the horizontal ones are not), clamped to the picture. */
+	x_min = 1.0e30f;
+	x_max = -1.0e30f;
+	y_min = 1.0e30f;
+	y_max = -1.0e30f;
+	edges = 0;
+	starts = 0;
+	first = 0;
+	while (first < shape->count) {
+		last = first + 1U;
+		while (last < shape->count && !shape->points[last].begin)
+			last++;
+		starts++;
+		for (point = first; point < last; point++) {
+			next = point + 1U;
+			if (next >= last)
+				next = first;
+			if (shape->points[point].y == shape->points[next].y)
+				continue;
+			edges = 1;
+			if (shape->points[point].x < x_min)
+				x_min = shape->points[point].x;
+			if (shape->points[next].x < x_min)
+				x_min = shape->points[next].x;
+			if (shape->points[point].x > x_max)
+				x_max = shape->points[point].x;
+			if (shape->points[next].x > x_max)
+				x_max = shape->points[next].x;
+			if (shape->points[point].y < y_min)
+				y_min = shape->points[point].y;
+			if (shape->points[next].y < y_min)
+				y_min = shape->points[next].y;
+			if (shape->points[point].y > y_max)
+				y_max = shape->points[point].y;
+			if (shape->points[next].y > y_max)
+				y_max = shape->points[next].y;
+		}
+		first = last;
+	}
+	if (!edges)
+		return 0;
+	if (x_min < 0.0f)
+		x_min = 0.0f;
+	if (x_max > (float)record->width)
+		x_max = (float)record->width;
+	if (y_min < 0.0f)
+		y_min = 0.0f;
+	if (y_max > (float)record->height)
+		y_max = (float)record->height;
+	if (!(x_min < x_max) || !(y_min < y_max))
+		return 0;
+
+	/* What a picture holds. */
+	if (record->shape_count >= PAGE_SVG_SHAPES_MAX || shape->count > PAGE_SVG_POINTS_MAX - record->point_count) {
+		record->ineligible = 1;
+		return ECANCELED;
+	}
+	if (svg_record_grow((void **)&record->shapes, &record->shape_capacity, record->shape_count + 1U, sizeof(*record->shapes)) != 0 ||
+	    svg_record_grow((void **)&record->points, &record->point_capacity, (record->point_count + shape->count) * 2U, sizeof(*record->points)) != 0 ||
+	    svg_record_grow((void **)&record->starts, &record->start_capacity, record->start_count + starts, sizeof(*record->starts)) != 0) {
+		record->error = 1;
+		return ENOMEM;
+	}
+
+	/* The shape, drawn in order. */
+	shape_alpha = (float)(color >> 24) / 255.0f * alpha;
+	if (shape_alpha > 1.0f)
+		shape_alpha = 1.0f;
+	added = &record->shapes[record->shape_count];
+	added->first_point = record->point_count;
+	added->first_start = record->start_count;
+	added->point_count = (uint32_t)shape->count;
+	added->start_count = starts;
+	added->evenodd = rule == SVG_EVENODD;
+	added->color = color & 0x00ffffffU;
+	added->alpha = shape_alpha;
+	added->frame = canvas->frame;
+	added->left = (int)floorf(x_min);
+	added->right = (int)ceilf(x_max);
+	added->top = (int)floorf(y_min);
+	added->bottom = (int)ceilf(y_max);
+	starts = 0;
+	for (index = 0; index < shape->count; index++) {
+		record->points[(record->point_count + index) * 2U] = shape->points[index].x;
+		record->points[(record->point_count + index) * 2U + 1U] = shape->points[index].y;
+		if (index == 0U || shape->points[index].begin)
+			record->starts[record->start_count + starts++] = (uint32_t)index;
+	}
+	record->point_count += shape->count;
+	record->start_count += starts;
+	record->shape_count++;
+	return 0;
+}
+
+/* The recording sink's apart: opens a layer (it has no pixels), and the frame it holds the shapes drawn on it in. */
+static int
+svg_record_apart(
+	struct svg_canvas *layer,
+	const struct svg_canvas *model)
+{
+	struct svg_record *record;
+
+	layer->width = model->width;
+	layer->height = model->height;
+	layer->run = model->run;
+	layer->sink = model->sink;
+	layer->record = model->record;
+	layer->top = model->height;
+	layer->bottom = 0;
+	layer->pixels = NULL;
+	layer->coverage = NULL;
+	layer->frame = -1;
+	record = model->record;
+	if (record->ineligible)
+		return ECANCELED;
+	if (record->open_count > SVG_RECORD_LAYERS) {
+		record->ineligible = 1;
+		return ECANCELED;
+	}
+	if (svg_record_grow((void **)&record->frames, &record->frame_capacity, record->frame_count + 1U, sizeof(*record->frames)) != 0) {
+		record->error = 1;
+		return ENOMEM;
+	}
+	record->frames[record->frame_count].first = record->shape_count;
+	record->frames[record->frame_count].open = 1;
+	layer->frame = (int)record->frame_count;
+	record->frame_count++;
+	record->open_count++;
+	return 0;
+}
+
+/* The recording sink's join: the layer's shapes become the canvas's, the opacity folded into their alpha. */
+static int
+svg_record_join(
+	struct svg_canvas *canvas,
+	const struct svg_canvas *layer,
+	const struct svg_canvas *mask,
+	float opacity)
+{
+	struct svg_record *record;
+	size_t first;
+	size_t index;
+	int error;
+
+	record = canvas->record;
+	if (record->ineligible)
+		return ECANCELED;
+
+	/* A clip is not recorded. */
+	if (mask != NULL) {
+		record->ineligible = 1;
+		return ECANCELED;
+	}
+	if (layer->frame <= 0 || (size_t)layer->frame >= record->frame_count || !record->frames[layer->frame].open) {
+		record->ineligible = 1;
+		return ECANCELED;
+	}
+	first = record->frames[layer->frame].first;
+	error = svg_record_fade(record, first, opacity);
+	if (error != 0)
+		return error;
+	for (index = first; index < record->shape_count; index++)
+		record->shapes[index].frame = canvas->frame;
+	record->frames[layer->frame].open = 0;
+	record->open_count--;
+	return 0;
+}
+
+/* The recording sink's drop: closes a layer, and lets the shapes of one not joined go, and the closed layers at the end of the stack. */
+static void
+svg_record_drop(
+	struct svg_canvas *layer)
+{
+	struct svg_record *record;
+
+	record = layer->record;
+	if (record != NULL && layer->frame > 0 && (size_t)layer->frame < record->frame_count && record->frames[layer->frame].open) {
+		svg_record_cut(record, record->frames[layer->frame].first);
+		record->frames[layer->frame].open = 0;
+		record->open_count--;
+	}
+	layer->frame = -1;
+	while (record != NULL && record->frame_count > 1U && !record->frames[record->frame_count - 1U].open)
+		record->frame_count--;
+}
+
+/* Lets what a record holds go (a picture takes the points and starts it keeps). */
+static void
+svg_record_free(
+	struct svg_record *record)
+{
+	free(record->shapes);
+	free(record->points);
+	free(record->starts);
+	free(record->frames);
+}
+
+/* The key of a shape: its extent, rule, points and subpath starts, not its color (FNV-1a). */
+static uint64_t
+svg_record_key(
+	const struct page_svg_shape *shape)
+{
+	uint64_t hash;
+	int extent[4];
+
+	extent[0] = shape->left;
+	extent[1] = shape->top;
+	extent[2] = shape->right;
+	extent[3] = shape->bottom;
+	hash = 14695981039346656037ULL;
+	hash = svg_hash_bytes(hash, extent, sizeof(extent));
+	hash = svg_hash_bytes(hash, &shape->outline.evenodd, sizeof(shape->outline.evenodd));
+	hash = svg_hash_bytes(hash, &shape->outline.point_count, sizeof(shape->outline.point_count));
+	hash = svg_hash_bytes(hash, shape->outline.points, (size_t)shape->outline.point_count * 2U * sizeof(float));
+	hash = svg_hash_bytes(hash, shape->outline.starts, (size_t)shape->outline.subpath_count * sizeof(uint32_t));
+	return hash;
+}
+
+/*
+ * Records an inline svg as page_svg_render draws it at a width and height:
+ * the same walk, its fills going to the record instead of to pixels.
+ *
+ * Returns 0 and the picture, ENOTSUP when the svg cannot be recorded (the
+ * caller draws it with page_svg_render), EINVAL for an svg with no area, or
+ * ENOMEM.
+ */
+int
+page_svg_record(
+	const struct dom_element *svg,
+	int width,
+	int height,
+	const struct page_svg_paint *paint,
+	struct page_svg_picture **picture)
+{
+	struct svg_canvas canvas;
+	struct svg_run run;
+	struct svg_frame frame;
+	struct svg_style style;
+	struct svg_record record;
+	struct page_svg_picture *made;
+	struct page_svg_shape *shapes;
+	uint64_t area;
+	uint64_t limit;
+	size_t index;
+	size_t count;
+	float root_opacity;
+	uint32_t alpha_byte;
+	int error;
+
+	*picture = NULL;
+	error = svg_size(svg, width, height, 0, paint, &frame);
+	if (error != 0)
+		return error;
+	svg_view_width = frame.view_width;
+	svg_view_height = frame.view_height;
+
+	memset(&record, 0, sizeof(record));
+	record.width = frame.pixel_width;
+	record.height = frame.pixel_height;
+	record.frames = malloc(sizeof(*record.frames));
+	if (record.frames == NULL)
+		return ENOMEM;
+	record.frames[0].first = 0;
+	record.frames[0].open = 1;
+	record.frame_count = 1;
+	record.frame_capacity = 1;
+	record.open_count = 1;
+
+	/* The same canvas as the drawing's, with no pixels. */
+	memset(&run, 0, sizeof(run));
+	run.text = paint != NULL ? paint->text : NULL;
+	canvas.run = &run;
+	canvas.width = frame.pixel_width;
+	canvas.height = frame.pixel_height;
+	canvas.top = frame.pixel_height;
+	canvas.bottom = 0;
+	canvas.pixels = NULL;
+	canvas.coverage = NULL;
+	canvas.sink = &svg_sink_record;
+	canvas.record = &record;
+	canvas.frame = 0;
+	svg_style_start(svg, paint, 0, &run, &style);
+	root_opacity = style.opacity;
+	style.opacity = 1.0f;
+	error = 0;
+	if (!svg_draws_nothing(svg) && root_opacity > 0.0f)
+		error = svg_walk(&canvas, &svg->node, &frame.matrix, &style, 0);
+	free(run.scratch);
+	run.scratch = NULL;
+
+	/* Whether it could be recorded: by the flags, not by what the walk returned. */
+	if (record.error || error == ENOMEM) {
+		svg_record_free(&record);
+		return ENOMEM;
+	}
+	if (error == 0 && !record.ineligible)
+		error = svg_record_fade(&record, 0, root_opacity);
+	if (record.ineligible || error != 0) {
+		svg_record_free(&record);
+		wb_stats_add(WB_STAT_SVG_FALLBACK_COUNT, 1);
+		return ENOTSUP;
+	}
+
+	/* The pixels the shapes' masks cover must stay a few times the picture's own. */
+	area = 0;
+	for (index = 0; index < record.shape_count; index++)
+		area += (uint64_t)(record.shapes[index].right - record.shapes[index].left) *
+		    (uint64_t)(record.shapes[index].bottom - record.shapes[index].top);
+	limit = (uint64_t)PAGE_SVG_MASK_AREA_FACTOR * (uint64_t)record.width * (uint64_t)record.height;
+	if (limit > PAGE_SVG_MASK_AREA_MAX)
+		limit = PAGE_SVG_MASK_AREA_MAX;
+	if (area > limit) {
+		svg_record_free(&record);
+		wb_stats_add(WB_STAT_SVG_FALLBACK_COUNT, 1);
+		return ENOTSUP;
+	}
+
+	/* The picture: the shapes with their alpha rounded to a byte (one that rounds to none is no shape), and their keys. */
+	made = calloc(1, sizeof(*made));
+	shapes = calloc(record.shape_count != 0U ? record.shape_count : 1U, sizeof(*shapes));
+	if (made == NULL || shapes == NULL) {
+		free(made);
+		free(shapes);
+		svg_record_free(&record);
+		return ENOMEM;
+	}
+	count = 0;
+	for (index = 0; index < record.shape_count; index++) {
+		const struct svg_rshape *shape;
+
+		shape = &record.shapes[index];
+		alpha_byte = (uint32_t)(shape->alpha * 255.0f + 0.5f);
+		if (alpha_byte == 0U)
+			continue;
+		if (alpha_byte > 255U)
+			alpha_byte = 255U;
+		shapes[count].outline.points = record.points + shape->first_point * 2U;
+		shapes[count].outline.starts = record.starts + shape->first_start;
+		shapes[count].outline.point_count = shape->point_count;
+		shapes[count].outline.subpath_count = shape->start_count;
+		shapes[count].outline.evenodd = shape->evenodd;
+		shapes[count].color = (alpha_byte << 24) | shape->color;
+		shapes[count].clip_count = 0;
+		shapes[count].left = shape->left;
+		shapes[count].top = shape->top;
+		shapes[count].right = shape->right;
+		shapes[count].bottom = shape->bottom;
+		shapes[count].key = svg_record_key(&shapes[count]);
+		count++;
+	}
+	made->refs = 1;
+	made->width = record.width;
+	made->height = record.height;
+	made->shapes = shapes;
+	made->shape_count = count;
+	made->points = record.points;
+	made->starts = record.starts;
+	free(record.shapes);
+	free(record.frames);
+	*picture = made;
+	wb_stats_add(WB_STAT_SVG_RECORD_COUNT, 1);
+	return 0;
+}
+
+/* Takes one more reference to a picture. */
+void
+page_svg_picture_retain(
+	struct page_svg_picture *picture)
+{
+	picture->refs++;
+}
+
+/* Lets one reference to a picture go; the last frees it. */
+void
+page_svg_picture_release(
+	struct page_svg_picture *picture)
+{
+	if (picture == NULL || --picture->refs != 0U)
+		return;
+	free((void *)picture->shapes);
+	free((void *)picture->clips);
+	free((void *)picture->parts);
+	free(picture->points);
+	free(picture->starts);
+	free(picture);
+}
+
+/* Keeps the row of a coverage scan that is in a shape's extent. */
+static void
+svg_coverage_row(
+	void *context,
+	int row,
+	const float *coverage)
+{
+	struct svg_coverage_context *keep;
+
+	keep = context;
+	if (row < keep->top || row >= keep->top + keep->height)
+		return;
+	memcpy(&keep->cover[(size_t)(row - keep->top) * (size_t)keep->width], &coverage[keep->left], (size_t)keep->width * sizeof(float));
+}
+
+/*
+ * Makes the coverage of a picture's shape: a bitmap of its extent whose
+ * pixels are 0x00ffffff with the coverage (the scan page_svg_render fills
+ * with) in the alpha.  A shape that is drawn through clips is refused
+ * (EINVAL): the pictures made so far have none.
+ *
+ * Returns 0, EINVAL, or ENOMEM.
+ */
+int
+page_svg_coverage(
+	const struct page_svg_picture *picture,
+	const struct page_svg_shape *shape,
+	struct img_bitmap *mask)
+{
+	struct svg_coverage_context keep;
+	struct svg_shape outline;
+	float *line;
+	size_t index;
+	size_t pixel_count;
+	uint32_t alpha;
+	int error;
+
+	if (shape->clip_count != 0)
+		return EINVAL;
+	keep.left = shape->left;
+	keep.top = shape->top;
+	keep.width = shape->right - shape->left;
+	keep.height = shape->bottom - shape->top;
+	pixel_count = (size_t)keep.width * (size_t)keep.height;
+	keep.cover = calloc(pixel_count != 0U ? pixel_count : 1U, sizeof(float));
+	line = calloc((size_t)picture->width + 2U, sizeof(float));
+	outline.points = calloc(shape->outline.point_count != 0U ? shape->outline.point_count : 1U, sizeof(*outline.points));
+	outline.count = shape->outline.point_count;
+	outline.capacity = shape->outline.point_count;
+	if (keep.cover == NULL || line == NULL || outline.points == NULL) {
+		free(keep.cover);
+		free(line);
+		free(outline.points);
+		return ENOMEM;
+	}
+
+	/* The same scan as the drawing's, over the shape's own points. */
+	for (index = 0; index < shape->outline.point_count; index++) {
+		outline.points[index].x = shape->outline.points[index * 2U];
+		outline.points[index].y = shape->outline.points[index * 2U + 1U];
+	}
+	for (index = 0; index < shape->outline.subpath_count; index++)
+		outline.points[shape->outline.starts[index]].begin = 1;
+	error = svg_scan(picture->width, picture->height, line, &outline, shape->outline.evenodd ? SVG_EVENODD : SVG_NONZERO,
+	    svg_coverage_row, &keep);
+	free(line);
+	free(outline.points);
+	if (error == 0)
+		error = img_bitmap_create(mask, keep.width, keep.height);
+	if (error != 0) {
+		free(keep.cover);
+		return error;
+	}
+	for (index = 0; index < pixel_count; index++) {
+		float cover;
+
+		cover = keep.cover[index];
+		if (cover > 1.0f)
+			cover = 1.0f;
+		alpha = (uint32_t)(cover * 255.0f + 0.5f);
+		mask->pixels[index] = (alpha << 24) | 0x00ffffffU;
+	}
+	free(keep.cover);
+	wb_stats_add(WB_STAT_SVG_MASK_PIXELS, (int64_t)pixel_count);
+	return 0;
 }
 
 /* Counts one more element visited; 0 when the picture has visited its share. */

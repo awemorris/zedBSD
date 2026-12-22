@@ -514,6 +514,7 @@ static void view_stats_put(struct browser_stats *stats, const char *name, int64_
 static int view_pixels(const uint32_t *pixels, unsigned width, unsigned height, size_t stride);
 static int view_target(const struct browser_target *target);
 static uint64_t view_clock(void);
+static double view_since(uint64_t epoch);
 static int view_navigate(struct browser_view *view, const char *path, int step, size_t history_index, const char *referrer, int policy, const char *initiator);
 static int view_follow(struct browser_view *view, const char *target, int from_page, const char *referrer, int policy, const char *initiator);
 static void view_script_navigation(struct browser_view *view);
@@ -1273,9 +1274,10 @@ browser_view_resize_scaled(
 	view->width = width;
 	view->height = height;
 
-	/* A change of scale keeps the place the view shows: its scroll counts device pixels. */
+	/* A change of scale keeps the place the view shows: its scroll, and the shift past an end, count device pixels. */
 	if (scale != view->device_scale && view->device_scale > 0.0) {
 		view->scroll_y = (layout_unit)((double)view->scroll_y * scale / view->device_scale);
+		view->overscroll_y = (layout_unit)((double)view->overscroll_y * scale / view->device_scale);
 		view->resized = 1;
 	}
 	view->device_scale = scale;
@@ -1428,7 +1430,7 @@ browser_view_document_height(
 	windowed = view_front_window(view);
 	if (windowed) {
 		shown = view_front_snapshot(view);
-		return shown->document_height;
+		return shown->document_height * view_front_scale_ratio(view);
 	}
 
 	/* No page is no height. */
@@ -1445,6 +1447,29 @@ browser_view_document_height(
 }
 
 /*
+ * Reports a wait in milliseconds as a whole number of them, rounded up so a
+ * timer is not reached a little early and waited for again in a busy loop
+ * (a margin of a millionth of a millisecond absorbs the floating point's
+ * error).
+ */
+static int
+view_wait_ceil(
+	double wait)
+{
+	int ms;
+
+	/* Nothing left to wait for. */
+	if (wait <= 1e-6)
+		return 0;
+
+	/* Up to the next millisecond. */
+	ms = (int)wait;
+	if ((double)ms < wait - 1e-6)
+		ms++;
+	return ms;
+}
+
+/*
  * Reports how long the caller may wait before calling browser_view_process
  * for the page's own clock: its timers and a playing media's pictures (-1:
  * until the view's wake).  The network keeps its own time.
@@ -1456,6 +1481,7 @@ browser_view_timeout(
 	double due;
 	double page_now;
 	double wait;
+	int wait_ms;
 	int timeout;
 	int media;
 	int found;
@@ -1494,7 +1520,7 @@ browser_view_timeout(
 	found = page_next_timer(view->page, &due);
 	if (!found)
 		return timeout;
-	page_now = (double)(view_clock() - view->page_epoch);
+	page_now = view_since(view->page_epoch);
 	wait = due - page_now;
 	if (wait < 0.0)
 		wait = 0.0;
@@ -1502,8 +1528,9 @@ browser_view_timeout(
 		wait = VIEW_WAIT_MAX;
 
 	/* The sooner of the two. */
-	if (timeout < 0 || (int)wait < timeout)
-		timeout = (int)wait;
+	wait_ms = view_wait_ceil(wait);
+	if (timeout < 0 || wait_ms < timeout)
+		timeout = wait_ms;
 	return timeout;
 }
 
@@ -1642,7 +1669,7 @@ view_process_round(
 
 	/* The timers due by now, in the page's own time (each callback a unit of its own). */
 	phase = view_front_unit_begin(view, 1);
-	error = page_set_time(view->page, (double)(view_clock() - view->page_epoch));
+	error = page_set_time(view->page, view_since(view->page_epoch));
 	view_front_unit_end(phase);
 
 	/* A script whose task was asked to end is no error of the page (the console said so). */
@@ -1727,7 +1754,7 @@ view_page_time_sync(
 		return;
 
 	/* The view's clock less the page's start. */
-	page_advance_time(view->page, (double)(view_clock() - view->page_epoch));
+	page_advance_time(view->page, view_since(view->page_epoch));
 }
 
 /* Reports the clock of a page of the view, in milliseconds since it began (its timers' time), for the iframes' threads. */
@@ -1738,10 +1765,10 @@ view_page_time(
 {
 	/* A page not shown yet (parsed, or waiting for its sheets) counts from when it was made. */
 	if (page != view->page)
-		return (double)(view_clock() - view->open_epoch);
+		return view_since(view->open_epoch);
 
 	/* The view's clock less the page's start. */
-	return (double)(view_clock() - view->page_epoch);
+	return view_since(view->page_epoch);
 }
 
 /* How far the page is scrolled, in pixels. */
@@ -1756,7 +1783,7 @@ browser_view_scroll_y(
 	windowed = view_front_window(view);
 	if (windowed) {
 		shown = view_front_snapshot(view);
-		return shown->scroll_y;
+		return shown->scroll_y * view_front_scale_ratio(view);
 	}
 
 	/* The scroll in pixels. */
@@ -1892,8 +1919,8 @@ browser_view_scroll_range(
 	windowed = view_front_window(view);
 	if (windowed) {
 		shown = view_front_snapshot(view);
-		*largest_x = shown->largest_x;
-		*largest_y = shown->largest_y;
+		*largest_x = shown->largest_x * view_front_scale_ratio(view);
+		*largest_y = shown->largest_y * view_front_scale_ratio(view);
 		return shown->range_error;
 	}
 
@@ -4258,6 +4285,7 @@ view_render_place(
 	const struct paint_list *list;
 	layout_unit layout;
 	layout_unit over;
+	double y;
 	int placed_y;
 	int placed_over;
 
@@ -4279,8 +4307,13 @@ view_render_place(
 
 	/* The placed scroll and shift, kept as the view's thread keeps them. */
 	layout = commit->layout_scroll;
-	if (placed_y)
-		layout = view_scroll_clamped(layout_from_px((float)draw->y), commit->document_height, commit->height);
+	if (placed_y) {
+		/* The program's pixels count the scale it placed at; the frame's, the scale it was made at. */
+		y = draw->y;
+		if (draw->y_scale > 0.0 && commit->scale > 0.0)
+			y = y * commit->scale / draw->y_scale;
+		layout = view_scroll_clamped(layout_from_px((float)y), commit->document_height, commit->height);
+	}
 	over = commit->overscroll;
 	if (placed_over)
 		over = view_overscroll_shift(draw->over, commit->height);
@@ -5064,7 +5097,7 @@ view_settle_state(
 	}
 
 	/* The page's clock, and the work under way. */
-	now = (double)(view_clock() - view->page_epoch);
+	now = view_since(view->page_epoch);
 	busy = fetching || view->page->frame_loads.count != 0;
 	requests = 0;
 	if (view->loader != NULL)
@@ -5537,6 +5570,7 @@ view_fill_snapshot(
 	snapshot->scroll_y = browser_view_scroll_y(view);
 	snapshot->width = view->width;
 	snapshot->height = view->height;
+	snapshot->scale = view->device_scale;
 
 	/* The page's answers to the fingers that went down, whether it has a touch-action, and the view's answers to the program's scroll gestures. */
 	view_fill_answers(view, snapshot);
@@ -5737,6 +5771,22 @@ view_clock(void)
 	return now / 1000000U;
 }
 
+/* The milliseconds since a reading of view_clock, to a tenth of a millisecond (a page's time). */
+static double
+view_since(
+	uint64_t epoch)
+{
+	uint64_t now;
+
+	/* The clock, in tenths of a millisecond. */
+	now = wb_os_monotonic_ns() / 100000U;
+
+	/* A moment not reached yet is now. */
+	if (now <= epoch * 10U)
+		return 0.0;
+	return (double)(now - epoch * 10U) / 10.0;
+}
+
 /*
  * Makes the page of a location the one shown, as a new step of the history
  * or one already in it: a file or data: page at once, an http or https
@@ -5843,7 +5893,7 @@ view_make_page(
 	view->open_epoch = view_clock();
 
 	/* Its scripts' time counts from here. */
-	page_advance_time(made, 0.0);
+	page_advance_time(made, view_since(view->open_epoch));
 
 	/* A view of the caller's thread that waits in each load (a headless one) reads its clock by steps, as a settle does, so that its pages run alike on every run. */
 	if (view->fetch == BROWSER_FETCH_AT_ONCE && view->front == NULL)
@@ -7043,7 +7093,7 @@ view_parse_advance(
 	error = 0;
 
 	/* Its scripts read its clock as it is now. */
-	page_advance_time(page, (double)(view_clock() - view->open_epoch));
+	page_advance_time(page, view_since(view->open_epoch));
 
 	/* Feeds what can be fed (what came during a feed may allow more). */
 	for (;;) {
@@ -7148,7 +7198,7 @@ view_parse_timers(
 	if (page == NULL || view->parsing_feeding != NULL)
 		return;
 	view->parsing_feeding = page;
-	error = page_set_time(page, (double)(view_clock() - view->open_epoch));
+	error = page_set_time(page, view_since(view->open_epoch));
 	view->parsing_feeding = NULL;
 
 	/* A stop or a new load in a timer let the page go: it goes now. */
@@ -7184,12 +7234,12 @@ view_parse_timeout(
 		return -1;
 
 	/* Its time to go, on its own clock. */
-	wait = due - (double)(view_clock() - view->open_epoch);
+	wait = due - view_since(view->open_epoch);
 	if (wait < 0.0)
 		wait = 0.0;
 	if (wait > VIEW_WAIT_MAX)
 		wait = VIEW_WAIT_MAX;
-	return (int)wait;
+	return view_wait_ceil(wait);
 }
 
 /*

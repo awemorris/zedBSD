@@ -5,8 +5,10 @@
 // The network objects of the web platform written in the page's own language: fetch, Headers,
 // Request, Response, Blob, File, FileReader, FormData, TextEncoder, TextDecoder, XMLHttpRequest, sendBeacon.
 // bind/prelude.c runs this over a few natives: send(method, url, headerLines, body, callback, credentials, mode, referrer,
-// referrerPolicy, redirect) starts a request (the page's loader; callback(error, status, url, headerLines, bodyBuffer, type) is
-// called on the page's event loop, type 0 basic, 1 cors, 2 opaque, 3 opaqueredirect; the body
+// referrerPolicy, redirect, cache, progress) starts a request (the page's loader; callback(error, status, url, headerLines, bodyBuffer,
+// type) is called on the page's event loop, type 0 basic, 1 cors, 2 opaque, 3 opaqueredirect; progress(0, status, url, headerLines,
+// type) tells of the head of a response that is still coming and progress(1, buffer) of the next part of its body, before callback,
+// which still has the whole body (the parts are its start); the body
 // of a request is a string, sent as UTF-8, or an ArrayBuffer or a view, sent as its bytes; a response's body is an ArrayBuffer),
 // cancel(id) drops it, syncGet(url) is a blocking GET as [url, buffer], syncSend(method, url, headers, body, credentials, mode)
 // a blocking request of any method for a synchronous XMLHttpRequest as [status, url, headerLines, buffer], and
@@ -591,11 +593,73 @@
   // The source of the body of a Response made of a stream (the stream itself is the response's _stream), and the stream
   // functions streams.js shares.
   var STREAM_BODY = {}, STREAMS = native.shared.streamBody || null;
+  function noop() { }
+  // The body of a response still coming: its parts so far (kept until the end, for a clone or a reader that comes later), their
+  // total length, and who is told (each of its sinks has chunk(bytes), end(rest, whole) and fail(error)).  state: 0 coming, 1 ended, 2 failed.
+  function newLive(cancel) { return { chunks: [], length: 0, state: 0, error: undefined, sinks: [], cancel: cancel }; }
+  function liveChunk(l, b) {
+    if (l.state !== 0) return;
+    l.chunks.push(b);
+    l.length += b.length;
+    l.sinks.slice().forEach(function (s) { s.chunk(b); });
+  }
+  // The end: whole is the body the request's end gives, of which the parts so far are the start; the rest goes to the sinks.
+  function liveEnd(l, whole) {
+    var rest, sinks;
+    if (l.state !== 0) return;
+    rest = whole.length > l.length ? whole.subarray(l.length) : new Uint8Array(0);
+    l.state = 1;
+    sinks = l.sinks;
+    l.sinks = [];
+    l.chunks = [];
+    sinks.forEach(function (s) { s.end(rest, whole); });
+  }
+  function liveFail(l, error) {
+    var sinks;
+    if (l.state !== 0) return;
+    l.state = 2;
+    l.error = error;
+    sinks = l.sinks;
+    l.sinks = [];
+    l.chunks = [];
+    sinks.forEach(function (s) { s.fail(error); });
+  }
+  function liveRemove(l, sink) {
+    var at = l.sinks.indexOf(sink);
+    if (at >= 0) l.sinks.splice(at, 1);
+  }
+  // Makes a response's body the live one: it is empty until the end, when it becomes the whole body.
+  function attachLive(resp, l) {
+    resp._live = l;
+    resp._body = new Uint8Array(0);
+    l.sinks.push({ chunk: noop, end: function (rest, whole) { resp._body = whole; resp._owned = true; resp._live = null; }, fail: noop });
+  }
   function bodyMixin(C) {
     var P = C.prototype;
     // The stream of a body: one chunk (the whole body) when it is first read, then the end.  Nothing is pulled before a read.
     function bodyStream(self) {
-      var stream = new ReadableStreamClass({
+      var live = self._live, sink, stream;
+      // A body still coming: the parts so far, then the rest as it comes.
+      if (live) {
+        return new ReadableStreamClass({
+          start: function (c) {
+            function part(b) { return self._cloned ? copyBytes(b) : b; }
+            if (live.state === 2) { c.error(live.error); return; }
+            live.chunks.forEach(function (b) { c.enqueue(part(b)); });
+            sink = {
+              chunk: function (b) { try { c.enqueue(part(b)); } catch (e) { } },
+              end: function (rest) { try { if (rest.length > 0) c.enqueue(part(rest)); c.close(); } catch (e) { } },
+              fail: function (e) { try { c.error(e); } catch (x) { } }
+            };
+            live.sinks.push(sink);
+          },
+          cancel: function () {
+            if (sink) liveRemove(live, sink);
+            if (!self._cloned && live.state === 0 && live.cancel) live.cancel();
+          }
+        }, { highWaterMark: 0 });
+      }
+      stream = new ReadableStreamClass({
         pull: function (c) {
           var src = self._body;
           if (self._aborted) { c.error(self._abortReason); return; }
@@ -609,10 +673,19 @@
       return stream;
     }
     function consume(self) {
+      var live;
       if (self._used) return PROMISE_REJECT(new TypeError('Body has already been consumed.'));
       if (self._stream && (self._stream.locked || self._stream._disturbed)) return PROMISE_REJECT(new TypeError('Body is unusable: Body has already been read'));
       if (self._body === STREAM_BODY) { self._used = true; return STREAMS.readAll(self._stream); }
       if (self._body !== null) self._used = true;
+      // A body still coming is the whole body once it has come.
+      live = self._live;
+      if (live) {
+        if (live.state === 2) return PROMISE_REJECT(live.error);
+        return new SAFE_PROMISE(function (resolve, reject) {
+          live.sinks.push({ chunk: noop, end: function (rest, whole) { resolve(whole); }, fail: reject });
+        });
+      }
       return PROMISE_RESOLVE(self._body);
     }
     OBJECT_DEFINE_PROPERTY(P, 'bodyUsed', { __proto__: null, get: function () { return this._body !== null && (!!this._used || (!!this._stream && this._stream._disturbed)); }, configurable: true });
@@ -674,6 +747,7 @@
       hidden(this, '_cloned', false);
       hidden(this, '_aborted', false);
       hidden(this, '_abortReason', undefined);
+      hidden(this, '_live', null);
       hidden(this, '_status', status);
       hidden(this, '_statusText', statusText);
       hidden(this, '_headers', headers);
@@ -701,6 +775,7 @@
         this._stream = branches[0];
         r._stream = branches[1];
       }
+      if (this._live) attachLive(r, this._live);
       return r;
     }
     static error() { var r = new Response(null, { __proto__: null, status: 200 }); r._status = 0; r._type = 'error'; r._headers._guard = 'immutable'; return r; }
@@ -814,13 +889,15 @@
   def(g, 'Request', Request);
 
   // ---- fetch
-  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache) {
+  // progress (optional) hears of a web response as it comes: progress(0, status, url, lines, type) for its head, then progress(1, buffer)
+  // for each part of its body, before callback, which has the whole body (a request completed at once is told of its end alone).
+  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress) {
     // A completion inside the call that started the request (a data: URL, a refused request) comes later.
     var sync = true, queued = null, id;
     id = native.send(method, url, headers, body, function (error, status, finalUrl, lines, buffer, type) {
       if (sync) { queued = [error, status, finalUrl, lines, buffer, type]; return; }
       callback(error, status, finalUrl, lines, buffer, type);
-    }, credentials, mode, referrer, referrerPolicy, redirect, cache);
+    }, credentials, mode, referrer, referrerPolicy, redirect, cache, progress);
     sync = false;
     if (queued) QUEUE_MICROTASK(function () { callback(queued[0], queued[1], queued[2], queued[3], queued[4], queued[5]); });
     return id;
@@ -828,7 +905,7 @@
   function networkError() { return new TypeError('Failed to fetch'); }
   def(g, 'fetch', function fetch(input, init) {
     return new SAFE_PROMISE(function (resolve, reject) {
-      var request, signal, headers, body, id, finished = false, onabort, abortReason, response;
+      var request, signal, headers, body, id, finished = false, headed = false, live = null, onabort, abortReason, response;
       try { request = new Request(input, init); } catch (e) { reject(e); return; }
       signal = request._signal;
       abortReason = function () { return signal.reason !== undefined ? signal.reason : new DOMException('signal is aborted without reason', 'AbortError'); };
@@ -836,9 +913,36 @@
       headers = new Headers(request._headers);
       body = request._body;
       if (/^(data|blob|file):/i.test(request._url)) headers = new Headers();
+      // Whether the response has a body (a null body status, or the answer to HEAD, has none).
+      function hasBody(status) { return !(status === 204 || status === 205 || status === 304 || request._method === 'HEAD'); }
+      // The Response of a status, final URL, header lines and type (not opaque), with no body yet.
+      function makeResponse(status, finalUrl, lines, type) {
+        var r = new Response(null, { __proto__: null, status: status < 200 ? 200 : status, headers: new Headers() });
+        r._status = status;
+        r._statusText = STATUS_TEXT[status] || '';
+        r._headers = parseHeaderLines(lines);
+        r._url = finalUrl;
+        r._redirected = finalUrl !== request._url.split('#')[0] && finalUrl !== request._url;
+        r._type = type === 1 ? 'cors' : 'basic';
+        if (r._headers.get('content-type') === null && /^data:/i.test(request._url)) {
+          r._headers.set('content-type', dataUrlType(request._url));
+        }
+        r._headers._guard = 'immutable';
+        return r;
+      }
       id = startRequest(request._method, request._url, headerLines(headers), body, function (error, status, finalUrl, lines, buffer, type) {
         if (finished) return;
         finished = true;
+        // The response was resolved at its head: its body ends (or fails) now.
+        if (headed) {
+          if (live) {
+            if (error !== 0) liveFail(live, networkError());
+            else liveEnd(live, new Uint8Array(buffer));
+          } else if (signal && onabort) {
+            EVENT_TARGET_REMOVE(signal, 'abort', onabort);
+          }
+          return;
+        }
         if (error !== 0) { if (signal && onabort) EVENT_TARGET_REMOVE(signal, 'abort', onabort); reject(networkError()); return; }
         if (type === 2 || type === 3) {
           // Another origin's response to a no-cors request (opaque), or a redirect of the manual mode (opaqueredirect, its
@@ -850,23 +954,35 @@
           resolve(response);
           return;
         }
-        response = new Response(null, { __proto__: null, status: status < 200 ? 200 : status, headers: new Headers() });
-        if (!(status === 204 || status === 205 || status === 304 || request._method === 'HEAD')) { response._body = new Uint8Array(buffer); response._owned = true; }
+        response = makeResponse(status, finalUrl, lines, type);
+        if (hasBody(status)) { response._body = new Uint8Array(buffer); response._owned = true; }
         if (signal && onabort && response._body === null) EVENT_TARGET_REMOVE(signal, 'abort', onabort);
-        response._status = status;
-        response._statusText = STATUS_TEXT[status] || '';
-        response._headers = parseHeaderLines(lines);
-        response._url = finalUrl;
-        response._redirected = finalUrl !== request._url.split('#')[0] && finalUrl !== request._url;
-        response._type = type === 1 ? 'cors' : 'basic';
-        if (response._headers.get('content-type') === null && /^data:/i.test(request._url)) {
-          response._headers.set('content-type', dataUrlType(request._url));
-        }
-        response._headers._guard = 'immutable';
         resolve(response);
-      }, request._credentials, request._mode, request._referrer, request._referrerPolicy, request._redirect, request._cache);
+      }, request._credentials, request._mode, request._referrer, request._referrerPolicy, request._redirect, request._cache, function (kind, a, b, c, d) {
+        if (finished) return;
+        // The head: the response is out, its body still coming.
+        if (kind === 0) {
+          if (headed || d === 2 || d === 3) return;
+          headed = true;
+          response = makeResponse(a, b, c, d);
+          if (hasBody(a)) {
+            live = newLive(function () {
+              if (finished) return;
+              finished = true;
+              native.cancel(id);
+              if (signal && onabort) EVENT_TARGET_REMOVE(signal, 'abort', onabort);
+            });
+            attachLive(response, live);
+          }
+          resolve(response);
+          return;
+        }
+        // The next part of the body.
+        if (live) liveChunk(live, new Uint8Array(a));
+      });
       if (signal) {
         onabort = function () {
+          var reason;
           if (finished) {
             // The response is out; its body stream, if it is not finished, fails with the reason.
             if (response && response._body !== null && !response._aborted) {
@@ -878,7 +994,15 @@
           }
           finished = true;
           native.cancel(id);
-          reject(abortReason());
+          reason = abortReason();
+          // The response is out, its body still coming: the body fails with the reason.
+          if (headed) {
+            response._aborted = true;
+            response._abortReason = reason;
+            if (live) liveFail(live, reason);
+            return;
+          }
+          reject(reason);
         };
         EVENT_TARGET_ADD(signal, 'abort', onabort);
       }
@@ -895,8 +1019,20 @@
 
   // ---- XMLHttpRequest (its events are of the ProgressEvent the prelude defines first)
   var XHR_EVENTS = ['loadstart', 'progress', 'abort', 'error', 'load', 'timeout', 'loadend'];
-  function fire(target, type, loaded) {
-    var ev = type === 'readystatechange' ? new SAFE_EVENT(type) : new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: loaded || 0, lengthComputable: !!loaded });
+  // The bytes without the start of a UTF-8 character whose end is not in them (a body still coming may be cut inside one).
+  function wholeUtf8(bytes) {
+    var at = bytes.length - 1, back = 0, lead, need;
+    while (at >= 0 && back < 3 && (bytes[at] & 0xC0) === 0x80) { at--; back++; }
+    if (at < 0) return bytes;
+    lead = bytes[at];
+    need = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1;
+    return need > back + 1 ? bytes.subarray(0, at) : bytes;
+  }
+  // total is the length the response says it has (0 for none), when it is known; else the event says the loaded length is the total.
+  function fire(target, type, loaded, total) {
+    var ev = type === 'readystatechange' ? new SAFE_EVENT(type) : total === undefined ?
+      new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: loaded || 0, lengthComputable: !!loaded }) :
+      new g.ProgressEvent(type, { __proto__: null, loaded: loaded || 0, total: total, lengthComputable: total > 0 });
     var all = WEAK_MAP_GET(OWN_HANDLERS, target), h = all && all[type];
     if (h && typeof h.f === 'function') {
       try { native.callAs(h.t, h.f, target, ev); } catch (e) { SET_TIMEOUT(function () { throw e; }, 0); }
@@ -997,6 +1133,13 @@
       hidden(this, '_sent', false);
       hidden(this, '_timer', 0);
       hidden(this, '_mime', '');
+      // A response still coming: whether its head was heard, its parts (null once the whole body is), their total length, the
+      // length the response says it has (0 for none), and when the last progress event was fired.
+      hidden(this, '_headed', false);
+      hidden(this, '_chunks', null);
+      hidden(this, '_received', 0);
+      hidden(this, '_contentLength', 0);
+      hidden(this, '_lastBeat', 0);
       hidden(this, '_upload', new XMLHttpRequestUpload());
     }
     get readyState() { return this._state; }
@@ -1015,15 +1158,27 @@
     }
     // The response as text, read from the bytes the first time it is asked for.
     _textOf() {
-      var sniff = 0, got;
+      var sniff = 0, got, bytes, label;
       if (this._textCache === null) {
-        if (this._body === null) { this._textCache = ''; return ''; }
+        bytes = this._bytes();
+        if (bytes === null) { this._textCache = ''; return ''; }
+        label = this._finalCharset();
+        // The text of a body still coming leaves out the start of a character whose end has not come.
+        if (this._chunks !== null && (label === null || /^utf-?8$/i.test(label))) bytes = wholeUtf8(bytes);
         if (this._responseType === 'document') sniff = this._finalEssence() === 'text/html' ? 1 : 2;
         else if (this._responseType === '' && isXmlEssence(this._finalEssence())) sniff = 2;
-        got = native.decodeText(this._body, this._finalCharset(), sniff);
+        got = native.decodeText(bytes, label, sniff);
         this._textCache = got[0]; this._textEncoding = got[1];
       }
       return this._textCache;
+    }
+    // The bytes of the body so far: those of a body still coming put together, or null when there are none.
+    _bytes() {
+      if (this._body === null && this._chunks !== null && this._chunks.length !== 0) {
+        this._body = concatBytes(this._chunks);
+        this._chunks = [this._body];
+      }
+      return this._body;
     }
     // The charset of the override MIME type, else of Content-Type (an unknown label is kept: it means UTF-8).
     _finalCharset() {
@@ -1036,7 +1191,7 @@
       return essence !== null ? essence : this._mime !== '' ? 'application/octet-stream' : 'text/xml';
     }
     // Forgets the response (a new open, an abort, a timeout, an error).
-    _clear() { this._body = null; this._textCache = null; this._textEncoding = 0; this._responseCache = null; }
+    _clear() { this._body = null; this._textCache = null; this._textEncoding = 0; this._responseCache = null; this._headed = false; this._chunks = null; }
     get responseText() {
       if (this._responseType !== '' && this._responseType !== 'text')
         throw new DOMException("Failed to read the 'responseText' property from 'XMLHttpRequest': The value is only accessible if the object's 'responseType' is '' or 'text' (was '" + this._responseType + "').", 'InvalidStateError');
@@ -1114,21 +1269,61 @@
       if (this._id) { native.cancel(this._id); this._id = 0; }
       if (this._timer) { CLEAR_TIMEOUT(this._timer); this._timer = 0; }
     }
+    // Takes a response's status, final URL and header lines.
+    _head(status, finalUrl, lines) {
+      this._status = status;
+      this._statusText = STATUS_TEXT[status] || '';
+      this._responseHeaders = parseHeaderLines(lines);
+      this._responseUrl = finalUrl;
+      if (/^data:/i.test(this._url) && !this._responseHeaders.has('content-type'))
+        this._responseHeaders.set('content-type', dataUrlType(this._url));
+    }
+    // The head of a response that is still coming (id is the request it is of: a script may have ended it).
+    _onHead(id, status, finalUrl, lines) {
+      var length, coding;
+      if (this._headed) return;
+      this._headed = true;
+      this._head(status, finalUrl, lines);
+      this._chunks = [];
+      this._received = 0;
+      this._lastBeat = -Infinity;
+      length = this._responseHeaders.get('content-length');
+      coding = this._responseHeaders.get('content-encoding');
+      this._contentLength = length !== null && coding === null && /^\s*\d+\s*$/.test(length) ? Number(length) : 0;
+      setState(this, 2);
+    }
+    // The next part of the body of a response that is still coming: the first makes the state LOADING, and a progress event
+    // follows each, at most every 50 milliseconds.
+    _onChunk(id, bytes) {
+      var now, loading = false;
+      if (!this._headed || this._chunks === null) return;
+      this._chunks.push(bytes);
+      this._received += bytes.length;
+      this._body = null; this._textCache = null; this._responseCache = null;
+      if (this._state === 2) {
+        loading = true;
+        setState(this, 3);
+        if (this._id !== id) return;
+      }
+      now = DATE_NOW();
+      if (!loading && now - this._lastBeat < 50) return;
+      this._lastBeat = now;
+      fire(this, 'progress', this._received, this._contentLength);
+    }
     _finish(error, status, finalUrl, lines, buffer) {
       var kind = error !== 0 ? 'error' : 'load', length;
       this._id = 0;
       if (this._timer) { CLEAR_TIMEOUT(this._timer); this._timer = 0; }
       if (error === 0) {
-        this._status = status;
-        this._statusText = STATUS_TEXT[status] || '';
-        this._responseHeaders = parseHeaderLines(lines);
-        this._responseUrl = finalUrl;
-        if (/^data:/i.test(this._url) && !this._responseHeaders.has('content-type'))
-          this._responseHeaders.set('content-type', dataUrlType(this._url));
-        setState(this, 2);
+        // A response whose head was heard has its status and headers already.
+        if (!this._headed) {
+          this._head(status, finalUrl, lines);
+          setState(this, 2);
+        }
         this._body = new Uint8Array(buffer);
+        this._chunks = null; this._textCache = null; this._responseCache = null;
         length = this._body.length;
-        setState(this, 3);
+        if (this._state === 2) setState(this, 3);
         fire(this, 'progress', length);
         setState(this, 4);
       } else {
@@ -1139,7 +1334,7 @@
       fire(this, 'loadend');
     }
     send(body) {
-      var self = this, b, headers, got;
+      var self = this, b, headers, got, id;
       if (this._state !== 1 || this._sent) throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': The object's state must be OPENED.", 'InvalidStateError');
       if (this._method === 'GET' || this._method === 'HEAD') body = null;
       b = extractBody(body);
@@ -1173,9 +1368,14 @@
           fire(self, 'loadend');
         }, this._timeout);
       }
-      this._id = startRequest(this._method, this._url, headerLines(headers), b.src, function (error, status, finalUrl, lines, buffer) {
+      id = this._id = startRequest(this._method, this._url, headerLines(headers), b.src, function (error, status, finalUrl, lines, buffer) {
         self._finish(error, status, finalUrl, lines, buffer);
-      }, this._withCredentials ? 'include' : 'same-origin', 'cors');
+      }, this._withCredentials ? 'include' : 'same-origin', 'cors', undefined, undefined, undefined, undefined, function (kind, a, b, c) {
+        // A script that ended or began another request in a handler hears no more of this one.
+        if (self._id !== id) return;
+        if (kind === 0) self._onHead(id, a, b, c);
+        else self._onChunk(id, new Uint8Array(a));
+      });
     }
     abort() {
       var active = this._id !== 0 || this._timer !== 0;

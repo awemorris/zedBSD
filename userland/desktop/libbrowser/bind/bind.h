@@ -368,6 +368,19 @@ struct bind_image {
 #define BIND_CACHE_ONLY_IF_CACHED	5
 
 /*
+ * The head of a response that is still coming (its status, final URL, header
+ * lines as bind_request_done has them, and type), called at most once, before
+ * the first chunk and before the request's completion.
+ */
+typedef void (*bind_request_head)(void *context, int status, const char *url, const char *headers, int type);
+
+/*
+ * The next bytes of the body of a response that is still coming, which follow
+ * one another without a gap from the first byte of the body.
+ */
+typedef void (*bind_request_chunk)(void *context, const unsigned char *bytes, size_t length);
+
+/*
  * A request a script makes (fetch and XMLHttpRequest): the
  * method, the URL (resolved by the host against the page), the header lines
  * (each "Name: value" ending in CR LF, or NULL; the script's, less the forbidden
@@ -381,7 +394,11 @@ struct bind_image {
  * the window whose document makes the request (NULL: the page's own).
  * redirect (a BIND_REDIRECT_*) says whether a redirect is followed, fails the
  * request, or is the response (an opaque redirect).  cache (a BIND_CACHE_*)
- * is the request's cache mode.
+ * is the request's cache mode.  head and chunk (NULL for none) are called with
+ * the completion's context while the response of an asynchronous request is
+ * still coming, before the completion, which still gives the whole body: head
+ * at most once, then the chunks, whose bytes are the start of that body.  A
+ * request made without them is told only of its completion.
  */
 struct bind_request {
 	const char *method;
@@ -395,6 +412,8 @@ struct bind_request {
 	struct bind_window *window;
 	int redirect;
 	int cache;
+	bind_request_head head;
+	bind_request_chunk chunk;
 };
 
 /* The type of a request's response (as Response.type names it). */
@@ -1083,6 +1102,7 @@ void bind_window_set_device_scale(struct bind_window *window, double scale);
 void bind_window_set_screen(struct bind_window *window, int width, int height);
 /* The same for the window and the frames nested in its document. */
 void bind_window_set_screen_tree(struct bind_window *window, int width, int height);
+void bind_window_inherit_screen(struct bind_window *window, const struct bind_window *parent);
 /* Makes the <img> children after a <source> of a <picture> choose their picture again (their load or error event follows); 0 for any other node. */
 int bind_picture_images_restart(struct bind_window *window, struct dom_node *source);
 /* Makes an <img> load again at the next microtask checkpoint (its source, loading mode or picture changed). */

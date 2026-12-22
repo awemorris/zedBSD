@@ -270,7 +270,10 @@ bind_window_advance_time(
 
 /*
  * Tells the window, and the frames nested in its document, the size of the
- * screen in CSS pixels (bind_window_set_screen).
+ * screen in CSS pixels (bind_window_set_screen): the window's own is the
+ * size given, a frame's is the same screen in the frame's own CSS pixels
+ * (a frame laid out at a zoom has pixels of another size,
+ * bind_window_inherit_screen).
  */
 void
 bind_window_set_screen_tree(
@@ -290,8 +293,10 @@ bind_window_set_screen_tree(
 		return;
 	for (walk = dom_embedder_first(&cursor, window->document); walk != NULL; walk = dom_embedder_next(&cursor)) {
 		child = bind_frame_child(&walk->node);
-		if (child != NULL && !child->detached)
-			bind_window_set_screen_tree(child, width, height);
+		if (child != NULL && !child->detached) {
+			bind_window_inherit_screen(child, window);
+			bind_window_set_screen_tree(child, child->screen_width, child->screen_height);
+		}
 	}
 }
 

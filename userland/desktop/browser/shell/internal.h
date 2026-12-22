@@ -172,9 +172,11 @@ struct shell_window {
 	/*
 	 * The window's scale (96ths; KL_SCALE_BASE at 100 %), and the size of
 	 * its screen in the page's CSS pixels as the view was last told (0
-	 * while the screen is not known).
+	 * while the screen is not known).  The scale the SCALE line last
+	 * told is scale_told (0 before the first).
 	 */
 	unsigned scale;
+	unsigned scale_told;
 	int32_t screen_width;
 	int32_t screen_height;
 
@@ -443,9 +445,10 @@ struct shell_render {
  * and the text it is drawn with (ui NULL: never asked), whether the card
  * shows and for which task, how long it had run then in seconds, the
  * page's name and the card's words, the card's memory (pixel_count words)
- * and its size and place in the window (whose size it was laid out in),
- * the lines of its explanation, its buttons in the card, and whether they
- * still move (drawn again soon).
+ * and its size in units (width, height; laid out in them and drawn at the
+ * scale, 96ths) and in pixels, and its place in the window's pixels (whose
+ * size it was laid out in), the lines of its explanation, its buttons in the
+ * card (units), and whether they still move (drawn again soon).
  */
 struct shell_prompt {
 	struct shell_unresponsive rule;
@@ -465,10 +468,13 @@ struct shell_prompt {
 	size_t pixel_count;
 	int width;
 	int height;
+	int pixel_width;
+	int pixel_height;
 	int x;
 	int y;
 	uint32_t window_width;
 	uint32_t window_height;
+	unsigned scale;
 	int lines;
 	struct kl_rect wait;
 	struct kl_rect stop;
@@ -770,7 +776,8 @@ void shell_prompt_open(struct shell_prompt *prompt, const struct browser_fonts *
 int shell_prompt_round(struct shell_prompt *prompt, struct browser_view *view, struct shell_render *render, uint64_t now_ms);
 int shell_prompt_input(struct shell_prompt *prompt, struct browser_view *view, struct shell_render *render, const struct shell_event *event,
     uint64_t now_ms);
-void shell_prompt_resize(struct shell_prompt *prompt, struct shell_render *render, uint32_t width, uint32_t height, uint64_t now_ms);
+void shell_prompt_resize(struct shell_prompt *prompt, struct shell_render *render, uint32_t width, uint32_t height, unsigned scale,
+    uint64_t now_ms);
 void shell_prompt_redraw(struct shell_prompt *prompt, struct shell_render *render, uint64_t now_ms);
 void shell_prompt_language(struct shell_prompt *prompt, struct shell_render *render);
 void shell_prompt_close(struct shell_prompt *prompt);
