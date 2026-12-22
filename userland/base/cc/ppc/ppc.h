@@ -615,6 +615,13 @@ void ppc_isel_fp_op(struct ppc_isel *isel, const struct ir_inst *inst);
 void ppc_isel_atomic(struct ppc_isel *isel, const struct ir_inst *inst);
 
 /*
+ * Moves a float or a double (size 4 or 8) between the floating register fpr
+ * and memory of an alignment below 4, a word at a time through an aligned
+ * slot; memory reaches all size bytes.  is_load is 1 to read the memory.
+ */
+void ppc_isel_unaligned_float(struct ppc_isel *isel, cg_reg fpr, struct cg_operand memory, unsigned size, int is_load);
+
+/*
  * Instruction selection of the 32-bit CPU (p32_isel.c, p32_fp.c)
  */
 

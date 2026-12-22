@@ -3518,6 +3518,61 @@ test_ppc_text_float_access(void)
 	expect_function("float access word 8", 8, ir64, expected);
 }
 
+/* Checks that a float or a double below the alignment of a word goes in words through a slot, and one of 4-byte alignment does not. */
+static void
+test_ppc_text_float_unaligned(void)
+{
+	static const char *const ir[] = {
+		"func $f global (i32 v1, f32 v2, f64 v3) -> f64 {",
+		"b0:",
+		"  store.f32 [v1+1], v2 align 1",
+		"  store.f64 [v1+2], v3 align 2",
+		"  v4 = load.f32 [v1+1] align 1",
+		"  v5 = load.f64 [v1+6] align 2",
+		"  v6 = load.f64 [v1+8] align 4",
+		"  ret v6",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"1: STFS [s0+0].4, v1.4",
+		"1: LOAD v6.4, [s0+0].4",
+		"1: STORE [v0+1].4, v6.4",
+		"1: STFD [s1+0].8, v2.8",
+		"1: LOAD v7.4, [s1+0].4",
+		"1: STORE [v0+2].4, v7.4",
+		"1: LOAD v8.4, [s1+4].4",
+		"1: STORE [v0+6].4, v8.4",
+		"1: LOAD v9.4, [v0+1].4",
+		"1: STORE [s2+0].4, v9.4",
+		"1: LFS v3.4, [s2+0].4",
+		"1: LOAD v10.4, [v0+6].4",
+		"1: STORE [s3+0].4, v10.4",
+		"1: LOAD v11.4, [v0+10].4",
+		"1: STORE [s3+4].4, v11.4",
+		"1: LFD v4.8, [s3+0].8",
+		"1: LFD v5.8, [v0+8].8",
+		"1: FMR %f1.8, v5.8",
+		"1: BLR mask=4",
+		NULL
+	};
+	static const char *const ir64[] = {
+		"func $f global (i64 v1, f32 v2, f64 v3) -> f64 {",
+		"b0:",
+		"  store.f32 [v1+1], v2 align 1",
+		"  store.f64 [v1+2], v3 align 2",
+		"  v4 = load.f32 [v1+1] align 1",
+		"  v5 = load.f64 [v1+6] align 2",
+		"  v6 = load.f64 [v1+8] align 4",
+		"  ret v6",
+		"}",
+		NULL
+	};
+
+	expect_function("float unaligned word 4", 4, ir, expected);
+	expect_function("float unaligned word 8", 8, ir64, expected);
+}
+
 /* Checks branches: a fused compare, a value compared with zero, constant and unconditional jumps. */
 static void
 test_ppc_text_branches(void)
@@ -4651,6 +4706,7 @@ main(void)
 	test_ppc_text_convert();
 	test_ppc_text_memory();
 	test_ppc_text_float_access();
+	test_ppc_text_float_unaligned();
 	test_ppc_text_branches();
 	test_ppc_text_switch();
 	test_ppc_text_block();
