@@ -368,7 +368,8 @@ dom_change_needs_sheets(
 /*
  * Visits, in tree order, the nodes that have style bits (visit gets the node
  * and the style bits it has), then clears every style bit and the summary
- * of the style changes (change_sheets and change_full_style) and the count.
+ * of the style changes (change_sheets and change_full_style) and the count,
+ * and grows style_taken.
  * visit may be NULL, which only clears.  A visit that returns another value
  * than 0 is the last one called; the bits are cleared all the same, and the
  * value is returned.  A visit must not change the tree.
@@ -413,10 +414,11 @@ dom_changes_take_style(
 	}
 
 done:
-	/* The summary the style pass has read. */
+	/* The summary the style pass has read, and one more pass that took the bits. */
 	document->change_sheets = 0U;
 	document->change_full_style = 0U;
 	document->change_count = 0U;
+	document->style_taken++;
 	return result;
 }
 

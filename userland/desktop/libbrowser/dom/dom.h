@@ -772,6 +772,8 @@ struct dom_document {
 	uint32_t change_full_style;
 	uint32_t change_full_layout;
 	uint32_t change_count;
+	/* Grows each time the style pass takes the style bits (dom_changes_take_style): what was marked before it is marked no more. */
+	uint32_t style_taken;
 	/*
 	 * Tells what a change of an element's attribute (the name given, and the value it had: the dom_attribute_absent for one it
 	 * did not have, NULL when it is not known), of its state (kind), or of its children (the child that came in or went out,

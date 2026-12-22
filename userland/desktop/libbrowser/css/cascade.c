@@ -83,10 +83,35 @@ struct cascade_scope_memo {
 #define CASCADE_NAME_SUBJECTS		32U
 #define CASCADE_NAME_VISITS		8192U
 
-/* The keys of the subjects that a change of a class or an id reaches below the element, or after it (cascade_name_scope). */
+/*
+ * The keys of the subjects that a change of a class or an id reaches below the element, or after it (cascade_name_scope), and
+ * which of them a sheet whose selectors reach the shadow trees gave (deep, and how many): only those are looked for there.
+ */
 struct cascade_name_subjects {
 	struct vm_string *keys[CASCADE_NAME_SUBJECTS];
+	unsigned char deep[CASCADE_NAME_SUBJECTS];
 	size_t count;
+	size_t deep_count;
+};
+
+/*
+ * How many elements the walks of all the changes between two style passes look at before each change restyles all below the
+ * element (or after it) instead, and how many of the elements walked from are remembered.
+ */
+#define CASCADE_NAME_PASS_VISITS	32768U
+#define CASCADE_NAME_WALKS		8U
+
+/*
+ * An element a change walked from since the style pass last took the marks: the document's shape_generation then, and the keys
+ * the elements below it (the element too) and after it were marked by (below_done, after_done: that walk was made whole).
+ */
+struct cascade_name_walk {
+	const struct dom_element *element;
+	uint32_t shape;
+	int below_done;
+	int after_done;
+	struct cascade_name_subjects below;
+	struct cascade_name_subjects after;
 };
 
 /* The mark of an entry of a table of styles moved aside, for an element that left the document (it has no style to change from). */
@@ -198,6 +223,17 @@ struct css_engine {
 	struct wb_vector class_keys;
 	struct wb_vector candidates;
 	struct wb_units word;
+	/*
+	 * The walks of the changes of a class or an id since the style pass last took the marks (cascade_name_walks): the
+	 * document and its style_taken they began at (name_pass_known 0: none yet), how many more elements they may look at, and
+	 * the elements last walked from, the next of them to be replaced at name_walk_next.
+	 */
+	const struct dom_document *name_document;
+	uint32_t name_pass;
+	int name_pass_known;
+	size_t name_budget;
+	struct cascade_name_walk name_walks[CASCADE_NAME_WALKS];
+	size_t name_walk_next;
 	struct wb_arena arena;
 	/*
 	 * The grid areas and template line names styles point to, copied into
@@ -566,9 +602,13 @@ static int cascade_drop_tree(struct css_engine *engine, const struct dom_node *n
 static void cascade_style_retire(struct css_engine *engine, const struct dom_element *element, int drop);
 static int cascade_name_scope(struct css_engine *engine, struct dom_element *element, const struct vm_string *attribute, const struct vm_string *old_value, unsigned features, unsigned *scope);
 static void cascade_children_retire(struct css_engine *engine, struct dom_element *element);
-static void cascade_name_note(unsigned *bits, unsigned position, struct vm_string *subject, struct cascade_name_subjects *below, struct cascade_name_subjects *after);
+static void cascade_name_note(unsigned *bits, unsigned position, struct vm_string *subject, int deep, struct cascade_name_subjects *below, struct cascade_name_subjects *after);
+static void cascade_name_walks(struct css_engine *engine, struct dom_element *element, unsigned *bits, const struct cascade_name_subjects *below, const struct cascade_name_subjects *after);
+static struct cascade_name_walk *cascade_name_walk_find(struct css_engine *engine, const struct dom_element *element, uint32_t shape);
+static struct cascade_name_walk *cascade_name_walk_make(struct css_engine *engine, const struct dom_element *element, uint32_t shape);
+static int cascade_name_known(const struct cascade_name_subjects *subjects, const struct cascade_name_subjects *walked);
 static int cascade_name_mark_tree(struct css_engine *engine, struct dom_node *node, struct dom_node *host, const struct cascade_name_subjects *subjects, unsigned depth, size_t *visits);
-static int cascade_name_keyed(struct css_engine *engine, struct dom_element *element, const struct cascade_name_subjects *subjects, int *found);
+static int cascade_name_keyed(struct css_engine *engine, struct dom_element *element, const struct cascade_name_subjects *subjects, int deep_only, int *found);
 static int cascade_name_covered(const struct dom_node *node);
 static void cascade_retire_others(struct css_engine *engine, const struct dom_element *element);
 static unsigned cascade_features(struct css_engine *engine);
@@ -13553,10 +13593,8 @@ cascade_name_scope(
 	const struct css_name_use *use;
 	struct cascade_name_subjects below;
 	struct cascade_name_subjects after;
-	struct dom_node *sibling;
 	struct vm_string *atom;
 	unsigned bits;
-	size_t visits;
 	size_t old_count;
 	size_t new_count;
 	size_t changed_count;
@@ -13568,6 +13606,7 @@ cascade_name_scope(
 	int before;
 	int now;
 	int may;
+	int deep;
 
 	/* A value before the change that is not known cannot be compared with the one after. */
 	if (old_value == NULL)
@@ -13617,12 +13656,24 @@ cascade_name_scope(
 	/* Adds up the positions each sheet names the change at, and the keys of the subjects behind a combinator. */
 	bits = 0U;
 	below.count = 0;
+	below.deep_count = 0;
 	after.count = 0;
+	after.deep_count = 0;
 	for (sheet = 0; sheet < engine->sheets.count; sheet++) {
 		/* A sheet without its tables of positions cannot tell. */
 		entry = wb_vector_at(&engine->sheets, sheet);
 		if (!entry->sheet->positions.valid)
 			return 1;
+
+		/*
+		 * Its selectors reach the shadow trees, unless it is an author's sheet of the document's tree on a page whose
+		 * sheets are kept to their trees (cascade_compound_matches).
+		 */
+		deep = 1;
+		if (engine->shadow_scopes &&
+		    entry->sheet->origin == CSS_ORIGIN_AUTHOR &&
+		    entry->scope == NULL)
+			deep = 0;
 
 		/* The attribute selectors on the attribute: those whose answer changed. */
 		for (at = 0; at < entry->sheet->positions.test_count; at++) {
@@ -13649,7 +13700,7 @@ cascade_name_scope(
 
 				/* An answer that changed counts at its position. */
 				if (before != now)
-					cascade_name_note(&bits, test->position, test->subject, &below, &after);
+					cascade_name_note(&bits, test->position, test->subject, deep, &below, &after);
 			}
 		}
 
@@ -13679,32 +13730,13 @@ cascade_name_scope(
 				}
 
 				/* The use counts at its position. */
-				cascade_name_note(&bits, use->position, use->subject, &below, &after);
+				cascade_name_note(&bits, use->position, use->subject, deep, &below, &after);
 			}
 		}
 	}
 
-	/*
-	 * Below the element, the elements (the element too) looked up by a key of a subject reached there are marked for a new
-	 * style, unless everything there is restyled already, or there are too many to look at: then all of them are restyled.
-	 */
-	visits = CASCADE_NAME_VISITS;
-	if ((bits & (CSS_POSITION_WIDE | CSS_POSITION_SUBTREE)) == 0U && below.count != 0) {
-		if (cascade_name_covered(&element->node))
-			bits |= CSS_POSITION_SUBTREE;
-		else if (cascade_name_mark_tree(engine, &element->node, NULL, &below, 0U, &visits) != 0)
-			bits |= CSS_POSITION_SUBTREE;
-	}
-
-	/* After the element, in the same way: the siblings after it and what is below them. */
-	if ((bits & (CSS_POSITION_WIDE | CSS_POSITION_SIBLINGS)) == 0U && after.count != 0) {
-		if (element->node.parent != NULL && cascade_name_covered(element->node.parent))
-			bits |= CSS_POSITION_SIBLINGS;
-		for (sibling = element->node.next; sibling != NULL && (bits & CSS_POSITION_SIBLINGS) == 0U; sibling = sibling->next) {
-			if (cascade_name_mark_tree(engine, sibling, NULL, &after, 0U, &visits) != 0)
-				bits |= CSS_POSITION_SIBLINGS;
-		}
-	}
+	/* Below the element and after it, the elements looked up by a key of a subject reached there are marked for a new style. */
+	cascade_name_walks(engine, element, &bits, &below, &after);
 
 	/* A wide position restyles what is below the element, and the siblings after it when a selector joins siblings. */
 	*scope = CSS_RESTYLE_NONE;
@@ -13733,20 +13765,21 @@ cascade_name_scope(
 /*
  * Notes where a use of a changed word (or an attribute selector whose answer changed) stands: the element's own position and a
  * wide one go to the bits; behind a combinator, the key of its selector's subject goes to the keys of the elements below the
- * element or after it.  With no key, or no room for one, the position goes to the bits (everything there is restyled).
+ * element or after it, looked for in the shadow trees too when its sheet's selectors reach them (deep).  With no key, or no room
+ * for one, the position goes to the bits (everything there is restyled).
  */
 static void
 cascade_name_note(
 	unsigned *bits,
 	unsigned position,
 	struct vm_string *subject,
+	int deep,
 	struct cascade_name_subjects *below,
 	struct cascade_name_subjects *after)
 {
 	struct cascade_name_subjects *subjects;
 	unsigned where;
 	size_t at;
-	int known;
 
 	/* The element's own position, and one not known. */
 	*bits |= position & (CSS_POSITION_SELF | CSS_POSITION_WIDE);
@@ -13766,14 +13799,27 @@ cascade_name_note(
 			continue;
 		if ((*bits & where) != 0U)
 			continue;
-		subjects = where == CSS_POSITION_SUBTREE ? below : after;
 
-		/* A key noted already. */
-		known = 0;
-		for (at = 0; at < subjects->count && !known; at++)
-			known = subjects->keys[at] == subject;
-		if (known)
+		/* The keys of the elements there. */
+		if (where == CSS_POSITION_SUBTREE)
+			subjects = below;
+		else
+			subjects = after;
+
+		/* Looks for the key among those noted. */
+		for (at = 0; at < subjects->count; at++) {
+			if (subjects->keys[at] == subject)
+				break;
+		}
+
+		/* A key noted already, looked for in the shadow trees too when this sheet reaches them. */
+		if (at < subjects->count) {
+			if (deep && subjects->deep[at] == 0U) {
+				subjects->deep[at] = 1U;
+				subjects->deep_count++;
+			}
 			continue;
+		}
 
 		/* No room for another: everything there is restyled. */
 		if (subjects->count == CASCADE_NAME_SUBJECTS) {
@@ -13782,16 +13828,227 @@ cascade_name_note(
 		}
 
 		/* Noted. */
-		subjects->keys[subjects->count++] = subject;
+		subjects->keys[subjects->count] = subject;
+		subjects->deep[subjects->count] = 0U;
+		if (deep) {
+			subjects->deep[subjects->count] = 1U;
+			subjects->deep_count++;
+		}
+		subjects->count++;
 	}
 }
 
 /*
+ * Marks for a new style the elements below an element (the element too) and after it that are looked up by the keys of the subjects
+ * a change of its class or id reached there (cascade_name_scope), or adds to the bits the position where everything is restyled
+ * instead: all there is to be restyled already, the walks since the style pass last took the marks used up what they may look at
+ * together, or the tree is too deep or too large.  A walk again from the same element before the style pass, with the tree in the
+ * same shape, marks nothing when its keys are among those the first one marked by (those marks are there still), and restyles all
+ * there otherwise: walking the same elements again and again would cost more than restyling them once.
+ */
+static void
+cascade_name_walks(
+	struct css_engine *engine,
+	struct dom_element *element,
+	unsigned *bits,
+	const struct cascade_name_subjects *below,
+	const struct cascade_name_subjects *after)
+{
+	struct dom_document *document;
+	struct cascade_name_walk *walk;
+	struct dom_node *sibling;
+	uint32_t shape;
+	size_t visits;
+	size_t start;
+	size_t at;
+	int covered;
+	int known;
+	int failed;
+
+	/* A style pass took the marks since the last walk (or none was made): the walks begin again, with all they may look at. */
+	document = element->node.document;
+	if (!engine->name_pass_known ||
+	    engine->name_document != document ||
+	    engine->name_pass != document->style_taken) {
+		engine->name_document = document;
+		engine->name_pass = document->style_taken;
+		engine->name_pass_known = 1;
+		engine->name_budget = CASCADE_NAME_PASS_VISITS;
+		for (at = 0; at < CASCADE_NAME_WALKS; at++)
+			engine->name_walks[at].element = NULL;
+		engine->name_walk_next = 0;
+	}
+
+	/* What this change's walks may look at: as much as one change may, and no more than the pass has left. */
+	visits = CASCADE_NAME_VISITS;
+	if (engine->name_budget < visits)
+		visits = engine->name_budget;
+	start = visits;
+
+	/* The walks made from the element before in this pass, with the tree in the same shape (NULL: none). */
+	shape = document->shape_generation;
+	walk = cascade_name_walk_find(engine, element, shape);
+
+	/* Below the element (the element too), unless everything there is restyled already. */
+	if ((*bits & (CSS_POSITION_WIDE | CSS_POSITION_SUBTREE)) == 0U && below->count != 0) {
+		/* Whether all of it is to be restyled already, and whether a walk from the element marked by these keys already. */
+		covered = cascade_name_covered(&element->node);
+		known = 0;
+		if (walk != NULL && walk->below_done)
+			known = cascade_name_known(below, &walk->below);
+
+		if (covered) {
+			/* All of it is to be restyled already. */
+			*bits |= CSS_POSITION_SUBTREE;
+		} else if (walk != NULL && walk->below_done && !known) {
+			/* Walked from before by other keys: all of it is restyled. */
+			*bits |= CSS_POSITION_SUBTREE;
+		} else if (!known) {
+			/* The first walk from it in this pass (all of it is restyled when the walk is cut short). */
+			failed = cascade_name_mark_tree(engine, &element->node, NULL, below, 0U, &visits);
+			if (failed != 0) {
+				*bits |= CSS_POSITION_SUBTREE;
+			} else {
+				/* Remembered with its keys. */
+				if (walk == NULL)
+					walk = cascade_name_walk_make(engine, element, shape);
+				walk->below = *below;
+				walk->below_done = 1;
+			}
+		}
+	}
+
+	/* After the element, in the same way: the siblings after it and what is below them. */
+	if ((*bits & (CSS_POSITION_WIDE | CSS_POSITION_SIBLINGS)) == 0U && after->count != 0) {
+		/* Whether all of it is to be restyled already (the parent is, with all below it), and whether a walk marked by these keys already. */
+		covered = 0;
+		if (element->node.parent != NULL)
+			covered = cascade_name_covered(element->node.parent);
+		known = 0;
+		if (walk != NULL && walk->after_done)
+			known = cascade_name_known(after, &walk->after);
+
+		if (covered) {
+			/* All of it is to be restyled already. */
+			*bits |= CSS_POSITION_SIBLINGS;
+		} else if (walk != NULL && walk->after_done && !known) {
+			/* Walked from before by other keys: all of it is restyled. */
+			*bits |= CSS_POSITION_SIBLINGS;
+		} else if (!known) {
+			/* The first walk after it in this pass, sibling by sibling (all of it is restyled when the walk is cut short). */
+			failed = 0;
+			for (sibling = element->node.next; sibling != NULL; sibling = sibling->next) {
+				failed = cascade_name_mark_tree(engine, sibling, NULL, after, 0U, &visits);
+				if (failed != 0)
+					break;
+			}
+			if (failed != 0) {
+				*bits |= CSS_POSITION_SIBLINGS;
+			} else {
+				/* Remembered with its keys. */
+				if (walk == NULL)
+					walk = cascade_name_walk_make(engine, element, shape);
+				walk->after = *after;
+				walk->after_done = 1;
+			}
+		}
+	}
+
+	/* What the walks looked at is the pass's no more. */
+	engine->name_budget -= start - visits;
+}
+
+/* Finds the walks made from an element since the style pass last took the marks, with the tree in this shape; NULL: none. */
+static struct cascade_name_walk *
+cascade_name_walk_find(
+	struct css_engine *engine,
+	const struct dom_element *element,
+	uint32_t shape)
+{
+	struct cascade_name_walk *walk;
+	size_t at;
+
+	/* Each one remembered. */
+	for (at = 0; at < CASCADE_NAME_WALKS; at++) {
+		walk = &engine->name_walks[at];
+		if (walk->element == element && walk->shape == shape)
+			return walk;
+	}
+	return NULL;
+}
+
+/* Remembers an element walked from with the tree in this shape, in place of its walks in another shape or of the oldest one, with no walk made whole yet. */
+static struct cascade_name_walk *
+cascade_name_walk_make(
+	struct css_engine *engine,
+	const struct dom_element *element,
+	uint32_t shape)
+{
+	struct cascade_name_walk *walk;
+	size_t at;
+
+	/* The element's own place, when it has one. */
+	for (at = 0; at < CASCADE_NAME_WALKS; at++) {
+		walk = &engine->name_walks[at];
+		if (walk->element == element)
+			break;
+	}
+
+	/* Otherwise the oldest place. */
+	if (at == CASCADE_NAME_WALKS) {
+		walk = &engine->name_walks[engine->name_walk_next];
+		engine->name_walk_next = (engine->name_walk_next + 1U) % CASCADE_NAME_WALKS;
+	}
+
+	/* No walk made whole yet. */
+	walk->element = element;
+	walk->shape = shape;
+	walk->below_done = 0;
+	walk->after_done = 0;
+	walk->below.count = 0;
+	walk->below.deep_count = 0;
+	walk->after.count = 0;
+	walk->after.deep_count = 0;
+	return walk;
+}
+
+/*
+ * Tells whether each key is among those a walk marked by, and was looked for in the shadow trees then too when it is to be now:
+ * then every element it looks up was marked already.
+ */
+static int
+cascade_name_known(
+	const struct cascade_name_subjects *subjects,
+	const struct cascade_name_subjects *walked)
+{
+	size_t key;
+	size_t at;
+
+	/* Each key. */
+	for (key = 0; key < subjects->count; key++) {
+		/* Looks for it among the walk's. */
+		for (at = 0; at < walked->count; at++) {
+			if (walked->keys[at] == subjects->keys[key])
+				break;
+		}
+
+		/* Not marked by. */
+		if (at == walked->count)
+			return 0;
+
+		/* Not looked for in the shadow trees then. */
+		if (subjects->deep[key] != 0U && walked->deep[at] == 0U)
+			return 0;
+	}
+	return 1;
+}
+
+/*
  * Marks for a new style the elements of a tree (the node, what is below it, and the trees of the shadow roots there) that the rule
- * indexes look up by one of the keys.  One in a shadow tree marks the host in the document's tree (host, NULL outside) with all
- * below it instead, as a change inside a shadow tree is recorded.  A node marked with all below it already is passed over.
- * Returns 1 when the tree is too deep or has too many elements to look at, or memory ran out, which the caller meets by
- * restyling all of it.
+ * indexes look up by one of the keys; in a shadow tree, only by a key looked for there (deep), and no shadow tree is walked when there
+ * is none.  One in a shadow tree marks the host in the document's tree (host, NULL outside) with all below it instead, as a change
+ * inside a shadow tree is recorded.  A node marked with all below it already is passed over.  Returns 1 when the tree is too deep
+ * or has too many elements to look at, or memory ran out, which the caller meets by restyling all of it.
  */
 static int
 cascade_name_mark_tree(
@@ -13803,8 +14060,10 @@ cascade_name_mark_tree(
 	size_t *visits)
 {
 	struct dom_element *element;
+	struct dom_node *marked;
 	struct dom_node *child;
 	int found;
+	int error;
 
 	/* Too deep to look at. */
 	if (depth > CASCADE_DROP_DEPTH)
@@ -13822,7 +14081,8 @@ cascade_name_mark_tree(
 			return 1;
 		(*visits)--;
 		element = (struct dom_element *)node;
-		if (cascade_name_keyed(engine, element, subjects, &found) != 0)
+		error = cascade_name_keyed(engine, element, subjects, host != NULL, &found);
+		if (error != 0)
 			return 1;
 
 		/* In a shadow tree, the host with all below it (which ends the walk of that tree). */
@@ -13835,18 +14095,27 @@ cascade_name_mark_tree(
 		if (found)
 			dom_changes_mark_style(node, DOM_CHANGED_STYLE);
 
-		/* The tree of its shadow root, recorded on the host in the document's tree. */
-		if (element->shadow_root != NULL) {
+		/* The tree of its shadow root, when a key is looked for there, recorded on the host in the document's tree. */
+		if (element->shadow_root != NULL && subjects->deep_count != 0) {
+			marked = host;
+			if (marked == NULL)
+				marked = node;
 			for (child = element->shadow_root->first_child; child != NULL; child = child->next) {
-				if (cascade_name_mark_tree(engine, child, host != NULL ? host : node, subjects, depth + 1U, visits) != 0)
+				error = cascade_name_mark_tree(engine, child, marked, subjects, depth + 1U, visits);
+				if (error != 0)
 					return 1;
 			}
+
+			/* The host marked with all below it covers its children too: they are not looked at. */
+			if ((marked->change & DOM_CHANGED_STYLE_SUBTREE) != 0U)
+				return 0;
 		}
 	}
 
 	/* The children. */
 	for (child = node->first_child; child != NULL; child = child->next) {
-		if (cascade_name_mark_tree(engine, child, host, subjects, depth + 1U, visits) != 0)
+		error = cascade_name_mark_tree(engine, child, host, subjects, depth + 1U, visits);
+		if (error != 0)
 			return 1;
 	}
 
@@ -13854,12 +14123,16 @@ cascade_name_mark_tree(
 	return 0;
 }
 
-/* Tells whether the rule indexes look an element up by one of the keys (its id, a class or its type, as the cascade finds them); 1 when memory ran out. */
+/*
+ * Tells whether the rule indexes look an element up by one of the keys (only those looked for in the shadow trees when deep_only is
+ * set): its id, a class or its type, as the cascade finds them.  Returns 1 when memory ran out.
+ */
 static int
 cascade_name_keyed(
 	struct css_engine *engine,
 	struct dom_element *element,
 	const struct cascade_name_subjects *subjects,
+	int deep_only,
 	int *found)
 {
 	struct vm_string *const *classes;
@@ -13867,21 +14140,34 @@ cascade_name_keyed(
 	struct vm_string *type;
 	size_t key;
 	size_t at;
+	int error;
 
 	/* The keys the element is looked up by. */
 	*found = 0;
-	if (cascade_element_keys(engine, element, &id, &type) != 0)
+	error = cascade_element_keys(engine, element, &id, &type);
+	if (error != 0)
 		return 1;
 	classes = engine->class_keys.items;
 
 	/* Compares each key with the id, the type and each class. */
-	for (key = 0; key < subjects->count && !*found; key++) {
-		if (subjects->keys[key] == id)
+	for (key = 0; key < subjects->count; key++) {
+		/* One not looked for here. */
+		if (deep_only && subjects->deep[key] == 0U)
+			continue;
+
+		/* The id or the type (an element without one has NULL there, which no key is). */
+		if (subjects->keys[key] == id || subjects->keys[key] == type) {
 			*found = 1;
-		else if (subjects->keys[key] == type)
-			*found = 1;
-		for (at = 0; at < engine->class_keys.count && !*found; at++)
-			*found = subjects->keys[key] == classes[at];
+			return 0;
+		}
+
+		/* A class. */
+		for (at = 0; at < engine->class_keys.count; at++) {
+			if (subjects->keys[key] == classes[at]) {
+				*found = 1;
+				return 0;
+			}
+		}
 	}
 	return 0;
 }
