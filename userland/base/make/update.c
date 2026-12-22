@@ -54,6 +54,7 @@ static int is_newer(const struct target *prerequisite, const struct target *targ
 static int no_rule(struct target *target, const char *parent);
 static int remake(struct target *target, const struct variable_scope *scope);
 static void remade_time(struct target *target);
+static void group_follow(struct target *target, enum target_state state, int failed);
 static void build_automatic(struct target *target, struct automatic *automatic, struct buffer *newer, struct buffer *unique, struct buffer *all, struct buffer *order_only);
 static int listed(const struct buffer *list, const char *name);
 static void explicit_stem(struct target *target);
@@ -132,9 +133,10 @@ update_recipe_done(
 	/* The time of what the recipe made. */
 	remade_time(target);
 
-	/* The target is done, made or not. */
+	/* The target is done, made or not, and so are those it was made with. */
 	target->failed = failed;
 	target->state = TARGET_DONE;
+	group_follow(target, TARGET_DONE, failed);
 }
 
 /*
@@ -544,6 +546,7 @@ remake(
 	const struct variable_scope *scope)
 {
 	struct recipe_variables *variables;
+	size_t index;
 	int present;
 	int failed;
 	int ignore;
@@ -563,10 +566,15 @@ remake(
 	if (!present)
 		return 0;
 
-	/* -t: the file is touched, not made. */
+	/* -t: the file is touched, not made, with the others of its group. */
 	if (make_options.touch && !target->phony) {
 		failed = touch_target(target);
 		update_time_of(target);
+		for (index = 0; target->group != NULL && index < target->group->count; index++) {
+			if (target->group->members[index] != target)
+				failed |= touch_target(target->group->members[index]);
+		}
+		group_follow(target, TARGET_DONE, failed);
 		return failed;
 	}
 
@@ -610,11 +618,13 @@ remake(
 	failed = job_start(target, target->recipe, variables, scope, ignore, silent);
 	if (failed == UPDATE_PENDING) {
 		target->state = TARGET_RUNNING;
+		group_follow(target, TARGET_RUNNING, 0);
 		return UPDATE_PENDING;
 	}
 
-	/* The recipe ended at once: the time of what it made. */
+	/* The recipe ended at once: the time of what it made, and of the others of its group. */
 	remade_time(target);
+	group_follow(target, TARGET_DONE, failed);
 
 	/* Reports a failed recipe. */
 	if (failed)
@@ -639,6 +649,38 @@ remade_time(
 	if (!target->exists) {
 		target->seconds = UPDATE_TIME_NEW;
 		target->nanoseconds = 0;
+	}
+}
+
+/*
+ * Gives the other targets of a target's group the state of the run of
+ * the recipe that makes them all: running while it runs, and done, with
+ * its result and the times of their files, when it ends.
+ */
+static void
+group_follow(
+	struct target *target,
+	enum target_state state,
+	int failed)
+{
+	struct target *member;
+	size_t index;
+
+	/* A target in no group makes only itself. */
+	if (target->group == NULL)
+		return;
+
+	/* Each other member was remade by this run. */
+	for (index = 0; index < target->group->count; index++) {
+		member = target->group->members[index];
+		if (member == target)
+			continue;
+		member->remade = 1;
+		member->state = state;
+		if (state != TARGET_DONE)
+			continue;
+		remade_time(member);
+		member->failed = failed;
 	}
 }
 
