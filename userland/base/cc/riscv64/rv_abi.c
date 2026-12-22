@@ -90,7 +90,7 @@ static void rv_resolve_alloca(struct cg_func *func, uint64_t outgoing);
 static uint64_t rv_round_up(uint64_t value, uint64_t align);
 static enum ir_type rv_int_type_for_size(uint64_t size);
 static void rv_place_value(struct rv_call_layout *layout, struct rv_arg_loc *loc, enum ir_type type, const struct ir_agg *agg, int variadic, unsigned *next_gp, unsigned *next_fp, uint64_t *stack_cursor, int *stack_only);
-static int rv_has_save_mark(const struct cg_func *func);
+static uint64_t rv_save_area_size(const struct cg_func *func);
 static void rv_split_offset(int64_t offset, int64_t *high, int64_t *low);
 static int rv_offset_fits(int64_t offset);
 static void rv_put_addi(struct cg_block *block, uint32_t *position, cg_reg dest, cg_reg source, int64_t immediate);
@@ -295,9 +295,7 @@ rv_finish_frame(
 
 	/* Finds the registers to save and whether the function keeps a register save area. */
 	saved_count = rv_callee_saved_list(func, saved);
-	vararg_size = 0;
-	if (rv_has_save_mark(func))
-		vararg_size = RV_SAVE_AREA_BYTES;
+	vararg_size = rv_save_area_size(func);
 
 	/* The part of the frame above the slots: the save area, the ra and s0 pair and the saved registers, rounded to the stack alignment. */
 	top = rv_round_up(vararg_size + RV_LINK_BYTES + (uint64_t)saved_count * RV_SLOT_BYTES, RV_ALIGN_LIMIT);
@@ -321,7 +319,7 @@ rv_finish_frame(
 	     slot_number++) {
 		slot = cg_slot_at(func, slot_number);
 
-		if (slot->size == 0 && slot->align == RV_SAVE_MARK_ALIGN)
+		if (vararg_size != 0 && slot->size == 0 && slot->align == RV_SAVE_MARK_ALIGN)
 			slot->offset = 0 - (int64_t)RV_SAVE_AREA_BYTES;
 		else if (slot->size == 0)
 			slot->offset = base;
@@ -710,7 +708,7 @@ rv_insert_prologue(
 	position = 0;
 	link_size = vararg_size + RV_LINK_BYTES;
 
-	/* Opens the frame down to the saved pair, and saves ra and the caller's s0 there. */
+	/* Opens the frame down to the saved pair, and saves ra and the caller's s0 there (rv_saved_ra_offset names this place of ra). */
 	rv_put_addi(block, &position, RV_SP, RV_SP, 0 - (int64_t)link_size);
 	rv_put_memory(block, &position, RV_SD, RV_RA, RV_SP, 8);
 	rv_put_memory(block, &position, RV_SD, RV_S0, RV_SP, 0);
@@ -1074,26 +1072,27 @@ rv_place_value(
 	}
 }
 
-/* Tells whether the function has the mark of a variadic register save area. */
-static int
-rv_has_save_mark(
+/* Returns the size of the variadic register save area the function keeps below s0: RV_SAVE_AREA_BYTES, or 0 without one. */
+static uint64_t
+rv_save_area_size(
 	const struct cg_func *func)
 {
-	const struct cg_slot *slot;
-	uint32_t slot_number;
+	if ((func->target_flags & RV_FUNC_SAVE_AREA) != 0)
+		return RV_SAVE_AREA_BYTES;
 
-	/* The lowering of a variadic function makes one slot of size zero and alignment 64. */
-	for (slot_number = 0;
-	     slot_number < cg_slot_count(func);
-	     slot_number++) {
-		slot = cg_slot_at(func, slot_number);
-
-		if (slot->size == 0 && slot->align == RV_SAVE_MARK_ALIGN)
-			return 1;
-	}
-
-	/* No mark: the function is not variadic. */
+	/* The function is not variadic. */
 	return 0;
+}
+
+/*
+ * Returns the offset from s0 of the saved ra: the prologue opens the frame by
+ * the save area and the link pair and stores ra 8 bytes above the new sp.
+ */
+int64_t
+rv_saved_ra_offset(
+	const struct cg_func *func)
+{
+	return 8 - (int64_t)(rv_save_area_size(func) + RV_LINK_BYTES);
 }
 
 /*
