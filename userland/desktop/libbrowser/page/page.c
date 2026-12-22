@@ -2746,8 +2746,8 @@ struct page_transition_plan {
 
 /*
  * The properties the prelude moves itself (its transitions give their values to getComputedStyle), in the order of the numbers of the
- * page's motions; the colors are the ones an animation of the engine gives values too.  The grid templates, which the prelude moves as
- * well, are read from the layout and are left to the prelude.
+ * page's motions; the colors are the ones an animation of the engine gives values too.  The grid templates are not here: the motions
+ * move their tracks (the layout, and getComputedStyle that reads it, shows the value they give).
  */
 static const char *const page_script_names[CSS_MOTION_SCRIPTS] = {
 	"backdrop-filter", "background-color", "color", "anchor-name", "position-anchor", "position-area", "position-try-fallbacks",

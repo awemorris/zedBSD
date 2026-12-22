@@ -11,9 +11,10 @@
  * minimums and maximums, the margins, the paddings, the offsets of a
  * positioned box, flex-basis, the gaps and stroke-width), of the color and
  * the background color, of the widths, the colors and the offset of the border
- * and the outline, of z-index, of the color of the text decoration and of the
+ * and the outline, of z-index, of the color of the text decoration, of the
  * SVG paints, colors and numbers (fill, stroke, their opacities, the miter
- * limit, and the stop, flood and lighting colors and opacities)
+ * limit, and the stop, flood and lighting colors and opacities) and of the
+ * grid's track lists (grid-template-columns and grid-template-rows)
  * (https://drafts.csswg.org/css-transitions-1/).  The
  * cascade gives a style the value it has now; this table remembers, for the
  * elements that have a transition, the value the cascade gave last time, and
@@ -57,6 +58,8 @@ enum {
 	MOTION_FLEX_GROW,
 	MOTION_FLEX_SHRINK,
 	MOTION_ORDER,
+	MOTION_GRID_COLUMNS,
+	MOTION_GRID_ROWS,
 	MOTION_LENGTH_FIRST
 };
 
@@ -285,6 +288,14 @@ struct motion_value {
 	uint32_t color;
 	int current;
 	int keyword;
+	const struct css_track *tracks;
+	int track_count;
+};
+
+/* Where a mix writes the lists it makes: the functions of transform, or a grid's tracks. */
+struct motion_buffer {
+	struct css_transform_op ops[CSS_TRANSFORMS];
+	struct css_track tracks[CSS_TRACKS];
 };
 
 /*
@@ -408,7 +419,7 @@ struct motion_item {
 
 /* The names of the properties, in the order of the channels. */
 static const char *const motion_names[MOTION_LENGTH_FIRST] = {
-	"transform", "translate", "scale", "opacity", "flex-grow", "flex-shrink", "order"
+	"transform", "translate", "scale", "opacity", "flex-grow", "flex-shrink", "order", "grid-template-columns", "grid-template-rows"
 };
 
 static const char *
@@ -444,6 +455,7 @@ motion_value_clear(
 	struct motion_value *value)
 {
 	free((void *)value->ops);
+	free((void *)value->tracks);
 	memset(value, 0, sizeof(*value));
 }
 
@@ -454,6 +466,7 @@ motion_keep(
 	const struct motion_value *from)
 {
 	struct css_transform_op *copy;
+	struct css_track *tracks;
 
 	copy = NULL;
 	if (from->count > 0) {
@@ -462,9 +475,20 @@ motion_keep(
 			return ENOMEM;
 		memcpy(copy, from->ops, (size_t)from->count * sizeof(*copy));
 	}
+	tracks = NULL;
+	if (from->track_count > 0) {
+		tracks = malloc((size_t)from->track_count * sizeof(*tracks));
+		if (tracks == NULL) {
+			free(copy);
+			return ENOMEM;
+		}
+		memcpy(tracks, from->tracks, (size_t)from->track_count * sizeof(*tracks));
+	}
 	free((void *)to->ops);
+	free((void *)to->tracks);
 	*to = *from;
 	to->ops = copy;
+	to->tracks = tracks;
 	return 0;
 }
 
@@ -592,6 +616,17 @@ motion_get(
 	case MOTION_ORDER:
 		value->number = (float)style->order;
 		break;
+	case MOTION_GRID_COLUMNS:
+		/* A list with an automatic repeat or a subgrid's changes at once (keyword). */
+		value->tracks = style->columns;
+		value->track_count = style->column_count;
+		value->keyword = style->column_repeat.length > 0 || style->column_subgrid != NULL;
+		break;
+	case MOTION_GRID_ROWS:
+		value->tracks = style->rows;
+		value->track_count = style->row_count;
+		value->keyword = style->row_repeat.length > 0 || style->row_subgrid != NULL;
+		break;
 	default:
 		if (channel >= MOTION_FIELD_FIRST) {
 			field = &motion_fields[channel - MOTION_FIELD_FIRST];
@@ -668,6 +703,7 @@ motion_put(
 	const struct motion_value *value)
 {
 	const struct css_transform_op *items;
+	const struct css_track *tracks;
 	const struct motion_field *field;
 	int error;
 	int side;
@@ -712,6 +748,20 @@ motion_put(
 		break;
 	case MOTION_ORDER:
 		style->order = (int)value->number;
+		break;
+	case MOTION_GRID_COLUMNS:
+	case MOTION_GRID_ROWS:
+		tracks = value->tracks;
+		error = intern != NULL ? css_intern_tracks(intern, value->tracks, value->track_count, &tracks) : 0;
+		if (error != 0)
+			return error;
+		if (channel == MOTION_GRID_COLUMNS) {
+			style->columns = tracks;
+			style->column_count = value->track_count;
+		} else {
+			style->rows = tracks;
+			style->row_count = value->track_count;
+		}
 		break;
 	default:
 		if (channel >= MOTION_FIELD_FIRST) {
@@ -833,6 +883,10 @@ motion_equal(
 	case MOTION_FLEX_SHRINK:
 	case MOTION_ORDER:
 		return a->number == b->number;
+	case MOTION_GRID_COLUMNS:
+	case MOTION_GRID_ROWS:
+		return a->keyword == b->keyword && a->track_count == b->track_count &&
+		    (a->track_count == 0 || memcmp(a->tracks, b->tracks, (size_t)a->track_count * sizeof(*a->tracks)) == 0);
 	default:
 		if (motion_field_color(channel))
 			return a->keyword == b->keyword && a->current == b->current && (a->current || a->color == b->color);
@@ -842,9 +896,34 @@ motion_equal(
 	}
 }
 
+/* Whether a length of a track moves: one of pixels or a percentage (the pixels it adds too). */
+static int
+motion_track_length(
+	const struct css_length *length)
+{
+	return length->unit == CSS_UNIT_PX || length->unit == CSS_UNIT_PERCENT;
+}
+
+/*
+ * Whether two tracks of a grid's list blend: of the same kind and minmax() rules, and each length they have (the size of a length
+ * or of fit-content(), a minimum of minmax()) of pixels or a percentage in both.
+ */
+static int
+motion_track_blends(
+	const struct css_track *a,
+	const struct css_track *b)
+{
+	if (a->kind != b->kind || a->minimum_rule != b->minimum_rule || a->maximum_rule != b->maximum_rule)
+		return 0;
+	if ((a->kind == CSS_TRACK_LENGTH || a->maximum_rule == CSS_TRACK_MAXIMUM_FIT_CONTENT) &&
+	    (!motion_track_length(&a->size) || !motion_track_length(&b->size)))
+		return 0;
+	return a->minimum_rule != CSS_TRACK_MINIMUM_LENGTH || (motion_track_length(&a->minimum) && motion_track_length(&b->minimum));
+}
+
 /*
  * Whether a channel's value can move from one value to the other (a length only between pixels and percentages, z-index
- * only between two numbers).
+ * only between two numbers, a grid's tracks only between lists of the same length whose tracks blend).
  */
 static int
 motion_interpolable(
@@ -852,8 +931,21 @@ motion_interpolable(
 	const struct motion_value *a,
 	const struct motion_value *b)
 {
+	int index;
+
 	if (channel >= MOTION_FIELD_FIRST)
 		return !a->keyword && !b->keyword;
+	if (channel == MOTION_GRID_COLUMNS || channel == MOTION_GRID_ROWS) {
+		/* Lists of the same length whose tracks each blend (or are the same). */
+		if (a->keyword || b->keyword || a->track_count != b->track_count || a->track_count == 0)
+			return 0;
+		for (index = 0; index < a->track_count; index++) {
+			if (!motion_track_blends(&a->tracks[index], &b->tracks[index]) &&
+			    memcmp(&a->tracks[index], &b->tracks[index], sizeof(a->tracks[index])) != 0)
+				return 0;
+		}
+		return 1;
+	}
 	if (channel < MOTION_LENGTH_FIRST)
 		return 1;
 	return (a->length.unit == CSS_UNIT_PX || a->length.unit == CSS_UNIT_PERCENT) &&
@@ -1208,7 +1300,61 @@ motion_mix_ops(
 	return count;
 }
 
-/* Mixes two values of a property at t (0 is a, 1 is b; out gets the functions of transform in buffer). */
+/* Mixes a length of a track: one of pixels is never negative, past the ends of a timing function too. */
+static struct css_length
+motion_mix_track_length(
+	const struct css_length *a,
+	const struct css_length *b,
+	float t)
+{
+	struct css_length out;
+
+	out = motion_mix_length(a, b, t);
+	if (out.unit == CSS_UNIT_PX && out.value < 0.0f)
+		out.value = 0.0f;
+	return out;
+}
+
+/*
+ * Mixes two lists of a grid's tracks into tracks: the tracks that blend move (motion_track_blends), the others change at the halfway
+ * point.  Lists of different lengths give the second (b is the cascade's value, whose line names and repeat the style keeps).
+ * Returns how many tracks it wrote.
+ */
+static int
+motion_mix_tracks(
+	const struct motion_value *a,
+	const struct motion_value *b,
+	float t,
+	struct css_track *tracks)
+{
+	const struct css_track *from;
+	const struct css_track *to;
+	int index;
+
+	if (a->track_count != b->track_count) {
+		if (b->track_count > 0)
+			memcpy(tracks, b->tracks, (size_t)b->track_count * sizeof(*tracks));
+		return b->track_count;
+	}
+	for (index = 0; index < a->track_count && index < CSS_TRACKS; index++) {
+		from = &a->tracks[index];
+		to = &b->tracks[index];
+		tracks[index] = t < 0.5f ? *from : *to;
+		if (!motion_track_blends(from, to))
+			continue;
+		if (from->kind == CSS_TRACK_FR)
+			tracks[index].fr = fmaxf(0.0f, motion_lerp(from->fr, to->fr, t));
+		if (from->kind == CSS_TRACK_LENGTH || from->maximum_rule == CSS_TRACK_MAXIMUM_FIT_CONTENT) {
+			tracks[index].size = motion_mix_track_length(&from->size, &to->size, t);
+			tracks[index].computed_maximum = motion_mix_track_length(&from->computed_maximum, &to->computed_maximum, t);
+		}
+		if (from->minimum_rule == CSS_TRACK_MINIMUM_LENGTH)
+			tracks[index].minimum = motion_mix_track_length(&from->minimum, &to->minimum, t);
+	}
+	return index;
+}
+
+/* Mixes two values of a property at t (0 is a, 1 is b; out gets the functions of transform or the tracks in buffer). */
 static void
 motion_mix(
 	int channel,
@@ -1216,7 +1362,7 @@ motion_mix(
 	const struct motion_value *b,
 	float t,
 	struct motion_value *out,
-	struct css_transform_op *buffer)
+	struct motion_buffer *buffer)
 {
 	int index;
 
@@ -1228,8 +1374,8 @@ motion_mix(
 	out->translate[1].unit = CSS_UNIT_PX;
 	switch (channel) {
 	case CSS_MOTION_TRANSFORM:
-		out->count = motion_mix_ops(a, b, t, buffer);
-		out->ops = out->count > 0 ? buffer : NULL;
+		out->count = motion_mix_ops(a, b, t, buffer->ops);
+		out->ops = out->count > 0 ? buffer->ops : NULL;
 		out->set = a->set || b->set;
 		break;
 	case CSS_MOTION_TRANSLATE:
@@ -1255,6 +1401,12 @@ motion_mix(
 	case MOTION_ORDER:
 		/* An integer: the nearest one, a half going up. */
 		out->number = floorf(motion_lerp(a->number, b->number, t) + 0.5f);
+		break;
+	case MOTION_GRID_COLUMNS:
+	case MOTION_GRID_ROWS:
+		out->track_count = motion_mix_tracks(a, b, t, buffer->tracks);
+		out->tracks = out->track_count > 0 ? buffer->tracks : NULL;
+		out->keyword = t < 0.5f ? a->keyword : b->keyword;
 		break;
 	default:
 		if (motion_field_color(channel)) {
@@ -1399,6 +1551,8 @@ motion_item_names(
 		return 1;
 	if (channel == MOTION_FLEX_GROW || channel == MOTION_FLEX_SHRINK)
 		return motion_name_matches(text, "flex");
+	if (channel == MOTION_GRID_COLUMNS || channel == MOTION_GRID_ROWS)
+		return motion_list_names(text, "grid-template grid");
 	if (channel < MOTION_LENGTH_FIRST)
 		return 0;
 	if (channel >= MOTION_FIELD_FIRST)
@@ -1620,14 +1774,14 @@ css_motions_destroy(
 	free(motions);
 }
 
-/* The value a transition has at a time: the values mixed by the timing function's progress (the functions in buffer). */
+/* The value a transition has at a time: the values mixed by the timing function's progress (the lists in buffer). */
 static void
 motion_current(
 	int channel,
 	const struct motion_run *run,
 	double now,
 	struct motion_value *out,
-	struct css_transform_op *buffer)
+	struct motion_buffer *buffer)
 {
 	double progress;
 
@@ -1656,7 +1810,7 @@ motion_channel_apply(
 	int ticked,
 	double now)
 {
-	struct css_transform_op buffer[CSS_TRANSFORMS];
+	struct motion_buffer buffer;
 	struct motion_value base;
 	struct motion_value from;
 	struct motion_run *fresh;
@@ -1716,7 +1870,7 @@ motion_channel_apply(
 		if (eligible && !ticked && item->duration > 0.0 && channel->moved && motion_interpolable(kind, run != NULL ? &run->to : &channel->last, &base)) {
 			/* From what is shown now, or the last value when nothing runs. */
 			if (run != NULL)
-				motion_current(kind, run, now, &from, buffer);
+				motion_current(kind, run, now, &from, &buffer);
 			else
 				from = channel->last;
 			fresh = calloc(1U, sizeof(*fresh));
@@ -1764,7 +1918,7 @@ motion_channel_apply(
 		channel->run = NULL;
 		return 0;
 	}
-	motion_current(kind, run, now, &from, buffer);
+	motion_current(kind, run, now, &from, &buffer);
 	return motion_put(intern, style, kind, &from);
 }
 
@@ -1823,7 +1977,9 @@ motion_scale(
 	const struct motion_value *near)
 {
 	const struct css_transform_op *other;
+	const struct css_track *near_track;
 	struct css_transform_op *ops;
+	struct css_track *tracks;
 	int index;
 
 	switch (channel) {
@@ -1870,6 +2026,23 @@ motion_scale(
 		value->translate_z *= ratio;
 		if (near != NULL)
 			motion_snap(&value->translate_z, near->translate_z);
+		break;
+	case MOTION_GRID_COLUMNS:
+	case MOTION_GRID_ROWS:
+		if (value->track_count <= 0)
+			return 0;
+		tracks = malloc((size_t)value->track_count * sizeof(*tracks));
+		if (tracks == NULL)
+			return ENOMEM;
+		memcpy(tracks, value->tracks, (size_t)value->track_count * sizeof(*tracks));
+		for (index = 0; index < value->track_count; index++) {
+			near_track = near != NULL && near->track_count == value->track_count ? &near->tracks[index] : NULL;
+			motion_scale_length(&tracks[index].size, ratio, near_track != NULL ? &near_track->size : NULL);
+			motion_scale_length(&tracks[index].minimum, ratio, near_track != NULL ? &near_track->minimum : NULL);
+			motion_scale_length(&tracks[index].computed_maximum, ratio, near_track != NULL ? &near_track->computed_maximum : NULL);
+		}
+		free((void *)value->tracks);
+		value->tracks = tracks;
 		break;
 	case CSS_MOTION_SCALE:
 	case MOTION_OPACITY:
@@ -2899,14 +3072,14 @@ css_motion_style_mix(
 	struct css_intern *intern,
 	struct css_style *out)
 {
-	struct css_transform_op buffer[CSS_TRANSFORMS];
+	struct motion_buffer buffer;
 	struct motion_value left;
 	struct motion_value right;
 	struct motion_value mixed;
 
 	motion_get(a, channel, &left);
 	motion_get(b, channel, &right);
-	motion_mix(channel, &left, &right, t, &mixed, buffer);
+	motion_mix(channel, &left, &right, t, &mixed, &buffer);
 	return motion_put(intern, out, channel, &mixed);
 }
 
