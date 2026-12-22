@@ -87,6 +87,8 @@ img_natural_height(
 /* Decoding (decode.c, and one file per kind). */
 enum img_kind img_sniff(const unsigned char *bytes, size_t length);
 int img_decode(const unsigned char *bytes, size_t length, struct img_bitmap *bitmap);
+int img_probe(const unsigned char *bytes, size_t length, int *width, int *height);
+int img_probe_webp(const unsigned char *bytes, size_t length, int *width, int *height);
 void img_bitmap_release(struct img_bitmap *bitmap);
 int img_bitmap_create(struct img_bitmap *bitmap, int width, int height);
 void img_bitmap_renew(struct img_bitmap *bitmap);

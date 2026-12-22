@@ -90,6 +90,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 
 LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/base/audio.c \
+	$(LIBBROWSER_DIR)/base/forkjoin.c \
 	$(LIBBROWSER_DIR)/base/media-type.c \
 	$(LIBBROWSER_DIR)/base/ranges.c \
 	$(LIBBROWSER_DIR)/base/encoding.c \
