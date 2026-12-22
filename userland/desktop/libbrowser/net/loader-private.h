@@ -399,6 +399,9 @@ struct net_request {
 	int mode;
 	int frame;
 	int scripted;
+	/* Whether it waits for a place behind the others (net_send; the network thread clears it once urged), and whether its urge was asked (under lock). */
+	int speculative;
+	int asked_urge;
 	unsigned char *body;
 	size_t body_length;
 	int has_body;
@@ -486,7 +489,8 @@ struct net_loader_client {
  *
  * Under lock, the clients' threads and the network thread meet: the
  * requests started and not yet taken by the network thread (incoming),
- * whether a cancel was asked of a running request (cancel_asked), the
+ * whether a cancel was asked of a running request (cancel_asked) and
+ * whether an urge was (urge_asked), the
  * clients (clients, the loader's own first; each with its requests ended
  * and not yet taken), whether net_loader_ring was called since the network
  * thread last looked (rung), and whether the network thread is to stop.
@@ -535,6 +539,7 @@ struct net_loader {
 	struct net_loader_client *clients;
 	size_t client_count;
 	int cancel_asked;
+	int urge_asked;
 	int rung;
 	int stopping;
 	struct wb_os_waker *control;

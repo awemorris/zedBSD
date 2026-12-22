@@ -3969,6 +3969,10 @@ page_preload_take(
 		/* One that ended badly is fetched again by the script. */
 		if (!entry->pending && (entry->error != 0 || entry->status < 200 || entry->status > 299))
 			continue;
+
+		/* One on its way is waited for: it no longer waits behind the others for its place. */
+		if (entry->pending && entry->request != NULL && *entry->request != NULL)
+			net_request_urge(*entry->request);
 		entry->used = 1;
 		return entry;
 	}
