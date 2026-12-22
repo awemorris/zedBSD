@@ -1331,9 +1331,9 @@ struct css_style {
 	/* A gradient stop's color (currentcolor made the element's color) and opacity (neither inherited). */
 	uint32_t stop_color;
 	float stop_opacity;
-	/* One inherited sharp text shadow; blur and lists are added by a later phase. */
-	struct css_shadow text_shadow;
-	int text_shadow_set;
+	/* text-shadow (inherited): the first text_shadow_count shadows in their declared order, the first drawn on top (the rest zeroed). */
+	struct css_shadow text_shadows[CSS_SHADOWS];
+	int text_shadow_count;
 	/* The outline's width as used (0 for a style of none), and as the cascade gave it: what inherit passes on. */
 	float outline_width;
 	float outline_width_cascaded;

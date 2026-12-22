@@ -5793,34 +5793,41 @@ computed_filter_list(
 	return error;
 }
 
-/* Serializes the text shadow as its color and its offsets and blur in pixels, or none. */
+/* Serializes the text shadows in their declared order, each as its color and its offsets and blur in pixels, or none. */
 static int
 computed_text_shadow(
 	const struct css_style *style,
 	struct wb_units *out)
 {
 	const struct css_shadow *shadow;
+	int index;
 	int error;
 
 	/* No shadow. */
-	if (!style->text_shadow_set)
+	if (style->text_shadow_count <= 0)
 		return computed_ascii("none", out);
 
-	/* The color, then the three lengths. */
-	shadow = &style->text_shadow;
-	error = computed_color(shadow->color, out);
-	if (error == 0)
-		error = computed_ascii(" ", out);
-	if (error == 0)
-		error = computed_pixels(shadow->x, out);
-	if (error == 0)
-		error = computed_ascii(" ", out);
-	if (error == 0)
-		error = computed_pixels(shadow->y, out);
-	if (error == 0)
-		error = computed_ascii(" ", out);
-	if (error == 0)
-		error = computed_pixels(shadow->blur, out);
+	/* Each shadow, separated by a comma: the color, then the three lengths. */
+	error = 0;
+	for (index = 0; index < style->text_shadow_count && error == 0; index++) {
+		shadow = &style->text_shadows[index];
+		if (index != 0)
+			error = computed_ascii(", ", out);
+		if (error == 0)
+			error = computed_color(shadow->color, out);
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_pixels(shadow->x, out);
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_pixels(shadow->y, out);
+		if (error == 0)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_pixels(shadow->blur, out);
+	}
 	return error;
 }
 

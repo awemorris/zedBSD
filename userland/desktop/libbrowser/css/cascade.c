@@ -2819,8 +2819,8 @@ css_style_paint_only(
 	mixed.text_fill_set = kept->text_fill_set;
 	mixed.text_stroke_color = kept->text_stroke_color;
 	mixed.text_stroke_set = kept->text_stroke_set;
-	memcpy(&mixed.text_shadow, &kept->text_shadow, sizeof(mixed.text_shadow));
-	mixed.text_shadow_set = kept->text_shadow_set;
+	memcpy(mixed.text_shadows, kept->text_shadows, sizeof(mixed.text_shadows));
+	mixed.text_shadow_count = kept->text_shadow_count;
 	mixed.shadows = kept->shadows;
 	mixed.shadow_count = kept->shadow_count;
 	mixed.opacity = kept->opacity;
@@ -3374,6 +3374,7 @@ cascade_compute(
 	int error;
 	int side;
 	int kind;
+	int shadow;
 
 	/* The whole cascade and its parts are timed when the engine was told where to add the times. */
 	mark = cascade_clock(engine);
@@ -3451,8 +3452,8 @@ cascade_compute(
 		style->text_fill_set = parent->text_fill_set;
 		style->text_stroke_color = parent->text_stroke_color;
 		style->text_stroke_set = parent->text_stroke_set;
-		style->text_shadow = parent->text_shadow;
-		style->text_shadow_set = parent->text_shadow_set;
+		memcpy(style->text_shadows, parent->text_shadows, sizeof(style->text_shadows));
+		style->text_shadow_count = parent->text_shadow_count;
 		style->custom = parent->custom;
 	}
 
@@ -3530,9 +3531,11 @@ cascade_compute(
 			style->letter_spacing.value *= engine->work.zoom_rel;
 		style->border_spacing[0] *= engine->work.zoom_rel;
 		style->border_spacing[1] *= engine->work.zoom_rel;
-		style->text_shadow.x *= engine->work.zoom_rel;
-		style->text_shadow.y *= engine->work.zoom_rel;
-		style->text_shadow.blur *= engine->work.zoom_rel;
+		for (shadow = 0; shadow < style->text_shadow_count; shadow++) {
+			style->text_shadows[shadow].x *= engine->work.zoom_rel;
+			style->text_shadows[shadow].y *= engine->work.zoom_rel;
+			style->text_shadows[shadow].blur *= engine->work.zoom_rel;
+		}
 	}
 
 	engine->work.line_px = cascade_line_pixels(style);
@@ -3680,8 +3683,10 @@ cascade_compute(
 
 	/* And in the drop shadows of the filters and in the box shadows' colors. */
 	cascade_effects_color(engine, style);
-	if (style->text_shadow_set && style->text_shadow.color == CSS_CURRENT_COLOR)
-		style->text_shadow.color = style->color;
+	for (shadow = 0; shadow < style->text_shadow_count; shadow++) {
+		if (style->text_shadows[shadow].color == CSS_CURRENT_COLOR)
+			style->text_shadows[shadow].color = style->color;
+	}
 
 	/* The writing mode of a table's row groups, rows and columns is the table's (and so is their direction in a vertical table, whose columns the table orders). */
 	if (parent != NULL && (style->display == CSS_DISPLAY_TABLE_ROW || style->display == CSS_DISPLAY_TABLE_ROW_GROUP ||
@@ -12953,8 +12958,8 @@ cascade_inherit(
 		}
 		break;
 	case CSS_PROP_TEXT_SHADOW:
-		style->text_shadow = parent->text_shadow;
-		style->text_shadow_set = parent->text_shadow_set;
+		memcpy(style->text_shadows, parent->text_shadows, sizeof(style->text_shadows));
+		style->text_shadow_count = parent->text_shadow_count;
 		break;
 	case CSS_PROP_OUTLINE_WIDTH:
 		style->outline_width = parent->outline_width_cascaded;
@@ -14786,7 +14791,11 @@ cascade_animation_shadows(
 	return 1;
 }
 
-/* Mixes two text shadows at a share into a style, a missing one standing in as a transparent shadow of no size. */
+/*
+ * Mixes two text shadow lists at a share into a style: the shorter list is
+ * padded with transparent shadows of no size, and each pair mixes its
+ * offsets, blur and color.  Returns 0, changing nothing, when neither has one.
+ */
 static int
 cascade_animation_text_shadow(
 	const struct css_style *from,
@@ -14794,24 +14803,30 @@ cascade_animation_text_shadow(
 	float share,
 	struct css_style *style)
 {
-	struct css_shadow a;
-	struct css_shadow b;
+	struct css_shadow built[CSS_SHADOWS];
+	struct css_shadow pad;
+	const struct css_shadow *a;
+	const struct css_shadow *b;
+	int count;
+	int index;
 
-	if (!from->text_shadow_set && !to->text_shadow_set)
+	count = from->text_shadow_count > to->text_shadow_count ? from->text_shadow_count : to->text_shadow_count;
+	if (count <= 0)
 		return 0;
-	memset(&a, 0, sizeof(a));
-	memset(&b, 0, sizeof(b));
-	if (from->text_shadow_set)
-		a = from->text_shadow;
-	if (to->text_shadow_set)
-		b = to->text_shadow;
-	style->text_shadow.x = a.x + (b.x - a.x) * share;
-	style->text_shadow.y = a.y + (b.y - a.y) * share;
-	style->text_shadow.blur = a.blur + (b.blur - a.blur) * share;
-	if (style->text_shadow.blur < 0.0f)
-		style->text_shadow.blur = 0.0f;
-	style->text_shadow.color = cascade_color_mix_current(a.color, b.color, share, style);
-	style->text_shadow_set = 1;
+	memset(built, 0, sizeof(built));
+	memset(&pad, 0, sizeof(pad));
+	for (index = 0; index < count; index++) {
+		a = index < from->text_shadow_count ? &from->text_shadows[index] : &pad;
+		b = index < to->text_shadow_count ? &to->text_shadows[index] : &pad;
+		built[index].x = a->x + (b->x - a->x) * share;
+		built[index].y = a->y + (b->y - a->y) * share;
+		built[index].blur = a->blur + (b->blur - a->blur) * share;
+		if (built[index].blur < 0.0f)
+			built[index].blur = 0.0f;
+		built[index].color = cascade_color_mix_current(a->color, b->color, share, style);
+	}
+	memcpy(style->text_shadows, built, sizeof(style->text_shadows));
+	style->text_shadow_count = count;
 	return 1;
 }
 
@@ -17230,7 +17245,7 @@ cascade_filters(
 	*count = made;
 }
 
-/* Computes the single sharp text shadow supported by this pass. */
+/* Converts a declared text-shadow list into the style's shadows in pixels (the first CSS_SHADOWS of them; anything but a list is none). */
 static void
 cascade_text_shadow(
 	struct css_engine *engine,
@@ -17238,20 +17253,24 @@ cascade_text_shadow(
 	const struct css_value *value)
 {
 	const struct css_declared_shadow *declared;
+	struct css_shadow *shadow;
 	struct css_length length;
+	size_t index;
 
-	style->text_shadow_set = 0;
-	if (value->kind != CSS_VALUE_SHADOWS || value->shadows == NULL || value->shadows->count == 0)
-		return;
-	declared = &value->shadows->shadows[0];
-	length = cascade_length(engine, &declared->lengths[0], style->font_size);
-	style->text_shadow.x = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
-	length = cascade_length(engine, &declared->lengths[1], style->font_size);
-	style->text_shadow.y = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
-	length = cascade_length(engine, &declared->lengths[2], style->font_size);
-	style->text_shadow.blur = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
-	style->text_shadow.color = declared->color;
-	style->text_shadow_set = 1;
+	memset(style->text_shadows, 0, sizeof(style->text_shadows));
+	style->text_shadow_count = 0;
+	for (index = 0; value->kind == CSS_VALUE_SHADOWS && value->shadows != NULL && index < value->shadows->count && index < CSS_SHADOWS; index++) {
+		declared = &value->shadows->shadows[index];
+		shadow = &style->text_shadows[index];
+		length = cascade_length(engine, &declared->lengths[0], style->font_size);
+		shadow->x = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
+		length = cascade_length(engine, &declared->lengths[1], style->font_size);
+		shadow->y = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
+		length = cascade_length(engine, &declared->lengths[2], style->font_size);
+		shadow->blur = length.unit == CSS_UNIT_PX ? length.value : 0.0f;
+		shadow->color = declared->color;
+		style->text_shadow_count++;
+	}
 }
 
 /* Clamps an absolute computed flex basis without losing percentage dependence. */

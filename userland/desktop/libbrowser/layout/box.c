@@ -3030,7 +3030,7 @@ layout_box_paint_same(
 	if (style->text_fill_color != with->text_fill_color || style->text_fill_set != with->text_fill_set ||
 	    style->text_stroke_color != with->text_stroke_color || style->text_stroke_set != with->text_stroke_set)
 		return 0;
-	if (style->text_shadow_set != with->text_shadow_set || memcmp(&style->text_shadow, &with->text_shadow, sizeof(style->text_shadow)) != 0)
+	if (style->text_shadow_count != with->text_shadow_count || memcmp(style->text_shadows, with->text_shadows, sizeof(style->text_shadows)) != 0)
 		return 0;
 
 	/* The shadows, by what they are (each box has a copy of its own). */
@@ -3082,8 +3082,8 @@ box_patch_colors(
 	style->text_fill_set = from->text_fill_set;
 	style->text_stroke_color = from->text_stroke_color;
 	style->text_stroke_set = from->text_stroke_set;
-	memcpy(&style->text_shadow, &from->text_shadow, sizeof(style->text_shadow));
-	style->text_shadow_set = from->text_shadow_set;
+	memcpy(style->text_shadows, from->text_shadows, sizeof(style->text_shadows));
+	style->text_shadow_count = from->text_shadow_count;
 
 	/* No shadow. */
 	if (from->shadows == NULL || from->shadow_count <= 0) {

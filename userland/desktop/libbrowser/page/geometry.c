@@ -3433,7 +3433,7 @@ geometry_paint_lines(
 				/* Hidden, or of no colour (and no shadow or outline to show), it paints nothing. */
 				if (piece->style->visibility != 0 || geometry_paint_dimmed(piece, block))
 					continue;
-				if ((fragment->color >> 24) == 0U && !piece->style->text_shadow_set && !(piece->style->text_stroke_width > 0.0f))
+				if ((fragment->color >> 24) == 0U && piece->style->text_shadow_count == 0 && !(piece->style->text_stroke_width > 0.0f))
 					continue;
 
 				/* Where the run is, and whether it has a word. */
