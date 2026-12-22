@@ -232,7 +232,7 @@ struct paint_list {
 	/* How far the boxes that stay with the viewport move for another scroll, by the items' pin (in the arena; pins[0] is none; a drawing's resolved list has none: the scene's list is the one to read). */
 	const struct layout_pin *pins;
 	uint32_t pin_count;
-	/* The runs its items fall in, in order (in the arena, made with its scene; NULL: none, every item is walked). */
+	/* The runs its items fall in, in order (in the arena, made with its scene or, for a drawing's resolved list, with the drawing; NULL: none, every item is walked). */
 	const struct paint_span *spans;
 	size_t span_count;
 };
