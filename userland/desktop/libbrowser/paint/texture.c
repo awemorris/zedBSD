@@ -344,8 +344,8 @@ texture_record(
 		barriers[pending].subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 		barriers[pending].subresourceRange.levelCount = 1U;
 		barriers[pending].subresourceRange.layerCount = 1U;
-		texture->ready = 1;
 		texture->written = 0;
+		texture->sent = 1;
 		pending++;
 		if (pending == TEXTURE_BARRIERS) {
 			vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0U, 0U, NULL, 0U, NULL, pending, barriers);
@@ -354,6 +354,38 @@ texture_record(
 	}
 	if (pending != 0U)
 		vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0U, 0U, NULL, 0U, NULL, pending, barriers);
+}
+
+/*
+ * Settles the barriers the frame recorded last: submitted, the textures they
+ * were for left their first layout; not submitted, the host's writes get their
+ * barriers again in the next frame, from the layout the textures are still in.
+ */
+void
+texture_frame_done(
+	struct paint_gpu *gpu,
+	int submitted)
+{
+	struct paint_gpu_texture *texture;
+	struct paint_gpu_textures *textures;
+	size_t index;
+
+	/* No pool, no barriers. */
+	textures = gpu->textures;
+	if (textures == NULL)
+		return;
+
+	/* Each texture a barrier of the frame was for. */
+	for (index = 0; index < textures->table.count; index++) {
+		texture = wb_vector_at(&textures->table, index);
+		if (!texture->live || !texture->sent)
+			continue;
+		if (submitted)
+			texture->ready = 1;
+		else
+			texture->written = 1;
+		texture->sent = 0;
+	}
 }
 
 /* The descriptor set a texture is drawn through. */
@@ -504,6 +536,7 @@ texture_create(
 	texture->height = height;
 	texture->ready = 0;
 	texture->written = 0;
+	texture->sent = 0;
 	texture->live = 1;
 	textures->count++;
 	textures->bytes += texture->memory_bytes;

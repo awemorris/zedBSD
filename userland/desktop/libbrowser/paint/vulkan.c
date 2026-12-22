@@ -232,6 +232,7 @@ static int gpu_atlas_empty(const struct paint_gpu *gpu);
 static void gpu_color(uint32_t color, float *out);
 static void gpu_round(struct gpu_instance *instance, const struct paint_clip *clip);
 static void gpu_record(struct paint_gpu *gpu, VkCommandBuffer commands, VkFramebuffer framebuffer, VkExtent2D extent, uint32_t canvas);
+static void gpu_barriers_done(struct paint_gpu *gpu, int submitted);
 static VkResult gpu_submit_commands(VkDevice device, VkQueue queue, VkCommandBuffer command, VkFence fence, VkSemaphore wait, VkSemaphore signal, const char **operation);
 static VkResult offscreen_device(struct paint_offscreen *offscreen);
 static VkResult offscreen_image(struct paint_offscreen *offscreen);
@@ -397,6 +398,9 @@ gpu_prepare(
 	int grown;
 	VkResult error;
 
+	/* A frame recorded and never reported on was not submitted: its barriers are recorded again. */
+	gpu_barriers_done(gpu, 0);
+
 	/* The last frame has finished: the pictures over the budget go, and the new frame is counted. */
 	layer_frame_end(gpu);
 	layer_frame_begin(gpu);
@@ -468,6 +472,21 @@ gpu_prepare(
 
 	/* Succeeded: the frame can be recorded. */
 	return VK_SUCCESS;
+}
+
+/* Settles the barriers of the atlas and the textures the frame recorded last (paint_gpu_frame_done). */
+static void
+gpu_barriers_done(
+	struct paint_gpu *gpu,
+	int submitted)
+{
+	/* The atlas left its first layout when the frame that took it out was submitted. */
+	if (gpu->atlas_sent && submitted)
+		gpu->atlas_ready = 1;
+	gpu->atlas_sent = 0;
+
+	/* The same for the textures. */
+	texture_frame_done(gpu, submitted);
 }
 
 /*
@@ -574,6 +593,21 @@ paint_gpu_forget_glyphs(
 
 	/* The pictures drawn with the faces that changed are given up at the end of the frame that may still read them. */
 	layer_forget_text(gpu);
+}
+
+/*
+ * Tells the renderer how the frame it staged last ended: submitted, the images
+ * its barriers took out of their first layout are in the general one and the
+ * pictures of groups it drew are kept; not submitted (the frame failed or was
+ * not drawn), the barriers are recorded again and the pictures hold nothing.
+ */
+void
+paint_gpu_frame_done(
+	struct paint_gpu *gpu,
+	int submitted)
+{
+	gpu_barriers_done(gpu, submitted);
+	layer_frame_done(gpu, submitted);
 }
 
 /*
@@ -1187,6 +1221,7 @@ gpu_atlas(
 	gpu->atlas_map = (unsigned char *)map + layout.offset;
 	gpu->atlas_pitch = (size_t)layout.rowPitch;
 	gpu->atlas_ready = 0;
+	gpu->atlas_sent = 0;
 	gpu->atlas_size = size;
 
 	/* Clears it: no glyph is placed yet. */
@@ -1244,6 +1279,7 @@ gpu_atlas_free(
 	gpu->atlas_memory_bytes = 0;
 	gpu->atlas_map = NULL;
 	gpu->atlas_ready = 0;
+	gpu->atlas_sent = 0;
 }
 
 /*
@@ -3872,7 +3908,7 @@ gpu_record(
 	barrier.subresourceRange.levelCount = 1U;
 	barrier.subresourceRange.layerCount = 1U;
 	vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0U, 0U, NULL, 0U, NULL, 1U, &barrier);
-	gpu->atlas_ready = 1;
+	gpu->atlas_sent = !gpu->atlas_ready;
 
 	/* The same for the textures of large images, which the pictures of groups read too. */
 	texture_record(gpu, commands);

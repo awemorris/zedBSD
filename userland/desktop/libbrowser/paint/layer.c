@@ -615,13 +615,13 @@ layer_frame_discard(
 }
 
 /*
- * Tells the pool how the frame that was staged ended: submitted, its reserved
- * pictures are drawn (they hold the pictures of their keys, unless the frame
- * drew them incomplete); not submitted (the frame failed or was not drawn),
- * they hold nothing and are free.
+ * Tells the pool how the frame that was staged ended (paint_gpu_frame_done):
+ * submitted, its reserved pictures are drawn (they hold the pictures of their
+ * keys, unless the frame drew them incomplete); not submitted (the frame failed
+ * or was not drawn), they hold nothing and are free.
  */
 void
-paint_gpu_frame_done(
+layer_frame_done(
 	struct paint_gpu *gpu,
 	int submitted)
 {
