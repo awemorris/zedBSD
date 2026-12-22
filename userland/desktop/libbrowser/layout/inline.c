@@ -1086,6 +1086,15 @@ inline_last_baseline(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
 
+	/* An item a flex container put back from a layout of an earlier tree has the baseline that layout left (its content is not where this layout puts it yet). */
+	if (box->replayed && box->reuse_skipped && box->memo != NULL && box->memo->valid && box->memo->applied != NULL &&
+	    (box->memo->applied->baselines & 4U) != 0U) {
+		if ((box->memo->applied->baselines & 2U) == 0U)
+			return 0;
+		*baseline = box->memo->applied->last_baseline;
+		return 1;
+	}
+
 	/* A form control drawn as a replaced box: its text's (a textarea gives a block around it none, as a box that scrolls). */
 	if (box->replaced && box->control != DOM_CONTROL_NONE) {
 		if (!box->has_baseline || box->control == DOM_CONTROL_TEXTAREA)
@@ -4421,6 +4430,25 @@ inline_row_synthesized(
 	return 0;
 }
 
+/* Finds a laid out box's first and last baselines below its content box's top: the result has bit 1 for the first, bit 2 for the last, and bit 4 (it was looked for, for a record of the answer). */
+unsigned
+layout_inner_baselines(
+	const struct layout_box *box,
+	layout_unit *first,
+	layout_unit *last)
+{
+	unsigned found;
+
+	found = 4U;
+	*first = 0;
+	*last = 0;
+	if (inline_first_baseline(box, first, 0))
+		found |= 1U;
+	if (inline_last_baseline(box, last, 0))
+		found |= 2U;
+	return found;
+}
+
 /* Finds a laid out box's first baseline below its content box's top (a control's text, or its first line in the flow). */
 static int
 inline_first_baseline(
@@ -4435,6 +4463,15 @@ inline_first_baseline(
 	/* Stops at the depth the layout stops at. */
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
+
+	/* An item a flex container put back from a layout of an earlier tree has the baseline that layout left (its content is not where this layout puts it yet). */
+	if (box->replayed && box->reuse_skipped && box->memo != NULL && box->memo->valid && box->memo->applied != NULL &&
+	    (box->memo->applied->baselines & 4U) != 0U) {
+		if ((box->memo->applied->baselines & 1U) == 0U)
+			return 0;
+		*baseline = box->memo->applied->first_baseline;
+		return 1;
+	}
 
 	/* A form control's text. */
 	if (box->control != DOM_CONTROL_NONE) {

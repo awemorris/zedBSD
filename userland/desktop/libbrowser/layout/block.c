@@ -69,6 +69,9 @@ layout_block(
 	/* What a flex container remembers of this box, and of the boxes it is in, no longer holds. */
 	layout_memo_touch(tree, box);
 
+	/* A box laid out has not what a flex container put back from a layout of an earlier tree. */
+	box->replayed = 0;
+
 	/* A measuring layout invalidates any previous layout record. */
 	if (tree->measuring != 0)
 		box->reuse_recorded = 0;

@@ -208,6 +208,21 @@ struct layout_line_store {
  * did instead of laying out all below it again.  Valid for one pass of one tree: a layout of any box at or below
  * the item ends it (layout_memo_touch), and so does the item being changed by anything but the layout.
  */
+/* What a layout of an item made of the item's own box, for another tree to put back without laying it out. */
+struct layout_memo_out {
+	layout_unit width;
+	layout_unit height;
+	layout_unit margin[4];
+	layout_unit border[4];
+	layout_unit padding[4];
+	layout_unit collapsed_top;
+	layout_unit collapsed_bottom;
+	/* The item's first and last baselines below its content box's top, and which of them there are (layout_inner_baselines). */
+	layout_unit first_baseline;
+	layout_unit last_baseline;
+	unsigned baselines;
+};
+
 struct layout_memo {
 	/* The pass it was made in (layout_tree.memo_epoch), and whether nothing has touched the item or what is below it since. */
 	uint64_t epoch;
@@ -225,6 +240,19 @@ struct layout_memo {
 	int measured;
 	/* Whether laying the item out at its measured height is the same layout (0: not found out, 1: it is, 2: it is not). */
 	int neutral;
+	/*
+	 * What the layout made of the item's own box (out), and the same for the layout before it in a row of the
+	 * container (lead: a row item is laid out at its width, and again at the height the line gives it), with
+	 * the key and state of each, for another tree to put back; and which of the two the item has now.
+	 */
+	struct layout_memo_out out;
+	uint64_t lead_key;
+	uint64_t lead_state;
+	struct layout_memo_out lead_out;
+	int lead_valid;
+	/* Whether the item has what lead has (not out), and so is not what the layout at the height of the line makes. */
+	int stale;
+	const struct layout_memo_out *applied;
 };
 
 /* The most columns a cell or a column element spans, and a table's column elements stand for. */
@@ -578,6 +606,8 @@ struct layout_box {
 	int reuse_plain;
 	/* Set while the box's content is the one the previous layout made, to be moved to where the box is by the final pass. */
 	int reuse_skipped;
+	/* Set with reuse_skipped when a flex container put back what an earlier tree's layout of the item made, instead of the block keeping it (the item's record holds its baselines then). */
+	int replayed;
 	/* Whether the box and all below it lays out from what it is given alone, plain or not (set with the record). */
 	int reuse_sealed;
 	/* Whether a box out of the flow below it (or itself) has its containing block above it (set with the record). */
@@ -807,6 +837,9 @@ struct layout_tree {
 	uint64_t memo_same;
 	uint64_t memo_measured;
 	uint64_t memo_stretch;
+	/* Set around the layout of a row item at its width (it is the lead one), and while a record may not stand in for a layout. */
+	int replay_lead;
+	int replay_off;
 };
 
 /*
@@ -900,18 +933,24 @@ layout_style_w(
 
 /*
  * Ends what the flex containers remember of the boxes a layout of box changes: the box's own and its
- * ancestors' (flex.c holds the records; one is kept only while nothing at or below its item is laid out).
+ * ancestors' up to the first one out of the flow (flex.c holds the records; one is kept only while nothing at or
+ * below its item is laid out).  A tree that takes boxes of an earlier tree has the records of those ended too, whether
+ * or not it has any of its own yet.
  */
 static inline void
 layout_memo_touch(
 	const struct layout_tree *tree,
 	struct layout_box *box)
 {
-	if (tree->memo_live == 0 || !tree->memo_on)
+	if (tree->reuse == NULL && (tree->memo_live == 0 || !tree->memo_on))
 		return;
 	for (; box != NULL; box = box->parent) {
 		if (box->memo != NULL)
 			box->memo->valid = 0;
+
+		/* A layout out of the flow does not change the size of what holds it in the flow. */
+		if (box->out_of_flow)
+			break;
 	}
 }
 
@@ -1030,6 +1069,8 @@ void layout_reuse_record(struct layout_tree *tree, struct layout_box *box, layou
 void layout_reuse_shift(struct layout_box *box, layout_unit x, layout_unit y);
 int layout_reuse_adopt(struct layout_tree *tree, struct layout_tree *previous);
 int layout_reuse_frozen(const struct layout_tree *tree, const struct layout_box *box);
+int layout_reuse_replayable(const struct layout_tree *tree, const struct layout_box *box);
+unsigned layout_inner_baselines(const struct layout_box *box, layout_unit *first, layout_unit *last);
 void layout_multicol_uncut(struct layout_box *box, int depth);
 int layout_multicol_wanted(const struct layout_box *box);
 void layout_multicol_geometry(const struct layout_box *box, layout_unit width, int *count, layout_unit *column, layout_unit *gap);
