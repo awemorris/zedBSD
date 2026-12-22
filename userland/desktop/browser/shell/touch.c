@@ -1515,8 +1515,9 @@ shell_touch_wheel_engine(
 /*
  * Ends the wheel's gesture now, before a turn that goes to the view another
  * way (one with a key held, or a sideways one): the turns not handed on yet
- * go where the gesture sends them (the view's, while it still asks), so that
- * the view gets them before that turn.
+ * go where the gesture sends them (the view's, while it still asks), and
+ * the turns placed are the page's, so that the view gets them before that
+ * turn.
  */
 void
 shell_touch_wheel_break(
@@ -1543,6 +1544,10 @@ shell_touch_wheel_break(
 	/* The gesture ends with them. */
 	if (touch->wheel_state != SHELL_TOUCH_WHEEL_NONE)
 		touch_wheel_end(touch);
+
+	/* A question open for turns placed is let go: the page hears of them before that turn too. */
+	if (touch->wheel_asked != 0U)
+		touch_wheel_let_go(touch);
 }
 
 /* Tells whether the wheel's question is still the one the view is asked. */
@@ -1668,11 +1673,29 @@ touch_wheel_begin(
 {
 	float moved_x;
 	float moved_y;
+	int adopted;
 	int cached;
 
-	/* An earlier gesture's question still open is let go: the page keeps the turns placed for it. */
-	if (touch->wheel_asked != 0U)
-		touch_wheel_let_go(touch);
+	/*
+	 * An earlier gesture's question still open (on this page, and within its while: touch_wheel_run lets go of
+	 * the others), asked near here, goes on for this gesture: its answer is taken for these turns too, so that a
+	 * wheel turned in short bursts over a busy page is taken back as a whole.  One asked farther away is let go
+	 * (the page keeps the turns placed for it): only one question is open at a time, and the answer there need
+	 * not be the one here.
+	 */
+	adopted = 0;
+	if (touch->wheel_asked != 0U) {
+		moved_x = touch->wheel_in_x - touch->wheel_asked_x;
+		moved_y = touch->wheel_in_y - touch->wheel_asked_y;
+		if (moved_x < 0.0f)
+			moved_x = -moved_x;
+		if (moved_y < 0.0f)
+			moved_y = -moved_y;
+		if (touch_wheel_open(touch) && moved_x <= SHELL_TOUCH_WHEEL_MOVE && moved_y <= SHELL_TOUCH_WHEEL_MOVE)
+			adopted = 1;
+		else
+			touch_wheel_let_go(touch);
+	}
 
 	/* Where it began and on what page. */
 	touch->wheel_x = touch->wheel_in_x;
@@ -1687,6 +1710,14 @@ touch_wheel_begin(
 	/* The fingers have the scroller, or the page does not scroll: the view has the turns. */
 	if (touch_wheel_blocked(touch) || touch->largest <= 0.0) {
 		touch->wheel_state = SHELL_TOUCH_WHEEL_ENGINE;
+		return;
+	}
+
+	/* The earlier question's turns wait for its answer as long as they would have, and are placed after. */
+	if (adopted) {
+		touch->wheel_state = SHELL_TOUCH_WHEEL_ASKING;
+		if (now > touch->wheel_asked_us && now - touch->wheel_asked_us > touch->wheel_wait_us)
+			touch->wheel_state = SHELL_TOUCH_WHEEL_PLACE;
 		return;
 	}
 
@@ -1708,6 +1739,8 @@ touch_wheel_begin(
 	touch_ask(touch, 0, touch->wheel_in_x, touch->wheel_in_y, 0.0, touch->wheel_in_dy, now);
 	touch->wheel_asked = touch->scroll_gesture;
 	touch->wheel_asked_us = now;
+	touch->wheel_asked_x = touch->wheel_in_x;
+	touch->wheel_asked_y = touch->wheel_in_y;
 	touch->wheel_wait_us = cached ? SHELL_TOUCH_WHEEL_CACHE_WAIT_US : SHELL_TOUCH_ANSWER_WAIT_US;
 	touch->wheel_state = SHELL_TOUCH_WHEEL_ASKING;
 }

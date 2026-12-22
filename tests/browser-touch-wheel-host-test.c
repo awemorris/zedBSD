@@ -13,8 +13,9 @@
  * is the page's, or when it was not given in time; an inner scroller or a
  * page that may stop the wheel is the view's, the turns held included; a
  * late answer of that kind (within 2 s of the question, also after the
- * gesture's pause) takes the turns placed back to the view; an answer for
- * the page's scroll shortens the next gesture's wait there to 40 ms; a
+ * gesture's pause, and for the next gestures there that went on with the
+ * question) takes the turns placed back to the view; an answer for the
+ * page's scroll shortens the next gesture's wait there to 80 ms; a
  * pause, another place or another page begins another gesture.  The
  * expected numbers are worked out from the design, not read from the code's
  * output.
@@ -200,7 +201,7 @@ main(void)
 	CHECK(env.scroll == 90.0, "then at once: %.0f", env.scroll);
 	env_close(&env);
 
-	/* A gesture there a moment after one the view answered for the page's scroll waits 40 ms, then places; a later answer that it holds takes the turn back. */
+	/* A gesture there a moment after one the view answered for the page's scroll waits 80 ms, then places; a later answer that it holds takes the turn back. */
 	env_open(&env, SHELL_TOUCH_ANSWER_PAGE, 0);
 	turn(&env, 45.0, 400.0f, 300.0f);
 	turn(&env, 45.0, 400.0f, 300.0f);
@@ -211,7 +212,9 @@ main(void)
 	turn(&env, 45.0, 404.0f, 300.0f);
 	CHECK(env.scroll == before, "a known place still waits a little: %.0f", env.scroll);
 	CHECK(env.questions == 2U, "the view is asked again: %u", env.questions);
-	rounds(&env, 3);
+	rounds(&env, 4);
+	CHECK(env.scroll == before, "still waiting at 80 ms: %.0f", env.scroll);
+	rounds(&env, 2);
 	CHECK(env.scroll == before + 45.0, "then scrolls without the answer: %.0f", env.scroll);
 	CHECK(env.notified == 90.0, "the page is not told of it before the answer: %.0f", env.notified);
 	env.answer = SHELL_TOUCH_ANSWER_HELD;
@@ -264,6 +267,32 @@ main(void)
 	rounds(&env, 40);
 	CHECK(env.scroll == 0.0 && env.engine == 90.0, "taken back after the pause: %.0f %.0f", env.scroll, env.engine);
 	CHECK(env.notices == 0U, "no notice: %u", env.notices);
+	env_close(&env);
+
+	/* Bursts with pauses over a busy page: the next gestures there go on with the open question, and its late answer that it holds takes all of them back. */
+	env_open(&env, SHELL_TOUCH_ANSWER_HELD, 1500000);
+	turn(&env, 45.0, 400.0f, 300.0f);
+	turn(&env, 45.0, 400.0f, 300.0f);
+	rounds(&env, 30);
+	turn(&env, 45.0, 402.0f, 300.0f);
+	turn(&env, 45.0, 402.0f, 300.0f);
+	rounds(&env, 30);
+	turn(&env, 45.0, 400.0f, 301.0f);
+	turn(&env, 45.0, 400.0f, 301.0f);
+	rounds(&env, 4);
+	CHECK(env.scroll == 270.0, "the three bursts placed: %.0f", env.scroll);
+	CHECK(env.questions == 1U && env.notices == 0U, "one question, no notice: %u %u", env.questions, env.notices);
+	rounds(&env, 40);
+	CHECK(env.scroll == 0.0 && env.engine == 270.0, "all taken back: %.0f %.0f", env.scroll, env.engine);
+	CHECK(env.notices == 0U, "never a notice: %u", env.notices);
+	env_close(&env);
+
+	/* A burst far from the place the open question was asked for lets it go: the page keeps the first burst. */
+	env_open(&env, SHELL_TOUCH_ANSWER_HELD, 1500000);
+	turn(&env, 45.0, 400.0f, 300.0f);
+	rounds(&env, 30);
+	turn(&env, 45.0, 600.0f, 300.0f);
+	CHECK(env.questions == 2U && env.notified == 45.0, "asked again, the first burst told: %u %.0f", env.questions, env.notified);
 	env_close(&env);
 
 	/* No answer at all: after 2 s the question is let go, and the page keeps the turns and is told of them. */

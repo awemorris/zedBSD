@@ -190,7 +190,9 @@ handler_applies(
 /*
  * Finds a target's handler listener of a type; a content attribute the
  * parser set, which no listener stands for yet, becomes one (uncompiled)
- * at the place it has had since its element was made.
+ * at the place it has had since its element was made.  It is not passive:
+ * the parser set the attribute before the element was in a document, where
+ * the DOM's default passive value is false.
  */
 static int
 handler_slot(
@@ -241,7 +243,7 @@ handler_slot(
 	listener.once = 0;
 	listener.handler = 1;
 	listener.inactive = 0;
-	listener.passive = bind_default_passive(window, current, type);
+	listener.passive = 0;
 	listener.generation = element->created;
 	listener.incumbent = NULL;
 	status = bind_listeners_of(window, current, 1, listeners);

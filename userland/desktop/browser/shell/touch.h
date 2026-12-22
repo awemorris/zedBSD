@@ -80,8 +80,16 @@
  * that the page there scrolls (SHELL_TOUCH_ANSWER_WAIT_US otherwise), and
  * how long after the question its answer may still take back the turns
  * placed before it (microseconds; a later one is not waited for).
+ *
+ * Past that while the page keeps the turns and hears of them as a wheel it
+ * cannot cancel.  Other browsers wait for a page's listener that may cancel
+ * the wheel however long its script is busy, and let it cancel every turn:
+ * over a page busy for more than the while (a task of over 2 s), a listener
+ * that cancels the wheel does not stop the scroll here where it would there.
+ * The bound keeps a wheel that a busy page will not cancel from jumping back
+ * long after it was turned.
  */
-#define SHELL_TOUCH_WHEEL_CACHE_WAIT_US	40000ULL
+#define SHELL_TOUCH_WHEEL_CACHE_WAIT_US	80000ULL
 #define SHELL_TOUCH_WHEEL_UNDO_US	2000000ULL
 
 /*
@@ -308,7 +316,8 @@ struct shell_touch {
 	/*
 	 * The mouse wheel's gesture (SHELL_TOUCH_WHEEL_*), where it began (x, y) and its page, and where and when
 	 * the last turn came.  The question for the view it made and has no answer for (asked: its number, 0 for
-	 * none; asked_us: when; wait_us: how long the turns wait for it), which may outlast the gesture; the turns
+	 * none; asked_us: when; asked_x, asked_y: where; wait_us: how long the turns wait for it), which may outlast
+	 * the gesture and go on for the next one there; the turns
 	 * placed before that answer (placed_*), which the page is not told of yet, and how far they moved the
 	 * page's scroll (moved).  A turn not yet taken in (in_*: its distances, its place and its time) waits for
 	 * the next round; the turns held while the view is asked add up in held_*.  What the gesture made for the
@@ -319,6 +328,8 @@ struct shell_touch {
 	int wheel_state;
 	uint32_t wheel_asked;
 	uint64_t wheel_asked_us;
+	float wheel_asked_x;
+	float wheel_asked_y;
 	uint64_t wheel_wait_us;
 	double wheel_placed_dx;
 	double wheel_placed_dy;

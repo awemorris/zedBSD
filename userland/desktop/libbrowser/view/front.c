@@ -168,6 +168,7 @@ struct front_item {
 	uint64_t session;
 	uint64_t sequence;
 	uint64_t place;
+	double base;
 	char *text;
 	char *code;
 	char *typed;
@@ -293,6 +294,7 @@ struct view_front {
 	uint64_t scroll_done;
 	uint64_t place_sent;
 	uint64_t place_done;
+	double place_last_y;
 	struct view_draw draw;
 	uint64_t commit_serial;
 	struct view_style *style;
@@ -746,11 +748,17 @@ view_front_scroll_to(
 	item.y = y;
 	item.sequence = front->scroll_sent + 1U;
 	item.place = front->place_sent + 1U;
+
+	/* What it moves from: the page's scroll as published when no placement waits, else where the last placement put it. */
+	item.base = front->place_last_y;
+	if (front->scroll_sent == front->shown.scroll_done)
+		item.base = shown->scroll_y;
 	error = front_push(view, &item);
 	if (error != 0)
 		return error;
 	front->scroll_sent++;
 	front->place_sent++;
+	front->place_last_y = y;
 
 	/* Succeeded: the scroll is queued. */
 	return 0;
@@ -1977,8 +1985,10 @@ front_loop(
 	int64_t now;
 	int64_t waited;
 	int64_t opportunity_us;
+	double chain_base;
 	int opportunity;
 	int changed;
+	int chained;
 	int timeout;
 	int ending;
 	int idle;
@@ -2030,14 +2040,23 @@ front_loop(
 		}
 
 		/* Each entry in order, as a task, unless the view is ending (a call is answered after the round). */
+		chain_base = 0.0;
+		chained = 0;
 		for (index = 0; index < taken.count; index++) {
 			item = wb_vector_at(&taken, index);
 			ending = portable_atomic_load(&front->ending, PORTABLE_ACQUIRE);
 			if (!ending && front_scroll_superseded(&taken, index)) {
-				/* A scroll a later one of the round replaces (only the shift past an end between): not run, but counted as done in its order. */
+				/* A scroll a later one of the round replaces (only the shift past an end between): not run, but counted as done in its order; the one that is run moves from where the first of them did. */
 				front->scroll_done = item->sequence;
 				front->place_done = item->place;
+				if (!chained)
+					chain_base = item->base;
+				chained = 1;
 			} else if (!ending) {
+				if (item->kind == FRONT_SCROLL_TO && chained) {
+					item->base = chain_base;
+					chained = 0;
+				}
 				unit = vm_agent_unit_begin(&front->agent, 0);
 				front_execute(front, item);
 				vm_agent_unit_end(unit);
@@ -2244,7 +2263,7 @@ front_execute(
 		browser_view_set_screen(view, item->width, item->height);
 		break;
 	case FRONT_SCROLL_TO:
-		error = browser_view_scroll_to(view, item->x, item->y);
+		error = view_place_scroll(view, item->y, item->base);
 		front->scroll_done = item->sequence;
 		front->place_done = item->place;
 		break;

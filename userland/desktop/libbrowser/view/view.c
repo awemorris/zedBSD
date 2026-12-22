@@ -1764,6 +1764,35 @@ browser_view_scroll_to(
 }
 
 /*
+ * Runs a scroll the program placed (the script thread's side of a view of
+ * its own threads): the program placed it from base, the page's scroll as
+ * it knew it, so the page's scroll moves by the difference from where it is
+ * now (a script's scroll since is kept, the placement adds to it).
+ */
+int
+view_place_scroll(
+	struct browser_view *view,
+	double y,
+	double base)
+{
+	double now;
+	int error;
+
+	/* No page, no scroll. */
+	if (view->page == NULL)
+		return ENOENT;
+
+	/* Where the page is now, a script's scroll taken in. */
+	error = view_update(view);
+	if (error != 0)
+		return error;
+	now = (double)layout_to_px(view->scroll_y);
+
+	/* Moved by the difference. */
+	return browser_view_scroll_to(view, 0.0, now + (y - base));
+}
+
+/*
  * Reports how far the page scrolls at most, in pixels: the document as it
  * is laid out now less the view (0 when it fits; sideways always 0, the
  * page does not scroll sideways yet).  Reports ENOENT when no page is

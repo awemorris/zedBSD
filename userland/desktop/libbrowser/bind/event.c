@@ -935,7 +935,7 @@ event_wheel_cancels(
  * Tells whether the page may cancel a wheel turned over a node: a listener
  * on its path (a shadow tree's host is on it) or the window's that is not
  * passive, or a handler content attribute on the path that is no listener
- * yet (one of the roots' would be passive).
+ * yet (the parser set it: its listener will not be passive).
  */
 int
 bind_wheel_held(
@@ -963,8 +963,7 @@ bind_wheel_held(
 			listeners = NULL;
 		if (listeners != NULL && event_wheel_cancels(listeners))
 			return 1;
-		if (type != NULL && name != NULL && !bind_node_default_passive(node, type) &&
-		    bind_handler_attribute_pending(node, listeners, type, name))
+		if (type != NULL && name != NULL && bind_handler_attribute_pending(node, listeners, type, name))
 			return 1;
 		parent = dom_event_parent(node, target, 1);
 		if (parent == NULL)
