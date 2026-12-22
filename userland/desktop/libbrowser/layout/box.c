@@ -6282,9 +6282,10 @@ box_static_line(
  * Where the content of an empty line of a block would start along the line
  * (from the line's left): the block's text-align places it in the whole
  * inline size of its content box, and the first line's text-indent then
- * moves it in from the start edge.  end says that the place is the right end
- * of what would stand there (the start of a right-to-left line).  The floats
- * beside the line are not looked at.
+ * moves it in from the start edge.  Beside floats the room the line would
+ * have between them takes the place of the whole size.  end says that the
+ * place is the right end of what would stand there (the start of a
+ * right-to-left line).
  */
 static layout_unit
 box_empty_line_start(
@@ -6293,6 +6294,7 @@ box_empty_line_start(
 	int *end)
 {
 	layout_unit size;
+	layout_unit left;
 	layout_unit pos;
 	int align;
 	int rtl;
@@ -6300,16 +6302,21 @@ box_empty_line_start(
 	/* Start and end are the right and the left in a right-to-left block, as the lines align. */
 	rtl = block->style->direction == CSS_DIRECTION_RTL;
 	size = block->vertical_inline == 0 ? block->width : block->height;
+	left = 0;
+	if (block->empty_line_set && block->vertical_inline == 0) {
+		left = block->empty_line_left;
+		size = block->empty_line_room;
+	}
 	align = block->style->text_align;
 	if (align == CSS_TEXT_ALIGN_START || align == CSS_TEXT_ALIGN_JUSTIFY)
 		align = rtl ? CSS_TEXT_ALIGN_RIGHT : CSS_TEXT_ALIGN_LEFT;
 	else if (align == CSS_TEXT_ALIGN_END)
 		align = rtl ? CSS_TEXT_ALIGN_LEFT : CSS_TEXT_ALIGN_RIGHT;
-	pos = 0;
+	pos = left;
 	if (align == CSS_TEXT_ALIGN_CENTER)
-		pos = size / 2;
+		pos = left + size / 2;
 	else if (align == CSS_TEXT_ALIGN_RIGHT)
-		pos = size;
+		pos = left + size;
 
 	/* The first line's indent. */
 	if (first)
