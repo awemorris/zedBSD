@@ -4437,8 +4437,8 @@ page_paint_patch_own_lines(
 
 /*
  * Gives the kept style of an element when it is of display: contents (it has no box), and neither it nor an element
- * above it has a shadow tree (the boxes of its text may be the shadow tree's, with the style of a slot); NULL otherwise
- * and for a node that is not an element.
+ * above it has a shadow tree (the boxes of its text may be the shadow tree's, with the style of a slot), and it is in
+ * the document's own tree, not a shadow tree; NULL otherwise and for a node that is not an element.
  */
 static const struct css_style *
 page_paint_contents_kept(
@@ -4453,10 +4453,14 @@ page_paint_contents_kept(
 	kept = css_engine_kept_style(page->css, (const struct dom_element *)node);
 	if (kept == NULL || kept->display != CSS_DISPLAY_CONTENTS)
 		return NULL;
-	for (up = node; up != NULL; up = up->parent) {
+	for (up = node; up->parent != NULL; up = up->parent) {
 		if (up->type == DOM_ELEMENT && ((const struct dom_element *)up)->shadow_root != NULL)
 			return NULL;
 	}
+
+	/* An element inside a shadow tree has no marks below its host, so the walk may not reach it. */
+	if (up != &page->document->node)
+		return NULL;
 	return kept;
 }
 
