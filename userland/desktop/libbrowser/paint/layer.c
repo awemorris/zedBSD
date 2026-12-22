@@ -25,6 +25,10 @@
 #define LAYER_PUSH_BYTES	96U
 #define LAYER_PUSH_FLOATS	24U
 
+/* The widest deviation a backdrop is blurred with at its own size, and the most times a wider one's picture is halved. */
+#define LAYER_BACKDROP_SIGMA	8.0f
+#define LAYER_BACKDROP_HALVES	4
+
 static VkResult layer_objects(struct paint_gpu *gpu, struct paint_gpu_layers *layers);
 static VkResult layer_pass(struct paint_gpu *gpu, struct paint_gpu_layers *layers);
 static VkResult layer_sets(struct paint_gpu *gpu, struct paint_gpu_layers *layers);
@@ -2476,6 +2480,8 @@ build_other(
  * the result (job->layer): the color functions of the list in order and a blur
  * as three boxes along each axis with the edges mirrored (the CPU renderer's
  * way; an opacity, a drop shadow and a url do nothing to an opaque backdrop).
+ * A wide blur is drawn in a picture made smaller, a half at a time, and made
+ * as large again, so that a pixel reads a few texels and not a hundred.
  * The caller says where the pixels come from and go (grab, origin and the rest
  * of the job).  Returns 0, or ENOTSUP, EINVAL (nothing changes the backdrop) or
  * ENOMEM and the like when a picture, block or quad could not be had
@@ -2509,6 +2515,13 @@ layer_backdrop(
 	int axis;
 	int index;
 	int error;
+	size_t small[2];
+	uint32_t part_width;
+	uint32_t part_height;
+	float amount;
+	float step_x;
+	float step_y;
+	int halves;
 
 	/* The pictures can take a copy, and the frame has room for another picture. */
 	layers = gpu->layers;
@@ -2548,13 +2561,13 @@ layer_backdrop(
 	spare = 0;
 	spare_taken = 0;
 
-	/* Each function in order: the color functions in a row in one pass, a blur in six. */
+	/* Each function in order: the color functions in a row in one pass, a blur in six (and the halvings of a wide one). */
 	index = 0;
 	while (index < functions) {
-		error = build_other(&build, grab, &spare, &spare_taken, current, width, height, &target);
-		if (error != 0)
-			goto failed;
 		if (layer_filter_is_color(used[index])) {
+			error = build_other(&build, grab, &spare, &spare_taken, current, width, height, &target);
+			if (error != 0)
+				goto failed;
 			next = index + 1;
 			while (next < functions && next - index < LAYER_FUNCTIONS && layer_filter_is_color(used[next]))
 				next++;
@@ -2574,16 +2587,44 @@ layer_backdrop(
 			continue;
 		}
 
-		/* Three boxes along the rows, then three down the columns. */
-		(void)layer_box_blur(used[index]->amount, boxes);
+		/* A wide blur: the picture halved (each texel the mean of four) until the deviation is narrow, and a second picture of that size. */
+		amount = layer_sigma(used[index]->amount);
+		part_width = width;
+		part_height = height;
+		for (halves = 0; halves < LAYER_BACKDROP_HALVES && amount > LAYER_BACKDROP_SIGMA * (float)(1 << halves); halves++) {
+			error = build_temp(&build, (part_width + 1U) / 2U, (part_height + 1U) / 2U, &target);
+			if (error != 0)
+				goto failed;
+			build_pass(&stage, LAYER_STAGE_COPY, current, target, (part_width + 1U) / 2U, (part_height + 1U) / 2U);
+			stage.source_rect[2] = (float)part_width;
+			stage.source_rect[3] = (float)part_height;
+			error = build_stage(&build, &stage);
+			if (error != 0)
+				goto failed;
+			current = target;
+			part_width = (part_width + 1U) / 2U;
+			part_height = (part_height + 1U) / 2U;
+		}
+		small[0] = current;
+		small[1] = current;
+		if (halves > 0) {
+			error = build_temp(&build, part_width, part_height, &small[1]);
+			if (error != 0)
+				goto failed;
+		}
+
+		/* Three boxes along the rows, then three down the columns, of the deviation at that size. */
+		(void)layer_box_blur(amount / (float)(1 << halves), boxes);
 		for (axis = 0; axis < 2; axis++) {
 			for (box = 0; box < 3; box++) {
-				if (axis > 0 || box > 0) {
+				if (halves > 0) {
+					target = current == small[0] ? small[1] : small[0];
+				} else {
 					error = build_other(&build, grab, &spare, &spare_taken, current, width, height, &target);
 					if (error != 0)
 						goto failed;
 				}
-				build_pass(&stage, LAYER_STAGE_BOX, current, target, width, height);
+				build_pass(&stage, LAYER_STAGE_BOX, current, target, part_width, part_height);
 				stage.functions = boxes[box][0] + boxes[box][1] + 1;
 				stage.tap = (float)-boxes[box][0];
 				stage.vertical = axis;
@@ -2592,6 +2633,24 @@ layer_backdrop(
 					goto failed;
 				current = target;
 			}
+		}
+
+		/* Made as large again: the centres of the first and last pixels read those of the first and last texels, and no texel past the part. */
+		if (halves > 0) {
+			error = build_other(&build, grab, &spare, &spare_taken, current, width, height, &target);
+			if (error != 0)
+				goto failed;
+			step_x = width > 1U ? (float)(part_width - 1U) / (float)(width - 1U) : 0.0f;
+			step_y = height > 1U ? (float)(part_height - 1U) / (float)(height - 1U) : 0.0f;
+			build_pass(&stage, LAYER_STAGE_COPY, current, target, width, height);
+			stage.source_rect[0] = 0.5f - 0.5f * step_x;
+			stage.source_rect[1] = 0.5f - 0.5f * step_y;
+			stage.source_rect[2] = stage.source_rect[0] + (float)width * step_x;
+			stage.source_rect[3] = stage.source_rect[1] + (float)height * step_y;
+			error = build_stage(&build, &stage);
+			if (error != 0)
+				goto failed;
+			current = target;
 		}
 		index++;
 	}
