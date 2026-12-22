@@ -110,11 +110,15 @@ vm_object_file_read_fallback(
  *
  * The fault waits out resize and content transactions, retries when
  * one starts underneath it, and reads the backend outside every lock.
+ * A page under write-back alone is held at once for a reader, whose use
+ * cannot change its bytes; a caller that may store into it (store) waits
+ * for the write-back to end, as a writer does.
  */
 int
 vm_object_fault(
 	struct vm_object *object,
 	off_t offset,
+	int store,
 	struct vm_object_page **result)
 {
 	struct vm_object_page *around[VM_OBJECT_FAULT_AROUND];
@@ -174,9 +178,13 @@ retry:
 		 * Waits out a busy page, then looks it up again: nothing holds
 		 * the page across the sleep, and the owner of the busy state
 		 * (a write-back that invalidates, for one) may take it out of
-		 * the index and free its descriptor meanwhile.
+		 * the index and free its descriptor meanwhile.  A page under
+		 * write-back is waited out too by a caller that may store into
+		 * it, and by a failed read that would fill it again.
 		 */
-		if ((page->flags & VM_OBJECT_PAGE_BUSY) != 0) {
+		if ((page->flags & VM_OBJECT_PAGE_BUSY) != 0 ||
+		    ((page->flags & VM_OBJECT_PAGE_WRITEBACK) != 0 &&
+		     (store || (page->flags & VM_OBJECT_PAGE_ERROR) != 0))) {
 			sequence = waitq_sequence(&object->page_waitq);
 			error = waitq_sleep(&object->page_waitq, &object->lock,
 			    sequence, 0, 0);
@@ -747,6 +755,7 @@ int
 vm_object_fault_resident(
 	struct vm_object *object,
 	off_t offset,
+	int store,
 	struct vm_object_page **result)
 {
 	struct vm_object_page *page;
@@ -783,6 +792,11 @@ vm_object_fault_resident(
 	/* Skips a page being read or one whose read failed. */
 	if (error == 0 &&
 	    (page->flags & (VM_OBJECT_PAGE_BUSY | VM_OBJECT_PAGE_ERROR)) != 0)
+		error = EAGAIN;
+
+	/* Skips a page under write-back when the mapping may store into it. */
+	if (error == 0 && store &&
+	    (page->flags & VM_OBJECT_PAGE_WRITEBACK) != 0)
 		error = EAGAIN;
 
 	/* Holds the page for the caller's mapping; a hit is a use the clock remembers. */
@@ -972,7 +986,11 @@ vm_object_range_has_wired_mapping(
 	return 0;
 }
 
-/* Copies into or out of a pinned page once it is not busy. */
+/*
+ * Copies into or out of a pinned page once it is not busy.  A copy out of it
+ * goes on while a write-back carries its bytes to the disk, as they do not
+ * change; a copy into it waits for the write-back to end.
+ */
 static int
 vm_object_page_pin_copy(
 	struct vm_object_page *page,
@@ -1008,7 +1026,7 @@ vm_object_page_pin_copy(
 	if (length > PAGE_SIZE - offset)
 		return EINVAL;
 
-	/* Waits for the page to leave any writeback, still pinned. */
+	/* Waits for the page to leave its owner, and a write's for it to leave any writeback, still pinned. */
 	irq = spin_lock_irqsave(&object->lock);
 
 	for (;;) {
@@ -1017,7 +1035,8 @@ vm_object_page_pin_copy(
 			return EINVAL;
 		}
 
-		if ((page->flags & (VM_OBJECT_PAGE_BUSY | VM_OBJECT_PAGE_WRITEBACK)) == 0)
+		if ((page->flags & VM_OBJECT_PAGE_BUSY) == 0 &&
+		    (!write || (page->flags & VM_OBJECT_PAGE_WRITEBACK) == 0))
 			break;
 
 		/* A caller that may not wait is told the page is taken. */

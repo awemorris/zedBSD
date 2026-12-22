@@ -1420,9 +1420,10 @@ vm_object_sync_range_buffer(
 
 	/*
 	 * Revoke every resident page in the range before deciding whether it
-	 * is dirty.  BUSY excludes pin copies and new fault publication;
-	 * draining the non-pin holds closes the pre-existing fault/publish
-	 * window.
+	 * is dirty.  BUSY excludes pin copies and new fault publication
+	 * while the mappings are revoked; draining the non-pin holds closes
+	 * the pre-existing fault/publish window.  After the revoke, WRITEBACK
+	 * alone keeps a store from the page until the pass lets it go.
 	 *
 	 * The pass walks the range in offset order through the page index and
 	 * resumes after the page it took last.  Searching the whole
@@ -1611,6 +1612,24 @@ vm_object_sync_range_buffer(
 
 		dirty = (candidate->flags & VM_OBJECT_PAGE_DIRTY) != 0;
 		candidate->write_dirty_generation = candidate->dirty_generation;
+
+		/*
+		 * A pass that only writes back gives the page to readers once
+		 * its mappings are revoked, keeping it under write-back alone:
+		 * a reader may hold it, copy out of it and map it where the
+		 * mapping cannot store, while a writer, a store-capable fault,
+		 * a pin's write, another sync and reclaim still wait for the
+		 * write-back to end, so the bytes stay as they are until this
+		 * pass lets the page go.  Without it a cat of a file just
+		 * written waited for the whole write-back of the file.  A pass
+		 * that invalidates, resizes or tears down keeps the page busy,
+		 * because it takes the page out afterwards and no new holder
+		 * or mapping may come meanwhile.
+		 */
+		if (lean) {
+			candidate->flags &= ~VM_OBJECT_PAGE_BUSY;
+			waitq_wake_all(&object->page_waitq);
+		}
 
 		spin_unlock_irqrestore(&object->lock, irq);
 
@@ -1842,7 +1861,7 @@ vm_object_sync_range_buffer(
 	return first_error;
 }
 
-/* Copies already revoked BUSY pages into bounded immutable transfer runs. */
+/* Copies already revoked WRITEBACK pages into bounded immutable transfer runs. */
 static int
 write_dirty_pages(
 	struct vm_object *object,
@@ -2008,8 +2027,8 @@ write_dirty_pages(
 		}
 
 		/*
-		 * Coalesces adjacent captured pages; BUSY protects bytes
-		 * outside the lock.
+		 * Coalesces adjacent captured pages; WRITEBACK keeps their
+		 * bytes still outside the lock.
 		 */
 		bytes = 0;
 		for (;;) {
@@ -2116,7 +2135,7 @@ write_dirty_pages(
  * bits, and touches the modification time when a store through a mapping
  * changed a page of the run (a write() stamped its own bytes when it made
  * them).  position moves past the run.
- * BUSY keeps the pages' bytes still outside the object lock.
+ * WRITEBACK keeps the pages' bytes still outside the object lock.
  */
 static int
 write_page_run(

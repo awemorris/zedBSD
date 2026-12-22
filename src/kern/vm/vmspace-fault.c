@@ -133,6 +133,7 @@ vmspace_fault(
 	int map_pressure;
 	int retry_fault;
 	int snapshot_cached;
+	int may_store;
 	int cow_object;
 	int swapped;
 	uint64_t maximum_offset;
@@ -618,11 +619,20 @@ retry:
 			}
 		}
 
+		/*
+		 * A mapping that may store into the page, now or after a
+		 * protection change, waits out its write-back; one that copies
+		 * on write maps it read-only and needs not.
+		 */
+		may_store = !snapshot_cached &&
+		    ((region->prot | region->max_prot) & HAL_SPACE_WRITE) != 0;
+
 		/* Reads the page in through the object, or through the snapshot. */
 		error = vm_object_fault(region->snapshot != NULL ?
 					region->snapshot->input.read_object :
 					region->object,
 					object_offset,
+					may_store,
 					&object_page);
 		if (error != 0)
 			goto remove_placeholder;
@@ -1403,6 +1413,7 @@ vmspace_fault_around_page_locked(
 	struct vm_page *page;
 	off_t offset;
 	size_t index;
+	int may_store;
 	int error;
 
 	/* Skips an address that already has a mapping of its own. */
@@ -1432,9 +1443,15 @@ vmspace_fault_around_page_locked(
 	if (object == NULL)
 		return 0;
 
-	/* Holds the cached page, or leaves the address to its own fault. */
+	/*
+	 * Holds the cached page, or leaves the address to its own fault.  A
+	 * page under write-back is left too when a protection change could
+	 * make the mapping store into it.
+	 */
 	object_page = NULL;
-	error = vm_object_fault_resident(object, offset, &object_page);
+	may_store = !copy_on_write &&
+	    ((region->prot | region->max_prot) & HAL_SPACE_WRITE) != 0;
+	error = vm_object_fault_resident(object, offset, may_store, &object_page);
 	if (error != 0)
 		return 0;
 	if (region->snapshot != NULL) {

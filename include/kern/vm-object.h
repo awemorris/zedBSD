@@ -32,11 +32,16 @@ struct writeback_ticket;
 
 /*
  * A page's state.  BUSY: a transaction owns the page (a read filling it, a
- * write changing it, or a write-back pass); no one else uses it until it is
- * let go.  FILL, only with BUSY: the owner is a read putting the file's
- * bytes in it, before the page is published.  WRITEBACK: a write-back pass
- * holds the page while it carries the bytes to the disk; the bytes do not
- * change meanwhile.  WRITE_FAILED, only with WRITEBACK: the pass that holds
+ * write changing it, or a write-back pass revoking its mappings); no one else
+ * uses it until it is let go.  FILL, only with BUSY: the owner is a read
+ * putting the file's bytes in it, before the page is published.  WRITEBACK:
+ * a write-back pass holds the page while it carries the bytes to the disk;
+ * the bytes do not change meanwhile.  A pass that only writes back (no
+ * invalidation, resize or teardown) keeps the page BUSY only while it revokes
+ * its mappings, and WRITEBACK alone during the I/O: a reader may hold the
+ * page, copy out of it and map it where the mapping cannot store, but a
+ * writer, a store-capable mapping and a remover still wait for WRITEBACK to
+ * end.  WRITE_FAILED, only with WRITEBACK: the pass that holds
  * the page failed to write it.  STORED, only with DIRTY: a store through a
  * mapping changed the page since it was last clean, so its write-back is the
  * file's content change and stamps the file's modification time; a page only
@@ -409,10 +414,16 @@ void
 vm_object_put(
 	struct vm_object *object);
 
+/*
+ * Faults a page in and holds it.  store says the caller may store into the
+ * page through what it does with the hold (a shared mapping that may be made
+ * writable); such a fault also waits out a write-back, which a reader does not.
+ */
 int
 vm_object_fault(
 	struct vm_object *object,
 	off_t offset,
+	int store,
 	struct vm_object_page **result);
 
 /*
@@ -458,10 +469,12 @@ int
 vm_object_page_pin_wait(
 	struct vm_object_page *page);
 
+/* Holds a cached page without waiting; store is as for vm_object_fault(). */
 int
 vm_object_fault_resident(
 	struct vm_object *object,
 	off_t offset,
+	int store,
 	struct vm_object_page **result);
 
 void
