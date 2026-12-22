@@ -150,7 +150,6 @@ hal_task_set_debug_points(hal_task_t task,
 UNUSED_STUB(cred_may_trace);
 UNUSED_STUB(cred_process_ref);
 UNUSED_STUB(cred_release);
-UNUSED_STUB(hal_icache_invalidate_range);
 UNUSED_STUB(hal_task_get_debug_points);
 UNUSED_STUB(hal_task_get_user_fpregs);
 UNUSED_STUB(hal_task_get_user_gpregs);
@@ -167,6 +166,7 @@ UNUSED_STUB(process_trace_attach);
 UNUSED_STUB(process_trace_detach);
 UNUSED_STUB(process_trace_drop_attach_stop);
 UNUSED_STUB(process_trace_self);
+UNUSED_STUB(vmspace_sync_instructions);
 UNUSED_STUB(signal_send_process);
 UNUSED_STUB(vmspace_find_region);
 UNUSED_STUB(vmspace_protect);

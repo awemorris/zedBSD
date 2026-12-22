@@ -671,6 +671,17 @@ vmspace_copy_from(
 	size_t size);
 
 /*
+ * Makes bytes written into an executable user range of a (possibly other)
+ * address space visible to instruction fetch, through the frames' kernel
+ * aliases.
+ */
+int
+vmspace_sync_instructions(
+	struct vmspace *vm,
+	uintptr_t address,
+	size_t size);
+
+/*
  * Release a reference.  The ordinary form may sleep while destroying it.
  */
 void

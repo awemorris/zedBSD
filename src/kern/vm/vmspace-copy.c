@@ -449,6 +449,75 @@ vmspace_copy_from(
 	return 0;
 }
 
+/*
+ * Makes bytes written into an executable user range visible to instruction
+ * fetch in that address space.
+ *
+ * The range may belong to another process than the calling one, so it is
+ * never named by its user address: the address would be translated in the
+ * caller's address space.  Each page is pinned and synchronized through the
+ * kernel's alias of its frame instead.  Device memory is not cached for
+ * execution and is skipped.
+ */
+int
+vmspace_sync_instructions(
+	struct vmspace *vm,
+	uintptr_t address,
+	size_t size)
+{
+	struct vmspace_pinned_page pinned;
+	uintptr_t current;
+	uintptr_t end;
+	size_t offset;
+	size_t chunk;
+	uint8_t *mapped;
+	int error;
+
+	/* Rejects an address space that is not a user one. */
+	if (vm == NULL || vm == &kernel_vmspace)
+		return EFAULT;
+
+	/* An empty range needs nothing. */
+	if (size == 0)
+		return 0;
+
+	/* Rejects a range that does not lie inside the user address range. */
+	if (!vmspace_user_range_valid(address, size))
+		return EFAULT;
+
+	/* One page at a time, so that no array is allocated. */
+	current = address;
+	end = address + size;
+	while (current < end) {
+		offset = current & (PAGE_SIZE - 1U);
+		chunk = PAGE_SIZE - offset;
+		if (chunk > end - current)
+			chunk = end - current;
+
+		/* Holds the frame that is mapped executable at the address. */
+		error = vmspace_pin_user_pages(vm, current, chunk,
+		    HAL_SPACE_EXEC, &pinned, 1U);
+		if (error != 0)
+			return error;
+
+		/* Synchronizes the bytes through the frame's kernel alias. */
+		if (pinned.kind == VMSPACE_PINNED_PRIVATE ||
+		    pinned.kind == VMSPACE_PINNED_OBJECT) {
+			mapped = hal_pmem_to_kernel(pinned.memory.paddr);
+			if (mapped != NULL)
+				hal_sync_instruction_stream(mapped + offset,
+				    chunk);
+		}
+		vmspace_unpin_user_pages(&pinned, 1U);
+
+		/* Advances to the next page. */
+		current += chunk;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
 /* Checks that a range is covered by regions with the required protection; the caller holds the VM lock. */
 static int
 vmspace_check_locked(
