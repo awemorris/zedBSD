@@ -1577,6 +1577,11 @@ struct css_style {
 	 * size), which a change to or from the monospace family rescales.
 	 */
 	float font_size;
+	/*
+	 * The size without the values running transitions show (the after-change size its own transitions go to): what the cascade
+	 * and the animations gave, measured from the parent's after-change size.
+	 */
+	float font_size_target;
 	int font_size_keyword;
 	float font_weight;
 	int font_italic;
@@ -2007,11 +2012,11 @@ uint64_t css_motion_channel_bit(int channel);
 
 /*
  * The transitions of transform, translate, scale, opacity, flex-grow, flex-shrink, order, the lengths (width, height, their
- * minimums and maximums, margins, paddings, offsets, flex-basis, gaps and stroke-width), the color and the background color, the widths,
- * colors and offset of the border and the outline, z-index, the color of the text decoration and the SVG paints, colors, opacities and
- * miter limit (css/motion.c).  A table of the elements that have one, which the
- * page keeps for as long as its document: css_motions_apply changes a computed style to the value a running transition has
- * now, from the time of the clock the page runs on.
+ * minimums and maximums, margins, paddings, offsets, flex-basis, gaps, stroke-width, line-height, text-indent, letter-spacing and
+ * word-spacing), the color and the background color, the widths, colors and offset of the border and the outline, z-index, the
+ * color of the text decoration, the SVG paints, colors, opacities and miter limit, font-size and font-weight (css/motion.c).  A
+ * table of the elements that have one, which the page keeps for as long as its document: css_motions_apply changes a computed
+ * style to the value a running transition has now, from the time of the clock the page runs on.
  */
 int css_motions_create(struct css_motions **motions);
 void css_motions_destroy(struct css_motions *motions);
@@ -2129,6 +2134,8 @@ struct css_record_flag {
  *  - stop: CSS_STOP_*; anything but CSS_STOP_NONE means the style is not to be used
  *  - em_size: the font size the lengths in font-relative units were measured from (0: the style's own, as a style given
  *    from another element's is)
+ *  - font_inherited: the font size the element shows, measured from the size its parent shows, when that is not the size the
+ *    parent goes to (a transition of the parent's runs); 0: the style's own
  */
 struct css_cascade_record {
 	struct css_record_flag flags[CSS_RECORD_FLAGS];
@@ -2138,6 +2145,7 @@ struct css_cascade_record {
 	int container_missed;
 	int stop;
 	float em_size;
+	float font_inherited;
 };
 
 /* What a cascade's parts took, filled in while set (css_engine_set_times, css_lane_set_times): nanoseconds and counts. */
