@@ -385,6 +385,15 @@ struct layout_box {
 	struct layout_line *lines;
 	size_t line_count;
 	struct layout_line_store line_store;
+	/*
+	 * The room an empty line after the lines would have beside the floats:
+	 * its left edge in the content box and its width (the first line's
+	 * indent not taken out).  Set by the inline layout of horizontal lines
+	 * (empty_line_set); a box out of the flow placed on that line uses it.
+	 */
+	layout_unit empty_line_left;
+	layout_unit empty_line_room;
+	int empty_line_set;
 	/* A bounded vertical-lr text-only line mapping; line coordinates are logical until painted. */
 	int vertical_inline;
 	/* An in-flow item of a horizontal grid whose writing mode is vertical; its inline room is the row's height (negative: unbounded). */

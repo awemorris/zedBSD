@@ -1996,6 +1996,7 @@ inline_build_lines(
 	box->line_store.used = 0;
 	box->lines = NULL;
 	box->line_count = 0;
+	box->empty_line_set = 0;
 
 	/* Lines wrap unless the block's white-space forbids it. */
 	wrap_lines = !box->vertical_inline && inline_wraps(box);
@@ -2269,6 +2270,14 @@ inline_build_lines(
 
 	/* The lines now live in the arena. */
 	wb_vector_release(&lines);
+
+	/* The room of an empty line after them, beside the floats there. */
+	if (!box->vertical_inline) {
+		inline_room(tree, box, cursor, 0, 0, &line_left, &line_width, &line_room);
+		box->empty_line_left = line_left;
+		box->empty_line_room = line_width;
+		box->empty_line_set = 1;
+	}
 
 	/* Horizontal lines stack downwards; vertical lines take the longest inline advance. */
 	box->height = cursor;
