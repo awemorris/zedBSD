@@ -119,6 +119,18 @@ _Static_assert(offsetof(struct vm_block, clean) == VM_HEAP_CARDS_CLEAN, "the cle
 _Static_assert(VM_BLOCK_SIZE == VM_HEAP_BLOCK_MASK + 1U, "the barrier's block mask is the block size");
 _Static_assert((VM_BLOCK_SIZE >> VM_HEAP_CARD_SHIFT) == VM_HEAP_CARDS, "the cards cover the block");
 
+/* A lazy value is no cell, no number and no constant (vm_value_is_lazy). */
+_Static_assert((VM_VALUE_LAZY_TAG & VM_VALUE_OTHER_TAG) != 0U, "a lazy value has the constants' bit, so it is no cell");
+_Static_assert((((VM_VALUE_LAZY_MAX + 0ULL) << VM_VALUE_LAZY_SHIFT) | VM_VALUE_LAZY_TAG) < VM_VALUE_DOUBLE_OFFSET,
+    "the greatest lazy value is below the numbers");
+_Static_assert(((((VM_VALUE_LAZY_MAX + 0ULL) << VM_VALUE_LAZY_SHIFT) | VM_VALUE_LAZY_TAG) & VM_VALUE_INT32_TAG) == 0U,
+    "no lazy value has a number's tag");
+_Static_assert(VM_VALUE_LAZY_TAG != VM_VALUE_EMPTY && VM_VALUE_LAZY_TAG != VM_VALUE_NULL && VM_VALUE_LAZY_TAG != VM_VALUE_FALSE &&
+    VM_VALUE_LAZY_TAG != VM_VALUE_TRUE && VM_VALUE_LAZY_TAG != VM_VALUE_UNDEFINED, "the lazy tag is no small constant");
+_Static_assert((VM_VALUE_EMPTY & 0xFFU) != VM_VALUE_LAZY_TAG && (VM_VALUE_NULL & 0xFFU) != VM_VALUE_LAZY_TAG &&
+    (VM_VALUE_FALSE & 0xFFU) != VM_VALUE_LAZY_TAG && (VM_VALUE_TRUE & 0xFFU) != VM_VALUE_LAZY_TAG &&
+    (VM_VALUE_UNDEFINED & 0xFFU) != VM_VALUE_LAZY_TAG, "no small constant reads as a lazy value");
+
 /*
  * The reciprocal of a cell size, for the index of a cell: 0xFFFFFFFF divided
  * by the size, plus one, which is 2^32 divided by the size rounded up.

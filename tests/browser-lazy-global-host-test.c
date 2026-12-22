@@ -1,0 +1,347 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The host check of a global object's values made later (the engine's lazy
+ * values, VM_OBJECT_LAZY_SLOTS): one heap, two realms whose global objects
+ * have the same shape, each with the same names holding lazy values that
+ * its own maker makes.
+ *
+ *   - One compiled script, kept by the heap and run in both realms (as the
+ *     browser's own code is), reads a lazy name in a loop: the read in the
+ *     second realm must get the second realm's value from its own maker,
+ *     not the first realm's lazy slot through the instruction's cache.
+ *   - The operations that look at no value ('in', hasOwnProperty,
+ *     Object.hasOwn, propertyIsEnumerable, Object.keys/entries/assign,
+ *     spread, for-in, JSON.stringify, Object.getOwnPropertyNames) make
+ *     nothing; a read and Object.getOwnPropertyDescriptor make the value
+ *     once, and the descriptor is a data property {w, !e, c}.
+ *   - delete, vm_object_order_keys (the order, a fill, a key given twice),
+ *     a realm with no maker (undefined) and a maker that fails (the read
+ *     fails, the slot stays lazy and the next read makes it).
+ *
+ *   browser-lazy-global-host-test
+ *
+ * Run from the repository's root by tests/browser-lazy-global-host-test.sh,
+ * which links it with the engine's objects.  Prints one line per failure and
+ * a summary; the last line is PASS or FAIL.
+ */
+
+#include "js/js.h"
+#include "js/builtin.h"
+#include "vm/vm.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+
+/* The most live bytes the heap may keep. */
+#define TEST_HEAP_LIMIT		((size_t)256U * 1024U * 1024U)
+
+/* The numbers the lazy values carry, and how many there are. */
+#define LAZY_ONE	1U
+#define LAZY_TWO	2U
+#define LAZY_THREE	3U
+#define LAZY_FOUR	4U
+#define LAZY_FIVE	5U
+#define LAZY_COUNT	6U
+
+/* The attributes of a lazy name: an interface object's (writable, configurable, not enumerable). */
+#define LAZY_ATTRIBUTES	(VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE)
+
+static unsigned checks;
+static unsigned failures;
+
+/* The two realms, and how often each one's maker made each number. */
+static struct vm_realm *realms[2];
+static unsigned made[2][LAZY_COUNT];
+
+/* A number the maker fails to make (ENOMEM) while it is set. */
+static uint32_t failing = UINT32_MAX;
+
+/* The key the heap keeps the shared script's code under. */
+static const char kept_key;
+
+static int test_make(struct vm_realm *realm, uint32_t number, vm_value *value);
+static int test_realm_index(const struct vm_realm *realm);
+static int test_run(struct vm_realm *realm, const char *text, vm_value *result);
+static vm_value test_slot(struct vm_realm *realm, const char *name);
+static void test_check(int ok, const char *what);
+static int test_define_lazy(struct vm_realm *realm, const char *name, uint32_t number);
+
+/* Counts a check, and reports it when it failed. */
+static void
+test_check(
+	int ok,
+	const char *what)
+{
+	checks++;
+	if (ok)
+		return;
+	failures++;
+	printf("FAIL %s\n", what);
+}
+
+/* Tells which of the two realms a realm is; -1 for neither. */
+static int
+test_realm_index(
+	const struct vm_realm *realm)
+{
+	if (realm == realms[0])
+		return 0;
+	if (realm == realms[1])
+		return 1;
+	return -1;
+}
+
+/*
+ * The realms' maker: a new object whose n is the realm's index times 100
+ * plus the number, counted; ENOMEM for the failing number.
+ */
+static int
+test_make(
+	struct vm_realm *realm,
+	uint32_t number,
+	vm_value *value)
+{
+	struct vm_object *object;
+	vm_value key;
+	int index;
+	int error;
+
+	index = test_realm_index(realm);
+	if (index < 0 || number >= LAZY_COUNT)
+		return EINVAL;
+	if (number == failing)
+		return ENOMEM;
+	object = vm_object_create(realm->heap, realm->object_prototype);
+	if (object == NULL)
+		return ENOMEM;
+	*value = vm_value_cell(object);
+	key = vm_key_from_ascii(realm->heap, "n");
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
+	error = vm_object_define(realm->heap, object, key, vm_value_number((double)(index * 100 + (int)number)), VM_PROPERTY_DEFAULT);
+	if (error != 0)
+		return error;
+	made[index][number]++;
+	return 0;
+}
+
+/* Puts a lazy name on a realm's global object. */
+static int
+test_define_lazy(
+	struct vm_realm *realm,
+	const char *name,
+	uint32_t number)
+{
+	vm_value key;
+
+	key = vm_key_from_ascii(realm->heap, name);
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
+	return vm_object_define(realm->heap, realm->global, key, vm_value_lazy(number), LAZY_ATTRIBUTES);
+}
+
+/* Runs a script as indirect eval code of a realm; 0 with its completion value, or its status (the exception is dropped). */
+static int
+test_run(
+	struct vm_realm *realm,
+	const char *text,
+	vm_value *result)
+{
+	struct vm_string *source;
+	int status;
+
+	*result = VM_VALUE_UNDEFINED;
+	source = vm_string_from_utf8(realm->heap, text, strlen(text));
+	if (source == NULL)
+		return ENOMEM;
+	status = js_builtin_evaluate(realm, source, 0, result);
+	if (status != 0)
+		realm->exception = VM_VALUE_UNDEFINED;
+	return status;
+}
+
+/* What a realm's global object's slot of a name holds, as it is (a lazy value is not made); empty when it has none. */
+static vm_value
+test_slot(
+	struct vm_realm *realm,
+	const char *name)
+{
+	struct vm_property property;
+	vm_value key;
+
+	key = vm_key_from_ascii(realm->heap, name);
+	if (key == VM_VALUE_EMPTY || vm_object_get_own_ordinary(realm->global, key, &property) <= 0)
+		return VM_VALUE_EMPTY;
+	return *property.value;
+}
+
+int
+main(void)
+{
+	static const char shared_source[] =
+		"(function () { var v; for (var i = 0; i < 4; i++) v = LazyOne; return v; })()";
+	static const char quiet_source[] =
+		"(function () {"
+		" var g = globalThis, bits = 0, k;"
+		" if ('LazyTwo' in g) bits |= 1;"
+		" if (g.hasOwnProperty('LazyTwo')) bits |= 2;"
+		" if (Object.hasOwn(g, 'LazyTwo')) bits |= 4;"
+		" if (!g.propertyIsEnumerable('LazyTwo')) bits |= 8;"
+		" if (Object.keys(g).indexOf('LazyTwo') < 0 && Object.values(g).length === Object.keys(g).length) bits |= 16;"
+		" if (Object.entries(g).every(function (e) { return e[0] !== 'LazyTwo'; })) bits |= 32;"
+		" if (!('LazyTwo' in Object.assign({}, g)) && !('LazyTwo' in { ...g })) bits |= 64;"
+		" for (k in g) if (k === 'LazyTwo') bits |= 4096;"
+		" if (JSON.stringify(g).indexOf('LazyTwo') < 0) bits |= 128;"
+		" if (Object.getOwnPropertyNames(g).indexOf('LazyTwo') >= 0) bits |= 256;"
+		" return bits; })()";
+	static const char describe_source[] =
+		"(function () { var d = Object.getOwnPropertyDescriptor(globalThis, 'LazyTwo');"
+		" return d.writable === true && d.enumerable === false && d.configurable === true &&"
+		" d.value === LazyTwo && typeof LazyTwo === 'object' && LazyTwo.n === 102; })()";
+	struct vm_heap *heap;
+	struct vm_string *source;
+	struct vm_cell *roots[2];
+	vm_value keys[4];
+	vm_value fill[4];
+	uint32_t attributes[4];
+	vm_value first = VM_VALUE_UNDEFINED;
+	vm_value second;
+	vm_value again;
+	vm_value result;
+	unsigned index;
+	int stack_base;
+	int status;
+
+	/* One heap, two realms with the built-ins and the same lazy names. */
+	status = vm_heap_create(&heap, TEST_HEAP_LIMIT);
+	if (status != 0) {
+		printf("FAIL heap: %d\nFAIL\n", status);
+		return 1;
+	}
+	vm_heap_set_stack_base(heap, &stack_base);
+	for (index = 0; index < 2U; index++) {
+		status = vm_realm_create_managed(heap, &realms[index]);
+		if (status == 0) {
+			roots[index] = &realms[index]->cell;
+			status = vm_heap_add_root(heap, &roots[index]);
+		}
+		if (status == 0)
+			status = js_install_builtins(realms[index]);
+		if (status == 0)
+			status = test_define_lazy(realms[index], "LazyOne", LAZY_ONE);
+		if (status == 0)
+			status = test_define_lazy(realms[index], "LazyTwo", LAZY_TWO);
+		if (status != 0) {
+			printf("FAIL realm %u: %d\nFAIL\n", index, status);
+			return 1;
+		}
+		realms[index]->global->flags |= VM_OBJECT_LAZY_SLOTS;
+		realms[index]->lazy_make = test_make;
+	}
+	test_check(realms[0]->global->shape == realms[1]->global->shape, "the two global objects share their shape");
+
+	/* The shared code in the first realm: the value is made once, then the cache remembers its slot. */
+	source = vm_string_from_utf8(heap, shared_source, strlen(shared_source));
+	status = source != NULL ? js_builtin_evaluate_keep(realms[0], &kept_key, source, 0, &first) : ENOMEM;
+	test_check(status == 0, "the shared script runs in the first realm");
+	test_check(made[0][LAZY_ONE] == 1U, "the first realm's maker made LazyOne once");
+	test_check(vm_value_is_cell(first) && first == test_slot(realms[0], "LazyOne"), "the first realm reads its own LazyOne");
+	status = js_builtin_run_kept(realms[0], &kept_key, &again);
+	test_check(status == 0 && again == first && made[0][LAZY_ONE] == 1U, "the kept code reads the first realm's LazyOne again without making it");
+
+	/* The same code in the second realm, whose global object has the same shape and still a lazy slot. */
+	test_check(vm_value_is_lazy(test_slot(realms[1], "LazyOne")), "the second realm's LazyOne is still lazy");
+	status = js_builtin_run_kept(realms[1], &kept_key, &second);
+	test_check(status == 0, "the kept code runs in the second realm");
+	test_check(!vm_value_is_lazy(second), "no lazy value reaches the second realm's script");
+	test_check(made[1][LAZY_ONE] == 1U, "the second realm's maker made its LazyOne");
+	test_check(vm_value_is_cell(second) && second == test_slot(realms[1], "LazyOne") && second != first,
+	    "the second realm reads its own LazyOne, not the first realm's");
+	status = js_builtin_run_kept(realms[0], &kept_key, &again);
+	test_check(status == 0 && again == first, "the first realm still reads its own LazyOne");
+	status = js_builtin_run_kept(realms[1], &kept_key, &again);
+	test_check(status == 0 && again == second && made[1][LAZY_ONE] == 1U, "the second realm still reads its own LazyOne, made once");
+
+	/* What looks at no value makes nothing. */
+	status = test_run(realms[1], quiet_source, &result);
+	test_check(status == 0 && vm_value_is_number(result) && vm_value_as_number(result) == 511.0,
+	    "in, hasOwnProperty, hasOwn, propertyIsEnumerable, keys, entries, assign, spread, for-in, JSON and names see a lazy name as it is");
+	if (status == 0 && vm_value_is_number(result) && vm_value_as_number(result) != 511.0)
+		printf("  (bits %g)\n", vm_value_as_number(result));
+	test_check(made[1][LAZY_TWO] == 0U && vm_value_is_lazy(test_slot(realms[1], "LazyTwo")), "none of them made LazyTwo");
+
+	/* The descriptor and a read make it once. */
+	status = test_run(realms[1], describe_source, &result);
+	test_check(status == 0 && result == VM_VALUE_TRUE, "LazyTwo's descriptor is a data property {writable, configurable}, its value read");
+	test_check(made[1][LAZY_TWO] == 1U, "the second realm's maker made LazyTwo once");
+
+	/* An assignment replaces a lazy value, as a write of a data property does. */
+	status = test_define_lazy(realms[1], "LazyAssign", 0);
+	if (status == 0)
+		status = test_run(realms[1],
+		    "(function () { for (var i = 0; i < 3; i++) LazyAssign = i + 5;"
+		    " var d = Object.getOwnPropertyDescriptor(globalThis, 'LazyAssign');"
+		    " return LazyAssign === 7 && d.value === 7 && d.writable && !d.enumerable && d.configurable; })()", &result);
+	test_check(status == 0 && result == VM_VALUE_TRUE && !vm_value_is_lazy(test_slot(realms[1], "LazyAssign")),
+	    "an assignment replaces a lazy value and keeps the attributes");
+
+	/* delete leaves no name and makes nothing. */
+	status = test_run(realms[0], "delete globalThis.LazyTwo && typeof LazyTwo === 'undefined' && !('LazyTwo' in globalThis)", &result);
+	test_check(status == 0 && result == VM_VALUE_TRUE && made[0][LAZY_TWO] == 0U, "a deleted lazy name is gone, never made");
+
+	/* The order: a new lazy name first (given twice), then two names there, then the rest. */
+	keys[0] = vm_key_from_ascii(heap, "LazyThree");
+	keys[1] = vm_key_from_ascii(heap, "LazyOne");
+	keys[2] = vm_key_from_ascii(heap, "Object");
+	keys[3] = keys[0];
+	fill[0] = vm_value_lazy(LAZY_THREE);
+	fill[1] = VM_VALUE_EMPTY;
+	fill[2] = VM_VALUE_EMPTY;
+	fill[3] = vm_value_lazy(LAZY_THREE);
+	for (index = 0; index < 4U; index++)
+		attributes[index] = LAZY_ATTRIBUTES;
+	status = vm_object_order_keys(heap, realms[1]->global, keys, fill, attributes, 4);
+	test_check(status == 0, "the second realm's global object is ordered");
+	status = test_run(realms[1],
+	    "(function () { var n = Object.getOwnPropertyNames(globalThis);"
+	    " return n.slice(0, 3).join() === 'LazyThree,LazyOne,Object' &&"
+	    " n.filter(function (k) { return k === 'LazyThree'; }).length === 1 &&"
+	    " n.indexOf('LazyTwo') > 2 && n.indexOf('globalThis') > 2; })()", &result);
+	test_check(status == 0 && result == VM_VALUE_TRUE && made[1][LAZY_THREE] == 0U, "the order is the keys given, then the rest; nothing made");
+	test_check(test_slot(realms[1], "LazyOne") == second, "a moved name keeps its value");
+	status = test_run(realms[1], "LazyThree.n === 103 && LazyOne.n === 101 && typeof Object === 'function'", &result);
+	test_check(status == 0 && result == VM_VALUE_TRUE && made[1][LAZY_THREE] == 1U, "the filled name is made at its first read");
+
+	/* A realm with no maker any more reads a lazy name as undefined. */
+	status = test_define_lazy(realms[0], "LazyFour", LAZY_FOUR);
+	realms[0]->lazy_make = NULL;
+	if (status == 0)
+		status = test_run(realms[0], "typeof LazyFour === 'undefined' && ('LazyFour' in globalThis) && LazyOne.n === 1", &result);
+	test_check(status == 0 && result == VM_VALUE_TRUE && made[0][LAZY_FOUR] == 0U, "with no maker a lazy name reads as undefined");
+	realms[0]->lazy_make = test_make;
+
+	/* A maker that fails fails the read and leaves the slot lazy; the next read makes the value. */
+	status = test_define_lazy(realms[0], "LazyFive", LAZY_FIVE);
+	test_check(status == 0, "LazyFive is defined");
+	failing = LAZY_FIVE;
+	status = test_run(realms[0], "LazyFive", &result);
+	test_check(status != 0 && vm_value_is_lazy(test_slot(realms[0], "LazyFive")), "a failed make fails the read and leaves the slot lazy");
+	failing = UINT32_MAX;
+	status = test_run(realms[0], "LazyFive.n === 5", &result);
+	test_check(status == 0 && result == VM_VALUE_TRUE && made[0][LAZY_FIVE] == 1U, "the next read makes LazyFive");
+
+	/* The realms and the heap are no longer needed. */
+	vm_heap_remove_root(heap, &roots[1]);
+	vm_heap_remove_root(heap, &roots[0]);
+	vm_heap_destroy(heap);
+	printf("browser-lazy-global-host-test: %u checks, %u failures\n", checks, failures);
+	printf("%s\n", failures == 0U ? "PASS" : "FAIL");
+	return failures == 0U ? 0 : 1;
+}

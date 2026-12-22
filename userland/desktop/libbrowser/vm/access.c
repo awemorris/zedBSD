@@ -469,6 +469,10 @@ access_cache_plain(
 	/* The kind and the view are not part of the shape, so they are checked on every use. */
 	if (object->kind == VM_KIND_PROXY || object->native_operations != NULL)
 		return 0;
+
+	/* A slot of a global object may hold a value made later, which only the general read makes. */
+	if ((object->flags & VM_OBJECT_LAZY_SLOTS) != 0U)
+		return 0;
 	return 1;
 }
 
@@ -769,6 +773,9 @@ access_global_fill(
 	/* An own data property of a global object that stores its properties. */
 	if (access_global_plain(global) && vm_shape_find(global->shape, key, &slot, &attributes) &&
 	    (attributes & VM_PROPERTY_ACCESSOR) == 0U && (!for_write || (attributes & VM_PROPERTY_WRITABLE) != 0U)) {
+		/* A value made later is made by the general read (a write may replace it); the next read remembers the slot. */
+		if (!for_write && vm_value_is_lazy(global->slots[slot]))
+			return NULL;
 		cache->tag = offset + 1U;
 		cache->slot = slot;
 		cache->depth = 0;
@@ -837,7 +844,13 @@ vm_get_global_cached(
 				*result = value;
 				return 0;
 			}
-		} else if (cache->depth == 0U && global->shape == cache->shapes[1] && access_global_plain(global)) {
+		} else if (cache->depth == 0U && global->shape == cache->shapes[1] && access_global_plain(global) &&
+		    !vm_value_is_lazy(global->slots[cache->slot])) {
+			/*
+			 * The entry is the code's, which every realm of the heap may run, and
+			 * another realm's global object of the same shape may still hold a
+			 * value made later in the slot: then the general read makes it.
+			 */
 			heap->ic_global_counts[0]++;
 			*result = global->slots[cache->slot];
 			return 0;
@@ -2168,6 +2181,67 @@ vm_get_own_property(
 }
 
 /*
+ * Reads only an own property's attributes (VM_PROPERTY_*, with
+ * VM_PROPERTY_ACCESSOR for an accessor) through the same operation as
+ * vm_get_own_property, for a caller that looks at no value: a global
+ * object's value made later is not made.  A Proxy's trap gives a whole
+ * descriptor, of which the attributes are kept.
+ */
+int
+vm_get_own_attributes(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	vm_value key,
+	uint32_t *attributes,
+	int *found)
+{
+	struct access_read_roots roots;
+	struct vm_descriptor descriptor;
+	int present;
+	int status;
+
+	/* A Proxy's trap is the full operation. */
+	*found = 0;
+	*attributes = 0;
+	if (object->kind == VM_KIND_PROXY) {
+		status = vm_get_own_property(realm, object, key, &descriptor, found);
+		if (status != 0)
+			return status;
+		if (*found) {
+			*attributes = descriptor.attributes & (VM_PROPERTY_WRITABLE | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
+			if ((descriptor.has & (VM_HAS_GET | VM_HAS_SET)) != 0U)
+				*attributes |= VM_PROPERTY_ACCESSOR;
+		}
+		return 0;
+	}
+	if (realm->property_depth >= ACCESS_RECURSION_MAX) {
+		status = vm_throw_range_error(realm, "Maximum property recursion exceeded");
+		return status;
+	}
+
+	/* The owner and key stay retained while a native hook allocates, as for the descriptor. */
+	realm->property_depth++;
+	roots.realm = realm;
+	roots.base = vm_value_cell(object);
+	roots.key = key;
+	roots.receiver = VM_VALUE_UNDEFINED;
+	status = vm_heap_add_tracer_fast(realm->heap, access_read_trace, &roots);
+	if (status != 0) {
+		realm->property_depth--;
+		return status;
+	}
+	present = vm_object_get_own_attributes(object, key, attributes);
+	vm_heap_remove_tracer_fast(realm->heap, access_read_trace, &roots);
+	realm->property_depth--;
+	if (present < 0)
+		return -present;
+
+	/* Succeeded: the attributes of the property there is, if any. */
+	*found = present;
+	return 0;
+}
+
+/*
  * Defines an object's own property from a descriptor as the language
  * validates it (ValidateAndApplyPropertyDescriptor, and an array's length
  * and indices); done says whether it was allowed.
@@ -2483,7 +2557,7 @@ vm_for_in_next(
 	int *done)
 {
 	struct access_for_in *state;
-	struct vm_descriptor descriptor;
+	uint32_t attributes;
 	struct vm_string *string;
 	struct vm_cell *roots[2];
 	vm_value candidate;
@@ -2554,7 +2628,7 @@ vm_for_in_next(
 				continue;
 
 			/* Absence does not mark a name visited, so a prototype may still supply that name. */
-			status = vm_get_own_property(realm, (struct vm_object *)vm_value_as_cell(state->object), canonical, &descriptor, &found);
+			status = vm_get_own_attributes(realm, (struct vm_object *)vm_value_as_cell(state->object), canonical, &attributes, &found);
 			if (status != 0)
 				goto cleanup;
 			if (!found)
@@ -2565,7 +2639,7 @@ vm_for_in_next(
 			if (status != 0)
 				goto cleanup;
 			vm_heap_barrier_value(realm->heap, &state->cell, canonical);
-			if ((descriptor.attributes & VM_PROPERTY_ENUMERABLE) == 0U)
+			if ((attributes & VM_PROPERTY_ENUMERABLE) == 0U)
 				continue;
 
 			/* The yielded name is a string, while its canonical key remains owned by the visited list. */
@@ -3632,8 +3706,8 @@ access_get_plain(
 	/* Each object of the chain, from the base. */
 	holder = (struct vm_object *)vm_value_as_cell(base);
 	while (holder != NULL) {
-		/* A Proxy or a native view answers for itself. */
-		if (holder->kind == VM_KIND_PROXY || holder->native_operations != NULL)
+		/* A Proxy or a native view answers for itself; a global object's value made later is made by the general path. */
+		if (holder->kind == VM_KIND_PROXY || holder->native_operations != NULL || (holder->flags & VM_OBJECT_LAZY_SLOTS) != 0U)
 			return 0;
 
 		/* The own property, or the prototype's. */
@@ -3926,7 +4000,7 @@ access_has_property(
 	vm_value key,
 	int *found)
 {
-	struct vm_property property;
+	uint32_t attributes;
 	int present;
 	int ends;
 	int status;
@@ -3943,8 +4017,8 @@ access_has_property(
 			return 0;
 		}
 
-		/* Ordinary native hooks report descriptor presence without running script. */
-		present = vm_object_get_own(object, key, &property);
+		/* Ordinary native hooks report presence without running script; a value made later is not made. */
+		present = vm_object_get_own_attributes(object, key, &attributes);
 		if (present < 0)
 			return -present;
 		if (present) {
@@ -4677,7 +4751,12 @@ access_set_own_property(
 		return 0;
 	}
 
-	/* The view has none; the object's own storage may. */
+	/*
+	 * The view has none; the object's own storage may.  A global object's
+	 * value made later may be copied into the descriptor here: the
+	 * assignment looks only at its attributes, and reads the receiver's own
+	 * property again before it writes, so no script sees it.
+	 */
 	present = vm_object_get_own_ordinary(object, key, &property);
 	if (present != 0) {
 		access_descriptor_of(&property, descriptor);

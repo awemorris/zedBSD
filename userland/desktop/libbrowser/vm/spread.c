@@ -1004,6 +1004,7 @@ spread_copy(
 	vm_value excluded)
 {
 	struct vm_descriptor descriptor;
+	uint32_t attributes;
 	struct vm_object *object;
 	struct vm_cell *roots[5];
 	struct wb_vector keys;
@@ -1076,12 +1077,12 @@ spread_copy(
 			continue;
 
 		/* Only an actual enumerable own property contributes a value at this step. */
-		status = vm_get_own_property(realm, object, key, &descriptor, &present);
+		status = vm_get_own_attributes(realm, object, key, &attributes, &present);
 		if (status != 0)
 			goto cleanup;
 		if (!present)
 			continue;
-		if ((descriptor.attributes & VM_PROPERTY_ENUMERABLE) == 0U)
+		if ((attributes & VM_PROPERTY_ENUMERABLE) == 0U)
 			continue;
 
 		/* Retain a fresh getter result independently while target definition can call or collect. */

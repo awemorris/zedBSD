@@ -72,6 +72,7 @@ static int object_grow_slots(struct vm_object *object, uint32_t count);
 static int object_grow_elements(struct vm_object *object, uint32_t index);
 static int object_store_named(struct vm_heap *heap, struct vm_object *object, vm_value key, vm_value value, uint32_t attributes);
 static int object_reshape(struct vm_heap *heap, struct vm_object *object, vm_value skip, vm_value change, uint32_t attributes);
+static int object_lazy_settle(struct vm_object *object, vm_value key, struct vm_property *property);
 static int object_is_length(struct vm_object *object, vm_value key);
 static void object_sync_length(struct vm_heap *heap, struct vm_object *object);
 static int object_array_shrink_keys(struct vm_object *array, uint32_t length, struct wb_vector *keys);
@@ -683,6 +684,7 @@ vm_object_get_own(
 	struct vm_property *property)
 {
 	int found;
+	int error;
 
 	/* Native policy may expose a virtual value without creating a stored property. */
 	if (object->native_operations != NULL && object->native_operations->get_own != NULL) {
@@ -696,8 +698,107 @@ vm_object_get_own(
 	if (found == 0)
 		return 0;
 
+	/* A global object's value made later is made now, before anyone reads it. */
+	if ((object->flags & VM_OBJECT_LAZY_SLOTS) != 0U && vm_value_is_lazy(*property->value)) {
+		error = object_lazy_settle(object, key, property);
+		if (error != 0)
+			return -error;
+	}
+
 	/* Succeeded: the own stored property is available. */
 	return found;
+}
+
+/*
+ * Finds an own native or stored property's attributes, as vm_object_get_own
+ * finds the property, without making a global object's value made later:
+ * 1 with the attributes, 0 when there is none, or a negative errno.
+ */
+int
+vm_object_get_own_attributes(
+	struct vm_object *object,
+	vm_value key,
+	uint32_t *attributes)
+{
+	struct vm_property property;
+	uint32_t index;
+	uint32_t slot;
+	int found;
+
+	/* Native policy answers first, as for the property itself. */
+	*attributes = 0;
+	if (object->native_operations != NULL && object->native_operations->get_own != NULL) {
+		found = object->native_operations->get_own(object, key, &property);
+		if (found != 0) {
+			if (found > 0)
+				*attributes = property.attributes;
+			return found;
+		}
+	}
+
+	/* An index with a value in the elements (as vm_object_get_own_ordinary finds it). */
+	if (vm_value_is_array_index(key, &index) && index < object->element_capacity && object->elements[index] != VM_VALUE_EMPTY) {
+		*attributes = VM_PROPERTY_DEFAULT;
+		return 1;
+	}
+
+	/* Otherwise the shape's attributes, the slot's value untouched. */
+	if (!vm_shape_find(object->shape, key, &slot, attributes)) {
+		*attributes = 0;
+		return 0;
+	}
+	return 1;
+}
+
+/*
+ * Makes the value of a global object's property that holds a lazy value
+ * (the realm whose global object it is makes it) and stores it in the slot,
+ * which the property then points to again.  The maker may allocate; the
+ * object stays where it is (the caller's pointer to it is on the stack the
+ * collector scans, which pins it), and its slots are read again afterwards.
+ * Once the realm has no maker (its window was released) the property reads
+ * as undefined.  0, or an error number with the slot as it was.
+ */
+static int
+object_lazy_settle(
+	struct vm_object *object,
+	vm_value key,
+	struct vm_property *property)
+{
+	struct vm_realm *realm;
+	struct vm_shape *shape;
+	uint32_t number;
+	uint32_t slot;
+	uint32_t attributes;
+	vm_value value;
+	int error;
+
+	/* The realm whose global object it is makes the value. */
+	if (!vm_value_is_cell(object->internal))
+		return EINVAL;
+	realm = (struct vm_realm *)vm_value_as_cell(object->internal);
+	if (realm->global != object)
+		return EINVAL;
+	number = vm_value_lazy_number(*property->value);
+	shape = object->shape;
+	value = VM_VALUE_UNDEFINED;
+	if (realm->lazy_make != NULL) {
+		error = realm->lazy_make(realm, number, &value);
+		if (error != 0)
+			return error;
+	}
+
+	/* The maker adds no property, so the slot is where it was; a value a nested read stored first stays. */
+	if (object->shape != shape || !vm_shape_find(object->shape, key, &slot, &attributes))
+		return EINVAL;
+	if (vm_value_is_lazy(object->slots[slot])) {
+		object->slots[slot] = value;
+		vm_heap_barrier_value(realm->heap, &object->cell, value);
+	}
+	property->value = &object->slots[slot];
+
+	/* Succeeded: the property holds its value. */
+	return 0;
 }
 
 /*
@@ -2003,6 +2104,141 @@ object_reshape(
 
 	/* Succeeded: the object has its new layout. */
 	return 0;
+}
+
+/*
+ * Puts an object's named properties in an order: the keys given first, in
+ * their order, then the rest as they were.  A key given that the object does
+ * not have is added with the value and attributes given for it (fill is
+ * VM_VALUE_EMPTY for a key that is only to be moved when it is there); a key
+ * given twice is placed once, where it first comes.  The object's elements
+ * are not touched.  The new path from the root shape is the same for every
+ * object ordered the same way, so the objects share it.
+ *
+ * A fill value must be no cell (a lazy value, or empty): it is stored with
+ * no write barrier.  The slots are made anew with the allocator
+ * object_grow_slots uses, and replace the old ones only once all is made, so
+ * ENOMEM leaves the object as it was.  O(N) in the object's properties and
+ * the keys given.
+ */
+int
+vm_object_order_keys(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	const vm_value *keys,
+	const vm_value *fill,
+	const uint32_t *attributes,
+	uint32_t count)
+{
+	struct vm_shape *shape;
+	struct vm_cell *root;
+	vm_value *old_keys;
+	uint32_t *old_slots;
+	uint32_t *old_attributes;
+	uint32_t *sources;
+	uint8_t *placed;
+	vm_value *values;
+	vm_value *slots;
+	uint32_t old_count;
+	uint32_t capacity;
+	uint32_t kept;
+	uint32_t index;
+	uint32_t slot;
+	uint32_t found_attributes;
+	int error;
+
+	/* The old layout, and room for the new one. */
+	old_count = vm_shape_count(object->shape);
+	if (count > UINT32_MAX - old_count - 1U)
+		return ENOMEM;
+	capacity = old_count + count + 1U;
+	old_keys = calloc(old_count + 1U, sizeof(*old_keys));
+	old_slots = calloc(old_count + 1U, sizeof(*old_slots));
+	old_attributes = calloc(old_count + 1U, sizeof(*old_attributes));
+	placed = calloc(old_count + 1U, sizeof(*placed));
+	sources = calloc(capacity, sizeof(*sources));
+	values = calloc(capacity, sizeof(*values));
+	slots = NULL;
+	root = &object->cell;
+	error = 0;
+	if (old_keys == NULL || old_slots == NULL || old_attributes == NULL || placed == NULL || sources == NULL || values == NULL) {
+		error = ENOMEM;
+		goto out;
+	}
+	vm_shape_keys(object->shape, old_keys, old_slots, old_attributes);
+	error = vm_heap_add_root_fast(heap, &root);
+	if (error != 0)
+		goto out;
+
+	/* The keys given, each where it is or new; a value is noted by its old slot (UINT32_MAX: the fill). */
+	shape = vm_shape_root(heap);
+	if (shape == NULL)
+		error = ENOMEM;
+	kept = 0;
+	for (index = 0; error == 0 && index < count; index++) {
+		if (vm_shape_find(object->shape, keys[index], &slot, &found_attributes)) {
+			/* A shape's slot is its place on the path, which vm_shape_keys keeps. */
+			if (slot >= old_count || placed[slot])
+				continue;
+			placed[slot] = 1;
+			shape = vm_shape_add(heap, shape, keys[index], found_attributes);
+			sources[kept] = slot;
+		} else {
+			/* A key not there, or given before: once at most. */
+			if (fill[index] == VM_VALUE_EMPTY || vm_shape_find(shape, keys[index], &slot, &found_attributes))
+				continue;
+			shape = vm_shape_add(heap, shape, keys[index], attributes[index]);
+			sources[kept] = UINT32_MAX;
+			values[kept] = fill[index];
+		}
+		if (shape == NULL) {
+			error = ENOMEM;
+			break;
+		}
+		kept++;
+	}
+
+	/* The rest, in the order they were added. */
+	for (index = 0; error == 0 && index < old_count; index++) {
+		if (placed[index])
+			continue;
+		shape = vm_shape_add(heap, shape, old_keys[index], old_attributes[index]);
+		if (shape == NULL) {
+			error = ENOMEM;
+			break;
+		}
+		sources[kept] = old_slots[index];
+		kept++;
+	}
+
+	/* The values, read once nothing more is made (a collection may have moved them). */
+	if (error == 0) {
+		slots = calloc(kept + 1U, sizeof(*slots));
+		if (slots == NULL)
+			error = ENOMEM;
+	}
+	if (error == 0) {
+		for (index = 0; index < kept; index++)
+			slots[index] = sources[index] == UINT32_MAX ? values[index] : object->slots[sources[index]];
+		slots[kept] = VM_VALUE_EMPTY;
+		free(object->slots);
+		object->slots = slots;
+		object->slot_capacity = kept + 1U;
+		object->shape = shape;
+
+		/* The values were copied in bulk: the owner is remembered if it is old and may refer to a young cell. */
+		vm_heap_barrier_owner(heap, &object->cell);
+	}
+	vm_heap_remove_root_fast(heap, &root);
+
+out:
+	free(old_keys);
+	free(old_slots);
+	free(old_attributes);
+	free(placed);
+	free(sources);
+	free(values);
+	return error;
 }
 
 /* Tells whether a key is an array's length. */
