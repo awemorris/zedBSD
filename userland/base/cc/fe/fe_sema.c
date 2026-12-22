@@ -152,6 +152,7 @@ static struct fe_expr *sema_atomic_operand(struct fe_ctx *ctx, struct fe_expr *e
 ZC_STUB_STATIC static struct fe_expr *sema_sizeof_vla(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_expr *sema_nullptr(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_expr *sema_statement_expression(struct fe_ctx *ctx, struct fe_expr *expr);
+static struct fe_expr *sema_label_address(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_expr *sema_nullptr_equality(struct fe_ctx *ctx, struct fe_expr *expr, struct fe_expr *left, struct fe_expr *right);
 
 /*
@@ -355,6 +356,10 @@ fe_sema_expr(
 
 	case FE_E_STMT_EXPR:
 		typed = sema_statement_expression(ctx, expr);
+		break;
+
+	case FE_E_LABEL_ADDR:
+		typed = sema_label_address(ctx, expr);
 		break;
 
 	default:
@@ -4627,6 +4632,34 @@ sema_nullptr(
 	expr->is_lvalue = 0;
 
 	/* Succeeded: the typed constant. */
+	return expr;
+}
+
+/*
+ * Types &&label: a void * that is not an lvalue.
+ *
+ * The first address taken of a label gives it the next number of its function
+ * (from 1) and puts it in the function's list, which code generation reads.
+ * The value is the address of the function plus the number.
+ */
+static struct fe_expr *
+sema_label_address(
+	struct fe_ctx *ctx,
+	struct fe_expr *expr)
+{
+	struct fe_symbol *label;
+
+	label = expr->symbol;
+	if (label != NULL && ctx->function != NULL && label->label_ordinal == 0) {
+		*(struct fe_symbol **)zc_vec_push(&ctx->function->addr_labels) = label;
+		label->label_ordinal = (unsigned)ctx->function->addr_labels.count;
+		label->label_function = ctx->function->symbol;
+	}
+
+	expr->type = fe_type_pointer(ctx, ctx->basic[FE_TY_VOID]);
+	expr->is_lvalue = 0;
+
+	/* Succeeded: the typed address. */
 	return expr;
 }
 
