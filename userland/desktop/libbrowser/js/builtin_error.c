@@ -41,6 +41,7 @@ static const char *const error_names[] = {
 
 static int error_create(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int error_to_string(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int error_header(struct vm_realm *realm, vm_value target, struct vm_string *original, vm_value *result);
 static int error_throw_type_error(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int error_install_kind(struct vm_realm *realm, int kind, struct vm_function *base, struct vm_function **constructor);
 static int error_throw_type_error_make(struct vm_realm *realm);
@@ -220,6 +221,7 @@ error_create(
 		return status;
 
 	/* The message, when given. */
+	message = NULL;
 	message_value = js_argument(args, count, 0);
 	if (message_value != VM_VALUE_UNDEFINED) {
 		status = vm_to_string(realm, args[0], &message);
@@ -251,7 +253,7 @@ error_create(
 	}
 
 	/* The call stack it was made in, which its stack property tells when read. */
-	status = vm_error_capture(realm, made, new_target);
+	status = vm_error_capture(realm, made, new_target, message);
 	if (status != 0)
 		return status;
 
@@ -269,12 +271,6 @@ error_to_string(
 	unsigned count,
 	vm_value *result)
 {
-	struct vm_string *name;
-	struct vm_string *message;
-	struct vm_string *separator;
-	struct vm_string *joined;
-	vm_value key;
-	vm_value value;
 	int is_object;
 	int status;
 
@@ -288,11 +284,35 @@ error_to_string(
 		return status;
 	}
 
+	/* Its name and its message as they are now. */
+	status = error_header(realm, this_value, NULL, result);
+	return status;
+}
+
+/*
+ * Writes an object as "Name: message", as Error.prototype.toString does: the
+ * name it has now, and the message it was made with when original is not
+ * NULL (an error's call stack is headed so, as V8 heads it), else the one it
+ * has now.  A getter of either may run, and may throw.
+ */
+static int
+error_header(
+	struct vm_realm *realm,
+	vm_value target,
+	struct vm_string *original,
+	vm_value *result)
+{
+	struct vm_string *name;
+	struct vm_string *message;
+	struct vm_string *separator;
+	struct vm_string *joined;
+	vm_value key;
+	vm_value value;
+	int status;
+
 	/* The name ("Error" when undefined). */
-	key = vm_key_from_ascii(realm->heap, "name");
-	if (key == VM_VALUE_EMPTY)
-		return ENOMEM;
-	status = vm_get(realm, this_value, key, &value);
+	key = vm_common_key_get(realm->heap, VM_COMMON_KEY_NAME);
+	status = vm_get(realm, target, key, &value);
 	if (status != 0)
 		return status;
 	if (value == VM_VALUE_UNDEFINED) {
@@ -306,23 +326,24 @@ error_to_string(
 	if (status != 0)
 		return status;
 
-	/* The message ("" when undefined). */
-	key = vm_key_from_ascii(realm->heap, "message");
-	if (key == VM_VALUE_EMPTY)
-		return ENOMEM;
-	status = vm_get(realm, this_value, key, &value);
-	if (status != 0)
-		return status;
-	if (value == VM_VALUE_UNDEFINED) {
-		status = js_builtin_string(realm, "", &value);
+	/* The message it was made with, else the one it has ("" when undefined), as a string. */
+	message = original;
+	if (message == NULL) {
+		key = vm_key_from_ascii(realm->heap, "message");
+		if (key == VM_VALUE_EMPTY)
+			return ENOMEM;
+		status = vm_get(realm, target, key, &value);
+		if (status != 0)
+			return status;
+		if (value == VM_VALUE_UNDEFINED) {
+			status = js_builtin_string(realm, "", &value);
+			if (status != 0)
+				return status;
+		}
+		status = vm_to_string(realm, value, &message);
 		if (status != 0)
 			return status;
 	}
-
-	/* As a string. */
-	status = vm_to_string(realm, value, &message);
-	if (status != 0)
-		return status;
 
 	/* An empty name gives the message; an empty message the name. */
 	if (name->length == 0) {
@@ -596,8 +617,8 @@ error_stack_format(
 	uint32_t index;
 	int status;
 
-	/* The first line is what Error.prototype.toString says of the target (it may throw). */
-	status = error_to_string(realm, target, NULL, 0, &header);
+	/* The first line is what Error.prototype.toString says of the target, with the message an error was made with (it may throw). */
+	status = error_header(realm, target, trace->message, &header);
 	if (status != 0)
 		return status;
 
@@ -671,14 +692,20 @@ error_name_starts(
 	const struct error_name *prefix)
 {
 	uint32_t length;
+	uint32_t name_length;
 	uint32_t index;
+	uint16_t unit;
+	uint16_t expected;
 
 	/* Each unit of the prefix. */
 	length = error_name_length(prefix);
-	if (length > error_name_length(name))
+	name_length = error_name_length(name);
+	if (length > name_length)
 		return 0;
 	for (index = 0; index < length; index++) {
-		if (error_name_at(name, index) != error_name_at(prefix, index))
+		unit = error_name_at(name, index);
+		expected = error_name_at(prefix, index);
+		if (unit != expected)
 			return 0;
 	}
 
@@ -762,40 +789,60 @@ error_constructor_name(
 	vm_value tag_key;
 	vm_value constructor_key;
 	unsigned depth;
-	int is_tag;
+	int is_string;
+	int is_callable;
+	int has;
 
-	/* Its tag, from the nearest object of the chain that has one. */
+	/* Its tag, from the nearest object of the chain that has one (a proxy ends the search, and the name is Object). */
 	name->string = NULL;
 	name->ascii = "Object";
 	tag_key = vm_symbol_key(realm, VM_SYMBOL_TO_STRING_TAG);
 	constructor_key = vm_common_key_get(realm->heap, VM_COMMON_KEY_CONSTRUCTOR);
-	for (holder = object, depth = 0; holder != NULL && depth < ERROR_CHAIN_MAX; holder = holder->prototype, depth++) {
+	holder = object;
+	depth = 0;
+	while (holder != NULL && depth < ERROR_CHAIN_MAX) {
 		if (holder->kind == VM_KIND_PROXY)
 			return;
-		if (vm_object_get_own_ordinary(holder, tag_key, &property) <= 0)
-			continue;
-		is_tag = (property.attributes & VM_PROPERTY_ACCESSOR) == 0U && vm_value_is_string(*property.value);
-		if (is_tag && ((struct vm_string *)vm_value_as_cell(*property.value))->length != 0U) {
-			name->string = (struct vm_string *)vm_value_as_cell(*property.value);
-			return;
+		has = vm_object_get_own_ordinary(holder, tag_key, &property);
+		if (has > 0) {
+			/* A string that is not empty names it; anything else gives the constructor's name. */
+			is_string = 0;
+			if ((property.attributes & VM_PROPERTY_ACCESSOR) == 0U)
+				is_string = vm_value_is_string(*property.value);
+			if (is_string && ((struct vm_string *)vm_value_as_cell(*property.value))->length != 0U) {
+				name->string = (struct vm_string *)vm_value_as_cell(*property.value);
+				return;
+			}
+			break;
 		}
-		break;
+		holder = holder->prototype;
+		depth++;
 	}
 
-	/* Else its constructor's name. */
-	for (holder = object, depth = 0; holder != NULL && depth < ERROR_CHAIN_MAX; holder = holder->prototype, depth++) {
+	/* Else its constructor's name, from the nearest object of the chain that has a constructor. */
+	holder = object;
+	depth = 0;
+	while (holder != NULL && depth < ERROR_CHAIN_MAX) {
 		if (holder->kind == VM_KIND_PROXY)
 			return;
-		if (vm_object_get_own_ordinary(holder, constructor_key, &property) <= 0)
-			continue;
-		if ((property.attributes & VM_PROPERTY_ACCESSOR) != 0U || !vm_value_is_callable(*property.value) ||
-		    vm_value_as_cell(*property.value)->type != &vm_function_type)
-			return;
-		found = js_function_name(realm, (struct vm_function *)vm_value_as_cell(*property.value));
-		if (found != NULL)
-			name->string = found;
-		return;
+		has = vm_object_get_own_ordinary(holder, constructor_key, &property);
+		if (has > 0)
+			break;
+		holder = holder->prototype;
+		depth++;
 	}
+	if (holder == NULL || depth >= ERROR_CHAIN_MAX)
+		return;
+
+	/* Only a data property that is a function of the engine names it. */
+	if ((property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
+		return;
+	is_callable = vm_value_is_callable(*property.value);
+	if (!is_callable || vm_value_as_cell(*property.value)->type != &vm_function_type)
+		return;
+	found = vm_function_debug_name(realm->heap, (struct vm_function *)vm_value_as_cell(*property.value));
+	if (found != NULL)
+		name->string = found;
 }
 
 /*
@@ -845,7 +892,7 @@ error_type_name(
 	/* A function: its own name, when it has one. */
 	object = (struct vm_object *)vm_value_as_cell(receiver);
 	if (object->cell.type == &vm_function_type) {
-		found = js_function_name(realm, (struct vm_function *)object);
+		found = vm_function_debug_name(realm->heap, (struct vm_function *)object);
 		if (found != NULL) {
 			name->string = found;
 			return object;
@@ -902,13 +949,16 @@ error_key_is(
 	return 1;
 }
 
+/* The most own keys of one object error_method_name reads without allocating (more take one allocation, kept for the rest of the chain). */
+#define ERROR_KEYS_LOCAL	32U
+
 /*
  * Finds the name of the property a method call reached the function by (V8's
  * GetMethodName): the function's own name ("get " and "set " left off) when
  * the nearest object of the receiver's chain with that key holds the
  * function there, else the one enumerable string key of the chain's own
  * properties that holds it (none when two do).  Nothing is allocated in the
- * heap, nor run.
+ * heap, nor run; an object with many keys takes one allocation of memory.
  */
 static void
 error_method_name(
@@ -917,72 +967,95 @@ error_method_name(
 	const struct vm_string *own,
 	struct error_name *name)
 {
+	vm_value local_keys[ERROR_KEYS_LOCAL];
+	uint32_t local_slots[ERROR_KEYS_LOCAL];
+	uint32_t local_attributes[ERROR_KEYS_LOCAL];
 	struct vm_object *holder;
 	const struct vm_string *found;
+	unsigned char *block;
 	vm_value *keys;
 	uint32_t *slots;
 	uint32_t *attributes;
+	uint32_t capacity;
 	uint32_t count;
 	uint32_t index;
 	uint32_t first;
 	unsigned depth;
 	int looking;
 	int seen;
+	int is_key;
+	int holds;
 
 	/* The part of the own name that is a key: "get " and "set " are left off. */
 	name->string = NULL;
 	name->ascii = NULL;
 	first = 0;
-	looking = own != NULL;
-	if (own != NULL && own->length > 4U && (vm_string_at(own, 0) == 'g' || vm_string_at(own, 0) == 's') &&
-	    vm_string_at(own, 1) == 'e' && vm_string_at(own, 2) == 't' && vm_string_at(own, 3) == ' ')
-		first = 4;
+	looking = 0;
+	if (own != NULL) {
+		looking = 1;
+		if (own->length > 4U &&
+		    (vm_string_at(own, 0) == 'g' || vm_string_at(own, 0) == 's') &&
+		    vm_string_at(own, 1) == 'e' && vm_string_at(own, 2) == 't' && vm_string_at(own, 3) == ' ')
+			first = 4;
+	}
 
-	/* Each object of the chain, its own keys (in the order they were added). */
+	/* Each object of the chain, its own keys (in the order they were added), read into the local arrays or the one allocation. */
 	found = NULL;
 	seen = 0;
-	for (holder = object, depth = 0; holder != NULL && depth < ERROR_CHAIN_MAX; holder = holder->prototype, depth++) {
-		if (holder->kind == VM_KIND_PROXY)
-			break;
+	block = NULL;
+	keys = local_keys;
+	slots = local_slots;
+	attributes = local_attributes;
+	capacity = ERROR_KEYS_LOCAL;
+	holder = object;
+	depth = 0;
+	while (holder != NULL && depth < ERROR_CHAIN_MAX && holder->kind != VM_KIND_PROXY) {
 		count = vm_shape_count(holder->shape);
-		if (count == 0U)
-			continue;
-		keys = calloc(count, sizeof(*keys));
-		slots = calloc(count, sizeof(*slots));
-		attributes = calloc(count, sizeof(*attributes));
-		if (keys == NULL || slots == NULL || attributes == NULL) {
-			free(keys);
-			free(slots);
-			free(attributes);
-			return;
+		if (count > capacity) {
+			/* More keys than there is room for: one allocation for the three arrays. */
+			free(block);
+			block = malloc((size_t)count * (sizeof(*keys) + sizeof(*slots) + sizeof(*attributes)));
+			if (block == NULL)
+				return;
+			keys = (vm_value *)(void *)block;
+			slots = (uint32_t *)(void *)(block + (size_t)count * sizeof(*keys));
+			attributes = slots + count;
+			capacity = count;
 		}
-		vm_shape_keys(holder->shape, keys, slots, attributes);
+		if (count != 0U)
+			vm_shape_keys(holder->shape, keys, slots, attributes);
 		for (index = 0; index < count; index++) {
 			/* The own name: the nearest object that has the key decides. */
-			if (looking && error_key_is(keys[index], own, first)) {
-				looking = 0;
-				if (error_property_is(&holder->slots[slots[index]], attributes[index], function)) {
-					name->string = (const struct vm_string *)vm_value_as_cell(keys[index]);
-					free(keys);
-					free(slots);
-					free(attributes);
-					return;
+			if (looking) {
+				is_key = error_key_is(keys[index], own, first);
+				if (is_key) {
+					looking = 0;
+					holds = error_property_is(&holder->slots[slots[index]], attributes[index], function);
+					if (holds) {
+						name->string = (const struct vm_string *)vm_value_as_cell(keys[index]);
+						free(block);
+						return;
+					}
 				}
 			}
 
 			/* An enumerable string key that holds the function; a second one leaves none. */
-			if ((attributes[index] & VM_PROPERTY_ENUMERABLE) == 0U || !vm_value_is_string(keys[index]))
+			if ((attributes[index] & VM_PROPERTY_ENUMERABLE) == 0U)
 				continue;
-			if (!error_property_is(&holder->slots[slots[index]], attributes[index], function))
+			is_key = vm_value_is_string(keys[index]);
+			if (!is_key)
+				continue;
+			holds = error_property_is(&holder->slots[slots[index]], attributes[index], function);
+			if (!holds)
 				continue;
 			if (found != NULL)
 				seen = 2;
 			found = (const struct vm_string *)vm_value_as_cell(keys[index]);
 		}
-		free(keys);
-		free(slots);
-		free(attributes);
+		holder = holder->prototype;
+		depth++;
 	}
+	free(block);
 
 	/* The one key, unless the own name was found later in the chain. */
 	if (seen != 2)
@@ -1157,6 +1230,7 @@ error_stack_frame(
 	struct error_name name;
 	vm_value receiver;
 	int method;
+	int accessor;
 	int eval_code;
 	int status;
 
@@ -1179,10 +1253,22 @@ error_stack_frame(
 
 	/* A method call: a this that is not undefined, null or the global object (an eval's own code is never one). */
 	receiver = frame->receiver;
-	method = !eval_code && (frame->flags & VM_FRAME_CONSTRUCT) == 0U && receiver != VM_VALUE_UNDEFINED &&
-	    receiver != VM_VALUE_NULL && receiver != vm_value_cell(realm->global);
-	if (method && (error_name_starts_ascii(&name, "get ") || error_name_starts_ascii(&name, "set ")))
-		method = 0;
+	method = 0;
+	if (!eval_code &&
+	    (frame->flags & VM_FRAME_CONSTRUCT) == 0U &&
+	    receiver != VM_VALUE_UNDEFINED &&
+	    receiver != VM_VALUE_NULL &&
+	    receiver != vm_value_cell(realm->global))
+		method = 1;
+
+	/* Nor is a getter's or a setter's, which is named "get NAME" or "set NAME". */
+	if (method) {
+		accessor = error_name_starts_ascii(&name, "get ");
+		if (!accessor)
+			accessor = error_name_starts_ascii(&name, "set ");
+		if (accessor)
+			method = 0;
+	}
 
 	/* The function. */
 	status = error_stack_ascii(realm, out, "\n    at ");

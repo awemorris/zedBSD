@@ -507,6 +507,11 @@ struct bind_window {
 	struct vm_cell *storage_hook;
 	/* The prelude's function that reads the nonce a script gave an element through its nonce property (NULL until the prelude sets it). */
 	struct vm_cell *nonce_reader;
+	/*
+	 * A top-level window's: the WeakMap the preludes of all the windows of its tree keep the state of their objects in
+	 * (prelude.c's registry(); NULL until its prelude gives it).
+	 */
+	struct vm_cell *prelude_registry;
 	/* The Content-Security-Policies the document is under (policies of its response, of its meta elements and of its parent's), and how many. */
 	struct bind_csp_policy **csp;
 	size_t csp_count;

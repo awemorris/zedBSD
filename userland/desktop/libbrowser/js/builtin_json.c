@@ -93,6 +93,8 @@ struct json_property_roots {
 static int json_parse(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int json_stringify(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int json_fail(struct json_parser *parser, const char *message);
+static int json_fail_token(struct json_parser *parser);
+static int json_append_units(const struct vm_string *text, uint32_t first, uint32_t end, struct wb_buffer *out);
 static void json_skip_space(struct json_parser *parser);
 static uint16_t json_peek(const struct json_parser *parser);
 static int json_value(struct json_parser *parser, vm_value *value);
@@ -343,7 +345,7 @@ json_parse_inner(
 	/* Checks for text following the complete parsed value. */
 	json_skip_space(parser);
 	if (parser->position < text->length) {
-		status = json_fail(parser, "Unexpected text after JSON");
+		status = json_fail(parser, "Unexpected non-whitespace character after JSON");
 		if (status != 0)
 			return status;
 
@@ -513,28 +515,177 @@ cleanup:
 	return 0;
 }
 
-/* Throws the SyntaxError of a text that is not JSON. */
+/* The units of the text on each side of an unexpected token that its SyntaxError quotes, and the shortest text quoted with them (V8's). */
+#define JSON_CONTEXT_UNITS	10U
+#define JSON_CONTEXT_MIN	(JSON_CONTEXT_UNITS * 2U + 1U)
+
+/*
+ * Throws the SyntaxError of a text that is not JSON, with V8's words: the
+ * message ("... in JSON"), then the position of the unit that is wrong and
+ * its line and column (from 1; a line ends at a CR, an LF or a CR LF).
+ */
 static int
 json_fail(
 	struct json_parser *parser,
 	const char *message)
 {
-	char text[160];
+	char text[200];
+	uint32_t index;
+	uint32_t line;
+	uint32_t line_start;
+	uint16_t unit;
+	uint16_t next;
 	int printed;
 	int status;
 
+	/* The line and the column of the position. */
+	line = 1;
+	line_start = 0;
+	for (index = 0; index < parser->position && index < parser->text->length; index++) {
+		unit = vm_string_at(parser->text, index);
+		if (unit == '\r' && index + 1U < parser->position) {
+			/* A CR LF ends one line. */
+			next = vm_string_at(parser->text, index + 1U);
+			if (next == '\n') {
+				index++;
+				unit = next;
+			}
+		}
+		if (unit == '\r' || unit == '\n') {
+			line++;
+			line_start = index + 1U;
+		}
+	}
+
 	/* The message with the place. */
-	printed = snprintf(text, sizeof(text), "%s at position %u", message, parser->position);
+	printed = snprintf(text, sizeof(text), "%s at position %u (line %u column %u)", message, (unsigned)parser->position, (unsigned)line,
+	    (unsigned)(parser->position - line_start + 1U));
 	if (printed < 0)
 		return EIO;
 
 	/* Raises the formatted syntax diagnostic through the existing VM. */
 	status = vm_throw_error(parser->realm, VM_ERROR_SYNTAX, text);
-	if (status != 0)
-		return status;
+	return status;
+}
 
-	/* Succeeded: the diagnostic was delivered to the VM exception state. */
-	return 0;
+/*
+ * Throws the SyntaxError of a unit that cannot stand where it is (V8's words
+ * for an unexpected token): the end of the text, or the unit with the text
+ * around it (the whole text when it is short, else up to ten units on each
+ * side, with ... where it is cut); a text that is "undefined", "NaN",
+ * "Infinity" or "[object Object]" (what a value that is no JSON text gives)
+ * is named alone.
+ */
+static int
+json_fail_token(
+	struct json_parser *parser)
+{
+	static const char *const special[] = { "undefined", "NaN", "Infinity", "[object Object]" };
+	struct wb_buffer out;
+	const struct vm_string *text;
+	uint32_t position;
+	uint32_t first;
+	uint32_t end;
+	uint16_t unit;
+	size_t index;
+	int same;
+	int status;
+
+	/* The end of the text. */
+	text = parser->text;
+	position = parser->position;
+	if (position >= text->length) {
+		status = vm_throw_error(parser->realm, VM_ERROR_SYNTAX, "Unexpected end of JSON input");
+		return status;
+	}
+
+	/* A text that a value which is no JSON text gives: named alone. */
+	wb_buffer_init(&out);
+	for (index = 0; index < sizeof(special) / sizeof(special[0]); index++) {
+		same = vm_string_equal_ascii(text, special[index]);
+		if (same) {
+			status = wb_buffer_printf(&out, "\"%s\" is not valid JSON", special[index]);
+			if (status == 0)
+				status = vm_throw_error(parser->realm, VM_ERROR_SYNTAX, wb_buffer_string(&out));
+			wb_buffer_release(&out);
+			return status;
+		}
+	}
+
+	/* The unit (a surrogate alone is not a character). */
+	unit = vm_string_at(text, position);
+	status = wb_buffer_append_string(&out, "Unexpected token '");
+	if (status == 0) {
+		if (unit >= 0xD800U && unit < 0xE000U)
+			status = wb_buffer_append_utf8(&out, 0xFFFDU);
+		else
+			status = wb_buffer_append_utf8(&out, unit);
+	}
+	if (status == 0)
+		status = wb_buffer_append_string(&out, "', ");
+
+	/* The text around it: all of a short one; else cut at the start, on both sides, or at the end. */
+	first = 0;
+	end = text->length;
+	if (status == 0 && text->length >= JSON_CONTEXT_MIN) {
+		if (position >= JSON_CONTEXT_UNITS) {
+			first = position - JSON_CONTEXT_UNITS;
+			status = wb_buffer_append_string(&out, "...");
+		}
+		if (position < text->length - JSON_CONTEXT_UNITS)
+			end = position + JSON_CONTEXT_UNITS;
+	}
+	if (status == 0)
+		status = wb_buffer_append_string(&out, "\"");
+	if (status == 0)
+		status = json_append_units(text, first, end, &out);
+	if (status == 0)
+		status = wb_buffer_append_string(&out, "\"");
+	if (status == 0 && end < text->length)
+		status = wb_buffer_append_string(&out, "...");
+	if (status == 0)
+		status = wb_buffer_append_string(&out, " is not valid JSON");
+
+	/* The error. */
+	if (status == 0)
+		status = vm_throw_error(parser->realm, VM_ERROR_SYNTAX, wb_buffer_string(&out));
+	wb_buffer_release(&out);
+	return status;
+}
+
+/* Appends the units of a part of a text as UTF-8 (a surrogate that is not one of a pair as U+FFFD). Returns 0 or ENOMEM. */
+static int
+json_append_units(
+	const struct vm_string *text,
+	uint32_t first,
+	uint32_t end,
+	struct wb_buffer *out)
+{
+	uint32_t index;
+	uint32_t point;
+	uint16_t unit;
+	uint16_t low;
+	int status;
+
+	/* Each character. */
+	status = 0;
+	for (index = first; index < end && status == 0; index++) {
+		unit = vm_string_at(text, index);
+		point = unit;
+		if (unit >= 0xD800U && unit < 0xE000U) {
+			/* A pair is one character; a surrogate alone is none. */
+			point = 0xFFFDU;
+			low = 0;
+			if (unit < 0xDC00U && index + 1U < end)
+				low = vm_string_at(text, index + 1U);
+			if (low >= 0xDC00U && low < 0xE000U) {
+				point = 0x10000U + (((uint32_t)unit - 0xD800U) << 10) + ((uint32_t)low - 0xDC00U);
+				index++;
+			}
+		}
+		status = wb_buffer_append_utf8(out, point);
+	}
+	return status;
 }
 
 /* Skips JSON's white space. */
@@ -626,7 +777,7 @@ json_value(
 			if (status != 0)
 				return status;
 		} else {
-			status = json_fail(parser, "Unexpected token in JSON");
+			status = json_fail_token(parser);
 			if (status != 0)
 				return status;
 		}
@@ -704,6 +855,7 @@ json_object_inner(
 {
 	struct json_parser *parser;
 	struct vm_object *object;
+	const char *missing;
 	uint16_t unit;
 	int status;
 
@@ -738,12 +890,13 @@ json_object_inner(
 		return 0;
 	}
 
-	/* Each "name": value, separated by commas. */
+	/* Each "name": value, separated by commas (after one, the words for a missing name are others). */
+	missing = "Expected property name or '}' in JSON";
 	for (;;) {
 		json_skip_space(parser);
 		unit = json_peek(parser);
 		if (unit != '"') {
-			status = json_fail(parser, "Expected property name or '}' in JSON");
+			status = json_fail(parser, missing);
 			if (status != 0)
 				return status;
 
@@ -758,7 +911,7 @@ json_object_inner(
 		json_skip_space(parser);
 		unit = json_peek(parser);
 		if (unit != ':') {
-			status = json_fail(parser, "Expected ':' in JSON");
+			status = json_fail(parser, "Expected ':' after property name in JSON");
 			if (status != 0)
 				return status;
 
@@ -786,6 +939,7 @@ json_object_inner(
 		unit = json_peek(parser);
 		if (unit == ',') {
 			parser->position++;
+			missing = "Expected double-quoted property name in JSON";
 			continue;
 		}
 
@@ -798,7 +952,7 @@ json_object_inner(
 		}
 
 		/* Anything else is not JSON. */
-		status = json_fail(parser, "Expected ',' or '}' in JSON");
+		status = json_fail(parser, "Expected ',' or '}' after property value in JSON");
 		if (status != 0)
 			return status;
 
@@ -893,7 +1047,7 @@ json_array_inner(
 		}
 
 		/* Anything else is not JSON. */
-		status = json_fail(parser, "Expected ',' or ']' in JSON");
+		status = json_fail(parser, "Expected ',' or ']' after array element in JSON");
 		if (status != 0)
 			return status;
 
@@ -934,6 +1088,7 @@ json_string(
 		if (unit == '"')
 			break;
 		if (unit < 0x20U) {
+			parser->position--;
 			status = json_fail(parser, "Bad control character in string literal in JSON");
 			if (status != 0)
 				goto cleanup;
@@ -996,7 +1151,12 @@ json_string(
 
 			break;
 		default:
-			status = json_fail(parser, "Bad escaped character in JSON");
+			/* The unit after the backslash is the one that is wrong; the end of the text there is an unexpected end. */
+			parser->position--;
+			if (parser->position >= parser->text->length)
+				status = json_fail_token(parser);
+			else
+				status = json_fail(parser, "Bad escaped character in JSON");
 			if (status != 0)
 				goto cleanup;
 			break;
@@ -1170,7 +1330,7 @@ json_word(
 	for (index = 0; word[index] != '\0'; index++) {
 		unit = json_peek(parser);
 		if (unit != (uint16_t)word[index]) {
-			status = json_fail(parser, "Unexpected token in JSON");
+			status = json_fail_token(parser);
 			if (status != 0)
 				return status;
 

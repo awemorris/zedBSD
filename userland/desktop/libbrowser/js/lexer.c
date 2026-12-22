@@ -1118,7 +1118,7 @@ lexer_number(
 		decimal = 0;
 	} else if (unit == '0' && second >= '0' && second <= '9') {
 		/* A leading zero followed by digits: legacy octal, or decimal when an 8 or a 9 is among them. */
-		legacy = 1;
+		legacy = JS_LEGACY_DECIMAL;
 		lexer_digits(lexer, 10, numeral, &count, 0);
 		all_octal = 1;
 		for (index = 0; index < count; index++) {
@@ -1128,6 +1128,7 @@ lexer_number(
 
 		/* All octal digits make an octal numeral. */
 		if (all_octal) {
+			legacy = JS_LEGACY_OCTAL;
 			base = 8;
 			decimal = 0;
 		}
@@ -1437,6 +1438,8 @@ lexer_escape(
 		if (high < 0 || low < 0) {
 			if (!template_part)
 				lexer_fail(lexer, "Invalid hexadecimal escape sequence");
+			if (token->invalid_escape == NULL)
+				token->invalid_escape = "Invalid hexadecimal escape sequence";
 			lexer->position++;
 			return 0;
 		}
@@ -1455,6 +1458,8 @@ lexer_escape(
 		if (!valid) {
 			if (!template_part)
 				lexer_fail(lexer, "Invalid Unicode escape sequence");
+			if (token->invalid_escape == NULL)
+				token->invalid_escape = "Invalid Unicode escape sequence";
 			return 0;
 		}
 
@@ -1475,13 +1480,19 @@ lexer_escape(
 	/* The legacy octal escapes (up to \377), and \8 and \9: never in a template, marked in a string. */
 	if (unit >= '0' && unit <= '9') {
 		if (template_part) {
+			if (token->invalid_escape == NULL) {
+				token->invalid_escape = "Octal escape sequences are not allowed in template strings.";
+				if (unit >= '8')
+					token->invalid_escape = "\\8 and \\9 are not allowed in template strings.";
+			}
 			lexer->position++;
 			return 0;
 		}
 
 		/* \8 and \9 stand for themselves. */
-		token->legacy_octal = 1;
+		token->legacy_octal = JS_LEGACY_OCTAL;
 		if (unit >= '8') {
+			token->legacy_octal = JS_LEGACY_DECIMAL;
 			single = (uint16_t)unit;
 			wb_units_append(cooked, &single, 1);
 			lexer->position++;
@@ -1982,12 +1993,17 @@ js_fail_unexpected(
 	uint32_t point;
 	uint16_t unit;
 	int strict;
+	int quoted;
+	int reserved_sloppy;
+	int reserved_strict;
+	int reserved;
 
 	/* The kinds that are named without their text. */
 	lexer = &parser->lexer;
 	token = &lexer->token;
 	strict = parser->context.strict;
 	words = NULL;
+	quoted = 0;
 	switch (token->kind) {
 	case JS_TOKEN_END:
 		words = "Unexpected end of input";
@@ -2006,21 +2022,30 @@ js_fail_unexpected(
 		words = "Unexpected regular expression";
 		break;
 	case JS_TOKEN_IDENTIFIER:
-		if (strict && !js_word_is_reserved(token->text, token->text_length, 0) && js_token_is_reserved(token, 1))
+		/* A word reserved in strict code only, a word reserved here, or a name. */
+		reserved_sloppy = js_word_is_reserved(token->text, token->text_length, 0);
+		reserved_strict = js_token_is_reserved(token, 1);
+		reserved = js_token_is_reserved(token, strict);
+		if (strict && !reserved_sloppy && reserved_strict) {
 			words = "Unexpected strict mode reserved word";
-		else if (js_token_is_reserved(token, strict))
+		} else if (reserved) {
 			words = "Unexpected token";
-		else
+			quoted = 1;
+		} else {
 			words = "Unexpected identifier";
+			quoted = 1;
+		}
 		break;
 	case JS_TOKEN_PRIVATE_NAME:
 		words = "Unexpected identifier";
+		quoted = 1;
 		break;
 	default:
 		words = "Unexpected token";
+		quoted = 1;
 		break;
 	}
-	if (strcmp(words, "Unexpected token") != 0 && strcmp(words, "Unexpected identifier") != 0)
+	if (!quoted)
 		js_fail(parser, words);
 
 	/* The others with their text in quotes (UTF-8, cut short when it does not fit). */
@@ -2056,6 +2081,29 @@ js_fail_unexpected(
 	message[used++] = '\'';
 	message[used] = '\0';
 	js_fail(parser, message);
+}
+
+/*
+ * Reports V8's words for what a token has that strict code forbids
+ * (legacy_octal, JS_LEGACY_OCTAL or JS_LEGACY_DECIMAL): of a number when
+ * number is not 0, else of a string.
+ */
+const char *
+js_legacy_octal_message(
+	int legacy_octal,
+	int number)
+{
+	/* A number: 01 or 08. */
+	if (number) {
+		if (legacy_octal == JS_LEGACY_DECIMAL)
+			return "Decimals with leading zeros are not allowed in strict mode.";
+		return "Octal literals are not allowed in strict mode.";
+	}
+
+	/* A string: \8 or \9, or an octal escape. */
+	if (legacy_octal == JS_LEGACY_DECIMAL)
+		return "\\8 and \\9 are not allowed in strict mode.";
+	return "Octal escape sequences are not allowed in strict mode.";
 }
 
 /* Fails the parse at the lexer's place. */

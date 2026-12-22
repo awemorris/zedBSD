@@ -3489,6 +3489,8 @@ window_trace(
 		vm_heap_mark(heap, window->storage_hook);
 	if (window->nonce_reader != NULL)
 		vm_heap_mark(heap, window->nonce_reader);
+	if (window->prelude_registry != NULL)
+		vm_heap_mark(heap, window->prelude_registry);
 	if (window->animation_hook != NULL)
 		vm_heap_mark(heap, window->animation_hook);
 	if (window->transition_hook != NULL)

@@ -1258,6 +1258,7 @@ vm_error_create(
 	int status;
 
 	/* The object, from the kind's prototype. */
+	text = NULL;
 	error_object = vm_object_create(realm->heap, realm->intrinsics[VM_INTRINSIC_ERROR_PROTOTYPE + kind]);
 	if (error_object == NULL)
 		return ENOMEM;
@@ -1283,7 +1284,7 @@ vm_error_create(
 	}
 
 	/* The call stack it was made in, which its stack property tells when read. */
-	status = vm_error_capture(realm, error_object, VM_VALUE_UNDEFINED);
+	status = vm_error_capture(realm, error_object, VM_VALUE_UNDEFINED, text);
 	if (status != 0)
 		return status;
 
@@ -1396,15 +1397,20 @@ vm_error_stack_define(
  * accessor tells it when it is read), as many frames as the limit says.
  * When skip is a function (the constructor new ran, for an error made by
  * a constructor), the frames up to and including its innermost one are left
- * out, as V8 leaves out the constructors that made the error; all are kept
- * when it is not on the stack.  A realm without Error keeps none.  Returns
- * 0 or ENOMEM.
+ * out, as V8 leaves out the constructors that made the error; none are kept
+ * when it is not on the stack (Reflect.construct with another new.target).
+ * message (NULL for none) is the message the error was made with, which
+ * heads its stack text when that is read.
+ * The error constructor's own native frame is on the stack whether a script
+ * or C called it, so that one is always found.  A realm without Error keeps
+ * none.  Returns 0 or ENOMEM.
  */
 int
 vm_error_capture(
 	struct vm_realm *realm,
 	struct vm_object *error_object,
-	vm_value skip)
+	vm_value skip,
+	struct vm_string *message)
 {
 	struct vm_stack_trace *trace;
 	uint32_t limit;
@@ -1423,9 +1429,11 @@ vm_error_capture(
 	/* A limit that is no number leaves the error without a call stack, and its stack undefined. */
 	if (!kept)
 		return 0;
-	status = vm_stack_capture(realm, limit, skip, VM_STACK_SKIP_SOFT, &trace);
+	status = vm_stack_capture(realm, limit, skip, 0U, &trace);
 	if (status != 0)
 		return status;
+	trace->message = message;
+	vm_heap_barrier(realm->heap, &trace->cell, message);
 	error_object->internal = vm_value_cell(trace);
 	vm_heap_barrier(realm->heap, &error_object->cell, trace);
 

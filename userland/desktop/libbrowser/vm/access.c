@@ -79,7 +79,9 @@ static void access_for_in_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static int access_string_property(struct vm_realm *realm, struct vm_string *string, vm_value key, vm_value *result, int *found);
 static int access_refuse(struct vm_realm *realm, int strict, const char *message);
 static struct vm_object *access_primitive_prototype(struct vm_realm *realm, vm_value value);
-static int access_base_error(struct vm_realm *realm, vm_value base, vm_value key, const char *verb, const char *gerund);
+static vm_value access_data_property(struct vm_object *object, vm_value key);
+static int access_key_name(struct vm_realm *realm, vm_value key, struct wb_buffer *name, int *named);
+static int access_error_name(struct vm_realm *realm, struct vm_object *error_object, struct wb_buffer *name);
 static int access_set_primitive(struct vm_realm *realm, vm_value base, vm_value key, vm_value value, int strict);
 static int access_wrap_string(struct vm_realm *realm, struct vm_object *wrapper, struct vm_string *string);
 static int access_define_length(struct vm_realm *realm, struct vm_object *array, const struct vm_descriptor *current, const struct vm_descriptor *descriptor, int *done);
@@ -1032,7 +1034,7 @@ vm_set(
 
 	/* undefined and null have no properties. */
 	if (base == VM_VALUE_UNDEFINED || base == VM_VALUE_NULL) {
-		status = access_base_error(realm, base, key, "set", "setting");
+		status = vm_throw_nullish_access(realm, base, key, 1);
 		return status;
 	}
 
@@ -3380,34 +3382,232 @@ access_get_length_attributes(
 		*attributes = property.attributes;
 }
 
-/* Throws the TypeError of a property read or write on undefined or null, naming the property as engines do. */
-static int
-access_base_error(
+/*
+ * Throws the TypeError of reading (write 0) or writing a property of
+ * undefined or null, naming the key as V8 does when it can be named without
+ * running anything: a primitive key as a string, a symbol as Symbol(its
+ * description), an error as Error.prototype.toString joins its name and
+ * message, and an object whose toString is Object.prototype.toString as
+ * #<the name of its constructor>; any other object is not named.
+ */
+int
+vm_throw_nullish_access(
 	struct vm_realm *realm,
 	vm_value base,
 	vm_value key,
-	const char *verb,
-	const char *gerund)
+	int write)
 {
-	struct wb_buffer name;
-	char text[300];
+	struct wb_buffer text;
 	const char *what;
+	const char *verb;
+	const char *gerund;
+	int named;
 	int status;
 
-	what = base == VM_VALUE_NULL ? "null" : "undefined";
-	wb_buffer_init(&name);
-	if (vm_value_is_string(key)) {
-		(void)vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(key), &name);
-	} else if (vm_value_is_int32(key)) {
-		(void)wb_buffer_printf(&name, "%d", (int)vm_value_as_int32(key));
+	/* What is accessed, and how. */
+	what = "undefined";
+	if (base == VM_VALUE_NULL)
+		what = "null";
+	verb = "read";
+	gerund = "reading";
+	if (write) {
+		verb = "set";
+		gerund = "setting";
 	}
-	if (name.length != 0)
-		snprintf(text, sizeof(text), "Cannot %s properties of %s (%s '%.200s')", verb, what, gerund, wb_buffer_string(&name));
-	else
-		snprintf(text, sizeof(text), "Cannot %s properties of %s", verb, what);
-	wb_buffer_release(&name);
-	status = vm_throw_type_error(realm, text);
+
+	/* The words, with the key when it has a name. */
+	wb_buffer_init(&text);
+	named = 0;
+	status = wb_buffer_printf(&text, "Cannot %s properties of %s (%s '", verb, what, gerund);
+	if (status == 0)
+		status = access_key_name(realm, key, &text, &named);
+	if (status == 0 && named)
+		status = wb_buffer_append_string(&text, "')");
+
+	/* Without a name (or the memory for one), the words alone. */
+	if (status != 0 || !named) {
+		wb_buffer_clear(&text);
+		status = wb_buffer_printf(&text, "Cannot %s properties of %s", verb, what);
+		if (status != 0) {
+			wb_buffer_release(&text);
+			return status;
+		}
+	}
+	status = vm_throw_type_error(realm, wb_buffer_string(&text));
+	wb_buffer_release(&text);
 	return status;
+}
+
+/*
+ * Appends the name a key is shown with in the error of an access to
+ * undefined or null (vm_throw_nullish_access), and sets *named, when it has
+ * one; nothing is run.  Returns 0 or ENOMEM.
+ */
+static int
+access_key_name(
+	struct vm_realm *realm,
+	vm_value key,
+	struct wb_buffer *name,
+	int *named)
+{
+	const struct vm_symbol *symbol;
+	struct vm_object *object;
+	struct vm_string *constructor_name;
+	const struct vm_cell *cell;
+	vm_value to_string;
+	vm_value value;
+	int is_string;
+	int is_int32;
+	int is_cell;
+	int is_object;
+	int status;
+
+	/* A string, and a number in a register. */
+	*named = 0;
+	is_string = vm_value_is_string(key);
+	if (is_string) {
+		status = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(key), name);
+		*named = 1;
+		return status;
+	}
+	is_int32 = vm_value_is_int32(key);
+	if (is_int32) {
+		status = wb_buffer_printf(name, "%d", (int)vm_value_as_int32(key));
+		*named = 1;
+		return status;
+	}
+
+	/* A symbol: Symbol(its description). */
+	is_cell = vm_value_is_cell(key);
+	if (!is_cell)
+		return 0;
+	cell = vm_value_as_cell(key);
+	if (cell->type == &vm_symbol_type) {
+		symbol = (const struct vm_symbol *)cell;
+		status = wb_buffer_append_string(name, "Symbol(");
+		is_string = vm_value_is_string(symbol->description);
+		if (status == 0 && is_string)
+			status = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(symbol->description), name);
+		if (status == 0)
+			status = wb_buffer_append_string(name, ")");
+		*named = 1;
+		return status;
+	}
+	is_object = vm_value_is_object(key);
+	if (!is_object)
+		return 0;
+	object = (struct vm_object *)vm_value_as_cell(key);
+
+	/* An error: the name and the message it has. */
+	if (object->kind == VM_KIND_ERROR) {
+		status = access_error_name(realm, object, name);
+		*named = 1;
+		return status;
+	}
+
+	/* Another object only when its toString is Object.prototype.toString. */
+	to_string = access_data_property(object, vm_common_key(realm->heap, VM_COMMON_KEY_TO_STRING));
+	if (realm->intrinsics[VM_INTRINSIC_OBJECT_TO_STRING] == NULL)
+		return 0;
+	if (to_string != vm_value_cell(realm->intrinsics[VM_INTRINSIC_OBJECT_TO_STRING]))
+		return 0;
+
+	/* Its constructor must be a function with a name: #<that name>. */
+	value = access_data_property(object, vm_common_key(realm->heap, VM_COMMON_KEY_CONSTRUCTOR));
+	is_cell = vm_value_is_cell(value);
+	if (!is_cell || vm_value_as_cell(value)->type != &vm_function_type)
+		return 0;
+	constructor_name = vm_function_debug_name(realm->heap, (struct vm_function *)vm_value_as_cell(value));
+	if (constructor_name == NULL)
+		return 0;
+	status = wb_buffer_append_string(name, "#<");
+	if (status == 0)
+		status = vm_string_to_utf8(constructor_name, name);
+	if (status == 0)
+		status = wb_buffer_append_string(name, ">");
+	*named = 1;
+	return status;
+}
+
+/*
+ * Appends an error's name and message as Error.prototype.toString joins
+ * them, from the data properties it has or inherits (one that is no string
+ * counts as empty; either alone when the other is empty), as V8 names an
+ * error without running anything.  Returns 0 or ENOMEM.
+ */
+static int
+access_error_name(
+	struct vm_realm *realm,
+	struct vm_object *error_object,
+	struct wb_buffer *name)
+{
+	const struct vm_string *error_name;
+	const struct vm_string *message;
+	vm_value value;
+	int is_string;
+	int status;
+
+	/* The name, when it is a string. */
+	error_name = NULL;
+	value = access_data_property(error_object, vm_common_key(realm->heap, VM_COMMON_KEY_NAME));
+	is_string = vm_value_is_string(value);
+	if (is_string)
+		error_name = (const struct vm_string *)vm_value_as_cell(value);
+
+	/* The message, when it is a string. */
+	message = NULL;
+	value = access_data_property(error_object, vm_key_from_ascii(realm->heap, "message"));
+	is_string = vm_value_is_string(value);
+	if (is_string)
+		message = (const struct vm_string *)vm_value_as_cell(value);
+
+	/* Both with ": " between them, or the one that is not empty. */
+	status = 0;
+	if (error_name != NULL && error_name->length != 0U) {
+		status = vm_string_to_utf8(error_name, name);
+		if (status == 0 && message != NULL && message->length != 0U)
+			status = wb_buffer_append_string(name, ": ");
+	}
+	if (status == 0 && message != NULL)
+		status = vm_string_to_utf8(message, name);
+	return status;
+}
+
+/*
+ * Reads a data property an object has or inherits without running anything:
+ * its value, or VM_VALUE_EMPTY when no object of the chain has the key, an
+ * accessor has it, or a proxy is met first.
+ */
+static vm_value
+access_data_property(
+	struct vm_object *object,
+	vm_value key)
+{
+	struct vm_property property;
+	struct vm_object *holder;
+	unsigned depth;
+	int found;
+
+	/* The nearest object of the chain that has the key. */
+	if (key == VM_VALUE_EMPTY)
+		return VM_VALUE_EMPTY;
+	holder = object;
+	depth = 0;
+	while (holder != NULL && depth < 64U) {
+		if (holder->kind == VM_KIND_PROXY)
+			return VM_VALUE_EMPTY;
+		found = vm_object_get_own_ordinary(holder, key, &property);
+		if (found > 0) {
+			if ((property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
+				return VM_VALUE_EMPTY;
+			return *property.value;
+		}
+		holder = holder->prototype;
+		depth++;
+	}
+
+	/* No object has it. */
+	return VM_VALUE_EMPTY;
 }
 
 /*
@@ -3476,7 +3676,7 @@ access_get_receiver(
 	/* undefined and null have no properties. */
 	*result = VM_VALUE_UNDEFINED;
 	if (base == VM_VALUE_UNDEFINED || base == VM_VALUE_NULL) {
-		status = access_base_error(realm, base, key, "read", "reading");
+		status = vm_throw_nullish_access(realm, base, key, 0);
 		return status;
 	}
 
