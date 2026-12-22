@@ -2615,6 +2615,46 @@ computed_write_content(
 	return error;
 }
 
+/* Gives the physical corner a corner of the eight (four physical, then the flow-relative ones: start-start, start-end, end-end, end-start) is. */
+static int
+computed_radius_corner(
+	const struct css_style *style,
+	int index)
+{
+	int vertical;
+	int block_side;
+	int inline_side;
+	int row;
+	int column;
+	int corner;
+
+	if (index < 4)
+		return index;
+
+	/* A flow-relative corner is the physical one the block and inline sides name. */
+	vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	block_side = CSS_TOP;
+	if (style->writing_mode == CSS_WRITING_VERTICAL_LR)
+		block_side = CSS_LEFT;
+	if (style->writing_mode == CSS_WRITING_VERTICAL_RL)
+		block_side = CSS_RIGHT;
+	inline_side = vertical ? CSS_TOP : CSS_LEFT;
+	if ((style->direction == CSS_DIRECTION_RTL) != (vertical && style->writing_sideways == 1))
+		inline_side = vertical ? CSS_BOTTOM : CSS_RIGHT;
+	row = (index - 4) >= 2 ? (block_side + 2) % 4 : block_side;
+	column = (index - 4) == 1 || (index - 4) == 2 ? (inline_side + 2) % 4 : inline_side;
+	if (row == CSS_LEFT || row == CSS_RIGHT) {
+		corner = row;
+		row = column;
+		column = corner;
+	}
+	if (row == CSS_TOP)
+		corner = column == CSS_LEFT ? CSS_TOP_LEFT : CSS_TOP_RIGHT;
+	else
+		corner = column == CSS_LEFT ? CSS_BOTTOM_LEFT : CSS_BOTTOM_RIGHT;
+	return corner;
+}
+
 /*
  * Writes a corner's computed radius: the first four are the physical corners, the next four the flow-relative
  * ones (start-start, start-end, end-end, end-start); a vertical writing mode swaps their horizontal and vertical radii.
@@ -2627,41 +2667,12 @@ computed_write_radius(
 {
 	const struct css_length *first;
 	const struct css_length *second;
-	int vertical;
-	int block_side;
-	int inline_side;
-	int row;
-	int column;
 	int corner;
 	int swap;
 	int error;
 
-	/* A flow-relative corner is the physical one the block and inline sides name. */
-	corner = index;
+	corner = computed_radius_corner(style, index);
 	swap = 0;
-	if (index >= 4) {
-		vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
-		block_side = CSS_TOP;
-		if (style->writing_mode == CSS_WRITING_VERTICAL_LR)
-			block_side = CSS_LEFT;
-		if (style->writing_mode == CSS_WRITING_VERTICAL_RL)
-			block_side = CSS_RIGHT;
-		inline_side = vertical ? CSS_TOP : CSS_LEFT;
-		if ((style->direction == CSS_DIRECTION_RTL) != (vertical && style->writing_sideways == 1))
-			inline_side = vertical ? CSS_BOTTOM : CSS_RIGHT;
-		row = (index - 4) >= 2 ? (block_side + 2) % 4 : block_side;
-		column = (index - 4) == 1 || (index - 4) == 2 ? (inline_side + 2) % 4 : inline_side;
-		if (row == CSS_LEFT || row == CSS_RIGHT) {
-			corner = row;
-			row = column;
-			column = corner;
-		}
-		if (row == CSS_TOP)
-			corner = column == CSS_LEFT ? CSS_TOP_LEFT : CSS_TOP_RIGHT;
-		else
-			corner = column == CSS_LEFT ? CSS_BOTTOM_LEFT : CSS_BOTTOM_RIGHT;
-		swap = 0;
-	}
 
 	/* The radii, horizontal then vertical. */
 	first = &style->radius[corner][0];
@@ -3127,8 +3138,6 @@ bind_computed_property(
 	property = computed_entries[index].property;
 
 	/* Only the ones that need no element are keyed. */
-	if (property >= COMPUTED_RADIUS_FIRST && property <= COMPUTED_RADIUS_LAST)
-		return -1;
 	if (property >= COMPUTED_LOGICAL_FIRST && property <= COMPUTED_LOGICAL_LAST)
 		return -1;
 	if (canonical != NULL)
@@ -3250,6 +3259,10 @@ computed_hash_fields(
 		value = computed_hash_length(value, &style->margin[property - COMPUTED_MARGIN_TOP]);
 	} else if (property >= COMPUTED_PADDING_TOP && property <= COMPUTED_PADDING_LEFT) {
 		value = computed_hash_length(value, &style->padding[property - COMPUTED_PADDING_TOP]);
+	} else if (property >= COMPUTED_RADIUS_FIRST && property <= COMPUTED_RADIUS_LAST) {
+		side = computed_radius_corner(style, property - COMPUTED_RADIUS_FIRST);
+		value = computed_hash_length(value, &style->radius[side][0]);
+		value = computed_hash_length(value, &style->radius[side][1]);
 	} else if (property >= COMPUTED_BORDER_TOP_WIDTH && property <= COMPUTED_BORDER_LEFT_WIDTH) {
 		value = computed_hash_bytes(value, &style->border_width[property - COMPUTED_BORDER_TOP_WIDTH], sizeof(style->border_width[0]));
 	} else if (property >= COMPUTED_TOP && property <= COMPUTED_LEFT) {

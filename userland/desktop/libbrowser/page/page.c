@@ -2868,26 +2868,46 @@ page_transition_time(
 	return value * 1000.0;
 }
 
-/* Adds an entry of a property the engine reports. */
+/*
+ * Adds an entry of a property the engine reports.  A property the build already has is not added twice: the later item sets its times
+ * (one of no time takes the earlier one out).
+ */
 static void
 page_transition_add_entry(
 	struct page_transition_build *build,
 	int property,
 	const char *name,
 	double delay,
-	double duration)
+	double duration,
+	int discrete)
 {
 	struct page_transition_entry *entry;
+	size_t index;
 
-	if (build->count >= PAGE_TRANSITION_ENTRIES)
+	for (index = 0; index < build->count; index++) {
+		if (build->entries[index].property == property)
+			break;
+	}
+	if (duration < 0.0 || duration + delay <= 0.0) {
+		if (index < build->count) {
+			build->count--;
+			memmove(&build->entries[index], &build->entries[index + 1U], (build->count - index) * sizeof(build->entries[0]));
+		}
 		return;
-	entry = &build->entries[build->count++];
-	entry->property = property;
-	entry->motion = css_motion_channel(name);
-	entry->discrete = 0;
+	}
+	if (index < build->count) {
+		entry = &build->entries[index];
+	} else {
+		if (build->count >= PAGE_TRANSITION_ENTRIES)
+			return;
+		entry = &build->entries[build->count++];
+		entry->property = property;
+		entry->motion = css_motion_channel(name);
+		entry->name = name;
+	}
+	entry->discrete = discrete;
 	entry->delay = delay;
 	entry->duration = duration;
-	entry->name = name;
 }
 
 /* Adds the entry of a property name (a name the engine does not report has none). */
@@ -2896,7 +2916,8 @@ page_transition_add(
 	struct page_transition_build *build,
 	const char *name,
 	double delay,
-	double duration)
+	double duration,
+	int discrete)
 {
 	const char *canonical;
 	int property;
@@ -2905,19 +2926,21 @@ page_transition_add(
 	property = bind_computed_property(name, &canonical);
 	if (property < 0)
 		return;
-	page_transition_add_entry(build, property, canonical, delay, duration);
+	page_transition_add_entry(build, property, canonical, delay, duration, discrete);
 }
 
 /* Adds the entries of a property name of a transition
- * (the longhands a name stands for: all, inset, margin, padding and flex give theirs). */
+ * (the longhands a name stands for: all, inset, margin, padding, flex and border-radius give theirs). */
 static void
 page_transition_expand(
 	struct page_transition_build *build,
 	const char *name,
 	double delay,
-	double duration)
+	double duration,
+	int discrete)
 {
 	static const char *const sides[] = { "top", "right", "bottom", "left" };
+	static const char *const corners[] = { "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius" };
 	static const char *const flex[] = { "flex-grow", "flex-shrink", "flex-basis" };
 	char longhand[PAGE_TRANSITION_NAME + 16U];
 	size_t index;
@@ -2926,28 +2949,33 @@ page_transition_expand(
 		return;
 	if (strcmp(name, "all") == 0) {
 		for (index = 0; index < build->cache->all_count; index++)
-			page_transition_add_entry(build, build->cache->all_properties[index], build->cache->all_names[index], delay, duration);
+			page_transition_add_entry(build, build->cache->all_properties[index], build->cache->all_names[index], delay, duration, discrete);
 		return;
 	}
 	if (strcmp(name, "inset") == 0) {
 		for (index = 0; index < 4U; index++)
-			page_transition_add(build, sides[index], delay, duration);
+			page_transition_add(build, sides[index], delay, duration, discrete);
+		return;
+	}
+	if (strcmp(name, "border-radius") == 0) {
+		for (index = 0; index < 4U; index++)
+			page_transition_add(build, corners[index], delay, duration, discrete);
 		return;
 	}
 	if (strcmp(name, "flex") == 0) {
 		for (index = 0; index < 3U; index++)
-			page_transition_add(build, flex[index], delay, duration);
+			page_transition_add(build, flex[index], delay, duration, discrete);
 		return;
 	}
 	if (strcmp(name, "margin") == 0 || strcmp(name, "padding") == 0) {
 		/* Written from the literal names, which the buffer always holds. */
 		for (index = 0; index < 4U; index++) {
 			snprintf(longhand, sizeof(longhand), "%s-%s", name[0] == 'm' ? "margin" : "padding", sides[index]);
-			page_transition_add(build, longhand, delay, duration);
+			page_transition_add(build, longhand, delay, duration, discrete);
 		}
 		return;
 	}
-	page_transition_add(build, name, delay, duration);
+	page_transition_add(build, name, delay, duration, discrete);
 }
 
 /* Reads the four lists of a style into a plan: the properties with a duration and a delay that make a positive time.  Gives ENOMEM when it cannot keep them. */
@@ -2968,7 +2996,6 @@ page_transition_read(
 	size_t behavior_count;
 	size_t count;
 	size_t index;
-	size_t first;
 	int discrete;
 	int script;
 	double duration;
@@ -2997,13 +3024,10 @@ page_transition_read(
 			plan->script_mask |= 1 << script;
 			plan->script_span[script] = (delay + duration) / 1000.0;
 		}
-		if (duration_count == 0U || duration < 0.0 || duration + delay <= 0.0)
+		if (duration_count == 0U)
 			continue;
-		first = build.count;
-		page_transition_expand(&build, style->transition_property == NULL ? "all" : properties[index], delay, duration);
 		discrete = behavior_count != 0U && strcmp(behaviors[index % behavior_count], "allow-discrete") == 0;
-		while (first < build.count)
-			build.entries[first++].discrete = discrete;
+		page_transition_expand(&build, style->transition_property == NULL ? "all" : properties[index], delay, duration, discrete);
 	}
 	plan->entries = NULL;
 	if (build.count != 0U) {
