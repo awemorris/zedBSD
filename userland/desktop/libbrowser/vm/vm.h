@@ -743,7 +743,8 @@ typedef int (*vm_native)(struct vm_realm *realm, vm_value this_value, const vm_v
  * code it was made in, NULL for none), or a native function.  A native
  * constructor also has what runs for new (it makes its own object from
  * the realm's new_target); data is what a native function keeps for
- * itself (a bound function's target, this and arguments).
+ * itself (a bound function's target, this and arguments).  The object's
+ * reserved field holds the function's flags (VM_FUNCTION_*).
  */
 struct vm_function {
 	struct vm_object object;
@@ -762,6 +763,13 @@ struct vm_function {
 	/* The objects (an array, innermost first) a name the code does not bind is looked for in before the global ones, or undefined; inherited by nested closures. */
 	vm_value scope;
 };
+
+/*
+ * A native getter that gives its data, with no other effect, when this is
+ * its realm's global object: a read with that receiver takes the data
+ * without calling it.
+ */
+#define VM_FUNCTION_FIXED_VALUE	0x1U
 
 /* The errors of the script or module are muted: the page is told only "Script error." about them. */
 #define VM_SOURCE_MUTED		0x1U
