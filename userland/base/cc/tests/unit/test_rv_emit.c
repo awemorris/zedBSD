@@ -808,7 +808,7 @@ test_rv_emit_call_forms(void)
 		"\tcall\tg@plt",
 		"\tjalr\tra, 0(a5)",
 		"\tjalr\tra, 0(t3)",
-		"\tj\t.L@F.1",
+		"\tj\t.L@F.0",
 		".L@F.1:",
 		"\tret",
 		NULL
@@ -823,18 +823,18 @@ test_rv_emit_call_forms(void)
 	add2(fx.block, RV_CALL, cg_opd_sym(fx.data_symbol + 1, 0, CG_REF_CALL), imm(0x1234));
 	add2(fx.block, RV_CALLR, reg(TX_A5), imm(1));
 	add2(fx.block, RV_CALLR, reg(TX_T3), imm(0));
-	add1(fx.block, RV_J, cg_opd_block(1));
+	add1(fx.block, RV_J, cg_opd_block(0));
 	second = cg_block_new(&fx.func);
 	add1(second, RV_RET, imm(0));
 	expect_text("calls", &fx, expected);
 
-	/* The text assembles: a call is two words with a relocation, jalr ra, 0(a5) is 0x000780E7, and a jump to the next block is one word. */
+	/* The text assembles: a call is two words with a relocation, jalr ra, 0(a5) is 0x000780E7, and the jump back 16 bytes to the start is one word (a jump to the next block would not be written). */
 	if (assemble_body("calls", &fx, &obj)) {
 		section = text_section(&obj);
 		CHECK_U64(section->data.length, 24);
 		CHECK_U64(word_at(section, 2), 0x000780E7UL);
 		check_decoded(section, 3, "jalr", 1, -1, -1);
-		CHECK_U64(word_at(section, 4), 0x0040006FUL);
+		CHECK_U64(word_at(section, 4), 0xFF1FF06FUL);
 		CHECK_U64(word_at(section, 5), 0x00008067UL);
 		zc_obj_free(&obj);
 	}
@@ -1015,16 +1015,14 @@ test_rv_emit_jump_table(void)
 	fixture_close(&fx);
 }
 
-/* Checks the labels of blocks: every block has one, the function's symbol number is in it, and a jump to the next block is written. */
+/* Checks the labels of blocks: every block has one, the function's symbol number is in it, and a jump to the next block is left out. */
 static void
 test_rv_emit_block_labels(void)
 {
 	static const char *const expected[] = {
 		".L@F.0:",
 		"\tbeq\ta0, zero, .L@F.2",
-		"\tj\t.L@F.1",
 		".L@F.1:",
-		"\tj\t.L@F.2",
 		".L@F.2:",
 		"\tret",
 		".L@F.3:",
