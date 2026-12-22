@@ -12,6 +12,10 @@ include mk/toolchain-llvm/llvm.mk
 toolchain-platform: toolchain-llvm
 toolchain-cached-platform: toolchain-llvm-cached
 
+include mk/toolchain-zcc/zcc.mk
+.PHONY: toolchain-platform-zcc
+toolchain-platform-zcc: toolchain-zcc
+
 include mk/platform-rpi5/libc.mk
 include mk/platform-rpi5/sysroot.mk
 include mk/platform-rpi5/vmunix.mk

@@ -78,7 +78,7 @@ command line (`PLATFORM=`, `CONFIG_X=y`, and so on) also reach the platform make
 | `help` | none | (printed by the top-level `Makefile`; lists only some targets: `world`, `toolchain`, `vmunix`, `userland` and `disk`) |
 | `toolchain` | none | `toolchain-platform` |
 | `toolchain-cached` | none | `toolchain-cached-platform` (fetch a prebuilt toolchain) |
-| `toolchain-zcc` | none | `toolchain-platform-zcc` (build zedBSD's own cc and binary tools for the host; x86_64 only) |
+| `toolchain-zcc` | none | `toolchain-platform-zcc` (build zedBSD's own cc and binary tools for the host; x86_64, vf2, rpi4 and rpi5) |
 | `firmware` | `toolchain` | `firmware-platform` |
 | `firmware-licenses`, `firmware-licenses-pending` | none | `firmware-licenses-platform`, `firmware-licenses-pending-platform` (the latter is defined only by `rpi4` and `rpi5`, each depending on its own board's `*-boot-firmware-license-pending` target) |
 | `bootloader` | `firmware` | `bootloader-platform` |
@@ -248,7 +248,7 @@ include mk/toolchain-llvm/llvm.mk            # compiler definitions
 toolchain-platform: toolchain-llvm
 toolchain-cached-platform: toolchain-llvm-cached
 
-include mk/toolchain-zcc/zcc.mk              # zedBSD's own cc and tools (x86_64 only)
+include mk/toolchain-zcc/zcc.mk              # zedBSD's own cc and tools (x86_64, vf2, rpi4 and rpi5)
 toolchain-platform-zcc: toolchain-zcc
 
 include mk/platform-x86_64/libc.mk           # stage files
@@ -281,7 +281,7 @@ targets):
 | `programs.mk` | Reads `mk/userland.mk` and sets `USER_CPPFLAGS` and `USER_CFLAGS`, which are passed to the package makes | `programs` (defined by `userland.mk`) |
 | `rootfs.mk` | Reads `mk/rootfs.mk` and calls `ROOTFS_TREE_RULE` with the platform's id | `rootfs-platform` (`$(BUILD)/rootfs/.stamp`) |
 | `image.mk` | Gathers the parts and builds the disk image (Section 4.3). `image-platform` depends on `rootfs-platform` (except on `mac68k`, which has no root tree yet) | `image-platform`, `$(BUILD)/hdd-image.img` |
-| `Makefile` | Decides the order in which the files above are read | `toolchain-platform`, `toolchain-cached-platform` (and `toolchain-platform-zcc`, x86_64 only) |
+| `Makefile` | Decides the order in which the files above are read | `toolchain-platform`, `toolchain-cached-platform` (and `toolchain-platform-zcc`, x86_64, vf2, rpi4 and rpi5) |
 | `vmunix.ld`, `user.ld` | Linker scripts for the kernel and for user programs (`user.ld` goes into the sysroot) | |
 | `zedbsd.cfg` | The source of the boot-time configuration (`kernel=`, `rootpart=`, `swap0=` and so on). The `image.mk` of x86 and PC-98 adds lines according to config options before putting it in the image | |
 
@@ -383,8 +383,12 @@ installs them into `build/zcc/bin/`: `cc`, `cpp`, `as` and `ld` (from `userland/
 `USERLAND_TOOLCHAIN` (`llvm` by default, set in `mk/config.mk`) chooses the commands that build the userland programs in
 `userland.mk`; only the programs change, and the libc, the sysroot and the kernel are still built with LLVM. With `zcc`
 the top-level `Makefile` builds into `build/<platform>-zcc` and `userland` depends on `toolchain-zcc`. Only
-`platform-x86_64` defines `toolchain-platform-zcc` for now. The make files that read `zcc.mk` are
-`mk/platform-x86_64/Makefile` and `mk/toolchain.mk`.
+`platform-x86_64`, `platform-vf2`, `platform-rpi4` and `platform-rpi5` define `toolchain-platform-zcc` for now; on the other platforms
+`make toolchain-zcc` stops with "No rule to make target". The make files that read `zcc.mk` are
+`mk/platform-x86_64/Makefile`, `mk/platform-vf2/Makefile`, `mk/platform-rpi4/Makefile`,
+`mk/platform-rpi5/Makefile` and `mk/toolchain.mk`. A platform make file that
+defines `toolchain-platform-zcc` must also read `zcc.mk` itself before `programs.mk`: without it
+`USERLAND_CC` and the other commands stay LLVM's and the userland is built with clang without a word.
 
 `cc`, `cpp`, `as` and `ld` are built by `build-host-tools.sh`, which chooses its own host compiler (`gcc`, else `cc`); `HOST_CC` is used for `ar`, `nm` and `strip` only. The packages' stamps do not depend on the zcc binaries, so after rebuilding zcc, build with a new `BUILD=` to make the packages again.
 
