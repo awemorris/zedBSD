@@ -233,7 +233,7 @@ static void gpu_color(uint32_t color, float *out);
 static void gpu_round(struct gpu_instance *instance, const struct paint_clip *clip);
 static void gpu_record(struct paint_gpu *gpu, VkCommandBuffer commands, VkFramebuffer framebuffer, VkExtent2D extent, uint32_t canvas);
 static void gpu_barriers_done(struct paint_gpu *gpu, int submitted);
-static VkResult gpu_submit_commands(VkDevice device, VkQueue queue, VkCommandBuffer command, VkFence fence, VkSemaphore wait, VkSemaphore signal, const char **operation);
+static VkResult gpu_submit_commands(VkDevice device, VkQueue queue, VkCommandBuffer command, VkFence fence, VkSemaphore wait, VkSemaphore signal, int *submitted, const char **operation);
 static VkResult offscreen_device(struct paint_offscreen *offscreen);
 static VkResult offscreen_image(struct paint_offscreen *offscreen);
 static VkResult offscreen_commands(struct paint_offscreen *offscreen);
@@ -541,6 +541,7 @@ paint_gpu_draw(
 {
 	VkCommandBufferBeginInfo begin;
 	VkResult error;
+	int submitted;
 
 	/* The frame's instances and atlas. */
 	error = paint_gpu_prepare(gpu, list, text, scroll_y, extent, video);
@@ -568,12 +569,13 @@ paint_gpu_draw(
 		return error;
 
 	/* Submits it and waits for it. */
-	error = gpu_submit_commands(gpu->device, gpu->queue, gpu->command, gpu->fence, wait, signal, &gpu->operation);
+	error = gpu_submit_commands(gpu->device, gpu->queue, gpu->command, gpu->fence, wait, signal, &submitted, &gpu->operation);
+
+	/* A submitted frame ran, even when the wait failed: the pictures it reserved are drawn (a frame that failed before its submission leaves them reserved, which the next frame's start gives up). */
+	if (submitted)
+		paint_gpu_frame_done(gpu, 1);
 	if (error != VK_SUCCESS)
 		return error;
-
-	/* The frame ran: the pictures it reserved are drawn (a frame that failed above leaves them reserved, which the next frame's start gives up). */
-	paint_gpu_frame_done(gpu, 1);
 
 	/* Succeeded: the framebuffer holds the page. */
 	return VK_SUCCESS;
@@ -596,18 +598,20 @@ paint_gpu_forget_glyphs(
 }
 
 /*
- * Tells the renderer how the frame it staged last ended: submitted, the images
- * its barriers took out of their first layout are in the general one and the
- * pictures of groups it drew are kept; not submitted (the frame failed or was
- * not drawn), the barriers are recorded again and the pictures hold nothing.
+ * Tells the renderer how the frame it staged last ended: submitted (1), the
+ * images its barriers took out of their first layout are in the general one and
+ * the pictures of groups it drew are kept; not submitted (0: the frame failed or
+ * was not drawn), the barriers are recorded again and the pictures hold
+ * nothing.  A caller that does not know (PAINT_GPU_UNREPORTED) is taken to
+ * have submitted the barriers but not to have drawn the pictures.
  */
 void
 paint_gpu_frame_done(
 	struct paint_gpu *gpu,
 	int submitted)
 {
-	gpu_barriers_done(gpu, submitted);
-	layer_frame_done(gpu, submitted);
+	gpu_barriers_done(gpu, submitted != 0);
+	layer_frame_done(gpu, submitted > 0);
 }
 
 /*
@@ -823,6 +827,7 @@ paint_offscreen_read(
 			offscreen->fence,
 			VK_NULL_HANDLE,
 			VK_NULL_HANDLE,
+			NULL,
 			&offscreen->operation);
 	}
 
@@ -3974,7 +3979,7 @@ gpu_record(
 	}
 }
 
-/* Submits a command buffer after wait, signalling signal, and waits for its fence. */
+/* Submits a command buffer after wait, signalling signal, and waits for its fence; *submitted (unless NULL) says the submission was made, whatever the wait gave. */
 static VkResult
 gpu_submit_commands(
 	VkDevice device,
@@ -3983,11 +3988,16 @@ gpu_submit_commands(
 	VkFence fence,
 	VkSemaphore wait,
 	VkSemaphore signal,
+	int *submitted,
 	const char **operation)
 {
 	VkSubmitInfo submit;
 	VkPipelineStageFlags stage;
 	VkResult error;
+
+	/* Nothing is submitted yet. */
+	if (submitted != NULL)
+		*submitted = 0;
 
 	/* The fence starts unsignalled. */
 	*operation = "vkResetFences";
@@ -4020,6 +4030,8 @@ gpu_submit_commands(
 	error = vkQueueSubmit(queue, 1U, &submit, fence);
 	if (error != VK_SUCCESS)
 		return error;
+	if (submitted != NULL)
+		*submitted = 1;
 
 	/* Waits for it, so the host may write again. */
 	*operation = "vkWaitForFences";

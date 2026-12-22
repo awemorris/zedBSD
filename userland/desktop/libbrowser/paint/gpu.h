@@ -205,6 +205,9 @@ VkResult paint_gpu_draw(struct paint_gpu *gpu, const struct paint_list *list, st
 void paint_gpu_forget_glyphs(struct paint_gpu *gpu);
 void paint_gpu_forget_layers(struct paint_gpu *gpu);
 void paint_gpu_frame_done(struct paint_gpu *gpu, int submitted);
+
+/* What paint_gpu_frame_done is told when the caller did not say whether the frame was submitted. */
+#define PAINT_GPU_UNREPORTED	(-1)
 void paint_gpu_close(struct paint_gpu *gpu);
 
 /* The offscreen image (vulkan.c). */
