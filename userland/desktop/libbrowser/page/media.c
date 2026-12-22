@@ -159,6 +159,9 @@ static int media_follow_take(struct page_media *media);
 static int media_take_gpu(struct page_media *media, struct media_frame *frame);
 static int media_take_cpu(struct page_media *media, struct media_frame *frame);
 static int media_picture_done(struct page_media *media);
+static uint32_t *media_target(struct page_media *media);
+static void media_spares_release(struct page_media *media);
+static void media_target_done(struct page_media *media, const uint32_t *pixels);
 static int media_size_follow(struct page_media *media);
 static void media_route_update(struct page_media *media);
 static void media_layer_demote(struct page_media *media, int route);
@@ -247,6 +250,7 @@ media_free(
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&media->select_pointer);
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&media->element);
 	img_bitmap_release(&media->bitmap);
+	media_spares_release(media);
 	media_element_release(media);
 	free(media);
 }
@@ -1277,6 +1281,9 @@ media_engine_stop(
 
 	/* A video shown in a layer ends it with the engine, and the next engine starts with the pictures scaled into the bitmap. */
 	media_layer_end(media);
+
+	/* No engine draws into the spares any more. */
+	media_spares_release(media);
 
 	/* The canvas's still goes with the engine. */
 	img_bitmap_release(&media->still);
@@ -2612,6 +2619,7 @@ media_follow(
 	struct page_media *media,
 	unsigned before)
 {
+	uint32_t *pixels;
 	double next;
 	int resized;
 	int drawn;
@@ -2631,6 +2639,10 @@ media_follow(
 	/* The pictures come in another size: the picture follows it. */
 	resized = media_size_follow(media);
 
+	/* A video that does not play draws seldom: the spares' memory goes. */
+	if (media->status.state != MEDIA_PLAYING)
+		media_spares_release(media);
+
 	/* The pictures taken as they are. */
 	if (media->route != PAGE_MEDIA_BITMAP)
 		return media_follow_take(media) | resized;
@@ -2639,24 +2651,23 @@ media_follow(
 	if (media->bitmap.pixels == NULL)
 		return resized;
 
-	/* Pixels a committed frame still draws are not drawn over: the bitmap gets its own first (without memory, no picture this time). */
-	error = img_bitmap_writable(&media->bitmap);
-	if (error != 0)
+	/* Pixels a committed frame still draws are not drawn over: the picture goes into others (without memory, no picture this time). */
+	pixels = media_target(media);
+	if (pixels == NULL)
 		return resized;
-	drawn = media_engine_picture(media->engine, media->bitmap.pixels, (size_t)media->bitmap.width, media->bitmap.width,
-	    media->bitmap.height, &next);
+	drawn = media_engine_picture(media->engine, pixels, (size_t)media->bitmap.width, media->bitmap.width, media->bitmap.height, &next);
 	if (drawn > 0)
 		media->pictures++;
 
 	/* The controls changed without a new picture: the picture again under them. */
 	if (!drawn && media->controls &&
 	    (media->drawn_state != media->status.state || media->drawn_position != (int)(media->status.position * 4.0)))
-		drawn = media_engine_redraw(media->engine, media->bitmap.pixels, (size_t)media->bitmap.width, media->bitmap.width,
-		    media->bitmap.height);
+		drawn = media_engine_redraw(media->engine, pixels, (size_t)media->bitmap.width, media->bitmap.width, media->bitmap.height);
 	if (!drawn)
 		return resized;
 
-	/* The controls over it, the new serial, and the first picture's layout. */
+	/* The drawn pixels are the bitmap's; the controls over them, the new serial, and the first picture's layout. */
+	media_target_done(media, pixels);
 	return media_picture_done(media);
 }
 
@@ -2698,6 +2709,7 @@ media_size_follow(
 	made.layer = media->layer_id;
 	img_bitmap_release(&media->bitmap);
 	media->bitmap = made;
+	media_spares_release(media);
 
 	/* The last picture into it (the engine's, or the one kept from the CPU's memory), then the controls, the serial and the layout. */
 	if (media->route == PAGE_MEDIA_BITMAP)
@@ -2772,6 +2784,104 @@ media_picture_done(
 }
 
 /*
+ * Gives the pixels a whole picture of the video is drawn into, every one
+ * of them drawn over (nothing is copied, but for a video that does not
+ * play): the bitmap's when nobody else holds them, otherwise a spare's (a
+ * picture before, which no frame holds any more), made anew when every
+ * spare is still held or none is kept.  A video that does not play keeps
+ * no spare: its bitmap is made its own.
+ * media_target_done makes them the bitmap's once drawn; pixels not drawn
+ * stay the spare's.  Returns NULL without memory.
+ */
+static uint32_t *
+media_target(
+	struct page_media *media)
+{
+	struct img_bitmap fresh;
+	struct img_bitmap *spare;
+	int index;
+
+	/* The bitmap's own. */
+	if (!img_bitmap_shared(&media->bitmap))
+		return media->bitmap.pixels;
+
+	/* A video that does not play draws seldom: the bitmap is made its own (one copy for a picture drawn), and no spare is kept. */
+	if (media->status.state != MEDIA_PLAYING) {
+		if (img_bitmap_writable(&media->bitmap) != 0)
+			return NULL;
+		return media->bitmap.pixels;
+	}
+
+	/* A spare that is free, of the bitmap's size. */
+	for (index = 0; index < MEDIA_SPARES; index++) {
+		spare = &media->spare[index];
+		if (spare->pixels != NULL && !img_bitmap_shared(spare) && spare->width == media->bitmap.width &&
+		    spare->height == media->bitmap.height)
+			return spare->pixels;
+	}
+
+	/* New pixels, in place of a spare that is empty or of another size, else of the first (the frame that holds its pixels keeps them). */
+	if (img_bitmap_create(&fresh, media->bitmap.width, media->bitmap.height) != 0)
+		return NULL;
+	spare = &media->spare[0];
+	for (index = MEDIA_SPARES - 1; index >= 0; index--) {
+		if (media->spare[index].pixels == NULL || media->spare[index].width != media->bitmap.width ||
+		    media->spare[index].height != media->bitmap.height)
+			spare = &media->spare[index];
+	}
+	img_bitmap_release(spare);
+	*spare = fresh;
+	return spare->pixels;
+}
+
+/*
+ * Makes the pixels a picture was drawn into (media_target's) the bitmap's:
+ * the spare's change places with the bitmap's, which a committed frame
+ * may still hold.  The bitmap keeps its size, serial and lineage.
+ */
+static void
+media_target_done(
+	struct page_media *media,
+	const uint32_t *pixels)
+{
+	struct img_bitmap *spare;
+	struct img_hold *hold;
+	uint32_t *before;
+	int index;
+
+	/* The bitmap's own were drawn into: nothing changes places. */
+	if (pixels == media->bitmap.pixels)
+		return;
+
+	/* The spare drawn into. */
+	for (index = 0; index < MEDIA_SPARES; index++) {
+		spare = &media->spare[index];
+		if (spare->pixels == pixels) {
+			/* The two change places. */
+			before = media->bitmap.pixels;
+			hold = media->bitmap.hold;
+			media->bitmap.pixels = spare->pixels;
+			media->bitmap.hold = spare->hold;
+			spare->pixels = before;
+			spare->hold = hold;
+			return;
+		}
+	}
+}
+
+/* Lets go of the spares' pixels (a frame that holds them keeps them). */
+static void
+media_spares_release(
+	struct page_media *media)
+{
+	int index;
+
+	/* Each spare. */
+	for (index = 0; index < MEDIA_SPARES; index++)
+		img_bitmap_release(&media->spare[index]);
+}
+
+/*
  * Takes the picture whose time has come as the engine has it (a video whose
  * pictures are not scaled by the engine): one the GPU holds goes to the
  * view's layer, one in the CPU's memory is scaled into the bitmap.  Returns
@@ -2783,10 +2893,10 @@ media_follow_take(
 {
 	struct media_gpu_picture described;
 	struct media_frame *frame;
+	uint32_t *pixels;
 	double next;
 	int taken;
 	int drawn;
-	int error;
 
 	/* The picture, the latest that is due. */
 	frame = NULL;
@@ -2802,13 +2912,14 @@ media_follow_take(
 		return 0;
 	if (media->drawn_state == media->status.state && media->drawn_position == (int)(media->status.position * 4.0))
 		return 0;
-	error = img_bitmap_writable(&media->bitmap);
-	if (error != 0)
+	pixels = media_target(media);
+	if (pixels == NULL)
 		return 0;
-	drawn = media_frame_scale(media->last_cpu, &media->scaler, media->bitmap.pixels, (size_t)media->bitmap.width * sizeof(uint32_t),
+	drawn = media_frame_scale(media->last_cpu, &media->scaler, pixels, (size_t)media->bitmap.width * sizeof(uint32_t),
 	    media->bitmap.width, media->bitmap.height) == 0;
 	if (!drawn)
 		return 0;
+	media_target_done(media, pixels);
 	return media_picture_done(media);
 }
 
@@ -2850,6 +2961,7 @@ media_take_gpu(
 		width = media->bitmap.width;
 		height = media->bitmap.height;
 		img_bitmap_release(&media->bitmap);
+		media_spares_release(media);
 		media->bitmap.width = width;
 		media->bitmap.height = height;
 		media->bitmap.layer = media->layer_id;
@@ -2876,6 +2988,7 @@ media_take_cpu(
 	struct page_media *media,
 	struct media_frame *frame)
 {
+	uint32_t *pixels;
 	int width;
 	int height;
 	int error;
@@ -2900,14 +3013,16 @@ media_take_cpu(
 	}
 
 	/* Pixels a committed frame still draws are not drawn over. */
-	error = img_bitmap_writable(&media->bitmap);
-	if (error == 0)
-		error = media_frame_scale(frame, &media->scaler, media->bitmap.pixels, (size_t)media->bitmap.width * sizeof(uint32_t),
+	pixels = media_target(media);
+	error = ENOMEM;
+	if (pixels != NULL)
+		error = media_frame_scale(frame, &media->scaler, pixels, (size_t)media->bitmap.width * sizeof(uint32_t),
 		    media->bitmap.width, media->bitmap.height);
 	if (error != 0) {
 		media_frame_free(&frame);
 		return 0;
 	}
+	media_target_done(media, pixels);
 
 	/* The picture is kept, the one before goes. */
 	media_frame_free(&media->last_cpu);
