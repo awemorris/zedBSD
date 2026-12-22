@@ -14,6 +14,7 @@
 #include "css/internal.h"
 #include "css/intern.h"
 #include "base/stats.h"
+#include "base/os-time.h"
 #include "userland/desktop/portable.h"
 
 #include <assert.h>
@@ -210,47 +211,18 @@ struct cascade_ancestor {
 	size_t first;
 };
 
-struct css_engine {
-	struct vm_heap *heap;
-	/* Makes the URL a style attribute names absolute (NULL: they stay as written). */
-	css_url_resolver url_resolve;
-	void *url_context;
-	/* The same by the element whose style attribute it is (used in place of url_resolve when set). */
-	css_element_url_resolver element_url_resolve;
-	void *element_url_context;
-	struct wb_vector sheets;
-	struct vm_string *atom_id;
-	struct vm_string *atom_class;
-	struct vm_string *atom_style;
-	struct vm_string *atom_href;
-	float root_font_size;
-	/* The line height in pixels of the element being styled and of the root (the lh and rlh units). */
+/*
+ * The state of one cascade, which a lane keeps of its own: the unit sizes of the element being styled, the buffers
+ * the matching of one element reuses (the atoms of its classes, the index entries that may match it, the candidates
+ * in rule order, a class name's characters on their way to an atom), the ancestor filter, the pseudo-element being
+ * styled and what the rules give it, the position of the matching, and what the cascade notes for the engine.
+ */
+struct cascade_work {
+	/* The line height in pixels of the element being styled (the lh unit). */
 	float line_px;
-	float root_line_px;
-	/*
-	 * Whether the root's font size, zoom or line height changed while it was styled: what every other element kept is
-	 * stale then, since rem, rlh and the root's zoom are measured from the root's style alone and not inherited.  A value
-	 * of the root that the engine copies for the units of other elements must be added to that test too (the writing
-	 * mode, which vi and vb follow, is inherited, so it reaches them through their parents).
-	 */
-	int root_moved;
-	/* The zoom the whole document is under (a frame's zoom: the root starts from it), and of the element being styled: the product through its ancestors, and its own factor. */
-	float base_zoom;
+	/* The zoom of the element being styled: the product through its ancestors, and its own factor. */
 	float zoom_eff;
 	float zoom_rel;
-	/* The root element's zoom, which rem units are unscaled by. */
-	float root_zoom;
-	float viewport_width;
-	/* Whether the root element's writing mode is vertical (vi and vb follow it). */
-	int root_vertical;
-	float viewport_height;
-	/* The screen's size in CSS pixels (device-width, device-height); 0 while not known. */
-	float screen_width;
-	float screen_height;
-	/* Nonzero when the view's color scheme is dark (prefers-color-scheme). */
-	int dark;
-	/* Nonzero when scripting is enabled for the document (the scripting media feature). */
-	int scripting;
 	struct wb_vector class_keys;
 	struct wb_vector candidates;
 	/* The candidates in rule order (cascade_merge_runs). */
@@ -269,6 +241,118 @@ struct css_engine {
 	const struct dom_document *filter_document;
 	uint32_t filter_generation;
 	int filter_on;
+	/*
+	 * The lists of the background layers of the style being computed, while
+	 * its declarations are applied: they are kept by the engine once, when
+	 * the last declaration is applied.  Nonzero bg_pending tells the lists
+	 * here, not the style's background_more, are the style's.
+	 */
+	struct css_background_more bg_work;
+	int bg_pending;
+	/* The same for the lists of the animations (anim_pending). */
+	struct css_animation_more anim_work;
+	int anim_pending;
+	/* The pseudo-element being styled (CSS_PSEUDO_ELEMENT_NONE for the element itself), and the bits of those some rule gives the element. */
+	int pseudo_wanted;
+	int pseudo_seen;
+	/* While an element is styled: the sum over the selectors of its pseudo-elements that match it (css_style.pseudo_rules). */
+	uint32_t pseudo_rules_seen;
+	/* The view transition pseudo-element being styled: its name, its classes, and whether selectors' names count. */
+	const struct vm_string *vt_name;
+	const struct vm_string *vt_classes[4];
+	int vt_class_count;
+	int vt_names;
+	int vt_siblings;
+	/* The element being styled. */
+	struct dom_element *current;
+	/* The @scope root :scope and & stand for while a scoped selector is matched (NULL: the root element). */
+	struct dom_element *scope_root;
+	/* The owner of the sheet whose rules are being matched (NULL for none). */
+	struct dom_element *sheet_owner;
+	/*
+	 * The tree a sheet's selectors are matched in: the shadow root of its owner (NULL for the
+	 * document's tree).  scope_any is set when every tree is matchable (the user agent's sheet,
+	 * a script's query, or a page without shadow trees); scope_bypass is an element exempt from
+	 * the tree check (the subject of ::part(), the host in :host()).
+	 */
+	struct dom_node *sheet_scope;
+	int scope_any;
+	/* The top of the copy being styled (css_engine_compute_copy): the selectors see no parent and no sibling of it (NULL: none). */
+	const struct dom_element *copy_root;
+	/*
+	 * What the selector being matched for a style asked of the places of elements (cascade_children_note), kept
+	 * while children_keeping is set and recorded only once the selector is known to be able to match
+	 * (cascade_selector_test; a full list, or a note made when nothing is kept, is recorded at once).  optimistic
+	 * matches as if every place among siblings were the one wanted; optimistic_skip takes the next compound to match.
+	 */
+	struct cascade_children_kept { struct dom_node *node; uint32_t flags; } children_kept[CASCADE_CHILDREN_KEPT];
+	int children_kept_count;
+	int children_keeping;
+	int optimistic;
+	int optimistic_skip;
+	/* Set while a script's query is matched: no style is made from it, so nothing is recorded. */
+	int children_quiet;
+	const struct dom_element *scope_bypass;
+	/* The shadow tree the declaration being applied came from (NULL: the document's). */
+	const struct dom_node *apply_tree;
+	/*
+	 * Which elements are roots of which @scope (allocated when first used;
+	 * NULL before), and the generation that makes its entries current:
+	 * it moves on for each sheet of each cascade, so nothing is cleared.
+	 */
+	struct cascade_scope_memo *scope_memo;
+	uint32_t scope_generation;
+	/* Whether the pass of a link's visited color is being made, and whether the cascade looked at a link's :link or :visited (only then can that pass give another color). */
+	int visited_pass;
+	int visited_looked;
+	/* Nonzero on a lane: the cascade gives up what only the walk that keeps the styles may read or write (cascade_stop). */
+	int ahead;
+	/* Where a lane's cascade leaves what it would have set outside the style (NULL while none runs). */
+	struct css_cascade_record *record;
+	/* Where the cascades add their times (NULL: none). */
+	struct css_cascade_times *times;
+};
+
+struct css_engine {
+	/* The engine whose tables the cascade writes: the engine itself, or for a lane the engine it was opened on. */
+	struct css_engine *home;
+	struct vm_heap *heap;
+	/* Makes the URL a style attribute names absolute (NULL: they stay as written). */
+	css_url_resolver url_resolve;
+	void *url_context;
+	/* The same by the element whose style attribute it is (used in place of url_resolve when set). */
+	css_element_url_resolver element_url_resolve;
+	void *element_url_context;
+	struct wb_vector sheets;
+	struct vm_string *atom_id;
+	struct vm_string *atom_class;
+	struct vm_string *atom_style;
+	struct vm_string *atom_href;
+	float root_font_size;
+	/* The line height in pixels of the root (the rlh unit). */
+	float root_line_px;
+	/*
+	 * Whether the root's font size, zoom or line height changed while it was styled: what every other element kept is
+	 * stale then, since rem, rlh and the root's zoom are measured from the root's style alone and not inherited.  A value
+	 * of the root that the engine copies for the units of other elements must be added to that test too (the writing
+	 * mode, which vi and vb follow, is inherited, so it reaches them through their parents).
+	 */
+	int root_moved;
+	/* The zoom the whole document is under (a frame's zoom: the root starts from it). */
+	float base_zoom;
+	/* The root element's zoom, which rem units are unscaled by. */
+	float root_zoom;
+	float viewport_width;
+	/* Whether the root element's writing mode is vertical (vi and vb follow it). */
+	int root_vertical;
+	float viewport_height;
+	/* The screen's size in CSS pixels (device-width, device-height); 0 while not known. */
+	float screen_width;
+	float screen_height;
+	/* Nonzero when the view's color scheme is dark (prefers-color-scheme). */
+	int dark;
+	/* Nonzero when scripting is enabled for the document (the scripting media feature). */
+	int scripting;
 	/*
 	 * The walks of the changes of a class or an id since the style pass last took the marks (cascade_name_walks): the
 	 * document and its style_taken they began at (name_pass_known 0: none yet), how many more elements they may look at, and
@@ -295,28 +379,7 @@ struct css_engine {
 	struct cascade_kept *kept_table;
 	size_t kept_capacity;
 	size_t kept_count;
-	/*
-	 * The lists of the background layers of the style being computed, while
-	 * its declarations are applied: they are kept by the engine once, when
-	 * the last declaration is applied.  Nonzero bg_pending tells the lists
-	 * here, not the style's background_more, are the style's.
-	 */
-	struct css_background_more bg_work;
-	int bg_pending;
-	/* The same for the lists of the animations (anim_pending). */
-	struct css_animation_more anim_work;
-	int anim_pending;
 	struct wb_vector kept_names;
-	int pseudo_wanted;
-	int pseudo_seen;
-	/* While an element is styled: the sum over the selectors of its pseudo-elements that match it (css_style.pseudo_rules). */
-	uint32_t pseudo_rules_seen;
-	/* The view transition pseudo-element being styled: its name, its classes, and whether selectors' names count. */
-	const struct vm_string *vt_name;
-	const struct vm_string *vt_classes[4];
-	int vt_class_count;
-	int vt_names;
-	int vt_siblings;
 	/* The active view transition: whether there is one, and its types. */
 	int vt_active;
 	const struct vm_string *vt_types[8];
@@ -379,49 +442,12 @@ struct css_engine {
 	unsigned has_kinds;
 	css_container_lookup container_lookup;
 	void *container_context;
-	struct dom_element *current;
-	/* The @scope root :scope and & stand for while a scoped selector is matched (NULL: the root element). */
-	struct dom_element *scope_root;
-	/* The owner of the sheet whose rules are being matched (NULL for none). */
-	struct dom_element *sheet_owner;
-	/*
-	 * The tree a sheet's selectors are matched in: the shadow root of its owner (NULL for the
-	 * document's tree).  scope_any is set when every tree is matchable (the user agent's sheet,
-	 * a script's query, or a page without shadow trees); scope_bypass is an element exempt from
-	 * the tree check (the subject of ::part(), the host in :host()).
-	 */
-	struct dom_node *sheet_scope;
-	int scope_any;
-	int shadow_scopes;
-	/* The top of the copy being styled (css_engine_compute_copy): the selectors see no parent and no sibling of it (NULL: none). */
-	const struct dom_element *copy_root;
-	/*
-	 * What the selector being matched for a style asked of the places of elements (cascade_children_note), kept
-	 * while children_keeping is set and recorded only once the selector is known to be able to match
-	 * (cascade_selector_test; a full list, or a note made when nothing is kept, is recorded at once).  optimistic
-	 * matches as if every place among siblings were the one wanted; optimistic_skip takes the next compound to match.
-	 */
-	struct cascade_children_kept { struct dom_node *node; uint32_t flags; } children_kept[CASCADE_CHILDREN_KEPT];
-	int children_kept_count;
-	int children_keeping;
-	int optimistic;
-	int optimistic_skip;
-	/* Set while a script's query is matched: no style is made from it, so nothing is recorded. */
-	int children_quiet;
-	const struct dom_element *scope_bypass;
-	/* The shadow tree the declaration being applied came from (NULL: the document's). */
-	const struct dom_node *apply_tree;
 	struct vm_string *atom_part;
 	struct vm_string *atom_exportparts;
 	/* The generic family the initial font-family names, as the UA sheet's root does. */
 	struct vm_string *atom_serif;
-	/*
-	 * Which elements are roots of which @scope (allocated when first used;
-	 * NULL before), and the generation that makes its entries current:
-	 * it moves on for each sheet of each cascade, so nothing is cleared.
-	 */
-	struct cascade_scope_memo *scope_memo;
-	uint32_t scope_generation;
+	/* Whether the document has shadow trees, whose sheets' selectors are matched in their own tree. */
+	int shadow_scopes;
 	int container_missed;
 	struct wb_vector container_uses;
 	/*
@@ -433,10 +459,47 @@ struct css_engine {
 	int compute_contained;
 	int (*visited_lookup)(void *, struct dom_element *);
 	void *visited_context;
-	int visited_pass;
-	/* Whether the cascade being made looked at a link's :link or :visited (only then can the visited pass give another color). */
-	int visited_looked;
+	/* The log of the styles given and committed (css_engine_style_log_begin): its level (0: none), how many entries and their hash. */
+	int log_level;
+	uint64_t log_entries;
+	uint64_t log_hash;
+	/*
+	 * The state of the cascade being made, which a lane keeps of its own.  Everything before it is the engine's
+	 * shared part: a lane copies it from its engine (home points at it) and writes nothing there, but through home
+	 * to the tables that grow (the arena, the kept values, the custom nodes, the classes).  The check a lane's close
+	 * makes covers the fields only, not what they point to.  It stays the last member.
+	 */
+	struct cascade_work work;
 };
+
+/*
+ * A lane of an engine: the view the cascades of the lane run on (the engine's shared part as it was copied, with a
+ * work of its own) and a second copy of the shared part, which css_lane_close compares the view with.
+ */
+struct css_lane {
+	struct css_engine view;
+	unsigned char head[offsetof(struct css_engine, work)];
+};
+
+/* The constants of the 64-bit FNV-1a hash of the style log. */
+#define CASCADE_LOG_BASIS 0xcbf29ce484222325ULL
+#define CASCADE_LOG_PRIME 0x100000001b3ULL
+
+/* What became of a style the log tells: given from the ones kept, or what committing it did. */
+#define CASCADE_LOG_HIT 1
+#define CASCADE_LOG_NEW 2
+#define CASCADE_LOG_SAME 3
+#define CASCADE_LOG_CUSTOM 4
+#define CASCADE_LOG_BOXLESS 5
+#define CASCADE_LOG_CHANGED 6
+#define CASCADE_LOG_PAINTED 7
+#define CASCADE_LOG_SUPPRESSED 8
+
+/* The functions a commit told, as the log's bits: the restyling, changed and painted functions, and the retiring of the others by a new root size. */
+#define CASCADE_LOG_CALL_RESTYLING 1U
+#define CASCADE_LOG_CALL_CHANGED 2U
+#define CASCADE_LOG_CALL_PAINTED 4U
+#define CASCADE_LOG_CALL_ROOT 8U
 
 /*
  * One query container whose size the engine's styles were computed with;
@@ -755,6 +818,15 @@ static PORTABLE_THREAD_LOCAL int cascade_animation_suppressed;
  * the engine's tables have no lock).  Each thread has its own.
  */
 static PORTABLE_THREAD_LOCAL int cascade_compute_forbidden;
+static void cascade_log_word(struct css_engine *engine, uint32_t value);
+static void cascade_log_entry(struct css_engine *engine, const struct dom_element *element, int outcome, unsigned calls, uint32_t retired, int contained);
+static void cascade_record_start(struct css_cascade_record *record);
+static int cascade_run(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, struct css_cascade_record *record);
+static uint64_t cascade_clock(const struct css_engine *engine);
+static void cascade_stop(struct css_engine *engine, int reason);
+static void cascade_node_flags(struct css_engine *engine, struct dom_node *node, uint32_t flags);
+static void cascade_work_init(struct cascade_work *work);
+static void cascade_work_release(struct cascade_work *work);
 static const struct css_try_rule *cascade_try_rule(const struct css_engine *engine, const struct vm_string *name, const void *tree);
 static void cascade_anchor(struct css_engine *engine, struct css_style *style, int property, const struct css_anchor_expr *expr);
 static const struct css_grid_areas *cascade_keep_areas(struct css_engine *engine, const struct css_grid_areas *areas);
@@ -766,6 +838,129 @@ static int cascade_monospace_only(const struct css_style *style);
 static int cascade_generic_is(const struct vm_string *family, const char *generic);
 static void cascade_monospace_size(struct css_style *style, const struct css_style *parent, const struct css_declaration *font_size);
 static int cascade_name_same(const struct css_token *token, const struct vm_string *name);
+
+/* Makes the state of a cascade ready for its first one: empty buffers and the units of an element nothing is known of. */
+static void
+cascade_work_init(
+	struct cascade_work *work)
+{
+	/* Starts with every field zero. */
+	memset(work, 0, sizeof(*work));
+
+	/* The unit sizes before any element has set its own. */
+	work->zoom_eff = 1.0f;
+	work->zoom_rel = 1.0f;
+	work->line_px = CASCADE_DEFAULT_FONT_SIZE * 1.2f;
+
+	/* Every tree is matchable until a sheet of a shadow tree says otherwise. */
+	work->scope_any = 1;
+
+	/* Makes the buffers and lists ready to grow. */
+	wb_vector_init(&work->class_keys, sizeof(struct vm_string *));
+	wb_vector_init(&work->candidates, sizeof(struct css_index_entry));
+	wb_vector_init(&work->merged, sizeof(struct css_index_entry));
+	wb_units_init(&work->word);
+	wb_vector_init(&work->filter_stack, sizeof(struct cascade_ancestor));
+	wb_vector_init(&work->filter_hashes, sizeof(uint32_t));
+	wb_vector_init(&work->filter_chain, sizeof(struct dom_element *));
+}
+
+/* Frees what the state of a cascade holds: its buffers, the ancestor filter and the memo of @scope roots. */
+static void
+cascade_work_release(
+	struct cascade_work *work)
+{
+	/* Frees the buffers and lists. */
+	wb_vector_release(&work->class_keys);
+	wb_vector_release(&work->candidates);
+	wb_vector_release(&work->merged);
+	wb_units_release(&work->word);
+	wb_vector_release(&work->filter_stack);
+	wb_vector_release(&work->filter_hashes);
+	wb_vector_release(&work->filter_chain);
+
+	/* Frees what was allocated when first used. */
+	free(work->filter);
+	free(work->scope_memo);
+	work->filter = NULL;
+	work->scope_memo = NULL;
+}
+
+/* Reads the clock the times of a cascade's parts are taken from; 0 when no times are asked for. */
+static uint64_t
+cascade_clock(
+	const struct css_engine *engine)
+{
+	/* Nothing is timed unless a place for the times was set. */
+	if (engine->work.times == NULL)
+		return 0U;
+
+	/* Succeeded: the monotonic time. */
+	return wb_os_monotonic_ns();
+}
+
+/* Gives up the style a lane is computing (the first reason is kept): the cascade went where only the walk that keeps the styles may. */
+static void
+cascade_stop(
+	struct css_engine *engine,
+	int reason)
+{
+	struct css_cascade_record *record;
+
+	/* Only a lane's cascade with a record gives up; the first reason stays. */
+	record = engine->work.record;
+	if (!engine->work.ahead || record == NULL)
+		return;
+	if (record->stop != CSS_STOP_NONE)
+		return;
+
+	/* Why the style is not to be used. */
+	record->stop = reason;
+}
+
+/*
+ * Sets flags on a node's marks.  A lane does not write the document: it keeps them in its record for the commit
+ * (one entry for a node, a full record gives the style up).
+ */
+static void
+cascade_node_flags(
+	struct css_engine *engine,
+	struct dom_node *node,
+	uint32_t flags)
+{
+	struct css_cascade_record *record;
+	unsigned at;
+
+	/* The engine's own cascade marks the node at once. */
+	if (!engine->work.ahead) {
+		node->flags |= flags;
+		return;
+	}
+
+	/* A lane without a record has nowhere to leave them. */
+	record = engine->work.record;
+	if (record == NULL)
+		return;
+
+	/* A node the record already holds takes the flags in the same entry. */
+	for (at = 0; at < record->flag_count; at++) {
+		if (record->flags[at].node == node) {
+			record->flags[at].flags |= flags;
+			return;
+		}
+	}
+
+	/* A record that is full cannot hold another node: the style is given up. */
+	if (record->flag_count >= CSS_RECORD_FLAGS) {
+		cascade_stop(engine, CSS_STOP_RECORD);
+		return;
+	}
+
+	/* Another node. */
+	record->flags[record->flag_count].node = node;
+	record->flags[record->flag_count].flags = flags;
+	record->flag_count++;
+}
 
 /*
  * Makes an engine with the user agent's style sheet.
@@ -783,25 +978,17 @@ css_engine_create(
 	created = calloc(1, sizeof(*created));
 	if (created == NULL)
 		return ENOMEM;
+	created->home = created;
 	created->heap = heap;
 	created->root_font_size = CASCADE_DEFAULT_FONT_SIZE;
-	created->zoom_eff = 1.0f;
 	created->base_zoom = 1.0f;
-	created->zoom_rel = 1.0f;
 	created->root_zoom = 1.0f;
 	created->scripting = 1;
-	created->line_px = CASCADE_DEFAULT_FONT_SIZE * 1.2f;
 	created->root_line_px = CASCADE_DEFAULT_FONT_SIZE * 1.2f;
 	created->viewport_width = CASCADE_DEFAULT_VIEWPORT_WIDTH;
 	created->viewport_height = CASCADE_DEFAULT_VIEWPORT_HEIGHT;
 	wb_vector_init(&created->sheets, sizeof(struct cascade_sheet));
-	wb_vector_init(&created->class_keys, sizeof(struct vm_string *));
-	wb_vector_init(&created->candidates, sizeof(struct css_index_entry));
-	wb_vector_init(&created->merged, sizeof(struct css_index_entry));
-	wb_units_init(&created->word);
-	wb_vector_init(&created->filter_stack, sizeof(struct cascade_ancestor));
-	wb_vector_init(&created->filter_hashes, sizeof(uint32_t));
-	wb_vector_init(&created->filter_chain, sizeof(struct dom_element *));
+	cascade_work_init(&created->work);
 	wb_vector_init(&created->class_atoms, sizeof(struct vm_string *));
 	wb_buffer_init(&created->class_text);
 	wb_vector_init(&created->container_uses, sizeof(struct cascade_container_use));
@@ -815,7 +1002,6 @@ css_engine_create(
 	created->atom_part = vm_atom_from_ascii(heap, "part");
 	created->atom_exportparts = vm_atom_from_ascii(heap, "exportparts");
 	created->atom_serif = vm_atom_from_ascii(heap, "serif");
-	created->scope_any = 1;
 	if (created->atom_id == NULL || created->atom_class == NULL || created->atom_style == NULL || created->atom_href == NULL ||
 	    created->atom_serif == NULL) {
 		free(created);
@@ -866,17 +1052,10 @@ css_engine_destroy(
 
 	/* Frees the lists, the buffers and the engine. */
 	wb_vector_release(&engine->sheets);
-	wb_vector_release(&engine->class_keys);
-	wb_vector_release(&engine->candidates);
-	wb_vector_release(&engine->merged);
-	wb_units_release(&engine->word);
-	free(engine->filter);
-	wb_vector_release(&engine->filter_stack);
-	wb_vector_release(&engine->filter_hashes);
-	wb_vector_release(&engine->filter_chain);
-	wb_vector_release(&engine->class_atoms);
-	wb_buffer_release(&engine->class_text);
-	free(engine->class_table);
+	cascade_work_release(&engine->work);
+	wb_vector_release(&engine->home->class_atoms);
+	wb_buffer_release(&engine->home->class_text);
+	free(engine->home->class_table);
 	free(engine->has_entries);
 	free(engine->has_slots);
 	free(engine->has_refs);
@@ -888,13 +1067,12 @@ css_engine_destroy(
 	/* Frees the shared values after the styles that pointed at them. */
 	css_intern_destroy(engine->intern);
 	wb_vector_release(&engine->container_uses);
-	wb_vector_release(&engine->kept_areas);
-	free(engine->kept_table);
-	wb_vector_release(&engine->kept_names);
-	free(engine->scope_memo);
-	free(engine->custom_slots);
-	free(engine->custom_memo);
-	wb_arena_release(&engine->arena);
+	wb_vector_release(&engine->home->kept_areas);
+	free(engine->home->kept_table);
+	wb_vector_release(&engine->home->kept_names);
+	free(engine->home->custom_slots);
+	free(engine->home->custom_memo);
+	wb_arena_release(&engine->home->arena);
 	free(engine);
 }
 
@@ -1190,14 +1368,14 @@ css_engine_parse_media(
 	int error;
 
 	/* The attribute's tokens (without the end-of-file token). */
-	error = css_tokenize(&engine->arena, units, length, &tokens, &count);
+	error = css_tokenize(&engine->home->arena, units, length, &tokens, &count);
 	if (error != 0)
 		return error;
 	if (count > 0)
 		count--;
 
 	/* The list. */
-	error = css_media_parse(&engine->arena, tokens, count, NULL, &parsed);
+	error = css_media_parse(&engine->home->arena, tokens, count, NULL, &parsed);
 	if (error != 0)
 		return error;
 
@@ -1597,7 +1775,7 @@ uint64_t
 css_engine_arena_bytes(
 	const struct css_engine *engine)
 {
-	return engine->stat_arena + engine->kept_capacity * sizeof(*engine->kept_table) + engine->custom_capacity * sizeof(*engine->custom_slots);
+	return engine->home->stat_arena + engine->home->kept_capacity * sizeof(*engine->home->kept_table) + engine->home->custom_capacity * sizeof(*engine->home->custom_slots);
 }
 
 /*
@@ -1683,6 +1861,90 @@ css_engine_computed_contained(
 }
 
 /*
+ * Gives an element the style the engine keeps for it when that one is
+ * current (nothing was computed and no one is told).  Returns 1 with the style
+ * copied, or 0 when the engine keeps none that is current.
+ */
+int
+css_engine_kept(
+	struct css_engine *engine,
+	struct dom_element *element,
+	struct css_style *style)
+{
+	struct cascade_cached *cached;
+
+	/* Only the thread that holds the lend computes styles. */
+	assert(!cascade_compute_forbidden);
+
+	/* Nothing is kept without a table, or while the animations' values are left out. */
+	if (engine->style_capacity == 0 || cascade_animation_suppressed)
+		return 0;
+
+	/* An entry that is missing or that was invalidated is not a style to give. */
+	cached = cascade_style_slot(engine, element);
+	if (cached->element == NULL || cached->stale)
+		return 0;
+
+	/* Gives the kept style, and counts and logs it as given. */
+	*style = *cached->style;
+	wb_stats_add(WB_STAT_COPY_STYLE_BYTES, (int64_t)sizeof(*style));
+	engine->compute_contained = cached->contained;
+	engine->stat_hits++;
+	cascade_log_entry(engine, element, CASCADE_LOG_HIT, 0U, 0U, cached->contained);
+
+	/* Succeeded: the kept style was given. */
+	return 1;
+}
+
+/* Sets what a record holds at the start of a cascade: nothing noted, no reason to give up. */
+static void
+cascade_record_start(
+	struct css_cascade_record *record)
+{
+	/* The marks themselves are not cleared: only flag_count of them are read. */
+	record->flag_count = 0U;
+	record->anchor_clear = 0;
+	record->contained = 0;
+	record->container_missed = 0;
+	record->stop = CSS_STOP_NONE;
+}
+
+/*
+ * Runs the cascade for an element into style, leaving in record what it did outside the style (the marks
+ * it would set on nodes, whether a query container's size went into it).  The engine is the one the cascade runs
+ * on: the engine itself, or a lane's view of it.
+ */
+static int
+cascade_run(
+	struct css_engine *engine,
+	struct dom_element *element,
+	const struct css_style *parent,
+	struct css_style *style,
+	struct css_cascade_record *record)
+{
+	uint32_t lookups;
+	int missed;
+	int error;
+
+	/* What the cascade is to tell of the query containers is what changes while it runs. */
+	lookups = engine->container_lookups;
+	missed = engine->container_missed;
+	cascade_record_start(record);
+
+	/* The element itself, with the record where its cascade notes what it would set outside the style. */
+	engine->work.record = record;
+	error = cascade_compute_painted(engine, element, parent, style, CSS_PSEUDO_ELEMENT_NONE);
+	engine->work.record = NULL;
+
+	/* Whether a query container's size went into it, and whether one was not known. */
+	record->contained = engine->container_lookups != lookups;
+	record->container_missed = engine->container_missed != missed;
+
+	/* Reports the cascade's own result. */
+	return error;
+}
+
+/*
  * Computes an element's style from the cascade and its parent's style
  * (NULL for the root).
  */
@@ -1693,50 +1955,87 @@ css_engine_compute(
 	const struct css_style *parent,
 	struct css_style *style)
 {
-	struct cascade_cached *cached;
-	const struct css_style *before;
-	uint32_t lookups;
-	int paint_only;
-	int missed;
-	int same;
+	struct css_cascade_record record;
+	int kept;
 	int error;
 
 	/* Only the thread that holds the lend computes styles. */
 	assert(!cascade_compute_forbidden);
 
 	/* A style the engine computed before for the element (one invalidated is computed again and compared with it). */
-	if (engine->style_capacity != 0 && !cascade_animation_suppressed) {
-		cached = cascade_style_slot(engine, element);
-		if (cached->element != NULL && !cached->stale) {
-			*style = *cached->style;
-			wb_stats_add(WB_STAT_COPY_STYLE_BYTES, (int64_t)sizeof(*style));
-			engine->compute_contained = cached->contained;
-			engine->stat_hits++;
-			return 0;
-		}
+	kept = css_engine_kept(engine, element, style);
+	if (kept)
+		return 0;
+
+	/* The cascade; a computation that failed is counted as one. */
+	error = cascade_run(engine, element, parent, style, &record);
+	if (error != 0) {
+		engine->stat_computed++;
+		return error;
 	}
+
+	/* Keeps the style, compares it with the one kept before, and tells those who want to know. */
+	error = css_engine_commit(engine, element, style, &record);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the style is computed. */
+	return 0;
+}
+
+/*
+ * Makes a computed style the engine's: applies what the cascade noted (the marks on nodes, the element's anchor
+ * option), lets the page's running transitions change it, keeps it or compares it with the one kept (retiring what
+ * inherits from it when it differs) and tells the layout.
+ */
+int
+css_engine_commit(
+	struct css_engine *engine,
+	struct dom_element *element,
+	struct css_style *style,
+	const struct css_cascade_record *record)
+{
+	struct cascade_cached *cached;
+	const struct css_style *before;
+	uint64_t dropped;
+	unsigned calls;
+	int outcome;
+	int paint_only;
+	int same;
+	int error;
+	size_t at;
+
+	/* Only the thread that holds the lend computes styles. */
+	assert(!cascade_compute_forbidden);
+	assert(record->stop == CSS_STOP_NONE);
 
 	/* The element itself. */
 	engine->stat_computed++;
 	paint_only = 0;
-	lookups = engine->container_lookups;
-	missed = engine->container_missed;
-	error = cascade_compute_painted(engine, element, parent, style, CSS_PSEUDO_ELEMENT_NONE);
-	if (error != 0)
-		return error;
+	calls = 0U;
+	dropped = engine->stat_dropped;
+
+	/* What a cascade on a lane left unset on the nodes and on the element (the engine's own cascade has set them already). */
+	for (at = 0; at < record->flag_count; at++)
+		record->flags[at].node->flags |= record->flags[at].flags;
+	if (record->anchor_clear)
+		element->anchor_last = 0;
 
 	/*
 	 * A running transition of the element's transform or of a length shows its value now in place of the cascade's.  Not when a
 	 * query container's size was not known to this computation: its values are not final and the layout is made again.
 	 */
-	if (!cascade_animation_suppressed && engine->motions != NULL && engine->container_missed == missed) {
+	if (!cascade_animation_suppressed && engine->motions != NULL && !record->container_missed) {
 		error = css_motions_apply(engine->motions, engine->intern, element, style);
 		if (error != 0)
 			return error;
 	}
 
 	/* Whether a query container's size went into it. */
-	engine->compute_contained = engine->container_lookups != lookups;
+	engine->compute_contained = record->contained;
+
+	/* Suppressed animations leave the engine's table as it is. */
+	outcome = CASCADE_LOG_SUPPRESSED;
 
 	/* The engine keeps it (a copy it cannot keep is only computed again); the one kept before, when it was invalidated, is compared with it. */
 	if (!cascade_animation_suppressed) {
@@ -1746,6 +2045,7 @@ css_engine_compute(
 			if (style->custom != cached->style->custom && cascade_customs_equal(style->custom, cached->style->custom))
 				style->custom = cached->style->custom;
 			same = memcmp(cached->style, style, sizeof(*style)) == 0;
+			outcome = CASCADE_LOG_SAME;
 			if (!same) {
 				/*
 				 * The children inherit from this style, so what they kept is stale whatever way it differs (a change
@@ -1764,22 +2064,32 @@ css_engine_compute(
 				 */
 				if (cascade_style_same_but_custom(cached->style, style) && cascade_pseudo_boxes(style, cascade_element_root(element)) == 0) {
 					same = 1;
+					outcome = CASCADE_LOG_CUSTOM;
 				} else if (cascade_style_boxless(element, cached->style, style)) {
 					same = 1;
+					outcome = CASCADE_LOG_BOXLESS;
 				} else {
+					outcome = CASCADE_LOG_CHANGED;
 					paint_only = engine->painted != NULL && css_style_paint_only(cached->style, style, cascade_element_root(element));
-					if (engine->restyling != NULL)
+					if (paint_only)
+						outcome = CASCADE_LOG_PAINTED;
+					if (engine->restyling != NULL) {
+						calls |= CASCADE_LOG_CALL_RESTYLING;
 						engine->restyling(engine->restyling_context, element, cached->style, style);
+					}
 				}
 				*cached->style = *style;
 			}
 			cached->contained = engine->compute_contained;
 			cached->stale = 0;
 		} else {
+			outcome = CASCADE_LOG_NEW;
 			if (engine->restyling != NULL) {
 				before = cascade_style_before(engine, element);
-				if (before != NULL)
+				if (before != NULL) {
+					calls |= CASCADE_LOG_CALL_RESTYLING;
 					engine->restyling(engine->restyling_context, element, before, style);
+				}
 			}
 			cascade_style_keep(engine, element, style, engine->compute_contained);
 			cascade_children_retire(engine, element);
@@ -1789,15 +2099,362 @@ css_engine_compute(
 		/* A length in rem or rlh is measured from the root's style alone, not through the parent's, so a new root size reaches every element. */
 		if (engine->root_moved) {
 			engine->root_moved = 0;
+			calls |= CASCADE_LOG_CALL_ROOT;
 			cascade_retire_others(engine, element);
 		}
-		if (!same && paint_only)
+		if (!same && paint_only) {
+			calls |= CASCADE_LOG_CALL_PAINTED;
 			engine->painted(engine->painted_context, element);
-		else if (!same && engine->changed != NULL)
+		} else if (!same && engine->changed != NULL) {
+			calls |= CASCADE_LOG_CALL_CHANGED;
 			engine->changed(engine->changed_context, element);
+		}
 	}
 
-	/* Succeeded: the style is computed. */
+	/* The entry the log holds of this commit, with how many styles it retired. */
+	cascade_log_entry(engine, element, outcome, calls, (uint32_t)(engine->stat_dropped - dropped), engine->compute_contained);
+
+	/* Succeeded: the style is the engine's. */
+	return 0;
+}
+
+/*
+ * Tells whether a style just computed for an element may be changed by the page's motions before it is kept: the
+ * element has a record in them, or the style declares a transition.  Nothing is written.
+ */
+int
+css_engine_moves(
+	const struct css_engine *engine,
+	const struct dom_element *element,
+	const struct css_style *style)
+{
+	int has;
+
+	/* A transition the style declares may begin, whatever the motions hold now. */
+	if (style->transition_duration != NULL || style->transition_delay != NULL)
+		return 1;
+
+	/* Without motions nothing moves. */
+	if (engine->motions == NULL)
+		return 0;
+
+	/* A transition or an animation the element has or had. */
+	has = css_motions_has(engine->motions, element);
+	if (has)
+		return 1;
+
+	/* Succeeded: nothing of the motions can change the style. */
+	return 0;
+}
+
+/*
+ * Tells, writing nothing of the engine's, whether css_engine_commit of a style just computed for an element would
+ * retire the kept styles of what inherits from it.  Only style is written: its list of custom properties is made the
+ * kept one when the two are equal, as css_engine_commit makes it.
+ */
+int
+css_engine_retires(
+	struct css_engine *engine,
+	const struct dom_element *element,
+	struct css_style *style)
+{
+	const struct cascade_cached *cached;
+	int moves;
+	int equal;
+
+	/* Nothing is kept without a table, so everything below is new. */
+	if (engine->style_capacity == 0)
+		return 1;
+
+	/* The animations' values are left out: nothing is kept. */
+	if (cascade_animation_suppressed)
+		return 1;
+
+	/* The page's motions may change the style before it is compared. */
+	moves = css_engine_moves(engine, element, style);
+	if (moves)
+		return 1;
+
+	/* An element with no entry is new; an entry that is stale is compared, as css_engine_commit compares it. */
+	cached = cascade_style_slot(engine, element);
+	if (cached->element == NULL)
+		return 1;
+
+	/* A list of custom properties is made once for its content, so it is the one kept already. */
+	if (style->custom != cached->style->custom && cascade_customs_equal(style->custom, cached->style->custom))
+		style->custom = cached->style->custom;
+
+	/* The children inherit from the style, so any difference retires what they kept. */
+	equal = memcmp(cached->style, style, sizeof(*style)) == 0;
+	if (!equal)
+		return 1;
+
+	/* Succeeded: the style is the one kept. */
+	return 0;
+}
+
+/*
+ * Makes a style computed ahead the engine's, as css_engine_restyle does for one it computed itself: ENOENT when
+ * the engine keeps no styles, otherwise the style the engine keeps for the element after it was committed.
+ */
+int
+css_engine_restyle_commit(
+	struct css_engine *engine,
+	struct dom_element *element,
+	struct css_style *scratch,
+	const struct css_cascade_record *record,
+	const struct css_style **style)
+{
+	const struct cascade_cached *cached;
+	int error;
+
+	/* Only the thread that holds the lend computes styles. */
+	assert(!cascade_compute_forbidden);
+
+	/* Nothing is kept without a table, or while the animations' values are left out. */
+	if (engine->style_capacity == 0 || cascade_animation_suppressed)
+		return ENOENT;
+
+	/* Keeps the style computed. */
+	error = css_engine_commit(engine, element, scratch, record);
+	if (error != 0)
+		return error;
+
+	/* The style kept for it, unless the engine had no room. */
+	cached = cascade_style_slot(engine, element);
+	if (cached->element == NULL)
+		return ENOENT;
+	*style = cached->style;
+
+	/* Succeeded: the engine keeps the style. */
+	return 0;
+}
+
+/*
+ * Tells whether two computed styles are the same: byte for byte, but for their lists of custom properties, which are
+ * the same when their contents are.
+ */
+int
+css_style_equal(
+	const struct css_style *a,
+	const struct css_style *b)
+{
+	size_t start;
+	size_t end;
+	int same;
+
+	/* What comes before the list of custom properties. */
+	start = offsetof(struct css_style, custom);
+	same = memcmp(a, b, start) == 0;
+	if (!same)
+		return 0;
+
+	/* The lists: the same one, or two of the same content. */
+	if (a->custom != b->custom) {
+		same = cascade_customs_equal(a->custom, b->custom);
+		if (!same)
+			return 0;
+	}
+
+	/* What comes after it, if anything does. */
+	end = start + sizeof(a->custom);
+	if (end < sizeof(*a)) {
+		same = memcmp((const char *)a + end, (const char *)b + end, sizeof(*a) - end) == 0;
+		if (!same)
+			return 0;
+	}
+
+	/* Succeeded: the two styles are the same. */
+	return 1;
+}
+
+/* Sets where the engine's own cascades add their times (NULL: none). */
+void
+css_engine_set_times(
+	struct css_engine *engine,
+	struct css_cascade_times *times)
+{
+	engine->work.times = times;
+}
+
+/* Starts logging every style the engine gives from the ones it keeps and every one it commits (level 2 also writes a line each). */
+void
+css_engine_style_log_begin(
+	struct css_engine *engine,
+	int level)
+{
+	/* The count and the hash start over; the hash starts from FNV-1a's offset basis. */
+	engine->log_level = level;
+	engine->log_entries = 0U;
+	engine->log_hash = CASCADE_LOG_BASIS;
+}
+
+/* Stops the logging and gives what it logged: how many entries, and their hash. */
+void
+css_engine_style_log_end(
+	struct css_engine *engine,
+	uint64_t *entries,
+	uint64_t *hash)
+{
+	/* What was logged. */
+	*entries = engine->log_entries;
+	*hash = engine->log_hash;
+
+	/* Nothing is logged from now on. */
+	engine->log_level = 0;
+}
+
+/* Mixes a 32-bit value, as four bytes (the low one first), into the hash of the log (64-bit FNV-1a). */
+static void
+cascade_log_word(
+	struct css_engine *engine,
+	uint32_t value)
+{
+	int byte;
+
+	/* Each byte of the word. */
+	for (byte = 0; byte < 4; byte++) {
+		engine->log_hash ^= (uint64_t)(value & 0xffU);
+		engine->log_hash *= CASCADE_LOG_PRIME;
+		value >>= 8;
+	}
+}
+
+/*
+ * Logs one style given or committed: where it stood in the log, which element and what became of its style, which
+ * functions were told, and how many kept styles it retired.
+ */
+static void
+cascade_log_entry(
+	struct css_engine *engine,
+	const struct dom_element *element,
+	int outcome,
+	unsigned calls,
+	uint32_t retired,
+	int contained)
+{
+	/* Nothing is logged unless a log was begun. */
+	if (engine->log_level == 0)
+		return;
+
+	/* The seven words of the entry. */
+	cascade_log_word(engine, (uint32_t)engine->log_entries);
+	cascade_log_word(engine, (uint32_t)element->tag);
+	cascade_log_word(engine, (uint32_t)element->ns);
+	cascade_log_word(engine, (uint32_t)outcome);
+	cascade_log_word(engine, calls);
+	cascade_log_word(engine, retired);
+	cascade_log_word(engine, (uint32_t)contained);
+
+	/* The line of the entry, for a log that is read. */
+	if (engine->log_level >= 2) {
+		fprintf(stderr, "css-style-commit: seq=%llu tag=%d ns=%d outcome=%d calls=%u retired=%u contained=%d\n",
+		    (unsigned long long)engine->log_entries, (int)element->tag, (int)element->ns, outcome, calls, (unsigned)retired, contained);
+	}
+	engine->log_entries++;
+}
+
+/*
+ * Opens a lane: a view of the engine whose cascades keep their state to themselves.  The engine's shared part is
+ * copied twice, into the view the lane's cascades run on and into the snapshot css_lane_close compares the view with.
+ */
+int
+css_lane_open(
+	struct css_engine *engine,
+	struct css_lane **lane)
+{
+	struct css_lane *opened;
+
+	/* Allocates the lane. */
+	opened = calloc(1, sizeof(*opened));
+	if (opened == NULL)
+		return ENOMEM;
+
+	/* Copies the shared part, byte for byte: its pointers are the engine's own (home too). */
+	memcpy(&opened->view, engine, offsetof(struct css_engine, work));
+	memcpy(opened->head, engine, offsetof(struct css_engine, work));
+
+	/* The lane's own state, which tells the cascade it runs on a lane. */
+	cascade_work_init(&opened->view.work);
+	opened->view.work.ahead = 1;
+
+	/* Succeeded: the lane is open. */
+	*lane = opened;
+	return 0;
+}
+
+/*
+ * Closes a lane and frees its state.  Only the fields of the shared part are compared with how they were copied: what
+ * they point to is not (a write there is not seen).
+ */
+int
+css_lane_close(
+	struct css_lane *lane)
+{
+	size_t at;
+	int written;
+	int status;
+
+	/* A NULL lane is nothing to close. */
+	if (lane == NULL)
+		return 0;
+
+	/* A field of the shared part that differs from the copy was written by the lane's cascades. */
+	status = 0;
+	written = memcmp(&lane->view, lane->head, sizeof(lane->head)) != 0;
+	if (written) {
+		for (at = 0; at < sizeof(lane->head); at++) {
+			if (((const unsigned char *)&lane->view)[at] != lane->head[at])
+				break;
+		}
+		fprintf(stderr, "css-lane: shared state written at offset %zu\n", at);
+		status = EINVAL;
+	}
+
+	/* Frees the lane's state; the shared part is the engine's and is not freed. */
+	cascade_work_release(&lane->view.work);
+	free(lane);
+
+	/* Reports whether the lane left the shared part as it found it. */
+	return status;
+}
+
+/* Sets where the lane's cascades add their times (NULL: none). */
+void
+css_lane_set_times(
+	struct css_lane *lane,
+	struct css_cascade_times *times)
+{
+	lane->view.work.times = times;
+}
+
+/*
+ * Computes an element's style on a lane: what css_engine_compute computes, but neither kept nor told to anyone.
+ * What the cascade would set outside the style is left in record; what it cannot do on a lane sets record->stop.
+ */
+int
+css_lane_cascade(
+	struct css_lane *lane,
+	struct dom_element *element,
+	const struct css_style *parent,
+	struct css_style *style,
+	struct css_cascade_record *record)
+{
+	int error;
+
+	/* Animations suppressed on the thread leave values out that the styles kept would have: nothing is computed. */
+	if (cascade_animation_suppressed) {
+		cascade_record_start(record);
+		record->stop = CSS_STOP_SUPPRESSED;
+		return 0;
+	}
+
+	/* The cascade on the lane's view of the engine. */
+	error = cascade_run(&lane->view, element, parent, style, record);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: record->stop tells whether the style is good. */
 	return 0;
 }
 
@@ -1824,12 +2481,12 @@ css_engine_compute_copy(
 	assert(!cascade_compute_forbidden);
 
 	/* The cascade and the paint color, with what they record of the element put back. */
-	saved = engine->copy_root;
+	saved = engine->work.copy_root;
 	container_uses = engine->container_uses.count;
 	container_missed = engine->container_missed;
-	engine->copy_root = root;
+	engine->work.copy_root = root;
 	error = cascade_compute_painted(engine, element, parent, style, CSS_PSEUDO_ELEMENT_NONE);
-	engine->copy_root = saved;
+	engine->work.copy_root = saved;
 	engine->container_uses.count = container_uses;
 	engine->container_missed = container_missed;
 	return error;
@@ -2285,9 +2942,9 @@ css_engine_compute_vt_pseudo(
 	assert(!cascade_compute_forbidden);
 
 	/* The classes are the words of a list; the first four count. */
-	engine->vt_name = name;
-	engine->vt_siblings = siblings;
-	engine->vt_class_count = 0;
+	engine->work.vt_name = name;
+	engine->work.vt_siblings = siblings;
+	engine->work.vt_class_count = 0;
 	if (classes != NULL) {
 		length = classes->length;
 		used = 0;
@@ -2297,17 +2954,17 @@ css_engine_compute_vt_pseudo(
 					word[used++] = vm_string_at(classes, index);
 				continue;
 			}
-			if (used > 0 && engine->vt_class_count < 4) {
-				engine->vt_classes[engine->vt_class_count] = vm_atom_from_units(engine->heap, word, used);
-				if (engine->vt_classes[engine->vt_class_count] != NULL)
-					engine->vt_class_count++;
+			if (used > 0 && engine->work.vt_class_count < 4) {
+				engine->work.vt_classes[engine->work.vt_class_count] = vm_atom_from_units(engine->heap, word, used);
+				if (engine->work.vt_classes[engine->work.vt_class_count] != NULL)
+					engine->work.vt_class_count++;
 			}
 			used = 0;
 		}
 	}
-	engine->vt_names = 1;
+	engine->work.vt_names = 1;
 	error = css_engine_compute_pseudo(engine, element, pseudo, parent, style);
-	engine->vt_names = 0;
+	engine->work.vt_names = 0;
 	return error;
 }
 
@@ -2330,11 +2987,11 @@ cascade_compute_painted(
 	int error;
 
 	/* What this cascade looks at, apart from what the computation around it looked at. */
-	outer = engine->visited_looked;
-	engine->visited_looked = 0;
+	outer = engine->work.visited_looked;
+	engine->work.visited_looked = 0;
 	error = cascade_compute(engine, element, parent, style, pseudo);
-	looked = engine->visited_looked;
-	engine->visited_looked = outer | looked;
+	looked = engine->work.visited_looked;
+	engine->work.visited_looked = outer | looked;
 	if (error != 0)
 		return error;
 
@@ -2371,6 +3028,12 @@ cascade_paint_color(
 	if (!looked && (parent == NULL || parent->paint_color == parent->color))
 		return 0;
 
+	/* The alternate cascade reads the page's history and writes the engine's root values: a lane gives the style up before it. */
+	if (engine->work.ahead) {
+		cascade_stop(engine, CSS_STOP_VISITED);
+		return 0;
+	}
+
 	/* Children inherit only the alternate color, not alternate dimensions or content. */
 	alternate_parent = parent;
 	if (parent != NULL) {
@@ -2385,9 +3048,9 @@ cascade_paint_color(
 	root_line_px = engine->root_line_px;
 	container_uses = engine->container_uses.count;
 	container_missed = engine->container_missed;
-	engine->visited_pass = 1;
+	engine->work.visited_pass = 1;
 	error = cascade_compute(engine, element, alternate_parent, &visited, pseudo);
-	engine->visited_pass = 0;
+	engine->work.visited_pass = 0;
 	engine->root_font_size = root_font_size;
 	engine->root_zoom = root_zoom;
 	engine->root_line_px = root_line_px;
@@ -2445,22 +3108,27 @@ cascade_compute(
 	const struct css_declaration *font_size;
 	const struct css_declaration *font_family;
 	struct vm_string *language;
+	uint64_t mark;
+	uint64_t now;
 	size_t index;
 	int is_root;
 	int error;
 	int side;
 	int kind;
 
+	/* The whole cascade and its parts are timed when the engine was told where to add the times. */
+	mark = cascade_clock(engine);
+
 	/* The element whose container-relative units are resolved. */
-	engine->current = element;
+	engine->work.current = element;
 
 	/* Starts from the initial values, with the inherited ones from the parent. */
 	css_initial_style(style);
-	engine->bg_pending = 0;
-	engine->anim_pending = 0;
+	engine->work.bg_pending = 0;
+	engine->work.anim_pending = 0;
 
 	/* A view transition group begins with the UA's transform, which the author's rules may replace. */
-	if (pseudo == CSS_PSEUDO_ELEMENT_VT_GROUP && engine->vt_names) {
+	if (pseudo == CSS_PSEUDO_ELEMENT_VT_GROUP && engine->work.vt_names) {
 		memset(&pending, 0, sizeof(pending));
 		pending.kind = CSS_TRANSFORM_TRANSLATE;
 		pending.length[0].unit = CSS_UNIT_PX;
@@ -2539,14 +3207,21 @@ cascade_compute(
 	/* Gathers the declarations that apply, in cascade order, noting the pseudo-elements some rule gives the element. */
 	wb_vector_init(&list, sizeof(struct cascade_match));
 	wb_arena_init(&scratch, 0);
-	engine->pseudo_wanted = pseudo;
-	engine->pseudo_seen = 0;
-	engine->pseudo_rules_seen = 0U;
+	engine->work.pseudo_wanted = pseudo;
+	engine->work.pseudo_seen = 0;
+	engine->work.pseudo_rules_seen = 0U;
 	error = cascade_collect(engine, element, &list, &scratch);
-	engine->pseudo_wanted = CSS_PSEUDO_ELEMENT_NONE;
+	if (engine->work.times != NULL) {
+		now = cascade_clock(engine);
+		engine->work.times->collect_ns += now - mark;
+		engine->work.times->cascades++;
+		engine->work.times->matches += list.count;
+		mark = now;
+	}
+	engine->work.pseudo_wanted = CSS_PSEUDO_ELEMENT_NONE;
 	if (pseudo == CSS_PSEUDO_ELEMENT_NONE) {
-		style->pseudo_elements = engine->pseudo_seen;
-		style->pseudo_rules = engine->pseudo_rules_seen;
+		style->pseudo_elements = engine->work.pseudo_seen;
+		style->pseudo_rules = engine->work.pseudo_rules_seen;
 	}
 	if (error != 0) {
 		wb_vector_release(&list);
@@ -2558,16 +3233,21 @@ cascade_compute(
 	matches = list.items;
 	if (list.count > 1)
 		qsort(matches, list.count, sizeof(*matches), cascade_compare);
+	if (engine->work.times != NULL) {
+		now = cascade_clock(engine);
+		engine->work.times->sort_ns += now - mark;
+		mark = now;
+	}
 
 	/* The zoom: the winning declaration's factor, and the product with the ancestors'. */
-	engine->zoom_rel = 1.0f;
+	engine->work.zoom_rel = 1.0f;
 	for (index = 0; index < list.count; index++) {
 		if (matches[index].declaration->property == CSS_PROP_ZOOM &&
 		    matches[index].declaration->value.kind != CSS_VALUE_INHERIT && matches[index].declaration->value.number > 0.0f)
-			engine->zoom_rel = matches[index].declaration->value.number;
+			engine->work.zoom_rel = matches[index].declaration->value.number;
 	}
-	engine->zoom_eff = (parent != NULL ? parent->zoom_eff : engine->base_zoom) * engine->zoom_rel;
-	style->zoom_eff = engine->zoom_eff;
+	engine->work.zoom_eff = (parent != NULL ? parent->zoom_eff : engine->base_zoom) * engine->work.zoom_rel;
+	style->zoom_eff = engine->work.zoom_eff;
 
 	/* The initial medium widths of the borders and the outline are lengths too: they scale with the zoom. */
 	if (style->zoom_eff != 1.0f) {
@@ -2578,30 +3258,35 @@ cascade_compute(
 		style->outline_width = 3.0f * style->zoom_eff;
 		style->outline_width_cascaded = style->outline_width;
 	}
-	if ((engine->zoom_rel != 1.0f || engine->base_zoom != 1.0f) && parent == NULL)
-		style->font_size *= engine->zoom_rel * engine->base_zoom;
-	if (engine->zoom_rel != 1.0f && parent != NULL) {
+	if ((engine->work.zoom_rel != 1.0f || engine->base_zoom != 1.0f) && parent == NULL)
+		style->font_size *= engine->work.zoom_rel * engine->base_zoom;
+	if (engine->work.zoom_rel != 1.0f && parent != NULL) {
 		/* What the element inherits is in the parent's zoom: it is scaled to its own. */
-		style->font_size *= engine->zoom_rel;
+		style->font_size *= engine->work.zoom_rel;
 		if (style->line_height.unit == CSS_UNIT_PX)
-			style->line_height.value *= engine->zoom_rel;
+			style->line_height.value *= engine->work.zoom_rel;
 		if (style->text_indent.unit == CSS_UNIT_PX)
-			style->text_indent.value *= engine->zoom_rel;
+			style->text_indent.value *= engine->work.zoom_rel;
 		if (style->letter_spacing.unit == CSS_UNIT_PX)
-			style->letter_spacing.value *= engine->zoom_rel;
-		style->border_spacing[0] *= engine->zoom_rel;
-		style->border_spacing[1] *= engine->zoom_rel;
-		style->text_shadow.x *= engine->zoom_rel;
-		style->text_shadow.y *= engine->zoom_rel;
-		style->text_shadow.blur *= engine->zoom_rel;
+			style->letter_spacing.value *= engine->work.zoom_rel;
+		style->border_spacing[0] *= engine->work.zoom_rel;
+		style->border_spacing[1] *= engine->work.zoom_rel;
+		style->text_shadow.x *= engine->work.zoom_rel;
+		style->text_shadow.y *= engine->work.zoom_rel;
+		style->text_shadow.blur *= engine->work.zoom_rel;
 	}
 
-	engine->line_px = cascade_line_pixels(style);
+	engine->work.line_px = cascade_line_pixels(style);
 
 	/* The element's custom properties, then the declarations that wait for them. */
 	error = cascade_customs(engine, style, matches, list.count);
 	if (error == 0)
 		error = cascade_resolve_pending(engine, style, &list, &scratch);
+	if (engine->work.times != NULL) {
+		now = cascade_clock(engine);
+		engine->work.times->custom_ns += now - mark;
+		mark = now;
+	}
 	if (error != 0) {
 		wb_vector_release(&list);
 		wb_arena_release(&scratch);
@@ -2651,9 +3336,9 @@ cascade_compute(
 		if (matches[index].declaration->property == CSS_PROP_WRITING_MODE ||
 		    matches[index].declaration->property == CSS_PROP_DIRECTION)
 			continue;
-		engine->apply_tree = matches[index].tree;
+		engine->work.apply_tree = matches[index].tree;
 		cascade_apply(engine, style, parent, cascade_reverted(matches, index));
-		engine->apply_tree = NULL;
+		engine->work.apply_tree = NULL;
 
 		/* View transition names and classes belong to the tree they are declared in: a shadow tree's are not the document's. */
 		if (matches[index].scoped && matches[index].declaration->property == CSS_PROP_VIEW_TRANSITION_NAME)
@@ -2665,6 +3350,11 @@ cascade_compute(
 	/* The style keeps the background layers the declarations made. */
 	cascade_background_flush(engine, style);
 	cascade_animation_flush(engine, style);
+	if (engine->work.times != NULL) {
+		now = cascade_clock(engine);
+		engine->work.times->apply_ns += now - mark;
+		mark = now;
+	}
 
 	/* The lists are no longer needed. */
 	wb_vector_release(&list);
@@ -2753,13 +3443,25 @@ cascade_compute(
 	}
 
 	/* An element without a box forgets the position option that last fit. */
-	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && style->display == CSS_DISPLAY_NONE)
-		((struct dom_element *)element)->anchor_last = 0;
+	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && style->display == CSS_DISPLAY_NONE) {
+		if (engine->work.ahead) {
+			/* A lane leaves it to the commit. */
+			if (engine->work.record != NULL)
+				engine->work.record->anchor_clear = 1;
+		} else {
+			((struct dom_element *)element)->anchor_last = 0;
+		}
+	}
 
 	/* The root's font size is what rem measures (its pseudo-elements do not change it). */
 	is_root = 0;
 	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->node.parent != NULL && element->node.parent->type == DOM_DOCUMENT)
 		is_root = 1;
+	if (is_root && engine->work.ahead) {
+		/* The root's values are the engine's: a lane gives the style up before it writes them. */
+		cascade_stop(engine, CSS_STOP_ROOT);
+		is_root = 0;
+	}
 	if (is_root) {
 		/*
 		 * A new font size, zoom or line height of the root makes what the other elements kept stale (root_moved).  A
@@ -2777,6 +3479,10 @@ cascade_compute(
 		engine->root_zoom = style->zoom_eff;
 		engine->root_line_px = cascade_line_pixels(style);
 		engine->root_vertical = style->writing_mode != CSS_WRITING_HORIZONTAL_TB;
+	}
+	if (engine->work.times != NULL) {
+		now = cascade_clock(engine);
+		engine->work.times->tail_ns += now - mark;
 	}
 
 	/* Succeeded: the style is computed. */
@@ -2831,12 +3537,12 @@ css_engine_query_begin(
 	struct css_engine *engine)
 {
 	/* No class attribute is split any more, and :scope is the root element until a query names its element. */
-	if (engine->class_table != NULL)
-		memset(engine->class_table, 0, engine->class_capacity * sizeof(*engine->class_table));
-	engine->class_count = 0;
-	engine->class_atoms.count = 0;
-	wb_buffer_clear(&engine->class_text);
-	engine->scope_root = NULL;
+	if (engine->home->class_table != NULL)
+		memset(engine->home->class_table, 0, engine->home->class_capacity * sizeof(*engine->home->class_table));
+	engine->home->class_count = 0;
+	engine->home->class_atoms.count = 0;
+	wb_buffer_clear(&engine->home->class_text);
+	engine->work.scope_root = NULL;
 }
 
 /*
@@ -2849,7 +3555,7 @@ css_engine_query_scope(
 	struct dom_element *element)
 {
 	/* The scoping element of the following matches. */
-	engine->scope_root = element;
+	engine->work.scope_root = element;
 }
 
 /*
@@ -2867,16 +3573,16 @@ css_engine_query_matches(
 	int matches;
 
 	/* Each selector of the list, until one matches (what it asks of places makes no style). */
-	engine->children_quiet++;
+	engine->work.children_quiet++;
 	for (index = 0; index < query->count; index++) {
 		selector = &query->selectors[index];
 		matches = cascade_selector_matches(engine, element, selector, selector->count - 1U, NULL);
 		if (matches) {
-			engine->children_quiet--;
+			engine->work.children_quiet--;
 			return 1;
 		}
 	}
-	engine->children_quiet--;
+	engine->work.children_quiet--;
 
 	/* Succeeded: no selector matches. */
 	return 0;
@@ -3154,11 +3860,12 @@ cascade_collect(
 	size_t sheet;
 	size_t index;
 	struct css_media_env env;
+	uint64_t mark;
 	int holds;
 	int error;
 
 	/* HTML's presentational hints precede the author's sheets at specificity zero. */
-	if (engine->pseudo_wanted == CSS_PSEUDO_ELEMENT_NONE) {
+	if (engine->work.pseudo_wanted == CSS_PSEUDO_ELEMENT_NONE) {
 		error = cascade_presentational(engine, element, matches, scratch);
 		if (error != 0)
 			return error;
@@ -3173,7 +3880,7 @@ cascade_collect(
 		return error;
 
 	/* Outside @scope, :scope is the root element (a query's scoping element does not reach the cascade). */
-	engine->scope_root = NULL;
+	engine->work.scope_root = NULL;
 
 	/* The rules of every sheet whose media hold and whose selectors match, in the order of the sheets. */
 	sheets = engine->sheets.items;
@@ -3190,21 +3897,21 @@ cascade_collect(
 			continue;
 
 		/* The sheet's matching rules. */
-		engine->sheet_owner = sheets[sheet].owner;
-		engine->scope_generation++;
-		engine->sheet_scope = NULL;
-		engine->scope_any = !engine->shadow_scopes || sheets[sheet].sheet->origin != CSS_ORIGIN_AUTHOR;
-		engine->sheet_scope = sheets[sheet].scope;
+		engine->work.sheet_owner = sheets[sheet].owner;
+		engine->work.scope_generation++;
+		engine->work.sheet_scope = NULL;
+		engine->work.scope_any = !engine->shadow_scopes || sheets[sheet].sheet->origin != CSS_ORIGIN_AUTHOR;
+		engine->work.sheet_scope = sheets[sheet].scope;
 		error = cascade_collect_sheet(engine, element, sheets[sheet].sheet, (uint64_t)sheet, id, type, matches);
-		engine->sheet_owner = NULL;
-		engine->sheet_scope = NULL;
-		engine->scope_any = 1;
+		engine->work.sheet_owner = NULL;
+		engine->work.sheet_scope = NULL;
+		engine->work.scope_any = 1;
 		if (error != 0)
 			return error;
 	}
 
 	/* The style attribute, more specific than any selector (the element's own, not its pseudo-elements'). */
-	if (engine->pseudo_wanted != CSS_PSEUDO_ELEMENT_NONE)
+	if (engine->work.pseudo_wanted != CSS_PSEUDO_ELEMENT_NONE)
 		return 0;
 	inline_source = element->inline_style_source;
 	if (inline_source == NULL) {
@@ -3215,6 +3922,7 @@ cascade_collect(
 	}
 
 	/* The native declaration source retains precision that public serialized text may round. */
+	mark = cascade_clock(engine);
 	wb_units_init(&units);
 	error = vm_string_append_units(inline_source, &units);
 
@@ -3235,6 +3943,8 @@ cascade_collect(
 	/* They come after every sheet's rules. */
 	error = cascade_add_declarations(matches, declarations, declaration_count, CSS_ORIGIN_AUTHOR, 0xffffffffU, CASCADE_UNSCOPED, 0, (uint64_t)engine->sheets.count << 44,
 	    engine->shadow_scopes ? cascade_tree_scope(element) : NULL);
+	if (engine->work.times != NULL)
+		engine->work.times->inline_ns += cascade_clock(engine) - mark;
 	if (error != 0)
 		return error;
 
@@ -3803,7 +4513,7 @@ cascade_element_keys(
 	int error;
 
 	/* The id's and the type's atoms. */
-	wb_vector_clear(&engine->class_keys);
+	wb_vector_clear(&engine->work.class_keys);
 	error = cascade_name_atoms(engine, element, id, type);
 	if (error != 0)
 		return error;
@@ -3820,7 +4530,7 @@ cascade_element_keys(
 
 	/* Each is a key. */
 	for (position = 0; position < count; position++) {
-		error = wb_vector_push(&engine->class_keys, &atoms[position]);
+		error = wb_vector_push(&engine->work.class_keys, &atoms[position]);
 		if (error != 0)
 			return ENOMEM;
 	}
@@ -3851,31 +4561,31 @@ cascade_name_atoms(
 	*id = NULL;
 	attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_id);
 	if (attribute != NULL) {
-		wb_units_clear(&engine->word);
+		wb_units_clear(&engine->work.word);
 		for (position = 0; position < attribute->value->length; position++) {
 			unit = vm_string_at(attribute->value, position);
-			error = wb_units_append(&engine->word, &unit, 1);
+			error = wb_units_append(&engine->work.word, &unit, 1);
 			if (error != 0)
 				return ENOMEM;
 		}
 
 		/* The atom, when a sheet made one. */
-		*id = vm_atom_find_units(engine->heap, engine->word.data, engine->word.length);
+		*id = vm_atom_find_units(engine->heap, engine->work.word.data, engine->work.word.length);
 	}
 
 	/* The type's atom: the name itself, or its lower case form, found without making one (the selectors' names are folded, and an XML document's match their written form after the lookup). */
 	*type = element->local_name;
 	if ((cascade_type_folds(element) || cascade_names_exact(element)) && element->local_name != NULL) {
-		wb_units_clear(&engine->word);
+		wb_units_clear(&engine->work.word);
 		for (position = 0; position < element->local_name->length; position++) {
 			unit = vm_string_at(element->local_name, position);
 			if (unit >= 'A' && unit <= 'Z')
 				unit = (uint16_t)(unit + 0x20U);
-			error = wb_units_append(&engine->word, &unit, 1);
+			error = wb_units_append(&engine->work.word, &unit, 1);
 			if (error != 0)
 				return ENOMEM;
 		}
-		*type = vm_atom_find_units(engine->heap, engine->word.data, engine->word.length);
+		*type = vm_atom_find_units(engine->heap, engine->work.word.data, engine->work.word.length);
 	}
 
 	/* Succeeded: the atoms are found. */
@@ -3907,38 +4617,38 @@ cascade_filter_sync(
 	int error;
 
 	/* The counters, made the first time. */
-	engine->filter_on = 0;
-	if (engine->filter == NULL) {
-		engine->filter = calloc(CASCADE_FILTER_SIZE, 1);
-		if (engine->filter == NULL)
+	engine->work.filter_on = 0;
+	if (engine->work.filter == NULL) {
+		engine->work.filter = calloc(CASCADE_FILTER_SIZE, 1);
+		if (engine->work.filter == NULL)
 			return;
-		engine->filter_document = NULL;
+		engine->work.filter_document = NULL;
 	}
 
 	/* A change to the document since the filter was made (or another document) empties it. */
 	document = element->node.document;
 	if (document == NULL)
 		return;
-	if (document != engine->filter_document || document->generation != engine->filter_generation) {
-		memset(engine->filter, 0, CASCADE_FILTER_SIZE);
-		wb_vector_clear(&engine->filter_stack);
-		wb_vector_clear(&engine->filter_hashes);
-		engine->filter_document = document;
-		engine->filter_generation = document->generation;
+	if (document != engine->work.filter_document || document->generation != engine->work.filter_generation) {
+		memset(engine->work.filter, 0, CASCADE_FILTER_SIZE);
+		wb_vector_clear(&engine->work.filter_stack);
+		wb_vector_clear(&engine->work.filter_hashes);
+		engine->work.filter_document = document;
+		engine->work.filter_generation = document->generation;
 	}
 
 	/* The ancestors up to the nearest one the filter holds; place is how many of those it holds stay (none when it holds no ancestor). */
-	wb_vector_clear(&engine->filter_chain);
-	stack = engine->filter_stack.items;
+	wb_vector_clear(&engine->work.filter_chain);
+	stack = engine->work.filter_stack.items;
 	place = 0;
 	for (parent = cascade_filter_parent(element); parent != NULL; parent = cascade_filter_parent(parent)) {
-		for (place = engine->filter_stack.count; place > 0; place--) {
+		for (place = engine->work.filter_stack.count; place > 0; place--) {
 			if (stack[place - 1U].element == parent)
 				break;
 		}
 		if (place > 0)
 			break;
-		error = wb_vector_push(&engine->filter_chain, &parent);
+		error = wb_vector_push(&engine->work.filter_chain, &parent);
 		if (error != 0) {
 			cascade_filter_pop(engine, 0);
 			return;
@@ -3947,8 +4657,8 @@ cascade_filter_sync(
 
 	/* The ones above it go, and the missing ones come, the farthest first. */
 	cascade_filter_pop(engine, place);
-	chain = engine->filter_chain.items;
-	for (depth = engine->filter_chain.count; depth > 0; depth--) {
+	chain = engine->work.filter_chain.items;
+	for (depth = engine->work.filter_chain.count; depth > 0; depth--) {
 		error = cascade_filter_push(engine, chain[depth - 1U]);
 		if (error != 0) {
 			cascade_filter_pop(engine, 0);
@@ -3957,7 +4667,7 @@ cascade_filter_sync(
 	}
 
 	/* Succeeded: the filter holds the element's ancestors. */
-	engine->filter_on = 1;
+	engine->work.filter_on = 1;
 }
 
 /* Finds the ancestor the filter holds after an element: its parent element, or the host of the shadow tree it is at the top of (NULL at the top). */
@@ -3993,8 +4703,8 @@ cascade_filter_push(
 
 	/* The ancestor goes on top first: the names it adds are taken out with it, even after a failure. */
 	ancestor.element = element;
-	ancestor.first = engine->filter_hashes.count;
-	error = wb_vector_push(&engine->filter_stack, &ancestor);
+	ancestor.first = engine->work.filter_hashes.count;
+	error = wb_vector_push(&engine->work.filter_stack, &ancestor);
 	if (error != 0)
 		return ENOMEM;
 
@@ -4033,10 +4743,10 @@ cascade_filter_add(
 
 	/* The hash, kept to be taken out again. */
 	hash = css_index_name_hash(name);
-	if (wb_vector_push(&engine->filter_hashes, &hash) != 0)
+	if (wb_vector_push(&engine->work.filter_hashes, &hash) != 0)
 		return ENOMEM;
-	low = &engine->filter[hash & (CASCADE_FILTER_SIZE - 1U)];
-	high = &engine->filter[(hash >> CASCADE_FILTER_BITS) & (CASCADE_FILTER_SIZE - 1U)];
+	low = &engine->work.filter[hash & (CASCADE_FILTER_SIZE - 1U)];
+	high = &engine->work.filter[(hash >> CASCADE_FILTER_BITS) & (CASCADE_FILTER_SIZE - 1U)];
 	if (*low != UINT8_MAX)
 		(*low)++;
 	if (*high != UINT8_MAX)
@@ -4059,19 +4769,19 @@ cascade_filter_pop(
 	size_t position;
 
 	/* The names of each ancestor above them, from the top. */
-	stack = engine->filter_stack.items;
-	hashes = engine->filter_hashes.items;
-	while (engine->filter_stack.count > count) {
-		engine->filter_stack.count--;
-		for (position = stack[engine->filter_stack.count].first; position < engine->filter_hashes.count; position++) {
-			low = &engine->filter[hashes[position] & (CASCADE_FILTER_SIZE - 1U)];
-			high = &engine->filter[(hashes[position] >> CASCADE_FILTER_BITS) & (CASCADE_FILTER_SIZE - 1U)];
+	stack = engine->work.filter_stack.items;
+	hashes = engine->work.filter_hashes.items;
+	while (engine->work.filter_stack.count > count) {
+		engine->work.filter_stack.count--;
+		for (position = stack[engine->work.filter_stack.count].first; position < engine->work.filter_hashes.count; position++) {
+			low = &engine->work.filter[hashes[position] & (CASCADE_FILTER_SIZE - 1U)];
+			high = &engine->work.filter[(hashes[position] >> CASCADE_FILTER_BITS) & (CASCADE_FILTER_SIZE - 1U)];
 			if (*low != UINT8_MAX)
 				(*low)--;
 			if (*high != UINT8_MAX)
 				(*high)--;
 		}
-		engine->filter_hashes.count = stack[engine->filter_stack.count].first;
+		engine->work.filter_hashes.count = stack[engine->work.filter_stack.count].first;
 	}
 }
 
@@ -4089,7 +4799,7 @@ cascade_filter_passes(
 		hash = entry->ancestors[position];
 		if (hash == 0)
 			break;
-		if (engine->filter[hash & (CASCADE_FILTER_SIZE - 1U)] == 0 || engine->filter[(hash >> CASCADE_FILTER_BITS) & (CASCADE_FILTER_SIZE - 1U)] == 0)
+		if (engine->work.filter[hash & (CASCADE_FILTER_SIZE - 1U)] == 0 || engine->work.filter[(hash >> CASCADE_FILTER_BITS) & (CASCADE_FILTER_SIZE - 1U)] == 0)
 			return 0;
 	}
 
@@ -4113,9 +4823,9 @@ cascade_add_bucket(
 
 	/* Each entry of the run whose ancestors' names the element's ancestors may have. */
 	for (position = bucket->start; position < bucket->start + bucket->count; position++) {
-		if (engine->filter_on && !cascade_filter_passes(engine, &index->entries[position]))
+		if (engine->work.filter_on && !cascade_filter_passes(engine, &index->entries[position]))
 			continue;
-		error = wb_vector_push(&engine->candidates, &index->entries[position]);
+		error = wb_vector_push(&engine->work.candidates, &index->entries[position]);
 		if (error != 0)
 			return ENOMEM;
 	}
@@ -4157,17 +4867,19 @@ cascade_collect_sheet(
 	size_t count;
 	int matched;
 	struct css_media_env env;
+	uint64_t mark;
 	int holds;
 	int selector_matched;
 	int error;
 
 	/* The candidates: the runs of the id, each class, the type, and the universal run. */
+	mark = cascade_clock(engine);
 	index = &sheet->index;
-	wb_vector_clear(&engine->candidates);
+	wb_vector_clear(&engine->work.candidates);
 	bucket = css_index_find(&index->ids, id);
 	error = cascade_add_bucket(engine, index, bucket);
-	class_keys = engine->class_keys.items;
-	for (position = 0; position < engine->class_keys.count && error == 0; position++) {
+	class_keys = engine->work.class_keys.items;
+	for (position = 0; position < engine->work.class_keys.count && error == 0; position++) {
 		bucket = css_index_find(&index->classes, class_keys[position]);
 		error = cascade_add_bucket(engine, index, bucket);
 	}
@@ -4192,6 +4904,11 @@ cascade_collect_sheet(
 
 	/* Several runs are merged into rule order (each run is in rule order already). */
 	error = cascade_merge_runs(engine, &candidates, &count);
+	if (engine->work.times != NULL) {
+		engine->work.times->candidates_ns += cascade_clock(engine) - mark;
+		if (error == 0)
+			engine->work.times->candidates += count;
+	}
 	if (error != 0)
 		return error;
 
@@ -4238,7 +4955,7 @@ cascade_collect_sheet(
 		if (matched) {
 			order = (sheet_number << 44) | ((uint64_t)candidates[position].rule << 16);
 			error = cascade_add_declarations(matches, rule->declarations, rule->declaration_count, sheet->origin, best, proximity, rule->layer, order,
-			    engine->scope_any ? NULL : engine->sheet_scope);
+			    engine->work.scope_any ? NULL : engine->work.sheet_scope);
 			if (error != 0)
 				return error;
 		}
@@ -4290,16 +5007,16 @@ cascade_scoped_matches(
 	int matches;
 
 	/* Each ancestor (and the element itself), nearest first, as a possible root. */
-	saved = engine->scope_root;
+	saved = engine->work.scope_root;
 	generations = 0;
 	for (root = element; root != NULL; root = cascade_scope_parent(engine, root)) {
 		is_root = cascade_scope_root(engine, root, scope);
 		if (is_root) {
 			inside = cascade_in_scope(engine, element, root, scope);
 			if (inside) {
-				engine->scope_root = root;
+				engine->work.scope_root = root;
 				matches = cascade_candidate_matches(engine, element, selector);
-				engine->scope_root = saved;
+				engine->work.scope_root = saved;
 				if (matches) {
 					*proximity = generations;
 					return 1;
@@ -4326,9 +5043,9 @@ cascade_scope_root(
 	int result;
 
 	/* The table, made the first time it is needed (without one, every answer is worked out). */
-	if (engine->scope_memo == NULL) {
-		engine->scope_memo = calloc(CASCADE_SCOPE_MEMO, sizeof(*engine->scope_memo));
-		if (engine->scope_memo == NULL) {
+	if (engine->work.scope_memo == NULL) {
+		engine->work.scope_memo = calloc(CASCADE_SCOPE_MEMO, sizeof(*engine->work.scope_memo));
+		if (engine->work.scope_memo == NULL) {
 			result = cascade_scope_root_compute(engine, root, scope);
 			return result;
 		}
@@ -4337,8 +5054,8 @@ cascade_scope_root(
 	/* A current answer in one of the slots the pair hashes to. */
 	hash = ((uintptr_t)root >> 4) * 31U + ((uintptr_t)scope >> 4);
 	for (probe = 0; probe < CASCADE_SCOPE_PROBES; probe++) {
-		slot = &engine->scope_memo[(hash + probe) % CASCADE_SCOPE_MEMO];
-		if (slot->generation != engine->scope_generation)
+		slot = &engine->work.scope_memo[(hash + probe) % CASCADE_SCOPE_MEMO];
+		if (slot->generation != engine->work.scope_generation)
 			break;
 		if (slot->scope == scope && slot->element == root)
 			return slot->result;
@@ -4347,12 +5064,12 @@ cascade_scope_root(
 	/* Otherwise the answer, kept in a free slot when there is one. */
 	result = cascade_scope_root_compute(engine, root, scope);
 	for (probe = 0; probe < CASCADE_SCOPE_PROBES; probe++) {
-		slot = &engine->scope_memo[(hash + probe) % CASCADE_SCOPE_MEMO];
-		if (slot->generation == engine->scope_generation)
+		slot = &engine->work.scope_memo[(hash + probe) % CASCADE_SCOPE_MEMO];
+		if (slot->generation == engine->work.scope_generation)
 			continue;
 		slot->scope = scope;
 		slot->element = root;
-		slot->generation = engine->scope_generation;
+		slot->generation = engine->work.scope_generation;
 		slot->result = result;
 		break;
 	}
@@ -4384,10 +5101,10 @@ cascade_scope_root_compute(
 	/* An implicit scope's root is its sheet owner's parent element (the root element without one). */
 	if (scope->roots == NULL) {
 		owner = NULL;
-		if (engine->sheet_owner != NULL)
-			owner = cascade_selector_parent(engine, engine->sheet_owner);
-		if (owner == NULL && engine->sheet_scope != NULL && engine->sheet_owner != NULL && cascade_tree_scope(engine->sheet_owner) != engine->sheet_scope)
-			owner = dom_shadow_host(engine->sheet_scope);
+		if (engine->work.sheet_owner != NULL)
+			owner = cascade_selector_parent(engine, engine->work.sheet_owner);
+		if (owner == NULL && engine->work.sheet_scope != NULL && engine->work.sheet_owner != NULL && cascade_tree_scope(engine->work.sheet_owner) != engine->work.sheet_scope)
+			owner = dom_shadow_host(engine->work.sheet_scope);
 		if (owner == NULL) {
 			if (root->node.parent == NULL || root->node.parent->type != DOM_DOCUMENT)
 				return 0;
@@ -4410,7 +5127,7 @@ cascade_scope_root_compute(
 	}
 
 	/* Each outer root the element is in (or none at the top). */
-	saved = engine->scope_root;
+	saved = engine->work.scope_root;
 	for (outer = root; outer != NULL; outer = cascade_selector_parent(engine, outer)) {
 		if (scope->parent != NULL) {
 			is_root = cascade_scope_root(engine, outer, scope->parent);
@@ -4419,22 +5136,22 @@ cascade_scope_root_compute(
 			inside = cascade_in_scope(engine, root, outer, scope->parent);
 			if (!inside)
 				continue;
-			engine->scope_root = outer;
+			engine->work.scope_root = outer;
 		}
 
 		/* The root selectors, relative to that outer root (an element's root is the element's, whichever pseudo-element is being styled). */
-		wanted = engine->pseudo_wanted;
-		engine->pseudo_wanted = CSS_PSEUDO_ELEMENT_NONE;
+		wanted = engine->work.pseudo_wanted;
+		engine->work.pseudo_wanted = CSS_PSEUDO_ELEMENT_NONE;
 		for (index = 0; index < scope->root_count; index++) {
 			matches = cascade_candidate_matches(engine, root, &scope->roots[index]);
 			if (matches) {
-				engine->pseudo_wanted = wanted;
-				engine->scope_root = saved;
+				engine->work.pseudo_wanted = wanted;
+				engine->work.scope_root = saved;
 				return 1;
 			}
 		}
-		engine->pseudo_wanted = wanted;
-		engine->scope_root = saved;
+		engine->work.pseudo_wanted = wanted;
+		engine->work.scope_root = saved;
 
 		/* At the top there is no outer root to try. */
 		if (scope->parent == NULL)
@@ -4468,24 +5185,24 @@ cascade_in_scope(
 		return 1;
 
 	/* The element and its ancestors up to the root itself (a limit of :scope excludes everything). */
-	saved = engine->scope_root;
-	engine->scope_root = root;
-	wanted = engine->pseudo_wanted;
-	engine->pseudo_wanted = CSS_PSEUDO_ELEMENT_NONE;
+	saved = engine->work.scope_root;
+	engine->work.scope_root = root;
+	wanted = engine->work.pseudo_wanted;
+	engine->work.pseudo_wanted = CSS_PSEUDO_ELEMENT_NONE;
 	for (between = element; between != NULL; between = cascade_selector_parent(engine, between)) {
 		for (index = 0; index < scope->limit_count; index++) {
 			matches = cascade_candidate_matches(engine, between, &scope->limits[index]);
 			if (matches) {
-				engine->pseudo_wanted = wanted;
-				engine->scope_root = saved;
+				engine->work.pseudo_wanted = wanted;
+				engine->work.scope_root = saved;
 				return 0;
 			}
 		}
 		if (between == root)
 			break;
 	}
-	engine->pseudo_wanted = wanted;
-	engine->scope_root = saved;
+	engine->work.pseudo_wanted = wanted;
+	engine->work.scope_root = saved;
 
 	/* No limit cuts the element off. */
 	return 1;
@@ -4516,10 +5233,10 @@ cascade_merge_runs(
 	int error;
 
 	/* The runs, each as long as the order holds. */
-	wb_vector_clear(&engine->merged);
-	items = engine->candidates.items;
+	wb_vector_clear(&engine->work.merged);
+	items = engine->work.candidates.items;
 	runs = 0;
-	for (position = 0; position < engine->candidates.count; position++) {
+	for (position = 0; position < engine->work.candidates.count; position++) {
 		if (position != 0 && cascade_entry_key(&items[position]) >= cascade_entry_key(&items[position - 1U]))
 			continue;
 		if (runs == CASCADE_MERGE_RUNS)
@@ -4529,13 +5246,13 @@ cascade_merge_runs(
 		starts[runs++] = position;
 	}
 	if (runs != 0)
-		ends[runs - 1U] = engine->candidates.count;
+		ends[runs - 1U] = engine->work.candidates.count;
 
 	/* Too many runs: the list is sorted where it is; one run is in order already. */
 	*list = items;
-	*count = engine->candidates.count;
-	if (position < engine->candidates.count) {
-		qsort(engine->candidates.items, engine->candidates.count, sizeof(struct css_index_entry), cascade_entry_compare);
+	*count = engine->work.candidates.count;
+	if (position < engine->work.candidates.count) {
+		qsort(engine->work.candidates.items, engine->work.candidates.count, sizeof(struct css_index_entry), cascade_entry_compare);
 		return 0;
 	}
 	if (runs <= 1)
@@ -4557,14 +5274,14 @@ cascade_merge_runs(
 		if (chosen == runs)
 			break;
 		least = &items[starts[chosen]++];
-		error = wb_vector_push(&engine->merged, least);
+		error = wb_vector_push(&engine->work.merged, least);
 		if (error != 0)
 			return ENOMEM;
 	}
 
 	/* Succeeded: the merged list holds every candidate in order. */
-	*list = engine->merged.items;
-	*count = engine->merged.count;
+	*list = engine->work.merged.items;
+	*count = engine->work.merged.count;
 	return 0;
 }
 
@@ -4907,10 +5624,10 @@ cascade_custom_intern(
 
 	/* A node met before is the one kept. */
 	hash = cascade_custom_hash(draft);
-	if (engine->custom_capacity != 0U) {
-		place = hash & (engine->custom_capacity - 1U);
-		while (engine->custom_slots[place].node != NULL) {
-			slot = &engine->custom_slots[place];
+	if (engine->home->custom_capacity != 0U) {
+		place = hash & (engine->home->custom_capacity - 1U);
+		while (engine->home->custom_slots[place].node != NULL) {
+			slot = &engine->home->custom_slots[place];
 			found = slot->node;
 			if (slot->hash == hash && found->next == draft->next &&
 			    found->invalid == draft->invalid && found->count == draft->count &&
@@ -4919,27 +5636,27 @@ cascade_custom_intern(
 				*kept = found;
 				return 0;
 			}
-			place = (place + 1U) & (engine->custom_capacity - 1U);
+			place = (place + 1U) & (engine->home->custom_capacity - 1U);
 		}
 	}
 
 	/* The table grows before it is half full; its places are taken in again by their hashes. */
-	if ((engine->custom_count + 1U) * 2U > engine->custom_capacity) {
-		capacity = engine->custom_capacity == 0U ? 256U : engine->custom_capacity * 2U;
+	if ((engine->home->custom_count + 1U) * 2U > engine->home->custom_capacity) {
+		capacity = engine->home->custom_capacity == 0U ? 256U : engine->home->custom_capacity * 2U;
 		slots = calloc(capacity, sizeof(*slots));
 		if (slots == NULL)
 			return ENOMEM;
-		for (index = 0; index < engine->custom_capacity; index++) {
-			if (engine->custom_slots[index].node == NULL)
+		for (index = 0; index < engine->home->custom_capacity; index++) {
+			if (engine->home->custom_slots[index].node == NULL)
 				continue;
-			place = engine->custom_slots[index].hash & (capacity - 1U);
+			place = engine->home->custom_slots[index].hash & (capacity - 1U);
 			while (slots[place].node != NULL)
 				place = (place + 1U) & (capacity - 1U);
-			slots[place] = engine->custom_slots[index];
+			slots[place] = engine->home->custom_slots[index];
 		}
-		free(engine->custom_slots);
-		engine->custom_slots = slots;
-		engine->custom_capacity = capacity;
+		free(engine->home->custom_slots);
+		engine->home->custom_slots = slots;
+		engine->home->custom_capacity = capacity;
 	}
 
 	/* The new node, in the engine's arena. */
@@ -4956,12 +5673,12 @@ cascade_custom_intern(
 		return error;
 
 	/* It goes in the first free place of its hash. */
-	place = hash & (engine->custom_capacity - 1U);
-	while (engine->custom_slots[place].node != NULL)
-		place = (place + 1U) & (engine->custom_capacity - 1U);
-	engine->custom_slots[place].node = node;
-	engine->custom_slots[place].hash = hash;
-	engine->custom_count++;
+	place = hash & (engine->home->custom_capacity - 1U);
+	while (engine->home->custom_slots[place].node != NULL)
+		place = (place + 1U) & (engine->home->custom_capacity - 1U);
+	engine->home->custom_slots[place].node = node;
+	engine->home->custom_slots[place].hash = hash;
+	engine->home->custom_count++;
 
 	/* Succeeded: the node. */
 	*kept = node;
@@ -5161,16 +5878,16 @@ cascade_custom_cached(
 	list = shared;
 	if (list == NULL)
 		return NULL;
-	if (engine->custom_memo == NULL)
-		engine->custom_memo = calloc(CASCADE_CUSTOM_MEMO, sizeof(*engine->custom_memo));
+	if (engine->home->custom_memo == NULL)
+		engine->home->custom_memo = calloc(CASCADE_CUSTOM_MEMO, sizeof(*engine->home->custom_memo));
 
 	/* The node kept for the list and the name. */
 	slot = NULL;
 	node = NULL;
-	if (engine->custom_memo != NULL) {
+	if (engine->home->custom_memo != NULL) {
 		hash = ((uint64_t)(uintptr_t)list >> 4) * 0x9e3779b97f4a7c15ULL;
 		hash ^= ((uint64_t)(uintptr_t)atom >> 4) * 0xc2b2ae3d27d4eb4fULL;
-		slot = &engine->custom_memo[(hash >> 40) & (CASCADE_CUSTOM_MEMO - 1U)];
+		slot = &engine->home->custom_memo[(hash >> 40) & (CASCADE_CUSTOM_MEMO - 1U)];
 		if (slot->list == list && slot->name == atom)
 			node = slot->node;
 	}
@@ -5743,15 +6460,15 @@ cascade_dynamic_math(
 			return EINVAL;
 		result = 0.0;
 		if (is_index || is_count) {
-			if (end != index + 1U || engine->current == NULL)
+			if (end != index + 1U || engine->work.current == NULL)
 				return EINVAL;
 			result = 0.0;
-			if (engine->current->node.parent != NULL) {
-				for (sibling = engine->current->node.parent->first_child; sibling != NULL; sibling = sibling->next) {
+			if (engine->work.current->node.parent != NULL) {
+				for (sibling = engine->work.current->node.parent->first_child; sibling != NULL; sibling = sibling->next) {
 					if (sibling->type != DOM_ELEMENT)
 						continue;
 					result += 1.0;
-					if (is_index && sibling == &engine->current->node)
+					if (is_index && sibling == &engine->work.current->node)
 						break;
 				}
 			}
@@ -5940,14 +6657,14 @@ cascade_calc(
 	/* Computes each argument before choosing the outer operation. */
 	any_percent = 0;
 	for (index = 0; index < calc->count; index++) {
-		values[index] = calc->sums[index].px * engine->zoom_eff +
+		values[index] = calc->sums[index].px * engine->work.zoom_eff +
 				calc->sums[index].em * font_size +
 				calc->sums[index].ex * font_size * 0.5f +
-				calc->sums[index].rem * engine->root_font_size / engine->root_zoom * engine->zoom_eff +
+				calc->sums[index].rem * engine->root_font_size / engine->root_zoom * engine->work.zoom_eff +
 				(calc->sums[index].vw * engine->viewport_width / 100.0f +
 				calc->sums[index].vh * engine->viewport_height / 100.0f +
 				calc->sums[index].vmin * vmin / 100.0f +
-				calc->sums[index].vmax * vmax / 100.0f) * engine->zoom_eff;
+				calc->sums[index].vmax * vmax / 100.0f) * engine->work.zoom_eff;
 
 		/* Resolves container-relative terms only when the expression needs them. */
 		if (calc->sums[index].cqw != 0 || calc->sums[index].cqh != 0) {
@@ -6047,13 +6764,19 @@ cascade_container(
 	int error;
 
 	/* The viewport's size, unless a container says otherwise. */
-	*width = engine->viewport_width * engine->zoom_eff;
-	*height = engine->viewport_height * engine->zoom_eff;
-	if (engine->current == NULL || engine->style_capacity == 0)
+	*width = engine->viewport_width * engine->work.zoom_eff;
+	*height = engine->viewport_height * engine->work.zoom_eff;
+
+	/* The container's size is the page's: a lane gives the style up before it looks, counts or notes anything. */
+	if (engine->work.ahead) {
+		cascade_stop(engine, CSS_STOP_CONTAINER);
+		return;
+	}
+	if (engine->work.current == NULL || engine->style_capacity == 0)
 		return;
 
 	/* The element's ancestors, nearest first. */
-	for (node = engine->current->node.parent; node != NULL && node->type == DOM_ELEMENT; node = node->parent) {
+	for (node = engine->work.current->node.parent; node != NULL && node->type == DOM_ELEMENT; node = node->parent) {
 		cached = cascade_style_slot(engine, (struct dom_element *)node);
 		if (cached->element == NULL || cached->style->container_type == CSS_CONTAINER_NORMAL)
 			continue;
@@ -6108,9 +6831,14 @@ cascade_container_holds(
 	float zoom;
 	int missed;
 
-	if (engine->current == NULL || engine->style_capacity == 0)
+	/* The container's size is the page's: a lane gives the style up before it looks at anything. */
+	if (engine->work.ahead) {
+		cascade_stop(engine, CSS_STOP_CONTAINER);
 		return 0;
-	for (node = engine->current->node.parent; node != NULL && node->type == DOM_ELEMENT; node = node->parent) {
+	}
+	if (engine->work.current == NULL || engine->style_capacity == 0)
+		return 0;
+	for (node = engine->work.current->node.parent; node != NULL && node->type == DOM_ELEMENT; node = node->parent) {
 		cached = cascade_style_slot(engine, (struct dom_element *)node);
 		if (cached->element == NULL || cached->style->container_type == CSS_CONTAINER_NORMAL)
 			continue;
@@ -6218,24 +6946,24 @@ cascade_candidate_matches(
 
 	/* A selector for what is being styled is matched as it is. */
 	pseudo = selector->compounds[selector->count - 1U].pseudo_element;
-	if (pseudo == engine->pseudo_wanted) {
+	if (pseudo == engine->work.pseudo_wanted) {
 		matches = cascade_selector_test(engine, element, selector);
 		return matches;
 	}
 
 	/* Only the element's own styling looks at the others, to see which pseudo-elements it has. */
-	if (engine->pseudo_wanted != CSS_PSEUDO_ELEMENT_NONE || pseudo == CSS_PSEUDO_ELEMENT_OTHER)
+	if (engine->work.pseudo_wanted != CSS_PSEUDO_ELEMENT_NONE || pseudo == CSS_PSEUDO_ELEMENT_OTHER)
 		return 0;
 
 	/* A ::before or ::after selector that would match marks the element. */
-	engine->pseudo_wanted = pseudo;
+	engine->work.pseudo_wanted = pseudo;
 	matches = cascade_selector_test(engine, element, selector);
-	engine->pseudo_wanted = CSS_PSEUDO_ELEMENT_NONE;
+	engine->work.pseudo_wanted = CSS_PSEUDO_ELEMENT_NONE;
 	if (matches) {
-		engine->pseudo_seen |= 1 << pseudo;
+		engine->work.pseudo_seen |= 1 << pseudo;
 
 		/* Which selector it is, added up so that the order they are met in does not matter. */
-		engine->pseudo_rules_seen += (uint32_t)(((uintptr_t)selector >> 3) * 2654435761UL);
+		engine->work.pseudo_rules_seen += (uint32_t)(((uintptr_t)selector >> 3) * 2654435761UL);
 	}
 
 	/* Its declarations are not the element's. */
@@ -6268,30 +6996,30 @@ cascade_selector_test(
 	int at;
 
 	/* Inside another test (not expected), the notes are left to it. */
-	if (engine->children_keeping)
+	if (engine->work.children_keeping)
 		return cascade_selector_matches(engine, element, selector, selector->count - 1U, NULL);
 
 	/* The notes are kept while the selector is matched. */
-	engine->children_keeping = 1;
-	engine->children_kept_count = 0;
+	engine->work.children_keeping = 1;
+	engine->work.children_kept_count = 0;
 	matches = cascade_selector_matches(engine, element, selector, selector->count - 1U, NULL);
-	engine->children_keeping = 0;
-	if (engine->children_kept_count == 0)
+	engine->work.children_keeping = 0;
+	if (engine->work.children_kept_count == 0)
 		return matches;
 
 	/* A selector that did not match is matched again as if every place were the one it wants. */
 	could = matches;
 	if (!could) {
-		engine->optimistic = 1;
+		engine->work.optimistic = 1;
 		could = cascade_selector_matches(engine, element, selector, selector->count - 1U, NULL);
-		engine->optimistic = 0;
-		engine->optimistic_skip = 0;
+		engine->work.optimistic = 0;
+		engine->work.optimistic_skip = 0;
 	}
 
 	/* What it asked is recorded when it can match. */
-	for (at = 0; could && at < engine->children_kept_count; at++)
-		engine->children_kept[at].node->flags |= engine->children_kept[at].flags;
-	engine->children_kept_count = 0;
+	for (at = 0; could && at < engine->work.children_kept_count; at++)
+		cascade_node_flags(engine, engine->work.children_kept[at].node, engine->work.children_kept[at].flags);
+	engine->work.children_kept_count = 0;
 	return matches;
 }
 
@@ -6315,8 +7043,8 @@ cascade_selector_matches(
 
 	/* While matching as if every place were wanted, a sibling's compound is taken to match (on the element, whose parent the sibling has). */
 	compound = &selector->compounds[index];
-	if (engine->optimistic_skip) {
-		engine->optimistic_skip = 0;
+	if (engine->work.optimistic_skip) {
+		engine->work.optimistic_skip = 0;
 	} else {
 		/* ::part() and ::slotted() make the element the subject of a compound written about another element. */
 		for (part = 0; part < compound->count; part++) {
@@ -6355,22 +7083,22 @@ cascade_selector_matches(
 		/* Otherwise no descendant relation holds. */
 		return 0;
 	case CSS_COMBINATOR_NEXT:
-		if (engine->optimistic) {
-			engine->optimistic_skip = 1;
+		if (engine->work.optimistic) {
+			engine->work.optimistic_skip = 1;
 			return cascade_selector_matches(engine, element, selector, index - 1U, anchor);
 		}
 		cascade_children_note(engine, element, cascade_adjacent_flags(selector, index));
-		other = element != engine->copy_root ? cascade_previous_element(element) : NULL;
+		other = element != engine->work.copy_root ? cascade_previous_element(element) : NULL;
 		if (other == NULL || other == anchor)
 			return 0;
 		return cascade_selector_matches(engine, other, selector, index - 1U, anchor);
 	case CSS_COMBINATOR_SUBSEQUENT:
-		if (engine->optimistic) {
-			engine->optimistic_skip = 1;
+		if (engine->work.optimistic) {
+			engine->work.optimistic_skip = 1;
 			return cascade_selector_matches(engine, element, selector, index - 1U, anchor);
 		}
 		cascade_children_note(engine, element, DOM_NODE_PLACE_PRECEDING);
-		for (other = element != engine->copy_root ? cascade_previous_element(element) : NULL; other != NULL && other != anchor; other = cascade_previous_element(other)) {
+		for (other = element != engine->work.copy_root ? cascade_previous_element(element) : NULL; other != NULL && other != anchor; other = cascade_previous_element(other)) {
 			matches = cascade_selector_matches(engine, other, selector, index - 1U, anchor);
 			if (matches)
 				return 1;
@@ -6433,9 +7161,9 @@ cascade_compound_matches(
 	int after;
 
 	/* A selector reaches only the elements of its sheet's tree, and the host of that tree (through its simple selectors that can name it). */
-	if (!engine->scope_any && element != engine->scope_bypass) {
+	if (!engine->work.scope_any && element != engine->work.scope_bypass) {
 		scope = cascade_tree_scope(element);
-		if (scope != engine->sheet_scope && (engine->sheet_scope == NULL || dom_shadow_host(engine->sheet_scope) != element))
+		if (scope != engine->work.sheet_scope && (engine->work.sheet_scope == NULL || dom_shadow_host(engine->work.sheet_scope) != element))
 			return 0;
 	}
 
@@ -6447,16 +7175,16 @@ cascade_compound_matches(
 			after = 1;
 
 		/* After a view transition pseudo-element, the structural pseudo-classes are about its place among its siblings. */
-		if (after && engine->vt_names && simple->kind == CSS_SIMPLE_PSEUDO_CLASS &&
+		if (after && engine->work.vt_names && simple->kind == CSS_SIMPLE_PSEUDO_CLASS &&
 		    (simple->pseudo == CSS_PSEUDO_FIRST_CHILD || simple->pseudo == CSS_PSEUDO_LAST_CHILD || simple->pseudo == CSS_PSEUDO_ONLY_CHILD)) {
-			if (engine->pseudo_wanted == CSS_PSEUDO_ELEMENT_VT_ROOT)
+			if (engine->work.pseudo_wanted == CSS_PSEUDO_ELEMENT_VT_ROOT)
 				return 0;
 			if (simple->pseudo == CSS_PSEUDO_FIRST_CHILD)
-				matches = (engine->vt_siblings & CSS_VT_FIRST) != 0;
+				matches = (engine->work.vt_siblings & CSS_VT_FIRST) != 0;
 			else if (simple->pseudo == CSS_PSEUDO_LAST_CHILD)
-				matches = (engine->vt_siblings & CSS_VT_LAST) != 0;
+				matches = (engine->work.vt_siblings & CSS_VT_LAST) != 0;
 			else
-				matches = engine->vt_siblings == (CSS_VT_FIRST | CSS_VT_LAST);
+				matches = engine->work.vt_siblings == (CSS_VT_FIRST | CSS_VT_LAST);
 			if (!matches)
 				return 0;
 			continue;
@@ -6467,18 +7195,18 @@ cascade_compound_matches(
 	}
 
 	/* A view transition pseudo-element's name and classes, while one is styled. */
-	if (engine->vt_names && compound->pseudo_element >= CSS_PSEUDO_ELEMENT_VT_ROOT) {
+	if (engine->work.vt_names && compound->pseudo_element >= CSS_PSEUDO_ELEMENT_VT_ROOT) {
 		if (compound->pseudo_name != NULL &&
-		    (engine->vt_name == NULL || !vm_string_equal(compound->pseudo_name, engine->vt_name)))
+		    (engine->work.vt_name == NULL || !vm_string_equal(compound->pseudo_name, engine->work.vt_name)))
 			return 0;
 		for (index = 0; index < (size_t)compound->pseudo_class_count; index++) {
 			size_t other;
 
-			for (other = 0; other < (size_t)engine->vt_class_count; other++) {
-				if (vm_string_equal(compound->pseudo_classes[index], engine->vt_classes[other]))
+			for (other = 0; other < (size_t)engine->work.vt_class_count; other++) {
+				if (vm_string_equal(compound->pseudo_classes[index], engine->work.vt_classes[other]))
 					break;
 			}
-			if (other == (size_t)engine->vt_class_count)
+			if (other == (size_t)engine->work.vt_class_count)
 				return 0;
 		}
 	}
@@ -6504,8 +7232,8 @@ cascade_simple_matches(
 	int error;
 
 	/* The host of the sheet's tree is featureless: only :host, :scope and the lists that hold them can match it. */
-	if (!engine->scope_any && engine->sheet_scope != NULL && element != engine->scope_bypass &&
-	    dom_shadow_host(engine->sheet_scope) == element) {
+	if (!engine->work.scope_any && engine->work.sheet_scope != NULL && element != engine->work.scope_bypass &&
+	    dom_shadow_host(engine->work.sheet_scope) == element) {
 		if (simple->kind != CSS_SIMPLE_PSEUDO_CLASS)
 			return 0;
 		if (simple->pseudo != CSS_PSEUDO_HOST && simple->pseudo != CSS_PSEUDO_HOST_FN && simple->pseudo != CSS_PSEUDO_HOST_CONTEXT &&
@@ -6578,7 +7306,7 @@ cascade_simple_matches(
 		return matches;
 	case CSS_SIMPLE_PSEUDO_ELEMENT:
 		/* A pseudo-element matches while its own style is computed. */
-		return simple->pseudo == engine->pseudo_wanted;
+		return simple->pseudo == engine->work.pseudo_wanted;
 	default:
 		return 0;
 	}
@@ -6782,7 +7510,7 @@ cascade_pseudo_class(
 	int error;
 
 	/* Matching as if every place were wanted: what depends on places (in :has(), and in a :not() that asks of places, too) holds. */
-	if (engine->optimistic) {
+	if (engine->work.optimistic) {
 		switch (simple->pseudo) {
 		case CSS_PSEUDO_FIRST_CHILD:
 		case CSS_PSEUDO_LAST_CHILD:
@@ -6817,26 +7545,26 @@ cascade_pseudo_class(
 	case CSS_PSEUDO_SCOPE:
 	case CSS_PSEUDO_SCOPE_NEST:
 		/* The scope's root inside @scope, the root element elsewhere. */
-		if (engine->scope_root != NULL)
-			return element == engine->scope_root;
+		if (engine->work.scope_root != NULL)
+			return element == engine->work.scope_root;
 		return element->node.parent != NULL && element->node.parent->type == DOM_DOCUMENT;
 	case CSS_PSEUDO_HOST:
 	case CSS_PSEUDO_HOST_FN:
 	case CSS_PSEUDO_HOST_CONTEXT:
 		return cascade_host_matches(engine, element, simple);
 	case CSS_PSEUDO_FIRST_CHILD:
-		if (element == engine->copy_root)
+		if (element == engine->work.copy_root)
 			return 1;
 		cascade_children_note(engine, element, DOM_NODE_PLACE_FIRST);
 		return cascade_previous_element(element) == NULL && element->node.parent != NULL && element->node.parent->type != DOM_DOCUMENT;
 	case CSS_PSEUDO_LAST_CHILD:
-		if (element == engine->copy_root)
+		if (element == engine->work.copy_root)
 			return 1;
 		cascade_children_note(engine, element, DOM_NODE_PLACE_LAST);
 		return cascade_next_element(element) == NULL && element->node.parent != NULL && element->node.parent->type != DOM_DOCUMENT;
 	case CSS_PSEUDO_ONLY_CHILD:
 		cascade_children_note(engine, element, DOM_NODE_PLACE_FIRST | DOM_NODE_PLACE_LAST);
-		return element == engine->copy_root || (cascade_previous_element(element) == NULL && cascade_next_element(element) == NULL);
+		return element == engine->work.copy_root || (cascade_previous_element(element) == NULL && cascade_next_element(element) == NULL);
 	case CSS_PSEUDO_LANG:
 		/* The nearest declared language controls both this element and its descendants. */
 		matches = cascade_language(element, simple->value);
@@ -6870,9 +7598,9 @@ cascade_pseudo_class(
 		/* Script-visible matching is intentionally always unvisited. */
 		if (simple->pseudo == CSS_PSEUDO_ANY_LINK)
 			return 1;
-		if (!engine->visited_pass) {
+		if (!engine->work.visited_pass) {
 			/* The visited pass may match it otherwise, and give another color (cascade_paint_color). */
-			engine->visited_looked = 1;
+			engine->work.visited_looked = 1;
 			return simple->pseudo == CSS_PSEUDO_LINK;
 		}
 
@@ -7011,9 +7739,9 @@ cascade_has(
 	cascade_children_note(engine, element, DOM_NODE_HAS_ASKED);
 
 	/* What the elements it looks at ask of their places does not style them (a change among them is traced by cascade_has_invalidate). */
-	engine->children_quiet++;
+	engine->work.children_quiet++;
 	matches = cascade_has_look(engine, element, simple);
-	engine->children_quiet--;
+	engine->work.children_quiet--;
 	return matches;
 }
 
@@ -7224,7 +7952,7 @@ cascade_nth(
 
 	/* The places before and after the element (1 for the first); the top of a copy stands alone. */
 	place = 1;
-	for (node = element != engine->copy_root ? element->node.previous : NULL; node != NULL; node = node->previous) {
+	for (node = element != engine->work.copy_root ? element->node.previous : NULL; node != NULL; node = node->previous) {
 		if (node->type != DOM_ELEMENT)
 			continue;
 		other = (struct dom_element *)node;
@@ -7236,7 +7964,7 @@ cascade_nth(
 
 	/* The places after it, counted the same way. */
 	after = 1;
-	for (node = element != engine->copy_root ? element->node.next : NULL; node != NULL; node = node->next) {
+	for (node = element != engine->work.copy_root ? element->node.next : NULL; node != NULL; node = node->next) {
 		if (node->type != DOM_ELEMENT)
 			continue;
 		other = (struct dom_element *)node;
@@ -7393,7 +8121,7 @@ cascade_class_atoms(
 	int error;
 
 	/* Grows the table when adding would fill more than half of it. */
-	if ((engine->class_count + 1U) * 2U > engine->class_capacity) {
+	if ((engine->home->class_count + 1U) * 2U > engine->home->class_capacity) {
 		error = cascade_class_grow(engine);
 		if (error != 0)
 			return error;
@@ -7402,13 +8130,13 @@ cascade_class_atoms(
 	/* A string met before has its atoms. */
 	slot = cascade_class_slot(engine, classes);
 	if (slot->flags != 0) {
-		*atoms = engine->class_atoms.items == NULL ? NULL : (struct vm_string *const *)engine->class_atoms.items + slot->start;
+		*atoms = engine->home->class_atoms.items == NULL ? NULL : (struct vm_string *const *)engine->home->class_atoms.items + slot->start;
 		*count = slot->count;
 		return 0;
 	}
 
 	/* Otherwise each whitespace-separated word's atom, when a sheet made one, joins the run. */
-	first = (uint32_t)engine->class_atoms.count;
+	first = (uint32_t)engine->home->class_atoms.count;
 	start = 0;
 	while (start < classes->length) {
 		/* Skips whitespace before the word. */
@@ -7419,22 +8147,22 @@ cascade_class_atoms(
 		}
 
 		/* Copies the word's characters up to the next whitespace. */
-		wb_units_clear(&engine->word);
+		wb_units_clear(&engine->work.word);
 		end = start;
 		while (end < classes->length) {
 			unit = vm_string_at(classes, end);
 			if (unit == ' ' || unit == '\t' || unit == '\n' || unit == '\f' || unit == '\r')
 				break;
-			error = wb_units_append(&engine->word, &unit, 1);
+			error = wb_units_append(&engine->work.word, &unit, 1);
 			if (error != 0)
 				return ENOMEM;
 			end++;
 		}
 
 		/* The word's atom, when some sheet named it. */
-		atom = vm_atom_find_units(engine->heap, engine->word.data, engine->word.length);
+		atom = vm_atom_find_units(engine->heap, engine->work.word.data, engine->work.word.length);
 		if (atom != NULL) {
-			error = wb_vector_push(&engine->class_atoms, &atom);
+			error = wb_vector_push(&engine->home->class_atoms, &atom);
 			if (error != 0)
 				return ENOMEM;
 		}
@@ -7445,14 +8173,14 @@ cascade_class_atoms(
 
 	/* The engine's copy of the characters, which later strings are compared with. */
 	characters = cascade_class_text(classes, &bytes);
-	if (bytes > UINT32_MAX - engine->class_text.length) {
-		engine->class_atoms.count = first;
+	if (bytes > UINT32_MAX - engine->home->class_text.length) {
+		engine->home->class_atoms.count = first;
 		return ENOMEM;
 	}
-	slot->text = (uint32_t)engine->class_text.length;
-	error = wb_buffer_append(&engine->class_text, characters, bytes);
+	slot->text = (uint32_t)engine->home->class_text.length;
+	error = wb_buffer_append(&engine->home->class_text, characters, bytes);
 	if (error != 0) {
-		engine->class_atoms.count = first;
+		engine->home->class_atoms.count = first;
 		return ENOMEM;
 	}
 
@@ -7461,11 +8189,11 @@ cascade_class_atoms(
 	slot->length = classes->length;
 	slot->flags = cascade_class_flags(classes);
 	slot->start = first;
-	slot->count = (uint32_t)engine->class_atoms.count - first;
-	engine->class_count++;
+	slot->count = (uint32_t)engine->home->class_atoms.count - first;
+	engine->home->class_count++;
 
 	/* Succeeded: reports the run. */
-	*atoms = engine->class_atoms.items == NULL ? NULL : (struct vm_string *const *)engine->class_atoms.items + first;
+	*atoms = engine->home->class_atoms.items == NULL ? NULL : (struct vm_string *const *)engine->home->class_atoms.items + first;
 	*count = slot->count;
 	return 0;
 }
@@ -7521,19 +8249,19 @@ cascade_class_slot(
 
 	/* Probes linearly from the characters' hash. */
 	hash = vm_string_hash(classes);
-	index = cascade_class_home(engine->class_capacity, hash);
+	index = cascade_class_home(engine->home->class_capacity, hash);
 	for (;;) {
-		slot = &engine->class_table[index];
+		slot = &engine->home->class_table[index];
 		if (slot->flags == 0)
 			return slot;
 
 		/* The same characters, whichever string held them. */
 		if (slot->hash == hash && slot->length == classes->length && slot->flags == flags &&
-		    (bytes == 0 || memcmp(engine->class_text.data + slot->text, characters, bytes) == 0))
+		    (bytes == 0 || memcmp(engine->home->class_text.data + slot->text, characters, bytes) == 0))
 			return slot;
 
 		/* The next slot of the probe. */
-		index = (index + 1U) & (engine->class_capacity - 1U);
+		index = (index + 1U) & (engine->home->class_capacity - 1U);
 	}
 }
 
@@ -7551,15 +8279,15 @@ cascade_class_grow(
 	size_t home;
 
 	/* Takes the larger, empty table. */
-	old = engine->class_table;
-	old_capacity = engine->class_capacity;
-	engine->class_capacity = old_capacity * 2U;
-	if (engine->class_capacity < 256U)
-		engine->class_capacity = 256U;
-	engine->class_table = calloc(engine->class_capacity, sizeof(*engine->class_table));
-	if (engine->class_table == NULL) {
-		engine->class_table = old;
-		engine->class_capacity = old_capacity;
+	old = engine->home->class_table;
+	old_capacity = engine->home->class_capacity;
+	engine->home->class_capacity = old_capacity * 2U;
+	if (engine->home->class_capacity < 256U)
+		engine->home->class_capacity = 256U;
+	engine->home->class_table = calloc(engine->home->class_capacity, sizeof(*engine->home->class_table));
+	if (engine->home->class_table == NULL) {
+		engine->home->class_table = old;
+		engine->home->class_capacity = old_capacity;
 		return ENOMEM;
 	}
 
@@ -7567,10 +8295,10 @@ cascade_class_grow(
 	for (index = 0; index < old_capacity; index++) {
 		if (old[index].flags == 0)
 			continue;
-		home = cascade_class_home(engine->class_capacity, old[index].hash);
-		while (engine->class_table[home].flags != 0)
-			home = (home + 1U) & (engine->class_capacity - 1U);
-		engine->class_table[home] = old[index];
+		home = cascade_class_home(engine->home->class_capacity, old[index].hash);
+		while (engine->home->class_table[home].flags != 0)
+			home = (home + 1U) & (engine->home->class_capacity - 1U);
+		engine->home->class_table[home] = old[index];
 	}
 
 	/* The old table is no longer needed. */
@@ -9556,11 +10284,11 @@ cascade_selector_parent(
 	struct dom_node *parent;
 
 	parent = element->node.parent;
-	if (parent == NULL || element == engine->copy_root)
+	if (parent == NULL || element == engine->work.copy_root)
 		return NULL;
 	if (parent->type == DOM_ELEMENT)
 		return (struct dom_element *)parent;
-	if (!engine->scope_any && engine->sheet_scope != NULL && parent == engine->sheet_scope)
+	if (!engine->work.scope_any && engine->work.sheet_scope != NULL && parent == engine->work.sheet_scope)
 		return dom_shadow_host(parent);
 	return NULL;
 }
@@ -9658,7 +10386,7 @@ cascade_part_host(
 			return NULL;
 
 		/* The host is in the sheet's tree: the names must all be among the visible ones. */
-		if (engine->scope_any || cascade_tree_scope(host) == engine->sheet_scope) {
+		if (engine->work.scope_any || cascade_tree_scope(host) == engine->work.sheet_scope) {
 			for (index = 0; index < wanted_count; index++) {
 				found = 0;
 				for (other = 0; other < visible_count; other++) {
@@ -9719,17 +10447,17 @@ cascade_host_matches(
 	struct dom_node *parent;
 	int matches;
 
-	if (engine->sheet_scope == NULL || dom_shadow_host(engine->sheet_scope) != element)
+	if (engine->work.sheet_scope == NULL || dom_shadow_host(engine->work.sheet_scope) != element)
 		return 0;
 	if (simple->pseudo == CSS_PSEUDO_HOST)
 		return 1;
 
 	/* The argument is matched against the host (or, for :host-context(), against it and its ancestors, across shadow trees). */
-	saved = engine->scope_bypass;
+	saved = engine->work.scope_bypass;
 	matches = 0;
 	current = element;
 	while (current != NULL && !matches) {
-		engine->scope_bypass = current;
+		engine->work.scope_bypass = current;
 		matches = cascade_any_matches(engine, current, simple);
 		if (simple->pseudo == CSS_PSEUDO_HOST_FN)
 			break;
@@ -9740,7 +10468,7 @@ cascade_host_matches(
 		else if (parent != NULL && dom_shadow_host(parent) != NULL)
 			current = dom_shadow_host(parent);
 	}
-	engine->scope_bypass = saved;
+	engine->work.scope_bypass = saved;
 	return matches;
 }
 
@@ -9771,12 +10499,12 @@ cascade_shadow_matches(
 	/* The simple selectors after the pseudo-element are about the subject itself. */
 	compound = &selector->compounds[index];
 	simple = &compound->simples[part];
-	saved = engine->scope_bypass;
-	engine->scope_bypass = element;
+	saved = engine->work.scope_bypass;
+	engine->work.scope_bypass = element;
 	matches = 1;
 	for (at = part + 1U; at < compound->count && matches; at++)
 		matches = cascade_simple_matches(engine, element, &compound->simples[at]);
-	engine->scope_bypass = saved;
+	engine->work.scope_bypass = saved;
 	if (!matches || index >= 16U)
 		return 0;
 
@@ -9785,13 +10513,13 @@ cascade_shadow_matches(
 		host = cascade_part_host(engine, element, simple->value);
 	} else {
 		host = dom_slot_of(&element->node);
-		if (host != NULL && !engine->scope_any && cascade_tree_scope(host) != engine->sheet_scope)
+		if (host != NULL && !engine->work.scope_any && cascade_tree_scope(host) != engine->work.sheet_scope)
 			host = NULL;
-		saved_scope = engine->sheet_scope;
+		saved_scope = engine->work.sheet_scope;
 		for (item = 0; host != NULL && item < simple->argument_count; item++) {
-			engine->sheet_scope = cascade_tree_scope(element);
+			engine->work.sheet_scope = cascade_tree_scope(element);
 			matches = cascade_selector_matches(engine, element, &simple->arguments[item], simple->arguments[item].count - 1U, NULL);
-			engine->sheet_scope = saved_scope;
+			engine->work.sheet_scope = saved_scope;
 			if (matches)
 				break;
 		}
@@ -9820,7 +10548,7 @@ cascade_children_note(
 	struct dom_node *parent;
 
 	/* Nothing is recorded while matching as if every place were wanted, or for a script's query. */
-	if (engine->optimistic || engine->children_quiet)
+	if (engine->work.optimistic || engine->work.children_quiet)
 		return;
 	if ((element->node.flags & flags) != flags)
 		cascade_children_keep(engine, &element->node, flags);
@@ -9839,7 +10567,7 @@ cascade_children_note_parent(
 	uint32_t flags)
 {
 	/* Nothing is recorded while matching as if every place were wanted, or for a script's query. */
-	if (engine->optimistic || engine->children_quiet)
+	if (engine->work.optimistic || engine->work.children_quiet)
 		return;
 	if ((parent->flags & flags) != flags)
 		cascade_children_keep(engine, parent, flags);
@@ -9852,13 +10580,13 @@ cascade_children_keep(
 	struct dom_node *node,
 	uint32_t flags)
 {
-	if (engine->children_keeping && engine->children_kept_count < CASCADE_CHILDREN_KEPT) {
-		engine->children_kept[engine->children_kept_count].node = node;
-		engine->children_kept[engine->children_kept_count].flags = flags;
-		engine->children_kept_count++;
+	if (engine->work.children_keeping && engine->work.children_kept_count < CASCADE_CHILDREN_KEPT) {
+		engine->work.children_kept[engine->work.children_kept_count].node = node;
+		engine->work.children_kept[engine->work.children_kept_count].flags = flags;
+		engine->work.children_kept_count++;
 		return;
 	}
-	node->flags |= flags;
+	cascade_node_flags(engine, node, flags);
 }
 
 /*
@@ -10121,11 +10849,11 @@ cascade_apply(
 				cascade_inherit(engine, style, parent, property);
 
 			/* An inherited length is in the parent's zoom: it is scaled to the element's own. */
-			if (parent != NULL && engine->zoom_rel != 1.0f && value->kind == CSS_VALUE_INHERIT) {
+			if (parent != NULL && engine->work.zoom_rel != 1.0f && value->kind == CSS_VALUE_INHERIT) {
 				if (property == CSS_PROP_WIDTH && style->width.unit == CSS_UNIT_PX)
-					style->width.value *= engine->zoom_rel;
+					style->width.value *= engine->work.zoom_rel;
 				if (property == CSS_PROP_HEIGHT && style->height.unit == CSS_UNIT_PX)
-					style->height.value *= engine->zoom_rel;
+					style->height.value *= engine->work.zoom_rel;
 			}
 			return;
 		}
@@ -10138,13 +10866,13 @@ cascade_apply(
 
 		/* The initial size is medium, a keyword: sized in the element's zoom like a declared medium. */
 		if (property == CSS_PROP_FONT_SIZE)
-			style->font_size *= engine->zoom_eff;
+			style->font_size *= engine->work.zoom_eff;
 
 		/* The initial medium widths of the borders and the outline are lengths in the element's zoom too. */
 		if (property >= CSS_PROP_BORDER_TOP_WIDTH && property <= CSS_PROP_BORDER_LEFT_WIDTH)
-			style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] = 3.0f * engine->zoom_eff;
+			style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] = 3.0f * engine->work.zoom_eff;
 		if (property == CSS_PROP_OUTLINE_WIDTH)
-			style->outline_width = 3.0f * engine->zoom_eff;
+			style->outline_width = 3.0f * engine->work.zoom_eff;
 
 		/* The initial family is the UA's default, the serif generic. */
 		if (property == CSS_PROP_FONT_FAMILY) {
@@ -10158,7 +10886,7 @@ cascade_apply(
 	/* A sum with anchor functions goes to the property's anchor slot. */
 	if (value->kind == CSS_VALUE_ANCHOR) {
 		cascade_anchor(engine, style, property, value->anchor);
-		style->anchor_tree = engine->apply_tree;
+		style->anchor_tree = engine->work.apply_tree;
 		return;
 	}
 
@@ -10171,7 +10899,7 @@ cascade_apply(
 		style->position_area = value->kind == CSS_VALUE_NUMBER ? (int)value->number : -1;
 		break;
 	case CSS_PROP_POSITION_TRY_FALLBACKS:
-		style->try_tree = engine->apply_tree;
+		style->try_tree = engine->work.apply_tree;
 		style->position_try = NULL;
 		if (value->kind == CSS_VALUE_TRY && value->try_list != NULL)
 			style->position_try = cascade_keep(engine, value->try_list, sizeof(*value->try_list));
@@ -10184,12 +10912,12 @@ cascade_apply(
 		break;
 	case CSS_PROP_ANCHOR_NAME:
 		style->anchor_names = NULL;
-		style->anchor_names_tree = engine->apply_tree;
+		style->anchor_names_tree = engine->work.apply_tree;
 		if (value->kind == CSS_VALUE_ANCHOR_NAMES)
 			style->anchor_names = cascade_keep(engine, value->anchor_names, sizeof(*value->anchor_names));
 		break;
 	case CSS_PROP_ANCHOR_SCOPE:
-		style->anchor_scope_tree = engine->apply_tree;
+		style->anchor_scope_tree = engine->work.apply_tree;
 		style->anchor_scope = NULL;
 		style->anchor_scope_all = value->kind == CSS_VALUE_KEYWORD && value->keyword == 1;
 		if (value->kind == CSS_VALUE_ANCHOR_NAMES)
@@ -10198,7 +10926,7 @@ cascade_apply(
 	case CSS_PROP_POSITION_ANCHOR:
 		style->position_anchor = value->keyword == 1 ? value->ident : NULL;
 		style->position_anchor_kind = value->keyword == 0 ? 2 : value->keyword == 3 ? 1 : 0;
-		style->anchor_tree = engine->apply_tree;
+		style->anchor_tree = engine->work.apply_tree;
 		break;
 	case CSS_PROP_VIEW_TRANSITION_NAME:
 		style->view_transition_name = value->keyword == 2 ? value->ident : NULL;
@@ -10430,7 +11158,7 @@ cascade_apply(
 				style->line_height.offset = 0;
 			}
 		}
-		engine->line_px = cascade_line_pixels(style);
+		engine->work.line_px = cascade_line_pixels(style);
 
 		break;
 	case CSS_PROP_TEXT_ALIGN:
@@ -11778,8 +12506,8 @@ cascade_line_names(
 
 	/* A copy kept before with the same names. */
 	lines = CSS_TRACKS + 1U;
-	for (index = 0; index < engine->kept_names.count; index++) {
-		kept = wb_vector_at(&engine->kept_names, index);
+	for (index = 0; index < engine->home->kept_names.count; index++) {
+		kept = wb_vector_at(&engine->home->kept_names, index);
 		if (memcmp(*kept, value->tracks->names, lines * sizeof(**kept)) == 0)
 			return *kept;
 	}
@@ -11789,7 +12517,7 @@ cascade_line_names(
 	if (copy == NULL)
 		return NULL;
 	memcpy(copy, value->tracks->names, lines * sizeof(*copy));
-	error = wb_vector_push(&engine->kept_names, &copy);
+	error = wb_vector_push(&engine->home->kept_names, &copy);
 	if (error != 0)
 		return NULL;
 
@@ -12378,7 +13106,7 @@ cascade_animation_clocked(
 
 	/* The alternate cascade for a visited link is thrown away but its color, so it takes no part in the clock. */
 	*got = 0;
-	if (engine->visited_pass)
+	if (engine->work.visited_pass)
 		return 1;
 	work = malloc(3U * sizeof(*work));
 	if (work == NULL)
@@ -12700,7 +13428,12 @@ cascade_animation(
 
 	/* The clocks the element has for the names. */
 	clocks = pseudo == CSS_PSEUDO_ELEMENT_NONE && element != NULL && engine->motions != NULL;
-	if (clocks && !engine->visited_pass && css_motions_animation_names(engine->motions, element, names, count) != 0)
+	if (clocks && engine->work.ahead) {
+		/* The page's clocks are the motions' to read and write: a lane gives the style up and goes on without them. */
+		cascade_stop(engine, CSS_STOP_CLOCK);
+		clocks = 0;
+	}
+	if (clocks && !engine->work.visited_pass && css_motions_animation_names(engine->motions, element, names, count) != 0)
 		clocks = 0;
 	for (index = 0; index < count; index++) {
 		if (rules[index] == NULL)
@@ -13217,14 +13950,14 @@ cascade_background_work(
 	const struct css_style *style)
 {
 	/* The first call: the lists as the style has them now. */
-	if (!engine->bg_pending) {
+	if (!engine->work.bg_pending) {
 		if (style->background_more != NULL)
-			memcpy(&engine->bg_work, style->background_more, sizeof(engine->bg_work));
+			memcpy(&engine->work.bg_work, style->background_more, sizeof(engine->work.bg_work));
 		else
-			cascade_background_fields(style, &engine->bg_work);
-		engine->bg_pending = 1;
+			cascade_background_fields(style, &engine->work.bg_work);
+		engine->work.bg_pending = 1;
 	}
-	return &engine->bg_work;
+	return &engine->work.bg_work;
 }
 
 /* Makes the style keep the lists the declarations applied to it ended with (nothing happens when none touched them). */
@@ -13234,10 +13967,10 @@ cascade_background_flush(
 	struct css_style *style)
 {
 	/* No declaration needed the lists. */
-	if (!engine->bg_pending)
+	if (!engine->work.bg_pending)
 		return;
-	engine->bg_pending = 0;
-	cascade_background_finish(engine, style, &engine->bg_work);
+	engine->work.bg_pending = 0;
+	cascade_background_finish(engine, style, &engine->work.bg_work);
 }
 
 /*
@@ -13261,7 +13994,7 @@ cascade_background(
 	int index;
 
 	/* One layer, with no list to keep: only the style's own field changes. */
-	if (value->kind != CSS_VALUE_LAYERS && style->background_more == NULL && !engine->bg_pending) {
+	if (value->kind != CSS_VALUE_LAYERS && style->background_more == NULL && !engine->work.bg_pending) {
 		cascade_background_item(engine, style, property, value);
 		return;
 	}
@@ -13311,7 +14044,7 @@ cascade_background_inherit(
 	int index;
 
 	/* Neither has a list to keep: the fields copied are all there is. */
-	if (style->background_more == NULL && !engine->bg_pending && parent->background_more == NULL)
+	if (style->background_more == NULL && !engine->work.bg_pending && parent->background_more == NULL)
 		return;
 
 	/* Both sets of lists. */
@@ -13455,14 +14188,14 @@ cascade_animation_work(
 	const struct css_style *style)
 {
 	/* The first call: the lists as the style has them now. */
-	if (!engine->anim_pending) {
+	if (!engine->work.anim_pending) {
 		if (style->animation_more != NULL)
-			memcpy(&engine->anim_work, style->animation_more, sizeof(engine->anim_work));
+			memcpy(&engine->work.anim_work, style->animation_more, sizeof(engine->work.anim_work));
 		else
-			cascade_animation_fields(style, &engine->anim_work);
-		engine->anim_pending = 1;
+			cascade_animation_fields(style, &engine->work.anim_work);
+		engine->work.anim_pending = 1;
 	}
-	return &engine->anim_work;
+	return &engine->work.anim_work;
 }
 
 /* Makes the style keep the lists the declarations applied to it ended with (nothing happens when none touched them). */
@@ -13475,14 +14208,14 @@ cascade_animation_flush(
 	int several;
 
 	/* No declaration needed the lists. */
-	if (!engine->anim_pending)
+	if (!engine->work.anim_pending)
 		return;
-	engine->anim_pending = 0;
+	engine->work.anim_pending = 0;
 
 	/* Whether any list has more than one entry. */
 	several = 0;
 	for (list = 0; list < CSS_ANIM_LISTS; list++) {
-		if (engine->anim_work.count[list] > 1)
+		if (engine->work.anim_work.count[list] > 1)
 			several = 1;
 	}
 	style->animation_more = NULL;
@@ -13490,7 +14223,7 @@ cascade_animation_flush(
 		return;
 
 	/* The engine keeps one copy for each different content (when memory runs out, only the first animation is kept). */
-	style->animation_more = cascade_keep(engine, &engine->anim_work, sizeof(engine->anim_work));
+	style->animation_more = cascade_keep(engine, &engine->work.anim_work, sizeof(engine->work.anim_work));
 }
 
 /*
@@ -13512,7 +14245,7 @@ cascade_animation_list_apply(
 	int index;
 
 	/* One animation, with no list to keep: only the style's own field changes. */
-	if (value->kind != CSS_VALUE_LAYERS && style->animation_more == NULL && !engine->anim_pending) {
+	if (value->kind != CSS_VALUE_LAYERS && style->animation_more == NULL && !engine->work.anim_pending) {
 		cascade_animation_item(style, property, value);
 		return;
 	}
@@ -13558,7 +14291,7 @@ cascade_animation_inherit(
 	int index;
 
 	/* Neither has a list to keep: the field copied is all there is. */
-	if (style->animation_more == NULL && !engine->anim_pending && parent->animation_more == NULL)
+	if (style->animation_more == NULL && !engine->work.anim_pending && parent->animation_more == NULL)
 		return;
 
 	/* Both sets of lists. */
@@ -13950,21 +14683,21 @@ cascade_gradient(
 			stop->position *= font_size;
 			stop->unit = CSS_GRADIENT_AT_PX;
 		} else if (stop->unit == CSS_GRADIENT_AT_PX) {
-			stop->position *= engine->zoom_eff;
+			stop->position *= engine->work.zoom_eff;
 		}
 	}
 
 	/* Each radius: the pixels scaled, the ems added as pixels. */
 	for (index = 0; index < 2U; index++) {
 		length = &resolved.radius[index];
-		length->pixels = length->pixels * engine->zoom_eff + length->ems * font_size;
+		length->pixels = length->pixels * engine->work.zoom_eff + length->ems * font_size;
 		length->ems = 0.0f;
 	}
 
 	/* Each coordinate of the center, the same way. */
 	for (index = 0; index < 2U; index++) {
 		length = &resolved.at[index];
-		length->pixels = length->pixels * engine->zoom_eff + length->ems * font_size;
+		length->pixels = length->pixels * engine->work.zoom_eff + length->ems * font_size;
 		length->ems = 0.0f;
 	}
 
@@ -14026,7 +14759,7 @@ cascade_kept_grow(
 	size_t index;
 
 	/* The larger, empty table. */
-	capacity = engine->kept_capacity * 2U;
+	capacity = engine->home->kept_capacity * 2U;
 	if (capacity < 256U)
 		capacity = 256U;
 	table = calloc(capacity, sizeof(*table));
@@ -14034,15 +14767,15 @@ cascade_kept_grow(
 		return ENOMEM;
 
 	/* The entries, each to the free place it probes to. */
-	for (index = 0; index < engine->kept_capacity; index++) {
-		if (engine->kept_table[index].data == NULL)
+	for (index = 0; index < engine->home->kept_capacity; index++) {
+		if (engine->home->kept_table[index].data == NULL)
 			continue;
-		slot = cascade_kept_slot(table, capacity, engine->kept_table[index].hash, engine->kept_table[index].data, engine->kept_table[index].size);
-		*slot = engine->kept_table[index];
+		slot = cascade_kept_slot(table, capacity, engine->home->kept_table[index].hash, engine->home->kept_table[index].data, engine->home->kept_table[index].size);
+		*slot = engine->home->kept_table[index];
 	}
-	free(engine->kept_table);
-	engine->kept_table = table;
-	engine->kept_capacity = capacity;
+	free(engine->home->kept_table);
+	engine->home->kept_table = table;
+	engine->home->kept_capacity = capacity;
 	return 0;
 }
 
@@ -14055,9 +14788,9 @@ cascade_arena_take(
 	void *piece;
 
 	/* The bytes, counted only when they were given. */
-	piece = wb_arena_alloc(&engine->arena, size);
+	piece = wb_arena_alloc(&engine->home->arena, size);
 	if (piece != NULL)
-		engine->stat_arena += size;
+		engine->home->stat_arena += size;
 	return piece;
 }
 
@@ -14074,8 +14807,8 @@ cascade_keep(
 
 	/* A copy kept before with the same bytes. */
 	hash = cascade_kept_hash(data, size);
-	if (engine->kept_capacity != 0) {
-		slot = cascade_kept_slot(engine->kept_table, engine->kept_capacity, hash, data, size);
+	if (engine->home->kept_capacity != 0) {
+		slot = cascade_kept_slot(engine->home->kept_table, engine->home->kept_capacity, hash, data, size);
 		if (slot->data != NULL)
 			return slot->data;
 	}
@@ -14087,15 +14820,15 @@ cascade_keep(
 	memcpy(copy, data, size);
 
 	/* A place for it: the table is at most half full. */
-	if ((engine->kept_count + 1U) * 2U > engine->kept_capacity) {
+	if ((engine->home->kept_count + 1U) * 2U > engine->home->kept_capacity) {
 		if (cascade_kept_grow(engine) != 0)
 			return NULL;
 	}
-	slot = cascade_kept_slot(engine->kept_table, engine->kept_capacity, hash, copy, size);
+	slot = cascade_kept_slot(engine->home->kept_table, engine->home->kept_capacity, hash, copy, size);
 	slot->data = copy;
 	slot->size = size;
 	slot->hash = hash;
-	engine->kept_count++;
+	engine->home->kept_count++;
 
 	/* Succeeded: the copy lives as long as the engine. */
 	return copy;
@@ -14261,8 +14994,8 @@ cascade_keep_areas(
 	int error;
 
 	/* A copy kept before with the same cells. */
-	for (index = 0; index < engine->kept_areas.count; index++) {
-		kept = wb_vector_at(&engine->kept_areas, index);
+	for (index = 0; index < engine->home->kept_areas.count; index++) {
+		kept = wb_vector_at(&engine->home->kept_areas, index);
 		if (memcmp(*kept, areas, sizeof(*areas)) == 0)
 			return *kept;
 	}
@@ -14272,7 +15005,7 @@ cascade_keep_areas(
 	if (copy == NULL)
 		return NULL;
 	memcpy(copy, areas, sizeof(*copy));
-	error = wb_vector_push(&engine->kept_areas, &copy);
+	error = wb_vector_push(&engine->home->kept_areas, &copy);
 	if (error != 0)
 		return NULL;
 
@@ -14484,44 +15217,44 @@ cascade_length(
 	/* Each unit's size in pixels. */
 	switch (value->unit) {
 	case CSS_DUNIT_PX:
-		length.value = value->number * engine->zoom_eff;
+		length.value = value->number * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_EM:
 		length.value = value->number * font_size;
 		break;
 	case CSS_DUNIT_REM:
-		length.value = value->number * engine->root_font_size / engine->root_zoom * engine->zoom_eff;
+		length.value = value->number * engine->root_font_size / engine->root_zoom * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_EX:
 		length.value = value->number * font_size * 0.5f;
 		break;
 	case CSS_DUNIT_LH:
-		length.value = value->number * engine->line_px;
+		length.value = value->number * engine->work.line_px;
 		break;
 	case CSS_DUNIT_RLH:
-		length.value = value->number * engine->root_line_px / engine->root_zoom * engine->zoom_eff;
+		length.value = value->number * engine->root_line_px / engine->root_zoom * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_PERCENT:
 		length.value = value->number;
 		length.unit = CSS_UNIT_PERCENT;
 		break;
 	case CSS_DUNIT_PT:
-		length.value = value->number * 96.0f / 72.0f * engine->zoom_eff;
+		length.value = value->number * 96.0f / 72.0f * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_PC:
-		length.value = value->number * 16.0f * engine->zoom_eff;
+		length.value = value->number * 16.0f * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_IN:
-		length.value = value->number * 96.0f * engine->zoom_eff;
+		length.value = value->number * 96.0f * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_CM:
-		length.value = value->number * 96.0f / 2.54f * engine->zoom_eff;
+		length.value = value->number * 96.0f / 2.54f * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_MM:
-		length.value = value->number * 96.0f / 25.4f * engine->zoom_eff;
+		length.value = value->number * 96.0f / 25.4f * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_VW:
-		length.value = value->number * engine->viewport_width / 100.0f * engine->zoom_eff;
+		length.value = value->number * engine->viewport_width / 100.0f * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_CQW:
 		cascade_container(engine, &container_width, &container_height);
@@ -14532,23 +15265,23 @@ cascade_length(
 		length.value = value->number * container_height / 100.0f;
 		break;
 	case CSS_DUNIT_VH:
-		length.value = value->number * engine->viewport_height / 100.0f * engine->zoom_eff;
+		length.value = value->number * engine->viewport_height / 100.0f * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_VI:
-		length.value = value->number * (engine->root_vertical ? engine->viewport_height : engine->viewport_width) / 100.0f * engine->zoom_eff;
+		length.value = value->number * (engine->root_vertical ? engine->viewport_height : engine->viewport_width) / 100.0f * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_VB:
-		length.value = value->number * (engine->root_vertical ? engine->viewport_width : engine->viewport_height) / 100.0f * engine->zoom_eff;
+		length.value = value->number * (engine->root_vertical ? engine->viewport_width : engine->viewport_height) / 100.0f * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_VMIN:
-		length.value = value->number * engine->viewport_width / 100.0f * engine->zoom_eff;
+		length.value = value->number * engine->viewport_width / 100.0f * engine->work.zoom_eff;
 		if (engine->viewport_height < engine->viewport_width)
-			length.value = value->number * engine->viewport_height / 100.0f * engine->zoom_eff;
+			length.value = value->number * engine->viewport_height / 100.0f * engine->work.zoom_eff;
 		break;
 	case CSS_DUNIT_VMAX:
-		length.value = value->number * engine->viewport_width / 100.0f * engine->zoom_eff;
+		length.value = value->number * engine->viewport_width / 100.0f * engine->work.zoom_eff;
 		if (engine->viewport_height > engine->viewport_width)
-			length.value = value->number * engine->viewport_height / 100.0f * engine->zoom_eff;
+			length.value = value->number * engine->viewport_height / 100.0f * engine->work.zoom_eff;
 		break;
 	default:
 		break;
@@ -14596,8 +15329,8 @@ cascade_transforms(
 			}
 			break;
 		case CSS_TRANSFORM_MATRIX:
-			built[index].number[4] *= engine->zoom_eff;
-			built[index].number[5] *= engine->zoom_eff;
+			built[index].number[4] *= engine->work.zoom_eff;
+			built[index].number[5] *= engine->work.zoom_eff;
 			break;
 		default:
 			break;
@@ -14624,22 +15357,22 @@ cascade_font_size(
 
 	/* em and percentages measure the parent's size. */
 	if (value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_PERCENT)
-		return parent_size * value->number / 100.0f * engine->zoom_rel;
+		return parent_size * value->number / 100.0f * engine->work.zoom_rel;
 
 	/* So do a calculation's. */
 	if (value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_CALC && value->calc != NULL) {
-		length = cascade_calc(engine, value->calc, parent_size * engine->zoom_rel);
+		length = cascade_calc(engine, value->calc, parent_size * engine->work.zoom_rel);
 		if (length.unit == CSS_UNIT_PERCENT)
-			return parent_size * engine->zoom_rel * length.value / 100.0f + length.offset;
+			return parent_size * engine->work.zoom_rel * length.value / 100.0f + length.offset;
 		return length.value;
 	}
 
 	/* A keyword is its size at the default size. */
 	if (value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_FONT_KEYWORD)
-		return value->number * engine->zoom_eff;
+		return value->number * engine->work.zoom_eff;
 
 	/* Resolves every other length and accepts only a pixel result (an em is the parent's size in the element's zoom). */
-	length = cascade_length(engine, value, parent_size * engine->zoom_rel);
+	length = cascade_length(engine, value, parent_size * engine->work.zoom_rel);
 	if (length.unit != CSS_UNIT_PX)
 		return parent_size;
 
@@ -15926,7 +16659,7 @@ cascade_name_keyed(
 	error = cascade_element_keys(engine, element, &id, &type);
 	if (error != 0)
 		return 1;
-	classes = engine->class_keys.items;
+	classes = engine->work.class_keys.items;
 
 	/* Compares each key with the id, the type and each class. */
 	for (key = 0; key < subjects->count; key++) {
@@ -15941,7 +16674,7 @@ cascade_name_keyed(
 		}
 
 		/* A class. */
-		for (at = 0; at < engine->class_keys.count; at++) {
+		for (at = 0; at < engine->work.class_keys.count; at++) {
 			if (subjects->keys[key] == classes[at]) {
 				*found = 1;
 				return 0;

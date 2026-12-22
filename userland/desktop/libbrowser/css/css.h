@@ -1855,6 +1855,8 @@ int css_motions_mark(struct css_motions *motions);
 void css_motions_start_pending(struct css_motions *motions);
 /* Whether any transition runs. */
 int css_motions_running(const struct css_motions *motions);
+/* Tells whether the motions have a record of an element (a transition or an animation it has or had); reads only. */
+int css_motions_has(const struct css_motions *motions, const struct dom_element *element);
 /* A layout begins: the records made from now on belong to it. */
 void css_motions_layout_begin(struct css_motions *motions);
 /* The layout is made again (a container's size was not known): forgets the records that layout made. */
@@ -1880,6 +1882,155 @@ int css_motion_style_equal(int channel, const struct css_style *a, const struct 
 /* The value of a timing function (a transition-timing-function item as text) at a progress from 0 to 1. */
 float css_timing_ease(float progress, const char *text);
 int css_engine_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style);
+
+/* Why a cascade run on a lane gave its style up: it met what only the walk that keeps the styles may read or write. */
+enum css_stop {
+	CSS_STOP_NONE,		/* the style is good */
+	CSS_STOP_CONTAINER,	/* a rule under @container, or a container-relative unit (cq*) */
+	CSS_STOP_CLOCK,		/* an @keyframes animation run by the page's clock (css_motions) */
+	CSS_STOP_VISITED,	/* the paint color of a visited link (the page's history) */
+	CSS_STOP_ROOT,		/* the root element (its values are the engine's) */
+	CSS_STOP_RECORD,	/* more node marks than a record holds */
+	CSS_STOP_SUPPRESSED,	/* animations were suppressed on the thread (css_animation_off) */
+	CSS_STOPS
+};
+
+/* How many marks on nodes a record holds. */
+#define CSS_RECORD_FLAGS	16
+
+/* One mark a cascade on a lane would have set on a node (node->flags |= flags). */
+struct css_record_flag {
+	struct dom_node *node;
+	uint32_t flags;
+};
+
+/*
+ * What a cascade leaves for css_engine_commit besides the style.  The caller provides it and the cascade fills it in.
+ *  - flags, flag_count: the marks a lane did not set on nodes (the engine's own cascade sets them at once: count 0)
+ *  - anchor_clear: a lane would have set the element's anchor_last to 0
+ *  - contained, container_missed: a query container's size went into the style / was not known (never set by a lane)
+ *  - stop: CSS_STOP_*; anything but CSS_STOP_NONE means the style is not to be used
+ */
+struct css_cascade_record {
+	struct css_record_flag flags[CSS_RECORD_FLAGS];
+	unsigned flag_count;
+	int anchor_clear;
+	int contained;
+	int container_missed;
+	int stop;
+};
+
+/* What a cascade's parts took, filled in while set (css_engine_set_times, css_lane_set_times): nanoseconds and counts. */
+struct css_cascade_times {
+	uint64_t collect_ns;	/* cascade_collect: the rules matched and the style attribute, both below included */
+	uint64_t candidates_ns;	/* of which: the candidates gathered and sorted, sheet by sheet */
+	uint64_t inline_ns;	/* of which: the style attribute parsed */
+	uint64_t sort_ns;	/* the declarations sorted into cascade order */
+	uint64_t custom_ns;	/* the custom properties and the declarations waiting for them */
+	uint64_t apply_ns;	/* the declarations applied (font first, then the others, the background flushed) */
+	uint64_t tail_ns;	/* the rest of the cascade: colors, try styles, animation, fix-ups, the root's values */
+	uint64_t cascades;	/* cascades run (an element's, a pseudo-element's, a visited pass's) */
+	uint64_t candidates;	/* candidates looked at */
+	uint64_t matches;	/* declarations that applied, before sorting */
+};
+
+struct css_lane;
+
+/*
+ * Gives an element the style the engine keeps for it when it keeps one that is current: copies it into style,
+ * counts a hit, sets what css_engine_computed_contained tells, and logs it (css_engine_style_log_begin).
+ * Returns 1 when it did, 0 when it keeps none that is current (style untouched; no count).
+ * Nothing is given while there is no table, or while animations are suppressed on the thread.
+ */
+int css_engine_kept(struct css_engine *engine, struct dom_element *element, struct css_style *style);
+
+/*
+ * The second half of css_engine_compute, for a style computed for element (by the engine itself or by a lane):
+ *  - counts a computation
+ *  - sets the record's marks on their nodes and the element's anchor_last as the record says
+ *  - applies the page's running transitions (not when record->container_missed)
+ *  - keeps the style or compares it with the one kept, retiring the kept styles of what inherits from it when it
+ *    differs or is new, and the others when the root's values moved
+ *  - tells the changed, painted and restyling functions, and logs it
+ * style is the one computed and is changed in place as css_engine_compute changes it.
+ * Precondition: record->stop is CSS_STOP_NONE; css_engine_kept gave 0 for the element just before.
+ * Returns 0, or ENOMEM (css_motions_apply).
+ */
+int css_engine_commit(struct css_engine *engine, struct dom_element *element, struct css_style *style, const struct css_cascade_record *record);
+
+/*
+ * Tells, writing nothing of the engine's, whether css_engine_commit of a style just computed for element would retire
+ * the kept styles of what inherits from it.
+ *  - 1 when: there is no table; the table has no entry of the element (an entry that is stale is an entry, and is
+ *    compared, as css_engine_commit compares it); the entry's style differs; animations are suppressed; the page's
+ *    motions have a record of the element (css_motions_has); or the style declares a transition (transition-duration
+ *    or transition-delay): a transition may change the style before it is compared
+ *  - 0 when the entry's style is the same
+ * Before comparing it makes style->custom the entry's list when the two lists are equal, as css_engine_commit does
+ * (only style is written).
+ */
+int css_engine_retires(struct css_engine *engine, const struct dom_element *element, struct css_style *style);
+
+/*
+ * Tells whether a style just computed for element may be changed by the page's motions before it is kept: the
+ * element has a record in them (css_motions_has), or the style declares a transition (transition-duration or
+ * transition-delay).  Writes nothing.
+ */
+int css_engine_moves(const struct css_engine *engine, const struct dom_element *element, const struct css_style *style);
+
+/*
+ * The miss half of css_engine_restyle for a style computed ahead into scratch:
+ *  - ENOENT without a table or while animations are suppressed
+ *  - otherwise css_engine_commit, then *style is the style the engine now keeps (ENOENT when it could not keep it)
+ */
+int css_engine_restyle_commit(struct css_engine *engine, struct dom_element *element, struct css_style *scratch, const struct css_cascade_record *record, const struct css_style **style);
+
+/*
+ * Tells whether two computed styles are the same: byte for byte, but for their lists of custom properties, which are
+ * the same when their contents are (a list is made once for its content, but two cascades may have made two).
+ */
+int css_style_equal(const struct css_style *a, const struct css_style *b);
+
+/*
+ * Starts logging every css_engine_kept and css_engine_commit, level 1 into a hash only, level 2 also a line on
+ * standard error per entry.  Level 0 stops; nothing is logged by default.  The count and the hash start from zero.
+ */
+void css_engine_style_log_begin(struct css_engine *engine, int level);
+
+/* Stops logging and gives how many entries were logged and their hash (64-bit FNV-1a; 0 entries: the offset basis). */
+void css_engine_style_log_end(struct css_engine *engine, uint64_t *entries, uint64_t *hash);
+
+/* Sets where the engine's own cascades add their times (NULL: none, the default). */
+void css_engine_set_times(struct css_engine *engine, struct css_cascade_times *times);
+
+/*
+ * Opens a lane of an engine: a view of the engine whose cascades (css_lane_cascade) write nothing of the engine's
+ * but its shared tables of values (through the engine) and keep their working state to themselves.
+ * Preconditions:
+ *  - called on the thread that uses the engine, with no computation of the engine under way
+ *  - the engine is not changed but through the lane until css_lane_close
+ * Returns 0, or ENOMEM.
+ */
+int css_lane_open(struct css_engine *engine, struct css_lane **lane);
+
+/*
+ * Closes a lane.  Returns 0, or EINVAL when the lane changed a field of the engine it copied: a fault of the engine,
+ * told on standard error once per lane ("css-lane: shared state written at offset N"); what the lane computed is then
+ * not to be used.  Only the fields are checked, not what they point to.  A NULL lane is nothing to close (0).
+ */
+int css_lane_close(struct css_lane *lane);
+
+/*
+ * Computes an element's style from the cascade and its parent's style (never NULL: a lane does not compute the root),
+ * as css_engine_compute would compute it, but neither keeps it nor tells anyone.  What it would have changed outside
+ * the style goes into record, and what it could not compute without reading or writing what only the walk that keeps
+ * the styles may, gives it up (record->stop).
+ * Returns 0 (record->stop telling whether the style is good), or ENOMEM.
+ */
+int css_lane_cascade(struct css_lane *lane, struct dom_element *element, const struct css_style *parent, struct css_style *style, struct css_cascade_record *record);
+
+/* Sets where the lane's cascades add their times (NULL: none, the default). */
+void css_lane_set_times(struct css_lane *lane, struct css_cascade_times *times);
 /*
  * Computes the style of an element shown in a copy of the subtree under root (root itself or below it), as an
  * SVG <use> shows the element it names: the selectors see no parent and no sibling of root, it inherits from the

@@ -1398,6 +1398,21 @@ css_motions_cascade_style(
 	return copied;
 }
 
+/* Tells whether the motions have a record of an element (a transition or an animation it has or had); reads only. */
+int
+css_motions_has(
+	const struct css_motions *motions,
+	const struct dom_element *element)
+{
+	const struct motion_record *record;
+
+	/* The record of the element, if the table has one. */
+	record = motion_find(motions, element);
+
+	/* Whether there is one. */
+	return record != NULL;
+}
+
 /* Whether any transition runs, or an animation whose values move. */
 int
 css_motions_running(
