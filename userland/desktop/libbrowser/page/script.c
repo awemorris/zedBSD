@@ -537,7 +537,7 @@ page_scan_scripts(
 					error = script_scan_add(use, &src, NET_FETCH_SCRIPT, policy != 0 ? policy : meta, locations, kinds, policies, &known);
 				}
 				if (error == 0)
-					error = script_scan_note(count, known, tag_at, 1, cors, locations, offsets, late, modes);
+					error = script_scan_note(count, known, tag_at, PAGE_SCAN_PRELOAD, cors, locations, offsets, late, modes);
 				if (error != 0)
 					break;
 				if (locations->count != count)
@@ -996,6 +996,7 @@ page_prefetched_fill(
 	struct page_script *waiter;
 	struct page_sheet *sheet;
 	struct page_font *font;
+	struct page_modules *modules;
 	struct page *page;
 
 	/* What it brought. */
@@ -1016,6 +1017,10 @@ page_prefetched_fill(
 	entry->font_waiter = NULL;
 	if (font != NULL)
 		page_fonts_preload_end(font, entry);
+	modules = entry->module_waiter;
+	entry->module_waiter = NULL;
+	if (modules != NULL)
+		page_modules_preload_end(modules, entry);
 
 	/* The script that waited goes on at once, as a script whose own fetch ended does. */
 	waiter = entry->waiter;
@@ -1040,6 +1045,7 @@ page_prefetched_cancel(
 	struct page_script *waiter;
 	struct page_sheet *sheet;
 	struct page_font *font;
+	struct page_modules *modules;
 
 	/* No longer on its way; nothing came. */
 	entry->pending = 0;
@@ -1058,6 +1064,10 @@ page_prefetched_cancel(
 	entry->font_waiter = NULL;
 	if (font != NULL)
 		page_fonts_preload_end(font, entry);
+	modules = entry->module_waiter;
+	entry->module_waiter = NULL;
+	if (modules != NULL)
+		page_modules_preload_end(modules, entry);
 
 	/* The script that waited fetches it itself (one that cannot fails at the next checkpoint). */
 	waiter = entry->waiter;

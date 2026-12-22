@@ -6536,6 +6536,10 @@ view_finish_check(
 	if (pending && view_clock() - view->finishing_since < VIEW_SHEETS_WAIT_MS)
 		return;
 
+	/* The modules the parser queued are waited for as they come (each fetch's end walks on). */
+	if (page_modules_fetching(view->finishing))
+		return;
+
 	/* The page and its load, taken from the view (the scripts may start another load). */
 	page = view->finishing;
 	url = view->finishing_url;

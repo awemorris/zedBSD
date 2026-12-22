@@ -379,6 +379,7 @@ page_destroy(
 		free(*url);
 	}
 	wb_vector_release(&page->visited_urls);
+	page_modules_cancel(page);
 	page_scripts_release(page);
 	page_modules_release(page);
 	bind_window_destroy(page->window);
@@ -698,6 +699,12 @@ page_load_end(
 	if (error != 0)
 		return error;
 	wb_buffer_release(&page->parse_source);
+	/* The modules the parser queued are fetched while the document waits for them and its sheets. */
+	if (!page->parse_aborted) {
+		error = page_modules_fetch(page);
+		if (error != 0)
+			return error;
+	}
 	error = page_update_styles(page);
 
 	/* The sheets the document links were taken: the parses begun ahead that none used go. */

@@ -40,17 +40,39 @@ struct page_inline_module {
 	int ran;
 };
 
+/* Where a module fetched ahead is: on its way, come (not yet made into a module), or done with. */
+enum {
+	AHEAD_FLIGHT,
+	AHEAD_ARRIVED,
+	AHEAD_DONE
+};
+
+/* What a walk over the modules a graph loads tells (module_ahead_scan). */
+enum {
+	AHEAD_GO,
+	AHEAD_STOP,
+	AHEAD_WAIT
+};
+
 /* A module the graph is about to load, fetched ahead of it (and parsed, when its text is a module). */
 struct page_module_ahead {
+	struct page_modules *modules;
 	char *url;
+	/* Its place in the order the table was filled in. */
+	size_t order;
+	int state;
+	/* Its request on its way (called back; NULL when none). */
 	struct net_request *request;
 	/* How its fetch ended, and the response it ended with. */
 	int error;
 	struct net_response response;
-	/* What the view fetched ahead answers for it: nothing is fetched or copied here. */
-	int prefetched;
+	/* What the view fetched ahead answers for it (nothing is fetched or copied here), and a preload of the view on its way that it waits for. */
+	const struct page_prefetched *view;
+	struct page_prefetched *preload;
 	/* Its request could not be made: the graph fetches it as it does without this. */
 	int skip;
+	/* The graph fails when it loads it (its fetch, its response or its text). */
+	int failed;
 	/* The graph has read its response. */
 	int taken;
 	/* An inline root, whose text the page already holds. */
@@ -61,7 +83,15 @@ struct page_module_ahead {
 	int trusted;
 	/* The module its text made, which the graph takes instead of making it again. */
 	struct js_module *parsed;
+	/* The entries of what it imports, in the order the graph loads them (struct page_module_ahead *: NULL for one the graph has or fetches itself, &module_ahead_failure where the graph fails). */
+	struct wb_vector children;
+	/* The last walk that met it, and what it told then. */
+	unsigned scan;
+	int scanned;
 };
+
+/* The child of an entry where the graph fails (an import it cannot load). */
+static struct page_module_ahead module_ahead_failure;
 
 static struct bind_window *modules_window(const struct page_modules *m);
 static struct vm_realm *modules_realm(const struct page_modules *m);
@@ -97,8 +127,12 @@ static struct page_module_ahead *module_ahead_find(const struct page_modules *m,
 static void module_ahead_clear(struct page_modules *m);
 static void module_ahead_leave(struct page_modules *m);
 static int module_ahead_root(struct page_modules *m, const struct page_inline_module *entry);
-static int module_ahead_walk(struct page_modules *m, size_t first);
-static int module_ahead_start(struct page_modules *m, const char *url, int json, int trusted, int root);
+static int module_ahead_run(struct page_modules *m);
+static int module_ahead_usable(struct page_modules *m, struct page_module_ahead *a, const unsigned char **bytes, size_t *length);
+static int module_ahead_wait(struct page_modules *m, struct page_module_ahead *const *roots, size_t count);
+static int module_ahead_wait_roots(struct page_modules *m, size_t end);
+static int module_ahead_start(struct page_modules *m, const char *url, int json, int trusted, int root, struct page_module_ahead **made);
+static int module_read_prefetched(struct page_modules *m, const char *url, const struct page_prefetched *ahead, const char *origin, int credentials, int own, struct net_response *response);
 static int module_ahead_take(struct page_modules *m, const char *url, int own, const char *origin, int credentials, struct net_response *response);
 static struct vm_string *module_url_string(struct vm_heap *heap, const char *url);
 static int module_specifier_relative(const char *specifier);
@@ -338,7 +372,12 @@ page_module_enqueue(
 		return 0;
 	if (status != 0)
 		return status;
-	return module_add(m, script, 0, NULL);
+	status = module_add(m, script, 0, NULL);
+
+	/* The page's own modules start coming as the parser reaches them. */
+	if (status == 0 && m == &page->modules)
+		status = page_modules_fetch(page);
+	return status;
 }
 
 /* Saves a module script a DOM operation inserted; *url is a copy of its root's URL (NULL when its src names none). */
@@ -631,7 +670,6 @@ modules_run(
 {
 	struct page_inline_module *entry;
 	unsigned opens;
-	size_t first;
 	size_t index;
 	int status;
 
@@ -641,8 +679,7 @@ modules_run(
 	if (status != 0)
 		return status;
 
-	/* The modules the roots import are fetched together before the first of them runs. */
-	first = m->ahead.count;
+	/* The modules the roots import are fetched together (what has not come yet) before the first of them runs. */
 	m->ahead_users++;
 	status = 0;
 	for (index = 0; status == 0 && index < m->scripts.count && index < end; index++) {
@@ -651,7 +688,7 @@ modules_run(
 			status = module_ahead_root(m, entry);
 	}
 	if (status == 0)
-		status = module_ahead_walk(m, first);
+		status = module_ahead_wait_roots(m, end);
 	if (status != 0) {
 		module_ahead_leave(m);
 		return status;
@@ -677,6 +714,19 @@ modules_run(
 			break;
 	}
 	module_ahead_leave(m);
+
+	/* Once every root the parser queued ran, the fetch of their modules is over. */
+	if (m->fetching) {
+		for (index = 0; index < m->scripts.count; index++) {
+			entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
+			if (!entry->dynamic && !entry->ran)
+				break;
+		}
+		if (index == m->scripts.count) {
+			m->fetching = 0;
+			module_ahead_leave(m);
+		}
+	}
 	return status;
 }
 
@@ -692,6 +742,10 @@ page_modules_drop(
 		entry = *(struct page_inline_module **)wb_vector_at(&page->modules.scripts, index);
 		if (!entry->dynamic)
 			entry->ran = 1;
+	}
+	if (page->modules.fetching) {
+		page->modules.fetching = 0;
+		module_ahead_leave(&page->modules);
 	}
 }
 
@@ -916,9 +970,9 @@ module_run_root(
 {
 	struct page_inline_module *entry;
 	struct page_inline_module *found;
+	struct page_module_ahead *ahead;
 	struct js_syntax_error syntax;
 	struct bind_window *window;
-	size_t first;
 	size_t index;
 	int saved;
 	int canceled;
@@ -953,13 +1007,14 @@ module_run_root(
 	blank = url[0] == '\0';
 
 	/* What the root imports is fetched together first (a root a parse queued is in the table already). */
-	first = m->ahead.count;
 	m->ahead_users++;
 	status = 0;
 	if (!blank && found != NULL)
 		status = module_ahead_root(m, found);
-	if (status == 0 && !blank)
-		status = module_ahead_walk(m, first);
+	if (status == 0 && !blank) {
+		ahead = module_ahead_find(m, url);
+		status = module_ahead_wait(m, &ahead, 1);
+	}
 	if (status == 0)
 		status = blank ? ENOENT : js_module_graph_run(m->graph, url, &syntax);
 	module_ahead_leave(m);
@@ -995,11 +1050,11 @@ page_import_module(
 	unsigned source_flags,
 	vm_value *namespace_object)
 {
+	struct page_module_ahead *ahead;
 	struct js_syntax_error syntax;
 	struct page_modules *m;
 	struct wb_buffer key;
 	struct page *page;
-	size_t first;
 	int saved;
 	int status;
 
@@ -1032,13 +1087,13 @@ page_import_module(
 	m->loading_trusted = (source_flags & VM_SOURCE_CSP_TRUSTED) != 0U;
 
 	/* What the module imports is fetched together first. */
-	first = m->ahead.count;
 	m->ahead_users++;
+	ahead = NULL;
 	status = 0;
 	if (!json)
-		status = module_ahead_start(m, wb_buffer_string(&key), 0, m->loading_trusted, 0);
+		status = module_ahead_start(m, wb_buffer_string(&key), 0, m->loading_trusted, 0, &ahead);
 	if (status == 0 && !json)
-		status = module_ahead_walk(m, first);
+		status = module_ahead_wait(m, &ahead, 1);
 	if (status == 0)
 		status = js_module_graph_import(m->graph, wb_buffer_string(&key), json, &syntax, namespace_object);
 	module_ahead_leave(m);
@@ -1486,12 +1541,29 @@ module_fetch_ahead(
 	struct net_response *response)
 {
 	const struct page_prefetched *ahead;
-	int status;
 
-	/* One fetched in this mode from this origin, as it ended. */
+	/* One fetched in this mode from this origin (a module preload that came too), as it ended. */
 	ahead = page_prefetched_find_cors(m->page, url, credentials ? PAGE_CORS_CREDENTIALS : PAGE_CORS_ANONYMOUS, origin);
 	if (ahead == NULL)
+		ahead = page_preload_take(m->page, url, NET_FETCH_SCRIPT, credentials ? PAGE_CORS_CREDENTIALS : PAGE_CORS_ANONYMOUS, origin, 0);
+	if (ahead == NULL)
 		return ENOENT;
+	return module_read_prefetched(m, url, ahead, origin, credentials, own, response);
+}
+
+/* Reads what the view fetched ahead for a URL into response as module_fetch_ahead does. */
+static int
+module_read_prefetched(
+	struct page_modules *m,
+	const char *url,
+	const struct page_prefetched *ahead,
+	const char *origin,
+	int credentials,
+	int own,
+	struct net_response *response)
+{
+	int status;
+
 	if (ahead->error != 0)
 		return ahead->error;
 
@@ -1708,7 +1780,7 @@ module_ahead_find(
 	return NULL;
 }
 
-/* Makes the table's entry for a URL. */
+/* Makes the table's entry for a URL, which has come (the caller says otherwise). */
 static int
 module_ahead_new(
 	struct page_modules *m,
@@ -1722,6 +1794,10 @@ module_ahead_new(
 	if (a == NULL)
 		return ENOMEM;
 	net_response_init(&a->response);
+	wb_vector_init(&a->children, sizeof(struct page_module_ahead *));
+	a->modules = m;
+	a->order = m->ahead.count;
+	a->state = AHEAD_ARRIVED;
 	a->url = strdup(url);
 	if (a->url == NULL || wb_vector_push(&m->ahead, &a) != 0) {
 		free(a->url);
@@ -1732,7 +1808,7 @@ module_ahead_new(
 	return 0;
 }
 
-/* Lets go of every entry of the table: the requests not read are waited for, and the modules not taken are released. */
+/* Lets go of every entry of the table: a request on its way is cancelled, a preload waited for is let go, and the modules not taken are released. */
 static void
 module_ahead_clear(
 	struct page_modules *m)
@@ -1742,19 +1818,20 @@ module_ahead_clear(
 
 	for (index = 0; index < m->ahead.count; index++) {
 		a = *(struct page_module_ahead **)wb_vector_at(&m->ahead, index);
-		if (a->request != NULL) {
-
-			/* A response nobody read is not waited for: the request is cancelled first. */
-			net_request_abort(a->request);
-			(void)net_request_wait(a->request);
-			net_request_release(a->request);
+		if (a->request != NULL)
+			net_request_cancel(a->request);
+		if (a->preload != NULL) {
+			a->preload->module_waiter = NULL;
+			a->preload->used = 0;
 		}
 		net_response_release(&a->response);
 		js_module_release(a->parsed);
+		wb_vector_release(&a->children);
 		free(a->url);
 		free(a);
 	}
 	m->ahead.count = 0;
+	m->ahead_pending = 0;
 }
 
 /* Ends one run that uses the table; the last one to end lets the table go. */
@@ -1766,33 +1843,125 @@ module_ahead_leave(
 		module_ahead_clear(m);
 }
 
-/* Waits for an entry's request, and keeps its response. */
+/* The loader's callback for a module fetched ahead: its response is kept, and what it imports starts. */
 static void
-module_ahead_settle(
+module_ahead_arrived(
+	void *context,
+	struct net_request *request)
+{
+	struct page_module_ahead *a;
+	struct page_modules *m;
+
+	a = context;
+	m = a->modules;
+	a->request = NULL;
+	a->error = net_request_error(request);
+	if (a->error == 0)
+		net_request_take_response(request, &a->response);
+	a->state = AHEAD_ARRIVED;
+	m->ahead_pending--;
+
+	/* Without memory the graph reads it again itself. */
+	(void)module_ahead_run(m);
+}
+
+/* Starts an entry's own request, as module_fetch_response would make it (the CORS mode its root asked for, from the origin of the window). */
+static int
+module_ahead_request(
+	struct page_modules *m,
 	struct page_module_ahead *a)
 {
-	if (a->request == NULL)
-		return;
-	a->error = net_request_wait(a->request);
-	if (a->error == 0)
-		net_request_take_response(a->request, &a->response);
-	net_request_release(a->request);
-	a->request = NULL;
+	struct wb_buffer origin;
+	struct wb_buffer referrer;
+	struct wb_buffer header;
+	struct net_send send;
+	int credentials;
+	int own;
+	int status;
+
+	credentials = module_root_credentials(m, a->url);
+	wb_buffer_init(&origin);
+	wb_buffer_init(&referrer);
+	wb_buffer_init(&header);
+	status = module_request_origin(m, a->url, &origin, &own);
+	if (status == 0) {
+		memset(&send, 0, sizeof(send));
+		status = page_referrer_send(m->page, m->window, &referrer, &send);
+	}
+	if (status == 0)
+		status = page_script_cors_fill(wb_buffer_string(&origin), credentials ? PAGE_CORS_CREDENTIALS : PAGE_CORS_ANONYMOUS, a->url, &header, &send);
+	if (status == 0)
+		status = net_loader_client_send(page_client(m->page), a->url, NET_FETCH_SCRIPT, &send, module_ahead_arrived, a, &a->request);
+	wb_buffer_release(&origin);
+	wb_buffer_release(&referrer);
+	wb_buffer_release(&header);
+	if (status != 0) {
+		a->request = NULL;
+		return status;
+	}
+	a->state = AHEAD_FLIGHT;
+	m->ahead_pending++;
+	return 0;
+}
+
+/* Gives up an entry's fetch ahead: the graph fetches it as it does without this. */
+static void
+module_ahead_skip(
+	struct page_module_ahead *a)
+{
+	a->skip = 1;
+	a->state = AHEAD_DONE;
 }
 
 /*
- * Makes the module a text holds, and starts the fetch of each module it imports (the ones the graph will load, named as it
- * names them: relative to base).  A text that is not a module leaves *out NULL: the graph reads it again and says why.
+ * Waits for an entry still on its way: its request is waited for (its callback is then not called); a preload of the view
+ * is not, but let go for a request of the entry's own.  Then it is made into a module.
+ */
+static int
+module_ahead_settle(
+	struct page_modules *m,
+	struct page_module_ahead *a)
+{
+	int status;
+
+	if (a->state != AHEAD_FLIGHT)
+		return module_ahead_run(m);
+	if (a->preload != NULL) {
+		a->preload->module_waiter = NULL;
+		a->preload->used = 0;
+		a->preload = NULL;
+		a->view = NULL;
+		m->ahead_pending--;
+		status = module_ahead_request(m, a);
+		if (status != 0) {
+			module_ahead_skip(a);
+			return status == ENOMEM ? status : 0;
+		}
+	}
+	a->error = net_request_wait(a->request);
+	if (a->error == 0)
+		net_request_take_response(a->request, &a->response);
+	net_request_cancel(a->request);
+	a->request = NULL;
+	a->state = AHEAD_ARRIVED;
+	m->ahead_pending--;
+	return module_ahead_run(m);
+}
+
+/*
+ * Makes the module a text holds, and starts the fetch of each module it imports, in the order the graph loads them; each
+ * is noted among the entry's children (none for one the graph has or fetches itself).  An import the graph fails at ends
+ * them (a child that says so).  A text that is not a module leaves parsed NULL and marks the entry failed.
  */
 static int
 module_ahead_parse(
 	struct page_modules *m,
+	struct page_module_ahead *a,
 	const char *base,
-	int trusted,
 	const uint16_t *units,
-	size_t length,
-	struct js_module **out)
+	size_t length)
 {
+	struct page_module_ahead *child;
 	struct js_module_import_info info;
 	struct js_syntax_error syntax;
 	struct js_module *module;
@@ -1802,43 +1971,107 @@ module_ahead_parse(
 	int json;
 	int status;
 
-	*out = NULL;
 	module = NULL;
 	status = js_module_create(modules_realm(m), units, length, &module, &syntax);
-	if (status != 0)
+	if (status != 0) {
+		if (status != ENOMEM)
+			a->failed = 1;
 		return status == ENOMEM ? status : 0;
+	}
+	a->parsed = module;
 	for (index = 0; status == 0 && index < js_module_import_count(module); index++) {
+		child = NULL;
 		status = js_module_import_at(module, index, &info);
-		if (status != 0 || info.unknown_key)
-			continue;
+		if (status != 0)
+			break;
 		json = 0;
 		if (info.has_type) {
 			json = info.type_length == 4U && info.type[0] == 'j' && info.type[1] == 's' &&
 			    info.type[2] == 'o' && info.type[3] == 'n';
-			if (!json)
-				continue;
+		}
+		if (info.unknown_key || (info.has_type && !json)) {
+			child = &module_ahead_failure;
+			(void)wb_vector_push(&a->children, &child);
+			break;
 		}
 		wb_buffer_init(&spec);
 		wb_buffer_init(&url);
 		status = wb_units_to_utf8(info.specifier, info.specifier_length, &spec);
-		if (status == 0 && module_resolve_url(base, wb_buffer_string(&spec), &url) == 0 && url.length != 0)
-			status = module_ahead_start(m, wb_buffer_string(&url), json, trusted, 0);
+		if (status == 0 && (module_resolve_url(base, wb_buffer_string(&spec), &url) != 0 || url.length == 0))
+			child = &module_ahead_failure;
+		else if (status == 0)
+			status = module_ahead_start(m, wb_buffer_string(&url), json, a->trusted, 0, &child);
 		wb_buffer_release(&spec);
 		wb_buffer_release(&url);
+		if (status == 0)
+			status = wb_vector_push(&a->children, &child);
+		if (child == &module_ahead_failure)
+			break;
 	}
-	if (status != 0) {
-		js_module_release(module);
-		return status == ENOMEM ? status : 0;
+	return status == ENOMEM ? status : 0;
+}
+
+/* Makes an entry that came into a module (once), and judges it as the graph will. */
+static int
+module_ahead_process(
+	struct page_modules *m,
+	struct page_module_ahead *a)
+{
+	struct wb_units units;
+	const unsigned char *bytes;
+	size_t length;
+	int status;
+
+	a->state = AHEAD_DONE;
+	bytes = NULL;
+	length = 0;
+	if (!module_ahead_usable(m, a, &bytes, &length)) {
+		a->failed = 1;
+		return 0;
 	}
-	*out = module;
-	return 0;
+	if (a->json)
+		return 0;
+	if (length >= 3 && bytes[0] == 0xefU && bytes[1] == 0xbbU && bytes[2] == 0xbfU) {
+		bytes += 3;
+		length -= 3;
+	}
+	wb_units_init(&units);
+	status = wb_utf8_to_units(bytes, length, &units);
+	if (status == 0)
+		status = module_ahead_parse(m, a, a->url, units.data, units.length);
+	wb_units_release(&units);
+	return status;
+}
+
+/* Makes each entry that came (and the ones they bring that have come) into a module; one run at a time. */
+static int
+module_ahead_run(
+	struct page_modules *m)
+{
+	struct page_module_ahead *a;
+	size_t index;
+	int status;
+
+	if (m->ahead_running)
+		return 0;
+	m->ahead_running = 1;
+	status = 0;
+	for (index = 0; status == 0 && index < m->ahead.count; index++) {
+		a = *(struct page_module_ahead **)wb_vector_at(&m->ahead, index);
+		if (a->state == AHEAD_ARRIVED)
+			status = module_ahead_process(m, a);
+	}
+	m->ahead_running = 0;
+	return status;
 }
 
 /*
- * Puts a module into the table and starts its fetch, unless the graph or the table has it, the page cannot fetch it
- * through its loader, or a policy that has not let its root in could refuse it (that is judged, and reported, once, when
- * the graph loads it).  What the view fetched ahead is read where it is.  A request that cannot be made leaves the module
- * to the graph.
+ * Puts a module into the table and starts its fetch, unless the graph or the table has it (*made is the table's entry,
+ * NULL for none), the page cannot fetch it through its loader, or a policy that has not let its root in could refuse it
+ * (that is judged, and reported, once, when the graph loads it).  What the view fetched ahead is read where it is, and a
+ * preload of the view on its way is waited for while the page's parser modules are fetched.  A root whose fetch by the view
+ * has not come while the page's document is parsed is left for the end of the parse.  A request that cannot be made leaves
+ * the module to the graph.
  */
 static int
 module_ahead_start(
@@ -1846,57 +2079,76 @@ module_ahead_start(
 	const char *url,
 	int json,
 	int trusted,
-	int root)
+	int root,
+	struct page_module_ahead **made)
 {
+	const struct page_prefetched *view;
+	struct page_prefetched *preload;
 	struct page_module_ahead *a;
 	struct bind_window *window;
 	struct wb_buffer origin;
-	struct wb_buffer referrer;
-	struct wb_buffer header;
-	struct net_send send;
 	int credentials;
 	int cors;
 	int own;
 	int status;
 
-	if (url[0] == '\0' || module_ahead_find(m, url) != NULL || js_module_graph_has(m->graph, url, json))
+	if (made != NULL)
+		*made = NULL;
+	if (url[0] == '\0')
+		return 0;
+	a = module_ahead_find(m, url);
+	if (a != NULL) {
+		if (made != NULL)
+			*made = a;
+		return 0;
+	}
+	if (js_module_graph_has(m->graph, url, json))
 		return 0;
 	if (!module_ahead_ready(m) || !net_loader_takes(url))
 		return 0;
 	window = modules_window(m);
 	if (window != NULL && window->csp_count != 0 && !trusted && !root)
 		return 0;
-	status = module_ahead_new(m, url, &a);
-	if (status != 0)
-		return status;
-	a->json = json;
-	a->trusted = trusted;
 	credentials = module_root_credentials(m, url);
 	cors = credentials ? PAGE_CORS_CREDENTIALS : PAGE_CORS_ANONYMOUS;
 	wb_buffer_init(&origin);
-	wb_buffer_init(&referrer);
-	wb_buffer_init(&header);
 	status = module_request_origin(m, url, &origin, &own);
-	if (status == 0 && page_prefetched_find_cors(m->page, url, cors, wb_buffer_string(&origin)) != NULL) {
-		a->prefetched = 1;
-	} else if (status == 0) {
-		memset(&send, 0, sizeof(send));
-		status = page_referrer_send(m->page, m->window, &referrer, &send);
-		if (status == 0)
-			status = page_script_cors_fill(wb_buffer_string(&origin), cors, url, &header, &send);
-		if (status == 0)
-			status = net_loader_client_start_waited(page_client(m->page), url, NET_FETCH_SCRIPT, &send, &a->request);
-	}
 	if (status != 0) {
-		a->skip = 1;
-		a->request = NULL;
-		if (status != ENOMEM)
-			status = 0;
+		wb_buffer_release(&origin);
+		return status == ENOMEM ? status : 0;
+	}
+	view = page_prefetched_find_cors(m->page, url, cors, wb_buffer_string(&origin));
+	if (view == NULL && root == 2 && m->page->parser != NULL) {
+		wb_buffer_release(&origin);
+		return 0;
+	}
+	status = module_ahead_new(m, url, &a);
+	if (status != 0) {
+		wb_buffer_release(&origin);
+		return status;
+	}
+	a->json = json;
+	a->trusted = trusted;
+	if (view == NULL) {
+		preload = page_preload_take(m->page, url, NET_FETCH_SCRIPT, cors, wb_buffer_string(&origin), m->fetching && m == &m->page->modules);
+		if (preload != NULL && preload->pending) {
+			a->preload = preload;
+			preload->module_waiter = m;
+			a->state = AHEAD_FLIGHT;
+			m->ahead_pending++;
+		}
+		view = preload;
 	}
 	wb_buffer_release(&origin);
-	wb_buffer_release(&referrer);
-	wb_buffer_release(&header);
-	return status;
+	a->view = view;
+	if (view == NULL) {
+		status = module_ahead_request(m, a);
+		if (status != 0)
+			module_ahead_skip(a);
+	}
+	if (made != NULL)
+		*made = a;
+	return status == ENOMEM ? status : 0;
 }
 
 /* Puts a root of the page's list into the table: an external one is fetched, an inline one is made (its text is held). */
@@ -1909,7 +2161,7 @@ module_ahead_root(
 	int status;
 
 	if (entry->external)
-		return module_ahead_start(m, entry->url, 0, entry->trusted, 1);
+		return module_ahead_start(m, entry->url, 0, entry->trusted, entry->dynamic || m != &m->page->modules ? 1 : 2, NULL);
 	if (!module_ahead_ready(m) || module_ahead_find(m, entry->url) != NULL || js_module_graph_has(m->graph, entry->url, 0))
 		return 0;
 	status = module_ahead_new(m, entry->url, &a);
@@ -1917,7 +2169,8 @@ module_ahead_root(
 		return status;
 	a->inline_root = 1;
 	a->trusted = entry->trusted;
-	return module_ahead_parse(m, entry->url, entry->trusted, entry->source.data, entry->source.length, &a->parsed);
+	a->state = AHEAD_DONE;
+	return module_ahead_parse(m, a, entry->url, entry->source.data, entry->source.length);
 }
 
 /*
@@ -1931,7 +2184,6 @@ module_ahead_usable(
 	const unsigned char **bytes,
 	size_t *length)
 {
-	const struct page_prefetched *view;
 	const struct wb_buffer *type;
 	struct wb_buffer origin;
 	const char *final_url;
@@ -1950,17 +2202,16 @@ module_ahead_usable(
 	status = module_request_origin(m, a->url, &origin, &own);
 	if (status != 0)
 		goto done;
-	if (a->prefetched) {
-		view = page_prefetched_find_cors(m->page, a->url, credentials ? PAGE_CORS_CREDENTIALS : PAGE_CORS_ANONYMOUS, wb_buffer_string(&origin));
-		if (view == NULL || view->error != 0)
+	if (a->view != NULL) {
+		if (a->view->error != 0)
 			goto done;
-		code = view->status;
-		final_url = view->final_url != NULL ? view->final_url : a->url;
-		type = &view->mime;
-		headers = (const char *)view->headers.data;
-		headers_length = view->headers.length;
-		*bytes = view->bytes.data;
-		*length = view->bytes.length;
+		code = a->view->status;
+		final_url = a->view->final_url != NULL ? a->view->final_url : a->url;
+		type = &a->view->mime;
+		headers = (const char *)a->view->headers.data;
+		headers_length = a->view->headers.length;
+		*bytes = a->view->bytes.data;
+		*length = a->view->bytes.length;
 	} else {
 		if (a->error != 0)
 			goto done;
@@ -1972,13 +2223,13 @@ module_ahead_usable(
 		*bytes = a->response.body.data;
 		*length = a->response.body.length;
 	}
-	if (code < 200 || code > 299 || module_url_same(final_url, a->url, &same) != 0 || !same)
+	if (code < 200 || code > 299 || (!a->json && (module_url_same(final_url, a->url, &same) != 0 || !same)))
 		goto done;
-	if (!module_javascript_mime(type))
+	if (a->json ? !module_json_mime(type) : !module_javascript_mime(type))
 		goto done;
 	if (!own && !page_cors_allows_origin(wb_buffer_string(&origin), headers, headers_length, credentials))
 		goto done;
-	usable = module_integrity_ok(m, a->url, *bytes, *length);
+	usable = a->json || module_integrity_ok(m, a->url, *bytes, *length);
 
 done:
 	wb_buffer_release(&origin);
@@ -1986,49 +2237,212 @@ done:
 }
 
 /*
- * Reads the table from first on, in the order the entries were added: waits for each module's response, makes the module,
- * and so starts the fetch of what it imports, which the same loop then reaches.  Each depth of the graph is in flight
- * together.
+ * Walks the modules the graph will load from an entry, in the order it loads them.  AHEAD_GO: all of them came (or are
+ * the graph's to fetch); AHEAD_STOP: the graph fails at one, and loads nothing after it; AHEAD_WAIT: one is still on its
+ * way.  With first given, the walk goes on past one on its way (what follows may be needed), and *first is the earliest
+ * added of those.  Each entry is walked once in a walk (m->ahead_scan): one met again tells what it told.
  */
 static int
-module_ahead_walk(
+module_ahead_scan(
 	struct page_modules *m,
-	size_t first)
+	struct page_module_ahead *a,
+	struct page_module_ahead **first)
 {
-	struct page_module_ahead *a;
-	struct wb_units units;
-	const unsigned char *bytes;
-	size_t length;
+	struct page_module_ahead *child;
+	size_t index;
+	int result;
+
+	if (a == NULL)
+		return AHEAD_GO;
+	if (a == &module_ahead_failure)
+		return AHEAD_STOP;
+	if (a->scan == m->ahead_scan)
+		return a->scanned;
+	a->scan = m->ahead_scan;
+	a->scanned = AHEAD_GO;
+	if (a->state == AHEAD_FLIGHT) {
+		if (first == NULL) {
+			a->scanned = AHEAD_WAIT;
+			return AHEAD_WAIT;
+		}
+		if (*first == NULL || a->order < (*first)->order)
+			*first = a;
+		return AHEAD_GO;
+	}
+	if (a->failed) {
+		a->scanned = AHEAD_STOP;
+		return AHEAD_STOP;
+	}
+	for (index = 0; index < a->children.count; index++) {
+		child = *(struct page_module_ahead **)wb_vector_at(&a->children, index);
+		result = module_ahead_scan(m, child, first);
+		if (result != AHEAD_GO) {
+			a->scanned = result;
+			return result;
+		}
+	}
+	return AHEAD_GO;
+}
+
+/* Waits for what the graphs of roots will load (the table's entries for them, NULL for none), earliest added first. */
+static int
+module_ahead_wait(
+	struct page_modules *m,
+	struct page_module_ahead *const *roots,
+	size_t count)
+{
+	struct page_module_ahead *first;
 	size_t index;
 	int status;
 
-	status = 0;
-	for (index = first; status == 0 && index < m->ahead.count; index++) {
-		a = *(struct page_module_ahead **)wb_vector_at(&m->ahead, index);
-		if (a->skip || a->json || a->inline_root)
-			continue;
-		if (!a->prefetched)
-			module_ahead_settle(a);
-		bytes = NULL;
-		length = 0;
-		if (!module_ahead_usable(m, a, &bytes, &length))
-			continue;
-		if (length >= 3 && bytes[0] == 0xefU && bytes[1] == 0xbbU && bytes[2] == 0xbfU) {
-			bytes += 3;
-			length -= 3;
-		}
-		wb_units_init(&units);
-		status = wb_utf8_to_units(bytes, length, &units);
-		if (status == 0)
-			status = module_ahead_parse(m, a->url, a->trusted, units.data, units.length, &a->parsed);
-		wb_units_release(&units);
+	for (;;) {
+		status = module_ahead_run(m);
+		if (status != 0)
+			return status;
+		first = NULL;
+		m->ahead_scan++;
+		for (index = 0; index < count; index++)
+			(void)module_ahead_scan(m, roots[index], &first);
+		if (first == NULL)
+			return 0;
+		status = module_ahead_settle(m, first);
+		if (status != 0)
+			return status;
 	}
+}
+
+/* Waits for what the graphs of the parser's roots among the first end of the list that have not run will load. */
+static int
+module_ahead_wait_roots(
+	struct page_modules *m,
+	size_t end)
+{
+	struct page_inline_module *entry;
+	struct page_module_ahead **roots;
+	size_t count;
+	size_t index;
+	int status;
+
+	if (m->ahead.count == 0)
+		return 0;
+	if (end > m->scripts.count)
+		end = m->scripts.count;
+	roots = calloc(end != 0 ? end : 1U, sizeof(*roots));
+	if (roots == NULL)
+		return ENOMEM;
+	count = 0;
+	for (index = 0; index < end; index++) {
+		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
+		if (!entry->dynamic && !entry->ran)
+			roots[count++] = module_ahead_find(m, entry->url);
+	}
+	status = module_ahead_wait(m, roots, count);
+	free(roots);
 	return status;
 }
 
 /*
- * Hands the graph the module the table made for a URL, so it does not make it again.  The module is judged as the graph
- * judges one it fetched (module_fetch_checked), so a policy, a redirect, a type and an integrity are not skipped.
+ * Starts fetching the modules of the roots the page's parser queued so far, and what they import as each comes (the
+ * loader's callbacks walk on): the document waits for them before its modules run (page_modules_fetching).  The run of
+ * those roots reads what came.
+ */
+int
+page_modules_fetch(
+	struct page *page)
+{
+	struct page_inline_module *entry;
+	struct page_modules *m;
+	size_t index;
+	int status;
+
+	m = &page->modules;
+	if (m->scripts.count == 0 || !module_ahead_ready(m))
+		return 0;
+	status = module_graph_ensure(m);
+	if (status != 0)
+		return status;
+	if (!m->fetching) {
+		m->fetching = 1;
+		m->ahead_users++;
+	}
+	for (index = 0; status == 0 && index < m->scripts.count; index++) {
+		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
+		if (!entry->dynamic && !entry->ran)
+			status = module_ahead_root(m, entry);
+	}
+	if (status == 0)
+		status = module_ahead_run(m);
+	return status;
+}
+
+/* Tells whether a module the graph of a root the page's parser queued will load is still on its way. */
+int
+page_modules_fetching(
+	struct page *page)
+{
+	struct page_inline_module *entry;
+	struct page_modules *m;
+	size_t index;
+
+	m = &page->modules;
+	if (!m->fetching || m->ahead_pending == 0)
+		return 0;
+	m->ahead_scan++;
+	for (index = 0; index < m->scripts.count; index++) {
+		entry = *(struct page_inline_module **)wb_vector_at(&m->scripts, index);
+		if (entry->dynamic || entry->ran)
+			continue;
+		if (module_ahead_scan(m, module_ahead_find(m, entry->url), NULL) == AHEAD_WAIT)
+			return 1;
+	}
+	return 0;
+}
+
+/* A preload of the view that an entry waited for ended: it is read, or (when it ended badly) the entry asks for itself. */
+void
+page_modules_preload_end(
+	struct page_modules *m,
+	struct page_prefetched *entry)
+{
+	struct page_module_ahead *a;
+	size_t index;
+
+	for (index = 0; index < m->ahead.count; index++) {
+		a = *(struct page_module_ahead **)wb_vector_at(&m->ahead, index);
+		if (a->preload != entry)
+			continue;
+		a->preload = NULL;
+		m->ahead_pending--;
+		a->state = AHEAD_ARRIVED;
+		if (entry->error != 0 || entry->status < 200 || entry->status > 299) {
+			entry->used = 0;
+			a->view = NULL;
+			if (module_ahead_request(m, a) != 0)
+				module_ahead_skip(a);
+		}
+	}
+	(void)module_ahead_run(m);
+}
+
+/* Lets go of what every module state of the page fetches ahead (before the page's table of what the view fetched goes). */
+void
+page_modules_cancel(
+	struct page *page)
+{
+	struct page_modules *m;
+	size_t index;
+
+	for (index = 0; index < page->frame_modules.count; index++) {
+		m = *(struct page_modules **)wb_vector_at(&page->frame_modules, index);
+		module_ahead_clear(m);
+	}
+	module_ahead_clear(&page->modules);
+}
+
+/*
+ * Hands the graph the module the table made for a URL, so it does not make it again (one still on its way is waited for
+ * first).  The module is judged as the graph judges one it fetched (module_fetch_checked), so a policy, a redirect, a type
+ * and an integrity are not skipped.
  */
 static int
 module_take(
@@ -2044,11 +2458,18 @@ module_take(
 	m = context;
 	*module = NULL;
 	a = module_ahead_find(m, url);
-	if (a == NULL || a->parsed == NULL || a->json)
+	if (a == NULL || a->json)
+		return 0;
+	if (a->state != AHEAD_DONE) {
+		status = module_ahead_settle(m, a);
+		if (status != 0)
+			return status;
+	}
+	if (a->parsed == NULL)
 		return 0;
 
 	/* A response the graph already read (for the same URL as a JSON module) is not the one the module was made from. */
-	if (!a->inline_root && a->taken)
+	if (!a->inline_root && a->view == NULL && a->taken)
 		return 0;
 	if (!a->inline_root) {
 		status = module_fetch_checked(m, url, &response);
@@ -2062,8 +2483,9 @@ module_take(
 }
 
 /*
- * Gives module_fetch_response the response the table fetched for a URL (once).  ENOENT: the table has none for it, or the
- * view's fetch ahead answers; else what the request ended with, or EACCES when another origin's response does not let origin read it.
+ * Gives module_fetch_response the response the table fetched for a URL (once; what the view fetched ahead, as often as it
+ * is asked), waiting for it when it is on its way.  ENOENT: the table has none for it; else what the request ended with, or
+ * EACCES when another origin's response does not let origin read it.
  */
 static int
 module_ahead_take(
@@ -2075,11 +2497,20 @@ module_ahead_take(
 	struct net_response *response)
 {
 	struct page_module_ahead *a;
+	int status;
 
 	a = module_ahead_find(m, url);
-	if (a == NULL || a->prefetched || a->skip || a->taken)
+	if (a == NULL || a->skip || a->taken)
 		return ENOENT;
-	module_ahead_settle(a);
+	if (a->state == AHEAD_FLIGHT) {
+		status = module_ahead_settle(m, a);
+		if (status != 0)
+			return status;
+	}
+	if (a->skip)
+		return ENOENT;
+	if (a->view != NULL)
+		return module_read_prefetched(m, url, a->view, origin, credentials, own, response);
 	a->taken = 1;
 	if (a->error != 0)
 		return a->error;
