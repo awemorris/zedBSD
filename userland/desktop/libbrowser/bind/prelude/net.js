@@ -1304,7 +1304,8 @@
       setState(this, 2);
     }
     // The next part of the body of a response that is still coming: the first makes the state LOADING, and a progress event
-    // follows each, at most every 50 milliseconds.
+    // follows each, at most every 50 milliseconds.  A readystatechange comes before each of those progress events, the state
+    // staying LOADING after the first (sites read responseText in it as the body comes).
     _onChunk(id, bytes) {
       var now, loading = false;
       if (!this._headed || this._chunks === null) return;
@@ -1319,6 +1320,10 @@
       now = DATE_NOW();
       if (!loading && now - this._lastBeat < 50) return;
       this._lastBeat = now;
+      if (!loading) {
+        fire(this, 'readystatechange');
+        if (this._id !== id) return;
+      }
       fire(this, 'progress', this._received, this._contentLength);
     }
     _finish(error, status, finalUrl, lines, buffer) {
@@ -1334,7 +1339,10 @@
         this._body = new Uint8Array(buffer);
         this._chunks = null; this._textCache = null; this._responseCache = null;
         length = this._body.length;
+        // The part that came with the end is told of as one that came alone would be; a handler may end the request.
         if (this._state === 2) setState(this, 3);
+        else if (this._state === 3 && length > this._received) fire(this, 'readystatechange');
+        if (this._state !== 3) return;
         fire(this, 'progress', length);
         setState(this, 4);
       } else {
