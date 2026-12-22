@@ -3206,6 +3206,264 @@ test_cse(void)
 	    "  ret v6\n"
 	    "}\n");
 
+	/* A store through a register gives up a value known in a frame slot, and a store to a slot gives up a value known through a register: the register may hold the slot's address. */
+	expect_function_text("slots and registers",
+	    "func $f global (i64 v1, i32 v2, i32 v3) -> i32 {\n"
+	    "  slot s0 size 8 align 8 taken\n"
+	    "b0:\n"
+	    "  v4 = slotaddr s0\n"
+	    "  store.i32 [v4+0], v2 align 4\n"
+	    "  store.i32 [v1+0], v3 align 4\n"
+	    "  v5 = load.i32 [v4+0] align 4\n"
+	    "  v6 = load.i32 [v1+0] align 4\n"
+	    "  store.i32 [v4+0], v2 align 4\n"
+	    "  v7 = load.i32 [v1+0] align 4\n"
+	    "  v8 = load.i32 [v4+0] align 4\n"
+	    "  ret v7\n"
+	    "}\n",
+	    PASS_CSE,
+	    "func $f global (i64 v1, i32 v2, i32 v3) -> i32 {\n"
+	    "  slot s0 size 8 align 8 taken\n"
+	    "b0:\n"
+	    "  v4 = slotaddr s0\n"
+	    "  store.i32 [v4+0], v2 align 4\n"
+	    "  store.i32 [v1+0], v3 align 4\n"
+	    "  v5 = load.i32 [v4+0] align 4\n"
+	    "  v6 = copy.i32 v3\n"
+	    "  store.i32 [v4+0], v2 align 4\n"
+	    "  v7 = load.i32 [v1+0] align 4\n"
+	    "  v8 = copy.i32 v2\n"
+	    "  ret v7\n"
+	    "}\n");
+
+	/* A store to one symbol leaves the values at other ranges of that symbol, and gives up those of another symbol; a store through a register and a store to a symbol give up each other's values. */
+	expect_function_text("symbols",
+	    "object $a size 16 align 8 global zero\n"
+	    "object $b size 16 align 8 global zero\n"
+	    "func $f global (i64 v1, i32 v2) -> i32 {\n"
+	    "b0:\n"
+	    "  v3 = load.i32 [$a+0] align 4\n"
+	    "  store.i32 [$a+4], v2 align 4\n"
+	    "  v4 = load.i32 [$a+0] align 4\n"
+	    "  v5 = load.i32 [$a+4] align 4\n"
+	    "  store.i32 [$b+0], v2 align 4\n"
+	    "  v6 = load.i32 [$a+0] align 4\n"
+	    "  store.i32 [v1+0], v2 align 4\n"
+	    "  v7 = load.i32 [$a+0] align 4\n"
+	    "  v8 = load.i32 [$b+0] align 4\n"
+	    "  store.i32 [$a+8], v2 align 4\n"
+	    "  v9 = load.i32 [v1+0] align 4\n"
+	    "  v10 = load.i32 [$a+0] align 4\n"
+	    "  ret v9\n"
+	    "}\n",
+	    PASS_CSE,
+	    "func $f global (i64 v1, i32 v2) -> i32 {\n"
+	    "b0:\n"
+	    "  v3 = load.i32 [$a+0] align 4\n"
+	    "  store.i32 [$a+4], v2 align 4\n"
+	    "  v4 = copy.i32 v3\n"
+	    "  v5 = copy.i32 v2\n"
+	    "  store.i32 [$b+0], v2 align 4\n"
+	    "  v6 = load.i32 [$a+0] align 4\n"
+	    "  store.i32 [v1+0], v2 align 4\n"
+	    "  v7 = load.i32 [$a+0] align 4\n"
+	    "  v8 = load.i32 [$b+0] align 4\n"
+	    "  store.i32 [$a+8], v2 align 4\n"
+	    "  v9 = load.i32 [v1+0] align 4\n"
+	    "  v10 = copy.i32 v7\n"
+	    "  ret v9\n"
+	    "}\n");
+
+	/* Block operations and assembly each give up every known value, so the load after each of them reads memory again. */
+	expect_function_text("block operations and assembly",
+	    "func $f global (i64 v1, i64 v2, i64 v3, i32 v4) -> i32 {\n"
+	    "b0:\n"
+	    "  v5 = load.i32 [v1+0] align 4\n"
+	    "  memcpy [v2], [v3] size 8 align 8\n"
+	    "  v6 = load.i32 [v1+0] align 4\n"
+	    "  memset [v2], 0 size 8 align 8\n"
+	    "  v7 = load.i32 [v1+0] align 4\n"
+	    "  asm \"\" () memory\n"
+	    "  v8 = load.i32 [v1+0] align 4\n"
+	    "  v9 = load.i32 [v1+0] align 4\n"
+	    "  ret v9\n"
+	    "}\n",
+	    PASS_CSE,
+	    "func $f global (i64 v1, i64 v2, i64 v3, i32 v4) -> i32 {\n"
+	    "b0:\n"
+	    "  v5 = load.i32 [v1+0] align 4\n"
+	    "  memcpy [v2], [v3] size 8 align 8\n"
+	    "  v6 = load.i32 [v1+0] align 4\n"
+	    "  memset [v2], 0 size 8 align 8\n"
+	    "  v7 = load.i32 [v1+0] align 4\n"
+	    "  asm \"\" () memory\n"
+	    "  v8 = load.i32 [v1+0] align 4\n"
+	    "  v9 = copy.i32 v8\n"
+	    "  ret v9\n"
+	    "}\n");
+
+	/* Each atomic operation and a fence give up every known value. */
+	expect_function_text("atomics and fences",
+	    "func $f global (i64 v1, i64 v2, i64 v3, i32 v4) -> i32 {\n"
+	    "b0:\n"
+	    "  v5 = load.i32 [v1+0] align 4\n"
+	    "  v6 = atomic.load.i32 [v2] seq_cst\n"
+	    "  v7 = load.i32 [v1+0] align 4\n"
+	    "  atomic.store.i32 [v2], v4 release\n"
+	    "  v8 = load.i32 [v1+0] align 4\n"
+	    "  v9 = atomic.rmw.add.i32 [v2], 1 seq_cst\n"
+	    "  v10 = load.i32 [v1+0] align 4\n"
+	    "  v11 = cmpxchg.i64 [v2], [v3], 9 seq_cst acquire\n"
+	    "  v12 = load.i32 [v1+0] align 4\n"
+	    "  fence seq_cst\n"
+	    "  v13 = load.i32 [v1+0] align 4\n"
+	    "  v14 = load.i32 [v1+0] align 4\n"
+	    "  ret v14\n"
+	    "}\n",
+	    PASS_CSE,
+	    "func $f global (i64 v1, i64 v2, i64 v3, i32 v4) -> i32 {\n"
+	    "b0:\n"
+	    "  v5 = load.i32 [v1+0] align 4\n"
+	    "  v6 = atomic.load.i32 [v2] seq_cst\n"
+	    "  v7 = load.i32 [v1+0] align 4\n"
+	    "  atomic.store.i32 [v2], v4 release\n"
+	    "  v8 = load.i32 [v1+0] align 4\n"
+	    "  v9 = atomic.rmw.add.i32 [v2], 1 seq_cst\n"
+	    "  v10 = load.i32 [v1+0] align 4\n"
+	    "  v11 = cmpxchg.i64 [v2], [v3], 9 seq_cst acquire\n"
+	    "  v12 = load.i32 [v1+0] align 4\n"
+	    "  fence seq_cst\n"
+	    "  v13 = load.i32 [v1+0] align 4\n"
+	    "  v14 = copy.i32 v13\n"
+	    "  ret v14\n"
+	    "}\n");
+
+	/* Making room on the stack and restoring it give up every known value. */
+	expect_function_text("stack operations",
+	    "func $f global (i64 v1, i64 v2, i64 v3, i32 v4) -> i32 {\n"
+	    "b0:\n"
+	    "  v5 = load.i32 [v1+0] align 4\n"
+	    "  v6 = alloca 16 align 16\n"
+	    "  v7 = load.i32 [v1+0] align 4\n"
+	    "  v8 = stacksave\n"
+	    "  stackrestore v8\n"
+	    "  v9 = load.i32 [v1+0] align 4\n"
+	    "  v10 = load.i32 [v1+0] align 4\n"
+	    "  ret v10\n"
+	    "}\n",
+	    PASS_CSE,
+	    "func $f global (i64 v1, i64 v2, i64 v3, i32 v4) -> i32 {\n"
+	    "b0:\n"
+	    "  v5 = load.i32 [v1+0] align 4\n"
+	    "  v6 = alloca 16 align 16\n"
+	    "  v7 = load.i32 [v1+0] align 4\n"
+	    "  v8 = stacksave\n"
+	    "  stackrestore v8\n"
+	    "  v9 = load.i32 [v1+0] align 4\n"
+	    "  v10 = copy.i32 v9\n"
+	    "  ret v10\n"
+	    "}\n");
+
+	/* Each of the variable-argument operations gives up every known value. */
+	expect_function_text("variable-argument operations",
+	    "func $f global (i64 v1, ...) -> i32 {\n"
+	    "  slot s0 size 24 align 8 taken\n"
+	    "  slot s1 size 24 align 8 taken\n"
+	    "b0:\n"
+	    "  v2 = slotaddr s0\n"
+	    "  v3 = slotaddr s1\n"
+	    "  v4 = load.i32 [v1+0] align 4\n"
+	    "  vastart [v2]\n"
+	    "  v5 = load.i32 [v1+0] align 4\n"
+	    "  v6 = vaarg.i32 [v2]\n"
+	    "  v7 = load.i32 [v1+0] align 4\n"
+	    "  vacopy [v3], [v2]\n"
+	    "  v8 = load.i32 [v1+0] align 4\n"
+	    "  vaend [v3]\n"
+	    "  v9 = load.i32 [v1+0] align 4\n"
+	    "  vaend [v2]\n"
+	    "  ret v9\n"
+	    "}\n",
+	    PASS_CSE,
+	    "func $f global (i64 v1, ...) -> i32 {\n"
+	    "  slot s0 size 24 align 8 taken\n"
+	    "  slot s1 size 24 align 8 taken\n"
+	    "b0:\n"
+	    "  v2 = slotaddr s0\n"
+	    "  v3 = slotaddr s1\n"
+	    "  v4 = load.i32 [v1+0] align 4\n"
+	    "  vastart [v2]\n"
+	    "  v5 = load.i32 [v1+0] align 4\n"
+	    "  v6 = vaarg.i32 [v2]\n"
+	    "  v7 = load.i32 [v1+0] align 4\n"
+	    "  vacopy [v3], [v2]\n"
+	    "  v8 = load.i32 [v1+0] align 4\n"
+	    "  vaend [v3]\n"
+	    "  v9 = load.i32 [v1+0] align 4\n"
+	    "  vaend [v2]\n"
+	    "  ret v9\n"
+	    "}\n");
+
+	/* Integer comparisons of the same operands under different conditions are different values; only the same condition is shared. */
+	expect_function_text("integer conditions",
+	    "func $f global (i32 v1, i32 v2) -> i32 {\n"
+	    "b0:\n"
+	    "  v3 = icmp.eq.i32 v1, v2\n"
+	    "  v4 = icmp.ne.i32 v1, v2\n"
+	    "  v5 = icmp.slt.i32 v1, v2\n"
+	    "  v6 = icmp.sle.i32 v1, v2\n"
+	    "  v7 = icmp.sgt.i32 v1, v2\n"
+	    "  v8 = icmp.sge.i32 v1, v2\n"
+	    "  v9 = icmp.ult.i32 v1, v2\n"
+	    "  v10 = icmp.ule.i32 v1, v2\n"
+	    "  v11 = icmp.ugt.i32 v1, v2\n"
+	    "  v12 = icmp.uge.i32 v1, v2\n"
+	    "  v13 = icmp.ult.i32 v1, v2\n"
+	    "  ret v13\n"
+	    "}\n",
+	    PASS_CSE,
+	    "func $f global (i32 v1, i32 v2) -> i32 {\n"
+	    "b0:\n"
+	    "  v3 = icmp.eq.i32 v1, v2\n"
+	    "  v4 = icmp.ne.i32 v1, v2\n"
+	    "  v5 = icmp.slt.i32 v1, v2\n"
+	    "  v6 = icmp.sle.i32 v1, v2\n"
+	    "  v7 = icmp.sgt.i32 v1, v2\n"
+	    "  v8 = icmp.sge.i32 v1, v2\n"
+	    "  v9 = icmp.ult.i32 v1, v2\n"
+	    "  v10 = icmp.ule.i32 v1, v2\n"
+	    "  v11 = icmp.ugt.i32 v1, v2\n"
+	    "  v12 = icmp.uge.i32 v1, v2\n"
+	    "  v13 = copy.i32 v9\n"
+	    "  ret v13\n"
+	    "}\n");
+
+	/* Floating comparisons of the same operands under different conditions are different values; only the same condition is shared. */
+	expect_function_text("floating conditions",
+	    "func $f global (f64 v1, f64 v2) -> i32 {\n"
+	    "b0:\n"
+	    "  v3 = fcmp.feq.f64 v1, v2\n"
+	    "  v4 = fcmp.fne.f64 v1, v2\n"
+	    "  v5 = fcmp.flt.f64 v1, v2\n"
+	    "  v6 = fcmp.fle.f64 v1, v2\n"
+	    "  v7 = fcmp.fgt.f64 v1, v2\n"
+	    "  v8 = fcmp.fge.f64 v1, v2\n"
+	    "  v9 = fcmp.fge.f64 v1, v2\n"
+	    "  ret v9\n"
+	    "}\n",
+	    PASS_CSE,
+	    "func $f global (f64 v1, f64 v2) -> i32 {\n"
+	    "b0:\n"
+	    "  v3 = fcmp.feq.f64 v1, v2\n"
+	    "  v4 = fcmp.fne.f64 v1, v2\n"
+	    "  v5 = fcmp.flt.f64 v1, v2\n"
+	    "  v6 = fcmp.fle.f64 v1, v2\n"
+	    "  v7 = fcmp.fgt.f64 v1, v2\n"
+	    "  v8 = fcmp.fge.f64 v1, v2\n"
+	    "  v9 = copy.i32 v8\n"
+	    "  ret v9\n"
+	    "}\n");
+
 	/* A loop header has two predecessors, so what the entry block knows does not hold there; a block below the loop's exit does. */
 	expect_function_text("loop header",
 	    "func $f global (i64 v1, i32 v5) -> i32 {\n"

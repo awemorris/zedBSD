@@ -746,6 +746,8 @@ int page_fonts_family_same(const void *left, const void *right);
 int page_fonts_load(void *context, struct dom_document *document, const struct css_canvas_font *font, const uint32_t *points, size_t count, int start, int *state);
 int page_fonts_pending_scope(const struct page *page, uint32_t scope);
 int page_fonts_unlaid(const struct page *page);
+int page_fonts_unlaid_scope(const struct page *page, uint32_t scope);
+int page_fonts_loading_scope(const struct page *page, uint32_t scope);
 int page_fonts_decoding(const struct page *page);
 void page_fonts_take(struct page *page);
 void page_fonts_wanted(void *owner, int entry);
@@ -754,7 +756,7 @@ void page_fonts_release(struct page *page);
 /* Scripts, events and time (script.c). */
 int page_start_scripts(struct page *page);
 int page_url(const struct page *page, struct net_url *url);
-int page_run_script_element(void *context, struct dom_element *script);
+int page_run_script_element(void *context, struct dom_element *script, uint32_t line, uint32_t column);
 int page_fire_load(struct page *page);
 int page_fire_load_resume(struct page *page);
 int page_set_time(struct page *page, double now);

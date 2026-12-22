@@ -126,11 +126,12 @@ static int frame_load_activate(struct frame_load *load);
 static int frame_load_parse(struct frame_load *load, struct dom_document **document);
 static int frame_load_metadata(struct frame_load *load, struct dom_document *document);
 static int frame_load_html(struct bind_window *window, const struct wb_buffer *body, const char *content_type, size_t content_type_length, int parent);
-static int frame_load_inline(void *context, struct dom_element *script);
+static int frame_load_inline(void *context, struct dom_element *script, uint32_t line, uint32_t column);
 static int frame_load_xml_scripts(struct bind_window *window);
 static int frame_load_events(struct bind_window *window);
 static int frame_load_finish(struct frame_load *load, struct bind_window *window);
-static int frame_load_waiting(struct page *page, const struct frame_load *load, const struct bind_window *window);
+static int frame_load_waiting(struct page *page, const struct frame_load *load, struct bind_window *window);
+static void frame_load_lay_fonts(struct page *page, struct bind_window *window);
 static int frame_load_finish_held(struct page *page);
 static void frame_ring(struct page *page, void *runner);
 static int frame_load_remote(struct frame_load *load);
@@ -2899,7 +2900,9 @@ release_parser:
 static int
 frame_load_inline(
 	void *context,
-	struct dom_element *script)
+	struct dom_element *script,
+	uint32_t line,
+	uint32_t column)
 {
 	struct bind_window *window;
 	struct vm_string *source;
@@ -3039,7 +3042,7 @@ frame_load_inline(
 	}
 
 	/* The shared hook preserves document.write insertion and ordinary child globals. */
-	error = bind_run_inline_script(context, script);
+	error = bind_run_inline_script_at(context, script, line, column);
 	if (error != 0)
 		return error;
 
@@ -3181,12 +3184,12 @@ frame_load_finish(
 	return 0;
 }
 
-/* Tells whether a frame of a parsed child document (its own task aside) is still loading, one of this agent or of another. */
+/* Tells whether what a parsed child document waits for is on its way: a frame of its own (its own task aside, of this agent or of another), a sheet, an image, or a web font its text asks for (a layout asks first). */
 static int
 frame_load_waiting(
 	struct page *page,
 	const struct frame_load *load,
-	const struct bind_window *window)
+	struct bind_window *window)
 {
 	struct dom_node *walk;
 	struct frame_load *other;
@@ -3221,8 +3224,46 @@ frame_load_waiting(
 	if (page_images_frame_pending(page, window->document))
 		return 1;
 
+	/* A web font its text asks for is on its way (a layout asks for them first). */
+	frame_load_lay_fonts(page, window);
+	if (!window->detached && page_fonts_loading_scope(page, window->document->font_scope))
+		return 1;
+
 	/* Nothing is on its way. */
 	return 0;
+}
+
+/*
+ * Declares the web fonts of a frame's shown document as its layout would and, when no layout has met one of them
+ * yet, lays the document out, so that the faces its text wants start loading before its load is decided (as the
+ * page's own document is laid out before its load).  A frame without a viewport leaves them to its first layout.
+ */
+static void
+frame_load_lay_fonts(
+	struct page *page,
+	struct bind_window *window)
+{
+	struct dom_document *document;
+	struct css_engine *engine;
+	double width;
+	double height;
+	int viewport_width;
+	int viewport_height;
+
+	/* Not while the page is laid out or painted, nor for a document the page does not show. */
+	document = window->document;
+	if (page->laying_out || page->painting != 0 || page->gate_verifying || !page_document_shown(page, document))
+		return;
+
+	/* The faces of its sheets as they are now. */
+	if (bind_window_child_styles(window, &engine, &viewport_width, &viewport_height) != 0 || engine == NULL)
+		return;
+	if (window->detached || window->document != document || page_fonts_add_frame(page, document, engine) != 0)
+		return;
+
+	/* The layout a script's geometry query in it would make, when a face waits for one. */
+	if (page_fonts_unlaid_scope(page, document->font_scope))
+		page_child_document_size(page, window, &width, &height);
 }
 
 /* Finishes the parsed child documents none of whose frames is loading any more, deepest first, until none is left to finish. */
@@ -3259,8 +3300,16 @@ frame_load_finish_held(
 					window = realm->host;
 				if (window != NULL && !window->detached) {
 					waiting = frame_load_waiting(page, load, window);
-					if (waiting)
+					if (waiting) {
+						/* Meanwhile the links whose sheets are in tell it (on its own thread), once all have come. */
+						if (!window->detached && bind_element_runner(load->element) == bind_thread_runner() &&
+						    !page_sheets_frame_pending(page, window->document)) {
+							error = page_sheets_frame_fire(page, window);
+							if (error != 0)
+								return error;
+						}
 						continue;
+					}
 				}
 
 				/* A frame of another thread is finished there, which is woken for it. */

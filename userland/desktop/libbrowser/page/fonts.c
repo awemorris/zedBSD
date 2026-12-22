@@ -729,6 +729,15 @@ page_fonts_pending_scope(
 	const struct page *page,
 	uint32_t scope)
 {
+	return page_fonts_unlaid_scope(page, scope) || page_fonts_loading_scope(page, scope);
+}
+
+/* Whether a web font of one document that a layout asked for is being fetched, unpacked or opened (0: it declared none). */
+int
+page_fonts_loading_scope(
+	const struct page *page,
+	uint32_t scope)
+{
 	const struct page_font *font;
 	size_t index;
 
@@ -738,8 +747,6 @@ page_fonts_pending_scope(
 		font = *(struct page_font *const *)wb_vector_at(&page->fonts, index);
 		if (font->scope != scope)
 			continue;
-		if (font->state == FONTS_DECLARED && font->entry < 0)
-			return 1;
 		if (font->held || font->state == FONTS_FETCHING || font->state == FONTS_WANTED || font->state == FONTS_DECODING || font->state == FONTS_ARRIVED)
 			return 1;
 	}
@@ -751,11 +758,18 @@ int
 page_fonts_unlaid(
 	const struct page *page)
 {
+	return page_fonts_unlaid_scope(page, page->document->font_scope);
+}
+
+/* Whether a web font of one document is declared and no layout has met it yet (0: it declared none). */
+int
+page_fonts_unlaid_scope(
+	const struct page *page,
+	uint32_t scope)
+{
 	const struct page_font *font;
-	uint32_t scope;
 	size_t index;
 
-	scope = page->document->font_scope;
 	if (scope == 0)
 		return 0;
 	for (index = 0; index < page->fonts.count; index++) {
@@ -1239,7 +1253,7 @@ fonts_arrived(
 {
 	const struct net_response *response;
 	struct page_font *font;
-	long max_age;
+	uint64_t max_age;
 	int error;
 
 	/* The font, which waits no longer. */
@@ -1253,11 +1267,11 @@ fonts_arrived(
 		error = EINVAL;
 	font->keep_ms = 0U;
 	if (error == 0 && response->max_age > 0 && !response->no_store && !response->no_cache && (response->url.length == 0 || strcmp(wb_buffer_string(&response->url), font->sources[font->source]) == 0)) {
-		/* At most 2^31 seconds, as a cache's age is bounded. */
-		max_age = response->max_age;
-		if (max_age > 2147483648L)
-			max_age = 2147483648L;
-		font->keep_ms = (uint64_t)max_age * 1000U;
+		/* At most 2^31 seconds, as a cache's age is bounded (counted in 64 bits, as long may have 32). */
+		max_age = (uint64_t)response->max_age;
+		if (max_age > UINT64_C(2147483648))
+			max_age = UINT64_C(2147483648);
+		font->keep_ms = max_age * 1000U;
 	}
 	if (error == 0) {
 		fonts_read(font, (const unsigned char *)response->body.data, response->body.length);

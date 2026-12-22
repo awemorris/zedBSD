@@ -31,7 +31,7 @@
 #define PARSER_ARENA_BLOCK	(64U * 1024U)
 
 static struct js_node *parser_program(struct js_parser *parser);
-static int parser_run(const uint16_t *source, size_t length, unsigned how, struct js_program *program, struct js_syntax_error *error);
+static int parser_run(const uint16_t *source, size_t length, unsigned how, uint32_t line, uint32_t column, struct js_program *program, struct js_syntax_error *error);
 static int parser_run_lazy(const uint16_t *units, size_t length, uint32_t origin, uint32_t line, uint32_t column, uint32_t state, struct js_program *program, struct js_syntax_error *error);
 static struct js_node *parser_lazy_nameless(struct js_parser *parser, uint32_t line, uint32_t column);
 
@@ -48,12 +48,35 @@ js_parse(
 	struct js_program *program,
 	struct js_syntax_error *error)
 {
+	int status;
+
+	/* A source of its own starts on line 1, in column 1. */
+	status = js_parse_at(source, length, how, 1U, 1U, program, error);
+	return status;
+}
+
+/*
+ * Parses a script as js_parse does, for a source whose first character is
+ * on line and in column (1-based) of a document that holds it, as an
+ * inline script's text is in its page: the places of the tree, of the
+ * code made from it and of a syntax error are the document's.
+ */
+int
+js_parse_at(
+	const uint16_t *source,
+	size_t length,
+	unsigned how,
+	uint32_t line,
+	uint32_t column,
+	struct js_program *program,
+	struct js_syntax_error *error)
+{
 	int64_t started;
 	int status;
 
 	/* Parses, and counts what it took (the source's size in bytes of its UTF-16 units). */
 	started = wb_stats_now_us();
-	status = parser_run(source, length, how, program, error);
+	status = parser_run(source, length, how, line, column, program, error);
 	wb_stats_add(WB_STAT_JS_PARSE_US, wb_stats_now_us() - started);
 	wb_stats_add(WB_STAT_JS_PARSE_BYTES, (int64_t)length * 2);
 
@@ -67,6 +90,8 @@ parser_run(
 	const uint16_t *source,
 	size_t length,
 	unsigned how,
+	uint32_t line,
+	uint32_t column,
 	struct js_program *program,
 	struct js_syntax_error *error)
 {
@@ -110,7 +135,7 @@ parser_run(
 		parser->context.no_arguments = 1;
 
 	/* The lexer, before the jump point (its buffers are freed on both ways out). */
-	js_lexer_init(&parser->lexer, parser, source, length, parser->module);
+	js_lexer_init(&parser->lexer, parser, source, length, parser->module, line, column);
 
 	/* A syntax error comes back here. */
 	jumped = setjmp(parser->failure);

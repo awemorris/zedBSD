@@ -25,8 +25,13 @@
  *
  * Case-insensitive matching compares Canonicalize: the one-unit uppercase
  * of a character without the u flag (never from beyond ASCII into it), and
- * a simple case folding from the simple mappings with it.  Not in this
- * pass: the modifiers ((?i:...)).
+ * a simple case folding from the simple mappings with it.
+ *
+ * A group with modifiers ((?ims-ims:...)) turns i, m and s on or off for
+ * its body: every node keeps the flags in force where it was parsed, the
+ * parser builds classes by them, and the compiler picks instructions by
+ * them (an instruction that would otherwise ask the program's flags carries
+ * REGEXP_OP_FOLD or REGEXP_OP_MULTILINE).
  *
  * Groups in different alternatives of a disjunction may share a name (at
  * most one of them takes part in a match); a reference to such a name is
@@ -56,6 +61,7 @@
 #include "js/unicode-props.h"
 #include "base/base.h"
 #include "base/unicode.h"
+#include "base/thread.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -118,11 +124,13 @@ enum regexp_node_kind {
  * each other by index, since the vector moves as it grows): its first
  * child and next sibling (-1 for none), its value (the character, the
  * class, the capture or the lookaround's kind), a repetition's bounds and
- * greediness with the captures its body holds, and a named reference's
- * name in the parser's name units.
+ * greediness with the captures its body holds, a named reference's name
+ * in the parser's name units, and the flags in force where it is (the
+ * pattern's, changed by the modifiers of the groups around it).
  */
 struct regexp_node {
 	int kind;
+	unsigned flags;
 	int32_t first;
 	int32_t next;
 	uint32_t value;
@@ -141,11 +149,17 @@ struct regexp_range {
 	uint32_t last;
 };
 
-/* A character class: its sorted, merged ranges in the range table, and whether it is negated. */
+/*
+ * A character class: its sorted, merged ranges in the range table, whether
+ * it is negated, and (filled in when the program is made) whether it
+ * matches each code unit below 256, a bit each, as the program's case
+ * rule asks.
+ */
 struct regexp_class {
 	uint32_t range_first;
 	uint32_t range_count;
 	int negated;
+	uint8_t narrow[32];
 };
 
 /* What a v class's contents are joined by (and what a set operation does): none yet, a union, an intersection or a subtraction. */
@@ -185,12 +199,14 @@ struct regexp_string_set {
 
 /*
  * What a property of strings made once in a pattern is: its sorted ranges and strings
- * (in the parser's cache tables), and, once a set of exactly those strings has been made a
+ * (in the parser's cache tables) and whether they were made with their canonical forms
+ * (under i), and, once a set of exactly those strings has been made a
  * node of, that set's slice of the program's string table with its longest string and its
  * place in the index by last code point, which another set of the same strings shares.
  */
 struct regexp_string_cache {
 	int made;
+	int fold;
 	uint32_t range_first;
 	uint32_t range_count;
 	uint32_t string_first;
@@ -239,7 +255,9 @@ struct regexp_name {
 /*
  * The instructions of a program.  The matching ones and BACKREF may carry
  * REGEXP_OP_BACKWARD (inside a lookbehind), which reads the character
- * before the position and moves it back.
+ * before the position and moves it back.  BACKREF, STRING_SET and the word
+ * boundaries carry REGEXP_OP_FOLD where case does not matter, and
+ * LINE_START and LINE_END carry REGEXP_OP_MULTILINE where they see lines.
  */
 enum regexp_op {
 	REGEXP_OP_CHAR,			/* c */
@@ -263,11 +281,15 @@ enum regexp_op {
 	REGEXP_OP_REPEAT_ENTER,		/* counter, first slot, end slot */
 	REGEXP_OP_REPEAT_NEXT,		/* counter, min, head */
 	REGEXP_OP_MATCH,		/* - */
-	REGEXP_OP_STRING_SET		/* string set */
+	REGEXP_OP_STRING_SET,		/* string set */
+	REGEXP_OP_STAR,			/* character instruction, its operand (0 for none) */
+	REGEXP_OP_STAR_LAZY		/* character instruction, its operand (0 for none) */
 };
 
 /* The direction bit of an instruction, and the mask of its operation. */
 #define REGEXP_OP_BACKWARD	0x100U
+#define REGEXP_OP_FOLD		0x200U
+#define REGEXP_OP_MULTILINE	0x400U
 #define REGEXP_OP_MASK		0xFFU
 
 /*
@@ -362,7 +384,9 @@ enum regexp_frame_kind {
 	REGEXP_FRAME_SLOT,
 	REGEXP_FRAME_COUNTER,
 	REGEXP_FRAME_START,
-	REGEXP_FRAME_BARRIER
+	REGEXP_FRAME_BARRIER,
+	REGEXP_FRAME_STAR,
+	REGEXP_FRAME_STAR_LAZY
 };
 
 /*
@@ -399,6 +423,7 @@ struct regexp_matcher {
 	uint32_t pc;
 	size_t position;
 	uint64_t steps;
+	uint64_t poll_at;
 };
 
 /* What one step of the matcher came to. */
@@ -482,18 +507,26 @@ static int regexp_compile_sequence(struct regexp_compiler *compiler, int32_t fir
 static int regexp_compile_alternation(struct regexp_compiler *compiler, int32_t first, int backward);
 static int regexp_compile_repeat(struct regexp_compiler *compiler, const struct regexp_node *node, int backward);
 static int regexp_can_be_empty(const struct regexp_parser *parser, int32_t index);
-static int regexp_is_word_char(const struct js_regexp_program *program, uint32_t code_point);
+static int regexp_is_word_char(const struct js_regexp_program *program, uint32_t code_point, int fold);
 static int regexp_is_line_terminator(uint32_t code_point);
 static uint32_t regexp_canonicalize(uint32_t code_point, int unicode);
 static uint32_t regexp_simple_map(const struct wb_case_simple *table, size_t count, uint32_t code_point);
 static int regexp_ranges_has(const struct regexp_range *ranges, size_t count, uint32_t code_point);
 static int regexp_class_has(const struct js_regexp_program *program, uint32_t class_index, uint32_t code_point);
 static int regexp_class_matches(const struct js_regexp_program *program, uint32_t class_index, uint32_t code_point, int fold);
+static int regexp_class_lookup(const struct js_regexp_program *program, uint32_t class_index, uint32_t code_point, int fold);
+static void regexp_class_narrow(struct js_regexp_program *program);
+static void regexp_class_fill(struct js_regexp_program *program, uint32_t class_index);
+static void regexp_narrow_case_make(void *argument);
+static uint32_t regexp_canonicalize_slow(uint32_t code_point, int unicode);
+static int regexp_takes(const struct js_regexp_program *program, const uint32_t *words, uint32_t code_point);
+static size_t regexp_star_scan(const struct js_regexp_program *program, const struct js_regexp_input *input, const uint32_t *words, size_t position, size_t limit);
+static int regexp_poll(struct regexp_matcher *matcher);
 static uint32_t regexp_input_unit(const struct js_regexp_input *input, size_t index);
 static int regexp_read(const struct regexp_matcher *matcher, int backward, uint32_t *code_point, size_t *size);
 static int regexp_read_at(const struct js_regexp_program *program, const struct js_regexp_input *input, size_t position, int backward, uint32_t *code_point, size_t *size);
 static int regexp_step_strings(struct regexp_matcher *matcher, const uint32_t *words, int *outcome);
-static int regexp_string_match(const struct regexp_matcher *matcher, const struct regexp_string *string, int backward, size_t *units);
+static int regexp_string_match(const struct regexp_matcher *matcher, const struct regexp_string *string, int backward, int fold, size_t *units);
 static int regexp_push(struct regexp_matcher *matcher, uint32_t kind, uint32_t index, uint32_t extra, size_t value);
 static int regexp_set_slot(struct regexp_matcher *matcher, uint32_t slot, size_t value);
 static int regexp_step(struct regexp_matcher *matcher, int *outcome);
@@ -510,8 +543,15 @@ static size_t regexp_find_unit(const struct js_regexp_input *input, size_t posit
 
 /* The operand counts of the instructions, in the order of enum regexp_op. */
 static const unsigned regexp_operands[] = {
-	1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 2, 1, 1, 1, 2, 0, 1, 5, 3, 3, 0, 1
+	1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 2, 1, 1, 1, 2, 0, 1, 5, 3, 3, 0, 1, 2, 2
 };
+
+/*
+ * The canonical forms of the code units below 256, without u and with u,
+ * made once by the first compile.
+ */
+static uint32_t regexp_narrow_case[256][2];
+static struct wb_once regexp_narrow_case_once = WB_ONCE_INIT;
 
 /* The ranges of \d. */
 static const struct regexp_range regexp_digits[] = {
@@ -626,6 +666,9 @@ js_regexp_compile(
 	/* No message until there is an error. */
 	*message = NULL;
 
+	/* The canonical forms of the narrow units, which canonicalizing reads from here on. */
+	wb_once_run(&regexp_narrow_case_once, regexp_narrow_case_make, NULL);
+
 	/* The parser, and the captures the pattern has (a \N is a reference only when there are that many). */
 	memset(&parser, 0, sizeof(parser));
 	parser.pattern = pattern;
@@ -731,6 +774,9 @@ js_regexp_compile(
 		if (!parser.unicode || first[1] < 0xD800U || first[1] > 0xDFFFU)
 			made->first_unit = (int32_t)first[1];
 	}
+
+	/* Each class's answer for the code units below 256, which the matcher and the first set ask. */
+	regexp_class_narrow(made);
 
 	/* Otherwise the characters every match must start with, when the program's start tells. */
 	if (made->first_unit < 0)
@@ -854,10 +900,17 @@ js_regexp_match(
 	int found;
 	int error;
 
+	/* A loop's start is kept in 32 bits on the stack (a string is far shorter). */
+#if SIZE_MAX > UINT32_MAX
+	if (input->length > UINT32_MAX)
+		return E2BIG;
+#endif
+
 	/* The slots, the loops' counters and their start positions share one block, on the C stack when it is small. */
 	memset(&matcher, 0, sizeof(matcher));
 	matcher.program = program;
 	matcher.input = input;
+	matcher.poll_at = REGEXP_POLL_MASK + 1U;
 	slot_count = (size_t)program->capture_count * 2U;
 	counter_count = (size_t)program->counter_count + 1U;
 	words = local_words;
@@ -1082,6 +1135,7 @@ regexp_node_new(
 	node.first = -1;
 	node.next = -1;
 	node.greedy = 1;
+	node.flags = parser->flags;
 	error = wb_vector_push(&parser->nodes, &node);
 	if (error != 0)
 		return error;
@@ -1556,7 +1610,12 @@ regexp_parse_group(
 	uint32_t offset;
 	uint32_t length;
 	size_t index;
+	unsigned saved;
+	unsigned added;
+	unsigned removed;
+	unsigned bit;
 	int capturing;
+	int minus;
 	int same;
 	int error;
 
@@ -1564,10 +1623,12 @@ regexp_parse_group(
 	if (parser->depth >= REGEXP_DEPTH_MAX)
 		return regexp_fail(parser, "regular expression too large");
 
-	/* (?: does not capture, (?<name> captures with a name, ( captures. */
+	/* (?: does not capture, (?<name> captures with a name, (?ims-ims: changes flags, ( captures. */
 	parser->position++;
 	capturing = 1;
 	capture = 0;
+	added = 0;
+	removed = 0;
 	unit = regexp_unit(parser, 0);
 	if (unit == '?') {
 		unit = regexp_unit(parser, 1);
@@ -1598,7 +1659,37 @@ regexp_parse_group(
 			if (error != 0)
 				return error;
 		} else {
-			return regexp_fail(parser, "invalid group");
+			/* The flags to turn on, then after a - those to turn off: each of i, m and s at most once, and something after a lone -. */
+			parser->position++;
+			minus = 0;
+			for (;;) {
+				unit = regexp_unit(parser, 0);
+				parser->position++;
+				if (unit == ':')
+					break;
+				if (unit == '-' && !minus) {
+					minus = 1;
+					continue;
+				}
+				bit = 0;
+				if (unit == 'i')
+					bit = JS_REGEXP_IGNORE_CASE;
+				else if (unit == 'm')
+					bit = JS_REGEXP_MULTILINE;
+				else if (unit == 's')
+					bit = JS_REGEXP_DOT_ALL;
+				if (bit == 0)
+					return regexp_fail(parser, "invalid group");
+				if (((added | removed) & bit) != 0)
+					return regexp_fail(parser, "repeated flag in modifiers");
+				if (minus)
+					removed |= bit;
+				else
+					added |= bit;
+			}
+			if (minus && added == 0 && removed == 0)
+				return regexp_fail(parser, "invalid group");
+			capturing = 0;
 		}
 	}
 
@@ -1608,10 +1699,13 @@ regexp_parse_group(
 		parser->capture_count++;
 	}
 
-	/* The disjunction inside, up to the ). */
+	/* The disjunction inside, up to the ), under the group's flags. */
+	saved = parser->flags;
+	parser->flags = (saved | added) & ~removed;
 	parser->depth++;
 	error = regexp_parse_disjunction(parser, &child);
 	parser->depth--;
+	parser->flags = saved;
 	if (error != 0)
 		return error;
 	unit = regexp_unit(parser, 0);
@@ -3520,10 +3614,13 @@ regexp_charset_strings_leaf(
 	/* The members of one code point. */
 	property = &js_string_properties[index];
 	cache = index < REGEXP_STRING_CACHE_MAX ? &parser->string_cache[index] : NULL;
+	fold = (parser->flags & JS_REGEXP_IGNORE_CASE) != 0;
 	wb_vector_clear(&set->ranges);
 	wb_vector_clear(&set->strings);
 
-	/* Made before in the pattern: its sorted ranges and strings again. */
+	/* Made before in the pattern with case mattering as it does here: its sorted ranges and strings again (made the other way, it is made afresh and not kept). */
+	if (cache != NULL && cache->made && cache->fold != fold)
+		cache = NULL;
 	if (cache != NULL && cache->made) {
 		ranges = parser->cache_ranges.items;
 		for (item = 0; item < cache->range_count; item++) {
@@ -3551,7 +3648,6 @@ regexp_charset_strings_leaf(
 	}
 
 	/* The strings' code points join the parser's pool, and the strings the set. */
-	fold = (parser->flags & JS_REGEXP_IGNORE_CASE) != 0;
 	points = &parser->string_points;
 	for (number = 0; number < property->string_count; number++) {
 		start = (uint32_t)points->count;
@@ -3582,8 +3678,10 @@ regexp_charset_strings_leaf(
 	}
 
 	/* Kept for the next time the pattern has the property (the points it refers to only grow); a failure to keep it only means making it again. */
-	if (cache != NULL)
+	if (cache != NULL) {
 		regexp_charset_cache(parser, cache, set);
+		cache->fold = fold;
+	}
 
 	/* Succeeded: the set, which the syntax says could hold strings. */
 	set->may_contain_strings = 1;
@@ -4564,6 +4662,7 @@ regexp_resolve_names(
 				if (error != 0)
 					return error;
 				regexp_node(parser, reference)->value = capture;
+				regexp_node(parser, reference)->flags = regexp_node(parser, (int32_t)index)->flags;
 				regexp_node(parser, (int32_t)index)->kind = REGEXP_NODE_SEQUENCE;
 				regexp_node(parser, (int32_t)index)->first = reference;
 				last = reference;
@@ -4574,6 +4673,7 @@ regexp_resolve_names(
 			if (error != 0)
 				return error;
 			regexp_node(parser, reference)->value = name->capture;
+			regexp_node(parser, reference)->flags = regexp_node(parser, (int32_t)index)->flags;
 			regexp_node(parser, last)->next = reference;
 			last = reference;
 		}
@@ -4642,6 +4742,8 @@ regexp_compile_node(
 	struct regexp_node node;
 	uint32_t direction;
 	uint32_t fold;
+	uint32_t folding;
+	uint32_t lines;
 	uint32_t at;
 	int error;
 
@@ -4651,9 +4753,16 @@ regexp_compile_node(
 	direction = 0;
 	if (backward)
 		direction = REGEXP_OP_BACKWARD;
+	/* The flags where the node is: whether case matters, and whether ^ and $ see lines. */
 	fold = 0;
-	if ((parser->flags & JS_REGEXP_IGNORE_CASE) != 0)
+	folding = 0;
+	if ((node.flags & JS_REGEXP_IGNORE_CASE) != 0) {
 		fold = 1;
+		folding = REGEXP_OP_FOLD;
+	}
+	lines = 0;
+	if ((node.flags & JS_REGEXP_MULTILINE) != 0)
+		lines = REGEXP_OP_MULTILINE;
 
 	/* Each kind of node. */
 	error = 0;
@@ -4675,7 +4784,7 @@ regexp_compile_node(
 		break;
 	case REGEXP_NODE_ANY:
 		/* Any character; under s line terminators too. */
-		if ((parser->flags & JS_REGEXP_DOT_ALL) != 0) {
+		if ((node.flags & JS_REGEXP_DOT_ALL) != 0) {
 			error = regexp_emit(compiler, REGEXP_OP_ANY_ALL | direction);
 		} else {
 			error = regexp_emit(compiler, REGEXP_OP_ANY | direction);
@@ -4695,7 +4804,7 @@ regexp_compile_node(
 		break;
 	case REGEXP_NODE_STRING_SET:
 		/* The strings of a set, or a character of it, or nothing. */
-		error = regexp_emit(compiler, REGEXP_OP_STRING_SET | direction);
+		error = regexp_emit(compiler, REGEXP_OP_STRING_SET | direction | folding);
 		if (error == 0)
 			error = regexp_emit(compiler, node.value);
 		break;
@@ -4718,21 +4827,21 @@ regexp_compile_node(
 			error = regexp_emit(compiler, node.value * 2U + (uint32_t)!backward);
 		break;
 	case REGEXP_NODE_BACKREF:
-		error = regexp_emit(compiler, REGEXP_OP_BACKREF | direction);
+		error = regexp_emit(compiler, REGEXP_OP_BACKREF | direction | folding);
 		if (error == 0)
 			error = regexp_emit(compiler, node.value);
 		break;
 	case REGEXP_NODE_LINE_START:
-		error = regexp_emit(compiler, REGEXP_OP_LINE_START);
+		error = regexp_emit(compiler, REGEXP_OP_LINE_START | lines);
 		break;
 	case REGEXP_NODE_LINE_END:
-		error = regexp_emit(compiler, REGEXP_OP_LINE_END);
+		error = regexp_emit(compiler, REGEXP_OP_LINE_END | lines);
 		break;
 	case REGEXP_NODE_WORD_BOUNDARY:
-		error = regexp_emit(compiler, REGEXP_OP_WORD_BOUNDARY);
+		error = regexp_emit(compiler, REGEXP_OP_WORD_BOUNDARY | folding);
 		break;
 	case REGEXP_NODE_NOT_WORD_BOUNDARY:
-		error = regexp_emit(compiler, REGEXP_OP_NOT_WORD_BOUNDARY);
+		error = regexp_emit(compiler, REGEXP_OP_NOT_WORD_BOUNDARY | folding);
 		break;
 	case REGEXP_NODE_LOOK:
 		/* The body between the lookaround and its end; a lookbehind's body matches backwards. */
@@ -4907,6 +5016,7 @@ regexp_compile_repeat(
 	uint32_t counter;
 	int empty;
 	int simple;
+	int kind;
 	int error;
 
 	/* No repetition at all matches nothing. */
@@ -4949,6 +5059,23 @@ regexp_compile_repeat(
 		error = 0;
 		if (node->min == 1U)
 			error = regexp_compile_node(compiler, node->first, backward);
+
+		/* Forwards, x* of one character is one instruction that takes as many as it can (or, lazily, as few) at once. */
+		kind = regexp_node(compiler->parser, node->first)->kind;
+		if (error == 0 && !backward && (kind == REGEXP_NODE_CHAR || kind == REGEXP_NODE_ANY || kind == REGEXP_NODE_CLASS)) {
+			if (node->greedy) {
+				error = regexp_emit(compiler, REGEXP_OP_STAR);
+			} else {
+				error = regexp_emit(compiler, REGEXP_OP_STAR_LAZY);
+			}
+			head = regexp_here(compiler);
+			if (error == 0)
+				error = regexp_compile_node(compiler, node->first, 0);
+			if (error == 0 && regexp_here(compiler) == head + 1U)
+				error = regexp_emit(compiler, 0);
+			return error;
+		}
+
 		head = regexp_here(compiler);
 		if (error == 0)
 			error = regexp_emit(compiler, REGEXP_OP_SPLIT);
@@ -5106,7 +5233,7 @@ regexp_required_unit(
 	case REGEXP_NODE_CHAR:
 		if (node->value > 0xFFFFU)
 			return -1;
-		if ((parser->flags & JS_REGEXP_IGNORE_CASE) != 0) {
+		if ((node->flags & JS_REGEXP_IGNORE_CASE) != 0) {
 			if (node->value >= 0x80U || ((node->value | 0x20U) >= 'a' && (node->value | 0x20U) <= 'z'))
 				return -1;
 		}
@@ -5148,7 +5275,8 @@ regexp_required_unit(
 static int
 regexp_is_word_char(
 	const struct js_regexp_program *program,
-	uint32_t code_point)
+	uint32_t code_point,
+	int fold)
 {
 	/* The ASCII letters, digits and _. */
 	if ((code_point >= 'a' && code_point <= 'z') || (code_point >= 'A' && code_point <= 'Z'))
@@ -5157,7 +5285,7 @@ regexp_is_word_char(
 		return 1;
 
 	/* Under u or v and i, ſ and the Kelvin sign, which fold into them. */
-	if (regexp_is_unicode(program->flags) && (program->flags & JS_REGEXP_IGNORE_CASE) != 0) {
+	if (regexp_is_unicode(program->flags) && fold) {
 		if (code_point == 0x017FU || code_point == 0x212AU)
 			return 1;
 	}
@@ -5189,6 +5317,23 @@ regexp_is_line_terminator(
  */
 static uint32_t
 regexp_canonicalize(
+	uint32_t code_point,
+	int unicode)
+{
+	uint32_t canonical;
+
+	/* A unit below 256 from the table. */
+	if (code_point < 256U)
+		return regexp_narrow_case[code_point][unicode != 0];
+
+	/* Any other worked out. */
+	canonical = regexp_canonicalize_slow(code_point, unicode);
+	return canonical;
+}
+
+/* Canonicalizes a character as regexp_canonicalize does, from the case tables. */
+static uint32_t
+regexp_canonicalize_slow(
 	uint32_t code_point,
 	int unicode)
 {
@@ -5302,6 +5447,28 @@ regexp_class_matches(
 	uint32_t code_point,
 	int fold)
 {
+	const uint8_t *narrow;
+	int has;
+
+	/* A code unit below 256 is looked up in the class's table, made with the program's case rule. */
+	if (code_point < 256U && fold == ((program->flags & JS_REGEXP_IGNORE_CASE) != 0)) {
+		narrow = program->classes[class_index].narrow;
+		return (narrow[code_point >> 3] >> (code_point & 7U)) & 1U;
+	}
+
+	/* Any other through the ranges. */
+	has = regexp_class_lookup(program, class_index, code_point, fold);
+	return has;
+}
+
+/* Tells whether a class matches a character, as regexp_class_matches does, through its ranges. */
+static int
+regexp_class_lookup(
+	const struct js_regexp_program *program,
+	uint32_t class_index,
+	uint32_t code_point,
+	int fold)
+{
 	uint32_t other;
 	int has;
 
@@ -5335,6 +5502,182 @@ regexp_class_matches(
 
 	/* The ranges' answer. */
 	return has;
+}
+
+/* Makes the table of the canonical forms of the code units below 256. */
+static void
+regexp_narrow_case_make(
+	void *argument)
+{
+	uint32_t unit;
+
+	/* Each unit's forms. */
+	(void)argument;
+	for (unit = 0; unit < 256U; unit++) {
+		regexp_narrow_case[unit][0] = regexp_canonicalize_slow(unit, 0);
+		regexp_narrow_case[unit][1] = regexp_canonicalize_slow(unit, 1);
+	}
+}
+
+/* Fills every class's table of the code units below 256 it matches. */
+static void
+regexp_class_narrow(
+	struct js_regexp_program *program)
+{
+	size_t index;
+
+	/* Each class. */
+	for (index = 0; index < program->class_count; index++)
+		regexp_class_fill(program, (uint32_t)index);
+}
+
+/*
+ * Fills a class's table of the code units below 256 it matches, as the
+ * program's case rule asks: when case does not matter each unit is asked,
+ * otherwise the ranges set the bits straight.  A class with no ranges
+ * matches nothing (or, negated, everything) without its ranges being
+ * looked at.
+ */
+static void
+regexp_class_fill(
+	struct js_regexp_program *program,
+	uint32_t class_index)
+{
+	struct regexp_class *class;
+	const struct regexp_range *range;
+	uint32_t unit;
+	uint32_t last;
+
+	/* Nothing yet; a class with no ranges is never looked up. */
+	class = &program->classes[class_index];
+	memset(class->narrow, 0, sizeof(class->narrow));
+	if (class->range_count == 0) {
+		if (class->negated)
+			memset(class->narrow, 0xFF, sizeof(class->narrow));
+		return;
+	}
+
+	/* Case matters not: each unit asked. */
+	if ((program->flags & JS_REGEXP_IGNORE_CASE) != 0) {
+		for (unit = 0; unit < 256U; unit++) {
+			if (regexp_class_lookup(program, class_index, unit, 1))
+				class->narrow[unit >> 3] |= (uint8_t)(1U << (unit & 7U));
+		}
+		return;
+	}
+
+	/* Case matters: the ranges below 256. */
+	for (range = &program->ranges[class->range_first]; range < &program->ranges[class->range_first + class->range_count]; range++) {
+		if (range->first >= 256U)
+			break;
+		last = range->last;
+		if (last > 255U)
+			last = 255U;
+		for (unit = range->first; unit <= last; unit++)
+			class->narrow[unit >> 3] |= (uint8_t)(1U << (unit & 7U));
+	}
+
+	/* A negated class matches the others. */
+	if (class->negated) {
+		for (unit = 0; unit < 32U; unit++)
+			class->narrow[unit] = (uint8_t)~class->narrow[unit];
+	}
+}
+
+/* Tells whether an instruction that takes one character (CHAR to CLASS_FOLD) takes a character. */
+static int
+regexp_takes(
+	const struct js_regexp_program *program,
+	const uint32_t *words,
+	uint32_t code_point)
+{
+	int present;
+
+	/* What the instruction wants. */
+	switch (words[0] & REGEXP_OP_MASK) {
+	case REGEXP_OP_CHAR:
+		return code_point == words[1];
+	case REGEXP_OP_CHAR_FOLD:
+		return regexp_canonicalize(code_point, regexp_is_unicode(program->flags)) == words[1];
+	case REGEXP_OP_ANY:
+		present = regexp_is_line_terminator(code_point);
+		return !present;
+	case REGEXP_OP_ANY_ALL:
+		return 1;
+	case REGEXP_OP_CLASS:
+		present = regexp_class_matches(program, words[1], code_point, 0);
+		return present;
+	default:
+		present = regexp_class_matches(program, words[1], code_point, 1);
+		return present;
+	}
+}
+
+/*
+ * Takes as many characters as a character instruction takes, forwards from
+ * a position and not past a limit (a pair of units that starts before it is
+ * taken whole), and reports the position after them.  Latin-1 input is one
+ * character a unit, so the common instructions are a plain loop over it.
+ */
+static size_t
+regexp_star_scan(
+	const struct js_regexp_program *program,
+	const struct js_regexp_input *input,
+	const uint32_t *words,
+	size_t position,
+	size_t limit)
+{
+	const unsigned char *latin1;
+	const uint8_t *narrow;
+	uint32_t code_point;
+	uint32_t operation;
+	size_t size;
+	int present;
+
+	/* Latin-1 units straight. */
+	operation = words[0] & REGEXP_OP_MASK;
+	if (limit > input->length)
+		limit = input->length;
+	if (input->units == NULL) {
+		latin1 = input->latin1;
+		switch (operation) {
+		case REGEXP_OP_CHAR:
+			while (position < limit && latin1[position] == words[1])
+				position++;
+			return position;
+		case REGEXP_OP_ANY:
+			while (position < limit && latin1[position] != 0x0AU && latin1[position] != 0x0DU)
+				position++;
+			return position;
+		case REGEXP_OP_ANY_ALL:
+			return limit;
+		case REGEXP_OP_CLASS:
+		case REGEXP_OP_CLASS_FOLD:
+			/* The table was made with the program's case rule; an instruction with the other rule asks the ranges. */
+			if ((operation == REGEXP_OP_CLASS_FOLD) != ((program->flags & JS_REGEXP_IGNORE_CASE) != 0))
+				break;
+			narrow = program->classes[words[1]].narrow;
+			while (position < limit && ((narrow[latin1[position] >> 3] >> (latin1[position] & 7U)) & 1U) != 0)
+				position++;
+			return position;
+		default:
+			break;
+		}
+	}
+
+	/* Each character as the matcher reads it. */
+	while (position < limit) {
+		present = regexp_read_at(program, input, position, 0, &code_point, &size);
+		if (!present)
+			break;
+		present = regexp_takes(program, words, code_point);
+		if (!present)
+			break;
+		position += size;
+	}
+
+	/* The position after the characters taken. */
+	return position;
 }
 
 /* Reads a code unit of the input. */
@@ -5496,6 +5839,8 @@ regexp_step(
 	uint32_t operation;
 	uint32_t code_point;
 	uint32_t before;
+	size_t before_position;
+	size_t limit;
 	size_t size;
 	int backward;
 	int present;
@@ -5520,42 +5865,14 @@ regexp_step(
 	case REGEXP_OP_CLASS_FOLD:
 		/* A character must be there, and be what the instruction wants. */
 		present = regexp_read(matcher, backward, &code_point, &size);
+		if (present && operation == REGEXP_OP_CHAR) {
+			present = code_point == words[1];
+		} else if (present) {
+			present = regexp_takes(program, words, code_point);
+		}
 		if (!present) {
 			*outcome = REGEXP_FAIL;
 			return 0;
-		}
-
-		/* A character must be that character. */
-		if (operation == REGEXP_OP_CHAR && code_point != words[1]) {
-			*outcome = REGEXP_FAIL;
-			return 0;
-		}
-
-		/* Or that character canonically. */
-		if (operation == REGEXP_OP_CHAR_FOLD) {
-			code_point = regexp_canonicalize(code_point, regexp_is_unicode(program->flags));
-			if (code_point != words[1]) {
-				*outcome = REGEXP_FAIL;
-				return 0;
-			}
-		}
-
-		/* Any character but a line terminator. */
-		if (operation == REGEXP_OP_ANY) {
-			present = regexp_is_line_terminator(code_point);
-			if (present) {
-				*outcome = REGEXP_FAIL;
-				return 0;
-			}
-		}
-
-		/* A character the class matches. */
-		if (operation == REGEXP_OP_CLASS || operation == REGEXP_OP_CLASS_FOLD) {
-			present = regexp_class_matches(program, words[1], code_point, operation == REGEXP_OP_CLASS_FOLD);
-			if (!present) {
-				*outcome = REGEXP_FAIL;
-				return 0;
-			}
 		}
 
 		/* The character is taken. */
@@ -5571,7 +5888,7 @@ regexp_step(
 	case REGEXP_OP_LINE_START:
 		/* The input's start, or under m after a line terminator. */
 		if (matcher->position != 0) {
-			if ((program->flags & JS_REGEXP_MULTILINE) == 0) {
+			if ((words[0] & REGEXP_OP_MULTILINE) == 0) {
 				*outcome = REGEXP_FAIL;
 				return 0;
 			}
@@ -5591,7 +5908,7 @@ regexp_step(
 	case REGEXP_OP_LINE_END:
 		/* The input's end, or under m before a line terminator. */
 		if (matcher->position != matcher->input->length) {
-			if ((program->flags & JS_REGEXP_MULTILINE) == 0) {
+			if ((words[0] & REGEXP_OP_MULTILINE) == 0) {
 				*outcome = REGEXP_FAIL;
 				return 0;
 			}
@@ -5614,14 +5931,14 @@ regexp_step(
 		word_before = 0;
 		if (matcher->position != 0) {
 			before = regexp_input_unit(matcher->input, matcher->position - 1U);
-			word_before = regexp_is_word_char(program, before);
+			word_before = regexp_is_word_char(program, before, (words[0] & REGEXP_OP_FOLD) != 0);
 		}
 
 		/* The unit after the position. */
 		word_after = 0;
 		if (matcher->position < matcher->input->length) {
 			before = regexp_input_unit(matcher->input, matcher->position);
-			word_after = regexp_is_word_char(program, before);
+			word_after = regexp_is_word_char(program, before, (words[0] & REGEXP_OP_FOLD) != 0);
 		}
 
 		/* A boundary is where the two sides differ. */
@@ -5674,6 +5991,40 @@ regexp_step(
 	case REGEXP_OP_STRING_SET:
 		error = regexp_step_strings(matcher, words, outcome);
 		return error;
+	case REGEXP_OP_STAR:
+		/* As many characters as are taken now; a failure gives them back one by one. */
+		before_position = matcher->position;
+		for (;;) {
+			limit = matcher->position + (size_t)REGEXP_POLL_MASK + 1U;
+			if (limit < matcher->position)
+				limit = SIZE_MAX;
+			size = regexp_star_scan(program, matcher->input, &words[1], matcher->position, limit);
+			matcher->steps += size - matcher->position;
+			matcher->position = size;
+
+			/* A long run is cut so that the step limit and the poll still come now and then. */
+			if (size < limit)
+				break;
+			if (matcher->steps > REGEXP_STEPS_MAX)
+				return E2BIG;
+			error = regexp_poll(matcher);
+			if (error != 0)
+				return error;
+		}
+		if (matcher->position != before_position) {
+			error = regexp_push(matcher, REGEXP_FRAME_STAR, matcher->pc, (uint32_t)before_position, matcher->position);
+			if (error != 0)
+				return error;
+		}
+		matcher->pc += 3U;
+		return 0;
+	case REGEXP_OP_STAR_LAZY:
+		/* None now; a failure takes one more. */
+		error = regexp_push(matcher, REGEXP_FRAME_STAR_LAZY, matcher->pc, 0, matcher->position);
+		if (error != 0)
+			return error;
+		matcher->pc += 3U;
+		return 0;
 	default:
 		break;
 	}
@@ -5692,6 +6043,7 @@ regexp_string_match(
 	const struct regexp_matcher *matcher,
 	const struct regexp_string *string,
 	int backward,
+	int fold,
 	size_t *units)
 {
 	const struct js_regexp_program *program;
@@ -5700,12 +6052,10 @@ regexp_string_match(
 	uint32_t index;
 	uint32_t want;
 	uint32_t code_point;
-	int fold;
 	int present;
 
 	/* Each code point, from the near end of the string in the direction of the match. */
 	program = matcher->program;
-	fold = (program->flags & JS_REGEXP_IGNORE_CASE) != 0;
 	position = matcher->position;
 	for (index = 0; index < string->length; index++) {
 		if (backward) {
@@ -5801,7 +6151,7 @@ regexp_step_strings(
 	strings = &program->strings[set->string_first];
 	candidates = matcher->candidates;
 	backward = (words[0] & REGEXP_OP_BACKWARD) != 0;
-	fold = (program->flags & JS_REGEXP_IGNORE_CASE) != 0;
+	fold = (words[0] & REGEXP_OP_FOLD) != 0;
 	count = 0;
 
 	/* The empty string. */
@@ -5856,7 +6206,7 @@ regexp_step_strings(
 	/* Each string to try that is there. */
 	for (index = low; index < high; index++) {
 		other = back != NULL ? back[index] : index;
-		found = regexp_string_match(matcher, &strings[other], backward, &units);
+		found = regexp_string_match(matcher, &strings[other], backward, fold, &units);
 		if (!found)
 			continue;
 		candidates[count].length = strings[other].length;
@@ -6033,7 +6383,7 @@ regexp_step_backref(
 
 	/* The same units next to the position (canonically equal when case does not matter). */
 	backward = (words[0] & REGEXP_OP_BACKWARD) != 0;
-	fold = (matcher->program->flags & JS_REGEXP_IGNORE_CASE) != 0;
+	fold = (words[0] & REGEXP_OP_FOLD) != 0;
 	unicode = regexp_is_unicode(matcher->program->flags);
 	if (backward) {
 		if (matcher->position < length) {
@@ -6095,6 +6445,7 @@ regexp_look_end(
 {
 	struct regexp_frame barrier;
 	struct regexp_frame *frame;
+	uint32_t kind;
 	size_t index;
 	size_t read;
 	size_t write;
@@ -6132,7 +6483,8 @@ regexp_look_end(
 	/* A positive one: the logged changes stay (for later failures to undo), the choices and the barrier go. */
 	write = index;
 	for (read = index + 1U; read < matcher->depth; read++) {
-		if (matcher->stack[read].kind == REGEXP_FRAME_CHOICE || matcher->stack[read].kind == REGEXP_FRAME_BARRIER)
+		kind = matcher->stack[read].kind;
+		if (kind == REGEXP_FRAME_CHOICE || kind == REGEXP_FRAME_BARRIER || kind == REGEXP_FRAME_STAR || kind == REGEXP_FRAME_STAR_LAZY)
 			continue;
 		matcher->stack[write] = matcher->stack[read];
 		write++;
@@ -6154,6 +6506,10 @@ regexp_backtrack(
 	struct regexp_matcher *matcher)
 {
 	struct regexp_frame *frame;
+	uint32_t code_point;
+	size_t position;
+	size_t size;
+	int present;
 
 	/* Each entry from the top. */
 	while (matcher->depth > 0) {
@@ -6176,6 +6532,32 @@ regexp_backtrack(
 			matcher->pc = frame->index;
 			matcher->position = frame->value;
 			return 1;
+		case REGEXP_FRAME_STAR:
+			/* The loop gives its last character back (a pair under u, unless its lead is before the loop's start). */
+			position = frame->value;
+			regexp_read_at(matcher->program, matcher->input, position, 1, &code_point, &size);
+			if (position - size < (size_t)frame->extra)
+				size = 1;
+			position -= size;
+			matcher->pc = frame->index + 3U;
+			matcher->position = position;
+			if (position > (size_t)frame->extra) {
+				frame->value = position;
+				matcher->depth++;
+			}
+			return 1;
+		case REGEXP_FRAME_STAR_LAZY:
+			/* The loop takes one more character, if it can. */
+			present = regexp_read_at(matcher->program, matcher->input, frame->value, 0, &code_point, &size);
+			if (present)
+				present = regexp_takes(matcher->program, &matcher->program->code[frame->index + 1U], code_point);
+			if (!present)
+				break;
+			frame->value += size;
+			matcher->pc = frame->index + 3U;
+			matcher->position = frame->value;
+			matcher->depth++;
+			return 1;
 		default:
 			/* A negative lookaround whose body failed holds; a positive one fails further back. */
 			if (frame->extra == REGEXP_LOOK_NOT_AHEAD || frame->extra == REGEXP_LOOK_NOT_BEHIND) {
@@ -6190,6 +6572,25 @@ regexp_backtrack(
 
 	/* No choice left. */
 	return 0;
+}
+
+/* Now and then, the input's owner says whether the match goes on; nonzero if it does not. */
+static int
+regexp_poll(
+	struct regexp_matcher *matcher)
+{
+	int error;
+
+	/* Not yet. */
+	if (matcher->steps < matcher->poll_at)
+		return 0;
+
+	/* The next time is a stretch of steps on. */
+	matcher->poll_at = matcher->steps + REGEXP_POLL_MASK + 1U;
+	if (matcher->input->poll == NULL)
+		return 0;
+	error = matcher->input->poll(matcher->input->poll_context);
+	return error;
 }
 
 /* Runs the program from one position; *matched says whether it matched (the slots then hold the captures). */
@@ -6219,11 +6620,9 @@ regexp_attempt(
 			return E2BIG;
 
 		/* Now and then, the input's owner says whether the match goes on. */
-		if ((matcher->steps & REGEXP_POLL_MASK) == 0U && matcher->input->poll != NULL) {
-			error = matcher->input->poll(matcher->input->poll_context);
-			if (error != 0)
-				return error;
-		}
+		error = regexp_poll(matcher);
+		if (error != 0)
+			return error;
 
 		/* One step of the program. */
 		error = regexp_step(matcher, &outcome);
@@ -6305,6 +6704,12 @@ regexp_first_set(
 				break;
 			case REGEXP_OP_SAVE:
 				pc += 2U;
+				continue;
+			case REGEXP_OP_STAR:
+			case REGEXP_OP_STAR_LAZY:
+				/* The loop's character, or (none taken) what follows. */
+				regexp_first_add(program, &words[1]);
+				pc += 3U;
 				continue;
 			case REGEXP_OP_LINE_START:
 			case REGEXP_OP_LINE_END:
