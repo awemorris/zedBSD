@@ -304,6 +304,10 @@ ccd_add_feature_macros(
 		remove_feature_macro(pp_options, "__SSE__");
 		remove_feature_macro(pp_options, "__SSE2__");
 	}
+
+	/* arm64 code without the floating-point registers has no floating point. */
+	if (target->arch == ZC_ARCH_ARM64 && (features & ZC_FEAT_GENERAL_REGS_ONLY) != 0)
+		remove_feature_macro(pp_options, "__ARM_FP");
 }
 
 /*

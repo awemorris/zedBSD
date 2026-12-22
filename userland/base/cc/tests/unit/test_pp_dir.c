@@ -1534,6 +1534,18 @@ test_predefines(void)
 	run_text(&config, &result);
 	expect_text(&result, "1 __aarch64__ 1 __x86_64__", 0, 0);
 
+	/* The Arm C language extension macros: arm64 has the architecture and floating point (not NEON); the others have none. */
+	run_config_init(&config, "__ARM_ARCH __ARM_FP __ARM_NEON __ARM_ARCH_ISA_A64\n");
+	config.target = &zc_target_arm64;
+	run_text(&config, &result);
+	expect_text(&result, "8 0xE __ARM_NEON 1", 0, 0);
+	config.target = &zc_target_x86_64;
+	run_text(&config, &result);
+	expect_text(&result, "__ARM_ARCH __ARM_FP __ARM_NEON __ARM_ARCH_ISA_A64", 0, 0);
+	config.target = &zc_target_riscv64;
+	run_text(&config, &result);
+	expect_text(&result, "__ARM_ARCH __ARM_FP __ARM_NEON __ARM_ARCH_ISA_A64", 0, 0);
+
 	/* The wchar_t of each target: int on x86_64 and riscv64, unsigned int on arm64. */
 	run_config_init(&config, "__WCHAR_TYPE__ __WCHAR_MAX__\n");
 	config.target = &zc_target_x86_64;
@@ -1563,6 +1575,16 @@ test_predefines(void)
 	config.target = &zc_target_riscv64;
 	run_text(&config, &result);
 	expect_text(&result, "113 64 64", 0, 0);
+
+	/* The x86_64 long double is the x87 80-bit format, or binary64 in the variant of -mlong-double-64; no macro is defined twice. */
+	run_config_init(&config, "__SIZEOF_LONG_DOUBLE__ __LDBL_MANT_DIG__ __x86_64__\n");
+	config.target = &zc_target_x86_64;
+	run_text(&config, &result);
+	expect_text(&result, "16 64 1", 0, 0);
+	run_config_init(&config, "__SIZEOF_LONG_DOUBLE__ __LDBL_MANT_DIG__ __x86_64__\n");
+	config.target = &zc_target_x86_64_ld64;
+	run_text(&config, &result);
+	expect_text(&result, "8 53 1", 0, 0);
 
 	/* A run with no target has only __STDC__. */
 	run_config_init(&config, "__STDC__ __ZEDBSD__ __x86_64__\n");

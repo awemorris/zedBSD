@@ -17,6 +17,7 @@
 #include "base/os-system.h"
 #include "base/stats.h"
 #include "bind/internal.h"
+#include "bind/webauthn-core.h"
 #include "html/encoding.h"
 #include "net/net.h"
 #include "xml/dom.h"
@@ -804,9 +805,20 @@ page_finish_html(
 	return 0;
 }
 
+/* Tells whether a document at a URL is in a secure context: about:blank and about:srcdoc are (they take their parent's), https, a file, and http to the machine itself are. */
+static int
+page_url_trustworthy(
+	const struct net_url *url)
+{
+	if (strcmp(url->scheme, "about") == 0)
+		return url->path != NULL && (strcmp(url->path, "blank") == 0 || strcmp(url->path, "srcdoc") == 0);
+	return webauthn_secure_context(url->scheme, url->host != NULL ? url->host : "");
+}
+
 /*
  * Fixes the origin of the document the page is about to load, from the location it was given: it stays what it is
  * when the document's URL changes later.  A document its headers sandbox without allow-same-origin has an opaque one already.
+ * A document not in a secure context loses the members only one has, before its first script runs.
  */
 static int
 page_origin_note(
@@ -814,16 +826,15 @@ page_origin_note(
 {
 	struct bind_origin origin;
 	struct net_url url;
+	int trustworthy;
 	int error;
 
-	/* The sandbox the document's headers set gave it an origin of its own. */
-	if (page_origin_sandboxed(page))
-		return 0;
-
-	/* The origin the location names; a page without a location, or one that does not parse, has an origin of its own. */
+	/* The location; a page without one, or one that does not parse, has an origin of its own. */
 	memset(&url, 0, sizeof(url));
+	trustworthy = 1;
 	error = page_url(page, &url);
 	if (error == 0) {
+		trustworthy = page_url_trustworthy(&url);
 		error = bind_origin_of_url(&url, &origin);
 		net_url_release(&url);
 	} else if (error == EINVAL) {
@@ -833,7 +844,18 @@ page_origin_note(
 	if (error != 0)
 		return error;
 
-	/* The page and its window keep it. */
+	/* A sandbox does not change whether the document is in a secure context. */
+	if (!trustworthy && page->window != NULL) {
+		error = bind_window_set_insecure(page->window);
+		if (error != 0)
+			return error;
+	}
+
+	/* The sandbox the document's headers set gave it an origin of its own. */
+	if (page_origin_sandboxed(page))
+		return 0;
+
+	/* The page and its window keep the origin. */
 	page->origin = origin;
 	if (page->window != NULL)
 		bind_window_set_origin(page->window, &origin);
@@ -1600,7 +1622,7 @@ page_layout_run(
 	if (error != 0)
 		goto cleanup;
 
-	/* The inline svg elements that name an element by id, laid out (and drawn) again when such an element may have changed. */
+	/* The inline svg elements that name an element by id, drawn again (laid out when the picture's size changes) when such an element may have changed. */
 	page_svg_references_mark(page);
 
 	/* The styles of every element a tree is made of, made current before it (the previous layout is the one container sizes come from, so after it was moved aside). */
@@ -2214,12 +2236,16 @@ page_layout_previous(
 }
 
 /*
- * Marks for a new layout every inline svg element whose picture names an
- * element by id (page_svg_has_references), when what such a reference draws
- * may have changed since the last marking (the document's
- * svg_reference_generation): the box is built again, which draws the
- * picture again (images.c), and the boxes around it are not taken from the
- * previous tree.
+ * Marks every inline svg element whose picture names an element by id
+ * (page_svg_has_references) for its picture to be drawn again, when what such
+ * a reference draws may have changed since the last marking (the document's
+ * svg_reference_generation).  The mark is a paint one (dom_changes_mark_paint):
+ * the box in the tree that stands draws its picture again (images.c) when the
+ * layout may stand, and the page is laid out only when the picture comes out
+ * of another size (page_paint_patch_box); a layout made for another reason
+ * takes neither its box nor the boxes around it from the previous tree.  An
+ * svg the paint mark cannot tell of (in a shadow tree, or with a
+ * foreignObject) is marked for a new layout instead.
  */
 static void
 page_svg_references_mark(
@@ -2238,7 +2264,7 @@ page_svg_references_mark(
 			continue;
 		element = (const struct dom_element *)walk;
 		if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG && page_svg_has_references(element))
-			dom_changes_mark_layout(walk);
+			dom_changes_mark_paint(walk);
 	}
 }
 
@@ -3902,6 +3928,7 @@ page_paint_work(
 
 	/* Walks the layout into a new list. */
 	page = argument;
+	page->images_variant_clock++;
 	page->images_svg_list = 1;
 	error = paint_build(&page->paint, &page->layout);
 	page->images_svg_list = 0;

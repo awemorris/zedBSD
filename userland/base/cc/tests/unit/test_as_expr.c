@@ -269,6 +269,81 @@ test_expr_precedence(void)
 	CHECK_I64(value, -1);
 }
 
+/* Checks the comparison and logical operators. */
+static void
+test_expr_compare_logical(void)
+{
+	static const struct expression_case cases[] = {
+		/* A comparison that holds is all ones, and one that does not is 0. */
+		{ "1==1", -1 },
+		{ "1==2", 0 },
+		{ "1!=2", -1 },
+		{ "2!=2", 0 },
+		{ "1<>2", -1 },
+		{ "2<>2", 0 },
+		{ "2<=2", -1 },
+		{ "3<=2", 0 },
+		{ "3>=3", -1 },
+		{ "2>=3", 0 },
+		{ "1<2", -1 },
+		{ "2<1", 0 },
+		{ "5>3", -1 },
+		{ "3>5", 0 },
+		/* Comparisons are signed. */
+		{ "-1<0", -1 },
+		{ "-1>0", 0 },
+		{ "-2<=-1", -1 },
+		{ "0>=-1", -1 },
+		{ "-1==-1", -1 },
+		/* && and || give 1 or 0 and look only at whether a side is zero. */
+		{ "1&&1", 1 },
+		{ "1&&0", 0 },
+		{ "0&&1", 0 },
+		{ "2&&3", 1 },
+		{ "0||0", 0 },
+		{ "0||5", 1 },
+		{ "7||0", 1 },
+		{ "-1||0", 1 },
+		/* They are weaker than the comparisons, and the comparisons are weaker than | ^ & << >> + - * / %. */
+		{ "1==1&&2<3", 1 },
+		{ "0||1&&0", 0 },
+		{ "1||0&&0", 1 },
+		{ "1|2==3", -1 },
+		{ "1==1|0", -1 },
+		{ "6&3==2", -1 },
+		{ "1<<1==2", -1 },
+		{ "1+1==2", -1 },
+		{ "2*3>=6", -1 },
+		{ "1+1<1", 0 },
+		/* Parentheses and unary operators. */
+		{ "(1<2)+1", 0 },
+		{ "!(1==2)", 1 },
+		{ "!0&&1", 1 },
+		{ "(1==1)==(2==2)", -1 }
+	};
+	int64_t value;
+	size_t index;
+	int assembled;
+
+	/* Each expression has the value worked out by hand. */
+	for (index = 0;
+	     index < ZC_COUNTOF(cases);
+	     index++) {
+		assembled = quad_of(cases[index].expression, &value);
+		CHECK_I64(assembled, 1);
+		CHECK_I64(value, cases[index].value);
+	}
+
+	/* A symbol takes part only in a sum or a difference. */
+	expect_failure("t.abs32 foo==1\n", "too complex");
+	expect_failure("t.abs32 foo&&1\n", "too complex");
+	expect_failure("t.abs32 1||foo\n", "too complex");
+
+	/* An operator without its right side is refused. */
+	expect_failure("t.abs32 1==\n", "expected an expression");
+	expect_failure("t.abs32 1&&\n", "expected an expression");
+}
+
 /* Checks expr symbol plus const. */
 static void
 test_expr_symbol_plus_const(void)
@@ -617,6 +692,7 @@ main(void)
 
 	/* Runs the tests in the order they are written. */
 	test_expr_precedence();
+	test_expr_compare_logical();
 	test_expr_symbol_plus_const();
 	test_expr_difference_same_section();
 	test_expr_layout_constant();

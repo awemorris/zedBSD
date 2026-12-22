@@ -463,6 +463,10 @@ struct page {
 	/* The images by location and CORS mode: open addressing over a power of two slots, at most half used (NULL: none, the table is searched in turn). */
 	struct page_image **images_index;
 	size_t images_index_capacity;
+	/* The images by the address of their bitmap, in as many slots (NULL with the index). */
+	struct page_image **images_bitmaps;
+	/* The number of the page's display list being made or last made: a vector picture's drawing asked for in it or since is not drawn again at another size. */
+	uint32_t images_variant_clock;
 	/* The inline svg pictures in the table, how many the last sweep kept (page_images_sweep), and the number of the page's layout under way (a picture looked up in it stays). */
 	size_t images_svg_count;
 	size_t images_svg_kept;

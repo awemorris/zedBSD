@@ -38,6 +38,7 @@ static int as_lex_number(struct as_lexer *lex, struct as_token *token);
 static int as_lex_string(struct as_lexer *lex, struct as_token *token);
 static void as_lex_name(struct as_lexer *lex, struct as_token *token);
 static void as_lex_punct(struct as_lexer *lex, struct as_token *token);
+static int as_lex_pair(int c, int next_c);
 static void as_lex_skip_space(struct as_lexer *lex);
 
 /*
@@ -718,6 +719,7 @@ as_lex_punct(
 {
 	int c;
 	int next_c;
+	int punct;
 
 	c = (unsigned char)lex->text[lex->position];
 
@@ -728,19 +730,49 @@ as_lex_punct(
 	token->punct = c;
 	lex->position++;
 
-	/* Joins "<<" and ">>" into one punctuator. */
+	/* Joins the two-character operators into one punctuator. */
 	next_c = 0;
 	if (lex->position < lex->length)
 		next_c = (unsigned char)lex->text[lex->position];
-	if (c == '<' && next_c == '<') {
+	punct = as_lex_pair(c, next_c);
+	if (punct != 0) {
 		token->length = 2;
-		token->punct = AS_PUNCT_SHL;
-		lex->position++;
-	} else if (c == '>' && next_c == '>') {
-		token->length = 2;
-		token->punct = AS_PUNCT_SHR;
+		token->punct = punct;
 		lex->position++;
 	}
+}
+
+/*
+ * Returns the punctuator that the characters c and next_c make together,
+ * or 0 when they are two punctuators.
+ */
+static int
+as_lex_pair(
+	int c,
+	int next_c)
+{
+	/* The pairs of the expression grammar. */
+	if (c == '<' && next_c == '<')
+		return AS_PUNCT_SHL;
+	if (c == '>' && next_c == '>')
+		return AS_PUNCT_SHR;
+	if (c == '=' && next_c == '=')
+		return AS_PUNCT_EQ;
+	if (c == '!' && next_c == '=')
+		return AS_PUNCT_NE;
+	if (c == '<' && next_c == '>')
+		return AS_PUNCT_NE;
+	if (c == '<' && next_c == '=')
+		return AS_PUNCT_LE;
+	if (c == '>' && next_c == '=')
+		return AS_PUNCT_GE;
+	if (c == '&' && next_c == '&')
+		return AS_PUNCT_LAND;
+	if (c == '|' && next_c == '|')
+		return AS_PUNCT_LOR;
+
+	/* Any other pair is two punctuators. */
+	return 0;
 }
 
 /* Skips spaces and tabs. */

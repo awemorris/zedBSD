@@ -198,7 +198,23 @@ const struct zc_target zc_target_x86_64 = {
 	1, ZC_CT_INT, 1, ZC_FP_X87_80, 16,
 	ZC_EM_X86_64, 0, 4096, 0x400000, "/lib/ld.so",
 	zc_x86_64_runtime,
-	ZC_ELFCLASS64, 0, 0, ZC_CT_LONG, 0, ZC_FEAT_GENERAL_REGS_ONLY,
+	ZC_ELFCLASS64, 0, 0, ZC_CT_LONG, 0, ZC_FEAT_GENERAL_REGS_ONLY | ZC_FEAT_LONG_DOUBLE_64,
+	1
+};
+
+/*
+ * The x86_64 target with a binary64 long double, the layout of
+ * -mlong-double-64: the table of x86_64 except that long double is 8 bytes,
+ * aligned to 8, in the format of double.
+ */
+const struct zc_target zc_target_x86_64_ld64 = {
+	ZC_ARCH_X86_64, "x86_64",
+	{ 1, 2, 4, 8, 8, 8, 4, 8, 8 },
+	{ 1, 2, 4, 8, 8, 8, 4, 8, 8 },
+	1, ZC_CT_INT, 1, ZC_FP_BINARY64, 16,
+	ZC_EM_X86_64, 0, 4096, 0x400000, "/lib/ld.so",
+	zc_x86_64_runtime,
+	ZC_ELFCLASS64, 0, 0, ZC_CT_LONG, 0, ZC_FEAT_GENERAL_REGS_ONLY | ZC_FEAT_LONG_DOUBLE_64,
 	1
 };
 
@@ -420,6 +436,23 @@ zc_target_for_machine(
 
 	/* Reports a machine none of the targets has. */
 	return NULL;
+}
+
+/*
+ * Returns the target whose type layout the front end and the preprocessor
+ * use for the features.
+ */
+const struct zc_target *
+zc_target_for_features(
+	const struct zc_target *target,
+	unsigned features)
+{
+	/* The binary64 long double of x86_64 has a layout of its own. */
+	if (target != NULL && target->arch == ZC_ARCH_X86_64 && (features & ZC_FEAT_LONG_DOUBLE_64) != 0)
+		return &zc_target_x86_64_ld64;
+
+	/* Every other choice keeps the target. */
+	return target;
 }
 
 /*

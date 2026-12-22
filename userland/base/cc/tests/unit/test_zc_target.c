@@ -210,9 +210,41 @@ test_existing_rows(void)
 		CHECK(table[index]->rel_objects == 0);
 		CHECK_U64(table[index]->size_type, ZC_CT_LONG);
 		CHECK_U64(table[index]->default_features, 0);
-		CHECK_U64(table[index]->allowed_features, table[index]->arch == ZC_ARCH_RISCV64 ? 0 : ZC_FEAT_GENERAL_REGS_ONLY);
+		CHECK_U64(table[index]->allowed_features, table[index]->arch == ZC_ARCH_RISCV64 ? 0 : table[index]->arch == ZC_ARCH_X86_64 ? ZC_FEAT_GENERAL_REGS_ONLY | ZC_FEAT_LONG_DOUBLE_64 : ZC_FEAT_GENERAL_REGS_ONLY);
 		CHECK_I64(table[index]->atomic_align_to_size, 1);
 	}
+}
+
+/* Checks the x86_64 variant with a binary64 long double and the choice of a table by the features. */
+static void
+test_long_double_64(void)
+{
+	const struct zc_target *variant;
+	unsigned type;
+
+	/* The variant differs from x86_64 in long double only. */
+	variant = &zc_target_x86_64_ld64;
+	CHECK_U64(variant->size[ZC_CT_LONG_DOUBLE], 8);
+	CHECK_U64(variant->align[ZC_CT_LONG_DOUBLE], 8);
+	CHECK_U64(variant->long_double_format, ZC_FP_BINARY64);
+	for (type = 0; type < ZC_CT_LONG_DOUBLE; type++) {
+		CHECK_U64(variant->size[type], zc_target_x86_64.size[type]);
+		CHECK_U64(variant->align[type], zc_target_x86_64.align[type]);
+	}
+	CHECK_U64(variant->arch, ZC_ARCH_X86_64);
+	CHECK_U64(variant->elf_machine, zc_target_x86_64.elf_machine);
+	CHECK(strcmp(variant->name, zc_target_x86_64.name) == 0);
+	CHECK_U64(variant->allowed_features, zc_target_x86_64.allowed_features);
+
+	/* The lookups return the table of x86_64, never the variant. */
+	CHECK(zc_target_find("x86_64") == &zc_target_x86_64);
+	CHECK(zc_target_for_machine(62) == &zc_target_x86_64);
+
+	/* The features choose the variant for x86_64 only. */
+	CHECK(zc_target_for_features(&zc_target_x86_64, ZC_FEAT_LONG_DOUBLE_64) == &zc_target_x86_64_ld64);
+	CHECK(zc_target_for_features(&zc_target_x86_64, 0) == &zc_target_x86_64);
+	CHECK(zc_target_for_features(&zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY) == &zc_target_x86_64);
+	CHECK(zc_target_for_features(&zc_target_arm64, ZC_FEAT_LONG_DOUBLE_64) == &zc_target_arm64);
 }
 
 /* Checks the run-time function lists: the shared 32-bit soft-float list and the ppc lists. */
@@ -360,6 +392,7 @@ main(void)
 	/* Runs the tests in the order they are written. */
 	test_new_rows();
 	test_existing_rows();
+	test_long_double_64();
 	test_runtime_lists();
 	test_tls_runtime_function();
 	test_atomic_inline_max();

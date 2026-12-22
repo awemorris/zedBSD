@@ -446,6 +446,8 @@ struct bind_window {
 	struct bind_origin origin;
 	/* The document's origin is an opaque one (always the same as the origin's kind): its origin is null. */
 	int opaque;
+	/* The document is not in a secure context: the members only one has were taken away (bind_window_set_insecure). */
+	int insecure;
 	/* The document's active sandboxing flags (BIND_SANDBOX_*): its frame's sandbox and its parent's flags, fixed when it is made. */
 	unsigned sandbox;
 	/*
@@ -1624,6 +1626,8 @@ void bind_listeners_remove(struct bind_listeners *listeners, size_t index);
 
 /* Event handlers (handler.c). */
 int bind_define_handlers(struct bind_window *window, struct vm_object *prototype, int interface);
+/* Takes away from a window whose document is not in a secure context the members only one has, before its first script runs (window.c). */
+int bind_window_set_insecure(struct bind_window *window);
 int bind_handler_prepare(struct bind_window *window, vm_value current, struct vm_string *type);
 int bind_handler_attribute_type(const struct dom_element *element, const struct vm_string *name);
 int bind_handler_attribute_pending(const struct dom_node *node, const struct bind_listeners *listeners, const struct vm_string *type,

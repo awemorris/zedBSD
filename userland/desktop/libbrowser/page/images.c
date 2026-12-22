@@ -140,6 +140,8 @@ struct page_image_variant {
 	int height;
 	/* An inline svg's: whether its markup or style changed since it was drawn (drawn again where it is next asked for). */
 	int stale;
+	/* The page's images_variant_clock when it was last asked for. */
+	uint32_t used;
 	struct img_bitmap bitmap;
 	struct images_wait wait;
 };
@@ -341,6 +343,7 @@ page_images_init(
 	/* No image yet, no element waiting for one and none for the page's thread to fetch. */
 	wb_vector_init(&page->images, sizeof(struct page_image *));
 	page->images_index = NULL;
+	page->images_bitmaps = NULL;
 	page->images_index_capacity = 0;
 	page->images_svg_count = 0;
 	page->images_svg_kept = 0;
@@ -714,7 +717,9 @@ page_images_release(
 	/* The table itself, and its index. */
 	wb_vector_release(&page->images);
 	free(page->images_index);
+	free(page->images_bitmaps);
 	page->images_index = NULL;
+	page->images_bitmaps = NULL;
 	page->images_index_capacity = 0;
 }
 
@@ -1684,6 +1689,14 @@ images_index_hash(
 	return hash ^ ((uint32_t)mode * 0x9e3779b9U);
 }
 
+/* Hashes the address of an image's bitmap for the index. */
+static size_t
+images_bitmap_hash(
+	const struct img_bitmap *bitmap)
+{
+	return (size_t)(((uint64_t)(uintptr_t)bitmap * 0x9e3779b97f4a7c15ULL) >> 20);
+}
+
 /*
  * Puts an image just pushed into the table into the index, which is made
  * again twice as large (from every image of the table) when it would be
@@ -1705,11 +1718,14 @@ images_index_add(
 		return;
 	}
 
-	/* In the first free slot from its hash's. */
+	/* In the first free slot from its hash's, and by its bitmap's address. */
 	mask = page->images_index_capacity - 1U;
 	for (at = image->location_hash & mask; page->images_index[at] != NULL; at = (at + 1U) & mask)
 		continue;
 	page->images_index[at] = image;
+	for (at = images_bitmap_hash(&image->bitmap) & mask; page->images_bitmaps[at] != NULL; at = (at + 1U) & mask)
+		continue;
+	page->images_bitmaps[at] = image;
 }
 
 /* Makes the index again from every image of the table, in the order of the table (none without memory). */
@@ -1726,17 +1742,28 @@ images_index_make(
 	while (capacity < page->images.count * 2U)
 		capacity *= 2U;
 	free(page->images_index);
+	free(page->images_bitmaps);
 	page->images_index = calloc(capacity, sizeof(*page->images_index));
-	page->images_index_capacity = page->images_index != NULL ? capacity : 0;
-	if (page->images_index == NULL)
+	page->images_bitmaps = calloc(capacity, sizeof(*page->images_bitmaps));
+	page->images_index_capacity = capacity;
+	if (page->images_index == NULL || page->images_bitmaps == NULL) {
+		free(page->images_index);
+		free(page->images_bitmaps);
+		page->images_index = NULL;
+		page->images_bitmaps = NULL;
+		page->images_index_capacity = 0;
 		return;
+	}
 
-	/* Each in the first free slot from its hash's. */
+	/* Each in the first free slot from its hash's, and by its bitmap's address. */
 	for (index = 0; index < page->images.count; index++) {
 		entry = *(struct page_image **)wb_vector_at(&page->images, index);
 		for (at = entry->location_hash & (capacity - 1U); page->images_index[at] != NULL; at = (at + 1U) & (capacity - 1U))
 			continue;
 		page->images_index[at] = entry;
+		for (at = images_bitmap_hash(&entry->bitmap) & (capacity - 1U); page->images_bitmaps[at] != NULL; at = (at + 1U) & (capacity - 1U))
+			continue;
+		page->images_bitmaps[at] = entry;
 	}
 }
 
@@ -2059,7 +2086,16 @@ images_of_bitmap(
 {
 	struct page_image *image;
 	size_t index;
+	size_t mask;
 
+	if (page->images_bitmaps != NULL) {
+		mask = page->images_index_capacity - 1U;
+		for (index = images_bitmap_hash(bitmap) & mask; page->images_bitmaps[index] != NULL; index = (index + 1U) & mask) {
+			if (&page->images_bitmaps[index]->bitmap == bitmap)
+				return page->images_bitmaps[index];
+		}
+		return NULL;
+	}
 	for (index = 0; index < page->images.count; index++) {
 		image = *(struct page_image **)wb_vector_at(&page->images, index);
 		if (&image->bitmap == bitmap)
@@ -2198,6 +2234,64 @@ images_svg_base_ask(
 	images_svg_base_draw(page, image, box);
 }
 
+/* A vector picture's drawing asked for longest ago, and not since the page's display list before the last began (NULL: none). */
+static struct page_image_variant *
+images_variant_spare(
+	const struct page *page,
+	const struct page_image *image)
+{
+	struct page_image_variant *spare;
+	size_t index;
+
+	spare = NULL;
+	for (index = 0; index < image->variant_count; index++) {
+		if ((uint32_t)(page->images_variant_clock - image->variants[index]->used) < 2U)
+			continue;
+		if (spare == NULL || (uint32_t)(page->images_variant_clock - image->variants[index]->used) > (uint32_t)(page->images_variant_clock - spare->used))
+			spare = image->variants[index];
+	}
+	return spare;
+}
+
+/* Draws a vector picture's drawing again at another size in its own record (lists may point at it): 0, or an errno value (it is left as it was). */
+static int
+images_variant_redraw(
+	struct page *page,
+	struct page_image *image,
+	struct page_image_variant *variant,
+	const struct layout_box *box,
+	const struct dom_element *element,
+	int width,
+	int height)
+{
+	struct img_bitmap drawn;
+	struct page_svg_paint paint;
+	int error;
+
+	memset(&drawn, 0, sizeof(drawn));
+	if (element != NULL && images_svg_defers(page))
+		error = images_svg_wait_start(page, image, box, &variant->bitmap, &variant->wait, width, height);
+	else {
+		if (element != NULL) {
+			images_svg_paint(&page->text, image->svg_css, box->style, &paint);
+			error = page_svg_render(element, &drawn, width, height, &paint);
+		} else
+			error = page_svg_decode(page, image->markup, image->markup_length, &drawn, width, height);
+		if (error == 0) {
+			img_bitmap_release(&variant->bitmap);
+			variant->bitmap = drawn;
+			variant->wait.pending = 0;
+		}
+	}
+	if (error != 0)
+		return error;
+	variant->width = width;
+	variant->height = height;
+	variant->stale = 0;
+	variant->used = page->images_variant_clock;
+	return 0;
+}
+
 /*
  * Finds a vector picture of the table drawn at a pixel size (layout_image_variant;
  * its context is the page): the picture itself when it is not one of the
@@ -2256,6 +2350,7 @@ page_image_variant(
 	for (index = 0; index < image->variant_count; index++) {
 		if (image->variants[index]->width != width || image->variants[index]->height != height)
 			continue;
+		image->variants[index]->used = page->images_variant_clock;
 		if (image->variants[index]->wait.pending) {
 			image->variants[index]->wait.box = box;
 			image->variants[index]->stale = 0;
@@ -2280,6 +2375,9 @@ page_image_variant(
 		return &image->variants[index]->bitmap;
 	}
 	if (image->variant_count >= IMAGES_VARIANTS) {
+		made = images_variant_spare(page, image);
+		if (made != NULL && images_variant_redraw(page, image, made, box, element, width, height) == 0)
+			return &made->bitmap;
 		if (image->inline_svg)
 			images_svg_base_ask(page, image, box);
 		return base;
@@ -2299,6 +2397,7 @@ page_image_variant(
 		}
 		made->width = width;
 		made->height = height;
+		made->used = page->images_variant_clock;
 		image->variants = grown;
 		image->variants[image->variant_count++] = made;
 		return &made->bitmap;
@@ -2328,6 +2427,7 @@ page_image_variant(
 	made->width = width;
 	made->height = height;
 	made->stale = 0;
+	made->used = page->images_variant_clock;
 	made->bitmap = drawn;
 	image->variants = grown;
 	image->variants[image->variant_count++] = made;

@@ -12,6 +12,7 @@
 #ifndef VULKAN_INTERNAL_H
 #define VULKAN_INTERNAL_H
 
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <pthread.h>
@@ -37,7 +38,7 @@
  */
 #define VULKAN_LIBRARY_VERSION		VK_MAKE_VERSION(1, 2, 0)
 
-#if __GCC_ATOMIC_LLONG_LOCK_FREE != 2
+#if ATOMIC_LLONG_LOCK_FREE != 2
 /*
  * Where an 8-byte atomic is not lock-free (i386), the C library's runtime
  * serializes the library's 8-byte counters, serials and timelines under a
