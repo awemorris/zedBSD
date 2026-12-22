@@ -108,7 +108,6 @@
 #include <string.h>
 #include <time.h>
 
-static uint64_t loader_clock(void);
 static int loader_client_dispatch(struct net_loader_client *client, uint64_t deadline, net_loader_unit_begin begin, net_loader_unit_end end, void *context);
 static void loader_poke(struct net_loader *loader);
 static void loader_release(struct net_loader *loader);
@@ -134,7 +133,6 @@ static void loader_tick(struct net_loader *loader);
 static void loader_publish(struct net_loader *loader);
 static size_t loader_gather(struct net_loader *loader, int *timeout);
 static int loader_timeout(const struct net_loader *loader);
-static int loader_begin(struct net_request *request);
 static int loader_replay(struct net_request *request);
 static struct net_cache *loader_disk(const struct net_loader *loader);
 static void loader_answers(struct net_loader *loader);
@@ -145,17 +143,13 @@ static int loader_connected(struct net_request *request);
 static int loader_handshake(struct net_request *request);
 static int loader_send(struct net_request *request);
 static int loader_receive(struct net_request *request);
-static int loader_finish(struct net_request *request);
 static void loader_close(struct net_request *request);
-static void loader_end(struct net_request *request, int error);
 static void loader_retire(struct net_request *request);
 static void loader_reap(struct net_loader *loader);
 static void loader_free(struct net_request *request);
-static int loader_prepare(struct net_request *request);
 static int loader_retry(struct net_request *request);
 static int loader_active(const struct net_loader *loader, const char *key);
 static size_t loader_connections(const struct net_loader *loader, const struct net_request *except);
-static void loader_release_place(struct net_loader *loader, const char *key);
 static void loader_keep(struct net_request *request);
 static void loader_expire_idle(struct net_loader *loader, uint64_t now);
 static struct loader_entry *loader_cache_find(struct net_loader *loader, const char *url);
@@ -1114,7 +1108,7 @@ net_loader_takes(
 }
 
 /* Reads the loader's monotonic clock, in milliseconds. */
-static uint64_t
+uint64_t
 loader_clock(void)
 {
 	/* The monotonic clock. */
@@ -1216,6 +1210,9 @@ loader_release(
 	/* They end after their current lookups (a thread that never started is passed over). */
 	for (index = 0; index < LOADER_RESOLVERS; index++)
 		wb_thread_join(&loader->resolvers[index]);
+
+	/* The HTTP/2 connections, ended before the requests whose streams they carry are freed, and the places' protocols. */
+	loader_h2_release(loader, 1);
 
 	/* The requests the network thread ran. */
 	while (loader->requests != NULL) {
@@ -1403,6 +1400,9 @@ loader_ready(
 		loader_step(request);
 	}
 
+	/* So do the HTTP/2 connections that gave way. */
+	loader_h2_resume(loader);
+
 	/* Each ready connection takes its next steps (not a request that stepped already in this round). */
 	for (index = 2U; index < count; index++) {
 		if (loader->items[index].found == 0)
@@ -1416,6 +1416,10 @@ loader_ready(
 				loader_step(request);
 			break;
 		}
+
+		/* Else the HTTP/2 connection whose socket it is. */
+		if (request == NULL)
+			loader_h2_ready(loader, loader->items[index].socket);
 	}
 }
 
@@ -1466,10 +1470,12 @@ loader_intake(
 
 	wb_mutex_unlock(&loader->lock);
 
-	/* Each running request cancelled now: its connection closed, its place given up, and back to the caller. */
+	/* Each running request cancelled now: its stream or its connection closed, its place given up, and back to the caller. */
 	for (request = loader->requests; request != NULL; request = request->next) {
 		if (!request->cancelled || request->retired)
 			continue;
+		if (request->link != NULL)
+			loader_h2_detach(request, 1);
 		loader_close(request);
 		loader_release_place(loader, request->key);
 		loader_retire(request);
@@ -1524,14 +1530,21 @@ loader_tick(
 			loader_end(request, 0);
 	}
 
-	/* The idle connections kept too long, and the names whose addresses are old. */
+	/* The idle connections kept too long (HTTP/2 ones too), and the names whose addresses are old. */
 	loader_expire_idle(loader, now);
+	loader_h2_expire(loader, now);
 	loader_names_expire(loader, now);
 
 	/* The requests that made no progress in time. */
 	for (request = loader->requests; request != NULL; request = request->next) {
 		if (request->cancelled || request->state == LOADER_ENDED || request->state == LOADER_WAITING)
 			continue;
+
+		/* A stream of an HTTP/2 connection has its time out moved by its progress. */
+		if (request->state == LOADER_EXCHANGING) {
+			loader_h2_watch(request, now);
+			continue;
+		}
 		if (now < request->deadline)
 			continue;
 
@@ -1675,11 +1688,16 @@ loader_gather(
 	struct net_request *request;
 	struct wb_os_poll_item *grown;
 	size_t needed;
+	size_t links;
 	size_t count;
 	int cut;
 
-	/* Room for the two wakers and every request's connection, within the most one wait takes. */
-	needed = 2U;
+	/* The HTTP/2 connections that ended are freed. */
+	loader_h2_release(loader, 0);
+
+	/* Room for the two wakers, every request's connection and every HTTP/2 connection, within the most one wait takes. */
+	links = loader_h2_links(loader, NULL);
+	needed = 2U + links;
 	for (request = loader->requests; request != NULL; request = request->next)
 		needed++;
 	if (needed > WB_OS_POLL_MAX)
@@ -1720,6 +1738,10 @@ loader_gather(
 		count++;
 	}
 
+	/* Each HTTP/2 connection, when the requests left room. */
+	if (!cut)
+		count = loader_h2_gather(loader, count, &cut);
+
 	/* The earliest time out, sooner when connections were left out. */
 	*timeout = loader_timeout(loader);
 	if (cut && (*timeout < 0 || *timeout > LOADER_CUT_WAIT))
@@ -1758,6 +1780,11 @@ loader_timeout(
 			earliest = kept->idle_since + LOADER_IDLE;
 	}
 
+	/* An HTTP/2 connection's idle end, or at once for one that gave way. */
+	earliest = loader_h2_earliest(loader, earliest);
+	if (earliest == 0)
+		return 0;
+
 	/* Nothing to time out or close, no time out. */
 	if (earliest == LOADER_NEVER)
 		return -1;
@@ -1773,17 +1800,22 @@ loader_timeout(
 
 /*
  * Starts a request at its URL: answered by the cache when it holds the URL
- * fresh; else over a kept connection to the place, or, when fewer than
- * LOADER_PER_HOST are open there, over a new one (the host's addresses,
- * kept or looked up on a resolver's thread); else it waits for one to end.
+ * fresh; else, over https to a place not known to speak HTTP/1.1 only, as
+ * a stream of the place's HTTP/2 connection (or it waits for room on it,
+ * or for the one another request opens); else over a kept connection to
+ * the place, or, when fewer than LOADER_PER_HOST are open there, over a
+ * new one (the host's addresses, kept or looked up on a resolver's
+ * thread), offering h2 when the place may speak it; else it waits for one
+ * to end.
  */
-static int
+int
 loader_begin(
 	struct net_request *request)
 {
 	struct net_loader *loader;
 	struct loader_connection **link;
 	struct loader_connection *kept;
+	struct loader_link *carrier;
 	struct loader_entry *entry;
 	struct loader_job *job;
 	struct loader_name *name;
@@ -1797,6 +1829,11 @@ loader_begin(
 	int mode;
 	int active;
 	int replaying;
+	int protocol;
+	int submittable;
+	int opening;
+	int pooled;
+	int differs;
 	int error;
 	int port;
 
@@ -1873,21 +1910,64 @@ loader_begin(
 		return 0;
 	}
 
+	/* Over https, what the place is known to speak (plain http speaks HTTP/1.1 only). */
+	request->offer = NET_TLS_OFFER_H1;
+	differs = strcmp(request->url.scheme, "https");
+	protocol = LOADER_PROTOCOL_H1;
+	if (differs == 0)
+		protocol = loader_h2_origin(loader, request->key);
+
+	/* A place that may speak HTTP/2 carries the request over its HTTP/2 connection, which takes new streams, when it has one. */
+	if (protocol != LOADER_PROTOCOL_H1) {
+		carrier = loader_h2_usable(loader, request->key);
+		if (carrier != NULL) {
+			/* A stream of it, when it has room for one more. */
+			submittable = h2_session_can_submit(carrier->session);
+			if (submittable) {
+				error = loader_h2_attach(request, carrier);
+				if (error != 0)
+					return error;
+
+				/* Succeeded: the request went over the connection (or waits, or went elsewhere). */
+				return 0;
+			}
+
+			/* Else the request waits for one of its streams to end. */
+			loader_wait(request, 0);
+			return 0;
+		}
+
+		/* Another request opens an HTTP/2 connection to the place: the request waits for its outcome. */
+		opening = loader_h2_opening(loader, request->key, request);
+		if (opening) {
+			loader_wait(request, 0);
+			return 0;
+		}
+
+		/* Else the request opens a connection of its own, offering h2 first. */
+		request->offer = NET_TLS_OFFER_H2;
+	}
+
 	/* No more connections than one wait takes, its two wakers aside: the request fails. */
 	running = loader_connections(loader, request);
 	if (running >= WB_OS_POLL_MAX - 2U)
 		return EMFILE;
 
-	/* A kept connection to the place, when there is one (not after a kept one failed); none kept too long. */
+	/* A kept connection (an HTTP/1.1 one) is for a request that does not offer h2 and whose kept connection did not fail. */
+	pooled = 0;
+	if (!request->retried && request->offer == NET_TLS_OFFER_H1)
+		pooled = 1;
+
+	/* A kept connection to the place, when there is one; none kept too long. */
 	loader_expire_idle(loader, now);
-	for (link = &loader->idle; *link != NULL && !request->retried; link = &(*link)->next) {
+	for (link = &loader->idle; *link != NULL && pooled; link = &(*link)->next) {
 		error = strcmp((*link)->key, request->key);
 		if (error == 0)
 			break;
 	}
 
 	/* One is there: the request takes it. */
-	if (!request->retried && *link != NULL) {
+	if (pooled && *link != NULL) {
 		/* Taken out of the pool. */
 		kept = *link;
 		*link = kept->next;
@@ -1909,18 +1989,7 @@ loader_begin(
 	request->reused = 0;
 	active = loader_active(loader, request->key);
 	if (active >= LOADER_PER_HOST) {
-		if (!request->timing.waited_for_host)
-			wb_stats_add(WB_STAT_NET_HOST_WAITS_COUNT, 1);
-		request->timing.waited_for_host = 1;
-
-		/* Its place among the waiting ones is the order they began to wait in; a start that waits again keeps it. */
-		if (request->state != LOADER_WAITING) {
-			request->wait_order = loader->next_wait;
-			loader->next_wait++;
-		}
-		request->state = LOADER_WAITING;
-		request->wants = 0;
-		request->deadline = LOADER_NEVER;
+		loader_wait(request, 1);
 		return 0;
 	}
 
@@ -2423,7 +2492,7 @@ loader_connected(
 	is_https = !strcmp(request->url.scheme, "https");
 	if (is_https) {
 		request->reason[0] = '\0';
-		error = net_tls_start(request->socket, request->url.host, request->reason, &request->tls);
+		error = net_tls_start_offer(request->socket, request->url.host, request->offer, request->reason, &request->tls);
 		if (error != 0)
 			return error;
 		request->state = LOADER_HANDSHAKE;
@@ -2435,11 +2504,18 @@ loader_connected(
 	return 0;
 }
 
-/* Takes the TLS handshake a step. */
+/*
+ * Takes the TLS handshake a step.  A connection that offered h2 and
+ * settled on it becomes the place's HTTP/2 connection, which carries the
+ * request; else the request is sent over HTTP/1.1.  Either way the place's
+ * protocol is noted, and the requests that waited for this connection's
+ * outcome start.
+ */
 static int
 loader_handshake(
 	struct net_request *request)
 {
+	int protocol;
 	int error;
 
 	/* The step; waiting says what for. */
@@ -2447,10 +2523,37 @@ loader_handshake(
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the connection is secure, and the request can be sent. */
+	/* The connection is secure. */
 	request->timing.secured_us = wb_stats_now_us();
-	request->state = LOADER_SENDING;
 	request->deadline = loader_clock() + LOADER_TIMEOUT;
+
+	/* A connection that did not offer h2 is sent over at once. */
+	if (request->offer != NET_TLS_OFFER_H2) {
+		request->state = LOADER_SENDING;
+		return 0;
+	}
+
+	/* What the server chose: h2 makes the connection an HTTP/2 one that carries the request. */
+	protocol = net_tls_protocol(request->tls);
+	if (protocol == NET_TLS_PROTOCOL_H2) {
+		loader_h2_remember(request->loader, request->key, LOADER_PROTOCOL_H2);
+		error = loader_h2_promote(request);
+		if (error != 0)
+			return error;
+
+		/* Those that waited for it go over it (or wait for room on it). */
+		loader_release_waiters(request->loader, request->key);
+
+		/* Succeeded: the request is a stream of the new connection. */
+		return 0;
+	}
+
+	/* Else HTTP/1.1: the request is sent, and those that waited open connections of their own (or wait for the place). */
+	loader_h2_remember(request->loader, request->key, LOADER_PROTOCOL_H1);
+	request->state = LOADER_SENDING;
+	loader_release_waiters(request->loader, request->key);
+
+	/* Succeeded: the request can be sent. */
 	return 0;
 }
 
@@ -2498,8 +2601,9 @@ loader_send(
 	if (request->sent < request->request.length)
 		return 0;
 
-	/* Succeeded: the request is sent, and the response is read. */
+	/* Succeeded: the request is sent over HTTP/1.1, and the response is read. */
 	request->timing.sent_us = wb_stats_now_us();
+	request->timing.protocol = LOADER_PROTOCOL_H1;
 	request->state = LOADER_RECEIVING;
 	request->wants = WB_OS_POLL_READABLE;
 	return 0;
@@ -2577,7 +2681,7 @@ loader_receive(
  * Finishes a response read to its end: parsed, it either ends the request
  * or, as a redirect with a Location, starts it again there.
  */
-static int
+int
 loader_finish(
 	struct net_request *request)
 {
@@ -2820,16 +2924,21 @@ loader_count_timing(
  * an https failure kept, its place given up, and the request goes back to
  * the caller (whose thread calls its callback).
  */
-static void
+void
 loader_end(
 	struct net_request *request,
 	int error)
 {
 	const char *kept;
+	int opening;
 
 	/* Ended once. */
 	if (request->state == LOADER_ENDED || request->cancelled)
 		return;
+
+	/* Whether the request was opening an HTTP/2 connection that did not come to be: the requests waiting for it share its fate. */
+	opening = error != 0 && request->offer == NET_TLS_OFFER_H2 &&
+	    (request->state == LOADER_RESOLVING || request->state == LOADER_CONNECTING || request->state == LOADER_HANDSHAKE);
 
 	/* When the request ended, and how long its steps took. */
 	request->timing.finished_us = wb_stats_now_us();
@@ -2850,6 +2959,10 @@ loader_end(
 	loader_close(request);
 	request->state = LOADER_ENDED;
 	request->error = error;
+
+	/* The requests that waited for the connection it opened end as it did (it was their only way over HTTP/2). */
+	if (opening)
+		loader_h2_opener_failed(request, error);
 
 	/* A request waiting for its place may go. */
 	loader_release_place(request->loader, request->key);
@@ -2958,8 +3071,9 @@ static void
 loader_free(
 	struct net_request *request)
 {
-	/* The connection, the URL and the buffers. */
+	/* The connection, the URL, the fields of its HTTP/2 stream and the buffers. */
 	loader_close(request);
+	h2_request_release(&request->h2);
 	net_url_release(&request->url);
 	wb_buffer_release(&request->request);
 	wb_buffer_release(&request->raw);
@@ -2979,7 +3093,7 @@ loader_free(
  * mode adds), nothing sent or read
  * yet, and a new time out.
  */
-static int
+int
 loader_prepare(
 	struct net_request *request)
 {
@@ -3056,35 +3170,45 @@ loader_retry(
 	return EAGAIN;
 }
 
-/* Counts the requests that hold or are opening a connection to a place. */
+/*
+ * Counts the connections open or being opened to a place: the requests
+ * that hold or are opening one of their own, and the place's HTTP/2
+ * connections (not the requests whose streams they carry).
+ */
 static int
 loader_active(
 	const struct net_loader *loader,
 	const char *key)
 {
 	const struct net_request *request;
+	size_t links;
 	int count;
 	int differs;
 
-	/* Each request that is past waiting and not over. */
+	/* Each request that is past waiting, not over, and not a stream of an HTTP/2 connection. */
 	count = 0;
 	for (request = loader->requests; request != NULL; request = request->next) {
 		if (request->cancelled || request->state == LOADER_ENDED)
 			continue;
-		if (request->state == LOADER_READY || request->state == LOADER_WAITING)
+		if (request->state == LOADER_READY || request->state == LOADER_WAITING || request->state == LOADER_EXCHANGING)
 			continue;
 		differs = strcmp(request->key, key);
 		if (differs == 0)
 			count++;
 	}
 
+	/* Each HTTP/2 connection to the place. */
+	links = loader_h2_links(loader, key);
+	count += (int)links;
+
 	/* The count. */
 	return count;
 }
 
 /*
- * Counts the requests but one that are past waiting and not over (each
- * holds or will hold a connection the network thread waits on).
+ * Counts the connections the network thread waits on but one request's:
+ * the requests that are past waiting and not over and hold or will hold a
+ * connection of their own, and the HTTP/2 connections.
  */
 static size_t
 loader_connections(
@@ -3092,17 +3216,22 @@ loader_connections(
 	const struct net_request *except)
 {
 	const struct net_request *request;
+	size_t links;
 	size_t count;
 
-	/* Each request that is past waiting and not over, but the one asking. */
+	/* Each request that is past waiting, not over and not a stream of an HTTP/2 connection, but the one asking. */
 	count = 0;
 	for (request = loader->requests; request != NULL; request = request->next) {
 		if (request == except || request->cancelled || request->state == LOADER_ENDED)
 			continue;
-		if (request->state == LOADER_READY || request->state == LOADER_WAITING)
+		if (request->state == LOADER_READY || request->state == LOADER_WAITING || request->state == LOADER_EXCHANGING)
 			continue;
 		count++;
 	}
+
+	/* Each HTTP/2 connection. */
+	links = loader_h2_links(loader, NULL);
+	count += links;
 
 	/* The count. */
 	return count;
@@ -3128,7 +3257,7 @@ loader_priority(
  * place has room again: the one of the highest priority, and among those
  * the one that began to wait first; one that cannot start fails.
  */
-static void
+void
 loader_release_place(
 	struct net_loader *loader,
 	const char *key)
@@ -3161,6 +3290,91 @@ loader_release_place(
 	error = loader_begin(first);
 	if (error != 0)
 		loader_end(first, error);
+}
+
+/*
+ * Starts the requests that wait for a place, in the order they go (by
+ * priority, then by when they began to wait), until one has to wait again:
+ * after the place's HTTP/2 connection was made, ended a stream, took no
+ * more streams or ended, or the connection being opened settled on
+ * HTTP/1.1.  One that cannot start fails.
+ */
+void
+loader_release_waiters(
+	struct net_loader *loader,
+	const char *key)
+{
+	struct net_request *request;
+	struct net_request *first;
+	int differs;
+	int error;
+
+	/* A place without a key (a request that never started) frees nothing. */
+	if (key[0] == '\0')
+		return;
+
+	/* Each request that goes first among those still waiting, until one waits again. */
+	for (;;) {
+		first = NULL;
+		for (request = loader->requests; request != NULL; request = request->next) {
+			if (request->cancelled || request->state != LOADER_WAITING)
+				continue;
+			differs = strcmp(request->key, key);
+			if (differs != 0)
+				continue;
+			if (first == NULL || loader_priority(request) < loader_priority(first)
+			    || (loader_priority(request) == loader_priority(first) && request->wait_order < first->wait_order))
+				first = request;
+		}
+
+		/* None is left. */
+		if (first == NULL)
+			return;
+
+		/* It starts; one that cannot start ends, and one that waits again keeps the rest waiting. */
+		error = loader_begin(first);
+		if (error != 0) {
+			loader_end(first, error);
+			continue;
+		}
+
+		/* One that waits again keeps the rest waiting. */
+		if (first->state == LOADER_WAITING)
+			return;
+	}
+}
+
+/*
+ * Makes a request wait for its place: it does not time out while it
+ * waits, and its place among the waiting ones is the order they began to
+ * wait in (a start that waits again keeps it).  counted says it waits for
+ * the place's limit of connections (the statistics count those waits once
+ * a request), not for an HTTP/2 connection's room or outcome.
+ */
+void
+loader_wait(
+	struct net_request *request,
+	int counted)
+{
+	struct net_loader *loader;
+
+	/* A wait for the limit of connections is counted once a request. */
+	loader = request->loader;
+	if (counted && !request->timing.waited_for_host) {
+		wb_stats_add(WB_STAT_NET_HOST_WAITS_COUNT, 1);
+		request->timing.waited_for_host = 1;
+	}
+
+	/* Its place among the waiting ones, kept when it waited already. */
+	if (request->state != LOADER_WAITING) {
+		request->wait_order = loader->next_wait;
+		loader->next_wait++;
+	}
+
+	/* It waits, with no time out. */
+	request->state = LOADER_WAITING;
+	request->wants = 0;
+	request->deadline = LOADER_NEVER;
 }
 
 /* Puts a request's connection in the pool of idle connections (the request no longer holds it). */
