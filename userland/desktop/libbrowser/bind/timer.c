@@ -880,6 +880,56 @@ timer_run_due(
 	return 0;
 }
 
+/*
+ * Runs, ahead of the window's other timers, the rendering update that an
+ * animation frame whose present came starts (where frames are presented:
+ * bind_host.frame_count); ran tells whether one ran.  Returns 0, or the
+ * update's error.
+ */
+int
+bind_run_presented_frame(
+	struct bind_window *window,
+	int *ran)
+{
+	struct bind_timer *queued;
+	struct bind_timer *last;
+	struct bind_timer timer;
+	const struct bind_timer *best;
+	size_t index;
+	size_t found;
+
+	/* None yet; nothing runs in a retired window. */
+	*ran = 0;
+	if (window->detached)
+		return 0;
+
+	/* The oldest animation frame whose present came. */
+	best = NULL;
+	found = 0;
+	for (index = 0; index < window->timers.count; index++) {
+		queued = wb_vector_at(&window->timers, index);
+		if (!queued->animation || queued->frame == 0U || queued->due > window->now)
+			continue;
+		if (timer_waits_frame(window, queued))
+			continue;
+		if (best != NULL && queued->sequence > best->sequence)
+			continue;
+		best = queued;
+		found = index;
+	}
+	if (best == NULL)
+		return 0;
+
+	/* Taken off the queue (an animation frame does not repeat), the last timer in its slot, then the update it starts. */
+	queued = wb_vector_at(&window->timers, found);
+	timer = *queued;
+	last = wb_vector_at(&window->timers, window->timers.count - 1U);
+	*queued = *last;
+	wb_vector_pop(&window->timers);
+	*ran = 1;
+	return timer_run_frame(window, window->next_sequence, &timer);
+}
+
 /* Orders the callbacks of a rendering update by the order they were made in. */
 static int
 timer_compare_sequence(
