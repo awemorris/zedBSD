@@ -237,6 +237,7 @@ static void images_mark(struct page_image_marks *marks, const struct img_bitmap 
 static const struct bind_origin *images_element_origin(const struct page *page, const struct dom_element *element);
 static struct bind_window *images_element_window(const struct page *page, const struct dom_element *element);
 static int images_load(struct page *page, const struct dom_element *element);
+static int images_lazy_waits(const struct page *page, const struct dom_element *element);
 static const struct img_bitmap *images_svg(struct page *page, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
 static int images_fetch(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window, struct page_image **loaded);
 static void images_origin_record(struct page_image *image, const char *final_url, const char *headers, size_t headers_length);
@@ -362,6 +363,7 @@ page_load_images(
 	}
 
 	/* The image, object and iframe elements, found in the tree again when one may have gone in or out or the base moved. */
+	page->images_lazy_pending = 0;
 	known = images_list_current(page);
 	if (!known) {
 		page->images_list_valid = 0;
@@ -381,6 +383,10 @@ page_load_images(
 			return error;
 		}
 	}
+
+	/* The images that wait to come near the viewport. */
+	if (page->window != NULL)
+		bind_window_set_lazy_pending(page->window, page->images_lazy_pending);
 
 	/* The base the elements were loaded against, kept for the next layout. */
 	page->images_list_valid = 0;
@@ -729,7 +735,10 @@ images_element(
 
 	/* An HTML <img> loads its source (not again while it is watched since the last layout loaded it). */
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG) {
-		if (!known || !element->image_watched) {
+		/* One with loading=lazy waits until it comes near the viewport. */
+		if (images_lazy_waits(page, element))
+			page->images_lazy_pending++;
+		else if (!known || !element->image_watched) {
 			error = images_load(page, element);
 			if (error != 0)
 				return error;
@@ -2710,6 +2719,17 @@ page_image_host(
 	if (!page_document_shown(page, element->node.document))
 		return 0;
 
+	/* An image with loading=lazy that is far from the viewport is not fetched, nor watched, until it comes near. */
+	if (images_lazy_waits(page, element)) {
+		if (state != NULL)
+			state->state = BIND_IMAGE_LOADING;
+
+		/* A rendering update looks at it, even when nothing else asks for one. */
+		if (page->window != NULL && !page->window->rendering_active)
+			(void)bind_rendering_request(page->window);
+		return 0;
+	}
+
 	/* The source's location; an image without one has nothing to load. */
 	wb_buffer_init(&location);
 	error = images_select(page, element, NULL, NULL, &location, &density, &found, &responsive);
@@ -3349,6 +3369,111 @@ images_cors_check(
 		bind_console(page->window, BIND_CONSOLE_ERROR, wb_buffer_string(&message));
 	wb_buffer_release(&message);
 	wb_buffer_release(&origin);
+}
+
+/*
+ * Tells whether an <img> waits to come near the viewport before it loads: loading=lazy (in any case), in the page's
+ * own document (a frame's loads at once) with its window running scripts, not told to load yet, and not loading
+ * already.  An image with nothing to select from does not wait.
+ */
+static int
+images_lazy_waits(
+	const struct page *page,
+	const struct dom_element *element)
+{
+	static const char lazy[] = "lazy";
+	const struct vm_string *value;
+	const struct dom_node *root;
+	size_t index;
+	unsigned int unit;
+
+	/* Only an <img> of the page's own document, until its first load. */
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG || element->image_lazy_released || element->image_watched)
+		return 0;
+	if (element->node.document != page->document || page->window == NULL || page->window->detached ||
+	    (page->window->sandbox & BIND_SANDBOX_SCRIPTS) != 0)
+		return 0;
+
+	/* loading=lazy without regard to case. */
+	value = dom_attribute_ascii(element, "loading");
+	if (value == NULL || value->length != sizeof(lazy) - 1U)
+		return 0;
+	for (index = 0; index < value->length; index++) {
+		unit = vm_string_at(value, index);
+		if (unit >= 'A' && unit <= 'Z')
+			unit += 'a' - 'A';
+		if (unit != (unsigned char)lazy[index])
+			return 0;
+	}
+
+	/* One in a shadow tree is not found by the load pass (nor by the check), so it loads at once. */
+	for (root = &element->node; root->parent != NULL; root = root->parent)
+		;
+	if (root != &element->node.document->node)
+		return 0;
+
+	/* Something to load. */
+	if (dom_attribute_ascii(element, "src") == NULL && dom_attribute_ascii(element, "srcset") == NULL &&
+	    (element->node.parent == NULL || !dom_element_is(element->node.parent, DOM_NS_HTML, DOM_TAG_PICTURE)))
+		return 0;
+	return 1;
+}
+
+/*
+ * Starts the load of the waiting <img> elements that are within 1250 CSS pixels of the viewport (as the last layout
+ * has them), once a layout is there to tell.
+ */
+void
+page_images_lazy_check(
+	struct page *page)
+{
+	struct bind_intersection *items;
+	struct dom_element *element;
+	struct bind_margins margins;
+	double root_rect[4];
+	size_t count;
+	size_t index;
+	int given;
+
+	/* Nothing waits, or nothing is laid out to tell by. */
+	if (page->images_lazy_pending == 0 || !page->laid_out || !images_list_current(page))
+		return;
+
+	/* The waiting images of the list. */
+	items = calloc(page->images_list.count, sizeof(*items));
+	if (items == NULL)
+		return;
+	count = 0;
+	for (index = 0; index < page->images_list.count; index++) {
+		element = *(struct dom_element **)wb_vector_at(&page->images_list, index);
+		if (images_lazy_waits(page, element))
+			items[count++].target = &element->node;
+	}
+
+	/* How they meet the viewport grown by the margin on every side. */
+	memset(&margins, 0, sizeof(margins));
+	for (index = 0; index < 4U; index++)
+		margins.value[index] = 1250.0;
+	given = 0;
+	if (count != 0 && page_intersections(page, page->document, NULL, &margins, &margins, root_rect, &given, items, count) != 0)
+		count = 0;
+
+	/* Each one near enough loads (the document is shown again when it arrives). */
+	for (index = 0; index < count; index++) {
+		if (!items[index].found || !items[index].intersects)
+			continue;
+		element = (struct dom_element *)items[index].target;
+		element->image_lazy_released = 1;
+		if (page->images_lazy_pending != 0)
+			page->images_lazy_pending--;
+		if (page_image_host(page, element, 1, NULL) != 0)
+			break;
+	}
+	free(items);
+
+	/* What still waits. */
+	if (page->window != NULL)
+		bind_window_set_lazy_pending(page->window, page->images_lazy_pending);
 }
 
 /* Finds the table's image an <img> element shows, or NULL. */

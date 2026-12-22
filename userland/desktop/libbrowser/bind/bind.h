@@ -1087,6 +1087,7 @@ int bind_intersection_frame_note(struct bind_window *window, unsigned which);
 /* Scrolls so that an element is in view as focus() does (its scroll containers, document and frames, centered where it is out of view, to the nearer edge where it is partly in it). */
 void bind_scroll_focus_into_view(struct bind_window *window, struct dom_element *element);
 void bind_window_set_color_scheme(struct bind_window *window, int dark);
+void bind_window_set_lazy_pending(struct bind_window *window, size_t count);
 void bind_window_set_ready_state(struct bind_window *window, const char *state);
 int bind_window_update_ready_state(struct bind_window *window, const char *state);
 void bind_window_set_load_ended(struct bind_window *window);

@@ -3325,6 +3325,7 @@ script_node_inserted(
 	struct dom_document *document;
 	struct bind_window *window;
 	int inert;
+	int known;
 	int error;
 
 	/* A subtree that went into a template's contents is of their inert document until it moves out again. */
@@ -3352,14 +3353,18 @@ script_node_inserted(
 	 * One put under a node outside the tree loads too (as one adopted from a template's contents does), unless it is in a template's contents.
 	 */
 	if (window != NULL && (node->flags & DOM_NODE_TEMPLATE_INERT) == 0) {
+		/* An image the scripts knew before (the load pass or an earlier hook watched it) chooses again under a picture; a new one has just chosen. */
+		known = !dom_element_is(node, DOM_NS_HTML, DOM_TAG_IMG) || ((struct dom_element *)node)->image_watched;
 		error = page_images_inserted(page, node);
 		if (error != 0)
 			return error;
 
 		/* A <source> that went into a <picture> changes the choice of the images after it. */
-		error = bind_picture_images_restart(window, node);
-		if (error != 0)
-			return error;
+		if (known) {
+			error = bind_picture_images_restart(window, node);
+			if (error != 0)
+				return error;
+		}
 	}
 
 	/* Only a subtree that went into its document's tree, or a shadow tree in it, is connected. */
