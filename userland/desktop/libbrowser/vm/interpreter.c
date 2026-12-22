@@ -39,6 +39,7 @@
 #include "base/stats.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -127,6 +128,7 @@ static int interpreter_loose(vm_value left, vm_value right);
 static int interpreter_is_plain_object(vm_value value);
 static struct vm_string *interpreter_string(vm_value value);
 static PORTABLE_NOINLINE int interpreter_join(struct vm_realm *realm, const uint32_t *op, vm_value *registers);
+static PORTABLE_NOINLINE int interpreter_intrinsic(struct vm_realm *realm, const uint32_t *op, vm_value *registers);
 static struct vm_env *interpreter_env_holder(vm_value value, uint32_t hops, uint32_t index);
 static struct vm_object *interpreter_element(vm_value base, vm_value key, uint32_t *index);
 static vm_value interpreter_whole(int64_t number);
@@ -1509,6 +1511,14 @@ interpreter_loop(
 				/* The next instruction. */
 				pc += 3U;
 				continue;
+			case VM_OP_CALL:
+				/* A call of an intrinsic on operands that need only its answer (out of the loop); any other call is the step's. */
+				run->pc = pc;
+				status = interpreter_intrinsic(realm, op, registers);
+				if (status != 0)
+					break;
+				pc += INTERPRETER_CALL_WORDS;
+				continue;
 			case VM_OP_GET_ELEM:
 				/* An element an ordinary object or array has at an index key; anything else is the step's. */
 				object = interpreter_element(registers[op[2]], registers[op[3]], &index);
@@ -1808,6 +1818,77 @@ interpreter_join(
 		return status;
 	registers[op[1]] = vm_value_cell(joined);
 	return 0;
+}
+
+/*
+ * Finishes a call of an intrinsic for interpreter_loop (Math.floor,
+ * Math.random and String.prototype.charAt as the realm was made with them)
+ * when its operands need no conversion that may call script and give no
+ * error: the built-in's value for the same operands in the instruction's
+ * register, or INTERPRETER_SLOW for the general call.  It may collect (the
+ * operands stay in their registers).
+ */
+static PORTABLE_NOINLINE int
+interpreter_intrinsic(
+	struct vm_realm *realm,
+	const uint32_t *op,
+	vm_value *registers)
+{
+	struct vm_function *function;
+	struct vm_string *string;
+	struct vm_object *callee;
+	vm_value argument;
+	vm_value value;
+	int32_t position;
+	int status;
+
+	/* The callee, a cell, and the first argument (undefined for none). */
+	if (!vm_value_is_cell(registers[op[2]]))
+		return INTERPRETER_SLOW;
+	callee = (struct vm_object *)vm_value_as_cell(registers[op[2]]);
+	argument = VM_VALUE_UNDEFINED;
+	if (op[5] != 0U)
+		argument = registers[op[4]];
+
+	/* Math.floor of a number: an int32 is its own floor. */
+	if (callee == realm->intrinsics[VM_INTRINSIC_MATH_FLOOR]) {
+		if (vm_value_is_int32(argument)) {
+			registers[op[1]] = argument;
+			return 0;
+		}
+		if (!vm_value_is_number(argument))
+			return INTERPRETER_SLOW;
+		registers[op[1]] = vm_value_number(floor(vm_value_as_number(argument)));
+		return 0;
+	}
+
+	/* Math.random: its native needs no frame (it reads no operand and no callee, and throws nothing). */
+	if (callee == realm->intrinsics[VM_INTRINSIC_MATH_RANDOM]) {
+		function = (struct vm_function *)callee;
+		status = function->native(realm, registers[op[3]], &registers[op[4]], op[5], &value);
+		if (status != 0)
+			return INTERPRETER_SLOW;
+		registers[op[1]] = value;
+		return 0;
+	}
+
+	/* String.prototype.charAt on a string at an int32 inside it: the unit's string (the heap's cached one below 256). */
+	if (callee == realm->intrinsics[VM_INTRINSIC_STRING_CHAR_AT]) {
+		string = interpreter_string(registers[op[3]]);
+		if (string == NULL || !vm_value_is_int32(argument))
+			return INTERPRETER_SLOW;
+		position = vm_value_as_int32(argument);
+		if (position < 0 || (uint32_t)position >= string->length)
+			return INTERPRETER_SLOW;
+		string = vm_string_from_unit(realm->heap, vm_string_at(string, (uint32_t)position));
+		if (string == NULL)
+			return INTERPRETER_SLOW;
+		registers[op[1]] = vm_value_cell(string);
+		return 0;
+	}
+
+	/* Any other callee is the general call's. */
+	return INTERPRETER_SLOW;
 }
 
 /* Reports a value's string, or NULL for a value that is no string. */

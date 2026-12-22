@@ -319,6 +319,10 @@ enum vm_intrinsic {
 	VM_INTRINSIC_OBJECT_TO_STRING,
 	VM_INTRINSIC_ERROR_TO_STRING,
 	VM_INTRINSIC_FLOAT16_PROTOTYPE,
+	/* Functions the interpreter finishes itself on the operands that need no more than the answer (NULL until installed). */
+	VM_INTRINSIC_MATH_FLOOR,
+	VM_INTRINSIC_MATH_RANDOM,
+	VM_INTRINSIC_STRING_CHAR_AT,
 	/* The built-ins as the realm was made with them, which the built-ins written in the language use (js/builtin.h). */
 	VM_INTRINSIC_PRIMORDIALS,
 	/* What the built-ins written in the language made at their first use (NULL until then). */

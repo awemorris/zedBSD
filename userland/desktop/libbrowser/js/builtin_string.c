@@ -154,6 +154,7 @@ js_builtin_install_string(
 {
 	const struct string_entry *entry;
 	struct vm_function *constructor;
+	struct vm_function *method;
 	struct vm_function *trim;
 	struct vm_object *prototype;
 	vm_value empty;
@@ -186,9 +187,15 @@ js_builtin_install_string(
 
 	/* The prototype's methods, and trimStart and trimEnd with their Annex B names (the same functions). */
 	for (entry = string_methods; entry->name != NULL; entry++) {
-		error = js_builtin_method(realm, prototype, entry->name, entry->length, entry->native);
+		error = js_builtin_function(realm, entry->name, entry->length, entry->native, NULL, &method);
+		if (error == 0)
+			error = js_builtin_value(realm, prototype, entry->name, vm_value_cell(method), JS_BUILTIN_METHOD);
 		if (error != 0)
 			return error;
+
+		/* charAt is one the interpreter finishes itself on a string and an index in it. */
+		if (entry->native == string_char_at)
+			realm->intrinsics[VM_INTRINSIC_STRING_CHAR_AT] = &method->object;
 	}
 
 	/* trimStart and trimLeft, trimEnd and trimRight. */

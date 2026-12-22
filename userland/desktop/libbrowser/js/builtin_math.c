@@ -139,6 +139,10 @@ js_builtin_install_math(
 		if (error != 0)
 			return error;
 		function->data = vm_value_int32((int32_t)(entry - math_unaries));
+
+		/* Math.floor is one the interpreter finishes itself on a number. */
+		if (entry->function == floor)
+			realm->intrinsics[VM_INTRINSIC_MATH_FLOOR] = &function->object;
 	}
 
 	/* The others. */
@@ -159,10 +163,19 @@ js_builtin_install_math(
 		error = js_builtin_method(realm, math, "min", 2, math_min);
 	if (error == 0)
 		error = js_builtin_method(realm, math, "pow", 2, math_pow);
+	if (error != 0)
+		return error;
+
+	/* Math.random, whose native the interpreter calls without a frame: it reads no operand and no callee, throws nothing and runs no script. */
+	error = js_builtin_function(realm, "random", 0, math_random, NULL, &function);
 	if (error == 0)
-		error = js_builtin_method(realm, math, "random", 0, math_random);
-	if (error == 0)
-		error = js_builtin_method(realm, math, "round", 1, math_round);
+		error = js_builtin_value(realm, math, "random", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (error != 0)
+		return error;
+	realm->intrinsics[VM_INTRINSIC_MATH_RANDOM] = &function->object;
+
+	/* The rest. */
+	error = js_builtin_method(realm, math, "round", 1, math_round);
 	if (error == 0)
 		error = js_builtin_method(realm, math, "sign", 1, math_sign);
 	if (error != 0)
