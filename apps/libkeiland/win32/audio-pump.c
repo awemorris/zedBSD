@@ -165,6 +165,10 @@ audio_pump_run(
 	/* The device the stream plays to. */
 	error = pump_open_first(stream);
 
+	/* The position heard starts at 0 with the time of now (a player compares its time with the clock's). */
+	if (error == KL_AUDIO_ERROR_NONE)
+		pump_played(stream, 1);
+
 	/* The answer of the open, which the opening thread waits for. */
 	AcquireSRWLockExclusive(&stream->state);
 
