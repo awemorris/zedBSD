@@ -2448,6 +2448,187 @@ css_filter_canonical(
 	return error;
 }
 
+/* Appends the source text of tokens (from the first's start to the last's end) to a unit buffer. */
+static int
+shadow_append_source(
+	struct wb_units *out,
+	const uint16_t *units,
+	const struct css_token *first,
+	const struct css_token *last)
+{
+	return wb_units_append(out, units + first->source_start, last->source_end - first->source_start);
+}
+
+/*
+ * Appends a dimension's number written shortest (six significant digits, a dot for the decimal point) and its unit
+ * in lower case.
+ */
+static int
+shadow_append_dimension(
+	struct wb_units *out,
+	const struct css_token *token)
+{
+	char text[64];
+	double number;
+	size_t index;
+	uint16_t unit;
+	int written;
+	int error;
+
+	number = token->number;
+	if (number == 0.0)
+		number = 0.0;
+	written = snprintf(text, sizeof(text), "%.6g", number);
+	if (written < 0 || (size_t)written >= sizeof(text))
+		return EINVAL;
+	error = 0;
+	for (index = 0; index < (size_t)written && error == 0; index++) {
+		unit = (uint16_t)(unsigned char)text[index];
+		if (!((unit >= '0' && unit <= '9') || unit == 'e' || unit == '+' || unit == '-'))
+			unit = '.';
+		error = wb_units_append(out, &unit, 1U);
+	}
+	for (index = 0; index < token->length && error == 0; index++) {
+		unit = token->text[index];
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit - 'A' + 'a');
+		error = wb_units_append(out, &unit, 1U);
+	}
+	return error;
+}
+
+/*
+ * Writes a text-shadow list in the canonical form its specified value serializes to: each shadow's color (as written)
+ * first, then its lengths, a bare zero as 0px and a dimension's number written shortest (a math function as written).
+ * A value it does not know (none, a CSS-wide keyword, var(), anything but a color and two or three lengths in a
+ * shadow) is not handled, and the caller keeps it as written.
+ */
+int
+css_shadow_canonical(
+	const struct vm_string *name,
+	const struct vm_string *value,
+	struct wb_units *out,
+	int *handled)
+{
+	struct wb_arena arena;
+	struct wb_units units;
+	struct wb_units lengths;
+	struct css_token *tokens;
+	const struct css_token *color_first;
+	const struct css_token *color_last;
+	const struct css_token *token;
+	size_t count;
+	size_t index;
+	size_t used;
+	int colors;
+	int length_count;
+	int is_length;
+	int first;
+	int known;
+	int error;
+
+	*handled = 0;
+	if (!vm_string_equal_ascii(name, "text-shadow"))
+		return 0;
+
+	/* The value's tokens. */
+	wb_units_init(&units);
+	wb_units_init(&lengths);
+	wb_arena_init(&arena, 0);
+	error = vm_string_append_units(value, &units);
+	if (error == 0)
+		error = css_tokenize(&arena, units.data, units.length, &tokens, &count);
+	if (error != 0)
+		goto done;
+	if (count != 0U && tokens[count - 1U].type == CSS_TOKEN_EOF)
+		count--;
+
+	/* Each shadow, up to a comma: its color and its lengths. */
+	known = 1;
+	first = 1;
+	index = 0;
+	while (known && error == 0 && index <= count) {
+		colors = 0;
+		length_count = 0;
+		color_first = NULL;
+		color_last = NULL;
+		lengths.length = 0;
+		while (known && error == 0 && index < count && tokens[index].type != CSS_TOKEN_COMMA) {
+			token = &tokens[index];
+			used = 1;
+			if (token->type == CSS_TOKEN_WHITESPACE) {
+				index++;
+				continue;
+			}
+			/* A length (zero, a dimension, a math function), else the color (a word, hash, function). */
+			is_length = 0;
+			if ((token->type == CSS_TOKEN_NUMBER && token->number == 0.0) ||
+			    token->type == CSS_TOKEN_DIMENSION) {
+				is_length = 1;
+			} else if (token->type == CSS_TOKEN_FUNCTION) {
+				used = values_function_length(token, count - index);
+				if (used == 0 || css_ident_equal(token, "var") || css_ident_equal(token, "env") ||
+				    css_ident_equal(token, "attr"))
+					known = 0;
+				is_length = css_ident_equal(token, "calc") || css_ident_equal(token, "min") ||
+				    css_ident_equal(token, "max") || css_ident_equal(token, "clamp");
+			} else if (token->type != CSS_TOKEN_IDENT && token->type != CSS_TOKEN_HASH) {
+				known = 0;
+			}
+			if (!known)
+				break;
+			if (!is_length) {
+				colors++;
+				color_first = token;
+				color_last = token + used - 1U;
+				index += used;
+				continue;
+			}
+
+			/* The lengths, spaced: zero as 0px, a dimension shortest, a math function as written. */
+			if (length_count != 0)
+				error = filter_append(&lengths, " ", 1U);
+			if (error == 0 && token->type == CSS_TOKEN_NUMBER)
+				error = filter_append(&lengths, "0px", 3U);
+			else if (error == 0 && token->type == CSS_TOKEN_DIMENSION)
+				error = shadow_append_dimension(&lengths, token);
+			else if (error == 0)
+				error = shadow_append_source(&lengths, units.data, token, token + used - 1U);
+			length_count++;
+			index += used;
+		}
+		if (error != 0 || !known)
+			break;
+
+		/* A shadow of a color at most and two or three lengths, the color first. */
+		if (colors > 1 || length_count < 2 || length_count > 3) {
+			known = 0;
+			break;
+		}
+		if (!first)
+			error = filter_append(out, ", ", 2U);
+		first = 0;
+		if (error == 0 && colors != 0) {
+			error = shadow_append_source(out, units.data, color_first, color_last);
+			if (error == 0)
+				error = filter_append(out, " ", 1U);
+		}
+		if (error == 0)
+			error = wb_units_append(out, lengths.data, lengths.length);
+
+		/* Past the comma. */
+		index++;
+	}
+	if (error == 0 && known)
+		*handled = 1;
+
+done:
+	wb_arena_release(&arena);
+	wb_units_release(&lengths);
+	wb_units_release(&units);
+	return error;
+}
+
 /*
  * Serializes one declared numeric component using the native legacy scalar representation.
  * Nonnumeric components remain unhandled, and the caller retains their original grammar and spelling.
