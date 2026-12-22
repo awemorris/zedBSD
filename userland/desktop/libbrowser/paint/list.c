@@ -37,7 +37,8 @@
  * a rectangle as wide as the curve at the row's middle (the straight part
  * between them is one rectangle); a shadow is its box's shape spread and
  * offset, blurred by the renderer (it computes each pixel's share of the
- * shape under a Gaussian of half the blur radius); an outline is four rectangles around the border box; and
+ * shape under a Gaussian of half the blur radius); an outline is four rectangles around the border box (rows of
+ * its corners as a border's around a round one); and
  * a box's opacity scales the
  * alpha of the rectangles, text and images painted for it and its content
  * (an inline box's own background and borders, and an inline block, float or
@@ -8087,13 +8088,13 @@ list_dot(
 	list_round_fill(walk, &dot, color);
 }
 
-/* Whether a side of a box is drawn (it has a width and a style). */
+/* Whether a side of an edge is drawn (it has a width and a style). */
 static int
 list_side_drawn(
-	const struct layout_box *box,
+	const struct list_edges *edges,
 	int side)
 {
-	return box->border[side] > 0 && box->style->border_style[side] != CSS_BORDER_NONE;
+	return edges->side[side] > 0 && edges->style[side] != CSS_BORDER_NONE;
 }
 
 /*
@@ -8243,7 +8244,7 @@ list_round_corner(
 static void
 list_round_dashes(
 	struct list_walk *walk,
-	const struct layout_box *box,
+	const struct list_edges *edges,
 	const struct list_shape *outer)
 {
 	struct list_center center;
@@ -8264,15 +8265,15 @@ list_round_dashes(
 	int corner;
 
 	/* The center line: the border box moved in by half of each side, each radius less half of the sides beside it. */
-	center.left = (float)outer->x + (float)box->border[CSS_LEFT] / 2.0f;
-	center.top = (float)outer->y + (float)box->border[CSS_TOP] / 2.0f;
-	center.right = (float)(outer->x + outer->width) - (float)box->border[CSS_RIGHT] / 2.0f;
-	center.bottom = (float)(outer->y + outer->height) - (float)box->border[CSS_BOTTOM] / 2.0f;
+	center.left = (float)outer->x + (float)edges->side[CSS_LEFT] / 2.0f;
+	center.top = (float)outer->y + (float)edges->side[CSS_TOP] / 2.0f;
+	center.right = (float)(outer->x + outer->width) - (float)edges->side[CSS_RIGHT] / 2.0f;
+	center.bottom = (float)(outer->y + outer->height) - (float)edges->side[CSS_BOTTOM] / 2.0f;
 	for (corner = 0; corner < 4; corner++) {
 		center.radius[corner][0] = (float)outer->radius[corner][0] -
-		    (float)(corner == CSS_TOP_LEFT || corner == CSS_BOTTOM_LEFT ? box->border[CSS_LEFT] : box->border[CSS_RIGHT]) / 2.0f;
+		    (float)(corner == CSS_TOP_LEFT || corner == CSS_BOTTOM_LEFT ? edges->side[CSS_LEFT] : edges->side[CSS_RIGHT]) / 2.0f;
 		center.radius[corner][1] = (float)outer->radius[corner][1] -
-		    (float)(corner == CSS_TOP_LEFT || corner == CSS_TOP_RIGHT ? box->border[CSS_TOP] : box->border[CSS_BOTTOM]) / 2.0f;
+		    (float)(corner == CSS_TOP_LEFT || corner == CSS_TOP_RIGHT ? edges->side[CSS_TOP] : edges->side[CSS_BOTTOM]) / 2.0f;
 		if (center.radius[corner][0] <= 0.0f || center.radius[corner][1] <= 0.0f) {
 			center.radius[corner][0] = 0.0f;
 			center.radius[corner][1] = 0.0f;
@@ -8281,21 +8282,21 @@ list_round_dashes(
 
 	/* Each side along its path. */
 	for (side = 0; side < 4 && walk->error == 0; side++) {
-		if (!list_side_drawn(box, side))
+		if (!list_side_drawn(edges, side))
 			continue;
-		width = box->border[side];
-		dotted = box->style->border_style[side] == CSS_BORDER_DOTTED;
-		list_dash_size(box->style->border_style[side], width, &dash, &gap, &round);
+		width = edges->side[side];
+		dotted = edges->style[side] == CSS_BORDER_DOTTED;
+		list_dash_size(edges->style[side], width, &dash, &gap, &round);
 		list_path_build(&center, side, &path);
 		length = (int64_t)(path.at[path.count - 1] + 0.5f);
 
 		/* The ends beside a drawn side are half a dash into it. */
-		before = list_side_drawn(box, (side + 3) % 4) ? dash / 2 : 0;
-		after = list_side_drawn(box, (side + 1) % 4) ? dash / 2 : 0;
+		before = list_side_drawn(edges, (side + 3) % 4) ? dash / 2 : 0;
+		after = list_side_drawn(edges, (side + 1) % 4) ? dash / 2 : 0;
 		extent = length + before + after;
 		count = list_dash_count(extent, dash, gap);
 		if (count < 2) {
-			list_round_dash(walk, outer, &path, side, width, 0, 0, 0, length, box->style->border_color[side]);
+			list_round_dash(walk, outer, &path, side, width, 0, 0, 0, length, edges->color[side]);
 		} else {
 			/* Each dash, spread evenly from one end to the other; a dot at the start is the side before's. */
 			for (index = 0; index < count && walk->error == 0; index++) {
@@ -8303,14 +8304,14 @@ list_round_dashes(
 					continue;
 				start = index * dash + (extent - count * dash) * index / (count - 1) - before;
 				list_round_dash(walk, outer, &path, side, width, dotted, round, start, start + dash,
-				    box->style->border_color[side]);
+				    edges->color[side]);
 			}
 		}
 
 		/* A square corner at the end of a dashed side has its outer square to fill. */
 		corner = (side + 1) % 4;
 		if (!dotted && after > 0 && (outer->radius[corner][0] == 0 || outer->radius[corner][1] == 0))
-			list_round_corner(walk, outer, &center, corner, box->style->border_color[side]);
+			list_round_corner(walk, outer, &center, corner, edges->color[side]);
 	}
 }
 
@@ -8320,14 +8321,14 @@ list_round_dashes(
  */
 static int
 list_round_open_square(
-	const struct layout_box *box,
+	const struct list_edges *edges,
 	const struct list_shape *outer)
 {
 	int side;
 	int corner;
 
 	for (side = 0; side < 4; side++) {
-		if (list_side_drawn(box, side))
+		if (list_side_drawn(edges, side))
 			continue;
 		for (corner = side; corner <= side + 1; corner++) {
 			if (outer->radius[corner % 4][0] != 0 && outer->radius[corner % 4][1] != 0)
@@ -8338,19 +8339,18 @@ list_round_open_square(
 }
 
 /*
- * Paints the borders of a box with rounded corners.  Each style is drawn
- * as list_bands divides it, as rings of the rounded shape (a double border
- * is two rings); sides that do not divide alike are all drawn as a ring of
- * their first band's color.  A border whose sides with a width are all
- * dotted or dashed is drawn as dashes along its center line.
+ * Paints the edges (a border's or an outline's) of a rounded shape.  Each
+ * style is drawn as list_bands divides it, as rings of the rounded shape (a
+ * double edge is two rings); sides that do not divide alike are all drawn
+ * as a ring of their first band's color.  An edge whose sides with a width
+ * are all dotted or dashed is drawn as dashes along its center line.
  */
 static void
-list_round_borders(
+list_round_edges(
 	struct list_walk *walk,
-	const struct layout_box *box,
+	const struct list_edges *edges,
 	const struct list_shape *outer)
 {
-	struct list_edges edges;
 	struct list_shape shape;
 	struct list_band bands[4][2];
 	layout_unit widths[4];
@@ -8364,28 +8364,21 @@ list_round_borders(
 	int side;
 	int ring;
 
-	/* No border draws nothing. */
-	if (box->border[CSS_TOP] == 0 && box->border[CSS_RIGHT] == 0 && box->border[CSS_BOTTOM] == 0 && box->border[CSS_LEFT] == 0)
+	/* No width draws nothing. */
+	if (edges->side[CSS_TOP] == 0 && edges->side[CSS_RIGHT] == 0 && edges->side[CSS_BOTTOM] == 0 && edges->side[CSS_LEFT] == 0)
 		return;
 
-	/* The sides, and how each is divided. */
-	edges.x = outer->x;
-	edges.y = outer->y;
-	edges.width = outer->width;
-	edges.height = outer->height;
+	/* How each side is divided. */
 	dashed = 0;
 	drawn = 0;
 	uniform = 1;
 	rings = 0;
 	for (side = 0; side < 4; side++) {
-		edges.side[side] = box->border[side];
-		edges.style[side] = box->style->border_style[side];
-		edges.color[side] = box->style->border_color[side];
 		counts[side] = 0;
-		if (!list_side_drawn(box, side))
+		if (!list_side_drawn(edges, side))
 			continue;
 		drawn++;
-		counts[side] = list_bands(&edges, side, bands[side]);
+		counts[side] = list_bands(edges, side, bands[side]);
 		if (counts[side] == 0) {
 			dashed++;
 			uniform = 0;
@@ -8397,8 +8390,8 @@ list_round_borders(
 	}
 
 	/* Every side with a width dotted or dashed, and square corners beside the sides without one. */
-	if (dashed > 0 && dashed == drawn && list_round_open_square(box, outer)) {
-		list_round_dashes(walk, box, outer);
+	if (dashed > 0 && dashed == drawn && list_round_open_square(edges, outer)) {
+		list_round_dashes(walk, edges, outer);
 		return;
 	}
 
@@ -8418,12 +8411,35 @@ list_round_borders(
 
 	/* Otherwise one ring over the whole border, in each side's first band's color (its own color if it has none). */
 	for (side = 0; side < 4; side++) {
-		widths[side] = box->border[side];
-		colors[side] = counts[side] > 0 ? bands[side][0].color : edges.color[side];
-		if (edges.style[side] == CSS_BORDER_NONE)
+		widths[side] = edges->side[side];
+		colors[side] = counts[side] > 0 ? bands[side][0].color : edges->color[side];
+		if (edges->style[side] == CSS_BORDER_NONE)
 			colors[side] = 0;
 	}
 	list_round_ring(walk, outer, widths, colors);
+}
+
+/* Paints the borders of a box with rounded corners (outer: its border box) as list_round_edges does. */
+static void
+list_round_borders(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	const struct list_shape *outer)
+{
+	struct list_edges edges;
+	int side;
+
+	/* The sides of the border box. */
+	edges.x = outer->x;
+	edges.y = outer->y;
+	edges.width = outer->width;
+	edges.height = outer->height;
+	for (side = 0; side < 4; side++) {
+		edges.side[side] = box->border[side];
+		edges.style[side] = box->style->border_style[side];
+		edges.color[side] = box->style->border_color[side];
+	}
+	list_round_edges(walk, &edges, outer);
 }
 
 /*
@@ -8933,13 +8949,18 @@ list_grow_shape(
 	}
 }
 
-/* Paints a box's outline: four rectangles of its width around the border box, moved out by its offset. */
+/*
+ * Paints a box's outline: four rectangles of its width around the border box, moved out by its offset.  Around a
+ * border box with round corners it follows them, its outer edge the border box grown by the offset and the width.
+ */
 static void
 list_outline(
 	struct list_walk *walk,
 	const struct layout_box *box)
 {
 	struct list_edges edges;
+	struct list_shape border;
+	struct list_shape outer;
 	layout_unit width;
 	layout_unit height;
 	layout_unit thickness;
@@ -8971,6 +8992,17 @@ list_outline(
 		edges.side[side] = thickness;
 		edges.style[side] = box->style->outline_style;
 		edges.color[side] = color;
+	}
+
+	/* Round corners: rings (or dashes) of the grown shape. */
+	if (list_border_shape(box, &border)) {
+		list_grow_shape(&border, layout_from_px(box->style->outline_offset) + thickness, &outer);
+		edges.x = outer.x;
+		edges.y = outer.y;
+		edges.width = outer.width;
+		edges.height = outer.height;
+		list_round_edges(walk, &edges, &outer);
+		return;
 	}
 	list_edges(walk, &edges);
 }
