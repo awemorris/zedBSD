@@ -156,6 +156,9 @@ dom_element_create(
 	/* Frees the folded copy. */
 	wb_units_release(&lower);
 
+	/* An element that waits for a custom element definition is counted. */
+	dom_custom_count(element, document, 1);
+
 	/* Succeeded: the element is detached and has no attributes. */
 	return element;
 }

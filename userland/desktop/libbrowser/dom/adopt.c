@@ -221,6 +221,12 @@ adopt_tree(
 			if (status != 0)
 				return status;
 
+			/* An element that waits for a custom element definition is counted by its new Document. */
+			if (walk->type == DOM_ELEMENT) {
+				dom_custom_count((struct dom_element *)walk, walk->document, 0);
+				dom_custom_count((struct dom_element *)walk, target, 1);
+			}
+
 			/* Publish the owner only after all subscriptions follow the destination. */
 			walk->document = target;
 		}

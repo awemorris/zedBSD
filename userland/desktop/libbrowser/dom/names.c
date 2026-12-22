@@ -327,9 +327,62 @@ dom_element_set_custom_state(
 {
 	int before;
 
+	/* An element a definition touches waits for none any more. */
+	if (state != DOM_CUSTOM_NONE)
+		dom_custom_count(element, element->node.document, 0);
+
 	/* Only a change of :defined restyles. */
 	before = dom_element_defined(element);
 	element->custom_state = state;
 	if (before != dom_element_defined(element))
 		dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
+}
+
+/* The bucket of a document's custom_waiting that a local name is counted in. */
+static unsigned
+names_custom_bucket(
+	struct vm_string *name)
+{
+	return vm_string_hash(name) % DOM_CUSTOM_BUCKETS;
+}
+
+/*
+ * Counts an element in a document's custom_waiting (add nonzero) or takes
+ * it out, when it waits for a custom element definition: an HTML element
+ * of a valid custom element name no definition has touched.
+ */
+void
+dom_custom_count(
+	struct dom_element *element,
+	struct dom_document *document,
+	int add)
+{
+	uint16_t *count;
+
+	/* Only an element that waits is counted (a known tag's name is no custom element name). */
+	if (element->custom_state != DOM_CUSTOM_NONE || element->ns != DOM_NS_HTML || element->tag != DOM_TAG_UNKNOWN ||
+	    element->local_name == NULL || !dom_custom_name(element->local_name))
+		return;
+
+	/* A count too high only costs a search: a full one stays full (it no longer knows how many it holds), and none goes below 0. */
+	count = &document->custom_waiting[names_custom_bucket(element->local_name)];
+	if (*count == UINT16_MAX)
+		return;
+	if (add)
+		(*count)++;
+	else if (*count != 0)
+		(*count)--;
+}
+
+/*
+ * Tells whether an element of the document may wait for the definition of
+ * a name: when not, no element of the document's trees is of that name and
+ * untouched by a definition.
+ */
+int
+dom_custom_waiting(
+	const struct dom_document *document,
+	struct vm_string *name)
+{
+	return document->custom_waiting[names_custom_bucket(name)] != 0;
 }

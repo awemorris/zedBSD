@@ -68,6 +68,9 @@
  */
 #define DOM_NODE_HAS_ASKED 0x8000U
 
+/* How many hashes of a local name a document counts the elements that wait for a custom element definition by. */
+#define DOM_CUSTOM_BUCKETS 512U
+
 /*
  * The kinds of node, numbered as the DOM's nodeType numbers them.
  */
@@ -765,6 +768,13 @@ struct dom_document {
 	/* The document a template's contents are of, made when first needed (NULL: none yet); template_inert is set in such a document, which is its own. */
 	struct dom_document *template_owner;
 	int template_inert;
+	/*
+	 * How many of the document's elements may wait for a custom element definition (HTML elements of a valid custom
+	 * element name no definition has touched), by a hash of their local name (dom_custom_waiting).  An element is
+	 * counted when it is made or adopted in, and no more when a definition touches it or it is adopted away, but
+	 * not when it dies: a count may be too high (a definition then looks for elements it does not find), never too low.
+	 */
+	uint16_t custom_waiting[DOM_CUSTOM_BUCKETS];
 	/* Grows only when what the document's base URL is made of may change: a subtree that goes in or out holds an HTML base element, an HTML base element's attribute changes, or the whole document changes.  It stays 0 while no HTML base was ever in the document. */
 	unsigned long base_generation;
 	/* The HTML iframe and object elements of the tree, in shadow-including tree order, as of embedders_generation (an embed_generation, lookup.c). */
@@ -1108,6 +1118,8 @@ const char *dom_tag_name(int tag);
 int dom_custom_name(const struct vm_string *name);
 int dom_element_defined(const struct dom_element *element);
 void dom_element_set_custom_state(struct dom_element *element, int state);
+void dom_custom_count(struct dom_element *element, struct dom_document *document, int add);
+int dom_custom_waiting(const struct dom_document *document, struct vm_string *name);
 
 /* The write barrier after a cell pointer (or NULL) was stored in a node: the node's heap remembers the node. */
 static __inline void
