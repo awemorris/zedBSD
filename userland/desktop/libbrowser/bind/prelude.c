@@ -7380,6 +7380,8 @@ bind_reset_form(
 	status = bind_fire_event(window, &form->node, "reset", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE, canceled);
 	if (status == 0 && !*canceled)
 		status = dom_form_reset(form);
+	if (status == 0 && !*canceled)
+		status = bind_form_reset_outputs(realm, form);
 	form->resetting = 0;
 
 	/* The root, released whatever happened. */

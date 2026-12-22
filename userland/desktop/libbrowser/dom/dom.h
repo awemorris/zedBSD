@@ -515,6 +515,8 @@ struct dom_element {
 	int firing_submission_events;
 	/* A form being reset fires no other reset event and resets nothing more until the reset ends. */
 	int resetting;
+	/* An output's default value once a script set its value (the form's reset gives it back), or NULL: its text is its default value. */
+	struct vm_string *output_default;
 	/* A form whose entry list is being constructed submits nothing and builds no other list until it ends. */
 	int constructing_entry_list;
 	/* An image's load is watched for its load or error event once its source is first seen (not again while a new one waits to come near the viewport). */

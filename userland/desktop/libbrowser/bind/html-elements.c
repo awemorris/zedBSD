@@ -123,6 +123,9 @@ const struct bind_interface bind_html_olist_element_interface = {
 static const struct bind_attribute output_attributes[] = {
 	{ "htmlFor", bind_output_for_list_get, bind_output_for_list_set },
 	{ "form", bind_output_form_get, NULL },
+	{ "type", bind_output_type_get, NULL },
+	{ "defaultValue", bind_output_default_value_get, bind_output_default_value_set },
+	{ "value", bind_output_value_get, bind_output_value_set },
 	{ NULL, NULL, NULL }
 };
 
