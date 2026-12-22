@@ -1290,7 +1290,7 @@ struct page_svg_paint {
 	int monospace;
 	struct text_system *text;
 };
-uint64_t page_svg_style_digest(const struct dom_element *svg, const struct page_svg_paint *paint);
+uint64_t page_svg_style_digest(const struct dom_element *svg, const struct page_svg_paint *paint, int *kept);
 uint64_t page_svg_markup_digest(const struct dom_element *svg);
 int page_svg_has_references(const struct dom_element *svg);
 int page_svg_clip_shape(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom, struct layout_clip_shape *out);

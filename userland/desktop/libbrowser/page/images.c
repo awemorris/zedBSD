@@ -190,6 +190,14 @@ struct page_image {
 	/* The document and its svg_markup_generation the markup digest was last found right at (the digest is not worked out again while they stay). */
 	const struct dom_document *markup_document;
 	uint32_t markup_generation;
+	/*
+	 * The engine, its css_engine_svg_epoch and the document's svg_markup_generation the style digest was last worked
+	 * out at, from styles the engine keeps alone (the digest is not worked out again while they stay); NULL: none.
+	 */
+	const struct css_engine *style_css;
+	uint64_t style_epoch;
+	const struct dom_document *style_document;
+	uint32_t style_generation;
 	int inline_svg;
 	/* An inline svg's: set while none of its children is drawn, its picture then being laid out by its size and never given pixels. */
 	int blank;
@@ -2813,21 +2821,40 @@ images_svg(
 	char location[160];
 	uint64_t digest;
 	uint64_t digest_markup;
+	uint64_t epoch;
 	size_t index;
 	uint32_t generation;
+	int kept = 0;
 	int error;
 
 	/* The paint the page's style gives the svg. */
 	images_svg_paint(&page->text, css, style, &paint);
 
-	/* Drawn before: the key has the paint; what the page's style gives the elements inside (0 when nothing) is compared as the markup is. */
-	digest = page_svg_style_digest(element, &paint);
 	/* The key starts with a space, which no resolved URL does, so a URL lookup never finds an inline svg. */
 	snprintf(location, sizeof(location), " svg:%p:%08x:%08x:%08x:%d:%d:%g:%d:%d:%g", (const void *)element, (unsigned)paint.color,
 	    (unsigned)paint.fill, (unsigned)paint.stroke, paint.fill_kind, paint.stroke_kind, (double)paint.font_size, paint.font_weight,
 	    paint.monospace, style != NULL ? (double)style->zoom_eff : 1.0);
 	image = images_find(page, location, IMAGES_MODE_NONE, NULL);
 	document = element->node.document;
+
+	/*
+	 * Drawn before: the key has the paint; what the page's style gives the elements inside (0 when nothing) is compared
+	 * as the markup is.  The one found last stands while no style the engine keeps for an SVG element and no svg's
+	 * markup changed since (the epoch is read before the digest, so a change while it is worked out is worked out again).
+	 */
+	epoch = css != NULL ? css_engine_svg_epoch(css) : 0;
+	if (image != NULL && css != NULL && image->style_css == css && image->style_epoch == epoch && image->style_document == document &&
+	    image->style_generation == document->svg_markup_generation && !css_animation_is_off()) {
+		digest = image->style_digest;
+	} else {
+		digest = page_svg_style_digest(element, &paint, &kept);
+		if (image != NULL) {
+			image->style_css = kept ? css : NULL;
+			image->style_epoch = epoch;
+			image->style_document = document;
+			image->style_generation = document->svg_markup_generation;
+		}
+	}
 	if (image != NULL && image->markup_document == document && image->markup_generation == document->svg_markup_generation)
 		digest_markup = image->markup_digest;
 	else
@@ -2887,6 +2914,10 @@ images_svg(
 	image->markup_document = document;
 	image->markup_generation = document->svg_markup_generation;
 	image->style_digest = digest;
+	image->style_css = kept ? css : NULL;
+	image->style_epoch = epoch;
+	image->style_document = document;
+	image->style_generation = document->svg_markup_generation;
 	image->reference_generation = generation;
 	image->inline_svg = 1;
 	image->svg_css = css;

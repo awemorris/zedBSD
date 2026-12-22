@@ -276,6 +276,8 @@ struct svg_run {
 	const struct dom_element *root;
 	/* Two scratch styles for the computed styles of the SVG elements (NULL: their CSS is not looked at). */
 	struct css_style *scratch;
+	/* Set when a style was computed here instead of given from the ones the engine keeps (a use's copy, or one it keeps none of). */
+	int computed;
 	/* The fonts text is drawn with (NULL: text draws nothing). */
 	struct text_system *text;
 	/*
@@ -4555,6 +4557,7 @@ svg_css_of(
 			return NULL;
 		if (*copy == NULL)
 			*copy = malloc(sizeof(**copy));
+		run->computed = 1;
 		if (*copy == NULL || css_engine_compute_copy(run->css, (struct dom_element *)element, run->targets[run->use_count - 1], parent, *copy) != 0)
 			return NULL;
 		*kept = *copy;
@@ -4564,6 +4567,7 @@ svg_css_of(
 		*kept = got;
 		return got;
 	}
+	run->computed = 1;
 	if (svg_css_style(run, (struct dom_element *)element, run->scratch, &got) != 0)
 		return NULL;
 	return got;
@@ -4681,17 +4685,21 @@ svg_hash_paint(
  * depends on besides the svg's own markup and paint); 0 when the picture has none or no engine.
  * The digest follows the values drawn (colors, sizes, the gradients' own
  * content), never an address, so a style that changed gives another digest.
+ * kept is set when every style it folded was one the engine keeps (the
+ * digest then stays while the engine's css_engine_svg_epoch and the markup do).
  */
 uint64_t
 page_svg_style_digest(
 	const struct dom_element *svg,
-	const struct page_svg_paint *paint)
+	const struct page_svg_paint *paint,
+	int *kept)
 {
 	struct svg_run run;
 	struct css_style *scratch;
 	uint64_t hash;
 	int found;
 
+	*kept = 0;
 	/* Without an engine and the root's style, nothing inside is styled. */
 	if (paint == NULL || paint->css == NULL || paint->style == NULL)
 		return 0;
@@ -4712,6 +4720,7 @@ page_svg_style_digest(
 	hash = 14695981039346656037ULL;
 	found = svg_digest_walk(&run, svg->node.first_child, run.root_style, scratch, &hash, 0);
 	free(scratch);
+	*kept = !run.computed;
 	if (!found)
 		return 0;
 
