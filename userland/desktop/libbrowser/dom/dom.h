@@ -938,6 +938,8 @@ struct dom_element *dom_fragment_host(const struct dom_node *node);
 /* The element's kept style is stale or not kept yet: the walk that brings styles current computes it (it is not a style bit: the style pass leaves it). The BELOW bit says there is one below. */
 #define DOM_CHANGED_RESTYLE		0x100U
 #define DOM_CHANGED_RESTYLE_BELOW	0x200U
+/* Every element below the node may have a stale kept style without a mark of its own: the walk goes to all of them. */
+#define DOM_CHANGED_RESTYLE_SUBTREE	0x400U
 
 /* The bits a style pass takes (and the ones that mean a node itself needs its style computed again). */
 #define DOM_CHANGED_STYLE_BITS		(DOM_CHANGED_STYLE | DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_STYLE_SIBLINGS)
@@ -1013,8 +1015,12 @@ void dom_changes_clear_layout(struct dom_document *document);
 void dom_changes_mark_layout(struct dom_node *node);
 /* Marks an element whose style came out different only in what is painted of its box; one the mark cannot tell of (in a shadow tree or an SVG element) is marked for a new layout. */
 void dom_changes_mark_paint(struct dom_node *node);
-/* Marks an element whose kept style went stale (or was never kept) for the walk that brings styles current; one inside a shadow tree marks its host. */
+/* Marks an element whose kept style went stale (or was never kept) for the walk that brings styles current, and every ancestor up to the root (through the host of a shadow tree it is in). */
 void dom_changes_mark_restyle(struct dom_node *node);
+/* Marks an element whose kept style went stale with every element below it (the elements below are not marked one by one). */
+void dom_changes_mark_restyle_tree(struct dom_node *node);
+/* Marks the element children of a node (an element, a shadow root, or a shadow host's light tree), and the ancestors above them once. */
+void dom_changes_mark_restyle_children(struct dom_node *node);
 
 /* Shadow trees (shadow.c). */
 struct dom_shadow_root *dom_shadow_attach(struct dom_element *host, int closed, int delegates_focus);

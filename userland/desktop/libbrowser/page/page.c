@@ -2523,6 +2523,7 @@ page_layout_verify(
 		css_engine_set_restyling(page->css, page_style_restyling, page);
 		css_engine_set_changed(page->css, page_style_changed, page);
 		css_engine_set_painted(page->css, page_style_painted, page);
+		css_engine_set_marks(page->css, 1);
 		if (replaced != NULL)
 			*replaced = 1;
 	} else {
@@ -4708,6 +4709,7 @@ page_gather_styles(
 	if (page->retired_css == NULL && page->css != NULL) {
 		/* The styles of the last layout stay, for what the new ones change from. */
 		css_engine_set_restyling(page->css, NULL, NULL);
+		css_engine_set_marks(page->css, 0);
 		page->retired_css = page->css;
 	} else {
 		css_engine_destroy(page->css);
@@ -4724,6 +4726,7 @@ page_gather_styles(
 	css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
 	css_engine_set_base_zoom(page->css, (float)page->device_scale);
 	css_engine_set_restyling(page->css, page_style_restyling, page);
+	css_engine_set_marks(page->css, 1);
 	css_engine_set_previous(page->css, page->retired_css);
 	css_engine_set_element_url_resolver(page->css, page_style_url, page);
 

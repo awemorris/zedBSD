@@ -467,6 +467,8 @@ struct css_engine {
 	 * elements that went stale carry a mark on their nodes (dom_changes_mark_restyle), and only those are visited.
 	 */
 	int restyle_whole;
+	/* Whether the engine marks on the nodes the elements whose kept styles go stale (css_engine_set_marks): without, restyle_whole stands always. */
+	int marks;
 	/* The zoom the whole document is under (a frame's zoom: the root starts from it). */
 	float base_zoom;
 	/* The root element's zoom, which rem units are unscaled by. */
@@ -908,8 +910,9 @@ static void cascade_media_env(const struct css_engine *engine, struct css_media_
 static size_t cascade_style_home_in(size_t capacity, const struct dom_element *element);
 static size_t cascade_style_home(const struct css_engine *engine, const struct dom_element *element);
 static void cascade_style_drop(struct css_engine *engine, const struct dom_element *element);
-static int cascade_drop_tree(struct css_engine *engine, struct dom_node *node, unsigned depth, int drop);
+static int cascade_drop_tree(struct css_engine *engine, struct dom_node *node, unsigned depth, int drop, int mark);
 static void cascade_style_retire(struct css_engine *engine, struct dom_element *element, int drop);
+static void cascade_style_stale(struct css_engine *engine, const struct dom_element *element);
 static int cascade_name_scope(struct css_engine *engine, struct dom_element *element, const struct vm_string *attribute, const struct vm_string *old_value, unsigned features, unsigned *scope);
 static unsigned cascade_name_finish(struct css_engine *engine, struct dom_element *element, unsigned bits, const struct cascade_name_subjects *below, const struct cascade_name_subjects *after, unsigned features);
 static int cascade_attribute_scope(struct css_engine *engine, struct dom_element *element, const struct vm_string *attribute, const struct vm_string *old_value, unsigned features, unsigned *scope);
@@ -3229,9 +3232,20 @@ css_engine_restyle_begin(
 {
 	int whole;
 
-	whole = engine->restyle_whole;
+	whole = engine->restyle_whole || !engine->marks;
 	engine->restyle_whole = 0;
 	return whole;
+}
+
+/* Sets whether the engine marks the elements whose kept styles go stale; from when it begins to, the next walk visits every element (nothing was marked before). */
+void
+css_engine_set_marks(
+	struct css_engine *engine,
+	int marks)
+{
+	if (marks && !engine->marks)
+		engine->restyle_whole = 1;
+	engine->marks = marks != 0;
 }
 
 /* The walk that brought the styles current stopped before its end: the next one visits every element. */
@@ -9015,8 +9029,6 @@ cascade_style_retire(
 	struct dom_element *element,
 	int drop)
 {
-	struct cascade_cached *slot;
-
 	/* For good. */
 	if (drop) {
 		cascade_style_drop(engine, element);
@@ -9025,7 +9037,18 @@ cascade_style_retire(
 	}
 
 	/* The walk that brings styles current finds the element by the mark, one with no entry too (it is computed there). */
-	dom_changes_mark_restyle(&element->node);
+	if (engine->marks)
+		dom_changes_mark_restyle(&element->node);
+	cascade_style_stale(engine, element);
+}
+
+/* Marks the style kept for an element stale (to be compared with the one computed next), without marking its node. */
+static void
+cascade_style_stale(
+	struct css_engine *engine,
+	const struct dom_element *element)
+{
+	struct cascade_cached *slot;
 
 	/* Marked, once. */
 	if (engine->style_capacity == 0 || engine->style_count == 0)
@@ -9041,14 +9064,18 @@ cascade_style_retire(
  * Retires the styles kept for a node and for every element below it (the
  * children, and the trees of the shadow roots below them); returns 1 when
  * the tree is too deep to search, which the caller meets by dropping
- * everything.
+ * everything.  mark says that the first element met on the way down is
+ * marked for the walk that brings styles current, with all that is below it
+ * (dom_changes_mark_restyle_tree): the elements below are not marked one by
+ * one.
  */
 static int
 cascade_drop_tree(
 	struct css_engine *engine,
 	struct dom_node *node,
 	unsigned depth,
-	int drop)
+	int drop,
+	int mark)
 {
 	struct dom_node *child;
 	struct dom_element *element;
@@ -9060,12 +9087,19 @@ cascade_drop_tree(
 	/* The element's own. */
 	if (node->type == DOM_ELEMENT) {
 		element = (struct dom_element *)node;
-		cascade_style_retire(engine, element, drop);
+		if (drop) {
+			cascade_style_retire(engine, element, drop);
+		} else {
+			if (mark && engine->marks)
+				dom_changes_mark_restyle_tree(node);
+			cascade_style_stale(engine, element);
+		}
+		mark = 0;
 
 		/* The tree of its shadow root. */
 		if (element->shadow_root != NULL) {
 			for (child = element->shadow_root->first_child; child != NULL; child = child->next) {
-				if (cascade_drop_tree(engine, child, depth + 1U, drop) != 0)
+				if (cascade_drop_tree(engine, child, depth + 1U, drop, mark) != 0)
 					return 1;
 			}
 		}
@@ -9073,7 +9107,7 @@ cascade_drop_tree(
 
 	/* The children. */
 	for (child = node->first_child; child != NULL; child = child->next) {
-		if (cascade_drop_tree(engine, child, depth + 1U, drop) != 0)
+		if (cascade_drop_tree(engine, child, depth + 1U, drop, mark) != 0)
 			return 1;
 	}
 	return 0;
@@ -9131,7 +9165,7 @@ css_engine_invalidate(
 	/* The element itself, and below it when the scope says. */
 	too_deep = 0;
 	if ((scope & CSS_RESTYLE_SUBTREE) != 0U)
-		too_deep = cascade_drop_tree(engine, &element->node, 0U, drop);
+		too_deep = cascade_drop_tree(engine, &element->node, 0U, drop, 1);
 	else if ((scope & ~CSS_RESTYLE_DROP) == CSS_RESTYLE_NONE)
 		return;
 	else
@@ -9140,7 +9174,7 @@ css_engine_invalidate(
 	/* The following siblings, each with what is below it. */
 	if (!too_deep && (scope & CSS_RESTYLE_SIBLINGS) != 0U) {
 		for (sibling = element->node.next; sibling != NULL && !too_deep; sibling = sibling->next)
-			too_deep = cascade_drop_tree(engine, sibling, 0U, drop);
+			too_deep = cascade_drop_tree(engine, sibling, 0U, drop, 1);
 	}
 
 	/* A tree too deep to search: every style is dropped instead. */
@@ -18315,19 +18349,23 @@ cascade_children_retire(
 	if (engine->style_count == 0)
 		return;
 
-	/* Retires what the element's own children kept. */
+	/* Retires what the element's own children kept (their marks are set at once: where they go is looked up once). */
+	if (engine->marks)
+		dom_changes_mark_restyle_children(&element->node);
 	for (child = element->node.first_child; child != NULL; child = child->next) {
 		/* Only an element has a style of its own. */
 		if (child->type == DOM_ELEMENT)
-			cascade_style_retire(engine, (struct dom_element *)child, 0);
+			cascade_style_stale(engine, (struct dom_element *)child);
 	}
 
 	/* Retires what the children of its shadow tree kept, which inherit from the host. */
 	if (element->shadow_root != NULL) {
+		if (engine->marks)
+			dom_changes_mark_restyle_children(element->shadow_root);
 		for (child = element->shadow_root->first_child; child != NULL; child = child->next) {
 			/* Only an element has a style of its own. */
 			if (child->type == DOM_ELEMENT)
-				cascade_style_retire(engine, (struct dom_element *)child, 0);
+				cascade_style_stale(engine, (struct dom_element *)child);
 		}
 	}
 
@@ -18340,10 +18378,12 @@ cascade_children_retire(
 		return;
 
 	/* Retires what the host's children kept. */
+	if (engine->marks)
+		dom_changes_mark_restyle_children(&host->node);
 	for (child = host->node.first_child; child != NULL; child = child->next) {
 		/* Only an element has a style of its own. */
 		if (child->type == DOM_ELEMENT)
-			cascade_style_retire(engine, (struct dom_element *)child, 0);
+			cascade_style_stale(engine, (struct dom_element *)child);
 	}
 }
 

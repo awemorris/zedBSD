@@ -43,6 +43,7 @@ static int change_name_is(const struct vm_string *name, const char *ascii);
 static int change_name_has_prefix(const struct vm_string *name, const char *ascii);
 static struct dom_node *change_anchor(struct dom_node *node, int *connected);
 static void change_mark(struct dom_node *node, unsigned bits);
+static void change_mark_restyle(struct dom_node *node, unsigned bits);
 static void change_mark_picture_images(struct dom_node *picture);
 static int change_is_sheet(const struct dom_node *node);
 static int change_is_html_style(const struct dom_node *node);
@@ -589,17 +590,39 @@ dom_changes_mark_paint(
 	change_mark(node, DOM_CHANGED_PAINT);
 }
 
-/* Marks an element whose kept style is stale or missing; one inside a shadow tree marks its host (the walk goes through the whole of a host's tree). */
+/* Marks an element whose kept style is stale or missing (and the host of a shadow tree it is in: the walk goes through the whole of a host's tree). */
 void
 dom_changes_mark_restyle(
 	struct dom_node *node)
 {
-	struct dom_node *anchor;
-	int connected;
+	change_mark_restyle(node, DOM_CHANGED_RESTYLE);
+}
 
-	anchor = change_anchor(node, &connected);
-	if (connected)
-		change_mark(anchor, DOM_CHANGED_RESTYLE);
+/* Marks an element whose kept style is stale with every element below it (and the host of a shadow tree it is in). */
+void
+dom_changes_mark_restyle_tree(
+	struct dom_node *node)
+{
+	change_mark_restyle(node, DOM_CHANGED_RESTYLE | DOM_CHANGED_RESTYLE_SUBTREE);
+}
+
+/* Marks the element children of a node; what is above them is marked once, for them all. */
+void
+dom_changes_mark_restyle_children(
+	struct dom_node *node)
+{
+	struct dom_node *child;
+	int any;
+
+	any = 0;
+	for (child = node->first_child; child != NULL; child = child->next) {
+		if (child->type == DOM_ELEMENT) {
+			child->change |= DOM_CHANGED_RESTYLE;
+			any = 1;
+		}
+	}
+	if (any)
+		change_mark_restyle(node, DOM_CHANGED_RESTYLE_BELOW);
 }
 
 /* Marks a node for a new layout of its box; one inside a shadow tree marks its host, as any change in it does. */
@@ -805,12 +828,40 @@ change_mark(
 		below |= DOM_CHANGED_LAYOUT_BELOW;
 	if ((bits & DOM_CHANGED_PAINT) != 0U)
 		below |= DOM_CHANGED_PAINT_BELOW;
-	if ((bits & DOM_CHANGED_RESTYLE) != 0U)
-		below |= DOM_CHANGED_RESTYLE_BELOW;
 	for (ancestor = node->parent; ancestor != NULL; ancestor = ancestor->parent) {
 		if ((ancestor->change & below) == below)
 			break;
 		ancestor->change |= below;
+	}
+}
+
+/*
+ * Sets restyle bits on a node and DOM_CHANGED_RESTYLE_BELOW on every ancestor, through the hosts of the shadow trees it
+ * is in, up to the root.  Unlike change_mark it does not stop at an ancestor that has the bit already: the walk that
+ * brings styles current takes an element's bit below without visiting all that is below it (an element it does not go
+ * into keeps its own), so an ancestor with the bit does not tell that the ones above it have it.  The ancestors are
+ * found as they are marked (a node out of the document is marked too, which only makes a walk visit more).
+ */
+static void
+change_mark_restyle(
+	struct dom_node *node,
+	unsigned bits)
+{
+	struct dom_shadow_root *shadow;
+	struct dom_node *at;
+
+	node->change |= bits;
+	at = node;
+	for (;;) {
+		while (at->parent != NULL) {
+			at = at->parent;
+			at->change |= DOM_CHANGED_RESTYLE_BELOW;
+		}
+		shadow = dom_shadow_of(at);
+		if (shadow == NULL || shadow->host == NULL)
+			return;
+		at = &shadow->host->node;
+		at->change |= DOM_CHANGED_RESTYLE_BELOW;
 	}
 }
 

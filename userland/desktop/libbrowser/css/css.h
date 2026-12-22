@@ -1805,6 +1805,8 @@ int css_engine_restyle(struct css_engine *engine, struct dom_element *element, c
 int css_engine_restyle_begin(struct css_engine *engine);
 /* The walk stopped before its end: the next one visits every element. */
 void css_engine_restyle_abort(struct css_engine *engine);
+/* Sets whether the engine marks on the document's nodes the elements whose kept styles go stale (only the engine the page's layout walks does: the marks do not tell engines apart); one that does not makes every walk visit every element. */
+void css_engine_set_marks(struct css_engine *engine, int marks);
 /* How many styles css_engine_restyle found current. */
 uint64_t css_engine_restyle_hits(const struct css_engine *engine);
 /* The bytes the engine keeps until it goes: what it took of its arena for computed values, and the tables that find them. */

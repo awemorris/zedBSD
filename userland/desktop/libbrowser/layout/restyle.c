@@ -34,6 +34,7 @@ struct restyle_walk {
 };
 
 static int restyle_element(struct restyle_walk *walk, struct dom_element *element, const struct css_style *parent_style, int depth, int whole);
+static void restyle_leave(struct restyle_walk *walk, struct dom_element *element, int below);
 
 /* Brings the styles of the element a child stands for current, and of what is below it. */
 static int
@@ -114,7 +115,8 @@ restyle_children(
 
 /*
  * Brings the style of an element current, and the styles below it unless no box of theirs is made.  whole says that
- * every element below is visited (a shadow host's tree: a change in it is marked on the host alone).
+ * every element below is visited (a shadow host's tree: a change in it is marked on the host alone; a tree whose styles
+ * all went stale, marked on its top alone).
  */
 static int
 restyle_element(
@@ -127,6 +129,7 @@ restyle_element(
 	const struct css_style *style;
 	int computed;
 	int contents;
+	int below;
 	int error;
 
 	/* Boxes past the depth limit are dropped (the depth is counted as box_build_element does). */
@@ -137,6 +140,9 @@ restyle_element(
 	computed = !css_engine_style_current(walk->css, element);
 	element->node.change &= ~DOM_CHANGED_RESTYLE;
 
+	/* Whether every element below is visited: the caller's, or a tree marked whole (its elements carry no marks of their own). */
+	below = whole || (element->node.change & DOM_CHANGED_RESTYLE_SUBTREE) != 0U;
+
 	/* The style, current: kept by the engine (ENOENT when it keeps none). */
 	error = layout_ahead_restyle(walk->ahead, walk->css, element, parent_style, walk->scratch, &style);
 	if (error != 0)
@@ -146,10 +152,12 @@ restyle_element(
 	if (style->display == CSS_DISPLAY_TABLE_COLUMN && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_COLGROUP)) {
 		struct dom_node *child;
 
+		/* Every column is visited: what is marked below is taken now (as below an element walked into). */
+		element->node.change &= ~(DOM_CHANGED_RESTYLE_BELOW | DOM_CHANGED_RESTYLE_SUBTREE);
 		for (child = element->node.first_child; child != NULL; child = child->next) {
 			if (child->type != DOM_ELEMENT || !dom_element_is(child, DOM_NS_HTML, DOM_TAG_COL))
 				continue;
-			error = restyle_element(walk, (struct dom_element *)child, style, depth + 1, whole);
+			error = restyle_element(walk, (struct dom_element *)child, style, depth + 1, below);
 			if (error != 0)
 				return error;
 		}
@@ -157,23 +165,42 @@ restyle_element(
 	}
 
 	/* display: none makes no box, for the element or its children (a table column neither). */
-	if (style->display == CSS_DISPLAY_NONE || style->display == CSS_DISPLAY_TABLE_COLUMN)
+	if (style->display == CSS_DISPLAY_NONE || style->display == CSS_DISPLAY_TABLE_COLUMN) {
+		restyle_leave(walk, element, below);
 		return 0;
+	}
 
 	/* An element without boxes for its children (display: contents lets the root keep its own box, as box_build_element does). */
 	contents = style->display == CSS_DISPLAY_CONTENTS && depth > 0;
-	if (layout_element_childless(element, contents))
+	if (layout_element_childless(element, contents)) {
+		restyle_leave(walk, element, below);
 		return 0;
+	}
 
-	/* The styles of the root's descendants are computed ahead, before the walk asks for them. */
-	if (depth == 0)
+	/* The styles of the root's descendants are computed ahead, before the walk asks for them (not for a walk that goes only to the marked ones). */
+	if (depth == 0 && !walk->prune)
 		layout_ahead_run(walk->ahead, element, style, depth + 1);
 
 	/* What is marked below is taken now: a mark the walk sets again below (a style it computes retires its children) is for the next walk. */
-	element->node.change &= ~DOM_CHANGED_RESTYLE_BELOW;
+	element->node.change &= ~(DOM_CHANGED_RESTYLE_BELOW | DOM_CHANGED_RESTYLE_SUBTREE);
 
 	/* The children inherit from this style (a display: contents element's children do too). */
-	return restyle_children(walk, &element->node, style, depth + 1, computed, whole || element->shadow_root != NULL);
+	return restyle_children(walk, &element->node, style, depth + 1, computed, below || element->shadow_root != NULL);
+}
+
+/*
+ * Leaves an element the walk does not go into with its marks below, and with a mark that every element below is to be
+ * visited when the walk does go into it, when some of them may have gone stale with no mark of their own: the walk
+ * visits every element (the engine could not tell which went stale), or the walk was to visit all below this one.
+ */
+static void
+restyle_leave(
+	struct restyle_walk *walk,
+	struct dom_element *element,
+	int below)
+{
+	if (!walk->prune || below)
+		element->node.change |= DOM_CHANGED_RESTYLE_SUBTREE;
 }
 
 /*
@@ -187,10 +214,11 @@ restyle_element(
  * The engine marks the elements whose kept style went stale or was never kept
  * (dom_changes_mark_restyle), and the walk then goes only to them, to the
  * children of an element it computed, and to the ones with a mark below; the
- * whole tree of an element with a shadow tree, and every element when the
- * engine cannot tell which went stale.  What is not walked into (display: none,
- * an element without boxes for its children) keeps its marks for the walk that
- * gets there.
+ * whole tree of an element with a shadow tree or of one marked with all below
+ * it, and every element when the engine cannot tell which went stale.  What is
+ * not walked into (display: none, an element without boxes for its children)
+ * keeps its marks for the walk that gets there.  The styles are computed ahead
+ * only by a walk that visits every element.
  * Returns 0 when every style is current, ENOENT when the engine keeps no
  * styles (the walk stops: nothing was gained), or the error of a computation.
  */
@@ -209,16 +237,14 @@ layout_restyle(
 	if (walk.scratch == NULL)
 		return ENOMEM;
 
-	/* Whether every element is visited, or only the ones the engine marked (the ones the styles are computed ahead for are all of them). */
+	/* Whether every element is visited, or only the ones the engine marked. */
 	walk.prune = !css_engine_restyle_begin(css);
 
 	/* The styles may be computed ahead of the walk; without memory for it the walk computes them itself. */
 	walk.ahead = NULL;
-	if (!walk.prune) {
-		error = layout_ahead_open(css, document, LAYOUT_AHEAD_RESTYLE, 0, &walk.ahead);
-		if (error != 0)
-			walk.ahead = NULL;
-	}
+	error = layout_ahead_open(css, document, LAYOUT_AHEAD_RESTYLE, 0, &walk.ahead);
+	if (error != 0)
+		walk.ahead = NULL;
 
 	/* The root element is the first element of the document (box_build_tree takes it too). */
 	error = 0;
