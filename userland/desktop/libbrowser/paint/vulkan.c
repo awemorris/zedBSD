@@ -46,6 +46,9 @@
 /* The bytes of textures a frame makes ahead of the screen that draws them. */
 #define GPU_PREFETCH_BYTES	((size_t)2U * 1024U * 1024U)
 
+/* The same on a small device (the renderer was opened with the small budget of pictures). */
+#define GPU_PREFETCH_BYTES_SMALL	((size_t)512U * 1024U)
+
 /* How long a frame may take on the GPU, in nanoseconds. */
 #define GPU_TIMEOUT		10000000000ULL
 
@@ -486,10 +489,15 @@ gpu_prepare(
 /*
  * Makes the textures of the images in the screen after the one shown, the way
  * the page scrolls (the last frames' way; down at first), so that they are
- * ready when it gets there.  The images that sit in a group or follow a pin
- * are left to the frame that draws them, and what is made in a frame is held
- * to GPU_PREFETCH_BYTES (an image that would pass it waits for a later frame,
- * unless it is the first made in the frame, so that a large image is made too).
+ * ready when it gets there.  The screen's images that have textures are marked
+ * first, so that the ones made for the rest cannot give them up.  Only the
+ * images that are drawn as the page's own are taken: not those in a group
+ * drawn as a picture, in a clip, outside the target's width, held by a pin, or
+ * drawn again with each frame (a new serial each time).  What a frame makes is
+ * held to GPU_PREFETCH_BYTES (GPU_PREFETCH_BYTES_SMALL on a small device),
+ * counting what the frame drew and made already; an image that would pass it
+ * waits for a later frame, unless it is the first the frame makes, so that a
+ * large image is made too.
  */
 static void
 gpu_prefetch_textures(
@@ -499,20 +507,37 @@ gpu_prefetch_textures(
 	VkExtent2D extent)
 {
 	const struct paint_item *item;
+	layout_unit moved;
 	float top;
 	float bottom;
 	float item_top;
 	float item_bottom;
+	float left;
+	float right;
 	size_t index;
-	size_t bytes;
-	size_t need;
-	int depth;
+	size_t limit;
+	size_t end;
+	int pass;
+	int clips;
 
-	/* The way the page is scrolled: the last way when it did not move. */
-	if (scroll->scroll_y < gpu->prefetch_y)
-		gpu->prefetch_up = 1;
-	else if (scroll->scroll_y > gpu->prefetch_y)
+	/*
+	 * The way the page is scrolled: the last way when it did not move.  A page that is not the one drawn before, the
+	 * top of the page, and a jump of more than a screen (to an anchor, to the top or the end) do not tell the way.
+	 */
+	if (gpu->prefetch_list != list) {
+		gpu->prefetch_list = list;
 		gpu->prefetch_up = 0;
+	} else if (scroll->scroll_y == 0) {
+		gpu->prefetch_up = 0;
+	} else {
+		moved = scroll->scroll_y - gpu->prefetch_y;
+		if (fabsf(layout_to_px(moved)) <= (float)extent.height) {
+			if (moved < 0)
+				gpu->prefetch_up = 1;
+			else if (moved > 0)
+				gpu->prefetch_up = 0;
+		}
+	}
 	gpu->prefetch_y = scroll->scroll_y;
 	if (gpu->textures == NULL)
 		return;
@@ -526,34 +551,54 @@ gpu_prefetch_textures(
 		top += (float)extent.height;
 		bottom = top + (float)extent.height;
 	}
+	limit = GPU_PREFETCH_BYTES;
+	if (gpu->layers != NULL && gpu->layers->budget <= PAINT_GPU_LAYER_BUDGET_SMALL)
+		limit = GPU_PREFETCH_BYTES_SMALL;
+	left = 0.0f;
+	right = (float)extent.width;
 
-	/* The images in it, in painting order, as far as the frame's bytes go. */
-	bytes = 0;
-	depth = 0;
-	for (index = 0; index < list->items.count && bytes < GPU_PREFETCH_BYTES; index++) {
-		item = wb_vector_at(&list->items, index);
-		if (item->kind == PAINT_GROUP) {
-			depth++;
-			continue;
+	/* The images in the screen in painting order: first the ones that have textures, then the others as far as the frame's bytes go. */
+	for (pass = 0; pass < 2; pass++) {
+		clips = 0;
+		for (index = 0; index < list->items.count; index++) {
+			item = wb_vector_at(&list->items, index);
+
+			/* A group drawn as a picture is left to the frame that draws it (one that changes nothing is only its items). */
+			if (item->kind == PAINT_GROUP && paint_group_draws(item)) {
+				end = paint_group_end(list, index, list->items.count);
+				if (end <= index)
+					break;
+				index = end;
+				continue;
+			}
+			if (item->kind == PAINT_CLIP) {
+				clips++;
+				continue;
+			}
+			if (item->kind == PAINT_UNCLIP) {
+				if (clips > 0)
+					clips--;
+				continue;
+			}
+			if (item->kind != PAINT_IMAGE || clips > 0 || item->pin != 0U || item->image == NULL)
+				continue;
+			if (item->image->pixels == NULL || item->image->serial != item->image->lineage)
+				continue;
+
+			/* In the screen, as far as the target's width goes. */
+			item_top = layout_to_px(item->y);
+			item_bottom = layout_to_px(item->y + item->height);
+			if (item_bottom <= top || item_top >= bottom)
+				continue;
+			if (layout_to_px(item->x + item->width) <= left || layout_to_px(item->x) >= right)
+				continue;
+
+			/* The first pass keeps the textures the images have, the second makes the others. */
+			if (pass == 0)
+				texture_touch(gpu, item->image);
+			else
+				texture_prefetch(gpu, item->image, limit);
 		}
-		if (item->kind == PAINT_GROUP_END) {
-			if (depth > 0)
-				depth--;
-			continue;
-		}
-		if (item->kind != PAINT_IMAGE || depth > 0 || item->pin != 0U || item->image == NULL)
-			continue;
-		if (item->image->pixels == NULL || !texture_wanted(gpu, item->image))
-			continue;
-		item_top = layout_to_px(item->y);
-		item_bottom = layout_to_px(item->y + item->height);
-		if (item_bottom <= top || item_top >= bottom)
-			continue;
-		need = (size_t)item->image->width * (size_t)item->image->height * 4U;
-		if (bytes != 0 && bytes + need > GPU_PREFETCH_BYTES)
-			continue;
-		if (texture_prefetch(gpu, item->image))
-			bytes += need;
 	}
 }
 
