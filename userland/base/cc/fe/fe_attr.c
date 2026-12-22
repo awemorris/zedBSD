@@ -14,7 +14,9 @@
  * stood at, which checks what each attribute may appertain to and records
  * its effect in a struct fe_attrs.  The seven standard attributes are
  * understood; any other attribute without a prefix warns and is ignored,
- * and an attribute with a prefix is ignored silently.  Uses of a deprecated
+ * and an attribute with a prefix is ignored silently, except that gnu::name
+ * and __gnu__::name mean what __attribute__((name)) means at that place
+ * (a calling convention excepted).  Uses of a deprecated
  * name warn through fe_attr_note_use.  The GNU __attribute__ lists stay in
  * fe_builtin.c: their syntax and their rules are different.
  */
@@ -110,6 +112,8 @@ static const unsigned place_table[] = {
 	/* unknown */
 	PLACE_ANY,
 	/* prefixed */
+	PLACE_ANY,
+	/* gnu: the place decides what it does, as __attribute__ */
 	PLACE_ANY
 };
 
@@ -117,6 +121,7 @@ static int parse_one_attribute(struct fe_ctx *ctx, struct fe_attr *attr);
 static int skip_balanced_tokens(struct fe_ctx *ctx);
 static enum fe_std_attr standard_attr_kind(const char *name, int *is_noreturn_keyword);
 static int names_call_convention(const char *spelling);
+static int is_gnu_prefix(const char *prefix, size_t length);
 static int parse_message_clause(struct fe_ctx *ctx, struct fe_attr *attr);
 static int check_place(const struct fe_attr *attr, enum fe_attr_place place);
 static int token_is_punct(struct fe_ctx *ctx, unsigned distance, enum fe_punct punct);
@@ -297,6 +302,12 @@ fe_attr_apply(
 	     index++) {
 		attr = &seq->attrs[index];
 
+		/* A GNU attribute where nothing is recorded would be lost without a word. */
+		if (attr->kind == FE_ATTR_GNU && attrs == NULL) {
+			zc_warning(ctx->diag, &attr->loc, "'%s' attribute is ignored here", attr->name);
+			continue;
+		}
+
 		allowed = check_place(attr, place);
 		if (allowed == 0) {
 			zc_error(ctx->diag, &attr->loc, "'%s' attribute cannot be applied here", attr->name);
@@ -333,6 +344,10 @@ fe_attr_apply(
 			/* The standard attribute is told from the GNU one by std_noreturn, for the rule of the first declaration. */
 			attrs->noreturn = 1;
 			attrs->std_noreturn = 1;
+			break;
+
+		case FE_ATTR_GNU:
+			fe_decl_merge_attrs(attrs, attr->gnu);
 			break;
 
 		default:
@@ -391,6 +406,7 @@ parse_one_attribute(
 	char *combined;
 	const char *prefix;
 	const char *name;
+	const char *gnu_name;
 	size_t prefix_length;
 	size_t name_length;
 	int has_colons;
@@ -408,6 +424,8 @@ parse_one_attribute(
 	name = token->spelling;
 	name_length = strlen(name);
 	prefix = NULL;
+	prefix_length = 0;
+	gnu_name = NULL;
 	fe_advance(&ctx->lexer);
 
 	/* A name before :: is a prefix, and the identifier after it is the attribute. */
@@ -425,6 +443,7 @@ parse_one_attribute(
 		prefix_length = name_length;
 		name = token->spelling;
 		name_length = strlen(name);
+		gnu_name = name;
 		fe_advance(&ctx->lexer);
 
 		/* The spelling kept for the attribute is prefix::name. */
@@ -449,7 +468,19 @@ parse_one_attribute(
 	clause_loc = token->loc;
 	has_clause = token_is_punct(ctx, 0, FE_P_LPAREN);
 
-	/* An attribute with a prefix is not understood and is ignored with whatever argument it has. */
+	/* A GNU attribute means what it means in __attribute__, its calling conventions aside. */
+	if (prefix != NULL && is_gnu_prefix(prefix, prefix_length) != 0 && names_call_convention(name) == 0) {
+		attr->gnu = zc_arena_alloc(&ctx->arena, sizeof(*attr->gnu), 8);
+		memset(attr->gnu, 0, sizeof(*attr->gnu));
+		status = fe_builtin_parse_named_attribute(ctx, &loc, gnu_name, strlen(gnu_name), attr->gnu);
+		attr->kind = FE_ATTR_PREFIXED;
+		if (status > 0)
+			attr->kind = FE_ATTR_GNU;
+
+		return 0;
+	}
+
+	/* Another attribute with a prefix is not understood and is ignored with whatever argument it has. */
 	if (prefix != NULL) {
 		attr->kind = FE_ATTR_PREFIXED;
 		if (has_clause != 0) {
@@ -616,6 +647,21 @@ names_call_convention(
 		return 1;
 
 	/* Succeeded: it is another attribute. */
+	return 0;
+}
+
+/* Tells whether an attribute prefix is gnu or __gnu__: 1 or 0. */
+static int
+is_gnu_prefix(
+	const char *prefix,
+	size_t length)
+{
+	if (length == 3 && strncmp(prefix, "gnu", 3) == 0)
+		return 1;
+
+	if (length == 7 && strncmp(prefix, "__gnu__", 7) == 0)
+		return 1;
+
 	return 0;
 }
 

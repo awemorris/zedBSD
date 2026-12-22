@@ -400,11 +400,20 @@ test_attr_unknown(void)
 	/* Two unknown names are two warnings. */
 	check_case("[[x, y]] int a;\n", FE_STD_C23, 0, 0, 2);
 
-	/* A prefixed attribute is ignored without a word, and has no effect even when the name is a standard one. */
+	/* An attribute of another prefix is ignored without a word, and has no effect even when the name is a standard one. */
 	check_ok("[[vendor::frob]] int a;\n");
 	check_ok("[[vendor::frob(1)]] int a;\n");
+	check_ok("[[vendor::deprecated]] int a;\nint f(void) { return a; }\n");
+
+	/* gnu:: names mean what __attribute__ means; deprecated and noreturn have no effect in the GNU table here. */
 	check_ok("[[gnu::deprecated]] int a;\nint f(void) { return a; }\n");
 	check_ok("[[gnu::noreturn]] int a;\n");
+	check_ok("[[gnu::aligned(16)]] int a;\nint b [[__gnu__::__aligned__(32)]];\n");
+	check_text("[[gnu::unknown_thing]] int a;\n", 0, 1, "unknown attribute 'unknown_thing' ignored");
+
+	/* Where nothing records a GNU attribute, it warns. */
+	check_text("int [[gnu::aligned(16)]] a;\n", 0, 1, "'gnu::aligned' attribute is ignored here");
+	check_text("int *[[gnu::aligned(16)]] a;\n", 0, 1, "'gnu::aligned' attribute is ignored here");
 }
 
 /*
