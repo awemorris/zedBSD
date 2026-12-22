@@ -461,7 +461,7 @@ struct dom_element {
 	uint16_t ns;
 	uint16_t tag;
 	uint32_t created;
-	/* The pass of the transition events of the last layout that showed the element: a box for it, or one below it when it is of display: contents (0 for none). */
+	/* The pass of the transition events of the last layout that showed the element: a box for it, or one below it when it is of display: contents (0 for none since it came into the document). */
 	uint32_t transition_box_pass;
 	/* The pass of the transition events in which a restyle changed the element's style for its animations alone (ticked), and for anything else (touched). */
 	uint32_t transition_ticked;
