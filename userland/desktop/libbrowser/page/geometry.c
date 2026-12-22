@@ -124,7 +124,7 @@ static void geometry_margins_scale(const struct bind_margins *margins, double zo
 static int geometry_child_box(struct page *page, struct dom_node *node, struct bind_box *box);
 static int geometry_child_tree(struct page *page, struct bind_window *window, struct layout_tree *tree, int *width, int *height, double *zoom);
 static int geometry_child_size(const struct bind_window *window, double zoom, int *width, int *height);
-static void geometry_overflow(const struct layout_box *box, int depth, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
+static void geometry_overflow(const struct layout_box *box, const struct layout_box *root, int depth, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
 static void geometry_scroll_size(const struct layout_box *first, struct bind_box *box);
 static void geometry_textarea_size(const struct layout_tree *tree, const struct layout_box *first, struct dom_element *element, struct bind_box *box);
 static void geometry_lines_overflow(const struct layout_box *box, layout_unit *left, layout_unit *top, layout_unit *right, layout_unit *bottom);
@@ -1370,9 +1370,9 @@ page_computed_style(
 	const struct dom_node *walk;
 	struct page *page;
 
-	/* An element outside the document has no style. */
+	/* An element outside the document, or out of its flat tree, has no style. */
 	page = context;
-	for (walk = &element->node; dom_flat_parent(walk) != NULL; walk = dom_flat_parent(walk))
+	for (walk = &element->node; dom_flat_parent_assigned(walk) != NULL; walk = dom_flat_parent_assigned(walk))
 		continue;
 	if (walk != &page->document->node)
 		return ENOENT;
@@ -1434,9 +1434,9 @@ page_cascaded_style(
 	int bound;
 	int error;
 
-	/* An element outside the document has no style. */
+	/* An element outside the document, or out of its flat tree, has no style. */
 	page = context;
-	for (walk = &element->node; dom_flat_parent(walk) != NULL; walk = dom_flat_parent(walk))
+	for (walk = &element->node; dom_flat_parent_assigned(walk) != NULL; walk = dom_flat_parent_assigned(walk))
 		continue;
 	if (walk != &page->document->node)
 		return ENOENT;
@@ -1487,9 +1487,9 @@ page_custom_style(
 	struct page *page;
 	int error;
 
-	/* An element outside the document has no style. */
+	/* An element outside the document, or out of its flat tree, has no style. */
 	page = context;
-	for (walk = &element->node; dom_flat_parent(walk) != NULL; walk = dom_flat_parent(walk))
+	for (walk = &element->node; dom_flat_parent_assigned(walk) != NULL; walk = dom_flat_parent_assigned(walk))
 		continue;
 	if (walk != &page->document->node)
 		return ENOENT;
@@ -2245,13 +2245,33 @@ geometry_flows(
 }
 
 /*
- * Adds the border boxes of a box's children in the flow and its absolutely
- * positioned ones when it is positioned (and their descendants that do not
- * clip) to a rectangle; a flex or grid item's margins count too.
+ * Tells whether a box out of the flow is placed in root or in a box inside
+ * it (one placed in the initial containing block or the viewport is not).
+ */
+static int
+geometry_placed_inside(
+	const struct layout_box *box,
+	const struct layout_box *root)
+{
+	const struct layout_box *up;
+
+	for (up = layout_containing_box(box); up != NULL; up = up->parent) {
+		if (up == root)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Adds the border boxes of a box's children in the flow, its floats, and
+ * the boxes out of the flow placed in root or in a box inside it (and their
+ * descendants that do not clip) to a rectangle, finding those out of the
+ * flow inside inline boxes too; a flex or grid item's margins count too.
  */
 static void
 geometry_overflow(
 	const struct layout_box *box,
+	const struct layout_box *root,
 	int depth,
 	layout_unit *left,
 	layout_unit *top,
@@ -2266,23 +2286,29 @@ geometry_overflow(
 	layout_unit x1;
 	layout_unit y1;
 	int items;
+	int lines;
 
 	/* Stops at the depth the layout stops at. */
 	if (depth > 64)
 		return;
 
 	/* The lines of text reach as far as their fragments do, past the block when they do not wrap. */
-	if (box->children_inline) {
+	lines = box->children_inline || box->kind == LAYOUT_INLINE;
+	if (box->children_inline)
 		geometry_lines_overflow(box, left, top, right, bottom);
-		return;
-	}
 	items = box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX ||
 	    box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID;
 	for (child = box->first_child; child != NULL; child = child->next) {
-		/* A box out of the flow counts when this box (being positioned) is where it is placed. */
-		if (child->out_of_flow &&
-		    (child->style->position != CSS_POSITION_ABSOLUTE || box->style->position == CSS_POSITION_STATIC))
+		/* A box out of the flow counts when it is placed in root or in a box inside it. */
+		if (child->out_of_flow && !geometry_placed_inside(child, root))
 			continue;
+
+		/* Among lines the fragments count; an inline box may hold floats and boxes out of the flow. */
+		if (lines && !child->out_of_flow && child->floating == CSS_FLOAT_NONE) {
+			if (child->kind == LAYOUT_INLINE)
+				geometry_overflow(child, root, depth + 1, left, top, right, bottom);
+			continue;
+		}
 		if (child->kind != LAYOUT_BLOCK && child->kind != LAYOUT_ANONYMOUS_BLOCK && child->kind != LAYOUT_REPLACED)
 			continue;
 		x0 = child->x;
@@ -2317,7 +2343,7 @@ geometry_overflow(
 		if (y1 > *bottom)
 			*bottom = y1;
 		if (!layout_clips(child))
-			geometry_overflow(child, depth + 1, left, top, right, bottom);
+			geometry_overflow(child, root, depth + 1, left, top, right, bottom);
 	}
 }
 
@@ -2357,7 +2383,7 @@ geometry_scroll_size(
 	top = pad_bottom;
 	right = pad_left;
 	bottom = pad_top;
-	geometry_overflow(first, 0, &left, &top, &right, &bottom);
+	geometry_overflow(first, first, 0, &left, &top, &right, &bottom);
 
 	/* The content is moved by the scroll: its place before is what is measured. */
 	if (first->node != NULL && first->node->type == DOM_ELEMENT && right > left) {

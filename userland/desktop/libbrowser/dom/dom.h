@@ -504,7 +504,7 @@ struct dom_element {
 	int option_dirty;
 	/* The current nearest select is traced and reconciled immediately after tree mutations. */
 	struct dom_node *option_select;
-	/* Table, section and row roots retain their distinct SameObject live wrappers. */
+	/* Table, section and row roots retain their distinct SameObject live wrappers; a map keeps its areas in cells_collection. */
 	struct vm_object *bodies_collection;
 	struct vm_object *rows_collection;
 	struct vm_object *cells_collection;
@@ -1086,6 +1086,7 @@ const struct vm_string *dom_slot_name(const struct dom_node *node);
 int dom_slot_is_first(const struct dom_element *slot);
 int dom_slot_assignable(const struct dom_element *slot, const struct dom_node *node);
 struct dom_node *dom_flat_parent(const struct dom_node *node);
+struct dom_node *dom_flat_parent_assigned(const struct dom_node *node);
 struct dom_node *dom_event_parent(const struct dom_node *node, const struct dom_node *origin, int composed);
 int dom_shadow_including_ancestor(const struct dom_node *a, const struct dom_node *b);
 struct dom_node *dom_retarget(struct dom_node *a, const struct dom_node *b);

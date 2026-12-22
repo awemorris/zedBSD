@@ -171,7 +171,7 @@ struct cascade_registration {
 /* How many places the memo of custom property lookups has (a power of two). */
 #define CASCADE_CUSTOM_MEMO 2048U
 
-/* One place of the memo of custom property lookups: a list of the engine's, a name (an atom), and the list's first node of the name (list NULL: the place is free). */
+/* One place of the memo of custom property lookups: a list of the engine's, a name (an atom), and the list's first node of the name (NULL: the list has none; list NULL: the place is free). */
 struct cascade_custom_memo {
 	const struct css_custom *list;
 	const struct vm_string *name;
@@ -329,6 +329,26 @@ struct cascade_share {
 };
 
 /*
+ * The declarations texts of one kind parse to (struct cascade_hint), each text parsed once: a table of open addressing
+ * probed from the text's hash (a free place has no text), the texts and the declarations in the arena, and how many
+ * characters the texts kept have.
+ */
+struct cascade_hints {
+	struct cascade_hint *table;
+	size_t capacity;
+	size_t count;
+	size_t units;
+	struct wb_arena arena;
+};
+
+/* The kinds of the texts kept parsed: one presentational hint's declaration, and a style attribute's. */
+enum cascade_hint_kind {
+	CASCADE_HINT_PRESENTATIONAL,
+	CASCADE_HINT_STYLE,
+	CASCADE_HINT_KINDS
+};
+
+/*
  * The state of one cascade, which a lane keeps of its own: the unit sizes of the element being styled, the buffers
  * the matching of one element reuses (the atoms of its classes, the index entries that may match it, the candidates
  * in rule order, a class name's characters on their way to an atom), the ancestor filter, the pseudo-element being
@@ -473,6 +493,11 @@ struct cascade_work {
 	uint64_t lock_count;
 	/* The memo of the names looked up in the custom property lists, which a lane keeps of its own (cascade_custom_cached; NULL before the first). */
 	struct cascade_custom_memo *custom_memo;
+	/*
+	 * The texts the lane's cascades parsed while the engine was shared and its tables lacked them, for the lane's other
+	 * elements; the engine's tables get them when the lane closes (cascade_hints_give).
+	 */
+	struct cascade_hints hints[CASCADE_HINT_KINDS];
 };
 
 struct css_engine {
@@ -560,16 +585,14 @@ struct css_engine {
 	struct wb_vector class_atoms;
 	struct wb_buffer class_text;
 	/*
-	 * The declarations the text of one presentational hint, or of a style attribute, parses to (struct cascade_hint),
-	 * each text parsed once for the engine's life: a table of open addressing probed from the text's hash (a free place
-	 * has no text), the texts and the declarations in hint_arena; hint_units counts the characters of the texts kept.
-	 * Only the thread that uses the engine adds to it, while no lane shares the engine.
+	 * The declarations the texts of presentational hints and of style attributes parse to, each text parsed once for
+	 * the engine's life, a table for each kind (each kind fills its own).  Only the thread that uses the engine adds to
+	 * them, while no lane shares the engine; the texts the lanes parsed meanwhile wait in hint_pending (one after
+	 * another, each told in hint_pending_texts) until the sharing ends.
 	 */
-	struct cascade_hint *hint_table;
-	size_t hint_capacity;
-	size_t hint_count;
-	size_t hint_units;
-	struct wb_arena hint_arena;
+	struct cascade_hints hints[CASCADE_HINT_KINDS];
+	struct wb_units hint_pending;
+	struct wb_vector hint_pending_texts;
 	struct cascade_cached *style_table;
 	size_t style_capacity;
 	size_t style_count;
@@ -793,6 +816,16 @@ struct cascade_hint {
 #define CASCADE_HINT_LONGEST 512U
 #define CASCADE_HINT_UNITS 65536U
 
+/* The same for the style attributes' texts, which have a table of their own (one-time texts do not push the hints out). */
+#define CASCADE_STYLE_TEXT_MAX 768U
+#define CASCADE_STYLE_TEXT_UNITS 49152U
+
+/* A text a lane gave the engine (cascade_hints_give): its length and kind. */
+struct cascade_hint_pending {
+	size_t length;
+	enum cascade_hint_kind kind;
+};
+
 /* cascade_classes.flags: the entry is used, and its characters are UTF-16 units (else Latin-1 bytes). */
 #define CASCADE_CLASSES_USED 0x1U
 #define CASCADE_CLASSES_WIDE 0x2U
@@ -893,9 +926,15 @@ static int cascade_hint_value(struct wb_units *units, const char *property, cons
 static int cascade_hint_svg_length(struct wb_units *units, const char *property, const struct vm_string *value);
 static int cascade_svg_hint_of(const struct vm_string *name);
 static int cascade_hint_add(struct css_engine *engine, struct wb_arena *scratch, const struct wb_units *units, struct wb_vector *matches);
-static int cascade_hint_parse(struct css_engine *engine, struct wb_arena *scratch, const uint16_t *text, size_t length, const struct css_declaration **declarations, size_t *count);
+static int cascade_hint_parse(struct css_engine *engine, struct wb_arena *scratch, enum cascade_hint_kind kind, const uint16_t *text, size_t length, const struct css_declaration **declarations, size_t *count);
 static int cascade_names_urls(const struct css_declaration *declarations, size_t count);
-static struct cascade_hint *cascade_hint_slot(struct css_engine *engine, const uint16_t *text, size_t length, uint32_t hash);
+static void cascade_hints_init(struct cascade_hints *hints);
+static void cascade_hints_release(struct cascade_hints *hints);
+static const struct cascade_hint *cascade_hints_find(const struct cascade_hints *hints, const uint16_t *text, size_t length, uint32_t hash);
+static int cascade_hints_keep(struct vm_heap *heap, struct cascade_hints *hints, enum cascade_hint_kind kind, const uint16_t *text, size_t length, uint32_t hash, const struct cascade_hint **kept);
+static struct cascade_hint *cascade_hints_slot(const struct cascade_hints *hints, const uint16_t *text, size_t length, uint32_t hash);
+static void cascade_hints_give(struct css_engine *engine);
+static void cascade_hints_take(struct css_engine *engine);
 static const struct vm_string *cascade_html_attribute(const struct dom_element *element, const char *name);
 static int cascade_hint_equal(const struct vm_string *value, const char *keyword);
 static int cascade_hint_keywords(struct wb_units *units, const struct vm_string *value, const struct cascade_hint_keyword *keywords);
@@ -990,6 +1029,7 @@ static int cascade_decoration_stops(const struct dom_element *element, const str
 static void cascade_sheet_enter(struct css_engine *engine, const struct cascade_sheet *entry);
 static void cascade_sheet_leave(struct css_engine *engine);
 static int cascade_share_hint_named(const struct dom_element *element, const struct dom_attribute *attribute);
+static int cascade_share_inline(struct css_engine *engine, const struct dom_element *element, const struct css_declaration **declarations, size_t *count);
 static void cascade_share_begin(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct cascade_share *share);
 static int cascade_share_find(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct cascade_share *share, struct css_style *style, struct css_cascade_record *record);
 static void cascade_share_store(struct css_engine *engine, const struct css_style *parent, const struct css_style *style, struct cascade_share *share, unsigned taint, int looked, int contained);
@@ -1147,6 +1187,7 @@ static const struct css_quotes *cascade_keep_quotes(struct css_engine *engine, c
 static const struct css_counter_list *cascade_keep_counters(struct css_engine *engine, const struct css_value *value);
 static const struct css_content *cascade_keep_content(struct css_engine *engine, const struct css_content *content);
 static float cascade_font_size(struct css_engine *engine, const struct css_value *value, float parent_size);
+static float cascade_root_font_size(struct css_engine *engine, const struct css_value *value);
 static int cascade_font_size_keyword(const struct css_value *value, int parent_keyword);
 static void cascade_families(struct css_style *style, const struct css_value *value);
 static int cascade_monospace_only(const struct css_style *style);
@@ -1178,6 +1219,8 @@ cascade_work_init(
 	wb_vector_init(&work->filter_stack, sizeof(struct cascade_ancestor));
 	wb_vector_init(&work->filter_hashes, sizeof(uint32_t));
 	wb_vector_init(&work->filter_chain, sizeof(struct dom_element *));
+	cascade_hints_init(&work->hints[CASCADE_HINT_PRESENTATIONAL]);
+	cascade_hints_init(&work->hints[CASCADE_HINT_STYLE]);
 }
 
 /* Frees what the state of a cascade holds: its buffers, the ancestor filter, the memo of @scope roots and the memo of custom property names. */
@@ -1201,6 +1244,8 @@ cascade_work_release(
 	work->filter = NULL;
 	work->scope_memo = NULL;
 	work->custom_memo = NULL;
+	cascade_hints_release(&work->hints[CASCADE_HINT_PRESENTATIONAL]);
+	cascade_hints_release(&work->hints[CASCADE_HINT_STYLE]);
 }
 
 /* Reads the clock the times of a cascade's parts are taken from; 0 when no times are asked for. */
@@ -1316,7 +1361,10 @@ css_engine_create(
 	wb_vector_init(&created->kept_areas, sizeof(const struct css_grid_areas *));
 	wb_vector_init(&created->kept_names, sizeof(const struct css_line_names *));
 	wb_arena_init(&created->arena, 0);
-	wb_arena_init(&created->hint_arena, 0);
+	cascade_hints_init(&created->hints[CASCADE_HINT_PRESENTATIONAL]);
+	cascade_hints_init(&created->hints[CASCADE_HINT_STYLE]);
+	wb_units_init(&created->hint_pending);
+	wb_vector_init(&created->hint_pending_texts, sizeof(struct cascade_hint_pending));
 	created->atom_id = css_atom_from_ascii(heap, "id");
 	created->atom_class = css_atom_from_ascii(heap, "class");
 	created->atom_style = css_atom_from_ascii(heap, "style");
@@ -1379,8 +1427,10 @@ css_engine_destroy(
 	wb_vector_release(&engine->home->class_atoms);
 	wb_buffer_release(&engine->home->class_text);
 	free(engine->home->class_table);
-	free(engine->home->hint_table);
-	wb_arena_release(&engine->home->hint_arena);
+	cascade_hints_release(&engine->home->hints[CASCADE_HINT_PRESENTATIONAL]);
+	cascade_hints_release(&engine->home->hints[CASCADE_HINT_STYLE]);
+	wb_units_release(&engine->home->hint_pending);
+	wb_vector_release(&engine->home->hint_pending_texts);
 	free(engine->has_entries);
 	free(engine->has_slots);
 	free(engine->has_refs);
@@ -1409,23 +1459,27 @@ css_engine_destroy(
 	free(engine);
 }
 
-/* Notes the @property rules of the sheet the engine added last. */
+/* Notes the @property rules of the sheet the engine added last; on an error none of them is noted. */
 static int
 cascade_registry_add(
 	struct css_engine *engine)
 {
 	const struct cascade_sheet *entry;
 	struct cascade_registration registration;
+	size_t count;
 	size_t index;
 	int error;
 
+	count = engine->registry.count;
 	entry = wb_vector_at(&engine->sheets, engine->sheets.count - 1U);
 	for (index = 0; entry->sheet != NULL && index < entry->sheet->property_count; index++) {
 		registration.rule = &entry->sheet->properties[index];
 		registration.sheet = engine->sheets.count - 1U;
 		error = wb_vector_push(&engine->registry, &registration);
-		if (error != 0)
+		if (error != 0) {
+			engine->registry.count = count;
 			return ENOMEM;
+		}
 	}
 	return 0;
 }
@@ -1528,8 +1582,11 @@ css_engine_add_sheet_origin(
 		return error;
 	}
 	error = cascade_registry_add(engine);
-	if (error != 0)
+	if (error != 0) {
+		wb_vector_pop(&engine->sheets);
+		css_sheet_destroy(sheet);
 		return error;
+	}
 
 	/* Succeeded: the sheet is the engine's last. */
 	return 0;
@@ -1572,8 +1629,10 @@ css_engine_add_parsed(
 	if (error != 0)
 		return error;
 	error = cascade_registry_add(engine);
-	if (error != 0)
+	if (error != 0) {
+		wb_vector_pop(&engine->sheets);
 		return error;
+	}
 
 	/* Succeeded: the sheet takes part in the cascade. */
 	return 0;
@@ -2208,7 +2267,8 @@ css_engine_arena_bytes(
 	const struct css_engine *engine)
 {
 	return engine->home->stat_arena + engine->home->kept_capacity * sizeof(*engine->home->kept_table) + engine->home->custom_capacity * sizeof(*engine->home->custom_slots) +
-	    wb_arena_bytes(&engine->home->hint_arena) + engine->home->hint_capacity * sizeof(*engine->home->hint_table);
+	    wb_arena_bytes(&engine->home->hints[CASCADE_HINT_PRESENTATIONAL].arena) + wb_arena_bytes(&engine->home->hints[CASCADE_HINT_STYLE].arena) +
+	    (engine->home->hints[CASCADE_HINT_PRESENTATIONAL].capacity + engine->home->hints[CASCADE_HINT_STYLE].capacity) * sizeof(struct cascade_hint);
 }
 
 /*
@@ -2987,7 +3047,8 @@ css_lane_close(
 		status = EINVAL;
 	}
 
-	/* Frees the lane's state; the shared part is the engine's and is not freed. */
+	/* The texts the lane parsed go to the engine, then the lane's state is freed; the shared part is the engine's and is not freed. */
+	cascade_hints_give(&lane->view);
 	cascade_work_release(&lane->view.work);
 	free(lane);
 
@@ -3067,8 +3128,12 @@ css_engine_concurrent_end(
 		return;
 
 	/* The lanes opened from now on take no lock; the lock itself stays for the next sharing. */
+	cascade_hints_give(engine);
 	engine->lanes_lock = NULL;
 	css_atom_concurrent_end();
+
+	/* The texts the lanes parsed are parsed for the engine's tables, which nothing else uses now. */
+	cascade_hints_take(engine);
 }
 
 /*
@@ -5107,7 +5172,7 @@ cascade_collect(
 
 	/* Parses the attribute's declarations, each text once for the engine. */
 	if (error == 0)
-		error = cascade_hint_parse(engine, scratch, units.data, units.length, &parsed, &declaration_count);
+		error = cascade_hint_parse(engine, scratch, CASCADE_HINT_STYLE, units.data, units.length, &parsed, &declaration_count);
 
 	/*
 	 * The URLs it names are resolved against the base URL of the element's own (a frame's document has another than the
@@ -5346,7 +5411,7 @@ cascade_hint_add(
 			end++;
 		if (end < units->length)
 			end++;
-		error = cascade_hint_parse(engine, scratch, units->data + start, end - start, &declarations, &count);
+		error = cascade_hint_parse(engine, scratch, CASCADE_HINT_PRESENTATIONAL, units->data + start, end - start, &declarations, &count);
 		if (error == ENOMEM)
 			return error;
 		if (error != 0)
@@ -5362,94 +5427,181 @@ cascade_hint_add(
 }
 
 /*
- * Gives the declarations one hint's text parses to: the ones the engine keeps for the text, or else parsed and kept in
- * its table.  While lanes share the engine, once the table is full (CASCADE_HINT_MAX, CASCADE_HINT_UNITS), and for an
- * empty text or one longer than CASCADE_HINT_LONGEST, a text the table lacks is parsed into the scratch arena for this
- * element only.  What the engine keeps is never written: one who would change a declaration changes a copy.
+ * Gives the declarations a text of the kind parses to: the ones the engine keeps for the text, or else parsed and kept in
+ * its table of the kind.  While lanes share the engine, a text its table lacks is kept in the lane's own table instead
+ * (the engine's gets it when the sharing ends).  For an empty text or one longer than CASCADE_HINT_LONGEST, and once the
+ * table is full or cannot grow, a text it lacks is parsed into the scratch arena for this element only (with no scratch arena, nothing is parsed then and ENOENT is returned).  What the engine
+ * keeps is never written: one who would change a declaration changes a copy.
  */
 static int
 cascade_hint_parse(
 	struct css_engine *engine,
 	struct wb_arena *scratch,
+	enum cascade_hint_kind kind,
 	const uint16_t *text,
 	size_t length,
 	const struct css_declaration **declarations,
 	size_t *count)
 {
-	struct css_engine *home;
-	struct cascade_hint *slot;
-	struct cascade_hint *old;
+	struct cascade_hints *hints;
+	const struct cascade_hint *kept;
 	struct css_declaration *parsed;
-	uint16_t *copy;
-	size_t old_capacity;
-	size_t index;
 	uint32_t hash;
 	int error;
 
-	/* A text met before. */
-	home = engine->home;
-	hash = wb_hash_units(text, length);
-	if (home->hint_capacity != 0) {
-		slot = cascade_hint_slot(engine, text, length, hash);
-		if (slot->text != NULL) {
-			*declarations = slot->declarations;
-			*count = slot->count;
-			return 0;
+	/* A text met before, by the engine or by the lane while the engine is shared (a text no table keeps is not looked for). */
+	kept = NULL;
+	error = ENOSPC;
+	if (length != 0 && length <= CASCADE_HINT_LONGEST) {
+		hash = wb_hash_units(text, length);
+		kept = cascade_hints_find(&engine->home->hints[kind], text, length, hash);
+		/* With no scratch arena the declarations must outlive the sharing, so a lane's own table is not used. */
+		if (kept == NULL && engine->lanes_lock != NULL && scratch == NULL)
+			return ENOENT;
+		if (kept == NULL && engine->lanes_lock != NULL)
+			kept = cascade_hints_find(&engine->work.hints[kind], text, length, hash);
+
+		/* Only the thread that uses the engine adds to its tables, and only while no lane reads them; a lane adds to its own. */
+		if (kept == NULL) {
+			hints = engine->lanes_lock == NULL ? &engine->home->hints[kind] : &engine->work.hints[kind];
+			error = cascade_hints_keep(engine->heap, hints, kind, text, length, hash, &kept);
+			if (error == ENOMEM)
+				return error;
 		}
 	}
 
-	/* Only the thread that uses the engine adds to the table, and only while no lane reads it. */
-	if (engine->lanes_lock != NULL || home->hint_count >= CASCADE_HINT_MAX || length == 0 || length > CASCADE_HINT_LONGEST ||
-	    home->hint_units + length > CASCADE_HINT_UNITS) {
+	/* A text no table takes: parsed for this element. */
+	if (kept == NULL) {
+		if (scratch == NULL)
+			return ENOENT;
 		error = css_parse_declarations(engine->heap, scratch, text, length, &parsed, count);
 		*declarations = parsed;
 		return error;
 	}
 
+	/* Succeeded: the kept declarations. */
+	*declarations = kept->declarations;
+	*count = kept->count;
+	return 0;
+}
+
+/* Makes a table of texts empty. */
+static void
+cascade_hints_init(
+	struct cascade_hints *hints)
+{
+	hints->table = NULL;
+	hints->capacity = 0;
+	hints->count = 0;
+	hints->units = 0;
+	wb_arena_init(&hints->arena, 0);
+}
+
+/* Frees a table of texts, its texts and their declarations, and makes it empty. */
+static void
+cascade_hints_release(
+	struct cascade_hints *hints)
+{
+	free(hints->table);
+	wb_arena_release(&hints->arena);
+	cascade_hints_init(hints);
+}
+
+/* Finds the entry of a text in a table of texts (NULL: none). */
+static const struct cascade_hint *
+cascade_hints_find(
+	const struct cascade_hints *hints,
+	const uint16_t *text,
+	size_t length,
+	uint32_t hash)
+{
+	const struct cascade_hint *slot;
+
+	/* An empty table has no entry. */
+	if (hints->capacity == 0)
+		return NULL;
+
+	/* The text's place, used or free. */
+	slot = cascade_hints_slot(hints, text, length, hash);
+	if (slot->text == NULL)
+		return NULL;
+	return slot;
+}
+
+/*
+ * Parses a text (not empty, at most CASCADE_HINT_LONGEST) a table of the kind lacks into the table's arena and adds its
+ * entry.  Returns 0, ENOSPC (the table is full for the kind or could not grow: nothing changes), ENOMEM, or what parsing
+ * the text gave.
+ */
+static int
+cascade_hints_keep(
+	struct vm_heap *heap,
+	struct cascade_hints *hints,
+	enum cascade_hint_kind kind,
+	const uint16_t *text,
+	size_t length,
+	uint32_t hash,
+	const struct cascade_hint **kept)
+{
+	struct cascade_hint *slot;
+	struct cascade_hint *grown;
+	struct css_declaration *parsed;
+	uint16_t *copy;
+	size_t capacity;
+	size_t count;
+	size_t index;
+	int error;
+
+	/* A table full for its kind takes no more. */
+	if (kind == CASCADE_HINT_STYLE ? hints->count >= CASCADE_STYLE_TEXT_MAX || hints->units + length > CASCADE_STYLE_TEXT_UNITS :
+	    hints->count >= CASCADE_HINT_MAX || hints->units + length > CASCADE_HINT_UNITS)
+		return ENOSPC;
+
 	/* Doubles the table when adding would fill more than half of it, and moves every entry by the hash it keeps. */
-	if ((home->hint_count + 1U) * 2U > home->hint_capacity) {
-		old = home->hint_table;
-		old_capacity = home->hint_capacity;
-		home->hint_capacity = old_capacity == 0 ? 64U : old_capacity * 2U;
-		home->hint_table = calloc(home->hint_capacity, sizeof(*home->hint_table));
-		if (home->hint_table == NULL) {
-			home->hint_table = old;
-			home->hint_capacity = old_capacity;
-			return ENOMEM;
+	if ((hints->count + 1U) * 2U > hints->capacity) {
+		capacity = hints->capacity == 0 ? 64U : hints->capacity * 2U;
+		grown = calloc(capacity, sizeof(*grown));
+		if (grown == NULL)
+			return ENOSPC;
+		for (index = 0; index < hints->capacity; index++) {
+			if (hints->table[index].text == NULL)
+				continue;
+			slot = &grown[(size_t)hints->table[index].hash & (capacity - 1U)];
+			while (slot->text != NULL)
+				slot = slot == &grown[capacity - 1U] ? grown : slot + 1;
+			*slot = hints->table[index];
 		}
-		for (index = 0; index < old_capacity; index++) {
-			if (old[index].text != NULL)
-				*cascade_hint_slot(engine, old[index].text, old[index].length, old[index].hash) = old[index];
-		}
-		free(old);
+		free(hints->table);
+		hints->table = grown;
+		hints->capacity = capacity;
 	}
 
-	/* Parses the text into the engine's arena, which keeps a copy of the text too. */
-	error = css_parse_declarations(engine->heap, &home->hint_arena, text, length, &parsed, count);
+	/* Parses the text into the table's arena, which keeps a copy of the text too. */
+	error = css_parse_declarations(heap, &hints->arena, text, length, &parsed, &count);
 	if (error != 0)
 		return error;
-	copy = wb_arena_alloc(&home->hint_arena, length * sizeof(*copy));
+	copy = wb_arena_alloc(&hints->arena, length * sizeof(*copy));
 	if (copy == NULL)
 		return ENOMEM;
 	memcpy(copy, text, length * sizeof(*copy));
 
 	/* The text's entry. */
-	slot = cascade_hint_slot(engine, text, length, hash);
+	slot = cascade_hints_slot(hints, text, length, hash);
 	slot->text = copy;
 	slot->length = length;
 	slot->hash = hash;
 	slot->declarations = parsed;
-	slot->count = *count;
-	home->hint_count++;
-	home->hint_units += length;
-	*declarations = parsed;
+	slot->count = count;
+	hints->count++;
+	hints->units += length;
+	*kept = slot;
 	return 0;
 }
 
-/* Finds the place of the hint table a text is in, or the free one where it goes. */
+/* Finds the place of a table of texts a text is in, or the free one where it goes. */
 static struct cascade_hint *
-cascade_hint_slot(
-	struct css_engine *engine,
+cascade_hints_slot(
+	const struct cascade_hints *hints,
 	const uint16_t *text,
 	size_t length,
 	uint32_t hash)
@@ -5458,15 +5610,92 @@ cascade_hint_slot(
 	size_t index;
 
 	/* Probes linearly from the text's hash. */
-	index = (size_t)hash & (engine->home->hint_capacity - 1U);
+	index = (size_t)hash & (hints->capacity - 1U);
 	for (;;) {
-		slot = &engine->home->hint_table[index];
+		slot = &hints->table[index];
 		if (slot->text == NULL)
 			return slot;
 		if (slot->hash == hash && slot->length == length && memcmp(slot->text, text, length * sizeof(*text)) == 0)
 			return slot;
-		index = (index + 1U) & (engine->home->hint_capacity - 1U);
+		index = (index + 1U) & (hints->capacity - 1U);
 	}
+}
+
+/*
+ * Gives the engine the texts a cascade's state kept while the engine was shared: copies of them wait in its pending
+ * list (under the engine's lock) until the sharing ends, and the state's tables are emptied.  A text that cannot be
+ * copied is left out: the engine parses it again when it meets it.
+ */
+static void
+cascade_hints_give(
+	struct css_engine *engine)
+{
+	struct cascade_hint_pending pending;
+	const struct cascade_hint *entry;
+	struct css_engine *home;
+	size_t index;
+	unsigned kind;
+
+	/* A state that kept nothing has nothing to give. */
+	if (engine->work.hints[CASCADE_HINT_PRESENTATIONAL].count == 0 && engine->work.hints[CASCADE_HINT_STYLE].count == 0)
+		return;
+
+	/* Each kept text after the ones before it, with its length and kind. */
+	home = engine->home;
+	cascade_lock_enter(engine);
+	for (kind = 0; kind < CASCADE_HINT_KINDS; kind++) {
+		for (index = 0; index < engine->work.hints[kind].capacity; index++) {
+			entry = &engine->work.hints[kind].table[index];
+			if (entry->text == NULL)
+				continue;
+			pending.length = entry->length;
+			pending.kind = (enum cascade_hint_kind)kind;
+			if (wb_units_append(&home->hint_pending, entry->text, entry->length) != 0)
+				break;
+			if (wb_vector_push(&home->hint_pending_texts, &pending) != 0) {
+				home->hint_pending.length -= entry->length;
+				break;
+			}
+		}
+	}
+	cascade_lock_leave(engine);
+
+	/* The state keeps nothing more. */
+	for (kind = 0; kind < CASCADE_HINT_KINDS; kind++)
+		cascade_hints_release(&engine->work.hints[kind]);
+}
+
+/* Parses the texts the lanes gave into the engine's tables, which no lane shares now, and empties the pending list. */
+static void
+cascade_hints_take(
+	struct css_engine *engine)
+{
+	const struct cascade_hint_pending *pending;
+	const struct cascade_hint *kept;
+	const uint16_t *text;
+	size_t index;
+	uint32_t hash;
+	int error;
+
+	/*
+	 * Each text once: one the table has (another lane's, or met before) is passed over.  A table full for its kind leaves
+	 * the other kind to fill; a failure of memory leaves the rest to the cascades.
+	 */
+	pending = engine->hint_pending_texts.items;
+	text = engine->hint_pending.data;
+	for (index = 0; index < engine->hint_pending_texts.count; index++) {
+		hash = wb_hash_units(text, pending[index].length);
+		error = 0;
+		if (cascade_hints_find(&engine->hints[pending[index].kind], text, pending[index].length, hash) == NULL)
+			error = cascade_hints_keep(engine->heap, &engine->hints[pending[index].kind], pending[index].kind, text, pending[index].length, hash, &kept);
+		text += pending[index].length;
+		if (error == ENOMEM)
+			break;
+	}
+
+	/* The list is empty for the next sharing. */
+	wb_units_clear(&engine->hint_pending);
+	wb_vector_clear(&engine->hint_pending_texts);
 }
 
 /* Appends an ASCII fragment to a declaration being made. */
@@ -7427,30 +7656,25 @@ cascade_custom_first(
 	if (*memo == NULL)
 		*memo = calloc(CASCADE_CUSTOM_MEMO, sizeof(**memo));
 
-	/* The node kept for the list and the name. */
+	/* The node kept for the list and the name (NULL kept: the list has none). */
 	slot = NULL;
-	node = NULL;
 	if (*memo != NULL) {
 		hash = ((uint64_t)(uintptr_t)list >> 4) * 0x9e3779b97f4a7c15ULL;
 		hash ^= ((uint64_t)(uintptr_t)atom >> 4) * 0xc2b2ae3d27d4eb4fULL;
 		slot = &(*memo)[(hash >> 40) & (CASCADE_CUSTOM_MEMO - 1U)];
 		if (slot->list == list && slot->name == atom)
-			node = slot->node;
+			return slot->node;
 	}
 
-	/* Otherwise the list's first node of the name, kept when there is one. */
-	if (node == NULL) {
-		for (node = list; node != NULL; node = node->next) {
-			if (node->name == atom)
-				break;
-		}
-		if (node == NULL)
-			return NULL;
-		if (slot != NULL) {
-			slot->list = list;
-			slot->name = atom;
-			slot->node = node;
-		}
+	/* Otherwise the list's first node of the name, kept even when there is none. */
+	for (node = list; node != NULL; node = node->next) {
+		if (node->name == atom)
+			break;
+	}
+	if (slot != NULL) {
+		slot->list = list;
+		slot->name = atom;
+		slot->node = node;
 	}
 	return node;
 }
@@ -8502,8 +8726,9 @@ cascade_candidate_matches(
 		return matches;
 	}
 
-	/* Only the element's own styling looks at the others, to see which pseudo-elements it has. */
-	if (engine->work.pseudo_wanted != CSS_PSEUDO_ELEMENT_NONE || pseudo == CSS_PSEUDO_ELEMENT_OTHER)
+	/* Only the element's own styling looks at the others, to see which pseudo-elements it has (a marker makes no box). */
+	if (engine->work.pseudo_wanted != CSS_PSEUDO_ELEMENT_NONE || pseudo == CSS_PSEUDO_ELEMENT_OTHER ||
+	    pseudo == CSS_PSEUDO_ELEMENT_MARKER)
 		return 0;
 
 	/* A ::before or ::after selector that would match marks the element. */
@@ -11989,14 +12214,61 @@ cascade_share_hint_named(
 }
 
 /*
+ * Gives the declarations of an element's style attribute (none: no declarations) for its key: those the engine keeps for
+ * the text, so that one text gives one set.  Fails (and the element is refused) when the engine does not keep its text,
+ * and when the declarations name a URL that is resolved against the element's own base (cascade_collect).
+ */
+static int
+cascade_share_inline(
+	struct css_engine *engine,
+	const struct dom_element *element,
+	const struct css_declaration **declarations,
+	size_t *count)
+{
+	struct dom_attribute *attribute;
+	struct vm_string *source;
+	struct wb_units units;
+	int error;
+
+	/* The text the cascade reads: the declarations' own source, else the attribute. */
+	*declarations = NULL;
+	*count = 0;
+	source = element->inline_style_source;
+	if (source == NULL) {
+		attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_style);
+		if (attribute == NULL)
+			return 0;
+		source = attribute->value;
+	}
+
+	/* The declarations the engine keeps for it (an empty text gives none). */
+	wb_units_init(&units);
+	error = vm_string_append_units(source, &units);
+	if (error == 0 && units.length != 0)
+		error = cascade_hint_parse(engine, NULL, CASCADE_HINT_STYLE, units.data, units.length, declarations, count);
+	wb_units_release(&units);
+	if (error != 0) {
+		*declarations = NULL;
+		*count = 0;
+		return error;
+	}
+
+	/* A URL of the element's own. */
+	if ((engine->url_resolve != NULL || engine->element_url_resolve != NULL) && cascade_names_urls(*declarations, *count))
+		return EINVAL;
+	return 0;
+}
+
+/*
  * Makes the key of an element, and tells whether its style may be given to others and taken from others.  Only the engine's
  * own cascade of an element itself makes one.  An element whose parent is not an element (the root, the top of a shadow tree),
  * or that has no style table to be kept in, has none.  The parent stands in the key by its token when the engine has one for
  * it, else by its address (then only its own children match).  What is left out of the key is what the style of an element
  * of this key reads of the others: the places of elements, their states and what is below them (the selectors that read them
- * are asked again, cascade_share_find), and what is on the parent's style (compared).  The attributes that make its
- * presentational hints are in the key (cascade_share_hint_named).  An element whose style reads more than that is refused:
- * its own style attribute, its language, the state of a control, a shadow tree it hosts.
+ * are asked again, cascade_share_find), and what is on the parent's style (compared).  Its style attribute is in the key
+ * by the declarations it gives (cascade_share_inline).  The attributes that make its presentational hints are in the key
+ * (cascade_share_hint_named).  An element whose style reads more than that is refused: its language, the state of a
+ * control, a shadow tree it hosts.
  */
 static void
 cascade_share_begin(
@@ -12009,11 +12281,13 @@ cascade_share_begin(
 	struct dom_element *above;
 	struct dom_attribute *attribute;
 	struct dom_attribute *classes;
+	const struct css_declaration *declarations;
 	struct vm_string *const *atoms;
 	struct vm_string *id;
 	struct vm_string *type;
 	uint64_t hash;
 	size_t room;
+	size_t declaration_count;
 	size_t count;
 	size_t index;
 	size_t named;
@@ -12042,9 +12316,11 @@ cascade_share_begin(
 	if (!engine->share_names_valid)
 		cascade_share_names_build(engine);
 
-	/* What its style reads that no key holds: its style attribute, a shadow tree, the state of a control. */
-	if (element->inline_style_source != NULL || dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_style) != NULL)
+	/* Its style attribute, by the declarations it gives. */
+	if (cascade_share_inline(engine, element, &declarations, &declaration_count) != 0)
 		share->refused = 1;
+
+	/* What its style reads that no key holds: a shadow tree, the state of a control, the animations a script gave it. */
 	if (element->shadow_root != NULL || element->control != NULL || element->animation_scripted)
 		share->refused = 1;
 	if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_INPUT || element->tag == DOM_TAG_TEXTAREA || element->tag == DOM_TAG_SELECT ||
@@ -12071,6 +12347,12 @@ cascade_share_begin(
 		ok = 0;
 	if (ok)
 		ok = cascade_share_put(&share->key, (uint64_t)(uintptr_t)id);
+
+	/* The declarations of its style attribute, by their count and address (an empty set by its count alone: its address tells nothing). */
+	if (ok)
+		ok = cascade_share_put(&share->key, (uint64_t)declaration_count);
+	if (ok)
+		ok = cascade_share_put(&share->key, declaration_count != 0 ? (uint64_t)(uintptr_t)declarations : (uint64_t)0);
 
 	/* The classes some sheet names (the words that are atoms). */
 	count = 0;
@@ -13451,7 +13733,8 @@ cascade_apply(
 		style->animation_composition = value->keyword == 2 ? value->ident : NULL;
 		break;
 	case CSS_PROP_DISPLAY:
-		style->display = value->keyword;
+		style->display = value->keyword & ~CSS_DISPLAY_ROOT;
+		style->display_root = (value->keyword & CSS_DISPLAY_ROOT) != 0;
 		break;
 	case CSS_PROP_POSITION:
 		style->position = value->keyword;
@@ -13613,8 +13896,11 @@ cascade_apply(
 			parent_keyword = parent->font_size_keyword;
 		}
 
-		/* The size, and whether it still follows the keyword scale. */
-		style->font_size = cascade_font_size(engine, value, parent_size);
+		/* The size, and whether it still follows the keyword scale (the root's rem and rlh are the initial ones there). */
+		if (parent != NULL)
+			style->font_size = cascade_font_size(engine, value, parent_size);
+		else
+			style->font_size = cascade_root_font_size(engine, value);
 		style->font_size_keyword = cascade_font_size_keyword(value, parent_keyword);
 		break;
 	case CSS_PROP_FONT_WEIGHT:
@@ -14243,6 +14529,7 @@ cascade_inherit(
 	switch (property) {
 	case CSS_PROP_DISPLAY:
 		style->display = parent->display;
+		style->display_root = parent->display_root;
 		break;
 	case CSS_PROP_POSITION:
 		style->position = parent->position;
@@ -16529,6 +16816,13 @@ cascade_animation_number(
 		*least = 1.0f;
 		*most = FLT_MAX;
 		return &style->stroke_miterlimit;
+	case CSS_PROP_FLEX_GROW:
+		/* Never negative, with no most. */
+		*most = FLT_MAX;
+		return &style->flex_grow;
+	case CSS_PROP_FLEX_SHRINK:
+		*most = FLT_MAX;
+		return &style->flex_shrink;
 	default:
 		return NULL;
 	}
@@ -16708,6 +17002,9 @@ cascade_animation_compose(
 		if (!under->z_index_auto && !value->z_index_auto)
 			value->z_index += under->z_index;
 		return;
+	case CSS_PROP_ORDER:
+		value->order = cascade_z_index_round((double)value->order + (double)under->order);
+		return;
 	case CSS_PROP_BACKGROUND_COLOR:
 		value->background_color = cascade_color_add(cascade_color_resolved(under->background_color, under),
 		    cascade_color_resolved(value->background_color, value));
@@ -16812,6 +17109,84 @@ cascade_length_mix(
 }
 
 /*
+ * Mixes two basic shapes of the same kind and reference box at a share into a shape the engine keeps: each length of
+ * circle(), ellipse(), inset() or polygon() (of as many vertices) mixed, the center from the start sides, a corner that is
+ * not rounded zero.  NULL, for the nearer keyframe's, for a pair that does not mix (a radius keyword among them).
+ */
+static const struct css_shape *
+cascade_animation_shape(
+	struct css_engine *engine,
+	const struct css_shape *a,
+	const struct css_shape *b,
+	float share)
+{
+	struct css_shape shape;
+	struct css_length (*points)[2];
+	struct css_length zero;
+	struct css_length center[2];
+	unsigned index;
+	int ok;
+	int axis;
+	int side;
+
+	if (a == NULL || b == NULL || a->kind != b->kind || a->box != b->box)
+		return NULL;
+	/* The first shape's bytes (its padding zero too, for the comparison of kept copies), its lengths then mixed. */
+	memcpy(&shape, a, sizeof(shape));
+	ok = 1;
+	zero = cascade_zero_length();
+	switch (a->kind) {
+	case CSS_SHAPE_CIRCLE:
+	case CSS_SHAPE_ELLIPSE:
+		for (axis = 0; axis < (a->kind == CSS_SHAPE_CIRCLE ? 1 : 2) && ok; axis++)
+			ok = a->radius_keyword[axis] == 0 && b->radius_keyword[axis] == 0 &&
+			    cascade_length_mix(&a->radius[axis], &b->radius[axis], share, 1, &shape.radius[axis]);
+		for (axis = 0; axis < 2 && ok; axis++) {
+			/* An offset from the end side is 100% less it. */
+			for (side = 0; side < 2; side++) {
+				center[side] = (side == 0 ? a : b)->at[axis];
+				if (!(side == 0 ? a : b)->at_end[axis] || (center[side].unit != CSS_UNIT_PX && center[side].unit != CSS_UNIT_PERCENT))
+					continue;
+				center[side].offset = center[side].unit == CSS_UNIT_PX ? -center[side].value : -center[side].offset;
+				center[side].value = center[side].unit == CSS_UNIT_PX ? 100.0f : 100.0f - center[side].value;
+				center[side].unit = CSS_UNIT_PERCENT;
+			}
+			ok = cascade_length_mix(&center[0], &center[1], share, 0, &shape.at[axis]);
+			shape.at_end[axis] = 0;
+		}
+		break;
+	case CSS_SHAPE_INSET:
+		shape.rounded = a->rounded || b->rounded;
+		for (side = 0; side < 4 && ok; side++) {
+			ok = cascade_length_mix(&a->inset[side], &b->inset[side], share, 0, &shape.inset[side]);
+			for (axis = 0; axis < 2 && ok && shape.rounded; axis++)
+				ok = cascade_length_mix(a->rounded ? &a->round[side][axis] : &zero, b->rounded ? &b->round[side][axis] : &zero,
+				    share, 1, &shape.round[side][axis]);
+		}
+		break;
+	case CSS_SHAPE_POLYGON:
+		if (a->point_count == 0 || a->point_count != b->point_count)
+			return NULL;
+		points = calloc(a->point_count, sizeof(*points));
+		if (points == NULL)
+			return NULL;
+		for (index = 0; index < a->point_count && ok; index++) {
+			for (axis = 0; axis < 2 && ok; axis++)
+				ok = cascade_length_mix(&a->points[index][axis], &b->points[index][axis], share, 0, &points[index][axis]);
+		}
+		shape.points = ok ? cascade_keep(engine, points, a->point_count * sizeof(*points)) : NULL;
+		free(points);
+		ok = shape.points != NULL;
+		break;
+	default:
+		return NULL;
+	}
+	if (!ok)
+		return NULL;
+	return cascade_keep(engine, &shape, sizeof(shape));
+}
+
+/*
  * Mixes the value of a group of cascade_animation_others in two styles (the style's own with a keyframe's declarations applied) at a
  * share into a style.  Returns 0, changing nothing, for a value that does not mix (the caller takes the nearer keyframe's).
  */
@@ -16849,6 +17224,10 @@ cascade_animation_mix(
 			return 0;
 		style->z_index = cascade_z_index_round((double)from->z_index + ((double)to->z_index - (double)from->z_index) * share);
 		style->z_index_auto = 0;
+		return 1;
+	case CSS_PROP_ORDER:
+		/* An integer, rounded like z-index's. */
+		style->order = cascade_z_index_round((double)from->order + ((double)to->order - (double)from->order) * share);
 		return 1;
 	case CSS_PROP_STOP_COLOR:
 		style->stop_color = cascade_color_mix_current(from->stop_color, to->stop_color, share, style);
@@ -17279,6 +17658,7 @@ cascade_animation_others(
 	const struct css_keyframe *from_frame;
 	const struct css_keyframe *to_frame;
 	const struct css_keyframe *chosen;
+	const struct css_shape *shape;
 	float from_offset;
 	float to_offset;
 	float share;
@@ -17347,6 +17727,18 @@ cascade_animation_others(
 				if (cascade_animation_composite(animation, to_frame) != 0)
 					cascade_animation_compose(group, style, &work[1]);
 			}
+			/* A basic shape of clip-path or shape-outside mixes into one the engine keeps. */
+			if (group == CSS_PROP_CLIP_PATH && work[0].clip_url == NULL && work[1].clip_url == NULL &&
+			    (shape = cascade_animation_shape(engine, work[0].clip_shape, work[1].clip_shape, share)) != NULL) {
+				style->clip_shape = shape;
+				style->clip_url = NULL;
+				continue;
+			}
+			if (group == CSS_PROP_SHAPE_OUTSIDE && (shape = cascade_animation_shape(engine, work[0].shape_outside, work[1].shape_outside, share)) != NULL) {
+				style->shape_outside = shape;
+				continue;
+			}
+
 			/* Mixing may add a list of shadows to the shared table of values, so it is done under the engine's lock. */
 			cascade_lock_enter(engine);
 			mixed = cascade_animation_mix(engine->intern, group, &work[0], &work[1], share, style);
@@ -17726,13 +18118,21 @@ cascade_custom_scalar(
 	return 0;
 }
 
-/* Rounds a number to the nearest of steps of 1/steps (half away from zero). */
+/*
+ * Rounds a number to the nearest of steps of 1/steps (half away from zero).  A number of more than 2^52 steps (or not a number)
+ * has no fraction to round and is given as it is: it would not fit the integer it is rounded through.
+ */
 static double
 cascade_round_to(
 	double value,
 	double steps)
 {
-	return (double)(long long)(value * steps + (value < 0.0 ? -0.5 : 0.5)) / steps;
+	double scaled;
+
+	scaled = value * steps;
+	if (!(scaled <= 4503599627370496.0 && scaled >= -4503599627370496.0))
+		return value;
+	return (double)(long long)(scaled + (value < 0.0 ? -0.5 : 0.5)) / steps;
 }
 
 /* Makes a token of a mixed value. */
@@ -17786,7 +18186,7 @@ cascade_custom_mix(
 		return 0;
 
 	/* The two values, the element's own for an end without a keyframe. */
-	own = cascade_custom_lookup(style->custom, name);
+	own = cascade_custom_first(engine, style->custom, name);
 	ends[0] = from != NULL ? from->raw : NULL;
 	counts[0] = from != NULL ? from->raw_count : 0;
 	ends[1] = to != NULL ? to->raw : NULL;
@@ -20467,6 +20867,34 @@ cascade_font_size(
 
 	/* Reports the size in pixels. */
 	return length.value;
+}
+
+/*
+ * Computes the root's font size: its rem and rlh are those of the initial font, not the root's own size (which they would
+ * otherwise compound with each time the root is computed again).
+ */
+static float
+cascade_root_font_size(
+	struct css_engine *engine,
+	const struct css_value *value)
+{
+	float root_font_size;
+	float root_zoom;
+	float root_line_px;
+	float size;
+
+	/* The initial font, at the base zoom, stands in for the root's while the size is computed. */
+	root_font_size = engine->root_font_size;
+	root_zoom = engine->root_zoom;
+	root_line_px = engine->root_line_px;
+	engine->root_font_size = CASCADE_DEFAULT_FONT_SIZE * engine->base_zoom;
+	engine->root_zoom = engine->base_zoom;
+	engine->root_line_px = CASCADE_DEFAULT_FONT_SIZE * 1.2f * engine->base_zoom;
+	size = cascade_font_size(engine, value, CASCADE_DEFAULT_FONT_SIZE * engine->base_zoom);
+	engine->root_font_size = root_font_size;
+	engine->root_zoom = root_zoom;
+	engine->root_line_px = root_line_px;
+	return size;
 }
 
 /* Records a font-family list: the names, and the generic family the list ends in. */

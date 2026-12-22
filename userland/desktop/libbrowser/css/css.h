@@ -109,6 +109,8 @@ struct css_filter {
 /* The first letter and the first formatted line of a block container. */
 #define CSS_PSEUDO_ELEMENT_FIRST_LETTER 10
 #define CSS_PSEUDO_ELEMENT_FIRST_LINE 11
+/* A list item's marker, whose style only scripts ask for (it makes no box of its own here). */
+#define CSS_PSEUDO_ELEMENT_MARKER 12
 /* The translation a view transition group's style starts with until its rectangle is known (an author's transform replaces it). */
 /* The places a view transition pseudo-element can have among its siblings (for :first-child, :last-child and :only-child). */
 #define CSS_VT_FIRST 1
@@ -384,6 +386,13 @@ enum css_display {
 	CSS_DISPLAY_INLINE_GRID,
 	CSS_DISPLAY_INLINE_FLEX
 };
+
+/*
+ * The flag a parsed display value carries with block or list-item when its
+ * inner type is flow-root; the cascade gives the rest as the display and
+ * sets the style's display_root.
+ */
+#define CSS_DISPLAY_ROOT 0x100
 
 /* The values of position. */
 enum css_position {
@@ -1266,8 +1275,9 @@ enum css_table_layout {
  * 0xAARRGGBB, not premultiplied.
  */
 struct css_style {
-	/* The box. */
+	/* The box; display_root is set when a block or list-item display's inner type is flow-root. */
 	int display;
+	int display_root;
 	int position;
 	int float_side;
 	int clear;
@@ -2240,6 +2250,8 @@ struct css_ahead_memo {
 	uint32_t own_samples;
 	uint32_t lane_samples;
 	uint32_t own_elements;	/* how many elements own_ns was learned from (it stops growing at the most a uint32_t holds) */
+	uint32_t own_stale;	/* how many builds in a row the gain decided learned nothing of own_ns */
+	uint32_t own_measured;	/* how many builds skipped their walk to time styles of the whole page for own_ns */
 };
 
 /* The memo of the engine; written only by the thread that uses the engine while no lane is open. */

@@ -1290,8 +1290,10 @@ test_compiled_general_dynamic(void)
 	if (binary == NULL)
 		return;
 	sprintf(command, "%s/elfdump", binary);
-	if (access(command, X_OK) != 0) {
-		printf("SKIP test_compiled_general_dynamic: elfdump is not built\n");
+	status = access(command, X_OK);
+	if (status != 0) {
+		printf("  test_compiled_general_dynamic: elfdump is not built (run-host.sh builds it)\n");
+		CHECK(status == 0);
 		return;
 	}
 

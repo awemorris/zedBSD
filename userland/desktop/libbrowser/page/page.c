@@ -2662,9 +2662,73 @@ page_list_work(
 }
 
 /*
- * Tells the prelude which boxes have a running animation (a name with @keyframes), for the animation events: an element that went out
- * of the document since it was last named is named so that its animation starts anew, and a paused one is named so (8 added to the op).
- * *found is set when a box of an element has an animation or a transition, or its element transition records.
+ * Tells the prelude of the animations of an element's style (a name with @keyframes): an element that went out of the document since it
+ * was last named is named so that its animation starts anew, and a paused one is named so (8 added to the op).
+ */
+static void
+page_animations_name(
+	struct page *page,
+	struct dom_element *element,
+	const struct css_style *style)
+{
+	struct css_animation animation;
+	int count;
+	int index;
+	int sent;
+
+	/* Each animation of the style, the first one named anew when the element left the document. */
+	count = css_animation_count(style);
+	sent = 0;
+	for (index = 0; index < count; index++) {
+		css_animation_at(style, index, &animation);
+		if (animation.name == NULL || animation.duration <= 0.0f || !css_engine_has_keyframes(page->css, animation.name))
+			continue;
+		bind_animation_sync(page->window, (sent == 0 && element->animation_left ? 4 : 1) + (animation.paused ? 8 : 0), element,
+		    animation.name, (double)animation.delay * 1000.0, (double)animation.duration * 1000.0, (double)animation.iterations);
+		sent = 1;
+	}
+	if (sent)
+		element->animation_left = 0U;
+}
+
+/*
+ * Tells the prelude of the animations of the elements inside an svg that has a box (they have none: the svg's box draws them), with the
+ * styles the engine keeps, but not of one of display: none nor any below it.  A foreignObject has a box of its own, which the walk
+ * names.  *found is set as the walk sets it for a box.
+ */
+static void
+page_animations_svg(
+	struct page *page,
+	const struct dom_element *svg,
+	int depth,
+	int *found)
+{
+	const struct css_style *kept;
+	struct dom_element *element;
+	struct dom_node *node;
+
+	if (depth > LAYOUT_DEPTH_MAX)
+		return;
+	for (node = svg->node.first_child; node != NULL; node = node->next) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		element = (struct dom_element *)node;
+		if (element->ns != DOM_NS_SVG || element->tag == DOM_TAG_FOREIGNOBJECT)
+			continue;
+		kept = css_engine_kept_style(page->css, element);
+		if (kept == NULL || kept->display == CSS_DISPLAY_NONE)
+			continue;
+		if (element->transition_count != 0U || css_style_animates(kept) || kept->transition_duration != NULL)
+			*found = 1;
+		if (css_style_animates(kept))
+			page_animations_name(page, element, kept);
+		page_animations_svg(page, element, depth + 1, found);
+	}
+}
+
+/*
+ * Tells the prelude which boxes, and elements inside an svg, have a running animation (page_animations_name).  *found is set when a box
+ * of an element, or an element inside an svg, has an animation or a transition, or its element transition records.
  */
 static void
 page_animations_walk(
@@ -2675,10 +2739,6 @@ page_animations_walk(
 {
 	const struct layout_box *child;
 	struct dom_element *element;
-	struct css_animation animation;
-	int count;
-	int index;
-	int sent;
 
 	if (depth > LAYOUT_DEPTH_MAX)
 		return;
@@ -2686,23 +2746,13 @@ page_animations_walk(
 		if (child->node != NULL && child->node->type == DOM_ELEMENT && (((const struct dom_element *)child->node)->transition_count != 0U ||
 		    (child->style != NULL && (css_style_animates(child->style) || child->style->transition_duration != NULL))))
 			*found = 1;
-		if (child->node != NULL && child->node->type == DOM_ELEMENT && !child->vt_tree && css_style_animates(child->style) &&
-		    child->continuation == 0 && child->split_of == NULL) {
-			/* Each animation of the style, the first one named anew when the element left the document. */
+		if (child->node != NULL && child->node->type == DOM_ELEMENT && !child->vt_tree && child->continuation == 0 &&
+		    child->split_of == NULL) {
 			element = (struct dom_element *)child->node;
-			count = css_animation_count(child->style);
-			sent = 0;
-			for (index = 0; index < count; index++) {
-				css_animation_at(child->style, index, &animation);
-				if (animation.name == NULL || animation.duration <= 0.0f || !css_engine_has_keyframes(page->css, animation.name))
-					continue;
-				bind_animation_sync(page->window, (sent == 0 && element->animation_left ? 4 : 1) + (animation.paused ? 8 : 0), element,
-				    animation.name, (double)animation.delay * 1000.0, (double)animation.duration * 1000.0,
-				    (double)animation.iterations);
-				sent = 1;
-			}
-			if (sent)
-				element->animation_left = 0U;
+			if (css_style_animates(child->style))
+				page_animations_name(page, element, child->style);
+			if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG)
+				page_animations_svg(page, element, depth + 1, found);
 		}
 		page_animations_walk(page, child->first_child, depth + 1, found);
 	}

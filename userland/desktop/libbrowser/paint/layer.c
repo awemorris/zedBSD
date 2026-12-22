@@ -22,8 +22,8 @@
 #include <string.h>
 
 /* The bytes of the push constants the layer shaders share: the frame's size, a tint and the counts, and a backdrop's own shape. */
-#define LAYER_PUSH_BYTES	112U
-#define LAYER_PUSH_FLOATS	28U
+#define LAYER_PUSH_BYTES	128U
+#define LAYER_PUSH_FLOATS	32U
 
 /* The widest deviation a backdrop is blurred with at its own size, and the most times a wider one's picture is halved. */
 #define LAYER_BACKDROP_SIGMA	8.0f
@@ -33,7 +33,7 @@ static VkResult layer_objects(struct paint_gpu *gpu, struct paint_gpu_layers *la
 static VkResult layer_pass(struct paint_gpu *gpu, struct paint_gpu_layers *layers);
 static VkResult layer_sets(struct paint_gpu *gpu, struct paint_gpu_layers *layers);
 static VkResult layer_pipelines(struct paint_gpu *gpu, struct paint_gpu_layers *layers);
-static VkResult layer_pipeline(struct paint_gpu *gpu, struct paint_gpu_layers *layers, VkShaderModule vertex, VkShaderModule fragment, VkPipeline *pipeline);
+static VkResult layer_pipeline(struct paint_gpu *gpu, struct paint_gpu_layers *layers, VkShaderModule vertex, VkShaderModule fragment, int additive, VkPipeline *pipeline);
 static void layer_objects_free(struct paint_gpu *gpu, struct paint_gpu_layers *layers);
 static VkResult layer_create(struct paint_gpu *gpu, struct paint_gpu_layers *layers, struct paint_gpu_layer *layer, uint32_t width, uint32_t height, int evict);
 static int layer_new(struct paint_gpu *gpu, struct paint_gpu_layers *layers, uint32_t width, uint32_t height, size_t estimate, int evict, size_t *index);
@@ -59,7 +59,7 @@ static int build_blur(struct layer_build *build, size_t source, uint32_t width, 
 static int build_shadow(struct layer_build *build, const struct css_filter *filter, size_t source, uint32_t width, uint32_t height, int last, size_t *result);
 static void layer_quad(float *vertex, const float *rect, const float *part, const struct paint_gpu_layer *layer);
 static void layer_begin(struct paint_gpu *gpu, VkCommandBuffer commands, const struct paint_gpu_layer *layer, uint32_t width, uint32_t height);
-static void layer_draw(struct paint_gpu *gpu, VkCommandBuffer commands, VkPipeline pipeline, size_t picture, uint32_t block, size_t quad, const float *push);
+static void layer_draw(struct paint_gpu *gpu, VkCommandBuffer commands, VkPipeline pipeline, size_t picture, const struct paint_gpu_layer *under, uint32_t block, size_t quad, const float *push);
 static void layer_record_stage(struct paint_gpu *gpu, VkCommandBuffer commands, const struct paint_gpu_stage *stage);
 static int build_other(struct layer_build *build, size_t grab, size_t *spare, int *spare_taken, size_t current, uint32_t width, uint32_t height, size_t *target);
 static void layer_barrier(VkCommandBuffer commands, const struct paint_gpu_layer *layer, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags source_stage, VkPipelineStageFlags target_stage, VkAccessFlags source_access, VkAccessFlags target_access);
@@ -836,25 +836,27 @@ layer_pipelines(
 	struct paint_gpu *gpu,
 	struct paint_gpu_layers *layers)
 {
-	VkDescriptorSetLayout set_layouts[2];
+	VkDescriptorSetLayout set_layouts[3];
 	VkPushConstantRange push;
 	VkPipelineLayoutCreateInfo layout;
 	VkShaderModule vertex;
 	VkShaderModule composite;
 	VkShaderModule blur;
 	VkShaderModule mirror;
+	VkShaderModule mix;
 	VkResult error;
 
-	/* The layout: a picture in set 0, the uniform block in set 1, the push constants for both stages. */
+	/* The layout: a picture in set 0, the uniform block in set 1, the picture under a blend in set 2, the push constants for both stages. */
 	set_layouts[0] = layers->set_layout;
 	set_layouts[1] = layers->uniform_layout;
+	set_layouts[2] = layers->set_layout;
 	memset(&push, 0, sizeof(push));
 	push.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 	push.offset = 0U;
 	push.size = LAYER_PUSH_BYTES;
 	memset(&layout, 0, sizeof(layout));
 	layout.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-	layout.setLayoutCount = 2U;
+	layout.setLayoutCount = 3U;
 	layout.pSetLayouts = set_layouts;
 	layout.pushConstantRangeCount = 1U;
 	layout.pPushConstantRanges = &push;
@@ -880,13 +882,28 @@ layer_pipelines(
 	}
 
 	/* The composition's pipeline, and the blur's when it was made. */
-	error = layer_pipeline(gpu, layers, vertex, composite, &layers->composite);
+	error = layer_pipeline(gpu, layers, vertex, composite, 0, &layers->composite);
 	if (error == VK_SUCCESS)
-		error = layer_pipeline(gpu, layers, vertex, blur, &layers->blur);
+		error = layer_pipeline(gpu, layers, vertex, blur, 0, &layers->blur);
+
+	/* The blends' are made after, and without them a group that blends is drawn apart: the pictures stay. */
+	if (error == VK_SUCCESS) {
+		if (layer_pipeline(gpu, layers, vertex, composite, 1, &layers->plus) == VK_SUCCESS)
+			wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, 1);
+		else
+			layers->plus = VK_NULL_HANDLE;
+		if (paint_gpu_module(gpu, paint_blend_frag, sizeof(paint_blend_frag), &mix) == VK_SUCCESS) {
+			if (layer_pipeline(gpu, layers, vertex, mix, 0, &layers->mix) == VK_SUCCESS)
+				wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, 1);
+			else
+				layers->mix = VK_NULL_HANDLE;
+			vkDestroyShaderModule(gpu->device, mix, NULL);
+		}
+	}
 
 	/* The backdrop's blur is made last, and without it only the backdrops are drawn apart: the pictures stay. */
 	if (error == VK_SUCCESS && paint_gpu_module(gpu, paint_mirror_frag, sizeof(paint_mirror_frag), &mirror) == VK_SUCCESS) {
-		if (layer_pipeline(gpu, layers, vertex, mirror, &layers->mirror) == VK_SUCCESS)
+		if (layer_pipeline(gpu, layers, vertex, mirror, 0, &layers->mirror) == VK_SUCCESS)
 			wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, 1);
 		else
 			layers->mirror = VK_NULL_HANDLE;
@@ -910,7 +927,8 @@ layer_pipelines(
 /*
  * Makes one pipeline of the layer layout: a vertex is four vectors (the corner
  * in the parent and in the picture, the clip), triangles, the color blended
- * over the target as the renderer's own premultiplied output is.
+ * over the target as the renderer's own premultiplied output is, or (additive)
+ * added to it.
  */
 static VkResult
 layer_pipeline(
@@ -918,6 +936,7 @@ layer_pipeline(
 	struct paint_gpu_layers *layers,
 	VkShaderModule vertex,
 	VkShaderModule fragment,
+	int additive,
 	VkPipeline *pipeline)
 {
 	static const VkDynamicState dynamic[] = {
@@ -1000,6 +1019,11 @@ layer_pipeline(
 	blend_attachment.alphaBlendOp = VK_BLEND_OP_ADD;
 	blend_attachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
 	    VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+	if (additive) {
+		/* Plus-lighter: the sum, which the target's channels cut at 1. */
+		blend_attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+		blend_attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+	}
 	memset(&blend, 0, sizeof(blend));
 	blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
 	blend.attachmentCount = 1U;
@@ -1060,6 +1084,10 @@ layer_objects_free(
 	layers->uniform_map = NULL;
 
 	/* The device's objects, children before the objects they were made from. */
+	if (layers->mix != VK_NULL_HANDLE)
+		vkDestroyPipeline(gpu->device, layers->mix, NULL);
+	if (layers->plus != VK_NULL_HANDLE)
+		vkDestroyPipeline(gpu->device, layers->plus, NULL);
 	if (layers->mirror != VK_NULL_HANDLE)
 		vkDestroyPipeline(gpu->device, layers->mirror, NULL);
 	if (layers->blur != VK_NULL_HANDLE)
@@ -1080,6 +1108,8 @@ layer_objects_free(
 		vkDestroyRenderPass(gpu->device, layers->pass, NULL);
 
 	/* Nothing is left to destroy twice. */
+	layers->mix = VK_NULL_HANDLE;
+	layers->plus = VK_NULL_HANDLE;
 	layers->mirror = VK_NULL_HANDLE;
 	layers->blur = VK_NULL_HANDLE;
 	layers->composite = VK_NULL_HANDLE;
@@ -2089,6 +2119,7 @@ layer_stage(
 	struct paint_gpu_layers *layers;
 	float *vertices;
 	float *vertex;
+	float whole[4];
 	float x;
 	float y;
 	size_t index;
@@ -2139,6 +2170,18 @@ layer_stage(
 			}
 			layer = wb_vector_at(&layers->table, stage->source);
 			layer_quad(vertices + quad * 6U * LAYER_VERTEX_BYTES / sizeof(float), stage->rect, stage->source_rect, layer);
+			quad++;
+		}
+		/* A blend in a picture first copies the drawing so far into the picture the drawing goes on in. */
+		if (job->blend > PAINT_BLEND_PLUS_LIGHTER && job->parent_width > 0U) {
+			if (quad + 1U > LAYER_QUADS_MAX)
+				return VK_ERROR_OUT_OF_HOST_MEMORY;
+			whole[0] = 0.0f;
+			whole[1] = 0.0f;
+			whole[2] = (float)job->parent_width;
+			whole[3] = (float)job->parent_height;
+			job->copy_quad = quad;
+			layer_quad(vertices + quad * 6U * LAYER_VERTEX_BYTES / sizeof(float), whole, whole, wb_vector_at(&layers->table, job->under));
 			quad++;
 		}
 		if (quad + 1U > LAYER_QUADS_MAX)
@@ -2212,9 +2255,9 @@ layer_begin(
 
 /*
  * Binds the pipeline of the layers (a composition's or a blur's) with a
- * picture to read, the uniform block at an offset, the frame's quads and the
- * push constants (the target's size, the mode and opacity, the tint and the
- * counts), and draws a quad.
+ * picture to read (and, for a blend, the picture under it), the uniform block
+ * at an offset, the frame's quads and the push constants (the target's size,
+ * the mode and opacity, the tint and the counts), and draws a quad.
  */
 static void
 layer_draw(
@@ -2222,13 +2265,14 @@ layer_draw(
 	VkCommandBuffer commands,
 	VkPipeline pipeline,
 	size_t picture,
+	const struct paint_gpu_layer *under,
 	uint32_t block,
 	size_t quad,
 	const float *push)
 {
 	const struct paint_gpu_layer *layer;
 	struct paint_gpu_layers *layers;
-	VkDescriptorSet sets[2];
+	VkDescriptorSet sets[3];
 	VkBuffer buffers[1];
 	VkDeviceSize offsets[1];
 
@@ -2237,10 +2281,11 @@ layer_draw(
 	layer = wb_vector_at(&layers->table, picture);
 	sets[0] = layer->set;
 	sets[1] = layers->uniform_set;
+	sets[2] = under != NULL ? under->set : VK_NULL_HANDLE;
 	buffers[0] = layers->vertex_buffer;
 	offsets[0] = 0U;
 	vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-	vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layers->layout, 0U, 2U, sets, 1U, &block);
+	vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, layers->layout, 0U, under != NULL ? 3U : 2U, sets, 1U, &block);
 	vkCmdBindVertexBuffers(commands, 0U, 1U, buffers, offsets);
 	vkCmdPushConstants(commands, layers->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0U, LAYER_PUSH_BYTES, push);
 	vkCmdDraw(commands, 6U, 1U, (uint32_t)(quad * 6U), 0U);
@@ -2270,11 +2315,11 @@ layer_record_stage(
 		push[2] = 1.0f;
 		push[3] = 1.0f;
 		push[8] = (float)stage->functions;
-		layer_draw(gpu, commands, layers->composite, stage->source, stage->block, stage->quad, push);
+		layer_draw(gpu, commands, layers->composite, stage->source, NULL, stage->block, stage->quad, push);
 	} else if (stage->kind == LAYER_STAGE_COPY) {
 		/* The picture as it is. */
 		push[3] = 1.0f;
-		layer_draw(gpu, commands, layers->composite, stage->source, 0U, stage->quad, push);
+		layer_draw(gpu, commands, layers->composite, stage->source, NULL, 0U, stage->quad, push);
 	} else if (stage->kind == LAYER_STAGE_BLUR) {
 		/* The first tap, and the step along the axis in the source image's coordinates. */
 		source = wb_vector_at(&layers->table, stage->source);
@@ -2284,7 +2329,7 @@ layer_record_stage(
 			push[11] = 1.0f / (float)source->height;
 		else
 			push[10] = 1.0f / (float)source->width;
-		layer_draw(gpu, commands, layers->blur, stage->source, stage->block, stage->quad, push);
+		layer_draw(gpu, commands, layers->blur, stage->source, NULL, stage->block, stage->quad, push);
 	} else if (stage->kind == LAYER_STAGE_BOX) {
 		/* The region's size and the image's, the taps and the first one's offset, and the axis. */
 		source = wb_vector_at(&layers->table, stage->source);
@@ -2298,7 +2343,7 @@ layer_record_stage(
 			push[11] = 1.0f;
 		else
 			push[10] = 1.0f;
-		layer_draw(gpu, commands, layers->mirror, stage->source, 0U, stage->quad, push);
+		layer_draw(gpu, commands, layers->mirror, stage->source, NULL, 0U, stage->quad, push);
 	} else {
 		/* The shade in the shadow's color, then the picture over it. */
 		push[2] = 2.0f;
@@ -2307,10 +2352,10 @@ layer_record_stage(
 		push[5] = stage->tint[1];
 		push[6] = stage->tint[2];
 		push[7] = stage->tint[3];
-		layer_draw(gpu, commands, layers->composite, stage->shade, 0U, stage->quad, push);
+		layer_draw(gpu, commands, layers->composite, stage->shade, NULL, 0U, stage->quad, push);
 		push[2] = 0.0f;
 		memset(push + 4, 0, 4U * sizeof(float));
-		layer_draw(gpu, commands, layers->composite, stage->source, 0U, stage->quad + 1U, push);
+		layer_draw(gpu, commands, layers->composite, stage->source, NULL, 0U, stage->quad + 1U, push);
 	}
 	vkCmdEndRenderPass(commands);
 	wb_stats_add(WB_STAT_GPU_LAYER_PASSES_COUNT, 1);
@@ -2320,8 +2365,11 @@ layer_record_stage(
  * Records the drawing of the pictures that are drawn again, in the order of
  * the jobs (the pictures inside a picture first): each in a pass of its own,
  * cleared to transparent, over the picture's size, then the passes of its
- * filters.  A picture that is kept is not drawn.  Called in the command buffer
- * before the page's pass.
+ * filters.  A picture that is kept is not drawn.  A group inside it that
+ * blends by a mode other than plus-lighter ends the pass: the drawing goes on
+ * in the group's next picture, which is first a copy of the drawing so far,
+ * and the group is composed over it reading that drawing.  Called in the
+ * command buffer before the page's pass.
  */
 void
 layer_record(
@@ -2329,11 +2377,15 @@ layer_record(
 	VkCommandBuffer commands)
 {
 	const struct paint_gpu_job *job;
+	const struct paint_gpu_job *blended;
+	const struct paint_gpu_command *command;
 	const struct paint_gpu_layer *layer;
 	struct paint_gpu_layers *layers;
 	VkExtent2D extent;
+	float push[LAYER_PUSH_FLOATS];
 	size_t index;
 	size_t pass;
+	size_t first;
 
 	/* No pool, no pictures. */
 	layers = gpu->layers;
@@ -2345,15 +2397,32 @@ layer_record(
 		job = wb_vector_at(&gpu->jobs, index);
 		if (job->cached || job->backdrop)
 			continue;
-		layer = wb_vector_at(&layers->table, job->source);
+		layer = wb_vector_at(&layers->table, job->chained ? job->first : job->source);
 		layer_begin(gpu, commands, layer, job->width, job->height);
 
-		/* The picture's own commands, the pictures inside it composed among them. */
+		/* The picture's own commands, the pictures inside it composed among them, up to each blend that reads the drawing so far. */
 		extent.width = job->width;
 		extent.height = job->height;
-		paint_gpu_commands_record(gpu, commands, &job->commands, extent);
-		vkCmdEndRenderPass(commands);
-		wb_stats_add(WB_STAT_GPU_LAYER_PASSES_COUNT, 1);
+		first = 0;
+		for (;;) {
+			first = paint_gpu_commands_record(gpu, commands, &job->commands, first, extent);
+			vkCmdEndRenderPass(commands);
+			wb_stats_add(WB_STAT_GPU_LAYER_PASSES_COUNT, 1);
+			if (first >= job->commands.count)
+				break;
+
+			/* The drawing goes on in the blend's next picture: the drawing so far, then the group blended over it. */
+			command = wb_vector_at(&job->commands, first);
+			blended = wb_vector_at(&gpu->jobs, command->first);
+			layer_begin(gpu, commands, wb_vector_at(&layers->table, blended->next), job->width, job->height);
+			memset(push, 0, sizeof(push));
+			push[0] = (float)job->width;
+			push[1] = (float)job->height;
+			push[3] = 1.0f;
+			layer_draw(gpu, commands, layers->composite, blended->under, NULL, 0U, blended->copy_quad, push);
+			layer_record_composite(gpu, commands, command->first, extent);
+			first++;
+		}
 
 		/* The filters' passes carry it to the picture that is composed. */
 		for (pass = 0; pass < job->stages.count; pass++)
@@ -2376,7 +2445,9 @@ layer_record_composite(
 	VkExtent2D extent)
 {
 	const struct paint_gpu_job *job;
+	const struct paint_gpu_layer *under;
 	struct paint_gpu_layers *layers;
+	VkPipeline pipeline;
 	VkRect2D scissor;
 	float push[LAYER_PUSH_FLOATS];
 	int index;
@@ -2416,7 +2487,22 @@ layer_record_composite(
 	scissor.extent.width = (uint32_t)(job->scissor[2] - job->scissor[0]);
 	scissor.extent.height = (uint32_t)(job->scissor[3] - job->scissor[1]);
 	vkCmdSetScissor(commands, 0U, 1U, &scissor);
-	layer_draw(gpu, commands, layers->composite, job->layer, job->functions > 0 ? job->block : 0U, job->quad, push);
+
+	/* A blend: plus-lighter adds the picture; another mode reads the copy under it, its texel 0 at a place of the parent's pixels. */
+	pipeline = layers->composite;
+	under = NULL;
+	if (job->blend == PAINT_BLEND_PLUS_LIGHTER) {
+		pipeline = layers->plus;
+	} else if (job->blend != 0) {
+		pipeline = layers->mix;
+		under = wb_vector_at(&layers->table, job->under);
+		push[9] = (float)job->blend;
+		push[28] = (float)job->under_x;
+		push[29] = (float)job->under_y;
+		push[30] = 1.0f / (float)under->width;
+		push[31] = 1.0f / (float)under->height;
+	}
+	layer_draw(gpu, commands, pipeline, job->layer, under, job->functions > 0 ? job->block : 0U, job->quad, push);
 
 	/* The scissor is the whole drawing again for what follows. */
 	scissor.offset.x = 0;
@@ -2442,6 +2528,26 @@ layer_backdrop_ready(
 	if (layers->mirror == VK_NULL_HANDLE || layers->uniform_map == NULL)
 		return 0;
 	return 1;
+}
+
+/*
+ * Tells whether a group that blends by a mode can be composed on the device:
+ * plus-lighter has its pipeline; another mode has its own, and the pictures
+ * can be copied into (a picture of the page's pixels under it is).
+ */
+int
+layer_blend_ready(
+	const struct paint_gpu *gpu,
+	int blend)
+{
+	const struct paint_gpu_layers *layers;
+
+	layers = gpu->layers;
+	if (layers == NULL || layers->disabled)
+		return 0;
+	if (blend == PAINT_BLEND_PLUS_LIGHTER)
+		return layers->plus != VK_NULL_HANDLE;
+	return layers->mix != VK_NULL_HANDLE && layers->transfer;
 }
 
 /*
@@ -2752,10 +2858,10 @@ layer_record_backdrop(
 	VkImageCopy copy;
 	size_t pass;
 
-	/* The picture the pixels go into. */
+	/* The picture the pixels go into (a blend's copy of what is under it). */
 	layers = gpu->layers;
 	job = wb_vector_at(&gpu->jobs, job_index);
-	layer = wb_vector_at(&layers->table, job->source);
+	layer = wb_vector_at(&layers->table, job->backdrop ? job->source : job->under);
 
 	/* The picture is the copy's destination (what it held is not wanted) once what read or drew it before is done. */
 	layer_barrier(commands, layer, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -2781,7 +2887,7 @@ layer_record_backdrop(
 	    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
 	    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
 
-	/* The filters' passes. */
-	for (pass = 0; pass < job->stages.count; pass++)
+	/* The filters' passes (a blend's are the picture's own, drawn before the page). */
+	for (pass = 0; job->backdrop && pass < job->stages.count; pass++)
 		layer_record_stage(gpu, commands, wb_vector_at(&job->stages, pass));
 }
