@@ -402,6 +402,8 @@ struct page {
 	int painting;
 	/* Set while the prelude is told the animations and transitions of the layout just made (its boxes are being walked; no layout may start then). */
 	int animations_syncing;
+	/* Set by the walk for those events when no box had an animation or a transition (boxes that take new painted values keep it so). */
+	int motions_none;
 	/* Set while a layout runs (one asked for meanwhile is not started, and what would run a script waits for page_set_time). */
 	int laying_out;
 	/* Set by a layout that found every sheet and web font in: page_set_time resolves document.fonts.ready. */
@@ -652,6 +654,9 @@ struct page {
 	uint32_t painted_focus;
 	/* The media (media.c): struct page_media *, the pictures that came, and their count when painted. */
 	struct wb_vector media;
+	/* The document's shape_generation at the last walk for new media, which met no iframe (media_walked: it still holds while the two agree). */
+	uint32_t media_walked_shape;
+	int media_walked;
 	/* The number the last MediaSource was given (media-mse.c): numbers go up and are not used again. */
 	uint32_t media_next_source;
 	uint32_t media_generation;

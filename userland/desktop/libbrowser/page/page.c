@@ -1669,6 +1669,7 @@ page_layout_run(
 				page->painted = 0;
 			}
 			page->layout_serial++;
+			page->motions_none = 0;
 		}
 
 		/*
@@ -1678,7 +1679,7 @@ page_layout_run(
 		 */
 		page_frames_fonts_unpainted(page, page->document, &page->layout);
 		page_styles_settle(page);
-		if (patched || css_motions_running(page->motions))
+		if ((patched && !page->motions_none) || css_motions_running(page->motions))
 			page_animations_sync(page);
 
 		/* A box that a new transform moved moves what an observer watches (a failure for memory only loses this evaluation). */
@@ -1702,6 +1703,7 @@ page_layout_run(
 		(void)text_system_trim(&page->text, TEXT_GLYPH_CACHE_BYTES);
 
 	/* The box tree, built on the style thread with the fonts that arrived, the images there are now and the styles gathered last. */
+	page->motions_none = 0;
 	started = wb_stats_now_us();
 	error = page_lend(page, page_layout_work, &args);
 	wb_stats_add(WB_STAT_LAYOUT_US, wb_stats_now_us() - started);
@@ -2573,12 +2575,14 @@ page_list_work(
 /*
  * Tells the prelude which boxes have a running animation (a name with @keyframes), for the animation events: an element that went out
  * of the document since it was last named is named so that its animation starts anew, and a paused one is named so (8 added to the op).
+ * *found is set when a box of an element has an animation or a transition, or its element transition records.
  */
 static void
 page_animations_walk(
 	struct page *page,
 	const struct layout_box *box,
-	int depth)
+	int depth,
+	int *found)
 {
 	const struct layout_box *child;
 	struct dom_element *element;
@@ -2590,6 +2594,9 @@ page_animations_walk(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return;
 	for (child = box; child != NULL; child = child->next) {
+		if (child->node != NULL && child->node->type == DOM_ELEMENT && (((const struct dom_element *)child->node)->transition_count != 0U ||
+		    (child->style != NULL && (css_style_animates(child->style) || child->style->transition_duration != NULL))))
+			*found = 1;
 		if (child->node != NULL && child->node->type == DOM_ELEMENT && !child->vt_tree && css_style_animates(child->style) &&
 		    child->continuation == 0 && child->split_of == NULL) {
 			/* Each animation of the style, the first one named anew when the element left the document. */
@@ -2608,7 +2615,7 @@ page_animations_walk(
 			if (sent)
 				element->animation_left = 0U;
 		}
-		page_animations_walk(page, child->first_child, depth + 1);
+		page_animations_walk(page, child->first_child, depth + 1, found);
 	}
 }
 
@@ -3212,12 +3219,15 @@ page_animations_sync(
 	struct page *page)
 {
 	struct page_transition_pass pass;
+	int found;
 
+	page->motions_none = 0;
 	if (page->css == NULL || page->layout.root == NULL)
 		return;
 	page->animations_syncing = 1;
 	bind_animation_sync(page->window, 0, NULL, NULL, 0.0, 0.0, 0.0);
-	page_animations_walk(page, page->layout.root, 0);
+	found = 0;
+	page_animations_walk(page, page->layout.root, 0, &found);
 	bind_animation_sync(page->window, 2, NULL, NULL, 0.0, 0.0, 0.0);
 
 	pass.cache = bind_transition_enabled(page->window) ? page_transition_cache_of(page) : NULL;
@@ -3229,8 +3239,13 @@ page_animations_sync(
 
 			/* An element with no box (it is display: none, or below an element that is) has no transition or animation going. */
 			css_motions_forget_unshown(page->motions, page_motion_shown, &pass);
+		} else {
+			found = 1;
 		}
 	}
+
+	/* No box has an animation or a transition: a tree whose boxes only take new painted values has none to tell either. */
+	page->motions_none = !found;
 
 	/* A transition or animation that runs needs a frame after each one, until it ends. */
 	if (css_motions_running(page->motions))
