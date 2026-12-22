@@ -1155,6 +1155,7 @@ static int cascade_animation_key(int property);
 static int cascade_animation_held_key(const struct css_style *style, int property);
 static int cascade_animation_held(const struct css_engine *engine, const struct css_style *style, int property);
 static int cascade_length_add(const struct css_length *below, struct css_length *length);
+static const struct css_shape *cascade_animation_shape(struct css_engine *engine, const struct css_shape *a, const struct css_shape *b, float share, int add);
 static int cascade_background_places_only(const struct css_background_more *kept, const struct css_background_more *more);
 static int cascade_border_image_gradient_only(const struct css_border_image *kept, const struct css_border_image *image);
 
@@ -16863,6 +16864,8 @@ cascade_animation_length(
 		return &style->transform_origin[group - CSS_PROP_TRANSFORM_ORIGIN_X];
 	case CSS_PROP_FLEX_BASIS:
 		return &style->flex_basis;
+	case CSS_PROP_SHAPE_MARGIN:
+		return &style->shape_margin;
 	default:
 		return NULL;
 	}
@@ -17084,10 +17087,12 @@ cascade_color_add(
  */
 static void
 cascade_animation_compose(
+	struct css_engine *engine,
 	int group,
 	struct css_style *under,
 	struct css_style *value)
 {
+	const struct css_shape *shape;
 	struct css_length *length;
 	struct css_length *below;
 	float *pixels;
@@ -17131,6 +17136,29 @@ cascade_animation_compose(
 		    memcmp(under->rotate_own, value->rotate_own, 3U * sizeof(float)) != 0)
 			return;
 		value->rotate_own[3] += under->rotate_own[3];
+		return;
+	case CSS_PROP_CLIP_PATH:
+		/* A basic shape adds to one of the same kind; a reference does not add. */
+		if (under->clip_url == NULL && value->clip_url == NULL &&
+		    (shape = cascade_animation_shape(engine, under->clip_shape, value->clip_shape, 1.0f, 1)) != NULL)
+			value->clip_shape = shape;
+		return;
+	case CSS_PROP_SHAPE_OUTSIDE:
+		if ((shape = cascade_animation_shape(engine, under->shape_outside, value->shape_outside, 1.0f, 1)) != NULL)
+			value->shape_outside = shape;
+		return;
+	case CSS_PROP_CLIP:
+		/* rect()'s edges each add, when the edges that are auto are the same. */
+		if (!under->clip_rect || !value->clip_rect)
+			return;
+		for (index = 0; index < 4; index++) {
+			if ((under->clip_edges[index].unit == CSS_UNIT_AUTO) != (value->clip_edges[index].unit == CSS_UNIT_AUTO))
+				return;
+		}
+		for (index = 0; index < 4; index++) {
+			if (value->clip_edges[index].unit != CSS_UNIT_AUTO)
+				(void)cascade_length_add(&under->clip_edges[index], &value->clip_edges[index]);
+		}
 		return;
 	default:
 		break;
@@ -17213,17 +17241,35 @@ cascade_length_mix(
 	return 1;
 }
 
+/* Mixes two lengths of a basic shape at a share, or with add adds the first (the one under) to the second.  Returns 0 for others. */
+static int
+cascade_animation_shape_length(
+	const struct css_length *a,
+	const struct css_length *b,
+	float share,
+	int add,
+	int nonnegative,
+	struct css_length *out)
+{
+	if (!add)
+		return cascade_length_mix(a, b, share, nonnegative, out);
+	*out = *b;
+	return cascade_length_add(a, out);
+}
+
 /*
  * Mixes two basic shapes of the same kind and reference box at a share into a shape the engine keeps: each length of
  * circle(), ellipse(), inset() or polygon() (of as many vertices) mixed, the center from the start sides, a corner that is
- * not rounded zero.  NULL, for the nearer keyframe's, for a pair that does not mix (a radius keyword among them).
+ * not rounded zero.  With add, the first shape (the one under) is added to the second instead.  NULL, for the nearer
+ * keyframe's, for a pair that does not mix (a radius keyword among them).
  */
 static const struct css_shape *
 cascade_animation_shape(
 	struct css_engine *engine,
 	const struct css_shape *a,
 	const struct css_shape *b,
-	float share)
+	float share,
+	int add)
 {
 	struct css_shape shape;
 	struct css_length (*points)[2];
@@ -17245,7 +17291,7 @@ cascade_animation_shape(
 	case CSS_SHAPE_ELLIPSE:
 		for (axis = 0; axis < (a->kind == CSS_SHAPE_CIRCLE ? 1 : 2) && ok; axis++)
 			ok = a->radius_keyword[axis] == 0 && b->radius_keyword[axis] == 0 &&
-			    cascade_length_mix(&a->radius[axis], &b->radius[axis], share, 1, &shape.radius[axis]);
+			    cascade_animation_shape_length(&a->radius[axis], &b->radius[axis], share, add, 1, &shape.radius[axis]);
 		for (axis = 0; axis < 2 && ok; axis++) {
 			/* An offset from the end side is 100% less it. */
 			for (side = 0; side < 2; side++) {
@@ -17256,17 +17302,17 @@ cascade_animation_shape(
 				center[side].value = center[side].unit == CSS_UNIT_PX ? 100.0f : 100.0f - center[side].value;
 				center[side].unit = CSS_UNIT_PERCENT;
 			}
-			ok = cascade_length_mix(&center[0], &center[1], share, 0, &shape.at[axis]);
+			ok = cascade_animation_shape_length(&center[0], &center[1], share, add, 0, &shape.at[axis]);
 			shape.at_end[axis] = 0;
 		}
 		break;
 	case CSS_SHAPE_INSET:
 		shape.rounded = a->rounded || b->rounded;
 		for (side = 0; side < 4 && ok; side++) {
-			ok = cascade_length_mix(&a->inset[side], &b->inset[side], share, 0, &shape.inset[side]);
+			ok = cascade_animation_shape_length(&a->inset[side], &b->inset[side], share, add, 0, &shape.inset[side]);
 			for (axis = 0; axis < 2 && ok && shape.rounded; axis++)
-				ok = cascade_length_mix(a->rounded ? &a->round[side][axis] : &zero, b->rounded ? &b->round[side][axis] : &zero,
-				    share, 1, &shape.round[side][axis]);
+				ok = cascade_animation_shape_length(a->rounded ? &a->round[side][axis] : &zero, b->rounded ? &b->round[side][axis] : &zero,
+				    share, add, 1, &shape.round[side][axis]);
 		}
 		break;
 	case CSS_SHAPE_POLYGON:
@@ -17277,7 +17323,7 @@ cascade_animation_shape(
 			return NULL;
 		for (index = 0; index < a->point_count && ok; index++) {
 			for (axis = 0; axis < 2 && ok; axis++)
-				ok = cascade_length_mix(&a->points[index][axis], &b->points[index][axis], share, 0, &points[index][axis]);
+				ok = cascade_animation_shape_length(&a->points[index][axis], &b->points[index][axis], share, add, 0, &points[index][axis]);
 		}
 		shape.points = ok ? cascade_keep(engine, points, a->point_count * sizeof(*points)) : NULL;
 		free(points);
@@ -17304,6 +17350,7 @@ cascade_animation_mix(
 	float share,
 	struct css_style *style)
 {
+	struct css_length edges[4];
 	struct css_length *length;
 	struct css_length *a;
 	struct css_length *b;
@@ -17410,6 +17457,22 @@ cascade_animation_mix(
 		return cascade_animation_shadows(intern, from, to, share, style);
 	case CSS_PROP_TEXT_SHADOW:
 		return cascade_animation_text_shadow(from, to, share, style);
+	case CSS_PROP_CLIP:
+		/* rect()'s edges each mix; an edge that is auto only with auto, and rect() not with auto. */
+		if (!from->clip_rect || !to->clip_rect)
+			return 0;
+		for (index = 0; index < 4; index++) {
+			if (from->clip_edges[index].unit == CSS_UNIT_AUTO || to->clip_edges[index].unit == CSS_UNIT_AUTO) {
+				if (from->clip_edges[index].unit != to->clip_edges[index].unit)
+					return 0;
+				edges[index] = from->clip_edges[index];
+			} else if (!cascade_length_mix(&from->clip_edges[index], &to->clip_edges[index], share, 0, &edges[index])) {
+				return 0;
+			}
+		}
+		style->clip_rect = 1;
+		memcpy(style->clip_edges, edges, sizeof(style->clip_edges));
+		return 1;
 	case CSS_PROP_ROTATE_X:
 		turns_a = (from->transform_own & CSS_OWN_ROTATE) != 0;
 		turns_b = (to->transform_own & CSS_OWN_ROTATE) != 0;
@@ -17825,21 +17888,21 @@ cascade_animation_others(
 			if (from_frame != NULL) {
 				(void)cascade_animation_group_frame(engine, &work[0], parent, from_frame, group, 1);
 				if (cascade_animation_composite(animation, from_frame) != 0)
-					cascade_animation_compose(group, style, &work[0]);
+					cascade_animation_compose(engine, group, style, &work[0]);
 			}
 			if (to_frame != NULL) {
 				(void)cascade_animation_group_frame(engine, &work[1], parent, to_frame, group, 1);
 				if (cascade_animation_composite(animation, to_frame) != 0)
-					cascade_animation_compose(group, style, &work[1]);
+					cascade_animation_compose(engine, group, style, &work[1]);
 			}
 			/* A basic shape of clip-path or shape-outside mixes into one the engine keeps. */
 			if (group == CSS_PROP_CLIP_PATH && work[0].clip_url == NULL && work[1].clip_url == NULL &&
-			    (shape = cascade_animation_shape(engine, work[0].clip_shape, work[1].clip_shape, share)) != NULL) {
+			    (shape = cascade_animation_shape(engine, work[0].clip_shape, work[1].clip_shape, share, 0)) != NULL) {
 				style->clip_shape = shape;
 				style->clip_url = NULL;
 				continue;
 			}
-			if (group == CSS_PROP_SHAPE_OUTSIDE && (shape = cascade_animation_shape(engine, work[0].shape_outside, work[1].shape_outside, share)) != NULL) {
+			if (group == CSS_PROP_SHAPE_OUTSIDE && (shape = cascade_animation_shape(engine, work[0].shape_outside, work[1].shape_outside, share, 0)) != NULL) {
 				style->shape_outside = shape;
 				continue;
 			}
