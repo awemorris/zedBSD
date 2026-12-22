@@ -3339,13 +3339,20 @@ list_fragment(
 		}
 	}
 
-	/* Sets each character's glyph at the pen, which moves by the advances the layout measured and the letter-spacing between clusters. */
+	/*
+	 * Sets each character's glyph at the pen, which moves by the advances
+	 * the layout measured and the letter-spacing between clusters.  A
+	 * fragment with a character whose web face is still loading in its
+	 * block period takes its place without showing (its underline still
+	 * runs); the fragments whose characters have their faces show.
+	 */
 	letter = layout_letter_spacing(fragment->box->style);
 	memset(&cluster, 0, sizeof(cluster));
 	count = 0;
 	pen = 0;
 	position = 0;
 	ligature_end = 0;
+	hidden = 0;
 	while (position < fragment->length) {
 		used = wb_utf16_decode(fragment->text + position, fragment->length - position, &code_point);
 		inside = position < ligature_end;
@@ -3389,6 +3396,8 @@ list_fragment(
 		glyphs[count].x = pen;
 		count++;
 		pen += (layout_unit)glyph.advance_units;
+		if (!hidden && glyph.waiting != 0)
+			hidden = text_glyph_hidden(walk->text, &glyph);
 	}
 
 	/* The text item, faded by the inline boxes around it (the block's own opacity fades it with the block). */
@@ -3402,9 +3411,6 @@ list_fragment(
 	item.glyphs = glyphs;
 	item.glyph_count = count;
 	opacity = list_inline_opacity(fragment->box);
-
-	/* Text whose web font is still loading in its block period takes its place without showing (its underline still runs). */
-	hidden = text_font_hidden(walk->text, &fragment->font);
 
 	/* The backgrounds cut to text that reach it go under its shadow. */
 	if (walk->fills != NULL && !hidden)
