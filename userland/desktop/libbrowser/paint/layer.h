@@ -75,11 +75,12 @@
 
 /*
  * The most quads a frame holds, six vertices each: a composition for each
- * picture the frame draws (at most PAINT_GPU_LAYERS_FRAME), and the quads of
- * the passes of the filters (LAYER_STAGE_QUADS_MAX).
+ * picture the frame draws (at most PAINT_GPU_LAYERS_FRAME) and a copy for each
+ * that blends inside a picture (as many), and the quads of the passes of the
+ * filters (LAYER_STAGE_QUADS_MAX).
  */
 #define LAYER_STAGE_QUADS_MAX	160U
-#define LAYER_QUADS_MAX		(PAINT_GPU_LAYERS_FRAME + LAYER_STAGE_QUADS_MAX)
+#define LAYER_QUADS_MAX		(2U * PAINT_GPU_LAYERS_FRAME + LAYER_STAGE_QUADS_MAX)
 
 /* The most pictures a frame's filters take for their passes (between a group's own picture and its result). */
 #define LAYER_TEMPS_FRAME	128U
@@ -92,14 +93,19 @@
  * drawn: a range of instances, a hole (an instance written as it is, over what
  * is under it), the composition of a group's picture (a job), a backdrop
  * filter (a job too): the drawing so far is copied out, filtered, and drawn
- * over itself again, and a range of one or more instances drawn from an
- * image's own texture.
+ * over itself again, a range of one or more instances drawn from an
+ * image's own texture, and the composition of a group's picture that blends
+ * with what is under it (a job): the drawing so far is read from a copy (in
+ * the page the frame is divided there and the part under the picture copied
+ * out; in a picture the drawing goes on in another picture that starts as a
+ * copy of it).
  */
 #define GPU_COMMAND_RANGE	0
 #define GPU_COMMAND_HOLE	1
 #define GPU_COMMAND_LAYER	2
 #define GPU_COMMAND_BACKDROP	3
 #define GPU_COMMAND_IMAGE	4
+#define GPU_COMMAND_BLEND	5
 
 /*
  * One command: a range is count instances from the instance first; a hole is
@@ -186,6 +192,17 @@ struct paint_gpu_stage {
  * are recorded where the frame is divided, not with the pictures'.  A picture
  * of the backdrop kept from an earlier frame is cached: the frame is not
  * divided there, and the picture is composed like a group's.
+ *
+ * A group that blends with what is under it (blend, a paint_item blend
+ * number) is composed through a pipeline of its own: plus-lighter adds the
+ * picture to the target, and the other modes read the pixels under it from
+ * the picture under, whose texel 0 is at under_x and under_y in the parent's
+ * pixels.  In the page, under is a picture the part grab of the target is
+ * copied into where the frame is divided; in a picture, it is the picture the
+ * parent's drawing was in so far, and the drawing goes on in next, which is
+ * first a copy of it (the quad copy_quad, over the parent's size
+ * parent_width by parent_height).  A picture whose drawing passes through such
+ * pictures (chained) starts in first, and the last of them is its source.
  */
 struct paint_gpu_job {
 	size_t layer;
@@ -222,6 +239,17 @@ struct paint_gpu_job {
 	size_t group_end;
 	/* The edges of the parent's clip in pixels (left, top, right, bottom), cut by the shader; all 0 for none. */
 	float edges[4];
+	/* How it blends with what is under it, and the pictures it reads and leaves (see above). */
+	int blend;
+	size_t under;
+	size_t next;
+	int under_x;
+	int under_y;
+	uint32_t parent_width;
+	uint32_t parent_height;
+	size_t copy_quad;
+	int chained;
+	size_t first;
 };
 
 /*
@@ -297,6 +325,9 @@ struct paint_gpu_layers {
 	/* A picture composed over its parent, and one axis of a blur of a picture into another. */
 	VkPipeline composite;
 	VkPipeline blur;
+	/* A picture added to its parent (plus-lighter), and one blended with a copy of what is under it (none when they could not be made). */
+	VkPipeline plus;
+	VkPipeline mix;
 	/* One box of a backdrop's blur, mirroring the pixels at the edges of the region (none when it could not be made). */
 	VkPipeline mirror;
 	/* The pictures can be copied into (a backdrop's pixels are). */
@@ -337,11 +368,12 @@ void layer_job_release(struct paint_gpu_job *job);
 int layer_backdrop_ready(const struct paint_gpu *gpu);
 int layer_backdrop(struct paint_gpu *gpu, struct paint_gpu_job *job, const struct css_filter *filters, int count, uint32_t width, uint32_t height, uint64_t key);
 void layer_record_backdrop(struct paint_gpu *gpu, VkCommandBuffer commands, size_t job);
+int layer_blend_ready(const struct paint_gpu *gpu, int blend);
 
 /* The renderer's helpers the layers share (vulkan.c). */
 VkResult paint_gpu_memory(VkPhysicalDevice physical, VkDevice device, const VkMemoryRequirements *requirements, VkMemoryPropertyFlags wanted, VkDeviceMemory *memory, const char **operation);
 VkResult paint_gpu_module(struct paint_gpu *gpu, const uint32_t *code, size_t size, VkShaderModule *module);
 void paint_gpu_dependencies(VkSubpassDependency *dependencies);
-void paint_gpu_commands_record(struct paint_gpu *gpu, VkCommandBuffer commands, const struct wb_vector *list, VkExtent2D extent);
+size_t paint_gpu_commands_record(struct paint_gpu *gpu, VkCommandBuffer commands, const struct wb_vector *list, size_t first, VkExtent2D extent);
 
 #endif

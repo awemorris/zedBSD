@@ -20,7 +20,11 @@
  * (the same with a blend that keeps the target by one minus the hole's
  * alpha), so the instances around it are drawn in calls of their own.  A
  * turned or filtered group is drawn in a picture of its own, filtered by
- * passes over pictures, and composed over its parent.  A backdrop filter of
+ * passes over pictures, and composed over its parent.  So is a group that
+ * blends with what is under it, and the stacking context it blends within
+ * (drawn over nothing): plus-lighter adds the picture, and another mode reads
+ * a copy of the drawing under it (the page's frame is divided there, as for a
+ * backdrop; a picture's drawing goes on in another picture).  A backdrop filter of
  * the page divides the frame: the pixels drawn so far are copied out of the
  * target, filtered in pictures and drawn over themselves again.  A group that
  * holds a backdrop filter, and a backdrop that cannot be drawn so (the target
@@ -237,6 +241,7 @@ static VkResult gpu_pass(struct paint_gpu *gpu, VkImageLayout final_layout);
 static VkResult gpu_pass_make(struct paint_gpu *gpu, VkAttachmentLoadOp load, VkImageLayout initial, VkImageLayout final_layout, VkRenderPass *pass);
 static void gpu_pass_split(struct paint_gpu *gpu, VkImageLayout final_layout);
 static size_t gpu_commands_run(struct paint_gpu *gpu, VkCommandBuffer commands, const struct wb_vector *list, size_t first, VkExtent2D extent);
+static void gpu_level_chain(struct paint_gpu *gpu, struct gpu_level *level);
 static int gpu_region(const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, VkExtent2D extent, int *first_x, int *first_y, int *width, int *height);
 static int gpu_stage_backdrop(struct gpu_stager *stager, const struct paint_item *item, layout_unit item_scroll, const struct paint_clip *clip, int *outcome);
 static int gpu_span_away(const struct paint_list *list, const struct paint_span *span, const struct paint_scroll *scroll, float first, float last);
@@ -2078,9 +2083,14 @@ gpu_group_holds_backdrop(
 	return 0;
 }
 
-/* Reports whether a group blends with what is under it or holds one that does (a picture is composed over the page as it is: the CPU renderer draws the group instead). */
+/*
+ * Reports whether a group of the page blends with what is under it, or holds one that does, in a way the device cannot
+ * compose (the CPU renderer draws the group instead): a mode without its pipeline, or a group of the page itself that
+ * blends by a mode that reads the pixels under it when the target cannot be copied out of.
+ */
 static int
 gpu_group_holds_blend(
+	const struct paint_gpu *gpu,
 	const struct paint_list *list,
 	size_t start,
 	size_t end)
@@ -2090,7 +2100,11 @@ gpu_group_holds_blend(
 
 	for (index = start; index < end && index < list->items.count; index++) {
 		item = wb_vector_at(&list->items, index);
-		if (item->kind == PAINT_GROUP && (item->blend != 0 || item->isolate))
+		if (item->kind != PAINT_GROUP || item->blend == 0)
+			continue;
+		if (!layer_blend_ready(gpu, item->blend))
+			return 1;
+		if (index == start && item->blend != PAINT_BLEND_PLUS_LIGHTER && (!gpu->target_copy || gpu->split_first == VK_NULL_HANDLE))
 			return 1;
 	}
 	return 0;
@@ -2224,8 +2238,10 @@ gpu_level_compose(
 		return error;
 	}
 
-	/* The parent composes it (or, for a backdrop, divides its drawing and filters what is drawn) at this point. */
+	/* The parent composes it (or, for a backdrop, divides its drawing and filters what is drawn; for a blend, reads its drawing so far) at this point. */
 	command.kind = job->backdrop && !job->cached ? GPU_COMMAND_BACKDROP : GPU_COMMAND_LAYER;
+	if (job->blend > PAINT_BLEND_PLUS_LIGHTER)
+		command.kind = GPU_COMMAND_BLEND;
 	command.first = gpu->jobs.count - 1U;
 	command.count = 1U;
 	error = wb_vector_push(parent->commands, &command);
@@ -2235,6 +2251,55 @@ gpu_level_compose(
 	/* What the parent stages next is a range of its own again, after the instances of the picture. */
 	parent->range = gpu->staged.count;
 	return 0;
+}
+
+/*
+ * Gives the groups composed in a picture that blend by a mode that reads the picture's drawing so far the pictures they
+ * read and leave: the drawing starts in a picture of the passes' and goes on in another after each such group, the last
+ * being the picture's own (its source).  A group no picture is left for is composed as a normal one, and counted.
+ */
+static void
+gpu_level_chain(
+	struct paint_gpu *gpu,
+	struct gpu_level *level)
+{
+	struct paint_gpu_command *command;
+	struct paint_gpu_job *blended;
+	struct paint_gpu_job *previous;
+	size_t picture;
+	size_t index;
+
+	previous = NULL;
+	for (index = 0; index < level->job.commands.count; index++) {
+		command = wb_vector_at(&level->job.commands, index);
+		if (command->kind != GPU_COMMAND_BLEND)
+			continue;
+		blended = wb_vector_at(&gpu->jobs, command->first);
+		if (layer_take_temp(gpu, level->job.width, level->job.height, &picture) != 0) {
+			wb_stats_add(WB_STAT_GPU_GROUP_DROPPED_COUNT, 1);
+			blended->blend = 0;
+			command->kind = GPU_COMMAND_LAYER;
+			continue;
+		}
+
+		/* The drawing so far is in the picture the last blend left, or (for the first) in the one taken now. */
+		if (previous == NULL) {
+			level->job.chained = 1;
+			level->job.first = picture;
+		} else {
+			previous->next = picture;
+		}
+		blended->under = picture;
+		blended->under_x = 0;
+		blended->under_y = 0;
+		blended->parent_width = level->job.width;
+		blended->parent_height = level->job.height;
+		previous = blended;
+	}
+
+	/* The last goes on in the picture's own. */
+	if (previous != NULL)
+		previous->next = level->job.source;
 }
 
 /* Ends the group drawn as a picture that was opened last: its drawing is complete, and its parent composes it. */
@@ -2253,6 +2318,9 @@ gpu_level_close(
 	error = gpu_level_flush(gpu, level);
 	if (error != 0)
 		return error;
+
+	/* The groups inside that blend with its drawing so far take the pictures the drawing goes on in. */
+	gpu_level_chain(gpu, level);
 
 	/* The picture is closed; its job goes to the frame's. */
 	stager->depth--;
@@ -2366,6 +2434,7 @@ gpu_stage_layer(
 	int text;
 	int cut;
 	int filtered;
+	int keep;
 	int error;
 	int k;
 
@@ -2395,6 +2464,9 @@ gpu_stage_layer(
 
 	/* The filters spread the group's pixels past its rectangle: it grows by how far, before it is mapped. */
 	filtered = gpu_group_filtered(group);
+
+	/* A group that must not be drawn flat: a filtered one, and one of the page that blends or isolates what it holds (the CPU renderer draws it). */
+	keep = filtered || (stager->depth == 0 && (group->blend != 0 || group->isolate));
 	grow_left = 0;
 	grow_top = 0;
 	grow_right = 0;
@@ -2465,7 +2537,7 @@ gpu_stage_layer(
 
 	/* A picture inside pictures this deep is not made: the group is drawn as it is, or (its filters would be lost) not at all. */
 	if (stager->depth >= PAINT_GPU_LAYER_DEPTH) {
-		gpu_layer_fallback(stager, filtered, outcome);
+		gpu_layer_fallback(stager, keep, outcome);
 		return 0;
 	}
 
@@ -2538,7 +2610,7 @@ retry:
 
 		/* Still larger than a picture can be: the group is drawn as it is, or (its filters would be lost) not at all. */
 		if (width > (int)PAINT_GPU_LAYER_EDGE || height > (int)PAINT_GPU_LAYER_EDGE) {
-			gpu_layer_fallback(stager, filtered, outcome);
+			gpu_layer_fallback(stager, keep, outcome);
 			return 0;
 		}
 	}
@@ -2573,7 +2645,7 @@ retry:
 
 		/* No picture is to be had (none room, or pictures are off): the group is drawn as it is, or (its filters would be lost) not at all.  The frame is not drawn again from its record, as a later frame may have the room. */
 		gpu->replay_blocked = 1;
-		gpu_layer_fallback(stager, filtered, outcome);
+		gpu_layer_fallback(stager, keep, outcome);
 		return 0;
 	}
 
@@ -2616,6 +2688,29 @@ retry:
 	job.edges[2] = clip->right;
 	job.edges[3] = clip->bottom;
 
+	/*
+	 * How it blends with what is under it.  In the page, a mode that reads the pixels under it copies them out where
+	 * the frame is divided, into a picture of the part it covers; in a picture, the picture's closing gives it the
+	 * pictures it reads and leaves.
+	 */
+	job.blend = group->blend;
+	if (group->blend > PAINT_BLEND_PLUS_LIGHTER && stager->depth == 0) {
+		if (layer_take_temp(gpu, (uint32_t)(bounds_right - bounds_x), (uint32_t)(bounds_bottom - bounds_y), &job.under) != 0) {
+			layer_job_release(&job);
+			layer_give_back(gpu, layer);
+			gpu->replay_blocked = 1;
+			gpu_layer_fallback(stager, 1, outcome);
+			return 0;
+		}
+		job.under_x = bounds_x;
+		job.under_y = bounds_y;
+		job.grab[0] = bounds_x;
+		job.grab[1] = bounds_y;
+		job.grab[2] = bounds_right - bounds_x;
+		job.grab[3] = bounds_bottom - bounds_y;
+		gpu->replay_blocked = 1;
+	}
+
 	/* The passes of its filters, and the pictures they use. */
 	if (filtered) {
 		error = layer_filters(gpu, &job, group->filters, group->filter_count, group->transformed);
@@ -2623,7 +2718,9 @@ retry:
 			/* The filters cannot be made: the pictures it took are given back, and the group is drawn another way. */
 			layer_job_release(&job);
 			layer_give_back(gpu, layer);
-			gpu_layer_fallback(stager, filtered, outcome);
+			if (job.blend > PAINT_BLEND_PLUS_LIGHTER && stager->depth == 0)
+				layer_give_back(gpu, job.under);
+			gpu_layer_fallback(stager, keep, outcome);
 			return 0;
 		}
 	}
@@ -2782,7 +2879,7 @@ gpu_backdrop_key(
 		command = wb_vector_at(commands, index);
 
 		/* A picture composed there: what makes it and where it is composed. */
-		if (command->kind == GPU_COMMAND_LAYER || command->kind == GPU_COMMAND_BACKDROP) {
+		if (command->kind == GPU_COMMAND_LAYER || command->kind == GPU_COMMAND_BACKDROP || command->kind == GPU_COMMAND_BLEND) {
 			job = wb_vector_at(&gpu->jobs, command->first);
 			if (!gpu_backdrop_meets((float)job->scissor[0], (float)job->scissor[1], (float)job->scissor[2], (float)job->scissor[3], grab))
 				continue;
@@ -2815,6 +2912,7 @@ gpu_backdrop_key(
 			if (job->functions > 0)
 				hash = layer_key_mix(hash, gpu->layers->uniform_map + job->block / sizeof(float), (size_t)job->functions * LAYER_FUNCTION_FLOATS * sizeof(float));
 			hash = layer_key_mix(hash, &job->backdrop, sizeof(job->backdrop));
+			hash = layer_key_mix(hash, &job->blend, sizeof(job->blend));
 
 			/* A backdrop's composition adds the part it covers, its opacity and its shape. */
 			if (job->backdrop) {
@@ -3123,14 +3221,14 @@ gpu_stage(
 		 * holds a video a layer shows (the layer is a hole in the page, which a picture cannot make), or that has no
 		 * room for a picture, is only its items.  A group of the page that holds a backdrop filter, or that is masked, is drawn apart by
 		 * the CPU renderer, which draws the page up to the backdrop inside it: a picture cannot.  So is a filtered group of
- * the page that no picture can be had for.
+		 * the page that no picture can be had for, and one that blends in a way the device cannot compose.
 		 */
 		if (item->kind == PAINT_GROUP) {
 			if (!paint_group_draws(used))
 				continue;
 			end = paint_group_end(list, index, list->items.count);
 			whole = end;
-			apart = stager.depth == 0 && (used->masked || gpu_group_holds_backdrop(list, index, end + 1) || gpu_group_holds_blend(list, index, end + 1));
+			apart = stager.depth == 0 && (used->masked || gpu_group_holds_backdrop(list, index, end + 1) || gpu_group_holds_blend(gpu, list, index, end + 1));
 
 			/* Inside a picture a masked group is drawn without its mask. */
 			if (used->masked && stager.depth > 0)
@@ -4655,24 +4753,19 @@ gpu_bind(
 /*
  * Records the commands of a drawing of an extent into a render pass that is begun, in order: the instances between
  * the holes are blended, each hole is written as it is, and a picture is composed (which leaves the renderer's
- * pipeline unbound, so it is bound again after).  A backdrop filter divides a frame and is not drawn here: the
- * pictures' own drawings hold none.
+ * pipeline unbound, so it is bound again after), from the command at first up to the next backdrop filter or group
+ * that blends with the drawing so far, which the caller draws (a backdrop divides the page's frame; the pictures' own
+ * drawings hold none).  Returns the index of that command, or the number of commands when it ran to the end.
  */
-void
+size_t
 paint_gpu_commands_record(
 	struct paint_gpu *gpu,
 	VkCommandBuffer commands,
 	const struct wb_vector *list,
+	size_t first,
 	VkExtent2D extent)
 {
-	size_t first;
-
-	/* Up to each backdrop, which is left out, and on from the command after it. */
-	first = 0;
-	while (first < list->count) {
-		first = gpu_commands_run(gpu, commands, list, first, extent);
-		first++;
-	}
+	return gpu_commands_run(gpu, commands, list, first, extent);
 }
 
 /*
@@ -4700,7 +4793,7 @@ gpu_commands_run(
 	gpu_bind(gpu, commands, extent);
 	for (index = first; index < list->count; index++) {
 		command = wb_vector_at(list, index);
-		if (command->kind == GPU_COMMAND_BACKDROP)
+		if (command->kind == GPU_COMMAND_BACKDROP || command->kind == GPU_COMMAND_BLEND)
 			return index;
 		if (command->kind == GPU_COMMAND_RANGE) {
 			vkCmdDraw(commands, GPU_CORNERS, (uint32_t)command->count, 0U, (uint32_t)command->first);
@@ -4779,7 +4872,8 @@ gpu_record(
 	/* A backdrop filter divides the frame: one pass up to it, and another from it (after its pixels are copied out and filtered). */
 	backdrops = 0;
 	for (index = 0; index < gpu->commands.count; index++) {
-		if (((const struct paint_gpu_command *)wb_vector_at(&gpu->commands, index))->kind == GPU_COMMAND_BACKDROP)
+		if (((const struct paint_gpu_command *)wb_vector_at(&gpu->commands, index))->kind == GPU_COMMAND_BACKDROP ||
+		    ((const struct paint_gpu_command *)wb_vector_at(&gpu->commands, index))->kind == GPU_COMMAND_BLEND)
 			backdrops++;
 	}
 	index = 0;

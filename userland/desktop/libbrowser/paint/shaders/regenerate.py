@@ -15,7 +15,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 SHADERS = [("display.vert", "paint_display_vert"), ("display.frag", "paint_display_frag"),
            ("composite.vert", "paint_composite_vert"), ("composite.frag", "paint_composite_frag"),
            ("blur.frag", "paint_blur_frag"),
-           ("mirror.frag", "paint_mirror_frag")]
+           ("mirror.frag", "paint_mirror_frag"), ("blend.frag", "paint_blend_frag")]
 
 
 def compile_shader(source):
