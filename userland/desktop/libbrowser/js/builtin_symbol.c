@@ -288,7 +288,7 @@ js_builtin_install_tags(
 		/* Reads only the constructor or namespace's own global binding. */
 		found = vm_object_get_own(realm->global, key, &property);
 		if (found < 0)
-			return -found;
+			return vm_lookup_status(found);
 
 		/* A missing descriptor follows the absence path after errors have been excluded. */
 		if (!found)
@@ -337,7 +337,7 @@ js_builtin_install_tags(
 		/* Reads only the constructor or namespace's own global binding. */
 		found = vm_object_get_own(realm->global, key, &property);
 		if (found < 0)
-			return -found;
+			return vm_lookup_status(found);
 
 		/* A missing descriptor follows the absence path after errors have been excluded. */
 		if (!found)
@@ -429,7 +429,7 @@ symbol_for(
 	registry = realm->intrinsics[VM_INTRINSIC_SYMBOL_REGISTRY];
 	found = vm_object_get_own(registry, key, &property);
 	if (found < 0)
-		return -found;
+		return vm_lookup_status(found);
 
 	/* Present descriptors retain their ordinary accessor and attribute rules. */
 	if (found) {

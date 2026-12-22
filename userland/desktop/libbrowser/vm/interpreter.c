@@ -66,8 +66,9 @@
  */
 #define FRAME_WORD_TAG		VM_VALUE_INT32_TAG
 
-/* How many times the interpreter may be entered from C at once. */
+/* How many times the interpreter may be entered from C at once, and how many more while the realm has its headroom (vm_realm_headroom). */
 #define INTERPRETER_DEPTH_MAX	256U
+#define INTERPRETER_DEPTH_RESERVE	16U
 
 /* The words of a call or construct instruction (the opcode and five operands). */
 #define INTERPRETER_CALL_WORDS	6U
@@ -109,6 +110,7 @@ struct interpreter {
 
 static int interpreter_push(struct vm_realm *realm, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, uint32_t caller, uint32_t return_pc, uint64_t result_slot, vm_value new_target, uint32_t *base);
 static int interpreter_materialize(struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, vm_value new_target);
+static int interpreter_depth_full(const struct vm_realm *realm);
 static void interpreter_materialize_trace(struct vm_heap *heap, void *context);
 static int interpreter_arguments(struct vm_realm *realm, struct vm_function *function, const vm_value *args, unsigned count, vm_value *arguments);
 static int interpreter_enter(struct vm_realm *realm, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, uint64_t result_slot, vm_value new_target, struct interpreter *run);
@@ -416,7 +418,7 @@ vm_interpret_resume(
 	/* Too many entries from C, or a frame that does not fit, is a stack overflow for the script. */
 	code = generator->function->code;
 	size = FRAME_HEADER + code->register_count;
-	if (realm->depth >= INTERPRETER_DEPTH_MAX || size > realm->stack_capacity - realm->stack_top) {
+	if (interpreter_depth_full(realm) || size > realm->stack_capacity - realm->stack_top) {
 		status = vm_throw_range_error(realm, "Maximum call stack size exceeded");
 		return status;
 	}
@@ -715,7 +717,7 @@ interpreter_enter(
 	vm_borrower_entry();
 
 	/* Too many entries from C is a stack overflow for the script. */
-	if (realm->depth >= INTERPRETER_DEPTH_MAX) {
+	if (interpreter_depth_full(realm)) {
 		status = vm_throw_range_error(realm, "Maximum call stack size exceeded");
 		return status;
 	}
@@ -835,6 +837,20 @@ interpreter_push(
 
 	/* Succeeded: the frame is pushed. */
 	return 0;
+}
+
+/* Tells whether the interpreter is entered from C as often as it may be (a few times more while the realm has its headroom). */
+static int
+interpreter_depth_full(
+	const struct vm_realm *realm)
+{
+	unsigned most;
+
+	/* The limit, raised while the realm has the room kept back from scripts. */
+	most = INTERPRETER_DEPTH_MAX;
+	if (realm->headroom)
+		most += INTERPRETER_DEPTH_RESERVE;
+	return realm->depth >= most;
 }
 
 /* What a stub's compile keeps alive for the caller: the this, new.target and the arguments, which only the caller holds. */

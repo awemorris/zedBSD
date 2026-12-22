@@ -20,9 +20,23 @@
  *     spread, for-in, JSON.stringify, Object.getOwnPropertyNames) make
  *     nothing; a read and Object.getOwnPropertyDescriptor make the value
  *     once, and the descriptor is a data property {w, !e, c}.
- *   - delete, vm_object_order_keys (the order, a fill, a key given twice),
- *     a realm with no maker (undefined) and a maker that fails (the read
- *     fails, the slot stays lazy and the next read makes it).
+ *   - delete, vm_object_order_keys (the order, a fill, a key given twice,
+ *     and EINVAL for an index key or an array), a realm with no maker
+ *     (undefined) and a maker that fails (the read fails, the slot stays
+ *     lazy and the next read makes it).
+ *   - A maker that reads another lazy name makes it first; one that reads
+ *     its own name fails with ELOOP instead of recurring without a bound.
+ *   - A maker that throws (VM_THROWN): the read throws its exception, which
+ *     a script catches (also under typeof), the slot stays lazy and the
+ *     next read makes the value; one that reports VM_TERMINATED ends the
+ *     run.  The realm's headroom is given back after each.
+ *   - A maker that runs script with a large frame (as the built-ins written
+ *     in the language do) makes the value even when the script that reads
+ *     it used up the VM stack: the read takes the room kept back.
+ *
+ * The collector's stack base is a local of main, which calls the checks
+ * through a pointer (never inlined), so every value the checks keep in
+ * locals is on the scanned stack, also with VM_GC_MOVE and VM_GC_YOUNG.
  *
  *   browser-lazy-global-host-test
  *
@@ -48,7 +62,11 @@
 #define LAZY_THREE	3U
 #define LAZY_FOUR	4U
 #define LAZY_FIVE	5U
-#define LAZY_COUNT	6U
+#define LAZY_LOOP	6U
+#define LAZY_NEST	7U
+#define LAZY_THROW	8U
+#define LAZY_DEEP	9U
+#define LAZY_COUNT	10U
 
 /* The attributes of a lazy name: an interface object's (writable, configurable, not enumerable). */
 #define LAZY_ATTRIBUTES	(VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE)
@@ -63,6 +81,9 @@ static unsigned made[2][LAZY_COUNT];
 /* A number the maker fails to make (ENOMEM) while it is set. */
 static uint32_t failing = UINT32_MAX;
 
+/* What LAZY_THROW's maker reports while it is not 0 (VM_THROWN, after throwing a TypeError, or VM_TERMINATED). */
+static int throwing;
+
 /* The key the heap keeps the shared script's code under. */
 static const char kept_key;
 
@@ -72,6 +93,12 @@ static int test_run(struct vm_realm *realm, const char *text, vm_value *result);
 static vm_value test_slot(struct vm_realm *realm, const char *name);
 static void test_check(int ok, const char *what);
 static int test_define_lazy(struct vm_realm *realm, const char *name, uint32_t number);
+static int test_read_global(struct vm_realm *realm, const char *name);
+static int test_make_deep(struct vm_realm *realm, vm_value *value);
+static int test_main(int *stack_base);
+
+/* The checks, called through a pointer so that they never share main's frame. */
+static int (*volatile test_entry)(int *stack_base) = test_main;
 
 /* Counts a check, and reports it when it failed. */
 static void
@@ -100,7 +127,10 @@ test_realm_index(
 
 /*
  * The realms' maker: a new object whose n is the realm's index times 100
- * plus the number, counted; ENOMEM for the failing number.
+ * plus the number, counted; ENOMEM for the failing number.  LAZY_LOOP's
+ * maker first reads its own name (LazyLoop) and LAZY_NEST's another lazy
+ * name (LazyInner), and fails as that read fails.  LAZY_THROW's reports
+ * what throwing says while it is set.
  */
 static int
 test_make(
@@ -118,6 +148,17 @@ test_make(
 		return EINVAL;
 	if (number == failing)
 		return ENOMEM;
+	if (number == LAZY_THROW && throwing == VM_THROWN)
+		return vm_throw_type_error(realm, "the maker threw");
+	if (number == LAZY_THROW && throwing != 0)
+		return throwing;
+	if (number == LAZY_DEEP)
+		return test_make_deep(realm, value);
+	if (number == LAZY_LOOP || number == LAZY_NEST) {
+		error = test_read_global(realm, number == LAZY_LOOP ? "LazyLoop" : "LazyInner");
+		if (error != 0)
+			return error;
+	}
 	object = vm_object_create(realm->heap, realm->object_prototype);
 	if (object == NULL)
 		return ENOMEM;
@@ -129,6 +170,41 @@ test_make(
 	if (error != 0)
 		return error;
 	made[index][number]++;
+	return 0;
+}
+
+/*
+ * LAZY_DEEP's maker: runs a script whose function has a frame of some 300
+ * registers, which gives an object whose n is 9 (the realm's index is not
+ * looked at); counted.
+ */
+static int
+test_make_deep(
+	struct vm_realm *realm,
+	vm_value *value)
+{
+	struct vm_string *source;
+	char text[4096];
+	size_t used;
+	unsigned index;
+	int which;
+	int status;
+
+	/* (function () { var v0 = 0, ..., v299 = 0; return { n: 9 + v0 + v299 }; })() */
+	which = test_realm_index(realm);
+	used = (size_t)snprintf(text, sizeof(text), "(function () { var v0 = 0");
+	for (index = 1; index < 300U && used < sizeof(text) - 64U; index++)
+		used += (size_t)snprintf(text + used, sizeof(text) - used, ", v%u = 0", index);
+	snprintf(text + used, sizeof(text) - used, "; return { n: 9 + v0 + v299 }; })()");
+
+	/* Run as indirect eval code; a throw stays the realm's exception. */
+	source = vm_string_from_utf8(realm->heap, text, strlen(text));
+	if (source == NULL)
+		return ENOMEM;
+	status = js_builtin_evaluate(realm, source, 0, value);
+	if (status != 0)
+		return status;
+	made[which][LAZY_DEEP]++;
 	return 0;
 }
 
@@ -145,6 +221,25 @@ test_define_lazy(
 	if (key == VM_VALUE_EMPTY)
 		return ENOMEM;
 	return vm_object_define(realm->heap, realm->global, key, vm_value_lazy(number), LAZY_ATTRIBUTES);
+}
+
+/* Reads a realm's global object's own property of a name as the engine does (a lazy value is made): 0, or the status of the read. */
+static int
+test_read_global(
+	struct vm_realm *realm,
+	const char *name)
+{
+	struct vm_property property;
+	vm_value key;
+	int found;
+
+	key = vm_key_from_ascii(realm->heap, name);
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
+	found = vm_object_get_own(realm->global, key, &property);
+	if (found < 0)
+		return vm_lookup_status(found);
+	return found == 0 ? ENOENT : 0;
 }
 
 /* Runs a script as indirect eval code of a realm; 0 with its completion value, or its status (the exception is dropped). */
@@ -182,8 +277,19 @@ test_slot(
 	return *property.value;
 }
 
+/* Runs the checks with the collector's stack base below their frame; the exit status. */
 int
 main(void)
+{
+	int stack_base;
+
+	return test_entry(&stack_base);
+}
+
+/* The checks, on one heap whose stack base is the caller's local. */
+static int
+test_main(
+	int *stack_base)
 {
 	static const char shared_source[] =
 		"(function () { var v; for (var i = 0; i < 4; i++) v = LazyOne; return v; })()";
@@ -215,8 +321,9 @@ main(void)
 	vm_value second;
 	vm_value again;
 	vm_value result;
+	struct vm_object *array;
+	struct vm_shape *shape;
 	unsigned index;
-	int stack_base;
 	int status;
 
 	/* One heap, two realms with the built-ins and the same lazy names. */
@@ -225,7 +332,7 @@ main(void)
 		printf("FAIL heap: %d\nFAIL\n", status);
 		return 1;
 	}
-	vm_heap_set_stack_base(heap, &stack_base);
+	vm_heap_set_stack_base(heap, stack_base);
 	for (index = 0; index < 2U; index++) {
 		status = vm_realm_create_managed(heap, &realms[index]);
 		if (status == 0) {
@@ -319,6 +426,19 @@ main(void)
 	status = test_run(realms[1], "LazyThree.n === 103 && LazyOne.n === 101 && typeof Object === 'function'", &result);
 	test_check(status == 0 && result == VM_VALUE_TRUE && made[1][LAZY_THREE] == 1U, "the filled name is made at its first read");
 
+	/* Only named keys of an object that is no array are ordered. */
+	shape = realms[1]->global->shape;
+	keys[0] = vm_key_from_ascii(heap, "LazyIndex");
+	keys[1] = vm_key_from_ascii(heap, "0");
+	fill[0] = vm_value_lazy(LAZY_FOUR);
+	fill[1] = vm_value_lazy(LAZY_FOUR);
+	status = vm_object_order_keys(heap, realms[1]->global, keys, fill, attributes, 2);
+	test_check(status == EINVAL && realms[1]->global->shape == shape, "an index key is refused with EINVAL, the object as it was");
+	array = vm_array_create(heap, realms[1]->array_prototype);
+	shape = array != NULL ? array->shape : NULL;
+	status = array != NULL ? vm_object_order_keys(heap, array, keys, fill, attributes, 1) : ENOMEM;
+	test_check(status == EINVAL && array->shape == shape, "an array is refused with EINVAL, as it was");
+
 	/* A realm with no maker any more reads a lazy name as undefined. */
 	status = test_define_lazy(realms[0], "LazyFour", LAZY_FOUR);
 	realms[0]->lazy_make = NULL;
@@ -336,6 +456,57 @@ main(void)
 	failing = UINT32_MAX;
 	status = test_run(realms[0], "LazyFive.n === 5", &result);
 	test_check(status == 0 && result == VM_VALUE_TRUE && made[0][LAZY_FIVE] == 1U, "the next read makes LazyFive");
+
+	/* A maker reading another lazy name makes that one first. */
+	status = test_define_lazy(realms[0], "LazyInner", LAZY_THREE);
+	if (status == 0)
+		status = test_define_lazy(realms[0], "LazyNest", LAZY_NEST);
+	if (status == 0)
+		status = test_run(realms[0], "LazyNest.n === 7 && LazyInner.n === 3", &result);
+	test_check(status == 0 && result == VM_VALUE_TRUE && made[0][LAZY_NEST] == 1U && made[0][LAZY_THREE] == 1U,
+	    "a maker's read of another lazy name makes it first");
+
+	/* A maker reading its own name fails with ELOOP, once, and leaves the slot lazy. */
+	status = test_define_lazy(realms[0], "LazyLoop", LAZY_LOOP);
+	if (status == 0)
+		status = test_run(realms[0], "LazyLoop", &result);
+	test_check(status == ELOOP && vm_value_is_lazy(test_slot(realms[0], "LazyLoop")) && made[0][LAZY_LOOP] == 0U,
+	    "a maker reading its own name fails with ELOOP and leaves the slot lazy");
+	test_check(realms[0]->lazy_making == NULL && realms[1]->lazy_making == NULL, "no value is noted as being made afterwards");
+	status = test_run(realms[0], "LazyOne.n === 1", &result);
+	test_check(status == 0 && result == VM_VALUE_TRUE, "the realm reads on after the loop");
+
+	/* A maker that throws: the read throws a TypeError that a script catches, the slot stays lazy, and the next read makes the value. */
+	status = test_define_lazy(realms[0], "LazyThrow", LAZY_THROW);
+	test_check(status == 0, "LazyThrow is defined");
+	throwing = VM_THROWN;
+	status = test_run(realms[0],
+	    "(function () { var a = 0, b = 0;"
+	    " try { LazyThrow; } catch (e) { if (e instanceof TypeError && e.message === 'the maker threw') a = 1; }"
+	    " try { typeof LazyThrow; } catch (e) { if (e instanceof TypeError) b = 1; }"
+	    " return a === 1 && b === 1; })()", &result);
+	test_check(status == 0 && result == VM_VALUE_TRUE, "a maker's throw is an exception the script catches, also under typeof");
+	test_check(vm_value_is_lazy(test_slot(realms[0], "LazyThrow")) && made[0][LAZY_THROW] == 0U, "after the throw the slot is still lazy");
+	status = test_read_global(realms[0], "LazyThrow");
+	test_check(status == VM_THROWN && vm_value_is_object(realms[0]->exception), "a read from C reports VM_THROWN with the exception");
+	realms[0]->exception = VM_VALUE_UNDEFINED;
+	throwing = VM_TERMINATED;
+	status = test_run(realms[0], "(function () { try { LazyThrow; } catch (e) { return 1; } finally { return 2; } })()", &result);
+	test_check(status == VM_TERMINATED && vm_value_is_lazy(test_slot(realms[0], "LazyThrow")), "a maker's termination ends the run, no catch or finally");
+	test_check(realms[0]->headroom == 0 && realms[0]->lazy_making == NULL, "the headroom is given back after a failed make");
+	throwing = 0;
+	status = test_run(realms[0], "LazyThrow.n === 8 && typeof LazyThrow === 'object'", &result);
+	test_check(status == 0 && result == VM_VALUE_TRUE && made[0][LAZY_THROW] == 1U, "the next read makes LazyThrow");
+
+	/* A script that used up the VM stack still reads a name whose maker runs script with a large frame. */
+	status = test_define_lazy(realms[0], "LazyDeep", LAZY_DEEP);
+	if (status == 0)
+		status = test_run(realms[0],
+		    "(function () { var depth = 0, got = -1;"
+		    " function f(n) { try { return f(n + 1); } catch (e) { if (got === -1) { depth = n; try { got = LazyDeep.n; } catch (e2) { got = -2; } } return n; } }"
+		    " f(0); return depth > 1000 && got === 9; })()", &result);
+	test_check(status == 0 && result == VM_VALUE_TRUE && made[0][LAZY_DEEP] == 1U, "a read with the VM stack used up makes the value with the room kept back");
+	test_check(realms[0]->headroom == 0, "the headroom is given back after the make");
 
 	/* The realms and the heap are no longer needed. */
 	vm_heap_remove_root(heap, &roots[1]);

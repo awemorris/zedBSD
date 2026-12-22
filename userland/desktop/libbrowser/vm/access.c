@@ -1669,7 +1669,7 @@ vm_define_accessor(
 	setter_function = VM_VALUE_UNDEFINED;
 	found = vm_object_get_own(target, key, &property);
 	if (found < 0)
-		return -found;
+		return vm_lookup_status(found);
 
 	/* Present descriptors retain their ordinary accessor and attribute rules. */
 	if (found && (property.attributes & VM_PROPERTY_ACCESSOR) != 0U) {
@@ -1737,7 +1737,7 @@ vm_get_global(
 	/* A name the global object does not have. */
 	found = vm_object_find(realm->global, key, &property);
 	if (found < 0)
-		return -found;
+		return vm_lookup_status(found);
 
 	/* A missing descriptor follows the absence path after errors have been excluded. */
 	if (!found) {
@@ -1795,7 +1795,7 @@ vm_put_global(
 	if (strict) {
 		found = vm_object_find(realm->global, key, &property);
 		if (found < 0)
-			return -found;
+			return vm_lookup_status(found);
 
 		/* A missing descriptor follows the absence path after errors have been excluded. */
 		if (!found) {
@@ -1829,7 +1829,7 @@ vm_define_global_var(
 	/* A name the global object has keeps its value. */
 	found = vm_object_get_own(realm->global, key, &property);
 	if (found < 0)
-		return -found;
+		return vm_lookup_status(found);
 
 	/* Present descriptors retain their ordinary accessor and attribute rules. */
 	if (found)
@@ -1872,7 +1872,7 @@ vm_define_global_function(
 	attributes = VM_PROPERTY_WRITABLE | VM_PROPERTY_ENUMERABLE;
 	found = vm_object_get_own(realm->global, key, &property);
 	if (found < 0)
-		return -found;
+		return vm_lookup_status(found);
 
 	/* Present descriptors retain their ordinary accessor and attribute rules. */
 	if (found && (property.attributes & VM_PROPERTY_CONFIGURABLE) == 0U) {
@@ -2166,7 +2166,7 @@ vm_get_own_property(
 		present = vm_get_own_descriptor(object, key, descriptor);
 		status = 0;
 		if (present < 0) {
-			status = -present;
+			status = vm_lookup_status(present);
 		} else {
 			*found = present;
 		}
@@ -2321,7 +2321,7 @@ vm_define_ordinary_property(
 	*done = 0;
 	found = vm_get_own_descriptor(object, key, &current);
 	if (found < 0)
-		return -found;
+		return vm_lookup_status(found);
 
 	/* Array descriptor handling resolves the separate length metadata key. */
 	length_key = vm_common_key(realm->heap, VM_COMMON_KEY_LENGTH);
@@ -3207,7 +3207,7 @@ access_set_primitive(
 	if (prototype != NULL) {
 		found = vm_object_find(prototype, key, &property);
 		if (found < 0)
-			return -found;
+			return vm_lookup_status(found);
 	}
 
 	/* Present descriptors retain their ordinary accessor and attribute rules. */
@@ -3403,7 +3403,7 @@ access_define_length(
 	/* Conversion may change the array or make its length read-only; inspect the actual post-conversion descriptor. */
 	found = vm_get_own_descriptor(array, length_key, &latest);
 	if (found < 0)
-		return -found;
+		return vm_lookup_status(found);
 	if (!found)
 		return EINVAL;
 	current = &latest;
@@ -3936,7 +3936,7 @@ access_get_receiver(
 		/* Native ordinary descriptors cannot execute user script. */
 		found = vm_object_get_own(holder, key, &property);
 		if (found < 0)
-			return -found;
+			return vm_lookup_status(found);
 		if (found)
 			break;
 

@@ -1159,7 +1159,7 @@ environment_install_navigator(
 		return ENOMEM;
 	found = vm_object_get_own(prototype, key, &property);
 	if (found < 0)
-		return -found;
+		return vm_lookup_status(found);
 	if (found == 0)
 		return EINVAL;
 	constructor = *property.value;
@@ -3527,7 +3527,7 @@ environment_install_mark_fields(
 		/* Read the genuine accessor object without replacing its native getter identity. */
 		found = vm_object_get_own(prototype, key, &property);
 		if (found < 0)
-			return -found;
+			return vm_lookup_status(found);
 
 		/* A missing newly installed field indicates incomplete publication. */
 		if (found == 0)
@@ -3548,7 +3548,7 @@ environment_install_mark_fields(
 	/* Preserve the serializer installed from the actual native interface table. */
 	found = vm_object_get_own(prototype, key, &property);
 	if (found < 0)
-		return -found;
+		return vm_lookup_status(found);
 
 	/* An absent serializer cannot be exposed as a complete native interface. */
 	if (found == 0)
@@ -7872,7 +7872,7 @@ environment_performance_enumerate(
 		/* The just-installed method must exist as an own prototype property. */
 		found = vm_object_get_own(prototype, key, &property);
 		if (found < 0)
-			return -found;
+			return vm_lookup_status(found);
 
 		/* Missing native members make interface publication incomplete. */
 		if (found == 0)
@@ -7920,7 +7920,7 @@ environment_install_performance_observer(
 	/* Window interface installation already published this exact real constructor. */
 	found = vm_object_get_own(prototype, key, &property);
 	if (found < 0)
-		return -found;
+		return vm_lookup_status(found);
 
 	/* An absent native constructor cannot provide a working observer. */
 	if (found == 0)
