@@ -415,6 +415,8 @@ struct bind_window {
 	/* The window's time and the monotonic clock's reading in nanoseconds when it was last given (0: never, the time only moves when the page says so), and the last time the script was given. */
 	double base_now;
 	uint64_t base_ns;
+	/* Whether the window was told its time and so has fixed performance.timeOrigin. */
+	int origin_fixed;
 	double clock_seen;
 	/* What Date reads at the window's time 0, in milliseconds since 1970, once the page's clock goes apart from the system's (0: Date reads the system's clock). */
 	double clock_origin;

@@ -1446,6 +1446,29 @@ browser_view_document_height(
 }
 
 /*
+ * Reports a wait in milliseconds as a whole number of them, rounded up so a
+ * timer is not reached a little early and waited for again in a busy loop
+ * (a margin of a millionth of a millisecond absorbs the floating point's
+ * error).
+ */
+static int
+view_wait_ceil(
+	double wait)
+{
+	int ms;
+
+	/* Nothing left to wait for. */
+	if (wait <= 1e-6)
+		return 0;
+
+	/* Up to the next millisecond. */
+	ms = (int)wait;
+	if ((double)ms < wait - 1e-6)
+		ms++;
+	return ms;
+}
+
+/*
  * Reports how long the caller may wait before calling browser_view_process
  * for the page's own clock: its timers and a playing media's pictures (-1:
  * until the view's wake).  The network keeps its own time.
@@ -1457,6 +1480,7 @@ browser_view_timeout(
 	double due;
 	double page_now;
 	double wait;
+	int wait_ms;
 	int timeout;
 	int media;
 	int found;
@@ -1503,8 +1527,9 @@ browser_view_timeout(
 		wait = VIEW_WAIT_MAX;
 
 	/* The sooner of the two. */
-	if (timeout < 0 || (int)wait < timeout)
-		timeout = (int)wait;
+	wait_ms = view_wait_ceil(wait);
+	if (timeout < 0 || wait_ms < timeout)
+		timeout = wait_ms;
 	return timeout;
 }
 
@@ -7206,7 +7231,7 @@ view_parse_timeout(
 		wait = 0.0;
 	if (wait > VIEW_WAIT_MAX)
 		wait = VIEW_WAIT_MAX;
-	return (int)wait;
+	return view_wait_ceil(wait);
 }
 
 /*

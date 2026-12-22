@@ -505,26 +505,27 @@ bind_window_detach(
  * (the timers and the events' time stamps count from there).  The first
  * time it is told fixes performance.timeOrigin: the moment of the window's
  * time 0, so that the origin and the time read add up to Date's.  A frame
- * keeps its top-level window's origin, whose clock it shares.
+ * keeps its parent's origin, whose clock it shares.
  */
 void
 bind_window_set_time(
 	struct bind_window *window,
 	double now)
 {
-	struct bind_window *top;
+	struct bind_window *parent;
 
 	/* The time only moves forward. */
 	if (now > window->now)
 		window->now = now;
 
 	/* The first time told: the origin is what the system's clock read at the window's time 0. */
-	if (window->base_ns == 0) {
-		top = window_top(window);
-		if (top != NULL && top != window && top->base_ns != 0)
-			window->time_origin = top->time_origin;
+	if (!window->origin_fixed) {
+		parent = bind_window_frame_parent(window);
+		if (parent != NULL && parent->origin_fixed)
+			window->time_origin = parent->time_origin;
 		else
 			window->time_origin = (double)(wb_os_wall_ns() / (int64_t)WINDOW_CLOCK_GRAIN_NS - (int64_t)(window->now * 10.0 + 0.5)) / 10.0;
+		window->origin_fixed = 1;
 		bind_environment_rebase_timing(window);
 	}
 
@@ -599,7 +600,7 @@ bind_window_follow_page_clock(
 
 	/* The origin that keeps what Date reads now: performance.timeOrigin once the window was told its time. */
 	now = bind_window_current_time(window);
-	if (window->base_ns != 0 && window->time_origin != 0)
+	if (window->origin_fixed && window->time_origin != 0)
 		window->clock_origin = window->time_origin;
 	else
 		window->clock_origin = bind_epoch_milliseconds() - now;
