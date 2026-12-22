@@ -1539,7 +1539,11 @@ fonts_decode_later(
 	if (fonts_jobs_wake.handle == NULL)
 		error = wb_cond_init(&fonts_jobs_wake);
 
-	/* A thread for it when none waits (a failure matters only while none runs). */
+	/*
+	 * A thread for it when none waits (a failure matters only while none runs).  This holds for one thread only:
+	 * a thread woken and not yet running still counts as waiting, so with more threads allowed too few would start
+	 * (images.c compares the waiting threads with the queued jobs instead).
+	 */
 	if (error == 0 && fonts_idle == 0U && fonts_workers < FONTS_WORKERS) {
 		error = wb_thread_start("browser-font", 0, fonts_worker, NULL, &thread);
 		if (error == 0)

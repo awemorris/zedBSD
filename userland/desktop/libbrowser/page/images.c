@@ -36,12 +36,13 @@
 
 /*
  * A raster picture's bytes handed to the decode threads, and what they became.
- * Only next, stage and dropped are read or written under images_jobs_lock; the
- * rest belong to whoever has the job (the thread that unpacks it, then the page's thread).
+ * Only next, previous, stage and dropped are read or written under images_jobs_lock;
+ * the rest belong to whoever has the job (the thread that unpacks it, then the page's thread).
  */
 struct images_job {
 	struct images_job *next;
-	const struct page *page;
+	struct images_job *previous;
+	struct page *page;
 	unsigned char *bytes;
 	size_t length;
 	struct img_bitmap bitmap;
@@ -60,12 +61,13 @@ enum images_stage {
 /* The most decode threads of the process (fewer when the machine has fewer processors; the page's thread decodes too while it waits). */
 #define IMAGES_WORKERS		3U
 
-/* The decode threads' queue (first to last), their wake, the wake of the page threads that wait for a job, and how many threads were started, may be started and wait. */
+/* The decode threads' queue (first to last, and how many jobs it holds), their wake, the wake of the page threads that wait for a job, and how many threads were started, may be started and wait. */
 static struct wb_static_mutex images_jobs_lock = WB_STATIC_MUTEX_INIT;
 static struct wb_cond images_jobs_wake;
 static struct wb_cond images_jobs_done;
 static struct images_job *images_jobs_first;
 static struct images_job *images_jobs_last;
+static size_t images_jobs_queued;
 static unsigned images_workers;
 static unsigned images_limit;
 static int images_limit_known;
@@ -221,6 +223,7 @@ static void images_worker(void *argument);
 static void images_job_free(struct images_job *job);
 static void images_drop_job(struct page_image *image);
 static int images_take_decoded(struct page *page);
+static void images_queue_remove(struct images_job *job);
 static void images_free(struct page_image *image);
 static int images_watch(struct page *page, struct dom_element *element, const char *location, int mode, const struct bind_origin *requester);
 static void images_unwatch(struct page *page, struct page_image_watch *watch);
@@ -240,6 +243,7 @@ page_images_init(
 	page->images_svg_kept = 0;
 	page->images_arrived = 0;
 	page->images_decoding = 0;
+	page->images_running = 0;
 	page->images_epoch = 0;
 	wb_vector_init(&page->image_watches, sizeof(struct page_image_watch *));
 	wb_vector_init(&page->images_deferred, sizeof(struct images_deferred));
@@ -3009,10 +3013,11 @@ page_hit_image_map(
 
 /*
  * Hands a raster picture's bytes to the decode threads, a copy of them
- * queued: a thread is started when none waits and fewer than the limit
- * run.  Returns 0, ENOMEM, ENOTSUP when the process uses no decode thread,
- * or what starting the first thread reported (the caller then decodes the
- * picture itself).
+ * queued: a thread is started when the waiting ones are fewer than the jobs
+ * no thread took, this one counted, and fewer than the limit run.  Returns
+ * 0, ENOMEM, ENOTSUP when the process uses no decode thread, or what
+ * starting the first thread reported (the caller then decodes the picture
+ * itself; nothing was copied but on ENOMEM).
  */
 static int
 images_decode_later(
@@ -3025,26 +3030,10 @@ images_decode_later(
 	unsigned processors;
 	int error;
 
-	/* The job, with its own copy of the bytes. */
-	job = calloc(1, sizeof(*job));
-	if (job == NULL)
-		return ENOMEM;
-	job->bytes = malloc(length);
-	if (job->bytes == NULL) {
-		free(job);
-		return ENOMEM;
-	}
-	memcpy(job->bytes, bytes, length);
-	job->length = length;
-	job->stage = IMAGES_JOB_QUEUED;
-	job->page = image->page;
-
-	/* The queue's lock, and its wakes made the first time. */
+	/* The queue's lock (none before the program gave its threads), and its wakes made the first time. */
 	error = wb_static_mutex_lock(&images_jobs_lock);
-	if (error != 0) {
-		images_job_free(job);
+	if (error != 0)
 		return error;
-	}
 	if (!images_limit_known) {
 		/* The threads' number, fixed by the processors there are (the page's thread decodes too, so one is left to it). */
 		processors = 0U;
@@ -3060,36 +3049,68 @@ images_decode_later(
 	if (error == 0 && images_jobs_done.handle == NULL)
 		error = wb_cond_init(&images_jobs_done);
 
-	/* A thread for it when none waits (a failure matters only while none runs). */
-	if (error == 0 && images_idle == 0U && images_workers < images_limit) {
+	/*
+	 * A thread more when every waiting one has a queued job to take (a thread woken counts as waiting until it
+	 * runs), before the bytes are copied: a failure matters only while none runs, and then nothing is copied.
+	 */
+	if (error == 0 && images_idle <= images_jobs_queued && images_workers < images_limit) {
 		error = wb_thread_start("browser-decode", 0, images_worker, NULL, &thread);
 		if (error == 0)
 			images_workers++;
 		else if (images_workers != 0U)
 			error = 0;
 	}
-
-	/* Queued last, and a waiting thread woken. */
-	if (error == 0) {
-		if (images_jobs_last != NULL)
-			images_jobs_last->next = job;
-		else
-			images_jobs_first = job;
-		images_jobs_last = job;
-		wb_cond_signal(&images_jobs_wake);
-	}
-
 	wb_static_mutex_unlock(&images_jobs_lock);
-
-	/* No thread to decode it. */
-	if (error != 0) {
-		images_job_free(job);
+	if (error != 0)
 		return error;
+
+	/* The job, with its own copy of the bytes. */
+	job = calloc(1, sizeof(*job));
+	if (job == NULL)
+		return ENOMEM;
+	job->bytes = malloc(length);
+	if (job->bytes == NULL) {
+		free(job);
+		return ENOMEM;
 	}
+	memcpy(job->bytes, bytes, length);
+	job->length = length;
+	job->stage = IMAGES_JOB_QUEUED;
+	job->page = image->page;
+
+	/* Queued last (the lock was made above), and a waiting thread woken. */
+	(void)wb_static_mutex_lock(&images_jobs_lock);
+	job->previous = images_jobs_last;
+	if (images_jobs_last != NULL)
+		images_jobs_last->next = job;
+	else
+		images_jobs_first = job;
+	images_jobs_last = job;
+	images_jobs_queued++;
+	wb_cond_signal(&images_jobs_wake);
+	wb_static_mutex_unlock(&images_jobs_lock);
 
 	/* Succeeded: the picture decodes. */
 	image->job = job;
 	return 0;
+}
+
+/* Takes a job out of the decode threads' queue (under its lock). */
+static void
+images_queue_remove(
+	struct images_job *job)
+{
+	if (job->previous != NULL)
+		job->previous->next = job->next;
+	else
+		images_jobs_first = job->next;
+	if (job->next != NULL)
+		job->next->previous = job->previous;
+	else
+		images_jobs_last = job->previous;
+	job->next = NULL;
+	job->previous = NULL;
+	images_jobs_queued--;
 }
 
 /*
@@ -3117,11 +3138,9 @@ images_worker(
 			images_idle--;
 		}
 		job = images_jobs_first;
-		images_jobs_first = job->next;
-		if (images_jobs_first == NULL)
-			images_jobs_last = NULL;
-		job->next = NULL;
+		images_queue_remove(job);
 		job->stage = IMAGES_JOB_RUNNING;
+		job->page->images_running++;
 
 		wb_static_mutex_unlock(&images_jobs_lock);
 
@@ -3140,10 +3159,12 @@ images_worker(
 			continue;
 		}
 
-		/* Done: the page's thread, if it waits, hears it (the loader's ring is not rung: it takes the job at its checkpoint). */
+		/* Done: the page's thread, if it waits for its last one, hears it (the loader's ring is not rung: it takes the job at its checkpoint). */
 		job->error = error;
 		job->stage = IMAGES_JOB_DONE;
-		wb_cond_broadcast(&images_jobs_done);
+		job->page->images_running--;
+		if (job->page->images_running == 0)
+			wb_cond_broadcast(&images_jobs_done);
 	}
 }
 
@@ -3166,8 +3187,6 @@ images_drop_job(
 	struct page_image *image)
 {
 	struct images_job *job;
-	struct images_job *other;
-	struct images_job *previous;
 	int owned;
 
 	/* Nothing on the threads. */
@@ -3182,20 +3201,11 @@ images_drop_job(
 	(void)wb_static_mutex_lock(&images_jobs_lock);
 
 	if (job->stage == IMAGES_JOB_QUEUED) {
-		previous = NULL;
-		for (other = images_jobs_first; other != NULL; other = other->next) {
-			if (other == job)
-				break;
-			previous = other;
-		}
-		if (previous != NULL)
-			previous->next = job->next;
-		else
-			images_jobs_first = job->next;
-		if (images_jobs_last == job)
-			images_jobs_last = previous;
+		images_queue_remove(job);
 	} else if (job->stage == IMAGES_JOB_RUNNING) {
+		/* Its thread no longer counts it for the page, which may be gone when it ends. */
 		job->dropped = 1;
+		job->page->images_running--;
 		owned = 0;
 	}
 
@@ -3218,43 +3228,29 @@ images_take_decoded(
 {
 	struct page_image *image;
 	struct images_job *job;
-	struct images_job *other;
-	struct images_job *previous;
 	struct images_job *found;
-	struct images_job *found_previous;
 	size_t index;
 	int taken;
-	int running;
 	int stage;
 
 	/* Nothing is with the threads. */
 	if (page->images_decoding == 0)
 		return 0;
 
-	/* The page's jobs that wait for a thread, taken from the queue's end (the threads take its start) and decoded here. */
+	/*
+	 * The page's jobs that wait for a thread, taken from the queue's end (the threads take its start) and decoded
+	 * here.  Only the page's thread drops the page's jobs, so one decoded here is not dropped meanwhile, and no
+	 * thread waits for it (it is not counted as running).
+	 */
 	for (;;) {
 		(void)wb_static_mutex_lock(&images_jobs_lock);
-		found = NULL;
-		found_previous = NULL;
-		previous = NULL;
-		for (other = images_jobs_first; other != NULL; other = other->next) {
-			if (other->page == page) {
-				found = other;
-				found_previous = previous;
-			}
-			previous = other;
-		}
+		for (found = images_jobs_last; found != NULL && found->page != page; found = found->previous)
+			continue;
 		if (found == NULL) {
 			wb_static_mutex_unlock(&images_jobs_lock);
 			break;
 		}
-		if (found_previous != NULL)
-			found_previous->next = found->next;
-		else
-			images_jobs_first = found->next;
-		if (images_jobs_last == found)
-			images_jobs_last = found_previous;
-		found->next = NULL;
+		images_queue_remove(found);
 		found->stage = IMAGES_JOB_RUNNING;
 		wb_static_mutex_unlock(&images_jobs_lock);
 
@@ -3269,17 +3265,8 @@ images_take_decoded(
 
 	/* The page's jobs being decoded by the threads, waited for. */
 	(void)wb_static_mutex_lock(&images_jobs_lock);
-	for (;;) {
-		running = 0;
-		for (index = 0; index < page->images.count && !running; index++) {
-			image = *(struct page_image **)wb_vector_at(&page->images, index);
-			if (image->job != NULL && image->job->stage == IMAGES_JOB_RUNNING)
-				running = 1;
-		}
-		if (!running)
-			break;
+	while (page->images_running != 0)
 		wb_cond_wait(&images_jobs_done, &images_jobs_lock.mutex);
-	}
 	wb_static_mutex_unlock(&images_jobs_lock);
 
 	/* Each done job's bitmap, moved to its picture. */
