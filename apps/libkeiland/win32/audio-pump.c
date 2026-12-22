@@ -549,6 +549,10 @@ pump_step(
 	/* A drain: it ends once the device played out what it holds. */
 	if (pump->draining) {
 		idle = pump->ops->idle(pump->device);
+		if (idle < 0) {
+			pump_gone(stream);
+			return;
+		}
 		if (idle != 0) {
 			pump->running = 0U;
 			pump->draining = 0U;
