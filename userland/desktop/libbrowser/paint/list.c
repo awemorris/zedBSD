@@ -4357,6 +4357,8 @@ list_background_layer(
 	/* A gradient has no size of its own: it fills the positioning area, which background-size may change. */
 	gradient = 0;
 	if (image == NULL) {
+		/* Only its size: it is no vector picture and has no natural size apart from it. */
+		memset(&gradient_size, 0, sizeof(gradient_size));
 		gradient_size.width = (int)(layout_to_px(positioning->width) + 0.5f);
 		gradient_size.height = (int)(layout_to_px(positioning->height) + 0.5f);
 		if (gradient_size.width <= 0 || gradient_size.height <= 0)
