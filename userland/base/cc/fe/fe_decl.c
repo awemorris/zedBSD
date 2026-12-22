@@ -448,16 +448,28 @@ int
 fe_is_declaration_start(
 	struct fe_ctx *ctx)
 {
+	unsigned distance;
 	int starts;
 	int is_assert;
+	int is_extension;
+
+	/* __extension__ may begin a declaration or an expression; the word after the last one decides (within the three tokens the lexer looks ahead). */
+	distance = 0;
+	while (distance < 3) {
+		is_extension = token_is_keyword(ctx, distance, FE_KW_EXTENSION);
+		if (is_extension == 0)
+			break;
+
+		distance++;
+	}
 
 	/* Storage classes, type words, qualifiers and typedef names begin the specifiers. */
-	starts = token_starts_specifiers(ctx, 0, 1);
+	starts = token_starts_specifiers(ctx, distance, 1);
 	if (starts != 0)
 		return 1;
 
 	/* An assertion is a declaration too. */
-	is_assert = token_is_keyword(ctx, 0, FE_KW_STATIC_ASSERT);
+	is_assert = token_is_keyword(ctx, distance, FE_KW_STATIC_ASSERT);
 	if (is_assert != 0)
 		return 1;
 
@@ -7017,6 +7029,7 @@ function_new(
 	/* The tables the body parser fills as it meets labels and switch statements. */
 	zc_hash_init(&function->labels);
 	zc_vec_init(&function->switch_stack, sizeof(struct fe_switch_info *));
+	zc_vec_init(&function->gotos, sizeof(struct fe_stmt *));
 
 	/* Succeeded: the function record. */
 	return function;

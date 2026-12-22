@@ -151,6 +151,7 @@ static const struct fe_type *real_type_of(struct fe_ctx *ctx, const struct fe_ty
 static struct fe_expr *sema_atomic_operand(struct fe_ctx *ctx, struct fe_expr *expr);
 ZC_STUB_STATIC static struct fe_expr *sema_sizeof_vla(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_expr *sema_nullptr(struct fe_ctx *ctx, struct fe_expr *expr);
+static struct fe_expr *sema_statement_expression(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_expr *sema_nullptr_equality(struct fe_ctx *ctx, struct fe_expr *expr, struct fe_expr *left, struct fe_expr *right);
 
 /*
@@ -350,6 +351,10 @@ fe_sema_expr(
 
 	case FE_E_NULLPTR:
 		typed = sema_nullptr(ctx, expr);
+		break;
+
+	case FE_E_STMT_EXPR:
+		typed = sema_statement_expression(ctx, expr);
 		break;
 
 	default:
@@ -4622,6 +4627,51 @@ sema_nullptr(
 	expr->is_lvalue = 0;
 
 	/* Succeeded: the typed constant. */
+	return expr;
+}
+
+/*
+ * Types a statement expression, whose statements were typed as they were
+ * read.
+ *
+ * When the block ends with an expression statement, its expression is the
+ * value, converted as an operand is; otherwise the type is void.  The value
+ * is not an lvalue.
+ *
+ * Procedure referenced: GCC 14 manual, 6.1 Statements and Declarations in
+ * Expressions (the last thing in the compound statement should be an
+ * expression followed by a semicolon; its value is the value of the
+ * construct, and otherwise the construct has type void).
+ */
+static struct fe_expr *
+sema_statement_expression(
+	struct fe_ctx *ctx,
+	struct fe_expr *expr)
+{
+	struct fe_stmt *body;
+	struct fe_stmt *last;
+	struct fe_expr *value;
+
+	expr->type = ctx->basic[FE_TY_VOID];
+	expr->is_lvalue = 0;
+	expr->left = NULL;
+
+	/* A block without a last expression statement has no value. */
+	body = expr->body;
+	if (body == NULL || body->item_count == 0)
+		return expr;
+
+	last = body->items[body->item_count - 1];
+	if (last->kind != FE_S_EXPR || last->expr == NULL)
+		return expr;
+
+	/* The last expression gives the value, read as an operand is. */
+	value = fe_sema_expr(ctx, last->expr);
+	value = fe_sema_rvalue(ctx, value);
+	expr->left = value;
+	expr->type = value->type;
+
+	/* Succeeded: the typed statement expression. */
 	return expr;
 }
 

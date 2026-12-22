@@ -170,6 +170,7 @@ static void complex_operation(struct fe_irgen *gen, enum fe_punct op, const stru
 static struct ir_operand complex_truth(struct fe_irgen *gen, const struct fe_type *part, struct ir_operand real, struct ir_operand imag);
 static struct ir_operand complex_to_scalar(struct fe_irgen *gen, const struct fe_type *part, struct ir_operand real, struct ir_operand imag, const struct fe_type *target);
 static int gen_func_name(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+static int gen_statement_expression(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
 static int gen_for_decl(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static ir_vreg bitint_normalize(struct fe_irgen *gen, ir_vreg value, const struct fe_type *type);
 static struct ir_operand bitint_normalize_operand(struct fe_irgen *gen, struct ir_operand operand, const struct fe_type *type);
@@ -674,6 +675,10 @@ irgen_expr_nested(
 
 	case FE_E_SIZEOF_VLA:
 		status = gen_sizeof_vla(gen, expr, value);
+		break;
+
+	case FE_E_STMT_EXPR:
+		status = gen_statement_expression(gen, expr, value);
 		break;
 
 	default:
@@ -4191,6 +4196,84 @@ gen_compound(
 		return -1;
 
 	/* Succeeded: the block is generated. */
+	return 0;
+}
+
+/*
+ * Generates a statement expression: the items of its block in order, and
+ * the value of the last expression statement when the typing found one.
+ *
+ * An aggregate value is copied into a temporary before the block ends, so
+ * that it outlives the objects of the block and the arrays of variable
+ * length the block gives back.
+ */
+static int
+gen_statement_expression(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr,
+	struct fe_value *value)
+{
+	const struct fe_stmt *body;
+	struct ir_operand copy;
+	struct ir_operand source;
+	ir_vreg saved_stack;
+	uint64_t size;
+	unsigned align;
+	unsigned count;
+	unsigned index;
+	unsigned base;
+	uint32_t slot;
+	int status;
+	int failed;
+
+	set_none(value);
+	body = expr->body;
+
+	/* The arrays declared from here on end with the block. */
+	base = (unsigned)gen->vla_saves.count;
+
+	/* The items before the value run as statements; the value is the last one. */
+	count = body->item_count;
+	if (expr->left != NULL)
+		count--;
+
+	failed = 0;
+	for (index = 0;
+	     index < count;
+	     index++) {
+		status = fe_irgen_stmt(gen, body->items[index]);
+		if (status != 0)
+			failed = 1;
+	}
+
+	/* The value is read, and an aggregate is copied out of the block. */
+	if (failed == 0 && expr->left != NULL) {
+		status = fe_irgen_rvalue(gen, expr->left, value);
+		if (status != 0)
+			failed = 1;
+
+		if (status == 0 && value->kind == FE_VALUE_ADDRESS && value->type == IR_BLK) {
+			size = fe_type_size(gen->ctx, expr->type, &expr->loc);
+			align = fe_type_align(gen->ctx, expr->type);
+			slot = temporary_slot(gen, size, align);
+			copy = emit_slot_address(gen, slot);
+			source = address_operand(gen, value);
+			copy_aggregate(gen, copy, source, size, copy_align(align, value->align, 0), 0);
+			set_address(value, copy, IR_BLK, 0, frame_slot_align(align), 0);
+		}
+	}
+
+	/* Leaving the block gives back the stack taken by the arrays it declared (C99 6.2.4p5). */
+	if (gen->vla_saves.count > base) {
+		saved_stack = *(ir_vreg *)zc_vec_at(&gen->vla_saves, base);
+		gen_vla_scope_exit(gen, saved_stack);
+		zc_vec_truncate(&gen->vla_saves, base);
+	}
+
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: the value, or nothing for a void statement expression. */
 	return 0;
 }
 

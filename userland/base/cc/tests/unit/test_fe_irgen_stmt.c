@@ -47,6 +47,7 @@ static void run_cases(const struct run_case *cases, unsigned count);
 static unsigned long count_symbols(const struct ir_module *module, const char *prefix, int defined_only);
 static const struct ir_inst *first_inst(const struct ir_func *func, enum ir_op op);
 static int compile_status(const char *target, const char *source, unsigned flags, struct fe_test_unit *unit);
+static int compile_c99(const char *source, struct fe_test_unit *unit);
 
 /*
  * Runs every case on every target and checks the exit status.
@@ -170,6 +171,34 @@ compile_status(
 		return -1;
 
 	/* Translates it. */
+	status = fe_test_compile(unit);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the module holds the unit. */
+	return 0;
+}
+
+/*
+ * Opens source as C99 and translates it: 0, or -1 after errors; the unit stays open for the caller to read.
+ *
+ * The test library opens every unit as C90, so the lexer is made again
+ * after the standard is set.
+ */
+static int
+compile_c99(
+	const char *source,
+	struct fe_test_unit *unit)
+{
+	int status;
+
+	status = fe_test_open(unit, "x86_64", source, 0);
+	if (status != 0)
+		return -1;
+
+	unit->options.standard = FE_STD_C99;
+	unit->pp_options.standard = PP_STD_C99;
+	fe_lexer_init(&unit->ctx.lexer, unit->pp, &unit->ctx.arena, unit->target, &unit->options, &unit->diag);
 	status = fe_test_compile(unit);
 	if (status != 0)
 		return -1;
@@ -401,6 +430,119 @@ test_irgen_goto(void)
 	};
 
 	run_cases(cases, sizeof(cases) / sizeof(cases[0]));
+}
+
+/*
+ * Checks the GNU statement expression ({ ... }): its value, its scope, jumps through it, and the jumps into it that are errors.
+ *
+ * Values referenced: GCC 14 manual, 6.1 Statements and Declarations in
+ * Expressions (the value is that of the last expression statement; a block
+ * with none has type void; a jump into the construct is not permitted).
+ */
+static void
+test_irgen_stmt_expr(void)
+{
+	static const struct run_case cases[] = {
+		/* The last expression is the value: 41 + 1. */
+		{"int main(void) { return ({ int x = 41; x + 1; }); }", 42},
+		/* Nested: a is 3 * 2 = 6, plus 5. */
+		{"int main(void) { return ({ int a = ({ 3 * 2; }); a + ({ 5; }); }); }", 11},
+		/* __extension__ before an expression changes nothing, and does not hide a declaration or a statement. */
+		{"int main(void) { return __extension__ ({ 4; }); }", 4},
+		{"int main(void) { return __extension__ 3; }", 3},
+		{"int main(void) { return __extension__ __extension__ (2 + 3); }", 5},
+		{"int main(void) { __extension__ long long v = 7; return (int)v; }", 7},
+		{"int main(void) { int x = 1; __extension__ ({ x += 1; }); return x; }", 2},
+		{"int main(void) { int x = 1; __extension__ (x = 5); return x; }", 5},
+		/* The block is a scope: the inner shadow is 6, the outer stays 5; 6 * 10 + 5. */
+		{"int main(void) { int s = 5; int r = ({ int s = 6; s * 10; }) + s; return r; }", 65},
+		/* A value discarded by a cast to void; the side effect stays. */
+		{"int main(void) { int x = 0; (void)({ x += 4; 9; }); return x; }", 4},
+		/* An aggregate value is copied out of the block: the field e of mk(20) is 24. */
+		{"struct S { int a, b, c, d, e; }; struct S mk(int v) { struct S s; s.a = v; s.b = v + 1; s.c = v + 2; s.d = v + 3; s.e = v + 4; return s; } int main(void) { return ({ mk(20); }).e; }", 24},
+		{"struct S { int a, b, c, d, e; }; struct S mk(int v) { struct S s; s.a = v; s.b = v + 1; s.c = v + 2; s.d = v + 3; s.e = v + 4; return s; } int main(void) { struct S s = ({ struct S t = mk(10); t.c += 100; t; }); return s.c + s.e; }", 126},
+		/* A string and an array become pointers: the first of the array is 11, the second char of the string is 'e' (101). */
+		{"int main(void) { return *({ static int a[3] = {11, 12, 13}; a; }); }", 11},
+		{"int main(void) { char *p = ({ \"hello\"; }); return p[1]; }", 101},
+		/* The type is that of the last expression: a char is 1 byte, and a ?: takes the branch of its condition. */
+		{"int main(void) { return sizeof(({ char c = 1; c; })); }", 1},
+		{"int main(void) { return ({ int q = 3; q; }) ? ({ 8; }) : ({ 9; }); }", 8},
+		/* The macro form: each operand is evaluated once (n is 1 after one ++n), and the larger is 1; 1 * 10 + 1. */
+		{"#define MAX(a, b) __extension__ ({ __typeof__(a) a_ = (a); __typeof__(b) b_ = (b); a_ > b_ ? a_ : b_; })\nint main(void) { int n = 0; int m = MAX(++n, 0); return m * 10 + n; }", 11},
+		/* A return inside: for x = 3, r is 6 and the result 7; for x = -1 the function returns -100 at once, and -100 + 110 is 10. */
+		{"static int early(int x) { int r = ({ if (x < 0) return -100; x * 2; }); return r + 1; } int main(void) { return early(3); }", 7},
+		{"static int early(int x) { int r = ({ if (x < 0) return -100; x * 2; }); return r + 1; } int main(void) { return early(-1) + 110; }", 10},
+		/* A break inside leaves the loop: s is 0 + 1 + 2 + 3 + 4 = 10 and i is 5. */
+		{"int main(void) { int i, s = 0; for (i = 0; i < 10; i++) { s += ({ if (i == 5) break; i; }); } return s * 10 + i; }", 105},
+		/* A continue inside skips the odd i: 0 + 2 + 4 + 6 + 8. */
+		{"int main(void) { int i, s = 0; for (i = 0; i < 10; i++) s += ({ if (i & 1) continue; i; }); return s; }", 20},
+		/* A goto out of the block: 7 when the jump is not taken, 99 when it is. */
+		{"static int g(int x) { int v = ({ if (x) goto out; 7; }); return v; out: return 99; } int main(void) { return g(0) + g(1) - 106 + 7; }", 7},
+		/* A switch and a goto inside the block that stay inside: 5, then 12. */
+		{"int main(void) { int k = 0; int r = ({ int t = 0; switch (k + 1) { case 1: t = 5; break; default: t = 6; } t; }); int u = ({ int w = 3; again: if (w < 10) { w += 3; goto again; } w; }); return r + u; }", 17}
+	};
+	struct fe_test_unit unit;
+	struct ir_interp_options options;
+	struct ir_interp_result result;
+	int status;
+
+	run_cases(cases, sizeof(cases) / sizeof(cases[0]));
+
+	/* An array of variable length in the block: the sum of the squares of 0 to 4 is 30, and the stack is given back at the end of the block. */
+	status = compile_c99("static int vla_sum(int n) { return ({ int arr[n]; int i, t = 0; for (i = 0; i < n; i++) arr[i] = i * i; for (i = 0; i < n; i++) t += arr[i]; t; }); } int main(void) { return vla_sum(5) + vla_sum(5); }", &unit);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		ir_interp_options_init(&options);
+		status = ir_interp_run(&unit.module, &options, &result);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			CHECK_I64(result.status, IR_INTERP_EXIT);
+			CHECK_I64(result.exit_code & 255, 60);
+			ir_interp_result_free(&result);
+		}
+	}
+
+	fe_test_close(&unit);
+
+	/* Outside a function there is no block to run it in. */
+	status = compile_status("x86_64", "int g = ({ 1; }); int main(void) { return 0; }", 0, &unit);
+	CHECK_I64(status, -1);
+	CHECK_I64(fe_test_diag_contains(&unit, "a statement expression is allowed only inside a function"), 1);
+	fe_test_close(&unit);
+
+	/* A block whose last statement is not an expression has type void, which cannot initialize an int. */
+	status = compile_status("x86_64", "void h(void) {} int main(void) { int c = ({ h(); }); return c; }", 0, &unit);
+	CHECK_I64(status, -1);
+	CHECK_I64(fe_test_diag_contains(&unit, "incompatible types in initialization: from 'void'"), 1);
+	fe_test_close(&unit);
+
+	status = compile_status("x86_64", "int main(void) { int a = ({ int x = 1; }); return a; }", 0, &unit);
+	CHECK_I64(status, -1);
+	CHECK_I64(fe_test_diag_contains(&unit, "from 'void'"), 1);
+	fe_test_close(&unit);
+
+	/* A case label inside the block, for a switch outside, is a jump into it. */
+	status = compile_status("x86_64", "int sw(int k) { int r = 0; switch (k) { case 0: r = 1 + ({ int t = 5; case 1: t = 7; t; }); break; } return r; } int main(void) { return sw(0); }", 0, &unit);
+	CHECK_I64(status, -1);
+	CHECK_I64(fe_test_diag_contains(&unit, "switch jumps into a statement expression"), 1);
+	fe_test_close(&unit);
+
+	/* A goto from outside to a label inside is one too. */
+	status = compile_status("x86_64", "int gt(int k) { int r; if (k) goto in; r = 1 + ({ int t = 5; in: t = 7; t; }); return r; } int main(void) { return gt(0); }", 0, &unit);
+	CHECK_I64(status, -1);
+	CHECK_I64(fe_test_diag_contains(&unit, "jump into a statement expression"), 1);
+	fe_test_close(&unit);
+
+	/* A switch and a goto that both stay inside are fine; a goto out is fine. */
+	status = compile_status("x86_64", "int f(int k) { return ({ int t = 0; switch (k) { case 1: t = 5; break; default: t = 6; } again: if (t < 20) { t += 5; goto again; } t; }); } int main(void) { return f(1); }", 0, &unit);
+	CHECK_I64(status, 0);
+	fe_test_close(&unit);
+
+	/* A jump into the scope of a variable length array is still reported. */
+	status = compile_c99("void f(int n) { goto L; { int a[n]; L: ; } } int main(void) { return 0; }", &unit);
+	CHECK_I64(status, -1);
+	CHECK_I64(fe_test_diag_contains(&unit, "jump into the scope of a variable length array"), 1);
+	fe_test_close(&unit);
 }
 
 /*
@@ -835,6 +977,7 @@ main(void)
 	test_irgen_loops();
 	test_irgen_switch();
 	test_irgen_goto();
+	test_irgen_stmt_expr();
 	test_irgen_statics();
 	test_irgen_tentative();
 	test_irgen_unused_static();
