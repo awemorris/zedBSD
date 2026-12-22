@@ -184,6 +184,7 @@ static int style_grid_remove_covered(struct vm_realm *realm, struct style_list *
 static int style_decoration_get(struct vm_realm *realm, const struct style_list *list, const struct vm_string *name, vm_value *result, int *present);
 static int style_decoration_expand(struct vm_realm *realm, struct style_list *list);
 static int style_property_name(struct vm_realm *realm, vm_value value, struct vm_string **name);
+static int style_standard_name(struct wb_units *name);
 static int style_name_settable(const struct vm_string *name);
 static int style_accessor(struct bind_window *window, const char *name, struct vm_string *property);
 static int style_engine_knows(const char *name);
@@ -238,8 +239,11 @@ style_install_name(
 	const char *name)
 {
 	struct vm_string *property;
+	uint16_t units[STYLE_NAME_MAX];
 	char camel[STYLE_NAME_MAX];
+	const char *standard;
 	size_t length;
+	size_t index;
 	int status;
 
 	/* A name too long for the buffers is left out. */
@@ -247,8 +251,11 @@ style_install_name(
 	if (length + 1U > STYLE_NAME_MAX)
 		return 0;
 
-	/* The property's name, which the accessors keep. */
-	property = vm_atom_from_ascii(window->realm->heap, name);
+	/* The property's name, which the accessors keep: the standard one for an alias. */
+	for (index = 0; index < length; index++)
+		units[index] = (uint16_t)(unsigned char)name[index];
+	standard = css_property_standard_name(units, length);
+	property = vm_atom_from_ascii(window->realm->heap, standard != NULL ? standard : name);
 	if (property == NULL)
 		return ENOMEM;
 
@@ -1204,6 +1211,11 @@ style_parse_one(
 		if (lower.data[index] >= 'A' &&
 		    lower.data[index] <= 'Z')
 			lower.data[index] = (uint16_t)(lower.data[index] + 0x20U);
+	}
+	status = custom ? 0 : style_standard_name(&lower);
+	if (status != 0) {
+		wb_units_release(&lower);
+		return status;
 	}
 
 	/* The name's atom. */
@@ -3612,6 +3624,11 @@ style_property_name(
 		if (units.data[index] >= 'A' && units.data[index] <= 'Z')
 			units.data[index] = (uint16_t)(units.data[index] + 0x20U);
 	}
+	status = custom ? 0 : style_standard_name(&units);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
+	}
 
 	/* The name's atom. */
 	*name = vm_atom_from_units(realm->heap, units.data, units.length);
@@ -3621,6 +3638,27 @@ style_property_name(
 
 	/* Succeeded: the name. */
 	return 0;
+}
+
+/* Puts the standard name in place of an alias the engine reads as another property (-webkit-transform is transform). */
+static int
+style_standard_name(
+	struct wb_units *name)
+{
+	uint16_t units[STYLE_NAME_MAX];
+	const char *standard;
+	size_t length;
+
+	/* A name that is no alias stays as it is. */
+	standard = css_property_standard_name(name->data, name->length);
+	if (standard == NULL)
+		return 0;
+
+	/* Succeeded: the standard name replaces it. */
+	for (length = 0; length < STYLE_NAME_MAX && standard[length] != '\0'; length++)
+		units[length] = (uint16_t)(unsigned char)standard[length];
+	name->length = 0;
+	return wb_units_append(name, units, length);
 }
 
 /*

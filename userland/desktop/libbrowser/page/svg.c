@@ -4617,6 +4617,7 @@ svg_hash_block(
 		hash = svg_hash_bytes(hash, &gradient->angle, sizeof(gradient->angle));
 		hash = svg_hash_bytes(hash, &gradient->corner, sizeof(gradient->corner));
 		hash = svg_hash_bytes(hash, &gradient->repeating, sizeof(gradient->repeating));
+		hash = svg_hash_bytes(hash, &gradient->legacy, sizeof(gradient->legacy));
 		hash = svg_hash_bytes(hash, &gradient->circle, sizeof(gradient->circle));
 		hash = svg_hash_bytes(hash, gradient->extent, sizeof(gradient->extent));
 		for (stop = 0; stop < 2U; stop++) {
