@@ -5005,6 +5005,33 @@ prelude_animation_held(
 	return 0;
 }
 
+/* animationElapsed(declaration, index): the seconds a computed declaration's element's animation (the index of its name) has run by the page's clock; -1 when it has no clock. */
+static int
+prelude_animation_elapsed(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	double index;
+	double elapsed;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	*result = vm_value_number(-1.0);
+	if (count < 2U)
+		return 0;
+	status = vm_to_number(realm, args[1], &index);
+	if (status != 0)
+		return status;
+	if (!(index >= 0.0 && index < (double)CSS_ANIMATIONS))
+		return 0;
+	if (bind_computed_animation_elapsed(realm, args[0], (int)index, &elapsed))
+		*result = vm_value_number(elapsed);
+	return 0;
+}
+
 /* viewTransitionTime(ms): sets how long the shown transition's animations have run. */
 static int
 prelude_view_transition_time(
@@ -7201,6 +7228,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "animationHeld", 2, prelude_animation_held, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "animationHeld", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "animationElapsed", 2, prelude_animation_elapsed, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "animationElapsed", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "viewTransitionTime", 3, prelude_view_transition_time, NULL, &function);
 	if (status == 0)

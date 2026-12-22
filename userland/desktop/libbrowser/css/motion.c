@@ -1638,6 +1638,36 @@ css_motions_animation_progress(
 }
 
 /*
+ * Gives the time an element's animation (the index of its name) has run by the clock, in seconds, as css_motions_animation_progress
+ * last left it: 0 while it waits for its first frame, the time it was held at while paused.  Returns 0, giving nothing, when the
+ * element has no clock there.
+ */
+int
+css_motions_animation_elapsed(
+	const struct css_motions *motions,
+	const struct dom_element *element,
+	int index,
+	double *elapsed)
+{
+	const struct motion_record *record;
+	const struct motion_clock *clock;
+
+	record = motion_find(motions, element);
+	if (record == NULL || index < 0 || index >= record->anim_count)
+		return 0;
+	clock = &record->anim[index];
+	if (clock->name == NULL)
+		return 0;
+	if (clock->held >= 0.0)
+		*elapsed = clock->held;
+	else if (clock->pending)
+		*elapsed = 0.0;
+	else
+		*elapsed = motion_now(motions) - clock->start;
+	return 1;
+}
+
+/*
  * Tells the table what an element's animation (the index of its name) does to the style the cascade is computing (after
  * css_motions_animation_progress): the channels (a bit for each of transform, translate and scale) it gives a value now, and whether
  * the values its keyframes give change over its time (the page then asks for frames until it ends or is paused).

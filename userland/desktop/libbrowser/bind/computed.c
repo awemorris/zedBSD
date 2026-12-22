@@ -1070,6 +1070,27 @@ bind_computed_held(
 	return error;
 }
 
+/* The time the animation of a computed declaration's element (the index of its name) has run by the page's clock; 0 when it has none. */
+int
+bind_computed_animation_elapsed(
+	struct vm_realm *realm,
+	vm_value declaration,
+	int index,
+	double *elapsed)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+
+	if (!bind_computed_element(declaration, &element) || element == NULL || computed_pseudo != 0)
+		return 0;
+	window = bind_window_of(realm);
+	if (element->node.document->view != NULL)
+		window = element->node.document->view;
+	if (window->host.animation_elapsed == NULL || window->detached)
+		return 0;
+	return window->host.animation_elapsed(window->host.context, element, index, elapsed);
+}
+
 /* Reports the resolved value of one of the table's properties as a string. */
 static int
 computed_value_of(

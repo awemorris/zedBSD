@@ -1204,6 +1204,7 @@ int bind_get_computed_style(struct vm_realm *realm, vm_value this_value, const v
 int bind_computed_element(vm_value value, struct dom_element **element);
 int bind_computed_value(struct vm_realm *realm, struct dom_element *element, const struct vm_string *name, vm_value *result);
 int bind_computed_held(struct vm_realm *realm, vm_value declaration, const char *name, int *held);
+int bind_computed_animation_elapsed(struct vm_realm *realm, vm_value declaration, int index, double *elapsed);
 size_t bind_computed_count(void);
 const char *bind_computed_name(size_t index);
 const char *bind_computed_fallback_name(size_t index);
