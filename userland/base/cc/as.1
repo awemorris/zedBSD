@@ -296,17 +296,30 @@ strongest:
 ||
 &&
 ==  !=  <>  <  <=  >  >=
-|
-^
-&
-<<  >>
 +  \-
-*  /  %
+|  &  ^
+*  /  %  <<  >>
 unary  \-  +  ~  !
 .fi
 .RE
 .PP
 The operators on one line bind equally and are taken from left to right.
+This is the order of the GNU assembler and LLVM, not that of C:
+.BR | ,
+.B &
+and
+.B ^
+bind more strongly than
+.B +
+and
+.BR \- ,
+and the shifts as strongly as
+.BR * ,
+so that
+.B 3|1+1
+is 4 and
+.B 1<<2+1
+is 5.
 Values are 64-bit and arithmetic wraps around.
 .B /
 and
@@ -326,8 +339,8 @@ and
 .B ||
 give 1 or 0, from whether each side is not zero.
 The comparisons bind more loosely than
-.B |
-and so on, so that
+.B +
+and the operators below it, so that
 .B 1|2==3
 holds.
 .PP

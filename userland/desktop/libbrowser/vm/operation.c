@@ -1487,6 +1487,56 @@ vm_error_capture(
 }
 
 /*
+ * Finds where an Error object was made: the source and the position of the
+ * innermost frame of a script in the call stack it keeps (V8 tells the same
+ * place for an error that is reported without being thrown).  Returns 1 with
+ * them, or 0 when the value is not such an error, kept no frame of a script,
+ * or no longer keeps its frames (its stack was read or assigned).
+ */
+int
+vm_error_site(
+	vm_value value,
+	vm_value *source,
+	uint32_t *line,
+	uint32_t *column)
+{
+	const struct vm_stack_trace *trace;
+	const struct vm_stack_frame *frame;
+	struct vm_object *object;
+	struct vm_cell *cell;
+	uint32_t index;
+
+	/* Only an error made by the engine keeps its call stack. */
+	if (!vm_value_is_object(value))
+		return 0;
+	object = (struct vm_object *)vm_value_as_cell(value);
+	if (object->kind != VM_KIND_ERROR || !vm_value_is_cell(object->internal))
+		return 0;
+	cell = vm_value_as_cell(object->internal);
+	if (cell->type != &vm_stack_trace_type)
+		return 0;
+	trace = (const struct vm_stack_trace *)cell;
+
+	/* The first frame of a script (a built-in's frame has no position); the frames are gone once the text is written. */
+	if (trace->text != NULL)
+		return 0;
+	for (index = 0; index < trace->count; index++) {
+		frame = &trace->frames[index];
+		if ((frame->flags & VM_FRAME_NATIVE) != 0U || frame->line == 0U)
+			continue;
+
+		/* Succeeded: the place the error was made at. */
+		*source = frame->source;
+		*line = frame->line;
+		*column = frame->column;
+		return 1;
+	}
+
+	/* No frame of a script. */
+	return 0;
+}
+
+/*
  * Throws a TypeError with a message.
  */
 int

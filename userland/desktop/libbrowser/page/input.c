@@ -2710,7 +2710,7 @@ input_shown(
 /*
  * Tells whether an element is drawn on the laid out page: it has a box
  * that visibility does not hide (an SVG element is drawn with the picture
- * of its outermost svg, input_box_node).
+ * of its outermost svg, an area with its img, input_box_node).
  */
 static int
 input_rendered(
@@ -2740,18 +2740,28 @@ input_rendered(
 
 /*
  * Finds the node whose boxes stand for an element's: the element itself,
- * or for an element inside an inline svg, which is drawn as one picture,
- * the outermost svg.
+ * for an image map's area the img that uses its map (the area itself, with
+ * no boxes, when none does), or for an element inside an inline svg, which
+ * is drawn as one picture, the outermost svg.
  */
 static const struct dom_node *
 input_box_node(
 	const struct dom_element *element)
 {
+	const struct dom_element *image;
 	const struct dom_node *node;
 	int depth;
 
-	/* An element outside SVG has boxes of its own. */
+	/* An area is drawn with its img. */
 	node = &element->node;
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_AREA) {
+		image = page_area_image(element);
+		if (image != NULL)
+			return &image->node;
+		return node;
+	}
+
+	/* An element outside SVG has boxes of its own. */
 	if (element->ns != DOM_NS_SVG)
 		return node;
 

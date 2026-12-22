@@ -3821,6 +3821,7 @@ cascade_compute(
 		style->text_align = parent->text_align;
 		style->text_indent = parent->text_indent;
 		style->letter_spacing = parent->letter_spacing;
+		style->word_spacing = parent->word_spacing;
 		style->direction = parent->direction;
 		style->writing_mode = parent->writing_mode;
 		style->writing_sideways = parent->writing_sideways;
@@ -3924,6 +3925,8 @@ cascade_compute(
 			style->text_indent.value *= engine->work.zoom_rel;
 		if (style->letter_spacing.unit == CSS_UNIT_PX)
 			style->letter_spacing.value *= engine->work.zoom_rel;
+		if (style->word_spacing.unit == CSS_UNIT_PX)
+			style->word_spacing.value *= engine->work.zoom_rel;
 		style->border_spacing[0] *= engine->work.zoom_rel;
 		style->border_spacing[1] *= engine->work.zoom_rel;
 		for (shadow = 0; shadow < style->text_shadow_count; shadow++) {
@@ -12496,6 +12499,7 @@ cascade_apply(
 		    property == CSS_PROP_TEXT_ALIGN ||
 		    property == CSS_PROP_TEXT_INDENT ||
 		    property == CSS_PROP_LETTER_SPACING ||
+		    property == CSS_PROP_WORD_SPACING ||
 		    property == CSS_PROP_WHITE_SPACE ||
 		    property == CSS_PROP_TEXT_TRANSFORM ||
 		    property == CSS_PROP_WORD_BREAK ||
@@ -12847,6 +12851,9 @@ cascade_apply(
 		break;
 	case CSS_PROP_LETTER_SPACING:
 		style->letter_spacing = cascade_length(engine, value, style->font_size);
+		break;
+	case CSS_PROP_WORD_SPACING:
+		style->word_spacing = cascade_length(engine, value, style->font_size);
 		break;
 	case CSS_PROP_DIRECTION:
 		style->direction = value->keyword;
@@ -13860,6 +13867,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_LETTER_SPACING:
 		style->letter_spacing = parent->letter_spacing;
+		break;
+	case CSS_PROP_WORD_SPACING:
+		style->word_spacing = parent->word_spacing;
 		break;
 	case CSS_PROP_DIRECTION:
 		style->direction = parent->direction;
@@ -15094,7 +15104,7 @@ cascade_animation_paints(
 	return turns;
 }
 
-/* The length properties and the flex numbers the motions' table has a transition channel for, by the names it knows them. */
+/* The length properties, the flex numbers and the border and outline properties the motions' table has a transition channel for, by the names it knows them. */
 static const struct {
 	int property;
 	const char *name;
@@ -15120,7 +15130,18 @@ static const struct {
 	{ CSS_PROP_FLEX_BASIS, "flex-basis" },
 	{ CSS_PROP_FLEX_GROW, "flex-grow" },
 	{ CSS_PROP_FLEX_SHRINK, "flex-shrink" },
-	{ CSS_PROP_ORDER, "order" }
+	{ CSS_PROP_ORDER, "order" },
+	{ CSS_PROP_BORDER_TOP_WIDTH, "border-top-width" },
+	{ CSS_PROP_BORDER_RIGHT_WIDTH, "border-right-width" },
+	{ CSS_PROP_BORDER_BOTTOM_WIDTH, "border-bottom-width" },
+	{ CSS_PROP_BORDER_LEFT_WIDTH, "border-left-width" },
+	{ CSS_PROP_OUTLINE_WIDTH, "outline-width" },
+	{ CSS_PROP_OUTLINE_OFFSET, "outline-offset" },
+	{ CSS_PROP_BORDER_TOP_COLOR, "border-top-color" },
+	{ CSS_PROP_BORDER_RIGHT_COLOR, "border-right-color" },
+	{ CSS_PROP_BORDER_BOTTOM_COLOR, "border-bottom-color" },
+	{ CSS_PROP_BORDER_LEFT_COLOR, "border-left-color" },
+	{ CSS_PROP_OUTLINE_COLOR, "outline-color" }
 };
 
 /*
@@ -15161,7 +15182,7 @@ cascade_animation_given_mask(
 				continue;
 			channel = css_motion_channel(cascade_motion_lengths[at].name);
 			if (channel >= 0)
-				mask |= 1 << channel;
+				mask |= css_motion_channel_bit(channel);
 		}
 	}
 	return mask;
@@ -15432,6 +15453,9 @@ cascade_animation_length(
 	case CSS_PROP_LETTER_SPACING:
 		*nonnegative = 0;
 		return &style->letter_spacing;
+	case CSS_PROP_WORD_SPACING:
+		*nonnegative = 0;
+		return &style->word_spacing;
 	case CSS_PROP_TEXT_INDENT:
 		*nonnegative = 0;
 		return &style->text_indent;
@@ -17947,18 +17971,23 @@ cascade_gradient_color(
 	unsigned index;
 	int wants;
 
-	/* A gradient with no stop of currentcolor stays the value it is. */
+	/*
+	 * A gradient with no stop of currentcolor stays the value it is.  A stop the parent already put its color in (an inherited
+	 * gradient keeps the mark) takes this element's color, and one whose color comes out the same leaves the gradient as it is.
+	 */
 	if (gradient == NULL)
 		return NULL;
 	memcpy(&resolved, gradient, sizeof(resolved));
 	wants = 0;
 	for (index = 0; index < resolved.count && index < CSS_GRADIENT_STOPS; index++) {
-		if (!resolved.stops[index].hint && resolved.stops[index].color == CSS_CURRENT_COLOR) {
+		if (!resolved.stops[index].hint &&
+		    (resolved.stops[index].color == CSS_CURRENT_COLOR || (resolved.current_stops & (1U << index)) != 0U)) {
 			resolved.stops[index].color = color;
+			resolved.current_stops |= 1U << index;
 			wants = 1;
 		}
 	}
-	if (!wants)
+	if (!wants || memcmp(&resolved, gradient, sizeof(resolved)) == 0)
 		return gradient;
 
 	/* The copy with the color in, shared with every other style of the same gradient. */

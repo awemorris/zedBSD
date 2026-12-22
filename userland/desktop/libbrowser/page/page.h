@@ -1413,6 +1413,7 @@ const struct dom_element *page_svg_hit(const struct dom_element *svg, const stru
 struct dom_node *page_hit_svg(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
 int page_hit_target(struct page *page, int x, int y, int make, struct dom_node **node, int *blank);
 struct dom_node *page_hit_image_map(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
+const struct dom_element *page_area_image(const struct dom_element *area);
 int page_svg_decode(struct page *page, const unsigned char *bytes, size_t length, struct img_bitmap *bitmap, int width, int height);
 const struct img_bitmap *page_image_variant(void *context, const struct layout_box *box, const struct img_bitmap *image, int width, int height);
 int page_image_svg_pixels(struct page *page, const struct layout_box *box);

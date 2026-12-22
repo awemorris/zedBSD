@@ -97,6 +97,7 @@ enum computed_property {
 	COMPUTED_TEXT_ALIGN,
 	COMPUTED_TEXT_INDENT,
 	COMPUTED_LETTER_SPACING,
+	COMPUTED_WORD_SPACING,
 	COMPUTED_DIRECTION,
 	COMPUTED_WHITE_SPACE,
 	COMPUTED_CURSOR,
@@ -229,6 +230,7 @@ enum computed_property {
 	COMPUTED_MASK_POSITION_Y,
 	COMPUTED_MASK_POSITION,
 	COMPUTED_MASK_SIZE,
+	COMPUTED_STOP_COLOR,
 
 	/* The flow-relative properties, six families of four (inline-start, inline-end, block-start, block-end): margin, padding, inset, border width, style and color. */
 	COMPUTED_LOGICAL_FIRST,
@@ -383,7 +385,6 @@ struct computed_fallback {
 };
 
 static const struct computed_fallback computed_fallbacks[] = {
-	{ "word-spacing", "0px" },
 	{ "line-break", "auto" },
 	{ "unicode-bidi", "normal" },
 	{ "text-align-last", "auto" },
@@ -452,6 +453,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "fill", COMPUTED_FILL },
 	{ "stroke", COMPUTED_STROKE },
 	{ "stroke-width", COMPUTED_STROKE_WIDTH },
+	{ "stop-color", COMPUTED_STOP_COLOR },
 	{ "border-top-left-radius", COMPUTED_RADIUS_FIRST + 0 },
 	{ "border-top-right-radius", COMPUTED_RADIUS_FIRST + 1 },
 	{ "border-bottom-right-radius", COMPUTED_RADIUS_FIRST + 2 },
@@ -568,6 +570,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "text-align", COMPUTED_TEXT_ALIGN },
 	{ "text-indent", COMPUTED_TEXT_INDENT },
 	{ "letter-spacing", COMPUTED_LETTER_SPACING },
+	{ "word-spacing", COMPUTED_WORD_SPACING },
 	{ "direction", COMPUTED_DIRECTION },
 	{ "writing-mode", COMPUTED_WRITING_MODE },
 	{ "text-orientation", COMPUTED_TEXT_ORIENTATION },
@@ -3309,6 +3312,9 @@ computed_hash_fields(
 		case COMPUTED_LETTER_SPACING:
 			value = computed_hash_length(value, &style->letter_spacing);
 			break;
+		case COMPUTED_WORD_SPACING:
+			value = computed_hash_length(value, &style->word_spacing);
+			break;
 		case COMPUTED_OUTLINE_WIDTH:
 			value = computed_hash_bytes(value, &style->outline_width, sizeof(style->outline_width));
 			break;
@@ -3722,6 +3728,9 @@ computed_write_keyword(
 	case COMPUTED_STROKE_WIDTH:
 		error = computed_length(&style->stroke_width, out);
 		break;
+	case COMPUTED_STOP_COLOR:
+		error = computed_keyed_color(style->stop_color, (style->current_colors & (1U << 6)) != 0U, out);
+		break;
 	case COMPUTED_OUTLINE_OFFSET:
 		error = computed_pixels(style->outline_offset, out);
 		break;
@@ -3905,6 +3914,10 @@ computed_write_keyword(
 			error = computed_ascii("normal", out);
 		else
 			error = computed_length(&style->letter_spacing, out);
+		break;
+	case COMPUTED_WORD_SPACING:
+		/* Normal is reported as no spacing, 0px. */
+		error = computed_length(&style->word_spacing, out);
 		break;
 	case COMPUTED_DIRECTION:
 		error = computed_name(computed_directions, 2, style->direction, out);

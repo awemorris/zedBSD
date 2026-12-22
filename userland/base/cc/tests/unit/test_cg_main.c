@@ -60,6 +60,7 @@ read_sample(
 static int
 compile_text_with_features(
 	const char *const *lines,
+	const struct zc_target *target,
 	unsigned features,
 	struct zc_buf *out,
 	struct zc_diag *diag)
@@ -78,8 +79,8 @@ compile_text_with_features(
 		zc_buf_putc(&text, '\n');
 	}
 
-	/* Parses the text into a module of the x86_64 target, which the test machine is built on. */
-	ir_module_init(&module, &zc_target_x86_64, diag);
+	/* Parses the text into a module of the target; the test machine is built on x86_64, and only the checks before the lowering read the module's target. */
+	ir_module_init(&module, target, diag);
 	status = ir_parse((const char *)text.data, text.length, "main.ir", &module);
 	zc_buf_free(&text);
 	if (status != 0) {
@@ -105,7 +106,7 @@ compile_text(
 {
 	int status;
 
-	status = compile_text_with_features(lines, 0, out, diag);
+	status = compile_text_with_features(lines, &zc_target_x86_64, 0, out, diag);
 	return status;
 }
 
@@ -398,7 +399,7 @@ test_general_regs_only(void)
 	zc_diag_init(&diag, "test_cg_main", NULL);
 	diag.stream = tmpfile();
 	zc_buf_init(&out);
-	status = compile_text_with_features(float_lines, ZC_FEAT_GENERAL_REGS_ONLY, &out, &diag);
+	status = compile_text_with_features(float_lines, &zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY, &out, &diag);
 	CHECK_I64(status, -1);
 	CHECK_U64(diag.error_count, 1);
 	CHECK(!has_line(&out, "f:"));
@@ -409,7 +410,7 @@ test_general_regs_only(void)
 	zc_diag_init(&diag, "test_cg_main", NULL);
 	diag.stream = tmpfile();
 	zc_buf_init(&out);
-	status = compile_text_with_features(local_lines, ZC_FEAT_GENERAL_REGS_ONLY, &out, &diag);
+	status = compile_text_with_features(local_lines, &zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY, &out, &diag);
 	CHECK_I64(status, -1);
 	CHECK_U64(diag.error_count, 1);
 	fclose(diag.stream);
@@ -419,11 +420,131 @@ test_general_regs_only(void)
 	zc_diag_init(&diag, "test_cg_main", NULL);
 	diag.stream = tmpfile();
 	zc_buf_init(&out);
-	status = compile_text_with_features(integer_lines, ZC_FEAT_GENERAL_REGS_ONLY, &out, &diag);
+	status = compile_text_with_features(integer_lines, &zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY, &out, &diag);
 	CHECK_I64(status, 0);
 	CHECK(has_line(&out, "h:"));
 	fclose(diag.stream);
 	zc_buf_free(&out);
+}
+
+/*
+ * Tells whether compiling lines for target under -mgeneral-regs-only reports
+ * the restriction: 1 or 0.  The test machine takes no aggregate, so a module
+ * that passes the check fails later with another message.
+ */
+static int
+general_regs_refused(
+	const char *const *lines,
+	const struct zc_target *target)
+{
+	struct zc_diag diag;
+	struct zc_buf out;
+	char line[512];
+	int refused;
+
+	zc_diag_init(&diag, "test_cg_main", NULL);
+	diag.stream = tmpfile();
+	zc_buf_init(&out);
+	(void)compile_text_with_features(lines, target, ZC_FEAT_GENERAL_REGS_ONLY, &out, &diag);
+	refused = 0;
+	rewind(diag.stream);
+	while (fgets(line, (int)sizeof(line), diag.stream) != NULL) {
+		if (strstr(line, "-mgeneral-regs-only") != NULL)
+			refused = 1;
+	}
+	fclose(diag.stream);
+	zc_buf_free(&out);
+	return refused;
+}
+
+/* Checks that an aggregate under -mgeneral-regs-only is refused only when the calling convention puts it in a floating-point register. */
+static void
+test_general_regs_only_aggregates(void)
+{
+	static const char *const sse_call[] = {
+		"agg A0 size 12 align 4 leaves 0:f32 4:f32 8:i32",
+		"declare func $g",
+		"func $f global () -> void {",
+		"  slot s0 size 12 align 4 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  call.void $g(blk A0 v1)",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const sse_call_ms[] = {
+		"agg A0 size 8 align 4 leaves 0:f32 4:f32",
+		"declare func $g",
+		"func $f global () -> void {",
+		"  slot s0 size 8 align 4 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  call.void $g(blk A0 v1) msabi",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const union_call[] = {
+		"agg A0 size 8 align 8 union leaves 0:f64 0:i64",
+		"declare func $g",
+		"func $f global () -> void {",
+		"  slot s0 size 8 align 8 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  call.void $g(blk A0 v1)",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const hfa_call[] = {
+		"agg A0 size 16 align 8 leaves 0:f64 8:f64",
+		"declare func $g",
+		"func $f global () -> void {",
+		"  slot s0 size 16 align 8 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  call.void $g(blk A0 v1)",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const x87_param[] = {
+		"agg A0 size 16 align 16 leaves 0:f80",
+		"func $f global (blk A0 s0) -> void {",
+		"  slot s0 size 16 align 16 taken",
+		"b0:",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const x87_result[] = {
+		"agg A0 size 16 align 16 leaves 0:f80",
+		"func $f global () -> blk A0 {",
+		"  slot s0 size 16 align 16 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  ret v1",
+		"}",
+		NULL
+	};
+
+	/* x86_64: an SSE eightbyte is refused, but not in the Microsoft convention, nor an INTEGER union, nor a long double argument. */
+	CHECK(general_regs_refused(sse_call, &zc_target_x86_64));
+	CHECK(!general_regs_refused(sse_call_ms, &zc_target_x86_64));
+	CHECK(!general_regs_refused(union_call, &zc_target_x86_64));
+	CHECK(general_regs_refused(hfa_call, &zc_target_x86_64));
+	CHECK(!general_regs_refused(x87_param, &zc_target_x86_64));
+	CHECK(general_regs_refused(x87_result, &zc_target_x86_64));
+
+	/* arm64: only a homogeneous floating-point aggregate is refused. */
+	CHECK(!general_regs_refused(sse_call, &zc_target_arm64));
+	CHECK(!general_regs_refused(union_call, &zc_target_arm64));
+	CHECK(general_regs_refused(hfa_call, &zc_target_arm64));
+
+	/* i386: no aggregate travels in a floating-point register. */
+	CHECK(!general_regs_refused(sse_call, &zc_target_i386));
+	CHECK(!general_regs_refused(hfa_call, &zc_target_i386));
 }
 
 /*
@@ -440,6 +561,7 @@ main(void)
 	test_compile_with_fake();
 	test_compile_reports_errors();
 	test_general_regs_only();
+	test_general_regs_only_aggregates();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_cg_main");

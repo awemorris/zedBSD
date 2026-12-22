@@ -292,6 +292,7 @@ static const char typed_weak_prelude[] =
 static int typed_numeric_index(const struct typed_view *view, vm_value key, int *canonical, int *valid, uint32_t *index);
 static struct vm_object *typed_type_prototype(struct vm_realm *realm, int type);
 static int typed_convert(struct vm_realm *realm, int type, vm_value value, double *number, uint64_t *big);
+static int typed_set_from_typed(struct vm_realm *realm, const struct typed_view *view, uint32_t offset, const struct typed_view *source, uint32_t total);
 static int typed_make_view(struct vm_realm *realm, int type, struct vm_object *prototype, vm_value buffer_object, uint32_t offset, uint32_t length, int data_view, uint32_t flags, vm_value *result);
 
 /* Marks a view's buffer object. */
@@ -1196,14 +1197,9 @@ typed_construct(
 		status = typed_make_array(realm, type, prototype, total, &created);
 		if (status != 0)
 			return status;
-		for (index = 0; index < total; index++) {
-			status = typed_load(realm->heap, source->buffer->data + source->offset + (size_t)index * typed_sizes[source->type], (int)source->type, &element);
-			if (status != 0)
-				return status;
-			status = vm_set(realm, created, vm_value_int32((int32_t)index), element, 1);
-			if (status != 0)
-				return status;
-		}
+		status = typed_set_from_typed(realm, typed_view_of(created), 0, source, total);
+		if (status != 0)
+			return status;
 		*result = created;
 		return 0;
 	}
@@ -1798,6 +1794,63 @@ typed_with(struct vm_realm *realm, vm_value this_value, const vm_value *args, un
 	return 0;
 }
 
+/*
+ * Copies a typed array's elements into a view from an element on (the range checked).  The same element type,
+ * or one BigInt type to the other (the same 64 bits), copies the bytes as they are: memmove, so an overlap in
+ * one buffer reads the old bytes and a NaN keeps its bits.  Another type converts each element, from a copy of
+ * the source's bytes when the two share their bytes.
+ */
+static int
+typed_set_from_typed(
+	struct vm_realm *realm,
+	const struct typed_view *view,
+	uint32_t offset,
+	const struct typed_view *source,
+	uint32_t total)
+{
+	unsigned char *target;
+	const unsigned char *from;
+	unsigned char *copy;
+	vm_value element;
+	double number;
+	uint64_t big;
+	size_t target_size;
+	size_t source_size;
+	uint32_t index;
+	int status;
+
+	if (typed_type_is_bigint(view->type) != typed_type_is_bigint(source->type))
+		return vm_throw_type_error(realm, "Cannot mix BigInt and other types, use explicit conversions");
+	if (total == 0)
+		return 0;
+	target_size = typed_sizes[view->type];
+	source_size = typed_sizes[source->type];
+	target = view->buffer->data + view->offset + (size_t)offset * target_size;
+	from = source->buffer->data + source->offset;
+	if (source->type == view->type || typed_type_is_bigint(view->type)) {
+		memmove(target, from, (size_t)total * target_size);
+		return 0;
+	}
+	copy = NULL;
+	if (source->buffer->data == view->buffer->data) {
+		copy = malloc((size_t)total * source_size);
+		if (copy == NULL)
+			return ENOMEM;
+		memcpy(copy, from, (size_t)total * source_size);
+		from = copy;
+	}
+	status = 0;
+	for (index = 0; index < total && status == 0; index++) {
+		status = typed_load(realm->heap, from + (size_t)index * source_size, (int)source->type, &element);
+		if (status == 0)
+			status = typed_convert(realm, (int)view->type, element, &number, &big);
+		if (status == 0)
+			typed_store((int)view->type, target + (size_t)index * target_size, number, big);
+	}
+	free(copy);
+	return status;
+}
+
 /* %TypedArray%.prototype.set(source, offset): copies an array-like or a typed array in. */
 static int
 typed_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
@@ -1840,12 +1893,10 @@ typed_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, uns
 	}
 	if (offset + (double)total > target_length)
 		return vm_throw_range_error(realm, "offset is out of bounds");
+	if (source != NULL)
+		return typed_set_from_typed(realm, view, (uint32_t)offset, source, total);
 	for (index = 0; index < total; index++) {
-		if (source != NULL) {
-			status = typed_load(realm->heap, source->buffer->data + source->offset + (size_t)index * typed_sizes[source->type], (int)source->type, &element);
-		} else {
-			status = vm_get(realm, list, vm_value_int32((int32_t)index), &element);
-		}
+		status = vm_get(realm, list, vm_value_int32((int32_t)index), &element);
 		if (status != 0)
 			return status;
 		status = vm_set(realm, this_value, vm_value_int32((int32_t)((uint32_t)offset + index)), element, 1);

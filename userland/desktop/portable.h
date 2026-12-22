@@ -80,6 +80,14 @@ typedef SSIZE_T ssize_t;
  */
 #define PORTABLE_SPILL_REGISTERS()	jmp_buf portable_spilled_registers; (void)setjmp(portable_spilled_registers)
 
+/*
+ * Makes the instructions a program wrote into [begin, end) visible to
+ * instruction fetch.  cl.exe builds only the Windows layer, which calls
+ * FlushInstructionCache itself (this header does not include <windows.h>),
+ * so here it only uses its arguments.
+ */
+#define PORTABLE_CLEAR_CACHE(begin, end)	((void)(begin), (void)(end))
+
 #else
 
 /* A function that takes printf's format (the diagnostic only). */
@@ -106,6 +114,12 @@ typedef SSIZE_T ssize_t;
  * a value held only in a register is in memory a scan of the stack reads.
  */
 #define PORTABLE_SPILL_REGISTERS()	__builtin_unwind_init()
+
+/*
+ * Makes the instructions a program wrote into [begin, end) visible to
+ * instruction fetch (nothing on x86, the caches' maintenance elsewhere).
+ */
+#define PORTABLE_CLEAR_CACHE(begin, end)	__builtin___clear_cache((char *)(begin), (char *)(end))
 
 #endif
 

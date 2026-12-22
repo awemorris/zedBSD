@@ -805,6 +805,7 @@ inline_cut_text(
 	int continues;
 	struct text_cluster before;
 	layout_unit letter;
+	layout_unit word;
 	uint32_t ligature;
 	size_t ligature_end;
 	size_t ligature_units;
@@ -814,6 +815,7 @@ inline_cut_text(
 	/* The font, the letter-spacing and the white-space behaviour of the text. */
 	layout_font_of(cutter->tree, box->style, &font);
 	letter = layout_letter_spacing(box->style);
+	word = layout_word_spacing(box->style);
 	preserve = 0;
 	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP)
 		preserve = 1;
@@ -865,7 +867,7 @@ inline_cut_text(
 		if (space && !preserve) {
 			inline_flush_word(cutter);
 			if (!cutter->after_space) {
-				inline_add_piece(cutter, inline_space, 1, inline_advance(cutter, 0x20U) + letter, 1, 0);
+				inline_add_piece(cutter, inline_space, 1, inline_advance(cutter, 0x20U) + letter + word, 1, 0);
 				inline_piece_units(cutter, box, offset, used);
 				cutter->space_box = box;
 				cutter->open_edge = SIZE_MAX;
@@ -927,6 +929,10 @@ inline_cut_text(
 		/* The letter-spacing follows each cluster (a ligature is one), counted from the word's start. */
 		if (!inside && (!joins || cutter->word_length == used))
 			cutter->word_width += letter;
+
+		/* The word-spacing follows a word separator (a preserved space or a no-break space). */
+		if (!inside && layout_word_separator(code_point))
+			cutter->word_width += word;
 
 		/* The next character follows a character that is not collapsed whitespace. */
 		cutter->after_space = 0;
@@ -1685,6 +1691,7 @@ inline_split_point(
 	size_t end;
 	size_t used;
 	layout_unit letter;
+	layout_unit word;
 	struct text_cluster walk;
 	uint32_t last;
 	uint32_t ligature;
@@ -1703,6 +1710,7 @@ inline_split_point(
 
 	/* The walk goes on from the cluster the piece's first character may continue. */
 	letter = layout_letter_spacing(piece->box->style);
+	word = layout_word_spacing(piece->box->style);
 	walk = piece->cluster;
 	used = wb_utf16_decode(piece->text, piece->length, &code_point);
 	joined = text_cluster_add(&walk, code_point);
@@ -1731,6 +1739,8 @@ inline_split_point(
 				advance = (layout_unit)glyph.advance_units * INLINE_TAB_SPACES;
 			}
 			cluster += advance;
+			if (layout_word_separator(code_point))
+				cluster += word;
 			last = code_point;
 			end += used;
 			if (end >= piece->length)
@@ -3986,6 +3996,32 @@ layout_letter_spacing(
 	if (length->unit == CSS_UNIT_PERCENT)
 		return layout_from_px(style->font_size * length->value / 100.0f + length->offset);
 	return layout_from_px(length->value);
+}
+
+/*
+ * Finds the word-spacing of a text's style, in layout units: pixels, or a
+ * percentage of the font size.  The spacing follows each word-separator
+ * character (layout_word_separator), after its advance.
+ */
+layout_unit
+layout_word_spacing(
+	const struct css_style *style)
+{
+	const struct css_length *length;
+
+	length = &style->word_spacing;
+	if (length->unit == CSS_UNIT_PERCENT)
+		return layout_from_px(style->font_size * length->value / 100.0f + length->offset);
+	return layout_from_px(length->value);
+}
+
+/* Tells whether a character is a word separator, which the word-spacing follows (CSS Text: the space, the no-break space and five others). */
+int
+layout_word_separator(
+	uint32_t code_point)
+{
+	return code_point == 0x20U || code_point == 0xa0U || code_point == 0x1361U || code_point == 0x10100U ||
+	    code_point == 0x10101U || code_point == 0x1039fU || code_point == 0x1091fU;
 }
 
 /* Tells whether an inline box paints something of its own (a background, a border, padding, an outline or a shadow) or clips what it holds (clip-path). */

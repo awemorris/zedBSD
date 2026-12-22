@@ -211,10 +211,20 @@ test_expr_precedence(void)
 	static const struct expression_case cases[] = {
 		{ "1+2*3", 7 },
 		{ "(1+2)*3", 9 },
-		{ "1<<2+1", 8 },
+		{ "1<<2+1", 5 },
+		{ "1+2<<1", 5 },
+		{ "1<<3*2", 16 },
+		{ "8>>1+1", 5 },
+		{ "5-1<<2", 1 },
 		{ "-~0", 1 },
 		{ "7&3|8", 11 },
-		{ "1|2^3&1", 3 },
+		{ "1|2^3&1", 0 },
+		{ "6^3&5", 5 },
+		{ "3|1+1", 4 },
+		{ "1+1|3", 4 },
+		{ "3+4&6", 7 },
+		{ "10-2^3", 9 },
+		{ "1|2==3", -1 },
 		{ "10-4-3", 3 },
 		{ "100/7%5", 4 },
 		{ "-7/2", -3 },
@@ -245,7 +255,7 @@ test_expr_precedence(void)
 	size_t index;
 	int assembled;
 
-	/* Each expression has the value that C's precedence gives it. */
+	/* Each expression has the value that the precedence of the GNU assembler and LLVM gives it. */
 	for (index = 0;
 	     index < ZC_COUNTOF(cases);
 	     index++) {

@@ -37,6 +37,16 @@
 /* The suffix after the directory of the running program, where the bundled data lives. */
 #define OS_DATA_SUFFIX		L"\\share"
 
+/* The error of a process whose policy (Arbitrary Code Guard) refuses executable memory, where the headers lack it. */
+#ifndef ERROR_DYNAMIC_CODE_BLOCKED
+#define ERROR_DYNAMIC_CODE_BLOCKED	1655L
+#endif
+
+/* The error of a commit beyond the system's commit limit, where the headers lack it. */
+#ifndef ERROR_COMMITMENT_LIMIT
+#define ERROR_COMMITMENT_LIMIT	1455L
+#endif
+
 /*
  * Allocates memory whose address is a multiple of alignment.
  *
@@ -163,6 +173,197 @@ wb_os_release(
 	if (memory == NULL)
 		return;
 	(void)VirtualFree(memory, 0, MEM_RELEASE);
+}
+
+/*
+ * Maps the error of a failed call on code memory (GetLastError) to the
+ * layer's value: EACCES for a refusal of the process's policy, ENOMEM for a
+ * shortage, EINVAL for anything else (an address outside a reservation).
+ */
+static int
+os_code_error(
+	DWORD code)
+{
+	int error;
+
+	/* The process's policy refuses executable memory. */
+	if (code == (DWORD)ERROR_DYNAMIC_CODE_BLOCKED)
+		return EACCES;
+
+	/* The system's commit limit is a shortage like any other. */
+	if (code == (DWORD)ERROR_COMMITMENT_LIMIT)
+		return ENOMEM;
+
+	/* The layer's mapping, kept to the values the code memory functions give. */
+	error = wb_os_error_from_system(code);
+	if (error == EACCES || error == ENOMEM)
+		return error;
+	return EINVAL;
+}
+
+/*
+ * Tells the system's page size.
+ */
+static size_t
+os_page_size(void)
+{
+	SYSTEM_INFO info;
+
+	/* The size the system reports. */
+	GetSystemInfo(&info);
+	return (size_t)info.dwPageSize;
+}
+
+/*
+ * Tells whether a range is whole pages: start and size multiples of the page
+ * size, size more than 0, the end not past the address space.
+ */
+static int
+os_code_range_valid(
+	const void *start,
+	size_t size)
+{
+	size_t page;
+
+	/* No memory and no bytes are wrong. */
+	if (start == NULL || size == 0)
+		return 0;
+
+	/* Both ends fall on page boundaries. */
+	page = os_page_size();
+	if (((uintptr_t)start & (uintptr_t)(page - 1U)) != 0 || (size & (page - 1U)) != 0)
+		return 0;
+
+	/* The range does not wrap. */
+	if (size > UINTPTR_MAX - (uintptr_t)start)
+		return 0;
+
+	/* Succeeded: the range is whole pages. */
+	return 1;
+}
+
+/*
+ * Tells whether the layer can give code memory: always on Windows (a process
+ * whose policy refuses it is found at the first seal).
+ */
+int
+wb_os_code_supported(void)
+{
+	/* VirtualAlloc and VirtualProtect give it. */
+	return 1;
+}
+
+/*
+ * Tells the granule of code memory: the system's page size.
+ */
+size_t
+wb_os_code_page_size(void)
+{
+	/* The page is the unit of VirtualAlloc, VirtualProtect and VirtualFree. */
+	return os_page_size();
+}
+
+/*
+ * Reserves address space for code with no access, which carries no commit
+ * charge.
+ */
+int
+wb_os_code_reserve(
+	size_t size,
+	void **memory)
+{
+	void *block;
+
+	/* Refuses a call that names no place for the block. */
+	if (memory == NULL)
+		return EINVAL;
+
+	/* Leaves the output in its failure state until the reservation has worked. */
+	*memory = NULL;
+
+	/* Refuses an empty block and one that is not whole pages. */
+	if (size == 0 || (size & (os_page_size() - 1U)) != 0)
+		return EINVAL;
+
+	/* Reserves the range; its base is a multiple of the allocation granularity. */
+	block = VirtualAlloc(NULL, size, MEM_RESERVE, PAGE_NOACCESS);
+	if (block == NULL)
+		return ENOMEM;
+
+	/* Hands the block to the caller. */
+	*memory = block;
+
+	/* Succeeded: the caller owns the block. */
+	return 0;
+}
+
+/*
+ * Makes written pages of code memory readable and executable, not writable,
+ * and synchronizes instruction fetch with them.
+ */
+int
+wb_os_code_seal(
+	void *start,
+	size_t size)
+{
+	DWORD old;
+
+	/* Refuses a range that is not whole pages. */
+	if (!os_code_range_valid(start, size))
+		return EINVAL;
+
+	/* Takes write access away and gives execution. */
+	if (!VirtualProtect(start, size, PAGE_EXECUTE_READ, &old))
+		return os_code_error(GetLastError());
+
+	/* Makes the written instructions visible to instruction fetch (the pages are already code, so a failure is not reported, as the POSIX cache clear reports none). */
+	(void)FlushInstructionCache(GetCurrentProcess(), start, size);
+
+	/* Succeeded: the pages are code. */
+	return 0;
+}
+
+/*
+ * Gives pages of code memory back to the reserved state, contents and commit
+ * charge and all.
+ */
+int
+wb_os_code_decommit(
+	void *start,
+	size_t size)
+{
+	int error;
+
+	/* Refuses a range that is not whole pages. */
+	if (!os_code_range_valid(start, size))
+		return EINVAL;
+
+	/* Decommits the pages; the addresses stay in the reservation. */
+	if (!VirtualFree(start, size, MEM_DECOMMIT)) {
+		error = os_code_error(GetLastError());
+		if (error == EINVAL)
+			return EINVAL;
+		return ENOMEM;
+	}
+
+	/* Succeeded: the pages are reserved again. */
+	return 0;
+}
+
+/*
+ * Gives the address of sealed code as a function.
+ */
+wb_os_function
+wb_os_code_entry(
+	void *address)
+{
+	wb_os_function function;
+
+	/* Copies the address's bytes (ISO C has no conversion from an object pointer). */
+	memcpy(&function, &address, sizeof(function));
+
+	/* The function at the address. */
+	return function;
 }
 
 /*
