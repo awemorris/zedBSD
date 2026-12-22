@@ -105,7 +105,7 @@ struct page_sheet {
 	 * as the page, so the one lent from outlives this one.
 	 */
 	const struct page_sheet *same;
-	/* An external sheet's URLs resolve alike against a location that differs only in its query and fragment (none was a fragment alone). */
+	/* An external sheet's URLs resolve alike against a location that differs only in its query and fragment (none was empty or a fragment alone). */
 	int path_resolved;
 };
 
@@ -116,7 +116,7 @@ struct page_sheet {
 struct sheets_resolving {
 	struct page *page;
 	const char *location;
-	/* Set when a URL was a fragment alone, which keeps the location's query. */
+	/* Set when a URL was empty or a fragment alone, which keeps the location's query. */
 	int fragment;
 };
 
@@ -1367,7 +1367,7 @@ sheets_resolve_url(
 		lead = 0;
 		while (lead < text.length && (unsigned char)text.data[lead] <= 0x20U)
 			lead++;
-		if (lead < text.length && text.data[lead] == '#')
+		if (lead == text.length || text.data[lead] == '#')
 			resolving->fragment = 1;
 	}
 	if (error == 0)
