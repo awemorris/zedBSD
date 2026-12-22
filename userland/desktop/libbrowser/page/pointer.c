@@ -726,6 +726,11 @@ pointer_press(
 	if (error != 0 || target == NULL)
 		return error;
 
+	/* The press moves the focus to the element it landed on (not one the pointer's capture chose). */
+	state->pressed = NULL;
+	if (state->capture == NULL && !blank)
+		state->pressed = target;
+
 	/* The element it is over changed (a press with no move before it). */
 	old = NULL;
 	if (state->over != NULL)
@@ -755,13 +760,24 @@ pointer_press(
 
 	/* A canceled pointerdown cancels what a press does too (the focus), and the mouse events stay away. */
 	if (state->prevent_mouse) {
+		state->pressed = NULL;
 		*canceled = 1;
 		return 0;
 	}
-	error = pointer_target(page, state, input, 1, &target, &blank);
-	if (error != 0 || target == NULL)
+
+	/* The mousedown goes where pointerdown went; one its listeners took out of the document is looked for again, on the page as it is now. */
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&target);
+	if (error != 0)
 		return error;
-	error = pointer_mouse_event(page, target, "mousedown", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, state->buttons, NULL, canceled);
+	error = 0;
+	if (!pointer_connected(target)) {
+		(void)page_layout_current(page);
+		error = pointer_target(page, state, input, 1, &target, &blank);
+		state->pressed = NULL;
+	}
+	if (error == 0 && target != NULL)
+		error = pointer_mouse_event(page, target, "mousedown", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, input->button, state->buttons, NULL, canceled);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&target);
 	if (error != 0)
 		return error;
 
@@ -785,6 +801,7 @@ pointer_release(
 	int error;
 
 	/* The buttons held now; a capture asked for takes hold first. */
+	state->pressed = NULL;
 	state->buttons = input->buttons;
 	error = pointer_process_capture(page, state, input, input->button);
 	if (error != 0)
@@ -1236,6 +1253,7 @@ pointer_touch_free(
 	state->over = NULL;
 	state->capture = NULL;
 	state->pending = NULL;
+	state->pressed = NULL;
 }
 
 /*
