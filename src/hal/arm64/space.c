@@ -1309,7 +1309,8 @@ arm64_space_select_system(
  * later fetched through: by address only where every CPU's instruction
  * cache is PIPT, whole otherwise.  So a caller that knows the bytes have
  * not changed since an earlier synchronization (HAL_SPACE_ISYNCED) needs
- * none again.
+ * none again.  A CPU that comes up later runs ic iallu at its entry, so it
+ * holds no line older than that synchronization.
  *
  * Returns 1 when the instruction caches are still to be invalidated whole
  * (arm64_sync_instruction_stream_whole()), which the caller does once for
