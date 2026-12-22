@@ -550,6 +550,8 @@ static void view_parse_advance(struct browser_view *view);
 static void view_parse_discard(struct browser_view *view);
 static void view_parse_timers(struct browser_view *view);
 static int view_parse_timeout(const struct browser_view *view);
+static void view_shown_timers(struct browser_view *view);
+static int view_shown_timeout(const struct browser_view *view);
 static void view_commit_document(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length);
 static int view_update(struct browser_view *view);
 static int view_update_page(struct browser_view *view);
@@ -7243,6 +7245,55 @@ view_parse_timeout(
 }
 
 /*
+ * Runs the timers due of the page shown while its requests are waited for
+ * (view_settle_network), on the clock the window's round keeps for it, until
+ * its first settle puts it on its own clock: a script's request on its way
+ * does not hold back the timers that are due meanwhile, as in the window.
+ */
+static void
+view_shown_timers(
+	struct browser_view *view)
+{
+	struct page *page;
+	int error;
+
+	/* No page is shown, or its settle runs its timers. */
+	page = view->page;
+	if (page == NULL || page->settle_based)
+		return;
+
+	/* The timers due by now, in the page's own time. */
+	error = page_set_time(page, view_since(view->page_epoch));
+
+	/* A script whose task was asked to end is no error of the page (the console said so). */
+	if (error != 0 && error != VM_TERMINATED && view->callbacks.script_error != NULL)
+		view->callbacks.script_error(view->callbacks.context, view, error);
+}
+
+/* Reports in how many milliseconds the next timer of the page shown is due for view_shown_timers (-1: none). */
+static int
+view_shown_timeout(
+	const struct browser_view *view)
+{
+	const struct page *page;
+	double due;
+	double wait;
+
+	/* No page is shown, its settle runs its timers, or it has no timer. */
+	page = view->page;
+	if (page == NULL || page->settle_based || !page_next_timer(page, &due))
+		return -1;
+
+	/* Its time to go, on its own clock. */
+	wait = due - view_since(view->page_epoch);
+	if (wait < 0.0)
+		wait = 0.0;
+	if (wait > VIEW_WAIT_MAX)
+		wait = VIEW_WAIT_MAX;
+	return view_wait_ceil(wait);
+}
+
+/*
  * Lets the resources fetched ahead for the load go, cancelling the requests
  * still running, but the preloads a page keeps a place for: those go to the
  * view's preloads, and their page or their end lets them go (the page may
@@ -7588,9 +7639,12 @@ view_settle_network(
 		if (now >= deadline)
 			return ETIMEDOUT;
 
-		/* The news, waited for until the bound or the parsed document's next timer at most, then the callbacks, a parsed document whose sheets came, and the timers due. */
+		/* The news, waited for until the bound or the next timer of the parsed document or of the page shown at most, then the callbacks, a parsed document whose sheets came, and the timers due. */
 		wait = (int)(deadline - now);
 		timer = view_parse_timeout(view);
+		if (timer >= 0 && timer < wait)
+			wait = timer;
+		timer = view_shown_timeout(view);
 		if (timer >= 0 && timer < wait)
 			wait = timer;
 		page_net_wait(view->loader, wait);
@@ -7599,6 +7653,7 @@ view_settle_network(
 			page_fonts_take(view->page);
 		view_finish_check(view);
 		view_parse_timers(view);
+		view_shown_timers(view);
 		view_parse_navigation(view);
 	}
 
