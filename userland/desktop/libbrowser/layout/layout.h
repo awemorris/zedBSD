@@ -531,6 +531,18 @@ struct layout_box {
 	int pseudo;
 	/* A copy of a box that stands for a later part of it (in the next column), with nothing inside it. */
 	int continuation;
+	/*
+	 * An inline box that holds blocks is cut around them (CSS 2.1 9.2.1.1): the box itself keeps only its blocks, and its
+	 * runs of inline content before, between and after them go in parts of it: boxes of the same node and style.
+	 * split_part is the sides a part has no edge on (bit 1: start, bit 2: end; a lead part has 2, a tail part 1, one
+	 * between blocks 3), split_of the cut box a part belongs to, split_lead and split_tail the parts a cut box has
+	 * before and after its blocks, split_done that its parts are made.
+	 */
+	int split_part;
+	struct layout_box *split_of;
+	struct layout_box *split_lead;
+	struct layout_box *split_tail;
+	int split_done;
 	/* A flex container gave a table its whole height (captions included), not its grid box's (set while it is laid out). */
 	int table_wrapper_height;
 	/* A table's column elements (NULL: none). */

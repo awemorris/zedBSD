@@ -275,6 +275,7 @@ static struct paint_shadow *list_shadow_scaled(struct wb_arena *arena, const str
 static void list_grow_shape(const struct list_shape *shape, layout_unit amount, struct list_shape *grown);
 static void list_outline(struct list_walk *walk, const struct layout_box *box);
 static float list_inline_opacity(const struct layout_box *box);
+static float list_inline_own_opacity(const struct layout_box *box);
 static float list_layer_opacity(const struct layout_box *layer, const struct layout_box *top);
 static void list_layer_scale(struct list_walk *walk, size_t first, const struct layout_box *layer, const struct layout_box *top);
 static int list_clip_path(struct list_walk *walk, const struct layout_box *box);
@@ -1367,7 +1368,8 @@ list_box_part(
 	first = walk->list->items.count;
 	clipped = list_clip_path(walk, box);
 	list_box_own(walk, box, layer, depth, part);
-	if ((part == LIST_BOX_FULL || part == LIST_BOX_INLINE || part == LIST_FLOW_INLINE) && box->style->visibility != LIST_VISIBILITY_HIDDEN)
+	if ((part == LIST_BOX_FULL || part == LIST_BOX_INLINE || part == LIST_FLOW_INLINE) && box->style->visibility != LIST_VISIBILITY_HIDDEN &&
+	    !(layout_inline_split(box) && (box->split_lead != NULL || box->split_tail != NULL)))
 		list_outline(walk, box);
 	if (clipped)
 		list_unclip(walk);
@@ -1732,7 +1734,7 @@ list_box_own(
 		visible = 0;
 
 	/* The box's own painting is in its whole turn, its decoration turn and the first phase of its flow. */
-	own = visible && (part == LIST_BOX_FULL || part == LIST_BOX_DECORATION || part == LIST_FLOW_BLOCKS);
+	own = visible && (part == LIST_BOX_FULL || part == LIST_BOX_DECORATION || part == LIST_FLOW_BLOCKS) && !layout_inline_split(box);
 
 	/* A form control standing as a block draws itself from its state. */
 	if (own && box->control != DOM_CONTROL_NONE) {
@@ -2884,7 +2886,7 @@ list_inline_decoration(
 		return;
 
 	/* Its opacity and the inline boxes' around it fade it; none paints nothing. */
-	opacity = decoration->box->style->opacity * list_inline_opacity(decoration->box);
+	opacity = list_inline_own_opacity(decoration->box) * list_inline_opacity(decoration->box);
 	if (opacity <= LIST_OPACITY_NONE)
 		return;
 
@@ -3148,7 +3150,7 @@ list_inline_decoration_vertical(
 		return;
 
 	/* Its opacity and the inline boxes' around it fade it; none paints nothing. */
-	opacity = decoration->box->style->opacity * list_inline_opacity(decoration->box);
+	opacity = list_inline_own_opacity(decoration->box) * list_inline_opacity(decoration->box);
 	if (opacity <= LIST_OPACITY_NONE)
 		return;
 
@@ -3389,13 +3391,20 @@ list_fragment(
 		}
 	}
 
-	/* Sets each character's glyph at the pen, which moves by the advances the layout measured and the letter-spacing between clusters. */
+	/*
+	 * Sets each character's glyph at the pen, which moves by the advances
+	 * the layout measured and the letter-spacing between clusters.  A
+	 * fragment with a character whose web face is still loading in its
+	 * block period takes its place without showing (its underline still
+	 * runs); the fragments whose characters have their faces show.
+	 */
 	letter = layout_letter_spacing(fragment->box->style);
 	memset(&cluster, 0, sizeof(cluster));
 	count = 0;
 	pen = 0;
 	position = 0;
 	ligature_end = 0;
+	hidden = 0;
 	while (position < fragment->length) {
 		used = wb_utf16_decode(fragment->text + position, fragment->length - position, &code_point);
 		inside = position < ligature_end;
@@ -3441,6 +3450,8 @@ list_fragment(
 		glyphs[count].x = pen;
 		count++;
 		pen += (layout_unit)glyph.advance_units;
+		if (!hidden && glyph.waiting != 0)
+			hidden = text_glyph_hidden(walk->text, &glyph);
 	}
 
 	/* The text item, faded by the inline boxes around it (the block's own opacity fades it with the block). */
@@ -3455,9 +3466,6 @@ list_fragment(
 	item.glyphs = glyphs;
 	item.glyph_count = count;
 	opacity = list_inline_opacity(fragment->box);
-
-	/* Text whose web font is still loading in its block period takes its place without showing (its underline still runs). */
-	hidden = text_font_hidden(walk->text, &fragment->font);
 
 	/* The backgrounds cut to text that reach it go under its shadow. */
 	if (walk->fills != NULL && !hidden)
@@ -6568,11 +6576,21 @@ list_inline_opacity(
 	for (ancestor = box->parent; ancestor != NULL; ancestor = ancestor->parent) {
 		if (ancestor->kind != LAYOUT_INLINE)
 			break;
-		opacity *= ancestor->style->opacity;
+		opacity *= list_inline_own_opacity(ancestor);
 	}
 
 	/* The product. */
 	return opacity;
+}
+
+/* The opacity an inline box applies to what it paints in its lines: a part of a cut box between its blocks is inside the cut box, whose painting is faded already. */
+static float
+list_inline_own_opacity(
+	const struct layout_box *box)
+{
+	if (box->split_part == 3)
+		return 1.0f;
+	return box->style->opacity;
 }
 
 /*

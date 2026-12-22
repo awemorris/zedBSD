@@ -6,16 +6,18 @@
  */
 
 /*
- * Web font files (ws074-p070): a WOFF 1.0 file unpacked into the sfnt
- * (TrueType) file it wraps, each table inflated with libz, or a
- * TrueType file taken as it is.  WOFF 2.0 (Brotli) and fonts with CFF
- * outlines ("OTTO") are not read in this pass.
+ * Web font files: a WOFF 1.0 file unpacked into the sfnt (TrueType) file it
+ * wraps, each table inflated with libz, a WOFF 2.0 file turned into its sfnt
+ * by libwoff, or a TrueType file taken as it is.  Fonts with CFF outlines
+ * ("OTTO") are not read.
  */
 
 #include "text/text.h"
 
+#include <woff/woff2.h>
 #include <zlib/zlib.h>
 #include <errno.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* The sizes of a WOFF header and of one of its table entries, and of an sfnt's header and table record. */
@@ -32,11 +34,12 @@ static uint16_t woff_get16(const unsigned char *bytes);
 static void woff_put32(unsigned char *bytes, uint32_t value);
 static void woff_put16(unsigned char *bytes, uint16_t value);
 static int woff_unpack(const unsigned char *bytes, size_t length, struct wb_buffer *sfnt);
+static int woff_unpack2(const unsigned char *bytes, size_t length, struct wb_buffer *sfnt);
 
 /*
  * Turns a font file's bytes into an sfnt file the text system opens: a
- * WOFF file unpacked, a TrueType file copied.  Returns ENOTSUP for the
- * formats this pass does not read and EINVAL for a damaged file.
+ * WOFF or WOFF 2.0 file unpacked, a TrueType file copied.  Returns ENOTSUP
+ * for the formats this pass does not read and EINVAL for a damaged file.
  */
 int
 text_font_file(
@@ -58,14 +61,58 @@ text_font_file(
 		return error;
 	}
 
+	/* A WOFF 2.0 file is turned into its sfnt by libwoff. */
+	if (signature == 0x774f4632U) {
+		error = woff_unpack2(bytes, length, sfnt);
+		return error;
+	}
+
 	/* A TrueType file (version 1.0, or Apple's "true") is taken as it is. */
 	if (signature == 0x00010000U || signature == 0x74727565U) {
 		error = wb_buffer_append(sfnt, bytes, length);
 		return error;
 	}
 
-	/* WOFF 2.0, CFF outlines and anything else are not read. */
+	/* CFF outlines and anything else are not read. */
 	return ENOTSUP;
+}
+
+/*
+ * Unpacks a WOFF 2.0 file with libwoff.  When sfnt holds nothing yet, it takes
+ * over the block libwoff made (which ends in the zero byte a buffer keeps after
+ * its bytes); otherwise the bytes are appended to what it holds.
+ */
+static int
+woff_unpack2(
+	const unsigned char *bytes,
+	size_t length,
+	struct wb_buffer *sfnt)
+{
+	unsigned char *data;
+	size_t data_length;
+	int error;
+
+	/* Turns the file into its sfnt, the most the text system opens being the limit. */
+	error = woff2_decode(bytes, length, 0U, WOFF_SIZE_MAX, &data, &data_length);
+	if (error != 0)
+		return error;
+
+	/* An empty buffer takes the block as it is. */
+	if (sfnt->data == NULL) {
+		sfnt->data = data;
+		sfnt->length = data_length;
+		sfnt->capacity = data_length + 1U;
+		return 0;
+	}
+
+	/* A buffer that holds something gets the bytes after it. */
+	error = wb_buffer_append(sfnt, data, data_length);
+	free(data);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the sfnt is in the buffer. */
+	return 0;
 }
 
 /*

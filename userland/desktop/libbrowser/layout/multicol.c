@@ -536,6 +536,9 @@ multicol_cut_block(
 			clone->continuation = 1;
 			clone->first_child = NULL;
 			clone->last_child = NULL;
+			clone->split_lead = NULL;
+			clone->split_tail = NULL;
+			clone->split_done = 0;
 			clone->lines = NULL;
 			clone->line_count = 0;
 			memset(&clone->line_store, 0, sizeof(clone->line_store));

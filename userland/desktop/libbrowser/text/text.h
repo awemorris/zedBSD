@@ -256,10 +256,13 @@ struct text_metrics {
  * known before the bitmap is drawn: width is the bitmap's stride, a pixel
  * wider than the ink (the outline, with the margin of a bold glyph drawn
  * without a bold face), and width and height are zero for a glyph without
- * ink.
+ * ink.  A character a declared face covers and draws once it is open is
+ * drawn from the next face until then, and the glyph names that face (the
+ * number of the declared face plus one; 0 for none).
  */
 struct text_glyph {
 	int face;
+	int waiting;
 	unsigned index;
 	int advance;
 	int32_t advance_units;
@@ -318,7 +321,7 @@ int text_load_face(struct text_system *system, int entry, struct wb_buffer *data
 void text_fail_face(struct text_system *system, int entry);
 int text_take_wanted(struct text_system *system, int entry);
 void text_hide_face(struct text_system *system, int entry, int hidden);
-int text_font_hidden(const struct text_system *system, const struct text_font *font);
+int text_glyph_hidden(const struct text_system *system, const struct text_glyph *glyph);
 int text_select_family(struct text_system *system, uint32_t scope, const void *family, int weight, int italic, struct text_font *font);
 struct text_bytes *text_face_bytes(const struct text_system *system, int face);
 void text_bytes_release(struct text_bytes *bytes);
@@ -365,6 +368,7 @@ int text_is_space(uint32_t code_point);
 int text_break_between(uint32_t before, uint32_t after);
 int text_break_keep_all(uint32_t before, uint32_t after);
 int text_break_letters(uint32_t before, uint32_t after);
+int text_justifies_beside(uint32_t code_point);
 
 /*
  * A walk over a text's grapheme clusters (Unicode's extended grapheme
