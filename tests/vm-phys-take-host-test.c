@@ -24,7 +24,11 @@
  * pages freed, that the helpers of the kernel's own allocations count and
  * claim together and undo each other, that the pages a map or a fork run may
  * take are those the table arithmetic gives, and that the calls of the HAL
- * that take memory are preceded by a claim and followed by its end.
+ * that take memory are preceded by a claim and followed by its end.  A run
+ * of maps (fault-around's window) claims once at its first map and settles
+ * once at its end, also when the HAL fails in its midst, and claims for each
+ * map in a build with VM_SPACE_MAP_RUN_PER_PAGE (sparcv9); a debug build
+ * stops a run's map of more than a page or outside the run's block.
  *
  * Build and run through tests/vm-phys-take-host-test.sh.  The last line is
  * "vm-phys-take-host-test: PASS".
@@ -71,6 +75,7 @@ static unsigned stub_unpin_calls;
 
 /* What the HAL calls did. */
 static unsigned stub_map_calls;
+static unsigned stub_map_fail_at;	/* the map call that fails, 0 for none */
 static unsigned stub_space_creates;
 static unsigned stub_task_creates;
 static unsigned stub_task_forks;
@@ -186,6 +191,8 @@ hal_space_map(
 
 	/* The pages the call may take are claimed while it runs. */
 	stub_inflight_seen = phys_book.inflight;
+	if (stub_map_calls == stub_map_fail_at)
+		return HAL_ERR_NOMEM;
 	return HAL_OK;
 }
 
@@ -251,6 +258,7 @@ reset(
 	stub_pin_calls = 0;
 	stub_unpin_calls = 0;
 	stub_map_calls = 0;
+	stub_map_fail_at = 0;
 	stub_space_creates = 0;
 	stub_task_creates = 0;
 	stub_task_forks = 0;
@@ -620,10 +628,12 @@ test_hal_wrappers(void)
 }
 
 /*
- * A run of maps inside one leaf table claims once, at its first map, holds
- * the claim of one map while each runs, and settles it once at its end: the
- * book is entered twice for the run, where one wrapper per page enters it
- * twice for each page.
+ * A run of maps inside one block claims once, at its first map, holds the
+ * claim of one map while each runs, and settles it once at its end: the book
+ * is entered twice for the run, where one wrapper per page enters it twice
+ * for each page.  A HAL that fails in the midst of the run leaves the claim
+ * to the end.  With VM_SPACE_MAP_RUN_PER_PAGE each map claims and settles
+ * its own, as the wrapper does.
  */
 static void
 test_map_run(void)
@@ -631,6 +641,7 @@ test_map_run(void)
 	struct vm_space_map_run run;
 	hal_space_t space;
 	unsigned index;
+	int status;
 
 	/* Fifteen neighbours of a window take one claim of one map. */
 	reset(100000);
@@ -641,12 +652,21 @@ test_map_run(void)
 		    (void *)(uintptr_t)(0x10000 + index * 4096), 0x2000, 4096,
 		    0) == HAL_OK);
 		CHECK(stub_inflight_seen == VM_PHYS_MAP_PAGES);
+#ifdef VM_SPACE_MAP_RUN_PER_PAGE
+		CHECK(phys_book.inflight == 0);
+		CHECK(phys_book.taken == (index + 1U) * VM_PHYS_MAP_PAGES);
+#else
 		CHECK(phys_book.inflight == VM_PHYS_MAP_PAGES);
+#endif
 	}
 	vm_space_map_run_end(&run);
 	CHECK(stub_map_calls == 15);
 	CHECK(phys_book.inflight == 0);
+#ifdef VM_SPACE_MAP_RUN_PER_PAGE
+	CHECK(phys_book.taken == 15U * VM_PHYS_MAP_PAGES);
+#else
 	CHECK(phys_book.taken == VM_PHYS_MAP_PAGES);
+#endif
 
 	/* The same pages one wrapper each settle fifteen claims. */
 	reset(100000);
@@ -656,6 +676,35 @@ test_map_run(void)
 		    0, VM_PHYS_MAP_PAGES) == HAL_OK);
 	}
 	CHECK(phys_book.taken == 15U * VM_PHYS_MAP_PAGES);
+
+	/* A HAL that fails at the fifth map leaves the claim to the end. */
+	reset(100000);
+	stub_map_fail_at = 5;
+	vm_space_map_run_begin(&run, VM_PHYS_MAP_PAGES);
+	for (index = 0; index < 15; index++) {
+		status = vm_space_map_run_page(&run, (hal_space_t)&space,
+		    (void *)(uintptr_t)(0x10000 + index * 4096), 0x2000, 4096,
+		    0);
+		if (status != HAL_OK)
+			break;
+	}
+	CHECK(index == 4);
+	CHECK(status == HAL_ERR_NOMEM);
+	CHECK(stub_map_calls == 5);
+#ifdef VM_SPACE_MAP_RUN_PER_PAGE
+	CHECK(phys_book.inflight == 0);
+	CHECK(phys_book.taken == 5U * VM_PHYS_MAP_PAGES);
+#else
+	CHECK(phys_book.inflight == VM_PHYS_MAP_PAGES);
+	CHECK(phys_book.taken == 0);
+#endif
+	vm_space_map_run_end(&run);
+	CHECK(phys_book.inflight == 0);
+#ifdef VM_SPACE_MAP_RUN_PER_PAGE
+	CHECK(phys_book.taken == 5U * VM_PHYS_MAP_PAGES);
+#else
+	CHECK(phys_book.taken == VM_PHYS_MAP_PAGES);
+#endif
 
 	/* A run that maps nothing claims nothing and ends nothing. */
 	reset(100000);
@@ -673,6 +722,9 @@ test_map_run(void)
 	CHECK(stub_map_calls == 0);
 	CHECK(phys_book.inflight == 0);
 	CHECK(phys_book.taken == 0);
+
+	/* The span of a run is the 68040's leaf table, aligned. */
+	CHECK(VM_SPACE_MAP_RUN_SPAN == 256U * 1024U);
 }
 
 #ifdef CONFIG_VM_COMMIT_VERIFY
@@ -723,6 +775,38 @@ test_inflight_assert(void)
 	CHECK(phys_book.inflight == 0);
 	CHECK(stub_fatal_seen == 0);
 }
+
+/*
+ * A debug build stops a run's map of more than a page and one outside the
+ * aligned block of the run's first map, before the HAL is asked.
+ */
+static void
+test_map_run_assert(void)
+{
+	struct vm_space_map_run run;
+	hal_space_t space;
+
+	/* Two pages in one map are stopped. */
+	reset(100000);
+	vm_space_map_run_begin(&run, VM_PHYS_MAP_PAGES);
+	CHECK(EXPECT_FATAL(vm_space_map_run_page(&run, (hal_space_t)&space,
+	    (void *)0x10000, 0x2000, 8192, 0)));
+	CHECK(stub_map_calls == 0);
+
+	/* The last page of the block is in it; the first of the next is not. */
+	reset(100000);
+	vm_space_map_run_begin(&run, VM_PHYS_MAP_PAGES);
+	CHECK(vm_space_map_run_page(&run, (hal_space_t)&space,
+	    (void *)0x40000, 0x2000, 4096, 0) == HAL_OK);
+	CHECK(vm_space_map_run_page(&run, (hal_space_t)&space,
+	    (void *)0x7f000, 0x2000, 4096, 0) == HAL_OK);
+	CHECK(stub_fatal_seen == 0);
+	CHECK(EXPECT_FATAL(vm_space_map_run_page(&run, (hal_space_t)&space,
+	    (void *)0x80000, 0x2000, 4096, 0)));
+	CHECK(stub_map_calls == 2);
+	vm_space_map_run_end(&run);
+	CHECK(phys_book.inflight == 0);
+}
 #endif
 
 int
@@ -743,6 +827,7 @@ main(void)
 	test_map_run();
 #ifdef CONFIG_VM_COMMIT_VERIFY
 	test_inflight_assert();
+	test_map_run_assert();
 #endif
 
 	printf("vm-phys-take-host-test: PASS\n");

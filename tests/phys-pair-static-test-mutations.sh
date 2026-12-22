@@ -7,9 +7,10 @@
 # and vm_phys_kernel_take() under src/kern, makes a copy of the tree's
 # src/kern with that one call replaced by a no-op and runs the check on it;
 # the check must FAIL.  Prints one line per call and the count; exits 1 if
-# any survived.  The three further checks of the test (the direct calls of
+# any survived.  The further checks of the test (the direct calls of
 # the HAL, the fork's claim of a run, the floor of a caller inside the
-# metadata lock, the rollback's stop) are mutated one by one after the calls.
+# metadata lock, the rollback's stop, the pairs of runs of maps) are mutated
+# one by one after the calls.
 # Not mutated here: the books' own functions (phys.c), the takes
 # that are not before a HAL allocation (the fork's and the mprotect's), and
 # the two notes of one function that cover each other within a window (entry.c,
@@ -115,6 +116,12 @@ EXTRA = [
     ("rollback: a refused claim is forgiven", "src/kern/vm/vmspace-unmap.c",
      "\t\t\t\t    VM_PHYS_FLOOR_KERNEL) != 0)\n\t\t\t\t\tHAL_FATAL(\"VM protection rollback claim refused\");",
      "\t\t\t\t    VM_PHYS_FLOOR_KERNEL) != 0)\n\t\t\t\t\tcontinue;"),
+    ("fault-around: the run of maps is never ended", "src/kern/vm/vmspace-fault.c",
+     "\tvm_space_map_run_end(&run);\n", ""),
+    ("fault-around: the run of maps is begun twice", "src/kern/vm/vmspace-fault.c",
+     "\tvm_space_map_run_begin(&run, VM_PHYS_MAP_PAGES);\n",
+     "\tvm_space_map_run_begin(&run, VM_PHYS_MAP_PAGES);\n"
+     "\tvm_space_map_run_begin(&run, VM_PHYS_MAP_PAGES);\n"),
 ]
 for label, rel, old, new in EXTRA:
     path = os.path.join(tree, rel)

@@ -33,12 +33,16 @@
 #include "vmspace-internal.h"
 
 /*
- * The window of fault-around lies inside one leaf table of the space, so one
- * claim of the tables a map may take covers every page of it: a leaf table
- * spans far more than 64 KiB on every machine the kernel is built for.
+ * The window of fault-around is mapped as one run of maps: it is a power of
+ * two of pages, aligned to its size, and no larger than the span of a run,
+ * so on a HAL with leaf tables it lies inside one leaf table (one claim of
+ * the tables covers it), and on one that takes a record for each page the
+ * run claims for each page (vm-phys-hal.h).
  */
-_Static_assert((uint64_t)VM_FAULT_AROUND_PAGES * PAGE_SIZE <= 64U * 1024U,
-    "the fault-around window must fit in one leaf table");
+_Static_assert((VM_FAULT_AROUND_PAGES & (VM_FAULT_AROUND_PAGES - 1U)) == 0,
+    "the fault-around window must be a power of two of pages");
+_Static_assert((uint64_t)VM_FAULT_AROUND_PAGES * PAGE_SIZE <=
+    VM_SPACE_MAP_RUN_SPAN, "the fault-around window must fit in one run of maps");
 
 static void vmspace_fault_around_locked(struct vmspace *vm, struct vm_region *region, uintptr_t address, int copy_on_write);
 static int vmspace_fault_around_page_locked(struct vmspace *vm, struct vm_region *region, uintptr_t address, uint32_t prot, int copy_on_write, struct vm_space_map_run *run);
@@ -1374,8 +1378,9 @@ vmspace_exec_cache_fault(
  * A shared writable region is left alone: its pages are mapped writable at
  * their fault, and a read-only neighbour would never be upgraded.
  *
- * The window is aligned and lies inside one leaf table, so the tables its
- * maps may take are claimed once for the whole window, at its first map.
+ * The window is aligned and mapped as one run, so on a HAL with leaf tables
+ * the tables its maps may take are claimed once for the whole window, at its
+ * first map.
  */
 static void
 vmspace_fault_around_locked(
