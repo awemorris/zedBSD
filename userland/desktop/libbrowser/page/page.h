@@ -334,6 +334,9 @@ struct page_modules {
 	unsigned busy;
 	/* Whether the modules the graph is loading now come from a script that a policy's nonce or its 'strict-dynamic' let in (the modules they import are then let in too). */
 	int loading_trusted;
+	/* The modules fetched ahead for the graph that is about to run (struct page_module_ahead *), and the runs under way that use them. */
+	struct wb_vector ahead;
+	unsigned ahead_users;
 };
 
 /* A base URL of the document and the url_epoch it was first seen at (page_base_note). */

@@ -286,6 +286,11 @@ int js_module_graph_set_source(struct js_module_graph *graph, js_module_source s
 /* The host defines the properties of the import.meta of a module (meta is the object, url the module's canonical URL). */
 typedef int (*js_module_meta)(void *context, const char *url, struct vm_object *meta);
 int js_module_graph_set_meta(struct js_module_graph *graph, js_module_meta meta);
+/* The host hands over a module it has already fetched and parsed (module stays NULL when it has none, and the graph fetches the URL). */
+typedef int (*js_module_take)(void *context, const char *url, struct js_module **module);
+int js_module_graph_set_take(struct js_module_graph *graph, js_module_take take);
+/* Whether the graph already owns the module at a canonical URL. */
+int js_module_graph_has(const struct js_module_graph *graph, const char *url, int json);
 int js_module_graph_create(struct vm_realm *realm, js_module_resolve resolve,
 	js_module_fetch fetch, void *context, struct js_module_graph **graph);
 int js_module_graph_run(struct js_module_graph *graph, const char *url,
