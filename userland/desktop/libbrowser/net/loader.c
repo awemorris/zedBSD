@@ -145,6 +145,9 @@ static int loader_send(struct net_request *request);
 static int loader_receive(struct net_request *request);
 static void loader_close(struct net_request *request);
 static void loader_retire(struct net_request *request);
+static int loader_shareable(const struct net_request *request);
+static struct net_request *loader_leader(struct net_request *request, const char *url);
+static void loader_release_followers(struct net_request *leader);
 static void loader_reap(struct net_loader *loader);
 static void loader_free(struct net_request *request);
 static int loader_retry(struct net_request *request);
@@ -1529,6 +1532,7 @@ loader_intake(
 			loader_h2_detach(request, 1);
 		loader_close(request);
 		loader_release_place(loader, request->key);
+		loader_release_followers(request);
 		loader_retire(request);
 	}
 
@@ -1870,6 +1874,7 @@ loader_begin(
 	struct loader_entry *entry;
 	struct loader_job *job;
 	struct loader_name *name;
+	struct net_request *leader;
 	struct wb_buffer url;
 	char host[256];
 	char port_text[16];
@@ -1922,6 +1927,9 @@ loader_begin(
 			entry = NULL;
 	}
 
+	/* Another request of the URL already going for an answer the cache may keep (one the cache cannot answer waits for it). */
+	leader = loader_leader(request, wb_buffer_string(&url));
+
 	/* A request that takes only what is kept fails when nothing is. */
 	wb_buffer_release(&url);
 	mode = request->cache_mode;
@@ -1944,9 +1952,26 @@ loader_begin(
 		return 0;
 	}
 
-	/* A stale entry with an ETag is revalidated, but not for a request that takes only what is kept. */
+	/* Nothing of a revalidation yet. */
 	request->validating = NULL;
 	request->revalidated = 0;
+
+	/*
+	 * The other request's answer is waited for, as the cache may keep it: the request begins again when that one ends
+	 * (loader_release_followers).  What it waits for is urged when it waits for a place behind the others.
+	 */
+	if (leader != NULL) {
+		request->awaits = leader;
+		if (leader->speculative && !request->speculative) {
+			leader->speculative = 0;
+			if (leader->link != NULL)
+				loader_h2_reprioritize(leader);
+		}
+		loader_wait(request, 0);
+		return 0;
+	}
+
+	/* A stale entry with an ETag is revalidated, but not for a request that takes only what is kept. */
 	if (entry != NULL && entry->etag.length != 0 && (mode == NET_CACHE_DEFAULT || mode == NET_CACHE_NO_CACHE))
 		request->validating = entry;
 
@@ -3032,8 +3057,9 @@ loader_end(
 	if (opening)
 		loader_h2_opener_failed(request, error);
 
-	/* A request waiting for its place may go. */
+	/* A request waiting for its place may go, and so may those that waited for its answer. */
 	loader_release_place(request->loader, request->key);
+	loader_release_followers(request);
 
 	/* Back to the caller. */
 	loader_retire(request);
@@ -3059,6 +3085,88 @@ loader_retire(
 	else
 		loader->ended = request;
 	loader->ended_last = request;
+}
+
+/*
+ * Tells whether a request may share another's answer through the cache: a
+ * GET without a body that reads and writes the cache by its freshness (or
+ * takes what is kept), and not of media (whose ranges the cache does not
+ * keep).
+ */
+static int
+loader_shareable(
+	const struct net_request *request)
+{
+	if (request->method != NULL && strcmp(request->method, "GET") != 0)
+		return 0;
+	if (request->has_body || !request->cache_read || !request->cache_write || request->kind == NET_FETCH_MEDIA)
+		return 0;
+	return request->cache_mode == NET_CACHE_DEFAULT || request->cache_mode == NET_CACHE_FORCE_CACHE;
+}
+
+/*
+ * Finds the request whose answer a request of the URL (serialized without
+ * its fragment) waits for: another one of the same URL and the same use of
+ * cookies, which may share too, under way and not itself waiting for
+ * another's; NULL for none.  A request that waits never has one waiting
+ * for it, so the waits never make a circle.
+ */
+static struct net_request *
+loader_leader(
+	struct net_request *request,
+	const char *url)
+{
+	struct net_request *other;
+	struct wb_buffer text;
+	int same;
+
+	if (!loader_shareable(request))
+		return NULL;
+	for (other = request->loader->requests; other != NULL; other = other->next) {
+		if (other == request || other->cancelled || other->retired || other->awaits != NULL)
+			continue;
+		if (other->state == LOADER_ENDED || other->state == LOADER_READY || other->cookies_off != request->cookies_off)
+			continue;
+		if (strcmp(other->key, request->key) != 0 || other->url.path == NULL || request->url.path == NULL
+		    || strcmp(other->url.path, request->url.path) != 0 || !loader_shareable(other))
+			continue;
+		wb_buffer_init(&text);
+		same = net_url_serialize(&other->url, 1, &text) == 0 && strcmp(wb_buffer_string(&text), url) == 0;
+		wb_buffer_release(&text);
+		if (same)
+			return other;
+	}
+	return NULL;
+}
+
+/*
+ * Lets go the requests that waited for a request's answer, as it ended or
+ * was cancelled.  When it failed, they end as it did; else they begin
+ * again: the cache answers those it kept the answer for, the others go on
+ * their own.  One that cannot begin ends.
+ */
+static void
+loader_release_followers(
+	struct net_request *leader)
+{
+	struct net_request *request;
+	int error;
+
+	for (request = leader->loader->requests; request != NULL; request = request->next) {
+		if (request->awaits != leader)
+			continue;
+		request->awaits = NULL;
+		if (request->cancelled || request->state != LOADER_WAITING)
+			continue;
+		if (leader->state == LOADER_ENDED && leader->error != 0) {
+			snprintf(request->reason, sizeof(request->reason), "%s", leader->reason);
+			loader_end(request, leader->error);
+			continue;
+		}
+		error = loader_begin(request);
+		if (error != 0)
+			loader_end(request, error);
+	}
 }
 
 /* Takes the requests that went back to the caller out of the network thread's list. */
@@ -3347,7 +3455,7 @@ loader_release_place(
 	/* The request that goes first among those waiting for the place. */
 	first = NULL;
 	for (request = loader->requests; request != NULL; request = request->next) {
-		if (request->cancelled || request->state != LOADER_WAITING)
+		if (request->cancelled || request->state != LOADER_WAITING || request->awaits != NULL)
 			continue;
 		differs = strcmp(request->key, key);
 		if (differs != 0)
@@ -3390,7 +3498,7 @@ loader_release_waiters(
 	for (;;) {
 		first = NULL;
 		for (request = loader->requests; request != NULL; request = request->next) {
-			if (request->cancelled || request->state != LOADER_WAITING)
+			if (request->cancelled || request->state != LOADER_WAITING || request->awaits != NULL)
 				continue;
 			differs = strcmp(request->key, key);
 			if (differs != 0)

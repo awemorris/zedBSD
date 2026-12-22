@@ -339,7 +339,8 @@ struct loader_entry {
  * (cache_mode: the one the script gave, or no-cache when its own
  * Cache-Control says max-age=0), the mode the script gave (cache_given),
  * and whether the script's own conditional lines make it say max-age=0
- * (conditional).
+ * (conditional).  awaits is the request of the same URL whose answer it
+ * waits for (loader_leader; the network thread's), NULL for none.
  */
 struct net_request {
 	struct net_loader *loader;
@@ -434,6 +435,7 @@ struct net_request {
 	int lost;
 	int refused_retries;
 	int h2_retries;
+	struct net_request *awaits;
 };
 
 /*
