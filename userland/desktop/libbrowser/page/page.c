@@ -3209,16 +3209,34 @@ page_transitions_walk(
 	return 0;
 }
 
-/* Whether an element had a box in the walk of a transition pass (the pass is the context). */
+/*
+ * Whether an element is shown by the layout the transition pass walked (the pass is the context): it had a box in the walk, or it is of
+ * display: contents (no box of its own, its children's boxes go to its parent's) and the element above it is shown.  An element above
+ * that has a shadow tree, or a parent that is not an element, gives no answer the walk can tell and counts as not shown.
+ */
 static int
 page_motion_shown(
 	void *context,
 	const struct dom_element *element)
 {
 	const struct page_transition_pass *pass;
+	const struct css_style *kept;
+	const struct dom_node *up;
+	int depth;
 
 	pass = context;
-	return element->transition_box_pass == pass->number;
+	for (depth = 0; depth <= LAYOUT_DEPTH_MAX; depth++) {
+		if (element->transition_box_pass == pass->number)
+			return 1;
+		kept = css_engine_kept_style(pass->page->css, element);
+		if (kept == NULL || kept->display != CSS_DISPLAY_CONTENTS)
+			return 0;
+		up = element->node.parent;
+		if (up == NULL || up->type != DOM_ELEMENT || ((const struct dom_element *)up)->shadow_root != NULL)
+			return 0;
+		element = (const struct dom_element *)up;
+	}
+	return 0;
 }
 
 /* Starts and stops the animation and transition events for the elements the layout shows animated. */
@@ -3245,7 +3263,7 @@ page_animations_sync(
 		if (page_transitions_walk(&pass, page->layout.root, 0) == 0) {
 			bind_transition_end(page->window);
 
-			/* An element with no box (it is display: none, or below an element that is) has no transition or animation going. */
+			/* An element that is not shown (it is display: none, or below an element that is) has no transition or animation going. */
 			css_motions_forget_unshown(page->motions, page_motion_shown, &pass);
 		} else {
 			found = 1;
