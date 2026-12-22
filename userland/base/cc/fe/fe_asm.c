@@ -96,6 +96,7 @@ static void check_immediate_expr(struct fe_ctx *ctx, struct asm_item *item, unsi
 static int integer_type_fits(struct fe_ctx *ctx, const struct fe_type *type, const struct zc_loc *loc);
 static int is_float_type(const struct fe_type *type);
 static int is_atomic_object(const struct fe_expr *expr);
+static int is_writable_memory_output(const struct fe_expr *expr);
 static void check_registers(struct fe_ctx *ctx, const struct ir_asm_target *target, const struct asm_item *items, unsigned output_count, unsigned count);
 static void convert_clobbers(struct fe_ctx *ctx, const struct ir_asm_target *target, const struct asm_item *items, unsigned output_count, unsigned count, const struct asm_clobber *clobbers, unsigned clobber_count, struct fe_asm *inline_asm);
 static const char *rewrite_template(struct fe_ctx *ctx, const struct ir_asm_target *target, const struct zc_loc *loc, const char *text, size_t length, const struct asm_item *items, unsigned output_count, unsigned count);
@@ -999,7 +1000,7 @@ check_memory_expr(
 		return;
 	}
 
-	if (item->is_output != 0 && fe_is_modifiable_lvalue(expr) == 0) {
+	if (item->is_output != 0 && is_writable_memory_output(expr) == 0) {
 		zc_error(ctx->diag, &expr->loc, "asm output operand %u is not a modifiable lvalue", number);
 		return;
 	}
@@ -1014,6 +1015,36 @@ check_memory_expr(
 	address->left = expr;
 	address = fe_sema_expr(ctx, address);
 	item->operand.expr = address;
+}
+
+/*
+ * Tells whether a memory output can name the object: a modifiable lvalue,
+ * or an array whose elements are not const.  The instruction writes the
+ * object through its address, so an array is accepted as GCC and clang
+ * accept it, even when its length is not known.
+ */
+static int
+is_writable_memory_output(
+	const struct fe_expr *expr)
+{
+	const struct fe_type *type;
+
+	type = expr->type;
+	if (type == NULL || type->kind != FE_TY_ARRAY)
+		return fe_is_modifiable_lvalue(expr);
+
+	/* An array of const elements, however deep, cannot be written. */
+	while (type->kind == FE_TY_ARRAY) {
+		if ((type->quals & FE_QUAL_CONST) != 0)
+			return 0;
+		type = type->base;
+	}
+
+	if ((type->quals & FE_QUAL_CONST) != 0)
+		return 0;
+
+	/* Succeeded: the elements can be written. */
+	return 1;
 }
 
 /*
