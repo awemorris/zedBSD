@@ -171,7 +171,7 @@ struct cascade_registration {
 /* How many places the memo of custom property lookups has (a power of two). */
 #define CASCADE_CUSTOM_MEMO 2048U
 
-/* One place of the memo of custom property lookups: a list of the engine's, a name (an atom), and the list's first node of the name (list NULL: the place is free). */
+/* One place of the memo of custom property lookups: a list of the engine's, a name (an atom), and the list's first node of the name (NULL: the list has none; list NULL: the place is free). */
 struct cascade_custom_memo {
 	const struct css_custom *list;
 	const struct vm_string *name;
@@ -1409,23 +1409,27 @@ css_engine_destroy(
 	free(engine);
 }
 
-/* Notes the @property rules of the sheet the engine added last. */
+/* Notes the @property rules of the sheet the engine added last; on an error none of them is noted. */
 static int
 cascade_registry_add(
 	struct css_engine *engine)
 {
 	const struct cascade_sheet *entry;
 	struct cascade_registration registration;
+	size_t count;
 	size_t index;
 	int error;
 
+	count = engine->registry.count;
 	entry = wb_vector_at(&engine->sheets, engine->sheets.count - 1U);
 	for (index = 0; entry->sheet != NULL && index < entry->sheet->property_count; index++) {
 		registration.rule = &entry->sheet->properties[index];
 		registration.sheet = engine->sheets.count - 1U;
 		error = wb_vector_push(&engine->registry, &registration);
-		if (error != 0)
+		if (error != 0) {
+			engine->registry.count = count;
 			return ENOMEM;
+		}
 	}
 	return 0;
 }
@@ -1528,8 +1532,11 @@ css_engine_add_sheet_origin(
 		return error;
 	}
 	error = cascade_registry_add(engine);
-	if (error != 0)
+	if (error != 0) {
+		wb_vector_pop(&engine->sheets);
+		css_sheet_destroy(sheet);
 		return error;
+	}
 
 	/* Succeeded: the sheet is the engine's last. */
 	return 0;
@@ -1572,8 +1579,10 @@ css_engine_add_parsed(
 	if (error != 0)
 		return error;
 	error = cascade_registry_add(engine);
-	if (error != 0)
+	if (error != 0) {
+		wb_vector_pop(&engine->sheets);
 		return error;
+	}
 
 	/* Succeeded: the sheet takes part in the cascade. */
 	return 0;
@@ -7427,30 +7436,25 @@ cascade_custom_first(
 	if (*memo == NULL)
 		*memo = calloc(CASCADE_CUSTOM_MEMO, sizeof(**memo));
 
-	/* The node kept for the list and the name. */
+	/* The node kept for the list and the name (NULL kept: the list has none). */
 	slot = NULL;
-	node = NULL;
 	if (*memo != NULL) {
 		hash = ((uint64_t)(uintptr_t)list >> 4) * 0x9e3779b97f4a7c15ULL;
 		hash ^= ((uint64_t)(uintptr_t)atom >> 4) * 0xc2b2ae3d27d4eb4fULL;
 		slot = &(*memo)[(hash >> 40) & (CASCADE_CUSTOM_MEMO - 1U)];
 		if (slot->list == list && slot->name == atom)
-			node = slot->node;
+			return slot->node;
 	}
 
-	/* Otherwise the list's first node of the name, kept when there is one. */
-	if (node == NULL) {
-		for (node = list; node != NULL; node = node->next) {
-			if (node->name == atom)
-				break;
-		}
-		if (node == NULL)
-			return NULL;
-		if (slot != NULL) {
-			slot->list = list;
-			slot->name = atom;
-			slot->node = node;
-		}
+	/* Otherwise the list's first node of the name, kept even when there is none. */
+	for (node = list; node != NULL; node = node->next) {
+		if (node->name == atom)
+			break;
+	}
+	if (slot != NULL) {
+		slot->list = list;
+		slot->name = atom;
+		slot->node = node;
 	}
 	return node;
 }
@@ -17725,13 +17729,21 @@ cascade_custom_scalar(
 	return 0;
 }
 
-/* Rounds a number to the nearest of steps of 1/steps (half away from zero). */
+/*
+ * Rounds a number to the nearest of steps of 1/steps (half away from zero).  A number of more than 2^52 steps (or not a number)
+ * has no fraction to round and is given as it is: it would not fit the integer it is rounded through.
+ */
 static double
 cascade_round_to(
 	double value,
 	double steps)
 {
-	return (double)(long long)(value * steps + (value < 0.0 ? -0.5 : 0.5)) / steps;
+	double scaled;
+
+	scaled = value * steps;
+	if (!(scaled <= 4503599627370496.0 && scaled >= -4503599627370496.0))
+		return value;
+	return (double)(long long)(scaled + (value < 0.0 ? -0.5 : 0.5)) / steps;
 }
 
 /* Makes a token of a mixed value. */
@@ -17785,7 +17797,7 @@ cascade_custom_mix(
 		return 0;
 
 	/* The two values, the element's own for an end without a keyframe. */
-	own = cascade_custom_lookup(style->custom, name);
+	own = cascade_custom_first(engine, style->custom, name);
 	ends[0] = from != NULL ? from->raw : NULL;
 	counts[0] = from != NULL ? from->raw_count : 0;
 	ends[1] = to != NULL ? to->raw : NULL;
