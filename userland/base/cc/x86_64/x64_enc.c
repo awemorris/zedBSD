@@ -97,6 +97,16 @@
 #define X64_CR4			(X64_CR_BASE + 4U)
 #define X64_CR8			(X64_CR_BASE + 8U)
 
+/*
+ * The ids of the segment registers, after those of the control registers, so
+ * that the hardware number (es 0, cs 1, ss 2, ds 3, fs 4, gs 5) is the id less
+ * X64_SREG_BASE.
+ */
+#define X64_SREG_BASE		(X64_CR_BASE + 16U)
+#define X64_SREG_CS		(X64_SREG_BASE + 1U)
+#define X64_SREG_FS		(X64_SREG_BASE + 4U)
+#define X64_SREG_GS		(X64_SREG_BASE + 5U)
+
 /* The size an x87 register operand carries in x64_asm_operand.size. */
 #define X64_SIZE_X87		10
 
@@ -120,7 +130,9 @@ enum x64_form_operand {
 	X64F_CL,	/* the %cl register */
 	X64F_ST0,	/* %st */
 	X64F_STI,	/* %st(i) */
-	X64F_CR		/* a control register: %cr0, %cr2, %cr3, %cr4 or %cr8 */
+	X64F_CR,	/* a control register: %cr0, %cr2, %cr3, %cr4 or %cr8 */
+	X64F_SREG,	/* a segment register, the source of a store */
+	X64F_SREG_LOAD	/* a segment register other than %cs, the destination of a load */
 };
 
 /* How the ModRM byte and the opcode's low bits are formed. */
@@ -494,6 +506,19 @@ static const struct x64_form x64_forms[] = {
 	{ "mov", 2, { X64F_CR, X64F_R64, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x20, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
 	{ "mov", 2, { X64F_R64, X64F_CR, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x22, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 
+	/*
+	 * Values referenced: [SDM2] Vol.2 MOV instruction page, Opcode table (8C /r
+	 * stores a segment register, 8E /r loads one; a load or a store to memory is
+	 * always 16 bits wide and takes no 66 prefix, REX.W widens the register).
+	 */
+	{ "movw", 2, { X64F_RM16, X64F_SREG_LOAD, X64F_NONE }, 0, 0x00, 0, 1, { 0x8E, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movl", 2, { X64F_R32, X64F_SREG_LOAD, X64F_NONE }, 0, 0x00, 0, 1, { 0x8E, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movq", 2, { X64F_R64, X64F_SREG_LOAD, X64F_NONE }, 0, 0x00, 1, 1, { 0x8E, 0x00, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movw", 2, { X64F_SREG, X64F_R16, X64F_NONE }, 2, 0x00, 0, 1, { 0x8C, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
+	{ "movw", 2, { X64F_SREG, X64F_M16, X64F_NONE }, 0, 0x00, 0, 1, { 0x8C, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
+	{ "movl", 2, { X64F_SREG, X64F_R32, X64F_NONE }, 0, 0x00, 0, 1, { 0x8C, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
+	{ "movq", 2, { X64F_SREG, X64F_R64, X64F_NONE }, 0, 0x00, 1, 1, { 0x8C, 0x00, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
+
 	/* Values referenced: [SDM2] Vol.2 INC and DEC instruction pages, Opcode tables (FE /0, FF /0, FE /1, FF /1). */
 	{ "incb", 1, { X64F_RM8, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xFE, 0x00, 0x00 }, 0, -1, 0, -1 },
 	{ "incw", 1, { X64F_RM16, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0xFF, 0x00, 0x00 }, 0, -1, 0, -1 },
@@ -766,10 +791,10 @@ static const struct x64_modifier_name x64_modifier_names[] = {
 };
 
 /*
- * The segment registers other than %fs and %gs, which the encoder refuses (64-bit code does not use them).
+ * The segment registers, in the order of their hardware numbers.
  */
-static const char *const x64_other_segment_names[] = {
-	"cs", "ds", "es", "ss", NULL
+static const char *const x64_segment_names[] = {
+	"es", "cs", "ss", "ds", "fs", "gs", NULL
 };
 
 /*
@@ -1049,8 +1074,9 @@ x64_parse_operand(
 	struct as_token token;
 	char name[16];
 	int status;
+	unsigned segment;
 	int different;
-	int is_other_segment;
+	int accepted;
 
 	/* Starts from an operand that is nothing yet, with the scale a memory operand has when none is written. */
 	memset(operand, 0, sizeof(*operand));
@@ -1100,28 +1126,32 @@ x64_parse_operand(
 	memcpy(name, token.text, token.length);
 	name[token.length] = '\0';
 
-	/* "%fs:" and "%gs:" override the segment of the memory operand that follows. */
-	different = strcmp(name, "fs");
-	if (different == 0 || strcmp(name, "gs") == 0) {
-		status = as_lex_accept(lex, ':');
-		if (!status) {
-			zc_error(as_diag(ctx), as_location(ctx), "the %%%s register can only override the segment of a memory operand", name);
+	/* A segment register: "%fs:" and "%gs:" override the segment of the memory operand that follows, and one without ':' is the register itself (mov). */
+	for (segment = 0;
+	     x64_segment_names[segment] != NULL;
+	     segment++) {
+		different = strcmp(name, x64_segment_names[segment]);
+		if (different != 0)
+			continue;
+		accepted = as_lex_accept(lex, ':');
+		if (!accepted) {
+			operand->kind = X64_OPD_REG;
+			operand->reg = X64_SREG_BASE + segment;
+			operand->size = 2;
+			return 0;
+		}
+		if (X64_SREG_BASE + segment < X64_SREG_FS) {
+			/* An override of cs, ds, es or ss means nothing in 64-bit code and is not supported. */
+			zc_error(as_diag(ctx), as_location(ctx), "the segment register %%%s cannot override the segment of a memory operand", name);
 			return -1;
 		}
 		operand->segment = X64_SEGMENT_FS;
-		if (different != 0)
+		if (X64_SREG_BASE + segment == X64_SREG_GS)
 			operand->segment = X64_SEGMENT_GS;
 		status = x64_parse_memory(ctx, lex, operand);
 		if (status != 0)
 			return -1;
 		return 0;
-	}
-
-	/* The other segment registers are not used in 64-bit code and are not supported. */
-	is_other_segment = x64_name_listed(name, x64_other_segment_names);
-	if (is_other_segment) {
-		zc_error(as_diag(ctx), as_location(ctx), "the segment register %%%s is not supported", name);
-		return -1;
 	}
 
 	/* Anything else is a register. */
@@ -1694,6 +1724,16 @@ x64_operand_matches(
 			return 0;
 		return x64_is_control(operand->reg);
 
+	case X64F_SREG:
+	case X64F_SREG_LOAD:
+		if (operand->kind != X64_OPD_REG)
+			return 0;
+		if (operand->reg < X64_SREG_BASE || operand->reg > X64_SREG_GS)
+			return 0;
+		if (form_operand == X64F_SREG_LOAD && operand->reg == X64_SREG_CS)
+			return 0;
+		return 1;
+
 	case X64F_CL:
 		if (!is_general)
 			return 0;
@@ -1828,6 +1868,10 @@ x64_hw_number(
 	is_control = x64_is_control(reg);
 	if (is_control)
 		return reg - X64_CR_BASE;
+
+	/* A segment register's number is its place among the segment registers. */
+	if (reg >= X64_SREG_BASE && reg <= X64_SREG_GS)
+		return reg - X64_SREG_BASE;
 
 	/* The parser and the matching never let any other register reach the encoder. */
 	zc_internal_error(__FILE__, __LINE__, "register without a hardware number");
