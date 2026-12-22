@@ -12,10 +12,13 @@
 #include "layout/layout.h"
 #include "layout/ahead.h"
 #include "layout/profile.h"
+#include "layout/parallel.h"
+#include "base/forkjoin.h"
 #include "base/os-time.h"
 #include "base/stats.h"
 #include "userland/desktop/portable.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -55,8 +58,12 @@
  *  - own: styles the engine computed; of them mispredicted: the slot was predicted kept, or computed from another parent style
  *    (parent_differs); unvisited: no slot, or one the walk that computes ahead did not reach
  *  - unused: styles computed ahead that were not committed
- *  - parent_retired: of the own ones in a restyle, the ones the walk that computes ahead did not reach, whose flat parent or host retires
- *    the styles that inherit from it (the weight of a restyle the walk could not take)
+ *  - parent_retired: of the own ones in a restyle, the ones the walk that computes ahead did not reach, whose flat parent or host
+ *    retires the styles that inherit from it, or was computed by the engine itself (the weight of a restyle the walk could not take)
+ * In parallel mode as in serial mode, and:
+ *  - forks, tasks: the groups the walk forked and the chunks they were made of; locks: the times the lanes took the engine's lock
+ *  - skip_small, skip_serial: passes that did not compute ahead for there was too little to gain, or no thread to run it on
+ *  - style_verified, style_differ: the styles computed ahead that were computed again on a lane of their own (a check), and the ones that differed
  * The root, which a lane never computes, is among the unvisited ones.
  */
 struct ahead_counts {
@@ -194,6 +201,15 @@ struct layout_ahead {
 	int times_owned;
 	/* Whether the walk that computes ahead ran and its slots may be used. */
 	int ran;
+	/* Whether the engine is shared among lanes on several threads in the walk that computes ahead, and the pass's checks of the styles computed ahead. */
+	int concurrent;
+	int verify;
+	/* What the environment says of the layout's threads, the least times of a group worth forking, and the nanoseconds the style of an element takes. */
+	struct layout_parallel_env env;
+	struct layout_grain grain;
+	uint64_t kappa;
+	/* How many styles that were not the engine's were told. */
+	unsigned style_told;
 	/* The style and the record of a lane's computation in inline mode; they stay here, not on the stack, which a worker's is small. */
 	struct css_style lane_style;
 	struct css_cascade_record lane_record;
@@ -217,6 +233,17 @@ struct layout_ahead {
 	struct ahead_counts counts;
 };
 
+/* A group of chunks of the children of a slot, forked together (on the stack of the lane that forks it). */
+struct ahead_group {
+	struct layout_ahead *ahead;
+	/* The children in the walk's order, and where each chunk of them ends (the index after its last child). */
+	struct ahead_slot *const *children;
+	const uint32_t *ends;
+	/* The style the children inherit from, and a number of the slot that forks (the seed of the order of a check). */
+	const struct css_style *given;
+	uint64_t key;
+};
+
 /*
  * How the styles are given and how much of the log is asked for, as the environment says: -1 until it was read, then the
  * value.  They are read once for the process; a race between two readers writes the same value.
@@ -234,6 +261,7 @@ static int ahead_restyle_serial(struct layout_ahead *ahead, struct css_engine *c
 static int ahead_lane(struct layout_ahead *ahead, struct css_engine *css, struct dom_element *element, const struct css_style *parent);
 static void ahead_compare(struct layout_ahead *ahead, const struct dom_element *element, const struct css_style *style);
 static int ahead_parent_ok(const struct ahead_slot *slot, const struct css_style *parent);
+static int ahead_retired_above(const struct ahead_slot *above);
 static void ahead_count_unconsumed(struct layout_ahead *ahead, struct ahead_slot *slot);
 static struct ahead_slot *ahead_find(struct layout_ahead *ahead, const struct dom_element *element);
 static struct ahead_slot *ahead_slot_new(struct layout_ahead *ahead, const struct dom_element *element, const struct ahead_slot *parent);
@@ -248,6 +276,14 @@ static void ahead_weigh_element(struct layout_ahead *ahead, struct dom_element *
 static void ahead_visit(struct layout_ahead *ahead, struct ahead_lane *lc, struct ahead_slot *slot, const struct css_style *parent_style);
 static void ahead_visit_children(struct layout_ahead *ahead, struct ahead_lane *lc, struct ahead_slot *slot, const struct css_style *given);
 static int ahead_child_skipped(const struct layout_ahead *ahead, const struct ahead_slot *slot, const struct ahead_slot *child);
+static void ahead_visit_chunk(const struct ahead_group *group, size_t chunk, struct ahead_lane *lc);
+static int ahead_task(void *context, size_t index, unsigned lane);
+static void ahead_order_make(const struct layout_ahead *ahead, const struct ahead_slot *slot, uint32_t *order, size_t chunks);
+static uint64_t ahead_mix(uint64_t seed, uint64_t key);
+static void ahead_spin(const struct layout_ahead *ahead, uint64_t key);
+static void ahead_prepare_tree(struct layout_ahead *ahead, struct dom_node *root, uint64_t *nodes);
+static void ahead_verify(struct layout_ahead *ahead, struct css_engine *css, struct dom_element *element, const struct css_style *parent, const struct ahead_result *result);
+static int ahead_record_equal(const struct css_cascade_record *a, const struct css_cascade_record *b);
 static void ahead_lanes_join(struct layout_ahead *ahead);
 static void ahead_times_add(struct css_cascade_times *to, const struct css_cascade_times *from);
 static int ahead_children_wanted(const struct layout_ahead *ahead, const struct dom_element *element, const struct css_style *given);
@@ -301,6 +337,11 @@ layout_ahead_open(
 		opened->fresh = 1;
 	opened->unknown_host.retires = 1;
 
+	/* What the environment says of the layout's threads, and whether the styles computed ahead are computed again to be checked. */
+	layout_parallel_env(&opened->env);
+	if ((mode == LAYOUT_AHEAD_SERIAL || mode == LAYOUT_AHEAD_PARALLEL) && opened->env.kind >= LAYOUT_PARALLEL_VERIFY)
+		opened->verify = 1;
+
 	/* The root's children are predicted kept from the style the pass gave them: the root's own commit is not asked about. */
 	opened->root_slot.retires = 0;
 
@@ -311,13 +352,15 @@ layout_ahead_open(
 		opened->log_owned = 1;
 	}
 
-	/* The times of the cascades the build asks for go to the profile, unless an outer pass has set them. */
+	/* The times of the cascades the build asks for go to the profile; an outer pass's are kept, and what this pass's lanes took is added to them. */
 	if (profile) {
 		current = css_engine_times(css);
 		if (current == NULL) {
 			opened->times = layout_profile_cascade_times();
 			css_engine_set_times(css, opened->times);
 			opened->times_owned = 1;
+		} else {
+			opened->times = current;
 		}
 	}
 
@@ -394,7 +437,7 @@ layout_ahead_close(
 		    (long long)counts->weigh_us, (unsigned long long)counts->locks, (unsigned long long)counts->atom_locks,
 		    (unsigned long long)counts->style_verified, (unsigned long long)counts->style_differ,
 		    (unsigned long long)counts->skip_small, (unsigned long long)counts->skip_serial,
-		    0ULL, 0ULL, 0ULL,
+		    (unsigned long long)ahead->kappa, (unsigned long long)ahead->grain.task_ns, (unsigned long long)ahead->grain.group_ns,
 		    (unsigned long long)counts->parent_retired);
 	}
 
@@ -408,6 +451,10 @@ layout_ahead_close(
 	wb_stats_add(WB_STAT_LAYOUT_STYLE_AHEAD_UNUSED_COUNT, (int64_t)counts->unused);
 	wb_stats_add(WB_STAT_LAYOUT_STYLE_AHEAD_UNVISITED_COUNT, (int64_t)counts->unvisited);
 	wb_stats_add(WB_STAT_LAYOUT_STYLE_AHEAD_FAILED_COUNT, (int64_t)counts->failed);
+	wb_stats_add(WB_STAT_LAYOUT_STYLE_AHEAD_FORKS_COUNT, (int64_t)counts->forks);
+	wb_stats_add(WB_STAT_LAYOUT_STYLE_AHEAD_TASKS_COUNT, (int64_t)counts->tasks);
+	wb_stats_add(WB_STAT_LAYOUT_STYLE_AHEAD_LOCKS_COUNT, (int64_t)counts->locks);
+	wb_stats_add(WB_STAT_LAYOUT_STYLE_AHEAD_DIFFER_COUNT, (int64_t)counts->style_differ);
 
 	/* The times of the cascades are the engine's own again (an outer pass's are left as they are). */
 	if (ahead->times_owned)
@@ -450,18 +497,31 @@ layout_ahead_run(
 {
 	struct ahead_lane *lc;
 	uint64_t drops;
+	uint64_t least;
+	uint64_t prepare_ns;
+	uint64_t nodes;
+	uint64_t weight;
+	uint64_t atoms_before;
 	int64_t began;
 	int64_t weighed;
+	int64_t prepared;
+	unsigned lanes;
+	unsigned index;
+	int parallel;
+	int forced;
+	int violated;
 	int closed;
 	int off;
 	int error;
 
-	/* Only serial mode computes ahead, once in a pass, and not while animations are suppressed on the thread (a lane leaves values out then). */
-	if (ahead == NULL || ahead->mode != LAYOUT_AHEAD_SERIAL || ahead->table != NULL)
+	/* Serial and parallel modes compute ahead, once in a pass, and not while animations are suppressed on the thread (a lane leaves values out then). */
+	atoms_before = 0;
+	if (ahead == NULL || (ahead->mode != LAYOUT_AHEAD_SERIAL && ahead->mode != LAYOUT_AHEAD_PARALLEL) || ahead->table != NULL)
 		return;
 	off = css_animation_is_off();
 	if (off)
 		return;
+	parallel = ahead->mode == LAYOUT_AHEAD_PARALLEL;
 
 	/* A build computes ahead only when the engine kept no style: the other styles are mostly kept already. */
 	if (ahead->pass == LAYOUT_AHEAD_BUILD && !ahead->fresh) {
@@ -470,11 +530,45 @@ layout_ahead_run(
 	}
 
 	/* A restyle has something to compute only when styles were dropped or invalidated since the last pass: otherwise every style is current. */
+	drops = 0;
 	if (ahead->pass == LAYOUT_AHEAD_RESTYLE) {
 		drops = css_engine_drops_since(ahead->css, 0);
 		if (drops == 0) {
 			ahead->counts.skipped++;
 			return;
+		}
+	}
+
+	/* Parallel mode needs threads to run on: the walk is not made without them, the pass computes every style itself. */
+	lanes = 1U;
+	if (parallel) {
+		forced = layout_serial_forced();
+		lanes = wb_fork_lanes();
+		if (forced || lanes <= 1U) {
+			ahead->counts.skip_serial++;
+			return;
+		}
+
+		/* What a fork has to gain: the least times of a group (none when the walk is run for a check) and what an element takes. */
+		layout_grain_style(&ahead->grain);
+		if (ahead->env.kind == LAYOUT_PARALLEL_SHUFFLE) {
+			ahead->grain.task_ns = 0;
+			ahead->grain.group_ns = 0;
+		}
+		ahead->kappa = layout_kappa(LAYOUT_KAPPA_STYLE);
+
+		/*
+		 * A restyle that dropped few styles gains less than the walks that make ready what the lanes read cost (they run
+		 * on one thread over every element the engine keeps a style of).
+		 */
+		if (ahead->pass == LAYOUT_AHEAD_RESTYLE) {
+			least = 2U * layout_kappa(LAYOUT_KAPPA_PREPARE) * css_engine_kept_styles(ahead->css);
+			if (least < ahead->grain.group_ns)
+				least = ahead->grain.group_ns;
+			if (drops * ahead->kappa < least) {
+				ahead->counts.skip_small++;
+				return;
+			}
 		}
 	}
 
@@ -499,39 +593,101 @@ layout_ahead_run(
 	weighed = wb_stats_now_us();
 	ahead->counts.weigh_us += weighed - began;
 
-	/* The lane the styles are computed on, opened here for the one walk. */
-	ahead->lanes = calloc(1, sizeof(*ahead->lanes));
-	if (ahead->lanes == NULL)
-		return;
-	ahead->lane_count = 1;
-	lc = &ahead->lanes[0];
-	wb_arena_init(&lc->arena, 0);
-	lc->arena_used = 1;
-	error = css_lane_open(ahead->css, &lc->lane);
-	if (error != 0) {
-		lc->broken = 1;
-		return;
+	/* A build with too little in it to fork leaves every style to the pass (the slots stay, none reached). */
+	if (parallel && ahead->pass == LAYOUT_AHEAD_BUILD && (uint64_t)ahead->root_slot.sub * ahead->kappa < ahead->grain.group_ns) {
+		ahead->counts.skip_small++;
+		goto done;
 	}
-	if (ahead->times != NULL)
-		css_lane_set_times(lc->lane, &lc->times);
+
+	/* What the lanes only read is made ready: every class attribute's entry of the class table (one thread, before any lane). */
+	if (parallel) {
+		nodes = 0;
+		ahead_prepare_tree(ahead, &ahead->document->node, &nodes);
+		prepared = wb_stats_now_us();
+		ahead->counts.weigh_us += prepared - weighed;
+		weight = ahead->root_slot.all;
+		if (nodes > weight)
+			weight = nodes;
+		prepare_ns = (uint64_t)(prepared - began) * 1000U;
+		layout_kappa_note(LAYOUT_KAPPA_PREPARE, prepare_ns, weight);
+
+		/* The engine is shared among the lanes from now until they are closed. */
+		error = css_engine_concurrent_begin(ahead->css);
+		if (error != 0) {
+			ahead->counts.skip_serial++;
+			goto done;
+		}
+		ahead->concurrent = 1;
+		atoms_before = css_atom_locks();
+	}
+
+	/* The lanes, every one opened here before the first fork (a lane copies the engine's shared part: no lane may write it by then). */
+	ahead->lanes = calloc(lanes, sizeof(*ahead->lanes));
+	if (ahead->lanes == NULL) {
+		ahead->counts.skip_serial += parallel;
+		goto done;
+	}
+	ahead->lane_count = lanes;
+	for (index = 0; index < lanes; index++) {
+		lc = &ahead->lanes[index];
+		wb_arena_init(&lc->arena, 0);
+		lc->arena_used = 1;
+		error = css_lane_open(ahead->css, &lc->lane);
+		if (error != 0) {
+			lc->broken = 1;
+			lc->lane = NULL;
+			continue;
+		}
+		if (ahead->times != NULL)
+			css_lane_set_times(lc->lane, &lc->times);
+	}
+
+	/* The walk is begun by the lane of the caller: with no lane it cannot be, and the pass computes every style itself. */
+	lc = &ahead->lanes[0];
+	if (lc->broken) {
+		ahead->counts.skip_serial += parallel;
+		goto lanes_end;
+	}
 	lc->used = 1;
 
 	/* The walk that computes ahead, as the pass walks the flat tree. */
 	ahead_visit_children(ahead, lc, &ahead->root_slot, children);
 
+	/* The walk is over (every group it forked is joined). */
+lanes_end:
+	violated = 0;
+	for (index = 0; index < ahead->lane_count; index++) {
+		lc = &ahead->lanes[index];
+		if (lc->lane == NULL)
+			continue;
+		lc->counts.locks = css_lane_locks(lc->lane);
+		closed = css_lane_close(lc->lane);
+		lc->lane = NULL;
+		if (closed != 0)
+			violated = 1;
+	}
+
 	/* A lane that wrote the engine's fields gave nothing that can be used: the pass computes every style itself. */
-	closed = css_lane_close(lc->lane);
-	lc->lane = NULL;
-	if (closed != 0) {
+	if (violated) {
 		ahead->counts.lane_violations++;
 		ahead->counts.discarded = 1;
-	} else {
+	} else if (!ahead->lanes[0].broken) {
 		ahead->ran = 1;
 	}
 
-	/* What the lane counted and timed is the pass's. */
+	/* What the lanes counted and timed is the pass's. */
 	ahead_lanes_join(ahead);
 	ahead->counts.results_max = ahead->counts.computed;
+	if (parallel)
+		layout_kappa_note(LAYOUT_KAPPA_STYLE, ahead->counts.lane_ns, ahead->counts.computed);
+
+done:
+	/* The engine is the pass's alone again (after the lanes were closed: what they compared is the engine's shared part as they found it). */
+	if (ahead->concurrent) {
+		css_engine_concurrent_end(ahead->css);
+		ahead->concurrent = 0;
+		ahead->counts.atom_locks += css_atom_locks() - atoms_before;
+	}
 	ahead->counts.us += wb_stats_now_us() - began;
 }
 
@@ -559,7 +715,7 @@ layout_ahead_compute(
 	if (ahead->profile)
 		started = layout_profile_construct_start();
 	part = LAYOUT_CONSTRUCT_MISS;
-	if (ahead->mode == LAYOUT_AHEAD_SERIAL)
+	if (ahead->mode == LAYOUT_AHEAD_SERIAL || ahead->mode == LAYOUT_AHEAD_PARALLEL)
 		error = ahead_compute_serial(ahead, css, element, parent, style, &part);
 	else if (ahead->mode == LAYOUT_AHEAD_INLINE)
 		error = ahead_compute_inline(ahead, css, element, parent, style, &part);
@@ -717,6 +873,8 @@ ahead_compute_serial(
 	if (slot != NULL && slot->state == AHEAD_COMPUTED) {
 		usable = ahead_parent_ok(slot, parent);
 		if (usable) {
+			if (ahead->verify)
+				ahead_verify(ahead, css, element, parent, slot->result);
 			*style = slot->result->style;
 			slot->outcome = AHEAD_CONSUMED;
 			ahead->counts.consumed++;
@@ -761,7 +919,7 @@ layout_ahead_restyle(
 		error = css_engine_restyle(css, element, parent, scratch, style);
 		return error;
 	}
-	if (ahead->mode == LAYOUT_AHEAD_SERIAL) {
+	if (ahead->mode == LAYOUT_AHEAD_SERIAL || ahead->mode == LAYOUT_AHEAD_PARALLEL) {
 		error = ahead_restyle_serial(ahead, css, element, parent, scratch, style);
 		return error;
 	}
@@ -842,6 +1000,7 @@ ahead_restyle_serial(
 {
 	struct ahead_slot *slot;
 	int unreached;
+	int retired;
 	int current;
 	int usable;
 	int off;
@@ -856,7 +1015,14 @@ ahead_restyle_serial(
 	}
 	off = css_animation_is_off();
 	if (!ahead->ran || off) {
-		ahead->counts.own++;
+		/* What the engine keeps current is a hit, told apart only when the counts are asked for (the lookup is not free). */
+		current = 0;
+		if (ahead->log != 0)
+			current = css_engine_style_current(css, element);
+		if (current)
+			ahead->counts.hits++;
+		else
+			ahead->counts.own++;
 		error = css_engine_restyle(css, element, parent, scratch, style);
 		return error;
 	}
@@ -877,6 +1043,8 @@ ahead_restyle_serial(
 	if (slot != NULL && slot->state == AHEAD_COMPUTED) {
 		usable = ahead_parent_ok(slot, parent);
 		if (usable) {
+			if (ahead->verify)
+				ahead_verify(ahead, css, element, parent, slot->result);
 			*scratch = slot->result->style;
 			slot->outcome = AHEAD_CONSUMED;
 			ahead->counts.consumed++;
@@ -897,13 +1065,14 @@ ahead_restyle_serial(
 	}
 
 	/*
-	 * An element the walk did not reach whose flat parent or host was computed and retires what inherits from it is a
-	 * restyle the walk could not take (a parent the walk did not reach says nothing: its retiring is not known).
+	 * An element the walk did not reach whose flat parent or host was computed and retires what inherits from it, or
+	 * that the engine computed itself (a style predicted kept that it did not keep), is a restyle the walk could not take.
 	 */
 	if (unreached && slot != NULL) {
-		if (slot->parent != NULL && slot->parent->state == AHEAD_COMPUTED && slot->parent->retires != 0)
-			ahead->counts.parent_retired++;
-		else if (slot->host != NULL && slot->host->state == AHEAD_COMPUTED && slot->host->retires != 0)
+		retired = ahead_retired_above(slot->parent);
+		if (!retired)
+			retired = ahead_retired_above(slot->host);
+		if (retired)
 			ahead->counts.parent_retired++;
 	}
 	if (slot != NULL)
@@ -911,6 +1080,26 @@ ahead_restyle_serial(
 	ahead->counts.own++;
 	error = css_engine_restyle(css, element, parent, scratch, style);
 	return error;
+}
+
+/*
+ * Tells whether the commit of a slot that stands above an element (its flat parent or its host) changed what the element
+ * inherits: the walk computed it and it retires, or the pass computed it itself.
+ */
+static int
+ahead_retired_above(
+	const struct ahead_slot *above)
+{
+	/* No such slot. */
+	if (above == NULL)
+		return 0;
+
+	/* Computed by the walk, and retiring. */
+	if (above->state == AHEAD_COMPUTED && above->retires != 0)
+		return 1;
+
+	/* Computed by the engine itself. */
+	return above->outcome == AHEAD_OWN;
 }
 
 /*
@@ -1362,7 +1551,10 @@ ahead_visit(
 	ahead_visit_children(ahead, lc, slot, given);
 }
 
-/* Visits the children of a slot in the walk's order, but those a restyle leaves alone. */
+/*
+ * Visits the children of a slot in the walk's order, but those a restyle leaves alone.  When the engine is shared among
+ * lanes and the children are worth it, they are cut into chunks that run on the pool's threads as one group.
+ */
 static void
 ahead_visit_children(
 	struct layout_ahead *ahead,
@@ -1370,16 +1562,232 @@ ahead_visit_children(
 	struct ahead_slot *slot,
 	const struct css_style *given)
 {
+	struct ahead_group group;
 	struct ahead_slot *child;
+	struct ahead_slot **children;
+	uint64_t *est;
+	uint32_t *ends;
+	uint32_t *order;
+	size_t count;
+	size_t most;
+	size_t chunks;
+	size_t index;
+	size_t bytes;
+	uint64_t weight;
+	unsigned from;
 	int skipped;
+	int fitted;
+	int error;
 
-	/* Each child, in the order the weighing walk met them. */
+	/* The children the walk goes to: a restyle leaves some alone. */
+	count = 0;
+	for (child = slot->first; child != NULL; child = child->next) {
+		skipped = ahead_child_skipped(ahead, slot, child);
+		if (!skipped)
+			count++;
+	}
+
+	/* Without sharing, or with one child, they are visited one after another, in the order the weighing walk met them. */
+	if (!ahead->concurrent || count < 2U) {
+		for (child = slot->first; child != NULL; child = child->next) {
+			skipped = ahead_child_skipped(ahead, slot, child);
+			if (skipped)
+				continue;
+			ahead_visit(ahead, lc, child, given);
+		}
+		return;
+	}
+
+	/* The room for what the group takes (counted against the pass's memory): the children, their estimates, and the chunks' ends and order. */
+	most = (size_t)4U * ahead->lane_count;
+	if (most > count)
+		most = count;
+	bytes = count * (sizeof(*children) + sizeof(*est)) + most * 2U * sizeof(*ends);
+	fitted = ahead_take(ahead, bytes);
+	children = NULL;
+	if (fitted)
+		children = ahead_alloc(&lc->arena, bytes, 0);
+	if (children == NULL) {
+		for (child = slot->first; child != NULL; child = child->next) {
+			skipped = ahead_child_skipped(ahead, slot, child);
+			if (skipped)
+				continue;
+			ahead_visit(ahead, lc, child, given);
+		}
+		return;
+	}
+	est = (uint64_t *)(void *)(children + count);
+	ends = (uint32_t *)(void *)(est + count);
+	order = ends + most;
+
+	/* What each child is estimated to take: its weight (the elements below it when a commit above it retires what it inherits). */
+	index = 0;
 	for (child = slot->first; child != NULL; child = child->next) {
 		skipped = ahead_child_skipped(ahead, slot, child);
 		if (skipped)
 			continue;
-		ahead_visit(ahead, lc, child, given);
+		weight = child->sub;
+		if (ahead->pass == LAYOUT_AHEAD_RESTYLE && (slot->retires != 0 || (child->host != NULL && child->host->retires != 0)))
+			weight = child->all;
+		children[index] = child;
+		est[index] = weight * ahead->kappa;
+		index++;
 	}
+
+	/* The chunks; none when they are not worth a fork. */
+	chunks = layout_chunks(est, count, &ahead->grain, ahead->lane_count, ends, order, most);
+	if (chunks == 0U) {
+		for (index = 0; index < count; index++)
+			ahead_visit(ahead, lc, children[index], given);
+		return;
+	}
+
+	/* The order the chunks are handed out in: the heaviest first, or the one a check asks for. */
+	ahead_order_make(ahead, slot, order, chunks);
+
+	/* The group, on this stack: it ends when every chunk has run. */
+	group.ahead = ahead;
+	group.children = children;
+	group.ends = ends;
+	group.given = given;
+	group.key = 0;
+	if (slot != &ahead->root_slot)
+		group.key = (uint64_t)slot->order + 1U;
+	lc->counts.forks++;
+	lc->counts.tasks += chunks;
+	if (ahead->env.kind == LAYOUT_PARALLEL_SERIAL_COPY) {
+		/* A check: the chunks run on this thread, each on a lane of its own, in the order asked for. */
+		for (index = 0; index < chunks; index++) {
+			from = (unsigned)(order[index] % ahead->lane_count);
+			ahead->lanes[from].used = 1;
+			ahead_visit_chunk(&group, order[index], &ahead->lanes[from]);
+		}
+		return;
+	}
+	error = wb_fork_run(chunks, order, ahead_task, &group, (unsigned)(lc - ahead->lanes));
+	if (error != 0)
+		fprintf(stderr, "layout-ahead: a group of chunks failed: %d\n", error);
+}
+
+/* Visits the children of one chunk of a group, in order. */
+static void
+ahead_visit_chunk(
+	const struct ahead_group *group,
+	size_t chunk,
+	struct ahead_lane *lc)
+{
+	size_t index;
+	size_t end;
+
+	/* From where the chunk before it ended to where it ends. */
+	index = 0;
+	if (chunk != 0U)
+		index = group->ends[chunk - 1U];
+	end = group->ends[chunk];
+	for (; index < end; index++)
+		ahead_visit(group->ahead, lc, group->children[index], group->given);
+}
+
+/* A task of a group (wb_fork_task): one chunk, on the lane of the thread that runs it.  It never fails: what a lane cannot do is left to the pass. */
+static int
+ahead_task(
+	void *context,
+	size_t index,
+	unsigned lane)
+{
+	const struct ahead_group *group;
+	struct layout_ahead *ahead;
+	struct ahead_lane *lc;
+	size_t first;
+
+	/* The lane's own state: a lane is exclusive among the pool's threads. */
+	group = context;
+	ahead = group->ahead;
+	assert(lane < ahead->lane_count);
+	lc = &ahead->lanes[lane];
+	lc->used = 1;
+
+	/* A check that shuffles waits a little first, so that the chunks of a group do not begin in the order they were handed out in. */
+	if (ahead->env.kind == LAYOUT_PARALLEL_SHUFFLE) {
+		first = 0;
+		if (index != 0U)
+			first = group->ends[index - 1U];
+		ahead_spin(ahead, group->children[first]->order);
+	}
+	ahead_visit_chunk(group, index, lc);
+	return 0;
+}
+
+/*
+ * Puts the order a group's chunks are handed out in as the environment asks: shuffled by the seed (always for a shuffling
+ * check, and when the order is a seed), or reversed; the heaviest first is what it was given.  The seed of a group is
+ * made of the seed of the environment and the number of the slot that forks it, not of the time or the thread.
+ */
+static void
+ahead_order_make(
+	const struct layout_ahead *ahead,
+	const struct ahead_slot *slot,
+	uint32_t *order,
+	size_t chunks)
+{
+	uint64_t state;
+	uint32_t keep;
+	size_t index;
+	size_t other;
+
+	/* A shuffle, or a seed: the chunks in a random order that the seed makes. */
+	if (ahead->env.kind == LAYOUT_PARALLEL_SHUFFLE || ahead->env.order == LAYOUT_ORDER_SEED) {
+		for (index = 0; index < chunks; index++)
+			order[index] = (uint32_t)index;
+		state = ahead_mix(ahead->env.seed, slot == &ahead->root_slot ? 0U : (uint64_t)slot->order + 1U);
+		for (index = chunks - 1U; index > 0U; index--) {
+			state = ahead_mix(state, index);
+			other = (size_t)(state % (index + 1U));
+			keep = order[index];
+			order[index] = order[other];
+			order[other] = keep;
+		}
+		return;
+	}
+
+	/* Backwards. */
+	if (ahead->env.order == LAYOUT_ORDER_REVERSE) {
+		for (index = 0; index < chunks / 2U; index++) {
+			keep = order[index];
+			order[index] = order[chunks - 1U - index];
+			order[chunks - 1U - index] = keep;
+		}
+	}
+}
+
+/* Mixes a seed and a number into a number that has no order to it (a step of splitmix64); it keeps no state. */
+static uint64_t
+ahead_mix(
+	uint64_t seed,
+	uint64_t key)
+{
+	uint64_t z;
+
+	z = seed + (key + 1U) * 0x9e3779b97f4a7c15ULL;
+	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+	z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+	return z ^ (z >> 31);
+}
+
+/* Waits up to 20 microseconds, as many as the seed and the number of the element say. */
+static void
+ahead_spin(
+	const struct layout_ahead *ahead,
+	uint64_t key)
+{
+	uint64_t until;
+	uint64_t now;
+
+	/* The pool has no way to yield, so the wait runs the clock. */
+	now = wb_os_monotonic_ns();
+	until = now + ahead_mix(ahead->env.seed, key) % 20000U;
+	while (now < until)
+		now = wb_os_monotonic_ns();
 }
 
 /* Adds what the lanes counted and timed to the pass's. */
@@ -1403,6 +1811,9 @@ ahead_lanes_join(
 			to->stops[stop] += from->stops[stop];
 		to->failed += from->failed;
 		to->capped += from->capped;
+		to->forks += from->forks;
+		to->tasks += from->tasks;
+		to->locks += from->locks;
 		to->lane_ns += from->lane_ns;
 		if (ahead->lanes[lane].used)
 			to->lanes++;
@@ -1506,6 +1917,9 @@ ahead_mode_read(void)
 		same = strcmp(value, "serial") == 0;
 		if (same)
 			mode = LAYOUT_AHEAD_SERIAL;
+		same = strcmp(value, "parallel") == 0;
+		if (same)
+			mode = LAYOUT_AHEAD_PARALLEL;
 	}
 
 	/* Keeps it for the next pass. */
@@ -1605,7 +2019,149 @@ ahead_mode_name(
 		return "inline";
 	if (mode == LAYOUT_AHEAD_SERIAL)
 		return "serial";
+	if (mode == LAYOUT_AHEAD_PARALLEL)
+		return "parallel";
 	return "off";
+}
+
+/*
+ * Makes ready what the lanes only read, for every element of the document (the elements of the shadow trees and the
+ * light children no slot was given to too: a selector looks at them all): the class table's entry of the element.  No
+ * lane is open, so nothing else is using the engine.
+ */
+static void
+ahead_prepare_tree(
+	struct layout_ahead *ahead,
+	struct dom_node *root,
+	uint64_t *nodes)
+{
+	struct dom_element *element;
+	struct dom_node *node;
+
+	/* Each node of the tree, in the order of the document. */
+	node = root;
+	while (node != NULL) {
+		if (node->type == DOM_ELEMENT) {
+			element = (struct dom_element *)node;
+			(*nodes)++;
+
+			/* A failure is left to the lanes: an entry that is missing gives the style up. */
+			(void)css_engine_prepare_element(ahead->css, element);
+			if (element->shadow_root != NULL)
+				ahead_prepare_tree(ahead, element->shadow_root, nodes);
+		}
+
+		/* Down to the first child, or on to the next node that is not below the root. */
+		if (node->first_child != NULL) {
+			node = node->first_child;
+			continue;
+		}
+		while (node != root && node->next == NULL)
+			node = node->parent;
+		if (node == root)
+			break;
+		node = node->next;
+	}
+}
+
+/*
+ * Computes the style of an element again on a lane of its own, on the thread of the pass and from the parent the pass
+ * has now, and compares it with the one computed ahead (the style and what the cascade left in its record): a check
+ * that the walk that computed ahead on other threads made what one thread makes.  A lane per style, as the lane of
+ * the inline mode: the engine's tables grow as the pass keeps styles, and a lane opened once would copy them early.
+ */
+static void
+ahead_verify(
+	struct layout_ahead *ahead,
+	struct css_engine *css,
+	struct dom_element *element,
+	const struct css_style *parent,
+	const struct ahead_result *result)
+{
+	struct css_lane *lane;
+	int cascade_error;
+	int closed;
+	int same;
+	int error;
+
+	/* A lane for this style. */
+	error = css_lane_open(css, &lane);
+	if (error != 0)
+		return;
+	cascade_error = css_lane_cascade(lane, element, parent, &ahead->lane_style, &ahead->lane_record);
+	closed = css_lane_close(lane);
+	if (closed != 0) {
+		ahead->counts.lane_violations++;
+		return;
+	}
+
+	/* What the lane did not make is not compared. */
+	if (cascade_error != 0 || ahead->lane_record.stop != CSS_STOP_NONE)
+		return;
+
+	/* The style and the record are the ones the walk computed ahead made. */
+	ahead->counts.style_verified++;
+	same = css_style_equal(&result->style, &ahead->lane_style);
+	if (same)
+		same = ahead_record_equal(&result->record, &ahead->lane_record);
+	if (same)
+		return;
+	ahead->counts.style_differ++;
+	if (ahead->style_told < AHEAD_DIFFERS_TOLD) {
+		ahead->style_told++;
+		fprintf(stderr, "css-lane: parallel style differs tag=%d ns=%d\n", (int)element->tag, (int)element->ns);
+	}
+}
+
+/*
+ * Tells whether two records leave the same behind: the same facts, and the same marks that the commit would still put on
+ * a node (a cascade that finds a mark on a node already does not record it, so what the node has is taken away from
+ * both: the marks of the elements committed before this one are on the nodes by now, and were not when the other record
+ * was made).
+ */
+static int
+ahead_record_equal(
+	const struct css_cascade_record *a,
+	const struct css_cascade_record *b)
+{
+	uint32_t left_flags;
+	uint32_t right_flags;
+	unsigned left;
+	unsigned right;
+	unsigned a_marks;
+	unsigned b_marks;
+	int found;
+
+	/* The facts. */
+	if (a->stop != b->stop || a->anchor_clear != b->anchor_clear || a->contained != b->contained ||
+	    a->container_missed != b->container_missed)
+		return 0;
+
+	/* Each mark of one that would still change its node is among the other's, and no other. */
+	a_marks = 0;
+	for (left = 0; left < a->flag_count; left++) {
+		left_flags = a->flags[left].flags & ~a->flags[left].node->flags;
+		if (left_flags == 0U)
+			continue;
+		a_marks++;
+		found = 0;
+		for (right = 0; right < b->flag_count; right++) {
+			right_flags = b->flags[right].flags & ~b->flags[right].node->flags;
+			if (a->flags[left].node == b->flags[right].node && left_flags == right_flags) {
+				found = 1;
+				break;
+			}
+		}
+		if (!found)
+			return 0;
+	}
+	b_marks = 0;
+	for (right = 0; right < b->flag_count; right++) {
+		right_flags = b->flags[right].flags & ~b->flags[right].node->flags;
+		if (right_flags != 0U)
+			b_marks++;
+	}
+	return a_marks == b_marks;
 }
 
 /* Compares the style a lane computed with the one the engine computed for the same element, and tells the first differences. */

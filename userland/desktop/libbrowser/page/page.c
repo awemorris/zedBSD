@@ -2543,10 +2543,12 @@ page_tree_work(
 	struct page_tree_args *args;
 	int error;
 
-	/* The tree, with the page's text, images and frames. */
+	/* The tree, with the page's text, images and frames: on one thread, as the verify of the parallel layout leaves the trees of frames and of geometry out. */
 	args = argument;
+	layout_serial_enter();
 	error = layout_build(args->tree, args->engine, &args->page->text, args->document, page_image_of, page_image_by_url, args->page, args->width, args->height,
 	    args->scroll_x, args->scroll_y, args->transition);
+	layout_serial_leave();
 	if (error != 0)
 		return error;
 

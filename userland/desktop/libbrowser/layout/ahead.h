@@ -40,11 +40,15 @@ enum layout_ahead_pass {
  *    is committed
  *  - serial: the styles below the root are computed ahead on one lane, in one walk, before the walk that keeps them
  *    (a build only when the engine keeps no style yet)
+ *  - parallel: as serial, but the walk that computes ahead runs on the pool's lanes, and only when it can fork (threads
+ *    are allowed, there is more than one lane, and the work is enough); otherwise the engine computes each style as the
+ *    walk asks
  */
 enum layout_ahead_mode {
 	LAYOUT_AHEAD_OFF,
 	LAYOUT_AHEAD_INLINE,
-	LAYOUT_AHEAD_SERIAL
+	LAYOUT_AHEAD_SERIAL,
+	LAYOUT_AHEAD_PARALLEL
 };
 
 /* The mode used when BROWSER_LAYOUT_STYLE_AHEAD is not set. */
@@ -79,14 +83,17 @@ void layout_ahead_close(struct layout_ahead *ahead);
 enum layout_ahead_mode layout_ahead_mode_of(const struct layout_ahead *ahead);
 
 /*
- * Serial mode only (otherwise nothing): computes ahead the styles of the elements below root that the pass will ask
+ * Serial and parallel modes only (otherwise nothing): computes ahead the styles of the elements below root that the pass will ask
  * for, walking the flat tree as the pass does.  The walk first weighs the flat tree (it makes a slot for every
  * element and notes which have a current kept style), then computes the styles in a second walk.
  *  - children: the style root's children inherit from, as the pass gives it them; it stays as it is until close
  *  - depth: the children's depth as the pass counts it
  *  - a build computes ahead only when the engine kept no style when the pass opened
  *  - a restyle computes ahead only when styles were dropped or invalidated since the previous pass closed, and the
- *    walk leaves alone the subtrees whose styles are all kept and current and are predicted to stay so
+ *    walk leaves alone the subtrees whose styles are all kept and current and are predicted to stay so; in parallel
+ *    mode only when the dropped styles are enough to pay for what makes the lanes ready
+ *  - in parallel mode the walk forks groups of the children of an element on the pool's threads, with the engine shared
+ *    among the lanes; the walk is over when this returns
  * Never fails the pass: what it cannot compute is left to the pass, and nothing is used when the lane was faulty.
  */
 void layout_ahead_run(struct layout_ahead *ahead, struct dom_element *root, const struct css_style *children, int depth);
