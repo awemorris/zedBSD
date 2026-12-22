@@ -830,6 +830,7 @@ void page_modules_drop(struct page *page);
 void page_modules_prune(struct page *page);
 int page_modules_fetch(struct page *page);
 int page_modules_fetching(struct page *page);
+void page_modules_fetch_end(struct page *page);
 void page_modules_preload_end(struct page_modules *m, struct page_prefetched *entry);
 void page_modules_cancel(struct page *page);
 int page_script_module(const struct dom_element *script);

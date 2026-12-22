@@ -2385,7 +2385,7 @@ page_modules_fetching(
 	size_t index;
 
 	m = &page->modules;
-	if (!m->fetching || m->ahead_pending == 0)
+	if (page->parse_aborted || !m->fetching || m->ahead_pending == 0)
 		return 0;
 	m->ahead_scan++;
 	for (index = 0; index < m->scripts.count; index++) {
@@ -2414,14 +2414,27 @@ page_modules_preload_end(
 		a->preload = NULL;
 		m->ahead_pending--;
 		a->state = AHEAD_ARRIVED;
-		if (entry->error != 0 || entry->status < 200 || entry->status > 299) {
+		if (entry->error != 0) {
+			/* The request failed: it is made again here, as nothing was answered. */
 			entry->used = 0;
 			a->view = NULL;
-			if (module_ahead_request(m, a) != 0)
+			if (!module_ahead_ready(m) || module_ahead_request(m, a) != 0)
 				module_ahead_skip(a);
 		}
+		/* A status the server answered with is kept: it fails the module, and the URL is not asked for again. */
 	}
 	(void)module_ahead_run(m);
+}
+
+/* Ends the fetching the page's parser began, when its parse is given up before the modules run. */
+void
+page_modules_fetch_end(
+	struct page *page)
+{
+	if (page->modules.fetching) {
+		page->modules.fetching = 0;
+		module_ahead_leave(&page->modules);
+	}
 }
 
 /* Lets go of what every module state of the page fetches ahead (before the page's table of what the view fetched goes). */
