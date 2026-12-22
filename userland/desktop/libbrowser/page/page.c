@@ -3490,6 +3490,25 @@ page_motion_shown(
 	return 0;
 }
 
+/*
+ * Whether the last layout showed an element (the motions' test of a style to change from): without the transition events' walk,
+ * every element is taken as shown; before the first walk, none is.
+ */
+static int
+page_motion_was_shown(
+	void *context,
+	const struct dom_element *element)
+{
+	struct page_transition_pass pass;
+
+	memset(&pass, 0, sizeof(pass));
+	pass.page = context;
+	if (pass.page->window == NULL || !bind_transition_enabled(pass.page->window))
+		return 1;
+	pass.number = pass.page->window->transition_pass;
+	return pass.number != 0U && page_motion_shown(&pass, element);
+}
+
 /* Starts and stops the animation and transition events for the elements the layout shows animated. */
 static void
 page_animations_sync(
@@ -5488,8 +5507,10 @@ page_gather_styles(
 
 	/* The transitions that run go on through the new engine (without the table the styles are the cascade's alone). */
 	if (page->motions == NULL) {
-		if (css_motions_create(&page->motions) == 0)
+		if (css_motions_create(&page->motions) == 0) {
 			css_motions_set_clock(page->motions, page_motion_clock, page);
+			css_motions_set_shown(page->motions, page_motion_was_shown, page);
+		}
 	}
 	css_engine_set_motions(page->css, page->motions);
 

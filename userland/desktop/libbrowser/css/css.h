@@ -1937,8 +1937,14 @@ int css_motions_create(struct css_motions **motions);
 void css_motions_destroy(struct css_motions *motions);
 /* Sets the clock the transitions run by, in seconds (without one, the monotonic clock). */
 void css_motions_set_clock(struct css_motions *motions, double (*clock)(void *context), void *context);
-/* Starts, runs and ends the transitions of an element's style (just computed from the cascade); gives ENOMEM when it cannot. */
-int css_motions_apply(struct css_motions *motions, struct css_intern *intern, struct dom_element *element, struct css_style *style);
+/* Sets the test of whether the last layout showed an element, which a first change from the style before needs (NULL: all are). */
+void css_motions_set_shown(struct css_motions *motions, int (*shown)(void *context, const struct dom_element *element), void *context);
+/*
+ * Starts, runs and ends the transitions of an element's style (just computed from the cascade), the style it had before (NULL: none)
+ * giving the values a first change starts from; gives ENOMEM when it cannot.
+ */
+int css_motions_apply(struct css_motions *motions, struct css_intern *intern, struct dom_element *element, const struct css_style *before,
+    struct css_style *style);
 /* Forgets the elements of a subtree that went out of the document (the node and its descendants, shadow trees included). */
 void css_motions_drop_tree(struct css_motions *motions, const struct dom_node *node);
 /*

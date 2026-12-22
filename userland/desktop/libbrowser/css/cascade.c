@@ -2304,7 +2304,16 @@ css_engine_commit(
 	 * query container's size was not known to this computation: its values are not final and the layout is made again.
 	 */
 	if (!cascade_animation_suppressed && engine->motions != NULL && !record->container_missed) {
-		error = css_motions_apply(engine->motions, engine->intern, element, style);
+		/*
+		 * The style kept before (one moved aside or of the previous engine when none is kept now), which a first
+		 * transition starts from.
+		 */
+		before = NULL;
+		if (style->transition_duration != NULL || style->transition_delay != NULL) {
+			cached = engine->style_capacity != 0 ? cascade_style_slot(engine, element) : NULL;
+			before = cached != NULL && cached->element != NULL ? cached->style : cascade_style_before(engine, element);
+		}
+		error = css_motions_apply(engine->motions, engine->intern, element, before, style);
 		if (error != 0)
 			return error;
 	}
