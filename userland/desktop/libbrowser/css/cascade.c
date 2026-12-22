@@ -16,6 +16,7 @@
 #include "base/stats.h"
 #include "userland/desktop/portable.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <limits.h>
 #include <stddef.h>
@@ -686,6 +687,13 @@ static void cascade_animation(struct css_engine *engine, struct dom_element *ele
  * its own: it belongs to the read the thread makes.
  */
 static PORTABLE_THREAD_LOCAL int cascade_animation_suppressed;
+
+/*
+ * Whether the calling thread is one the engine's styles must not be computed
+ * on (a thread that lays out the subtrees of a tree the style thread built:
+ * the engine's tables have no lock).  Each thread has its own.
+ */
+static PORTABLE_THREAD_LOCAL int cascade_compute_forbidden;
 static const struct css_try_rule *cascade_try_rule(const struct css_engine *engine, const struct vm_string *name, const void *tree);
 static void cascade_anchor(struct css_engine *engine, struct css_style *style, int property, const struct css_anchor_expr *expr);
 static const struct css_grid_areas *cascade_keep_areas(struct css_engine *engine, const struct css_grid_areas *areas);
@@ -1607,6 +1615,9 @@ css_engine_compute(
 	int same;
 	int error;
 
+	/* Only the thread that holds the lend computes styles. */
+	assert(!cascade_compute_forbidden);
+
 	/* A style the engine computed before for the element (one invalidated is computed again and compared with it). */
 	if (engine->style_capacity != 0 && !cascade_animation_suppressed) {
 		cached = cascade_style_slot(engine, element);
@@ -1722,6 +1733,9 @@ css_engine_compute_copy(
 	size_t container_uses;
 	int container_missed;
 	int error;
+
+	/* Only the thread that holds the lend computes styles. */
+	assert(!cascade_compute_forbidden);
 
 	/* The cascade and the paint color, with what they record of the element put back. */
 	saved = engine->copy_root;
@@ -2062,6 +2076,9 @@ css_engine_compute_pseudo(
 {
 	int error;
 
+	/* Only the thread that holds the lend computes styles. */
+	assert(!cascade_compute_forbidden);
+
 	/* The pseudo-element's rules, and its paint color (it inherits its owner's, even if visited). */
 	error = cascade_compute_painted(engine, element, element_style, style, pseudo);
 	if (error != 0)
@@ -2176,6 +2193,9 @@ css_engine_compute_vt_pseudo(
 	size_t used;
 	size_t index;
 	int error;
+
+	/* Only the thread that holds the lend computes styles (the engine's fields below are written before compute_pseudo asks it too). */
+	assert(!cascade_compute_forbidden);
 
 	/* The classes are the words of a list; the first four count. */
 	engine->vt_name = name;
@@ -11386,6 +11406,20 @@ int
 css_animation_is_off(void)
 {
 	return cascade_animation_suppressed;
+}
+
+/*
+ * Forbids (1) or allows (0) the calling thread to compute styles: a thread
+ * that only lays out a tree's subtrees forbids it, and an assertion stops a
+ * compute on it.
+ */
+void
+css_compute_forbid(
+	int forbid)
+{
+	cascade_compute_forbidden = 0;
+	if (forbid)
+		cascade_compute_forbidden = 1;
 }
 
 /*

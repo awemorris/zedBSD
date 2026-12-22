@@ -86,8 +86,11 @@ static int gt_compare_items(const void *left, const void *right);
  */
 static const int gt_step_order[7] = { 0, 1, 2, 6, 3, 4, 5 };
 
-/* The items by span for qsort (the sort key is read through this while the sort runs). */
-static const struct grid_track_item *gt_sort_items;
+/* An item and the span it is ordered by. */
+struct gt_span_key {
+	int span;
+	size_t item;
+};
 
 /*
  * Sizes the tracks of one axis and stores their sizes.
@@ -699,18 +702,18 @@ gt_compare_items(
 	const void *left,
 	const void *right)
 {
-	size_t first;
-	size_t second;
+	const struct gt_span_key *first;
+	const struct gt_span_key *second;
 
 	/* By span. */
-	first = *(const size_t *)left;
-	second = *(const size_t *)right;
-	if (gt_sort_items[first].span != gt_sort_items[second].span)
-		return gt_sort_items[first].span < gt_sort_items[second].span ? -1 : 1;
+	first = left;
+	second = right;
+	if (first->span != second->span)
+		return first->span < second->span ? -1 : 1;
 
 	/* Then in the order given, so that the sort is stable. */
-	if (first != second)
-		return first < second ? -1 : 1;
+	if (first->item != second->item)
+		return first->item < second->item ? -1 : 1;
 	return 0;
 }
 
@@ -720,6 +723,7 @@ gt_spanning_items(
 	struct gt_state *state)
 {
 	const struct grid_track_input *input;
+	struct gt_span_key *keys;
 	size_t *order;
 	size_t count;
 	size_t item;
@@ -730,16 +734,26 @@ gt_spanning_items(
 	/* The items that span several tracks, none of them flexible. */
 	input = state->input;
 	order = malloc((input->item_count + 1U) * sizeof(*order));
-	if (order == NULL)
+	keys = malloc((input->item_count + 1U) * sizeof(*keys));
+	if (order == NULL || keys == NULL) {
+		free(order);
+		free(keys);
 		return;
+	}
 	count = 0;
 	for (item = 0; item < input->item_count; item++) {
 		if (input->items[item].span < 2 || gt_spans_flex(state, item))
 			continue;
-		order[count++] = item;
+		keys[count].span = input->items[item].span;
+		keys[count].item = item;
+		count++;
 	}
-	gt_sort_items = input->items;
-	qsort(order, count, sizeof(*order), gt_compare_items);
+
+	/* Shortest spans first, each span's items in the order given (the keys carry what the sort reads, so it uses no state of its own). */
+	qsort(keys, count, sizeof(*keys), gt_compare_items);
+	for (item = 0; item < count; item++)
+		order[item] = keys[item].item;
+	free(keys);
 
 	/* Each group of the same span goes through the steps together. */
 	for (start = 0; start < count; start = end) {

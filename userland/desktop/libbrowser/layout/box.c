@@ -54,6 +54,8 @@ static int box_writable(const struct css_style *style, const struct dom_node *no
 static void box_mark_writable(struct layout_box *box);
 static void box_mark_first_line(struct layout_box *box);
 static void box_mark_vertical(struct layout_tree *tree);
+static void box_fonts_prepare(struct layout_tree *tree, const struct layout_tree *previous);
+static void box_fonts_prepare_box(struct layout_tree *tree, const struct layout_box *box);
 static void box_mark_below(struct layout_box *top);
 static int box_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);
 static int box_build_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box, int pseudo);
@@ -104,6 +106,12 @@ static int box_build_tree(struct layout_tree *tree, const struct layout_tree *pr
 
 /* The number the next tree gets (boxes carry the number of the tree that made them). */
 static uint64_t box_serial;
+
+/* Whether the environment asks to stop at a style written late (BROWSER_LAYOUT_LATE_ABORT is 1), read once for the process. */
+static struct wb_once box_late_abort_once = WB_ONCE_INIT;
+static int box_late_abort;
+
+static void box_late_abort_read(void *argument);
 
 /*
  * Builds and lays out the box tree of a document for a viewport of width
@@ -195,6 +203,9 @@ box_build_tree(
 	/* The boxes of a vertical writing mode, and every box in one, have their styles made logical (logical.c). */
 	if (tree->vertical_seen || root->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		box_mark_vertical(tree);
+
+	/* The fonts of the text and the web faces its characters need are picked in the order of the tree before anything measures. */
+	box_fonts_prepare(tree, previous);
 
 	/* Lays the root out in the viewport and makes every position absolute; the flex containers remember what they laid out while it is done. */
 	layout_profile_layout_begin();
@@ -378,6 +389,18 @@ layout_release(
 	tree->font_memo = NULL;
 }
 
+/* Reads whether a style written late stops the process, once. */
+static void
+box_late_abort_read(
+	void *argument)
+{
+	const char *value;
+
+	UNUSED_PARAMETER(argument);
+	value = getenv("BROWSER_LAYOUT_LATE_ABORT");
+	box_late_abort = value != NULL && strcmp(value, "1") == 0;
+}
+
 /*
  * Records a write to the style of a box that was not found to be written when it was made: counted once a box,
  * and the process stops when BROWSER_LAYOUT_LATE_ABORT is 1 in the environment.
@@ -386,12 +409,10 @@ void
 layout_style_late(
 	struct layout_box *box)
 {
-	const char *value;
-
-	box->writable = LAYOUT_WRITABLE_LATE;
 	wb_stats_add(WB_STAT_LAYOUT_STYLES_LATE_COUNT, 1);
-	value = getenv("BROWSER_LAYOUT_LATE_ABORT");
-	if (value != NULL && strcmp(value, "1") == 0) {
+	box->writable = LAYOUT_WRITABLE_LATE;
+	wb_once_run(&box_late_abort_once, box_late_abort_read, NULL);
+	if (box_late_abort) {
 		fprintf(stderr, "layout: a box's style is written that was not found to be written (kind %d)\n", box->kind);
 		abort();
 	}
@@ -1146,6 +1167,7 @@ layout_font_of(
 	const void *families[CSS_FAMILIES_MAX];
 	struct layout_font_memo *memo;
 	uintptr_t hash;
+	uint64_t serial;
 	int monospace;
 	int failed;
 	int index;
@@ -1158,18 +1180,19 @@ layout_font_of(
 	layout_font_language(style, font);
 
 	/* The families of the list the page's web fonts have draw before it, in the list's order; a generic family (NULL) is the default face in its place. */
-	if (tree->text->family_count == 0)
+	if (text_family_count(tree->text) == 0)
 		return;
 
 	/* The same list, weight, style and default face picked under the same faces of the text system pick the same again. */
 	memo = NULL;
-	if (tree->font_memo != NULL && tree->text->select_serial != 0) {
+	serial = text_select_serial(tree->text);
+	if (tree->font_memo != NULL && serial != 0) {
 		hash = (uintptr_t)style->family_count * 31U + (uintptr_t)style->font_weight * 7U + (uintptr_t)style->font_italic +
 		    (uintptr_t)font->default_face * 3U;
 		for (index = 0; index < style->family_count; index++)
 			hash = hash * 31U + ((uintptr_t)style->families[index] >> 4);
 		memo = &tree->font_memo[(hash ^ (hash >> 12)) & (LAYOUT_FONT_MEMO - 1)];
-		if (box_font_memo_holds(memo, tree->text->select_serial, style, font->default_face)) {
+		if (box_font_memo_holds(memo, serial, style, font->default_face)) {
 			font->face = memo->face;
 			font->composite = memo->composite;
 			return;
@@ -1180,11 +1203,11 @@ layout_font_of(
 		if (css_family_generic(style->families[index]))
 			families[index] = NULL;
 	}
-	failed = text_select_families(tree->text, tree->font_scope, families, (size_t)style->family_count, style->font_weight, style->font_italic, font);
+	failed = text_select_families(tree->text, tree->font_scope, families, (size_t)style->family_count, style->font_weight, style->font_italic, font, &serial);
 
-	/* Remembered under the faces the text system has now (picking may have opened one); a pick that could not grow the chain is not. */
+	/* Remembered under the faces the pick was made under (picking may have opened one; another thread may open one after); a pick that could not grow the chain is not. */
 	if (memo != NULL && !(failed != 0 && font->composite == 0)) {
-		memo->serial = tree->text->select_serial;
+		memo->serial = serial;
 		for (index = 0; index < style->family_count; index++)
 			memo->families[index] = style->families[index];
 		memo->family_count = style->family_count;
@@ -2356,6 +2379,7 @@ box_build_child(
 			taken = box->last_child->born != tree->serial;
 			target = box->last_child;
 			if (taken) {
+				tree->marker_taken = 1;
 				target = box_marker_target(box->last_child);
 				saved_length = target->marker_length;
 				memcpy(saved, target->marker, sizeof(saved));
@@ -3196,6 +3220,111 @@ box_mark_first_line(
 			child = child->parent;
 		child = child->next;
 	}
+}
+
+/*
+ * Picks the fonts the boxes the build made draw with (the chains of
+ * composites they draw from) and asks for the declared faces their
+ * characters need, walking the boxes in the order of the tree.  The text
+ * system's state a measure of the text would change (the chains it adds,
+ * the faces it makes wanted and so the slots they open in) is then changed
+ * here, in one order, and the layout that measures (in whatever order or on
+ * whatever thread) finds it so.  A page without declared faces has nothing
+ * to pick: its fonts are the default faces.
+ *
+ * A box taken from the previous tree was done when that tree was built, and
+ * stays done while the faces are as they were then (the text system's
+ * select_serial is the one the previous tree was prepared under): asking
+ * for a face that is not opened changes nothing another box asks for, since
+ * a chain is followed past every member that is not open.  When a face was
+ * declared, opened or given up since, every box is done again.  The number
+ * the tree was prepared under is kept only when the walk itself opened
+ * nothing (else the next tree does every box again).
+ */
+static void
+box_fonts_prepare(
+	struct layout_tree *tree,
+	const struct layout_tree *previous)
+{
+	struct layout_box *box;
+	uint64_t serial;
+	int every;
+	int mine;
+
+	/* Nothing is declared: no family has a composite. */
+	serial = text_select_serial(tree->text);
+	if (text_family_count(tree->text) == 0) {
+		tree->font_prepared = serial;
+		return;
+	}
+
+	/* Every box, unless the previous tree was prepared under the faces there are now. */
+	every = previous == NULL || previous->text != tree->text || previous->font_scope != tree->font_scope ||
+	    previous->font_prepared != serial;
+
+	/*
+	 * Each box the build made, down first, then across, then up to the next of an ancestor.  A box taken from the
+	 * previous tree is taken with every box under it, which are passed over, but for a list item the build gave its
+	 * marker again (it may be another one).
+	 */
+	box = tree->root;
+	while (box != NULL) {
+		mine = every || box->born == tree->serial;
+		if (mine || box->marker_length != 0)
+			box_fonts_prepare_box(tree, box);
+		if (box->first_child != NULL && (mine || tree->marker_taken)) {
+			box = box->first_child;
+			continue;
+		}
+		while (box != tree->root && box->next == NULL)
+			box = box->parent;
+		if (box == tree->root)
+			break;
+		box = box->next;
+	}
+	tree->font_prepared = 0;
+	if (text_select_serial(tree->text) == serial)
+		tree->font_prepared = serial;
+}
+
+/*
+ * Picks the fonts a box's layout draws with, as the layout picks them: a
+ * text box's for its characters, an inline box's for its edges, the block
+ * an inline-level box is in for its lines' strut, a box's first line's,
+ * a list item's for its marker (and the space after it), a control's for
+ * its text.  Each pick makes the first available face of the font wanted;
+ * the characters of a text and of a marker make the faces they need wanted.
+ */
+static void
+box_fonts_prepare_box(
+	struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	static const uint16_t space = 0x20U;
+	struct text_font font;
+	int inline_level;
+
+	/* The box's own font, where its layout draws with it. */
+	inline_level = box->kind == LAYOUT_TEXT || box->kind == LAYOUT_INLINE || box->kind == LAYOUT_LINE_BREAK ||
+	    box->kind == LAYOUT_REPLACED || box->atomic;
+	if (box->kind == LAYOUT_TEXT || box->kind == LAYOUT_INLINE || box->kind == LAYOUT_LINE_BREAK ||
+	    box->control != DOM_CONTROL_NONE || box->marker_length != 0) {
+		layout_font_of(tree, box->style, &font);
+		if (box->kind == LAYOUT_TEXT && box->text != NULL && box->text_length != 0)
+			text_want_faces(tree->text, &font, box->text, box->text_length);
+		if (box->marker_length != 0) {
+			text_want_faces(tree->text, &font, box->marker, box->marker_length);
+			text_want_faces(tree->text, &font, &space, 1);
+		}
+	}
+
+	/* The first line's font. */
+	if (box->first_line_style != NULL)
+		layout_font_of(tree, box->first_line_style, &font);
+
+	/* The strut of the lines an inline-level box is on is the font of the box they are in. */
+	if (inline_level && box->parent != NULL)
+		layout_font_of(tree, box->parent->style, &font);
 }
 
 /* Marks every box of a vertical writing mode, and every box under one, as ones the layout writes the style of. */
