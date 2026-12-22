@@ -3978,6 +3978,8 @@ browser_view_render(
 	wb_mutex_lock(&view->render_lock);
 
 	error = view_render_gpu(view, target, commands, serial);
+	if (error != 0)
+		view_front_drawing(view, NULL, 0, 0);
 
 	wb_mutex_unlock(&view->render_lock);
 	if (error != 0)
@@ -4373,9 +4375,10 @@ view_render_gpu(
 		return ENOENT;
 	scene = commit->scene;
 
-	/* The scroll it is drawn at: the program's placement when the view's thread has not run it yet. */
+	/* The scroll it is drawn at: the program's placement when the view's thread has not run it yet (a list whose groups are turned is drawn again at each drawing). */
 	placed = view_render_place(commit, &draw, &scroll);
 	view_render_counted(view, commit, placed);
+	view_front_drawing(view, view->turn_degrees != 0.0f ? NULL : commit, scroll.scroll_y, scroll.pin_scroll);
 
 	/* The frames of other agents its list shows, the drawing's faces for the fonts, the renderer for the target, and the framebuffer over it. */
 	view_render_frames(view, scene, &drawing);
@@ -4475,6 +4478,7 @@ view_render_cpu(
 	/* The scroll it is drawn at: the program's placement when the view's thread has not run it yet. */
 	placed = view_render_place(commit, &draw, &scroll);
 	view_render_counted(view, commit, placed);
+	view_front_drawing(view, commit, scroll.scroll_y, scroll.pin_scroll);
 
 	/* The frames of other agents its list shows, and the drawing's faces for the fonts (a GPU atlas of other glyphs starts over). */
 	view_render_frames(view, commit->scene, &drawing);
@@ -5321,6 +5325,8 @@ browser_view_render_pixels(
 	wb_mutex_lock(&view->render_lock);
 
 	error = view_render_cpu(view, pixels, width, height, stride);
+	if (error != 0)
+		view_front_drawing(view, NULL, 0, 0);
 
 	wb_mutex_unlock(&view->render_lock);
 	if (error != 0)
