@@ -91,20 +91,12 @@ float corners(vec2 pixel, vec4 box, vec4 rx, vec4 ry)
 }
 
 // The share of a pixel the rounded clip's corners leave (1 without one), as the
-// CPU renderer cuts it; the clip's straight edges are the rectangle clip's, whose
-// overlap the coverage already holds.  Where a curve meets its edge the two cut the
-// pixel along the same line, so the share is taken within that overlap (the product
-// is then the curve's share, not its square).
+// CPU renderer cuts it; the clip's straight edges are the rectangle clip's.
 float rounded(vec2 pixel)
 {
 	float share = 1.0;
-	if (item_clip.z > item_clip.x) {
+	if (item_clip.z > item_clip.x)
 		share = corners(pixel, item_clip, item_radius_x, item_radius_y);
-		vec2 overlap = clamp(min(item_clip.zw, pixel + 1.0) - max(item_clip.xy, pixel), 0.0, 1.0);
-		float inside = overlap.x * overlap.y;
-		if (share < 1.0 && inside > 0.0)
-			share = share < inside ? share / inside : 1.0;
-	}
 	return share;
 }
 
