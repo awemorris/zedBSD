@@ -15,8 +15,8 @@
  * the same order (the desktop's Mahora Regular and Mahora Bold):
  * while the face is bold, a glyph of its own is drawn from it as it
  * is, not widened.  The next companion draws the characters the face
- * lacks (the desktop's monospaced fallback, for the signs and the
- * Latin letters Mahora does not have yet): truetype_glyph_index finds
+ * lacks (the desktop's monospaced fallback, for the characters Mahora
+ * does not have): truetype_glyph_index finds
  * them there and numbers them after the face's own glyphs, and every
  * call given such a number draws from the companion at the face's
  * size and weight (widened when bold).  The calls in design units
