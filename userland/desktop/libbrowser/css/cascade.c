@@ -2327,7 +2327,9 @@ css_engine_commit(
 			/* What the element's key stands for is told again by css_engine_compute (a style a lane computed stands for nothing). */
 			cached->share_epoch = 0;
 		} else {
+			/* One drawn in an inline svg's picture has no box to lay out: the svg's box draws it (as a style that changed). */
 			outcome = CASCADE_LOG_NEW;
+			paint_only = engine->painted != NULL && cascade_svg_drawn(element);
 			if (engine->restyling != NULL) {
 				before = cascade_style_before(engine, element);
 				if (before != NULL) {
