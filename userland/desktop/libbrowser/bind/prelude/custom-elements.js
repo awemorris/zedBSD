@@ -7,7 +7,7 @@
   // (the last three from a MutationObserver whose records are delivered where the change's call ends).
   if (!g.customElements && typeof g.HTMLElement === 'function' && typeof document !== 'undefined') (function () {
     var Native = g.HTMLElement, NS = 'http://www.w3.org/1999/xhtml';
-    var byName = new Map(), byCtor = new Map(), waiting = new Map(), pending = null, observed = new WeakMap(), live = new WeakSet(), touched = null;
+    var byName = new Map(), byCtor = new Map(), waiting = new Map(), observed = new WeakMap(), live = new WeakSet(), touched = null;
     var createElement = document.createElement, createElementNS = document.createElementNS;
     // The attribute callbacks pass the value the attribute has when they run, read with the element's own methods (a page may replace them).
     var getAttribute = g.Element.prototype.getAttribute, getAttributeNS = g.Element.prototype.getAttributeNS;
@@ -26,15 +26,21 @@
       if (typeof g.reportError === 'function') g.reportError(e);
       else if (typeof console !== 'undefined') console.error(e);
     }
+    // Each definition has its own construction stack (in its private part): the element an upgrade builds is taken by the
+    // constructor of that definition only, so another custom element's constructor (or HTMLElement's own) run before super() does
+    // not take it.  A taken entry is left as CONSTRUCTED, and a second taker fails.
+    var CONSTRUCTED = OBJECT_CREATE(null);
     function HTMLElementCtor() {
-      var element, definition;
-      if (pending !== null) {
-        element = pending; pending = null;
+      var definition = new.target ? byCtor.get(new.target) : undefined, stack, element;
+      if (!definition) throw new TypeError("Failed to construct 'HTMLElement': Illegal constructor");
+      stack = WEAK_MAP_GET(CE_PRIVATE, definition).stack;
+      if (stack.length) {
+        element = stack[stack.length - 1];
+        if (element === CONSTRUCTED) throw new TypeError("Failed to construct 'HTMLElement': This instance is already constructed");
         OBJECT_SET_PROTOTYPE_OF(element, new.target.prototype);
+        stack[stack.length - 1] = CONSTRUCTED;
         return element;
       }
-      definition = new.target ? byCtor.get(new.target) : undefined;
-      if (!definition) throw new TypeError('Illegal constructor');
       element = REFLECT_APPLY(createElementNS, document, [NS, definition.name]);
       OBJECT_SET_PROTOTYPE_OF(element, new.target.prototype);
       hidden(element, '_ce', definition);
@@ -96,23 +102,24 @@
     // sync is the name of the method that makes the element, or absent for an upgrade.  One that failed is an HTMLUnknownElement then.
     // A failed element keeps FAILED as its definition: it is not upgraded again, and no callback runs for it.
     function upgrade(element, sync) {
-      var definition = byName.get(element.localName), attributes, i, a, outer = pending;
+      var definition = byName.get(element.localName), attributes, i, a, stack;
       if (!definition || element._ce || element.namespaceURI !== NS) return;
       hidden(element, '_ce', definition);
       native.setCustomState(element, !!sync);
-      pending = element;
+      stack = WEAK_MAP_GET(CE_PRIVATE, definition).stack;
+      REFLECT_DEFINE_PROPERTY(stack, stack.length, { __proto__: null, value: element, writable: true, enumerable: true, configurable: true });
       try {
         var made = new definition.ctor();
         if (made !== element) throw wrongResult(element, made, sync);
       } catch (e) {
-        pending = outer;
+        stack.length = stack.length - 1;
         hidden(element, '_ce', FAILED);
         native.setCustomState(element, false);
         if (sync) OBJECT_SET_PROTOTYPE_OF(element, UNKNOWN_PROTOTYPE);
         report(e);
         return;
       }
-      pending = outer;
+      stack.length = stack.length - 1;
       native.setCustomState(element, true);
       if (definition.observedAttributes.length) {
         attributes = element.attributes;
@@ -236,7 +243,7 @@
         unfiltered = nextUnfiltered;
       }
       definition = { name: name, ctor: ctor, observedAttributes: list };
-      WEAK_MAP_SET(CE_PRIVATE, definition, { by: native.incumbent(), callbacks: callbacks });
+      WEAK_MAP_SET(CE_PRIVATE, definition, { by: native.incumbent(), callbacks: callbacks, stack: [] });
       byName.set(name, definition);
       byCtor.set(ctor, definition);
       startWatching();
