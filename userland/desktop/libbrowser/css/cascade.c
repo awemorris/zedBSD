@@ -10988,7 +10988,7 @@ cascade_share_store(
 
 	/* Whether the style is one others may be given: nothing it met reads more than the key says. */
 	eligible = !share->refused && !share->overflow && taint == 0U && !looked && !contained &&
-	    style->animation_name == NULL && parent->paint_color == parent->color;
+	    !css_style_animates(style) && parent->paint_color == parent->color;
 
 	/* The token of the key: an entry's that has it, with a style or in the table of tokens, else a new one. */
 	set = cascade_share_set(engine, share);
