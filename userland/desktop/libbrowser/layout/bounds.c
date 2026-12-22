@@ -416,7 +416,8 @@ layout_node_line_rects(
 	memo.tree = tree;
 	if (box != NULL && box->node == node && layout_inline_split(box)) {
 		culled = !bounds_inline_boxed(&memo, box);
-		bounds_split_walk(&memo, box, node, culled, culled && bounds_has_wbr(box), rects, max, &count, 0);
+		/* The runs of its blocks are lines of anonymous blocks, which word breaks do not cut. */
+		bounds_split_walk(&memo, box, node, culled, 0, rects, max, &count, 0);
 		return count;
 	}
 
@@ -795,6 +796,8 @@ bounds_before(
 		x = x->parent;
 	for (y = b; deep_b > deep_a; deep_b--)
 		y = y->parent;
+	if (x == NULL || y == NULL)
+		return 0;
 	if (x == y)
 		return x == a;
 
