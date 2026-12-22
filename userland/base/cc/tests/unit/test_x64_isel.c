@@ -4176,6 +4176,29 @@ test_lower_frameaddr(void)
 	expect_function("frame address", ir, "f", -1, expected);
 }
 
+/* Checks the return address: it is loaded from just above the saved rbp. */
+static void
+test_lower_retaddr(void)
+{
+	static const char *const ir[] = {
+		"func $f global () -> i64 {",
+		"b0:",
+		"  v1 = retaddr",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: JMP b1",
+		"1: MOV v0.8, [%rbp+8].8",
+		"1: MOV %rax.8, v0.8",
+		"1: RET mask=1",
+		NULL
+	};
+
+	expect_function("return address", ir, "f", -1, expected);
+}
+
 /* One operand a hand-written expectation of an inline assembly statement: its kind, register, size and constant. */
 struct asm_operand_expectation {
 	enum cg_asm_kind kind;
@@ -4564,6 +4587,7 @@ main(void)
 	test_lower_floating_operations();
 	test_lower_c17_operations();
 	test_lower_frameaddr();
+	test_lower_retaddr();
 	test_lower_asm();
 	test_every_ir_opcode_covered();
 

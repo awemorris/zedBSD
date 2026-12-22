@@ -1292,6 +1292,11 @@ a64_lower_inst(
 		a64_emit2(isel, A64_MOV, cg_opd_reg(isel->vreg_map[inst->result], 8), cg_opd_reg(A64_X29, 8));
 		break;
 
+	case IR_RETADDR:
+		/* The frame record holds x30 just above x29. */
+		a64_emit2(isel, A64_LDR, cg_opd_reg(isel->vreg_map[inst->result], 8), cg_opd_mem(A64_X29, CG_REG_NONE, 1, 8, 8));
+		break;
+
 	case IR_STACKRESTORE:
 		a64_lower_stackrestore(isel, inst);
 		break;

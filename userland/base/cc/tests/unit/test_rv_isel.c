@@ -4746,6 +4746,45 @@ test_rv_lower_frameaddr(void)
 	expect_function("frame address", ir, "f", expected);
 }
 
+/* Checks the return address: ra is loaded from just below s0, and from under the save area in a variadic function. */
+static void
+test_rv_lower_retaddr(void)
+{
+	static const char *const ir[] = {
+		"func $f global () -> i64 {",
+		"b0:",
+		"  v1 = retaddr",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const expected[] = {
+		"0: J b1",
+		"1: LD v0, [%s0-8].8",
+		"1: MV %a0, v0",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const variadic_ir[] = {
+		"func $g global (...) -> i64 {",
+		"b0:",
+		"  v1 = retaddr",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const variadic_expected[] = {
+		"0: J b1",
+		"1: LD v0, [%s0-72].8",
+		"1: MV %a0, v0",
+		"1: RET mask=1",
+		NULL
+	};
+
+	expect_function("return address", ir, "f", expected);
+	expect_variadic("variadic return address", variadic_ir, "g", 0, variadic_expected);
+}
+
 static void check_register_list(const char *name, const cg_reg *actual, const cg_reg *expected, unsigned count);
 
 /* Checks one operand of an inline assembly description. */
@@ -5326,6 +5365,7 @@ main(void)
 	test_rv_lower_floating_operations();
 	test_rv_lower_c17_operations();
 	test_rv_lower_frameaddr();
+	test_rv_lower_retaddr();
 	test_rv_lower_asm();
 	test_rv_lower_asm_no_register();
 	test_rv_every_ir_opcode_covered();

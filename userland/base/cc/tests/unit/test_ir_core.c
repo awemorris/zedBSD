@@ -488,6 +488,7 @@ test_builder_emit_all_ops(void)
 	ir_vreg v_alloca;
 	ir_vreg v_save;
 	ir_vreg v_frame;
+	ir_vreg v_return;
 	ir_vreg v_aload;
 	ir_vreg v_rmw;
 	ir_vreg v_cmpxchg;
@@ -602,6 +603,12 @@ test_builder_emit_all_ops(void)
 	/* The frame address has no operand and leaves no mark on the function. */
 	v_frame = ir_emit_frameaddr(&builder);
 	inst = expect_inst(entry, index++, IR_FRAMEADDR, IR_I64, v_frame);
+	CHECK_U64(inst->a[0].kind, IR_OPD_NONE);
+	CHECK_U64(func->saves_all_callee_saved, 0);
+
+	/* The return address is the same: no operand and no mark on the function. */
+	v_return = ir_emit_retaddr(&builder);
+	inst = expect_inst(entry, index++, IR_RETADDR, IR_I64, v_return);
 	CHECK_U64(inst->a[0].kind, IR_OPD_NONE);
 	CHECK_U64(func->saves_all_callee_saved, 0);
 

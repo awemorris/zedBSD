@@ -816,6 +816,7 @@ test_has_builtin(void)
 	expect_if(PP_STD_C23, "__has_builtin(__builtin_offsetof)", 1);
 	expect_if(PP_STD_C23, "__has_builtin(__builtin_va_arg)", 1);
 	expect_if(PP_STD_C23, "__has_builtin(__builtin_trap)", 1);
+	expect_if(PP_STD_C23, "__has_builtin(__builtin_return_address)", 1);
 	expect_if(PP_STD_C23, "__has_builtin(__builtin_clz)", 1);
 	expect_if(PP_STD_C23, "__has_builtin(__builtin_memcpy)", 1);
 
