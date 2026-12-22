@@ -224,11 +224,11 @@ $(LIBC_OUT_DIR)/crt1.o: $(CRT1_SRC)
 #
 $(LIBC_OBJ_DIR)/dynamic/src/rtld/entry.o: src/rtld/entry-amd64.S
 	@mkdir -p $(dir $@)
-	$(CC) -m64 -c $< -o $@
+	$(CC) --target=x86_64-unknown-zedbsd -m64 -nostdinc -c $< -o $@
 
 $(LIBC_OBJ_DIR)/dynamic/src/rtld/tlsdesc.o: src/rtld/tlsdesc-amd64.S
 	@mkdir -p $(dir $@)
-	$(CC) -m64 -c $< -o $@
+	$(CC) --target=x86_64-unknown-zedbsd -m64 -nostdinc -c $< -o $@
 
 $(LIBC_OBJ_DIR)/dynamic/src/rtld/rtld.o: src/rtld/rtld.c
 	@mkdir -p $(dir $@)

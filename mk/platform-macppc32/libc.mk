@@ -220,7 +220,7 @@ $(LIBC_OUT_DIR)/crt1.o: $(CRT1_SRC)
 #
 $(LIBC_OBJ_DIR)/dynamic/src/rtld/entry.o: src/rtld/entry-ppc32.S
 	@mkdir -p $(dir $@)
-	$(CC) --target=powerpc-unknown-zedbsd -mcpu=ppc -fPIC -c $< -o $@
+	$(CC) --target=powerpc-unknown-zedbsd -mcpu=ppc -nostdinc -fPIC -c $< -o $@
 
 $(LIBC_OBJ_DIR)/dynamic/src/rtld/rtld.o: src/rtld/rtld.c
 	@mkdir -p $(dir $@)
