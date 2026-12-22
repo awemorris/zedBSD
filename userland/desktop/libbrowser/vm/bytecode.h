@@ -297,6 +297,8 @@ struct vm_code {
 	uint32_t arguments_register;
 	uint32_t length;
 	struct vm_string *name;
+	/* The name a call stack shows when the function has none (what it was assigned to, as V8 infers it; NULL for none). */
+	struct vm_string *inferred_name;
 	/* A script function's source text: units [source_start, source_end) of source (NULL for none). */
 	struct vm_string *source;
 	uint32_t source_start;
