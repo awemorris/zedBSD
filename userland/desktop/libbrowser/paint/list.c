@@ -175,7 +175,23 @@ struct list_walk {
 	/* The backgrounds cut to the text of their boxes, the last recorded first (in the list's arena: a copy of the walk adds its own in front and leaves these as they are), and the box whose background is being painted (NULL: a background cut to text paints its border box). */
 	struct list_text_fill *fills;
 	const struct layout_box *fill_owner;
+	/*
+	 * The group that blurs the text shadows of a box's fragments on a line: the box and the line (its baseline and
+	 * whether it is vertical), the indices of its PAINT_GROUP and PAINT_GROUP_END, the list's length after the last of
+	 * those fragments and the pin runs when the group was made (a run started since would be moved).  The next fragment of the box on the line puts its shadow into the group
+	 * when nothing came between (NULL box: no group).
+	 */
+	const struct layout_box *blur_box;
+	layout_unit blur_line;
+	int blur_vertical;
+	size_t blur_start;
+	size_t blur_end;
+	size_t blur_tail;
+	size_t blur_pins;
 };
+
+/* The most items after a text shadow group that a fragment's shadow is moved in front of to join it (past it, a new group starts). */
+#define LIST_BLUR_JOIN_MAX	64
 
 /*
  * A background layer (image set) or a background color (image NULL) that its box's background-clip cuts to the
@@ -265,6 +281,9 @@ static const struct layout_box **list_children_ordered(const struct layout_box *
 static const struct layout_box *list_child(const struct layout_box *from, const struct layout_box **ordered, size_t index);
 static void list_backdrop(struct list_walk *walk, const struct layout_box *box);
 static void list_group_end(struct list_walk *walk, size_t start);
+static void list_blur_begin(struct list_walk *walk, const struct paint_item *inside, float blur);
+static int list_blur_join(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit baseline, int vertical, const struct paint_item *shadow);
+static int list_glyphs_blank(const struct paint_glyph *glyphs, size_t count);
 static void list_group_fit(struct list_walk *walk, size_t start);
 static void list_group_turned_bounds(const struct paint_item *group, layout_unit *x, layout_unit *y, layout_unit *width, layout_unit *height);
 static void list_group_begin(struct list_walk *walk, const struct layout_box *box);
@@ -3991,6 +4010,9 @@ list_fragment(
 	float opacity;
 	float width;
 	uint32_t decoration;
+	size_t group;
+	int blurred;
+	int joined;
 	int inside;
 	int hidden;
 	int error;
@@ -4110,7 +4132,8 @@ list_fragment(
 		item.color = fragment->box->style->text_fill_color;
 	if (opacity < 1.0f)
 		item.color = (item.color & 0x00ffffffU) | ((uint32_t)((float)(item.color >> 24) * opacity + 0.5f) << 24);
-	if (fragment->box->style->text_shadow_set && !hidden) {
+	joined = 0;
+	if (fragment->box->style->text_shadow_set && !hidden && !list_glyphs_blank(glyphs, count)) {
 		shadow = item;
 		shadow.x += layout_from_px(fragment->box->style->text_shadow.x);
 		shadow.y += layout_from_px(fragment->box->style->text_shadow.y);
@@ -4118,11 +4141,47 @@ list_fragment(
 		if (opacity < 1.0f)
 			shadow.color = (shadow.color & 0x00ffffffU) |
 			    ((uint32_t)((float)(shadow.color >> 24) * opacity + 0.5f) << 24);
-		error = list_push_text(walk, &shadow);
-		if (error != 0) {
-			walk->error = error;
+
+		/*
+		 * A blurred shadow is drawn in a group that blurs it: the group of the box's fragments before it on the line
+		 * when it can join it (all their shadows under all their glyphs), or a group of its own.
+		 */
+		blurred = fragment->box->style->text_shadow.blur > 0.0f;
+		if (blurred)
+			joined = list_blur_join(walk, fragment, baseline, vertical, &shadow);
+		if (walk->error != 0)
 			return;
+		if (blurred && !joined) {
+			group = walk->list->items.count;
+			list_blur_begin(walk, &shadow, fragment->box->style->text_shadow.blur);
+			if (walk->error != 0)
+				return;
+			error = list_push_text(walk, &shadow);
+			if (error != 0) {
+				walk->error = error;
+				return;
+			}
+			list_group_end(walk, group);
+			if (walk->error != 0)
+				return;
+			walk->blur_box = fragment->box;
+			walk->blur_line = baseline;
+			walk->blur_vertical = vertical;
+			walk->blur_start = group;
+			walk->blur_end = walk->list->items.count - 1U;
+			walk->blur_pins = walk->pin_runs.count;
+			joined = 1;
+		} else if (!blurred) {
+			error = list_push_text(walk, &shadow);
+			if (error != 0) {
+				walk->error = error;
+				return;
+			}
 		}
+	} else if (walk->blur_box == fragment->box && walk->blur_tail == walk->list->items.count &&
+	    walk->blur_pins == walk->pin_runs.count) {
+		/* A fragment without a shadow (a blank one) keeps the group open for the next. */
+		joined = 1;
 	}
 
 	/* Glyphs without alpha are not drawn. */
@@ -4164,6 +4223,69 @@ list_fragment(
 	/* The lines of its text decoration. */
 	if (fragment->underline != 0)
 		list_text_decoration(walk, fragment, glyphs, count, x, baseline, decoration, opacity, vertical, item.middle);
+
+	/* Where the box's next fragment on the line may join the group of the shadows. */
+	if (joined)
+		walk->blur_tail = walk->list->items.count;
+}
+
+/* Tells whether a run of glyphs draws no ink: none, or only spaces. */
+static int
+list_glyphs_blank(
+	const struct paint_glyph *glyphs,
+	size_t count)
+{
+	size_t index;
+
+	for (index = 0; index < count; index++) {
+		if (glyphs[index].code_point != 0x20U && glyphs[index].code_point != 0xa0U && glyphs[index].code_point != 0x3000U)
+			return 0;
+	}
+	return 1;
+}
+
+/*
+ * Puts a fragment's blurred shadow into the group of the shadows of its box's
+ * fragments before it on the line, in front of the group's end, when nothing
+ * but those fragments came after the group (and not too much of it), and fits
+ * the group again.  Tells whether it did.
+ */
+static int
+list_blur_join(
+	struct list_walk *walk,
+	const struct layout_fragment *fragment,
+	layout_unit baseline,
+	int vertical,
+	const struct paint_item *shadow)
+{
+	struct paint_item moved;
+	struct paint_item *base;
+	size_t first;
+	size_t added;
+	int error;
+
+	if (walk->blur_box != fragment->box || walk->blur_line != baseline || walk->blur_vertical != vertical ||
+	    walk->blur_tail != walk->list->items.count || walk->blur_pins != walk->pin_runs.count ||
+	    walk->list->items.count - walk->blur_end > LIST_BLUR_JOIN_MAX)
+		return 0;
+
+	/* The shadow's items are added at the end, then moved one by one in front of the group's end. */
+	first = walk->list->items.count;
+	error = list_push_text(walk, shadow);
+	if (error != 0) {
+		walk->error = error;
+		return 0;
+	}
+	base = wb_vector_at(&walk->list->items, 0);
+	for (added = 0; first + added < walk->list->items.count; added++) {
+		moved = base[first + added];
+		memmove(&base[walk->blur_end + added + 1U], &base[walk->blur_end + added],
+		    (first - walk->blur_end) * sizeof(*base));
+		base[walk->blur_end + added] = moved;
+	}
+	walk->blur_end += added;
+	list_group_fit(walk, walk->blur_start);
+	return 1;
 }
 
 /*
@@ -7017,6 +7139,42 @@ list_group_end(
 	list_group_fit(walk, start);
 	memset(&item, 0, sizeof(item));
 	item.kind = PAINT_GROUP_END;
+	error = wb_vector_push(&walk->list->items, &item);
+	if (error != 0)
+		walk->error = error;
+}
+
+/*
+ * Starts a group that blurs what it holds by a shadow's blur radius (twice the
+ * standard deviation, as a box shadow's is), at the item it is drawn around.
+ */
+static void
+list_blur_begin(
+	struct list_walk *walk,
+	const struct paint_item *inside,
+	float blur)
+{
+	struct css_filter *filter;
+	struct paint_item item;
+	int error;
+
+	/* The filter is the list's own, in its arena. */
+	filter = wb_arena_alloc(&walk->list->arena, sizeof(*filter));
+	if (filter == NULL) {
+		walk->error = ENOMEM;
+		return;
+	}
+	memset(filter, 0, sizeof(*filter));
+	filter->kind = CSS_FILTER_BLUR;
+	filter->amount = blur / 2.0f;
+
+	/* The group is fitted to what it holds when it ends (list_group_fit). */
+	memset(&item, 0, sizeof(item));
+	item.kind = PAINT_GROUP;
+	item.x = inside->x;
+	item.y = inside->y;
+	item.filters = filter;
+	item.filter_count = 1;
 	error = wb_vector_push(&walk->list->items, &item);
 	if (error != 0)
 		walk->error = error;
