@@ -1699,11 +1699,12 @@ void css_engine_forget_styles(struct css_engine *engine);
  * trees (after a display list was built).  Returns how many were freed.
  */
 size_t css_engine_sweep_values(struct css_engine *engine);
-/* What a change of an element's attribute (kind DOM_CHANGE_ATTRIBUTE, the name given and the value it had), state (DOM_CHANGE_STATE) or children (the child that came in or went out) can restyle: CSS_RESTYLE_*. Elements a :has() is asked of are marked for a new style (dom_changes_mark_style). */
+/* What a change of an element's attribute (kind DOM_CHANGE_ATTRIBUTE, the name given and the value it had), state (DOM_CHANGE_STATE) or children (the child that came in or went out) can restyle: CSS_RESTYLE_*. Elements a :has() is asked of are marked for a new style (dom_changes_mark_style). SELF is the element alone: what inherits from it is reached when its style comes out different. */
 #define CSS_RESTYLE_NONE	DOM_RESTYLE_NONE
 #define CSS_RESTYLE_SUBTREE	DOM_RESTYLE_SUBTREE
 #define CSS_RESTYLE_SIBLINGS	DOM_RESTYLE_SIBLINGS
 #define CSS_RESTYLE_ALL		DOM_RESTYLE_ALL
+#define CSS_RESTYLE_SELF	DOM_RESTYLE_SELF
 /* With the others: the attribute is one an attr() of a sheet reads, so the boxes generated from it are made again. */
 #define CSS_RESTYLE_LAYOUT	DOM_RESTYLE_LAYOUT
 /* With the others: drop the kept styles for good (an element that left the document) instead of keeping them to compare with the new ones. */

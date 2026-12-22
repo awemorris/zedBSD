@@ -3475,7 +3475,8 @@ page_styles_settle(
 }
 
 /*
- * Drops the styles the engine kept for what a changed node reaches (a style bit of the node means its subtree: the children inherit).
+ * Drops the styles the engine kept for what a changed node reaches: the node alone for a style bit, and its subtree for a subtree bit
+ * (a node whose style comes out different tells the engine to retire the elements that inherit from it).
  * A node that an earlier one of the pass reached already is passed over: the nodes come in tree order, so what the last one reached
  * (its subtree, and its following siblings' when they went too) is all that can hold the nodes after it.
  */
@@ -3500,10 +3501,14 @@ page_style_visit(
 	/* Only elements have styles, and the ones reached already are retired. */
 	if (node->type != DOM_ELEMENT || page_style_covered(pass, node))
 		return 0;
-	scope = CSS_RESTYLE_SUBTREE;
+	scope = (bits & DOM_CHANGED_STYLE_SUBTREE) != 0U ? CSS_RESTYLE_SUBTREE : CSS_RESTYLE_SELF;
 	if ((bits & DOM_CHANGED_STYLE_SIBLINGS) != 0U)
 		scope |= CSS_RESTYLE_SIBLINGS;
 	css_engine_invalidate(pass->page->css, (struct dom_element *)node, scope);
+
+	/* The node alone leaves its descendants unreached, so a later node below it is not covered. */
+	if ((scope & CSS_RESTYLE_SUBTREE) == 0U)
+		return 0;
 	pass->covered = node;
 	pass->siblings = (scope & CSS_RESTYLE_SIBLINGS) != 0U;
 	return 0;
