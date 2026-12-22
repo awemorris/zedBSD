@@ -2070,7 +2070,8 @@ module_ahead_run(
  * NULL for none), the page cannot fetch it through its loader, or a policy that has not let its root in could refuse it
  * (that is judged, and reported, once, when the graph loads it).  What the view fetched ahead is read where it is, and a
  * preload of the view on its way is waited for while the page's parser modules are fetched.  A root whose fetch by the view
- * has not come while the page's document is parsed is left for the end of the parse.  A request that cannot be made leaves
+ * has not come while the page's document is parsed is left until it comes (or the end of the parse); one the view does not
+ * fetch is fetched at once.  A request that cannot be made leaves
  * the module to the graph.
  */
 static int
@@ -2118,7 +2119,7 @@ module_ahead_start(
 		return status == ENOMEM ? status : 0;
 	}
 	view = page_prefetched_find_cors(m->page, url, cors, wb_buffer_string(&origin));
-	if (view == NULL && root == 2 && m->page->parser != NULL) {
+	if (view == NULL && root == 2 && m->page->parser != NULL && page_prefetch_coming(m->page, url)) {
 		wb_buffer_release(&origin);
 		return 0;
 	}
