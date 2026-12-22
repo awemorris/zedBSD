@@ -53,7 +53,7 @@
 /* The most parser-blocking scripts a document's scan names for fetching ahead. */
 #define SCRIPT_PREFETCH_MAX	64U
 
-/* The most preloaded scripts it names besides them. */
+/* The most preloaded scripts, and the most module preloads, it names besides them. */
 #define SCRIPT_PRELOAD_MAX	16U
 
 #define SCRIPT_MODULE_INLINE	1
@@ -409,19 +409,24 @@ page_scripts_release(
  * attribute, or the last valid <meta name=referrer> before it; 0 for
  * neither, which leaves the response's header).
  *
- * An async script is not fetched ahead: the parser hands it to the loader
- * when it reaches it.  A deferred script is, but only the end of the parse
- * needs it.  offsets receives where each one's tag starts in the bytes (a
+ * An async classic script is not fetched ahead: the parser hands it to the
+ * loader when it reaches it.  A deferred script is, but only the end of the
+ * parse needs it; so is a module script (async or not), in the CORS mode a
+ * module asks for.  offsets receives where each one's tag starts in the bytes (a
  * size_t) and late whether only the end of the parse needs it (an int, 1 for
  * a deferred script), at the same index: the parse can go as far as the first
  * tag of one the parse needs that has not come.
  *
- * A <link rel=preload as=script> without crossorigin (and whose media holds)
- * is fetched ahead too, for the script a script of the page adds later: late
- * is PAGE_SCAN_PRELOAD for it, which the parse never waits for, neither
- * before its tag nor at its end (a script tag of the same URL makes it an
- * ordinary one).  At most SCRIPT_PRELOAD_MAX preloads are named, besides the
- * SCRIPT_PREFETCH_MAX others.
+ * A <link rel=preload as=script> (and whose media holds) is fetched ahead
+ * too, in the CORS mode its crossorigin attribute asks for, for the script a
+ * script of the page adds later: late is PAGE_SCAN_PRELOAD for it, which the
+ * parse never waits for, neither before its tag nor at its end (a script tag
+ * of the same URL makes it an ordinary one).  At most SCRIPT_PRELOAD_MAX
+ * preloads are named, besides the SCRIPT_PREFETCH_MAX others.  A
+ * <link rel=modulepreload> is fetched ahead in the CORS mode of a module
+ * script, for the modules the end of the parse runs: it is late like a
+ * deferred script, and at most SCRIPT_PRELOAD_MAX are named, besides the
+ * others.
  *
  * modes receives the CORS mode each is fetched in (an int, a PAGE_CORS_*: the
  * crossorigin attribute of a script or a style sheet's link asks for one;
@@ -455,6 +460,7 @@ page_scan_scripts(
 	size_t count;
 	size_t known;
 	size_t preloads;
+	size_t modules;
 	int based;
 	int has_src;
 	int has_type;
@@ -484,9 +490,10 @@ page_scan_scripts(
 	meta = 0;
 	error = 0;
 
-	/* Each tag or comment, up to the end of the document or the most scripts (the preloads named have their own room). */
+	/* Each tag or comment, up to the end of the document or the most scripts (the preloads and the module preloads named have their own room). */
 	preloads = 0;
-	while (at < length && locations->count < SCRIPT_PREFETCH_MAX + preloads) {
+	modules = 0;
+	while (at < length && locations->count < SCRIPT_PREFETCH_MAX + preloads + modules) {
 		/* A comment's text is not markup: on past its end (an unclosed one ends the document). */
 		found = script_scan_starts(bytes, length, at, "<!--");
 		if (found) {
@@ -515,7 +522,7 @@ page_scan_scripts(
 			preload = error == 0 && has_type && has_src && src.length != 0 && !runs && preloads < SCRIPT_PRELOAD_MAX && script_scan_rel(&type, "preload");
 
 			/* A module preload is fetched ahead in the CORS mode a module script asks for; the end of the parse, which runs the modules, needs it. */
-			if (error == 0 && has_type && has_src && src.length != 0 && !runs && script_scan_rel(&type, "modulepreload")) {
+			if (error == 0 && has_type && has_src && src.length != 0 && !runs && modules < SCRIPT_PRELOAD_MAX && script_scan_rel(&type, "modulepreload")) {
 				tag = start;
 				wb_buffer_clear(&type);
 				wb_buffer_clear(&src_unused);
@@ -530,6 +537,8 @@ page_scan_scripts(
 					error = script_scan_note(count, known, tag_at, 1, cors, locations, offsets, late, modes);
 				if (error != 0)
 					break;
+				if (locations->count != count)
+					modules++;
 				continue;
 			}
 

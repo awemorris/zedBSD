@@ -6588,6 +6588,7 @@ view_prefetch_start(
 	char *location;
 	char *copy;
 	size_t index;
+	size_t step;
 	int policy;
 	int pieces;
 	int error;
@@ -6629,9 +6630,16 @@ view_prefetch_start(
 		return error;
 	}
 
-	/* A fetch for each one, before the page is made (its requests need not wait for the realm); one that cannot start is left to the parser. */
+	/*
+	 * A fetch for each one, before the page is made (its requests need not wait for the realm); one that cannot start is left to the parser.
+	 * The ones the parse or the first paint waits for (the parser's scripts and the style sheets) go first, then the ones only the end of
+	 * the parse or a later script needs: the loader serves its requests in the order they come.  Each pass walks the locations once.
+	 */
 	error = 0;
-	for (index = 0; index < locations.count; index++) {
+	for (step = 0; step < 2U * locations.count; step++) {
+		index = step % locations.count;
+		if ((*(const int *)wb_vector_at(&late, index) != 0) != (step >= locations.count))
+			continue;
 		location = *(char **)wb_vector_at(&locations, index);
 
 		/* Without memory the locations only go. */
