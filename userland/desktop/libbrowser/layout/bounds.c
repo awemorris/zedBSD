@@ -428,13 +428,13 @@ layout_node_line_rects(
 	size_t count;
 	int culled;
 	int wbr;
+	int unit;
 
 	/* An inline box that holds blocks lists the pieces of its lines and a rectangle for each run of its blocks. */
 	count = 0;
 	memset(&memo, 0, sizeof(memo));
 	memo.tree = tree;
 	if (box != NULL && box->node == node && layout_inline_split(box)) {
-		int unit;
 		unit = bounds_split_unit(&memo, box);
 		if (box->split_lead != NULL)
 			bounds_part_lines(&memo, box->split_lead, node, unit ? box->split_lead : NULL, rects, max, &count);

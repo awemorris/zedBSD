@@ -648,8 +648,8 @@ layout_reuse_take(
 	if (box->fragmented || box->continuation)
 		return NULL;
 
-	/* An inline box may turn out to be cut around blocks, which its parts record, so it is built again. */
-	if (box->style->display == CSS_DISPLAY_INLINE)
+	/* An inline box cut around blocks with parts before or after them: taken, its parts would not be made again. */
+	if (layout_inline_split(box) && (box->split_lead != NULL || box->split_tail != NULL))
 		return NULL;
 	if (!box->reuse_recorded || !(box->reuse_plain || (reuse_whole(box) && tree->reuse_sealed_ok)) || box->kind != LAYOUT_BLOCK || box->out_of_flow || box->replaced)
 		return NULL;

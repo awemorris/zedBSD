@@ -803,7 +803,7 @@ page_node_rects(
 	if (node->document != page->document || !geometry_layout(page))
 		return 0;
 	first = geometry_first_box(page, node);
-	if (first == NULL || first->kind == LAYOUT_REPLACED || (geometry_own_place(first) && !layout_inline_split(first)))
+	if (first == NULL || first->kind == LAYOUT_REPLACED || geometry_own_place(first))
 		return 0;
 
 	/* Room for as many as asked for, on the heap when that is more than a few. */
