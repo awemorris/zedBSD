@@ -2671,10 +2671,10 @@ page_animations_walk(
 	}
 }
 
-/* The most items of a transition longhand, the longest name of one, the entries one element's transition makes, and the plans kept. */
+/* The most items of a transition longhand, the longest name of one, the room for entries a plan's build starts with, and the plans kept. */
 #define PAGE_TRANSITION_ITEMS	32U
 #define PAGE_TRANSITION_NAME	40U
-#define PAGE_TRANSITION_ENTRIES	64U
+#define PAGE_TRANSITION_ENTRIES	8U
 #define PAGE_TRANSITION_SLOTS	64U
 #define PAGE_TRANSITION_PROBES	4U
 #define PAGE_TRANSITION_ALL	49U
@@ -2739,11 +2739,13 @@ struct page_transition_pass {
 	int contents_found;
 };
 
-/* The entries being made for a plan. */
+/* The entries being made for a plan (they grow as the items need; error is ENOMEM once room could not be found, and no more are added). */
 struct page_transition_build {
 	const struct page_transition_cache *cache;
 	size_t count;
-	struct page_transition_entry entries[PAGE_TRANSITION_ENTRIES];
+	size_t capacity;
+	struct page_transition_entry *entries;
+	int error;
 };
 
 /* Frees the entries of a plan. */
@@ -2882,8 +2884,12 @@ page_transition_add_entry(
 	int discrete)
 {
 	struct page_transition_entry *entry;
+	struct page_transition_entry *grown;
+	size_t capacity;
 	size_t index;
 
+	if (build->error != 0)
+		return;
 	for (index = 0; index < build->count; index++) {
 		if (build->entries[index].property == property)
 			break;
@@ -2898,8 +2904,16 @@ page_transition_add_entry(
 	if (index < build->count) {
 		entry = &build->entries[index];
 	} else {
-		if (build->count >= PAGE_TRANSITION_ENTRIES)
-			return;
+		if (build->count == build->capacity) {
+			capacity = build->capacity == 0U ? PAGE_TRANSITION_ENTRIES : build->capacity * 2U;
+			grown = realloc(build->entries, capacity * sizeof(*grown));
+			if (grown == NULL) {
+				build->error = ENOMEM;
+				return;
+			}
+			build->entries = grown;
+			build->capacity = capacity;
+		}
 		entry = &build->entries[build->count++];
 		entry->property = property;
 		entry->motion = css_motion_channel(name);
@@ -3071,6 +3085,9 @@ page_transition_read(
 
 	build.cache = cache;
 	build.count = 0U;
+	build.capacity = 0U;
+	build.entries = NULL;
+	build.error = 0;
 	property_count = page_transition_split(style->transition_property, properties);
 	duration_count = page_transition_split(style->transition_duration, durations);
 	delay_count = page_transition_split(style->transition_delay, delays);
@@ -3097,16 +3114,15 @@ page_transition_read(
 		discrete = behavior_count != 0U && strcmp(behaviors[index % behavior_count], "allow-discrete") == 0;
 		page_transition_expand(&build, style->transition_property == NULL ? "all" : properties[index], delay, duration, discrete);
 	}
-	plan->entries = NULL;
-	if (build.count != 0U) {
-		plan->entries = malloc(build.count * sizeof(*plan->entries));
-		if (plan->entries == NULL) {
-			plan->count = 0U;
-			return ENOMEM;
-		}
-		memcpy(plan->entries, build.entries, build.count * sizeof(*plan->entries));
+	if (build.error != 0 || build.count == 0U) {
+		free(build.entries);
+		build.entries = NULL;
+		build.count = 0U;
 	}
+	plan->entries = build.entries;
 	plan->count = build.count;
+	if (build.error != 0)
+		return build.error;
 	plan->properties = style->transition_property;
 	plan->durations = style->transition_duration;
 	plan->delays = style->transition_delay;
