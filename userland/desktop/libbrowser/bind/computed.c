@@ -184,6 +184,7 @@ enum computed_property {
 	COMPUTED_TRANSITION_BEHAVIOR,
 	COMPUTED_ANIMATION_FILL_MODE,
 	COMPUTED_ANIMATION_COMPOSITION,
+	COMPUTED_ANIMATION,
 	COMPUTED_MIX_BLEND_MODE,
 	COMPUTED_ZOOM,
 	COMPUTED_CONTENT,
@@ -333,6 +334,7 @@ static int computed_animation_list(const struct css_style *style, int property, 
 static int computed_decoration_append(struct wb_units *out, const struct wb_units *part);
 static int computed_decoration(const struct css_style *style, struct wb_units *out);
 static int computed_touch_action(const struct css_style *style, struct wb_units *out);
+static int computed_animation(const struct css_style *style, struct wb_units *out);
 static int computed_text_shadow(const struct css_style *style, struct wb_units *out);
 static int computed_box_shadow(const struct css_style *style, struct wb_units *out);
 static int computed_backdrop_filter(const struct css_style *style, struct wb_units *out);
@@ -1426,7 +1428,7 @@ static const struct { const char *name; const char *sides[4]; } computed_border_
 #define COMPUTED_SHORTHAND_SLOTS	64U
 #define COMPUTED_GROUP_SLOTS	8U
 #define COMPUTED_SPECIAL_SLOTS	8U
-#define COMPUTED_SPECIAL_COUNT	3U
+#define COMPUTED_SPECIAL_COUNT	4U
 #define COMPUTED_NO_ENTRY	((size_t)-1)
 
 /* The names find reports without a member of their own: the shorthands that can be read, and the legacy name of overflow-wrap. */
@@ -1434,6 +1436,7 @@ static const struct computed_entry computed_specials[] = {
 	{ "text-decoration", COMPUTED_TEXT_DECORATION },
 	{ "background-position", COMPUTED_BACKGROUND_POSITION },
 	{ "word-wrap", COMPUTED_OVERFLOW_WRAP },
+	{ "animation", COMPUTED_ANIMATION },
 	{ NULL, 0 }
 };
 
@@ -1750,6 +1753,12 @@ computed_find(
 	/* word-wrap is the legacy name of overflow-wrap and reads the same value without a member of its own. */
 	if (vm_string_equal_ascii(name, "word-wrap")) {
 		*property = COMPUTED_OVERFLOW_WRAP;
+		return 1;
+	}
+
+	/* The animation shorthand is its longhands put together. */
+	if (vm_string_equal_ascii(name, "animation")) {
+		*property = COMPUTED_ANIMATION;
 		return 1;
 	}
 
@@ -3486,6 +3495,9 @@ computed_write_keyword(
 		else
 			error = vm_string_append_units(style->animation_composition, out);
 		break;
+	case COMPUTED_ANIMATION:
+		error = computed_animation(style, out);
+		break;
 	case COMPUTED_MIX_BLEND_MODE:
 		error = computed_ascii(style->mix_blend_mode == 1 ? "plus-lighter" : style->mix_blend_mode >= 2 ? css_blend_names[style->mix_blend_mode - 2] : "normal", out);
 		break;
@@ -5141,6 +5153,92 @@ computed_paint(
 	if (kind == CSS_PAINT_CURRENT)
 		return computed_color(current, out);
 	return computed_color(color, out);
+}
+
+/*
+ * Writes the animation shorthand as Chromium does: for each animation, its duration, timing function, delay, iteration count,
+ * direction, fill mode, play state and name, each left out when it has its initial value (the duration is kept when the delay is
+ * written, as the first time is the duration), and none when every one is left out.
+ */
+static int
+computed_animation(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	const struct vm_string *timing;
+	const struct vm_string *fill;
+	size_t start;
+	int error;
+
+	/* The parts that differ from their initial values, a space between two. */
+	start = out->length;
+	error = 0;
+	timing = style->animation_timing;
+	if (timing != NULL && vm_string_equal_ascii(timing, "ease"))
+		timing = NULL;
+	fill = style->animation_fill_mode;
+	if (fill != NULL && vm_string_equal_ascii(fill, "none"))
+		fill = NULL;
+	if (style->animation_duration != 0.0f || style->animation_delay != 0.0f) {
+		error = computed_number(style->animation_duration, out);
+		if (error == 0)
+			error = computed_ascii("s", out);
+	}
+	if (error == 0 && timing != NULL) {
+		if (out->length > start)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = vm_string_append_units(timing, out);
+	}
+	if (error == 0 && style->animation_delay != 0.0f) {
+		error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_number(style->animation_delay, out);
+		if (error == 0)
+			error = computed_ascii("s", out);
+	}
+	if (error == 0 && style->animation_iterations != 1.0f) {
+		if (out->length > start)
+			error = computed_ascii(" ", out);
+		if (error == 0 && style->animation_iterations < 0.0f)
+			error = computed_ascii("infinite", out);
+		else if (error == 0)
+			error = computed_number(style->animation_iterations, out);
+	}
+	if (error == 0 && style->animation_direction != 0) {
+		if (out->length > start)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_ascii(style->animation_direction == 1 ? "reverse" : style->animation_direction == 2 ? "alternate" :
+			    "alternate-reverse", out);
+	}
+	if (error == 0 && fill != NULL) {
+		if (out->length > start)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = vm_string_append_units(fill, out);
+	}
+	if (error == 0 && style->animation_paused) {
+		if (out->length > start)
+			error = computed_ascii(" ", out);
+		if (error == 0)
+			error = computed_ascii("paused", out);
+	}
+	if (error != 0)
+		return error;
+
+	/* The name last; none when nothing else was written. */
+	if (style->animation_name != NULL) {
+		if (out->length > start) {
+			error = computed_ascii(" ", out);
+			if (error != 0)
+				return error;
+		}
+		return vm_string_append_units(style->animation_name, out);
+	}
+	if (out->length == start)
+		return computed_ascii("none", out);
+	return 0;
 }
 
 /* Writes touch-action: auto, none or manipulation alone, else the pan-x group, the pan-y group, then pinch-zoom, separated by spaces. */
