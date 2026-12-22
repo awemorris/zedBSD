@@ -422,8 +422,9 @@ page_scripts_release(
  * ordinary one).  At most SCRIPT_PRELOAD_MAX preloads are named, besides the
  * SCRIPT_PREFETCH_MAX others.
  *
- * modes receives the CORS mode each is fetched in (an int, a PAGE_CORS_*: a
- * script's crossorigin attribute asks for one; PAGE_CORS_NONE for the others),
+ * modes receives the CORS mode each is fetched in (an int, a PAGE_CORS_*: the
+ * crossorigin attribute of a script or a style sheet's link asks for one;
+ * PAGE_CORS_NONE for the others),
  * at the same index.  A location named again in another mode is not named
  * again: the later tag reads it at once.
  */
@@ -540,8 +541,9 @@ page_scan_scripts(
 				continue;
 			}
 
-			/* A disabled link, one whose media may not hold, or a CORS one (fetched ahead without CORS here) is left to the parser. */
+			/* A disabled link, or one whose media may not hold, is left to the parser; a CORS one is fetched ahead as the CORS request it asks for. */
 			tag = start;
+			cors = PAGE_CORS_NONE;
 			if (runs) {
 				wb_buffer_clear(&type);
 				wb_buffer_clear(&src_unused);
@@ -552,15 +554,17 @@ page_scan_scripts(
 			if (error == 0 && runs) {
 				wb_buffer_clear(&src_unused);
 				wb_buffer_clear(&type);
-				error = script_scan_tag(bytes, length, &tag, "crossorigin", &src_unused, &has_disabled, "media", &type, &has_type);
-				runs = error == 0 && !has_disabled;
+				error = script_scan_tag(bytes, length, &tag, "crossorigin", &src_unused, &has_cors, "media", &type, &has_type);
+				runs = error == 0;
+				if (runs && has_cors)
+					cors = script_scan_value_is(&src_unused, "use-credentials") ? PAGE_CORS_CREDENTIALS : PAGE_CORS_ANONYMOUS;
 			}
 			if (error == 0 && runs) {
 				count = locations->count;
 				policy = script_scan_policy(bytes, length, attributes, 0, &src_unused);
 				error = script_scan_add(use, &src, NET_FETCH_STYLE, policy != 0 ? policy : meta, locations, kinds, policies, &known);
 				if (error == 0)
-					error = script_scan_note(count, known, tag_at, 0, PAGE_CORS_NONE, locations, offsets, late, modes);
+					error = script_scan_note(count, known, tag_at, 0, cors, locations, offsets, late, modes);
 			}
 			if (error != 0)
 				break;
@@ -5842,6 +5846,26 @@ page_prefetched_find(
 	const char *location)
 {
 	return script_prefetched_find(page, location, PAGE_CORS_NONE);
+}
+
+/*
+ * Finds the script or sheet fetched ahead in a CORS mode (a PAGE_CORS_*) from a
+ * location, asked from an origin (its serialization); NULL when there is none.
+ */
+const struct page_prefetched *
+page_prefetched_find_cors(
+	const struct page *page,
+	const char *location,
+	int cors,
+	const char *origin)
+{
+	const struct page_prefetched *entry;
+
+	/* One of another origin's request is not this request's response. */
+	entry = script_prefetched_find(page, location, cors);
+	if (entry == NULL || entry->cors_origin == NULL || strcmp(entry->cors_origin, origin) != 0)
+		return NULL;
+	return entry;
 }
 
 /* Finds the script or sheet fetched ahead in a CORS mode (a PAGE_CORS_*) from a location; NULL when there is none. */

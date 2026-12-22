@@ -837,6 +837,7 @@ int page_add_prefetched_pending(struct page *page, const char *location, struct 
 void page_prefetched_fill(struct page_prefetched *entry, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes);
 void page_prefetched_cancel(struct page_prefetched *entry);
 const struct page_prefetched *page_prefetched_find(const struct page *page, const char *location);
+const struct page_prefetched *page_prefetched_find_cors(const struct page *page, const char *location, int cors, const char *origin);
 
 /* Style sheets (sheets.c). */
 void page_sheets_init(struct page *page);
