@@ -765,15 +765,16 @@ typedef uint64_t (*layout_frame_remote)(void *context, const struct dom_element 
 
 /*
  * The rectangle a clip-path clips a box's painting to, in pixels from its
- * border box's top left, and the horizontal and vertical radius of its
- * corners (half its size for an ellipse).
+ * border box's top left, and the horizontal and vertical radius of each of
+ * its corners (top left, top right, bottom right, bottom left; half its size
+ * for an ellipse).
  */
 struct layout_clip_shape {
 	float x;
 	float y;
 	float width;
 	float height;
-	float radius[2];
+	float radius[4][2];
 };
 
 /* A rectangle drawn over the picture of a replaced element, in the picture's pixels, and its colour (0xAARRGGBB). */

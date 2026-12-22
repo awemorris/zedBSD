@@ -721,7 +721,7 @@ struct css_declared_shape {
 	struct css_value inset[4];
 	int rounded;
 	struct css_value round[4][2];
-	struct css_value points[CSS_SHAPE_POINTS][2];
+	struct css_value (*points)[2];
 	unsigned point_count;
 	const struct css_gradient *gradient;
 };

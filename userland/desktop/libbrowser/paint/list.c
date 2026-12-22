@@ -1758,7 +1758,7 @@ list_clip_path(
 		return 1;
 	}
 
-	/* inset(), the shape url() names, a circle, an ellipse, or the rectangle around a polygon. */
+	/* The shape url() names, a circle, an ellipse, inset(), the reference box, or the rectangle around a polygon. */
 	if (walk->error != 0 || !layout_clip_path_shape(walk->source != NULL ? walk->source : walk->tree, box, &shape))
 		return 0;
 	memset(&item, 0, sizeof(item));
@@ -1767,11 +1767,11 @@ list_clip_path(
 	item.y = box->y + layout_from_px(shape.y);
 	item.width = layout_from_px(shape.width);
 	item.height = layout_from_px(shape.height);
-	if (shape.radius[0] > 0.0f && shape.radius[1] > 0.0f) {
-		item.rounded = 1;
-		for (side = 0; side < 4; side++) {
-			item.radius[side][0] = layout_from_px(shape.radius[0]);
-			item.radius[side][1] = layout_from_px(shape.radius[1]);
+	for (side = 0; side < 4; side++) {
+		if (shape.radius[side][0] > 0.0f && shape.radius[side][1] > 0.0f) {
+			item.rounded = 1;
+			item.radius[side][0] = layout_from_px(shape.radius[side][0]);
+			item.radius[side][1] = layout_from_px(shape.radius[side][1]);
 		}
 	}
 	walk->error = wb_vector_push(&walk->list->items, &item);
@@ -7179,7 +7179,7 @@ list_backdrop(
 	for (ancestor = box->parent; ancestor != NULL && ancestor->parent != NULL; ancestor = ancestor->parent) {
 		if (ancestor->style->backdrop_filter_count != 0 || ancestor->style->filter_count != 0 ||
 		    ancestor->style->opacity < 1.0f || ancestor->style->mix_blend_mode != 0 ||
-		    ancestor->style->clip_inset != 0 || ancestor->style->clip_url != NULL || ancestor->style->clip_shape != NULL ||
+		    ancestor->style->clip_url != NULL || ancestor->style->clip_shape != NULL ||
 		    ancestor->style->clip_rect != 0 ||
 		    ancestor->style->will_change_contains != 0 || ancestor->style->view_transition_name != NULL)
 			return;

@@ -796,7 +796,7 @@ layout_paints_effect(
 	/* A filter (the root's is not applied), a clip-path inset() or url(), a clip: rect() of a positioned box. */
 	if (box->style->filter_count != 0 && box->parent != NULL)
 		return 1;
-	if (box->style->clip_inset || box->style->clip_url != NULL || box->style->clip_shape != NULL)
+	if (box->style->clip_url != NULL || box->style->clip_shape != NULL)
 		return 1;
 	return box->style->clip_rect && (box->style->position == CSS_POSITION_ABSOLUTE || box->style->position == CSS_POSITION_FIXED);
 }
