@@ -12,9 +12,13 @@
   var OBJECT_DEFINE_PROPERTY_AS_IS = Object.defineProperty, REFLECT_DEFINE_PROPERTY_AS_IS = Reflect.defineProperty;
   // An accessor's getter and setter are named "get KEY" and "set KEY", as the browser's own are: a function of the prelude that is not
   // named (or is named get, set or after the key, as a function expression of a descriptor is) is given that name when it is defined.
+  // It is made a method too (native.method), as the browser's own are: it cannot be constructed and has no prototype property.
+  var MAKE_METHOD = native.method;
   function nameAccessor(f, prefix, key) {
     var n;
-    if (typeof f !== 'function' || typeof key === 'symbol') return;
+    if (typeof f !== 'function') return;
+    MAKE_METHOD(f);
+    if (typeof key === 'symbol') return;
     n = f.name;
     if (n === '' || n === 'get' || n === 'set' || n === '' + key)
       OBJECT_DEFINE_PROPERTY_AS_IS(f, 'name', { __proto__: null, value: prefix + key });
