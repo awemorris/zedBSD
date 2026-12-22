@@ -127,13 +127,42 @@
       candidates.push({ element: element, url: url, size: Math.floor(area), key: key });
     }
     function area(rect) { return rect ? (rect[2] - rect[0]) * (rect[3] - rect[1]) : 0; }
-    function scan() {
-      scheduled = false;
-      if (ended && paints.length) return;
-      if (!document.body) return schedule();
-      var began = PERFORMANCE_NOW();
-      var candidates = [], texts = new Map(), walker = document.createTreeWalker(document.body, 5), node;
-      values = new SAFE_MAP(); paintedOnes = new SAFE_MAP();
+    // The candidates the boxes of the layout give (the text of each block, each <img>, each background picture), with the
+    // pictures the boxes do not hold (a <video>'s poster, an SVG <image>) found as before; true while a background picture
+    // is still on its way.  found: what the native side listed (waiting, then element, kind, area and URL of each).
+    function collect(candidates, found) {
+      var blocks = [], base = document.baseURI || location.href, i, el, kind, size, url, done, list, n, e, p, href;
+      for (i = 1; i + 3 < found.length; i += 4) {
+        el = found[i]; kind = found[i + 1]; size = found[i + 2]; url = found[i + 3];
+        if (kind === 0) { blocks.push(el, size); continue; }
+        if (kind === 1) url = el.currentSrc || el.src;
+        else url = new URL(url, base).href;
+        if (!loads.has(el)) loads.set(el, PERFORMANCE_NOW());
+        done = reported.get(el);
+        if (done && done.indexOf(url) >= 0) continue;
+        candidates.push({ element: el, url: url, size: Math.floor(size + 1e-6), key: url });
+      }
+      list = document.getElementsByTagName('video');
+      for (n = 0; n < list.length; n++) {
+        e = list[n];
+        if (!e.getAttribute('poster')) continue;
+        p = picture(new URL(e.getAttribute('poster'), base).href);
+        if (p && shown(e)) image(candidates, e, p.src, p);
+      }
+      list = document.getElementsByTagName('image');
+      for (n = 0; n < list.length; n++) {
+        e = list[n];
+        if (e.namespaceURI !== 'http://www.w3.org/2000/svg') continue;
+        href = e.getAttribute('href') || e.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
+        p = href && picture(new URL(href, base).href);
+        if (p && shown(e)) image(candidates, e, p.src, p);
+      }
+      for (i = 0; i < blocks.length; i += 2) consider(candidates, blocks[i], '', blocks[i + 1]);
+      return found[0] !== 0;
+    }
+    // The walk of the document by the elements' styles, for a window whose layout the native side cannot list (a frame's).
+    function walk(candidates, texts) {
+      var walker = document.createTreeWalker(document.body, 5), node;
       while ((node = walker.nextNode())) {
         if (node.nodeType === 3) {
           if (!/\S/.test(node.data) || !node.parentElement) continue;
@@ -183,10 +212,22 @@
           if (rb && !texts.has(hb)) texts.set(hb, rb);
         }
       }
+      texts.forEach(function (rect, element) { consider(candidates, element, '', area(rect)); });
+    }
+    function scan() {
+      scheduled = false;
+      if (ended && paints.length) return;
+      if (!document.body) return schedule();
+      var began = PERFORMANCE_NOW();
+      var candidates = [], found = native.paintCandidates(largest), waiting = false;
+      values = new SAFE_MAP(); paintedOnes = new SAFE_MAP();
+      if (found) waiting = collect(candidates, found);
+      else walk(candidates, new Map());
       values = paintedOnes = null;
       rested = PERFORMANCE_NOW();
       rested += 3 * (rested - began);
-      texts.forEach(function (rect, element) { consider(candidates, element, '', area(rect)); });
+      // A background picture on its way is looked for again.
+      if (waiting) SET_TIMEOUT(schedule, 250);
       var now = PERFORMANCE_NOW(), best = null;
       candidates.forEach(function (c) {
         var done = reported.get(c.element) || [];
