@@ -184,6 +184,7 @@ static const struct builtin_entry builtin_table[] = {
 	{ "__builtin_nanl", FE_BUILTIN_NANL, 1 },
 	{ "__builtin_alloca", FE_BUILTIN_ALLOCA, 1 },
 	{ "__builtin_expect", FE_BUILTIN_EXPECT, 2 },
+	{ "__builtin_constant_p", FE_BUILTIN_CONSTANT_P, 1 },
 	{ "__builtin_frame_address", FE_BUILTIN_FRAME_ADDRESS, 1 },
 	{ "__builtin_unwind_init", FE_BUILTIN_UNWIND_INIT, 0 },
 	{ "__builtin___clear_cache", FE_BUILTIN_CLEAR_CACHE, 2 },
@@ -283,6 +284,7 @@ static struct fe_expr *builtin_bswap(struct fe_ctx *ctx, struct fe_expr *call, e
 static struct fe_expr *float_special(struct fe_ctx *ctx, struct fe_expr *call, enum fe_float_const_type type, int is_nan);
 static struct fe_expr *builtin_alloca(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_expect(struct fe_ctx *ctx, struct fe_expr *call);
+static struct fe_expr *builtin_constant_p(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_frame_address(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_unwind_init(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_clear_cache(struct fe_ctx *ctx, struct fe_expr *call);
@@ -599,6 +601,10 @@ fe_builtin_sema(
 
 	case FE_BUILTIN_COMPLEX:
 		node = builtin_complex(ctx, call);
+		break;
+
+	case FE_BUILTIN_CONSTANT_P:
+		node = builtin_constant_p(ctx, call);
 		break;
 
 	case FE_BUILTIN_UNREACHABLE:
@@ -1694,6 +1700,41 @@ builtin_expect(
 	call->is_lvalue = 0;
 
 	/* Succeeded: the typed call. */
+	return call;
+}
+
+/*
+ * Types __builtin_constant_p(e) and folds it to an int constant: 1 when e
+ * folds to a constant (fe_const_probe), 0 otherwise.
+ *
+ * The call becomes the constant, so e is never evaluated and the call is an
+ * integer constant expression itself, as an array size or an enumerator
+ * may use it.  An expression with a side effect is not a constant, so it
+ * gives 0, as GCC and Clang give.
+ *
+ * Procedure referenced: GCC 14 manual, 6.63 Other Built-in Functions
+ * Provided by GCC (__builtin_constant_p).
+ */
+static struct fe_expr *
+builtin_constant_p(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	int is_constant;
+
+	/* The argument is asked about before the call is rewritten. */
+	is_constant = fe_const_probe(ctx, call->args[0]);
+
+	/* The call becomes the constant; the argument is dropped. */
+	call->kind = FE_E_INT;
+	call->type = ctx->basic[FE_TY_INT];
+	call->int_type = FE_ICT_INT;
+	call->int_value = (uint64_t)is_constant;
+	call->is_lvalue = 0;
+	call->args = NULL;
+	call->arg_count = 0;
+
+	/* Succeeded: the int constant. */
 	return call;
 }
 

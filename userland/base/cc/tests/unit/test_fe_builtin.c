@@ -1192,6 +1192,23 @@ test_builtin_gnu_extensions(void)
 	CHECK_U64(errors_of("x86_64", "void *f(int n) { return __builtin_frame_address(n); }\n", 0), 1);
 	CHECK_U64(errors_of("x86_64", "void *f(void) { return __builtin_frame_address(0); }\n", 0), 0);
 
+	/* constant_p is an int constant: 1 for a constant (not an object's address), 0 otherwise, and its argument is never run. */
+	check_expression_type("x86_64", "", "__builtin_constant_p(1)", "int");
+	CHECK_U64(errors_of("x86_64", "int g; enum { E = __builtin_constant_p(1) }; static int a[__builtin_constant_p(g) ? -1 : 1];\n", 0), 0);
+	CHECK_U64(errors_of("x86_64", "int f(int n) { switch (n) { case __builtin_constant_p(2 * 3): return 1; } return __builtin_constant_p(1, 2); }\n", 0), 1);
+	status = fe_test_run("x86_64",
+	                     "int g;\n"
+	                     "int main(void) {\n"
+	                     "\tint n = 0;\n"
+	                     "\tif (__builtin_constant_p(3 + 4) != 1 || __builtin_constant_p(1.5) != 1 || __builtin_constant_p(\"s\") != 1) return 1;\n"
+	                     "\tif (__builtin_constant_p((void *)0) != 1 || __builtin_constant_p(&g) != 0 || __builtin_constant_p(n) != 0) return 2;\n"
+	                     "\tif (__builtin_constant_p(n++) != 0 || __builtin_constant_p(1 / 0) != 0 || n != 0) return 3;\n"
+	                     "\treturn 0;\n"
+	                     "}\n",
+	                     &exit_status, NULL);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 0);
+
 	/* The frame address of the frame running is not zero in the interpreter. */
 	status = fe_test_run("x86_64", "int main(void) { return __builtin_frame_address(0) != 0 ? 0 : 1; }\n", &exit_status, NULL);
 	CHECK_I64(status, 0);

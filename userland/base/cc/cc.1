@@ -2446,6 +2446,8 @@ and the three
 .B __builtin_sub_overflow
 and
 .B __builtin_mul_overflow
+and
+.B __builtin_constant_p
 are accepted, as are the alignment operators
 .B __alignof__
 and
@@ -2502,6 +2504,14 @@ The overflow builtins take two integers of any types up to 64 bits and a pointer
 integer that receives the result.
 They give 1 when the result in mathematics does not fit that integer, and in any case store
 the result cut to its width.
+.B __builtin_constant_p
+gives the
+.B int
+1 when its operand folds to a constant (an integer, floating or complex value, a null
+pointer, an integer converted to a pointer, or the address of a string literal) and 0
+otherwise, as GCC and clang do without optimization: the address of an object or a
+function, a variable and an expression with a side effect give 0.
+The operand is never evaluated, and the call is an integer constant expression.
 .PP
 .B \-pedantic
 also reports a lone semicolon outside a function or in a member list, the

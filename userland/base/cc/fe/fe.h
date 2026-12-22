@@ -1117,6 +1117,7 @@ enum fe_builtin {
 	FE_BUILTIN_NANF, FE_BUILTIN_NAN, FE_BUILTIN_NANL,
 	FE_BUILTIN_ALLOCA,
 	FE_BUILTIN_EXPECT,	/* __builtin_expect(e, c): value of e */
+	FE_BUILTIN_CONSTANT_P,	/* __builtin_constant_p(e): folded by sema to the int 1 when e is a constant, else 0; e is never evaluated */
 	/* GNU stack and arithmetic builtins */
 	FE_BUILTIN_FRAME_ADDRESS, FE_BUILTIN_UNWIND_INIT, FE_BUILTIN_CLEAR_CACHE,
 	FE_BUILTIN_ADD_OVERFLOW, FE_BUILTIN_SUB_OVERFLOW, FE_BUILTIN_MUL_OVERFLOW,
@@ -1502,6 +1503,17 @@ int fe_const_eval(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_
  * 0 after the error "<what> is not an integer constant expression".
  */
 int fe_const_int(struct fe_ctx *ctx, struct fe_expr *expr, const char *what, uint64_t *value);
+
+/*
+ * Tells whether a typed expression folds to a constant, as
+ * __builtin_constant_p asks: an integer or floating value, a null pointer or
+ * an integer cast to a pointer, or the address of a string literal; the
+ * address of an object or a function is not one.  Nothing is reported, not
+ * even an error found while folding (which makes the answer 0).
+ *
+ * Returns 1 or 0.
+ */
+int fe_const_probe(struct fe_ctx *ctx, const struct fe_expr *expr);
 
 /*
  * The context of one translation: options, diagnostics, the arena of types,
