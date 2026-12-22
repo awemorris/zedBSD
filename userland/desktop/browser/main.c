@@ -10,7 +10,7 @@
  *
  *   browser [--display=NAME] [--width=N] [--height=N] [--ca-file=PEM] [--no-gpu] [--no-video-layer] [URL]
  *   browser --dump=dom|style|layout|paint [--width=N] [--height=N] [--font=PATH] FILE
- *   browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] [--rescale=S] [--click=X,Y] FILE
+ *   browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] [--rescale=S] [--click=X,Y] [--key=K[,K...]] FILE
  *   browser --dump=ast [--module] [--strict] FILE.js
  *   browser --dump=tokens [--module] FILE.js
  *   browser --dump=ast-positions [--module] [--strict] FILE.js
@@ -68,6 +68,11 @@
  * the view's size in CSS pixels stays, its device pixels change, and the
  * page settles again for the same budget (before the --click, whose place
  * is in the new device pixels).
+ *
+ * --key=K[,K...] (--run) presses and lets go of each key in turn at the
+ * focused element (after the --click), the page settling after each: a
+ * name of main_key_names, Space, or one printable character, after any of
+ * shift+, ctrl+, alt+ and meta+.
  */
 
 #include "browser-main.h"
@@ -156,6 +161,13 @@ struct main_options {
 	int click;
 	float click_x;
 	float click_y;
+	const char *keys;
+};
+
+/* The keys --key knows by name, whose DOM key and code are the name and which type nothing. */
+static const char *const main_key_names[] = {
+	"Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft",
+	"ArrowRight", "Home", "End", "PageUp", "PageDown", NULL
 };
 
 /*
@@ -226,6 +238,7 @@ static int main_dump(const struct main_options *options);
 static int main_render(const struct main_options *options);
 static int main_run_page(const struct main_options *options);
 static int main_rescale(struct main_page *page);
+static int main_keys(struct main_page *page, const char *list);
 static int main_open(const struct main_options *options, const void *stack_base, unsigned flags, struct main_page *page);
 static int main_settle(struct main_page *page, unsigned flags);
 static void main_close(struct main_page *page);
@@ -534,6 +547,15 @@ main_run_page(
 		}
 	}
 
+	/* The keys --key named, each pressed and let go with the page settled after it. */
+	if (options->keys != NULL) {
+		status = main_keys(&page, options->keys);
+		if (status != 0) {
+			main_close(&page);
+			return 1;
+		}
+	}
+
 	/* The page is no longer needed. */
 	main_close(&page);
 	if (page.output_failed) {
@@ -543,6 +565,94 @@ main_run_page(
 
 	/* Succeeded: the page ran. */
 	return 0;
+}
+
+/*
+ * Presses and lets go of each key of a --key list (as the header comment
+ * says), the page settling after each, or with page NULL only checks the
+ * list.  Reports 0, EINVAL for a key it does not know (after saying which),
+ * or 1 when a settle failed.
+ */
+static int
+main_keys(
+	struct main_page *page,
+	const char *list)
+{
+	static const char *const prefixes[] = { "shift+", "ctrl+", "alt+", "meta+" };
+	static const uint32_t bits[] = { BROWSER_MOD_SHIFT, BROWSER_MOD_CTRL, BROWSER_MOD_ALT, BROWSER_MOD_META };
+	char key[16];
+	char code[16];
+	const char *text;
+	size_t length;
+	uint32_t modifiers;
+	unsigned index;
+	int named;
+
+	for (;;) {
+		/* The modifiers at the start of the word, each prefix taken while one is there. */
+		modifiers = 0U;
+		index = 0U;
+		while (index < 4U) {
+			length = strlen(prefixes[index]);
+			if (strncmp(list, prefixes[index], length) != 0 || list[length] == '\0' || list[length] == ',') {
+				index++;
+				continue;
+			}
+			modifiers |= bits[index];
+			list += length;
+			index = 0U;
+		}
+
+		/* The key, up to the next comma. */
+		length = strcspn(list, ",");
+		if (length == 0U || length >= sizeof(key)) {
+			fprintf(stderr, "browser: %.*s is not a key\n", (int)length, list);
+			return EINVAL;
+		}
+		memcpy(key, list, length);
+		key[length] = '\0';
+
+		/* A name is its own key and code and types nothing. */
+		named = 0;
+		for (index = 0U; main_key_names[index] != NULL; index++) {
+			if (strcmp(main_key_names[index], key) == 0)
+				named = 1;
+		}
+		text = "";
+		snprintf(code, sizeof(code), "%s", key);
+
+		/* Space, or one printable character, types itself (its code KeyX, DigitN or Unidentified). */
+		if (strcmp(key, "Space") == 0 || strcmp(key, " ") == 0) {
+			snprintf(key, sizeof(key), " ");
+			snprintf(code, sizeof(code), "Space");
+			text = key;
+		} else if (!named && length == 1U && key[0] > ' ' && key[0] <= '~') {
+			text = key;
+			snprintf(code, sizeof(code), "Unidentified");
+			if (key[0] >= 'a' && key[0] <= 'z')
+				snprintf(code, sizeof(code), "Key%c", key[0] - 'a' + 'A');
+			else if (key[0] >= 'A' && key[0] <= 'Z')
+				snprintf(code, sizeof(code), "Key%c", key[0]);
+			else if (key[0] >= '0' && key[0] <= '9')
+				snprintf(code, sizeof(code), "Digit%c", key[0]);
+		} else if (!named) {
+			fprintf(stderr, "browser: %s is not a key\n", key);
+			return EINVAL;
+		}
+
+		/* Pressed and let go at the focused element, then the page settles. */
+		if (page != NULL) {
+			(void)browser_view_key(page->view, key, code, text, 1, 0, modifiers);
+			(void)browser_view_key(page->view, key, code, text, 0, 0, modifiers);
+			if (main_settle(page, 0U) != 0)
+				return 1;
+		}
+
+		/* The list ends at its last word. */
+		if (list[length] == '\0')
+			return 0;
+		list += length + 1U;
+	}
 }
 
 /*
@@ -1577,6 +1687,17 @@ main_parse(
 			continue;
 		}
 
+		/* Keys pressed and let go at the focused element (--run), checked now. */
+		value = main_value(argv[index], "--key=");
+		if (value != NULL) {
+			error = main_keys(NULL, value);
+			if (error != 0)
+				return error;
+
+			options->keys = value;
+			continue;
+		}
+
 		/* An unknown option is refused. */
 		if (argv[index][0] == '-') {
 			fprintf(stderr, "browser: unknown option %s\n", argv[index]);
@@ -1811,7 +1932,8 @@ main_usage(
 		"usage: browser [--display=NAME] [--width=N] [--height=N] [--ca-file=PEM] [--no-gpu] [--no-video-layer] [URL]\n"
 		"       browser --dump=dom|style|layout|paint [--width=N] [--height=N] [--device-scale=S] [--font=PATH]\n"
 		"                        [--mono-font=PATH] [--fallback-font=PATH] FILE\n"
-		"       browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] [--rescale=S] [--click=X,Y] FILE\n"
+		"       browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] [--rescale=S] [--click=X,Y]\n"
+		"                        [--key=K[,K...]] FILE\n"
 		"       browser --render|--render-gpu --output=OUT.ppm [--width=N] [--height=N] [--font=PATH] [--async]\n"
 		"                        [--mono-font=PATH] [--fallback-font=PATH] [--render-frames=1..360] FILE\n"
 		"       browser --dump=ast [--module] [--strict] FILE.js\n"
