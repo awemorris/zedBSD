@@ -61,6 +61,14 @@ struct hit_slot {
 	size_t index;
 };
 
+/* The lines of a block whose bands hold a point, from the first to past the last: found once for the turns of the boxes in the block. */
+struct hit_band {
+	const struct layout_box *block;
+	layout_unit x;
+	layout_unit y;
+	size_t from;
+	size_t to;
+};
 static int hit_unscale(const struct layout_box *box, layout_unit *x, layout_unit *y);
 static int hit_into(const struct layout_box *box, const struct layout_box *top, layout_unit *x, layout_unit *y);
 static const struct layout_box *hit_box(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y, int depth);
@@ -72,13 +80,15 @@ static const struct layout_box *hit_items(const struct layout_tree *tree, const 
 static const struct layout_box *hit_items_unsorted(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y, int depth, int text);
 static int hit_item(const struct layout_tree *tree, const struct layout_box *item, layout_unit x, layout_unit y, int depth, int text, const struct layout_box **found);
 static int hit_slot_compare(const void *first, const void *second);
-static const struct layout_box *hit_lines(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y, const struct layout_line **at_line, const struct layout_fragment **at_fragment, const struct layout_box *only);
+static int hit_line_across(const struct layout_box *box, const struct layout_line *line, layout_unit left, layout_unit top, layout_unit x, layout_unit y, layout_unit *across);
+static void hit_band_range(const struct layout_box *block, layout_unit x, layout_unit y, struct hit_band *hint, size_t *from, size_t *to);
+static const struct layout_box *hit_lines(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y, const struct layout_line **at_line, const struct layout_fragment **at_fragment, const struct layout_box *only, size_t from, size_t to);
 static const struct layout_box *hit_replaced_turn(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y);
-static const struct layout_box *hit_inline_turn(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y, int what);
+static const struct layout_box *hit_inline_turn(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y, int what, struct hit_band *hint);
 static const struct layout_box *hit_line_layer(const struct layout_box *piece, const struct layout_box *block);
-static int list_inline_turn(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y, struct wb_vector *boxes);
+static int hit_list_inline_turn(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y, struct wb_vector *boxes, struct hit_band *hint);
 static const struct layout_box *hit_in(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y, int what);
-static const struct layout_box *hit_turn(const struct layout_tree *tree, const struct layout_stack_entry *turn, layout_unit x, layout_unit y, int what);
+static const struct layout_box *hit_turn(const struct layout_tree *tree, const struct layout_stack_entry *turn, layout_unit x, layout_unit y, int what, struct hit_band *hint);
 static const struct layout_box *hit_inline_floats(const struct layout_tree *tree, const struct layout_box *block, const struct layout_box *box, layout_unit x, layout_unit y, int depth);
 static const struct layout_box *hit_ordered(const struct layout_tree *tree, layout_unit x, layout_unit y, int what);
 static int hit_target(const struct layout_box *box);
@@ -94,7 +104,7 @@ static int hit_inline_holds(const struct layout_tree *tree, const struct layout_
 static const struct layout_box *hit_inline_behind(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, const struct layout_fragment *fragment, layout_unit x, layout_unit y, const struct layout_box *stop);
 static int list_element(const struct layout_box *box, struct wb_vector *elements);
 static int list_ordered(const struct layout_tree *tree, layout_unit x, layout_unit y, struct wb_vector *boxes);
-static int list_turn(const struct layout_tree *tree, const struct layout_stack_entry *turn, layout_unit x, layout_unit y, struct wb_vector *boxes);
+static int list_turn(const struct layout_tree *tree, const struct layout_stack_entry *turn, layout_unit x, layout_unit y, struct wb_vector *boxes, struct hit_band *hint);
 static int list_unit(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y, int depth, int skip, struct wb_vector *boxes);
 static int list_walk(const struct layout_tree *tree, const struct layout_box *box, layout_unit x, layout_unit y, int depth, int skip, struct wb_vector *parts);
 static int list_walk_inline(const struct layout_tree *tree, const struct layout_box *block, const struct layout_box *box, layout_unit x, layout_unit y, int depth, struct wb_vector *parts);
@@ -246,9 +256,12 @@ list_ordered(
 	struct wb_vector *boxes)
 {
 	struct wb_vector order;
+	struct hit_band hint;
 	size_t flow_index;
 	size_t index;
 	int status;
+
+	hint.block = NULL;
 
 	/* The positioned boxes in painting order, as hit_ordered takes them. */
 	wb_vector_init(&order, sizeof(struct layout_stack_entry));
@@ -261,12 +274,12 @@ list_ordered(
 	/* The layers above the flow, the flow, then the layers below it. */
 	status = 0;
 	for (index = order.count; status == 0 && index > flow_index; index--)
-		status = list_turn(tree, wb_vector_at(&order, index - 1U), x, y, boxes);
+		status = list_turn(tree, wb_vector_at(&order, index - 1U), x, y, boxes, &hint);
 	/* The root's own box is painted below the layers under the flow (its background is the canvas). */
 	if (status == 0)
 		status = list_unit(tree, tree->root, x, y, 0, 1, boxes);
 	for (index = flow_index; status == 0 && index > 0; index--)
-		status = list_turn(tree, wb_vector_at(&order, index - 1U), x, y, boxes);
+		status = list_turn(tree, wb_vector_at(&order, index - 1U), x, y, boxes, &hint);
 	if (status == 0 && !tree->root->anchor_hidden && hit_target(tree->root) && hit_inside(tree->root, x, y))
 		status = wb_vector_push(boxes, &tree->root);
 	wb_vector_release(&order);
@@ -280,7 +293,8 @@ list_turn(
 	const struct layout_stack_entry *turn,
 	layout_unit x,
 	layout_unit y,
-	struct wb_vector *boxes)
+	struct wb_vector *boxes,
+	struct hit_band *hint)
 {
 	const struct layout_box *box;
 
@@ -295,7 +309,7 @@ list_turn(
 	if (box->kind == LAYOUT_REPLACED)
 		return hit_replaced_turn(tree, box, x, y) != NULL ? wb_vector_push(boxes, &box) : 0;
 	if (box->kind == LAYOUT_INLINE)
-		return list_inline_turn(tree, box, x, y, boxes);
+		return hit_list_inline_turn(tree, box, x, y, boxes, hint);
 	if (turn->part != LAYOUT_STACK_BACKGROUND)
 		return list_unit(tree, box, x, y, 0, turn->part == LAYOUT_STACK_CONTENT, boxes);
 
@@ -414,7 +428,7 @@ list_walk(
 	 * (each over the boxes around it; those whose reach is not known are listed as well), then its floats and inline blocks.
 	 */
 	if (box->children_inline) {
-		text = hit_lines(tree, box, x, y, &line, &fragment, NULL);
+		text = hit_lines(tree, box, x, y, &line, &fragment, NULL, 0, box->line_count);
 		first = parts[LIST_TEXT].count;
 		for (around = text; around != NULL && around != box && (around == text || around->kind == LAYOUT_INLINE); around = around->parent) {
 			if (around != text && (!hit_target(around) || hit_inline_holds(tree, box, line, fragment, around, x, y) == 0))
@@ -823,7 +837,7 @@ hit_box(
 		found = hit_inline_floats(tree, box, box, x, y, depth);
 		if (found != NULL)
 			return found;
-		found = hit_lines(tree, box, x, y, NULL, NULL, NULL);
+		found = hit_lines(tree, box, x, y, NULL, NULL, NULL, 0, box->line_count);
 		return found;
 	}
 
@@ -842,6 +856,77 @@ hit_box(
 	return NULL;
 }
 
+/* Tells whether the band a line's fragments are painted in holds a point, and gives the point's place across the line. */
+static int
+hit_line_across(
+	const struct layout_box *box,
+	const struct layout_line *line,
+	layout_unit left,
+	layout_unit top,
+	layout_unit x,
+	layout_unit y,
+	layout_unit *across)
+{
+	layout_unit band;
+	layout_unit low;
+	layout_unit high;
+	layout_unit reach;
+
+	/* The line occupies an x band vertically and a y band horizontally. */
+	if (box->vertical_inline) {
+		*across = x;
+		band = left + line->y;
+	} else {
+		*across = y;
+		band = top + line->y;
+	}
+
+	/* The band widens to where the line's fragments are painted: moved by relatively positioned inline boxes, or reaching past the line by their content areas (a vertical-rl or vertical-lr line paints them mirrored, a sideways one does not). */
+	low = line->relative_low < line->reach_low ? line->relative_low : line->reach_low;
+	high = line->relative_high > line->reach_high ? line->relative_high : line->reach_high;
+	if (box->vertical_inline == 1) {
+		reach = low;
+		low = -high;
+		high = -reach;
+	}
+	return *across >= band + low && *across < band + line->height + high;
+}
+
+/* Finds the lines of a block whose bands hold a point (the hint keeps them for the next box in the block). */
+static void
+hit_band_range(
+	const struct layout_box *block,
+	layout_unit x,
+	layout_unit y,
+	struct hit_band *hint,
+	size_t *from,
+	size_t *to)
+{
+	layout_unit left;
+	layout_unit top;
+	layout_unit across;
+	size_t index;
+
+	if (hint->block != block || hint->x != x || hint->y != y) {
+		left = block->x + block->border[CSS_LEFT] + block->padding[CSS_LEFT];
+		top = block->y + block->border[CSS_TOP] + block->padding[CSS_TOP];
+		hint->block = block;
+		hint->x = x;
+		hint->y = y;
+		hint->from = 0;
+		hint->to = 0;
+		for (index = 0; index < block->line_count; index++) {
+			if (!hit_line_across(block, &block->lines[index], left, top, x, y, &across))
+				continue;
+			if (hint->to == 0)
+				hint->from = index;
+			hint->to = index + 1U;
+		}
+	}
+	*from = hint->from;
+	*to = hint->to;
+}
+
 /*
  * Finds the fragment of a block's lines under a point and reports its box, and (when asked) the line and fragment it was found on:
  * of all the fragments but those of positioned replaced boxes (searched in their own turns), or (only set) of that box alone.
@@ -854,7 +939,9 @@ hit_lines(
 	layout_unit y,
 	const struct layout_line **at_line,
 	const struct layout_fragment **at_fragment,
-	const struct layout_box *only)
+	const struct layout_box *only,
+	size_t from,
+	size_t to)
 {
 	const struct layout_line *line;
 	const struct layout_fragment *fragment;
@@ -869,10 +956,6 @@ hit_lines(
 	layout_unit top;
 	layout_unit start;
 	layout_unit across;
-	layout_unit band;
-	layout_unit low;
-	layout_unit high;
-	layout_unit reach;
 	layout_unit above;
 	layout_unit below;
 	layout_unit piece_x;
@@ -893,28 +976,16 @@ hit_lines(
 	behind_at = NULL;
 	found_line = NULL;
 	behind_line = NULL;
-	for (index = 0; index < box->line_count; index++) {
+	for (index = from; index < to; index++) {
 		line = &box->lines[index];
 		taken = 0;
 
 		/* The line occupies an x band vertically and a y band horizontally. */
-		if (box->vertical_inline) {
-			across = x;
-			band = left + line->y;
-		} else {
-			across = y;
-			band = top + line->y;
-		}
+		if (!hit_line_across(box, line, left, top, x, y, &across))
+			continue;
 
-		/* The band widens to where the line's fragments are painted: moved by relatively positioned inline boxes, or reaching past the line by their content areas (a vertical-rl or vertical-lr line paints them mirrored, a sideways one does not). */
-		low = line->relative_low < line->reach_low ? line->relative_low : line->reach_low;
-		high = line->relative_high > line->reach_high ? line->relative_high : line->reach_high;
-		if (box->vertical_inline == 1) {
-			reach = low;
-			low = -high;
-			high = -reach;
-		}
-		if (across < band + low || across >= band + line->height + high)
+		/* A line of a positioned inline box's turn that holds none of it has nothing in it. */
+		if (only != NULL && only->kind == LAYOUT_INLINE && !layout_line_has(line, box, only))
 			continue;
 
 		/* The fragments of that line whose run holds the point (an inline block's text was searched before). */
@@ -1027,7 +1098,7 @@ hit_replaced_turn(
 		;
 	if (block == NULL || box->anchor_hidden)
 		return NULL;
-	return hit_lines(tree, block, x, y, NULL, NULL, box);
+	return hit_lines(tree, block, x, y, NULL, NULL, box, 0, block->line_count);
 }
 
 /* Finds the layer whose turn a piece of a block's lines is searched in: a positioned replaced piece's own, else the innermost positioned inline box's around it (NULL: the block's). */
@@ -1051,19 +1122,24 @@ hit_inline_turn(
 	const struct layout_box *box,
 	layout_unit x,
 	layout_unit y,
-	int what)
+	int what,
+	struct hit_band *hint)
 {
 	const struct layout_box *block;
 	const struct layout_box *found;
 	struct hit_flow flow;
+	size_t from;
+	size_t to;
 
 	for (block = box->parent; block != NULL && block->kind == LAYOUT_INLINE; block = block->parent)
 		;
 	if (block == NULL || box->anchor_hidden)
 		return NULL;
 	found = hit_inline_floats(tree, block, box, x, y, 1);
-	if (found == NULL)
-		found = hit_lines(tree, block, x, y, NULL, NULL, box);
+	if (found == NULL) {
+		hit_band_range(block, x, y, hint, &from, &to);
+		found = hit_lines(tree, block, x, y, NULL, NULL, box, from, to);
+	}
 	if (found != NULL || what != HIT_ANY)
 		return found;
 	flow.block = NULL;
@@ -1075,12 +1151,13 @@ hit_inline_turn(
 
 /* Lists the boxes under a point in a positioned inline box's turn: the text and the inline boxes around it up to the box whose border box holds the point, then the inline blocks and floats inside it. */
 static int
-list_inline_turn(
+hit_list_inline_turn(
 	const struct layout_tree *tree,
 	const struct layout_box *box,
 	layout_unit x,
 	layout_unit y,
-	struct wb_vector *boxes)
+	struct wb_vector *boxes,
+	struct hit_band *hint)
 {
 	struct wb_vector parts[LIST_KINDS];
 	const struct layout_box *block;
@@ -1092,6 +1169,8 @@ list_inline_turn(
 	layout_unit part_x;
 	layout_unit part_y;
 	size_t index;
+	size_t from;
+	size_t to;
 	int kind;
 	int status;
 
@@ -1100,7 +1179,11 @@ list_inline_turn(
 	if (block == NULL || box->anchor_hidden)
 		return 0;
 	status = 0;
-	text = hit_lines(tree, block, x, y, &line, &fragment, box);
+	text = NULL;
+	line = NULL;
+	fragment = NULL;
+	hit_band_range(block, x, y, hint, &from, &to);
+	text = hit_lines(tree, block, x, y, &line, &fragment, box, from, to);
 	for (around = text; status == 0 && around != NULL && around != block && (around == text || around->kind == LAYOUT_INLINE); around = around->parent) {
 		if (around == text || (hit_target(around) && hit_inline_holds(tree, block, line, fragment, around, x, y) != 0))
 			status = wb_vector_push(boxes, &around);
@@ -1447,7 +1530,8 @@ hit_turn(
 	const struct layout_stack_entry *turn,
 	layout_unit x,
 	layout_unit y,
-	int what)
+	int what,
+	struct hit_band *hint)
 {
 	const struct layout_box *box;
 	const struct layout_box *found;
@@ -1461,7 +1545,7 @@ hit_turn(
 	if (box->kind == LAYOUT_REPLACED)
 		return hit_replaced_turn(tree, box, x, y);
 	if (box->kind == LAYOUT_INLINE)
-		return hit_inline_turn(tree, box, x, y, what);
+		return hit_inline_turn(tree, box, x, y, what, hint);
 	if (turn->part == LAYOUT_STACK_WHOLE)
 		return hit_in(tree, box, x, y, what);
 
@@ -1489,9 +1573,12 @@ hit_ordered(
 	const struct layout_box *found;
 	const struct layout_stack_entry *turn;
 	struct wb_vector order;
+	struct hit_band hint;
 	size_t flow_index;
 	size_t index;
 	int error;
+
+	hint.block = NULL;
 
 	/* The positioned boxes in painting order (without them, only the flow is searched). */
 	wb_vector_init(&order, sizeof(struct layout_stack_entry));
@@ -1506,7 +1593,7 @@ hit_ordered(
 	for (index = order.count; found == NULL && index > flow_index; index--) {
 		turn = wb_vector_at(&order, index - 1U);
 		if (hit_unclipped(turn->box, x, y))
-			found = hit_turn(tree, turn, x, y, what);
+			found = hit_turn(tree, turn, x, y, what, &hint);
 	}
 
 	/* The flow, then the layers under it. */
@@ -1515,7 +1602,7 @@ hit_ordered(
 	for (index = flow_index; found == NULL && index > 0; index--) {
 		turn = wb_vector_at(&order, index - 1U);
 		if (hit_unclipped(turn->box, x, y))
-			found = hit_turn(tree, turn, x, y, what);
+			found = hit_turn(tree, turn, x, y, what, &hint);
 	}
 
 	/* The box found, or NULL. */

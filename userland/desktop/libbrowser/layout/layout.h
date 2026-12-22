@@ -1030,6 +1030,15 @@ int layout_box_patch_paint(struct layout_tree *tree, struct layout_box *box, con
 int layout_is_layered(const struct layout_box *box);
 /* The innermost positioned inline box around a piece of a block's lines up to the block, whose turn paints it (NULL: the block's painting). */
 const struct layout_box *layout_line_layer(const struct layout_box *piece, const struct layout_box *block);
+/* Tells whether a line holds a piece of an inline box of its block (the box's own, or one of a box inside it). */
+int layout_line_has(const struct layout_line *line, const struct layout_box *block, const struct layout_box *box);
+/* Where the last run of lines of an inline box was found in a block: the next one is looked for from there. */
+struct layout_run_hint {
+	const struct layout_box *block;
+	size_t line;
+};
+/* Finds the run of a block's lines that hold pieces of an inline box (consecutive lines), from the first to past the last: 1, or 0 when there is none.  The search starts at the hint and goes outwards, as the boxes' turns mostly come in tree order or its reverse. */
+int layout_inline_line_run(const struct layout_box *block, const struct layout_box *box, struct layout_run_hint *hint, size_t *from, size_t *to);
 /* The most clipping boxes a layer is clipped or searched inside of: what the renderers keep (PAINT_CLIP_DEPTH). */
 #define LAYOUT_CLIP_DEPTH	64
 int layout_z_index_applies(const struct layout_box *box);
