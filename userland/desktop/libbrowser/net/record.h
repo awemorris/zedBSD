@@ -35,7 +35,8 @@ void net_record_body(long number, const char *url, const struct net_response *re
 
 /*
  * Answers a request from the recording: appends the raw response to raw
- * (the recorded one, or a made 404 for a request not recorded).
+ * (the recorded one, one of the same method and URL for a body not
+ * recorded, or a made 404 for a request not recorded).
  * Returns 0, ENOENT when not replaying, or ENOMEM or EIO.
  */
 int net_record_replay(const char *method, const char *url, const unsigned char *body, size_t body_length, struct wb_buffer *raw);
