@@ -19,6 +19,8 @@ static void dump_indent(struct wb_buffer *out, int depth);
 static void dump_lines(const struct layout_box *box, int depth, struct wb_buffer *out);
 static int dump_out_of_flow(const struct layout_box *box, int depth, struct wb_buffer *out);
 static void dump_shift(struct wb_buffer *out, const struct layout_fragment *fragment);
+static void dump_pictures(const struct layout_box *box, struct wb_buffer *out);
+static void dump_picture(struct wb_buffer *out, const char *name, const struct img_bitmap *image);
 static void dump_deep_box(const struct layout_tree *tree, const struct layout_box *box, int depth, struct wb_buffer *out);
 
 /* Whether the trees built from now on trace the operations laid on their boxes. */
@@ -256,6 +258,7 @@ dump_box(
 		wb_buffer_printf(out, " image %dx%d", box->image->width, box->image->height);
 	if (box->control != DOM_CONTROL_NONE)
 		wb_buffer_printf(out, " control %s", dump_control_names[box->control]);
+	dump_pictures(box, out);
 	wb_buffer_append_string(out, "\n");
 
 	/* Its lines, and the boxes out of the flow among its inline content; or its children. */
@@ -274,6 +277,50 @@ dump_box(
 
 	/* Succeeded: the box is written. */
 	return 0;
+}
+
+/* Writes the pictures a box's style names by URL, as the box found them: its background's layers, its mask and its border image. */
+static void
+dump_pictures(
+	const struct layout_box *box,
+	struct wb_buffer *out)
+{
+	struct css_background_layer layer;
+	int layers;
+	int index;
+
+	/* A box without a style of its own names none. */
+	if (box->style == NULL)
+		return;
+
+	/* The background's first layer is the box's own; the others are kept apart. */
+	if (box->style->background_image != NULL)
+		dump_picture(out, "background", box->background);
+	layers = css_background_layer_count(box->style);
+	for (index = 1; index < layers; index++) {
+		css_background_layer(box->style, index, &layer);
+		if (layer.image != NULL)
+			dump_picture(out, "layer", box->background_layers != NULL ? box->background_layers[index] : NULL);
+	}
+
+	/* The mask and the border image. */
+	if (box->style->mask_image != NULL)
+		dump_picture(out, "mask", box->mask);
+	if (box->style->border_image != NULL && box->style->border_image->image != NULL)
+		dump_picture(out, "border-image", box->border_image);
+}
+
+/* Writes one picture: its size, or a dash when the box found none (not there yet, or failed). */
+static void
+dump_picture(
+	struct wb_buffer *out,
+	const char *name,
+	const struct img_bitmap *image)
+{
+	if (image == NULL)
+		wb_buffer_printf(out, " %s -", name);
+	else
+		wb_buffer_printf(out, " %s %dx%d", name, image->width, image->height);
 }
 
 /* Writes two spaces a level. */

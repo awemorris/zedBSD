@@ -149,7 +149,9 @@ struct page_image {
 	int marked;
 	/*
 	 * Whether a box may show it for something else than an <img> watched for it (a style's URL, an <object>'s data), and
-	 * whether it went on its way with the loader and has not been told as come yet (images_note_settled).
+	 * where it is in telling the layout it came (images_note_settled): 0 told (or never on its way with the loader), 1 on
+	 * its way with the loader, 2 come and among the ones being told now, 3 one of those for which a watched element of the
+	 * page's document was marked (one left at 2 had none, and every box is made again for it).
 	 */
 	int unwatched_use;
 	int arriving;
@@ -196,6 +198,7 @@ static int images_walk(struct page *page, const struct dom_node *node, const str
 static int images_collect(struct page *page, const struct dom_node *node, int depth);
 static int images_element(struct page *page, const struct dom_element *element, const struct vm_string *src, const struct vm_string *data, int depth, int known);
 static int images_list_current(const struct page *page);
+static int images_base_moved(const struct page *page);
 static int images_source(struct page *page, const struct dom_element *element, const struct vm_string *src, struct wb_buffer *location, int *found);
 static int images_source_value(struct page *page, const struct dom_element *element, const struct vm_string *value, struct wb_buffer *location, int *found);
 static int images_shown(struct page *page, const struct dom_element *element, const struct vm_string *value, const struct img_bitmap **bitmap);
@@ -331,6 +334,15 @@ page_load_images(
 	if (data == NULL)
 		return ENOMEM;
 
+	/*
+	 * A base URL the sources resolve against that moved since they were last resolved: every box that shows an image is made
+	 * again, as an <img>'s source or a style's URL may name another image now (a box taken from the last layout shows the old one).
+	 */
+	if (images_base_moved(page)) {
+		page->images_whole_generation++;
+		dom_note_change(&page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+	}
+
 	/* The image, object and iframe elements, found in the tree again when one may have gone in or out or the base moved. */
 	known = images_list_current(page);
 	if (!known) {
@@ -352,10 +364,8 @@ page_load_images(
 		}
 	}
 
-	/* What the elements were loaded against, kept for the next layout (none when loading changed the tree, or no copy could be made). */
+	/* The base the elements were loaded against, kept for the next layout (none when no copy could be made). */
 	page->images_list_valid = 0;
-	if (shape != page->document->shape_generation)
-		return 0;
 	if (page->images_list_base == NULL || page->base == NULL || strcmp(page->images_list_base, page->base) != 0) {
 		free(page->images_list_base);
 		page->images_list_base = NULL;
@@ -365,8 +375,12 @@ page_load_images(
 				return 0;
 		}
 	}
-	page->images_list_shape = shape;
 	page->images_list_base_generation = page->document->base_generation;
+
+	/* The list holds for the next layout too, unless loading changed the tree. */
+	if (shape != page->document->shape_generation)
+		return 0;
+	page->images_list_shape = shape;
 	page->images_list_valid = 1;
 
 	/* Succeeded: every image the document names is in the table. */
@@ -782,6 +796,18 @@ images_list_current(
 	if (page->images_list_base == NULL || page->base == NULL)
 		return page->images_list_base == page->base;
 	return strcmp(page->images_list_base, page->base) == 0;
+}
+
+/* Tells whether the base URL the sources resolve against moved since the elements were last loaded against it. */
+static int
+images_base_moved(
+	const struct page *page)
+{
+	if (page->images_list_base_generation != page->document->base_generation)
+		return 1;
+	if (page->images_list_base == NULL || page->base == NULL)
+		return page->images_list_base != page->base;
+	return strcmp(page->images_list_base, page->base) != 0;
 }
 
 /* Tells the origin of an element's document: its window's, or the page's for a document without one. */
