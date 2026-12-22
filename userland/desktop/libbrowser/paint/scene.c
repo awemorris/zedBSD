@@ -110,6 +110,7 @@ paint_scene_make(
 	scene->refs = 1U;
 	scene->users = 1U;
 	scene->list = *list;
+	scene->count = scene->list.items.count;
 	paint_list_init(list);
 	wb_vector_init(&scene->holds, sizeof(struct img_hold *));
 	wb_vector_init(&scene->live_holds, sizeof(struct img_hold *));
@@ -161,6 +162,7 @@ void
 paint_scene_release(
 	struct paint_scene *scene)
 {
+	struct paint_item *items;
 	size_t bytes;
 	unsigned users;
 
@@ -168,15 +170,24 @@ paint_scene_release(
 	if (scene == NULL)
 		return;
 
-	/* The last user: the items, and the bytes counted for them. */
+	/*
+	 * The last user: the items, the bytes counted for them, and the pixels only its live images show.  A renewed
+	 * scene's items are kept for the next renewal of the scene it shares (still counted), in place of the ones kept
+	 * before.
+	 */
 	users = portable_atomic_sub_fetch(&scene->users, 1U, PORTABLE_ACQ_REL);
 	if (users == 0U) {
 		bytes = scene->list.items.capacity * scene->list.items.item_size;
 		if (bytes > scene->list.stats_bytes)
 			bytes = scene->list.stats_bytes;
-		wb_stats_memory_add(WB_MEMORY_LIST, -(int64_t)bytes);
 		scene->list.stats_bytes -= bytes;
-		wb_vector_release(&scene->list.items);
+		items = scene->list.items.items;
+		wb_vector_init(&scene->list.items, sizeof(struct paint_item));
+		if (scene->base != NULL && items != NULL)
+			items = portable_atomic_exchange(&scene->base->spare, items, PORTABLE_ACQ_REL);
+		if (items != NULL)
+			wb_stats_memory_add(WB_MEMORY_LIST, -(int64_t)bytes);
+		free(items);
 		scene_holds_release(&scene->live_holds);
 	}
 
@@ -206,6 +217,12 @@ scene_put(
 	/* The font files. */
 	for (face = 0; face < TEXT_FACES; face++)
 		text_bytes_release(scene->faces[face]);
+
+	/* The items kept for a renewal. */
+	if (scene->spare != NULL) {
+		wb_stats_memory_add(WB_MEMORY_LIST, -(int64_t)(scene->count * sizeof(struct paint_item)));
+		free(scene->spare);
+	}
 
 	/* The list, its frames' documents with it, and the scene it shares them with. */
 	paint_release(&scene->list);
@@ -254,6 +271,7 @@ paint_scene_renew(
 	struct paint_scene *scene;
 	struct scene_image *table;
 	struct scene_image *slot;
+	struct paint_item *items;
 	struct paint_item *item;
 	struct img_bitmap *copy;
 	struct img_hold *hold;
@@ -329,20 +347,33 @@ paint_scene_renew(
 	scene->framed = old->framed;
 	for (face = 0; face < TEXT_FACES; face++)
 		scene->faces[face] = text_face_bytes(text, face);
+	/*
+	 * The items: those of a renewal no one draws any longer, which are old's but at the indices of the live items
+	 * of the scene they share (old's taken there), or else a copy of old's.
+	 */
 	bytes = old->list.items.count * sizeof(struct paint_item);
 	if (bytes != 0) {
-		scene->list.items.items = malloc(bytes);
-		if (scene->list.items.items == NULL) {
-			free(table);
-			paint_scene_release(scene);
-			return ENOMEM;
+		items = portable_atomic_exchange(&scene->base->spare, NULL, PORTABLE_ACQ_REL);
+		if (items != NULL) {
+			for (index = 0; index < scene->base->live.count; index++) {
+				live = wb_vector_at(&scene->base->live, index);
+				memcpy(&items[live->index], wb_vector_at(&old->list.items, live->index), sizeof(*items));
+			}
+		} else {
+			items = malloc(bytes);
+			if (items == NULL) {
+				free(table);
+				paint_scene_release(scene);
+				return ENOMEM;
+			}
+			memcpy(items, old->list.items.items, bytes);
+			wb_stats_memory_add(WB_MEMORY_LIST, (int64_t)bytes);
 		}
-		memcpy(scene->list.items.items, old->list.items.items, bytes);
+		scene->list.items.items = items;
 		scene->list.items.count = old->list.items.count;
 		scene->list.items.capacity = old->list.items.count;
 	}
 	scene->list.stats_bytes = bytes;
-	wb_stats_memory_add(WB_MEMORY_LIST, (int64_t)bytes);
 
 	/* The pictures that stopped waiting before, which old's items point at too. */
 	error = scene_pictures_take(scene, old);
