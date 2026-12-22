@@ -287,8 +287,8 @@ static int inline_quirky(const struct layout_box *box);
 static int inline_lone_covered(const struct layout_line *line, size_t count, const struct layout_box *base);
 static const struct layout_box *inline_unseen_box(const struct inline_unseen *unseen, size_t index, int *kind);
 static void inline_box_strut(struct layout_tree *tree, const struct layout_box *block, const struct css_style *first, const struct layout_box *inner, struct inline_reach *strut);
-static layout_unit inline_shift(struct layout_tree *tree, const struct layout_box *box, const struct css_style *style, const struct inline_reach *reach);
-static layout_unit inline_half_x_height(struct layout_tree *tree, const struct css_style *style);
+static layout_unit inline_shift(const struct layout_tree *tree, const struct layout_box *box, const struct css_style *style, const struct inline_reach *reach);
+static layout_unit inline_half_x_height(const struct layout_tree *tree, const struct css_style *style);
 static size_t inline_align_node(struct inline_align_node *nodes, size_t *used, size_t last, const struct layout_box *box, const struct layout_box *block, int own);
 static void inline_align_hold(struct inline_reach *into, int *held, const struct inline_reach *reach, layout_unit shift);
 static void inline_align_marks(struct layout_tree *tree, const struct layout_box *block, const struct css_style *first, struct inline_align_node *list, size_t used, int *line_edges);
@@ -328,7 +328,7 @@ static int inline_wraps(const struct layout_box *box);
 static int inline_breaks_anywhere(const struct layout_tree *tree, const struct inline_piece *piece);
 static int inline_mark_ellipsis(struct layout_tree *tree, const struct layout_box *box, struct layout_line *line, int first_line, layout_unit x, layout_unit line_left, layout_unit line_width);
 static int inline_split_point(struct layout_tree *tree, const struct inline_piece *piece, layout_unit room, int least, size_t *units, layout_unit *width);
-static void inline_line_height(struct layout_tree *tree, const struct css_style *style, layout_unit *above, layout_unit *below);
+static void inline_line_height(const struct layout_tree *tree, const struct css_style *style, layout_unit *above, layout_unit *below);
 static layout_unit inline_tab_interval(const struct css_style *style, layout_unit space);
 static void inline_font_extent(const struct layout_tree *tree, const struct text_font *font, const struct css_style *style, layout_unit *above, layout_unit *below);
 static void inline_piece_extent(struct layout_tree *tree, const struct inline_piece *piece, layout_unit *above, layout_unit *below);
@@ -4224,7 +4224,7 @@ inline_align_fit(
  */
 static layout_unit
 inline_shift(
-	struct layout_tree *tree,
+	const struct layout_tree *tree,
 	const struct layout_box *box,
 	const struct css_style *style,
 	const struct inline_reach *reach)
@@ -4290,6 +4290,28 @@ inline_shift(
 }
 
 /*
+ * Finds how far the baseline of an inline box with no piece on a line sits below its parent's (negative: above), as the
+ * line put it: its strut is all it reaches.  One at the line's top or bottom goes by the line instead, and edge is set.
+ */
+layout_unit
+layout_inline_empty_shift(
+	const struct layout_tree *tree,
+	const struct layout_line *line,
+	const struct layout_box *box,
+	int *edge)
+{
+	struct inline_reach reach;
+
+	inline_line_height(tree, box->style, &reach.above, &reach.below);
+	*edge = inline_at_edge(box->style);
+	if (box->style->vertical_align == CSS_VALIGN_TOP)
+		return reach.above - line->baseline;
+	if (box->style->vertical_align == CSS_VALIGN_BOTTOM)
+		return line->height - line->baseline - reach.below;
+	return inline_shift(tree, box->parent, box->style, &reach);
+}
+
+/*
  * Measures half of a style's font's x-height: how far the middle of an
  * "x" is above the baseline.  The x-height is the font's own measure,
  * unrounded, as Chromium takes it; when the font has none, the top of the
@@ -4298,7 +4320,7 @@ inline_shift(
  */
 static layout_unit
 inline_half_x_height(
-	struct layout_tree *tree,
+	const struct layout_tree *tree,
 	const struct css_style *style)
 {
 	struct text_font font;
@@ -4344,7 +4366,7 @@ inline_place_atomics(
 /* Measures how far a style's line reaches above and below the baseline, half-leading included. */
 static void
 inline_line_height(
-	struct layout_tree *tree,
+	const struct layout_tree *tree,
 	const struct css_style *style,
 	layout_unit *above,
 	layout_unit *below)

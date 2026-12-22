@@ -73,6 +73,7 @@ static int bounds_wbr_between(struct bounds_memo *memo, const struct layout_box 
 static void bounds_line_end(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, struct layout_rect *rect);
 static void bounds_list(struct layout_rect *rects, size_t max, size_t *count, const struct layout_rect *rect);
 static void bounds_empty_place(struct bounds_memo *memo, const struct layout_box *box, struct layout_rect *rects, size_t max, size_t *count);
+static layout_unit bounds_empty_shift(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, const struct layout_box *box);
 static void bounds_break_place(const struct layout_tree *tree, const struct layout_box *box, struct layout_rect *rects, size_t max, size_t *count);
 
 /*
@@ -581,9 +582,46 @@ bounds_empty_place(
 	rect.x = left + at_line->left + at->x;
 	if (end != (holder->style->direction == CSS_DIRECTION_RTL))
 		rect.x += at->width;
-	rect.y = top + at_line->y + at_line->baseline + at->shift - ascent;
+	rect.y = top + at_line->y + at_line->baseline + bounds_empty_shift(memo->tree, holder, at_line, box) - ascent;
 	rect.height = ascent + descent;
 	bounds_put(memo->tree, holder, at_line, box, &rect, rects, max, count);
+}
+
+/*
+ * Finds how far an inline box with no piece on a line has its baseline below the line's (negative: above): where the
+ * nearest box around it whose text or edges the line holds stands, moved by the vertical-align of each box between as
+ * the line put them (one at the line's top or bottom goes by the line), and by their relative offsets.
+ */
+static layout_unit
+bounds_empty_shift(
+	const struct layout_tree *tree,
+	const struct layout_box *block,
+	const struct layout_line *line,
+	const struct layout_box *box)
+{
+	const struct layout_fragment *fragment;
+	const struct layout_box *up;
+	layout_unit shift;
+	layout_unit dx;
+	layout_unit dy;
+	size_t item;
+	int edge;
+
+	/* The fragments' shifts hold the relative offsets of the boxes around them: those of the boxes between are added. */
+	layout_inline_offset(box, block, &dx, &shift);
+	for (up = box; up != NULL && up != block && up->kind == LAYOUT_INLINE; up = up->parent) {
+		for (item = 0; item < line->fragment_count; item++) {
+			fragment = &line->fragments[item];
+			if (fragment->box != NULL && (fragment->box == up || (fragment->box->kind == LAYOUT_TEXT && fragment->box->parent == up))) {
+				layout_inline_offset(up, block, &dx, &dy);
+				return shift + fragment->shift - dy;
+			}
+		}
+		shift += layout_inline_empty_shift(tree, line, up, &edge);
+		if (edge)
+			break;
+	}
+	return shift;
 }
 
 /* Lists the rectangle of a forced break's box: that of the break ending the line it ends (bounds_line_end). */
