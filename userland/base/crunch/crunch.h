@@ -31,7 +31,9 @@ struct crunch_program {
 
 /*
  * The programs, in the byte order of their names (strcmp), so that a name
- * is found by halving the table.
+ * is found by halving the table.  An empty entry follows the last one,
+ * past crunch_program_count, so that the table has an entry even when no
+ * program is in it.
  */
 extern const struct crunch_program crunch_programs[];
 

@@ -51,16 +51,18 @@ crunch_link_target = $(if $(filter bin,$(1)),crunch,$(subst $(crunch_space),,$(f
 #
 # The table: each program's renamed main declared, and the programs in the
 # byte order of their names (make's sort), which main.c searches by
-# halving.  It is written every time and replaced only when it changes.
+# halving.  An empty entry ends it, past the count, so that the table is
+# valid C when no program is in it.  It is written every time and replaced
+# only when it changes.
 #
 $(CRUNCH_TABLE): FORCE
 	$(Q)mkdir -p "$(@D)"
 	$(Q){ \
 		printf '%s\n' '/* The programs of the single program; the build writes this file. */' '' '#include "crunch.h"' ''; \
-		printf 'int %s(int, char **, char **);\n' $(foreach name,$(CRUNCH_NAMES),$(call standalone_single_entry,$(name))); \
+		$(if $(CRUNCH_NAMES),printf 'int %s(int, char **, char **);\n' $(foreach name,$(CRUNCH_NAMES),$(call standalone_single_entry,$(name)));) \
 		printf '\n%s\n' 'const struct crunch_program crunch_programs[] = {'; \
 		$(foreach name,$(CRUNCH_NAMES),printf '\t{ "%s", %s },\n' '$(name)' '$(call standalone_single_entry,$(name))';) \
-		printf '%s\n\n' '};'; \
+		printf '\t%s\n%s\n\n' '{ 0, 0 }' '};'; \
 		printf 'const unsigned int crunch_program_count = %s;\n' '$(words $(CRUNCH_NAMES))'; \
 	} > $@.tmp
 	$(Q)if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
