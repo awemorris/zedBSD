@@ -1074,6 +1074,7 @@ struct dom_shadow_root *dom_shadow_attach(struct dom_element *host, int closed, 
 struct dom_shadow_root *dom_shadow_of(const struct dom_node *node);
 struct dom_element *dom_shadow_host(const struct dom_node *node);
 struct dom_node *dom_tree_root(const struct dom_node *node);
+int dom_details_exclusive(struct dom_element *details, int others);
 int dom_template_inert(const struct dom_node *node);
 int dom_can_attach_shadow(const struct dom_element *element);
 struct dom_element *dom_slot_first(const struct dom_node *shadow, const struct vm_string *name, const struct dom_node *skip);

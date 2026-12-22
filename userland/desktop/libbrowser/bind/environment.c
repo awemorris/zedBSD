@@ -963,6 +963,7 @@ bind_environment_attribute_mutation(
 	int handler_type;
 	int existed;
 	int toggled;
+	int exclusive;
 	int status;
 
 	window = document->view;
@@ -981,6 +982,19 @@ bind_environment_attribute_mutation(
 	    element->ns == DOM_NS_HTML && element->tag == DOM_TAG_DETAILS &&
 	    vm_string_equal_ascii(name, "open"))
 		toggled = existed != (dom_element_find_attribute(element, DOM_NS_NONE, name) != NULL);
+
+	/*
+	 * Whether an open details element's group may now have two open: it opened (the others close) or its name
+	 * changed (it closes itself), also decided first.
+	 */
+	exclusive = -1;
+	if (ns == DOM_NS_NONE && element->ns == DOM_NS_HTML && element->tag == DOM_TAG_DETAILS &&
+	    dom_attribute_ascii(element, "open") != NULL) {
+		if (vm_string_equal_ascii(name, "open") && !existed)
+			exclusive = 1;
+		else if (vm_string_equal_ascii(name, "name"))
+			exclusive = 0;
+	}
 
 	/*
 	 * An image whose source or CORS mode changed loads it again, its load or error event to follow, once the script is done.
@@ -1057,6 +1071,13 @@ bind_environment_attribute_mutation(
 	/* A details element that opened or closed tells of it in a toggle task (one for all the changes before it runs). */
 	if (toggled) {
 		status = bind_details_queue_toggle(window, element);
+		if (status != 0)
+			return status;
+	}
+
+	/* At most one details of a name group stays open; the one that closes tells of it in its own toggle task. */
+	if (exclusive >= 0) {
+		status = dom_details_exclusive(element, exclusive);
 		if (status != 0)
 			return status;
 	}
