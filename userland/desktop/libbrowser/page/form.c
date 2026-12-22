@@ -78,7 +78,7 @@ static int form_changed(struct page *page, struct dom_element *element);
 static size_t form_step_back(const struct wb_units *units, size_t offset);
 static size_t form_step_on(const struct wb_units *units, size_t offset);
 static size_t form_limit(const struct dom_element *element);
-static struct dom_element *form_default_button(struct dom_element *form);
+static struct dom_element *form_default_button(struct dom_element *form, int enabled);
 static int form_disabled(const struct dom_element *element);
 static int form_toggle(struct page *page, struct dom_element *element);
 static const struct dom_node *form_next(const struct dom_node *node, const struct dom_node *root);
@@ -175,9 +175,9 @@ page_edit_key(
  * Carries out the activation of a form control (a click on it, or Enter or
  * Space on it): a checkbox or radio button changes, a submit button (or a
  * text field, by implicit submission) submits its form, which the form's
- * window does through its script side.  *handled says the element is a
- * control with an activation (a checkbox or radio button, or a submitter
- * with a form owner); *found is always 0 (no location is given in href,
+ * window does through its script side, and a reset button resets its form.
+ * *handled says the element is a control with an activation (a checkbox or
+ * radio button, or a submit or reset button with a form owner); *found is always 0 (no location is given in href,
  * which is not used).
  */
 int
@@ -193,6 +193,7 @@ page_activate_control(
 	struct dom_element *submitter;
 	struct bind_mouse mouse;
 	int kind;
+	int field;
 	int disabled;
 	int canceled;
 	int error;
@@ -211,10 +212,21 @@ page_activate_control(
 	if (disabled)
 		return 0;
 
-	/* A checkbox or a radio button changes. */
-	if (kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO) {
+	/* A checkbox or a radio button changes (by implicit submission, Enter on one submits its form below). */
+	field = kind == DOM_CONTROL_TEXT || kind == DOM_CONTROL_PASSWORD;
+	if ((kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO) && !implicit) {
 		*handled = 1;
 		error = form_toggle(page, element);
+		return error;
+	}
+
+	/* A reset button with a form owner resets the form (its window fires the reset event). */
+	if (kind == DOM_CONTROL_RESET) {
+		form = dom_form_owner(element);
+		if (form == NULL)
+			return 0;
+		*handled = 1;
+		error = bind_reset_form(page_input_window(page, &form->node), form, &canceled);
 		return error;
 	}
 
@@ -222,7 +234,7 @@ page_activate_control(
 	submitter = NULL;
 	if (kind == DOM_CONTROL_SUBMIT)
 		submitter = element;
-	if (implicit && (kind == DOM_CONTROL_TEXT || kind == DOM_CONTROL_PASSWORD))
+	if (implicit && (field || kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO))
 		submitter = element;
 	if (submitter == NULL)
 		return 0;
@@ -236,10 +248,14 @@ page_activate_control(
 	/*
 	 * A field submits through its form's default button: that button's click
 	 * is fired, and a form with no such button submits without one.  A
-	 * disabled default button submits nothing.
+	 * disabled default button submits nothing.  A checkbox or a radio button
+	 * submits through the first submit button that is not disabled, and
+	 * not without one.
 	 */
 	if (submitter != element || kind != DOM_CONTROL_SUBMIT) {
-		submitter = form_default_button(form);
+		submitter = form_default_button(form, !field);
+		if (submitter == NULL && !field)
+			return 0;
 		if (submitter != NULL) {
 			disabled = dom_element_disabled(submitter);
 			if (disabled)
@@ -1285,7 +1301,8 @@ form_limit(
 /* Finds a form's default button: the first submit button in tree order whose form owner it is (NULL when it has none). */
 static struct dom_element *
 form_default_button(
-	struct dom_element *form)
+	struct dom_element *form,
+	int enabled)
 {
 	const struct dom_node *root;
 	const struct dom_node *node;
@@ -1300,10 +1317,10 @@ form_default_button(
 		if (node->type != DOM_ELEMENT)
 			continue;
 
-		/* The first submit button the form owns is the default one. */
+		/* The first submit button the form owns is the default one (with enabled, the first that is not disabled). */
 		element = (struct dom_element *)node;
 		kind = dom_control_kind(element);
-		if (kind == DOM_CONTROL_SUBMIT && dom_form_owner(element) == form)
+		if (kind == DOM_CONTROL_SUBMIT && dom_form_owner(element) == form && (!enabled || !dom_element_disabled(element)))
 			return element;
 	}
 
@@ -1683,6 +1700,7 @@ page_hit_list_box(
 	y -= top;
 	if (x < 0 || x >= box->width - bar || y < 0 || y >= box->height)
 		return node;
+	y += layout_from_px((float)(element->scroll_y * box->style->zoom_eff));
 	index = (long)(y / height);
 	for (row = dom_select_row_next(node, NULL, &nested); row != NULL; row = dom_select_row_next(node, row, &nested)) {
 		if (index == 0)
@@ -1690,4 +1708,117 @@ page_hit_list_box(
 		index--;
 	}
 	return node;
+}
+
+/* Scrolls a list box so that the row of an option is wholly shown (as little as it takes). */
+static void
+form_list_reveal(
+	struct page *page,
+	struct dom_element *select,
+	struct dom_element *option)
+{
+	struct layout_tree *tree;
+	const struct layout_box *box;
+	struct dom_node *row;
+	layout_unit left;
+	layout_unit top;
+	layout_unit height;
+	layout_unit start;
+	layout_unit shown;
+	layout_unit next;
+	float zoom;
+	long index;
+	int nested;
+
+	if (!page_frame_tree(page, select->node.document, &tree, &left, &top))
+		return;
+	box = layout_box_of(tree, &select->node);
+	if (box == NULL || box->control != DOM_CONTROL_SELECT || box->style == NULL)
+		return;
+	if (layout_control_list_row(tree->text, box->style, &height) != 0 || height <= 0)
+		return;
+	index = 0;
+	for (row = dom_select_row_next(&select->node, NULL, &nested); row != NULL && row != &option->node;
+	    row = dom_select_row_next(&select->node, row, &nested))
+		index++;
+	if (row == NULL)
+		return;
+	zoom = box->style->zoom_eff > 0.0f ? box->style->zoom_eff : 1.0f;
+	start = (layout_unit)index * height;
+	shown = layout_from_px((float)(select->scroll_y * zoom));
+	next = shown;
+	if (start < shown)
+		next = start;
+	else if (start + height > shown + box->height)
+		next = start + height - box->height;
+	if (next == shown)
+		return;
+	select->scroll_y = (double)layout_to_px(next) / zoom;
+	dom_note_change(&select->node, DOM_CHANGE_SCROLL, NULL, NULL);
+	(void)bind_note_scroll(&select->node, 1);
+}
+
+/*
+ * What the main button's press does in a list box after the focus moved (the default action of mousedown): the option
+ * under it is chosen (alone, toggled with Ctrl, or the range from the last chosen with Shift in a multiple select) and
+ * its row is scrolled into view.  A change waits for the release, which fires input and change (page_list_box_release).
+ */
+int
+page_list_box_press(
+	struct page *page,
+	const struct page_pointer *pointer)
+{
+	struct dom_node *node;
+	struct dom_node *owner;
+	struct dom_element *select;
+	struct dom_element *option;
+	int how;
+
+	page->list_changed = NULL;
+	node = page_input_element_at(page, pointer->x, pointer->y, 1);
+	if (node == NULL || !dom_element_is(node, DOM_NS_HTML, DOM_TAG_OPTION))
+		return 0;
+	owner = dom_option_select(node);
+	if (owner == NULL)
+		return 0;
+	select = (struct dom_element *)owner;
+	option = (struct dom_element *)node;
+	if (dom_select_list_rows(select) == 0 || dom_element_disabled(select) || dom_element_disabled(option))
+		return 0;
+	how = DOM_SELECT_ONLY;
+	if ((pointer->modifiers & BIND_MOD_CTRL) != 0U)
+		how = DOM_SELECT_TOGGLE;
+	else if ((pointer->modifiers & BIND_MOD_SHIFT) != 0U)
+		how = DOM_SELECT_RANGE;
+	if (dom_select_choose(select, option, page->list_anchor, how))
+		page->list_changed = select;
+	if (how != DOM_SELECT_RANGE || page->list_anchor == NULL || dom_option_select(&page->list_anchor->node) != owner)
+		page->list_anchor = option;
+	form_list_reveal(page, select, option);
+	return 0;
+}
+
+/* The main button's release after a press changed a list box: input and change, unless mouseup was canceled. */
+int
+page_list_box_release(
+	struct page *page,
+	int canceled)
+{
+	struct dom_element *select;
+	int ignored;
+	int error;
+
+	select = page->list_changed;
+	page->list_changed = NULL;
+	if (select == NULL || canceled || !dom_is_connected(&select->node))
+		return 0;
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&select);
+	if (error != 0)
+		return error;
+	page->focus_generation++;
+	error = bind_fire_event(page_input_window(page, &select->node), &select->node, "input", BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, &ignored);
+	if (error == 0 && dom_is_connected(&select->node))
+		error = bind_fire_event(page_input_window(page, &select->node), &select->node, "change", BIND_EVENT_BUBBLES, &ignored);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&select);
+	return error;
 }

@@ -1741,6 +1741,10 @@ element_trace(
 	if (element->frame_name != NULL)
 		vm_heap_mark(heap, &element->frame_name->cell);
 
+	/* An output keeps the default value a script's setting of its value saved. */
+	if (element->output_default != NULL)
+		vm_heap_mark(heap, &element->output_default->cell);
+
 	/* A frame element keeps the window proxy its scripts were given. */
 	if (element->frame_proxy != NULL)
 		vm_heap_mark(heap, element->frame_proxy);

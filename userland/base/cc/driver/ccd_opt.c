@@ -40,6 +40,7 @@ enum flag_action {
 	FLAG_PIC_SHARED,
 	FLAG_NO_PIC_SHARED,
 	FLAG_NO_STANDARD_INCLUDES,
+	FLAG_NO_LIBRARY_INCLUDES,
 	FLAG_NO_STANDARD_LIBRARIES,
 	FLAG_NO_START_FILES,
 	FLAG_NO_DEFAULT_LIBRARIES,
@@ -235,6 +236,7 @@ static const struct flag_entry flag_table[] = {
 	{ "-fno-pie", FLAG_NO_PIC },
 	{ "-fno-PIE", FLAG_NO_PIC },
 	{ "-nostdinc", FLAG_NO_STANDARD_INCLUDES },
+	{ "-nostdlibinc", FLAG_NO_LIBRARY_INCLUDES },
 	{ "-nostdlib", FLAG_NO_STANDARD_LIBRARIES },
 	{ "-nostartfiles", FLAG_NO_START_FILES },
 	{ "-nodefaultlibs", FLAG_NO_DEFAULT_LIBRARIES },
@@ -1152,6 +1154,9 @@ apply_flag(
 		break;
 	case FLAG_NO_STANDARD_INCLUDES:
 		options->no_standard_includes = 1;
+		break;
+	case FLAG_NO_LIBRARY_INCLUDES:
+		options->no_library_includes = 1;
 		break;
 	case FLAG_NO_STANDARD_LIBRARIES:
 		options->no_start_files = 1;

@@ -503,6 +503,9 @@ enum css_property {
 	CSS_PROP_BORDER_IMAGE_OUTSET,
 	CSS_PROP_BORDER_IMAGE_REPEAT,
 	CSS_PROP_IMAGE_RENDERING,
+	/* The fewest lines of a block left at the end of a fragment (orphans) and at the start of the next (widows). */
+	CSS_PROP_ORPHANS,
+	CSS_PROP_WIDOWS,
 	CSS_PROP_COUNT
 };
 

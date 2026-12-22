@@ -35,7 +35,10 @@
  * cascade reads the progress the clock gives (css_motions_animation_progress)
  * and mixes the keyframes with it.  An animation whose values only turn (a
  * spinner) asks for no frame of its own each time: it takes a step at a lower
- * rate (MOTION_TURN_STEP), all of them together.
+ * rate (MOTION_TURN_STEP), all of them together.  The animations a script gives
+ * an element (Element.animate) are kept here too, each as the sheet of its
+ * keyframes, its timing and a clock the script sets; the cascade applies them
+ * after the style's own, by the same progress.
  */
 
 #include "css/css.h"
@@ -366,6 +369,19 @@ struct motion_script {
 };
 
 /*
+ * An animation a script gave an element (Element.animate): its number, the sheet whose first @keyframes rule its keyframes are, its
+ * timing (as an animation of the style's, with no name and no timing function), the easing of its whole iteration, and its clock,
+ * which the script sets (its start, or the time it is held at while it does not run).
+ */
+struct motion_scripted {
+	uint32_t id;
+	struct css_sheet *sheet;
+	struct css_animation timing;
+	char easing[MOTION_TIMING];
+	struct motion_clock clock;
+};
+
+/*
  * The element's record.  The animations' clocks, one for each name of the style's animation-name (anim_count of them, in its order),
  * the channels any of them gives a value now (anim_mask), and whether the style asked for animations in the computation under way
  * (anim_seen).  zoom is the zoom of the document its values were taken under (css_style.zoom_base; 0 before the first).
@@ -374,7 +390,8 @@ struct motion_script {
  * value, or the last computation found a value of a transition changed.  Without them, the style the cascade kept before holds the
  * values the cascade gave last, and moved tells what the last computation found changed (a bit each; known when moved_known).
  * looked is 1 once a computation looked at the element (that style is then taken as it is); idle that the last one showed the
- * cascade's values in every channel (the next one gives the channels back).
+ * cascade's values in every channel (the next one gives the channels back).  document is the document the element was in when a
+ * script last gave it an animation.
  */
 struct motion_record {
 	struct dom_element *element;
@@ -390,6 +407,9 @@ struct motion_record {
 	uint64_t anim_mask;
 	int anim_seen;
 	struct motion_script script[CSS_MOTION_SCRIPTS];
+	struct motion_scripted *scripted;
+	int scripted_count;
+	const struct dom_document *document;
 };
 
 /*
@@ -533,7 +553,32 @@ motion_record_free(
 		free(record->anim[index].name);
 	for (index = 0; index < CSS_MOTION_SCRIPTS; index++)
 		free(record->script[index].from);
+	for (index = 0; index < record->scripted_count; index++)
+		css_sheet_destroy(record->scripted[index].sheet);
+	if (record->scripted_count != 0)
+		record->element->animation_scripted = 0;
+	free(record->scripted);
 	free(record);
+}
+
+/* The clock of an element's animation by its number (CSS_ANIMATIONS and after: the script's); NULL for none. */
+static struct motion_clock *
+motion_clock_at(
+	const struct motion_record *record,
+	int index)
+{
+	struct motion_clock *clock;
+
+	if (record == NULL || index < 0)
+		return NULL;
+	if (index >= CSS_ANIMATIONS) {
+		index -= CSS_ANIMATIONS;
+		return index < record->scripted_count ? &record->scripted[index].clock : NULL;
+	}
+	if (index >= record->anim_count)
+		return NULL;
+	clock = (struct motion_clock *)&record->anim[index];
+	return clock->name != NULL ? clock : NULL;
 }
 
 /* Whether any change a record keeps of a property the script moves still has its transition to run, or waits for its first frame. */
@@ -817,7 +862,7 @@ motion_put(
 			switch (field->kind) {
 			case MOTION_FIELD_BORDER_WIDTH:
 				style->border_width_cascaded[field->side] = value->number;
-				style->border_width[field->side] = style->border_style[field->side] == CSS_BORDER_NONE ? 0.0f : value->number;
+				style->border_width[field->side] = style->border_style[field->side] == CSS_BORDER_NONE || style->border_style[field->side] == CSS_BORDER_HIDDEN ? 0.0f : value->number;
 				break;
 			case MOTION_FIELD_OUTLINE_WIDTH:
 				style->outline_width_cascaded = value->number;
@@ -2338,7 +2383,74 @@ css_motions_apply(
 	return 0;
 }
 
-/* Forgets the records of the elements of a subtree (the node and what is below it, in the flat tree too). */
+/*
+ * Whether the element of a record with animations a script gave it went to another document (their ends are told to that one's page,
+ * so this table would keep them, and the element, for ever).
+ */
+static int
+motion_moved(
+	const struct motion_record *record)
+{
+	return record->scripted_count != 0 && record->element->node.document != record->document;
+}
+
+/*
+ * Frees the record in a slot whose element went to another document; the element's mark of script animations is left as it is (the
+ * page of that document may have given it its own).
+ */
+static void
+motion_forget_moved(
+	struct css_motions *motions,
+	size_t slot)
+{
+	struct motion_record *record;
+	int index;
+
+	record = motions->slots[slot];
+	for (index = 0; index < record->scripted_count; index++)
+		css_sheet_destroy(record->scripted[index].sheet);
+	record->scripted_count = 0;
+	motion_remove_slot(motions, slot);
+}
+
+/*
+ * Forgets what the record in a slot keeps of an element that left the document: all of it, but the animations a script gave it, which
+ * go on (the script holds the element while they are in force, and ends them itself); their element shows them when it comes back.
+ * An element that went to another document is forgotten with them.
+ */
+static void
+motion_drop_slot(
+	struct css_motions *motions,
+	size_t slot)
+{
+	struct motion_record *record;
+	int index;
+
+	record = motions->slots[slot];
+	if (motion_moved(record)) {
+		motion_forget_moved(motions, slot);
+		return;
+	}
+	if (record->scripted_count == 0) {
+		motion_remove_slot(motions, slot);
+		return;
+	}
+	motion_channels_free(record);
+	for (index = 0; index < record->anim_count; index++)
+		free(record->anim[index].name);
+	memset(record->anim, 0, sizeof(record->anim));
+	record->anim_count = 0;
+	record->anim_mask = 0;
+	record->anim_seen = 0;
+	for (index = 0; index < CSS_MOTION_SCRIPTS; index++)
+		free(record->script[index].from);
+	memset(record->script, 0, sizeof(record->script));
+}
+
+/*
+ * Forgets the records of the elements of a subtree (the node and what is below it, in the flat tree too), and those of elements that
+ * went to another document.
+ */
 void
 css_motions_drop_tree(
 	struct css_motions *motions,
@@ -2355,11 +2467,13 @@ css_motions_drop_tree(
 		return;
 	count = 0;
 	for (index = 0; index < motions->capacity; index++) {
-		if (motions->slots[index] != NULL && dom_is_host_including_inclusive_ancestor(node, &motions->slots[index]->element->node))
+		if (motions->slots[index] == NULL)
+			continue;
+		if (motion_moved(motions->slots[index]) || dom_is_host_including_inclusive_ancestor(node, &motions->slots[index]->element->node))
 			found[count++] = motions->slots[index]->element;
 	}
 	for (index = 0; index < count; index++)
-		motion_remove_slot(motions, motion_find_slot(motions, found[index]));
+		motion_drop_slot(motions, motion_find_slot(motions, found[index]));
 	free(found);
 }
 
@@ -2369,7 +2483,7 @@ motion_turning(
 	const struct motion_clock *clock,
 	double now)
 {
-	return clock->name != NULL && clock->turns && clock->timed && now < clock->end;
+	return clock->turns && clock->timed && now < clock->end;
 }
 
 /*
@@ -2438,6 +2552,25 @@ css_motions_mark(
 			touched = 1;
 			if (now >= record->anim[kind].end)
 				record->anim[kind].live = 0;
+			else
+				running++;
+		}
+
+		/* The script's animations ask for frames as the style's do (their values that only turn take every frame). */
+		for (kind = 0; kind < record->scripted_count; kind++) {
+			if (!record->scripted[kind].clock.live)
+				continue;
+			/*
+			 * Out of the document it asks for none: its style is computed again when it comes back.  Nor in another document
+			 * (the record goes at the next removal or layout).
+			 */
+			if (!dom_is_connected(&record->element->node) || motion_moved(record)) {
+				record->scripted[kind].clock.live = 0;
+				continue;
+			}
+			touched = 1;
+			if (now >= record->scripted[kind].clock.end)
+				record->scripted[kind].clock.live = 0;
 			else
 				running++;
 		}
@@ -2671,6 +2804,10 @@ css_motions_running(
 			if (motions->slots[index]->anim[kind].live)
 				return 1;
 		}
+		for (kind = 0; kind < motions->slots[index]->scripted_count; kind++) {
+			if (motions->slots[index]->scripted[kind].clock.live)
+				return 1;
+		}
 		for (kind = 0; motions->slots[index]->channel != NULL && kind < MOTION_CHANNELS_ALL; kind++) {
 			if (motions->slots[index]->channel[kind].run != NULL)
 				return 1;
@@ -2684,7 +2821,10 @@ css_motions_running(
 	return 0;
 }
 
-/* Forgets the records of the elements a test says are not shown (they have no box): their transitions and animations are cancelled. */
+/*
+ * Forgets the records of the elements a test says are not shown (they have no box): their transitions and animations are cancelled.
+ * The animations a script gave go on, but those of an element that went to another document.
+ */
 void
 css_motions_forget_unshown(
 	struct css_motions *motions,
@@ -2702,11 +2842,20 @@ css_motions_forget_unshown(
 		return;
 	count = 0;
 	for (index = 0; index < motions->capacity; index++) {
-		if (motions->slots[index] != NULL && !shown(context, motions->slots[index]->element))
+		if (motions->slots[index] == NULL)
+			continue;
+		if (motion_moved(motions->slots[index]) || (motions->slots[index]->scripted_count == 0 && !shown(context, motions->slots[index]->element)))
 			found[count++] = motions->slots[index]->element;
 	}
-	for (index = 0; index < count; index++)
-		motion_remove_slot(motions, motion_find_slot(motions, found[index]));
+	for (index = 0; index < count; index++) {
+		size_t slot;
+
+		slot = motion_find_slot(motions, found[index]);
+		if (motion_moved(motions->slots[slot]))
+			motion_forget_moved(motions, slot);
+		else
+			motion_remove_slot(motions, slot);
+	}
 	free(found);
 }
 
@@ -2830,10 +2979,8 @@ css_motions_animation_progress(
 	int reverse;
 
 	record = motion_find(motions, element);
-	if (record == NULL || index < 0 || index >= record->anim_count)
-		return 0;
-	clock = &record->anim[index];
-	if (clock->name == NULL)
+	clock = motion_clock_at(record, index);
+	if (clock == NULL)
 		return 0;
 	now = motion_now(motions);
 	if (clock->pending && clock->held < 0.0)
@@ -2887,6 +3034,10 @@ css_motions_animation_progress(
 	    (animation->direction == 3 && fmod(whole, 2.0) == 0.0);
 	if (reverse)
 		at = 1.0 - at;
+
+	/* A script's animation eases its whole iteration (its keyframes ease between them). */
+	if (index >= CSS_ANIMATIONS && record->scripted[index - CSS_ANIMATIONS].easing[0] != '\0')
+		at = (double)css_timing_ease((float)at, record->scripted[index - CSS_ANIMATIONS].easing);
 	*progress = (float)at;
 	return 1;
 }
@@ -2907,10 +3058,8 @@ css_motions_animation_elapsed(
 	const struct motion_clock *clock;
 
 	record = motion_find(motions, element);
-	if (record == NULL || index < 0 || index >= record->anim_count)
-		return 0;
-	clock = &record->anim[index];
-	if (clock->name == NULL)
+	clock = motion_clock_at(record, index);
+	if (clock == NULL)
 		return 0;
 	if (clock->held >= 0.0)
 		*elapsed = clock->held;
@@ -3037,11 +3186,13 @@ css_motions_animation_apply(
 	struct motion_clock *clock;
 
 	record = motion_find(motions, element);
-	if (record == NULL || index < 0 || index >= record->anim_count)
+	clock = motion_clock_at(record, index);
+	if (clock == NULL)
 		return;
-	clock = &record->anim[index];
-	if (clock->name == NULL)
-		return;
+
+	/* A script's animation asks for a frame each time while its time runs: the script may read or change it at any of them. */
+	if (index >= CSS_ANIMATIONS)
+		moves = 1;
 	clock->mask = mask;
 	clock->live = clock->timed && (moves == 1 || clock->pending);
 	clock->turns = moves == 2;
@@ -3107,6 +3258,163 @@ css_motions_start_pending(
 			clock->start = now;
 		}
 	}
+}
+
+/* The index of an element's script animation of a number in its record; -1 for none. */
+static int
+motion_scripted_find(
+	const struct motion_record *record,
+	uint32_t id)
+{
+	int index;
+
+	for (index = 0; record != NULL && index < record->scripted_count; index++) {
+		if (record->scripted[index].id == id)
+			return index;
+	}
+	return -1;
+}
+
+/*
+ * Sets an element's script animation of a number (a new one goes in the order of the numbers; when the element has CSS_SCRIPTED already, the
+ * one of the lowest number is let go): its keyframes (the table owns the sheet from now on, on a failure too), its timing,
+ * the easing of its whole iteration, and its clock at the time current (seconds), which runs or is held there.  The element's style
+ * is computed again.  Gives ENOMEM when it cannot be kept.
+ */
+int
+css_motions_scripted_set(
+	struct css_motions *motions,
+	struct dom_element *element,
+	uint32_t id,
+	struct css_sheet *sheet,
+	const struct css_animation *timing,
+	const char *easing,
+	double current,
+	int running)
+{
+	struct motion_record *record;
+	struct motion_scripted *entry;
+	struct motion_scripted *grown;
+	double now;
+	int index;
+	int made;
+	int at;
+
+	record = motion_find(motions, element);
+	made = record == NULL;
+	if (made) {
+		record = motion_add(motions, element);
+		if (record == NULL) {
+			css_sheet_destroy(sheet);
+			return ENOMEM;
+		}
+	}
+	index = motion_scripted_find(record, id);
+	if (index < 0) {
+		/* A new one, kept in the order of the numbers; past the most an element keeps, the oldest (the lowest number) is let go. */
+		if (record->scripted_count >= CSS_SCRIPTED) {
+			css_sheet_destroy(record->scripted[0].sheet);
+			record->scripted_count--;
+			memmove(&record->scripted[0], &record->scripted[1], (size_t)record->scripted_count * sizeof(record->scripted[0]));
+		}
+		grown = realloc(record->scripted, (size_t)(record->scripted_count + 1) * sizeof(*grown));
+		if (grown == NULL) {
+			/* A record made for it alone keeps nothing (the element may be out of the document, where none would free it). */
+			css_sheet_destroy(sheet);
+			if (made)
+				motion_remove_slot(motions, motion_find_slot(motions, element));
+			return ENOMEM;
+		}
+		record->scripted = grown;
+		for (at = record->scripted_count; at > 0 && record->scripted[at - 1].id > id; at--)
+			record->scripted[at] = record->scripted[at - 1];
+		index = at;
+		memset(&record->scripted[index], 0, sizeof(record->scripted[index]));
+		record->scripted[index].id = id;
+		record->scripted_count++;
+	} else {
+		css_sheet_destroy(record->scripted[index].sheet);
+	}
+	entry = &record->scripted[index];
+	entry->sheet = sheet;
+	entry->timing = *timing;
+	entry->timing.name = NULL;
+	entry->timing.timing = NULL;
+	entry->timing.paused = !running;
+	entry->easing[0] = '\0';
+	if (easing != NULL && strcmp(easing, "linear") != 0)
+		(void)snprintf(entry->easing, sizeof(entry->easing), "%s", easing);
+	now = motion_now(motions);
+	entry->clock.pending = 0;
+	entry->clock.still = 0;
+	entry->clock.start = now - current;
+	entry->clock.held = running ? -1.0 : current;
+	entry->clock.end = HUGE_VAL;
+	entry->clock.live = running;
+	record->document = element->node.document;
+	element->animation_scripted = 1;
+	dom_note_change(&element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
+	return 0;
+}
+
+/*
+ * Ends an element's script animation of a number (its style is computed again without it); gives whether it had one.  The record of
+ * an element out of the document (or in another) that has no more goes too: no cascade would come to free it, and the element may be
+ * freed after this.
+ */
+int
+css_motions_scripted_remove(
+	struct css_motions *motions,
+	struct dom_element *element,
+	uint32_t id)
+{
+	struct motion_record *record;
+	int index;
+
+	record = motion_find(motions, element);
+	index = motion_scripted_find(record, id);
+	if (index < 0)
+		return 0;
+	css_sheet_destroy(record->scripted[index].sheet);
+	record->scripted_count--;
+	memmove(&record->scripted[index], &record->scripted[index + 1], (size_t)(record->scripted_count - index) * sizeof(record->scripted[0]));
+	if (record->scripted_count == 0)
+		element->animation_scripted = 0;
+	dom_note_change(&element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
+	if (record->scripted_count == 0 && (!dom_is_connected(&element->node) || element->node.document != record->document))
+		motion_remove_slot(motions, motion_find_slot(motions, element));
+	return 1;
+}
+
+/* How many script animations an element has. */
+int
+css_motions_scripted_count(
+	const struct css_motions *motions,
+	const struct dom_element *element)
+{
+	const struct motion_record *record;
+
+	if (motions == NULL)
+		return 0;
+	record = motion_find(motions, element);
+	return record != NULL ? record->scripted_count : 0;
+}
+
+/* The sheet of the keyframes of an element's script animation (the index of the ones it has), and its timing; NULL for none. */
+const struct css_sheet *
+css_motions_scripted_at(
+	const struct css_motions *motions,
+	const struct dom_element *element,
+	int index,
+	struct css_animation *timing)
+{
+	const struct motion_record *record;
+
+	record = motion_find(motions, element);
+	if (record == NULL || index < 0 || index >= record->scripted_count)
+		return NULL;
+	*timing = record->scripted[index].timing;
+	return record->scripted[index].sheet;
 }
 
 /* Mixes the value a channel has in two styles at t (0 is a, 1 is b) into a style, as the engine's shared value; ENOMEM leaves it as it was. */

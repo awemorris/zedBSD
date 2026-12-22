@@ -844,6 +844,227 @@ FORM_OWNER(output, DOM_TAG_OUTPUT)
 FORM_OWNER(select, DOM_TAG_SELECT)
 FORM_OWNER(textarea, DOM_TAG_TEXTAREA)
 
+/* Replaces an output's children with one text node of the units (the replace-all of its value setters and reset). */
+static int
+output_replace(
+	struct vm_realm *realm,
+	struct dom_element *element,
+	const uint16_t *units,
+	size_t length)
+{
+	int status;
+
+	/* The frames in the children are unloaded before they go, as for textContent. */
+	status = bind_frames_unload(&element->node, 0);
+	if (status != 0)
+		return status;
+	return bind_replace_all_text(realm, &element->node, units, length);
+}
+
+/* Reports an output's default value: the one a script's setting of its value saved, else its text (defaultValue). */
+int
+bind_output_default_value_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	status = reflection_this(realm, this_value, DOM_TAG_OUTPUT, &element);
+	if (status != 0)
+		return status;
+	if (element->output_default != NULL) {
+		*result = vm_value_cell(&element->output_default->cell);
+		return 0;
+	}
+	return bind_output_value_get(realm, this_value, args, count, result);
+}
+
+/* Sets an output's default value: its text while it has no saved one, else the saved one (defaultValue). */
+int
+bind_output_default_value_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct vm_string *string;
+	struct wb_units units;
+	int status;
+
+	/* The output and the new value, converted as a DOMString. */
+	*result = VM_VALUE_UNDEFINED;
+	status = reflection_this(realm, this_value, DOM_TAG_OUTPUT, &element);
+	if (status != 0)
+		return status;
+	status = bind_to_string(realm, js_argument(args, count, 0), &string);
+	if (status != 0)
+		return status;
+
+	/* A saved default value takes it, the text being the value. */
+	if (element->output_default != NULL) {
+		element->output_default = string;
+		dom_node_barrier(&element->node, string);
+		return 0;
+	}
+
+	/* Else the text, which is both the value and the default value. */
+	wb_units_init(&units);
+	status = vm_string_append_units(string, &units);
+	if (status == 0)
+		status = output_replace(realm, element, units.data, units.length);
+	wb_units_release(&units);
+	return status;
+}
+
+/* Reports an output's value: its descendants' text (value). */
+int
+bind_output_value_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct wb_units units;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	status = reflection_this(realm, this_value, DOM_TAG_OUTPUT, &element);
+	if (status != 0)
+		return status;
+	wb_units_init(&units);
+	status = bind_text_content(&element->node, &units);
+	if (status == 0)
+		status = bind_units(realm, units.data, units.length, result);
+	wb_units_release(&units);
+	return status;
+}
+
+/* Sets an output's value: the text it had is saved as its default value first, unless one is saved already (value). */
+int
+bind_output_value_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct vm_string *string;
+	struct wb_units units;
+	struct wb_units text;
+	int status;
+
+	/* The output and the new value, converted as a DOMString (the conversion may run script). */
+	*result = VM_VALUE_UNDEFINED;
+	status = reflection_this(realm, this_value, DOM_TAG_OUTPUT, &element);
+	if (status != 0)
+		return status;
+	status = bind_to_string(realm, js_argument(args, count, 0), &string);
+	if (status != 0)
+		return status;
+	wb_units_init(&units);
+	status = vm_string_append_units(string, &units);
+	if (status != 0) {
+		wb_units_release(&units);
+		return status;
+	}
+
+	/* The text it has now becomes its default value, when it has none saved. */
+	if (element->output_default == NULL) {
+		wb_units_init(&text);
+		status = bind_text_content(&element->node, &text);
+		if (status == 0) {
+			string = vm_string_from_units(element->node.document->heap, text.data, text.length);
+			if (string == NULL)
+				status = ENOMEM;
+		}
+		wb_units_release(&text);
+		if (status != 0) {
+			wb_units_release(&units);
+			return status;
+		}
+		element->output_default = string;
+		dom_node_barrier(&element->node, string);
+	}
+
+	/* The new value replaces its children. */
+	status = output_replace(realm, element, units.data, units.length);
+	wb_units_release(&units);
+	return status;
+}
+
+/* Reports an output's type, which is always "output" (type). */
+int
+bind_output_type_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	status = reflection_this(realm, this_value, DOM_TAG_OUTPUT, &element);
+	if (status != 0)
+		return status;
+	return bind_string(realm, "output", result);
+}
+
+/*
+ * Puts each output a form owns back to its default (the outputs' part of the form's reset): its default value replaces
+ * its children, and it has no saved default value from then on.  The outputs are taken in tree order.
+ */
+int
+bind_form_reset_outputs(
+	struct vm_realm *realm,
+	struct dom_element *form)
+{
+	struct dom_node *root;
+	struct dom_node *node;
+	struct dom_element *element;
+	struct wb_units units;
+	int status;
+
+	root = dom_tree_root(&form->node);
+	for (node = root; node != NULL; node = bind_following(node, root)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		element = (struct dom_element *)node;
+		if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_OUTPUT || dom_form_owner(element) != form)
+			continue;
+
+		/* The default value: the saved one, else the text it has. */
+		wb_units_init(&units);
+		if (element->output_default != NULL)
+			status = vm_string_append_units(element->output_default, &units);
+		else
+			status = bind_text_content(&element->node, &units);
+		if (status == 0)
+			status = output_replace(realm, element, units.data, units.length);
+		wb_units_release(&units);
+		if (status != 0)
+			return status;
+		element->output_default = NULL;
+	}
+
+	/* Succeeded: the form's outputs have their defaults. */
+	return 0;
+}
+
 /* Reports a label's labeled control, or null (control). */
 static int
 label_control_get(

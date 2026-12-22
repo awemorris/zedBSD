@@ -358,6 +358,8 @@ static const struct values_name values_names[] = {
 	{ "break-before", CSS_PROP_BREAK_BEFORE },
 	{ "break-after", CSS_PROP_BREAK_AFTER },
 	{ "break-inside", CSS_PROP_BREAK_INSIDE },
+	{ "orphans", CSS_PROP_ORPHANS },
+	{ "widows", CSS_PROP_WIDOWS },
 	{ "page-break-before", CSS_PROP_BREAK_BEFORE },
 	{ "page-break-after", CSS_PROP_BREAK_AFTER },
 	{ "page-break-inside", CSS_PROP_BREAK_INSIDE },
@@ -957,7 +959,7 @@ static const struct values_keyword values_pointer_events[] = {
 /* The keywords of border-style. */
 static const struct values_keyword values_border_style[] = {
 	{ "none", CSS_BORDER_NONE },
-	{ "hidden", CSS_BORDER_NONE },
+	{ "hidden", CSS_BORDER_HIDDEN },
 	{ "solid", CSS_BORDER_SOLID },
 	{ "dashed", CSS_BORDER_DASHED },
 	{ "dotted", CSS_BORDER_DOTTED },
@@ -2126,17 +2128,19 @@ css_parse_font(
 			continue;
 		}
 
-		/* A weight: a keyword or a number from 1 to 1000. */
+		/* A weight: a keyword or a number from 1 to 1000, which keeps its fraction. */
 		found = values_keyword(values_font_weight, &tokens[index], &keyword);
-		if (!found && tokens[index].type == CSS_TOKEN_NUMBER && tokens[index].number >= 1 && tokens[index].number <= 1000) {
+		if (found) {
+			value.kind = CSS_VALUE_KEYWORD;
+			value.keyword = keyword;
+		} else if (tokens[index].type == CSS_TOKEN_NUMBER && tokens[index].number >= 1 && tokens[index].number <= 1000) {
 			found = 1;
-			keyword = (int)tokens[index].number;
+			value.kind = CSS_VALUE_NUMBER;
+			value.number = (float)tokens[index].number;
 		}
 
 		/* The weight is declared. */
 		if (found) {
-			value.kind = CSS_VALUE_KEYWORD;
-			value.keyword = keyword;
 			values_add(out, out_count, CSS_PROP_FONT_WEIGHT, &value);
 			index++;
 			continue;
@@ -3200,7 +3204,8 @@ values_single(
 	 */
 	if ((property == CSS_PROP_Z_INDEX || property == CSS_PROP_ORDER || property == CSS_PROP_COLUMN_COUNT ||
 	     property == CSS_PROP_FONT_WEIGHT || property == CSS_PROP_FLEX_GROW || property == CSS_PROP_FLEX_SHRINK ||
-	     property == CSS_PROP_STROKE_MITERLIMIT || property == CSS_PROP_SHAPE_IMAGE_THRESHOLD) &&
+	     property == CSS_PROP_STROKE_MITERLIMIT || property == CSS_PROP_SHAPE_IMAGE_THRESHOLD ||
+	     property == CSS_PROP_ORPHANS || property == CSS_PROP_WIDOWS) &&
 	    count > 1 && tokens[0].type == CSS_TOKEN_FUNCTION) {
 		if (values_fixed_calc(tokens, count, &fixed) != 0)
 			return EINVAL;
@@ -3208,10 +3213,13 @@ values_single(
 			fixed.value /= 100.0f;
 		else if (fixed.type != VALUES_FIXED_NUMBER)
 			return EINVAL;
-		if (property == CSS_PROP_Z_INDEX || property == CSS_PROP_ORDER || property == CSS_PROP_COLUMN_COUNT)
+		if (property == CSS_PROP_Z_INDEX || property == CSS_PROP_ORDER || property == CSS_PROP_COLUMN_COUNT ||
+		    property == CSS_PROP_ORPHANS || property == CSS_PROP_WIDOWS)
 			fixed.value = floorf(fixed.value + 0.5f);
-		if (property == CSS_PROP_COLUMN_COUNT && fixed.value < 1.0f)
+		if ((property == CSS_PROP_COLUMN_COUNT || property == CSS_PROP_ORPHANS || property == CSS_PROP_WIDOWS) && fixed.value < 1.0f)
 			fixed.value = 1.0f;
+		if (property == CSS_PROP_COLUMN_COUNT && fixed.value > 65535.0f)
+			fixed.value = 65535.0f;
 		if (property == CSS_PROP_FONT_WEIGHT)
 			fixed.value = fixed.value < 1.0f ? 1.0f : fixed.value > 1000.0f ? 1000.0f : fixed.value;
 		if ((property == CSS_PROP_FLEX_GROW || property == CSS_PROP_FLEX_SHRINK) && fixed.value < 0.0f)
@@ -3477,14 +3485,17 @@ values_single(
 			if (error != 0)
 				return error;
 
-			/* The fallback: nothing or none (nothing is painted), or a color. */
+			/* The fallback: nothing or none (nothing is painted), or a color; the number is 1 when one is written. */
 			first = used;
 			while (first < count && tokens[first].type == CSS_TOKEN_WHITESPACE)
 				first++;
 			while (count > first && tokens[count - 1U].type == CSS_TOKEN_WHITESPACE)
 				count--;
 			value->keyword = CSS_PAINT_NONE;
-			if (first == count || (count - first == 1U && css_ident_equal(&tokens[first], "none")))
+			if (first == count)
+				return 0;
+			value->number = 1.0f;
+			if (count - first == 1U && css_ident_equal(&tokens[first], "none"))
 				return 0;
 			error = css_parse_color(&tokens[first], count - first, &value->color);
 			if (error != 0)
@@ -4435,6 +4446,15 @@ values_single(
 		return 0;
 	}
 
+	/* orphans and widows: a positive integer, held at the most other browsers keep (32767). */
+	if (property == CSS_PROP_ORPHANS || property == CSS_PROP_WIDOWS) {
+		if (tokens[0].type != CSS_TOKEN_NUMBER || !tokens[0].integer || tokens[0].number < 1)
+			return EINVAL;
+		value->kind = CSS_VALUE_NUMBER;
+		value->number = tokens[0].number > 32767 ? 32767.0f : (float)tokens[0].number;
+		return 0;
+	}
+
 	/* column-width: auto or a length that is not negative (auto is a zero length of unit pixels). */
 	if (property == CSS_PROP_COLUMN_WIDTH) {
 		if (css_ident_equal(&tokens[0], "auto")) {
@@ -4500,22 +4520,22 @@ values_single(
 	/* font-weight: a keyword or a number from 1 to 1000. */
 	if (property == CSS_PROP_FONT_WEIGHT) {
 		found = values_keyword(values_font_weight, &tokens[0], &keyword);
-		if (!found &&
-		    tokens[0].type == CSS_TOKEN_NUMBER &&
-		    tokens[0].number >= 1 &&
-		    tokens[0].number <= 1000) {
-			found = 1;
-			keyword = (int)tokens[0].number;
+		if (found) {
+			/* Publish the validated native keyword after its property-specific restrictions. */
+			value->kind = CSS_VALUE_KEYWORD;
+			value->keyword = keyword;
+			return 0;
+		}
+
+		/* A number keeps its fraction. */
+		if (tokens[0].type == CSS_TOKEN_NUMBER && tokens[0].number >= 1 && tokens[0].number <= 1000) {
+			value->kind = CSS_VALUE_NUMBER;
+			value->number = (float)tokens[0].number;
+			return 0;
 		}
 
 		/* Anything else is not a weight. */
-		if (!found)
-			return EINVAL;
-
-		/* Publish the validated native keyword after its property-specific restrictions. */
-		value->kind = CSS_VALUE_KEYWORD;
-		value->keyword = keyword;
-		return 0;
+		return EINVAL;
 	}
 
 	/* font-size: a keyword or a length. */
@@ -8953,6 +8973,7 @@ values_fixed_calc(
 {
 	int operation;
 	int same;
+	int error;
 
 	/* The function's name picks what it does. */
 	if (count < 2U || tokens[0].type != CSS_TOKEN_FUNCTION || tokens[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
@@ -8976,7 +8997,16 @@ values_fixed_calc(
 		return EINVAL;
 
 	/* The arguments inside the parentheses. */
-	return values_fixed_arguments(tokens + 1, count - 2U, operation, out);
+	error = values_fixed_arguments(tokens + 1, count - 2U, operation, out);
+	if (error != 0)
+		return error;
+
+	/* At the top level a NaN reads as zero and an infinity as the greatest finite value of its sign. */
+	if (isnan(out->value))
+		out->value = 0.0f;
+	else if (isinf(out->value))
+		out->value = out->value < 0.0f ? -FLT_MAX : FLT_MAX;
+	return 0;
 }
 
 /*
@@ -9044,6 +9074,12 @@ values_fixed_arguments(
 			result = argument[2].value;
 		if (result < argument[0].value)
 			result = argument[0].value;
+	}
+
+	/* A NaN in any argument makes the result NaN. */
+	for (each = 0; each < made; each++) {
+		if (isnan(argument[each].value))
+			result = argument[each].value;
 	}
 
 	/* Succeeded: the arguments are read. */
@@ -9126,11 +9162,16 @@ values_fixed_product(
 		if (error != 0)
 			return error;
 
-		/* Division is by a number that is not zero. */
+		/* Division is by a number; by zero it gives an infinity of the signs' sign, or NaN for zero by zero. */
 		if (divide) {
-			if (right.type != VALUES_FIXED_NUMBER || right.value == 0.0f)
+			if (right.type != VALUES_FIXED_NUMBER)
 				return EINVAL;
-			out->value /= right.value;
+			if (right.value != 0.0f)
+				out->value /= right.value;
+			else if (out->value == 0.0f || isnan(out->value))
+				out->value = NAN;
+			else
+				out->value = (signbit(out->value) != 0) == (signbit(right.value) != 0) ? INFINITY : -INFINITY;
 			continue;
 		}
 

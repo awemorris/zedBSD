@@ -774,3 +774,79 @@ dom_select_row_next(
 	}
 	return NULL;
 }
+
+/*
+ * Changes the selection of a select as the person chose an option of it:
+ * that option alone (DOM_SELECT_ONLY), that option toggled and the others
+ * kept (DOM_SELECT_TOGGLE), or the enabled options from the anchor to that
+ * option alone (DOM_SELECT_RANGE; the option alone when the anchor is not
+ * of the select).  A select that is not multiple takes the option alone.
+ * The options whose selectedness changed become dirty.  Returns whether
+ * any changed.
+ */
+int
+dom_select_choose(
+	struct dom_element *select,
+	struct dom_element *option,
+	struct dom_element *anchor,
+	int how)
+{
+	struct dom_node *node;
+	struct dom_element *member;
+	int inside;
+	int starts;
+	int edge;
+	int want;
+	int changed;
+
+	/* A single select, or a range without an anchor of the select, takes the option alone. */
+	if (dom_attribute_ascii(select, "multiple") == NULL)
+		how = DOM_SELECT_ONLY;
+	if (how == DOM_SELECT_RANGE && (anchor == NULL || dom_option_select(&anchor->node) != &select->node))
+		how = DOM_SELECT_ONLY;
+
+	/* Each member in tree order gets the selectedness the choice gives it. */
+	changed = 0;
+	inside = 0;
+	for (node = dom_select_option_next(&select->node, NULL); node != NULL; node = dom_select_option_next(&select->node, node)) {
+		member = (struct dom_element *)node;
+		if (how == DOM_SELECT_TOGGLE) {
+			want = member->option_selected;
+			if (member == option)
+				want = !want;
+		} else if (how == DOM_SELECT_RANGE) {
+			edge = member == option || member == anchor;
+			starts = edge && !inside;
+			want = (inside || edge) && !select_disabled(node);
+			if (edge)
+				inside = starts && option != anchor;
+		} else {
+			want = member == option;
+		}
+		if (want != member->option_selected) {
+			member->option_selected = want;
+			member->option_dirty = 1;
+			changed = 1;
+		}
+	}
+
+	/* The list shows the new selection. */
+	if (changed)
+		dom_note_change(&select->node, DOM_CHANGE_STATE, NULL, NULL);
+	return changed;
+}
+
+/* Counts the rows of a list box (dom_select_row_next). */
+long
+dom_select_row_count(
+	struct dom_node *select)
+{
+	struct dom_node *row;
+	long count;
+	int nested;
+
+	count = 0;
+	for (row = dom_select_row_next(select, NULL, &nested); row != NULL; row = dom_select_row_next(select, row, &nested))
+		count++;
+	return count;
+}

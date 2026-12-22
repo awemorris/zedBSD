@@ -334,6 +334,32 @@ Do not search the standard directory of headers (the
 .B usr/include
 directory of the sysroot).
 .TP
+.B \-nostdlibinc
+Search the standard directory of headers only for the headers of a freestanding
+implementation and for the headers that those read.
+The freestanding headers are
+.BR float.h ,
+.BR iso646.h ,
+.BR limits.h ,
+.BR stdalign.h ,
+.BR stdarg.h ,
+.BR stdatomic.h ,
+.BR stdbit.h ,
+.BR stdbool.h ,
+.BR stdckdint.h ,
+.BR stddef.h ,
+.B stdint.h
+and
+.BR stdnoreturn.h .
+A header named in any other way, such as
+.BR stdio.h ,
+is not found in the standard directory.
+.B \-nostdinc
+takes precedence.
+The option does not make
+.B \-\-sysroot
+unnecessary, because the headers are read from the sysroot.
+.TP
 .B \-MD
 Write a make dependency rule for each C source operand while compiling it,
 listing the source and every header it included.

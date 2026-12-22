@@ -1368,6 +1368,7 @@ page_start_scripts(
 	host.view_transition_time = page_view_transition_time;
 	host.animation_tick = page_animation_tick;
 	host.animation_elapsed = page_animation_elapsed;
+	host.script_animation = page_script_animation;
 	host.transition_change = page_transition_change;
 	host.view_transition_time_of = page_view_transition_time_of;
 	host.import_module = page_import_module;

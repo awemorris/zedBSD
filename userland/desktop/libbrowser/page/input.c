@@ -105,7 +105,8 @@ static int input_link_downloads(struct page *page, const struct dom_node *node);
 static int input_compare_stops(const struct input_stop *left, const struct input_stop *right);
 static int input_order(struct page *page, struct dom_document *document, struct input_stop *stops, size_t *count, int depth);
 static int input_scope_order(struct page *page, struct layout_tree *tree, struct dom_node *scope, struct input_stop *stops, size_t *count, int depth, int nesting);
-static int input_activate_control(struct page *page, struct dom_element *element, struct wb_buffer *href, int *found);
+static int input_activate_control(struct page *page, struct dom_element *element, int space, struct wb_buffer *href, int *found);
+static int input_activate_link(struct page *page, struct dom_element *element, struct wb_buffer *href, int *found);
 static int input_click_activate(struct page *page, struct dom_element *element, struct wb_buffer *href, int *found, int *activated);
 static int input_element_at(struct page *page, int x, int y, int deep, int make, struct dom_node **target, int *blank);
 static int input_mouse_event_at(struct page *page, struct dom_node *target, const char *type, const struct page_pointer *pointer, int activate, int *canceled);
@@ -1371,6 +1372,7 @@ page_autofocus_flush(
 int
 page_activate_focused(
 	struct page *page,
+	int space,
 	struct wb_buffer *href,
 	int *found)
 {
@@ -1392,7 +1394,7 @@ page_activate_focused(
 	/* A form control is activated as a control (a field submits its form, a button is clicked). */
 	kind = dom_control_kind(element);
 	if (kind != DOM_CONTROL_NONE) {
-		error = input_activate_control(page, element, href, found);
+		error = input_activate_control(page, element, space, href, found);
 
 		/* The view navigates the page only: a form's submission is done by its own window's script side (page_activate_control). */
 		if (element->node.document != page->document)
@@ -1424,20 +1426,54 @@ page_activate_focused(
 	if (error != 0)
 		return error;
 
-	/* A canceled click follows no link. */
-	if (canceled)
+	/* A canceled click follows no link; another follows the link as its listeners left it. */
+	if (canceled) {
 		*found = 0;
-
-	/* A link in an iframe's document, one that names a browsing context to open in, or one the page's window follows, is followed by its document's window (as a click there is), not the view. */
-	if (*found && (element->node.document != page->document || bind_click_targeted(element) ||
-	    input_link_by_window(page, &element->node, wb_buffer_string(href)))) {
-		*found = 0;
-		error = bind_click_follow(window, element, 1);
+		return 0;
+	}
+	if (*found) {
+		error = input_activate_link(page, element, href, found);
 		if (error != 0)
 			return error;
 	}
 
 	/* Succeeded: the element is activated. */
+	return 0;
+}
+
+/*
+ * Follows the link an element activated from the keyboard is in (the
+ * element or an ancestor), once its click was not canceled: href is
+ * written and *found set for the view to follow it, or, for a link in an
+ * iframe's document, one that names a browsing context to open in, or one
+ * the page's window follows, its document's window follows it (as a click
+ * there does) and *found stays 0.
+ */
+static int
+input_activate_link(
+	struct page *page,
+	struct dom_element *element,
+	struct wb_buffer *href,
+	int *found)
+{
+	int error;
+
+	/* The link around the element, if there is one. */
+	wb_buffer_clear(href);
+	error = input_link_of(page, &element->node, href, found);
+	if (error != 0 || !*found)
+		return error;
+
+	/* Followed by the element's window, or left to the view. */
+	if (element->node.document != page->document || bind_click_targeted(element) ||
+	    input_link_by_window(page, &element->node, wb_buffer_string(href))) {
+		*found = 0;
+		error = bind_click_follow(page_input_window(page, &element->node), element, 1);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the link is followed, or left to the view. */
 	return 0;
 }
 
@@ -1835,6 +1871,36 @@ page_focus_pressable(
 }
 
 /*
+ * Space is pressed at the focused element (its keydown was not canceled):
+ * one that Space presses is armed, for the release to press it.  Returns
+ * whether it was armed.
+ */
+int
+page_space_press(
+	struct page *page)
+{
+	page->space_armed = page_focus_pressable(page);
+	return page->space_armed;
+}
+
+/*
+ * Space is let go: tells whether its press armed the focused element and
+ * the focus has not left it since (one Space still presses), and disarms.
+ */
+int
+page_space_release(
+	struct page *page)
+{
+	int armed;
+
+	armed = page->space_armed;
+	page->space_armed = 0;
+	if (!armed)
+		return 0;
+	return page_focus_pressable(page);
+}
+
+/*
  * Finds the rectangle of the focused element on the laid out page, in
  * layout units; returns whether there is a focused element with a box.
  */
@@ -2094,12 +2160,14 @@ input_paint_ring(
 /*
  * Activates a focused form control from the keyboard: a text field submits
  * its form (implicit submission); a button, a checkbox or a radio button
- * gets a click and, unless it is canceled, does what it does.
+ * gets a click and, unless it is canceled, does what it does, and a button
+ * that takes no activation of its own follows the link it is in.
  */
 static int
 input_activate_control(
 	struct page *page,
 	struct dom_element *element,
+	int space,
 	struct wb_buffer *href,
 	int *found)
 {
@@ -2112,10 +2180,11 @@ input_activate_control(
 	int error;
 	int ended;
 
-	/* A field submits its form as Enter in it does. */
+	/* A field submits its form as Enter in it does; so does Enter on a checkbox or a radio button, which does not change it. */
 	*found = 0;
 	kind = dom_control_kind(element);
-	if (kind == DOM_CONTROL_TEXT || kind == DOM_CONTROL_PASSWORD) {
+	if (kind == DOM_CONTROL_TEXT || kind == DOM_CONTROL_PASSWORD ||
+	    (!space && (kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO))) {
 		error = page_activate_control(page, element, 1, href, found, &handled);
 		return error;
 	}
@@ -2170,6 +2239,13 @@ input_activate_control(
 
 	/* What the control does. */
 	error = page_activate_control(page, element, 0, href, found, &handled);
+	if (error != 0)
+		return error;
+
+	/* A submit or reset button with a form owner took the click's activation; another button leaves it to the link it is in. */
+	if (handled || ((kind == DOM_CONTROL_SUBMIT || kind == DOM_CONTROL_RESET) && dom_form_owner(element) != NULL))
+		return 0;
+	error = input_activate_link(page, element, href, found);
 	if (error != 0)
 		return error;
 
@@ -2384,6 +2460,7 @@ input_focused(
 		page_compose_end(page, page->focused);
 		page->focused = NULL;
 		page->focus_visible = 0;
+		page->space_armed = 0;
 		page->focus_generation++;
 		return NULL;
 	}
@@ -2418,6 +2495,7 @@ input_focus_document(
 		page_compose_end(page, page->focused);
 		page->focused = NULL;
 		page->focus_visible = 0;
+		page->space_armed = 0;
 	}
 	page->focus_document = NULL;
 	page->focus_generation++;
@@ -2494,6 +2572,7 @@ input_set_focus_in(
 	 */
 	page->focused = NULL;
 	page->focus_visible = 0;
+	page->space_armed = 0;
 	page->focus_generation++;
 	page->document->compose_session++;
 

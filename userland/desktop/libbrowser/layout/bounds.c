@@ -72,6 +72,7 @@ static const struct layout_box *bounds_after(const struct layout_box *box, const
 static int bounds_wbr_between(struct bounds_memo *memo, const struct layout_box *block, const struct layout_line *line, const struct dom_node *node, const struct layout_box *from, const struct layout_box *to, const struct layout_fragment *at, int end, struct layout_rect *rects, size_t max, size_t *count);
 static void bounds_line_end(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, struct layout_rect *rect);
 static void bounds_list(struct layout_rect *rects, size_t max, size_t *count, const struct layout_rect *rect);
+static void bounds_empty_place(struct bounds_memo *memo, const struct layout_box *box, struct layout_rect *rects, size_t max, size_t *count);
 
 /*
  * Finds a node's rectangle in layout units from the document's top left.
@@ -460,8 +461,118 @@ layout_node_line_rects(
 	if (start != NULL)
 		bounds_line_walk(&memo, start, node, own, culled, wbr, rects, max, &count, 0);
 
+	/* An inline box with nothing on its lines (empty, or holding only floats and positioned boxes) still has its place. */
+	if (count == 0 && box != NULL && box->kind == LAYOUT_INLINE && box->node == node)
+		bounds_empty_place(&memo, box, rects, max, &count);
+
 	/* Succeeded: the rectangles of the lines. */
 	return count;
+}
+
+/*
+ * Lists the one empty rectangle of an inline box that has nothing on its lines: where the last piece before it in
+ * tree order ends, else (nothing before it, or a forced break between) where the first piece after it starts, as tall
+ * as its own font, as the line holds its strut; on no line at all, at the content's top left past the left floats
+ * among the block's inline content there, with no height.
+ */
+static void
+bounds_empty_place(
+	struct bounds_memo *memo,
+	const struct layout_box *box,
+	struct layout_rect *rects,
+	size_t max,
+	size_t *count)
+{
+	const struct layout_box *holder;
+	const struct layout_box *walk;
+	const struct layout_box *up;
+	const struct layout_line *line;
+	const struct layout_line *at_line;
+	const struct layout_fragment *fragment;
+	const struct layout_fragment *at;
+	const struct layout_line *after_line;
+	const struct layout_fragment *after;
+	struct layout_rect rect;
+	layout_unit ascent;
+	layout_unit descent;
+	layout_unit above;
+	layout_unit left;
+	layout_unit top;
+	layout_unit edge;
+	size_t index;
+	size_t item;
+	int end;
+
+	/* The block whose lines hold it. */
+	for (holder = box->parent; holder != NULL && holder->kind == LAYOUT_INLINE; holder = holder->parent)
+		;
+	if (holder == NULL || !holder->children_inline)
+		return;
+	left = holder->x + holder->border[CSS_LEFT] + holder->padding[CSS_LEFT];
+	top = holder->y + holder->border[CSS_TOP] + holder->padding[CSS_TOP];
+
+	/* The last piece before it and the first after it (the closing edge of an inline box around it is after it). */
+	at = NULL;
+	at_line = NULL;
+	after = NULL;
+	after_line = NULL;
+	for (index = 0; index < holder->line_count && after == NULL; index++) {
+		line = &holder->lines[index];
+		for (item = 0; item < line->fragment_count && after == NULL; item++) {
+			fragment = &line->fragments[item];
+			if (fragment->box == NULL || fragment->box == holder)
+				continue;
+			for (up = box->parent; up != holder && up != fragment->box; up = up->parent)
+				;
+			if (bounds_before(box, fragment->box, holder) || (up == fragment->box && fragment->edge == 2)) {
+				after = fragment;
+				after_line = line;
+			} else {
+				at = fragment;
+				at_line = line;
+			}
+		}
+	}
+
+	/* It goes with the content before it, unless a forced break comes between them. */
+	end = 1;
+	if (after != NULL && (at == NULL || (at_line != after_line && at_line->break_box != NULL &&
+	    at_line->break_box->kind == LAYOUT_LINE_BREAK && bounds_before(at_line->break_box, box, holder)))) {
+		at = after;
+		at_line = after_line;
+		end = 0;
+	}
+
+	/* On no line: the content's top left, past the left floats beside that top. */
+	memset(&rect, 0, sizeof(rect));
+	if (at == NULL) {
+		rect.x = left;
+		rect.y = top;
+		for (walk = holder->first_child; walk != NULL; walk = bounds_after(walk, holder, 1)) {
+			if (walk->floating != CSS_FLOAT_LEFT || walk->y - walk->margin[CSS_TOP] > top ||
+			    walk->y + walk->border[CSS_TOP] + walk->padding[CSS_TOP] + walk->height + walk->padding[CSS_BOTTOM] + walk->border[CSS_BOTTOM] + walk->margin[CSS_BOTTOM] <= top)
+				continue;
+			edge = walk->x + walk->border[CSS_LEFT] + walk->padding[CSS_LEFT] + walk->width + walk->padding[CSS_RIGHT] + walk->border[CSS_RIGHT] + walk->margin[CSS_RIGHT];
+			if (edge > rect.x)
+				rect.x = edge;
+		}
+		bounds_list(rects, max, count, &rect);
+		return;
+	}
+
+	/* Where that piece starts or ends on its line, as tall as its own font. */
+	if (holder->vertical_inline) {
+		rect.x = left + at_line->y;
+		rect.y = top + at_line->left + at->x + (end ? at->width : 0);
+		rect.width = at_line->height;
+		bounds_list(rects, max, count, &rect);
+		return;
+	}
+	layout_strut(memo->tree, box->style, &ascent, &descent, &above);
+	rect.x = left + at_line->left + at->x + (end ? at->width : 0);
+	rect.y = top + at_line->y + at_line->baseline + at->shift - ascent;
+	rect.height = ascent + descent;
+	bounds_put(memo->tree, holder, at_line, box, &rect, rects, max, count);
 }
 
 /*

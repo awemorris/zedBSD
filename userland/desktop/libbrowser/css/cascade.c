@@ -22,6 +22,7 @@
 #include <errno.h>
 #include <float.h>
 #include <limits.h>
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -1159,6 +1160,7 @@ static int cascade_animation_key(int property);
 static int cascade_animation_held_key(const struct css_style *style, int property);
 static int cascade_animation_held(const struct css_engine *engine, const struct css_style *style, int property);
 static int cascade_length_add(const struct css_length *below, struct css_length *length);
+static const struct css_shape *cascade_animation_shape(struct css_engine *engine, const struct css_shape *a, const struct css_shape *b, float share, int add);
 static int cascade_background_places_only(const struct css_background_more *kept, const struct css_background_more *more);
 static int cascade_border_image_gradient_only(const struct css_border_image *kept, const struct css_border_image *image);
 
@@ -3574,6 +3576,8 @@ css_style_svg_paint_take(
 	style->fill_url = from->fill_url;
 	style->stroke_url = from->stroke_url;
 	style->svg_target = from->svg_target;
+	style->fill_url_fallback = from->fill_url_fallback;
+	style->stroke_url_fallback = from->stroke_url_fallback;
 }
 
 /*
@@ -4327,6 +4331,8 @@ cascade_compute(
 		style->stroke_kind = parent->stroke_kind;
 		style->fill_url = parent->fill_url;
 		style->stroke_url = parent->stroke_url;
+		style->fill_url_fallback = parent->fill_url_fallback;
+		style->stroke_url_fallback = parent->stroke_url_fallback;
 		style->fill_opacity = parent->fill_opacity;
 		style->stroke_opacity = parent->stroke_opacity;
 		style->stroke_width = parent->stroke_width;
@@ -4365,6 +4371,8 @@ cascade_compute(
 		style->cursor = parent->cursor;
 		style->pointer_events = parent->pointer_events;
 		style->image_rendering = parent->image_rendering;
+		style->orphans = parent->orphans;
+		style->widows = parent->widows;
 		style->visibility = parent->visibility;
 		style->list_style = parent->list_style;
 		style->list_style_inside = parent->list_style_inside;
@@ -4597,10 +4605,10 @@ cascade_compute(
 	wb_vector_release(&list);
 	wb_arena_release(&scratch);
 
-	/* A side of no style has no width, but inherit passes on the cascaded one. */
+	/* A side of no style (none or hidden) has no width, but inherit passes on the cascaded one. */
 	for (side = 0; side < 4; side++) {
 		style->border_width_cascaded[side] = style->border_width[side];
-		if (style->border_style[side] == CSS_BORDER_NONE)
+		if (style->border_style[side] == CSS_BORDER_NONE || style->border_style[side] == CSS_BORDER_HIDDEN)
 			style->border_width[side] = 0;
 	}
 
@@ -5014,6 +5022,8 @@ css_initial_style(
 	style->flex_basis.unit = CSS_UNIT_AUTO;
 	style->auto_column_count = 1;
 	style->auto_columns = &css_intern_auto_track;
+	style->orphans = 2;
+	style->widows = 2;
 	style->auto_row_count = 1;
 	style->auto_rows = &css_intern_auto_track;
 
@@ -5444,6 +5454,10 @@ cascade_presentational(
 	value = cascade_html_attribute(element, "nowrap");
 	if (error == 0 && cell && value != NULL)
 		error = cascade_hint_ascii(&units, "white-space:nowrap;");
+
+	/* A select its size or multiple makes a list box scrolls its rows and stands on the text's bottom, as Chromium's sheet has it. */
+	if (error == 0 && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SELECT) && dom_select_list_rows(element) > 0)
+		error = cascade_hint_ascii(&units, "overflow-x:hidden;overflow-y:scroll;vertical-align:text-bottom;white-space:nowrap;");
 	if (error != 0) {
 		wb_units_release(&units);
 		return error;
@@ -12523,8 +12537,8 @@ cascade_share_begin(
 	if (cascade_share_inline(engine, element, &declarations, &declaration_count) != 0)
 		share->refused = 1;
 
-	/* What its style reads that no key holds: a shadow tree, the state of a control. */
-	if (element->shadow_root != NULL || element->control != NULL)
+	/* What its style reads that no key holds: a shadow tree, the state of a control, the animations a script gave it. */
+	if (element->shadow_root != NULL || element->control != NULL || element->animation_scripted)
 		share->refused = 1;
 	if (element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_INPUT || element->tag == DOM_TAG_TEXTAREA || element->tag == DOM_TAG_SELECT ||
 	    element->tag == DOM_TAG_BUTTON || element->tag == DOM_TAG_OPTION || element->tag == DOM_TAG_OPTGROUP))
@@ -13712,11 +13726,11 @@ cascade_margin_property(
 	return property;
 }
 
-/* A z-index: the nearest integer (a half goes away from 0), held within an int. */
+/* A z-index: the nearest integer (a half goes toward positive infinity), held within an int. */
 static int
 cascade_z_index_round(double number)
 {
-	number = number < 0.0 ? number - 0.5 : number + 0.5;
+	number = floor(number + 0.5);
 	if (number >= (double)INT_MAX)
 		return INT_MAX;
 	if (number <= (double)INT_MIN)
@@ -13746,6 +13760,7 @@ cascade_apply(
 	struct vm_string *name;
 	int parent_keyword;
 	float parent_size;
+	float root_line;
 
 	/* The CSS-wide keywords. */
 	value = &declaration->value;
@@ -13791,6 +13806,8 @@ cascade_apply(
 		    property == CSS_PROP_CURSOR ||
 		    property == CSS_PROP_POINTER_EVENTS ||
 		    property == CSS_PROP_IMAGE_RENDERING ||
+		    property == CSS_PROP_ORPHANS ||
+		    property == CSS_PROP_WIDOWS ||
 		    property == CSS_PROP_VISIBILITY ||
 		    property == CSS_PROP_DIRECTION ||
 		    property == CSS_PROP_WRITING_MODE ||
@@ -14107,7 +14124,8 @@ cascade_apply(
 		style->font_size_keyword = cascade_font_size_keyword(value, parent_keyword);
 		break;
 	case CSS_PROP_FONT_WEIGHT:
-		style->font_weight = value->keyword;
+		/* A number keeps its fraction; a keyword is its weight. */
+		style->font_weight = value->kind == CSS_VALUE_NUMBER ? value->number : (float)value->keyword;
 		break;
 	case CSS_PROP_FONT_STYLE:
 		style->font_italic = value->keyword;
@@ -14120,7 +14138,15 @@ cascade_apply(
 			style->line_height.unit = CSS_UNIT_NUMBER;
 			style->line_height.value = value->number;
 		} else {
+			/*
+			 * The root's rlh is the line height of the initial font (in the root's zoom, which rlh is divided by), not
+			 * the root's own line height: that would compound each time the root is computed again.
+			 */
+			root_line = engine->root_line_px;
+			if (parent == NULL)
+				engine->root_line_px = CASCADE_DEFAULT_FONT_SIZE * 1.2f * engine->root_zoom;
 			style->line_height = cascade_length(engine, value, style->font_size);
+			engine->root_line_px = root_line;
 			if (style->line_height.unit == CSS_UNIT_PERCENT) {
 				style->line_height.unit = CSS_UNIT_PX;
 				style->line_height.value = style->font_size * style->line_height.value / 100.0f + style->line_height.offset;
@@ -14349,6 +14375,12 @@ cascade_apply(
 	case CSS_PROP_IMAGE_RENDERING:
 		style->image_rendering = value->keyword;
 		break;
+	case CSS_PROP_ORPHANS:
+		style->orphans = (int)value->number;
+		break;
+	case CSS_PROP_WIDOWS:
+		style->widows = (int)value->number;
+		break;
 	case CSS_PROP_TEXT_TRANSFORM:
 		/* Retain the specified keyword without changing the underlying DOM text. */
 		style->text_transform = value->keyword;
@@ -14453,7 +14485,7 @@ cascade_apply(
 		style->flex_basis = cascade_flex_basis(engine, value, style->font_size);
 		break;
 	case CSS_PROP_ORDER:
-		style->order = (int)value->number;
+		style->order = cascade_z_index_round((double)value->number);
 		break;
 	case CSS_PROP_RADIUS_TOP_LEFT_X:
 	case CSS_PROP_RADIUS_TOP_LEFT_Y:
@@ -14495,6 +14527,7 @@ cascade_apply(
 		/* A reference keeps its fallback as the color and kind. */
 		if (value->kind == CSS_VALUE_URL) {
 			style->fill_url = value->url;
+			style->fill_url_fallback = value->number != 0.0f;
 			style->fill_kind = value->keyword;
 			style->fill_color = value->keyword == CSS_PAINT_NONE ? 0U : value->color;
 		}
@@ -14506,6 +14539,7 @@ cascade_apply(
 		style->stroke_url = NULL;
 		if (value->kind == CSS_VALUE_URL) {
 			style->stroke_url = value->url;
+			style->stroke_url_fallback = value->number != 0.0f;
 			style->stroke_kind = value->keyword;
 			style->stroke_color = value->keyword == CSS_PAINT_NONE ? 0U : value->color;
 		}
@@ -15337,6 +15371,12 @@ cascade_inherit(
 	case CSS_PROP_IMAGE_RENDERING:
 		style->image_rendering = parent->image_rendering;
 		break;
+	case CSS_PROP_ORPHANS:
+		style->orphans = parent->orphans;
+		break;
+	case CSS_PROP_WIDOWS:
+		style->widows = parent->widows;
+		break;
 	case CSS_PROP_TEXT_TRANSFORM:
 		/* Explicit inheritance and initial/unset use the same native computed field. */
 		style->text_transform = parent->text_transform;
@@ -15390,11 +15430,13 @@ cascade_inherit(
 		style->fill_color = parent->fill_color;
 		style->fill_kind = parent->fill_kind;
 		style->fill_url = parent->fill_url;
+		style->fill_url_fallback = parent->fill_url_fallback;
 		break;
 	case CSS_PROP_STROKE:
 		style->stroke_color = parent->stroke_color;
 		style->stroke_kind = parent->stroke_kind;
 		style->stroke_url = parent->stroke_url;
+		style->stroke_url_fallback = parent->stroke_url_fallback;
 		break;
 	case CSS_PROP_FILL_OPACITY:
 		style->fill_opacity = parent->fill_opacity;
@@ -16073,8 +16115,9 @@ cascade_animation_ease(
 		if (declaration->property == CSS_PROP_ANIMATION_TIMING_FUNCTION && declaration->value.kind == CSS_VALUE_KEYWORD)
 			timing = declaration->value.keyword == 2 ? declaration->value.ident : NULL;
 	}
+	/* A script's animation (it has no name) eases linearly between keyframes that do not say otherwise; one of the style's eases. */
 	if (timing == NULL)
-		return css_timing_ease(share, NULL);
+		return animation->name == NULL ? share : css_timing_ease(share, NULL);
 	length = timing->length < sizeof(text) - 1U ? timing->length : sizeof(text) - 1U;
 	for (index = 0; index < length; index++)
 		text[index] = (char)vm_string_at(timing, index);
@@ -16962,6 +17005,8 @@ cascade_animation_length(
 		return &style->transform_origin[group - CSS_PROP_TRANSFORM_ORIGIN_X];
 	case CSS_PROP_FLEX_BASIS:
 		return &style->flex_basis;
+	case CSS_PROP_SHAPE_MARGIN:
+		return &style->shape_margin;
 	default:
 		return NULL;
 	}
@@ -17183,10 +17228,12 @@ cascade_color_add(
  */
 static void
 cascade_animation_compose(
+	struct css_engine *engine,
 	int group,
 	struct css_style *under,
 	struct css_style *value)
 {
+	const struct css_shape *shape;
 	struct css_length *length;
 	struct css_length *below;
 	float *pixels;
@@ -17230,6 +17277,29 @@ cascade_animation_compose(
 		    memcmp(under->rotate_own, value->rotate_own, 3U * sizeof(float)) != 0)
 			return;
 		value->rotate_own[3] += under->rotate_own[3];
+		return;
+	case CSS_PROP_CLIP_PATH:
+		/* A basic shape adds to one of the same kind; a reference does not add. */
+		if (under->clip_url == NULL && value->clip_url == NULL &&
+		    (shape = cascade_animation_shape(engine, under->clip_shape, value->clip_shape, 1.0f, 1)) != NULL)
+			value->clip_shape = shape;
+		return;
+	case CSS_PROP_SHAPE_OUTSIDE:
+		if ((shape = cascade_animation_shape(engine, under->shape_outside, value->shape_outside, 1.0f, 1)) != NULL)
+			value->shape_outside = shape;
+		return;
+	case CSS_PROP_CLIP:
+		/* rect()'s edges each add, when the edges that are auto are the same. */
+		if (!under->clip_rect || !value->clip_rect)
+			return;
+		for (index = 0; index < 4; index++) {
+			if ((under->clip_edges[index].unit == CSS_UNIT_AUTO) != (value->clip_edges[index].unit == CSS_UNIT_AUTO))
+				return;
+		}
+		for (index = 0; index < 4; index++) {
+			if (value->clip_edges[index].unit != CSS_UNIT_AUTO)
+				(void)cascade_length_add(&under->clip_edges[index], &value->clip_edges[index]);
+		}
 		return;
 	default:
 		break;
@@ -17312,17 +17382,35 @@ cascade_length_mix(
 	return 1;
 }
 
+/* Mixes two lengths of a basic shape at a share, or with add adds the first (the one under) to the second.  Returns 0 for others. */
+static int
+cascade_animation_shape_length(
+	const struct css_length *a,
+	const struct css_length *b,
+	float share,
+	int add,
+	int nonnegative,
+	struct css_length *out)
+{
+	if (!add)
+		return cascade_length_mix(a, b, share, nonnegative, out);
+	*out = *b;
+	return cascade_length_add(a, out);
+}
+
 /*
  * Mixes two basic shapes of the same kind and reference box at a share into a shape the engine keeps: each length of
  * circle(), ellipse(), inset() or polygon() (of as many vertices) mixed, the center from the start sides, a corner that is
- * not rounded zero.  NULL, for the nearer keyframe's, for a pair that does not mix (a radius keyword among them).
+ * not rounded zero.  With add, the first shape (the one under) is added to the second instead.  NULL, for the nearer
+ * keyframe's, for a pair that does not mix (a radius keyword among them).
  */
 static const struct css_shape *
 cascade_animation_shape(
 	struct css_engine *engine,
 	const struct css_shape *a,
 	const struct css_shape *b,
-	float share)
+	float share,
+	int add)
 {
 	struct css_shape shape;
 	struct css_length (*points)[2];
@@ -17344,7 +17432,7 @@ cascade_animation_shape(
 	case CSS_SHAPE_ELLIPSE:
 		for (axis = 0; axis < (a->kind == CSS_SHAPE_CIRCLE ? 1 : 2) && ok; axis++)
 			ok = a->radius_keyword[axis] == 0 && b->radius_keyword[axis] == 0 &&
-			    cascade_length_mix(&a->radius[axis], &b->radius[axis], share, 1, &shape.radius[axis]);
+			    cascade_animation_shape_length(&a->radius[axis], &b->radius[axis], share, add, 1, &shape.radius[axis]);
 		for (axis = 0; axis < 2 && ok; axis++) {
 			/* An offset from the end side is 100% less it. */
 			for (side = 0; side < 2; side++) {
@@ -17355,17 +17443,17 @@ cascade_animation_shape(
 				center[side].value = center[side].unit == CSS_UNIT_PX ? 100.0f : 100.0f - center[side].value;
 				center[side].unit = CSS_UNIT_PERCENT;
 			}
-			ok = cascade_length_mix(&center[0], &center[1], share, 0, &shape.at[axis]);
+			ok = cascade_animation_shape_length(&center[0], &center[1], share, add, 0, &shape.at[axis]);
 			shape.at_end[axis] = 0;
 		}
 		break;
 	case CSS_SHAPE_INSET:
 		shape.rounded = a->rounded || b->rounded;
 		for (side = 0; side < 4 && ok; side++) {
-			ok = cascade_length_mix(&a->inset[side], &b->inset[side], share, 0, &shape.inset[side]);
+			ok = cascade_animation_shape_length(&a->inset[side], &b->inset[side], share, add, 0, &shape.inset[side]);
 			for (axis = 0; axis < 2 && ok && shape.rounded; axis++)
-				ok = cascade_length_mix(a->rounded ? &a->round[side][axis] : &zero, b->rounded ? &b->round[side][axis] : &zero,
-				    share, 1, &shape.round[side][axis]);
+				ok = cascade_animation_shape_length(a->rounded ? &a->round[side][axis] : &zero, b->rounded ? &b->round[side][axis] : &zero,
+				    share, add, 1, &shape.round[side][axis]);
 		}
 		break;
 	case CSS_SHAPE_POLYGON:
@@ -17376,7 +17464,7 @@ cascade_animation_shape(
 			return NULL;
 		for (index = 0; index < a->point_count && ok; index++) {
 			for (axis = 0; axis < 2 && ok; axis++)
-				ok = cascade_length_mix(&a->points[index][axis], &b->points[index][axis], share, 0, &points[index][axis]);
+				ok = cascade_animation_shape_length(&a->points[index][axis], &b->points[index][axis], share, add, 0, &points[index][axis]);
 		}
 		shape.points = ok ? cascade_keep(engine, points, a->point_count * sizeof(*points)) : NULL;
 		free(points);
@@ -17403,6 +17491,7 @@ cascade_animation_mix(
 	float share,
 	struct css_style *style)
 {
+	struct css_length edges[4];
 	struct css_length *length;
 	struct css_length *a;
 	struct css_length *b;
@@ -17509,6 +17598,22 @@ cascade_animation_mix(
 		return cascade_animation_shadows(intern, from, to, share, style);
 	case CSS_PROP_TEXT_SHADOW:
 		return cascade_animation_text_shadow(from, to, share, style);
+	case CSS_PROP_CLIP:
+		/* rect()'s edges each mix; an edge that is auto only with auto, and rect() not with auto. */
+		if (!from->clip_rect || !to->clip_rect)
+			return 0;
+		for (index = 0; index < 4; index++) {
+			if (from->clip_edges[index].unit == CSS_UNIT_AUTO || to->clip_edges[index].unit == CSS_UNIT_AUTO) {
+				if (from->clip_edges[index].unit != to->clip_edges[index].unit)
+					return 0;
+				edges[index] = from->clip_edges[index];
+			} else if (!cascade_length_mix(&from->clip_edges[index], &to->clip_edges[index], share, 0, &edges[index])) {
+				return 0;
+			}
+		}
+		style->clip_rect = 1;
+		memcpy(style->clip_edges, edges, sizeof(style->clip_edges));
+		return 1;
 	case CSS_PROP_ROTATE_X:
 		turns_a = (from->transform_own & CSS_OWN_ROTATE) != 0;
 		turns_b = (to->transform_own & CSS_OWN_ROTATE) != 0;
@@ -17924,21 +18029,21 @@ cascade_animation_others(
 			if (from_frame != NULL) {
 				(void)cascade_animation_group_frame(engine, &work[0], parent, from_frame, group, 1);
 				if (cascade_animation_composite(animation, from_frame) != 0)
-					cascade_animation_compose(group, style, &work[0]);
+					cascade_animation_compose(engine, group, style, &work[0]);
 			}
 			if (to_frame != NULL) {
 				(void)cascade_animation_group_frame(engine, &work[1], parent, to_frame, group, 1);
 				if (cascade_animation_composite(animation, to_frame) != 0)
-					cascade_animation_compose(group, style, &work[1]);
+					cascade_animation_compose(engine, group, style, &work[1]);
 			}
 			/* A basic shape of clip-path or shape-outside mixes into one the engine keeps. */
 			if (group == CSS_PROP_CLIP_PATH && work[0].clip_url == NULL && work[1].clip_url == NULL &&
-			    (shape = cascade_animation_shape(engine, work[0].clip_shape, work[1].clip_shape, share)) != NULL) {
+			    (shape = cascade_animation_shape(engine, work[0].clip_shape, work[1].clip_shape, share, 0)) != NULL) {
 				style->clip_shape = shape;
 				style->clip_url = NULL;
 				continue;
 			}
-			if (group == CSS_PROP_SHAPE_OUTSIDE && (shape = cascade_animation_shape(engine, work[0].shape_outside, work[1].shape_outside, share)) != NULL) {
+			if (group == CSS_PROP_SHAPE_OUTSIDE && (shape = cascade_animation_shape(engine, work[0].shape_outside, work[1].shape_outside, share, 0)) != NULL) {
 				style->shape_outside = shape;
 				continue;
 			}
@@ -18657,7 +18762,8 @@ cascade_keyframes_resolved(
 
 /*
  * Applies the @keyframes animations of a style, each by the clock of the page's motions where it has them (the last of them over
- * the ones before it: each begins from the style the animations before it made).
+ * the ones before it: each begins from the style the animations before it made), then the animations a script gave the element
+ * (Element.animate), each as the keyframes of its sheet.
  */
 static void
 cascade_animation(
@@ -18667,15 +18773,19 @@ cascade_animation(
 	const struct css_style *parent,
 	int pseudo)
 {
-	const struct css_keyframes_rule *rules[CSS_ANIMATIONS];
-	const struct css_keyframes_rule *given[CSS_ANIMATIONS];
+	const struct css_keyframes_rule *rules[CSS_ANIMATIONS + CSS_SCRIPTED];
+	const struct css_keyframes_rule *given[CSS_ANIMATIONS + CSS_SCRIPTED];
+	struct css_animation animations[CSS_ANIMATIONS + CSS_SCRIPTED];
 	const struct vm_string *names[CSS_ANIMATIONS];
-	float progress[CSS_ANIMATIONS];
-	int got[CSS_ANIMATIONS];
-	struct css_animation animation;
+	float progress[CSS_ANIMATIONS + CSS_SCRIPTED];
+	int got[CSS_ANIMATIONS + CSS_SCRIPTED];
+	int clock_of[CSS_ANIMATIONS + CSS_SCRIPTED];
+	const struct css_sheet *sheet;
 	struct css_style *others;
 	struct wb_arena resolved;
 	int count;
+	int total;
+	int scripted;
 	int index;
 	int found;
 	int clocks;
@@ -18683,8 +18793,18 @@ cascade_animation(
 	int failed;
 	int side;
 
-	/* Only animations with a name. */
-	if (cascade_animation_suppressed || !css_style_animates(style))
+	/* The animations a script gave the element (Element.animate), which the page's motions keep. */
+	scripted = !cascade_animation_suppressed && pseudo == CSS_PSEUDO_ELEMENT_NONE && element != NULL && element->animation_scripted;
+	if (scripted && engine->work.ahead) {
+		/* Their clocks are the motions' to read: a lane gives the style up. */
+		cascade_stop(engine, CSS_STOP_CLOCK);
+		return;
+	}
+	if (scripted && engine->motions == NULL)
+		scripted = 0;
+
+	/* Only animations with a name, or the script's. */
+	if (cascade_animation_suppressed || (!css_style_animates(style) && !scripted))
 		return;
 
 	/*
@@ -18695,14 +18815,29 @@ cascade_animation(
 		return;
 
 	/* The last @keyframes rule of each name (an animation without one has no effect). */
-	count = css_animation_count(style);
+	count = css_style_animates(style) ? css_animation_count(style) : 0;
 	found = 0;
 	for (index = 0; index < count; index++) {
-		css_animation_at(style, index, &animation);
-		rules[index] = animation.name != NULL ? cascade_keyframes_rule(engine, animation.name) : NULL;
-		names[index] = rules[index] != NULL ? animation.name : NULL;
+		css_animation_at(style, index, &animations[index]);
+		rules[index] = animations[index].name != NULL ? cascade_keyframes_rule(engine, animations[index].name) : NULL;
+		names[index] = rules[index] != NULL ? animations[index].name : NULL;
+		clock_of[index] = index;
 		if (rules[index] != NULL)
 			found = 1;
+	}
+
+	/* Then the script's, over them, each with the first @keyframes rule of its sheet. */
+	total = count;
+	if (scripted) {
+		for (index = 0; index < css_motions_scripted_count(engine->motions, element) && total < CSS_ANIMATIONS + CSS_SCRIPTED; index++) {
+			sheet = css_motions_scripted_at(engine->motions, element, index, &animations[total]);
+			if (sheet == NULL || sheet->keyframe_count == 0U)
+				continue;
+			rules[total] = &sheet->keyframes[0];
+			clock_of[total] = CSS_ANIMATIONS + index;
+			total++;
+			found = 1;
+		}
 	}
 	if (!found)
 		return;
@@ -18714,6 +18849,8 @@ cascade_animation(
 		if (rules[index] != NULL)
 			rules[index] = cascade_keyframes_resolved(engine, style, rules[index], &resolved);
 	}
+	for (index = count; index < total; index++)
+		given[index] = rules[index];
 
 	/* The clocks the element has for the names. */
 	clocks = pseudo == CSS_PSEUDO_ELEMENT_NONE && element != NULL && engine->motions != NULL;
@@ -18729,21 +18866,22 @@ cascade_animation(
 	for (side = 0; side < 4; side++)
 		style->border_width[side] = style->border_width_cascaded[side];
 	style->outline_width = style->outline_width_cascaded;
-	for (index = 0; index < count; index++) {
+	for (index = 0; index < total; index++) {
 		got[index] = 0;
 		if (rules[index] == NULL)
 			continue;
-		css_animation_at(style, index, &animation);
-		got[index] = cascade_animation_one(engine, element, style, parent, &animation, index, rules[index], clocks, &progress[index]);
+		/* A script's animation has no effect without its clock. */
+		if (index >= count && !clocks)
+			continue;
+		got[index] = cascade_animation_one(engine, element, style, parent, &animations[index], clock_of[index], rules[index], clocks, &progress[index]);
 	}
 
 	/* The custom properties they show, which the cascade is computed again with (not in the pass of a link's visited color, which keeps the ordinary ones). */
 	if (!engine->work.anim_custom_again && !engine->work.visited_pass) {
-		for (index = 0; index < count; index++) {
+		for (index = 0; index < total; index++) {
 			if (!got[index])
 				continue;
-			css_animation_at(style, index, &animation);
-			cascade_animation_customs(engine, style, given[index], &animation, progress[index]);
+			cascade_animation_customs(engine, style, given[index], &animations[index], progress[index]);
 		}
 	}
 
@@ -18751,7 +18889,7 @@ cascade_animation(
 	others = NULL;
 	failed = 0;
 	for (pass = 0; !failed && pass < 2; pass++) {
-		for (index = 0; index < count; index++) {
+		for (index = 0; index < total; index++) {
 			if (!got[index] || !cascade_animation_has_others(rules[index]))
 				continue;
 			if (others == NULL)
@@ -18760,8 +18898,7 @@ cascade_animation(
 				failed = 1;
 				break;
 			}
-			css_animation_at(style, index, &animation);
-			cascade_animation_others(engine, style, parent, rules[index], &animation, others, progress[index], pass == 0);
+			cascade_animation_others(engine, style, parent, rules[index], &animations[index], others, progress[index], pass == 0);
 		}
 	}
 	free(others);
@@ -18770,7 +18907,7 @@ cascade_animation(
 	/* A side or an outline of no style has no width again. */
 	for (side = 0; side < 4; side++) {
 		style->border_width_cascaded[side] = style->border_width[side];
-		if (style->border_style[side] == CSS_BORDER_NONE)
+		if (style->border_style[side] == CSS_BORDER_NONE || style->border_style[side] == CSS_BORDER_HIDDEN)
 			style->border_width[side] = 0;
 	}
 	style->outline_width_cascaded = style->outline_width;
