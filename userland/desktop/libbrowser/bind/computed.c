@@ -3178,6 +3178,33 @@ computed_hash_color(
 	return hash;
 }
 
+/* Mixes a list of shadows into a hash, each one's color as it may be currentcolor (kept as the keyword, or bit n of current for the n-th). */
+static uint64_t
+computed_hash_shadows(
+	uint64_t hash,
+	const struct css_shadow *shadows,
+	int count,
+	unsigned current)
+{
+	const struct css_shadow *shadow;
+	int index;
+
+	if (shadows == NULL || count < 0)
+		count = 0;
+	hash = computed_hash_bytes(hash, &count, sizeof(count));
+	for (index = 0; index < count; index++) {
+		shadow = &shadows[index];
+		hash = computed_hash_bytes(hash, &shadow->x, sizeof(shadow->x));
+		hash = computed_hash_bytes(hash, &shadow->y, sizeof(shadow->y));
+		hash = computed_hash_bytes(hash, &shadow->blur, sizeof(shadow->blur));
+		hash = computed_hash_bytes(hash, &shadow->spread, sizeof(shadow->spread));
+		hash = computed_hash_bytes(hash, &shadow->inset, sizeof(shadow->inset));
+		hash = computed_hash_color(hash, shadow->color, shadow->color == CSS_CURRENT_COLOR ||
+		    (index < CSS_SHADOWS && (current & (1U << index)) != 0U));
+	}
+	return hash;
+}
+
 /*
  * Hashes the style's fields a property of the ones a transition most often names (and the ones of numbers "all" stands for) is made
  * of; returns 0 for any other property (its text is hashed then).  The hash is of the computed value, as the text of it would be.
@@ -3298,6 +3325,12 @@ computed_hash_fields(
 			break;
 		case COMPUTED_VISIBILITY:
 			value = computed_hash_bytes(value, &style->visibility, sizeof(style->visibility));
+			break;
+		case COMPUTED_BOX_SHADOW:
+			value = computed_hash_shadows(value, style->shadows, style->shadow_count, style->current_shadows);
+			break;
+		case COMPUTED_TEXT_SHADOW:
+			value = computed_hash_shadows(value, style->text_shadows, style->text_shadow_count, 0U);
 			break;
 		case COMPUTED_TRANSFORM:
 			value = computed_hash_bytes(value, &style->transform_set, sizeof(style->transform_set));
@@ -6299,7 +6332,7 @@ computed_text_shadow(
 		if (index != 0)
 			error = computed_ascii(", ", out);
 		if (error == 0)
-			error = computed_keyed_color(shadow->color == CSS_CURRENT_COLOR ? style->color : shadow->color, shadow->color == CSS_CURRENT_COLOR, out);
+			error = computed_color(shadow->color == CSS_CURRENT_COLOR ? style->color : shadow->color, out);
 		if (error == 0)
 			error = computed_ascii(" ", out);
 		if (error == 0)
@@ -6343,7 +6376,7 @@ computed_box_shadow(
 
 		/* The color, then the offsets, the blur (never negative) and the spread. */
 		if (error == 0)
-			error = computed_keyed_color(shadow->color, index < CSS_SHADOWS && (style->current_shadows & (1U << index)) != 0U, out);
+			error = computed_color(shadow->color, out);
 		if (error == 0)
 			error = computed_ascii(" ", out);
 		if (error == 0)

@@ -2677,7 +2677,7 @@ page_animations_walk(
 #define PAGE_TRANSITION_ENTRIES	64U
 #define PAGE_TRANSITION_SLOTS	64U
 #define PAGE_TRANSITION_PROBES	4U
-#define PAGE_TRANSITION_ALL	40U
+#define PAGE_TRANSITION_ALL	49U
 
 /*
  * One property of a transition: its name (the engine's table has it), its number (bind_computed_property's), the channel of the
@@ -2777,16 +2777,14 @@ static struct page_transition_cache *
 page_transition_cache_of(
 	struct page *page)
 {
-	/*
-	 * The values that may be currentcolor (the border colors, the outline's color, the shadows and the filters) are not among them:
-	 * the style has them as the color, so a new color would start their transitions too.
-	 */
+	/* The ones that may be currentcolor are among them: their keys tell the keyword from the color, so a new color starts none of theirs. */
 	static const char *const everything[PAGE_TRANSITION_ALL] = {
 		"opacity", "transform", "color", "background-color", "visibility", "width", "height", "top", "right", "bottom", "left",
 		"margin-top", "margin-right", "margin-bottom", "margin-left", "padding-top", "padding-right", "padding-bottom", "padding-left",
 		"min-width", "max-width", "min-height", "max-height", "translate", "scale", "rotate", "font-size", "font-weight", "line-height",
 		"letter-spacing", "text-indent", "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
-		"outline-width", "outline-offset", "z-index", "row-gap", "column-gap"
+		"outline-width", "outline-offset", "z-index", "row-gap", "column-gap", "border-top-color", "border-right-color",
+		"border-bottom-color", "border-left-color", "outline-color", "box-shadow", "text-shadow", "filter", "text-decoration-color"
 	};
 	struct page_transition_cache *cache;
 	const char *name;
