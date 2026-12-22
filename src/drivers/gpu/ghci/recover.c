@@ -1356,6 +1356,9 @@ core_reset(
 	 * The GPU reaches only the driver's memory now: what the lost device
 	 * kept goes back.  The reset does not stop the display, which may
 	 * still read what it kept: that stays until it is seen to turn.
+	 *
+	 * Procedure referenced: GHCI 1.0 (section 10, CTRL.RESET leaves the
+	 * display's scan-out running; section 13.2, the lifecycle table).
 	 */
 	ghci_memory_release_quarantine(device, 0U);
 	mutex_unlock(&device->cp_lock);

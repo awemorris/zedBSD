@@ -245,6 +245,10 @@ poll_instead(
  * Returns 0, or EBUSY when the interrupt could not be let go (a handler
  * may still run): the memory is then kept and the caller keeps the
  * device; a later call tries again.
+ *
+ * Procedure referenced: GHCI 1.0 (section 3.3, CTRL.RUN reads 0 while the
+ * processor is IDLE; section 5, IDLE takes no CTRL.HALT; section 10, a
+ * CTRL.RESET does not stop the display's scan-out).
  */
 int
 ghci_cp_stop(
@@ -1299,7 +1303,6 @@ release_memory(
 	int master_off)
 {
 	uint32_t turned;
-
 	int error;
 
 	/* Each run, if it was taken; one that cannot be given back is kept in the quarantine. */

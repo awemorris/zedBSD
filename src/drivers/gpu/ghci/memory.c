@@ -240,8 +240,11 @@ ghci_memory_free(
 }
 
 /*
- * Keeps a run the GPU of a lost device may still reach until bus
- * mastering is off.  The caller holds the device's lock or owns the
+ * Keeps a run nothing may give back yet: one the GPU of a lost device
+ * may still reach (until the GPU is reset or bus mastering is off), one
+ * a display may still read (scan_unsure, until that display is seen to
+ * turn or bus mastering is off), or one whose free failed (until a later
+ * release tries again).  The caller holds the device's lock or owns the
  * device alone.
  */
 void
@@ -263,10 +266,12 @@ ghci_memory_quarantine(
  * The caller says what stopped: turned has the bits of the displays seen
  * to turn (GHCI_DISPLAYS_ALL once bus mastering is off), which no run
  * waits for any longer.  A run a display of another bit may still read
- * stays, and so does one the GPU was given while the device is lost (it
- * goes once the GPU is reset or stopped), and one whose free fails (the
- * next call tries again).  The caller holds the device's lock or owns the
- * device alone.
+ * stays, and so does one whose free fails (the next call tries again).
+ * While the device is lost nothing goes back at all, only the bits are
+ * dropped: page tables, map records and the like join the quarantine on
+ * a lost device without being marked reached, and the GPU may still
+ * reach them until it is reset or stopped.  The caller holds the
+ * device's lock or owns the device alone.
  */
 void
 ghci_memory_release_quarantine(
@@ -295,9 +300,9 @@ ghci_memory_release_quarantine(
 		/* The displays seen to turn read it no more. */
 		allocation->scan_unsure &= ~turned;
 
-		/* Free only when no display may read it and a lost GPU cannot reach it. */
+		/* Free only when no display may read it and the device is not lost. */
 		error = EBUSY;
-		if (allocation->scan_unsure == 0U && !(state == GHCI_STATE_LOST && allocation->reached))
+		if (allocation->scan_unsure == 0U && state != GHCI_STATE_LOST)
 			error = ghci_memory_free(device, allocation);
 		if (error == 0)
 			continue;

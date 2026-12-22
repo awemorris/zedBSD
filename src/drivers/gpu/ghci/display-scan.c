@@ -322,6 +322,8 @@ ghci_display_start(
 	unsigned long irq;
 	uint32_t count;
 	int has_display;
+	int unsure;
+	int stop_error;
 	int error;
 
 	/* A device without CAP_DISP has no display. */
@@ -372,9 +374,18 @@ ghci_display_start(
 	/* The modes. */
 	error = modes_read(device);
 	if (error != 0) {
+		/*
+		 * The page goes back as safe only when the query completed (no
+		 * usable mode) and the event ring stopped; a query that did not
+		 * complete may still write its answer, and a running event ring
+		 * its records.
+		 */
 		start_log(device, "mode query", error);
-		(void)events_stop(device);
-		scan_give_back(device, display->page, 0);
+		unsure = 1;
+		stop_error = events_stop(device);
+		if (stop_error == 0 && error == ENOTSUP)
+			unsure = 0;
+		scan_give_back(device, display->page, unsure);
 		display->page = NULL;
 		return 0;
 	}
@@ -3962,6 +3973,15 @@ idle_frame_take(
  * Lets go of the display's hold on memory of its own; NULL is nothing.
  * unsure marks it first so that it goes to the quarantine, as the
  * display may still read or write it.
+ *
+ * The mark is the display's bit, which the display's next turn (a dark
+ * command's completion) clears.  That is right for what the display
+ * scans, but not for its page: the event ring, the completions and the
+ * flip records go on being written after a dark command, until the event
+ * ring is stopped.  No turn can follow a page given back here today (a
+ * failed start leaves the display absent, and the detach flushes before
+ * it gives its buffers back); a display that starts again, or a second
+ * display, must give the page a mark that no turn clears.
  */
 static void
 scan_give_back(
