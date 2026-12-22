@@ -1097,6 +1097,57 @@ struct css_background_layer {
 	struct css_length size[2];
 };
 
+/* How many animations a style keeps (the entries of animation-name past this are left out). */
+#define CSS_ANIMATIONS	8
+
+/* The lists of the animations (each longhand that lists a value for every animation has one). */
+enum {
+	CSS_ANIM_LIST_NAME,
+	CSS_ANIM_LIST_DURATION,
+	CSS_ANIM_LIST_DELAY,
+	CSS_ANIM_LIST_PLAY_STATE,
+	CSS_ANIM_LIST_TIMING,
+	CSS_ANIM_LIST_ITERATIONS,
+	CSS_ANIM_LIST_DIRECTION,
+	CSS_ANIM_LISTS
+};
+
+/*
+ * The animations of a multiple animation-name, with the lists they come
+ * from.
+ *
+ * A style keeps the first entry of every list in its own animation_*
+ * fields, and points at one of these only when some list has more than one
+ * entry.  The structure is kept once for each different content by the
+ * engine, so two styles with the same lists share it and a byte comparison
+ * of the styles stays right.  Every slot past a list's count is zero, and
+ * slot 0 holds the same value as the style's field.
+ */
+struct css_animation_more {
+	/* How many entries each list has (at least one). */
+	int count[CSS_ANIM_LISTS];
+	struct vm_string *name[CSS_ANIMATIONS];
+	float duration[CSS_ANIMATIONS];
+	float delay[CSS_ANIMATIONS];
+	int paused[CSS_ANIMATIONS];
+	struct vm_string *timing[CSS_ANIMATIONS];
+	float iterations[CSS_ANIMATIONS];
+	int direction[CSS_ANIMATIONS];
+};
+
+/* One animation of a style with every list resolved to the entry that belongs to it. */
+struct css_animation {
+	struct vm_string *name;
+	float duration;
+	float delay;
+	int paused;
+	struct vm_string *timing;
+	float iterations;
+	int direction;
+	int forwards;
+	int backwards;
+};
+
 /* How a border image's edge or middle tiles fill their area, along one axis. */
 enum css_border_image_repeat {
 	CSS_BORDER_IMAGE_STRETCH,
@@ -1209,6 +1260,8 @@ struct css_style {
 	struct vm_string *transition_behavior;
 	struct vm_string *animation_fill_mode;
 	struct vm_string *animation_composition;
+	/* The animations past the first of a multiple animation-name (NULL when every list has one entry). */
+	const struct css_animation_more *animation_more;
 	/* mix-blend-mode: 0 normal, 1 plus-lighter, 2 and up the other blend modes (css_blend_names). */
 	int mix_blend_mode;
 	/* zoom: the factor the element's own declaration gives (1 for normal), and the product of it and its ancestors' that scales its lengths. */
@@ -1814,10 +1867,12 @@ int css_motions_moved(const struct css_motions *motions, const struct dom_elemen
 int css_motions_cascade_style(const struct css_motions *motions, const struct dom_element *element, const struct css_style *shown, struct css_style *out);
 /* Forgets the elements a test says are not shown, the transitions and animations they have ended. */
 void css_motions_forget_unshown(struct css_motions *motions, int (*shown)(void *context, const struct dom_element *element), void *context);
-/* The progress (0 to 1) an element's animation has by the clock; 0 when it has no effect now. */
-int css_motions_animation_progress(struct css_motions *motions, struct dom_element *element, const struct css_style *style, float *progress);
+/* Gives an element the clocks of the animations its style asks for (the names of its animation-name in order; NULL for one with no animation to run). */
+int css_motions_animation_names(struct css_motions *motions, struct dom_element *element, const struct vm_string *const *names, int count);
+/* The progress (0 to 1) an element's animation (the index of its name) has by the clock; 0 when it has no effect now. */
+int css_motions_animation_progress(struct css_motions *motions, struct dom_element *element, int index, const struct css_animation *animation, float *progress);
 /* What an element's animation gives the style being computed: the channels (a bit each) it gives a value, and whether its values change over time. */
-void css_motions_animation_apply(struct css_motions *motions, const struct dom_element *element, int mask, int moves);
+void css_motions_animation_apply(struct css_motions *motions, const struct dom_element *element, int index, int mask, int moves);
 /* Mixes a channel's value in two styles into a style; ENOMEM leaves it as it was. */
 int css_motion_style_mix(int channel, const struct css_style *a, const struct css_style *b, float t, struct css_intern *intern, struct css_style *out);
 /* Whether a channel has the same value in two styles. */
@@ -1857,6 +1912,12 @@ int css_style_contains_fixed(const struct css_style *style, int root);
 int css_background_layer_count(const struct css_style *style);
 /* Resolves the entries of a style's background lists that belong to a layer (a list shorter than the layers repeats). */
 void css_background_layer(const struct css_style *style, int index, struct css_background_layer *layer);
+/* How many animations a style has: the entries of its animation-name list (at least one), cut at CSS_ANIMATIONS. */
+int css_animation_count(const struct css_style *style);
+/* Resolves the entries of a style's animation lists that belong to one animation (a list shorter than the names repeats). */
+void css_animation_at(const struct css_style *style, int index, struct css_animation *out);
+/* Whether some animation of a style has a name (is not none). */
+int css_style_animates(const struct css_style *style);
 /* Resolves a style's border image: the initial values when it has none. */
 void css_border_image_get(const struct css_style *style, struct css_border_image *out);
 int css_custom_value(const struct css_style *style, const struct vm_string *name, struct wb_units *out, int *found);

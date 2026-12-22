@@ -303,6 +303,9 @@ struct css_engine {
 	 */
 	struct css_background_more bg_work;
 	int bg_pending;
+	/* The same for the lists of the animations (anim_pending). */
+	struct css_animation_more anim_work;
+	int anim_pending;
 	struct wb_vector kept_names;
 	int pseudo_wanted;
 	int pseudo_seen;
@@ -732,6 +735,10 @@ static struct css_background_more *cascade_background_work(struct css_engine *en
 static void cascade_background_flush(struct css_engine *engine, struct css_style *style);
 static void cascade_background_copy(struct css_background_more *to, int to_slot, const struct css_background_more *from, int from_slot, int property);
 static int cascade_background_list(int property);
+static void cascade_animation_item(struct css_style *style, int property, const struct css_value *value);
+static void cascade_animation_list_apply(struct css_engine *engine, struct css_style *style, int property, const struct css_value *value);
+static void cascade_animation_inherit(struct css_engine *engine, struct css_style *style, const struct css_style *parent, int property);
+static void cascade_animation_flush(struct css_engine *engine, struct css_style *style);
 static void cascade_try_styles(struct css_engine *engine, struct css_style *style, const struct css_style *parent);
 static void cascade_animation(struct css_engine *engine, struct dom_element *element, struct css_style *style, const struct css_style *parent, int pseudo);
 
@@ -2199,6 +2206,7 @@ css_engine_apply_text(
 		for (index = 0; index < count; index++)
 			cascade_apply(engine, style, parent, &declarations[index]);
 		cascade_background_flush(engine, style);
+		cascade_animation_flush(engine, style);
 	}
 	wb_arena_release(&arena);
 	wb_units_release(&units);
@@ -2449,6 +2457,7 @@ cascade_compute(
 	/* Starts from the initial values, with the inherited ones from the parent. */
 	css_initial_style(style);
 	engine->bg_pending = 0;
+	engine->anim_pending = 0;
 
 	/* A view transition group begins with the UA's transform, which the author's rules may replace. */
 	if (pseudo == CSS_PSEUDO_ELEMENT_VT_GROUP && engine->vt_names) {
@@ -2655,6 +2664,7 @@ cascade_compute(
 
 	/* The style keeps the background layers the declarations made. */
 	cascade_background_flush(engine, style);
+	cascade_animation_flush(engine, style);
 
 	/* The lists are no longer needed. */
 	wb_vector_release(&list);
@@ -2953,6 +2963,7 @@ css_initial_style(
 	style->background_color = 0;
 	style->background_image = NULL;
 	style->background_more = NULL;
+	style->animation_more = NULL;
 	style->background_density = 1.0f;
 	style->background_repeat = CSS_REPEAT_BOTH;
 	style->background_attachment = CSS_BACKGROUND_SCROLL;
@@ -10199,28 +10210,17 @@ cascade_apply(
 		style->zoom = value->number;
 		break;
 	case CSS_PROP_ANIMATION_NAME:
-		style->animation_name = value->keyword == 2 ? value->ident : NULL;
-		break;
 	case CSS_PROP_ANIMATION_DURATION:
-		style->animation_duration = value->number;
-		break;
 	case CSS_PROP_ANIMATION_DELAY:
-		style->animation_delay = value->number;
-		break;
 	case CSS_PROP_ANIMATION_PLAY_STATE:
-		style->animation_paused = value->keyword == 1;
-		break;
 	case CSS_PROP_ANIMATION_TIMING_FUNCTION:
-		style->animation_timing = value->keyword == 2 ? value->ident : NULL;
+	case CSS_PROP_ANIMATION_ITERATION_COUNT:
+	case CSS_PROP_ANIMATION_DIRECTION:
+		/* Each of these has a value for every animation. */
+		cascade_animation_list_apply(engine, style, property, value);
 		break;
 	case CSS_PROP_MIX_BLEND_MODE:
 		style->mix_blend_mode = value->keyword;
-		break;
-	case CSS_PROP_ANIMATION_ITERATION_COUNT:
-		style->animation_iterations = value->number;
-		break;
-	case CSS_PROP_ANIMATION_DIRECTION:
-		style->animation_direction = value->keyword;
 		break;
 	case CSS_PROP_ISOLATION:
 		style->isolation = value->keyword;
@@ -11177,27 +11177,34 @@ cascade_inherit(
 		break;
 	case CSS_PROP_ANIMATION_NAME:
 		style->animation_name = parent->animation_name;
+		cascade_animation_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_ANIMATION_DURATION:
 		style->animation_duration = parent->animation_duration;
+		cascade_animation_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_ANIMATION_DELAY:
 		style->animation_delay = parent->animation_delay;
+		cascade_animation_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_ANIMATION_PLAY_STATE:
 		style->animation_paused = parent->animation_paused;
+		cascade_animation_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_ANIMATION_TIMING_FUNCTION:
 		style->animation_timing = parent->animation_timing;
+		cascade_animation_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_MIX_BLEND_MODE:
 		style->mix_blend_mode = parent->mix_blend_mode;
 		break;
 	case CSS_PROP_ANIMATION_ITERATION_COUNT:
 		style->animation_iterations = parent->animation_iterations;
+		cascade_animation_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_ANIMATION_DIRECTION:
 		style->animation_direction = parent->animation_direction;
+		cascade_animation_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_ISOLATION:
 		style->isolation = parent->isolation;
@@ -11974,45 +11981,37 @@ css_compute_forbid(
 /*
  * The progress through the keyframes (0 to 1) at which an animation is shown without a clock: a finite running one
  * as ended, a paused one at the start of the page's time (a running infinite one has none), with its iterations and direction.  Returns 0
- * when it has no effect there (it does not fill that way).  The fill is the first item of animation-fill-mode.
+ * when it has no effect there (it does not fill that way).
  */
 static int
 cascade_animation_settled(
-	const struct css_style *style,
+	const struct css_animation *animation,
 	float *progress)
 {
-	const struct vm_string *fill;
 	float at;
 	long whole;
-	int forwards;
-	int backwards;
 	int reverse;
 
-	/* The keywords are matched without case: a longhand keeps the case it was written in. */
-	fill = style->animation_fill_mode;
-	backwards = fill != NULL && (vm_string_at(fill, 0) | 0x20) == 'b';
-	forwards = fill != NULL &&
-	    ((vm_string_at(fill, 0) | 0x20) == 'f' || (backwards && (vm_string_at(fill, 1) | 0x20) == 'o'));
-	at = style->animation_duration > 0.0f ? -style->animation_delay / style->animation_duration : 0.0f;
+	at = animation->duration > 0.0f ? -animation->delay / animation->duration : 0.0f;
 	/* A running infinite one has no settled place without a clock: its start may hide what it blinks. */
-	if (style->animation_iterations < 0.0f && !style->animation_paused)
+	if (animation->iterations < 0.0f && !animation->paused)
 		return 0;
-	if (style->animation_iterations >= 0.0f && (!style->animation_paused || at >= style->animation_iterations)) {
+	if (animation->iterations >= 0.0f && (!animation->paused || at >= animation->iterations)) {
 		/* Ended: the end of the last iteration, or where a fractional count stops. */
-		if (!forwards)
+		if (!animation->forwards)
 			return 0;
-		at = style->animation_iterations;
+		at = animation->iterations;
 		whole = (long)at;
 		at -= (float)whole;
 		if (at == 0.0f && whole > 0) {
 			at = 1.0f;
 			whole--;
 		}
-	} else if (style->animation_duration <= 0.0f) {
+	} else if (animation->duration <= 0.0f) {
 		return 0;
 	} else if (at < 0.0f) {
 		/* Before its delay. */
-		if (!backwards)
+		if (!animation->backwards)
 			return 0;
 		at = 0.0f;
 		whole = 0;
@@ -12020,8 +12019,8 @@ cascade_animation_settled(
 		whole = (long)at;
 		at -= (float)whole;
 	}
-	reverse = style->animation_direction == 1 || (style->animation_direction == 2 && (whole & 1) != 0) ||
-	    (style->animation_direction == 3 && (whole & 1) == 0);
+	reverse = animation->direction == 1 || (animation->direction == 2 && (whole & 1) != 0) ||
+	    (animation->direction == 3 && (whole & 1) == 0);
 	*progress = reverse ? 1.0f - at : at;
 	return 1;
 }
@@ -12032,7 +12031,7 @@ cascade_animation_settled(
  */
 static float
 cascade_animation_ease(
-	const struct css_style *style,
+	const struct css_animation *animation,
 	const struct css_keyframe *frame,
 	float share)
 {
@@ -12042,7 +12041,7 @@ cascade_animation_ease(
 	size_t index;
 	size_t length;
 
-	timing = style->animation_timing;
+	timing = animation->timing;
 	for (index = 0; frame != NULL && index < frame->declaration_count; index++) {
 		declaration = &frame->declarations[index];
 		if (declaration->property == CSS_PROP_ANIMATION_TIMING_FUNCTION && declaration->value.kind == CSS_VALUE_KEYWORD)
@@ -12064,6 +12063,7 @@ cascade_animation_opacity(
 	struct css_style *style,
 	const struct css_style *parent,
 	const struct css_keyframes_rule *rule,
+	const struct css_animation *animation,
 	struct css_style *scratch,
 	float progress)
 {
@@ -12101,7 +12101,7 @@ cascade_animation_opacity(
 		}
 	}
 	share = to_offset > from_offset ? (progress - from_offset) / (to_offset - from_offset) : 0.0f;
-	share = cascade_animation_ease(style, from_frame, share);
+	share = cascade_animation_ease(animation, from_frame, share);
 	style->opacity = from + (to - from) * share;
 	if (style->opacity < 0.0f)
 		style->opacity = 0.0f;
@@ -12231,6 +12231,7 @@ cascade_animation_motion(
 	struct css_style *style,
 	const struct css_style *parent,
 	const struct css_keyframes_rule *rule,
+	const struct css_animation *animation,
 	struct css_style *work,
 	struct css_style *scratch,
 	int channel,
@@ -12322,7 +12323,7 @@ cascade_animation_motion(
 			share = 0.0f;
 		if (share > 1.0f)
 			share = 1.0f;
-		share = cascade_animation_ease(style, from_frame, share);
+		share = cascade_animation_ease(animation, from_frame, share);
 
 		/* With no memory for the shared value the style keeps its own. */
 		(void)css_motion_style_mix(channel, from, to, share, engine->intern, style);
@@ -12351,10 +12352,10 @@ cascade_animation_paints(
 }
 
 /*
- * Applies the opacity and the transform, translate and scale an @keyframes animation gives by the page's clock (the table of the
- * element's motions keeps when the animation began), and tells the table whether the page is to go on asking for frames.  *got gets
- * whether the animation has an effect now and *progress where it is (for the properties the caller mixes).  Returns 0, changing
- * nothing, when it could not (no memory).
+ * Applies the opacity and the transform, translate and scale an @keyframes animation (the index of its name) gives by the page's
+ * clock (the table of the element's motions keeps when the animation began), and tells the table whether the page is to go on asking
+ * for frames.  *got gets whether the animation has an effect now and *progress where it is (for the properties the caller mixes).
+ * Returns 0, changing nothing, when it could not (no memory).
  */
 static int
 cascade_animation_clocked(
@@ -12363,6 +12364,8 @@ cascade_animation_clocked(
 	struct css_style *style,
 	const struct css_style *parent,
 	const struct css_keyframes_rule *rule,
+	const struct css_animation *animation,
+	int index,
 	struct css_style *scratch,
 	float *progress,
 	int *got)
@@ -12380,40 +12383,65 @@ cascade_animation_clocked(
 	work = malloc(3U * sizeof(*work));
 	if (work == NULL)
 		return 0;
-	*got = css_motions_animation_progress(engine->motions, element, style, progress);
+	*got = css_motions_animation_progress(engine->motions, element, index, animation, progress);
 
 	/* Whether the opacity moves is read from the style before the keyframes change it. */
-	(void)cascade_animation_motion(engine, style, parent, rule, work, scratch, -1, 0, 0.0f, &moves);
+	(void)cascade_animation_motion(engine, style, parent, rule, animation, work, scratch, -1, 0, 0.0f, &moves);
 	moves |= cascade_animation_paints(rule);
 	mask = 0;
 	for (channel = 0; channel < CSS_MOTION_CHANNELS; channel++) {
-		if (cascade_animation_motion(engine, style, parent, rule, work, scratch, channel, *got, *progress, &more) && *got)
+		if (cascade_animation_motion(engine, style, parent, rule, animation, work, scratch, channel, *got, *progress, &more) && *got)
 			mask |= 1 << channel;
 		moves |= more;
 	}
 	if (*got)
-		cascade_animation_opacity(engine, style, parent, rule, scratch, *progress);
-	css_motions_animation_apply(engine->motions, element, mask, moves);
+		cascade_animation_opacity(engine, style, parent, rule, animation, scratch, *progress);
+	css_motions_animation_apply(engine->motions, element, index, mask, moves);
 	free(work);
 	return 1;
 }
 
+/* The last @keyframes rule of a name (NULL when there is none). */
+static const struct css_keyframes_rule *
+cascade_keyframes_rule(
+	const struct css_engine *engine,
+	const struct vm_string *name)
+{
+	const struct cascade_sheet *sheets;
+	const struct css_keyframes_rule *rule;
+	size_t index;
+	size_t at;
+
+	rule = NULL;
+	sheets = engine->sheets.items;
+	for (index = 0; index < engine->sheets.count; index++) {
+		if (sheets[index].sheet == NULL)
+			continue;
+		for (at = 0; at < sheets[index].sheet->keyframe_count; at++) {
+			if (vm_string_equal(sheets[index].sheet->keyframes[at].name, name))
+				rule = &sheets[index].sheet->keyframes[at];
+		}
+	}
+	return rule;
+}
+
 /*
- * Applies an @keyframes animation: its opacity, transform, translate and scale by the clock of the page's motions (where it
- * has them; else its opacity where the animation is shown without a clock), and its backdrop-filter, filter and grid tracks at the
- * same progress, mixed between the keyframes around it by the timing function of the keyframe before it, the style's own value
- * standing in for a missing 0% or 100%.  Other properties of the keyframes are not applied.
+ * Applies an @keyframes animation (the index of its name): its opacity, transform, translate and scale by the clock of the page's
+ * motions (where it has them; else its opacity where the animation is shown without a clock), and its backdrop-filter, filter and
+ * grid tracks at the same progress, mixed between the keyframes around it by the timing function of the keyframe before it, the
+ * style's own value standing in for a missing 0% or 100%.  Other properties of the keyframes are not applied.
  */
 static void
-cascade_animation(
+cascade_animation_one(
 	struct css_engine *engine,
 	struct dom_element *element,
 	struct css_style *style,
 	const struct css_style *parent,
-	int pseudo)
+	const struct css_animation *animation,
+	int index_of,
+	const struct css_keyframes_rule *rule,
+	int clocks)
 {
-	const struct cascade_sheet *sheets;
-	const struct css_keyframes_rule *rule;
 	const struct css_keyframe *frame;
 	const struct css_keyframe *from_frame;
 	struct css_style *scratch;
@@ -12427,7 +12455,6 @@ cascade_animation(
 	float progress;
 	float share;
 	size_t index;
-	size_t at;
 	size_t declaration;
 	int from_count;
 	int to_count;
@@ -12452,34 +12479,16 @@ cascade_animation(
 	int clocked;
 	int got;
 
-	/* Only an animation with a name. */
-	if (cascade_animation_suppressed || style->animation_name == NULL)
-		return;
-
-	/* The last @keyframes rule of the name. */
-	rule = NULL;
-	sheets = engine->sheets.items;
-	for (index = 0; index < engine->sheets.count; index++) {
-		if (sheets[index].sheet == NULL)
-			continue;
-		for (at = 0; at < sheets[index].sheet->keyframe_count; at++) {
-			if (vm_string_equal(sheets[index].sheet->keyframes[at].name, style->animation_name))
-				rule = &sheets[index].sheet->keyframes[at];
-		}
-	}
-	if (rule == NULL)
-		return;
 	scratch = malloc(sizeof(*scratch));
 	if (scratch == NULL)
 		return;
 	got = 0;
 	progress = 0.0f;
-	clocked = pseudo == CSS_PSEUDO_ELEMENT_NONE && element != NULL && engine->motions != NULL &&
-	    cascade_animation_clocked(engine, element, style, parent, rule, scratch, &progress, &got);
+	clocked = clocks && cascade_animation_clocked(engine, element, style, parent, rule, animation, index_of, scratch, &progress, &got);
 	if (!clocked) {
-		got = cascade_animation_settled(style, &progress);
+		got = cascade_animation_settled(animation, &progress);
 		if (got)
-			cascade_animation_opacity(engine, style, parent, rule, scratch, progress);
+			cascade_animation_opacity(engine, style, parent, rule, animation, scratch, progress);
 	}
 
 	/* The filters and tracks only of an animation with an effect now. */
@@ -12529,7 +12538,7 @@ cascade_animation(
 			continue;
 		/* An easing that overshoots is held to the ends: past them a filter's amount or a track's size may have no value (a negative blur). */
 		share = to_offset > from_offset ? (progress - from_offset) / (to_offset - from_offset) : 0.0f;
-		share = cascade_animation_ease(style, from_frame, share);
+		share = cascade_animation_ease(animation, from_frame, share);
 		if (share < 0.0f)
 			share = 0.0f;
 		if (share > 1.0f)
@@ -12591,7 +12600,7 @@ cascade_animation(
 			continue;
 		/* An easing that overshoots is held to the ends: past them a filter's amount or a track's size may have no value (a negative blur). */
 		share = to_offset > from_offset ? (progress - from_offset) / (to_offset - from_offset) : 0.0f;
-		share = cascade_animation_ease(style, from_frame, share);
+		share = cascade_animation_ease(animation, from_frame, share);
 		if (share < 0.0f)
 			share = 0.0f;
 		if (share > 1.0f)
@@ -12650,6 +12659,55 @@ cascade_animation(
 		}
 	}
 	free(scratch);
+}
+
+/*
+ * Applies the @keyframes animations of a style, each by the clock of the page's motions where it has them (the last of them over
+ * the ones before it: each begins from the style the animations before it made).
+ */
+static void
+cascade_animation(
+	struct css_engine *engine,
+	struct dom_element *element,
+	struct css_style *style,
+	const struct css_style *parent,
+	int pseudo)
+{
+	const struct css_keyframes_rule *rules[CSS_ANIMATIONS];
+	const struct vm_string *names[CSS_ANIMATIONS];
+	struct css_animation animation;
+	int count;
+	int index;
+	int found;
+	int clocks;
+
+	/* Only animations with a name. */
+	if (cascade_animation_suppressed || !css_style_animates(style))
+		return;
+
+	/* The last @keyframes rule of each name (an animation without one has no effect). */
+	count = css_animation_count(style);
+	found = 0;
+	for (index = 0; index < count; index++) {
+		css_animation_at(style, index, &animation);
+		rules[index] = animation.name != NULL ? cascade_keyframes_rule(engine, animation.name) : NULL;
+		names[index] = rules[index] != NULL ? animation.name : NULL;
+		if (rules[index] != NULL)
+			found = 1;
+	}
+	if (!found)
+		return;
+
+	/* The clocks the element has for the names. */
+	clocks = pseudo == CSS_PSEUDO_ELEMENT_NONE && element != NULL && engine->motions != NULL;
+	if (clocks && !engine->visited_pass && css_motions_animation_names(engine->motions, element, names, count) != 0)
+		clocks = 0;
+	for (index = 0; index < count; index++) {
+		if (rules[index] == NULL)
+			continue;
+		css_animation_at(style, index, &animation);
+		cascade_animation_one(engine, element, style, parent, &animation, index, rules[index], clocks);
+	}
 }
 
 /* Fills a full array of tracks with zeros and then the first count tracks of a run (a NULL run or a count that is too large is no tracks or CSS_TRACKS). */
@@ -13268,6 +13326,359 @@ cascade_background_inherit(
 	for (index = 0; index < CSS_BACKGROUND_LAYERS; index++)
 		cascade_background_copy(more, index, &from, index, property);
 	more->count[list] = from.count[list];
+}
+
+/* Applies one entry of an animation longhand's value to the style's own field: the value of the first animation. */
+static void
+cascade_animation_item(
+	struct css_style *style,
+	int property,
+	const struct css_value *value)
+{
+	/* The longhand's field. */
+	switch (property) {
+	case CSS_PROP_ANIMATION_NAME:
+		style->animation_name = value->keyword == 2 ? value->ident : NULL;
+		break;
+	case CSS_PROP_ANIMATION_DURATION:
+		style->animation_duration = value->number;
+		break;
+	case CSS_PROP_ANIMATION_DELAY:
+		style->animation_delay = value->number;
+		break;
+	case CSS_PROP_ANIMATION_PLAY_STATE:
+		style->animation_paused = value->keyword == 1;
+		break;
+	case CSS_PROP_ANIMATION_TIMING_FUNCTION:
+		style->animation_timing = value->keyword == 2 ? value->ident : NULL;
+		break;
+	case CSS_PROP_ANIMATION_ITERATION_COUNT:
+		style->animation_iterations = value->number;
+		break;
+	case CSS_PROP_ANIMATION_DIRECTION:
+		style->animation_direction = value->keyword;
+		break;
+	default:
+		break;
+	}
+}
+
+/* Tells which of the animations' lists a longhand is. */
+static int
+cascade_animation_list(
+	int property)
+{
+	/* Each longhand has its own list. */
+	switch (property) {
+	case CSS_PROP_ANIMATION_NAME:
+		return CSS_ANIM_LIST_NAME;
+	case CSS_PROP_ANIMATION_DURATION:
+		return CSS_ANIM_LIST_DURATION;
+	case CSS_PROP_ANIMATION_DELAY:
+		return CSS_ANIM_LIST_DELAY;
+	case CSS_PROP_ANIMATION_PLAY_STATE:
+		return CSS_ANIM_LIST_PLAY_STATE;
+	case CSS_PROP_ANIMATION_TIMING_FUNCTION:
+		return CSS_ANIM_LIST_TIMING;
+	case CSS_PROP_ANIMATION_ITERATION_COUNT:
+		return CSS_ANIM_LIST_ITERATIONS;
+	default:
+		break;
+	}
+
+	/* The last one. */
+	return CSS_ANIM_LIST_DIRECTION;
+}
+
+/* Makes lists of one entry each from a style's own animation fields (what the style holds for its first animation). */
+static void
+cascade_animation_fields(
+	const struct css_style *style,
+	struct css_animation_more *more)
+{
+	int list;
+
+	/* One entry in every list. */
+	memset(more, 0, sizeof(*more));
+	for (list = 0; list < CSS_ANIM_LISTS; list++)
+		more->count[list] = 1;
+	more->name[0] = style->animation_name;
+	more->duration[0] = style->animation_duration;
+	more->delay[0] = style->animation_delay;
+	more->paused[0] = style->animation_paused;
+	more->timing[0] = style->animation_timing;
+	more->iterations[0] = style->animation_iterations;
+	more->direction[0] = style->animation_direction;
+}
+
+/* Copies one longhand's entry of one animation from a set of lists to another (the lists' counts are not touched). */
+static void
+cascade_animation_copy(
+	struct css_animation_more *to,
+	int to_slot,
+	const struct css_animation_more *from,
+	int from_slot,
+	int property)
+{
+	/* The longhand's array. */
+	switch (property) {
+	case CSS_PROP_ANIMATION_NAME:
+		to->name[to_slot] = from->name[from_slot];
+		break;
+	case CSS_PROP_ANIMATION_DURATION:
+		to->duration[to_slot] = from->duration[from_slot];
+		break;
+	case CSS_PROP_ANIMATION_DELAY:
+		to->delay[to_slot] = from->delay[from_slot];
+		break;
+	case CSS_PROP_ANIMATION_PLAY_STATE:
+		to->paused[to_slot] = from->paused[from_slot];
+		break;
+	case CSS_PROP_ANIMATION_TIMING_FUNCTION:
+		to->timing[to_slot] = from->timing[from_slot];
+		break;
+	case CSS_PROP_ANIMATION_ITERATION_COUNT:
+		to->iterations[to_slot] = from->iterations[from_slot];
+		break;
+	case CSS_PROP_ANIMATION_DIRECTION:
+		to->direction[to_slot] = from->direction[from_slot];
+		break;
+	default:
+		break;
+	}
+}
+
+/* Gives the lists of the animations of the style being computed: as the background's (cascade_background_work). */
+static struct css_animation_more *
+cascade_animation_work(
+	struct css_engine *engine,
+	const struct css_style *style)
+{
+	/* The first call: the lists as the style has them now. */
+	if (!engine->anim_pending) {
+		if (style->animation_more != NULL)
+			memcpy(&engine->anim_work, style->animation_more, sizeof(engine->anim_work));
+		else
+			cascade_animation_fields(style, &engine->anim_work);
+		engine->anim_pending = 1;
+	}
+	return &engine->anim_work;
+}
+
+/* Makes the style keep the lists the declarations applied to it ended with (nothing happens when none touched them). */
+static void
+cascade_animation_flush(
+	struct css_engine *engine,
+	struct css_style *style)
+{
+	int list;
+	int several;
+
+	/* No declaration needed the lists. */
+	if (!engine->anim_pending)
+		return;
+	engine->anim_pending = 0;
+
+	/* Whether any list has more than one entry. */
+	several = 0;
+	for (list = 0; list < CSS_ANIM_LISTS; list++) {
+		if (engine->anim_work.count[list] > 1)
+			several = 1;
+	}
+	style->animation_more = NULL;
+	if (!several)
+		return;
+
+	/* The engine keeps one copy for each different content (when memory runs out, only the first animation is kept). */
+	style->animation_more = cascade_keep(engine, &engine->anim_work, sizeof(engine->anim_work));
+}
+
+/*
+ * Applies an animation longhand's value, which has an entry for each animation when it is a list: the style's own fields end up with
+ * the first entry, and the lists with all of them.
+ */
+static void
+cascade_animation_list_apply(
+	struct css_engine *engine,
+	struct css_style *style,
+	int property,
+	const struct css_value *value)
+{
+	struct css_animation_more *more;
+	struct css_animation_more entry;
+	static const struct css_animation_more none;
+	const struct css_value *item;
+	int layers;
+	int index;
+
+	/* One animation, with no list to keep: only the style's own field changes. */
+	if (value->kind != CSS_VALUE_LAYERS && style->animation_more == NULL && !engine->anim_pending) {
+		cascade_animation_item(style, property, value);
+		return;
+	}
+
+	/* The lists as they are now. */
+	more = cascade_animation_work(engine, style);
+
+	/* How many entries the value has. */
+	layers = 1;
+	if (value->kind == CSS_VALUE_LAYERS && value->layers != NULL && value->layers->count > 1) {
+		layers = (int)value->layers->count;
+		if (layers > CSS_ANIMATIONS)
+			layers = CSS_ANIMATIONS;
+	}
+
+	/* The last entry first, so that the style's fields end with the first one. */
+	for (index = layers - 1; index >= 0; index--) {
+		item = value;
+		if (value->kind == CSS_VALUE_LAYERS && value->layers != NULL)
+			item = &value->layers->items[index];
+		cascade_animation_item(style, property, item);
+		cascade_animation_fields(style, &entry);
+		cascade_animation_copy(more, index, &entry, 0, property);
+	}
+
+	/* The slots past the entries are empty. */
+	for (index = layers; index < CSS_ANIMATIONS; index++)
+		cascade_animation_copy(more, index, &none, 0, property);
+	more->count[cascade_animation_list(property)] = layers;
+}
+
+/* Copies one animation longhand's list from another style (the longhand's own field was copied already): the entries of every animation. */
+static void
+cascade_animation_inherit(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct css_style *parent,
+	int property)
+{
+	struct css_animation_more *more;
+	struct css_animation_more from;
+	int list;
+	int index;
+
+	/* Neither has a list to keep: the field copied is all there is. */
+	if (style->animation_more == NULL && !engine->anim_pending && parent->animation_more == NULL)
+		return;
+
+	/* Both sets of lists. */
+	more = cascade_animation_work(engine, style);
+	if (parent->animation_more != NULL)
+		memcpy(&from, parent->animation_more, sizeof(from));
+	else
+		cascade_animation_fields(parent, &from);
+
+	/* The parent's entries replace the style's. */
+	list = cascade_animation_list(property);
+	for (index = 0; index < CSS_ANIMATIONS; index++)
+		cascade_animation_copy(more, index, &from, index, property);
+	more->count[list] = from.count[list];
+}
+
+/* How many animations a style has: the entries of its name list, at most CSS_ANIMATIONS. */
+int
+css_animation_count(
+	const struct css_style *style)
+{
+	/* One animation when no list has more than an entry. */
+	if (style->animation_more == NULL)
+		return 1;
+	return style->animation_more->count[CSS_ANIM_LIST_NAME];
+}
+
+/* Whether an item of the text of a comma-separated list of fill modes (the one an animation's index falls on) makes it fill forwards or backwards. */
+static void
+cascade_animation_fill(
+	const struct vm_string *fill,
+	int index,
+	int *forwards,
+	int *backwards)
+{
+	size_t at;
+	size_t start;
+	size_t items;
+	size_t want;
+	unsigned first;
+	unsigned second;
+
+	*forwards = 0;
+	*backwards = 0;
+	if (fill == NULL)
+		return;
+
+	/* The item: the list repeats from its start. */
+	items = 1;
+	for (at = 0; at < fill->length; at++) {
+		if (vm_string_at(fill, at) == ',')
+			items++;
+	}
+	want = (size_t)index % items;
+	start = 0;
+	for (at = 0; at < fill->length && want > 0; at++) {
+		if (vm_string_at(fill, at) == ',') {
+			want--;
+			start = at + 1U;
+		}
+	}
+	while (start < fill->length && vm_string_at(fill, start) == ' ')
+		start++;
+
+	/* The keywords are matched without case: a longhand keeps the case it was written in. */
+	first = start < fill->length ? (unsigned)(vm_string_at(fill, start) | 0x20) : 0U;
+	second = start + 1U < fill->length ? (unsigned)(vm_string_at(fill, start + 1U) | 0x20) : 0U;
+	*backwards = first == 'b';
+	*forwards = first == 'f' || (*backwards && second == 'o');
+}
+
+/* Resolves the entries of the lists for one animation: a list shorter than the names repeats from its start. */
+void
+css_animation_at(
+	const struct css_style *style,
+	int index,
+	struct css_animation *out)
+{
+	const struct css_animation_more *more;
+
+	/* The style's own fields: the first animation (they are the first entry of every list). */
+	memset(out, 0, sizeof(*out));
+	out->name = style->animation_name;
+	out->duration = style->animation_duration;
+	out->delay = style->animation_delay;
+	out->paused = style->animation_paused;
+	out->timing = style->animation_timing;
+	out->iterations = style->animation_iterations;
+	out->direction = style->animation_direction;
+	more = style->animation_more;
+	if (more != NULL && index > 0) {
+		out->name = more->name[index % more->count[CSS_ANIM_LIST_NAME]];
+		out->duration = more->duration[index % more->count[CSS_ANIM_LIST_DURATION]];
+		out->delay = more->delay[index % more->count[CSS_ANIM_LIST_DELAY]];
+		out->paused = more->paused[index % more->count[CSS_ANIM_LIST_PLAY_STATE]];
+		out->timing = more->timing[index % more->count[CSS_ANIM_LIST_TIMING]];
+		out->iterations = more->iterations[index % more->count[CSS_ANIM_LIST_ITERATIONS]];
+		out->direction = more->direction[index % more->count[CSS_ANIM_LIST_DIRECTION]];
+	}
+	cascade_animation_fill(style->animation_fill_mode, index, &out->forwards, &out->backwards);
+}
+
+/* Whether some animation of a style has a name: it is not none. */
+int
+css_style_animates(
+	const struct css_style *style)
+{
+	const struct css_animation_more *more;
+	int index;
+
+	if (style->animation_name != NULL)
+		return 1;
+	more = style->animation_more;
+	if (more == NULL)
+		return 0;
+	for (index = 1; index < more->count[CSS_ANIM_LIST_NAME]; index++) {
+		if (more->name[index] != NULL)
+			return 1;
+	}
+	return 0;
 }
 
 /* How many layers a style's background has: the entries of its image list. */
