@@ -217,15 +217,25 @@ static const char typed_prelude[] =
 	"  def(P, 'toSorted', { toSorted(cmp) { comparer(cmp); A(this); return apply(sort, C(this), [cmp]); } }.toSorted);\n"
 	"  def(P, 'toReversed', { toReversed() { A(this); return apply(reverse, C(this), []); } }.toReversed);\n"
 	"  def(P, 'toString', AP.toString);\n"
-	"  def(P, 'keys', { keys() { A(this); return AP.keys.call(this); } }.keys);\n"
-	"  def(P, 'entries', { entries() { A(this); return AP.entries.call(this); } }.entries);\n"
-	"  var values = { values() { A(this); return AP.values.call(this); } }.values;\n"
-	"  def(P, 'values', values);\n"
-	"  def(P, Symbol.iterator, values);\n"
-	"  def(T, 'of', { of() { var r = new this(arguments.length), i; for (i = 0; i < arguments.length; i++) r[i] = arguments[i]; return r; } }.of);\n"
-	"  def(T, 'from', { from(source, mapFn, thisArg) {\n"
-	"    var list = Array.from(source), r = new this(list.length), i;\n"
-	"    for (i = 0; i < list.length; i++) r[i] = mapFn ? mapFn.call(thisArg, list[i], i) : list[i];\n"
+	/* TypedArrayCreateFromConstructor: the constructor must make a usable typed array of at least n elements. */
+	"  function create(C, n) { var r = new C(n); if (len(r) < n) throw new TypeError('The constructor made a typed array that is too short'); return r; }\n"
+	"  def(T, 'of', { of() { var n = arguments.length, r = create(this, n), i; for (i = 0; i < n; i++) r[i] = arguments[i]; return r; } }.of);\n"
+	/* An iterable is listed by Array.from through a holder whose iterator method is the one read from the source (read once). */
+	"  var arrayFrom = Array.from, iteratorKey = Symbol.iterator, object = Object;\n"
+	"  def(T, 'from', { from(source) {\n"
+	"    var C = this, f = arguments[1], t = arguments[2], using, holder, list, n, r, i, v;\n"
+	"    if (f !== undefined) callable(f);\n"
+	"    using = source[iteratorKey];\n"
+	"    if (using !== undefined && using !== null) {\n"
+	"      callable(using);\n"
+	"      holder = {}; holder[iteratorKey] = function () { return apply(using, source, []); };\n"
+	"      list = apply(arrayFrom, undefined, [holder]);\n"
+	"      n = list.length; r = create(C, n);\n"
+	"      for (i = 0; i < n; i++) r[i] = f === undefined ? list[i] : apply(f, t, [list[i], i]);\n"
+	"      return r;\n"
+	"    }\n"
+	"    list = object(source); n = toInt(list.length); n = n < 0 ? 0 : n > 9007199254740991 ? 9007199254740991 : n; r = create(C, n);\n"
+	"    for (i = 0; i < n; i++) { v = list[i]; r[i] = f === undefined ? v : apply(f, t, [v, i]); }\n"
 	"    return r;\n"
 	"  } }.from);\n"
 	"})";
@@ -584,6 +594,21 @@ js_typed_view_detached(
 	/* A DataView is not asked: an iterator over a detached one ends at once. */
 	view = typed_view_of(value);
 	return view != NULL && typed_view_out_of_bounds(view);
+}
+
+/* Reports a typed array's own length (0 for a detached or out-of-bounds one), after which it returns 1; 0 for any other value. */
+int
+js_typed_view_length(
+	vm_value value,
+	uint32_t *length)
+{
+	struct typed_view *view;
+
+	view = typed_view_of(value);
+	if (view == NULL)
+		return 0;
+	*length = typed_view_length(view);
+	return 1;
 }
 
 /* Tells whether an ArrayBuffer was detached. */
@@ -1045,6 +1070,57 @@ typed_validate(
 	if (typed_view_out_of_bounds(view))
 		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype method on a detached ArrayBuffer");
 	return 0;
+}
+
+/* keys, values and entries: an array iterator over a validated typed array (its next reads the array's own length). */
+static int
+typed_iterate(struct vm_realm *realm, vm_value this_value, uint32_t kind, vm_value *result)
+{
+	int status;
+
+	status = typed_validate(realm, VM_VALUE_UNDEFINED, &this_value, 1, result);
+	if (status != 0)
+		return status;
+	return js_iterator_create(realm, JS_ITERATOR_ARRAY, this_value, kind, result);
+}
+
+static int
+typed_keys(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	return typed_iterate(realm, this_value, JS_ITERATE_KEYS, result);
+}
+
+static int
+typed_values(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	return typed_iterate(realm, this_value, JS_ITERATE_VALUES, result);
+}
+
+static int
+typed_entries(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	return typed_iterate(realm, this_value, JS_ITERATE_ENTRIES, result);
+}
+
+/* get %TypedArray%.prototype[Symbol.toStringTag]: the type's name for a typed array (detached or not), undefined for any other value. */
+static int
+typed_tag_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result)
+{
+	struct typed_view *view;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+	*result = VM_VALUE_UNDEFINED;
+	view = typed_view_of(this_value);
+	if (view == NULL)
+		return 0;
+	return js_builtin_string(realm, typed_names[view->type], result);
 }
 
 /* A relative index argument clamped into [0, length]. */
@@ -3294,6 +3370,9 @@ js_builtin_install_typed(
 	struct vm_function *species;
 	struct vm_function *copy;
 	struct vm_function *sort;
+	struct vm_function *values;
+	struct vm_function *tag;
+	struct vm_accessor *accessor;
 	vm_value function;
 	vm_value arguments[6];
 	vm_value ignored;
@@ -3375,6 +3454,27 @@ js_builtin_install_typed(
 		error = js_builtin_method(realm, base_prototype, "includes", 1, typed_includes);
 	if (error == 0)
 		error = js_builtin_method(realm, base_prototype, "join", 1, typed_join);
+	if (error == 0)
+		error = js_builtin_method(realm, base_prototype, "keys", 0, typed_keys);
+	if (error == 0)
+		error = js_builtin_method(realm, base_prototype, "entries", 0, typed_entries);
+	if (error != 0)
+		return error;
+
+	/* values, which is also Symbol.iterator, and the Symbol.toStringTag getter (no setter). */
+	error = js_builtin_function(realm, "values", 0, typed_values, NULL, &values);
+	if (error == 0)
+		error = js_builtin_value(realm, base_prototype, "values", vm_value_cell(values), JS_BUILTIN_METHOD);
+	if (error == 0)
+		error = js_builtin_symbol_value(realm, base_prototype, VM_SYMBOL_ITERATOR, vm_value_cell(values), JS_BUILTIN_METHOD);
+	if (error == 0)
+		error = js_builtin_function(realm, "get [Symbol.toStringTag]", 0, typed_tag_get, NULL, &tag);
+	if (error != 0)
+		return error;
+	accessor = vm_accessor_create(realm->heap, vm_value_cell(tag), VM_VALUE_UNDEFINED);
+	if (accessor == NULL)
+		return ENOMEM;
+	error = js_builtin_symbol_value(realm, base_prototype, VM_SYMBOL_TO_STRING_TAG, vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
 	if (error != 0)
 		return error;
 
@@ -3395,8 +3495,6 @@ js_builtin_install_typed(
 		error = js_builtin_value(realm, &constructor->object, "BYTES_PER_ELEMENT", vm_value_int32((int32_t)typed_sizes[type]), 0);
 		if (error == 0)
 			error = js_builtin_value(realm, prototype, "BYTES_PER_ELEMENT", vm_value_int32((int32_t)typed_sizes[type]), 0);
-		if (error == 0)
-			error = js_builtin_tag(realm, prototype, typed_names[type]);
 		if (error != 0)
 			return error;
 	}
