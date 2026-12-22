@@ -290,4 +290,11 @@ int wb_os_physical_memory(uint64_t *bytes);
  */
 int wb_os_processor_count(unsigned *count);
 
+/*
+ * Reports the processors this process may run on (*count): the processors of its affinity, else the processors online.
+ * Returns 0, or what wb_os_processor_count returns.
+ * Linux: sched_getaffinity.  Windows: the process's affinity mask.  Other systems: wb_os_processor_count.
+ */
+int wb_os_processor_usable(unsigned *count);
+
 #endif
