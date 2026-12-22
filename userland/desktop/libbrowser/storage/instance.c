@@ -173,6 +173,47 @@ wb_instance_default(
 }
 
 /*
+ * Reports whether the page icon at the location was fetched through the
+ * instance before, and remembers it if not (storage/instance.h).
+ */
+int
+wb_instance_icon_tried(
+	struct browser_instance *instance,
+	const char *location)
+{
+	char *copy;
+	size_t i;
+	size_t count;
+	int found;
+
+	/* No instance remembers nothing. */
+	if (instance == NULL || location == NULL)
+		return 0;
+
+	wb_mutex_lock(&instance->storage_lock);
+
+	/* The location fetched before, among those the ring holds. */
+	count = instance->icons_next < WB_INSTANCE_ICONS ? instance->icons_next : WB_INSTANCE_ICONS;
+	found = 0;
+	for (i = 0; i < count && !found; i++)
+		found = instance->icons[i] != NULL && strcmp(instance->icons[i], location) == 0;
+
+	/* A new one takes the place of the oldest; one that cannot be copied is not remembered. */
+	if (!found) {
+		copy = strdup(location);
+		if (copy != NULL) {
+			i = instance->icons_next % WB_INSTANCE_ICONS;
+			free(instance->icons[i]);
+			instance->icons[i] = copy;
+			instance->icons_next++;
+		}
+	}
+
+	wb_mutex_unlock(&instance->storage_lock);
+	return found;
+}
+
+/*
  * Makes an instance: its queue over a backend (NULL for none), whose close
  * is called on failure, then its jar, its cache and its empty areas.
  */
@@ -247,13 +288,17 @@ static void
 instance_free(
 	struct browser_instance *instance)
 {
+	size_t i;
+
 	/* The cache's index record, if a use changed it, is queued before the queue is closed. */
 	net_cache_close(instance->cache);
 
 	/* Everything queued is written, and the backend closed. */
 	wb_storage_queue_close(instance->queue);
 
-	/* The memory of the cookies and of the Web Storage areas. */
+	/* The memory of the cookies, of the Web Storage areas and of the icon locations. */
+	for (i = 0; i < WB_INSTANCE_ICONS; i++)
+		free(instance->icons[i]);
 	net_cookie_jar_close(instance->cookies);
 	page_storage_release(&instance->storage_areas);
 	wb_vector_release(&instance->storage_areas);

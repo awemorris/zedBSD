@@ -19,6 +19,7 @@
 #include "bind/internal.h"
 #include "base/os-file.h"
 #include "net/net.h"
+#include "storage/instance.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -1058,6 +1059,12 @@ page_icon_start(
 	if (error != 0 || !net_loader_takes(wb_buffer_string(&location))) {
 		wb_buffer_release(&location);
 		return error;
+	}
+
+	/* An icon the instance fetched before is not fetched again. */
+	if (wb_instance_icon_tried(page_instance(page), wb_buffer_string(&location))) {
+		wb_buffer_release(&location);
+		return 0;
 	}
 
 	/* An image's request from the page's document: its referrer and its cookies. */
