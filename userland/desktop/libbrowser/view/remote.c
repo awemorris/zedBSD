@@ -3480,8 +3480,9 @@ remote_round(
 	remote_seen_give(remote, remote->own, 1);
 
 	/*
-	 * The rendering update an animation frame's chance made due comes first, and the round ends with it
-	 * (committed before the timers, which the next round runs).  A round after one that did so runs the timers
+	 * The rendering updates an animation frame's chance made due, of the page's window and of the frames inside
+	 * it on the thread, come first, and the round ends with them (committed before the timers, which the next
+	 * round runs).  A round after one that did so runs the timers
 	 * and images first, so that presents coming as fast as the commits do not keep them from running.
 	 */
 	ran = 0;
