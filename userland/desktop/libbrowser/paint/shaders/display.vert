@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 #version 450
 
-// The target's size in pixels (x, y); z and w are unused.
+// The target's size in pixels (x, y), and the atlas's side in texels (z, which the fragment shader reads); w is unused.
 layout(push_constant) uniform Frame {
 	vec4 size;
 } frame;

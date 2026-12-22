@@ -21,6 +21,36 @@
 static int webp_little_endian(void);
 
 /*
+ * Reads a WebP file's size from its headers alone (no pixels are decoded);
+ * EINVAL when libwebp cannot tell it (a header cut short or damaged).
+ */
+int
+img_probe_webp(
+	const unsigned char *bytes,
+	size_t length,
+	int *width,
+	int *height)
+{
+	int known;
+	int wide;
+	int high;
+
+	/* The size from the headers. */
+	known = WebPGetInfo(bytes, length, &wide, &high);
+	if (!known)
+		return EINVAL;
+
+	/* A size with pixels. */
+	if (wide <= 0 || high <= 0)
+		return EINVAL;
+
+	/* Succeeded: the size. */
+	*width = wide;
+	*height = high;
+	return 0;
+}
+
+/*
  * Decodes a WebP file into a bitmap; EINVAL when libwebp refuses
  * it (an animation, a damaged file, a size the bitmap refuses).
  */

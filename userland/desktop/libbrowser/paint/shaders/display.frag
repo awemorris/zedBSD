@@ -28,8 +28,11 @@
 // The atlas: each glyph's coverage in every channel, and the images' pixels.
 layout(set = 0, binding = 0) uniform sampler2D glyphs;
 
-// The atlas is this many texels on a side (PAINT_GPU_ATLAS_SIZE).
-const float ATLAS = 2048.0;
+// The atlas's side in texels is the push constant's z (the atlas grows when a frame needs more; the vertex
+// shader's block names the same bytes, whose x and y are the target's size).
+layout(push_constant) uniform Frame {
+	vec4 size;
+} frame;
 
 layout(location = 5) noperspective in vec2 pixel_position;
 
@@ -48,7 +51,7 @@ layout(location = 0) out vec4 color;
 // The texel at an index of the atlas.
 vec4 fetch(vec2 index)
 {
-	return texture(glyphs, (index + 0.5) / ATLAS);
+	return texture(glyphs, (index + 0.5) / frame.size.z);
 }
 
 // The share of a pixel one corner of a rounded rectangle leaves (1 outside the

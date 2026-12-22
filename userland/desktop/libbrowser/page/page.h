@@ -399,7 +399,7 @@ struct page {
 	size_t images_arrived;
 	/* How many images of the table have their bytes on the decode threads (images.c). */
 	size_t images_decoding;
-	/* How many of those a decode thread decodes now, read and written under the decode threads' lock (images.c). */
+	/* How many of those are not decoded yet (queued or being decoded), read and written under the decode threads' lock (images.c). */
 	size_t images_running;
 	/* The <img> elements (heap roots) whose load or error event is still to be fired (struct page_image_watch *). */
 	struct wb_vector image_watches;
@@ -428,6 +428,9 @@ struct page {
 	struct wb_vector *session_areas;
 	uint32_t images_generation;
 	uint32_t laid_out_images;
+	/* The images that came that any box may show (not only the boxes of the <img> elements watched for them, which are marked), and the count the layout was made with. */
+	uint32_t images_whole_generation;
+	uint32_t laid_out_images_whole;
 	/* The document's svg_reference_generation the inline svg elements were last marked at (page_svg_references_mark). */
 	uint32_t svg_reference_seen;
 	struct wb_vector sheets;
@@ -446,7 +449,7 @@ struct page {
 	/* What the last complete layout was made with: the next one takes content from it only when these are all the same (page_layout_previous). */
 	const struct css_engine *reuse_engine;
 	uint32_t reuse_gathered;
-	uint32_t reuse_images;
+	uint32_t reuse_images_whole;
 	uint32_t reuse_fonts;
 	uint32_t reuse_visits;
 	uint32_t reuse_transition;

@@ -39,16 +39,17 @@ enum typed_type {
 	TYPED_FLOAT64,
 	TYPED_BIGINT64,
 	TYPED_BIGUINT64,
+	TYPED_FLOAT16,
 	TYPED_TYPES
 };
 
 /* The names of the element types. */
 static const char *const typed_names[TYPED_TYPES] = {
 	"Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array",
-	"Uint32Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array"};
+	"Uint32Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array", "Float16Array"};
 
 /* The bytes of an element of each type. */
-static const unsigned typed_sizes[TYPED_TYPES] = {1, 1, 1, 2, 2, 4, 4, 4, 8, 8, 8};
+static const unsigned typed_sizes[TYPED_TYPES] = {1, 1, 1, 2, 2, 4, 4, 4, 8, 8, 8, 2};
 
 /* The most bytes a buffer holds. */
 #define TYPED_BYTES_MAX	(1UL << 30)
@@ -220,6 +221,7 @@ static const char typed_weak_prelude[] =
 	"})";
 
 static int typed_numeric_index(const struct typed_view *view, vm_value key, int *canonical, int *valid, uint32_t *index);
+static struct vm_object *typed_type_prototype(struct vm_realm *realm, int type);
 static int typed_convert(struct vm_realm *realm, int type, vm_value value, double *number, uint64_t *big);
 static int typed_make_view(struct vm_realm *realm, int type, struct vm_object *prototype, vm_value buffer_object, uint32_t offset, uint32_t length, int data_view, vm_value *result);
 
@@ -240,6 +242,62 @@ typed_buffer_finalize(
 {
 	UNUSED_PARAMETER(heap);
 	free(((struct typed_buffer *)cell)->data);
+}
+
+/* The number a binary16 value (IEEE 754 half precision) stands for. */
+double
+js_half_to_double(
+	uint16_t half)
+{
+	double magnitude;
+	unsigned exponent;
+	unsigned fraction;
+
+	exponent = (half >> 10) & 0x1FU;
+	fraction = half & 0x3FFU;
+	if (exponent == 0U)
+		magnitude = ldexp((double)fraction, -24);
+	else if (exponent == 31U)
+		magnitude = fraction != 0U ? NAN : INFINITY;
+	else
+		magnitude = ldexp((double)(fraction | 0x400U), (int)exponent - 25);
+	return (half & 0x8000U) != 0U ? -magnitude : magnitude;
+}
+
+/* The binary16 value nearest a number (ties to the even mantissa), rounded from the number itself and not through a float. */
+uint16_t
+js_double_to_half(
+	double number)
+{
+	double fraction;
+	double mantissa;
+	uint16_t sign;
+	int exponent;
+
+	if (number != number)
+		return 0x7E00U;
+	sign = signbit(number) ? 0x8000U : 0U;
+	number = fabs(number);
+
+	/* 65520 is half way from the largest finite value to the next step: it rounds to the even one, infinity. */
+	if (number >= 65520.0)
+		return (uint16_t)(sign | 0x7C00U);
+
+	/* Below the smallest normal value the steps are all 2^-24 apart (a result of 1024 is the smallest normal value itself). */
+	if (number < 6.103515625e-05)
+		return (uint16_t)(sign | (uint16_t)nearbyint(ldexp(number, 24)));
+
+	/* Normal: eleven bits of mantissa, which may round up into the next binade. */
+	fraction = frexp(number, &exponent);
+	mantissa = nearbyint(ldexp(fraction, 11));
+	exponent--;
+	if (mantissa >= 2048.0) {
+		mantissa = 1024.0;
+		exponent++;
+	}
+	if (exponent > 15)
+		return (uint16_t)(sign | 0x7C00U);
+	return (uint16_t)(sign | (uint16_t)((exponent + 15) << 10) | (uint16_t)((unsigned)mantissa - 1024U));
 }
 
 /* Reads an element of a type from bytes. */
@@ -291,6 +349,10 @@ typed_load(
 	case TYPED_FLOAT64:
 		memcpy(&f64, bytes, 8);
 		*value = vm_value_number(f64);
+		return 0;
+	case TYPED_FLOAT16:
+		memcpy(&u16, bytes, 2);
+		*value = vm_value_number(js_half_to_double(u16));
 		return 0;
 	case TYPED_BIGINT64:
 		memcpy(&u64, bytes, 8);
@@ -391,6 +453,10 @@ typed_store(
 		break;
 	case TYPED_FLOAT64:
 		memcpy(bytes, &number, 8);
+		break;
+	case TYPED_FLOAT16:
+		u16 = js_double_to_half(number);
+		memcpy(bytes, &u16, 2);
 		break;
 	default:
 		memcpy(bytes, &big, 8);
@@ -955,7 +1021,7 @@ typed_construct(
 	int status;
 
 	/* The prototype from new.target (or the type's own). */
-	status = vm_construct_prototype(realm, realm->new_target, realm->intrinsics[VM_INTRINSIC_TYPED_PROTOTYPE_0 + type], &prototype);
+	status = vm_construct_prototype(realm, realm->new_target, typed_type_prototype(realm, type), &prototype);
 	if (status != 0)
 		return status;
 	size = typed_sizes[type];
@@ -1084,13 +1150,14 @@ TYPED_CONSTRUCTOR(7)
 TYPED_CONSTRUCTOR(8)
 TYPED_CONSTRUCTOR(9)
 TYPED_CONSTRUCTOR(10)
+TYPED_CONSTRUCTOR(11)
 
 static const vm_native typed_calls[TYPED_TYPES] = {
 	typed_call_0, typed_call_1, typed_call_2, typed_call_3, typed_call_4, typed_call_5,
-	typed_call_6, typed_call_7, typed_call_8, typed_call_9, typed_call_10};
+	typed_call_6, typed_call_7, typed_call_8, typed_call_9, typed_call_10, typed_call_11};
 static const vm_native typed_news[TYPED_TYPES] = {
 	typed_new_0, typed_new_1, typed_new_2, typed_new_3, typed_new_4, typed_new_5,
-	typed_new_6, typed_new_7, typed_new_8, typed_new_9, typed_new_10};
+	typed_new_6, typed_new_7, typed_new_8, typed_new_9, typed_new_10, typed_new_11};
 
 /* The abstract %TypedArray%: neither callable nor constructible. */
 static int
@@ -1169,13 +1236,24 @@ typed_byte_offset_get(struct vm_realm *realm, vm_value this_value, const vm_valu
 	return 0;
 }
 
+/* The prototype of an element type (Float16Array's is kept apart from the contiguous per-type intrinsics). */
+static struct vm_object *
+typed_type_prototype(
+	struct vm_realm *realm,
+	int type)
+{
+	if (type == TYPED_FLOAT16)
+		return realm->intrinsics[VM_INTRINSIC_FLOAT16_PROTOTYPE];
+	return realm->intrinsics[VM_INTRINSIC_TYPED_PROTOTYPE_0 + type];
+}
+
 /* The prototype of a view's type. */
 static struct vm_object *
 typed_prototype_of(
 	struct vm_realm *realm,
 	const struct typed_view *view)
 {
-	return realm->intrinsics[VM_INTRINSIC_TYPED_PROTOTYPE_0 + view->type];
+	return typed_type_prototype(realm, (int)view->type);
 }
 
 /* Tells whether an element type holds BigInts (its content type). */
@@ -1902,6 +1980,7 @@ VIEW_METHODS(TYPED_INT32, int32)
 VIEW_METHODS(TYPED_UINT32, uint32)
 VIEW_METHODS(TYPED_FLOAT32, float32)
 VIEW_METHODS(TYPED_FLOAT64, float64)
+VIEW_METHODS(TYPED_FLOAT16, float16)
 VIEW_METHODS(TYPED_BIGINT64, bigint64)
 VIEW_METHODS(TYPED_BIGUINT64, biguint64)
 
@@ -1920,6 +1999,381 @@ js_typed_random_fill(
 	if (error != 0)
 		return EIO;
 	return 0;
+}
+
+/*
+ * Atomics.  The engine runs one thread and has no shared buffers, so each
+ * operation reads and writes its element in place (an operation cannot be
+ * seen half done), wait and waitAsync (which need a shared buffer) throw
+ * once their arguments are checked, and notify has no waiter to wake.
+ */
+
+/* The read-modify-write operations. */
+enum atomics_operation {
+	ATOMICS_ADD,
+	ATOMICS_AND,
+	ATOMICS_EXCHANGE,
+	ATOMICS_OR,
+	ATOMICS_SUB,
+	ATOMICS_XOR,
+	ATOMICS_STORE,
+	ATOMICS_COMPARE_EXCHANGE
+};
+
+/* ValidateIntegerTypedArray: the view of an integer typed array (only Int32 and BigInt64 when the call waits). */
+static int
+atomics_validate(
+	struct vm_realm *realm,
+	vm_value array,
+	int waitable,
+	struct typed_view **view)
+{
+	*view = typed_view_of(array);
+	if (*view == NULL)
+		return vm_throw_type_error(realm, "Argument is not a typed array.");
+	if (typed_view_detached(*view))
+		return vm_throw_type_error(realm, "Cannot perform Atomics operation on a detached ArrayBuffer");
+	if (waitable) {
+		if ((*view)->type != TYPED_INT32 && (*view)->type != TYPED_BIGINT64)
+			return vm_throw_type_error(realm, "Argument is not an Int32Array or a BigInt64Array.");
+		return 0;
+	}
+	if ((*view)->type == TYPED_UINT8_CLAMPED || (*view)->type == TYPED_FLOAT32 || (*view)->type == TYPED_FLOAT64 || (*view)->type == TYPED_FLOAT16)
+		return vm_throw_type_error(realm, "Argument is not an integer typed array.");
+	return 0;
+}
+
+/* ValidateAtomicAccess: the element an index argument names. */
+static int
+atomics_index(
+	struct vm_realm *realm,
+	const struct typed_view *view,
+	vm_value value,
+	uint32_t *index)
+{
+	double number;
+	double length;
+	int thrown;
+	int status;
+
+	/* The length is read before the index is converted: a conversion that detaches the buffer does not change it. */
+	length = (double)typed_view_length(view);
+	status = typed_to_index(realm, value, &number, &thrown);
+	if (status != 0)
+		return status;
+	if (number >= length)
+		return vm_throw_range_error(realm, "Invalid atomic access index");
+	*index = (uint32_t)number;
+	return 0;
+}
+
+/* The bytes of an element as an unsigned integer of the element's size. */
+static uint64_t
+atomics_raw(
+	const unsigned char *bytes,
+	unsigned size)
+{
+	uint64_t raw;
+
+	raw = 0;
+	memcpy(&raw, bytes, size);
+	return raw;
+}
+
+/* Every operation but wait, waitAsync and notify: (typedArray, index, value) and, for compareExchange, (typedArray, index, expected, replacement). */
+static int
+atomics_access(
+	struct vm_realm *realm,
+	int operation,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct typed_view *view;
+	unsigned char *element;
+	unsigned char scratch[8];
+	unsigned char expected_bytes[8];
+	vm_value converted;
+	double number;
+	double expected_number;
+	uint64_t big;
+	uint64_t expected_big;
+	uint64_t operand;
+	uint64_t old;
+	uint64_t updated;
+	uint32_t index;
+	unsigned size;
+	int bigint;
+	int status;
+
+	status = atomics_validate(realm, js_argument(args, count, 0), 0, &view);
+	if (status != 0)
+		return status;
+	status = atomics_index(realm, view, js_argument(args, count, 1), &index);
+	if (status != 0)
+		return status;
+	bigint = typed_type_is_bigint(view->type);
+	size = typed_sizes[view->type];
+
+	/* The operands, converted before anything is read (a conversion may run script that detaches the buffer). */
+	number = 0.0;
+	big = 0;
+	converted = VM_VALUE_UNDEFINED;
+	if (bigint) {
+		status = vm_to_bigint(realm, js_argument(args, count, 2), &converted);
+		if (status != 0)
+			return status;
+		big = vm_bigint_to_uint64(vm_value_as_bigint(converted));
+	} else {
+		status = js_builtin_integer(realm, js_argument(args, count, 2), &number);
+		if (status != 0)
+			return status;
+	}
+	expected_number = number;
+	expected_big = big;
+	if (operation == ATOMICS_COMPARE_EXCHANGE) {
+		/* The first operand was the expected value; the replacement follows it. */
+		if (bigint) {
+			status = vm_to_bigint(realm, js_argument(args, count, 3), &converted);
+			if (status != 0)
+				return status;
+			big = vm_bigint_to_uint64(vm_value_as_bigint(converted));
+		} else {
+			status = js_builtin_integer(realm, js_argument(args, count, 3), &number);
+			if (status != 0)
+				return status;
+		}
+	}
+	if (typed_view_detached(view))
+		return vm_throw_type_error(realm, "Cannot perform Atomics operation on a detached ArrayBuffer");
+	if (index >= typed_view_length(view))
+		return vm_throw_range_error(realm, "Invalid atomic access index");
+
+	/* Atomics.store gives back the converted value itself. */
+	if (operation == ATOMICS_STORE) {
+		element = view->buffer->data + view->offset + (size_t)index * size;
+		typed_store((int)view->type, element, number, big);
+		if (bigint)
+			*result = converted;
+		else
+			*result = vm_value_number(number);
+		return 0;
+	}
+
+	/* The operand as the element's bytes would hold it. */
+	element = view->buffer->data + view->offset + (size_t)index * size;
+	typed_store((int)view->type, scratch, number, big);
+	operand = atomics_raw(scratch, size);
+	old = atomics_raw(element, size);
+	updated = operand;
+	switch (operation) {
+	case ATOMICS_ADD:
+		updated = old + operand;
+		break;
+	case ATOMICS_AND:
+		updated = old & operand;
+		break;
+	case ATOMICS_OR:
+		updated = old | operand;
+		break;
+	case ATOMICS_SUB:
+		updated = old - operand;
+		break;
+	case ATOMICS_XOR:
+		updated = old ^ operand;
+		break;
+	case ATOMICS_COMPARE_EXCHANGE:
+		typed_store((int)view->type, expected_bytes, expected_number, expected_big);
+		if (atomics_raw(expected_bytes, size) != old)
+			updated = old;
+		break;
+	default:
+		break;
+	}
+	status = typed_load(realm->heap, element, (int)view->type, result);
+	if (status != 0)
+		return status;
+	memcpy(element, &updated, size);
+	return 0;
+}
+
+#define ATOMICS_OPERATION(name, operation) \
+	static int atomics_##name(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result) \
+	{ \
+		UNUSED_PARAMETER(this_value); \
+		return atomics_access(realm, operation, args, count, result); \
+	}
+
+ATOMICS_OPERATION(add, ATOMICS_ADD)
+ATOMICS_OPERATION(and, ATOMICS_AND)
+ATOMICS_OPERATION(exchange, ATOMICS_EXCHANGE)
+ATOMICS_OPERATION(or, ATOMICS_OR)
+ATOMICS_OPERATION(sub, ATOMICS_SUB)
+ATOMICS_OPERATION(xor, ATOMICS_XOR)
+ATOMICS_OPERATION(store, ATOMICS_STORE)
+ATOMICS_OPERATION(compare_exchange, ATOMICS_COMPARE_EXCHANGE)
+
+/* Atomics.load(typedArray, index). */
+static int
+atomics_load(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct typed_view *view;
+	uint32_t index;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	status = atomics_validate(realm, js_argument(args, count, 0), 0, &view);
+	if (status != 0)
+		return status;
+	status = atomics_index(realm, view, js_argument(args, count, 1), &index);
+	if (status != 0)
+		return status;
+	return typed_load(realm->heap, view->buffer->data + view->offset + (size_t)index * typed_sizes[view->type], (int)view->type, result);
+}
+
+/* Atomics.isLockFree(size): whether an access of that many bytes is done without a lock. */
+static int
+atomics_is_lock_free(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	double number;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	status = js_builtin_integer(realm, js_argument(args, count, 0), &number);
+	if (status != 0)
+		return status;
+	*result = (number == 1.0 || number == 2.0 || number == 4.0 || number == 8.0) ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+	return 0;
+}
+
+/* Atomics.notify(typedArray, index, count): the arrays here are never shared, so no agent waits on one. */
+static int
+atomics_notify(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct typed_view *view;
+	double number;
+	uint32_t index;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	status = atomics_validate(realm, js_argument(args, count, 0), 1, &view);
+	if (status != 0)
+		return status;
+	status = atomics_index(realm, view, js_argument(args, count, 1), &index);
+	if (status != 0)
+		return status;
+	if (js_argument(args, count, 2) != VM_VALUE_UNDEFINED) {
+		status = js_builtin_integer(realm, js_argument(args, count, 2), &number);
+		if (status != 0)
+			return status;
+	}
+	*result = vm_value_int32(0);
+	return 0;
+}
+
+/* Atomics.wait and Atomics.waitAsync: both need a shared buffer, which this engine has none of. */
+static int
+atomics_wait(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct typed_view *view;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(result);
+	status = atomics_validate(realm, js_argument(args, count, 0), 1, &view);
+	if (status != 0)
+		return status;
+	return vm_throw_type_error(realm, "Atomics.wait cannot be called on a buffer that is not shared.");
+}
+
+/* Atomics.pause([iterations]): a hint that the caller spins; it only checks its argument. */
+static int
+atomics_pause(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value value;
+	double number;
+
+	UNUSED_PARAMETER(this_value);
+	value = js_argument(args, count, 0);
+	if (value != VM_VALUE_UNDEFINED) {
+		if (!vm_value_is_number(value))
+			return vm_throw_type_error(realm, "Atomics.pause: the argument is not an integral Number.");
+		number = vm_value_as_number(value);
+		if (number != number || isinf(number) || trunc(number) != number)
+			return vm_throw_type_error(realm, "Atomics.pause: the argument is not an integral Number.");
+	}
+	*result = VM_VALUE_UNDEFINED;
+	return 0;
+}
+
+/* Installs Atomics. */
+static int
+atomics_install(
+	struct vm_realm *realm)
+{
+	struct vm_object *atomics;
+	int error;
+
+	atomics = vm_object_create(realm->heap, realm->object_prototype);
+	if (atomics == NULL)
+		return ENOMEM;
+	error = js_builtin_value(realm, realm->global, "Atomics", vm_value_cell(atomics), JS_BUILTIN_METHOD);
+	if (error == 0)
+		error = js_builtin_method(realm, atomics, "load", 2, atomics_load);
+	if (error == 0)
+		error = js_builtin_method(realm, atomics, "store", 3, atomics_store);
+	if (error == 0)
+		error = js_builtin_method(realm, atomics, "add", 3, atomics_add);
+	if (error == 0)
+		error = js_builtin_method(realm, atomics, "sub", 3, atomics_sub);
+	if (error == 0)
+		error = js_builtin_method(realm, atomics, "and", 3, atomics_and);
+	if (error == 0)
+		error = js_builtin_method(realm, atomics, "or", 3, atomics_or);
+	if (error == 0)
+		error = js_builtin_method(realm, atomics, "xor", 3, atomics_xor);
+	if (error == 0)
+		error = js_builtin_method(realm, atomics, "exchange", 3, atomics_exchange);
+	if (error == 0)
+		error = js_builtin_method(realm, atomics, "compareExchange", 4, atomics_compare_exchange);
+	if (error == 0)
+		error = js_builtin_method(realm, atomics, "isLockFree", 1, atomics_is_lock_free);
+	if (error == 0)
+		error = js_builtin_method(realm, atomics, "wait", 4, atomics_wait);
+	if (error == 0)
+		error = js_builtin_method(realm, atomics, "waitAsync", 4, atomics_wait);
+	if (error == 0)
+		error = js_builtin_method(realm, atomics, "notify", 3, atomics_notify);
+	if (error == 0)
+		error = js_builtin_method(realm, atomics, "pause", 0, atomics_pause);
+	if (error == 0)
+		error = js_builtin_tag(realm, atomics, "Atomics");
+	return error;
 }
 
 /* Installs ArrayBuffer, the typed arrays and DataView. */
@@ -2009,7 +2463,10 @@ js_builtin_install_typed(
 		prototype = vm_object_create(realm->heap, base_prototype);
 		if (prototype == NULL)
 			return ENOMEM;
-		realm->intrinsics[VM_INTRINSIC_TYPED_PROTOTYPE_0 + type] = prototype;
+		if (type == TYPED_FLOAT16)
+			realm->intrinsics[VM_INTRINSIC_FLOAT16_PROTOTYPE] = prototype;
+		else
+			realm->intrinsics[VM_INTRINSIC_TYPED_PROTOTYPE_0 + type] = prototype;
 		error = js_builtin_constructor(realm, typed_names[type], 3, typed_calls[type], typed_news[type], prototype, &constructor);
 		if (error != 0)
 			return error;
@@ -2068,6 +2525,10 @@ js_builtin_install_typed(
 	if (error == 0)
 		error = js_builtin_method(realm, prototype, "setFloat32", 2, view_set_float32);
 	if (error == 0)
+		error = js_builtin_method(realm, prototype, "getFloat16", 1, view_get_float16);
+	if (error == 0)
+		error = js_builtin_method(realm, prototype, "setFloat16", 2, view_set_float16);
+	if (error == 0)
 		error = js_builtin_method(realm, prototype, "getFloat64", 1, view_get_float64);
 	if (error == 0)
 		error = js_builtin_method(realm, prototype, "setFloat64", 2, view_set_float64);
@@ -2112,6 +2573,11 @@ js_builtin_install_typed(
 	status = vm_call(realm, function, VM_VALUE_UNDEFINED, arguments, 1, &ignored);
 	if (status != 0)
 		return status;
+
+	/* Atomics. */
+	error = atomics_install(realm);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the buffers and views are installed. */
 	return 0;

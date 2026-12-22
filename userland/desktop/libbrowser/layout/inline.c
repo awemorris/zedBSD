@@ -1087,7 +1087,7 @@ inline_last_baseline(
 		return 0;
 
 	/* An item a flex container put back from a layout of an earlier tree has the baseline that layout left (its content is not where this layout puts it yet). */
-	if (box->replayed && box->reuse_skipped && box->memo != NULL && box->memo->valid && box->memo->applied != NULL &&
+	if (box->replayed && box->reuse_skipped && box->memo != NULL && box->memo->applied != NULL &&
 	    (box->memo->applied->baselines & 4U) != 0U) {
 		if ((box->memo->applied->baselines & 2U) == 0U)
 			return 0;
@@ -4465,7 +4465,7 @@ inline_first_baseline(
 		return 0;
 
 	/* An item a flex container put back from a layout of an earlier tree has the baseline that layout left (its content is not where this layout puts it yet). */
-	if (box->replayed && box->reuse_skipped && box->memo != NULL && box->memo->valid && box->memo->applied != NULL &&
+	if (box->replayed && box->reuse_skipped && box->memo != NULL && box->memo->applied != NULL &&
 	    (box->memo->applied->baselines & 4U) != 0U) {
 		if ((box->memo->applied->baselines & 1U) == 0U)
 			return 0;

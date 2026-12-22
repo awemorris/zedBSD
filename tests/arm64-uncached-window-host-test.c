@@ -328,6 +328,12 @@ hal_sync_instruction_stream(void *addr, size_t size)
 	(void)size;
 }
 
+int
+arm64_isync_holds_for_frame(void)
+{
+	return 0;
+}
+
 void
 arm64_publish_tables(void)
 {

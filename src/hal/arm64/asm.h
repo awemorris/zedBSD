@@ -28,6 +28,7 @@ void arm64_publish_tables(void);
 void arm64_cache_type_boot(void);
 void arm64_cache_type_join(uint32_t cpu);
 void arm64_cache_type_final(void);
+int arm64_isync_holds_for_frame(void);
 
 /*
  * Reports whether the calling CPU's IRQs are masked.
