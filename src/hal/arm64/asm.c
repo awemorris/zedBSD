@@ -491,8 +491,9 @@ cache_end(
 }
 
 /*
- * Makes bytes written through the data side over [start, end) visible to
- * instruction fetch on every CPU.
+ * Brings bytes written through the data side over [start, end) to
+ * instruction fetch on every CPU, all but an invalidation of whole
+ * instruction caches.
  *
  * With IDC set on every CPU, the data cache need not be cleaned to the
  * point of unification: ordering the stores is enough.  With DIC set on
@@ -503,10 +504,12 @@ cache_end(
  * instruction cache is not PIPT: a VIPT cache may keep lines of the same
  * bytes under another address, such as a user mapping of a frame the
  * caller reaches through the direct map.  Unless every CPU's instruction
- * cache is PIPT, the whole of every instruction cache is invalidated.
+ * cache is PIPT, the whole of every instruction cache is invalidated: that
+ * is left to arm64_sync_instruction_stream_whole(), and 1 is returned, so that the
+ * caller of several ranges invalidates once for all of them.
  */
-static void
-sync_instructions(
+static int
+sync_instructions_part(
 	uintptr_t start,
 	uintptr_t end)
 {
@@ -538,23 +541,48 @@ sync_instructions(
 		break;
 	case ARM64_ICACHE_SYNC_WHOLE:
 	default:
-		/*
-		 * Procedure referenced: Arm Architecture Reference Manual for
-		 * A-profile architecture (DDI 0487), the instruction cache
-		 * types of CTR_EL0.L1Ip and the instruction cache maintenance
-		 * instructions IC IVAU and IC IALLUIS: an invalidation by
-		 * virtual address of an instruction cache that is not PIPT
-		 * need not drop the lines of the same physical bytes under
-		 * other virtual addresses, and IC IALLUIS invalidates every
-		 * instruction cache of the Inner Shareable domain to the
-		 * point of unification.
-		 */
-		__asm__ volatile("ic ialluis" ::: "memory");
-		__asm__ volatile("dsb ish" ::: "memory");
-		break;
+		/* The barrier above orders the clean before that invalidation. */
+		return 1;
 	}
 
 	__asm__ volatile("isb" ::: "memory");
+	return 0;
+}
+
+/*
+ * Invalidates every instruction cache whole, once for the ranges whose
+ * synchronization left it to this.
+ */
+void
+arm64_sync_instruction_stream_whole(
+	void)
+{
+	/*
+	 * Procedure referenced: Arm Architecture Reference Manual for
+	 * A-profile architecture (DDI 0487), the instruction cache types of
+	 * CTR_EL0.L1Ip and the instruction cache maintenance instructions IC
+	 * IVAU and IC IALLUIS: an invalidation by virtual address of an
+	 * instruction cache that is not PIPT need not drop the lines of the
+	 * same physical bytes under other virtual addresses, and IC IALLUIS
+	 * invalidates every instruction cache of the Inner Shareable domain
+	 * to the point of unification.
+	 */
+	__asm__ volatile("ic ialluis" ::: "memory");
+	__asm__ volatile("dsb ish" ::: "memory");
+	__asm__ volatile("isb" ::: "memory");
+}
+
+/*
+ * Makes bytes written through the data side over [start, end) visible to
+ * instruction fetch on every CPU.
+ */
+static void
+sync_instructions(
+	uintptr_t start,
+	uintptr_t end)
+{
+	if (sync_instructions_part(start, end))
+		arm64_sync_instruction_stream_whole();
 }
 
 /*
@@ -618,6 +646,22 @@ hal_sync_instruction_stream(
 
 	start = (uintptr_t)p;
 	sync_instructions(start, cache_end(start, n));
+}
+
+/*
+ * Synchronizes a range as hal_sync_instruction_stream() does, but leaves an
+ * invalidation of whole instruction caches to the caller: returns 1 when
+ * arm64_sync_instruction_stream_whole() is to follow.
+ */
+int
+arm64_sync_instruction_stream_part(
+	void *p,
+	size_t n)
+{
+	uintptr_t start;
+
+	start = (uintptr_t)p;
+	return sync_instructions_part(start, cache_end(start, n));
 }
 
 /*
