@@ -4,7 +4,7 @@
 # is rendered with the browser; it prints SURFACE PASS name or SURFACE FAIL
 # name why on the console and SURFACE DONE when it ran to the end.  A page
 # with a FAIL line, or without the DONE line, fails the test.  The generated
-# prelude is checked first.
+# prelude and surface tables are checked first.
 # Last line: browser-surface-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-surface-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -22,6 +22,12 @@ failures=0
 # The generated file that holds the prelude is as its sources make it.
 if ! "$python" -I "$root/userland/desktop/libbrowser/tools/gen-prelude.py" --check; then
 	echo "FAIL: gen-prelude.py --check"
+	failures=$((failures + 1))
+fi
+
+# The generated table of the made-later interfaces is as its two tables make it.
+if ! "$python" -I "$root/userland/desktop/libbrowser/tools/gen-surface.py" --check; then
+	echo "FAIL: gen-surface.py --check"
 	failures=$((failures + 1))
 fi
 
