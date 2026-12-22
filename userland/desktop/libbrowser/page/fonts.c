@@ -11,7 +11,7 @@
  * fetched when a character in its unicode-range is first measured or drawn
  * (the text system then marks it wanted, and the page starts the fetch once
  * its thread has the page again).  The face is fetched from the first of its
- * sources this pass reads (WOFF, TrueType), turned into an sfnt file and
+ * sources this pass reads (WOFF, WOFF2, TrueType), turned into an sfnt file and
  * opened in the page's text system when the page is next laid out; a source
  * that cannot be fetched or read is followed by the face's next one.
  *
@@ -780,8 +780,8 @@ fonts_add_face(
 
 /*
  * Tells whether one of a face's sources is one this pass reads: a declared
- * WOFF or TrueType (or OpenType) one, or one without a format whose name
- * ends in .woff, .ttf or .otf.
+ * WOFF, WOFF2 or TrueType (or OpenType) one, or one without a format whose
+ * name ends in .woff, .woff2, .ttf or .otf.
  */
 static int
 fonts_source_readable(
@@ -793,13 +793,16 @@ fonts_source_readable(
 
 	/* A declared format this pass reads. */
 	url = face->sources[index];
-	if (face->formats[index] == CSS_FONT_FORMAT_WOFF || face->formats[index] == CSS_FONT_FORMAT_TRUETYPE)
+	if (face->formats[index] == CSS_FONT_FORMAT_WOFF || face->formats[index] == CSS_FONT_FORMAT_WOFF2 || face->formats[index] == CSS_FONT_FORMAT_TRUETYPE)
 		return 1;
 	if (face->formats[index] != CSS_FONT_FORMAT_UNKNOWN)
 		return 0;
 
 	/* No format: the name's ending decides. */
 	ends = fonts_url_ends(url, ".woff");
+	if (ends)
+		return 1;
+	ends = fonts_url_ends(url, ".woff2");
 	if (ends)
 		return 1;
 	ends = fonts_url_ends(url, ".ttf");

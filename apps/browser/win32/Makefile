@@ -232,14 +232,16 @@ include userland/desktop/libpng/sources.mk
 include userland/desktop/libjpeg/sources.mk
 include userland/desktop/libgif/sources.mk
 include userland/desktop/libwebp/sources.mk
+include userland/desktop/libwoff/sources.mk
 include userland/desktop/libbrotli/sources.mk
 include userland/base/libz/sources.mk
-WIN32_COMPAT_LIBRARIES := truetype png jpeg gif webp brotli z
+WIN32_COMPAT_LIBRARIES := truetype png jpeg gif webp woff brotli z
 WIN32_SOURCES_truetype := $(LIBTRUETYPE_SOURCES)
 WIN32_SOURCES_png := $(LIBPNG_SOURCES)
 WIN32_SOURCES_jpeg := $(LIBJPEG_SOURCES)
 WIN32_SOURCES_gif := $(LIBGIF_SOURCES)
 WIN32_SOURCES_webp := $(LIBWEBP_SOURCES)
+WIN32_SOURCES_woff := $(LIBWOFF_SOURCES)
 WIN32_SOURCES_brotli := $(LIBBROTLI_SOURCES)
 WIN32_SOURCES_z := $(LIBZ_SOURCES)
 WIN32_COMPAT_SOURCES := $(foreach library,$(WIN32_COMPAT_LIBRARIES),$(WIN32_SOURCES_$(library)))
@@ -261,7 +263,7 @@ MIKUSCAPE_WIN32_TESTS := $(MIKUSCAPE_WIN32_BUILD)/tests
 TEST_PROGRAM_OBJECTS := $(patsubst %.c,$(MIKUSCAPE_WIN32_OBJ)/%.o,$(TEST_PROGRAM_SOURCES))
 
 # The compat headers (<zlib/zlib.h> and the others), copied from zedBSD's C library side.
-WIN32_COMPAT_HEADERS := $(wildcard $(addprefix include/libc/,crypto/*.h ssl/*.h png/*.h zlib/*.h webp/*.h brotli/*.h)) \
+WIN32_COMPAT_HEADERS := $(wildcard $(addprefix include/libc/,crypto/*.h ssl/*.h png/*.h zlib/*.h webp/*.h brotli/*.h woff/*.h)) \
 	include/libc/jpeglib.h include/libc/gif_lib.h
 WIN32_COMPAT_HEADER_COPIES := $(patsubst include/libc/%,$(MIKUSCAPE_WIN32_OBJ)/include/%,$(WIN32_COMPAT_HEADERS))
 

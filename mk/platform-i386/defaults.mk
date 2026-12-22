@@ -296,6 +296,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	libvulkan \
 	libwayland-egl \
 	libwayland \
+	libwoff \
 	mailer \
 	mediastorage \
 	monitor \
