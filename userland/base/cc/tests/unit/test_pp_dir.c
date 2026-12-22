@@ -1612,14 +1612,14 @@ test_predefines(void)
 	expect_text(&result, "113 64 64", 0, 0);
 
 	/* The x86_64 long double is the x87 80-bit format, or binary64 in the variant of -mlong-double-64; no macro is defined twice. */
-	run_config_init(&config, "__SIZEOF_LONG_DOUBLE__ __LDBL_MANT_DIG__ __x86_64__\n");
+	run_config_init(&config, "__SIZEOF_LONG_DOUBLE__ __LDBL_MANT_DIG__ __LDBL_DIG__ __LDBL_DENORM_MIN__ __x86_64__\n");
 	config.target = &zc_target_x86_64;
 	run_text(&config, &result);
-	expect_text(&result, "16 64 1", 0, 0);
-	run_config_init(&config, "__SIZEOF_LONG_DOUBLE__ __LDBL_MANT_DIG__ __x86_64__\n");
+	expect_text(&result, "16 64 18 3.64519953188247460253e-4951L 1", 0, 0);
+	run_config_init(&config, "__SIZEOF_LONG_DOUBLE__ __LDBL_MANT_DIG__ __LDBL_DIG__ __LDBL_DENORM_MIN__ __x86_64__\n");
 	config.target = &zc_target_x86_64_ld64;
 	run_text(&config, &result);
-	expect_text(&result, "8 53 1", 0, 0);
+	expect_text(&result, "8 53 15 4.94065645841246544177e-324L 1", 0, 0);
 
 	/* A run with no target has only __STDC__. */
 	run_config_init(&config, "__STDC__ __ZEDBSD__ __x86_64__\n");
@@ -2081,9 +2081,10 @@ test_new_target_predefines(void)
 	for (index = 0; index < 4; index++)
 		check_macro_table(new_targets[index], int_wchar_macros);
 
-	/* The long double of the four new targets is binary64; the three older ones keep 16 bytes. */
+	/* The long double of the four new targets and of the x86_64 variant of -mlong-double-64 is binary64; the three older ones keep 16 bytes. */
 	for (index = 0; index < 4; index++)
 		check_macro_table(new_targets[index], binary64_ldbl_macros);
+	check_macro_table(&zc_target_x86_64_ld64, binary64_ldbl_macros);
 	for (index = 0; index < 3; index++)
 		check_macro_table(all_targets[index], older_target_macros);
 

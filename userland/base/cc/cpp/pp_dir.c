@@ -478,10 +478,10 @@ static const char *const pp_binary128_predefines[] = {
 
 /*
  * The long double parameters of the targets whose long double is IEEE
- * binary64, the same as double (i386, ppc32, ppc64, m68k and the x86_64 variant of -mlong-double-64): a 53-bit
- * significand, emin = -1022 and emax = 1023.  The decimal values are
- * 2^1024 * (1 - 2^-53), 2^-1022, 2^-52 and 2^-1074 rounded to 21
- * significant digits.
+ * binary64, the same as double (i386, ppc32, ppc64, m68k and the x86_64
+ * variant of -mlong-double-64): a 53-bit significand, emin = -1022 and
+ * emax = 1023.  The decimal values are 2^1024 * (1 - 2^-53), 2^-1022,
+ * 2^-52 and 2^-1074 rounded to 21 significant digits.
  */
 static const char *const pp_binary64_ldbl_predefines[] = {
 	"__SIZEOF_LONG_DOUBLE__=8",

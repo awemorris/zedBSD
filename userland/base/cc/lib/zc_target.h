@@ -90,6 +90,12 @@ struct zc_target {
  * tables) can hold its address.
  */
 extern const struct zc_target zc_target_x86_64;
+extern const struct zc_target zc_target_arm64;
+extern const struct zc_target zc_target_riscv64;
+extern const struct zc_target zc_target_i386;
+extern const struct zc_target zc_target_ppc32;
+extern const struct zc_target zc_target_ppc64;
+extern const struct zc_target zc_target_m68k;
 
 /*
  * The x86_64 target with a binary64 long double.  It is not a member of the
@@ -97,12 +103,6 @@ extern const struct zc_target zc_target_x86_64;
  * never return it.
  */
 extern const struct zc_target zc_target_x86_64_ld64;
-extern const struct zc_target zc_target_arm64;
-extern const struct zc_target zc_target_riscv64;
-extern const struct zc_target zc_target_i386;
-extern const struct zc_target zc_target_ppc32;
-extern const struct zc_target zc_target_ppc64;
-extern const struct zc_target zc_target_m68k;
 
 /*
  * Looks up a target by name: NULL when unknown.
