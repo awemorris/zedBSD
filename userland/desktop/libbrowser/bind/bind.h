@@ -407,7 +407,9 @@ typedef void (*bind_request_sent)(void *context, size_t sent, size_t total);
  * request made without them is told only of its completion.  sent (NULL for
  * none) is called with the same context, before head, as more of the body goes
  * out; it is not called for a request without a body, nor for one without head
- * and chunk.
+ * and chunk.  preflight (non-zero) has a CORS request to another origin ask
+ * the server's leave first even when its method and headers need none (the
+ * use-CORS-preflight flag of Fetch).
  */
 struct bind_request {
 	const char *method;
@@ -424,6 +426,7 @@ struct bind_request {
 	bind_request_head head;
 	bind_request_chunk chunk;
 	bind_request_sent sent;
+	int preflight;
 };
 
 /* The type of a request's response (as Response.type names it). */

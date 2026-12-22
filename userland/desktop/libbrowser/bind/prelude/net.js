@@ -916,13 +916,14 @@
   // progress (optional) hears of a web response as it comes: progress(0, status, url, lines, type) for its head, then progress(1, buffer)
   // for each part of its body, before callback, which has the whole body (a request completed at once is told of its end alone).
   // upload (optional, with progress) hears of the request's body as it goes out: upload(sent, total), before the head.
-  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload) {
+  // preflight (optional) has a request to another origin ask the server's leave first even when its method and headers need none.
+  function startRequest(method, url, headers, body, callback, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, preflight) {
     // A completion inside the call that started the request (a data: URL, a refused request) comes later.
     var sync = true, queued = null, id;
     id = native.send(method, url, headers, body, function (error, status, finalUrl, lines, buffer, type) {
       if (sync) { queued = [error, status, finalUrl, lines, buffer, type]; return; }
       callback(error, status, finalUrl, lines, buffer, type);
-    }, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload);
+    }, credentials, mode, referrer, referrerPolicy, redirect, cache, progress, upload, !!preflight);
     sync = false;
     if (queued) QUEUE_MICROTASK(function () { callback(queued[0], queued[1], queued[2], queued[3], queued[4], queued[5]); });
     return id;
@@ -1450,13 +1451,16 @@
       if (!headers.has('x-requested-with') && false) headers.set('x-requested-with', 'XMLHttpRequest');
       if (/^(data|blob|file):/i.test(this._url)) headers = new Headers();
       this._sent = true;
-      // An asynchronous request with a body tells of its upload (to the listeners added after send as well: Chromium tells
-      // only those there at send).  A handler may end the request, or open and send another.
+      // An asynchronous request with a body tells of its upload.  A handler may end the request, or open and send another.
       this._uploadLength = this._async && b.src !== null ? sentLength(b.src) : -1;
       this._uploadTold = 0; this._uploadBeat = -Infinity;
       if (this._async) {
         fire(this, 'loadstart', 0, 0);
         if (this._state !== 1 || !this._sent || this._id !== 0) return;
+        // Only when the upload object has listeners now (those the loadstart handlers added too, as Chromium has it); then
+        // a request to another origin asks the server's leave first, so that one that does not allow it learns nothing
+        // of how its body went.
+        if (this._uploadLength >= 0 && !native.hasListeners(this._upload)) this._uploadLength = -1;
         if (this._uploadLength >= 0) fireUpload(this, 'loadstart', 0, this._uploadLength);
         if (this._state !== 1 || !this._sent || this._id !== 0) return;
       }
@@ -1494,7 +1498,7 @@
         else self._onChunk(id, new Uint8Array(a));
       }, this._uploadLength > 0 ? function (sent, total) {
         if (self._id === id) self._onSent(sent, total);
-      } : undefined);
+      } : undefined, this._uploadLength >= 0);
     }
     abort() {
       var active = this._id !== 0 || this._timer !== 0;
