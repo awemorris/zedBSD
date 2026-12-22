@@ -58,6 +58,7 @@ static void box_mark_vertical(struct layout_tree *tree);
 static void box_fonts_prepare(struct layout_tree *tree, const struct layout_tree *previous);
 static void box_fonts_prepare_box(struct layout_tree *tree, const struct layout_box *box);
 static int box_fonts_inline_level(const struct layout_box *box);
+static int box_positioned_replaced(const struct layout_box *box);
 static void box_mark_below(struct layout_box *top);
 static int box_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);
 static int box_build_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box, int pseudo, int depth);
@@ -637,8 +638,8 @@ layout_z_index_applies(
 	if (box->style->z_index_auto)
 		return 0;
 
-	/* Positioned boxes. */
-	if (layout_is_positioned(box))
+	/* Positioned boxes, an inline replaced one among them. */
+	if (layout_is_positioned(box) || box_positioned_replaced(box))
 		return 1;
 
 	/* An in-flow flex or grid item of a block under the root. */
@@ -827,7 +828,7 @@ layout_makes_context(
 
 /*
  * Tells whether a box is painted in its own turn of its stacking context:
- * a positioned box, a flex or grid item with a z-index (which stacks as
+ * a positioned box (an inline replaced one too), a flex or grid item with a z-index (which stacks as
  * a positioned box does without being positioned), or a block that makes
  * a stacking context (layout_makes_context; stacked as a positioned box
  * with z-index 0) unless a box around it, up to the nearest
@@ -844,12 +845,12 @@ layout_is_layered(
 {
 	const struct layout_box *up;
 
-	/* Positioned boxes, and flex and grid items with a z-index. */
-	if (layout_is_positioned(box) || layout_z_index_applies(box))
+	/* Positioned boxes (an inline replaced one too), and flex and grid items with a z-index. */
+	if (layout_is_positioned(box) || box_positioned_replaced(box) || layout_z_index_applies(box))
 		return 1;
 
-	/* Only a block under the root that makes a stacking context is layered otherwise. */
-	if (box->kind != LAYOUT_BLOCK || box->parent == NULL || !layout_makes_context(box))
+	/* Only a block or an inline replaced box under the root that makes a stacking context is layered otherwise. */
+	if ((box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_REPLACED) || box->parent == NULL || !layout_makes_context(box))
 		return 0;
 
 	/* Not inside an effect, up to the nearest layer (which paints its effect on its own content only). */
@@ -862,6 +863,21 @@ layout_is_layered(
 
 	/* A layer of its own. */
 	return 1;
+}
+
+/*
+ * Tells whether a box is an inline replaced box (an image, a frame or a
+ * control in its line) that is relatively or stickily positioned: it is
+ * painted in its own turn as a positioned box is, where its line put it.
+ * https://drafts.csswg.org/css2/#elaborate-stacking-contexts
+ */
+static int
+box_positioned_replaced(
+	const struct layout_box *box)
+{
+	if (box->kind != LAYOUT_REPLACED)
+		return 0;
+	return box->style->position == CSS_POSITION_RELATIVE || box->style->position == CSS_POSITION_STICKY;
 }
 
 /* The position of a box out of the flow (what it escapes up to its containing block), else 0. */
