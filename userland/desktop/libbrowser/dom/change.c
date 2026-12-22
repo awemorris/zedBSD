@@ -1275,7 +1275,7 @@ change_svg_picture(
 			outermost = node;
 
 			/* A switch with a foreignObject below it chooses among its children by their attributes: the choice is the svg's layout. */
-			if (change_may_have_foreign(node) && vm_string_equal_ascii(((const struct dom_element *)node)->local_name, "switch"))
+			if (vm_string_equal_ascii(((const struct dom_element *)node)->local_name, "switch") && change_may_have_foreign(node))
 				return NULL;
 		}
 	}

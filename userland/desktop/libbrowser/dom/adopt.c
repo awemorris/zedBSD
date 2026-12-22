@@ -243,6 +243,8 @@ adopt_tree(
 			element = (struct dom_element *)walk;
 			if (element->shadow_root != NULL)
 				target->shadow_attached = 1;
+			if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_FOREIGNOBJECT)
+				target->svg_foreign_seen = 1;
 			for (index = 0; index < element->attribute_count; index++) {
 				if (element->attributes[index].attr != NULL)
 					element->attributes[index].attr->node.document = target;

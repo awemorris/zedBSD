@@ -724,7 +724,7 @@ layout_paint_map(
 	out->d = matrix.d;
 
 	/* A plain scale of a box with nothing inside was done by the layout. */
-	if (box->first_child == NULL && box->lines == NULL && layout_paint_map_plain(out))
+	if (layout_bakes_scale(box) && layout_paint_map_plain(out))
 		return 0;
 
 	/* The origin, from the border box's top left. */
@@ -1630,6 +1630,7 @@ box_build_element(
 	struct layout_box *box;
 	struct layout_kind kinds;
 	struct layout_svg_fo *foreign;
+	struct css_style *own;
 	const struct img_bitmap *image;
 	int64_t started;
 	float unused_density;
@@ -1817,8 +1818,13 @@ box_build_element(
 
 			/* An svg cuts what is in it at its edges (the user agent's rule for an svg that is not the root), the boxes of its foreignObject elements too. */
 			if (error == 0 && box->svg_foreign) {
-				layout_style_w(tree, box)->overflow_x = CSS_OVERFLOW_HIDDEN;
-				layout_style_w(tree, box)->overflow_y = CSS_OVERFLOW_HIDDEN;
+				own = layout_style_w(tree, box);
+				if (own == NULL) {
+					error = ENOMEM;
+					goto done;
+				}
+				own->overflow_x = CSS_OVERFLOW_HIDDEN;
+				own->overflow_y = CSS_OVERFLOW_HIDDEN;
 			}
 		}
 		goto done;
@@ -3517,7 +3523,7 @@ box_transform_patchable(
 		return 0;
 	if (!(box->style->transform_set || box->style->transform_own != 0) || !(from->transform_set || from->transform_own != 0))
 		return 0;
-	if ((box->first_child != NULL || box->lines != NULL) && box_linear_part(box->style, &matrix) != box_linear_part(from, &matrix))
+	if (!layout_bakes_scale(box) && box_linear_part(box->style, &matrix) != box_linear_part(from, &matrix))
 		return 0;
 
 	/* Not placed by an anchor, and not held by a scrolled container or a pinned box. */
@@ -3535,7 +3541,7 @@ box_transform_patchable(
 		return 0;
 
 	/* Scaled by the layout as its transform says (a box another tree made as it is may not have been), or its content box where the final pass put it. */
-	if (box->first_child == NULL && box->lines == NULL) {
+	if (layout_bakes_scale(box)) {
 		box_scale_of(box->style, &scale_x, &scale_y);
 		scaled = !(scale_x == 1.0f && scale_y == 1.0f) && scale_x >= 0 && scale_y >= 0;
 		if (scaled != box->unscaled)
@@ -3583,7 +3589,7 @@ box_transform_reach(
 
 	/* Where the placing put it: at its place before the transform, with its sizes before the scale, moved by its translation. */
 	memcpy(&base, box, sizeof(base));
-	if (base.first_child == NULL && base.lines == NULL && base.unscaled) {
+	if (layout_bakes_scale(&base) && base.unscaled) {
 		memcpy(base.border, base.unscaled_border, sizeof(base.border));
 		base.width = base.unscaled_width;
 		base.height = base.unscaled_height;
@@ -3650,7 +3656,7 @@ box_transform_place(
 	y = box->y - box->transform_dy;
 
 	/* A box with something inside: the translation alone moved it (its scale is painted). */
-	if (box->first_child != NULL || box->lines != NULL) {
+	if (!layout_bakes_scale(box)) {
 		dx = 0;
 		dy = 0;
 		box_transform_offset(box, &dx, &dy);
@@ -5356,7 +5362,7 @@ box_scale_one(
 	int index;
 
 	/* A box with nothing inside, which the transform scales (an svg with the boxes of its foreignObject elements is one too: they are placed for the scale). */
-	if ((box->first_child != NULL && !box->svg_foreign) || box->lines != NULL)
+	if (!layout_bakes_scale(box))
 		return;
 	if (box->kind != LAYOUT_BLOCK && !box->atomic && !box->replaced)
 		return;

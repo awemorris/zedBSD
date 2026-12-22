@@ -298,6 +298,10 @@ reuse_local_ok(
 	double y;
 
 	/* The kinds of box, in the flow, not positioned. */
+	/* An svg with the boxes of its foreignObject elements has boxes out of the flow below it that this does not follow. */
+	if (box->svg_foreign)
+		return 0;
+
 	switch (box->kind) {
 	case LAYOUT_BLOCK:
 	case LAYOUT_ANONYMOUS_BLOCK:
@@ -467,6 +471,10 @@ reuse_sealed_local(
 	double y;
 	int display;
 
+	/* An svg with the boxes of its foreignObject elements has boxes out of the flow below it that this does not follow. */
+	if (box->svg_foreign)
+		return 0;
+
 	switch (box->kind) {
 	case LAYOUT_BLOCK:
 	case LAYOUT_ANONYMOUS_BLOCK:
@@ -516,7 +524,7 @@ reuse_sealed_local(
 		return 0;
 	if (box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB || box->style->shape_outside != NULL)
 		return 0;
-	if ((box->style->transform_set != 0 || box->style->transform_own != 0) && box->first_child == NULL && box->lines == NULL) {
+	if ((box->style->transform_set != 0 || box->style->transform_own != 0) && layout_bakes_scale(box)) {
 		struct css_matrix matrix;
 
 		css_transform_own_matrix(box->style, 0.0f, 0.0f, &matrix);

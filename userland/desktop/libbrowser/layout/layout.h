@@ -1041,6 +1041,18 @@ layout_image_density(
 	return box->image_density > 0 ? box->image_density : 1.0f;
 }
 
+/*
+ * Whether the layout makes a box's plain scale (of transform) its size, as it does for a box with nothing inside, and the
+ * painting does not scale it: no children and no lines, or an svg that has the boxes of its foreignObject elements
+ * (they are placed for the scale, as a box with nothing inside).
+ */
+static inline int
+layout_bakes_scale(
+	const struct layout_box *box)
+{
+	return (box->first_child == NULL || box->svg_foreign) && box->lines == NULL;
+}
+
 int layout_contains_fixed(const struct layout_box *box);
 /* Whether a box is a fixed box that no ancestor contains: it stays where the viewport is as the page scrolls. */
 int layout_fixed_to_viewport(const struct layout_box *box);
