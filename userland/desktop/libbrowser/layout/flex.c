@@ -3358,8 +3358,16 @@ flex_lay_sized(
 	if (own == NULL)
 		return ENOMEM;
 	size = item->size;
-	if (own->box_sizing == CSS_BOX_SIZING_BORDER)
+	if (own->box_sizing == CSS_BOX_SIZING_BORDER && row)
 		size += item->frame;
+
+	/*
+	 * A column's item is laid out in the container's width, which resolves its percentages of padding
+	 * even where a measurement counted them as none: the frame added is the one its layout takes off.
+	 */
+	if (own->box_sizing == CSS_BOX_SIZING_BORDER && !row)
+		size += child->border[CSS_TOP] + flex_length(&own->padding[CSS_TOP], box->width) +
+		    flex_length(&own->padding[CSS_BOTTOM], box->width) + child->border[CSS_BOTTOM];
 	final.size = item->size;
 	final.margin_start = item->margin_start;
 	final.margin_end = item->margin_end;
