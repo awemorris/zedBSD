@@ -173,6 +173,18 @@ struct inline_align_node {
 #define INLINE_ALIGN_ROOM	32U
 
 /*
+ * The boxes that the walks of a line out to the block have met (the
+ * latest INLINE_WALKED_ROOM of them): a walk that comes to one stops
+ * there, as the walk that met it has held the struts from there out.
+ */
+#define INLINE_WALKED_ROOM	16U
+
+struct inline_walked {
+	const struct layout_box *boxes[INLINE_WALKED_ROOM];
+	size_t count;
+};
+
+/*
  * A decorated inline box on a line, while inline_decorations goes along it: its
  * record, how deep its box is in the tree (found when the records are put in
  * order), and whether its own text is on the line.
@@ -259,6 +271,7 @@ static void inline_bidi_scan(const uint16_t *text, size_t length, int *first, in
 static void inline_bidi_fill(const struct inline_piece *pieces, size_t count, unsigned char *before, unsigned char *after);
 static int inline_align(struct layout_tree *tree, struct layout_box *box, const struct css_style *first, struct layout_line *line, struct inline_reach *reach, size_t count, const struct inline_unseen *unseen, layout_unit *above, layout_unit *below, struct inline_align_node *room, struct inline_align_node **nodes, size_t *node_count);
 static int inline_align_grow(struct inline_align_node **list, struct inline_align_node *room, size_t *capacity, size_t used, size_t need);
+static int inline_walked_met(struct inline_walked *walked, const struct layout_box *box);
 static int inline_quirky(const struct layout_box *box);
 static int inline_lone_covered(const struct layout_line *line, size_t count, const struct layout_box *base);
 static const struct layout_box *inline_unseen_box(const struct inline_unseen *unseen, size_t index, int *kind);
@@ -3418,8 +3431,8 @@ inline_align(
 	struct inline_align_node *node;
 	const struct layout_fragment *fragment;
 	const struct layout_box *start;
-	const struct layout_box *previous;
 	const struct layout_box *up;
+	struct inline_walked walked;
 	struct inline_reach line_reach;
 	struct inline_reach block_strut;
 	struct inline_reach strut;
@@ -3478,12 +3491,13 @@ inline_align(
 	/*
 	 * When none does, every piece stands on the line's baseline, and the line reaches as far as the strut, its pieces
 	 * and the struts of the inline boxes around them (a text's own box reaches as far as the text, an edge's as itself).
+	 * Each box's strut is held once: a walk out to the block stops at a box an earlier walk has met.
 	 */
 	line_reach.above = *above;
 	line_reach.below = *below;
 	held = !quirk;
 	if (!moved) {
-		previous = NULL;
+		walked.count = 0;
 		for (index = 0; index < count; index++) {
 			line->fragments[index].shift = 0;
 			fragment = &line->fragments[index];
@@ -3492,10 +3506,9 @@ inline_align(
 			start = fragment->box->parent;
 			if (fragment->box->kind == LAYOUT_TEXT && start != NULL && start != box && fragment->box->style == start->style)
 				start = start->parent;
-			if (start == previous)
-				continue;
-			previous = start;
 			for (up = start; up != NULL && up != box && up->kind == LAYOUT_INLINE; up = up->parent) {
+				if (inline_walked_met(&walked, up))
+					break;
 				if (quirk && inline_quirky(up))
 					continue;
 				inline_box_strut(tree, box, first, up, &strut);
@@ -3520,6 +3533,8 @@ inline_align(
 					up = up->parent;
 			}
 			for (; up != NULL && up != box && up->kind == LAYOUT_INLINE; up = up->parent) {
+				if (inline_walked_met(&walked, up))
+					break;
 				if (quirk && inline_quirky(up))
 					continue;
 				inline_box_strut(tree, box, first, up, &strut);
@@ -3756,6 +3771,25 @@ inline_align_grow(
 		return ENOMEM;
 	}
 	*list = grown;
+	return 0;
+}
+
+/* Whether a walk of a line has met a box before (the struts from it out are then held), noting it when it has not. */
+static int
+inline_walked_met(
+	struct inline_walked *walked,
+	const struct layout_box *box)
+{
+	size_t have;
+	size_t index;
+
+	have = walked->count < INLINE_WALKED_ROOM ? walked->count : INLINE_WALKED_ROOM;
+	for (index = 0; index < have; index++) {
+		if (walked->boxes[index] == box)
+			return 1;
+	}
+	walked->boxes[walked->count % INLINE_WALKED_ROOM] = box;
+	walked->count++;
 	return 0;
 }
 
