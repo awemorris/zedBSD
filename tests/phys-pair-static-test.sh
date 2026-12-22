@@ -18,7 +18,10 @@
 #  - the page of a caller inside the metadata lock is claimed against the
 #    floor of the kernel;
 #  - the rollback of a protection change stops the kernel when its claim is
-#    refused.
+#    refused;
+#  - each file under src/kern begins as many runs of maps
+#    (vm_space_map_run_begin()) as it ends (vm_space_map_run_end()), since a
+#    run left open keeps its claim for ever.
 # The last line is "phys-pair-static-test: PASS" or "FAIL";
 # the exit status is 1 on a failure.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -130,6 +133,35 @@ rollback_ok = re.search(
 print("rollback of a protection change stops when its claim is refused: %s" %
       ("ok" if rollback_ok else "MISSING"))
 if not rollback_ok:
+    bad += 1
+
+# Every run of maps that is begun is ended in the same file.
+RUN_BEGIN = re.compile(r"\bvm_space_map_run_begin\s*\(")
+RUN_END = re.compile(r"\bvm_space_map_run_end\s*\(")
+runs = {}
+for directory, _, names in sorted(os.walk(os.path.join(tree, "src/kern"))):
+    for name in sorted(names):
+        if not name.endswith(".c"):
+            continue
+        path = os.path.join(directory, name)
+        rel = os.path.relpath(path, tree)
+        for line in open(path, errors="replace").read().split("\n"):
+            stripped = line.strip()
+            if stripped.startswith(("*", "/*", "//", "extern")):
+                continue
+            if RUN_BEGIN.search(line):
+                runs.setdefault(rel, [0, 0])[0] += 1
+            if RUN_END.search(line):
+                runs.setdefault(rel, [0, 0])[1] += 1
+print("runs of maps begun and ended:")
+for rel in sorted(runs):
+    begun, ended = runs[rel]
+    verdict = "ok" if begun == ended else "NOT PAIRED"
+    print("  %-40s %2d begun, %2d ended  %s" % (rel, begun, ended, verdict))
+    if begun != ended:
+        bad += 1
+if not runs:
+    print("  no run found")
     bad += 1
 
 print("hal_pmem_free sites: %d" % len(frees))

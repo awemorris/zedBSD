@@ -16,6 +16,7 @@
 #ifndef KERN_KERN_VM_PHYS_HAL_H
 #define KERN_KERN_VM_PHYS_HAL_H
 
+#include <kern/page.h>
 #include <kern/vm-phys.h>
 #include <hal/hal.h>
 #include <stddef.h>
@@ -39,6 +40,23 @@
 #endif
 #define VM_PHYS_MAP_PAGES	(2U * VM_PHYS_PT_LEVELS)
 #define VM_SPACE_HAL_PAGES	2U
+
+/*
+ * What a run of maps (vm_space_map_run_page() below) may span, and the HALs
+ * a run cannot share one claim on.
+ *
+ * A HAL that hangs its maps from tables takes nothing for a page beyond the
+ * tables and records on its way down, and the pages of one leaf table share
+ * them, so one claim of a map covers a run inside one leaf table.
+ * VM_SPACE_MAP_RUN_SPAN is the smallest reach of a leaf table of any such
+ * HAL (the 68040's table of 64 pages, 256 KiB); a run stays inside one
+ * aligned block of it.  sparcv9 keeps no tables but a record for each page
+ * it maps, so a run there claims for each page (VM_SPACE_MAP_RUN_PER_PAGE).
+ */
+#define VM_SPACE_MAP_RUN_SPAN	(256U * 1024U)
+#if defined(__sparc__) && !defined(VM_SPACE_MAP_RUN_PER_PAGE)
+#define VM_SPACE_MAP_RUN_PER_PAGE	1
+#endif
 
 /*
  * The pages of a task by machine: what the HAL takes for the record, the
@@ -92,6 +110,104 @@ vm_space_map(
 
 	/* Reports the HAL's answer. */
 	return status;
+}
+
+/*
+ * One claim for a run of maps of single pages inside one aligned block of
+ * VM_SPACE_MAP_RUN_SPAN, such as the window of fault-around.
+ *
+ * On a HAL with leaf tables the tables and records on the way down to the
+ * leaf table are the same for every page of the run, and a leaf entry takes
+ * nothing more, so what one map of a page may take covers the whole run.
+ * The run claims at its first map, so a run that maps nothing claims
+ * nothing, and holds the claim until vm_space_map_run_end(); the global book
+ * of the floor is then entered twice for the run rather than twice for each
+ * page.  On a HAL that takes a record for each page
+ * (VM_SPACE_MAP_RUN_PER_PAGE) each map claims and ends its own claim, as
+ * vm_space_map() does, and the end of the run has nothing to end.  A debug
+ * build stops a map of more than a page and one outside the block of the
+ * run's first map.
+ */
+struct vm_space_map_run {
+	size_t table_pages;	/* what one map may take; the claim of the run */
+	int claimed;		/* the claim is held */
+	size_t pages;		/* maps asked for so far */
+	uintptr_t block;	/* the aligned block of the first map */
+};
+
+static inline void
+vm_space_map_run_begin(
+	struct vm_space_map_run *run,
+	size_t table_pages)
+{
+	/* Starts with nothing claimed or mapped until the first map. */
+	run->table_pages = table_pages;
+	run->claimed = 0;
+	run->pages = 0;
+	run->block = 0;
+}
+
+static inline int
+vm_space_map_run_page(
+	struct vm_space_map_run *run,
+	hal_space_t space,
+	void *address,
+	hal_physaddr_t paddr,
+	size_t size,
+	uint32_t attributes)
+{
+	uintptr_t block;
+	int status;
+
+	/* Names the aligned block of the map and counts it in the run. */
+	block = (uintptr_t)address & ~(uintptr_t)(VM_SPACE_MAP_RUN_SPAN - 1U);
+	if (run->pages == 0)
+		run->block = block;
+	run->pages++;
+
+#ifdef CONFIG_VM_COMMIT_VERIFY
+	/* A map the claim of the run does not cover is a mistake in the caller. */
+	if (size != KERN_PAGE_SIZE)
+		HAL_FATAL("run of maps given more than one page");
+	if (block != run->block)
+		HAL_FATAL("run of maps leaves the block of its first map");
+#endif
+
+#ifdef VM_SPACE_MAP_RUN_PER_PAGE
+	/* A HAL that takes a record for each page is claimed for each map. */
+	status = vm_space_map(space, address, paddr, size, attributes,
+	    run->table_pages);
+
+	/* Reports the HAL's answer. */
+	return status;
+#else
+	/* Claims what the tables of the run may take, at its first map. */
+	if (!run->claimed) {
+		status = vm_phys_take(run->table_pages, VM_PHYS_FLOOR_KERNEL);
+		if (status != 0)
+			return HAL_ERR_NOMEM;
+		run->claimed = 1;
+	}
+
+	/* Maps under the claim of the run. */
+	status = hal_space_map(space, address, paddr, size, attributes);
+
+	/* Reports the HAL's answer. */
+	return status;
+#endif
+}
+
+static inline void
+vm_space_map_run_end(
+	struct vm_space_map_run *run)
+{
+	/* A run that mapped nothing, or claimed for each map, has none to end. */
+	if (!run->claimed)
+		return;
+
+	/* Ends the claim whether or not the HAL took the pages. */
+	vm_phys_settle(run->table_pages);
+	run->claimed = 0;
 }
 
 static inline hal_space_t
