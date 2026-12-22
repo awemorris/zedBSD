@@ -369,8 +369,12 @@ archive_write_atomic(
 			name_offset += strlen(archive->members[i_index_for].name) + 2U;
 	}
 
-	/* Handles the fsync condition. */
-	if (fsync(fd) || close(fd)) {
+	/*
+	 * Closes the file without forcing it to the device: the rename below
+	 * makes the replacement atomic, and durability is left to the file
+	 * system's own write-back, as other archivers do.
+	 */
+	if (close(fd)) {
 		fd = -1;
 		goto fail;
 	}

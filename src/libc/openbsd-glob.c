@@ -327,6 +327,19 @@ glob_directory(
 		if (fnmatch(pattern, entry->d_name, match_flags) != 0)
 			continue;
 
+		/*
+		 * Skips a name that has more pattern after it but is known not
+		 * to be a directory: opening it to walk on would only fail.  A
+		 * caller's own reader may not fill the type, so only names from
+		 * readdir() are judged.
+		 */
+		if (*rest != '\0' &&
+		    (state->flags & GLOB_ALTDIRFUNC) == 0 &&
+		    entry->d_type != DT_UNKNOWN &&
+		    entry->d_type != DT_DIR &&
+		    entry->d_type != DT_LNK)
+			continue;
+
 		/* Keeps the name, growing the array in steps. */
 		if (count == capacity) {
 			capacity = capacity == 0U ? 16U : capacity * 2U;
