@@ -3609,6 +3609,8 @@ heap_move_marked(
 				if (to == NULL)
 					continue;
 				memcpy(to, cell, block->cell_size);
+				/* The copy's card is dirty: it may hold young cells, as the cell did. */
+				vm_heap_barrier_sized(heap, to);
 
 				/* The old place forwards to it and is no longer a live cell. */
 				forwarded = (struct vm_forwarded *)cell;
@@ -3666,12 +3668,12 @@ heap_fix_live(
 	unsigned bit;
 	size_t item;
 
-	/* The small cells: the old blocks', then the tenured blocks'. */
+	/* The small cells: the old blocks', then the tenured and the survivor blocks' (a cell a failed promotion left young may hold a moved cell). */
 	block = heap->blocks;
 	item = 0;
 	for (;;) {
 		if (block == NULL) {
-			while (item < heap->pool_count && heap_pool_block(heap, (uint32_t)item)->role != VM_ROLE_TENURED)
+			while (item < heap->pool_count && heap_pool_block(heap, (uint32_t)item)->role != VM_ROLE_TENURED && heap_pool_block(heap, (uint32_t)item)->role != VM_ROLE_SURVIVOR)
 				item++;
 			if (item == heap->pool_count)
 				break;
