@@ -775,7 +775,7 @@ bind_environment_install(
 {
 	int error;
 
-	/* The moment the window was made, which performance.timeOrigin reports. */
+	/* The moment the window was made, until its first time fixes performance.timeOrigin. */
 	window->time_origin = bind_epoch_milliseconds();
 
 	/* navigator. */
@@ -2718,7 +2718,39 @@ environment_performance_now(
 	return 0;
 }
 
-/* Reports performance.timeOrigin: when the window was made, in milliseconds since 1970. */
+/*
+ * Moves the moments of the legacy performance.timing record to the
+ * window's time origin, once its first time fixes it (bind_window_set_time):
+ * the record was made with the moment the window was made.  Kept as it was
+ * when the record cannot be read.
+ */
+void
+bind_environment_rebase_timing(
+	struct bind_window *window)
+{
+	struct vm_realm *realm;
+	vm_value performance;
+	vm_value timing;
+	vm_value origin;
+	size_t index;
+	int present;
+
+	/* The record the window's performance holds. */
+	realm = window->realm;
+	if (bind_get_option(realm, vm_value_cell(realm->global), "performance", &present, &performance) != 0 || !present)
+		return;
+	if (bind_get_option(realm, performance, "timing", &present, &timing) != 0 || !present || !vm_value_is_object(timing))
+		return;
+
+	/* Its moments are the origin's whole milliseconds. */
+	origin = vm_value_number((double)(int64_t)window->time_origin);
+	for (index = 0; environment_timing_names[index] != NULL; index++) {
+		if (js_builtin_value(realm, (struct vm_object *)vm_value_as_cell(timing), environment_timing_names[index], origin, VM_PROPERTY_DEFAULT) != 0)
+			return;
+	}
+}
+
+/* Reports performance.timeOrigin: the moment of the window's time 0, in milliseconds since 1970. */
 static int
 environment_performance_time_origin(
 	struct vm_realm *realm,
