@@ -3883,7 +3883,7 @@ values_single(
 		return 0;
 	}
 
-	/* Its style is a border's, and auto a solid one. */
+	/* Its style is a border's except hidden, and auto a solid one. */
 	if (property == CSS_PROP_OUTLINE_STYLE) {
 		is_auto = css_ident_equal(&tokens[0], "auto");
 		if (count == 1 &&
@@ -3892,6 +3892,11 @@ values_single(
 			value->keyword = CSS_BORDER_SOLID;
 			return 0;
 		}
+
+		/* hidden is no outline's style: it makes the whole declaration invalid. */
+		if (count == 1 &&
+		    css_ident_equal(&tokens[0], "hidden"))
+			return EINVAL;
 
 		/* Any other style uses the existing border-style grammar. */
 		error = values_single(parse, CSS_PROP_BORDER_TOP_STYLE, tokens, count, value);
