@@ -2290,6 +2290,7 @@ accepts are
 .BR section ,
 .BR used ,
 .BR unused ,
+.BR deprecated ,
 .BR noreturn ,
 .BR always_inline ,
 .BR noinline ,
@@ -2306,7 +2307,6 @@ which are carried out, and
 .BR pure ,
 .BR malloc ,
 .BR warn_unused_result ,
-.BR deprecated ,
 .BR cold ,
 .BR hot ,
 .BR returns_twice ,
@@ -2337,6 +2337,13 @@ which are accepted and have no effect.
 and
 .B mode
 are errors (\(lqnot supported\(rq), and any other name gives a warning and is skipped.
+.PP
+.B deprecated
+(with a message in parentheses, or none) marks what
+.B [[deprecated]]
+marks at the same place, and also a member when it is written after a bit-field's width,
+and a tag when it is written after the keyword or after the member or enumerator list;
+each use of the name then gives a warning.
 .PP
 .B ms_abi
 and
