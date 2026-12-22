@@ -692,6 +692,7 @@ index_has_make(
 	int all_child;
 	int one_child;
 	int all_sibling;
+	int child_lead;
 	int error;
 
 	/* What each argument looks at, and how deep the chains of child combinators reach. */
@@ -699,12 +700,20 @@ index_has_make(
 	depth = 0U;
 	all_child = 1;
 	all_sibling = has->argument_count != 0;
+	child_lead = has->argument_count != 0;
 	wb_vector_init(&found, sizeof(struct css_has_name));
 
 	/* Reads what each argument looks at, and how deep its chain of child combinators reaches. */
 	for (index = 0; index < has->argument_count; index++) {
 		selector = &has->arguments[index];
 		one_child = selector->count != 0;
+
+		/* How the argument begins: with + or ~ (the anchor is a sibling of what follows), and whether with > (its parent). */
+		if (selector->count == 0 || selector->compounds[0].combinator != CSS_COMBINATOR_CHILD)
+			child_lead = 0;
+		if (selector->count != 0 && (selector->compounds[0].combinator == CSS_COMBINATOR_NEXT ||
+		    selector->compounds[0].combinator == CSS_COMBINATOR_SUBSEQUENT))
+			flags |= CSS_HAS_SIBLING_LEAD;
 
 		/* Looks for a combinator that is not a child, and for one that does not join siblings. */
 		if (selector->count == 0)
@@ -738,10 +747,13 @@ index_has_make(
 		flags |= CSS_HAS_SIBLINGS_ONLY;
 	if (alone)
 		flags |= CSS_HAS_ANCHOR_ALONE;
+	if (child_lead && (flags & CSS_HAS_SIBLING) == 0U)
+		flags |= CSS_HAS_CHILD_LEAD;
 
 	/* The entry, its names in the arena. */
 	entry.anchor = anchor;
 	entry.outer = outer;
+	entry.has = has;
 	entry.flags = flags;
 	entry.child_depth = all_child ? depth : 0U;
 	entry.names = NULL;

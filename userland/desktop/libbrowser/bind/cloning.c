@@ -127,7 +127,7 @@ clone_shallow(
 
 		/* A script copy keeps whether the script has started, so a copy of a run or inert script never runs. */
 		if (dom_element_is(source, DOM_NS_HTML, DOM_TAG_SCRIPT) || dom_element_is(source, DOM_NS_SVG, DOM_TAG_SCRIPT))
-			copy->flags |= (uint16_t)(source->flags & DOM_NODE_SCRIPT_STARTED);
+			copy->flags |= source->flags & DOM_NODE_SCRIPT_STARTED;
 
 		/* Native attributes preserve exact identity independently of script expandos. */
 		for (index = 0; index < element->attribute_count; index++) {
