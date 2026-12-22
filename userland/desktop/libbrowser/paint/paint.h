@@ -292,6 +292,14 @@ struct paint_scene {
 	 * held, each with its pixels): the items of a renewed scene, and of the scenes renewed from it, point at them.
 	 */
 	struct wb_vector pictures;
+	/*
+	 * In a scene renewed ones share: the items of one of them that no one draws or keeps any longer, kept for the
+	 * next renewal to take in place of a copy of old's (changed atomically: a scene is let go on the drawing thread
+	 * too; NULL: none).  They are any renewal's items but at the indices of its live items.  count is how many items
+	 * its list had, as many as each renewal's.
+	 */
+	struct paint_item *spare;
+	size_t count;
 };
 
 /*
