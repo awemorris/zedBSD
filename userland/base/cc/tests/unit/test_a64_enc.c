@@ -1222,6 +1222,10 @@ static const struct a64_vector system_vectors[] = {
 	{ "brk #0", 0xD4200000U, "BRK imm16=0: 0xD4200000" },
 	{ "brk #1", 0xD4200020U, "BRK imm16=1: 0xD4200000 | 1<<5" },
 	{ "brk #0xf000", 0xD43E0000U, "BRK imm16: 0xD4200000 | 0xF000<<5" },
+	{ "hvc #0", 0xD4000002U, "HVC imm16=0: 0xD4000002" },
+	{ "hvc #65535", 0xD41FFFE2U, "HVC maximum: 0xD4000002 | 65535<<5" },
+	{ "smc #0", 0xD4000003U, "SMC imm16=0: 0xD4000003" },
+	{ "smc #0x1234", 0xD4024683U, "SMC imm16: 0xD4000003 | 0x1234<<5" },
 	{ "nop", 0xD503201FU, "HINT #0: 0xD503201F" },
 	{ "wfe", 0xD503205FU, "HINT #2: 0xD503205F" },
 	{ "mrs x0, tpidr_el0", 0xD53BD040U, "MRS: o0=1 op0=3 op1=3 CRn=13 CRm=0 op2=2: 0xD5200000 | 3<<19 | 3<<16 | 13<<12 | 0<<8 | 2<<5 | 0" },
@@ -1292,6 +1296,11 @@ static const struct a64_vector system_vectors[] = {
 	{ "msr vbar_el1, x0", 0xD518C000U, "MSR VBAR_EL1: op0=3 op1=0 CRn=12: 0xD5000000 | 3<<19 | 12<<12" },
 	{ "msr tpidr_el1, x2", 0xD518D082U, "MSR TPIDR_EL1: CRn=13 op2=4, Rt=2" },
 	{ "mrs x3, mdscr_el1", 0xD5300243U, "MRS MDSCR_EL1: op0=2 op1=0 CRn=0 CRm=2 op2=2, Rt=3" },
+	{ "msr dbgbcr0_el1, x2", 0xD51000A2U, "MSR DBGBCR0_EL1: op0=2 op1=0 CRn=0 CRm=0 op2=5, Rt=2" },
+	{ "msr dbgbvr15_el1, x1", 0xD5100F81U, "MSR DBGBVR15_EL1: CRm=15 op2=4, Rt=1" },
+	{ "mrs x0, dbgwcr3_el1", 0xD53003E0U, "MRS DBGWCR3_EL1: CRm=3 op2=7" },
+	{ "msr dbgwvr7_el1, x9", 0xD51007C9U, "MSR DBGWVR7_EL1: CRm=7 op2=6, Rt=9" },
+	{ "msr DBGBCR10_EL1, x3", 0xD5100AA3U, "the name of a numbered debug register in upper case" },
 	{ "dc civac, x0", 0xD50B7E20U, "DC CIVAC: SYS op1=3 CRn=7 CRm=14 op2=1: 0xD5080000 | 3<<16 | 7<<12 | 14<<8 | 1<<5 | 0" },
 	{ "dc cvau, x1", 0xD50B7B21U, "DC CVAU: CRm=11, Rt=1" },
 	{ "dc cvac, x2", 0xD50B7A22U, "DC CVAC: CRm=10, Rt=2" },
@@ -2637,7 +2646,9 @@ test_a64_enc_system(void)
 		"dsb", "dsb #11", "isb sy", "isb #3", "yield x0", "hint #128", "hint x0", "hint", "wfi x0", "sev #1",
 		"dc zzz, x0", "ic civac, x0", "dc civac", "dc civac, w0", "ic ivau, sp", "dc ivau, x0", "dc x0, x1", "msr tpidr_el0, #1", "msr x0, x1",
 		"bti x0", "bti k", "bti c, j", "bti #34", "psb", "psb x0", "tsb c", "paciasp x0", "csdb #1", "mrs x0, midr_el9", "eret x0", "tlbi x0", "tlbi zzz", "tlbi vae1, w0",
-		"msr daifset, #16", "msr daifset, #-1", "msr daifset, x0", "mrs x0, daifset", "msr daifclr, #foo"
+		"msr daifset, #16", "msr daifset, #-1", "msr daifset, x0", "mrs x0, daifset", "msr daifclr, #foo",
+		"smc #65536", "smc x0", "smc", "hvc #-1", "hvc x0", "msr dbgbcr16_el1, x0", "msr dbgbcr01_el1, x0", "msr dbgxcr0_el1, x0",
+		"msr dbgbc0_el1, x0", "msr dbgbcr0_el2, x0", "msr dbgbcr0_el1x, x0", "mrs x0, dbgbvr"
 	};
 	char text[TEXT_SIZE];
 	unsigned immediate;
