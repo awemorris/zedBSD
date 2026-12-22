@@ -825,9 +825,10 @@ The
 .BR \-mcpu= ,
 .BR \-mtune= ,
 .BR \-m64 ,
-.B \-m32
-and
+.B \-m32 ,
 .B \-msoft-float
+and
+.B \-mgeneral-regs-only
 options below, and the sentence about every other
 .B \-m
 word after them, describe x86_64, arm64 and riscv64.
@@ -929,6 +930,19 @@ Not supported: 32-bit code is another target, chosen with
 .TP
 .B \-msoft-float
 Not supported: the 64-bit targets have hardware floating point only.
+.TP
+.B \-mgeneral-regs-only
+Keep the code out of the floating-point and vector registers (x86_64 and arm64;
+i386 takes it as well).
+A function that needs a floating-point value is an error.
+The prologue of a function with a variable argument list does not save the
+floating-point argument registers.
+On x86_64 the macros
+.B __SSE__
+and
+.B __SSE2__
+are not defined.
+Not supported on riscv64.
 .TP
 .B \-mno-red-zone
 .TQ

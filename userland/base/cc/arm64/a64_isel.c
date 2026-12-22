@@ -977,14 +977,15 @@ a64_lower_entry(
 	/* A variadic function saves every argument register in two save areas, so that va_arg finds the unnamed arguments there. */
 	if (func->variadic) {
 		isel->gr_save_slot = (int32_t)cg_slot_new(isel->out, A64_GR_SAVE_SIZE, 16);
-		isel->vr_save_slot = (int32_t)cg_slot_new(isel->out, A64_VR_SAVE_SIZE, 16);
 		for (number = 0;
 		     number < 8;
 		     number++)
 			a64_emit2(isel, A64_STR, cg_opd_reg(a64_gpr_argument_registers[number], 8), cg_opd_slot((uint32_t)isel->gr_save_slot, 8 * (int64_t)number, 8));
 
+		if ((isel->module->features & ZC_FEAT_GENERAL_REGS_ONLY) == 0)
+			isel->vr_save_slot = (int32_t)cg_slot_new(isel->out, A64_VR_SAVE_SIZE, 16);
 		for (number = 0;
-		     number < 8;
+		     number < 8 && isel->vr_save_slot >= 0;
 		     number++)
 			a64_emit2(isel, A64_STR_FP, cg_opd_reg(a64_fpr_argument_registers[number], 16), cg_opd_slot((uint32_t)isel->vr_save_slot, 16 * (int64_t)number, 16));
 	}
@@ -3970,14 +3971,20 @@ a64_lower_vastart(
 	field = a64_memory_at(isel, &list, A64_VA_GR_TOP, 8);
 	a64_emit2(isel, A64_STR, cg_opd_reg(address, 8), field);
 
-	address = a64_new_register(isel, A64_CLASS_GPR);
-	a64_emit2(isel, A64_ADD, cg_opd_reg(address, 8), cg_opd_slot((uint32_t)isel->vr_save_slot, A64_VR_SAVE_SIZE, 8));
 	field = a64_memory_at(isel, &list, A64_VA_VR_TOP, 8);
-	a64_emit2(isel, A64_STR, cg_opd_reg(address, 8), field);
+	if (isel->vr_save_slot < 0) {
+		a64_emit2(isel, A64_STR, cg_opd_reg(A64_XZR, 8), field);
+	} else {
+		address = a64_new_register(isel, A64_CLASS_GPR);
+		a64_emit2(isel, A64_ADD, cg_opd_reg(address, 8), cg_opd_slot((uint32_t)isel->vr_save_slot, A64_VR_SAVE_SIZE, 8));
+		a64_emit2(isel, A64_STR, cg_opd_reg(address, 8), field);
+	}
 
 	/* How far below the tops the first unnamed register argument is saved: what the named ones left of each save area, negated. */
 	gr_offs = -(int64_t)(8 - isel->params.gpr_used) * 8;
 	vr_offs = -(int64_t)(8 - isel->params.fpr_used) * 16;
+	if (isel->vr_save_slot < 0)
+		vr_offs = 0;
 
 	field = a64_memory_at(isel, &list, A64_VA_GR_OFFS, 4);
 	if (gr_offs == 0) {

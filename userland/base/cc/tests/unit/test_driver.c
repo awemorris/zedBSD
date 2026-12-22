@@ -2069,7 +2069,11 @@ test_machine_i386(void)
 		{ "--sysroot=/s --target i386 -mno-sse -mno-mmx -mno-3dnow -mno-avx a.c", 0 },
 		{ "--sysroot=/s --target i386 -m32 -march=i386 -msoft-float -mno-red-zone a.c", ZC_FEAT_SOFT_FLOAT },
 		{ "--sysroot=/s --target i386 -m32 -march=i486 -mno-red-zone a.c", ZC_FEAT_X86_486 },
-		{ "--sysroot=/s --target i386 -mno-outline-atomics -mno-relax a.c", 0 }
+		{ "--sysroot=/s --target i386 -mno-outline-atomics -mno-relax a.c", 0 },
+
+		/* Code that keeps out of the floating-point registers. */
+		{ "--sysroot=/s --target i386 -mgeneral-regs-only a.c", ZC_FEAT_GENERAL_REGS_ONLY },
+		{ "--sysroot=/s --target i386 -march=i486 -mgeneral-regs-only a.c", ZC_FEAT_X86_486 | ZC_FEAT_GENERAL_REGS_ONLY }
 	};
 	size_t index;
 
@@ -2109,6 +2113,11 @@ test_machine_i386(void)
 	expect_features("--sysroot=/s --target x86_64 -mtune=generic a.c", &zc_target_x86_64, 0);
 	expect_features("--sysroot=/s --target arm64 a.c", &zc_target_arm64, 0);
 	expect_features("--sysroot=/s --target riscv64 a.c", &zc_target_riscv64, 0);
+
+	/* -mgeneral-regs-only: x86_64 and arm64 take it; riscv64 has no such option. */
+	expect_features("--sysroot=/s --target x86_64 -mgeneral-regs-only a.c", &zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_features("--sysroot=/s --target arm64 -mgeneral-regs-only a.c", &zc_target_arm64, ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mgeneral-regs-only a.c", "not supported");
 }
 
 /* Checks the ppc32 options: any 32-bit PowerPC CPU name, and the refusals of what the code does not use. */
@@ -2415,6 +2424,27 @@ test_machine_features(void)
 			found++;
 	}
 	CHECK_U64(found, 3);
+	pp_options_free(&pp_options);
+
+	/* x86_64 without the vector registers has no SSE: the two macros are removed, and only then. */
+	pp_options_init(&pp_options, &zc_target_x86_64);
+	base = pp_options.predefines.count;
+	ccd_add_feature_macros(&pp_options, &zc_target_x86_64, 0);
+	CHECK_U64(pp_options.predefines.count, base);
+	ccd_add_feature_macros(&pp_options, &zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY);
+	CHECK_U64(pp_options.predefines.count, base + 2);
+	found = 0;
+	for (index = base; index < pp_options.predefines.count; index++) {
+		define = zc_vec_at(&pp_options.predefines, index);
+		CHECK_I64(define->undefine, 1);
+		different = strcmp(define->text, "__SSE__");
+		if (different == 0)
+			found++;
+		different = strcmp(define->text, "__SSE2__");
+		if (different == 0)
+			found += 10;
+	}
+	CHECK_U64(found, 11);
 	pp_options_free(&pp_options);
 
 	/* m68k: the default is the 68030 with the 68881; a 68040 has the 68040's only; soft float drops the 68881. */

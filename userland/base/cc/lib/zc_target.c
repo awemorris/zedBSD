@@ -198,7 +198,7 @@ const struct zc_target zc_target_x86_64 = {
 	1, ZC_CT_INT, 1, ZC_FP_X87_80, 16,
 	ZC_EM_X86_64, 0, 4096, 0x400000, "/lib/ld.so",
 	zc_x86_64_runtime,
-	ZC_ELFCLASS64, 0, 0, ZC_CT_LONG, 0, 0,
+	ZC_ELFCLASS64, 0, 0, ZC_CT_LONG, 0, ZC_FEAT_GENERAL_REGS_ONLY,
 	1
 };
 
@@ -215,7 +215,7 @@ const struct zc_target zc_target_arm64 = {
 	0, ZC_CT_INT, 0, ZC_FP_BINARY128, 16,
 	ZC_EM_AARCH64, 0, 4096, 0x400000, "/lib/ld.so",
 	zc_binary128_runtime,
-	ZC_ELFCLASS64, 0, 0, ZC_CT_LONG, 0, 0,
+	ZC_ELFCLASS64, 0, 0, ZC_CT_LONG, 0, ZC_FEAT_GENERAL_REGS_ONLY,
 	1
 };
 
@@ -253,7 +253,7 @@ const struct zc_target zc_target_i386 = {
 	ZC_EM_386, 0, 4096, 0x400000, "/lib/ld.so",
 	zc_soft32_runtime,
 	ZC_ELFCLASS32, 0, 1, ZC_CT_INT, 0,
-	ZC_FEAT_SOFT_FLOAT | ZC_FEAT_X86_486 | ZC_FEAT_X86_586 | ZC_FEAT_X86_686,
+	ZC_FEAT_SOFT_FLOAT | ZC_FEAT_X86_486 | ZC_FEAT_X86_586 | ZC_FEAT_X86_686 | ZC_FEAT_GENERAL_REGS_ONLY,
 	1
 };
 
