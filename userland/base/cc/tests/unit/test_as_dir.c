@@ -662,8 +662,19 @@ test_dir_data_sizes_and_ranges(void)
 	expect_symbol(&result, "foo", ZC_STB_GLOBAL, ZC_STT_NOTYPE, ZC_STV_DEFAULT, ZC_OBJ_UNDEF, 0, 0);
 	run_free(&result);
 
-	/* An empty list is an error. */
-	expect_failure(".data\n.byte\n", "expected an expression");
+	/* An empty list writes nothing. */
+	run_toy(&result, ".data\n.byte\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(run_section(&result, ".data")->data.length, 0);
+	run_free(&result);
+	run_toy(&result, ".data\n.quad\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(run_section(&result, ".data")->data.length, 0);
+	run_free(&result);
+	run_toy(&result, ".data\n.word\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(run_section(&result, ".data")->data.length, 0);
+	run_free(&result);
 }
 
 /* Checks dir word per target. */
