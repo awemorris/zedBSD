@@ -3755,6 +3755,12 @@ cascade_compute_painted(
 	size_t container_uses;
 	int container_missed;
 	size_t flag_count;
+	float root_font_size;
+	float root_zoom;
+	float root_line_px;
+	int root_vertical;
+	int root_moved;
+	int animated;
 	int outer;
 	int looked;
 	int error;
@@ -3766,34 +3772,53 @@ cascade_compute_painted(
 	container_uses = engine->container_uses.count;
 	container_missed = engine->container_missed;
 	flag_count = engine->work.record != NULL ? engine->work.record->flag_count : 0U;
+	root_font_size = engine->root_font_size;
+	root_zoom = engine->root_zoom;
+	root_line_px = engine->root_line_px;
+	root_vertical = engine->root_vertical;
+	root_moved = engine->root_moved;
 	error = cascade_compute(engine, element, parent, style, pseudo);
 
 	/*
 	 * The custom properties the element's animations show now are known only after the cascade, which has taken the values the
-	 * element's own list gave: it is computed again with them (what the first computation noted of the containers is put back,
-	 * as the second notes it again).
+	 * element's own list gave: it is computed again with them.  What the first computation noted of the containers and wrote of
+	 * the root's values is put back, as the second notes and writes it again (so that a root whose values follow an animation is
+	 * compared with the values it had before, not with the ones the first computation gave).
 	 */
+	animated = 0;
 	if (error == 0 && engine->work.anim_custom_count > 0 &&
 	    (engine->work.record == NULL || engine->work.record->stop == CSS_STOP_NONE)) {
 		engine->container_uses.count = container_uses;
 		engine->container_missed = container_missed;
 		if (engine->work.record != NULL)
 			engine->work.record->flag_count = flag_count;
+		engine->root_font_size = root_font_size;
+		engine->root_zoom = root_zoom;
+		engine->root_line_px = root_line_px;
+		engine->root_vertical = root_vertical;
+		engine->root_moved = root_moved;
 		engine->work.anim_custom_again = 1;
 		error = cascade_compute(engine, element, parent, style, pseudo);
 		engine->work.anim_custom_again = 0;
+		animated = 1;
 	}
-	engine->work.anim_custom_count = 0;
+	if (!animated)
+		engine->work.anim_custom_count = 0;
 	looked = engine->work.visited_looked;
 	engine->work.visited_looked = outer | looked;
-	if (error != 0)
-		return error;
 
-	/* The color it paints with. */
-	return cascade_paint_color(engine, element, parent, style, pseudo, looked);
+	/* The color it paints with, from the same custom properties of the animations as the style. */
+	if (error == 0)
+		error = cascade_paint_color(engine, element, parent, style, pseudo, looked);
+	engine->work.anim_custom_count = 0;
+	return error;
 }
 
-/* Computes only the alternate color and restores all cascade bookkeeping; looked tells whether the ordinary cascade looked at a link's :link or :visited. */
+/*
+ * Computes only the alternate color and restores all cascade bookkeeping; looked tells whether the ordinary cascade looked at a
+ * link's :link or :visited.  The custom properties the element's animations show (anim_customs, kept by the caller) count as they
+ * did in the ordinary cascade.
+ */
 static int
 cascade_paint_color(
 	struct css_engine *engine,
@@ -3843,7 +3868,9 @@ cascade_paint_color(
 	container_uses = engine->container_uses.count;
 	container_missed = engine->container_missed;
 	engine->work.visited_pass = 1;
+	engine->work.anim_custom_again = engine->work.anim_custom_count > 0;
 	error = cascade_compute(engine, element, alternate_parent, &visited, pseudo);
+	engine->work.anim_custom_again = 0;
 	engine->work.visited_pass = 0;
 	engine->root_font_size = root_font_size;
 	engine->root_zoom = root_zoom;
