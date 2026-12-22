@@ -116,6 +116,7 @@ static struct fe_expr *error_expression(struct fe_ctx *ctx, const struct zc_loc 
 static struct fe_expr *operand_node(struct fe_ctx *ctx, enum fe_expr_kind kind, const struct zc_loc *loc, struct fe_expr *operand);
 static struct fe_expr *unary_expression(struct fe_ctx *ctx, enum fe_expr_kind kind);
 static struct fe_expr *string_literal(struct fe_ctx *ctx);
+static struct fe_expr *imaginary_constant(struct fe_ctx *ctx, struct fe_expr *value);
 static const char *operator_text(enum fe_punct punct);
 static void append_decimal(struct zc_buf *out, uint64_t value, int negative);
 static void dump_integer(const struct fe_expr *expr, struct zc_buf *out);
@@ -900,6 +901,13 @@ parse_primary(
 		expr = fe_expr_new(ctx, FE_E_FLOAT, &loc);
 		expr->float_value = token->float_value;
 		expr->float_type = token->float_type;
+
+		/* The GNU imaginary suffix makes it the imaginary part of a complex constant. */
+		if (token->imaginary != 0) {
+			fe_extension(ctx, &loc, token->from_system_header, FE_EXT_IMAGINARY_CONSTANT, "imaginary constants");
+			expr = imaginary_constant(ctx, expr);
+		}
+
 		fe_advance(&ctx->lexer);
 		return expr;
 
@@ -2475,6 +2483,43 @@ unary_expression(
 
 	/* Succeeded: the operator applied to its operand. */
 	return node;
+}
+
+/*
+ * Makes the complex constant 0 + value * i of an imaginary constant (GNU).
+ *
+ * The node is the call of the builtin that builds a complex number from its
+ * two parts, as the imaginary unit of <complex.h> is written, so it is typed,
+ * folded and generated as that call is.  The real part is +0 of the type of
+ * value, which names the complex type.
+ */
+static struct fe_expr *
+imaginary_constant(
+	struct fe_ctx *ctx,
+	struct fe_expr *value)
+{
+	struct fe_expr *call;
+	struct fe_expr *zero;
+	struct fe_expr **arguments;
+
+	/* The real part is a positive zero of the same type. */
+	zero = fe_expr_new(ctx, FE_E_FLOAT, &value->loc);
+	zero->float_type = value->float_type;
+	memset(&zero->float_value, 0, sizeof(zero->float_value));
+	zero->float_value.kind = ZC_FP_ZERO;
+
+	/* The call takes the real part first. */
+	arguments = zc_arena_alloc(&ctx->arena, 2 * sizeof(struct fe_expr *), 8);
+	arguments[0] = zero;
+	arguments[1] = value;
+	call = fe_expr_new(ctx, FE_E_BUILTIN_CALL, &value->loc);
+	call->builtin = FE_BUILTIN_COMPLEX;
+	call->name = "__zcc_complex";
+	call->args = arguments;
+	call->arg_count = 2;
+
+	/* Succeeded: the complex constant. */
+	return call;
 }
 
 /*
