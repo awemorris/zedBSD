@@ -15298,6 +15298,10 @@ drv_gpu_spirv_loop_back_edge(
 	uint32_t index;
 	uint32_t current;
 
+	/* A back edge is a loop's: outside every loop the module is malformed. */
+	if (parser->loop_depth == 0U)
+		return EINVAL;
+
 	/* A loop has one back edge. */
 	loop = &parser->loops[parser->loop_depth - 1U];
 	if (loop->closed != 0) {
@@ -15995,6 +15999,7 @@ drv_gpu_spirv_lower_branch_conditional(
 	uint32_t taken;
 	uint32_t other;
 	uint32_t header;
+	int in_loop;
 
 	/*
 	 * The instruction names the condition and both targets; branch weights
@@ -16018,16 +16023,22 @@ drv_gpu_spirv_lower_branch_conditional(
 		return error;
 	}
 
-	/* Notes the innermost loop's header, which a branch may go back to. */
+	/*
+	 * Notes the innermost loop's header, which a branch may go back to;
+	 * outside a loop no target is a header, whatever its id.
+	 */
 	header = NO_VALUE;
-	if (parser->loop_depth != 0U)
+	in_loop = 0;
+	if (parser->loop_depth != 0U) {
 		header = parser->loops[parser->loop_depth - 1U].header;
+		in_loop = 1;
+	}
 
 	/*
 	 * A header opens its construct before its edges are checked against it.
 	 */
 	if (parser->pending_merge != NO_VALUE) {
-		if (word[2] == header || word[3] == header) {
+		if (in_loop != 0 && (word[2] == header || word[3] == header)) {
 			/*
 			 * Records the unsupported instruction in the caller's
 			 * diagnostic.
@@ -16070,7 +16081,7 @@ drv_gpu_spirv_lower_branch_conditional(
 	 * block ends.
 	 */
 	if (word[2] == word[3]) {
-		if (word[2] == header) {
+		if (in_loop != 0 && word[2] == header) {
 			error = drv_gpu_spirv_loop_back_edge(parser,
 							     parser->predicate,
 							     opcode,
@@ -16107,7 +16118,7 @@ drv_gpu_spirv_lower_branch_conditional(
 	 * The edge that leaves the loop is recorded before the back edge ends
 	 * the pass.
 	 */
-	if (word[2] == header) {
+	if (in_loop != 0 && word[2] == header) {
 		error = drv_gpu_spirv_edge_add(parser,
 					       word[3],
 					       other,
@@ -16117,7 +16128,7 @@ drv_gpu_spirv_lower_branch_conditional(
 			return error;
 		error =
 		    drv_gpu_spirv_loop_back_edge(parser, taken, opcode, offset);
-	} else if (word[3] == header) {
+	} else if (in_loop != 0 && word[3] == header) {
 		error = drv_gpu_spirv_edge_add(parser,
 					       word[2],
 					       taken,

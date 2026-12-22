@@ -3278,9 +3278,12 @@ lower_float(
  * mod and integer-valued divisions depend on it).  The residual corrects
  * the product only where it is smaller than the dividend, as it is
  * wherever the reciprocal is close to the divisor's.  Elsewhere the product
- * is kept: where q overflowed or the divisor is an infinity, e is an infinity
- * or a NaN, and where the reciprocal clamped a divisor of 0 or one past
- * 2^126, e is the dividend itself or larger than it.
+ * is kept: where q overflowed or the divisor is an infinity, e is an
+ * infinity or a NaN; where the reciprocal clamped a divisor of 0, e is the
+ * dividend itself; where it clamped a divisor of 2^127 or more, e is as
+ * large as the dividend or larger.  A divisor between 2^126 and 2^127 has
+ * a clamped reciprocal too, but there e is smaller than the dividend: the
+ * product is corrected and the quotient comes out smaller than it should.
  */
 static int
 emit_division(
@@ -3322,13 +3325,13 @@ emit_division(
 	gsi1_emit_float(lowering, GSI1_F7_FMUL, GSI1_RM_RNE, quotient, dividend, reciprocal, 0U);
 	gsi1_emit_fused(lowering, GSI1_OP_NMSUB, residual, quotient, source, dividend, 0U);
 
-	/* |e| < |dividend| (false for a NaN); e becomes 0 elsewhere. */
+	/* |e| < |dividend| (false for a NaN). */
 	gsi1_emit_float(lowering, GSI1_F7_FCMP, GSI1_F3_FLT, smaller, residual, dividend, GSI1_W1_A1 | GSI1_W1_A2);
-	kern_memset(&extra, 0, sizeof(extra));
-	gsi1_emit(lowering, gsi1_encode_r4(GSI1_OP_CUSTOM3, GSI1_F3_SEL, residual, smaller, residual, GSI1_ZERO, &extra));
 
-	/* dst = q + e * reciprocal. */
-	gsi1_emit_fused(lowering, GSI1_OP_MADD, dst, residual, reciprocal, quotient, 0U);
+	/* dst = q + e * reciprocal where e is smaller, q itself elsewhere (which keeps a -0 product). */
+	gsi1_emit_fused(lowering, GSI1_OP_MADD, residual, residual, reciprocal, quotient, 0U);
+	kern_memset(&extra, 0, sizeof(extra));
+	gsi1_emit(lowering, gsi1_encode_r4(GSI1_OP_CUSTOM3, GSI1_F3_SEL, dst, smaller, residual, quotient, &extra));
 
 	/* Succeeded: dst holds the quotient. */
 	return 0;

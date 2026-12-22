@@ -1012,6 +1012,7 @@ lower_atomic(
 	uint32_t sources;
 	uint32_t inside;
 	uint32_t kept;
+	int narrowed;
 	int clamp;
 	int error;
 
@@ -1104,6 +1105,7 @@ lower_atomic(
 	 * where the atomics are made, not through the data cache).  Nothing is
 	 * read when no instruction reads the result.
 	 */
+	narrowed = 0;
 	if (dst != GSI1_NO_OPERAND && lowering->last_use[instruction->dst] != 0U &&
 	    (inside != GSI1_NO_OPERAND || lowering->padded_active != GSI1_NO_OPERAND)) {
 		kern_memset(&extra, 0, sizeof(extra));
@@ -1116,6 +1118,7 @@ lower_atomic(
 					error = gsi1_narrow_exec(lowering, &save, inside);
 					if (error != 0)
 						return error;
+					narrowed = 1;
 				}
 				extra.sub = GSI1_ATOM_ADD;
 				gsi1_emit(lowering, gsi1_encode_r4(GSI1_OP_CUSTOM0, GSI1_F3_ATOM, dst, address, GSI1_ZERO, 0U, &extra));
@@ -1126,8 +1129,12 @@ lower_atomic(
 		}
 	}
 
-	/* So does a texel outside its image, and a padded group's Boolean (the lanes past its workgroup). */
-	if (inside != GSI1_NO_OPERAND) {
+	/*
+	 * So does a texel outside its image (unless the read above has left
+	 * it out already), and a padded group's Boolean (the lanes past its
+	 * workgroup).
+	 */
+	if (inside != GSI1_NO_OPERAND && narrowed == 0) {
 		error = gsi1_narrow_exec(lowering, &save, inside);
 		if (error != 0)
 			return error;
