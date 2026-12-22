@@ -27,15 +27,18 @@
  * finds only the faces of its document.
  *
  * While a face loads, its font-display says what its text shows, with the
- * limits Chromium keeps from the start of its fetch: in the block period
- * the text takes its place without showing, in the swap period it shows in
- * the fallback, and in the failure period the face is given up: its text
- * keeps the fallback, and the face is not opened when it arrives.  Its
- * fetch goes on all the same, so that document.fonts and the page's load
- * see it come (and the loader may keep it), as they do in Chromium.  block
- * keeps the block period for 3 seconds, fallback for 0.1 second and then
- * swaps until 3 seconds, swap and optional never block, and optional gives
- * a face up whose text was laid out when it has not come in 0.1 second.
+ * limits Chromium keeps from the start of its fetch (the page's clock
+ * moves only at its turns, and a layout that wants a face may be long, so
+ * the limits count from the first turn after the fetch began): in the
+ * block period the text takes its place without showing, in the swap
+ * period it shows in the fallback, and in the failure period the face is
+ * given up: its text keeps the fallback, and the face is not opened when
+ * it arrives.  Its fetch goes on all the same, so that document.fonts and
+ * the page's load see it come (and the loader may keep it), as they do in
+ * Chromium.  block keeps the block period for 3 seconds, fallback for 0.1
+ * second and then swaps until 3 seconds, swap and optional never block,
+ * and optional gives a face up whose text was laid out when it has not
+ * come in 0.1 second.
  * auto is block, but no longer blocks once the page is 2 seconds old.
  */
 
@@ -79,9 +82,10 @@ struct page_font {
 	int referrer_policy;
 	/* The origin of that document, the initiator of its fetches' cookies (NULL: the page's). */
 	char *initiator;
-	/* Its font-display, when its first fetch started (the page's time; negative before), whether its text asked for it, whether its text is hidden, and whether its failure period gave it up. */
+	/* Its font-display, when its first fetch started (the page's time; negative before) and whether that is the time of the first turn after it, whether its text asked for it, whether its text is hidden, and whether its failure period gave it up. */
 	int display;
 	double started;
+	int timed;
 	int drawn;
 	int hidden;
 	int given_up;
@@ -1158,6 +1162,11 @@ page_fonts_periods(
 			if (text_hide_face(&page->text, font->entry, font->hidden))
 				page->fonts_hidden_generation++;
 			continue;
+		}
+		/* A fetch started since the last turn counts from this one (the clock did not move while the layout that started it ran). */
+		if (font->started >= 0.0 && !font->timed) {
+			font->started = page->now;
+			font->timed = 1;
 		}
 		if (!fonts_loading(font))
 			continue;
