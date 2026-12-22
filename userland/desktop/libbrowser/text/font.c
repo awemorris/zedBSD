@@ -190,6 +190,7 @@ static const unsigned char *font_table(const struct wb_buffer *data, const char 
 static void font_typo_metrics(const struct text_face *face, struct truetype_design_metrics *design);
 static int font_weight_distance(const struct text_composite *composite, int weight);
 static void font_want(struct text_system *system, int entry);
+static int font_open_member(struct text_system *system, int entry, struct text_bytes *bytes);
 static int font_range_contains(const struct text_family *family, uint32_t code_point);
 static int font_family_is(const struct text_system *system, const void *key, const void *family);
 static const struct text_composite *font_family_composite(struct text_system *system, uint32_t scope, const void *family, int weight, int italic);
@@ -411,7 +412,7 @@ text_select_font(
  * Declares a web face: one @font-face rule's family, weights, style and
  * unicode-range (ranges sorted and joined; none for every code point).  It
  * is not open and not fetched: a character in its range being measured or
- * drawn makes it wanted (text_take_wanted), and text_load_face opens it.
+ * drawn makes it wanted (text_take_wanted), and text_load_face_bytes opens it.
  * The face joins the composite of its scope (the document whose rule it is),
  * family, weights and style.  *entry is its number.  Returns ENOSPC at the most faces a system declares, ENOMEM.
  */
@@ -537,17 +538,73 @@ text_faces_declared(
 }
 
 /*
- * Opens a declared face on a font file's bytes; the face takes them from
- * data (which is left empty).  Returns ENOSPC (and the face fails) when the
- * system holds as many open web faces as it can, EINVAL for a face that is
- * open or failed, or the error of a file that does not open (the face stays
- * as it was, for the page to try another file).
+ * Opens a declared face on a font file's bytes, which the caller holds (the
+ * face takes a hold of its own).  Returns ENOSPC (and the face fails) when
+ * the system holds as many open web faces as it can, EINVAL for a face that
+ * is open or failed, or the error of a file that does not open (the face
+ * stays as it was, for the page to try another file).
  */
 int
-text_load_face(
+text_load_face_bytes(
 	struct text_system *system,
 	int entry,
-	struct wb_buffer *data)
+	struct text_bytes *bytes)
+{
+	int error;
+
+	error = font_open_member(system, entry, bytes);
+	if (error == ENOSPC)
+		text_fail_face(system, entry);
+	if (error != 0)
+		return error;
+
+	/* A character drawn from another face while it was awaited may be drawn from it now. */
+	font_cache_clear(system);
+	return 0;
+}
+
+/*
+ * Opens a face on bytes the caller holds while it is being made wanted
+ * (from face_wanted): no glyph was looked up in it before, so the cached
+ * ones stay.  Returns ENOSPC (the face stays wanted) or what
+ * text_load_face_bytes does.
+ */
+int
+text_open_wanted(
+	struct text_system *system,
+	int entry,
+	struct text_bytes *bytes)
+{
+	if (entry < 0 || entry >= system->family_count || system->families[entry].state != TEXT_DECLARED_WANTED)
+		return EINVAL;
+	return font_open_member(system, entry, bytes);
+}
+
+/* Makes a font file's bytes held once from data (left empty); 0 or ENOMEM. */
+int
+text_bytes_make(
+	struct wb_buffer *data,
+	struct text_bytes **bytes)
+{
+	struct text_bytes *made;
+
+	made = calloc(1, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	made->refs = 1U;
+	made->data = *data;
+	wb_buffer_init(data);
+	font_bytes_count(made);
+	*bytes = made;
+	return 0;
+}
+
+/* Opens a declared face on held bytes (taking a hold), without forgetting the cached glyphs; ENOSPC leaves the face as it was. */
+static int
+font_open_member(
+	struct text_system *system,
+	int entry,
+	struct text_bytes *bytes)
 {
 	struct text_face *face;
 	struct text_family *member;
@@ -562,27 +619,17 @@ text_load_face(
 		return EINVAL;
 
 	/* The next web face's slot. */
-	if (system->web_count >= TEXT_WEB_FACES) {
-		text_fail_face(system, entry);
+	if (system->web_count >= TEXT_WEB_FACES)
 		return ENOSPC;
-	}
 	index = TEXT_FACE_WEB + system->web_count;
 	face = &system->faces[index];
 
-	/* The face takes the bytes and opens its first face. */
-	face->bytes = calloc(1, sizeof(*face->bytes));
-	if (face->bytes == NULL)
-		return ENOMEM;
-	face->bytes->refs = 1U;
-	face->bytes->data = *data;
-	wb_buffer_init(data);
-	font_bytes_count(face->bytes);
-	error = truetype_open(face->bytes->data.data, face->bytes->data.length, 0, &face->face);
-	if (error != 0) {
-		text_bytes_release(face->bytes);
-		face->bytes = NULL;
+	/* The face opens on the bytes, which it holds. */
+	error = truetype_open(bytes->data.data, bytes->data.length, 0, &face->face);
+	if (error != 0)
 		return error;
-	}
+	portable_atomic_fetch_add(&bytes->refs, 1U, PORTABLE_RELAXED);
+	face->bytes = bytes;
 
 	/* The face is open, and a character may now be drawn from it. */
 	face->open = 1;
@@ -591,9 +638,6 @@ text_load_face(
 	member->state = TEXT_DECLARED_LOADED;
 	member->face = index;
 	system->web_count++;
-	font_cache_clear(system);
-
-	/* Succeeded: the face is open. */
 	return 0;
 }
 
@@ -879,10 +923,10 @@ font_first_available(
 			continue;
 
 		/* It gives the font's face once it is open; until then it is wanted. */
+		if (member->state != TEXT_DECLARED_LOADED)
+			font_want(system, (int)(member - system->families));
 		if (member->state == TEXT_DECLARED_LOADED)
 			font->face = member->face;
-		else
-			font_want(system, (int)(member - system->families));
 		return 1;
 	}
 
@@ -954,6 +998,10 @@ font_want(
 		return;
 	member->state = TEXT_DECLARED_WANTED;
 	system->wanted++;
+
+	/* Its owner may open it at once (a file it keeps). */
+	if (system->face_wanted != NULL)
+		system->face_wanted(system->owner, entry);
 }
 
 /* Tells whether a declared face covers a code point by its unicode-range (one without ranges covers all). */
