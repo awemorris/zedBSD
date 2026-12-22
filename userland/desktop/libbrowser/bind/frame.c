@@ -27,6 +27,10 @@
 #define FRAME_TALLY_MAX_64 1000U
 #define FRAME_TALLY_MAX_32 100U
 
+/* The room a page's heap must still have for a frame more to get a context: its own window and what the page goes on to make. */
+#define FRAME_HEAP_ROOM_64 ((size_t)64U * 1024U * 1024U)
+#define FRAME_HEAP_ROOM_32 ((size_t)16U * 1024U * 1024U)
+
 /* The calling thread's runner (bind_set_thread_runner): NULL on a page's own thread. */
 static PORTABLE_THREAD_LOCAL void *frame_runner;
 
@@ -505,8 +509,12 @@ bind_frame_viewport(
 		bind_window_set_viewport_exact(window, (int)width, (int)height, width, height);
 
 		/* The document in a zoomed frame draws at the frame's zoom: its device pixels per CSS pixel. */
-		if (found && box.device_zoom > 0.0)
+		if (found && box.device_zoom > 0.0) {
 			bind_window_set_device_scale(window, box.device_zoom);
+
+			/* The screen is the same, in the frame's pixels. */
+			bind_window_inherit_screen(window, parent);
+		}
 	}
 
 	/* No managed ownership edge is registered beyond this one geometry observation. */
@@ -2245,10 +2253,14 @@ bind_window_request_origin(
  * Counts the frames of one top-level page and every document embedded in it, so that one page cannot make
  * more than a fixed number.  One instance is shared by the page and its embedded documents; each frame
  * element that was admitted and each holder of the tally keeps it alive until the last one lets go.
+ * full_at is one more than the heap's count of collections when a frame was last refused for want of
+ * room (0: never), read and written atomically (the page's agents share the tally): the heap collects for a
+ * frame again only after it collected on its own since.
  */
 struct bind_frame_tally {
 	size_t count;
 	size_t limit;
+	size_t full_at;
 	unsigned refs;
 };
 
@@ -2312,8 +2324,8 @@ bind_frame_tally_count(
 
 /*
  * Counts a frame element in its parent's tally, unless it is counted already or the parent has no tally.
- * Returns EAGAIN, and reports it in the console, when the page already has as many frames as it may; the
- * element is then marked refused and stays refused.
+ * Returns EAGAIN, and reports it in the console, when the page already has as many frames as it may, or
+ * its heap has no room left for one more context; the element is then marked refused and stays refused.
  */
 int
 bind_frame_admit(
@@ -2321,6 +2333,8 @@ bind_frame_admit(
 	struct dom_element *element)
 {
 	struct bind_frame_tally *tally;
+	struct vm_heap_stats stats;
+	size_t room;
 	size_t count;
 
 	if (element->frame_refused)
@@ -2333,6 +2347,20 @@ bind_frame_admit(
 		(void)portable_atomic_sub_fetch(&tally->count, 1U, PORTABLE_ACQ_REL);
 		element->frame_refused = 1;
 		bind_console(parent, BIND_CONSOLE_ERROR, "A frame got no browsing context: the page has as many frames as it may");
+		return EAGAIN;
+	}
+
+	/* A context whose making would run the page's heap out gets none (it collects once per run of refusals). */
+	room = FRAME_HEAP_ROOM_64;
+	if (sizeof(void *) < 8U)
+		room = FRAME_HEAP_ROOM_32;
+	vm_heap_stats(parent->realm->heap, &stats);
+	if (!vm_heap_has_room(parent->realm->heap, room, portable_atomic_load(&tally->full_at, PORTABLE_RELAXED) != stats.collections + 1U)) {
+		vm_heap_stats(parent->realm->heap, &stats);
+		portable_atomic_store(&tally->full_at, stats.collections + 1U, PORTABLE_RELAXED);
+		(void)portable_atomic_sub_fetch(&tally->count, 1U, PORTABLE_ACQ_REL);
+		element->frame_refused = 1;
+		bind_console(parent, BIND_CONSOLE_ERROR, "A frame got no browsing context: the page has no memory left for one");
 		return EAGAIN;
 	}
 	bind_frame_tally_retain(tally);

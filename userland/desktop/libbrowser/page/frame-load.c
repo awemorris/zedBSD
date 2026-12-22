@@ -3368,6 +3368,7 @@ frame_size_walk(
 					exact_height = (double)layout_to_px(box->height) / (double)zoom;
 					bind_window_set_viewport_exact(window, (int)exact_width, (int)exact_height, exact_width, exact_height);
 					bind_window_set_device_scale(window, (double)zoom);
+					bind_window_inherit_screen(window, page->window);
 				}
 			}
 		}
@@ -3849,6 +3850,7 @@ frame_tree(
 	tree->frame_paint = page_frame_paint;
 	tree->frame_remote = page_frame_remote;
 	tree->clip_lookup = page_svg_clip_shape;
+	tree->overlay_lookup = page_media_overlay;
 	*out = tree;
 	return 0;
 }

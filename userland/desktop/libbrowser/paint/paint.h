@@ -255,8 +255,9 @@ void paint_frame_release(struct paint_frame *frame);
  * records over pixels it holds; faces holds the font files of the text
  * system it was built with (face by face, NULL for a face not open), from
  * which a drawing thread opens faces of its own.  It is not changed once
- * made, but for its items, which go when no one draws or keeps it any
- * longer while renewed scenes still share the rest.  refs counts its
+ * made, but for its items and the pixels of its live images, which go
+ * when no one draws or keeps it any longer while renewed scenes still
+ * share the rest.  refs counts its
  * holders (users, and the renewed scenes that share it) and users those
  * that draw or keep it (paint_scene_retain); both are changed atomically
  * (it is let go on the drawing thread too).
@@ -266,6 +267,11 @@ struct paint_scene {
 	unsigned users;
 	struct paint_list list;
 	struct wb_vector holds;
+	/*
+	 * The holds on the pixels of the records only its live items show (struct img_hold *): they go when no one draws
+	 * or keeps it any longer, as its items do, for the scenes renewed from it hold pictures of their own.
+	 */
+	struct wb_vector live_holds;
 	struct text_bytes *faces[TEXT_FACES];
 	/* The scene a renewed one shares its arena, frames and pins with (held; NULL: none, the scene is made of a list). */
 	struct paint_scene *base;

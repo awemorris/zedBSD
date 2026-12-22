@@ -1553,7 +1553,8 @@ static int values_calc_has_percent(const struct css_calc *calc);
 #define VALUES_FIXED_NUMBER 0
 #define VALUES_FIXED_PERCENT 1
 #define VALUES_FIXED_ANGLE 2
-/* The value of such a calculation: its type, and its number (a percentage as its percent, an angle in degrees). */
+#define VALUES_FIXED_TIME 3
+/* The value of such a calculation: its type, and its number (a percentage as its percent, an angle in degrees, a time in seconds). */
 struct values_fixed {
 	int type;
 	float value;
@@ -6090,9 +6091,9 @@ values_timing(
 	return 0;
 }
 
-/* Reads a time (seconds or milliseconds) into seconds, and tells whether the token is one. */
+/* Reads one time token (seconds or milliseconds, or a bare zero) into seconds, and tells whether it is one. */
 static int
-values_time(
+values_time_token(
 	const struct css_token *token,
 	float *seconds)
 {
@@ -6111,6 +6112,36 @@ values_time(
 	return 0;
 }
 
+/*
+ * Reads a time at the start of the tokens into seconds: one time token, or a
+ * calc(), min(), max() or clamp() of times.  Returns how many tokens it took
+ * (0 when they do not start with a time).
+ */
+static size_t
+values_time(
+	const struct css_token *tokens,
+	size_t count,
+	float *seconds)
+{
+	struct values_fixed fixed;
+	size_t used;
+
+	/* One token. */
+	if (count == 0)
+		return 0;
+	if (tokens[0].type != CSS_TOKEN_FUNCTION)
+		return values_time_token(&tokens[0], seconds) ? 1U : 0U;
+
+	/* A calculation, whose result is a time. */
+	used = values_function_length(tokens, count);
+	if (used < 2U || tokens[used - 1U].type != CSS_TOKEN_CLOSE_PAREN)
+		return 0;
+	if (values_fixed_calc(tokens, used, &fixed) != 0 || fixed.type != VALUES_FIXED_TIME)
+		return 0;
+	*seconds = fixed.value;
+	return used;
+}
+
 /* Reads one value of animation-name, -duration, -delay, -play-state or mix-blend-mode. */
 static int
 values_animation_single(
@@ -6123,7 +6154,8 @@ values_animation_single(
 	float seconds;
 	size_t index;
 
-	if (count != 1 && property != CSS_PROP_ANIMATION_TIMING_FUNCTION)
+	if (count != 1 && property != CSS_PROP_ANIMATION_TIMING_FUNCTION &&
+	    property != CSS_PROP_ANIMATION_DURATION && property != CSS_PROP_ANIMATION_DELAY)
 		return EINVAL;
 	if (property == CSS_PROP_ANIMATION_NAME) {
 		if (tokens[0].type != CSS_TOKEN_IDENT)
@@ -6137,10 +6169,13 @@ values_animation_single(
 		return value->ident == NULL ? ENOMEM : 0;
 	}
 	if (property == CSS_PROP_ANIMATION_DURATION || property == CSS_PROP_ANIMATION_DELAY) {
-		if (!values_time(&tokens[0], &seconds))
+		if (values_time(tokens, count, &seconds) != count)
+			return EINVAL;
+		/* A calculated duration below zero is zero; a written one is wrong. */
+		if (property == CSS_PROP_ANIMATION_DURATION && seconds < 0 && count == 1)
 			return EINVAL;
 		if (property == CSS_PROP_ANIMATION_DURATION && seconds < 0)
-			return EINVAL;
+			seconds = 0.0f;
 		value->kind = CSS_VALUE_NUMBER;
 		value->number = seconds;
 		return 0;
@@ -6490,7 +6525,8 @@ values_animation_one(
 		any = 1;
 		if (tokens[index].type == CSS_TOKEN_COMMA)
 			return EINVAL;
-		if (values_time(&tokens[index], &seconds)) {
+		used = values_time(tokens + index, count - index, &seconds);
+		if (used != 0) {
 			if (times == 0)
 				duration = seconds;
 			else if (times == 1)
@@ -6498,6 +6534,7 @@ values_animation_one(
 			else
 				return EINVAL;
 			times++;
+			index += used - 1U;
 			continue;
 		}
 		used = values_timing(tokens + index, count - index, have_timing ? spare : timing, sizeof(timing));
@@ -6515,8 +6552,11 @@ values_animation_one(
 			have_iterations = 1;
 			continue;
 		}
-		if (tokens[index].type != CSS_TOKEN_IDENT)
+		/* Anything else that is not a name is passed over whole (a function with its arguments). */
+		if (tokens[index].type != CSS_TOKEN_IDENT) {
+			index += values_function_length(tokens + index, count - index) - 1U;
 			continue;
+		}
 		if (!have_iterations && css_ident_equal(&tokens[index], "infinite")) {
 			iterations = -1.0f;
 			have_iterations = 1;
@@ -6710,9 +6750,11 @@ values_effect_list(
 			else
 				values_ident_text(&tokens[start], 1, text, sizeof(text));
 		} else if (property == CSS_PROP_TRANSITION_DURATION || property == CSS_PROP_TRANSITION_DELAY) {
-			if (end - start != 1 || !values_time(&tokens[start], &seconds) ||
-			    (property == CSS_PROP_TRANSITION_DURATION && seconds < 0))
+			if (values_time(tokens + start, end - start, &seconds) != end - start ||
+			    (property == CSS_PROP_TRANSITION_DURATION && seconds < 0 && end - start == 1))
 				error = EINVAL;
+			else if (property == CSS_PROP_TRANSITION_DURATION && seconds < 0)
+				snprintf(text, sizeof(text), "0s");
 			else
 				snprintf(text, sizeof(text), "%gs", (double)seconds);
 		} else if (property == CSS_PROP_TRANSITION_TIMING_FUNCTION) {
@@ -6812,7 +6854,8 @@ values_transition(
 			if (tokens[index].type == CSS_TOKEN_WHITESPACE)
 				continue;
 			/* A time is the duration while it can be one (it is not negative), then the delay. */
-			if (values_time(&tokens[index], &seconds)) {
+			used = values_time(tokens + index, end - index, &seconds);
+			if (used != 0) {
 				part = !have[1] && seconds >= 0 ? 1U : 2U;
 				if (have[part]) {
 					error = EINVAL;
@@ -6820,6 +6863,7 @@ values_transition(
 				}
 				have[part] = 1;
 				snprintf(text[part], sizeof(text[part]), "%gs", (double)seconds);
+				index += used - 1U;
 				continue;
 			}
 			used = values_timing(tokens + index, end - index, text[3], sizeof(text[3]));
@@ -8670,7 +8714,7 @@ values_calc_has_percent(
 
 /*
  * Evaluates a whole calc(), min(), max() or clamp() (from its name to its
- * closing parenthesis) of numbers, percentages or angles into one value.
+ * closing parenthesis) of numbers, percentages, angles or times into one value.
  */
 static int
 values_fixed_calc(
@@ -8876,7 +8920,7 @@ values_fixed_product(
 	return 0;
 }
 
-/* Reads one value: a number, a percentage, an angle, or a sum in parentheses, calc(), min(), max() or clamp(). */
+/* Reads one value: a number, a percentage, an angle, a time, or a sum in parentheses, calc(), min(), max() or clamp(). */
 static int
 values_fixed_value(
 	const struct css_token *tokens,
@@ -8912,8 +8956,13 @@ values_fixed_value(
 		return 0;
 	}
 
-	/* An angle; any other unit spoils the calculation. */
+	/* An angle or a time; any other unit spoils the calculation. */
 	if (token->type == CSS_TOKEN_DIMENSION) {
+		if (values_time_token(token, &out->value)) {
+			out->type = VALUES_FIXED_TIME;
+			(*index)++;
+			return 0;
+		}
 		error = values_angle(token, &out->value);
 		if (error != 0)
 			return error;

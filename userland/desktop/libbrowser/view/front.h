@@ -85,6 +85,7 @@ struct view_commit {
 	layout_unit overscroll;		/* the program's shift past an end then (scroll_y is layout_scroll less it) */
 	layout_unit document_height;	/* the document's height the scroll was kept inside (the page's layout) */
 	uint64_t place_done;		/* the number of the program's last placement (a scroll or a shift) the view's thread had run */
+	double scale;			/* the device pixels in a CSS pixel the frame was made at */
 	unsigned width;
 	unsigned height;
 	uint64_t serial;
@@ -95,7 +96,7 @@ struct view_commit {
 /*
  * What the program placed last for the drawing (front.c, under the front's
  * lock): the scroll (y, in pixels, as browser_view_scroll_to got it) and its
- * placement's number (y_place, 0 for none), the shift past an end (over, in
+ * placement's number (y_place, 0 for none) and the scale its pixels count (y_scale), the shift past an end (over, in
  * pixels) and its number (over_place, 0 for none); y_place_us is when the scroll was placed (microseconds of
  * wb_stats_now_us).  A placement whose number
  * is above a committed frame's place_done is one the frame does not show yet.
@@ -104,6 +105,7 @@ struct view_draw {
 	uint64_t y_place;
 	int64_t y_place_us;
 	double y;
+	double y_scale;
 	uint64_t over_place;
 	double over;
 };
@@ -125,7 +127,9 @@ struct view_place {
  * title is the location when the page has none), the history's step shown
  * and its length, the load's progress, the scroll, the document's height and
  * how far it scrolls (range_error is the range's error, ENOENT without a
- * page), the view's size, the text input's session and target (has_target
+ * page; the scroll, the height and the range are in device pixels at the
+ * scale, the device pixels in a CSS pixel the view had then), the view's
+ * size, the text input's session and target (has_target
  * with the caret) and what is around the caret (has_context with the
  * value's text, cut to VIEW_SNAPSHOT_TEXT_MAX, the caret's offset in it, the
  * purpose and the hints), the number of the program's last scroll the
@@ -148,6 +152,7 @@ struct view_snapshot {
 	int range_error;
 	unsigned width;
 	unsigned height;
+	double scale;
 	uint64_t text_session;
 	int has_target;
 	float caret[4];
@@ -181,6 +186,7 @@ int view_front_resize(struct browser_view *view, unsigned width, unsigned height
 void view_front_color_scheme(struct browser_view *view, int scheme);
 void view_front_screen(struct browser_view *view, unsigned width, unsigned height);
 int view_front_scroll_to(struct browser_view *view, double x, double y);
+double view_front_scale_ratio(const struct browser_view *view);
 int view_front_overscroll(struct browser_view *view, double dx, double dy);
 int view_front_pointer_move(struct browser_view *view, float x, float y, uint32_t modifiers);
 int view_front_pointer_button(struct browser_view *view, float x, float y, int button, int pressed, uint32_t modifiers);

@@ -4273,8 +4273,8 @@ static double
 remote_time(
 	const struct view_remote *remote)
 {
-	/* The monotonic clock less the page's start. */
-	return (double)(wb_os_monotonic_ns() - remote->epoch_ns) / 1000000.0;
+	/* The monotonic clock less the page's start, to a tenth of a millisecond. */
+	return (double)((wb_os_monotonic_ns() - remote->epoch_ns) / 100000U) / 10.0;
 }
 
 /* Counts the iframes of a page's document (what window.length tells, near enough). */

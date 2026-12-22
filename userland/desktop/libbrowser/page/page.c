@@ -87,6 +87,7 @@ struct page_paint_patch {
 	size_t found;
 	size_t moving;
 	size_t moved;
+	size_t shown;
 };
 
 struct page_tree_args {
@@ -157,10 +158,13 @@ static int page_paint_color_patchable(const struct layout_box *box, const struct
 static void page_paint_patch_own_lines(struct layout_box *box);
 static const struct css_style *page_paint_contents_text(struct page *page, const struct layout_box *box);
 static const struct css_style *page_paint_contents_kept(struct page *page, const struct dom_node *node);
+static int page_paint_boxless(struct page *page, const struct dom_node *node);
 static int page_paint_first_letter_above(const struct layout_box *box);
 static void page_paint_patch_fragments(const struct layout_box *box, uint32_t color);
 static int page_svg_picture_box(const struct layout_box *box);
 static int page_img_patchable(struct page *page, struct layout_tree *tree, const struct layout_box *box);
+static int page_img_length(const struct css_length *length);
+static int page_img_bounded(const struct css_style *style);
 static void page_style_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after);
 static int page_tree_work(void *argument);
 static int page_list_work(void *argument);
@@ -1977,6 +1981,7 @@ page_layout_work(
 	page->layout.frame_paint = page_frame_paint;
 	page->layout.frame_remote = page_frame_remote;
 	page->layout.clip_lookup = page_svg_clip_shape;
+	page->layout.overlay_lookup = page_media_overlay;
 	page_layout_count(page);
 	if (error != 0)
 		return error;
@@ -2008,6 +2013,7 @@ page_layout_work(
 		page->layout.frame_paint = page_frame_paint;
 		page->layout.frame_remote = page_frame_remote;
 		page->layout.clip_lookup = page_svg_clip_shape;
+		page->layout.overlay_lookup = page_media_overlay;
 		page_layout_count(page);
 		if (error != 0)
 			return error;
@@ -2392,6 +2398,7 @@ page_layout_whole(
 	whole->frame_paint = page_frame_paint;
 	whole->frame_remote = page_frame_remote;
 	whole->clip_lookup = page_svg_clip_shape;
+	whole->overlay_lookup = page_media_overlay;
 
 	/* Succeeded: the tree and its engine are the caller's. */
 	*made = fresh;
@@ -3493,9 +3500,11 @@ page_animations_sync(
 	/* No box (nor element of display: contents) has an animation or a transition: a tree whose boxes only take new painted values has none to tell either. */
 	page->motions_none = !found;
 
-	/* A transition or animation that runs needs a frame after each one, until it ends. */
+	/* A transition or animation that runs needs a frame after each one, until it ends; one that only turns, a frame at each step. */
 	if (css_motions_running(page->motions))
 		bind_animation_sync(page->window, 3, NULL, NULL, 0.0, 0.0, 0.0);
+	else if (css_motions_turn_rest(page->motions) != 0)
+		bind_animation_sync(page->window, 5, NULL, NULL, 0.0, 0.0, 0.0);
 	page->animations_syncing = 0;
 }
 
@@ -3510,20 +3519,28 @@ page_motion_clock(
 	return page->now / 1000.0;
 }
 
-/* Notes the change of the elements with a running transition, so that the frame that follows computes their styles again; gives how many still run. */
+/*
+ * Notes the change of the elements with a running transition, so that the frame that follows computes their styles again; gives how
+ * many still run, and *rest the milliseconds until the next step of the animations that only turn when none does (0: none turns).
+ */
 int
 page_animation_tick(
-	void *context)
+	void *context,
+	int *rest)
 {
 	struct page *page;
 	int running;
 
 	page = context;
+	*rest = 0;
 	running = page_view_transition_tick(page);
 	if (page->motions == NULL)
 		return running;
 	css_motions_start_pending(page->motions);
-	return css_motions_mark(page->motions) + running;
+	running += css_motions_mark(page->motions);
+	if (running == 0)
+		*rest = css_motions_turn_rest(page->motions);
+	return running;
 }
 
 /*
@@ -4366,13 +4383,16 @@ page_paint_patch_work(
 	/* The walk may stop at the last marked element's box only when no text box of an element of display: contents is left to be given values. */
 	walk->marked = contents != 0 ? PAGE_PAINT_NONE : marked;
 
-	/* Each has one box, which can take its values; none takes a new transform in a tree an anchor places a box in (the anchor may be in what moves). */
+	/*
+	 * Each has one box, which can take its values; none takes a new transform, nor is shown or hidden, in a tree an anchor
+	 * places a box in (the anchor may be in what moves, or be the one shown).
+	 */
 	error = page_paint_patch_walk(page, tree, 0, walk);
 	if (error != 0)
 		return error;
 	if (walk->found != marked)
 		return EAGAIN;
-	if (walk->moving != 0U && page_paint_anchored(tree))
+	if ((walk->moving != 0U || walk->shown != 0U) && page_paint_anchored(tree))
 		return EAGAIN;
 
 	/* The boxes take them. */
@@ -4409,10 +4429,10 @@ page_paint_marked(
 	node = &document->node;
 	for (;;) {
 		if ((node->change & DOM_CHANGED_PAINT) != 0U) {
-			if (page_paint_contents_kept(page, node) == NULL)
-				count++;
-			else
+			if (page_paint_contents_kept(page, node) != NULL)
 				(*contents)++;
+			else if (!page_paint_boxless(page, node))
+				count++;
 		}
 		if (depth <= LAYOUT_DEPTH_MAX && left[depth] != PAGE_PAINT_ALL && left[depth] != 0U &&
 		    (node->change & (DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)) != 0U)
@@ -4510,6 +4530,7 @@ page_paint_patch_walk(
 	walk->found = 0;
 	walk->moving = 0;
 	walk->moved = 0;
+	walk->shown = 0;
 	depth = 0;
 	whole = LAYOUT_DEPTH_MAX + 2U;
 	left[0] = PAGE_PAINT_ALL;
@@ -4541,6 +4562,11 @@ page_paint_patch_walk(
 					walk->moved++;
 				else
 					walk->moving++;
+			}
+			if (!patch && box->style->visibility != from->visibility) {
+				if (box->first_child != NULL)
+					return EAGAIN;
+				walk->shown++;
 			}
 			if (patch) {
 				error = page_paint_patch_box(page, tree, box, from);
@@ -4681,6 +4707,7 @@ page_img_patchable(
 	const struct layout_box *box)
 {
 	const struct img_bitmap *image;
+	const struct layout_box *up;
 	float density;
 	int display;
 
@@ -4692,10 +4719,54 @@ page_img_patchable(
 		return 1;
 
 	/* Another picture: a box sized by lengths alone, not placed by a flex or grid container. */
-	if (box->control != DOM_CONTROL_NONE || box->parent == NULL || box->style->width.unit != CSS_UNIT_PX || box->style->height.unit != CSS_UNIT_PX)
+	if (box->control != DOM_CONTROL_NONE || box->parent == NULL)
 		return 0;
 	display = box->parent->style->display;
-	return display != CSS_DISPLAY_FLEX && display != CSS_DISPLAY_INLINE_FLEX && display != CSS_DISPLAY_GRID && display != CSS_DISPLAY_INLINE_GRID;
+	if (display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX || display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID)
+		return 0;
+	/* A minimum or maximum that is the content's own size reads the picture's whatever the width and the height are. */
+	if (!page_img_bounded(box->style))
+		return 0;
+	if (box->style->width.unit == CSS_UNIT_PX && box->style->height.unit == CSS_UNIT_PX)
+		return 1;
+
+	/*
+	 * Or by percentages too, of a containing block the picture does not size: the box is out of the flow, or its parent
+	 * block is, with a width and a height of their own.  The boxes around measure a percentage as auto (the picture's
+	 * size), and a box out of the flow is measured by none of them.
+	 */
+	if (!page_img_length(&box->style->width) || !page_img_length(&box->style->height))
+		return 0;
+	if (box->style->position == CSS_POSITION_ABSOLUTE || box->style->position == CSS_POSITION_FIXED)
+		return 1;
+	up = box->parent;
+	return up->node_element && up->node == box->node->parent && display == CSS_DISPLAY_BLOCK &&
+	    (up->style->position == CSS_POSITION_ABSOLUTE || up->style->position == CSS_POSITION_FIXED) &&
+	    page_img_length(&up->style->width) && page_img_length(&up->style->height) && page_img_bounded(up->style);
+}
+
+/* Tells whether a style's minimums and maximums are lengths, a percentage, auto or none (not the size of the content, which a picture changes). */
+static int
+page_img_bounded(
+	const struct css_style *style)
+{
+	const struct css_length *const lengths[4] = { &style->min_width, &style->max_width, &style->min_height, &style->max_height };
+	int i;
+
+	for (i = 0; i < 4; i++) {
+		if (lengths[i]->unit != CSS_UNIT_PX && lengths[i]->unit != CSS_UNIT_PERCENT && lengths[i]->unit != CSS_UNIT_AUTO &&
+		    lengths[i]->unit != CSS_UNIT_NONE)
+			return 0;
+	}
+	return 1;
+}
+
+/* Tells whether a length is one of its own or a percentage of the containing block's (not auto, nor a calculation). */
+static int
+page_img_length(
+	const struct css_length *length)
+{
+	return length->unit == CSS_UNIT_PX || length->unit == CSS_UNIT_PERCENT;
 }
 
 /* Tells whether a box is an inline svg's (its picture is drawn of what is inside the svg). */
@@ -4832,6 +4903,27 @@ page_paint_patch_own_lines(
 				line->fragments[at].color = box->style->paint_color;
 		}
 	}
+}
+
+/*
+ * Tells whether an element marked as painted differently has no box to take the values: it or an element above it is
+ * of display: none (an <img> whose picture came is marked whether it has a box or not).
+ */
+static int
+page_paint_boxless(
+	struct page *page,
+	const struct dom_node *node)
+{
+	const struct css_style *kept;
+	unsigned depth;
+
+	for (depth = 0; node != NULL && node->type == DOM_ELEMENT && depth <= LAYOUT_DEPTH_MAX; depth++) {
+		kept = css_engine_kept_style(page->css, (const struct dom_element *)node);
+		if (kept != NULL && kept->display == CSS_DISPLAY_NONE)
+			return 1;
+		node = node->parent;
+	}
+	return 0;
 }
 
 /*

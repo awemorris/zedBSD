@@ -383,6 +383,9 @@ static void list_replaced_vertical(struct list_walk *walk, const struct layout_f
 static void list_image(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
 static int list_clip_content(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
 static void list_image_fit(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y, int clipped);
+static void list_image_shown(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
+static void list_image_overlay(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
+static layout_unit list_overlay_at(layout_unit origin, layout_unit length, int pixel, int pixels);
 static void list_control(struct list_walk *walk, const struct layout_box *box);
 static int list_control_native(const struct layout_box *box);
 static void list_check(struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
@@ -400,9 +403,9 @@ static void list_style_font(struct list_walk *walk, const struct css_style *styl
 static void list_text_run(struct list_walk *walk, const struct text_font *font, uint32_t color, const uint16_t *units, size_t length, layout_unit x, layout_unit baseline);
 static void list_image_item(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *image, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static int list_image_live(const struct layout_box *box, const struct img_bitmap *image);
-static void list_video_item(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *image, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
+static void list_video_item(struct list_walk *walk, const struct img_bitmap *image, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static int list_video_context_ok(const struct list_walk *walk);
-static int list_video_eligible(const struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
+static int list_video_eligible(const struct list_walk *walk, layout_unit width, layout_unit height);
 static void list_video_backdrops(struct paint_list *list);
 static void list_box_background(struct list_walk *walk, const struct layout_box *box);
 static void list_fill_begin(struct list_walk *walk, const struct layout_box *owner);
@@ -6149,7 +6152,7 @@ list_image_fit(
 	fit = box->style->object_fit;
 	if (box->image == NULL || fit == CSS_OBJECT_FIT_FILL || box->width <= 0 || box->height <= 0 ||
 	    box->image->width <= 0 || box->image->height <= 0) {
-		list_image_item(walk, box, box->image, x, y, box->width, box->height);
+		list_image_shown(walk, box, x, y, box->width, box->height);
 		return;
 	}
 
@@ -6157,7 +6160,7 @@ list_image_fit(
 	image_width = layout_from_px((float)img_natural_width(box->image) * box->style->zoom_eff);
 	image_height = layout_from_px((float)img_natural_height(box->image) * box->style->zoom_eff);
 	if (image_width <= 0 || image_height <= 0) {
-		list_image_item(walk, box, box->image, x, y, box->width, box->height);
+		list_image_shown(walk, box, x, y, box->width, box->height);
 		return;
 	}
 	scale = (float)box->width / (float)image_width;
@@ -6193,11 +6196,82 @@ list_image_fit(
 	if (!clipped && (width > box->width || height > box->height || left < 0 || top < 0 ||
 	    left + width > box->width || top + height > box->height)) {
 		list_clip_rect(walk, &area);
-		list_image_item(walk, box, box->image, x + left, y + top, width, height);
+		list_image_shown(walk, box, x + left, y + top, width, height);
 		list_unclip(walk);
 		return;
 	}
-	list_image_item(walk, box, box->image, x + left, y + top, width, height);
+	list_image_shown(walk, box, x + left, y + top, width, height);
+}
+
+/* Adds a replaced box's image stretched over a rectangle, and what is drawn over its picture. */
+static void
+list_image_shown(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	layout_unit x,
+	layout_unit y,
+	layout_unit width,
+	layout_unit height)
+{
+	list_image_item(walk, box, box->image, x, y, width, height);
+	list_image_overlay(walk, box, x, y, width, height);
+}
+
+/*
+ * Adds what the page draws over the picture of a video (its controls) as
+ * rectangles over the rectangle the picture is stretched over: the page
+ * gives them in the picture's pixels.  They are items of the list like any
+ * other, so the picture itself may be drawn by the GPU or shown by a layer
+ * below the window.
+ */
+static void
+list_image_overlay(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	layout_unit x,
+	layout_unit y,
+	layout_unit width,
+	layout_unit height)
+{
+	struct layout_overlay_rect rects[LAYOUT_OVERLAY_RECTS];
+	const struct dom_element *element;
+	const struct img_bitmap *image;
+	layout_unit left;
+	layout_unit top;
+	size_t count;
+	size_t index;
+
+	/* Only a video's picture of a size, of a page that draws over it. */
+	image = box->image;
+	if (walk->error != 0 || walk->source == NULL || walk->source->overlay_lookup == NULL || image == NULL)
+		return;
+	if (image->width <= 0 || image->height <= 0 || width <= 0 || height <= 0)
+		return;
+	if (box->node == NULL || box->node->type != DOM_ELEMENT)
+		return;
+	element = (const struct dom_element *)box->node;
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_VIDEO)
+		return;
+
+	/* Each rectangle, its edges mapped from the picture's pixels (so that rectangles that meet there meet here). */
+	count = walk->source->overlay_lookup(walk->source->image_context, element, image->width, image->height, rects, LAYOUT_OVERLAY_RECTS);
+	for (index = 0; index < count && index < LAYOUT_OVERLAY_RECTS; index++) {
+		left = list_overlay_at(x, width, rects[index].x, image->width);
+		top = list_overlay_at(y, height, rects[index].y, image->height);
+		list_rect(walk, left, top, list_overlay_at(x, width, rects[index].x + rects[index].width, image->width) - left,
+		    list_overlay_at(y, height, rects[index].y + rects[index].height, image->height) - top, rects[index].color);
+	}
+}
+
+/* The place of a pixel's edge of a picture of a count of pixels stretched over a length from an origin. */
+static layout_unit
+list_overlay_at(
+	layout_unit origin,
+	layout_unit length,
+	int pixel,
+	int pixels)
+{
+	return origin + (layout_unit)((int64_t)length * (int64_t)pixel / (int64_t)pixels);
 }
 
 /* Adds an image item: an image stretched over a rectangle. */
@@ -6222,7 +6296,7 @@ list_image_item(
 
 	/* The stand-in of a video that a layer shows is a video item. */
 	if (image->layer != 0 && image->pixels == NULL) {
-		list_video_item(walk, box, image, x, y, width, height);
+		list_video_item(walk, image, x, y, width, height);
 		return;
 	}
 
@@ -6245,7 +6319,7 @@ list_image_item(
 	/* A video the page draws itself (its picture is in the bitmap) says whether a layer could show it, for the page to decide to ask for one. */
 	if (image->layer != 0) {
 		item.layer = image->layer;
-		item.layer_ok = list_video_eligible(walk, box, width, height);
+		item.layer_ok = list_video_eligible(walk, width, height);
 		item.video_width = image->width;
 		item.video_height = image->height;
 	}
@@ -6272,7 +6346,6 @@ list_image_live(
 static void
 list_video_item(
 	struct list_walk *walk,
-	const struct layout_box *box,
 	const struct img_bitmap *image,
 	layout_unit x,
 	layout_unit y,
@@ -6291,7 +6364,7 @@ list_video_item(
 	item.width = width;
 	item.height = height;
 	item.layer = image->layer;
-	item.layer_ok = list_video_eligible(walk, box, width, height);
+	item.layer_ok = list_video_eligible(walk, width, height);
 	item.video_width = image->width;
 	item.video_height = image->height;
 	error = wb_vector_push(&walk->list->items, &item);
@@ -6329,19 +6402,17 @@ list_video_context_ok(
 /*
  * Tells whether a video of a size may be shown by a layer below the window:
  * not in a view transition, not inside a filter group (the group is painted
- * apart and cannot be a hole), not with controls (they are drawn over the
- * picture), and not smaller than 160 by 90 pixels.  A backdrop filter over
+ * apart and cannot be a hole), and not smaller than 160 by 90 pixels (what
+ * the page draws over the picture, such as its controls, is drawn over the
+ * hole).  A backdrop filter over
  * it is looked for when the list is whole (list_video_backdrops).
  */
 static int
 list_video_eligible(
 	const struct list_walk *walk,
-	const struct layout_box *box,
 	layout_unit width,
 	layout_unit height)
 {
-	const struct dom_element *element;
-
 	/* Not in a transition, not inside a group that is open. */
 	if (!list_video_context_ok(walk))
 		return 0;
@@ -6350,12 +6421,6 @@ list_video_eligible(
 	if (layout_to_px(width) < LIST_VIDEO_WIDTH_MIN || layout_to_px(height) < LIST_VIDEO_HEIGHT_MIN)
 		return 0;
 
-	/* With controls the page draws them over the picture. */
-	if (box != NULL && box->node != NULL && box->node->type == DOM_ELEMENT) {
-		element = (const struct dom_element *)box->node;
-		if (dom_attribute_ascii(element, "controls") != NULL)
-			return 0;
-	}
 	return 1;
 }
 

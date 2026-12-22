@@ -669,6 +669,17 @@ parse_unary_nested(
 		}
 	}
 
+	/* The GNU __real__ and __imag__ take a cast-expression, like the other prefix operators. */
+	if (token->kind == FE_T_KEYWORD &&
+	    (token->keyword == FE_KW_REAL || token->keyword == FE_KW_IMAG)) {
+		kind = FE_E_REAL;
+		if (token->keyword == FE_KW_IMAG)
+			kind = FE_E_IMAG;
+
+		node = unary_expression(ctx, kind);
+		return node;
+	}
+
 	/* Later standards add _Alignof, which has the form of sizeof; the GNU spellings are read in every standard. */
 	if (token->kind == FE_T_KEYWORD &&
 	    token->keyword == FE_KW_ALIGNOF) {
@@ -1654,6 +1665,12 @@ dump_expr(
 	case FE_E_STMT_EXPR:
 		/* The block is a statement; only the value is written. */
 		dump_operator("stmt-expr", expr->left, NULL, NULL, out);
+		break;
+	case FE_E_REAL:
+		dump_operator("real", expr->left, NULL, NULL, out);
+		break;
+	case FE_E_IMAG:
+		dump_operator("imag", expr->left, NULL, NULL, out);
 		break;
 	case FE_E_LABEL_ADDR:
 		zc_buf_puts(out, "(label-addr ");

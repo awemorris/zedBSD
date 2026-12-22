@@ -579,7 +579,7 @@ shell_window_create(
 
 	/* The question about a page that does not respond, in the desktop's language, placed in the window. */
 	shell_prompt_open(&state->prompt, options->fonts);
-	shell_prompt_resize(&state->prompt, &state->render, state->width, state->height, shell_clock());
+	shell_prompt_resize(&state->prompt, &state->render, state->width, state->height, state->window.scale, shell_clock());
 
 	/* The line the tests wait for, and the titlebar's state (the page's own once one is shown; the view tells of a later one). */
 	if (state->id == 0U) {
@@ -678,7 +678,7 @@ shell_loop(
 			}
 
 			/* The question's card placed in the new size. */
-			shell_prompt_resize(&state->prompt, &state->render, state->width, state->height, shell_clock());
+			shell_prompt_resize(&state->prompt, &state->render, state->width, state->height, state->window.scale, shell_clock());
 		}
 
 		/* The desktop's appearance changed: the pages in the new scheme, and the questions' cards in the new theme. */
@@ -1143,18 +1143,40 @@ shell_open_window(
 	return 0;
 }
 
-/* Gives the view the swapchain's size; nonzero on failure. */
+/*
+ * The device scale the view lays the page out at: the window's scale over
+ * KL_SCALE_BASE, so the page's CSS pixel is as many of the window's pixels
+ * as the window's scale makes of one unit.
+ */
+static double
+shell_view_scale(
+	unsigned scale)
+{
+	/* A window that does not tell its scale is at 100 %. */
+	if (scale == 0U)
+		scale = KL_SCALE_BASE;
+	return (double)scale / (double)KL_SCALE_BASE;
+}
+
+/* Gives the view the swapchain's size and the window's scale; nonzero on failure. */
 static int
 shell_resize_view(
 	struct shell_state *state)
 {
 	int error;
 
-	/* The view at the frames' size. */
-	error = browser_view_resize(state->view, state->width, state->height);
+	/* The view at the frames' size, its CSS pixel the window's scale of them. */
+	error = browser_view_resize_scaled(state->view, state->width, state->height, shell_view_scale(state->window.scale));
 	if (error != 0) {
 		fprintf(stderr, "browser: cannot lay out the page: %s\n", wb_os_error_text(error));
 		return 1;
+	}
+
+	/* The line the tests read, when the scale is new (the first window's). */
+	if (state->id == 0U && state->window.scale != state->window.scale_told) {
+		state->window.scale_told = state->window.scale;
+		printf("ZBROWSER SCALE scale=%u\n", state->window.scale != 0U ? state->window.scale : (unsigned)KL_SCALE_BASE);
+		fflush(stdout);
 	}
 
 	/* Succeeded: the page fits the window. */
@@ -1162,23 +1184,17 @@ shell_resize_view(
 }
 
 /*
- * The device scale the view lays the page out at, in 96ths (KL_SCALE_BASE
- * is 1.0): the page's CSS pixel is as many of the window's pixels as it
- * says.
- */
-#define SHELL_VIEW_SCALE	96U
-
-/*
  * Gives the view the size of the screen the window is on in the page's CSS
- * pixels (the window's units times its scale over the view's), when it
- * changed since it was last given, and writes the SCREEN line.  A screen
- * that is not known is given as 0 by 0.
+ * pixels, when it changed since it was last given, and writes the SCREEN
+ * line.  The page's CSS pixel is the window's unit (the view is laid out at
+ * the window's scale, shell_resize_view), so the screen's size in the
+ * window's units is the size in CSS pixels.  A screen that is not known is
+ * given as 0 by 0.
  */
 static void
 shell_screen(
 	struct shell_state *state)
 {
-	int64_t scale;
 	int32_t units_width;
 	int32_t units_height;
 	int32_t width;
@@ -1190,9 +1206,8 @@ shell_screen(
 	height = 0;
 	error = kl_window_screen_size(state->window.kui, &units_width, &units_height);
 	if (error == 0 && units_width > 0 && units_height > 0) {
-		scale = (int64_t)state->window.scale;
-		width = (int32_t)(((int64_t)units_width * scale + SHELL_VIEW_SCALE / 2U) / SHELL_VIEW_SCALE);
-		height = (int32_t)(((int64_t)units_height * scale + SHELL_VIEW_SCALE / 2U) / SHELL_VIEW_SCALE);
+		width = units_width;
+		height = units_height;
 	}
 
 	/* The same size as the view was told changes nothing. */
@@ -2083,9 +2098,10 @@ shell_resize_live(
 {
 	struct shell_state *state;
 
-	/* The view lays the page out at the size (a command queued for its thread). */
+	/* The view lays the page out at the size, at the scale the window has now (a command queued for its thread). */
 	state = data;
-	(void)browser_view_resize(state->view, width, height);
+	state->window.scale = kl_window_scale(state->window.kui);
+	(void)browser_view_resize_scaled(state->view, width, height, shell_view_scale(state->window.scale));
 
 	/* The drawing thread draws at it, with the question's card placed in it. */
 	if (state->use_cpu)
@@ -2093,7 +2109,7 @@ shell_resize_live(
 	state->width = width;
 	state->height = height;
 	shell_render_resize(&state->render, width, height, 0, 0U);
-	shell_prompt_resize(&state->prompt, &state->render, width, height, shell_clock());
+	shell_prompt_resize(&state->prompt, &state->render, width, height, state->window.scale, shell_clock());
 }
 
 /*

@@ -2023,6 +2023,34 @@ The word
 .B __extension__
 before an expression is accepted and has no effect.
 .TP
+.B __real__
+.TQ
+.B __imag__
+The real and the imaginary part of a complex number, in every revision and never
+reported (the spellings
+.B __real
+and
+.B __imag
+are the same).
+The operand is a cast-expression.
+The part has the real type of the operand and is an lvalue when the operand is,
+so it can be assigned to and have its address taken.
+Of a real number,
+.B __real__
+is the number itself and
+.B __imag__
+is a zero of its type that is not an lvalue, and a constant when the operand is
+one; the operand of a part of a real number is evaluated and a volatile or
+atomic one is read.
+The part keeps the qualifiers of the complex operand, so a part of a
+.B const
+complex number cannot be assigned to and the type of the part is
+.BR const -qualified;
+GCC and Clang give the part the type without the qualifiers, so the address of
+such a part has a type that discards a qualifier here, and a variable declared
+with the type of the part is not assignable.
+A part of an atomic complex number is an error, as it is in Clang.
+.TP
 .B "a local label"
 The declaration
 .RB \(lq "__label__ " "a, b;" \(rq

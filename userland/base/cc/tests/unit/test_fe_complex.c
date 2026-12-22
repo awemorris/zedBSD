@@ -37,6 +37,7 @@ static void check_object_bytes(const char *source, const char *name, const unsig
 static void check_run(const char *source, int expected);
 static void check_type(const char *declarations, const char *expression, const char *expected);
 static void check_error_text(const char *source, const char *text);
+static void check_error_text_std(const char *source, const char *text, enum fe_standard standard);
 
 /*
  * Opens source for a translation under standard: 0, or -1.
@@ -300,18 +301,19 @@ check_type(
 	zc_buf_free(&type_text);
 }
 
-/* Checks that translating a C99 source reports an error whose message contains text. */
+/* Checks that translating a source of the standard reports an error whose message contains text. */
 static void
-check_error_text(
+check_error_text_std(
 	const char *source,
-	const char *text)
+	const char *text,
+	enum fe_standard standard)
 {
 	struct fe_test_unit unit;
 	int found;
 	int status;
 
 	/* Reads the whole unit. */
-	status = open_standard(&unit, source, FE_TEST_NO_CODEGEN, FE_STD_C99);
+	status = open_standard(&unit, source, FE_TEST_NO_CODEGEN, standard);
 	if (status != 0)
 		return;
 
@@ -319,6 +321,15 @@ check_error_text(
 	found = fe_test_diag_contains(&unit, text);
 	CHECK_I64(found, 1);
 	fe_test_close(&unit);
+}
+
+/* Checks that translating a C99 source reports an error whose message contains text. */
+static void
+check_error_text(
+	const char *source,
+	const char *text)
+{
+	check_error_text_std(source, text, FE_STD_C99);
 }
 
 /*
@@ -1259,6 +1270,162 @@ test_complex_call_run(void)
 }
 
 /*
+ * Checks __real__ and __imag__.
+ *
+ * Values referenced: the GNU extension (the real and the imaginary part of a
+ * complex number are objects of the real type, the real part first; they are
+ * lvalues when the operand is; the real part of a real number is the number
+ * and its imaginary part is zero).  The values are worked out by hand: with
+ * z = 1.5 + 2.5i, adding 1.0 to the real part gives 2.5 + 2.5i, the imaginary
+ * part set to twice the real part is 5, and an increment of the real part gives
+ * 3.5.  The part of a call is read from the returned object.
+ */
+static void
+test_complex_parts(void)
+{
+	static const unsigned char one[8] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x3F
+	};
+	static const unsigned char two[8] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40
+	};
+	static const unsigned char zero[8] = {
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+	};
+
+	static const char *const program[] = {
+		"double _Complex mk(double r, double i) { return __zcc_complex(r, i); }\n",
+		"int main(void)\n",
+		"{\n",
+		"\tdouble _Complex z = mk(1.5, 2.5);\n",
+		"\tfloat _Complex w;\n",
+		"\tdouble x = 3.0;\n",
+		"\tint k = 7;\n",
+		"\tdouble *p;\n",
+		"\tdouble *q;\n",
+		"\t__real__ w = 4.0f;\n",
+		"\t__imag__ w = 5.0f;\n",
+		"\tif (__real__ w != 4.0f || __imag__ w != 5.0f) return 1;\n",
+		"\t__real__ z += 1.0;\n",
+		"\tif (__real__ z != 2.5 || __imag__ z != 2.5) return 2;\n",
+		"\t__imag__ z = __real__ z * 2.0;\n",
+		"\tif (__imag__ z != 5.0) return 3;\n",
+		"\tif (__real__ mk(7.0, 8.0) != 7.0 || __imag__ mk(7.0, 8.0) != 8.0) return 4;\n",
+		"\tif (__real__ x != 3.0 || __imag__ x != 0.0) return 5;\n",
+		"\t__real__ x = 6.0;\n",
+		"\tif (x != 6.0) return 6;\n",
+		"\tif (__real__ k != 7 || __imag__ k != 0) return 7;\n",
+		"\tp = &__real__ z;\n",
+		"\tq = &__imag__ z;\n",
+		"\tif (q - p != 1) return 8;\n",
+		"\t*q = 9.0;\n",
+		"\tif (__imag__ z != 9.0) return 9;\n",
+		"\t++__real__ z;\n",
+		"\tif (__real__ z != 3.5) return 10;\n",
+		"\tif (sizeof(__real__ z) != sizeof(double) || sizeof(__imag__ w) != sizeof(float)) return 11;\n",
+		"\tif (__real__ (z + __zcc_complex(1.0, 1.0)) != 4.5) return 12;\n",
+		"\treturn 0;\n",
+		"}\n",
+		NULL
+	};
+	int exit_status;
+	int status;
+
+	status = run_lines(program, &exit_status);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 0);
+
+	/* A part of a constant complex number is a constant. */
+	check_object_bytes("static double r = __real__ __zcc_complex(1.0, 2.0);\n", "r", one, 8);
+	check_object_bytes("static double i = __imag__ __zcc_complex(1.0, 2.0);\n", "i", two, 8);
+
+	/* The operand has to be a number, and the part is assigned only where the operand can be. */
+	check_error_text("struct S { int a; }; int f(struct S s) { return __real__ s; }\n", "the operand of '__real__' is not arithmetic");
+	check_error_text("struct S { int a; }; int f(struct S s) { return __imag__ s; }\n", "the operand of '__imag__' is not arithmetic");
+	check_error_text("void f(void) { const double _Complex c = 0; __real__ c = 1.0; }\n", "is not a modifiable lvalue");
+	check_error_text("double _Complex g(void); void f(void) { __real__ g() = 1.0; }\n", "is not a modifiable lvalue");
+	check_error_text("void f(void) { double x = 1.0; __imag__ x = 1.0; }\n", "is not a modifiable lvalue");
+
+	/* The imaginary part of a constant real number is a constant zero. */
+	check_object_bytes("static double d = __imag__ 1.0;\n", "d", zero, 8);
+	check_object_bytes("static float f = __imag__ 2.5f;\n", "f", zero, 4);
+	check_run("int main(void) { switch (0) { case __imag__ 3: return 5; default: return 1; } }\n", 5);
+	check_run("int main(void) { int a[(int)__imag__ 2.0 + 3]; return (int)(sizeof a / sizeof a[0]); }\n", 3);
+
+	/* The parts of an atomic complex number are not reached. */
+	check_error_text_std("_Atomic double _Complex az; void f(void) { __real__ az += 1.0; }\n", "accessing a part of an atomic complex number", FE_STD_C17);
+	check_error_text_std("_Atomic double _Complex az; double *f(void) { return &__imag__ az; }\n", "accessing a part of an atomic complex number", FE_STD_C17);
+}
+
+/*
+ * Counts the instructions of one opcode in the function f of a source.
+ *
+ * Returns the count, or -1 when the source does not compile.
+ */
+static int
+count_opcode(
+	const char *source,
+	enum ir_op op)
+{
+	struct fe_test_unit unit;
+	const struct ir_symbol *symbol;
+	const struct ir_block *block;
+	uint32_t block_index;
+	uint32_t inst_index;
+	int count;
+	int status;
+
+	status = open_standard(&unit, source, 0, FE_STD_C17);
+	if (status != 0)
+		return -1;
+
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	symbol = find_symbol(&unit, "f");
+	if (status != 0 || symbol == NULL || symbol->func == NULL) {
+		fe_test_close(&unit);
+		return -1;
+	}
+
+	count = 0;
+	for (block_index = 0; block_index < ir_block_count(symbol->func); block_index++) {
+		block = ir_block_at(symbol->func, block_index);
+		for (inst_index = 0; inst_index < ir_inst_count(block); inst_index++) {
+			if (ir_inst_at(block, inst_index)->op == op)
+				count++;
+		}
+	}
+
+	fe_test_close(&unit);
+
+	/* Succeeded: the number of instructions. */
+	return count;
+}
+
+/*
+ * Checks that the operand of __imag__ of a real number, which is thrown away,
+ * is still read when it is volatile or atomic.
+ *
+ * Values referenced: the operand of the imaginary part is evaluated for its
+ * effects (a volatile object is read once, an atomic one by one atomic load),
+ * and a comma expression reads a volatile or atomic left operand as an
+ * expression statement does.
+ */
+static void
+test_complex_part_reads(void)
+{
+	/* A volatile operand is read once, by an ordinary load. */
+	CHECK_I64(count_opcode("volatile int vx; int f(void) { return __imag__ vx; }\n", IR_LOAD), 1);
+	CHECK_I64(count_opcode("volatile int vx; int f(void) { return (vx, 0); }\n", IR_LOAD), 1);
+
+	/* An atomic operand is read by one atomic load. */
+	CHECK_I64(count_opcode("_Atomic int ai; int f(void) { return __imag__ ai; }\n", IR_ATOMIC_LOAD), 1);
+
+	/* An operand that is not volatile is not read when its value is not used. */
+	CHECK_I64(count_opcode("int gx; int f(void) { return (gx, 0); }\n", IR_LOAD), 0);
+}
+
+/*
  * Checks complex ir shape.
  *
  * Values referenced: [C99] 6.2.5 paragraph 13 (two elements of the real
@@ -1369,6 +1536,8 @@ main(void)
 	test_complex_compare_run();
 	test_complex_convert_run();
 	test_complex_call_run();
+	test_complex_parts();
+	test_complex_part_reads();
 	test_complex_ir_shape();
 
 	/* Prints the summary line the test runner reads. */

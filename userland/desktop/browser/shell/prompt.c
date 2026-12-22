@@ -37,7 +37,7 @@
 /* The domain of the browser's translations. */
 #define PROMPT_DOMAIN		"browser"
 
-/* The card's widest, narrowest, and its room from the window's sides, in pixels. */
+/* The card's widest, narrowest, and its room from the window's sides, in units (pixels at 100 %). */
 #define PROMPT_WIDTH_MAX	460
 #define PROMPT_WIDTH_MIN	200
 #define PROMPT_MARGIN		16
@@ -100,6 +100,9 @@ static void prompt_name(struct browser_view *view, char *name, size_t size);
 static const char *prompt_tr(enum prompt_text text);
 static void prompt_fill(char *out, size_t size, const char *pattern, const char *first, const char *second);
 static int prompt_inside(const struct shell_prompt *prompt, int x, int y);
+static int prompt_pixels(const struct shell_prompt *prompt, int units);
+static void prompt_pixel_rect(const struct shell_prompt *prompt, const struct kl_rect *units, struct kl_rect *pixels);
+static double prompt_unit_of(const struct shell_prompt *prompt, int pixels);
 
 /*
  * Reads the browser's translations in a language ("en", "ja", ...; NULL
@@ -269,7 +272,8 @@ shell_prompt_input(
 		/* The pointer over the card is the widgets', in the card's own place. */
 		inside = prompt_inside(prompt, event->x, event->y);
 		if (inside) {
-			changed = kl_ui_pointer_motion(prompt->ui, (double)(event->x - prompt->x), (double)(event->y - prompt->y));
+			changed = kl_ui_pointer_motion(prompt->ui, prompt_unit_of(prompt, event->x - prompt->x),
+			    prompt_unit_of(prompt, event->y - prompt->y));
 		} else {
 			changed = kl_ui_pointer_leave(prompt->ui);
 		}
@@ -314,8 +318,9 @@ shell_prompt_input(
 }
 
 /*
- * Places the card in the window's new size, and draws it again while it
- * shows.
+ * Places the card in the window's new size (pixels) at the window's scale
+ * (96ths; the card is laid out in units, drawn at the scale), and draws it
+ * again while it shows.
  */
 void
 shell_prompt_resize(
@@ -323,11 +328,15 @@ shell_prompt_resize(
 	struct shell_render *render,
 	uint32_t width,
 	uint32_t height,
+	unsigned scale,
 	uint64_t now_ms)
 {
-	/* The size the card is placed in. */
+	/* The size the card is placed in, and the scale it is drawn at. */
 	prompt->window_width = width;
 	prompt->window_height = height;
+	prompt->scale = scale != 0U ? scale : KL_SCALE_BASE;
+	if (prompt->ui != NULL)
+		kl_ui_set_scale(prompt->ui, prompt->scale);
 	if (!prompt->shown)
 		return;
 
@@ -396,6 +405,9 @@ prompt_show(
 	uint32_t waited,
 	uint64_t now_ms)
 {
+	struct kl_rect wait;
+	struct kl_rect stop;
+
 	/* The page's name and the seconds, worded, and the card laid out. */
 	prompt->seconds = milliseconds / 1000U;
 	prompt->input_ms = waited;
@@ -408,11 +420,13 @@ prompt_show(
 	prompt->shown = 1;
 	(void)prompt_draw(prompt, render, now_ms);
 
-	/* The line the tests read: the card and its buttons in the window. */
+	/* The line the tests read: the card and its buttons in the window, in its pixels. */
+	prompt_pixel_rect(prompt, &prompt->wait, &wait);
+	prompt_pixel_rect(prompt, &prompt->stop, &stop);
 	printf("ZBROWSER PROMPT shown task=%u seconds=%u input_ms=%u x=%d y=%d width=%d height=%d wait=%d,%d,%d,%d stop=%d,%d,%d,%d\n",
-	    (unsigned)prompt->task, (unsigned)prompt->seconds, (unsigned)prompt->input_ms, prompt->x, prompt->y, prompt->width, prompt->height,
-	    prompt->x + prompt->wait.x, prompt->y + prompt->wait.y, prompt->wait.width, prompt->wait.height,
-	    prompt->x + prompt->stop.x, prompt->y + prompt->stop.y, prompt->stop.width, prompt->stop.height);
+	    (unsigned)prompt->task, (unsigned)prompt->seconds, (unsigned)prompt->input_ms, prompt->x, prompt->y, prompt->pixel_width,
+	    prompt->pixel_height, prompt->x + wait.x, prompt->y + wait.y, wait.width, wait.height, prompt->x + stop.x, prompt->y + stop.y,
+	    stop.width, stop.height);
 	fflush(stdout);
 }
 
@@ -489,7 +503,11 @@ prompt_compose(
 	(void)snprintf(prompt->stop_label, sizeof(prompt->stop_label), "%s", prompt_tr(PROMPT_TEXT_STOP));
 }
 
-/* Lays the card out in the window: its size by its words, its place in the middle, its buttons at its bottom right. */
+/*
+ * Lays the card out in the window: its size (in units) by its words, its
+ * place in the middle (in the window's pixels), its buttons at its bottom
+ * right (in units).
+ */
 static void
 prompt_layout(
 	struct shell_prompt *prompt)
@@ -499,13 +517,17 @@ prompt_layout(
 	struct kl_style style;
 	size_t done;
 	size_t length;
+	int window_width;
 	int lines;
 	int width;
 
+	/* The window's width in units. */
+	window_width = (int)(((uint64_t)prompt->window_width * KL_SCALE_BASE) / prompt->scale);
+
 	/* The width: the most, within the window's sides. */
 	width = PROMPT_WIDTH_MAX;
-	if (width > (int)prompt->window_width - 2 * PROMPT_MARGIN)
-		width = (int)prompt->window_width - 2 * PROMPT_MARGIN;
+	if (width > window_width - 2 * PROMPT_MARGIN)
+		width = window_width - 2 * PROMPT_MARGIN;
 	if (width < PROMPT_WIDTH_MIN)
 		width = PROMPT_WIDTH_MIN;
 
@@ -528,9 +550,11 @@ prompt_layout(
 	prompt->height = PROMPT_PAD + title.height + PROMPT_GAP + lines * PROMPT_BODY_LINE + 2 * PROMPT_GAP + theme->control_height +
 	    PROMPT_PAD;
 
-	/* Its place, in the middle of the window (the drawing thread puts it there in its frame too). */
-	prompt->x = ((int)prompt->window_width - prompt->width) / 2;
-	prompt->y = ((int)prompt->window_height - prompt->height) / 2;
+	/* Its size in pixels, and its place in the middle of the window (the drawing thread puts it there in its frame too). */
+	prompt->pixel_width = prompt_pixels(prompt, prompt->width);
+	prompt->pixel_height = prompt_pixels(prompt, prompt->height);
+	prompt->x = ((int)prompt->window_width - prompt->pixel_width) / 2;
+	prompt->y = ((int)prompt->window_height - prompt->pixel_height) / 2;
 	if (prompt->x < 0)
 		prompt->x = 0;
 	if (prompt->y < 0)
@@ -566,6 +590,7 @@ prompt_draw(
 	struct kl_canvas canvas;
 	struct kl_style style;
 	struct kl_rect rect;
+	struct kl_rect whole;
 	enum prompt_choice choice;
 	uint32_t *pixels;
 	size_t count;
@@ -577,8 +602,8 @@ prompt_draw(
 	int top;
 	int error;
 
-	/* Memory for the card at its size. */
-	count = (size_t)prompt->width * (size_t)prompt->height;
+	/* Memory for the card at its size in pixels. */
+	count = (size_t)prompt->pixel_width * (size_t)prompt->pixel_height;
 	if (count > prompt->pixel_count) {
 		pixels = realloc(prompt->pixels, count * sizeof(uint32_t));
 		if (pixels == NULL) {
@@ -591,24 +616,26 @@ prompt_draw(
 	}
 
 	/* The canvas over it. */
-	error = kl_canvas_init(&canvas, prompt->pixels, (size_t)prompt->width, prompt->width, prompt->height);
+	error = kl_canvas_init(&canvas, prompt->pixels, (size_t)prompt->pixel_width, prompt->pixel_width, prompt->pixel_height);
 	if (error != 0) {
 		printf("ZBROWSER ERROR prompt-draw error=%d\n", error);
 		fflush(stdout);
 		return PROMPT_NONE;
 	}
+	kl_canvas_set_scale(&canvas, prompt->scale);
 	theme = kl_theme_default();
 	memset(&style, 0, sizeof(style));
 	style.canvas = &canvas;
 	style.text = &prompt->text;
 	style.theme = theme;
 
-	/* The card: opaque (it is copied over the page), with its edge. */
+	/* The card: opaque (it is copied over the page, so every pixel of it, which the units may not cover to its edge), with its edge. */
 	rect.x = 0;
 	rect.y = 0;
-	rect.width = prompt->width;
-	rect.height = prompt->height;
-	kl_canvas_fill(&canvas, &rect, theme->panel | 0xff000000U);
+	rect.width = prompt->pixel_width;
+	rect.height = prompt->pixel_height;
+	kl_canvas_logical(&canvas, &rect, &whole);
+	kl_canvas_fill(&canvas, &whole, theme->panel | 0xff000000U);
 	kl_canvas_round_border(&canvas, 0.5f, 0.5f, (float)prompt->width - 1.0f, (float)prompt->height - 1.0f, 0.0f, 1.0f,
 	    theme->panel_edge);
 
@@ -646,7 +673,7 @@ prompt_draw(
 	kl_canvas_release(&canvas);
 
 	/* The card, to the drawing thread. */
-	shell_render_overlay(render, prompt->pixels, (uint32_t)prompt->width, (uint32_t)prompt->height);
+	shell_render_overlay(render, prompt->pixels, (uint32_t)prompt->pixel_width, (uint32_t)prompt->pixel_height);
 
 	/* Succeeded: what was clicked, if anything. */
 	return choice;
@@ -759,11 +786,50 @@ prompt_inside(
 	int y)
 {
 	/* Left of it, right of it, above, below. */
-	if (x < prompt->x || x >= prompt->x + prompt->width)
+	if (x < prompt->x || x >= prompt->x + prompt->pixel_width)
 		return 0;
-	if (y < prompt->y || y >= prompt->y + prompt->height)
+	if (y < prompt->y || y >= prompt->y + prompt->pixel_height)
 		return 0;
 
 	/* Succeeded: on the card. */
 	return 1;
+}
+
+/* Turns a length in units into pixels at the card's scale, up to the next pixel. */
+static int
+prompt_pixels(
+	const struct shell_prompt *prompt,
+	int units)
+{
+	/* The scale over 96, the length covered. */
+	return (int)(((int64_t)units * (int64_t)prompt->scale + KL_SCALE_BASE - 1) / KL_SCALE_BASE);
+}
+
+/* Turns a rectangle of the card in units into its pixels (the edges to the pixels they fall in). */
+static void
+prompt_pixel_rect(
+	const struct shell_prompt *prompt,
+	const struct kl_rect *units,
+	struct kl_rect *pixels)
+{
+	int right;
+	int bottom;
+
+	/* The near edges down, the far edges up. */
+	pixels->x = (int)(((int64_t)units->x * (int64_t)prompt->scale) / KL_SCALE_BASE);
+	pixels->y = (int)(((int64_t)units->y * (int64_t)prompt->scale) / KL_SCALE_BASE);
+	right = prompt_pixels(prompt, units->x + units->width);
+	bottom = prompt_pixels(prompt, units->y + units->height);
+	pixels->width = right - pixels->x;
+	pixels->height = bottom - pixels->y;
+}
+
+/* Turns a distance in pixels into units at the card's scale (for the widgets' input). */
+static double
+prompt_unit_of(
+	const struct shell_prompt *prompt,
+	int pixels)
+{
+	/* 96 over the scale. */
+	return (double)pixels * (double)KL_SCALE_BASE / (double)prompt->scale;
 }

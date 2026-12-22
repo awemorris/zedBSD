@@ -301,6 +301,7 @@ struct view_front {
 	uint64_t place_sent;
 	uint64_t place_done;
 	double place_last_y;
+	double scale_queued;
 	struct view_draw draw;
 	uint64_t taken_serial;
 	uint64_t picture_serial;
@@ -339,7 +340,7 @@ static void front_idle_sweep(struct view_front *front, int *timeout);
 static void front_execute(struct view_front *front, struct front_item *item);
 static void front_publish(struct view_front *front);
 static void front_publish_answers(struct view_front *front);
-static int front_commit(struct view_front *front, unsigned width, unsigned height, int *shown);
+static int front_commit(struct view_front *front, unsigned width, unsigned height, double scale, int *shown);
 static int front_commit_shown(struct view_front *front, const struct view_commit *old, const struct view_commit *commit);
 static int front_commit_allowed(struct view_front *front, const struct view_snapshot *next, int64_t now);
 static void front_commit_deadline(struct view_front *front, int *timeout);
@@ -402,6 +403,7 @@ view_front_create(
 	wb_vector_init(&front->items, sizeof(struct front_item));
 	wb_vector_init(&front->notes, sizeof(struct front_note));
 	vm_agent_init(&front->agent);
+	front->scale_queued = 1.0;
 	front->published.range_error = ENOENT;
 	front->published.progress = -1;
 	front->shown.range_error = ENOENT;
@@ -688,8 +690,11 @@ view_front_resize(
 	unsigned height,
 	double scale)
 {
+	struct view_front *front;
 	struct front_item item;
 	int error;
+
+	front = view_front_of(view);
 
 	/* The entry (a scale of 0 keeps the view's own). */
 	memset(&item, 0, sizeof(item));
@@ -700,6 +705,16 @@ view_front_resize(
 	error = front_push(view, &item);
 	if (error != 0)
 		return error;
+
+	/*
+	 * The program's places (its last placed scroll, the state it reads) count the device pixels of the scale queued from
+	 * here on: the places it placed before are turned to it, so a scroll placed after the size is from where the view
+	 * will be, not from where it was.
+	 */
+	if (scale > 0.0 && scale != front->scale_queued) {
+		front->place_last_y = front->place_last_y * scale / front->scale_queued;
+		front->scale_queued = scale;
+	}
 
 	/* Succeeded: the size is queued. */
 	return 0;
@@ -766,7 +781,7 @@ view_front_scroll_to(
 	/* What it moves from: the page's scroll as published when no placement waits, else where the last placement put it. */
 	item.base = front->place_last_y;
 	if (front->scroll_sent == front->shown.scroll_done)
-		item.base = shown->scroll_y;
+		item.base = shown->scroll_y * view_front_scale_ratio(view);
 	error = front_push(view, &item);
 	if (error != 0)
 		return error;
@@ -776,6 +791,24 @@ view_front_scroll_to(
 
 	/* Succeeded: the scroll is queued. */
 	return 0;
+}
+
+/*
+ * Reports how many device pixels the program counts for one the state it
+ * reads (the shown snapshot) counts: the scale queued over the scale the
+ * state was published at (1 when they are the same, or the state has none yet).
+ */
+double
+view_front_scale_ratio(
+	const struct browser_view *view)
+{
+	const struct view_front *front;
+
+	/* No state yet, or the same scale: the state's pixels are the program's. */
+	front = view_front_of(view);
+	if (front->shown.scale <= 0.0 || front->scale_queued <= 0.0)
+		return 1.0;
+	return front->scale_queued / front->shown.scale;
 }
 
 /* Queues the program's shift of the content past an end. */
@@ -1611,8 +1644,8 @@ view_front_drawn(
  * Notes, from the drawing thread, the picture it starts to draw: a committed
  * frame at a scroll and the scroll of the boxes that stay with the
  * viewport, or none (commit NULL: a drawing that failed, or one that
- * differs at each drawing).  A frame
- * committed since with the same scene at that scroll is not drawn again.
+ * differs at each drawing).  A frame committed since with the same scene at
+ * that scroll is not drawn again.
  */
 void
 view_front_drawing(
@@ -2458,6 +2491,7 @@ front_publish(
 	size_t index;
 	int64_t started;
 	int64_t length;
+	double ratio;
 	int changed;
 	int painted;
 	int shown;
@@ -2494,6 +2528,14 @@ front_publish(
 		next.largest_x = front->published.largest_x;
 		next.largest_y = front->published.largest_y;
 		next.range_error = front->published.range_error;
+
+		/* Counted in the pixels of the scale the published state had, they are turned to the scale now. */
+		if (front->published.scale > 0.0 && next.scale > 0.0 && front->published.scale != next.scale) {
+			ratio = next.scale / front->published.scale;
+			next.document_height *= ratio;
+			next.largest_x *= ratio;
+			next.largest_y *= ratio;
+		}
 	} else {
 		next.document_height = browser_view_document_height(front->view);
 		next.range_error = browser_view_scroll_range(front->view, &next.largest_x, &next.largest_y);
@@ -2509,7 +2551,7 @@ front_publish(
 	deferred = 0;
 	if (front->dirty || front->latest == NULL || front->latest->width != next.width || front->latest->height != next.height) {
 		if (front_commit_allowed(front, &next, started)) {
-			error = front_commit(front, next.width, next.height, waiting ? NULL : &shown);
+			error = front_commit(front, next.width, next.height, next.scale, waiting ? NULL : &shown);
 			if (error == 0)
 				painted = 1;
 		} else {
@@ -2642,6 +2684,7 @@ front_commit(
 	struct view_front *front,
 	unsigned width,
 	unsigned height,
+	double scale,
 	int *shown)
 {
 	struct view_commit *commit;
@@ -2680,6 +2723,7 @@ front_commit(
 	commit->overscroll = place.overscroll;
 	commit->document_height = place.document_height;
 	commit->place_done = front->place_done;
+	commit->scale = scale;
 	commit->width = width;
 	commit->height = height;
 	commit->serial = front->commit_serial;
@@ -2704,8 +2748,10 @@ front_commit(
 			commit->input_us = old->input_us;
 	}
 	same = shown != NULL && front_commit_shown(front, old, commit);
-	if (same)
+	if (same) {
 		commit->input_us = 0;
+		front->picture_serial = commit->serial;
+	}
 	front->latest = commit;
 
 	wb_mutex_unlock(&front->lock);
@@ -2713,7 +2759,9 @@ front_commit(
 	/* The front's hold on the old one ends. */
 	view_commit_release(old);
 
-	/* The frame took the inputs that waited; it is counted, and the navigation's marks look at its list. */
+	/* The frame took the inputs that waited; it is counted, and the navigation's marks look at its list.  A picture shown already changes nothing for them. */
+	if (same)
+		portable_atomic_fetch_add(&stats->input_unpainted, front->input_pending, PORTABLE_RELAXED);
 	front->input_oldest_us = 0;
 	front->input_pending = 0;
 	front->commit_us = wb_stats_now_us();
@@ -2745,7 +2793,7 @@ front_commit_shown(
 	/* The same scene at the same size. */
 	if (old == NULL || old->scene != commit->scene)
 		return 0;
-	if (old->width != commit->width || old->height != commit->height)
+	if (old->width != commit->width || old->height != commit->height || old->scale != commit->scale)
 		return 0;
 
 	/* Drawn last (or being drawn), at the same scroll. */
@@ -2876,7 +2924,7 @@ front_commit_now(
 	memset(&now, 0, sizeof(now));
 	error = view_fill_snapshot(front->view, &now);
 	if (error == 0)
-		error = front_commit(front, now.width, now.height, NULL);
+		error = front_commit(front, now.width, now.height, now.scale, NULL);
 	front_snapshot_free(&now);
 	if (error != 0)
 		return error;
@@ -3065,6 +3113,7 @@ front_push(
 		front->draw.y_place = item->place;
 		front->draw.y_place_us = now;
 		front->draw.y = item->y;
+		front->draw.y_scale = front->scale_queued;
 		placed = front->latest != NULL;
 	}
 	if (!merged && error == 0 && item->kind == FRONT_OVERSCROLL) {
@@ -3476,7 +3525,7 @@ front_snapshot_same(
 		return 0;
 	if (left->largest_y != right->largest_y || left->range_error != right->range_error)
 		return 0;
-	if (left->width != right->width || left->height != right->height)
+	if (left->width != right->width || left->height != right->height || left->scale != right->scale)
 		return 0;
 	if (left->text_session != right->text_session || left->has_target != right->has_target)
 		return 0;

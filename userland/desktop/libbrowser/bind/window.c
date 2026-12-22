@@ -22,6 +22,7 @@
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,6 +41,9 @@
 
 /* How far each read of a clock that leaps to the timers moves it past the last read, in milliseconds. */
 #define WINDOW_CLOCK_STEP	0.005
+
+/* The nanoseconds in the finest step a script reads of the time: a tenth of a millisecond. */
+#define WINDOW_CLOCK_GRAIN_NS	100000U
 
 static struct bind_window *window_top(struct bind_window *window);
 static double window_date_clock(struct vm_realm *realm);
@@ -499,16 +503,32 @@ bind_window_detach(
 
 /*
  * Tells the window what time it is, in milliseconds since the page began
- * (the timers and the events' time stamps count from there).
+ * (the timers and the events' time stamps count from there).  The first
+ * time it is told fixes performance.timeOrigin: the moment of the window's
+ * time 0, so that the origin and the time read add up to Date's.  A frame
+ * keeps its parent's origin, whose clock it shares.
  */
 void
 bind_window_set_time(
 	struct bind_window *window,
 	double now)
 {
+	struct bind_window *parent;
+
 	/* The time only moves forward. */
 	if (now > window->now)
 		window->now = now;
+
+	/* The first time told: the origin is what the system's clock read at the window's time 0. */
+	if (!window->origin_fixed) {
+		parent = bind_window_frame_parent(window);
+		if (parent != NULL && parent->origin_fixed)
+			window->time_origin = parent->time_origin;
+		else
+			window->time_origin = (double)(wb_os_wall_ns() / (int64_t)WINDOW_CLOCK_GRAIN_NS - (int64_t)(window->now * 10.0 + 0.5)) / 10.0;
+		window->origin_fixed = 1;
+		bind_environment_rebase_timing(window);
+	}
 
 	/* Where the live clock counts from: the window's time as of now. */
 	window->base_now = window->now;
@@ -516,8 +536,8 @@ bind_window_set_time(
 }
 
 /*
- * The time a script reads: the window's time plus the whole milliseconds
- * that passed since it was last given (a task that runs long still sees
+ * The time a script reads: the window's time plus the tenths of a
+ * millisecond that passed since it was last given (a task that runs long still sees
  * time pass), and never less than what was last read.  The window's own time
  * stays as the task began.  Once the page's clock leaps to its timers
  * (bind_window_follow_page_clock), a read at a time already read sees
@@ -545,11 +565,11 @@ bind_window_current_time(
 		return now;
 	}
 
-	/* The time that has passed since the window was last given its time, in whole milliseconds. */
+	/* The time that has passed since the window was last given its time, in tenths of a millisecond. */
 	if (window->base_ns != 0) {
 		mono = wb_os_monotonic_ns();
 		if (mono > window->base_ns) {
-			live = window->base_now + (double)((mono - window->base_ns) / 1000000U);
+			live = window->base_now + (double)((mono - window->base_ns) / WINDOW_CLOCK_GRAIN_NS) / 10.0;
 			if (live > now)
 				now = live;
 		}
@@ -579,9 +599,12 @@ bind_window_follow_page_clock(
 	if (window->clock_origin != 0)
 		return;
 
-	/* The origin that keeps what Date reads now. */
+	/* The origin that keeps what Date reads now: performance.timeOrigin once the window was told its time. */
 	now = bind_window_current_time(window);
-	window->clock_origin = bind_epoch_milliseconds() - now;
+	if (window->origin_fixed && window->time_origin != 0)
+		window->clock_origin = window->time_origin;
+	else
+		window->clock_origin = bind_epoch_milliseconds() - now;
 }
 
 /* Reports the top-level window of a window's frames (the window itself when it is not a frame's), within the depth the frames go to. */
@@ -834,6 +857,46 @@ bind_window_set_screen(
 		window->media_changed = 1;
 	window->screen_width = width;
 	window->screen_height = height;
+}
+
+/*
+ * Gives a frame's window the screen its parent has, in the frame's own CSS
+ * pixels: the same screen, which is as many of the frame's CSS pixels as the
+ * parent's pixels over the frame's (the device pixels in a CSS pixel of each
+ * give the proportion; a frame laid out at a zoom has larger CSS pixels, so
+ * it sees a smaller screen).  A screen the parent does not know is not
+ * known to the frame either.  Tell the frame's device scale first.
+ */
+void
+bind_window_inherit_screen(
+	struct bind_window *window,
+	const struct bind_window *parent)
+{
+	double ratio;
+	double width;
+	double height;
+
+	/* Not known: the frame's viewport stands for it as for the parent's. */
+	if (parent->screen_width <= 0 || parent->screen_height <= 0) {
+		bind_window_set_screen(window, 0, 0);
+		return;
+	}
+
+	/* The parent's CSS pixel in the frame's. */
+	ratio = 1.0;
+	if (parent->device_scale > 0.0 && window->device_scale > 0.0)
+		ratio = parent->device_scale / window->device_scale;
+	width = (double)parent->screen_width * ratio + 0.5;
+	height = (double)parent->screen_height * ratio + 0.5;
+	if (width < 1.0)
+		width = 1.0;
+	if (height < 1.0)
+		height = 1.0;
+	if (width > (double)INT_MAX || height > (double)INT_MAX) {
+		bind_window_set_screen(window, parent->screen_width, parent->screen_height);
+		return;
+	}
+	bind_window_set_screen(window, (int)width, (int)height);
 }
 
 /*
