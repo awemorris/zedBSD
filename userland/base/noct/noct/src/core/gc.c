@@ -280,9 +280,17 @@ rt_gc_alloc_string(
 				rt_gc_young_gc(env);
 				continue;
 			} else {
+				/*
+				 * Each collection emptied the nursery, but
+				 * other threads filled it again before this
+				 * one took its share. Allocate in the tenure
+				 * region instead: small allocations of other
+				 * threads do not compete for it, so failing
+				 * there is a real out-of-memory.
+				 */
+				rts = rt_gc_alloc_string_tenure(env, data, len, hash);
 				noct_free(saved);
-				rt_out_of_memory(env);
-				return NULL;
+				return rts;
 			}
 		}
 
@@ -384,8 +392,8 @@ rt_gc_alloc_array(
 				rt_gc_young_gc(env);
 				continue;
 			} else {
-				rt_out_of_memory(env);
-				return NULL;
+				/* Other threads refilled the nursery: see rt_gc_alloc_string(). */
+				return rt_gc_alloc_array_tenure(env, size);
 			}
 		}
 
@@ -486,8 +494,8 @@ rt_gc_alloc_dict(
 				rt_gc_young_gc(env);
 				continue;
 			} else {
-				rt_out_of_memory(env);
-				return NULL;
+				/* Other threads refilled the nursery: see rt_gc_alloc_string(). */
+				return rt_gc_alloc_dict_tenure(env, size);
 			}
 		}
 
@@ -610,8 +618,14 @@ rt_gc_alloc_packed(
 				rt_gc_young_gc(env);
 				continue;
 			} else {
-				rt_out_of_memory(env);
-				return NULL;
+				/* Other threads refilled the nursery: see rt_gc_alloc_string(). */
+				return rt_gc_alloc_packed_tenure(env,
+								 type,
+								 size,
+								 elem_size,
+								 preallocated,
+								 NULL,
+								 NULL);
 			}
 		}
 
