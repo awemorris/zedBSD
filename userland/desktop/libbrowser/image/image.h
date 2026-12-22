@@ -70,6 +70,12 @@ struct img_bitmap {
 	 * the layer apart in the view.  An ordinary image has 0.
 	 */
 	uint32_t layer;
+	/*
+	 * Set for a picture of the page that has its size (from its header) and waits for its pixels, which the page puts
+	 * into this same record when they come; cleared when they come or the picture cannot be decoded.  0 for every
+	 * other bitmap.
+	 */
+	int waiting;
 };
 
 /* The size layout gives a picture: its natural size when it has one apart from its bitmap's. */

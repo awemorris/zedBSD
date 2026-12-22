@@ -40,12 +40,28 @@
 struct scene_image {
 	const struct img_bitmap *bitmap;
 	struct img_bitmap *copy;
+	/* In a renewal: whether the items that show the record stay live (the picture may still change). */
+	int live;
+};
+
+/*
+ * The record of a picture that stopped waiting for its pixels while a
+ * list's scenes were renewed, with its pixels held: the scenes renewed
+ * since point at it, each holding it (refs, changed atomically: a scene is
+ * let go on the drawing thread too).
+ */
+struct paint_scene_picture {
+	unsigned refs;
+	struct img_bitmap bitmap;
+	struct img_hold *hold;
 };
 
 /* The deepest frames committed apart inside one another a drawing resolves. */
 #define SCENE_FRAME_DEPTH	8
 
 static int scene_images(struct paint_scene *scene);
+static void scene_pictures_release(struct paint_scene *scene);
+static int scene_pictures_take(struct paint_scene *scene, const struct paint_scene *old);
 static void scene_damage_add(const struct paint_item *item, layout_unit scroll_y, int width, int height, int *left, int *top, int *right, int *bottom);
 static int scene_damage_meets(const struct paint_item *item, layout_unit scroll_y, int left, int top, int right, int bottom);
 static int scene_resolve(const struct paint_list *list, paint_frame_lookup lookup, void *context, struct paint_drawing *drawing,
@@ -84,6 +100,7 @@ paint_scene_make(
 	paint_list_init(list);
 	wb_vector_init(&scene->holds, sizeof(struct img_hold *));
 	wb_vector_init(&scene->live, sizeof(struct paint_scene_live));
+	wb_vector_init(&scene->pictures, sizeof(struct paint_scene_picture *));
 	scene->renewable = scene->list.frames.count == 0;
 	scene->partial = 1;
 
@@ -171,6 +188,7 @@ scene_put(
 	}
 	wb_vector_release(&scene->holds);
 	wb_vector_release(&scene->live);
+	scene_pictures_release(scene);
 
 	/* The font files. */
 	for (face = 0; face < TEXT_FACES; face++)
@@ -186,11 +204,15 @@ scene_put(
 /*
  * Makes a scene of the same items as old, a scene the page renews in place
  * of painting its list again when only the pixels of its canvases and
- * videos changed: each live image item takes the picture its record has
- * now (held), every other item is old's as it was.  The new scene holds
- * the scene whose arena, frames and pins it shares.  Called on the thread
- * of the page, whose records the live items were copied from and which
- * still stand (the layout the list was made of stands).  Reports 0 (with
+ * videos changed, or pictures got the pixels of the size they had: each
+ * live image item takes the picture its record has now (held, one copy a
+ * record), every other item is old's as it was.  A picture that stopped
+ * waiting for its pixels goes into a record of the scene's pictures,
+ * which the scenes renewed later share, and its items are live no longer.
+ * The new scene holds the scene whose arena, frames and pins it shares.
+ * Called on the thread of the page, whose records the live items were
+ * copied from and which still stand (the layout the list was made of
+ * stands).  Reports 0 (with
  * *out NULL when no picture changed since old took it: old stands as it
  * is), EAGAIN when old may not be renewed or a picture is no longer of the
  * shape the list has (the page paints its list again), or ENOMEM.
@@ -203,10 +225,15 @@ paint_scene_renew(
 {
 	const struct paint_scene_live *live;
 	const struct img_bitmap *source;
+	const struct img_bitmap *shown;
 	struct paint_scene *scene;
+	struct scene_image *table;
+	struct scene_image *slot;
 	struct paint_item *item;
 	struct img_bitmap *copy;
 	struct img_hold *hold;
+	struct paint_scene_picture *picture;
+	size_t capacity;
 	size_t bytes;
 	size_t index;
 	int changed;
@@ -222,10 +249,16 @@ paint_scene_renew(
 		live = wb_vector_at(&old->live, index);
 		item = wb_vector_at(&old->list.items, live->index);
 		source = live->source;
-		if (source->width != item->image->width || source->height != item->image->height ||
-		    source->layer != item->image->layer || (source->pixels == NULL) != (item->image->pixels == NULL))
+		shown = item->image;
+		if (source->width != shown->width || source->height != shown->height || source->layer != shown->layer)
 			return EAGAIN;
-		if (source->serial != item->image->serial || source->pixels != item->image->pixels)
+		/* A picture waiting for its pixels may get them (or stop waiting), as long as nothing the list was made of changed with them. */
+		if (live->pending && (source->vector != shown->vector || source->no_ratio != shown->no_ratio || source->has_natural != shown->has_natural ||
+		    source->natural_width != shown->natural_width || source->natural_height != shown->natural_height))
+			return EAGAIN;
+		if (!live->pending && (source->pixels == NULL) != (shown->pixels == NULL))
+			return EAGAIN;
+		if (source->serial != shown->serial || source->pixels != shown->pixels || source->waiting != shown->waiting)
 			changed = 1;
 	}
 
@@ -233,15 +266,26 @@ paint_scene_renew(
 	if (!changed)
 		return 0;
 
+	/* The table of the records copied, at least twice as large as the live items, a power of two. */
+	capacity = SCENE_IMAGES_MIN;
+	while (capacity < old->live.count * 2U)
+		capacity *= 2U;
+	table = calloc(capacity, sizeof(*table));
+	if (table == NULL)
+		return ENOMEM;
+
 	/* The scene: old's place, its items copied, sharing the root scene. */
 	scene = calloc(1, sizeof(*scene));
-	if (scene == NULL)
+	if (scene == NULL) {
+		free(table);
 		return ENOMEM;
+	}
 	scene->refs = 1U;
 	scene->users = 1U;
 	paint_list_init(&scene->list);
 	wb_vector_init(&scene->holds, sizeof(struct img_hold *));
 	wb_vector_init(&scene->live, sizeof(struct paint_scene_live));
+	wb_vector_init(&scene->pictures, sizeof(struct paint_scene_picture *));
 	scene->renewable = 1;
 	scene->partial = old->partial;
 	scene->backdrops = old->backdrops;
@@ -260,6 +304,7 @@ paint_scene_renew(
 	if (bytes != 0) {
 		scene->list.items.items = malloc(bytes);
 		if (scene->list.items.items == NULL) {
+			free(table);
 			paint_scene_release(scene);
 			return ENOMEM;
 		}
@@ -270,11 +315,44 @@ paint_scene_renew(
 	scene->list.stats_bytes = bytes;
 	wb_stats_memory_add(WB_MEMORY_LIST, (int64_t)bytes);
 
-	/* Each live item: the record as the page has it now, held. */
-	error = 0;
+	/* The pictures that stopped waiting before, which old's items point at too. */
+	error = scene_pictures_take(scene, old);
+
+	/*
+	 * Each live item: the record as the page has it now, held, copied once (the tiles of a background share it).  A
+	 * picture that stopped waiting goes into a record of the scene's pictures, its items live no longer.
+	 */
 	for (index = 0; index < old->live.count && error == 0; index++) {
 		live = wb_vector_at(&old->live, index);
 		item = wb_vector_at(&scene->list.items, live->index);
+		slot = scene_slot(table, capacity, live->source);
+		if (slot->bitmap != NULL) {
+			item->image = slot->copy;
+			if (slot->live)
+				error = wb_vector_push(&scene->live, live);
+			continue;
+		}
+		if (live->pending && !live->source->waiting) {
+			picture = calloc(1, sizeof(*picture));
+			if (picture == NULL) {
+				error = ENOMEM;
+				break;
+			}
+			picture->refs = 1U;
+			error = wb_vector_push(&scene->pictures, &picture);
+			if (error != 0) {
+				free(picture);
+				break;
+			}
+			picture->hold = img_hold_retain(live->source);
+			picture->bitmap = *live->source;
+			picture->bitmap.hold = NULL;
+			slot->bitmap = live->source;
+			slot->copy = &picture->bitmap;
+			slot->live = 0;
+			item->image = &picture->bitmap;
+			continue;
+		}
 		copy = wb_arena_alloc(&scene->list.arena, sizeof(*copy));
 		if (copy == NULL) {
 			error = ENOMEM;
@@ -290,9 +368,13 @@ paint_scene_renew(
 		}
 		*copy = *live->source;
 		copy->hold = NULL;
+		slot->bitmap = live->source;
+		slot->copy = copy;
+		slot->live = 1;
 		item->image = copy;
 		error = wb_vector_push(&scene->live, live);
 	}
+	free(table);
 	if (error != 0) {
 		paint_scene_release(scene);
 		return error;
@@ -338,20 +420,23 @@ paint_scene_damage(
 		return 0;
 	if ((drawn->base != NULL ? drawn->base : drawn) != (scene->base != NULL ? scene->base : scene))
 		return 0;
-	if (drawn->list.items.count != scene->list.items.count || drawn->live.count != scene->live.count)
+	if (drawn->list.items.count != scene->list.items.count || drawn->live.count < scene->live.count)
 		return 0;
 	for (face = 0; face < TEXT_FACES; face++) {
 		if (drawn->faces[face] != scene->faces[face])
 			return 0;
 	}
 
-	/* The rectangles of the live images whose picture changed, together. */
+	/*
+	 * The rectangles of the live images whose picture changed, together: drawn's, whose live items are scene's and
+	 * those whose pictures stopped waiting since.
+	 */
 	left = width;
 	top = height;
 	right = 0;
 	bottom = 0;
-	for (index = 0; index < scene->live.count; index++) {
-		live = wb_vector_at(&scene->live, index);
+	for (index = 0; index < drawn->live.count; index++) {
+		live = wb_vector_at(&drawn->live, index);
 		item = wb_vector_at(&scene->list.items, live->index);
 		before = wb_vector_at(&drawn->list.items, live->index);
 		if (item->image == before->image || (item->image->serial == before->image->serial && item->image->pixels == before->image->pixels))
@@ -502,11 +587,12 @@ scene_images(
 		if (item->image->layer != 0)
 			scene->partial = 0;
 
-		/* A live item: the record it was copied from, for a renewed scene to read again. */
-		if (item->live) {
+		/* A live item, or a picture of the page that waits for its pixels: the record it was copied from, for a renewed scene to read again. */
+		live.pending = !item->live && item->image->waiting && item->image->hold == NULL && item->image->pixels == NULL && item->image->layer == 0;
+		if (item->live || live.pending) {
 			live.index = index;
 			live.source = item->image;
-			live.spread = groups != 0;
+			live.spread = groups != 0 || item->kind != PAINT_IMAGE;
 			error = wb_vector_push(&scene->live, &live);
 			if (error != 0)
 				break;
@@ -800,4 +886,44 @@ scene_face(
 
 	/* None free. */
 	return TEXT_FACE_SANS;
+}
+
+/* Lets go of a scene's holds on the records of its pictures that stopped waiting (the last frees one with its pixels). */
+static void
+scene_pictures_release(
+	struct paint_scene *scene)
+{
+	struct paint_scene_picture *picture;
+	size_t index;
+
+	/* Each record, then the table of them. */
+	for (index = 0; index < scene->pictures.count; index++) {
+		picture = *(struct paint_scene_picture **)wb_vector_at(&scene->pictures, index);
+		if (portable_atomic_sub_fetch(&picture->refs, 1U, PORTABLE_ACQ_REL) != 0U)
+			continue;
+		img_hold_release(picture->hold);
+		free(picture);
+	}
+	wb_vector_release(&scene->pictures);
+}
+
+/* Holds for a renewed scene the records of old's pictures that stopped waiting.  0, or ENOMEM. */
+static int
+scene_pictures_take(
+	struct paint_scene *scene,
+	const struct paint_scene *old)
+{
+	struct paint_scene_picture *picture;
+	size_t index;
+	int error;
+
+	/* Each one, held once more. */
+	for (index = 0; index < old->pictures.count; index++) {
+		picture = *(struct paint_scene_picture **)wb_vector_at(&old->pictures, index);
+		error = wb_vector_push(&scene->pictures, &picture);
+		if (error != 0)
+			return error;
+		portable_atomic_fetch_add(&picture->refs, 1U, PORTABLE_RELAXED);
+	}
+	return 0;
 }

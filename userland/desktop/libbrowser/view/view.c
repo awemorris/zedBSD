@@ -4418,6 +4418,7 @@ view_render_cpu(
 	unsigned char *row_start;
 	unsigned row;
 	int placed;
+	int kept;
 	int changed;
 	int error;
 
@@ -4459,12 +4460,14 @@ view_render_cpu(
 	/*
 	 * Draws the scene's display list into the bitmap, leaving the holes the video layers show through; a scene that
 	 * may be drawn in part is drawn into the view's kept picture (only where it changed when that holds a picture of
-	 * the same list) and copied from there.
+	 * the same list) and copied from there: a frame shown again at the same scroll (the window presents one more than
+	 * once) is then not drawn again.
 	 */
 	list = paint_drawing_list(commit->scene, &drawing);
 	if (view->video != NULL)
 		view_video_state_open(view->video, commit->serial, &video);
-	if (list == &commit->scene->list && commit->scene->partial && commit->scene->live.count != 0) {
+	kept = list == &commit->scene->list && commit->scene->partial;
+	if (kept) {
 		error = view_draw_kept(view, commit->scene, &scroll, (int)width, (int)height, view->video != NULL ? &video : NULL);
 		for (row = 0; error == 0 && row < height; row++)
 			memcpy(bitmap.pixels + (size_t)row * width, view->cpu_kept.pixels + (size_t)row * width, (size_t)width * sizeof(uint32_t));
@@ -7380,8 +7383,9 @@ view_update(
 }
 
 /*
- * Renews the view's scene in place of painting the page again, when only the pixels of its canvases and videos
- * changed since its list went into the scene (page_paint_pixels_only); reports whether it did.
+ * Renews the view's scene in place of painting the page again, when only the pixels of its canvases and videos, and
+ * those that came to its pictures, changed since its list went into the scene (page_paint_pixels_only); reports
+ * whether it did.
  */
 static int
 view_renew_scene(
@@ -7437,6 +7441,11 @@ view_update_page(
 		sticky = page_sticky_sync(view->page, view->scroll_y);
 		if (!repaint && !sticky)
 			return 0;
+		/* A list not taken into a scene yet points at the records the pixels went into (the videos' pictures did not move: this leaves them). */
+		if (!sticky && page_paint_pixels_follow(view->page)) {
+			page_paint_pixels_same(view->page);
+			return 0;
+		}
 		if (!sticky && view_renew_scene(view))
 			return 0;
 		error = page_paint(view->page);

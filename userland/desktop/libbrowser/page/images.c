@@ -2165,6 +2165,7 @@ images_probe_size(
 	memset(&image->bitmap, 0, sizeof(image->bitmap));
 	image->bitmap.width = width;
 	image->bitmap.height = height;
+	image->bitmap.waiting = 1;
 	image->sized = 1;
 	return 1;
 }
@@ -2588,8 +2589,12 @@ page_image_marks_list(
  * its drawings, while an item of the display list not taken yet or of an
  * iframe's painted document draws it, and when it was looked up in the
  * layout under way.  A scene holds its own records and pixels, so one being
- * drawn needs none of them.  Not while a work is lent, a list is built or a
- * layout is verified: their boxes and items are not all the page's yet.
+ * drawn needs none of them; the page's thread renewing a scene reads the
+ * records of its live items again (paint_scene_renew), which a tree of the
+ * page points at (the renewal comes only while the layout the list was made
+ * of stands, and a picture waiting for its pixels is not an inline svg one).
+ * Not while a work is lent, a list is built or a layout is verified: their
+ * boxes and items are not all the page's yet.
  */
 void
 page_images_sweep(
@@ -4208,7 +4213,10 @@ images_take_job(
 	if (job->error != 0) {
 		images_job_free(job);
 		if (sized) {
+			/* No pixels will come: a scene renewed of the list stops waiting for them. */
 			image->undecodable = 1;
+			image->bitmap.waiting = 0;
+			page->images_pixels_generation++;
 			return 0;
 		}
 		image->failed = 1;
