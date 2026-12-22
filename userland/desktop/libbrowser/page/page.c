@@ -3036,7 +3036,9 @@ static const char *const page_transition_shorthands[][2] = {
 	{ "place-self", "align-self justify-self" },
 	{ "grid-row", "grid-row-start grid-row-end" },
 	{ "grid-column", "grid-column-start grid-column-end" },
-	{ "grid-area", "grid-row-start grid-column-start grid-row-end grid-column-end" }
+	{ "grid-area", "grid-row-start grid-column-start grid-row-end grid-column-end" },
+	{ "grid-template", "grid-template-columns grid-template-rows grid-template-areas" },
+	{ "grid", "grid-template-columns grid-template-rows grid-template-areas grid-auto-flow grid-auto-columns grid-auto-rows" }
 };
 
 /* The longhands a shorthand of a transition stands for; NULL when the name is no shorthand. */
