@@ -33,6 +33,14 @@
 /* The most characters after the first that one ligature covers. */
 #define LIGATURE_COMPONENTS	48U
 
+/*
+ * The most ligatures tried, and the most components compared, by one search
+ * of a character: a face's ligature tables are not bounded by its size, and
+ * a damaged one could make every character cost millions of comparisons.
+ */
+#define LIGATURE_CANDIDATES	1024U
+#define LIGATURE_COMPARES	8192U
+
 /* The most lookups of the feature that are read. */
 #define LIGATURE_LOOKUPS	32U
 
@@ -45,6 +53,9 @@ struct ligature_run {
 	const uint16_t *text;
 	size_t length;
 	size_t count;
+	size_t candidates;
+	size_t compares;
+	int spent;
 	int ended;
 	unsigned glyphs[LIGATURE_COMPONENTS];
 	size_t ends[LIGATURE_COMPONENTS];
@@ -111,11 +122,17 @@ text_ligature(
 	run.face = face;
 	run.text = text + offset + used;
 	run.length = length - offset - used;
+	run.candidates = LIGATURE_CANDIDATES;
+	run.compares = LIGATURE_COMPARES;
 
 	/* The first subtable with a ligature that matches, its glyph changed by the single substitutions in turn. */
 	for (index = 0; index < face->ligature_count; index++) {
-		if (!ligature_match(&face->bytes->data, face->ligature_tables[index], first, &run, &found, &end))
+		if (!ligature_match(&face->bytes->data, face->ligature_tables[index], first, &run, &found, &end)) {
+			/* A search that used up its tries finds no ligature. */
+			if (run.spent)
+				return 0;
 			continue;
+		}
 		for (single = 0; single < face->ligature_single_count; single++)
 			found = ligature_single(&face->bytes->data, face->ligature_singles[single], found);
 		if (found == 0 || found >= face->ligature_glyphs)
@@ -509,6 +526,11 @@ ligature_match(
 
 	/* The first whose components follow, in the font's order of preference. */
 	for (index = 0; index < count; index++) {
+		if (run->candidates == 0) {
+			run->spent = 1;
+			return 0;
+		}
+		run->candidates--;
 		if (!ligature_u16(data, set + 2U + (size_t)index * 2U, &offset))
 			return 0;
 		ligature = set + offset;
@@ -517,6 +539,11 @@ ligature_match(
 		if (components < 2U || components - 1U > LIGATURE_COMPONENTS)
 			continue;
 		for (component = 0; component + 1U < components; component++) {
+			if (run->compares == 0) {
+				run->spent = 1;
+				return 0;
+			}
+			run->compares--;
 			if (!ligature_u16(data, ligature + 4U + (size_t)component * 2U, &wanted))
 				return 0;
 			if (!ligature_glyph_at(run, component, &found) || found != wanted)
