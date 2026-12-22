@@ -486,6 +486,12 @@ int
 process_wait_commit(
 	struct process_wait_event *event);
 
+int
+process_wait_commit_usage(
+	struct process_wait_event *event,
+	uint64_t *user_ticks,
+	uint64_t *system_ticks);
+
 void
 process_wait_abort(
 	struct process_wait_event *event);

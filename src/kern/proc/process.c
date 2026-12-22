@@ -2072,6 +2072,26 @@ PROCESS_EXT int
 process_wait_commit(
 	struct process_wait_event *event)
 {
+
+	/* Commits the event without reporting what the child spent. */
+	return process_wait_commit_usage(event, NULL, NULL);
+}
+
+/*
+ * Commits a reserved wait event, as process_wait_commit() does, and reports
+ * the CPU time of the child together with that of the children it waited
+ * for itself.  For an exited child it is the time charged to the parent's
+ * children counters, read after the child's threads were reaped, so nothing
+ * it ran can still be added; for a stopped or continued child it is what it
+ * had spent until now.  An output pointer may be NULL; on failure the outputs
+ * are left alone.
+ */
+PROCESS_EXT int
+process_wait_commit_usage(
+	struct process_wait_event *event,
+	uint64_t *user_ticks,
+	uint64_t *system_ticks)
+{
 	struct process *child;
 	unsigned long irq;
 	int error;
@@ -2082,6 +2102,8 @@ process_wait_commit(
 
 	error = 0;
 	reap = 0;
+	child_user_ticks = 0;
+	child_system_ticks = 0;
 
 	/* Rejects an empty event. */
 	if (event == NULL ||
@@ -2123,6 +2145,14 @@ process_wait_commit(
 
 	child->wait_reserved = PROCESS_WAIT_NONE;
 	child_waiters_wake(event->parent);
+
+	/* A child that only stopped or went on reports what it spent so far. */
+	child_user_ticks =
+	    atomic_u64_load_acquire(&child->user_ticks) +
+	    atomic_u64_load_acquire(&child->child_user_ticks);
+	child_system_ticks =
+	    atomic_u64_load_acquire(&child->system_ticks) +
+	    atomic_u64_load_acquire(&child->child_system_ticks);
 out:
 
 	spin_unlock_irqrestore(&process_tree_lock, irq);
@@ -2179,6 +2209,10 @@ out:
 	if (error == 0) {
 		process_release(child);
 		kern_memset(event, 0, sizeof(*event));
+		if (user_ticks != NULL)
+			*user_ticks = child_user_ticks;
+		if (system_ticks != NULL)
+			*system_ticks = child_system_ticks;
 	}
 
 	/* Reports why the commit failed. */
