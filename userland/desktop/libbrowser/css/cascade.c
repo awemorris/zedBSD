@@ -13696,7 +13696,8 @@ cascade_animation_has_others(
 /*
  * Applies the properties of an @keyframes rule the cascade mixes nowhere else (the colors, the rotate property, the lengths of the
  * box, and the others at the nearer keyframe) at a progress: each between the keyframes around the progress that set it, the style's
- * own value standing in for a missing one, by the timing function of the keyframe before it.  work is two styles of room.
+ * own value standing in for a missing one, by the timing function of the keyframe before it.  With colors only the color, else all
+ * but the color (the color is mixed first, so that currentcolor in the other colors is the color it ends as).  work is two styles of room.
  */
 static void
 cascade_animation_others(
@@ -13706,7 +13707,8 @@ cascade_animation_others(
 	const struct css_keyframes_rule *rule,
 	const struct css_animation *animation,
 	struct css_style *work,
-	float progress)
+	float progress,
+	int colors)
 {
 	unsigned char seen[(CSS_PROP_COUNT + 7) / 8];
 	const struct css_keyframe *frame;
@@ -13725,7 +13727,8 @@ cascade_animation_others(
 	for (index = 0; index < rule->frame_count; index++) {
 		for (declaration = 0; declaration < rule->frames[index].declaration_count; declaration++) {
 			group = cascade_animation_group(rule->frames[index].declarations[declaration].property);
-			if (group < 0 || (seen[group / 8] & (1U << (group % 8))) != 0 || cascade_animation_held(engine, group))
+			if (group < 0 || (group == CSS_PROP_COLOR) != (colors != 0) || (seen[group / 8] & (1U << (group % 8))) != 0 ||
+			    cascade_animation_held(engine, group))
 				continue;
 			seen[group / 8] |= (unsigned char)(1U << (group % 8));
 
@@ -13777,9 +13780,9 @@ cascade_animation_others(
  * motions (where it has them; else its opacity where the animation is shown without a clock), and its backdrop-filter, filter and
  * grid tracks at the same progress, mixed between the keyframes around it by the timing function of the keyframe before it, the
  * style's own value standing in for a missing 0% or 100%.  Its other properties, the colors, the rotate property and the lengths of the box,
- * are mixed by cascade_animation_others.
+ * are left to the caller to mix by cascade_animation_others.  Returns whether the animation has an effect now; *at gets its progress.
  */
-static void
+static int
 cascade_animation_one(
 	struct css_engine *engine,
 	struct dom_element *element,
@@ -13788,12 +13791,12 @@ cascade_animation_one(
 	const struct css_animation *animation,
 	int index_of,
 	const struct css_keyframes_rule *rule,
-	int clocks)
+	int clocks,
+	float *at)
 {
 	const struct css_keyframe *frame;
 	const struct css_keyframe *from_frame;
 	struct css_style *scratch;
-	struct css_style *others;
 	const struct css_filter *own;
 	const struct css_filter *filter_items;
 	struct css_filter from[CSS_FILTERS];
@@ -13830,7 +13833,7 @@ cascade_animation_one(
 
 	scratch = malloc(sizeof(*scratch));
 	if (scratch == NULL)
-		return;
+		return 0;
 	got = 0;
 	progress = 0.0f;
 	clocked = clocks && cascade_animation_clocked(engine, element, style, parent, rule, animation, index_of, scratch, &progress, &got);
@@ -13841,9 +13844,10 @@ cascade_animation_one(
 	}
 
 	/* The filters and tracks only of an animation with an effect now. */
+	*at = progress;
 	if (!got) {
 		free(scratch);
-		return;
+		return 0;
 	}
 
 	/* backdrop-filter, then filter. */
@@ -14007,14 +14011,8 @@ cascade_animation_one(
 			style->row_count = blended_count;
 		}
 	}
-	if (cascade_animation_has_others(rule)) {
-		others = malloc(2U * sizeof(*others));
-		if (others != NULL) {
-			cascade_animation_others(engine, style, parent, rule, animation, others, progress);
-			free(others);
-		}
-	}
 	free(scratch);
+	return 1;
 }
 
 /*
@@ -14031,11 +14029,15 @@ cascade_animation(
 {
 	const struct css_keyframes_rule *rules[CSS_ANIMATIONS];
 	const struct vm_string *names[CSS_ANIMATIONS];
+	float progress[CSS_ANIMATIONS];
+	int got[CSS_ANIMATIONS];
 	struct css_animation animation;
+	struct css_style *others;
 	int count;
 	int index;
 	int found;
 	int clocks;
+	int pass;
 
 	/* Only animations with a name. */
 	if (cascade_animation_suppressed || !css_style_animates(style))
@@ -14064,11 +14066,28 @@ cascade_animation(
 	if (clocks && !engine->work.visited_pass && css_motions_animation_names(engine->motions, element, names, count) != 0)
 		clocks = 0;
 	for (index = 0; index < count; index++) {
+		got[index] = 0;
 		if (rules[index] == NULL)
 			continue;
 		css_animation_at(style, index, &animation);
-		cascade_animation_one(engine, element, style, parent, &animation, index, rules[index], clocks);
+		got[index] = cascade_animation_one(engine, element, style, parent, &animation, index, rules[index], clocks, &progress[index]);
 	}
+
+	/* The color of all of them, then their other properties, so that currentcolor in those is the color the animations end with. */
+	others = NULL;
+	for (pass = 0; pass < 2; pass++) {
+		for (index = 0; index < count; index++) {
+			if (!got[index] || !cascade_animation_has_others(rules[index]))
+				continue;
+			if (others == NULL)
+				others = malloc(2U * sizeof(*others));
+			if (others == NULL)
+				return;
+			css_animation_at(style, index, &animation);
+			cascade_animation_others(engine, style, parent, rules[index], &animation, others, progress[index], pass == 0);
+		}
+	}
+	free(others);
 }
 
 /* Fills a full array of tracks with zeros and then the first count tracks of a run (a NULL run or a count that is too large is no tracks or CSS_TRACKS). */
