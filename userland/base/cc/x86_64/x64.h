@@ -210,6 +210,13 @@ void x64_layout_call_ms(unsigned count, const enum ir_type *types, const struct 
 #define X64_FUNC_MS_ABI	1U
 
 /*
+ * The bit of cg_func.target_flags that says a function keeps to the general
+ * registers (-mgeneral-regs-only): a function of the Microsoft convention
+ * then saves no vector register, since none is touched.
+ */
+#define X64_FUNC_GENERAL_REGS_ONLY	2U
+
+/*
  * Lays out the frame of an allocated function: slot offsets from rbp,
  * callee-saved saves, the outgoing argument area, prologue and epilogues.
  */
