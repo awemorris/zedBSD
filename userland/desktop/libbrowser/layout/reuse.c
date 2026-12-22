@@ -58,11 +58,19 @@
 #define REUSE_BYTES_SLACK	((size_t)32 << 20)
 #define REUSE_BYTES_MAX		((size_t)1 << 30)
 
-/* One element's box in the previous tree, and whether the element has more than one box there. */
+/*
+ * One element's box in the previous tree, whether the element has more than one box there, and whether the new tree took it.
+ * When the new tree built the element again, spares are the anonymous blocks its box held (spare_count of them, the next one
+ * to give at spare_next), whose line stores the element's new anonymous blocks take (layout_reuse_store).
+ */
 struct reuse_entry {
 	const struct dom_node *node;
 	struct layout_box *box;
 	int ambiguous;
+	int taken;
+	struct layout_box **spares;
+	size_t spare_count;
+	size_t spare_next;
 };
 
 /* The boxes of the previous tree found so far, by element. */
@@ -73,6 +81,7 @@ struct layout_reuse {
 };
 
 static int reuse_note(struct layout_reuse *reuse, struct layout_box *box);
+static void reuse_spares(struct reuse_entry *entry);
 static void reuse_note_children(struct layout_reuse *reuse, const struct layout_box *box, int depth);
 static int reuse_local_ok(const struct layout_box *box);
 static int reuse_plain_below(const struct layout_box *box, int depth);
@@ -143,8 +152,12 @@ void
 layout_reuse_close(
 	struct layout_tree *tree)
 {
+	size_t index;
+
 	if (tree->reuse == NULL)
 		return;
+	for (index = 0; index < tree->reuse->capacity; index++)
+		free(tree->reuse->table[index].spares);
 	free(tree->reuse->table);
 	free(tree->reuse);
 	tree->reuse = NULL;
@@ -279,14 +292,87 @@ layout_reuse_expand(
 	struct layout_tree *tree,
 	const struct dom_node *node)
 {
-	const struct reuse_entry *entry;
+	struct reuse_entry *entry;
 
 	if (tree->reuse == NULL)
 		return;
 	entry = reuse_find(tree->reuse, node);
 	if (entry == NULL || entry->ambiguous)
 		return;
+
+	/* Its anonymous blocks, before any box under it is taken (a box taken leaves the list of its old siblings). */
+	reuse_spares(entry);
 	reuse_note_children(tree->reuse, entry->box, 0);
+}
+
+/* Lists the anonymous blocks with a line store that the box of an element built again held (none when memory runs out). */
+static void
+reuse_spares(
+	struct reuse_entry *entry)
+{
+	struct layout_box *child;
+	size_t count;
+
+	if (entry->taken || entry->spares != NULL)
+		return;
+	count = 0;
+	for (child = entry->box->first_child; child != NULL; child = child->next) {
+		if (child->kind == LAYOUT_ANONYMOUS_BLOCK && child->line_store.base != NULL)
+			count++;
+	}
+	if (count == 0)
+		return;
+	entry->spares = malloc(count * sizeof(*entry->spares));
+	if (entry->spares == NULL)
+		return;
+	for (child = entry->box->first_child; child != NULL; child = child->next) {
+		if (child->kind == LAYOUT_ANONYMOUS_BLOCK && child->line_store.base != NULL)
+			entry->spares[entry->spare_count++] = child;
+	}
+}
+
+/*
+ * Gives a block this tree made, which has no line store yet, the store of a block of the previous tree it stands for: the box
+ * of its element there, or for an anonymous block one its parent element's box held.  That box is in no tree any longer (its
+ * element was built again), and its store is in the previous tree's arena, which this tree takes as it took boxes of it; a
+ * tree that took none leaves the previous one whole.  The lines of a block made again then come out of the memory of the
+ * ones it had, not out of new memory the previous tree's dead boxes would keep alongside them.
+ */
+void
+layout_reuse_store(
+	struct layout_tree *tree,
+	struct layout_box *box)
+{
+	struct reuse_entry *entry;
+	struct layout_box *donor;
+
+	if (tree->reuse == NULL || tree->reuse_boxes == 0 || box->born != tree->serial || box->line_store.base != NULL)
+		return;
+
+	/* The box of the same element, or the next anonymous block of the parent's element. */
+	if (box->node != NULL) {
+		if (box->pseudo != 0)
+			return;
+		entry = reuse_find(tree->reuse, box->node);
+		if (entry == NULL || entry->ambiguous || entry->taken)
+			return;
+		donor = entry->box;
+	} else {
+		if (box->kind != LAYOUT_ANONYMOUS_BLOCK || box->parent == NULL || box->parent->node == NULL || box->parent->born != tree->serial)
+			return;
+		entry = reuse_find(tree->reuse, box->parent->node);
+		if (entry == NULL || entry->ambiguous || entry->taken || entry->spare_next >= entry->spare_count)
+			return;
+		donor = entry->spares[entry->spare_next++];
+	}
+	if (donor->pseudo != 0 || donor->line_store.base == NULL)
+		return;
+
+	/* The store moves: the old box has none afterwards. */
+	box->line_store.base = donor->line_store.base;
+	box->line_store.capacity = donor->line_store.capacity;
+	box->line_store.used = 0;
+	memset(&donor->line_store, 0, sizeof(donor->line_store));
 }
 
 /* Tells whether a box, on its own, is plain flow whose layout and final position need nothing from outside it. */
@@ -678,7 +764,7 @@ layout_reuse_take(
 	struct dom_element *element,
 	struct layout_box *parent)
 {
-	const struct reuse_entry *entry;
+	struct reuse_entry *entry;
 	const struct dom_document *document;
 	struct layout_box *box;
 
@@ -743,6 +829,7 @@ layout_reuse_take(
 	/* Free of the siblings it had. */
 	box->next = NULL;
 	tree->reuse_boxes++;
+	entry->taken = 1;
 	return box;
 }
 

@@ -11,9 +11,10 @@
  * minimums and maximums, the margins, the paddings, the offsets of a
  * positioned box, flex-basis, the gaps and stroke-width), of the color and
  * the background color, of the widths, the colors and the offset of the border
- * and the outline, of z-index, of the color of the text decoration and of the
+ * and the outline, of z-index, of the color of the text decoration, of the
  * SVG paints, colors and numbers (fill, stroke, their opacities, the miter
- * limit, and the stop, flood and lighting colors and opacities)
+ * limit, and the stop, flood and lighting colors and opacities) and of the
+ * grid's track lists (grid-template-columns and grid-template-rows)
  * (https://drafts.csswg.org/css-transitions-1/).  The
  * cascade gives a style the value it has now; this table remembers, for the
  * elements that have a transition, the value the cascade gave last time, and
@@ -57,6 +58,8 @@ enum {
 	MOTION_FLEX_GROW,
 	MOTION_FLEX_SHRINK,
 	MOTION_ORDER,
+	MOTION_GRID_COLUMNS,
+	MOTION_GRID_ROWS,
 	MOTION_LENGTH_FIRST
 };
 
@@ -285,6 +288,14 @@ struct motion_value {
 	uint32_t color;
 	int current;
 	int keyword;
+	const struct css_track *tracks;
+	int track_count;
+};
+
+/* Where a mix writes the lists it makes: the functions of transform, or a grid's tracks. */
+struct motion_buffer {
+	struct css_transform_op ops[CSS_TRANSFORMS];
+	struct css_track tracks[CSS_TRACKS];
 };
 
 /*
@@ -358,12 +369,22 @@ struct motion_script {
  * The element's record.  The animations' clocks, one for each name of the style's animation-name (anim_count of them, in its order),
  * the channels any of them gives a value now (anim_mask), and whether the style asked for animations in the computation under way
  * (anim_seen).  zoom is the zoom of the document its values were taken under (css_style.zoom_base; 0 before the first).
+ *
+ * The channels (MOTION_CHANNELS_ALL of them) are made only while the element needs them: a transition runs, an animation gives a
+ * value, or the last computation found a value of a transition changed.  Without them, the style the cascade kept before holds the
+ * values the cascade gave last, and moved tells what the last computation found changed (a bit each; known when moved_known).
+ * looked is 1 once a computation looked at the element (that style is then taken as it is); idle that the last one showed the
+ * cascade's values in every channel (the next one gives the channels back).
  */
 struct motion_record {
 	struct dom_element *element;
 	uint32_t born;
 	float zoom;
-	struct motion_channel channel[MOTION_CHANNELS_ALL];
+	struct motion_channel *channel;
+	uint64_t moved;
+	int moved_known;
+	int looked;
+	int idle;
 	struct motion_clock anim[CSS_ANIMATIONS];
 	int anim_count;
 	uint64_t anim_mask;
@@ -398,7 +419,7 @@ struct motion_item {
 
 /* The names of the properties, in the order of the channels. */
 static const char *const motion_names[MOTION_LENGTH_FIRST] = {
-	"transform", "translate", "scale", "opacity", "flex-grow", "flex-shrink", "order"
+	"transform", "translate", "scale", "opacity", "flex-grow", "flex-shrink", "order", "grid-template-columns", "grid-template-rows"
 };
 
 static const char *
@@ -434,6 +455,7 @@ motion_value_clear(
 	struct motion_value *value)
 {
 	free((void *)value->ops);
+	free((void *)value->tracks);
 	memset(value, 0, sizeof(*value));
 }
 
@@ -444,6 +466,7 @@ motion_keep(
 	const struct motion_value *from)
 {
 	struct css_transform_op *copy;
+	struct css_track *tracks;
 
 	copy = NULL;
 	if (from->count > 0) {
@@ -452,9 +475,20 @@ motion_keep(
 			return ENOMEM;
 		memcpy(copy, from->ops, (size_t)from->count * sizeof(*copy));
 	}
+	tracks = NULL;
+	if (from->track_count > 0) {
+		tracks = malloc((size_t)from->track_count * sizeof(*tracks));
+		if (tracks == NULL) {
+			free(copy);
+			return ENOMEM;
+		}
+		memcpy(tracks, from->tracks, (size_t)from->track_count * sizeof(*tracks));
+	}
 	free((void *)to->ops);
+	free((void *)to->tracks);
 	*to = *from;
 	to->ops = copy;
+	to->tracks = tracks;
 	return 0;
 }
 
@@ -470,6 +504,23 @@ motion_run_free(
 	free(run);
 }
 
+/* Frees the channels of a record (it keeps none then). */
+static void
+motion_channels_free(
+	struct motion_record *record)
+{
+	int index;
+
+	if (record->channel == NULL)
+		return;
+	for (index = 0; index < MOTION_CHANNELS_ALL; index++) {
+		motion_value_clear(&record->channel[index].last);
+		motion_run_free(record->channel[index].run);
+	}
+	free(record->channel);
+	record->channel = NULL;
+}
+
 /* Frees a record. */
 static void
 motion_record_free(
@@ -477,10 +528,7 @@ motion_record_free(
 {
 	int index;
 
-	for (index = 0; index < MOTION_CHANNELS_ALL; index++) {
-		motion_value_clear(&record->channel[index].last);
-		motion_run_free(record->channel[index].run);
-	}
+	motion_channels_free(record);
 	for (index = 0; index < record->anim_count; index++)
 		free(record->anim[index].name);
 	for (index = 0; index < CSS_MOTION_SCRIPTS; index++)
@@ -568,6 +616,17 @@ motion_get(
 	case MOTION_ORDER:
 		value->number = (float)style->order;
 		break;
+	case MOTION_GRID_COLUMNS:
+		/* A list with an automatic repeat or a subgrid's changes at once (keyword). */
+		value->tracks = style->columns;
+		value->track_count = style->column_count;
+		value->keyword = style->column_repeat.length > 0 || style->column_subgrid != NULL;
+		break;
+	case MOTION_GRID_ROWS:
+		value->tracks = style->rows;
+		value->track_count = style->row_count;
+		value->keyword = style->row_repeat.length > 0 || style->row_subgrid != NULL;
+		break;
 	default:
 		if (channel >= MOTION_FIELD_FIRST) {
 			field = &motion_fields[channel - MOTION_FIELD_FIRST];
@@ -644,6 +703,7 @@ motion_put(
 	const struct motion_value *value)
 {
 	const struct css_transform_op *items;
+	const struct css_track *tracks;
 	const struct motion_field *field;
 	int error;
 	int side;
@@ -688,6 +748,20 @@ motion_put(
 		break;
 	case MOTION_ORDER:
 		style->order = (int)value->number;
+		break;
+	case MOTION_GRID_COLUMNS:
+	case MOTION_GRID_ROWS:
+		tracks = value->tracks;
+		error = intern != NULL ? css_intern_tracks(intern, value->tracks, value->track_count, &tracks) : 0;
+		if (error != 0)
+			return error;
+		if (channel == MOTION_GRID_COLUMNS) {
+			style->columns = tracks;
+			style->column_count = value->track_count;
+		} else {
+			style->rows = tracks;
+			style->row_count = value->track_count;
+		}
 		break;
 	default:
 		if (channel >= MOTION_FIELD_FIRST) {
@@ -809,6 +883,10 @@ motion_equal(
 	case MOTION_FLEX_SHRINK:
 	case MOTION_ORDER:
 		return a->number == b->number;
+	case MOTION_GRID_COLUMNS:
+	case MOTION_GRID_ROWS:
+		return a->keyword == b->keyword && a->track_count == b->track_count &&
+		    (a->track_count == 0 || memcmp(a->tracks, b->tracks, (size_t)a->track_count * sizeof(*a->tracks)) == 0);
 	default:
 		if (motion_field_color(channel))
 			return a->keyword == b->keyword && a->current == b->current && (a->current || a->color == b->color);
@@ -818,9 +896,34 @@ motion_equal(
 	}
 }
 
+/* Whether a length of a track moves: one of pixels or a percentage (the pixels it adds too). */
+static int
+motion_track_length(
+	const struct css_length *length)
+{
+	return length->unit == CSS_UNIT_PX || length->unit == CSS_UNIT_PERCENT;
+}
+
+/*
+ * Whether two tracks of a grid's list blend: of the same kind and minmax() rules, and each length they have (the size of a length
+ * or of fit-content(), a minimum of minmax()) of pixels or a percentage in both.
+ */
+static int
+motion_track_blends(
+	const struct css_track *a,
+	const struct css_track *b)
+{
+	if (a->kind != b->kind || a->minimum_rule != b->minimum_rule || a->maximum_rule != b->maximum_rule)
+		return 0;
+	if ((a->kind == CSS_TRACK_LENGTH || a->maximum_rule == CSS_TRACK_MAXIMUM_FIT_CONTENT) &&
+	    (!motion_track_length(&a->size) || !motion_track_length(&b->size)))
+		return 0;
+	return a->minimum_rule != CSS_TRACK_MINIMUM_LENGTH || (motion_track_length(&a->minimum) && motion_track_length(&b->minimum));
+}
+
 /*
  * Whether a channel's value can move from one value to the other (a length only between pixels and percentages, z-index
- * only between two numbers).
+ * only between two numbers, a grid's tracks only between lists of the same length whose tracks blend).
  */
 static int
 motion_interpolable(
@@ -828,8 +931,21 @@ motion_interpolable(
 	const struct motion_value *a,
 	const struct motion_value *b)
 {
+	int index;
+
 	if (channel >= MOTION_FIELD_FIRST)
 		return !a->keyword && !b->keyword;
+	if (channel == MOTION_GRID_COLUMNS || channel == MOTION_GRID_ROWS) {
+		/* Lists of the same length whose tracks each blend (or are the same). */
+		if (a->keyword || b->keyword || a->track_count != b->track_count || a->track_count == 0)
+			return 0;
+		for (index = 0; index < a->track_count; index++) {
+			if (!motion_track_blends(&a->tracks[index], &b->tracks[index]) &&
+			    memcmp(&a->tracks[index], &b->tracks[index], sizeof(a->tracks[index])) != 0)
+				return 0;
+		}
+		return 1;
+	}
 	if (channel < MOTION_LENGTH_FIRST)
 		return 1;
 	return (a->length.unit == CSS_UNIT_PX || a->length.unit == CSS_UNIT_PERCENT) &&
@@ -1184,7 +1300,61 @@ motion_mix_ops(
 	return count;
 }
 
-/* Mixes two values of a property at t (0 is a, 1 is b; out gets the functions of transform in buffer). */
+/* Mixes a length of a track: one of pixels is never negative, past the ends of a timing function too. */
+static struct css_length
+motion_mix_track_length(
+	const struct css_length *a,
+	const struct css_length *b,
+	float t)
+{
+	struct css_length out;
+
+	out = motion_mix_length(a, b, t);
+	if (out.unit == CSS_UNIT_PX && out.value < 0.0f)
+		out.value = 0.0f;
+	return out;
+}
+
+/*
+ * Mixes two lists of a grid's tracks into tracks: the tracks that blend move (motion_track_blends), the others change at the halfway
+ * point.  Lists of different lengths give the second (b is the cascade's value, whose line names and repeat the style keeps).
+ * Returns how many tracks it wrote.
+ */
+static int
+motion_mix_tracks(
+	const struct motion_value *a,
+	const struct motion_value *b,
+	float t,
+	struct css_track *tracks)
+{
+	const struct css_track *from;
+	const struct css_track *to;
+	int index;
+
+	if (a->track_count != b->track_count) {
+		if (b->track_count > 0)
+			memcpy(tracks, b->tracks, (size_t)b->track_count * sizeof(*tracks));
+		return b->track_count;
+	}
+	for (index = 0; index < a->track_count && index < CSS_TRACKS; index++) {
+		from = &a->tracks[index];
+		to = &b->tracks[index];
+		tracks[index] = t < 0.5f ? *from : *to;
+		if (!motion_track_blends(from, to))
+			continue;
+		if (from->kind == CSS_TRACK_FR)
+			tracks[index].fr = fmaxf(0.0f, motion_lerp(from->fr, to->fr, t));
+		if (from->kind == CSS_TRACK_LENGTH || from->maximum_rule == CSS_TRACK_MAXIMUM_FIT_CONTENT) {
+			tracks[index].size = motion_mix_track_length(&from->size, &to->size, t);
+			tracks[index].computed_maximum = motion_mix_track_length(&from->computed_maximum, &to->computed_maximum, t);
+		}
+		if (from->minimum_rule == CSS_TRACK_MINIMUM_LENGTH)
+			tracks[index].minimum = motion_mix_track_length(&from->minimum, &to->minimum, t);
+	}
+	return index;
+}
+
+/* Mixes two values of a property at t (0 is a, 1 is b; out gets the functions of transform or the tracks in buffer). */
 static void
 motion_mix(
 	int channel,
@@ -1192,7 +1362,7 @@ motion_mix(
 	const struct motion_value *b,
 	float t,
 	struct motion_value *out,
-	struct css_transform_op *buffer)
+	struct motion_buffer *buffer)
 {
 	int index;
 
@@ -1204,8 +1374,8 @@ motion_mix(
 	out->translate[1].unit = CSS_UNIT_PX;
 	switch (channel) {
 	case CSS_MOTION_TRANSFORM:
-		out->count = motion_mix_ops(a, b, t, buffer);
-		out->ops = out->count > 0 ? buffer : NULL;
+		out->count = motion_mix_ops(a, b, t, buffer->ops);
+		out->ops = out->count > 0 ? buffer->ops : NULL;
 		out->set = a->set || b->set;
 		break;
 	case CSS_MOTION_TRANSLATE:
@@ -1231,6 +1401,12 @@ motion_mix(
 	case MOTION_ORDER:
 		/* An integer: the nearest one, a half going up. */
 		out->number = floorf(motion_lerp(a->number, b->number, t) + 0.5f);
+		break;
+	case MOTION_GRID_COLUMNS:
+	case MOTION_GRID_ROWS:
+		out->track_count = motion_mix_tracks(a, b, t, buffer->tracks);
+		out->tracks = out->track_count > 0 ? buffer->tracks : NULL;
+		out->keyword = t < 0.5f ? a->keyword : b->keyword;
 		break;
 	default:
 		if (motion_field_color(channel)) {
@@ -1375,6 +1551,8 @@ motion_item_names(
 		return 1;
 	if (channel == MOTION_FLEX_GROW || channel == MOTION_FLEX_SHRINK)
 		return motion_name_matches(text, "flex");
+	if (channel == MOTION_GRID_COLUMNS || channel == MOTION_GRID_ROWS)
+		return motion_list_names(text, "grid-template grid");
 	if (channel < MOTION_LENGTH_FIRST)
 		return 0;
 	if (channel >= MOTION_FIELD_FIRST)
@@ -1596,14 +1774,14 @@ css_motions_destroy(
 	free(motions);
 }
 
-/* The value a transition has at a time: the values mixed by the timing function's progress (the functions in buffer). */
+/* The value a transition has at a time: the values mixed by the timing function's progress (the lists in buffer). */
 static void
 motion_current(
 	int channel,
 	const struct motion_run *run,
 	double now,
 	struct motion_value *out,
-	struct css_transform_op *buffer)
+	struct motion_buffer *buffer)
 {
 	double progress;
 
@@ -1632,7 +1810,7 @@ motion_channel_apply(
 	int ticked,
 	double now)
 {
-	struct css_transform_op buffer[CSS_TRANSFORMS];
+	struct motion_buffer buffer;
 	struct motion_value base;
 	struct motion_value from;
 	struct motion_run *fresh;
@@ -1692,7 +1870,7 @@ motion_channel_apply(
 		if (eligible && !ticked && item->duration > 0.0 && channel->moved && motion_interpolable(kind, run != NULL ? &run->to : &channel->last, &base)) {
 			/* From what is shown now, or the last value when nothing runs. */
 			if (run != NULL)
-				motion_current(kind, run, now, &from, buffer);
+				motion_current(kind, run, now, &from, &buffer);
 			else
 				from = channel->last;
 			fresh = calloc(1U, sizeof(*fresh));
@@ -1740,7 +1918,7 @@ motion_channel_apply(
 		channel->run = NULL;
 		return 0;
 	}
-	motion_current(kind, run, now, &from, buffer);
+	motion_current(kind, run, now, &from, &buffer);
 	return motion_put(intern, style, kind, &from);
 }
 
@@ -1799,7 +1977,9 @@ motion_scale(
 	const struct motion_value *near)
 {
 	const struct css_transform_op *other;
+	const struct css_track *near_track;
 	struct css_transform_op *ops;
+	struct css_track *tracks;
 	int index;
 
 	switch (channel) {
@@ -1846,6 +2026,23 @@ motion_scale(
 		value->translate_z *= ratio;
 		if (near != NULL)
 			motion_snap(&value->translate_z, near->translate_z);
+		break;
+	case MOTION_GRID_COLUMNS:
+	case MOTION_GRID_ROWS:
+		if (value->track_count <= 0)
+			return 0;
+		tracks = malloc((size_t)value->track_count * sizeof(*tracks));
+		if (tracks == NULL)
+			return ENOMEM;
+		memcpy(tracks, value->tracks, (size_t)value->track_count * sizeof(*tracks));
+		for (index = 0; index < value->track_count; index++) {
+			near_track = near != NULL && near->track_count == value->track_count ? &near->tracks[index] : NULL;
+			motion_scale_length(&tracks[index].size, ratio, near_track != NULL ? &near_track->size : NULL);
+			motion_scale_length(&tracks[index].minimum, ratio, near_track != NULL ? &near_track->minimum : NULL);
+			motion_scale_length(&tracks[index].computed_maximum, ratio, near_track != NULL ? &near_track->computed_maximum : NULL);
+		}
+		free((void *)value->tracks);
+		value->tracks = tracks;
 		break;
 	case CSS_MOTION_SCALE:
 	case MOTION_OPACITY:
@@ -1925,45 +2122,80 @@ motion_rezoom(
 }
 
 /*
- * Gives the channels of an element's record that have no value yet the ones of the style the element had before, so that the change
- * that comes with its first transition starts it as any other change does.  Not when that style is not one to change from: of
- * display: none, of another zoom (its lengths are other device pixels), or of an element the last layout did not show.
+ * Gives a record that has no channels the ones the computation under way needs, with the values of the style the element had before
+ * (NULL: none), or notes which values changed when it needs none.  A style of display: none is no style to take.  The record's first
+ * computation takes the style only when it is one to change from: not of another zoom (its lengths are other device pixels), or of
+ * an element the last layout did not show; a later one takes it as it is, as it holds the values the cascade gave last (the
+ * channels went only after a computation that showed those).  The channels are needed when a transition may start (a value with a transition changed, not
+ * only by an animation's step), when the zoom changed (the values are scaled first) and while an animation gives a value.
  */
 static int
-motion_seed(
+motion_channels_take(
 	const struct css_motions *motions,
 	struct motion_record *record,
 	const struct css_style *before,
-	const struct css_style *style)
+	const struct css_style *style,
+	const struct motion_item *items,
+	int ticked)
 {
-	struct motion_channel *channel;
+	struct motion_value was;
 	struct motion_value value;
+	uint64_t moved;
+	uint64_t eligible;
+	int usable;
+	int need;
 	int kind;
 	int error;
 
-	if (before->display == CSS_DISPLAY_NONE || before->zoom_base != style->zoom_base)
+	usable = before != NULL && before->display != CSS_DISPLAY_NONE;
+	if (usable && !record->looked)
+		usable = before->zoom_base == style->zoom_base &&
+		    (motions->shown == NULL || motions->shown(motions->shown_context, record->element));
+	moved = 0;
+	eligible = 0;
+	for (kind = 0; usable && kind < MOTION_CHANNELS_ALL; kind++) {
+		motion_get(before, kind, &was);
+		motion_get(style, kind, &value);
+		if (kind >= MOTION_FIELD_FIRST && motion_fields[kind - MOTION_FIELD_FIRST].kind == MOTION_FIELD_COLOR) {
+			was.color = before->color_target;
+			value.color = style->color_target;
+		}
+		if (!motion_equal(kind, &was, &value))
+			moved |= motion_bit(kind);
+		if (items[kind].found && items[kind].duration + items[kind].delay > 0.0)
+			eligible |= motion_bit(kind);
+	}
+	record->moved = moved;
+	record->moved_known = usable;
+	need = record->anim_seen && record->anim_mask != 0;
+	if (usable && style->display != CSS_DISPLAY_NONE && (before->zoom_base != style->zoom_base || (!ticked && (moved & eligible) != 0)))
+		need = 1;
+	if (!need)
 		return 0;
-	if (motions->shown != NULL && !motions->shown(motions->shown_context, record->element))
+	record->channel = calloc(MOTION_CHANNELS_ALL, sizeof(*record->channel));
+	if (record->channel == NULL)
+		return ENOMEM;
+	if (!usable)
 		return 0;
 	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
-		channel = &record->channel[kind];
-		if (channel->has_last)
-			continue;
-		motion_get(before, kind, &value);
-		error = motion_keep(&channel->last, &value);
+		motion_get(before, kind, &was);
+		if (kind >= MOTION_FIELD_FIRST && motion_fields[kind - MOTION_FIELD_FIRST].kind == MOTION_FIELD_COLOR)
+			was.color = before->color_target;
+		error = motion_keep(&record->channel[kind].last, &was);
 		if (error != 0)
 			return error;
-		channel->has_last = 1;
+		record->channel[kind].has_last = 1;
 	}
+	record->zoom = before->zoom_base;
 	return 0;
 }
 
 /*
  * Starts, runs and ends the transitions of an element's style, which the cascade just computed.  An element is looked at once it
  * has a transition (a duration or a delay that makes a positive time) for one of the properties or an animation that gives values;
- * it is forgotten when it has none and nothing runs.  The style the element had before (NULL: none) gives the values a first change
- * starts from.  A style of display: none is no style to change from: its values are forgotten, and what ran ends, so that the change
- * that shows the element again starts no transition.
+ * it is forgotten when it has none and nothing runs.  The style the element had before (NULL: none) gives the values a change
+ * starts from while the record keeps no channels.  A style of display: none is no style to change from: its values are forgotten,
+ * and what ran ends, so that the change that shows the element again starts no transition.
  */
 int
 css_motions_apply(
@@ -1980,67 +2212,67 @@ css_motions_apply(
 	int eligible;
 	int animated;
 	int any;
+	int idle;
 	int kind;
 	int error;
 
 	record = motion_find(motions, element);
 	if (record == NULL && style->transition_duration == NULL && style->transition_delay == NULL)
 		return 0;
-
-	/* A new zoom of the document scales the values first: one only scaled is no change of it, one changed with it is. */
-	if (record != NULL && record->zoom > 0.0f && style->zoom_base > 0.0f && record->zoom != style->zoom_base) {
-		motion_rezoom(record, style, style->zoom_base / record->zoom);
-		record->zoom = style->zoom_base;
-	}
 	now = motion_now(motions);
 	motion_items(style, items);
-
-	/*
-	 * An element seen for the first time with a style before it changes from that style's values (a record is
-	 * made for a transition).
-	 */
-	if (before != NULL && (record == NULL || !record->channel[0].has_last)) {
-		for (kind = 0; record == NULL && kind < MOTION_CHANNELS_ALL; kind++) {
-			if (items[kind].found && items[kind].duration + items[kind].delay > 0.0) {
-				record = motion_add(motions, element);
-				if (record == NULL)
-					return ENOMEM;
-			}
-		}
-		if (record != NULL) {
-			error = motion_seed(motions, record, before, style);
-			if (error != 0)
-				return error;
-		}
+	any = 0;
+	for (kind = 0; kind < MOTION_CHANNELS_ALL && !any; kind++)
+		any = items[kind].found && items[kind].duration + items[kind].delay > 0.0;
+	if (record == NULL) {
+		if (!any)
+			return 0;
+		record = motion_add(motions, element);
+		if (record == NULL)
+			return ENOMEM;
 	}
+
+	/* The channels of a record whose last computation showed the cascade's values go: the style kept since has those values. */
+	if (record->idle && before != NULL)
+		motion_channels_free(record);
+	record->idle = 0;
+	if (record->channel == NULL) {
+		error = motion_channels_take(motions, record, before, style, items, ticked);
+		if (error != 0)
+			return error;
+	}
+
 	/*
 	 * Nothing runs in a style of display: none, nor from one (one computed while the element was not displayed that the table did
 	 * not see too); the values it seeds are forgotten below.
 	 */
-	if (record != NULL && (style->display == CSS_DISPLAY_NONE || (before != NULL && before->display == CSS_DISPLAY_NONE)))
+	if (record->channel != NULL && (style->display == CSS_DISPLAY_NONE || (before != NULL && before->display == CSS_DISPLAY_NONE)))
 		motion_forget(record);
-	any = 0;
-	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
+
+	/* A new zoom of the document scales the values first: one only scaled is no change of it, one changed with it is. */
+	if (record->channel != NULL && record->zoom > 0.0f && style->zoom_base > 0.0f && record->zoom != style->zoom_base)
+		motion_rezoom(record, style, style->zoom_base / record->zoom);
+	idle = record->channel != NULL;
+	for (kind = 0; record->channel != NULL && kind < MOTION_CHANNELS_ALL; kind++) {
 		eligible = items[kind].found && items[kind].duration + items[kind].delay > 0.0;
-		if (eligible)
-			any = 1;
-		if (record == NULL) {
-			if (!eligible)
-				continue;
-			record = motion_add(motions, element);
-			if (record == NULL)
-				return ENOMEM;
-		}
 		animated = record->anim_seen && (record->anim_mask & motion_bit(kind)) != 0;
 		error = motion_channel_apply(&record->channel[kind], kind, intern, style, &items[kind], eligible, animated, ticked, now);
 		if (error != 0)
 			return error;
+		if (record->channel[kind].run != NULL || record->channel[kind].animated)
+			idle = 0;
 	}
-	if (record == NULL)
-		return 0;
 	record->zoom = style->zoom_base;
-	if (style->display == CSS_DISPLAY_NONE)
+	if (record->channel != NULL && style->display == CSS_DISPLAY_NONE) {
 		motion_forget(record);
+		idle = 1;
+		for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
+			if (record->channel[kind].animated)
+				idle = 0;
+		}
+	}
+	record->looked = 1;
+	record->idle = idle;
 
 	/* An animation the style no longer asks for is forgotten (a new one with the same name begins again). */
 	if (!record->anim_seen && record->anim_count > 0) {
@@ -2051,9 +2283,7 @@ css_motions_apply(
 		record->anim_mask = 0;
 	}
 	if (!any && !record->anim_seen) {
-		for (kind = 0; kind < MOTION_CHANNELS_ALL && record->channel[kind].run == NULL; kind++)
-			;
-		if (kind == MOTION_CHANNELS_ALL && !motion_script_live(record, now))
+		if ((record->channel == NULL || idle) && !motion_script_live(record, now))
 			motion_remove_slot(motions, motion_find_slot(motions, element));
 	} else {
 		record->anim_seen = 0;
@@ -2129,7 +2359,7 @@ css_motions_mark(
 			continue;
 		touched = 0;
 		shown = -1;
-		for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
+		for (kind = 0; record->channel != NULL && kind < MOTION_CHANNELS_ALL; kind++) {
 			run = record->channel[kind].run;
 			if (run == NULL)
 				continue;
@@ -2282,6 +2512,8 @@ css_motions_moved(
 	if (motions == NULL || channel < 0 || channel >= MOTION_CHANNELS_ALL)
 		return -1;
 	record = motion_find(motions, element);
+	if (record != NULL && record->channel == NULL)
+		return record->moved_known ? (record->moved & motion_bit(channel)) != 0 : -1;
 	if (record == NULL || !record->channel[channel].has_last)
 		return -1;
 	return record->channel[channel].moved;
@@ -2299,7 +2531,7 @@ css_motions_channel_runs(
 	if (motions == NULL || channel < 0 || channel >= MOTION_CHANNELS_ALL)
 		return 0;
 	record = motion_find(motions, element);
-	return record != NULL && record->channel[channel].run != NULL;
+	return record != NULL && record->channel != NULL && record->channel[channel].run != NULL;
 }
 
 /*
@@ -2318,7 +2550,7 @@ css_motions_cascade_style(
 	int kind;
 
 	record = motions != NULL ? motion_find(motions, element) : NULL;
-	if (record == NULL)
+	if (record == NULL || record->channel == NULL)
 		return 0;
 	copied = 0;
 	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
@@ -2351,7 +2583,7 @@ css_motions_keep_moved(
 	record = motion_find(motions, element);
 	if (record == NULL)
 		return;
-	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
+	for (kind = 0; record->channel != NULL && kind < MOTION_CHANNELS_ALL; kind++) {
 		if (record->channel[kind].run == NULL)
 			continue;
 		motion_get(shown, kind, &value);
@@ -2392,7 +2624,7 @@ css_motions_running(
 			if (motions->slots[index]->anim[kind].live)
 				return 1;
 		}
-		for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
+		for (kind = 0; motions->slots[index]->channel != NULL && kind < MOTION_CHANNELS_ALL; kind++) {
 			if (motions->slots[index]->channel[kind].run != NULL)
 				return 1;
 		}
@@ -2804,7 +3036,7 @@ css_motions_start_pending(
 		record = motions->slots[index];
 		if (record == NULL)
 			continue;
-		for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
+		for (kind = 0; record->channel != NULL && kind < MOTION_CHANNELS_ALL; kind++) {
 			run = record->channel[kind].run;
 			if (run != NULL && run->pending) {
 				run->pending = 0;
@@ -2840,14 +3072,14 @@ css_motion_style_mix(
 	struct css_intern *intern,
 	struct css_style *out)
 {
-	struct css_transform_op buffer[CSS_TRANSFORMS];
+	struct motion_buffer buffer;
 	struct motion_value left;
 	struct motion_value right;
 	struct motion_value mixed;
 
 	motion_get(a, channel, &left);
 	motion_get(b, channel, &right);
-	motion_mix(channel, &left, &right, t, &mixed, buffer);
+	motion_mix(channel, &left, &right, t, &mixed, &buffer);
 	return motion_put(intern, out, channel, &mixed);
 }
 

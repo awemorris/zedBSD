@@ -2670,11 +2670,36 @@ a64_asm_choose_registers(
 	     number++)
 		place[number] = CG_REG_NONE;
 
+	/* The operands that are register variables are in the registers their variables name. */
+	for (number = 0;
+	     number < description->operand_count;
+	     number++) {
+		operand = &description->operands[number];
+		if (operand->reg == NULL)
+			continue;
+
+		reg = a64_asm_clobber_register(operand->reg);
+		if (reg == CG_REG_NONE)
+			zc_internal_error(__FILE__, __LINE__, "asm operand in a register that names no register");
+
+		/* The spill reloads of the other inputs would overwrite it. */
+		if (a64_asm_list_has(a64_gpr_scratch, reg) || a64_asm_list_has(a64_fpr_scratch, reg)) {
+			zc_error(isel->diag, &inst->loc, "%s: register variable in %s, which this compiler keeps for spill code, is not supported", isel->out->name, operand->reg);
+			return -1;
+		}
+
+		place[number] = reg;
+		taken[reg] = 1;
+	}
+
 	for (number = 0;
 	     number < description->output_count;
 	     number++) {
 		operand = &description->operands[number];
 		if (operand->letter != 'r' && operand->letter != 'w')
+			continue;
+
+		if (place[number] != CG_REG_NONE)
 			continue;
 
 		table = a64_gpr_allocatable;

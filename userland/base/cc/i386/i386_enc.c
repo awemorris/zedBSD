@@ -222,7 +222,7 @@ static int i386_is_symbolic(const struct as_expr *expr);
 static int i386_is_strict_constant(const struct as_expr *expr);
 static const struct as_expr *i386_relax_candidate(const struct i386_asm_inst *inst);
 static int i386_mnemonic_known(const char *mnemonic);
-static int i386_count_jump_fits(const struct i386_form *form, unsigned mode_bits);
+static int i386_count_jump_fits(const struct i386_form *form, unsigned address_bits);
 static int i386_moves_to_code_segment(const struct i386_form *form, const struct i386_asm_inst *inst);
 static int i386_is_string_form(const struct i386_form *form);
 static const struct as_expr *i386_branch_candidate(const struct i386_asm_inst *inst);
@@ -232,7 +232,7 @@ static unsigned i386_immediate_size(unsigned form_operand);
 static void i386_add_fixup(struct i386_encoded *out, unsigned offset, unsigned size, int pc_relative, uint32_t type, const struct as_expr *expr);
 static int i386_displacement_type(const struct as_expr *expr, uint32_t *type);
 static int i386_immediate_type(const struct as_expr *expr, unsigned form_operand, uint32_t *type);
-static int i386_emit_immediate(struct i386_encoded *body, const struct i386_form *form, const struct i386_asm_inst *inst, unsigned operand_size, unsigned mode_bits);
+static int i386_emit_immediate(struct i386_encoded *body, const struct i386_form *form, const struct i386_asm_inst *inst, unsigned operand_size, unsigned address_bits);
 static unsigned i386_operand_size(const struct i386_form *form, const struct i386_asm_inst *inst, unsigned mode_bits);
 static unsigned i386_segment_prefix(unsigned segment);
 static const char *i386_error_message(int code);
@@ -243,13 +243,13 @@ static int i386_read_register_token(struct as_ctx *ctx, struct as_lexer *lex, co
 static int i386_names_equal_folded(const char *written, const char *lower);
 static int i386_name_listed(const char *name, const char *const *list);
 static unsigned i386_segment_number(const char *name);
-static unsigned i386_prefix_word(const char *word);
+static unsigned i386_prefix_word(const char *word, unsigned *bits);
 static const struct i386_form *i386_find_form(const struct i386_asm_inst *inst, const char *mnemonic);
 static int i386_operand_matches(const struct i386_asm_operand *operand, unsigned form_operand, int relax_short);
 static int i386_immediate_fits(const struct as_expr *expr, unsigned form_operand, int relax_short);
 static unsigned i386_register_field(const struct i386_asm_operand *operand);
 static unsigned i386_hw_number(const struct i386_asm_operand *operand);
-static int i386_emit_modrm(struct i386_encoded *out, unsigned reg_field, const struct i386_asm_operand *rm, unsigned mode_bits);
+static int i386_emit_modrm(struct i386_encoded *out, unsigned reg_field, const struct i386_asm_operand *rm, unsigned default_bits);
 static int i386_emit_modrm16(struct i386_encoded *out, unsigned reg_field, const struct i386_asm_operand *rm);
 static void i386_put_bytes(struct i386_encoded *out, uint64_t value, unsigned size);
 static int i386_resolve_mnemonic(const char *written, char *base, unsigned *condition);
@@ -1120,10 +1120,13 @@ i386_encode(
 		mode_bits = 16;
 	operand_size = i386_operand_size(form, inst, mode_bits);
 
-	/* A jump on the count register counts cx in 16-bit code and ecx in 32-bit code; the other count has no spelling here. */
-	status = i386_count_jump_fits(form, mode_bits);
-	if (!status) {
-		*message = "the jump on the count register is jcxz in 16-bit code and jecxz in 32-bit code";
+	/* A size prefix word that states the size of the mode is redundant, and data16 or data32 must agree with a size the form has. */
+	if (inst->operand_bits == mode_bits || inst->address_bits == mode_bits) {
+		*message = "the size prefix word is redundant in this mode";
+		return -1;
+	}
+	if (inst->operand_bits != 0 && operand_size != 0 && operand_size != inst->operand_bits) {
+		*message = "the operand-size prefix word does not match the size of the instruction";
 		return -1;
 	}
 
@@ -1153,6 +1156,22 @@ i386_encode(
 	if (memory != NULL && memory->addr_bits != 0)
 		address_bits = memory->addr_bits;
 
+	/* addr16 or addr32 sets the size of the address; the registers of the address must be of that size. */
+	if (inst->address_bits != 0) {
+		if (memory != NULL && memory->addr_bits != 0 && memory->addr_bits != inst->address_bits) {
+			*message = "the registers of the address do not match the address-size prefix word";
+			return -1;
+		}
+		address_bits = inst->address_bits;
+	}
+
+	/* A jump on the count register counts cx with 16-bit addresses and ecx with 32-bit ones. */
+	status = i386_count_jump_fits(form, address_bits);
+	if (!status) {
+		*message = "the jump on the count register is jcxz with 16-bit addresses and jecxz with 32-bit ones";
+		return -1;
+	}
+
 	/* Takes the reg field, and the register added to the opcode, from the form. */
 	reg_field = 0;
 	opcode_addend = 0;
@@ -1172,7 +1191,7 @@ i386_encode(
 
 	/* Builds the ModRM, SIB and displacement of the register or memory operand. */
 	if (form->rm_operand >= 0) {
-		status = i386_emit_modrm(&body, reg_field, &inst->op[form->rm_operand], mode_bits);
+		status = i386_emit_modrm(&body, reg_field, &inst->op[form->rm_operand], address_bits);
 		if (status != 0) {
 			*message = i386_error_message(status);
 			return -1;
@@ -1181,14 +1200,14 @@ i386_encode(
 
 	/* Builds the immediate or the rel16 or rel32 field. */
 	if (form->imm_operand >= 0) {
-		status = i386_emit_immediate(&body, form, inst, operand_size, mode_bits);
+		status = i386_emit_immediate(&body, form, inst, operand_size, address_bits);
 		if (status != 0) {
 			*message = i386_error_message(status);
 			return -1;
 		}
 	}
 
-	/* A far pointer has its selector after the offset; one that still holds a symbol must fold to a number by the end of the assembly. */
+	/* A far pointer has its selector after the offset; one that still holds a symbol must fold to a number from 0 to 65535 by the end of the assembly. */
 	if (form->operands[0] == I386F_FARSEL) {
 		symbolic = i386_is_symbolic(&inst->op[0].expr);
 		if (symbolic) {
@@ -1197,7 +1216,7 @@ i386_encode(
 				return -1;
 			}
 			i386_add_fixup(&body, body.length, 2, 0, ZC_R_386_16, &inst->op[0].expr);
-			body.fixups[body.fixup_count - 1].flags = AS_FIXUP_FOLD_ONLY;
+			body.fixups[body.fixup_count - 1].flags = AS_FIXUP_FOLD_ONLY | AS_FIXUP_UNSIGNED;
 			i386_put_bytes(&body, 0, 2);
 		} else {
 			i386_put_bytes(&body, (uint64_t)inst->op[0].expr.value, 2);
@@ -1209,9 +1228,9 @@ i386_encode(
 		i386_put_bytes(out, inst->rep, 1);
 	if (memory != NULL && memory->segment != 0)
 		i386_put_bytes(out, i386_segment_prefix(memory->segment), 1);
-	if ((memory != NULL && address_bits != mode_bits) || implicit_address)
+	if (address_bits != mode_bits || implicit_address)
 		i386_put_bytes(out, I386_PREFIX_ADDRESS_SIZE, 1);
-	if (operand_size != 0 && operand_size != mode_bits)
+	if ((operand_size != 0 && operand_size != mode_bits) || (operand_size == 0 && inst->operand_bits != 0))
 		i386_put_bytes(out, I386_PREFIX_OPERAND_SIZE, 1);
 	if (inst->lock)
 		i386_put_bytes(out, I386_PREFIX_LOCK, 1);
@@ -1273,6 +1292,10 @@ i386_operand_size(
 	/* An indirect branch through a register has the size of the register: the form's register is 32 bits. */
 	if (size == I386_SZ_RM_MODE_GCC && inst->op[form->rm_operand].kind == I386_OPD_REG)
 		return 32;
+
+	/* data16 or data32 sets the size of the others. */
+	if (inst->operand_bits != 0)
+		return inst->operand_bits;
 
 	/* The others are the size of the mode, with the compiler's mode making call and ret 32 bits. */
 	if (size == I386_SZ_MODE)
@@ -1473,11 +1496,13 @@ i386_format_inst(
 /*
  * Parses, encodes and emits one instruction line.
  *
- * A leading "lock", "rep", "repe", "repz", "repne" or "repnz" is a prefix
- * word: the real mnemonic follows it.  A repeat prefix with nothing after it
- * is the prefix byte alone.  The instruction is written in the mode the last
- * .code16, .code16gcc, .code32 or .code64 set; 64-bit code is handed to the
- * x86_64 encoder.
+ * A leading "lock", "rep", "repe", "repz", "repne", "repnz", "data16",
+ * "data32", "addr16" or "addr32" is a prefix word: the real mnemonic follows
+ * it.  Prefix words other than lock with nothing after them are their bytes
+ * alone.  The instruction is written in the mode the last .code16, .code16gcc,
+ * .code32 or .code64 set; 64-bit code is handed to the x86_64 encoder.
+ * data16 and data32 set the size of its operands, addr16 and addr32 the size
+ * of its address.
  */
 int
 i386_as_instruction(
@@ -1499,7 +1524,10 @@ i386_as_instruction(
 	int64_t mode;
 	unsigned fixup_index;
 	unsigned prefix_byte;
-	unsigned char single;
+	unsigned prefix_bits;
+	unsigned written_count;
+	unsigned char written[4];
+	int twice;
 	int at_end;
 	int accepted;
 	int status;
@@ -1516,30 +1544,43 @@ i386_as_instruction(
 		inst.code_bits = 16;
 	inst.gcc16 = (mode == I386_MODE_16GCC);
 
-	/* A lock or repeat prefix is written as its own word before the mnemonic of the instruction it prefixes. */
+	/* A lock, repeat or size prefix is written as its own word before the mnemonic of the instruction it prefixes; each kind once. */
+	written_count = 0;
 	for (;;) {
 		prefix_word = mnemonic;
-		prefix_byte = i386_prefix_word(prefix_word);
+		prefix_byte = i386_prefix_word(prefix_word, &prefix_bits);
 		if (prefix_byte == 0)
 			break;
-		if ((prefix_byte == I386_PREFIX_LOCK && inst.lock) || (prefix_byte != I386_PREFIX_LOCK && inst.rep != 0)) {
+		if (prefix_byte == I386_PREFIX_LOCK)
+			twice = inst.lock;
+		else if (prefix_byte == I386_PREFIX_OPERAND_SIZE)
+			twice = (inst.operand_bits != 0);
+		else if (prefix_byte == I386_PREFIX_ADDRESS_SIZE)
+			twice = (inst.address_bits != 0);
+		else
+			twice = (inst.rep != 0);
+		if (twice) {
 			zc_error(as_diag(ctx), as_location(ctx), "the prefix '%s' is written twice", prefix_word);
 			return -1;
 		}
 		if (prefix_byte == I386_PREFIX_LOCK)
 			inst.lock = 1;
+		else if (prefix_byte == I386_PREFIX_OPERAND_SIZE)
+			inst.operand_bits = prefix_bits;
+		else if (prefix_byte == I386_PREFIX_ADDRESS_SIZE)
+			inst.address_bits = prefix_bits;
 		else
 			inst.rep = prefix_byte;
+		written[written_count++] = (unsigned char)prefix_byte;
 
-		/* A repeat prefix with nothing after it is the prefix byte alone; a lock prefix before it has no instruction to lock. */
+		/* Prefix words with nothing after them are their bytes alone, in the order written; a lock prefix among them has no instruction to lock. */
 		at_end = as_lex_at_end(lex);
 		if (at_end && prefix_byte != I386_PREFIX_LOCK) {
 			if (inst.lock) {
 				zc_error(as_diag(ctx), as_location(ctx), "the prefix 'lock' needs an instruction");
 				return -1;
 			}
-			single = (unsigned char)prefix_byte;
-			as_emit_bytes(ctx, &single, 1);
+			as_emit_bytes(ctx, written, written_count);
 			return 0;
 		}
 
@@ -1578,7 +1619,7 @@ i386_as_instruction(
 	 * decides.  The 16-bit and 32-bit code of an x86_64 object, which is assembled in one pass, takes the wide one.
 	 */
 	candidate = NULL;
-	if (ctx->relax != NULL)
+	if (ctx->relax != NULL && inst.operand_bits == 0 && inst.address_bits == 0)
 		candidate = i386_relax_candidate(&inst);
 	if (candidate != NULL) {
 		memset(&request, 0, sizeof(request));
@@ -1587,9 +1628,9 @@ i386_as_instruction(
 		inst.relax_short = as_relax_item(ctx, &request);
 	}
 
-	/* A jump to a label takes the short form or the near one as the layout decides, or the near one in one pass. */
+	/* A jump to a label takes the short form or the near one as the layout decides, or the near one in one pass or after a size prefix word. */
 	candidate = NULL;
-	if (ctx->relax != NULL)
+	if (ctx->relax != NULL && inst.operand_bits == 0 && inst.address_bits == 0)
 		candidate = i386_branch_candidate(&inst);
 	if (candidate != NULL) {
 		memset(&request, 0, sizeof(request));
@@ -1642,25 +1683,33 @@ i386_as_instruction(
 
 /*
  * Returns the prefix byte a prefix word stands for: 0xF0 for lock, 0xF3 for rep, repe and repz, 0xF2 for repne
- * and repnz, and 0 for any other word.
+ * and repnz, 0x66 for data16 and data32, 0x67 for addr16 and addr32, and 0 for any other word.  *bits is the
+ * size a size prefix word sets, 16 or 32, and 0 for the others.
  *
- * Values referenced: [SDM2] Vol.2 2.1.1 Instruction Prefixes (group 1: F0 LOCK, F2 REPNE, F3 REP and REPE).
+ * Values referenced: [SDM2] Vol.2 2.1.1 Instruction Prefixes (group 1: F0 LOCK, F2 REPNE, F3 REP and REPE;
+ * group 3: 66 operand-size override; group 4: 67 address-size override).
  */
 static unsigned
 i386_prefix_word(
-	const char *word)
+	const char *word,
+	unsigned *bits)
 {
 	static const struct {
 		const char *name;
 		unsigned byte;
+		unsigned bits;
 	} words[] = {
-		{ "lock", I386_PREFIX_LOCK },
-		{ "rep", I386_PREFIX_REP },
-		{ "repe", I386_PREFIX_REP },
-		{ "repz", I386_PREFIX_REP },
-		{ "repne", I386_PREFIX_REPNE },
-		{ "repnz", I386_PREFIX_REPNE },
-		{ NULL, 0 }
+		{ "lock", I386_PREFIX_LOCK, 0 },
+		{ "rep", I386_PREFIX_REP, 0 },
+		{ "repe", I386_PREFIX_REP, 0 },
+		{ "repz", I386_PREFIX_REP, 0 },
+		{ "repne", I386_PREFIX_REPNE, 0 },
+		{ "repnz", I386_PREFIX_REPNE, 0 },
+		{ "data16", I386_PREFIX_OPERAND_SIZE, 16 },
+		{ "data32", I386_PREFIX_OPERAND_SIZE, 32 },
+		{ "addr16", I386_PREFIX_ADDRESS_SIZE, 16 },
+		{ "addr32", I386_PREFIX_ADDRESS_SIZE, 32 },
+		{ NULL, 0, 0 }
 	};
 	unsigned index;
 	int different;
@@ -1670,11 +1719,14 @@ i386_prefix_word(
 	     words[index].name != NULL;
 	     index++) {
 		different = strcmp(word, words[index].name);
-		if (different == 0)
+		if (different == 0) {
+			*bits = words[index].bits;
 			return words[index].byte;
+		}
 	}
 
 	/* The word is no prefix. */
+	*bits = 0;
 	return 0;
 }
 
@@ -2484,6 +2536,7 @@ i386_register_field(
 /*
  * Writes the ModRM, SIB and displacement of a register or memory operand.
  *
+ * An address without registers has the size default_bits: the size of the mode, or the one addr16 or addr32 sets.
  * Returns 0, or a negative I386_ERR_* code.
  *
  * Values referenced: [SDM2] Vol.2 2.1.5, Table 2-2 (the 32-bit ModRM forms) and Table 2-3
@@ -2495,7 +2548,7 @@ i386_emit_modrm(
 	struct i386_encoded *out,
 	unsigned reg_field,
 	const struct i386_asm_operand *rm,
-	unsigned mode_bits)
+	unsigned default_bits)
 {
 	const struct as_expr *expr;
 	uint64_t displacement;
@@ -2531,7 +2584,7 @@ i386_emit_modrm(
 	/* An address of 16 bits has its own forms: registers of 16 bits, or none in 16-bit code. */
 	address_bits = rm->addr_bits;
 	if (address_bits == 0)
-		address_bits = mode_bits;
+		address_bits = default_bits;
 	if (address_bits == 16)
 		return i386_emit_modrm16(out, reg_field, rm);
 
@@ -2992,27 +3045,27 @@ i386_relax_candidate(
 }
 
 /*
- * Tells whether the jump on the count register is the one of the mode: jcxz in 16-bit code, jecxz in 32-bit code.
- * The other would need an address-size prefix; any other form is of no concern here.
+ * Tells whether the jump on the count register is the one of the size of the addresses: jcxz with 16-bit
+ * addresses, jecxz with 32-bit ones (addr16 or addr32 changes the size); any other form is of no concern here.
  */
 static int
 i386_count_jump_fits(
 	const struct i386_form *form,
-	unsigned mode_bits)
+	unsigned address_bits)
 {
 	int different;
 
-	/* jcxz is for the 16-bit mode. */
+	/* jcxz is for 16-bit addresses. */
 	different = strcmp(form->mnemonic, "jcxz");
-	if (different == 0 && mode_bits != 16)
+	if (different == 0 && address_bits != 16)
 		return 0;
 
-	/* jecxz is for the 32-bit mode. */
+	/* jecxz is for 32-bit addresses. */
 	different = strcmp(form->mnemonic, "jecxz");
-	if (different == 0 && mode_bits != 32)
+	if (different == 0 && address_bits != 32)
 		return 0;
 
-	/* Any other form fits every mode. */
+	/* Any other form fits every size. */
 	return 1;
 }
 
@@ -3407,8 +3460,8 @@ i386_immediate_type(
  * Writes the immediate or rel16 or rel32 field of an instruction, with its fixup when it holds a symbol.
  *
  * The branch field has the size of the operand (operand_size): 2 bytes in 16-bit code, 4 in 32-bit code.  The
- * address of the accumulator forms of mov has the size of the mode, and the offset of a far pointer the size of the
- * operands.  Returns 0, or a negative I386_ERR_* code.
+ * address of the accumulator forms of mov has the size of the addresses (address_bits), and the offset of a far
+ * pointer the size of the operands.  Returns 0, or a negative I386_ERR_* code.
  */
 static int
 i386_emit_immediate(
@@ -3416,7 +3469,7 @@ i386_emit_immediate(
 	const struct i386_form *form,
 	const struct i386_asm_inst *inst,
 	unsigned operand_size,
-	unsigned mode_bits)
+	unsigned address_bits)
 {
 	const struct i386_asm_operand *operand;
 	unsigned form_operand;
@@ -3455,9 +3508,9 @@ i386_emit_immediate(
 		return 0;
 	}
 
-	/* The address of the accumulator forms and the offset of a far pointer are a field of the size of the mode or of the operands. */
+	/* The address of the accumulator forms and the offset of a far pointer are a field of the size of the addresses or of the operands. */
 	if (form_operand == I386F_MOFFS || form_operand == I386F_IMMV) {
-		size = mode_bits / 8;
+		size = address_bits / 8;
 		if (form_operand == I386F_IMMV)
 			size = operand_size / 8;
 		if (symbolic) {

@@ -2126,6 +2126,19 @@ test_machine_i386(void)
 	expect_features("--sysroot=/s --target arm64 a.c", &zc_target_arm64, 0);
 	expect_features("--sysroot=/s --target riscv64 a.c", &zc_target_riscv64, 0);
 
+	/* -mcmodel=: the models the pc-relative code satisfies are accepted, and the others refused. */
+	expect_features("--sysroot=/s --target x86_64 -mcmodel=kernel a.c", &zc_target_x86_64, 0);
+	expect_features("--sysroot=/s --target x86_64 -mcmodel=small a.c", &zc_target_x86_64, 0);
+	expect_features("--sysroot=/s --target arm64 -mcmodel=small a.c", &zc_target_arm64, 0);
+	expect_features("--sysroot=/s --target riscv64 -mcmodel=medany a.c", &zc_target_riscv64, 0);
+	expect_features("--sysroot=/s --target riscv64 -mcmodel=medium a.c", &zc_target_riscv64, 0);
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mcmodel=large a.c", "-mcmodel=small or kernel");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mcmodel=medium a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mcmodel=tiny a.c", "-mcmodel=small");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mcmodel=kernel a.c", "not supported");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mcmodel=medlow a.c", "-mcmodel=medany");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mcmodel=kernel a.c", "not supported");
+
 	/* -mgeneral-regs-only: x86_64 and arm64 take it; riscv64 has no such option. */
 	expect_features("--sysroot=/s --target x86_64 -mgeneral-regs-only a.c", &zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY);
 	expect_features("--sysroot=/s --target arm64 -mgeneral-regs-only a.c", &zc_target_arm64, ZC_FEAT_GENERAL_REGS_ONLY);

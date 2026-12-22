@@ -1645,6 +1645,13 @@ as_resolve_fixup(
 		return -1;
 	}
 
+	/* A field that holds an unsigned number refuses a constant that folded below 0 or past its bytes. */
+	if ((fixup->flags & AS_FIXUP_UNSIGNED) != 0 && expr.is_constant &&
+	    (expr.value < 0 || (fixup->size < 8 && ((uint64_t)expr.value >> (fixup->size * 8)) != 0))) {
+		zc_error(ctx->diag, &pending->loc, "value %ld does not fit in an unsigned field of %u bytes", (long)expr.value, fixup->size);
+		return -1;
+	}
+
 	/* The value of a data directive that turned out constant (for example the difference of two labels of one section) is written like any data constant; the type the target chose for a relocation does not matter, because there is none. */
 	if (expr.is_constant &&
 	    (fixup->flags & AS_FIXUP_DATA) != 0 &&

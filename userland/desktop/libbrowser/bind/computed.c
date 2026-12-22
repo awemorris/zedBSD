@@ -848,7 +848,7 @@ static const char *const computed_decoration_styles[] = { "solid", "double", "do
 static const char *const computed_decoration_skip_inks[] = { "auto", "none", "all" };
 
 /* The names of white-space, by enum css_white_space. */
-static const char *const computed_white_spaces[] = { "normal", "pre", "nowrap", "pre-wrap", "pre-line" };
+static const char *const computed_white_spaces[] = { "normal", "pre", "nowrap", "pre-wrap", "pre-line", "break-spaces" };
 
 /* The names of vertical-align's keywords, by enum css_vertical_align. */
 static const char *const computed_vertical_aligns[] = {
@@ -3381,7 +3381,7 @@ computed_hash_fields(
 
 	value = 14695981039346656037ULL;
 
-	/* A color that may be currentcolor (the cascade put the color in for the keyword, which is the computed value). */
+	/* A color that may be currentcolor (the cascade put the color in for the keyword, which is the computed value), and the numbers no zoom scales. */
 	if (property >= COMPUTED_BORDER_TOP_COLOR && property <= COMPUTED_BORDER_LEFT_COLOR) {
 		side = property - COMPUTED_BORDER_TOP_COLOR;
 		*hash = computed_hash_color(value, style->border_color[side], (style->current_colors & (1U << side)) != 0U);
@@ -3400,6 +3400,41 @@ computed_hash_fields(
 	case COMPUTED_TEXT_FILL_COLOR:
 		*hash = computed_hash_color(value, style->text_fill_color, !style->text_fill_set);
 		return 1;
+	case COMPUTED_FILL:
+	case COMPUTED_STROKE:
+		/* none, currentcolor or a color (a paint of a url has its text hashed). */
+		side = property == COMPUTED_FILL ? style->fill_kind : style->stroke_kind;
+		if ((property == COMPUTED_FILL ? style->fill_url : style->stroke_url) != NULL)
+			return 0;
+		value = computed_hash_bytes(value, &side, sizeof(side));
+		if (side != CSS_PAINT_NONE)
+			value = computed_hash_color(value, property == COMPUTED_FILL ? style->fill_color : style->stroke_color, side == CSS_PAINT_CURRENT);
+		*hash = value;
+		return 1;
+	case COMPUTED_STOP_COLOR:
+		*hash = computed_hash_color(value, style->stop_color, (style->current_colors & (1U << 6)) != 0U);
+		return 1;
+	case COMPUTED_FLOOD_COLOR:
+		*hash = computed_hash_color(value, style->flood_color, (style->current_colors & (1U << 7)) != 0U);
+		return 1;
+	case COMPUTED_LIGHTING_COLOR:
+		*hash = computed_hash_color(value, style->lighting_color, (style->current_colors & (1U << 8)) != 0U);
+		return 1;
+	case COMPUTED_FILL_OPACITY:
+		*hash = computed_hash_bytes(value, &style->fill_opacity, sizeof(style->fill_opacity));
+		return 1;
+	case COMPUTED_STROKE_OPACITY:
+		*hash = computed_hash_bytes(value, &style->stroke_opacity, sizeof(style->stroke_opacity));
+		return 1;
+	case COMPUTED_STOP_OPACITY:
+		*hash = computed_hash_bytes(value, &style->stop_opacity, sizeof(style->stop_opacity));
+		return 1;
+	case COMPUTED_FLOOD_OPACITY:
+		*hash = computed_hash_bytes(value, &style->flood_opacity, sizeof(style->flood_opacity));
+		return 1;
+	case COMPUTED_STROKE_MITERLIMIT:
+		*hash = computed_hash_bytes(value, &style->stroke_miterlimit, sizeof(style->stroke_miterlimit));
+		return 1;
 	default:
 		break;
 	}
@@ -3416,7 +3451,8 @@ computed_hash_fields(
 		value = computed_hash_length(value, &style->radius[side][0]);
 		value = computed_hash_length(value, &style->radius[side][1]);
 	} else if (property >= COMPUTED_BORDER_TOP_WIDTH && property <= COMPUTED_BORDER_LEFT_WIDTH) {
-		value = computed_hash_bytes(value, &style->border_width[property - COMPUTED_BORDER_TOP_WIDTH], sizeof(style->border_width[0]));
+		/* The width the cascade gave: a side of no style shows none, but a change of its style alone is no change of the width. */
+		value = computed_hash_bytes(value, &style->border_width_cascaded[property - COMPUTED_BORDER_TOP_WIDTH], sizeof(style->border_width_cascaded[0]));
 	} else if (property >= COMPUTED_TOP && property <= COMPUTED_LEFT) {
 		/* A relative box's auto side follows the one across from it. */
 		side = property - COMPUTED_TOP;
@@ -3465,7 +3501,8 @@ computed_hash_fields(
 			value = computed_hash_length(value, &style->word_spacing);
 			break;
 		case COMPUTED_OUTLINE_WIDTH:
-			value = computed_hash_bytes(value, &style->outline_width, sizeof(style->outline_width));
+			/* The width the cascade gave, which is the computed value whatever the outline's style. */
+			value = computed_hash_bytes(value, &style->outline_width_cascaded, sizeof(style->outline_width_cascaded));
 			break;
 		case COMPUTED_OUTLINE_OFFSET:
 			value = computed_hash_bytes(value, &style->outline_offset, sizeof(style->outline_offset));
@@ -3481,6 +3518,9 @@ computed_hash_fields(
 			break;
 		case COMPUTED_COLUMN_GAP:
 			value = computed_hash_length(value, &style->column_gap);
+			break;
+		case COMPUTED_STROKE_WIDTH:
+			value = computed_hash_length(value, &style->stroke_width);
 			break;
 		case COMPUTED_OPACITY:
 			value = computed_hash_bytes(value, &style->opacity, sizeof(style->opacity));
@@ -4192,7 +4232,7 @@ computed_write_keyword(
 			error = computed_color(style->text_decoration_color, out);
 		break;
 	case COMPUTED_WHITE_SPACE:
-		error = computed_name(computed_white_spaces, 5, style->white_space, out);
+		error = computed_name(computed_white_spaces, 6, style->white_space, out);
 		break;
 	case COMPUTED_VERTICAL_ALIGN:
 		/* A length, or a keyword. */
@@ -4438,7 +4478,8 @@ computed_write_keyword(
 		error = computed_length(&style->column_gap, out);
 		break;
 	case COMPUTED_OUTLINE_WIDTH:
-		error = computed_pixels(style->outline_width, out);
+		/* An outline of no style draws nothing, but its width is still the one the cascade gave (a border's is not, above). */
+		error = computed_pixels(style->outline_width_cascaded, out);
 		break;
 	case COMPUTED_OUTLINE_STYLE:
 		error = computed_name(computed_border_styles, 9, style->outline_style, out);

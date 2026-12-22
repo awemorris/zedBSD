@@ -1334,6 +1334,7 @@ int layout_reuse_open(struct layout_tree *tree, const struct layout_tree *previo
 void layout_reuse_close(struct layout_tree *tree);
 struct layout_box *layout_reuse_take(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *parent);
 void layout_reuse_expand(struct layout_tree *tree, const struct dom_node *node);
+void layout_reuse_store(struct layout_tree *tree, struct layout_box *box);
 int layout_reuse_graft(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, int own_context, int *grafted);
 void layout_reuse_record(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, int own_context);
 void layout_reuse_shift(struct layout_box *box, layout_unit x, layout_unit y);
@@ -1407,9 +1408,13 @@ size_t layout_shown_unit(const struct layout_shown *shown, size_t source);
 size_t layout_shown_source(const struct layout_shown *shown, size_t unit);
 
 /* Form controls (control.c). */
+#define LAYOUT_LIST_SCROLLBAR	15	/* the room a list box keeps at its right for a scroll bar */
+#define LAYOUT_LIST_START	2	/* the room before a list box's row, in pixels */
+#define LAYOUT_LIST_NESTED	20	/* the room before an option in an optgroup */
 int layout_control_measure(struct layout_tree *tree, struct layout_box *box);
 int layout_control_line(struct text_system *text, const struct css_style *style, layout_unit *line, layout_unit *ascent);
 int layout_control_text_line(struct text_system *text, const struct layout_box *box, layout_unit *line, layout_unit *ascent);
+int layout_control_list_row(struct text_system *text, const struct css_style *style, layout_unit *row);
 void layout_control_select_inset(const struct css_style *style, layout_unit *start, layout_unit *end);
 int layout_units_width(struct text_system *text, const struct text_font *font, const uint16_t *units, size_t length, layout_unit *width);
 

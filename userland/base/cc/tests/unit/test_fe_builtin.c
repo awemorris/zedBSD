@@ -298,14 +298,13 @@ test_builtin_attributes(void)
 	fe_test_close(&unit);
 
 	/* The attributes the compiler cannot honor are errors, one for each, and the declaration is kept. */
-	CHECK_U64(errors_of("x86_64", "__attribute__((alias(\"x\"))) int a;\n", FE_TEST_SYNTAX_ONLY), 1);
 	CHECK_U64(errors_of("x86_64", "int c3 __attribute__((cleanup(c)));\n", FE_TEST_SYNTAX_ONLY), 1);
 	CHECK_U64(errors_of("x86_64", "int c4 __attribute__((vector_size(16)));\n", FE_TEST_SYNTAX_ONLY), 1);
 	CHECK_U64(errors_of("x86_64", "int c5 __attribute__((mode(DI)));\n", FE_TEST_SYNTAX_ONLY), 1);
-	status = open_unit(&unit, "x86_64", "__attribute__((alias(\"x\"))) int a;\nint after;\n", FE_TEST_SYNTAX_ONLY);
+	status = open_unit(&unit, "x86_64", "int c3 __attribute__((cleanup(c)));\nint after;\n", FE_TEST_SYNTAX_ONLY);
 	CHECK_I64(status, 0);
 	fe_test_parse(&unit);
-	CHECK(symbol_of(&unit, "a") != NULL);
+	CHECK(symbol_of(&unit, "c3") != NULL);
 	CHECK(symbol_of(&unit, "after") != NULL);
 	fe_test_close(&unit);
 
@@ -1523,6 +1522,29 @@ run_command(
 	return (status >> 8) & 0xff;
 }
 
+/* Tells whether the assembly text of the function name in output holds text. */
+static int
+function_holds(
+	const char *output,
+	const char *name,
+	const char *text)
+{
+	char label[64];
+	const char *start;
+	const char *end;
+	const char *found;
+
+	snprintf(label, sizeof(label), "\n%s:\n", name);
+	start = strstr(output, label);
+	if (start == NULL)
+		return 0;
+
+	snprintf(label, sizeof(label), ".size %s,", name);
+	end = strstr(start, label);
+	found = strstr(start, text);
+	return end != NULL && found != NULL && found < end;
+}
+
 /*
  * Checks what the cc program writes for the frame address, unwind_init, constructors and destructors: the assembly
  * text of the first two, and the object file of the last, which elfdump (it shares no code with the compiler) reads.
@@ -1537,6 +1559,7 @@ test_builtin_object_file(void)
 	static const char source[] =
 		"void *f(void) { return __builtin_frame_address(0); }\n"
 		"void *r(void) { return __builtin_return_address(0); }\n"
+		"void *v(int n, ...) { return __builtin_return_address(0); }\n"
 		"void g(void) { __builtin_unwind_init(); }\n"
 		"void h(void) { }\n"
 		"__attribute__((constructor)) static void c(void) { }\n"
@@ -1639,6 +1662,24 @@ test_builtin_object_file(void)
 		text = strstr(start, "%rbx");
 		CHECK(text == NULL || (end != NULL && text > end));
 	}
+
+	/* riscv64: ra is loaded from where the prologue stored it, 8 bytes above the opened sp, which is below the save area of a variadic function. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target riscv64 --sysroot '%s' -std=c17 -S t.c -o t.s 2>&1 && cat t.s", directory, host_bin, directory);
+	status = run_command(command, output, sizeof(output));
+	CHECK_I64(status, 0);
+	CHECK(function_holds(output, "r", "addi\tsp, sp, -16\n\tsd\tra, 8(sp)\n"));
+	CHECK(function_holds(output, "r", "ld\ta0, -8(s0)"));
+	CHECK(function_holds(output, "v", "addi\tsp, sp, -80\n\tsd\tra, 8(sp)\n"));
+	CHECK(function_holds(output, "v", "ld\ta0, -72(s0)"));
+
+	/* arm64: the frame record at x29 holds x30 above the saved x29, with a save area or without. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target arm64 --sysroot '%s' -std=c17 -S t.c -o t.s 2>&1 && cat t.s", directory, host_bin, directory);
+	status = run_command(command, output, sizeof(output));
+	CHECK_I64(status, 0);
+	CHECK(function_holds(output, "r", "stp\tx29, x30, [sp]\n\tadd\tx29, sp, #0\n"));
+	CHECK(function_holds(output, "r", "ldr\tx0, [x29, #8]"));
+	CHECK(function_holds(output, "v", "stp\tx29, x30, [sp]\n\tadd\tx29, sp, #0\n"));
+	CHECK(function_holds(output, "v", "ldr\tx0, [x29, #8]"));
 
 	/* The object: the lists are sections of the array types, one pointer each, with an absolute relocation to the function. */
 	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot '%s' -std=c17 -c t.c -o t.o 2>&1 && '%s/elfdump' -S -r t.o 2>&1", directory, host_bin, directory, host_bin);
@@ -2067,6 +2108,117 @@ test_has_builtin_list(void)
 	CHECK_I64(pp_builtin_value(""), 0);
 }
 
+/* Compiles source and returns how many errors were reported by the whole translation, with the aliases resolved. */
+static unsigned long
+compile_errors_of(
+	const char *source)
+{
+	struct fe_test_unit unit;
+	unsigned long errors;
+	int status;
+
+	/* Translates the unit; a failed one has errors. */
+	status = open_unit(&unit, "x86_64", source, 0);
+	if (status != 0)
+		return 999;
+
+	fe_test_compile(&unit);
+	errors = fe_test_error_count(&unit);
+	fe_test_close(&unit);
+
+	/* Reports the number of errors. */
+	return errors;
+}
+
+/* Checks the alias attribute: a declaration that is another name of a symbol defined in the unit. */
+static void
+test_alias_attribute(void)
+{
+	struct fe_test_unit unit;
+	const struct ir_symbol *symbol;
+	int status;
+
+	/* The attribute is known to __has_attribute. */
+	CHECK_U64(compile_errors_of("#if !__has_attribute(alias)\n#error no alias\n#endif\n"), 0);
+
+	/* An alias of a function is an undefined symbol of its own that names the function. */
+	status = open_unit(&unit, "x86_64",
+	                   "void f(void) { }\n"
+	                   "void g(void) __attribute__((alias(\"f\")));\n",
+	                   0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	symbol = find_object(&unit, "g");
+	CHECK(symbol != NULL);
+	if (symbol != NULL) {
+		CHECK_I64(symbol->defined, 0);
+		CHECK(symbol->alias != NULL);
+		if (symbol->alias != NULL)
+			CHECK_STR(symbol->alias, "f");
+
+		CHECK_I64(symbol->discardable, 0);
+	}
+
+	fe_test_close(&unit);
+
+	/* An alias of an object, weak, and a target that only the alias uses and that is static are kept. */
+	status = open_unit(&unit, "x86_64",
+	                   "static int o = 3;\n"
+	                   "extern int a __attribute__((weak, alias(\"o\")));\n",
+	                   0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	symbol = find_object(&unit, "o");
+	CHECK(symbol != NULL);
+	if (symbol != NULL)
+		CHECK_I64(symbol->defined, 1);
+
+	symbol = find_object(&unit, "a");
+	CHECK(symbol != NULL);
+	if (symbol != NULL) {
+		CHECK_I64(symbol->weak, 1);
+		CHECK(symbol->alias != NULL);
+	}
+
+	fe_test_close(&unit);
+
+	/* An alias of an object declared without extern is not a tentative definition of its own. */
+	status = open_unit(&unit, "x86_64",
+	                   "int b = 5;\n"
+	                   "int a __attribute__((alias(\"b\")));\n"
+	                   "int get(void) { return a; }\n",
+	                   0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	symbol = find_object(&unit, "a");
+	CHECK(symbol != NULL);
+	if (symbol != NULL) {
+		CHECK_I64(symbol->defined, 0);
+		CHECK(symbol->alias != NULL);
+		if (symbol->alias != NULL)
+			CHECK_STR(symbol->alias, "b");
+	}
+
+	fe_test_close(&unit);
+
+	/* With an initializer it is a definition, and another alias is not a target. */
+	CHECK_U64(compile_errors_of("int b = 5;\nint a __attribute__((alias(\"b\"))) = 3;\n"), 1);
+	CHECK_U64(compile_errors_of("int b = 5;\nint a __attribute__((alias(\"b\")));\nint c __attribute__((alias(\"a\")));\n"), 1);
+
+	/* A name given by an asm label is the name of the target. */
+	CHECK_U64(compile_errors_of("void f(void) __asm__(\"real\");\nvoid f(void) { }\nvoid g(void) __attribute__((alias(\"real\")));\n"), 0);
+
+	/* A target the unit does not define, a target of another kind, a definition of the alias, and an empty target are errors. */
+	CHECK_U64(compile_errors_of("void g(void) __attribute__((alias(\"nowhere\")));\n"), 1);
+	CHECK_U64(compile_errors_of("extern void f(void);\nvoid g(void) __attribute__((alias(\"f\")));\n"), 1);
+	CHECK_U64(compile_errors_of("int f = 1;\nvoid g(void) __attribute__((alias(\"f\")));\n"), 1);
+	CHECK_U64(compile_errors_of("void f(void) { }\nvoid g(void) __attribute__((alias(\"f\")));\nvoid g(void) { }\n"), 1);
+	CHECK_U64(compile_errors_of("void f(void) { }\nvoid g(void) __attribute__((alias(\"\")));\n"), 1);
+}
+
 /* Checks that the cpp's list of attributes for __has_attribute agrees with the front end's table of attributes. */
 static void
 test_has_attribute_list(void)
@@ -2081,7 +2233,7 @@ test_has_attribute_list(void)
 	supported = 0;
 	CHECK(fe_builtin_attribute_name(0, &supported) != NULL);
 
-	/* Every attribute that is no error to use is known, and every other is not; the cpp's list holds 43 names. */
+	/* Every attribute that is no error to use is known, and every other is not; the cpp's list holds 44 names. */
 	known = 0;
 	for (index = 0; ; index++) {
 		name = fe_builtin_attribute_name(index, &supported);
@@ -2097,7 +2249,7 @@ test_has_attribute_list(void)
 		known += expected;
 	}
 
-	CHECK_I64(known, 43);
+	CHECK_I64(known, 44);
 
 	/* The spelling with underscores, and the names that are no attribute. */
 	CHECK_I64(pp_gnu_attribute_value("__packed__"), 1);
@@ -2592,6 +2744,7 @@ main(void)
 	test_builtin_system_header();
 	test_has_builtin_list();
 	test_has_attribute_list();
+	test_alias_attribute();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_builtin");

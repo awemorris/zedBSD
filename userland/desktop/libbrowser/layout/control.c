@@ -33,6 +33,10 @@
 /* The room a textarea keeps for its scroll bar, in pixels, as in Chromium. */
 #define CONTROL_SCROLLBAR	15
 
+/* The room after a list box's rows, and the weight of an optgroup's label. */
+#define CONTROL_LIST_END	2
+#define CONTROL_LIST_BOLD	700
+
 /*
  * The room a themed select keeps inside its content box, in pixels at its
  * zoom: before its label, and after it for a pixel and its arrow, as in
@@ -52,6 +56,7 @@ static const uint16_t control_zero[1] = { 0x30U };
 static long control_number(const struct dom_element *element, const char *name, long fallback);
 static int control_line(struct text_system *text, const struct css_style *style, int kind, layout_unit *line, layout_unit *ascent);
 static layout_unit control_select_padding(const struct css_style *style);
+static int control_widest_row(struct layout_tree *tree, const struct layout_box *box, struct dom_element *select, layout_unit *widest);
 static int control_widest_option(struct layout_tree *tree, struct dom_element *select, const struct text_font *font, int kind, layout_unit *widest);
 
 /*
@@ -146,6 +151,19 @@ layout_control_measure(
 
 	/* A select is as wide as its widest option (in whole pixels) and the room around it, and one line tall. */
 	if (box->control == DOM_CONTROL_SELECT) {
+		/* A list box is as wide as its widest row, the room after it and its scroll bar, and as tall as its rows. */
+		rows = dom_select_list_rows(element);
+		if (rows > 0) {
+			error = control_widest_row(tree, box, element, &width);
+			if (error == 0)
+				error = layout_control_list_row(tree->text, box->style, &extra);
+			if (error != 0)
+				return error;
+			box->natural_width = width + layout_from_px((float)(CONTROL_LIST_END + CONTROL_SCROLLBAR) * box->style->zoom_eff);
+			box->natural_height = (layout_unit)rows * extra;
+			box->has_baseline = 0;
+			return 0;
+		}
 		error = control_widest_option(tree, element, &font, box->style->text_transform, &width);
 		if (error != 0)
 			return error;
@@ -192,6 +210,31 @@ layout_control_line(
 	layout_unit *ascent)
 {
 	return control_line(text, style, CONTROL_LINE_STYLE, line, ascent);
+}
+
+/*
+ * Measures a row of a list box: the larger of a normal line and 1.2 times
+ * the font size, and a pixel below it, as Chromium lays its options out.
+ */
+int
+layout_control_list_row(
+	struct text_system *text,
+	const struct css_style *style,
+	layout_unit *row)
+{
+	layout_unit line;
+	layout_unit ascent;
+	layout_unit least;
+	int error;
+
+	error = control_line(text, style, CONTROL_LINE_NORMAL, &line, &ascent);
+	if (error != 0)
+		return error;
+	least = layout_from_px(1.2f * style->font_size);
+	if (line < least)
+		line = least;
+	*row = line + layout_from_px(style->zoom_eff);
+	return 0;
 }
 
 /*
@@ -337,6 +380,70 @@ layout_units_width(
 
 	/* Succeeded: the run's width. */
 	return 0;
+}
+
+/*
+ * Measures the widest row of a list box: each option's label after the
+ * room before it, an option in an optgroup after more, and an optgroup's
+ * label in a bold font.
+ */
+static int
+control_widest_row(
+	struct layout_tree *tree,
+	const struct layout_box *box,
+	struct dom_element *select,
+	layout_unit *widest)
+{
+	const struct css_style *style;
+	struct text_font plain;
+	struct text_font bold;
+	struct dom_node *row;
+	struct wb_units label;
+	struct layout_shown shown;
+	layout_unit width;
+	layout_unit indent;
+	int monospace;
+	int nested;
+	int error;
+
+	/* The rows' fonts: the select's own, and a bold one for an optgroup's label. */
+	style = box->style;
+	monospace = 0;
+	if (style->generic_family == CSS_FAMILY_MONOSPACE)
+		monospace = 1;
+	text_select_font(tree->text, monospace, style->font_size, style->font_weight, &plain);
+	layout_font_language(style, &plain);
+	text_select_font(tree->text, monospace, style->font_size, CONTROL_LIST_BOLD, &bold);
+	layout_font_language(style, &bold);
+
+	/* Each row's label and the room before it, measured. */
+	*widest = 0;
+	error = 0;
+	wb_units_init(&label);
+	layout_shown_init(&shown);
+	for (row = dom_select_row_next(&select->node, NULL, &nested); row != NULL && error == 0;
+	    row = dom_select_row_next(&select->node, row, &nested)) {
+		if (dom_element_is(row, DOM_NS_HTML, DOM_TAG_OPTION))
+			error = dom_option_text((struct dom_element *)row, &label);
+		else
+			error = dom_optgroup_label((struct dom_element *)row, &label);
+		if (error == 0)
+			error = layout_shown_transform(style->text_transform, label.data, label.length, &shown);
+		if (error == 0) {
+			error = layout_units_width(tree->text, dom_element_is(row, DOM_NS_HTML, DOM_TAG_OPTION) ? &plain : &bold,
+			    shown.text.data, shown.text.length, &width);
+		}
+		if (error != 0)
+			break;
+		indent = layout_from_px((float)(nested ? LAYOUT_LIST_NESTED : LAYOUT_LIST_START) * style->zoom_eff);
+		if (width + indent > *widest)
+			*widest = width + indent;
+	}
+
+	/* The label is no longer needed. */
+	layout_shown_release(&shown);
+	wb_units_release(&label);
+	return error;
 }
 
 /* Measures the widest option label of a select (through its optgroups). */

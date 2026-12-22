@@ -2714,7 +2714,7 @@ page_animations_walk(
 #define PAGE_TRANSITION_ENTRIES	8U
 #define PAGE_TRANSITION_SLOTS	64U
 #define PAGE_TRANSITION_PROBES	4U
-#define PAGE_TRANSITION_ALL	50U
+#define PAGE_TRANSITION_ALL	63U
 
 /*
  * One property of a transition: its name (the engine's table has it), its number (bind_computed_property's), the channel of the
@@ -2746,8 +2746,8 @@ struct page_transition_plan {
 
 /*
  * The properties the prelude moves itself (its transitions give their values to getComputedStyle), in the order of the numbers of the
- * page's motions; the colors are the ones an animation of the engine gives values too.  The grid templates, which the prelude moves as
- * well, are read from the layout and are left to the prelude.
+ * page's motions; the colors are the ones an animation of the engine gives values too.  The grid templates are not here: the motions
+ * move their tracks (the layout, and getComputedStyle that reads it, shows the value they give).
  */
 static const char *const page_script_names[CSS_MOTION_SCRIPTS] = {
 	"backdrop-filter", "background-color", "color", "anchor-name", "position-anchor", "position-area", "position-try-fallbacks",
@@ -2769,7 +2769,7 @@ struct page_transition_cache {
 	struct page_transition_plan plans[PAGE_TRANSITION_SLOTS];
 };
 
-/* The pass of the layouts being reported, and whether an element of display: contents it reported has a transition (it has no box to tell). */
+/* The pass of the layouts being reported, and whether an element of display: contents or inside an svg it reported has a transition (it has no box to tell). */
 struct page_transition_pass {
 	struct page *page;
 	uint32_t number;
@@ -2840,8 +2840,11 @@ page_transition_cache_of(
 		"margin-top", "margin-right", "margin-bottom", "margin-left", "padding-top", "padding-right", "padding-bottom", "padding-left",
 		"min-width", "max-width", "min-height", "max-height", "translate", "scale", "rotate", "font-size", "font-weight", "line-height",
 		"letter-spacing", "word-spacing", "text-indent", "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
-		"outline-width", "outline-offset", "z-index", "row-gap", "column-gap", "border-top-color", "border-right-color",
-		"border-bottom-color", "border-left-color", "outline-color", "box-shadow", "text-shadow", "filter", "text-decoration-color"
+		"outline-width", "outline-offset", "z-index", "row-gap", "column-gap", "grid-template-columns", "grid-template-rows",
+		"border-top-color", "border-right-color", "border-bottom-color", "border-left-color", "outline-color", "box-shadow", "text-shadow",
+		"filter", "text-decoration-color",
+		"fill", "stroke", "stroke-width", "stroke-miterlimit", "fill-opacity", "stroke-opacity", "stop-color", "stop-opacity",
+		"flood-color", "flood-opacity", "lighting-color"
 	};
 	struct page_transition_cache *cache;
 	const char *name;
@@ -3921,9 +3924,56 @@ page_transitions_contents(
 }
 
 /*
+ * Reports the transitions of the elements inside an svg that has a box (they have none: the svg's box draws them), with the styles the
+ * engine keeps, as the walk reports a box's: each is marked as shown by the pass, but not one of display: none nor any below it.  A
+ * foreignObject has a box of its own, which the walk reports.  Stops at a status the prelude's call gave.
+ */
+static int
+page_transitions_svg(
+	struct page_transition_pass *pass,
+	const struct dom_element *svg,
+	int depth)
+{
+	const struct page_transition_plan *plan;
+	const struct css_style *kept;
+	struct dom_element *element;
+	struct dom_node *node;
+	int status;
+
+	if (depth > LAYOUT_DEPTH_MAX)
+		return 0;
+	for (node = svg->node.first_child; node != NULL; node = node->next) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		element = (struct dom_element *)node;
+		if (element->ns != DOM_NS_SVG || element->tag == DOM_TAG_FOREIGNOBJECT)
+			continue;
+		kept = css_engine_kept_style(pass->page->css, element);
+		if (kept == NULL || kept->display == CSS_DISPLAY_NONE)
+			continue;
+		element->transition_box_pass = pass->number;
+		if (kept->transition_duration != NULL || element->transition_count != 0U)
+			pass->contents_found = 1;
+		if (kept->transition_duration != NULL) {
+			status = page_transition_plan(pass->cache, kept, &plan);
+			if (status == 0)
+				status = page_transition_report(pass, element, kept, plan);
+			if (status != 0)
+				return status;
+		} else if (element->transition_count != 0U) {
+			page_transition_forget(element, pass->number);
+		}
+		status = page_transitions_svg(pass, element, depth + 1);
+		if (status != 0)
+			return status;
+	}
+	return 0;
+}
+
+/*
  * Reports the boxes that have a transition (a duration and a delay that make a positive time) to the prelude, which starts the events of
- * a property whose value changed, and the elements of display: contents above them.  Stops at a status the prelude's call gave (the page
- * ended, or no memory).
+ * a property whose value changed, and the elements of display: contents above them and inside an svg.  Stops at a status the prelude's
+ * call gave (the page ended, or no memory).
  */
 static int
 page_transitions_walk(
@@ -3957,6 +4007,11 @@ page_transitions_walk(
 			} else if (element->transition_count != 0U) {
 				/* Another box of the element may have reported in this pass. */
 				page_transition_forget(element, pass->number);
+			}
+			if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG) {
+				status = page_transitions_svg(pass, element, depth + 1);
+				if (status != 0)
+					return status;
 			}
 		}
 		status = page_transitions_walk(pass, child->first_child, depth + 1);
@@ -6006,7 +6061,21 @@ static int
 page_gather_styles(
 	struct page *page)
 {
+	struct css_ahead_memo memo;
+	int carried;
 	int error;
+
+	/*
+	 * What the layout learned of the time of this document's styles goes on to the new engine while its CSS may be the
+	 * last engine's: no fetched sheet arrived since that engine was made (the count of the sheets that came), and no change
+	 * since may have changed the set of sheets (a sheet that went, a style or link element put in, taken out or edited).
+	 * Otherwise the new engine learns it again.
+	 */
+	carried = 0;
+	if (page->css != NULL && page->styled_sheets == page->sheets_generation && !dom_change_needs_sheets(page->document)) {
+		memo = *css_engine_ahead_memo(page->css);
+		carried = 1;
+	}
 
 	/* A new engine with the user agent's sheet. */
 	page_cache_fold(page);
@@ -6022,6 +6091,8 @@ page_gather_styles(
 	error = css_engine_create(&page->css, page->heap);
 	if (error != 0)
 		return error;
+	if (carried)
+		*css_engine_ahead_memo(page->css) = memo;
 	page->cache.engines++;
 	if (page->visited_urls.count != 0)
 		css_engine_set_visited_lookup(page->css, page_link_visited, page);

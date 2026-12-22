@@ -334,6 +334,8 @@ struct page_pointer_state {
 	struct dom_node *click;
 	/* The link around that element when the click was fired (NULL for none), which the click follows when its listeners took the element out of the document. */
 	struct dom_node *link;
+	/* Whether that click's activation was done with its dispatch (a checkbox or a radio button, which changes before its listeners), so that nothing else follows it. */
+	int activated;
 };
 
 /* The fingers that were lifted, whose pointerdown's cancelation the tap that follows still asks (touch_prevents). */
@@ -1427,6 +1429,7 @@ void page_svg_picture_release(struct page_svg_picture *picture);
 const struct dom_element *page_svg_hit(const struct dom_element *svg, const struct page_svg_paint *paint, int width, int height, float x, float y);
 struct dom_node *page_hit_svg(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
 int page_hit_target(struct page *page, int x, int y, int make, struct dom_node **node, int *blank);
+struct dom_node *page_hit_list_box(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
 struct dom_node *page_hit_image_map(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
 const struct dom_element *page_area_image(const struct dom_element *area);
 int page_svg_decode(struct page *page, const unsigned char *bytes, size_t length, struct img_bitmap *bitmap, int width, int height);

@@ -63,6 +63,14 @@ enum rv_reg {
 /* The size of the variadic register save area: a0 to a7. */
 #define RV_SAVE_AREA_BYTES	64U
 
+/*
+ * The bit of cg_func.target_flags that says a function keeps the variadic
+ * register save area just below s0.  The lowering of a variadic function sets
+ * it; the frame layout and the load of the return address both read it, so
+ * they agree on where ra is saved.
+ */
+#define RV_FUNC_SAVE_AREA	1U
+
 /* Register classes (index into the cg_reg_class table). */
 #define RV_CLASS_GPR	0U
 #define RV_CLASS_FPR	1U
@@ -167,7 +175,6 @@ struct rv_isel {
 	uint32_t current;		/* MIR block being appended to */
 	struct rv_call_layout params;
 	cg_reg hidden_result;		/* vreg holding the caller's result address, or CG_REG_NONE */
-	int is_variadic;
 	uint64_t max_call_stack;
 	unsigned jump_table_count;
 	unsigned label_count;		/* .L labels for %pcrel_lo, numbered per function */
@@ -202,6 +209,12 @@ int rv_flatten_agg(const struct ir_agg *agg, struct rv_part parts[2], unsigned *
  * offsets through t4.
  */
 void rv_finish_frame(struct cg_func *func);
+
+/*
+ * Returns the offset from s0 of the slot where the prologue saves ra: just
+ * below the variadic register save area when the function keeps one.
+ */
+int64_t rv_saved_ra_offset(const struct cg_func *func);
 
 /*
  * Appends the load or store of a physical register from or to a spill slot.

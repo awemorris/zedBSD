@@ -828,7 +828,7 @@ test_asm_label_errors(void)
 	} cases[] = {
 		{ "int f(void) { int x __asm__(\"y\"); return x; }\n", "asm label on a block-scope declaration is not supported" },
 		{ "int f(void) { static int x __asm__(\"y\"); return x; }\n", "asm label on a block-scope declaration is not supported" },
-		{ "int f(void) { register int x __asm__(\"y\"); return x; }\n", "asm label on a block-scope declaration is not supported" },
+		{ "int f(void) { register int x __asm__(\"y\"); return x; }\n", "invalid register name 'y' for register variable 'x'" },
 		{ "typedef int t __asm__(\"y\");\n", "asm label on the typedef" },
 		{ "extern int x __asm__(\"a\");\nextern int x __asm__(\"b\");\n", "has two different asm labels" },
 		{ "extern int x __asm__(L\"a\");\n", "expected a string literal" },

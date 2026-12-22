@@ -52,7 +52,7 @@
       extra.forEach(function (pair) { reflect(P, pair[0], pair[1]); });
     }
     install(g.HTMLAnchorElement, [['target', 'target'], ['download', 'download'], ['ping', 'ping'], ['rel', 'rel'], ['hreflang', 'hreflang'],
-      ['type', 'type'], ['referrerPolicy', 'referrerpolicy']]);
+      ['type', 'type'], ['referrerPolicy', 'referrerpolicy'], ['name', 'name']]);
     install(g.HTMLAreaElement, [['alt', 'alt'], ['coords', 'coords'], ['shape', 'shape'], ['target', 'target'], ['download', 'download'], ['ping', 'ping'],
       ['rel', 'rel'], ['referrerPolicy', 'referrerpolicy']]);
     if (g.HTMLAnchorElement) {

@@ -4048,6 +4048,7 @@ gen_asm(
 		operand = &inline_asm->operands[index];
 		target = &description->operands[index];
 		target->letter = operand->letter;
+		target->reg = operand->reg;
 		target->flags = IR_ASM_OPD_OUT;
 		if ((operand->flags & FE_ASM_OPD_EARLY) != 0)
 			target->flags |= IR_ASM_OPD_EARLY;
@@ -4081,6 +4082,7 @@ gen_asm(
 		operand = &inline_asm->operands[inline_asm->output_count + index];
 		target = &description->operands[inline_asm->output_count + index];
 		target->letter = operand->letter;
+		target->reg = operand->reg;
 		target->flags = 0;
 		if (operand->letter == 'm') {
 			status = fe_irgen_rvalue(gen, operand->expr, &value);

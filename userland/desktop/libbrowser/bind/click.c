@@ -19,6 +19,8 @@ struct click_place;
 static int click_event(struct bind_window *window, struct dom_element *element, const char *type, int interface, unsigned flags, struct vm_cell **root, int *canceled);
 static struct dom_element *click_target(struct dom_node *node, int bubbles, int composed);
 static int click_activates(struct dom_element *element, struct dom_node *origin, int composed);
+static int click_input_activates(struct dom_element *element);
+static int click_input_picker(struct dom_element *element);
 static int click_element(struct bind_window *window, struct dom_element *element, const struct click_place *place);
 static struct dom_element *click_label_control(struct dom_element *label, struct dom_node *origin, int composed);
 static int click_interactive(struct dom_element *element);
@@ -240,8 +242,9 @@ click_target(
 }
 
 /*
- * Tells whether an element has an activation of its own for a click at origin: an input, a button, a link,
- * a label that clicks its labeled control for it, or the summary of a details that opens or closes it.
+ * Tells whether an element has an activation of its own for a click at origin: an input that takes it, a
+ * button, a link, a label that clicks its labeled control for it, or the summary of a details that opens or
+ * closes it.
  */
 static int
 click_activates(
@@ -249,13 +252,64 @@ click_activates(
 	struct dom_node *origin,
 	int composed)
 {
-	if (click_html(element, DOM_TAG_INPUT) || click_html(element, DOM_TAG_BUTTON))
+	if (click_html(element, DOM_TAG_INPUT))
+		return click_input_activates(element);
+	if (click_html(element, DOM_TAG_BUTTON))
 		return 1;
 	if (click_html(element, DOM_TAG_LABEL))
 		return click_label_control(element, origin, composed) != NULL;
 	if (click_html(element, DOM_TAG_SUMMARY))
 		return click_summary_details(element, origin) != NULL;
 	return click_link(element);
+}
+
+/*
+ * Tells whether an input takes a click's activation, which then follows no link around it: a checkbox, a
+ * radio button, a file or color input, or a submit, image or reset button with a form owner.  A field, a plain
+ * button and a submit button outside a form leave the click to the link they are in.
+ */
+static int
+click_input_activates(
+	struct dom_element *element)
+{
+	int kind;
+
+	kind = click_kind(element);
+	if (kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO)
+		return 1;
+	if (kind == DOM_CONTROL_SUBMIT || kind == DOM_CONTROL_RESET)
+		return dom_form_owner(element) != NULL;
+	return click_input_picker(element);
+}
+
+/* Tells whether an input's type (in any case) is file or color, whose activation is to show a picker. */
+static int
+click_input_picker(
+	struct dom_element *element)
+{
+	static const char *const names[] = {"file", "color", NULL};
+	struct vm_string *type;
+	const char *name;
+	uint16_t character;
+	size_t index;
+	size_t at;
+
+	type = dom_attribute_ascii(element, "type");
+	if (type == NULL)
+		return 0;
+	for (index = 0; names[index] != NULL; index++) {
+		name = names[index];
+		for (at = 0; name[at] != '\0' && at < type->length; at++) {
+			character = vm_string_at(type, at);
+			if (character >= 'A' && character <= 'Z')
+				character = (uint16_t)(character - 'A' + 'a');
+			if (character != (uint16_t)(unsigned char)name[at])
+				break;
+		}
+		if (name[at] == '\0' && at == type->length)
+			return 1;
+	}
+	return 0;
 }
 
 /*
@@ -585,7 +639,7 @@ click_release(
  * Follows the link that is a clicked element or its nearest ancestor in the path of the click (the one
  * of an event at origin).
  *
- * A click's activation behavior; an input's own activation is the only one it has.
+ * A click's activation behavior; an input that takes the click (click_input_activates) follows no link.
  */
 static int
 click_follow(
@@ -598,8 +652,8 @@ click_follow(
 	struct dom_node *walk;
 	int status;
 
-	/* An input has its own activation. */
-	if (click_html(element, DOM_TAG_INPUT))
+	/* An input that takes the click follows no link. */
+	if (click_html(element, DOM_TAG_INPUT) && click_input_activates(element))
 		return 0;
 
 	/* The nearest inclusive ancestor that is a link. */
@@ -646,6 +700,85 @@ bind_click_activator(
 }
 
 /*
+ * Changes the checkbox or radio button a click of the user activates before the click is dispatched (a checkbox
+ * flips and loses its indeterminateness, a radio button is checked), noting in state what a cancellation restores;
+ * another element changes nothing (state->element NULL).
+ */
+int
+bind_click_pre_activate(
+	struct bind_click_state *state,
+	struct dom_element *element)
+{
+	int kind;
+	int status;
+
+	/* Only a checkbox or a radio button changes before the listeners. */
+	state->element = NULL;
+	state->previous = NULL;
+	state->checked = 0;
+	state->indeterminate = 0;
+	kind = click_kind(element);
+	if (kind != DOM_CONTROL_CHECKBOX && kind != DOM_CONTROL_RADIO)
+		return 0;
+
+	/* The state before, which a cancellation restores. */
+	state->checked = dom_control_checked(element);
+	if (element->control != NULL)
+		state->indeterminate = element->control->indeterminate;
+	if (kind == DOM_CONTROL_RADIO)
+		state->previous = dom_input_checked_radio(element);
+
+	/* The change the listeners see. */
+	if (kind == DOM_CONTROL_CHECKBOX) {
+		status = dom_input_set_checked(element, !state->checked, 1);
+		if (status != 0)
+			return status;
+		element->control->indeterminate = 0;
+	} else {
+		status = dom_input_set_checked(element, 1, 1);
+		if (status != 0)
+			return status;
+	}
+	state->element = element;
+
+	/* Succeeded: the control changed before the dispatch. */
+	return 0;
+}
+
+/*
+ * Ends what bind_click_pre_activate began, after the click's dispatch: a canceled click restores the state; another
+ * fires input and change at a checkbox or radio button that changed and is still in its document.
+ */
+int
+bind_click_post_activate(
+	struct bind_window *window,
+	struct bind_click_state *state,
+	int canceled)
+{
+	struct vm_cell *root;
+	int status;
+
+	/* Nothing changed before the dispatch. */
+	if (state->element == NULL)
+		return 0;
+
+	/* A canceled click restores the state before it. */
+	if (canceled)
+		return click_restore(state->element, state->previous, state->checked, state->indeterminate);
+
+	/* The notifications, in the window of the element's document. */
+	if (state->element->node.document->view != NULL)
+		window = state->element->node.document->view;
+	root = NULL;
+	status = vm_heap_add_root(window->realm->heap, &root);
+	if (status != 0)
+		return status;
+	status = click_notify(window, state->element, state->checked, &root);
+	vm_heap_remove_root(window->realm->heap, &root);
+	return status;
+}
+
+/*
  * Tells whether the link that is an element or its nearest ancestor names a
  * browsing context to open in: a target that is not empty and not _self.
  */
@@ -655,8 +788,8 @@ bind_click_targeted(
 {
 	struct dom_node *walk;
 
-	/* An input has its own activation. */
-	if (click_html(element, DOM_TAG_INPUT))
+	/* An input that takes the click follows no link. */
+	if (click_html(element, DOM_TAG_INPUT) && click_input_activates(element))
 		return 0;
 
 	/* The nearest inclusive ancestor that is a link. */

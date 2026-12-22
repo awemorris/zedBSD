@@ -623,7 +623,8 @@ enum css_white_space {
 	CSS_WHITE_SPACE_PRE,
 	CSS_WHITE_SPACE_NOWRAP,
 	CSS_WHITE_SPACE_PRE_WRAP,
-	CSS_WHITE_SPACE_PRE_LINE
+	CSS_WHITE_SPACE_PRE_LINE,
+	CSS_WHITE_SPACE_BREAK_SPACES
 };
 
 /*
@@ -2202,6 +2203,36 @@ int css_lane_cascade(struct css_lane *lane, struct dom_element *element, const s
 
 /* Sets where the lane's cascades add their times (NULL: none, the default). */
 void css_lane_set_times(struct css_lane *lane, struct css_cascade_times *times);
+
+/*
+ * Gives a lane what its cascades read for a link's history instead of the engine's lookup: read returns 0 and sets
+ * *visited, or ENOENT when it does not know the element (the cascade then gives the style up).  NULL: the lane gives
+ * up every style that needs the history.
+ */
+void css_lane_set_visited(struct css_lane *lane, int (*read)(void *context, const struct dom_element *element, int *visited), void *context);
+
+/*
+ * Tells whether an element is an HTML hyperlink with an href that the page's history holds (*visited 1) or not (0).
+ * Returns 0, or ENOENT when the engine has no history lookup or the element is not such a link.  On the thread that
+ * uses the engine, not while it is shared.
+ */
+int css_engine_link_visited(struct css_engine *engine, struct dom_element *element, int *visited);
+
+/* What the layout's computing ahead learned of the styles of this engine's document (moving averages; 0: none yet). */
+struct css_ahead_memo {
+	uint64_t own_ns;	/* the engine's own style of an element, sharing included */
+	uint64_t miss_ns;	/* the engine's own style of an element sharing did not give */
+	uint64_t lane_ns;	/* a lane's style of an element */
+	uint32_t own_samples;
+	uint32_t lane_samples;
+	uint32_t own_elements;	/* how many elements own_ns was learned from (it stops growing at the most a uint32_t holds) */
+};
+
+/* The memo of the engine; written only by the thread that uses the engine while no lane is open. */
+struct css_ahead_memo *css_engine_ahead_memo(struct css_engine *engine);
+
+/* How many styles the engine's own cascade took from style sharing, since the engine was made. */
+uint64_t css_engine_share_hits(const struct css_engine *engine);
 
 /*
  * Shares an engine among lanes on several threads until css_engine_concurrent_end.  The lanes opened from now on take the

@@ -953,7 +953,6 @@ rv_lower_entry(
 
 	func = isel->func;
 	count = (unsigned)func->params.count;
-	isel->is_variadic = func->variadic;
 
 	/* Lays out the parameters as a caller would have placed them. */
 	types = zc_arena_alloc(isel->arena, ((size_t)count + 1) * sizeof(enum ir_type), sizeof(enum ir_type));
@@ -980,6 +979,7 @@ rv_lower_entry(
 	if (func->variadic) {
 		slot = cg_slot_new(isel->out, 0, RV_SAVE_MARK_ALIGN);
 		isel->save_mark_slot = (int32_t)slot;
+		isel->out->target_flags |= RV_FUNC_SAVE_AREA;
 		for (number = 0;
 		     number < 8;
 		     number++)
@@ -1256,9 +1256,9 @@ rv_lower_inst(
 		break;
 
 	case IR_RETADDR:
-		/* ra is saved just below s0, under the variadic save area when there is one. */
+		/* ra is where the prologue of this frame saves it. */
 		rv_emit2(isel, RV_LD, rv_reg_operand(isel->vreg_map[inst->result]),
-			cg_opd_mem(RV_S0, CG_REG_NONE, 1, isel->is_variadic ? 0 - (int64_t)(RV_SAVE_AREA_BYTES + 8U) : -8, 8));
+			cg_opd_mem(RV_S0, CG_REG_NONE, 1, rv_saved_ra_offset(isel->out), 8));
 		break;
 
 	case IR_STACKRESTORE:
@@ -4583,11 +4583,36 @@ rv_asm_choose_registers(
 	     number++)
 		place[number] = CG_REG_NONE;
 
+	/* The operands that are register variables are in the registers their variables name. */
+	for (number = 0;
+	     number < description->operand_count;
+	     number++) {
+		operand = &description->operands[number];
+		if (operand->reg == NULL)
+			continue;
+
+		reg = rv_asm_clobber_register(operand->reg);
+		if (reg == CG_REG_NONE)
+			zc_internal_error(__FILE__, __LINE__, "asm operand in a register that names no register");
+
+		/* The spill reloads of the other inputs would overwrite it. */
+		if (rv_asm_list_has(rv_gpr_scratch, reg) || rv_asm_list_has(rv_fpr_scratch, reg)) {
+			zc_error(isel->diag, &inst->loc, "%s: register variable in %s, which this compiler keeps for spill code, is not supported", isel->out->name, operand->reg);
+			return -1;
+		}
+
+		place[number] = reg;
+		taken[reg] = 1;
+	}
+
 	for (number = 0;
 	     number < description->output_count;
 	     number++) {
 		operand = &description->operands[number];
 		if (operand->letter != 'r' && operand->letter != 'f')
+			continue;
+
+		if (place[number] != CG_REG_NONE)
 			continue;
 
 		table = rv_gpr_allocatable;

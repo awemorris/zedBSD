@@ -1117,6 +1117,33 @@ static const struct rv_vector csr_vectors[] = {
 	{ "csrwi cycle, 5", 0xC002D073U, "csrwi csr, imm is csrrwi x0, csr, imm -> csrrwi: csr uimm 101 rd 1110011 = [110000000000|00101|101|00000|1110011]" },
 	{ "csrsi cycle, 2", 0xC0016073U, "csrsi csr, imm is csrrsi x0, csr, imm -> csrrsi: csr uimm 110 rd 1110011 = [110000000000|00010|110|00000|1110011]" },
 	{ "csrci cycle, 2", 0xC0017073U, "csrci csr, imm is csrrci x0, csr, imm -> csrrci: csr uimm 111 rd 1110011 = [110000000000|00010|111|00000|1110011]" },
+	{ "csrr a0, sstatus", 0x10002573U, "csrrs a0, sstatus (0x100), x0 = [000100000000|00000|010|01010|1110011]" },
+	{ "csrci sstatus, 2", 0x10017073U, "csrrci x0, sstatus, 2 = [000100000000|00010|111|00000|1110011]" },
+	{ "csrrci a0, sstatus, 2", 0x10017573U, "csrrci: [000100000000|00010|111|01010|1110011]" },
+	{ "csrs sie, a0", 0x10452073U, "csrrs x0, sie (0x104), a0 = [000100000100|01010|010|00000|1110011]" },
+	{ "csrw stvec, a0", 0x10551073U, "csrrw x0, stvec (0x105), a0 = [000100000101|01010|001|00000|1110011]" },
+	{ "csrw scounteren, a0", 0x10651073U, "csrrw x0, scounteren (0x106), a0 = [000100000110|01010|001|00000|1110011]" },
+	{ "csrw senvcfg, a0", 0x10A51073U, "csrrw x0, senvcfg (0x10A), a0 = [000100001010|01010|001|00000|1110011]" },
+	{ "csrrw tp, sscratch, tp", 0x14021273U, "csrrw: sscratch (0x140) = [000101000000|00100|001|00100|1110011]" },
+	{ "csrr a0, sepc", 0x14102573U, "csrrs a0, sepc (0x141), x0 = [000101000001|00000|010|01010|1110011]" },
+	{ "csrr a0, scause", 0x14202573U, "csrrs a0, scause (0x142), x0 = [000101000010|00000|010|01010|1110011]" },
+	{ "csrr a0, stval", 0x14302573U, "csrrs a0, stval (0x143), x0 = [000101000011|00000|010|01010|1110011]" },
+	{ "csrc sip, a1", 0x1445B073U, "csrrc x0, sip (0x144), a1 = [000101000100|01011|011|00000|1110011]" },
+	{ "csrw stimecmp, a0", 0x14D51073U, "csrrw x0, stimecmp (0x14D), a0 = [000101001101|01010|001|00000|1110011]" },
+	{ "csrw satp, a0", 0x18051073U, "csrrw x0, satp (0x180), a0 = [000110000000|01010|001|00000|1110011]" },
+	{ "csrr a0, fflags", 0x00102573U, "csrrs a0, fflags (0x001), x0 = [000000000001|00000|010|01010|1110011]" },
+	{ "csrr a0, frm", 0x00202573U, "csrrs a0, frm (0x002), x0 = [000000000010|00000|010|01010|1110011]" },
+	{ "csrr a0, fcsr", 0x00302573U, "csrrs a0, fcsr (0x003), x0 = [000000000011|00000|010|01010|1110011]" },
+	{ "csrrw a0, seed, zero", 0x01501573U, "csrrw: seed (0x015) = [000000010101|00000|001|01010|1110011]" },
+	{ "frcsr a0", 0x00302573U, "frcsr rd is csrrs rd, fcsr, x0 = [000000000011|00000|010|01010|1110011]" },
+	{ "fscsr a1", 0x00359073U, "fscsr rs is csrrw x0, fcsr, rs = [000000000011|01011|001|00000|1110011]" },
+	{ "fscsr a0, a1", 0x00359573U, "fscsr rd, rs is csrrw rd, fcsr, rs = [000000000011|01011|001|01010|1110011]" },
+	{ "sret", 0x10200073U, "0001000 00010 00000 000 00000 1110011 = [0001000|00010|00000|000|00000|1110011]" },
+	{ "mret", 0x30200073U, "0011000 00010 00000 000 00000 1110011 = [0011000|00010|00000|000|00000|1110011]" },
+	{ "wfi", 0x10500073U, "0001000 00101 00000 000 00000 1110011 = [0001000|00101|00000|000|00000|1110011]" },
+	{ "sfence.vma", 0x12000073U, "0001001 rs2 rs1 000 00000 1110011 with x0, x0 = [0001001|00000|00000|000|00000|1110011]" },
+	{ "sfence.vma a0", 0x12050073U, "0001001 rs2 rs1 000 00000 1110011 with a0, x0 = [0001001|00000|01010|000|00000|1110011]" },
+	{ "sfence.vma a0, a1", 0x12B50073U, "0001001 rs2 rs1 000 00000 1110011 with a0, a1 = [0001001|01011|01010|000|00000|1110011]" },
 	{ "fence.i", 0x0000100FU, "fence.i: imm[11:0] rs1 001 rd 0001111 = [000000000000|00000|001|00000|0001111]" },
 	{ "pause", 0x0100000FU, "pause is fence w, 0 (the hint Zihintpause): fm pred succ rs1 000 rd 0001111 = [0000|0001|0000|00000|000|00000|0001111]" },
 };
@@ -1351,7 +1378,8 @@ static const char *const all_mnemonics[] = {
 	"nop", "mv", "li", "la", "lla", "neg", "not", "seqz", "snez", "blez", "bgtz", "sext.w", "j", "jr", "ret", "call", "tail",
 	"beqz", "bnez", "bgez", "bltz", "bgt", "ble", "bgtu", "bleu", "fmv.s", "fmv.d", "fneg.s", "fneg.d", "fabs.s", "fabs.d",
 	"csrrw", "csrrs", "csrrc", "csrrwi", "csrrsi", "csrrci", "fence.i", "pause",
-	"csrr", "csrw", "csrs", "csrc", "csrwi", "csrsi", "csrci", "rdtime", "rdcycle", "rdinstret"
+	"csrr", "csrw", "csrs", "csrc", "csrwi", "csrsi", "csrci", "rdtime", "rdcycle", "rdinstret",
+	"frcsr", "fscsr", "sret", "mret", "wfi", "sfence.vma"
 };
 
 /*
@@ -2945,6 +2973,24 @@ test_rv_enc_fixups(void)
 			CHECK_U64(zc_get_le((const unsigned char *)data->data.data + 16, 4), 0xFFFFFFFFUL);
 		}
 		zc_obj_free(&obj);
+
+		/* .half and .dword are .short and .quad: two bytes, and eight bytes with R_RISCV_64 for a symbol. */
+		status = assemble_text("\t.data\n\t.half 0x1234\n\t.half -1\n\t.dword sym+4\n\t.dword 0x1122334455667788\n", &obj, &diag);
+		CHECK_I64(status, 0);
+		if (status == 0) {
+			data = zc_obj_section_at(&obj, zc_obj_find_section(&obj, ".data"));
+			CHECK_U64(data->data.length, 20);
+			CHECK_U64(zc_get_le((const unsigned char *)data->data.data, 2), 0x1234U);
+			CHECK_U64(zc_get_le((const unsigned char *)data->data.data + 2, 2), 0xFFFFU);
+			CHECK_U64(data->relocs.count, 1);
+			reloc = (const struct zc_obj_reloc *)zc_vec_at(&data->relocs, 0);
+			CHECK_U64(reloc->type, ZC_R_RISCV_64);
+			CHECK_U64(reloc->offset, 4);
+			CHECK_I64(reloc->addend, 4);
+			CHECK_U64(zc_get_le((const unsigned char *)data->data.data + 12, 4), 0x55667788UL);
+			CHECK_U64(zc_get_le((const unsigned char *)data->data.data + 16, 4), 0x11223344UL);
+		}
+		zc_obj_free(&obj);
 		check_rejected("\t.hword sym");
 		check_rejected("\t.byte sym");
 		check_rejected("\t.word sym@plt");
@@ -3017,15 +3063,22 @@ test_rv_enc_atomics_fence(void)
 	/* Every row of the atomic table: lr, sc and the read-modify-writes, word and doubleword, with each combination of the ordering bits. */
 	run_vectors(atomic_vectors, sizeof(atomic_vectors) / sizeof(atomic_vectors[0]));
 
-	/* The CSR instructions, the counters' pseudo-instructions, fence.i and pause. */
+	/* The CSR instructions with the names of the CSRs, the counters' and fcsr's pseudo-instructions, the privileged instructions, fence.i and pause. */
 	run_vectors(csr_vectors, sizeof(csr_vectors) / sizeof(csr_vectors[0]));
 
-	/* The CSR number and the immediate out of their ranges, a counter's name that is not known, and a number where a register goes. */
+	/* The CSR number and the immediate out of their ranges, a CSR name that is not known, a number where a register goes, and the privileged instructions with operands they do not take. */
 	check_rejected("csrrw a0, 4096, a1");
 	check_rejected("csrrw a0, -1, a1");
 	check_rejected("csrrwi a0, time, 32");
 	check_rejected("csrrwi a0, time, -1");
-	check_rejected("csrr a0, sstatus");
+	check_rejected("csrr a0, mstatus");
+	check_rejected("csrr a0, Sstatus");
+	check_rejected("sret a0");
+	check_rejected("wfi 1");
+	check_rejected("sfence.vma a0, a1, a2");
+	check_rejected("sfence.vma 1");
+	check_rejected("frcsr");
+	check_rejected("fscsr");
 	check_rejected("csrrw a0, time, 5");
 	check_rejected("csrrw a0, a1, a2");
 	check_rejected("rdtime a0, a1");
@@ -3952,10 +4005,11 @@ check_target_hooks(void)
 	static const char *const accepted_options[] = {
 		"\t.option push\n\tnop\n", "\t.option pop\n\tnop\n", "\t.option norelax\n\tnop\n", "\t.option relax\n\tnop\n", "\t.option rvc\n\tnop\n", "\t.option norvc\n\tnop\n",
 		"\t.option pic\n\tnop\n", "\t.option nopic\n\tnop\n", "\t.option push\n\t.option norvc\n\t.option norelax\n\tnop\n\t.option pop\n",
+		"\t.option arch, +c\n\tnop\n", "\t.option push\n\t.option arch, +f, +d\n\tfrcsr t0\n\t.option pop\n",
 		"\t.attribute arch, \"rv64i2p0_m2p0_a2p0_f2p0_d2p0\"\n\tnop\n", "\t.attribute stack_align, 16\n\tnop\n", "\t.attribute\n\tnop\n"
 	};
 	static const char *const refused_options[] = {
-		"\t.option\n", "\t.option arch, +c\n", "\t.option bogus\n", "\t.option 5\n", "\t.option \"push\"\n", "\t.option Push\n"
+		"\t.option\n", "\t.option Arch, +c\n", "\t.option bogus\n", "\t.option 5\n", "\t.option \"push\"\n", "\t.option Push\n"
 	};
 	struct zc_obj obj;
 	struct zc_diag diag;
@@ -4165,7 +4219,7 @@ test_rv_every_mnemonic_has_vector(void)
 		}
 	}
 	check_count++;
-	if (sizeof(all_mnemonics) / sizeof(all_mnemonics[0]) != 175) {
+	if (sizeof(all_mnemonics) / sizeof(all_mnemonics[0]) != 181) {
 		sprintf(check_message, "the list of mnemonics has %lu names", (unsigned long)(sizeof(all_mnemonics) / sizeof(all_mnemonics[0])));
 		check_fail(__FILE__, __LINE__, check_message);
 	}

@@ -407,6 +407,11 @@ print_attrs(
 		zc_buf_puts(out, " section ");
 		print_string(symbol->section, out);
 	}
+
+	if (symbol->alias != NULL) {
+		zc_buf_puts(out, " alias ");
+		print_string(symbol->alias, out);
+	}
 }
 
 /* Prints one instruction line. */
@@ -875,6 +880,11 @@ print_asm(
 
 		zc_buf_putc(out, ' ');
 		zc_buf_putc(out, operand->letter);
+		if (operand->reg != NULL) {
+			zc_buf_putc(out, '@');
+			zc_buf_puts(out, operand->reg);
+		}
+
 		zc_buf_putc(out, '.');
 		zc_buf_puts(out, ir_type_name(operand->type));
 		zc_buf_putc(out, ' ');

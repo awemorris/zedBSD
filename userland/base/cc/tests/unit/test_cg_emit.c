@@ -142,6 +142,8 @@ emit_one(
 		cg_emit_function_end(module, number, out);
 	} else if (symbol->defined) {
 		cg_emit_data(module, number, out);
+	} else if (symbol->alias != NULL) {
+		cg_emit_alias(module, number, out);
 	} else if (symbol->weak) {
 		cg_emit_weak_reference(module, number, out);
 	}
@@ -669,6 +671,65 @@ test_arm64_type_marker(void)
 	ir_module_free(&module);
 }
 
+/* Checks that an alias is its linkage, its type and a .set of its target. */
+static void
+test_alias(void)
+{
+	struct ir_module module;
+	struct zc_diag diag;
+	struct zc_buf out;
+	struct ir_symbol *symbol;
+	uint32_t number;
+
+	/* A function alias and an object alias of the x86_64 target: global, weak with hidden visibility, and internal linkage. */
+	start_module(&module, &diag, &zc_target_x86_64);
+	add_function(&module, "target_func");
+	add_object(&module, "target_obj", 4, 4, NULL);
+	number = ir_symbol_get(&module, "alias_func", IR_SYM_FUNCTION);
+	ir_symbol_at(&module, number)->alias = "target_func";
+	zc_buf_init(&out);
+	emit_one(&module, number, &out);
+	number = ir_symbol_get(&module, "alias_obj", IR_SYM_OBJECT);
+	symbol = ir_symbol_at(&module, number);
+	symbol->alias = "target_obj";
+	symbol->weak = 1;
+	symbol->visibility = ZC_STV_HIDDEN;
+	emit_one(&module, number, &out);
+	number = ir_symbol_get(&module, "alias_local", IR_SYM_FUNCTION);
+	symbol = ir_symbol_at(&module, number);
+	symbol->alias = "target_func";
+	symbol->linkage = IR_LINK_INTERNAL;
+	emit_one(&module, number, &out);
+	zc_buf_putc(&out, 0);
+	CHECK_STR((const char *)out.data,
+		  "\t.globl alias_func\n"
+		  "\t.type alias_func, @function\n"
+		  "\t.set alias_func, target_func\n"
+		  "\t.weak alias_obj\n"
+		  "\t.hidden alias_obj\n"
+		  "\t.type alias_obj, @object\n"
+		  "\t.set alias_obj, target_obj\n"
+		  "\t.type alias_local, @function\n"
+		  "\t.set alias_local, target_func\n");
+	zc_buf_free(&out);
+	ir_module_free(&module);
+
+	/* On arm64 the type word starts with %. */
+	start_module(&module, &diag, &zc_target_arm64);
+	add_function(&module, "t");
+	number = ir_symbol_get(&module, "a", IR_SYM_FUNCTION);
+	ir_symbol_at(&module, number)->alias = "t";
+	zc_buf_init(&out);
+	emit_one(&module, number, &out);
+	zc_buf_putc(&out, 0);
+	CHECK_STR((const char *)out.data,
+		  "\t.globl a\n"
+		  "\t.type a, %function\n"
+		  "\t.set a, t\n");
+	zc_buf_free(&out);
+	ir_module_free(&module);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -687,6 +748,7 @@ main(void)
 	test_block_label();
 	test_local_label();
 	test_arm64_type_marker();
+	test_alias();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_cg_emit");

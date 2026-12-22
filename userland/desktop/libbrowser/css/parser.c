@@ -53,6 +53,7 @@ struct parser_state {
 	struct wb_vector font_faces;
 	struct wb_vector try_rules;
 	struct wb_vector keyframes;
+	struct wb_vector properties;
 	/* The @scope whose block is being read (NULL outside one). */
 	const struct css_scope *scope;
 	/* The cascade layers named so far (full names, in the order they appeared) and the one whose block is being read (0 for none). */
@@ -147,6 +148,7 @@ static int parser_supports_group(struct parser_state *state, const struct css_to
 static int parser_import(struct parser_state *state, const struct css_token *tokens, size_t count);
 static int parser_font_face(struct parser_state *state, const struct css_token *tokens, size_t count);
 static int parser_keyframes(struct parser_state *state, const struct css_token *prelude, size_t prelude_count, const struct css_token *body, size_t body_count);
+static int parser_property(struct parser_state *state, const struct css_token *prelude, size_t prelude_count, const struct css_token *body, size_t body_count, const struct css_media *media);
 static int parser_position_try(struct parser_state *state, const struct css_token *prelude, size_t prelude_count, const struct css_token *body, size_t body_count);
 static int parser_font_descriptor(struct parser_state *state, const struct css_token *name, const struct css_token *tokens, size_t count, struct css_font_face *face);
 static int parser_font_family(struct parser_state *state, const struct css_token *tokens, size_t count, struct vm_string **family);
@@ -304,6 +306,7 @@ parser_sheet_back(
 	wb_vector_init(&state.font_faces, sizeof(struct css_font_face));
 	wb_vector_init(&state.try_rules, sizeof(struct css_try_rule));
 	wb_vector_init(&state.keyframes, sizeof(struct css_keyframes_rule));
+	wb_vector_init(&state.properties, sizeof(struct css_property_rule));
 	error = parser_rules(&state, tokens, count, NULL);
 	if (error == 0)
 		error = parser_keep_imports(&state);
@@ -329,6 +332,15 @@ parser_sheet_back(
 		sheet->keyframe_count = state.keyframes.count;
 	}
 	wb_vector_release(&state.keyframes);
+	if (error == 0 && state.properties.count != 0) {
+		sheet->properties = wb_arena_alloc(&sheet->arena, state.properties.count * sizeof(struct css_property_rule));
+		if (sheet->properties == NULL)
+			error = ENOMEM;
+		else
+			memcpy(sheet->properties, state.properties.items, state.properties.count * sizeof(struct css_property_rule));
+		sheet->property_count = state.properties.count;
+	}
+	wb_vector_release(&state.properties);
 	wb_vector_release(&state.try_rules);
 	wb_vector_release(&state.layers);
 	if (error != 0) {
@@ -1309,6 +1321,7 @@ parser_at_rule(
 	int is_container;
 	int is_try;
 	int is_keyframes;
+	int is_property;
 	int holds;
 	int error;
 
@@ -1332,7 +1345,8 @@ parser_at_rule(
 	is_container = css_ident_equal(&tokens[0], "container");
 	is_try = css_ident_equal(&tokens[0], "position-try");
 	is_keyframes = css_ident_equal(&tokens[0], "keyframes") || css_ident_equal(&tokens[0], "-webkit-keyframes");
-	if (!is_media && !is_supports && !is_layer && !is_font_face && !is_scope && !is_container && !is_try && !is_keyframes)
+	is_property = css_ident_equal(&tokens[0], "property");
+	if (!is_media && !is_supports && !is_layer && !is_font_face && !is_scope && !is_container && !is_try && !is_keyframes && !is_property)
 		return 0;
 	open = 1;
 	while (open < count && tokens[open].type != CSS_TOKEN_OPEN_CURLY)
@@ -1363,6 +1377,12 @@ parser_at_rule(
 	/* An @keyframes block's keyframes, kept under its name. */
 	if (is_keyframes) {
 		error = parser_keyframes(state, tokens + 1, open - 1U, tokens + open + 1U, body_count);
+		return error;
+	}
+
+	/* An @property block's descriptors register the custom property it names (under the media list it is nested in). */
+	if (is_property) {
+		error = parser_property(state, tokens + 1, open - 1U, tokens + open + 1U, body_count, media);
 		return error;
 	}
 
@@ -3814,7 +3834,8 @@ parser_nth(
 
 /*
  * Parses a declaration block into declarations (shorthands expanded).  A keyframe's block (keyframe 1) drops the animation shorthand,
- * which a keyframe ignores: its animation-timing-function would otherwise count as the keyframe's.
+ * which a keyframe ignores: its animation-timing-function would otherwise count as the keyframe's.  It drops an !important
+ * declaration too, which CSS Animations has a keyframe ignore.
  */
 static int
 parser_declarations(
@@ -3911,6 +3932,10 @@ parser_declarations(
 				value = parser_trim(value);
 			}
 		}
+
+		/* A keyframe ignores a declaration marked !important. */
+		if (keyframe && important)
+			continue;
 
 		/* A custom property keeps its tokens; a value with var() waits for the element's custom properties. */
 		made = 0;
@@ -4778,5 +4803,302 @@ parser_data_name(
 		if (same)
 			return 1;
 	}
+	return 0;
+}
+
+/* Tells whether a dimension token's unit is one of a NULL-ended list of units. */
+static int
+parser_unit_among(
+	const struct css_token *token,
+	const char *const *units)
+{
+	size_t index;
+
+	for (index = 0; units[index] != NULL; index++) {
+		if (css_units_equal_ascii(token->text, token->length, units[index]))
+			return 1;
+	}
+	return 0;
+}
+
+static const char *const parser_length_units[] = { "px", "cm", "mm", "q", "in", "pt", "pc", "em", "rem", "ex", "rex", "ch", "rch", "cap", "rcap",
+    "ic", "ric", "lh", "rlh", "vw", "vh", "vi", "vb", "vmin", "vmax", "svw", "svh", "lvw", "lvh", "dvw", "dvh", "cqw", "cqh", "cqi", "cqb",
+    "cqmin", "cqmax", NULL };
+static const char *const parser_absolute_units[] = { "px", "cm", "mm", "q", "in", "pt", "pc", "deg", "rad", "grad", "turn", "s", "ms", "hz",
+    "khz", "dpi", "dpcm", "dppx", "x", NULL };
+static const char *const parser_angle_units[] = { "deg", "rad", "grad", "turn", NULL };
+static const char *const parser_time_units[] = { "s", "ms", NULL };
+
+/*
+ * Tells whether a value (whitespace around it allowed) is one of the kind a registered custom property's syntax takes (CSS_SYNTAX_*).
+ * A math function stands for a value of any kind, and a syntax this does not tell apart (the universal one and CSS_SYNTAX_OTHER)
+ * takes any value.
+ */
+int
+css_syntax_matches(
+	int syntax,
+	const struct css_token *tokens,
+	size_t count)
+{
+	const struct css_token *token;
+	uint32_t color;
+
+	while (count > 0 && tokens[0].type == CSS_TOKEN_WHITESPACE) {
+		tokens++;
+		count--;
+	}
+	while (count > 0 && tokens[count - 1U].type == CSS_TOKEN_WHITESPACE)
+		count--;
+	if (syntax == CSS_SYNTAX_ANY || syntax == CSS_SYNTAX_OTHER)
+		return 1;
+	if (count == 0)
+		return 0;
+	if (syntax == CSS_SYNTAX_COLOR)
+		return css_parse_color(tokens, count, &color) == 0 || tokens[0].type == CSS_TOKEN_FUNCTION;
+
+	/* The other kinds are one value, or a math function. */
+	token = &tokens[0];
+	if (token->type == CSS_TOKEN_FUNCTION)
+		return css_ident_equal(token, "calc") || css_ident_equal(token, "min") || css_ident_equal(token, "max") ||
+		    css_ident_equal(token, "clamp");
+	if (count != 1)
+		return 0;
+	switch (syntax) {
+	case CSS_SYNTAX_NUMBER:
+		return token->type == CSS_TOKEN_NUMBER;
+	case CSS_SYNTAX_INTEGER:
+		return token->type == CSS_TOKEN_NUMBER && token->integer;
+	case CSS_SYNTAX_PERCENTAGE:
+		return token->type == CSS_TOKEN_PERCENTAGE;
+	case CSS_SYNTAX_LENGTH_PERCENTAGE:
+		if (token->type == CSS_TOKEN_PERCENTAGE)
+			return 1;
+		/* FALLTHROUGH */
+	case CSS_SYNTAX_LENGTH:
+		if (token->type == CSS_TOKEN_NUMBER)
+			return token->number == 0.0;
+		return token->type == CSS_TOKEN_DIMENSION && parser_unit_among(token, parser_length_units);
+	case CSS_SYNTAX_ANGLE:
+		return token->type == CSS_TOKEN_DIMENSION && parser_unit_among(token, parser_angle_units);
+	case CSS_SYNTAX_TIME:
+		return token->type == CSS_TOKEN_DIMENSION && parser_unit_among(token, parser_time_units);
+	default:
+		return 1;
+	}
+}
+
+/* Tells whether a part of a syntax string is one of its components: a <name> with an optional + or #, or an identifier. */
+static int
+parser_syntax_component(
+	const uint16_t *text,
+	size_t length)
+{
+	size_t index;
+	uint16_t unit;
+
+	if (length == 0)
+		return 0;
+	if (text[0] == '<') {
+		if (length >= 2U && (text[length - 1U] == '+' || text[length - 1U] == '#'))
+			length--;
+		if (length < 3U || text[length - 1U] != '>')
+			return 0;
+		for (index = 1; index + 1U < length; index++) {
+			unit = text[index];
+			if (!((unit >= 'a' && unit <= 'z') || unit == '-'))
+				return 0;
+		}
+		return 1;
+	}
+	if (!((text[0] >= 'A' && text[0] <= 'Z') || (text[0] >= 'a' && text[0] <= 'z') || text[0] == '_'))
+		return 0;
+	for (index = 1; index < length; index++) {
+		unit = text[index];
+		if (!((unit >= 'A' && unit <= 'Z') || (unit >= 'a' && unit <= 'z') || (unit >= '0' && unit <= '9') || unit == '_' || unit == '-'))
+			return 0;
+	}
+	return 1;
+}
+
+/* Tells whether a string is a syntax: the universal one, or components separated by | (whitespace around them allowed). */
+static int
+parser_syntax_valid(
+	const uint16_t *text,
+	size_t length)
+{
+	size_t start;
+	size_t end;
+	size_t index;
+
+	start = 0;
+	for (index = 0; index <= length; index++) {
+		if (index != length && text[index] != '|')
+			continue;
+		end = index;
+		while (start < end && (text[start] == ' ' || text[start] == '\t' || text[start] == '\n'))
+			start++;
+		while (end > start && (text[end - 1U] == ' ' || text[end - 1U] == '\t' || text[end - 1U] == '\n'))
+			end--;
+		if (!parser_syntax_component(text + start, end - start))
+			return 0;
+		start = index + 1U;
+	}
+	return 1;
+}
+
+/* The kind of value (CSS_SYNTAX_*) a syntax descriptor's string names, or -1 for a string that is no syntax. */
+static int
+parser_syntax_kind(
+	const struct css_token *token)
+{
+	static const struct {
+		const char *name;
+		int kind;
+	} names[] = {
+		{ "<number>", CSS_SYNTAX_NUMBER }, { "<integer>", CSS_SYNTAX_INTEGER }, { "<length>", CSS_SYNTAX_LENGTH },
+		{ "<percentage>", CSS_SYNTAX_PERCENTAGE }, { "<length-percentage>", CSS_SYNTAX_LENGTH_PERCENTAGE },
+		{ "<color>", CSS_SYNTAX_COLOR }, { "<angle>", CSS_SYNTAX_ANGLE }, { "<time>", CSS_SYNTAX_TIME },
+	};
+	const uint16_t *text;
+	size_t length;
+	size_t index;
+
+	text = token->text;
+	length = token->length;
+	while (length > 0 && (text[0] == ' ' || text[0] == '\t' || text[0] == '\n')) {
+		text++;
+		length--;
+	}
+	while (length > 0 && (text[length - 1U] == ' ' || text[length - 1U] == '\t' || text[length - 1U] == '\n'))
+		length--;
+	if (length == 0)
+		return -1;
+	if (length == 1 && text[0] == '*')
+		return CSS_SYNTAX_ANY;
+	if (!parser_syntax_valid(text, length))
+		return -1;
+	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
+		if (css_units_equal_ascii(text, length, names[index].name))
+			return names[index].kind;
+	}
+	return CSS_SYNTAX_OTHER;
+}
+
+/* Tells whether a value is computationally independent: no var(), env() or attr(), and no length relative to a font or a viewport. */
+static int
+parser_value_independent(
+	const struct css_token *tokens,
+	size_t count)
+{
+	size_t index;
+
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_FUNCTION &&
+		    (css_ident_equal(&tokens[index], "var") || css_ident_equal(&tokens[index], "env") || css_ident_equal(&tokens[index], "attr")))
+			return 0;
+		if (tokens[index].type == CSS_TOKEN_DIMENSION && !parser_unit_among(&tokens[index], parser_absolute_units))
+			return 0;
+	}
+	return 1;
+}
+
+/*
+ * Reads an @property rule: the custom property it names and its syntax, inherits and initial-value descriptors.  A rule without
+ * the syntax or inherits descriptor, or without an initial value that its syntax takes and that is computationally independent
+ * (one is needed by every syntax but the universal one), registers nothing.
+ */
+static int
+parser_property(
+	struct parser_state *state,
+	const struct css_token *prelude,
+	size_t prelude_count,
+	const struct css_token *body,
+	size_t body_count,
+	const struct css_media *media)
+{
+	struct css_property_rule rule;
+	struct token_range value;
+	struct css_declaration kept;
+	const struct css_token *name;
+	size_t start;
+	size_t index;
+	size_t colon;
+	size_t at;
+	int have_syntax;
+	int have_inherits;
+	int error;
+
+	/* The name, alone in the prelude, of a custom property. */
+	name = NULL;
+	for (index = 0; index < prelude_count; index++) {
+		if (prelude[index].type == CSS_TOKEN_WHITESPACE)
+			continue;
+		if (name != NULL || prelude[index].type != CSS_TOKEN_IDENT)
+			return 0;
+		name = &prelude[index];
+	}
+	if (name == NULL || name->length < 3U || name->text[0] != '-' || name->text[1] != '-')
+		return 0;
+	memset(&rule, 0, sizeof(rule));
+	rule.media = media;
+	have_syntax = 0;
+	have_inherits = 0;
+
+	/* Each descriptor runs to a semicolon. */
+	start = 0;
+	while (start < body_count) {
+		index = start;
+		while (index < body_count && body[index].type != CSS_TOKEN_SEMICOLON)
+			index++;
+		at = start;
+		while (at < index && body[at].type == CSS_TOKEN_WHITESPACE)
+			at++;
+		colon = at + 1U;
+		while (colon < index && body[colon].type == CSS_TOKEN_WHITESPACE)
+			colon++;
+		if (at < index && body[at].type == CSS_TOKEN_IDENT && colon < index && body[colon].type == CSS_TOKEN_COLON) {
+			value.tokens = body + colon + 1U;
+			value.count = index - colon - 1U;
+			while (value.count > 0 && value.tokens[0].type == CSS_TOKEN_WHITESPACE) {
+				value.tokens++;
+				value.count--;
+			}
+			while (value.count > 0 && value.tokens[value.count - 1U].type == CSS_TOKEN_WHITESPACE)
+				value.count--;
+			if (css_ident_equal(&body[at], "syntax")) {
+				have_syntax = value.count == 1 && value.tokens[0].type == CSS_TOKEN_STRING;
+				rule.syntax = have_syntax ? parser_syntax_kind(&value.tokens[0]) : -1;
+				if (rule.syntax < 0)
+					have_syntax = 0;
+			} else if (css_ident_equal(&body[at], "inherits")) {
+				have_inherits = value.count == 1 && value.tokens[0].type == CSS_TOKEN_IDENT &&
+				    (css_ident_equal(&value.tokens[0], "true") || css_ident_equal(&value.tokens[0], "false"));
+				rule.inherits = have_inherits && css_ident_equal(&value.tokens[0], "true");
+			} else if (css_ident_equal(&body[at], "initial-value")) {
+				if (parser_keep_raw(&state->sheet->arena, value, &kept) != 0)
+					return ENOMEM;
+				rule.initial = kept.raw;
+				rule.initial_count = kept.raw_count;
+			}
+		}
+		start = index + 1U;
+	}
+
+	/* What makes the rule invalid. */
+	if (!have_syntax || !have_inherits)
+		return 0;
+	if (rule.initial_count == 0 && rule.syntax != CSS_SYNTAX_ANY)
+		return 0;
+	if (rule.initial_count != 0 && (!css_syntax_matches(rule.syntax, rule.initial, rule.initial_count) ||
+	    !parser_value_independent(rule.initial, rule.initial_count)))
+		return 0;
+
+	/* The registration. */
+	rule.name = css_atom_from_units(state->heap, name->text, name->length);
+	if (rule.name == NULL)
+		return ENOMEM;
+	error = wb_vector_push(&state->properties, &rule);
+	if (error != 0)
+		return ENOMEM;
 	return 0;
 }

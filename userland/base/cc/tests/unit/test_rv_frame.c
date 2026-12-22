@@ -561,6 +561,7 @@ test_rv_frame_variadic_save_area(void)
 	cg_func_init(&func, &arena, "variadic");
 	block = cg_block_new(&func);
 	mark = cg_slot_new(&func, 0, MARK_ALIGN);
+	func.target_flags |= RV_FUNC_SAVE_AREA;
 	for (index = 0;
 	     index < 8;
 	     index++) {
@@ -585,6 +586,22 @@ test_rv_frame_variadic_save_area(void)
 	next = expect_epilogue_tail(__LINE__, block, next, 80);
 	expect_count(__LINE__, block, next);
 	expect_i64(__LINE__, "mark offset", cg_slot_at(&func, mark)->offset, -64);
+	expect_i64(__LINE__, "ra offset", rv_saved_ra_offset(&func), -72);
+
+	cg_func_free(&func);
+
+	/* A slot like the mark in a function without the save area is an empty slot: the frame is the pair alone and ra is at s0 - 8. */
+	cg_func_init(&func, &arena, "mark alone");
+	block = cg_block_new(&func);
+	cg_slot_new(&func, 0, MARK_ALIGN);
+	add_return(block);
+
+	rv_finish_frame(&func);
+
+	next = expect_prologue_head(__LINE__, block, 0, 16);
+	next = expect_epilogue_tail(__LINE__, block, next, 16);
+	expect_count(__LINE__, block, next);
+	expect_i64(__LINE__, "ra offset", rv_saved_ra_offset(&func), -8);
 
 	cg_func_free(&func);
 
@@ -592,6 +609,7 @@ test_rv_frame_variadic_save_area(void)
 	cg_func_init(&func, &arena, "variadic saved");
 	block = cg_block_new(&func);
 	mark = cg_slot_new(&func, 0, MARK_ALIGN);
+	func.target_flags |= RV_FUNC_SAVE_AREA;
 	inst = cg_append(block, RV_SD, 2, NULL);
 	inst->op[0] = cg_opd_slot(mark, 0, 8);
 	inst->op[1] = cg_opd_reg(RV_X10, 8);

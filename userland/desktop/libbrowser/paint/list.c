@@ -129,6 +129,10 @@
 #define LIST_FIELD_COLOR	0xffffffffU
 #define LIST_CHECKED_COLOR	0xff0075ffU
 #define LIST_PLACEHOLDER_COLOR	0xff757575U
+#define LIST_ROW_CHOSEN_COLOR	0xffc8c8c8U
+#define LIST_ROW_CHOSEN_TEXT	0xff323232U
+#define LIST_ROW_DISABLED_TEXT	0xff6d6d6dU
+#define LIST_ROW_GROUP_WEIGHT	700
 
 /* The character a password field shows for each of its characters. */
 #define LIST_PASSWORD_BULLET	0x2022U
@@ -428,6 +432,7 @@ static void list_control_text(struct list_walk *walk, const struct layout_box *b
 static int list_control_shown(const struct layout_box *box, struct dom_element *element, const struct dom_control *control, struct layout_shown *shown, uint32_t *color);
 static int list_caret_offset(struct list_walk *walk, const struct text_font *font, const struct layout_box *box, struct dom_element *element, struct dom_control *control, const struct layout_shown *shown, layout_unit *offset);
 static void list_textarea(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font, layout_unit line, layout_unit ascent);
+static void list_list_box(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font);
 static void list_select(struct list_walk *walk, const struct layout_box *box, struct dom_element *element, const struct list_area *content, const struct text_font *font, layout_unit line, layout_unit ascent);
 static void list_control_record(struct list_walk *walk, const struct layout_box *box, struct dom_control *control, const struct list_area *content, const struct text_font *font, layout_unit text_x, layout_unit caret_x, layout_unit line_top, layout_unit ascent);
 static int list_composing(const struct layout_box *box, const struct dom_control *control);
@@ -6292,6 +6297,12 @@ list_select(
 	int step;
 	int error;
 
+	/* A select of more than one row is a list box. */
+	if (dom_select_list_rows(element) > 0) {
+		list_list_box(walk, box, element, content, font);
+		return;
+	}
+
 	/* The chosen option's label, if there is an option. */
 	wb_units_init(&label);
 	option = dom_select_chosen(element);
@@ -6345,6 +6356,97 @@ list_select(
 			row,
 			box->style->color);
 	}
+}
+
+/*
+ * Draws a list box: a row for each option and optgroup from the top of the
+ * content box, each label after two pixels (an option in an optgroup after
+ * twenty), a chosen option's row shaded, clipped to the content box less
+ * the room kept for the scroll bar at its right.  A scroll bar is not drawn.
+ */
+static void
+list_list_box(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	struct dom_element *element,
+	const struct list_area *content,
+	const struct text_font *font)
+{
+	struct dom_node *row;
+	struct dom_element *option;
+	struct wb_units label;
+	struct layout_shown shown;
+	struct list_area inner;
+	struct text_font bold;
+	struct text_metrics metrics;
+	const struct text_font *used;
+	layout_unit height;
+	layout_unit top;
+	layout_unit line;
+	layout_unit indent;
+	uint32_t color;
+	int monospace;
+	int disabled;
+	int nested;
+	int error;
+
+	/* A row's height, and the line a label is set in within it. */
+	error = layout_control_list_row(walk->text, box->style, &height);
+	if (error == 0)
+		error = text_font_metrics(walk->text, font, &metrics);
+	if (error != 0) {
+		walk->error = error;
+		return;
+	}
+	line = height - layout_from_px(box->style->zoom_eff);
+
+	/* An optgroup's label is bold. */
+	monospace = 0;
+	if (box->style->generic_family == CSS_FAMILY_MONOSPACE)
+		monospace = 1;
+	text_select_font(walk->text, monospace, box->style->font_size, LIST_ROW_GROUP_WEIGHT, &bold);
+	layout_font_language(box->style, &bold);
+
+	/* The rows are drawn inside the content box less the room of the scroll bar. */
+	inner = *content;
+	inner.width = content->width - layout_from_px((float)LAYOUT_LIST_SCROLLBAR * box->style->zoom_eff);
+	if (inner.width < 0)
+		inner.width = 0;
+	list_clip_rect(walk, &inner);
+	top = content->y;
+	wb_units_init(&label);
+	layout_shown_init(&shown);
+	disabled = dom_element_disabled(element);
+	for (row = dom_select_row_next(&element->node, NULL, &nested); row != NULL && top < content->y + content->height && error == 0;
+	    row = dom_select_row_next(&element->node, row, &nested)) {
+		color = box->style->color;
+		used = font;
+		if (dom_element_is(row, DOM_NS_HTML, DOM_TAG_OPTION)) {
+			option = (struct dom_element *)row;
+			error = dom_option_text(option, &label);
+			if (option->option_selected) {
+				list_rect(walk, inner.x, top, inner.width, height, LIST_ROW_CHOSEN_COLOR);
+				color = LIST_ROW_CHOSEN_TEXT;
+			}
+			if (disabled || dom_element_disabled(option))
+				color = LIST_ROW_DISABLED_TEXT;
+		} else {
+			error = dom_optgroup_label((struct dom_element *)row, &label);
+			used = &bold;
+		}
+		if (error == 0)
+			error = layout_shown_transform(box->style->text_transform, label.data, label.length, &shown);
+		indent = layout_from_px((float)(nested ? LAYOUT_LIST_NESTED : LAYOUT_LIST_START) * box->style->zoom_eff);
+		if (error == 0)
+			list_text_run(walk, used, color, shown.text.data, shown.text.length, inner.x + indent,
+			    top + layout_leading_above(line - (layout_unit)(metrics.ascent + metrics.descent) * LAYOUT_UNIT) + (layout_unit)metrics.ascent * LAYOUT_UNIT);
+		top += height;
+	}
+	layout_shown_release(&shown);
+	wb_units_release(&label);
+	list_unclip(walk);
+	if (error != 0)
+		walk->error = error;
 }
 
 /*

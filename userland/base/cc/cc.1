@@ -1028,6 +1028,22 @@ is binary64 already).
 .B \-mno-relax
 Accepted for every target, with no effect.
 .TP
+.BI \-mcmodel= model
+The code reaches every symbol relative to the program counter or through the
+GOT, and makes no absolute 32-bit address, so the models it already satisfies
+are accepted with no effect:
+.B small
+and
+.B kernel
+on x86_64,
+.B small
+on arm64, and
+.B medany
+(or its newer name
+.BR medium )
+on riscv64.
+Any other model is an error.
+.TP
 .B \-mtls-dialect=trad
 Accepted on riscv64, whose code reaches thread-local storage only by the
 traditional sequences; an error on the other targets.

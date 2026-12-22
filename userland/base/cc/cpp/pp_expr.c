@@ -204,7 +204,8 @@ static const char *const gnu_attributes[] = {
 	"noclone",
 	"no_stack_protector",
 	"constructor",
-	"destructor"
+	"destructor",
+	"alias"
 };
 
 /*

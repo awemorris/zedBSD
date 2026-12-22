@@ -964,6 +964,32 @@ struct css_keyframes_rule {
 	size_t frame_count;
 };
 
+/* The kinds of value the syntax of a registered custom property takes (an @property rule's syntax descriptor). */
+#define CSS_SYNTAX_ANY			0	/* the universal syntax, * */
+#define CSS_SYNTAX_NUMBER		1
+#define CSS_SYNTAX_INTEGER		2
+#define CSS_SYNTAX_LENGTH		3
+#define CSS_SYNTAX_PERCENTAGE		4
+#define CSS_SYNTAX_LENGTH_PERCENTAGE	5
+#define CSS_SYNTAX_COLOR		6
+#define CSS_SYNTAX_ANGLE		7
+#define CSS_SYNTAX_TIME			8
+#define CSS_SYNTAX_OTHER		9	/* any other valid syntax: its values are taken as written and do not mix */
+
+/*
+ * An @property rule: the custom property it registers (an atom), the kind of value its syntax takes (CSS_SYNTAX_*), whether
+ * it inherits, its initial value (tokens in the sheet's arena; none for the universal syntax without one) and the media list
+ * of the @media it is nested in (NULL: none).
+ */
+struct css_property_rule {
+	struct vm_string *name;
+	int syntax;
+	int inherits;
+	const struct css_token *initial;
+	size_t initial_count;
+	const struct css_media *media;
+};
+
 /* What the selectors of a sheet look at (found once, when the sheet is indexed), which decides what a change of an attribute or a state can restyle. */
 #define CASCADE_FEATURE_HAS		0x1U
 #define CASCADE_FEATURE_SIBLING		0x2U
@@ -1089,6 +1115,8 @@ struct css_sheet {
 	size_t try_rule_count;
 	struct css_keyframes_rule *keyframes;
 	size_t keyframe_count;
+	struct css_property_rule *properties;
+	size_t property_count;
 	struct css_rule_index index;
 	int origin;
 	/*
@@ -1178,6 +1206,7 @@ int css_property_first_longhand(int property);
 int css_parse_value(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_token *name, struct css_declaration *out, size_t *out_count, size_t out_capacity);
 int css_parse_property(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);
 int css_parse_color(const struct css_token *tokens, size_t count, uint32_t *color);
+int css_syntax_matches(int syntax, const struct css_token *tokens, size_t count);
 int css_gradient_function(const struct css_token *token);
 int css_gradient_parse(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_gradient **gradient);
 int css_parse_value_as(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);

@@ -941,7 +941,8 @@ inline_cut_text(
 	letter = layout_letter_spacing(box->style);
 	word = layout_word_spacing(box->style);
 	preserve = 0;
-	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP)
+	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP ||
+	    box->style->white_space == CSS_WHITE_SPACE_BREAK_SPACES)
 		preserve = 1;
 	wrap_lines = 1;
 	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_NOWRAP)
@@ -1923,8 +1924,10 @@ inline_store_take(
 		return NULL;
 	rounded = (size + LAYOUT_STORE_ALIGN - 1U) & ~(size_t)(LAYOUT_STORE_ALIGN - 1U);
 
-	/* Takes a larger store when this one has no room. */
+	/* A block made again first takes the store of the block it stands for in the previous tree; a larger one when it has no room. */
 	store = &box->line_store;
+	if (store->base == NULL)
+		layout_reuse_store(tree, box);
 	if (store->base == NULL || store->capacity - store->used < rounded) {
 		capacity = store->capacity * 2U;
 		if (capacity < rounded)

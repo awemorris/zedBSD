@@ -53,6 +53,7 @@ enum attribute_kind {
 	ATTRIBUTE_WEAK,
 	ATTRIBUTE_VISIBILITY,
 	ATTRIBUTE_SECTION,
+	ATTRIBUTE_ALIAS,
 	ATTRIBUTE_USED,
 	ATTRIBUTE_NORETURN,
 	ATTRIBUTE_UNUSED,
@@ -126,7 +127,7 @@ static const struct attribute_entry attribute_table[] = {
 	{ "noclone", ATTRIBUTE_IGNORED },
 	{ "no_stack_protector", ATTRIBUTE_IGNORED },
 	{ "fallthrough", ATTRIBUTE_IGNORED },
-	{ "alias", ATTRIBUTE_UNSUPPORTED },
+	{ "alias", ATTRIBUTE_ALIAS },
 	{ "constructor", ATTRIBUTE_CONSTRUCTOR },
 	{ "destructor", ATTRIBUTE_DESTRUCTOR },
 	{ "cleanup", ATTRIBUTE_UNSUPPORTED },
@@ -496,6 +497,7 @@ static void apply_call_conv(struct fe_ctx *ctx, const struct zc_loc *loc, const 
 static void apply_priority(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, int *has_priority, unsigned *priority);
 static void apply_visibility(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
 static void apply_section(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
+static void apply_alias(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
 static void apply_deprecated(struct fe_ctx *ctx, const char *name, struct fe_attrs *attrs);
 static int is_failed_operand(const struct fe_ctx *ctx, const struct fe_expr *expr);
 static int type_arguments(struct fe_ctx *ctx, struct fe_expr *call, int as_values);
@@ -678,6 +680,10 @@ fe_builtin_apply_symbol_attrs(
 	/* The section is where the object or function is placed. */
 	if (attrs->section != NULL)
 		symbol->attrs.section = attrs->section;
+
+	/* An alias stays one. */
+	if (attrs->alias != NULL)
+		symbol->attrs.alias = attrs->alias;
 
 	/* A used symbol is kept even when nothing refers to it. */
 	if (attrs->used != 0)
@@ -1592,6 +1598,10 @@ fe_builtin_parse_named_attribute(
 		apply_section(ctx, &loc, name, attrs);
 		break;
 
+	case ATTRIBUTE_ALIAS:
+		apply_alias(ctx, &loc, name, attrs);
+		break;
+
 	case ATTRIBUTE_USED:
 		attrs->used = 1;
 		skip_attribute_arguments(ctx);
@@ -1842,6 +1852,34 @@ apply_section(
 
 	/* The object or function is placed in that section. */
 	attrs->section = text;
+}
+
+/*
+ * Reads alias("name") and sets the symbol the declaration is another name of.
+ */
+static void
+apply_alias(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc,
+	const char *name,
+	struct fe_attrs *attrs)
+{
+	const char *text;
+	int status;
+
+	/* Reads the string that names the target. */
+	status = attribute_string_argument(ctx, name, &text);
+	if (status != 0)
+		return;
+
+	/* An empty name is no symbol. */
+	if (text[0] == '\0') {
+		zc_error(ctx->diag, loc, "the alias target is empty");
+		return;
+	}
+
+	/* Succeeded: the declaration names the symbol of that name. */
+	attrs->alias = text;
 }
 
 /*

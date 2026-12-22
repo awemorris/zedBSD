@@ -175,6 +175,8 @@ struct i386_asm_inst {
 	const char *mnemonic;		/* exactly as written, e.g. "movl", "jae" */
 	int lock;			/* "lock" written before the mnemonic */
 	unsigned rep;			/* a repeat prefix written before the mnemonic: 0, 0xF3 (rep, repe, repz) or 0xF2 (repne, repnz) */
+	unsigned operand_bits;		/* the operand size data16 or data32 written before the mnemonic sets: 16 or 32; 0 when none */
+	unsigned address_bits;		/* the address size addr16 or addr32 written before the mnemonic sets: 16 or 32; 0 when none */
 	unsigned code_bits;		/* the mode the instruction is written in: 16 or 32; 0 is 32 */
 	int gcc16;			/* code_bits is 16 and a bare call, ret and the like are 32-bit (the mode of .code16gcc) */
 	int relax_short;		/* an immediate that may end up a constant of a signed byte is written in the short form; 0, the wide form (the assembler's relax request decides) */
