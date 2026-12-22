@@ -1264,8 +1264,117 @@ int page_svg_has_references(const struct dom_element *svg);
 int page_svg_clip_shape(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom, struct layout_clip_shape *out);
 int page_svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int width, int height, const struct page_svg_paint *paint);
 
+/* The most shapes, points and nested clips a recorded picture holds (more: it is not recorded). */
+#define PAGE_SVG_SHAPES_MAX	256
+#define PAGE_SVG_POINTS_MAX	65536
+#define PAGE_SVG_SHAPE_CLIPS	8
+
+/* The most shapes, their pixels' extents not overlapping, an opacity is folded into (more: it is not recorded). */
+#define PAGE_SVG_FOLD_MAX	16
+
+/* The most pixels the masks of a picture's shapes cover together: a multiple of the picture's area, and at most (more: it is not recorded). */
+#define PAGE_SVG_MASK_AREA_FACTOR	2
+#define PAGE_SVG_MASK_AREA_MAX	1048576
+
+/*
+ * An outline in the pixels of a recorded picture (its top left the
+ * origin): point_count points (x, y pairs), its subpaths starting at the
+ * starts (subpath_count of them, the first 0), each closed back to its
+ * first point; filled by the nonzero rule, or the even-odd one.
+ */
+struct page_svg_outline {
+	const float *points;
+	const uint32_t *starts;
+	uint32_t point_count;
+	uint32_t subpath_count;
+	int evenodd;
+};
+
+/* A part of a clip: an outline that covers with an alpha (a clip path's shape, or a viewport's rectangle). */
+struct page_svg_part {
+	struct page_svg_outline outline;
+	float alpha;
+};
+
+/*
+ * A clip: the parts from first (count of them, at least 1), together
+ * covering a pixel as they would composited "over" one another, and the
+ * hash of their outlines and alphas.
+ */
+struct page_svg_clip {
+	uint32_t first;
+	uint32_t count;
+	uint64_t key;
+};
+
+/*
+ * A shape of a recorded picture, painted in order: its outline; its color
+ * (0xAARRGGBB, straight, the fill or stroke opacity and the opacities
+ * folded into the alpha); the clips it is drawn through, the innermost
+ * first; the pixels it may cover, [left, right) by [top, bottom), inside
+ * the picture and its clips; and the hash of its outline, rule, extent and
+ * clips (not of its color).
+ */
+struct page_svg_shape {
+	struct page_svg_outline outline;
+	uint32_t color;
+	int clips[PAGE_SVG_SHAPE_CLIPS];
+	int clip_count;
+	int left;
+	int top;
+	int right;
+	int bottom;
+	uint64_t key;
+};
+
+/*
+ * An inline svg recorded at a pixel size: its shapes, which painted in
+ * order with their coverage (page_svg_coverage) times their color make
+ * the picture page_svg_render draws at that size (but for the rounding of
+ * the coverage to 8 bits and the pixels on the edge of a clip where two
+ * shapes overlap).  Counted: page_svg_record gives it with one reference.
+ */
+struct page_svg_picture {
+	unsigned refs;
+	int width;
+	int height;
+	const struct page_svg_shape *shapes;
+	size_t shape_count;
+	const struct page_svg_clip *clips;
+	size_t clip_count;
+	const struct page_svg_part *parts;
+	size_t part_count;
+	/* The storage the outlines point into. */
+	float *points;
+	uint32_t *starts;
+};
+
 /* The size an inline svg is drawn at when laid out at none (page_svg_render's with width and height 0), with no pixels. */
 int page_svg_measure(const struct dom_element *svg, const struct page_svg_paint *paint, struct img_bitmap *bitmap);
+
+/*
+ * Records an inline svg at the size it is laid out at (as page_svg_render
+ * draws it at that width and height) as shapes for the GPU.
+ *
+ * Returns 0 and the picture, ENOTSUP for one that cannot be recorded (a
+ * gradient, pattern or image paint, an opacity over shapes that overlap,
+ * a clip in a clip path, or more than the limits; it is to be drawn by
+ * page_svg_render), EINVAL for an svg with no area, or ENOMEM.
+ */
+int page_svg_record(const struct dom_element *svg, int width, int height, const struct page_svg_paint *paint,
+    struct page_svg_picture **picture);
+
+/*
+ * Makes the coverage of a picture's shape: a bitmap of its extent
+ * (right - left by bottom - top) whose pixels are 0x00ffffff with the
+ * coverage, its clips' included, in the alpha (the same scan
+ * page_svg_render fills with).  Returns 0, or ENOMEM.
+ */
+int page_svg_coverage(const struct page_svg_picture *picture, const struct page_svg_shape *shape, struct img_bitmap *mask);
+
+/* Takes one more reference to a picture, and lets one go (the last frees it). */
+void page_svg_picture_retain(struct page_svg_picture *picture);
+void page_svg_picture_release(struct page_svg_picture *picture);
 const struct dom_element *page_svg_hit(const struct dom_element *svg, const struct page_svg_paint *paint, int width, int height, float x, float y);
 struct dom_node *page_hit_svg(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
 struct dom_node *page_hit_target(struct page *page, int x, int y);
