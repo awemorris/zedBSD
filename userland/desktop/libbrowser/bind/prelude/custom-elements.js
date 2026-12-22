@@ -114,8 +114,12 @@
       for (i = 0; i < list.length; i++) visit(list[i]);
     }
     function upgradeTree(root) { walk(root, function (e) { if (byName.has(e.localName)) upgrade(e); }); }
-    function connectedTree(root) { walk(root, function (e) { if (!e._ce && byName.has(e.localName)) upgrade(e); if (e._ce) { touched.push(e); if (e.isConnected) connect(e); } }); }
-    function disconnectedTree(root) { walk(root, function (e) { if (e._ce) { touched.push(e); disconnect(e); } }); }
+    // Whether an element is built by one of this registry's definitions (an element of another window's registry may come by too).
+    function ours(e) { return !!e._ce && !!WEAK_MAP_GET(CE_PRIVATE, e._ce); }
+    // Only the elements of this document are upgraded: one with no browsing context (createHTMLDocument, DOMParser) or another
+    // window's has no definitions of this registry, though a built element moved into it still hears of its connection.
+    function connectedTree(root) { var mine = root.ownerDocument === document; walk(root, function (e) { if (mine && !e._ce && byName.has(e.localName)) upgrade(e); if (ours(e)) { touched.push(e); if (e.isConnected) connect(e); } }); }
+    function disconnectedTree(root) { walk(root, function (e) { if (ours(e)) { touched.push(e); disconnect(e); } }); }
     function handle(records) {
       var i, j, r, n, e;
       touched = [];
@@ -127,10 +131,11 @@
             callback(n, 'attributeChangedCallback', [r.attributeName, r.oldValue, r.attributeNamespace === null ? REFLECT_APPLY(getAttribute, n, [r.attributeName]) : REFLECT_APPLY(getAttributeNS, n, [r.attributeNamespace, r.attributeName]), r.attributeNamespace]);
           continue;
         }
-        // A built custom element that changed documents (the old one, then the new one).
+        // A built custom element that changed documents (the old one, then the new one).  The new document is watched from then
+        // on, so a later move or removal in it is heard of.
         if (r.type === 'adopted') {
           n = r.target;
-          if (n._ce) { callback(n, 'adoptedCallback', [r.previousSibling, r.nextSibling]); touched.push(n); }
+          if (ours(n)) { watch(r.nextSibling); callback(n, 'adoptedCallback', [r.previousSibling, r.nextSibling]); touched.push(n); }
           continue;
         }
         for (j = 0; j < r.removedNodes.length; j++) if (r.removedNodes[j].nodeType === 1) disconnectedTree(r.removedNodes[j]);
