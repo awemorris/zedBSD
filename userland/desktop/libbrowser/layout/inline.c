@@ -191,6 +191,7 @@ static int inline_breaks_all(const struct layout_tree *tree, const struct inline
 static int inline_is_wbr(const struct layout_box *box);
 static int inline_build_lines(struct layout_tree *tree, struct layout_box *box, struct inline_piece *pieces, size_t count, int clones);
 static int inline_finish_line(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t start, size_t end, const struct inline_bidi_context *bidi, layout_unit *cursor, struct wb_vector *lines, int first_line, layout_unit line_left, layout_unit line_width, int clones, int wrapped);
+static int inline_justify_gap(const struct inline_piece *pieces, size_t index, size_t end);
 static int inline_finish_pieces(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t start, size_t end, const struct inline_bidi_context *bidi, size_t bidi_start, size_t bidi_end, layout_unit *cursor, struct wb_vector *lines, int first_line, layout_unit line_left, layout_unit line_width, int wrapped);
 static int inline_place_floats(struct layout_tree *tree, struct layout_box *content, struct layout_box *box, int depth, layout_unit *floor);
 static void inline_room(struct layout_tree *tree, struct layout_box *box, layout_unit cursor, layout_unit band, int first, layout_unit *left, layout_unit *width, layout_unit *room);
@@ -2166,12 +2167,61 @@ inline_finish_line(
 }
 
 /*
+ * Tells whether a justified line grows after a piece: after a space, and
+ * after a piece whose last character or whose next piece's first character
+ * (past the edges of inline boxes) is CJK.  The line's last piece does not
+ * grow, nor does the gap before a space (the space grows) or after one.
+ */
+static int
+inline_justify_gap(
+	const struct inline_piece *pieces,
+	size_t index,
+	size_t end)
+{
+	const uint16_t *text;
+	uint32_t code_point;
+	size_t length;
+	size_t next;
+
+	/* A space grows; an edge and a forced break do not. */
+	if (pieces[index].space)
+		return 1;
+	if (pieces[index].edge != 0 || pieces[index].forced_break)
+		return 0;
+
+	/* The next piece on the line past the edges, if any. */
+	for (next = index + 1U; next < end; next++) {
+		if (pieces[next].edge == 0 && !pieces[next].forced_break)
+			break;
+	}
+	if (next == end)
+		return 0;
+
+	/* The piece's last character (an atomic piece has none). */
+	text = pieces[index].text;
+	length = pieces[index].length;
+	if (text != NULL && length != 0) {
+		code_point = text[length - 1U];
+		if (length >= 2U && code_point >= 0xdc00U && code_point <= 0xdfffU && text[length - 2U] >= 0xd800U && text[length - 2U] <= 0xdbffU)
+			wb_utf16_decode(text + length - 2U, 2U, &code_point);
+		if (text_justifies_beside(code_point))
+			return 1;
+	}
+
+	/* The next piece's first character. */
+	if (pieces[next].space || pieces[next].text == NULL || pieces[next].length == 0)
+		return 0;
+	wb_utf16_decode(pieces[next].text, pieces[next].length, &code_point);
+	return text_justifies_beside(code_point);
+}
+
+/*
  * Makes one line of pieces [start, end): its fragments, their vertical
  * alignment, the line's height, baseline and horizontal alignment, and
  * the places of the inline blocks on it.  bidi_start and bidi_end are where the
  * line's own pieces stand in the block's, for the bidirectional context.
  * A wrapped line of a justified block spreads the room it leaves over its
- * spaces.
+ * spaces and the gaps beside its CJK characters.
  */
 static int
 inline_finish_pieces(
@@ -2206,7 +2256,7 @@ inline_finish_pieces(
 	size_t piece_count;
 	size_t index;
 	size_t at;
-	size_t spaces;
+	size_t gaps;
 	layout_unit share;
 	layout_unit grow;
 	layout_unit shift;
@@ -2390,25 +2440,26 @@ inline_finish_pieces(
 	}
 
 	/*
-	 * A wrapped line of a justified block fills its room: the spaces between its words share what is left, the first
-	 * ones a unit more where it does not divide evenly, and what follows each space moves along by its growth.
+	 * A wrapped line of a justified block fills its room: its spaces and the gaps beside its CJK characters share what
+	 * is left, the first ones a unit more where it does not divide evenly, and what follows each moves along by its
+	 * growth.
 	 */
-	spaces = 0;
-	for (index = start; index < end; index++) {
-		if (pieces[index].space)
-			spaces++;
+	gaps = 0;
+	if (wrapped && box->style->text_align == CSS_TEXT_ALIGN_JUSTIFY && !box->vertical_inline && line_width > x) {
+		for (index = start; index < end; index++)
+			gaps += (size_t)inline_justify_gap(pieces, index, end);
 	}
-	if (wrapped && box->style->text_align == CSS_TEXT_ALIGN_JUSTIFY && !box->vertical_inline && spaces != 0 && line_width > x) {
+	if (gaps != 0) {
 		room = line_width - x;
-		share = room / (layout_unit)spaces;
-		room -= share * (layout_unit)spaces;
+		share = room / (layout_unit)gaps;
+		room -= share * (layout_unit)gaps;
 		shift = 0;
 		at = 0;
 		for (index = start; index < end && at < piece_count; index++) {
 			if (pieces[index].forced_break)
 				continue;
 			line.fragments[at].x += shift;
-			if (pieces[index].space) {
+			if (inline_justify_gap(pieces, index, end)) {
 				grow = share;
 				if (room > 0) {
 					grow++;

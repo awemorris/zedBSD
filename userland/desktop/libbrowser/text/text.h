@@ -325,6 +325,7 @@ int text_is_space(uint32_t code_point);
 int text_break_between(uint32_t before, uint32_t after);
 int text_break_keep_all(uint32_t before, uint32_t after);
 int text_break_letters(uint32_t before, uint32_t after);
+int text_justifies_beside(uint32_t code_point);
 
 /*
  * A walk over a text's grapheme clusters (Unicode's extended grapheme
