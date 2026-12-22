@@ -858,12 +858,19 @@ struct css_scope {
 	const struct css_scope *parent;
 };
 
+/* How many names of a selector's ancestor compounds its index entry keeps for the cascade's ancestor filter. */
+#define CSS_INDEX_ANCESTORS 4
+
 /*
- * One selector of the rule index: the rule and which of its selectors.
+ * One selector of the rule index: the rule and which of its selectors, and
+ * the hashes (css_index_name_hash) of up to CSS_INDEX_ANCESTORS ids,
+ * classes and types its compounds ask of the element's ancestors (0 ends
+ * them; none when the selector may reach anything but the ancestors).
  */
 struct css_index_entry {
 	uint32_t rule;
 	uint32_t selector;
+	uint32_t ancestors[CSS_INDEX_ANCESTORS];
 };
 
 /*
@@ -1122,6 +1129,7 @@ int css_units_equal_ascii(const uint16_t *units, size_t length, const char *asci
 /* The rule index (index.c). */
 int css_index_build(struct css_sheet *sheet);
 const struct css_index_bucket *css_index_find(const struct css_index_table *table, const struct vm_string *key);
+uint32_t css_index_name_hash(const struct vm_string *name);
 
 /* Media queries (media.c). */
 int css_media_parse(struct wb_arena *arena, const struct css_token *tokens, size_t count, const struct css_media *parent, struct css_media **media);

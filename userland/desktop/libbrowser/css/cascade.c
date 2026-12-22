@@ -153,6 +153,16 @@ struct cascade_kept {
 	uint64_t hash;
 };
 
+/* How many places the memo of custom property lookups has (a power of two). */
+#define CASCADE_CUSTOM_MEMO 2048U
+
+/* One place of the memo of custom property lookups: a list of the engine's, a name (an atom), and the list's first node of the name (list NULL: the place is free). */
+struct cascade_custom_memo {
+	const struct css_custom *list;
+	const struct vm_string *name;
+	const struct css_custom *node;
+};
+
 /* One place of the engine's table of custom property nodes: the node (NULL: the place is free) and its hash. */
 struct cascade_custom_slot {
 	const struct css_custom *node;
@@ -185,6 +195,19 @@ struct cascade_has_slot {
 
 /* How many siblings one child that came in or went out marks one by one before its parent is marked instead (marking it restyles everything below it). */
 #define CASCADE_CHILDREN_MARKS 64U
+
+/* How many runs of candidates the cascade merges (a list of more is sorted). */
+#define CASCADE_MERGE_RUNS 16
+
+/* The counters of the ancestor filter: 2 to the CASCADE_FILTER_BITS, each found by CASCADE_FILTER_BITS bits of a name's hash. */
+#define CASCADE_FILTER_BITS 12
+#define CASCADE_FILTER_SIZE (1U << CASCADE_FILTER_BITS)
+
+/* An ancestor the filter holds: the element, and where the run of filter_hashes its names added starts (the run ends where the next ancestor's starts). */
+struct cascade_ancestor {
+	struct dom_element *element;
+	size_t first;
+};
 
 struct css_engine {
 	struct vm_heap *heap;
@@ -226,7 +249,22 @@ struct css_engine {
 	int scripting;
 	struct wb_vector class_keys;
 	struct wb_vector candidates;
+	/* The candidates in rule order (cascade_merge_runs). */
+	struct wb_vector merged;
 	struct wb_units word;
+	/*
+	 * The ancestor filter (cascade_filter_sync): CASCADE_FILTER_SIZE counters (NULL before the first use), two for
+	 * each id, class and type of the ancestors of the element last styled, which are filter_stack (struct
+	 * cascade_ancestor, the root's first) with their hashes in filter_hashes.  They hold for filter_document at
+	 * filter_generation; filter_on is set while they are the ancestors of the element being styled.
+	 */
+	uint8_t *filter;
+	struct wb_vector filter_stack;
+	struct wb_vector filter_hashes;
+	struct wb_vector filter_chain;
+	const struct dom_document *filter_document;
+	uint32_t filter_generation;
+	int filter_on;
 	/*
 	 * The walks of the changes of a class or an id since the style pass last took the marks (cascade_name_walks): the
 	 * document and its style_taken they began at (name_pass_known 0: none yet), how many more elements they may look at, and
@@ -298,6 +336,8 @@ struct css_engine {
 	struct cascade_custom_slot *custom_slots;
 	size_t custom_capacity;
 	size_t custom_count;
+	/* The memo of the names looked up in those lists (cascade_custom_cached; NULL before the first). */
+	struct cascade_custom_memo *custom_memo;
 	/* Told of an element whose style came out different from the one kept (or that had none kept): the layout must be made again for it. */
 	void (*changed)(void *context, struct dom_element *element);
 	void *changed_context;
@@ -517,6 +557,15 @@ static int cascade_hint_svg_length(struct wb_units *units, const char *property,
 static int cascade_hint_equal(const struct vm_string *value, const char *keyword);
 static int cascade_hint_keywords(struct wb_units *units, const struct vm_string *value, const struct cascade_hint_keyword *keywords);
 static int cascade_element_keys(struct css_engine *engine, struct dom_element *element, struct vm_string **id, struct vm_string **type);
+static int cascade_name_atoms(struct css_engine *engine, struct dom_element *element, struct vm_string **id, struct vm_string **type);
+static void cascade_filter_sync(struct css_engine *engine, struct dom_element *element);
+static struct dom_element *cascade_filter_parent(const struct dom_element *element);
+static int cascade_filter_push(struct css_engine *engine, struct dom_element *element);
+static int cascade_filter_add(struct css_engine *engine, const struct vm_string *name);
+static void cascade_filter_pop(struct css_engine *engine, size_t count);
+static int cascade_filter_passes(const struct css_engine *engine, const struct css_index_entry *entry);
+static int cascade_merge_runs(struct css_engine *engine, const struct css_index_entry **list, size_t *count);
+static uint64_t cascade_entry_key(const struct css_index_entry *entry);
 static int cascade_add_bucket(struct css_engine *engine, const struct css_rule_index *index, const struct css_index_bucket *bucket);
 static int cascade_collect_sheet(struct css_engine *engine, struct dom_element *element, const struct css_sheet *sheet, uint64_t sheet_number, struct vm_string *id, struct vm_string *type, struct wb_vector *matches);
 static int cascade_entry_compare(const void *left, const void *right);
@@ -533,7 +582,8 @@ static int cascade_customs_make(struct css_engine *engine, struct css_style *sty
 static int cascade_tokens_same(const struct css_token *left, const struct css_token *right, size_t count);
 static uint32_t cascade_custom_hash(const struct css_custom *node);
 static int cascade_custom_intern(struct css_engine *engine, const struct css_custom *draft, const struct css_custom **kept);
-static int cascade_substitute(const struct css_custom *list, const struct css_token *tokens, size_t count, int depth, struct wb_vector *out);
+static int cascade_substitute(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_vector *out);
+static const struct css_custom *cascade_custom_cached(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *name);
 static const struct css_custom *cascade_custom_find(const struct css_custom *list, const struct css_token *name);
 static const struct css_custom *cascade_custom_lookup(const struct css_custom *list, const struct vm_string *name);
 static int cascade_custom_keyword(const struct css_token *tokens, size_t count);
@@ -727,7 +777,11 @@ css_engine_create(
 	wb_vector_init(&created->sheets, sizeof(struct cascade_sheet));
 	wb_vector_init(&created->class_keys, sizeof(struct vm_string *));
 	wb_vector_init(&created->candidates, sizeof(struct css_index_entry));
+	wb_vector_init(&created->merged, sizeof(struct css_index_entry));
 	wb_units_init(&created->word);
+	wb_vector_init(&created->filter_stack, sizeof(struct cascade_ancestor));
+	wb_vector_init(&created->filter_hashes, sizeof(uint32_t));
+	wb_vector_init(&created->filter_chain, sizeof(struct dom_element *));
 	wb_vector_init(&created->class_atoms, sizeof(struct vm_string *));
 	wb_buffer_init(&created->class_text);
 	wb_vector_init(&created->container_uses, sizeof(struct cascade_container_use));
@@ -794,7 +848,12 @@ css_engine_destroy(
 	wb_vector_release(&engine->sheets);
 	wb_vector_release(&engine->class_keys);
 	wb_vector_release(&engine->candidates);
+	wb_vector_release(&engine->merged);
 	wb_units_release(&engine->word);
+	free(engine->filter);
+	wb_vector_release(&engine->filter_stack);
+	wb_vector_release(&engine->filter_hashes);
+	wb_vector_release(&engine->filter_chain);
 	wb_vector_release(&engine->class_atoms);
 	wb_buffer_release(&engine->class_text);
 	free(engine->class_table);
@@ -814,6 +873,7 @@ css_engine_destroy(
 	wb_vector_release(&engine->kept_names);
 	free(engine->scope_memo);
 	free(engine->custom_slots);
+	free(engine->custom_memo);
 	wb_arena_release(&engine->arena);
 	free(engine);
 }
@@ -3008,6 +3068,9 @@ cascade_collect(
 			return error;
 	}
 
+	/* The names of the element's ancestors, which the selectors that ask for others are left out by. */
+	cascade_filter_sync(engine, element);
+
 	/* The keys the rule indexes are searched by: the element's id, classes and type. */
 	error = cascade_element_keys(engine, element, &id, &type);
 	if (error != 0)
@@ -3641,12 +3704,55 @@ cascade_element_keys(
 	struct vm_string *const *atoms;
 	size_t count;
 	size_t position;
+	int error;
+
+	/* The id's and the type's atoms. */
+	wb_vector_clear(&engine->class_keys);
+	error = cascade_name_atoms(engine, element, id, type);
+	if (error != 0)
+		return error;
+
+	/* An element without classes has no class keys. */
+	attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_class);
+	if (attribute == NULL)
+		return 0;
+
+	/* The class attribute's words that some sheet named (their atoms, kept by the engine). */
+	error = cascade_class_atoms(engine, attribute->value, &atoms, &count);
+	if (error != 0)
+		return error;
+
+	/* Each is a key. */
+	for (position = 0; position < count; position++) {
+		error = wb_vector_push(&engine->class_keys, &atoms[position]);
+		if (error != 0)
+			return ENOMEM;
+	}
+
+	/* Succeeded: the element's keys are found. */
+	return 0;
+}
+
+/*
+ * Finds an element's id and type as atoms, without making one: NULL for an
+ * id it does not have or that no sheet names, and the type's name folded
+ * to lower case where type selectors match without case (NULL when no
+ * sheet names it).
+ */
+static int
+cascade_name_atoms(
+	struct css_engine *engine,
+	struct dom_element *element,
+	struct vm_string **id,
+	struct vm_string **type)
+{
+	struct dom_attribute *attribute;
+	size_t position;
 	uint16_t unit;
 	int error;
 
 	/* The id's atom, found without making one. */
 	*id = NULL;
-	wb_vector_clear(&engine->class_keys);
 	attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_id);
 	if (attribute != NULL) {
 		wb_units_clear(&engine->word);
@@ -3676,25 +3782,223 @@ cascade_element_keys(
 		*type = vm_atom_find_units(engine->heap, engine->word.data, engine->word.length);
 	}
 
-	/* An element without classes has no class keys. */
-	attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_class);
-	if (attribute == NULL)
-		return 0;
+	/* Succeeded: the atoms are found. */
+	return 0;
+}
 
-	/* The class attribute's words that some sheet named (their atoms, kept by the engine). */
-	error = cascade_class_atoms(engine, attribute->value, &atoms, &count);
-	if (error != 0)
-		return error;
+/*
+ * Makes the ancestor filter hold the ids, classes and types of the
+ * ancestors of an element about to be styled (cascade_filter_parent's, a
+ * superset of those the selectors walk through), so that a selector whose
+ * ancestor compounds ask for a name none of them has is not matched: it
+ * could not match, so it would record nothing either.  The ancestors kept
+ * for the element styled before are reused while the document has not
+ * changed: those up to the nearest one that is an ancestor of this element
+ * stay, the others go, and the missing ones come.  When the filter cannot
+ * be made, filter_on is cleared and every candidate is matched.
+ */
+static void
+cascade_filter_sync(
+	struct css_engine *engine,
+	struct dom_element *element)
+{
+	const struct cascade_ancestor *stack;
+	const struct dom_document *document;
+	struct dom_element **chain;
+	struct dom_element *parent;
+	size_t place;
+	size_t depth;
+	int error;
 
-	/* Each is a key. */
-	for (position = 0; position < count; position++) {
-		error = wb_vector_push(&engine->class_keys, &atoms[position]);
-		if (error != 0)
-			return ENOMEM;
+	/* The counters, made the first time. */
+	engine->filter_on = 0;
+	if (engine->filter == NULL) {
+		engine->filter = calloc(CASCADE_FILTER_SIZE, 1);
+		if (engine->filter == NULL)
+			return;
+		engine->filter_document = NULL;
 	}
 
-	/* Succeeded: the element's keys are found. */
+	/* A change to the document since the filter was made (or another document) empties it. */
+	document = element->node.document;
+	if (document == NULL)
+		return;
+	if (document != engine->filter_document || document->generation != engine->filter_generation) {
+		memset(engine->filter, 0, CASCADE_FILTER_SIZE);
+		wb_vector_clear(&engine->filter_stack);
+		wb_vector_clear(&engine->filter_hashes);
+		engine->filter_document = document;
+		engine->filter_generation = document->generation;
+	}
+
+	/* The ancestors up to the nearest one the filter holds; place is how many of those it holds stay (none when it holds no ancestor). */
+	wb_vector_clear(&engine->filter_chain);
+	stack = engine->filter_stack.items;
+	place = 0;
+	for (parent = cascade_filter_parent(element); parent != NULL; parent = cascade_filter_parent(parent)) {
+		for (place = engine->filter_stack.count; place > 0; place--) {
+			if (stack[place - 1U].element == parent)
+				break;
+		}
+		if (place > 0)
+			break;
+		error = wb_vector_push(&engine->filter_chain, &parent);
+		if (error != 0) {
+			cascade_filter_pop(engine, 0);
+			return;
+		}
+	}
+
+	/* The ones above it go, and the missing ones come, the farthest first. */
+	cascade_filter_pop(engine, place);
+	chain = engine->filter_chain.items;
+	for (depth = engine->filter_chain.count; depth > 0; depth--) {
+		error = cascade_filter_push(engine, chain[depth - 1U]);
+		if (error != 0) {
+			cascade_filter_pop(engine, 0);
+			return;
+		}
+	}
+
+	/* Succeeded: the filter holds the element's ancestors. */
+	engine->filter_on = 1;
+}
+
+/* Finds the ancestor the filter holds after an element: its parent element, or the host of the shadow tree it is at the top of (NULL at the top). */
+static struct dom_element *
+cascade_filter_parent(
+	const struct dom_element *element)
+{
+	struct dom_node *parent;
+
+	/* The parent, or through a shadow root to its host. */
+	parent = element->node.parent;
+	if (parent == NULL)
+		return NULL;
+	if (parent->type == DOM_ELEMENT)
+		return (struct dom_element *)parent;
+	return dom_shadow_host(parent);
+}
+
+/* Adds an ancestor's id, type and classes to the filter, on top of the ones it holds. */
+static int
+cascade_filter_push(
+	struct css_engine *engine,
+	struct dom_element *element)
+{
+	struct cascade_ancestor ancestor;
+	struct dom_attribute *attribute;
+	struct vm_string *const *atoms;
+	struct vm_string *id;
+	struct vm_string *type;
+	size_t count;
+	size_t position;
+	int error;
+
+	/* The ancestor goes on top first: the names it adds are taken out with it, even after a failure. */
+	ancestor.element = element;
+	ancestor.first = engine->filter_hashes.count;
+	error = wb_vector_push(&engine->filter_stack, &ancestor);
+	if (error != 0)
+		return ENOMEM;
+
+	/* The id and the type, as the index files them. */
+	error = cascade_name_atoms(engine, element, &id, &type);
+	if (error == 0)
+		error = cascade_filter_add(engine, id);
+	if (error == 0)
+		error = cascade_filter_add(engine, type);
+
+	/* The classes some sheet names. */
+	attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_class);
+	if (error == 0 && attribute != NULL) {
+		error = cascade_class_atoms(engine, attribute->value, &atoms, &count);
+		for (position = 0; error == 0 && position < count; position++)
+			error = cascade_filter_add(engine, atoms[position]);
+	}
+
+	/* Succeeded, or failed with the names added so far in the filter. */
+	return error;
+}
+
+/* Adds a name (NULL: none) to the filter's counters, which stop at their largest value. */
+static int
+cascade_filter_add(
+	struct css_engine *engine,
+	const struct vm_string *name)
+{
+	uint32_t hash;
+	uint8_t *low;
+	uint8_t *high;
+
+	/* No name, nothing to add. */
+	if (name == NULL)
+		return 0;
+
+	/* The hash, kept to be taken out again. */
+	hash = css_index_name_hash(name);
+	if (wb_vector_push(&engine->filter_hashes, &hash) != 0)
+		return ENOMEM;
+	low = &engine->filter[hash & (CASCADE_FILTER_SIZE - 1U)];
+	high = &engine->filter[(hash >> CASCADE_FILTER_BITS) & (CASCADE_FILTER_SIZE - 1U)];
+	if (*low != UINT8_MAX)
+		(*low)++;
+	if (*high != UINT8_MAX)
+		(*high)++;
+
+	/* Succeeded: the name is in the filter. */
 	return 0;
+}
+
+/* Takes the ancestors above the first count out of the filter (a counter that reached its largest value stays there). */
+static void
+cascade_filter_pop(
+	struct css_engine *engine,
+	size_t count)
+{
+	const struct cascade_ancestor *stack;
+	const uint32_t *hashes;
+	uint8_t *low;
+	uint8_t *high;
+	size_t position;
+
+	/* The names of each ancestor above them, from the top. */
+	stack = engine->filter_stack.items;
+	hashes = engine->filter_hashes.items;
+	while (engine->filter_stack.count > count) {
+		engine->filter_stack.count--;
+		for (position = stack[engine->filter_stack.count].first; position < engine->filter_hashes.count; position++) {
+			low = &engine->filter[hashes[position] & (CASCADE_FILTER_SIZE - 1U)];
+			high = &engine->filter[(hashes[position] >> CASCADE_FILTER_BITS) & (CASCADE_FILTER_SIZE - 1U)];
+			if (*low != UINT8_MAX)
+				(*low)--;
+			if (*high != UINT8_MAX)
+				(*high)--;
+		}
+		engine->filter_hashes.count = stack[engine->filter_stack.count].first;
+	}
+}
+
+/* Tells whether the element's ancestors may have every name a candidate's ancestor compounds ask for. */
+static int
+cascade_filter_passes(
+	const struct css_engine *engine,
+	const struct css_index_entry *entry)
+{
+	uint32_t hash;
+	size_t position;
+
+	/* Each name's two counters must be taken. */
+	for (position = 0; position < CSS_INDEX_ANCESTORS; position++) {
+		hash = entry->ancestors[position];
+		if (hash == 0)
+			break;
+		if (engine->filter[hash & (CASCADE_FILTER_SIZE - 1U)] == 0 || engine->filter[(hash >> CASCADE_FILTER_BITS) & (CASCADE_FILTER_SIZE - 1U)] == 0)
+			return 0;
+	}
+
+	/* Every name may be there. */
+	return 1;
 }
 
 /* Appends the index entries of a bucket (NULL: none) to the engine's candidates. */
@@ -3711,8 +4015,10 @@ cascade_add_bucket(
 	if (bucket == NULL)
 		return 0;
 
-	/* Each entry of the run. */
+	/* Each entry of the run whose ancestors' names the element's ancestors may have. */
 	for (position = bucket->start; position < bucket->start + bucket->count; position++) {
+		if (engine->filter_on && !cascade_filter_passes(engine, &index->entries[position]))
+			continue;
 		error = wb_vector_push(&engine->candidates, &index->entries[position]);
 		if (error != 0)
 			return ENOMEM;
@@ -3752,6 +4058,7 @@ cascade_collect_sheet(
 	size_t position;
 	size_t group;
 	size_t item;
+	size_t count;
 	int matched;
 	struct css_media_env env;
 	int holds;
@@ -3788,20 +4095,20 @@ cascade_collect_sheet(
 		return error;
 
 	/* Several runs are merged into rule order (each run is in rule order already). */
-	candidates = engine->candidates.items;
-	if (engine->candidates.count > 1)
-		qsort(engine->candidates.items, engine->candidates.count, sizeof(struct css_index_entry), cascade_entry_compare);
+	error = cascade_merge_runs(engine, &candidates, &count);
+	if (error != 0)
+		return error;
 
 	/* Tries the candidates rule by rule. */
 	position = 0;
-	while (position < engine->candidates.count) {
+	while (position < count) {
 		rule = &sheet->rules[candidates[position].rule];
 		matched = 0;
 		best = 0;
 
 		/* The end of the rule's candidates. */
 		group = position;
-		while (group < engine->candidates.count && candidates[group].rule == candidates[position].rule)
+		while (group < count && candidates[group].rule == candidates[position].rule)
 			group++;
 
 		/* A rule inside @media applies only while its lists hold. */
@@ -4088,6 +4395,92 @@ cascade_in_scope(
 	return 1;
 }
 
+/*
+ * Gives the engine's candidates in rule order, then selector order: they
+ * are runs in that order already, which are merged into the engine's
+ * merged list (one run is given as it is, and a list of many runs is
+ * sorted instead).
+ */
+static int
+cascade_merge_runs(
+	struct css_engine *engine,
+	const struct css_index_entry **list,
+	size_t *count)
+{
+	const struct css_index_entry *items;
+	const struct css_index_entry *least;
+	size_t starts[CASCADE_MERGE_RUNS];
+	size_t ends[CASCADE_MERGE_RUNS];
+	size_t runs;
+	size_t run;
+	size_t chosen;
+	size_t position;
+	uint64_t key;
+	uint64_t best;
+	int error;
+
+	/* The runs, each as long as the order holds. */
+	wb_vector_clear(&engine->merged);
+	items = engine->candidates.items;
+	runs = 0;
+	for (position = 0; position < engine->candidates.count; position++) {
+		if (position != 0 && cascade_entry_key(&items[position]) >= cascade_entry_key(&items[position - 1U]))
+			continue;
+		if (runs == CASCADE_MERGE_RUNS)
+			break;
+		if (runs != 0)
+			ends[runs - 1U] = position;
+		starts[runs++] = position;
+	}
+	if (runs != 0)
+		ends[runs - 1U] = engine->candidates.count;
+
+	/* Too many runs: the list is sorted where it is; one run is in order already. */
+	*list = items;
+	*count = engine->candidates.count;
+	if (position < engine->candidates.count) {
+		qsort(engine->candidates.items, engine->candidates.count, sizeof(struct css_index_entry), cascade_entry_compare);
+		return 0;
+	}
+	if (runs <= 1)
+		return 0;
+
+	/* The least of the runs' first entries, one after another. */
+	for (;;) {
+		chosen = runs;
+		best = 0;
+		for (run = 0; run < runs; run++) {
+			if (starts[run] == ends[run])
+				continue;
+			key = cascade_entry_key(&items[starts[run]]);
+			if (chosen == runs || key < best) {
+				chosen = run;
+				best = key;
+			}
+		}
+		if (chosen == runs)
+			break;
+		least = &items[starts[chosen]++];
+		error = wb_vector_push(&engine->merged, least);
+		if (error != 0)
+			return ENOMEM;
+	}
+
+	/* Succeeded: the merged list holds every candidate in order. */
+	*list = engine->merged.items;
+	*count = engine->merged.count;
+	return 0;
+}
+
+/* Gives an index entry's place in rule order, then selector order. */
+static uint64_t
+cascade_entry_key(
+	const struct css_index_entry *entry)
+{
+	/* The rule, then the selector. */
+	return (uint64_t)entry->rule << 32 | entry->selector;
+}
+
 /* Orders two index entries by rule, then selector. */
 static int
 cascade_entry_compare(
@@ -4282,7 +4675,7 @@ cascade_customs_make(
 	for (index = 0; index < owned->count; index++) {
 		node = own[index];
 		wb_vector_clear(tokens);
-		error = cascade_substitute(style->custom, node->tokens, node->count, 0, tokens);
+		error = cascade_substitute(engine, style->custom, inherited, node->tokens, node->count, 0, tokens);
 		if (error == ENOMEM)
 			return error;
 
@@ -4483,11 +4876,17 @@ cascade_custom_intern(
  * Appends tokens to a buffer with every var(--name[, fallback]) replaced
  * by the named property's tokens from a custom property list (its own
  * references replaced in turn, up to a depth that stops a cycle), or by
- * the fallback.  Returns EINVAL when a reference has neither.
+ * the fallback.  Returns EINVAL when a reference has neither.  With an
+ * engine, the list from shared on is one of the engine's
+ * (cascade_custom_intern, which stay as long as the engine), and its names
+ * are looked up through the engine's memo; without one, the list is
+ * walked.
  */
 static int
 cascade_substitute(
+	struct css_engine *engine,
 	const struct css_custom *list,
+	const struct css_custom *shared,
 	const struct css_token *tokens,
 	size_t count,
 	int depth,
@@ -4546,11 +4945,11 @@ cascade_substitute(
 			return EINVAL;
 
 		/* The named property, when the list has a valid one. */
-		node = cascade_custom_find(list, &tokens[name_index]);
+		node = cascade_custom_cached(engine, list, shared, &tokens[name_index]);
 		if (node != NULL) {
-			error = cascade_substitute(list, node->tokens, node->count, depth + 1, out);
+			error = cascade_substitute(engine, list, shared, node->tokens, node->count, depth + 1, out);
 		} else if (fallback < end) {
-			error = cascade_substitute(list, tokens + fallback + 1U, end - fallback - 1U, depth + 1, out);
+			error = cascade_substitute(engine, list, shared, tokens + fallback + 1U, end - fallback - 1U, depth + 1, out);
 		} else {
 			error = EINVAL;
 		}
@@ -4621,6 +5020,84 @@ cascade_custom_find(
 
 	/* No property of the name. */
 	return NULL;
+}
+
+/*
+ * Finds a custom property by name in a list, as cascade_custom_find does,
+ * by the name's atom (the names of the properties are atoms; a name no
+ * atom has is no property's): the nodes before shared are walked, and
+ * shared, one of the engine's lists, is looked up through the engine's
+ * memo (engine NULL: the whole list is walked by the characters).  The
+ * memo keeps the first node of a name a list of the engine's has, by the
+ * list and the name.
+ */
+static const struct css_custom *
+cascade_custom_cached(
+	struct css_engine *engine,
+	const struct css_custom *list,
+	const struct css_custom *shared,
+	const struct css_token *name)
+{
+	struct cascade_custom_memo *slot;
+	const struct css_custom *node;
+	const struct vm_string *atom;
+	uint64_t hash;
+
+	/* Without the memo, the list is walked. */
+	if (engine == NULL)
+		return cascade_custom_find(list, name);
+
+	/* The name's atom. */
+	atom = vm_atom_find_units(engine->heap, name->text, name->length);
+	if (atom == NULL)
+		return NULL;
+
+	/* The nodes in front of the engine's list. */
+	for (node = list; node != shared && node != NULL; node = node->next) {
+		if (node->name != atom)
+			continue;
+		if (node->invalid)
+			return NULL;
+		return node;
+	}
+
+	/* The engine's list, through the memo made the first time. */
+	list = shared;
+	if (list == NULL)
+		return NULL;
+	if (engine->custom_memo == NULL)
+		engine->custom_memo = calloc(CASCADE_CUSTOM_MEMO, sizeof(*engine->custom_memo));
+
+	/* The node kept for the list and the name. */
+	slot = NULL;
+	node = NULL;
+	if (engine->custom_memo != NULL) {
+		hash = ((uint64_t)(uintptr_t)list >> 4) * 0x9e3779b97f4a7c15ULL;
+		hash ^= ((uint64_t)(uintptr_t)atom >> 4) * 0xc2b2ae3d27d4eb4fULL;
+		slot = &engine->custom_memo[(hash >> 40) & (CASCADE_CUSTOM_MEMO - 1U)];
+		if (slot->list == list && slot->name == atom)
+			node = slot->node;
+	}
+
+	/* Otherwise the list's first node of the name, kept when there is one. */
+	if (node == NULL) {
+		for (node = list; node != NULL; node = node->next) {
+			if (node->name == atom)
+				break;
+		}
+		if (node == NULL)
+			return NULL;
+		if (slot != NULL) {
+			slot->list = list;
+			slot->name = atom;
+			slot->node = node;
+		}
+	}
+
+	/* An invalid property is as good as none. */
+	if (node->invalid)
+		return NULL;
+	return node;
 }
 
 /* Finds the first custom property of a name in a list, valid or not (NULL when it has none). */
@@ -5280,7 +5757,7 @@ cascade_resolve_pending(
 		/* The value with the element's custom properties, parsed as its property. */
 		wb_vector_clear(&tokens);
 		made = 0;
-		error = cascade_substitute(style->custom, matches[index].declaration->raw, matches[index].declaration->raw_count, 0, &tokens);
+		error = cascade_substitute(engine, style->custom, style->custom, matches[index].declaration->raw, matches[index].declaration->raw_count, 0, &tokens);
 		if (error == 0)
 			error = cascade_dynamic_math(engine, style, &parse, &tokens);
 		if (error == 0)
@@ -11243,7 +11720,7 @@ cascade_try_styles(
 				parse.heap = engine->heap;
 				parse.arena = &scratch;
 				made = 0;
-				if (cascade_substitute(style->custom, declaration->raw, declaration->raw_count, 0, &tokens) == 0 &&
+				if (cascade_substitute(NULL, style->custom, style->custom, declaration->raw, declaration->raw_count, 0, &tokens) == 0 &&
 				    css_parse_property(&parse, declaration->pending_property, tokens.items, tokens.count, expanded, &made) == 0) {
 					for (item = 0; item < made; item++) {
 						if (cascade_try_property(expanded[item].property))
