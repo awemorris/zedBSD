@@ -1855,6 +1855,11 @@ a64_encode(
 	if (status == 0)
 		word |= condition;
 
+	/* A mov of a difference of labels may be negative, which the fixup writes as a movn; a movz as written stays unsigned. */
+	status = strcmp(inst->mnemonic, "mov");
+	if (status == 0 && out->fixup_count != 0 && out->fixup.reloc_type == ZC_R_AARCH64_MOVW_UABS_G0)
+		out->fixup.reloc_type = ZC_R_AARCH64_MOVW_SABS_G0;
+
 	/* Succeeded: the word is complete, and the fixup (if any) is recorded. */
 	out->word = word;
 	return 0;

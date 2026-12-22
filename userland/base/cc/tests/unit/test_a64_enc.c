@@ -2926,6 +2926,11 @@ static const struct fixup_case fixup_cases[] = {
 	{ ZC_R_AARCH64_ADD_ABS_LO12_NC, 4, 4096, 0x91000000U, -1, 0, "ADD_ABS_LO12_NC of a difference: one past 12 bits" },
 	{ ZC_R_AARCH64_ADD_ABS_LO12_NC, 4, -1, 0x91000000U, -1, 0, "ADD_ABS_LO12_NC of a difference: a negative value" },
 	{ ZC_R_AARCH64_MOVW_UABS_G0, 4, 0xF0, 0xD2800006U, 0, 0xD2801E06U, "MOVW_UABS_G0 of a difference" },
+	{ ZC_R_AARCH64_MOVW_SABS_G0, 4, -1, 0xD2800006U, 0, 0x92800006U, "MOVW_SABS_G0: -1 is a movn of 0" },
+	{ ZC_R_AARCH64_MOVW_SABS_G0, 4, -65536, 0x52800006U, 0, 0x129FFFE6U, "MOVW_SABS_G0: the smallest value, 32-bit" },
+	{ ZC_R_AARCH64_MOVW_SABS_G0, 4, 65535, 0x92800006U, 0, 0xD29FFFE6U, "MOVW_SABS_G0: the largest value turns a movn into a movz" },
+	{ ZC_R_AARCH64_MOVW_SABS_G0, 4, -65537, 0xD2800006U, -1, 0, "MOVW_SABS_G0: one before the range" },
+	{ ZC_R_AARCH64_MOVW_SABS_G0, 4, 65536, 0xD2800006U, -1, 0, "MOVW_SABS_G0: one past the range" },
 	{ ZC_R_AARCH64_LD_PREL_LO19, 4, 8, 0x58000001U, 0, 0x58000041U, "LD_PREL_LO19 resolved: ldr literal +8" },
 	{ ZC_R_AARCH64_ADR_PREL_PG_HI21, 4, 4096, 0x90000000U, 1, 0, "ADR_PREL_PG_HI21 stays a relocation" },
 	{ ZC_R_AARCH64_ADR_GOT_PAGE, 4, 4096, 0x90000000U, 1, 0, "ADR_GOT_PAGE stays a relocation" },
@@ -3247,7 +3252,8 @@ test_a64_patch_field(void)
  * Checks the differences of two labels in a mov or an add, and the literal pool of "ldr Xt, =value".
  *
  * Every word is worked out by hand: a movz is 0xD2800000 (0x52800000 for a
- * 32-bit register) with the chunk at bit 5 and the register in bits 4:0, an
+ * 32-bit register) with the chunk at bit 5 and the register in bits 4:0, a
+ * negative difference is a movn, 0x92800000 (0x12800000), of its complement, an
  * add of an immediate is 0x91000000 with the immediate at bit 10, a load of a
  * literal is 0x58000000 (0x18000000 for a 32-bit register) with the offset
  * in words at bit 5 from the instruction to the word, and a pool word is
@@ -3257,9 +3263,11 @@ static void
 test_a64_enc_literals_and_differences(void)
 {
 	static const char difference_text[] =
-		"a:\n\tmov x6, #(b - a)\n\tmov w7, #(b - a)\n\tadd x9, x2, #(b - a)\n\tsub x9, x2, #(b - a)\n\tcmp x2, #(b - a)\n\tadds x3, x4, #(b - a)\n\t.skip 200\nb:\n\tnop\n";
+		"a:\n\tmov x6, #(b - a)\n\tmov w7, #(b - a)\n\tadd x9, x2, #(b - a)\n\tsub x9, x2, #(b - a)\n\tcmp x2, #(b - a)\n\tadds x3, x4, #(b - a)\n"
+		"\tmov x5, #(a - b)\n\tmov w5, #(a - b)\n\tmov x4, #(a - c)\n\tmov x3, #(c - a - 1)\n\t.skip 184\nb:\n\tnop\n\t.skip 65308\nc:\n";
 	static const uint32_t difference_words[] = {
-		0xD2801C06U, 0x52801C07U, 0x91038049U, 0xD1038049U, 0xF103805FU, 0xB1038083U
+		0xD2801C06U, 0x52801C07U, 0x91038049U, 0xD1038049U, 0xF103805FU, 0xB1038083U,
+		0x92801BE5U, 0x12801BE5U, 0x929FFFE4U, 0xD29FFFE3U
 	};
 	static const char *const literal_text[] = {
 		/* A symbol: the load at 0 reaches the pool at 8, after the nop. */
@@ -3288,7 +3296,8 @@ test_a64_enc_literals_and_differences(void)
 	};
 	static const char *const too_far[] = {
 		"a:\n\tmov x1, #(b - a)\n\t.skip 70000\nb:\n",
-		"a:\n\tmov x1, #(a - b)\n\t.skip 8\nb:\n",
+		"a:\n\tmov x1, #(a - b)\n\t.skip 65533\nb:\n",
+		"a:\n\tmovz x1, #(a - b)\n\t.skip 8\nb:\n",
 		"a:\n\tadd x1, x2, #(b - a)\n\t.skip 5000\nb:\n",
 		"a:\n\tadd x1, x2, #(a - b)\n\t.skip 8\nb:\n",
 		"a:\n\tadd x1, x2, #(b - a), lsl #12\n\t.skip 8\nb:\n",
