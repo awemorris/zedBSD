@@ -211,7 +211,7 @@ main(void)
 	vm_value keys[4];
 	vm_value fill[4];
 	uint32_t attributes[4];
-	vm_value first;
+	vm_value first = VM_VALUE_UNDEFINED;
 	vm_value second;
 	vm_value again;
 	vm_value result;
