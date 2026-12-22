@@ -4838,9 +4838,15 @@ style_serialize_at(
 		if (status != 0)
 			return status;
 
-		/* A value that leaves out what the longhands say does not read back as they were. */
-		for (at = 0; at < expansion->count; at++)
+		/*
+		 * A value that leaves out what the longhands say, or that gathers longhands out of their order, does not
+		 * read back as they were.
+		 */
+		for (at = 0; at < expansion->count; at++) {
 			consumed[places[at]] = 1;
+			if (places[at] != places[0] + at)
+				*lossy = 1;
+		}
 		if (omitted)
 			*lossy = 1;
 		*grouped = 1;
