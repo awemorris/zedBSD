@@ -38,7 +38,7 @@
  * The text names of the types, in enum ir_type order.
  */
 static const char *const type_names[] = {
-	"void", "i8", "i16", "i32", "i64", "f32", "f64", "f80", "f128", "blk"
+	"void", "i8", "i16", "i32", "i64", "f32", "f64", "f80", "f128", "blk", "i128"
 };
 
 /*
@@ -46,7 +46,7 @@ static const char *const type_names[] = {
  * no size of their own.
  */
 static const unsigned type_sizes[] = {
-	0, 1, 2, 4, 8, 4, 8, 16, 16, 0
+	0, 1, 2, 4, 8, 4, 8, 16, 16, 0, 16
 };
 
 /*
