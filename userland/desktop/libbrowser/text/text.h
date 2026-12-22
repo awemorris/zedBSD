@@ -56,8 +56,11 @@
 /* The most faces a text system holds declared (and composites, and chains): the glyph cache's key keeps a chain's number in 14 bits. */
 #define TEXT_DECLARED_MAX	8192
 
-/* The most composites a font draws from (the families of a font-family list the page has faces for). */
+/* The most composites a font draws from (the families of a font-family list the page has faces for, and its generic families). */
 #define TEXT_CHAIN_MAX		8
+
+/* The place of a chain a generic family of the list takes: the default face (the fallback faces stay after the chain). */
+#define TEXT_CHAIN_DEFAULT	(-1)
 
 /* The widest outline a glyph is drawn as, in 1/256 pixels (twice the most the glyph cache spreads it by). */
 #define TEXT_STROKE_MAX		(64U << 8)
@@ -243,9 +246,10 @@ struct text_composite {
 
 /*
  * The composites a font draws from, in the order of its font-family list
- * (the first that has a character draws it), and which of them are drawn
- * bold (bit n for the nth: a bold weight asked of a composite lighter than
- * bold).
+ * (the first that has a character draws it; TEXT_CHAIN_DEFAULT where the
+ * list names a generic family before a later family), and which of them
+ * are drawn bold (bit n for the nth: a bold weight asked of a composite
+ * lighter than bold).
  */
 struct text_chain {
 	int count;

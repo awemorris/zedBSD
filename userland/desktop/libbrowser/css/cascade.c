@@ -12833,6 +12833,21 @@ cascade_generic_is(
 	return 1;
 }
 
+/* Tells whether a font-family name is a generic family's keyword, which matches in any ASCII case. */
+int
+css_family_generic(
+	const struct vm_string *family)
+{
+	static const char *const generics[] = { "serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui" };
+	size_t index;
+
+	for (index = 0; index < sizeof(generics) / sizeof(generics[0]); index++) {
+		if (cascade_generic_is(family, generics[index]))
+			return 1;
+	}
+	return 0;
+}
+
 /*
  * Rescales a font size on the keyword scale when the family becomes, or
  * stops being, the monospace family alone.
