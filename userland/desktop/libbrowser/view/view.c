@@ -1548,6 +1548,23 @@ view_process_round(
 	if (view->page == NULL)
 		return;
 
+	/*
+	 * The images that came fire their elements' events (each a unit of its own), before the timers: the rendering
+	 * update they run lays the page out, and what the listeners change then joins that layout instead of asking
+	 * for another one before the images are shown (the order the headless rounds keep too).
+	 */
+	phase = view_front_unit_begin(view, 1);
+	error = page_images_checkpoint(view->page);
+	view_front_unit_end(phase);
+
+	/* A script whose task was asked to end is no error of the page (the console said so). */
+	if (error == VM_TERMINATED)
+		error = 0;
+	if (error != 0 && view->callbacks.script_error != NULL)
+		view->callbacks.script_error(view->callbacks.context, view, error);
+	if (view->page == NULL)
+		return;
+
 	/* The timers due by now, in the page's own time (each callback a unit of its own). */
 	phase = view_front_unit_begin(view, 1);
 	error = page_set_time(view->page, (double)(view_clock() - view->page_epoch));
@@ -1563,19 +1580,6 @@ view_process_round(
 	phase = view_front_unit_begin(view, 1);
 	page_media_process(view->page);
 	view_front_unit_end(phase);
-
-	/* The images that came fire their elements' events (each a unit of its own). */
-	phase = view_front_unit_begin(view, 1);
-	error = page_images_checkpoint(view->page);
-	view_front_unit_end(phase);
-
-	/* A script whose task was asked to end is no error of the page (the console said so). */
-	if (error == VM_TERMINATED)
-		error = 0;
-	if (error != 0 && view->callbacks.script_error != NULL)
-		view->callbacks.script_error(view->callbacks.context, view, error);
-	if (view->page == NULL)
-		return;
 
 	/* A navigation the scripts asked for (a location, a form's submit, a link they clicked) goes like a followed link, from the URL they gave the page; a new window they asked for goes to the program. */
 	phase = view_front_unit_begin(view, 1);
