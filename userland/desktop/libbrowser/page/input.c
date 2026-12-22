@@ -1408,6 +1408,10 @@ page_needs_paint(
 	if (page->painted_canvas != page->canvas_generation)
 		return 1;
 
+	/* A face whose text started or stopped hiding since. */
+	if (page->painted_fonts_hidden != page->fonts_hidden_generation)
+		return 1;
+
 	/* The display list is up to date. */
 	return 0;
 }

@@ -3798,7 +3798,7 @@ parser_trim(
 }
 
 /*
- * Reads an @font-face rule's descriptors (ws074-p070): font-family,
+ * Reads an @font-face rule's descriptors: font-family,
  * font-weight (a weight or a range), font-style, unicode-range, font-display and src.  A face without a
  * family or a source is not kept.
  */

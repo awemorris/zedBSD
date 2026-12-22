@@ -306,6 +306,7 @@ static const struct values_name values_names[] = {
 	{ "-webkit-text-stroke-width", CSS_PROP_TEXT_STROKE_WIDTH },
 	{ "-webkit-text-stroke", SHORT_TEXT_STROKE },
 	{ "-webkit-text-fill-color", CSS_PROP_TEXT_FILL_COLOR },
+	{ "-webkit-text-stroke-color", CSS_PROP_TEXT_STROKE_COLOR },
 	{ "outline-style", CSS_PROP_OUTLINE_STYLE },
 	{ "outline-color", CSS_PROP_OUTLINE_COLOR },
 	{ "outline-offset", CSS_PROP_OUTLINE_OFFSET },
@@ -3119,6 +3120,7 @@ values_single(
 	    property == CSS_PROP_BACKGROUND_COLOR ||
 	    property == CSS_PROP_TEXT_DECORATION_COLOR ||
 	    property == CSS_PROP_TEXT_FILL_COLOR ||
+	    property == CSS_PROP_TEXT_STROKE_COLOR ||
 	    property == CSS_PROP_STOP_COLOR ||
 	    (property >= CSS_PROP_BORDER_TOP_COLOR && property <= CSS_PROP_BORDER_LEFT_COLOR)) {
 		error = css_parse_color(tokens, count, &value->color);
@@ -4699,6 +4701,7 @@ values_wide_keyword(
 		return;
 	case SHORT_TEXT_STROKE:
 		values_add(out, made, CSS_PROP_TEXT_STROKE_WIDTH, value);
+		values_add(out, made, CSS_PROP_TEXT_STROKE_COLOR, value);
 		return;
 	case SHORT_CONTAINER:
 		values_add(out, made, CSS_PROP_CONTAINER_TYPE, value);
@@ -8760,7 +8763,7 @@ values_corner_radius(
 	return values_pair(parse, CSS_PROP_RADIUS_TOP_LEFT_X + 2 * corner, CSS_PROP_RADIUS_TOP_LEFT_Y + 2 * corner, tokens, count, out, made);
 }
 
-/* Parses -webkit-text-stroke: a width and a color in either order (only the width is kept). */
+/* Parses -webkit-text-stroke: a width and a color in either order (the one left out takes its initial value). */
 static int
 values_text_stroke(
 	struct css_parse *parse,
@@ -8770,6 +8773,7 @@ values_text_stroke(
 	size_t *made)
 {
 	struct css_value width;
+	struct css_value color;
 	struct css_value candidate;
 	size_t starts[3];
 	size_t lengths[3];
@@ -8777,11 +8781,14 @@ values_text_stroke(
 	size_t index;
 	int error;
 
-	/* The defaults: medium. */
+	/* The initial values: no width, and currentcolor. */
 	memset(&width, 0, sizeof(width));
 	width.kind = CSS_VALUE_LENGTH;
-	width.number = 3;
+	width.number = 0;
 	width.unit = CSS_DUNIT_PX;
+	memset(&color, 0, sizeof(color));
+	color.kind = CSS_VALUE_COLOR;
+	color.color = CSS_CURRENT_COLOR;
 	components = values_components(tokens, count, starts, lengths, 3);
 	if (components == 0 || components > 2)
 		return EINVAL;
@@ -8791,11 +8798,13 @@ values_text_stroke(
 			width = candidate;
 			continue;
 		}
-		error = values_single(parse, CSS_PROP_OUTLINE_COLOR, tokens + starts[index], lengths[index], &candidate);
+		error = values_single(parse, CSS_PROP_TEXT_STROKE_COLOR, tokens + starts[index], lengths[index], &candidate);
 		if (error != 0)
 			return EINVAL;
+		color = candidate;
 	}
 	values_add(out, made, CSS_PROP_TEXT_STROKE_WIDTH, &width);
+	values_add(out, made, CSS_PROP_TEXT_STROKE_COLOR, &color);
 	return 0;
 }
 

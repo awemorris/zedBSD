@@ -56,6 +56,9 @@
 /* The most faces a text system holds declared (and composites): the glyph cache's key keeps a composite's number in 14 bits. */
 #define TEXT_DECLARED_MAX	8192
 
+/* The widest outline a glyph is drawn as, in 1/256 pixels (twice the most the glyph cache spreads it by). */
+#define TEXT_STROKE_MAX		(64U << 8)
+
 /* The default companions of the sans face (text_default_path): its bold face and the monospaced fallback of its signs. */
 #define TEXT_PATH_BOLD		TEXT_FACE_WEB
 #define TEXT_PATH_FALLBACK_MONO	(TEXT_FACE_WEB + 1)
@@ -201,7 +204,9 @@ struct text_composite {
  * fractional: the layout measures with it), the whole pixel size its glyphs
  * are drawn at, whether it is drawn bold, and whether the characters its
  * faces lack come from the Japanese fallback before the general one (the
- * text's language is Japanese: its kanji take the Japanese forms).
+ * text's language is Japanese: its kanji take the Japanese forms), and the
+ * width of the outline its glyphs are drawn as in place of their ink (in
+ * 1/256 pixels; 0: the ink).
  */
 struct text_font {
 	int face;
@@ -210,6 +215,7 @@ struct text_font {
 	unsigned pixels;
 	int bold;
 	int japanese;
+	unsigned stroke;
 };
 
 /*

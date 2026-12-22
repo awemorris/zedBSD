@@ -2078,6 +2078,8 @@ cascade_compute(
 		style->text_stroke_width = parent->text_stroke_width;
 		style->text_fill_color = parent->text_fill_color;
 		style->text_fill_set = parent->text_fill_set;
+		style->text_stroke_color = parent->text_stroke_color;
+		style->text_stroke_set = parent->text_stroke_set;
 		style->text_shadow = parent->text_shadow;
 		style->text_shadow_set = parent->text_shadow_set;
 		style->custom = parent->custom;
@@ -8807,6 +8809,8 @@ cascade_apply(
 		    property == CSS_PROP_OVERFLOW_WRAP ||
 		    property == CSS_PROP_TEXT_SHADOW ||
 		    property == CSS_PROP_TEXT_FILL_COLOR ||
+		    property == CSS_PROP_TEXT_STROKE_WIDTH ||
+		    property == CSS_PROP_TEXT_STROKE_COLOR ||
 		    property == CSS_PROP_TEXT_DECORATION_SKIP_INK ||
 		    property == CSS_PROP_CURSOR ||
 		    property == CSS_PROP_POINTER_EVENTS ||
@@ -9551,6 +9555,11 @@ cascade_apply(
 		style->text_fill_set = value->color != CSS_CURRENT_COLOR;
 		style->text_fill_color = value->color;
 		break;
+	case CSS_PROP_TEXT_STROKE_COLOR:
+		/* currentcolor stays a keyword (inherited as one): the outline then takes the color. */
+		style->text_stroke_set = value->color != CSS_CURRENT_COLOR;
+		style->text_stroke_color = value->color;
+		break;
 	case CSS_PROP_OUTLINE_STYLE:
 		style->outline_style = value->keyword;
 		break;
@@ -9765,6 +9774,10 @@ cascade_inherit(
 	case CSS_PROP_TEXT_FILL_COLOR:
 		style->text_fill_color = parent->text_fill_color;
 		style->text_fill_set = parent->text_fill_set;
+		break;
+	case CSS_PROP_TEXT_STROKE_COLOR:
+		style->text_stroke_color = parent->text_stroke_color;
+		style->text_stroke_set = parent->text_stroke_set;
 		break;
 	case CSS_PROP_OUTLINE_STYLE:
 		style->outline_style = parent->outline_style;

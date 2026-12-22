@@ -475,6 +475,9 @@ struct page {
 	int end_dropped;
 	struct wb_vector fonts;
 	uint32_t fonts_generation;
+	/* How many times a face's text started or stopped hiding (a count), and the count when the display list was last made: only the list is made again. */
+	uint32_t fonts_hidden_generation;
+	uint32_t painted_fonts_hidden;
 	/* The last number given to a document's web fonts. */
 	uint32_t font_scopes;
 	uint32_t laid_out_fonts;

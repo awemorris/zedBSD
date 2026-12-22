@@ -135,6 +135,8 @@ page_fonts_init(
 	/* No font yet. */
 	wb_vector_init(&page->fonts, sizeof(struct page_font *));
 	page->fonts_generation = 0;
+	page->fonts_hidden_generation = 0;
+	page->painted_fonts_hidden = 0;
 	page->laid_out_fonts = 0;
 	page->fonts_held = 0;
 }
@@ -1153,7 +1155,9 @@ page_fonts_periods(
 			font->hidden = hidden;
 			if (page->text_open && font->entry >= 0)
 				text_hide_face(&page->text, font->entry, hidden);
-			page->fonts_generation++;
+
+			/* Hiding changes only what is painted, not the layout. */
+			page->fonts_hidden_generation++;
 		}
 	}
 }
@@ -1168,6 +1172,7 @@ page_fonts_next_period(
 	double limits[3];
 	size_t index;
 	size_t limit;
+	size_t count;
 	int found;
 
 	found = 0;
@@ -1176,11 +1181,26 @@ page_fonts_next_period(
 		if (!fonts_loading(font) || font->display == CSS_FONT_DISPLAY_SWAP)
 			continue;
 
-		/* The limits after its start, and the page's age for auto. */
-		limits[0] = font->started + FONTS_SHORT_MS;
-		limits[1] = font->started + FONTS_LONG_MS;
-		limits[2] = FONTS_AUTO_MS;
-		for (limit = 0; limit < 3; limit++) {
+		/* The limits of the periods its font-display has after its start (auto also counts the page's age). */
+		count = 0;
+		switch (font->display) {
+		case CSS_FONT_DISPLAY_BLOCK:
+			limits[count++] = font->started + FONTS_LONG_MS;
+			break;
+		case CSS_FONT_DISPLAY_FALLBACK:
+			limits[count++] = font->started + FONTS_SHORT_MS;
+			limits[count++] = font->started + FONTS_LONG_MS;
+			break;
+		case CSS_FONT_DISPLAY_OPTIONAL:
+			if (font->drawn)
+				limits[count++] = font->started + FONTS_SHORT_MS;
+			break;
+		default:
+			limits[count++] = FONTS_AUTO_MS;
+			limits[count++] = font->started + FONTS_LONG_MS;
+			break;
+		}
+		for (limit = 0; limit < count; limit++) {
 			if (limits[limit] <= page->now)
 				continue;
 			if (found && limits[limit] >= *due)

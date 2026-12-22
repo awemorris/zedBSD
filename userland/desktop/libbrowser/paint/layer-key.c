@@ -223,6 +223,7 @@ key_item(
 		hash = key_word(hash, (uint32_t)item->font.pixels);
 		hash = key_word(hash, (uint32_t)item->font.bold);
 		hash = key_word(hash, (uint32_t)item->font.japanese);
+		hash = key_word(hash, item->font.stroke);
 		hash = key_word(hash, (uint32_t)item->glyph_count);
 		for (glyph = 0; glyph < item->glyph_count; glyph++) {
 			hash = key_word(hash, item->glyphs[glyph].code_point);
