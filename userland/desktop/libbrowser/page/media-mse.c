@@ -277,8 +277,8 @@ media_mse_ranges(
 /*
  * Attaches a new MediaSource to a media element: its store is made and the
  * element is given its number.  Returns 0, EINVAL when the element has no
- * media entry or has a MediaSource already, ENOSPC when the numbers are used up
- * large to number it, or the store's error (ENOTSUP without threads).
+ * media entry or has a MediaSource already, ENOSPC when the numbers are used up,
+ * or the store's error (ENOTSUP without threads).
  */
 static int
 mse_attach(
