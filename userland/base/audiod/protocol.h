@@ -22,6 +22,7 @@
 #define AUDIOD_PROTOCOL_H
 
 #include <sched.h>
+#include <stdatomic.h>
 #include <stdint.h>
 
 #define AUDIOD_SOCKET_PATH	"/run/audiod.sock"
@@ -441,7 +442,12 @@ struct audiod_shm_header {
 	uint32_t state;
 };
 
-#if defined(__GCC_ATOMIC_LLONG_LOCK_FREE) && __GCC_ATOMIC_LLONG_LOCK_FREE == 2
+/*
+ * Every compiler that builds either side must choose the same form, so the
+ * choice is the C library's ATOMIC_LLONG_LOCK_FREE, not one compiler's own
+ * macro.
+ */
+#if ATOMIC_LLONG_LOCK_FREE == 2
 #define AUDIOD_ATOMIC64 1
 #else
 #define AUDIOD_ATOMIC64 0
