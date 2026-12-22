@@ -192,6 +192,7 @@ static const struct builtin_entry builtin_table[] = {
 	{ "__builtin_expect", FE_BUILTIN_EXPECT, 2 },
 	{ "__builtin_constant_p", FE_BUILTIN_CONSTANT_P, 1 },
 	{ "__builtin_frame_address", FE_BUILTIN_FRAME_ADDRESS, 1 },
+	{ "__builtin_return_address", FE_BUILTIN_RETURN_ADDRESS, 1 },
 	{ "__builtin_unwind_init", FE_BUILTIN_UNWIND_INIT, 0 },
 	{ "__builtin___clear_cache", FE_BUILTIN_CLEAR_CACHE, 2 },
 	{ "__builtin_add_overflow", FE_BUILTIN_ADD_OVERFLOW, 3 },
@@ -409,6 +410,7 @@ static struct fe_expr *builtin_clear_cache(struct fe_ctx *ctx, struct fe_expr *c
 static int irgen_clear_cache(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
 static struct fe_expr *builtin_overflow(struct fe_ctx *ctx, struct fe_expr *call);
 static int irgen_frame_address(struct fe_irgen *gen, struct fe_value *value);
+static int irgen_return_address(struct fe_irgen *gen, struct fe_value *value);
 static int irgen_overflow(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
 static struct ir_operand overflow_cut(struct fe_irgen *gen, struct ir_operand operand, enum ir_type type);
 static struct ir_operand overflow_widen(struct fe_irgen *gen, struct fe_value *operand, int is_signed);
@@ -822,6 +824,7 @@ fe_builtin_sema(
 		break;
 
 	case FE_BUILTIN_FRAME_ADDRESS:
+	case FE_BUILTIN_RETURN_ADDRESS:
 		node = builtin_frame_address(ctx, call);
 		break;
 
@@ -1014,6 +1017,11 @@ fe_builtin_irgen(
 	case FE_BUILTIN_FRAME_ADDRESS:
 		/* The frame pointer of the function is read. */
 		status = irgen_frame_address(gen, value);
+		break;
+
+	case FE_BUILTIN_RETURN_ADDRESS:
+		/* The address the function returns to is read. */
+		status = irgen_return_address(gen, value);
 		break;
 
 	case FE_BUILTIN_UNWIND_INIT:
@@ -2383,10 +2391,11 @@ builtin_cpu(
 }
 
 /*
- * Types __builtin_frame_address(level): a pointer to void, for level 0 only.
+ * Types __builtin_frame_address(level) and __builtin_return_address(level): a pointer to void, for level 0 only.
  *
  * Every function of the targets that support it keeps a frame pointer, so
- * the answer for level 0 is that register.  The frames above are not
+ * the answer for level 0 of the frame address is that register, and the
+ * return address is read from the frame.  The frames above are not
  * followed.
  */
 static struct fe_expr *
@@ -2407,7 +2416,7 @@ builtin_frame_address(
 		return node;
 	}
 
-	status = fe_const_int(ctx, call->args[0], "the argument of __builtin_frame_address", &level);
+	status = fe_const_int(ctx, call->args[0], "the argument of the builtin", &level);
 	if (status == 0) {
 		node = fe_sema_error(ctx, &call->loc);
 		return node;
@@ -2415,7 +2424,7 @@ builtin_frame_address(
 
 	/* Only the frame of this function is known. */
 	if (level != 0) {
-		zc_error(ctx->diag, &call->args[0]->loc, "only level 0 of __builtin_frame_address is supported");
+		zc_error(ctx->diag, &call->args[0]->loc, "only level 0 of %s is supported", call->name);
 		node = fe_sema_error(ctx, &call->loc);
 		return node;
 	}
@@ -2556,6 +2565,25 @@ irgen_frame_address(
 	atomic_set_scalar(value, ir_pointer_type(gen->module), ir_opd_vreg(result));
 
 	/* Succeeded: the frame pointer. */
+	return 0;
+}
+
+/*
+ * Generates __builtin_return_address(0): the address the function returns to.
+ */
+static int
+irgen_return_address(
+	struct fe_irgen *gen,
+	struct fe_value *value)
+{
+	ir_vreg result;
+
+	/* Opens a block when the code after a jump has none, then reads the address. */
+	atomic_open_block(gen);
+	result = ir_emit_retaddr(&gen->builder);
+	atomic_set_scalar(value, ir_pointer_type(gen->module), ir_opd_vreg(result));
+
+	/* Succeeded: the return address. */
 	return 0;
 }
 

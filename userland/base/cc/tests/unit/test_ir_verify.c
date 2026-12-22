@@ -1883,6 +1883,13 @@ test_pointer_type(void)
 		CHECK(has_rule(&f, "V7"));
 		fixture_close(&f);
 
+		fixture_open(&f, cases[index].target, IR_I32, 0);
+		ir_emit_retaddr(&f.builder);
+		ir_inst_at(f.entry, 0)->result = ir_vreg_new(f.func, cases[index].other);
+		finish(&f);
+		CHECK(has_rule(&f, "V7"));
+		fixture_close(&f);
+
 		/* An aggregate function returns its address: a register of the pointer type passes, one of the other width breaks V12. */
 		fixture_open(&f, cases[index].target, IR_I32, 0);
 		finish(&f);

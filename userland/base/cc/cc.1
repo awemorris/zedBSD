@@ -2623,6 +2623,7 @@ A static function with one of the two is kept even if nothing calls it.
 .PP
 The builtins
 .BR __builtin_frame_address ,
+.BR __builtin_return_address ,
 .BR __builtin_unwind_init ,
 .B __builtin___clear_cache
 and the three
@@ -2676,6 +2677,10 @@ preference.
 .B __builtin_frame_address
 takes the level 0 only and gives the frame pointer of the function (x86_64, arm64 and
 riscv64; the other targets report an error).
+.B __builtin_return_address
+takes the level 0 only and gives the address the function returns to (x86_64, arm64 and
+riscv64; the other targets report an error).
+A function that uses it is not inlined.
 .B __builtin_unwind_init
 makes the prologue of the function save every register that a call preserves.
 .B __builtin___clear_cache

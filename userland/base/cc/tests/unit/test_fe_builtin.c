@@ -1192,6 +1192,19 @@ test_builtin_gnu_extensions(void)
 	CHECK_U64(errors_of("x86_64", "void *f(int n) { return __builtin_frame_address(n); }\n", 0), 1);
 	CHECK_U64(errors_of("x86_64", "void *f(void) { return __builtin_frame_address(0); }\n", 0), 0);
 
+	/* The return address is one instruction too, of level 0 only, with the type of a pointer to void. */
+	status = open_unit(&unit, "x86_64", "void *f(void) { return __builtin_return_address(0); }\nvoid g(void) { }\n", 0);
+	CHECK_I64(status, 0);
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	CHECK_U64(count_operation(&unit, "f", IR_RETADDR), 1);
+	CHECK_U64(count_operation(&unit, "g", IR_RETADDR), 0);
+	fe_test_close(&unit);
+	check_expression_type("x86_64", "", "__builtin_return_address(0)", "pointer to void");
+	CHECK_U64(errors_of("x86_64", "void *f(void) { return __builtin_return_address(1); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "void *f(int n) { return __builtin_return_address(n); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "void *f(void) { return __builtin_return_address(0); }\n", 0), 0);
+
 	/* constant_p is an int constant: 1 for a constant (not an object's address), 0 otherwise, and its argument is never run. */
 	check_expression_type("x86_64", "", "__builtin_constant_p(1)", "int");
 	CHECK_U64(errors_of("x86_64", "int g; enum { E = __builtin_constant_p(1) }; static int a[__builtin_constant_p(g) ? -1 : 1];\n", 0), 0);
@@ -1211,6 +1224,11 @@ test_builtin_gnu_extensions(void)
 
 	/* The frame address of the frame running is not zero in the interpreter. */
 	status = fe_test_run("x86_64", "int main(void) { return __builtin_frame_address(0) != 0 ? 0 : 1; }\n", &exit_status, NULL);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 0);
+
+	/* The same for the return address. */
+	status = fe_test_run("x86_64", "int main(void) { return __builtin_return_address(0) != 0 ? 0 : 1; }\n", &exit_status, NULL);
 	CHECK_I64(status, 0);
 	CHECK_I64(exit_status, 0);
 
@@ -1518,6 +1536,7 @@ test_builtin_object_file(void)
 	static const char *const registers[] = { "%rbx", "%r12", "%r13", "%r14", "%r15" };
 	static const char source[] =
 		"void *f(void) { return __builtin_frame_address(0); }\n"
+		"void *r(void) { return __builtin_return_address(0); }\n"
 		"void g(void) { __builtin_unwind_init(); }\n"
 		"void h(void) { }\n"
 		"__attribute__((constructor)) static void c(void) { }\n"
@@ -1584,6 +1603,16 @@ test_builtin_object_file(void)
 		end = strstr(start, ".size f,");
 		CHECK(end != NULL);
 		text = strstr(start, "movq\t%rbp, %rax");
+		CHECK(text != NULL && end != NULL && text < end);
+	}
+
+	/* The assembly text of the return address: it is loaded from just above the saved rbp. */
+	start = strstr(output, "\nr:\n");
+	CHECK(start != NULL);
+	if (start != NULL) {
+		end = strstr(start, ".size r,");
+		CHECK(end != NULL);
+		text = strstr(start, "movq\t8(%rbp), %rax");
 		CHECK(text != NULL && end != NULL && text < end);
 	}
 

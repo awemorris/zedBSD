@@ -137,6 +137,7 @@ enum ir_op {
 	IR_STACKSAVE,	/* result(I64) = the stack position (C99 VLA scopes) */
 	IR_STACKRESTORE,	/* a0 = a position from IR_STACKSAVE; frees later IR_ALLOCA blocks */
 	IR_FRAMEADDR,	/* result(I64) = the frame pointer of the current function */
+	IR_RETADDR,	/* result(I64) = the return address of the current function */
 	/* atomics (C11/C17 _Atomic; type = I8..I64; order = memory_order) */
 	IR_ATOMIC_LOAD,	/* result = *a0 */
 	IR_ATOMIC_STORE,	/* *a0 = a1 */
@@ -1038,6 +1039,11 @@ ir_vreg ir_emit_stacksave(struct ir_builder *builder);
  * Emits a read of the frame pointer of the current function (I64).
  */
 ir_vreg ir_emit_frameaddr(struct ir_builder *builder);
+
+/*
+ * Emits a read of the return address of the current function (I64).
+ */
+ir_vreg ir_emit_retaddr(struct ir_builder *builder);
 
 /*
  * Emits a restore of a stack position from ir_emit_stacksave.

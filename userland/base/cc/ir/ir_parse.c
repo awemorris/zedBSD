@@ -1639,6 +1639,7 @@ parse_inst(
 		break;
 
 	case IR_FRAMEADDR:
+	case IR_RETADDR:
 		status = 0;
 		break;
 
@@ -3965,6 +3966,7 @@ result_type_of(
 	case IR_ALLOCA:
 	case IR_STACKSAVE:
 	case IR_FRAMEADDR:
+	case IR_RETADDR:
 		return pointer;
 
 	case IR_ICMP:
@@ -4037,6 +4039,7 @@ fixed_type_of(
 	case IR_ALLOCA:
 	case IR_STACKSAVE:
 	case IR_FRAMEADDR:
+	case IR_RETADDR:
 		return pointer;
 
 	case IR_MEMCPY:
