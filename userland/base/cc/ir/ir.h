@@ -608,6 +608,7 @@ struct ir_symbol {
 	unsigned visibility;		/* ZC_STV_* */
 	const char *section;		/* __attribute__((section)), or NULL */
 	int keep;			/* __attribute__((used)) */
+	const char *alias;		/* __attribute__((alias)): the name of the symbol this one is another name of, or NULL */
 	int discardable;		/* internal and emitted only if referenced (static inline, C99 inline helpers) */
 	int thread_local;		/* C11 _Thread_local object: IR_GLOBALADDR of it is a TLS access */
 	/* objects */

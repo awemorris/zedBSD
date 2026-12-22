@@ -9,7 +9,7 @@
  * Checking a module against the IR rules.
  *
  * Every broken rule is reported as one diagnostic that names the rule
- * (V1 to V27) at the instruction's location, or at the symbol's name when
+ * (V1 to V28) at the instruction's location, or at the symbol's name when
  * there is no location, and checking goes on so that one run lists every
  * problem.
  *
@@ -145,7 +145,7 @@ ir_verify_func(
 	return 0;
 }
 
-/* Checks one symbol's name, kind, definition and attributes (V1, V2, V4, V23, V24). */
+/* Checks one symbol's name, kind, definition and attributes (V1, V2, V4, V23, V24, V28). */
 static int
 verify_symbol(
 	const struct ir_module *module,
@@ -229,6 +229,26 @@ verify_symbol(
 	if (symbol->discardable && symbol->defined && symbol->linkage != IR_LINK_INTERNAL) {
 		report_format(diag, NULL, "V24", "defined discardable symbol '%s' is not internal", symbol->name);
 		problems++;
+	}
+
+	/* V28: an alias defines nothing itself and is another name of a defined symbol of the same kind. */
+	if (symbol->alias != NULL) {
+		if (symbol->defined) {
+			report_format(diag, NULL, "V28", "alias '%s' is also defined", symbol->name);
+			problems++;
+		}
+
+		found = ir_symbol_find(module, symbol->alias);
+		if (found == IR_NONE) {
+			report_format(diag, NULL, "V28", "alias '%s' names the symbol '%s', which does not exist", symbol->name, symbol->alias);
+			problems++;
+		} else if (!ir_symbol_at(module, found)->defined) {
+			report_format(diag, NULL, "V28", "alias '%s' names the symbol '%s', which is not defined", symbol->name, symbol->alias);
+			problems++;
+		} else if (ir_symbol_at(module, found)->kind != symbol->kind) {
+			report_format(diag, NULL, "V28", "alias '%s' and its target '%s' are not of the same kind", symbol->name, symbol->alias);
+			problems++;
+		}
 	}
 
 	/* Succeeded when the count is 0: reports how many rules the symbol breaks. */

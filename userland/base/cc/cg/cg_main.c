@@ -175,6 +175,12 @@ cg_compile_with(
 		if (discardable && !referenced[symbol_number])
 			continue;
 
+		/* An alias is another name of a symbol of the module. */
+		if (!symbol->defined && symbol->alias != NULL) {
+			cg_emit_alias(module, symbol_number, out);
+			continue;
+		}
+
 		/* An undefined symbol is written only when it is weak, so a link without it still works. */
 		if (!symbol->defined) {
 			if (symbol->weak)

@@ -950,6 +950,7 @@ struct fe_attrs {
 	int has_visibility;
 	unsigned visibility;		/* ZC_STV_* */
 	const char *section;		/* interned, or NULL */
+	const char *alias;		/* interned; the target of alias("..."), or NULL */
 	int used;
 	int noreturn;			/* __attribute__((noreturn)), [[noreturn]] or [[_Noreturn]] */
 	int deprecated;			/* [[deprecated]] (C23 6.7.13.5): a use of the name warns */

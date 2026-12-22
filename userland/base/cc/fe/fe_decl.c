@@ -7420,6 +7420,10 @@ fe_decl_merge_attrs(
 	if (from->section != NULL)
 		into->section = from->section;
 
+	/* The later alias target replaces the earlier. */
+	if (from->alias != NULL)
+		into->alias = from->alias;
+
 	/* A used symbol stays used. */
 	if (from->used != 0)
 		into->used = 1;

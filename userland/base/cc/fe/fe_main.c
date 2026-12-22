@@ -28,6 +28,7 @@ static struct fe_type *basic_node(struct fe_ctx *ctx, enum fe_type_kind kind);
 static void va_list_member(struct fe_member *members, unsigned index, const char *name, const struct fe_type *type);
 static int finish_translation_unit(struct fe_ctx *ctx);
 static int check_symbol_names(struct fe_ctx *ctx);
+static int resolve_aliases(struct fe_ctx *ctx, int bind);
 static int finish_object(struct fe_ctx *ctx, struct fe_symbol *entity);
 static void emit_init_entry(struct fe_ctx *ctx, const struct fe_symbol *entity, int is_destructor);
 static int emit_functions(struct fe_ctx *ctx);
@@ -494,6 +495,11 @@ finish_translation_unit(
 	if (status != 0)
 		return -1;
 
+	/* An alias needs its target defined here, and keeps it. */
+	status = resolve_aliases(ctx, 0);
+	if (status != 0)
+		return -1;
+
 	/* A tentative definition that nothing else defined becomes a definition with zero contents (C90 6.7.2). */
 	failed = 0;
 	for (index = 0;
@@ -532,11 +538,95 @@ finish_translation_unit(
 	if (status != 0)
 		failed = 1;
 
+	/* Each alias becomes a module symbol that is another name of its target. */
+	if (failed == 0)
+		resolve_aliases(ctx, 1);
+
 	/* Reports whether the unit was completed. */
 	if (failed != 0)
 		return -1;
 
 	/* Succeeded: the unit is complete. */
+	return 0;
+}
+
+/*
+ * Finds the target of every alias among the definitions of the unit: 0, or
+ * -1 after a diagnostic.  The first pass (bind 0) checks the targets and
+ * marks each one used, so a static target is generated; the second (bind 1)
+ * names the target in the alias's module symbol.
+ */
+static int
+resolve_aliases(
+	struct fe_ctx *ctx,
+	int bind)
+{
+	struct fe_symbol *entity;
+	struct fe_symbol *target;
+	struct fe_symbol *candidate;
+	struct ir_symbol *alias_symbol;
+	const char *candidate_name;
+	size_t index;
+	size_t other;
+	uint32_t number;
+	int failed;
+
+	failed = 0;
+	for (index = 0;
+	     index < ctx->file_symbols.count;
+	     index++) {
+		entity = *(struct fe_symbol **)zc_vec_at(&ctx->file_symbols, index);
+		if (entity->attrs.alias == NULL)
+			continue;
+
+		/* An alias defines nothing of its own. */
+		if (entity->function != NULL || entity->defined != 0) {
+			zc_error(ctx->diag, &entity->loc, "'%s' is defined and is also an alias", entity->name);
+			failed = 1;
+			continue;
+		}
+
+		/* The target is a function or object of the same kind that this unit defines. */
+		target = NULL;
+		for (other = 0;
+		     other < ctx->file_symbols.count;
+		     other++) {
+			candidate = *(struct fe_symbol **)zc_vec_at(&ctx->file_symbols, other);
+			candidate_name = candidate->name;
+			if (candidate->asm_name != NULL)
+				candidate_name = candidate->asm_name;
+
+			if (strcmp(candidate_name, entity->attrs.alias) != 0 || candidate->kind != entity->kind)
+				continue;
+
+			if (candidate->function != NULL || candidate->defined != 0 || candidate->tentative != 0)
+				target = candidate;
+		}
+
+		if (target == NULL) {
+			zc_error(ctx->diag, &entity->loc, "'%s' is an alias of '%s', which this translation unit does not define", entity->name, entity->attrs.alias);
+			failed = 1;
+			continue;
+		}
+
+		/* The first pass keeps the target. */
+		if (bind == 0) {
+			target->used = 1;
+			continue;
+		}
+
+		/* The second names it in the module symbol of the alias. */
+		fe_irgen_symbol(ctx, target);
+		number = fe_irgen_symbol(ctx, entity);
+		alias_symbol = ir_symbol_at(ctx->module, number);
+		alias_symbol->alias = ir_symbol_at(ctx->module, target->ir_symbol - 1)->name;
+		alias_symbol->discardable = 0;
+	}
+
+	if (failed != 0)
+		return -1;
+
+	/* Succeeded: every alias has its target. */
 	return 0;
 }
 

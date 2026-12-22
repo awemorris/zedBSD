@@ -3626,6 +3626,15 @@ parse_attrs(
 
 			copy = zc_arena_strndup(&state->module->arena, (const char *)state->string.data, state->string.length);
 			symbol->section = copy;
+		} else if (at_word(state, "alias")) {
+			expect_word(state, "alias");
+			zc_buf_reset(&state->string);
+			status = parse_string(state, &state->string);
+			if (status != 0)
+				return status;
+
+			copy = zc_arena_strndup(&state->module->arena, (const char *)state->string.data, state->string.length);
+			symbol->alias = copy;
 		} else {
 			break;
 		}

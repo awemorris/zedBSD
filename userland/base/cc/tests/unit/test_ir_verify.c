@@ -1661,6 +1661,43 @@ test_v26_call_conv(void)
 	fixture_close(&f);
 }
 
+/* Checks v28 alias. */
+static void
+test_v28_alias(void)
+{
+	struct fixture f;
+	uint32_t number;
+	struct ir_symbol *symbol;
+
+	/* An undefined function that names a defined function is an alias. */
+	fixture_open_default(&f);
+	finish(&f);
+	number = ir_symbol_get(&f.module, "alias", IR_SYM_FUNCTION);
+	symbol = ir_symbol_at(&f.module, number);
+	symbol->alias = ir_symbol_at(&f.module, f.function)->name;
+	CHECK(is_clean(&f));
+
+	/* A target that does not exist, a target that is not defined, and a target of the other kind. */
+	symbol->alias = "nowhere";
+	CHECK(has_rule(&f, "V28"));
+	ir_symbol_get(&f.module, "undefined", IR_SYM_FUNCTION);
+	symbol->alias = "undefined";
+	CHECK(has_rule(&f, "V28"));
+	number = ir_symbol_get(&f.module, "object", IR_SYM_OBJECT);
+	ir_data_new(&f.module, number, 4, 4);
+	symbol->alias = "object";
+	CHECK(has_rule(&f, "V28"));
+	fixture_close(&f);
+
+	/* A defined symbol is no alias. */
+	fixture_open_default(&f);
+	finish(&f);
+	symbol = ir_symbol_at(&f.module, f.function);
+	symbol->alias = symbol->name;
+	CHECK(has_rule(&f, "V28"));
+	fixture_close(&f);
+}
+
 /* Checks v24 discardable. */
 static void
 test_v24_discardable(void)
@@ -2621,6 +2658,7 @@ main(void)
 	test_v22_rmw_op();
 	test_v23_thread_local();
 	test_v24_discardable();
+	test_v28_alias();
 	test_v25_inline_asm();
 	test_v25_inline_asm_riscv64();
 	test_v25_inline_asm_arm64();
