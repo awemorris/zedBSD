@@ -1413,8 +1413,6 @@ software_group_colors(
 	*colors = NULL;
 	*coverage = NULL;
 	group = wb_vector_at(&list->items, start);
-	single_color = 0;
-	single = software_group_single(list, start, end, &single_color);
 
 	/* A group that turns what it holds is drawn by its map (one too large to draw apart is drawn as it is, not turned). */
 	if (group->transformed) {
@@ -1434,6 +1432,10 @@ software_group_colors(
 	grown.height += layout_from_px((float)(top + bottom));
 	if (!software_region(bitmap, &grown, group_scroll, clip, first_x, first_y, width, height))
 		return 0;
+
+	/* Whether only the coverage needs drawing: asked once the group is known to reach the result (it reads every item the group holds). */
+	single_color = 0;
+	single = software_group_single(list, start, end, &single_color);
 
 	/*
 	 * The part drawn apart: the result's as wide again as the filters take pixels from (a side by how far they spread
@@ -2990,6 +2992,7 @@ software_text(
 	uint32_t color;
 	uint32_t fade;
 	int baseline;
+	int reach;
 	int origin_x;
 	int origin_y;
 	int box_right;
@@ -3006,6 +3009,15 @@ software_text(
 
 	/* The baseline, on a whole pixel. */
 	baseline = (int)floorf(layout_to_px(item->y - scroll_y) + 0.5f);
+
+	/*
+	 * A run whose line is far outside the clip draws nothing, and its glyphs are not looked up: no glyph reaches past
+	 * twice the font's size from the baseline, nor a stroked one farther by more than the stroke's width (the GPU
+	 * renderer skips a run far outside its target the same way).
+	 */
+	reach = (int)item->font.pixels * 2 + (int)((item->font.stroke + 255U) >> 8);
+	if (!item->vertical && (baseline + reach <= clip->pixel_top || baseline - reach >= clip->pixel_bottom))
+		return 0;
 
 	/* Glyphs that show an image: its tile's place on whole pixels and its texels to a pixel, as an image's are found. */
 	fill = item->image;
