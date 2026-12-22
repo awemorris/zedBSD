@@ -16,7 +16,8 @@
  * understood; any other attribute without a prefix warns and is ignored,
  * and an attribute with a prefix is ignored silently, except that gnu::name
  * and __gnu__::name mean what __attribute__((name)) means at that place
- * (a calling convention excepted).  Uses of a deprecated
+ * (a calling convention excepted) and gnu::fallthrough is the standard
+ * attribute.  Uses of a deprecated
  * name warn through fe_attr_note_use.  The GNU __attribute__ lists stay in
  * fe_builtin.c: their syntax and their rules are different.
  */
@@ -124,6 +125,7 @@ static int names_call_convention(const char *spelling);
 static int is_gnu_prefix(const char *prefix, size_t length);
 static int parse_message_clause(struct fe_ctx *ctx, struct fe_attr *attr);
 static int check_place(const struct fe_attr *attr, enum fe_attr_place place);
+static int gnu_kept_at(const struct fe_attrs *gnu, enum fe_attr_place place);
 static int token_is_punct(struct fe_ctx *ctx, unsigned distance, enum fe_punct punct);
 
 /*
@@ -293,6 +295,7 @@ fe_attr_apply(
 	unsigned index;
 	int allowed;
 	int failed;
+	int kept;
 
 	failed = 0;
 
@@ -347,6 +350,13 @@ fe_attr_apply(
 			break;
 
 		case FE_ATTR_GNU:
+			/* A place that reads only some of what a GNU attribute can ask for drops the rest with a word. */
+			kept = gnu_kept_at(attr->gnu, place);
+			if (kept == 0) {
+				zc_warning(ctx->diag, &attr->loc, "'%s' attribute is ignored here", attr->name);
+				break;
+			}
+
 			fe_decl_merge_attrs(attrs, attr->gnu);
 			break;
 
@@ -409,6 +419,8 @@ parse_one_attribute(
 	const char *gnu_name;
 	size_t prefix_length;
 	size_t name_length;
+	enum fe_std_attr kind;
+	int is_noreturn_keyword;
 	int has_colons;
 	int has_clause;
 	int status;
@@ -470,9 +482,23 @@ parse_one_attribute(
 
 	/* A GNU attribute means what it means in __attribute__, its calling conventions aside. */
 	if (prefix != NULL && is_gnu_prefix(prefix, prefix_length) != 0 && names_call_convention(name) == 0) {
+		/* gnu::fallthrough is the standard attribute of that name. */
+		kind = standard_attr_kind(gnu_name, &is_noreturn_keyword);
+		if (kind == FE_ATTR_FALLTHROUGH) {
+			attr->kind = FE_ATTR_FALLTHROUGH;
+			if (has_clause != 0) {
+				zc_error(ctx->diag, &clause_loc, "the '%s' attribute takes no argument clause", name);
+				status = skip_balanced_tokens(ctx);
+				if (status != 0)
+					return -1;
+			}
+
+			return 0;
+		}
+
 		attr->gnu = zc_arena_alloc(&ctx->arena, sizeof(*attr->gnu), 8);
 		memset(attr->gnu, 0, sizeof(*attr->gnu));
-		status = fe_builtin_parse_named_attribute(ctx, &loc, gnu_name, strlen(gnu_name), attr->gnu);
+		status = fe_builtin_parse_named_attribute(ctx, &loc, gnu_name, strlen(gnu_name), name, attr->gnu);
 		attr->kind = FE_ATTR_PREFIXED;
 		if (status > 0)
 			attr->kind = FE_ATTR_GNU;
@@ -785,6 +811,47 @@ check_place(
 		return 0;
 
 	/* Succeeded: the attribute may stand at this place. */
+	return 1;
+}
+
+/*
+ * Tells whether a place reads what a GNU attribute asks for: 1, or 0 when it would be lost.
+ *
+ * Each GNU attribute asks for one thing.  A label keeps only unused, an
+ * enumeration constant unused and deprecated, and a tag those and packed and
+ * aligned; the declaration of the tag decides whether its layout attributes
+ * lay a type out.  The other places read whatever __attribute__ reads there.
+ */
+static int
+gnu_kept_at(
+	const struct fe_attrs *gnu,
+	enum fe_attr_place place)
+{
+	/* unused is kept by every place that records anything. */
+	if (gnu->maybe_unused != 0)
+		return 1;
+
+	/* A label cannot be deprecated (C23 6.7.13.5p1), and keeps nothing else. */
+	if (place == FE_AP_LABEL)
+		return 0;
+
+	/* deprecated is kept by every other place that records anything. */
+	if (gnu->deprecated != 0)
+		return 1;
+
+	/* A tag keeps the attributes that lay it out. */
+	if (place == FE_AP_TAG) {
+		if (gnu->packed != 0 || gnu->aligned != 0)
+			return 1;
+
+		return 0;
+	}
+
+	/* An enumeration constant keeps nothing else. */
+	if (place == FE_AP_ENUMERATOR)
+		return 0;
+
+	/* Any other place reads the attribute as __attribute__ is read there. */
 	return 1;
 }
 
