@@ -146,6 +146,8 @@ test_hashes(void)
 	    "pbkdf2 Password NaCl 80000");
 	test_check(subtle_core_pbkdf2(SUBTLE_HASH_SHA256, (const uint8_t *)"p", 1, (const uint8_t *)"s", 1, 0, derived, 32) == EINVAL, "pbkdf2 zero iterations");
 	test_check(subtle_core_pbkdf2(SUBTLE_HASH_SHA256, (const uint8_t *)"p", 1, (const uint8_t *)"s", 1, 2, derived, 33) == 0, "pbkdf2 a length that is not a block");
+	test_check(subtle_core_pbkdf2(SUBTLE_HASH_SHA256, (const uint8_t *)"p", 1, (const uint8_t *)"s", 1, 2, derived, 0) == 0, "pbkdf2 of no bytes");
+	test_check(subtle_core_hkdf(SUBTLE_HASH_SHA256, ikm, sizeof(ikm), salt, sizeof(salt), info, sizeof(info), derived, 0) == 0, "hkdf of no bytes");
 }
 
 /* P-256: RFC 5903 section 8.1. */
@@ -339,8 +341,8 @@ test_base64url(void)
 		test_check(strcmp(text, vectors[index].text) == 0, "base64url encode");
 		test_check(subtle_core_base64url_decode(vectors[index].text, strlen(vectors[index].text), bytes, &size) == 0 &&
 		    size == strlen(vectors[index].plain) && memcmp(bytes, vectors[index].plain, size) == 0, "base64url decode");
-		test_check(subtle_core_base64url_decode(padded[index], strlen(padded[index]), bytes, &size) == 0 &&
-		    size == strlen(vectors[index].plain) && memcmp(bytes, vectors[index].plain, size) == 0, "base64url decode with padding");
+		if (strchr(padded[index], '=') != NULL)
+			test_check(subtle_core_base64url_decode(padded[index], strlen(padded[index]), bytes, &size) == EINVAL, "base64url padding is refused");
 	}
 
 	/* The URL alphabet: 0xfb 0xff is "-_8" where base64 has "+/8"; and what is no text. */
