@@ -193,6 +193,7 @@ int
 page_sheets_add(
 	struct page *page)
 {
+	size_t index;
 	int error;
 
 	/* A new styling: the sheets it uses are marked with its number. */
@@ -208,6 +209,15 @@ page_sheets_add(
 	error = sheets_add_adopted(page, &page->document->node);
 	if (error != 0)
 		return error;
+
+	/* The custom properties the page's scripts registered come last: such a registration wins over an @property rule. */
+	if (page->window != NULL && page->window->document == page->document) {
+		for (index = 0; index < page->window->registered_sheets.count; index++) {
+			error = css_engine_add_parsed(page->css, *(struct css_sheet **)wb_vector_at(&page->window->registered_sheets, index), NULL, 0);
+			if (error != 0)
+				return error;
+		}
+	}
 
 	/* The <style> texts no element has any more. */
 	sheets_drop_unused(page);

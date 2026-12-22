@@ -1767,6 +1767,7 @@ int css_rule_model_replace(struct css_rule_model *model, const uint16_t *units, 
 /* Sheets (parser.c). */
 int css_sheet_create(struct css_sheet **sheet, struct vm_heap *heap, const uint16_t *units, size_t length);
 void css_sheet_destroy(struct css_sheet *sheet);
+int css_sheet_create_property(struct css_sheet **sheet, struct vm_heap *heap, const uint16_t *name, size_t name_length, const uint16_t *syntax, size_t syntax_length, int inherits, const uint16_t *initial, size_t initial_length);
 size_t css_sheet_import_count(const struct css_sheet *sheet);
 size_t css_sheet_font_face_count(const struct css_sheet *sheet);
 const struct css_font_face *css_sheet_font_face(const struct css_sheet *sheet, size_t index);

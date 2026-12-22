@@ -1368,6 +1368,8 @@
           if (!independent(initial)) throw domError('The initial value is not computationally independent', 'SyntaxError');
         }
         if (OBJECT_HAS_OWN(registered, name)) throw domError('The property is already registered', 'InvalidModificationError');
+        if (typeof native.registerProperty === 'function' && !native.registerProperty(name, syntax, inherits, initial === null ? undefined : initial))
+          throw domError('The initial value does not match the syntax', 'SyntaxError');
         registered[name] = { syntax: syntax, inherits: inherits, initial: initial };
       });
     }
