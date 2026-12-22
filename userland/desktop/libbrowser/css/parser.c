@@ -810,6 +810,20 @@ css_sheet_resolve_urls(
 				continue;
 			}
 
+			/* A content value carries a URL in each of its url() items. */
+			if (declaration->value.kind == CSS_VALUE_CONTENT && declaration->value.content != NULL) {
+				for (entry = 0; entry < declaration->value.content->count; entry++) {
+					if (declaration->value.content->items[entry].kind != CSS_CONTENT_ITEM_URL)
+						continue;
+					error = resolve(context, declaration->value.content->items[entry].text, &resolved);
+					if (error == ENOMEM)
+						return error;
+					if (error == 0)
+						declaration->value.content->items[entry].text = resolved;
+				}
+				continue;
+			}
+
 			/* Only a URL value is resolved. */
 			if (declaration->value.kind != CSS_VALUE_URL || declaration->value.url == NULL)
 				continue;

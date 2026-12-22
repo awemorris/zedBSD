@@ -2147,8 +2147,14 @@ box_build_pseudo(
 	error = 0;
 	for (index = 0; index < style->content->count && error == 0; index++) {
 		item = &style->content->items[index];
+		if (item->is_alt)
+			continue;
+
+		/* A string or an attribute's value adds its characters; the other items add nothing here. */
+		if (item->kind != CSS_CONTENT_ITEM_STRING && item->kind != CSS_CONTENT_ITEM_ATTR)
+			continue;
 		part = item->text;
-		if (item->is_attribute) {
+		if (item->kind == CSS_CONTENT_ITEM_ATTR) {
 			part = NULL;
 			attribute = dom_element_find_attribute(element, DOM_NS_NONE, item->text);
 			if (attribute != NULL)

@@ -1040,13 +1040,47 @@ struct css_grid_areas {
 	struct vm_string *cells[CSS_AREA_TRACKS * CSS_AREA_TRACKS];
 };
 
+/* The kinds of a generated content item. */
+enum css_content_item_kind {
+	CSS_CONTENT_ITEM_STRING,
+	CSS_CONTENT_ITEM_ATTR,
+	CSS_CONTENT_ITEM_COUNTER,
+	CSS_CONTENT_ITEM_COUNTERS,
+	CSS_CONTENT_ITEM_OPEN_QUOTE,
+	CSS_CONTENT_ITEM_CLOSE_QUOTE,
+	CSS_CONTENT_ITEM_NO_OPEN_QUOTE,
+	CSS_CONTENT_ITEM_NO_CLOSE_QUOTE,
+	CSS_CONTENT_ITEM_URL
+};
+
+/* The counter styles counter() and counters() draw with. */
+enum css_counter_style {
+	CSS_COUNTER_STYLE_DECIMAL,
+	CSS_COUNTER_STYLE_DECIMAL_LEADING_ZERO,
+	CSS_COUNTER_STYLE_LOWER_ROMAN,
+	CSS_COUNTER_STYLE_UPPER_ROMAN,
+	CSS_COUNTER_STYLE_LOWER_ALPHA,
+	CSS_COUNTER_STYLE_UPPER_ALPHA,
+	CSS_COUNTER_STYLE_LOWER_GREEK,
+	CSS_COUNTER_STYLE_DISC,
+	CSS_COUNTER_STYLE_CIRCLE,
+	CSS_COUNTER_STYLE_SQUARE,
+	CSS_COUNTER_STYLE_DISCLOSURE_OPEN,
+	CSS_COUNTER_STYLE_DISCLOSURE_CLOSED,
+	CSS_COUNTER_STYLE_NONE
+};
+
 /*
- * One item of generated content: a string, or the name of an attribute
- * whose value is shown (both atoms).
+ * One item of generated content (the atoms are interned): a string, the
+ * name of an attribute whose value is shown, a counter's name, or a URL.
  */
 struct css_content_item {
-	int is_attribute;
-	struct vm_string *text;
+	int kind;			/* CSS_CONTENT_ITEM_*. */
+	int counter_style;		/* CSS_COUNTER_STYLE_* (counter and counters). */
+	int is_alt;			/* 1: after the slash, the alternative text (not drawn). */
+	struct vm_string *text;		/* The string, attribute name, counter name or URL. */
+	struct vm_string *separator;	/* The separator of counters(), else NULL. */
+	struct vm_string *style_name;	/* The counter style as written; NULL for decimal or none written. */
 };
 
 /*
@@ -1055,7 +1089,7 @@ struct css_content_item {
  * in an arena that ends before the style does).
  */
 struct css_content {
-	const struct css_content_item *items;
+	struct css_content_item *items;
 	size_t count;
 };
 

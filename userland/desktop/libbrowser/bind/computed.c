@@ -2335,9 +2335,67 @@ computed_layout_bound(
 	return 0;
 }
 
+/* Writes a string's characters as the inside of a double-quoted string: a control character as its code point, a quote or backslash escaped. */
+static int
+computed_write_string_body(
+	const struct vm_string *part,
+	struct wb_units *out)
+{
+	size_t unit;
+	uint32_t code;
+	char escape[8];
+	int error;
+
+	error = 0;
+	for (unit = 0; error == 0 && part != NULL && unit < part->length; unit++) {
+		code = vm_string_at(part, unit);
+
+		/* A control character is escaped as its code point, a quote or backslash with a backslash. */
+		if (code < 0x20 || code == 0x7f) {
+			snprintf(escape, sizeof(escape), "\\%x ", (unsigned)code);
+			error = computed_ascii(escape, out);
+			continue;
+		}
+		if (code == '"' || code == '\\')
+			error = wb_units_append_code_point(out, '\\');
+		if (error == 0)
+			error = wb_units_append_code_point(out, code);
+	}
+	return error;
+}
+
+/* Writes a counter() or counters() item as it computes: the style only when it is not decimal. */
+static int
+computed_write_counter(
+	const struct css_content_item *item,
+	struct wb_units *out)
+{
+	int error;
+
+	error = computed_ascii(item->kind == CSS_CONTENT_ITEM_COUNTERS ? "counters(" : "counter(", out);
+	if (error == 0)
+		error = vm_string_append_units(item->text, out);
+	if (error == 0 && item->kind == CSS_CONTENT_ITEM_COUNTERS) {
+		error = computed_ascii(", \"", out);
+		if (error == 0)
+			error = computed_write_string_body(item->separator, out);
+		if (error == 0)
+			error = computed_ascii("\"", out);
+	}
+	if (error == 0 && item->style_name != NULL) {
+		error = computed_ascii(", ", out);
+		if (error == 0)
+			error = vm_string_append_units(item->style_name, out);
+	}
+	if (error == 0)
+		error = computed_ascii(")", out);
+	return error;
+}
+
 /*
- * Writes the computed content: normal for an element, none for a pseudo-element without any, else one string (quoted) of its strings
- * and the values of its attr() items (the element's; a missing attribute adds nothing) joined.  With no element known, each attr()
+ * Writes the computed content: normal for an element, none for a pseudo-element without any, else its items in order.  The strings
+ * and the values of the attr() items (the element's; a missing attribute adds nothing) that follow each other make one quoted
+ * string; the other items follow separated by spaces, and the alternative text after " /".  With no element known, each attr()
  * item is written as it was given.
  */
 static int
@@ -2349,46 +2407,88 @@ computed_write_content(
 	const struct dom_attribute *attribute;
 	const struct vm_string *part;
 	size_t index;
-	size_t unit;
-	uint32_t code;
-	char escape[8];
+	int in_string;
+	int in_alt;
 	int error;
 
 	if (style->content == NULL || style->content->count == 0)
 		return computed_ascii(computed_pseudo == CSS_PSEUDO_ELEMENT_BEFORE || computed_pseudo == CSS_PSEUDO_ELEMENT_AFTER ? "none" : "normal", out);
-	error = computed_ascii("\"", out);
+	error = 0;
+	in_string = 0;
+	in_alt = 0;
 	for (index = 0; error == 0 && index < style->content->count; index++) {
 		item = &style->content->items[index];
-		part = item->text;
-		if (item->is_attribute && computed_owner == NULL) {
-			/* No element: the item as it was given, outside the string. */
-			error = computed_ascii("\" attr(", out);
-			for (unit = 0; error == 0 && unit < part->length; unit++)
-				error = wb_units_append_code_point(out, vm_string_at(part, unit));
+
+		/* The alternative text starts after a slash. */
+		if (item->is_alt && !in_alt) {
+			in_alt = 1;
+			if (in_string)
+				error = computed_ascii("\"", out);
+			in_string = 0;
 			if (error == 0)
-				error = computed_ascii(") \"", out);
+				error = computed_ascii(" /", out);
+			if (error != 0)
+				break;
+		}
+
+		/* A string, or an attribute's value, joins the string before it. */
+		if (item->kind == CSS_CONTENT_ITEM_STRING || (item->kind == CSS_CONTENT_ITEM_ATTR && computed_owner != NULL)) {
+			part = item->text;
+			if (item->kind == CSS_CONTENT_ITEM_ATTR) {
+				attribute = dom_element_find_attribute(computed_owner, DOM_NS_NONE, item->text);
+				part = attribute != NULL ? attribute->value : NULL;
+			}
+			if (!in_string) {
+				if (index > 0)
+					error = computed_ascii(" ", out);
+				if (error == 0)
+					error = computed_ascii("\"", out);
+				in_string = 1;
+			}
+			if (error == 0)
+				error = computed_write_string_body(part, out);
 			continue;
 		}
-		if (item->is_attribute) {
-			attribute = dom_element_find_attribute(computed_owner, DOM_NS_NONE, item->text);
-			part = attribute != NULL ? attribute->value : NULL;
-		}
-		for (unit = 0; error == 0 && part != NULL && unit < part->length; unit++) {
-			code = vm_string_at(part, unit);
 
-			/* A control character is escaped as its code point, a quote or backslash with a backslash. */
-			if (code < 0x20 || code == 0x7f) {
-				snprintf(escape, sizeof(escape), "\\%x ", (unsigned)code);
-				error = computed_ascii(escape, out);
-				continue;
-			}
-			if (code == '"' || code == '\\')
-				error = wb_units_append_code_point(out, '\\');
+		/* Another item stands alone. */
+		if (in_string)
+			error = computed_ascii("\"", out);
+		in_string = 0;
+		if (error == 0 && index > 0)
+			error = computed_ascii(" ", out);
+		if (error != 0)
+			break;
+		switch (item->kind) {
+		case CSS_CONTENT_ITEM_ATTR:
+			/* No element: the item as it was given. */
+			error = computed_ascii("attr(", out);
 			if (error == 0)
-				error = wb_units_append_code_point(out, code);
+				error = vm_string_append_units(item->text, out);
+			if (error == 0)
+				error = computed_ascii(")", out);
+			break;
+		case CSS_CONTENT_ITEM_COUNTER:
+		case CSS_CONTENT_ITEM_COUNTERS:
+			error = computed_write_counter(item, out);
+			break;
+		case CSS_CONTENT_ITEM_OPEN_QUOTE:
+			error = computed_ascii("open-quote", out);
+			break;
+		case CSS_CONTENT_ITEM_CLOSE_QUOTE:
+			error = computed_ascii("close-quote", out);
+			break;
+		case CSS_CONTENT_ITEM_NO_OPEN_QUOTE:
+			error = computed_ascii("no-open-quote", out);
+			break;
+		case CSS_CONTENT_ITEM_NO_CLOSE_QUOTE:
+			error = computed_ascii("no-close-quote", out);
+			break;
+		default:
+			error = computed_write_url(item->text, out);
+			break;
 		}
 	}
-	if (error == 0)
+	if (error == 0 && in_string)
 		error = computed_ascii("\"", out);
 	return error;
 }
