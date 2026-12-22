@@ -176,6 +176,7 @@ struct page_fetch_request {
 	 */
 	bind_request_head head;
 	bind_request_chunk chunk;
+	bind_request_sent sent;
 	int headed;
 	int progress_off;
 
@@ -3096,6 +3097,7 @@ script_request(
 			entry->done_context = done_context;
 			entry->head = request->head;
 			entry->chunk = request->chunk;
+			entry->sent = request->sent;
 			entry->access = access;
 			error = script_hop_init(&entry->hop, wb_buffer_string(&location), request);
 			if (error == 0)
@@ -3282,7 +3284,7 @@ script_fetch_arrived(
  * response is one the script may read, then its body as far as it has come.  A response the script may not read
  * (opaque, refused, or a failed check) is left to the completion, which says why; so is everything after a part that
  * was not handed over (while the page is put away, the completion has the whole).  The script may end the request in a
- * callback.
+ * callback.  How much of the request's body went out is told first, before the head.
  */
 static void
 script_fetch_progress(
@@ -3312,6 +3314,19 @@ script_fetch_progress(
 	if (entry->progress_off || entry->hop.opaque_redirect) {
 		net_progress_release(&progress);
 		return;
+	}
+
+	/* How much of the body went out, before the head (the upload ends where the response begins). */
+	if (progress.sent_moved && entry->sent != NULL && !entry->headed) {
+		entry->sent(entry->done_context, progress.sent, entry->hop.body_length);
+		told = 1;
+
+		/* The script ended the request in its callback: the entry may be gone. */
+		if (net_request_cancelled(request)) {
+			net_progress_release(&progress);
+			(void)bind_checkpoint(page->window);
+			return;
+		}
 	}
 
 	/* The head, if the response is one the script may read. */

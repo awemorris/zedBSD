@@ -44,6 +44,7 @@
 #define LOADER_CHUNK_TAIL	3	/* the CR LF after the chunk's bytes, up to its LF */
 #define LOADER_CHUNK_DONE	4	/* the last chunk's size line has been read */
 
+static void loader_progress_queue(struct net_request *request, struct net_loader_client *client);
 static int loader_progress_begin(struct net_request *request, size_t body_start, struct net_http_head *head, struct wb_buffer *headers, struct wb_buffer *url, int *eligible);
 static int loader_progress_body(struct net_request *request, struct wb_buffer *fresh);
 static int loader_progress_dechunk(struct loader_decode *decode, const unsigned char *raw, size_t length, struct wb_buffer *coded);
@@ -141,16 +142,8 @@ loader_progress(
 		}
 		if (fresh.length != 0)
 			error = wb_buffer_append(&request->given_bytes, fresh.data, fresh.length);
-		if (error == 0 && !request->progress_queued) {
-			request->progress_queued = 1;
-			request->progress_next = NULL;
-			if (client->progressed_last != NULL)
-				client->progressed_last->progress_next = request;
-			else
-				client->progressed = request;
-			client->progressed_last = request;
-			client->tell = 1;
-		}
+		if (error == 0)
+			loader_progress_queue(request, client);
 	}
 
 	wb_mutex_unlock(&loader->lock);
@@ -161,6 +154,71 @@ loader_progress(
 	wb_buffer_release(&url);
 	wb_buffer_release(&fresh);
 	return error;
+}
+
+/*
+ * Puts a request on its client's progressed list unless it is there, for the
+ * client's thread to be told.  Under the loader's lock; the client is not
+ * closing.
+ */
+static void
+loader_progress_queue(
+	struct net_request *request,
+	struct net_loader_client *client)
+{
+	/* Already waiting. */
+	if (request->progress_queued)
+		return;
+
+	/* Last on the list, in the order the news came. */
+	request->progress_queued = 1;
+	request->progress_next = NULL;
+	if (client->progressed_last != NULL)
+		client->progressed_last->progress_next = request;
+	else
+		client->progressed = request;
+	client->progressed_last = request;
+	client->tell = 1;
+}
+
+/*
+ * Hands over how many bytes of a request's own body went out.
+ *
+ * sent counts from the body's first byte.  Only a request that is told of
+ * progress and has a body is told, and only until its head is handed over
+ * (the upload is over then); a count that is not more than the last handed
+ * over is left.  It takes no memory, so it cannot fail.
+ */
+void
+loader_progress_sent(
+	struct net_request *request,
+	size_t sent)
+{
+	struct net_loader_client *client;
+	struct net_loader *loader;
+
+	/* Nothing to tell, or nothing new. */
+	if (request->on_progress == NULL || !request->has_body)
+		return;
+	if (request->decode.head)
+		return;
+	if (sent <= request->sent_told)
+		return;
+	request->sent_told = sent;
+
+	/* What went waits on the request, which is put on the client's progressed list. */
+	loader = request->loader;
+	client = request->client;
+	wb_mutex_lock(&loader->lock);
+	if (!client->closing) {
+		request->given_sent = sent;
+		request->given_sent_moved = 1;
+		loader_progress_queue(request, client);
+	}
+	wb_mutex_unlock(&loader->lock);
+
+	/* The network thread tells the clients of the news when it next hands requests over. */
+	loader->progress_news = 1;
 }
 
 /*
@@ -208,7 +266,8 @@ loader_progress_release(
  * Moves what a request's response is so far to the caller's progress.
  *
  * The head comes once (head is 1, with the status, header lines and URL);
- * the bytes are those that came since the last call.
+ * the bytes are those that came since the last call; sent_moved says how
+ * many bytes of the request's body went out (sent) grew since the last call.
  */
 void
 net_request_take_progress(
@@ -223,6 +282,9 @@ net_request_take_progress(
 
 	progress->head = 0;
 	progress->status = 0;
+	progress->sent_moved = request->given_sent_moved;
+	progress->sent = request->given_sent;
+	request->given_sent_moved = 0;
 	if (request->given_head == 1) {
 		progress->head = 1;
 		progress->status = request->given_status;

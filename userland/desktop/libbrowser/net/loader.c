@@ -2740,6 +2740,7 @@ loader_send(
 	const unsigned char *bytes;
 	size_t length;
 	size_t sent;
+	size_t head;
 	int error;
 
 	/* What is left to send. */
@@ -2773,6 +2774,12 @@ loader_send(
 	/* The bytes went; all of them means the response comes next. */
 	request->sent += sent;
 	request->deadline = loader_clock() + LOADER_TIMEOUT;
+
+	/* What of the body went, the head of the text being before it. */
+	if (request->has_body) {
+		head = request->request.length - request->body_length;
+		loader_progress_sent(request, request->sent > head ? request->sent - head : 0);
+	}
 	if (request->sent < request->request.length)
 		return 0;
 

@@ -583,6 +583,10 @@ loader_h2_watch(
 	if (link == NULL || link->dead)
 		return;
 
+	/* What of the body went is handed over, once a round. */
+	if (request->has_body)
+		loader_progress_sent(request, h2_session_body_sent(link->session, request->stream));
+
 	/* Progress moves the time out. */
 	progress = h2_session_progress(link->session, request->stream);
 	if (progress != request->progress) {
