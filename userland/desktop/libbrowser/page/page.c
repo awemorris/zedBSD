@@ -2162,6 +2162,7 @@ page_engine_fresh(
 		css_engine_set_color_scheme(page->css, page->dark);
 		css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
 		css_engine_set_container_lookup(page->css, page_container_size, page);
+		css_engine_set_element_url_resolver(page->css, page_style_url, page);
 		css_engine_set_motions(page->css, page->motions);
 		error = page_sheets_add(page);
 	}
@@ -4554,6 +4555,7 @@ page_gather_styles(
 	css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
 	css_engine_set_restyling(page->css, page_style_restyling, page);
 	css_engine_set_previous(page->css, page->retired_css);
+	css_engine_set_element_url_resolver(page->css, page_style_url, page);
 
 	/* The transitions that run go on through the new engine (without the table the styles are the cascade's alone). */
 	if (page->motions == NULL) {

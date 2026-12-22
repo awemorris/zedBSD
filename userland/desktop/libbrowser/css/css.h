@@ -1566,6 +1566,12 @@ struct css_sheet;
 typedef int (*css_url_resolver)(void *context, const struct vm_string *url, struct vm_string **resolved);
 
 /*
+ * The same for a URL a style attribute names, against the base URL its element's URLs belong to (the element is the one whose
+ * attribute it is).
+ */
+typedef int (*css_element_url_resolver)(void *context, const struct dom_element *element, const struct vm_string *url, struct vm_string **resolved);
+
+/*
  * Finds a query container's content box size in pixels: the
  * page answers from its last layout; 0 when the container was not laid
  * out there, which the engine counts (css_engine_container_missed).
@@ -1688,6 +1694,8 @@ void css_engine_set_scripting(struct css_engine *engine, int scripting);
 void css_engine_set_screen(struct css_engine *engine, float width, float height);
 /* Sets how the URLs of the style attributes the engine reads are made absolute (NULL: as written). */
 void css_engine_set_url_resolver(struct css_engine *engine, css_url_resolver resolve, void *context);
+/* Sets how the URLs of an element's style attribute are made absolute, by the element (it is used in place of the resolver above when set). */
+void css_engine_set_element_url_resolver(struct css_engine *engine, css_element_url_resolver resolve, void *context);
 int css_engine_has_keyframes(const struct css_engine *engine, const struct vm_string *name);
 void css_engine_set_base_zoom(struct css_engine *engine, float zoom);
 float css_engine_base_zoom(const struct css_engine *engine);

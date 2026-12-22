@@ -453,14 +453,13 @@ struct page {
 	struct wb_vector images_deferred;
 	/*
 	 * The document's <img>, <object> and <iframe> elements in tree order (struct dom_element *) as the last layout
-	 * found them, and what they were loaded against then: the document's shape_generation and base_generation and
-	 * the page's location.  While the three stay, no element went in or out and none resolves its source anew, and
+	 * found them, and what they were loaded against then: the document's shape_generation and base_generation.
+	 * While the two stay, no element went in or out and none resolves its source anew, and
 	 * the layout goes through the list in place of the tree (images_list_valid: it may be used).
 	 */
 	struct wb_vector images_list;
 	uint32_t images_list_shape;
 	unsigned long images_list_base_generation;
-	char *images_list_base;
 	int images_list_valid;
 	struct net_loader *loader;
 	/* Wakes the page's thread when a thread of its own work (a decode) is done with something for it (NULL: the loader's own client is rung), with its context. */
@@ -950,6 +949,7 @@ int page_image_at(struct page *page, int x, int y, const struct img_bitmap **bit
 int page_resolve_file(const char *base, const char *href, struct wb_buffer *out);
 int page_resolve_location(const char *base, const char *href, struct wb_buffer *out);
 int page_document_base(struct page *page, const char **base);
+int page_style_url(void *context, const struct dom_element *element, const struct vm_string *url, struct vm_string **resolved);
 int page_base_note(struct page *page);
 const char *page_base_of(struct page *page, const struct dom_element *element);
 void page_base_release(struct page *page);

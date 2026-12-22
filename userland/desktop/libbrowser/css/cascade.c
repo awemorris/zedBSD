@@ -215,6 +215,9 @@ struct css_engine {
 	/* Makes the URL a style attribute names absolute (NULL: they stay as written). */
 	css_url_resolver url_resolve;
 	void *url_context;
+	/* The same by the element whose style attribute it is (used in place of url_resolve when set). */
+	css_element_url_resolver element_url_resolve;
+	void *element_url_context;
 	struct wb_vector sheets;
 	struct vm_string *atom_id;
 	struct vm_string *atom_class;
@@ -548,7 +551,8 @@ static const struct cascade_hint_keyword cascade_clear[] = {
 };
 
 static int cascade_collect(struct css_engine *engine, struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
-static int cascade_resolve_urls(struct css_engine *engine, struct css_declaration *declarations, size_t count);
+static int cascade_resolve_url(struct css_engine *engine, struct dom_element *element, struct vm_string **url);
+static int cascade_resolve_urls(struct css_engine *engine, struct dom_element *element, struct css_declaration *declarations, size_t count);
 static int cascade_presentational(struct css_engine *engine, struct dom_element *element, struct wb_vector *matches, struct wb_arena *scratch);
 static int cascade_hint_ascii(struct wb_units *units, const char *text);
 static int cascade_hint_length(struct wb_units *units, const char *property, const struct vm_string *value);
@@ -1292,6 +1296,21 @@ css_engine_set_url_resolver(
 	/* Remembers the resolver. */
 	engine->url_resolve = resolve;
 	engine->url_context = context;
+}
+
+/*
+ * Sets how the URLs of an element's style attribute are made absolute, by the element: the base URL they belong to is the one
+ * of the epoch the attribute was set in.
+ */
+void
+css_engine_set_element_url_resolver(
+	struct css_engine *engine,
+	css_element_url_resolver resolve,
+	void *context)
+{
+	/* Remembers the resolver. */
+	engine->element_url_resolve = resolve;
+	engine->element_url_context = context;
 }
 
 /*
@@ -3030,30 +3049,65 @@ css_style_contains_fixed(
 	return (style->contain & 6U) != 0 || style->content_visibility != 0;
 }
 
-/* Makes the URL values of parsed declarations absolute with the engine's resolver; one it cannot resolve stays. */
+/* Makes one URL of a style attribute's declaration absolute with the engine's resolver; one it cannot resolve stays. */
+static int
+cascade_resolve_url(
+	struct css_engine *engine,
+	struct dom_element *element,
+	struct vm_string **url)
+{
+	struct vm_string *resolved;
+	int error;
+
+	/* By the element's own base URL when the engine knows it, else the engine's. */
+	if (engine->element_url_resolve != NULL)
+		error = engine->element_url_resolve(engine->element_url_context, element, *url, &resolved);
+	else
+		error = engine->url_resolve(engine->url_context, *url, &resolved);
+	if (error == ENOMEM)
+		return error;
+	if (error == 0)
+		*url = resolved;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Makes the URL values of an element's parsed style attribute absolute with the engine's resolver; one it cannot resolve stays. */
 static int
 cascade_resolve_urls(
 	struct css_engine *engine,
+	struct dom_element *element,
 	struct css_declaration *declarations,
 	size_t count)
 {
-	struct vm_string *resolved;
+	struct css_value *item;
 	size_t index;
+	size_t entry;
 	int error;
 
-	/* Nothing to do for the page's own document. */
-	if (engine->url_resolve == NULL)
+	/* Nothing to do when the engine resolves no URL. */
+	if (engine->url_resolve == NULL && engine->element_url_resolve == NULL)
 		return 0;
 
-	/* Only a URL value is resolved. */
+	/* Only a URL value, or one in a list of backgrounds, is resolved. */
 	for (index = 0; index < count; index++) {
+		if (declarations[index].value.kind == CSS_VALUE_LAYERS && declarations[index].value.layers != NULL) {
+			for (entry = 0; entry < declarations[index].value.layers->count; entry++) {
+				item = &declarations[index].value.layers->items[entry];
+				if (item->kind != CSS_VALUE_URL || item->url == NULL)
+					continue;
+				error = cascade_resolve_url(engine, element, &item->url);
+				if (error != 0)
+					return error;
+			}
+			continue;
+		}
 		if (declarations[index].value.kind != CSS_VALUE_URL || declarations[index].value.url == NULL)
 			continue;
-		error = engine->url_resolve(engine->url_context, declarations[index].value.url, &resolved);
-		if (error == ENOMEM)
+		error = cascade_resolve_url(engine, element, &declarations[index].value.url);
+		if (error != 0)
 			return error;
-		if (error == 0)
-			declarations[index].value.url = resolved;
 	}
 
 	/* Succeeded. */
@@ -3152,8 +3206,8 @@ cascade_collect(
 	if (error != 0)
 		return 0;
 
-	/* The URLs it names are the document's, not the page's. */
-	error = cascade_resolve_urls(engine, declarations, declaration_count);
+	/* The URLs it names are resolved against the base URL of the element's own (a frame's document has another than the page's). */
+	error = cascade_resolve_urls(engine, element, declarations, declaration_count);
 	if (error != 0)
 		return error;
 

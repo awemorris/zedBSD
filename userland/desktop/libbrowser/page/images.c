@@ -268,7 +268,6 @@ page_images_init(
 	wb_vector_init(&page->image_watches, sizeof(struct page_image_watch *));
 	wb_vector_init(&page->images_deferred, sizeof(struct images_deferred));
 	wb_vector_init(&page->images_list, sizeof(struct dom_element *));
-	page->images_list_base = NULL;
 	page->images_list_valid = 0;
 }
 
@@ -375,17 +374,8 @@ page_load_images(
 		}
 	}
 
-	/* The base the elements were loaded against, kept for the next layout (none when no copy could be made). */
+	/* The base the elements were loaded against, kept for the next layout. */
 	page->images_list_valid = 0;
-	if (page->images_list_base == NULL || page->base == NULL || strcmp(page->images_list_base, page->base) != 0) {
-		free(page->images_list_base);
-		page->images_list_base = NULL;
-		if (page->base != NULL) {
-			page->images_list_base = strdup(page->base);
-			if (page->images_list_base == NULL)
-				return 0;
-		}
-	}
 	page->images_list_base_generation = page->document->base_generation;
 
 	/* The list holds for the next layout too, unless loading changed the tree. */
@@ -656,8 +646,6 @@ page_images_release(
 
 	/* The list of the elements that show them. */
 	wb_vector_release(&page->images_list);
-	free(page->images_list_base);
-	page->images_list_base = NULL;
 	page->images_list_valid = 0;
 
 	/* The table itself, and its index. */
@@ -800,13 +788,9 @@ images_list_current(
 	const struct page *page)
 {
 	/* No element went in or out, and the base the sources resolve against stayed. */
-	if (!page->images_list_valid ||
-	    page->images_list_shape != page->document->shape_generation ||
-	    page->images_list_base_generation != page->document->base_generation)
-		return 0;
-	if (page->images_list_base == NULL || page->base == NULL)
-		return page->images_list_base == page->base;
-	return strcmp(page->images_list_base, page->base) == 0;
+	return page->images_list_valid &&
+	    page->images_list_shape == page->document->shape_generation &&
+	    page->images_list_base_generation == page->document->base_generation;
 }
 
 /* Tells whether the base URL the sources resolve against moved since the elements were last loaded against it. */
@@ -814,11 +798,7 @@ static int
 images_base_moved(
 	const struct page *page)
 {
-	if (page->images_list_base_generation != page->document->base_generation)
-		return 1;
-	if (page->images_list_base == NULL || page->base == NULL)
-		return page->images_list_base != page->base;
-	return strcmp(page->images_list_base, page->base) != 0;
+	return page->images_list_base_generation != page->document->base_generation;
 }
 
 /* Tells the origin of an element's document: its window's, or the page's for a document without one. */
