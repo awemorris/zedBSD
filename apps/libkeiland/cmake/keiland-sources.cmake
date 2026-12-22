@@ -73,6 +73,11 @@ set(KEILAND_WIN32_SOURCES
 	apps/libkeiland/win32/drag.c
 	apps/libkeiland/win32/drop.c
 	apps/libkeiland/win32/dialog.c
+	apps/libkeiland/win32/audio-stream.c
+	apps/libkeiland/win32/audio-pump.c
+	apps/libkeiland/win32/audio-wasapi.c
+	apps/libkeiland/win32/audio-clock.c
+	apps/libkeiland/win32/audio-math.c
 	apps/libkeiland/win32/unsupported.c)
 
 set(KEILAND_POSIX_SOURCES
