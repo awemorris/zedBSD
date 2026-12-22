@@ -889,6 +889,9 @@ struct dom_element *dom_fragment_host(const struct dom_node *node);
 #define DOM_CHANGED_STYLE_BELOW		0x08U
 #define DOM_CHANGED_LAYOUT		0x10U
 #define DOM_CHANGED_LAYOUT_BELOW	0x20U
+/* The element's style came out different only in what is painted of its box: the box may stand, with the new values (and the bit below it). */
+#define DOM_CHANGED_PAINT		0x40U
+#define DOM_CHANGED_PAINT_BELOW		0x80U
 
 /* The bits a style pass takes (and the ones that mean a node itself needs its style computed again). */
 #define DOM_CHANGED_STYLE_BITS		(DOM_CHANGED_STYLE | DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_STYLE_SIBLINGS)
@@ -962,6 +965,8 @@ int dom_changes_take_style(struct dom_document *document, dom_change_visit visit
 void dom_changes_clear_layout(struct dom_document *document);
 /* Marks a node for a new layout of its box (its style came out different: the style engine says so while the layout builds its boxes). */
 void dom_changes_mark_layout(struct dom_node *node);
+/* Marks an element whose style came out different only in what is painted of its box; one the mark cannot tell of (in a shadow tree or an SVG element) is marked for a new layout. */
+void dom_changes_mark_paint(struct dom_node *node);
 
 /* Shadow trees (shadow.c). */
 struct dom_shadow_root *dom_shadow_attach(struct dom_element *host, int closed, int delegates_focus);

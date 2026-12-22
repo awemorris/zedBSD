@@ -191,6 +191,10 @@ layout_reuse_replayable(
 		return 0;
 	if (box->style->animation_name != NULL)
 		return 0;
+
+	/* Nor one with an element under it painted differently: the earlier tree's boxes have the old values (the box is in this tree, so its element is alive). */
+	if (box->node != NULL && (box->node->change & (DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)) != 0U)
+		return 0;
 	return box->reuse_plain || (reuse_whole(box) && tree->reuse_sealed_ok);
 }
 
@@ -610,11 +614,14 @@ reuse_allowed(
 	if (box->flex_hypothetical != 0 || box->item_row != 0 || box->item_column != 0 || box->grid_room != 0)
 		return 0;
 
-	/* Nothing changed under its element since the previous layout, and nothing asks for everything. */
+	/*
+	 * Nothing changed under its element since the previous layout, and nothing asks for everything.  Nor is an element under
+	 * it painted differently: its box in the previous tree has the old values.
+	 */
 	document = box->node->document;
 	if (document->change_full_layout != 0U)
 		return 0;
-	if ((box->node->change & (DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW)) != 0U)
+	if ((box->node->change & (DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW | DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)) != 0U)
 		return 0;
 	return 1;
 }
@@ -647,9 +654,11 @@ layout_reuse_take(
 	    parent->style->display != CSS_DISPLAY_INLINE_FLEX)
 		return NULL;
 
-	/* Nothing changed under the element, and nothing asks for everything. */
+	/* Nothing changed under the element, and nothing asks for everything; nor is an element under it painted differently (its box in the previous tree has the old values). */
 	document = element->node.document;
 	if (document->change_full_layout != 0U || (element->node.change & (DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW)) != 0U)
+		return NULL;
+	if ((element->node.change & (DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)) != 0U)
 		return NULL;
 
 	/* Not one in a shadow tree: what changes there is recorded on the host, so the marks of the element say nothing of it. */

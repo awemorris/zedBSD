@@ -874,6 +874,12 @@ void layout_replaced_size(struct layout_box *box, layout_unit containing_width, 
 void layout_absolute(struct layout_box *box, layout_unit x, layout_unit y);
 int layout_is_positioned(const struct layout_box *box);
 int layout_makes_context(const struct layout_box *box);
+/* Tells whether a box of an element can take what a new style of the element paints of it and stay what a layout would make. */
+int layout_box_paint_patchable(const struct layout_box *box, const struct css_style *from);
+/* Tells whether two boxes paint the same values of what layout_box_patch_paint gives a box. */
+int layout_box_paint_same(const struct layout_box *box, const struct layout_box *other);
+/* Gives a box the values a style of its element has of what is painted of it (the box stays what it was made of): 0 or ENOMEM. */
+int layout_box_patch_paint(struct layout_tree *tree, struct layout_box *box, const struct css_style *from);
 int layout_is_layered(const struct layout_box *box);
 /* The most clipping boxes a layer is clipped or searched inside of: what the renderers keep (PAINT_CLIP_DEPTH). */
 #define LAYOUT_CLIP_DEPTH	64
