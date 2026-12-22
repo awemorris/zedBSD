@@ -57,6 +57,45 @@ function orderProblem(win) {
 var mainOrder = orderProblem(window);
 check('order-subsequence', mainOrder === '', mainOrder);
 
+// The name tests on names that nothing has made yet: each name is touched first by one test, and its descriptor is
+// read only afterwards, so the tests take the path that finds the name without making its object.
+function isLazy(name) {
+  return SURFACE_LAZY.some(function (entry) { return entry.name === name; });
+}
+var UNMADE = { in: 'SVGNumber', own: 'SVGPointList', enumerable: 'SVGMatrix', keys: 'SVGTransform', forIn: 'SVGStringList',
+  assign: 'SVGNumberList' };
+Object.keys(UNMADE).forEach(function (test) {
+  check('unmade-lazy-' + test, isLazy(UNMADE[test]), UNMADE[test]);
+});
+check('unmade-in', UNMADE.in in window, '');
+check('unmade-own', window.hasOwnProperty(UNMADE.own), '');
+check('unmade-enumerable', !window.propertyIsEnumerable(UNMADE.enumerable), '');
+check('unmade-keys', Object.keys(window).indexOf(UNMADE.keys) < 0, '');
+var unmadeFound = false;
+for (var unmadeKey in window) { if (unmadeKey === UNMADE.forIn) unmadeFound = true; }
+check('unmade-for-in', !unmadeFound, '');
+window[UNMADE.assign] = 5;
+check('unmade-assign', window[UNMADE.assign] === 5 && getOwn(window, UNMADE.assign).writable === true &&
+  getOwn(window, UNMADE.assign).enumerable === false && getOwn(window, UNMADE.assign).configurable === true,
+  JSON.stringify(getOwn(window, UNMADE.assign)));
+['in', 'own', 'enumerable', 'keys', 'forIn'].forEach(function (test) {
+  var d = getOwn(window, UNMADE[test]);
+  check('unmade-descriptor-' + test, d !== undefined && d.writable === true && d.enumerable === false && d.configurable === true &&
+    typeof d.value === 'function' && d.value.name === UNMADE[test], JSON.stringify(d));
+});
+
+// Iteration's function is the same object as another (WebIDL): an interface with an indexed getter has
+// Array.prototype.values, as NodeList has, and a map-like interface has its entries.
+check('iterator-indexed', FileList.prototype[Symbol.iterator] === Array.prototype.values &&
+  DOMStringList.prototype[Symbol.iterator] === Array.prototype.values &&
+  NodeList.prototype[Symbol.iterator] === Array.prototype.values, '');
+check('iterator-maplike', EventCounts.prototype[Symbol.iterator] === EventCounts.prototype.entries &&
+  EventCounts.prototype.entries.name === 'entries', '');
+check('iterator-descriptor', (function () {
+  var d = getOwn(FileList.prototype, Symbol.iterator);
+  return d.writable === true && d.enumerable === false && d.configurable === true;
+})(), '');
+
 // What a name of an interface made when first used is: a writable, configurable, not enumerable data property
 // that holds a function, which a name test finds without making anything.
 var NAMES = ['PerformanceTiming', 'SVGAngle', 'FileList', 'EventCounts', 'CSSMarginRule', 'PerformanceNavigationTiming'];
@@ -134,6 +173,13 @@ window.SVGRect = 1;
 check('define-not-writable', typeof SVGRect === 'function' && getOwn(window, 'SVGRect').writable === false, typeof SVGRect);
 Object.defineProperty(window, 'SVGPoint', { value: 9 });
 check('define-value', SVGPoint === 9 && getOwn(window, 'SVGPoint').enumerable === false && getOwn(window, 'SVGPoint').configurable === true, String(SVGPoint));
+</script>
+<script>
+// A var declaration of a name that nothing has made yet keeps the interface object (the property is there, so the
+// declaration adds nothing).
+var SVGLengthList;
+check('unmade-var-typeof', isLazy('SVGLengthList') && typeof SVGLengthList === 'function' &&
+  getOwn(window, 'SVGLengthList').enumerable === false, typeof SVGLengthList);
 </script>
 <script>
 // A function declaration and a let declaration may take the name of an interface's property, which is configurable.
