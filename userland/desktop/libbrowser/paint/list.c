@@ -2734,7 +2734,7 @@ list_line_ellipsis(
 	mark.length = 1;
 	mark.font = line->ellipsis_font;
 	mark.color = line->ellipsis_color;
-	mark.underline = box->style->underline;
+	mark.underline = box->style->underline & CSS_DECORATION_UNDERLINE;
 	mark.width = line->ellipsis_width;
 	list_fragment(walk, &mark, left + line->left + end, top + line->y + line->baseline, 0);
 }
@@ -3538,7 +3538,12 @@ list_deco_line(
 	float step;
 	float column;
 	float next;
+	float begin;
 	float end;
+	int64_t first;
+	int64_t last;
+	int64_t pixel;
+	int64_t stride;
 	float at[3];
 	float wave;
 	float slope;
@@ -3603,12 +3608,22 @@ list_deco_line(
 		 * A sine wave as wide as the thickness, kept to the edge on the side away from the text: a
 		 * column of each pixel, as tall as the wave reaches in it, its partly covered rows faded.
 		 */
+		if ((deco->color >> 24) == 0)
+			break;
 		center = layout_to_px(edge) + (float)away * (deco->amplitude + deco->thickness / 2.0f);
 		step = 2.0f * LIST_PI / deco->wavelength;
+		begin = layout_to_px(left);
 		end = layout_to_px(right);
-		for (column = layout_to_px(left); column < end && walk->error == 0; column = next) {
+		first = (int64_t)floorf(begin);
+		last = (int64_t)ceilf(end);
+		/* A line wider than a few thousand pixels is built of columns of four pixels, to keep the item count bounded. */
+		stride = last - first > 4096 ? 4 : 1;
+		for (pixel = first; pixel < last && walk->error == 0; pixel += stride) {
 			/* The wave at the column's two sides and its middle, and its slope there. */
-			next = floorf(column) + 1.0f < end ? floorf(column) + 1.0f : end;
+			column = (float)pixel > begin ? (float)pixel : begin;
+			next = (float)(pixel + stride) < end ? (float)(pixel + stride) : end;
+			if (!(next > column))
+				continue;
 			at[0] = column;
 			at[1] = next;
 			at[2] = (column + next) / 2.0f;
@@ -3684,8 +3699,11 @@ list_text_decoration(
 			if (length->unit == CSS_UNIT_PERCENT)
 				thickness = length->value * fragment->font.size / 100.0f + length->offset;
 		}
-		if (thickness < 1.0f)
+		/* At least a pixel (a NaN too), and no more than a size the layout units can hold. */
+		if (!(thickness >= 1.0f))
 			thickness = 1.0f;
+		if (thickness > 4096.0f)
+			thickness = 4096.0f;
 		deco.thickness = thickness;
 		deco.line = (layout_unit)floorf(thickness) * LAYOUT_UNIT;
 		deco.dot = (layout_unit)floorf(thickness + 0.5f) * LAYOUT_UNIT;
