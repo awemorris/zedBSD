@@ -19,7 +19,9 @@
 # set to OUTDIR/bin, and judged by its last output line.  The last line of
 # this script is "run-host: PASS (N tests, T todo)" or
 # "run-host: FAIL (F failed)".  "all" runs every test except the deferred
-# ones (none at present), and builds every tool.
+# ones (none at present).  The test tools (elfdump, irrun, ccrun, gen-expr)
+# are built for named tests as for "all", so that a test that reads an
+# object through them does not skip.
 #
 
 set -u
@@ -183,13 +185,15 @@ run_test() {
 	return 1
 }
 
+# Builds the test tools, which some tests run through ZCC_HOST_BIN.
+if ! build_tools; then
+	echo "run-host: FAIL (build of the test tools)"
+	exit 1
+fi
+
 # Chooses the tests to run.
 names=
 if [ "$1" = "all" ]; then
-	if ! build_tools; then
-		echo "run-host: FAIL (build of the test tools)"
-		exit 1
-	fi
 	for file in "$script_dir"/unit/test_*.c; do
 		name=$(basename "$file" .c)
 		name=${name#test_}
