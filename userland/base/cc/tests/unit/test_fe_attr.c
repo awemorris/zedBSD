@@ -406,8 +406,8 @@ test_attr_unknown(void)
 	check_ok("[[vendor::frob(1)]] int a;\n");
 	check_ok("[[vendor::deprecated]] int a;\nint f(void) { return a; }\n");
 
-	/* gnu:: names mean what __attribute__ means; deprecated and noreturn have no effect in the GNU table here. */
-	check_ok("[[gnu::deprecated]] int a;\nint f(void) { return a; }\n");
+	/* gnu:: names mean what __attribute__ means: deprecated warns at a use, and noreturn on an object has no effect. */
+	check_warning("[[gnu::deprecated]] int a;\nint f(void) { return a; }\n");
 	check_ok("[[gnu::noreturn]] int a;\n");
 	check_ok("[[gnu::aligned(16)]] int a;\nint b [[__gnu__::__aligned__(32)]];\n");
 	check_text("[[gnu::unknown_thing]] int a;\n", 0, 1, "unknown attribute 'unknown_thing' ignored");

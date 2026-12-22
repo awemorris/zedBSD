@@ -101,6 +101,9 @@ static int gen_call(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_
 static int list_address(struct fe_irgen *gen, const struct fe_expr *list, struct ir_operand *address);
 static int gen_va(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
 static struct ir_operand convert_unit(struct fe_irgen *gen, enum ir_type to, enum ir_type from, int is_signed, struct ir_operand operand);
+static unsigned piece_size(unsigned count);
+static ir_vreg unit_load(struct fe_irgen *gen, const struct fe_value *field);
+static void unit_store(struct fe_irgen *gen, const struct fe_value *field, struct ir_operand value);
 static ir_vreg bitfield_read(struct fe_irgen *gen, const struct fe_value *field);
 static ir_vreg bitfield_write(struct fe_irgen *gen, const struct fe_value *field, struct ir_operand value);
 static int gen_expression_statement(struct fe_irgen *gen, const struct fe_expr *expr);
@@ -3341,6 +3344,7 @@ gen_member(
 		value->bit_width = member->bit_width;
 		value->bit_signed = fe_type_bitfield_signed(gen->ctx, member->type);
 		value->bit_type = ir_type;
+		value->bit_avail = member->bit_avail;
 		value->is_volatile = is_volatile;
 		return 0;
 	}
@@ -3591,6 +3595,132 @@ convert_unit(
 	return emit_convert(gen, op, to, from, operand);
 }
 
+/*
+ * Loads the unit of a bit-field.
+ *
+ * A unit that lies within the object is one load.  One that reaches beyond
+ * it (field->bit_avail bytes lie within) is loaded in pieces of 4, 2 and 1
+ * bytes that are widened, moved to their place in the unit and merged; the
+ * bytes beyond the object are zero.
+ */
+static ir_vreg
+unit_load(
+	struct fe_irgen *gen,
+	const struct fe_value *field)
+{
+	struct fe_value piece;
+	struct ir_operand merged;
+	struct ir_operand widened;
+	struct ir_operand moved;
+	enum ir_type piece_type;
+	ir_vreg loaded;
+	unsigned unit_size;
+	unsigned count;
+	unsigned done;
+	unsigned shift;
+
+	/* The whole unit is within the object. */
+	if (field->bit_avail == 0)
+		return emit_load(gen, field, field->type);
+
+	unit_size = ir_type_size(field->type);
+	merged = ir_opd_none();
+	done = 0;
+	while (done < field->bit_avail) {
+		count = piece_size(field->bit_avail - done);
+		piece = *field;
+		piece.offset = field->offset + (int64_t)done;
+		piece.align = reduce_align(field->align, (int64_t)done);
+		piece_type = unit_ir_type(count);
+
+		/* The piece is widened to the unit's type and put where its bytes lie in the unit's value. */
+		loaded = emit_load(gen, &piece, piece_type);
+		widened = emit_convert(gen, IR_ZEXT, field->type, piece_type, ir_opd_vreg(loaded));
+		shift = done * 8;
+		if (gen->ctx->target->big_endian != 0)
+			shift = (unit_size - done - count) * 8;
+
+		moved = widened;
+		if (shift != 0)
+			moved = emit_binary(gen, IR_SHL, field->type, widened, immediate(field->type, shift));
+
+		if (merged.kind == IR_OPD_NONE)
+			merged = moved;
+		else
+			merged = emit_binary(gen, IR_OR, field->type, merged, moved);
+
+		done += count;
+	}
+
+	/* Succeeded: the register that holds the unit. */
+	return merged.u.vreg;
+}
+
+/*
+ * Stores the unit of a bit-field: one store, or, for a unit that reaches
+ * beyond the object, one store of 4, 2 or 1 bytes for each piece of the
+ * bytes within it.
+ */
+static void
+unit_store(
+	struct fe_irgen *gen,
+	const struct fe_value *field,
+	struct ir_operand value)
+{
+	struct fe_value piece;
+	struct ir_operand moved;
+	struct ir_operand narrowed;
+	enum ir_type piece_type;
+	unsigned unit_size;
+	unsigned count;
+	unsigned done;
+	unsigned shift;
+
+	/* The whole unit is within the object. */
+	if (field->bit_avail == 0) {
+		emit_store(gen, field, field->type, value);
+		return;
+	}
+
+	unit_size = ir_type_size(field->type);
+	done = 0;
+	while (done < field->bit_avail) {
+		count = piece_size(field->bit_avail - done);
+		piece = *field;
+		piece.offset = field->offset + (int64_t)done;
+		piece.align = reduce_align(field->align, (int64_t)done);
+		piece_type = unit_ir_type(count);
+
+		/* The bytes of the piece are moved down and cut out of the unit's value. */
+		shift = done * 8;
+		if (gen->ctx->target->big_endian != 0)
+			shift = (unit_size - done - count) * 8;
+
+		moved = value;
+		if (shift != 0)
+			moved = emit_binary(gen, IR_LSHR, field->type, value, immediate(field->type, shift));
+
+		narrowed = emit_convert(gen, IR_TRUNC, piece_type, field->type, moved);
+		emit_store(gen, &piece, piece_type, narrowed);
+		done += count;
+	}
+}
+
+/* Returns the size, 4, 2 or 1, of the next piece of a unit of which count bytes are left. */
+static unsigned
+piece_size(
+	unsigned count)
+{
+	/* The largest of the sizes the IR can load that fits. */
+	if (count >= 4)
+		return 4;
+
+	if (count >= 2)
+		return 2;
+
+	return 1;
+}
+
 /* Reads the bits of a bit-field out of the unit that holds them. */
 static ir_vreg
 bitfield_read(
@@ -3606,7 +3736,7 @@ bitfield_read(
 	enum ir_op op;
 
 	/* The unit is read whole. */
-	loaded = emit_load(gen, field, field->type);
+	loaded = unit_load(gen, field);
 	unit = ir_opd_vreg(loaded);
 	unit_bits = ir_type_size(field->type) * 8;
 
@@ -3674,7 +3804,7 @@ bitfield_write(
 	mask = ones << field->bit_offset;
 
 	/* The old unit loses the field's bits and gains the new ones. */
-	loaded = emit_load(gen, field, field->type);
+	loaded = unit_load(gen, field);
 	unit = ir_opd_vreg(loaded);
 	cleared = emit_binary(gen, IR_AND, field->type, unit, immediate(field->type, ~mask));
 	moved = value;
@@ -3683,7 +3813,7 @@ bitfield_write(
 
 	masked = emit_binary(gen, IR_AND, field->type, moved, immediate(field->type, mask));
 	merged = emit_binary(gen, IR_OR, field->type, cleared, masked);
-	emit_store(gen, field, field->type, merged);
+	unit_store(gen, field, merged);
 
 	/* The value the field holds is the written value cut to the width, with the sign of the field. */
 	right_count = unit_bits - field->bit_width;
@@ -4369,6 +4499,7 @@ gen_initialization(
 			target.bit_width = item->bit_width;
 			target.bit_signed = fe_type_bitfield_signed(gen->ctx, item->type);
 			target.bit_type = ir_type;
+			target.bit_avail = item->bit_avail;
 			target.is_volatile = is_volatile;
 			stored = write_lvalue(gen, &target, source.operand);
 			ZC_UNUSED_PARAMETER(stored);
