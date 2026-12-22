@@ -412,7 +412,7 @@ static void list_background_image(struct list_walk *walk, const struct layout_bo
 static void list_background_layer(struct list_walk *walk, const struct layout_box *box, const struct css_background_layer *layer, const struct img_bitmap *image, const struct list_area *area, const struct list_area *painting, const struct layout_box *clip_box, uint32_t tint);
 static int list_mask_solid(const struct layout_box *box);
 static void list_mask(struct list_walk *walk, const struct layout_box *box);
-static const struct img_bitmap *list_gradient(struct list_walk *walk, const struct css_gradient *gradient, layout_unit width, layout_unit height);
+static const struct img_bitmap *list_gradient(struct list_walk *walk, const struct css_gradient *gradient, layout_unit width, layout_unit height, int axis);
 static void list_background_size(const struct layout_box *box, const struct css_background_layer *layer, const struct img_bitmap *image, int gradient, const struct list_area *area, layout_unit *width, layout_unit *height);
 static layout_unit list_background_length(const struct css_length *length, layout_unit whole);
 static layout_unit list_background_offset(const struct css_length *position, layout_unit room);
@@ -2637,9 +2637,9 @@ list_border_image(
 		fit = list_fit(area_width / (float)LAYOUT_UNIT, area_height / (float)LAYOUT_UNIT, LIST_BORDER_GRADIENT_SIDE, LIST_BORDER_GRADIENT_PIXELS);
 		if (fit < 1.0f) {
 			list_gradient_scale(style_image->gradient, fit, &scaled);
-			image = list_gradient(walk, &scaled, (layout_unit)(area_width * fit), (layout_unit)(area_height * fit));
+			image = list_gradient(walk, &scaled, (layout_unit)(area_width * fit), (layout_unit)(area_height * fit), 0);
 		} else
-			image = list_gradient(walk, style_image->gradient, (layout_unit)area_width, (layout_unit)area_height);
+			image = list_gradient(walk, style_image->gradient, (layout_unit)area_width, (layout_unit)area_height, 0);
 		if (image == NULL)
 			return walk->error != 0;
 
@@ -6765,9 +6765,9 @@ list_background_layer(
 	if (tile_width <= 0 || tile_height <= 0)
 		return;
 
-	/* The gradient is drawn at the tile's size. */
+	/* The gradient is drawn at the tile's size (one pixel across the axis its color does not change along), stretched over the tile. */
 	if (gradient) {
-		image = list_gradient(walk, layer->gradient, tile_width, tile_height);
+		image = list_gradient(walk, layer->gradient, tile_width, tile_height, paint_gradient_axis(layer->gradient));
 		if (image == NULL)
 			return;
 	}
@@ -6847,14 +6847,17 @@ list_background_layer(
 
 /*
  * Draws a gradient into a bitmap of the size of its tile (rounded to whole
- * pixels, at least one), kept with the list; NULL when it cannot be.
+ * pixels, at least one), kept with the list; NULL when it cannot be.  Given
+ * the axis its color alone changes along (PAINT_GRADIENT_ALONG_*), the
+ * bitmap is one pixel across the other, for its item to stretch.
  */
 static const struct img_bitmap *
 list_gradient(
 	struct list_walk *walk,
 	const struct css_gradient *gradient,
 	layout_unit width,
-	layout_unit height)
+	layout_unit height,
+	int axis)
 {
 	struct img_bitmap *bitmap;
 	int pixel_width;
@@ -6866,8 +6869,10 @@ list_gradient(
 	pixel_height = (int)(layout_to_px(height) + 0.5f);
 	if (pixel_width < 1)
 		pixel_width = 1;
-	if (pixel_height < 1)
+	if (pixel_height < 1 || axis == PAINT_GRADIENT_ALONG_X)
 		pixel_height = 1;
+	if (axis == PAINT_GRADIENT_ALONG_Y)
+		pixel_width = 1;
 
 	/* The bitmap record and its pixels last as long as the list. */
 	bitmap = wb_arena_alloc(&walk->list->arena, sizeof(*bitmap));
