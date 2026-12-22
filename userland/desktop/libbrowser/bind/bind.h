@@ -699,9 +699,10 @@ struct bind_host {
 	/*
 	 * Appends the contentful paints of the document that are larger than largest to list (struct bind_paint_candidate):
 	 * a block's text (its nodes' places joined), each picture and each background picture, in the order of the boxes,
-	 * from the boxes the layout made, clipped to a viewport of width by height under the scroll.  *waiting is set
-	 * when a background picture is still on its way.  Returns 0, a negative number when the page cannot answer (the
-	 * document is not its own), or an error number.
+	 * from the boxes the layout made, clipped to a viewport of width by height under the scroll.  What an earlier call
+	 * found (larger than largest or not) is not listed again: a block's text once, a picture until it shows another
+	 * one.  *waiting is set when a background picture that could be listed is still on its way.  Returns 0, a
+	 * negative number when the page cannot answer (the document is not its own), or an error number.
 	 */
 	int (*paint_candidates)(void *context, const struct dom_document *document, double scroll_x, double scroll_y, double width, double height, double largest, struct wb_vector *list, int *waiting);
 	/* The caret's rectangle at a boundary point, in the page's pixels; 0 when it has none. */

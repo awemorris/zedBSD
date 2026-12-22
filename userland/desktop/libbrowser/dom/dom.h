@@ -559,6 +559,13 @@ struct dom_element {
 	struct dom_transition_record *transitions;
 	size_t transition_count;
 	size_t transition_capacity;
+	/*
+	 * What the page's search for its largest contentful paint has found of the element, which is not a candidate
+	 * again: whether its text was (as a block's), and the picture it last found of it (an image's bitmap, or the
+	 * URL atom of a background), which is only compared, never read.  0 and NULL until then.
+	 */
+	int paint_seen_text;
+	const void *paint_seen_picture;
 };
 
 /*
