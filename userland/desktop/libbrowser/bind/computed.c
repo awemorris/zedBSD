@@ -1398,6 +1398,161 @@ static const struct { const char *name; const char *sides[4]; } computed_border_
 	{ NULL, { NULL, NULL, NULL, NULL } }
 };
 
+/*
+ * Hash tables over the names above, built once so a read finds its name
+ * without comparing against every entry.  A slot holds the top half of
+ * the name's hash and the entry's number plus one (0 is empty); an entry
+ * put in earlier is found first, as the order of the lists did.  Until
+ * the tables are ready (or if they could not be made) the lists are
+ * searched in order.
+ */
+#define COMPUTED_INDEX_NONE	0U
+#define COMPUTED_INDEX_BUILDING	1U
+#define COMPUTED_INDEX_READY	2U
+#define COMPUTED_INDEX_FAILED	3U
+#define COMPUTED_FIND_SLOTS	1024U
+#define COMPUTED_SHORTHAND_SLOTS	64U
+#define COMPUTED_GROUP_SLOTS	8U
+#define COMPUTED_SPECIAL_SLOTS	8U
+#define COMPUTED_SPECIAL_COUNT	3U
+#define COMPUTED_NO_ENTRY	((size_t)-1)
+
+/* The names find reports without a member of their own: the shorthands that can be read, and the legacy name of overflow-wrap. */
+static const struct computed_entry computed_specials[] = {
+	{ "text-decoration", COMPUTED_TEXT_DECORATION },
+	{ "background-position", COMPUTED_BACKGROUND_POSITION },
+	{ "word-wrap", COMPUTED_OVERFLOW_WRAP },
+	{ NULL, 0 }
+};
+
+static uint32_t computed_index_state;
+static uint32_t computed_find_slots[COMPUTED_FIND_SLOTS];
+static uint32_t computed_special_slots[COMPUTED_SPECIAL_SLOTS];
+static uint32_t computed_shorthand_slots[COMPUTED_SHORTHAND_SLOTS];
+static uint32_t computed_group_slots[COMPUTED_GROUP_SLOTS];
+
+/* Hashes an ASCII name (FNV-1a over the characters). */
+static uint32_t
+computed_name_hash_ascii(
+	const char *name)
+{
+	uint32_t hash;
+
+	hash = 2166136261U;
+	for (; *name != '\0'; name++) {
+		hash ^= (unsigned char)*name;
+		hash *= 16777619U;
+	}
+	return hash;
+}
+
+/* Hashes a string the same way, so equal names hash alike. */
+static uint32_t
+computed_name_hash_string(
+	const struct vm_string *name)
+{
+	uint32_t hash;
+	size_t index;
+
+	hash = 2166136261U;
+	for (index = 0; index < name->length; index++) {
+		hash ^= (uint32_t)(vm_string_at(name, index) & 0xffffU);
+		hash *= 16777619U;
+	}
+	return hash;
+}
+
+/* Puts the names of an array of entries (the name is each one's first member) into a table, numbering them from first. */
+static void
+computed_index_put(
+	uint32_t *slots,
+	size_t size,
+	const void *entries,
+	size_t stride,
+	size_t count,
+	size_t first)
+{
+	const char *const *name;
+	uint32_t hash;
+	size_t position;
+	size_t index;
+
+	for (index = 0; index < count; index++) {
+		name = (const char *const *)((const char *)entries + stride * index);
+		hash = computed_name_hash_ascii(*name);
+		position = hash & (size - 1U);
+		while (slots[position] != 0U)
+			position = (position + 1U) & (size - 1U);
+		slots[position] = (hash & 0xffff0000U) | (uint32_t)(first + index + 1U);
+	}
+}
+
+/* Finds a name in a table: the entry's number (from first), or COMPUTED_NO_ENTRY. */
+static size_t
+computed_index_get(
+	const uint32_t *slots,
+	size_t size,
+	const struct vm_string *name,
+	uint32_t hash,
+	const void *entries,
+	size_t stride,
+	size_t first)
+{
+	const char *const *candidate;
+	size_t number;
+	size_t position;
+
+	for (position = hash & (size - 1U); slots[position] != 0U; position = (position + 1U) & (size - 1U)) {
+		if ((slots[position] & 0xffff0000U) != (hash & 0xffff0000U))
+			continue;
+		number = (slots[position] & 0xffffU) - 1U - first;
+		candidate = (const char *const *)((const char *)entries + stride * number);
+		if (vm_string_equal_ascii(name, *candidate))
+			return number;
+	}
+	return COMPUTED_NO_ENTRY;
+}
+
+/* Reports whether the tables are ready, building them the first time they are wanted. */
+static int
+computed_index_ready(void)
+{
+	uint32_t state;
+	uint32_t expected;
+	size_t entries;
+	size_t shorthands;
+	size_t groups;
+
+	state = portable_atomic_load(&computed_index_state, PORTABLE_ACQUIRE);
+	if (state == COMPUTED_INDEX_READY)
+		return 1;
+	if (state != COMPUTED_INDEX_NONE)
+		return 0;
+
+	/* One caller builds; any other meanwhile searches the lists in order. */
+	expected = COMPUTED_INDEX_NONE;
+	if (!portable_atomic_compare_exchange(&computed_index_state, &expected, COMPUTED_INDEX_BUILDING, 0, PORTABLE_ACQ_REL, PORTABLE_ACQUIRE))
+		return 0;
+	for (entries = 0; computed_entries[entries].name != NULL; entries++)
+		;
+	for (shorthands = 0; computed_box_shorthands[shorthands].name != NULL; shorthands++)
+		;
+	for (groups = 0; computed_border_groups[groups].name != NULL; groups++)
+		;
+	if (entries * 2U > COMPUTED_FIND_SLOTS || entries >= 0xffffU || shorthands * 2U > COMPUTED_SHORTHAND_SLOTS ||
+	    groups * 2U > COMPUTED_GROUP_SLOTS || COMPUTED_SPECIAL_COUNT * 2U > COMPUTED_SPECIAL_SLOTS) {
+		portable_atomic_store(&computed_index_state, COMPUTED_INDEX_FAILED, PORTABLE_RELEASE);
+		return 0;
+	}
+
+	computed_index_put(computed_special_slots, COMPUTED_SPECIAL_SLOTS, computed_specials, sizeof(computed_specials[0]), COMPUTED_SPECIAL_COUNT, 0);
+	computed_index_put(computed_find_slots, COMPUTED_FIND_SLOTS, computed_entries, sizeof(computed_entries[0]), entries, 0);
+	computed_index_put(computed_shorthand_slots, COMPUTED_SHORTHAND_SLOTS, computed_box_shorthands, sizeof(computed_box_shorthands[0]), shorthands, 0);
+	computed_index_put(computed_group_slots, COMPUTED_GROUP_SLOTS, computed_border_groups, sizeof(computed_border_groups[0]), groups, 0);
+	portable_atomic_store(&computed_index_state, COMPUTED_INDEX_READY, PORTABLE_RELEASE);
+	return 1;
+}
+
 /* Reads a computed value as a C string in a buffer of its own. */
 static int
 computed_value_text(
@@ -1441,15 +1596,28 @@ computed_box_shorthand(
 {
 	char value[4][160];
 	char text[700];
+	uint32_t hash;
 	size_t family;
 	size_t index;
 	int count;
+	int hashed;
 	int status;
 
 	*found = 0;
-	for (family = 0; computed_box_shorthands[family].name != NULL; family++) {
-		if (vm_string_equal_ascii(name, computed_box_shorthands[family].name))
-			break;
+	hashed = computed_index_ready();
+	hash = 0;
+	if (hashed) {
+		hash = computed_name_hash_string(name);
+		family = computed_index_get(computed_shorthand_slots, COMPUTED_SHORTHAND_SLOTS, name, hash, computed_box_shorthands, sizeof(computed_box_shorthands[0]), 0);
+		if (family == COMPUTED_NO_ENTRY) {
+			for (family = 0; computed_box_shorthands[family].name != NULL; family++)
+				;
+		}
+	} else {
+		for (family = 0; computed_box_shorthands[family].name != NULL; family++) {
+			if (vm_string_equal_ascii(name, computed_box_shorthands[family].name))
+				break;
+		}
 	}
 	if (computed_box_shorthands[family].name != NULL) {
 		count = computed_box_shorthands[family].kind == 4 ? 4 : (computed_box_shorthands[family].kind == 2 ? 2 : 3);
@@ -1482,9 +1650,17 @@ computed_box_shorthand(
 	}
 
 	/* The border shorthands of several sides agree on every side, or are empty. */
-	for (family = 0; computed_border_groups[family].name != NULL; family++) {
-		if (vm_string_equal_ascii(name, computed_border_groups[family].name))
-			break;
+	if (hashed) {
+		family = computed_index_get(computed_group_slots, COMPUTED_GROUP_SLOTS, name, hash, computed_border_groups, sizeof(computed_border_groups[0]), 0);
+		if (family == COMPUTED_NO_ENTRY) {
+			for (family = 0; computed_border_groups[family].name != NULL; family++)
+				;
+		}
+	} else {
+		for (family = 0; computed_border_groups[family].name != NULL; family++) {
+			if (vm_string_equal_ascii(name, computed_border_groups[family].name))
+				break;
+		}
 	}
 	if (computed_border_groups[family].name != NULL) {
 		char first[700];
@@ -1529,7 +1705,24 @@ computed_find(
 	int *property)
 {
 	size_t index;
+	uint32_t hash;
 	int same;
+
+	/* The tables, when they are ready: the special names first, as in the lists' order. */
+	if (computed_index_ready()) {
+		hash = computed_name_hash_string(name);
+		index = computed_index_get(computed_special_slots, COMPUTED_SPECIAL_SLOTS, name, hash, computed_specials, sizeof(computed_specials[0]), 0);
+		if (index != COMPUTED_NO_ENTRY) {
+			*property = computed_specials[index].property;
+			return 1;
+		}
+		index = computed_index_get(computed_find_slots, COMPUTED_FIND_SLOTS, name, hash, computed_entries, sizeof(computed_entries[0]), 0);
+		if (index != COMPUTED_NO_ENTRY) {
+			*property = computed_entries[index].property;
+			return 1;
+		}
+		return 0;
+	}
 
 	/* Shorthands can be read but do not appear in the longhand item() list. */
 	if (vm_string_equal_ascii(name, "text-decoration")) {
