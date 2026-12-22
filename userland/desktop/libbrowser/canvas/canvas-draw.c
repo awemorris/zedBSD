@@ -30,6 +30,7 @@
 
 #include <math.h>
 #include <stdint.h>
+#include <string.h>
 
 /* A rectangle by its edges, in canvas pixels (left <= right, top <= bottom). */
 struct canvas_edges {
@@ -424,8 +425,22 @@ canvas_draw_run(
 	if (level == 0U)
 		return;
 
-	/* Each pixel of the run. */
+	/*
+	 * A run the shape covers fully is set at once: a clear leaves transparent black, and an opaque paint its
+	 * color, as the pixel by pixel ways below would.
+	 */
 	pixels = surface->bitmap.pixels + (size_t)row * (size_t)surface->bitmap.width;
+	if (level == 255U && operation == CANVAS_OPERATION_CLEAR) {
+		memset(pixels + first, 0, (size_t)(last - first) * sizeof(*pixels));
+		return;
+	}
+	if (level == 255U && operation == CANVAS_OPERATION_PAINT && (color >> 24) == 0xffU) {
+		for (column = first; column < last; column++)
+			pixels[column] = color;
+		return;
+	}
+
+	/* Otherwise each pixel of the run. */
 	for (column = first; column < last; column++) {
 		if (operation == CANVAS_OPERATION_CLEAR)
 			pixels[column] = canvas_clear_pixel(pixels[column], level);
