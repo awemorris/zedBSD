@@ -513,6 +513,8 @@ struct dom_element {
 	int toggle_was_open;
 	/* Native submission events suppress same-form reentrancy until dispatch completes. */
 	int firing_submission_events;
+	/* A form being reset fires no other reset event and resets nothing more until the reset ends. */
+	int resetting;
 	/* A form whose entry list is being constructed submits nothing and builds no other list until it ends. */
 	int constructing_entry_list;
 	/* An image's load is watched for its load or error event once its source is first seen (not again while a new one waits to come near the viewport). */
@@ -1150,6 +1152,7 @@ int dom_form_past_name_set(struct dom_element *form, struct vm_string *name, str
 struct dom_element *dom_form_past_name_get(struct dom_element *form, const struct vm_string *name);
 void dom_form_past_names_prune(struct dom_element *form);
 int dom_form_encoding(const struct dom_element *form);
+int dom_form_reset(struct dom_element *form);
 
 /* Editing hosts, disabling and :read-write (form.c). */
 int dom_element_editable(const struct dom_element *element);
