@@ -1741,8 +1741,8 @@ bind_document_create_event(
 		return error;
 	}
 
-	/* The receiver's relevant Window supplies its event prototype when it has one. */
-	window = node->document->view;
+	/* The receiver's relevant Window supplies its event prototype when it has one (a template's contents, that of the document they are for). */
+	window = bind_document_window(node->document);
 	if (window == NULL)
 		window = bind_window_of(realm);
 

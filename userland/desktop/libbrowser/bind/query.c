@@ -267,9 +267,9 @@ bind_matches(
 	if (status != 0)
 		return status;
 
-	/* Selects the receiver's owner rather than the borrowed method's realm. */
-	if (element->node.document->view != NULL)
-		window = element->node.document->view;
+	/* Selects the receiver's owner rather than the borrowed method's realm (a template's contents, that of the document they are for). */
+	if (bind_document_window(element->node.document) != NULL)
+		window = bind_document_window(element->node.document);
 
 	/* The selector list, which must parse. */
 	status = query_parse(realm, js_argument(args, count, 0), "matches", &query);
@@ -323,9 +323,9 @@ bind_closest(
 	if (status != 0)
 		return status;
 
-	/* Selects the receiver's owner rather than the borrowed method's realm. */
-	if (element->node.document->view != NULL)
-		window = element->node.document->view;
+	/* Selects the receiver's owner rather than the borrowed method's realm (a template's contents, that of the document they are for). */
+	if (bind_document_window(element->node.document) != NULL)
+		window = bind_document_window(element->node.document);
 
 	/* The selector list, which must parse. */
 	status = query_parse(realm, js_argument(args, count, 0), "closest", &query);
@@ -523,9 +523,9 @@ query_find(
 	if (status != 0)
 		return status;
 
-	/* Selects the receiver's owner rather than the borrowed method's realm. */
-	if (root->document->view != NULL)
-		window = root->document->view;
+	/* Selects the receiver's owner rather than the borrowed method's realm (a template's contents, that of the document they are for). */
+	if (bind_document_window(root->document) != NULL)
+		window = bind_document_window(root->document);
 
 	/* The selector list, which must parse. */
 	method = "querySelector";

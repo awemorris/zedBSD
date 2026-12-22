@@ -1490,9 +1490,9 @@ element_click(
 	if (status != 0)
 		return status;
 
-	/* Use the target document realm when a method is borrowed across windows. */
-	if (element->node.document->view != NULL)
-		window = element->node.document->view;
+	/* Use the target document realm when a method is borrowed across windows (a template's contents, that of the document they are for). */
+	if (bind_document_window(element->node.document) != NULL)
+		window = bind_document_window(element->node.document);
 	status = bind_click(window, element);
 	if (status != 0)
 		return status;

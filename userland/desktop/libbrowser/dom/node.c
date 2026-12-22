@@ -311,7 +311,7 @@ dom_template_owner(
 
 /*
  * Gives the document its templates' contents are of the binding's hooks the
- * document has now (prototypes, view, attribute mutation, context), as it takes them
+ * document has now (prototypes, view, attribute mutation, slot signals, context), as it takes them
  * after it may have made that one.  A document with none has nothing to do.
  */
 void
@@ -326,6 +326,7 @@ dom_document_hooks_follow(
 		return;
 	owner->binding_prototypes = document->binding_prototypes;
 	owner->attribute_changed = document->attribute_changed;
+	owner->slot_changed = document->slot_changed;
 	owner->context = document->context;
 	owner->template_view = document->view;
 }

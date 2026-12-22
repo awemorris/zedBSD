@@ -431,7 +431,7 @@ bind_mutation_attribute(
 
 	/* A built custom element's change of a name a definition observes reaches the custom elements' observer, wherever the element is. */
 	custom = NULL;
-	window = document->view;
+	window = bind_document_window(document);
 	if (element->custom_state == DOM_CUSTOM_BUILT && window != NULL && !window->detached && window->custom_observer != NULL) {
 		custom = (struct mutation_observer *)window->custom_observer;
 		if (window->custom_names != NULL) {
@@ -1210,7 +1210,7 @@ bind_mutation_slot_changed(
 	struct vm_cell *cell;
 	size_t index;
 
-	window = document->view;
+	window = bind_document_window(document);
 	if (window == NULL || window->detached || window->mutation_notify == NULL)
 		return;
 	items = window->slot_signals.items;
@@ -2052,8 +2052,8 @@ mutation_window_for(
 {
 	struct bind_window *window;
 
-	/* The node's own document knows its window. */
-	window = node->document->view;
+	/* The node's own document knows its window (a template's contents, that of the document they are for). */
+	window = bind_document_window(node->document);
 	if (window != NULL)
 		return window;
 
