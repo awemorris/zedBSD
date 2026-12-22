@@ -242,6 +242,7 @@ media_free(
 	if (media->board && page->video != NULL)
 		view_video_retire(page->video, media->layer_id);
 	media_fetch_clear(media);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&media->select_pointer);
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&media->element);
 	img_bitmap_release(&media->bitmap);
 	media_element_release(media);
@@ -297,7 +298,9 @@ media_resume_known(
 
 	for (index = 0; index < page->media.count; index++) {
 		media = *(struct page_media **)wb_vector_at(&page->media, index);
-		if (media->element == NULL || media->network_state != BIND_MEDIA_NETWORK_EMPTY || media->select_pending)
+		if (media->element == NULL || media->select_pending)
+			continue;
+		if (media->network_state != BIND_MEDIA_NETWORK_EMPTY && !media->select_waiting)
 			continue;
 		depth = 0;
 		for (node = &media->element->node; node->parent != NULL; node = node->parent)
@@ -629,7 +632,7 @@ page_media_timeout(
 	timeout = -1;
 	for (index = 0; index < page->media.count; index++) {
 		media = *(struct page_media **)wb_vector_at(&page->media, index);
-		if (media->select_pending)
+		if (media->select_pending || media->select_next)
 			return 0;
 		if (media->engine != NULL && media->seeking && media->status.seeked >= media->seeks_asked)
 			timeout = (timeout < 0 || timeout > MEDIA_SEEK_POLL_MS) ? MEDIA_SEEK_POLL_MS : timeout;
@@ -1109,9 +1112,19 @@ media_add(
 		return error;
 	}
 
+	/* The <source> child the choice last passed is kept too (none yet). */
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&media->select_pointer);
+	if (error != 0) {
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&media->element);
+		media_element_release(media);
+		free(media);
+		return error;
+	}
+
 	/* In the table. */
 	error = wb_vector_push(&page->media, &media);
 	if (error != 0) {
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&media->select_pointer);
 		vm_heap_remove_root(page->heap, (struct vm_cell **)&media->element);
 		media_element_release(media);
 		free(media);
