@@ -230,6 +230,7 @@ a64_lk_scan(
 	case ZC_R_AARCH64_PREL16:
 	case ZC_R_AARCH64_CONDBR19:
 	case ZC_R_AARCH64_TSTBR14:
+	case ZC_R_AARCH64_LD_PREL_LO19:
 	case ZC_R_AARCH64_ADR_PREL_LO21:
 	case ZC_R_AARCH64_ADR_PREL_PG_HI21:
 	case ZC_R_AARCH64_ADR_PREL_PG_HI21_NC:
@@ -443,7 +444,7 @@ static int
 a64_reloc_is_pc_relative(
 	uint32_t type)
 {
-	/* The data differences, the branches and the one address form that is not page-based. */
+	/* The data differences, the branches, the literal load and the one address form that is not page-based. */
 	switch (type) {
 	case ZC_R_AARCH64_PREL64:
 	case ZC_R_AARCH64_PREL32:
@@ -452,6 +453,7 @@ a64_reloc_is_pc_relative(
 	case ZC_R_AARCH64_JUMP26:
 	case ZC_R_AARCH64_CONDBR19:
 	case ZC_R_AARCH64_TSTBR14:
+	case ZC_R_AARCH64_LD_PREL_LO19:
 	case ZC_R_AARCH64_ADR_PREL_LO21:
 		return 1;
 

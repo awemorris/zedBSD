@@ -50,6 +50,7 @@
 #define WORD_B		0x14000000UL
 #define WORD_BCOND	0x54000000UL
 #define WORD_TBZ	0x36000000UL
+#define WORD_LDR_LIT	0x58000000UL
 #define WORD_ADR	0x10000000UL
 #define WORD_ADRP	0x90000000UL
 #define WORD_ADD	0x91000000UL
@@ -857,6 +858,7 @@ test_ld_a64_abs_prel(void)
  *   CALL26 and JUMP26 (S + A - P, imm26 in bits 25:0): -2^27 <= X < 2^27.
  *   CONDBR19 (imm19 in bits 23:5): -2^20 <= X < 2^20.
  *   TSTBR14 (imm14 in bits 18:5): -2^15 <= X < 2^15.
+ *   LD_PREL_LO19 (load literal, imm19 in bits 23:5): -2^20 <= X < 2^20.
  *   ADR_PREL_LO21 (immlo in bits 30:29, immhi in bits 23:5): -2^20 <= X < 2^20.
  *
  * A call to a name nothing defines (weak) is a jump to the next
@@ -892,6 +894,14 @@ test_ld_a64_branch_ranges(void)
 		{ ZC_R_AARCH64_TSTBR14, WORD_TBZ, 4, 0, BASE_PLACE, -0x8000L, 0, 0x36040000UL, NULL },
 		{ ZC_R_AARCH64_TSTBR14, WORD_TBZ, 4, 0, BASE_PLACE, -0x8004L, 0, 0, "out of range" },
 		{ ZC_R_AARCH64_TSTBR14, WORD_TBZ, 4, 0, BASE_PLACE, 4, 0, 0x36000020UL, NULL },
+		/* LDR (literal): the same field as B.cond, and the literal is a word apart from the load. */
+		{ ZC_R_AARCH64_LD_PREL_LO19, WORD_LDR_LIT, 4, 0, BASE_PLACE, 0xffffcL, 0, 0x587fffe0UL, NULL },
+		{ ZC_R_AARCH64_LD_PREL_LO19, WORD_LDR_LIT, 4, 0, BASE_PLACE, 0x100000L, 0, 0, "out of range" },
+		{ ZC_R_AARCH64_LD_PREL_LO19, WORD_LDR_LIT, 4, 0, BASE_PLACE, -0x100000L, 0, 0x58800000UL, NULL },
+		{ ZC_R_AARCH64_LD_PREL_LO19, WORD_LDR_LIT, 4, 0, BASE_PLACE, -0x100004L, 0, 0, "out of range" },
+		{ ZC_R_AARCH64_LD_PREL_LO19, WORD_LDR_LIT, 4, 0, BASE_PLACE, 8, 0, 0x58000040UL, NULL },
+		{ ZC_R_AARCH64_LD_PREL_LO19, WORD_LDR_LIT, 4, 0, BASE_PLACE, 0x100, -0xf8, 0x58000040UL, NULL },
+		{ ZC_R_AARCH64_LD_PREL_LO19, WORD_LDR_LIT, 4, 0, BASE_PLACE, 6, 0, 0, "multiple of 4" },
 		/* ADR: +2^20 - 1 is immlo 3 and immhi 0x3ffff; +2^20 is out; -2^20 is immhi 0x40000; one byte below is out; +5 is immlo 1 and immhi 1. */
 		{ ZC_R_AARCH64_ADR_PREL_LO21, WORD_ADR, 4, 0, BASE_PLACE, 0xfffffL, 0, 0x707fffe0UL, NULL },
 		{ ZC_R_AARCH64_ADR_PREL_LO21, WORD_ADR, 4, 0, BASE_PLACE, 0x100000L, 0, 0, "out of range" },
@@ -1836,8 +1846,8 @@ test_ld_a64_tls_ie_dynamic_tprel64(void)
 
 /*
  * A relocation number the linker does not handle is refused with its name,
- * or with its number when the table of names has none: the MOVW groups, a
- * load literal, the copy and indirect relocations, 32-bit PLT, a number no
+ * or with its number when the table of names has none: the MOVW groups,
+ * the copy and indirect relocations, 32-bit PLT, a number no
  * ABI uses, and the general-dynamic TLS kinds that are not the whole sequence
  * of the compiler (a lone adrp, a lone add).
  */
@@ -1851,7 +1861,6 @@ test_ld_a64_unknown_type_error(void)
 	} cases[] = {
 		{ 0x1234, 0, "unsupported relocation R_AARCH64_4660" },
 		{ ZC_R_AARCH64_MOVW_UABS_G0, 0, "unsupported relocation R_AARCH64_263" },
-		{ ZC_R_AARCH64_LD_PREL_LO19, 0, "unsupported relocation R_AARCH64_LD_PREL_LO19" },
 		{ 314, 0, "unsupported relocation R_AARCH64_314" },
 		{ ZC_R_AARCH64_COPY, 0, "unsupported relocation R_AARCH64_COPY" },
 		{ ZC_R_AARCH64_IRELATIVE, 0, "unsupported relocation R_AARCH64_IRELATIVE" },
@@ -2449,6 +2458,7 @@ test_ld_a64_pic_refusals(void)
 		{ LK_OUTPUT_PIE, ZC_R_AARCH64_ABS64, 0, 1, 1, NULL },
 		{ LK_OUTPUT_SHARED, ZC_R_AARCH64_CONDBR19, 1, 0, 0, "R_AARCH64_CONDBR19 against the run-time symbol `_start'; recompile with -fPIC" },
 		{ LK_OUTPUT_SHARED, ZC_R_AARCH64_TSTBR14, 1, 0, 0, "R_AARCH64_TSTBR14 against the run-time symbol `_start'" },
+		{ LK_OUTPUT_SHARED, ZC_R_AARCH64_LD_PREL_LO19, 1, 0, 0, "R_AARCH64_LD_PREL_LO19 against the run-time symbol `_start'" },
 		{ LK_OUTPUT_SHARED, ZC_R_AARCH64_ADR_PREL_LO21, 1, 0, 0, "R_AARCH64_ADR_PREL_LO21 against the run-time symbol `_start'" },
 		{ LK_OUTPUT_SHARED, ZC_R_AARCH64_ADR_PREL_PG_HI21, 1, 0, 0, "R_AARCH64_ADR_PREL_PG_HI21 against the run-time symbol `_start'" },
 		{ LK_OUTPUT_SHARED, ZC_R_AARCH64_ADR_PREL_PG_HI21_NC, 1, 0, 0, "R_AARCH64_ADR_PREL_PG_HI21_NC against the run-time symbol `_start'" },
