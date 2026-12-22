@@ -553,7 +553,6 @@ static void view_commit_document(struct browser_view *view, const unsigned char 
 static int view_update(struct browser_view *view);
 static int view_update_page(struct browser_view *view);
 static int view_renew_scene(struct browser_view *view);
-static int view_kept_follows(const struct browser_view *view, const struct paint_scene *scene);
 static int view_settle_network(struct browser_view *view, uint64_t deadline);
 static void view_clamp_scroll(struct browser_view *view, int user);
 static layout_unit view_scroll_limit(layout_unit document_height, unsigned height);
@@ -4461,14 +4460,13 @@ view_render_cpu(
 	/*
 	 * Draws the scene's display list into the bitmap, leaving the holes the video layers show through; a scene that
 	 * may be drawn in part is drawn into the view's kept picture (only where it changed when that holds a picture of
-	 * the same list) and copied from there, while a picture of it may still change (its live items), or once more
-	 * when the kept picture is of an earlier scene of the same list (the pictures that stopped changing since).
+	 * the same list) and copied from there: a frame shown again at the same scroll (the window presents one more than
+	 * once) is then not drawn again.
 	 */
 	list = paint_drawing_list(commit->scene, &drawing);
 	if (view->video != NULL)
 		view_video_state_open(view->video, commit->serial, &video);
-	kept = list == &commit->scene->list && commit->scene->partial &&
-	    (commit->scene->live.count != 0 || view_kept_follows(view, commit->scene));
+	kept = list == &commit->scene->list && commit->scene->partial;
 	if (kept) {
 		error = view_draw_kept(view, commit->scene, &scroll, (int)width, (int)height, view->video != NULL ? &video : NULL);
 		for (row = 0; error == 0 && row < height; row++)
@@ -9126,24 +9124,6 @@ view_draw_kept(
 	view->cpu_kept_scroll_y = scroll->scroll_y;
 	view->cpu_kept_pin_scroll = scroll->pin_scroll;
 	return 0;
-}
-
-/*
- * Tells whether the view's kept picture is of an earlier scene of the same list as scene (renewed from it), whose
- * pictures that changed since scene draws in part (on the drawing thread).
- */
-static int
-view_kept_follows(
-	const struct browser_view *view,
-	const struct paint_scene *scene)
-{
-	const struct paint_scene *drawn;
-
-	/* A kept picture of another scene, renewed of the same root. */
-	drawn = view->cpu_kept_scene;
-	if (drawn == NULL || drawn == scene || view->cpu_kept.pixels == NULL)
-		return 0;
-	return (drawn->base != NULL ? drawn->base : drawn) == (scene->base != NULL ? scene->base : scene);
 }
 
 /* Lets go of the view's kept picture and its scene. */
