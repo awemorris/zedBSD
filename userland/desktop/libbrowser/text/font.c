@@ -172,7 +172,7 @@ static struct text_glyph_entry **font_slot(struct text_system *system, uint64_t 
 static int font_grow(struct text_system *system);
 static void font_entry_free(struct text_glyph_entry *entry);
 static void font_bytes_count(struct text_bytes *bytes);
-static unsigned font_find(struct text_system *system, const struct text_font *font, uint32_t code_point, int *face_index);
+static unsigned font_find(struct text_system *system, const struct text_font *font, uint32_t code_point, int *face_index, int *waiting);
 static int font_measure(struct text_system *system, const struct text_font *font, uint32_t code_point, struct text_glyph_entry *entry);
 static int font_draw(struct text_system *system, const struct text_font *font, struct text_glyph_entry *entry);
 static int font_embolden(const struct text_font *font, const struct text_glyph_entry *entry);
@@ -192,7 +192,7 @@ static int font_weight_distance(const struct text_composite *composite, int weig
 static void font_want(struct text_system *system, int entry);
 static int font_range_contains(const struct text_family *family, uint32_t code_point);
 static int font_family_is(const struct text_system *system, const void *key, const void *family);
-static unsigned font_composite_find(struct text_system *system, int composite, uint32_t code_point, int *face_index);
+static unsigned font_composite_find(struct text_system *system, int composite, uint32_t code_point, int *face_index, int *waiting);
 static unsigned font_own_find(struct text_system *system, const struct text_font *font, uint32_t code_point, int *face_index);
 static const struct font_space *font_space_of(uint32_t code_point);
 static int font_ignorable_is(uint32_t code_point);
@@ -658,31 +658,22 @@ text_hide_face(
 }
 
 /*
- * Tells whether a font's text is drawn as nothing for now: a member of its
- * composite is wanted or loading and hides its text meanwhile.  The text
- * keeps the width it is laid out with.
+ * Tells whether a glyph is drawn as nothing for now: the declared face its
+ * character waits for is wanted or loading and hides its text meanwhile.
+ * The glyph keeps the width it is measured with.
  */
 int
-text_font_hidden(
+text_glyph_hidden(
 	const struct text_system *system,
-	const struct text_font *font)
+	const struct text_glyph *glyph)
 {
 	const struct text_family *member;
-	int index;
 
-	/* Only a composite's members load. */
-	if (font->composite <= 0 || font->composite > system->composite_count)
+	/* Only a character that waits for a declared face. */
+	if (glyph->waiting <= 0 || glyph->waiting > system->family_count)
 		return 0;
-
-	/* Each member, from the one declared last back. */
-	index = system->composites[font->composite - 1].last;
-	while (index >= 0) {
-		member = &system->families[index];
-		index = member->previous;
-		if (member->hidden && (member->state == TEXT_DECLARED_WANTED || member->state == TEXT_DECLARED_LOADING))
-			return 1;
-	}
-	return 0;
+	member = &system->families[glyph->waiting - 1];
+	return member->hidden && (member->state == TEXT_DECLARED_WANTED || member->state == TEXT_DECLARED_LOADING);
 }
 
 /*
@@ -1416,10 +1407,11 @@ text_glyph_outline(
 	struct text_face *drawn;
 	unsigned index;
 	int bold_face;
+	int waiting;
 	int error;
 
 	/* The face that has the glyph. */
-	index = font_find(system, font, code_point, face);
+	index = font_find(system, font, code_point, face, &waiting);
 	drawn = &system->faces[*face];
 
 	/* Bold from the face's bold companion when it has the glyph (a face that has none is not widened here). */
@@ -1470,20 +1462,23 @@ font_bytes_count(
  * Japanese fallback face, the last that may have it (it has the phonetic
  * letters and many signs the others lack).  A member that is not open yet
  * is made wanted, and the code point is drawn from the next face until it
- * is.  A default ignorable code point is the font's own space (font_measure
- * takes its width away).
+ * is (*waiting is that member's number plus one, 0 when none waits).  A
+ * default ignorable code point is the font's own space (font_measure takes
+ * its width away).
  */
 static unsigned
 font_find(
 	struct text_system *system,
 	const struct text_font *font,
 	uint32_t code_point,
-	int *face_index)
+	int *face_index,
+	int *waiting)
 {
 	unsigned index;
 
 	/* A glyph by its number (a ligature's) is the font's own face's. */
 	*face_index = font->face;
+	*waiting = 0;
 	if (code_point >= TEXT_GLYPH_NUMBERED) {
 		if (font->face < 0 || font->face >= TEXT_FACES || !system->faces[font->face].open)
 			return 0;
@@ -1497,7 +1492,7 @@ font_find(
 	/* The composite's members cover the code points of their ranges. */
 	index = 0;
 	if (font->composite > 0 && font->composite - 1 < system->composite_count) {
-		index = font_composite_find(system, font->composite - 1, code_point, face_index);
+		index = font_composite_find(system, font->composite - 1, code_point, face_index, waiting);
 		if (index != 0)
 			return index;
 
@@ -1615,15 +1610,18 @@ font_own_find(
  * Finds a code point's glyph in the members of a composite: the one declared
  * last first, those whose range covers it and that are open and have it
  * (no-break space is the member's space when it lacks it).  A member that
- * covers it and is not fetched yet is made wanted.  Gives 0 when none has
- * the glyph (yet).
+ * covers it and is not fetched yet is made wanted.  The first member passed
+ * by because it is not open yet is the one the code point waits for
+ * (*waiting is its number plus one; it is left as it is when none is).
+ * Gives 0 when none has the glyph (yet).
  */
 static unsigned
 font_composite_find(
 	struct text_system *system,
 	int composite,
 	uint32_t code_point,
-	int *face_index)
+	int *face_index,
+	int *waiting)
 {
 	struct text_family *member;
 	unsigned index;
@@ -1637,13 +1635,14 @@ font_composite_find(
 		if (!font_range_contains(member, code_point))
 			continue;
 
-		/* A member not fetched yet is asked for and passed by. */
-		if (member->state == TEXT_DECLARED_UNLOADED) {
+		/* A member not fetched yet is asked for and passed by, and one on its way is passed by: the first is waited for. */
+		if (member->state == TEXT_DECLARED_UNLOADED)
 			font_want(system, (int)(member - system->families));
+		if (member->state != TEXT_DECLARED_LOADED) {
+			if (*waiting == 0 && member->state != TEXT_DECLARED_FAILED)
+				*waiting = (int)(member - system->families) + 1;
 			continue;
 		}
-		if (member->state != TEXT_DECLARED_LOADED)
-			continue;
 
 		/* An open member that has the glyph draws it. */
 		index = truetype_glyph_index(system->faces[member->face].face, code_point);
@@ -1675,12 +1674,13 @@ font_measure(
 	float units;
 	int design_advance;
 	int face_index;
+	int waiting;
 	int advance;
 	int margin;
 	int error;
 
 	/* The face that has the glyph, and its index there. */
-	index = font_find(system, font, code_point, &face_index);
+	index = font_find(system, font, code_point, &face_index, &waiting);
 
 	/*
 	 * A bold glyph its face's bold companion has (Mahora Bold)
@@ -1736,6 +1736,7 @@ font_measure(
 	 * pixel wider (a column the drawn bitmap keeps empty).
 	 */
 	entry->glyph.face = face_index;
+	entry->glyph.waiting = waiting;
 	entry->glyph.index = index;
 	entry->glyph.advance = advance;
 	entry->glyph.width = 0;
