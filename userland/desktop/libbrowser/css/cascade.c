@@ -20743,17 +20743,23 @@ cascade_anchor_resolve(
 {
 	struct css_anchor_expr resolved;
 	struct css_anchor_query *query;
+	float zoom;
+	float rem;
 	int index;
 
+	/* Pixels and rems scale with the zoom as other lengths do; ems are of the font size, already zoomed. */
+	zoom = engine->work.zoom_eff;
+	rem = engine->root_font_size / engine->root_zoom * zoom;
+
 	memset(&resolved, 0, sizeof(resolved));
-	resolved.px = expr->px + expr->em * style->font_size + expr->rem * engine->root_font_size;
+	resolved.px = expr->px * zoom + expr->em * style->font_size + expr->rem * rem;
 	resolved.percent = expr->percent;
 	resolved.has_percent = expr->has_percent;
 	resolved.count = expr->count;
 	for (index = 0; index < expr->count; index++) {
 		query = &resolved.terms[index];
 		*query = expr->terms[index];
-		query->fallback_px += query->fallback_em * style->font_size + query->fallback_rem * engine->root_font_size;
+		query->fallback_px = query->fallback_px * zoom + query->fallback_em * style->font_size + query->fallback_rem * rem;
 		query->fallback_em = 0;
 		query->fallback_rem = 0;
 		if (query->fallback_expr != NULL) {
