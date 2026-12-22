@@ -647,6 +647,15 @@ layout_box_model(
 		if (box->style->border_style[side] != CSS_BORDER_NONE)
 			box->border[side] = layout_from_px(box->style->border_width[side]);
 	}
+
+	/* A table whose borders collapse and its cells have half the borders as resolved; the table has no paddings. */
+	if (box->collapsed != NULL && box->physical_style == NULL) {
+		for (side = 0; side < 4; side++) {
+			box->border[side] = box->collapsed->side[side].width / 2;
+			if (box->style->display == CSS_DISPLAY_TABLE || box->style->display == CSS_DISPLAY_INLINE_TABLE)
+				box->padding[side] = 0;
+		}
+	}
 }
 
 /*
