@@ -79,8 +79,9 @@ struct net_data {
  * status, the Content-Type header's value, the body (decoded from
  * chunks), and what the response says of caching it: Cache-Control's
  * max-age in seconds (-1 without one), no-store and no-cache, and its
- * ETag (empty without one).  A fetch that failed over TLS leaves why in
- * reason ("" otherwise).
+ * ETag (empty without one).  A response the cache answered says the
+ * seconds it stays fresh from now in max_age (0 when it is stale).  A
+ * fetch that failed over TLS leaves why in reason ("" otherwise).
  */
 struct net_response {
 	struct wb_buffer url;

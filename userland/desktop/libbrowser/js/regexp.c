@@ -26,7 +26,12 @@
  * Case-insensitive matching compares Canonicalize: the one-unit uppercase
  * of a character without the u flag (never from beyond ASCII into it), and
  * a simple case folding from the simple mappings with it.  Not in this
- * pass: the modifiers ((?i:...)) and duplicate group names.
+ * pass: the modifiers ((?i:...)).
+ *
+ * Groups in different alternatives of a disjunction may share a name (at
+ * most one of them takes part in a match); a reference to such a name is
+ * a sequence of references to each of them, of which all but the one that
+ * took part match nothing.
  *
  * The v flag reads the pattern as u does, with a class that nests and
  * combines: a class is built as a set of code points (a union, an
@@ -218,11 +223,17 @@ struct regexp_charset {
 	int may_contain_strings;
 };
 
-/* A named capture: its number and its name in the name units. */
+/*
+ * A named capture: its number, its name in the name units, and whether it
+ * is in an earlier alternative of a disjunction still being parsed (a
+ * group there cannot take part in a match with the one being parsed, so
+ * may share its name).
+ */
 struct regexp_name {
 	uint32_t capture;
 	uint32_t offset;
 	uint32_t length;
+	int hidden;
 };
 
 /*
@@ -404,6 +415,7 @@ static uint32_t regexp_peek(const struct regexp_parser *parser, size_t *size);
 static int regexp_node_new(struct regexp_parser *parser, int kind, int32_t *index);
 static struct regexp_node *regexp_node(const struct regexp_parser *parser, int32_t index);
 static int regexp_parse_disjunction(struct regexp_parser *parser, int32_t *result);
+static void regexp_hide_names(struct regexp_parser *parser, size_t first, int hidden);
 static int regexp_parse_alternative(struct regexp_parser *parser, int32_t *result);
 static int regexp_parse_term(struct regexp_parser *parser, int32_t *result);
 static int regexp_parse_quantifier(struct regexp_parser *parser, int32_t atom, uint32_t capture_first, int32_t *result);
@@ -457,7 +469,8 @@ static int regexp_add_property(struct regexp_parser *parser, uint32_t code);
 static const struct js_property *regexp_find_property(uint32_t kind, const char *name);
 static int regexp_add_range(struct regexp_parser *parser, uint32_t first, uint32_t last);
 static int regexp_add_set(struct regexp_parser *parser, int letter);
-static void regexp_finish_class(struct regexp_parser *parser, uint32_t range_first);
+static int regexp_finish_class(struct regexp_parser *parser, uint32_t range_first);
+static int regexp_fold_class(struct regexp_parser *parser, uint32_t range_first, size_t held, const struct wb_case_simple *table, size_t count);
 static size_t regexp_merge_ranges(struct regexp_range *ranges, size_t count);
 static int regexp_compare_ranges(const void *left, const void *right);
 static int regexp_resolve_names(struct regexp_parser *parser);
@@ -473,6 +486,7 @@ static int regexp_is_word_char(const struct js_regexp_program *program, uint32_t
 static int regexp_is_line_terminator(uint32_t code_point);
 static uint32_t regexp_canonicalize(uint32_t code_point, int unicode);
 static uint32_t regexp_simple_map(const struct wb_case_simple *table, size_t count, uint32_t code_point);
+static int regexp_ranges_has(const struct regexp_range *ranges, size_t count, uint32_t code_point);
 static int regexp_class_has(const struct js_regexp_program *program, uint32_t class_index, uint32_t code_point);
 static int regexp_class_matches(const struct js_regexp_program *program, uint32_t class_index, uint32_t code_point, int fold);
 static uint32_t regexp_input_unit(const struct js_regexp_input *input, size_t index);
@@ -1097,9 +1111,11 @@ regexp_parse_disjunction(
 	int32_t alternative;
 	int32_t last;
 	int32_t unit;
+	size_t names;
 	int error;
 
 	/* The first alternative; without a | it is the whole disjunction. */
+	names = parser->names.count;
 	error = regexp_parse_alternative(parser, &alternative);
 	if (error != 0)
 		return error;
@@ -1116,6 +1132,8 @@ regexp_parse_disjunction(
 	regexp_node(parser, alternation)->first = alternative;
 	last = alternative;
 	while (unit == '|') {
+		/* The names of the alternatives before may be used again in this one. */
+		regexp_hide_names(parser, names, 1);
 		parser->position++;
 		error = regexp_parse_alternative(parser, &alternative);
 		if (error != 0)
@@ -1125,9 +1143,29 @@ regexp_parse_disjunction(
 		unit = regexp_unit(parser, 0);
 	}
 
+	/* After the disjunction, a group may take part with any of its groups. */
+	regexp_hide_names(parser, names, 0);
+
 	/* Succeeded: the alternation. */
 	*result = alternation;
 	return 0;
+}
+
+/* Hides from the check for duplicate names (or shows again) the names from the first on. */
+static void
+regexp_hide_names(
+	struct regexp_parser *parser,
+	size_t first,
+	int hidden)
+{
+	struct regexp_name *name;
+	size_t index;
+
+	/* Each of those names. */
+	for (index = first; index < parser->names.count; index++) {
+		name = wb_vector_at(&parser->names, index);
+		name->hidden = hidden;
+	}
 }
 
 /* Parses the terms of one alternative, up to a |, a ) or the end. */
@@ -1537,14 +1575,14 @@ regexp_parse_group(
 			capturing = 0;
 			parser->position += 2U;
 		} else if (unit == '<') {
-			/* The name, unique in the pattern. */
+			/* The name, unique among the groups that may take part in a match with this one. */
 			parser->position += 2U;
 			error = regexp_parse_group_name(parser, &offset, &length);
 			if (error != 0)
 				return error;
 			for (index = 0; index < parser->names.count; index++) {
 				other = wb_vector_at(&parser->names, index);
-				if (other->length != length)
+				if (other->hidden || other->length != length)
 					continue;
 				same = memcmp(&parser->name_units.data[other->offset], &parser->name_units.data[offset], length * sizeof(uint16_t));
 				if (same == 0)
@@ -1555,6 +1593,7 @@ regexp_parse_group(
 			name.capture = parser->capture_count;
 			name.offset = offset;
 			name.length = length;
+			name.hidden = 0;
 			error = wb_vector_push(&parser->names, &name);
 			if (error != 0)
 				return error;
@@ -2230,7 +2269,9 @@ regexp_parse_class(
 
 	/* The ] ends the class; its ranges sorted and merged. */
 	parser->position++;
-	regexp_finish_class(parser, range_first);
+	error = regexp_finish_class(parser, range_first);
+	if (error != 0)
+		return error;
 	made.range_first = range_first;
 	made.range_count = (uint32_t)parser->ranges.count - range_first;
 	error = wb_vector_push(&parser->classes, &made);
@@ -2412,7 +2453,9 @@ regexp_class_node(
 
 	/* The class of the ranges. */
 	memset(&made, 0, sizeof(made));
-	regexp_finish_class(parser, range_first);
+	error = regexp_finish_class(parser, range_first);
+	if (error != 0)
+		return error;
 	made.range_first = range_first;
 	made.range_count = (uint32_t)parser->ranges.count - range_first;
 	error = wb_vector_push(&parser->classes, &made);
@@ -4332,23 +4375,94 @@ regexp_add_set(
 	return 0;
 }
 
-/* Sorts and merges the ranges of the class being built (those from range_first on). */
-static void
+/*
+ * Sorts and merges the ranges of the class being built (those from
+ * range_first on).  When case does not matter the class takes the
+ * canonical form of each member too, and a match looks for the input
+ * character or its canonical form in it: two characters match when their
+ * canonical forms are the same, and a canonical form is its own.
+ */
+static int
 regexp_finish_class(
 	struct regexp_parser *parser,
 	uint32_t range_first)
 {
 	struct regexp_range *ranges;
 	size_t count;
+	int error;
 
-	/* Nothing to merge in fewer than two. */
+	/* An empty class has nothing to sort or fold. */
 	count = parser->ranges.count - range_first;
-	if (count < 2U)
-		return;
+	if (count == 0)
+		return 0;
 
-	/* The table ends after the merged ranges. */
+	/* Sorted and merged. */
 	ranges = wb_vector_at(&parser->ranges, range_first);
 	parser->ranges.count = range_first + regexp_merge_ranges(ranges, count);
+	if ((parser->flags & JS_REGEXP_IGNORE_CASE) == 0)
+		return 0;
+
+	/* The canonical forms (only a character a case table maps can change; without u, only by its uppercase), sorted in. */
+	count = parser->ranges.count - range_first;
+	error = regexp_fold_class(parser, range_first, count, wb_case_upper, wb_case_upper_count);
+	if (error == 0 && parser->unicode)
+		error = regexp_fold_class(parser, range_first, count, wb_case_lower, wb_case_lower_count);
+	if (error != 0)
+		return error;
+	ranges = wb_vector_at(&parser->ranges, range_first);
+	parser->ranges.count = range_first + regexp_merge_ranges(ranges, parser->ranges.count - range_first);
+	return 0;
+}
+
+/*
+ * Adds, at the table's end, the canonical form of each character of a case
+ * table that the class's first held (merged) ranges hold and that changes.
+ * A character whose mapping is held needs nothing: without u its canonical
+ * form is itself or that mapping, and under u it is the mapping's (but for
+ * the dotted and dotless i), which is added when the mapping is reached.
+ */
+static int
+regexp_fold_class(
+	struct regexp_parser *parser,
+	uint32_t range_first,
+	size_t held,
+	const struct wb_case_simple *table,
+	size_t count)
+{
+	const struct regexp_range *ranges;
+	uint32_t code_point;
+	uint32_t mapping;
+	uint32_t canonical;
+	uint32_t last;
+	size_t range;
+	size_t index;
+	int error;
+
+	/* The table's characters in each range (both are sorted). */
+	index = 0;
+	for (range = 0; range < held; range++) {
+		ranges = wb_vector_at(&parser->ranges, range_first);
+		while (index < count && table[index].code_point < ranges[range].first)
+			index++;
+		last = ranges[range].last;
+		for (; index < count && table[index].code_point <= last; index++) {
+			/* A held mapping, or a canonical form that is the character or is held, adds nothing. */
+			code_point = table[index].code_point;
+			mapping = table[index].mapping;
+			ranges = wb_vector_at(&parser->ranges, range_first);
+			if (code_point != 0x0130U && code_point != 0x0131U && regexp_ranges_has(ranges, held, mapping))
+				continue;
+			canonical = regexp_canonicalize(code_point, parser->unicode);
+			if (canonical == code_point || regexp_ranges_has(ranges, held, canonical))
+				continue;
+			error = regexp_add_range(parser, canonical, canonical);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* Succeeded: the canonical forms are at the table's end. */
+	return 0;
 }
 
 /* Sorts ranges by their first code point and merges those that overlap or touch; returns how many are left. */
@@ -4402,46 +4516,78 @@ regexp_compare_ranges(
 	return 0;
 }
 
-/* Resolves each named reference to its group's number; a name no group has is an error. */
+/*
+ * Resolves each named reference to its group's number, or to a sequence of
+ * references to each group of a name several share; a name no group has is
+ * an error.
+ */
 static int
 regexp_resolve_names(
 	struct regexp_parser *parser)
 {
-	struct regexp_node *node;
 	struct regexp_name *name;
+	int32_t reference;
+	int32_t last;
+	uint32_t capture;
 	size_t index;
 	size_t other;
-	int found;
+	size_t found;
 	int same;
+	int error;
 
 	/* Each named reference. */
+	capture = 0;
+	last = -1;
 	for (index = 0; index < parser->nodes.count; index++) {
-		node = wb_vector_at(&parser->nodes, index);
-		if (node->kind != REGEXP_NODE_NAMED_BACKREF)
+		if (regexp_node(parser, (int32_t)index)->kind != REGEXP_NODE_NAMED_BACKREF)
 			continue;
 
-		/* The group of that name. */
+		/* The groups of that name. */
 		found = 0;
 		for (other = 0; other < parser->names.count; other++) {
 			name = wb_vector_at(&parser->names, other);
-			if (name->length != node->name_length)
+			if (name->length != regexp_node(parser, (int32_t)index)->name_length)
 				continue;
-			same = memcmp(&parser->name_units.data[name->offset], &parser->name_units.data[node->name_offset],
-			    name->length * sizeof(uint16_t));
+			same = memcmp(&parser->name_units.data[name->offset],
+			    &parser->name_units.data[regexp_node(parser, (int32_t)index)->name_offset], name->length * sizeof(uint16_t));
 			if (same != 0)
 				continue;
-			node->kind = REGEXP_NODE_BACKREF;
-			node->value = name->capture;
-			found = 1;
-			break;
+			found++;
+			if (found == 1) {
+				capture = name->capture;
+				continue;
+			}
+
+			/* A second group: the reference becomes a sequence, starting with the first group's. */
+			if (found == 2) {
+				error = regexp_node_new(parser, REGEXP_NODE_BACKREF, &reference);
+				if (error != 0)
+					return error;
+				regexp_node(parser, reference)->value = capture;
+				regexp_node(parser, (int32_t)index)->kind = REGEXP_NODE_SEQUENCE;
+				regexp_node(parser, (int32_t)index)->first = reference;
+				last = reference;
+			}
+
+			/* This group's reference ends the sequence. */
+			error = regexp_node_new(parser, REGEXP_NODE_BACKREF, &reference);
+			if (error != 0)
+				return error;
+			regexp_node(parser, reference)->value = name->capture;
+			regexp_node(parser, last)->next = reference;
+			last = reference;
 		}
 
-		/* A reference to a name no group has. */
-		if (!found)
+		/* A reference to a name no group has, or to the one group of its name. */
+		if (found == 0)
 			return regexp_fail(parser, "invalid named capture referenced");
+		if (found == 1) {
+			regexp_node(parser, (int32_t)index)->kind = REGEXP_NODE_BACKREF;
+			regexp_node(parser, (int32_t)index)->value = capture;
+		}
 	}
 
-	/* Succeeded: every reference has its group. */
+	/* Succeeded: every reference has its groups. */
 	return 0;
 }
 
@@ -5107,16 +5253,28 @@ regexp_class_has(
 	uint32_t code_point)
 {
 	const struct regexp_class *class;
-	const struct regexp_range *ranges;
+	int has;
+
+	/* The class's sorted ranges. */
+	class = &program->classes[class_index];
+	has = regexp_ranges_has(&program->ranges[class->range_first], class->range_count, code_point);
+	return has;
+}
+
+/* Tells whether sorted, merged ranges hold a code point. */
+static int
+regexp_ranges_has(
+	const struct regexp_range *ranges,
+	size_t count,
+	uint32_t code_point)
+{
 	size_t low;
 	size_t high;
 	size_t middle;
 
-	/* A binary search of the class's sorted ranges. */
-	class = &program->classes[class_index];
-	ranges = &program->ranges[class->range_first];
+	/* A binary search of the ranges. */
 	low = 0;
-	high = class->range_count;
+	high = count;
 	while (low < high) {
 		middle = low + (high - low) / 2U;
 		if (code_point < ranges[middle].first) {
@@ -5134,8 +5292,8 @@ regexp_class_has(
 
 /*
  * Tells whether a class matches a character: when case does not matter,
- * the character, its canonical form or its simple lower- or uppercase in
- * the ranges counts.
+ * the character or its canonical form in the ranges (which hold their
+ * members' canonical forms too) counts.
  */
 static int
 regexp_class_matches(
@@ -5161,21 +5319,11 @@ regexp_class_matches(
 		return has;
 	}
 
-	/* The character itself, or its case variants when case does not matter. */
+	/* The character itself, or its canonical form when case does not matter. */
 	has = regexp_class_has(program, class_index, code_point);
 	if (!has && fold) {
 		other = regexp_canonicalize(code_point, regexp_is_unicode(program->flags));
 		has = regexp_class_has(program, class_index, other);
-		if (!has) {
-			other = regexp_simple_map(wb_case_lower, wb_case_lower_count, code_point);
-			has = regexp_class_has(program, class_index, other);
-		}
-
-		/* The simple uppercase. */
-		if (!has) {
-			other = regexp_simple_map(wb_case_upper, wb_case_upper_count, code_point);
-			has = regexp_class_has(program, class_index, other);
-		}
 	}
 
 	/* A negated class matches what the ranges do not hold. */

@@ -133,6 +133,7 @@ static int regexp_match_fast(struct vm_realm *realm, vm_value regexp, struct vm_
 static int regexp_search_fast(struct vm_realm *realm, vm_value regexp, struct vm_string *string, vm_value *last_index, vm_value *result);
 static int regexp_split_plain(struct vm_realm *realm, vm_value regexp, vm_value constructor, vm_value limit);
 static int regexp_split_fast(struct vm_realm *realm, vm_value regexp, struct vm_string *string, vm_value limit, vm_value *result);
+static int regexp_define_group(struct vm_realm *realm, struct vm_object *groups, vm_value key, vm_value value);
 
 /* The type of the state cells. */
 static const struct vm_cell_type regexp_state_type = {
@@ -1099,7 +1100,7 @@ regexp_groups(
 			return ENOMEM;
 		error = vm_key_from_string(realm->heap, name_string, &key);
 		if (error == 0)
-			error = vm_object_define(realm->heap, groups, key, captures[capture], VM_PROPERTY_DEFAULT);
+			error = regexp_define_group(realm, groups, key, captures[capture]);
 		if (error != 0)
 			return error;
 	}
@@ -1470,6 +1471,32 @@ done:
 	if (error == E2BIG)
 		error = vm_throw_range_error(realm, "Maximum call stack size exceeded in a regular expression");
 	return error;
+}
+
+/*
+ * Defines a named capture's value in a groups object.  Of the groups that
+ * share a name, the one that took part in the match gives the value: an
+ * unmatched one leaves a value already there, at the name's first place.
+ */
+static int
+regexp_define_group(
+	struct vm_realm *realm,
+	struct vm_object *groups,
+	vm_value key,
+	vm_value value)
+{
+	struct vm_property property;
+	int found;
+
+	/* An unmatched group after another of its name changes nothing. */
+	if (value == VM_VALUE_UNDEFINED) {
+		found = vm_object_get_own_ordinary(groups, key, &property);
+		if (found != 0)
+			return 0;
+	}
+
+	/* The value, by the name. */
+	return vm_object_define(realm->heap, groups, key, value, VM_PROPERTY_DEFAULT);
 }
 
 /*
@@ -3006,7 +3033,7 @@ regexp_result(
 			if (error == 0)
 				error = vm_object_get(array, vm_value_int32((int32_t)capture), &value);
 			if (error == 0)
-				error = vm_object_define(realm->heap, groups, key, value, VM_PROPERTY_DEFAULT);
+				error = regexp_define_group(realm, groups, key, value);
 			if (error != 0)
 				return error;
 		}
@@ -3056,7 +3083,7 @@ regexp_result(
 					return ENOMEM;
 				error = vm_key_from_string(realm->heap, name_string, &key);
 				if (error == 0)
-					error = vm_object_define(realm->heap, index_groups, key, value, VM_PROPERTY_DEFAULT);
+					error = regexp_define_group(realm, index_groups, key, value);
 				if (error != 0)
 					return error;
 			}
