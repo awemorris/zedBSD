@@ -66,6 +66,7 @@ struct paint_scene_picture {
 
 static int scene_images(struct paint_scene *scene);
 static void scene_spans(struct paint_list *list);
+static int scene_clip_far(const struct paint_list *list, size_t index);
 static int scene_reach(const struct paint_item *item, int64_t *top, int64_t *bottom);
 static void scene_pictures_release(struct paint_scene *scene);
 static int scene_pictures_take(struct paint_scene *scene, const struct paint_scene *old);
@@ -657,10 +658,14 @@ scene_images(
 /*
  * Divides a list's items into runs (struct paint_span) in its arena: a run
  * ends where the clips and groups are as at its start once it has
- * SCENE_SPAN_ITEMS items, or before an item of another pin.  A run that
- * closes a clip or a group it did not open, or holds an item that may
- * draw anywhere, or does not end where it started, is never passed over.
- * Without memory the list has none.
+ * SCENE_SPAN_ITEMS items, or before an item of another pin, or before an
+ * end of a clip it did not open.  A run may start inside clips, which only
+ * narrow where it draws, but not inside groups, whose levels move what it
+ * draws: outside groups, a clip that does not end within SCENE_SPAN_ITEMS
+ * items is a run of its own (walked), and the runs after it start inside
+ * it.  A run that closes a clip or a group it did not open, or holds an
+ * item that may draw anywhere, or does not end where it started, is never
+ * passed over.  Without memory the list has none.
  */
 static void
 scene_spans(
@@ -676,6 +681,9 @@ scene_spans(
 	size_t index;
 	uint32_t pin;
 	int open;
+	int lone;
+	int far;
+	int base;
 	int clips;
 	int groups;
 	int reach;
@@ -689,14 +697,25 @@ scene_spans(
 	wb_vector_init(&runs, sizeof(struct paint_span));
 	memset(&span, 0, sizeof(span));
 	open = 0;
+	lone = 0;
 	pin = 0;
+	base = 0;
 	clips = 0;
 	groups = 0;
 	for (index = 0; index < list->items.count; index++) {
 		item = wb_vector_at(&list->items, index);
 
-		/* A run that is long enough, or before an item of another pin, ends where the clips and groups are as at its start. */
-		if (open && clips == 0 && groups == 0 && (index - span.first >= SCENE_SPAN_ITEMS || item->pin != pin)) {
+		/* Outside groups, at the start of a run or where the clips are as at its start, a clip that ends far away. */
+		far = item->kind == PAINT_CLIP && groups == 0 && (!open || lone || clips <= base) && scene_clip_far(list, index);
+
+		/*
+		 * Outside groups, a run that is long enough, or before an item of another pin, the end of a clip it did not
+		 * open or a clip that ends far away, ends where the clips are as at its start; one left with fewer, or a clip
+		 * that ends far away (both walked), ends at once.
+		 */
+		if (open && groups == 0 &&
+		    (lone || clips < base ||
+		    (clips == base && (index - span.first >= SCENE_SPAN_ITEMS || item->pin != pin || item->kind == PAINT_UNCLIP || far)))) {
 			span.end = index;
 			if (wb_vector_push(&runs, &span) != 0)
 				goto done;
@@ -709,6 +728,8 @@ scene_spans(
 			span.bottom = INT64_MIN;
 			span.reach = 1;
 			pin = item->pin;
+			base = clips;
+			lone = far;
 			open = 1;
 		}
 
@@ -718,9 +739,11 @@ scene_spans(
 
 		/* The clips and groups it opens and closes; one it did not open, or a group that leaves a clip open, makes the run walked. */
 		if (item->kind == PAINT_CLIP) {
+			if (lone)
+				span.reach = 0;
 			clips++;
 		} else if (item->kind == PAINT_UNCLIP) {
-			if (clips == 0 || (groups > 0 && groups <= SCENE_SPAN_DEPTH && clips <= opened[groups - 1]))
+			if (clips <= base || (groups > 0 && groups <= SCENE_SPAN_DEPTH && clips <= opened[groups - 1]))
 				span.reach = 0;
 			if (clips > 0)
 				clips--;
@@ -751,7 +774,7 @@ scene_spans(
 
 	/* The last run, which ends with the list (left open, it is walked). */
 	span.end = list->items.count;
-	if (clips != 0 || groups != 0)
+	if (clips != base || groups != 0)
 		span.reach = 0;
 	if (wb_vector_push(&runs, &span) != 0)
 		goto done;
@@ -766,6 +789,31 @@ scene_spans(
 
 done:
 	wb_vector_release(&runs);
+}
+
+/* Tells whether the clip at an index of a list does not end within SCENE_SPAN_ITEMS items. */
+static int
+scene_clip_far(
+	const struct paint_list *list,
+	size_t index)
+{
+	const struct paint_item *item;
+	size_t at;
+	int clips;
+
+	/* Each item after it, until the end that matches it. */
+	clips = 0;
+	for (at = index; at < list->items.count && at - index <= SCENE_SPAN_ITEMS; at++) {
+		item = wb_vector_at(&list->items, at);
+		if (item->kind == PAINT_CLIP) {
+			clips++;
+		} else if (item->kind == PAINT_UNCLIP) {
+			clips--;
+			if (clips == 0)
+				return 0;
+		}
+	}
+	return 1;
 }
 
 /*
