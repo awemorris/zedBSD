@@ -58,6 +58,9 @@ static int index_has_make(struct css_sheet *sheet, struct wb_vector *list, const
 static int index_has_arguments(const struct css_selector *selector, unsigned *flags, struct wb_vector *names);
 static int index_has_name(struct wb_vector *names, int kind, struct vm_string *name);
 static void index_positions_build(struct css_sheet *sheet);
+static int index_pseudo_reads_state(int pseudo);
+static int index_test_compare(const void *left, const void *right);
+static size_t index_test_names(const struct css_name_test *tests, size_t start, size_t end);
 static int index_positions_selector(struct wb_vector *list, struct wb_vector *tests, const struct css_selector *selector, unsigned outer, const struct css_compound *outer_compound, struct vm_string *subject);
 
 /*
@@ -979,7 +982,6 @@ index_positions_selector(
 	int error;
 	int last;
 	int sibling;
-	int is_attribute;
 
 	/* Lists the names of each compound of the selector. */
 	for (index = 0; index < selector->count; index++) {
@@ -1030,20 +1032,31 @@ index_positions_selector(
 				error = index_positions_add(list, INDEX_KIND_ID, simple->name, position, compound, around, subject);
 				break;
 			case CSS_SIMPLE_ATTRIBUTE:
-				/* Only one on class or id is tested by its value. */
-				is_attribute = 0;
-				if (simple->name != NULL && vm_string_equal_ascii(simple->name, "class"))
-					is_attribute = 1;
-				else if (simple->name != NULL && vm_string_equal_ascii(simple->name, "id"))
-					is_attribute = 1;
-				if (!is_attribute)
+				/* What it is on: class, id, or another attribute by its name. */
+				if (simple->name == NULL)
 					break;
+				test.kind = CSS_NAME_TEST_OTHER;
+				if (vm_string_equal_ascii(simple->name, "class"))
+					test.kind = CSS_NAME_TEST_CLASS;
+				else if (vm_string_equal_ascii(simple->name, "id"))
+					test.kind = CSS_NAME_TEST_ID;
 
 				/* Lists it with its position. */
 				test.simple = simple;
 				test.subject = subject;
 				test.position = position;
-				test.is_class = vm_string_equal_ascii(simple->name, "class");
+				error = wb_vector_push(tests, &test) != 0 ? ENOMEM : 0;
+				break;
+			case CSS_SIMPLE_PSEUDO_CLASS:
+				/* Only one that reads the element's attributes or states is listed. */
+				if (!index_pseudo_reads_state(simple->pseudo))
+					break;
+
+				/* Lists it with its position. */
+				test.kind = CSS_NAME_TEST_STATE;
+				test.simple = simple;
+				test.subject = subject;
+				test.position = position;
 				error = wb_vector_push(tests, &test) != 0 ? ENOMEM : 0;
 				break;
 			default:
@@ -1078,6 +1091,70 @@ index_positions_selector(
 
 	/* Succeeded: every name is listed. */
 	return 0;
+}
+
+/* Tells whether a pseudo-class's answer depends on the attributes or the states of the element (or of its ancestors). */
+static int
+index_pseudo_reads_state(
+	int pseudo)
+{
+	switch (pseudo) {
+	case CSS_PSEUDO_LINK:
+	case CSS_PSEUDO_VISITED:
+	case CSS_PSEUDO_ANY_LINK:
+	case CSS_PSEUDO_DISABLED:
+	case CSS_PSEUDO_ENABLED:
+	case CSS_PSEUDO_CHECKED:
+	case CSS_PSEUDO_PLACEHOLDER_SHOWN:
+	case CSS_PSEUDO_REQUIRED:
+	case CSS_PSEUDO_OPTIONAL:
+	case CSS_PSEUDO_READ_WRITE:
+	case CSS_PSEUDO_READ_ONLY:
+	case CSS_PSEUDO_DEFINED:
+	case CSS_PSEUDO_LANG:
+	case CSS_PSEUDO_TARGET:
+	case CSS_PSEUDO_POPOVER_OPEN:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* Orders two tests by kind, then the attribute selectors on other attributes by name. */
+static int
+index_test_compare(
+	const void *left,
+	const void *right)
+{
+	const struct css_name_test *a;
+	const struct css_name_test *b;
+
+	a = left;
+	b = right;
+	if (a->kind != b->kind)
+		return a->kind < b->kind ? -1 : 1;
+	if (a->kind != CSS_NAME_TEST_OTHER || a->simple->name == b->simple->name)
+		return 0;
+	return (uintptr_t)a->simple->name < (uintptr_t)b->simple->name ? -1 : 1;
+}
+
+/* Counts the distinct names of the sorted attribute selectors on other attributes from start to end. */
+static size_t
+index_test_names(
+	const struct css_name_test *tests,
+	size_t start,
+	size_t end)
+{
+	size_t names;
+	size_t at;
+
+	names = 0;
+	for (at = start; at < end; at++) {
+		if (at > start && tests[at - 1U].simple->name == tests[at].simple->name)
+			continue;
+		names++;
+	}
+	return names;
 }
 
 /* Orders two position items by kind, key, position, compound and subject. */
@@ -1128,8 +1205,9 @@ index_position_keys(
 }
 
 /*
- * Builds the tables of the positions of the names a sheet's selectors (and @scope roots and limits) name.  Without the
- * memory for them the sheet has none (not valid): a change of a class or an id is then told without them.
+ * Builds the tables of the positions of the names, attribute selectors and pseudo-classes that read attributes or states a
+ * sheet's selectors (and @scope roots and limits) have.  Without the memory for them the sheet has none (not valid): a change
+ * of an attribute is then told without them.
  */
 static void
 index_positions_build(
@@ -1271,7 +1349,7 @@ index_positions_build(
 			memcpy(positions->uses, uses.items, uses.count * sizeof(struct css_name_use));
 	}
 
-	/* Copies the attribute selectors on class and id into the sheet's arena. */
+	/* Copies the tests into the sheet's arena, in the order of their kinds and the other attributes' names. */
 	if (error == 0 && tests.count != 0) {
 		positions->tests = wb_arena_alloc(&sheet->arena, tests.count * sizeof(struct css_name_test));
 		if (positions->tests == NULL)
@@ -1279,6 +1357,31 @@ index_positions_build(
 		else
 			memcpy(positions->tests, tests.items, tests.count * sizeof(struct css_name_test));
 		positions->test_count = tests.count;
+	}
+	if (error == 0 && tests.count != 0)
+		qsort(positions->tests, tests.count, sizeof(struct css_name_test), index_test_compare);
+
+	/* Where the attribute selectors on other attributes, and the pseudo-classes, begin. */
+	if (error == 0) {
+		at = 0;
+		while (at < positions->test_count && positions->tests[at].kind < CSS_NAME_TEST_OTHER)
+			at++;
+		positions->other_start = at;
+		while (at < positions->test_count && positions->tests[at].kind == CSS_NAME_TEST_OTHER)
+			at++;
+		positions->state_start = at;
+		error = index_table_make(&sheet->arena, &positions->attributes,
+		    index_test_names(positions->tests, positions->other_start, positions->state_start));
+	}
+
+	/* Files each other attribute's run of selectors under its name. */
+	start = positions->other_start;
+	while (error == 0 && start < positions->state_start) {
+		at = start + 1U;
+		while (at < positions->state_start && positions->tests[at].simple->name == positions->tests[start].simple->name)
+			at++;
+		index_table_insert(&positions->attributes, positions->tests[start].simple->name, (uint32_t)start, (uint32_t)(at - start));
+		start = at;
 	}
 
 	/* Frees the lists. */
