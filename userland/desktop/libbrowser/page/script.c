@@ -5363,13 +5363,20 @@ script_url_set(
 		return error;
 	}
 
-	/* The page keeps the text as its URL. */
+	/* The page keeps the text as its URL (the base of before is noted first, for the elements whose URLs were set under it). */
 	copy = strdup(wb_buffer_string(&serialized));
 	wb_buffer_release(&serialized);
 	if (copy == NULL)
 		return ENOMEM;
+	error = page_base_note(page);
+	if (error != 0) {
+		free(copy);
+		return error;
+	}
 	free(page->base);
 	page->base = copy;
+	if (page->document != NULL)
+		page->document->url_epoch++;
 
 	/* Succeeded: the page has the new URL. */
 	return 0;

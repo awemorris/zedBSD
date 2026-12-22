@@ -134,7 +134,9 @@ enum i386_operand_kind {
 	I386_OPD_ST,		/* x87 register st(st_index) */
 	I386_OPD_IMM,		/* expr */
 	I386_OPD_MEM,		/* base, index, scale, expr (displacement) */
-	I386_OPD_TARGET		/* branch or call target expression (rel32) */
+	I386_OPD_TARGET,	/* branch or call target expression (rel16 or rel32) */
+	I386_OPD_SREG,		/* segment register: reg holds the hardware number 0..5 (es cs ss ds fs gs) */
+	I386_OPD_CREG		/* control register: reg holds the number (0, 2, 3 or 4) */
 };
 
 /*
@@ -142,19 +144,26 @@ enum i386_operand_kind {
  */
 struct i386_asm_operand {
 	enum i386_operand_kind kind;
-	cg_reg reg;			/* REG: I386_EAX..I386_EDI */
+	cg_reg reg;			/* REG: I386_EAX..I386_EDI; SREG and CREG: the register's number */
 	unsigned size;			/* REG: 1, 2 or 4; others 0 (taken from the mnemonic) */
 	int high_byte;			/* REG of size 1: %ah %ch %dh %bh (hardware numbers 4..7) */
 	unsigned st_index;		/* ST: st(i) */
-	cg_reg base;			/* MEM: CG_REG_NONE or a GPR */
+	cg_reg base;			/* MEM: CG_REG_NONE or a GPR (a 16-bit address uses bx, bp, si, di) */
 	cg_reg index;			/* MEM: CG_REG_NONE or a GPR other than esp */
+	unsigned addr_bits;		/* MEM: 16 or 32 by the size of the registers written, 0 when it has none */
 	unsigned scale;			/* MEM: 1, 2, 4, 8 */
 	struct as_expr expr;		/* IMM value, MEM displacement, TARGET */
 	int indirect;			/* '*' before a register or memory operand of call/jmp */
-	unsigned segment;		/* MEM: 0, or I386_SEGMENT_GS for "%gs:" (thread-local access, later) */
+	unsigned segment;		/* MEM: 0, or one of I386_SEGMENT_* for "%es:" and the others */
 };
 
-#define I386_SEGMENT_GS	1U
+/* The segment override of a memory operand: the hardware number of the segment register plus one. */
+#define I386_SEGMENT_ES	1U
+#define I386_SEGMENT_CS	2U
+#define I386_SEGMENT_SS	3U
+#define I386_SEGMENT_DS	4U
+#define I386_SEGMENT_FS	5U
+#define I386_SEGMENT_GS	6U
 
 /*
  * One parsed instruction, operands in AT&T order (source first, destination
@@ -163,6 +172,9 @@ struct i386_asm_operand {
 struct i386_asm_inst {
 	const char *mnemonic;		/* exactly as written, e.g. "movl", "jae" */
 	int lock;			/* "lock" written before the mnemonic */
+	unsigned rep;			/* a repeat prefix written before the mnemonic: 0, 0xF3 (rep, repe, repz) or 0xF2 (repne, repnz) */
+	unsigned code_bits;		/* the mode the instruction is written in: 16 or 32; 0 is 32 */
+	int gcc16;			/* code_bits is 16 and a bare call, ret and the like are 32-bit (the mode of .code16gcc) */
 	unsigned operand_count;
 	struct i386_asm_operand op[3];
 };

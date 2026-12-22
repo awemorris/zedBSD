@@ -63,7 +63,7 @@ enum layout_box_kind {
  * Finds the decoded image an element shows (NULL when it has none); the
  * page supplies it, so that the layout needs no knowledge of loading.
  */
-/* density, when not NULL, is set to the picture's pixels per CSS pixel (1 when the lookup does not say). */
+/* density (never NULL) is set to the picture's pixels per CSS pixel (1 when the element has no picture, or for a kind of element that has none other than 1). */
 typedef const struct img_bitmap *(*layout_image_lookup)(void *context, struct css_engine *css, const struct dom_element *element, const struct css_style *style, float *density);
 
 struct layout_box;

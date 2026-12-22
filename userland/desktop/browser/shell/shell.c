@@ -825,6 +825,10 @@ shell_window_after(
 	serial = browser_view_snapshot_serial(state->view);
 	if (serial != state->shown_serial) {
 		state->shown_serial = serial;
+
+		/* The view's answer for a gesture the fingers wait on may be in what was just shown: the fingers' next round reads it at once. */
+		if (shell_touch_asking(&state->touch) != 0U)
+			state->touch_due = 0;
 		shell_text_input(state);
 		if (state->ready && state->started)
 			shell_show_url(state, 1);

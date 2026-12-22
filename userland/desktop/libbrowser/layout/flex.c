@@ -3009,7 +3009,7 @@ flex_auto_minimums(
 			} else if (row && child->style->width.unit == CSS_UNIT_PX && child->style->height.unit == CSS_UNIT_AUTO &&
 			    child->style->max_height.unit == CSS_UNIT_NONE && child->style->min_height.unit != CSS_UNIT_PX) {
 				/* Without a definite cross size the picture's own width is its content size. */
-				least = (layout_unit)((float)child->image->width * (float)LAYOUT_UNIT / layout_image_density(child));
+				least = layout_from_px((float)img_natural_width(child->image) * child->style->zoom_eff / layout_image_density(child));
 			} else if (row && child->style->min_height.unit == CSS_UNIT_PX && child->style->height.unit == CSS_UNIT_AUTO &&
 			    child->style->max_height.unit == CSS_UNIT_NONE) {
 				layout_unit minimum_height;

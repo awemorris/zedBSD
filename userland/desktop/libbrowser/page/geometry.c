@@ -166,6 +166,7 @@ page_selector_engine(
 	css_engine_set_view_transition(page->query_css, page->vt_active, page->vt_types, page->vt_type_count);
 	css_engine_set_color_scheme(page->query_css, page->dark);
 	css_engine_set_screen(page->query_css, (float)page->screen_width, (float)page->screen_height);
+	css_engine_set_base_zoom(page->query_css, (float)page->device_scale);
 	return page->query_css;
 }
 
@@ -1260,6 +1261,7 @@ page_child_elements_at(
 	struct css_engine *engine;
 	struct layout_tree tree;
 	struct vm_cell *root;
+	double zoom;
 	int width;
 	int height;
 	int status;
@@ -1275,22 +1277,25 @@ page_child_elements_at(
 		return ENOENT;
 	if (!(x >= 0.0) || !(y >= 0.0) || x >= width || y >= height)
 		return ENOENT;
-	if (width <= 0 || height <= 0 || width > INT_MAX / LAYOUT_UNIT || height > INT_MAX / LAYOUT_UNIT)
+
+	/* The document is laid out in the pixels of its zoom: its viewport, scroll and the point are scaled to them. */
+	zoom = (double)css_engine_base_zoom(engine);
+	if (width <= 0 || height <= 0 || (double)width * zoom > (double)(INT_MAX / LAYOUT_UNIT) || (double)height * zoom > (double)(INT_MAX / LAYOUT_UNIT))
 		return ENOENT;
 	root = &document->node.cell;
 	status = vm_heap_add_root(page->heap, &root);
 	if (status != 0)
 		return status;
 	memset(&tree, 0, sizeof(tree));
-	status = page_lend_layout(page, &tree, engine, document, width, height, layout_from_px((float)document->scroll_x), layout_from_px((float)document->scroll_y), NULL);
+	status = page_lend_layout(page, &tree, engine, document, (int)lround((double)width * zoom), (int)lround((double)height * zoom), layout_from_px((float)(document->scroll_x * zoom)), layout_from_px((float)(document->scroll_y * zoom)), NULL);
 	if (status == 0 && bind_window_child_document(window) != document)
 		status = ENOENT;
 	if (status == 0)
-		status = layout_hit_elements(&tree, (layout_unit)((x + document->scroll_x) * LAYOUT_UNIT), (layout_unit)((y + document->scroll_y) * LAYOUT_UNIT), elements, target);
+		status = layout_hit_elements(&tree, (layout_unit)((x + document->scroll_x) * zoom * LAYOUT_UNIT), (layout_unit)((y + document->scroll_y) * zoom * LAYOUT_UNIT), elements, target);
 	if (status == 0)
-		status = geometry_svg_elements(&tree, (layout_unit)((x + document->scroll_x) * LAYOUT_UNIT), (layout_unit)((y + document->scroll_y) * LAYOUT_UNIT), elements, target);
+		status = geometry_svg_elements(&tree, (layout_unit)((x + document->scroll_x) * zoom * LAYOUT_UNIT), (layout_unit)((y + document->scroll_y) * zoom * LAYOUT_UNIT), elements, target);
 	if (status == 0 && *target != NULL)
-		*target = page_hit_image_map(&tree, *target, (layout_unit)((x + document->scroll_x) * LAYOUT_UNIT), (layout_unit)((y + document->scroll_y) * LAYOUT_UNIT));
+		*target = page_hit_image_map(&tree, *target, (layout_unit)((x + document->scroll_x) * zoom * LAYOUT_UNIT), (layout_unit)((y + document->scroll_y) * zoom * LAYOUT_UNIT));
 	layout_release(&tree);
 	vm_heap_remove_root(page->heap, &root);
 	return status;
@@ -2273,6 +2278,7 @@ geometry_child_box(
 	const struct layout_box *first;
 	struct vm_cell *roots[2];
 	unsigned index;
+	double zoom;
 	int width;
 	int height;
 	int connected;
@@ -2324,16 +2330,17 @@ geometry_child_box(
 	if (engine == NULL)
 		goto release_roots;
 
-	/* Checked bounds precede signed fixed-unit viewport multiplication. */
+	/* Checked bounds precede signed fixed-unit viewport multiplication (the document is laid out in the pixels of its zoom). */
+	zoom = (double)css_engine_base_zoom(engine);
 	if (width >= 0 &&
 	    height >= 0 &&
-	    width <= INT_MAX / LAYOUT_UNIT &&
-	    height <= INT_MAX / LAYOUT_UNIT) {
+	    (double)width * zoom <= (double)(INT_MAX / LAYOUT_UNIT) &&
+	    (double)height * zoom <= (double)(INT_MAX / LAYOUT_UNIT)) {
 		/*
 		 * A frame's document is laid out, painted and hit at its own scroll (frame_tree, page_child_elements_at):
 		 * the page's scroll is the top document's and does not place the frame's fixed and sticky boxes.
 		 */
-		status = page_lend_layout(page, &tree, engine, document, width, height, layout_from_px((float)document->scroll_x), layout_from_px((float)document->scroll_y), NULL);
+		status = page_lend_layout(page, &tree, engine, document, (int)lround((double)width * zoom), (int)lround((double)height * zoom), layout_from_px((float)(document->scroll_x * zoom)), layout_from_px((float)(document->scroll_y * zoom)), NULL);
 		if (status != 0) {
 			layout_release(&tree);
 			goto release_roots;
@@ -2379,6 +2386,7 @@ geometry_child_tree(
 	struct dom_document *document;
 	struct css_engine *engine;
 	struct vm_cell *root;
+	double zoom;
 	int status;
 
 	*width = 0;
@@ -2389,15 +2397,20 @@ geometry_child_tree(
 	status = bind_window_child_styles(window, &engine, width, height);
 	if (status != 0 || engine == NULL || bind_window_child_document(window) != document)
 		return 0;
-	if (*width <= 0 || *height <= 0 || *width > INT_MAX / LAYOUT_UNIT || *height > INT_MAX / LAYOUT_UNIT)
+
+	/* The document is laid out in the pixels of its zoom, and the size given is the viewport's in them. */
+	zoom = (double)css_engine_base_zoom(engine);
+	if (*width <= 0 || *height <= 0 || (double)*width * zoom > (double)(INT_MAX / LAYOUT_UNIT) || (double)*height * zoom > (double)(INT_MAX / LAYOUT_UNIT))
 		return 0;
+	*width = (int)lround((double)*width * zoom);
+	*height = (int)lround((double)*height * zoom);
 
 	/* The document stays alive while it is laid out. */
 	root = &document->node.cell;
 	if (vm_heap_add_root(page->heap, &root) != 0)
 		return 0;
 	memset(tree, 0, sizeof(*tree));
-	status = page_lend_layout(page, tree, engine, document, *width, *height, layout_from_px((float)document->scroll_x), layout_from_px((float)document->scroll_y), NULL);
+	status = page_lend_layout(page, tree, engine, document, *width, *height, layout_from_px((float)(document->scroll_x * zoom)), layout_from_px((float)(document->scroll_y * zoom)), NULL);
 	vm_heap_remove_root(page->heap, &root);
 	if (status != 0) {
 		layout_release(tree);

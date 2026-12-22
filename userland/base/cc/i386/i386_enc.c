@@ -11,16 +11,24 @@
  * forms grouped by mnemonic, the fixups of fields that hold symbols, and the
  * canonical text of an instruction.
  *
- * Branches and calls are always rel32: the assembler does not relax.  The
- * encoder takes every instruction of every processor level (486: bswap, xadd,
+ * The encoder works in the mode the instruction is written in: 32-bit code
+ * (the default), 16-bit code, or 16-bit code of the compiler that writes the
+ * bare call, ret and the like with 32-bit operands (.code16gcc).  A branch
+ * or call to a label is rel32 in 32-bit code and rel16 in 16-bit code, and
+ * never takes the short form: the assembler does not relax.  The encoder
+ * takes every instruction of every processor level (486: bswap, xadd,
  * cmpxchg; 586: cmpxchg8b; 686: cmov, fcomip, fucomip); the compiler keeps
  * to the level it was asked for.
  *
- * An instruction is written in this order: the LOCK prefix, a segment
- * override, the operand-size prefix, the opcode, the ModRM byte, the SIB
- * byte, the displacement and the immediate.  A form is chosen by trying the
- * forms of the mnemonic in table order and taking the first whose operands
- * accept what was written, so the order of the forms decides the encoding:
+ * An instruction is written in this order: a repeat prefix, a segment
+ * override, the address-size prefix, the operand-size prefix, the LOCK
+ * prefix, the opcode, the ModRM byte, the SIB byte, the displacement and
+ * the immediate.  The operand-size prefix is written when the size of the
+ * operand is not the size of the mode, the address-size prefix when the
+ * registers of a memory operand are not those of the mode; a memory operand
+ * without registers has the size of the mode.  A form is chosen by trying
+ * the forms of the mnemonic in table order and taking the first whose
+ * operands accept what was written, so the order of the forms decides the encoding:
  * an immediate that fits a signed byte takes the 83 /n ib form of the
  * arithmetic group, a shift count is always written with C0 or C1 (never
  * the shift-by-one opcodes), a register-to-register move or arithmetic
@@ -69,13 +77,24 @@
 
 /* The prefix bytes the encoder writes before the opcode (SDM Vol. 2, 2.1.1 Instruction Prefixes). */
 #define I386_PREFIX_LOCK		0xF0
-#define I386_PREFIX_SEGMENT_GS		0x65
+#define I386_PREFIX_REPNE		0xF2
+#define I386_PREFIX_REP			0xF3
 #define I386_PREFIX_OPERAND_SIZE	0x66
+#define I386_PREFIX_ADDRESS_SIZE	0x67
+
+/* The slot of the assembler's target state that holds the mode, and its values. */
+#define I386_MODE_SLOT			0
+#define I386_MODE_32			0
+#define I386_MODE_16			1
+#define I386_MODE_16GCC			2
+#define I386_MODE_64			3
 
 /* What a failed part of an encoding reports; i386_error_message turns a code into the message. */
 #define I386_ERR_MEMORY		(-1)
 #define I386_ERR_DISPLACEMENT	(-2)
 #define I386_ERR_MODIFIER	(-3)
+#define I386_ERR_DISPLACEMENT16	(-4)
+#define I386_ERR_ADDRESS16	(-5)
 
 /* The name of the symbol whose address is the start of the global offset table. */
 #define I386_GOT_SYMBOL		"_GLOBAL_OFFSET_TABLE_"
@@ -107,13 +126,25 @@ enum i386_form_operand {
 /* 0..7: the /digit opcode extension in the reg field */
 
 /*
+ * The operand size of a form.  The 0x66 prefix is written when the size
+ * differs from the size of the mode.  A size that is no number of bits is
+ * the size of the mode, or what it makes of it.
+ */
+#define I386_SZ_NONE		0	/* no operand size: 8-bit operations and instructions without one */
+#define I386_SZ_MODE		1	/* the size of the mode (a jump) */
+#define I386_SZ_MODE_GCC	2	/* the size of the mode, 32 bits in .code16gcc (call, ret) */
+#define I386_SZ_RM_MODE_GCC	3	/* 32 bits for a register operand, otherwise as I386_SZ_MODE_GCC (indirect call and jmp) */
+#define I386_SZ_16		16
+#define I386_SZ_32		32
+
+/*
  * One encodable form of one mnemonic.
  */
 struct i386_form {
 	const char *mnemonic;		/* full AT&T spelling with suffix */
 	unsigned char operand_count;
 	unsigned char operands[3];	/* enum i386_form_operand, AT&T order */
-	unsigned char operand_size;	/* 2 emits the 0x66 operand-size prefix; 0 otherwise */
+	unsigned char operand_size;	/* I386_SZ_*: the size the operand-size prefix is judged by */
 	unsigned char opcode_length;
 	unsigned char opcode[2];
 	signed char modrm;		/* I386_MODRM_* or 0..7 */
@@ -160,7 +191,9 @@ static unsigned i386_immediate_size(unsigned form_operand);
 static void i386_add_fixup(struct i386_encoded *out, unsigned offset, unsigned size, int pc_relative, uint32_t type, const struct as_expr *expr);
 static int i386_displacement_type(const struct as_expr *expr, uint32_t *type);
 static int i386_immediate_type(const struct as_expr *expr, unsigned form_operand, uint32_t *type);
-static int i386_emit_immediate(struct i386_encoded *body, const struct i386_form *form, const struct i386_asm_inst *inst);
+static int i386_emit_immediate(struct i386_encoded *body, const struct i386_form *form, const struct i386_asm_inst *inst, unsigned operand_size);
+static unsigned i386_operand_size(const struct i386_form *form, const struct i386_asm_inst *inst, unsigned mode_bits);
+static unsigned i386_segment_prefix(unsigned segment);
 static const char *i386_error_message(int code);
 static int i386_parse_register(struct as_ctx *ctx, struct as_lexer *lex, const char *name, struct i386_asm_operand *operand);
 static int i386_parse_memory(struct as_ctx *ctx, struct as_lexer *lex, struct i386_asm_operand *operand);
@@ -168,11 +201,14 @@ static int i386_parse_address_registers(struct as_ctx *ctx, struct as_lexer *lex
 static int i386_read_register_token(struct as_ctx *ctx, struct as_lexer *lex, const struct i386_register_name **entry);
 static int i386_names_equal_folded(const char *written, const char *lower);
 static int i386_name_listed(const char *name, const char *const *list);
+static unsigned i386_segment_number(const char *name);
+static unsigned i386_prefix_word(const char *word);
 static const struct i386_form *i386_find_form(const struct i386_asm_inst *inst, const char *mnemonic);
 static int i386_operand_matches(const struct i386_asm_operand *operand, unsigned form_operand);
 static int i386_immediate_fits(const struct as_expr *expr, unsigned form_operand);
 static unsigned i386_hw_number(const struct i386_asm_operand *operand);
-static int i386_emit_modrm(struct i386_encoded *out, unsigned reg_field, const struct i386_asm_operand *rm);
+static int i386_emit_modrm(struct i386_encoded *out, unsigned reg_field, const struct i386_asm_operand *rm, unsigned mode_bits);
+static int i386_emit_modrm16(struct i386_encoded *out, unsigned reg_field, const struct i386_asm_operand *rm);
 static void i386_put_bytes(struct i386_encoded *out, uint64_t value, unsigned size);
 static int i386_resolve_mnemonic(const char *written, char *base, unsigned *condition);
 static void i386_convert_got_fixup(const struct as_ctx *ctx, struct as_fixup *fixup, unsigned field_offset);
@@ -192,324 +228,324 @@ static int i386_is_branch_mnemonic(const char *mnemonic);
  */
 static const struct i386_form i386_forms[] = {
 	/* Values referenced: [SDM2] Vol.2 MOV instruction page, Opcode table (88, 89, 8A, 8B, B0+rb, B8+rw/rd, C6 /0, C7 /0). */
-	{ "movb", 2, { I386F_IMM8U, I386F_R8, I386F_NONE }, 0, 1, { 0xB0, 0x00 }, I386_PLUS_R, 1, -1, 0 },
-	{ "movb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, 0, 1, { 0x88, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "movb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, 0, 1, { 0x8A, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
-	{ "movb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, 0, 1, { 0xC6, 0x00 }, 0, -1, 1, 0 },
-	{ "movw", 2, { I386F_IMM16, I386F_R16, I386F_NONE }, 2, 1, { 0xB8, 0x00 }, I386_PLUS_R, 1, -1, 0 },
-	{ "movw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, 2, 1, { 0x89, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "movw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, 2, 1, { 0x8B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
-	{ "movw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, 2, 1, { 0xC7, 0x00 }, 0, -1, 1, 0 },
-	{ "movl", 2, { I386F_IMM32, I386F_R32, I386F_NONE }, 0, 1, { 0xB8, 0x00 }, I386_PLUS_R, 1, -1, 0 },
-	{ "movl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, 0, 1, { 0x89, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "movl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, 0, 1, { 0x8B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
-	{ "movl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, 0, 1, { 0xC7, 0x00 }, 0, -1, 1, 0 },
+	{ "movb", 2, { I386F_IMM8U, I386F_R8, I386F_NONE }, I386_SZ_NONE, 1, { 0xB0, 0x00 }, I386_PLUS_R, 1, -1, 0 },
+	{ "movb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0x88, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "movb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, I386_SZ_NONE, 1, { 0x8A, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "movb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0xC6, 0x00 }, 0, -1, 1, 0 },
+	{ "movw", 2, { I386F_IMM16, I386F_R16, I386F_NONE }, I386_SZ_16, 1, { 0xB8, 0x00 }, I386_PLUS_R, 1, -1, 0 },
+	{ "movw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0x89, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "movw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, I386_SZ_16, 1, { 0x8B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "movw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0xC7, 0x00 }, 0, -1, 1, 0 },
+	{ "movl", 2, { I386F_IMM32, I386F_R32, I386F_NONE }, I386_SZ_32, 1, { 0xB8, 0x00 }, I386_PLUS_R, 1, -1, 0 },
+	{ "movl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0x89, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "movl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, I386_SZ_32, 1, { 0x8B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "movl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0xC7, 0x00 }, 0, -1, 1, 0 },
 
 	/* Values referenced: [SDM2] Vol.2 MOVSX/MOVSXD and MOVZX instruction pages, Opcode tables (0F BE, 0F BF, 0F B6, 0F B7). */
-	{ "movsbw", 2, { I386F_RM8, I386F_R16, I386F_NONE }, 2, 2, { 0x0F, 0xBE }, I386_MODRM_REG, 1, 0, -1 },
-	{ "movsbl", 2, { I386F_RM8, I386F_R32, I386F_NONE }, 0, 2, { 0x0F, 0xBE }, I386_MODRM_REG, 1, 0, -1 },
-	{ "movswl", 2, { I386F_RM16, I386F_R32, I386F_NONE }, 0, 2, { 0x0F, 0xBF }, I386_MODRM_REG, 1, 0, -1 },
-	{ "movzbw", 2, { I386F_RM8, I386F_R16, I386F_NONE }, 2, 2, { 0x0F, 0xB6 }, I386_MODRM_REG, 1, 0, -1 },
-	{ "movzbl", 2, { I386F_RM8, I386F_R32, I386F_NONE }, 0, 2, { 0x0F, 0xB6 }, I386_MODRM_REG, 1, 0, -1 },
-	{ "movzwl", 2, { I386F_RM16, I386F_R32, I386F_NONE }, 0, 2, { 0x0F, 0xB7 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "movsbw", 2, { I386F_RM8, I386F_R16, I386F_NONE }, I386_SZ_16, 2, { 0x0F, 0xBE }, I386_MODRM_REG, 1, 0, -1 },
+	{ "movsbl", 2, { I386F_RM8, I386F_R32, I386F_NONE }, I386_SZ_32, 2, { 0x0F, 0xBE }, I386_MODRM_REG, 1, 0, -1 },
+	{ "movswl", 2, { I386F_RM16, I386F_R32, I386F_NONE }, I386_SZ_32, 2, { 0x0F, 0xBF }, I386_MODRM_REG, 1, 0, -1 },
+	{ "movzbw", 2, { I386F_RM8, I386F_R16, I386F_NONE }, I386_SZ_16, 2, { 0x0F, 0xB6 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "movzbl", 2, { I386F_RM8, I386F_R32, I386F_NONE }, I386_SZ_32, 2, { 0x0F, 0xB6 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "movzwl", 2, { I386F_RM16, I386F_R32, I386F_NONE }, I386_SZ_32, 2, { 0x0F, 0xB7 }, I386_MODRM_REG, 1, 0, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 LEA instruction page, Opcode table (8D /r), and PUSH and POP pages (50+rd, 58+rd, 6A ib, 68 id, FF /6, 8F /0). */
-	{ "leal", 2, { I386F_M, I386F_R32, I386F_NONE }, 0, 1, { 0x8D, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
-	{ "pushl", 1, { I386F_R32, I386F_NONE, I386F_NONE }, 0, 1, { 0x50, 0x00 }, I386_PLUS_R, 0, -1, -1 },
-	{ "pushl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xFF, 0x00 }, 6, -1, 0, -1 },
-	{ "pushl", 1, { I386F_IMM8, I386F_NONE, I386F_NONE }, 0, 1, { 0x6A, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
-	{ "pushl", 1, { I386F_IMM32, I386F_NONE, I386F_NONE }, 0, 1, { 0x68, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
-	{ "popl", 1, { I386F_R32, I386F_NONE, I386F_NONE }, 0, 1, { 0x58, 0x00 }, I386_PLUS_R, 0, -1, -1 },
-	{ "popl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0x8F, 0x00 }, 0, -1, 0, -1 },
+	{ "leal", 2, { I386F_M, I386F_R32, I386F_NONE }, I386_SZ_32, 1, { 0x8D, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "pushl", 1, { I386F_R32, I386F_NONE, I386F_NONE }, I386_SZ_32, 1, { 0x50, 0x00 }, I386_PLUS_R, 0, -1, -1 },
+	{ "pushl", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_32, 1, { 0xFF, 0x00 }, 6, -1, 0, -1 },
+	{ "pushl", 1, { I386F_IMM8, I386F_NONE, I386F_NONE }, I386_SZ_32, 1, { 0x6A, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "pushl", 1, { I386F_IMM32, I386F_NONE, I386F_NONE }, I386_SZ_32, 1, { 0x68, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "popl", 1, { I386F_R32, I386F_NONE, I386F_NONE }, I386_SZ_32, 1, { 0x58, 0x00 }, I386_PLUS_R, 0, -1, -1 },
+	{ "popl", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_32, 1, { 0x8F, 0x00 }, 0, -1, 0, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 ADD instruction page, Opcode table (80 /0 ib, 81 /0 iw/id, 83 /0 ib, 00, 01, 02, 03). */
-	{ "addb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, 0, 1, { 0x80, 0x00 }, 0, -1, 1, 0 },
-	{ "addb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, 0, 1, { 0x00, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "addb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, 0, 1, { 0x02, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
-	{ "addw", 2, { I386F_IMM8, I386F_RM16, I386F_NONE }, 2, 1, { 0x83, 0x00 }, 0, -1, 1, 0 },
-	{ "addw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, 2, 1, { 0x81, 0x00 }, 0, -1, 1, 0 },
-	{ "addw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, 2, 1, { 0x01, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "addw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, 2, 1, { 0x03, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
-	{ "addl", 2, { I386F_IMM8, I386F_RM32, I386F_NONE }, 0, 1, { 0x83, 0x00 }, 0, -1, 1, 0 },
-	{ "addl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, 0, 1, { 0x81, 0x00 }, 0, -1, 1, 0 },
-	{ "addl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, 0, 1, { 0x01, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "addl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, 0, 1, { 0x03, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "addb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0x80, 0x00 }, 0, -1, 1, 0 },
+	{ "addb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0x00, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "addb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, I386_SZ_NONE, 1, { 0x02, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "addw", 2, { I386F_IMM8, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0x83, 0x00 }, 0, -1, 1, 0 },
+	{ "addw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0x81, 0x00 }, 0, -1, 1, 0 },
+	{ "addw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0x01, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "addw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, I386_SZ_16, 1, { 0x03, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "addl", 2, { I386F_IMM8, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0x83, 0x00 }, 0, -1, 1, 0 },
+	{ "addl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0x81, 0x00 }, 0, -1, 1, 0 },
+	{ "addl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0x01, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "addl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, I386_SZ_32, 1, { 0x03, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 OR instruction page, Opcode table (80 /1 ib, 81 /1 iw/id, 83 /1 ib, 08, 09, 0A, 0B). */
-	{ "orb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, 0, 1, { 0x80, 0x00 }, 1, -1, 1, 0 },
-	{ "orb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, 0, 1, { 0x08, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "orb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, 0, 1, { 0x0A, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
-	{ "orw", 2, { I386F_IMM8, I386F_RM16, I386F_NONE }, 2, 1, { 0x83, 0x00 }, 1, -1, 1, 0 },
-	{ "orw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, 2, 1, { 0x81, 0x00 }, 1, -1, 1, 0 },
-	{ "orw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, 2, 1, { 0x09, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "orw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, 2, 1, { 0x0B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
-	{ "orl", 2, { I386F_IMM8, I386F_RM32, I386F_NONE }, 0, 1, { 0x83, 0x00 }, 1, -1, 1, 0 },
-	{ "orl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, 0, 1, { 0x81, 0x00 }, 1, -1, 1, 0 },
-	{ "orl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, 0, 1, { 0x09, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "orl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, 0, 1, { 0x0B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "orb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0x80, 0x00 }, 1, -1, 1, 0 },
+	{ "orb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0x08, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "orb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, I386_SZ_NONE, 1, { 0x0A, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "orw", 2, { I386F_IMM8, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0x83, 0x00 }, 1, -1, 1, 0 },
+	{ "orw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0x81, 0x00 }, 1, -1, 1, 0 },
+	{ "orw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0x09, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "orw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, I386_SZ_16, 1, { 0x0B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "orl", 2, { I386F_IMM8, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0x83, 0x00 }, 1, -1, 1, 0 },
+	{ "orl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0x81, 0x00 }, 1, -1, 1, 0 },
+	{ "orl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0x09, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "orl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, I386_SZ_32, 1, { 0x0B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 ADC instruction page, Opcode table (80 /2 ib, 81 /2 iw/id, 83 /2 ib, 10, 11, 12, 13). */
-	{ "adcb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, 0, 1, { 0x80, 0x00 }, 2, -1, 1, 0 },
-	{ "adcb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, 0, 1, { 0x10, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "adcb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, 0, 1, { 0x12, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
-	{ "adcw", 2, { I386F_IMM8, I386F_RM16, I386F_NONE }, 2, 1, { 0x83, 0x00 }, 2, -1, 1, 0 },
-	{ "adcw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, 2, 1, { 0x81, 0x00 }, 2, -1, 1, 0 },
-	{ "adcw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, 2, 1, { 0x11, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "adcw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, 2, 1, { 0x13, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
-	{ "adcl", 2, { I386F_IMM8, I386F_RM32, I386F_NONE }, 0, 1, { 0x83, 0x00 }, 2, -1, 1, 0 },
-	{ "adcl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, 0, 1, { 0x81, 0x00 }, 2, -1, 1, 0 },
-	{ "adcl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, 0, 1, { 0x11, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "adcl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, 0, 1, { 0x13, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "adcb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0x80, 0x00 }, 2, -1, 1, 0 },
+	{ "adcb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0x10, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "adcb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, I386_SZ_NONE, 1, { 0x12, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "adcw", 2, { I386F_IMM8, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0x83, 0x00 }, 2, -1, 1, 0 },
+	{ "adcw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0x81, 0x00 }, 2, -1, 1, 0 },
+	{ "adcw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0x11, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "adcw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, I386_SZ_16, 1, { 0x13, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "adcl", 2, { I386F_IMM8, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0x83, 0x00 }, 2, -1, 1, 0 },
+	{ "adcl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0x81, 0x00 }, 2, -1, 1, 0 },
+	{ "adcl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0x11, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "adcl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, I386_SZ_32, 1, { 0x13, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 SBB instruction page, Opcode table (80 /3 ib, 81 /3 iw/id, 83 /3 ib, 18, 19, 1A, 1B). */
-	{ "sbbb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, 0, 1, { 0x80, 0x00 }, 3, -1, 1, 0 },
-	{ "sbbb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, 0, 1, { 0x18, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "sbbb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, 0, 1, { 0x1A, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
-	{ "sbbw", 2, { I386F_IMM8, I386F_RM16, I386F_NONE }, 2, 1, { 0x83, 0x00 }, 3, -1, 1, 0 },
-	{ "sbbw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, 2, 1, { 0x81, 0x00 }, 3, -1, 1, 0 },
-	{ "sbbw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, 2, 1, { 0x19, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "sbbw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, 2, 1, { 0x1B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
-	{ "sbbl", 2, { I386F_IMM8, I386F_RM32, I386F_NONE }, 0, 1, { 0x83, 0x00 }, 3, -1, 1, 0 },
-	{ "sbbl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, 0, 1, { 0x81, 0x00 }, 3, -1, 1, 0 },
-	{ "sbbl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, 0, 1, { 0x19, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "sbbl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, 0, 1, { 0x1B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "sbbb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0x80, 0x00 }, 3, -1, 1, 0 },
+	{ "sbbb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0x18, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "sbbb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, I386_SZ_NONE, 1, { 0x1A, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "sbbw", 2, { I386F_IMM8, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0x83, 0x00 }, 3, -1, 1, 0 },
+	{ "sbbw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0x81, 0x00 }, 3, -1, 1, 0 },
+	{ "sbbw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0x19, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "sbbw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, I386_SZ_16, 1, { 0x1B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "sbbl", 2, { I386F_IMM8, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0x83, 0x00 }, 3, -1, 1, 0 },
+	{ "sbbl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0x81, 0x00 }, 3, -1, 1, 0 },
+	{ "sbbl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0x19, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "sbbl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, I386_SZ_32, 1, { 0x1B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 AND instruction page, Opcode table (80 /4 ib, 81 /4 iw/id, 83 /4 ib, 20, 21, 22, 23). */
-	{ "andb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, 0, 1, { 0x80, 0x00 }, 4, -1, 1, 0 },
-	{ "andb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, 0, 1, { 0x20, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "andb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, 0, 1, { 0x22, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
-	{ "andw", 2, { I386F_IMM8, I386F_RM16, I386F_NONE }, 2, 1, { 0x83, 0x00 }, 4, -1, 1, 0 },
-	{ "andw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, 2, 1, { 0x81, 0x00 }, 4, -1, 1, 0 },
-	{ "andw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, 2, 1, { 0x21, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "andw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, 2, 1, { 0x23, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
-	{ "andl", 2, { I386F_IMM8, I386F_RM32, I386F_NONE }, 0, 1, { 0x83, 0x00 }, 4, -1, 1, 0 },
-	{ "andl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, 0, 1, { 0x81, 0x00 }, 4, -1, 1, 0 },
-	{ "andl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, 0, 1, { 0x21, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "andl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, 0, 1, { 0x23, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "andb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0x80, 0x00 }, 4, -1, 1, 0 },
+	{ "andb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0x20, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "andb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, I386_SZ_NONE, 1, { 0x22, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "andw", 2, { I386F_IMM8, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0x83, 0x00 }, 4, -1, 1, 0 },
+	{ "andw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0x81, 0x00 }, 4, -1, 1, 0 },
+	{ "andw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0x21, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "andw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, I386_SZ_16, 1, { 0x23, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "andl", 2, { I386F_IMM8, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0x83, 0x00 }, 4, -1, 1, 0 },
+	{ "andl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0x81, 0x00 }, 4, -1, 1, 0 },
+	{ "andl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0x21, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "andl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, I386_SZ_32, 1, { 0x23, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 SUB instruction page, Opcode table (80 /5 ib, 81 /5 iw/id, 83 /5 ib, 28, 29, 2A, 2B). */
-	{ "subb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, 0, 1, { 0x80, 0x00 }, 5, -1, 1, 0 },
-	{ "subb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, 0, 1, { 0x28, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "subb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, 0, 1, { 0x2A, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
-	{ "subw", 2, { I386F_IMM8, I386F_RM16, I386F_NONE }, 2, 1, { 0x83, 0x00 }, 5, -1, 1, 0 },
-	{ "subw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, 2, 1, { 0x81, 0x00 }, 5, -1, 1, 0 },
-	{ "subw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, 2, 1, { 0x29, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "subw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, 2, 1, { 0x2B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
-	{ "subl", 2, { I386F_IMM8, I386F_RM32, I386F_NONE }, 0, 1, { 0x83, 0x00 }, 5, -1, 1, 0 },
-	{ "subl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, 0, 1, { 0x81, 0x00 }, 5, -1, 1, 0 },
-	{ "subl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, 0, 1, { 0x29, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "subl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, 0, 1, { 0x2B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "subb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0x80, 0x00 }, 5, -1, 1, 0 },
+	{ "subb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0x28, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "subb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, I386_SZ_NONE, 1, { 0x2A, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "subw", 2, { I386F_IMM8, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0x83, 0x00 }, 5, -1, 1, 0 },
+	{ "subw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0x81, 0x00 }, 5, -1, 1, 0 },
+	{ "subw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0x29, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "subw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, I386_SZ_16, 1, { 0x2B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "subl", 2, { I386F_IMM8, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0x83, 0x00 }, 5, -1, 1, 0 },
+	{ "subl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0x81, 0x00 }, 5, -1, 1, 0 },
+	{ "subl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0x29, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "subl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, I386_SZ_32, 1, { 0x2B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 XOR instruction page, Opcode table (80 /6 ib, 81 /6 iw/id, 83 /6 ib, 30, 31, 32, 33). */
-	{ "xorb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, 0, 1, { 0x80, 0x00 }, 6, -1, 1, 0 },
-	{ "xorb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, 0, 1, { 0x30, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "xorb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, 0, 1, { 0x32, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
-	{ "xorw", 2, { I386F_IMM8, I386F_RM16, I386F_NONE }, 2, 1, { 0x83, 0x00 }, 6, -1, 1, 0 },
-	{ "xorw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, 2, 1, { 0x81, 0x00 }, 6, -1, 1, 0 },
-	{ "xorw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, 2, 1, { 0x31, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "xorw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, 2, 1, { 0x33, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
-	{ "xorl", 2, { I386F_IMM8, I386F_RM32, I386F_NONE }, 0, 1, { 0x83, 0x00 }, 6, -1, 1, 0 },
-	{ "xorl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, 0, 1, { 0x81, 0x00 }, 6, -1, 1, 0 },
-	{ "xorl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, 0, 1, { 0x31, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "xorl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, 0, 1, { 0x33, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "xorb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0x80, 0x00 }, 6, -1, 1, 0 },
+	{ "xorb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0x30, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "xorb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, I386_SZ_NONE, 1, { 0x32, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "xorw", 2, { I386F_IMM8, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0x83, 0x00 }, 6, -1, 1, 0 },
+	{ "xorw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0x81, 0x00 }, 6, -1, 1, 0 },
+	{ "xorw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0x31, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "xorw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, I386_SZ_16, 1, { 0x33, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "xorl", 2, { I386F_IMM8, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0x83, 0x00 }, 6, -1, 1, 0 },
+	{ "xorl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0x81, 0x00 }, 6, -1, 1, 0 },
+	{ "xorl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0x31, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "xorl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, I386_SZ_32, 1, { 0x33, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 CMP instruction page, Opcode table (80 /7 ib, 81 /7 iw/id, 83 /7 ib, 38, 39, 3A, 3B). */
-	{ "cmpb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, 0, 1, { 0x80, 0x00 }, 7, -1, 1, 0 },
-	{ "cmpb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, 0, 1, { 0x38, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "cmpb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, 0, 1, { 0x3A, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
-	{ "cmpw", 2, { I386F_IMM8, I386F_RM16, I386F_NONE }, 2, 1, { 0x83, 0x00 }, 7, -1, 1, 0 },
-	{ "cmpw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, 2, 1, { 0x81, 0x00 }, 7, -1, 1, 0 },
-	{ "cmpw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, 2, 1, { 0x39, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "cmpw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, 2, 1, { 0x3B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
-	{ "cmpl", 2, { I386F_IMM8, I386F_RM32, I386F_NONE }, 0, 1, { 0x83, 0x00 }, 7, -1, 1, 0 },
-	{ "cmpl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, 0, 1, { 0x81, 0x00 }, 7, -1, 1, 0 },
-	{ "cmpl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, 0, 1, { 0x39, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "cmpl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, 0, 1, { 0x3B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "cmpb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0x80, 0x00 }, 7, -1, 1, 0 },
+	{ "cmpb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0x38, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "cmpb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, I386_SZ_NONE, 1, { 0x3A, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "cmpw", 2, { I386F_IMM8, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0x83, 0x00 }, 7, -1, 1, 0 },
+	{ "cmpw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0x81, 0x00 }, 7, -1, 1, 0 },
+	{ "cmpw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0x39, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "cmpw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, I386_SZ_16, 1, { 0x3B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "cmpl", 2, { I386F_IMM8, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0x83, 0x00 }, 7, -1, 1, 0 },
+	{ "cmpl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0x81, 0x00 }, 7, -1, 1, 0 },
+	{ "cmpl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0x39, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "cmpl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, I386_SZ_32, 1, { 0x3B, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 TEST instruction page, Opcode table (84 /r, 85 /r, F6 /0 ib, F7 /0 iw/id). */
-	{ "testb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, 0, 1, { 0xF6, 0x00 }, 0, -1, 1, 0 },
-	{ "testb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, 0, 1, { 0x84, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "testw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, 2, 1, { 0xF7, 0x00 }, 0, -1, 1, 0 },
-	{ "testw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, 2, 1, { 0x85, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "testl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, 0, 1, { 0xF7, 0x00 }, 0, -1, 1, 0 },
-	{ "testl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, 0, 1, { 0x85, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "testb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0xF6, 0x00 }, 0, -1, 1, 0 },
+	{ "testb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0x84, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "testw", 2, { I386F_IMM16, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0xF7, 0x00 }, 0, -1, 1, 0 },
+	{ "testw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0x85, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "testl", 2, { I386F_IMM32, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0xF7, 0x00 }, 0, -1, 1, 0 },
+	{ "testl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0x85, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 XCHG instruction page, Opcode table (86 /r, 87 /r). */
-	{ "xchgb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, 0, 1, { 0x86, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "xchgw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, 2, 1, { 0x87, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "xchgl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, 0, 1, { 0x87, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "xchgb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, 0, 1, { 0x86, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
-	{ "xchgw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, 2, 1, { 0x87, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
-	{ "xchgl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, 0, 1, { 0x87, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "xchgb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0x86, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "xchgw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0x87, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "xchgl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0x87, 0x00 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "xchgb", 2, { I386F_RM8, I386F_R8, I386F_NONE }, I386_SZ_NONE, 1, { 0x86, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "xchgw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, I386_SZ_16, 1, { 0x87, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "xchgl", 2, { I386F_RM32, I386F_R32, I386F_NONE }, I386_SZ_32, 1, { 0x87, 0x00 }, I386_MODRM_REG, 1, 0, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 INC and DEC instruction pages, Opcode tables (FE /0, FF /0, FE /1, FF /1; the one-byte 40+rd and 48+rd forms are not written). */
-	{ "incb", 1, { I386F_RM8, I386F_NONE, I386F_NONE }, 0, 1, { 0xFE, 0x00 }, 0, -1, 0, -1 },
-	{ "incw", 1, { I386F_RM16, I386F_NONE, I386F_NONE }, 2, 1, { 0xFF, 0x00 }, 0, -1, 0, -1 },
-	{ "incl", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, 0, 1, { 0xFF, 0x00 }, 0, -1, 0, -1 },
-	{ "decb", 1, { I386F_RM8, I386F_NONE, I386F_NONE }, 0, 1, { 0xFE, 0x00 }, 1, -1, 0, -1 },
-	{ "decw", 1, { I386F_RM16, I386F_NONE, I386F_NONE }, 2, 1, { 0xFF, 0x00 }, 1, -1, 0, -1 },
-	{ "decl", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, 0, 1, { 0xFF, 0x00 }, 1, -1, 0, -1 },
+	{ "incb", 1, { I386F_RM8, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xFE, 0x00 }, 0, -1, 0, -1 },
+	{ "incw", 1, { I386F_RM16, I386F_NONE, I386F_NONE }, I386_SZ_16, 1, { 0xFF, 0x00 }, 0, -1, 0, -1 },
+	{ "incl", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, I386_SZ_32, 1, { 0xFF, 0x00 }, 0, -1, 0, -1 },
+	{ "decb", 1, { I386F_RM8, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xFE, 0x00 }, 1, -1, 0, -1 },
+	{ "decw", 1, { I386F_RM16, I386F_NONE, I386F_NONE }, I386_SZ_16, 1, { 0xFF, 0x00 }, 1, -1, 0, -1 },
+	{ "decl", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, I386_SZ_32, 1, { 0xFF, 0x00 }, 1, -1, 0, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 NOT, NEG, MUL, IMUL, DIV and IDIV instruction pages, Opcode tables (F6 /n, F7 /n; 0F AF /r, 6B /r ib, 69 /r iw/id). */
-	{ "notb", 1, { I386F_RM8, I386F_NONE, I386F_NONE }, 0, 1, { 0xF6, 0x00 }, 2, -1, 0, -1 },
-	{ "notw", 1, { I386F_RM16, I386F_NONE, I386F_NONE }, 2, 1, { 0xF7, 0x00 }, 2, -1, 0, -1 },
-	{ "notl", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, 0, 1, { 0xF7, 0x00 }, 2, -1, 0, -1 },
-	{ "negb", 1, { I386F_RM8, I386F_NONE, I386F_NONE }, 0, 1, { 0xF6, 0x00 }, 3, -1, 0, -1 },
-	{ "negw", 1, { I386F_RM16, I386F_NONE, I386F_NONE }, 2, 1, { 0xF7, 0x00 }, 3, -1, 0, -1 },
-	{ "negl", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, 0, 1, { 0xF7, 0x00 }, 3, -1, 0, -1 },
-	{ "mull", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, 0, 1, { 0xF7, 0x00 }, 4, -1, 0, -1 },
-	{ "imull", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, 0, 1, { 0xF7, 0x00 }, 5, -1, 0, -1 },
-	{ "divl", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, 0, 1, { 0xF7, 0x00 }, 6, -1, 0, -1 },
-	{ "idivl", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, 0, 1, { 0xF7, 0x00 }, 7, -1, 0, -1 },
-	{ "imulw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, 2, 2, { 0x0F, 0xAF }, I386_MODRM_REG, 1, 0, -1 },
-	{ "imulw", 3, { I386F_IMM8, I386F_RM16, I386F_R16 }, 2, 1, { 0x6B, 0x00 }, I386_MODRM_REG, 2, 1, 0 },
-	{ "imulw", 3, { I386F_IMM16, I386F_RM16, I386F_R16 }, 2, 1, { 0x69, 0x00 }, I386_MODRM_REG, 2, 1, 0 },
-	{ "imull", 2, { I386F_RM32, I386F_R32, I386F_NONE }, 0, 2, { 0x0F, 0xAF }, I386_MODRM_REG, 1, 0, -1 },
-	{ "imull", 3, { I386F_IMM8, I386F_RM32, I386F_R32 }, 0, 1, { 0x6B, 0x00 }, I386_MODRM_REG, 2, 1, 0 },
-	{ "imull", 3, { I386F_IMM32, I386F_RM32, I386F_R32 }, 0, 1, { 0x69, 0x00 }, I386_MODRM_REG, 2, 1, 0 },
+	{ "notb", 1, { I386F_RM8, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xF6, 0x00 }, 2, -1, 0, -1 },
+	{ "notw", 1, { I386F_RM16, I386F_NONE, I386F_NONE }, I386_SZ_16, 1, { 0xF7, 0x00 }, 2, -1, 0, -1 },
+	{ "notl", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, I386_SZ_32, 1, { 0xF7, 0x00 }, 2, -1, 0, -1 },
+	{ "negb", 1, { I386F_RM8, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xF6, 0x00 }, 3, -1, 0, -1 },
+	{ "negw", 1, { I386F_RM16, I386F_NONE, I386F_NONE }, I386_SZ_16, 1, { 0xF7, 0x00 }, 3, -1, 0, -1 },
+	{ "negl", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, I386_SZ_32, 1, { 0xF7, 0x00 }, 3, -1, 0, -1 },
+	{ "mull", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, I386_SZ_32, 1, { 0xF7, 0x00 }, 4, -1, 0, -1 },
+	{ "imull", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, I386_SZ_32, 1, { 0xF7, 0x00 }, 5, -1, 0, -1 },
+	{ "divl", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, I386_SZ_32, 1, { 0xF7, 0x00 }, 6, -1, 0, -1 },
+	{ "idivl", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, I386_SZ_32, 1, { 0xF7, 0x00 }, 7, -1, 0, -1 },
+	{ "imulw", 2, { I386F_RM16, I386F_R16, I386F_NONE }, I386_SZ_16, 2, { 0x0F, 0xAF }, I386_MODRM_REG, 1, 0, -1 },
+	{ "imulw", 3, { I386F_IMM8, I386F_RM16, I386F_R16 }, I386_SZ_16, 1, { 0x6B, 0x00 }, I386_MODRM_REG, 2, 1, 0 },
+	{ "imulw", 3, { I386F_IMM16, I386F_RM16, I386F_R16 }, I386_SZ_16, 1, { 0x69, 0x00 }, I386_MODRM_REG, 2, 1, 0 },
+	{ "imull", 2, { I386F_RM32, I386F_R32, I386F_NONE }, I386_SZ_32, 2, { 0x0F, 0xAF }, I386_MODRM_REG, 1, 0, -1 },
+	{ "imull", 3, { I386F_IMM8, I386F_RM32, I386F_R32 }, I386_SZ_32, 1, { 0x6B, 0x00 }, I386_MODRM_REG, 2, 1, 0 },
+	{ "imull", 3, { I386F_IMM32, I386F_RM32, I386F_R32 }, I386_SZ_32, 1, { 0x69, 0x00 }, I386_MODRM_REG, 2, 1, 0 },
 
 	/* Values referenced: [SDM2] Vol.2 CWD/CDQ instruction page, Opcode table (99), and the SAHF, LEAVE, NOP, RET, INT, UD, HLT pages (9E, C9, 90, C3, C2 iw, CD ib, 0F 0B, F4). */
-	{ "cltd", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 1, { 0x99, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
-	{ "sahf", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 1, { 0x9E, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
-	{ "leave", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 1, { 0xC9, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
-	{ "nop", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 1, { 0x90, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
-	{ "ret", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 1, { 0xC3, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
-	{ "ret", 1, { I386F_IMM16, I386F_NONE, I386F_NONE }, 0, 1, { 0xC2, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
-	{ "int", 1, { I386F_IMM8U, I386F_NONE, I386F_NONE }, 0, 1, { 0xCD, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
-	{ "ud2", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0x0F, 0x0B }, I386_MODRM_NONE, -1, -1, -1 },
-	{ "hlt", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 1, { 0xF4, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "cltd", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_32, 1, { 0x99, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "sahf", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0x9E, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "leave", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xC9, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "nop", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0x90, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "ret", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_MODE_GCC, 1, { 0xC3, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "ret", 1, { I386F_IMM16, I386F_NONE, I386F_NONE }, I386_SZ_MODE_GCC, 1, { 0xC2, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "int", 1, { I386F_IMM8U, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xCD, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "ud2", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0x0F, 0x0B }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "hlt", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xF4, 0x00 }, I386_MODRM_NONE, -1, -1, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 SAL/SAR/SHL/SHR and SHLD, SHRD instruction pages, Opcode tables (C0 /n ib, C1 /n ib, D2 /n, D3 /n; 0F A4 /r ib, 0F AC /r ib; the shift by one D0, D1 forms are not written). */
-	{ "shlb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, 0, 1, { 0xC0, 0x00 }, 4, -1, 1, 0 },
-	{ "shlb", 2, { I386F_CL, I386F_RM8, I386F_NONE }, 0, 1, { 0xD2, 0x00 }, 4, -1, 1, -1 },
-	{ "shlw", 2, { I386F_IMM8U, I386F_RM16, I386F_NONE }, 2, 1, { 0xC1, 0x00 }, 4, -1, 1, 0 },
-	{ "shlw", 2, { I386F_CL, I386F_RM16, I386F_NONE }, 2, 1, { 0xD3, 0x00 }, 4, -1, 1, -1 },
-	{ "shll", 2, { I386F_IMM8U, I386F_RM32, I386F_NONE }, 0, 1, { 0xC1, 0x00 }, 4, -1, 1, 0 },
-	{ "shll", 2, { I386F_CL, I386F_RM32, I386F_NONE }, 0, 1, { 0xD3, 0x00 }, 4, -1, 1, -1 },
-	{ "shrb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, 0, 1, { 0xC0, 0x00 }, 5, -1, 1, 0 },
-	{ "shrb", 2, { I386F_CL, I386F_RM8, I386F_NONE }, 0, 1, { 0xD2, 0x00 }, 5, -1, 1, -1 },
-	{ "shrw", 2, { I386F_IMM8U, I386F_RM16, I386F_NONE }, 2, 1, { 0xC1, 0x00 }, 5, -1, 1, 0 },
-	{ "shrw", 2, { I386F_CL, I386F_RM16, I386F_NONE }, 2, 1, { 0xD3, 0x00 }, 5, -1, 1, -1 },
-	{ "shrl", 2, { I386F_IMM8U, I386F_RM32, I386F_NONE }, 0, 1, { 0xC1, 0x00 }, 5, -1, 1, 0 },
-	{ "shrl", 2, { I386F_CL, I386F_RM32, I386F_NONE }, 0, 1, { 0xD3, 0x00 }, 5, -1, 1, -1 },
-	{ "sarb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, 0, 1, { 0xC0, 0x00 }, 7, -1, 1, 0 },
-	{ "sarb", 2, { I386F_CL, I386F_RM8, I386F_NONE }, 0, 1, { 0xD2, 0x00 }, 7, -1, 1, -1 },
-	{ "sarw", 2, { I386F_IMM8U, I386F_RM16, I386F_NONE }, 2, 1, { 0xC1, 0x00 }, 7, -1, 1, 0 },
-	{ "sarw", 2, { I386F_CL, I386F_RM16, I386F_NONE }, 2, 1, { 0xD3, 0x00 }, 7, -1, 1, -1 },
-	{ "sarl", 2, { I386F_IMM8U, I386F_RM32, I386F_NONE }, 0, 1, { 0xC1, 0x00 }, 7, -1, 1, 0 },
-	{ "sarl", 2, { I386F_CL, I386F_RM32, I386F_NONE }, 0, 1, { 0xD3, 0x00 }, 7, -1, 1, -1 },
-	{ "shldl", 3, { I386F_IMM8U, I386F_R32, I386F_RM32 }, 0, 2, { 0x0F, 0xA4 }, I386_MODRM_REG, 1, 2, 0 },
-	{ "shrdl", 3, { I386F_IMM8U, I386F_R32, I386F_RM32 }, 0, 2, { 0x0F, 0xAC }, I386_MODRM_REG, 1, 2, 0 },
+	{ "shlb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0xC0, 0x00 }, 4, -1, 1, 0 },
+	{ "shlb", 2, { I386F_CL, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0xD2, 0x00 }, 4, -1, 1, -1 },
+	{ "shlw", 2, { I386F_IMM8U, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0xC1, 0x00 }, 4, -1, 1, 0 },
+	{ "shlw", 2, { I386F_CL, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0xD3, 0x00 }, 4, -1, 1, -1 },
+	{ "shll", 2, { I386F_IMM8U, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0xC1, 0x00 }, 4, -1, 1, 0 },
+	{ "shll", 2, { I386F_CL, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0xD3, 0x00 }, 4, -1, 1, -1 },
+	{ "shrb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0xC0, 0x00 }, 5, -1, 1, 0 },
+	{ "shrb", 2, { I386F_CL, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0xD2, 0x00 }, 5, -1, 1, -1 },
+	{ "shrw", 2, { I386F_IMM8U, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0xC1, 0x00 }, 5, -1, 1, 0 },
+	{ "shrw", 2, { I386F_CL, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0xD3, 0x00 }, 5, -1, 1, -1 },
+	{ "shrl", 2, { I386F_IMM8U, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0xC1, 0x00 }, 5, -1, 1, 0 },
+	{ "shrl", 2, { I386F_CL, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0xD3, 0x00 }, 5, -1, 1, -1 },
+	{ "sarb", 2, { I386F_IMM8U, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0xC0, 0x00 }, 7, -1, 1, 0 },
+	{ "sarb", 2, { I386F_CL, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 1, { 0xD2, 0x00 }, 7, -1, 1, -1 },
+	{ "sarw", 2, { I386F_IMM8U, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0xC1, 0x00 }, 7, -1, 1, 0 },
+	{ "sarw", 2, { I386F_CL, I386F_RM16, I386F_NONE }, I386_SZ_16, 1, { 0xD3, 0x00 }, 7, -1, 1, -1 },
+	{ "sarl", 2, { I386F_IMM8U, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0xC1, 0x00 }, 7, -1, 1, 0 },
+	{ "sarl", 2, { I386F_CL, I386F_RM32, I386F_NONE }, I386_SZ_32, 1, { 0xD3, 0x00 }, 7, -1, 1, -1 },
+	{ "shldl", 3, { I386F_IMM8U, I386F_R32, I386F_RM32 }, I386_SZ_32, 2, { 0x0F, 0xA4 }, I386_MODRM_REG, 1, 2, 0 },
+	{ "shrdl", 3, { I386F_IMM8U, I386F_R32, I386F_RM32 }, I386_SZ_32, 2, { 0x0F, 0xAC }, I386_MODRM_REG, 1, 2, 0 },
 
 	/* Values referenced: [SDM2] Vol.2 Jcc, JMP, CALL and SETcc instruction pages, Opcode tables (0F 80+cc cd, E9 cd, E8 cd, FF /4, FF /2, 0F 90+cc /0); j<cc> and set<cc> and cmov<cc>l stand for the sixteen condition codes added to the last opcode byte. */
-	{ "j<cc>", 1, { I386F_REL32, I386F_NONE, I386F_NONE }, 0, 2, { 0x0F, 0x80 }, I386_MODRM_NONE, -1, -1, 0 },
-	{ "jmp", 1, { I386F_REL32, I386F_NONE, I386F_NONE }, 0, 1, { 0xE9, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
-	{ "jmp", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, 0, 1, { 0xFF, 0x00 }, 4, -1, 0, -1 },
-	{ "call", 1, { I386F_REL32, I386F_NONE, I386F_NONE }, 0, 1, { 0xE8, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
-	{ "call", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, 0, 1, { 0xFF, 0x00 }, 2, -1, 0, -1 },
-	{ "set<cc>", 1, { I386F_RM8, I386F_NONE, I386F_NONE }, 0, 2, { 0x0F, 0x90 }, 0, -1, 0, -1 },
+	{ "j<cc>", 1, { I386F_REL32, I386F_NONE, I386F_NONE }, I386_SZ_MODE, 2, { 0x0F, 0x80 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "jmp", 1, { I386F_REL32, I386F_NONE, I386F_NONE }, I386_SZ_MODE, 1, { 0xE9, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "jmp", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, I386_SZ_RM_MODE_GCC, 1, { 0xFF, 0x00 }, 4, -1, 0, -1 },
+	{ "call", 1, { I386F_REL32, I386F_NONE, I386F_NONE }, I386_SZ_MODE_GCC, 1, { 0xE8, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "call", 1, { I386F_RM32, I386F_NONE, I386F_NONE }, I386_SZ_RM_MODE_GCC, 1, { 0xFF, 0x00 }, 2, -1, 0, -1 },
+	{ "set<cc>", 1, { I386F_RM8, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0x0F, 0x90 }, 0, -1, 0, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 CMOVcc, BSWAP, XADD, CMPXCHG and CMPXCHG8B instruction pages, Opcode tables (0F 40+cc /r, 0F C8+rd, 0F C0 /r, 0F C1 /r, 0F B0 /r, 0F B1 /r, 0F C7 /1). */
-	{ "cmov<cc>l", 2, { I386F_RM32, I386F_R32, I386F_NONE }, 0, 2, { 0x0F, 0x40 }, I386_MODRM_REG, 1, 0, -1 },
-	{ "bswapl", 1, { I386F_R32, I386F_NONE, I386F_NONE }, 0, 2, { 0x0F, 0xC8 }, I386_PLUS_R, 0, -1, -1 },
-	{ "xaddb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, 0, 2, { 0x0F, 0xC0 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "xaddw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, 2, 2, { 0x0F, 0xC1 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "xaddl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, 0, 2, { 0x0F, 0xC1 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "cmpxchgb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, 0, 2, { 0x0F, 0xB0 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "cmpxchgw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, 2, 2, { 0x0F, 0xB1 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "cmpxchgl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, 0, 2, { 0x0F, 0xB1 }, I386_MODRM_REG, 0, 1, -1 },
-	{ "cmpxchg8b", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 2, { 0x0F, 0xC7 }, 1, -1, 0, -1 },
+	{ "cmov<cc>l", 2, { I386F_RM32, I386F_R32, I386F_NONE }, I386_SZ_32, 2, { 0x0F, 0x40 }, I386_MODRM_REG, 1, 0, -1 },
+	{ "bswapl", 1, { I386F_R32, I386F_NONE, I386F_NONE }, I386_SZ_32, 2, { 0x0F, 0xC8 }, I386_PLUS_R, 0, -1, -1 },
+	{ "xaddb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 2, { 0x0F, 0xC0 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "xaddw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, I386_SZ_16, 2, { 0x0F, 0xC1 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "xaddl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, I386_SZ_32, 2, { 0x0F, 0xC1 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "cmpxchgb", 2, { I386F_R8, I386F_RM8, I386F_NONE }, I386_SZ_NONE, 2, { 0x0F, 0xB0 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "cmpxchgw", 2, { I386F_R16, I386F_RM16, I386F_NONE }, I386_SZ_16, 2, { 0x0F, 0xB1 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "cmpxchgl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, I386_SZ_32, 2, { 0x0F, 0xB1 }, I386_MODRM_REG, 0, 1, -1 },
+	{ "cmpxchg8b", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0x0F, 0xC7 }, 1, -1, 0, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 FLD, FST/FSTP, FILD, FIST/FISTP instruction pages, Opcode tables (D9 /0, DD /0, D9 C0+i; D9 /2, DD /2, DD D0+i; D9 /3, DD /3, DD D8+i; DF /0, DB /0, DF /5; DF /3, DB /3, DF /7). */
-	{ "flds", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xD9, 0x00 }, 0, -1, 0, -1 },
-	{ "fldl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDD, 0x00 }, 0, -1, 0, -1 },
-	{ "fld", 1, { I386F_STI, I386F_NONE, I386F_NONE }, 0, 2, { 0xD9, 0xC0 }, I386_PLUS_I, 0, -1, -1 },
-	{ "fsts", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xD9, 0x00 }, 2, -1, 0, -1 },
-	{ "fstl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDD, 0x00 }, 2, -1, 0, -1 },
-	{ "fst", 1, { I386F_STI, I386F_NONE, I386F_NONE }, 0, 2, { 0xDD, 0xD0 }, I386_PLUS_I, 0, -1, -1 },
-	{ "fstps", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xD9, 0x00 }, 3, -1, 0, -1 },
-	{ "fstpl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDD, 0x00 }, 3, -1, 0, -1 },
-	{ "fstp", 1, { I386F_STI, I386F_NONE, I386F_NONE }, 0, 2, { 0xDD, 0xD8 }, I386_PLUS_I, 0, -1, -1 },
-	{ "filds", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDF, 0x00 }, 0, -1, 0, -1 },
-	{ "fildl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDB, 0x00 }, 0, -1, 0, -1 },
-	{ "fildll", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDF, 0x00 }, 5, -1, 0, -1 },
-	{ "fistps", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDF, 0x00 }, 3, -1, 0, -1 },
-	{ "fistpl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDB, 0x00 }, 3, -1, 0, -1 },
-	{ "fistpll", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDF, 0x00 }, 7, -1, 0, -1 },
+	{ "flds", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xD9, 0x00 }, 0, -1, 0, -1 },
+	{ "fldl", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xDD, 0x00 }, 0, -1, 0, -1 },
+	{ "fld", 1, { I386F_STI, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0xD9, 0xC0 }, I386_PLUS_I, 0, -1, -1 },
+	{ "fsts", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xD9, 0x00 }, 2, -1, 0, -1 },
+	{ "fstl", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xDD, 0x00 }, 2, -1, 0, -1 },
+	{ "fst", 1, { I386F_STI, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0xDD, 0xD0 }, I386_PLUS_I, 0, -1, -1 },
+	{ "fstps", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xD9, 0x00 }, 3, -1, 0, -1 },
+	{ "fstpl", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xDD, 0x00 }, 3, -1, 0, -1 },
+	{ "fstp", 1, { I386F_STI, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0xDD, 0xD8 }, I386_PLUS_I, 0, -1, -1 },
+	{ "filds", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xDF, 0x00 }, 0, -1, 0, -1 },
+	{ "fildl", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xDB, 0x00 }, 0, -1, 0, -1 },
+	{ "fildll", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xDF, 0x00 }, 5, -1, 0, -1 },
+	{ "fistps", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xDF, 0x00 }, 3, -1, 0, -1 },
+	{ "fistpl", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xDB, 0x00 }, 3, -1, 0, -1 },
+	{ "fistpll", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xDF, 0x00 }, 7, -1, 0, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 FADD instruction page, Opcode table (D8 /0, DC /0, D8 C0+i; the DC and DE register forms with a register destination are named as the GNU assembler names them, see the file comment). */
-	{ "fadds", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xD8, 0x00 }, 0, -1, 0, -1 },
-	{ "faddl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDC, 0x00 }, 0, -1, 0, -1 },
-	{ "fadd", 2, { I386F_STI, I386F_ST0, I386F_NONE }, 0, 2, { 0xD8, 0xC0 }, I386_PLUS_I, 0, -1, -1 },
-	{ "fadd", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDC, 0xC0 }, I386_PLUS_I, 1, -1, -1 },
-	{ "faddp", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDE, 0xC0 }, I386_PLUS_I, 1, -1, -1 },
-	{ "faddp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDE, 0xC1 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fadds", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xD8, 0x00 }, 0, -1, 0, -1 },
+	{ "faddl", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xDC, 0x00 }, 0, -1, 0, -1 },
+	{ "fadd", 2, { I386F_STI, I386F_ST0, I386F_NONE }, I386_SZ_NONE, 2, { 0xD8, 0xC0 }, I386_PLUS_I, 0, -1, -1 },
+	{ "fadd", 2, { I386F_ST0, I386F_STI, I386F_NONE }, I386_SZ_NONE, 2, { 0xDC, 0xC0 }, I386_PLUS_I, 1, -1, -1 },
+	{ "faddp", 2, { I386F_ST0, I386F_STI, I386F_NONE }, I386_SZ_NONE, 2, { 0xDE, 0xC0 }, I386_PLUS_I, 1, -1, -1 },
+	{ "faddp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0xDE, 0xC1 }, I386_MODRM_NONE, -1, -1, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 FMUL instruction page, Opcode table (D8 /1, DC /1, D8 C8+i; the DC and DE register forms with a register destination are named as the GNU assembler names them, see the file comment). */
-	{ "fmuls", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xD8, 0x00 }, 1, -1, 0, -1 },
-	{ "fmull", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDC, 0x00 }, 1, -1, 0, -1 },
-	{ "fmul", 2, { I386F_STI, I386F_ST0, I386F_NONE }, 0, 2, { 0xD8, 0xC8 }, I386_PLUS_I, 0, -1, -1 },
-	{ "fmul", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDC, 0xC8 }, I386_PLUS_I, 1, -1, -1 },
-	{ "fmulp", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDE, 0xC8 }, I386_PLUS_I, 1, -1, -1 },
-	{ "fmulp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDE, 0xC9 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fmuls", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xD8, 0x00 }, 1, -1, 0, -1 },
+	{ "fmull", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xDC, 0x00 }, 1, -1, 0, -1 },
+	{ "fmul", 2, { I386F_STI, I386F_ST0, I386F_NONE }, I386_SZ_NONE, 2, { 0xD8, 0xC8 }, I386_PLUS_I, 0, -1, -1 },
+	{ "fmul", 2, { I386F_ST0, I386F_STI, I386F_NONE }, I386_SZ_NONE, 2, { 0xDC, 0xC8 }, I386_PLUS_I, 1, -1, -1 },
+	{ "fmulp", 2, { I386F_ST0, I386F_STI, I386F_NONE }, I386_SZ_NONE, 2, { 0xDE, 0xC8 }, I386_PLUS_I, 1, -1, -1 },
+	{ "fmulp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0xDE, 0xC9 }, I386_MODRM_NONE, -1, -1, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 FSUB instruction page, Opcode table (D8 /4, DC /4, D8 E0+i; the DC and DE register forms with a register destination are named as the GNU assembler names them, see the file comment). */
-	{ "fsubs", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xD8, 0x00 }, 4, -1, 0, -1 },
-	{ "fsubl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDC, 0x00 }, 4, -1, 0, -1 },
-	{ "fsub", 2, { I386F_STI, I386F_ST0, I386F_NONE }, 0, 2, { 0xD8, 0xE0 }, I386_PLUS_I, 0, -1, -1 },
-	{ "fsub", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDC, 0xE0 }, I386_PLUS_I, 1, -1, -1 },
-	{ "fsubp", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDE, 0xE0 }, I386_PLUS_I, 1, -1, -1 },
-	{ "fsubp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDE, 0xE1 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fsubs", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xD8, 0x00 }, 4, -1, 0, -1 },
+	{ "fsubl", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xDC, 0x00 }, 4, -1, 0, -1 },
+	{ "fsub", 2, { I386F_STI, I386F_ST0, I386F_NONE }, I386_SZ_NONE, 2, { 0xD8, 0xE0 }, I386_PLUS_I, 0, -1, -1 },
+	{ "fsub", 2, { I386F_ST0, I386F_STI, I386F_NONE }, I386_SZ_NONE, 2, { 0xDC, 0xE0 }, I386_PLUS_I, 1, -1, -1 },
+	{ "fsubp", 2, { I386F_ST0, I386F_STI, I386F_NONE }, I386_SZ_NONE, 2, { 0xDE, 0xE0 }, I386_PLUS_I, 1, -1, -1 },
+	{ "fsubp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0xDE, 0xE1 }, I386_MODRM_NONE, -1, -1, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 FSUBR instruction page, Opcode table (D8 /5, DC /5, D8 E8+i; the DC and DE register forms with a register destination are named as the GNU assembler names them, see the file comment). */
-	{ "fsubrs", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xD8, 0x00 }, 5, -1, 0, -1 },
-	{ "fsubrl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDC, 0x00 }, 5, -1, 0, -1 },
-	{ "fsubr", 2, { I386F_STI, I386F_ST0, I386F_NONE }, 0, 2, { 0xD8, 0xE8 }, I386_PLUS_I, 0, -1, -1 },
-	{ "fsubr", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDC, 0xE8 }, I386_PLUS_I, 1, -1, -1 },
-	{ "fsubrp", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDE, 0xE8 }, I386_PLUS_I, 1, -1, -1 },
-	{ "fsubrp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDE, 0xE9 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fsubrs", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xD8, 0x00 }, 5, -1, 0, -1 },
+	{ "fsubrl", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xDC, 0x00 }, 5, -1, 0, -1 },
+	{ "fsubr", 2, { I386F_STI, I386F_ST0, I386F_NONE }, I386_SZ_NONE, 2, { 0xD8, 0xE8 }, I386_PLUS_I, 0, -1, -1 },
+	{ "fsubr", 2, { I386F_ST0, I386F_STI, I386F_NONE }, I386_SZ_NONE, 2, { 0xDC, 0xE8 }, I386_PLUS_I, 1, -1, -1 },
+	{ "fsubrp", 2, { I386F_ST0, I386F_STI, I386F_NONE }, I386_SZ_NONE, 2, { 0xDE, 0xE8 }, I386_PLUS_I, 1, -1, -1 },
+	{ "fsubrp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0xDE, 0xE9 }, I386_MODRM_NONE, -1, -1, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 FDIV instruction page, Opcode table (D8 /6, DC /6, D8 F0+i; the DC and DE register forms with a register destination are named as the GNU assembler names them, see the file comment). */
-	{ "fdivs", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xD8, 0x00 }, 6, -1, 0, -1 },
-	{ "fdivl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDC, 0x00 }, 6, -1, 0, -1 },
-	{ "fdiv", 2, { I386F_STI, I386F_ST0, I386F_NONE }, 0, 2, { 0xD8, 0xF0 }, I386_PLUS_I, 0, -1, -1 },
-	{ "fdiv", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDC, 0xF0 }, I386_PLUS_I, 1, -1, -1 },
-	{ "fdivp", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDE, 0xF0 }, I386_PLUS_I, 1, -1, -1 },
-	{ "fdivp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDE, 0xF1 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fdivs", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xD8, 0x00 }, 6, -1, 0, -1 },
+	{ "fdivl", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xDC, 0x00 }, 6, -1, 0, -1 },
+	{ "fdiv", 2, { I386F_STI, I386F_ST0, I386F_NONE }, I386_SZ_NONE, 2, { 0xD8, 0xF0 }, I386_PLUS_I, 0, -1, -1 },
+	{ "fdiv", 2, { I386F_ST0, I386F_STI, I386F_NONE }, I386_SZ_NONE, 2, { 0xDC, 0xF0 }, I386_PLUS_I, 1, -1, -1 },
+	{ "fdivp", 2, { I386F_ST0, I386F_STI, I386F_NONE }, I386_SZ_NONE, 2, { 0xDE, 0xF0 }, I386_PLUS_I, 1, -1, -1 },
+	{ "fdivp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0xDE, 0xF1 }, I386_MODRM_NONE, -1, -1, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 FDIVR instruction page, Opcode table (D8 /7, DC /7, D8 F8+i; the DC and DE register forms with a register destination are named as the GNU assembler names them, see the file comment). */
-	{ "fdivrs", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xD8, 0x00 }, 7, -1, 0, -1 },
-	{ "fdivrl", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDC, 0x00 }, 7, -1, 0, -1 },
-	{ "fdivr", 2, { I386F_STI, I386F_ST0, I386F_NONE }, 0, 2, { 0xD8, 0xF8 }, I386_PLUS_I, 0, -1, -1 },
-	{ "fdivr", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDC, 0xF8 }, I386_PLUS_I, 1, -1, -1 },
-	{ "fdivrp", 2, { I386F_ST0, I386F_STI, I386F_NONE }, 0, 2, { 0xDE, 0xF8 }, I386_PLUS_I, 1, -1, -1 },
-	{ "fdivrp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDE, 0xF9 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fdivrs", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xD8, 0x00 }, 7, -1, 0, -1 },
+	{ "fdivrl", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xDC, 0x00 }, 7, -1, 0, -1 },
+	{ "fdivr", 2, { I386F_STI, I386F_ST0, I386F_NONE }, I386_SZ_NONE, 2, { 0xD8, 0xF8 }, I386_PLUS_I, 0, -1, -1 },
+	{ "fdivr", 2, { I386F_ST0, I386F_STI, I386F_NONE }, I386_SZ_NONE, 2, { 0xDC, 0xF8 }, I386_PLUS_I, 1, -1, -1 },
+	{ "fdivrp", 2, { I386F_ST0, I386F_STI, I386F_NONE }, I386_SZ_NONE, 2, { 0xDE, 0xF8 }, I386_PLUS_I, 1, -1, -1 },
+	{ "fdivrp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0xDE, 0xF9 }, I386_MODRM_NONE, -1, -1, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 FCHS, FABS, FXCH, FLDZ, FLD1, FCOM/FCOMP/FCOMPP, FUCOM/FUCOMP/FUCOMPP, FCOMI/FCOMIP and FUCOMI/FUCOMIP pages. */
-	{ "fchs", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xD9, 0xE0 }, I386_MODRM_NONE, -1, -1, -1 },
-	{ "fabs", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xD9, 0xE1 }, I386_MODRM_NONE, -1, -1, -1 },
-	{ "fxch", 1, { I386F_STI, I386F_NONE, I386F_NONE }, 0, 2, { 0xD9, 0xC8 }, I386_PLUS_I, 0, -1, -1 },
-	{ "fxch", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xD9, 0xC9 }, I386_MODRM_NONE, -1, -1, -1 },
-	{ "fldz", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xD9, 0xEE }, I386_MODRM_NONE, -1, -1, -1 },
-	{ "fld1", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xD9, 0xE8 }, I386_MODRM_NONE, -1, -1, -1 },
-	{ "fcom", 1, { I386F_STI, I386F_NONE, I386F_NONE }, 0, 2, { 0xD8, 0xD0 }, I386_PLUS_I, 0, -1, -1 },
-	{ "fcom", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xD8, 0xD1 }, I386_MODRM_NONE, -1, -1, -1 },
-	{ "fcomp", 1, { I386F_STI, I386F_NONE, I386F_NONE }, 0, 2, { 0xD8, 0xD8 }, I386_PLUS_I, 0, -1, -1 },
-	{ "fcomp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xD8, 0xD9 }, I386_MODRM_NONE, -1, -1, -1 },
-	{ "fcompp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDE, 0xD9 }, I386_MODRM_NONE, -1, -1, -1 },
-	{ "fucom", 1, { I386F_STI, I386F_NONE, I386F_NONE }, 0, 2, { 0xDD, 0xE0 }, I386_PLUS_I, 0, -1, -1 },
-	{ "fucom", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDD, 0xE1 }, I386_MODRM_NONE, -1, -1, -1 },
-	{ "fucomp", 1, { I386F_STI, I386F_NONE, I386F_NONE }, 0, 2, { 0xDD, 0xE8 }, I386_PLUS_I, 0, -1, -1 },
-	{ "fucomp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDD, 0xE9 }, I386_MODRM_NONE, -1, -1, -1 },
-	{ "fucompp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, 0, 2, { 0xDA, 0xE9 }, I386_MODRM_NONE, -1, -1, -1 },
-	{ "fcomip", 2, { I386F_STI, I386F_ST0, I386F_NONE }, 0, 2, { 0xDF, 0xF0 }, I386_PLUS_I, 0, -1, -1 },
-	{ "fucomip", 2, { I386F_STI, I386F_ST0, I386F_NONE }, 0, 2, { 0xDF, 0xE8 }, I386_PLUS_I, 0, -1, -1 },
+	{ "fchs", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0xD9, 0xE0 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fabs", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0xD9, 0xE1 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fxch", 1, { I386F_STI, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0xD9, 0xC8 }, I386_PLUS_I, 0, -1, -1 },
+	{ "fxch", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0xD9, 0xC9 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fldz", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0xD9, 0xEE }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fld1", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0xD9, 0xE8 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fcom", 1, { I386F_STI, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0xD8, 0xD0 }, I386_PLUS_I, 0, -1, -1 },
+	{ "fcom", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0xD8, 0xD1 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fcomp", 1, { I386F_STI, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0xD8, 0xD8 }, I386_PLUS_I, 0, -1, -1 },
+	{ "fcomp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0xD8, 0xD9 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fcompp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0xDE, 0xD9 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fucom", 1, { I386F_STI, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0xDD, 0xE0 }, I386_PLUS_I, 0, -1, -1 },
+	{ "fucom", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0xDD, 0xE1 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fucomp", 1, { I386F_STI, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0xDD, 0xE8 }, I386_PLUS_I, 0, -1, -1 },
+	{ "fucomp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0xDD, 0xE9 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fucompp", 0, { I386F_NONE, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0xDA, 0xE9 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fcomip", 2, { I386F_STI, I386F_ST0, I386F_NONE }, I386_SZ_NONE, 2, { 0xDF, 0xF0 }, I386_PLUS_I, 0, -1, -1 },
+	{ "fucomip", 2, { I386F_STI, I386F_ST0, I386F_NONE }, I386_SZ_NONE, 2, { 0xDF, 0xE8 }, I386_PLUS_I, 0, -1, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 FNSTSW, FNSTCW and FLDCW pages, Opcode tables (DF E0, DD /7, D9 /7, D9 /5). */
-	{ "fnstsw", 1, { I386F_AX, I386F_NONE, I386F_NONE }, 0, 2, { 0xDF, 0xE0 }, I386_MODRM_NONE, -1, -1, -1 },
-	{ "fnstsw", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xDD, 0x00 }, 7, -1, 0, -1 },
-	{ "fnstcw", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xD9, 0x00 }, 7, -1, 0, -1 },
-	{ "fldcw", 1, { I386F_M, I386F_NONE, I386F_NONE }, 0, 1, { 0xD9, 0x00 }, 5, -1, 0, -1 },
+	{ "fnstsw", 1, { I386F_AX, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0xDF, 0xE0 }, I386_MODRM_NONE, -1, -1, -1 },
+	{ "fnstsw", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xDD, 0x00 }, 7, -1, 0, -1 },
+	{ "fnstcw", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xD9, 0x00 }, 7, -1, 0, -1 },
+	{ "fldcw", 1, { I386F_M, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xD9, 0x00 }, 5, -1, 0, -1 },
 
 	/* The terminating row. */
 	{ NULL, 0, { 0, 0, 0 }, 0, 0, { 0, 0 }, 0, 0, 0, 0 }
@@ -639,10 +675,13 @@ static const char *const i386_unsupported_register_names[] = {
 };
 
 /*
- * The segment registers other than %gs, which the encoder refuses (user code does not use them).
+ * The segment registers by name, in hardware number order.
+ *
+ * Values referenced: [SDM1] Vol.1 3.4.2 "Segment Registers" and [SDM2] Vol.2 MOV instruction page, Opcode table
+ * (8C /r, 8E /r: the reg field of the ModRM byte is 0 ES, 1 CS, 2 SS, 3 DS, 4 FS, 5 GS).
  */
-static const char *const i386_unsupported_segment_names[] = {
-	"cs", "ds", "es", "fs", "ss", NULL
+static const char *const i386_segment_names[6] = {
+	"es", "cs", "ss", "ds", "fs", "gs"
 };
 
 /*
@@ -666,7 +705,8 @@ const struct as_target_ops i386_as_target_ops = {
  *
  * The bytes are laid out as prefixes, opcode, then the ModRM, SIB,
  * displacement and immediate built apart in body and appended behind the
- * opcode.
+ * opcode.  The prefixes are written in this order: the repeat prefix, the
+ * segment override, the address-size prefix, the operand-size prefix, LOCK.
  */
 int
 i386_encode(
@@ -678,6 +718,7 @@ i386_encode(
 	struct i386_encoded body;
 	const struct i386_form *form;
 	const struct i386_asm_operand *operand;
+	const struct i386_asm_operand *memory;
 	unsigned condition;
 	unsigned reg_field;
 	unsigned opcode_addend;
@@ -685,8 +726,10 @@ i386_encode(
 	unsigned opcode_index;
 	unsigned header_length;
 	unsigned fixup_index;
+	unsigned mode_bits;
+	unsigned operand_size;
+	unsigned address_bits;
 	unsigned char byte;
-	int has_segment;
 	int is_condition;
 	int known;
 	int status;
@@ -729,15 +772,24 @@ i386_encode(
 		}
 	}
 
-	/* Notes a segment override. */
-	has_segment = 0;
+	/* Takes the size of the mode, and from it the size of the operands and of the addresses. */
+	mode_bits = 32;
+	if (inst->code_bits == 16)
+		mode_bits = 16;
+	operand_size = i386_operand_size(form, inst, mode_bits);
+
+	/* Finds the memory operand: its segment override and the size of its address. */
+	memory = NULL;
 	for (operand_index = 0;
 	     operand_index < inst->operand_count;
 	     operand_index++) {
 		operand = &inst->op[operand_index];
-		if (operand->segment == I386_SEGMENT_GS)
-			has_segment = 1;
+		if (operand->kind == I386_OPD_MEM && memory == NULL)
+			memory = operand;
 	}
+	address_bits = mode_bits;
+	if (memory != NULL && memory->addr_bits != 0)
+		address_bits = memory->addr_bits;
 
 	/* Takes the reg field, and the register added to the opcode, from the form. */
 	reg_field = 0;
@@ -758,29 +810,33 @@ i386_encode(
 
 	/* Builds the ModRM, SIB and displacement of the register or memory operand. */
 	if (form->rm_operand >= 0) {
-		status = i386_emit_modrm(&body, reg_field, &inst->op[form->rm_operand]);
+		status = i386_emit_modrm(&body, reg_field, &inst->op[form->rm_operand], mode_bits);
 		if (status != 0) {
 			*message = i386_error_message(status);
 			return -1;
 		}
 	}
 
-	/* Builds the immediate or the rel32 field. */
+	/* Builds the immediate or the rel16 or rel32 field. */
 	if (form->imm_operand >= 0) {
-		status = i386_emit_immediate(&body, form, inst);
+		status = i386_emit_immediate(&body, form, inst, operand_size);
 		if (status != 0) {
 			*message = i386_error_message(status);
 			return -1;
 		}
 	}
 
-	/* Writes the prefixes in a fixed order: LOCK, segment, operand size. */
+	/* Writes the prefixes in a fixed order: repeat, segment, address size, operand size, LOCK. */
+	if (inst->rep != 0)
+		i386_put_bytes(out, inst->rep, 1);
+	if (memory != NULL && memory->segment != 0)
+		i386_put_bytes(out, i386_segment_prefix(memory->segment), 1);
+	if (memory != NULL && address_bits != mode_bits)
+		i386_put_bytes(out, I386_PREFIX_ADDRESS_SIZE, 1);
+	if (operand_size != 0 && operand_size != mode_bits)
+		i386_put_bytes(out, I386_PREFIX_OPERAND_SIZE, 1);
 	if (inst->lock)
 		i386_put_bytes(out, I386_PREFIX_LOCK, 1);
-	if (has_segment)
-		i386_put_bytes(out, I386_PREFIX_SEGMENT_GS, 1);
-	if (form->operand_size == 2)
-		i386_put_bytes(out, I386_PREFIX_OPERAND_SIZE, 1);
 
 	/* Writes the opcode, adding the condition, register or st(i) number to its last byte. */
 	for (opcode_index = 0;
@@ -815,6 +871,57 @@ i386_encode(
 }
 
 /*
+ * Returns the size of the operands of an instruction, 0 for an instruction that has none: 16 or 32 bits.
+ *
+ * A form that is not tied to a number of bits has the size of the mode; a bare call, ret or indirect branch
+ * through memory has 32 bits in the mode of the compiler's 16-bit code (.code16gcc); an indirect branch through a
+ * register has the size of the register.
+ *
+ * Values referenced: [SDM2] Vol.2 2.1.1 (the operand-size prefix) and the CALL, JMP and RET instruction pages.
+ */
+static unsigned
+i386_operand_size(
+	const struct i386_form *form,
+	const struct i386_asm_inst *inst,
+	unsigned mode_bits)
+{
+	unsigned size;
+
+	/* A size written in the form is the size. */
+	size = form->operand_size;
+	if (size == I386_SZ_NONE || size == I386_SZ_16 || size == I386_SZ_32)
+		return size;
+
+	/* An indirect branch through a register has the size of the register: the form's register is 32 bits. */
+	if (size == I386_SZ_RM_MODE_GCC && inst->op[form->rm_operand].kind == I386_OPD_REG)
+		return 32;
+
+	/* The others are the size of the mode, with the compiler's mode making call and ret 32 bits. */
+	if (size == I386_SZ_MODE)
+		return mode_bits;
+	if (inst->gcc16 && mode_bits == 16)
+		return 32;
+	return mode_bits;
+}
+
+/*
+ * Returns the prefix byte of a segment override.
+ *
+ * Values referenced: [SDM2] Vol.2 2.1.1 Instruction Prefixes (group 2: 26 ES, 2E CS, 36 SS, 3E DS, 64 FS, 65 GS).
+ */
+static unsigned
+i386_segment_prefix(
+	unsigned segment)
+{
+	static const unsigned char prefixes[6] = { 0x26, 0x2E, 0x36, 0x3E, 0x64, 0x65 };
+
+	/* The segments are numbered from ES as 1. */
+	if (segment < I386_SEGMENT_ES || segment > I386_SEGMENT_GS)
+		zc_internal_error(__FILE__, __LINE__, "segment override out of range");
+	return prefixes[segment - I386_SEGMENT_ES];
+}
+
+/*
  * Parses one AT&T operand (register, $immediate, memory, branch target): 0, or -1 after a diagnostic.
  *
  * A bare expression (no register, no '$') is a branch target when it stands
@@ -828,9 +935,9 @@ i386_parse_operand(
 {
 	struct as_token token;
 	char name[16];
+	unsigned segment;
 	int status;
-	int different;
-	int is_other_segment;
+	int accepted;
 
 	/* Starts from an operand that is nothing yet, with the scale a memory operand has when none is written. */
 	memset(operand, 0, sizeof(*operand));
@@ -880,26 +987,27 @@ i386_parse_operand(
 	memcpy(name, token.text, token.length);
 	name[token.length] = '\0';
 
-	/* "%gs:" overrides the segment of the memory operand that follows. */
-	different = strcmp(name, "gs");
-	if (different == 0) {
-		status = as_lex_accept(lex, ':');
-		if (!status) {
-			zc_error(as_diag(ctx), as_location(ctx), "the %%gs register can only override the segment of a memory operand");
-			return -1;
+	/* A segment register followed by ':' overrides the segment of the memory operand that follows; alone it is an operand. */
+	segment = i386_segment_number(name);
+	if (segment != 0) {
+		accepted = as_lex_accept(lex, ':');
+		if (!accepted) {
+			operand->kind = I386_OPD_SREG;
+			operand->reg = segment - I386_SEGMENT_ES;
+			return 0;
 		}
-		operand->segment = I386_SEGMENT_GS;
+		operand->segment = segment;
 		status = i386_parse_memory(ctx, lex, operand);
 		if (status != 0)
 			return -1;
 		return 0;
 	}
 
-	/* The other segment registers are not used by user code and are not supported. */
-	is_other_segment = i386_name_listed(name, i386_unsupported_segment_names);
-	if (is_other_segment) {
-		zc_error(as_diag(ctx), as_location(ctx), "the segment register %%%s is not supported", name);
-		return -1;
+	/* A control register: cr0, cr2, cr3 or cr4. */
+	if (name[0] == 'c' && name[1] == 'r' && name[3] == '\0' && (name[2] == '0' || name[2] == '2' || name[2] == '3' || name[2] == '4')) {
+		operand->kind = I386_OPD_CREG;
+		operand->reg = (cg_reg)(name[2] - '0');
+		return 0;
 	}
 
 	/* Anything else is a register. */
@@ -942,7 +1050,15 @@ i386_format_inst(
 	text[0] = '\0';
 	used = 0;
 
-	/* A LOCK prefix is a word of its own before the mnemonic. */
+	/* A repeat prefix is a word of its own before the mnemonic, and so is a LOCK prefix. */
+	if (inst->rep != 0) {
+		if (inst->rep == I386_PREFIX_REPNE)
+			status = i386_text_append(text, size, &used, "repne ");
+		else
+			status = i386_text_append(text, size, &used, "rep ");
+		if (status != 0)
+			return -1;
+	}
 	if (inst->lock) {
 		status = i386_text_append(text, size, &used, "lock ");
 		if (status != 0)
@@ -979,7 +1095,10 @@ i386_format_inst(
 /*
  * Parses, encodes and emits one instruction line.
  *
- * A leading "lock" is a prefix word: the real mnemonic follows it.
+ * A leading "lock", "rep", "repe", "repz", "repne" or "repnz" is a prefix
+ * word: the real mnemonic follows it.  A repeat prefix with nothing after it
+ * is the prefix byte alone.  The instruction is written in the mode the last
+ * .code16, .code16gcc or .code32 set.
  */
 int
 i386_as_instruction(
@@ -993,25 +1112,53 @@ i386_as_instruction(
 	struct as_token token;
 	char name[I386_MNEMONIC_SIZE];
 	const char *message;
+	const char *prefix_word;
 	uint64_t start;
+	int64_t mode;
 	unsigned fixup_index;
-	int different;
+	unsigned prefix_byte;
+	unsigned char single;
 	int at_end;
 	int accepted;
 	int status;
 
-	/* Starts from an instruction with no operands. */
+	/* Starts from an instruction with no operands, in the mode the directives set. */
 	memset(&inst, 0, sizeof(inst));
+	mode = as_get_state(ctx, I386_MODE_SLOT);
+	inst.code_bits = 32;
+	if (mode == I386_MODE_16 || mode == I386_MODE_16GCC)
+		inst.code_bits = 16;
+	inst.gcc16 = (mode == I386_MODE_16GCC);
 
-	/* A lock prefix is written as its own word before the mnemonic of the instruction it locks. */
-	different = strcmp(mnemonic, "lock");
-	if (different == 0) {
-		inst.lock = 1;
+	/* A lock or repeat prefix is written as its own word before the mnemonic of the instruction it prefixes. */
+	for (;;) {
+		prefix_word = mnemonic;
+		prefix_byte = i386_prefix_word(prefix_word);
+		if (prefix_byte == 0)
+			break;
+		if ((prefix_byte == I386_PREFIX_LOCK && inst.lock) || (prefix_byte != I386_PREFIX_LOCK && inst.rep != 0)) {
+			zc_error(as_diag(ctx), as_location(ctx), "the prefix '%s' is written twice", prefix_word);
+			return -1;
+		}
+		if (prefix_byte == I386_PREFIX_LOCK)
+			inst.lock = 1;
+		else
+			inst.rep = prefix_byte;
+
+		/* A repeat prefix with nothing after it is the prefix byte alone. */
+		at_end = as_lex_at_end(lex);
+		if (at_end && prefix_byte != I386_PREFIX_LOCK) {
+			single = (unsigned char)prefix_byte;
+			as_emit_bytes(ctx, &single, 1);
+			return 0;
+		}
+
+		/* Reads the word that follows. */
 		status = as_lex_next(lex, &token);
 		if (status != 0)
 			return -1;
 		if (token.kind != AS_TOK_NAME || token.length >= sizeof(name)) {
-			zc_error(as_diag(ctx), as_location(ctx), "expected an instruction after 'lock'");
+			zc_error(as_diag(ctx), as_location(ctx), "expected an instruction after '%s'", prefix_word);
 			return -1;
 		}
 		memcpy(name, token.text, token.length);
@@ -1065,6 +1212,44 @@ i386_as_instruction(
 	}
 
 	/* Succeeded: the instruction is in the section. */
+	return 0;
+}
+
+/*
+ * Returns the prefix byte a prefix word stands for: 0xF0 for lock, 0xF3 for rep, repe and repz, 0xF2 for repne
+ * and repnz, and 0 for any other word.
+ *
+ * Values referenced: [SDM2] Vol.2 2.1.1 Instruction Prefixes (group 1: F0 LOCK, F2 REPNE, F3 REP and REPE).
+ */
+static unsigned
+i386_prefix_word(
+	const char *word)
+{
+	static const struct {
+		const char *name;
+		unsigned byte;
+	} words[] = {
+		{ "lock", I386_PREFIX_LOCK },
+		{ "rep", I386_PREFIX_REP },
+		{ "repe", I386_PREFIX_REP },
+		{ "repz", I386_PREFIX_REP },
+		{ "repne", I386_PREFIX_REPNE },
+		{ "repnz", I386_PREFIX_REPNE },
+		{ NULL, 0 }
+	};
+	unsigned index;
+	int different;
+
+	/* Compares the word with each prefix word. */
+	for (index = 0;
+	     words[index].name != NULL;
+	     index++) {
+		different = strcmp(word, words[index].name);
+		if (different == 0)
+			return words[index].byte;
+	}
+
+	/* The word is no prefix. */
 	return 0;
 }
 
@@ -1190,7 +1375,9 @@ i386_as_modifier(
 }
 
 /*
- * Handles .code32; any other directive is the core's.
+ * Handles the directives of the target: .code16, .code16gcc and .code32 (the mode of the instructions that
+ * follow, which section changes leave as it is), and .att_syntax, which is the only syntax there is; any other
+ * directive is the core's.
  */
 int
 i386_as_directive(
@@ -1198,16 +1385,55 @@ i386_as_directive(
 	const char *name,
 	struct as_lexer *lex)
 {
+	struct as_token token;
 	int different;
+	int status;
 
-	/* The lexer is not read: .code32 takes no operand, and the context reports nothing. */
-	ZC_UNUSED_PARAMETER(ctx);
-	ZC_UNUSED_PARAMETER(lex);
-
-	/* The only mode the assembler supports. */
+	/* The modes take no operand: the lexer is not read. */
 	different = strcmp(name, "code32");
-	if (different == 0)
+	if (different == 0) {
+		as_set_state(ctx, I386_MODE_SLOT, I386_MODE_32);
 		return 1;
+	}
+	different = strcmp(name, "code16");
+	if (different == 0) {
+		as_set_state(ctx, I386_MODE_SLOT, I386_MODE_16);
+		return 1;
+	}
+	different = strcmp(name, "code16gcc");
+	if (different == 0) {
+		as_set_state(ctx, I386_MODE_SLOT, I386_MODE_16GCC);
+		return 1;
+	}
+
+	/* The 64-bit mode is not one of this target yet. */
+	different = strcmp(name, "code64");
+	if (different == 0) {
+		zc_error(as_diag(ctx), as_location(ctx), "the 64-bit mode (.code64) is not supported");
+		return -1;
+	}
+
+	/* The AT&T syntax is the one the assembler reads; "prefix" is what it means by default. */
+	different = strcmp(name, "att_syntax");
+	if (different == 0) {
+		status = as_lex_at_end(lex);
+		if (status)
+			return 1;
+		status = as_lex_next(lex, &token);
+		if (status != 0)
+			return -1;
+		if (token.kind == AS_TOK_NAME && token.length == 6 && memcmp(token.text, "prefix", 6) == 0)
+			return 1;
+		zc_error(as_diag(ctx), as_location(ctx), "only '.att_syntax prefix' is supported");
+		return -1;
+	}
+
+	/* Intel syntax is not read. */
+	different = strcmp(name, "intel_syntax");
+	if (different == 0) {
+		zc_error(as_diag(ctx), as_location(ctx), "the Intel syntax is not supported");
+		return -1;
+	}
 
 	/* Any other directive is the core's. */
 	return 0;
@@ -1480,8 +1706,8 @@ i386_operand_matches(
 /*
  * Tells whether an immediate fits a form's immediate width.
  *
- * A constant is judged by its range; a symbol only fits the 32-bit width,
- * the one a relocation exists for in the encoder's forms.
+ * A constant is judged by its range; a symbol fits the 16-bit and the 32-bit
+ * widths, the ones a relocation exists for in the encoder's forms.
  */
 static int
 i386_immediate_fits(
@@ -1492,10 +1718,10 @@ i386_immediate_fits(
 	int64_t maximum;
 	int symbolic;
 
-	/* A value known only to the linker needs a relocation, which the 32-bit field has. */
+	/* A value known only to the linker needs a relocation, which the 16-bit and the 32-bit fields have. */
 	symbolic = i386_is_symbolic(expr);
 	if (symbolic) {
-		if (form_operand == I386F_IMM32)
+		if (form_operand == I386F_IMM32 || form_operand == I386F_IMM16)
 			return 1;
 		return 0;
 	}
@@ -1576,7 +1802,8 @@ static int
 i386_emit_modrm(
 	struct i386_encoded *out,
 	unsigned reg_field,
-	const struct i386_asm_operand *rm)
+	const struct i386_asm_operand *rm,
+	unsigned mode_bits)
 {
 	const struct as_expr *expr;
 	uint64_t displacement;
@@ -1588,6 +1815,7 @@ i386_emit_modrm(
 	unsigned scale_bits;
 	unsigned base_low;
 	unsigned index_low;
+	unsigned address_bits;
 	int needs_sib;
 	int symbolic;
 	int base_is_general;
@@ -1607,6 +1835,13 @@ i386_emit_modrm(
 		base = CG_REG_NONE;
 		index = CG_REG_NONE;
 	}
+
+	/* An address of 16 bits has its own forms: registers of 16 bits, or none in 16-bit code. */
+	address_bits = rm->addr_bits;
+	if (address_bits == 0)
+		address_bits = mode_bits;
+	if (address_bits == 16)
+		return i386_emit_modrm16(out, reg_field, rm);
 
 	/* The base and the index are 32-bit general registers; the index is not esp. */
 	base_is_general = i386_is_gpr(base);
@@ -1678,10 +1913,10 @@ i386_emit_modrm(
 		return 0;
 	}
 
-	/* A base register: the displacement is omitted for 0, 8 bits for -128 to 127, otherwise 32 bits. */
+	/* A base register: the displacement is omitted for 0, 8 bits for -128 to 127, otherwise 32 bits; a distance of labels is always 32 bits. */
 	base_low = base - I386_EAX;
 	mod = 2;
-	if (symbolic) {
+	if (symbolic || expr->layout_constant) {
 		mod = 2;
 	} else if (displacement == 0 && base_low != 5) {
 		mod = 0;
@@ -1717,6 +1952,118 @@ i386_emit_modrm(
 			i386_put_bytes(out, 0, 4);
 		} else {
 			i386_put_bytes(out, displacement, 4);
+		}
+	}
+
+	/* Succeeded: the operand is encoded. */
+	return 0;
+}
+
+/*
+ * Writes the ModRM byte and displacement of a memory operand with a 16-bit address.
+ *
+ * The registers are bx or bp as the base and si or di as the index, with the scale 1; a displacement of 0 is left
+ * out (but not with bp as the only register, which has no such form), one that is written as -128 to 127 takes 8
+ * bits, and any other 16 bits.  An address with a symbol or a distance of labels always takes 16 bits.  An address
+ * without registers is the absolute address of mod 00 and rm 110.  Returns 0, or a negative I386_ERR_* code.
+ *
+ * Values referenced: [SDM2] Vol.2 2.1.5, Table 2-1 (the 16-bit ModRM forms): rm 000 to 111 are bx+si, bx+di, bp+si,
+ * bp+di, si, di, bp (or the bare disp16 with mod 00) and bx.
+ */
+static int
+i386_emit_modrm16(
+	struct i386_encoded *out,
+	unsigned reg_field,
+	const struct i386_asm_operand *rm)
+{
+	const struct as_expr *expr;
+	cg_reg base;
+	cg_reg index;
+	uint64_t displacement;
+	uint32_t type;
+	unsigned rm_field;
+	unsigned mod;
+	int symbolic;
+
+	/* A bare address (kind TARGET) has no registers. */
+	base = rm->base;
+	index = rm->index;
+	if (rm->kind == I386_OPD_TARGET) {
+		base = CG_REG_NONE;
+		index = CG_REG_NONE;
+	}
+
+	/* The scale of a 16-bit address is always 1. */
+	if (index != CG_REG_NONE && rm->scale != 1)
+		return I386_ERR_ADDRESS16;
+
+	/* Takes the displacement: a symbol is left to a relocation of 16 bits, a number must fit 16 bits. */
+	expr = &rm->expr;
+	symbolic = i386_is_symbolic(expr);
+	type = 0;
+	displacement = 0;
+	if (symbolic) {
+		if (expr->modifier != 0)
+			return I386_ERR_MODIFIER;
+		type = ZC_R_386_16;
+	} else if (expr->value < -32768 || expr->value > 65535) {
+		return I386_ERR_DISPLACEMENT16;
+	} else {
+		displacement = (uint64_t)expr->value & 0xFFFFU;
+	}
+
+	/* No register: mod 00, rm 110 and the absolute address of 16 bits. */
+	if (base == CG_REG_NONE && index == CG_REG_NONE) {
+		i386_put_bytes(out, ((reg_field << 3) | 6), 1);
+		if (symbolic) {
+			i386_add_fixup(out, out->length, 2, 0, type, expr);
+			i386_put_bytes(out, 0, 2);
+		} else {
+			i386_put_bytes(out, displacement, 2);
+		}
+		return 0;
+	}
+
+	/* Finds the rm field of the registers written: a base alone is si, di, bp or bx, a pair is bx or bp with si or di. */
+	rm_field = 8;
+	if (index == CG_REG_NONE) {
+		if (base == I386_ESI)
+			rm_field = 4;
+		else if (base == I386_EDI)
+			rm_field = 5;
+		else if (base == I386_EBP)
+			rm_field = 6;
+		else if (base == I386_EBX)
+			rm_field = 7;
+	} else if (base == I386_EBX || base == I386_EBP) {
+		if (index == I386_ESI)
+			rm_field = (base == I386_EBX) ? 0U : 2U;
+		else if (index == I386_EDI)
+			rm_field = (base == I386_EBX) ? 1U : 3U;
+	}
+	if (rm_field == 8)
+		return I386_ERR_ADDRESS16;
+
+	/* Chooses the size of the displacement from what was written. */
+	mod = 2;
+	if (symbolic || expr->layout_constant) {
+		mod = 2;
+	} else if (expr->value == 0 && rm_field != 6) {
+		mod = 0;
+	} else if (expr->value >= -128 && expr->value <= 127) {
+		mod = 1;
+	}
+
+	/* Writes the ModRM byte and the displacement. */
+	i386_put_bytes(out, (mod << 6) | (reg_field << 3) | rm_field, 1);
+	if (mod == 1) {
+		i386_put_bytes(out, displacement, 1);
+	} else if (mod == 2) {
+		if (symbolic) {
+			i386_add_fixup(out, out->length, 2, 0, type, expr);
+			i386_put_bytes(out, 0, 2);
+		} else {
+			i386_put_bytes(out, displacement, 2);
 		}
 	}
 
@@ -2102,7 +2449,7 @@ i386_displacement_type(
 /*
  * Chooses the relocation type of an immediate that holds a symbol: 0, or a negative I386_ERR_* code.
  *
- * Values referenced: [I386ABI] 3.3.1 Table 3.6 (32, GOTOFF), and [TLS] 4.2 and 4.4 (the @ntpoff and
+ * Values referenced: [I386ABI] 3.3.1 Table 3.6 (16, 32, GOTOFF), and [TLS] 4.2 and 4.4 (the @ntpoff and
  * @dtpoff expressions create TLS_LE and TLS_LDO_32).
  */
 static int
@@ -2111,7 +2458,13 @@ i386_immediate_type(
 	unsigned form_operand,
 	uint32_t *type)
 {
-	/* Only a 32-bit immediate holds a symbol. */
+	/* A 16-bit immediate holds a symbol as it is. */
+	if (form_operand == I386F_IMM16 && expr->modifier == 0) {
+		*type = ZC_R_386_16;
+		return 0;
+	}
+
+	/* Otherwise only a 32-bit immediate holds a symbol. */
 	if (form_operand != I386F_IMM32)
 		return I386_ERR_MODIFIER;
 
@@ -2142,15 +2495,17 @@ i386_immediate_type(
 }
 
 /*
- * Writes the immediate or rel32 field of an instruction, with its fixup when it holds a symbol.
+ * Writes the immediate or rel16 or rel32 field of an instruction, with its fixup when it holds a symbol.
  *
+ * The branch field has the size of the operand (operand_size): 2 bytes in 16-bit code, 4 in 32-bit code.
  * Returns 0, or a negative I386_ERR_* code.
  */
 static int
 i386_emit_immediate(
 	struct i386_encoded *body,
 	const struct i386_form *form,
-	const struct i386_asm_inst *inst)
+	const struct i386_asm_inst *inst,
+	unsigned operand_size)
 {
 	const struct i386_asm_operand *operand;
 	unsigned form_operand;
@@ -2165,10 +2520,15 @@ i386_emit_immediate(
 	size = i386_immediate_size(form_operand);
 	symbolic = i386_is_symbolic(&operand->expr);
 
-	/* A branch target is always a PC-relative field with a fixup: R_386_PC32, or R_386_PLT32 after @PLT. */
+	/* A branch target is always a PC-relative field with a fixup: R_386_PC16 or R_386_PC32, or R_386_PLT32 after @PLT. */
 	if (form_operand == I386F_REL32) {
+		size = 4;
 		type = ZC_R_386_PC32;
-		if (operand->expr.modifier == I386_MOD_PLT)
+		if (operand_size == 16) {
+			size = 2;
+			type = ZC_R_386_PC16;
+		}
+		if (operand->expr.modifier == I386_MOD_PLT && size == 4)
 			type = ZC_R_386_PLT32;
 		else if (operand->expr.modifier != 0)
 			return I386_ERR_MODIFIER;
@@ -2211,6 +2571,12 @@ i386_error_message(
 
 	case I386_ERR_MODIFIER:
 		return "relocation modifier not allowed in this operand";
+
+	case I386_ERR_DISPLACEMENT16:
+		return "displacement does not fit in 16 bits";
+
+	case I386_ERR_ADDRESS16:
+		return "not a form of a 16-bit address";
 
 	default:
 		break;
@@ -2450,11 +2816,12 @@ i386_parse_address_registers(
 		status = i386_read_register_token(ctx, lex, &entry);
 		if (status != 0)
 			return -1;
-		if (entry->size != 4) {
-			zc_error(as_diag(ctx), as_location(ctx), "the base of a memory operand must be a 32-bit register");
+		if (entry->size != 4 && entry->size != 2) {
+			zc_error(as_diag(ctx), as_location(ctx), "the base of a memory operand must be a 16-bit or a 32-bit register");
 			return -1;
 		}
 		operand->base = entry->reg;
+		operand->addr_bits = entry->size * 8;
 	}
 
 	/* The index register and its scale follow a comma. */
@@ -2463,11 +2830,16 @@ i386_parse_address_registers(
 		status = i386_read_register_token(ctx, lex, &entry);
 		if (status != 0)
 			return -1;
-		if (entry->size != 4 || entry->reg == I386_ESP) {
-			zc_error(as_diag(ctx), as_location(ctx), "the index of a memory operand must be a 32-bit register other than %%esp");
+		if ((entry->size != 4 && entry->size != 2) || (entry->size == 4 && entry->reg == I386_ESP)) {
+			zc_error(as_diag(ctx), as_location(ctx), "the index of a memory operand must be a 16-bit register or a 32-bit register other than %%esp");
+			return -1;
+		}
+		if (operand->addr_bits != 0 && operand->addr_bits != entry->size * 8) {
+			zc_error(as_diag(ctx), as_location(ctx), "the registers of a memory operand must be all 16-bit or all 32-bit");
 			return -1;
 		}
 		operand->index = entry->reg;
+		operand->addr_bits = entry->size * 8;
 
 		/* The scale is 1, 2, 4 or 8, and 1 when not written. */
 		accepted = as_lex_accept(lex, ',');
@@ -2563,6 +2935,29 @@ i386_parse_memory(
 		operand->kind = I386_OPD_TARGET;
 
 	/* Succeeded: the memory operand or target is parsed. */
+	return 0;
+}
+
+/*
+ * Returns the I386_SEGMENT_* number of a segment register name, 0 when the name is none.
+ */
+static unsigned
+i386_segment_number(
+	const char *name)
+{
+	unsigned index;
+	int different;
+
+	/* Compares the name with the six names. */
+	for (index = 0;
+	     index < 6;
+	     index++) {
+		different = strcmp(name, i386_segment_names[index]);
+		if (different == 0)
+			return index + I386_SEGMENT_ES;
+	}
+
+	/* The name is no segment register. */
 	return 0;
 }
 
@@ -2780,6 +3175,7 @@ i386_format_operand(
 	char piece[16];
 	cg_reg base;
 	cg_reg index;
+	unsigned register_shift;
 	int is_branch;
 	int symbolic;
 	int status;
@@ -2807,6 +3203,22 @@ i386_format_operand(
 		if (entry->name == NULL)
 			return -1;
 		sprintf(piece, "%%%s", entry->name);
+		status = i386_text_append(text, size, used, piece);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+
+	/* A segment register is %es and the others, a control register %cr0 and the others. */
+	if (operand->kind == I386_OPD_SREG) {
+		sprintf(piece, "%%%s", i386_segment_names[operand->reg]);
+		status = i386_text_append(text, size, used, piece);
+		if (status != 0)
+			return -1;
+		return 0;
+	}
+	if (operand->kind == I386_OPD_CREG) {
+		sprintf(piece, "%%cr%u", (unsigned)operand->reg);
 		status = i386_text_append(text, size, used, piece);
 		if (status != 0)
 			return -1;
@@ -2865,8 +3277,9 @@ i386_format_operand(
 	}
 
 	/* A segment override is written before the address. */
-	if (operand->kind == I386_OPD_MEM && operand->segment == I386_SEGMENT_GS) {
-		status = i386_text_append(text, size, used, "%gs:");
+	if (operand->kind == I386_OPD_MEM && operand->segment != 0) {
+		sprintf(piece, "%%%s:", i386_segment_names[operand->segment - I386_SEGMENT_ES]);
+		status = i386_text_append(text, size, used, piece);
 		if (status != 0)
 			return -1;
 	}
@@ -2888,14 +3301,17 @@ i386_format_operand(
 	status = i386_text_append(text, size, used, "(");
 	if (status != 0)
 		return -1;
+	register_shift = 0;
+	if (operand->addr_bits == 16)
+		register_shift = 8;
 	if (base != CG_REG_NONE) {
-		sprintf(piece, "%%%s", i386_register_names[base - I386_EAX].name);
+		sprintf(piece, "%%%s", i386_register_names[base - I386_EAX + register_shift].name);
 		status = i386_text_append(text, size, used, piece);
 		if (status != 0)
 			return -1;
 	}
 	if (index != CG_REG_NONE) {
-		sprintf(piece, ",%%%s,%u", i386_register_names[index - I386_EAX].name, operand->scale);
+		sprintf(piece, ",%%%s,%u", i386_register_names[index - I386_EAX + register_shift].name, operand->scale);
 		status = i386_text_append(text, size, used, piece);
 		if (status != 0)
 			return -1;

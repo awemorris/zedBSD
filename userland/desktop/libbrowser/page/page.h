@@ -334,6 +334,12 @@ struct page_modules {
 	int loading_trusted;
 };
 
+/* A base URL of the document and the url_epoch it was first seen at (page_base_note). */
+struct page_base_mark {
+	unsigned long epoch;
+	char *base;
+};
+
 struct page {
 	struct vm_heap *heap;
 	struct dom_document *document;
@@ -392,6 +398,15 @@ struct page {
 	char *base_url;
 	char *base_url_location;
 	unsigned long base_url_generation;
+	/*
+	 * The base URLs the document had, oldest first (page_base_mark; neighbours differ), each from the url_epoch it was first
+	 * seen at: an element's URLs are resolved against the one of the epoch its source was set in.  The document they were
+	 * kept for, and the url_epoch the last one was noted at (valid: none is noted for another document).
+	 */
+	struct wb_vector base_marks;
+	const struct dom_document *base_marks_document;
+	unsigned long base_marks_epoch;
+	int base_marks_valid;
 	double now;
 	/* The page's time page_layout_run last brought the running transitions and animations to. */
 	double motions_now;
@@ -441,17 +456,20 @@ struct page {
 	struct wb_vector images_deferred;
 	/*
 	 * The document's <img>, <object> and <iframe> elements in tree order (struct dom_element *) as the last layout
-	 * found them, and what they were loaded against then: the document's shape_generation and base_generation and
-	 * the page's location.  While the three stay, no element went in or out and none resolves its source anew, and
+	 * found them, and what they were loaded against then: the document's shape_generation and base_generation.
+	 * While the two stay, no element went in or out and none resolves its source anew, and
 	 * the layout goes through the list in place of the tree (images_list_valid: it may be used).
 	 */
 	struct wb_vector images_list;
 	uint32_t images_list_shape;
 	unsigned long images_list_base_generation;
-	char *images_list_base;
 	int images_list_valid;
 	/* Whether an <img> chose its picture by the window's size (a srcset with widths, a <picture>): a change of the viewport makes the choices anew. */
 	int images_responsive;
+	/* The viewport's size in CSS pixels and the scale the last publication of it had (images_responsive images choose again when they change). */
+	double images_view_width;
+	double images_view_height;
+	double images_view_scale;
 	struct net_loader *loader;
 	/* Wakes the page's thread when a thread of its own work (a decode) is done with something for it (NULL: the loader's own client is rung), with its context. */
 	void (*wake)(void *context);
@@ -621,6 +639,8 @@ struct page {
 	const struct text_font_companions *font_companions;
 	int viewport_width;
 	int viewport_height;
+	/* The device pixels in a CSS pixel the document is shown in (1: a CSS pixel is a pixel); the viewport above is in device pixels. */
+	double device_scale;
 	/* The screen's size in CSS pixels (0 and 0 while not known). */
 	int screen_width;
 	int screen_height;
@@ -943,6 +963,10 @@ int page_image_at(struct page *page, int x, int y, const struct img_bitmap **bit
 int page_resolve_file(const char *base, const char *href, struct wb_buffer *out);
 int page_resolve_location(const char *base, const char *href, struct wb_buffer *out);
 int page_document_base(struct page *page, const char **base);
+int page_style_url(void *context, const struct dom_element *element, const struct vm_string *url, struct vm_string **resolved);
+int page_base_note(struct page *page);
+const char *page_base_of(struct page *page, const struct dom_element *element);
+void page_base_release(struct page *page);
 int page_resolve_href(struct page *page, const char *href, struct wb_buffer *out);
 int page_resolve_href_url(struct page *page, const char *href, struct wb_buffer *out);
 int page_url_blank(const char *text);
@@ -994,6 +1018,8 @@ int page_net_result(const struct net_request *request, const unsigned char **byt
 const char *page_net_reason(const struct net_request *request);
 int page_load_images(struct page *page);
 void page_set_viewport(struct page *page, int width, int height);
+/* Tells the page the device pixels in a CSS pixel (its lengths are laid out in them, its scripts see the viewport divided by it). */
+void page_set_device_scale(struct page *page, double scale);
 void page_set_color_scheme(struct page *page, int dark);
 /* Tells the page the screen's size in CSS pixels (0 and 0 when not known): its device-width media queries and its scripts' screen see it. */
 void page_set_screen(struct page *page, int width, int height);

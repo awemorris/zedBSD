@@ -1160,6 +1160,14 @@ int browser_view_load_progress(const struct browser_view *view);
 int browser_view_resize(struct browser_view *view, unsigned width, unsigned height);
 
 /*
+ * The size in pixels, and the device pixels in a CSS pixel (0.25 to 8; otherwise EINVAL): the page is laid out in
+ * its CSS pixels at the size divided by the scale, and drawn in device pixels (its devicePixelRatio is the scale).
+ * A scale of 0 keeps the one the view has (1 at first).  The view's options and BROWSER_API_VERSION are
+ * unchanged (a call added).
+ */
+int browser_view_resize_scaled(struct browser_view *view, unsigned width, unsigned height, double scale);
+
+/*
  * The color scheme the pages of a view are shown in, which their
  * prefers-color-scheme media queries and matchMedia see: the program
  * tells the system's (light or dark) and tells it again when it changes;

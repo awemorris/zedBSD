@@ -80,6 +80,8 @@ struct page_sheet {
 	uint32_t number;
 	/* A text entry (no location) made for the page's own link's sheet the CSSOM edited: the location its URLs and imports resolve against. */
 	char *base;
+	/* A <style> element's sheet: the base URL its URLs were resolved against when it was parsed (NULL: they stand as written). */
+	char *style_base;
 	/* An external sheet's text as it came (UTF-8, no byte order mark), for the CSSOM. */
 	unsigned char *bytes;
 	size_t bytes_length;
@@ -369,12 +371,17 @@ sheets_add_style(
 	struct page_sheet *entry;
 	struct page_sheet *candidate;
 	struct wb_units units;
+	struct sheets_resolving resolving;
+	const char *style_base;
 	size_t first;
 	const struct css_media *chain[CSS_MEDIA_CHAIN_MAX];
 	uint32_t hash;
 	size_t index;
 	int differs;
 	int error;
+
+	/* The base URL the element's URLs belong to (NULL for a frame's document, or when it is not noted: they stand as written). */
+	style_base = page_base_of(page, element);
 
 	/* Inline source ownership is shared with child styling and later native CSSOM handles. */
 	wb_units_init(&units);
@@ -390,6 +397,11 @@ sheets_add_style(
 	for (index = 0; index < page->sheets.count; index++) {
 		candidate = *(struct page_sheet **)wb_vector_at(&page->sheets, index);
 		if (candidate->location != NULL || candidate->base != NULL || candidate->hash != hash || candidate->length != units.length)
+			continue;
+
+		/* The URLs of the sheet were resolved against the same base. */
+		if ((candidate->style_base == NULL) != (style_base == NULL) ||
+		    (style_base != NULL && strcmp(candidate->style_base, style_base) != 0))
 			continue;
 
 		/* The same hash and length: the texts themselves decide. */
@@ -427,6 +439,28 @@ sheets_add_style(
 		/* Any other failure leaves the entry without a sheet. */
 		if (error != 0)
 			entry->failed = 1;
+
+		/* Its URLs against the base they belong to, which the entry keeps. */
+		if (error == 0 && style_base != NULL) {
+			entry->style_base = strdup(style_base);
+			if (entry->style_base == NULL) {
+				sheets_free(entry);
+				return ENOMEM;
+			}
+			resolving.page = page;
+			resolving.location = entry->style_base;
+			error = css_sheet_resolve_urls(entry->sheet, sheets_resolve_url, &resolving);
+			if (error != 0) {
+				/* A partly resolved sheet must not be published after an asynchronous failure. */
+				css_sheet_destroy(entry->sheet);
+				entry->sheet = NULL;
+				if (error == ENOMEM) {
+					sheets_free(entry);
+					return error;
+				}
+				entry->failed = 1;
+			}
+		}
 
 		/* The entry goes into the table. */
 		error = wb_vector_push(&page->sheets, &entry);
@@ -1119,6 +1153,30 @@ sheets_parse(
 	return 0;
 }
 
+/* Resolves a URL of an element's style attribute against the base URL of the epoch it was set in, as an atom (EINVAL: as written). */
+int
+page_style_url(
+	void *context,
+	const struct dom_element *element,
+	const struct vm_string *url,
+	struct vm_string **resolved)
+{
+	struct sheets_resolving resolving;
+	struct page *page;
+	const char *base;
+
+	/* The base of the element's epoch, when it is known. */
+	page = context;
+	base = page_base_of(page, element);
+	if (base == NULL)
+		return EINVAL;
+
+	/* As a sheet's URL is resolved. */
+	resolving.page = page;
+	resolving.location = base;
+	return sheets_resolve_url(&resolving, url, resolved);
+}
+
 /* Resolves a URL of an external sheet against the sheet's location, as an atom. */
 static int
 sheets_resolve_url(
@@ -1394,6 +1452,7 @@ sheets_free(
 	free(entry->text);
 	free(entry->location);
 	free(entry->base);
+	free(entry->style_base);
 	free(entry->bytes);
 	free(entry->final_url);
 	free(entry->headers);

@@ -5418,7 +5418,7 @@ prelude_custom_tree(
 	struct bind_window *window;
 	struct dom_node *root;
 	struct dom_node **items;
-	const struct vm_string *name;
+	struct vm_string *name;
 	struct vm_object *array;
 	struct vm_object *roots_array;
 	struct wb_vector found;
@@ -5437,9 +5437,13 @@ prelude_custom_tree(
 	if (root == NULL)
 		return 0;
 	argument = js_argument(args, count, 1);
-	name = vm_value_is_string(argument) ? (const struct vm_string *)vm_value_as_cell(argument) : NULL;
+	name = vm_value_is_string(argument) ? (struct vm_string *)vm_value_as_cell(argument) : NULL;
 	argument = js_argument(args, count, 2);
 	roots_array = vm_value_is_object(argument) ? (struct vm_object *)vm_value_as_cell(argument) : NULL;
+
+	/* Nothing to find for a name no element of the document waits for, when no shadow root is asked for or can be met. */
+	if (name != NULL && !dom_custom_waiting(root->document, name) && (roots_array == NULL || !root->document->shadow_attached))
+		return 0;
 
 	/* The nodes first, before any wrapper is made (no script runs while they are found). */
 	wb_vector_init(&found, sizeof(struct dom_node *));

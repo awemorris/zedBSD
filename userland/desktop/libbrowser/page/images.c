@@ -285,7 +285,6 @@ page_images_init(
 	wb_vector_init(&page->image_watches, sizeof(struct page_image_watch *));
 	wb_vector_init(&page->images_deferred, sizeof(struct images_deferred));
 	wb_vector_init(&page->images_list, sizeof(struct dom_element *));
-	page->images_list_base = NULL;
 	page->images_list_valid = 0;
 	page->images_responsive = 0;
 }
@@ -383,17 +382,8 @@ page_load_images(
 		}
 	}
 
-	/* The base the elements were loaded against, kept for the next layout (none when no copy could be made). */
+	/* The base the elements were loaded against, kept for the next layout. */
 	page->images_list_valid = 0;
-	if (page->images_list_base == NULL || page->base == NULL || strcmp(page->images_list_base, page->base) != 0) {
-		free(page->images_list_base);
-		page->images_list_base = NULL;
-		if (page->base != NULL) {
-			page->images_list_base = strdup(page->base);
-			if (page->images_list_base == NULL)
-				return 0;
-		}
-	}
 	page->images_list_base_generation = page->document->base_generation;
 
 	/* The list holds for the next layout too, unless loading changed the tree. */
@@ -642,8 +632,6 @@ page_images_release(
 
 	/* The list of the elements that show them. */
 	wb_vector_release(&page->images_list);
-	free(page->images_list_base);
-	page->images_list_base = NULL;
 	page->images_list_valid = 0;
 
 	/* The table itself, and its index. */
@@ -782,13 +770,9 @@ images_list_current(
 	const struct page *page)
 {
 	/* No element went in or out, and the base the sources resolve against stayed. */
-	if (!page->images_list_valid ||
-	    page->images_list_shape != page->document->shape_generation ||
-	    page->images_list_base_generation != page->document->base_generation)
-		return 0;
-	if (page->images_list_base == NULL || page->base == NULL)
-		return page->images_list_base == page->base;
-	return strcmp(page->images_list_base, page->base) == 0;
+	return page->images_list_valid &&
+	    page->images_list_shape == page->document->shape_generation &&
+	    page->images_list_base_generation == page->document->base_generation;
 }
 
 /* Tells whether the base URL the sources resolve against moved since the elements were last loaded against it. */
@@ -796,11 +780,7 @@ static int
 images_base_moved(
 	const struct page *page)
 {
-	if (page->images_list_base_generation != page->document->base_generation)
-		return 1;
-	if (page->images_list_base == NULL || page->base == NULL)
-		return page->images_list_base != page->base;
-	return strcmp(page->images_list_base, page->base) != 0;
+	return page->images_list_base_generation != page->document->base_generation;
 }
 
 /* Tells the origin of an element's document: its window's, or the page's for a document without one. */
@@ -880,6 +860,7 @@ images_source_text(
 	struct dom_document *document;
 	struct wb_buffer base;
 	struct net_url url;
+	const char *base_of;
 	int error;
 
 	/* Nothing without a page's location. */
@@ -894,7 +875,15 @@ images_source_text(
 	/* The location it names, against its document's base; a source that is not a URL has none. */
 	document = element->node.document;
 	if (document == page->document) {
-		error = page_resolve_href(page, href, location);
+		/* Against the base URL of the epoch the source was set in (the base of now when that is not known). */
+		error = page_base_note(page);
+		if (error != 0)
+			return error;
+		base_of = page_base_of(page, element);
+		if (base_of != NULL)
+			error = page_resolve_location(base_of, href, location);
+		else
+			error = page_resolve_href(page, href, location);
 	} else {
 		wb_buffer_init(&base);
 		error = bind_reflection_base(document, &url);
@@ -1100,7 +1089,7 @@ images_descriptor(
 			return 0;
 		}
 		if (unit == 'w') {
-			if (*width != 0 || *density >= 0 || *height != 0)
+			if (*width != 0 || *density >= 0)
 				*bad = 1;
 			else
 				*width = value;
@@ -1305,8 +1294,6 @@ images_select(
 	}
 
 	/* The environment the selection reads, and the source set: a <source> of the <picture> that applies, or the <img>'s own. */
-	if (responsive != NULL)
-		*responsive = 1;
 	images_media_env(page, element, &env);
 	sizes = images_attribute(element, "sizes", override_name, override_value);
 	own = 1;
@@ -1320,6 +1307,9 @@ images_select(
 				continue;
 			value = dom_attribute_ascii(source, "media");
 			if (value != NULL) {
+				/* Whether it applies depends on the window's size. */
+				if (responsive != NULL)
+					*responsive = 1;
 				error = images_text_units(value, &units);
 				if (error != 0)
 					return error;
@@ -1408,6 +1398,8 @@ images_select(
 		if (candidate->width != 0)
 			break;
 	}
+	if (index < candidates.count && responsive != NULL)
+		*responsive = 1;
 	if (index < candidates.count && sizes != NULL) {
 		error = images_text_units(sizes, &units);
 		if (error == 0) {

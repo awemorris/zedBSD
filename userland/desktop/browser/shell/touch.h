@@ -27,6 +27,14 @@
  * told pointercancel).  An answer that has not come within a short while
  * is the scroller's.
  *
+ * The view's answer of which scroller a drag moves (shell_touch_target) may be
+ * slow, as the page's scripts are busy.  The drag waits for it only a short
+ * while (SHELL_TOUCH_ANSWER_GUESS_US), then moves the page for the time being
+ * and keeps the question open; if within SHELL_TOUCH_ANSWER_WAIT_US the answer
+ * names an inner scroller, the page's scroll goes back to where it was and what
+ * the drag moved since goes to the inner scroller.  An answer after that, or
+ * after the drag is over, leaves the page as it was moved.
+ *
  * A mouse wheel scrolls the page the same way when the view says the page
  * itself takes it and its scripts cannot stop it (the wheel's gesture:
  * shell_touch_wheel): the page's scroll is placed at once and the page is
@@ -154,8 +162,15 @@ struct shell_touch_question {
 #define SHELL_TOUCH_FINGERS	10U
 #define SHELL_TOUCH_PAGES	64U
 
-/* How long the page's answer is waited for after the finger went down, in microseconds. */
+/*
+ * How long the page's answer is waited for after the finger went down, in microseconds (for the wheel, and for the touch-action's answer); for
+ * the view's answer of which scroller a drag moves, how long after the question the page's scroll that was moved meanwhile may still be taken
+ * back, and how long the question stays open.
+ */
 #define SHELL_TOUCH_ANSWER_WAIT_US	150000ULL
+
+/* How long a drag (a finger's or a touch pad's) waits for the view's answer of which scroller it moves before it moves the page for the time being, in microseconds. */
+#define SHELL_TOUCH_ANSWER_GUESS_US	48000ULL
 
 /* What a finger may do besides the page's events when the page has not told it (everything, the touch-action auto). */
 #define SHELL_TOUCH_ACTIONS_ALL	0x3FU
@@ -301,6 +316,20 @@ struct shell_touch {
 	double pad_x;
 	double pad_y;
 	struct shell_touch_question question;
+
+	/*
+	 * guessed says the question is still open while the page is moved for the time being: guess_scroll is the page's scroll when it
+	 * began, guess_base_x and guess_base_y the offset the finger's drag was measured from, guess_pad_x and guess_pad_y the touch pad's
+	 * moves given to the page since.  An answer within the while that names an inner scroller takes them back and gives them to it.
+	 * tick_us is the time of the last tick.
+	 */
+	int guessed;
+	double guess_scroll;
+	double guess_base_x;
+	double guess_base_y;
+	double guess_pad_x;
+	double guess_pad_y;
+	uint64_t tick_us;
 	uint64_t ask_us;
 	uint32_t ended;
 	int inner_bounds;
