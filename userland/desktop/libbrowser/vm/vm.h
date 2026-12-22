@@ -700,7 +700,7 @@ struct vm_descriptor {
  * Define receives NULL realm for the heap-level assignment API; it cannot run JS.
  * Get-own may mark a named property VM_PROPERTY_NAMED, which assignment skips.
  * Define/delete may leave handled false for ordinary fallback; own keys append
- * a prefix whose ordering is native policy. Callbacks cannot run user script.
+ * a prefix whose ordering is native policy. Callbacks run no user script, except a define given a realm, whose conversion of the value may.
  */
 struct vm_native_operations {
 	int (*get_own)(struct vm_object *object, vm_value key, struct vm_property *property);
