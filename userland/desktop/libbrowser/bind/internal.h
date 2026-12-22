@@ -1039,6 +1039,10 @@ int bind_window_frame_each(struct bind_window *window, int (*visit)(struct dom_e
 /* The window of the iframe of a window's document that has the number (a frame element's frame_number), made as a script's first look at it would; NULL when there is none or it shows a frame of another agent. */
 int bind_window_find_number(struct bind_window *window, uint64_t number, struct bind_window **found);
 int bind_window_frame_at(struct vm_realm *realm, struct bind_window *viewer, struct bind_window *window, unsigned index, vm_value *result);
+/* A frame element of a window's document as the viewer sees its window (undefined when there is none). */
+int bind_window_frame_view(struct vm_realm *realm, struct bind_window *viewer, struct bind_window *window, struct dom_element *element, vm_value *result);
+/* The first iframe of a window's document whose browsing context has the name (NULL: none; a frame of another agent counts). */
+struct dom_element *bind_window_frame_named(struct bind_window *window, const struct vm_string *name);
 int bind_remote_child(struct bind_window *viewer, struct dom_element *element, vm_value *result);
 int bind_remote_relative(struct bind_window *window, int kind, vm_value *result);
 /* The proxy of the window of another agent a number names, as the window sees it (via: the BIND_REMOTE_PARENT or _TOP proxy whose frames it is one of). */
