@@ -12,6 +12,7 @@
 #include "base/os-system.h"
 
 #include "userland/desktop/paths.h"
+#include "userland/desktop/portable.h"
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -40,6 +41,18 @@
 
 /* The largest alignment wb_os_aligned_alloc accepts, in bytes. */
 #define OS_ALIGNMENT_MAX	65536U
+
+/*
+ * The flag that marks an anonymous mapping as code memory, where the layer
+ * has one: zedBSD's MAP_JIT (the mapping whose pages may become executable),
+ * and on Linux MAP_NORESERVE (any private mapping may; the flag only keeps a
+ * reservation from being counted before it is made accessible).
+ */
+#if defined(__ZEDBSD__) && defined(MAP_JIT)
+#define OS_CODE_MAP_FLAG	MAP_JIT
+#elif defined(__linux__)
+#define OS_CODE_MAP_FLAG	MAP_NORESERVE
+#endif
 
 
 /* The most bytes one read of the random device asks for, so a huge request is served in pieces. */
@@ -219,6 +232,206 @@ wb_os_release(
 	/* Unmaps the whole pages reserved. */
 	page = os_page_size();
 	(void)munmap(memory, (size + page - 1U) & ~(page - 1U));
+}
+
+/*
+ * Maps the errno of a failed mmap or mprotect on code memory to the layer's
+ * value.
+ *
+ * A refusal of the system's policy is EACCES; a shortage, or a range the
+ * system held for a moment (zedBSD returns EAGAIN for a replacement of a held
+ * or wired range and EBUSY for a split of a held one), is ENOMEM, which the
+ * caller tries again later; anything else is EINVAL.
+ */
+static int
+os_code_error(
+	int error)
+{
+	/* The system's policy refused executable memory. */
+	if (error == EPERM || error == EACCES)
+		return EACCES;
+
+	/* A transient failure. */
+	if (error == ENOMEM || error == EAGAIN || error == EBUSY)
+		return ENOMEM;
+
+	/* A wrong range or argument. */
+	return EINVAL;
+}
+
+/*
+ * Tells whether a range is whole pages: start and size multiples of the page
+ * size, size more than 0, the end not past the address space.
+ */
+static int
+os_code_range_valid(
+	const void *start,
+	size_t size)
+{
+	size_t page;
+
+	/* No memory and no bytes are wrong. */
+	if (start == NULL || size == 0)
+		return 0;
+
+	/* Both ends fall on page boundaries. */
+	page = os_page_size();
+	if (((uintptr_t)start & (uintptr_t)(page - 1U)) != 0 || (size & (page - 1U)) != 0)
+		return 0;
+
+	/* The range does not wrap. */
+	if (size > UINTPTR_MAX - (uintptr_t)start)
+		return 0;
+
+	/* Succeeded: the range is whole pages. */
+	return 1;
+}
+
+/*
+ * Tells whether the layer can give code memory on this system.
+ */
+int
+wb_os_code_supported(void)
+{
+#ifdef OS_CODE_MAP_FLAG
+	/* The system has a mapping whose pages may be made executable. */
+	return 1;
+#else
+	/* The layer does not know how this system gives such memory. */
+	return 0;
+#endif
+}
+
+/*
+ * Tells the granule of code memory: the system's page size.
+ */
+size_t
+wb_os_code_page_size(void)
+{
+	/* The page is the unit of mprotect and mmap. */
+	return os_page_size();
+}
+
+/*
+ * Reserves address space for code with no access, which carries no commit
+ * charge.
+ */
+int
+wb_os_code_reserve(
+	size_t size,
+	void **memory)
+{
+#ifdef OS_CODE_MAP_FLAG
+	size_t page;
+	void *block;
+#endif
+
+	/* Refuses a call that names no place for the block. */
+	if (memory == NULL)
+		return EINVAL;
+
+	/* Leaves the output in its failure state until the mapping has worked. */
+	*memory = NULL;
+
+#ifdef OS_CODE_MAP_FLAG
+	/* Refuses an empty block and one that is not whole pages. */
+	page = os_page_size();
+	if (size == 0 || (size & (page - 1U)) != 0)
+		return EINVAL;
+
+	/* Maps the pages inaccessible: the system commits them only when they are made accessible. */
+	block = mmap(NULL, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | OS_CODE_MAP_FLAG, -1, 0);
+	if (block == MAP_FAILED) {
+		if (os_code_error(errno) == EACCES)
+			return ENOTSUP;
+		return ENOMEM;
+	}
+
+	/* Hands the block to the caller. */
+	*memory = block;
+
+	/* Succeeded: the caller owns the block. */
+	return 0;
+#else
+	/* The system has no code memory the layer knows. */
+	(void)size;
+	return ENOTSUP;
+#endif
+}
+
+/*
+ * Makes written pages of code memory readable and executable, not writable,
+ * and synchronizes instruction fetch with them.
+ */
+int
+wb_os_code_seal(
+	void *start,
+	size_t size)
+{
+	/* Refuses a range that is not whole pages. */
+	if (!os_code_range_valid(start, size))
+		return EINVAL;
+
+	/* Takes write access away and gives execution. */
+	if (mprotect(start, size, PROT_READ | PROT_EXEC) != 0)
+		return os_code_error(errno);
+
+	/* Makes the written instructions visible to instruction fetch (the system may do it too). */
+	PORTABLE_CLEAR_CACHE(start, (char *)start + size);
+
+	/* Succeeded: the pages are code. */
+	return 0;
+}
+
+/*
+ * Gives pages of code memory back to the reserved state by mapping fresh
+ * inaccessible pages over them, which drops their contents and their commit
+ * charge.
+ */
+int
+wb_os_code_decommit(
+	void *start,
+	size_t size)
+{
+#ifdef OS_CODE_MAP_FLAG
+	void *mapped;
+#endif
+
+	/* Refuses a range that is not whole pages. */
+	if (!os_code_range_valid(start, size))
+		return EINVAL;
+
+#ifdef OS_CODE_MAP_FLAG
+	/* Replaces the pages in place; mprotect to PROT_NONE would keep the commit charge. */
+	mapped = mmap(start, size, PROT_NONE, MAP_FIXED | MAP_PRIVATE | MAP_ANONYMOUS | OS_CODE_MAP_FLAG, -1, 0);
+	if (mapped == MAP_FAILED) {
+		if (os_code_error(errno) == EINVAL)
+			return EINVAL;
+		return ENOMEM;
+	}
+
+	/* Succeeded: the pages are reserved again. */
+	return 0;
+#else
+	/* No block of code memory exists on this system. */
+	return EINVAL;
+#endif
+}
+
+/*
+ * Gives the address of sealed code as a function.
+ */
+wb_os_function
+wb_os_code_entry(
+	void *address)
+{
+	wb_os_function function;
+
+	/* Copies the address's bytes, as dlsym's callers do (ISO C has no such conversion). */
+	memcpy(&function, &address, sizeof(function));
+
+	/* The function at the address. */
+	return function;
 }
 
 /*
