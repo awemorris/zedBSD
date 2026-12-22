@@ -6785,7 +6785,9 @@ list_fill_add(
 
 /*
  * Tells whether the text of a box shows a background its owner cuts to text: the box is the owner or inside it, and
- * no box between them (the box itself included) is painted in a turn of its own.
+ * no box between them (the box itself included) is out of the flow: absolutely positioned or fixed, or a float painted
+ * in a turn of its own.  A box in the flow painted in its own turn (relatively positioned, or a stacking context)
+ * shows it, as a float in the flow does.
  */
 static int
 list_fill_reaches(
@@ -6797,7 +6799,7 @@ list_fill_reaches(
 	for (up = box; up != NULL; up = up->parent) {
 		if (up == owner)
 			return 1;
-		if (layout_is_layered(up))
+		if (up->out_of_flow || (up->floating != CSS_FLOAT_NONE && layout_is_layered(up)))
 			return 0;
 	}
 	return 0;
