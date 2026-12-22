@@ -428,7 +428,8 @@ svg_text_units(
 	breaks = 0;
 
 	/* Preformatted modes preserve spacing; pre-line preserves only line breaks. */
-	if (white_space == CSS_WHITE_SPACE_PRE || white_space == CSS_WHITE_SPACE_PRE_WRAP) {
+	if (white_space == CSS_WHITE_SPACE_PRE || white_space == CSS_WHITE_SPACE_PRE_WRAP ||
+	    white_space == CSS_WHITE_SPACE_BREAK_SPACES) {
 		preserve = 1;
 		breaks = 1;
 	} else if (white_space == CSS_WHITE_SPACE_PRE_LINE) {

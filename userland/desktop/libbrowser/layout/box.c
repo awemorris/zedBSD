@@ -4695,7 +4695,8 @@ box_is_whitespace(
 	/* Only text can be whitespace, and only where whitespace collapses. */
 	if (box->kind != LAYOUT_TEXT)
 		return 0;
-	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP)
+	if (box->style->white_space == CSS_WHITE_SPACE_PRE || box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP ||
+	    box->style->white_space == CSS_WHITE_SPACE_BREAK_SPACES)
 		return 0;
 
 	/* Every character must be a space, tab or line feed; under pre-line a line feed is a forced break that stays. */

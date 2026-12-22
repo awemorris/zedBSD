@@ -1127,6 +1127,7 @@ static const struct values_keyword values_white_space[] = {
 	{ "nowrap", CSS_WHITE_SPACE_NOWRAP },
 	{ "pre-wrap", CSS_WHITE_SPACE_PRE_WRAP },
 	{ "pre-line", CSS_WHITE_SPACE_PRE_LINE },
+	{ "break-spaces", CSS_WHITE_SPACE_BREAK_SPACES },
 	{ NULL, 0 }
 };
 
