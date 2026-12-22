@@ -18,6 +18,8 @@
 #define KEILAND_BROWSER_NET_LOADER_PRIVATE_H
 
 #include "net/net.h"
+#include "net/h2.h"
+#include "net/h2-message.h"
 #include "base/os-net.h"
 #include "base/os-system.h"
 #include "base/thread.h"
@@ -77,7 +79,24 @@
 /* The deadline of a request that waits for a connection (it does not time out while it waits). */
 #define LOADER_NEVER		((uint64_t)-1)
 
-/* A request's states. */
+/* What the loader knows of a place's protocol (scheme://host:port). */
+#define LOADER_PROTOCOL_UNKNOWN	0
+#define LOADER_PROTOCOL_H1	1
+#define LOADER_PROTOCOL_H2	2
+
+/* The most places whose protocol is remembered (the least recently used is forgotten). */
+#define LOADER_ORIGINS_MAX	256U
+
+/* The most bytes of responses the requests of one HTTP/2 connection hold at once (the sum of their raw buffers). */
+#define LOADER_H2_LINK_BYTES	((size_t)1024U * 1024U * 1024U)
+
+/* The bytes taken from a session for one TLS write, kept until all are written (the TLS library's retry rule). */
+#define LOADER_H2_WIRE		(16384U + 9U)
+
+/*
+ * A request's states.  LOADER_EXCHANGING is a request whose stream an
+ * HTTP/2 connection (a link) carries: it has no socket of its own.
+ */
 enum loader_state {
 	LOADER_READY,
 	LOADER_WAITING,
@@ -86,6 +105,7 @@ enum loader_state {
 	LOADER_HANDSHAKE,
 	LOADER_SENDING,
 	LOADER_RECEIVING,
+	LOADER_EXCHANGING,
 	LOADER_ENDED
 };
 
@@ -142,6 +162,63 @@ struct loader_connection {
 	wb_os_socket socket;
 	struct net_tls *tls;
 	uint64_t idle_since;
+};
+
+/*
+ * A place whose protocol the loader learnt (the handshake's ALPN answer):
+ * its key, the protocol (LOADER_PROTOCOL_H1 or LOADER_PROTOCOL_H2), and
+ * when it was last used (loader_clock), by which the least recently used
+ * is forgotten.  The network thread's own, in the loader's list.
+ */
+struct loader_origin {
+	struct loader_origin *next;
+	char key[LOADER_KEY_MAX];
+	int protocol;
+	uint64_t used_at;
+};
+
+struct net_request;
+
+/*
+ * One HTTP/2 connection (a link) to a place: its socket, TLS and session,
+ * what its socket waits for (wants, and what TLS asked of the last read
+ * and write), the bytes taken from the session for the write under way
+ * (wire, wire_used of them, wire_sent written), how many requests' streams
+ * it carries (streams), the requests whose streams ended during the last
+ * receive and wait to be finished (done to done_last, linked by their
+ * done_next, in the order they ended), the bytes of responses its
+ * requests hold (held), since when it carries no stream (idle_since, 0
+ * while it carries one), when it was last heard from (heard_at), and its
+ * round as a request's (step_round, step_bytes, resume).  The network
+ * thread's own, in the loader's list; a request on it points to it
+ * (request->link).  dead is set once it failed or was closed: its socket,
+ * TLS and session are gone, no request points to it, and the next
+ * gathering of the wait frees it.  Whether it takes new streams is the
+ * session's (h2_session_state, h2_session_can_submit), never a copy.
+ */
+struct loader_link {
+	struct loader_link *next;
+	struct net_loader *loader;
+	char key[LOADER_KEY_MAX];
+	wb_os_socket socket;
+	struct net_tls *tls;
+	struct h2_session *session;
+	unsigned wants;
+	unsigned read_wants;
+	unsigned write_wants;
+	int dead;
+	uint8_t wire[LOADER_H2_WIRE];
+	size_t wire_used;
+	size_t wire_sent;
+	size_t streams;
+	struct net_request *done;
+	struct net_request *done_last;
+	size_t held;
+	uint64_t idle_since;
+	uint64_t heard_at;
+	uint64_t step_round;
+	size_t step_bytes;
+	int resume;
 };
 
 /*
@@ -222,6 +299,21 @@ struct loader_entry {
  * name its lookup waits for or whose addresses it connects to (the
  * request's addresses are the name's, borrowed), which the network thread
  * lets go of when the connection is made or the request closes.
+ *
+ * Over HTTP/2 (the network thread's own too): offer is what the TLS
+ * handshake of the connection the request opens offers in ALPN (a
+ * NET_TLS_OFFER_*); link is the HTTP/2 connection that carries the
+ * request's stream (stream its identifier) while it is LOADER_EXCHANGING,
+ * else NULL; h2 is the request's fields, from its submission until its
+ * stream ends or is cancelled (the session borrows the body from the
+ * request's text meanwhile, so the text is not made again until then);
+ * final_seen says the final response's first field came; end is how the
+ * stream ended (h2_end), error_seen what the calls of the session found
+ * that ends the request (EFBIG, ENOMEM; 0 for none); done_queued says the
+ * request is on its link's done list (linked by done_next); owed counts
+ * the content bytes given to it that the session has not been told of
+ * (h2_session_consume); progress is the session's progress of the stream
+ * last seen (h2_session_progress), by which its time out moves.
  *
  * What the request does with the cache (loader_cache_use): whether it may
  * write it (cache_write) and read it (cache_read), the mode it works by
@@ -304,6 +396,17 @@ struct net_request {
 	uint64_t step_round;
 	size_t step_bytes;
 	int resume;
+	int offer;
+	struct loader_link *link;
+	uint32_t stream;
+	struct h2_request h2;
+	int final_seen;
+	struct h2_end end;
+	int error_seen;
+	int done_queued;
+	struct net_request *done_next;
+	size_t owed;
+	uint64_t progress;
 };
 
 /*
@@ -349,7 +452,8 @@ struct net_loader_client {
  * caller was last told (rang).
  *
  * The names looked up (names, most recently used first, name_count of
- * them) are the network thread's.
+ * them) are the network thread's, as are the HTTP/2 connections (links)
+ * and the places whose protocol is known (origins, origin_count of them).
  *
  * The resolvers' threads have the queue of jobs (jobs to jobs_last, in the
  * order they were made), the list of answers and resolver_stopping under
@@ -387,6 +491,9 @@ struct net_loader {
 	int rang;
 	struct loader_name *names;
 	size_t name_count;
+	struct loader_link *links;
+	struct loader_origin *origins;
+	size_t origin_count;
 	struct wb_thread resolvers[LOADER_RESOLVERS];
 	struct wb_mutex resolver_lock;
 	struct wb_cond resolver_wake;
@@ -410,5 +517,85 @@ struct net_loader {
 	struct net_cookie_jar *cookies;
 	struct net_cache *disk;
 };
+
+/*
+ * What loader.c does for loader-h2.c (the network thread calls them).
+ *
+ * loader_clock: the loader's monotonic clock, in milliseconds.
+ * loader_begin: starts a request at its URL (or again, after a wait or a
+ *   redirect); 0 or why it cannot start (the caller ends it).
+ * loader_finish: finishes a response whose raw bytes are whole (parsed,
+ *   ended, or started again at a redirect's Location); 0, EAGAIN (started
+ *   again), or why it failed (the caller ends the request).
+ * loader_end: ends a request with an outcome and hands it back.
+ * loader_prepare: makes a request's text and clears what it read.
+ * loader_wait: makes a request wait for its place (counted says it waits
+ *   for the place's limit of connections, which the statistics count).
+ * loader_release_place: starts the request that waits for a place and goes
+ *   first.
+ * loader_release_waiters: starts the requests that wait for a place, in
+ *   their order, until one has to wait again.
+ */
+uint64_t loader_clock(void);
+int loader_begin(struct net_request *request);
+int loader_finish(struct net_request *request);
+void loader_end(struct net_request *request, int error);
+int loader_prepare(struct net_request *request);
+void loader_wait(struct net_request *request, int counted);
+void loader_release_place(struct net_loader *loader, const char *key);
+void loader_release_waiters(struct net_loader *loader, const char *key);
+
+/*
+ * What loader-h2.c does for loader.c (the network thread calls them).
+ *
+ * loader_h2_origin: the protocol known for a place (LOADER_PROTOCOL_*);
+ *   using it makes it the most recently used.
+ * loader_h2_remember: notes a place's protocol (the least recently used
+ *   place is forgotten past LOADER_ORIGINS_MAX; without memory nothing is
+ *   noted).
+ * loader_h2_usable: the place's link that takes new streams (alive and
+ *   OPEN), or NULL.
+ * loader_h2_opening: whether another request than except opens an HTTP/2
+ *   connection to the place (it offers h2 and is past waiting, before its
+ *   handshake ended).
+ * loader_h2_links: the links alive, of a place (key) or of all (NULL).
+ * loader_h2_promote: makes the connection of a request whose handshake
+ *   settled on h2 a link, and sends the request over it; 0 or why not
+ *   (the request keeps its connection and the caller ends it).
+ * loader_h2_attach: sends a request as a new stream of a link; 0 (sent,
+ *   waiting, or started again elsewhere) or why it cannot go (the caller
+ *   ends it).
+ * loader_h2_detach: takes a request off its link without finishing it
+ *   (its stream cancelled when cancel is 1).
+ * loader_h2_gather: lists each live link's socket after count items, as
+ *   many as there is room for; returns the new count and sets *cut when a
+ *   link was left out.
+ * loader_h2_resume: steps the links that gave way at the last round.
+ * loader_h2_ready: steps the link whose socket the wait found ready (once
+ *   a round); 1 when the socket is a link's, else 0.
+ * loader_h2_watch: moves a request's time out while its stream makes
+ *   progress, and ends it when it has made none in time.
+ * loader_h2_expire: closes the links without a stream idle since before a
+ *   time (LOADER_NEVER: all of them) and those that drain without a stream.
+ * loader_h2_earliest: the earliest time a link must be looked at (its idle
+ *   end; 0 when one gave way), or earliest when none is sooner.
+ * loader_h2_release: frees the dead links, or, when all is 1 (the loader
+ *   ends), every link and the places' protocols.
+ */
+int loader_h2_origin(struct net_loader *loader, const char *key);
+void loader_h2_remember(struct net_loader *loader, const char *key, int protocol);
+struct loader_link *loader_h2_usable(struct net_loader *loader, const char *key);
+int loader_h2_opening(const struct net_loader *loader, const char *key, const struct net_request *except);
+size_t loader_h2_links(const struct net_loader *loader, const char *key);
+int loader_h2_promote(struct net_request *request);
+int loader_h2_attach(struct net_request *request, struct loader_link *link);
+void loader_h2_detach(struct net_request *request, int cancel);
+size_t loader_h2_gather(struct net_loader *loader, size_t count, int *cut);
+void loader_h2_resume(struct net_loader *loader);
+int loader_h2_ready(struct net_loader *loader, wb_os_socket socket);
+void loader_h2_watch(struct net_request *request, uint64_t now);
+void loader_h2_expire(struct net_loader *loader, uint64_t now);
+uint64_t loader_h2_earliest(const struct net_loader *loader, uint64_t earliest);
+void loader_h2_release(struct net_loader *loader, int all);
 
 #endif
