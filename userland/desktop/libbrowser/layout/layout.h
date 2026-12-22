@@ -1334,6 +1334,7 @@ int layout_reuse_open(struct layout_tree *tree, const struct layout_tree *previo
 void layout_reuse_close(struct layout_tree *tree);
 struct layout_box *layout_reuse_take(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *parent);
 void layout_reuse_expand(struct layout_tree *tree, const struct dom_node *node);
+void layout_reuse_store(struct layout_tree *tree, struct layout_box *box);
 int layout_reuse_graft(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, int own_context, int *grafted);
 void layout_reuse_record(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, int own_context);
 void layout_reuse_shift(struct layout_box *box, layout_unit x, layout_unit y);
