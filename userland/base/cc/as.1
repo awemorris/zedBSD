@@ -676,10 +676,12 @@ may also be the difference of two labels of one section, as in
 .BR "mov x6, #(end \- start)" ;
 the labels need not be defined before the instruction.
 The difference is worked out at the end of the assembly and must be a constant
-that fits the field (0 to 65535 for
+that fits the field (\-65536 to 65535 for
 .BR mov ,
-0 to 4095 for the others), otherwise it is an error: it is never left to
-the linker.
+a negative one becoming a
+.B movn
+of its complement, and 0 to 4095 for the others), otherwise it is an
+error: it is never left to the linker.
 .PP
 .B ldr
 .I Xt\fB, =\fIvalue
