@@ -2463,6 +2463,10 @@ A parameter of a type aligned to more than 16, and the copy of an argument or
 the returned value of such a type that a call makes, is placed on 16 only, with
 no diagnostic; code built by another compiler that relies on the larger
 alignment of such a value, as GCC's wide vector instructions do, may fault.
+An argument that the calling convention passes on the stack is itself placed
+at its full alignment on x86_64, as the System V x86-64 ABI asks, and
+.B va_arg
+finds it there.
 The aligned attribute of a typedef gives the type that alignment and no
 preference.
 .B __builtin_frame_address

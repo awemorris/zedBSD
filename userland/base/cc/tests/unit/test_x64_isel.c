@@ -2982,6 +2982,47 @@ test_lower_vastart_vaarg_int(void)
 		NULL
 	};
 
+	static const char *const overaligned_ir[] = {
+		"agg A0 size 32 align 32",
+		"func $f global (...) -> void {",
+		"  slot s0 size 24 align 8 taken",
+		"  slot s1 size 32 align 16 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  v2 = slotaddr s1",
+		"  vastart [v1]",
+		"  vaarg.blk A0 [v1], [v2]",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const overaligned_expected[] = {
+		"0: JMP b1",
+		"1: LEA v0.8, [s0+0].8",
+		"1: LEA v1.8, [s1+0].8",
+		"1: MOV [v0+0].4, $0",
+		"1: MOV [v0+4].4, $48",
+		"1: LEA v2.8, [%rbp+16].8",
+		"1: MOV [v0+8].8, v2.8",
+		"1: LEA v3.8, [s2+0].8",
+		"1: MOV [v0+16].8, v3.8",
+		"1: MOV v4.8, [v0+8].8",
+		"1: ADD v4.8, $31",
+		"1: AND v4.8, $-32",
+		"1: MOV v5.8, [v4+0].8",
+		"1: MOV [v1+0].8, v5.8",
+		"1: MOV v5.8, [v4+8].8",
+		"1: MOV [v1+8].8, v5.8",
+		"1: MOV v5.8, [v4+16].8",
+		"1: MOV [v1+16].8, v5.8",
+		"1: MOV v5.8, [v4+24].8",
+		"1: MOV [v1+24].8, v5.8",
+		"1: ADD v4.8, $32",
+		"1: MOV [v0+8].8, v4.8",
+		"1: RET mask=0",
+		NULL
+	};
+
 	static const char *const named_ir[] = {
 		"func $f global (i32 v1, f64 v2, i64 v3, i64 v4, i64 v5, i64 v6, i64 v7, i64 v8, ...) -> void {",
 		"  slot s0 size 24 align 8 taken",
@@ -3114,6 +3155,9 @@ test_lower_vastart_vaarg_int(void)
 
 	/* A two-register aggregate needs both of its registers free (offset at most 32) and is copied eightbyte by eightbyte from either place. */
 	expect_function("aggregate", aggregate_ir, "f", 2, aggregate_expected);
+
+	/* An aggregate aligned to 32 is in memory, at the next multiple of 32 of the overflow area, where the caller put it. */
+	expect_function("overaligned aggregate", overaligned_ir, "f", 2, overaligned_expected);
 }
 
 /* What the instruction table says about one opcode, from the operand forms of the target's description. */

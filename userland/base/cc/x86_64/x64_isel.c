@@ -3708,7 +3708,7 @@ x64_lower_va_overflow(
 
 	list_memory = cg_opd_mem(list, CG_REG_NONE, 1, 0, 8);
 
-	/* Takes the pointer to the next argument; an argument that needs more than 8-byte alignment starts on a 16-byte boundary. */
+	/* Takes the pointer to the next argument; one that needs more than 8-byte alignment starts at a multiple of its alignment, where the caller put it. */
 	pointer = x64_new_register(isel, X64_CLASS_GPR);
 	x64_emit2(isel, X64_MOV, cg_opd_reg(pointer, 8), x64_memory_at(&list_memory, 8, 8));
 	if (inst->type == IR_BLK) {
@@ -3720,8 +3720,8 @@ x64_lower_va_overflow(
 	}
 
 	if (align > 8) {
-		x64_emit2(isel, X64_ADD, cg_opd_reg(pointer, 8), cg_opd_imm(15, 8));
-		x64_emit2(isel, X64_AND, cg_opd_reg(pointer, 8), cg_opd_imm(-16, 8));
+		x64_emit2(isel, X64_ADD, cg_opd_reg(pointer, 8), cg_opd_imm((int64_t)align - 1, 8));
+		x64_emit2(isel, X64_AND, cg_opd_reg(pointer, 8), cg_opd_imm(-(int64_t)align, 8));
 	}
 
 	/* Reads the argument where the pointer is. */
