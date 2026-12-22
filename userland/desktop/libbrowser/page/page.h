@@ -711,6 +711,7 @@ struct page {
 	/* The view transition (transition.c): its state, whether there is one, and the counts that tell the layout it changed. */
 	struct layout_transition transition;
 	int transition_on;
+	/* Advanced whenever anything a layout reads of the view transition changes, before the next layout: a layout kept or reused across the same generation relies on it. */
 	uint32_t transition_generation;
 	uint32_t laid_out_transition;
 	/* Whether a view transition is active and its types (for :active-view-transition; the style engines are told). */
