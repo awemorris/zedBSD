@@ -540,8 +540,9 @@ text_faces_declared(
  * Opens a declared face on a font file's bytes; the face takes them from
  * data (which is left empty).  Returns ENOSPC (and the face fails) when the
  * system holds as many open web faces as it can, EINVAL for a face that is
- * open or failed, or the error of a file that does not open (the face stays
- * as it was, for the page to try another file).
+ * open or failed, ENOMEM, or the error of a file that does not open (the
+ * face stays as it was, for the page to try another file).  On any error
+ * data keeps the bytes, so that the page may open them again later.
  */
 int
 text_load_face(
@@ -551,6 +552,8 @@ text_load_face(
 {
 	struct text_face *face;
 	struct text_family *member;
+	struct truetype_face *opened;
+	struct text_bytes *bytes;
 	int index;
 	int error;
 
@@ -569,20 +572,23 @@ text_load_face(
 	index = TEXT_FACE_WEB + system->web_count;
 	face = &system->faces[index];
 
-	/* The face takes the bytes and opens its first face. */
-	face->bytes = calloc(1, sizeof(*face->bytes));
-	if (face->bytes == NULL)
-		return ENOMEM;
-	face->bytes->refs = 1U;
-	face->bytes->data = *data;
-	wb_buffer_init(data);
-	font_bytes_count(face->bytes);
-	error = truetype_open(face->bytes->data.data, face->bytes->data.length, 0, &face->face);
-	if (error != 0) {
-		text_bytes_release(face->bytes);
-		face->bytes = NULL;
+	/* The file's first face, opened while data still holds the bytes (moving them keeps where they are). */
+	error = truetype_open(data->data, data->length, 0, &opened);
+	if (error != 0)
 		return error;
+	bytes = calloc(1, sizeof(*bytes));
+	if (bytes == NULL) {
+		truetype_close(opened);
+		return ENOMEM;
 	}
+
+	/* The face takes the bytes. */
+	bytes->refs = 1U;
+	bytes->data = *data;
+	wb_buffer_init(data);
+	font_bytes_count(bytes);
+	face->bytes = bytes;
+	face->face = opened;
 
 	/* The face is open, and a character may now be drawn from it. */
 	face->open = 1;
