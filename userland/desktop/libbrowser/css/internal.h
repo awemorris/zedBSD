@@ -529,6 +529,8 @@ struct css_simple {
 	struct vm_string *exact;
 	struct vm_string *value;
 	int match;
+	/* An attribute selector's *|: the attribute may be in any namespace (otherwise only in none). */
+	int any_namespace;
 	int case_insensitive;
 	int case_sensitive;
 	int pseudo;

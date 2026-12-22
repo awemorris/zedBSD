@@ -2744,22 +2744,34 @@ parser_attribute(
 	struct token_range range;
 	const struct css_token *operator_token;
 	size_t index;
+	size_t first;
 	int insensitive;
 	int sensitive;
 
-	/* The name comes first. */
+	/*
+	 * The name comes first, after *| (any namespace) or | (no namespace, as without it) written next to it.  A prefix
+	 * (x|name) needs an @namespace this pass does not read, so x stays undeclared and the selector is invalid.
+	 */
 	range.tokens = tokens;
 	range.count = count;
 	range = parser_trim(range);
-	if (range.count == 0 || range.tokens[0].type != CSS_TOKEN_IDENT)
+	first = 0;
+	if (range.count >= 3 && range.tokens[0].type == CSS_TOKEN_DELIM && range.tokens[0].delim == '*' &&
+	    range.tokens[1].type == CSS_TOKEN_DELIM && range.tokens[1].delim == '|') {
+		simple->any_namespace = 1;
+		first = 2;
+	} else if (range.count >= 2 && range.tokens[0].type == CSS_TOKEN_DELIM && range.tokens[0].delim == '|') {
+		first = 1;
+	}
+	if (range.count <= first || range.tokens[first].type != CSS_TOKEN_IDENT)
 		return EINVAL;
 	simple->kind = CSS_SIMPLE_ATTRIBUTE;
 	simple->match = CSS_MATCH_EXISTS;
-	simple->name = parser_atom(heap, &range.tokens[0], 1);
-	simple->exact = parser_atom(heap, &range.tokens[0], 0);
+	simple->name = parser_atom(heap, &range.tokens[first], 1);
+	simple->exact = parser_atom(heap, &range.tokens[first], 0);
 	if (simple->name == NULL || simple->exact == NULL)
 		return ENOMEM;
-	index = 1;
+	index = first + 1U;
 	while (index < range.count && range.tokens[index].type == CSS_TOKEN_WHITESPACE)
 		index++;
 	if (index >= range.count)
