@@ -49,6 +49,7 @@ static int change_has_tag(const struct dom_node *node, enum dom_tag tag, unsigne
 static int change_svg_named(const struct dom_node *node);
 static int change_has_svg_id(const struct dom_node *node, unsigned depth);
 static int change_in_svg(const struct dom_node *node);
+static int change_is_inert(const struct dom_node *parent, const struct dom_node *child);
 static int change_has_svg(const struct dom_node *node, unsigned depth);
 static void change_clear_subtree(struct dom_node *root);
 
@@ -256,6 +257,13 @@ change_note(
 	/* A subtree that went out of the document: the style engine drops what it kept for it (past the limit too, so that it never keeps an element that left). */
 	if (kind == DOM_CHANGE_CHILDREN && child != NULL && child->parent == NULL && document->change_removed != NULL)
 		document->change_removed(document->change_scope_context, child);
+
+	/* A node with no box and no part in any selector going in or out: the document's generations above are all that change. */
+	if (kind == DOM_CHANGE_CHILDREN && child != NULL && change_is_inert(node, child)) {
+		if (child->parent == NULL)
+			change_clear_subtree(child);
+		return;
+	}
 
 	/* Too many changes of the tree to tell apart: everything is computed again. */
 	document->change_count++;
@@ -809,6 +817,30 @@ change_has_svg_id(
 			return 1;
 	}
 	return 0;
+}
+
+/*
+ * Tells whether a child going in or out of a parent changes neither a box nor
+ * a style: a comment, a processing instruction, or text with no data.  No box
+ * is made for them, :empty does not count them, and sibling selectors look at
+ * elements only.  Text of a shadow host is not one of them (it is assigned to
+ * a slot, which then shows no fallback), and nothing under an SVG element is
+ * (the picture of the markup is made when the boxes are).
+ */
+static int
+change_is_inert(
+	const struct dom_node *parent,
+	const struct dom_node *child)
+{
+	if (child->type == DOM_TEXT || child->type == DOM_CDATA_SECTION) {
+		if (((const struct dom_character_data *)child)->data.length != 0)
+			return 0;
+		if (child->type == DOM_TEXT && parent->type == DOM_ELEMENT && ((const struct dom_element *)parent)->shadow_root != NULL)
+			return 0;
+	} else if (child->type != DOM_COMMENT && child->type != DOM_PROCESSING_INSTRUCTION) {
+		return 0;
+	}
+	return !change_in_svg(parent);
 }
 
 /* Tells whether a node is, or is under, an SVG element; too deep a tree says yes. */
