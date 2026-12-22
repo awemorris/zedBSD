@@ -196,7 +196,9 @@ static const char *const stats_names[] = {
 	"layout.style.ahead.mispredicted",
 	"layout.style.ahead.unused",
 	"layout.style.ahead.unvisited",
-	"layout.style.ahead.failed"
+	"layout.style.ahead.failed",
+	"style.share.hit.count",
+	"style.share.miss.count"
 };
 
 _Static_assert(sizeof(stats_names) / sizeof(stats_names[0]) == WB_STAT_COUNT, "every counter has a name, in the order of enum wb_stat");
