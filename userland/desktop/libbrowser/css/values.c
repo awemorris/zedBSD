@@ -152,6 +152,7 @@ struct values_bg_layer {
 	struct css_value image;
 	struct css_value repeat;
 	struct css_value attachment;
+	struct css_value clip;
 	struct css_value x;
 	struct css_value y;
 	struct css_value width;
@@ -4786,6 +4787,8 @@ values_wide_keyword(
 		values_add(out, made, CSS_PROP_BACKGROUND_COLOR, value);
 		values_add(out, made, CSS_PROP_BACKGROUND_IMAGE, value);
 		values_add(out, made, CSS_PROP_BACKGROUND_REPEAT, value);
+		values_add(out, made, CSS_PROP_BACKGROUND_ATTACHMENT, value);
+		values_add(out, made, CSS_PROP_BACKGROUND_CLIP, value);
 		values_add(out, made, CSS_PROP_BACKGROUND_POSITION_X, value);
 		values_add(out, made, CSS_PROP_BACKGROUND_POSITION_Y, value);
 		values_add(out, made, CSS_PROP_BACKGROUND_SIZE_WIDTH, value);
@@ -4884,11 +4887,11 @@ values_wide_keyword(
 }
 
 /*
- * Parses the background shorthand: its color, image, repeat, position
- * and, after a slash, its size, in any order; what it leaves out takes
- * its initial value (transparent, none, repeat, 0% 0%, auto).  A comma
- * separates the layers: each layer has an image, repeat, attachment,
- * position and size, and the last one the color.
+ * Parses the background shorthand: its color, image, repeat, boxes,
+ * position and, after a slash, its size, in any order; what it leaves out
+ * takes its initial value (transparent, none, repeat, border-box, 0% 0%,
+ * auto).  A comma separates the layers: each layer has an image, repeat,
+ * attachment, clip, position and size, and the last one the color.
  */
 static int
 values_background(
@@ -4901,8 +4904,8 @@ values_background(
 	struct values_bg_layer layer;
 	struct values_bg_layer scratch;
 	struct values_bg_layer *target;
-	struct css_value_layers *lists[7];
-	struct css_value merged[7];
+	struct css_value_layers *lists[8];
+	struct css_value merged[8];
 	struct css_value color;
 	size_t next;
 	size_t start;
@@ -4923,6 +4926,7 @@ values_background(
 		values_add(out, made, CSS_PROP_BACKGROUND_IMAGE, &layer.image);
 		values_add(out, made, CSS_PROP_BACKGROUND_REPEAT, &layer.repeat);
 		values_add(out, made, CSS_PROP_BACKGROUND_ATTACHMENT, &layer.attachment);
+		values_add(out, made, CSS_PROP_BACKGROUND_CLIP, &layer.clip);
 		values_add(out, made, CSS_PROP_BACKGROUND_POSITION_X, &layer.x);
 		values_add(out, made, CSS_PROP_BACKGROUND_POSITION_Y, &layer.y);
 		values_add(out, made, CSS_PROP_BACKGROUND_SIZE_WIDTH, &layer.width);
@@ -4933,7 +4937,7 @@ values_background(
 	}
 
 	/* Several layers: a list for each longhand but the color, which only the last layer names. */
-	for (at = 0; at < 7U; at++) {
+	for (at = 0; at < 8U; at++) {
 		error = values_layers_value(parse, values_list_layers(tokens, count), &lists[at], &merged[at]);
 		if (error != 0)
 			return error;
@@ -4971,7 +4975,8 @@ values_background(
 			lists[4]->items[entry] = target->y;
 			lists[5]->items[entry] = target->width;
 			lists[6]->items[entry] = target->height;
-			for (at = 0; at < 7U; at++)
+			lists[7]->items[entry] = target->clip;
+			for (at = 0; at < 8U; at++)
 				lists[at]->count = entry + 1U;
 		}
 		entry++;
@@ -4982,6 +4987,7 @@ values_background(
 	values_add(out, made, CSS_PROP_BACKGROUND_IMAGE, &merged[0]);
 	values_add(out, made, CSS_PROP_BACKGROUND_REPEAT, &merged[1]);
 	values_add(out, made, CSS_PROP_BACKGROUND_ATTACHMENT, &merged[2]);
+	values_add(out, made, CSS_PROP_BACKGROUND_CLIP, &merged[7]);
 	values_add(out, made, CSS_PROP_BACKGROUND_POSITION_X, &merged[3]);
 	values_add(out, made, CSS_PROP_BACKGROUND_POSITION_Y, &merged[4]);
 	values_add(out, made, CSS_PROP_BACKGROUND_SIZE_WIDTH, &merged[5]);
@@ -4993,8 +4999,8 @@ values_background(
 
 /*
  * Reads one layer of the background shorthand: its image, repeat,
- * attachment, position and (after a slash) size, in any order, and its
- * color when it is the last layer (last is true).  What the layer leaves
+ * attachment, boxes, position and (after a slash) size, in any order, and
+ * its color when it is the last layer (last is true).  What the layer leaves
  * out takes its initial value.
  */
 static int
@@ -5030,6 +5036,10 @@ values_layer_of(
 	size_t rest;
 	int after_slash;
 	int attachment_seen;
+	int origin_seen;
+	int origin;
+	int clip_seen;
+	int is_text;
 	int color_seen;
 	int image_seen;
 	int is_url;
@@ -5053,12 +5063,17 @@ values_layer_of(
 	memset(&layer->attachment, 0, sizeof(layer->attachment));
 	layer->attachment.kind = CSS_VALUE_KEYWORD;
 	layer->attachment.keyword = CSS_BACKGROUND_SCROLL;
+	memset(&layer->clip, 0, sizeof(layer->clip));
+	layer->clip.kind = CSS_VALUE_KEYWORD;
 	position_count = 0;
 	position_end = 0;
 	size_count = 0;
 	repeat_count = 0;
 	after_slash = 0;
 	attachment_seen = 0;
+	origin_seen = 0;
+	origin = 0;
+	clip_seen = 0;
 	color_seen = 0;
 	image_seen = 0;
 
@@ -5143,6 +5158,29 @@ values_layer_of(
 			continue;
 		}
 
+		/*
+		 * A box: the first is the origin and, unless a second one follows,
+		 * the clip as well; text is a clip only.  The origin is not kept
+		 * (images are placed in the padding box).
+		 */
+		named = values_keyword(values_background_clip, &tokens[index], &keyword);
+		if (mask)
+			named = 0;
+		if (named) {
+			is_text = css_ident_equal(&tokens[index], "text");
+			if (!origin_seen && !is_text) {
+				origin_seen = 1;
+				origin = keyword;
+			} else {
+				if (clip_seen)
+					return EINVAL;
+				clip_seen = 1;
+				layer->clip.keyword = keyword;
+			}
+			index += rest;
+			continue;
+		}
+
 		/* The attachment controls whether positioning uses the box or the viewport. */
 		named = values_keyword(values_attachment, &tokens[index], &keyword);
 		if (mask)
@@ -5204,6 +5242,10 @@ values_layer_of(
 		color_seen = 1;
 		index += rest;
 	}
+
+	/* A single box is the clip too. */
+	if (origin_seen && !clip_seen)
+		layer->clip.keyword = origin;
 
 	/* The repeat, the position and the size from their parts. */
 	error = values_repeat_parts(repeats, repeat_count, &layer->repeat);
