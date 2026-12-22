@@ -601,6 +601,8 @@ struct page {
 	uint32_t painted_focus;
 	/* The media (media.c): struct page_media *, the pictures that came, and their count when painted. */
 	struct wb_vector media;
+	/* The number the last MediaSource was given (media-mse.c): numbers go up and are not used again. */
+	uint32_t media_next_source;
 	uint32_t media_generation;
 	uint32_t painted_media;
 	/* The canvases drawn on since the page was laid out (a count), and the count when the display list was last made. */
