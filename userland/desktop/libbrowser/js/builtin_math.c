@@ -47,6 +47,7 @@ static int math_apply_unary(struct vm_realm *realm, vm_value this_value, const v
 static int math_round(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int math_sign(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int math_fround(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int math_f16round(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int math_clz32(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int math_imul(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int math_atan2(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -146,6 +147,8 @@ js_builtin_install_math(
 		error = js_builtin_method(realm, math, "clz32", 1, math_clz32);
 	if (error == 0)
 		error = js_builtin_method(realm, math, "fround", 1, math_fround);
+	if (error == 0)
+		error = js_builtin_method(realm, math, "f16round", 1, math_f16round);
 	if (error == 0)
 		error = js_builtin_method(realm, math, "hypot", 2, math_hypot);
 	if (error == 0)
@@ -296,6 +299,30 @@ math_fround(
 
 	/* Succeeded: the rounded number. */
 	*result = vm_value_number((double)single);
+	return 0;
+}
+
+/* Math.f16round(x): x rounded to the nearest IEEE 754 binary16 value. */
+static int
+math_f16round(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	double number;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The number, rounded to a half and back. */
+	status = math_number(realm, args, count, 0, &number);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the rounded number. */
+	*result = vm_value_number(js_half_to_double(js_double_to_half(number)));
 	return 0;
 }
 

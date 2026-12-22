@@ -34,7 +34,9 @@ static const char *const symbol_names[VM_SYMBOLS] = {
     "split",
     "toPrimitive",
     "toStringTag",
-    "unscopables"};
+    "unscopables",
+    "dispose",
+    "asyncDispose"};
 
 static int symbol_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int symbol_for(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
