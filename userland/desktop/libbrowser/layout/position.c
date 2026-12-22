@@ -878,7 +878,7 @@ layout_content_width(
 	 */
 	if (box->replaced && box->style->width.unit == CSS_UNIT_PERCENT) {
 		if (box->image != NULL)
-			return (layout_unit)box->image->width * LAYOUT_UNIT;
+			return layout_from_px((float)img_natural_width(box->image) * box->style->zoom_eff);
 		return box->natural_width;
 	}
 

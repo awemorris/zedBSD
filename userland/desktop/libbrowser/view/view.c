@@ -301,6 +301,8 @@ struct browser_view {
 	layout_unit overscroll_y;
 	unsigned width;
 	unsigned height;
+	/* The device pixels in a CSS pixel (1 at first). */
+	double device_scale;
 	int resized;
 	int dark;
 	/* The screen's size in CSS pixels the program told (0 and 0: not known). */
@@ -716,6 +718,7 @@ browser_view_create(
 	made->stack_base = options->stack_base;
 	made->width = options->width;
 	made->height = options->height;
+	made->device_scale = 1.0;
 	made->fetch = options->fetch;
 	made->press_button = -1;
 	made->has_focus = 1;
@@ -1218,6 +1221,20 @@ browser_view_resize(
 	unsigned width,
 	unsigned height)
 {
+	return browser_view_resize_scaled(view, width, height, 0.0);
+}
+
+/*
+ * Gives the view a new size and the device pixels in a CSS pixel (0: the one it has): the page is laid out
+ * at it again.
+ */
+int
+browser_view_resize_scaled(
+	struct browser_view *view,
+	unsigned width,
+	unsigned height,
+	double scale)
+{
 	int windowed;
 	int error;
 
@@ -1225,19 +1242,25 @@ browser_view_resize(
 	error = view_dimensions(width, height);
 	if (error != 0)
 		return error;
+	if (scale != 0.0 && !(scale >= 0.25 && scale <= 8.0))
+		return EINVAL;
 
-	/* A view of its own threads: the program's thread only queues the size. */
+	/* A view of its own threads: the program's thread only queues the size (and the scale, resolved on the view's thread). */
 	windowed = view_front_window(view);
 	if (windowed) {
-		error = view_front_resize(view, width, height);
+		error = view_front_resize(view, width, height, scale);
 		return error;
 	}
 
 	/* The size, and the page's scripts see it. */
+	if (scale == 0.0)
+		scale = view->device_scale;
 	view->width = width;
 	view->height = height;
+	view->device_scale = scale;
 	if (view->page == NULL)
 		return 0;
+	page_set_device_scale(view->page, scale);
 	page_set_viewport(view->page, (int)width, (int)height);
 
 	/* The page is laid out at the new size when it is drawn next. */
@@ -5748,6 +5771,7 @@ view_make_page(
 	}
 
 	/* Its scripts see the view's size and its fonts, write their console through the view, and count time from now. */
+	page_set_device_scale(made, view->device_scale);
 	page_set_viewport(made, (int)view->width, (int)view->height);
 	page_set_color_scheme(made, view->dark);
 	page_set_screen(made, (int)view->screen_width, (int)view->screen_height);

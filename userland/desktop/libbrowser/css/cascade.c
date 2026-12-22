@@ -2559,6 +2559,16 @@ cascade_compute(
 	}
 	engine->zoom_eff = (parent != NULL ? parent->zoom_eff : engine->base_zoom) * engine->zoom_rel;
 	style->zoom_eff = engine->zoom_eff;
+
+	/* The initial medium widths of the borders and the outline are lengths too: they scale with the zoom. */
+	if (style->zoom_eff != 1.0f) {
+		for (side = 0; side < 4; side++) {
+			style->border_width[side] = 3.0f * style->zoom_eff;
+			style->border_width_cascaded[side] = style->border_width[side];
+		}
+		style->outline_width = 3.0f * style->zoom_eff;
+		style->outline_width_cascaded = style->outline_width;
+	}
 	if ((engine->zoom_rel != 1.0f || engine->base_zoom != 1.0f) && parent == NULL)
 		style->font_size *= engine->zoom_rel * engine->base_zoom;
 	if (engine->zoom_rel != 1.0f && parent != NULL) {
@@ -5923,10 +5933,10 @@ cascade_calc(
 				calc->sums[index].em * font_size +
 				calc->sums[index].ex * font_size * 0.5f +
 				calc->sums[index].rem * engine->root_font_size / engine->root_zoom * engine->zoom_eff +
-				calc->sums[index].vw * engine->viewport_width / 100.0f +
+				(calc->sums[index].vw * engine->viewport_width / 100.0f +
 				calc->sums[index].vh * engine->viewport_height / 100.0f +
 				calc->sums[index].vmin * vmin / 100.0f +
-				calc->sums[index].vmax * vmax / 100.0f;
+				calc->sums[index].vmax * vmax / 100.0f) * engine->zoom_eff;
 
 		/* Resolves container-relative terms only when the expression needs them. */
 		if (calc->sums[index].cqw != 0 || calc->sums[index].cqh != 0) {
@@ -5969,7 +5979,7 @@ cascade_calc(
 	if (any_percent) {
 		/* Resolves each nonlinear argument using the existing viewport approximation. */
 		for (index = 0; index < calc->count; index++)
-			values[index] += percents[index] * engine->viewport_width / 100.0f;
+			values[index] += percents[index] * engine->viewport_width * engine->base_zoom / 100.0f;
 	}
 
 	/* min() takes the least, max() the greatest. */
@@ -6026,8 +6036,8 @@ cascade_container(
 	int error;
 
 	/* The viewport's size, unless a container says otherwise. */
-	*width = engine->viewport_width;
-	*height = engine->viewport_height;
+	*width = engine->viewport_width * engine->zoom_eff;
+	*height = engine->viewport_height * engine->zoom_eff;
 	if (engine->current == NULL || engine->style_capacity == 0)
 		return;
 
@@ -6084,6 +6094,7 @@ cascade_container_holds(
 	struct css_media_env env;
 	float width;
 	float height;
+	float zoom;
 	int missed;
 
 	if (engine->current == NULL || engine->style_capacity == 0)
@@ -6100,10 +6111,11 @@ cascade_container_holds(
 			return 0;
 		if (cached->style->container_type != CSS_CONTAINER_SIZE)
 			height = -1.0f;
-		env.width = width;
-		env.height = height;
+		zoom = cached->style->zoom_eff > 0.0f ? cached->style->zoom_eff : 1.0f;
+		env.width = width / zoom;
+		env.height = height >= 0.0f ? height / zoom : height;
 		env.dark = engine->dark;
-		env.resolution = 1.0f;
+		env.resolution = engine->base_zoom;
 		env.device_width = 0.0f;
 		env.device_height = 0.0f;
 		env.scripting = engine->scripting;
@@ -6128,7 +6140,7 @@ cascade_calc_pixels(
 	/* The calculation, then its percentage in pixels. */
 	length = cascade_calc(engine, calc, font_size);
 	if (length.unit == CSS_UNIT_PERCENT)
-		return length.value * engine->viewport_width / 100.0f + length.offset;
+		return length.value * engine->viewport_width * engine->base_zoom / 100.0f + length.offset;
 
 	/* The pixels. */
 	return length.value;
@@ -10117,6 +10129,12 @@ cascade_apply(
 		if (property == CSS_PROP_FONT_SIZE)
 			style->font_size *= engine->zoom_eff;
 
+		/* The initial medium widths of the borders and the outline are lengths in the element's zoom too. */
+		if (property >= CSS_PROP_BORDER_TOP_WIDTH && property <= CSS_PROP_BORDER_LEFT_WIDTH)
+			style->border_width[property - CSS_PROP_BORDER_TOP_WIDTH] = 3.0f * engine->zoom_eff;
+		if (property == CSS_PROP_OUTLINE_WIDTH)
+			style->outline_width = 3.0f * engine->zoom_eff;
+
 		/* The initial family is the UA's default, the serif generic. */
 		if (property == CSS_PROP_FONT_FAMILY) {
 			style->families[0] = engine->atom_serif;
@@ -10380,7 +10398,7 @@ cascade_apply(
 		break;
 	case CSS_PROP_FONT_SIZE:
 		/* The root measures against the default size, on the keyword scale. */
-		parent_size = CASCADE_DEFAULT_FONT_SIZE;
+		parent_size = CASCADE_DEFAULT_FONT_SIZE * engine->base_zoom;
 		parent_keyword = 1;
 		if (parent != NULL) {
 			parent_size = parent->font_size;
@@ -14112,14 +14130,14 @@ cascade_length(
 		length.value = value->number * (engine->root_vertical ? engine->viewport_width : engine->viewport_height) / 100.0f * engine->zoom_eff;
 		break;
 	case CSS_DUNIT_VMIN:
-		length.value = value->number * engine->viewport_width / 100.0f;
+		length.value = value->number * engine->viewport_width / 100.0f * engine->zoom_eff;
 		if (engine->viewport_height < engine->viewport_width)
-			length.value = value->number * engine->viewport_height / 100.0f;
+			length.value = value->number * engine->viewport_height / 100.0f * engine->zoom_eff;
 		break;
 	case CSS_DUNIT_VMAX:
-		length.value = value->number * engine->viewport_width / 100.0f;
+		length.value = value->number * engine->viewport_width / 100.0f * engine->zoom_eff;
 		if (engine->viewport_height > engine->viewport_width)
-			length.value = value->number * engine->viewport_height / 100.0f;
+			length.value = value->number * engine->viewport_height / 100.0f * engine->zoom_eff;
 		break;
 	default:
 		break;

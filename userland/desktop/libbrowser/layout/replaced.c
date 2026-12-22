@@ -79,8 +79,8 @@ layout_replaced_size(
 	/* A <video> without a picture yet has HTML's default object size (ws121-p004). */
 	video = replaced_is_video(box);
 	if (box->image == NULL && video) {
-		natural_width = (layout_unit)REPLACED_VIDEO_WIDTH * LAYOUT_UNIT;
-		natural_height = (layout_unit)REPLACED_VIDEO_HEIGHT * LAYOUT_UNIT;
+		natural_width = layout_from_px((float)REPLACED_VIDEO_WIDTH * box->style->zoom_eff);
+		natural_height = layout_from_px((float)REPLACED_VIDEO_HEIGHT * box->style->zoom_eff);
 	}
 
 	/* A <canvas>'s natural size is its width and height attributes' (300 by 150 when absent), and gives the ratio. */
@@ -183,7 +183,7 @@ layout_replaced_size(
 		if (ratio_override) {
 			/* The natural height (or the default one) stays and the width follows it; an explicit ratio with a bare image keeps the image's width instead. */
 			if (natural_height <= 0)
-				height = 150 * LAYOUT_UNIT;
+				height = layout_from_px(150.0f * box->style->zoom_eff);
 			width = (layout_unit)((float)(height + frame_y) * box->style->aspect_ratio) - frame_x;
 			if (box->image != NULL && !box->style->aspect_auto && frame_x == 0 && frame_y == 0) {
 				width = natural_width;

@@ -633,6 +633,8 @@ struct page {
 	const struct text_font_companions *font_companions;
 	int viewport_width;
 	int viewport_height;
+	/* The device pixels in a CSS pixel the document is shown in (1: a CSS pixel is a pixel); the viewport above is in device pixels. */
+	double device_scale;
 	/* The screen's size in CSS pixels (0 and 0 while not known). */
 	int screen_width;
 	int screen_height;
@@ -1010,6 +1012,8 @@ int page_net_result(const struct net_request *request, const unsigned char **byt
 const char *page_net_reason(const struct net_request *request);
 int page_load_images(struct page *page);
 void page_set_viewport(struct page *page, int width, int height);
+/* Tells the page the device pixels in a CSS pixel (its lengths are laid out in them, its scripts see the viewport divided by it). */
+void page_set_device_scale(struct page *page, double scale);
 void page_set_color_scheme(struct page *page, int dark);
 /* Tells the page the screen's size in CSS pixels (0 and 0 when not known): its device-width media queries and its scripts' screen see it. */
 void page_set_screen(struct page *page, int width, int height);

@@ -23,6 +23,7 @@
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -119,6 +120,7 @@ struct page_style_pass {
 static void page_choose_young(struct vm_heap *heap);
 static int page_gather_styles(struct page *page);
 static int page_layout_run(struct page *page, int width, int height);
+static void page_viewport_publish(struct page *page, int width, int height);
 static int page_layout_work(void *argument);
 static int page_restyle_work(void *argument);
 static void page_touch_actions_scan(struct page *page);
@@ -218,6 +220,7 @@ page_create(
 	created = calloc(1, sizeof(*created));
 	if (created == NULL)
 		return ENOMEM;
+	created->device_scale = 1.0;
 	error = vm_heap_create(&created->heap, PAGE_HEAP_LIMIT);
 	if (error != 0) {
 		free(created);
@@ -1055,10 +1058,48 @@ page_set_viewport(
 	int width,
 	int height)
 {
-	/* The size a script's question lays the page out at, and the window object's. */
+	page_viewport_publish(page, width, height);
+}
+
+/*
+ * Tells the page and its scripts the viewport, in device pixels: the size a script's question lays the page out at,
+ * and the window object's, which is the size in CSS pixels (the exact one is not rounded).
+ */
+static void
+page_viewport_publish(
+	struct page *page,
+	int width,
+	int height)
+{
+	double scale;
+
+	scale = page->device_scale > 0.0 ? page->device_scale : 1.0;
 	page->viewport_width = width;
 	page->viewport_height = height;
-	bind_window_set_viewport(page->window, width, height);
+	bind_window_set_viewport_exact(page->window, (int)lround((double)width / scale), (int)lround((double)height / scale),
+	    (double)width / scale, (double)height / scale);
+}
+
+/*
+ * Tells the page the device pixels in a CSS pixel: the engines made already are under it, the window object's
+ * devicePixelRatio and viewport follow it.
+ */
+void
+page_set_device_scale(
+	struct page *page,
+	double scale)
+{
+	if (!(scale > 0.0))
+		scale = 1.0;
+	if (scale == page->device_scale)
+		return;
+	page->device_scale = scale;
+	if (page->css != NULL)
+		css_engine_set_base_zoom(page->css, (float)scale);
+	if (page->query_css != NULL)
+		css_engine_set_base_zoom(page->query_css, (float)scale);
+	bind_window_set_device_scale(page->window, scale);
+	page_viewport_publish(page, page->viewport_width, page->viewport_height);
 }
 
 /*
@@ -1483,9 +1524,7 @@ page_layout_run(
 		goto cleanup;
 
 	/* The window's size for the scripts, and the size their questions lay the page out at. */
-	page->viewport_width = width;
-	page->viewport_height = height;
-	bind_window_set_viewport(page->window, width, height);
+	page_viewport_publish(page, width, height);
 
 	/* The images the document names, fetched and decoded when they are new. */
 	error = page_load_images(page);
@@ -2161,6 +2200,7 @@ page_engine_fresh(
 		css_engine_set_view_transition(page->css, page->vt_active, page->vt_types, page->vt_type_count);
 		css_engine_set_color_scheme(page->css, page->dark);
 		css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
+		css_engine_set_base_zoom(page->css, (float)page->device_scale);
 		css_engine_set_container_lookup(page->css, page_container_size, page);
 		css_engine_set_element_url_resolver(page->css, page_style_url, page);
 		css_engine_set_motions(page->css, page->motions);
@@ -4553,6 +4593,7 @@ page_gather_styles(
 	css_engine_set_view_transition(page->css, page->vt_active, page->vt_types, page->vt_type_count);
 	css_engine_set_color_scheme(page->css, page->dark);
 	css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
+	css_engine_set_base_zoom(page->css, (float)page->device_scale);
 	css_engine_set_restyling(page->css, page_style_restyling, page);
 	css_engine_set_previous(page->css, page->retired_css);
 	css_engine_set_element_url_resolver(page->css, page_style_url, page);

@@ -5924,8 +5924,12 @@ list_image_fit(
 	}
 
 	/* The size the fit gives the image: none keeps it, contain fits inside, cover covers, scale-down is the smaller of none and contain. */
-	image_width = (layout_unit)box->image->width * LAYOUT_UNIT;
-	image_height = (layout_unit)box->image->height * LAYOUT_UNIT;
+	image_width = layout_from_px((float)img_natural_width(box->image) * box->style->zoom_eff);
+	image_height = layout_from_px((float)img_natural_height(box->image) * box->style->zoom_eff);
+	if (image_width <= 0 || image_height <= 0) {
+		list_image_item(walk, box, box->image, x, y, box->width, box->height);
+		return;
+	}
 	scale = (float)box->width / (float)image_width;
 	scale_height = (float)box->height / (float)image_height;
 	if (fit == CSS_OBJECT_FIT_COVER) {
