@@ -100,6 +100,8 @@ struct geometry_rect_member {
 static int geometry_measure(struct vm_realm *realm, vm_value this_value, int part, vm_value *result);
 static int geometry_element_this(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
 static int geometry_box(struct bind_window *window, struct dom_element *element, struct bind_box *box);
+static int geometry_line_rects(struct bind_window *window, struct dom_element *element, struct bind_rect *local, size_t room, struct bind_rect **parts, size_t *lines);
+static void geometry_rects_union(const struct bind_rect *parts, size_t lines, struct bind_rect *rect);
 static int geometry_target(struct bind_window *window, struct dom_element *anchor, const double *part, struct bind_box *box);
 static void geometry_reveal(struct bind_window *window, struct dom_element *element, int block_align, int inline_align);
 static void geometry_element_scroll(struct bind_window *window, struct dom_element *element, double x, int given_x, double y, int given_y);
@@ -254,8 +256,9 @@ bind_geometry_install(
 }
 
 /*
- * Reports the rectangle an element takes in the viewport, the union of
- * its boxes' border boxes (getBoundingClientRect).
+ * Reports the rectangle an element takes in the viewport
+ * (getBoundingClientRect): the union of the rectangles getClientRects lists
+ * for an inline element, else its box's border box.
  */
 int
 bind_get_bounding_client_rect(
@@ -268,8 +271,12 @@ bind_get_bounding_client_rect(
 	struct bind_window *window;
 	struct dom_element *element;
 	struct bind_box box;
+	struct bind_rect local[64];
+	struct bind_rect *parts;
+	struct bind_rect rect;
 	double scroll_x;
 	double scroll_y;
+	size_t lines;
 	int found;
 	int status;
 
@@ -286,11 +293,22 @@ bind_get_bounding_client_rect(
 	/* The viewport's rectangle: the scroll taken off, unless there is no box, which is all zero. */
 	scroll_x = 0.0;
 	scroll_y = 0.0;
-	if (found)
+	rect = box.drawn;
+	if (found) {
 		geometry_scroll(window, &scroll_x, &scroll_y);
 
+		/* An inline element's rectangle is the union of those it lists, one for each line or piece. */
+		status = geometry_line_rects(window, element, local, sizeof(local) / sizeof(local[0]), &parts, &lines);
+		if (status != 0)
+			return status;
+		if (lines > 0U)
+			geometry_rects_union(parts, lines, &rect);
+		if (parts != local)
+			free(parts);
+	}
+
 	/* Succeeded: the rectangle where it is painted. */
-	status = geometry_rect_create(window, box.drawn.x - scroll_x, box.drawn.y - scroll_y, box.drawn.width, box.drawn.height, result);
+	status = geometry_rect_create(window, rect.x - scroll_x, rect.y - scroll_y, rect.width, rect.height, result);
 	if (status != 0)
 		return status;
 	return 0;
@@ -372,6 +390,90 @@ geometry_rect_list_end(
 }
 
 /*
+ * Asks the host for the rectangles an inline element lists, in pixels of the
+ * page: into local when room is enough, else asked once more into an array
+ * made with room for them all (up to GEOMETRY_RECTS_MAX), which the caller
+ * frees when *parts is not local.  *lines is 0 for an element whose one box
+ * is its rectangle.
+ */
+static int
+geometry_line_rects(
+	struct bind_window *window,
+	struct dom_element *element,
+	struct bind_rect *local,
+	size_t room,
+	struct bind_rect **parts,
+	size_t *lines)
+{
+	struct bind_rect *made;
+	size_t capacity;
+
+	/* The first room of them, and how many there are. */
+	*parts = local;
+	*lines = 0;
+	if (window->host.node_rects == NULL ||
+	    !window->host.node_rects(window->host.context, &element->node, local, room, lines)) {
+		*lines = 0;
+		return 0;
+	}
+	if (*lines <= room)
+		return 0;
+
+	/* More than the room: asked again with room for them all. */
+	capacity = *lines < GEOMETRY_RECTS_MAX ? *lines : GEOMETRY_RECTS_MAX;
+	made = malloc(capacity * sizeof(*made));
+	if (made == NULL) {
+		*lines = 0;
+		return ENOMEM;
+	}
+	*parts = made;
+	*lines = 0;
+	if (!window->host.node_rects(window->host.context, &element->node, made, capacity, lines))
+		*lines = 0;
+	if (*lines > capacity)
+		*lines = capacity;
+
+	/* Succeeded: the rectangles. */
+	return 0;
+}
+
+/*
+ * Unites rectangles into the one around them: an empty one (no width or no
+ * height) counts only while every one before it is empty too, so the last of
+ * them stands when all are empty.
+ */
+static void
+geometry_rects_union(
+	const struct bind_rect *parts,
+	size_t lines,
+	struct bind_rect *rect)
+{
+	double right;
+	double bottom;
+	size_t index;
+
+	/* The first, then each of the rest. */
+	*rect = parts[0];
+	for (index = 1; index < lines; index++) {
+		/* An empty union takes the next one whole; an empty one adds nothing to a union that is not. */
+		if (rect->width <= 0.0 || rect->height <= 0.0) {
+			*rect = parts[index];
+			continue;
+		}
+		if (parts[index].width <= 0.0 || parts[index].height <= 0.0)
+			continue;
+
+		/* The far edges, then the near edges and the size between them. */
+		right = fmax(rect->x + rect->width, parts[index].x + parts[index].width);
+		bottom = fmax(rect->y + rect->height, parts[index].y + parts[index].height);
+		rect->x = fmin(rect->x, parts[index].x);
+		rect->y = fmin(rect->y, parts[index].y);
+		rect->width = right - rect->x;
+		rect->height = bottom - rect->y;
+	}
+}
+
+/*
  * Lists the rectangles of an element's boxes in the viewport
  * (getClientRects): those the page lists for an inline element (one for
  * each line, or for each piece of its content when it has no box of its
@@ -394,7 +496,6 @@ bind_get_client_rects(
 	vm_value rect;
 	double scroll_x;
 	double scroll_y;
-	size_t capacity;
 	size_t lines;
 	size_t index;
 	int found;
@@ -414,24 +515,11 @@ bind_get_client_rects(
 	if (!found)
 		return bind_rect_list_create(realm, NULL, 0U, result);
 
-	/* An inline element lists one rectangle for each line it is on: asked once more, with room for them all, when there are more than the room. */
+	/* An inline element lists one rectangle for each line it is on. */
 	geometry_scroll(window, &scroll_x, &scroll_y);
-	parts = local;
-	capacity = sizeof(local) / sizeof(local[0]);
-	lines = 0;
-	if (window->host.node_rects != NULL &&
-	    window->host.node_rects(window->host.context, &element->node, parts, capacity, &lines) &&
-	    lines > capacity) {
-		capacity = lines < GEOMETRY_RECTS_MAX ? lines : GEOMETRY_RECTS_MAX;
-		parts = malloc(capacity * sizeof(*parts));
-		if (parts == NULL)
-			return ENOMEM;
-		lines = 0;
-		if (!window->host.node_rects(window->host.context, &element->node, parts, capacity, &lines))
-			lines = 0;
-	}
-	if (lines > capacity)
-		lines = capacity;
+	status = geometry_line_rects(window, element, local, sizeof(local) / sizeof(local[0]), &parts, &lines);
+	if (status != 0)
+		return status;
 
 	/* Each rectangle goes into the list as it is made, which keeps it for the collector. */
 	if (lines > 0U) {
