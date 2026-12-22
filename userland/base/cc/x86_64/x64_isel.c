@@ -1379,6 +1379,11 @@ x64_lower_inst(
 		x64_emit2(isel, X64_MOV, cg_opd_reg(isel->vreg_map[inst->result], 8), cg_opd_reg(X64_RBP, 8));
 		break;
 
+	case IR_RETADDR:
+		/* The call pushed the return address just above the saved rbp. */
+		x64_emit2(isel, X64_MOV, cg_opd_reg(isel->vreg_map[inst->result], 8), cg_opd_mem(X64_RBP, CG_REG_NONE, 1, 8, 8));
+		break;
+
 	case IR_ATOMIC_LOAD:
 		x64_lower_atomic_load(isel, inst);
 		break;

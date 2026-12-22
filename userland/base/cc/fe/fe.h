@@ -178,6 +178,7 @@ enum fe_keyword {
 	FE_KW_VA_LIST,		/* __builtin_va_list */
 	FE_KW_VA_START, FE_KW_VA_ARG, FE_KW_VA_END, FE_KW_VA_COPY,
 	FE_KW_OFFSETOF,		/* __builtin_offsetof */
+	FE_KW_TYPES_COMPATIBLE_P,	/* __builtin_types_compatible_p(type, type): the int constant 1 or 0 */
 	FE_KW_ASM,		/* __asm__, __asm: file-scope asm and the asm label of a declaration (the plain spelling asm stays an identifier, because the front end has no GNU dialect) */
 	/* C99 and C11 keywords: recognized only when options->standard selects them */
 	FE_KW_COMPLEX,		/* _Complex (C99) */
@@ -1142,7 +1143,7 @@ enum fe_builtin {
 	FE_BUILTIN_EXPECT,	/* __builtin_expect(e, c): value of e */
 	FE_BUILTIN_CONSTANT_P,	/* __builtin_constant_p(e): folded by sema to the int 1 when e is a constant, else 0; e is never evaluated */
 	/* GNU stack and arithmetic builtins */
-	FE_BUILTIN_FRAME_ADDRESS, FE_BUILTIN_UNWIND_INIT, FE_BUILTIN_CLEAR_CACHE,
+	FE_BUILTIN_FRAME_ADDRESS, FE_BUILTIN_RETURN_ADDRESS, FE_BUILTIN_UNWIND_INIT, FE_BUILTIN_CLEAR_CACHE,
 	FE_BUILTIN_ADD_OVERFLOW, FE_BUILTIN_SUB_OVERFLOW, FE_BUILTIN_MUL_OVERFLOW,
 	/* C11 atomics for <stdatomic.h> */
 	FE_BUILTIN_ATOMIC_LOAD, FE_BUILTIN_ATOMIC_STORE, FE_BUILTIN_ATOMIC_EXCHANGE,
@@ -1182,6 +1183,18 @@ enum fe_builtin {
 	FE_BUILTIN_OBJECT_SIZE, FE_BUILTIN_DYNAMIC_OBJECT_SIZE,
 	/* __builtin_cpu_init(): type void, no code; __builtin_cpu_supports("f") and __builtin_cpu_is("c"): folded by sema to the int 0 */
 	FE_BUILTIN_CPU_INIT, FE_BUILTIN_CPU_SUPPORTS, FE_BUILTIN_CPU_IS,
+	/* __builtin_ plus the name of a function of <math.h> (and its f and l forms): a call of that function; call->name says which */
+	FE_BUILTIN_LIBM,
+	/* The classification macros of <math.h>, as inline operations of the IR on the bits and the value of the argument */
+	FE_BUILTIN_ISNAN, FE_BUILTIN_ISINF, FE_BUILTIN_ISFINITE, FE_BUILTIN_ISNORMAL,
+	FE_BUILTIN_SIGNBIT, FE_BUILTIN_SIGNBITF, FE_BUILTIN_SIGNBITL, FE_BUILTIN_ISINF_SIGN, FE_BUILTIN_FPCLASSIFY,
+	FE_BUILTIN_ISGREATER, FE_BUILTIN_ISGREATEREQUAL, FE_BUILTIN_ISLESS, FE_BUILTIN_ISLESSEQUAL,
+	FE_BUILTIN_ISLESSGREATER, FE_BUILTIN_ISUNORDERED,
+	/* fabs and copysign: the sign bit is cleared or copied in memory */
+	FE_BUILTIN_FABS, FE_BUILTIN_FABSF, FE_BUILTIN_FABSL,
+	FE_BUILTIN_COPYSIGN, FE_BUILTIN_COPYSIGNF, FE_BUILTIN_COPYSIGNL,
+	/* __builtin_choose_expr(c, a, b): the one of a and b that the integer constant c selects; the other is not typed */
+	FE_BUILTIN_CHOOSE_EXPR,
 	FE_BUILTIN_COUNT
 };
 
@@ -1855,6 +1868,12 @@ enum fe_builtin fe_builtin_lookup(struct fe_ctx *ctx, const char *name);
 const char *fe_builtin_table_name(size_t index);
 
 /*
+ * The base name (without __builtin_ and without an f or l suffix) of the
+ * index-th function of <math.h> that a builtin calls, or NULL past the last one.
+ */
+const char *fe_builtin_libm_name(size_t index);
+
+/*
  * The name of the index-th attribute of the table that __attribute__ reads,
  * or NULL past the last one; *supported is 0 for an attribute that is an
  * error to use.
@@ -2118,6 +2137,11 @@ int fe_irgen_expr(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_va
  * Loads lvalues: SCALAR, or ADDRESS for aggregates.
  */
 int fe_irgen_rvalue(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
+
+/*
+ * Emits a floating constant of a floating type and returns its register.
+ */
+struct ir_operand fe_irgen_float_constant(struct fe_irgen *gen, const struct fe_type *type, const struct zc_fp *value);
 
 /*
  * Branches on a scalar.

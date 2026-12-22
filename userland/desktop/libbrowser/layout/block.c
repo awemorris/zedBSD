@@ -138,6 +138,9 @@ layout_block(
 		layout_auto_margins(box, containing_width);
 		box->collapsed_top = box->margin[CSS_TOP];
 		box->collapsed_bottom = box->margin[CSS_BOTTOM];
+
+		/* Recorded too: a later tree may take the box (and the picture it shows) while nothing changed under its element, and size it again. */
+		layout_reuse_record(tree, box, containing_width, block_owns_context(box));
 		return 0;
 	}
 

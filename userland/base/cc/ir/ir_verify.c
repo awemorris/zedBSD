@@ -590,7 +590,8 @@ verify_inst(
 		break;
 
 	case IR_FRAMEADDR:
-		/* V7: the frame pointer is a pointer-typed register. */
+	case IR_RETADDR:
+		/* V7: the frame pointer and the return address are pointer-typed registers. */
 		problems += verify_result(func, inst, pointer, diag);
 		break;
 

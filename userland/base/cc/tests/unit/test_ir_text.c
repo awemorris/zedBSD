@@ -532,6 +532,7 @@ test_frame_roundtrip(void)
 		"func $f global saves_all () -> i64 {\n"
 		"b0:\n"
 		"  v1 = frameaddr\n"
+		"  v2 = retaddr\n"
 		"  ret v1\n"
 		"}\n"
 		"func $g global () -> void {\n"
@@ -555,6 +556,7 @@ test_frame_roundtrip(void)
 
 	CHECK(strstr((const char *)first.data, "saves_all") != NULL);
 	CHECK(strstr((const char *)first.data, "v1 = frameaddr") != NULL);
+	CHECK(strstr((const char *)first.data, "v2 = retaddr") != NULL);
 
 	/* Only the function that asked has it. */
 	CHECK(strstr(strstr((const char *)first.data, "func $g"), "saves_all") == NULL);

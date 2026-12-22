@@ -711,7 +711,11 @@ layout_reuse_take(
 	    ((const struct dom_element *)element->node.parent)->ns == DOM_NS_SVG)
 		return NULL;
 
-	/* The element's one box in the previous tree, a block that was laid out and lays out again from what it is given alone (plain, or sealed in a viewport of the same size), without an animation. */
+	/*
+	 * The element's one box in the previous tree, a block that was laid out and lays out again from what it is given alone (plain, or
+	 * sealed in a viewport of the same size), without an animation.  A replaced block too (an image, an svg's picture): the picture
+	 * stands while nothing marks its element, and the box is sized again (it keeps no layout of its own, as a block does).
+	 */
 	entry = reuse_find(tree->reuse, &element->node);
 	if (entry == NULL || entry->ambiguous)
 		return NULL;
@@ -722,7 +726,7 @@ layout_reuse_take(
 	/* An inline box cut around blocks with parts before or after them: taken, its parts would not be made again. */
 	if (layout_inline_split(box) && (box->split_lead != NULL || box->split_tail != NULL))
 		return NULL;
-	if (!box->reuse_recorded || !(box->reuse_plain || (reuse_whole(box) && tree->reuse_sealed_ok)) || box->kind != LAYOUT_BLOCK || box->out_of_flow || box->replaced)
+	if (!box->reuse_recorded || !(box->reuse_plain || (reuse_whole(box) && tree->reuse_sealed_ok)) || box->kind != LAYOUT_BLOCK || box->out_of_flow)
 		return NULL;
 	if (css_style_animates(box->style))
 		return NULL;

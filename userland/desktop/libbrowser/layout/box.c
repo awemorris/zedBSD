@@ -824,7 +824,10 @@ layout_paints_effect(
  * z-index: an opacity under one, a filter or a backdrop filter, a
  * clip-path, a transform, isolation, a blend mode, a will-change that names
  * a property that makes one, layout or paint containment (which
- * content-visibility brings), or a fixed or sticky position.
+ * content-visibility brings), or a fixed or sticky position.  An inline box
+ * (a part of one cut around its blocks that stands in lines) makes one of
+ * those that apply to it: not of containment, nor of a transform unless it
+ * is positioned.
  * https://drafts.csswg.org/css-color-3/#transparency
  * https://drafts.fxtf.org/filter-effects-2/#BackdropFilterProperty
  * https://drafts.fxtf.org/css-masking-1/#the-clip-path
@@ -838,20 +841,35 @@ int
 layout_makes_context(
 	const struct layout_box *box)
 {
+	const struct css_style *style;
+
+	/* An inline box: what applies to it (containment does not, nor a transform unless it is positioned); a part of it between its blocks is inside the cut box. */
+	style = box->style;
+	if (box->kind == LAYOUT_INLINE) {
+		if (box->split_part == 3)
+			return 0;
+		if (box_positioned_inline(box) && (style->transform_set || style->transform_own != 0))
+			return 1;
+		return style->opacity < 1.0f || style->filter_count != 0 || style->backdrop_filter_count != 0 || style->clip_url != NULL ||
+		    style->clip_shape != NULL || style->isolation != 0 || style->mix_blend_mode != 0 || style->will_change_contains != 0 ||
+		    style->position == CSS_POSITION_STICKY;
+	}
+
 	/* What its style makes (the style tells which values do, for the style engine to tell a change of them apart). */
-	return css_style_makes_context(box->style);
+	return css_style_makes_context(style);
 }
 
 /*
  * Tells whether a box is painted in its own turn of its stacking context:
  * a positioned box (an inline replaced box and a relatively or stickily
  * positioned inline box too), a flex or grid item with a z-index (which
- * stacks as a positioned box does without being positioned), or a block that makes
- * a stacking context (layout_makes_context; stacked as a positioned box
- * with z-index 0) unless a box around it, up to the nearest
- * layer (that one included), applies an effect (a scale, a filter, a
- * clip-path, a clip rect) that would not reach it painted in its own
- * turn: that block stays in the flow.
+ * stacks as a positioned box does without being positioned), or a block,
+ * an inline replaced box or an inline box that makes a stacking context
+ * (layout_makes_context; stacked as a positioned box with z-index 0, an
+ * inline box with what its lines hold) unless a box around it, up to the
+ * nearest layer (that one included), applies an effect (a scale, a filter,
+ * a clip-path, a clip rect) that would not reach it painted in its own
+ * turn: that box stays in the flow.
  * https://drafts.csswg.org/css2/#elaborate-stacking-contexts
  * https://drafts.csswg.org/css-flexbox-1/#painting
  * https://drafts.csswg.org/css-grid-2/#z-order
@@ -869,8 +887,8 @@ layout_is_layered(
 	if (layout_is_positioned(box) || box_positioned_inline(box) || layout_z_index_applies(box))
 		return 1;
 
-	/* Only a block or an inline replaced box under the root that makes a stacking context is layered otherwise. */
-	if ((box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_REPLACED) || box->parent == NULL || !layout_makes_context(box))
+	/* Only a block, an inline replaced box or an inline box under the root that makes a stacking context is layered otherwise. */
+	if ((box->kind != LAYOUT_BLOCK && box->kind != LAYOUT_REPLACED && box->kind != LAYOUT_INLINE) || box->parent == NULL || !layout_makes_context(box))
 		return 0;
 
 	/* Not inside an effect, up to the nearest layer (which paints its effect on its own content only). */

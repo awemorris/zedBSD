@@ -1641,18 +1641,12 @@ test_p32_tls_general_dynamic_refused(void)
 	fixture_close(&fx);
 }
 
-/* Lowers a frame address, which this target refuses with a report that names the builtin. */
+/* Lowers an address of the frame, which this target refuses with a report that names the builtin. */
 static void
-test_p32_frameaddr_refused(void)
+check_p32_address_refused(
+	const char *const *ir,
+	const char *message)
 {
-	static const char *const ir[] = {
-		"func $f global () -> i32 {",
-		"b0:",
-		"  v1 = frameaddr",
-		"  ret v1",
-		"}",
-		NULL
-	};
 	struct fixture fx;
 	char line[512];
 	int status;
@@ -1671,7 +1665,7 @@ test_p32_frameaddr_refused(void)
 		rewind(fx.log);
 		found = 0;
 		while (fgets(line, (int)sizeof(line), fx.log) != NULL) {
-			if (strstr(line, "__builtin_frame_address is not supported") != NULL)
+			if (strstr(line, message) != NULL)
 				found = 1;
 		}
 
@@ -1679,6 +1673,31 @@ test_p32_frameaddr_refused(void)
 	}
 
 	fixture_close(&fx);
+}
+
+/* Lowers a frame address and a return address, which this target refuses. */
+static void
+test_p32_frameaddr_refused(void)
+{
+	static const char *const frame_ir[] = {
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = frameaddr",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const return_ir[] = {
+		"func $f global () -> i32 {",
+		"b0:",
+		"  v1 = retaddr",
+		"  ret v1",
+		"}",
+		NULL
+	};
+
+	check_p32_address_refused(frame_ir, "__builtin_frame_address is not supported");
+	check_p32_address_refused(return_ir, "__builtin_return_address is not supported");
 }
 
 /*

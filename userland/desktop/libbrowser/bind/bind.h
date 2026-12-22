@@ -1278,6 +1278,7 @@ int bind_click_activate(struct bind_window *window, struct dom_element *element,
 int bind_click_targeted(struct dom_element *element);
 int bind_target_named(struct dom_element *element, struct dom_element *submitter);
 int bind_target_frame(struct dom_element *element, struct dom_element *submitter);
+struct dom_element *bind_click_activator(struct dom_node *node);
 int bind_submit_form(struct bind_window *window, struct dom_element *form, struct dom_element *submitter, int user, int *canceled);
 int bind_element_disabled(struct dom_element *element);
 

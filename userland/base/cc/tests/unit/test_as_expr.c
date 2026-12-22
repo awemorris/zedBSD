@@ -231,8 +231,9 @@ test_expr_precedence(void)
 		{ "-7%3", -1 },
 		{ "7%-3", 1 },
 		{ "7/-2", -3 },
-		{ "-16>>2", -4 },
-		{ "-1>>63", -1 },
+		{ "-1>>63", 1 },
+		{ "-1>>60", 15 },
+		{ "-1>>0", -1 },
 		{ "8>>1>>1", 2 },
 		{ "5>>1", 2 },
 		{ "1<<0", 1 },
@@ -249,7 +250,15 @@ test_expr_precedence(void)
 		{ "2*-3", -6 },
 		{ "3^5", 6 },
 		{ "6&3", 2 },
-		{ "1|2|4", 7 }
+		{ "1|2|4", 7 },
+		{ "1!2", -3 },
+		{ "1 ! 2", -3 },
+		{ "0!0", -1 },
+		{ "5!~0", 5 },
+		{ "3!1+1", 0 },
+		{ "2*3!1", -2 },
+		{ "6&3!-1", 2 },
+		{ "1!2==-3", -1 }
 	};
 	int64_t value;
 	size_t index;
@@ -277,6 +286,14 @@ test_expr_precedence(void)
 	assembled = quad_of("0xffffffffffffffff", &value);
 	CHECK_I64(assembled, 1);
 	CHECK_I64(value, -1);
+
+	/* A right shift is logical: zero bits come in even into a negative value. */
+	assembled = quad_of("-16>>2", &value);
+	CHECK_I64(assembled, 1);
+	CHECK_U64(value, ((uint64_t)0 - 16) >> 2);
+	assembled = quad_of("0x8000000000000000>>63", &value);
+	CHECK_I64(assembled, 1);
+	CHECK_I64(value, 1);
 }
 
 /* Checks the comparison and logical operators. */
@@ -527,6 +544,7 @@ test_expr_too_complex(void)
 		"t.abs32 ~foo\n",
 		"t.abs32 foo&1\n",
 		"t.abs32 !foo\n",
+		"t.abs32 foo!1\n",
 		"t.abs32 foo<<1\n",
 		"t.abs32 (foo)*2\n",
 		"t.abs32 foo-bar-baz\n",

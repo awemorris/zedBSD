@@ -1255,6 +1255,12 @@ rv_lower_inst(
 		rv_emit_rr(isel, RV_MV, isel->vreg_map[inst->result], RV_S0);
 		break;
 
+	case IR_RETADDR:
+		/* ra is saved just below s0, under the variadic save area when there is one. */
+		rv_emit2(isel, RV_LD, rv_reg_operand(isel->vreg_map[inst->result]),
+			cg_opd_mem(RV_S0, CG_REG_NONE, 1, isel->is_variadic ? 0 - (int64_t)(RV_SAVE_AREA_BYTES + 8U) : -8, 8));
+		break;
+
 	case IR_STACKRESTORE:
 		rv_lower_stackrestore(isel, inst);
 		break;

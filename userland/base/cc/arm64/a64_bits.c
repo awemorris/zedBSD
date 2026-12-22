@@ -34,6 +34,7 @@ static int a64_check_signed(int64_t value, unsigned bits);
 static int a64_patch_branch(uint32_t *word, int64_t value, unsigned bits, unsigned low_bit, const char **message);
 static int a64_patch_address(uint32_t *word, int64_t value, int page, int checked, const char **message);
 static int a64_patch_low12(uint32_t *word, int64_t value, unsigned scale_log2, int checked, const char **message);
+static int a64_patch_wide(uint32_t *word, int64_t value, const char **message);
 
 /*
  * Tells whether value is a logical (bitmask) immediate of width bits: 1 with its N, immr and imms fields, or 0.
@@ -196,6 +197,14 @@ a64_patch_field(
 
 	case ZC_R_AARCH64_TSTBR14:
 		status = a64_patch_branch(word, value, 14, 5, message);
+		break;
+
+	case ZC_R_AARCH64_LD_PREL_LO19:
+		status = a64_patch_branch(word, value, 19, 5, message);
+		break;
+
+	case ZC_R_AARCH64_MOVW_UABS_G0:
+		status = a64_patch_wide(word, value, message);
 		break;
 
 	case ZC_R_AARCH64_ADR_PREL_LO21:
@@ -451,5 +460,27 @@ a64_patch_low12(
 	*word = (*word & ~((uint32_t)0xFFF << 10)) | ((offset >> scale_log2) << 10);
 
 	/* Succeeded: the offset field is written. */
+	return 0;
+}
+
+/*
+ * Writes a value of 16 bits as the immediate of a movz or movk.
+ */
+static int
+a64_patch_wide(
+	uint32_t *word,
+	int64_t value,
+	const char **message)
+{
+	/* The field holds an unsigned 16-bit number. */
+	if (value < 0 || value > 0xFFFF) {
+		*message = "the immediate does not fit in 16 bits";
+		return -1;
+	}
+
+	/* Replaces the field, bits 20:5, with the value. */
+	*word = (*word & ~((uint32_t)0xFFFF << 5)) | ((uint32_t)value << 5);
+
+	/* Succeeded: the immediate is written. */
 	return 0;
 }
