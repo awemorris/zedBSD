@@ -105,6 +105,8 @@ static int input_order(struct page *page, struct dom_document *document, struct 
 static int input_scope_order(struct page *page, struct layout_tree *tree, struct dom_node *scope, struct input_stop *stops, size_t *count, int depth, int nesting);
 static int input_activate_control(struct page *page, struct dom_element *element, struct wb_buffer *href, int *found);
 static int input_element_at(struct page *page, int x, int y, int deep, int make, struct dom_node **target, int *blank);
+static int input_mouse_event_at(struct page *page, struct dom_node *target, const char *type, const struct page_pointer *pointer, int *canceled);
+static int pointer_in_document(const struct dom_node *node);
 
 /*
  * Fires a mouse event of a type (click, auxclick, contextmenu) at the
@@ -119,17 +121,55 @@ page_mouse_event(
 	const struct page_pointer *pointer,
 	int *canceled)
 {
-	struct bind_pointer from;
-	struct bind_mouse mouse;
 	struct dom_node *target;
-	int ignored;
-	int error;
 
 	/* The element under the point, or the document's root element. */
 	*canceled = 0;
 	target = page_input_element_at(page, pointer->x, pointer->y, 1);
 	if (target == NULL)
 		return 0;
+	return input_mouse_event_at(page, target, type, pointer, canceled);
+}
+
+/*
+ * Fires the click of the main button's release: the mouse's goes to the element its release chose (page_pointer_mouse;
+ * none when the element its press landed on left the document), a tap's to the element under it (page_mouse_event).
+ * *canceled says a listener canceled it, or that there was nothing to click.
+ */
+int
+page_mouse_click(
+	struct page *page,
+	const struct page_pointer *pointer,
+	int *canceled)
+{
+	struct dom_node *target;
+
+	/* A tap's. */
+	if (pointer->contact != 0U)
+		return page_mouse_event(page, "click", pointer, canceled);
+
+	/* The mouse's, while the element is in its document. */
+	*canceled = 1;
+	target = page->pointers[0].click;
+	if (target == NULL || !pointer_in_document(target))
+		return 0;
+	*canceled = 0;
+	return input_mouse_event_at(page, target, "click", pointer, canceled);
+}
+
+/* Fires a mouse event of a type (click, auxclick, contextmenu) at an element, as page_mouse_event says. */
+static int
+input_mouse_event_at(
+	struct page *page,
+	struct dom_node *target,
+	const char *type,
+	const struct page_pointer *pointer,
+	int *canceled)
+{
+	struct bind_pointer from;
+	struct bind_mouse mouse;
+	int ignored;
+	int error;
 
 	/* The event, with the pointer's place, the button and the modifiers. */
 	memset(&mouse, 0, sizeof(mouse));
@@ -1528,8 +1568,7 @@ input_click_run(
 int
 page_click_activate(
 	struct page *page,
-	int x,
-	int y,
+	const struct page_pointer *pointer,
 	struct wb_buffer *href,
 	int *follow)
 {
@@ -1537,21 +1576,39 @@ page_click_activate(
 	int blank;
 	int error;
 
-	/* The element under the point, held while the activations run. */
+	/* The mouse's click is the element its release chose, taken once (nothing when the listeners took it out of the document); a tap's is the element under it. */
 	*follow = 0;
-	error = input_element_at(page, x, y, 1, 0, &target, &blank);
-	if (error != 0)
-		return error;
+	blank = 0;
+	if (pointer->contact == 0U) {
+		target = page->pointers[0].click;
+		page->pointers[0].click = NULL;
+		if (target == NULL || !pointer_in_document(target))
+			return 0;
+	} else {
+		error = input_element_at(page, pointer->x, pointer->y, 1, 0, &target, &blank);
+		if (error != 0)
+			return error;
+	}
+
+	/* The element, held while the activations run. */
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&target);
 	if (error != 0)
 		return error;
-	error = input_click_run(page, target, blank, x, y, href, follow);
+	error = input_click_run(page, target, blank, pointer->x, pointer->y, href, follow);
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&target);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the click is carried out. */
 	return 0;
+}
+
+/* Tells whether a node is in its document's tree. */
+static int
+pointer_in_document(
+	const struct dom_node *node)
+{
+	return node->document != NULL && dom_is_connected(node);
 }
 
 /*
