@@ -36,6 +36,11 @@
 	DOM_NODE_PLACE_PREVIOUS | DOM_NODE_PLACE_PREVIOUS2 | DOM_NODE_PLACE_PRECEDING | DOM_NODE_PLACE_SCAN | \
 	DOM_NODE_PLACE_OF | DOM_NODE_PLACE_FROM_END | DOM_NODE_HAS_ASKED)
 
+/* What the weighing walk learned of an element's history: it is not a link (or was not asked), a link the page has not visited, or one it has. */
+#define AHEAD_LINK_NONE 0
+#define AHEAD_LINK_UNVISITED 1
+#define AHEAD_LINK_VISITED 2
+
 /* How many elements the table of a pass's slots holds at first (a power of two); it doubles when half full. */
 #define AHEAD_TABLE_INITIAL 1024U
 
@@ -96,6 +101,7 @@ struct ahead_counts {
 	uint64_t atom_locks;
 	uint64_t style_verified;
 	uint64_t style_differ;
+	uint64_t links;
 	size_t bytes;
 	uint64_t results_max;
 	int64_t weigh_us;
@@ -151,13 +157,15 @@ struct ahead_slot {
 	uint32_t all;
 	/* Its number in the weighing walk's preorder (the root's first child is 0). */
 	uint32_t order;
-	int depth;
+	int16_t depth;
 	/* AHEAD_NONE until the walk that computes ahead reaches it. */
 	unsigned char state;
 	/* Whether the commit of this element retires the styles the engine keeps for what inherits from it; 1 until it is known (an element not reached does not let its children be predicted kept). */
 	unsigned char retires;
 	unsigned char outcome;
 	unsigned char stop;
+	/* What the page's history says of the element when it is a link (AHEAD_LINK_*), asked by the weighing walk before any lane runs. */
+	unsigned char link;
 };
 
 /*
@@ -261,6 +269,8 @@ static int ahead_restyle_serial(struct layout_ahead *ahead, struct css_engine *c
 static int ahead_lane(struct layout_ahead *ahead, struct css_engine *css, struct dom_element *element, const struct css_style *parent);
 static void ahead_compare(struct layout_ahead *ahead, const struct dom_element *element, const struct css_style *style);
 static int ahead_parent_ok(const struct ahead_slot *slot, const struct css_style *parent);
+static int ahead_visited_read(void *context, const struct dom_element *element, int *visited);
+static int ahead_verify_visited(void *context, const struct dom_element *element, int *visited);
 static int ahead_retired_above(const struct ahead_slot *above);
 static void ahead_count_unconsumed(struct layout_ahead *ahead, struct ahead_slot *slot);
 static struct ahead_slot *ahead_find(struct layout_ahead *ahead, const struct dom_element *element);
@@ -420,7 +430,7 @@ layout_ahead_close(
 		    "skipped=%llu discarded=%llu lane_violations=%llu bytes=%zu results_max=%llu us=%lld "
 		    "stop_readonly=%llu forks=%llu tasks=%llu lanes=%u lane_ns=%llu weigh_us=%lld locks=%llu atom_locks=%llu "
 		    "style_verified=%llu style_differ=%llu skip_small=%llu skip_serial=%llu kappa_ns=%llu task_ns=%llu group_ns=%llu "
-		    "parent_retired=%llu\n",
+		    "parent_retired=%llu links=%llu\n",
 		    ahead->pass == LAYOUT_AHEAD_BUILD ? "build" : "restyle", ahead_mode_name(ahead->mode),
 		    (unsigned long long)counts->computed, (unsigned long long)counts->kept, (unsigned long long)counts->stopped,
 		    (unsigned long long)counts->stops[CSS_STOP_CONTAINER], (unsigned long long)counts->stops[CSS_STOP_CLOCK],
@@ -438,7 +448,7 @@ layout_ahead_close(
 		    (unsigned long long)counts->style_verified, (unsigned long long)counts->style_differ,
 		    (unsigned long long)counts->skip_small, (unsigned long long)counts->skip_serial,
 		    (unsigned long long)ahead->kappa, (unsigned long long)ahead->grain.task_ns, (unsigned long long)ahead->grain.group_ns,
-		    (unsigned long long)counts->parent_retired);
+		    (unsigned long long)counts->parent_retired, (unsigned long long)counts->links);
 	}
 
 	/* The process's counters get what the pass counted. */
@@ -640,6 +650,7 @@ layout_ahead_run(
 		}
 		if (ahead->times != NULL)
 			css_lane_set_times(lc->lane, &lc->times);
+		css_lane_set_visited(lc->lane, ahead_visited_read, ahead);
 	}
 
 	/* The walk is begun by the lane of the caller: with no lane it cannot be, and the pass computes every style itself. */
@@ -1386,6 +1397,8 @@ ahead_weigh_element(
 	int depth)
 {
 	struct ahead_slot *slot;
+	int visited;
+	int asked;
 
 	/* Boxes past the depth limit are dropped. */
 	if (depth > LAYOUT_DEPTH_MAX)
@@ -1396,7 +1409,7 @@ ahead_weigh_element(
 
 	/* The style the engine keeps for it that is current now: nothing writes the engine's styles while the lanes run, so it is what the lane will see. */
 	slot->kept = css_engine_kept_style(ahead->css, element);
-	slot->depth = depth;
+	slot->depth = (int16_t)depth;
 	slot->order = ahead->order_next;
 	ahead->order_next++;
 	slot->host = host_slot;
@@ -1418,6 +1431,19 @@ ahead_weigh_element(
 
 	/* What is below it, and then its sums go to its parent's. */
 	ahead_weigh_children(ahead, &element->node, slot, depth + 1);
+
+	/*
+	 * What the page's history says of a link the walk that computes ahead will compute (or computes something below):
+	 * a lane reads it from here, as it may not ask the page.  A link no lane reaches is not asked.
+	 */
+	if (slot->own != 0U || slot->sub != 0U) {
+		visited = 0;
+		asked = css_engine_link_visited(ahead->css, element, &visited);
+		if (asked == 0) {
+			slot->link = visited ? AHEAD_LINK_VISITED : AHEAD_LINK_UNVISITED;
+			ahead->counts.links++;
+		}
+	}
 	parent_slot->sub += slot->sub;
 	parent_slot->all += slot->all;
 }
@@ -2025,6 +2051,40 @@ ahead_mode_name(
 }
 
 /*
+ * What a lane reads of a link's history (css_lane_set_visited): what the weighing walk asked of the page for the element.
+ * An element the walk did not ask about is not answered (the lane gives the style up).
+ */
+static int
+ahead_visited_read(
+	void *context,
+	const struct dom_element *element,
+	int *visited)
+{
+	struct layout_ahead *ahead;
+	const struct ahead_slot *slot;
+
+	ahead = context;
+	slot = ahead_find(ahead, element);
+	if (slot == NULL || slot->link == AHEAD_LINK_NONE)
+		return ENOENT;
+	*visited = slot->link == AHEAD_LINK_VISITED;
+	return 0;
+}
+
+/* What the lane of a check reads of a link's history: the page's own answer, as the lane runs on the thread of the pass with no other lane. */
+static int
+ahead_verify_visited(
+	void *context,
+	const struct dom_element *element,
+	int *visited)
+{
+	struct layout_ahead *ahead;
+
+	ahead = context;
+	return css_engine_link_visited(ahead->css, (struct dom_element *)element, visited);
+}
+
+/*
  * Makes ready what the lanes only read, for every element of the document (the elements of the shadow trees and the
  * light children no slot was given to too: a selector looks at them all): the class table's entry of the element.  No
  * lane is open, so nothing else is using the engine.
@@ -2088,6 +2148,7 @@ ahead_verify(
 	error = css_lane_open(css, &lane);
 	if (error != 0)
 		return;
+	css_lane_set_visited(lane, ahead_verify_visited, ahead);
 	cascade_error = css_lane_cascade(lane, element, parent, &ahead->lane_style, &ahead->lane_record);
 	closed = css_lane_close(lane);
 	if (closed != 0) {

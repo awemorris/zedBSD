@@ -424,6 +424,12 @@ struct cascade_work {
 	int visited_looked;
 	/* Nonzero on a lane: the cascade gives up what only the walk that keeps the styles may read or write (cascade_stop). */
 	int ahead;
+	/*
+	 * On a lane: what the visited pass reads of a link's history instead of the engine's lookup (css_lane_set_visited); NULL: the
+	 * cascade gives up every style that needs the history.
+	 */
+	int (*visited_read)(void *context, const struct dom_element *element, int *visited);
+	void *visited_read_context;
 	/* Where a lane's cascade leaves what it would have set outside the style (NULL while none runs). */
 	struct css_cascade_record *record;
 	/* Nonzero while the cascade is made again with the font size the element shows: font_shown, which the other lengths are measured from. */
@@ -656,6 +662,9 @@ struct css_engine {
 	struct wb_mutex *lanes_mutex;
 	/* How many styles had been dropped or invalidated (stat_dropped) when css_engine_drops_since last set the mark. */
 	uint64_t drops_mark;
+	/* What the layout's computing ahead learned of this engine's styles (css_engine_ahead_memo), and how many styles the engine's own cascade took from style sharing. */
+	struct css_ahead_memo ahead_memo;
+	uint64_t share_hit_count;
 	/*
 	 * The state of the cascade being made, which a lane keeps of its own.  Everything before it is the engine's
 	 * shared part: a lane copies it from its engine (home points at it) and writes nothing there, but through home
@@ -962,6 +971,7 @@ static void cascade_share_finish(struct css_engine *engine, struct dom_element *
 static int cascade_share_change_reaches(struct css_engine *engine, const struct dom_element *element, int kind, const struct vm_string *attribute);
 static void cascade_share_note(struct css_engine *engine, uint32_t sheet, const struct css_selector *selector, int matched, int pseudo);
 static int cascade_paint_color(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo, int looked);
+static int cascade_is_link(const struct css_engine *engine, const struct dom_element *element);
 static int cascade_compound_matches(struct css_engine *engine, struct dom_element *element, const struct css_compound *compound);
 static int cascade_simple_matches(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
 static int cascade_attribute_matches(const struct vm_string *value, const struct css_simple *simple, int insensitive, int html_type);
@@ -2316,6 +2326,7 @@ css_engine_compute(
 	given = cascade_share_find(engine, element, parent, &share, style, &record);
 	if (given) {
 		wb_stats_add(WB_STAT_STYLE_SHARE_HIT_COUNT, 1);
+		engine->share_hit_count++;
 	} else {
 		if (engine->style_capacity != 0 && !cascade_animation_suppressed)
 			wb_stats_add(WB_STAT_STYLE_SHARE_MISS_COUNT, 1);
@@ -2888,6 +2899,17 @@ css_lane_set_times(
 	struct css_cascade_times *times)
 {
 	lane->view.work.times = times;
+}
+
+/* Sets what the lane's cascades read of a link's history in place of the engine's lookup. */
+void
+css_lane_set_visited(
+	struct css_lane *lane,
+	int (*read)(void *context, const struct dom_element *element, int *visited),
+	void *context)
+{
+	lane->view.work.visited_read = read;
+	lane->view.work.visited_read_context = context;
 }
 
 /*
@@ -3612,6 +3634,58 @@ css_engine_set_visited_lookup(
 	cascade_style_forget(engine);
 }
 
+/* Tells whether an element is an HTML hyperlink with an href (what :link and :visited can match). */
+static int
+cascade_is_link(
+	const struct css_engine *engine,
+	const struct dom_element *element)
+{
+	/* Link history applies only to HTML hyperlinks with an href. */
+	if (element->ns != DOM_NS_HTML || (element->tag != DOM_TAG_A && element->tag != DOM_TAG_AREA))
+		return 0;
+	return dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_href) != NULL;
+}
+
+/*
+ * Asks the page's history of a link.  Not on a lane: the history is the page's, which a lane does not touch.
+ */
+int
+css_engine_link_visited(
+	struct css_engine *engine,
+	struct dom_element *element,
+	int *visited)
+{
+	int link;
+
+	/* Only the thread that uses the engine asks the history. */
+	assert(!engine->work.ahead);
+
+	/* Nothing is known of an element that is not a link, or when the engine has no history. */
+	if (engine->visited_lookup == NULL)
+		return ENOENT;
+	link = cascade_is_link(engine, element);
+	if (!link)
+		return ENOENT;
+	*visited = engine->visited_lookup(engine->visited_context, element) != 0;
+	return 0;
+}
+
+/* The memo of what the layout's computing ahead learned of the engine's styles. */
+struct css_ahead_memo *
+css_engine_ahead_memo(
+	struct css_engine *engine)
+{
+	return &engine->ahead_memo;
+}
+
+/* How many styles the engine's own cascade took from style sharing. */
+uint64_t
+css_engine_share_hits(
+	const struct css_engine *engine)
+{
+	return engine->share_hit_count;
+}
+
 /*
  * Computes the style of an element's ::before or ::after (pseudo) from
  * the rules for it and the element's own style, which it inherits from.
@@ -3888,8 +3962,8 @@ cascade_paint_color(
 	if (!looked && (parent == NULL || parent->paint_color == parent->color))
 		return 0;
 
-	/* The alternate cascade reads the page's history and writes the engine's root values: a lane gives the style up before it. */
-	if (engine->work.ahead) {
+	/* The alternate cascade reads the page's history: a lane reads what the walk that keeps the styles told it (visited_read), and gives the style up when it was told nothing. */
+	if (engine->work.ahead && engine->work.visited_read == NULL) {
 		cascade_stop(engine, CSS_STOP_VISITED);
 		return 0;
 	}
@@ -8837,9 +8911,7 @@ cascade_pseudo_class(
 	case CSS_PSEUDO_VISITED:
 	case CSS_PSEUDO_ANY_LINK:
 		/* Link history applies only to HTML hyperlinks with an href. */
-		if (element->ns != DOM_NS_HTML || (element->tag != DOM_TAG_A && element->tag != DOM_TAG_AREA))
-			return 0;
-		if (dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_href) == NULL)
+		if (!cascade_is_link(engine, element))
 			return 0;
 
 		/* Script-visible matching is intentionally always unvisited. */
@@ -8852,7 +8924,14 @@ cascade_pseudo_class(
 		}
 
 		/* The visited pass uses only navigations the owning page observed. */
-		matches = engine->visited_lookup(engine->visited_context, element);
+		if (engine->work.ahead) {
+			if (engine->work.visited_read == NULL || engine->work.visited_read(engine->work.visited_read_context, element, &matches) != 0) {
+				cascade_stop(engine, CSS_STOP_VISITED);
+				return 0;
+			}
+		} else {
+			matches = engine->visited_lookup(engine->visited_context, element);
+		}
 		if (simple->pseudo == CSS_PSEUDO_VISITED)
 			return matches;
 		return !matches;
