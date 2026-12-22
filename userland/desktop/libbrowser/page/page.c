@@ -164,6 +164,7 @@ static void page_paint_patch_fragments(const struct layout_box *box, uint32_t co
 static int page_svg_picture_box(const struct layout_box *box);
 static int page_img_patchable(struct page *page, struct layout_tree *tree, const struct layout_box *box);
 static int page_img_length(const struct css_length *length);
+static int page_img_bounded(const struct css_style *style);
 static void page_style_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after);
 static int page_tree_work(void *argument);
 static int page_list_work(void *argument);
@@ -4710,6 +4711,9 @@ page_img_patchable(
 	display = box->parent->style->display;
 	if (display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX || display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID)
 		return 0;
+	/* A minimum or maximum that is the content's own size reads the picture's whatever the width and the height are. */
+	if (!page_img_bounded(box->style))
+		return 0;
 	if (box->style->width.unit == CSS_UNIT_PX && box->style->height.unit == CSS_UNIT_PX)
 		return 1;
 
@@ -4725,7 +4729,23 @@ page_img_patchable(
 	up = box->parent;
 	return up->node_element && up->node == box->node->parent && display == CSS_DISPLAY_BLOCK &&
 	    (up->style->position == CSS_POSITION_ABSOLUTE || up->style->position == CSS_POSITION_FIXED) &&
-	    page_img_length(&up->style->width) && page_img_length(&up->style->height);
+	    page_img_length(&up->style->width) && page_img_length(&up->style->height) && page_img_bounded(up->style);
+}
+
+/* Tells whether a style's minimums and maximums are lengths, a percentage, auto or none (not the size of the content, which a picture changes). */
+static int
+page_img_bounded(
+	const struct css_style *style)
+{
+	const struct css_length *const lengths[4] = { &style->min_width, &style->max_width, &style->min_height, &style->max_height };
+	int i;
+
+	for (i = 0; i < 4; i++) {
+		if (lengths[i]->unit != CSS_UNIT_PX && lengths[i]->unit != CSS_UNIT_PERCENT && lengths[i]->unit != CSS_UNIT_AUTO &&
+		    lengths[i]->unit != CSS_UNIT_NONE)
+			return 0;
+	}
+	return 1;
 }
 
 /* Tells whether a length is one of its own or a percentage of the containing block's (not auto, nor a calculation). */
