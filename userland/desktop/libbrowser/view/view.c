@@ -544,6 +544,7 @@ static int view_parse_timeout(const struct browser_view *view);
 static void view_commit_document(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length);
 static int view_update(struct browser_view *view);
 static int view_update_page(struct browser_view *view);
+static int view_renew_scene(struct browser_view *view);
 static int view_settle_network(struct browser_view *view, uint64_t deadline);
 static void view_clamp_scroll(struct browser_view *view, int user);
 static layout_unit view_scroll_limit(layout_unit document_height, unsigned height);
@@ -7325,6 +7326,30 @@ view_update(
 	return 0;
 }
 
+/*
+ * Renews the view's scene in place of painting the page again, when only the pixels of its canvases and videos
+ * changed since its list went into the scene (page_paint_pixels_only); reports whether it did.
+ */
+static int
+view_renew_scene(
+	struct browser_view *view)
+{
+	struct paint_scene *made;
+
+	/* Only the scene of the page's list, which only those pixels moved on from. */
+	if (view->scene == NULL || view->scene_generation != view->page->paint_generation || !page_paint_pixels_only(view->page))
+		return 0;
+	if (paint_scene_renew(view->scene, &view->page->text, &made) != 0)
+		return 0;
+
+	/* The new scene in place of the old, under the page's new number. */
+	paint_scene_release(view->scene);
+	view->scene = made;
+	page_paint_pixels_taken(view->page);
+	view->scene_generation = view->page->paint_generation;
+	return 1;
+}
+
 /* Lays the page out at the view's size and paints it when it changed (view_update). */
 static int
 view_update_page(
@@ -7332,6 +7357,7 @@ view_update_page(
 {
 	int changed;
 	int repaint;
+	int sticky;
 	int kept;
 	int error;
 
@@ -7349,8 +7375,10 @@ view_update_page(
 	changed = page_needs_layout(view->page);
 	if (!changed && !view->resized) {
 		repaint = page_needs_paint(view->page);
-		repaint |= page_sticky_sync(view->page, view->scroll_y);
-		if (!repaint)
+		sticky = page_sticky_sync(view->page, view->scroll_y);
+		if (!repaint && !sticky)
+			return 0;
+		if (!sticky && view_renew_scene(view))
 			return 0;
 		error = page_paint(view->page);
 		if (error != 0)

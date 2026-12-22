@@ -183,6 +183,8 @@ struct paint_item {
 	layout_unit fill_y;
 	layout_unit fill_width;
 	layout_unit fill_height;
+	/* An image item showing the picture of a canvas or a video, which the page draws again while the list stands (paint_scene_renew takes its pixels as they are then). */
+	int live;
 };
 
 /* Whether an image item names a rectangle of its image's texels, inside the image, to stretch over it (or else the whole image). */
@@ -243,6 +245,17 @@ struct paint_scene {
 	struct paint_list list;
 	struct wb_vector holds;
 	struct text_bytes *faces[TEXT_FACES];
+	/* The scene a renewed one shares its arena, frames and pins with (held; NULL: none, the scene is made of a list). */
+	struct paint_scene *base;
+	/* The live image items (struct paint_scene_live), and whether the scene may be renewed (no frame of the page painted in, no video layer's hole). */
+	struct wb_vector live;
+	int renewable;
+};
+
+/* A live image item of a scene: its index, and the record of the page it was copied from. */
+struct paint_scene_live {
+	size_t index;
+	const struct img_bitmap *source;
 };
 
 /*
@@ -418,6 +431,7 @@ int paint_build(struct paint_list *list, const struct layout_tree *tree);
 void paint_release(struct paint_list *list);
 void paint_list_init(struct paint_list *list);
 int paint_scene_make(struct paint_list *list, const struct text_system *text, struct paint_scene **out);
+int paint_scene_renew(const struct paint_scene *old, const struct text_system *text, struct paint_scene **out);
 void paint_scene_retain(struct paint_scene *scene);
 void paint_scene_release(struct paint_scene *scene);
 void paint_drawing_init(struct paint_drawing *drawing);

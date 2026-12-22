@@ -399,6 +399,7 @@ static int list_shown_x(struct list_walk *walk, const struct text_font *font, co
 static void list_style_font(struct list_walk *walk, const struct css_style *style, struct text_font *font);
 static void list_text_run(struct list_walk *walk, const struct text_font *font, uint32_t color, const uint16_t *units, size_t length, layout_unit x, layout_unit baseline);
 static void list_image_item(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *image, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
+static int list_image_live(const struct layout_box *box, const struct img_bitmap *image);
 static void list_video_item(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *image, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static int list_video_context_ok(const struct list_walk *walk);
 static int list_video_eligible(const struct list_walk *walk, const struct layout_box *box, layout_unit width, layout_unit height);
@@ -6248,6 +6249,7 @@ list_image_item(
 	item.width = width;
 	item.height = height;
 	item.image = image;
+	item.live = list_image_live(box, image);
 
 	/* A video the page draws itself (its picture is in the bitmap) says whether a layer could show it, for the page to decide to ask for one. */
 	if (image->layer != 0) {
@@ -6259,6 +6261,20 @@ list_image_item(
 	error = wb_vector_push(&walk->list->items, &item);
 	if (error != 0)
 		walk->error = error;
+}
+
+/* Tells whether an image is the picture of a canvas or a video the box shows, which the page draws again while the list stands. */
+static int
+list_image_live(
+	const struct layout_box *box,
+	const struct img_bitmap *image)
+{
+	const struct dom_element *element;
+
+	if (box == NULL || box->image != image || box->node == NULL || box->node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)box->node;
+	return element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_CANVAS || element->tag == DOM_TAG_VIDEO);
 }
 
 /* Adds a video item: the rectangle a video fills, which a layer below the window may show. */
@@ -9995,6 +10011,7 @@ paint_transition_capture(
 	for (index = 0; index < list.items.count; index++) {
 		item = wb_vector_at(&list.items, index);
 		snapshot->items[index] = *item;
+		snapshot->items[index].live = 0;
 		if (item->kind == PAINT_TEXT && item->glyph_count != 0) {
 			memcpy(&snapshot->glyphs[used], item->glyphs, item->glyph_count * sizeof(*item->glyphs));
 			snapshot->items[index].glyphs = &snapshot->glyphs[used];

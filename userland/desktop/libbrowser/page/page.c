@@ -3404,6 +3404,20 @@ page_paint_skip(
 }
 
 /*
+ * Takes the renewal of the scene the page's list went into (page_paint_pixels_only): the list shows the canvases and
+ * the videos as they are now, under a new number, and the shared style values go as after a paint.
+ */
+void
+page_paint_pixels_taken(
+	struct page *page)
+{
+	page->paint_generation = portable_atomic_add_fetch(&page_paint_next, 1U, PORTABLE_RELAXED);
+	page->painted_canvas = page->canvas_generation;
+	page->painted_media_picture = page->media_picture_generation;
+	css_engine_sweep_values(page->css);
+}
+
+/*
  * Builds the display list of the laid out page with its focus ring and
  * caret (a work lent by page_paint).
  */
@@ -3423,6 +3437,7 @@ page_paint_work(
 	page->paint_generation = portable_atomic_add_fetch(&page_paint_next, 1U, PORTABLE_RELAXED);
 	page->paint_taken = 0;
 	page->painted_media = page->media_generation;
+	page->painted_media_picture = page->media_picture_generation;
 	page->painted_canvas = page->canvas_generation;
 	page->painted_images_pixels = page->images_pixels_generation;
 	page->painted_fonts_hidden = page->fonts_hidden_generation;
