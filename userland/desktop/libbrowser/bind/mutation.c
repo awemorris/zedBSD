@@ -142,6 +142,8 @@ struct bind_mutation_agent {
 	int queued;
 	uint64_t generation;
 	struct vm_realm *queued_in;
+	/* The window that made the storage (the top-level one when frames share it), whose realm takes the notification so that retiring a frame keeps its place among the microtasks; NULL once it lets go. */
+	struct bind_window *home;
 };
 
 /*
@@ -453,6 +455,8 @@ bind_mutation_release(
 	if (agent == NULL)
 		return;
 	window->mutation_agent = NULL;
+	if (agent->home == window)
+		agent->home = NULL;
 	if (agent->queued_in == window->realm) {
 		agent->queued = 0;
 		agent->queued_in = NULL;
@@ -504,6 +508,7 @@ mutation_agent_of(
 		wb_vector_init(&agent->notifying, sizeof(struct vm_cell *));
 		wb_vector_init(&agent->slot_signals, sizeof(struct vm_cell *));
 		wb_vector_init(&agent->slot_firing, sizeof(struct vm_cell *));
+		agent->home = window;
 	}
 
 	/* Succeeded: the window counts in the agent's storage. */
@@ -1207,6 +1212,7 @@ mutation_notify(
 	struct bind_mutation_agent *agent;
 	struct bind_window *window;
 	struct bind_window *owner;
+	struct bind_window *callback;
 	struct mutation_observer *observer;
 	struct vm_cell **items;
 	struct vm_cell *array_root;
@@ -1280,7 +1286,8 @@ mutation_notify(
 			continue;
 
 		/* The records leave the observer as one array, made in the callback's realm. */
-		status = js_builtin_array(mutation_callback_window(observer, owner)->realm, observer->records.items, (uint32_t)observer->records.count, &array);
+		callback = mutation_callback_window(observer, owner);
+		status = js_builtin_array(callback->realm, observer->records.items, (uint32_t)observer->records.count, &array);
 		if (status != 0)
 			break;
 		wb_vector_clear(&observer->records);
@@ -1297,13 +1304,13 @@ mutation_notify(
 		arguments[1] = vm_value_cell(observer->wrapper);
 		if (observer->incumbent != NULL)
 			vm_incumbent_enter(realm->heap, observer->incumbent, &saved);
-		status = vm_call(owner->realm, observer->callback, arguments[1], arguments, 2, &ignored);
+		status = vm_call(callback->realm, observer->callback, arguments[1], arguments, 2, &ignored);
 		if (observer->incumbent != NULL)
 			vm_incumbent_leave(realm->heap, &saved);
 		vm_heap_remove_root(realm->heap, &array_root);
 
-		/* A callback's exception, or an error the engine could not report, is said and the next observer is served. */
-		status = bind_callback_status(owner, status, "a MutationObserver");
+		/* A callback's exception, or an error the engine could not report, is said (in the callback's window) and the next observer is served. */
+		status = bind_callback_status(callback, status, "a MutationObserver");
 		if (status != 0)
 			break;
 	}
@@ -1427,7 +1434,10 @@ bind_mutation_slot_changed(
 	(void)mutation_notify_queue(window);
 }
 
-/* Queues the agent's notification microtask, in the window's realm, unless it is queued already. */
+/*
+ * Queues the agent's notification microtask, unless it is queued already: in the realm of the agent's home window
+ * while that is live, else in the window's.
+ */
 static int
 mutation_notify_queue(
 	struct bind_window *window)
@@ -1442,6 +1452,10 @@ mutation_notify_queue(
 		return ENOMEM;
 	if (agent->queued && agent->generation == vm_jobs_generation(window->realm->heap))
 		return 0;
+
+	/* A frame retired later does not drop a notification queued in the home window. */
+	if (agent->home != NULL && !agent->home->detached)
+		window = agent->home;
 
 	/* The function is made once for the window. */
 	if (window->mutation_notify == NULL) {
