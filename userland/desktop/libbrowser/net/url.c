@@ -170,6 +170,7 @@ static int url_file_slash(struct url_parser *parser, int c);
 static int url_file_host(struct url_parser *parser, int c);
 static int url_path_start(struct url_parser *parser, int c);
 static int url_path(struct url_parser *parser, int c);
+static int url_opaque_plain(int c);
 static int url_opaque_path(struct url_parser *parser, int c);
 static int url_query(struct url_parser *parser, int c);
 static void url_begin_query(struct url_parser *parser);
@@ -1016,6 +1017,7 @@ url_clean(
 	size_t start;
 	size_t end;
 	size_t index;
+	size_t run;
 	int c;
 	int error;
 
@@ -1027,14 +1029,19 @@ url_clean(
 	while (end > start && (unsigned char)input[end - 1U] <= 0x20U)
 		end--;
 
-	/* The bytes between, without tabs and newlines. */
+	/* The bytes between, without tabs and newlines: each run without them is copied at once. */
 	error = 0;
+	run = start;
 	for (index = start; error == 0 && index < end; index++) {
 		c = (unsigned char)input[index];
-		if (c == 0x09 || c == 0x0a || c == 0x0d)
+		if (c != 0x09 && c != 0x0a && c != 0x0d)
 			continue;
-		error = wb_buffer_append_byte(cleaned, (unsigned char)c);
+		if (index > run)
+			error = wb_buffer_append(cleaned, input + run, index - run);
+		run = index + 1U;
 	}
+	if (error == 0 && end > run)
+		error = wb_buffer_append(cleaned, input + run, end - run);
 
 	/* A buffer that could not grow. */
 	if (error != 0)
@@ -1811,12 +1818,22 @@ url_path(
 	return 0;
 }
 
+/* Tells whether a byte goes into an opaque path as it is and goes on its run: printable ASCII other than a space, '?' and '#'. */
+static int
+url_opaque_plain(
+	int c)
+{
+	/* Printable, and neither starts a query or a fragment. */
+	return c > 0x20 && c < 0x7f && c != '?' && c != '#';
+}
+
 /* The opaque path state: everything up to a query or fragment, controls and non-ASCII encoded. */
 static int
 url_opaque_path(
 	struct url_parser *parser,
 	int c)
 {
+	size_t end;
 	int next;
 	int error;
 
@@ -1829,6 +1846,16 @@ url_opaque_path(
 		return 0;
 	} else if (c == URL_EOF) {
 		return 0;
+	}
+
+	/* A run of printable ASCII without a space, a query or a fragment is added as it is (none of it is in the C0 control set). */
+	if (c > 0x20 && c < 0x7f) {
+		end = (size_t)parser->pointer + 1U;
+		while (end < parser->length && url_opaque_plain((unsigned char)parser->input[end]))
+			end++;
+		error = wb_buffer_append(&parser->url.opaque, parser->input + parser->pointer, end - (size_t)parser->pointer);
+		parser->pointer = (long)end - 1;
+		return error;
 	}
 
 	/* A space before a query or fragment is encoded (it would otherwise be stripped as trailing). */
