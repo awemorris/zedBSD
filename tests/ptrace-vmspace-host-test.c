@@ -209,9 +209,23 @@ int process_trace_is_tracer(const struct process *process,
     const struct process *who)
 { return process == &tracee && who == &tracer; }
 
-/* Calls the requests under test make that these checks do not look at. */
-void hal_icache_invalidate_range(uintptr_t address, size_t length)
-{ (void)address; (void)length; }
+/*
+ * The instruction stream of a page written while it stayed executable is
+ * synchronized in the traced process's address space, at the written range.
+ */
+static unsigned sync_count;
+static uintptr_t sync_address;
+static size_t sync_size;
+
+int
+vmspace_sync_instructions(struct vmspace *vm, uintptr_t address, size_t size)
+{
+	check_held(vm);
+	sync_count++;
+	sync_address = address;
+	sync_size = size;
+	return 0;
+}
 
 /* The order a detach calls its steps in. */
 static char detach_log[8];
@@ -277,6 +291,9 @@ world_init(void)
 	protect_count = 0;
 	released_subject = 0;
 	detach_steps = 0;
+	sync_count = 0;
+	sync_address = 0;
+	sync_size = 0;
 }
 
 /* Asks the kernel for a block transfer, as a debugger's PT_IO does. */
@@ -342,6 +359,35 @@ test_io_write(void)
 	CHECK(protect_log[1] == target_region.prot);
 	CHECK(refs_out == 0 && refs_taken == 1 && refs_given == 1);
 	CHECK(allocated == 0);
+}
+
+/*
+ * A write into a page that is writable and executable already keeps the
+ * protection, and synchronizes the written range in the traced process's
+ * address space; a write into text leaves that to the protection change.
+ */
+static void
+test_io_write_jit(void)
+{
+	unsigned char buffer[16];
+
+	world_init();
+	target_region.prot = HAL_SPACE_READ | HAL_SPACE_WRITE | HAL_SPACE_EXEC;
+	kern_memset(buffer, 0xcc, sizeof(buffer));
+	CHECK(request_io(PIOD_WRITE_I, TARGET_BASE + 0x30, buffer,
+	    sizeof(buffer)) == 0);
+	CHECK(kern_memcmp(target_memory + 0x30, buffer, sizeof(buffer)) == 0);
+	CHECK(protect_count == 0);
+	CHECK(sync_count == 1);
+	CHECK(sync_address == TARGET_BASE + 0x30);
+	CHECK(sync_size == sizeof(buffer));
+	CHECK(refs_out == 0 && refs_taken == 1 && refs_given == 1);
+	CHECK(allocated == 0);
+
+	world_init();
+	CHECK(request_io(PIOD_WRITE_I, TARGET_BASE + 0x30, buffer,
+	    sizeof(buffer)) == 0);
+	CHECK(protect_count == 2 && sync_count == 0);
 }
 
 /* A write to a process with no address space is refused. */
@@ -428,6 +474,7 @@ main(void)
 	test_io_read();
 	test_io_read_dead();
 	test_io_write();
+	test_io_write_jit();
 	test_io_write_dead();
 	test_write_refused();
 	test_word_forms();

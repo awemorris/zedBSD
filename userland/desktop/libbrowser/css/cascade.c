@@ -297,6 +297,12 @@ struct css_engine {
 	/* Told of an element whose style came out different from the one kept (or that had none kept): the layout must be made again for it. */
 	void (*changed)(void *context, struct dom_element *element);
 	void *changed_context;
+	/*
+	 * Told instead of changed of an element whose style came out different only in what is painted of its box (css_style_paint_only):
+	 * its box may be painted again as it stands, with the new values (NULL: changed is told).
+	 */
+	void (*painted)(void *context, struct dom_element *element);
+	void *painted_context;
 	/* Told of the style kept before and the one that takes its place, just before it does. */
 	void (*restyling)(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after);
 	void *restyling_context;
@@ -1383,6 +1389,21 @@ css_engine_sweep_values(
 }
 
 /*
+ * Sets the function the engine tells, in place of the changed one, of an
+ * element whose style came out different only in what is painted of its box
+ * (css_style_paint_only); with none, the changed one is told.
+ */
+void
+css_engine_set_painted(
+	struct css_engine *engine,
+	void (*painted)(void *context, struct dom_element *element),
+	void *context)
+{
+	engine->painted = painted;
+	engine->painted_context = context;
+}
+
+/*
  * Sets the function the engine tells of an element whose style came out
  * different from the one it kept before, or that had none kept (the page
  * lays that element's box out again).
@@ -1573,6 +1594,7 @@ css_engine_compute(
 	struct cascade_cached *cached;
 	const struct css_style *before;
 	uint32_t lookups;
+	int paint_only;
 	int missed;
 	int same;
 	int error;
@@ -1591,6 +1613,7 @@ css_engine_compute(
 
 	/* The element itself. */
 	engine->stat_computed++;
+	paint_only = 0;
 	lookups = engine->container_lookups;
 	missed = engine->container_missed;
 	error = cascade_compute_painted(engine, element, parent, style, CSS_PSEUDO_ELEMENT_NONE);
@@ -1632,10 +1655,13 @@ css_engine_compute(
 				 * host's custom_style), not from a box's copy of it.  Not for an element some rule for a
 				 * pseudo-element of it matches: the pseudo-element's properties may use them.
 				 */
-				if (cascade_style_same_but_custom(cached->style, style) && style->pseudo_elements == 0)
+				if (cascade_style_same_but_custom(cached->style, style) && style->pseudo_elements == 0) {
 					same = 1;
-				else if (engine->restyling != NULL)
-					engine->restyling(engine->restyling_context, element, cached->style, style);
+				} else {
+					paint_only = engine->painted != NULL && css_style_paint_only(cached->style, style);
+					if (engine->restyling != NULL)
+						engine->restyling(engine->restyling_context, element, cached->style, style);
+				}
 				*cached->style = *style;
 			}
 			cached->contained = engine->compute_contained;
@@ -1656,7 +1682,9 @@ css_engine_compute(
 			engine->root_moved = 0;
 			cascade_retire_others(engine, element);
 		}
-		if (!same && engine->changed != NULL)
+		if (!same && paint_only)
+			engine->painted(engine->painted_context, element);
+		else if (!same && engine->changed != NULL)
 			engine->changed(engine->changed_context, element);
 	}
 
@@ -1714,6 +1742,102 @@ cascade_style_same_but_custom(
 	if (end < sizeof(*style) && memcmp((const char *)kept + end, (const char *)style + end, sizeof(*style) - end) != 0)
 		return 0;
 	return 1;
+}
+
+/*
+ * Tells whether a style makes its box a stacking context without an integer
+ * z-index: an opacity under one, a filter or a backdrop filter, a clip-path,
+ * a transform, isolation, a blend mode, a will-change that names a property
+ * that makes one, layout or paint containment (which content-visibility
+ * brings), or a fixed or sticky position.
+ * https://drafts.csswg.org/css-color-3/#transparency
+ * https://drafts.fxtf.org/filter-effects-2/#BackdropFilterProperty
+ * https://drafts.fxtf.org/css-masking-1/#the-clip-path
+ * https://drafts.csswg.org/css-transforms-1/#transform-rendering
+ * https://drafts.fxtf.org/compositing-1/#isolation
+ * https://drafts.csswg.org/css-will-change-1/#will-change
+ * https://drafts.csswg.org/css-contain-2/#containment-paint
+ * https://drafts.csswg.org/css-position-3/#fixed-pos
+ */
+int
+css_style_makes_context(
+	const struct css_style *style)
+{
+	/* The effects that paint the box and its content as one. */
+	if (style->opacity < 1.0f || style->filter_count != 0 || style->backdrop_filter_count != 0 || style->clip_inset ||
+	    style->transform_set || style->transform_own != 0 || style->isolation != 0 || style->mix_blend_mode != 0 || style->will_change_contains != 0)
+		return 1;
+
+	/* Layout or paint containment. */
+	if ((style->contain & 6U) != 0 || style->content_visibility != 0)
+		return 1;
+
+	/* A fixed or sticky box, z-index auto or not. */
+	return style->position == CSS_POSITION_FIXED || style->position == CSS_POSITION_STICKY;
+}
+
+/*
+ * Tells whether two styles of an element (the one kept and the one that
+ * takes its place) differ only in what is painted of the element's own box
+ * and not in what any box is made of: the background color, the border
+ * colors, the outline color, the box shadows and the opacity, and the custom
+ * properties with them (they reach a box only through the properties that
+ * use them).  Not when the element has rules for a pseudo-element (whose
+ * style comes from the element's), nor when a background or the shadows come
+ * or go (an inline box's line records the boxes it paints a background or
+ * shadows for), nor when the opacity makes or ends a stacking context.  The
+ * properties that are inherited (the color, the visibility) are not among
+ * them: the boxes of the descendants have their values too.
+ */
+int
+css_style_paint_only(
+	const struct css_style *kept,
+	const struct css_style *style)
+{
+	struct css_style mixed;
+
+	/* Neither has a pseudo-element's rules. */
+	if (kept->pseudo_elements != 0 || style->pseudo_elements != 0)
+		return 0;
+
+	/* What the layout reads of them: whether there is a background or a shadow, and whether the box makes a stacking context. */
+	if (((kept->background_color >> 24) != 0) != ((style->background_color >> 24) != 0))
+		return 0;
+	if ((kept->shadow_count != 0) != (style->shadow_count != 0))
+		return 0;
+	if (css_style_makes_context(kept) != css_style_makes_context(style))
+		return 0;
+
+	/* The new style with the kept one's values of those properties is the kept one (copied whole, so that what the fields leave between them is compared as it is). */
+	memcpy(&mixed, style, sizeof(mixed));
+	mixed.background_color = kept->background_color;
+	memcpy(mixed.border_color, kept->border_color, sizeof(mixed.border_color));
+	mixed.outline_color = kept->outline_color;
+	mixed.shadows = kept->shadows;
+	mixed.shadow_count = kept->shadow_count;
+	mixed.opacity = kept->opacity;
+	mixed.custom = kept->custom;
+	return memcmp(&mixed, kept, sizeof(mixed)) == 0;
+}
+
+/*
+ * Gives the style the engine keeps for an element, as it is (nothing is
+ * computed and no one is told), or NULL when it keeps none or the one it
+ * keeps is stale.
+ */
+const struct css_style *
+css_engine_kept_style(
+	struct css_engine *engine,
+	const struct dom_element *element)
+{
+	const struct cascade_cached *cached;
+
+	if (engine->style_capacity == 0 || cascade_animation_suppressed)
+		return NULL;
+	cached = cascade_style_slot(engine, element);
+	if (cached->element == NULL || cached->stale)
+		return NULL;
+	return cached->style;
 }
 
 /*
@@ -5426,8 +5550,9 @@ cascade_candidate_matches(
 
 /*
  * Tells whether an element matches a selector, for its style.  What the
- * selector asked of the places of elements among their siblings is recorded
- * on them (DOM_NODE_PLACE_*) only when the selector matches, or would match
+ * selector asked of the places of elements among their siblings, and the
+ * elements it asked a :has() of, are recorded on them (DOM_NODE_PLACE_*,
+ * DOM_NODE_HAS_ASKED) only when the selector matches, or would match
  * with other places: matched again as if every place were the one wanted
  * (positional pseudo-classes, :has() and a :not() that asks of places hold,
  * and a sibling joined by + or ~ is taken to match), it fails only when no
@@ -6187,6 +6312,9 @@ cascade_has(
 	const struct css_simple *simple)
 {
 	int matches;
+
+	/* The element is one a style may hang on the answer of (cascade_has_try looks for it). */
+	cascade_children_note(engine, element, DOM_NODE_HAS_ASKED);
 
 	/* What the elements it looks at ask of their places does not style them (a change among them is traced by cascade_has_invalidate). */
 	engine->children_quiet++;
@@ -7879,7 +8007,12 @@ cascade_has_anchor_may_match(
 	return 1;
 }
 
-/* Marks an element for a new style when it can match the compound a :has() is asked of; the budget of the change shrinks, and ENOSPC says it is spent. */
+/*
+ * Marks an element for a new style when a :has() was asked of it for a style (DOM_NODE_HAS_ASKED) and it can match the
+ * compound the :has() is asked of; the budget of the change shrinks, and ENOSPC says it is spent.  An element no :has()
+ * was asked of styles nothing by the answer: what may come to ask one there (a new subject below it, a class that makes
+ * a compound match) restyles those that ask, which ask it again then.
+ */
 static int
 cascade_has_try(
 	struct css_engine *engine,
@@ -7891,6 +8024,8 @@ cascade_has_try(
 	if (*budget == 0)
 		return ENOSPC;
 	(*budget)--;
+	if ((node->flags & DOM_NODE_HAS_ASKED) == 0U)
+		return 0;
 	if (node->type == DOM_ELEMENT && cascade_has_anchor_may_match(engine, (const struct dom_element *)node, entry->anchor) &&
 	    (entry->outer == NULL || cascade_has_anchor_may_match(engine, (const struct dom_element *)node, entry->outer)))
 		dom_changes_mark_style(node, bits);
@@ -8073,7 +8208,15 @@ cascade_has_invalidate(
 		/* Tells what the kind of change reaches. */
 		switch (kind) {
 		case DOM_CHANGE_CHILDREN:
-			if ((entry->flags & (CSS_HAS_SIBLING | CSS_HAS_STRUCT)) != 0U || !child_known) {
+			if (!child_known) {
+				hit[index] = 1;
+			} else if (child_type == DOM_COMMENT) {
+				/* No selector sees a comment: neither + nor ~, nor the place among siblings, nor :empty. */
+				hit[index] = 0;
+			} else if (child_type == DOM_TEXT) {
+				/* + and ~ and the place among siblings count elements only; text is seen by :empty alone. */
+				hit[index] = (entry->flags & (CSS_HAS_TEXT | CSS_HAS_STRUCT)) != 0U;
+			} else if ((entry->flags & (CSS_HAS_SIBLING | CSS_HAS_STRUCT)) != 0U) {
 				hit[index] = 1;
 			} else if (child_type == DOM_ELEMENT) {
 				/* A subtree that came in or went out: the names in it. */
@@ -8081,7 +8224,7 @@ cascade_has_invalidate(
 					hit[index] = 1;
 				else
 					subtree = 1;
-			} else if (child_type != DOM_TEXT && child_type != DOM_COMMENT) {
+			} else {
 				hit[index] = 1;
 			}
 			break;
@@ -8410,11 +8553,44 @@ cascade_has_class(
 	const struct vm_string *classes,
 	const struct vm_string *name)
 {
+	const unsigned char *text;
+	const unsigned char *word;
 	size_t start;
 	size_t end;
 	size_t index;
 	uint16_t unit;
 	uint16_t wanted;
+
+	/* A list shorter than the word cannot hold it. */
+	if (name->length == 0 || classes->length < name->length)
+		return 0;
+
+	/* Both narrow (the usual case): walks the bytes and compares a word of the same length at once. */
+	if (((classes->flags | name->flags) & VM_STRING_WIDE) == 0) {
+		text = vm_string_latin1(classes);
+		word = vm_string_latin1(name);
+		start = 0;
+		while (start < classes->length) {
+			/* Skips whitespace. */
+			if (cascade_has_space(text[start])) {
+				start++;
+				continue;
+			}
+
+			/* Finds the end of the word. */
+			end = start + 1;
+			while (end < classes->length && !cascade_has_space(text[end]))
+				end++;
+
+			/* A word of the same length and bytes is the class. */
+			if (end - start == name->length && memcmp(text + start, word, name->length) == 0)
+				return 1;
+			start = end;
+		}
+
+		/* The word is not in the list. */
+		return 0;
+	}
 
 	/* Walks the words. */
 	start = 0;
@@ -8736,7 +8912,7 @@ cascade_shadow_matches(
 	return cascade_selector_matches(engine, host, &sub, index, anchor);
 }
 
-/* Records on an element what a selector asked of its place among its siblings (DOM_NODE_PLACE_*), or keeps it for cascade_selector_test. */
+/* Records on an element what a selector asked of its place among its siblings (DOM_NODE_PLACE_*), or that it asked a :has() of it (DOM_NODE_HAS_ASKED), or keeps it for cascade_selector_test. */
 static void
 cascade_children_note(
 	struct css_engine *engine,

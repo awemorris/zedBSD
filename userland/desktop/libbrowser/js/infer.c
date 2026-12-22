@@ -14,27 +14,32 @@
  *
  * - A stack of names: an identifier pushes its name (a variable name), a
  *   property access its key (a literal name; "prototype" is left out, a
- *   computed key that is no string is "<computed>"), an object literal's
- *   property its key, and a declarator its name.  Each assignment
- *   expression (an argument, an element, a branch, what parentheses hold)
- *   takes back what it pushed when it ends.
+ *   computed key that is no string is "<computed>", a private name is "#"
+ *   and its name), an object literal's property its key, and a declarator
+ *   its name.  Each assignment expression (an argument, an element, a
+ *   branch, what parentheses hold) takes back what it pushed when it ends.
  * - A list of the functions waiting for a name: an anonymous function or
- *   class expression joins it where it ends, unless it starts right after
- *   a parenthesis (likely called at once).  A call takes off the last one.
+ *   class expression joins it where it ends.  One that starts right after a
+ *   parenthesis (likely called at once) takes a place on the list without
+ *   ever taking a name.  A call takes off the last one.
  * - An assignment with =, &&=, ||= or ??=, a declarator of a name and an
  *   object literal's property give every waiting function the names on
  *   the stack joined with dots (a variable name followed by another is
  *   left out), unless the value is a call or a new, which takes off the
- *   last one instead.
+ *   last one instead (an object literal's property names it all the same).
  *
  * A function's body starts with an empty stack, or one with the function's
  * own name when it starts with a capital letter (a constructor's methods).
- * The names are kept in the function nodes (js_function_inferred_name).
+ * A class's static blocks are walked as the body of its static function;
+ * its fields are not.  The names are kept in the function nodes: raw, which
+ * a function's node does not use otherwise (its raw_length holds the lazy
+ * state, js_function_context), points at the name's length in two units
+ * and then its units.
  */
 
 #include "js/compile.h"
+#include "js/unicode-props.h"
 
-#include <stdlib.h>
 #include <string.h>
 
 /* The longest name kept, in units. */
@@ -45,14 +50,22 @@
 #define INFER_LITERAL		1
 #define INFER_ENCLOSING		2
 
-/* One name on the stack. */
+/*
+ * One name on the stack: its units, or a number key whose numeral is
+ * written only when a name is made of it (text NULL until then).
+ */
 struct infer_name {
 	const uint16_t *text;
 	size_t length;
+	const struct js_node *number;
 	int kind;
 };
 
-/* The walk's state: the stack of names, the functions waiting, and whether memory ran out (then nothing more is named). */
+/*
+ * The walk's state: the stack of names, the functions waiting (a NULL
+ * entry holds the place of one that takes no name), and whether memory
+ * ran out (then nothing more is named).
+ */
 struct infer {
 	struct wb_arena *arena;
 	struct wb_vector names;
@@ -60,13 +73,111 @@ struct infer {
 	int failed;
 };
 
+/* The key left out of the names, and the name of a computed key that is no string. */
 static const uint16_t infer_prototype[] = { 'p', 'r', 'o', 't', 'o', 't', 'y', 'p', 'e' };
 static const uint16_t infer_computed[] = { '<', 'c', 'o', 'm', 'p', 'u', 't', 'e', 'd', '>' };
+
+/* The name of the property of the uppercase letters in the Unicode table (General_Category Lu). */
+static const char infer_uppercase[] = "Lu";
 
 static void infer_statements(struct infer *infer, struct js_node *list);
 static void infer_statement(struct infer *infer, struct js_node *node);
 static void infer_expression(struct infer *infer, struct js_node *node);
 static void infer_walk(struct infer *infer, struct js_node *node);
+static void infer_push(struct infer *infer, const uint16_t *text, size_t length, int kind);
+static void infer_wait(struct infer *infer, struct js_node *function);
+static void infer_drop_last(struct infer *infer);
+static int infer_name_text(struct infer *infer, struct infer_name *name);
+static int infer_name_skipped(const struct infer *infer, size_t index);
+static void infer_name_waiting(struct infer *infer);
+static int infer_is_index(const uint16_t *text, size_t length);
+static void infer_push_key(struct infer *infer, const struct js_node *key);
+static void infer_push_member_key(struct infer *infer, const struct js_node *key);
+static void infer_push_private(struct infer *infer, const struct js_node *key);
+static int infer_is_call(const struct js_node *node);
+static void infer_pattern(struct infer *infer, struct js_node *node);
+static void infer_object(struct infer *infer, struct js_node *node);
+static void infer_class(struct infer *infer, struct js_node *node, int expression);
+static void infer_variables(struct infer *infer, struct js_node *node);
+static void infer_static_blocks(struct infer *infer, const struct js_node *class_node);
+static int infer_is_capital(uint16_t unit);
+
+/*
+ * Names the anonymous functions and classes in a function's body (or the
+ * program's) by what they are assigned to.  name is the function's own
+ * name (NULL for none), which starts the stack when it starts with a
+ * capital letter; class_node is the class whose static blocks a class's
+ * static function runs (NULL for any other function).  Memory running out
+ * names fewer functions; nothing fails.
+ */
+void
+js_infer_names(
+	struct wb_arena *arena,
+	struct js_node *node,
+	const struct js_node *class_node,
+	const uint16_t *name,
+	size_t name_length)
+{
+	struct infer infer;
+	struct js_node *parameter;
+	int capital;
+
+	/* The function that runs a class's instance fields has nothing of its own to name. */
+	if ((node->flags & JS_FLAG_FIELD_INIT) != 0U)
+		return;
+
+	/* The stack starts with a constructor's name. */
+	memset(&infer, 0, sizeof(infer));
+	infer.arena = arena;
+	wb_vector_init(&infer.names, sizeof(struct infer_name));
+	wb_vector_init(&infer.waiting, sizeof(struct js_node *));
+	if (name != NULL && name_length != 0U) {
+		capital = infer_is_capital(name[0]);
+		if (capital)
+			infer_push(&infer, name, name_length, INFER_ENCLOSING);
+	}
+
+	if ((node->flags & JS_FLAG_STATIC_INIT) != 0U) {
+		/* A class's static function: its static blocks (its fields are not walked). */
+		if (class_node != NULL)
+			infer_static_blocks(&infer, class_node);
+	} else if (node->kind == JS_NODE_PROGRAM) {
+		/* The program's statements. */
+		infer_statements(&infer, node->first);
+	} else {
+		/* The function's parameters, then its body. */
+		for (parameter = node->first; parameter != NULL; parameter = parameter->next)
+			infer_pattern(&infer, parameter);
+		wb_vector_clear(&infer.waiting);
+		if ((node->flags & JS_FLAG_EXPRESSION_BODY) != 0U)
+			infer_expression(&infer, node->second);
+		else
+			infer_statements(&infer, node->second);
+	}
+	wb_vector_release(&infer.names);
+	wb_vector_release(&infer.waiting);
+}
+
+/*
+ * Reports the name js_infer_names gave a function's node (*length 0 and
+ * NULL for none).
+ */
+const uint16_t *
+js_function_inferred_name(
+	const struct js_node *node,
+	size_t *length)
+{
+	/* Only a function's node keeps one. */
+	*length = 0;
+	if (node->kind != JS_NODE_FUNCTION && node->kind != JS_NODE_FUNCTION_DECLARATION)
+		return NULL;
+	if (node->raw == NULL)
+		return NULL;
+
+	/* The length, then the units. */
+	*length = (size_t)node->raw[0] | ((size_t)node->raw[1] << 16);
+	return node->raw + 2;
+}
 
 /* Pushes a name. */
 static void
@@ -77,6 +188,7 @@ infer_push(
 	int kind)
 {
 	struct infer_name name;
+	int error;
 
 	/* A prototype key says nothing. */
 	if (kind == INFER_LITERAL && length == sizeof(infer_prototype) / sizeof(infer_prototype[0]) &&
@@ -84,18 +196,23 @@ infer_push(
 		return;
 	name.text = text;
 	name.length = length;
+	name.number = NULL;
 	name.kind = kind;
-	if (wb_vector_push(&infer->names, &name) != 0)
+	error = wb_vector_push(&infer->names, &name);
+	if (error != 0)
 		infer->failed = 1;
 }
 
-/* Puts a function on the list of those waiting for a name. */
+/* Puts a function on the list of those waiting for a name (NULL holds the place of one that takes none). */
 static void
 infer_wait(
 	struct infer *infer,
 	struct js_node *function)
 {
-	if (wb_vector_push(&infer->waiting, &function) != 0)
+	int error;
+
+	error = wb_vector_push(&infer->waiting, &function);
+	if (error != 0)
 		infer->failed = 1;
 }
 
@@ -108,31 +225,107 @@ infer_drop_last(
 		wb_vector_pop(&infer->waiting);
 }
 
+/* Writes the numeral of a number key on the stack in the arena, the first time a name is made of it; 0, or -1 when memory ran out. */
+static int
+infer_name_text(
+	struct infer *infer,
+	struct infer_name *name)
+{
+	struct wb_buffer text;
+	const char *bytes;
+	uint16_t *units;
+	size_t length;
+	size_t index;
+	int error;
+
+	/* Written already, or no number. */
+	if (name->text != NULL || name->number == NULL)
+		return 0;
+
+	/* The numeral, as the key's string. */
+	wb_buffer_init(&text);
+	error = vm_number_to_text(name->number->number, 10, &text);
+	if (error != 0) {
+		wb_buffer_release(&text);
+		return -1;
+	}
+
+	/* Its units, in the arena. */
+	length = text.length;
+	units = wb_arena_alloc(infer->arena, (length + 1U) * sizeof(uint16_t));
+	if (units == NULL) {
+		wb_buffer_release(&text);
+		return -1;
+	}
+	bytes = wb_buffer_string(&text);
+	for (index = 0; index < length; index++)
+		units[index] = (uint16_t)(unsigned char)bytes[index];
+	wb_buffer_release(&text);
+
+	/* Succeeded: the name has its text. */
+	name->text = units;
+	name->length = length;
+	return 0;
+}
+
+/* Tells whether a name of the stack is left out of the name made of it (a variable name followed by another). */
+static int
+infer_name_skipped(
+	const struct infer *infer,
+	size_t index)
+{
+	const struct infer_name *name;
+	const struct infer_name *next;
+
+	/* The last name is never left out. */
+	if (index + 1U >= infer->names.count)
+		return 0;
+	name = wb_vector_at(&infer->names, index);
+	next = wb_vector_at(&infer->names, index + 1U);
+	if (name->kind == INFER_VARIABLE && next->kind == INFER_VARIABLE)
+		return 1;
+	return 0;
+}
+
 /* Gives every waiting function the names on the stack, joined with dots. */
 static void
 infer_name_waiting(
 	struct infer *infer)
 {
 	struct infer_name *name;
-	struct infer_name *next;
 	struct js_node **function;
 	uint16_t *block;
 	size_t length;
 	size_t index;
 	size_t at;
+	int waits;
+	int skipped;
+	int error;
 
-	/* Nothing waits. */
-	if (infer->waiting.count == 0U)
+	/* Nothing waits that takes a name. */
+	waits = 0;
+	for (index = 0; index < infer->waiting.count; index++) {
+		function = wb_vector_at(&infer->waiting, index);
+		if (*function != NULL)
+			waits = 1;
+	}
+	if (!waits || infer->failed) {
+		wb_vector_clear(&infer->waiting);
 		return;
+	}
 
-	/* The length: each name but a variable name followed by another, with a dot between. */
+	/* The length: each name but a variable name followed by another, with a dot between (a number's numeral is written now). */
 	length = 0;
 	for (index = 0; index < infer->names.count; index++) {
+		skipped = infer_name_skipped(infer, index);
+		if (skipped)
+			continue;
 		name = wb_vector_at(&infer->names, index);
-		if (index + 1U < infer->names.count) {
-			next = wb_vector_at(&infer->names, index + 1U);
-			if (name->kind == INFER_VARIABLE && next->kind == INFER_VARIABLE)
-				continue;
+		error = infer_name_text(infer, name);
+		if (error != 0) {
+			infer->failed = 1;
+			wb_vector_clear(&infer->waiting);
+			return;
 		}
 		if (length != 0U)
 			length++;
@@ -141,41 +334,49 @@ infer_name_waiting(
 	if (length > INFER_NAME_MAX)
 		length = INFER_NAME_MAX;
 
-	/* The name, after its length in two units, in the arena. */
-	block = NULL;
-	if (length != 0U && !infer->failed) {
-		block = wb_arena_alloc(infer->arena, (length + 2U) * sizeof(uint16_t));
-		if (block == NULL)
-			infer->failed = 1;
-	}
-	if (block != NULL) {
-		block[0] = (uint16_t)(length & 0xffffU);
-		block[1] = (uint16_t)(length >> 16);
-		at = 0;
-		for (index = 0; index < infer->names.count && at < length; index++) {
-			name = wb_vector_at(&infer->names, index);
-			if (index + 1U < infer->names.count) {
-				next = wb_vector_at(&infer->names, index + 1U);
-				if (name->kind == INFER_VARIABLE && next->kind == INFER_VARIABLE)
-					continue;
-			}
-			if (at != 0U)
-				block[2U + at++] = '.';
-			if (name->length > length - at) {
-				memcpy(block + 2U + at, name->text, (length - at) * sizeof(uint16_t));
-				at = length;
-				break;
-			}
-			memcpy(block + 2U + at, name->text, name->length * sizeof(uint16_t));
-			at += name->length;
-		}
+	/* An empty stack names nothing. */
+	if (length == 0U) {
+		wb_vector_clear(&infer->waiting);
+		return;
 	}
 
-	/* Each waiting function takes it (an empty stack names nothing). */
+	/* The name, after its length in two units, in the arena. */
+	block = wb_arena_alloc(infer->arena, (length + 2U) * sizeof(uint16_t));
+	if (block == NULL) {
+		infer->failed = 1;
+		wb_vector_clear(&infer->waiting);
+		return;
+	}
+	at = 0;
+	for (index = 0; index < infer->names.count && at < length; index++) {
+		skipped = infer_name_skipped(infer, index);
+		if (skipped)
+			continue;
+		name = wb_vector_at(&infer->names, index);
+		if (at != 0U)
+			block[2U + at++] = '.';
+		if (name->length > length - at) {
+			memcpy(block + 2U + at, name->text, (length - at) * sizeof(uint16_t));
+			at = length;
+			break;
+		}
+		memcpy(block + 2U + at, name->text, name->length * sizeof(uint16_t));
+		at += name->length;
+	}
+
+	/* A name cut short does not end in half a surrogate pair. */
+	if (at > 1U && block[2U + at - 1U] >= 0xd800U && block[2U + at - 1U] <= 0xdbffU)
+		at--;
+	block[0] = (uint16_t)(at & 0xffffU);
+	block[1] = (uint16_t)(at >> 16);
+
+	/* Each waiting function takes it (a place held for one that takes none is passed). */
 	for (index = 0; index < infer->waiting.count; index++) {
 		function = wb_vector_at(&infer->waiting, index);
-		if (block != NULL)
-			js_function_set_inferred_name(*function, block);
+		if (*function == NULL)
+			continue;
+		if ((*function)->kind == JS_NODE_FUNCTION || (*function)->kind == JS_NODE_FUNCTION_DECLARATION)
+			(*function)->raw = block;
 	}
 	wb_vector_clear(&infer->waiting);
 }
@@ -198,19 +399,19 @@ infer_is_index(
 			return 0;
 		value = value * 10U + (uint64_t)(text[index] - '0');
 	}
-	return value < 0xffffffffULL;
+	if (value >= 0xffffffffULL)
+		return 0;
+	return 1;
 }
 
-/* Pushes the name of an object literal's key: a word's, a string's, or a number's numeral (a computed key pushes nothing). */
+/* Pushes the name of an object literal's key: a word's, a string's, or a number's numeral (written when a name is made of it); a computed key pushes nothing. */
 static void
 infer_push_key(
 	struct infer *infer,
 	const struct js_node *key)
 {
-	struct wb_buffer text;
-	uint16_t *units;
-	size_t length;
-	size_t index;
+	struct infer_name name;
+	int error;
 
 	/* A word or a string. */
 	if (key->kind == JS_NODE_IDENTIFIER || key->kind == JS_NODE_STRING) {
@@ -220,24 +421,14 @@ infer_push_key(
 	if (key->kind != JS_NODE_NUMBER)
 		return;
 
-	/* A number's numeral, in the arena. */
-	wb_buffer_init(&text);
-	if (vm_number_to_text(key->number, 10, &text) != 0) {
-		wb_buffer_release(&text);
+	/* A number: its node until its numeral is needed. */
+	name.text = NULL;
+	name.length = 0;
+	name.number = key;
+	name.kind = INFER_LITERAL;
+	error = wb_vector_push(&infer->names, &name);
+	if (error != 0)
 		infer->failed = 1;
-		return;
-	}
-	length = text.length;
-	units = wb_arena_alloc(infer->arena, (length + 1U) * sizeof(uint16_t));
-	if (units == NULL) {
-		wb_buffer_release(&text);
-		infer->failed = 1;
-		return;
-	}
-	for (index = 0; index < length; index++)
-		units[index] = (uint16_t)(unsigned char)wb_buffer_string(&text)[index];
-	wb_buffer_release(&text);
-	infer_push(infer, units, length, INFER_LITERAL);
 }
 
 /* Pushes the name of a computed member's key: a string's (or a template's without substitutions) that is no array index, else "<computed>". */
@@ -247,23 +438,46 @@ infer_push_member_key(
 	const struct js_node *key)
 {
 	const struct js_node *part;
+	int index;
 
 	/* A string. */
-	if (key->kind == JS_NODE_STRING && !infer_is_index(key->text, key->text_length)) {
-		infer_push(infer, key->text, key->text_length, INFER_LITERAL);
-		return;
+	if (key->kind == JS_NODE_STRING) {
+		index = infer_is_index(key->text, key->text_length);
+		if (!index) {
+			infer_push(infer, key->text, key->text_length, INFER_LITERAL);
+			return;
+		}
 	}
 
 	/* A template of one string. */
 	part = key->first;
 	if (key->kind == JS_NODE_TEMPLATE && part != NULL && part->next == NULL && part->kind == JS_NODE_TEMPLATE_STRING &&
-	    (part->flags & JS_FLAG_INVALID_COOKED) == 0U && !infer_is_index(part->text, part->text_length)) {
-		infer_push(infer, part->text, part->text_length, INFER_LITERAL);
-		return;
+	    (part->flags & JS_FLAG_INVALID_COOKED) == 0U) {
+		index = infer_is_index(part->text, part->text_length);
+		if (!index) {
+			infer_push(infer, part->text, part->text_length, INFER_LITERAL);
+			return;
+		}
 	}
 
 	/* Any other key. */
 	infer_push(infer, infer_computed, sizeof(infer_computed) / sizeof(infer_computed[0]), INFER_LITERAL);
+}
+
+/* Pushes the name of a private member's key: "#" and its name (made once by the scope pass, js_private_name). */
+static void
+infer_push_private(
+	struct infer *infer,
+	const struct js_node *key)
+{
+	/* The name with its "#". */
+	if (key->raw != NULL) {
+		infer_push(infer, key->raw, key->raw_length, INFER_LITERAL);
+		return;
+	}
+
+	/* Without it (the scope pass always makes it), the name alone. */
+	infer_push(infer, key->text, key->text_length, INFER_LITERAL);
 }
 
 /* Tells whether an expression is a call or a new (in parentheses or not). */
@@ -273,7 +487,11 @@ infer_is_call(
 {
 	while (node != NULL && node->kind == JS_NODE_PARENTHESIZED)
 		node = node->first;
-	return node != NULL && (node->kind == JS_NODE_CALL || node->kind == JS_NODE_NEW);
+	if (node == NULL)
+		return 0;
+	if (node->kind == JS_NODE_CALL || node->kind == JS_NODE_NEW)
+		return 1;
+	return 0;
 }
 
 /* Walks a pattern's defaults and computed keys (what it pushes is taken back). */
@@ -341,7 +559,7 @@ infer_object(
 		} else if (property->op == JS_PROPERTY_SPREAD) {
 			infer_expression(infer, property->first);
 		} else {
-			/* The key, then the value (a method is a function of its own, named already). */
+			/* The key, then the value (a method is a function of its own, named already); a call's value names what waits too, as V8 names it. */
 			if ((property->flags & JS_FLAG_COMPUTED) != 0U)
 				infer_expression(infer, property->first);
 			else
@@ -381,6 +599,7 @@ infer_walk(
 {
 	struct js_node *item;
 	size_t top;
+	int call;
 
 	if (node == NULL || infer->failed)
 		return;
@@ -395,6 +614,8 @@ infer_walk(
 			infer_push_member_key(infer, node->second);
 		} else if (node->second != NULL && node->second->kind == JS_NODE_IDENTIFIER) {
 			infer_push(infer, node->second->text, node->second->text_length, INFER_LITERAL);
+		} else if (node->second != NULL && node->second->kind == JS_NODE_PRIVATE_NAME) {
+			infer_push_private(infer, node->second);
 		}
 		break;
 	case JS_NODE_CALL:
@@ -420,7 +641,8 @@ infer_walk(
 			infer_walk(infer, node->first);
 		infer_expression(infer, node->second);
 		if (node->op == JS_P_ASSIGN || node->op == JS_P_AND_ASSIGN || node->op == JS_P_OR_ASSIGN || node->op == JS_P_NULLISH_ASSIGN) {
-			if (infer_is_call(node->second))
+			call = infer_is_call(node->second);
+			if (call)
 				infer_drop_last(infer);
 			else
 				infer_name_waiting(infer);
@@ -471,9 +693,11 @@ infer_walk(
 		infer_object(infer, node);
 		break;
 	case JS_NODE_FUNCTION:
-		/* Its body is walked when it is compiled; an anonymous one waits here, unless it is likely called at once. */
+		/* Its body is walked when it is compiled; an anonymous one waits here, and one likely called at once holds a place that takes no name. */
 		if (node->text == NULL && (node->flags & JS_FLAG_EAGER) == 0U)
 			infer_wait(infer, node);
+		else if (node->text == NULL)
+			infer_wait(infer, NULL);
 		break;
 	case JS_NODE_CLASS:
 		infer_class(infer, node, 1);
@@ -497,6 +721,7 @@ infer_variables(
 {
 	struct js_node *declarator;
 	size_t top;
+	int call;
 
 	for (declarator = node->first; declarator != NULL; declarator = declarator->next) {
 		top = infer->names.count;
@@ -504,7 +729,8 @@ infer_variables(
 			infer_push(infer, declarator->first->text, declarator->first->text_length, INFER_VARIABLE);
 			infer_expression(infer, declarator->second);
 			if (declarator->second != NULL) {
-				if (infer_is_call(declarator->second))
+				call = infer_is_call(declarator->second);
+				if (call)
 					infer_drop_last(infer);
 				else
 					infer_name_waiting(infer);
@@ -611,56 +837,77 @@ infer_statements(
 		infer_statement(infer, list);
 }
 
-/* Tells whether a unit is a capital letter (Latin letters; V8 looks at Unicode's uppercase letters). */
+/* Walks a class's static blocks, in order (each statement from an empty stack). */
+static void
+infer_static_blocks(
+	struct infer *infer,
+	const struct js_node *class_node)
+{
+	const struct js_node *member;
+
+	for (member = class_node->second; member != NULL && !infer->failed; member = member->next) {
+		if (member->kind != JS_NODE_STATIC_BLOCK)
+			continue;
+		infer_statements(infer, member->first);
+	}
+}
+
+/* Tells whether a unit is an uppercase letter (General_Category Lu, as V8 tests a constructor's first unit). */
 static int
 infer_is_capital(
 	uint16_t unit)
 {
-	if (unit >= 'A' && unit <= 'Z')
-		return 1;
-	return unit >= 0xc0U && unit <= 0xdeU && unit != 0xd7U;
-}
+	const struct js_property *property;
+	const struct js_property_range *range;
+	size_t low;
+	size_t high;
+	size_t middle;
+	int order;
 
-/*
- * Names the anonymous functions and classes in a function's body (or the
- * program's) by what they are assigned to.  name is the function's own
- * name (NULL for none), which starts the stack when it starts with a
- * capital letter.  Memory running out names fewer functions; nothing fails.
- */
-void
-js_infer_names(
-	struct wb_arena *arena,
-	struct js_node *node,
-	const uint16_t *name,
-	size_t name_length)
-{
-	struct infer infer;
-	struct js_node *parameter;
-
-	/* The functions that run a class's fields have nothing of their own to name. */
-	if ((node->flags & (JS_FLAG_FIELD_INIT | JS_FLAG_STATIC_INIT)) != 0U)
-		return;
-
-	/* The stack starts with a constructor's name. */
-	memset(&infer, 0, sizeof(infer));
-	infer.arena = arena;
-	wb_vector_init(&infer.names, sizeof(struct infer_name));
-	wb_vector_init(&infer.waiting, sizeof(struct js_node *));
-	if (name != NULL && name_length != 0U && infer_is_capital(name[0]))
-		infer_push(&infer, name, name_length, INFER_ENCLOSING);
-
-	/* The program's statements, or the function's parameters and body. */
-	if (node->kind == JS_NODE_PROGRAM) {
-		infer_statements(&infer, node->first);
-	} else {
-		for (parameter = node->first; parameter != NULL; parameter = parameter->next)
-			infer_pattern(&infer, parameter);
-		wb_vector_clear(&infer.waiting);
-		if ((node->flags & JS_FLAG_EXPRESSION_BODY) != 0U)
-			infer_expression(&infer, node->second);
-		else
-			infer_statements(&infer, node->second);
+	/* ASCII, without the table. */
+	if (unit < 0x80U) {
+		if (unit >= 'A' && unit <= 'Z')
+			return 1;
+		return 0;
 	}
-	wb_vector_release(&infer.names);
-	wb_vector_release(&infer.waiting);
+
+	/* The property of the uppercase letters: the table is sorted by kind, then name. */
+	property = NULL;
+	low = 0;
+	high = js_property_count;
+	while (low < high && property == NULL) {
+		middle = low + (high - low) / 2U;
+		if (js_properties[middle].kind < JS_PROPERTY_GENERAL_CATEGORY) {
+			low = middle + 1U;
+			continue;
+		}
+		if (js_properties[middle].kind > JS_PROPERTY_GENERAL_CATEGORY) {
+			high = middle;
+			continue;
+		}
+		order = strcmp(infer_uppercase, &js_property_names[js_properties[middle].name]);
+		if (order < 0)
+			high = middle;
+		else if (order > 0)
+			low = middle + 1U;
+		else
+			property = &js_properties[middle];
+	}
+	if (property == NULL)
+		return 0;
+
+	/* The range of its sorted ranges that would hold the unit. */
+	low = 0;
+	high = property->count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		range = &js_property_ranges[property->first + middle];
+		if (unit < range->first)
+			high = middle;
+		else if (unit > range->last)
+			low = middle + 1U;
+		else
+			return 1;
+	}
+	return 0;
 }

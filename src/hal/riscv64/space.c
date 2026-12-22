@@ -1621,8 +1621,16 @@ hal_sync_instruction_stream(
 	/* The calling hart, then every other hart that is up. */
 	riscv64_fence_i();
 	others = other_ready_harts();
-	if (others != 0)
-		(void)riscv64_sbi_remote_fence_i(others, 0);
+
+	/*
+	 * A hart that missed the fence could run stale instructions for as
+	 * long as the bytes stay, since a later mapping told that they are
+	 * in step (HAL_SPACE_ISYNCED) does not synchronize again.  The
+	 * remote fence extension is required at boot, so a refusal here is
+	 * a broken mask or firmware.
+	 */
+	if (others != 0 && riscv64_sbi_remote_fence_i(others, 0) != HAL_OK)
+		HAL_FATAL("riscv64 remote fence.i failed");
 }
 
 /*

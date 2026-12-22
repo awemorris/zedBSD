@@ -248,6 +248,7 @@ struct cse_frame {
 };
 
 static void optimize_function(struct ir_func *func, const struct ir_module *module);
+static int last_constant_before_terminator(const struct ir_block *block, ir_vreg vreg, uint64_t *value);
 static int module_has_omp_regions(const struct ir_module *module);
 static unsigned type_width(enum ir_type type);
 static enum zc_fp_format type_format(enum ir_type type);
@@ -757,6 +758,453 @@ ir_opt_dead_code(
 }
 
 /*
+ * Replaces a register that is a copy of another register, or of an integer constant, by its source in every use, including uses in other blocks; returns the number of operands replaced.
+ *
+ * Copy propagation stops at the end of a block.  This pass looks at the whole function instead: a register that is assigned once, by a copy, can be replaced by the copy's source in every use when the source holds the same value wherever the copy is read.  That holds when the source is never assigned again (a parameter nobody assigns, a register that no instruction sets, or one set once to an address or a constant), or when the source is set once, earlier in the very block that makes the copy.  In the second case a loop is the danger: in the part of the block between the source's assignment and the copy the register still holds the previous iteration's value, so a use there is left as it is.
+ *
+ * A register that is set once to an integer constant is replaced by the constant wherever the position takes an immediate.  A function that calls setjmp is left alone, because a register may be read again after a second return.
+ */
+unsigned
+ir_opt_single_copies(
+	struct ir_func *func)
+{
+	const struct ir_param *param;
+	struct ir_block *block;
+	struct ir_inst *inst;
+	struct ir_operand *operand;
+	enum ir_op *def_op;
+	enum ir_type source_type;
+	uint64_t *imm;
+	uint32_t *def_block;
+	uint32_t *def_index;
+	ir_vreg *source;
+	ir_vreg dest;
+	ir_vreg root;
+	ir_vreg from;
+	unsigned char *defs;
+	unsigned char *is_imm;
+	unsigned char *copies_imm;
+	unsigned char *stable;
+	uint32_t block_count;
+	uint32_t block_number;
+	uint32_t inst_count;
+	uint32_t inst_number;
+	size_t param_count;
+	size_t param_number;
+	size_t register_count;
+	unsigned operand_count;
+	unsigned operand_number;
+	unsigned steps;
+	unsigned changes;
+	int allowed;
+	int candidate;
+
+	/* A second return from setjmp would see values this pass assumed were settled. */
+	if (func->calls_returns_twice)
+		return 0;
+
+	changes = 0;
+	register_count = (size_t)func->vreg_count + 1;
+	block_count = ir_block_count(func);
+
+	/* Makes the tables: how often each register is assigned, and where. */
+	def_op = zc_xcalloc(register_count, sizeof(enum ir_op));
+	imm = zc_xcalloc(register_count, sizeof(uint64_t));
+	def_block = zc_xcalloc(register_count, sizeof(uint32_t));
+	def_index = zc_xcalloc(register_count, sizeof(uint32_t));
+	source = zc_xcalloc(register_count, sizeof(ir_vreg));
+	defs = zc_xcalloc(register_count, 1);
+	is_imm = zc_xcalloc(register_count, 1);
+	copies_imm = zc_xcalloc(register_count, 1);
+	stable = zc_xcalloc(register_count, 1);
+
+	/* First walk: records every assignment; the count stops at 2, which means "more than once". */
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		inst_count = ir_inst_count(block);
+		for (inst_number = 0;
+		     inst_number < inst_count;
+		     inst_number++) {
+			inst = ir_inst_at(block, inst_number);
+			dest = inst->result;
+			if (dest == 0)
+				continue;
+
+			if (defs[dest] < 2)
+				defs[dest]++;
+
+			def_op[dest] = inst->op;
+			def_block[dest] = block_number;
+			def_index[dest] = inst_number;
+			source[dest] = 0;
+			is_imm[dest] = 0;
+			copies_imm[dest] = 0;
+
+			/* A copy of a register is a candidate; a copy of a constant or an integer constant is a known value. */
+			if (inst->op == IR_COPY && inst->a[0].kind == IR_OPD_VREG)
+				source[dest] = inst->a[0].u.vreg;
+
+			if (inst->op == IR_COPY && inst->a[0].kind == IR_OPD_IMM) {
+				copies_imm[dest] = 1;
+				if (ir_type_is_int(inst->type)) {
+					is_imm[dest] = 1;
+					imm[dest] = inst->a[0].u.imm;
+				}
+			}
+
+			if (inst->op == IR_CONST && ir_type_is_int(inst->type)) {
+				is_imm[dest] = 1;
+				imm[dest] = inst->imm_low;
+			}
+		}
+	}
+
+	/* A scalar parameter already holds one value when the function is entered, so one more assignment makes it two. */
+	param_count = func->params.count;
+	for (param_number = 0;
+	     param_number < param_count;
+	     param_number++) {
+		param = ir_param_at(func, (uint32_t)param_number);
+		if (param->type == IR_BLK)
+			continue;
+
+		if (defs[param->vreg] >= 1)
+			defs[param->vreg] = 2;
+	}
+
+	/* A stable register has one value however often the code runs: never assigned, or assigned once to an address or a constant. */
+	for (dest = 1; dest < register_count; dest++) {
+		if (defs[dest] == 0) {
+			stable[dest] = 1;
+			continue;
+		}
+
+		if (defs[dest] != 1)
+			continue;
+
+		if (def_op[dest] == IR_SLOTADDR || def_op[dest] == IR_GLOBALADDR || def_op[dest] == IR_CONST)
+			stable[dest] = 1;
+
+		if (def_op[dest] == IR_COPY && copies_imm[dest])
+			stable[dest] = 1;
+	}
+
+	/* Keeps the sources that are safe to read in place of the copy. */
+	for (dest = 1; dest < register_count; dest++) {
+		from = source[dest];
+		if (from == 0)
+			continue;
+
+		candidate = 0;
+		if (defs[dest] == 1 && def_op[dest] == IR_COPY && from != dest) {
+			source_type = ir_vreg_type(func, from);
+			if (source_type == ir_vreg_type(func, dest)) {
+				/* The source never changes. */
+				if (stable[from])
+					candidate = 1;
+
+				/* The source is set once, earlier in the block that makes the copy. */
+				if (defs[from] == 1 && def_block[from] == def_block[dest] && def_index[from] < def_index[dest])
+					candidate = 1;
+			}
+		}
+
+		if (!candidate)
+			source[dest] = 0;
+	}
+
+	/* Second walk: replaces the operands. */
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		inst_count = ir_inst_count(block);
+		for (inst_number = 0;
+		     inst_number < inst_count;
+		     inst_number++) {
+			inst = ir_inst_at(block, inst_number);
+			operand_count = ir_inst_operand_count(inst);
+			for (operand_number = 0;
+			     operand_number < operand_count;
+			     operand_number++) {
+				operand = ir_inst_operand_at(inst, operand_number);
+				if (operand->kind != IR_OPD_VREG || operand->u.vreg == 0)
+					continue;
+
+				dest = operand->u.vreg;
+
+				/* Follows the chain of copies to the register that holds the value (a bounded number of steps). */
+				root = dest;
+				for (steps = 0; steps < 64 && source[root] != 0; steps++)
+					root = source[root];
+
+				/* A register set once to an integer constant gives the constant, where the position takes one. */
+				if (is_imm[root] && defs[root] == 1) {
+					allowed = position_allows(inst, operand_number, IR_OPD_IMM);
+					if (allowed) {
+						*operand = ir_opd_imm(imm[root]);
+						changes++;
+						continue;
+					}
+				}
+
+				if (root == dest)
+					continue;
+
+				/* Between the source's assignment and the copy, the copy holds the previous iteration's value. */
+				if (!stable[root] && block_number == def_block[root]) {
+					if (def_index[root] <= inst_number && inst_number < def_index[dest])
+						continue;
+				}
+
+				operand->u.vreg = root;
+				changes++;
+			}
+		}
+	}
+
+	/* Releases the tables. */
+	free(stable);
+	free(copies_imm);
+	free(is_imm);
+	free(defs);
+	free(source);
+	free(def_index);
+	free(def_block);
+	free(imm);
+	free(def_op);
+
+	/* Reports how many operands were replaced. */
+	return changes;
+}
+
+/*
+ * Finds the last assignment of vreg before the terminator of a block; stores the integer constant it sets and returns 1, or returns 0 when there is none or it sets something else.
+ */
+static int
+last_constant_before_terminator(
+	const struct ir_block *block,
+	ir_vreg vreg,
+	uint64_t *value)
+{
+	const struct ir_inst *inst;
+	uint32_t inst_count;
+	uint32_t inst_number;
+
+	/* Looks backwards from the instruction before the terminator; the first assignment found is the one that reaches the end. */
+	inst_count = ir_inst_count(block);
+	for (inst_number = inst_count - 1; inst_number > 0; inst_number--) {
+		inst = ir_inst_at(block, inst_number - 1);
+		if (inst->result != vreg)
+			continue;
+
+		if (!ir_type_is_int(inst->type))
+			return 0;
+
+		if (inst->op == IR_CONST) {
+			*value = inst->imm_low;
+			return 1;
+		}
+
+		if (inst->op == IR_COPY && inst->a[0].kind == IR_OPD_IMM) {
+			*value = inst->a[0].u.imm;
+			return 1;
+		}
+
+		return 0;
+	}
+
+	/* No assignment in the block. */
+	return 0;
+}
+
+/*
+ * Sends a branch whose target only tests a value the branching block has just set to a constant straight to the side of the test that the constant selects; returns the number of branches redirected.
+ *
+ * Two forms of the target are known.  One is a comparison of a register with an immediate followed by a conditional branch on the comparison; the comparison's result is then set to its constant in the branching block, since another block may read it.  The other is a conditional branch on the register itself.  The target block is left in place: when nothing else reaches it, the cleanup of the flow graph removes it.  A function that calls setjmp is left alone.
+ */
+unsigned
+ir_opt_thread_constant(
+	struct ir_func *func)
+{
+	struct ir_block *block;
+	struct ir_block *target_block;
+	struct ir_inst *terminator;
+	struct ir_inst *test;
+	struct ir_inst *branch;
+	struct ir_inst constant;
+	enum ir_type test_type;
+	uint64_t value;
+	uint32_t block_count;
+	uint32_t block_number;
+	uint32_t target_number;
+	uint32_t destination;
+	ir_vreg tested;
+	ir_vreg flag;
+	unsigned changes;
+	int truth;
+	int has_test;
+
+	/* A second return from setjmp could arrive by a path this pass removed. */
+	if (func->calls_returns_twice)
+		return 0;
+
+	changes = 0;
+	block_count = ir_block_count(func);
+
+	/* Looks at every block that ends in a plain branch. */
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		if (ir_inst_count(block) == 0)
+			continue;
+
+		terminator = ir_block_terminator(block);
+		if (terminator == NULL || terminator->op != IR_BR)
+			continue;
+
+		target_number = terminator->a[0].u.block;
+		if (target_number == block_number || target_number == 0)
+			continue;
+
+		/* The target is either "compare, then branch" or "branch". */
+		target_block = ir_block_at(func, target_number);
+		has_test = 0;
+		flag = 0;
+		tested = 0;
+		test_type = IR_VOID;
+		if (ir_inst_count(target_block) == 2) {
+			test = ir_inst_at(target_block, 0);
+			branch = ir_inst_at(target_block, 1);
+			if (test->op != IR_ICMP || branch->op != IR_CBR)
+				continue;
+
+			if (test->a[0].kind != IR_OPD_VREG || test->a[1].kind != IR_OPD_IMM)
+				continue;
+
+			flag = test->result;
+			tested = test->a[0].u.vreg;
+			if (flag == 0 || flag == tested)
+				continue;
+
+			if (branch->a[0].kind != IR_OPD_VREG || branch->a[0].u.vreg != flag)
+				continue;
+
+			has_test = 1;
+			test_type = test->type;
+		} else if (ir_inst_count(target_block) == 1) {
+			test = NULL;
+			branch = ir_inst_at(target_block, 0);
+			if (branch->op != IR_CBR || branch->a[0].kind != IR_OPD_VREG)
+				continue;
+
+			tested = branch->a[0].u.vreg;
+			if (!ir_type_is_int(ir_vreg_type(func, tested)))
+				continue;
+		} else {
+			continue;
+		}
+
+		/* The branching block has to set the tested register to a constant last. */
+		if (!last_constant_before_terminator(block, tested, &value))
+			continue;
+
+		/* Decides the test at the width the register has; the branch reads the register at its own width. */
+		if (has_test) {
+			truth = int_compare_value(test->cond, test_type, value, test->a[1].u.imm);
+		} else {
+			truth = 0;
+			if (zc_int_wrap(value, type_width(ir_vreg_type(func, tested)), 0) != 0)
+				truth = 1;
+		}
+
+		destination = branch->a[2].u.block;
+		if (truth)
+			destination = branch->a[1].u.block;
+
+		if (destination == target_number)
+			continue;
+
+		/* Keeps the comparison's result, which a later block may read, as the constant it would have been. */
+		if (has_test) {
+			memset(&constant, 0, sizeof(constant));
+			constant.op = IR_CONST;
+			constant.type = ir_vreg_type(func, flag);
+			constant.result = flag;
+			constant.imm_low = (uint64_t)truth;
+			constant.loc = terminator->loc;
+			insert_inst(block, ir_inst_count(block) - 1, &constant);
+			terminator = ir_block_terminator(block);
+		}
+
+		terminator->a[0] = ir_opd_block(destination);
+		changes++;
+	}
+
+	/* Reports how many branches were redirected. */
+	return changes;
+}
+
+/*
+ * Clears the address_taken mark of every slot that promotion could take once the mark is gone; returns the number of slots released.
+ *
+ * The front end marks a slot when its address is written with &, and a copy of a function body into its caller brings such marks along even when the address went nowhere.  The check that promotion uses (every use of the address is a whole, non-volatile load or store of one type) is run with the mark off; a slot that passes keeps the mark off, and the next promotion turns it into a register.  A slot whose address is passed to a call, accessed in part, or accessed with a volatile or atomic operation fails the check and keeps its mark.  A function that calls setjmp is left alone.
+ */
+unsigned
+ir_opt_release_slots(
+	struct ir_func *func)
+{
+	struct ir_slot *slot;
+	enum ir_type type;
+	uint32_t slot_count;
+	uint32_t slot_number;
+	unsigned released;
+	int promotable;
+
+	/* A slot kept in memory is what lets a value survive the second return from setjmp. */
+	if (func->calls_returns_twice)
+		return 0;
+
+	released = 0;
+	slot_count = (uint32_t)func->slots.count;
+
+	/* Tries each marked slot with its mark off. */
+	for (slot_number = 0;
+	     slot_number < slot_count;
+	     slot_number++) {
+		slot = ir_slot_at(func, slot_number);
+		if (!slot->address_taken)
+			continue;
+
+		slot->address_taken = 0;
+		promotable = slot_promotable(func, slot_number, &type);
+		if (promotable) {
+			released++;
+			continue;
+		}
+
+		slot->address_taken = 1;
+	}
+
+	/* Reports how many slots may now be promoted. */
+	return released;
+}
+
+/*
+ * Runs the whole optimization pipeline on one function.
+ */
+void
+ir_opt_function(
+	const struct ir_module *module,
+	struct ir_func *func)
+{
+	optimize_function(func, module);
+}
+
+/*
  * Runs the passes over one function until a round changes nothing, at most OPT_MAX_ROUNDS rounds.
  */
 static void
@@ -778,6 +1226,8 @@ optimize_function(
 		changes += ir_opt_fold(module, func);
 		changes += ir_opt_cse(func);
 		changes += ir_opt_copy_propagate(func);
+		changes += ir_opt_single_copies(func);
+		changes += ir_opt_thread_constant(func);
 		changes += ir_opt_dead_code(func);
 
 		/* A round that changed nothing is the fixed point. */

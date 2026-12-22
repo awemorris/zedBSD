@@ -27,6 +27,7 @@
 #include "vm/bytecode.h"
 #include "vm/internal.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -834,7 +835,12 @@ template_fill_code(
 	description->arguments_register = code->arguments_register;
 	description->length = code->length;
 
-	/* The name. */
+	/*
+	 * The name.  A template keeps no inferred name: it is made of the
+	 * browser's own code, which the compiler gives none (no frame of that
+	 * code is ever shown).
+	 */
+	assert(code->inferred_name == NULL);
 	description->name = TEMPLATE_NONE;
 	if (code->name != NULL) {
 		error = template_string_index(builder, code->name, &description->name);

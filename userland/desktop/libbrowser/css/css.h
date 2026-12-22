@@ -1726,6 +1726,14 @@ int css_engine_restyle(struct css_engine *engine, struct dom_element *element, c
 uint64_t css_engine_restyle_hits(const struct css_engine *engine);
 /* The bytes the engine keeps until it goes: what it took of its arena for computed values, and the tables that find them. */
 uint64_t css_engine_arena_bytes(const struct css_engine *engine);
+/* Gives the style the engine keeps for an element as it is (nothing computed, no one told), or NULL when it keeps none or a stale one. */
+const struct css_style *css_engine_kept_style(struct css_engine *engine, const struct dom_element *element);
+/* Tells whether a style makes its box a stacking context without an integer z-index. */
+int css_style_makes_context(const struct css_style *style);
+/* Tells whether two styles of an element differ only in what is painted of its own box (not in what any box is made of). */
+int css_style_paint_only(const struct css_style *kept, const struct css_style *style);
+/* Sets the function told, in place of the changed one, of an element whose style came out different only in what is painted of its box (NULL: changed is told). */
+void css_engine_set_painted(struct css_engine *engine, void (*painted)(void *context, struct dom_element *element), void *context);
 /* Sets the function told of an element whose style came out different from the one kept (or had none kept). */
 void css_engine_set_changed(struct css_engine *engine, void (*changed)(void *context, struct dom_element *element), void *context);
 /*

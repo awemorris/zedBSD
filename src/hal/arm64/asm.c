@@ -9,6 +9,15 @@
 #include "asm.h"
 #include "watch.h"
 
+/*
+ * The CTR_EL0 fields below.
+ *
+ * Values referenced: Arm Architecture Reference Manual for A-profile
+ * architecture (DDI 0487), CTR_EL0 (IminLine at bits 0-3, L1Ip at bits
+ * 14-15 with 0b10 VIPT and 0b11 PIPT, DminLine at bits 16-19, IDC at bit
+ * 28, DIC at bit 29, bit 31 RES1).
+ */
+
 /* CTR_EL0: no data cache clean, and no instruction cache invalidation, needed for coherence. */
 #define CTR_IDC ((uint64_t)1U << 28)
 #define CTR_DIC ((uint64_t)1U << 29)

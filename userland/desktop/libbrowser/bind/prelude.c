@@ -102,6 +102,7 @@ static int prelude_position_at(struct vm_realm *realm, vm_value this_value, cons
 static int prelude_text_rects(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_popover(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_custom_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_custom_attributes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_custom_concerns(const struct dom_element *element, const struct vm_string *name);
 static int prelude_custom_walk(struct dom_node *root, const struct vm_string *name, struct wb_vector *elements, struct wb_vector *roots);
 static int prelude_custom_tree(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -5310,6 +5311,20 @@ prelude_set_custom_state(
 	return 0;
 }
 
+/* customAttributes(observer, names): the observer that hears of the changes of the names (null for all) on built custom elements. */
+static int
+prelude_custom_attributes(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	return bind_mutation_custom(realm, js_argument(args, count, 0), js_argument(args, count, 1));
+}
+
 /*
  * Whether a custom element definition concerns an element: with a name, an HTML element of that local name no definition
  * has touched (one a definition of the name upgrades); without one, an element a definition has touched or an HTML
@@ -7074,6 +7089,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setCustomState", 2, prelude_set_custom_state, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setCustomState", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "customAttributes", 2, prelude_custom_attributes, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "customAttributes", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "customTree", 3, prelude_custom_tree, NULL, &function);
 	if (status == 0)

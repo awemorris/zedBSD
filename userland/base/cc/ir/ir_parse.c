@@ -106,6 +106,8 @@ struct parse_state {
 	enum ir_rmw_op rmw_op;		/* the operation named by an atomic.rmw opcode */
 	int signal_fence;		/* the opcode was fence.signal */
 	int saves_all;			/* the attribute words just read held saves_all */
+	int inline_mode_word;		/* the attribute words just read named an inline mode: an enum ir_inline_mode, IR_INLINE_DEFAULT when none */
+	int returns_twice;		/* the attribute words just read held returnstwice */
 };
 
 static int parse_line(struct parse_state *state);
@@ -159,6 +161,7 @@ static int parse_decimal_number(struct parse_state *state, unsigned long *value)
 static int parse_type_word(struct parse_state *state, int allow_void, int allow_blk, enum ir_type *type);
 static int parse_agg_ref(struct parse_state *state, const struct ir_agg **agg);
 static int parse_attrs(struct parse_state *state, struct ir_symbol *symbol);
+static int reject_inline_words(struct parse_state *state);
 static int parse_linkage(struct parse_state *state, struct ir_symbol *symbol);
 static int parse_trailers(struct parse_state *state, struct ir_inst *draft);
 static int parse_const_value(struct parse_state *state, struct ir_inst *draft);
@@ -588,6 +591,8 @@ parse_object(
 		return status;
 
 	state->saves_all = 0;
+	state->inline_mode_word = IR_INLINE_DEFAULT;
+	state->returns_twice = 0;
 	status = parse_attrs(state, symbol);
 	if (status != 0)
 		return status;
@@ -596,6 +601,10 @@ parse_object(
 		parse_error(state, "saves_all belongs to a function with a body");
 		return -1;
 	}
+
+	status = reject_inline_words(state);
+	if (status != 0)
+		return status;
 
 	/* Gives the object its image: a zero-filled one, or a body of bytes and pointers. */
 	state->data = ir_data_new(state->module, index, size, (unsigned)align);
@@ -766,6 +775,8 @@ parse_declare(
 	}
 
 	state->saves_all = 0;
+	state->inline_mode_word = IR_INLINE_DEFAULT;
+	state->returns_twice = 0;
 	status = parse_attrs(state, symbol);
 	if (status != 0)
 		return status;
@@ -774,6 +785,10 @@ parse_declare(
 		parse_error(state, "saves_all belongs to a function with a body");
 		return -1;
 	}
+
+	status = reject_inline_words(state);
+	if (status != 0)
+		return status;
 
 	/* Succeeded: the symbol carries its attributes. */
 	return 0;
@@ -824,6 +839,8 @@ parse_func_head(
 		return status;
 
 	state->saves_all = 0;
+	state->inline_mode_word = IR_INLINE_DEFAULT;
+	state->returns_twice = 0;
 	status = parse_attrs(state, symbol);
 	if (status != 0)
 		return status;
@@ -936,6 +953,8 @@ parse_func_head(
 	 */
 	func = ir_func_new(state->module, index, ret_type, ret_agg, variadic);
 	func->saves_all_callee_saved = state->saves_all;
+	func->inline_mode = (enum ir_inline_mode)state->inline_mode_word;
+	func->calls_returns_twice = state->returns_twice;
 	zc_vec_truncate(&state->slot_state, 0);
 	for (position = 0;
 	     position < params.count;
@@ -3451,6 +3470,34 @@ parse_agg_ref(
 	return 0;
 }
 
+/* Refuses the inline and returnstwice words on a symbol that has no function body. */
+static int
+reject_inline_words(
+	struct parse_state *state)
+{
+	if (state->inline_mode_word == IR_INLINE_HINT) {
+		parse_error(state, "inlinehint belongs to a function with a body");
+		return -1;
+	}
+
+	if (state->inline_mode_word == IR_INLINE_NEVER) {
+		parse_error(state, "noinline belongs to a function with a body");
+		return -1;
+	}
+
+	if (state->inline_mode_word == IR_INLINE_ALWAYS) {
+		parse_error(state, "alwaysinline belongs to a function with a body");
+		return -1;
+	}
+
+	if (state->returns_twice) {
+		parse_error(state, "returnstwice belongs to a function with a body");
+		return -1;
+	}
+
+	return 0;
+}
+
 /* Reads the attribute words after a symbol's name or linkage. */
 static int
 parse_attrs(
@@ -3489,6 +3536,18 @@ parse_attrs(
 		} else if (at_word(state, "saves_all")) {
 			expect_word(state, "saves_all");
 			state->saves_all = 1;
+		} else if (at_word(state, "inlinehint")) {
+			expect_word(state, "inlinehint");
+			state->inline_mode_word = IR_INLINE_HINT;
+		} else if (at_word(state, "noinline")) {
+			expect_word(state, "noinline");
+			state->inline_mode_word = IR_INLINE_NEVER;
+		} else if (at_word(state, "alwaysinline")) {
+			expect_word(state, "alwaysinline");
+			state->inline_mode_word = IR_INLINE_ALWAYS;
+		} else if (at_word(state, "returnstwice")) {
+			expect_word(state, "returnstwice");
+			state->returns_twice = 1;
 		} else if (at_word(state, "discardable")) {
 			expect_word(state, "discardable");
 			symbol->discardable = 1;

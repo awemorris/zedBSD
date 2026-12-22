@@ -38,6 +38,8 @@
  *     context; a kill of the waiter ends the wait with the child reaped;
  *     a space destroyed by a synchronous put before the wait looks costs
  *     the wait nothing;
+ *   - the reaping reports the CPU time of the child and of the children it
+ *     waited for, and charges the same to the parent's children counters;
  *   - a wait that was asked not to block (WNOHANG) reaps the child without
  *     sleeping for the space and without destroying it in the caller;
  *   - the wait for the teardown asks for its own space again at each wakeup
@@ -879,6 +881,40 @@ test_commit_no_sleep_when_done_here(void)
 	current_thread = NULL;
 }
 
+/*
+ * The reaping reports what the child and the children it waited for spent,
+ * and charges the same to the parent's children counters.
+ */
+static void
+test_commit_reports_descendant_usage(void)
+{
+	struct process_wait_event event;
+	uint64_t user_ticks;
+	uint64_t system_ticks;
+
+	world_init();
+	retire_child();
+	reap_runs_hook = 1;
+	child_fx.process.user_ticks = 5;
+	child_fx.process.system_ticks = 7;
+	child_fx.process.child_user_ticks = 110;
+	child_fx.process.child_system_ticks = 130;
+	parent_fx.process.child_user_ticks = 1000;
+	parent_fx.process.child_system_ticks = 2000;
+	user_ticks = 0;
+	system_ticks = 0;
+	current_thread = &parent_fx.thread;
+	CHECK(process_wait_select(&parent_fx.process, 30, 0, &event) == 30);
+	CHECK(process_wait_commit_usage(&event, &user_ticks,
+	    &system_ticks) == 0);
+	CHECK(user_ticks == 115);
+	CHECK(system_ticks == 137);
+	CHECK(parent_fx.process.child_user_ticks == 1115);
+	CHECK(parent_fx.process.child_system_ticks == 2137);
+	CHECK(!has_child(&parent_fx.process, &child_fx.process));
+	current_thread = NULL;
+}
+
 /* A vfork child's wait does not wait for a teardown nobody will do. */
 static void
 test_commit_vfork_child_no_wait(void)
@@ -1099,6 +1135,7 @@ main(void)
 	test_wait_takes_late_queued_space();
 	test_commit_waits_for_teardown();
 	test_commit_no_sleep_when_done_here();
+	test_commit_reports_descendant_usage();
 	test_commit_vfork_child_no_wait();
 	test_commit_lent_space_no_wait();
 	test_commit_ended_by_kill_reaps();

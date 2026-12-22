@@ -399,10 +399,23 @@ struct page {
 	size_t images_arrived;
 	/* How many images of the table have their bytes on the decode threads (images.c). */
 	size_t images_decoding;
+	/* How many of those a decode thread decodes now, read and written under the decode threads' lock (images.c). */
+	size_t images_running;
 	/* The <img> elements (heap roots) whose load or error event is still to be fired (struct page_image_watch *). */
 	struct wb_vector image_watches;
 	/* The locations and CORS modes (struct images_deferred, images.c) of the http, https and object URL images a work lent to the style thread met new, fetched by the page's thread when the work came back. */
 	struct wb_vector images_deferred;
+	/*
+	 * The document's <img>, <object> and <iframe> elements in tree order (struct dom_element *) as the last layout
+	 * found them, and what they were loaded against then: the document's shape_generation and base_generation and
+	 * the page's location.  While the three stay, no element went in or out and none resolves its source anew, and
+	 * the layout goes through the list in place of the tree (images_list_valid: it may be used).
+	 */
+	struct wb_vector images_list;
+	uint32_t images_list_shape;
+	unsigned long images_list_base_generation;
+	char *images_list_base;
+	int images_list_valid;
 	struct net_loader *loader;
 	/* The request for the icon the page's document names (NULL: none on its way). */
 	struct net_request *icon_request;

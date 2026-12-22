@@ -180,6 +180,8 @@ struct vm_agent {
 #define VM_OBJECT_STRINGS_ORDINARY_FIRST 0x10U
 /* A native function of the language's own built-ins: a call stack shows its frame (a host's function shows none). */
 #define VM_OBJECT_BUILTIN_FRAME 0x20U
+/* A bytecode function whose name property is still the empty name its code gave it (any definition of name clears it): a call stack shows the name it was inferred by. */
+#define VM_OBJECT_DEFAULT_NAME 0x40U
 /*
  * A global object whose data properties may hold values made later
  * (VM_VALUE_LAZY_TAG); its internal value is its realm, whose lazy_make
@@ -310,6 +312,7 @@ enum vm_intrinsic {
 	VM_INTRINSIC_ERROR_STACK_GETTER,
 	VM_INTRINSIC_ERROR_STACK_SETTER,
 	VM_INTRINSIC_OBJECT_TO_STRING,
+	VM_INTRINSIC_ERROR_TO_STRING,
 	VM_INTRINSICS
 };
 
@@ -838,8 +841,10 @@ struct vm_native_frame {
  *
  * An error object keeps it until the error's stack text is first read;
  * then text holds that text and the frames are dropped (count 0).  message
- * is the message the error was made with (NULL without one), which heads
- * the text whatever the message is when it is read.  The frames' names and
+ * is the message the error was made with (empty without one), which heads
+ * the text whatever the message is when it is read; it is NULL only in a
+ * stack Error.captureStackTrace took of an object that is no error, whose
+ * text is written at once with the message the object has then.  The frames' names and
  * source metadata are the cells it keeps alive.
  */
 struct vm_stack_trace {
@@ -1385,6 +1390,8 @@ int vm_relation(struct vm_realm *realm, int relation, vm_value left, vm_value ri
 int vm_typeof(struct vm_realm *realm, vm_value value, vm_value *result);
 int vm_throw_error(struct vm_realm *realm, int kind, const char *message);
 int vm_error_create(struct vm_realm *realm, int kind, const char *message, vm_value *error_value);
+int vm_error_create_string(struct vm_realm *realm, int kind, struct vm_string *message, vm_value *error_value);
+int vm_throw_error_string(struct vm_realm *realm, int kind, struct vm_string *message);
 int vm_stack_limit(struct vm_realm *realm, uint32_t *limit, int *kept);
 int vm_error_stack_define(struct vm_realm *realm, struct vm_object *error_object);
 int vm_error_capture(struct vm_realm *realm, struct vm_object *error_object, vm_value skip, struct vm_string *message);
@@ -1465,6 +1472,7 @@ int vm_promise_run_job(struct vm_realm *realm, vm_value job, vm_value argument);
 int vm_generator_call(struct vm_realm *realm, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int vm_generator_resume(struct vm_realm *realm, vm_value generator, vm_value value, int how, vm_value *result, int *done, int *direct_result, struct vm_realm **result_realm);
 int vm_async_generator_enqueue(struct vm_realm *realm, vm_value generator, int how, vm_value value, vm_value *promise);
+struct vm_function *vm_generator_function(const struct vm_object *object);
 int vm_delegate_start(struct vm_realm *realm, vm_value iterable, vm_value *result);
 int vm_delegate_step(struct vm_realm *realm, vm_value state, vm_value sent, int how, vm_value *result, int *outcome);
 int vm_code_is_suspendable(const struct vm_function *function);

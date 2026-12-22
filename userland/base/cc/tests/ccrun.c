@@ -13,7 +13,7 @@
  * Usage: ccrun [-O0|-O1] [-std=STD] [-pedantic] [-pedantic-errors] [-nostdinc]
  *              [-I DIR]... [-isystem DIR]... [-D NAME[=VALUE]]... [-U NAME]...
  *              [--target x86_64|arm64|riscv64] [--emit-ir] [--lower] [-fsyntax-only]
- *              [-fopenmp] [--omp-team=N] FILE.c [ARG...]
+ *              [-fopenmp] [-fno-inline] [--omp-team=N] FILE.c [ARG...]
  *
  * -std= takes the names the driver takes for ISO C: c89, c90 and iso9899:1990
  * (the default), c99 and iso9899:1999, c17, c18 and iso9899:2017.  Every one
@@ -68,6 +68,7 @@ struct command_line {
 	int lower;			/* --lower */
 	int syntax_only;		/* -fsyntax-only */
 	int openmp;			/* -fopenmp */
+	int no_inline;			/* -fno-inline */
 	unsigned omp_team;		/* --omp-team=N */
 	int pedantic;
 	int pedantic_errors;
@@ -178,6 +179,7 @@ main(
 
 		/* Optimizes when asked, and checks the module again. */
 		if (command.optimize != 0) {
+			module.no_inline = command.no_inline;
 			ir_opt_run(&module, 1);
 			status = ir_verify(&module, &diag);
 			if (status != 0)
@@ -227,7 +229,7 @@ usage(void)
 {
 	fprintf(stderr, "usage: ccrun [-O0|-O1] [-std=STD] [-pedantic] [-pedantic-errors] [-nostdinc] [-I DIR]... [-isystem DIR]...\n");
 	fprintf(stderr, "             [-D NAME[=VALUE]]... [-U NAME]... [--target x86_64|arm64|riscv64] [--emit-ir] [-fsyntax-only]\n");
-	fprintf(stderr, "             [-fopenmp] [--omp-team=N] FILE.c [ARG...]\n");
+	fprintf(stderr, "             [-fopenmp] [-fno-inline] [--omp-team=N] FILE.c [ARG...]\n");
 }
 
 /*
@@ -304,6 +306,12 @@ parse_arguments(
 		same = strcmp(word, "-fopenmp");
 		if (same == 0) {
 			command->openmp = 1;
+			continue;
+		}
+
+		same = strcmp(word, "-fno-inline");
+		if (same == 0) {
+			command->no_inline = 1;
 			continue;
 		}
 

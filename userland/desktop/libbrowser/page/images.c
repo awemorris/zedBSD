@@ -36,12 +36,13 @@
 
 /*
  * A raster picture's bytes handed to the decode threads, and what they became.
- * Only next, stage and dropped are read or written under images_jobs_lock; the
- * rest belong to whoever has the job (the thread that unpacks it, then the page's thread).
+ * Only next, previous, stage and dropped are read or written under images_jobs_lock;
+ * the rest belong to whoever has the job (the thread that unpacks it, then the page's thread).
  */
 struct images_job {
 	struct images_job *next;
-	const struct page *page;
+	struct images_job *previous;
+	struct page *page;
 	unsigned char *bytes;
 	size_t length;
 	struct img_bitmap bitmap;
@@ -60,12 +61,13 @@ enum images_stage {
 /* The most decode threads of the process (fewer when the machine has fewer processors; the page's thread decodes too while it waits). */
 #define IMAGES_WORKERS		3U
 
-/* The decode threads' queue (first to last), their wake, the wake of the page threads that wait for a job, and how many threads were started, may be started and wait. */
+/* The decode threads' queue (first to last, and how many jobs it holds), their wake, the wake of the page threads that wait for a job, and how many threads were started, may be started and wait. */
 static struct wb_static_mutex images_jobs_lock = WB_STATIC_MUTEX_INIT;
 static struct wb_cond images_jobs_wake;
 static struct wb_cond images_jobs_done;
 static struct images_job *images_jobs_first;
 static struct images_job *images_jobs_last;
+static size_t images_jobs_queued;
 static unsigned images_workers;
 static unsigned images_limit;
 static int images_limit_known;
@@ -186,6 +188,9 @@ struct images_deferred {
 };
 
 static int images_walk(struct page *page, const struct dom_node *node, const struct vm_string *src, const struct vm_string *data, int depth);
+static int images_collect(struct page *page, const struct dom_node *node, int depth);
+static int images_element(struct page *page, const struct dom_element *element, const struct vm_string *src, const struct vm_string *data, int depth, int known);
+static int images_list_current(const struct page *page);
 static int images_source(struct page *page, const struct dom_element *element, const struct vm_string *src, struct wb_buffer *location, int *found);
 static int images_source_value(struct page *page, const struct dom_element *element, const struct vm_string *value, struct wb_buffer *location, int *found);
 static int images_shown(struct page *page, const struct dom_element *element, const struct vm_string *value, const struct img_bitmap **bitmap);
@@ -218,6 +223,7 @@ static void images_worker(void *argument);
 static void images_job_free(struct images_job *job);
 static void images_drop_job(struct page_image *image);
 static int images_take_decoded(struct page *page);
+static void images_queue_remove(struct images_job *job);
 static void images_free(struct page_image *image);
 static int images_watch(struct page *page, struct dom_element *element, const char *location, int mode, const struct bind_origin *requester);
 static void images_unwatch(struct page *page, struct page_image_watch *watch);
@@ -237,9 +243,13 @@ page_images_init(
 	page->images_svg_kept = 0;
 	page->images_arrived = 0;
 	page->images_decoding = 0;
+	page->images_running = 0;
 	page->images_epoch = 0;
 	wb_vector_init(&page->image_watches, sizeof(struct page_image_watch *));
 	wb_vector_init(&page->images_deferred, sizeof(struct images_deferred));
+	wb_vector_init(&page->images_list, sizeof(struct dom_element *));
+	page->images_list_base = NULL;
+	page->images_list_valid = 0;
 }
 
 /*
@@ -292,8 +302,12 @@ int
 page_load_images(
 	struct page *page)
 {
+	const struct dom_element *element;
 	struct vm_string *src;
 	struct vm_string *data;
+	uint32_t shape;
+	size_t index;
+	int known;
 	int error;
 
 	/* The images that came are decoded first: this layout shows them. */
@@ -307,10 +321,43 @@ page_load_images(
 	if (data == NULL)
 		return ENOMEM;
 
-	/* Every image and object element of the document. */
-	error = images_walk(page, &page->document->node, src, data, 0);
-	if (error != 0)
-		return error;
+	/* The image, object and iframe elements, found in the tree again when one may have gone in or out or the base moved. */
+	known = images_list_current(page);
+	if (!known) {
+		page->images_list_valid = 0;
+		wb_vector_clear(&page->images_list);
+		error = images_collect(page, &page->document->node, 0);
+		if (error != 0)
+			return error;
+	}
+	shape = page->document->shape_generation;
+
+	/* Each of them (an element the last layout loaded, while it is watched, has asked for its source anew at each change). */
+	for (index = 0; index < page->images_list.count; index++) {
+		element = *(const struct dom_element **)wb_vector_at(&page->images_list, index);
+		error = images_element(page, element, src, data, 0, known);
+		if (error != 0) {
+			page->images_list_valid = 0;
+			return error;
+		}
+	}
+
+	/* What the elements were loaded against, kept for the next layout (none when loading changed the tree, or no copy could be made). */
+	page->images_list_valid = 0;
+	if (shape != page->document->shape_generation)
+		return 0;
+	if (page->images_list_base == NULL || page->base == NULL || strcmp(page->images_list_base, page->base) != 0) {
+		free(page->images_list_base);
+		page->images_list_base = NULL;
+		if (page->base != NULL) {
+			page->images_list_base = strdup(page->base);
+			if (page->images_list_base == NULL)
+				return 0;
+		}
+	}
+	page->images_list_shape = shape;
+	page->images_list_base_generation = page->document->base_generation;
+	page->images_list_valid = 1;
 
 	/* Succeeded: every image the document names is in the table. */
 	return 0;
@@ -570,6 +617,12 @@ page_images_release(
 		images_free(image);
 	}
 
+	/* The list of the elements that show them. */
+	wb_vector_release(&page->images_list);
+	free(page->images_list_base);
+	page->images_list_base = NULL;
+	page->images_list_valid = 0;
+
 	/* The table itself, and its index. */
 	wb_vector_release(&page->images);
 	free(page->images_index);
@@ -586,47 +639,18 @@ images_walk(
 	const struct vm_string *data,
 	int depth)
 {
-	const struct dom_element *element;
 	const struct dom_node *child;
-	const struct bind_window *window;
 	int error;
 
 	/* Stops at the depth the parser stops at. */
 	if (depth > IMAGES_DEPTH)
 		return 0;
 
-	/* An HTML <img> loads its source; an <object> tries its data as an image for replaced rendering. */
+	/* The node's own image, when it is an element. */
 	if (node->type == DOM_ELEMENT) {
-		element = (const struct dom_element *)node;
-		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG) {
-			error = images_load(page, element, src);
-			if (error != 0)
-				return error;
-
-			/* An image the scripts have not seen yet gets its event. */
-			if (!element->image_watched) {
-				error = page_image_host(page, (struct dom_element *)element, 0, NULL);
-				if (error != 0)
-					return error;
-			}
-		}
-
-		/* An object tries its data as an image independently of an image before it. */
-		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT) {
-			error = images_load(page, element, data);
-			if (error != 0)
-				return error;
-		}
-
-		/* The document of an iframe of this agent shows its images too (one of another agent loads its own). */
-		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME && element->child_context != NULL) {
-			window = ((const struct vm_realm *)element->child_context)->host;
-			if (window != NULL && !window->detached && window->document != NULL) {
-				error = images_walk(page, &window->document->node, src, data, depth + 1);
-				if (error != 0)
-					return error;
-			}
-		}
+		error = images_element(page, (const struct dom_element *)node, src, data, depth, 0);
+		if (error != 0)
+			return error;
 	}
 
 	/* The children, in document order. */
@@ -638,6 +662,114 @@ images_walk(
 
 	/* Succeeded: the subtree's images are loaded. */
 	return 0;
+}
+
+/* Adds the <img>, <object> and <iframe> elements of a node's subtree to the page's list, in tree order. */
+static int
+images_collect(
+	struct page *page,
+	const struct dom_node *node,
+	int depth)
+{
+	const struct dom_element *element;
+	const struct dom_node *child;
+	int error;
+
+	/* Stops at the depth the parser stops at. */
+	if (depth > IMAGES_DEPTH)
+		return 0;
+
+	/* The node, when it is one of those elements of HTML. */
+	if (node->type == DOM_ELEMENT) {
+		element = (const struct dom_element *)node;
+		if (element->ns == DOM_NS_HTML &&
+		    (element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_IFRAME)) {
+			error = wb_vector_push(&page->images_list, &element);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* The children, in document order. */
+	for (child = node->first_child; child != NULL; child = child->next) {
+		error = images_collect(page, child, depth + 1);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the subtree's elements are listed. */
+	return 0;
+}
+
+/*
+ * Loads the image of an element (an <img>'s source, an <object>'s data, and
+ * the images of a same-agent <iframe>'s document); known tells that the last
+ * layout loaded it and nothing since changed what it resolves to, but for a
+ * change of its own source or CORS mode, which a watched <img> asked for at
+ * once.
+ */
+static int
+images_element(
+	struct page *page,
+	const struct dom_element *element,
+	const struct vm_string *src,
+	const struct vm_string *data,
+	int depth,
+	int known)
+{
+	const struct bind_window *window;
+	int error;
+
+	/* An HTML <img> loads its source (not again while it is watched since the last layout loaded it). */
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IMG) {
+		if (!known || !element->image_watched) {
+			error = images_load(page, element, src);
+			if (error != 0)
+				return error;
+		}
+
+		/* An image the scripts have not seen yet gets its event. */
+		if (!element->image_watched) {
+			error = page_image_host(page, (struct dom_element *)element, 0, NULL);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* An object tries its data as an image independently of an image before it. */
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT) {
+		error = images_load(page, element, data);
+		if (error != 0)
+			return error;
+	}
+
+	/* The document of an iframe of this agent shows its images too (one of another agent loads its own). */
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME && element->child_context != NULL) {
+		window = ((const struct vm_realm *)element->child_context)->host;
+		if (window != NULL && !window->detached && window->document != NULL) {
+			error = images_walk(page, &window->document->node, src, data, depth + 1);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* Succeeded: the element's images are loaded. */
+	return 0;
+}
+
+/* Tells whether the page's list of image elements, and what they were loaded against, still holds for the document. */
+static int
+images_list_current(
+	const struct page *page)
+{
+	/* No element went in or out, and the base the sources resolve against stayed. */
+	if (!page->images_list_valid ||
+	    page->images_list_shape != page->document->shape_generation ||
+	    page->images_list_base_generation != page->document->base_generation)
+		return 0;
+	if (page->images_list_base == NULL || page->base == NULL)
+		return page->images_list_base == page->base;
+	return strcmp(page->images_list_base, page->base) == 0;
 }
 
 /* Tells the origin of an element's document: its window's, or the page's for a document without one. */
@@ -2881,10 +3013,11 @@ page_hit_image_map(
 
 /*
  * Hands a raster picture's bytes to the decode threads, a copy of them
- * queued: a thread is started when none waits and fewer than the limit
- * run.  Returns 0, ENOMEM, ENOTSUP when the process uses no decode thread,
- * or what starting the first thread reported (the caller then decodes the
- * picture itself).
+ * queued: a thread is started when the waiting ones are fewer than the jobs
+ * no thread took, this one counted, and fewer than the limit run.  Returns
+ * 0, ENOMEM, ENOTSUP when the process uses no decode thread, or what
+ * starting the first thread reported (the caller then decodes the picture
+ * itself; nothing was copied but on ENOMEM).
  */
 static int
 images_decode_later(
@@ -2897,26 +3030,10 @@ images_decode_later(
 	unsigned processors;
 	int error;
 
-	/* The job, with its own copy of the bytes. */
-	job = calloc(1, sizeof(*job));
-	if (job == NULL)
-		return ENOMEM;
-	job->bytes = malloc(length);
-	if (job->bytes == NULL) {
-		free(job);
-		return ENOMEM;
-	}
-	memcpy(job->bytes, bytes, length);
-	job->length = length;
-	job->stage = IMAGES_JOB_QUEUED;
-	job->page = image->page;
-
-	/* The queue's lock, and its wakes made the first time. */
+	/* The queue's lock (none before the program gave its threads), and its wakes made the first time. */
 	error = wb_static_mutex_lock(&images_jobs_lock);
-	if (error != 0) {
-		images_job_free(job);
+	if (error != 0)
 		return error;
-	}
 	if (!images_limit_known) {
 		/* The threads' number, fixed by the processors there are (the page's thread decodes too, so one is left to it). */
 		processors = 0U;
@@ -2932,36 +3049,68 @@ images_decode_later(
 	if (error == 0 && images_jobs_done.handle == NULL)
 		error = wb_cond_init(&images_jobs_done);
 
-	/* A thread for it when none waits (a failure matters only while none runs). */
-	if (error == 0 && images_idle == 0U && images_workers < images_limit) {
+	/*
+	 * A thread more when every waiting one has a queued job to take (a thread woken counts as waiting until it
+	 * runs), before the bytes are copied: a failure matters only while none runs, and then nothing is copied.
+	 */
+	if (error == 0 && images_idle <= images_jobs_queued && images_workers < images_limit) {
 		error = wb_thread_start("browser-decode", 0, images_worker, NULL, &thread);
 		if (error == 0)
 			images_workers++;
 		else if (images_workers != 0U)
 			error = 0;
 	}
-
-	/* Queued last, and a waiting thread woken. */
-	if (error == 0) {
-		if (images_jobs_last != NULL)
-			images_jobs_last->next = job;
-		else
-			images_jobs_first = job;
-		images_jobs_last = job;
-		wb_cond_signal(&images_jobs_wake);
-	}
-
 	wb_static_mutex_unlock(&images_jobs_lock);
-
-	/* No thread to decode it. */
-	if (error != 0) {
-		images_job_free(job);
+	if (error != 0)
 		return error;
+
+	/* The job, with its own copy of the bytes. */
+	job = calloc(1, sizeof(*job));
+	if (job == NULL)
+		return ENOMEM;
+	job->bytes = malloc(length);
+	if (job->bytes == NULL) {
+		free(job);
+		return ENOMEM;
 	}
+	memcpy(job->bytes, bytes, length);
+	job->length = length;
+	job->stage = IMAGES_JOB_QUEUED;
+	job->page = image->page;
+
+	/* Queued last (the lock was made above), and a waiting thread woken. */
+	(void)wb_static_mutex_lock(&images_jobs_lock);
+	job->previous = images_jobs_last;
+	if (images_jobs_last != NULL)
+		images_jobs_last->next = job;
+	else
+		images_jobs_first = job;
+	images_jobs_last = job;
+	images_jobs_queued++;
+	wb_cond_signal(&images_jobs_wake);
+	wb_static_mutex_unlock(&images_jobs_lock);
 
 	/* Succeeded: the picture decodes. */
 	image->job = job;
 	return 0;
+}
+
+/* Takes a job out of the decode threads' queue (under its lock). */
+static void
+images_queue_remove(
+	struct images_job *job)
+{
+	if (job->previous != NULL)
+		job->previous->next = job->next;
+	else
+		images_jobs_first = job->next;
+	if (job->next != NULL)
+		job->next->previous = job->previous;
+	else
+		images_jobs_last = job->previous;
+	job->next = NULL;
+	job->previous = NULL;
+	images_jobs_queued--;
 }
 
 /*
@@ -2989,11 +3138,9 @@ images_worker(
 			images_idle--;
 		}
 		job = images_jobs_first;
-		images_jobs_first = job->next;
-		if (images_jobs_first == NULL)
-			images_jobs_last = NULL;
-		job->next = NULL;
+		images_queue_remove(job);
 		job->stage = IMAGES_JOB_RUNNING;
+		job->page->images_running++;
 
 		wb_static_mutex_unlock(&images_jobs_lock);
 
@@ -3012,10 +3159,12 @@ images_worker(
 			continue;
 		}
 
-		/* Done: the page's thread, if it waits, hears it (the loader's ring is not rung: it takes the job at its checkpoint). */
+		/* Done: the page's thread, if it waits for its last one, hears it (the loader's ring is not rung: it takes the job at its checkpoint). */
 		job->error = error;
 		job->stage = IMAGES_JOB_DONE;
-		wb_cond_broadcast(&images_jobs_done);
+		job->page->images_running--;
+		if (job->page->images_running == 0)
+			wb_cond_broadcast(&images_jobs_done);
 	}
 }
 
@@ -3038,8 +3187,6 @@ images_drop_job(
 	struct page_image *image)
 {
 	struct images_job *job;
-	struct images_job *other;
-	struct images_job *previous;
 	int owned;
 
 	/* Nothing on the threads. */
@@ -3054,20 +3201,11 @@ images_drop_job(
 	(void)wb_static_mutex_lock(&images_jobs_lock);
 
 	if (job->stage == IMAGES_JOB_QUEUED) {
-		previous = NULL;
-		for (other = images_jobs_first; other != NULL; other = other->next) {
-			if (other == job)
-				break;
-			previous = other;
-		}
-		if (previous != NULL)
-			previous->next = job->next;
-		else
-			images_jobs_first = job->next;
-		if (images_jobs_last == job)
-			images_jobs_last = previous;
+		images_queue_remove(job);
 	} else if (job->stage == IMAGES_JOB_RUNNING) {
+		/* Its thread no longer counts it for the page, which may be gone when it ends. */
 		job->dropped = 1;
+		job->page->images_running--;
 		owned = 0;
 	}
 
@@ -3090,43 +3228,29 @@ images_take_decoded(
 {
 	struct page_image *image;
 	struct images_job *job;
-	struct images_job *other;
-	struct images_job *previous;
 	struct images_job *found;
-	struct images_job *found_previous;
 	size_t index;
 	int taken;
-	int running;
 	int stage;
 
 	/* Nothing is with the threads. */
 	if (page->images_decoding == 0)
 		return 0;
 
-	/* The page's jobs that wait for a thread, taken from the queue's end (the threads take its start) and decoded here. */
+	/*
+	 * The page's jobs that wait for a thread, taken from the queue's end (the threads take its start) and decoded
+	 * here.  Only the page's thread drops the page's jobs, so one decoded here is not dropped meanwhile, and no
+	 * thread waits for it (it is not counted as running).
+	 */
 	for (;;) {
 		(void)wb_static_mutex_lock(&images_jobs_lock);
-		found = NULL;
-		found_previous = NULL;
-		previous = NULL;
-		for (other = images_jobs_first; other != NULL; other = other->next) {
-			if (other->page == page) {
-				found = other;
-				found_previous = previous;
-			}
-			previous = other;
-		}
+		for (found = images_jobs_last; found != NULL && found->page != page; found = found->previous)
+			continue;
 		if (found == NULL) {
 			wb_static_mutex_unlock(&images_jobs_lock);
 			break;
 		}
-		if (found_previous != NULL)
-			found_previous->next = found->next;
-		else
-			images_jobs_first = found->next;
-		if (images_jobs_last == found)
-			images_jobs_last = found_previous;
-		found->next = NULL;
+		images_queue_remove(found);
 		found->stage = IMAGES_JOB_RUNNING;
 		wb_static_mutex_unlock(&images_jobs_lock);
 
@@ -3141,17 +3265,8 @@ images_take_decoded(
 
 	/* The page's jobs being decoded by the threads, waited for. */
 	(void)wb_static_mutex_lock(&images_jobs_lock);
-	for (;;) {
-		running = 0;
-		for (index = 0; index < page->images.count && !running; index++) {
-			image = *(struct page_image **)wb_vector_at(&page->images, index);
-			if (image->job != NULL && image->job->stage == IMAGES_JOB_RUNNING)
-				running = 1;
-		}
-		if (!running)
-			break;
+	while (page->images_running != 0)
 		wb_cond_wait(&images_jobs_done, &images_jobs_lock.mutex);
-	}
 	wb_static_mutex_unlock(&images_jobs_lock);
 
 	/* Each done job's bitmap, moved to its picture. */

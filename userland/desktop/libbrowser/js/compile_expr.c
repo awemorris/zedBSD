@@ -18,6 +18,12 @@
 
 #include <string.h>
 
+/*
+ * The empty name an anonymous class's constructor is compiled with, so
+ * that the constructor method's own name ("constructor") is not taken.
+ */
+static const uint16_t expr_no_name[1] = { 0 };
+
 static void expr_bigint(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_function(struct js_function_compiler *fc, struct js_node *node, uint32_t target, const uint16_t *name, size_t length);
 static void expr_array(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
@@ -703,10 +709,13 @@ js_compile_class(
 	/* The private names, each a new one at each evaluation of the class. */
 	expr_private_names(fc, node);
 
-	/* The constructor, named after the class. */
+	/* The constructor, named after the class (an anonymous one's is "", not its constructor method's name). */
 	if (node->text != NULL) {
 		name = node->text;
 		length = node->text_length;
+	} else if (name == NULL) {
+		name = expr_no_name;
+		length = 0;
 	}
 
 	/* The constructor's code. */

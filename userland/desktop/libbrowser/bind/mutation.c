@@ -321,6 +321,10 @@ bind_mutation_trace(
 		vm_heap_mark(heap, pending[index]);
 	if (window->mutation_notify != NULL)
 		vm_heap_mark(heap, window->mutation_notify);
+	if (window->custom_observer != NULL)
+		vm_heap_mark(heap, window->custom_observer);
+	if (window->custom_names != NULL)
+		vm_heap_mark(heap, window->custom_names);
 
 	/* The signalled slots stay reachable until their slotchange is fired. */
 	pending = window->slot_signals.items;
@@ -407,9 +411,11 @@ bind_mutation_attribute(
 	struct mutation_matches matches;
 	struct mutation_registration *registrations;
 	struct mutation_observer *observer;
+	struct mutation_observer *custom;
 	struct mutation_record *record;
 	struct mutation_list *list;
 	struct bind_window *owner;
+	struct bind_window *window;
 	struct dom_node *ancestor;
 	struct vm_string *filter_name;
 	struct vm_object *filter;
@@ -423,9 +429,24 @@ bind_mutation_attribute(
 	int same;
 	int status;
 
+	/* A built custom element's change of a name a definition observes reaches the custom elements' observer, wherever the element is. */
+	custom = NULL;
+	window = document->view;
+	if (element->custom_state == DOM_CUSTOM_BUILT && window != NULL && !window->detached && window->custom_observer != NULL) {
+		custom = (struct mutation_observer *)window->custom_observer;
+		if (window->custom_names != NULL) {
+			filter = (struct vm_object *)window->custom_names;
+			allowed = 0;
+			for (position = 0; position < filter->length && !allowed; position++)
+				allowed = vm_string_equal((struct vm_string *)vm_value_as_cell(filter->elements[position]), name);
+			if (!allowed)
+				custom = NULL;
+		}
+	}
+
 	/* The common case watches nothing: no ancestor has a list, and nothing is allocated. */
 	status = mutation_observed(&element->node);
-	if (!status)
+	if (!status && custom == NULL)
 		return 0;
 
 	/* Meet the registrations of the element and of the ancestors that watch their subtree. */
@@ -433,6 +454,8 @@ bind_mutation_attribute(
 	matches.count = 0;
 	matches.capacity = MUTATION_STACK_MATCHES;
 	status = 0;
+	if (custom != NULL)
+		status = mutation_matches_add(&matches, custom, 1);
 	for (ancestor = &element->node;
 	     ancestor != NULL && status == 0;
 	     ancestor = ancestor->parent) {
@@ -530,6 +553,105 @@ bind_mutation_attribute(
 		return status;
 
 	/* Succeeded: every interested observer holds a record of the change. */
+	return 0;
+}
+
+/*
+ * Makes an observer the one that serves the custom elements of its window, for the
+ * names of an array of strings (null or undefined for every name).  The array is the
+ * prelude's own, read by index: no iterator or getter of the page runs.
+ */
+int
+bind_mutation_custom(
+	struct vm_realm *realm,
+	vm_value value,
+	vm_value names)
+{
+	struct mutation_observer *observer;
+	struct bind_window *window;
+	struct vm_object *source;
+	struct vm_object *array;
+	struct vm_cell *roots[3];
+	vm_value member;
+	vm_value made;
+	uint32_t index;
+	unsigned registered;
+	int status;
+
+	/* Only a MutationObserver of a window that still takes records. */
+	status = mutation_observer_of(realm, value, &observer);
+	if (status != 0)
+		return status;
+	window = mutation_owner_window(observer);
+	if (window == NULL)
+		return 0;
+
+	/* The names are a dense array of strings, or nothing. */
+	source = NULL;
+	if (names != VM_VALUE_NULL && names != VM_VALUE_UNDEFINED) {
+		if (!vm_value_is_object(names))
+			return vm_throw_type_error(realm, "The custom element attribute names are not an array.");
+		source = (struct vm_object *)vm_value_as_cell(names);
+		if ((source->flags & VM_OBJECT_ARRAY) == 0)
+			return vm_throw_type_error(realm, "The custom element attribute names are not an array.");
+	}
+
+	/* The observer, the names and their copy stay alive while the copy is made (making it may collect). */
+	memset(roots, 0, sizeof(roots));
+	roots[0] = &observer->cell;
+	if (source != NULL)
+		roots[1] = &source->cell;
+	registered = 0;
+	status = 0;
+	for (index = 0; index < 3U; index++) {
+		status = vm_heap_add_root(realm->heap, &roots[index]);
+		if (status != 0)
+			break;
+		registered++;
+	}
+
+	/* The names are copied (as observe copies attributeFilter), each checked to be a string. */
+	if (status == 0 && source != NULL) {
+		do {
+			status = js_builtin_array(realm, NULL, 0, &made);
+			if (status != 0)
+				break;
+			roots[2] = vm_value_as_cell(made);
+			array = (struct vm_object *)roots[2];
+			for (index = 0; index < source->length; index++) {
+				member = index < source->element_capacity ? source->elements[index] : VM_VALUE_EMPTY;
+				if (member == VM_VALUE_EMPTY || !vm_value_is_string(member)) {
+					status = vm_throw_type_error(realm, "A custom element attribute name is not a string.");
+					break;
+				}
+				if (index > INT32_MAX) {
+					status = EOVERFLOW;
+					break;
+				}
+				status = vm_object_define(realm->heap, array, vm_value_int32((int32_t)index), member, VM_PROPERTY_DEFAULT);
+				if (status != 0)
+					break;
+			}
+		} while (0);
+	}
+
+	/* The window's custom elements report to the observer only once the copy is whole. */
+	if (status == 0) {
+		window->custom_observer = &observer->cell;
+		window->custom_names = roots[2];
+	}
+
+	/* Every temporary root is retired before this call returns. */
+	while (registered != 0) {
+		registered--;
+		vm_heap_remove_root(realm->heap, &roots[registered]);
+	}
+
+	/* Conversion and allocation failures keep their status. */
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the window's custom elements report to the observer. */
 	return 0;
 }
 

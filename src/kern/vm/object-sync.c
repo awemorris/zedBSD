@@ -1628,11 +1628,14 @@ vm_object_sync_range_buffer(
 		 * written waited for the whole write-back of the file.  A pass
 		 * that invalidates, resizes or tears down keeps the page busy,
 		 * because it takes the page out afterwards and no new holder
-		 * or mapping may come meanwhile.
+		 * or mapping may come meanwhile.  The queue is woken only when
+		 * a sleeper waits for a busy state alone: the others wait for
+		 * the write-back to end and would only sleep again.
 		 */
 		if (lean) {
 			candidate->flags &= ~VM_OBJECT_PAGE_BUSY;
-			waitq_wake_all(&object->page_waitq);
+			if (object->busy_waiters != 0)
+				waitq_wake_all(&object->page_waitq);
 		}
 
 		spin_unlock_irqrestore(&object->lock, irq);
@@ -1816,12 +1819,16 @@ vm_object_sync_range_buffer(
 
 		/*
 		 * Under cache pressure a page this pass wrote leaves when it
-		 * came out clean and nothing maps, holds or pins it: this pass
-		 * owned it until now, so nobody else can be using it.  A page
-		 * dirtied again during the write stays for the next pass.
+		 * came out clean and nothing maps, holds or pins it.  A pass
+		 * that only writes back let readers hold, map and pin the page
+		 * during the write, and one may still do so; the checks below
+		 * keep such a page, and the object lock keeps a new user away
+		 * until it is out of the index.  A page dirtied again during
+		 * the write stays for the next pass.
 		 */
 		if (drop_behind &&
-		    (page->flags & ~VM_OBJECT_PAGE_ERROR) == 0 &&
+		    (page->flags &
+		    ~(VM_OBJECT_PAGE_ERROR | VM_OBJECT_PAGE_ISYNCED)) == 0 &&
 		    page->mappings == NULL &&
 		    page->mapping_count == 0 &&
 		    page->hold_count == 0 &&
@@ -1865,7 +1872,9 @@ vm_object_sync_range_buffer(
 	return first_error;
 }
 
-/* Copies already revoked WRITEBACK pages into bounded immutable transfer runs. */
+/*
+ * Copies already revoked WRITEBACK pages into bounded immutable transfer runs.
+ */
 static int
 write_dirty_pages(
 	struct vm_object *object,

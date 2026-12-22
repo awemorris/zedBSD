@@ -50,7 +50,8 @@ struct writeback_ticket;
  * instruction stream, so a later executable mapping may tell the HAL so
  * (HAL_SPACE_ISYNCED).  Every change of the bytes drops it first; it is set
  * only after such a mapping, and never while a shared mapping that may store
- * into the object exists (vm_object_page_map_attr()).
+ * into the object exists (vm_object_page_map_attr()).  It is a note, not a
+ * use: a page with only ISYNCED (and ERROR) is idle and clean to reclaim.
  */
 #define VM_OBJECT_PAGE_DIRTY	0x0001U
 #define VM_OBJECT_PAGE_BUSY	0x0002U
@@ -271,6 +272,16 @@ struct vm_object {
 	struct wait_queue page_waitq;
 
 	/*
+	 * Under the object lock: the sleepers on page_waitq that a page's
+	 * busy state alone keeps out (a reader's fault or copy, which a
+	 * write-back of the page does not stop).  A pass that only writes
+	 * back lets each page's busy state go before its I/O, and wakes the
+	 * queue then only while one of them sleeps, so that the waiters for
+	 * the end of the write-back do not wake for every page it takes.
+	 */
+	unsigned busy_waiters;
+
+	/*
 	 * Wakes inode lookups after final-mapping teardown leaves DETACHING.
 	 */
 	struct wait_queue registry_waitq;
@@ -470,7 +481,11 @@ vm_object_page_pin_write(
 	const void *buffer,
 	size_t length);
 
-/* As vm_object_page_pin_read(), but EBUSY instead of waiting out a write-back. */
+/*
+ * As vm_object_page_pin_read(), but EBUSY instead of waiting while a
+ * transaction holds the page busy, as a write-back does while it revokes the
+ * page's mappings; a page under write-back alone is copied at once.
+ */
 int
 vm_object_page_pin_read_nowait(
 	struct vm_object_page *page,
@@ -478,7 +493,10 @@ vm_object_page_pin_read_nowait(
 	void *buffer,
 	size_t length);
 
-/* Waits, holding a pin, until a write-back no longer owns the page. */
+/*
+ * Waits, holding a pin, until no transaction holds the page busy; a
+ * write-back that only carries the page's bytes to the disk is not waited for.
+ */
 int
 vm_object_page_pin_wait(
 	struct vm_object_page *page);

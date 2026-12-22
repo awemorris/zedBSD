@@ -44,6 +44,8 @@ static int vm_object_page_pin_copy(struct vm_object_page *page, size_t offset, v
 static unsigned fault_around_prepare(struct vm_object *object, struct vm_object_page *page, off_t size, struct vm_object_page **pages);
 static ssize_t fault_read(struct vm_object *object, struct file_io *io, struct vm_object_page *const *pages, unsigned count, off_t size, unsigned *filled);
 static unsigned fault_around_publish_locked(struct vm_object *object, struct vm_object_page **pages, unsigned count);
+static void vm_object_busy_waiter_enter(struct vm_object *object);
+static void vm_object_busy_waiter_leave(struct vm_object *object);
 
 /*
  * The pages a fault on a file whose data the page cache reads itself
@@ -106,6 +108,33 @@ vm_object_file_read_fallback(
 }
 
 /*
+ * Counts a sleeper on page_waitq that a page's busy state alone keeps out,
+ * under the object lock, before it samples the queue's sequence.
+ */
+static void
+vm_object_busy_waiter_enter(
+	struct vm_object *object)
+{
+	/* Traps a count that would wrap. */
+	if (object->busy_waiters == UINT_MAX)
+		HAL_FATAL("VM object busy waiter overflow");
+	object->busy_waiters++;
+}
+
+/*
+ * Uncounts such a sleeper once it is back under the object lock.
+ */
+static void
+vm_object_busy_waiter_leave(
+	struct vm_object *object)
+{
+	/* Traps a sleeper that was never counted. */
+	if (object->busy_waiters == 0)
+		HAL_FATAL("VM object busy waiter underflow");
+	object->busy_waiters--;
+}
+
+/*
  * Faults a page of an object in, returning it with a hold.
  *
  * The fault waits out resize and content transactions, retries when
@@ -138,6 +167,7 @@ vm_object_fault(
 	unsigned waits;
 	int reclaimed;
 	int owned;
+	int busy_reader;
 	int error;
 	uint64_t sequence;
 
@@ -180,14 +210,22 @@ retry:
 		 * (a write-back that invalidates, for one) may take it out of
 		 * the index and free its descriptor meanwhile.  A page under
 		 * write-back is waited out too by a caller that may store into
-		 * it, and by a failed read that would fill it again.
+		 * it, and by a failed read that would fill it again.  Any
+		 * other waiter is one the busy state alone keeps out, and is
+		 * counted so that a write-back letting that state go wakes it.
 		 */
 		if ((page->flags & VM_OBJECT_PAGE_BUSY) != 0 ||
 		    ((page->flags & VM_OBJECT_PAGE_WRITEBACK) != 0 &&
 		     (store || (page->flags & VM_OBJECT_PAGE_ERROR) != 0))) {
+			busy_reader = !store &&
+			    (page->flags & VM_OBJECT_PAGE_ERROR) == 0;
+			if (busy_reader)
+				vm_object_busy_waiter_enter(object);
 			sequence = waitq_sequence(&object->page_waitq);
 			error = waitq_sleep(&object->page_waitq, &object->lock,
 			    sequence, 0, 0);
+			if (busy_reader)
+				vm_object_busy_waiter_leave(object);
 			spin_unlock_irqrestore(&object->lock, irq);
 			if (error != 0 && error != EAGAIN)
 				return error;
@@ -621,9 +659,11 @@ vm_object_page_pin_write(
 }
 
 /*
- * Copies out of a pinned page unless a write-back owns it (EBUSY).  A fault
- * that holds a mapping reserved uses it: a sync that owns the page waits
- * for that reservation while revoking the page's mappings (BUG-082).
+ * Copies out of a pinned page unless a transaction holds it busy (EBUSY).  A
+ * fault that holds a mapping reserved uses it: a sync holds the page busy
+ * while it revokes the page's mappings, and waits for that reservation
+ * meanwhile.  Once the mappings are revoked, a sync that only writes back
+ * lets the busy state go, and the copy goes on while the write-back runs.
  */
 int
 vm_object_page_pin_read_nowait(
@@ -644,7 +684,9 @@ vm_object_page_pin_read_nowait(
 }
 
 /*
- * Waits until no write-back owns a pinned page, holding no VM lock.
+ * Waits until no transaction holds a pinned page busy, holding no VM lock.
+ * A write-back that only carries the page's bytes to the disk is not waited
+ * for, as a copy out of the page goes on beside it.
  */
 int
 vm_object_page_pin_wait(
@@ -991,7 +1033,15 @@ vm_object_page_map_attr(
 	irq = spin_lock_irqsave(&object->lock);
 
 	if ((attr & HAL_SPACE_WRITE) != 0) {
-		/* A mapping that may store may change the bytes. */
+		/*
+		 * A mapping that may store may change the bytes, from the moment
+		 * the HAL makes it, before vm_object_mapping_add() records it:
+		 * marks the object as stored into now, so that no mapping in
+		 * between sets ISYNCED or is given the hint.  The mark goes
+		 * with the object's last mapping, so a failed map leaves no
+		 * harm.
+		 */
+		object->store_mapped = 1;
 		vm_object_page_isync_drop(page);
 	} else if ((page->flags & VM_OBJECT_PAGE_ISYNCED) != 0 &&
 		   object->store_mapped == 0) {
@@ -1031,6 +1081,10 @@ vm_object_page_map_done(
 
 	/* A mapping made with the hint found the page synchronized already. */
 	if ((attr & HAL_SPACE_ISYNCED) != 0)
+		return;
+
+	/* A port need not synchronize an uncached or device mapping at all. */
+	if ((attr & (HAL_SPACE_NOCACHE | HAL_SPACE_DEVICE | HAL_SPACE_WC)) != 0)
 		return;
 
 	/* A page no object owns has no lock to record under. */
@@ -1144,7 +1198,10 @@ vm_object_page_pin_copy(
 	if (length > PAGE_SIZE - offset)
 		return EINVAL;
 
-	/* Waits for the page to leave its owner, and a write's for it to leave any writeback, still pinned. */
+	/*
+	 * Waits, still pinned, for the page to leave its busy owner; a write
+	 * also waits for it to leave any write-back.
+	 */
 	irq = spin_lock_irqsave(&object->lock);
 
 	for (;;) {
@@ -1163,8 +1220,16 @@ vm_object_page_pin_copy(
 			return EBUSY;
 		}
 
+		/*
+		 * A copy out of the page is kept out by the busy state alone,
+		 * and is counted so that a write-back letting it go wakes it.
+		 */
+		if (!write)
+			vm_object_busy_waiter_enter(object);
 		sequence = waitq_sequence(&object->page_waitq);
 		error = waitq_sleep(&object->page_waitq, &object->lock, sequence, 0, 0);
+		if (!write)
+			vm_object_busy_waiter_leave(object);
 
 		if (error != 0 && error != EAGAIN) {
 			spin_unlock_irqrestore(&object->lock, irq);

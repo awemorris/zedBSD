@@ -9,6 +9,9 @@
     var Native = g.HTMLElement, NS = 'http://www.w3.org/1999/xhtml';
     var byName = new Map(), byCtor = new Map(), waiting = new Map(), pending = null, observed = new WeakMap(), live = new WeakSet(), touched = null;
     var createElement = document.createElement, createElementNS = document.createElementNS;
+    // The attribute callbacks pass the value the attribute has when they run, read with the element's own methods (a page may replace them).
+    var getAttribute = g.Element.prototype.getAttribute, getAttributeNS = g.Element.prototype.getAttributeNS;
+    var SAFE_ARRAY = Array, ARRAY_IS_ARRAY = Array.isArray, ARRAY_FROM = Array.from;
     function validName(name) {
       return /^[a-z][-.0-9_a-z]*-[-.0-9_a-z]*$/.test(name) &&
         ['annotation-xml', 'color-profile', 'font-face', 'font-face-src', 'font-face-uri', 'font-face-format', 'font-face-name', 'missing-glyph'].indexOf(name) < 0;
@@ -120,7 +123,7 @@
         if (r.type === 'attributes') {
           n = r.target;
           if (n._ce && n._ce.observedAttributes.indexOf(r.attributeName) >= 0)
-            callback(n, 'attributeChangedCallback', [r.attributeName, r.oldValue, r.attributeNamespace === null ? n.getAttribute(r.attributeName) : n.getAttributeNS(r.attributeNamespace, r.attributeName), r.attributeNamespace]);
+            callback(n, 'attributeChangedCallback', [r.attributeName, r.oldValue, r.attributeNamespace === null ? REFLECT_APPLY(getAttribute, n, [r.attributeName]) : REFLECT_APPLY(getAttributeNS, n, [r.attributeNamespace, r.attributeName]), r.attributeNamespace]);
           continue;
         }
         for (j = 0; j < r.removedNodes.length; j++) if (r.removedNodes[j].nodeType === 1) disconnectedTree(r.removedNodes[j]);
@@ -133,37 +136,17 @@
       touched = null;
     }
     // The trees are watched from the first definition on: until then there is nothing to upgrade or call, and the records an observer
-    // keeps until they are delivered would keep removed nodes alive.  A shadow root attached before then waits in early.
-    // Attribute changes are observed only for the names some definition lists in its observedAttributes.  When a definition adds a
-    // name, the roots are observed again with the longer list (a root's options are replaced by observing it again): the document by
-    // define, the shadow roots by the walk of the document that define runs next (the first define, and one that changed the list),
-    // each when it is met.  A closed shadow root, and a shadow root whose host is outside the document, is observed for every
-    // attribute (marked -1) until it is connected, when the walk of the connected tree meets it.  Past FILTER_MAX names the filter
-    // costs more than it saves, so every root is observed for every attribute and is not observed again.
+    // keeps until they are delivered would keep removed nodes alive.  A shadow root attached before then waits in early.  The roots
+    // are watched for their children only: a change of an attribute that some definition lists in its observedAttributes, on a
+    // custom element that is built, reaches the observer wherever the element is (native.customAttributes, given the names).  Past
+    // FILTER_MAX names every attribute of such an element does.
     var FILTER_MAX = 32;
-    var observer = new MutationObserver(handle), watching = false, early = [], filterNames = [], generation = 0, unfiltered = false, swept = -1;
-    // A root the document walk cannot reach (closed, under a closed root, or off the document) keeps watching every attribute.
-    function reachable(root) {
-      var r = root;
-      while (r !== document && r.host) {
-        if (r.mode === 'closed' || !r.host.isConnected) return false;
-        r = r.host.getRootNode();
-      }
-      return r === document;
-    }
+    var observer = new MutationObserver(handle), watching = false, early = [], filterNames = [], unfiltered = false, swept = false;
     function watch(root) {
       if (!watching) { if (early.indexOf(root) < 0) early.push(root); return; }
-      if (!reachable(root)) {
-        if (observed.get(root) === -1) return;
-        observed.set(root, -1);
-        MUTATION_OBSERVER_OBSERVE(observer, root, { childList: true, subtree: true, attributes: true, attributeOldValue: true });
-        return;
-      }
-      if (observed.get(root) === generation) return;
-      observed.set(root, generation);
-      if (unfiltered) MUTATION_OBSERVER_OBSERVE(observer, root, { childList: true, subtree: true, attributes: true, attributeOldValue: true });
-      else if (filterNames.length) MUTATION_OBSERVER_OBSERVE(observer, root, { childList: true, subtree: true, attributeFilter: filterNames, attributeOldValue: true });
-      else MUTATION_OBSERVER_OBSERVE(observer, root, { childList: true, subtree: true });
+      if (observed.has(root)) return;
+      observed.set(root, true);
+      MUTATION_OBSERVER_OBSERVE(observer, root, { childList: true, subtree: true });
     }
     function startWatching() {
       var roots = early;
@@ -173,8 +156,23 @@
       watch(document);
       roots.forEach(watch);
     }
+    // observedAttributes as strings: an array by its elements (as Chromium reads one, not through an iterator a page may replace),
+    // anything else by Array.from.
+    function attributeNames(v) {
+      var a = [], i, n;
+      if (!ARRAY_IS_ARRAY(v)) v = REFLECT_APPLY(ARRAY_FROM, SAFE_ARRAY, [v]);
+      n = v.length;
+      for (i = 0; i < n; i++) REFLECT_DEFINE_PROPERTY(a, i, { __proto__: null, value: SAFE_STRING(v[i]), writable: true, enumerable: true, configurable: true });
+      return a;
+    }
+    // Whether one of the prelude's arrays holds a value (its own elements only, not a method a page may put on Array.prototype).
+    function listed(a, v) {
+      var i;
+      for (i = 0; i < a.length; i++) if (a[i] === v) return true;
+      return false;
+    }
     function define(name, ctor) {
-      var proto, callbacks = OBJECT_CREATE(null), names = ['connectedCallback', 'disconnectedCallback', 'attributeChangedCallback', 'adoptedCallback'], list, i, definition, found;
+      var proto, callbacks = OBJECT_CREATE(null), names = ['connectedCallback', 'disconnectedCallback', 'attributeChangedCallback', 'adoptedCallback'], list, i, definition, found, grown = false, next, nextUnfiltered;
       name = String(name);
       if (typeof ctor !== 'function') throw new TypeError("Failed to execute 'define' on 'CustomElementRegistry': The callback provided as parameter 2 is not a constructor.");
       if (!validName(name)) throw new DOMException("Failed to execute 'define' on 'CustomElementRegistry': \"" + name + '" is not a valid custom element name', 'SyntaxError');
@@ -183,22 +181,32 @@
       proto = ctor.prototype;
       for (i = 0; i < names.length; i++) callbacks[names[i]] = proto ? proto[names[i]] : undefined;
       list = ctor.observedAttributes;
-      list = list && typeof callbacks.attributeChangedCallback === 'function' ? Array.from(list).map(String) : [];
+      list = list && typeof callbacks.attributeChangedCallback === 'function' ? attributeNames(list) : [];
+      // The observer hears of the longer list before anything is kept: a failure leaves the definitions and the list as they were.
+      // The list is a new array the native reads by index (not by the iterator a page may replace), defined without the setters a
+      // page may put on Array.prototype.
+      next = [];
+      for (i = 0; i < filterNames.length; i++) REFLECT_DEFINE_PROPERTY(next, i, { __proto__: null, value: filterNames[i], writable: true, enumerable: true, configurable: true });
+      nextUnfiltered = unfiltered;
+      for (i = 0; i < list.length && !nextUnfiltered; i++) {
+        if (listed(next, list[i])) continue;
+        if (next.length >= FILTER_MAX) nextUnfiltered = true;
+        else REFLECT_DEFINE_PROPERTY(next, next.length, { __proto__: null, value: list[i], writable: true, enumerable: true, configurable: true });
+        grown = true;
+      }
+      if (grown) {
+        native.customAttributes(observer, nextUnfiltered ? null : next);
+        filterNames = next;
+        unfiltered = nextUnfiltered;
+      }
       definition = { name: name, ctor: ctor, observedAttributes: list };
       WEAK_MAP_SET(CE_PRIVATE, definition, { by: native.incumbent(), callbacks: callbacks });
       byName.set(name, definition);
       byCtor.set(ctor, definition);
-      for (i = 0; i < list.length && !unfiltered; i++) {
-        if (filterNames.indexOf(list[i]) >= 0) continue;
-        if (filterNames.length >= FILTER_MAX) unfiltered = true;
-        else filterNames.push(list[i]);
-        generation++;
-      }
       startWatching();
-      watch(document);
-      // The candidates are the elements of the name only; the shadow roots are met again only when the filter has changed.
-      found = concerned(document, name, swept !== generation);
-      swept = generation;
+      // The candidates are the elements of the name only; the shadow roots are met (and watched) by the first definition's walk and by the ones that add a name.
+      found = concerned(document, name, !swept || grown);
+      swept = true;
       for (i = 0; i < found.length; i++) upgrade(found[i]);
       if (waiting.has(name)) { waiting.get(name).resolve(ctor); waiting.delete(name); }
     }

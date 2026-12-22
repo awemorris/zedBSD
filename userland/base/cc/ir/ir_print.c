@@ -388,6 +388,18 @@ print_attrs(
 	if (symbol->func != NULL && symbol->func->saves_all_callee_saved)
 		zc_buf_puts(out, " saves_all");
 
+	if (symbol->func != NULL && symbol->func->inline_mode == IR_INLINE_HINT)
+		zc_buf_puts(out, " inlinehint");
+
+	if (symbol->func != NULL && symbol->func->inline_mode == IR_INLINE_NEVER)
+		zc_buf_puts(out, " noinline");
+
+	if (symbol->func != NULL && symbol->func->inline_mode == IR_INLINE_ALWAYS)
+		zc_buf_puts(out, " alwaysinline");
+
+	if (symbol->func != NULL && symbol->func->calls_returns_twice)
+		zc_buf_puts(out, " returnstwice");
+
 	if (symbol->section != NULL) {
 		zc_buf_puts(out, " section ");
 		print_string(symbol->section, out);

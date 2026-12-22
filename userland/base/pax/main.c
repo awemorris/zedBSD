@@ -68,6 +68,12 @@
 #define USTAR_ID_MAX 07777777ULL
 
 /*
+ * The size of the buffer an extracted file's data is gathered in, so that it
+ * reaches the file system in large whole-block writes, not in small pieces.
+ */
+#define EXTRACT_BUFFER_SIZE 65536U
+
+/*
  * The modes of operation, as bits, so that the table of what each option
  * may be used with can name several of them at once.
  */
@@ -4755,6 +4761,7 @@ extract_regular(
 	uint64_t size,
 	const struct member_metadata *metadata)
 {
+	static char extract_buffer[EXTRACT_BUFFER_SIZE];
 	char *template;
 	size_t length;
 	int descriptor;
@@ -4793,6 +4800,13 @@ extract_regular(
 		/* Reports operation failure. */
 		return -1;
 	}
+
+	/*
+	 * Gathers the data in a large buffer, which every extracted file
+	 * reuses: the stream is closed before this function returns.  The
+	 * stream has not been used yet, so the call cannot fail.
+	 */
+	(void)setvbuf(output, extract_buffer, _IOFBF, sizeof(extract_buffer));
 
 	/* Handles a failed copy stream operation. */
 	if (copy_stream(archive_file, output, size) != 0 || fclose(output) != 0)

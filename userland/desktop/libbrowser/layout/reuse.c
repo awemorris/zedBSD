@@ -179,6 +179,25 @@ layout_reuse_frozen(
 	return tree->reuse_boxes != 0 && box->born != tree->serial && box->reuse_recorded && reuse_whole(box);
 }
 
+/* Tells whether a box of an earlier tree, not laid out in this one, may keep what its last layout made when it is given the same again: it lays out from what it is given alone. */
+int
+layout_reuse_replayable(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	if (tree->reuse == NULL || box->born == tree->serial)
+		return 0;
+	if (!box->reuse_recorded || box->fragmented || box->continuation || box->kind != LAYOUT_BLOCK || box->out_of_flow || box->replaced)
+		return 0;
+	if (box->style->animation_name != NULL)
+		return 0;
+
+	/* Nor one with an element under it painted differently: the earlier tree's boxes have the old values (the box is in this tree, so its element is alive). */
+	if (box->node != NULL && (box->node->change & (DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)) != 0U)
+		return 0;
+	return box->reuse_plain || (reuse_whole(box) && tree->reuse_sealed_ok);
+}
+
 /*
  * Enters a box of the previous tree in the index (the box of an element; a second one of the same element makes it ambiguous).
  * The box's element is not read: it may have been freed since the previous tree was made.
@@ -595,11 +614,14 @@ reuse_allowed(
 	if (box->flex_hypothetical != 0 || box->item_row != 0 || box->item_column != 0 || box->grid_room != 0)
 		return 0;
 
-	/* Nothing changed under its element since the previous layout, and nothing asks for everything. */
+	/*
+	 * Nothing changed under its element since the previous layout, and nothing asks for everything.  Nor is an element under
+	 * it painted differently: its box in the previous tree has the old values.
+	 */
 	document = box->node->document;
 	if (document->change_full_layout != 0U)
 		return 0;
-	if ((box->node->change & (DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW)) != 0U)
+	if ((box->node->change & (DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW | DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)) != 0U)
 		return 0;
 	return 1;
 }
@@ -608,7 +630,7 @@ reuse_allowed(
  * Takes the box of an element from the previous tree when it can: when the
  * box and all it holds is plain flow, nothing changed under the element, the
  * style engine still has the style of the element as it computed it, and the
- * box goes under a block.  Returns the box (free of its old siblings; the
+ * box goes under a block or a flex container.  Returns the box (free of its old siblings; the
  * caller puts it under its parent), or NULL when the element is to be built.
  */
 struct layout_box *
@@ -622,18 +644,21 @@ layout_reuse_take(
 	const struct dom_document *document;
 	struct layout_box *box;
 
-	/* Only under a block of the flow, outside any measuring. */
+	/* Only under a block or a flex container of the flow, outside any measuring. */
 	if (tree->reuse == NULL || parent == NULL || tree->measuring != 0)
 		return NULL;
 	if (parent->kind != LAYOUT_BLOCK || parent->replaced)
 		return NULL;
 	if (parent->style->display != CSS_DISPLAY_BLOCK && parent->style->display != CSS_DISPLAY_LIST_ITEM &&
-	    parent->style->display != CSS_DISPLAY_INLINE_BLOCK)
+	    parent->style->display != CSS_DISPLAY_INLINE_BLOCK && parent->style->display != CSS_DISPLAY_FLEX &&
+	    parent->style->display != CSS_DISPLAY_INLINE_FLEX)
 		return NULL;
 
-	/* Nothing changed under the element, and nothing asks for everything. */
+	/* Nothing changed under the element, and nothing asks for everything; nor is an element under it painted differently (its box in the previous tree has the old values). */
 	document = element->node.document;
 	if (document->change_full_layout != 0U || (element->node.change & (DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW)) != 0U)
+		return NULL;
+	if ((element->node.change & (DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)) != 0U)
 		return NULL;
 
 	/* Not one in a shadow tree: what changes there is recorded on the host, so the marks of the element say nothing of it. */
@@ -729,6 +754,7 @@ layout_reuse_shift(
 
 	/* The block's position, as the final pass makes any. */
 	box->reuse_skipped = 0;
+	box->replayed = 0;
 	box->x += x;
 	box->y += y;
 	content_x = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];

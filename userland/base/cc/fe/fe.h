@@ -870,6 +870,8 @@ struct fe_attrs {
 	int maybe_unused;		/* [[maybe_unused]] (C23 6.7.13.4): no unused warning */
 	int std_noreturn;		/* the standard attribute [[noreturn]] or [[_Noreturn]] only, not __attribute__((noreturn)) nor the _Noreturn specifier: for the rule of the first declaration (C23 6.7.13.7p3) */
 	int constructor;		/* __attribute__((constructor)): the function runs before main */
+	int noinline;			/* __attribute__((noinline)): the function body is never copied into a caller */
+	int always_inline;		/* __attribute__((always_inline)): the function body is copied into every caller */
 	int destructor;			/* __attribute__((destructor)): the function runs after main */
 	unsigned priority;		/* constructor/destructor priority, 0 when none */
 };
@@ -1677,7 +1679,7 @@ int fe_builtin_parse_attributes(struct fe_ctx *ctx, struct fe_attrs *attrs);
 void fe_builtin_apply_record_attrs(struct fe_ctx *ctx, struct fe_record *record, const struct fe_attrs *attrs);
 
 /*
- * Applies weak, visibility, section, used, aligned and noreturn attributes to a symbol.
+ * Applies weak, visibility, section, used, noinline, always_inline, aligned and noreturn attributes to a symbol.
  */
 void fe_builtin_apply_symbol_attrs(struct fe_ctx *ctx, struct fe_symbol *symbol, const struct fe_attrs *attrs);
 

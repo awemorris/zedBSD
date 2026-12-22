@@ -402,6 +402,7 @@ fe_irgen_function(
 	const struct fe_type *return_type;
 	const struct fe_func_info *info;
 	const struct ir_agg *return_agg;
+	const struct fe_symbol *entity;
 	enum ir_type ir_return;
 	struct ir_block *entry;
 	uint32_t number;
@@ -439,6 +440,25 @@ fe_irgen_function(
 	gen.func = ir_func_new(ctx->module, number, ir_return, return_agg, variadic);
 	gen.func->ret_ext = ext_of(ctx, return_type);
 	gen.func->calls_alloca = function->calls_alloca;
+	gen.func->calls_returns_twice = function->calls_returns_twice;
+
+	/* The inlining attributes may sit on any declaration of the function; noinline wins over always_inline, and inline asks for a larger size. */
+	entity = symbol->entity;
+	if (entity == NULL)
+		entity = symbol;
+
+	gen.func->inline_mode = IR_INLINE_DEFAULT;
+	if (symbol->is_inline != 0 || entity->is_inline != 0)
+		gen.func->inline_mode = IR_INLINE_HINT;
+
+	if (function->symbol != NULL && function->symbol->is_inline != 0)
+		gen.func->inline_mode = IR_INLINE_HINT;
+
+	if (symbol->attrs.always_inline != 0 || entity->attrs.always_inline != 0)
+		gen.func->inline_mode = IR_INLINE_ALWAYS;
+
+	if (symbol->attrs.noinline != 0 || entity->attrs.noinline != 0)
+		gen.func->inline_mode = IR_INLINE_NEVER;
 
 	/* The entry block takes the parameters and then the body. */
 	ir_builder_init(&gen.builder, ctx->module, gen.func);

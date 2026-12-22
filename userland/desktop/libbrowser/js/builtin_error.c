@@ -66,7 +66,11 @@ js_builtin_install_error(
 	struct vm_object *prototype;
 	struct vm_function *stack_getter;
 	struct vm_function *stack_setter;
+	struct vm_property property;
 	vm_value empty;
+	vm_value key;
+	int is_object;
+	int found;
 	int kind;
 	int error;
 
@@ -82,6 +86,15 @@ js_builtin_install_error(
 		error = js_builtin_method(realm, prototype, "toString", 0, error_to_string);
 	if (error != 0)
 		return error;
+
+	/* Error.prototype.toString, which tells an object a key of an access to undefined or null names as an error. */
+	key = vm_common_key_get(realm->heap, VM_COMMON_KEY_TO_STRING);
+	found = vm_object_get_own_ordinary(prototype, key, &property);
+	is_object = 0;
+	if (found > 0)
+		is_object = vm_value_is_object(*property.value);
+	if (is_object)
+		realm->intrinsics[VM_INTRINSIC_ERROR_TO_STRING] = (struct vm_object *)vm_value_as_cell(*property.value);
 
 	/* Error itself (its data says the kind), and its prototype's name. */
 	error = error_install_kind(realm, VM_ERROR_PLAIN, NULL, &base);
@@ -220,8 +233,7 @@ error_create(
 	if (status != 0)
 		return status;
 
-	/* The message, when given. */
-	message = NULL;
+	/* The message, when given (without one the stack is headed by the name alone, whatever message is set later). */
 	message_value = js_argument(args, count, 0);
 	if (message_value != VM_VALUE_UNDEFINED) {
 		status = vm_to_string(realm, args[0], &message);
@@ -230,6 +242,10 @@ error_create(
 		status = js_builtin_value(realm, made, "message", vm_value_cell(message), JS_BUILTIN_METHOD);
 		if (status != 0)
 			return status;
+	} else {
+		message = vm_string_from_utf8(realm->heap, "", 0);
+		if (message == NULL)
+			return ENOMEM;
 	}
 
 	/* The cause, when the options have one. */
@@ -499,7 +515,10 @@ error_capture_stack_trace(
 	vm_value *result)
 {
 	struct vm_stack_trace *trace;
+	struct vm_stack_trace *made;
+	struct vm_object *object;
 	struct vm_string *text;
+	struct vm_cell *cell;
 	vm_value target;
 	vm_value skip;
 	uint32_t limit;
@@ -507,6 +526,7 @@ error_capture_stack_trace(
 	int callable;
 	int kept;
 	int is_object;
+	int is_cell;
 	int done;
 	int status;
 
@@ -541,6 +561,20 @@ error_capture_stack_trace(
 		status = vm_stack_capture(realm, limit, skip, how, &trace);
 		if (status != 0)
 			return status;
+
+		/* An error keeps the message it was made with, which heads the text (as V8 heads it). */
+		object = (struct vm_object *)vm_value_as_cell(target);
+		is_cell = 0;
+		if (object->kind == VM_KIND_ERROR)
+			is_cell = vm_value_is_cell(object->internal);
+		if (is_cell) {
+			cell = vm_value_as_cell(object->internal);
+			if (cell->type == &vm_stack_trace_type) {
+				made = (struct vm_stack_trace *)cell;
+				trace->message = made->message;
+				vm_heap_barrier(realm->heap, &trace->cell, trace->message);
+			}
+		}
 		status = error_stack_format(realm, target, trace, &text);
 		if (status != 0)
 			return status;
@@ -739,6 +773,58 @@ error_name_ends_method(
 	return error_name_at(name, length - method_length - 1U) == '.';
 }
 
+/* Tells whether two names are the same. */
+static int
+error_name_equal(
+	const struct error_name *name,
+	const struct error_name *other)
+{
+	int starts;
+
+	/* The same length, and the same units. */
+	if (error_name_length(name) != error_name_length(other))
+		return 0;
+	starts = error_name_starts(name, other);
+	return starts;
+}
+
+/*
+ * Tells whether a name is a word (an identifier's form: no dot, space or
+ * other ASCII punctuation, and no digit first); only a word gets the type
+ * before it (V8 leaves "obj.g" or "a b" as they are).
+ */
+static int
+error_name_is_word(
+	const struct error_name *name)
+{
+	uint32_t length;
+	uint32_t index;
+	uint16_t unit;
+	int space;
+
+	/* An empty name is none. */
+	length = error_name_length(name);
+	if (length == 0U)
+		return 0;
+
+	/* Each unit: a letter, $ or _, a digit after the first, or a unit past ASCII that is no space. */
+	for (index = 0; index < length; index++) {
+		unit = error_name_at(name, index);
+		if ((unit >= 'a' && unit <= 'z') || (unit >= 'A' && unit <= 'Z') || unit == '$' || unit == '_')
+			continue;
+		if (unit >= '0' && unit <= '9' && index != 0U)
+			continue;
+		if (unit < 0x80U)
+			return 0;
+		space = vm_is_space(unit);
+		if (space)
+			return 0;
+	}
+
+	/* Succeeded: a word. */
+	return 1;
+}
+
 /* Tells whether a name begins with ASCII text. */
 static int
 error_name_starts_ascii(
@@ -773,9 +859,10 @@ error_name_append(
 
 /*
  * Finds the name an object is shown with as the receiver of a method (V8's
- * constructor name): its Symbol.toStringTag when that is a string data
- * property, else the name of its constructor property's function, else
- * Object.  Nothing is run: only data properties are read.
+ * constructor name): a generator object's function's name, its
+ * Symbol.toStringTag when that is a string data property, else the name of
+ * its constructor property's function, else Object.  Nothing is run: only
+ * data properties are read.
  */
 static void
 error_constructor_name(
@@ -784,8 +871,11 @@ error_constructor_name(
 	struct error_name *name)
 {
 	struct vm_property property;
+	struct vm_function *generator;
 	struct vm_object *holder;
 	struct vm_string *found;
+	struct vm_string *tag;
+	struct vm_cell *cell;
 	vm_value tag_key;
 	vm_value constructor_key;
 	unsigned depth;
@@ -793,9 +883,19 @@ error_constructor_name(
 	int is_callable;
 	int has;
 
-	/* Its tag, from the nearest object of the chain that has one (a proxy ends the search, and the name is Object). */
+	/* A generator object: its function's name (V8: the constructor of its map, the generator function). */
 	name->string = NULL;
 	name->ascii = "Object";
+	generator = vm_generator_function(object);
+	if (generator != NULL) {
+		found = vm_function_debug_name(realm->heap, generator);
+		if (found != NULL) {
+			name->string = found;
+			return;
+		}
+	}
+
+	/* Its tag, from the nearest object of the chain that has one (a proxy ends the search, and the name is Object). */
 	tag_key = vm_symbol_key(realm, VM_SYMBOL_TO_STRING_TAG);
 	constructor_key = vm_common_key_get(realm->heap, VM_COMMON_KEY_CONSTRUCTOR);
 	holder = object;
@@ -809,8 +909,11 @@ error_constructor_name(
 			is_string = 0;
 			if ((property.attributes & VM_PROPERTY_ACCESSOR) == 0U)
 				is_string = vm_value_is_string(*property.value);
-			if (is_string && ((struct vm_string *)vm_value_as_cell(*property.value))->length != 0U) {
-				name->string = (struct vm_string *)vm_value_as_cell(*property.value);
+			if (!is_string)
+				break;
+			tag = (struct vm_string *)vm_value_as_cell(*property.value);
+			if (tag->length != 0U) {
+				name->string = tag;
 				return;
 			}
 			break;
@@ -838,9 +941,12 @@ error_constructor_name(
 	if ((property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
 		return;
 	is_callable = vm_value_is_callable(*property.value);
-	if (!is_callable || vm_value_as_cell(*property.value)->type != &vm_function_type)
+	if (!is_callable)
 		return;
-	found = vm_function_debug_name(realm->heap, (struct vm_function *)vm_value_as_cell(*property.value));
+	cell = vm_value_as_cell(*property.value);
+	if (cell->type != &vm_function_type)
+		return;
+	found = vm_function_debug_name(realm->heap, (struct vm_function *)cell);
 	if (found != NULL)
 		name->string = found;
 }
@@ -1170,17 +1276,39 @@ error_stack_method(
 {
 	struct error_name type;
 	struct error_name method;
+	const struct vm_function *function;
+	const struct vm_string *own;
+	const struct vm_cell *cell;
 	struct vm_object *object;
+	int is_cell;
+	int word;
+	int same;
 	int status;
 
-	/* The type, and the property. */
+	/* The type, and the property (looked for by the function's own name, not one inferred from an assignment: V8 looks with the name its code has). */
 	object = error_type_name(realm, frame->receiver, &type);
-	error_method_name(object, frame->function, frame->name, &method);
+	own = frame->name;
+	function = NULL;
+	is_cell = vm_value_is_cell(frame->function);
+	if (is_cell) {
+		cell = vm_value_as_cell(frame->function);
+		if (cell->type == &vm_function_type)
+			function = (const struct vm_function *)cell;
+	}
+	if (own != NULL && function != NULL && function->code != NULL && own == function->code->inferred_name)
+		own = NULL;
+	error_method_name(object, frame->function, own, &method);
 
-	/* A named function: the type unless the name begins with it, the name, and the property when it is another. */
+	/* A named function: the type before a word that is not the type, the name, and the property when it is another. */
 	status = 0;
 	if (error_name_length(function_name) != 0U) {
-		if (error_name_length(&type) != 0U && !error_name_starts(function_name, &type)) {
+		word = 0;
+		same = 1;
+		if (error_name_length(&type) != 0U) {
+			word = error_name_is_word(function_name);
+			same = error_name_equal(function_name, &type);
+		}
+		if (word && !same) {
 			status = error_name_append(realm, out, &type);
 			if (status == 0)
 				status = error_stack_ascii(realm, out, ".");
