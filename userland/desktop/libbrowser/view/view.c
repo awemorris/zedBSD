@@ -3560,7 +3560,11 @@ browser_view_dump(
 	} else if (kind == BROWSER_DUMP_STYLE) {
 		error = page_dump_style(view->page, &out);
 	} else if (kind == BROWSER_DUMP_LAYOUT) {
-		error = layout_dump(&view->page->layout, &out);
+		/* A deep dump (what the layout kept and did, as well as what it made) when it is asked for. */
+		if (page_parallel_deep())
+			error = layout_dump_deep(&view->page->layout, &out);
+		else
+			error = layout_dump(&view->page->layout, &out);
 	} else {
 		error = paint_dump(&view->page->paint, &out);
 	}

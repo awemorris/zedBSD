@@ -67,6 +67,7 @@ static int write_queue_drain(struct write_queue *queue);
 static void write_queue_report(struct write_queue *queue);
 static int write_fallback(vm_object_write_fallback fallback, void *argument, off_t offset, struct vm_object_page *const *pages, unsigned count, uint64_t remaining);
 static void zero_pages(struct vm_object_page *const *pages, unsigned count);
+static void clear_past_end(struct vm_object_page *page, size_t keep);
 static void write_ordered_end(struct inode *inode, const struct inode_data_extent *extent, int error);
 
 /*
@@ -566,8 +567,7 @@ vm_object_io_write_pages(
 
 	/* Keeps what a mapping wrote past the end of file out of the file. */
 	if (length % PAGE_SIZE != 0)
-		kern_memset((uint8_t *)hal_pmem_to_kernel(pages[count - 1U]->pmem.paddr) + length % PAGE_SIZE, 0,
-		    PAGE_SIZE - length % PAGE_SIZE);
+		clear_past_end(pages[count - 1U], length % PAGE_SIZE);
 
 	/* Holds the records of the requests kept in flight, off the stack (each is a few kilobytes). */
 	error = write_queue_open(&queue, inode, count, limit);
@@ -1052,6 +1052,45 @@ write_fallback(
 
 	/* Succeeded. */
 	return 0;
+}
+
+/*
+ * Zeroes a page past its first keep bytes, before its write-back.
+ *
+ * Bytes a mapping stored there change when they are cleared; the page
+ * then no longer has the instruction stream in step with it, which is
+ * dropped first under the owner's lock.  A tail already zero is left as
+ * it is.
+ */
+static void
+clear_past_end(
+	struct vm_object_page *page,
+	size_t keep)
+{
+	struct vm_object *object;
+	unsigned long irq;
+	const uint8_t *tail;
+	size_t index;
+
+	/* Looks for a byte the clearing would change. */
+	tail = (const uint8_t *)hal_pmem_to_kernel(page->pmem.paddr);
+	for (index = keep; index < PAGE_SIZE; index++) {
+		if (tail[index] != 0)
+			break;
+	}
+	if (index == PAGE_SIZE)
+		return;
+
+	/* Drops the note that instruction fetch follows the bytes. */
+	object = page->owner;
+	if (object != NULL) {
+		irq = spin_lock_irqsave(&object->lock);
+		vm_object_page_isync_drop(page);
+		spin_unlock_irqrestore(&object->lock, irq);
+	}
+
+	/* Clears the bytes past the end of file. */
+	kern_memset((uint8_t *)hal_pmem_to_kernel(page->pmem.paddr) + keep, 0, PAGE_SIZE - keep);
 }
 
 /* Zeroes whole pages. */

@@ -639,6 +639,7 @@ vm_object_content_prepare_delayed(
 	for (index = 0; index < count; index++) {
 		if (pages[index] != NULL) {
 			pages[index]->flags |= VM_OBJECT_PAGE_BUSY;
+			vm_object_page_isync_drop(pages[index]);
 			pages[index]->content_generation = content->generation;
 		}
 	}
@@ -1175,6 +1176,9 @@ vm_object_page_dirty_mark(
 {
 	/* A page that has been written is no longer a prefetch of the file. */
 	vm_object_prefetch_retire(page);
+
+	/* New contents are not yet in step with the instruction stream. */
+	vm_object_page_isync_drop(page);
 
 	/* Records the new contents as not yet written back. */
 	page->flags |= VM_OBJECT_PAGE_DIRTY;
@@ -1823,7 +1827,8 @@ vm_object_sync_range_buffer(
 		 * the write stays for the next pass.
 		 */
 		if (drop_behind &&
-		    (page->flags & ~VM_OBJECT_PAGE_ERROR) == 0 &&
+		    (page->flags &
+		    ~(VM_OBJECT_PAGE_ERROR | VM_OBJECT_PAGE_ISYNCED)) == 0 &&
 		    page->mappings == NULL &&
 		    page->mapping_count == 0 &&
 		    page->hold_count == 0 &&

@@ -252,8 +252,8 @@ struct js_parser {
 /*
  * What a function's node remembers of where it was parsed, to parse its
  * source text again by itself (js_parse_lazy): its form, and the parser's
- * context around it.  It is kept in the raw_length of the node (a
- * function's node has no raw text).
+ * context around it.  It is kept in the raw_length of the node (whose raw
+ * holds the name js_infer_names gave the function, js_function_inferred_name).
  */
 #define JS_LAZY_FORM_FUNCTION		0x00000001U	/* function and async function, expression or declaration, generator or not */
 #define JS_LAZY_FORM_ARROW		0x00000002U
@@ -294,7 +294,7 @@ js_function_set_context(
 	struct js_node *node,
 	uint32_t state)
 {
-	/* In raw_length; raw stays NULL. */
+	/* In raw_length (raw is the inferred name's). */
 	assert(node->kind == JS_NODE_FUNCTION || node->kind == JS_NODE_FUNCTION_DECLARATION);
 	node->raw_length = (size_t)state;
 }

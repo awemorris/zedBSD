@@ -650,6 +650,20 @@ uint64_t fe_type_size(struct fe_ctx *ctx, const struct fe_type *type, const stru
 unsigned fe_type_align(struct fe_ctx *ctx, const struct fe_type *type);
 
 /*
+ * Returns the alignment __alignof__ gives a type: the preferred alignment,
+ * which on i386 raises double, long long and their arrays and complex types
+ * (outside a record) to their size, and is fe_type_align elsewhere.
+ */
+unsigned fe_type_preferred_align(struct fe_ctx *ctx, const struct fe_type *type);
+
+/*
+ * Returns the alignment a member of the struct or union record_type (or of
+ * an unnamed member of it) has in its record: 1 in a packed record, raised
+ * by an alignment asked for on the member.
+ */
+unsigned fe_member_align(struct fe_ctx *ctx, const struct fe_type *record_type, const struct fe_member *member);
+
+/*
  * Integer conversion order: bool 0, char 1, short 2, int 3, long 4, llong 5.
  */
 unsigned fe_type_rank(const struct fe_type *type);
@@ -873,7 +887,10 @@ struct fe_attrs {
 	int noinline;			/* __attribute__((noinline)): the function body is never copied into a caller */
 	int always_inline;		/* __attribute__((always_inline)): the function body is copied into every caller */
 	int destructor;			/* __attribute__((destructor)): the function runs after main */
-	unsigned priority;		/* constructor/destructor priority, 0 when none */
+	int has_constructor_priority;	/* constructor(N) was written: N is constructor_priority */
+	unsigned constructor_priority;	/* the N of constructor(N), 0 to 65535 */
+	int has_destructor_priority;	/* destructor(N) was written: N is destructor_priority */
+	unsigned destructor_priority;	/* the N of destructor(N), 0 to 65535 */
 };
 
 /*
@@ -1090,6 +1107,7 @@ struct fe_expr {
 	int is_lvalue;			/* after sema */
 	int is_bitfield;		/* MEMBER/ARROW naming a bit-field */
 	int parenthesized;		/* for warnings only */
+	int gnu_alignof;		/* ALIGNOF: written __alignof__ or __alignof, which gives the preferred alignment (and the declared one of an object or member) */
 	struct fe_expr *left;
 	struct fe_expr *right;
 	struct fe_expr *third;

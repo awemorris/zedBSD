@@ -548,6 +548,73 @@ static const struct x64_vector atomic_vectors[] = {
 };
 
 /*
+ * The system instructions: the interrupt flag, halt, the store and load fences, the control registers, and increment and decrement.
+ *
+ * Values referenced: [SDM2] Vol.2 CLI (FA), STI (FB), HLT (F4), SFENCE (0F AE F8), LFENCE (0F AE E8), MOV to and from
+ * control registers (0F 20 /r and 0F 22 /r: reg is the control register, rm the general register; %cr8 sets REX.R),
+ * INC (FE /0, FF /0) and DEC (FE /1, FF /1).
+ */
+static const struct x64_vector system_vectors[] = {
+	{ "cli", "FA", "CLI = FA" },
+	{ "sti", "FB", "STI = FB" },
+	{ "hlt", "F4", "HLT = F4" },
+	{ "sfence", "0F AE F8", "SFENCE = 0F AE F8" },
+	{ "lfence", "0F AE E8", "LFENCE = 0F AE E8" },
+	{ "movq %cr0, %rax", "0F 20 C0", "MOV r64,CR0 = 0F 20 /r; reg=0 (CR0) rm=rax(0): ModRM 11 000 000" },
+	{ "movq %cr2, %rax", "0F 20 D0", "reg=2: ModRM 11 010 000" },
+	{ "movq %cr3, %rax", "0F 20 D8", "reg=3: ModRM 11 011 000" },
+	{ "movq %cr4, %rax", "0F 20 E0", "reg=4: ModRM 11 100 000" },
+	{ "movq %cr4, %rdx", "0F 20 E2", "reg=4 rm=rdx(2): ModRM 11 100 010" },
+	{ "movq %cr0, %r8", "41 0F 20 C0", "rm=r8 needs REX.B: 0100 0001, ModRM 11 000 000" },
+	{ "movq %cr3, %r15", "41 0F 20 DF", "REX.B; reg=3 rm=r15 (111): ModRM 11 011 111" },
+	{ "movq %cr8, %rax", "44 0F 20 C0", "MOV r64,CR8 = REX.R 0F 20 /0: REX 0100 0100, ModRM 11 000 000" },
+	{ "movq %cr8, %r9", "45 0F 20 C1", "REX.R and REX.B: 0100 0101; rm=r9 (001): ModRM 11 000 001" },
+	{ "movq %rax, %cr0", "0F 22 C0", "MOV CR0,r64 = 0F 22 /r; reg=0 rm=rax(0)" },
+	{ "movq %rdx, %cr2", "0F 22 D2", "reg=2 rm=rdx(2): ModRM 11 010 010" },
+	{ "movq %rcx, %cr3", "0F 22 D9", "reg=3 rm=rcx(1): ModRM 11 011 001" },
+	{ "movq %rdi, %cr4", "0F 22 E7", "reg=4 rm=rdi(7): ModRM 11 100 111" },
+	{ "movq %r8, %cr3", "41 0F 22 D8", "REX.B; reg=3 rm=r8 (000): ModRM 11 011 000" },
+	{ "movq %rax, %cr8", "44 0F 22 C0", "MOV CR8,r64 = REX.R 0F 22 /0" },
+	{ "movq %r10, %cr8", "45 0F 22 C2", "REX.R and REX.B; rm=r10 (010): ModRM 11 000 010" },
+	{ "incb %al", "FE C0", "INC r/m8 = FE /0: ModRM 11 000 000" },
+	{ "incb %cl", "FE C1", "rm=cl(1)" },
+	{ "incb %sil", "40 FE C6", "sil needs the empty REX 40; rm=6: ModRM 11 000 110" },
+	{ "incb %r9b", "41 FE C1", "REX.B; rm=r9b (001)" },
+	{ "incb (%rax)", "FE 00", "ModRM 00 000 000" },
+	{ "incb 8(%rax)", "FE 40 08", "ModRM 01 000 000, disp8 08" },
+	{ "incw %ax", "66 FF C0", "INC r/m16 = 66 FF /0" },
+	{ "incw %r10w", "66 41 FF C2", "66 then REX.B; rm=r10w (010): ModRM 11 000 010" },
+	{ "incw (%rbx)", "66 FF 03", "ModRM 00 000 011" },
+	{ "incl %eax", "FF C0", "INC r/m32 = FF /0" },
+	{ "incl %r8d", "41 FF C0", "REX.B; rm=000" },
+	{ "incl (%rdi)", "FF 07", "ModRM 00 000 111" },
+	{ "incl 4(%rsp)", "FF 44 24 04", "ModRM 01 000 100, SIB 24, disp8 04" },
+	{ "incq %rax", "48 FF C0", "INC r/m64 = REX.W FF /0" },
+	{ "incq %rdx", "48 FF C2", "rm=rdx(2)" },
+	{ "incq %r15", "49 FF C7", "REX.W+B; rm=r15 (111)" },
+	{ "incq (%rax)", "48 FF 00", "ModRM 00 000 000" },
+	{ "incq 16(%r12)", "49 FF 44 24 10", "REX.W+B; base r12 needs a SIB: ModRM 01 000 100, SIB 24, disp8 10" },
+	{ "decb %al", "FE C8", "DEC r/m8 = FE /1: ModRM 11 001 000" },
+	{ "decb %dil", "40 FE CF", "dil needs the empty REX 40; rm=7: ModRM 11 001 111" },
+	{ "decb (%rax)", "FE 08", "ModRM 00 001 000" },
+	{ "decw %ax", "66 FF C8", "DEC r/m16 = 66 FF /1" },
+	{ "decw (%rbx)", "66 FF 0B", "ModRM 00 001 011" },
+	{ "decl %ecx", "FF C9", "DEC r/m32 = FF /1: ModRM 11 001 001" },
+	{ "decl %r9d", "41 FF C9", "REX.B; rm=001" },
+	{ "decl (%rdi)", "FF 0F", "ModRM 00 001 111" },
+	{ "decq %rax", "48 FF C8", "DEC r/m64 = REX.W FF /1" },
+	{ "decq %rbx", "48 FF CB", "rm=rbx(3): ModRM 11 001 011" },
+	{ "decq %r15", "49 FF CF", "REX.W+B; rm=111" },
+	{ "decq (%rax)", "48 FF 08", "ModRM 00 001 000" },
+	{ "decq 8(%rbp)", "48 FF 4D 08", "ModRM 01 001 101, disp8 08" },
+	{ "lock incl (%rdi)", "F0 FF 07", "LOCK is allowed on INC with a memory destination" },
+	{ "lock incw (%rdi)", "F0 66 FF 07", "LOCK, then 66" },
+	{ "lock decq (%rdi)", "F0 48 FF 0F", "F0 REX.W FF /1" },
+	{ "lock decb (%rdi)", "F0 FE 0F", "F0 FE /1" },
+	{ "cli\nsti\nhlt", "FA FB F4", "three one-byte instructions in a row" }
+};
+
+/*
  * Instructions whose fields hold symbols: the bytes, and the relocations that fill them.
  */
 static const struct x64_reloc_vector reloc_vectors[] = {
@@ -775,6 +842,11 @@ static const char *const rejected_texts[] = {
 	"movq foo@PLT(%rip), %rax", "leaq foo@tpoff(%rip), %rax", "leaq foo@tlsgd(%rax), %rdi", "leaq foo@gottpoff(%rax), %rdi",
 	"call foo@GOTPCREL", "jmp foo@tpoff", "movq $foo@PLT, %rax", "movq $foo@GOTPCREL, %rax", "movq foo@tlsdesc(%rip), %rax",
 	"movq foo@bar(%rip), %rax", "movq foo@dtpoff(%rip), %rax", "leaq foo@GOTPCREL(%rax), %rbx", "call foo@tlsgd",
+
+	/* The control registers where they do not belong, a control register that is not accepted, and the size mismatches of inc and dec. */
+	"movq %cr0, %eax", "movl %cr0, %eax", "movq %cr1, %rax", "movq %cr5, %rax", "movq %cr0, %cr3", "movq %cr0, (%rax)", "movq $1, %cr0",
+	"movq (%cr3), %rax", "movq %rax, %cr9", "movq %rax, %cr", "incq %eax", "incl %rax", "incb %ax", "incw %eax", "decq %al", "decl %ax",
+	"incq", "incq %rax, %rbx", "cli %rax", "hlt $1", "sfence %rax", "lock incl %eax", "lock decq %rax", "lock cli", "inc %rax", "dec (%rax)",
 
 	/* A directive of another mode. */
 	".code32", ".code16",
@@ -1425,7 +1497,8 @@ static const struct {
 	{ setcc_vectors, ZC_COUNTOF(setcc_vectors) },
 	{ sse_vectors, ZC_COUNTOF(sse_vectors) },
 	{ x87_vectors, ZC_COUNTOF(x87_vectors) },
-	{ atomic_vectors, ZC_COUNTOF(atomic_vectors) }
+	{ atomic_vectors, ZC_COUNTOF(atomic_vectors) },
+	{ system_vectors, ZC_COUNTOF(system_vectors) }
 };
 
 /*
@@ -1451,6 +1524,7 @@ static const char *const plain_mnemonics[] = {
 	"movb", "movw", "movl", "movq", "movabsq", "movsbw", "movsbl", "movsbq", "movswl", "movswq", "movslq",
 	"movzbw", "movzbl", "movzbq", "movzwl", "movzwq", "leaq", "leal", "pushq", "popq",
 	"cltd", "cqto", "jmp", "call", "ret", "syscall", "int", "ud2", "pause", "nop", "mfence", "cpuid", "rdtsc", "xgetbv",
+	"cli", "sti", "hlt", "sfence", "lfence",
 	"movss", "movsd", "movaps", "addss", "addsd", "subss", "subsd", "mulss", "mulsd", "divss", "divsd",
 	"ucomiss", "ucomisd", "xorps", "cvtsi2ssl", "cvtsi2ssq", "cvtsi2sdl", "cvtsi2sdq",
 	"cvttss2sil", "cvttss2siq", "cvttsd2sil", "cvttsd2siq", "cvtss2sd", "cvtsd2ss",
@@ -1463,7 +1537,7 @@ static const char *const plain_mnemonics[] = {
  * The stems of the mnemonics that exist in the four sizes b, w, l and q.
  */
 static const char *const sized_stems[] = {
-	"add", "sub", "and", "or", "xor", "cmp", "test", "neg", "not", "shl", "shr", "sar", "xchg", "xadd", "cmpxchg"
+	"add", "sub", "and", "or", "xor", "cmp", "test", "neg", "not", "shl", "shr", "sar", "xchg", "xadd", "cmpxchg", "inc", "dec"
 };
 
 /*
@@ -1563,6 +1637,48 @@ test_enc_rex_bits(void)
 		expected[1] = 0x89;
 		expected[2] = (unsigned char)(0xC0 | (rex_bit & 7));
 		check_expected_text(text, expected, 3);
+	}
+}
+
+/* Checks the system instructions and the control registers against every general register. */
+static void
+test_enc_system(void)
+{
+	unsigned char expected[4];
+	unsigned number;
+	unsigned cr_index;
+	unsigned length;
+	unsigned rex;
+	char text[TEXT_SIZE];
+	static const unsigned cr_numbers[] = { 0, 2, 3, 4, 8 };
+
+	/* The worked vectors. */
+	run_vectors(system_vectors, ZC_COUNTOF(system_vectors));
+
+	/* Each control register with each of the sixteen general registers, in both directions: REX.R from %cr8, REX.B from r8 to r15. */
+	for (cr_index = 0;
+	     cr_index < ZC_COUNTOF(cr_numbers);
+	     cr_index++) {
+		for (number = 0;
+		     number < 16;
+		     number++) {
+			rex = 0;
+			if (cr_numbers[cr_index] >= 8)
+				rex |= 0x44;
+			if (number >= 8)
+				rex |= 0x41;
+			length = 0;
+			if (rex != 0)
+				expected[length++] = (unsigned char)rex;
+			expected[length++] = 0x0F;
+			expected[length++] = 0x20;
+			expected[length++] = (unsigned char)(0xC0 | ((cr_numbers[cr_index] & 7) << 3) | (number & 7));
+			sprintf(text, "movq %%cr%u, %%%s", cr_numbers[cr_index], names64[number]);
+			check_expected_text(text, expected, length);
+			expected[length - 2] = 0x22;
+			sprintf(text, "movq %%%s, %%cr%u", names64[number], cr_numbers[cr_index]);
+			check_expected_text(text, expected, length);
+		}
 	}
 }
 
@@ -2419,6 +2535,7 @@ main(void)
 	test_enc_data_label_difference();
 	test_enc_apply_fixup();
 	test_enc_atomics_tls();
+	test_enc_system();
 	test_enc_errors();
 	test_enc_every_mnemonic_has_vector();
 

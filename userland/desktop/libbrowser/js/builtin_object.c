@@ -2158,6 +2158,7 @@ object_set_integrity(
 	struct vm_descriptor change;
 	struct vm_cell *object_root;
 	vm_value key;
+	uint32_t default_name;
 	size_t item;
 	int found;
 	int done;
@@ -2165,6 +2166,7 @@ object_set_integrity(
 	int status;
 
 	/* The original object remains live across every separate trap and partial definition. */
+	default_name = 0;
 	object_root = &object->cell;
 	status = vm_heap_add_root(realm->heap, &object_root);
 	if (status != 0)
@@ -2184,6 +2186,9 @@ object_set_integrity(
 		status = vm_throw_type_error(realm, "The object refuses changing its integrity.");
 		goto cleanup;
 	}
+
+	/* A function's default name stays the default one (V8 changes no name's accessor for an integrity level). */
+	default_name = object->flags & VM_OBJECT_DEFAULT_NAME;
 
 	/* Sealing defines configurable:false directly; only freezing first asks each key for its current descriptor. */
 	status = object_own_keys(realm, object, 1, &keys);
@@ -2219,6 +2224,9 @@ object_set_integrity(
 	status = 0;
 
 cleanup:
+	/* The default name stays, whether every key was defined or not. */
+	object->flags |= default_name;
+
 	/* Neither copied keys nor the converted input object remain rooted after completion. */
 	if (traced)
 		vm_heap_remove_tracer(realm->heap, object_trace_values, &keys);

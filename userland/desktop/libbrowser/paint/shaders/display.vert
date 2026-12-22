@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 #version 450
 
-// The target's size in pixels (x, y); z and w are unused.
+// The target's size in pixels (x, y), and the atlas's side in texels (z, which the fragment shader reads); w is unused.
 layout(push_constant) uniform Frame {
 	vec4 size;
 } frame;
@@ -18,7 +18,8 @@ layout(location = 0) in vec4 corner;
 // (u, v in texels) with its kind (z: 0 rectangle, 1 glyph, 2 image, 3 sideways glyph, 4 the other way, 5 rounded rectangle)
 // and, for an image, whether it is a mask (w: 1 when its alpha covers the color, 0 when its texels are shown),
 // and for an image where it starts (x, y, the unclipped rectangle's top left)
-// with its texels to a pixel (z, w), its size in texels (x, y), and the rounded
+// with its texels to a pixel (z, w), its size in texels (x, y), and, when the image has a texture of its own, that
+// texture's size in texels (z, w of texels; 0 for the atlas), and the rounded
 // clip that cuts it: its rectangle in pixels (none when z is not past x) and its
 // corners' horizontal and vertical radii (top left, top right, bottom right,
 // bottom left), and for a rounded rectangle (kind 5) its whole rectangle before

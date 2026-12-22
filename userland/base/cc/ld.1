@@ -302,6 +302,11 @@ the names a list given with
 .B \-\-export\-dynamic\-symbol\-list
 holds, or all of that kind with
 .BR \-E .
+.PP
+In the static symbol table of an executable or a shared object, a defined name of
+hidden or internal visibility (the names the linker defines among them) is a
+local symbol that keeps its visibility, as the generic ABI asks; a relocatable
+output keeps it global.
 .SS "Thread-local storage"
 Thread-local sections are collected in
 .B .tdata
@@ -555,7 +560,9 @@ The script is one unnamed node,
 .RB `` "{ global: " "pattern" "; ... local: " "pattern" "; ... };" '',
 with C comments
 .RB ( /* " ... " */ )
-allowed between the words.
+and comments from a
+.B #
+to the end of the line allowed between the words.
 The labels
 .B global:
 and
@@ -578,9 +585,7 @@ and
 .BR [ ]
 (see
 .BR fnmatch (3)).
-A pattern in double quotes, a comment that begins with
-.BR # ,
-a named version node and an
+A name in double quotes, a named version node and an
 .B extern
 block are errors.
 .IP
@@ -594,17 +599,26 @@ is exported; a name written out in
 .B local:
 is made local; a name that a wildcard of
 .B global:
-matches is exported; a name that a wildcard of
+other than
+.B *
+alone matches is exported; a name that such a wildcard of
+.B local:
+matches is made local; a name that the pattern
+.B *
+alone in
+.B global:
+matches is exported; a name that the pattern
+.B *
+alone in
 .B local:
 matches is made local; a name that no pattern matches is exported.
-A pattern that is only
+The pattern that is only
 .B *
-is a wildcard like any other: in
+is thus tried after every other wildcard, as in GNU ld and lld: in
 .B "{ global: *; local: foo_*; };"
-every name is exported, because the wildcards of
-.B global:
-are tried before those of
-.BR local: .
+the names that begin with
+.B foo_
+are made local and every other name is exported.
 A name that is made local is left out of the dynamic symbol table, binds
 inside the shared object, and is a local symbol of the static symbol table.
 A name written out (with no wildcard) in both lists is an error, and only when

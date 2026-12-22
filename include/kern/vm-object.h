@@ -45,7 +45,13 @@ struct writeback_ticket;
  * the page failed to write it.  STORED, only with DIRTY: a store through a
  * mapping changed the page since it was last clean, so its write-back is the
  * file's content change and stamps the file's modification time; a page only
- * write() dirtied was stamped by that write() already.
+ * write() dirtied was stamped by that write() already.  ISYNCED: the page's
+ * bytes have not changed since an executable mapping of it synchronized the
+ * instruction stream, so a later executable mapping may tell the HAL so
+ * (HAL_SPACE_ISYNCED).  Every change of the bytes drops it first; it is set
+ * only after such a mapping, and never while a shared mapping that may store
+ * into the object exists (vm_object_page_map_attr()).  It is a note, not a
+ * use: a page with only ISYNCED (and ERROR) is idle and clean to reclaim.
  */
 #define VM_OBJECT_PAGE_DIRTY	0x0001U
 #define VM_OBJECT_PAGE_BUSY	0x0002U
@@ -55,6 +61,7 @@ struct writeback_ticket;
 #define VM_OBJECT_PAGE_FILL	0x0020U
 #define VM_OBJECT_PAGE_WRITE_FAILED	0x0040U
 #define VM_OBJECT_PAGE_STORED	0x0080U
+#define VM_OBJECT_PAGE_ISYNCED	0x0100U
 
 #define VM_OBJECT_RETAINED_WRITEBACK	0x00000001U
 
@@ -153,6 +160,14 @@ struct vm_object_page {
 
 	/* How many write-backs of the page have failed in a row (object lock). */
 	unsigned write_failures;
+
+	/*
+	 * Counts the drops of ISYNCED (object lock), so that a mapping that
+	 * synchronized the instruction stream sets it only if the bytes did
+	 * not change while it mapped.
+	 */
+	unsigned isync_drops;
+
 	uint64_t content_generation;
 	struct vm_page *mappings;
 
@@ -502,6 +517,29 @@ void
 vm_object_mapping_add(
 	struct vm_object_page *object_page,
 	struct vm_page *mapping);
+
+/*
+ * Prepares the attributes of a mapping of a held object page: an executable
+ * mapping of a page whose bytes the instruction stream already follows gets
+ * HAL_SPACE_ISYNCED, and a mapping that may store into the page drops the
+ * page's ISYNCED.  *stamp is what vm_object_page_map_done() checks.
+ */
+uint32_t
+vm_object_page_map_attr(
+	struct vm_object_page *page,
+	uint32_t attr,
+	unsigned *stamp);
+
+/*
+ * Records that a mapping prepared by vm_object_page_map_attr() was made:
+ * an executable mapping that synchronized the instruction stream sets the
+ * page's ISYNCED unless the bytes may have changed meanwhile.
+ */
+void
+vm_object_page_map_done(
+	struct vm_object_page *page,
+	uint32_t attr,
+	unsigned stamp);
 
 void
 vm_object_mapping_remove(

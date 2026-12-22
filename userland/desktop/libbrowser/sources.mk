@@ -81,6 +81,8 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/js/builtin_symbol.c \
 	$(LIBBROWSER_DIR)/js/builtin_bigint.c \
 	$(LIBBROWSER_DIR)/js/builtin_typed.c \
+	$(LIBBROWSER_DIR)/js/builtin_iterator_helpers.c \
+	$(LIBBROWSER_DIR)/js/builtin_resource.c \
 	$(LIBBROWSER_DIR)/js/builtin_iterator.c \
 	$(LIBBROWSER_DIR)/js/builtin_collection.c \
 	$(LIBBROWSER_DIR)/js/builtin_uri.c \
@@ -88,6 +90,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 
 LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/base/audio.c \
+	$(LIBBROWSER_DIR)/base/forkjoin.c \
 	$(LIBBROWSER_DIR)/base/media-type.c \
 	$(LIBBROWSER_DIR)/base/ranges.c \
 	$(LIBBROWSER_DIR)/base/encoding.c \
@@ -292,6 +295,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/layout/replaced.c \
 	$(LIBBROWSER_DIR)/layout/control.c \
 	$(LIBBROWSER_DIR)/layout/dump.c \
+	$(LIBBROWSER_DIR)/layout/profile.c \
 	$(LIBBROWSER_DIR)/layout/hit.c \
 	$(LIBBROWSER_DIR)/layout/bounds.c \
 	$(LIBBROWSER_DIR)/layout/caret.c \
@@ -318,6 +322,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/paint/layer-key.c \
 	$(LIBBROWSER_DIR)/paint/layer-filter.c \
 	$(LIBBROWSER_DIR)/paint/layer.c \
+	$(LIBBROWSER_DIR)/paint/texture.c \
 	$(LIBBROWSER_DIR)/paint/vulkan.c
 
 LIBBROWSER_SOURCES := $(LIBBROWSER_SCRIPT_SOURCES) $(LIBBROWSER_ENGINE_SOURCES)

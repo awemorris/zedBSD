@@ -4237,12 +4237,12 @@ static void
 frame_elements_refresh(
 	struct page *page)
 {
-	if (page->frame_elements_valid && page->frame_elements_generation == page->document->generation)
+	if (page->frame_elements_valid && page->frame_elements_generation == page->document->embed_generation)
 		return;
 	wb_vector_clear(&page->frame_elements);
 	page->frame_elements_valid = 0;
 	if (frame_elements_walk(&page->document->node, 0, &page->frame_elements) == 0) {
-		page->frame_elements_generation = page->document->generation;
+		page->frame_elements_generation = page->document->embed_generation;
 		page->frame_elements_valid = 1;
 	}
 }
@@ -4251,8 +4251,9 @@ frame_elements_refresh(
  * Computes page_frames_generation and counts the iframe elements of the page's document (and of theirs) in
  * *iframes; a document of no iframe element walked again before it changes gives the same sum without them.
  *
- * The iframe elements of the page's own document are found by walking it once for each generation it has (any change
- * to its tree grows it), and the sum is then taken over them alone; the documents they hold are walked as they are.
+ * The iframe elements of the page's own document are found by walking it once for each embed_generation it has (a
+ * subtree with an iframe or object going in or out grows it, as does the whole document), and the sum is then taken
+ * over them alone; the documents they hold are walked as they are.
  */
 uint64_t
 page_frames_generation_count(

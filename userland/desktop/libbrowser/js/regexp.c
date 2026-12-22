@@ -494,7 +494,6 @@ static int regexp_charset_fold(struct regexp_charset *set);
 static int regexp_charset_fold_table(const struct regexp_charset *set, struct regexp_charset *extra, const struct wb_case_simple *table, size_t count);
 static int regexp_is_unicode(unsigned flags);
 static int regexp_add_property(struct regexp_parser *parser, uint32_t code);
-static const struct js_property *regexp_find_property(uint32_t kind, const char *name);
 static int regexp_add_range(struct regexp_parser *parser, uint32_t first, uint32_t last);
 static int regexp_add_set(struct regexp_parser *parser, int letter);
 static int regexp_finish_class(struct regexp_parser *parser, uint32_t range_first);
@@ -2691,11 +2690,11 @@ regexp_parse_property(
 			return regexp_fail(parser, "invalid property name");
 		}
 
-		property = regexp_find_property(kind, value);
+		property = js_unicode_property(kind, value);
 	} else {
-		property = regexp_find_property(JS_PROPERTY_GENERAL_CATEGORY, name);
+		property = js_unicode_property(JS_PROPERTY_GENERAL_CATEGORY, name);
 		if (property == NULL)
-			property = regexp_find_property(JS_PROPERTY_BINARY, name);
+			property = js_unicode_property(JS_PROPERTY_BINARY, name);
 
 		/* Under v, a name of a property of strings (which \P does not take). */
 		if (property == NULL && parser->sets && !negated) {
@@ -2732,8 +2731,8 @@ regexp_parse_property(
 }
 
 /* Finds a property of a kind by its exact name (a binary search of the sorted table), or NULL. */
-static const struct js_property *
-regexp_find_property(
+const struct js_property *
+js_unicode_property(
 	uint32_t kind,
 	const char *name)
 {
@@ -2768,6 +2767,33 @@ regexp_find_property(
 
 	/* No such name. */
 	return NULL;
+}
+
+/* Tells whether a code point is in a property's set (a binary search of its sorted ranges). */
+int
+js_unicode_property_has(
+	const struct js_property *property,
+	uint32_t code_point)
+{
+	const struct js_property_range *range;
+	size_t low;
+	size_t high;
+	size_t middle;
+
+	/* The range that would hold the code point. */
+	low = 0;
+	high = property->count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		range = &js_property_ranges[property->first + middle];
+		if (code_point < range->first)
+			high = middle;
+		else if (code_point > range->last)
+			low = middle + 1U;
+		else
+			return 1;
+	}
+	return 0;
 }
 
 /* Makes the node of a property escape outside a class. */

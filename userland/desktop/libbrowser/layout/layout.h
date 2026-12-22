@@ -295,7 +295,8 @@ struct layout_box {
 	/*
 	 * The box's own copy of its style, which the layout of the box writes through layout_style_w (style points at it).
 	 * style == own_style: every box has a copy of its own.
-	 * Only a pointer layout_style_w returned writes own_style; ->own_style is written only in layout_style_w, box_new and layout_style_clone.
+	 * Only a pointer layout_style_w returned writes own_style; ->own_style is written only in layout_style_w, box_new and layout_style_clone,
+	 * and in layout_box_patch_paint, which gives a box of a tree that stands the new values of what is painted of it and of its transform.
 	 * A whole copy of a box (the saved box of a placement, a paint's placed and snapped boxes) keeps pointing at the original's own_style, and nothing writes through it.
 	 */
 	struct css_style *own_style;
@@ -626,8 +627,19 @@ struct layout_box {
 	/* How far the box's own transform moved its border box from where the layout placed it: the translation, and the shift a scale the layout did makes. */
 	layout_unit transform_dx;
 	layout_unit transform_dy;
+	/*
+	 * A box with nothing inside that its transform scaled (box_apply_scale): its border widths and content size before
+	 * the scale, which a new transform of a tree that stands is applied to (layout_box_patch_paint).  unscaled is 0 when
+	 * the layout did not scale the box (its sizes are those).
+	 */
+	int unscaled;
+	layout_unit unscaled_border[4];
+	layout_unit unscaled_width;
+	layout_unit unscaled_height;
 	/* What the flex container the box is an item of remembers of its last layout (flex.c; NULL: nothing). */
 	struct layout_memo *memo;
+	/* A hash of the operations laid on the box (layout_trace_operation), kept while the tree traces; 0 otherwise. */
+	uint64_t trace;
 };
 
 /*
@@ -843,6 +855,8 @@ struct layout_tree {
 	/* Set around the layout of a row item at its width (it is the lead one), and while a record may not stand in for a layout. */
 	int replay_lead;
 	int replay_off;
+	/* Whether the boxes fold the operations laid on them into their trace (set when the tree is built; layout_trace_enable). */
+	int trace;
 };
 
 /*
@@ -877,11 +891,13 @@ void layout_replaced_size(struct layout_box *box, layout_unit containing_width, 
 void layout_absolute(struct layout_box *box, layout_unit x, layout_unit y);
 int layout_is_positioned(const struct layout_box *box);
 int layout_makes_context(const struct layout_box *box);
-/* Tells whether a box of an element can take what a new style of the element paints of it and stay what a layout would make. */
-int layout_box_paint_patchable(const struct layout_box *box, const struct css_style *from);
+/* Tells whether a box of an element can take what a new style of the element paints of it, and its transform, and stay what a layout would make. */
+int layout_box_paint_patchable(const struct layout_tree *tree, const struct layout_box *box, const struct css_style *from);
+/* Tells whether a box's transform is not the one a style of its element has (layout_box_patch_paint moves the box then). */
+int layout_box_transform_differs(const struct layout_box *box, const struct css_style *from);
 /* Tells whether two boxes paint the same values of what layout_box_patch_paint gives a box. */
 int layout_box_paint_same(const struct layout_box *box, const struct layout_box *other);
-/* Gives a box the values a style of its element has of what is painted of it (the box stays what it was made of): 0 or ENOMEM. */
+/* Gives a box the values a style of its element has of what is painted of it, and its transform (the box stays what it was made of, moved and scaled as a layout would): 0 or ENOMEM. */
 int layout_box_patch_paint(struct layout_tree *tree, struct layout_box *box, const struct css_style *from);
 int layout_is_layered(const struct layout_box *box);
 /* The most clipping boxes a layer is clipped or searched inside of: what the renderers keep (PAINT_CLIP_DEPTH). */
@@ -962,6 +978,63 @@ layout_memo_touch(
 			break;
 	}
 }
+
+/* The operations a box's trace folds (layout_trace_operation). */
+#define LAYOUT_TRACE_BLOCK		1U
+#define LAYOUT_TRACE_NARROWEST		2U
+#define LAYOUT_TRACE_MIN_CONTENT	3U
+#define LAYOUT_TRACE_MAX_CONTENT	4U
+
+/* Folds a word into a hash. */
+static inline uint64_t
+layout_trace_fold(
+	uint64_t hash,
+	uint64_t word)
+{
+	hash = (hash ^ word) * 0x100000001b3ULL;
+	hash ^= hash >> 29;
+	return hash;
+}
+
+/*
+ * Folds an operation laid on a box into the box's trace, with what it was given: the width, the measurements in
+ * progress and the containing block's height, and a value of the operation's own (extra).  Two layouts that do
+ * the same to every box, in the same order, leave the same trace in each, whatever order the boxes of different
+ * parts of the tree were visited in.  A tree that does not trace does nothing.
+ */
+static inline void
+layout_trace_operation(
+	const struct layout_tree *tree,
+	struct layout_box *box,
+	unsigned operation,
+	layout_unit width,
+	int extra)
+{
+	uint64_t hash;
+
+	if (!tree->trace)
+		return;
+	hash = layout_trace_fold(box->trace, operation);
+	hash = layout_trace_fold(hash, (uint64_t)(int64_t)width);
+	hash = layout_trace_fold(hash, (uint64_t)(int64_t)tree->measuring);
+	hash = layout_trace_fold(hash, (uint64_t)(int64_t)tree->narrowest);
+	hash = layout_trace_fold(hash, (uint64_t)(int64_t)tree->narrowest_level);
+	hash = layout_trace_fold(hash, (uint64_t)(int64_t)tree->max_content_level);
+	hash = layout_trace_fold(hash, (uint64_t)(int64_t)(tree->containing_height_definite ? tree->containing_height : 0));
+	hash = layout_trace_fold(hash, (uint64_t)(int64_t)tree->containing_height_definite);
+	hash = layout_trace_fold(hash, (uint64_t)(int64_t)extra);
+	box->trace = hash;
+}
+
+/* Tells whether the trees built from now on trace their boxes' operations, and sets it (dump.c; the page's verify modes set it). */
+int layout_trace_enabled(void);
+void layout_trace_enable(int on);
+
+/* Whether the layout may use threads (dump.c; the page's parallel mode sets it), and the layouts of a thread made on one thread whatever it may (a whole one made for a comparison). */
+void layout_parallel_enable(int on);
+void layout_serial_enter(void);
+void layout_serial_leave(void);
+int layout_serial_forced(void);
 
 /* Gives a copy of a box (made with *clone = *box) a copy of the box's style of its own, and own tracks where the box has them.  0 or ENOMEM. */
 int layout_style_clone(struct layout_tree *tree, struct layout_box *clone, const struct layout_box *box);
@@ -1106,6 +1179,7 @@ layout_unit layout_flex_content_width(const struct layout_box *box);
 void layout_font_of(const struct layout_tree *tree, const struct css_style *style, struct text_font *font);
 void layout_font_language(const struct css_style *style, struct text_font *font);
 int layout_dump(const struct layout_tree *tree, struct wb_buffer *out);
+int layout_dump_deep(const struct layout_tree *tree, struct wb_buffer *out);
 const struct layout_box *layout_hit(const struct layout_tree *tree, layout_unit x, layout_unit y);
 struct dom_node *layout_hit_node(const struct layout_tree *tree, layout_unit x, layout_unit y);
 int layout_hit_elements(const struct layout_tree *tree, layout_unit x, layout_unit y, struct wb_vector *elements, struct dom_node **target);

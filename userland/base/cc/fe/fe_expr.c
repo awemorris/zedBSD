@@ -2131,7 +2131,9 @@ parse_generic(
  * Parses _Alignof ( type-name ), from the keyword (C17 6.5.3.4).
  *
  * The GNU spellings __alignof__ and __alignof (is_gnu) also take a unary
- * expression, the alignment of whose type is the value, as sizeof does.
+ * expression, the alignment of whose type is the value, as sizeof does, and
+ * give the preferred alignment (fe_type_preferred_align) rather than the one
+ * of the ABI.
  *
  * Procedure referenced: [C17] 6.5.3.4 paragraph 1 (the operand of _Alignof is
  * a parenthesized type name; an expression operand is not standard).
@@ -2164,6 +2166,7 @@ parse_alignof(
 		operand = parse_unary(ctx);
 		node = fe_expr_new(ctx, FE_E_ALIGNOF, &loc);
 		node->left = operand;
+		node->gnu_alignof = 1;
 
 		/* Succeeded: the alignment of the type of an expression. */
 		return node;
@@ -2180,6 +2183,7 @@ parse_alignof(
 
 	fe_advance(&ctx->lexer);
 	node = fe_expr_new(ctx, FE_E_ALIGNOF, &loc);
+	node->gnu_alignof = is_gnu;
 	node->type_operand = fe_parse_type_name(ctx, NULL);
 	expect_closing(ctx, FE_P_RPAREN, "the type name of _Alignof", errors_before);
 

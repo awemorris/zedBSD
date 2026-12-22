@@ -29,6 +29,7 @@
 #define JS_PARSE_NEW_TARGET	0x8U	/* eval code whose top level may use new.target */
 #define JS_PARSE_NO_SOURCE	0x10U	/* the browser's own code: its functions keep no source text (toString says native code) */
 #define JS_PARSE_NO_ARGUMENTS	0x20U	/* eval code whose top level may not use arguments (its call is in a class's field initializer or static block) */
+#define JS_PARSE_BUILTIN	0x40U	/* with JS_PARSE_NO_SOURCE, the language's built-ins written in it: the built-in natives it calls show their frames */
 
 /*
  * The kinds of syntax-tree node.  The comment of each names what its
@@ -145,6 +146,7 @@ enum js_node_kind {
 #define JS_FLAG_EVAL_NEW_TARGET	0x200000U	/* made by the compiler: a direct eval's call whose code may write new.target */
 #define JS_FLAG_FIELD_INIT	0x800000U	/* made by the compiler: the function that defines a class's instance fields (and its private methods) on this */
 #define JS_FLAG_FIELD_NEW_TARGET	0x100000U	/* made by the compiler: a new.target in an instance field's initializer, or a direct eval's call in a class's field initializer or static block (the code's new.target is undefined, and it cannot use arguments) */
+#define JS_FLAG_STATICS_NAMED	0x2000000U	/* set by the compiler: a class whose static blocks the walk of the code around it named (js_infer_names), which its static function does not walk again */
 
 /* The kinds of property and method (op of JS_NODE_PROPERTY and JS_NODE_METHOD). */
 enum js_property_kind {
@@ -201,6 +203,8 @@ struct js_program {
 	int scoped;
 	/* The program is the browser's own code (JS_PARSE_NO_SOURCE): its code units are marked VM_CODE_BROWSER. */
 	int browser;
+	/* It is the language's built-ins written in the language (JS_PARSE_BUILTIN): its code units are marked VM_CODE_BUILTIN too. */
+	int builtin;
 	/* The parsed source, borrowed from the caller until the program is compiled. */
 	const uint16_t *source;
 	size_t source_length;
@@ -291,6 +295,21 @@ void js_module_graph_release(struct js_module_graph *graph);
 
 /* The built-in objects (builtin.c). */
 int js_install_builtins(struct vm_realm *realm);
+
+/*
+ * The language's built-in names whose values are made at their first read
+ * (a value made later, VM_OBJECT_LAZY_SLOTS): js_install_builtins puts them
+ * on the global object with the numbers below and makes
+ * js_builtin_lazy_make the realm's maker.  A host that gives the realm a
+ * maker of its own numbers its names from JS_BUILTIN_LAZY_COUNT up and
+ * passes a number below it to js_builtin_lazy_make.
+ */
+#define JS_BUILTIN_LAZY_ITERATOR		0U
+#define JS_BUILTIN_LAZY_SUPPRESSED_ERROR	1U
+#define JS_BUILTIN_LAZY_DISPOSABLE_STACK	2U
+#define JS_BUILTIN_LAZY_ASYNC_DISPOSABLE_STACK	3U
+#define JS_BUILTIN_LAZY_COUNT			4U
+int js_builtin_lazy_make(struct vm_realm *realm, uint32_t number, vm_value *value);
 
 /* The attributes of a built-in method: writable and configurable, not enumerable. */
 #define JS_BUILTIN_METHOD	(VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE)

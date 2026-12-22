@@ -29,6 +29,7 @@ static void expr_function(struct js_function_compiler *fc, struct js_node *node,
 static void expr_array(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_object(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static uint32_t expr_property_key(struct js_function_compiler *fc, const struct js_node *key);
+static const uint16_t *expr_key_function_name(struct js_function_compiler *fc, const struct js_node *key, uint32_t prefix, size_t *length);
 static int expr_is_proto(const struct js_node *property);
 static int expr_is_anonymous_function(const struct js_node *node);
 static void expr_unary(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
@@ -851,6 +852,9 @@ js_compile_fields(
 				js_compile_expression_named(fc, member->second, value, name, length);
 			} else if (named) {
 				js_compile_expression_named(fc, member->second, value, member->first->text, member->first->text_length);
+			} else if ((member->flags & JS_FLAG_COMPUTED) == 0U && member->first->kind == JS_NODE_NUMBER) {
+				name = expr_key_function_name(fc, member->first, 0, &length);
+				js_compile_expression_named(fc, member->second, value, name, length);
 			} else {
 				js_compile_expression(fc, member->second, value);
 			}
@@ -1192,7 +1196,9 @@ expr_class_method(
 {
 	struct vm_code *code;
 	const uint16_t *name;
+	const uint16_t *code_name;
 	size_t length;
+	size_t code_length;
 	uint32_t mark;
 	uint32_t key;
 	uint32_t function;
@@ -1200,18 +1206,29 @@ expr_class_method(
 	uint32_t kind;
 	uint32_t constant;
 
+	/* What it is: a method, or a getter's or setter's half. */
+	kind = 0;
+	if (member->op == JS_PROPERTY_GET)
+		kind = 1;
+	else if (member->op == JS_PROPERTY_SET)
+		kind = 2;
+
 	/* The key: computed into a register, or a constant loaded into it. */
 	mark = fc->temp_top;
 	key = js_temp(fc);
 	function = js_temp(fc);
 	name = NULL;
 	length = 0;
+	code_name = NULL;
+	code_length = 0;
 	if ((member->flags & JS_FLAG_COMPUTED) != 0U) {
 		js_compile_expression(fc, member->first, key);
 		js_emit2(fc, VM_OP_TO_PROPERTY_KEY, key, key);
 	} else if (member->first->kind == JS_NODE_PRIVATE_NAME) {
 		expr_private_key(fc, member->first, key);
 		name = js_private_name(fc->compiler, member->first, &length);
+		code_name = name;
+		code_length = length;
 	} else {
 		constant = expr_property_key(fc, member->first);
 		js_emit2(fc, VM_OP_LOAD_CONST, key, constant);
@@ -1219,19 +1236,13 @@ expr_class_method(
 			name = member->first->text;
 			length = member->first->text_length;
 		}
+		code_name = expr_key_function_name(fc, member->first, kind, &code_length);
 	}
 
-	/* The function, named after a plain key. */
-	code = js_compile_function_or_stub(fc->compiler, fc, member->second, name, length);
+	/* The function, named after a plain key (its code's name has an accessor's "get " or "set " and a number's numeral). */
+	code = js_compile_function_or_stub(fc->compiler, fc, member->second, code_name, code_length);
 	constant = js_constant(fc, vm_value_cell(code));
 	js_emit3(fc, VM_OP_NEW_CLOSURE, function, constant, fc->env_register);
-
-	/* What it is: a method, or a getter's or setter's half. */
-	kind = 0;
-	if (member->op == JS_PROPERTY_GET)
-		kind = 1;
-	else if (member->op == JS_PROPERTY_SET)
-		kind = 2;
 
 	/* A computed or numeric key's method, and an accessor's half ("get " or "set " before it), take the key's name when they run. */
 	if (name == NULL || kind != 0U)
@@ -1785,6 +1796,9 @@ expr_object(
 {
 	struct js_node *property;
 	struct js_node *key_node;
+	struct vm_code *code;
+	const uint16_t *code_name;
+	size_t code_length;
 	uint32_t mark;
 	uint32_t key;
 	uint32_t value;
@@ -1824,22 +1838,29 @@ expr_object(
 			js_emit2(fc, VM_OP_LOAD_CONST, key, constant);
 		}
 
-		/* The value; an anonymous function takes a plain key's name. */
-		named = 0;
-		if (!computed && (key_node->kind == JS_NODE_IDENTIFIER || key_node->kind == JS_NODE_STRING))
-			named = 1;
-		if (named) {
-			js_compile_expression_named(fc, property->second, value, key_node->text, key_node->text_length);
-		} else {
-			js_compile_expression(fc, property->second, value);
-		}
-
-		/* An anonymous function under any other key, and an accessor's half ("get " or "set " before it), take the key's name when they run. */
+		/* The value; an anonymous function takes a plain key's name (an accessor's with "get " or "set " before it over the key its node keeps, a number's numeral). */
 		prefix = 0;
 		if (property->op == JS_PROPERTY_GET)
 			prefix = 1;
 		else if (property->op == JS_PROPERTY_SET)
 			prefix = 2;
+		named = 0;
+		if (!computed && (key_node->kind == JS_NODE_IDENTIFIER || key_node->kind == JS_NODE_STRING))
+			named = 1;
+		code_name = NULL;
+		code_length = 0;
+		if (!computed)
+			code_name = expr_key_function_name(fc, key_node, prefix, &code_length);
+		if (code_name != NULL && prefix != 0U && property->second->kind == JS_NODE_FUNCTION) {
+			code = js_compile_function_or_stub(fc->compiler, fc, property->second, code_name, code_length);
+			js_emit3(fc, VM_OP_NEW_CLOSURE, value, js_constant(fc, vm_value_cell(code)), fc->env_register);
+		} else if (code_name != NULL) {
+			js_compile_expression_named(fc, property->second, value, code_name, code_length);
+		} else {
+			js_compile_expression(fc, property->second, value);
+		}
+
+		/* An anonymous function under any other key, and an accessor's half ("get " or "set " before it), take the key's name when they run. */
 		anonymous = expr_is_anonymous_function(property->second);
 		if (prefix != 0U || (!named && anonymous))
 			js_emit3(fc, VM_OP_SET_FUNCTION_NAME, value, key, prefix);
@@ -1905,6 +1926,72 @@ expr_property_key(
 	/* Reports its constant. */
 	constant = js_constant(fc, property_key);
 	return constant;
+}
+
+/*
+ * Gives the name the code of a function defined under a plain key has (as
+ * V8's parser names it, before anything runs): a name's or a string's text,
+ * a number's numeral, with "get " or "set " before an accessor's (prefix 1
+ * or 2); NULL for another key.  What runs later names the function the
+ * same (SetFunctionName).
+ */
+static const uint16_t *
+expr_key_function_name(
+	struct js_function_compiler *fc,
+	const struct js_node *key,
+	uint32_t prefix,
+	size_t *length)
+{
+	static const char *const prefixes[] = { "", "get ", "set " };
+	struct wb_buffer numeral;
+	const uint16_t *text;
+	const char *bytes;
+	uint16_t *units;
+	size_t text_length;
+	size_t head;
+	size_t index;
+	int error;
+
+	/* A name or a string is its text; a number its numeral. */
+	*length = 0;
+	text = NULL;
+	bytes = NULL;
+	wb_buffer_init(&numeral);
+	if (key->kind == JS_NODE_IDENTIFIER || key->kind == JS_NODE_STRING) {
+		text = key->text;
+		text_length = key->text_length;
+		if (prefix == 0U) {
+			*length = text_length;
+			return text;
+		}
+	} else if (key->kind == JS_NODE_NUMBER) {
+		error = vm_number_to_text(key->number, 10, &numeral);
+		if (error != 0) {
+			wb_buffer_release(&numeral);
+			js_compile_out_of_memory(fc->compiler);
+		}
+		bytes = wb_buffer_string(&numeral);
+		text_length = numeral.length;
+	} else {
+		return NULL;
+	}
+
+	/* The prefix and the text, in the arena. */
+	head = strlen(prefixes[prefix]);
+	units = wb_arena_alloc(fc->compiler->arena, (head + text_length + 1U) * sizeof(uint16_t));
+	if (units == NULL) {
+		wb_buffer_release(&numeral);
+		js_compile_out_of_memory(fc->compiler);
+	}
+	for (index = 0; index < head; index++)
+		units[index] = (uint16_t)(unsigned char)prefixes[prefix][index];
+	for (index = 0; index < text_length; index++)
+		units[head + index] = text != NULL ? text[index] : (uint16_t)(unsigned char)bytes[index];
+	wb_buffer_release(&numeral);
+
+	/* Succeeded: the name. */
+	*length = head + text_length;
+	return units;
 }
 
 /*
