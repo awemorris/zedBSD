@@ -71,6 +71,8 @@ static unsigned long count_of_type(const struct ir_func *func, enum ir_type type
 static int defining_op(const struct ir_func *func, const struct ir_operand *operand);
 static void test_irgen_va_list_abi(void);
 static void test_irgen_packed_bitfield_volatile(void);
+static void test_irgen_bitfield_room_volatile(void);
+static void check_volatile_range(const struct ir_func *func, enum ir_op op, int64_t low, int64_t high, unsigned long expected);
 
 /*
  * Runs every case on every target and checks the exit status and the output.
@@ -1621,11 +1623,24 @@ test_irgen_packed_bitfields(void)
 		/* A bit-field of 40 bits declared packed, between two chars, is bytes 1 to 5 of 7: 0x1234567890 is 90 78 56 34 12 (little endian) and 12 34 56 78 90 (big endian); the chars stay and a signed field keeps its sign. */
 		{"struct M { char c; long long b:40 __attribute__((packed)); char e; }; int main(void) { struct M s; unsigned char *p = (unsigned char *)&s; s.c = 0x11; s.e = 0x22; s.b = 0x1234567890LL; return p[1]; }", {144, 144, 144, 144, 18, 18, 18}},
 		{"struct M { char c; long long b:40 __attribute__((packed)); char e; }; int main(void) { struct M s; unsigned char *p = (unsigned char *)&s; s.c = 0x11; s.e = 0x22; s.b = 0x1234567890LL; return p[5]; }", {18, 18, 18, 18, 144, 144, 144}},
-		{"struct M { char c; long long b:40 __attribute__((packed)); char e; }; int main(void) { struct M s; s.c = 0x11; s.e = 0x22; s.b = -2; return s.b == -2 && s.c == 0x11 && s.e == 0x22 && (s.b = 0x1234567890LL) == 0x1234567890LL && s.c == 0x11 && s.e == 0x22 && sizeof(struct M) == 7; }", {1, 1, 1, 1, 1, 1, 1}}
+		{"struct M { char c; long long b:40 __attribute__((packed)); char e; }; int main(void) { struct M s; s.c = 0x11; s.e = 0x22; s.b = -2; return s.b == -2 && s.c == 0x11 && s.e == 0x22 && (s.b = 0x1234567890LL) == 0x1234567890LL && s.c == 0x11 && s.e == 0x22 && sizeof(struct M) == 7; }", {1, 1, 1, 1, 1, 1, 1}},
+		/* {char c; unsigned x:24;} is 4 bytes with x in bytes 1 to 3: 0x123456 is 56 34 12 (little endian) and 12 34 56 (big endian); c stays. */
+		{"struct S { char c; unsigned x:24; }; int main(void) { struct S s; unsigned char *p = (unsigned char *)&s; p[0] = 0x11; p[1] = p[2] = p[3] = 0xff; s.x = 0x123456; return p[1]; }", {86, 86, 86, 86, 18, 18, 18}},
+		{"struct S { char c; unsigned x:24; }; int main(void) { struct S s; unsigned char *p = (unsigned char *)&s; p[0] = 0x11; p[1] = p[2] = p[3] = 0xff; s.x = 0x123456; return p[3]; }", {18, 18, 18, 18, 86, 86, 86}},
+		{"struct S { char c; unsigned x:24; }; int main(void) { struct S s; s.c = 0x11; s.x = 0xabcdef; return s.c == 0x11 && s.x == 0xabcdef && (s.x = 0x123456) == 0x123456 && s.c == 0x11 && sizeof(struct S) == 4; }", {1, 1, 1, 1, 1, 1, 1}},
+		/* {char c; unsigned x:8; char d;}: c and d stay through writes of x and the other way round. */
+		{"struct S { char c; unsigned x:8; char d; }; int main(void) { struct S s; s.c = 1; s.d = 2; s.x = 0xff; s.c += 2; s.d += 3; return s.c == 3 && s.d == 5 && s.x == 0xff && (s.x = 0x5a) == 0x5a && s.c == 3 && s.d == 5 && sizeof(struct S) == 4; }", {1, 1, 1, 1, 1, 1, 1}},
+		/* The same with the struct packed, and with a member after x: {char c; unsigned x:24; char d} is 5 bytes. */
+		{"struct __attribute__((packed)) S { char c; unsigned x:24; char d; }; int main(void) { struct S s; s.c = 1; s.d = 2; s.x = 0xabcdef; s.c += 2; s.d += 3; return s.c == 3 && s.d == 5 && s.x == 0xabcdef && (s.x = 0x123456) == 0x123456 && s.c == 3 && s.d == 5 && sizeof(struct S) == 5; }", {1, 1, 1, 1, 1, 1, 1}},
+		{"struct S { unsigned x:24; char d; }; int main(void) { struct S s; s.d = 2; s.x = 0xabcdef; return s.d == 2 && s.x == 0xabcdef && (s.x = 0x123456) == 0x123456 && s.d == 2 && sizeof(struct S) == 4; }", {1, 1, 1, 1, 1, 1, 1}},
+		/* A zero width separates a and b: they are the bytes 0 and 1 (a is the low nibble of byte 0 on a little endian target and the high one on a big endian target). */
+		{"struct Z { unsigned short a:4; unsigned char :0; unsigned short b:4; }; int main(void) { struct Z z; unsigned char *p = (unsigned char *)&z; p[0] = p[1] = 0; z.a = 0xf; z.b = 5; return p[0] == 0xf || p[0] == 0xf0 ? p[1] : 0; }", {5, 5, 5, 5, 80, 80, 80}},
+		{"struct Z { unsigned short a:4; unsigned char :0; unsigned short b:4; }; int main(void) { struct Z z; z.a = 0xa; z.b = 5; z.a = 3; return z.a == 3 && z.b == 5 && sizeof(struct Z) == 2; }", {1, 1, 1, 1, 1, 1, 1}}
 	};
 
 	run_target_cases(cases, sizeof(cases) / sizeof(cases[0]));
 	test_irgen_packed_bitfield_volatile();
+	test_irgen_bitfield_room_volatile();
 }
 
 /*
@@ -1689,6 +1704,115 @@ test_irgen_packed_bitfield_volatile(void)
 		CHECK_U64(count_accesses(func, IR_STORE, 0), expected[index].stores);
 		CHECK_U64(count_accesses(func, IR_LOAD, IR_FLAG_VOLATILE), expected[index].volatile_loads);
 		CHECK_U64(count_accesses(func, IR_STORE, IR_FLAG_VOLATILE), expected[index].volatile_stores);
+	}
+
+	fe_test_close(&unit);
+}
+
+/*
+ * Checks that the accesses of op with the volatile mark in a function lie
+ * in the bytes [low, high) of the object, and that there are expected of them.
+ */
+static void
+check_volatile_range(
+	const struct ir_func *func,
+	enum ir_op op,
+	int64_t low,
+	int64_t high,
+	unsigned long expected)
+{
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	unsigned long count;
+	uint32_t block_number;
+	uint32_t index;
+
+	/* Walks every instruction of every block. */
+	count = 0;
+	for (block_number = 0;
+	     block_number < ir_block_count(func);
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		for (index = 0;
+		     index < ir_inst_count(block);
+		     index++) {
+			inst = ir_inst_at(block, index);
+			if (inst->op != op || (inst->flags & IR_FLAG_VOLATILE) == 0)
+				continue;
+
+			count++;
+			CHECK(inst->offset >= low);
+			CHECK(inst->offset + (int64_t)ir_type_size(inst->type) <= high);
+		}
+	}
+
+	CHECK_U64(count, expected);
+}
+
+/*
+ * Checks that a volatile bit-field is read and written only in the bytes that
+ * are its own memory location: the bit-fields next to it and the padding may
+ * be accessed, a member that is not a bit-field and a bit-field across a
+ * zero width may not.  The unit of {char c; unsigned x:24;} reaches c, so x
+ * is read and written in pieces of 2 and 1 bytes at bytes 1 to 3; the
+ * bit-field of {char c; unsigned x:8; char d;} is the one byte 1; the bit-fields
+ * a and b of {unsigned short a:4; unsigned char :0; unsigned short b:4;} are
+ * bytes 0 and 1.
+ */
+static void
+test_irgen_bitfield_room_volatile(void)
+{
+	static const char source[] =
+	    "struct A { char c; unsigned x:24; };\n"
+	    "struct B { char c; unsigned x:8; char d; };\n"
+	    "struct Z { unsigned short a:4; unsigned char :0; unsigned short b:4; };\n"
+	    "void wa(volatile struct A *p, unsigned v) { p->x = v; }\n"
+	    "unsigned ra(volatile struct A *p) { return p->x; }\n"
+	    "void wb(volatile struct B *p, unsigned v) { p->x = v; }\n"
+	    "void wza(volatile struct Z *p, unsigned v) { p->a = v; }\n"
+	    "void wzb(volatile struct Z *p, unsigned v) { p->b = v; }\n";
+	static const struct {
+		const char *name;
+		int64_t low;
+		int64_t high;
+		unsigned long loads;
+		unsigned long stores;
+	} expected[] = {
+		{"wa", 1, 4, 2, 2},
+		{"ra", 1, 4, 2, 0},
+		{"wb", 1, 2, 1, 1},
+		{"wza", 0, 1, 1, 1},
+		{"wzb", 1, 2, 1, 1}
+	};
+	struct fe_test_unit unit;
+	const struct fe_symbol *symbol;
+	const struct ir_func *func;
+	unsigned index;
+	int status;
+
+	status = fe_test_open(&unit, "x86_64", source, 0);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	for (index = 0;
+	     status == 0 && index < sizeof(expected) / sizeof(expected[0]);
+	     index++) {
+		symbol = find_function(&unit, expected[index].name);
+		CHECK(symbol != NULL);
+		if (symbol == NULL)
+			break;
+
+		status = fe_irgen_function(&unit.ctx, (struct fe_symbol *)symbol, symbol->function);
+		CHECK_I64(status, 0);
+		if (status != 0)
+			break;
+
+		func = ir_symbol_at(&unit.module, symbol->ir_symbol - 1)->func;
+		check_volatile_range(func, IR_LOAD, expected[index].low, expected[index].high, expected[index].loads);
+		check_volatile_range(func, IR_STORE, expected[index].low, expected[index].high, expected[index].stores);
 	}
 
 	fe_test_close(&unit);
