@@ -2060,6 +2060,7 @@ struct fe_irgen {
 	struct zc_vec vla_saves;	/* ir_vreg: the stack position saved before each variable length array in scope, outermost first */
 	struct zc_vec break_vla_depths;	/* unsigned: vla_saves.count when each break scope (loop or switch) began, parallel to break_blocks */
 	struct zc_vec continue_vla_depths;	/* unsigned: vla_saves.count when each loop began, parallel to continue_blocks */
+	struct zc_vec goto_dispatches;	/* struct fe_goto_dispatch (fe_irgen.c): the blocks the goto * statements jump through, one for each set of variable length arrays in scope */
 	struct fe_omp_gen *omp;		/* the OpenMP translation's state (its regions and loops), private to fe_omp_irgen.c; NULL until it is first needed */
 };
 

@@ -31,6 +31,17 @@
 /* The most alignment a frame slot has where the back end does not round: the stack pointer is kept a multiple of 16 bytes on every target. */
 #define FRAME_SLOT_ALIGN_LIMIT		16U
 
+/*
+ * The block the goto * statements of a function jump through when the same
+ * variable length arrays are in scope at them: it switches on the number of
+ * the label, so the switch is made once and not at every goto *.
+ */
+struct fe_goto_dispatch {
+	unsigned vla_depth;		/* vla_saves.count at the jumps */
+	ir_vreg vla_saved;		/* the innermost entry of vla_saves at the jumps; not used when vla_depth is 0 */
+	ir_vreg target;			/* the address a jump goes to, written before it branches to block */
+	struct ir_block *block;		/* starts with the switch */
+};
 
 static int is_const_object(const struct fe_type *type);
 static int image_is_zero(const struct zc_buf *image);
@@ -126,6 +137,7 @@ static int gen_switch(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static int gen_case(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static int gen_goto(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static int gen_computed_goto(struct fe_irgen *gen, const struct fe_stmt *stmt);
+static struct fe_goto_dispatch *find_goto_dispatch(struct fe_irgen *gen);
 static int gen_label_address(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
 static int gen_label(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static void enter_label(struct fe_irgen *gen, struct fe_symbol *label);
@@ -437,6 +449,7 @@ fe_irgen_function(
 	zc_vec_init(&gen.vla_saves, sizeof(ir_vreg));
 	zc_vec_init(&gen.break_vla_depths, sizeof(unsigned));
 	zc_vec_init(&gen.continue_vla_depths, sizeof(unsigned));
+	zc_vec_init(&gen.goto_dispatches, sizeof(struct fe_goto_dispatch));
 	errors_before = ctx->diag->error_count;
 
 	/* The signature: what the function returns and whether it takes a variable list. */
@@ -504,6 +517,7 @@ fe_irgen_function(
 	zc_vec_free(&gen.vla_saves);
 	zc_vec_free(&gen.break_vla_depths);
 	zc_vec_free(&gen.continue_vla_depths);
+	zc_vec_free(&gen.goto_dispatches);
 
 	/* Reports a diagnostic raised while generating as a failure. */
 	if (ctx->diag->error_count != errors_before)
@@ -5210,12 +5224,18 @@ gen_label_address(
  * Any other value is not the address of a label, so it is a place control never
  * reaches.  A jump out of the scope of a variable length array gives its stack
  * back, in a block of its own for each label.
+ *
+ * The goto * statements with the same variable length arrays in scope share
+ * the block of the switch: each hands its pointer to the block in a register
+ * and jumps there, and the first of them makes the block.
  */
 static int
 gen_computed_goto(
 	struct fe_irgen *gen,
 	const struct fe_stmt *stmt)
 {
+	struct fe_goto_dispatch *dispatch;
+	struct fe_goto_dispatch made;
 	struct fe_value value;
 	struct fe_symbol *label;
 	struct ir_switch *table;
@@ -5241,10 +5261,36 @@ gen_computed_goto(
 	if (goto_depth != gen->vla_saves.count)
 		zc_internal_error(__FILE__, __LINE__, "the variable length array scopes of the parser and the code generator differ");
 
-	/* The number of the label is the distance from the function. */
+	/* A block made by an earlier goto * with the same arrays in scope takes the pointer and the jump. */
 	type = address_ir_type(gen);
+	dispatch = find_goto_dispatch(gen);
+	if (dispatch != NULL) {
+		emit_copy_to(gen, dispatch->target, type, value.operand);
+		current_block(gen);
+		ir_emit_br(&gen->builder, dispatch->block);
+
+		/* Succeeded: the block ends with the jump. */
+		return 0;
+	}
+
+	/* The first one makes the block, while the arrays in scope are those of every jump to it. */
+	made.vla_depth = goto_depth;
+	made.vla_saved = 0;
+	if (goto_depth != 0)
+		made.vla_saved = *(ir_vreg *)zc_vec_at(&gen->vla_saves, goto_depth - 1);
+
+	made.target = new_vreg(gen, type);
+	made.block = new_block(gen);
+	dispatch = zc_vec_push(&gen->goto_dispatches);
+	*dispatch = made;
+	emit_copy_to(gen, made.target, type, value.operand);
+	current_block(gen);
+	ir_emit_br(&gen->builder, made.block);
+	start_block(gen, made.block);
+
+	/* The number of the label is the distance from the function. */
 	base = emit_global_address(gen, fe_irgen_symbol(gen->ctx, gen->function->symbol), 0);
-	number = emit_binary(gen, IR_SUB, type, value.operand, base);
+	number = emit_binary(gen, IR_SUB, type, ir_opd_vreg(made.target), base);
 
 	/* The cases are the numbers 1 to count, which is the order the table needs. */
 	table = ir_switch_new(gen->module, count);
@@ -5292,6 +5338,30 @@ gen_computed_goto(
 
 	/* Succeeded: the block ends with the jump. */
 	return 0;
+}
+
+/* Returns the block the goto * statements jump through with the variable length arrays now in scope, or NULL before it is made. */
+static struct fe_goto_dispatch *
+find_goto_dispatch(
+	struct fe_irgen *gen)
+{
+	struct fe_goto_dispatch *dispatch;
+	unsigned depth;
+	unsigned index;
+
+	/* The same innermost saved position means the same arrays, since the outer ones were in scope when it was saved. */
+	depth = (unsigned)gen->vla_saves.count;
+	for (index = 0; index < gen->goto_dispatches.count; index++) {
+		dispatch = zc_vec_at(&gen->goto_dispatches, index);
+		if (dispatch->vla_depth != depth)
+			continue;
+
+		if (depth == 0 || dispatch->vla_saved == *(ir_vreg *)zc_vec_at(&gen->vla_saves, depth - 1))
+			return dispatch;
+	}
+
+	/* Not made yet. */
+	return NULL;
 }
 
 /* Generates a labeled statement: the code before it falls into the label's block. */
