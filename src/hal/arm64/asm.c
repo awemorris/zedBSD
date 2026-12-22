@@ -13,6 +13,27 @@
 #define CTR_IDC ((uint64_t)1U << 28)
 #define CTR_DIC ((uint64_t)1U << 29)
 
+/* CTR_EL0: log2 of the smallest instruction and data cache lines, in words. */
+#define CTR_IMINLINE_MASK ((uint64_t)15U)
+#define CTR_DMINLINE_SHIFT 16U
+#define CTR_DMINLINE_MASK ((uint64_t)15U << CTR_DMINLINE_SHIFT)
+
+/*
+ * The cache type the cache maintenance follows, and the cache types of
+ * every CPU started so far merged into one.
+ *
+ * A CPU reads its own CTR_EL0, but a range it cleans or invalidates may sit
+ * in another CPU's caches, and code it writes may run on another CPU, so
+ * the maintenance must suit every CPU: IDC and DIC only when all have them,
+ * and each loop stepped by the smallest line any of them has.  Until every
+ * CPU is up, IDC and DIC are not used at all: a CPU that lacks them could
+ * still come up and run code whose clean or invalidation was left out.
+ * The type the maintenance follows is zero (CTR_EL0 is never zero, its bit
+ * 31 is one) until the boot CPU has read its own.
+ */
+static uint64_t cache_type_used;
+static uint64_t cache_type_seen;
+
 void
 arm64_irq_mask(
 	void)
@@ -344,13 +365,134 @@ hal_io_outp32(
 	port_io_fatal();
 }
 
+/*
+ * Merges one CPU's cache type into a merged one: IDC and DIC stay only if
+ * both have them, and each smallest line is the smaller of the two.
+ */
+static uint64_t
+cache_type_merge(
+	uint64_t merged,
+	uint64_t ctr)
+{
+	/* What one of the two needs, the merged type needs. */
+	if ((ctr & CTR_IDC) == 0)
+		merged &= ~CTR_IDC;
+	if ((ctr & CTR_DIC) == 0)
+		merged &= ~CTR_DIC;
+
+	/* Each loop steps by the smaller line. */
+	if ((ctr & CTR_IMINLINE_MASK) < (merged & CTR_IMINLINE_MASK))
+		merged = (merged & ~CTR_IMINLINE_MASK) | (ctr & CTR_IMINLINE_MASK);
+	if ((ctr & CTR_DMINLINE_MASK) < (merged & CTR_DMINLINE_MASK))
+		merged = (merged & ~CTR_DMINLINE_MASK) | (ctr & CTR_DMINLINE_MASK);
+
+	/* Succeeded: the type that suits both. */
+	return merged;
+}
+
+/* Merges one CPU's cache type into a shared merged type. */
+static void
+cache_type_fold(
+	uint64_t *shared,
+	uint64_t ctr)
+{
+	uint64_t old;
+	uint64_t merged;
+
+	/* Retries until no other CPU changed the word in between. */
+	old = __atomic_load_n(shared, __ATOMIC_RELAXED);
+	do {
+		merged = cache_type_merge(old, ctr);
+	} while (!__atomic_compare_exchange_n(shared, &old, merged, false,
+					      __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
+}
+
+/* Reads the calling CPU's own cache type. */
+static uint64_t
+cache_type_local(
+	void)
+{
+	uint64_t ctr;
+
+	__asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+	return ctr;
+}
+
+/*
+ * Reports the cache type the maintenance follows.
+ *
+ * Before the boot CPU has read its own, the calling CPU's lines are used
+ * and IDC and DIC are not.
+ */
+static uint64_t
+cache_type(
+	void)
+{
+	uint64_t ctr;
+
+	ctr = __atomic_load_n(&cache_type_used, __ATOMIC_ACQUIRE);
+	if (ctr == 0)
+		ctr = cache_type_local() & ~(CTR_IDC | CTR_DIC);
+	return ctr;
+}
+
+/*
+ * Takes the boot CPU's cache type, before any other CPU starts.
+ */
+void
+arm64_cache_type_boot(
+	void)
+{
+	uint64_t ctr;
+
+	ctr = cache_type_local();
+	__atomic_store_n(&cache_type_seen, ctr, __ATOMIC_RELAXED);
+	__atomic_store_n(&cache_type_used, ctr & ~(CTR_IDC | CTR_DIC), __ATOMIC_RELEASE);
+}
+
+/*
+ * Merges a secondary CPU's cache type, before it joins the kernel.
+ *
+ * Its lines take effect at once; whether IDC and DIC may be used is
+ * decided once every CPU is up.  A CPU whose type differs from the boot
+ * CPU's is reported, since the maintenance then follows the common part.
+ */
+void
+arm64_cache_type_join(
+	uint32_t cpu)
+{
+	uint64_t ctr;
+	uint64_t boot;
+
+	ctr = cache_type_local();
+	boot = __atomic_load_n(&cache_type_seen, __ATOMIC_RELAXED);
+	cache_type_fold(&cache_type_seen, ctr);
+	cache_type_fold(&cache_type_used, ctr & ~(CTR_IDC | CTR_DIC));
+	if (ctr != boot)
+		hal_printf("hal: CPU %u cache type %x differs from %x seen so far\n",
+			   cpu, (uint32_t)ctr, (uint32_t)boot);
+}
+
+/*
+ * Lets the maintenance use IDC and DIC where every CPU has them, once
+ * every CPU the kernel was told about is up.
+ */
+void
+arm64_cache_type_final(
+	void)
+{
+	uint64_t ctr;
+
+	ctr = __atomic_load_n(&cache_type_seen, __ATOMIC_RELAXED);
+	__atomic_store_n(&cache_type_used, ctr, __ATOMIC_RELEASE);
+}
+
+/* Reports the smallest data cache line of every CPU, in bytes. */
 static size_t
 cache_line_size(
 	void)
 {
-	uint64_t ctr;
-	__asm__ volatile("mrs %0,ctr_el0":"=r"(ctr));
-	return(size_t)4U<<(ctr>>16&15U);
+	return (size_t)4U << ((cache_type() & CTR_DMINLINE_MASK) >> CTR_DMINLINE_SHIFT);
 }
 
 static uintptr_t
@@ -361,18 +503,57 @@ cache_end(
 	return n > UINTPTR_MAX - a ? UINTPTR_MAX : a + n;
 }
 
+/*
+ * Makes bytes written through the data side over [start, end) visible to
+ * instruction fetch on every CPU.
+ *
+ * With IDC set on every CPU, the data cache need not be cleaned to the
+ * point of unification: ordering the stores is enough.  With DIC set on
+ * every CPU, the instruction cache need not be invalidated.  Each loop
+ * steps by the smallest line of its own cache on any CPU.
+ */
+static void
+sync_instructions(
+	uintptr_t start,
+	uintptr_t end)
+{
+	uintptr_t a;
+	uint64_t ctr;
+	size_t line;
+
+	ctr = cache_type();
+
+	/* Brings the written bytes to the point of unification. */
+	if ((ctr & CTR_IDC) != 0) {
+		__asm__ volatile("dsb ishst" ::: "memory");
+	} else {
+		line = (size_t)4U << ((ctr & CTR_DMINLINE_MASK) >> CTR_DMINLINE_SHIFT);
+		for (a = start & ~(uintptr_t)(line - 1U); a < end; a += line)
+			__asm__ volatile("dc cvau, %0" :: "r"(a) : "memory");
+		__asm__ volatile("dsb ish" ::: "memory");
+	}
+
+	/* Drops what the instruction caches hold of them. */
+	if ((ctr & CTR_DIC) == 0) {
+		line = (size_t)4U << (ctr & CTR_IMINLINE_MASK);
+		for (a = start & ~(uintptr_t)(line - 1U); a < end; a += line)
+			__asm__ volatile("ic ivau, %0" :: "r"(a) : "memory");
+		__asm__ volatile("dsb ish" ::: "memory");
+	}
+
+	__asm__ volatile("isb" ::: "memory");
+}
+
+/*
+ * Makes the instructions written over a range of the calling space visible
+ * to instruction fetch, cleaning the data side first where a CPU needs it.
+ */
 void
 hal_icache_invalidate_range(
 	uintptr_t a,
 	size_t n)
 {
-	size_t line = cache_line_size();
-	uintptr_t end = cache_end(a, n);
-	a &= ~(uintptr_t)(line-1U);
-	for(; a < end; a += line)
-		__asm__ volatile("ic ivau, %0" :: "r"(a) : "memory");
-
-	__asm__ volatile("dsb ish\n\tisb" ::: "memory");
+	sync_instructions(a, cache_end(a, n));
 }
 
 void
@@ -414,43 +595,16 @@ hal_dcache_clean_invalidate_range(
 
 /*
  * Makes bytes written through the data side visible to instruction fetch.
- *
- * CTR_EL0 tells what the CPU needs.  With IDC set, the data cache need not
- * be cleaned to the point of unification: ordering the stores is enough.
- * With DIC set, the instruction cache need not be invalidated.  Each loop
- * steps by the smallest line of its own cache.  The boards this port runs
- * on have CPUs of one kind, so the calling CPU's register speaks for all.
  */
 void
 hal_sync_instruction_stream(
 	void *p,
 	size_t n)
 {
-	uintptr_t start = (uintptr_t)p, end = cache_end(start, n), a;
-	uint64_t ctr;
-	size_t line;
+	uintptr_t start;
 
-	__asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
-
-	/* Brings the written bytes to the point of unification. */
-	if ((ctr & CTR_IDC) != 0) {
-		__asm__ volatile("dsb ishst" ::: "memory");
-	} else {
-		line = (size_t)4U << (ctr >> 16 & 15U);
-		for (a = start & ~(uintptr_t)(line - 1U); a < end; a += line)
-			__asm__ volatile("dc cvau,%0" :: "r"(a) : "memory");
-		__asm__ volatile("dsb ish" ::: "memory");
-	}
-
-	/* Drops what the instruction caches hold of them. */
-	if ((ctr & CTR_DIC) == 0) {
-		line = (size_t)4U << (ctr & 15U);
-		for (a = start & ~(uintptr_t)(line - 1U); a < end; a += line)
-			__asm__ volatile("ic ivau,%0" :: "r"(a) : "memory");
-		__asm__ volatile("dsb ish" ::: "memory");
-	}
-
-	__asm__ volatile("isb" ::: "memory");
+	start = (uintptr_t)p;
+	sync_instructions(start, cache_end(start, n));
 }
 
 /*
