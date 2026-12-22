@@ -315,6 +315,13 @@ revision. They are the ones the headers need and nothing more:
   `__builtin_cpu_init`, `__builtin_cpu_supports` and `__builtin_cpu_is` (no
   code; the two queries fold to the `int` 0, so a program takes the code for
   a cpu without the feature);
+- the bit-counting builtins (`__builtin_clz`, `ctz`, `popcount`, `parity`
+  and `ffs`, each with the `l` and `ll` forms), which are expanded into
+  branch-free integer operations that every target has and are folded when
+  the argument is a constant; and the builtins of the functions of
+  `<string.h>` (`__builtin_memcpy`, `memset`, `strlen` and the like), which
+  need no declaration and call the function of the same name, except that a
+  `memcpy` or `memset` of constant length is a block copy or fill;
 - the builtins that the library headers use for `<stdatomic.h>`,
   `<complex.h>` and `<stddef.h>`: the `__zcc_atomic_*` operations (load, store, exchange,
   compare-exchange, the fetch operations, the fences and the lock-free
