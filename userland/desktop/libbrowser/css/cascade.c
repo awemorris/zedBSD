@@ -13481,6 +13481,29 @@ cascade_animation_length(
 	case CSS_PROP_LEFT:
 		*nonnegative = 0;
 		return &style->offset[group - CSS_PROP_TOP];
+	case CSS_PROP_RADIUS_TOP_LEFT_X:
+	case CSS_PROP_RADIUS_TOP_LEFT_Y:
+	case CSS_PROP_RADIUS_TOP_RIGHT_X:
+	case CSS_PROP_RADIUS_TOP_RIGHT_Y:
+	case CSS_PROP_RADIUS_BOTTOM_RIGHT_X:
+	case CSS_PROP_RADIUS_BOTTOM_RIGHT_Y:
+	case CSS_PROP_RADIUS_BOTTOM_LEFT_X:
+	case CSS_PROP_RADIUS_BOTTOM_LEFT_Y:
+		return &style->radius[(group - CSS_PROP_RADIUS_TOP_LEFT_X) / 2][(group - CSS_PROP_RADIUS_TOP_LEFT_X) % 2];
+	case CSS_PROP_ROW_GAP:
+		return &style->row_gap;
+	case CSS_PROP_COLUMN_GAP:
+		return &style->column_gap;
+	case CSS_PROP_STROKE_WIDTH:
+		return &style->stroke_width;
+	case CSS_PROP_LINE_HEIGHT:
+		return &style->line_height;
+	case CSS_PROP_LETTER_SPACING:
+		*nonnegative = 0;
+		return &style->letter_spacing;
+	case CSS_PROP_TEXT_INDENT:
+		*nonnegative = 0;
+		return &style->text_indent;
 	default:
 		return NULL;
 	}
@@ -13654,6 +13677,14 @@ cascade_animation_mix(
 		return 0;
 	a = cascade_animation_length(from, group, &nonnegative);
 	b = cascade_animation_length(to, group, &nonnegative);
+	if (a->unit == CSS_UNIT_NUMBER && b->unit == CSS_UNIT_NUMBER) {
+		/* A line height of a number mixes as one. */
+		length->unit = CSS_UNIT_NUMBER;
+		length->value = a->value + (b->value - a->value) * share;
+		if (length->value < 0.0f)
+			length->value = 0.0f;
+		return 1;
+	}
 	if ((a->unit != CSS_UNIT_PX && a->unit != CSS_UNIT_PERCENT) || (b->unit != CSS_UNIT_PX && b->unit != CSS_UNIT_PERCENT))
 		return 0;
 
@@ -13694,8 +13725,8 @@ cascade_animation_has_others(
 }
 
 /*
- * Applies the properties of an @keyframes rule the cascade mixes nowhere else (the colors, the rotate property, the lengths of the
- * box, and the others at the nearer keyframe) at a progress: each between the keyframes around the progress that set it, the style's
+ * Applies the properties of an @keyframes rule the cascade mixes nowhere else (the colors, the rotate property, the lengths of the box
+ * and the text, and the others at the nearer keyframe) at a progress: each between the keyframes around the progress that set it, the style's
  * own value standing in for a missing one, by the timing function of the keyframe before it.  With colors only the color, else all
  * but the color (the color is mixed first, so that currentcolor in the other colors is the color it ends as).  work is two styles of room.
  */
@@ -13779,8 +13810,9 @@ cascade_animation_others(
  * Applies an @keyframes animation (the index of its name): its opacity, transform, translate and scale by the clock of the page's
  * motions (where it has them; else its opacity where the animation is shown without a clock), and its backdrop-filter, filter and
  * grid tracks at the same progress, mixed between the keyframes around it by the timing function of the keyframe before it, the
- * style's own value standing in for a missing 0% or 100%.  Its other properties, the colors, the rotate property and the lengths of the box,
- * are left to the caller to mix by cascade_animation_others.  Returns whether the animation has an effect now; *at gets its progress.
+ * style's own value standing in for a missing 0% or 100%.  Its other properties (the colors, the rotate property, the lengths, the
+ * pixels and the shadows) are left to the caller to mix by cascade_animation_others.  Returns whether the animation has an effect now;
+ * *at gets its progress.
  */
 static int
 cascade_animation_one(
@@ -14081,8 +14113,10 @@ cascade_animation(
 				continue;
 			if (others == NULL)
 				others = malloc(2U * sizeof(*others));
-			if (others == NULL)
-				return;
+			if (others == NULL) {
+				pass = 2;
+				break;
+			}
 			css_animation_at(style, index, &animation);
 			cascade_animation_others(engine, style, parent, rules[index], &animation, others, progress[index], pass == 0);
 		}
