@@ -699,9 +699,11 @@ vm_object_get_own(
 	if (found == 0)
 		return 0;
 
-	/* A global object's value made later is made now, before anyone reads it. */
+	/* A global object's value made later is made now, before anyone reads it (a maker's throw or termination goes up as it is). */
 	if ((object->flags & VM_OBJECT_LAZY_SLOTS) != 0U && vm_value_is_lazy(*property->value)) {
 		error = object_lazy_settle(object, key, property);
+		if (error == VM_THROWN || error == VM_TERMINATED)
+			return error;
 		if (error != 0)
 			return -error;
 	}
@@ -754,14 +756,19 @@ vm_object_get_own_attributes(
 /*
  * Makes the value of a global object's property that holds a lazy value
  * (the realm whose global object it is makes it) and stores it in the slot,
- * which the property then points to again.  The maker may allocate; the
- * object stays where it is (the caller's pointer to it is on the stack the
- * collector scans, which pins it), and its slots are read again afterwards.
- * The maker may read the object's other lazy values; a read of one that is
- * being made already (the maker reading its own name, directly or through
- * another) fails with ELOOP instead of recurring without a bound.  Once the
- * realm has no maker (its window was released) the property reads as
- * undefined.  0, or an error number with the slot as it was.
+ * which the property then points to again.  The maker may allocate, collect
+ * and run the built-ins written in the language (never a page's script);
+ * the object stays where it is (the caller's pointer to it is on the stack
+ * the collector scans, which pins it), and its slots are read again
+ * afterwards.  The outermost value made gets the stack room kept back from
+ * scripts (vm_realm_headroom), so that a script that used up the stack still
+ * reads the name as it would have.  The maker may read the object's other
+ * lazy values; a read of one that is being made already (the maker reading
+ * its own name, directly or through another) fails with ELOOP instead of
+ * recurring without a bound.  Once the realm has no maker (its window was
+ * released) the property reads as undefined.  0, or with the slot as it was
+ * an error number, VM_THROWN (the maker threw, the exception is the realm's)
+ * or VM_TERMINATED.
  */
 static int
 object_lazy_settle(
@@ -799,9 +806,13 @@ object_lazy_settle(
 	if (realm->lazy_make != NULL) {
 		frame.outer = realm->lazy_making;
 		frame.number = number;
+		if (frame.outer == NULL)
+			vm_realm_headroom(realm, 1);
 		realm->lazy_making = &frame;
 		error = realm->lazy_make(realm, number, &value);
 		realm->lazy_making = frame.outer;
+		if (frame.outer == NULL)
+			vm_realm_headroom(realm, 0);
 		if (error != 0)
 			return error;
 	}
@@ -1086,7 +1097,7 @@ vm_object_get(
 	/* The property, wherever on the chain. */
 	found = vm_object_find(object, key, &property);
 	if (found < 0)
-		return -found;
+		return vm_lookup_status(found);
 	if (!found) {
 		*value = VM_VALUE_UNDEFINED;
 		return 0;
@@ -1136,7 +1147,7 @@ vm_object_set(
 	/* Stored and virtual descriptors still apply ordinary readonly and accessor restrictions. */
 	found = vm_object_find(object, key, &property);
 	if (found < 0)
-		return -found;
+		return vm_lookup_status(found);
 
 	/* An accessor's setter is called by the caller; a non-writable property refuses. */
 	if (found && (property.attributes & VM_PROPERTY_ACCESSOR) != 0U)

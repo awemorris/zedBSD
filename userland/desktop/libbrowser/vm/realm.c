@@ -26,6 +26,9 @@
 /* How many 64-bit slots the VM stack of a realm has (2 MiB). */
 #define REALM_STACK_SLOTS (256U * 1024U)
 
+/* The slots past those kept back from scripts, lent while a value made later is made (vm_realm_headroom). */
+#define REALM_STACK_RESERVE (8U * 1024U)
+
 static void realm_cell_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void realm_cell_finalize(struct vm_heap *heap, struct vm_cell *cell);
 
@@ -122,6 +125,30 @@ vm_realm_destroy(
 
 	/* Succeeded: only the heap's remaining object references survive. */
 	return;
+}
+
+/*
+ * Lends a realm the stack room kept back from scripts (on), or takes it back
+ * (off, once the stack is as it was when it was lent): the VM stack's last
+ * slots, a few more entries of the interpreter from C and more of the C
+ * stack.  A value made later is made with it, so that the built-ins written
+ * in the language that make it run even when a script used up the stack
+ * and a read of the name does what it would have done with room to spare.
+ */
+void
+vm_realm_headroom(
+	struct vm_realm *realm,
+	int on)
+{
+	/* The VM stack's slots past the scripts' limit. */
+	if (on) {
+		realm->stack_capacity += REALM_STACK_RESERVE;
+	} else {
+		realm->stack_capacity -= REALM_STACK_RESERVE;
+	}
+
+	/* The interpreter's entries and the C stack (vm_stack_check) look at the flag. */
+	realm->headroom = on;
 }
 
 /*
@@ -766,12 +793,13 @@ realm_create(
 	/* No realm-aware property operation is active before the realm is published. */
 	made->property_depth = 0;
 	made->lazy_making = NULL;
+	made->headroom = 0;
 
 	/* Initialize the rejection list before the realm can execute script. */
 	wb_vector_init(&made->rejections, sizeof(vm_value));
 
 	/* Reserves the non-moving stack before any execution or tracing. */
-	made->stack = calloc(REALM_STACK_SLOTS, sizeof(vm_value));
+	made->stack = calloc(REALM_STACK_SLOTS + REALM_STACK_RESERVE, sizeof(vm_value));
 	if (made->stack == NULL) {
 		if (!managed)
 			free(made);
