@@ -14343,7 +14343,7 @@ cascade_apply(
 		style->flex_basis = cascade_flex_basis(engine, value, style->font_size);
 		break;
 	case CSS_PROP_ORDER:
-		style->order = (int)value->number;
+		style->order = cascade_z_index_round((double)value->number);
 		break;
 	case CSS_PROP_RADIUS_TOP_LEFT_X:
 	case CSS_PROP_RADIUS_TOP_LEFT_Y:
@@ -17105,7 +17105,7 @@ cascade_animation_compose(
 		return;
 	case CSS_PROP_Z_INDEX:
 		if (!under->z_index_auto && !value->z_index_auto)
-			value->z_index += under->z_index;
+			value->z_index = cascade_z_index_round((double)value->z_index + (double)under->z_index);
 		return;
 	case CSS_PROP_ORDER:
 		value->order = cascade_z_index_round((double)value->order + (double)under->order);
