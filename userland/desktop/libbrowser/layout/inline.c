@@ -1923,8 +1923,10 @@ inline_store_take(
 		return NULL;
 	rounded = (size + LAYOUT_STORE_ALIGN - 1U) & ~(size_t)(LAYOUT_STORE_ALIGN - 1U);
 
-	/* Takes a larger store when this one has no room. */
+	/* A block made again first takes the store of the block it stands for in the previous tree; a larger one when it has no room. */
 	store = &box->line_store;
+	if (store->base == NULL)
+		layout_reuse_store(tree, box);
 	if (store->base == NULL || store->capacity - store->used < rounded) {
 		capacity = store->capacity * 2U;
 		if (capacity < rounded)
