@@ -223,6 +223,11 @@ enum computed_property {
 	COMPUTED_TRANSFORM_ORIGIN,
 	COMPUTED_STROKE_WIDTH,
 	COMPUTED_MASK_IMAGE,
+	COMPUTED_MASK_REPEAT,
+	COMPUTED_MASK_POSITION_X,
+	COMPUTED_MASK_POSITION_Y,
+	COMPUTED_MASK_POSITION,
+	COMPUTED_MASK_SIZE,
 
 	/* The flow-relative properties, six families of four (inline-start, inline-end, block-start, block-end): margin, padding, inset, border width, style and color. */
 	COMPUTED_LOGICAL_FIRST,
@@ -308,6 +313,7 @@ static int computed_write_url(const struct vm_string *url, struct wb_units *out)
 static int computed_background_image(const struct css_style *style, struct wb_units *out);
 static int computed_background_list(const struct css_style *style, int property, struct wb_units *out);
 static int computed_background_entry(const struct css_background_layer *layer, int property, struct wb_units *out);
+static int computed_mask_entry(const struct css_style *style, int property, struct wb_units *out);
 static int computed_shape_outside(const struct css_shape *shape, struct wb_units *out);
 static int computed_shape_circle(const struct css_shape *shape, struct wb_units *out);
 static int computed_shape_polygon(const struct css_shape *shape, struct wb_units *out);
@@ -411,6 +417,15 @@ static const struct computed_fallback computed_fallbacks[] = {
 	/* The engine places every background image in the padding box. */
 	{ "background-origin", "padding-box" },
 	{ "list-style-image", "none" },
+	/* The engine reads one mask layer, alpha from its image, in the border box. */
+	{ "mask-clip", "border-box" },
+	{ "-webkit-mask-clip", "border-box" },
+	{ "mask-origin", "border-box" },
+	{ "-webkit-mask-origin", "border-box" },
+	{ "mask-mode", "match-source" },
+	{ "mask-composite", "add" },
+	{ "-webkit-mask-composite", "add" },
+	{ "mask-type", "luminance" },
 	{ "empty-cells", "show" },
 	/* The caret takes the text color (its value "auto" is currentcolor). */
 	{ "caret-color", NULL },
@@ -531,6 +546,11 @@ static const struct computed_entry computed_entries[] = {
 	{ "background-position-y", COMPUTED_BACKGROUND_POSITION_Y },
 	{ "background-size", COMPUTED_BACKGROUND_SIZE },
 	{ "mask-image", COMPUTED_MASK_IMAGE },
+	{ "mask-repeat", COMPUTED_MASK_REPEAT },
+	{ "mask-position", COMPUTED_MASK_POSITION },
+	{ "mask-size", COMPUTED_MASK_SIZE },
+	{ "-webkit-mask-position-x", COMPUTED_MASK_POSITION_X },
+	{ "-webkit-mask-position-y", COMPUTED_MASK_POSITION_Y },
 	{ "opacity", COMPUTED_OPACITY },
 	{ "box-shadow", COMPUTED_BOX_SHADOW },
 	{ "text-shadow", COMPUTED_TEXT_SHADOW },
@@ -3237,7 +3257,8 @@ bind_computed_smooth(
 		{ COMPUTED_JUSTIFY_CONTENT, COMPUTED_ALIGN_CONTENT }, { COMPUTED_TEXT_TRANSFORM, COMPUTED_TEXT_TRANSFORM },
 		{ COMPUTED_TEXT_DECORATION_LINE, COMPUTED_TEXT_DECORATION_SKIP_INK }, { COMPUTED_WRITING_MODE, COMPUTED_TEXT_ORIENTATION },
 		{ COMPUTED_GRID_AUTO_FLOW, COMPUTED_GRID_AREA }, { COMPUTED_FLEX_FLOW, COMPUTED_MIX_BLEND_MODE },
-		{ COMPUTED_CONTENT, COMPUTED_TOUCH_ACTION }, { COMPUTED_BACKGROUND_REPEAT, COMPUTED_BACKGROUND_CLIP }
+		{ COMPUTED_CONTENT, COMPUTED_TOUCH_ACTION }, { COMPUTED_BACKGROUND_REPEAT, COMPUTED_BACKGROUND_CLIP },
+		{ COMPUTED_MASK_REPEAT, COMPUTED_MASK_REPEAT }
 	};
 	struct css_background_layer layer;
 	const struct css_length *length;
@@ -3612,6 +3633,13 @@ computed_write_keyword(
 			error = computed_write_url(style->mask_image, out);
 		else
 			error = computed_ascii("none", out);
+		break;
+	case COMPUTED_MASK_REPEAT:
+	case COMPUTED_MASK_POSITION_X:
+	case COMPUTED_MASK_POSITION_Y:
+	case COMPUTED_MASK_POSITION:
+	case COMPUTED_MASK_SIZE:
+		error = computed_mask_entry(style, property, out);
 		break;
 	case COMPUTED_BORDER_IMAGE_SOURCE:
 	case COMPUTED_BORDER_IMAGE_SLICE:
@@ -4650,6 +4678,39 @@ computed_background_entry(
 	if (error != 0)
 		return error;
 	return computed_length(&layer->size[1], out);
+}
+
+/* Writes a mask longhand of the first layer, the only one the engine keeps, as the background's longhand of a layer is written. */
+static int
+computed_mask_entry(
+	const struct css_style *style,
+	int property,
+	struct wb_units *out)
+{
+	struct css_background_layer layer;
+	int background;
+
+	/* The background's longhand that writes the same field. */
+	if (property == COMPUTED_MASK_REPEAT)
+		background = COMPUTED_BACKGROUND_REPEAT;
+	else if (property == COMPUTED_MASK_POSITION_X)
+		background = COMPUTED_BACKGROUND_POSITION_X;
+	else if (property == COMPUTED_MASK_POSITION_Y)
+		background = COMPUTED_BACKGROUND_POSITION_Y;
+	else if (property == COMPUTED_MASK_POSITION)
+		background = COMPUTED_BACKGROUND_POSITION;
+	else
+		background = COMPUTED_BACKGROUND_SIZE;
+
+	/* The mask's fields as a layer. */
+	memset(&layer, 0, sizeof(layer));
+	layer.repeat = style->mask_repeat;
+	layer.position[0] = style->mask_position[0];
+	layer.position[1] = style->mask_position[1];
+	layer.size_keyword = style->mask_size_keyword;
+	layer.size[0] = style->mask_size[0];
+	layer.size[1] = style->mask_size[1];
+	return computed_background_entry(&layer, background, out);
 }
 
 /*
