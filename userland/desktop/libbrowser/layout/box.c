@@ -343,6 +343,7 @@ layout_release(
 	tree->stats_bytes = 0;
 	wb_arena_release(&tree->arena);
 	tree->root = NULL;
+	tree->font_memo = NULL;
 }
 
 /*
@@ -1126,6 +1127,7 @@ layout_font_of(
 	struct layout_font_memo *memo;
 	uintptr_t hash;
 	int monospace;
+	int failed;
 	int index;
 
 	/* The monospace family uses the monospace face. */
@@ -1158,10 +1160,10 @@ layout_font_of(
 		if (css_family_generic(style->families[index]))
 			families[index] = NULL;
 	}
-	(void)text_select_families(tree->text, tree->font_scope, families, (size_t)style->family_count, style->font_weight, style->font_italic, font);
+	failed = text_select_families(tree->text, tree->font_scope, families, (size_t)style->family_count, style->font_weight, style->font_italic, font);
 
-	/* Remembered under the faces the text system has now (picking may have opened one). */
-	if (memo != NULL) {
+	/* Remembered under the faces the text system has now (picking may have opened one); a pick that could not grow the chain is not. */
+	if (memo != NULL && !(failed != 0 && font->composite == 0)) {
 		memo->serial = tree->text->select_serial;
 		for (index = 0; index < style->family_count; index++)
 			memo->families[index] = style->families[index];
