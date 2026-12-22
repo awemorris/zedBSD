@@ -7,9 +7,10 @@
 
 /*
  * The system services of the operating-system layer that are neither
- * files, sockets nor clocks: aligned memory, the system's random bytes,
- * thread names, loading a shared library at run time, the names the engine
- * gives the system to web pages, and where the bundled data lives.
+ * files, sockets nor clocks: aligned memory, reserved address space, memory
+ * for machine code, the system's random bytes, thread names, loading a shared
+ * library at run time, the names the engine gives the system to web pages,
+ * and where the bundled data lives.
  *
  * os-system-posix.c and os-system-win32.c implement it; the conventions are
  * those of os.h.
@@ -74,7 +75,7 @@ int wb_os_reserve(size_t size, void **memory);
  * Commits bytes of a reserved block: they become readable and writable and
  * read as zero until written.  Bytes already committed stay as they are.
  *
- * memory: a block from wb_os_reserve.
+ * memory: a block from wb_os_reserve or wb_os_code_reserve.
  * offset: where the bytes start in the block (rounded down to a page).
  * size:   bytes; more than 0 (the end is rounded up to a page); offset and
  *         size stay within the reserved size.
@@ -85,13 +86,89 @@ int wb_os_reserve(size_t size, void **memory);
 int wb_os_commit(void *memory, size_t offset, size_t size);
 
 /*
- * Releases a block from wb_os_reserve, committed bytes and all.  NULL does
- * nothing.
+ * Releases a block from wb_os_reserve or wb_os_code_reserve, committed bytes
+ * and all.  NULL does nothing.
  *
- * size: the size given to wb_os_reserve.
+ * size: the size given to wb_os_reserve or wb_os_code_reserve.
  * POSIX: munmap.  Windows: VirtualFree MEM_RELEASE.
  */
 void wb_os_release(void *memory, size_t size);
+
+/*
+ * Memory for machine code the program writes and then runs (a just-in-time
+ * compiler's).  A page is never writable and executable at once.  The
+ * memory is one reserved block that never moves: wb_os_code_reserve gives
+ * address space with no access and no commit charge; wb_os_commit makes
+ * pages of it readable and writable (zero-filled); wb_os_code_seal makes
+ * written pages readable and executable, not writable, and makes what was
+ * written visible to instruction fetch on every processor; there is no way
+ * back to writable but wb_os_code_decommit, which gives pages back to the
+ * reserved state, contents and commit charge and all; wb_os_release gives
+ * the whole block back.  wb_os_commit is never called on sealed pages (on
+ * POSIX it would make them writable again).
+ */
+
+/*
+ * 1 when the layer can give such memory on this system, 0 when it has no
+ * way (other POSIX systems).
+ */
+int wb_os_code_supported(void);
+
+/*
+ * The granule of wb_os_commit, wb_os_code_seal and wb_os_code_decommit, in
+ * bytes (a power of two).
+ */
+size_t wb_os_code_page_size(void);
+
+/*
+ * Reserves size bytes of address space for code: no access, no commit
+ * charge.
+ *
+ * size:   bytes; a multiple of the page size, more than 0.
+ * memory: receives the block (page aligned), or NULL on failure.
+ * Returns 0, EINVAL (memory NULL, size 0 or not a multiple of the page
+ * size), ENOMEM (no address space), ENOTSUP (wb_os_code_supported is 0).
+ * zedBSD: mmap PROT_NONE, MAP_ANON | MAP_PRIVATE | MAP_JIT.
+ * Linux: mmap PROT_NONE, MAP_ANON | MAP_PRIVATE | MAP_NORESERVE.
+ * Windows: VirtualAlloc MEM_RESERVE, PAGE_NOACCESS.
+ * The block is committed with wb_os_commit and released with wb_os_release.
+ */
+int wb_os_code_reserve(size_t size, void **memory);
+
+/*
+ * Makes [start, start + size) of a reserved block, committed and written,
+ * readable and executable, not writable, and synchronizes instruction fetch
+ * with its contents.
+ *
+ * start, size: multiples of the page size; size more than 0.
+ * Returns 0, EINVAL, ENOMEM (the system could not split its records, or
+ * held the range for a moment: try again later), EACCES (the system's
+ * policy refuses executable memory).
+ * POSIX: mprotect PROT_READ | PROT_EXEC, then PORTABLE_CLEAR_CACHE.
+ * Windows: VirtualProtect PAGE_EXECUTE_READ, then FlushInstructionCache.
+ */
+int wb_os_code_seal(void *start, size_t size);
+
+/*
+ * Gives [start, start + size) of a reserved block back to the reserved
+ * state: its contents and its commit charge go; the addresses stay reserved
+ * for the block.
+ *
+ * start, size: multiples of the page size; size more than 0.
+ * Returns 0, EINVAL, ENOMEM (nothing changed: no memory, or the system held
+ * the range for a moment; try again later).
+ * zedBSD: mmap PROT_NONE, MAP_FIXED | MAP_ANON | MAP_PRIVATE | MAP_JIT over
+ * the range (mprotect to PROT_NONE would keep the commit charge).
+ * Linux: the same with MAP_NORESERVE in place of MAP_JIT.
+ * Windows: VirtualFree MEM_DECOMMIT.
+ */
+int wb_os_code_decommit(void *start, size_t size);
+
+/*
+ * The address of sealed code as a function to call.  The caller casts it to
+ * its real type; ISO C has no conversion from an object pointer.
+ */
+wb_os_function wb_os_code_entry(void *address);
 
 /*
  * Fills bytes with random bytes from the system's cryptographically secure
