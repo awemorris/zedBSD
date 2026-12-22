@@ -359,6 +359,16 @@ struct text_glyph_l1 {
 	struct text_glyph_l1_slot slots[TEXT_GLYPH_L1_SLOTS];
 };
 
+/* The characters of the Basic Multilingual Plane text_want_faces asked for the faces of in a chain from a default face. */
+struct text_want_seen {
+	int composite;
+	int default_face;
+	uint32_t bits[0x10000 / 32];
+};
+
+/* For how many chains and default faces a text system remembers the characters it asked for. */
+#define TEXT_WANT_SEEN	16
+
 /*
  * The fonts of a page and the cache of the glyphs drawn from them.
  */
@@ -404,6 +414,10 @@ struct text_system {
 	void *owner;
 	/* How many declared faces nothing has asked for yet (TEXT_DECLARED_UNLOADED). */
 	int unloaded;
+	/* The characters text_want_faces asked for, for want_seen_count chains and default faces, under the select_serial want_seen_serial. */
+	struct text_want_seen *want_seen[TEXT_WANT_SEEN];
+	int want_seen_count;
+	uint64_t want_seen_serial;
 	/* Whether several threads use the system at once (text_system_share), and the lock they take then (made by the first sharing). */
 	int shared;
 	int lock_ready;
@@ -425,7 +439,7 @@ void text_fail_face(struct text_system *system, int entry);
 int text_take_wanted(struct text_system *system, int entry);
 int text_hide_face(struct text_system *system, int entry, int hidden);
 int text_glyph_hidden(struct text_system *system, const struct text_glyph *glyph);
-int text_select_families(struct text_system *system, uint32_t scope, const void *const *families, size_t family_count, int weight, int italic, struct text_font *font);
+int text_select_families(struct text_system *system, uint32_t scope, const void *const *families, size_t family_count, int weight, int italic, struct text_font *font, uint64_t *serial);
 struct text_bytes *text_face_bytes(const struct text_system *system, int face);
 void text_bytes_release(struct text_bytes *bytes);
 int text_system_use_face(struct text_system *system, int face, struct text_bytes *bytes, int *changed);
@@ -437,6 +451,7 @@ int text_system_trim(struct text_system *system, size_t limit);
 
 /* Sharing a text system between threads, and the glyph caches they keep of it (font.c). */
 int text_system_share(struct text_system *system, int on);
+int text_ligature_lock_make(void);
 void text_glyph_l1_clear(struct text_glyph_l1 *l1);
 struct text_glyph_l1 *text_glyph_l1_enter(struct text_glyph_l1 *l1);
 

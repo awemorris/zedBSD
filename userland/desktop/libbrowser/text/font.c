@@ -27,6 +27,7 @@
 #include "base/os.h"
 #include "userland/desktop/portable.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -214,6 +215,7 @@ static size_t font_l1_index(uint64_t key, unsigned stroke);
 static int font_select_families(struct text_system *system, uint32_t scope, const void *const *families, size_t family_count, int weight, int italic, struct text_font *font);
 static int font_glyph_outline(struct text_system *system, const struct text_font *font, uint32_t code_point, struct truetype_glyph_outline *outline, unsigned *units_per_em, int *face);
 static void font_want_point(struct text_system *system, const struct text_font *font, uint32_t code_point);
+static struct text_want_seen *font_want_seen(struct text_system *system, const struct text_font *font);
 
 /*
  * Opens the fonts of a text system with the default companions of the
@@ -327,6 +329,7 @@ void
 text_system_close(
 	struct text_system *system)
 {
+	int index;
 	int face;
 
 	/* Frees every cached glyph and the table. */
@@ -341,6 +344,8 @@ text_system_close(
 	free(system->families);
 	free(system->composites);
 	free(system->chains);
+	for (index = 0; index < system->want_seen_count; index++)
+		free(system->want_seen[index]);
 
 	/* Closes the faces and frees their files. */
 	for (face = 0; face < TEXT_FACES; face++) {
@@ -797,7 +802,10 @@ text_glyph_hidden(
  * and the face the caller selected (text_select_font, which must come
  * first) stays.  It stays too when a generic family comes before them.
  * A shared system is used under its lock (picking may open a face, which
- * the owner's callback may do at once).
+ * the owner's callback may do at once).  *serial (when serial is not NULL)
+ * is the system's select_serial the pick was made under, read under the
+ * same lock: the pick holds while the system's select_serial is that one,
+ * whatever another thread opens after.
  */
 int
 text_select_families(
@@ -807,12 +815,15 @@ text_select_families(
 	size_t family_count,
 	int weight,
 	int italic,
-	struct text_font *font)
+	struct text_font *font,
+	uint64_t *serial)
 {
 	int picked;
 
 	font_lock(system);
 	picked = font_select_families(system, scope, families, family_count, weight, italic, font);
+	if (serial != NULL)
+		*serial = portable_atomic_load(&system->select_serial, PORTABLE_ACQUIRE);
 	font_unlock(system);
 	return picked;
 }
@@ -1061,6 +1072,14 @@ font_want(
  * before threads measure, so that the order the faces are wanted (and opened,
  * when the owner opens them at once) does not depend on theirs.  Nothing is
  * asked when every declared face has been (or the font has no composites).
+ * A shared system is used under its lock.
+ *
+ * A character asked for in the same chain from the same default face under
+ * the same select_serial asks for nothing more (making a face wanted
+ * changes nothing another character asks for, since a chain is followed past
+ * every member that is not open): the system remembers the characters of the
+ * Basic Multilingual Plane it asked for, and forgets them all when a face is
+ * declared, opened or given up.
  */
 void
 text_want_faces(
@@ -1069,26 +1088,89 @@ text_want_faces(
 	const uint16_t *text,
 	size_t length)
 {
+	struct text_want_seen *seen;
 	uint32_t code_point;
 	uint32_t before;
+	uint32_t bit;
 	size_t offset;
 	size_t used;
 
-	/* Nothing is left to ask for, or the font draws from no declared face. */
-	if (system->unloaded <= 0 || font->composite <= 0)
+	/* The font draws from no declared face, or nothing is left to ask for. */
+	if (font->composite <= 0)
 		return;
-
-	/* Each character, but a run of the same one once. */
 	font_lock(system);
+	if (system->unloaded <= 0) {
+		font_unlock(system);
+		return;
+	}
+
+	/* The characters asked for in the chain from the default face under the faces there are (NULL: they are not remembered). */
+	seen = font_want_seen(system, font);
+
+	/* Each character, but a run of the same one once, and one asked for before under the same faces not again. */
 	before = UINT32_MAX;
 	for (offset = 0; offset < length && system->unloaded > 0; offset += used) {
 		used = wb_utf16_decode(text + offset, length - offset, &code_point);
 		if (code_point == before)
 			continue;
 		before = code_point;
+		bit = 0;
+		if (seen != NULL && code_point < 0x10000U) {
+			bit = 1U << (code_point & 31U);
+			if ((seen->bits[code_point >> 5] & bit) != 0U)
+				continue;
+		}
 		font_want_point(system, font, code_point);
+
+		/* Remembered, unless asking opened a face (the owner may open one at once): then what was remembered is forgotten. */
+		if (seen != NULL && portable_atomic_load(&system->select_serial, PORTABLE_ACQUIRE) != system->want_seen_serial) {
+			seen = font_want_seen(system, font);
+			continue;
+		}
+		if (bit != 0U)
+			seen->bits[code_point >> 5] |= bit;
 	}
 	font_unlock(system);
+}
+
+/*
+ * Finds what text_want_faces remembers asking for in a font's chain from its
+ * default face, forgetting everything remembered under other faces first;
+ * NULL when there is no room to remember it.
+ */
+static struct text_want_seen *
+font_want_seen(
+	struct text_system *system,
+	const struct text_font *font)
+{
+	struct text_want_seen *seen;
+	uint64_t serial;
+	int index;
+
+	/* Under other faces: nothing is remembered. */
+	serial = portable_atomic_load(&system->select_serial, PORTABLE_ACQUIRE);
+	if (system->want_seen_serial != serial) {
+		for (index = 0; index < system->want_seen_count; index++)
+			memset(system->want_seen[index]->bits, 0, sizeof(system->want_seen[index]->bits));
+		system->want_seen_serial = serial;
+	}
+
+	/* The chain's and the default face's, or a new one while there is room. */
+	for (index = 0; index < system->want_seen_count; index++) {
+		seen = system->want_seen[index];
+		if (seen->composite == font->composite && seen->default_face == font->default_face)
+			return seen;
+	}
+	if (system->want_seen_count >= TEXT_WANT_SEEN)
+		return NULL;
+	seen = calloc(1, sizeof(*seen));
+	if (seen == NULL)
+		return NULL;
+	seen->composite = font->composite;
+	seen->default_face = font->default_face;
+	system->want_seen[system->want_seen_count] = seen;
+	system->want_seen_count++;
+	return seen;
 }
 
 /* Asks for the declared faces a code point needs in a font's chain, as font_find does before it looks at the default and fallback faces. */
@@ -1293,6 +1375,15 @@ text_system_share(
 		system->shared = 0;
 		return 0;
 	}
+
+	/* The locks that read a face's tables once must be had while it is shared (the threads exist, so only a failure to make one keeps it). */
+	error = text_ligature_lock_make();
+	if (error != 0)
+		return error;
+	error = wb_static_mutex_lock(&font_upright_lock);
+	if (error != 0)
+		return error;
+	wb_static_mutex_unlock(&font_upright_lock);
 
 	/* The lock is made once, with the first sharing. */
 	if (!system->lock_ready) {
@@ -2141,17 +2232,20 @@ text_upright_top(
 	if (face_index < 0 || face_index >= TEXT_FACES)
 		return (int32_t)(font->size * 64.0f * 0.88f + 0.5f);
 	face = &system->faces[face_index];
-	if (!face->open || face->bytes == NULL)
+	if (!text_face_open(system, face_index) || face->bytes == NULL)
 		return (int32_t)(font->size * 64.0f * 0.88f + 0.5f);
 
 	/*
 	 * sTypoAscender and sTypoDescender, else the ascent and descent the face reads, else 0.88 em of 1 em: found once for
 	 * the face's file, under a lock, and published with the file it was found for (a thread that sees that finds them).
+	 * The lock cannot be had only before the program gave its threads or when it could not be made; a shared system
+	 * made sure it could be (text_system_share), so then no other thread finds them.
 	 */
 	locked = 0;
 	if (portable_atomic_load(&face->upright_bytes, PORTABLE_ACQUIRE) != face->bytes) {
 		if (wb_static_mutex_lock(&font_upright_lock) == 0)
 			locked = 1;
+		assert(locked || !system->shared);
 	}
 	if (portable_atomic_load(&face->upright_bytes, PORTABLE_ACQUIRE) != face->bytes) {
 		ascent = 0;

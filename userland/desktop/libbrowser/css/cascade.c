@@ -2193,6 +2193,9 @@ css_engine_compute_vt_pseudo(
 	size_t index;
 	int error;
 
+	/* Only the thread that holds the lend computes styles (the engine's fields below are written before compute_pseudo asks it too). */
+	assert(!cascade_compute_forbidden);
+
 	/* The classes are the words of a list; the first four count. */
 	engine->vt_name = name;
 	engine->vt_siblings = siblings;
