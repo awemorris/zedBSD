@@ -27,7 +27,7 @@
     if (!g.HTMLFormElement) return;
     P = g.HTMLFormElement.prototype;
     if (!('action' in P)) {
-      Object.defineProperty(P, 'action', {
+      OBJECT_DEFINE_PROPERTY(P, 'action', {
         get: function () {
           var v = this.getAttribute('action');
           if (v === null || v === '') return this.ownerDocument.URL;
@@ -39,13 +39,14 @@
     }
     if (!('method' in P)) enumerated('method', 'method', ['get', 'post', 'dialog'], 'get');
     if (!('enctype' in P)) enumerated('enctype', 'enctype', ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'], 'application/x-www-form-urlencoded');
-    if (!('encoding' in P)) Object.defineProperty(P, 'encoding', Object.getOwnPropertyDescriptor(P, 'enctype'));
+    // encoding reflects the same attribute with accessors of its own (named after encoding).
+    if (!('encoding' in P)) enumerated('encoding', 'enctype', ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'], 'application/x-www-form-urlencoded');
     if (!('target' in P)) reflect('target', 'target', '');
     if (!('name' in P)) reflect('name', 'name', '');
     if (!('acceptCharset' in P)) reflect('acceptCharset', 'accept-charset', '');
     if (!('autocomplete' in P)) enumerated('autocomplete', 'autocomplete', ['on', 'off'], 'on');
     if (!('noValidate' in P)) {
-      Object.defineProperty(P, 'noValidate', {
+      OBJECT_DEFINE_PROPERTY(P, 'noValidate', {
         get: function () { return this.hasAttribute('novalidate'); },
         set: function (v) { if (v) this.setAttribute('novalidate', ''); else this.removeAttribute('novalidate'); },
         configurable: true, enumerable: true
@@ -59,14 +60,14 @@
       var P = g[name] && g[name].prototype;
       if (!P) return;
       if (!('name' in P)) {
-        Object.defineProperty(P, 'name', {
+        OBJECT_DEFINE_PROPERTY(P, 'name', {
           get: function () { var v = this.getAttribute('name'); return v === null ? '' : v; },
           set: function (v) { this.setAttribute('name', String(v)); },
           configurable: true, enumerable: true
         });
       }
       if (!('disabled' in P) && name !== 'HTMLOutputElement') {
-        Object.defineProperty(P, 'disabled', {
+        OBJECT_DEFINE_PROPERTY(P, 'disabled', {
           get: function () { return this.hasAttribute('disabled'); },
           set: function (v) { if (v) this.setAttribute('disabled', ''); else this.removeAttribute('disabled'); },
           configurable: true, enumerable: true
@@ -74,25 +75,25 @@
       }
     });
     if (g.HTMLTextAreaElement && !('type' in g.HTMLTextAreaElement.prototype))
-      Object.defineProperty(g.HTMLTextAreaElement.prototype, 'type', { get: function () { return 'textarea'; }, configurable: true, enumerable: true });
+      OBJECT_DEFINE_PROPERTY(g.HTMLTextAreaElement.prototype, 'type', { get: function () { return 'textarea'; }, configurable: true, enumerable: true });
     if (!g.HTMLSelectElement) return;
     var S = g.HTMLSelectElement.prototype;
     if (!('multiple' in S)) {
-      Object.defineProperty(S, 'multiple', {
+      OBJECT_DEFINE_PROPERTY(S, 'multiple', {
         get: function () { return this.hasAttribute('multiple'); },
         set: function (v) { if (v) this.setAttribute('multiple', ''); else this.removeAttribute('multiple'); },
         configurable: true, enumerable: true
       });
     }
     if (!('type' in S))
-      Object.defineProperty(S, 'type', { get: function () { return this.multiple ? 'select-multiple' : 'select-one'; }, configurable: true, enumerable: true });
+      OBJECT_DEFINE_PROPERTY(S, 'type', { get: function () { return this.multiple ? 'select-multiple' : 'select-one'; }, configurable: true, enumerable: true });
     if (g.HTMLOptionElement) {
       var O = g.HTMLOptionElement.prototype;
       var optionText = function (o) { return String(o.textContent).replace(/[ \t\n\f\r]+/g, ' ').replace(/^ | $/g, ''); };
       if (!Object.getOwnPropertyDescriptor(O, 'text'))
-        Object.defineProperty(O, 'text', { get: function () { return optionText(this); }, set: function (v) { this.textContent = String(v); }, configurable: true, enumerable: true });
+        OBJECT_DEFINE_PROPERTY(O, 'text', { get: function () { return optionText(this); }, set: function (v) { this.textContent = String(v); }, configurable: true, enumerable: true });
       if (!Object.getOwnPropertyDescriptor(O, 'value')) {
-        Object.defineProperty(O, 'value', {
+        OBJECT_DEFINE_PROPERTY(O, 'value', {
           get: function () { var v = this.getAttribute('value'); return v === null ? optionText(this) : v; },
           set: function (v) { this.setAttribute('value', String(v)); },
           configurable: true, enumerable: true
@@ -100,7 +101,7 @@
       }
     }
     if (!Object.getOwnPropertyDescriptor(S, 'value')) {
-      Object.defineProperty(S, 'value', {
+      OBJECT_DEFINE_PROPERTY(S, 'value', {
         get: function () { var i = this.selectedIndex, o = this.options; return i >= 0 && i < o.length ? o[i].value : ''; },
         set: function (v) {
           var o = this.options, i;

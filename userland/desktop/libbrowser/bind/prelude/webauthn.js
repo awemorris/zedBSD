@@ -462,7 +462,7 @@
   waExpose('AuthenticatorResponse', AuthenticatorResponse);
   waExpose('AuthenticatorAttestationResponse', AuthenticatorAttestationResponse);
   waExpose('AuthenticatorAssertionResponse', AuthenticatorAssertionResponse);
-  if (g.navigator) Object.defineProperty(g.Navigator ? g.Navigator.prototype : Object.getPrototypeOf(g.navigator), 'credentials', {
+  if (g.navigator) OBJECT_DEFINE_PROPERTY(g.Navigator ? g.Navigator.prototype : Object.getPrototypeOf(g.navigator), 'credentials', {
     get: Object.getOwnPropertyDescriptor({ get credentials() {
       NAVIGATOR_CHECK(this);
       if (!waAvailable()) return undefined;

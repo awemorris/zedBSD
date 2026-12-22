@@ -34,6 +34,7 @@
 
 #include <errno.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -221,13 +222,15 @@ bind_geometry_install(
 	struct vm_function *getter;
 	struct vm_function *setter;
 	struct vm_accessor *accessor;
+	char function_name[16];
 	vm_value setter_value;
 	int status;
 
-	/* Each member of the table. */
+	/* Each member of the table, whose getter and setter are named "get NAME" and "set NAME". */
 	realm = window->realm;
 	for (member = geometry_rect_members; member->name != NULL; member++) {
-		status = js_builtin_function(realm, member->name, 0, geometry_rect_get, NULL, &getter);
+		(void)snprintf(function_name, sizeof(function_name), "get %s", member->name);
+		status = js_builtin_function(realm, function_name, 0, geometry_rect_get, NULL, &getter);
 		if (status != 0)
 			return status;
 		getter->data = vm_value_int32(member->part);
@@ -235,7 +238,8 @@ bind_geometry_install(
 		/* x, y, width and height can be set. */
 		setter_value = VM_VALUE_UNDEFINED;
 		if (member->writable) {
-			status = js_builtin_function(realm, member->name, 1, geometry_rect_set, NULL, &setter);
+			(void)snprintf(function_name, sizeof(function_name), "set %s", member->name);
+			status = js_builtin_function(realm, function_name, 1, geometry_rect_set, NULL, &setter);
 			if (status != 0)
 				return status;
 			setter->data = vm_value_int32(member->part);

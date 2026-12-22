@@ -56,7 +56,7 @@
     install(g.HTMLAreaElement, [['alt', 'alt'], ['coords', 'coords'], ['shape', 'shape'], ['target', 'target'], ['download', 'download'], ['ping', 'ping'],
       ['rel', 'rel'], ['referrerPolicy', 'referrerpolicy']]);
     if (g.HTMLAnchorElement) {
-      Object.defineProperty(g.HTMLAnchorElement.prototype, 'text', {
+      OBJECT_DEFINE_PROPERTY(g.HTMLAnchorElement.prototype, 'text', {
         get: function () { return this.textContent; },
         set: function (v) { this.textContent = String(v); },
         configurable: true, enumerable: true
@@ -91,7 +91,7 @@
       }
       return v === null ? '' : v;
     }
-    Object.defineProperty(SVGAnimatedString.prototype, 'baseVal', {
+    OBJECT_DEFINE_PROPERTY(SVGAnimatedString.prototype, 'baseVal', {
       get: function () { return read(owner(this)); },
       // A write goes to xlink:href only when that is the attribute the element has.
       set: function (v) {
@@ -101,7 +101,7 @@
       },
       configurable: true, enumerable: true
     });
-    Object.defineProperty(SVGAnimatedString.prototype, 'animVal', { get: function () { return read(owner(this)); }, configurable: true, enumerable: true });
+    OBJECT_DEFINE_PROPERTY(SVGAnimatedString.prototype, 'animVal', { get: function () { return read(owner(this)); }, configurable: true, enumerable: true });
     tag(SVGAnimatedString, 'SVGAnimatedString');
     def(g, 'SVGAnimatedString', SVGAnimatedString);
     // One handle per element and attribute, so that el.className === el.className.
@@ -115,9 +115,9 @@
       }
       return h;
     }
-    Object.defineProperty(g.SVGElement.prototype, 'className', { get: function () { return handle(this, false); }, configurable: true, enumerable: true });
+    OBJECT_DEFINE_PROPERTY(g.SVGElement.prototype, 'className', { get: function () { return handle(this, false); }, configurable: true, enumerable: true });
     [g.SVGAElement, g.SVGUseElement, g.SVGImageElement, g.SVGTextPathElement].forEach(function (C) {
       if (typeof C === 'function')
-        Object.defineProperty(C.prototype, 'href', { get: function () { return handle(this, true); }, configurable: true, enumerable: true });
+        OBJECT_DEFINE_PROPERTY(C.prototype, 'href', { get: function () { return handle(this, true); }, configurable: true, enumerable: true });
     });
   })();

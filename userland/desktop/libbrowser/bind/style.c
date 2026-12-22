@@ -6206,6 +6206,7 @@ style_accessor(
 	struct vm_function *setter;
 	struct vm_accessor *accessor;
 	struct vm_cell *roots[4];
+	char function_name[STYLE_NAME_MAX + 4U];
 	unsigned registered;
 	int status;
 
@@ -6224,13 +6225,15 @@ style_accessor(
 	}
 
 	/* Both functions retain the same property name for later callbacks. */
-	status = js_builtin_function(realm, name, 0, style_member_get, NULL, &getter);
+	(void)snprintf(function_name, sizeof(function_name), "get %s", name);
+	status = js_builtin_function(realm, function_name, 0, style_member_get, NULL, &getter);
 	if (status != 0)
 		goto cleanup;
 	roots[1] = &getter->object.cell;
 	getter->data = vm_value_cell(property);
 	vm_heap_barrier(realm->heap, &getter->object.cell, property);
-	status = js_builtin_function(realm, name, 1, style_member_set, NULL, &setter);
+	(void)snprintf(function_name, sizeof(function_name), "set %s", name);
+	status = js_builtin_function(realm, function_name, 1, style_member_set, NULL, &setter);
 	if (status != 0)
 		goto cleanup;
 	roots[2] = &setter->object.cell;

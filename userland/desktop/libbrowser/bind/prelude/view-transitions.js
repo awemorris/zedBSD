@@ -161,7 +161,7 @@
       });
       return t;
     };
-    Object.defineProperty(g.Document.prototype, 'activeViewTransition', { get: function () { return current; }, configurable: true, enumerable: true });
+    OBJECT_DEFINE_PROPERTY(g.Document.prototype, 'activeViewTransition', { get: function () { return current; }, configurable: true, enumerable: true });
     def(g, 'ViewTransition', ViewTransition);
     def(g, 'ViewTransitionTypeSet', ViewTransitionTypeSet);
   })();

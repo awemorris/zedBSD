@@ -21,7 +21,7 @@
 (function (native, g) {
   'use strict';
   // Object.defineProperty as it is before the page's scripts run (the descriptors have no prototype for the page to add members to).
-  var OBJECT_DEFINE_PROPERTY = Object.defineProperty;
+  var OBJECT_DEFINE_PROPERTY = native.shared.defineProperty;
   // The prelude's def (a member of the web platform; an interface object put on the global object is kept for publishMembers).
   var def = native.shared.def;
   function hidden(o, name, v) { OBJECT_DEFINE_PROPERTY(o, name, { __proto__: null, value: v, writable: true, configurable: true, enumerable: false }); }
@@ -1106,8 +1106,8 @@
     }
   }
   [['EMPTY', 0], ['LOADING', 1], ['DONE', 2]].forEach(function (c) {
-    Object.defineProperty(FileReader, c[0], { value: c[1], enumerable: true });
-    Object.defineProperty(FileReader.prototype, c[0], { value: c[1], enumerable: true });
+    OBJECT_DEFINE_PROPERTY(FileReader, c[0], { value: c[1], enumerable: true });
+    OBJECT_DEFINE_PROPERTY(FileReader.prototype, c[0], { value: c[1], enumerable: true });
   });
   tag(FileReader, 'FileReader');
   ownHandlers(FileReader.prototype, READER_EVENTS);
@@ -1427,8 +1427,8 @@
     }
   }
   ['UNSENT', 'OPENED', 'HEADERS_RECEIVED', 'LOADING', 'DONE'].forEach(function (n, i) {
-    Object.defineProperty(XMLHttpRequest, n, { value: i, enumerable: true });
-    Object.defineProperty(XMLHttpRequest.prototype, n, { value: i, enumerable: true });
+    OBJECT_DEFINE_PROPERTY(XMLHttpRequest, n, { value: i, enumerable: true });
+    OBJECT_DEFINE_PROPERTY(XMLHttpRequest.prototype, n, { value: i, enumerable: true });
   });
   tag(XMLHttpRequest, 'XMLHttpRequest');
   ownHandlers(XMLHttpRequest.prototype, ['readystatechange']);

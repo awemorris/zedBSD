@@ -110,14 +110,14 @@
       if (trailing) out = out.slice(0, -1);
       return out;
     };
-    Object.defineProperty(g.HTMLElement.prototype, 'innerText', {
+    OBJECT_DEFINE_PROPERTY(g.HTMLElement.prototype, 'innerText', {
       get: function () { return renderedText(this); },
       set: function (value) {
         REFLECT_APPLY(replaceChildren, this, [textFragment(this, value === null ? '' : value)]);
       },
       configurable: true, enumerable: true
     });
-    Object.defineProperty(g.HTMLElement.prototype, 'outerText', {
+    OBJECT_DEFINE_PROPERTY(g.HTMLElement.prototype, 'outerText', {
       get: function () { return renderedText(this); },
       set: function (value) {
         var parent = this.parentNode;
