@@ -1986,6 +1986,24 @@ The word
 .B __extension__
 before an expression is accepted and has no effect.
 .TP
+.B __real__
+.TQ
+.B __imag__
+The real and the imaginary part of a complex number, in every revision and never
+reported (the spellings
+.B __real
+and
+.B __imag
+are the same).
+The operand is a cast-expression.
+The part has the real type of the operand and is an lvalue when the operand is,
+so it can be assigned to and have its address taken.
+Of a real number,
+.B __real__
+is the number itself and
+.B __imag__
+is a zero of its type that is not an lvalue.
+.TP
 .B __asm__
 .TQ
 .B __asm
