@@ -4367,6 +4367,9 @@ page_fire_load_events(
 	if (error != 0)
 		return error;
 
+	/* The page's icon is fetched once its load is over (one that cannot start only leaves the page without it). */
+	(void)page_icon_start(page);
+
 	/* Succeeded: load and pageshow have run. */
 	return 0;
 }

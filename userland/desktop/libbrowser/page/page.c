@@ -324,6 +324,7 @@ page_destroy(
 		text_system_close(&page->text);
 	page_media_release(page);
 	page_images_release(page);
+	page_icon_cancel(page);
 	page_transition_cache_release(page);
 	page_cache_report(page);
 	page_autofocus_release(page);
