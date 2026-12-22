@@ -771,6 +771,10 @@ x64_place_on_stack(
 	/* The next stack argument starts after this one. */
 	*stack_cursor = offset + loc->stack_size;
 
+	/* The call has to round rsp down to the largest alignment of its stack arguments. */
+	if (placed_align > layout->stack_align)
+		layout->stack_align = placed_align;
+
 	/* The end of the argument area is aligned to 16 bytes at the call. */
 	layout->stack_bytes = cg_align_up(*stack_cursor, 16);
 }

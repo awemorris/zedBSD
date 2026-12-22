@@ -84,6 +84,38 @@ paint_gradient_render(
 	return 0;
 }
 
+/*
+ * Tells the one axis a gradient's color changes along: a linear one to a side, or at a whole number of
+ * quarter turns (its line runs along the axis, so every pixel across it takes the same color), or 0.
+ */
+int
+paint_gradient_axis(
+	const struct css_gradient *gradient)
+{
+	float turn;
+
+	/* Only a linear gradient keeps its color across its line. */
+	if (gradient->kind != CSS_GRADIENT_LINEAR)
+		return 0;
+
+	/* To a side: along the axis of that side; to a corner, along both. */
+	if (gradient->corner != 0) {
+		if ((gradient->corner & (CSS_GRADIENT_TOP | CSS_GRADIENT_BOTTOM)) == 0)
+			return PAINT_GRADIENT_ALONG_X;
+		if ((gradient->corner & (CSS_GRADIENT_LEFT | CSS_GRADIENT_RIGHT)) == 0)
+			return PAINT_GRADIENT_ALONG_Y;
+		return 0;
+	}
+
+	/* At an angle: up or down along the vertical axis, right or left along the horizontal one. */
+	turn = fmodf(gradient->angle, 180.0f);
+	if (turn == 0.0f)
+		return PAINT_GRADIENT_ALONG_Y;
+	if (turn == 90.0f || turn == -90.0f)
+		return PAINT_GRADIENT_ALONG_X;
+	return 0;
+}
+
 /* Fills the bitmap with a linear gradient: a pixel's place is its distance along the gradient line. */
 static void
 gradient_fill_linear(

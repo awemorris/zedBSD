@@ -1129,6 +1129,7 @@ double page_view_transition_duration(void *context);
 void page_view_transition_time(void *context, double milliseconds);
 /* Notes the change of the elements that have a transition running (the script's frame callback); gives how many transitions still run. */
 int page_animation_tick(void *context);
+int page_animation_elapsed(void *context, struct dom_element *element, int index, double *elapsed);
 void page_view_transition_time_of(void *context, double milliseconds, int pseudo, const struct vm_string *name);
 int page_view_transition_names(void *context, struct wb_units *units);
 void page_view_transition_style(void *context, int pseudo, const struct vm_string *name, const char *text);
@@ -1257,6 +1258,7 @@ int page_origin_owns(const char *origin, const char *url);
 #define PAGE_CORS_CREDENTIALS	2
 int page_cors_mode(const struct dom_element *element);
 int page_media_timeout(const struct page *page);
+int page_media_opening(const struct page *page);
 void page_media_process(struct page *page);
 int page_media_play(struct page *page, const struct dom_element *element, int play);
 int page_media_host(void *context, struct dom_element *element, int request, double value, struct bind_media *state);

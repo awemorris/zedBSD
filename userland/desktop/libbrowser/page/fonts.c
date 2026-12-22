@@ -104,6 +104,12 @@ struct page_font {
 	struct net_request *request;
 	/* The page's preload of its source it waits for, which has not ended (NULL for none). */
 	struct page_prefetched *waiting_on;
+	/*
+	 * The face of the same document whose fetch of the same source it waits for (NULL: none).  A face leaves
+	 * the page's table only when the whole table goes (page_fonts_release), so a leader never goes before its
+	 * followers.
+	 */
+	struct page_font *leader;
 	/* A frame document's face: the referrer its fetches carry (NULL: none) and its policy, as the document gave them when it was declared. */
 	int framed;
 	char *referrer;
@@ -220,6 +226,8 @@ static int fonts_same(const struct page_font *left, const struct page_font *righ
 static uint16_t fonts_fold(uint16_t unit);
 static int fonts_family_units(const struct vm_string *family, const uint16_t *units, size_t length);
 static void fonts_start(struct page_font *font);
+static struct page_font *fonts_find_leader(struct page_font *font, const char *location);
+static void fonts_settle_followers(struct page_font *leader);
 static void fonts_next_source(struct page_font *font);
 static void fonts_read(struct page_font *font, const unsigned char *bytes, size_t length);
 static void fonts_unpacked(struct page_font *font, int error);
@@ -385,6 +393,7 @@ fonts_open_arrived(
 				fonts_drop_job(font);
 				font->entry = -1;
 				font->state = FONTS_FAILED;
+				fonts_settle_followers(font);
 			} else {
 				declared = 1;
 				font->hidden = fonts_period(font, page->now) == FONTS_BLOCK;
@@ -1038,6 +1047,87 @@ fonts_same(
 }
 
 /*
+ * Finds the face of the page whose fetch of a location a face can wait for
+ * instead of fetching it too: one of the same document (and frame), not
+ * given up and not waiting itself, whose current source is the location and
+ * that has it on its way (a fetch, a preload or the font threads).  NULL for
+ * none.  A face others wait for is never given one.
+ */
+static struct page_font *
+fonts_find_leader(
+	struct page_font *font,
+	const char *location)
+{
+	struct page *page;
+	struct page_font *other;
+	size_t index;
+
+	page = font->page;
+	for (index = 0; index < page->fonts.count; index++) {
+		other = *(struct page_font **)wb_vector_at(&page->fonts, index);
+		if (other->leader == font)
+			return NULL;
+	}
+	for (index = 0; index < page->fonts.count; index++) {
+		other = *(struct page_font **)wb_vector_at(&page->fonts, index);
+		if (other == font || other->leader != NULL || other->given_up)
+			continue;
+		if (other->scope != font->scope || other->framed != font->framed)
+			continue;
+		if (other->request == NULL && other->waiting_on == NULL && other->state != FONTS_DECODING)
+			continue;
+		if (other->source >= other->source_count)
+			continue;
+		if (strcmp(other->sources[other->source], location) == 0)
+			return other;
+	}
+	return NULL;
+}
+
+/*
+ * Ends the wait of the faces that waited for a face's fetch, once it
+ * settled: its file is theirs too (shared, held) when it arrived, they go on
+ * to their next sources when its source failed, and they fetch their own
+ * when it was given up (or its bytes could not be held).
+ */
+static void
+fonts_settle_followers(
+	struct page_font *leader)
+{
+	struct page *page;
+	struct page_font *other;
+	size_t index;
+	int shared;
+
+	/* The file the followers share: held once, by the leader. */
+	page = leader->page;
+	shared = leader->state == FONTS_ARRIVED;
+	if (shared && leader->bytes == NULL && text_bytes_make(&leader->data, &leader->bytes) != 0)
+		shared = 0;
+	for (index = 0; index < page->fonts.count; index++) {
+		other = *(struct page_font **)wb_vector_at(&page->fonts, index);
+		if (other->leader != leader)
+			continue;
+		other->leader = NULL;
+		if (leader->state == FONTS_ARRIVED && shared) {
+			if (other->given_up) {
+				other->state = FONTS_UNUSED;
+				continue;
+			}
+			portable_atomic_fetch_add(&leader->bytes->refs, 1U, PORTABLE_RELAXED);
+			other->bytes = leader->bytes;
+			other->state = FONTS_ARRIVED;
+		} else if (leader->state == FONTS_WANTED || leader->state == FONTS_FAILED) {
+			fonts_next_source(other);
+		} else if (other->given_up) {
+			other->state = FONTS_UNUSED;
+		} else {
+			other->state = FONTS_WANTED;
+		}
+	}
+}
+
+/*
  * Starts fetching a font's current source: an http or https one with a
  * loader without blocking (the callback follows), any other now.  A source
  * that cannot be fetched or read here goes on to the next (the font is then
@@ -1050,6 +1140,7 @@ fonts_start(
 {
 	struct net_send send;
 	struct page_prefetched *taken;
+	struct page_font *leader;
 	struct page *page;
 	struct wb_buffer bytes;
 	const char *location;
@@ -1068,6 +1159,14 @@ fonts_start(
 	remote = net_loader_takes(location);
 	if (page->loader != NULL && remote)
 		font->bytes = fonts_kept_find(font, location);
+	/* A face of the same document whose fetch of the same source is on its way is waited for (fonts_settle_followers). */
+	if (font->bytes == NULL && page->loader != NULL && remote) {
+		leader = fonts_find_leader(font, location);
+		if (leader != NULL) {
+			font->leader = leader;
+			return;
+		}
+	}
 	taken = NULL;
 	if (font->bytes == NULL && page->loader != NULL && remote && !font->framed)
 		taken = page_preload_take(page, location, NET_FETCH_FONT, PAGE_CORS_NONE, NULL, 1);
@@ -1237,6 +1336,7 @@ fonts_unpacked(
 	if (error != 0) {
 		wb_buffer_release(&font->data);
 		fonts_next_source(font);
+		fonts_settle_followers(font);
 		return;
 	}
 
@@ -1250,11 +1350,13 @@ fonts_unpacked(
 		text_bytes_release(font->bytes);
 		font->bytes = NULL;
 		font->state = FONTS_UNUSED;
+		fonts_settle_followers(font);
 		return;
 	}
 
 	/* It waits for the next layout. */
 	font->state = FONTS_ARRIVED;
+	fonts_settle_followers(font);
 }
 
 /*
@@ -1293,6 +1395,7 @@ fonts_arrived(
 		fonts_read(font, (const unsigned char *)response->body.data, response->body.length);
 	} else {
 		fonts_next_source(font);
+		fonts_settle_followers(font);
 	}
 
 	/* The page is laid out again with it (a file the font threads unpack, once it comes in). */
@@ -1310,11 +1413,23 @@ page_fonts_preload_end(
 	struct page_font *font,
 	struct page_prefetched *entry)
 {
+	struct page *page;
+	struct page_font *other;
+	size_t index;
+
 	/* The font waits no longer. */
 	font->waiting_on = NULL;
 
-	/* One that ended badly (or was let go): the font's own fetch. */
+	/* One that ended badly (or was let go): the font's own fetch, and the faces that waited for it fetch their own. */
 	if (entry->error != 0 || entry->status < 200 || entry->status > 299) {
+		page = font->page;
+		for (index = 0; index < page->fonts.count; index++) {
+			other = *(struct page_font **)wb_vector_at(&page->fonts, index);
+			if (other->leader != font)
+				continue;
+			other->leader = NULL;
+			other->state = other->given_up ? FONTS_UNUSED : FONTS_WANTED;
+		}
 		fonts_start(font);
 		return;
 	}

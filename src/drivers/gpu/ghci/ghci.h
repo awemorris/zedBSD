@@ -259,9 +259,13 @@ enum ghci_vm_state {
 };
 
 /*
- * The life of a mapping: in the page table, its CMD_VM_UNMAP placed and
- * its fence not yet passed, or given up by its owner in an isolated
- * session and held until the next reset that ends.
+ * The life of a mapping: in the page table (LIVE), its CMD_VM_UNMAP
+ * placed and its fence not yet passed (UNMAPPING), or given up by its
+ * owner and held (HELD).  A mapping is held when its session is
+ * isolated, or when its session is open and the encoder or the ring
+ * refused its CMD_VM_UNMAP.  A held mapping goes at the next reset that
+ * ends, or, in a session that was open, once the fence of the session's
+ * close passes.
  */
 enum ghci_mapping_state {
 	GHCI_MAPPING_LIVE = 1,
@@ -378,12 +382,17 @@ struct ghci_fault_record {
 
 /*
  * The ring: its memory, its size in dwords and the next dword the driver
- * writes (cp_lock).
+ * writes (cp_lock).  written counts every dword the driver ever wrote to
+ * it, the padding included (cp_lock); a reset of the ring does not set it
+ * back, so that a placer compares it, not the write index, to tell
+ * whether anything was placed (the index comes back to where it was
+ * after a whole ring's worth).
  */
 struct ghci_ring {
 	struct ghci_allocation *memory;
 	uint32_t dwords;
 	uint32_t wptr;
+	uint64_t written;
 };
 
 /*
@@ -410,11 +419,17 @@ struct ghci_bus_ops {
  * walker); pending says that a placed CMD_VM_MAP's record is still to
  * be read, and offered is the page-table memory that CMD_VM_MAP was given
  * (NULL when none), which goes back to the allocator as far as the record
- * says the processor did not keep it.  An UNMAPPING mapping's ticket is the fence after its
- * CMD_VM_UNMAP (unmap_placed) or its session's CMD_SESSION_CLOSE; the
- * mapping holds its allocation until that passes (lock).  unmap_again
- * says that a LIVE mapping was given up and its CMD_VM_UNMAP is to be
- * placed again, with a record of the size the processor asked for.
+ * says the processor did not keep it.  An UNMAPPING mapping's ticket
+ * is the fence after its CMD_VM_UNMAP (unmap_placed) or its session's
+ * CMD_SESSION_CLOSE; the mapping holds its allocation until that passes
+ * (lock).  unmap_again says that a LIVE mapping was given up and its
+ * CMD_VM_UNMAP is to be placed again, with a record of the size the
+ * processor asked for.  unmap_left says that a given-up mapping went
+ * back to LIVE because its unmap's record did not end it: unless
+ * unmap_again is set too (the next map or unmap places it again), no
+ * thread places it, and a reset ends it, as the processor forgets every
+ * page table, or the close of its session does.  The mark stays when the
+ * mapping goes on to UNMAPPING or HELD (lock).
  */
 struct ghci_mapping {
 	struct ghci_mapping *next;
@@ -432,6 +447,7 @@ struct ghci_mapping {
 	int pending;
 	int unmap_placed;
 	int unmap_again;
+	int unmap_left;
 };
 
 /*
@@ -898,13 +914,16 @@ struct ghci_device {
 	/*
 	 * The device's own memory: the ring, the fence page and the fault
 	 * log ring (fault_ring, with walker; fault_seq the sequence of the
-	 * next record the driver reads), from the start to the detach, and
-	 * the buffer of the capability block and of the page-table sizes
-	 * (caps_answer), from the start until both are read.
-	 * quarantined is memory the GPU may still reach on a lost device,
-	 * given back once the GPU is reset or bus mastering is off, and
-	 * memory a display may still read, given back once that display
-	 * was seen to turn or bus mastering is off.
+	 * next record the driver reads, and fault_seq_epoch the number of
+	 * times the ring was set up again, both under irq_lock), from the
+	 * start to the detach, and the buffer of the capability block and
+	 * of the page-table sizes (caps_answer), from the start until both
+	 * are read.  quarantined is memory the GPU may still reach on a
+	 * lost device, given back once the GPU is reset or bus mastering
+	 * is off, memory a display may still read, given back once that
+	 * display was seen to turn or bus mastering is off, and memory a
+	 * placed command may still write, given back at the next release
+	 * (see ghci_memory_quarantine).
 	 */
 	struct ghci_ring ring;
 	struct ghci_allocation *fence_page;
@@ -912,6 +931,7 @@ struct ghci_device {
 	struct ghci_allocation *fault_ring;
 	struct ghci_allocation *prot_table;
 	uint64_t fault_seq;
+	uint64_t fault_seq_epoch;
 	struct ghci_allocation *quarantined;
 
 	/*
@@ -1070,6 +1090,7 @@ enum ghci_ticket_state ghci_cp_ticket(struct ghci_device *device, const struct g
 enum ghci_ticket_state ghci_cp_ticket_locked(struct ghci_device *device, const struct ghci_ticket *ticket);
 int ghci_cp_await_fence(struct ghci_device *device, uint64_t seq, unsigned milliseconds);
 void ghci_cp_ring_reset(struct ghci_device *device);
+void ghci_cp_fault_log_reset(struct ghci_device *device);
 int ghci_cp_fw_start(struct ghci_device *device);
 int ghci_cp_run(struct ghci_device *device);
 void ghci_cp_ctrl_write(struct ghci_device *device);

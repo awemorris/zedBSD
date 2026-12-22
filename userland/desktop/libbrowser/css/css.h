@@ -72,6 +72,9 @@ struct css_filter {
 /* The most box shadows a style keeps (the ones after are dropped). */
 #define CSS_SHADOWS 4
 
+/* Reserved currentcolor encoding (no real color has it, alpha being zero), resolved against the text color. */
+#define CSS_CURRENT_COLOR 0x00000001U
+
 /* The corners of border-radius, in the order its shorthand lists them. */
 #define CSS_TOP_LEFT 0
 #define CSS_TOP_RIGHT 1
@@ -1037,13 +1040,47 @@ struct css_grid_areas {
 	struct vm_string *cells[CSS_AREA_TRACKS * CSS_AREA_TRACKS];
 };
 
+/* The kinds of a generated content item. */
+enum css_content_item_kind {
+	CSS_CONTENT_ITEM_STRING,
+	CSS_CONTENT_ITEM_ATTR,
+	CSS_CONTENT_ITEM_COUNTER,
+	CSS_CONTENT_ITEM_COUNTERS,
+	CSS_CONTENT_ITEM_OPEN_QUOTE,
+	CSS_CONTENT_ITEM_CLOSE_QUOTE,
+	CSS_CONTENT_ITEM_NO_OPEN_QUOTE,
+	CSS_CONTENT_ITEM_NO_CLOSE_QUOTE,
+	CSS_CONTENT_ITEM_URL
+};
+
+/* The counter styles counter() and counters() draw with. */
+enum css_counter_style {
+	CSS_COUNTER_STYLE_DECIMAL,
+	CSS_COUNTER_STYLE_DECIMAL_LEADING_ZERO,
+	CSS_COUNTER_STYLE_LOWER_ROMAN,
+	CSS_COUNTER_STYLE_UPPER_ROMAN,
+	CSS_COUNTER_STYLE_LOWER_ALPHA,
+	CSS_COUNTER_STYLE_UPPER_ALPHA,
+	CSS_COUNTER_STYLE_LOWER_GREEK,
+	CSS_COUNTER_STYLE_DISC,
+	CSS_COUNTER_STYLE_CIRCLE,
+	CSS_COUNTER_STYLE_SQUARE,
+	CSS_COUNTER_STYLE_DISCLOSURE_OPEN,
+	CSS_COUNTER_STYLE_DISCLOSURE_CLOSED,
+	CSS_COUNTER_STYLE_NONE
+};
+
 /*
- * One item of generated content: a string, or the name of an attribute
- * whose value is shown (both atoms).
+ * One item of generated content (the atoms are interned): a string, the
+ * name of an attribute whose value is shown, a counter's name, or a URL.
  */
 struct css_content_item {
-	int is_attribute;
-	struct vm_string *text;
+	int kind;			/* CSS_CONTENT_ITEM_*. */
+	int counter_style;		/* CSS_COUNTER_STYLE_* (counter and counters). */
+	int is_alt;			/* 1: after the slash, the alternative text (not drawn). */
+	struct vm_string *text;		/* The string, attribute name, counter name or URL. */
+	struct vm_string *separator;	/* The separator of counters(), else NULL. */
+	struct vm_string *style_name;	/* The counter style as written; NULL for decimal or none written. */
 };
 
 /*
@@ -1052,7 +1089,7 @@ struct css_content_item {
  * in an arena that ends before the style does).
  */
 struct css_content {
-	const struct css_content_item *items;
+	struct css_content_item *items;
 	size_t count;
 };
 
@@ -1331,7 +1368,10 @@ struct css_style {
 	/* A gradient stop's color (currentcolor made the element's color) and opacity (neither inherited). */
 	uint32_t stop_color;
 	float stop_opacity;
-	/* text-shadow (inherited): the first text_shadow_count shadows in their declared order, the first drawn on top (the rest zeroed). */
+	/*
+	 * text-shadow (inherited): the first text_shadow_count shadows in their declared order, the first drawn on top (the rest
+	 * zeroed).  A color may be CSS_CURRENT_COLOR, which each user resolves against its own text's color.
+	 */
 	struct css_shadow text_shadows[CSS_SHADOWS];
 	int text_shadow_count;
 	/* The outline's width as used (0 for a style of none), and as the cascade gave it: what inherit passes on. */
@@ -1412,6 +1452,7 @@ struct css_style {
 
 	/* transform-origin (pixels or a percentage of the border box); a box with no children and no lines is scaled about it. */
 	struct css_length transform_origin[2];
+	float transform_origin_z;
 
 	/* Whether transform is anything but none (the box then contains its descendants out of the flow). */
 	int transform_set;
@@ -1705,6 +1746,7 @@ int css_try_order_serialize(int order, struct wb_units *out);
 const char *const *css_anchor_shorthand_longhands(const struct vm_string *name);
 int css_anchor_shorthand_part(struct vm_heap *heap, const struct vm_string *value, const char *longhand, struct wb_units *out, int *found);
 int css_filter_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
+int css_shadow_canonical(const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_anchor_canonical(struct vm_heap *heap, const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_position_visibility_serialize(int bits, struct wb_units *out);
 int css_position_area_regions(int packed, int cb_mode, int cb_direction, int self_mode, int self_direction, int *x0, int *x1, int *y0, int *y1);
@@ -1817,6 +1859,8 @@ const struct css_style *css_engine_kept_style(struct css_engine *engine, const s
 int css_style_makes_context(const struct css_style *style);
 /* Tells whether two styles of an element differ only in what is painted of its own box or in its transform (not in what any box is made of); root: the element is the document's root. */
 int css_style_paint_only(const struct css_style *kept, const struct css_style *style, int root);
+/* Gives a style another's fill and stroke and the properties that go with them (what an inline svg's picture is drawn of). */
+void css_style_svg_paint_take(struct css_style *style, const struct css_style *from);
 /* Tells whether two styles have the same transform (its functions, its origin and the individual transform properties). */
 int css_style_transform_same(const struct css_style *kept, const struct css_style *style);
 /* Sets the function told, in place of the changed one, of an element whose style came out different only in what is painted of its box (NULL: changed is told). */
@@ -1893,6 +1937,8 @@ void css_motions_forget_unshown(struct css_motions *motions, int (*shown)(void *
 int css_motions_animation_names(struct css_motions *motions, struct dom_element *element, const struct vm_string *const *names, int count);
 /* The progress (0 to 1) an element's animation (the index of its name) has by the clock; 0 when it has no effect now. */
 int css_motions_animation_progress(struct css_motions *motions, struct dom_element *element, int index, const struct css_animation *animation, float *progress);
+/* The time an element's animation (the index of its name) has run by the clock, in seconds; 0 when the element has no clock there. */
+int css_motions_animation_elapsed(const struct css_motions *motions, const struct dom_element *element, int index, double *elapsed);
 /* What an element's animation gives the style being computed: the channels (a bit each) it gives a value, and whether its values change over time. */
 void css_motions_animation_apply(struct css_motions *motions, const struct dom_element *element, int index, int mask, int moves);
 /* Mixes a channel's value in two styles into a style; ENOMEM leaves it as it was. */

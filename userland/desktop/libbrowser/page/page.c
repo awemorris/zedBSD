@@ -142,10 +142,17 @@ static void page_style_changed(void *context, struct dom_element *element);
 static void page_style_painted(void *context, struct dom_element *element);
 static int page_paint_patch_work(void *argument);
 static int page_paint_patch_walk(struct page *page, struct layout_tree *tree, int patch, struct page_paint_patch *walk);
-static size_t page_paint_marked(const struct dom_document *document);
+static size_t page_paint_marked(struct page *page);
 static int page_paint_anchored(const struct layout_tree *tree);
 static int page_paint_patch_box(struct page *page, struct layout_tree *tree, struct layout_box *box, const struct css_style *from);
 static int page_paint_patch_texts(struct layout_tree *tree, struct layout_box *box, const struct layout_box *element_box, const struct css_style *from, int depth);
+static struct layout_box *page_lines_of(const struct layout_box *box);
+static int page_paint_color_patchable(const struct layout_box *box, const struct layout_box *element_box, int depth);
+static void page_paint_patch_own_lines(struct layout_box *box);
+static const struct css_style *page_paint_contents_text(struct page *page, const struct layout_box *box);
+static const struct css_style *page_paint_contents_kept(struct page *page, const struct dom_node *node);
+static int page_paint_first_letter_above(const struct layout_box *box);
+static void page_paint_patch_fragments(const struct layout_box *box, uint32_t color);
 static int page_svg_picture_box(const struct layout_box *box);
 static void page_style_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after);
 static int page_tree_work(void *argument);
@@ -3279,6 +3286,22 @@ page_animation_tick(
 	return css_motions_mark(page->motions);
 }
 
+/* The time an element's @keyframes animation (the index of its name) has run by the page's clock; 0 when it has no clock there. */
+int
+page_animation_elapsed(
+	void *context,
+	struct dom_element *element,
+	int index,
+	double *elapsed)
+{
+	struct page *page;
+
+	page = context;
+	if (page->motions == NULL)
+		return 0;
+	return css_motions_animation_elapsed(page->motions, element, index, elapsed);
+}
+
 /*
  * Moves the sticky boxes of the layout for the page's scroll; reports
  * whether any moved (the display list is then built again).
@@ -4030,7 +4053,7 @@ page_paint_patch_work(
 	walk = argument;
 	page = walk->page;
 	tree = &page->previous_layout;
-	marked = page_paint_marked(page->document);
+	marked = page_paint_marked(page);
 
 	/* Each has one box, which can take its values; none takes a new transform in a tree an anchor places a box in (the anchor may be in what moves). */
 	error = page_paint_patch_walk(page, tree, 0, walk);
@@ -4050,19 +4073,25 @@ page_paint_patch_work(
 	return 0;
 }
 
-/* Counts a document's nodes marked as painted differently, going down the nodes that have the bit below them. */
+/*
+ * Counts a document's nodes marked as painted differently, going down the nodes that have the bit below them; not an
+ * element of display: contents with no shadow tree about it (page_paint_contents_kept), which has no box (the walk
+ * gives its text boxes its values).
+ */
 static size_t
 page_paint_marked(
-	const struct dom_document *document)
+	struct page *page)
 {
+	const struct dom_document *document;
 	const struct dom_node *node;
 	size_t count;
 
 	/* The nodes in tree order, below a node only when it has the bit below it. */
 	count = 0;
+	document = page->document;
 	node = &document->node;
 	for (;;) {
-		if ((node->change & DOM_CHANGED_PAINT) != 0U)
+		if ((node->change & DOM_CHANGED_PAINT) != 0U && page_paint_contents_kept(page, node) == NULL)
 			count++;
 
 		/* Below it, when something there is marked. */
@@ -4139,8 +4168,10 @@ page_paint_patch_walk(
 	struct layout_box *pending[LAYOUT_DEPTH_MAX + 1];
 	const struct css_style *from;
 	struct layout_box *box;
+	const struct layout_box *lines;
 	unsigned depth;
 	unsigned whole;
+	int recolored;
 	int below;
 	int error;
 
@@ -4161,6 +4192,8 @@ page_paint_patch_walk(
 				return EAGAIN;
 			if (!patch && page_svg_picture_box(box) && (!box->replaced || box->image == NULL || tree->image_lookup == NULL))
 				return EAGAIN;
+			if (!patch && box->style->paint_color != from->paint_color && !page_paint_color_patchable(box, box, 0))
+				return EAGAIN;
 			if (layout_box_transform_differs(box, from)) {
 				if (patch)
 					walk->moved++;
@@ -4171,6 +4204,23 @@ page_paint_patch_walk(
 				error = page_paint_patch_box(page, tree, box, from);
 				if (error != 0)
 					return error;
+			}
+		}
+		/* A text box of an element of display: contents marked as painted differently: the element's values. */
+		from = page_paint_contents_text(page, box);
+		if (from != NULL) {
+			if (!patch && (box->pseudo != 0 || !layout_box_paint_patchable(tree, box, from) || page_paint_first_letter_above(box)))
+				return EAGAIN;
+			lines = page_lines_of(box);
+			if (!patch && box->style->paint_color != from->paint_color && (lines == NULL || lines->fragmented))
+				return EAGAIN;
+			if (patch) {
+				recolored = box->style->paint_color != from->paint_color;
+				error = layout_box_patch_paint(tree, box, from);
+				if (error != 0)
+					return error;
+				if (recolored)
+					page_paint_patch_fragments(box, from->paint_color);
 			}
 		}
 		below = depth >= whole || box->node == NULL || (box->node->change & (DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)) != 0U;
@@ -4212,6 +4262,7 @@ page_paint_patch_box(
 	const struct img_bitmap *image;
 	struct img_bitmap was;
 	float density;
+	int recolored;
 	int error;
 
 	/*
@@ -4224,10 +4275,13 @@ page_paint_patch_box(
 			return error;
 	}
 
-	/* The box itself. */
+	/* The box itself, and the marker and the ellipses of its lines, which have its color. */
+	recolored = box->style->paint_color != from->paint_color;
 	error = layout_box_patch_paint(tree, box, from);
 	if (error != 0)
 		return error;
+	if (recolored)
+		page_paint_patch_own_lines(box);
 
 	/*
 	 * An inline svg's picture, drawn again of the styles and the markup of what is inside it (the table draws it again in
@@ -4269,6 +4323,7 @@ page_paint_patch_texts(
 	int depth)
 {
 	struct layout_box *child;
+	int recolored;
 	int error;
 
 	/* Each child: a text box of the element's text, or an anonymous block that holds some. */
@@ -4276,6 +4331,12 @@ page_paint_patch_texts(
 		return 0;
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->kind == LAYOUT_ANONYMOUS_BLOCK && child->node == NULL) {
+			/* Its style has the element's color (box_anonymous_style), and so the marker and the ellipses of its lines. */
+			if (child->style->paint_color != from->paint_color || child->style->color != from->color) {
+				child->own_style->color = from->color;
+				child->own_style->paint_color = from->paint_color;
+				page_paint_patch_own_lines(child);
+			}
 			error = page_paint_patch_texts(tree, child, element_box, from, depth + 1);
 			if (error != 0)
 				return error;
@@ -4285,13 +4346,185 @@ page_paint_patch_texts(
 			continue;
 		if (!layout_box_paint_same(child, element_box))
 			continue;
+		recolored = child->style->paint_color != from->paint_color;
 		error = layout_box_patch_paint(tree, child, from);
 		if (error != 0)
 			return error;
+		if (recolored)
+			page_paint_patch_fragments(child, from->paint_color);
 	}
 
 	/* Succeeded: the text boxes paint the new values. */
 	return 0;
+}
+
+/*
+ * Gives the block whose lines hold a text box's fragments: the nearest box above it with lines, through inline boxes
+ * alone; NULL when there is none.
+ */
+static struct layout_box *
+page_lines_of(
+	const struct layout_box *box)
+{
+	struct layout_box *up;
+
+	for (up = box->parent; up != NULL; up = up->parent) {
+		if (up->lines != NULL)
+			return up;
+		if (up->kind != LAYOUT_INLINE)
+			return NULL;
+	}
+	return NULL;
+}
+
+/*
+ * Tells whether the color an element's box paints its text with can change without a new layout: the lines record it
+ * in each fragment of the text (page_paint_patch_fragments gives them the new one), in the marker and the ellipses of
+ * the box's own lines and of the anonymous blocks in it, whose style has it (page_paint_patch_own_lines), but not when
+ * the box or such a block has a ::first-line style of its own, nor when the lines are a fragment's.  element_box is the
+ * element's box, of which box is the box or an anonymous block in it.
+ */
+static int
+page_paint_color_patchable(
+	const struct layout_box *box,
+	const struct layout_box *element_box,
+	int depth)
+{
+	const struct layout_box *child;
+	const struct layout_box *lines;
+
+	/* The box's own lines. */
+	if (box->first_line_style != NULL || box->fragmented)
+		return 0;
+
+	/* The lines its text is in, and the anonymous blocks in it. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->kind == LAYOUT_ANONYMOUS_BLOCK && child->node == NULL) {
+			if (depth >= LAYOUT_DEPTH_MAX || !page_paint_color_patchable(child, element_box, depth + 1))
+				return 0;
+			continue;
+		}
+		if (child->kind != LAYOUT_TEXT)
+			continue;
+		/* A text of the element's shadow root takes the host's style, but the walk that gives texts their color does not reach it. */
+		if (child->pseudo == 0 && child->node != NULL && child->node->parent != element_box->node)
+			return 0;
+		lines = page_lines_of(child);
+		if (lines != NULL && lines->fragmented)
+			return 0;
+	}
+	return 1;
+}
+
+/* Gives the marker of a block's first line and the ellipses of its lines the color the block paints with now (no ::first-line style of its own). */
+static void
+page_paint_patch_own_lines(
+	struct layout_box *box)
+{
+	struct layout_line *line;
+	size_t index;
+	size_t at;
+
+	for (index = 0; index < box->line_count; index++) {
+		line = &box->lines[index];
+		if (line->ellipsis != 0)
+			line->ellipsis_color = box->style->paint_color;
+		for (at = 0; index == 0 && at < line->fragment_count; at++) {
+			if (line->fragments[at].box == box)
+				line->fragments[at].color = box->style->paint_color;
+		}
+	}
+}
+
+/*
+ * Gives the kept style of an element when it is of display: contents (it has no box), and neither it nor an element
+ * above it has a shadow tree (the boxes of its text may be the shadow tree's, with the style of a slot), and it is in
+ * the document's own tree, not a shadow tree; NULL otherwise and for a node that is not an element.
+ */
+static const struct css_style *
+page_paint_contents_kept(
+	struct page *page,
+	const struct dom_node *node)
+{
+	const struct dom_node *up;
+	const struct css_style *kept;
+
+	if (node->type != DOM_ELEMENT)
+		return NULL;
+	kept = css_engine_kept_style(page->css, (const struct dom_element *)node);
+	if (kept == NULL || kept->display != CSS_DISPLAY_CONTENTS)
+		return NULL;
+	for (up = node; up->parent != NULL; up = up->parent) {
+		if (up->type == DOM_ELEMENT && ((const struct dom_element *)up)->shadow_root != NULL)
+			return NULL;
+	}
+
+	/* An element inside a shadow tree has no marks below its host, so the walk may not reach it. */
+	if (up != &page->document->node)
+		return NULL;
+	return kept;
+}
+
+/*
+ * Gives the kept style of the element a text box is of, when the element is of display: contents (page_paint_contents_kept)
+ * and is marked as painted differently; NULL otherwise.
+ */
+static const struct css_style *
+page_paint_contents_text(
+	struct page *page,
+	const struct layout_box *box)
+{
+	const struct dom_node *parent;
+
+	if (box->kind != LAYOUT_TEXT || box->node == NULL || box->node->type == DOM_ELEMENT)
+		return NULL;
+	parent = box->node->parent;
+	if (parent == NULL || (parent->change & DOM_CHANGED_PAINT) == 0U)
+		return NULL;
+	return page_paint_contents_kept(page, parent);
+}
+
+/* Tells whether a box is in a block that has a ::first-letter style: its first letter has a box of its own, with that style. */
+static int
+page_paint_first_letter_above(
+	const struct layout_box *box)
+{
+	int depth;
+
+	for (depth = 0; box != NULL; box = box->parent) {
+		if ((box->style->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_FIRST_LETTER)) != 0)
+			return 1;
+		if (++depth > LAYOUT_DEPTH_MAX)
+			return 1;
+	}
+	return 0;
+}
+
+/* Gives the fragments of a text box, in the lines that hold them, the color it paints with now. */
+static void
+page_paint_patch_fragments(
+	const struct layout_box *box,
+	uint32_t color)
+{
+	struct layout_box *lines;
+	struct layout_line *line;
+	size_t index;
+	size_t at;
+	uint32_t painted;
+
+	lines = page_lines_of(box);
+	if (lines == NULL)
+		return;
+	for (index = 0; index < lines->line_count; index++) {
+		line = &lines->lines[index];
+		painted = color;
+		if (index == 0 && lines->first_line_style != NULL && color == lines->style->paint_color)
+			painted = lines->first_line_style->paint_color;
+		for (at = 0; at < line->fragment_count; at++) {
+			if (line->fragments[at].box == box)
+				line->fragments[at].color = painted;
+		}
+	}
 }
 
 /* Tells the document's recorder what a change of an element's attribute or state restyles, by the engine's selectors. */

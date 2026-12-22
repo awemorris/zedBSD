@@ -292,6 +292,8 @@ static int computed_write_pair(const struct css_length *pair, struct wb_units *o
 static int computed_overflow_axis(int own, int other);
 /* The zoom the style being written was laid out in (lengths are reported without it); each thread's own, as above. */
 static PORTABLE_THREAD_LOCAL float computed_zoom = 1.0f;
+/* The element whose style is being written (its attributes fill attr() in content); NULL when no element is known.  Each thread's own. */
+static PORTABLE_THREAD_LOCAL const struct dom_element *computed_owner;
 
 static int computed_logical_property(const struct css_style *style, int property);
 static int computed_write_radius(const struct css_style *style, int index, struct wb_units *out);
@@ -793,10 +795,26 @@ static const char *const computed_justifies[] = {
 	"auto", "normal", "stretch", "start", "end", "center", "baseline", "space-between", "space-around", "space-evenly", "left", "right", "self-start", "self-end"
 };
 
+/* Tells whether count UTF-16 units are the ASCII text given (of that length). */
+static int
+computed_units_ascii(
+	const uint16_t *units,
+	size_t count,
+	const char *text)
+{
+	size_t index;
+
+	for (index = 0; index < count; index++) {
+		if (text[index] == '\0' || units[index] != (uint16_t)(unsigned char)text[index])
+			return 0;
+	}
+	return text[count] == '\0';
+}
+
 /*
- * Reads getComputedStyle's pseudo-element argument: 0 when it is none or ::before or ::after (they are not told
- * apart here), a view transition pseudo-element (CSS_PSEUDO_ELEMENT_VT_*) with its name (NULL for *), or -1 when
- * it does not parse as one.
+ * Reads getComputedStyle's pseudo-element argument: 0 when it is none or one not told apart here, ::before, ::after
+ * or ::first-line (CSS_PSEUDO_ELEMENT_*, also with one colon), a view transition pseudo-element
+ * (CSS_PSEUDO_ELEMENT_VT_*) with its name (NULL for *), or -1 when it does not parse as one.
  */
 static int
 computed_pseudo_of(
@@ -837,6 +855,9 @@ computed_pseudo_of(
 		if (index + 7U == length && units[index] == ':' && units[index + 1U] == 'b' && units[index + 2U] == 'e' &&
 		    units[index + 3U] == 'f' && units[index + 4U] == 'o' && units[index + 5U] == 'r' && units[index + 6U] == 'e')
 			return CSS_PSEUDO_ELEMENT_BEFORE;
+		if (index + 11U == length && units[index] == ':' &&
+		    computed_units_ascii(units + index + 1U, 10U, "first-line"))
+			return CSS_PSEUDO_ELEMENT_FIRST_LINE;
 		return units[index] == ':' ? 0 : -1;
 	}
 	index += 2U;
@@ -848,6 +869,8 @@ computed_pseudo_of(
 		return CSS_PSEUDO_ELEMENT_BEFORE;
 	if (strcmp(word, "after") == 0)
 		return CSS_PSEUDO_ELEMENT_AFTER;
+	if (strcmp(word, "first-line") == 0)
+		return CSS_PSEUDO_ELEMENT_FIRST_LINE;
 	if (strncmp(word, "view-transition", 15) != 0)
 		return 0;
 	pseudo = 0;
@@ -1068,6 +1091,27 @@ bind_computed_held(
 	if (error == ENOENT)
 		return 0;
 	return error;
+}
+
+/* The time the animation of a computed declaration's element (the index of its name) has run by the page's clock; 0 when it has none. */
+int
+bind_computed_animation_elapsed(
+	struct vm_realm *realm,
+	vm_value declaration,
+	int index,
+	double *elapsed)
+{
+	struct bind_window *window;
+	struct dom_element *element;
+
+	if (!bind_computed_element(declaration, &element) || element == NULL || computed_pseudo != 0)
+		return 0;
+	window = bind_window_of(realm);
+	if (element->node.document->view != NULL)
+		window = element->node.document->view;
+	if (window->host.animation_elapsed == NULL || window->detached)
+		return 0;
+	return window->host.animation_elapsed(window->host.context, element, index, elapsed);
 }
 
 /* Reports the resolved value of one of the table's properties as a string. */
@@ -2227,11 +2271,13 @@ computed_write(
 	    (computed_pseudo == CSS_PSEUDO_ELEMENT_BEFORE || computed_pseudo == CSS_PSEUDO_ELEMENT_AFTER) &&
 	    window->host.pseudo_box != NULL)
 		found = window->host.pseudo_box(window->host.context, &element->node, computed_pseudo, &box);
-	else if (layout_bound && window->host.node_box != NULL)
+	else if (layout_bound && computed_pseudo != CSS_PSEUDO_ELEMENT_FIRST_LINE && window->host.node_box != NULL)
 		found = window->host.node_box(window->host.context, &element->node, &box);
 
 	/* Serialize the ordinary resolved value before releasing its style copy. */
+	computed_owner = element;
 	error = computed_write_used(style, &box, found, property, out);
+	computed_owner = NULL;
 	free(style);
 	/* A failed property serialization cannot publish a complete value. */
 	if (error != 0)
@@ -2289,42 +2335,166 @@ computed_layout_bound(
 	return 0;
 }
 
-/* Writes the computed content: normal for an element, none for a pseudo-element without any, else its strings (quoted) and attr() items. */
+/* Writes a string's characters as the inside of a double-quoted string: a control character as its code point, a quote or backslash escaped. */
+static int
+computed_write_string_body(
+	const struct vm_string *part,
+	struct wb_units *out)
+{
+	size_t unit;
+	uint32_t code;
+	char escape[8];
+	int error;
+
+	error = 0;
+	for (unit = 0; error == 0 && part != NULL && unit < part->length; unit++) {
+		code = vm_string_at(part, unit);
+
+		/* A control character is escaped as its code point, a quote or backslash with a backslash. */
+		if (code < 0x20 || code == 0x7f) {
+			snprintf(escape, sizeof(escape), "\\%x ", (unsigned)code);
+			error = computed_ascii(escape, out);
+			continue;
+		}
+		if (code == '"' || code == '\\')
+			error = wb_units_append_code_point(out, '\\');
+		if (error == 0)
+			error = wb_units_append_code_point(out, code);
+	}
+	return error;
+}
+
+/* Writes a counter() or counters() item as it computes: the style only when it is not decimal. */
+static int
+computed_write_counter(
+	const struct css_content_item *item,
+	struct wb_units *out)
+{
+	int error;
+
+	error = computed_ascii(item->kind == CSS_CONTENT_ITEM_COUNTERS ? "counters(" : "counter(", out);
+	if (error == 0)
+		error = vm_string_append_units(item->text, out);
+	if (error == 0 && item->kind == CSS_CONTENT_ITEM_COUNTERS) {
+		error = computed_ascii(", \"", out);
+		if (error == 0)
+			error = computed_write_string_body(item->separator, out);
+		if (error == 0)
+			error = computed_ascii("\"", out);
+	}
+	if (error == 0 && item->style_name != NULL) {
+		error = computed_ascii(", ", out);
+		if (error == 0)
+			error = vm_string_append_units(item->style_name, out);
+	}
+	if (error == 0)
+		error = computed_ascii(")", out);
+	return error;
+}
+
+/*
+ * Writes the computed content: normal for an element, none for a pseudo-element without any, else its items in order.  The strings
+ * and the values of the attr() items (the element's; a missing attribute adds nothing) that follow each other make one quoted
+ * string; the other items follow separated by spaces, and the alternative text after " /".  With no element known, each attr()
+ * item is written as it was given.
+ */
 static int
 computed_write_content(
 	const struct css_style *style,
 	struct wb_units *out)
 {
+	const struct css_content_item *item;
+	const struct dom_attribute *attribute;
+	const struct vm_string *part;
 	size_t index;
-	size_t unit;
+	int in_string;
+	int in_alt;
+	int written;
 	int error;
 
 	if (style->content == NULL || style->content->count == 0)
 		return computed_ascii(computed_pseudo == CSS_PSEUDO_ELEMENT_BEFORE || computed_pseudo == CSS_PSEUDO_ELEMENT_AFTER ? "none" : "normal", out);
 	error = 0;
+	in_string = 0;
+	in_alt = 0;
+	written = 0;
 	for (index = 0; error == 0 && index < style->content->count; index++) {
-		if (index != 0)
+		item = &style->content->items[index];
+
+		/* The alternative text starts after a slash. */
+		if (item->is_alt && !in_alt) {
+			in_alt = 1;
+			if (in_string)
+				error = computed_ascii("\"", out);
+			in_string = 0;
+			if (error == 0)
+				error = computed_ascii(written ? " /" : "/", out);
+			if (error != 0)
+				break;
+			written = 1;
+		}
+
+		/* A string, or an attribute's value, joins the string before it. */
+		if (item->kind == CSS_CONTENT_ITEM_STRING || (item->kind == CSS_CONTENT_ITEM_ATTR && computed_owner != NULL)) {
+			part = item->text;
+			if (item->kind == CSS_CONTENT_ITEM_ATTR) {
+				attribute = dom_element_find_attribute(computed_owner, DOM_NS_NONE, item->text);
+				part = attribute != NULL ? attribute->value : NULL;
+			}
+			if (!in_string) {
+				if (written)
+					error = computed_ascii(" ", out);
+				if (error == 0)
+					error = computed_ascii("\"", out);
+				in_string = 1;
+				written = 1;
+			}
+			if (error == 0)
+				error = computed_write_string_body(part, out);
+			continue;
+		}
+
+		/* Another item stands alone. */
+		if (in_string)
+			error = computed_ascii("\"", out);
+		in_string = 0;
+		if (error == 0 && written)
 			error = computed_ascii(" ", out);
 		if (error != 0)
 			break;
-		if (style->content->items[index].is_attribute) {
+		written = 1;
+		switch (item->kind) {
+		case CSS_CONTENT_ITEM_ATTR:
+			/* No element: the item as it was given. */
 			error = computed_ascii("attr(", out);
-			for (unit = 0; error == 0 && unit < style->content->items[index].text->length; unit++)
-				error = wb_units_append_code_point(out, vm_string_at(style->content->items[index].text, unit));
+			if (error == 0)
+				error = vm_string_append_units(item->text, out);
 			if (error == 0)
 				error = computed_ascii(")", out);
-			continue;
+			break;
+		case CSS_CONTENT_ITEM_COUNTER:
+		case CSS_CONTENT_ITEM_COUNTERS:
+			error = computed_write_counter(item, out);
+			break;
+		case CSS_CONTENT_ITEM_OPEN_QUOTE:
+			error = computed_ascii("open-quote", out);
+			break;
+		case CSS_CONTENT_ITEM_CLOSE_QUOTE:
+			error = computed_ascii("close-quote", out);
+			break;
+		case CSS_CONTENT_ITEM_NO_OPEN_QUOTE:
+			error = computed_ascii("no-open-quote", out);
+			break;
+		case CSS_CONTENT_ITEM_NO_CLOSE_QUOTE:
+			error = computed_ascii("no-close-quote", out);
+			break;
+		default:
+			error = computed_write_url(item->text, out);
+			break;
 		}
-		error = computed_ascii("\"", out);
-		for (unit = 0; error == 0 && unit < style->content->items[index].text->length; unit++) {
-			if (vm_string_at(style->content->items[index].text, unit) == '"' || vm_string_at(style->content->items[index].text, unit) == '\\')
-				error = wb_units_append_code_point(out, '\\');
-			if (error == 0)
-				error = wb_units_append_code_point(out, vm_string_at(style->content->items[index].text, unit));
-		}
-		if (error == 0)
-			error = computed_ascii("\"", out);
 	}
+	if (error == 0 && in_string)
+		error = computed_ascii("\"", out);
 	return error;
 }
 
@@ -2717,6 +2887,22 @@ computed_write_pair(
 	return error;
 }
 
+/* Writes the depth of transform-origin after its x and y, when it is not zero. */
+static int
+computed_write_origin_depth(
+	const struct css_style *style,
+	struct wb_units *out)
+{
+	int error;
+
+	if (style->transform_origin_z == 0.0f)
+		return 0;
+	error = computed_ascii(" ", out);
+	if (error != 0)
+		return error;
+	return computed_pixels(style->transform_origin_z, out);
+}
+
 /*
  * Writes transform-origin in pixels, its percentages taken of the border box (an inline box's reference box is empty, as in other
  * browsers); an element with no box has its computed value.
@@ -2734,8 +2920,10 @@ computed_write_origin(
 	int axis;
 	int error;
 
-	if (!found || style->display == CSS_DISPLAY_NONE)
-		return computed_write_pair(style->transform_origin, out);
+	if (!found || style->display == CSS_DISPLAY_NONE) {
+		error = computed_write_pair(style->transform_origin, out);
+		return error != 0 ? error : computed_write_origin_depth(style, out);
+	}
 	error = 0;
 	for (axis = 0; error == 0 && axis < 2; axis++) {
 		origin = &style->transform_origin[axis];
@@ -2748,7 +2936,7 @@ computed_write_origin(
 		if (error == 0)
 			error = computed_pixels(value, out);
 	}
-	return error;
+	return error != 0 ? error : computed_write_origin_depth(style, out);
 }
 
 /* Writes the six numbers of a matrix as matrix(a, b, c, d, e, f), its translation in the unzoomed pixels (the leading text is up to the caller). */
@@ -5793,7 +5981,7 @@ computed_filter_list(
 	return error;
 }
 
-/* Serializes the text shadows in their declared order, each as its color and its offsets and blur in pixels, or none. */
+/* Serializes the text shadows in their declared order, each as its color (currentcolor the color) and its offsets and blur in pixels, or none. */
 static int
 computed_text_shadow(
 	const struct css_style *style,
@@ -5814,7 +6002,7 @@ computed_text_shadow(
 		if (index != 0)
 			error = computed_ascii(", ", out);
 		if (error == 0)
-			error = computed_color(shadow->color, out);
+			error = computed_color(shadow->color == CSS_CURRENT_COLOR ? style->color : shadow->color, out);
 		if (error == 0)
 			error = computed_ascii(" ", out);
 		if (error == 0)

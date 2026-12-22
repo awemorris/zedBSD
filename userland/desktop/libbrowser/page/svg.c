@@ -371,6 +371,7 @@ static int svg_draw_foreign_block(struct svg_canvas *canvas, const struct svg_ma
 static uint64_t svg_hash_bytes(uint64_t hash, const void *data, size_t length);
 static uint64_t svg_hash_block(uint64_t hash, const struct css_style *block);
 static int svg_digest_walk(struct svg_run *run, struct dom_node *first, const struct css_style *parent, struct css_style *scratch, uint64_t *hash, int depth);
+static int svg_digest_use(struct svg_run *run, const struct dom_element *use, const struct css_style *style, struct css_style *scratch, uint64_t *hash, int depth);
 static uint64_t svg_hash_string(uint64_t hash, const struct vm_string *string);
 static uint64_t svg_hash_markup(uint64_t hash, const struct dom_node *node, int depth);
 static int svg_value_references(const struct vm_string *value, int reference);
@@ -4686,13 +4687,77 @@ svg_digest_walk(
 					continue;
 				*hash = svg_hash_block(*hash, block);
 			}
+			free(copy);
 			continue;
 		}
+
+		/* A use: the copy it draws of the element it names, styled from the use's style. */
+		if (svg_name_is((struct dom_element *)child, "use") && kept != NULL && svg_digest_use(run, (struct dom_element *)child, kept, scratch, hash, depth))
+			found = 1;
 
 		/* Any other element: what is below it. */
 		if (svg_digest_walk(run, child->first_child, kept, scratch, hash, depth + 1))
 			found = 1;
+		free(copy);
 	}
+	return found;
+}
+
+/*
+ * Folds into the hash the styles of the copy a <use> draws of the element it
+ * names (svg_draw_use): they inherit from the use's style, which the
+ * element's own styles do not follow.  Tells whether any was folded.
+ */
+static int
+svg_digest_use(
+	struct svg_run *run,
+	const struct dom_element *use,
+	const struct css_style *style,
+	struct css_style *scratch,
+	uint64_t *hash,
+	int depth)
+{
+	struct wb_buffer buffer;
+	const struct dom_element *target;
+	const struct dom_node *top;
+	const struct css_style *block;
+	const struct css_style *kept;
+	struct css_style *copy;
+	const char *text;
+	int found;
+
+	/* The target by its id, under the outermost element, as svg_draw_use finds it. */
+	wb_buffer_init(&buffer);
+	text = svg_href(use, &buffer);
+	if (text == NULL || text[0] != '#' || depth > SVG_DEPTH) {
+		wb_buffer_release(&buffer);
+		return 0;
+	}
+	top = &use->node;
+	while (top->parent != NULL && top->parent->type == DOM_ELEMENT)
+		top = top->parent;
+	target = svg_find_id(top, text + 1, 0);
+	wb_buffer_release(&buffer);
+	if (target == NULL || target == use || target->ns != DOM_NS_SVG)
+		return 0;
+	if (run->use_count >= SVG_USE_DEPTH || svg_use_circular(run, use, target))
+		return 0;
+
+	/* The target's copy and what is below it. */
+	run->uses[run->use_count] = use;
+	run->targets[run->use_count] = target;
+	run->use_count++;
+	found = 0;
+	copy = NULL;
+	block = svg_css_of(run, target, style, &copy, &kept);
+	if (block != NULL) {
+		*hash = svg_hash_paint(*hash, block);
+		found = 1;
+	}
+	if (kept != NULL && svg_digest_walk(run, target->node.first_child, kept, scratch, hash, depth + 1))
+		found = 1;
+	free(copy);
+	run->use_count--;
 	return found;
 }
 

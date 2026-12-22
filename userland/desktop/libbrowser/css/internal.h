@@ -16,9 +16,6 @@
 
 #include "css/css.h"
 
-/* Reserved currentcolor encoding, resolved by the cascade against the text color. */
-#define CSS_CURRENT_COLOR 0x00000001U
-
 /* How many families a declared font-family keeps. */
 #define CSS_DECLARED_FAMILIES CSS_FAMILIES_MAX
 
@@ -26,7 +23,7 @@
 #define CSS_CALC_ARGUMENTS 3
 
 /* The most items a content value keeps. */
-#define VALUES_CONTENT_ITEMS	8
+#define VALUES_CONTENT_ITEMS	16
 
 /*
  * The property of a custom property's declaration (--name: tokens): its
@@ -375,6 +372,7 @@ enum css_property {
 	CSS_PROP_TRANSFORM_LIST,
 	CSS_PROP_TRANSFORM_ORIGIN_X,
 	CSS_PROP_TRANSFORM_ORIGIN_Y,
+	CSS_PROP_TRANSFORM_ORIGIN_Z,
 	CSS_PROP_ASPECT_RATIO,
 	CSS_PROP_ASPECT_AUTO,
 	CSS_PROP_OBJECT_FIT,
@@ -606,6 +604,10 @@ struct css_value_layers;
  * A declared value, as parsed: a keyword, a length, a number, a color or
  * font families.  A length whose unit is CSS_DUNIT_CALC is the
  * calculation calc points at (in the arena the value was parsed into).
+ * Every pointer is in the parse's arena or an atom.  A declaration holds
+ * one of these for each longhand, so it is kept small: the pointers
+ * only one kind of value uses share one slot, which is read only after
+ * the kind is checked.
  */
 struct css_value {
 	int kind;
@@ -613,32 +615,41 @@ struct css_value {
 	float number;
 	int unit;
 	uint32_t color;
-	struct vm_string *families[CSS_DECLARED_FAMILIES];
 	int family_count;
-	struct vm_string *url;
+	/* The families in order (family_count of them). */
+	struct vm_string *const *families;
 	const struct css_calc *calc;
-	const struct css_content *content;
-	const struct css_shadow_list *shadows;
-	const struct css_filter_list *filters;
-	const struct css_transform_list *transforms;
-	const struct css_declared_inset *inset;
-	const struct css_declared_shape *shape;
-	const struct css_track_list *tracks;
-	/* A grid line's name (an atom; NULL for none), and grid-template-areas' cells (none when NULL). */
+	/* A name (an atom): a grid line's (NULL for none), or the one a property's keyword form carries. */
 	struct vm_string *ident;
-	const struct css_grid_areas *areas;
-	/* A sum with anchor functions, and the names of anchor-name or anchor-scope (in the parse's arena). */
-	const struct css_anchor_expr *anchor;
-	const struct css_anchor_names *anchor_names;
-	/* A background image that is a gradient (in the parse's arena). */
-	const struct css_gradient *gradient;
-	/*
-	 * position-try-fallbacks' entries, or the entries of a list of a
-	 * multiple background (kind CSS_VALUE_LAYERS; the sheet's relative URLs
-	 * are resolved in place); in the parse's arena.
-	 */
+	/* The kind's own part, as the kind says. */
 	union {
+		/* CSS_VALUE_URL. */
+		struct vm_string *url;
+		/* CSS_VALUE_GRADIENT: a background image that is a gradient. */
+		const struct css_gradient *gradient;
+		/* CSS_VALUE_CONTENT. */
+		const struct css_content *content;
+		/* CSS_VALUE_SHADOWS. */
+		const struct css_shadow_list *shadows;
+		/* CSS_VALUE_FILTERS. */
+		const struct css_filter_list *filters;
+		/* CSS_VALUE_TRANSFORMS. */
+		const struct css_transform_list *transforms;
+		/* CSS_VALUE_INSET. */
+		const struct css_declared_inset *inset;
+		/* CSS_VALUE_SHAPE. */
+		const struct css_declared_shape *shape;
+		/* CSS_VALUE_TRACKS. */
+		const struct css_track_list *tracks;
+		/* CSS_VALUE_AREAS: grid-template-areas' cells (none when NULL). */
+		const struct css_grid_areas *areas;
+		/* CSS_VALUE_ANCHOR: a sum with anchor functions. */
+		const struct css_anchor_expr *anchor;
+		/* CSS_VALUE_ANCHOR_NAMES: the names of anchor-name or anchor-scope. */
+		const struct css_anchor_names *anchor_names;
+		/* CSS_VALUE_TRY: position-try-fallbacks' entries. */
 		const struct css_try_list *try_list;
+		/* CSS_VALUE_LAYERS: the entries of a multiple background (the sheet's relative URLs are resolved in place). */
 		struct css_value_layers *layers;
 	};
 };
@@ -1065,18 +1076,18 @@ struct css_sheet {
 	int origin;
 	/*
 	 * The identifiers of the sheet that may name a data-*, aria-*, role or
-	 * tabindex attribute (in an attribute selector or attr()), as the
-	 * tokens have them (in the arena): a change to such an attribute that
+	 * tabindex attribute (in an attribute selector or attr()), copies of
+	 * the tokens (in the arena): a change to such an attribute that
 	 * none of the page's sheets names cannot change a style.
 	 */
-	const struct css_token **data_names;
+	struct css_token *data_names;
 	size_t data_name_count;
 	/*
 	 * The identifiers of the sheet that name an attribute in attr() (whatever the attribute is),
-	 * as the tokens have them (in the arena): a change to such an attribute can change the text
+	 * copies of the tokens (in the arena): a change to such an attribute can change the text
 	 * of generated content.
 	 */
-	const struct css_token **attr_names;
+	struct css_token *attr_names;
 	size_t attr_name_count;
 	/*
 	 * What the sheet's selectors look at (CASCADE_FEATURE_*, the user agent's
@@ -1107,6 +1118,7 @@ extern const char css_user_agent_sheet[];
 /* The tokenizer (tokenizer.c). */
 int css_tokenize(struct wb_arena *arena, const uint16_t *units, size_t length, struct css_token **tokens, size_t *count);
 int css_tokenize_stop(struct wb_arena *arena, const uint16_t *units, size_t length, int (*stop)(void *context), void *stop_context, struct css_token **tokens, size_t *count);
+int css_tokenize_loose(struct wb_arena *arena, const uint16_t *units, size_t length, int (*stop)(void *context), void *stop_context, struct css_token **tokens, size_t *count);
 
 /* The parser (parser.c). */
 int css_parse_sheet(struct vm_heap *heap, const uint16_t *units, size_t length, int origin, struct css_sheet *sheet);

@@ -1528,6 +1528,7 @@ ring_place(
 	uint32_t bind[GHCI_DW_BIND_SESSION];
 	uint32_t barrier[GHCI_DW_BARRIER];
 	unsigned long irq;
+	uint64_t written;
 	uint32_t start;
 	uint32_t need;
 	int walker;
@@ -1574,6 +1575,7 @@ ring_place(
 
 	/* The session, the head barrier, the packets, the tail barrier and the fence. */
 	start = gpu->ring.wptr;
+	written = gpu->ring.written;
 	fenced = 0;
 	if (walker) {
 		(void)ghci_cmd_bind_session(bind, vm->session);
@@ -1602,7 +1604,7 @@ ring_place(
 	}
 
 	/* A part placed without its fence: a ticket past every fence placed, which the reset that throws it away ends. */
-	if (gpu->ring.wptr != start)
+	if (gpu->ring.written != written)
 		*placed = 1;
 	if (*placed && !fenced) {
 		irq = spin_lock_irqsave(&gpu->irq_lock);

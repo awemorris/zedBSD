@@ -1,0 +1,962 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The interfaces the global object holds without a page having used them.
+ *
+ * bind/surface.inc (written by tools/gen-surface.py from the tables of the
+ * observed names and of what this browser does with them) lists the
+ * interfaces, namespaces and aliases by a surface number, and every name of
+ * the global object in the order a page sees them.  The window puts a value
+ * made later (VM_VALUE_LAZY_TAG) in the global object's property of each name
+ * at the time it is installed and orders the global object's names as the
+ * table does; the realm's maker (surface_lazy_make) makes the interface object
+ * and its prototype the first time the name is read, and the engine stores
+ * them in the same property, so the property looks like any other from then on
+ * (and from the start: its descriptor, its place in the order and its
+ * enumeration are the ones of an ordinary property).
+ *
+ * The maker runs no script of a page and never reads or writes the global
+ * object: what an interface's prototype and interface object inherit from is
+ * taken from the window's own arrays, which the window filled before any page
+ * script ran.  A page that deletes or replaces a name therefore changes
+ * nothing the other interfaces and the wrapped objects inherit from.
+ */
+
+#include "bind/internal.h"
+#include "bind/surface.h"
+
+#include <errno.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "bind/surface.inc"
+
+/* What the first lazy number of the table is: the realm's own built-ins take the numbers below it. */
+#define SURFACE_LAZY_BASE JS_BUILTIN_LAZY_COUNT
+
+/* How many entries the window's parents array holds: the constructors and the prototypes of the globals, then the constructors of the window's interfaces. */
+#define SURFACE_PARENT_COUNT (2 * SURFACE_GLOBAL_COUNT + BIND_INTERFACES)
+
+/* The attributes of a new name of the global object: a function's, as the interfaces' are (writable and configurable, not enumerable). */
+#define SURFACE_GLOBAL_ATTRIBUTES (VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE)
+
+static int surface_lazy_make(struct vm_realm *realm, uint32_t number, vm_value *value);
+static int surface_stub(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int surface_make(struct bind_window *window, uint32_t number, struct vm_object **object);
+static int surface_make_interface(struct bind_window *window, const struct surface_interface *entry, struct vm_object **object);
+static int surface_make_namespace(struct bind_window *window, const struct surface_interface *entry, struct vm_object **object);
+static int surface_make_alias(struct bind_window *window, const struct surface_interface *entry, struct vm_object **object);
+static int surface_parents_of(struct bind_window *window, const struct surface_interface *entry, struct vm_object **prototype, struct vm_object **constructor);
+static int surface_define_members(struct vm_realm *realm, struct vm_object *target, const struct surface_interface *entry, int statics);
+static int surface_define_member(struct vm_realm *realm, struct vm_object *target, const struct surface_interface *entry, const struct surface_member *member);
+static int surface_define_operation(struct vm_realm *realm, struct vm_object *target, const struct surface_interface *entry, const struct surface_member *member);
+static int surface_define_attribute(struct vm_realm *realm, struct vm_object *target, const struct surface_member *member);
+static int surface_define_tag(struct vm_realm *realm, struct vm_object *object, const char *name);
+static int surface_member_is_static(const struct surface_member *member);
+static int surface_has_member(const struct surface_interface *entry, const char *name);
+static int surface_global_value(struct vm_realm *realm, const char *name, struct vm_object **object);
+static int surface_copy_parents(struct bind_window *window, struct vm_function *const *constructors);
+static int surface_make_eager(struct bind_window *window);
+static int surface_order_install(struct bind_window *window);
+
+/*
+ * Puts the names the table holds on the window's global object and gives its
+ * names the observed order.
+ *
+ * Each name that is made later gets a value made later (the realm's maker is
+ * this file's), each name the window makes at once is only moved.  The
+ * parents the table names are copied before any script of a page ran.  This
+ * is called once, at the end of the window's installation, after the prelude;
+ * a page's own globals come after the ordered ones.  It returns 0, or ENOMEM
+ * (the window is then destroyed by the caller, whose release frees what was
+ * made).
+ */
+int
+bind_surface_install(
+	struct bind_window *window,
+	struct vm_function *const *constructors)
+{
+	struct vm_realm *realm;
+	int error;
+
+	/* The script groups' names are the loader's, which no member of the table uses yet. */
+	UNUSED_PARAMETER(surface_group_names);
+
+	/* Makes the arrays the window keeps of the table. */
+	realm = window->realm;
+	window->surface_objects = calloc(SURFACE_INTERFACE_COUNT, sizeof(*window->surface_objects));
+	if (window->surface_objects == NULL)
+		return ENOMEM;
+	window->surface_parents = calloc(SURFACE_PARENT_COUNT, sizeof(*window->surface_parents));
+	if (window->surface_parents == NULL)
+		return ENOMEM;
+
+	/* Copies what the table's parents name, before a page can change it. */
+	error = surface_copy_parents(window, constructors);
+	if (error != 0)
+		return error;
+
+	/* The global object makes what it holds by this file's maker, which passes the realm's own numbers on. */
+	realm->lazy_make = surface_lazy_make;
+	realm->global->flags |= VM_OBJECT_LAZY_SLOTS;
+
+	/* Makes the names that are made at once (those of interfaces whose objects the window makes). */
+	error = surface_make_eager(window);
+	if (error != 0)
+		return error;
+
+	/* Gives the global object its names in the observed order, the made-later ones as values made later. */
+	error = surface_order_install(window);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the global object has the table's names. */
+	return 0;
+}
+
+/*
+ * Gives the interface object of a surface number, making it and its parents
+ * when it is not made yet.
+ *
+ * Nothing runs a script, and nothing is added to or taken from the global
+ * object.  It returns 0, EINVAL (the number is out of range, or the table
+ * names a parent that is not there) or ENOMEM.
+ */
+int
+bind_surface_object(
+	struct bind_window *window,
+	uint32_t number,
+	struct vm_object **object)
+{
+	struct vm_object *made;
+	int error;
+
+	/* Refuses a number the table does not have. */
+	if (number >= (uint32_t)SURFACE_INTERFACE_COUNT)
+		return EINVAL;
+	if (window->surface_objects == NULL)
+		return EINVAL;
+
+	/* An object made before is the one every use gets. */
+	if (window->surface_objects[number] != NULL) {
+		*object = window->surface_objects[number];
+		return 0;
+	}
+
+	/* Makes it. */
+	made = NULL;
+	error = surface_make(window, number, &made);
+	if (error != 0)
+		return error;
+
+	/* Keeps it, so that every later use finds it again whatever the page does with the global object's name. */
+	window->surface_objects[number] = made;
+	*object = made;
+
+	/* Succeeded: the object is made. */
+	return 0;
+}
+
+/*
+ * Gives the prototype of the interface of a surface number, making the
+ * interface when it is not made yet.
+ *
+ * A namespace has no prototype (EINVAL).  It returns 0, EINVAL or ENOMEM.
+ */
+int
+bind_surface_prototype(
+	struct bind_window *window,
+	uint32_t number,
+	struct vm_object **prototype)
+{
+	struct vm_object *constructor;
+	struct vm_property property;
+	vm_value key;
+	int found;
+	int error;
+
+	/* Makes the interface object. */
+	constructor = NULL;
+	error = bind_surface_object(window, number, &constructor);
+	if (error != 0)
+		return error;
+
+	/* A namespace object is no constructor. */
+	if (surface_interfaces[number].type == SURFACE_NAMESPACE)
+		return EINVAL;
+
+	/* Reads the interface object's prototype, which no script can change (it is neither writable nor configurable). */
+	key = vm_common_key_get(window->realm->heap, VM_COMMON_KEY_PROTOTYPE);
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
+	found = vm_object_get_own_ordinary(constructor, key, &property);
+	if (found <= 0)
+		return EINVAL;
+	if (!vm_value_is_object(*property.value))
+		return EINVAL;
+	*prototype = (struct vm_object *)vm_value_as_cell(*property.value);
+
+	/* Succeeded: the prototype is the interface's. */
+	return 0;
+}
+
+/*
+ * Marks what the window keeps of the table's objects.
+ *
+ * The slots are visited, not marked by value, so that a collector that moves
+ * cells finds them at their new addresses.
+ */
+void
+bind_surface_trace(
+	struct vm_heap *heap,
+	struct bind_window *window)
+{
+	size_t index;
+
+	/* The interface objects made so far. */
+	if (window->surface_objects != NULL) {
+		for (index = 0; index < (size_t)SURFACE_INTERFACE_COUNT; index++)
+			VM_HEAP_VISIT_FIELD(heap, window->surface_objects[index]);
+	}
+
+	/* The parents copied when the window was installed. */
+	if (window->surface_parents != NULL) {
+		for (index = 0; index < (size_t)SURFACE_PARENT_COUNT; index++)
+			VM_HEAP_VISIT_FIELD(heap, window->surface_parents[index]);
+	}
+}
+
+/*
+ * Frees what the window keeps of the table.  The realm keeps its maker, which
+ * still makes the language's own built-ins and gives undefined for a name of
+ * the table once the arrays are gone.
+ *
+ * The objects belong to the collector and are not touched.
+ */
+void
+bind_surface_release(
+	struct bind_window *window)
+{
+	/* The arrays. */
+	free(window->surface_objects);
+	window->surface_objects = NULL;
+	free(window->surface_parents);
+	window->surface_parents = NULL;
+}
+
+/*
+ * The realm's maker: the numbers below the table's are the language's own
+ * built-ins', which their maker makes; the others are the table's.
+ */
+static int
+surface_lazy_make(
+	struct vm_realm *realm,
+	uint32_t number,
+	vm_value *value)
+{
+	struct bind_window *window;
+	struct vm_object *object;
+	int error;
+
+	/* The language's own built-ins. */
+	if (number < SURFACE_LAZY_BASE) {
+		error = js_builtin_lazy_make(realm, number, value);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the built-in is made. */
+		return 0;
+	}
+
+	/* A realm whose window is gone, or has let its table go, makes nothing. */
+	window = bind_window_of(realm);
+	if (window == NULL || window->surface_objects == NULL) {
+		*value = VM_VALUE_UNDEFINED;
+		return 0;
+	}
+
+	/* The interface object of the number. */
+	object = NULL;
+	error = bind_surface_object(window, number - SURFACE_LAZY_BASE, &object);
+	if (error != 0)
+		return error;
+	*value = vm_value_cell(object);
+
+	/* Succeeded: the name's object is made. */
+	return 0;
+}
+
+/* The one function every stub member is: it throws, as a member of an interface does when no object of the interface is its receiver. */
+static int
+surface_stub(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int error;
+
+	UNUSED_PARAMETER(this_value);
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The error browsers throw for a receiver that is not of the interface. */
+	*result = VM_VALUE_UNDEFINED;
+	error = bind_throw_illegal(realm);
+
+	/* Reports the throw. */
+	return error;
+}
+
+/* Makes the object of a surface number: an interface object, a namespace object, or the object an alias names. */
+static int
+surface_make(
+	struct bind_window *window,
+	uint32_t number,
+	struct vm_object **object)
+{
+	const struct surface_interface *entry;
+	int error;
+
+	/* Which kind of name it is. */
+	entry = &surface_interfaces[number];
+	switch (entry->type) {
+	case SURFACE_INTERFACE:
+		error = surface_make_interface(window, entry, object);
+		break;
+	case SURFACE_NAMESPACE:
+		error = surface_make_namespace(window, entry, object);
+		break;
+	case SURFACE_ALIAS:
+		error = surface_make_alias(window, entry, object);
+		break;
+	default:
+		error = EINVAL;
+		break;
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the object is made. */
+	return 0;
+}
+
+/* Makes an interface: its prototype with its members, its interface object (the constructor) with its own members, and the parents' links. */
+static int
+surface_make_interface(
+	struct bind_window *window,
+	const struct surface_interface *entry,
+	struct vm_object **object)
+{
+	struct vm_realm *realm;
+	struct vm_object *parent_prototype;
+	struct vm_object *parent_constructor;
+	struct vm_object *prototype;
+	struct vm_function *constructor;
+	vm_native construct;
+	int error;
+
+	/* Refuses what this file cannot make yet: objects of the interface that exist already, an event, a script's implementation. */
+	if (entry->instances == SURFACE_INSTANCES_EXISTING)
+		return EINVAL;
+	if (entry->construct == SURFACE_CONSTRUCT_ILLEGAL)
+		construct = bind_illegal_constructor;
+	else if (entry->construct == SURFACE_CONSTRUCT_NATIVE)
+		construct = entry->construct_native;
+	else
+		return EINVAL;
+	if (construct == NULL)
+		return EINVAL;
+
+	/* What the prototype and the interface object inherit from. */
+	parent_prototype = NULL;
+	parent_constructor = NULL;
+	error = surface_parents_of(window, entry, &parent_prototype, &parent_constructor);
+	if (error != 0)
+		return error;
+
+	/* The prototype. */
+	realm = window->realm;
+	prototype = vm_object_create(realm->heap, parent_prototype);
+	if (prototype == NULL)
+		return ENOMEM;
+
+	/* The interface object: calling it and new throw like a constructor that is refused does, unless the table gives a constructor. */
+	error = js_builtin_function(realm, entry->name, entry->length, bind_illegal_constructor, construct, &constructor);
+	if (error != 0)
+		return error;
+
+	/* Its prototype property, which no script can change. */
+	error = js_builtin_value(realm, &constructor->object, "prototype", vm_value_cell(prototype), 0);
+	if (error != 0)
+		return error;
+
+	/* The prototype's members, then its constructor property (the observed order has it after them). */
+	error = surface_define_members(realm, prototype, entry, 0);
+	if (error != 0)
+		return error;
+	error = js_builtin_value(realm, prototype, "constructor", vm_value_cell(constructor), JS_BUILTIN_METHOD);
+	if (error != 0)
+		return error;
+
+	/* Its class label. */
+	error = surface_define_tag(realm, prototype, entry->name);
+	if (error != 0)
+		return error;
+
+	/* The interface object's own members: its constants, static attributes and operations. */
+	error = surface_define_members(realm, &constructor->object, entry, 1);
+	if (error != 0)
+		return error;
+
+	/* The interface object inherits from its parent's (Object.getPrototypeOf(PerformanceNavigationTiming) is PerformanceResourceTiming). */
+	if (parent_constructor != NULL) {
+		constructor->object.prototype = parent_constructor;
+		vm_heap_barrier(realm->heap, &constructor->object.cell, parent_constructor);
+	}
+
+	/* Succeeded: the interface object is made. */
+	*object = &constructor->object;
+	return 0;
+}
+
+/* Makes a namespace: an ordinary object with its operations, attributes and constants and its class label. */
+static int
+surface_make_namespace(
+	struct bind_window *window,
+	const struct surface_interface *entry,
+	struct vm_object **object)
+{
+	struct vm_realm *realm;
+	struct vm_object *namespace_object;
+	int error;
+
+	/* The object, which inherits from Object.prototype. */
+	realm = window->realm;
+	namespace_object = vm_object_create(realm->heap, realm->object_prototype);
+	if (namespace_object == NULL)
+		return ENOMEM;
+
+	/* Its members, all of the namespace's own. */
+	error = surface_define_members(realm, namespace_object, entry, 1);
+	if (error != 0)
+		return error;
+
+	/* Its class label. */
+	error = surface_define_tag(realm, namespace_object, entry->name);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the namespace object is made. */
+	*object = namespace_object;
+	return 0;
+}
+
+/* Gives the object an alias names: the very object the interface it names is, as the window made it when a page could not have changed it. */
+static int
+surface_make_alias(
+	struct bind_window *window,
+	const struct surface_interface *entry,
+	struct vm_object **object)
+{
+	struct vm_object *target;
+	int error;
+
+	/* What the name names, by where the table says it is. */
+	target = NULL;
+	switch (entry->parent_kind) {
+	case SURFACE_PARENT_SURFACE:
+		error = bind_surface_object(window, (uint32_t)entry->parent, &target);
+		if (error != 0)
+			return error;
+		break;
+	case SURFACE_PARENT_GLOBAL:
+		target = window->surface_parents[entry->parent];
+		break;
+	case SURFACE_PARENT_BIND:
+		target = window->surface_parents[2 * SURFACE_GLOBAL_COUNT + entry->parent];
+		break;
+	default:
+		break;
+	}
+
+	/* A target that was not there when the window was installed is a fault of the table. */
+	if (target == NULL)
+		return EINVAL;
+
+	/* Succeeded: the alias is its target. */
+	*object = target;
+	return 0;
+}
+
+/*
+ * Finds what an interface's prototype and interface object inherit from: the
+ * parent's prototype and the parent's constructor (NULL for the language's
+ * own, Object.prototype and Function.prototype).
+ */
+static int
+surface_parents_of(
+	struct bind_window *window,
+	const struct surface_interface *entry,
+	struct vm_object **prototype,
+	struct vm_object **constructor)
+{
+	struct vm_object *copied_constructor;
+	struct vm_object *copied_prototype;
+	int error;
+
+	/* The parent by the kind the table gives. */
+	switch (entry->parent_kind) {
+	case SURFACE_PARENT_OBJECT:
+		*prototype = window->realm->object_prototype;
+		*constructor = NULL;
+		break;
+	case SURFACE_PARENT_BIND:
+		*prototype = window->prototypes[entry->parent];
+		*constructor = window->surface_parents[2 * SURFACE_GLOBAL_COUNT + entry->parent];
+		break;
+	case SURFACE_PARENT_SURFACE:
+		error = bind_surface_prototype(window, (uint32_t)entry->parent, prototype);
+		if (error != 0)
+			return error;
+		error = bind_surface_object(window, (uint32_t)entry->parent, constructor);
+		if (error != 0)
+			return error;
+		break;
+	case SURFACE_PARENT_GLOBAL:
+		copied_constructor = window->surface_parents[entry->parent];
+		copied_prototype = window->surface_parents[SURFACE_GLOBAL_COUNT + entry->parent];
+		*prototype = copied_prototype;
+		*constructor = copied_constructor;
+		break;
+	default:
+		return EINVAL;
+	}
+
+	/* A parent that was not there when the window was installed is a fault of the table. */
+	if (*prototype == NULL)
+		return EINVAL;
+
+	/* Succeeded: the parents are found. */
+	return 0;
+}
+
+/* Defines the members of an interface that are the prototype's (statics 0) or the interface object's (statics 1) on the object, in the table's order. */
+static int
+surface_define_members(
+	struct vm_realm *realm,
+	struct vm_object *target,
+	const struct surface_interface *entry,
+	int statics)
+{
+	const struct surface_member *member;
+	uint32_t index;
+	int error;
+
+	/* Each member of the kind that belongs on the object. */
+	for (index = 0; index < entry->member_count; index++) {
+		member = &surface_members[entry->first_member + index];
+		if (surface_member_is_static(member) != statics)
+			continue;
+		error = surface_define_member(realm, target, entry, member);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the members are defined. */
+	return 0;
+}
+
+/* Defines one member on the object by its kind. */
+static int
+surface_define_member(
+	struct vm_realm *realm,
+	struct vm_object *target,
+	const struct surface_interface *entry,
+	const struct surface_member *member)
+{
+	int error;
+
+	/* A constant is enumerable and neither writable nor configurable; the other kinds have their own definitions. */
+	switch (member->kind) {
+	case SURFACE_CONSTANT:
+	case SURFACE_STATIC_CONSTANT:
+		error = js_builtin_value(realm, target, member->name, vm_value_number(member->constant), VM_PROPERTY_ENUMERABLE);
+		break;
+	case SURFACE_OPERATION:
+	case SURFACE_STATIC_OPERATION:
+		error = surface_define_operation(realm, target, entry, member);
+		break;
+	case SURFACE_ATTRIBUTE:
+	case SURFACE_ATTRIBUTE_WRITABLE:
+	case SURFACE_ATTRIBUTE_FORWARD:
+	case SURFACE_STATIC_ATTRIBUTE:
+		error = surface_define_attribute(realm, target, member);
+		break;
+	default:
+		error = EINVAL;
+		break;
+	}
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the member is defined. */
+	return 0;
+}
+
+/* Defines an operation: a function that is writable, enumerable and configurable, or writable and configurable when it is keyed by a symbol. */
+static int
+surface_define_operation(
+	struct vm_realm *realm,
+	struct vm_object *target,
+	const struct surface_interface *entry,
+	const struct surface_member *member)
+{
+	struct vm_property property;
+	struct vm_function *function;
+	struct vm_object *same;
+	const char *name;
+	vm_native native;
+	vm_value key;
+	int symbol;
+	int error;
+
+	/* What the operation calls: a stub throws, a native member calls its function; a script's implementation is not here yet. */
+	if (member->behavior == SURFACE_STUB)
+		native = surface_stub;
+	else if (member->behavior == SURFACE_NATIVE)
+		native = member->getter;
+	else
+		return EINVAL;
+	if (native == NULL)
+		return EINVAL;
+
+	/* A member keyed by its name. */
+	if (member->symbol == SURFACE_SYMBOL_NONE) {
+		error = bind_define_operation(realm, target, member->name, member->length, native);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the operation is defined. */
+		return 0;
+	}
+
+	/*
+	 * A member keyed by a symbol.  Iteration's function is the same object as
+	 * another: the interface's entries (a map-like interface, whose entries
+	 * the table puts before the symbol-keyed members), or else the realm's
+	 * Array.prototype.values (an interface with an indexed getter, as
+	 * NodeList has).  A new function is made only when there is neither.
+	 */
+	name = "[Symbol.asyncIterator]";
+	symbol = VM_SYMBOL_ASYNC_ITERATOR;
+	same = NULL;
+	if (member->symbol == SURFACE_SYMBOL_ITERATOR) {
+		symbol = VM_SYMBOL_ITERATOR;
+		name = "values";
+		if (surface_has_member(entry, "entries")) {
+			name = "entries";
+			key = vm_key_from_ascii(realm->heap, "entries");
+			if (key == VM_VALUE_EMPTY)
+				return ENOMEM;
+			if (vm_object_get_own_ordinary(target, key, &property) > 0 && vm_value_is_object(*property.value))
+				same = (struct vm_object *)vm_value_as_cell(*property.value);
+		} else {
+			same = realm->intrinsics[VM_INTRINSIC_ARRAY_VALUES];
+		}
+	} else if (member->symbol != SURFACE_SYMBOL_ASYNC_ITERATOR) {
+		return EINVAL;
+	}
+
+	/* The function: the one found, or a new one. */
+	if (same == NULL) {
+		error = js_builtin_function(realm, name, member->length, native, NULL, &function);
+		if (error != 0)
+			return error;
+		same = &function->object;
+	}
+
+	/* The property: writable and configurable, not enumerable. */
+	key = vm_symbol_key(realm, symbol);
+	error = vm_object_define(realm->heap, target, key, vm_value_cell(same), JS_BUILTIN_METHOD);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the operation is defined. */
+	return 0;
+}
+
+/* Defines an attribute: an accessor that is enumerable and configurable, with a setter when the attribute can be assigned (or forwards its assignment). */
+static int
+surface_define_attribute(
+	struct vm_realm *realm,
+	struct vm_object *target,
+	const struct surface_member *member)
+{
+	vm_native getter;
+	vm_native setter;
+	int error;
+
+	/* What the accessor calls. */
+	getter = NULL;
+	setter = NULL;
+	if (member->behavior == SURFACE_STUB) {
+		getter = surface_stub;
+		if (member->kind == SURFACE_ATTRIBUTE_WRITABLE || member->kind == SURFACE_ATTRIBUTE_FORWARD)
+			setter = surface_stub;
+	} else if (member->behavior == SURFACE_NATIVE && member->kind != SURFACE_ATTRIBUTE_FORWARD) {
+		getter = member->getter;
+		setter = member->setter;
+	}
+	if (getter == NULL)
+		return EINVAL;
+	if (member->symbol != SURFACE_SYMBOL_NONE)
+		return EINVAL;
+
+	/* The accessor, whose functions are named "get NAME" and "set NAME". */
+	error = js_builtin_accessor_flags(realm, target, member->name, getter, setter, VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the attribute is defined. */
+	return 0;
+}
+
+/* Gives the object its class label (Object.prototype.toString says [object NAME]); the label is an atom, which lives as long as the heap. */
+static int
+surface_define_tag(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	const char *name)
+{
+	vm_value label;
+	vm_value key;
+	int error;
+
+	/* The label and the well-known symbol that holds it. */
+	label = vm_key_from_ascii(realm->heap, name);
+	if (label == VM_VALUE_EMPTY)
+		return ENOMEM;
+	key = vm_symbol_key(realm, VM_SYMBOL_TO_STRING_TAG);
+
+	/* The property: configurable only. */
+	error = vm_object_define(realm->heap, object, key, label, VM_PROPERTY_CONFIGURABLE);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the label is defined. */
+	return 0;
+}
+
+/* Tells whether a member is the interface object's (a static member or a constant of it) and not the prototype's. */
+static int
+surface_member_is_static(
+	const struct surface_member *member)
+{
+	/* The static kinds. */
+	if (member->kind == SURFACE_STATIC_ATTRIBUTE)
+		return 1;
+	if (member->kind == SURFACE_STATIC_OPERATION)
+		return 1;
+	if (member->kind == SURFACE_STATIC_CONSTANT)
+		return 1;
+
+	/* The prototype's. */
+	return 0;
+}
+
+/* Tells whether the interface has a prototype member of a name. */
+static int
+surface_has_member(
+	const struct surface_interface *entry,
+	const char *name)
+{
+	const struct surface_member *member;
+	uint32_t index;
+
+	/* Each member of the prototype. */
+	for (index = 0; index < entry->member_count; index++) {
+		member = &surface_members[entry->first_member + index];
+		if (surface_member_is_static(member))
+			continue;
+		if (strcmp(member->name, name) == 0)
+			return 1;
+	}
+
+	/* None has it. */
+	return 0;
+}
+
+/* Reads a global of the window as the window has it now, an object stored in an ordinary data property; NULL when there is no such object. */
+static int
+surface_global_value(
+	struct vm_realm *realm,
+	const char *name,
+	struct vm_object **object)
+{
+	struct vm_property property;
+	vm_value key;
+	int found;
+
+	/* The stored property, which no value made later takes the place of (the table's globals are the prelude's own). */
+	*object = NULL;
+	key = vm_key_from_ascii(realm->heap, name);
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
+	found = vm_object_get_own_ordinary(realm->global, key, &property);
+	if (found <= 0)
+		return 0;
+	if ((property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
+		return 0;
+	if (!vm_value_is_object(*property.value))
+		return 0;
+	*object = (struct vm_object *)vm_value_as_cell(*property.value);
+
+	/* Succeeded: the object is found. */
+	return 0;
+}
+
+/* Copies the objects the table's parents and aliases name: the globals of the prelude, with their prototypes, and the window's interface objects. */
+static int
+surface_copy_parents(
+	struct bind_window *window,
+	struct vm_function *const *constructors)
+{
+	struct vm_realm *realm;
+	struct vm_object **parents;
+	struct vm_object *constructor;
+	struct vm_property property;
+	vm_value key;
+	uint32_t index;
+	int found;
+	int error;
+
+	/* The globals' constructors, then their prototypes (a function's prototype property is its own, which a page may reassign). */
+	realm = window->realm;
+	parents = window->surface_parents;
+	key = vm_common_key_get(realm->heap, VM_COMMON_KEY_PROTOTYPE);
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
+	for (index = 0; index < (uint32_t)SURFACE_GLOBAL_COUNT; index++) {
+		constructor = NULL;
+		error = surface_global_value(realm, surface_globals[index], &constructor);
+		if (error != 0)
+			return error;
+		if (constructor == NULL)
+			continue;
+		found = vm_object_get_own_ordinary(constructor, key, &property);
+		if (found <= 0 || !vm_value_is_object(*property.value))
+			continue;
+		parents[index] = constructor;
+		parents[(uint32_t)SURFACE_GLOBAL_COUNT + index] = (struct vm_object *)vm_value_as_cell(*property.value);
+	}
+
+	/*
+	 * The window's interface objects that a name of the table has as its
+	 * parent or names as what it is.  Only parent_kind is read: an interface
+	 * of existing objects whose existing_kind names a window's object must
+	 * be copied here too when the table first has one.
+	 */
+	for (index = 0; index < (uint32_t)SURFACE_INTERFACE_COUNT; index++) {
+		if (surface_interfaces[index].parent_kind != SURFACE_PARENT_BIND)
+			continue;
+		parents[2U * (uint32_t)SURFACE_GLOBAL_COUNT + (uint32_t)surface_interfaces[index].parent] =
+		    &constructors[surface_interfaces[index].parent]->object;
+	}
+
+	/* Succeeded: the parents are copied. */
+	return 0;
+}
+
+/* Makes the names the table makes at once and defines them on the global object (the interfaces the window makes at once need their descendants to be there). */
+static int
+surface_make_eager(
+	struct bind_window *window)
+{
+	struct vm_realm *realm;
+	struct vm_object *object;
+	vm_value key;
+	uint32_t index;
+	int error;
+
+	/* Each name of the eager mode. */
+	realm = window->realm;
+	for (index = 0; index < (uint32_t)SURFACE_INTERFACE_COUNT; index++) {
+		if (surface_interfaces[index].mode != SURFACE_EAGER)
+			continue;
+
+		/* Makes the object, which the window keeps. */
+		object = NULL;
+		error = bind_surface_object(window, index, &object);
+		if (error != 0)
+			return error;
+
+		/* Defines the global's property, writable and configurable as an interface object's is. */
+		key = vm_key_from_ascii(realm->heap, surface_interfaces[index].name);
+		if (key == VM_VALUE_EMPTY)
+			return ENOMEM;
+		error = vm_object_define(realm->heap, realm->global, key, vm_value_cell(object), SURFACE_GLOBAL_ATTRIBUTES);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the eager names are defined. */
+	return 0;
+}
+
+/* Gives the global object's names the observed order, and adds the made-later names (a value made later each) where the order has them. */
+static int
+surface_order_install(
+	struct bind_window *window)
+{
+	struct vm_realm *realm;
+	vm_value *keys;
+	vm_value *fill;
+	uint32_t *attributes;
+	const struct surface_interface *entry;
+	uint32_t index;
+	int number;
+	int error;
+
+	/* The three arrays the engine's ordering takes, in one allocation. */
+	realm = window->realm;
+	keys = malloc((size_t)SURFACE_ORDER_COUNT * (2U * sizeof(*keys) + sizeof(*attributes)));
+	if (keys == NULL)
+		return ENOMEM;
+	fill = keys + SURFACE_ORDER_COUNT;
+	attributes = (uint32_t *)(void *)(fill + SURFACE_ORDER_COUNT);
+
+	/* Each name in the observed order: its key, and the value a name that the global object lacks is added with. */
+	for (index = 0; index < (uint32_t)SURFACE_ORDER_COUNT; index++) {
+		keys[index] = vm_key_from_ascii(realm->heap, surface_order[index].name);
+		if (keys[index] == VM_VALUE_EMPTY) {
+			free(keys);
+			return ENOMEM;
+		}
+
+		/* A name the window makes at once, or the table made at once, is only moved; a name made later is added as a value made later. */
+		fill[index] = VM_VALUE_EMPTY;
+		attributes[index] = SURFACE_GLOBAL_ATTRIBUTES;
+		number = surface_order[index].number;
+		if (number >= 0) {
+			entry = &surface_interfaces[number];
+			if (entry->mode == SURFACE_LAZY)
+				fill[index] = vm_value_lazy(SURFACE_LAZY_BASE + (uint32_t)number);
+		}
+	}
+
+	/* Puts the global object's names in the order, which leaves what the table does not name where it was, after them. */
+	error = vm_object_order_keys(realm->heap, realm->global, keys, fill, attributes, (uint32_t)SURFACE_ORDER_COUNT);
+	free(keys);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the global object's names are in the observed order. */
+	return 0;
+}

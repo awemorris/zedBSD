@@ -1305,33 +1305,35 @@ arm64_space_select_system(
  * cleaned to the point of unification and dropped from the instruction
  * cache, or the CPU fetches stale bytes.
  *
- * A caller that knows the bytes have not changed since an earlier
- * synchronization (HAL_SPACE_ISYNCED) needs none again where that earlier
- * one holds for every address of the frame.
+ * The earlier synchronization of a frame holds for every address it is
+ * later fetched through: by address only where every CPU's instruction
+ * cache is PIPT, whole otherwise.  So a caller that knows the bytes have
+ * not changed since an earlier synchronization (HAL_SPACE_ISYNCED) needs
+ * none again.  A CPU that comes up later runs ic iallu at its entry, so it
+ * holds no line older than that synchronization.
+ *
+ * Returns 1 when the instruction caches are still to be invalidated whole
+ * (arm64_sync_instruction_stream_whole()), which the caller does once for
+ * every frame it synchronizes.
  */
-static void
+static int
 sync_executable(
 	hal_physaddr_t physical,
 	size_t size,
 	uint32_t attr)
 {
-	int holds;
-
 	/* Only cacheable memory that is to be executed. */
 	if ((attr & HAL_SPACE_EXEC) == 0)
-		return;
+		return 0;
 	if ((attr & (HAL_SPACE_DEVICE | HAL_SPACE_NOCACHE)) != 0)
-		return;
+		return 0;
 
 	/* Bytes already in step with instruction fetch since an earlier synchronization. */
-	if ((attr & HAL_SPACE_ISYNCED) != 0) {
-		holds = arm64_isync_holds_for_frame();
-		if (holds)
-			return;
-	}
+	if ((attr & HAL_SPACE_ISYNCED) != 0)
+		return 0;
 
 	/* Its bytes through the kernel's direct map. */
-	hal_sync_instruction_stream(arm64_phys_to_direct((uintptr_t)physical), size);
+	return arm64_sync_instruction_stream_part(arm64_phys_to_direct((uintptr_t)physical), size);
 }
 
 static uint64_t leaf_flags(uint32_t attr)
@@ -1397,7 +1399,8 @@ hal_space_map(
 	}
 
 	/* Code in the pages is fetched correctly once they are executable. */
-	sync_executable(paddr, size, attr);
+	if (sync_executable(paddr, size, attr))
+		arm64_sync_instruction_stream_whole();
 
 	/* Writes a leaf for each page, unwinding them all if a table cannot be made. */
 	for (offset = 0; offset < size; offset += ARM64_PAGE_SIZE) {
@@ -1435,7 +1438,7 @@ hal_space_map(
 }
 int hal_space_prot_query(hal_space_t h,void *v,size_t n,uint32_t attr,uint32_t *flags)
 {
-	struct arm64_space *s=h;uintptr_t a=(uintptr_t)v,o;uint32_t observed=0;bool enabled;if(!s||!valid_user(a,n)||
+	struct arm64_space *s=h;uintptr_t a=(uintptr_t)v,o;uint32_t observed=0;bool enabled;int whole=0;if(!s||!valid_user(a,n)||
 	 !(attr&(HAL_SPACE_READ|HAL_SPACE_WRITE|HAL_SPACE_EXEC)))return HAL_ERR_INVALID;
 	if(!space_lock_handle(h,&s,&enabled))return HAL_ERR_STATE;
 	for(o=0;o<n;o+=4096){uint64_t *l=walk_leaf(s,a+o,0);if(!l||!(*l&PTE_VALID)){space_unlock(s,enabled);return HAL_ERR_INVALID;}}
@@ -1449,8 +1452,9 @@ int hal_space_prot_query(hal_space_t h,void *v,size_t n,uint32_t attr,uint32_t *
 		if(old&PTE_SW_DIRTY)observed|=HAL_SPACE_PAGE_DIRTY;
 		*l=old&~PTE_VALID;}
 	flush_pages_locked(s,a,n,false);
-	/* Pages that become executable get their code synchronized first. */
-	for(o=0;o<n;o+=4096){uint64_t *l=walk_leaf(s,a+o,0);sync_executable((hal_physaddr_t)(*l&PTE_ADDR),4096,attr);}
+	/* Pages that become executable get their code synchronized first; whole caches once for all. */
+	for(o=0;o<n;o+=4096){uint64_t *l=walk_leaf(s,a+o,0);whole|=sync_executable((hal_physaddr_t)(*l&PTE_ADDR),4096,attr);}
+	if(whole)arm64_sync_instruction_stream_whole();
 	for(o=0;o<n;o+=4096){uint64_t *l=walk_leaf(s,a+o,0),old=*l;*l=(old&PTE_ADDR)|leaf_flags(attr)|(old&PTE_SW_DIRTY);}
 	/* The entries were invalid and are dropped from every TLB: only made visible. */
 	arm64_publish_tables();

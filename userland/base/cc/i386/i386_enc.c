@@ -13,8 +13,11 @@
  *
  * The encoder works in the mode the instruction is written in: 32-bit code
  * (the default), 16-bit code, or 16-bit code of the compiler that writes the
- * bare call, ret and the like with 32-bit operands (.code16gcc).  A branch
- * or call to a label is rel32 in 32-bit code and rel16 in 16-bit code.  The
+ * bare call, ret and the like with 32-bit operands (.code16gcc).  A call to a
+ * label is rel32 in 32-bit code and rel16 in 16-bit code; a jump to a label is
+ * the same unless the assembler's relaxation says that the label is local, in
+ * the same section and near enough, and then it is the two-byte form with rel8
+ * (loop and jcxz have no other form).  The
  * encoder takes every instruction of every processor level (486: bswap,
  * xadd, cmpxchg; 586: cmpxchg8b; 686: cmov, fcomip, fucomip); the compiler
  * keeps to the level it was asked for.
@@ -102,6 +105,9 @@
 #define I386_ERR_ADDRESS16	(-5)
 #define I386_ERR_IMMEDIATE	(-6)
 
+/* The length of a jump in its short form: the opcode and the rel8 field. */
+#define I386_SHORT_BRANCH_LENGTH	2
+
 /* The name of the symbol whose address is the start of the global offset table. */
 #define I386_GOT_SYMBOL		"_GLOBAL_OFFSET_TABLE_"
 
@@ -125,7 +131,9 @@ enum i386_form_operand {
 	I386F_FARSEL,	/* the selector of a far pointer: a constant 0..65535, written first */
 	I386F_IMMV,	/* an immediate of the size of the operands (the offset of a far pointer) */
 	I386F_MOFFS,	/* a memory operand without registers (the address of the accumulator forms of mov) */
-	I386F_REL32,
+	I386F_REL32,	/* the target of a call or a jump: rel16 or rel32 by the size of the operands */
+	I386F_REL8,	/* the target of a jump that the assembler's relaxation made short: taken only when the instruction is told to be short */
+	I386F_REL8F,	/* the target of a loop or of jcxz, which have no longer form: always rel8 */
 	I386F_CL,	/* the %cl register */
 	I386F_AL,	/* the %al register */
 	I386F_AX,	/* the %ax register */
@@ -136,6 +144,7 @@ enum i386_form_operand {
 	I386F_CREG,	/* a control register */
 	I386F_IRM32,	/* a register of 32 bits or memory, written with a star (indirect call and jump) */
 	I386F_IR16,	/* a register of 16 bits, written with a star */
+	I386F_IRM16,	/* a register of 16 bits or memory, written with a star (indirect call and jump with the size w) */
 	I386F_IM,	/* memory, written with a star (far call and jump) */
 	I386F_ST0,	/* %st */
 	I386F_STI	/* %st(i) */
@@ -210,6 +219,10 @@ static int i386_is_symbolic(const struct as_expr *expr);
 static int i386_is_strict_constant(const struct as_expr *expr);
 static const struct as_expr *i386_relax_candidate(const struct i386_asm_inst *inst);
 static int i386_mnemonic_known(const char *mnemonic);
+static int i386_count_jump_fits(const struct i386_form *form, unsigned mode_bits);
+static int i386_moves_to_code_segment(const struct i386_form *form, const struct i386_asm_inst *inst);
+static int i386_is_string_form(const struct i386_form *form);
+static const struct as_expr *i386_branch_candidate(const struct i386_asm_inst *inst);
 static int i386_lock_allowed(const struct i386_form *form, const struct i386_asm_inst *inst);
 static int i386_form_matches(const struct i386_form *form, const struct i386_asm_inst *inst);
 static unsigned i386_immediate_size(unsigned form_operand);
@@ -717,12 +730,20 @@ static const struct i386_form i386_forms[] = {
 	{ "btcl", 2, { I386F_R32, I386F_RM32, I386F_NONE }, I386_SZ_32, 2, { 0x0F, 0xBB }, I386_MODRM_REG, 0, 1, -1 },
 	{ "btcl", 2, { I386F_IMM8U, I386F_RM32, I386F_NONE }, I386_SZ_32, 2, { 0x0F, 0xBA }, 7, -1, 1, 0 },
 
-	/* Values referenced: [SDM2] Vol.2 Jcc, JMP, CALL, LJMP, LCALL and SETcc instruction pages, Opcode tables (0F 80+cc cd, E9 cd, E8 cd, FF /4, FF /2, EA cp, 9A cp, FF /5, FF /3, 0F 90+cc /0); j<cc> and set<cc> and cmov<cc>l stand for the sixteen condition codes added to the last opcode byte. */
+	/* Values referenced: [SDM2] Vol.2 Jcc, JMP, CALL, LJMP, LCALL and SETcc instruction pages, Opcode tables (70+cc cb, EB cb, 0F 80+cc cd, E9 cd, E8 cd, E0 cb, E1 cb, E2 cb, E3 cb, FF /4, FF /2, EA cp, 9A cp, FF /5, FF /3, 0F 90+cc /0); j<cc> and set<cc> and cmov<cc>l stand for the sixteen condition codes added to the last opcode byte. */
+	{ "j<cc>", 1, { I386F_REL8, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0x70, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
 	{ "j<cc>", 1, { I386F_REL32, I386F_NONE, I386F_NONE }, I386_SZ_MODE, 2, { 0x0F, 0x80 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "jmp", 1, { I386F_REL8, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xEB, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
 	{ "jmp", 1, { I386F_REL32, I386F_NONE, I386F_NONE }, I386_SZ_MODE, 1, { 0xE9, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
 	{ "jmp", 1, { I386F_IRM32, I386F_NONE, I386F_NONE }, I386_SZ_RM_MODE_GCC, 1, { 0xFF, 0x00 }, 4, -1, 0, -1 },
 	{ "jmp", 1, { I386F_IR16, I386F_NONE, I386F_NONE }, I386_SZ_16, 1, { 0xFF, 0x00 }, 4, -1, 0, -1 },
+	{ "jmpw", 1, { I386F_IRM16, I386F_NONE, I386F_NONE }, I386_SZ_16, 1, { 0xFF, 0x00 }, 4, -1, 0, -1 },
+	{ "jmpl", 1, { I386F_IRM32, I386F_NONE, I386F_NONE }, I386_SZ_32, 1, { 0xFF, 0x00 }, 4, -1, 0, -1 },
 	{ "call", 1, { I386F_REL32, I386F_NONE, I386F_NONE }, I386_SZ_MODE_GCC, 1, { 0xE8, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "callw", 1, { I386F_REL32, I386F_NONE, I386F_NONE }, I386_SZ_16, 1, { 0xE8, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "calll", 1, { I386F_REL32, I386F_NONE, I386F_NONE }, I386_SZ_32, 1, { 0xE8, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "callw", 1, { I386F_IRM16, I386F_NONE, I386F_NONE }, I386_SZ_16, 1, { 0xFF, 0x00 }, 2, -1, 0, -1 },
+	{ "calll", 1, { I386F_IRM32, I386F_NONE, I386F_NONE }, I386_SZ_32, 1, { 0xFF, 0x00 }, 2, -1, 0, -1 },
 	{ "call", 1, { I386F_IRM32, I386F_NONE, I386F_NONE }, I386_SZ_RM_MODE_GCC, 1, { 0xFF, 0x00 }, 2, -1, 0, -1 },
 	{ "call", 1, { I386F_IR16, I386F_NONE, I386F_NONE }, I386_SZ_16, 1, { 0xFF, 0x00 }, 2, -1, 0, -1 },
 	{ "ljmp", 2, { I386F_FARSEL, I386F_IMMV, I386F_NONE }, I386_SZ_MODE_GCC, 1, { 0xEA, 0x00 }, I386_MODRM_NONE, -1, -1, 1 },
@@ -737,6 +758,13 @@ static const struct i386_form i386_forms[] = {
 	{ "lcall", 1, { I386F_IM, I386F_NONE, I386F_NONE }, I386_SZ_MODE_GCC, 1, { 0xFF, 0x00 }, 3, -1, 0, -1 },
 	{ "lcallw", 1, { I386F_IM, I386F_NONE, I386F_NONE }, I386_SZ_16, 1, { 0xFF, 0x00 }, 3, -1, 0, -1 },
 	{ "lcalll", 1, { I386F_IM, I386F_NONE, I386F_NONE }, I386_SZ_32, 1, { 0xFF, 0x00 }, 3, -1, 0, -1 },
+	{ "loop", 1, { I386F_REL8F, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xE2, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "loope", 1, { I386F_REL8F, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xE1, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "loopz", 1, { I386F_REL8F, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xE1, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "loopne", 1, { I386F_REL8F, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xE0, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "loopnz", 1, { I386F_REL8F, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xE0, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "jcxz", 1, { I386F_REL8F, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xE3, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
+	{ "jecxz", 1, { I386F_REL8F, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 1, { 0xE3, 0x00 }, I386_MODRM_NONE, -1, -1, 0 },
 	{ "set<cc>", 1, { I386F_RM8, I386F_NONE, I386F_NONE }, I386_SZ_NONE, 2, { 0x0F, 0x90 }, 0, -1, 0, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 SGDT, SIDT, LGDT and LIDT instruction pages, Opcode tables (0F 01 /0, /1, /2, /3). */
@@ -1005,7 +1033,7 @@ const struct as_target_ops i386_as_target_ops = {
 	i386_as_data_reloc,
 	i386_as_fill_code,
 	1,
-	NULL
+	i386_as_fill_code_at
 };
 
 /*
@@ -1039,6 +1067,7 @@ i386_encode(
 	unsigned address_bits;
 	unsigned char byte;
 	int is_condition;
+	int implicit_address;
 	int known;
 	int status;
 
@@ -1085,6 +1114,26 @@ i386_encode(
 	if (inst->code_bits == 16)
 		mode_bits = 16;
 	operand_size = i386_operand_size(form, inst, mode_bits);
+
+	/* A jump on the count register counts cx in 16-bit code and ecx in 32-bit code; the other count has no spelling here. */
+	status = i386_count_jump_fits(form, mode_bits);
+	if (!status) {
+		*message = "the jump on the count register is jcxz in 16-bit code and jecxz in 32-bit code";
+		return -1;
+	}
+
+	/* A move to the code segment register is refused by the processor. */
+	status = i386_moves_to_code_segment(form, inst);
+	if (status) {
+		*message = "the code segment register cannot be loaded with a move";
+		return -1;
+	}
+
+	/* The string instructions of the compiler's 16-bit code address with esi and edi: the address-size prefix is written without a memory operand. */
+	implicit_address = 0;
+	status = i386_is_string_form(form);
+	if (status && inst->gcc16 && mode_bits == 16)
+		implicit_address = 1;
 
 	/* Finds the memory operand: its segment override and the size of its address. */
 	memory = NULL;
@@ -1143,7 +1192,7 @@ i386_encode(
 		i386_put_bytes(out, inst->rep, 1);
 	if (memory != NULL && memory->segment != 0)
 		i386_put_bytes(out, i386_segment_prefix(memory->segment), 1);
-	if (memory != NULL && address_bits != mode_bits)
+	if ((memory != NULL && address_bits != mode_bits) || implicit_address)
 		i386_put_bytes(out, I386_PREFIX_ADDRESS_SIZE, 1);
 	if (operand_size != 0 && operand_size != mode_bits)
 		i386_put_bytes(out, I386_PREFIX_OPERAND_SIZE, 1);
@@ -1510,6 +1559,16 @@ i386_as_instruction(
 		inst.relax_short = as_relax_item(ctx, &request);
 	}
 
+	/* A jump to a label takes the short form or the near one as the layout decides. */
+	candidate = i386_branch_candidate(&inst);
+	if (candidate != NULL) {
+		memset(&request, 0, sizeof(request));
+		request.kind = AS_RELAX_BRANCH8;
+		request.expr = *candidate;
+		request.short_length = I386_SHORT_BRANCH_LENGTH;
+		inst.relax_short = as_relax_item(ctx, &request);
+	}
+
 	/* Encodes the instruction. */
 	status = i386_encode(&inst, &encoded, &message);
 	if (status != 0) {
@@ -1829,6 +1888,49 @@ i386_as_fill_code(
 }
 
 /*
+ * Fills code padding with the no-operation instructions of the mode in force.
+ *
+ * In 32-bit code every byte is the one-byte no-operation.  In 16-bit code the instructions are the ones LLVM writes
+ * for it: 90, 66 90, 8D 74 00 (lea si, [si+0]) and 8D B4 00 00 (lea si, [si+0] with a 16-bit displacement); a
+ * longer padding is made of as many of the four-byte one as it holds, then the rest.
+ *
+ * Values referenced: [SDM2] Vol.2 NOP instruction page (90, 66 90) and LEA instruction page (8D /r).
+ */
+int
+i386_as_fill_code_at(
+	struct as_ctx *ctx,
+	unsigned char *out,
+	size_t size)
+{
+	static const unsigned char nops16[4][4] = {
+		{ 0x90, 0x00, 0x00, 0x00 },
+		{ 0x66, 0x90, 0x00, 0x00 },
+		{ 0x8D, 0x74, 0x00, 0x00 },
+		{ 0x8D, 0xB4, 0x00, 0x00 }
+	};
+	int64_t mode;
+	size_t chunk;
+
+	/* Any mode but the 16-bit ones pads with the one-byte instruction. */
+	mode = as_get_state(ctx, I386_MODE_SLOT);
+	if (mode != I386_MODE_16 && mode != I386_MODE_16GCC)
+		return i386_as_fill_code(out, size);
+
+	/* Takes the longest instruction that fits, four bytes at most, until nothing is left. */
+	while (size > 0) {
+		chunk = size;
+		if (chunk > 4)
+			chunk = 4;
+		memcpy(out, nops16[chunk - 1], chunk);
+		out += chunk;
+		size -= chunk;
+	}
+
+	/* Succeeded: any size can be filled. */
+	return 0;
+}
+
+/*
  * Turns a 32-bit field that names the global offset table into R_386_GOTPC.
  * field_offset is the distance from the start of the instruction to the field.
  *
@@ -1982,6 +2084,15 @@ i386_operand_matches(
 			return 0;
 		return 1;
 
+	case I386F_IRM16:
+		if (is_memory)
+			return 1;
+		if (!is_general)
+			return 0;
+		if (operand->size != 2)
+			return 0;
+		return 1;
+
 	case I386F_M:
 	case I386F_IM:
 		if (is_memory)
@@ -2019,6 +2130,22 @@ i386_operand_matches(
 		if (operand->kind == I386_OPD_TARGET)
 			return 1;
 		return 0;
+
+	case I386F_REL8:
+		if (!relax_short)
+			return 0;
+		if (operand->kind != I386_OPD_TARGET)
+			return 0;
+		if (operand->expr.modifier != 0)
+			return 0;
+		return 1;
+
+	case I386F_REL8F:
+		if (operand->kind != I386_OPD_TARGET)
+			return 0;
+		if (operand->expr.modifier != 0)
+			return 0;
+		return 1;
 
 	case I386F_CL:
 		if (!is_general)
@@ -2565,19 +2692,29 @@ i386_resolve_mnemonic(
 	char *base,
 	unsigned *condition)
 {
+	static const char *const plain_jumps[] = { "jmp", "jmpw", "jmpl", "jcxz", "jecxz", NULL };
 	char name[I386_MNEMONIC_SIZE];
 	size_t length;
 	int found;
 	int different;
+	unsigned plain_index;
+	int is_plain;
 
 	/* Refuses a name that would not fit the buffer. */
 	length = strlen(written);
 	if (length >= I386_MNEMONIC_SIZE)
 		return -1;
 
-	/* A conditional jump is j followed by a condition name; jmp is not one. */
-	different = strcmp(written, "jmp");
-	if (written[0] == 'j' && different != 0) {
+	/* A conditional jump is j followed by a condition name; jmp, jmpw, jmpl, jcxz and jecxz are not one. */
+	is_plain = 0;
+	for (plain_index = 0;
+	     plain_jumps[plain_index] != NULL;
+	     plain_index++) {
+		different = strcmp(written, plain_jumps[plain_index]);
+		if (different == 0)
+			is_plain = 1;
+	}
+	if (written[0] == 'j' && !is_plain) {
 		found = i386_condition_lookup(written + 1, condition);
 		if (!found)
 			return -1;
@@ -2745,6 +2882,129 @@ i386_relax_candidate(
 }
 
 /*
+ * Tells whether the jump on the count register is the one of the mode: jcxz in 16-bit code, jecxz in 32-bit code.
+ * The other would need an address-size prefix; any other form is of no concern here.
+ */
+static int
+i386_count_jump_fits(
+	const struct i386_form *form,
+	unsigned mode_bits)
+{
+	int different;
+
+	/* jcxz is for the 16-bit mode. */
+	different = strcmp(form->mnemonic, "jcxz");
+	if (different == 0 && mode_bits != 16)
+		return 0;
+
+	/* jecxz is for the 32-bit mode. */
+	different = strcmp(form->mnemonic, "jecxz");
+	if (different == 0 && mode_bits != 32)
+		return 0;
+
+	/* Any other form fits every mode. */
+	return 1;
+}
+
+/*
+ * Tells whether an instruction is a move to the segment register CS (8E /1).
+ *
+ * Values referenced: [SDM2] Vol.2 MOV instruction page, Opcode table (8E /r) and the Protected Mode Exceptions
+ * (#UD if attempting to load the CS register).
+ */
+static int
+i386_moves_to_code_segment(
+	const struct i386_form *form,
+	const struct i386_asm_inst *inst)
+{
+	const struct i386_asm_operand *operand;
+
+	/* Only the form with the opcode 8E and a segment register in the reg field is a move to a segment register. */
+	if (form->opcode_length != 1 || form->opcode[0] != 0x8E)
+		return 0;
+	if (form->reg_operand < 0)
+		return 0;
+	operand = &inst->op[form->reg_operand];
+	if (operand->kind != I386_OPD_SREG)
+		return 0;
+
+	/* The code segment register is number 1. */
+	if (operand->reg == 1)
+		return 1;
+	return 0;
+}
+
+/*
+ * Tells whether a form is a string instruction: one of movs, cmps, stos, lods, scas, ins and outs, whose memory
+ * operands are implied (and are addressed with esi and edi when the address size is 32 bits).
+ *
+ * Values referenced: [SDM2] Vol.2 MOVS, CMPS, SCAS, LODS, STOS, INS and OUTS instruction pages, Opcode tables (A4 to A7,
+ * AA to AF, 6C to 6F).
+ */
+static int
+i386_is_string_form(
+	const struct i386_form *form)
+{
+	unsigned char opcode;
+
+	/* A string instruction has no operand written, and a one-byte opcode. */
+	if (form->operand_count != 0 || form->opcode_length != 1)
+		return 0;
+	opcode = form->opcode[0];
+	if (opcode >= 0xA4 && opcode <= 0xA7)
+		return 1;
+	if (opcode >= 0xAA && opcode <= 0xAF)
+		return 1;
+	if (opcode >= 0x6C && opcode <= 0x6F)
+		return 1;
+
+	/* No other instruction without operands has such an opcode. */
+	return 0;
+}
+
+/*
+ * Returns the target of a jump whose length the layout decides, or NULL when there is none.
+ *
+ * It is jmp or a conditional jump to an expression written without a star or a modifier, with no prefix word:
+ * the short form is the opcode and a byte, and the assembler tells whether it reaches with the relax request.
+ */
+static const struct as_expr *
+i386_branch_candidate(
+	const struct i386_asm_inst *inst)
+{
+	char base[I386_MNEMONIC_SIZE];
+	const struct i386_asm_operand *operand;
+	unsigned condition;
+	int different;
+	int resolved;
+
+	/* One operand that is a target, and no prefix word before the jump. */
+	if (inst->operand_count != 1 || inst->rep != 0 || inst->lock)
+		return NULL;
+	operand = &inst->op[0];
+	if (operand->kind != I386_OPD_TARGET || operand->indirect)
+		return NULL;
+
+	/* A relocation modifier asks for the near form. */
+	if (operand->expr.modifier != 0)
+		return NULL;
+
+	/* Only jmp and the conditional jumps have both forms. */
+	resolved = i386_resolve_mnemonic(inst->mnemonic, base, &condition);
+	if (resolved < 0)
+		return NULL;
+	different = strcmp(base, "jmp");
+	if (different == 0)
+		return &operand->expr;
+	different = strcmp(base, "j<cc>");
+	if (different == 0)
+		return &operand->expr;
+
+	/* Any other instruction has one form. */
+	return NULL;
+}
+
+/*
  * Tells whether the table has a form of this mnemonic at all.
  */
 static int
@@ -2852,7 +3112,7 @@ i386_form_matches(
 
 		/* A star is written exactly when the form is the indirect form of a branch. */
 		wants_indirect = 0;
-		if (form_operand == I386F_IRM32 || form_operand == I386F_IR16 || form_operand == I386F_IM)
+		if (form_operand == I386F_IRM32 || form_operand == I386F_IR16 || form_operand == I386F_IRM16 || form_operand == I386F_IM)
 			wants_indirect = 1;
 		if (inst->op[index].indirect != wants_indirect)
 			return 0;
@@ -2876,6 +3136,10 @@ i386_immediate_size(
 	/* Two bytes for the 16-bit immediate. */
 	if (form_operand == I386F_IMM16 || form_operand == I386F_IMM16C)
 		return 2;
+
+	/* One byte for the rel8 field. */
+	if (form_operand == I386F_REL8 || form_operand == I386F_REL8F)
+		return 1;
 
 	/* Four bytes for the 32-bit immediate and the rel32 field. */
 	if (form_operand == I386F_IMM32 || form_operand == I386F_IMM32C || form_operand == I386F_REL32)
@@ -3049,6 +3313,13 @@ i386_emit_immediate(
 	form_operand = form->operands[form->imm_operand];
 	size = i386_immediate_size(form_operand);
 	symbolic = i386_is_symbolic(&operand->expr);
+
+	/* A short branch target is a one-byte PC-relative field with a fixup: the core settles it when the target is near, or says it is out of reach. */
+	if (form_operand == I386F_REL8 || form_operand == I386F_REL8F) {
+		i386_add_fixup(body, body->length, 1, 1, ZC_R_386_PC8, &operand->expr);
+		i386_put_bytes(body, 0, 1);
+		return 0;
+	}
 
 	/* A branch target is always a PC-relative field with a fixup: R_386_PC16 or R_386_PC32, or R_386_PLT32 after @PLT. */
 	if (form_operand == I386F_REL32) {
@@ -3669,18 +3940,23 @@ static int
 i386_is_branch_mnemonic(
 	const char *mnemonic)
 {
+	static const char *const fixed[] = {
+		"call", "calll", "callw", "jmp", "loop", "loope", "loopz", "loopne", "loopnz", "jcxz", "jecxz", NULL
+	};
 	char base[I386_MNEMONIC_SIZE];
 	unsigned condition;
+	unsigned index;
 	int different;
 	int resolved;
 
-	/* The unconditional ones. */
-	different = strcmp(mnemonic, "call");
-	if (different == 0)
-		return 1;
-	different = strcmp(mnemonic, "jmp");
-	if (different == 0)
-		return 1;
+	/* The unconditional ones, and the loops and the jumps on the count register. */
+	for (index = 0;
+	     fixed[index] != NULL;
+	     index++) {
+		different = strcmp(mnemonic, fixed[index]);
+		if (different == 0)
+			return 1;
+	}
 
 	/* A conditional jump is j and a condition name. */
 	if (mnemonic[0] == 'j') {

@@ -177,20 +177,24 @@ struct list_walk {
 	struct list_text_fill *fills;
 	const struct layout_box *fill_owner;
 	/*
-	 * The groups that blur the text shadows of a box's fragments on a line, one to each blurred shadow (blur_groups of
-	 * them, in the order they are drawn): the box and the line (its baseline and whether it is vertical), the indices of
-	 * each group's PAINT_GROUP and PAINT_GROUP_END, the list's length after the last of those fragments and the pin runs
-	 * when the groups were made (a run started since would be moved).  The next fragment of the box on the line puts each
-	 * of its blurred shadows into its group when nothing came between (NULL box: no groups).
+	 * The layers of the text shadows of a box's fragments on a line, one to each shadow up to the last blurred one
+	 * (blur_layers of them, in the order they are drawn; a blurred one is a group that blurs it, a sharp one its
+	 * items as they are): the box and the line (its baseline and whether it is vertical), the index where each
+	 * layer starts (a group's PAINT_GROUP) and where the next fragment's items go into it (a group's
+	 * PAINT_GROUP_END, past a sharp one's last item), the list's length after the last of those fragments and the
+	 * pin runs when the layers were made (a run started since would be moved).  The next fragment of the box on the
+	 * line puts each of those shadows into its layer when nothing came between (NULL box: no layers).
 	 */
 	const struct layout_box *blur_box;
 	layout_unit blur_line;
 	int blur_vertical;
-	int blur_groups;
+	int blur_layers;
 	size_t blur_start[CSS_SHADOWS];
 	size_t blur_end[CSS_SHADOWS];
 	size_t blur_tail;
 	size_t blur_pins;
+	/* While the first line of a block with a ::first-line style is painted, the block (NULL otherwise). */
+	const struct layout_box *first_line;
 };
 
 /* The most items after a text shadow group that a fragment's shadow is moved in front of to join it (past it, a new group starts). */
@@ -286,7 +290,7 @@ static void list_backdrop(struct list_walk *walk, const struct layout_box *box);
 static void list_group_end(struct list_walk *walk, size_t start);
 static void list_blur_begin(struct list_walk *walk, const struct paint_item *inside, float blur);
 static int list_text_shadows(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, layout_unit baseline, int vertical, float opacity);
-static int list_blur_join(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit baseline, int vertical, const struct paint_item *shadows, int count);
+static int list_blur_join(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit baseline, int vertical, const struct paint_item *shadows, const float *blurs, int count);
 static int list_glyphs_blank(const struct paint_glyph *glyphs, size_t count);
 static void list_group_fit(struct list_walk *walk, size_t start, size_t end);
 static void list_group_turned_bounds(const struct paint_item *group, layout_unit *x, layout_unit *y, layout_unit *width, layout_unit *height);
@@ -359,6 +363,7 @@ static void list_inline_decoration_vertical(struct list_walk *walk, const struct
     layout_unit left, layout_unit top, layout_unit height, int mode, int outline, int breaks);
 static int list_push_text(struct list_walk *walk, const struct paint_item *item);
 static void list_fragment(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit x, layout_unit baseline, int vertical);
+static const struct css_style *list_shadow_style(const struct list_walk *walk, const struct layout_fragment *fragment);
 static int list_upright(struct list_walk *walk, const struct layout_fragment *fragment, uint32_t code_point, int32_t advance);
 static void list_rect(struct list_walk *walk, layout_unit x, layout_unit y, layout_unit width, layout_unit height, uint32_t color);
 struct list_deco;
@@ -412,7 +417,7 @@ static void list_background_image(struct list_walk *walk, const struct layout_bo
 static void list_background_layer(struct list_walk *walk, const struct layout_box *box, const struct css_background_layer *layer, const struct img_bitmap *image, const struct list_area *area, const struct list_area *painting, const struct layout_box *clip_box, uint32_t tint);
 static int list_mask_solid(const struct layout_box *box);
 static void list_mask(struct list_walk *walk, const struct layout_box *box);
-static const struct img_bitmap *list_gradient(struct list_walk *walk, const struct css_gradient *gradient, layout_unit width, layout_unit height);
+static const struct img_bitmap *list_gradient(struct list_walk *walk, const struct css_gradient *gradient, layout_unit width, layout_unit height, int axis);
 static void list_background_size(const struct layout_box *box, const struct css_background_layer *layer, const struct img_bitmap *image, int gradient, const struct list_area *area, layout_unit *width, layout_unit *height);
 static layout_unit list_background_length(const struct css_length *length, layout_unit whole);
 static layout_unit list_background_offset(const struct css_length *position, layout_unit room);
@@ -2637,9 +2642,9 @@ list_border_image(
 		fit = list_fit(area_width / (float)LAYOUT_UNIT, area_height / (float)LAYOUT_UNIT, LIST_BORDER_GRADIENT_SIDE, LIST_BORDER_GRADIENT_PIXELS);
 		if (fit < 1.0f) {
 			list_gradient_scale(style_image->gradient, fit, &scaled);
-			image = list_gradient(walk, &scaled, (layout_unit)(area_width * fit), (layout_unit)(area_height * fit));
+			image = list_gradient(walk, &scaled, (layout_unit)(area_width * fit), (layout_unit)(area_height * fit), 0);
 		} else
-			image = list_gradient(walk, style_image->gradient, (layout_unit)area_width, (layout_unit)area_height);
+			image = list_gradient(walk, style_image->gradient, (layout_unit)area_width, (layout_unit)area_height, 0);
 		if (image == NULL)
 			return walk->error != 0;
 
@@ -3428,6 +3433,7 @@ list_lines(
 	const struct layout_box *layer,
 	int depth)
 {
+	const struct layout_box *first_line;
 	const struct layout_line *line;
 	const struct layout_fragment *fragment;
 	layout_unit left;
@@ -3440,8 +3446,12 @@ list_lines(
 	top = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
 
 	/* Each fragment of each line, on the line's baseline moved by its vertical alignment. */
+	first_line = walk->first_line;
 	for (index = 0; index < box->line_count; index++) {
 		line = &box->lines[index];
+
+		/* The block, on its first line when it has a ::first-line style (its shadows go to the text there). */
+		walk->first_line = index == 0 && box->first_line_style != NULL ? box : NULL;
 
 		/* The inline boxes' backgrounds and borders go under the line's text. */
 		for (item = 0; item < line->decoration_count; item++) {
@@ -3466,6 +3476,7 @@ list_lines(
 			list_line_fragment(walk, box, layer, depth, line, fragment, left, top);
 		}
 	}
+	walk->first_line = first_line;
 
 	/* The inline boxes' outlines go over all the lines' text: one closed outline around each line's span of a box. */
 	for (index = 0; index < box->line_count; index++) {
@@ -4134,13 +4145,13 @@ list_fragment(
 	if (opacity < 1.0f)
 		item.color = (item.color & 0x00ffffffU) | ((uint32_t)((float)(item.color >> 24) * opacity + 0.5f) << 24);
 	joined = 0;
-	if (fragment->box->style->text_shadow_count > 0 && !hidden && !list_glyphs_blank(glyphs, count)) {
+	if (list_shadow_style(walk, fragment)->text_shadow_count > 0 && !hidden && !list_glyphs_blank(glyphs, count)) {
 		joined = list_text_shadows(walk, fragment, &item, baseline, vertical, opacity);
 		if (walk->error != 0)
 			return;
 	} else if (walk->blur_box == fragment->box && walk->blur_tail == walk->list->items.count &&
 	    walk->blur_pins == walk->pin_runs.count) {
-		/* A fragment without a shadow (a blank one) keeps the group open for the next. */
+		/* A fragment without a shadow (a blank one) keeps the layers open for the next. */
 		joined = 1;
 	}
 
@@ -4184,7 +4195,7 @@ list_fragment(
 	if (fragment->underline != 0)
 		list_text_decoration(walk, fragment, glyphs, count, x, baseline, decoration, opacity, vertical, item.middle);
 
-	/* Where the box's next fragment on the line may join the group of the shadows. */
+	/* Where the box's next fragment on the line may join the layers of the shadows. */
 	if (joined)
 		walk->blur_tail = walk->list->items.count;
 }
@@ -4207,12 +4218,12 @@ list_glyphs_blank(
 /*
  * Puts a fragment's text shadows under its glyphs, the last of the list drawn
  * first: a sharp one as the glyphs moved and in its color, a blurred one in a
- * group of its own that blurs it (one color to a group), which joins the group
- * of the same shadow of the box's fragments before it on the line when it can
- * (list_blur_join).  A transparent shadow is left out.  Tells whether the
- * shadows are in groups the box's next fragment on the line may join: there
- * are blurred ones, and all are drawn before the sharp ones (which go on at
- * the end of the list).
+ * group of its own that blurs it (one color to a group).  The shadows up to
+ * the last blurred one join the layers of the same shadows of the box's
+ * fragments before it on the line when they can (list_blur_join); the sharp
+ * ones after it go on at the end of the list.  A transparent shadow is left
+ * out.  Tells whether the shadows are in layers the box's next fragment on
+ * the line may join: there are blurred ones.
  */
 static int
 list_text_shadows(
@@ -4227,54 +4238,46 @@ list_text_shadows(
 	const struct css_shadow *from;
 	struct paint_item shadows[CSS_SHADOWS];
 	float blurs[CSS_SHADOWS];
-	size_t group;
+	size_t start;
+	uint32_t color;
 	int index;
 	int count;
-	int blurred;
-	int joinable;
+	int layers;
 	int joined;
-	int groups;
 	int error;
 
-	/* The shadows that show, in the order they are drawn, faded by the inline boxes around the text. */
-	style = fragment->box->style;
+	/* The shadows that show, in the order they are drawn (currentcolor the text's color), faded by the inline boxes around the text. */
+	style = list_shadow_style(walk, fragment);
 	count = 0;
-	blurred = 0;
-	joinable = 1;
+	layers = 0;
 	for (index = style->text_shadow_count - 1; index >= 0; index--) {
 		from = &style->text_shadows[index];
+		color = from->color == CSS_CURRENT_COLOR ? fragment->color : from->color;
 		shadows[count] = *item;
 		shadows[count].x += layout_from_px(from->x);
 		shadows[count].y += layout_from_px(from->y);
-		shadows[count].color = from->color;
+		shadows[count].color = color;
 		if (opacity < 1.0f)
-			shadows[count].color = (from->color & 0x00ffffffU) | ((uint32_t)((float)(from->color >> 24) * opacity + 0.5f) << 24);
+			shadows[count].color = (color & 0x00ffffffU) | ((uint32_t)((float)(color >> 24) * opacity + 0.5f) << 24);
 		if ((shadows[count].color >> 24) == 0U)
 			continue;
 		blurs[count] = from->blur;
-		if (from->blur > 0.0f) {
-			/* A sharp shadow drawn before it: the groups cannot be joined. */
-			if (count > blurred)
-				joinable = 0;
-			blurred++;
-		}
 		count++;
+		if (from->blur > 0.0f)
+			layers = count;
 	}
 
-	/* The blurred ones (the first of them when joinable) join the groups before them on the line when they can. */
+	/* The shadows up to the last blurred one join the layers before them on the line when they can. */
 	joined = 0;
-	if (blurred > 0 && joinable)
-		joined = list_blur_join(walk, fragment, baseline, vertical, shadows, blurred);
+	if (layers > 0)
+		joined = list_blur_join(walk, fragment, baseline, vertical, shadows, blurs, layers);
 	if (walk->error != 0)
 		return 0;
 
-	/* The others: each blurred one not joined in a group of its own, each sharp one as it is. */
-	groups = 0;
-	for (index = 0; index < count; index++) {
-		if (blurs[index] > 0.0f && joined)
-			continue;
+	/* The others: each shadow not joined, a blurred one in a group of its own and a sharp one as it is. */
+	for (index = joined ? layers : 0; index < count; index++) {
+		start = walk->list->items.count;
 		if (blurs[index] > 0.0f) {
-			group = walk->list->items.count;
 			list_blur_begin(walk, &shadows[index], blurs[index]);
 			if (walk->error != 0)
 				return 0;
@@ -4285,34 +4288,62 @@ list_text_shadows(
 			return 0;
 		}
 		if (blurs[index] > 0.0f) {
-			list_group_end(walk, group);
+			list_group_end(walk, start);
 			if (walk->error != 0)
 				return 0;
-			walk->blur_start[groups] = group;
-			walk->blur_end[groups] = walk->list->items.count - 1U;
-			groups++;
+		}
+		if (index < layers) {
+			/* A layer: the next fragment's items go in front of a group's end, past a sharp one's items. */
+			walk->blur_start[index] = start;
+			walk->blur_end[index] = walk->list->items.count;
+			if (blurs[index] > 0.0f)
+				walk->blur_end[index]--;
 		}
 	}
 	if (joined)
 		return 1;
 
-	/* New groups the box's next fragment on the line may join, or none. */
+	/* New layers the box's next fragment on the line may join, or none. */
 	walk->blur_box = NULL;
-	if (groups == 0 || !joinable)
+	if (layers == 0)
 		return 0;
 	walk->blur_box = fragment->box;
 	walk->blur_line = baseline;
 	walk->blur_vertical = vertical;
-	walk->blur_groups = groups;
+	walk->blur_layers = layers;
 	walk->blur_pins = walk->pin_runs.count;
 	return 1;
 }
 
 /*
- * Puts a fragment's blurred shadows (count of them, in the order they are
- * drawn) into the groups of the same shadows of its box's fragments before it
- * on the line, each in front of its group's end, when nothing but those
- * fragments came after the groups (and not too much of it), and fits the
+ * The style whose text shadows a fragment is drawn with: on the first line of a block with a ::first-line style, the
+ * ::first-line's when the fragment's box has the block's shadows (it inherits them, as it inherits the color the
+ * layout gives it from there), its box's otherwise.
+ */
+static const struct css_style *
+list_shadow_style(
+	const struct list_walk *walk,
+	const struct layout_fragment *fragment)
+{
+	const struct css_style *own;
+	const struct css_style *block;
+
+	own = fragment->box->style;
+	if (walk->first_line == NULL)
+		return own;
+	block = walk->first_line->style;
+	if (own->text_shadow_count != block->text_shadow_count ||
+	    memcmp(own->text_shadows, block->text_shadows, sizeof(own->text_shadows)) != 0)
+		return own;
+	return walk->first_line->first_line_style;
+}
+
+/*
+ * Puts a fragment's shadows up to the last blurred one (count of them, in the
+ * order they are drawn, blurs their blur radii) into the layers of the same
+ * shadows of its box's fragments before it on the line, a blurred one in front
+ * of its group's end and a sharp one past the layer's items, when nothing but
+ * those fragments came after the layers (and not too much of it), and fits the
  * groups again.  Tells whether it did.
  */
 static int
@@ -4322,6 +4353,7 @@ list_blur_join(
 	layout_unit baseline,
 	int vertical,
 	const struct paint_item *shadows,
+	const float *blurs,
 	int count)
 {
 	struct paint_item moved;
@@ -4333,12 +4365,12 @@ list_blur_join(
 	int error;
 
 	if (walk->blur_box != fragment->box || walk->blur_line != baseline || walk->blur_vertical != vertical ||
-	    walk->blur_groups != count || walk->blur_tail != walk->list->items.count || walk->blur_pins != walk->pin_runs.count ||
-	    walk->list->items.count - walk->blur_end[0] > LIST_BLUR_JOIN_MAX)
+	    walk->blur_layers != count || walk->blur_tail != walk->list->items.count ||
+	    walk->blur_pins != walk->pin_runs.count || walk->list->items.count - walk->blur_end[0] > LIST_BLUR_JOIN_MAX)
 		return 0;
 
 	for (group = 0; group < count; group++) {
-		/* The shadow's items are added at the end, then moved one by one in front of the group's end. */
+		/* The shadow's items are added at the end, then moved one by one to where its layer takes them. */
 		first = walk->list->items.count;
 		error = list_push_text(walk, &shadows[group]);
 		if (error != 0) {
@@ -4354,12 +4386,13 @@ list_blur_join(
 		}
 		walk->blur_end[group] += added;
 
-		/* The groups after it moved with what they hold. */
+		/* The layers after it moved with what they hold. */
 		for (later = group + 1; later < count; later++) {
 			walk->blur_start[later] += added;
 			walk->blur_end[later] += added;
 		}
-		list_group_fit(walk, walk->blur_start[group], walk->blur_end[group]);
+		if (blurs[group] > 0.0f)
+			list_group_fit(walk, walk->blur_start[group], walk->blur_end[group]);
 	}
 	return 1;
 }
@@ -6765,9 +6798,9 @@ list_background_layer(
 	if (tile_width <= 0 || tile_height <= 0)
 		return;
 
-	/* The gradient is drawn at the tile's size. */
+	/* The gradient is drawn at the tile's size (one pixel across the axis its color does not change along), stretched over the tile. */
 	if (gradient) {
-		image = list_gradient(walk, layer->gradient, tile_width, tile_height);
+		image = list_gradient(walk, layer->gradient, tile_width, tile_height, paint_gradient_axis(layer->gradient));
 		if (image == NULL)
 			return;
 	}
@@ -6847,14 +6880,17 @@ list_background_layer(
 
 /*
  * Draws a gradient into a bitmap of the size of its tile (rounded to whole
- * pixels, at least one), kept with the list; NULL when it cannot be.
+ * pixels, at least one), kept with the list; NULL when it cannot be.  Given
+ * the axis its color alone changes along (PAINT_GRADIENT_ALONG_*), the
+ * bitmap is one pixel across the other, for its item to stretch.
  */
 static const struct img_bitmap *
 list_gradient(
 	struct list_walk *walk,
 	const struct css_gradient *gradient,
 	layout_unit width,
-	layout_unit height)
+	layout_unit height,
+	int axis)
 {
 	struct img_bitmap *bitmap;
 	int pixel_width;
@@ -6866,8 +6902,10 @@ list_gradient(
 	pixel_height = (int)(layout_to_px(height) + 0.5f);
 	if (pixel_width < 1)
 		pixel_width = 1;
-	if (pixel_height < 1)
+	if (pixel_height < 1 || axis == PAINT_GRADIENT_ALONG_X)
 		pixel_height = 1;
+	if (axis == PAINT_GRADIENT_ALONG_Y)
+		pixel_width = 1;
 
 	/* The bitmap record and its pixels last as long as the list. */
 	bitmap = wb_arena_alloc(&walk->list->arena, sizeof(*bitmap));

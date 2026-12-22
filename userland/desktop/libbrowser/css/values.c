@@ -2448,6 +2448,187 @@ css_filter_canonical(
 	return error;
 }
 
+/* Appends the source text of tokens (from the first's start to the last's end) to a unit buffer. */
+static int
+shadow_append_source(
+	struct wb_units *out,
+	const uint16_t *units,
+	const struct css_token *first,
+	const struct css_token *last)
+{
+	return wb_units_append(out, units + first->source_start, last->source_end - first->source_start);
+}
+
+/*
+ * Appends a dimension's number written shortest (six significant digits, a dot for the decimal point) and its unit
+ * in lower case.
+ */
+static int
+shadow_append_dimension(
+	struct wb_units *out,
+	const struct css_token *token)
+{
+	char text[64];
+	double number;
+	size_t index;
+	uint16_t unit;
+	int written;
+	int error;
+
+	number = token->number;
+	if (number == 0.0)
+		number = 0.0;
+	written = snprintf(text, sizeof(text), "%.6g", number);
+	if (written < 0 || (size_t)written >= sizeof(text))
+		return EINVAL;
+	error = 0;
+	for (index = 0; index < (size_t)written && error == 0; index++) {
+		unit = (uint16_t)(unsigned char)text[index];
+		if (!((unit >= '0' && unit <= '9') || unit == 'e' || unit == '+' || unit == '-'))
+			unit = '.';
+		error = wb_units_append(out, &unit, 1U);
+	}
+	for (index = 0; index < token->length && error == 0; index++) {
+		unit = token->text[index];
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit - 'A' + 'a');
+		error = wb_units_append(out, &unit, 1U);
+	}
+	return error;
+}
+
+/*
+ * Writes a text-shadow list in the canonical form its specified value serializes to: each shadow's color (as written)
+ * first, then its lengths, a bare zero as 0px and a dimension's number written shortest (a math function as written).
+ * A value it does not know (none, a CSS-wide keyword, var(), anything but a color and two or three lengths in a
+ * shadow) is not handled, and the caller keeps it as written.
+ */
+int
+css_shadow_canonical(
+	const struct vm_string *name,
+	const struct vm_string *value,
+	struct wb_units *out,
+	int *handled)
+{
+	struct wb_arena arena;
+	struct wb_units units;
+	struct wb_units lengths;
+	struct css_token *tokens;
+	const struct css_token *color_first;
+	const struct css_token *color_last;
+	const struct css_token *token;
+	size_t count;
+	size_t index;
+	size_t used;
+	int colors;
+	int length_count;
+	int is_length;
+	int first;
+	int known;
+	int error;
+
+	*handled = 0;
+	if (!vm_string_equal_ascii(name, "text-shadow"))
+		return 0;
+
+	/* The value's tokens. */
+	wb_units_init(&units);
+	wb_units_init(&lengths);
+	wb_arena_init(&arena, 0);
+	error = vm_string_append_units(value, &units);
+	if (error == 0)
+		error = css_tokenize(&arena, units.data, units.length, &tokens, &count);
+	if (error != 0)
+		goto done;
+	if (count != 0U && tokens[count - 1U].type == CSS_TOKEN_EOF)
+		count--;
+
+	/* Each shadow, up to a comma: its color and its lengths. */
+	known = 1;
+	first = 1;
+	index = 0;
+	while (known && error == 0 && index <= count) {
+		colors = 0;
+		length_count = 0;
+		color_first = NULL;
+		color_last = NULL;
+		lengths.length = 0;
+		while (known && error == 0 && index < count && tokens[index].type != CSS_TOKEN_COMMA) {
+			token = &tokens[index];
+			used = 1;
+			if (token->type == CSS_TOKEN_WHITESPACE) {
+				index++;
+				continue;
+			}
+			/* A length (zero, a dimension, a math function), else the color (a word, hash, function). */
+			is_length = 0;
+			if ((token->type == CSS_TOKEN_NUMBER && token->number == 0.0) ||
+			    token->type == CSS_TOKEN_DIMENSION) {
+				is_length = 1;
+			} else if (token->type == CSS_TOKEN_FUNCTION) {
+				used = values_function_length(token, count - index);
+				if (used == 0 || css_ident_equal(token, "var") || css_ident_equal(token, "env") ||
+				    css_ident_equal(token, "attr"))
+					known = 0;
+				is_length = css_ident_equal(token, "calc") || css_ident_equal(token, "min") ||
+				    css_ident_equal(token, "max") || css_ident_equal(token, "clamp");
+			} else if (token->type != CSS_TOKEN_IDENT && token->type != CSS_TOKEN_HASH) {
+				known = 0;
+			}
+			if (!known)
+				break;
+			if (!is_length) {
+				colors++;
+				color_first = token;
+				color_last = token + used - 1U;
+				index += used;
+				continue;
+			}
+
+			/* The lengths, spaced: zero as 0px, a dimension shortest, a math function as written. */
+			if (length_count != 0)
+				error = filter_append(&lengths, " ", 1U);
+			if (error == 0 && token->type == CSS_TOKEN_NUMBER)
+				error = filter_append(&lengths, "0px", 3U);
+			else if (error == 0 && token->type == CSS_TOKEN_DIMENSION)
+				error = shadow_append_dimension(&lengths, token);
+			else if (error == 0)
+				error = shadow_append_source(&lengths, units.data, token, token + used - 1U);
+			length_count++;
+			index += used;
+		}
+		if (error != 0 || !known)
+			break;
+
+		/* A shadow of a color at most and two or three lengths, the color first. */
+		if (colors > 1 || length_count < 2 || length_count > 3) {
+			known = 0;
+			break;
+		}
+		if (!first)
+			error = filter_append(out, ", ", 2U);
+		first = 0;
+		if (error == 0 && colors != 0) {
+			error = shadow_append_source(out, units.data, color_first, color_last);
+			if (error == 0)
+				error = filter_append(out, " ", 1U);
+		}
+		if (error == 0)
+			error = wb_units_append(out, lengths.data, lengths.length);
+
+		/* Past the comma. */
+		index++;
+	}
+	if (error == 0 && known)
+		*handled = 1;
+
+done:
+	wb_arena_release(&arena);
+	wb_units_release(&lengths);
+	wb_units_release(&units);
+	return error;
+}
+
 /*
  * Serializes one declared numeric component using the native legacy scalar representation.
  * Nonnumeric components remain unhandled, and the caller retains their original grammar and spelling.
@@ -4174,6 +4355,8 @@ values_families(
 	size_t count,
 	struct css_value *value)
 {
+	struct vm_string *names[CSS_DECLARED_FAMILIES];
+	struct vm_string **kept;
 	struct wb_units name;
 	size_t index;
 	int error;
@@ -4181,6 +4364,7 @@ values_families(
 	/* Reads each family between the commas. */
 	value->kind = CSS_VALUE_FAMILIES;
 	value->family_count = 0;
+	value->families = NULL;
 	wb_units_init(&name);
 	index = 0;
 	while (index <= count) {
@@ -4189,8 +4373,8 @@ values_families(
 			while (name.length > 0 && name.data[name.length - 1U] == ' ')
 				name.length--;
 			if (name.length != 0 && value->family_count < CSS_DECLARED_FAMILIES) {
-				value->families[value->family_count] = css_atom_from_units(parse->heap, name.data, name.length);
-				if (value->families[value->family_count] == NULL) {
+				names[value->family_count] = css_atom_from_units(parse->heap, name.data, name.length);
+				if (names[value->family_count] == NULL) {
 					wb_units_release(&name);
 					return ENOMEM;
 				}
@@ -4233,6 +4417,13 @@ values_families(
 	/* A family list needs a family. */
 	if (value->family_count == 0)
 		return EINVAL;
+
+	/* The value keeps only the families there are, in the parse's arena. */
+	kept = wb_arena_alloc(parse->arena, (size_t)value->family_count * sizeof(*kept));
+	if (kept == NULL)
+		return ENOMEM;
+	memcpy(kept, names, (size_t)value->family_count * sizeof(*kept));
+	value->families = kept;
 
 	/* Succeeded: the families in order. */
 	return 0;
@@ -5247,6 +5438,7 @@ values_wide_keyword(
 	case SHORT_TRANSFORM_ORIGIN:
 		values_add(out, made, CSS_PROP_TRANSFORM_ORIGIN_X, value);
 		values_add(out, made, CSS_PROP_TRANSFORM_ORIGIN_Y, value);
+		values_add(out, made, CSS_PROP_TRANSFORM_ORIGIN_Z, value);
 		return;
 	case SHORT_TRANSLATE:
 		values_add(out, made, CSS_PROP_TRANSLATE_X, value);
@@ -8797,11 +8989,245 @@ values_pair(
 	return 0;
 }
 
+/* The counter styles content knows by name (the ones that need no @counter-style rule). */
+struct values_counter_style_name {
+	const char *name;
+	int style;
+};
+
+static const struct values_counter_style_name values_counter_styles[] = {
+	{"decimal", CSS_COUNTER_STYLE_DECIMAL},
+	{"decimal-leading-zero", CSS_COUNTER_STYLE_DECIMAL_LEADING_ZERO},
+	{"lower-roman", CSS_COUNTER_STYLE_LOWER_ROMAN},
+	{"upper-roman", CSS_COUNTER_STYLE_UPPER_ROMAN},
+	{"lower-alpha", CSS_COUNTER_STYLE_LOWER_ALPHA},
+	{"lower-latin", CSS_COUNTER_STYLE_LOWER_ALPHA},
+	{"upper-alpha", CSS_COUNTER_STYLE_UPPER_ALPHA},
+	{"upper-latin", CSS_COUNTER_STYLE_UPPER_ALPHA},
+	{"lower-greek", CSS_COUNTER_STYLE_LOWER_GREEK},
+	{"disc", CSS_COUNTER_STYLE_DISC},
+	{"circle", CSS_COUNTER_STYLE_CIRCLE},
+	{"square", CSS_COUNTER_STYLE_SQUARE},
+	{"disclosure-open", CSS_COUNTER_STYLE_DISCLOSURE_OPEN},
+	{"disclosure-closed", CSS_COUNTER_STYLE_DISCLOSURE_CLOSED},
+	{"none", CSS_COUNTER_STYLE_NONE}
+};
+
+/* The image functions content accepts and does not draw. */
+static const char *const values_content_images[] = {
+	"linear-gradient",
+	"radial-gradient",
+	"conic-gradient",
+	"repeating-linear-gradient",
+	"repeating-radial-gradient",
+	"repeating-conic-gradient",
+	"image-set",
+	"-webkit-image-set",
+	"-webkit-linear-gradient",
+	"-webkit-radial-gradient",
+	"-webkit-repeating-linear-gradient",
+	"-webkit-repeating-radial-gradient",
+	"-webkit-gradient"
+};
+
+/* The words that no counter or counter style is named. */
+static const char *const values_content_reserved[] = {
+	"initial",
+	"inherit",
+	"unset",
+	"revert",
+	"revert-layer",
+	"default"
+};
+
+/* Tells whether an identifier is one of the words no counter or counter style may be named (none aside). */
+static int
+values_content_is_reserved(
+	const struct css_token *token)
+{
+	size_t entry;
+
+	for (entry = 0; entry < sizeof(values_content_reserved) / sizeof(values_content_reserved[0]); entry++) {
+		if (css_ident_equal(token, values_content_reserved[entry]))
+			return 1;
+	}
+	return 0;
+}
+
 /*
- * Parses content: none or normal (no box), or a list of strings and
- * attr(name) items, kept in the parse's arena (counters, quotes and images
- * add nothing in this pass; the alternative text after a slash is not
- * drawn).
+ * Reads the arguments of counter(name[, style]) or counters(name, "separator"[, style]) into an item.  The tokens are the function,
+ * its arguments and the closing parenthesis (used of them, which may lack the parenthesis at the end of the input).
+ */
+static int
+values_content_counter(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t used,
+	int plural,
+	struct css_content_item *item)
+{
+	size_t end;
+	size_t index;
+	size_t entry;
+
+	/* The arguments end at the closing parenthesis, or at the end of the input. */
+	end = used;
+	if (end > 1U && tokens[end - 1U].type == CSS_TOKEN_CLOSE_PAREN)
+		end--;
+
+	/* The name (none is one too). */
+	index = values_skip_space(tokens, end, 1U);
+	if (index >= end || tokens[index].type != CSS_TOKEN_IDENT || values_content_is_reserved(&tokens[index]))
+		return EINVAL;
+	item->text = css_atom_from_units(parse->heap, tokens[index].text, tokens[index].length);
+	if (item->text == NULL)
+		return ENOMEM;
+	index = values_skip_space(tokens, end, index + 1U);
+
+	/* The separator of counters(). */
+	if (plural) {
+		if (index >= end || tokens[index].type != CSS_TOKEN_COMMA)
+			return EINVAL;
+		index = values_skip_space(tokens, end, index + 1U);
+		if (index >= end || tokens[index].type != CSS_TOKEN_STRING)
+			return EINVAL;
+		item->separator = css_atom_from_units(parse->heap, tokens[index].text, tokens[index].length);
+		if (item->separator == NULL)
+			return ENOMEM;
+		index = values_skip_space(tokens, end, index + 1U);
+	}
+
+	/* The optional counter style. */
+	item->counter_style = CSS_COUNTER_STYLE_DECIMAL;
+	if (index < end) {
+		if (tokens[index].type != CSS_TOKEN_COMMA)
+			return EINVAL;
+		index = values_skip_space(tokens, end, index + 1U);
+		if (index >= end || tokens[index].type != CSS_TOKEN_IDENT || values_content_is_reserved(&tokens[index]))
+			return EINVAL;
+		for (entry = 0; entry < sizeof(values_counter_styles) / sizeof(values_counter_styles[0]); entry++) {
+			if (css_ident_equal(&tokens[index], values_counter_styles[entry].name)) {
+				item->counter_style = values_counter_styles[entry].style;
+				break;
+			}
+		}
+
+		/* decimal is the style left out; a style known is kept by its own name, another as written (it is drawn as decimal). */
+		if (entry < sizeof(values_counter_styles) / sizeof(values_counter_styles[0])) {
+			if (entry != 0)
+				item->style_name = css_atom_from_ascii(parse->heap, values_counter_styles[entry].name);
+		} else {
+			item->style_name = css_atom_from_units(parse->heap, tokens[index].text, tokens[index].length);
+		}
+		if (entry != 0 && item->style_name == NULL)
+			return ENOMEM;
+		index = values_skip_space(tokens, end, index + 1U);
+		if (index < end)
+			return EINVAL;
+	}
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Reads one component of a content value into an item; made tells whether it makes one (an image function is accepted and
+ * drawn as nothing).  The alternative text after the slash takes strings, counters and attr() only.
+ */
+static int
+values_content_component(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t used,
+	int alt,
+	struct css_content_item *item,
+	int *made)
+{
+	struct css_value url;
+	size_t name;
+	size_t entry;
+	int error;
+
+	memset(item, 0, sizeof(*item));
+	item->is_alt = alt;
+	*made = 1;
+
+	/* A string. */
+	if (tokens[0].type == CSS_TOKEN_STRING) {
+		item->kind = CSS_CONTENT_ITEM_STRING;
+		item->text = css_atom_from_units(parse->heap, tokens[0].text, tokens[0].length);
+		return item->text == NULL ? ENOMEM : 0;
+	}
+
+	/* A word: the quotes. */
+	if (tokens[0].type == CSS_TOKEN_IDENT) {
+		if (alt)
+			return EINVAL;
+		if (css_ident_equal(&tokens[0], "open-quote"))
+			item->kind = CSS_CONTENT_ITEM_OPEN_QUOTE;
+		else if (css_ident_equal(&tokens[0], "close-quote"))
+			item->kind = CSS_CONTENT_ITEM_CLOSE_QUOTE;
+		else if (css_ident_equal(&tokens[0], "no-open-quote"))
+			item->kind = CSS_CONTENT_ITEM_NO_OPEN_QUOTE;
+		else if (css_ident_equal(&tokens[0], "no-close-quote"))
+			item->kind = CSS_CONTENT_ITEM_NO_CLOSE_QUOTE;
+		else
+			return EINVAL;
+		return 0;
+	}
+
+	/* A URL: the token, or url() with a string. */
+	if (tokens[0].type == CSS_TOKEN_URL || (tokens[0].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[0], "url"))) {
+		if (alt)
+			return EINVAL;
+		error = values_url(parse, tokens, used, &url);
+		if (error != 0)
+			return error;
+		if (url.kind != CSS_VALUE_URL)
+			return EINVAL;
+		item->kind = CSS_CONTENT_ITEM_URL;
+		item->text = url.url;
+		return 0;
+	}
+	if (tokens[0].type != CSS_TOKEN_FUNCTION)
+		return EINVAL;
+
+	/* attr(name): the first word names the attribute (the rest is another property's business). */
+	if (css_ident_equal(&tokens[0], "attr")) {
+		name = values_skip_space(tokens, used, 1U);
+		if (name >= used || tokens[name].type != CSS_TOKEN_IDENT)
+			return EINVAL;
+		item->kind = CSS_CONTENT_ITEM_ATTR;
+		item->text = css_atom_from_units(parse->heap, tokens[name].text, tokens[name].length);
+		return item->text == NULL ? ENOMEM : 0;
+	}
+
+	/* counter() and counters(). */
+	if (css_ident_equal(&tokens[0], "counter")) {
+		item->kind = CSS_CONTENT_ITEM_COUNTER;
+		return values_content_counter(parse, tokens, used, 0, item);
+	}
+	if (css_ident_equal(&tokens[0], "counters")) {
+		item->kind = CSS_CONTENT_ITEM_COUNTERS;
+		return values_content_counter(parse, tokens, used, 1, item);
+	}
+
+	/* An image function is valid and draws nothing. */
+	if (!alt) {
+		for (entry = 0; entry < sizeof(values_content_images) / sizeof(values_content_images[0]); entry++) {
+			if (css_ident_equal(&tokens[0], values_content_images[entry])) {
+				*made = 0;
+				return 0;
+			}
+		}
+	}
+	return EINVAL;
+}
+
+/*
+ * Parses content: none or normal (no box), or a list of strings, attr(name), counter(), counters(), the quote words and url()
+ * items, then optionally a slash and an alternative text.  Anything else makes the declaration invalid.  The list is kept in the
+ * parse's arena.
  */
 static int
 values_content(
@@ -8811,62 +9237,69 @@ values_content(
 	struct css_value *value)
 {
 	struct css_content_item items[VALUES_CONTENT_ITEMS];
+	struct css_content_item item;
 	struct css_content_item *kept_items;
 	struct css_content *kept;
 	size_t made;
 	size_t index;
-	size_t name;
 	size_t used;
+	size_t listed;
+	size_t alternatives;
+	int alt;
+	int produced;
 	int is_word;
-	int is_attribute;
+	int error;
 
 	/* none and normal. */
 	if (count == 1 && tokens[0].type == CSS_TOKEN_IDENT) {
 		is_word = css_ident_equal(&tokens[0], "none");
 		if (!is_word)
 			is_word = css_ident_equal(&tokens[0], "normal");
-		if (!is_word)
-			return EINVAL;
-		value->kind = CSS_VALUE_KEYWORD;
-		value->keyword = 0;
-		return 0;
+		if (is_word) {
+			value->kind = CSS_VALUE_KEYWORD;
+			value->keyword = 0;
+			return 0;
+		}
 	}
 
-	/* The strings and attr() items in order (up to the room there is). */
+	/* The items in order (up to the room there is; the rest is read for its validity only). */
+	memset(items, 0, sizeof(items));
 	made = 0;
+	listed = 0;
+	alternatives = 0;
+	alt = 0;
 	index = 0;
-	while (index < count && made < VALUES_CONTENT_ITEMS) {
-		if (tokens[index].type == CSS_TOKEN_DELIM && tokens[index].delim == '/')
+	while (index < count) {
+		index = values_skip_space(tokens, count, index);
+		if (index >= count)
 			break;
 
-		/* A string. */
-		if (tokens[index].type == CSS_TOKEN_STRING) {
-			items[made].is_attribute = 0;
-			items[made].text = css_atom_from_units(parse->heap, tokens[index].text, tokens[index].length);
-			if (items[made].text == NULL)
-				return ENOMEM;
-			made++;
+		/* The slash starts the alternative text; the list before it is not empty. */
+		if (tokens[index].type == CSS_TOKEN_DELIM && tokens[index].delim == '/') {
+			if (alt || listed == 0)
+				return EINVAL;
+			alt = 1;
+			index++;
+			continue;
 		}
 
-		/* attr(name). */
-		is_attribute = 0;
-		if (tokens[index].type == CSS_TOKEN_FUNCTION)
-			is_attribute = css_ident_equal(&tokens[index], "attr");
+		/* One component (a function's arguments with it). */
 		used = values_function_length(tokens + index, count - index);
-		if (is_attribute) {
-			name = values_skip_space(tokens, index + used, index + 1U);
-			if (name < index + used && tokens[name].type == CSS_TOKEN_IDENT) {
-				items[made].is_attribute = 1;
-				items[made].text = css_atom_from_units(parse->heap, tokens[name].text, tokens[name].length);
-				if (items[made].text == NULL)
-					return ENOMEM;
-				made++;
-			}
-		}
-
-		/* The next item (a function's arguments with it). */
+		error = values_content_component(parse, tokens + index, used, alt, &item, &produced);
+		if (error != 0)
+			return error;
+		if (alt)
+			alternatives++;
+		else
+			listed++;
+		if (produced && made < VALUES_CONTENT_ITEMS)
+			items[made++] = item;
 		index += used;
 	}
+
+	/* A list and a slash take something on each side. */
+	if (listed == 0 || (alt && alternatives == 0))
+		return EINVAL;
 
 	/* The list, kept in the arena. */
 	kept = wb_arena_zalloc(parse->arena, sizeof(*kept));
@@ -13329,7 +13762,7 @@ static int
 values_transform_origin_component(
 	struct css_parse *parse,
 	const struct values_part *part,
-	int *vertical,
+	int *keyword,
 	int *axis,
 	struct css_value *value)
 {
@@ -13338,6 +13771,7 @@ values_transform_origin_component(
 
 	/* A keyword fixes its axis (center fits either). */
 	*axis = -1;
+	*keyword = 0;
 	token = &part->tokens[0];
 	if (part->count == 1U && token->type == CSS_TOKEN_IDENT) {
 		if (css_ident_equal(token, "left")) {
@@ -13357,7 +13791,7 @@ values_transform_origin_component(
 		} else {
 			return EINVAL;
 		}
-		*vertical = 0;
+		*keyword = 1;
 		value->kind = CSS_VALUE_LENGTH;
 		value->unit = CSS_DUNIT_PERCENT;
 		value->number = percent;
@@ -13366,7 +13800,7 @@ values_transform_origin_component(
 	return values_position_length(parse, part, value);
 }
 
-/* Parses transform-origin: one or two components (a third, z, is accepted and ignored). */
+/* Parses transform-origin: one or two components, and a third, z, a length in depth that is zero when it is not given. */
 static int
 values_transform_origin(
 	struct css_parse *parse,
@@ -13378,11 +13812,13 @@ values_transform_origin(
 {
 	struct css_value first;
 	struct css_value second;
+	struct css_value depth;
 	struct values_part part[VALUES_POSITION_PARTS];
 	size_t parts;
 	int first_axis;
 	int second_axis;
-	int vertical;
+	int first_keyword;
+	int second_keyword;
 	int error;
 
 	/* The components: single tokens, or calculations with their arguments. */
@@ -13391,8 +13827,8 @@ values_transform_origin(
 		return error;
 	if (parts == 0 || parts > 3U)
 		return EINVAL;
-	vertical = 0;
-	error = values_transform_origin_component(parse, &part[0], &vertical, &first_axis, &first);
+	memset(&first, 0, sizeof(first));
+	error = values_transform_origin_component(parse, &part[0], &first_keyword, &first_axis, &first);
 	if (error != 0)
 		return error;
 	memset(&second, 0, sizeof(second));
@@ -13400,21 +13836,38 @@ values_transform_origin(
 	second.unit = CSS_DUNIT_PERCENT;
 	second.number = 50.0f;
 	second_axis = -1;
+	second_keyword = 1;
 	if (parts > 1U) {
-		error = values_transform_origin_component(parse, &part[1], &vertical, &second_axis, &second);
+		error = values_transform_origin_component(parse, &part[1], &second_keyword, &second_axis, &second);
 		if (error != 0)
 			return error;
 	}
 
-	/* A vertical keyword first (or a horizontal one second) swaps the two. */
+	/* The third is a length, with no percentage in it. */
+	memset(&depth, 0, sizeof(depth));
+	depth.kind = CSS_VALUE_LENGTH;
+	depth.unit = CSS_DUNIT_PX;
+	depth.number = 0.0f;
+	if (parts == 3U) {
+		error = values_position_length(parse, &part[2], &depth);
+		if (error != 0)
+			return error;
+		if ((part[2].count > 1U && depth.unit != CSS_DUNIT_CALC) || depth.unit == CSS_DUNIT_PERCENT ||
+		    (depth.unit == CSS_DUNIT_CALC && values_calc_has_percent(depth.calc)))
+			return EINVAL;
+	}
+
+	/* A vertical keyword first (or a horizontal one second) swaps the two, which must then both be keywords. */
 	if (first_axis == 1 || second_axis == 0) {
-		if (first_axis == 0 || second_axis == 1)
+		if (first_axis == 0 || second_axis == 1 || !first_keyword || !second_keyword)
 			return EINVAL;
 		values_add(out, made, first_property, &second);
 		values_add(out, made, first_property + 1, &first);
+		values_add(out, made, first_property + 2, &depth);
 		return 0;
 	}
 	values_add(out, made, first_property, &first);
 	values_add(out, made, first_property + 1, &second);
+	values_add(out, made, first_property + 2, &depth);
 	return 0;
 }

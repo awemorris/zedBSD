@@ -509,6 +509,18 @@ struct bind_window {
 	 * (prelude.c's registry(); NULL until its prelude gives it).
 	 */
 	struct vm_cell *prelude_registry;
+	/*
+	 * The interface objects and namespace objects of the names made later (bind/surface.c), by surface number: NULL
+	 * until the name is first used (malloc'd, traced, freed when the window is released).
+	 */
+	struct vm_object **surface_objects;
+	/*
+	 * What the table's parents name, taken when the window was installed so that a page that replaces a global does not
+	 * change them: the constructors and then the prototypes of the globals surface_globals[] names, then the
+	 * constructors of the window's interfaces (by BIND_ number).  NULL where there is none (malloc'd, traced, freed when
+	 * the window is released).
+	 */
+	struct vm_object **surface_parents;
 	/* The Content-Security-Policies the document is under (policies of its response, of its meta elements and of its parent's), and how many. */
 	struct bind_csp_policy **csp;
 	size_t csp_count;
@@ -1141,7 +1153,20 @@ void bind_style_memo_release(struct bind_window *window);
 /* Window environment state is traced, disconnected and checkpointed by its owner. */
 void bind_environment_release(struct bind_window *window);
 void bind_environment_trace(struct vm_heap *heap, struct bind_window *window);
+
 void bind_environment_disconnect(struct bind_window *window);
+
+/* The interfaces made when a page first uses their names (surface.c). */
+/* Puts the table's names on the global object in the observed order, once, after the prelude (0 or ENOMEM). */
+int bind_surface_install(struct bind_window *window, struct vm_function *const *constructors);
+/* Gives a surface number's interface object, making it and its parents when needed (0, EINVAL or ENOMEM). */
+int bind_surface_object(struct bind_window *window, uint32_t number, struct vm_object **object);
+/* Gives a surface number's interface prototype; a namespace has none (0, EINVAL or ENOMEM). */
+int bind_surface_prototype(struct bind_window *window, uint32_t number, struct vm_object **prototype);
+/* Visits the slots of the objects the window keeps of the table. */
+void bind_surface_trace(struct vm_heap *heap, struct bind_window *window);
+/* Frees the window's arrays of the table; the realm's maker stays. */
+void bind_surface_release(struct bind_window *window);
 /* The rendering update's observer steps: the ResizeObservers report, then the IntersectionObservers' entries are made (environment.c). */
 int bind_environment_rendering(struct bind_window *window);
 /* Asks for a rendering update when none is asked for (timer.c). */
@@ -1204,6 +1229,7 @@ int bind_get_computed_style(struct vm_realm *realm, vm_value this_value, const v
 int bind_computed_element(vm_value value, struct dom_element **element);
 int bind_computed_value(struct vm_realm *realm, struct dom_element *element, const struct vm_string *name, vm_value *result);
 int bind_computed_held(struct vm_realm *realm, vm_value declaration, const char *name, int *held);
+int bind_computed_animation_elapsed(struct vm_realm *realm, vm_value declaration, int index, double *elapsed);
 size_t bind_computed_count(void);
 const char *bind_computed_name(size_t index);
 const char *bind_computed_fallback_name(size_t index);

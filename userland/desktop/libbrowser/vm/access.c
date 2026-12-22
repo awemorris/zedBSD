@@ -1627,25 +1627,25 @@ vm_define_data_cached(
 	uint32_t slot;
 	int status;
 
-	/* Only a plain object that takes the key as a new named property can be remembered. */
+	/* Only a plain object can take the property by an entry. */
 	target = (struct vm_object *)vm_value_as_cell(object);
 	cache = vm_code_cache(code, offset);
-	if (cache == NULL || !access_define_plain(target) || !vm_value_is_string(key) || vm_value_is_array_index(key, &index))
+	if (cache == NULL || !access_define_plain(target))
 		goto general;
 
-	/* An object of the shape the entry was made for (which has no such key): the shape that has it, with the value in the next slot.  No room for the slot leaves the object as it is and goes the general way. */
+	/* An object of the shape the entry was made for (which has no such key): the shape that has it, with the value in the next slot.  No room for the slot leaves the object as it is and goes the general way.  The key is the instruction's constant, checked when the entry was made. */
 	if (cache->tag == offset + 1U && target->shape == cache->shapes[0]) {
 		if (vm_object_add_shaped(realm->heap, target, cache->shapes[1], cache->slot, value) == 0)
 			return 0;
 		goto general;
 	}
 
-	/* An object that has the key already is defined the general way. */
-	before = target->shape;
-	if (vm_shape_find(before, key, &slot, &attributes))
+	/* Only a key that names no array element is remembered. */
+	if (!vm_value_is_string(key) || vm_value_is_array_index(key, &index))
 		goto general;
 
-	/* The general definition, which may allocate the shape. */
+	/* The general definition, which may allocate the shape (an object that has the key already keeps its count, so it is not remembered below). */
+	before = target->shape;
 	status = vm_define_data(realm, object, key, value);
 	if (status != 0)
 		return status;

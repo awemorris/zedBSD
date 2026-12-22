@@ -53,6 +53,8 @@ static int change_svg_named(const struct dom_node *node);
 static int change_has_svg_id(const struct dom_node *node, unsigned depth);
 static int change_in_svg(const struct dom_node *node);
 static struct dom_node *change_svg_picture(struct dom_node *node);
+static int change_svg_sized_by(const struct vm_string *name);
+static struct dom_node *change_svg_children_picture(struct dom_node *node);
 static int change_is_inert(const struct dom_node *parent, const struct dom_node *child);
 static int change_has_svg(const struct dom_node *node, unsigned depth);
 static void change_clear_subtree(struct dom_node *root);
@@ -325,7 +327,10 @@ change_note(
 		scope = DOM_RESTYLE_SUBTREE | DOM_RESTYLE_SIBLINGS;
 		if (document->change_scope != NULL && node->type == DOM_ELEMENT)
 			scope = document->change_scope(document->change_scope_context, (struct dom_element *)node, (int)kind, NULL, child, NULL);
-		bits = DOM_CHANGED_LAYOUT;
+
+		/* The children of an element drawn in an inline svg's picture have no box of their own: the svg's box draws its picture again. */
+		picture = change_svg_children_picture(node);
+		bits = picture != NULL ? 0U : DOM_CHANGED_LAYOUT;
 		if ((scope & DOM_RESTYLE_ALL) != 0U)
 			document->change_full_style = 1;
 		else if ((scope & DOM_RESTYLE_SUBTREE) != 0U)
@@ -333,10 +338,12 @@ change_note(
 		change_mark(node, bits);
 		if (child != NULL) {
 			if (child->parent == node)
-				change_mark(child, DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_LAYOUT);
+				change_mark(child, DOM_CHANGED_STYLE_SUBTREE | (picture != NULL ? 0U : DOM_CHANGED_LAYOUT));
 			else if (child->parent == NULL)
 				change_clear_subtree(child);
 		}
+		if (picture != NULL)
+			change_mark(picture, DOM_CHANGED_PAINT);
 
 		/* The <source>s of a <picture> pick the picture of its <img>: they going in, out or moving lays the <img> out again. */
 		if (dom_element_is(node, DOM_NS_HTML, DOM_TAG_PICTURE))
@@ -344,20 +351,27 @@ change_note(
 		break;
 
 	case DOM_CHANGE_TEXT:
-		/* The text's own box, and the parent's (:empty, and the parent's inline layout). */
-		change_mark(node, DOM_CHANGED_LAYOUT);
+		/*
+		 * The text's own box, and the parent's (:empty, and the parent's inline layout).  The text of an element drawn in an
+		 * inline svg's picture has no box: the svg's box draws it again.
+		 */
 		parent = node->parent;
+		picture = parent != NULL ? change_svg_children_picture(parent) : NULL;
+		if (picture == NULL)
+			change_mark(node, DOM_CHANGED_LAYOUT);
 		if (parent != NULL) {
 			scope = DOM_RESTYLE_SUBTREE | DOM_RESTYLE_SIBLINGS;
 			if (document->change_scope != NULL && parent->type == DOM_ELEMENT)
 				scope = document->change_scope(document->change_scope_context, (struct dom_element *)parent, (int)kind, NULL, NULL, NULL);
-			bits = DOM_CHANGED_LAYOUT;
+			bits = picture != NULL ? 0U : DOM_CHANGED_LAYOUT;
 			if ((scope & DOM_RESTYLE_ALL) != 0U)
 				document->change_full_style = 1;
 			else if ((scope & DOM_RESTYLE_SUBTREE) != 0U)
 				bits |= DOM_CHANGED_STYLE;
 			change_mark(parent, bits);
 		}
+		if (picture != NULL)
+			change_mark(picture, DOM_CHANGED_PAINT);
 		break;
 
 	case DOM_CHANGE_ATTRIBUTE:
@@ -388,8 +402,15 @@ change_note(
 		/* The layout bit: a state, an attribute the box is made of, or any change when no engine tells what is read. */
 		if (kind == DOM_CHANGE_STATE || document->change_scope == NULL || node->type != DOM_ELEMENT || (scope & DOM_RESTYLE_LAYOUT) != 0U)
 			bits |= DOM_CHANGED_LAYOUT;
-		else if (ns < 0 || attribute == NULL || change_attribute_direct((const struct dom_element *)node, ns, attribute))
-			bits |= DOM_CHANGED_LAYOUT;
+		else if (ns < 0 || attribute == NULL || change_attribute_direct((const struct dom_element *)node, ns, attribute)) {
+			/* An attribute of an inline svg itself that its box is not sized by: it changes the picture, or the style (which tells then whether a new layout is needed). */
+			picture = change_svg_picture(node);
+			if (kind == DOM_CHANGE_ATTRIBUTE && picture == node && ns == DOM_NS_NONE && attribute != NULL && !change_svg_sized_by(attribute) &&
+			    !change_name_is(attribute, "slot"))
+				change_mark(node, DOM_CHANGED_PAINT);
+			else
+				bits |= DOM_CHANGED_LAYOUT;
+		}
 
 		/* An attribute of an element drawn in an inline svg's picture (it has no box of its own): the svg's box draws it again. */
 		if (kind == DOM_CHANGE_ATTRIBUTE && (bits & DOM_CHANGED_LAYOUT) != 0U) {
@@ -1062,6 +1083,32 @@ change_svg_picture(
 	if (outermost == NULL || ((const struct dom_element *)outermost)->tag != DOM_TAG_SVG)
 		return NULL;
 	return outermost;
+}
+
+/*
+ * Tells whether an attribute of an inline svg is one its box is sized by: its width and height (the style has them too, as
+ * presentation attributes) and its viewBox (the natural ratio).  Any other attribute of it changes only its picture, or its
+ * style (which tells then whether a new layout is needed).
+ */
+static int
+change_svg_sized_by(
+	const struct vm_string *name)
+{
+	return change_name_is(name, "width") || change_name_is(name, "height") || change_name_is(name, "viewbox");
+}
+
+/*
+ * Finds the inline svg whose picture draws the children of a node: the
+ * svg change_svg_picture finds for an SVG element.  NULL for any other node
+ * (the children of an HTML element have boxes, in a foreignObject too).
+ */
+static struct dom_node *
+change_svg_children_picture(
+	struct dom_node *node)
+{
+	if (node->type != DOM_ELEMENT || ((const struct dom_element *)node)->ns != DOM_NS_SVG)
+		return NULL;
+	return change_svg_picture(node);
 }
 
 /* Tells whether a subtree (and the shadow trees in it) has an SVG element; too deep a tree says yes. */

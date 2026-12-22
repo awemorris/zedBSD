@@ -2320,6 +2320,7 @@ ring_put(
 {
 	struct ghci_ticket ticket;
 	enum ghci_gate gate;
+	uint64_t written;
 	uint32_t start;
 	int error;
 
@@ -2340,10 +2341,11 @@ ring_put(
 
 	/* The commands, the fence after them, and the doorbell for what was placed. */
 	start = device->ring.wptr;
+	written = device->ring.written;
 	error = ghci_cp_place(device, packets, dwords);
 	if (error == 0)
 		error = ghci_cp_place_fence(device, NULL, start, &ticket);
-	if (device->ring.wptr != start)
+	if (device->ring.written != written)
 		*placed = 1;
 	ghci_cp_doorbell(device);
 	ghci_cp_leave(device);

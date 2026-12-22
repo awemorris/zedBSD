@@ -1185,8 +1185,12 @@
         a = last && last[key] ? last[key] : { start: now };
         kept[key] = a;
         // The clock follows the play state whichever property is read, also one the animation's keyframes do not have.
-        elapsed = now - a.start;
-        if (nth(cs.getPropertyValue('animation-play-state'), i) === 'paused') {
+        // The page's own clock for the animation (the one the native styles run by) gives the time when it has one; the clock of this script is the fallback.
+        elapsed = native.animationElapsed(cs, i);
+        if (elapsed >= 0) {
+          a.start = now - elapsed;
+          a.pausedAt = nth(cs.getPropertyValue('animation-play-state'), i) === 'paused' ? elapsed : undefined;
+        } else if ((elapsed = now - a.start, nth(cs.getPropertyValue('animation-play-state'), i) === 'paused')) {
           if (a.pausedAt === undefined) a.pausedAt = elapsed;
           elapsed = a.pausedAt;
         } else if (a.pausedAt !== undefined) {
@@ -1209,13 +1213,14 @@
       return given ? value : null;
     }
     // CSS transitions: a change of the computed value of a property that has a transition (read at the style recalculation, here the
-    // next read after the change) starts one from the value before the change.
+    // next read after the change) starts one from the value before the change.  One reading of the clock serves the whole call, so a
+    // transition started here is at time 0 exactly.
     function transitionValue(el, prop, base, st, cs) {
-      var last = st.last[prop], tr = st.trans[prop], current = base, type = TYPE_OF[prop] || 'discrete', props, i, n, index, dur, delay, behavior, timing, from;
+      var last = st.last[prop], tr = st.trans[prop], current = base, type = TYPE_OF[prop] || 'discrete', props, i, n, index, dur, delay, behavior, timing, from, now = nowSeconds();
       if (tr) {
         if (tr.to !== base) { delete st.trans[prop]; tr = null; }
         else {
-          current = transitionAt(tr, el, prop);
+          current = transitionAt(tr, el, prop, now);
           if (current === null) { delete st.trans[prop]; tr = null; current = base; }
         }
       }
@@ -1230,8 +1235,8 @@
           timing = nth(cs.getPropertyValue('transition-timing-function'), index);
           if (dur + delay > 0 && (behavior === 'allow-discrete' || interpolable(type, last, base))) {
             from = last;
-            tr = st.trans[prop] = { from: from, to: base, dur: dur, delay: delay, timing: timing, start: nowSeconds(), type: type, discrete: type === 'discrete' };
-            current = transitionAt(tr, el, prop);
+            tr = st.trans[prop] = { from: from, to: base, dur: dur, delay: delay, timing: timing, start: now, type: type, discrete: type === 'discrete' };
+            current = transitionAt(tr, el, prop, now);
             if (current === null) { delete st.trans[prop]; current = base; }
           }
         }
@@ -1246,8 +1251,8 @@
       b = parseValue(type, bText);
       return !!(a && b && mixValues(a, b, 0.5) !== null);
     }
-    function transitionAt(tr, el, prop) {
-      var elapsed = nowSeconds() - tr.start - tr.delay, x;
+    function transitionAt(tr, el, prop, now) {
+      var elapsed = now - tr.start - tr.delay, x;
       if (elapsed >= tr.dur) return null;
       x = elapsed < 0 ? 0 : elapsed / tr.dur;
       if (elapsed < 0) return tr.from;

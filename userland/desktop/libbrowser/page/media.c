@@ -646,6 +646,30 @@ page_media_timeout(
 }
 
 /*
+ * Tells whether an engine of the page's media is still opening its file
+ * on its own thread (not a MediaSource's, which opens when the script
+ * appends): a headless settle waits for it, so that what the open comes
+ * to is told before the clock leaps.
+ */
+int
+page_media_opening(
+	const struct page *page)
+{
+	const struct page_media *media;
+	size_t index;
+
+	/* The first engine still opening. */
+	for (index = 0; index < page->media.count; index++) {
+		media = *(struct page_media *const *)wb_vector_at(&page->media, index);
+		if (media->engine != NULL && media->mse == NULL && media->status.state == MEDIA_OPENING)
+			return 1;
+	}
+
+	/* None. */
+	return 0;
+}
+
+/*
  * Follows each media: the resource an element chose is fetched, the blocks
  * the engine's reads asked for are fetched, and the engine's state moves
  * the element on, the size its video came with (the page is laid out

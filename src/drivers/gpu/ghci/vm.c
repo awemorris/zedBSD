@@ -840,17 +840,32 @@ unmap_post(
 {
 	struct ghci_ticket ticket;
 	uint32_t packet[GHCI_DW_VM_UNMAP];
+	uint32_t written;
 	uint32_t start;
 	int error;
 
-	/* The packet and its fence. */
+	/* The packet and its fence; a packet the encoder refuses is never placed. */
 	record_clear(mapping->record);
 	start = device->ring.wptr;
-	(void)ghci_cmd_vm_unmap(packet, mapping->vm->session, mapping->va, mapping->bytes, mapping->record->bus, (uint32_t)mapping->record->bytes);
-	error = ghci_cp_place(device, packet, GHCI_DW_VM_UNMAP);
+	written = ghci_cmd_vm_unmap(packet, mapping->vm->session, mapping->va, mapping->bytes, mapping->record->bus, (uint32_t)mapping->record->bytes);
+	error = EINVAL;
+	if (written != 0U)
+		error = ghci_cp_place(device, packet, written);
 	if (error == 0)
 		error = ghci_cp_place_fence(device, NULL, start, &ticket);
 	ghci_cp_doorbell(device);
+
+	/* Only a recovery is waited out; any other failure would come back every time, and the mapping is held until a reset ends. */
+	if (error != 0 && error != EAGAIN) {
+		kern_logf("ghci: %s: CMD_VM_UNMAP of session %u at %llx not placed (%d); held until a reset\n",
+		    device->name,
+		    (unsigned)mapping->vm->session,
+		    (unsigned long long)mapping->va,
+		    error);
+		mapping->state = GHCI_MAPPING_HELD;
+		mapping->unmap_again = 0;
+		return;
+	}
 
 	/* Placed: the mapping goes once the fence passes. */
 	if (error == 0) {
@@ -995,15 +1010,19 @@ ghci_vm_reclaim(
 }
 
 /*
- * Finds the culprits of a fault (the recovery's step 2): with a walker,
- * the session the fault names when the fault is one a session's work
- * causes, and every confirmed open session the device no longer shows
- * active (the processor reported only the first fault);
- * without a walker, the session of the first submission whose fence the
- * device had not written.  Faults of the processor itself and of session
- * 0 have no culprit.  Each culprit becomes
- * FAULTED.  The caller holds the device's lock and cp_lock.  Returns the
- * number of culprits.
+ * Finds the culprits of a fault (the recovery's step 2).  Without
+ * isolation every session runs as session 0: a fault of a kind the work
+ * causes (an invalid operation, a protection, page or permission fault,
+ * or a watchdog expiry) has as its culprit the open session of the first
+ * submission whose fence the device had not written, and none when that
+ * submission is the driver's own.  With isolation the culprit is the
+ * client session the fault names, whatever its kind, but for the kinds
+ * that are the bus's or the driver's (none, a bus error, a locked
+ * register), when that session is open or waits for its replay; a fault
+ * that names session 0 (the device's own and session 0's) has none.
+ * active and halted are not used.  Each culprit becomes FAULTED.  The
+ * caller holds the device's lock and cp_lock.  Returns the number of
+ * culprits.
  */
 int
 ghci_vm_find_culprits(
@@ -1017,10 +1036,10 @@ ghci_vm_find_culprits(
 	struct ghci_submit_entry *entry;
 	struct ghci_vm *vm;
 	uint32_t kind;
-	uint32_t unit;
 	uint32_t session;
 	unsigned index;
 	int attributable;
+	int named;
 	int passed;
 	int found;
 
@@ -1029,14 +1048,12 @@ ghci_vm_find_culprits(
 
 	/*
 	 * Values referenced: amaterrace-gpu d9252e4 docs/ghci.md (section
-	 * 3.5, FAULT_INFO's kinds and units: a unit other than the processor
-	 * reporting an invalid operation, a protection, page or permission
-	 * fault is the session's work, as is a watchdog expiry; the
-	 * processor's own faults are the driver's or the device's).
+	 * 3.5, FAULT_INFO's kinds: an invalid operation, a protection, page
+	 * or permission fault and a watchdog expiry are the work's, whatever
+	 * unit reports them; without isolation the other kinds have no
+	 * culprit).
 	 */
 	kind = fault_info & GHCI_FAULT_KIND_MASK;
-	unit = (fault_info >> GHCI_FAULT_UNIT_SHIFT) & GHCI_FAULT_UNIT_MASK;
-	(void)unit;
 	session = fault_session & 0xFFFFU;
 	attributable = kind == GHCI_FAULT_KIND_WATCHDOG ||
 	    kind == GHCI_FAULT_KIND_INVALID_OP ||
@@ -1067,8 +1084,19 @@ ghci_vm_find_culprits(
 		return found;
 	}
 
-	/* The session FAULT_INFO names; session 0 is the driver's own work. */
-	if (attributable && session != 0U && session < GHCI_SESSIONS) {
+	/*
+	 * The session FAULT_INFO names; session 0 is the driver's own work.
+	 * With isolation, a fault the processor names a client session in is
+	 * that session's whatever its kind, but for the kinds that are the
+	 * bus's or the driver's (none, a bus error, a locked register).
+	 *
+	 * Procedure referenced: GHCI 1.0 (section 3.3, session fault
+	 * isolation: a fault in a client session's work names that session).
+	 */
+	named = kind != GHCI_FAULT_KIND_NONE &&
+	    kind != GHCI_FAULT_KIND_AXI_ERROR &&
+	    kind != GHCI_FAULT_KIND_LOCKED_REG;
+	if (named && session != 0U && session < GHCI_SESSIONS) {
 		vm = device->vm[session];
 		if (vm != NULL && (vm->state == GHCI_VM_OPEN || vm->state == GHCI_VM_REPLAY_WAIT)) {
 			vm_fault(device, vm);
@@ -1187,15 +1215,28 @@ ghci_vm_after_reset(
 		vm->lost_work = 0;
 	}
 
-	/* Every unmap the reset ended or that passed is done, and so is every mapping an isolation held. */
+	/*
+	 * Every unmap the reset ended or that passed is done, and so is every
+	 * mapping an isolation held and every given-up mapping whose unmap
+	 * was left (the processor forgot its tables, so nothing is to be
+	 * placed again).  The memory a live mapping's map was offered and
+	 * not yet read goes back too: the reset gave every table back.
+	 */
 	for (slot = 0U; slot < GHCI_SESSIONS; slot++) {
 		vm = device->vm[slot];
 		if (vm == NULL)
 			continue;
 		for (mapping = vm->mappings; mapping != NULL; mapping = next) {
 			next = mapping->next;
-			if (mapping->state == GHCI_MAPPING_UNMAPPING || mapping->state == GHCI_MAPPING_HELD)
+			if (mapping->state == GHCI_MAPPING_UNMAPPING || mapping->state == GHCI_MAPPING_HELD ||
+			    (mapping->state == GHCI_MAPPING_LIVE && mapping->unmap_left)) {
 				mapping_drop(device, mapping);
+				continue;
+			}
+			if (mapping->offered != NULL)
+				tables_give(device, mapping->offered);
+			mapping->offered = NULL;
+			mapping->pending = 0;
 		}
 	}
 
@@ -1249,7 +1290,7 @@ ghci_vm_replay(
 		kern_memset(device->fault_ring->view, 0, device->fault_ring->bytes);
 		(void)ghci_cmd_fault_log_setup(packet, device->fault_ring->bus, GHCI_FAULT_RING_ENTRIES);
 		error = ghci_cp_place(device, packet, GHCI_DW_FAULT_LOG_SETUP);
-		device->fault_seq = 1U;
+		ghci_cp_fault_log_reset(device);
 	}
 
 	/* Session 0 and every waiting session, in turn. */
@@ -1447,6 +1488,7 @@ ghci_vm_mmu_start(
 	uint32_t packet[GHCI_DW_FAULT_LOG_SETUP];
 	uint32_t size;
 	uint32_t start;
+	int asked;
 	int error;
 
 	/* A GPU without isolation runs with MMU and PROT off. */
@@ -1467,7 +1509,7 @@ ghci_vm_mmu_start(
 			error = ghci_cp_place_fence(device, NULL, start, &ticket);
 		if (error == 0)
 			ghci_cp_doorbell(device);
-		device->fault_seq = 1U;
+		ghci_cp_fault_log_reset(device);
 		mutex_unlock(&device->cp_lock);
 		if (error == 0)
 			error = ghci_cp_await_fence(device, ticket.seq, GHCI_LIVENESS_MS);
@@ -1484,6 +1526,7 @@ ghci_vm_mmu_start(
 	start = device->ring.wptr;
 	(void)ghci_cmd_vm_query_pt_mem(packet, info->bus, GHCI_PT_INFO_BYTES);
 	error = ghci_cp_place(device, packet, GHCI_DW_VM_QUERY_PT_MEM);
+	asked = error == 0;
 	if (error == 0)
 		error = ghci_cp_place_fence(device, NULL, start, &ticket);
 	if (error == 0)
@@ -1493,7 +1536,21 @@ ghci_vm_mmu_start(
 	if (error == 0)
 		error = ghci_cp_await_fence(device, ticket.seq, GHCI_LIVENESS_MS);
 	if (error != 0) {
+		/*
+		 * The record goes back when the query was never placed.  Once it
+		 * was, the processor may still write it, and it joins the
+		 * quarantine unmarked: nothing there keeps it until a reset, and
+		 * the next release on a device not lost frees it.  On this path
+		 * that is a display's turn in the detach or the release after the
+		 * stop's reset.  A turn is seen only when a dark command
+		 * completes, and that command is placed on the ring after the
+		 * query, so the query has run by then.
+		 */
 		kern_logf("ghci: %s: page-table sizes not written (%d)\n", device->name, error);
+		if (asked)
+			ghci_memory_quarantine(device, info);
+		else
+			memory_put(device, info);
 		return ETIMEDOUT;
 	}
 
@@ -1539,7 +1596,7 @@ ghci_vm_mmu_start(
 		error = ghci_cp_place_fence(device, NULL, start, &ticket);
 	if (error == 0)
 		ghci_cp_doorbell(device);
-	device->fault_seq = 1U;
+	ghci_cp_fault_log_reset(device);
 
 	mutex_unlock(&device->cp_lock);
 	if (error == 0)
@@ -2181,11 +2238,12 @@ unmap_settle(
 	if (status == GHCI_UNMAP_INVALID_SESSION)
 		return 1;
 
-	/* Any other status leaves the page tables unknown: the mapping stays until its session goes. */
+	/* Any other status leaves the page tables unknown: the mapping stays until its session goes or a reset ends it. */
 	mapping->state = GHCI_MAPPING_LIVE;
 	mapping->unmap_placed = 0;
+	mapping->unmap_left = 1;
 	if (status != GHCI_UNMAP_NEED_BUF) {
-		kern_logf("ghci: %s: CMD_VM_UNMAP of session %u at %llx answered %u; kept until the session goes\n",
+		kern_logf("ghci: %s: CMD_VM_UNMAP of session %u at %llx answered %u; kept until the session goes or a reset\n",
 		    device->name,
 		    (unsigned)vm->session,
 		    (unsigned long long)mapping->va,
@@ -2199,7 +2257,7 @@ unmap_settle(
 	if (required > mapping->record->bytes && required <= UNMAP_RECORD_MAX)
 		error = ghci_memory_alloc(device, required, 0U, &record);
 	if (error != 0) {
-		kern_logf("ghci: %s: CMD_VM_UNMAP of session %u at %llx needs %u bytes for its record; kept until the session goes\n",
+		kern_logf("ghci: %s: CMD_VM_UNMAP of session %u at %llx needs %u bytes for its record; kept until the session goes or a reset\n",
 		    device->name,
 		    (unsigned)vm->session,
 		    (unsigned long long)mapping->va,

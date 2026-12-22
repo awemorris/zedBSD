@@ -691,6 +691,14 @@ layout_reuse_take(
 	if (dom_tree_root(&element->node) != &document->node)
 		return NULL;
 
+	/*
+	 * Nor a child of an SVG element: it has a box only when its svg could not be drawn, and what changes in an svg (its
+	 * children and text too) marks the svg, whose picture draws it, not the element.
+	 */
+	if (element->node.parent != NULL && element->node.parent->type == DOM_ELEMENT &&
+	    ((const struct dom_element *)element->node.parent)->ns == DOM_NS_SVG)
+		return NULL;
+
 	/* The element's one box in the previous tree, a block that was laid out and lays out again from what it is given alone (plain, or sealed in a viewport of the same size), without an animation. */
 	entry = reuse_find(tree->reuse, &element->node);
 	if (entry == NULL || entry->ambiguous)

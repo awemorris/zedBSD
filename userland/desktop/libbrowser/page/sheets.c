@@ -99,6 +99,14 @@ struct page_sheet {
 	struct bind_window *window;
 	/* The page's preload of it it waits for, which has not ended (NULL for none). */
 	struct page_prefetched *waiting_on;
+	/*
+	 * An external sheet whose text is another external entry's, its URLs resolved alike: that entry, whose parsed
+	 * sheet this one lends instead of a copy of its own (NULL: the sheet is its own).  External entries live as long
+	 * as the page, so the one lent from outlives this one.
+	 */
+	const struct page_sheet *same;
+	/* An external sheet's URLs resolve alike against a location that differs only in its query and fragment (none was empty or a fragment alone). */
+	int path_resolved;
 };
 
 /*
@@ -108,6 +116,8 @@ struct page_sheet {
 struct sheets_resolving {
 	struct page *page;
 	const char *location;
+	/* Set when a URL was empty or a fragment alone, which keeps the location's query. */
+	int fragment;
 };
 
 /* The size of a sheet's text from which its parse begins on the parse thread. */
@@ -140,6 +150,8 @@ static const struct net_send *sheets_send(const struct page_sheet *entry, struct
 static int sheets_cors_check(struct page *page, struct page_sheet *entry);
 static struct page_sheet *sheets_find_location(const struct page *page, const char *location, int mode, const struct bind_origin *origin);
 static int sheets_parse(struct page *page, struct page_sheet *entry, const unsigned char *bytes, size_t length);
+static int sheets_share(struct page *page, struct page_sheet *entry, const unsigned char *bytes, size_t length);
+static int sheets_same_base(const struct page_sheet *candidate, const char *location);
 static int sheets_resolve_url(void *context, const struct vm_string *url, struct vm_string **resolved);
 static void sheets_arrived(void *context, struct net_request *request);
 static int sheets_request(struct page *page, struct page_sheet *entry);
@@ -486,6 +498,7 @@ sheets_add_style(
 			}
 			resolving.page = page;
 			resolving.location = entry->style_base;
+			resolving.fragment = 0;
 			error = css_sheet_resolve_urls(entry->sheet, sheets_resolve_url, &resolving);
 			if (error != 0) {
 				/* A partly resolved sheet must not be published after an asynchronous failure. */
@@ -1177,6 +1190,10 @@ sheets_parse(
 		memcpy(entry->bytes, bytes, length);
 	entry->bytes_length = length;
 
+	/* The parsed sheet of another location with the same text, when there is one. */
+	if (sheets_share(page, entry, entry->bytes, length))
+		return 0;
+
 	/* Decodes the text. */
 	wb_units_init(&units);
 	error = wb_utf8_to_units(bytes, length, &units);
@@ -1209,6 +1226,7 @@ sheets_resolve_sheet(
 	/* Its URLs no longer depend on where it came from. */
 	resolving.page = page;
 	resolving.location = entry->location;
+	resolving.fragment = 0;
 	error = css_sheet_resolve_urls(entry->sheet, sheets_resolve_url, &resolving);
 	if (error != 0) {
 		/* A partly resolved sheet must not be published after an asynchronous failure. */
@@ -1216,9 +1234,82 @@ sheets_resolve_sheet(
 		entry->sheet = NULL;
 		return error;
 	}
+	entry->path_resolved = !resolving.fragment;
 
 	/* Succeeded: the sheet is parsed. */
 	return 0;
+}
+
+/*
+ * Lends an external sheet the parsed sheet of another external entry of the
+ * page whose text (bytes, as kept) is the same and whose URLs resolved alike
+ * against its location, rather than parsing the same text again.  Returns 1
+ * when it lent one, 0 when the sheet is to be parsed (its text's hash kept).
+ */
+static int
+sheets_share(
+	struct page *page,
+	struct page_sheet *entry,
+	const unsigned char *bytes,
+	size_t length)
+{
+	const struct page_sheet *candidate;
+	const struct page_sheet *owner;
+	size_t index;
+
+	/* The hash the text is found by, kept for the entries after it. */
+	entry->hash = wb_hash_bytes(bytes, length);
+
+	/* An external entry parsed from the same text, at a location its URLs resolve alike against. */
+	for (index = 0; index < page->sheets.count; index++) {
+		candidate = *(struct page_sheet **)wb_vector_at(&page->sheets, index);
+		if (candidate == entry || candidate->location == NULL || candidate->sheet == NULL || candidate->failed)
+			continue;
+		if (candidate->hash != entry->hash || candidate->bytes_length != length || candidate->bytes == NULL)
+			continue;
+		if (!sheets_same_base(candidate, entry->location))
+			continue;
+		if (length != 0 && memcmp(candidate->bytes, bytes, length) != 0)
+			continue;
+
+		/* The parsed sheet is the one it was lent from. */
+		owner = candidate->same != NULL ? candidate->same : candidate;
+		entry->sheet = owner->sheet;
+		entry->same = owner;
+		entry->path_resolved = owner->path_resolved;
+		return 1;
+	}
+
+	/* None: the text is parsed. */
+	return 0;
+}
+
+/*
+ * Tells whether a parsed sheet's URLs, resolved against candidate's location,
+ * would resolve the same against location: the same location, or, for an
+ * http, https or file one whose URLs had no fragment alone, one that differs
+ * only in its query and fragment.
+ */
+static int
+sheets_same_base(
+	const struct page_sheet *candidate,
+	const char *location)
+{
+	size_t length;
+
+	/* The same location. */
+	if (strcmp(candidate->location, location) == 0)
+		return 1;
+
+	/* A location with a path its URLs resolve against, up to its query. */
+	if (!candidate->path_resolved)
+		return 0;
+	if (strncmp(location, "http:", 5) != 0 && strncmp(location, "https:", 6) != 0 && strncmp(location, "file:", 5) != 0)
+		return 0;
+	length = strcspn(location, "?#");
+	if (strcspn(candidate->location, "?#") != length)
+		return 0;
+	return memcmp(candidate->location, location, length) == 0;
 }
 
 /* Resolves a URL of an element's style attribute against the base URL of the epoch it was set in, as an atom (EINVAL: as written). */
@@ -1242,6 +1333,7 @@ page_style_url(
 	/* As a sheet's URL is resolved. */
 	resolving.page = page;
 	resolving.location = base;
+	resolving.fragment = 0;
 	return sheets_resolve_url(&resolving, url, resolved);
 }
 
@@ -1256,6 +1348,7 @@ sheets_resolve_url(
 	struct wb_buffer text;
 	struct wb_buffer location;
 	struct wb_units units;
+	size_t lead;
 	int error;
 
 	/* The URL's text against the sheet's location. */
@@ -1268,6 +1361,15 @@ sheets_resolve_url(
 	/* A URL that names nothing stays as written, for its user to skip. */
 	if (error == 0 && page_url_blank(wb_buffer_string(&text)))
 		error = EINVAL;
+
+	/* A fragment alone (after the spaces and controls the URL parser skips) keeps the location's query. */
+	if (error == 0) {
+		lead = 0;
+		while (lead < text.length && (unsigned char)text.data[lead] <= 0x20U)
+			lead++;
+		if (lead == text.length || text.data[lead] == '#')
+			resolving->fragment = 1;
+	}
 	if (error == 0)
 		error = page_resolve_location(resolving->location, wb_buffer_string(&text), &location);
 
@@ -1478,8 +1580,16 @@ sheets_parse_prepared(
 	job->bytes = NULL;
 	job->length = 0;
 
-	/* The rest of it, whatever the first part's result was. */
+	/* The parsed sheet of another location with the same text, when there is one; the first part is not needed then. */
 	error = job->error;
+	if (error == 0 && sheets_share(page, entry, entry->bytes, entry->bytes_length)) {
+		css_prepared_destroy(job->prepared);
+		job->prepared = NULL;
+		wb_units_release(&job->units);
+		return 0;
+	}
+
+	/* The rest of it, whatever the first part's result was. */
 	if (error == 0) {
 		error = css_sheet_finish(job->prepared, page->heap, &entry->sheet);
 		job->prepared = NULL;
@@ -1709,7 +1819,8 @@ sheets_free(
 		entry->waiting_on->sheet_waiter = NULL;
 		entry->waiting_on->used = 0;
 	}
-	css_sheet_destroy(entry->sheet);
+	if (entry->same == NULL)
+		css_sheet_destroy(entry->sheet);
 	free(entry->text);
 	free(entry->location);
 	free(entry->base);
