@@ -2074,6 +2074,24 @@ gpu_group_holds_backdrop(
 	return 0;
 }
 
+/* Reports whether a group blends with what is under it or holds one that does (a picture is composed over the page as it is: the CPU renderer draws the group instead). */
+static int
+gpu_group_holds_blend(
+	const struct paint_list *list,
+	size_t start,
+	size_t end)
+{
+	const struct paint_item *item;
+	size_t index;
+
+	for (index = start; index < end && index < list->items.count; index++) {
+		item = wb_vector_at(&list->items, index);
+		if (item->kind == PAINT_GROUP && (item->blend != 0 || item->isolate))
+			return 1;
+	}
+	return 0;
+}
+
 /*
  * What is done with a group no picture can be had for.  A group that only turns is drawn as it is (flat).  A
  * filtered group of the page is drawn apart by the CPU renderer, as when no picture is made; one inside a picture
@@ -3104,7 +3122,7 @@ gpu_stage(
 				continue;
 			end = paint_group_end(list, index, list->items.count);
 			whole = end;
-			apart = stager.depth == 0 && gpu_group_holds_backdrop(list, index, end + 1);
+			apart = stager.depth == 0 && (gpu_group_holds_backdrop(list, index, end + 1) || gpu_group_holds_blend(list, index, end + 1));
 
 			/* A group that is not closed holds the items up to the list's last: the last one is not its end. */
 			if (!apart && ((const struct paint_item *)wb_vector_at(&list->items, end))->kind != PAINT_GROUP_END)
@@ -3551,6 +3569,8 @@ gpu_stage_group(
 	group = wb_vector_at(&list->items, start);
 	if (group->kind == PAINT_BACKDROP)
 		status = paint_software_backdrop(list, text, start, scroll, (int)extent.width, (int)extent.height, clip, &inner, &picture);
+	else if (group->blend != 0)
+		status = paint_software_blended(list, text, start, end, scroll, (int)extent.width, (int)extent.height, clip, &inner, &picture);
 	else
 		status = paint_software_group(list, text, start, end, scroll, (int)extent.width, (int)extent.height, clip, &inner, &picture);
 	if (status == ENOMEM) {
