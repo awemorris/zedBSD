@@ -5,7 +5,7 @@
 
 # Standalone entry point for the project-built GCC toolchain.
 
-ZEDBSD_REPO_ROOT := $(abspath ../..)
+ZEDBSD_REPO_ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))../..)
 
 include $(ZEDBSD_REPO_ROOT)/mk/toolchain-gcc/gcc.mk
 
