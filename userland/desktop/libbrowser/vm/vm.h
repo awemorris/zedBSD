@@ -834,6 +834,9 @@ typedef int (*vm_compile_strings)(struct vm_realm *realm, const struct vm_string
  */
 typedef int (*vm_regexp_literal)(struct vm_realm *realm, vm_value pattern, vm_value flags, vm_value *compiled, vm_value *result);
 
+/* How many compiled regular expressions a realm keeps for patterns and flags made again (RegExp, match, split). */
+#define VM_REGEXP_CACHE 128U
+
 /* An array Array.prototype.join or toLocaleString is joining, on the C stack of the call, with the one it is nested in. */
 struct vm_join_frame {
 	const struct vm_join_frame *outer;
@@ -889,6 +892,13 @@ struct vm_realm {
 	vm_compile_strings compile_strings;
 	/* What makes a regular expression literal's object (NULL until RegExp is installed). */
 	vm_regexp_literal regexp_literal;
+	/*
+	 * The regular expressions compiled lately, which only the RegExp built-ins use: their compiled states (VM_VALUE_EMPTY
+	 * for none), the hash of each one's pattern, and how many were kept (which slot of a set the next one takes).
+	 */
+	vm_value regexp_cache[VM_REGEXP_CACHE];
+	uint32_t regexp_cache_hash[VM_REGEXP_CACHE];
+	uint32_t regexp_cache_next;
 	/* The function an import() call calls (undefined until the host sets it), which only the host's code can reach. */
 	vm_value import_loader;
 	struct vm_symbol *symbols[VM_SYMBOLS];
