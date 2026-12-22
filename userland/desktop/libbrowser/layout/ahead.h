@@ -105,7 +105,7 @@ void layout_ahead_run(struct layout_ahead *ahead, struct dom_element *root, cons
  */
 int layout_ahead_compute(struct layout_ahead *ahead, struct css_engine *css, struct dom_element *element, const struct css_style *parent, struct css_style *style);
 
-/* The same for the restyle walk: what css_engine_restyle gives (*style, 0 or ENOENT or an error).  ahead may be NULL. */
-int layout_ahead_restyle(struct layout_ahead *ahead, struct css_engine *css, struct dom_element *element, const struct css_style *parent, struct css_style *scratch, const struct css_style **style);
+/* The same for the restyle walk: what css_engine_restyle gives (*style, 0 or ENOENT or an error).  current: whether the engine's style of the element is current (the walk asked already).  ahead may be NULL. */
+int layout_ahead_restyle(struct layout_ahead *ahead, struct css_engine *css, struct dom_element *element, const struct css_style *parent, int current, struct css_style *scratch, const struct css_style **style);
 
 #endif

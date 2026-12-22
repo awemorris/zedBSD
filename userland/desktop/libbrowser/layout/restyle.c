@@ -145,7 +145,7 @@ restyle_element(
 
 	/* The style, current: kept by the engine (ENOENT when it keeps none); what it marks below the element is marked up to the element alone. */
 	element->node.document->restyle_computing = &element->node;
-	error = layout_ahead_restyle(walk->ahead, walk->css, element, parent_style, walk->scratch, &style);
+	error = layout_ahead_restyle(walk->ahead, walk->css, element, parent_style, !computed, walk->scratch, &style);
 	element->node.document->restyle_computing = NULL;
 	if (error != 0)
 		return error;

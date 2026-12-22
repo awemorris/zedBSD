@@ -61,8 +61,16 @@
 /* How long after a measure that was not kept the next one may run, in nanoseconds. */
 #define FORK_PROBE_RETRY_NS	100000000ULL
 
-/* How many measures that were not kept are made at most: the last one is kept whatever it saw, so the callers stop paying for the measure. */
+/*
+ * How many measures that were not kept are made at most before the smallest sample seen is kept (when it is at most
+ * FORK_PROBE_KEEP_NS: a larger one was made while the pool was busy, and is measured again after
+ * FORK_PROBE_REMEASURE_NS), so the callers stop paying for the measure.  A measure that saw no sample at all is made
+ * again after a wait that doubles from FORK_PROBE_RETRY_NS up to FORK_PROBE_RETRY_MAX_NS.
+ */
 #define FORK_PROBE_MISSES_MAX	4U
+#define FORK_PROBE_KEEP_NS	1000000ULL
+#define FORK_PROBE_REMEASURE_NS	10000000000ULL
+#define FORK_PROBE_RETRY_MAX_NS	1600000000ULL
 
 /* How long an idle thread polls for a group before it sleeps, when the polling is on, in nanoseconds. */
 #define FORK_SPIN_NS		100000ULL
@@ -142,6 +150,9 @@ struct fork_pool {
 	uint64_t wake_ns;
 	uint64_t probe_retry_ns;
 	unsigned probe_misses;
+	/* The smallest of the measures' middle samples that were not kept (0: none), and the wait before the next measure when none had a sample. */
+	uint64_t probe_best_ns;
+	uint64_t probe_backoff_ns;
 	unsigned registered;
 	unsigned generation;
 };
@@ -174,7 +185,7 @@ static void fork_worker_main(void *argument);
 static void fork_poll(struct fork_pool *pool, unsigned seen);
 static void fork_unlink(struct fork_pool *pool, struct fork_group *group);
 static int fork_probe_task(void *context, size_t index, unsigned lane);
-static uint64_t fork_probe_measure(int *enough);
+static uint64_t fork_probe_measure(int *enough, unsigned *samples);
 static unsigned fork_started(struct fork_pool *pool);
 
 /*
@@ -385,6 +396,7 @@ wb_fork_wake_cost(void)
 	uint64_t cost;
 	uint64_t now;
 	unsigned lanes;
+	unsigned samples;
 	int waited;
 	int enough;
 	int state;
@@ -425,25 +437,42 @@ wb_fork_wake_cost(void)
 
 	/* The measure runs outside the lock, with groups of its own. */
 	enough = 0;
-	cost = fork_probe_measure(&enough);
+	samples = 0U;
+	cost = fork_probe_measure(&enough, &samples);
 
 	/*
-	 * Keeps a measure that had enough samples for every later call, drops one made while the pool was busy (the fourth
-	 * one that was dropped is kept all the same), and tells the ones that waited.
+	 * Keeps a measure that had enough samples for every later call, drops one made while the pool was busy; the fourth
+	 * one that was dropped keeps the smallest sample seen when that is small (a larger one is used and measured again
+	 * later, and a measure without a sample is made again after a longer and longer wait), and tells the ones that waited.
 	 */
 	wb_mutex_lock(&pool->lock);
 
 	pool->wake_ns = cost;
 	pool->probe_state = FORK_PROBE_NONE;
+	if (samples != 0U && (pool->probe_best_ns == 0U || cost < pool->probe_best_ns))
+		pool->probe_best_ns = cost;
 	if (enough) {
 		pool->probe_state = FORK_PROBE_MADE;
 	} else {
 		pool->probe_misses++;
-		if (pool->probe_misses >= FORK_PROBE_MISSES_MAX) {
-			pool->probe_state = FORK_PROBE_MADE;
-		} else {
-			now = wb_os_monotonic_ns();
+		now = wb_os_monotonic_ns();
+		if (pool->probe_misses < FORK_PROBE_MISSES_MAX) {
 			pool->probe_retry_ns = now + FORK_PROBE_RETRY_NS;
+		} else if (pool->probe_best_ns != 0U && pool->probe_best_ns <= FORK_PROBE_KEEP_NS) {
+			pool->wake_ns = pool->probe_best_ns;
+			pool->probe_state = FORK_PROBE_MADE;
+		} else if (pool->probe_best_ns != 0U) {
+			pool->wake_ns = pool->probe_best_ns;
+			pool->probe_retry_ns = now + FORK_PROBE_REMEASURE_NS;
+		} else {
+			if (pool->probe_backoff_ns == 0U)
+				pool->probe_backoff_ns = FORK_PROBE_RETRY_NS;
+			else
+				pool->probe_backoff_ns = pool->probe_backoff_ns * 2U;
+			if (pool->probe_backoff_ns > FORK_PROBE_RETRY_MAX_NS)
+				pool->probe_backoff_ns = FORK_PROBE_RETRY_MAX_NS;
+			pool->probe_retry_ns = now + pool->probe_backoff_ns;
+			pool->wake_ns = FORK_PROBE_LATE_NS;
 		}
 	}
 	wb_cond_broadcast(&pool->joined);
@@ -918,7 +947,8 @@ fork_probe_task(
  */
 static uint64_t
 fork_probe_measure(
-	int *enough)
+	int *enough,
+	unsigned *samples_made)
 {
 	struct fork_probe probe;
 	uint64_t samples[FORK_PROBE_ROUNDS];
@@ -979,6 +1009,7 @@ fork_probe_measure(
 	}
 
 	/* No answer in time. */
+	*samples_made = count;
 	if (count == 0U)
 		return FORK_PROBE_LATE_NS;
 	if (count >= FORK_PROBE_ENOUGH)
