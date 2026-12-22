@@ -1179,7 +1179,8 @@
     (function () {
       var loc = g.location, d = Object.getOwnPropertyDescriptor(g, 'location'), proto, dd;
       if (d && d.configurable) {
-        Object.defineProperty(g, 'location', { get: function () { return loc; }, set: navigationEntry('set location', function (v) { setHref(String(v)); }),
+        Object.defineProperty(g, 'location', { get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get location() { return loc; } }, 'location').get,
+          set: navigationEntry('set location', function (v) { setHref(String(v)); }),
           configurable: true, enumerable: true });
       }
       for (proto = document; proto && !Object.prototype.hasOwnProperty.call(proto, 'location'); proto = Object.getPrototypeOf(proto));
