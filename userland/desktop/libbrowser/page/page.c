@@ -1574,7 +1574,7 @@ page_layout_run(
 	 */
 	if (page->motions != NULL && page->now != page->motions_now && css_motions_running(page->motions)) {
 		page->motions_now = page->now;
-		(void)css_motions_mark(page->motions);
+		(void)css_motions_mark(page->motions, NULL, NULL);
 	}
 
 	/* The style sheets again when the document or its sheets changed since they were gathered. */
@@ -3500,10 +3500,10 @@ page_animations_sync(
 	/* No box (nor element of display: contents) has an animation or a transition: a tree whose boxes only take new painted values has none to tell either. */
 	page->motions_none = !found;
 
-	/* A transition or animation that runs needs a frame after each one, until it ends; one that only turns, a frame at each step. */
+	/* A transition or animation that runs needs a frame after each one, until it ends; one that only turns, a frame at each step (the frame's tick tells whether it is in sight). */
 	if (css_motions_running(page->motions))
 		bind_animation_sync(page->window, 3, NULL, NULL, 0.0, 0.0, 0.0);
-	else if (css_motions_turn_rest(page->motions) != 0)
+	else if (css_motions_turn_rest(page->motions, NULL, NULL) != 0)
 		bind_animation_sync(page->window, 5, NULL, NULL, 0.0, 0.0, 0.0);
 	page->animations_syncing = 0;
 }
@@ -3521,7 +3521,8 @@ page_motion_clock(
 
 /*
  * Notes the change of the elements with a running transition, so that the frame that follows computes their styles again; gives how
- * many still run, and *rest the milliseconds until the next step of the animations that only turn when none does (0: none turns).
+ * many still run, and *rest the milliseconds until the next step of the animations that only turn when none does (0: none turns; -1:
+ * all of them are out of sight, page_turn_seen, and take no step until the page scrolls or is laid out again).
  */
 int
 page_animation_tick(
@@ -3537,9 +3538,9 @@ page_animation_tick(
 	if (page->motions == NULL)
 		return running;
 	css_motions_start_pending(page->motions);
-	running += css_motions_mark(page->motions);
+	running += css_motions_mark(page->motions, page_turn_seen, page);
 	if (running == 0)
-		*rest = css_motions_turn_rest(page->motions);
+		*rest = css_motions_turn_rest(page->motions, page_turn_seen, page);
 	return running;
 }
 

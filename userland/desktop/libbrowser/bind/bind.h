@@ -838,7 +838,8 @@ struct bind_host {
 	void (*view_transition_time_of)(void *context, double milliseconds, int pseudo, const struct vm_string *name);
 	/*
 	 * Notes the change of the elements with a running transition (the next frame computes their styles again); gives how many still
-	 * run, and *rest the milliseconds until the next step of the animations that only turn when none does (0: none turns).
+	 * run, and *rest the milliseconds until the next step of the animations that only turn when none does (0: none turns; -1: all of
+	 * them are out of sight).
 	 */
 	int (*animation_tick)(void *context, int *rest);
 	/* The time an element's @keyframes animation (the index of its name) has run by the page's clock, in seconds; 0 when it has no clock there (may be NULL). */
