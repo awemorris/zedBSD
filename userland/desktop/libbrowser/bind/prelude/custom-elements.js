@@ -112,6 +112,7 @@
     // which would otherwise visit every element.  The selector is the name with each '.' escaped (else it reads as a class).
     function nameSelector(name) {
       var selector = '', i;
+      if (name.indexOf('.') < 0) return name;
       for (i = 0; i < name.length; i++) selector += name[i] === '.' ? '\\.' : name[i];
       return selector;
     }

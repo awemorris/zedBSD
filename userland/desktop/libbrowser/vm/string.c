@@ -735,6 +735,7 @@ vm_string_to_utf8(
 {
 	const unsigned char *narrow;
 	size_t index;
+	size_t run;
 	int error;
 
 	/* A wide string is encoded from its UTF-16. */
@@ -747,13 +748,22 @@ vm_string_to_utf8(
 		return 0;
 	}
 
-	/* A narrow string is encoded byte by byte. */
+	/* A narrow string: each run of ASCII is copied at once, and each other character is encoded. */
 	narrow = vm_string_latin1(string);
+	run = 0;
 	for (index = 0; index < string->length; index++) {
-		error = wb_buffer_append_utf8(buffer, narrow[index]);
+		if (narrow[index] < 0x80U)
+			continue;
+		error = index > run ? wb_buffer_append(buffer, narrow + run, index - run) : 0;
+		if (error == 0)
+			error = wb_buffer_append_utf8(buffer, narrow[index]);
 		if (error != 0)
 			return error;
+		run = index + 1U;
 	}
+	error = string->length > run ? wb_buffer_append(buffer, narrow + run, string->length - run) : 0;
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the text is at the end of the buffer. */
 	return 0;

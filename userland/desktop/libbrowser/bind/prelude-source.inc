@@ -5715,6 +5715,7 @@ static const char prelude_source_20[] =
 	"    // which would otherwise visit every element.  The selector is the name with each '.' escaped (else it reads as a class).\n"
 	"    function nameSelector(name) {\n"
 	"      var selector = '', i;\n"
+	"      if (name.indexOf('.') < 0) return name;\n"
 	"      for (i = 0; i < name.length; i++) selector += name[i] === '.' ? '\\\\.' : name[i];\n"
 	"      return selector;\n"
 	"    }\n"
@@ -5843,9 +5844,9 @@ static const char prelude_source_20[] =
 	"      if (this === document && element && byName.has(element.localName) && element.namespaceURI === NS) upgrade(element, true);\n"
 	"      return element;\n"
 	"    };\n"
-	"    var createElementOriginal = createElement;\n"
-	"    document.createElementNS = function createElementNS(ns, name) {\n";
+	"    var createElementOriginal = createElement;\n";
 static const char prelude_source_21[] =
+	"    document.createElementNS = function createElementNS(ns, name) {\n"
 	"      var element = REFLECT_APPLY(createElementNSOriginal, this, arguments);\n"
 	"      if (this === document && element && ns === NS && byName.has(element.localName)) upgrade(element, true);\n"
 	"      return element;\n"
@@ -6125,9 +6126,9 @@ static const char prelude_source_21[] =
 	"          continue;\n"
 	"        }\n"
 	"        if (c === ',') { out = out.replace(/\\s+$/, '') + ', '; i++; while (s[i] === ' ') i++; continue; }\n"
-	"        if (c === '\\\\') { out += s.slice(i, i + 2); i += 2; continue; }\n"
-	"        if (c === '>' || c === '+' || c === '~') {\n";
+	"        if (c === '\\\\') { out += s.slice(i, i + 2); i += 2; continue; }\n";
 static const char prelude_source_22[] =
+	"        if (c === '>' || c === '+' || c === '~') {\n"
 	"          prev = out.replace(/\\s+$/, '');\n"
 	"          out = prev + (prev === '' || /\\($/.test(prev) ? '' : ' ') + c + ' ';\n"
 	"          i++;\n"
@@ -6453,10 +6454,10 @@ static const char prelude_source_22[] =
 	"            if (k === 'cssText') return rawText(list);\n"
 	"            if (k === 'getPropertyValue') return function (n) { n = String(n).toLowerCase(); for (i = 0; i < list.length; i++) if (list[i][0] === n) return list[i][1]; return ''; };\n"
 	"            if (k === 'item') return function (n) { return list[n >>> 0] ? list[n >>> 0][0] : ''; };\n"
-	"            if (typeof k === 'string' && !(k in t)) { var n = k.replace(/[A-Z]/g, function (c) { return '-' + c.toLowerCase(); }); for (i = 0; i < list.length; i++) if (list[i][0] === n) return list[i][1]; return ''; }\n"
-	"            return REFLECT_GET(t, k, r);\n"
-	"          }\n";
+	"            if (typeof k === 'string' && !(k in t)) { var n = k.replace(/[A-Z]/g, function (c) { return '-' + c.toLowerCase(); }); for (i = 0; i < list.length; i++) if (list[i][0] === n) return list[i][1]; return ''; }\n";
 static const char prelude_source_23[] =
+	"            return REFLECT_GET(t, k, r);\n"
+	"          }\n"
 	"        }));\n"
 	"      }\n"
 	"      return rule._descObj;\n"
@@ -6759,11 +6760,11 @@ static const char prelude_source_23[] =
 	"    if (typeof C !== 'function' || !C.prototype || Object.getOwnPropertyDescriptor(C.prototype, 'media')) return;\n"
 	"    Object.defineProperty(C.prototype, 'media', {\n"
 	"      get: function () { var v = this.getAttribute('media'); return v === null ? '' : v; },\n"
-	"      set: function (v) { this.setAttribute('media', String(v)); },\n"
+	"      set: function (v) { this.setAttribute('media', String(v)); },\n";
+static const char prelude_source_24[] =
 	"      configurable: true, enumerable: true\n"
 	"    });\n"
-	"  });\n";
-static const char prelude_source_24[] =
+	"  });\n"
 	"  // HTMLStyleElement and SVGStyleElement: type reflects the type attribute, and disabled is the disabled flag of the element's sheet (false, and not settable, without one).\n"
 	"  ['HTMLStyleElement', 'SVGStyleElement'].forEach(function (name) {\n"
 	"    var C = g[name], d, sheetGet;\n"
@@ -7079,10 +7080,10 @@ static const char prelude_source_24[] =
 	"        else throw new DOMException(\"Failed to set the 'contentEditable' property on 'HTMLElement': The value provided ('\" + v +\n"
 	"          \"') is not one of 'true', 'false', 'plaintext-only', or 'inherit'.\", 'SyntaxError');\n"
 	"      });\n"
-	"      accessor(P, 'isContentEditable', function () {\n"
-	"        check(this);\n"
-	"        return isEditable(this);\n";
+	"      accessor(P, 'isContentEditable', function () {\n";
 static const char prelude_source_25[] =
+	"        check(this);\n"
+	"        return isEditable(this);\n"
 	"      }, undefined);\n"
 	"    }\n"
 	"    // The nonce a script gave an element through its nonce property, for the content security policy's check of the script (null when it gave none).\n"
