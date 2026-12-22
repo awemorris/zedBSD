@@ -230,6 +230,7 @@ enum computed_property {
 	COMPUTED_MASK_POSITION_Y,
 	COMPUTED_MASK_POSITION,
 	COMPUTED_MASK_SIZE,
+	COMPUTED_STOP_COLOR,
 
 	/* The flow-relative properties, six families of four (inline-start, inline-end, block-start, block-end): margin, padding, inset, border width, style and color. */
 	COMPUTED_LOGICAL_FIRST,
@@ -452,6 +453,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "fill", COMPUTED_FILL },
 	{ "stroke", COMPUTED_STROKE },
 	{ "stroke-width", COMPUTED_STROKE_WIDTH },
+	{ "stop-color", COMPUTED_STOP_COLOR },
 	{ "border-top-left-radius", COMPUTED_RADIUS_FIRST + 0 },
 	{ "border-top-right-radius", COMPUTED_RADIUS_FIRST + 1 },
 	{ "border-bottom-right-radius", COMPUTED_RADIUS_FIRST + 2 },
@@ -3725,6 +3727,9 @@ computed_write_keyword(
 		break;
 	case COMPUTED_STROKE_WIDTH:
 		error = computed_length(&style->stroke_width, out);
+		break;
+	case COMPUTED_STOP_COLOR:
+		error = computed_keyed_color(style->stop_color, (style->current_colors & (1U << 6)) != 0U, out);
 		break;
 	case COMPUTED_OUTLINE_OFFSET:
 		error = computed_pixels(style->outline_offset, out);

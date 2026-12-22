@@ -314,6 +314,11 @@ struct css_gradient {
 	struct css_gradient_length at[2];
 	unsigned count;
 	struct css_gradient_stop stops[CSS_GRADIENT_STOPS];
+	/*
+	 * The stops that were currentcolor before the cascade put the color in (bit n, the n-th stop): an element that inherits
+	 * the gradient puts its own color in them.
+	 */
+	uint32_t current_stops;
 };
 
 /*
