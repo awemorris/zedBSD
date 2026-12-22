@@ -1361,8 +1361,9 @@
   (function () {
     var SAFE_ANIMATION_EVENT = g.AnimationEvent;
     var MAP_DELETE = UNCURRY(Map.prototype.delete), MAP_FOR_EACH = UNCURRY(Map.prototype.forEach), FLOOR = Math.floor;
-    // The animations that run: the element, to the state of its animation.  The hook runs in the layout, so it calls no method the page can
-    // replace and sets no index of an array (a setter the page put on Array.prototype would run); its timers are fields of the state.
+    // The animations that run: the element, to what holds the state of each of its animations (by its name; a name that comes again in the same
+    // list has the number of its place after it).  The hook runs in the layout, so it calls no method the page can replace and sets no index of
+    // an array (a setter the page put on Array.prototype would run); its timers are fields of the state.
     var active = new SAFE_MAP(), pass = 0, waits = 0;
     function fire(element, type, name, seconds) {
       EVENT_TARGET_DISPATCH(element, new SAFE_ANIMATION_EVENT(type, { __proto__: null, bubbles: true, animationName: name, elapsedTime: seconds }));
@@ -1375,7 +1376,9 @@
       CLEAR_TIMEOUT(state.start);
       CLEAR_TIMEOUT(state.end);
       CLEAR_TIMEOUT(state.iteration);
-      MAP_DELETE(active, element);
+      MAP_DELETE(state.own.states, state.key);
+      state.own.count--;
+      if (state.own.count === 0 && MAP_GET(active, element) === state.own) MAP_DELETE(active, element);
       if (!state.ended) SET_TIMEOUT(function () { fire(element, 'animationcancel', state.name, seconds); }, 0);
     }
     // The time an animation has run, in milliseconds: it stands still while the animation is paused.
@@ -1436,13 +1439,21 @@
       }
       iterate(element, state);
     }
-    // Its timers are set at once (a start with no delay comes before the next frame, as the frame that starts it sends it), and again
-    // from the next frame's time, which its style starts at (its time is pending until then), unless it is held.
-    function begin(element, name, delay, duration, iterations, paused) {
-      var state = { name: name, pass: pass, start: 0, end: 0, iteration: 0, iter: 0, started: false, ended: false, again: false,
+    // An animation named anew in a layout waits in a list of its own (the element with it) until the layout ends, so that what the layout
+    // stops is cancelled before it starts.  Then its timers are set (a start with no delay comes before the next frame, as the frame that
+    // starts it sends it), and again from the next frame's time, which its style starts at (its time is pending until then), unless it is held.
+    var fresh = null, freshLast = null;
+    function begin(element, holder, key, name, delay, duration, iterations, paused) {
+      var state = { name: name, key: key, own: holder, pass: pass, start: 0, end: 0, iteration: 0, iter: 0, started: false, ended: false, again: false,
         delay: delay, duration: duration, iterations: iterations, paused: paused, origin: now(), held: paused ? 0 : -1, wait: 0 };
+      var item = { element: element, state: state, next: null };
+      MAP_SET(holder.states, key, state);
+      holder.count++;
+      if (freshLast === null) fresh = item; else freshLast.next = item;
+      freshLast = item;
+    }
+    function run(element, state) {
       var token = state.wait = ++waits;
-      MAP_SET(active, element, state);
       arm(element, state);
       REQUEST_ANIMATION_FRAME(function (time) {
         if (state.wait !== token) return;
@@ -1452,6 +1463,31 @@
         arm(element, state);
       });
     }
+    // Sets the timers of the animations named anew, in the order they were named (one stopped since is gone from its element).
+    function release() {
+      var item = fresh;
+      fresh = null;
+      freshLast = null;
+      for (; item !== null; item = item.next)
+        if (MAP_GET(item.state.own.states, item.state.key) === item.state) run(item.element, item.state);
+    }
+    // The animations to stop are taken first, in a list of their own (with their element), then stopped: all of an element (op 4), or the
+    // ones the layout did not name (op 2).  The functions are made once, as they run in each layout.
+    var taken = null, takenLast = null, takenElement = null;
+    function take(s) {
+      var item = { element: takenElement, state: s, next: null };
+      if (takenLast === null) taken = item; else takenLast.next = item;
+      takenLast = item;
+    }
+    function takeUnnamed(s) { if (s.pass !== pass) take(s); }
+    function takeHolder(h, element) { takenElement = element; MAP_FOR_EACH(h.states, takeUnnamed); }
+    function stopTaken() {
+      var item = taken;
+      taken = null;
+      takenLast = null;
+      takenElement = null;
+      for (; item !== null; item = item.next) stop(item.element, item.state);
+    }
     // A transition of the page's transforms runs: a frame callback notes the elements' changes (so that the frame computes their styles again) until none runs.
     var pumping = false;
     function pump() {
@@ -1459,7 +1495,7 @@
       else pumping = false;
     }
     native.setAnimationHook(function (op, element, name, delay, duration, iterations) {
-      var state, first, last, item, paused = op >= 8;
+      var state, holder, key, n, paused = op >= 8;
       if (paused) op -= 8;
       // The times come from single floats: they are taken to the microsecond, as the page wrote them.
       delay = FLOOR(delay * 1000 + 0.5) / 1000;
@@ -1468,11 +1504,31 @@
         if (!pumping) { pumping = true; REQUEST_ANIMATION_FRAME(pump); }
         return;
       }
-      if (op === 0) { pass++; return; }
-      // An element named with op 4 went out of the document since the last layout: what it ran is cancelled, and its animation starts anew.
+      // A layout begins (animations named in one that did not end start now, not to be lost).
+      if (op === 0) { release(); pass++; return; }
+      // An element named with op 4 went out of the document since the last layout: what it ran is cancelled, and its animations start anew.
       if (op === 1 || op === 4) {
-        state = MAP_GET(active, element);
-        if (state && state.name === name && op === 1) {
+        holder = MAP_GET(active, element);
+        if (op === 4 && holder) {
+          takenElement = element;
+          MAP_FOR_EACH(holder.states, take);
+          stopTaken();
+          holder = undefined;
+        }
+        if (!holder) {
+          holder = { states: new SAFE_MAP(), count: 0 };
+          MAP_SET(active, element, holder);
+        }
+        // The animation of the name: the first not yet named in this layout (a name twice in a list has the number of its place after it).
+        n = 0;
+        key = name;
+        state = MAP_GET(holder.states, key);
+        while (state && state.pass === pass) {
+          n++;
+          key = name + '\u0000' + n;
+          state = MAP_GET(holder.states, key);
+        }
+        if (state) {
           state.pass = pass;
           // Paused, its time is held; running again, it goes on from there.  A new delay, duration or count is taken from the time it has
           // run (one that had ended and now has time left starts again).  Its timers are set again for the time it has run.
@@ -1490,20 +1546,13 @@
           }
           return;
         }
-        if (state) stop(element, state);
-        begin(element, name, delay, duration, iterations, paused);
+        begin(element, holder, key, name, delay, duration, iterations, paused);
         return;
       }
-      // The end of a layout: the animations it did not report are gone (taken first, in a list of their own, then stopped).
-      first = null;
-      last = null;
-      MAP_FOR_EACH(active, function (s, element) {
-        if (s.pass === pass) return;
-        item = { element: element, state: s, next: null };
-        if (last === null) first = item; else last.next = item;
-        last = item;
-      });
-      for (item = first; item !== null; item = item.next) stop(item.element, item.state);
+      // The end of a layout: the animations it did not report are gone, and then the ones it named anew start.
+      MAP_FOR_EACH(active, takeHolder);
+      stopTaken();
+      release();
     });
   })();
   // CSS transition events (transitionrun, transitionstart, transitionend, transitioncancel): after each layout the page compares, natively, the value of

@@ -329,6 +329,7 @@ static int computed_number(double value, struct wb_units *out);
 static int computed_color(uint32_t color, struct wb_units *out);
 static int computed_paint(int kind, uint32_t color, uint32_t current, struct wb_units *out);
 static int computed_ascii(const char *ascii, struct wb_units *out);
+static int computed_animation_list(const struct css_style *style, int property, struct wb_units *out);
 static int computed_decoration_append(struct wb_units *out, const struct wb_units *part);
 static int computed_decoration(const struct css_style *style, struct wb_units *out);
 static int computed_touch_action(const struct css_style *style, struct wb_units *out);
@@ -2928,6 +2929,104 @@ bind_computed_smooth(
 	return 1;
 }
 
+/* Writes the computed value of an animation longhand: the entries of its list, as many as were declared, joined by ", ". */
+static int
+computed_animation_list(
+	const struct css_style *style,
+	int property,
+	struct wb_units *out)
+{
+	const struct css_animation_more *more;
+	const struct vm_string *name;
+	const struct vm_string *timing;
+	double number;
+	int paused;
+	int direction;
+	int list;
+	int count;
+	int index;
+	int error;
+
+	/* The list the longhand has, and how many entries it has. */
+	more = style->animation_more;
+	switch (property) {
+	case COMPUTED_ANIMATION_NAME:
+		list = CSS_ANIM_LIST_NAME;
+		break;
+	case COMPUTED_ANIMATION_DURATION:
+		list = CSS_ANIM_LIST_DURATION;
+		break;
+	case COMPUTED_ANIMATION_DELAY:
+		list = CSS_ANIM_LIST_DELAY;
+		break;
+	case COMPUTED_ANIMATION_PLAY_STATE:
+		list = CSS_ANIM_LIST_PLAY_STATE;
+		break;
+	case COMPUTED_ANIMATION_ITERATION_COUNT:
+		list = CSS_ANIM_LIST_ITERATIONS;
+		break;
+	case COMPUTED_ANIMATION_DIRECTION:
+		list = CSS_ANIM_LIST_DIRECTION;
+		break;
+	default:
+		list = CSS_ANIM_LIST_TIMING;
+		break;
+	}
+	count = more != NULL ? more->count[list] : 1;
+	error = 0;
+	for (index = 0; index < count && error == 0; index++) {
+		if (index > 0)
+			error = computed_ascii(", ", out);
+		if (error != 0)
+			break;
+
+		/* The first entry is the style's own field. */
+		name = index > 0 ? more->name[index] : style->animation_name;
+		timing = index > 0 ? more->timing[index] : style->animation_timing;
+		paused = index > 0 ? more->paused[index] : style->animation_paused;
+		direction = index > 0 ? more->direction[index] : style->animation_direction;
+		switch (property) {
+		case COMPUTED_ANIMATION_NAME:
+			if (name == NULL)
+				error = computed_ascii("none", out);
+			else
+				error = vm_string_append_units(name, out);
+			break;
+		case COMPUTED_ANIMATION_DURATION:
+		case COMPUTED_ANIMATION_DELAY:
+			if (property == COMPUTED_ANIMATION_DURATION)
+				number = index > 0 ? more->duration[index] : style->animation_duration;
+			else
+				number = index > 0 ? more->delay[index] : style->animation_delay;
+			error = computed_number(number, out);
+			if (error == 0)
+				error = computed_ascii("s", out);
+			break;
+		case COMPUTED_ANIMATION_PLAY_STATE:
+			error = computed_ascii(paused ? "paused" : "running", out);
+			break;
+		case COMPUTED_ANIMATION_ITERATION_COUNT:
+			number = index > 0 ? more->iterations[index] : style->animation_iterations;
+			if (number < 0.0)
+				error = computed_ascii("infinite", out);
+			else
+				error = computed_number(number, out);
+			break;
+		case COMPUTED_ANIMATION_DIRECTION:
+			error = computed_ascii(direction == 1 ? "reverse" : direction == 2 ? "alternate" :
+			    direction == 3 ? "alternate-reverse" : "normal", out);
+			break;
+		default:
+			if (timing == NULL)
+				error = computed_ascii("ease", out);
+			else
+				error = vm_string_append_units(timing, out);
+			break;
+		}
+	}
+	return error;
+}
+
 /* Writes a property's computed value (the ones that do not depend on the layout). */
 static int
 computed_write_keyword(
@@ -3332,38 +3431,18 @@ computed_write_keyword(
 			error = vm_string_append_units(style->view_transition_class, out);
 		break;
 	case COMPUTED_ANIMATION_NAME:
-		if (style->animation_name == NULL)
-			error = computed_ascii("none", out);
-		else
-			error = vm_string_append_units(style->animation_name, out);
-		break;
 	case COMPUTED_ANIMATION_DURATION:
 	case COMPUTED_ANIMATION_DELAY:
-		error = computed_number(property == COMPUTED_ANIMATION_DURATION ? style->animation_duration : style->animation_delay, out);
-		if (error == 0)
-			error = computed_ascii("s", out);
-		break;
 	case COMPUTED_ANIMATION_PLAY_STATE:
-		error = computed_ascii(style->animation_paused ? "paused" : "running", out);
-		break;
 	case COMPUTED_ANIMATION_ITERATION_COUNT:
-		if (style->animation_iterations < 0.0f)
-			error = computed_ascii("infinite", out);
-		else
-			error = computed_number(style->animation_iterations, out);
-		break;
 	case COMPUTED_ANIMATION_DIRECTION:
-		error = computed_ascii(style->animation_direction == 1 ? "reverse" : style->animation_direction == 2 ? "alternate" :
-		    style->animation_direction == 3 ? "alternate-reverse" : "normal", out);
+		error = computed_animation_list(style, property, out);
 		break;
 	case COMPUTED_ISOLATION:
 		error = computed_ascii(style->isolation == 1 ? "isolate" : "auto", out);
 		break;
 	case COMPUTED_ANIMATION_TIMING_FUNCTION:
-		if (style->animation_timing == NULL)
-			error = computed_ascii("ease", out);
-		else
-			error = vm_string_append_units(style->animation_timing, out);
+		error = computed_animation_list(style, property, out);
 		break;
 	case COMPUTED_TRANSITION_PROPERTY:
 		if (style->transition_property == NULL)

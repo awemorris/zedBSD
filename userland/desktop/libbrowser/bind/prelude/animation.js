@@ -1166,32 +1166,45 @@
       frames.sort(function (a, b) { return a.offset - b.offset; });
       return frames;
     }
+    // The value the animations of the element's animation-name give a property: each one, in the order of the list, mixes over the value the
+    // ones before it gave (the last one wins).  An animation's clock is kept by its name (a name twice in the list has its place after it).
     function cssAnimationValue(el, prop, underlying, st, cs) {
-      var name = cs.getPropertyValue('animation-name'), key, frames, a, state, elapsed, p, duration, delay, iterations, direction, fill, timing;
-      if (!name || name === 'none') { st.anim = null; return null; }
-      a = st.anim;
-      if (!a || a.name !== name) { a = st.anim = { name: name, start: nowSeconds() }; }
-      frames = keyframesFor(name, prop);
-      if (frames.length === 0) return null;
-      duration = seconds(cs.getPropertyValue('animation-duration'));
-      delay = seconds(cs.getPropertyValue('animation-delay'));
-      iterations = cs.getPropertyValue('animation-iteration-count');
-      iterations = iterations === 'infinite' ? -1 : +iterations;
-      direction = cs.getPropertyValue('animation-direction');
-      fill = cs.getPropertyValue('animation-fill-mode');
-      timing = cs.getPropertyValue('animation-timing-function');
-      elapsed = nowSeconds() - a.start;
-      if (cs.getPropertyValue('animation-play-state') === 'paused') {
-        if (a.pausedAt === undefined) a.pausedAt = elapsed;
-        elapsed = a.pausedAt;
-      } else if (a.pausedAt !== undefined) {
-        a.start += elapsed - a.pausedAt;
-        elapsed = a.pausedAt;
-        a.pausedAt = undefined;
+      var names = cs.getPropertyValue('animation-name'), list, i, n, name, key, count, seen, last, kept, frames, a, elapsed, p, v, timing, value = underlying, given = false;
+      if (!names || names === 'none') { st.anim = null; return null; }
+      list = String(names).split(',');
+      last = st.anim;
+      kept = { __proto__: null };
+      seen = { __proto__: null };
+      for (i = 0, n = list.length; i < n; i++) {
+        name = list[i].trim();
+        if (name === 'none' || name === '') continue;
+        count = seen[name] === undefined ? 0 : seen[name] + 1;
+        seen[name] = count;
+        key = count === 0 ? name : name + '\u0000' + count;
+        a = last && last[key] ? last[key] : { start: nowSeconds() };
+        kept[key] = a;
+        frames = keyframesFor(name, prop);
+        if (frames.length === 0) continue;
+        elapsed = nowSeconds() - a.start;
+        if (nth(cs.getPropertyValue('animation-play-state'), i) === 'paused') {
+          if (a.pausedAt === undefined) a.pausedAt = elapsed;
+          elapsed = a.pausedAt;
+        } else if (a.pausedAt !== undefined) {
+          a.start += elapsed - a.pausedAt;
+          elapsed = a.pausedAt;
+          a.pausedAt = undefined;
+        }
+        timing = nth(cs.getPropertyValue('animation-timing-function'), i);
+        v = nth(cs.getPropertyValue('animation-iteration-count'), i);
+        p = timingProgress(seconds(nth(cs.getPropertyValue('animation-delay'), i)), seconds(nth(cs.getPropertyValue('animation-duration'), i)),
+          v === 'infinite' ? -1 : +v, nth(cs.getPropertyValue('animation-direction'), i), nth(cs.getPropertyValue('animation-fill-mode'), i), elapsed);
+        if (p === null) continue;
+        v = framesValue(el, prop, frames, p, value, function (x) { return easeText(timing, x); }, nth(cs.getPropertyValue('animation-composition'), i) || 'replace');
+        value = v;
+        given = true;
       }
-      p = timingProgress(delay, duration, iterations, direction, fill, elapsed);
-      if (p === null) return null;
-      return framesValue(el, prop, frames, p, underlying, function (x) { return easeText(timing, x); }, cs.getPropertyValue('animation-composition') || 'replace');
+      st.anim = kept;
+      return given ? value : null;
     }
     // CSS transitions: a change of the computed value of a property that has a transition (read at the style recalculation, here the
     // next read after the change) starts one from the value before the change.

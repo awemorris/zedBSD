@@ -2568,19 +2568,31 @@ page_animations_walk(
 {
 	const struct layout_box *child;
 	struct dom_element *element;
+	struct css_animation animation;
+	int count;
+	int index;
+	int sent;
 
 	if (depth > LAYOUT_DEPTH_MAX)
 		return;
 	for (child = box; child != NULL; child = child->next) {
-		if (child->node != NULL && child->node->type == DOM_ELEMENT && !child->vt_tree && child->style->animation_name != NULL &&
-		    child->continuation == 0 && child->split_of == NULL && child->style->animation_duration > 0.0f &&
-		    css_engine_has_keyframes(page->css, child->style->animation_name)) {
+		if (child->node != NULL && child->node->type == DOM_ELEMENT && !child->vt_tree && css_style_animates(child->style) &&
+		    child->continuation == 0 && child->split_of == NULL) {
+			/* Each animation of the style, the first one named anew when the element left the document. */
 			element = (struct dom_element *)child->node;
-			bind_animation_sync(page->window, (element->animation_left ? 4 : 1) + (child->style->animation_paused ? 8 : 0), element,
-			    child->style->animation_name,
-			    (double)child->style->animation_delay * 1000.0, (double)child->style->animation_duration * 1000.0,
-			    (double)child->style->animation_iterations);
-			element->animation_left = 0U;
+			count = css_animation_count(child->style);
+			sent = 0;
+			for (index = 0; index < count; index++) {
+				css_animation_at(child->style, index, &animation);
+				if (animation.name == NULL || animation.duration <= 0.0f || !css_engine_has_keyframes(page->css, animation.name))
+					continue;
+				bind_animation_sync(page->window, (sent == 0 && element->animation_left ? 4 : 1) + (animation.paused ? 8 : 0), element,
+				    animation.name, (double)animation.delay * 1000.0, (double)animation.duration * 1000.0,
+				    (double)animation.iterations);
+				sent = 1;
+			}
+			if (sent)
+				element->animation_left = 0U;
 		}
 		page_animations_walk(page, child->first_child, depth + 1);
 	}

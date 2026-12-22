@@ -420,10 +420,13 @@ page_vt_pseudo_style(
 			}
 			for (at = 0; given != NULL && given[at] != '\0' && used < 160U; at++)
 				units[used++] = (uint16_t)(unsigned char)given[at];
-			if (used == 0)
+			if (used == 0) {
 				style->animation_name = NULL;
-			else if (pseudo != CSS_PSEUDO_ELEMENT_VT_PAIR)
+				style->animation_more = NULL;
+			} else if (pseudo != CSS_PSEUDO_ELEMENT_VT_PAIR) {
 				style->animation_name = vm_atom_from_units(page->heap, units, used);
+				style->animation_more = NULL;
+			}
 		}
 	}
 	free(chain);
