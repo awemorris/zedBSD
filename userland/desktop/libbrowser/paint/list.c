@@ -9067,8 +9067,44 @@ list_grow_shape(
 }
 
 /*
+ * Grows a rounded shape by an amount (less than 0 shrinks it), each round
+ * corner's radii by the amount alone, however small they are; a square
+ * corner stays square, and one brought to 0 on either axis is square.
+ */
+static void
+list_outset_shape(
+	const struct list_shape *shape,
+	layout_unit amount,
+	struct list_shape *grown)
+{
+	int corner;
+	int axis;
+
+	/* The rectangle. */
+	*grown = *shape;
+	grown->x = list_shadow_unit((int64_t)shape->x - amount);
+	grown->y = list_shadow_unit((int64_t)shape->y - amount);
+	grown->width = list_shadow_unit((int64_t)shape->width + 2 * (int64_t)amount);
+	grown->height = list_shadow_unit((int64_t)shape->height + 2 * (int64_t)amount);
+
+	/* Each round corner's radii. */
+	for (corner = 0; corner < 4; corner++) {
+		if (shape->radius[corner][0] <= 0 || shape->radius[corner][1] <= 0)
+			continue;
+		for (axis = 0; axis < 2; axis++)
+			grown->radius[corner][axis] = list_shadow_unit((int64_t)shape->radius[corner][axis] + amount);
+		if (grown->radius[corner][0] <= 0 || grown->radius[corner][1] <= 0) {
+			grown->radius[corner][0] = 0;
+			grown->radius[corner][1] = 0;
+		}
+	}
+}
+
+/*
  * Paints a box's outline: four rectangles of its width around the border box, moved out by its offset.  Around a
- * border box with round corners it follows them, its outer edge the border box grown by the offset and the width.
+ * border box with round corners it follows them, its outer edge the border box grown by the offset and the width,
+ * each radius by the same amount without the spread formula of a shadow (so its inner edge's radii are the border
+ * box's grown by the offset).
  */
 static void
 list_outline(
@@ -9113,7 +9149,7 @@ list_outline(
 
 	/* Round corners: rings (or dashes) of the grown shape. */
 	if (list_border_shape(box, &border)) {
-		list_grow_shape(&border, layout_from_px(box->style->outline_offset) + thickness, &outer);
+		list_outset_shape(&border, layout_from_px(box->style->outline_offset) + thickness, &outer);
 		edges.x = outer.x;
 		edges.y = outer.y;
 		edges.width = outer.width;
