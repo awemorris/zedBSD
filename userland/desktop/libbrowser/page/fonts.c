@@ -29,12 +29,14 @@
  * While a face loads, its font-display says what its text shows, with the
  * limits Chromium keeps from the start of its fetch: in the block period
  * the text takes its place without showing, in the swap period it shows in
- * the fallback, and in the failure period the face is given up (one that
- * arrives later is not used).  block keeps the block period for 3 seconds,
- * fallback for 0.1 second and then swaps until 3 seconds, swap and optional
- * never block, and optional gives a face up whose text was laid out when
- * it has not come in 0.1 second.  auto is block, but no longer blocks once
- * the page is 2 seconds old.
+ * the fallback, and in the failure period the face is given up: its text
+ * keeps the fallback, and the face is not opened when it arrives.  Its
+ * fetch goes on all the same, so that document.fonts and the page's load
+ * see it come (and the loader may keep it), as they do in Chromium.  block
+ * keeps the block period for 3 seconds, fallback for 0.1 second and then
+ * swaps until 3 seconds, swap and optional never block, and optional gives
+ * a face up whose text was laid out when it has not come in 0.1 second.
+ * auto is block, but no longer blocks once the page is 2 seconds old.
  */
 
 #include "page/page.h"
@@ -77,11 +79,12 @@ struct page_font {
 	int referrer_policy;
 	/* The origin of that document, the initiator of its fetches' cookies (NULL: the page's). */
 	char *initiator;
-	/* Its font-display, when its first fetch started (the page's time; negative before), whether its text asked for it, and whether its text is hidden. */
+	/* Its font-display, when its first fetch started (the page's time; negative before), whether its text asked for it, whether its text is hidden, and whether its failure period gave it up. */
 	int display;
 	double started;
 	int drawn;
 	int hidden;
+	int given_up;
 };
 
 /* The limits of a face's loading after its fetch starts, and the page's age after which font-display: auto no longer blocks (milliseconds). */
@@ -99,7 +102,8 @@ enum fonts_period {
 /*
  * Where a web font is: known and not needed (the text system says when it
  * is), its next source waiting to be fetched, fetched, arrived and waiting
- * for the next layout, open in the text system, or failed.
+ * for the next layout, open in the text system, arrived after it was given
+ * up (in, but never opened), or failed.
  */
 enum fonts_state {
 	FONTS_DECLARED,
@@ -107,6 +111,7 @@ enum fonts_state {
 	FONTS_FETCHING,
 	FONTS_ARRIVED,
 	FONTS_ADDED,
+	FONTS_UNUSED,
 	FONTS_FAILED
 };
 
@@ -300,8 +305,8 @@ fonts_open_arrived(
 			wb_buffer_release(&font->data);
 		}
 
-		/* A face that failed (here or on the page's thread) is no font of its family. */
-		if (font->state == FONTS_FAILED && font->entry >= 0)
+		/* A face that failed or was given up (here or on the page's thread) is no font of its family. */
+		if ((font->state == FONTS_FAILED || font->given_up) && font->entry >= 0)
 			text_fail_face(&page->text, font->entry);
 	}
 
@@ -1000,11 +1005,15 @@ fonts_family_units(
 	return 1;
 }
 
-/* Goes on to a font's next source, which waits to be fetched; with none left the font failed. */
+/* Goes on to a font's next source, which waits to be fetched; with none left (or once the font was given up) the font failed. */
 static void
 fonts_next_source(
 	struct page_font *font)
 {
+	if (font->given_up) {
+		font->state = FONTS_FAILED;
+		return;
+	}
 	font->source++;
 	if (font->source < font->source_count) {
 		font->state = FONTS_WANTED;
@@ -1013,7 +1022,7 @@ fonts_next_source(
 	}
 }
 
-/* Turns a font's bytes into its sfnt file, which the next layout opens; a file this pass does not read goes on to the next source. */
+/* Turns a font's bytes into its sfnt file, which the next layout opens (one given up is in, but not opened); a file this pass does not read goes on to the next source. */
 static void
 fonts_read(
 	struct page_font *font,
@@ -1027,6 +1036,13 @@ fonts_read(
 	if (error != 0) {
 		wb_buffer_release(&font->data);
 		fonts_next_source(font);
+		return;
+	}
+
+	/* Given up: its text keeps the fallback. */
+	if (font->given_up) {
+		wb_buffer_release(&font->data);
+		font->state = FONTS_UNUSED;
 		return;
 	}
 
@@ -1067,12 +1083,12 @@ fonts_arrived(
 	font->page->fonts_generation++;
 }
 
-/* Tells whether a face is on its way: its fetch started and it neither came nor failed. */
+/* Tells whether a face is on its way: its fetch started and it neither came nor failed (nor was given up). */
 static int
 fonts_loading(
 	const struct page_font *font)
 {
-	if (font->started < 0.0 || font->held)
+	if (font->started < 0.0 || font->held || font->given_up)
 		return 0;
 	return font->state == FONTS_WANTED || font->state == FONTS_FETCHING;
 }
@@ -1117,8 +1133,8 @@ fonts_period(
 
 /*
  * Moves the faces on their way to the periods of their font-display at the
- * page's time: a face whose text stops (or starts) hiding lays the page
- * out again, and one in its failure period fails (its fetch is cancelled).
+ * page's time: a face whose text stops (or starts) hiding paints the page
+ * again, and one in its failure period is given up (its fetch goes on).
  * The page's thread calls it at each turn, before the timers.
  */
 void
@@ -1143,11 +1159,9 @@ page_fonts_periods(
 			continue;
 		period = fonts_period(font, page->now);
 
-		/* Given up: what comes later is not used. */
+		/* Given up: its text falls to the next family at the next layout, and what comes later is not used. */
 		if (period == FONTS_FAILURE) {
-			net_request_cancel(font->request);
-			font->request = NULL;
-			font->state = FONTS_FAILED;
+			font->given_up = 1;
 			page->fonts_generation++;
 			continue;
 		}
