@@ -147,7 +147,7 @@ struct images_deferred {
 static int images_walk(struct page *page, const struct dom_node *node, const struct vm_string *src, const struct vm_string *data, int depth);
 static int images_source(struct page *page, const struct dom_element *element, const struct vm_string *src, struct wb_buffer *location, int *found);
 static int images_source_value(struct page *page, const struct dom_element *element, const struct vm_string *value, struct wb_buffer *location, int *found);
-static const struct img_bitmap *images_shown(struct page *page, const struct dom_element *element, const struct vm_string *value);
+static int images_shown(struct page *page, const struct dom_element *element, const struct vm_string *value, const struct img_bitmap **bitmap);
 static int images_mode(const struct dom_element *element);
 static struct page_image *images_find(const struct page *page, const char *location, int mode, const struct bind_origin *requester);
 static uint32_t images_index_hash(const char *location, int mode);
@@ -319,6 +319,7 @@ page_image_of(
 {
 	struct page *page;
 	const struct dom_attribute *attribute;
+	const struct img_bitmap *bitmap;
 	struct vm_string *source;
 	const char *source_name;
 
@@ -345,16 +346,20 @@ page_image_of(
 	attribute = dom_element_find_attribute(element, DOM_NS_NONE, source);
 	if (attribute == NULL)
 		return NULL;
-	return images_shown(page, element, attribute->value);
+	if (images_shown(page, element, attribute->value, &bitmap) != 0)
+		return NULL;
+	return bitmap;
 }
 
 /*
- * Tells whether a change of an <img>'s src attribute takes away the picture
- * its box showed (page_image_of), for the document's recorder; old_value is
- * the value it had (dom_attribute_absent for none, NULL when it is not
- * known).  The picture of the new value is told apart: page_image_host
- * marks the box when it is there at once, and its arrival lays the page out
- * when it is on its way, so a source that showed nothing changes no box.
+ * Tells whether a change of an <img>'s src attribute changes the picture its
+ * box shows (page_image_of), for the document's recorder, which is told it
+ * after the element has the new value; old_value is the value it had
+ * (dom_attribute_absent for none, NULL when it is not known).  The pictures
+ * are those the table has now: a new value whose image is not in it yet
+ * shows nothing here, and page_image_host marks the box when it decodes
+ * that image at once (its arrival lays the page out when it is fetched), so
+ * a value set again, or one written out in full, changes no box.
  */
 int
 page_image_source_moved(
@@ -363,6 +368,11 @@ page_image_source_moved(
 	const struct vm_string *attribute,
 	const struct vm_string *old_value)
 {
+	const struct dom_attribute *now;
+	const struct img_bitmap *before;
+	const struct img_bitmap *after;
+	struct vm_string *src;
+
 	/* Only the source of an HTML image. */
 	if (attribute == NULL || element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG || !vm_string_equal_ascii(attribute, "src"))
 		return 0;
@@ -370,9 +380,19 @@ page_image_source_moved(
 	/* A value not known may have shown anything; none showed nothing. */
 	if (old_value == NULL)
 		return 1;
-	if (old_value == dom_attribute_absent)
-		return 0;
-	return images_shown(page, element, old_value) != NULL;
+	before = NULL;
+	if (old_value != dom_attribute_absent && images_shown(page, element, old_value, &before) != 0)
+		return 1;
+
+	/* The picture of the value it has now (none when it was removed); one that cannot be told is taken as another. */
+	src = vm_atom_from_ascii(page->heap, "src");
+	if (src == NULL)
+		return 1;
+	after = NULL;
+	now = dom_element_find_attribute(element, DOM_NS_NONE, src);
+	if (now != NULL && images_shown(page, element, now->value, &after) != 0)
+		return 1;
+	return before != after;
 }
 
 /*
@@ -690,12 +710,17 @@ images_source_value(
 	return 0;
 }
 
-/* Finds the decoded image a value of an element's source names (NULL: none, failed, or still on its way). */
-static const struct img_bitmap *
+/*
+ * Finds the decoded image a value of an element's source names: *bitmap is
+ * NULL for none, a failed one, or one still on its way.  Fails only when the
+ * value cannot be resolved (ENOMEM).
+ */
+static int
 images_shown(
 	struct page *page,
 	const struct dom_element *element,
-	const struct vm_string *value)
+	const struct vm_string *value,
+	const struct img_bitmap **bitmap)
 {
 	struct page_image *image;
 	struct wb_buffer location;
@@ -703,21 +728,22 @@ images_shown(
 	int error;
 
 	/* The location the value names. */
+	*bitmap = NULL;
 	if (value == NULL)
-		return NULL;
+		return 0;
 	wb_buffer_init(&location);
 	error = images_source_value(page, element, value, &location, &found);
 	if (error != 0 || !found) {
 		wb_buffer_release(&location);
-		return NULL;
+		return error;
 	}
 
 	/* The image of that location, when it was decoded. */
 	image = images_find(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element));
 	wb_buffer_release(&location);
-	if (image == NULL || image->failed || images_on_way(image))
-		return NULL;
-	return &image->bitmap;
+	if (image != NULL && !image->failed && !images_on_way(image))
+		*bitmap = &image->bitmap;
+	return 0;
 }
 
 /*
@@ -1808,6 +1834,7 @@ page_image_host(
 	struct page_image *image;
 	struct vm_string *src;
 	struct wb_buffer location;
+	int known;
 	int found;
 	int error;
 
@@ -1841,6 +1868,7 @@ page_image_host(
 	}
 
 	/* Its image, fetched when it is new. */
+	known = images_find(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element)) != NULL;
 	error = images_fetch(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), bind_element_referrer_policy(element),
 	    images_element_window(page, element), &image);
 	if (error == 0 && (restart || !element->image_watched))
@@ -1849,8 +1877,11 @@ page_image_host(
 	if (error != 0)
 		return error;
 
-	/* A new source whose image is there (decoded before, or at once now) shows it: its box is laid out again. */
-	if (restart && !image->failed && !images_on_way(image))
+	/*
+	 * A new source whose image this call decoded at once (data:, blob:, a page with no loader) shows it: its box is laid out
+	 * again.  The recorder's scope, which ran before, told an image the table had from what the box showed.
+	 */
+	if (restart && !known && !image->failed && !images_on_way(image))
 		dom_note_change(&element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
 
 	/* Succeeded: the state of the image. */

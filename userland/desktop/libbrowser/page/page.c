@@ -3608,7 +3608,7 @@ page_change_scope(
 		return DOM_RESTYLE_SUBTREE | DOM_RESTYLE_SIBLINGS | DOM_RESTYLE_LAYOUT;
 	scope = css_engine_change_scope(page->css, element, kind, attribute, child, old_value);
 
-	/* An image's box is laid out again for a new source when the picture it showed goes (the new one marks it when it is there, images.c). */
+	/* An image's box is laid out again for a new source when the picture it shows changes (one decoded at once is marked by its load, images.c). */
 	if (kind == DOM_CHANGE_ATTRIBUTE && page_image_source_moved(page, element, attribute, old_value))
 		scope |= DOM_RESTYLE_LAYOUT;
 	return scope;
