@@ -124,6 +124,8 @@ static unsigned images_idle;
 struct page_image_variant {
 	int width;
 	int height;
+	/* An inline svg's: whether its markup or style changed since it was drawn (drawn again where it is next asked for). */
+	int stale;
 	struct img_bitmap bitmap;
 };
 
@@ -302,6 +304,8 @@ static int images_take_job(struct page *page, struct page_image *image);
 static void images_wait_pixels(struct page *page, struct page_image *image);
 static void images_queue_remove(struct images_job *job);
 static void images_free(struct page_image *image);
+static struct page_image *images_of_bitmap(struct page *page, const struct img_bitmap *bitmap);
+static int images_svg_base_draw(struct page *page, struct page_image *image, const struct layout_box *box);
 static int images_watch(struct page *page, struct dom_element *element, const char *location, int mode, const struct bind_origin *requester);
 static void images_unwatch(struct page *page, struct page_image_watch *watch);
 
@@ -2025,10 +2029,84 @@ page_images_engine_moved(
 	}
 }
 
+/* Finds the table's image whose bitmap this is (NULL: none). */
+static struct page_image *
+images_of_bitmap(
+	struct page *page,
+	const struct img_bitmap *bitmap)
+{
+	struct page_image *image;
+	size_t index;
+
+	for (index = 0; index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (&image->bitmap == bitmap)
+			return image;
+	}
+	return NULL;
+}
+
+/*
+ * Draws an inline svg's own bitmap (its size only, until a box asks for its
+ * pixels) in place, when the box shows that bitmap as the svg's picture.
+ * Returns 0 (also when it has its pixels), or an errno value.
+ */
+static int
+images_svg_base_draw(
+	struct page *page,
+	struct page_image *image,
+	const struct layout_box *box)
+{
+	struct img_bitmap drawn;
+	struct page_svg_paint paint;
+	const struct dom_element *element;
+	int error;
+
+	if (!image->inline_svg || image->bitmap.pixels != NULL)
+		return 0;
+	if (box == NULL || box->image != &image->bitmap || box->node == NULL || box->node->type != DOM_ELEMENT)
+		return EINVAL;
+	element = (const struct dom_element *)box->node;
+	if (element->ns != DOM_NS_SVG || element->tag != DOM_TAG_SVG)
+		return EINVAL;
+	memset(&drawn, 0, sizeof(drawn));
+	images_svg_paint(&page->text, image->svg_css, box->style, &paint);
+	error = page_svg_render(element, &drawn, 0, 0, &paint);
+	if (error != 0)
+		return error;
+
+	/* The bitmap stays where it is (the layout and the lists point at it). */
+	img_bitmap_release(&image->bitmap);
+	image->bitmap = drawn;
+	return 0;
+}
+
+/*
+ * Draws the pixels of an inline svg's own picture that a box shows and
+ * something reads (an image under the pointer, for one): 0 (also for a box
+ * that shows another picture), or an errno value.
+ */
+int
+page_image_svg_pixels(
+	struct page *page,
+	const struct layout_box *box)
+{
+	struct page_image *image;
+
+	if (box->image == NULL || box->image->pixels != NULL || !box->image->vector)
+		return 0;
+	image = images_of_bitmap(page, box->image);
+	if (image == NULL)
+		return 0;
+	return images_svg_base_draw(page, image, box);
+}
+
 /*
  * Finds a vector picture of the table drawn at a pixel size (layout_image_variant;
  * its context is the page): the picture itself when it is not one of the
- * table's with kept markup or the size is unusable.
+ * table's with kept markup or the size is unusable.  An inline svg's own
+ * picture, which is laid out by its size alone, gets its pixels here when it
+ * is the one returned.
  */
 const struct img_bitmap *
 page_image_variant(
@@ -2049,20 +2127,19 @@ page_image_variant(
 	int error;
 
 	page = context;
+	image = NULL;
 	if (width < 1 || height < 1 || width > IMAGES_VARIANT_SIDE || height > IMAGES_VARIANT_SIDE ||
-	    (long)width * (long)height > IMAGES_VARIANT_PIXELS)
+	    (long)width * (long)height > IMAGES_VARIANT_PIXELS ||
+	    (width == base->width && height == base->height)) {
+		if (base->pixels == NULL && base->vector)
+			image = images_of_bitmap(page, base);
+		if (image != NULL)
+			images_svg_base_draw(page, image, box);
 		return base;
-	if (width == base->width && height == base->height)
-		return base;
+	}
 
 	/* The table's image whose bitmap this is. */
-	image = NULL;
-	for (index = 0; index < page->images.count; index++) {
-		image = *(struct page_image **)wb_vector_at(&page->images, index);
-		if (&image->bitmap == base)
-			break;
-		image = NULL;
-	}
+	image = images_of_bitmap(page, base);
 	if (image == NULL || (image->markup == NULL && !image->inline_svg))
 		return base;
 
@@ -2076,13 +2153,26 @@ page_image_variant(
 			return base;
 	}
 
-	/* One drawn before. */
+	/* One drawn before, again first when the svg changed since. */
 	for (index = 0; index < image->variant_count; index++) {
-		if (image->variants[index]->width == width && image->variants[index]->height == height)
-			return &image->variants[index]->bitmap;
+		if (image->variants[index]->width != width || image->variants[index]->height != height)
+			continue;
+		if (image->variants[index]->stale) {
+			memset(&drawn, 0, sizeof(drawn));
+			images_svg_paint(&page->text, image->svg_css, box->style, &paint);
+			if (page_svg_render(element, &drawn, width, height, &paint) == 0) {
+				img_bitmap_release(&image->variants[index]->bitmap);
+				image->variants[index]->bitmap = drawn;
+				image->variants[index]->stale = 0;
+			}
+		}
+		return &image->variants[index]->bitmap;
 	}
-	if (image->variant_count >= IMAGES_VARIANTS)
+	if (image->variant_count >= IMAGES_VARIANTS) {
+		if (image->inline_svg)
+			images_svg_base_draw(page, image, box);
 		return base;
+	}
 
 	/* A new drawing; the bitmap keeps its natural size's description. */
 	memset(&drawn, 0, sizeof(drawn));
@@ -2091,19 +2181,26 @@ page_image_variant(
 		error = page_svg_render(element, &drawn, width, height, &paint);
 	} else
 		error = page_svg_decode(page, image->markup, image->markup_length, &drawn, width, height);
-	if (error != 0)
+	if (error != 0 || (made = malloc(sizeof(*made))) == NULL) {
+		if (error == 0)
+			img_bitmap_release(&drawn);
+		if (image->inline_svg)
+			images_svg_base_draw(page, image, box);
 		return base;
-	made = malloc(sizeof(*made));
+	}
 	grown = realloc(image->variants, (image->variant_count + 1U) * sizeof(*grown));
-	if (made == NULL || grown == NULL) {
+	if (grown == NULL) {
 		free(made);
 		img_bitmap_release(&drawn);
+		if (image->inline_svg)
+			images_svg_base_draw(page, image, box);
 		return base;
 	}
 
 	/* Each drawing stays where it is (display lists point at it) while the table of them grows. */
 	made->width = width;
 	made->height = height;
+	made->stale = 0;
 	made->bitmap = drawn;
 	image->variants = grown;
 	image->variants[image->variant_count++] = made;
@@ -2532,7 +2629,7 @@ images_svg(
 		image->markup_generation = document->svg_markup_generation;
 		image->style_digest = digest;
 		image->reference_generation = generation;
-		error = page_svg_render(element, &drawn, 0, 0, &paint);
+		error = page_svg_measure(element, &paint, &drawn);
 		if (error != 0) {
 			image->failed = 1;
 			return NULL;
@@ -2541,17 +2638,13 @@ images_svg(
 		image->bitmap = drawn;
 		image->failed = 0;
 
-		/* The drawings at the sizes it was laid out at, each again in its place. */
-		for (index = 0; index < image->variant_count; index++) {
-			if (page_svg_render(element, &drawn, image->variants[index]->width, image->variants[index]->height, &paint) != 0)
-				continue;
-			img_bitmap_release(&image->variants[index]->bitmap);
-			image->variants[index]->bitmap = drawn;
-		}
+		/* The drawings at the sizes it was laid out at are each drawn again where one is asked for. */
+		for (index = 0; index < image->variant_count; index++)
+			image->variants[index]->stale = 1;
 		return &image->bitmap;
 	}
 
-	/* A new entry, drawn now. */
+	/* A new entry, with its size only. */
 	image = calloc(1, sizeof(*image));
 	if (image == NULL)
 		return NULL;
@@ -2569,7 +2662,7 @@ images_svg(
 	image->inline_svg = 1;
 	image->svg_css = css;
 	image->epoch = page->images_epoch;
-	error = page_svg_render(element, &image->bitmap, 0, 0, &paint);
+	error = page_svg_measure(element, &paint, &image->bitmap);
 	if (error != 0)
 		image->failed = 1;
 
