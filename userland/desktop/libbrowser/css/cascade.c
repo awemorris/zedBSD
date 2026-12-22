@@ -16811,6 +16811,84 @@ cascade_length_mix(
 }
 
 /*
+ * Mixes two basic shapes of the same kind and reference box at a share into a shape the engine keeps: each length of
+ * circle(), ellipse(), inset() or polygon() (of as many vertices) mixed, the center from the start sides, a corner that is
+ * not rounded zero.  NULL, for the nearer keyframe's, for a pair that does not mix (a radius keyword among them).
+ */
+static const struct css_shape *
+cascade_animation_shape(
+	struct css_engine *engine,
+	const struct css_shape *a,
+	const struct css_shape *b,
+	float share)
+{
+	struct css_shape shape;
+	struct css_length (*points)[2];
+	struct css_length zero;
+	struct css_length center[2];
+	unsigned index;
+	int ok;
+	int axis;
+	int side;
+
+	if (a == NULL || b == NULL || a->kind != b->kind || a->box != b->box)
+		return NULL;
+	/* The first shape's bytes (its padding zero too, for the comparison of kept copies), its lengths then mixed. */
+	memcpy(&shape, a, sizeof(shape));
+	ok = 1;
+	zero = cascade_zero_length();
+	switch (a->kind) {
+	case CSS_SHAPE_CIRCLE:
+	case CSS_SHAPE_ELLIPSE:
+		for (axis = 0; axis < (a->kind == CSS_SHAPE_CIRCLE ? 1 : 2) && ok; axis++)
+			ok = a->radius_keyword[axis] == 0 && b->radius_keyword[axis] == 0 &&
+			    cascade_length_mix(&a->radius[axis], &b->radius[axis], share, 1, &shape.radius[axis]);
+		for (axis = 0; axis < 2 && ok; axis++) {
+			/* An offset from the end side is 100% less it. */
+			for (side = 0; side < 2; side++) {
+				center[side] = (side == 0 ? a : b)->at[axis];
+				if (!(side == 0 ? a : b)->at_end[axis] || (center[side].unit != CSS_UNIT_PX && center[side].unit != CSS_UNIT_PERCENT))
+					continue;
+				center[side].offset = center[side].unit == CSS_UNIT_PX ? -center[side].value : -center[side].offset;
+				center[side].value = center[side].unit == CSS_UNIT_PX ? 100.0f : 100.0f - center[side].value;
+				center[side].unit = CSS_UNIT_PERCENT;
+			}
+			ok = cascade_length_mix(&center[0], &center[1], share, 0, &shape.at[axis]);
+			shape.at_end[axis] = 0;
+		}
+		break;
+	case CSS_SHAPE_INSET:
+		shape.rounded = a->rounded || b->rounded;
+		for (side = 0; side < 4 && ok; side++) {
+			ok = cascade_length_mix(&a->inset[side], &b->inset[side], share, 0, &shape.inset[side]);
+			for (axis = 0; axis < 2 && ok && shape.rounded; axis++)
+				ok = cascade_length_mix(a->rounded ? &a->round[side][axis] : &zero, b->rounded ? &b->round[side][axis] : &zero,
+				    share, 1, &shape.round[side][axis]);
+		}
+		break;
+	case CSS_SHAPE_POLYGON:
+		if (a->point_count == 0 || a->point_count != b->point_count)
+			return NULL;
+		points = calloc(a->point_count, sizeof(*points));
+		if (points == NULL)
+			return NULL;
+		for (index = 0; index < a->point_count && ok; index++) {
+			for (axis = 0; axis < 2 && ok; axis++)
+				ok = cascade_length_mix(&a->points[index][axis], &b->points[index][axis], share, 0, &points[index][axis]);
+		}
+		shape.points = ok ? cascade_keep(engine, points, a->point_count * sizeof(*points)) : NULL;
+		free(points);
+		ok = shape.points != NULL;
+		break;
+	default:
+		return NULL;
+	}
+	if (!ok)
+		return NULL;
+	return cascade_keep(engine, &shape, sizeof(shape));
+}
+
+/*
  * Mixes the value of a group of cascade_animation_others in two styles (the style's own with a keyframe's declarations applied) at a
  * share into a style.  Returns 0, changing nothing, for a value that does not mix (the caller takes the nearer keyframe's).
  */
@@ -17278,6 +17356,7 @@ cascade_animation_others(
 	const struct css_keyframe *from_frame;
 	const struct css_keyframe *to_frame;
 	const struct css_keyframe *chosen;
+	const struct css_shape *shape;
 	float from_offset;
 	float to_offset;
 	float share;
@@ -17346,6 +17425,18 @@ cascade_animation_others(
 				if (cascade_animation_composite(animation, to_frame) != 0)
 					cascade_animation_compose(group, style, &work[1]);
 			}
+			/* A basic shape of clip-path or shape-outside mixes into one the engine keeps. */
+			if (group == CSS_PROP_CLIP_PATH && work[0].clip_url == NULL && work[1].clip_url == NULL &&
+			    (shape = cascade_animation_shape(engine, work[0].clip_shape, work[1].clip_shape, share)) != NULL) {
+				style->clip_shape = shape;
+				style->clip_url = NULL;
+				continue;
+			}
+			if (group == CSS_PROP_SHAPE_OUTSIDE && (shape = cascade_animation_shape(engine, work[0].shape_outside, work[1].shape_outside, share)) != NULL) {
+				style->shape_outside = shape;
+				continue;
+			}
+
 			/* Mixing may add a list of shadows to the shared table of values, so it is done under the engine's lock. */
 			cascade_lock_enter(engine);
 			mixed = cascade_animation_mix(engine->intern, group, &work[0], &work[1], share, style);
