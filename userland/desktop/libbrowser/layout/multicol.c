@@ -48,6 +48,8 @@ struct multicol_leaf {
 	/* A leaf that was cut between columns: its pieces (from piece_first, piece_count of them) in the pieces' list. */
 	size_t piece_first;
 	size_t piece_count;
+	/* How far down the columns reached before the cut put this leaf (taken back when a break moves above it). */
+	layout_unit deepest_before;
 };
 
 /* One part of a leaf cut between columns: its column and where it is in the columns, and its height. */
@@ -76,7 +78,8 @@ static int multicol_in_flow(const struct layout_box *box);
 static layout_unit multicol_outer(const struct layout_box *box);
 static int multicol_collect_child(struct layout_box *child, layout_unit origin, int segment, struct wb_vector *leaves, int depth);
 static int multicol_collect(struct layout_box *box, layout_unit origin, int segment, struct wb_vector *leaves, int depth);
-static int multicol_pack(struct multicol_leaf *leaves, size_t count, size_t first_index, layout_unit limit, layout_unit start_gap, struct wb_vector *pieces, int *columns, layout_unit *extent);
+static size_t multicol_line_break(const struct multicol_leaf *leaves, size_t count, size_t column_first, size_t at, int *broken);
+static int multicol_pack(struct multicol_leaf *leaves, size_t count, size_t first_index, layout_unit limit, layout_unit start_gap, struct wb_vector *pieces, int *columns, layout_unit *extent, int *broken);
 static layout_unit multicol_limit(struct multicol_leaf *leaves, size_t count, layout_unit start_gap, int wanted, layout_unit definite, int balance);
 static void multicol_apply(struct layout_tree *tree, struct layout_box *box, const struct multicol_leaf *leaves, const struct multicol_piece *pieces, size_t count, size_t *next, layout_unit parent_dx, layout_unit parent_dy, layout_unit origin, int container, int depth);
 static void multicol_cut_block(struct layout_tree *tree, struct layout_box *box, const struct multicol_leaf *leaf, const struct multicol_piece *pieces, layout_unit parent_dx, layout_unit parent_dy);
@@ -301,15 +304,72 @@ multicol_collect(
 }
 
 /*
+ * Moves a break between two lines of a block to where orphans and widows
+ * want it: at least orphans lines of the block before it in the column and
+ * at least widows lines after it.  at is the leaf that does not fit and
+ * column_first the first leaf of the column.  With too few lines before the
+ * break, the whole block goes to the next column, unless it starts the
+ * column (orphans are then not kept and *broken is set); with too few after
+ * it, the break moves up as far as orphans let it.  Returns the leaf the
+ * next column starts with.
+ */
+static size_t
+multicol_line_break(
+	const struct multicol_leaf *leaves,
+	size_t count,
+	size_t column_first,
+	size_t at,
+	int *broken)
+{
+	const struct layout_box *box;
+	size_t start;
+	size_t end;
+	size_t from;
+	size_t orphans;
+	size_t widows;
+	size_t wanted;
+
+	box = leaves[at].box;
+	if (at == 0 || leaves[at].line == NULL || leaves[at - 1U].line == NULL || leaves[at - 1U].box != box)
+		return at;
+	start = at - 1U;
+	while (start > 0 && leaves[start - 1U].line != NULL && leaves[start - 1U].box == box)
+		start--;
+	end = at + 1U;
+	while (end < count && leaves[end].line != NULL && leaves[end].box == box)
+		end++;
+	from = start > column_first ? start : column_first;
+	orphans = box->style->orphans > 1 ? (size_t)box->style->orphans : 1U;
+	widows = box->style->widows > 1 ? (size_t)box->style->widows : 1U;
+	if (at - from < orphans) {
+		if (start > column_first)
+			return start;
+		if (broken != NULL)
+			*broken = 1;
+		return at;
+	}
+	if (end - at < widows) {
+		wanted = from + orphans;
+		if (widows < end && end - widows > wanted)
+			wanted = end - widows;
+		if (wanted < at)
+			return wanted;
+	}
+	return at;
+}
+
+/*
  * Puts leaves into columns of a height, the way the content flows: a leaf
  * that does not fit below the one before it starts the next column (unless
  * it is the first in its column), and a forced break starts one too.  A
- * leaf that is empty (splittable) is cut where the column ends instead.
- * With pieces set the leaves get their column and their place in it (from
- * the top of the columns), and the parts of a cut leaf are added to pieces
- * (first_index is the index of the first leaf in the whole list); the
- * number of columns used and how far down the lowest leaf reaches are
- * returned.  Returns 0, or an errno value.
+ * break between two lines of a block keeps the block's orphans and widows
+ * where it can.  A leaf that is empty (splittable) is cut where the column
+ * ends instead.  With pieces set the leaves get their column and their
+ * place in it (from the top of the columns), and the parts of a cut leaf
+ * are added to pieces (first_index is the index of the first leaf in the
+ * whole list); the number of columns used and how far down the lowest leaf
+ * reaches are returned, and *broken (when given) is set when a block's
+ * orphans could not be kept.  Returns 0, or an errno value.
  */
 static int
 multicol_pack(
@@ -320,7 +380,8 @@ multicol_pack(
 	layout_unit start_gap,
 	struct wb_vector *pieces,
 	int *columns,
-	layout_unit *extent)
+	layout_unit *extent,
+	int *broken)
 {
 	struct multicol_piece piece;
 	layout_unit bottom;
@@ -330,6 +391,8 @@ multicol_pack(
 	layout_unit room;
 	layout_unit part;
 	size_t index;
+	size_t column_first;
+	size_t at;
 	int column;
 	int first;
 	int forced;
@@ -339,13 +402,18 @@ multicol_pack(
 	bottom = 0;
 	deepest = 0;
 	first = 1;
+	column_first = 0;
+	if (broken != NULL)
+		*broken = 0;
 	(void)first_index;
 	for (index = 0; index < count; index++) {
 		height = leaves[index].bottom - leaves[index].top;
+		leaves[index].deepest_before = deepest;
 		forced = index > 0 && (leaves[index].forced_before || leaves[index - 1U].forced_after);
 		if (forced && !first) {
 			column++;
 			first = 1;
+			column_first = index;
 		}
 		if (first)
 			top = index == 0 ? start_gap : (forced ? leaves[index].gap : 0);
@@ -365,6 +433,7 @@ multicol_pack(
 				if (top + part > deepest)
 					deepest = top + part;
 				column += 1 + (int)((room - 1) / limit);
+				column_first = index;
 				bottom = room - ((room - 1) / limit) * limit;
 				if (room > limit && limit > deepest)
 					deepest = limit;
@@ -396,6 +465,7 @@ multicol_pack(
 					break;
 				}
 				column++;
+				column_first = index;
 				top = 0;
 				first = 1;
 			}
@@ -408,8 +478,16 @@ multicol_pack(
 			continue;
 		}
 		if (!first && top + height > limit) {
+			/* The lines from where the break moved up to go to the next column again. */
+			at = multicol_line_break(leaves, count, column_first, index, broken);
+			if (at < index) {
+				index = at;
+				deepest = leaves[index].deepest_before;
+				height = leaves[index].bottom - leaves[index].top;
+			}
 			column++;
 			first = 1;
+			column_first = index;
 			top = 0;
 		}
 		bottom = top + height;
@@ -447,21 +525,24 @@ multicol_limit(
 	layout_unit middle;
 	layout_unit extent;
 	int columns;
+	int broken;
 
 	if (!balance)
 		return definite >= 0 ? definite : MULTICOL_UNLIMITED;
-	multicol_pack(leaves, count, 0, MULTICOL_UNLIMITED, start_gap, NULL, &columns, &extent);
+	multicol_pack(leaves, count, 0, MULTICOL_UNLIMITED, start_gap, NULL, &columns, &extent, NULL);
 	high = extent;
 	if (definite >= 0 && high > definite)
 		high = definite;
-	multicol_pack(leaves, count, 0, high, start_gap, NULL, &columns, &extent);
+	multicol_pack(leaves, count, 0, high, start_gap, NULL, &columns, &extent, NULL);
 	if (columns > wanted)
 		return high;
 	low = 0;
 	while (low < high) {
 		middle = low + (high - low) / 2;
-		multicol_pack(leaves, count, 0, middle, start_gap, NULL, &columns, &extent);
-		if (columns <= wanted)
+
+		/* A height that leaves a block fewer lines than its orphans at the top of a column is too low. */
+		multicol_pack(leaves, count, 0, middle, start_gap, NULL, &columns, &extent, &broken);
+		if (columns <= wanted && !broken)
 			high = middle;
 		else
 			low = middle + 1;
@@ -800,7 +881,7 @@ layout_multicol_cut(
 		balance = box->style->multicol_fill != 1 || index + 1U < segments.count;
 		limit = multicol_limit(list + made->first, made->count, start_gap, columns,
 		    index + 1U == segments.count && definite >= 0 ? definite - cursor : -1, balance);
-		error = multicol_pack(list + made->first, made->count, made->first, limit, start_gap, &pieces, &used, &made->height);
+		error = multicol_pack(list + made->first, made->count, made->first, limit, start_gap, &pieces, &used, &made->height, NULL);
 		if (error != 0)
 			goto done;
 		for (at = 0; at < made->count; at++) {
