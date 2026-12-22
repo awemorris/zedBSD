@@ -383,6 +383,8 @@ struct page {
 	/* The locations and CORS modes (struct images_deferred, images.c) of the http, https and object URL images a work lent to the style thread met new, fetched by the page's thread when the work came back. */
 	struct wb_vector images_deferred;
 	struct net_loader *loader;
+	/* The request for the icon the page's document names (NULL: none on its way). */
+	struct net_request *icon_request;
 	/* The embedder's threads for the iframes (NULL: they run on the page's thread), with their context. */
 	const struct page_frame_calls *frame_calls;
 	void *frame_calls_context;
@@ -719,6 +721,7 @@ const struct page_prefetched *page_prefetched_find(const struct page *page, cons
 /* Style sheets (sheets.c). */
 void page_sheets_init(struct page *page);
 int page_sheets_add(struct page *page);
+int page_word_in(const struct vm_string *list, const char *word);
 /* The host's callbacks for the links of a frame's document, and what the frame's load does with them. */
 int page_sheets_link(void *context, struct css_engine *engine, struct dom_element *element, const char *base, struct bind_sheet_waits *waits);
 uint32_t page_sheets_frame_generation(void *context);
@@ -842,6 +845,8 @@ int page_document_base(struct page *page, const char **base);
 int page_resolve_href(struct page *page, const char *href, struct wb_buffer *out);
 int page_resolve_href_url(struct page *page, const char *href, struct wb_buffer *out);
 int page_url_blank(const char *text);
+int page_icon_start(struct page *page);
+void page_icon_cancel(struct page *page);
 int page_may_open(const char *base, const char *href);
 int page_data_target(const char *base, const char *href);
 int page_resolve_document(const char *base, const char *href, struct wb_buffer *out);
@@ -1093,6 +1098,8 @@ int page_window_fetch_now(struct page *page, struct bind_window *window, const c
 int page_fetch_response_now(struct page *page, const char *location, int kind, struct net_response *response);
 /* The same with a method, headers and body (send; NULL is a plain GET), for a synchronous XMLHttpRequest. */
 int page_send_response_now(struct page *page, const char *location, int kind, const struct net_send *send, struct net_response *response);
+/* A CORS classic script (its element's crossorigin attribute asked for it) fetched and waited for from a web URL, its response judged against the origin of window: the bytes, the URL they came from, the Content-Type and the status. */
+int page_script_fetch_cors_now(struct page *page, struct bind_window *window, const struct dom_element *element, int cors, const char *location, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, int *status);
 /* Declared MIME essence selects a supported native document kind; failures preserve content. */
 int page_document_content(const char *mime, size_t length, enum dom_document_content *content);
 

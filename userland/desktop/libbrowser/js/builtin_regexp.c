@@ -52,6 +52,7 @@ struct regexp_state {
 	struct vm_string *source;
 	struct vm_string *flags;
 	struct js_regexp_program *program;
+	unsigned flag_bits;
 };
 
 /*
@@ -95,9 +96,10 @@ static int regexp_get_sticky(struct vm_realm *realm, vm_value this_value, const 
 static int regexp_get_flag(struct vm_realm *realm, vm_value this_value, unsigned index, vm_value *result);
 static struct regexp_state *regexp_state_of(vm_value value);
 static int regexp_pattern_flags(struct vm_realm *realm, vm_value *pattern, vm_value *flags, int is_regexp);
-static int regexp_make(struct vm_realm *realm, vm_value new_target, vm_value pattern, vm_value flags, vm_value *result);
+static int regexp_make(struct vm_realm *realm, vm_value new_target, vm_value pattern, vm_value flags, int checked, vm_value *result);
 static int regexp_literal(struct vm_realm *realm, vm_value pattern, vm_value flags, vm_value *compiled, vm_value *result);
-static int regexp_initialize(struct vm_realm *realm, struct vm_object *object, vm_value pattern, vm_value flags);
+static int regexp_initialize(struct vm_realm *realm, struct vm_object *object, vm_value pattern, vm_value flags, int checked);
+static int regexp_program(struct regexp_state *state, const struct js_regexp_program **program);
 static struct regexp_state *regexp_cache_find(struct vm_realm *realm, vm_value pattern, vm_value flags);
 static int regexp_builtin_exec(struct vm_realm *realm, vm_value regexp, struct vm_string *string, vm_value *result);
 static int regexp_result(struct vm_realm *realm, const struct js_regexp_program *program, struct vm_string *string, const size_t *captures, vm_value *result);
@@ -296,7 +298,7 @@ js_regexp_create(
 
 	/* With the realm's RegExp as new.target. */
 	constructor = vm_value_cell(realm->intrinsics[VM_INTRINSIC_REGEXP]);
-	error = regexp_make(realm, constructor, pattern, flags, result);
+	error = regexp_make(realm, constructor, pattern, flags, 0, result);
 	if (error != 0)
 		return error;
 
@@ -927,7 +929,9 @@ regexp_replace_fast(
 
 	/* The matches, all found before any replacement runs. */
 	state = regexp_state_of(regexp);
-	program = state->program;
+	error = regexp_program(state, &program);
+	if (error != 0)
+		return error;
 	error = regexp_replace_matches(realm, (struct vm_object *)vm_value_as_cell(regexp), program, string, last_index, &spans,
 	    &count);
 	if (error != 0)
@@ -1217,7 +1221,9 @@ regexp_match_fast(
 	int error;
 
 	/* Without g: the one match's result array. */
-	program = regexp_state_of(regexp)->program;
+	error = regexp_program(regexp_state_of(regexp), &program);
+	if (error != 0)
+		return error;
 	if ((js_regexp_flags(program) & JS_REGEXP_GLOBAL) == 0) {
 		error = regexp_captures_get(program, local, &captures);
 		if (error != 0)
@@ -1274,7 +1280,9 @@ regexp_search_fast(
 	int error;
 
 	/* The match from 0. */
-	program = regexp_state_of(regexp)->program;
+	error = regexp_program(regexp_state_of(regexp), &program);
+	if (error != 0)
+		return error;
 	object = (struct vm_object *)vm_value_as_cell(regexp);
 	error = regexp_captures_get(program, local, &captures);
 	if (error != 0)
@@ -1374,7 +1382,9 @@ regexp_split_fast(
 	int error;
 
 	*generic = 0;
-	program = regexp_state_of(regexp)->program;
+	error = regexp_program(regexp_state_of(regexp), &program);
+	if (error != 0)
+		return error;
 	flags = js_regexp_flags(program);
 	sticky = (flags & JS_REGEXP_STICKY) != 0;
 	unicode = (flags & (JS_REGEXP_UNICODE | JS_REGEXP_UNICODE_SETS)) != 0;
@@ -1981,7 +1991,7 @@ regexp_call(
 	/* A new regular expression. */
 	error = regexp_pattern_flags(realm, &pattern, &flags, is_regexp);
 	if (error == 0)
-		error = regexp_make(realm, callee, pattern, flags, result);
+		error = regexp_make(realm, callee, pattern, flags, 0, result);
 	if (error != 0)
 		return error;
 
@@ -2013,7 +2023,7 @@ regexp_construct(
 	if (error == 0)
 		error = regexp_pattern_flags(realm, &pattern, &flags, is_regexp);
 	if (error == 0)
-		error = regexp_make(realm, new_target, pattern, flags, result);
+		error = regexp_make(realm, new_target, pattern, flags, 0, result);
 	if (error != 0)
 		return error;
 
@@ -2061,6 +2071,7 @@ regexp_test(
 	unsigned count,
 	vm_value *result)
 {
+	const struct js_regexp_program *program;
 	struct regexp_state *state;
 	struct vm_string *string;
 	size_t local[REGEXP_LOCAL_SPANS];
@@ -2086,10 +2097,13 @@ regexp_test(
 	/* Where exec and lastIndex are the built-in ones, the matcher answers without the result array. */
 	if (regexp_exec_plain(realm, this_value, &last_index_slot)) {
 		state = regexp_state_of(this_value);
-		error = regexp_captures_get(state->program, local, &captures);
+		error = regexp_program(state, &program);
 		if (error != 0)
 			return error;
-		error = regexp_match_once(realm, (struct vm_object *)vm_value_as_cell(this_value), state->program, string,
+		error = regexp_captures_get(program, local, &captures);
+		if (error != 0)
+			return error;
+		error = regexp_match_once(realm, (struct vm_object *)vm_value_as_cell(this_value), program, string,
 		    last_index_slot, captures, &matched);
 		if (captures != local)
 			free(captures);
@@ -2199,7 +2213,7 @@ regexp_compile_method(
 	}
 
 	/* The object remade. */
-	error = regexp_initialize(realm, (struct vm_object *)vm_value_as_cell(this_value), pattern, flags);
+	error = regexp_initialize(realm, (struct vm_object *)vm_value_as_cell(this_value), pattern, flags, 0);
 	if (error != 0)
 		return error;
 
@@ -2505,7 +2519,7 @@ regexp_get_flag(
 	}
 
 	/* Succeeded: whether the flag is on. */
-	flags = js_regexp_flags(state->program);
+	flags = state->flag_bits;
 	*result = vm_value_boolean((flags & flag->flag) != 0);
 	return 0;
 }
@@ -2580,7 +2594,9 @@ regexp_pattern_flags(
 
 /*
  * Makes a regular expression with new.target's prototype: the pattern
- * compiled with the flags, lastIndex 0.
+ * compiled with the flags, lastIndex 0.  A checked pattern has been parsed
+ * already (a literal's, by the parser), so its program is made when a match
+ * first needs it.
  */
 static int
 regexp_make(
@@ -2588,6 +2604,7 @@ regexp_make(
 	vm_value new_target,
 	vm_value pattern,
 	vm_value flags,
+	int checked,
 	vm_value *result)
 {
 	struct vm_object *prototype;
@@ -2610,7 +2627,7 @@ regexp_make(
 		return error;
 
 	/* The pattern compiled. */
-	error = regexp_initialize(realm, object, pattern, flags);
+	error = regexp_initialize(realm, object, pattern, flags, checked);
 	if (error != 0)
 		return error;
 
@@ -2655,7 +2672,7 @@ regexp_literal(
 	/* None: the object made as new RegExp(pattern, flags) makes it, and its state is the one kept. */
 	if (state == NULL) {
 		constructor = vm_value_cell(realm->intrinsics[VM_INTRINSIC_REGEXP]);
-		error = regexp_make(realm, constructor, pattern, flags, result);
+		error = regexp_make(realm, constructor, pattern, flags, 1, result);
 		if (error != 0)
 			return error;
 		object = (struct vm_object *)vm_value_as_cell(*result);
@@ -2685,14 +2702,16 @@ regexp_literal(
  * state and sets its lastIndex to 0; a bad pattern or bad flags are a
  * SyntaxError.  A state never changes once it is made, so the realm keeps
  * the states compiled lately, and a string pattern and flags found there
- * share that state instead.
+ * share that state instead.  A checked pattern (one already parsed without
+ * error) is not compiled here; regexp_program makes its program later.
  */
 static int
 regexp_initialize(
 	struct vm_realm *realm,
 	struct vm_object *object,
 	vm_value pattern,
-	vm_value flags)
+	vm_value flags,
+	int checked)
 {
 	struct js_regexp_program *program;
 	struct regexp_state *state;
@@ -2756,12 +2775,17 @@ regexp_initialize(
 		return error;
 	}
 
-	/* The pattern compiled. */
-	wb_units_init(&pattern_units);
-	error = vm_string_append_units(source, &pattern_units);
-	if (error == 0)
-		error = js_regexp_compile(pattern_units.data, pattern_units.length, flag_bits, &program, &message);
-	wb_units_release(&pattern_units);
+	/* The pattern compiled (a checked one waits for its first match). */
+	program = NULL;
+	message = NULL;
+	error = 0;
+	if (!checked) {
+		wb_units_init(&pattern_units);
+		error = vm_string_append_units(source, &pattern_units);
+		if (error == 0)
+			error = js_regexp_compile(pattern_units.data, pattern_units.length, flag_bits, &program, &message);
+		wb_units_release(&pattern_units);
+	}
 	if (error == ENOMEM)
 		return error;
 	if (error != 0) {
@@ -2789,6 +2813,7 @@ regexp_initialize(
 	state->source = source;
 	state->flags = flags_string;
 	state->program = program;
+	state->flag_bits = flag_bits;
 	object->internal = vm_value_cell(state);
 	vm_heap_barrier(realm->heap, &object->cell, &state->cell);
 
@@ -2805,6 +2830,40 @@ regexp_initialize(
 		return error;
 
 	/* Succeeded: the object holds the compiled pattern. */
+	return 0;
+}
+
+/*
+ * Gives a state's program, made now from its source and flags when the
+ * state was made without one (a checked pattern); the pattern parsed
+ * without error then, so only running out of memory can fail here.
+ */
+static int
+regexp_program(
+	struct regexp_state *state,
+	const struct js_regexp_program **program)
+{
+	struct js_regexp_program *made;
+	struct wb_units units;
+	const char *message;
+	int error;
+
+	/* Made already. */
+	if (state->program != NULL) {
+		*program = state->program;
+		return 0;
+	}
+
+	/* Compiled from the source. */
+	wb_units_init(&units);
+	error = vm_string_append_units(state->source, &units);
+	if (error == 0)
+		error = js_regexp_compile(units.data, units.length, state->flag_bits, &made, &message);
+	wb_units_release(&units);
+	if (error != 0)
+		return ENOMEM;
+	state->program = made;
+	*program = made;
 	return 0;
 }
 
@@ -2875,6 +2934,7 @@ regexp_builtin_exec(
 	struct vm_string *string,
 	vm_value *result)
 {
+	const struct js_regexp_program *program;
 	struct regexp_state *state;
 	struct js_regexp_input input;
 	size_t *captures;
@@ -2892,7 +2952,7 @@ regexp_builtin_exec(
 		error = regexp_to_length(realm, value, &last_index);
 	if (error != 0)
 		return error;
-	flags = js_regexp_flags(state->program);
+	flags = state->flag_bits;
 	moves = 0;
 	if ((flags & (JS_REGEXP_GLOBAL | JS_REGEXP_STICKY)) != 0)
 		moves = 1;
@@ -2913,13 +2973,16 @@ regexp_builtin_exec(
 	}
 
 	/* The match. */
-	captures = malloc((size_t)js_regexp_capture_count(state->program) * 2U * sizeof(*captures));
+	error = regexp_program(state, &program);
+	if (error != 0)
+		return error;
+	captures = malloc((size_t)js_regexp_capture_count(program) * 2U * sizeof(*captures));
 	if (captures == NULL)
 		return ENOMEM;
 	regexp_input(string, &input);
 	input.poll = regexp_poll;
 	input.poll_context = realm->heap;
-	error = js_regexp_match(state->program, &input, (size_t)last_index, captures, &matched);
+	error = js_regexp_match(program, &input, (size_t)last_index, captures, &matched);
 	if (error == E2BIG) {
 		free(captures);
 		error = vm_throw_range_error(realm, "Maximum call stack size exceeded in a regular expression");
@@ -2951,7 +3014,7 @@ regexp_builtin_exec(
 	if (moves)
 		error = regexp_set_key(realm, regexp, VM_COMMON_KEY_LAST_INDEX, vm_value_number((double)captures[1]));
 	if (error == 0)
-		error = regexp_result(realm, state->program, string, captures, result);
+		error = regexp_result(realm, program, string, captures, result);
 	free(captures);
 	if (error != 0)
 		return error;
@@ -3185,7 +3248,7 @@ regexp_flags_text(
 	plain = regexp_flags_plain(realm, regexp);
 	if (plain) {
 		state = regexp_state_of(regexp);
-		*flags = js_regexp_flags(state->program) & (JS_REGEXP_GLOBAL | JS_REGEXP_UNICODE | JS_REGEXP_UNICODE_SETS | JS_REGEXP_STICKY);
+		*flags = state->flag_bits & (JS_REGEXP_GLOBAL | JS_REGEXP_UNICODE | JS_REGEXP_UNICODE_SETS | JS_REGEXP_STICKY);
 		return 0;
 	}
 

@@ -7,7 +7,9 @@
 #
 # Builds stage S0h: cc, c89, cpp, as and ld as host programs with the
 # host compiler in strict C89, without sanitizers, as cross tools for
-# zedBSD.
+# zedBSD.  Every source is compiled from the compiler's directory with its
+# relative path, so __FILE__, and with it the tools, do not depend on where
+# the tree is.
 #
 # usage: sh build-host-tools.sh OUTDIR
 #
@@ -34,19 +36,22 @@ compiler=gcc
 if ! command -v gcc > /dev/null 2>&1; then
 	compiler=cc
 fi
-flags="-std=c89 -pedantic -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -O1 -I $cc_dir"
+flags="-std=c89 -pedantic -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -O1 -I ."
 
 # The files that hold a main; every other program source goes into the library.
 mains="driver/ccd_main.c driver/ccd_c89.c driver/ccd_c99.c driver/ccd_c11.c driver/ccd_c17.c driver/ccd_c23.c cpp/pp_main.c as/as_main.c ld/ld_main.c"
 
 mkdir -p "$outdir/obj"
 
+# Works in the compiler's directory; OUTDIR is already absolute.
+cd "$cc_dir" || exit 1
+
 # Compiles every program source of the tools (the manifest's .c files
 # outside tests/) one at a time, in the manifest's order.
 library_objects=
 for source in $(grep '\.c$' "$script_dir/manifest.txt" | grep -v '^tests/'); do
 	object=$outdir/obj/$(echo "$source" | tr / _ | sed 's/\.c$/.o/')
-	if ! $compiler $flags -c "$cc_dir/$source" -o "$object"; then
+	if ! $compiler $flags -c "$source" -o "$object"; then
 		echo "build-host-tools: FAIL (compile of $source)"
 		exit 1
 	fi

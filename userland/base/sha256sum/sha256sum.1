@@ -1,0 +1,32 @@
+.TH SHA256SUM 1
+.SH NAME
+sha256sum \- write or check SHA\-256 digests of files
+.SH SYNOPSIS
+\fBsha256sum\fR [\fB\-c\fR] [\fIfile\fR...]
+.SH DESCRIPTION
+For each \fIfile\fR, or standard input if none is given or the name is \fB\-\fR, write the SHA\-256 digest in hexadecimal, two spaces and the name. When the name holds a newline or a backslash, a backslash is put before the digest and the name is escaped: a newline is written as \fB\\n\fR and a backslash as \fB\\\\\fR.
+.PP
+\fBsha256sum\fR is \fBcksum \-a sha256\fR started by another name; see \fBcksum\fR(1).
+.SH OPTIONS
+.TP
+\fB\-c\fR
+Check. Each \fIfile\fR (standard input if none is given or the name is \fB\-\fR) is a list of lines in the form this program writes: a digest of 64 hexadecimal digits, in either case, a space, a space or an asterisk, and a name, with a backslash before the digest when the name is escaped. Blank lines and lines that begin with a number sign are skipped. The file each proper line names is hashed again and one line is written for it, the name and \fB: OK\fR if the digest is the same or \fB: FAILED\fR if it is not, or \fB: FAILED open or read\fR if the file could not be read. A line that is not in the form is counted, skipped, and told of at the end.
+.SH EXIT STATUS
+0 on success. Nonzero if a file could not be read, or, with \fB\-c\fR, if a list could not be opened or held no proper line, if a digest did not match, or if a listed file could not be read. A line of a list that is not in the form does not by itself make the status nonzero.
+.SH EXAMPLES
+Write the digests of two files and check them later:
+.RS
+.EX
+sha256sum disk.img boot.img > sums
+sha256sum \-c sums
+.EE
+.RE
+.PP
+Check one digest:
+.RS
+.EX
+echo '\fIhash\fR  disk.img' | sha256sum \-c \-
+.EE
+.RE
+.SH SEE ALSO
+.BR cksum (1)

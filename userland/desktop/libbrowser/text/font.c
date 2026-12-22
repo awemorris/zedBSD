@@ -244,6 +244,7 @@ text_system_open_with(
 	/* Starts with no faces and an empty cache, under a number of its own. */
 	memset(system, 0, sizeof(*system));
 	system->generation = font_generation_next();
+	system->select_serial = font_generation_next();
 
 	/* The sans font must open. */
 	error = font_open_face(&system->faces[TEXT_FACE_SANS], paths->sans);
@@ -516,6 +517,7 @@ text_declare_face(
 	composite->last = system->family_count;
 	composite->live++;
 	system->family_count++;
+	system->select_serial = font_generation_next();
 
 	/* Succeeded: the face is declared (text_faces_declared forgets the glyphs it may change). */
 	return 0;
@@ -638,6 +640,7 @@ font_open_member(
 	member->state = TEXT_DECLARED_LOADED;
 	member->face = index;
 	system->web_count++;
+	system->select_serial = font_generation_next();
 	return 0;
 }
 
@@ -666,6 +669,7 @@ text_fail_face(
 		system->wanted--;
 	system->composites[member->composite].live--;
 	member->state = TEXT_DECLARED_FAILED;
+	system->select_serial = font_generation_next();
 
 	/* A glyph cached while the member was awaited came from another face, and the font may now be drawn from the next composite. */
 	if (system->chain_count > 0)

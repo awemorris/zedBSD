@@ -866,6 +866,9 @@ typedef int (*vm_lazy_compile)(struct vm_realm *realm, struct vm_code *stub);
  */
 typedef int (*vm_compile_strings)(struct vm_realm *realm, const struct vm_string *source);
 
+/* Reads the host's current time for Date, in milliseconds since 1970. */
+typedef double (*vm_host_clock)(struct vm_realm *realm);
+
 /*
  * Makes the new object of a regular expression literal from its pattern and flags (the RegExp built-ins install it).
  * *compiled is what the literal's last evaluation left there (VM_VALUE_EMPTY the first time): a compiled pattern the
@@ -929,6 +932,8 @@ struct vm_realm {
 	vm_lazy_compile lazy_compile;
 	/* The host's check of a string made into code (NULL: any string may be). */
 	vm_compile_strings compile_strings;
+	/* The host's clock that Date reads (NULL: the system's clock). */
+	vm_host_clock host_clock;
 	/* What makes a regular expression literal's object (NULL until RegExp is installed). */
 	vm_regexp_literal regexp_literal;
 	/*

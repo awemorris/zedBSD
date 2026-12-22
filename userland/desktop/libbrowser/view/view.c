@@ -312,6 +312,8 @@ struct browser_view {
 	char *pending_referrer;
 	/* The referrer policy that load's request is made with (a NET_REFERRER_*), for document.referrer too. */
 	int pending_referrer_policy;
+	/* Whether the navigation being started is one a script asked for without a user's activation (its request carries no Sec-Fetch-User). */
+	int navigation_scripted;
 	int pending_step;
 	/* The history destination is published only when this pending page commits. */
 	size_t pending_index;
@@ -6040,6 +6042,7 @@ view_start_request(
 	send.referrer_policy = policy;
 	send.cookie_initiator = initiator;
 	send.cookie_top_level = 1;
+	send.scripted = view->navigation_scripted;
 	wb_buffer_init(&headers);
 	error = 0;
 	if (method != NULL && strcmp(method, "POST") == 0) {
@@ -8208,10 +8211,12 @@ view_script_navigation_of(
 	int replace;
 	int referrer_policy;
 	int foreign;
+	int scripted;
 	int error;
 
 	/* The request, if any, and the origin of another window whose script asked for it (asked before it is taken). */
 	wb_buffer_init(&given);
+	scripted = bind_navigation_scripted(page->window);
 	foreign = bind_navigation_referrer(page->window, &given);
 	started = NULL;
 	if (bind_navigation_initiator(page->window, &initiator))
@@ -8224,7 +8229,9 @@ view_script_navigation_of(
 
 	/* A new step from the page shown is followed like a link, which the program hears of. */
 	if (!replace && page == view->page) {
+		view->navigation_scripted = scripted;
 		view_follow_link(view, location, foreign ? wb_buffer_string(&given) : NULL, referrer_policy, started);
+		view->navigation_scripted = 0;
 		free(location);
 		wb_buffer_release(&given);
 		return;
@@ -8276,7 +8283,9 @@ view_script_navigation_of(
 		/* The page shown hears beforeunload; a page not shown yet goes without it. */
 		if (page == view->page)
 			view_before_unload(view);
+		view->navigation_scripted = scripted;
 		(void)view_navigate(view, wb_buffer_string(&path), step, history_index, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, referrer_policy, started);
+		view->navigation_scripted = 0;
 		wb_buffer_release(&referrer);
 	}
 	wb_buffer_release(&path);
