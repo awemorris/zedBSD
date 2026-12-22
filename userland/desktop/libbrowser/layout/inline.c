@@ -120,6 +120,9 @@ struct inline_align_node {
 	int held;
 };
 
+/* The nodes and pieces of a short line fit on the stack; a longer line's go on the heap. */
+#define INLINE_ALIGN_ROOM	32U
+
 /* The bidirectional classes the order of a right-to-left line tells apart. */
 #define INLINE_BIDI_NEUTRAL	0	/* whitespace, punctuation, symbols, marks */
 #define INLINE_BIDI_LEFT	1	/* L */
@@ -175,10 +178,10 @@ static void inline_place_edges(struct layout_line *line, size_t count, int reord
 static int inline_bidi_class(uint32_t code_point);
 static void inline_bidi_scan(const uint16_t *text, size_t length, int *first, int *last_strong, int *kind);
 static void inline_bidi_fill(const struct inline_piece *pieces, size_t count, unsigned char *before, unsigned char *after);
-static int inline_align(struct layout_tree *tree, struct layout_box *box, struct layout_line *line, struct inline_reach *reach, size_t count, layout_unit *above, layout_unit *below, struct inline_align_node **nodes, size_t *node_count);
+static int inline_align(struct layout_tree *tree, struct layout_box *box, struct layout_line *line, struct inline_reach *reach, size_t count, layout_unit *above, layout_unit *below, struct inline_align_node *room, struct inline_align_node **nodes, size_t *node_count);
 static layout_unit inline_shift(struct layout_tree *tree, const struct layout_box *box, const struct css_style *style, const struct inline_reach *reach);
 static layout_unit inline_half_x_height(struct layout_tree *tree, const struct css_style *style);
-static size_t inline_align_node(struct inline_align_node *nodes, size_t *used, const struct layout_box *box, const struct layout_box *block, int own);
+static size_t inline_align_node(struct inline_align_node *nodes, size_t *used, size_t last, const struct layout_box *box, const struct layout_box *block, int own);
 static void inline_align_hold(struct inline_reach *into, int *held, const struct inline_reach *reach, layout_unit shift);
 static void inline_place_atomics(const struct layout_line *line);
 static void inline_replaced_extent(const struct layout_box *box, layout_unit *above, layout_unit *below);
@@ -2254,6 +2257,7 @@ inline_finish_pieces(
 	struct layout_line line;
 	struct layout_fragment *fragment;
 	struct inline_reach *reach;
+	struct inline_align_node node_room[INLINE_ALIGN_ROOM];
 	struct inline_align_node *nodes;
 	struct text_metrics metrics;
 	struct text_font font;
@@ -2487,7 +2491,7 @@ inline_finish_pieces(
 	}
 
 	/* vertical-align places the pieces, and the line grows to hold them over the strut. */
-	error = inline_align(tree, box, &line, reach, piece_count, &above, &below, &nodes, &node_count);
+	error = inline_align(tree, box, &line, reach, piece_count, &above, &below, node_room, &nodes, &node_count);
 	free(reach);
 	if (error != 0)
 		return error;
@@ -2499,7 +2503,8 @@ inline_finish_pieces(
 
 	/* The inline boxes with a background, borders or padding take their share of the line. */
 	error = inline_decorations(tree, box, &line, piece_count, nodes, node_count);
-	free(nodes);
+	if (nodes != node_room)
+		free(nodes);
 	if (error != 0)
 		return error;
 
@@ -3176,8 +3181,10 @@ inline_reorder(
  * reach, which middle and the others measure it by, takes in what it
  * holds where it has put it.  A box aligned with the line's top or bottom
  * then makes the line tall enough for it and is put at that edge.  The
- * boxes are reported for the decorations of the line (freed by the
- * caller).  Fails only when memory runs out.
+ * boxes are reported for the decorations of the line: in room (which has
+ * INLINE_ALIGN_ROOM of them) when they fit, else on the heap (freed by
+ * the caller), and none when no box on the line leaves its parent's
+ * baseline.  Fails only when memory runs out.
  */
 static int
 inline_align(
@@ -3188,38 +3195,73 @@ inline_align(
 	size_t count,
 	layout_unit *above,
 	layout_unit *below,
+	struct inline_align_node *room,
 	struct inline_align_node **nodes,
 	size_t *node_count)
 {
 	struct inline_align_node *list;
 	struct inline_align_node *node;
 	const struct layout_fragment *fragment;
+	const struct layout_box *start;
 	const struct layout_box *up;
 	struct inline_reach line_reach;
 	struct inline_reach strut;
 	layout_unit top_height;
 	layout_unit bottom_height;
 	layout_unit height;
+	size_t owner_room[INLINE_ALIGN_ROOM];
 	size_t *owner;
 	size_t capacity;
 	size_t need;
 	size_t used;
+	size_t last;
 	size_t index;
 	int align;
+	int moved;
 	int held;
+	int own;
 
-	/* Each piece's box. */
-	owner = malloc((count != 0 ? count : 1U) * sizeof(*owner));
-	if (owner == NULL)
-		return ENOMEM;
+	/* Does any box on the line leave its parent's baseline? */
+	moved = 0;
+	for (index = 0; index < count && !moved; index++) {
+		fragment = &line->fragments[index];
+		own = fragment->box->kind != LAYOUT_TEXT;
+		start = own ? fragment->box : fragment->box->parent;
+		for (up = start; up != NULL && up != box && (up->kind == LAYOUT_INLINE || (own && up == start)); up = up->parent) {
+			if (up->style->vertical_align != CSS_VALIGN_BASELINE)
+				moved = 1;
+		}
+	}
 
-	/* Each piece goes into its box: text into the inline box around it, an edge into its own box, an atomic piece is one. */
-	list = NULL;
-	capacity = 0;
-	used = 0;
+	/* When none does, every piece stands on the line's baseline, and the line reaches as far as the strut and its pieces. */
 	line_reach.above = *above;
 	line_reach.below = *below;
 	held = 1;
+	if (!moved) {
+		for (index = 0; index < count; index++) {
+			line->fragments[index].shift = 0;
+			inline_align_hold(&line_reach, &held, &reach[index], 0);
+		}
+		*above = line_reach.above;
+		*below = line_reach.below;
+		*nodes = NULL;
+		*node_count = 0;
+		return 0;
+	}
+
+	/* Each piece's box. */
+	owner = owner_room;
+	if (count > INLINE_ALIGN_ROOM) {
+		owner = malloc(count * sizeof(*owner));
+		if (owner == NULL)
+			return ENOMEM;
+	}
+
+	/* Each piece goes into its box: text into the inline box around it, an edge into its own box, an atomic piece is one. */
+	list = room;
+	capacity = INLINE_ALIGN_ROOM;
+	used = 0;
+	last = SIZE_MAX;
 	for (index = 0; index < count; index++) {
 		fragment = &line->fragments[index];
 
@@ -3229,18 +3271,27 @@ inline_align(
 			need++;
 		if (used + need > capacity) {
 			capacity = capacity * 2U > used + need ? capacity * 2U : used + need;
-			node = realloc(list, capacity * sizeof(*list));
+			if (list == room) {
+				node = malloc(capacity * sizeof(*list));
+				if (node != NULL)
+					memcpy(node, room, used * sizeof(*list));
+			} else {
+				node = realloc(list, capacity * sizeof(*list));
+			}
 			if (node == NULL) {
-				free(list);
-				free(owner);
+				if (list != room)
+					free(list);
+				if (owner != owner_room)
+					free(owner);
 				return ENOMEM;
 			}
 			list = node;
 		}
 		if (fragment->box->kind == LAYOUT_TEXT)
-			owner[index] = inline_align_node(list, &used, fragment->box->parent, box, 0);
+			owner[index] = inline_align_node(list, &used, last, fragment->box->parent, box, 0);
 		else
-			owner[index] = inline_align_node(list, &used, fragment->box, box, 1);
+			owner[index] = inline_align_node(list, &used, last, fragment->box, box, 1);
+		last = owner[index];
 		if (owner[index] == SIZE_MAX)
 			inline_align_hold(&line_reach, &held, &reach[index], 0);
 		else
@@ -3311,7 +3362,8 @@ inline_align(
 	/* Each piece stands on its box's baseline. */
 	for (index = 0; index < count; index++)
 		line->fragments[index].shift = owner[index] != SIZE_MAX ? list[owner[index]].shift : 0;
-	free(owner);
+	if (owner != owner_room)
+		free(owner);
 	*nodes = list;
 	*node_count = used;
 	return 0;
@@ -3321,12 +3373,16 @@ inline_align(
  * Finds the node of a box on the line: an inline box up to the block, or
  * a piece's own box (own); SIZE_MAX stands for the block.  A new box goes
  * in with those around it not met before, each after its parent's (the
- * nodes have room for them).
+ * nodes have room for them).  last is the node of the line's previous
+ * piece (SIZE_MAX: the block): the pieces come in the document's order,
+ * so a box met before on the line is one around that piece, and is found
+ * among the nodes from last outwards.
  */
 static size_t
 inline_align_node(
 	struct inline_align_node *nodes,
 	size_t *used,
+	size_t last,
 	const struct layout_box *box,
 	const struct layout_box *block,
 	int own)
@@ -3338,16 +3394,16 @@ inline_align_node(
 	size_t index;
 	size_t at;
 
-	/* From the box outwards up to one met before, most likely lately, or to the block. */
+	/* From the box outwards up to one around the previous piece, or to the block. */
 	first = *used;
 	parent = SIZE_MAX;
 	for (up = box; up != NULL && up != block && (up->kind == LAYOUT_INLINE || (own && up == box)); up = up->parent) {
-		for (at = first; at > 0 && parent == SIZE_MAX; at--) {
-			if (nodes[at - 1U].box == up)
-				parent = at - 1U;
-		}
-		if (parent != SIZE_MAX)
+		for (at = last; at != SIZE_MAX && nodes[at].box != up; at = nodes[at].parent)
+			continue;
+		if (at != SIZE_MAX) {
+			parent = at;
 			break;
+		}
 		nodes[(*used)++].box = up;
 	}
 
