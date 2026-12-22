@@ -3164,9 +3164,13 @@ rv_emit_call(
 		if (!layout.args[number].by_reference)
 			continue;
 
+		/* The copy is aligned as its layout asks, from 8 up to the 16 the stack keeps. */
 		align = request->aggs[number]->align;
 		if (align < 8)
 			align = 8;
+
+		if (align > 16)
+			align = 16;
 
 		slot = cg_slot_new(isel->out, request->aggs[number]->size, align);
 		copy = cg_opd_slot(slot, 0, 8);

@@ -2454,6 +2454,10 @@ the
 attribute or its type asks for it, nor can a parameter by the
 .B aligned
 attribute: the compiler reports an error, where GCC and clang realign the stack.
+A parameter of a type aligned to more than 16, and the copy of an argument or
+the returned value of such a type that a call makes, is placed on 16 only, with
+no diagnostic; code built by another compiler that relies on the larger
+alignment of such a value, as GCC's wide vector instructions do, may fault.
 The aligned attribute of a typedef gives the type that alignment and no
 preference.
 .B __builtin_frame_address

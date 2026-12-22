@@ -734,9 +734,15 @@ a64_layout_slots(
 	uint64_t end;
 	uint64_t above;
 	uint32_t slot_number;
+	unsigned max_align;
 
 	/* Places the slots from the end of the saves; the frame stays a multiple of 16 bytes. */
-	end = cg_frame_assign(func, start, NULL);
+	end = cg_frame_assign(func, start, &max_align);
+
+	/* sp is only known to be a multiple of 16, so a larger alignment cannot be kept. */
+	if (max_align > 16)
+		zc_internal_error(__FILE__, __LINE__, "frame slot aligned to more than 16 bytes");
+
 	above = cg_align_up(end, 16);
 
 	/* The marker slots of size zero point at the caller's first stack argument. */
