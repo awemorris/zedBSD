@@ -127,6 +127,9 @@ struct text_face {
 	 */
 	const struct text_bytes *ligature_bytes;
 	unsigned ligature_glyphs;
+	/* The least and most glyph a ligature of the tables starts with. */
+	unsigned ligature_first_least;
+	unsigned ligature_first_most;
 	uint32_t ligature_tables[TEXT_LIGATURE_TABLES];
 	uint16_t ligature_table_lookups[TEXT_LIGATURE_TABLES];
 	unsigned ligature_count;
@@ -299,6 +302,7 @@ int text_system_trim(struct text_system *system, size_t limit);
 int text_font_file(const unsigned char *bytes, size_t length, struct wb_buffer *sfnt);
 int text_font_metrics(struct text_system *system, const struct text_font *font, struct text_metrics *metrics);
 int text_glyph(struct text_system *system, const struct text_font *font, uint32_t code_point, int with_bitmap, struct text_glyph *glyph);
+unsigned text_glyph_cached(struct text_system *system, const struct text_font *font, uint32_t code_point);
 int text_glyph_advance(struct text_system *system, const struct text_font *font, uint32_t code_point, int *advance);
 int text_glyph_outline(struct text_system *system, const struct text_font *font, uint32_t code_point, struct truetype_glyph_outline *outline, unsigned *units_per_em, int *face);
 int text_font_char_widths(struct text_system *system, const struct text_font *font, int *average, int *maximum);

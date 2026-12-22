@@ -67,6 +67,7 @@ static void ligature_read(struct text_face *face);
 static size_t ligature_lang_sys(const struct wb_buffer *data, size_t scripts);
 static void ligature_add_lookup(struct text_face *face, size_t lookups, unsigned lookup);
 static int ligature_coverage(const struct wb_buffer *data, size_t coverage, unsigned glyph, unsigned *index);
+static void ligature_first_add(struct text_face *face, size_t table);
 static int ligature_glyph_at(struct ligature_run *run, size_t component, unsigned *glyph);
 static int ligature_match(const struct wb_buffer *data, size_t table, unsigned first, struct ligature_run *run, unsigned *glyph, size_t *end);
 static unsigned ligature_single(const struct wb_buffer *data, size_t table, unsigned glyph);
@@ -113,13 +114,17 @@ text_ligature(
 	used = wb_utf16_decode(text + offset, length - offset, &code_point);
 	if (text_is_space(code_point))
 		return 0;
-	first = truetype_glyph_index(face->face, code_point);
+	first = text_glyph_cached(system, font, code_point);
 	if (first == 0)
+		first = truetype_glyph_index(face->face, code_point);
+	if (first == 0 || first < face->ligature_first_least || first > face->ligature_first_most)
 		return 0;
 
-	/* The characters after it, found as a ligature asks for them. */
-	memset(&run, 0, sizeof(run));
+	/* The characters after it, found as a ligature asks for them (the arrays are filled as they are asked). */
 	run.face = face;
+	run.count = 0;
+	run.spent = 0;
+	run.ended = 0;
 	run.text = text + offset + used;
 	run.length = length - offset - used;
 	run.candidates = LIGATURE_CANDIDATES;
@@ -213,6 +218,8 @@ ligature_read(
 
 	face->ligature_bytes = face->bytes;
 	face->ligature_glyphs = 0;
+	face->ligature_first_least = UINT32_MAX;
+	face->ligature_first_most = 0;
 	face->ligature_count = 0;
 	face->ligature_single_count = 0;
 	data = &face->bytes->data;
@@ -403,12 +410,56 @@ ligature_add_lookup(
 		if (kind == 4U && format == 1U && face->ligature_count < TEXT_LIGATURE_TABLES) {
 			face->ligature_table_lookups[face->ligature_count] = (uint16_t)lookup;
 			face->ligature_tables[face->ligature_count++] = (uint32_t)subtable;
+			ligature_first_add(face, subtable);
 		}
 		if (kind == 1U && (format == 1U || format == 2U) && face->ligature_single_count < TEXT_LIGATURE_TABLES) {
 			face->ligature_single_lookups[face->ligature_single_count] = (uint16_t)lookup;
 			face->ligature_singles[face->ligature_single_count++] = (uint32_t)subtable;
 		}
 	}
+}
+
+/*
+ * Widens the range of glyphs a face's ligatures start with by a subtable's
+ * coverage: the first and last glyph it covers (the whole range when the
+ * coverage cannot be read).
+ */
+static void
+ligature_first_add(
+	struct text_face *face,
+	size_t table)
+{
+	const struct wb_buffer *data;
+	unsigned coverage;
+	unsigned format;
+	unsigned count;
+	unsigned least;
+	unsigned most;
+	unsigned first;
+	unsigned last;
+	unsigned step;
+
+	data = &face->bytes->data;
+	least = 0;
+	most = UINT16_MAX;
+	step = 0;
+	if (ligature_u16(data, table + 2U, &coverage) && ligature_u16(data, table + coverage, &format) &&
+	    ligature_u16(data, table + coverage + 2U, &count) && count > 0) {
+		/* The glyphs are sorted: the first and the last are the range's ends. */
+		if (format == 1U)
+			step = 2U;
+		else if (format == 2U)
+			step = 6U;
+	}
+	if (step != 0 && ligature_u16(data, table + coverage + 4U, &first) &&
+	    ligature_u16(data, table + coverage + 4U + (size_t)(count - 1U) * step + (step == 6U ? 2U : 0U), &last)) {
+		least = first;
+		most = last;
+	}
+	if (least < face->ligature_first_least)
+		face->ligature_first_least = least;
+	if (most > face->ligature_first_most)
+		face->ligature_first_most = most;
 }
 
 /* Finds a glyph's index in a coverage table (format 1, a sorted list, or 2, sorted ranges); 0 when it is not covered. */

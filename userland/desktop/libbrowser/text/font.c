@@ -1139,6 +1139,40 @@ text_glyph(
 }
 
 /*
+ * Reports the glyph of a code point in the font's own face when text_glyph
+ * has already found it there: its index, or 0 when it has not (a glyph
+ * of another face is none either).
+ */
+unsigned
+text_glyph_cached(
+	struct text_system *system,
+	const struct text_font *font,
+	uint32_t code_point)
+{
+	const struct text_glyph_entry *entry;
+	uint64_t key;
+	size_t slot;
+
+	/* An empty cache has none. */
+	if (system->cache == NULL || system->cache_capacity == 0 || font->size == 0.0f)
+		return 0;
+
+	/* Probes for the key as font_slot does, without changing the cache. */
+	key = font_key(font, code_point);
+	slot = (size_t)((key * 0x9e3779b97f4a7c15ULL) >> 20) & (system->cache_capacity - 1U);
+	while (system->cache[slot] != NULL) {
+		entry = system->cache[slot];
+		if (entry->key == key) {
+			if (entry->glyph.face != font->face)
+				return 0;
+			return entry->glyph.index;
+		}
+		slot = (slot + 1U) & (system->cache_capacity - 1U);
+	}
+	return 0;
+}
+
+/*
  * Reports the advance of a code point's glyph in a font, in pixels.
  */
 int
