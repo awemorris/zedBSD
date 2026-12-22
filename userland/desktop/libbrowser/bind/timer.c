@@ -930,6 +930,7 @@ bind_run_presented_frame(
 		best = queued;
 		found = index;
 	}
+
 	/* Taken off the queue (an animation frame does not repeat), the last timer in its slot, then the update it starts. */
 	if (best != NULL) {
 		queued = wb_vector_at(&window->timers, found);
