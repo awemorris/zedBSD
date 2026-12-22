@@ -55,6 +55,9 @@
 /* How many distinct observers one mutation is matched against without a heap allocation. */
 #define MUTATION_STACK_MATCHES		8U
 
+/* The creation order of the observers: one count for the process, so that it orders the observers of an agent whichever of its windows made them. */
+static uint64_t mutation_priority_next;
+
 /* What a record reports. */
 enum mutation_record_kind {
 	MUTATION_RECORD_ATTRIBUTES,
@@ -119,6 +122,26 @@ struct mutation_observer {
 	uint64_t priority;
 	int pending;
 	struct vm_realm *incumbent;
+};
+
+/*
+ * What the windows of one agent (the frames that share a heap and its queue of microtasks) share for their
+ * observers, as the DOM standard keeps it for the surrounding agent.  It is C memory counted by the windows
+ * that use it; every window's trace marks the cells it lists.
+ */
+struct bind_mutation_agent {
+	unsigned references;
+	/* The observers that hold records or transient registrations to settle at the next notification (cells of observers of any window of the agent). */
+	struct wb_vector pending;
+	/* The observers being served by the running notification, so records a callback adds to an observer not among them wait for the next one. */
+	struct wb_vector notifying;
+	/* The slots signalled since the notification last ran (cells of slot elements), and the ones the running notification fires slotchange at. */
+	struct wb_vector slot_signals;
+	struct wb_vector slot_firing;
+	/* Whether the notification is queued (HTML's mutation observer microtask queued), the count of drops of the queue then, and the realm it runs in. */
+	int queued;
+	uint64_t generation;
+	struct vm_realm *queued_in;
 };
 
 /*
@@ -302,28 +325,42 @@ static int mutation_filter(struct vm_realm *realm, vm_value source, struct vm_ce
 static int mutation_compare_priority(const void *left, const void *right);
 static int mutation_notify(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int mutation_notify_queue(struct bind_window *window);
-static int mutation_fire_slots(struct bind_window *window);
+static int mutation_fire_slots(struct bind_mutation_agent *agent);
+static struct bind_mutation_agent *mutation_agent_of(struct bind_window *window);
+static int mutation_agent_requeue(struct bind_mutation_agent *agent);
 
 /*
- * Marks the observers a window is holding records or transient registrations for.
+ * Marks the observers and slots the window's agent is holding for the notification, and the window's own cells.
  */
 void
 bind_mutation_trace(
 	struct vm_heap *heap,
 	struct bind_window *window)
 {
+	struct bind_mutation_agent *agent;
 	struct vm_cell **pending;
 	size_t index;
 
-	/* Each pending observer keeps its callback and records until the checkpoint delivers them. */
-	pending = window->mutation_pending.items;
-	for (index = 0; index < window->mutation_pending.count; index++)
-		vm_heap_mark(heap, pending[index]);
+	/* Each pending observer keeps its callback and records until the notification delivers them; every window of the agent marks them. */
+	agent = window->mutation_agent;
+	if (agent != NULL) {
+		pending = agent->pending.items;
+		for (index = 0; index < agent->pending.count; index++)
+			vm_heap_mark(heap, pending[index]);
 
-	/* The observers being served stay reachable until their turn is over. */
-	pending = window->mutation_notifying.items;
-	for (index = 0; index < window->mutation_notifying.count; index++)
-		vm_heap_mark(heap, pending[index]);
+		/* The observers being served stay reachable until their turn is over. */
+		pending = agent->notifying.items;
+		for (index = 0; index < agent->notifying.count; index++)
+			vm_heap_mark(heap, pending[index]);
+
+		/* The signalled slots stay reachable until their slotchange is fired. */
+		pending = agent->slot_signals.items;
+		for (index = 0; index < agent->slot_signals.count; index++)
+			vm_heap_mark(heap, pending[index]);
+		pending = agent->slot_firing.items;
+		for (index = 0; index < agent->slot_firing.count; index++)
+			vm_heap_mark(heap, pending[index]);
+	}
 	if (window->mutation_notify != NULL)
 		vm_heap_mark(heap, window->mutation_notify);
 	if (window->custom_observer != NULL)
@@ -331,72 +368,148 @@ bind_mutation_trace(
 	if (window->custom_names != NULL)
 		vm_heap_mark(heap, window->custom_names);
 
-	/* The signalled slots stay reachable until their slotchange is fired. */
-	pending = window->slot_signals.items;
-	for (index = 0; index < window->slot_signals.count; index++)
-		vm_heap_mark(heap, pending[index]);
-	pending = window->slot_firing.items;
-	for (index = 0; index < window->slot_firing.count; index++)
-		vm_heap_mark(heap, pending[index]);
-
 	/* Succeeded: the pending observers are reachable. */
 	return;
 }
 
 /*
- * Drops the records and transient registrations waiting in a retired window.
+ * Drops the records and transient registrations of a retired window's observers, and its signalled slots; the
+ * other windows of the agent keep theirs.
  */
 void
 bind_mutation_disconnect(
 	struct bind_window *window)
 {
+	struct bind_mutation_agent *agent;
 	struct mutation_observer *observer;
-	struct vm_cell **pending;
+	struct bind_window *owner;
+	struct dom_element *slot;
+	struct vm_cell **items;
 	size_t index;
+	size_t kept;
+
+	agent = window->mutation_agent;
+	if (agent == NULL)
+		return;
 
 	/* A saved observer object stays usable, but nothing it holds is delivered any more. */
-	pending = window->mutation_pending.items;
-	for (index = 0; index < window->mutation_pending.count; index++) {
-		observer = (struct mutation_observer *)pending[index];
+	items = agent->pending.items;
+	kept = 0;
+	for (index = 0; index < agent->pending.count; index++) {
+		observer = (struct mutation_observer *)items[index];
+		if (observer->owner_global != window->realm->global) {
+			items[kept++] = items[index];
+			continue;
+		}
+		wb_vector_clear(&observer->records);
+		mutation_purge_core(observer->core, MUTATION_PURGE_TRANSIENT, 0);
+		observer->pending = 0;
+	}
+	agent->pending.count = kept;
+
+	/* The observers a running notification serves lose their records too, and it passes over them (the list stays as it is). */
+	items = agent->notifying.items;
+	for (index = 0; index < agent->notifying.count; index++) {
+		observer = (struct mutation_observer *)items[index];
+		if (observer->owner_global != window->realm->global)
+			continue;
 		wb_vector_clear(&observer->records);
 		mutation_purge_core(observer->core, MUTATION_PURGE_TRANSIENT, 0);
 		observer->pending = 0;
 	}
 
-	/* The observers a notification is serving lose their records too; it stops at its next turn. */
-	pending = window->mutation_notifying.items;
-	for (index = 0; index < window->mutation_notifying.count; index++) {
-		observer = (struct mutation_observer *)pending[index];
-		wb_vector_clear(&observer->records);
-		mutation_purge_core(observer->core, MUTATION_PURGE_TRANSIENT, 0);
-		observer->pending = 0;
+	/* No slot of the window's documents gets its slotchange any more. */
+	items = agent->slot_signals.items;
+	kept = 0;
+	for (index = 0; index < agent->slot_signals.count; index++) {
+		slot = (struct dom_element *)items[index];
+		owner = bind_document_window(slot->node.document);
+		if (owner != NULL && owner != window)
+			items[kept++] = items[index];
 	}
-	wb_vector_clear(&window->mutation_notifying);
+	agent->slot_signals.count = kept;
 
-	/* No slot of the window gets its slotchange any more. */
-	wb_vector_clear(&window->slot_signals);
-	wb_vector_clear(&window->slot_firing);
+	/* A notification queued in the window's realm was dropped with its microtasks: another window of the agent queues it. */
+	if (agent->queued && agent->queued_in == window->realm) {
+		agent->queued = 0;
+		agent->queued_in = NULL;
+		(void)mutation_agent_requeue(agent);
+	}
 
 	/* Succeeded: no observer of the window waits for a notification. */
-	wb_vector_clear(&window->mutation_pending);
 	return;
 }
 
 /*
- * Frees the C storage a window keeps for its observers, without reading any cell.
+ * Lets go of the window's share of its agent's storage, without reading any cell; the last window frees it.
  */
 void
 bind_mutation_release(
 	struct bind_window *window)
 {
-	/* The pending observers are cells that may already be finalized, so only the vector goes. */
-	wb_vector_release(&window->mutation_pending);
-	wb_vector_release(&window->mutation_notifying);
-	wb_vector_release(&window->slot_signals);
-	wb_vector_release(&window->slot_firing);
+	struct bind_mutation_agent *agent;
+
+	agent = window->mutation_agent;
+	if (agent == NULL)
+		return;
+	window->mutation_agent = NULL;
+	if (agent->queued_in == window->realm) {
+		agent->queued = 0;
+		agent->queued_in = NULL;
+	}
+	agent->references--;
+	if (agent->references != 0U)
+		return;
+
+	/* The listed cells may already be finalized, so only the vectors go. */
+	wb_vector_release(&agent->pending);
+	wb_vector_release(&agent->notifying);
+	wb_vector_release(&agent->slot_signals);
+	wb_vector_release(&agent->slot_firing);
+	free(agent);
 
 	/* Succeeded: the window owns no observer storage. */
 	return;
+}
+
+/*
+ * Reports the storage the window's agent shares for its observers, made when the agent's first window needs it:
+ * a frame shares the one of its top-level window when that is of the same heap.  NULL when memory runs out.  It
+ * makes no VM cell.
+ */
+static struct bind_mutation_agent *
+mutation_agent_of(
+	struct bind_window *window)
+{
+	struct bind_mutation_agent *agent;
+	struct bind_window *top;
+
+	if (window->mutation_agent != NULL)
+		return window->mutation_agent;
+
+	/* The top-level window's, when it still has its host. */
+	agent = NULL;
+	if (window->top_global != NULL && vm_value_is_cell(window->top_global->internal)) {
+		top = bind_window_of((struct vm_realm *)vm_value_as_cell(window->top_global->internal));
+		if (top != NULL && top != window && top->realm->heap == window->realm->heap)
+			agent = mutation_agent_of(top);
+	}
+
+	/* Else the window's own. */
+	if (agent == NULL) {
+		agent = calloc(1, sizeof(*agent));
+		if (agent == NULL)
+			return NULL;
+		wb_vector_init(&agent->pending, sizeof(struct vm_cell *));
+		wb_vector_init(&agent->notifying, sizeof(struct vm_cell *));
+		wb_vector_init(&agent->slot_signals, sizeof(struct vm_cell *));
+		wb_vector_init(&agent->slot_firing, sizeof(struct vm_cell *));
+	}
+
+	/* Succeeded: the window counts in the agent's storage. */
+	agent->references++;
+	window->mutation_agent = agent;
+	return agent;
 }
 
 /*
@@ -1075,11 +1188,12 @@ bind_mutation_children(
 }
 
 /*
- * Notifies the mutation observers of a window (the DOM standard's notify mutation observers).
+ * Notifies the mutation observers of an agent (the DOM standard's notify mutation observers).
  *
- * It is the mutation observer microtask: the observers are served in the order they were made, each
- * one at its turn (its transient registrations settled, its records taken, its callback called).  A
- * callback that changes the page queues the next notification as a microtask of its own.
+ * It is the mutation observer microtask, one for every window of the agent: the observers are served in the
+ * order they were made, whichever window made them, each one at its turn (its transient registrations settled,
+ * its records taken, its callback called).  A callback that changes the page queues the next notification as a
+ * microtask of its own.
  */
 static int
 mutation_notify(
@@ -1090,7 +1204,9 @@ mutation_notify(
 	vm_value *result)
 {
 	struct vm_incumbent_saved saved;
+	struct bind_mutation_agent *agent;
 	struct bind_window *window;
+	struct bind_window *owner;
 	struct mutation_observer *observer;
 	struct vm_cell **items;
 	struct vm_cell *array_root;
@@ -1107,50 +1223,44 @@ mutation_notify(
 	(void)count;
 	*result = VM_VALUE_UNDEFINED;
 
-	/* The window whose observers wait; a window that is gone has none. */
+	/* The agent of the window that queued the notification; a window that is gone has none. */
 	window = bind_window_of(realm);
-	if (window == NULL)
+	if (window == NULL || window->mutation_agent == NULL)
 		return 0;
-	window->mutation_notify_queued = 0;
-	if (window->detached) {
-		bind_mutation_disconnect(window);
-		return 0;
-	}
+	agent = window->mutation_agent;
+	agent->queued = 0;
+	agent->queued_in = NULL;
 
 	/* The slots signalled so far get their events in this notification; ones signalled from now on wait for the next. */
-	if (window->slot_firing.count == 0) {
-		slots = window->slot_firing;
-		window->slot_firing = window->slot_signals;
-		window->slot_signals = slots;
+	if (agent->slot_firing.count == 0) {
+		slots = agent->slot_firing;
+		agent->slot_firing = agent->slot_signals;
+		agent->slot_signals = slots;
 	}
 
 	/* The observers with work leave the list now, so a callback's changes wait for the next notification. */
-	total = window->mutation_pending.count;
-	window->mutation_notifying.count = 0;
+	total = agent->pending.count;
+	agent->notifying.count = 0;
 	for (index = 0; index < total; index++) {
-		items = window->mutation_pending.items;
-		status = wb_vector_push(&window->mutation_notifying, &items[index]);
+		items = agent->pending.items;
+		status = wb_vector_push(&agent->notifying, &items[index]);
 		if (status != 0) {
 			/* Nothing was taken: the list is served by the next notification. */
-			window->mutation_notifying.count = 0;
+			agent->notifying.count = 0;
 			return status;
 		}
 	}
-	items = window->mutation_pending.items;
+	items = agent->pending.items;
 	for (index = 0; index < total; index++)
 		((struct mutation_observer *)items[index])->pending = 0;
-	window->mutation_pending.count = 0;
+	agent->pending.count = 0;
 	status = 0;
-	items = window->mutation_notifying.items;
+	items = agent->notifying.items;
 	qsort(items, total, sizeof(*items), mutation_compare_priority);
 
-	/* Each observer is served at its turn; a callback may retire the window, which empties the list. */
-	for (index = 0; index < window->mutation_notifying.count; index++) {
-		if (window->detached) {
-			bind_mutation_disconnect(window);
-			return 0;
-		}
-		items = window->mutation_notifying.items;
+	/* Each observer is served at its turn; a callback may retire a window, whose observers then have nothing left. */
+	for (index = 0; index < agent->notifying.count; index++) {
+		items = agent->notifying.items;
 		observer = (struct mutation_observer *)items[index];
 
 		/* The registrations left on removed nodes last until their observer is served. */
@@ -1159,11 +1269,18 @@ mutation_notify(
 			if (status != 0)
 				break;
 		}
+
+		/* An observer of a window that is gone or retired delivers nothing. */
+		owner = mutation_owner_window(observer);
+		if (owner == NULL) {
+			wb_vector_clear(&observer->records);
+			continue;
+		}
 		if (observer->records.count == 0)
 			continue;
 
 		/* The records leave the observer as one array, made in the callback's realm. */
-		status = js_builtin_array(mutation_callback_window(observer, window)->realm, observer->records.items, (uint32_t)observer->records.count, &array);
+		status = js_builtin_array(mutation_callback_window(observer, owner)->realm, observer->records.items, (uint32_t)observer->records.count, &array);
 		if (status != 0)
 			break;
 		wb_vector_clear(&observer->records);
@@ -1180,33 +1297,33 @@ mutation_notify(
 		arguments[1] = vm_value_cell(observer->wrapper);
 		if (observer->incumbent != NULL)
 			vm_incumbent_enter(realm->heap, observer->incumbent, &saved);
-		status = vm_call(realm, observer->callback, arguments[1], arguments, 2, &ignored);
+		status = vm_call(owner->realm, observer->callback, arguments[1], arguments, 2, &ignored);
 		if (observer->incumbent != NULL)
 			vm_incumbent_leave(realm->heap, &saved);
 		vm_heap_remove_root(realm->heap, &array_root);
 
 		/* A callback's exception, or an error the engine could not report, is said and the next observer is served. */
-		status = bind_callback_status(window, status, "a MutationObserver");
+		status = bind_callback_status(owner, status, "a MutationObserver");
 		if (status != 0)
 			break;
 	}
 
 	/* A failure leaves the observers not yet served on the list for the next notification. */
-	if (status != 0 && !window->detached) {
+	if (status != 0) {
 		index++;
-		while (index < window->mutation_notifying.count) {
-			items = window->mutation_notifying.items;
+		while (index < agent->notifying.count) {
+			items = agent->notifying.items;
 			observer = (struct mutation_observer *)items[index];
-			if (wb_vector_push(&window->mutation_pending, &items[index]) == 0)
+			if (!observer->pending && wb_vector_push(&agent->pending, &items[index]) == 0)
 				observer->pending = 1;
 			index++;
 		}
 	}
-	wb_vector_clear(&window->mutation_notifying);
+	wb_vector_clear(&agent->notifying);
 
 	/* Then each signalled slot gets a slotchange that bubbles, in the order the slots were signalled. */
 	if (status == 0)
-		status = mutation_fire_slots(window);
+		status = mutation_fire_slots(agent);
 
 	/* Report why serving stopped early. */
 	if (status != 0)
@@ -1217,13 +1334,15 @@ mutation_notify(
 }
 
 /*
- * Fires slotchange at the slots the running notification took (DOM's notify mutation observers, its last step).
- * A failure leaves the slots not yet fired for the next notification.
+ * Fires slotchange at the slots the running notification took (DOM's notify mutation observers, its last step),
+ * each in the window of its document; a slot of a window that is gone or retired gets none.  A failure leaves the
+ * slots not yet fired for the next notification.
  */
 static int
 mutation_fire_slots(
-	struct bind_window *window)
+	struct bind_mutation_agent *agent)
 {
+	struct bind_window *window;
 	struct vm_cell **items;
 	struct dom_element *slot;
 	size_t index;
@@ -1231,11 +1350,12 @@ mutation_fire_slots(
 	int status;
 
 	status = 0;
-	for (index = 0; index < window->slot_firing.count; index++) {
-		if (window->detached)
-			return 0;
-		items = window->slot_firing.items;
+	for (index = 0; index < agent->slot_firing.count; index++) {
+		items = agent->slot_firing.items;
 		slot = (struct dom_element *)items[index];
+		window = bind_document_window(slot->node.document);
+		if (window == NULL || window->detached)
+			continue;
 		status = bind_fire_event(window, &slot->node, "slotchange", BIND_EVENT_BUBBLES, &canceled);
 		if (status != 0)
 			break;
@@ -1244,13 +1364,13 @@ mutation_fire_slots(
 	/* The slots not fired wait for the next notification. */
 	if (status != 0) {
 		index++;
-		while (index < window->slot_firing.count) {
-			items = window->slot_firing.items;
-			(void)wb_vector_push(&window->slot_signals, &items[index]);
+		while (index < agent->slot_firing.count) {
+			items = agent->slot_firing.items;
+			(void)wb_vector_push(&agent->slot_signals, &items[index]);
 			index++;
 		}
 	}
-	wb_vector_clear(&window->slot_firing);
+	wb_vector_clear(&agent->slot_firing);
 	return status;
 }
 
@@ -1276,14 +1396,15 @@ bind_mutation_prepare(
 
 /*
  * Signals a slot whose assigned nodes changed (the DOM standard's signal a slot change): the slot gets a
- * slotchange at the next notification, which is queued.  A slot already signalled is not added again.  It
- * makes no VM cell; when memory runs out the event is lost.
+ * slotchange at the agent's next notification, which is queued.  A slot already signalled is not added again.
+ * It makes no VM cell; when memory runs out the event is lost.
  */
 void
 bind_mutation_slot_changed(
 	struct dom_document *document,
 	struct dom_element *slot)
 {
+	struct bind_mutation_agent *agent;
 	struct bind_window *window;
 	struct vm_cell **items;
 	struct vm_cell *cell;
@@ -1292,27 +1413,34 @@ bind_mutation_slot_changed(
 	window = bind_document_window(document);
 	if (window == NULL || window->detached || window->mutation_notify == NULL)
 		return;
-	items = window->slot_signals.items;
-	for (index = 0; index < window->slot_signals.count; index++) {
+	agent = mutation_agent_of(window);
+	if (agent == NULL)
+		return;
+	items = agent->slot_signals.items;
+	for (index = 0; index < agent->slot_signals.count; index++) {
 		if (items[index] == &slot->node.cell)
 			return;
 	}
 	cell = &slot->node.cell;
-	if (wb_vector_push(&window->slot_signals, &cell) != 0)
+	if (wb_vector_push(&agent->slot_signals, &cell) != 0)
 		return;
 	(void)mutation_notify_queue(window);
 }
 
-/* Queues the notification microtask unless it is queued already. */
+/* Queues the agent's notification microtask, in the window's realm, unless it is queued already. */
 static int
 mutation_notify_queue(
 	struct bind_window *window)
 {
+	struct bind_mutation_agent *agent;
 	struct vm_function *notify;
 	int status;
 
-	/* One notification serves all the observers of the window (unless the queue was dropped since). */
-	if (window->mutation_notify_queued && window->mutation_notify_generation == vm_jobs_generation(window->realm->heap))
+	/* One notification serves all the observers of the agent (unless the queue was dropped since). */
+	agent = mutation_agent_of(window);
+	if (agent == NULL)
+		return ENOMEM;
+	if (agent->queued && agent->generation == vm_jobs_generation(window->realm->heap))
 		return 0;
 
 	/* The function is made once for the window. */
@@ -1325,27 +1453,75 @@ mutation_notify_queue(
 	status = vm_enqueue_job(window->realm, vm_value_cell(window->mutation_notify), VM_VALUE_UNDEFINED);
 	if (status != 0)
 		return status;
-	window->mutation_notify_queued = 1;
-	window->mutation_notify_generation = vm_jobs_generation(window->realm->heap);
+	agent->queued = 1;
+	agent->generation = vm_jobs_generation(window->realm->heap);
+	agent->queued_in = window->realm;
 
 	/* Succeeded: the observers are notified when the microtasks run. */
 	return 0;
 }
 
+/* Queues the agent's notification in the window of an observer or slot that waits, when one is live. */
+static int
+mutation_agent_requeue(
+	struct bind_mutation_agent *agent)
+{
+	struct bind_window *window;
+	struct vm_cell **items;
+	size_t index;
+
+	items = agent->pending.items;
+	for (index = 0; index < agent->pending.count; index++) {
+		window = mutation_owner_window((struct mutation_observer *)items[index]);
+		if (window != NULL)
+			return mutation_notify_queue(window);
+	}
+	items = agent->slot_signals.items;
+	for (index = 0; index < agent->slot_signals.count; index++) {
+		window = bind_document_window(((struct dom_element *)items[index])->node.document);
+		if (window != NULL && !window->detached)
+			return mutation_notify_queue(window);
+	}
+
+	/* Succeeded: nothing live waits. */
+	return 0;
+}
+
 /*
- * Queues the notification again when observers wait but no microtask is queued for them (the queue
- * of microtasks was dropped by an error or a retired task).
+ * Queues the notification again when observers of the agent wait but no microtask is queued for them (the
+ * queue of microtasks was dropped by an error or a retired task).
  */
 int
 bind_mutation_requeue(
 	struct bind_window *window)
 {
+	struct bind_mutation_agent *agent;
+
 	/* Nothing waits. */
-	if ((window->mutation_pending.count == 0 && window->slot_signals.count == 0) || window->detached)
+	agent = window->mutation_agent;
+	if (agent == NULL || window->detached || (agent->pending.count == 0 && agent->slot_signals.count == 0))
 		return 0;
 
 	/* The notification serves what waits. */
 	return mutation_notify_queue(window);
+}
+
+/*
+ * Notes that the microtasks of the window's realm were dropped or have all run (all: those of the whole
+ * agent), so the agent's notification is no longer queued there.
+ */
+void
+bind_mutation_dropped(
+	struct bind_window *window,
+	int all)
+{
+	struct bind_mutation_agent *agent;
+
+	agent = window->mutation_agent;
+	if (agent == NULL || (!all && agent->queued_in != window->realm))
+		return;
+	agent->queued = 0;
+	agent->queued_in = NULL;
 }
 
 /* Marks what an observer keeps: its object, callback, window and waiting records. */
@@ -1806,7 +1982,7 @@ mutation_callback_window(
 	return window;
 }
 
-/* Puts an observer on its window's list of observers to serve by the notification microtask. */
+/* Puts an observer on its agent's list of observers to serve by the notification microtask. */
 static int
 mutation_pending_add(
 	struct bind_window *window,
@@ -1826,7 +2002,7 @@ mutation_pending_add(
 
 	/* The window's trace keeps the observer alive from here on. */
 	cell = &observer->cell;
-	status = wb_vector_push(&window->mutation_pending, &cell);
+	status = wb_vector_push(&window->mutation_agent->pending, &cell);
 	if (status != 0)
 		return status;
 	observer->pending = 1;
@@ -2610,8 +2786,7 @@ mutation_observer_construct(
 			observer->owner_global = realm->global;
 			observer->incumbent = vm_incumbent_realm(realm->heap);
 			wb_vector_init(&observer->records, sizeof(vm_value));
-			window->mutation_priority++;
-			observer->priority = window->mutation_priority;
+			observer->priority = portable_atomic_add_fetch(&mutation_priority_next, 1U, PORTABLE_RELAXED);
 			roots[2] = &observer->cell;
 
 			/* The object the script holds. */
@@ -3083,7 +3258,7 @@ mutation_filter(
 	return 0;
 }
 
-/* Orders two observers of a window by the order they were made in. */
+/* Orders two observers of an agent by the order they were made in. */
 static int
 mutation_compare_priority(
 	const void *left,

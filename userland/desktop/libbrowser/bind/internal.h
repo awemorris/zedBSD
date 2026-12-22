@@ -479,18 +479,12 @@ struct bind_window {
 	struct bind_webauthn_pending *webauthn;
 	uint64_t next_webauthn;
 	/*
-	 * The MutationObservers that hold records or transient registrations to settle at the next checkpoint
-	 * (cells of this window's observers, traced), and the count that gives each new observer its creation order.
+	 * What the mutation observers of every window of the agent share (mutation.c: the observers to notify, the
+	 * signalled slots and whether the notification is queued), NULL until first needed; and the notification
+	 * function a microtask of this window's realm runs (traced).
 	 */
-	struct wb_vector mutation_pending;
-	/* The observers being served by the running notification (traced), so records a callback adds wait for the next one. */
-	struct wb_vector mutation_notifying;
-	/* Whether the notification microtask is queued (HTML's mutation observer microtask queued), and its function (NULL until first needed, traced). */
-	int mutation_notify_queued;
-	/* The count of drops of the agent's queue (vm_jobs_generation) when it was queued: a queue dropped since lost the notification. */
-	uint64_t mutation_notify_generation;
+	struct bind_mutation_agent *mutation_agent;
 	struct vm_cell *mutation_notify;
-	uint64_t mutation_priority;
 	/*
 	 * The observer that serves the custom elements of this window (traced, NULL for none): it gets a record of every change
 	 * of an attribute a definition observes on a custom element that is built, wherever the element is; and the names
@@ -498,12 +492,6 @@ struct bind_window {
 	 */
 	struct vm_cell *custom_observer;
 	struct vm_cell *custom_names;
-	/*
-	 * The slots whose assigned nodes changed since the notification was last run (the DOM standard's signal slots;
-	 * cells of slot elements, traced), and the ones the running notification fires slotchange at (traced).
-	 */
-	struct wb_vector slot_signals;
-	struct wb_vector slot_firing;
 	/* The prelude's function that follows a clicked hyperlink (NULL until the prelude sets it). */
 	struct vm_cell *follow_hyperlink;
 	/* The prelude's function that carries out a form's submission after its submit event (NULL until the prelude sets it). */
@@ -1171,6 +1159,7 @@ void bind_mutation_release(struct bind_window *window);
 int bind_mutation_prepare(struct bind_window *window);
 void bind_mutation_slot_changed(struct dom_document *document, struct dom_element *slot);
 int bind_mutation_requeue(struct bind_window *window);
+void bind_mutation_dropped(struct bind_window *window, int all);
 int bind_mutation_custom(struct vm_realm *realm, vm_value observer, vm_value names);
 int bind_mutation_adopted(struct dom_document *origin, struct dom_node *node);
 int bind_mutation_attribute(struct dom_document *document, struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
