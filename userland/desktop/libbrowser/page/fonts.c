@@ -393,6 +393,7 @@ fonts_open_arrived(
 				fonts_drop_job(font);
 				font->entry = -1;
 				font->state = FONTS_FAILED;
+				fonts_settle_followers(font);
 			} else {
 				declared = 1;
 				font->hidden = fonts_period(font, page->now) == FONTS_BLOCK;
@@ -1073,9 +1074,11 @@ fonts_find_leader(
 			continue;
 		if (other->scope != font->scope || other->framed != font->framed)
 			continue;
-		if (strcmp(other->sources[other->source], location) != 0)
+		if (other->request == NULL && other->waiting_on == NULL && other->state != FONTS_DECODING)
 			continue;
-		if (other->request != NULL || other->waiting_on != NULL || other->state == FONTS_DECODING)
+		if (other->source >= other->source_count)
+			continue;
+		if (strcmp(other->sources[other->source], location) == 0)
 			return other;
 	}
 	return NULL;
@@ -1410,11 +1413,23 @@ page_fonts_preload_end(
 	struct page_font *font,
 	struct page_prefetched *entry)
 {
+	struct page *page;
+	struct page_font *other;
+	size_t index;
+
 	/* The font waits no longer. */
 	font->waiting_on = NULL;
 
-	/* One that ended badly (or was let go): the font's own fetch. */
+	/* One that ended badly (or was let go): the font's own fetch, and the faces that waited for it fetch their own. */
 	if (entry->error != 0 || entry->status < 200 || entry->status > 299) {
+		page = font->page;
+		for (index = 0; index < page->fonts.count; index++) {
+			other = *(struct page_font **)wb_vector_at(&page->fonts, index);
+			if (other->leader != font)
+				continue;
+			other->leader = NULL;
+			other->state = other->given_up ? FONTS_UNUSED : FONTS_WANTED;
+		}
 		fonts_start(font);
 		return;
 	}
