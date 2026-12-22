@@ -3764,6 +3764,12 @@ list_fit_prefix(
 		}
 		for (; at < end; at += used) {
 			used = wb_utf16_decode(fragment->text + at, fragment->length - at, &code_point);
+
+			/* A preserved tab is a fragment of its own, as wide as the line made it, its spacing included. */
+			if (code_point == 0x09U && fragment->length == used) {
+				cluster = fragment->width;
+				continue;
+			}
 			error = text_glyph(walk->text, &fragment->font, code_point, 0, &glyph);
 			if (error != 0)
 				return error;

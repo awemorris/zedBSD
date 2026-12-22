@@ -236,7 +236,10 @@ caret_advance(
 		if (inside)
 			continue;
 		if (code_point == 0x09U) {
-			if (text_glyph(tree->text, &fragment->font, 0x20U, 0, &glyph) == 0)
+			/* A preserved tab is a fragment of its own, as wide as the line made it. */
+			if (fragment->length == used)
+				pen = fragment->width;
+			else if (text_glyph(tree->text, &fragment->font, 0x20U, 0, &glyph) == 0)
 				pen += (layout_unit)glyph.advance_units * 8;
 			continue;
 		}
@@ -891,7 +894,9 @@ caret_pick_text(
 		if (inside) {
 			/* A character a ligature covers takes no room: the ligature's glyph is at its first. */
 		} else if (code_point == 0x09U) {
-			if (text_glyph(tree->text, &fragment->font, 0x20U, 0, &glyph) == 0)
+			if (fragment->length == used)
+				advance = fragment->width;
+			else if (text_glyph(tree->text, &fragment->font, 0x20U, 0, &glyph) == 0)
 				advance += (layout_unit)glyph.advance_units * 8;
 		} else if (text_glyph(tree->text, &fragment->font, code_point, 0, &glyph) == 0) {
 			advance += (layout_unit)glyph.advance_units;
