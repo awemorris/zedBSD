@@ -2409,6 +2409,7 @@ computed_write_content(
 	size_t index;
 	int in_string;
 	int in_alt;
+	int written;
 	int error;
 
 	if (style->content == NULL || style->content->count == 0)
@@ -2416,6 +2417,7 @@ computed_write_content(
 	error = 0;
 	in_string = 0;
 	in_alt = 0;
+	written = 0;
 	for (index = 0; error == 0 && index < style->content->count; index++) {
 		item = &style->content->items[index];
 
@@ -2426,9 +2428,10 @@ computed_write_content(
 				error = computed_ascii("\"", out);
 			in_string = 0;
 			if (error == 0)
-				error = computed_ascii(" /", out);
+				error = computed_ascii(written ? " /" : "/", out);
 			if (error != 0)
 				break;
+			written = 1;
 		}
 
 		/* A string, or an attribute's value, joins the string before it. */
@@ -2439,11 +2442,12 @@ computed_write_content(
 				part = attribute != NULL ? attribute->value : NULL;
 			}
 			if (!in_string) {
-				if (index > 0)
+				if (written)
 					error = computed_ascii(" ", out);
 				if (error == 0)
 					error = computed_ascii("\"", out);
 				in_string = 1;
+				written = 1;
 			}
 			if (error == 0)
 				error = computed_write_string_body(part, out);
@@ -2454,10 +2458,11 @@ computed_write_content(
 		if (in_string)
 			error = computed_ascii("\"", out);
 		in_string = 0;
-		if (error == 0 && index > 0)
+		if (error == 0 && written)
 			error = computed_ascii(" ", out);
 		if (error != 0)
 			break;
+		written = 1;
 		switch (item->kind) {
 		case CSS_CONTENT_ITEM_ATTR:
 			/* No element: the item as it was given. */

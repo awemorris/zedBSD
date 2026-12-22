@@ -9022,8 +9022,37 @@ static const char *const values_content_images[] = {
 	"repeating-radial-gradient",
 	"repeating-conic-gradient",
 	"image-set",
-	"-webkit-image-set"
+	"-webkit-image-set",
+	"-webkit-linear-gradient",
+	"-webkit-radial-gradient",
+	"-webkit-repeating-linear-gradient",
+	"-webkit-repeating-radial-gradient",
+	"-webkit-gradient"
 };
+
+/* The words that no counter or counter style is named. */
+static const char *const values_content_reserved[] = {
+	"initial",
+	"inherit",
+	"unset",
+	"revert",
+	"revert-layer",
+	"default"
+};
+
+/* Tells whether an identifier is one of the words no counter or counter style may be named (none aside). */
+static int
+values_content_is_reserved(
+	const struct css_token *token)
+{
+	size_t entry;
+
+	for (entry = 0; entry < sizeof(values_content_reserved) / sizeof(values_content_reserved[0]); entry++) {
+		if (css_ident_equal(token, values_content_reserved[entry]))
+			return 1;
+	}
+	return 0;
+}
 
 /*
  * Reads the arguments of counter(name[, style]) or counters(name, "separator"[, style]) into an item.  The tokens are the function,
@@ -9048,7 +9077,7 @@ values_content_counter(
 
 	/* The name (none is one too). */
 	index = values_skip_space(tokens, end, 1U);
-	if (index >= end || tokens[index].type != CSS_TOKEN_IDENT)
+	if (index >= end || tokens[index].type != CSS_TOKEN_IDENT || values_content_is_reserved(&tokens[index]))
 		return EINVAL;
 	item->text = css_atom_from_units(parse->heap, tokens[index].text, tokens[index].length);
 	if (item->text == NULL)
@@ -9074,7 +9103,7 @@ values_content_counter(
 		if (tokens[index].type != CSS_TOKEN_COMMA)
 			return EINVAL;
 		index = values_skip_space(tokens, end, index + 1U);
-		if (index >= end || tokens[index].type != CSS_TOKEN_IDENT)
+		if (index >= end || tokens[index].type != CSS_TOKEN_IDENT || values_content_is_reserved(&tokens[index]))
 			return EINVAL;
 		for (entry = 0; entry < sizeof(values_counter_styles) / sizeof(values_counter_styles[0]); entry++) {
 			if (css_ident_equal(&tokens[index], values_counter_styles[entry].name)) {
@@ -9083,12 +9112,15 @@ values_content_counter(
 			}
 		}
 
-		/* decimal is the style left out; another name is kept as written (a style this engine does not know is drawn as decimal). */
-		if (entry != 0) {
+		/* decimal is the style left out; a style known is kept by its own name, another as written (it is drawn as decimal). */
+		if (entry < sizeof(values_counter_styles) / sizeof(values_counter_styles[0])) {
+			if (entry != 0)
+				item->style_name = css_atom_from_ascii(parse->heap, values_counter_styles[entry].name);
+		} else {
 			item->style_name = css_atom_from_units(parse->heap, tokens[index].text, tokens[index].length);
-			if (item->style_name == NULL)
-				return ENOMEM;
 		}
+		if (entry != 0 && item->style_name == NULL)
+			return ENOMEM;
 		index = values_skip_space(tokens, end, index + 1U);
 		if (index < end)
 			return EINVAL;
@@ -9223,11 +9255,11 @@ values_content(
 		is_word = css_ident_equal(&tokens[0], "none");
 		if (!is_word)
 			is_word = css_ident_equal(&tokens[0], "normal");
-		if (!is_word)
-			return EINVAL;
-		value->kind = CSS_VALUE_KEYWORD;
-		value->keyword = 0;
-		return 0;
+		if (is_word) {
+			value->kind = CSS_VALUE_KEYWORD;
+			value->keyword = 0;
+			return 0;
+		}
 	}
 
 	/* The items in order (up to the room there is; the rest is read for its validity only). */
