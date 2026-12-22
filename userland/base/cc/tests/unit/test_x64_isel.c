@@ -1934,6 +1934,39 @@ test_lower_call_struct_args(void)
 		NULL
 	};
 
+	static const char *const overaligned_ir[] = {
+		"agg A0 size 32 align 32",
+		"declare func $g",
+		"func $k global (i64 v1) -> void {",
+		"  slot s0 size 32 align 16 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  call.void $g(i64 v1, blk A0 v2)",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const overaligned_expected[] = {
+		"0: MOV v0.8, %rdi.8",
+		"0: JMP b1",
+		"1: LEA v1.8, [s0+0].8",
+		"1: MOV v2.8, %rsp.8",
+		"1: AND %rsp.8, $-32",
+		"1: MOV v3.8, [v1+0].8",
+		"1: MOV [%rsp+0].8, v3.8",
+		"1: MOV v3.8, [v1+8].8",
+		"1: MOV [%rsp+8].8, v3.8",
+		"1: MOV v3.8, [v1+16].8",
+		"1: MOV [%rsp+16].8, v3.8",
+		"1: MOV v3.8, [v1+24].8",
+		"1: MOV [%rsp+24].8, v3.8",
+		"1: MOV %rdi.8, v0.8",
+		"1: CALL $g call, {gp=1 sse=0 al=0 stack=32}",
+		"1: MOV %rsp.8, v2.8",
+		"1: RET mask=0",
+		NULL
+	};
+
 	static const char *const hidden_ir[] = {
 		"agg A0 size 24 align 8",
 		"declare func $g",
@@ -1957,6 +1990,9 @@ test_lower_call_struct_args(void)
 
 	/* {long; double} travels in rdi and xmm0; the 24-byte aggregate is copied to the stack, which comes first. */
 	expect_function("aggregates", ir, "f", -1, expected);
+
+	/* rsp is rounded down to the 32 bytes of the aggregate for the call, which finds it at a multiple of 32, and is put back after it. */
+	expect_function("overaligned on the stack", overaligned_ir, "k", -1, overaligned_expected);
 
 	/* A result in memory: the address of the buffer is the first argument, in rdi, and the others move up by one register. */
 	expect_function("result in memory", hidden_ir, "h", -1, hidden_expected);

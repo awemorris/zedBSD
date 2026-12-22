@@ -152,6 +152,7 @@ struct x64_call_layout {
 	unsigned gp_used;		/* general registers used by arguments (hidden pointer included) */
 	unsigned sse_used;		/* XMM registers used by arguments */
 	uint64_t stack_bytes;		/* argument area size, a multiple of 16 */
+	uint64_t stack_align;		/* largest alignment of an argument on the stack, 0 when none is */
 	unsigned gp_mask;		/* Microsoft convention: bit i is set when slot i (rcx, rdx, r8, r9) carries an argument */
 	unsigned sse_mask;		/* Microsoft convention: bit i is set when slot i (xmm0 to xmm3) carries an argument */
 };
