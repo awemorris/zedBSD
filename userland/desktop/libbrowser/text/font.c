@@ -193,7 +193,7 @@ static void font_want(struct text_system *system, int entry);
 static int font_range_contains(const struct text_family *family, uint32_t code_point);
 static int font_family_is(const struct text_system *system, const void *key, const void *family);
 static unsigned font_composite_find(struct text_system *system, int composite, uint32_t code_point, int *face_index, int *waiting);
-static unsigned font_own_find(struct text_system *system, const struct text_font *font, uint32_t code_point, int *face_index);
+static unsigned font_face_find(struct text_system *system, int face, uint32_t code_point, int *face_index);
 static const struct font_space *font_space_of(uint32_t code_point);
 static int font_ignorable_is(uint32_t code_point);
 
@@ -352,6 +352,7 @@ text_select_font(
 	font->face = TEXT_FACE_SANS;
 	if (monospace && system->faces[TEXT_FACE_MONO].open)
 		font->face = TEXT_FACE_MONO;
+	font->default_face = font->face;
 
 	/* The language the text system gives a text that declares none; the caller may set its own. */
 	font->japanese = system->japanese;
@@ -1294,13 +1295,15 @@ font_key(
 	uint64_t key;
 
 	/*
-	 * The code point (bits 0 to 20), the size in 1/64 pixels (21 to 38:
-	 * FONT_PIXELS_MAX is below 4096), the Japanese flag (39), the bold flag
-	 * (40), the face (41 to 49: TEXT_FACES is below 512) and the composite
-	 * (50 to 63: TEXT_DECLARED_MAX is below 16384), in separate bits.
+	 * The code point (bits 0 to 20), the size in 1/64 pixels (21 to 37:
+	 * FONT_PIXELS_MAX is below 2048), whether the default face is the
+	 * monospaced one (38), the Japanese flag (39), the bold flag (40), the
+	 * face (41 to 49: TEXT_FACES is below 512) and the composite (50 to 63:
+	 * TEXT_DECLARED_MAX is below 16384), in separate bits.
 	 */
 	key = code_point;
 	key |= (uint64_t)(uint32_t)(font->size * 64.0f + 0.5f) << 21;
+	key |= (uint64_t)(font->default_face == TEXT_FACE_MONO) << 38;
 	key |= (uint64_t)(font->japanese & 1) << 39;
 	key |= (uint64_t)(font->bold & 1) << 40;
 	key |= (uint64_t)font->face << 41;
@@ -1457,7 +1460,8 @@ font_bytes_count(
  * Finds the face that draws a code point of a font and its glyph's index
  * there (0 when none has it): a member of the font's composite that covers
  * the code point and has the glyph (the one declared last first), else the
- * font's own face, else (for Japanese text) the Japanese fallback face, else
+ * font's own face (the default face the style chose when the composite has
+ * the font's face), else (for Japanese text) the Japanese fallback face, else
  * the fallback face, else the monospaced face, else (for other text) the
  * Japanese fallback face, the last that may have it (it has the phonetic
  * letters and many signs the others lack).  A member that is not open yet
@@ -1515,12 +1519,10 @@ font_find(
 		if (index != 0)
 			return index;
 
-		/* The members were looked at by their ranges: a web face is not asked again (the first available face is among them). */
-		*face_index = font->face;
-		if (font->face < TEXT_FACE_WEB)
-			index = font_own_find(system, font, code_point, face_index);
+		/* The members were looked at by their ranges (the first available face is among them): the default face the style chose is next. */
+		index = font_face_find(system, font->default_face, code_point, face_index);
 	} else {
-		index = font_own_find(system, font, code_point, face_index);
+		index = font_face_find(system, font->face, code_point, face_index);
 	}
 
 	/* Japanese text takes the Japanese forms of the characters the font lacks, from a face that opens when first needed. */
@@ -1655,21 +1657,21 @@ font_ignorable_is(
 }
 
 /*
- * Finds a code point's glyph in the font's own face (0 when it lacks it).
- * A no-break space is the face's space: the default faces lack it, and the
- * companion that would give it draws another font at that font's width.
+ * Finds a code point's glyph in a face (0 when it lacks it).  A no-break
+ * space is the face's space: the default faces lack it, and the companion
+ * that would give it draws another font at that font's width.
  */
 static unsigned
-font_own_find(
+font_face_find(
 	struct text_system *system,
-	const struct text_font *font,
+	int face,
 	uint32_t code_point,
 	int *face_index)
 {
 	unsigned index;
 
-	/* The font's own face. */
-	*face_index = font->face;
+	/* The face. */
+	*face_index = face;
 	if (code_point == 0xa0U)
 		code_point = 0x20U;
 	index = truetype_glyph_index(system->faces[*face_index].face, code_point);

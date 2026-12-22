@@ -242,9 +242,11 @@ struct text_composite {
  * fractional: the layout measures with it), the whole pixel size its glyphs
  * are drawn at, whether it is drawn bold, and whether the characters its
  * faces lack come from the Japanese fallback before the general one (the
- * text's language is Japanese: its kanji take the Japanese forms), and the
+ * text's language is Japanese: its kanji take the Japanese forms), the
  * width of the outline its glyphs are drawn as in place of their ink (in
- * 1/256 pixels; 0: the ink).
+ * 1/256 pixels; 0: the ink), and the default face the style chose (the
+ * sans or the monospaced face, text_select_font), which draws what no
+ * member of the composite draws (yet) when the face is a member's.
  */
 struct text_font {
 	int face;
@@ -254,6 +256,7 @@ struct text_font {
 	int bold;
 	int japanese;
 	unsigned stroke;
+	int default_face;
 };
 
 /*
