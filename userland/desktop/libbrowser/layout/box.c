@@ -3015,6 +3015,13 @@ layout_box_paint_same(
 	if (memcmp(style->border_color, with->border_color, sizeof(style->border_color)) != 0)
 		return 0;
 
+	/* The place and size of the background, and the place of the content. */
+	if (memcmp(style->background_position, with->background_position, sizeof(style->background_position)) != 0 ||
+	    memcmp(style->background_size, with->background_size, sizeof(style->background_size)) != 0 ||
+	    style->background_size_keyword != with->background_size_keyword ||
+	    memcmp(style->object_position, with->object_position, sizeof(style->object_position)) != 0)
+		return 0;
+
 	/* The outline's offset, the corners, and the colors and the shadow of the text and its decoration. */
 	if (style->outline_offset != with->outline_offset || memcmp(style->radius, with->radius, sizeof(style->radius)) != 0)
 		return 0;
@@ -3059,6 +3066,12 @@ box_patch_colors(
 	memcpy(style->border_color, from->border_color, sizeof(style->border_color));
 	style->outline_color = from->outline_color;
 	style->opacity = from->opacity;
+
+	/* The place and size of the background, and the place of the content. */
+	memcpy(style->background_position, from->background_position, sizeof(style->background_position));
+	memcpy(style->background_size, from->background_size, sizeof(style->background_size));
+	style->background_size_keyword = from->background_size_keyword;
+	memcpy(style->object_position, from->object_position, sizeof(style->object_position));
 
 	/* The outline's offset, the corners, and the colors and the shadow of the text and its decoration. */
 	style->outline_offset = from->outline_offset;

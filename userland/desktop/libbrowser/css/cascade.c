@@ -2759,9 +2759,10 @@ css_style_makes_context(
 /*
  * Tells whether two styles of an element (the one kept and the one that
  * takes its place) differ only in what is painted of the element's own box
- * and not in what any box is made of: the background color, the border
- * colors, the outline color and offset, the corner radii, the box shadows
- * and the opacity, the text decoration's color, and the custom properties
+ * and not in what any box is made of: the background color, the place and
+ * size of the background's one layer, the border colors, the outline color
+ * and offset, the corner radii, the box shadows and the opacity, the place
+ * of a replaced element's content, the text decoration's color, and the custom properties
  * with them (they reach a box only through the properties that use them);
  * and the transform of an element that has one in both (the transform moves
  * the box and what is in it, and scales a box with nothing inside, after
@@ -2804,6 +2805,10 @@ css_style_paint_only(
 	/* The new style with the kept one's values of those properties is the kept one (copied whole, so that what the fields leave between them is compared as it is). */
 	memcpy(&mixed, style, sizeof(mixed));
 	mixed.background_color = kept->background_color;
+	memcpy(mixed.background_position, kept->background_position, sizeof(mixed.background_position));
+	memcpy(mixed.background_size, kept->background_size, sizeof(mixed.background_size));
+	mixed.background_size_keyword = kept->background_size_keyword;
+	memcpy(mixed.object_position, kept->object_position, sizeof(mixed.object_position));
 	memcpy(mixed.border_color, kept->border_color, sizeof(mixed.border_color));
 	mixed.outline_color = kept->outline_color;
 	mixed.outline_offset = kept->outline_offset;
@@ -14497,23 +14502,10 @@ cascade_animation_group(
 	case CSS_PROP_ANIMATION_TIMING_FUNCTION:
 	case CSS_PROP_ANIMATION_ITERATION_COUNT:
 	case CSS_PROP_ANIMATION_DIRECTION:
-	case CSS_PROP_STOP_COLOR:
-	case CSS_PROP_BORDER_INLINE_START_WIDTH:
-	case CSS_PROP_BORDER_INLINE_END_WIDTH:
-	case CSS_PROP_BORDER_BLOCK_START_WIDTH:
-	case CSS_PROP_BORDER_BLOCK_END_WIDTH:
-	case CSS_PROP_BORDER_INLINE_START_STYLE:
-	case CSS_PROP_BORDER_INLINE_END_STYLE:
-	case CSS_PROP_BORDER_BLOCK_START_STYLE:
-	case CSS_PROP_BORDER_BLOCK_END_STYLE:
 	case CSS_PROP_BACKGROUND_IMAGE:
 	case CSS_PROP_BACKGROUND_REPEAT:
 	case CSS_PROP_BACKGROUND_ATTACHMENT:
 	case CSS_PROP_BACKGROUND_CLIP:
-	case CSS_PROP_BACKGROUND_POSITION_X:
-	case CSS_PROP_BACKGROUND_POSITION_Y:
-	case CSS_PROP_BACKGROUND_SIZE_WIDTH:
-	case CSS_PROP_BACKGROUND_SIZE_HEIGHT:
 		return -1;
 	default:
 		return property;
@@ -14662,6 +14654,26 @@ cascade_animation_length(
 	case CSS_PROP_TEXT_INDENT:
 		*nonnegative = 0;
 		return &style->text_indent;
+	case CSS_PROP_VERTICAL_ALIGN:
+		*nonnegative = 0;
+		return &style->vertical_offset;
+	case CSS_PROP_BACKGROUND_POSITION_X:
+	case CSS_PROP_BACKGROUND_POSITION_Y:
+		*nonnegative = 0;
+		return &style->background_position[group - CSS_PROP_BACKGROUND_POSITION_X];
+	case CSS_PROP_BACKGROUND_SIZE_WIDTH:
+	case CSS_PROP_BACKGROUND_SIZE_HEIGHT:
+		return &style->background_size[group - CSS_PROP_BACKGROUND_SIZE_WIDTH];
+	case CSS_PROP_OBJECT_POSITION_X:
+	case CSS_PROP_OBJECT_POSITION_Y:
+		*nonnegative = 0;
+		return &style->object_position[group - CSS_PROP_OBJECT_POSITION_X];
+	case CSS_PROP_TRANSFORM_ORIGIN_X:
+	case CSS_PROP_TRANSFORM_ORIGIN_Y:
+		*nonnegative = 0;
+		return &style->transform_origin[group - CSS_PROP_TRANSFORM_ORIGIN_X];
+	case CSS_PROP_FLEX_BASIS:
+		return &style->flex_basis;
 	default:
 		return NULL;
 	}
@@ -14694,6 +14706,19 @@ cascade_animation_pixels(
 	default:
 		return NULL;
 	}
+}
+
+/* Whether a style's value of a group is the length cascade_animation_length gives and not a keyword (of vertical-align or background-size). */
+static int
+cascade_animation_lengths(
+	const struct css_style *style,
+	int group)
+{
+	if (group == CSS_PROP_VERTICAL_ALIGN)
+		return style->vertical_align == CSS_VALIGN_LENGTH;
+	if (group == CSS_PROP_BACKGROUND_SIZE_WIDTH || group == CSS_PROP_BACKGROUND_SIZE_HEIGHT)
+		return style->background_size_keyword == CSS_BACKGROUND_SIZE_LENGTHS;
+	return 1;
 }
 
 /* The color of a paint that is a color, or CSS_CURRENT_COLOR for currentcolor (0 for none or a reference, which do not mix). */
@@ -14836,9 +14861,15 @@ cascade_animation_compose(
 	int nonnegative;
 	int index;
 
+	/* A logical side is its physical one. */
+	group = cascade_margin_property(group, value->writing_mode, value->direction, value->writing_sideways);
 	switch (group) {
 	case CSS_PROP_COLOR:
 		value->color = cascade_color_add(under->color, value->color);
+		return;
+	case CSS_PROP_Z_INDEX:
+		if (!under->z_index_auto && !value->z_index_auto)
+			value->z_index += under->z_index;
 		return;
 	case CSS_PROP_BACKGROUND_COLOR:
 		value->background_color = cascade_color_add(cascade_color_resolved(under->background_color, under),
@@ -14872,7 +14903,7 @@ cascade_animation_compose(
 	}
 	length = cascade_animation_length(value, group, &nonnegative);
 	below = cascade_animation_length(under, group, &nonnegative);
-	if (length == NULL || (below->unit != CSS_UNIT_PX && below->unit != CSS_UNIT_PERCENT) ||
+	if (length == NULL || !cascade_animation_lengths(under, group) || !cascade_animation_lengths(value, group) || (below->unit != CSS_UNIT_PX && below->unit != CSS_UNIT_PERCENT) ||
 	    (length->unit != CSS_UNIT_PX && length->unit != CSS_UNIT_PERCENT))
 		return;
 	if (below->unit == length->unit) {
@@ -14915,12 +14946,26 @@ cascade_animation_mix(
 	float percent_b;
 	float pixels_a;
 	float pixels_b;
+	float mixed;
 	int nonnegative;
 	int index;
 	int turns_a;
 	int turns_b;
 
+	/* A logical side is its physical one. */
+	group = cascade_margin_property(group, style->writing_mode, style->direction, style->writing_sideways);
 	switch (group) {
+	case CSS_PROP_Z_INDEX:
+		/* An integer, rounded; auto does not mix. */
+		if (from->z_index_auto || to->z_index_auto)
+			return 0;
+		mixed = (float)from->z_index + (float)(to->z_index - from->z_index) * share;
+		style->z_index = (int)(mixed + (mixed < 0.0f ? -0.5f : 0.5f));
+		style->z_index_auto = 0;
+		return 1;
+	case CSS_PROP_STOP_COLOR:
+		style->stop_color = cascade_color_mix_current(from->stop_color, to->stop_color, share, style);
+		return 1;
 	case CSS_PROP_VISIBILITY:
 		/* Between visible and another value it is visible, but at the ends. */
 		if (from->visibility != 0 && to->visibility != 0)
@@ -15021,7 +15066,7 @@ cascade_animation_mix(
 		return 1;
 	}
 	length = cascade_animation_length(style, group, &nonnegative);
-	if (length == NULL)
+	if (length == NULL || !cascade_animation_lengths(from, group) || !cascade_animation_lengths(to, group))
 		return 0;
 	a = cascade_animation_length(from, group, &nonnegative);
 	b = cascade_animation_length(to, group, &nonnegative);
@@ -15052,7 +15097,40 @@ cascade_animation_mix(
 	}
 	if (nonnegative && length->value < 0.0f)
 		length->value = 0.0f;
+	if (group == CSS_PROP_VERTICAL_ALIGN)
+		style->vertical_align = CSS_VALIGN_LENGTH;
+	if (group == CSS_PROP_BACKGROUND_SIZE_WIDTH)
+		style->background_size_keyword = CSS_BACKGROUND_SIZE_LENGTHS;
 	return 1;
+}
+
+/*
+ * Whether a group is a background longhand that the animation leaves (it mixes only the one layer the style's own fields hold): of a
+ * style, or a parent it may inherit from, with several layers, or that a keyframe gives a list of layers.
+ */
+static int
+cascade_animation_layered(
+	const struct css_style *style,
+	const struct css_style *parent,
+	const struct css_keyframes_rule *rule,
+	int group)
+{
+	const struct css_declaration *declaration;
+	size_t index;
+	size_t at;
+
+	if (group < CSS_PROP_BACKGROUND_POSITION_X || group > CSS_PROP_BACKGROUND_SIZE_HEIGHT)
+		return 0;
+	if (style->background_more != NULL || (parent != NULL && parent->background_more != NULL))
+		return 1;
+	for (index = 0; index < rule->frame_count; index++) {
+		for (at = 0; at < rule->frames[index].declaration_count; at++) {
+			declaration = &rule->frames[index].declarations[at];
+			if (declaration->property == group && declaration->value.kind == CSS_VALUE_LAYERS)
+				return 1;
+		}
+	}
+	return 0;
 }
 
 /* Whether an @keyframes rule sets a property cascade_animation_others mixes. */
@@ -15107,7 +15185,7 @@ cascade_animation_others(
 		for (declaration = 0; declaration < rule->frames[index].declaration_count; declaration++) {
 			group = cascade_animation_group(rule->frames[index].declarations[declaration].property);
 			if (group < 0 || (group == CSS_PROP_COLOR) != (colors != 0) || (seen[group / 8] & (1U << (group % 8))) != 0 ||
-			    cascade_animation_held(engine, group))
+			    cascade_animation_held(engine, group) || cascade_animation_layered(style, parent, rule, group))
 				continue;
 			seen[group / 8] |= (unsigned char)(1U << (group % 8));
 
