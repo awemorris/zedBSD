@@ -490,6 +490,7 @@ static uint64_t svg_hash_string(uint64_t hash, const struct vm_string *string);
 static uint64_t svg_hash_markup(uint64_t hash, const struct dom_node *node, int depth);
 static int svg_value_references(const struct vm_string *value, int reference);
 static int svg_references_below(const struct dom_node *node, int depth);
+static int svg_references_of(const struct dom_element *element);
 static int svg_stroke(struct svg_canvas *canvas, const struct svg_shape *shape, const struct svg_matrix *matrix, const struct svg_style *style, uint32_t color, float alpha, const struct svg_source *source);
 static void svg_composite_row(struct svg_canvas *canvas, int row, uint32_t color, float alpha, const struct svg_source *source);
 static struct dom_element *svg_find_root(struct dom_node *node, int depth);
@@ -4694,6 +4695,10 @@ page_svg_style_digest(
 	/* Without an engine and the root's style, nothing inside is styled. */
 	if (paint == NULL || paint->css == NULL || paint->style == NULL)
 		return 0;
+
+	/* A picture that draws nothing follows no style of what is inside (the definitions of a sprite sheet are drawn by others' use). */
+	if (svg_draws_nothing(svg))
+		return 0;
 	memset(&run, 0, sizeof(run));
 	run.css = paint->css;
 	run.root_style = paint->style;
@@ -4732,12 +4737,15 @@ page_svg_markup_digest(
  * Tells whether the svg's picture may name elements by id: an attribute of
  * it or of an element below it is a reference (an href of #id) or has a
  * url(#id) in it.  The element named may be outside the svg, so its change
- * is not one of the svg's markup.
+ * is not one of the svg's markup.  Of an svg that draws nothing only its own
+ * attributes count: what the elements inside name is drawn by none of them.
  */
 int
 page_svg_has_references(
 	const struct dom_element *svg)
 {
+	if (svg_draws_nothing(svg))
+		return svg_references_of(svg);
 	return svg_references_below(&svg->node, 0);
 }
 
@@ -4770,23 +4778,32 @@ svg_value_references(
 	return 0;
 }
 
+/* Tells whether an element has an attribute that names an element by id. */
+static int
+svg_references_of(
+	const struct dom_element *element)
+{
+	size_t index;
+
+	for (index = 0; index < element->attribute_count; index++) {
+		if (svg_value_references(element->attributes[index].value, svg_same_name(element->attributes[index].name, "href")))
+			return 1;
+	}
+	return 0;
+}
+
 /* Tells whether a node or one below it (no deeper than the picture is drawn) has an attribute that names an element by id. */
 static int
 svg_references_below(
 	const struct dom_node *node,
 	int depth)
 {
-	const struct dom_element *element;
 	const struct dom_node *child;
-	size_t index;
 
 	if (node->type != DOM_ELEMENT || depth > SVG_DEPTH)
 		return 0;
-	element = (const struct dom_element *)node;
-	for (index = 0; index < element->attribute_count; index++) {
-		if (svg_value_references(element->attributes[index].value, svg_same_name(element->attributes[index].name, "href")))
-			return 1;
-	}
+	if (svg_references_of((const struct dom_element *)node))
+		return 1;
 	for (child = node->first_child; child != NULL; child = child->next) {
 		if (svg_references_below(child, depth + 1))
 			return 1;
