@@ -1,0 +1,413 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The i386 assembler in its 16-bit and 32-bit modes against the bytes of another assembler.
+ *
+ * Each case of tests/unit/i386_x86_cases.txt (made into i386_x86_vectors.h by
+ * tests/gen-i386-x86-vectors.sh from what clang writes) is a source in one
+ * mode or more.  The test assembles the source with the tool's own
+ * assembler for i386 and compares the bytes of .text and the relocations,
+ * which hold the symbol, the type and the addend (the field of a relocation
+ * is zero in the object the assembler builds, and the vector has zeroed it
+ * too).  The cases cover the instructions of the encoder's table written in
+ * the modes .code16, .code16gcc and .code32: the operand-size and
+ * address-size prefixes, the order of the prefixes, the segment overrides,
+ * the 16-bit and the 32-bit addresses, the sizes of the displacements and
+ * the relocations of 16 bits.
+ *
+ * The rest of the tests give the assembler what it must refuse, and what it
+ * must take without writing a byte: sources that name the 64-bit mode, the
+ * Intel syntax, a 16-bit address of registers that do not exist, a
+ * displacement or an address that does not fit 16 bits.
+ */
+
+#include <stdio.h>
+#include <stdint.h>
+#include <string.h>
+
+#define CHECK_IMPLEMENTATION
+#include "tests/check.h"
+#include "lib/zc.h"
+#include "lib/zc_elf.h"
+#include "lib/zc_obj.h"
+#include "lib/zc_target.h"
+#include "as/as.h"
+#include "tests/unit/i386_x86_vectors.h"
+
+/* The longest source the tests assemble. */
+#define SOURCE_SIZE	8192
+
+/* The size of the line the diagnostics of a failed check are formatted into. */
+#define MESSAGE_SIZE	1024
+
+/* The line a failed check names. */
+static char check_message[MESSAGE_SIZE];
+
+/*
+ * One relocation type of the vectors: its name and number.
+ */
+struct reloc_name {
+	const char *name;
+	uint32_t number;
+};
+
+/* The relocation types the vectors name. */
+static const struct reloc_name reloc_names[] = {
+	{ "R_386_32", ZC_R_386_32 },
+	{ "R_386_PC32", ZC_R_386_PC32 },
+	{ "R_386_PLT32", ZC_R_386_PLT32 },
+	{ "R_386_GOTOFF", ZC_R_386_GOTOFF },
+	{ "R_386_GOTPC", ZC_R_386_GOTPC },
+	{ "R_386_16", ZC_R_386_16 },
+	{ "R_386_PC16", ZC_R_386_PC16 },
+	{ "R_386_8", ZC_R_386_8 },
+	{ "R_386_PC8", ZC_R_386_PC8 },
+	{ NULL, 0 }
+};
+
+/*
+ * Returns the number of a relocation type by its name, 0 when the name is unknown.
+ */
+static uint32_t
+reloc_number(
+	const char *name)
+{
+	const struct reloc_name *entry;
+	int different;
+
+	/* Looks the name up. */
+	for (entry = reloc_names;
+	     entry->name != NULL;
+	     entry++) {
+		different = strcmp(entry->name, name);
+		if (different == 0)
+			return entry->number;
+	}
+
+	/* The name is not one the vectors use. */
+	return 0;
+}
+
+/*
+ * Writes the lines of a vector into text, one to a line: 0, or -1 when they do not fit.
+ */
+static int
+join_lines(
+	const char *const *lines,
+	char *text,
+	size_t size)
+{
+	size_t used;
+	size_t length;
+	unsigned index;
+
+	/* Copies each line and its newline. */
+	used = 0;
+	for (index = 0;
+	     lines[index] != NULL;
+	     index++) {
+		length = strlen(lines[index]);
+		if (used + length + 2 > size)
+			return -1;
+		memcpy(text + used, lines[index], length);
+		text[used + length] = '\n';
+		used += length + 1;
+	}
+	text[used] = '\0';
+
+	/* Succeeded: the text is whole. */
+	return 0;
+}
+
+/*
+ * Assembles a text for i386 into obj, with the messages written to a file nobody reads: the status of the assembler.
+ */
+static int
+assemble_i386(
+	const char *text,
+	struct zc_obj *obj,
+	unsigned long *error_count)
+{
+	struct zc_diag diag;
+	FILE *quiet;
+	int status;
+
+	/* The messages are not wanted. */
+	quiet = fopen("/dev/null", "w");
+	CHECK(quiet != NULL);
+	if (quiet == NULL)
+		return -1;
+
+	/* Assembles the text. */
+	zc_diag_init(&diag, "test_as_i386_x86", quiet);
+	zc_obj_init(obj, &zc_target_i386);
+	status = as_assemble("case.s", text, strlen(text), &zc_target_i386, obj, &diag);
+	*error_count = diag.error_count;
+	fclose(quiet);
+
+	/* Reports what the assembler said. */
+	return status;
+}
+
+/*
+ * Checks one vector: the bytes of .text and each relocation.
+ */
+static void
+check_vector(
+	const struct i386_x86_vector *vector)
+{
+	char text[SOURCE_SIZE];
+	struct zc_obj obj;
+	const struct zc_obj_section *section;
+	const struct zc_obj_reloc *reloc;
+	const struct zc_obj_symbol *symbol;
+	unsigned long errors;
+	uint32_t index;
+	unsigned reloc_index;
+	unsigned position;
+	int status;
+
+	/* Assembles the source of the vector. */
+	status = join_lines(vector->lines, text, sizeof(text));
+	CHECK(status == 0);
+	if (status != 0)
+		return;
+	status = assemble_i386(text, &obj, &errors);
+	check_count++;
+	if (status != 0) {
+		sprintf(check_message, "[%s] the assembler refused the source", vector->name);
+		check_fail(__FILE__, __LINE__, check_message);
+		zc_obj_free(&obj);
+		return;
+	}
+
+	/* The object has the .text section, and the bytes of the vector are its contents. */
+	index = zc_obj_find_section(&obj, ".text");
+	check_count++;
+	if (index == ZC_OBJ_NONE) {
+		sprintf(check_message, "[%s] no .text section", vector->name);
+		check_fail(__FILE__, __LINE__, check_message);
+		zc_obj_free(&obj);
+		return;
+	}
+	section = zc_obj_section_at(&obj, index);
+	check_count++;
+	if (section->data.length != vector->length) {
+		sprintf(check_message, "[%s] .text is %lu bytes, expected %u", vector->name, (unsigned long)section->data.length, vector->length);
+		check_fail(__FILE__, __LINE__, check_message);
+	} else {
+		check_count++;
+		for (position = 0;
+		     position < vector->length;
+		     position++) {
+			if (((const unsigned char *)section->data.data)[position] != vector->bytes[position]) {
+				sprintf(check_message, "[%s] byte %u is %02x, expected %02x", vector->name, position,
+					(unsigned)((const unsigned char *)section->data.data)[position], (unsigned)vector->bytes[position]);
+				check_fail(__FILE__, __LINE__, check_message);
+				break;
+			}
+		}
+	}
+
+	/* The relocations are those of the vector: the offset, the type, the symbol and the addend. */
+	check_count++;
+	if (section->relocs.count != vector->reloc_count) {
+		sprintf(check_message, "[%s] %lu relocations, expected %u", vector->name, (unsigned long)section->relocs.count, vector->reloc_count);
+		check_fail(__FILE__, __LINE__, check_message);
+		zc_obj_free(&obj);
+		return;
+	}
+	for (reloc_index = 0;
+	     reloc_index < vector->reloc_count;
+	     reloc_index++) {
+		reloc = zc_vec_at(&section->relocs, reloc_index);
+		symbol = zc_obj_symbol_at(&obj, reloc->symbol);
+		check_count++;
+		if (reloc->offset != vector->relocs[reloc_index].offset
+		    || reloc->type != reloc_number(vector->relocs[reloc_index].type)
+		    || reloc->addend != vector->relocs[reloc_index].addend
+		    || strcmp(symbol->name, vector->relocs[reloc_index].symbol) != 0) {
+			sprintf(check_message, "[%s] relocation %u is type %u at %lu against '%s' addend %ld, expected %s at %u against '%s' addend %ld",
+				vector->name, reloc_index, (unsigned)reloc->type, (unsigned long)reloc->offset, symbol->name, (long)reloc->addend,
+				vector->relocs[reloc_index].type, vector->relocs[reloc_index].offset, vector->relocs[reloc_index].symbol,
+				vector->relocs[reloc_index].addend);
+			check_fail(__FILE__, __LINE__, check_message);
+		}
+	}
+
+	zc_obj_free(&obj);
+}
+
+/*
+ * Checks every vector of the generated header.
+ */
+static void
+test_vectors(void)
+{
+	unsigned index;
+
+	/* There are vectors. */
+	CHECK(i386_x86_vectors[0].name != NULL);
+
+	/* Checks them one by one. */
+	for (index = 0;
+	     i386_x86_vectors[index].name != NULL;
+	     index++)
+		check_vector(&i386_x86_vectors[index]);
+}
+
+/*
+ * Assembles a text that must be refused, and checks that the assembler says so with at least one error.
+ */
+static void
+check_refused(
+	const char *text)
+{
+	struct zc_obj obj;
+	unsigned long errors;
+	int status;
+
+	/* The assembly fails and reports. */
+	status = assemble_i386(text, &obj, &errors);
+	check_count++;
+	if (status != -1 || errors == 0) {
+		sprintf(check_message, "[%.300s] was accepted", text);
+		check_fail(__FILE__, __LINE__, check_message);
+	}
+	zc_obj_free(&obj);
+}
+
+/*
+ * Assembles a text and checks that .text holds exactly the bytes.
+ */
+static void
+check_bytes(
+	const char *text,
+	const unsigned char *expected,
+	size_t length)
+{
+	struct zc_obj obj;
+	const struct zc_obj_section *section;
+	unsigned long errors;
+	uint32_t index;
+	int status;
+
+	/* The assembly succeeds. */
+	status = assemble_i386(text, &obj, &errors);
+	check_count++;
+	if (status != 0) {
+		sprintf(check_message, "[%.300s] was refused", text);
+		check_fail(__FILE__, __LINE__, check_message);
+		zc_obj_free(&obj);
+		return;
+	}
+
+	/* The bytes are the expected ones; a source that writes no byte may leave no .text. */
+	index = zc_obj_find_section(&obj, ".text");
+	if (index == ZC_OBJ_NONE) {
+		CHECK_U64(length, 0);
+	} else {
+		section = zc_obj_section_at(&obj, index);
+		CHECK_U64(section->data.length, length);
+		if (section->data.length == length && length != 0)
+			CHECK_MEM(section->data.data, expected, length);
+	}
+	zc_obj_free(&obj);
+}
+
+/*
+ * Checks what the assembler refuses in the 16-bit and 32-bit modes.
+ *
+ * A 16-bit address is built of bx or bp with si or di, the scale is 1, and a displacement or an absolute address
+ * fits 16 bits (-32768 to 65535); the 64-bit mode and the Intel syntax are not read; a prefix word is written once;
+ * a branch through the procedure linkage table is a 32-bit relocation.
+ */
+static void
+test_refused(void)
+{
+	static const char *const texts[] = {
+		/* A 16-bit address of registers that are not an address. */
+		"movw (%ax), %cx", "movw (%si,%bx), %cx", "movw (%bx,%bp), %cx", "movw (%si,%di), %cx", "movw (%sp), %cx",
+		"movw (%bx,%si,2), %cx", "movw (,%si), %cx", "movw (,%si,2), %cx", "movw (%bx,%sp), %cx", "movw (%cx), %cx",
+
+		/* A 16-bit register and a 32-bit one in one address. */
+		"movw (%eax,%si), %cx", "movw (%bx,%esi), %cx", "movw (%esi,%bx,1), %cx",
+
+		/* A displacement or an absolute address of more than 16 bits. */
+		".code16\nmovw 0x10000(%bx), %cx", ".code16\nmovw -32769(%bx), %cx", ".code16\nmovw 0x10000, %cx", ".code16\nmovw -32769, %cx",
+		".code16\nmovw %cx, 0x12345", "movw 0x10000(%bx), %cx", "movw 70000(%si), %cx",
+
+		/* The 64-bit mode, and the Intel syntax. */
+		".code64\nnop", ".intel_syntax\nnop", ".intel_syntax noprefix\nnop", ".att_syntax noprefix\nnop", ".att_syntax bogus\nnop",
+
+		/* A prefix word twice, or with nothing to prefix. */
+		"rep rep nop", "repne rep nop", "lock lock addl $1, (%eax)", "lock", "rep lock",
+
+		/* A relocation through the table of procedures in 16-bit code, which has no 16-bit form. */
+		".code16\ncall ext@PLT", ".code16\njmp ext@PLT", ".code16\nmovw ext@GOT(%bx), %cx", ".code16\nmovw $ext@GOTOFF, %cx",
+
+		/* A control register that does not exist, and a segment register that does not. */
+		"movl %cr1, %eax", "movl %cr5, %eax", "movw %hs, %cx",
+
+		/* A segment override of no memory operand. */
+		"movl %es:%eax, %ecx", "movl %es:, %ecx", "movl %es, %ecx"
+	};
+	unsigned index;
+
+	/* Every text is refused, in each mode. */
+	for (index = 0;
+	     index < ZC_COUNTOF(texts);
+	     index++) {
+		check_refused(texts[index]);
+	}
+}
+
+/*
+ * Checks what the assembler takes without a byte, and the one-word statements.
+ *
+ * The AT&T syntax is the only one, so the directive that says so (with or without the word prefix) writes
+ * nothing; a repeat prefix alone is its byte (F3 for rep, repe and repz, F2 for repne and repnz).
+ */
+static void
+test_directives(void)
+{
+	static const unsigned char repeat[] = { 0xf3, 0xf3, 0xf3, 0xf2, 0xf2 };
+	static const unsigned char switched[] = { 0x66, 0xb8, 0x01, 0x00, 0x00, 0x00, 0xb8, 0x01, 0x00, 0x00, 0x00 };
+
+	/* The syntax directive writes no byte. */
+	check_bytes(".att_syntax\n", NULL, 0);
+	check_bytes(".att_syntax prefix\n", NULL, 0);
+	check_bytes(".code16\n.code16gcc\n.code32\n", NULL, 0);
+
+	/* A repeat prefix alone is its byte, in every mode. */
+	check_bytes("rep\nrepe\nrepz\nrepne\nrepnz\n", repeat, sizeof(repeat));
+	check_bytes(".code16\nrep\nrepe\nrepz\nrepne\nrepnz\n", repeat, sizeof(repeat));
+
+	/* A mode is kept over a change of section. */
+	check_bytes(".code16\n.section .other,\"ax\"\n.text\nmovl $1, %eax\n.code32\n.section .other,\"ax\"\n.text\nmovl $1, %eax\n", switched, sizeof(switched));
+}
+
+/*
+ * Runs every test of this program and reports the counts.
+ */
+int
+main(void)
+{
+	int status;
+
+	/* Runs the tests in the order they are written. */
+	test_vectors();
+	test_refused();
+	test_directives();
+
+	/* Prints the summary line the test runner reads. */
+	status = check_report("test_as_i386_x86");
+
+	/* Reports PASS, FAIL or TODO as the exit status. */
+	return status;
+}

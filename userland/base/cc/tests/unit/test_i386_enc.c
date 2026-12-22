@@ -152,6 +152,11 @@ static const char *const names8[8] = {
 	"al", "cl", "dl", "bl", "ah", "ch", "dh", "bh"
 };
 
+/* The names of the segment registers, in the order of their numbers. */
+static const char *const segment_names[6] = {
+	"es", "cs", "ss", "ds", "fs", "gs"
+};
+
 /*
  * The arithmetic and logic instructions: the base opcode of each and the /digit of the 80, 81 and 83 forms.
  *
@@ -516,7 +521,7 @@ static const struct i386_vector unary_vectors[] = {
 	{ "xchgb %ch, %dl", "86 EA", "86 /r; reg=ch(5) rm=dl(2): ModRM 11 101 010" },
 	{ "lock xchgl (%ebx), %eax", "F0 87 03", "LOCK F0, 87 /r; the memory operand first" },
 	{ "lock xchgb (%ebx), %al", "F0 86 03", "LOCK F0, 86 /r" },
-	{ "lock xchgw (%ebx), %ax", "F0 66 87 03", "LOCK F0, 66, 87 /r" },
+	{ "lock xchgw (%ebx), %ax", "66 F0 87 03", "operand-size prefix 66, then LOCK F0, then 87 /r" },
 	{ "lock xchgl %ecx, (%edx)", "F0 87 0A", "LOCK F0, 87 /r; the memory operand last" },
 };
 
@@ -702,10 +707,10 @@ static const struct i386_vector atomic_vectors[] = {
 	{ "lock notl (%eax)", "F0 F7 10", "NOT = F7 /2" },
 	{ "lock xaddl %eax, (%ebx)", "F0 0F C1 03", "XADD r/m32,r32 = 0F C1 /r" },
 	{ "lock xaddb %al, (%ebx)", "F0 0F C0 03", "XADD r/m8,r8 = 0F C0 /r" },
-	{ "lock xaddw %ax, (%ebx)", "F0 66 0F C1 03", "the LOCK prefix comes before the operand-size prefix" },
+	{ "lock xaddw %ax, (%ebx)", "66 F0 0F C1 03", "the operand-size prefix comes before the LOCK prefix" },
 	{ "lock cmpxchgl %ecx, (%ebx)", "F0 0F B1 0B", "CMPXCHG r/m32,r32 = 0F B1 /r; reg=ecx(1) rm=(ebx): ModRM 00 001 011" },
 	{ "lock cmpxchgb %cl, (%ebx)", "F0 0F B0 0B", "CMPXCHG r/m8,r8 = 0F B0 /r" },
-	{ "lock cmpxchgw %cx, (%ebx)", "F0 66 0F B1 0B", "the LOCK prefix, the operand-size prefix, 0F B1 /r" },
+	{ "lock cmpxchgw %cx, (%ebx)", "66 F0 0F B1 0B", "the operand-size prefix, the LOCK prefix, 0F B1 /r" },
 	{ "lock cmpxchg8b (%esi)", "F0 0F C7 0E", "CMPXCHG8B m64 = 0F C7 /1; ModRM 00 001 110" },
 	{ "lock cmpxchg8b 8(%esp)", "F0 0F C7 4C 24 08", "ModRM 01 001 100; SIB 24; disp8 08" },
 	{ "lock xchgl %eax, (%ebx)", "F0 87 03", "XCHG = 87 /r" },
@@ -713,8 +718,8 @@ static const struct i386_vector atomic_vectors[] = {
 	{ "xaddl %eax, (%ebx)", "0F C1 03", "XADD = 0F C1 /r" },
 	{ "cmpxchgl %ecx, (%ebx)", "0F B1 0B", "CMPXCHG = 0F B1 /r" },
 	{ "cmpxchg8b (%esi)", "0F C7 0E", "CMPXCHG8B" },
-	{ "lock addl %eax, %gs:(%ebx)", "F0 65 01 03", "LOCK comes first, then the segment override 65" },
-	{ "lock addw %cx, %gs:(%eax)", "F0 65 66 01 08", "LOCK, segment override, operand-size prefix, 01 /r; reg=cx(1) rm=(eax)" },
+	{ "lock addl %eax, %gs:(%ebx)", "65 F0 01 03", "the segment override 65 comes first, then LOCK" },
+	{ "lock addw %cx, %gs:(%eax)", "65 66 F0 01 08", "segment override, operand-size prefix, LOCK, 01 /r; reg=cx(1) rm=(eax)" },
 };
 
 /*
@@ -1024,7 +1029,7 @@ static const char *const rejected_texts[] = {
 
 	/* A register that does not exist in 32-bit code, or one that does not exist. */
 	"movl %rax, %ebx", "movl %eax, %rbx", "movl %r8d, %eax", "movb %sil, %al", "movb %al, %dil", "movl %rip, %eax",
-	"movl %foo, %eax", "movl %fs:0, %eax", "movl %cs:0, %eax", "movl %ds, %eax", "movl %gs, %eax", "movl %EAX, %ebx",
+	"movl %foo, %eax", "movl %ds, %eax", "movl %gs, %eax", "movl %EAX, %ebx",
 	"movl %xmm0, %eax", "movl %st(0), %eax",
 
 	/* A memory operand that cannot be encoded. */
@@ -1035,7 +1040,7 @@ static const char *const rejected_texts[] = {
 
 	/* An immediate outside the range of the operand. */
 	"addb $256, %al", "addb $-129, %al", "movl $0x100000000, %eax", "movw $65536, %ax", "shll $256, %eax", "int $256",
-	"addw $-32769, %ax", "imull $0x100000000, %eax, %ebx", "movw $foo, %ax", "movb $foo, %al", "addb $foo, %al",
+	"addw $-32769, %ax", "imull $0x100000000, %eax, %ebx", "movb $foo, %al", "addb $foo, %al",
 	"shll $foo, %eax", "ret $65536", "pushl $0x100000000", "movl $-0x80000001, %eax",
 
 	/* A call or jump written with or without the star the wrong way. */
@@ -1056,8 +1061,8 @@ static const char *const rejected_texts[] = {
 	"call foo@GOTOFF", "jmp foo@ntpoff", "movl $foo@gotntpoff, %eax", "movl $foo@indntpoff, %eax", "jmp foo@indntpoff", "call foo@indntpoff", "movl $foo@tlsgd, %eax", "movl foo@tlsdesc(%ebx), %eax",
 	"movl foo@gotpcrel(%ebx), %eax", "jne foo@dtpoff", "call foo@tlsgd",
 
-	/* A directive of another mode. */
-	".code16", ".code64",
+	/* A directive of another mode, and the Intel syntax. */
+	".code64", ".intel_syntax", ".intel_syntax noprefix", ".att_syntax noprefix",
 
 	/* Leftovers on the line, or a missing operand after a comma. */
 	"movl %eax, ", "movl %eax,, %ebx", "ret %eax", "nop 1", "int", "movl $, %eax", "movl %, %eax", "movl %eax, %",
@@ -2623,19 +2628,25 @@ test_enc_fill_and_data_reloc(void)
 	CHECK_U64(test_ops.modifier("GOTO"), 0);
 	CHECK_U64(test_ops.modifier(""), 0);
 
-	/* The target directive hook: .code32 handled, any other directive left to the core. */
+	/* The target directive hook: the three modes handled, .code64 refused, any other directive left to the core. */
 	open_diagnostic_stream();
 	zc_diag_init(&diag, "test_i386_enc", diagnostic_stream);
 	memset(&ctx, 0, sizeof(ctx));
 	ctx.diag = &diag;
 	count = (unsigned)diag.error_count;
 	CHECK_I64(test_ops.directive(&ctx, "code32", NULL), 1);
+	CHECK_I64(test_ops.directive(&ctx, "code16", NULL), 1);
+	CHECK_I64(test_ops.directive(&ctx, "code16gcc", NULL), 1);
 	CHECK_U64(diag.error_count, count);
-	CHECK_I64(test_ops.directive(&ctx, "code16", NULL), 0);
-	CHECK_I64(test_ops.directive(&ctx, "code64", NULL), 0);
+	CHECK_I64(test_ops.directive(&ctx, "code64", NULL), -1);
+	CHECK_U64(diag.error_count, count + 1);
+	CHECK_I64(test_ops.directive(&ctx, "intel_syntax", NULL), -1);
+	CHECK_U64(diag.error_count, count + 2);
+	count = (unsigned)diag.error_count;
 	CHECK_I64(test_ops.directive(&ctx, "text", NULL), 0);
 	CHECK_I64(test_ops.directive(&ctx, "code", NULL), 0);
 	CHECK_I64(test_ops.directive(&ctx, ".code32", NULL), 0);
+	CHECK_I64(test_ops.directive(&ctx, "code16g", NULL), 0);
 	CHECK_U64(diag.error_count, count);
 }
 
@@ -2699,6 +2710,55 @@ test_enc_format(void)
 	inst.op[0] = op_mem(CG_REG_NONE, I386_EAX, 4, 8);
 	inst.op[0].segment = I386_SEGMENT_GS;
 	check_format("movl", 0, 2, inst.op[0], op_reg(I386_EBX, 4), none, "movl\t%gs:8(,%eax,4), %ebx", 1);
+
+	/* The six segments, each written before the address. */
+	for (index = 0;
+	     index < 6;
+	     index++) {
+		inst.op[0] = op_mem(I386_EAX, CG_REG_NONE, 1, 4);
+		inst.op[0].segment = I386_SEGMENT_ES + index;
+		sprintf(expected_text, "movl\t%%%s:4(%%eax), %%ebx", segment_names[index]);
+		check_format("movl", 0, 2, inst.op[0], op_reg(I386_EBX, 4), none, expected_text, 1);
+	}
+
+	/* A memory operand of 16-bit registers is written with their 16-bit names. */
+	inst.op[0] = op_mem(I386_EBX, I386_ESI, 1, 4);
+	inst.op[0].addr_bits = 16;
+	check_format("movw", 0, 2, inst.op[0], op_reg(I386_ECX, 2), none, "movw\t4(%bx,%si,1), %cx", 1);
+	inst.op[0] = op_mem(I386_EBP, CG_REG_NONE, 1, 0);
+	inst.op[0].addr_bits = 16;
+	check_format("movw", 0, 2, inst.op[0], op_reg(I386_ECX, 2), none, "movw\t(%bp), %cx", 1);
+	inst.op[0] = op_mem(I386_EDI, CG_REG_NONE, 1, 300);
+	inst.op[0].addr_bits = 16;
+	inst.op[0].segment = I386_SEGMENT_FS;
+	check_format("movl", 0, 2, inst.op[0], op_reg(I386_ECX, 4), none, "movl\t%fs:300(%di), %ecx", 1);
+
+	/* The segment registers and the control registers are written by their names, whatever instruction takes them. */
+	for (index = 0;
+	     index < 6;
+	     index++) {
+		inst.op[0] = op_none();
+		inst.op[0].kind = I386_OPD_SREG;
+		inst.op[0].reg = index;
+		sprintf(expected_text, "movw\t%%%s, %%cx", segment_names[index]);
+		check_format("movw", 0, 2, inst.op[0], op_reg(I386_ECX, 2), none, expected_text, 0);
+	}
+	inst.op[0] = op_none();
+	inst.op[0].kind = I386_OPD_CREG;
+	inst.op[0].reg = 3;
+	check_format("movl", 0, 2, inst.op[0], op_reg(I386_EAX, 4), none, "movl\t%cr3, %eax", 0);
+
+	/* The repeat prefixes are words of their own, as LOCK is. */
+	memset(&inst, 0, sizeof(inst));
+	inst.mnemonic = "nop";
+	inst.rep = 0xF3;
+	status = i386_format_inst(&inst, text, sizeof(text));
+	CHECK_I64(status, 0);
+	CHECK_STR(text, "rep nop");
+	inst.rep = 0xF2;
+	status = i386_format_inst(&inst, text, sizeof(text));
+	CHECK_I64(status, 0);
+	CHECK_STR(text, "repne nop");
 
 	/* No operand, no tab; one immediate. */
 	check_format("ret", 0, 0, none, none, none, "ret", 1);

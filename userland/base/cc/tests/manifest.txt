@@ -303,6 +303,7 @@ tests/check-skeleton.sh
 tests/check.h
 tests/elfdump.c
 tests/gen-expr.c
+tests/gen-i386-x86-vectors.sh
 tests/header-sweep-c89-skip.txt
 tests/header-sweep.sh
 tests/i386dec.c
@@ -422,6 +423,8 @@ tests/unit/cg_fake.c
 tests/unit/cg_fake.h
 tests/unit/fe_testlib.c
 tests/unit/fe_testlib.h
+tests/unit/i386_x86_cases.txt
+tests/unit/i386_x86_vectors.h
 tests/unit/lk_fake32.c
 tests/unit/lk_fake32.h
 tests/unit/test_a64_abi.c
@@ -436,6 +439,7 @@ tests/unit/test_as_crt.c
 tests/unit/test_as_dir.c
 tests/unit/test_as_expr.c
 tests/unit/test_as_i386_tree.c
+tests/unit/test_as_i386_x86.c
 tests/unit/test_as_lex.c
 tests/unit/test_as_line.c
 tests/unit/test_as_m68k_tree.c
