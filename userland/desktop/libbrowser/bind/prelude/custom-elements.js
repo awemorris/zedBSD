@@ -292,6 +292,64 @@
       } }.importNode;
       OBJECT_DEFINE_PROPERTY(g.Document.prototype, 'importNode', importDescriptor);
     }
+    // innerHTML, outerHTML, insertAdjacentHTML and setHTMLUnsafe parse in this document, so the custom elements of the fragment are
+    // built before the call returns, in tree order, connected or not.  The new nodes of a connected tree are built where their
+    // insertion is heard of (handle); those of a disconnected one here.  A template's contents belong to another document.
+    function nodeGetter(P, name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(P, name).get); }
+    var nodeTypeGet = nodeGetter(g.Node.prototype, 'nodeType'), isConnectedGet = nodeGetter(g.Node.prototype, 'isConnected'),
+        ownerDocumentGet = nodeGetter(g.Node.prototype, 'ownerDocument'), parentGet = nodeGetter(g.Node.prototype, 'parentNode'),
+        firstGet = nodeGetter(g.Node.prototype, 'firstChild'), lastGet = nodeGetter(g.Node.prototype, 'lastChild'),
+        previousGet = nodeGetter(g.Node.prototype, 'previousSibling'), nextGet = nodeGetter(g.Node.prototype, 'nextSibling'),
+        localNameGet = nodeGetter(g.Element.prototype, 'localName'), namespaceGet = nodeGetter(g.Element.prototype, 'namespaceURI');
+    // Where the call will put the parsed nodes: the children of a disconnected container after one node (from the first when null)
+    // and before another (to the end when null), or null when none is built here.
+    function parsedPlace(node, where) {
+      var type, p;
+      if (byName.size === 0) return null;
+      try { type = nodeTypeGet(node); } catch (e) { return null; }
+      if (where === 'inner') p = type === 1 && localNameGet(node) === 'template' && namespaceGet(node) === NS ? null : [node, null, null];
+      else if (type !== 1) p = null;
+      else if (where === 'outer') p = [parentGet(node), previousGet(node), nextGet(node)];
+      else if (where === 'beforebegin') p = [parentGet(node), previousGet(node), node];
+      else if (where === 'afterbegin') p = [node, null, firstGet(node)];
+      else if (where === 'beforeend') p = [node, lastGet(node), null];
+      else if (where === 'afterend') p = [parentGet(node), node, nextGet(node)];
+      else p = null;
+      return p === null || p[0] === null || isConnectedGet(p[0]) ? null : p;
+    }
+    function buildParsed(p) {
+      var list = [], n, i;
+      if (p === null) return;
+      for (n = p[1] !== null ? nextGet(p[1]) : firstGet(p[0]); n !== null && n !== p[2]; n = nextGet(n))
+        if (nodeTypeGet(n) === 1 && ownerDocumentGet(n) === document) list.push(n);
+      for (i = 0; i < list.length; i++) upgradeTree(list[i]);
+    }
+    function parsingSetter(P, name, where) {
+      var d = P ? REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(P, name) : undefined, set;
+      if (!d || typeof d.set !== 'function') return;
+      set = d.set;
+      d.set = function (v) { var p = parsedPlace(this, where); REFLECT_APPLY(set, this, [v]); buildParsed(p); };
+      OBJECT_DEFINE_PROPERTY(P, name, d);
+    }
+    function parsingHTMLUnsafe(P) {
+      var f = P ? P.setHTMLUnsafe : undefined;
+      if (typeof f === 'function') def(P, 'setHTMLUnsafe', { setHTMLUnsafe: function setHTMLUnsafe(html) {
+        var p = parsedPlace(this, 'inner'), r = REFLECT_APPLY(f, this, arguments);
+        buildParsed(p);
+        return r;
+      } }.setHTMLUnsafe);
+    }
+    var shadowPrototype = g.ShadowRoot ? g.ShadowRoot.prototype : null, insertAdjacentHTMLOriginal = g.Element.prototype.insertAdjacentHTML;
+    parsingSetter(g.Element.prototype, 'innerHTML', 'inner');
+    parsingSetter(shadowPrototype, 'innerHTML', 'inner');
+    parsingSetter(g.Element.prototype, 'outerHTML', 'outer');
+    parsingHTMLUnsafe(g.Element.prototype);
+    parsingHTMLUnsafe(shadowPrototype);
+    if (typeof insertAdjacentHTMLOriginal === 'function') def(g.Element.prototype, 'insertAdjacentHTML', { insertAdjacentHTML: function insertAdjacentHTML(position, text) {
+      var p = parsedPlace(this, typeof position === 'string' ? STRING_TO_LOWER_CASE(position) : ''), r = REFLECT_APPLY(insertAdjacentHTMLOriginal, this, arguments);
+      buildParsed(p);
+      return r;
+    } }.insertAdjacentHTML);
     // The document's parsed elements are upgraded when the page has been read, and a shadow root attached later is watched.
     var attach = g.Element && g.Element.prototype.attachShadow;
     if (attach) def(g.Element.prototype, 'attachShadow', function attachShadow(init) { var root = REFLECT_APPLY(attach, this, arguments); watch(root); return root; });
