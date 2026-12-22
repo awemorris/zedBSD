@@ -20,11 +20,10 @@
  * with the tokens supports() knows): each change reads the attribute's
  * words, changes the set and writes it back.  A list answers an index with
  * the word at that place (each word once, in order) as a read-only entry.
- * dataset is a DOMStringMap with an accessor for each data-* attribute the
- * element has when it is asked for; the engine has no exotic objects, so a
- * name set on it that the element did not have does not become an
- * attribute.  A new list and a new map are made each time they are asked
- * for.
+ * dataset is a DOMStringMap that follows the element's data-* attributes: a
+ * name reads the attribute, setting a name writes the attribute (a new one
+ * if the element had none) and deleting a name removes it.  A new list and
+ * a new map are made each time they are asked for.
  */
 
 #include "bind/internal.h"
@@ -175,11 +174,25 @@ static const struct vm_native_operations token_list_native = {
 	token_list_prevent_extensions
 };
 static int token_list_token(struct vm_realm *realm, vm_value value, struct vm_string **token);
-static int string_map_accessor(struct vm_realm *realm, struct vm_object *map, const struct dom_attribute *attribute);
-static int string_map_name(struct vm_realm *realm, const struct vm_string *attribute, struct vm_string **name);
-static int string_map_element(struct vm_realm *realm, vm_value this_value, struct dom_element **element);
-static int string_map_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int string_map_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int string_map_name(struct vm_heap *heap, const struct vm_string *attribute, struct vm_string **name);
+static struct dom_element *string_map_owner(const struct vm_object *map);
+static int string_map_units(vm_value key, struct wb_units *units, int *named, int *hyphen);
+static struct dom_attribute *string_map_find(const struct dom_element *element, const struct wb_units *units);
+static int string_map_lookup(struct vm_object *object, vm_value key, struct dom_element **element, struct dom_attribute **attribute);
+static int string_map_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
+static int string_map_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
+static int string_map_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
+static int string_map_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
+static int string_map_prevent_extensions(struct vm_object *object, int *allowed);
+
+/* The policy of a map's names: each data-* attribute is an entry, set and deleted through the attribute. */
+static const struct vm_native_operations string_map_native = {
+	string_map_get_own,
+	string_map_own_keys,
+	string_map_define,
+	string_map_delete,
+	string_map_prevent_extensions
+};
 static int query_is_space(uint16_t unit);
 static int query_has_prefix(const struct vm_string *string, const char *ascii);
 
@@ -443,8 +456,8 @@ TOKEN_LIST_MEMBER(output_for_list, TOKEN_LIST_HTML_FOR)
 TOKEN_LIST_MEMBER(script_blocking, TOKEN_LIST_BLOCKING)
 
 /*
- * Makes the DOMStringMap of an element's data-* attributes (dataset), with
- * an accessor for each of them.
+ * Makes the DOMStringMap of an element's data-* attributes (dataset), whose
+ * names follow the element's attributes.
  */
 int
 bind_dataset(
@@ -456,11 +469,7 @@ bind_dataset(
 {
 	struct bind_window *window;
 	struct dom_element *element;
-	struct dom_attribute *attribute;
 	struct vm_object *map;
-	struct vm_cell *map_root;
-	size_t index;
-	int prefixed;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -478,35 +487,10 @@ bind_dataset(
 		return ENOMEM;
 	map->kind = VM_KIND_PLATFORM;
 	map->internal = this_value;
-	map_root = &map->cell;
-	status = vm_heap_add_root(realm->heap, &map_root);
-	if (status != 0)
-		return status;
-
-	/* An accessor for each data-* attribute without a namespace, in the attributes' order. */
-	for (index = 0; index < element->attribute_count; index++) {
-		attribute = &element->attributes[index];
-		if (attribute->ns != DOM_NS_NONE)
-			continue;
-
-		/* Only a name that starts with the prefix (which may be all of it). */
-		prefixed = 0;
-		if (attribute->name->length >= QUERY_DATA_PREFIX_LENGTH)
-			prefixed = query_has_prefix(attribute->name, QUERY_DATA_PREFIX);
-		if (!prefixed)
-			continue;
-
-		/* The attribute's accessor. */
-		status = string_map_accessor(realm, map, attribute);
-		if (status != 0) {
-			vm_heap_remove_root(realm->heap, &map_root);
-			return status;
-		}
-	}
+	map->native_operations = &string_map_native;
 
 	/* Succeeded: the map. */
 	*result = vm_value_cell(map);
-	vm_heap_remove_root(realm->heap, &map_root);
 	return 0;
 }
 
@@ -1995,96 +1979,10 @@ token_list_replace(
 	return 0;
 }
 
-/*
- * Defines a dataset accessor for a data-* attribute: its name in camel
- * case, a getter and a setter that know the attribute's name.
- */
-static int
-string_map_accessor(
-	struct vm_realm *realm,
-	struct vm_object *map,
-	const struct dom_attribute *attribute)
-{
-	struct vm_function *getter;
-	struct vm_function *setter;
-	struct vm_accessor *accessor;
-	struct vm_string *name;
-	struct vm_cell *roots[4];
-	vm_value key;
-	unsigned registered;
-	unsigned index;
-	int status;
-
-	/* The property's name. */
-	status = string_map_name(realm, attribute->name, &name);
-	if (status != 0)
-		return status;
-	roots[0] = &name->cell;
-	status = vm_heap_add_root(realm->heap, &roots[0]);
-	if (status != 0)
-		return status;
-	status = vm_key_from_string(realm->heap, name, &key);
-	if (status != 0) {
-		vm_heap_remove_root(realm->heap, &roots[0]);
-		return status;
-	}
-
-	/* The temporary key name remains rooted during method construction. */
-	roots[1] = NULL;
-	roots[2] = NULL;
-	roots[3] = NULL;
-	registered = 1;
-	for (index = 1; index < 4U; index++) {
-		status = vm_heap_add_root(realm->heap, &roots[index]);
-		if (status != 0)
-			goto cleanup;
-		registered++;
-	}
-
-	/* The getter and the setter, which keep the attribute's name. */
-	status = js_builtin_function(realm, "get", 0, string_map_get, NULL, &getter);
-	if (status != 0)
-		goto cleanup;
-	roots[1] = &getter->object.cell;
-	getter->data = vm_value_cell(attribute->name);
-	vm_heap_barrier(realm->heap, &getter->object.cell, attribute->name);
-	status = js_builtin_function(realm, "set", 1, string_map_set, NULL, &setter);
-	if (status != 0)
-		goto cleanup;
-	roots[2] = &setter->object.cell;
-	setter->data = vm_value_cell(attribute->name);
-	vm_heap_barrier(realm->heap, &setter->object.cell, attribute->name);
-
-	/* The accessor, enumerable as other browsers' names are. */
-	accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), vm_value_cell(setter));
-	if (accessor == NULL) {
-		status = ENOMEM;
-		goto cleanup;
-	}
-
-	/* The descriptor remains live until it is attached to the rooted map. */
-	roots[3] = &accessor->cell;
-	status = vm_object_define(realm->heap, map, key, vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE);
-
-cleanup:
-	/* The map owns the completed accessor after publication. */
-	while (registered > 0U) {
-		registered--;
-		vm_heap_remove_root(realm->heap, &roots[registered]);
-	}
-
-	/* The caller sees only a fully published accessor or the original error. */
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the accessor is defined. */
-	return 0;
-}
-
 /* Turns a data-* attribute's name into its dataset name: the prefix gone, and each "-" before a lower-case letter gone with the letter in upper case. */
 static int
 string_map_name(
-	struct vm_realm *realm,
+	struct vm_heap *heap,
 	const struct vm_string *attribute,
 	struct vm_string **name)
 {
@@ -2122,7 +2020,7 @@ string_map_name(
 	}
 
 	/* The name as a string. */
-	*name = vm_string_from_units(realm->heap, units.data, units.length);
+	*name = vm_string_from_units(heap, units.data, units.length);
 	wb_units_release(&units);
 	if (*name == NULL)
 		return ENOMEM;
@@ -2131,100 +2029,381 @@ string_map_name(
 	return 0;
 }
 
-/* Finds the element of the DOMStringMap an accessor's this value stands for. */
-static int
-string_map_element(
-	struct vm_realm *realm,
-	vm_value this_value,
-	struct dom_element **element)
+/* Finds the element a DOMStringMap stands for. */
+static struct dom_element *
+string_map_owner(
+	const struct vm_object *map)
 {
-	const struct token_list_kind *kind;
-	int status;
+	struct dom_node *node;
 
-	/* The map keeps its element's object as a token list does. */
-	status = token_list_element(realm, this_value, element, &kind);
-	if (status != 0)
-		return status;
+	/* The map keeps its element's object. */
+	node = bind_node_of(map->internal);
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return NULL;
 
 	/* Succeeded: the element. */
-	return 0;
+	return (struct dom_element *)node;
 }
 
-/* Reports a data-* attribute's value, or undefined when the element no longer has it. */
+/*
+ * Turns a dataset key into its data-* attribute's name: the prefix, then
+ * the key with a "-" before each upper-case letter, which turns to lower
+ * case.  *named is 0 for a key that names no attribute (a symbol), and
+ * *hyphen is 1 when a "-" comes before a lower-case letter.
+ */
 static int
-string_map_get(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
+string_map_units(
+	vm_value key,
+	struct wb_units *units,
+	int *named,
+	int *hyphen)
 {
-	struct dom_element *element;
-	struct dom_attribute *attribute;
-	struct vm_function *callee;
-	struct vm_string *name;
+	struct vm_string *string;
+	char text[11];
+	size_t index;
+	size_t length;
+	uint32_t number;
+	uint16_t unit;
+	uint16_t next;
 	int status;
 
-	UNUSED_PARAMETER(args);
-	UNUSED_PARAMETER(count);
+	/* The prefix. */
+	*named = 0;
+	*hyphen = 0;
+	for (index = 0; index < QUERY_DATA_PREFIX_LENGTH; index++) {
+		unit = (uint16_t)(unsigned char)QUERY_DATA_PREFIX[index];
+		status = wb_units_append(units, &unit, 1);
+		if (status != 0)
+			return status;
+	}
 
-	/* The element and the attribute's name. */
-	status = string_map_element(realm, this_value, &element);
-	if (status != 0)
-		return status;
-	callee = js_builtin_callee(realm);
-	name = (struct vm_string *)vm_value_as_cell(callee->data);
-
-	/* An attribute removed since the map was made. */
-	attribute = dom_element_find_attribute(element, DOM_NS_NONE, name);
-	if (attribute == NULL) {
-		*result = VM_VALUE_UNDEFINED;
+	/* An index key is its decimal digits. */
+	if (vm_value_is_array_index(key, &number)) {
+		snprintf(text, sizeof(text), "%u", (unsigned)number);
+		for (index = 0; text[index] != '\0'; index++) {
+			unit = (uint16_t)(unsigned char)text[index];
+			status = wb_units_append(units, &unit, 1);
+			if (status != 0)
+				return status;
+		}
+		*named = 1;
 		return 0;
 	}
 
-	/* Succeeded: its value. */
-	*result = vm_value_cell(attribute->value);
+	/* Symbols name no attribute. */
+	if (!vm_value_is_string(key))
+		return 0;
+
+	/* Each character, turned as it is copied. */
+	string = (struct vm_string *)vm_value_as_cell(key);
+	length = string->length;
+	for (index = 0; index < length; index++) {
+		unit = vm_string_at(string, index);
+		next = 0;
+		if (index + 1U < length)
+			next = vm_string_at(string, index + 1U);
+		if (unit == '-' && next >= 'a' && next <= 'z')
+			*hyphen = 1;
+
+		/* An upper-case letter is a "-" and the letter in lower case. */
+		if (unit >= 'A' && unit <= 'Z') {
+			next = '-';
+			status = wb_units_append(units, &next, 1);
+			if (status != 0)
+				return status;
+			unit = (uint16_t)(unit + 0x20U);
+		}
+		status = wb_units_append(units, &unit, 1);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the attribute's name. */
+	*named = 1;
 	return 0;
 }
 
-/* Sets a data-* attribute to a value's string. */
-static int
-string_map_set(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
+/* Finds the data-* attribute without a namespace whose name is the units. */
+static struct dom_attribute *
+string_map_find(
+	const struct dom_element *element,
+	const struct wb_units *units)
 {
-	struct dom_element *element;
-	struct vm_function *callee;
-	struct vm_string *name;
-	struct vm_string *value;
-	struct vm_cell *value_root;
+	struct dom_attribute *attribute;
+	size_t index;
+	size_t at;
+
+	/* Each attribute of no namespace, compared unit by unit. */
+	for (index = 0; index < element->attribute_count; index++) {
+		attribute = &element->attributes[index];
+		if (attribute->ns != DOM_NS_NONE || attribute->name->length != units->length)
+			continue;
+		for (at = 0; at < units->length; at++) {
+			if (vm_string_at(attribute->name, at) != units->data[at])
+				break;
+		}
+		if (at == units->length)
+			return attribute;
+	}
+
+	/* The element has none. */
+	return NULL;
+}
+
+/* Finds the attribute a key names; NULL for a key that is no dataset name. */
+static int
+string_map_lookup(
+	struct vm_object *object,
+	vm_value key,
+	struct dom_element **element,
+	struct dom_attribute **attribute)
+{
+	struct wb_units units;
+	int named;
+	int hyphen;
 	int status;
 
-	/* The element, the attribute's name and the value. */
-	*result = VM_VALUE_UNDEFINED;
-	status = string_map_element(realm, this_value, &element);
+	/* The element. */
+	*attribute = NULL;
+	*element = string_map_owner(object);
+	if (*element == NULL)
+		return 0;
+
+	/* The attribute's name; a "-" before a lower-case letter is in no dataset name. */
+	wb_units_init(&units);
+	status = string_map_units(key, &units, &named, &hyphen);
+	if (status == 0 && named && !hyphen)
+		*attribute = string_map_find(*element, &units);
+	wb_units_release(&units);
+	return status;
+}
+
+/* Supplies a data-* attribute's value as the entry of its dataset name. */
+static int
+string_map_get_own(
+	struct vm_object *object,
+	vm_value key,
+	struct vm_property *property)
+{
+	struct dom_element *element;
+	struct dom_attribute *attribute;
+	int status;
+
+	/* The attribute, or the ordinary storage. */
+	status = string_map_lookup(object, key, &element, &attribute);
+	if (status != 0)
+		return -status;
+	if (attribute == NULL)
+		return 0;
+
+	/* Succeeded: its value, as a writable entry. */
+	property->temporary = vm_value_cell(attribute->value);
+	property->holder = object;
+	property->value = &property->temporary;
+	property->attributes = VM_PROPERTY_WRITABLE | VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE;
+	return 1;
+}
+
+/* Lists the dataset names of the data-* attributes in the attributes' order. */
+static int
+string_map_own_keys(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	struct wb_vector *keys)
+{
+	struct dom_element *element;
+	struct dom_attribute *attribute;
+	struct vm_string *name;
+	struct vm_cell *root;
+	vm_value key;
+	size_t index;
+	size_t at;
+	uint16_t unit;
+	int upper;
+	int status;
+
+	/* No names without an element. */
+	element = string_map_owner(object);
+	if (element == NULL)
+		return 0;
+
+	/* Each data-* attribute of no namespace whose name has no upper-case letter. */
+	for (index = 0; index < element->attribute_count; index++) {
+		attribute = &element->attributes[index];
+		if (attribute->ns != DOM_NS_NONE || !query_has_prefix(attribute->name, QUERY_DATA_PREFIX))
+			continue;
+		upper = 0;
+		for (at = 0; at < attribute->name->length; at++) {
+			unit = vm_string_at(attribute->name, at);
+			if (unit >= 'A' && unit <= 'Z')
+				upper = 1;
+		}
+		if (upper)
+			continue;
+
+		/* The key is made while the name is kept alive. */
+		status = string_map_name(heap, attribute->name, &name);
+		if (status != 0)
+			return status;
+		root = &name->cell;
+		status = vm_heap_add_root(heap, &root);
+		if (status != 0)
+			return status;
+		status = vm_key_from_string(heap, name, &key);
+		vm_heap_remove_root(heap, &root);
+		if (status != 0)
+			return status;
+		status = wb_vector_push(keys, &key);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: symbols are appended by the VM afterward. */
+	return 0;
+}
+
+/* Sets the data-* attribute a key names to a value's string (the named setter). */
+static int
+string_map_define(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	vm_value key,
+	const struct vm_descriptor *descriptor,
+	int *handled,
+	int *done)
+{
+	struct dom_element *element;
+	struct vm_string *name;
+	struct vm_string *value;
+	struct vm_cell *roots[2];
+	struct vm_heap *heap;
+	struct wb_units units;
+	vm_value given;
+	int named;
+	int hyphen;
+	int status;
+
+	/* Symbols stay ordinary. */
+	*handled = 0;
+	*done = 0;
+	element = string_map_owner(object);
+	if (element == NULL)
+		return 0;
+	wb_units_init(&units);
+	status = string_map_units(key, &units, &named, &hyphen);
+	if (status != 0 || !named) {
+		wb_units_release(&units);
+		return status;
+	}
+
+	/* An accessor is refused, as a name without a setter is. */
+	*handled = 1;
+	if ((descriptor->has & (VM_HAS_GET | VM_HAS_SET)) != 0U) {
+		wb_units_release(&units);
+		return 0;
+	}
+
+	/* A "-" before a lower-case letter is a SyntaxError. */
+	if (hyphen) {
+		wb_units_release(&units);
+		if (realm == NULL)
+			return 0;
+		return bind_throw_dom(realm, "SyntaxError", "The dataset name must not have a '-' before a lower-case letter.");
+	}
+
+	/* The attribute's name as an atom, which must be a valid name. */
+	heap = element->node.document->heap;
+	name = vm_atom_from_units(heap, units.data, units.length);
+	wb_units_release(&units);
+	if (name == NULL)
+		return ENOMEM;
+	if (!bind_attribute_local_name_valid(name)) {
+		if (realm == NULL)
+			return 0;
+		return bind_throw_dom(realm, "InvalidCharacterError", "The dataset name is not a valid attribute name.");
+	}
+	roots[0] = &name->cell;
+	status = vm_heap_add_root(heap, &roots[0]);
 	if (status != 0)
 		return status;
-	callee = js_builtin_callee(realm);
-	name = (struct vm_string *)vm_value_as_cell(callee->data);
-	status = bind_to_string(realm, js_argument(args, count, 0), &value);
-	if (status != 0)
+
+	/* The value's string; without a realm only a string converts. */
+	given = VM_VALUE_UNDEFINED;
+	if ((descriptor->has & VM_HAS_VALUE) != 0U)
+		given = descriptor->value;
+	if (realm != NULL) {
+		status = bind_to_string(realm, given, &value);
+	} else if (vm_value_is_string(given)) {
+		value = (struct vm_string *)vm_value_as_cell(given);
+	} else {
+		vm_heap_remove_root(heap, &roots[0]);
+		return 0;
+	}
+	if (status != 0) {
+		vm_heap_remove_root(heap, &roots[0]);
 		return status;
-	value_root = &value->cell;
-	status = vm_heap_add_root(realm->heap, &value_root);
-	if (status != 0)
+	}
+	roots[1] = &value->cell;
+	status = vm_heap_add_root(heap, &roots[1]);
+	if (status != 0) {
+		vm_heap_remove_root(heap, &roots[0]);
 		return status;
+	}
 
 	/* The attribute takes it. */
 	status = dom_element_set_attribute(element, name, value);
-	vm_heap_remove_root(realm->heap, &value_root);
+	vm_heap_remove_root(heap, &roots[1]);
+	vm_heap_remove_root(heap, &roots[0]);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the attribute is set. */
+	*done = 1;
+	return 0;
+}
+
+/* Removes the data-* attribute a dataset name names (the named deleter); other keys are ordinary. */
+static int
+string_map_delete(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	vm_value key,
+	int *handled,
+	int *deleted)
+{
+	struct dom_element *element;
+	struct dom_attribute *attribute;
+	int status;
+
+	UNUSED_PARAMETER(heap);
+
+	/* A key that names no attribute is ordinary. */
+	*handled = 0;
+	*deleted = 1;
+	status = string_map_lookup(object, key, &element, &attribute);
+	if (status != 0 || attribute == NULL)
+		return status;
+
+	/* The attribute goes. */
+	*handled = 1;
+	status = dom_element_remove_attribute(element, attribute->name);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the name is gone. */
+	return 0;
+}
+
+/* Refuses to seal a map, whose names follow its element's attributes. */
+static int
+string_map_prevent_extensions(
+	struct vm_object *object,
+	int *allowed)
+{
+	UNUSED_PARAMETER(object);
+
+	/* Refused before any state changes. */
+	*allowed = 0;
 	return 0;
 }
 
