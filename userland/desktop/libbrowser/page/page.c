@@ -3112,6 +3112,7 @@ page_transition_record(
 	element->transitions[element->transition_count].born = 0U;
 	element->transitions[element->transition_count].smooth = 0U;
 	element->transitions[element->transition_count].zoom = 0.0f;
+	element->transitions[element->transition_count].animated = 0U;
 	return &element->transitions[element->transition_count++];
 }
 
@@ -3154,15 +3155,23 @@ page_transition_report(
 	const struct css_style *cascaded;
 	struct css_style unmoved;
 	const struct css_style *style;
+	unsigned char animated[CSS_STYLE_HELD_BYTES];
 	size_t index;
 	double key;
 	uint32_t smooth;
+	uint32_t moving;
+	int animating;
 	int added;
 	int changed;
 	int status;
+	int bit;
 
 	/* A value a running transition moves is the cascade's here: the transition's own frames are no change. */
 	cascaded = NULL;
+
+	/* So are the frames of an @keyframes animation that gives a value now. */
+	memset(animated, 0, sizeof(animated));
+	animating = css_engine_animated_properties(pass->page->css, element, given, animated);
 	for (index = 0; index < plan->count; index++) {
 		entry = &plan->entries[index];
 		if (entry->motion >= 0 && cascaded == NULL)
@@ -3181,16 +3190,21 @@ page_transition_report(
 		 * since the pass before (it went out of the document and came back): a transition still running from before is stopped.  So
 		 * does a change between values that cannot be moved (auto and a length, two keywords, values of two kinds), which starts none
 		 * unless the transition allows the discrete values.  A key taken under another zoom of the document (its device pixels for a
-		 * CSS pixel changed) is only taken again: the lengths were scaled, not changed, and start no transition.
+		 * CSS pixel changed) is only taken again: the lengths were scaled, not changed, and start no transition.  So is a key an
+		 * animation gives, and the first one after it gave the last: an animation's start, frames and end start none.
 		 */
 		smooth = (uint32_t)bind_computed_smooth(style, entry->property);
-		changed = !added && record->pass + 1U == pass->number && record->key != key && record->zoom == style->zoom_base;
+		bit = animating ? css_style_animation_bit(given, entry->name) : -1;
+		moving = bit >= 0 && (animated[bit / 8] & (1U << (bit % 8))) != 0;
+		changed = !added && !moving && !record->animated && record->pass + 1U == pass->number && record->key != key &&
+		    record->zoom == style->zoom_base;
 		if (changed && !entry->discrete && (record->smooth == 0U || record->smooth != smooth))
 			record->born = pass->number;
 		record->key = key;
 		record->smooth = smooth;
 		record->zoom = style->zoom_base;
 		record->pass = pass->number;
+		record->animated = moving;
 		if (added)
 			record->born = pass->number;
 		if (!changed || record->born == pass->number)
