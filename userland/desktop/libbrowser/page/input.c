@@ -1580,7 +1580,7 @@ page_click_activate(
 	int blank;
 	int error;
 
-	/* The mouse's click is the element its release chose, taken once (nothing when the listeners took it out of the document); a tap's is the element under it. */
+	/* The mouse's click is the element its release chose, taken once (when the listeners took it out of the document, only the link around it is followed); a tap's is the element under it. */
 	*follow = 0;
 	blank = 0;
 	if (pointer->contact == 0U) {
