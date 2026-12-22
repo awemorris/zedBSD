@@ -265,6 +265,7 @@ vm_heap_create(
 	wb_vector_init(&created->weak, sizeof(struct vm_weak_entry));
 	wb_vector_init(&created->moved, sizeof(struct vm_cell *));
 	wb_vector_init(&created->promoted, sizeof(struct vm_cell *));
+	created->young_off = 1;
 	created->eden_budget = VM_YOUNG_EDEN_SMALL;
 	created->survivor_budget = VM_YOUNG_SURVIVOR_SMALL;
 	created->tenure_max = VM_AGE_MAX;
@@ -301,7 +302,7 @@ vm_heap_create(
 		vm_heap_set_move_stress(created, 1, every);
 	}
 
-	/* The young cells as the environment asks: none (0), or the blocks of Eden and of each survivor space ("eden,survivor"). */
+	/* The young cells only as the environment asks (none for now): none (0), or the blocks of Eden and of each survivor space ("eden,survivor"). */
 	verify = getenv("VM_GC_YOUNG");
 	if (verify != NULL && verify[0] != '\0')
 		heap_parse_young(created, verify);
@@ -3964,7 +3965,8 @@ heap_parse_young(
 		return;
 	}
 
-	/* The blocks of each survivor space, after a comma (an eighth of Eden's at least one when left out). */
+	/* The blocks of each survivor space, after a comma (a quarter of Eden's, at least one, when left out). */
+	heap->young_off = 0;
 	survivor = eden / 4UL;
 	if (*end == ',')
 		survivor = strtoul(end + 1, NULL, 10);
