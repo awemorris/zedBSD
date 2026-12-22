@@ -3066,6 +3066,7 @@ values_single(
 	int is_safe;
 	int is_unsafe;
 	float flex_factor;
+	struct values_fixed fixed;
 
 	/* A mask longhand keeps its first layer, read in the background's grammar. */
 	if (property == CSS_PROP_MASK_IMAGE || property == CSS_PROP_MASK_REPEAT) {
@@ -3950,6 +3951,24 @@ values_single(
 		    values_position_edge(&places[1]) != 0)
 			return EINVAL;
 		return values_position_place(parse, edge, &places[1], value);
+	}
+
+	/* An opacity (and the SVG fill, stroke, stop and flood ones) may be a calculation of numbers or of percentages. */
+	if ((property == CSS_PROP_OPACITY || property == CSS_PROP_FILL_OPACITY || property == CSS_PROP_STROKE_OPACITY ||
+	     property == CSS_PROP_STOP_OPACITY || property == CSS_PROP_FLOOD_OPACITY) &&
+	    count > 1 && tokens[0].type == CSS_TOKEN_FUNCTION) {
+		if (values_fixed_calc(tokens, count, &fixed) != 0 ||
+		    (fixed.type != VALUES_FIXED_NUMBER && fixed.type != VALUES_FIXED_PERCENT))
+			return EINVAL;
+		value->kind = CSS_VALUE_NUMBER;
+		value->number = fixed.type == VALUES_FIXED_PERCENT ? fixed.value / 100.0f : fixed.value;
+
+		/* The number, held in range as the one-token form is. */
+		if (value->number < 0)
+			value->number = 0;
+		if (value->number > 1)
+			value->number = 1;
+		return 0;
 	}
 
 	/* The other properties take one token. */
