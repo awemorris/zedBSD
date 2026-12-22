@@ -982,16 +982,22 @@ dom_changes_take_restyle_below(
 	}
 
 	/* A node a few above the element keeps its bit; one not found there may be below the element. */
-	at = change_above(node);
-	for (steps = 0; at != NULL && steps < CHANGE_CHAIN_STEPS; steps++) {
+	at = node;
+	for (steps = 0; steps < CHANGE_CHAIN_STEPS; steps++) {
+		at = at->parent != NULL ? at->parent : change_above(at);
+		if (at == NULL)
+			break;
 		if (at == remembered)
 			return;
-		at = change_above(at);
 	}
 	document->restyle_chain = NULL;
 }
 
-/* Whether each climb that stops at the node a document remembers checks the nodes above it (BROWSER_RESTYLE_CHAIN_VERIFY is 1), read once for the process. */
+/*
+ * Whether each climb that stops at the node a document remembers checks the nodes above it (BROWSER_RESTYLE_CHAIN_VERIFY
+ * is 1), read once for the process: 0 before it is read, then 1 for no and 2 for yes.  The marks are set on the thread
+ * that runs the page alone, which reads it without the once after it is known.
+ */
 static struct wb_once change_verifying_once = WB_ONCE_INIT;
 static int change_verifying;
 
@@ -1004,15 +1010,16 @@ change_chain_verifying_read(
 
 	UNUSED_PARAMETER(argument);
 	value = getenv("BROWSER_RESTYLE_CHAIN_VERIFY");
-	change_verifying = value != NULL && strcmp(value, "1") == 0;
+	change_verifying = value != NULL && strcmp(value, "1") == 0 ? 2 : 1;
 }
 
 /* Tells whether a climb that stops at the node a document remembers checks the nodes above it (BROWSER_RESTYLE_CHAIN_VERIFY is 1). */
 static int
 change_chain_verifying(void)
 {
-	wb_once_run(&change_verifying_once, change_chain_verifying_read, NULL);
-	return change_verifying;
+	if (change_verifying == 0)
+		wb_once_run(&change_verifying_once, change_chain_verifying_read, NULL);
+	return change_verifying == 2;
 }
 
 /* Checks that the node a document remembers and every node above it have the restyle bit below, up to the document; stops when one does not. */
