@@ -548,9 +548,8 @@ bind_frames_attach(
 	window->document->attribute_changed = bind_environment_attribute_mutation;
 	window->document->slot_changed = bind_mutation_slot_changed;
 
-	/* The document its templates' contents are of, if made before, takes the mutation hook as well. */
-	if (window->document->template_owner != NULL)
-		window->document->template_owner->attribute_changed = bind_environment_attribute_mutation;
+	/* The document its templates' contents are of, if made before, takes the hooks as well. */
+	dom_document_hooks_follow(window->document);
 
 	/* Succeeded: wrapper creation and removal can find the actual owner. */
 	return;
@@ -583,8 +582,7 @@ bind_frames_release(
 	window->document->removed = NULL;
 	window->document->attribute_changed = NULL;
 	window->document->slot_changed = NULL;
-	if (window->document->template_owner != NULL)
-		window->document->template_owner->attribute_changed = NULL;
+	dom_document_hooks_follow(window->document);
 
 	/* Succeeded: subsequent DOM removal cannot call the released primary host. */
 	return;

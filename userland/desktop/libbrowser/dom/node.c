@@ -299,11 +299,29 @@ dom_template_owner(
 		return NULL;
 	owner->template_inert = 1;
 	owner->content = document->content == DOM_CONTENT_HTML ? DOM_CONTENT_HTML : DOM_CONTENT_XML;
+	document->template_owner = owner;
+	dom_document_hooks_follow(document);
+	return owner;
+}
+
+/*
+ * Gives the document its templates' contents are of the binding's hooks the
+ * document has now (prototypes, attribute mutation, context), as it takes them
+ * after it may have made that one.  A document with none has nothing to do.
+ */
+void
+dom_document_hooks_follow(
+	struct dom_document *document)
+{
+	struct dom_document *owner;
+
+	/* Only a document that made one has one to follow it. */
+	owner = document->template_owner;
+	if (owner == NULL)
+		return;
 	owner->binding_prototypes = document->binding_prototypes;
 	owner->attribute_changed = document->attribute_changed;
 	owner->context = document->context;
-	document->template_owner = owner;
-	return owner;
 }
 
 /*

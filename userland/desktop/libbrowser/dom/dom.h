@@ -893,6 +893,7 @@ struct dom_node *dom_doctype_create(struct dom_document *document, struct vm_str
 struct dom_node *dom_fragment_create(struct dom_document *document);
 struct dom_node *dom_template_content_create(struct dom_element *host);
 struct dom_document *dom_template_owner(struct dom_document *document);
+void dom_document_hooks_follow(struct dom_document *document);
 struct dom_element *dom_fragment_host(const struct dom_node *node);
 
 /* The bits of a node's change (change.c): STYLE is the node's own style, SUBTREE its descendants' as well. */

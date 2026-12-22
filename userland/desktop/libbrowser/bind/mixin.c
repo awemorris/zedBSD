@@ -885,6 +885,7 @@ bind_adopt_with_removal(
 	struct dom_node *source;
 	struct dom_node *previous;
 	struct dom_node *next;
+	struct dom_document *owner;
 	struct vm_heap *heap;
 	struct vm_cell *roots[4];
 	unsigned registered;
@@ -907,7 +908,19 @@ bind_adopt_with_removal(
 	if (node->type == DOM_DOCUMENT_FRAGMENT) {
 		if (node->document->heap != parent->document->heap)
 			return EINVAL;
-		if (node->document != parent->document && node->document->removals != NULL)
+		if (node->document == parent->document)
+			return 0;
+
+		/* A child with a template brings its contents to the owner document, made here, with the registry its tokens go to. */
+		owner = dom_template_owner(parent->document);
+		if (owner == NULL)
+			return ENOMEM;
+		if (node->document->removals != NULL || (node->document->template_owner != NULL && node->document->template_owner->removals != NULL)) {
+			status = dom_removal_prepare(owner);
+			if (status != 0)
+				return status;
+		}
+		if (node->document->removals != NULL)
 			return dom_removal_prepare(parent->document);
 		return 0;
 	}
