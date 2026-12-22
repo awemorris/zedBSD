@@ -2939,7 +2939,9 @@ css_style_makes_context(
  * Tells whether two styles of an element (the one kept and the one that
  * takes its place) differ only in what is painted of the element's own box
  * and not in what any box is made of: the background color, the place and
- * size of the background's one layer, the border colors, the outline color
+ * size of the background's one layer, a gradient that is the background (the
+ * layout reads only whether there is one; it is drawn of the style each time)
+ * unless there are more layers, the border colors, the outline color
  * and offset, the corner radii, the box shadows and the opacity, the place
  * of a replaced element's content, the text decoration's color, and the custom properties
  * with them (they reach a box only through the properties that use them);
@@ -2959,10 +2961,10 @@ css_style_makes_context(
  * style (one with no box of its own lays the page out).  So are the color
  * and, of an inline svg's picture, the fill and the stroke and what goes with
  * them: the svg's box draws its picture of them, and the page gives the
- * fragments of the lines (which record the color of the text) the new color,
- * or lays out again when it cannot (a marker, an ellipsis, a first line with
- * a style of its own, an anonymous block).  The visibility is not: the lines
- * record it.
+ * fragments of the lines (which record the color of the text), the marker
+ * and the ellipses of a block and of the anonymous blocks in it the new color,
+ * or lays out again when it cannot (a first line with a style of its own,
+ * lines that are a fragment's).  The visibility is not: the lines record it.
  */
 int
 css_style_paint_only(
@@ -3014,6 +3016,10 @@ css_style_paint_only(
 	css_style_svg_paint_take(&mixed, kept);
 	if (cascade_background_places_only(kept->background_more, style->background_more))
 		mixed.background_more = kept->background_more;
+
+	/* A gradient, when both have one of the background's one layer (a currentcolor one follows the color): the layout reads only whether there is one. */
+	if (kept->background_gradient != NULL && style->background_gradient != NULL && kept->background_more == NULL && style->background_more == NULL)
+		mixed.background_gradient = kept->background_gradient;
 
 	/* A transform that changes, when both have one (the box contains the boxes out of the flow inside it either way). */
 	if (!css_style_transform_same(kept, style)) {
