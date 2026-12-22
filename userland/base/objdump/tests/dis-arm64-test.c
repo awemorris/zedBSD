@@ -234,7 +234,7 @@ check_row(
 	store_word(word, exact);
 	consumed = 0;
 	text[0] = '\0';
-	status = objdump_disassembler_arm64.decode(exact, 4, TEST_ADDRESS, text, sizeof(text), &consumed);
+	status = objdump_disassembler_arm64.decode(exact, 4, TEST_ADDRESS, text, sizeof(text), &consumed, NULL);
 
 	checks++;
 	if (status != 0) {
@@ -279,7 +279,7 @@ check_cut_offs(
 			memcpy(exact, bytes, cut);
 
 		consumed = 0;
-		status = objdump_disassembler_arm64.decode(exact, cut, TEST_ADDRESS, text, sizeof(text), &consumed);
+		status = objdump_disassembler_arm64.decode(exact, cut, TEST_ADDRESS, text, sizeof(text), &consumed, NULL);
 		checks++;
 		if (status == 0) {
 			printf("FAIL: line %lu: the first %lu bytes were taken as an instruction: '%s'\n", number, (unsigned long)cut, text);
@@ -310,7 +310,7 @@ check_addresses(void)
 	     index++) {
 		store_word(address_rows[index].word, bytes);
 		consumed = 0;
-		status = objdump_disassembler_arm64.decode(bytes, 4, address_rows[index].address, text, sizeof(text), &consumed);
+		status = objdump_disassembler_arm64.decode(bytes, 4, address_rows[index].address, text, sizeof(text), &consumed, NULL);
 		checks++;
 		if (status != 0 || consumed != 4 || strcmp(text, address_rows[index].text) != 0) {
 			printf("FAIL: address row %lu: got '%s', want '%s'\n", (unsigned long)index, text, address_rows[index].text);
@@ -363,7 +363,7 @@ check_arbitrary(void)
 		exact = malloc(4);
 		store_word(word, exact);
 		consumed = 99;
-		status = objdump_disassembler_arm64.decode(exact, 4, TEST_ADDRESS + 4 * (uint64_t)round, text, sizeof(text), &consumed);
+		status = objdump_disassembler_arm64.decode(exact, 4, TEST_ADDRESS + 4 * (uint64_t)round, text, sizeof(text), &consumed, NULL);
 		checks++;
 		if (status != 0 || consumed != 4) {
 			printf("FAIL: arbitrary word %08lx: status %d, consumed %lu\n", (unsigned long)word, status, (unsigned long)consumed);
@@ -383,7 +383,7 @@ check_arbitrary(void)
 		small_size = (size_t)(round % 8);
 		small = malloc(1 + small_size);
 		consumed = 99;
-		status = objdump_disassembler_arm64.decode(exact, 4, TEST_ADDRESS, small, small_size, &consumed);
+		status = objdump_disassembler_arm64.decode(exact, 4, TEST_ADDRESS, small, small_size, &consumed, NULL);
 		checks++;
 		if (consumed != 4) {
 			printf("FAIL: arbitrary word %08lx: with a short text, consumed %lu\n", (unsigned long)word, (unsigned long)consumed);

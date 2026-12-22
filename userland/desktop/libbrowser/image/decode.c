@@ -262,6 +262,7 @@ img_bitmap_create(
 	bitmap->width = width;
 	bitmap->height = height;
 	bitmap->serial = portable_atomic_fetch_add(&img_next_serial, 1U, PORTABLE_RELAXED);
+	bitmap->lineage = bitmap->serial;
 	return 0;
 }
 

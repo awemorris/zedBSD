@@ -68,6 +68,10 @@ dom_adopt(
 	origin->shape_generation++;
 	origin->listed_generation++;
 
+	/* The subtree may bring shadow trees with it. */
+	if (origin->shadow_attached)
+		document->shadow_attached = 1;
+
 	/* Transfers the prepared subtree without replacing its native identities. */
 	status = adopt_tree(document, node);
 	if (status != 0)

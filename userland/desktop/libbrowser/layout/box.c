@@ -14,6 +14,7 @@
  */
 
 #include "layout/layout.h"
+#include "layout/profile.h"
 #include "css/intern.h"
 #include "base/stats.h"
 #include "userland/desktop/portable.h"
@@ -53,6 +54,9 @@ static int box_writable(const struct css_style *style, const struct dom_node *no
 static void box_mark_writable(struct layout_box *box);
 static void box_mark_first_line(struct layout_box *box);
 static void box_mark_vertical(struct layout_tree *tree);
+static void box_fonts_prepare(struct layout_tree *tree, const struct layout_tree *previous);
+static void box_fonts_prepare_box(struct layout_tree *tree, const struct layout_box *box);
+static int box_fonts_inline_level(const struct layout_box *box);
 static void box_mark_below(struct layout_box *top);
 static int box_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);
 static int box_build_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box, int pseudo);
@@ -91,11 +95,24 @@ static void box_inline_relative(struct layout_box *block);
 static void box_transform_offset(const struct layout_box *box, layout_unit *dx, layout_unit *dy);
 static void box_replaced_offset(const struct layout_box *box, layout_unit *dx, layout_unit *dy, layout_unit *grow);
 static void box_apply_scale(const struct layout_tree *tree, struct layout_box *box);
+static void box_scale_one(struct layout_box *box);
+static int box_patch_colors(struct layout_tree *tree, struct layout_box *box, const struct css_style *from);
+static int box_transform_patchable(const struct layout_tree *tree, const struct layout_box *box, const struct css_style *from);
+static int box_transform_contained(const struct layout_box *box, int depth);
+static void box_transform_place(struct layout_box *box, layout_unit *moved_x, layout_unit *moved_y);
+static void box_transform_take(struct css_style *style, const struct css_style *from, struct css_transform_op *ops);
+static layout_unit box_transform_reach(const struct layout_box *box);
 static void box_static_inline(const struct layout_box *block, struct layout_box *box, layout_unit x, layout_unit y, size_t *breaks);
 static int box_build_tree(struct layout_tree *tree, const struct layout_tree *previous, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition);
 
 /* The number the next tree gets (boxes carry the number of the tree that made them). */
 static uint64_t box_serial;
+
+/* Whether the environment asks to stop at a style written late (BROWSER_LAYOUT_LATE_ABORT is 1), read once for the process. */
+static struct wb_once box_late_abort_once = WB_ONCE_INIT;
+static int box_late_abort;
+
+static void box_late_abort_read(void *argument);
 
 /*
  * Builds and lays out the box tree of a document for a viewport of width
@@ -122,9 +139,17 @@ box_build_tree(
 	struct dom_node *node;
 	struct layout_box *root;
 	layout_unit total;
+	int64_t begun;
+	int64_t built;
+	int64_t first;
+	int64_t absolute;
+	int64_t second;
+	int64_t finished;
 	int error;
 
 	/* Starts an empty tree for the viewport. */
+	begun = layout_profile_now();
+	layout_profile_build_begin();
 	memset(tree, 0, sizeof(*tree));
 	wb_arena_init(&tree->arena, 0);
 	tree->text = text;
@@ -142,6 +167,7 @@ box_build_tree(
 	tree->containing_height_definite = 1;
 	tree->serial = portable_atomic_add_fetch(&box_serial, 1, PORTABLE_RELAXED);
 	tree->cached = cached || previous != NULL;
+	tree->trace = layout_trace_enabled();
 	if (previous != NULL)
 		(void)layout_reuse_open(tree, previous);
 	css_engine_set_viewport(css, (float)width / css_engine_base_zoom(css), (float)height / css_engine_base_zoom(css));
@@ -179,11 +205,17 @@ box_build_tree(
 	if (tree->vertical_seen || root->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)
 		box_mark_vertical(tree);
 
+	/* The fonts of the text and the web faces its characters need are picked in the order of the tree before anything measures. */
+	box_fonts_prepare(tree, previous);
+
 	/* Lays the root out in the viewport and makes every position absolute; the flex containers remember what they laid out while it is done. */
+	layout_profile_layout_begin();
+	built = layout_profile_now();
 	tree->memo_epoch = tree->serial * 4 + 1;
 	tree->memo_on = 1;
 	error = layout_block(tree, root, tree->viewport_width);
 	tree->memo_on = 0;
+	first = layout_profile_now();
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_SAME_COUNT, (int64_t)tree->memo_same);
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_MEASURED_COUNT, (int64_t)tree->memo_measured);
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_STRETCH_COUNT, (int64_t)tree->memo_stretch);
@@ -200,6 +232,7 @@ box_build_tree(
 		root->x = tree->viewport_width - root->margin[CSS_RIGHT] - root->border[CSS_RIGHT] -
 		    root->padding[CSS_RIGHT] - root->width - root->padding[CSS_LEFT] - root->border[CSS_LEFT];
 	layout_absolute(root, 0, 0);
+	absolute = layout_profile_now();
 
 	/* The document is as tall as the root's margin box. */
 	total = root->margin[CSS_TOP] + root->border[CSS_TOP] + root->padding[CSS_TOP] + root->height +
@@ -211,6 +244,7 @@ box_build_tree(
 	tree->memo_on = 1;
 	error = layout_position(tree);
 	tree->memo_on = 0;
+	second = layout_profile_now();
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_SAME_COUNT, (int64_t)tree->memo_same);
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_MEASURED_COUNT, (int64_t)tree->memo_measured);
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_STRETCH_COUNT, (int64_t)tree->memo_stretch);
@@ -232,6 +266,16 @@ box_build_tree(
 	error = layout_sticky_build(tree);
 	if (error != 0)
 		return error;
+
+	/* How the time went by stage, and how much memory the tree took. */
+	finished = layout_profile_now();
+	wb_stats_add(WB_STAT_LAYOUT_BUILD_US, built - begun);
+	wb_stats_add(WB_STAT_LAYOUT_PASS1_US, first - built);
+	wb_stats_add(WB_STAT_LAYOUT_ABSOLUTE_US, absolute - first);
+	wb_stats_add(WB_STAT_LAYOUT_PASS2_US, second - absolute);
+	wb_stats_add(WB_STAT_LAYOUT_POST_US, finished - second);
+	wb_stats_add(WB_STAT_LAYOUT_ARENA_BYTES, (int64_t)wb_arena_bytes(&tree->arena));
+	layout_profile_build_end(tree, built - begun, first - built, absolute - first, second - absolute, finished - second);
 
 	/* Succeeded: the tree is laid out. */
 	return 0;
@@ -346,6 +390,18 @@ layout_release(
 	tree->font_memo = NULL;
 }
 
+/* Reads whether a style written late stops the process, once. */
+static void
+box_late_abort_read(
+	void *argument)
+{
+	const char *value;
+
+	UNUSED_PARAMETER(argument);
+	value = getenv("BROWSER_LAYOUT_LATE_ABORT");
+	box_late_abort = value != NULL && strcmp(value, "1") == 0;
+}
+
 /*
  * Records a write to the style of a box that was not found to be written when it was made: counted once a box,
  * and the process stops when BROWSER_LAYOUT_LATE_ABORT is 1 in the environment.
@@ -354,12 +410,10 @@ void
 layout_style_late(
 	struct layout_box *box)
 {
-	const char *value;
-
-	box->writable = LAYOUT_WRITABLE_LATE;
 	wb_stats_add(WB_STAT_LAYOUT_STYLES_LATE_COUNT, 1);
-	value = getenv("BROWSER_LAYOUT_LATE_ABORT");
-	if (value != NULL && strcmp(value, "1") == 0) {
+	box->writable = LAYOUT_WRITABLE_LATE;
+	wb_once_run(&box_late_abort_once, box_late_abort_read, NULL);
+	if (box_late_abort) {
 		fprintf(stderr, "layout: a box's style is written that was not found to be written (kind %d)\n", box->kind);
 		abort();
 	}
@@ -1114,6 +1168,7 @@ layout_font_of(
 	const void *families[CSS_FAMILIES_MAX];
 	struct layout_font_memo *memo;
 	uintptr_t hash;
+	uint64_t serial;
 	int monospace;
 	int failed;
 	int index;
@@ -1126,18 +1181,19 @@ layout_font_of(
 	layout_font_language(style, font);
 
 	/* The families of the list the page's web fonts have draw before it, in the list's order; a generic family (NULL) is the default face in its place. */
-	if (tree->text->family_count == 0)
+	if (text_family_count(tree->text) == 0)
 		return;
 
 	/* The same list, weight, style and default face picked under the same faces of the text system pick the same again. */
 	memo = NULL;
-	if (tree->font_memo != NULL && tree->text->select_serial != 0) {
+	serial = text_select_serial(tree->text);
+	if (tree->font_memo != NULL && serial != 0) {
 		hash = (uintptr_t)style->family_count * 31U + (uintptr_t)style->font_weight * 7U + (uintptr_t)style->font_italic +
 		    (uintptr_t)font->default_face * 3U;
 		for (index = 0; index < style->family_count; index++)
 			hash = hash * 31U + ((uintptr_t)style->families[index] >> 4);
 		memo = &tree->font_memo[(hash ^ (hash >> 12)) & (LAYOUT_FONT_MEMO - 1)];
-		if (box_font_memo_holds(memo, tree->text->select_serial, style, font->default_face)) {
+		if (box_font_memo_holds(memo, serial, style, font->default_face)) {
 			font->face = memo->face;
 			font->composite = memo->composite;
 			return;
@@ -1148,11 +1204,11 @@ layout_font_of(
 		if (css_family_generic(style->families[index]))
 			families[index] = NULL;
 	}
-	failed = text_select_families(tree->text, tree->font_scope, families, (size_t)style->family_count, style->font_weight, style->font_italic, font);
+	failed = text_select_families(tree->text, tree->font_scope, families, (size_t)style->family_count, style->font_weight, style->font_italic, font, &serial);
 
-	/* Remembered under the faces the text system has now (picking may have opened one); a pick that could not grow the chain is not. */
+	/* Remembered under the faces the pick was made under (picking may have opened one; another thread may open one after); a pick that could not grow the chain is not. */
 	if (memo != NULL && !(failed != 0 && font->composite == 0)) {
-		memo->serial = tree->text->select_serial;
+		memo->serial = serial;
 		for (index = 0; index < style->family_count; index++)
 			memo->families[index] = style->families[index];
 		memo->family_count = style->family_count;
@@ -2330,8 +2386,12 @@ box_build_child(
 			}
 			box_marker(box->last_child, *ordinal);
 
-			/* A list item taken from the previous tree whose marker is another one is laid out again, with what is between it and the box of the marker. */
+			/*
+			 * A list item taken from the previous tree whose marker is another one is laid out again, with what is
+			 * between it and the box of the marker, and has the fonts of its new marker picked (box_fonts_prepare).
+			 */
 			if (taken && (saved_length != target->marker_length || memcmp(saved, target->marker, sizeof(saved)) != 0)) {
+				tree->marker_taken = 1;
 				for (; target != NULL; target = target->parent) {
 					target->reuse_recorded = 0;
 					if (target == box->last_child)
@@ -2567,21 +2627,25 @@ box_own_effects(
 
 /*
  * Tells whether a box of an element can take the values a new style of the
- * element has of what is painted of the box (layout_box_patch_paint) and
- * stay what a layout would make of it: the element's one box (not cut around
- * blocks, not a part of one cut, nor a later fragment, nor a pseudo-element's
- * or a view transition's), as the layout left it (its style the physical
- * one), whose new opacity neither makes nor ends a stacking context.
+ * element has of what is painted of the box, and its transform
+ * (layout_box_patch_paint), and stay what a layout would make of it: the
+ * element's one box (not cut around blocks, not a part of one cut, nor a
+ * later fragment, nor a pseudo-element's or a view transition's), as the
+ * layout left it (its style the physical one, and no position-try fallback's
+ * base kept for the next pass), whose new opacity neither makes nor ends a
+ * stacking context, and which can be moved to where its new transform puts
+ * it (box_transform_patchable).
  */
 int
 layout_box_paint_patchable(
+	const struct layout_tree *tree,
 	const struct layout_box *box,
 	const struct css_style *from)
 {
 	struct css_style style;
 
 	/* The element's one box, standing as the layout left it. */
-	if (box->pseudo != 0 || box->continuation || box->fragmented || box->vt_tree || box->physical_style != NULL)
+	if (box->pseudo != 0 || box->continuation || box->fragmented || box->vt_tree || box->physical_style != NULL || box->try_base != NULL)
 		return 0;
 	if (box->split_of != NULL || box->split_style != NULL || box->split_lead != NULL || box->split_tail != NULL || box->split_part != 0)
 		return 0;
@@ -2589,7 +2653,258 @@ layout_box_paint_patchable(
 	/* With the new opacity, the box makes a stacking context when it made one before (its other values are the layout's, which the element's style alone does not tell). */
 	memcpy(&style, box->style, sizeof(style));
 	style.opacity = from->opacity;
-	return css_style_makes_context(&style) == css_style_makes_context(box->style);
+	if (css_style_makes_context(&style) != css_style_makes_context(box->style))
+		return 0;
+
+	/* A new transform. */
+	if (layout_box_transform_differs(box, from) && !box_transform_patchable(tree, box, from))
+		return 0;
+	return 1;
+}
+
+/* Tells whether a box's transform is not the one a style of its element has (a text box is not transformed: its own is not looked at). */
+int
+layout_box_transform_differs(
+	const struct layout_box *box,
+	const struct css_style *from)
+{
+	if (box->kind == LAYOUT_TEXT)
+		return 0;
+	return !css_style_transform_same(box->style, from);
+}
+
+/*
+ * Tells whether a box can be moved and scaled to where a new transform puts
+ * it, as the final pass of a layout would (box_transform_place), without
+ * anything else of the tree changing: a block with a transform before and
+ * after (so it contains the boxes out of the flow inside it, and makes a
+ * stacking context either way), not the root, nor an atomic or replaced
+ * piece of a line, whose transform scales, turns or skews when it did if
+ * something is inside it (whether the boxes inside it are painted in their
+ * own turns depends on that), that no scrolled container holds (it holds its scroll within the
+ * boxes inside it) and that is not in a pinned box (a sticky or a fixed
+ * one), nor placed by an anchor or in a tree any anchor places a box in.
+ * Inside it is nothing that is placed apart from it (box_transform_contained).
+ * A box with nothing inside was scaled by the layout as its old transform
+ * says; one with something inside has its content box where the final pass
+ * put it (the content moves by what that moves).  A box out of the flow does
+ * not make the document taller, now or with the new transform.
+ */
+static int
+box_transform_patchable(
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	const struct css_style *from)
+{
+	struct css_style style;
+	struct css_matrix matrix;
+	struct layout_box moved;
+	const struct layout_box *up;
+	float scale_x;
+	float scale_y;
+	double scroll_x;
+	double scroll_y;
+	layout_unit dx;
+	layout_unit dy;
+	int scaled;
+
+	/* A block with a transform before and after, not the root, nor a piece of a line. */
+	if (box->kind != LAYOUT_BLOCK || box->atomic || box->replaced || box->parent == NULL || box->node == NULL || !box->node_element)
+		return 0;
+	if (!(box->style->transform_set || box->style->transform_own != 0) || !(from->transform_set || from->transform_own != 0))
+		return 0;
+	if ((box->first_child != NULL || box->lines != NULL) && box_linear_part(box->style, &matrix) != box_linear_part(from, &matrix))
+		return 0;
+
+	/* Not placed by an anchor, and not held by a scrolled container or a pinned box. */
+	if (box->anchored || box->anchor_box != NULL)
+		return 0;
+	for (up = box; up != NULL; up = up->parent) {
+		if (up->pin != 0 || up->style->position == CSS_POSITION_STICKY)
+			return 0;
+		if (up != box && layout_scroll_offset(up, &scroll_x, &scroll_y))
+			return 0;
+	}
+
+	/* Nothing inside placed apart from it. */
+	if (!box_transform_contained(box, 0))
+		return 0;
+
+	/* Scaled by the layout as its transform says (a box another tree made as it is may not have been), or its content box where the final pass put it. */
+	if (box->first_child == NULL && box->lines == NULL) {
+		box_scale_of(box->style, &scale_x, &scale_y);
+		scaled = !(scale_x == 1.0f && scale_y == 1.0f) && scale_x >= 0 && scale_y >= 0;
+		if (scaled != box->unscaled)
+			return 0;
+	} else if (box->abs_x != box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT] ||
+	    box->abs_y != box->y + box->border[CSS_TOP] + box->padding[CSS_TOP]) {
+		return 0;
+	}
+
+	/* A box out of the flow that makes the document taller, as it was placed or as it stands, or would. */
+	if (box->out_of_flow && !layout_fixed_to_viewport(box)) {
+		if (box_transform_reach(box) >= tree->document_height)
+			return 0;
+		memcpy(&style, box->style, sizeof(style));
+		box_transform_take(&style, from, NULL);
+		memcpy(&moved, box, sizeof(moved));
+		moved.style = &style;
+		box_transform_place(&moved, &dx, &dy);
+		moved.y += dy;
+		if (box_transform_reach(&moved) > tree->document_height)
+			return 0;
+	}
+	return 1;
+}
+
+/*
+ * Tells how far down a box out of the flow makes the document reach: where
+ * its placing put the bottom of its margin box (before a scale, with its
+ * translation), and where the bottom stands (a box another tree made as it
+ * is counts so).
+ */
+static layout_unit
+box_transform_reach(
+	const struct layout_box *box)
+{
+	struct layout_box base;
+	layout_unit placed;
+	layout_unit standing;
+	layout_unit dx;
+	layout_unit dy;
+
+	/* Where it stands. */
+	standing = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM] +
+	    box->margin[CSS_BOTTOM];
+
+	/* Where the placing put it: at its place before the transform, with its sizes before the scale, moved by its translation. */
+	memcpy(&base, box, sizeof(base));
+	if (base.first_child == NULL && base.lines == NULL && base.unscaled) {
+		memcpy(base.border, base.unscaled_border, sizeof(base.border));
+		base.width = base.unscaled_width;
+		base.height = base.unscaled_height;
+	}
+	dx = 0;
+	dy = 0;
+	box_transform_offset(&base, &dx, &dy);
+	placed = box->y - box->transform_dy + dy + base.border[CSS_TOP] + base.padding[CSS_TOP] + base.height + base.padding[CSS_BOTTOM] +
+	    base.border[CSS_BOTTOM] + base.margin[CSS_BOTTOM];
+	return placed > standing ? placed : standing;
+}
+
+/*
+ * Tells whether nothing below a box is placed apart from it, so that all
+ * of it moves with it: no box out of the flow (placed in its containing
+ * block's pass, and making the document taller), nor a sticky, pinned or
+ * anchored box, nor one cut into fragments or columns, of the view
+ * transition, or with a position-try fallback; a tree deeper than the
+ * layout builds to says no.
+ */
+static int
+box_transform_contained(
+	const struct layout_box *box,
+	int depth)
+{
+	const struct layout_box *child;
+
+	if (depth > LAYOUT_DEPTH_MAX)
+		return 0;
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow || child->pin != 0 || child->style->position == CSS_POSITION_STICKY || child->anchored || child->anchor_box != NULL)
+			return 0;
+		if (child->fragmented || child->continuation || child->vt_tree || child->try_base != NULL || child->physical_style != NULL)
+			return 0;
+		if (!box_transform_contained(child, depth + 1))
+			return 0;
+	}
+	return 1;
+}
+
+/*
+ * Places a block whose style has a new transform where the final pass of a
+ * layout would (layout_absolute, then box_apply_scale): a box with nothing
+ * inside goes back to its place and sizes before the transform, moves by the
+ * new translation and is scaled again; a box with something inside only
+ * moves by what its translation moved (moved_x, moved_y), which the caller
+ * moves its content by.  transform_dx and _dy are the new ones.
+ */
+static void
+box_transform_place(
+	struct layout_box *box,
+	layout_unit *moved_x,
+	layout_unit *moved_y)
+{
+	layout_unit x;
+	layout_unit y;
+	layout_unit dx;
+	layout_unit dy;
+
+	/* Where the layout placed it, before its transform moved it. */
+	*moved_x = 0;
+	*moved_y = 0;
+	x = box->x - box->transform_dx;
+	y = box->y - box->transform_dy;
+
+	/* A box with something inside: the translation alone moved it (its scale is painted). */
+	if (box->first_child != NULL || box->lines != NULL) {
+		dx = 0;
+		dy = 0;
+		box_transform_offset(box, &dx, &dy);
+		*moved_x = dx - box->transform_dx;
+		*moved_y = dy - box->transform_dy;
+		box->transform_dx = dx;
+		box->transform_dy = dy;
+		return;
+	}
+
+	/* A box with nothing inside: its sizes before the scale, moved by the translation, then scaled. */
+	if (box->unscaled) {
+		memcpy(box->border, box->unscaled_border, sizeof(box->border));
+		box->width = box->unscaled_width;
+		box->height = box->unscaled_height;
+	}
+	box->transform_dx = 0;
+	box->transform_dy = 0;
+	box_transform_offset(box, &box->transform_dx, &box->transform_dy);
+	box->x = x + box->transform_dx;
+	box->y = y + box->transform_dy;
+	box->abs_x = box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT];
+	box->abs_y = box->y + box->border[CSS_TOP] + box->padding[CSS_TOP];
+	box_scale_one(box);
+}
+
+/*
+ * Gives a style the transform of another: its functions (written in ops,
+ * room for them, unless ops is NULL: the other's are pointed at), its
+ * origin and the individual transform properties.
+ */
+static void
+box_transform_take(
+	struct css_style *style,
+	const struct css_style *from,
+	struct css_transform_op *ops)
+{
+	/* The functions. */
+	if (from->transform_ops == NULL || from->transform_op_count <= 0) {
+		style->transform_ops = NULL;
+		style->transform_op_count = 0;
+	} else if (ops == NULL) {
+		style->transform_ops = from->transform_ops;
+		style->transform_op_count = from->transform_op_count;
+	} else {
+		memcpy(ops, from->transform_ops, (size_t)from->transform_op_count * sizeof(*ops));
+		style->transform_ops = ops;
+		style->transform_op_count = from->transform_op_count;
+	}
+
+	/* The origin and the individual properties. */
+	memcpy(style->transform_origin, from->transform_origin, sizeof(style->transform_origin));
+	style->transform_set = from->transform_set;
+	memcpy(style->translate_own, from->translate_own, sizeof(style->translate_own));
+	style->translate_own_z = from->translate_own_z;
+	memcpy(style->rotate_own, from->rotate_own, sizeof(style->rotate_own));
+	memcpy(style->scale_own, from->scale_own, sizeof(style->scale_own));
+	style->transform_own = from->transform_own;
 }
 
 /* Tells whether two boxes paint the same values of what layout_box_patch_paint gives a box (a text box has its element's). */
@@ -2627,8 +2942,8 @@ layout_box_paint_same(
  * copied into the arena.  Returns 0, or ENOMEM (the box keeps its shadows,
  * and has the other values).
  */
-int
-layout_box_patch_paint(
+static int
+box_patch_colors(
 	struct layout_tree *tree,
 	struct layout_box *box,
 	const struct css_style *from)
@@ -2670,6 +2985,77 @@ layout_box_patch_paint(
 	style->shadow_count = from->shadow_count;
 
 	/* Succeeded: the box paints the style's values. */
+	return 0;
+}
+
+/*
+ * Gives a box the values of what is painted of it that a style of its
+ * element has (box_patch_colors), and the style's transform when it is a new
+ * one (layout_box_paint_patchable said the box can take it): the box and
+ * what is inside it move, and a box with nothing inside is scaled again, to
+ * where the final pass of a layout would put them (box_transform_place).
+ * The functions of the transform are written over the box's own copy of
+ * them when they fit in it (box_own_effects made it, and only the box points
+ * at it), as the shadows are.  The box and the boxes above it then no longer
+ * stand for what their layout recorded (another tree takes none of them as
+ * it is, and no flex container puts back what it remembers of them: what it
+ * remembers is of the box as it was).  Returns 0, or ENOMEM (the box may have
+ * the new colors, but keeps its transform and its place).
+ */
+int
+layout_box_patch_paint(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	const struct css_style *from)
+{
+	struct css_style *style;
+	struct css_transform_op *ops;
+	struct layout_box *up;
+	layout_unit moved_x;
+	layout_unit moved_y;
+	int skipped;
+	int replayed;
+	int moving;
+	int error;
+
+	/* Room for the functions of a new transform, before anything changes. */
+	style = box->own_style;
+	moving = layout_box_transform_differs(box, from);
+	ops = NULL;
+	if (moving && from->transform_ops != NULL && from->transform_op_count > 0) {
+		if (style->transform_ops != NULL && style->transform_op_count >= from->transform_op_count) {
+			ops = (struct css_transform_op *)style->transform_ops;
+		} else {
+			ops = wb_arena_alloc(&tree->arena, (size_t)from->transform_op_count * sizeof(*ops));
+			if (ops == NULL)
+				return ENOMEM;
+		}
+	}
+
+	/* The colors, the opacity and the shadows. */
+	error = box_patch_colors(tree, box, from);
+	if (error != 0 || !moving)
+		return error;
+
+	/* The new transform: the box where it puts it, and what is inside it moved as far as the box moved. */
+	box_transform_take(style, from, ops);
+	box_transform_place(box, &moved_x, &moved_y);
+	if (moved_x != 0 || moved_y != 0) {
+		skipped = box->reuse_skipped;
+		replayed = box->replayed;
+		layout_reuse_shift(box, moved_x, moved_y);
+		box->reuse_skipped = skipped;
+		box->replayed = replayed;
+	}
+
+	/* What the layout recorded of the box and of the boxes above it is not what they are now. */
+	for (up = box; up != NULL; up = up->parent) {
+		up->reuse_recorded = 0;
+		if (up->memo != NULL)
+			up->memo->valid = 0;
+	}
+
+	/* Succeeded: the box paints the style's values where its transform puts it. */
 	return 0;
 }
 
@@ -2838,6 +3224,121 @@ box_mark_first_line(
 			child = child->parent;
 		child = child->next;
 	}
+}
+
+/*
+ * Picks the fonts the boxes the build made draw with (the chains of
+ * composites they draw from) and asks for the declared faces their
+ * characters need, walking the boxes in the order of the tree.  The text
+ * system's state a measure of the text would change (the chains it adds,
+ * the faces it makes wanted and so the slots they open in) is then changed
+ * here, in one order, and the layout that measures (in whatever order or on
+ * whatever thread) finds it so.  A page without declared faces has nothing
+ * to pick: its fonts are the default faces.
+ *
+ * A box taken from the previous tree was done when that tree was built, and
+ * stays done while the faces are as they were then (the text system's
+ * select_serial is the one the previous tree was prepared under): asking
+ * for a face that is not opened changes nothing another box asks for, since
+ * a chain is followed past every member that is not open.  When a face was
+ * declared, opened or given up since, every box is done again.  The number
+ * the tree was prepared under is kept only when the walk itself opened
+ * nothing (else the next tree does every box again).
+ */
+static void
+box_fonts_prepare(
+	struct layout_tree *tree,
+	const struct layout_tree *previous)
+{
+	struct text_font font;
+	struct layout_box *box;
+	uint64_t serial;
+	int every;
+	int mine;
+
+	/* Nothing is declared: no family has a composite. */
+	serial = text_select_serial(tree->text);
+	if (text_family_count(tree->text) == 0) {
+		tree->font_prepared = serial;
+		return;
+	}
+
+	/* Every box, unless the previous tree was prepared under the faces there are now. */
+	every = previous == NULL || previous->text != tree->text || previous->font_scope != tree->font_scope ||
+	    previous->font_prepared != serial;
+
+	/*
+	 * Each box the build made, down first, then across, then up to the next of an ancestor.  A box taken from the
+	 * previous tree is taken with every box under it, which are passed over, but for a list item the build gave
+	 * another marker.  An inline-level box taken under a box the build made is on lines of that box, whose strut is
+	 * its font.
+	 */
+	box = tree->root;
+	while (box != NULL) {
+		mine = every || box->born == tree->serial;
+		if (mine || box->marker_length != 0)
+			box_fonts_prepare_box(tree, box);
+		else if (box->parent != NULL && box->parent->born == tree->serial && box_fonts_inline_level(box))
+			layout_font_of(tree, box->parent->style, &font);
+		if (box->first_child != NULL && (mine || tree->marker_taken)) {
+			box = box->first_child;
+			continue;
+		}
+		while (box != tree->root && box->next == NULL)
+			box = box->parent;
+		if (box == tree->root)
+			break;
+		box = box->next;
+	}
+	tree->font_prepared = 0;
+	if (text_select_serial(tree->text) == serial)
+		tree->font_prepared = serial;
+}
+
+/*
+ * Picks the fonts a box's layout draws with, as the layout picks them: a
+ * text box's for its characters, an inline box's for its edges, the block
+ * an inline-level box is in for its lines' strut, a box's first line's,
+ * a list item's for its marker (and the space after it), a control's for
+ * its text.  Each pick makes the first available face of the font wanted;
+ * the characters of a text and of a marker make the faces they need wanted.
+ */
+static void
+box_fonts_prepare_box(
+	struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	static const uint16_t space = 0x20U;
+	struct text_font font;
+
+	/* The box's own font, where its layout draws with it. */
+	if (box->kind == LAYOUT_TEXT || box->kind == LAYOUT_INLINE || box->kind == LAYOUT_LINE_BREAK ||
+	    box->control != DOM_CONTROL_NONE || box->marker_length != 0) {
+		layout_font_of(tree, box->style, &font);
+		if (box->kind == LAYOUT_TEXT && box->text != NULL && box->text_length != 0)
+			text_want_faces(tree->text, &font, box->text, box->text_length);
+		if (box->marker_length != 0) {
+			text_want_faces(tree->text, &font, box->marker, box->marker_length);
+			text_want_faces(tree->text, &font, &space, 1);
+		}
+	}
+
+	/* The first line's font. */
+	if (box->first_line_style != NULL)
+		layout_font_of(tree, box->first_line_style, &font);
+
+	/* The strut of the lines an inline-level box is on is the font of the box they are in. */
+	if (box->parent != NULL && box_fonts_inline_level(box))
+		layout_font_of(tree, box->parent->style, &font);
+}
+
+/* Tells whether a box is on the lines of the box it is in: a text, an inline box, a line break, a replaced or an atomic inline-level box. */
+static int
+box_fonts_inline_level(
+	const struct layout_box *box)
+{
+	return box->kind == LAYOUT_TEXT || box->kind == LAYOUT_INLINE || box->kind == LAYOUT_LINE_BREAK ||
+	    box->kind == LAYOUT_REPLACED || box->atomic;
 }
 
 /* Marks every box of a vertical writing mode, and every box under one, as ones the layout writes the style of. */
@@ -3949,6 +4450,23 @@ box_apply_scale(
 	struct layout_box *box)
 {
 	struct layout_box *child;
+
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (!layout_reuse_frozen(tree, child))
+			box_apply_scale(tree, child);
+	}
+	box_scale_one(box);
+}
+
+/*
+ * Applies the scale of transform to one box that has no children and no
+ * lines, as box_apply_scale does, and keeps its sizes before the scale
+ * (unscaled) when it scales it.
+ */
+static void
+box_scale_one(
+	struct layout_box *box)
+{
 	const struct css_length *origin;
 	float scale_x;
 	float scale_y;
@@ -3965,19 +4483,23 @@ box_apply_scale(
 	layout_unit minimum;
 	int index;
 
-	for (child = box->first_child; child != NULL; child = child->next) {
-		if (!layout_reuse_frozen(tree, child))
-			box_apply_scale(tree, child);
-	}
+	/* A box with nothing inside, which the transform scales. */
 	if (box->first_child != NULL || box->lines != NULL)
 		return;
 	if (box->kind != LAYOUT_BLOCK && !box->atomic && !box->replaced)
 		return;
+	box->unscaled = 0;
 	box_scale_of(box->style, &scale_x, &scale_y);
 	if (scale_x == 1.0f && scale_y == 1.0f)
 		return;
 	if (scale_x < 0 || scale_y < 0)
 		return;
+
+	/* Its sizes as the layout made them. */
+	box->unscaled = 1;
+	memcpy(box->unscaled_border, box->border, sizeof(box->unscaled_border));
+	box->unscaled_width = box->width;
+	box->unscaled_height = box->height;
 	origin = box->style->transform_origin;
 	frame_x = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
 	frame_y = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];

@@ -5,16 +5,29 @@ objcopy \- copy and change an ELF file
 \fBobjcopy\fR [\fB\-O binary\fR] [\fB\-j\fR \fIsection\fR]... [\fB\-R\fR \fIsection\fR]... [\fB\-S\fR] [\fB\-g\fR]
 .br
 \0\0\0\0\0\0\0 [\fB\-\-redefine\-sym\fR \fIold\fR=\fInew\fR]... [\fB\-\-redefine\-syms\fR=\fIfile\fR] \fIinput\fR [\fIoutput\fR]
+.br
+\fBobjcopy\fR \fB\-O efi\-app\-x86_64\fR|\fBefi\-app\-aarch64\fR|\fBefi\-app\-riscv64\fR [\fB\-S\fR] [\fB\-g\fR] [\fB\-\-no\-base\-relocations\fR] \fIinput\fR \fIoutput\fR
 .SH DESCRIPTION
 Copy the ELF file \fIinput\fR to \fIoutput\fR, changing it as the options ask. When \fIoutput\fR is left out, \fIinput\fR is replaced; the new file is made beside the old one and renamed over it, and it keeps the permissions of the old one.
 .PP
 Without \fB\-O\fR the output is an ELF file of the same class and byte order as the input. The parts of the file that a loader maps keep their place in the file, so an executable still runs; sections that are not mapped are written after them.
 .PP
 With \fB\-O binary\fR the output is a flat image of what a loader that knows no ELF would put in memory. The image holds every section that occupies memory (\fBSHF_ALLOC\fR), has contents in the file (not \fBSHT_NOBITS\fR) and is not empty. Each section goes to its load address, which is the address of the program header segment that holds it (\fBp_paddr\fR) and not the address it runs at. Byte 0 of the image is the lowest load address. The bytes between sections are zero. When no section qualifies the image is empty. When the sections are more than 1 GiB apart no image is made.
+.PP
+With \fB\-O efi\-app\-\fR\fImachine\fR the output is a PE32+ file of a UEFI application, made from a position independent ELF file (a shared object or a position independent executable, \fBET_DYN\fR) of that machine. The input must be 64-bit and little endian, must have a section table, must have no thread-local storage, no needed shared object, and no segment that is both writable and executable. Every section that occupies memory must be in a loadable segment, and the entry point must be in executable code.
+.PP
+Each loadable segment becomes one section of the PE file, named \fB.text\fR (executable), \fB.data\fR (writable) or \fB.rdata\fR (read only), so no more than one segment of each kind is allowed, and two sections of different permissions cannot share a page. The headers take the first page of the file; the addresses of the ELF file are all moved by one multiple of the page size so that the lowest loaded address lies in the page after the headers. The place of each byte in the file is its address in the image, the sections and the file are aligned to 4096 bytes, and the image base is 0. The sections that have bytes only in memory (\fB.bss\fR) have a memory size larger than their size in the file.
+.PP
+The relative relocations of the ELF file (\fBR_X86_64_RELATIVE\fR, \fBR_AARCH64_RELATIVE\fR, \fBR_RISCV_RELATIVE\fR), found through the table the dynamic array names, become the base relocation table, a section \fB.reloc\fR after the others, one 64-bit entry for each place, and each of those places gets the value it has when the image is at address 0. A relocation of any other type, a jump slot table, relocations without addends, packed relative relocations and two relocations at one place are refused. A file with no relative relocation gets no \fB.reloc\fR section.
+.PP
+With \fB\-\-no\-base\-relocations\fR the image carries no base relocation table and its places are not changed: the code of the image applies its relocations itself when it starts. The image is then divided in another way and its permissions are not checked: everything from the page of the lowest address of the first writable section on is one writable section \fB.data\fR (with the relocation tables and the zero-filled data), and everything below it is one section \fB.text\fR that has the read-only data as well. The image must start at address 0x1000, and the number of loadable segments does not matter. The PE headers of this form have no DLL characteristics.
 .SH OPTIONS
 .TP
 \fB\-O\fR \fIformat\fR, \fB\-\-output\-target\fR=\fIformat\fR
-The output format. The only format that can be named is \fBbinary\fR.
+The output format. The formats that can be named are \fBbinary\fR, \fBefi\-app\-x86_64\fR, \fBefi\-app\-aarch64\fR and \fBefi\-app\-riscv64\fR. A UEFI application format needs an \fIoutput\fR file, and cannot be used with \fB\-j\fR, \fB\-R\fR, \fB\-\-redefine\-sym\fR or \fB\-\-redefine\-syms\fR; \fB\-S\fR and \fB\-g\fR are accepted and change nothing, since the sections that are not loaded are never written.
+.TP
+\fB\-\-no\-base\-relocations\fR
+Make no base relocation table, for an image that relocates itself. Only for \fB\-O efi\-app\-\fR\fImachine\fR.
 .TP
 \fB\-j\fR \fIname\fR, \fB\-\-only\-section\fR=\fIname\fR
 Keep only the sections of this name (and, in an ELF output, the section name table). The option can be given more than once. Everything else is removed as if by \fB\-R\fR. An ELF output of a relocatable object cannot be made with this option, because the relocations of the sections that are left out would be lost without notice; the option is for \fB\-O binary\fR and for executables and shared objects.
@@ -51,11 +64,13 @@ The output was written.
 The input could not be read or converted, or the output could not be written.
 .TP
 2
-The usage was wrong.
+The usage was wrong, for instance \fB\-O efi\-app\-\fR\fImachine\fR without an output file.
 .SH NOTES
 An ELF file with 0xff00 sections or more, or with an extended section index table, is not rewritten. The \fB\-O\fR formats of other names, and the options that choose the input format or the architecture, are not supported.
 .PP
 When \fIinput\fR is replaced, the new file is a new file with the permissions of the old one. A symbolic link is replaced by the file, other hard links keep the old contents, and the owner is the user who runs \fBobjcopy\fR.
+.PP
+The UEFI application output differs from the output of other \fBobjcopy\fR programs, which copy the sections as they are and use a \fB.reloc\fR section the input already has: it makes the sections from the loadable segments and the base relocation table from the dynamic relocations.
 .SH EXAMPLES
 Make the flat image of a boot loader's code:
 .RS
@@ -68,6 +83,13 @@ Remove the comment of an object file, and give a function another name:
 .RS
 .EX
 objcopy \-R .comment \-\-redefine\-sym main=app_main app.o
+.EE
+.RE
+.PP
+Make a UEFI application of a position independent program:
+.RS
+.EX
+objcopy \-O efi\-app\-x86_64 loader.elf BOOTX64.EFI
 .EE
 .RE
 .SH SEE ALSO

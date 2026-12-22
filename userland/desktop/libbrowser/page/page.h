@@ -105,6 +105,27 @@ enum page_cache_mode {
 	PAGE_CACHE_VERIFY
 };
 
+/* How the layout may use several threads (BROWSER_LAYOUT_PARALLEL, read once for the process). */
+enum page_parallel_mode {
+	/* One thread (the default). */
+	PAGE_PARALLEL_OFF,
+	/* The threads there are. */
+	PAGE_PARALLEL_ON,
+	/* As ON; every layout is then made again whole, once as the mode says and once on one thread, and the two are compared, deeply. */
+	PAGE_PARALLEL_VERIFY,
+	/* As VERIFY, with every group of tasks run (on several threads) in an order the order setting gives. */
+	PAGE_PARALLEL_SHUFFLE,
+	/* As VERIFY, with the tasks' copies and merges made on one thread, in the order the order setting gives. */
+	PAGE_PARALLEL_SERIAL_COPY
+};
+
+/* The order shuffle and serial-copy run the tasks of a group in (BROWSER_LAYOUT_PARALLEL_ORDER: forward, reverse, or seed=N or N for a shuffle by that seed). */
+enum page_parallel_order {
+	PAGE_ORDER_FORWARD,
+	PAGE_ORDER_REVERSE,
+	PAGE_ORDER_SEED
+};
+
 /* What the cache did for a page, counted for BROWSER_LAYOUT_CACHE_STATS. */
 struct page_cache_counts {
 	/* The style engines made. */
@@ -128,6 +149,9 @@ struct page_cache_counts {
 	uint64_t restyle_hits;
 	/* The layouts the last tree stood for (nothing the boxes are made of had changed). */
 	uint64_t gated;
+	/* The layouts compared with one made on one thread (BROWSER_LAYOUT_PARALLEL=verify), and the differences found. */
+	uint64_t parallel_verified;
+	uint64_t parallel_differ;
 };
 
 /*
@@ -365,6 +389,8 @@ struct page {
 	char *base_url_location;
 	unsigned long base_url_generation;
 	double now;
+	/* The page's time page_layout_run last brought the running transitions and animations to. */
+	double motions_now;
 	/*
 	 * When the document's bytes were in hand for the page to read (a
 	 * document read at once, as the loader's response is for a fetched
@@ -399,8 +425,12 @@ struct page {
 	size_t images_arrived;
 	/* How many images of the table have their bytes on the decode threads (images.c). */
 	size_t images_decoding;
-	/* How many of those are not decoded yet (queued or being decoded), read and written under the decode threads' lock (images.c). */
+	/* How many of those are not decoded yet (queued or being decoded), and how many are decoded and not taken in yet, read and written under the decode threads' lock (images.c). */
 	size_t images_running;
+	size_t images_done;
+	/* How many pictures got their pixels in a bitmap the layout had the size of (images.c), and the count when the display list was last made. */
+	uint32_t images_pixels_generation;
+	uint32_t painted_images_pixels;
 	/* The <img> elements (heap roots) whose load or error event is still to be fired (struct page_image_watch *). */
 	struct wb_vector image_watches;
 	/* The locations and CORS modes (struct images_deferred, images.c) of the http, https and object URL images a work lent to the style thread met new, fetched by the page's thread when the work came back. */
@@ -417,6 +447,9 @@ struct page {
 	char *images_list_base;
 	int images_list_valid;
 	struct net_loader *loader;
+	/* Wakes the page's thread when a thread of its own work (a decode) is done with something for it (NULL: the loader's own client is rung), with its context. */
+	void (*wake)(void *context);
+	void *wake_context;
 	/* The request for the icon the page's document names (NULL: none on its way). */
 	struct net_request *icon_request;
 	/* The embedder's threads for the iframes (NULL: they run on the page's thread), with their context. */
@@ -481,8 +514,9 @@ struct page {
 	uint64_t frames_pruned;
 	/*
 	 * The iframe elements of the page's own document and how deep each is (struct frame_element), found by walking it when
-	 * its generation was frame_elements_generation: kept for as long as the document's generation stays, so that asking
-	 * whether the frames changed does not walk the whole tree each time.
+	 * its embed_generation was frame_elements_generation: kept for as long as that stays (no subtree with an iframe went
+	 * in or out, which is the only way one comes, goes or moves), so that asking whether the frames changed does not
+	 * walk the whole tree each time.
 	 */
 	struct wb_vector frame_elements;
 	uint32_t frame_elements_generation;
@@ -657,6 +691,9 @@ struct page_pointer {
 
 /* Pages (page.c). */
 enum page_cache_mode page_cache_mode(void);
+enum page_parallel_mode page_parallel_mode(void);
+enum page_parallel_order page_parallel_order(uint64_t *seed);
+int page_parallel_deep(void);
 void page_cache_report(struct page *page);
 void page_cache_fold(struct page *page);
 int page_create(struct page **page, const void *stack_base);
@@ -906,6 +943,8 @@ int page_record_visited(struct page *page, const struct wb_buffer *url);
 void page_images_init(struct page *page);
 int page_images_fetch_deferred(struct page *page);
 void page_set_loader(struct page *page, struct net_loader *loader);
+void page_set_wake(struct page *page, void (*wake)(void *context), void *context);
+void page_wake(struct page *page);
 void page_set_thread_client(struct net_loader_client *client);
 struct net_loader_client *page_client(const struct page *page);
 void page_set_instance(struct page *page, struct browser_instance *instance);

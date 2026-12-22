@@ -67,6 +67,8 @@ struct code_symbol {
 	size_t order;		/* the number in its table, to keep equal values in table order */
 	size_t section;		/* the section the symbol is in */
 	const char *name;
+	int is_tls;		/* a thread-local symbol, whose value is not an address */
+	int rank;		/* how well the symbol names an address: 0 a function, 1 another symbol that is not local, 2 a local one */
 };
 
 /*
@@ -116,10 +118,15 @@ static int show_contents(const struct elf_file *file);
 static void show_contents_row(const struct elf_file *file, uint64_t address, const unsigned char *bytes, size_t count);
 static int show_code(const char *path, const struct elf_file *file, int all);
 static int load_code_symbols(const struct elf_file *file, struct code_symbol **symbols, size_t *count);
+static int is_mapping_symbol(const struct elf_file *file, const struct elf_file_symbol *symbol, const char *name);
 static int load_code_relocations(const struct elf_file *file, struct code_relocation **relocations, size_t *count);
 static int compare_code_symbols(const void *left, const void *right);
+static int compare_placed_symbols(const void *left, const void *right);
 static int compare_code_relocations(const void *left, const void *right);
-static void show_code_section(const struct elf_file *file, size_t index, uint64_t low, uint64_t high, const struct objdump_disassembler *decoder, const struct code_symbol *symbols, size_t symbol_count, const struct code_relocation *relocations, size_t relocation_count);
+static void show_code_section(const struct elf_file *file, size_t index, uint64_t low, uint64_t high, const struct objdump_disassembler *decoder, const struct code_symbol *symbols, const struct code_symbol *placed, size_t symbol_count, const struct code_relocation *relocations, size_t relocation_count);
+static size_t reference_section(const struct elf_file *file, size_t index, uint64_t address);
+static const struct code_symbol *reference_symbol(const struct code_symbol *placed, size_t count, size_t section, uint64_t address);
+static void append_reference_name(char *text, size_t size, const struct code_symbol *symbol, uint64_t address);
 static size_t next_section_symbol(const struct code_symbol *symbols, size_t count, size_t from, size_t section);
 static void show_code_row(uint64_t address, const unsigned char *bytes, size_t count, const char *text);
 static int section_has_contents(const struct elf_file_section *section);
@@ -1197,6 +1204,7 @@ show_code(
 	int all)
 {
 	struct code_symbol *symbols;
+	struct code_symbol *placed;
 	struct code_relocation *relocations;
 	size_t symbol_count;
 	size_t relocation_count;
@@ -1208,6 +1216,7 @@ show_code(
 	int error;
 
 	symbols = NULL;
+	placed = NULL;
 	relocations = NULL;
 	symbol_count = 0;
 	relocation_count = 0;
@@ -1221,12 +1230,28 @@ show_code(
 		return 1;
 	}
 
+	/* Copies them in the order of their sections, to name the address a branch or a PC-relative operand names. */
+	if (symbol_count > 0) {
+		placed = malloc(symbol_count * sizeof(*placed));
+		if (placed == NULL) {
+			fprintf(stderr, "objdump: %s: out of memory\n", path);
+			free(symbols);
+
+			/* Reports that the copy could not be held. */
+			return 1;
+		}
+
+		memcpy(placed, symbols, symbol_count * sizeof(*placed));
+		qsort(placed, symbol_count, sizeof(*placed), compare_placed_symbols);
+	}
+
 	/* Reads the relocations, which are written beneath the instruction they fall in. */
 	if ((selected_parts & PART_RELOCATIONS) != 0) {
 		error = load_code_relocations(file, &relocations, &relocation_count);
 		if (error != 0) {
 			fprintf(stderr, "objdump: %s: out of memory\n", path);
 			free(symbols);
+			free(placed);
 
 			/* Reports that the relocations could not be held. */
 			return 1;
@@ -1250,11 +1275,12 @@ show_code(
 		if (!section_range(section, &low, &high))
 			continue;
 
-		show_code_section(file, index, low, high, decoder, symbols, symbol_count, relocations, relocation_count);
+		show_code_section(file, index, low, high, decoder, symbols, placed, symbol_count, relocations, relocation_count);
 	}
 
 	/* Releases the lists. */
 	free(symbols);
+	free(placed);
 	free(relocations);
 
 	/* Succeeded: the code was written. */
@@ -1352,10 +1378,25 @@ load_code_symbols(
 		if (name == NULL || name[0] == '\0')
 			continue;
 
+		/* A mapping symbol marks where code or data starts and names nothing. */
+		if (is_mapping_symbol(file, &symbol, name))
+			continue;
+
 		list[used].value = symbol.value;
 		list[used].order = index;
 		list[used].section = symbol.shndx;
 		list[used].name = name;
+		list[used].is_tls = 0;
+		if (symbol.type == ELF_FILE_STT_TLS)
+			list[used].is_tls = 1;
+
+		/* A function names its address best, then a symbol that is not local, as GNU objdump prefers. */
+		list[used].rank = 2;
+		if (symbol.type == ELF_FILE_STT_FUNC)
+			list[used].rank = 0;
+		else if (symbol.bind != ELF_FILE_STB_LOCAL)
+			list[used].rank = 1;
+
 		used++;
 	}
 
@@ -1474,6 +1515,36 @@ load_code_relocations(
 	return 0;
 }
 
+/*
+ * Tells whether a symbol is a mapping symbol of the arm64 or RISC-V ELF ABI
+ * ($x, $d and the like, with a suffix after them or not): a local symbol
+ * whose name starts with '$', which marks the start of code or data.
+ *
+ * Values referenced: [AAELF64] "Mapping symbols" ($x and $d, with an optional
+ * "." and suffix), [RVPSABI] "Mapping Symbol" ($x, $d, and $x followed by an
+ * ISA string).
+ */
+static int
+is_mapping_symbol(
+	const struct elf_file *file,
+	const struct elf_file_symbol *symbol,
+	const char *name)
+{
+	/* Only the arm64 and RISC-V ABIs have mapping symbols. */
+	if (file->header.machine != ELF_FILE_EM_AARCH64 && file->header.machine != ELF_FILE_EM_RISCV)
+		return 0;
+
+	/* A mapping symbol is local, has no type and starts with '$'. */
+	if (symbol->bind != ELF_FILE_STB_LOCAL || symbol->type != ELF_FILE_STT_NOTYPE)
+		return 0;
+
+	if (name[0] != '$')
+		return 0;
+
+	/* Succeeded: the symbol only marks the kind of the bytes. */
+	return 1;
+}
+
 /* Orders two symbols by value, then by their number in the table. */
 static int
 compare_code_symbols(
@@ -1502,6 +1573,33 @@ compare_code_symbols(
 
 	/* The two symbols are the same one. */
 	return 0;
+}
+
+/* Orders two symbols by their section, then by value, then by their number in the table. */
+static int
+compare_placed_symbols(
+	const void *left,
+	const void *right)
+{
+	const struct code_symbol *first;
+	const struct code_symbol *second;
+	int order;
+
+	first = left;
+	second = right;
+
+	/* The lower section comes first. */
+	if (first->section < second->section)
+		return -1;
+
+	if (first->section > second->section)
+		return 1;
+
+	/* Inside a section the order is that of the values. */
+	order = compare_code_symbols(left, right);
+
+	/* Reports the order of the values. */
+	return order;
 }
 
 /* Orders two relocations by the section they apply to, the offset, then the order they were read. */
@@ -1547,8 +1645,10 @@ compare_code_relocations(
  * A symbol at or before an instruction heads it with an empty line and
  * "address <name>:".  An instruction is one row (more when its bytes do not
  * fit in one).  The decoder turns the bytes into text; a byte it refuses is
- * written as ".byte 0x..".  A relocation that falls inside the instruction is
- * written beneath it.
+ * written as ".byte 0x..".  An address the instruction names (the target of a
+ * branch, or the place a PC-relative operand points to) is followed by
+ * " <name>" or " <name+0x..>" after the symbol at or before it in its section.
+ * A relocation that falls inside the instruction is written beneath it.
  */
 static void
 show_code_section(
@@ -1558,6 +1658,7 @@ show_code_section(
 	uint64_t high,
 	const struct objdump_disassembler *decoder,
 	const struct code_symbol *symbols,
+	const struct code_symbol *placed,
 	size_t symbol_count,
 	const struct code_relocation *relocations,
 	size_t relocation_count)
@@ -1577,6 +1678,9 @@ show_code_section(
 	char type_text[40];
 	const char *type_name;
 	struct elf_file_relocation relocation;
+	struct objdump_reference reference;
+	const struct code_symbol *named;
+	size_t named_section;
 	int error;
 
 	section = &file->sections[index];
@@ -1615,12 +1719,22 @@ show_code_section(
 		/* Asks the decoder for the instruction at this place. */
 		remaining = (size_t)(high - position);
 		consumed = 0;
-		status = decoder->decode(bytes + position, remaining, address, text, sizeof(text), &consumed);
+		reference.has_address = 0;
+		status = decoder->decode(bytes + position, remaining, address, text, sizeof(text), &consumed, &reference);
 
 		/* A byte the decoder refuses, or an answer that cannot be true, is data. */
 		if (status != 0 || consumed == 0 || consumed > remaining) {
 			snprintf(text, sizeof(text), ".byte 0x%02x", (unsigned)bytes[position]);
 			consumed = 1;
+			reference.has_address = 0;
+		}
+
+		/* Names the address the instruction names after the symbol at or before it. */
+		if (reference.has_address != 0) {
+			named_section = reference_section(file, index, reference.address);
+			named = reference_symbol(placed, symbol_count, named_section, reference.address);
+			if (named != NULL)
+				append_reference_name(text, sizeof(text), named, reference.address);
 		}
 
 		show_code_row(address, bytes + position, consumed, text);
@@ -1650,6 +1764,135 @@ show_code_section(
 
 		position += consumed;
 	}
+}
+
+/*
+ * Finds the section an address that an instruction of the section index names
+ * is in: in a relocatable file, where every section starts at 0, only that
+ * section; in any other file, that section or else the loaded section whose
+ * range holds the address.  Returns the section, or the section count when
+ * none holds it.
+ */
+static size_t
+reference_section(
+	const struct elf_file *file,
+	size_t index,
+	uint64_t address)
+{
+	const struct elf_file_section *section;
+	size_t candidate;
+
+	/* The section of the instruction holds the address. */
+	section = &file->sections[index];
+	if (address >= section->addr && address - section->addr < section->size)
+		return index;
+
+	/* In a relocatable file no other section has addresses of its own. */
+	if (file->header.type == ELF_FILE_ET_REL)
+		return file->section_count;
+
+	/* Looks for the loaded section that holds the address. */
+	for (candidate = 0;
+	     candidate < file->section_count;
+	     candidate++) {
+		section = &file->sections[candidate];
+		if ((section->flags & ELF_FILE_SHF_ALLOC) == 0)
+			continue;
+
+		if (address >= section->addr && address - section->addr < section->size)
+			return candidate;
+	}
+
+	/* No section holds the address. */
+	return file->section_count;
+}
+
+/*
+ * Finds the symbol of a section that an address is at or after: the one of the
+ * highest value not above the address, and of those a function first, then
+ * a symbol that is not local, then the last in the table, as GNU objdump
+ * prefers.  A thread-local symbol is passed over.  placed is sorted by
+ * section and value.  Returns the symbol, or NULL when the section has none
+ * at or before the address.
+ */
+static const struct code_symbol *
+reference_symbol(
+	const struct code_symbol *placed,
+	size_t count,
+	size_t section,
+	uint64_t address)
+{
+	const struct code_symbol *best;
+	size_t low;
+	size_t high;
+	size_t middle;
+
+	/* Finds the first symbol that comes after the address in the order of sections and values. */
+	low = 0;
+	high = count;
+	while (low < high) {
+		middle = low + (high - low) / 2;
+		if (placed[middle].section < section ||
+		    (placed[middle].section == section && placed[middle].value <= address))
+			low = middle + 1;
+		else
+			high = middle;
+	}
+
+	/* Steps back over the thread-local symbols to the last one of the section at or before the address. */
+	best = NULL;
+	while (low > 0) {
+		low--;
+		if (placed[low].section != section)
+			return NULL;
+
+		if (placed[low].is_tls == 0) {
+			best = &placed[low];
+			break;
+		}
+	}
+
+	/* The section has no symbol at or before the address. */
+	if (best == NULL)
+		return NULL;
+
+	/* Of the symbols of the same value, takes the one that names the address best, the last in the table on a tie. */
+	while (low > 0) {
+		low--;
+		if (placed[low].section != section || placed[low].value != best->value)
+			break;
+
+		if (placed[low].is_tls == 0 && placed[low].rank < best->rank)
+			best = &placed[low];
+	}
+
+	/* Succeeded: the symbol. */
+	return best;
+}
+
+/*
+ * Appends " <name>" to the text of an instruction, or " <name+0x..>" with the
+ * distance of the address from the symbol.  A text that has no room left is
+ * cut, as the decoder's text is.
+ */
+static void
+append_reference_name(
+	char *text,
+	size_t size,
+	const struct code_symbol *symbol,
+	uint64_t address)
+{
+	size_t length;
+
+	/* Writes after the text that is there. */
+	length = strlen(text);
+	if (length + 1 >= size)
+		return;
+
+	if (address == symbol->value)
+		snprintf(text + length, size - length, " <%s>", symbol->name);
+	else
+		snprintf(text + length, size - length, " <%s+0x%llx>", symbol->name, (unsigned long long)(address - symbol->value));
 }
 
 /*

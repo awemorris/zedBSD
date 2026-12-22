@@ -35,6 +35,9 @@
 /* The long option that has no short spelling: --redefine-syms. */
 #define OPTION_REDEFINE_SYMS 257
 
+/* The long option that has no short spelling: --no-base-relocations. */
+#define OPTION_NO_BASE_RELOCATIONS 258
+
 /*
  * The name that diagnostics start with.
  *
@@ -54,6 +57,7 @@ static const struct option long_options[] = {
 	{ "redefine-syms", required_argument, NULL, OPTION_REDEFINE_SYMS },
 	{ "strip-all", no_argument, NULL, 'S' },
 	{ "strip-debug", no_argument, NULL, 'g' },
+	{ "no-base-relocations", no_argument, NULL, OPTION_NO_BASE_RELOCATIONS },
 	{ NULL, 0, NULL, 0 }
 };
 
@@ -67,6 +71,7 @@ static char **redefine_texts;
 static size_t redefine_text_count;
 
 static int run(int argc, char **argv, struct objcopy_options *options);
+static int is_efi_format(const char *format);
 static void usage(void);
 static void report(const char *path, const char *message);
 static int add_name(struct objcopy_names *list, const char *name);
@@ -136,6 +141,7 @@ run(
 	const char *input_path;
 	const char *output_path;
 	int option;
+	int efi;
 	int fd;
 	int status;
 
@@ -186,6 +192,11 @@ run(
 			options->strip_debug = 1;
 			break;
 
+		case OPTION_NO_BASE_RELOCATIONS:
+			/* A UEFI application that relocates itself has no base relocation table. */
+			options->no_base_relocations = 1;
+			break;
+
 		default:
 			/* An option the command does not know. */
 			usage();
@@ -206,13 +217,38 @@ run(
 	if (argc - optind == 2)
 		output_path = argv[optind + 1];
 
-	/* Only the two formats of the command are known. */
+	/* Only the formats of the command are known. */
+	efi = 0;
 	if (options->output_format != NULL) {
+		efi = is_efi_format(options->output_format);
 		status = strcmp(options->output_format, "binary");
-		if (status != 0) {
+		if (status != 0 && !efi) {
 			fprintf(stderr, "%s: unsupported output format '%s'\n", program, options->output_format);
 			return 1;
 		}
+	}
+
+	/* A UEFI application is made whole from the segments; sections cannot be picked or renamed. */
+	if (efi) {
+		if (options->only.count != 0 || options->remove.count != 0 || options->renames.count != 0) {
+			fprintf(stderr, "%s: -O efi-app-* cannot be used with -j, -R or --redefine-sym\n", program);
+			usage();
+			return 2;
+		}
+
+		/* An output that is left out would replace the ELF file with a PE file. */
+		if (output_path == NULL) {
+			fprintf(stderr, "%s: -O efi-app-* needs an output file\n", program);
+			usage();
+			return 2;
+		}
+	}
+
+	/* The option of a UEFI application needs the format of one. */
+	if (options->no_base_relocations && !efi) {
+		fprintf(stderr, "%s: --no-base-relocations needs -O efi-app-*\n", program);
+		usage();
+		return 2;
 	}
 
 	/* Opens the input. */
@@ -268,6 +304,28 @@ run(
 	return 0;
 }
 
+/* Tells whether a format name is one of the UEFI application formats. */
+static int
+is_efi_format(
+	const char *format)
+{
+	int different;
+
+	/* The three machines of the command. */
+	different = strcmp(format, "efi-app-x86_64");
+	if (different == 0)
+		return 1;
+	different = strcmp(format, "efi-app-aarch64");
+	if (different == 0)
+		return 1;
+	different = strcmp(format, "efi-app-riscv64");
+	if (different == 0)
+		return 1;
+
+	/* The name is not a UEFI application format. */
+	return 0;
+}
+
 /* Writes the usage lines. */
 static void
 usage(
@@ -275,6 +333,7 @@ usage(
 {
 	fprintf(stderr, "usage: %s [-O binary] [-j section] [-R section] [-S] [-g]\n", program);
 	fprintf(stderr, "       %*s [--redefine-sym old=new] [--redefine-syms file] input [output]\n", (int)strlen(program), "");
+	fprintf(stderr, "       %s -O efi-app-x86_64|efi-app-aarch64|efi-app-riscv64 [--no-base-relocations] input output\n", program);
 }
 
 /* Writes one diagnostic about a file. */
@@ -621,10 +680,12 @@ convert(
 	}
 
 	/* Makes the output. */
-	if (options->output_format != NULL)
-		error = objcopy_write_binary(&file, options, out, out_size);
-	else
+	if (options->output_format == NULL)
 		error = objcopy_rewrite_elf(&file, options, out, out_size);
+	else if (is_efi_format(options->output_format))
+		error = objcopy_write_efi(&file, options, out, out_size);
+	else
+		error = objcopy_write_binary(&file, options, out, out_size);
 	elf_file_close(&file);
 	if (error != 0) {
 		/* The reason the conversion gave, or the error number's text. */

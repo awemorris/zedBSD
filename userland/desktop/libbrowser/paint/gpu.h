@@ -46,10 +46,24 @@
 #define PAINT_GPU_LAYER_BUDGET_SMALL	((size_t)32U * 1024U * 1024U)
 #define PAINT_GPU_LAYER_BUDGET_DEFAULT	((size_t)64U * 1024U * 1024U)
 
+/* An image of at least this many texels is drawn from a texture of its own (a smaller one, or a glyph's fill, goes into the atlas). */
+#define PAINT_GPU_TEXTURE_TEXELS_MIN	(128U * 128U)
+
+/* The most textures of images kept at once (and so the most descriptor sets their pool makes). */
+#define PAINT_GPU_TEXTURES_MAX		128U
+
+/* A texture's sides are rounded up to a multiple of this many texels, and are at most PAINT_GPU_TEXTURE_EDGE. */
+#define PAINT_GPU_TEXTURE_STEP		16U
+#define PAINT_GPU_TEXTURE_EDGE		4096U
+
+/* The bytes of textures kept between frames (a frame that draws more may hold up to twice as many). */
+#define PAINT_GPU_TEXTURE_BUDGET	((size_t)32U * 1024U * 1024U)
+
 struct paint_gpu_slot;
 struct paint_gpu_image;
 struct paint_gpu_group;
 struct paint_gpu_layers;
+struct paint_gpu_textures;
 
 /*
  * The Vulkan objects of the GPU renderer.
@@ -106,7 +120,7 @@ struct paint_gpu {
 	/* The state the frame's staging keeps for the groups drawn as pictures (vulkan.c), made when the first is met. */
 	void *levels;
 
-	/* The atlas: a linear, host-written image, mapped for good, and whether it left its first layout. */
+	/* The atlas: a linear, host-written image, mapped for good, whether it left its first layout, and whether a frame not yet known to have been submitted takes it out of that layout. */
 	VkImage atlas;
 	VkDeviceMemory atlas_memory;
 	size_t atlas_memory_bytes;
@@ -114,6 +128,7 @@ struct paint_gpu {
 	unsigned char *atlas_map;
 	size_t atlas_pitch;
 	int atlas_ready;
+	int atlas_sent;
 	/* The atlas's side now, in texels. */
 	uint32_t atlas_size;
 	/* How many places the frame being staged was refused for lack of room (counted into the statistics when the frame is ready). */
@@ -142,6 +157,8 @@ struct paint_gpu {
 
 	/* The pictures of groups, kept between frames (layer.h); NULL until the renderer is open. */
 	struct paint_gpu_layers *layers;
+	/* The textures of the large images, kept between frames (texture.h); NULL until the renderer is open. */
+	struct paint_gpu_textures *textures;
 	/* The number of the frame being staged, which the pictures' least-recently-used order counts in. */
 	uint64_t frame;
 
@@ -188,6 +205,9 @@ VkResult paint_gpu_draw(struct paint_gpu *gpu, const struct paint_list *list, st
 void paint_gpu_forget_glyphs(struct paint_gpu *gpu);
 void paint_gpu_forget_layers(struct paint_gpu *gpu);
 void paint_gpu_frame_done(struct paint_gpu *gpu, int submitted);
+
+/* What paint_gpu_frame_done is told when the caller did not say whether the frame was submitted. */
+#define PAINT_GPU_UNREPORTED	(-1)
 void paint_gpu_close(struct paint_gpu *gpu);
 
 /* The offscreen image (vulkan.c). */

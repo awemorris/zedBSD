@@ -103,6 +103,7 @@ static unsigned type_precision(struct fe_ctx *ctx, const struct fe_type *type);
 static unsigned rank_standard_order(enum fe_type_kind kind);
 static int type_size_status(struct fe_ctx *ctx, const struct fe_type *type, uint64_t *size);
 static unsigned member_alignment(struct fe_ctx *ctx, const struct fe_member *member, int packed);
+static const struct fe_record *record_holding(const struct fe_record *record, const struct fe_member *member);
 static int types_match(const struct fe_type *left, const struct fe_type *right, const struct compat_pair *outer);
 static int types_compatible_in(const struct fe_type *left, const struct fe_type *right, const struct compat_pair *outer);
 static enum fe_type_kind enum_base_kind(const struct fe_type *type);
@@ -194,6 +195,47 @@ fe_type_qualified(
 	copy->unqualified = type->unqualified;
 
 	/* Succeeded: the qualified node. */
+	return copy;
+}
+
+/*
+ * Returns type with the alignment align, which replaces its own.
+ *
+ * The aligned attribute of a typedef sets the alignment of the type it names,
+ * lower or higher than the natural one, as GCC and clang do; the size stays.
+ * A qualified type gets a plain version of the same alignment, so that taking
+ * off the qualifiers keeps it.
+ */
+const struct fe_type *
+fe_type_aligned(
+	struct fe_ctx *ctx,
+	const struct fe_type *type,
+	unsigned align)
+{
+	struct fe_type *copy;
+	const struct fe_type *plain;
+
+	/* A type that has the alignment already is the type itself. */
+	if (type->forced_align == align)
+		return type;
+
+	/* The plain version comes first, for the qualified copy to point back to. */
+	plain = NULL;
+	if (type->unqualified != type)
+		plain = fe_type_aligned(ctx, type->unqualified, align);
+
+	copy = type_new(ctx, type->kind);
+	*copy = *type;
+	copy->forced_align = align;
+	copy->unqualified = copy;
+	if (plain != NULL)
+		copy->unqualified = plain;
+
+	/* A copy of a variable length array has the size of the node it was copied from, held in that node's register. */
+	if (copy->kind == FE_TY_ARRAY && copy->is_vla != 0 && copy->vla_origin == NULL)
+		copy->vla_origin = type;
+
+	/* Succeeded: the type of the alignment. */
 	return copy;
 }
 
@@ -821,11 +863,149 @@ fe_type_align(
 			align = (unsigned)size;
 	}
 
-	/* Applies the alignment asked for on a typedef or declaration. */
-	if (type->forced_align > align)
+	/* The alignment of a typedef's aligned attribute replaces the natural one, lower or higher. */
+	if (type->forced_align != 0)
 		align = type->forced_align;
 
 	/* Succeeded: the alignment. */
+	return align;
+}
+
+/*
+ * Returns the alignment __alignof__ gives a type.
+ *
+ * The i386 ABI aligns double and long long to 4 bytes, but GCC and clang
+ * prefer 8 for an object of those types that is not in a record, and
+ * __alignof__ reports that preference; the element of an array, the real
+ * type of a complex type and the underlying type of an enumeration count as
+ * the type.  A type whose alignment the aligned attribute of a typedef set
+ * (or an array of one) has that alignment and no preference, as in GCC.
+ * Every other target has no such preference.
+ *
+ * Values referenced: [I386ABI] 2.1.1 Table 2.1 (long long and double are
+ * aligned to 4); the preferred alignment is the one GCC's and clang's
+ * __alignof__ give (8), which _Alignof does not.
+ */
+unsigned
+fe_type_preferred_align(
+	struct fe_ctx *ctx,
+	const struct fe_type *type)
+{
+	const struct fe_type *element;
+	enum fe_type_kind kind;
+	enum zc_ctype ctype;
+	unsigned align;
+
+	align = fe_type_align(ctx, type);
+
+	/* Only i386 prefers more than its ABI asks. */
+	if (ctx->target->arch != ZC_ARCH_I386)
+		return align;
+
+	/* The preference is that of the element of an array; an alignment a typedef set on the way is kept as it is. */
+	element = type;
+	while (element->kind == FE_TY_ARRAY) {
+		if (element->forced_align != 0)
+			return align;
+
+		element = element->base;
+	}
+
+	if (element->forced_align != 0)
+		return align;
+
+	/* An enumeration is its underlying type. */
+	kind = element->kind;
+	if (kind == FE_TY_ENUM)
+		kind = enum_base_kind(element);
+
+	/* double, long long and the complex double are preferred at their (real part's) size. */
+	switch (kind) {
+	case FE_TY_DOUBLE:
+	case FE_TY_COMPLEX_DOUBLE:
+		ctype = ZC_CT_DOUBLE;
+		break;
+
+	case FE_TY_LLONG:
+	case FE_TY_ULLONG:
+		ctype = ZC_CT_LONG_LONG;
+		break;
+
+	default:
+		/* Any other type has no preference. */
+		return align;
+	}
+
+	if (ctx->target->size[ctype] > align)
+		align = ctx->target->size[ctype];
+
+	/* Succeeded: the preferred alignment. */
+	return align;
+}
+
+/*
+ * Finds the record whose member list holds member: record, or one of its
+ * unnamed members of struct or union type.  Returns NULL when none does.
+ */
+static const struct fe_record *
+record_holding(
+	const struct fe_record *record,
+	const struct fe_member *member)
+{
+	const struct fe_member *candidate;
+	const struct fe_record *found;
+	unsigned index;
+
+	/* A record that has no member list holds nothing. */
+	if (record == NULL || record->complete == 0)
+		return NULL;
+
+	/* Looks at each member, and into each unnamed member of record type. */
+	for (index = 0; index < record->member_count; index++) {
+		candidate = &record->members[index];
+		if (candidate == member)
+			return record;
+
+		if (candidate->is_anonymous == 0)
+			continue;
+
+		if (candidate->type->kind != FE_TY_STRUCT && candidate->type->kind != FE_TY_UNION)
+			continue;
+
+		found = record_holding(candidate->type->record, member);
+		if (found != NULL)
+			return found;
+	}
+
+	/* The member is not one of this record's. */
+	return NULL;
+}
+
+/*
+ * Returns the alignment a member has in its record.
+ *
+ * The record that holds the member (record_type's, or that of an unnamed
+ * member of it) tells whether the member is packed.
+ */
+unsigned
+fe_member_align(
+	struct fe_ctx *ctx,
+	const struct fe_type *record_type,
+	const struct fe_member *member)
+{
+	const struct fe_record *holder;
+	unsigned align;
+	int packed;
+
+	/* Finds the record whose list the member is in. */
+	holder = record_holding(record_type->record, member);
+	packed = 0;
+	if (holder != NULL && holder->packed != 0)
+		packed = 1;
+
+	align = member_alignment(ctx, member, packed);
+
+	/* Succeeded: the alignment of the member. */
 	return align;
 }
 

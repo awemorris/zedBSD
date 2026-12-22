@@ -20,7 +20,8 @@
 // alpha times the coverage, and the color times that), and the blend state
 // (one, one minus source alpha) mixes it over the target.  The atlas is read
 // through a nearest sampler at a texel's centre (no texelFetch, which the
-// Raspberry Pi's V3D compiler does not take).  No early return: an optimizer
+// Raspberry Pi's V3D compiler does not take).  A large image is in a texture of its own, which the same
+// sampler reads: its size in texels is item_texels.zw (0 for an image in the atlas).  No early return: an optimizer
 // turns one into a break out of a switch, which some GPUs' compilers do not take.
 // Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 #version 450
@@ -52,6 +53,13 @@ layout(location = 0) out vec4 color;
 vec4 fetch(vec2 index)
 {
 	return texture(glyphs, (index + 0.5) / frame.size.z);
+}
+
+// The texel at an index of an image's own texture, a size in texels (x, y), or of the atlas when the size is 0.
+vec4 fetch_from(vec2 index, vec2 size)
+{
+	vec2 side = size.x > 0.0 ? size : vec2(frame.size.z);
+	return texture(glyphs, (index + 0.5) / side);
 }
 
 // The share of a pixel one corner of a rounded rectangle leaves (1 outside the
@@ -184,7 +192,7 @@ void main()
 		vec2 overlap = clamp(high - low, 0.0, 1.0);
 		vec2 place = floor((pixel + 0.5 - item_source.xy) * item_source.zw);
 		place = clamp(place, vec2(0.0), item_texels.xy - 1.0);
-		vec4 texel = fetch(floor(item_atlas.xy) + place);
+		vec4 texel = fetch_from(floor(item_atlas.xy) + place, item_texels.zw);
 		float alpha = texel.a * item_color.a * overlap.x * overlap.y * rounded(pixel);
 		vec3 shade = item_atlas.w > 0.5 ? item_color.rgb : texel.rgb;
 		color = vec4(shade * alpha, alpha);

@@ -13,7 +13,7 @@
 
 #include "userland/base/objdump/dis.h"
 
-static int decode_none(const unsigned char *bytes, size_t length, uint64_t address, char *text, size_t text_size, size_t *consumed);
+static int decode_none(const unsigned char *bytes, size_t length, uint64_t address, char *text, size_t text_size, size_t *consumed, struct objdump_reference *reference);
 
 /* The decoder of a machine that has none. */
 const struct objdump_disassembler objdump_disassembler_none = {
@@ -34,16 +34,20 @@ decode_none(
 	uint64_t address,
 	char *text,
 	size_t text_size,
-	size_t *consumed)
+	size_t *consumed,
+	struct objdump_reference *reference)
 {
 	/* The decoder reads nothing, so the bytes and the address are unused. */
 	(void)bytes;
 	(void)length;
 	(void)address;
 
-	/* The text is empty. */
+	/* The text is empty and names no address. */
 	if (text_size > 0)
 		text[0] = '\0';
+
+	if (reference != NULL)
+		reference->has_address = 0;
 
 	/* One byte is passed over. */
 	*consumed = 1;

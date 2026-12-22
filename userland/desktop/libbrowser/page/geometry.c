@@ -1111,7 +1111,7 @@ page_document_size(
 }
 
 /*
- * The rendering update before an animation frame's callbacks: the page is laid out as it is (again, when a layout a script
+ * The rendering update after an animation frame's callbacks: the page is laid out as they left it (again, when a layout a script
  * forced chose among position-try-fallbacks) so that the position options that last fit are remembered (bind_host.rendering).
  */
 void

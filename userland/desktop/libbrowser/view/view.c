@@ -352,7 +352,10 @@ struct browser_view {
 	int has_device;
 	struct paint_gpu gpu;
 	int gpu_open;
-	/* Whether the frame recorded last was submitted (browser_view_submitted), and how far a test turns the page's turned groups (browser_view_turn_groups). */
+	/*
+	 * Whether the frame recorded last was submitted (browser_view_submitted: 1 or 0, PAINT_GPU_UNREPORTED when the
+	 * caller did not say), and how far a test turns the page's turned groups (browser_view_turn_groups).
+	 */
 	int gpu_submitted;
 	float turn_degrees;
 	VkFormat gpu_format;
@@ -671,6 +674,7 @@ browser_view_create(
 	if (made == NULL)
 		return ENOMEM;
 	made->instance = instance;
+	made->gpu_submitted = PAINT_GPU_UNREPORTED;
 	wb_vector_init(&made->session_areas, sizeof(void *));
 
 	error = wb_mutex_init(&made->render_lock);
@@ -3560,7 +3564,11 @@ browser_view_dump(
 	} else if (kind == BROWSER_DUMP_STYLE) {
 		error = page_dump_style(view->page, &out);
 	} else if (kind == BROWSER_DUMP_LAYOUT) {
-		error = layout_dump(&view->page->layout, &out);
+		/* A deep dump (what the layout kept and did, as well as what it made) when it is asked for. */
+		if (page_parallel_deep())
+			error = layout_dump_deep(&view->page->layout, &out);
+		else
+			error = layout_dump(&view->page->layout, &out);
 	} else {
 		error = paint_dump(&view->page->paint, &out);
 	}
@@ -3918,14 +3926,14 @@ browser_view_turn_groups(
 /*
  * Settles the pictures of groups the frame recorded last reserved: they were
  * drawn when the caller said it submitted the frame, and hold nothing when it
- * did not (the render lock is held).  The answer is used once.
+ * did not or said nothing (the render lock is held).  The answer is used once.
  */
 static void
 view_gpu_frame_done(
 	struct browser_view *view)
 {
 	paint_gpu_frame_done(&view->gpu, view->gpu_submitted);
-	view->gpu_submitted = 0;
+	view->gpu_submitted = PAINT_GPU_UNREPORTED;
 }
 
 /*
@@ -5395,8 +5403,9 @@ view_loader(
 
 /*
  * Fills the state a view of its own threads publishes, on its script
- * thread (the strings are the state's own).  Reports 0, ENOMEM, or a
- * layout's error.
+ * thread (the strings are the state's own), but the document's height and
+ * the scroll's range, which need the page laid out (the caller fills them).
+ * Reports 0 or ENOMEM.
  */
 int
 view_fill_snapshot(
@@ -5426,8 +5435,6 @@ view_fill_snapshot(
 	snapshot->history_count = view->history_count;
 	snapshot->progress = browser_view_load_progress(view);
 	snapshot->scroll_y = browser_view_scroll_y(view);
-	snapshot->document_height = browser_view_document_height(view);
-	snapshot->range_error = browser_view_scroll_range(view, &snapshot->largest_x, &snapshot->largest_y);
 	snapshot->width = view->width;
 	snapshot->height = view->height;
 

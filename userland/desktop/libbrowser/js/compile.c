@@ -1999,8 +1999,7 @@ compile_infer_names(
 	if (compiler->browser)
 		return;
 
-	/* The stub being compiled keeps its function's name. */
-	compile_function_name(node, &name, &name_length);
+	/* The stub being compiled keeps its function's name (an accessor's has "get " or "set " before the key its node keeps). */
 	if (name == NULL && compiler->lazy_root != NULL && node == compiler->lazy_root_node && compiler->lazy_root->name != NULL &&
 	    compiler->lazy_root->name->length != 0U) {
 		own = compiler->lazy_root->name;
@@ -2012,6 +2011,7 @@ compile_infer_names(
 		name = units;
 		name_length = own->length;
 	}
+	compile_function_name(node, &name, &name_length);
 	js_infer_names(compiler->arena, node, info->class_node, name, name_length);
 }
 

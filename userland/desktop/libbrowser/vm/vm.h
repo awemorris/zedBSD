@@ -180,7 +180,12 @@ struct vm_agent {
 #define VM_OBJECT_STRINGS_ORDINARY_FIRST 0x10U
 /* A native function of the language's own built-ins: a call stack shows its frame (a host's function shows none). */
 #define VM_OBJECT_BUILTIN_FRAME 0x20U
-/* A bytecode function whose name property is still the empty name its code gave it (any definition of name clears it): a call stack shows the name it was inferred by. */
+/*
+ * A bytecode function whose name property is still the empty name its code
+ * gave it (a definition of name that gives a value, or that changes its
+ * attributes, clears it; freezing and sealing do not): a call stack shows
+ * the name it was inferred by.
+ */
 #define VM_OBJECT_DEFAULT_NAME 0x40U
 /*
  * A global object whose data properties may hold values made later

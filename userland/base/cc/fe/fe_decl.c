@@ -4126,9 +4126,12 @@ apply_derive(
 	const struct fe_type *type;
 	struct fe_type *vla_node;
 	uint64_t value;
+	uint64_t size;
+	unsigned align;
 	int status;
 	int complete;
 	int has_flexible;
+	int is_vm;
 
 	/* A pointer takes its own qualifiers. */
 	if (derive->kind == FE_DERIVE_POINTER) {
@@ -4161,6 +4164,21 @@ apply_derive(
 		} else if (has_flexible != 0) {
 			zc_error(ctx->diag, &derive->loc, "an array cannot have elements of a type with a flexible array member");
 			base = ctx->basic[FE_TY_INT];
+		}
+
+		/*
+		 * The elements follow each other, so the size of an element has to be a
+		 * multiple of its alignment, which only the aligned attribute of a typedef
+		 * can break; GCC and clang refuse such an array too.
+		 */
+		if (complete != 0 && has_flexible == 0) {
+			is_vm = fe_type_is_variably_modified(base);
+			if (is_vm == 0) {
+				size = fe_type_size(ctx, base, &derive->loc);
+				align = fe_type_align(ctx, base);
+				if (size % align != 0)
+					zc_error(ctx->diag, &derive->loc, "the size of an array element is not a multiple of its alignment");
+			}
 		}
 
 		/* The size * is a variable length array of unspecified size (C99 6.7.5.2p4). */
@@ -4598,6 +4616,7 @@ declare(
 	struct fe_symbol *entity;
 	struct fe_symbol *visible;
 	struct fe_symbol **slot;
+	struct fe_attrs typedef_attrs;
 	struct zc_loc loc;
 	const char *name;
 	enum fe_symbol_kind kind;
@@ -4722,6 +4741,17 @@ declare(
 			if (status != 0)
 				is_vm = 0;
 		}
+
+		/*
+		 * The aligned attribute of a typedef sets the alignment of the type it
+		 * names, lower or higher than the natural one, as GCC and clang do; a
+		 * function type takes none, and a variably modified one keeps its own.
+		 */
+		typedef_attrs = spec->attrs;
+		merge_attrs(&typedef_attrs, &declarator->attrs);
+		if (typedef_attrs.aligned != 0 && is_vm == 0 &&
+		    type->kind != FE_TY_FUNCTION && type->kind != FE_TY_VOID)
+			type = fe_type_aligned(ctx, type, typedef_attrs.aligned);
 
 		if (existing != NULL) {
 			compatible = 0;
@@ -7236,15 +7266,22 @@ merge_attrs(
 	if (from->std_noreturn != 0)
 		into->std_noreturn = 1;
 
-	/* A constructor or a destructor stays one; the later priority replaces the earlier. */
+	/* A constructor or a destructor stays one; the later priority of each replaces the earlier. */
 	if (from->constructor != 0)
 		into->constructor = 1;
 
 	if (from->destructor != 0)
 		into->destructor = 1;
 
-	if (from->priority != 0)
-		into->priority = from->priority;
+	if (from->has_constructor_priority != 0) {
+		into->has_constructor_priority = 1;
+		into->constructor_priority = from->constructor_priority;
+	}
+
+	if (from->has_destructor_priority != 0) {
+		into->has_destructor_priority = 1;
+		into->destructor_priority = from->destructor_priority;
+	}
 
 	/* A calling convention is kept; two that differ are reported where the type is built. */
 	if (from->call_conv_conflict != 0)
@@ -7342,7 +7379,10 @@ clear_function_attrs(
 	attrs->always_inline = 0;
 	attrs->constructor = 0;
 	attrs->destructor = 0;
-	attrs->priority = 0;
+	attrs->has_constructor_priority = 0;
+	attrs->constructor_priority = 0;
+	attrs->has_destructor_priority = 0;
+	attrs->destructor_priority = 0;
 	attrs->call_conv = FE_CC_NONE;
 	attrs->call_conv_conflict = 0;
 }

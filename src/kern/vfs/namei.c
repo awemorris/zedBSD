@@ -98,20 +98,13 @@ namei_path_flags_at(
 	if (work == NULL)
 		return ENOMEM;
 
-	/* Takes the buffer a symbolic link's target is read into. */
-	target = kern_path_buffer_get();
-	if (target == NULL) {
-		kern_path_buffer_put(work);
-		return ENOMEM;
-	}
-
-	/* Takes the buffer a target and the rest of the path are joined in. */
-	combined = kern_path_buffer_get();
-	if (combined == NULL) {
-		kern_path_buffer_put(target);
-		kern_path_buffer_put(work);
-		return ENOMEM;
-	}
+	/*
+	 * The buffers a symbolic link's target is read into and joined with
+	 * the rest of the path in are taken at the first link: most paths
+	 * have none.
+	 */
+	target = NULL;
+	combined = NULL;
 
 	/* Takes the caller's credential when the process subsystem exists. */
 	owned_cred = NULL;
@@ -153,10 +146,15 @@ namei_path_flags_at(
 
 	spin_unlock_irqrestore(&context->lock, irq);
 
+	/*
+	 * Checks search permission on the start directory once; the walk
+	 * then searches it as granted, until it leaves it.
+	 */
 	if (!search_granted) {
 		error = search_access(current.p_inode, cred);
 		if (error != 0)
 			goto fail;
+		search_granted = 1;
 	}
 
 	/* Walks the components. */
@@ -246,6 +244,17 @@ namei_path_flags_at(
 				goto fail;
 			}
 
+			/* Takes the buffers for the target at the first link. */
+			if (target == NULL) {
+				target = kern_path_buffer_get();
+				combined = kern_path_buffer_get();
+			}
+			if (target == NULL || combined == NULL) {
+				inode_release(next_inode);
+				error = ENOMEM;
+				goto fail;
+			}
+
 			target_length = inode_readlink(next_inode, target,
 				KERN_PATH_BUFFER_BYTES - 1U);
 			inode_release(next_inode);
@@ -299,6 +308,9 @@ namei_path_flags_at(
 				error = search_access(current.p_inode, cred);
 			if (error != 0)
 				goto fail;
+
+			/* The directory just checked is not checked again for its next component. */
+			search_granted = 1;
 		}
 	}
 

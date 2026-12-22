@@ -64,9 +64,11 @@ struct rv_text {
 	size_t size;		/* its size, which may be 0 */
 	size_t length;		/* the bytes written, never more than size - 1 */
 	unsigned int operands;	/* how many operands are written, to place the commas */
+	int has_reference;	/* the target of a branch, or a PC-relative address, is written (last) */
+	uint64_t reference;	/* that address */
 };
 
-static int rv_decode(const unsigned char *bytes, size_t length, uint64_t address, char *text, size_t text_size, size_t *consumed);
+static int rv_decode(const unsigned char *bytes, size_t length, uint64_t address, char *text, size_t text_size, size_t *consumed, struct objdump_reference *reference);
 static int rv_decode_word(uint32_t word, uint64_t address, int compressed, struct rv_text *text);
 static int rv_decode_operands(const struct dis_rv_form *form, uint32_t word, uint64_t address, struct rv_text *text);
 static int rv_decode_rounding(const struct dis_rv_form *form, uint32_t word, struct rv_text *text);
@@ -147,20 +149,26 @@ rv_decode(
 	uint64_t address,
 	char *text,
 	size_t text_size,
-	size_t *consumed)
+	size_t *consumed,
+	struct objdump_reference *reference)
 {
 	struct rv_text out;
 	uint32_t word;
 	uint32_t half;
 	int status;
 
-	/* Starts with an empty text, which stays a valid string whatever happens. */
+	/* Starts with an empty text, which stays a valid string whatever happens, and names no address. */
 	out.data = text;
 	out.size = text_size;
 	out.length = 0;
 	out.operands = 0;
+	out.has_reference = 0;
+	out.reference = 0;
 	if (text_size > 0)
 		text[0] = '\0';
+
+	if (reference != NULL)
+		reference->has_address = 0;
 
 	/* Refuses the end of the bytes. */
 	if (length < 1) {
@@ -200,13 +208,19 @@ rv_decode(
 		if (status != 0) {
 			out.length = 0;
 			out.operands = 0;
+			out.has_reference = 0;
 			if (text_size > 0)
 				text[0] = '\0';
 
 			rv_text_data(&out, ".short", half, 4);
 		}
 
-		/* Succeeded: the compressed instruction, or its parcel as data, is in the text. */
+		/* Succeeded: the compressed instruction, or its parcel as data, is in the text with the address it names. */
+		if (reference != NULL) {
+			reference->has_address = out.has_reference;
+			reference->address = out.reference;
+		}
+
 		return 0;
 	}
 
@@ -230,13 +244,19 @@ rv_decode(
 	if (status != 0) {
 		out.length = 0;
 		out.operands = 0;
+		out.has_reference = 0;
 		if (text_size > 0)
 			text[0] = '\0';
 
 		rv_text_data(&out, ".word", word, 8);
 	}
 
-	/* Succeeded: the instruction, or the word as data, is in the text. */
+	/* Succeeded: the instruction, or the word as data, is in the text with the address it names. */
+	if (reference != NULL) {
+		reference->has_address = out.has_reference;
+		reference->address = out.reference;
+	}
+
 	return 0;
 }
 
@@ -1970,6 +1990,8 @@ rv_text_target(
 	uint64_t target)
 {
 	rv_text_hex(text, target);
+	text->has_reference = 1;
+	text->reference = target;
 }
 
 /*
@@ -2002,6 +2024,7 @@ rv_text_set(
 {
 	text->length = 0;
 	text->operands = 0;
+	text->has_reference = 0;
 	if (text->size > 0)
 		text->data[0] = '\0';
 
