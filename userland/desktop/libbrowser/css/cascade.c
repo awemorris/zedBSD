@@ -12533,6 +12533,42 @@ cascade_animation_group(
 	case CSS_PROP_FONT_SIZE:
 	case CSS_PROP_VIEW_TRANSITION_NAME:
 	case CSS_PROP_VIEW_TRANSITION_CLASS:
+	case CSS_PROP_ANIMATION_NAME:
+	case CSS_PROP_ANIMATION_DURATION:
+	case CSS_PROP_ANIMATION_DELAY:
+	case CSS_PROP_ANIMATION_PLAY_STATE:
+	case CSS_PROP_ANIMATION_TIMING_FUNCTION:
+	case CSS_PROP_ANIMATION_ITERATION_COUNT:
+	case CSS_PROP_ANIMATION_DIRECTION:
+	case CSS_PROP_BOX_SHADOW:
+	case CSS_PROP_TEXT_SHADOW:
+	case CSS_PROP_STOP_COLOR:
+	case CSS_PROP_BORDER_TOP_WIDTH:
+	case CSS_PROP_BORDER_RIGHT_WIDTH:
+	case CSS_PROP_BORDER_BOTTOM_WIDTH:
+	case CSS_PROP_BORDER_LEFT_WIDTH:
+	case CSS_PROP_BORDER_TOP_STYLE:
+	case CSS_PROP_BORDER_RIGHT_STYLE:
+	case CSS_PROP_BORDER_BOTTOM_STYLE:
+	case CSS_PROP_BORDER_LEFT_STYLE:
+	case CSS_PROP_BORDER_INLINE_START_WIDTH:
+	case CSS_PROP_BORDER_INLINE_END_WIDTH:
+	case CSS_PROP_BORDER_BLOCK_START_WIDTH:
+	case CSS_PROP_BORDER_BLOCK_END_WIDTH:
+	case CSS_PROP_BORDER_INLINE_START_STYLE:
+	case CSS_PROP_BORDER_INLINE_END_STYLE:
+	case CSS_PROP_BORDER_BLOCK_START_STYLE:
+	case CSS_PROP_BORDER_BLOCK_END_STYLE:
+	case CSS_PROP_OUTLINE_WIDTH:
+	case CSS_PROP_OUTLINE_STYLE:
+	case CSS_PROP_BACKGROUND_IMAGE:
+	case CSS_PROP_BACKGROUND_REPEAT:
+	case CSS_PROP_BACKGROUND_ATTACHMENT:
+	case CSS_PROP_BACKGROUND_CLIP:
+	case CSS_PROP_BACKGROUND_POSITION_X:
+	case CSS_PROP_BACKGROUND_POSITION_Y:
+	case CSS_PROP_BACKGROUND_SIZE_WIDTH:
+	case CSS_PROP_BACKGROUND_SIZE_HEIGHT:
 		return -1;
 	default:
 		return property;
@@ -12759,6 +12795,10 @@ cascade_animation_mix(
 	struct css_length *length;
 	struct css_length *a;
 	struct css_length *b;
+	float percent_a;
+	float percent_b;
+	float pixels_a;
+	float pixels_b;
 	int nonnegative;
 	int index;
 	int turns_a;
@@ -12817,11 +12857,23 @@ cascade_animation_mix(
 		return 0;
 	a = cascade_animation_length(from, group, &nonnegative);
 	b = cascade_animation_length(to, group, &nonnegative);
-	if ((a->unit != CSS_UNIT_PX && a->unit != CSS_UNIT_PERCENT) || a->unit != b->unit)
+	if ((a->unit != CSS_UNIT_PX && a->unit != CSS_UNIT_PERCENT) || (b->unit != CSS_UNIT_PX && b->unit != CSS_UNIT_PERCENT))
 		return 0;
-	length->unit = a->unit;
-	length->value = a->value + (b->value - a->value) * share;
-	length->offset = a->offset + (b->offset - a->offset) * share;
+
+	/* A pixel length and a percentage mix as a percentage with the pixels in the offset. */
+	if (a->unit == b->unit) {
+		length->unit = a->unit;
+		length->value = a->value + (b->value - a->value) * share;
+		length->offset = a->offset + (b->offset - a->offset) * share;
+	} else {
+		percent_a = a->unit == CSS_UNIT_PERCENT ? a->value : 0.0f;
+		percent_b = b->unit == CSS_UNIT_PERCENT ? b->value : 0.0f;
+		pixels_a = a->unit == CSS_UNIT_PERCENT ? a->offset : a->value;
+		pixels_b = b->unit == CSS_UNIT_PERCENT ? b->offset : b->value;
+		length->unit = CSS_UNIT_PERCENT;
+		length->value = percent_a + (percent_b - percent_a) * share;
+		length->offset = pixels_a + (pixels_b - pixels_a) * share;
+	}
 	if (nonnegative && length->value < 0.0f)
 		length->value = 0.0f;
 	return 1;
