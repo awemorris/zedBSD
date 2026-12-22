@@ -962,6 +962,8 @@ static int cascade_motion_style_compose(struct css_engine *engine, int channel, 
 static const void *cascade_keep(struct css_engine *engine, const void *data, size_t size);
 static const struct css_anchor_expr *cascade_anchor_resolve(struct css_engine *engine, const struct css_style *style, const struct css_anchor_expr *expr);
 static const struct css_gradient *cascade_gradient(struct css_engine *engine, const struct css_gradient *gradient, float font_size);
+static const struct css_gradient *cascade_gradient_color(struct css_engine *engine, const struct css_gradient *gradient, uint32_t color);
+static void cascade_gradients_color(struct css_engine *engine, struct css_style *style);
 static void cascade_border_image_initial(struct css_border_image *image);
 static void cascade_border_image_store(struct css_engine *engine, struct css_style *style, const struct css_border_image *image);
 static void cascade_border_image(struct css_engine *engine, struct css_style *style, int property, const struct css_value *value);
@@ -3886,6 +3888,9 @@ cascade_compute(
 	/* And in a gradient stop's color. */
 	if (style->stop_color == CSS_CURRENT_COLOR)
 		style->stop_color = style->color;
+
+	/* And in the stops of the gradients of the background, the mask, the border image and shape-outside. */
+	cascade_gradients_color(engine, style);
 
 	/* And in the drop shadows of the filters and in the box shadows' colors. */
 	cascade_effects_color(engine, style);
@@ -17114,6 +17119,92 @@ cascade_gradient(
 
 	/* The kept copy. */
 	return cascade_keep(engine, &resolved, sizeof(resolved));
+}
+
+/*
+ * Keeps a gradient again with the color in for currentcolor in its stops: the
+ * gradient itself when no stop is currentcolor, or when memory runs out.
+ */
+static const struct css_gradient *
+cascade_gradient_color(
+	struct css_engine *engine,
+	const struct css_gradient *gradient,
+	uint32_t color)
+{
+	struct css_gradient resolved;
+	const struct css_gradient *kept;
+	unsigned index;
+	int wants;
+
+	/* A gradient with no stop of currentcolor stays the value it is. */
+	if (gradient == NULL)
+		return NULL;
+	memcpy(&resolved, gradient, sizeof(resolved));
+	wants = 0;
+	for (index = 0; index < resolved.count && index < CSS_GRADIENT_STOPS; index++) {
+		if (!resolved.stops[index].hint && resolved.stops[index].color == CSS_CURRENT_COLOR) {
+			resolved.stops[index].color = color;
+			wants = 1;
+		}
+	}
+	if (!wants)
+		return gradient;
+
+	/* The copy with the color in, shared with every other style of the same gradient. */
+	kept = cascade_keep(engine, &resolved, sizeof(resolved));
+	return kept != NULL ? kept : gradient;
+}
+
+/* Puts the color in for currentcolor in the stops of each gradient of a style (a list that has one becomes a new shared value). */
+static void
+cascade_gradients_color(
+	struct css_engine *engine,
+	struct css_style *style)
+{
+	struct css_background_more more;
+	struct css_border_image image;
+	struct css_shape shape;
+	const void *kept;
+	int slot;
+	int wants;
+
+	/* The background's first layer and the mask. */
+	style->background_gradient = cascade_gradient_color(engine, style->background_gradient, style->color);
+	style->mask_gradient = cascade_gradient_color(engine, style->mask_gradient, style->color);
+
+	/* The background's other layers (slot 0 is the first layer, which comes out the same copy). */
+	if (style->background_more != NULL) {
+		memcpy(&more, style->background_more, sizeof(more));
+		wants = 0;
+		for (slot = 0; slot < CSS_BACKGROUND_LAYERS; slot++) {
+			kept = cascade_gradient_color(engine, more.gradient[slot], style->color);
+			if (kept != more.gradient[slot]) {
+				more.gradient[slot] = kept;
+				wants = 1;
+			}
+		}
+		kept = wants ? cascade_keep(engine, &more, sizeof(more)) : NULL;
+		if (kept != NULL)
+			style->background_more = kept;
+	}
+
+	/* The border image's. */
+	if (style->border_image != NULL && style->border_image->gradient != NULL) {
+		memcpy(&image, style->border_image, sizeof(image));
+		image.gradient = cascade_gradient_color(engine, image.gradient, style->color);
+		kept = image.gradient != style->border_image->gradient ? cascade_keep(engine, &image, sizeof(image)) : NULL;
+		if (kept != NULL)
+			style->border_image = kept;
+	}
+
+	/* shape-outside's (the color's transparency decides the shape). */
+	if (style->shape_outside != NULL && style->shape_outside->gradient != NULL) {
+		memcpy(&shape, style->shape_outside, sizeof(shape));
+		shape.gradient = cascade_gradient_color(engine, shape.gradient, style->color);
+		kept = shape.gradient != style->shape_outside->gradient ? cascade_keep(engine, &shape, sizeof(shape)) : NULL;
+		if (kept != NULL)
+			style->shape_outside = kept;
+	}
 }
 
 /* Hashes the bytes of a kept value (FNV-1a). */
