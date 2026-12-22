@@ -1129,6 +1129,18 @@ enum {
 	VM_COMMON_KEY_THEN,
 	VM_COMMON_KEY_TO_STRING,
 	VM_COMMON_KEY_VALUE_OF,
+	/* RegExp's: lastIndex, exec, and flags with each flag's getter, which every match and replace reads. */
+	VM_COMMON_KEY_LAST_INDEX,
+	VM_COMMON_KEY_EXEC,
+	VM_COMMON_KEY_FLAGS,
+	VM_COMMON_KEY_HAS_INDICES,
+	VM_COMMON_KEY_GLOBAL,
+	VM_COMMON_KEY_IGNORE_CASE,
+	VM_COMMON_KEY_MULTILINE,
+	VM_COMMON_KEY_DOT_ALL,
+	VM_COMMON_KEY_UNICODE,
+	VM_COMMON_KEY_UNICODE_SETS,
+	VM_COMMON_KEY_STICKY,
 	VM_COMMON_KEY_COUNT
 };
 vm_value vm_common_key_get(struct vm_heap *heap, unsigned which);
