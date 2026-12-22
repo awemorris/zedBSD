@@ -587,6 +587,12 @@
       scratchStyle(rule, text);
       return rule;
     }
+    // A keyframe's declarations without the !important ones, which a keyframe ignores (CSS Animations); the text as it is when it has none.
+    function keyframeText(text) {
+      var list = rawDecls(text);
+      if (!list.some(function (d) { return d[2]; })) return text;
+      return rawText(list.filter(function (d) { return !d[2]; }));
+    }
     function makeKeyframe(src, sheet, parent) {
       var r = parseRule(src), rule = newRule(CSSKeyframeRule);
       hidden(rule, '_kind', 'keyframe');
@@ -595,7 +601,7 @@
       hidden(rule, '_commit', commit);
       hidden(rule, '_text', serialize);
       hidden(rule, '_prelude', r.prelude.split(',').map(trim).join(', '));
-      scratchStyle(rule, r.body === null ? '' : r.body);
+      scratchStyle(rule, r.body === null ? '' : keyframeText(r.body));
       return rule;
     }
 
