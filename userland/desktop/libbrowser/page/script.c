@@ -426,8 +426,9 @@ page_scripts_release(
  * same URL makes it an ordinary one).  At most SCRIPT_PRELOAD_MAX
  * preloads are named, besides the SCRIPT_PREFETCH_MAX others.  A
  * <link rel=modulepreload> is fetched ahead in the CORS mode of a module
- * script, for the modules the end of the parse runs: it is late like a
- * deferred script, and at most SCRIPT_PRELOAD_MAX are named, besides the
+ * script, for the modules the end of the parse runs: late is
+ * PAGE_SCAN_PRELOAD for it too (a module script of the same URL makes it an
+ * ordinary one), and at most SCRIPT_PRELOAD_MAX are named, besides the
  * others.
  *
  * modes receives the CORS mode each is fetched in (an int, a PAGE_CORS_*: the
