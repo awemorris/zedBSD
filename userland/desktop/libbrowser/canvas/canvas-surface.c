@@ -25,6 +25,8 @@ static void canvas_state_clear(struct canvas_surface *surface);
 static int canvas_make_pixels(struct canvas_surface *surface);
 static int canvas_own(struct canvas_surface *surface, int left, int top, int right, int bottom, int whole);
 static int canvas_take(struct canvas_surface *surface, int whole);
+static void canvas_spare_listed(struct canvas_surface *surface);
+static void canvas_spare_drop(struct canvas_surface *surface);
 
 /*
  * Puts a drawing state back to what a new canvas has: no transform and no
@@ -106,7 +108,7 @@ canvas_surface_release(
 
 	/* The bitmap lets go of its pixels, and the spare of its. */
 	img_bitmap_release(&surface->bitmap);
-	img_bitmap_release(&surface->spare);
+	canvas_spare_drop(surface);
 	surface->width = 0;
 	surface->height = 0;
 }
@@ -250,7 +252,7 @@ canvas_surface_reset(
 	/* Other pixels go, and the spare of the old size. */
 	if (had)
 		img_bitmap_release(&surface->bitmap);
-	img_bitmap_release(&surface->spare);
+	canvas_spare_drop(surface);
 
 	/* An opaque canvas is black from the start; it has pixels at once. */
 	if (surface->opaque && width > 0 && height > 0 && width <= CANVAS_SIDE_MAX && height <= CANVAS_SIDE_MAX) {
@@ -415,6 +417,7 @@ canvas_take(
 		surface->spare.hold = surface->bitmap.hold;
 		surface->bitmap.pixels = pixels;
 		surface->bitmap.hold = hold;
+		canvas_spare_listed(surface);
 		return 0;
 	}
 
@@ -430,7 +433,87 @@ canvas_take(
 	surface->spare = surface->bitmap;
 	surface->bitmap.pixels = fresh.pixels;
 	surface->bitmap.hold = fresh.hold;
+	canvas_spare_listed(surface);
 	return 0;
+}
+
+/*
+ * Counts a take of a surface's spare, and puts the surface on its list
+ * when it is on none yet (the list's next sweep sees the take).
+ */
+static void
+canvas_spare_listed(
+	struct canvas_surface *surface)
+{
+	struct canvas_surface **spares;
+
+	/* One take more. */
+	surface->spare_takes++;
+
+	/* No list, or on it already. */
+	spares = surface->spares;
+	if (spares == NULL || surface->spare_previous != NULL || *spares == surface)
+		return;
+
+	/* At the head of the list, with a count the sweep has not seen. */
+	surface->spare_seen = surface->spare_takes - 1U;
+	surface->spare_previous = NULL;
+	surface->spare_next = *spares;
+	if (*spares != NULL)
+		(*spares)->spare_previous = surface;
+	*spares = surface;
+}
+
+/* Lets go of a surface's spare (a frame that still holds the pixels keeps them), and takes the surface off its list. */
+static void
+canvas_spare_drop(
+	struct canvas_surface *surface)
+{
+	/* The pixels. */
+	img_bitmap_release(&surface->spare);
+
+	/* Off the list, when on it. */
+	if (surface->spares == NULL || (surface->spare_previous == NULL && *surface->spares != surface))
+		return;
+	if (surface->spare_previous != NULL)
+		surface->spare_previous->spare_next = surface->spare_next;
+	else
+		*surface->spares = surface->spare_next;
+	if (surface->spare_next != NULL)
+		surface->spare_next->spare_previous = surface->spare_previous;
+	surface->spare_previous = NULL;
+	surface->spare_next = NULL;
+}
+
+/*
+ * Lets go of the spares of the surfaces on a list that took none for
+ * CANVAS_SPARE_KEEP_MS by the page's clock (now): a canvas no longer drawn
+ * keeps only its picture.  A take the sweep had not seen counts as one
+ * now.  Called on the page's thread.
+ */
+void
+canvas_spares_sweep(
+	struct canvas_surface **spares,
+	double now)
+{
+	struct canvas_surface *surface;
+	struct canvas_surface *next;
+
+	/* Each surface on the list. */
+	for (surface = *spares; surface != NULL; surface = next) {
+		next = surface->spare_next;
+
+		/* Taken since the last sweep: kept, from now. */
+		if (surface->spare_seen != surface->spare_takes) {
+			surface->spare_seen = surface->spare_takes;
+			surface->spare_seen_at = now;
+			continue;
+		}
+
+		/* Not taken for long: the spare goes. */
+		if (now - surface->spare_seen_at >= CANVAS_SPARE_KEEP_MS)
+			canvas_spare_drop(surface);
+	}
 }
 
 /*

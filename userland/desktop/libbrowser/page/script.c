@@ -20,6 +20,7 @@
 #include "page/page.h"
 #include "base/encoding.h"
 #include "bind/internal.h"
+#include "canvas/canvas.h"
 #include "base/os-file.h"
 #include "base/os-time.h"
 #include "base/stats.h"
@@ -1336,6 +1337,7 @@ page_start_scripts(
 	host.image = page_image_host;
 	host.image_current = page_image_current;
 	host.canvas_changed = page_canvas_changed;
+	host.canvas_spares = &page->canvas_spares;
 	host.element_bitmap = page_element_bitmap;
 	host.text_system = page_text_system;
 	host.vt_pseudo_style = page_vt_pseudo_style;
@@ -5253,6 +5255,9 @@ page_set_time(
 		page->now = now;
 	bind_window_set_time(page->window, page->now);
 
+	/* The spares of the canvases no longer drawn go. */
+	canvas_spares_sweep(&page->canvas_spares, page->now);
+
 	/* The web fonts read while a script ran come before the timers. */
 	page_fonts_release_held(page);
 	page_fonts_periods(page);
@@ -5301,6 +5306,20 @@ page_advance_time(
 	if (now > page->now)
 		page->now = now;
 	bind_window_advance_time(page->window, page->now);
+}
+
+/*
+ * Reports how long the caller may wait before page_set_time lets the
+ * spare of a canvas no longer drawn go (ms), or -1 when no canvas has one.
+ */
+int
+page_canvas_timeout(
+	const struct page *page)
+{
+	/* The sweep after the next lets a spare not taken since go. */
+	if (page->canvas_spares == NULL)
+		return -1;
+	return (int)CANVAS_SPARE_KEEP_MS;
 }
 
 /*
@@ -5561,7 +5580,7 @@ page_needs_layout(
 		return 1;
 
 	/* A view transition that began, showed or ended. */
-	if (page->laid_out_transition != page->transition_generation)
+	if (page->laid_out_transition != page->transition_generation || page->laid_out_transition_frame != page->transition_frame)
 		return 1;
 
 	/* The layout is up to date. */

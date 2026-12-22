@@ -94,15 +94,20 @@
         return;
       }
       t._ready.resolve(undefined);
-      REQUEST_ANIMATION_FRAME(function () {
-        // The transition ends when its animations have; one a script paused does not end.
-        var tick = function () {
-          if (t._phase === 'done') return;
-          if (vtPausedHook !== null && vtPausedHook()) { SET_TIMEOUT(tick, 100); return; }
-          finish(t);
-        };
-        SET_TIMEOUT(tick, Math.max(native.viewTransitionDuration(), vtAnimationsHook !== null ? vtAnimationsHook() : 0));
-      });
+      // The animations run by the page's clock from now, a frame each; the transition ends at the frame they all have
+      // (one a script paused does not end; the engine tells their length once a layout has the tree).
+      var shown = null, length = -1;
+      var frame = function (now) {
+        if (t._phase === 'done') return;
+        if (shown === null) shown = now;
+        if (length < 0) length = native.viewTransitionDuration();
+        if (length < 0 || now - shown < length || (vtAnimationsHook !== null && vtAnimationsHook() > 0) || (vtPausedHook !== null && vtPausedHook())) {
+          REQUEST_ANIMATION_FRAME(frame);
+          return;
+        }
+        finish(t);
+      };
+      REQUEST_ANIMATION_FRAME(frame);
     }
     g.Document.prototype.startViewTransition = function startViewTransition(callbackOptions) {
       var t = new ViewTransition(VT), cb = callbackOptions, update = null, i, list;

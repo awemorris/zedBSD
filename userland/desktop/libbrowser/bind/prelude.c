@@ -4833,7 +4833,7 @@ prelude_view_transition_active(
 	return 0;
 }
 
-/* viewTransitionDuration(): the milliseconds until the shown transition's animations have all ended. */
+/* viewTransitionDuration(): the milliseconds the shown transition's animations run in all (-1 when the layout does not tell them yet). */
 static int
 prelude_view_transition_duration(
 	struct vm_realm *realm,

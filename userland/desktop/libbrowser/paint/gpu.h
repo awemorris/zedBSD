@@ -218,4 +218,29 @@ VkResult paint_offscreen_open(struct paint_offscreen *offscreen, uint32_t width,
 VkResult paint_offscreen_read(struct paint_offscreen *offscreen, uint32_t *pixels, size_t stride);
 void paint_offscreen_close(struct paint_offscreen *offscreen);
 
+
+/* Writes pixels (0xAARRGGBB, straight alpha) as texels with their colors premultiplied by their alpha: a filter that mixes texels then mixes what they show. */
+static inline void
+paint_gpu_premultiply_row(
+	uint32_t *target,
+	const uint32_t *source,
+	size_t count)
+{
+	size_t at;
+	uint32_t pixel;
+	uint32_t alpha;
+
+	for (at = 0; at < count; at++) {
+		pixel = source[at];
+		alpha = pixel >> 24;
+		if (alpha == 255U)
+			target[at] = pixel;
+		else if (alpha == 0U)
+			target[at] = 0U;
+		else
+			target[at] = (alpha << 24) | ((((pixel >> 16) & 0xffU) * alpha + 127U) / 255U << 16) |
+			    ((((pixel >> 8) & 0xffU) * alpha + 127U) / 255U << 8) | (((pixel & 0xffU) * alpha + 127U) / 255U);
+	}
+}
+
 #endif

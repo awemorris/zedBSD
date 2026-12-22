@@ -39,6 +39,9 @@ enum img_kind {
  * committed frame of the page holds them too (img_hold_retain), so that
  * they outlive the bitmap until the frame lets go; whoever draws into such
  * a bitmap again first makes its pixels its own (img_bitmap_writable).
+ * A hold on the pixels of a record a drawer keeps (a canvas's or a
+ * video's) is taken on the page's thread only: the drawer reads a count
+ * of 1 as pixels nobody else can come to hold, and draws into them.
  * A bitmap whose pixels live in an arena has no hold.
  */
 struct img_hold;

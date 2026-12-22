@@ -135,6 +135,8 @@ page_view_transition(
 	}
 	page->transition.show = 1;
 	page->transition.elapsed = 0.0f;
+	page->transition_shown = page->now;
+	page->transition_held = 0;
 	page->transition_generation++;
 	return 1;
 }
@@ -204,6 +206,7 @@ page_view_transition_time(
 	if (!page->transition_on)
 		return;
 	page->transition.elapsed = (float)(milliseconds / 1000.0);
+	page->transition_held = 1;
 	page->transition_generation++;
 }
 
@@ -264,17 +267,72 @@ page_view_transition_names(
 	return 0;
 }
 
-/* The milliseconds until the animations of the shown tree have all ended. */
+/* The seconds the animations of the shown tree run, from the boxes of the tree in the page's layout; -1 when the layout has none yet. */
+static double
+transition_shown_longest(
+	const struct page *page)
+{
+	const struct layout_box *child;
+	double longest;
+	double length;
+	int found;
+
+	if (!page->laid_out || page->layout.root == NULL)
+		return -1.0;
+	longest = 0.0;
+	found = 0;
+	for (child = page->layout.root->first_child; child != NULL; child = child->next) {
+		if (!child->vt_tree)
+			continue;
+		found = 1;
+		length = page_transition_longest(child, 1);
+		if (length > longest)
+			longest = length;
+	}
+	return found ? longest : -1.0;
+}
+
+/* The milliseconds the animations of the shown tree run, as the last layout tells them (no layout is made); -1 when it does not tell them yet. */
 double
 page_view_transition_duration(
 	void *context)
 {
 	struct page *page;
+	double longest;
 
 	page = context;
-	if (!page->transition_on || transition_layout(page) != 0 || page->layout.root == NULL)
+	if (!page->transition_on || !page->transition.show)
 		return 0.0;
-	return page_transition_longest(page->layout.root, 0) * 1000.0;
+	longest = transition_shown_longest(page);
+	return longest < 0.0 ? -1.0 : longest * 1000.0;
+}
+
+/*
+ * Brings the animations of the shown tree to the page's time, as a frame's update of the animations does (a script that
+ * set their time holds them, and they stay at their end once there); whether the tree is shown.
+ */
+int
+page_view_transition_tick(
+	struct page *page)
+{
+	double longest;
+	float elapsed;
+
+	if (!page->transition_on || !page->transition.show)
+		return 0;
+	if (page->transition_held)
+		return 1;
+	elapsed = (float)((page->now - page->transition_shown) / 1000.0);
+	if (elapsed < 0.0f)
+		elapsed = 0.0f;
+	longest = transition_shown_longest(page);
+	if (longest >= 0.0 && (double)elapsed > longest)
+		elapsed = (float)longest;
+	if (elapsed != page->transition.elapsed) {
+		page->transition.elapsed = elapsed;
+		page->transition_frame++;
+	}
+	return 1;
 }
 
 /*
