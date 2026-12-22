@@ -1,0 +1,104 @@
+# What zedBSD does with the interfaces of surface-chrome.tsv, one row per decision; tab separated, '#' starts a comment line.
+#   X  <name>  <eager|lazy|alias:<name>|absent>  <construct: illegal|event:<parent init>|native:<function>|script:<group>>  <instances: none|wrap|existing:<how>>
+#   M  <interface>  <member>  <stub|native:<getter>[,<setter>]|script:<group>|absent>
+#   R  <name>  <parent: bind:<BIND_x>|surface:<name>|global:<name>|object>
+# A member with no M row of an interface whose instances are none is a stub: using it throws a TypeError, as it
+# does in any environment that has no object of that interface.  global: names a constructor the prelude defines.
+
+# Performance timeline: interfaces only; nothing in the page creates an object of them.
+X	VisibilityStateEntry	lazy	illegal	none
+X	PerformanceTiming	lazy	illegal	none
+X	PerformanceServerTiming	lazy	illegal	none
+X	PerformanceResourceTiming	lazy	illegal	none
+X	PerformanceNavigationTiming	lazy	illegal	none
+X	PerformanceNavigation	lazy	illegal	none
+X	PerformanceMeasure	lazy	illegal	none
+X	PerformanceLongTaskTiming	lazy	illegal	none
+X	PerformanceElementTiming	lazy	illegal	none
+X	LayoutShiftAttribution	lazy	illegal	none
+X	LayoutShift	lazy	illegal	none
+X	InteractionContentfulPaint	lazy	illegal	none
+X	EventCounts	lazy	illegal	none
+X	PerformanceLongAnimationFrameTiming	lazy	illegal	none
+X	PerformanceScriptTiming	lazy	illegal	none
+R	VisibilityStateEntry	bind:BIND_PERFORMANCE_ENTRY
+R	PerformanceTiming	object
+R	PerformanceServerTiming	object
+R	PerformanceResourceTiming	bind:BIND_PERFORMANCE_ENTRY
+R	PerformanceNavigationTiming	surface:PerformanceResourceTiming
+R	PerformanceNavigation	object
+R	PerformanceMeasure	bind:BIND_PERFORMANCE_ENTRY
+R	PerformanceLongTaskTiming	bind:BIND_PERFORMANCE_ENTRY
+R	PerformanceElementTiming	bind:BIND_PERFORMANCE_ENTRY
+R	LayoutShiftAttribution	object
+R	LayoutShift	bind:BIND_PERFORMANCE_ENTRY
+R	InteractionContentfulPaint	bind:BIND_PERFORMANCE_ENTRY
+R	EventCounts	object
+R	PerformanceLongAnimationFrameTiming	bind:BIND_PERFORMANCE_ENTRY
+R	PerformanceScriptTiming	bind:BIND_PERFORMANCE_ENTRY
+
+# CSSOM: interfaces only; nothing in the page creates an object of them.
+X	CSSTransition	lazy	illegal	none
+X	CSSMarginRule	lazy	illegal	none
+X	CSSFontPaletteValuesRule	lazy	illegal	none
+X	CSSAnimation	lazy	illegal	none
+X	CSSFontFeatureValuesRule	lazy	illegal	none
+R	CSSTransition	global:Animation
+R	CSSMarginRule	global:CSSRule
+R	CSSFontPaletteValuesRule	global:CSSRule
+R	CSSAnimation	global:Animation
+R	CSSFontFeatureValuesRule	global:CSSRule
+
+# SVG value types: interfaces only; nothing in the page creates an object of them.
+X	SVGUnitTypes	lazy	illegal	none
+X	SVGTransformList	lazy	illegal	none
+X	SVGTransform	lazy	illegal	none
+X	SVGStringList	lazy	illegal	none
+X	SVGRect	lazy	illegal	none
+X	SVGPreserveAspectRatio	lazy	illegal	none
+X	SVGPointList	lazy	illegal	none
+X	SVGPoint	lazy	illegal	none
+X	SVGNumberList	lazy	illegal	none
+X	SVGNumber	lazy	illegal	none
+X	SVGMatrix	lazy	illegal	none
+X	SVGLengthList	lazy	illegal	none
+X	SVGAnimatedTransformList	lazy	illegal	none
+X	SVGAnimatedRect	lazy	illegal	none
+X	SVGAnimatedPreserveAspectRatio	lazy	illegal	none
+X	SVGAnimatedNumberList	lazy	illegal	none
+X	SVGAnimatedNumber	lazy	illegal	none
+X	SVGAnimatedLengthList	lazy	illegal	none
+X	SVGAnimatedInteger	lazy	illegal	none
+X	SVGAnimatedEnumeration	lazy	illegal	none
+X	SVGAnimatedBoolean	lazy	illegal	none
+X	SVGAnimatedAngle	lazy	illegal	none
+X	SVGAngle	lazy	illegal	none
+R	SVGUnitTypes	object
+R	SVGTransformList	object
+R	SVGTransform	object
+R	SVGStringList	object
+R	SVGRect	object
+R	SVGPreserveAspectRatio	object
+R	SVGPointList	object
+R	SVGPoint	object
+R	SVGNumberList	object
+R	SVGNumber	object
+R	SVGMatrix	object
+R	SVGLengthList	object
+R	SVGAnimatedTransformList	object
+R	SVGAnimatedRect	object
+R	SVGAnimatedPreserveAspectRatio	object
+R	SVGAnimatedNumberList	object
+R	SVGAnimatedNumber	object
+R	SVGAnimatedLengthList	object
+R	SVGAnimatedInteger	object
+R	SVGAnimatedEnumeration	object
+R	SVGAnimatedBoolean	object
+R	SVGAnimatedAngle	object
+R	SVGAngle	object
+
+# Miscellaneous: interfaces only; nothing in the page creates an object of them.
+X	FileList	lazy	illegal	none
+X	DOMStringList	lazy	illegal	none
+R	FileList	object
+R	DOMStringList	object
