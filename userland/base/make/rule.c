@@ -241,7 +241,7 @@ rule_define(
  * patterns).  Each target must match the target pattern as a whole; the
  * % of each prerequisite pattern becomes what the % matched, which is
  * also the target's $*.  A target that does not match is warned about
- * and gets nothing from the patterns.  *firsts receives, for each
+ * and gets nothing from the patterns; its $* is its name.  *firsts receives, for each
  * target, its first ordinary prerequisite from the rule, or NULL: its $<
  * when the rule has a recipe.  Returns the receivers as rule_define()
  * does.  The caller frees both arrays.
@@ -267,14 +267,17 @@ rule_define_static(
 	size_t total;
 	size_t index;
 	size_t word;
+	const char *percent;
 	int matched;
 	int compare;
 
 	/* The target pattern needs a %; the targets may not have one. */
-	if (strchr(pattern, '%') == NULL)
+	percent = strchr(pattern, '%');
+	if (percent == NULL)
 		make_file_fatal(file, line, "target pattern contains no '%%'");
 	for (index = 0; index < target_count; index++) {
-		if (strchr(targets[index], '%') != NULL)
+		percent = strchr(targets[index], '%');
+		if (percent != NULL)
 			make_file_fatal(file, line, "mixed implicit and static pattern rules");
 	}
 
@@ -292,6 +295,10 @@ rule_define_static(
 			received = rule_define(&targets[index], 1, NULL, 0, NULL, 0, double_colon);
 			receivers[index] = received[0];
 			free(received);
+
+			/* Its $* is its whole name, as GNU make has it. */
+			free(receivers[index]->stem);
+			receivers[index]->stem = make_strdup(targets[index]);
 			continue;
 		}
 

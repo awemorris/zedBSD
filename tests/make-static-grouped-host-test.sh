@@ -102,6 +102,36 @@ printf 'a: b: c\n\t@:\n' >"$D/Makefile"
 expect "static: pattern without %" "$D" \
 "Makefile:1: *** target pattern contains no '%'.  Stop."
 
+# A later rule with a recipe gives $< from its own prerequisites; $*
+# stays the stem.
+D=$WORK/override
+mkdir -p "$D"
+cat >"$D/Makefile" <<'EOF'
+all: a.o
+a.o: %.o: %.c
+	@echo one [$<]
+a.o: b.c
+	@echo two [$<] [$*]
+a.c b.c:
+	@true
+EOF
+expect "static: overriding recipe" "$D" \
+"make: warning: overriding recipe for target 'a.o'
+make: warning: ignoring old recipe for target 'a.o'
+two [b.c] [a]"
+
+# The rule with the recipe gives $<, also among explicit rules.
+D=$WORK/explicit
+mkdir -p "$D"
+cat >"$D/Makefile" <<'EOF'
+x.o: x.h
+x.o: x.c
+	@echo [$<]
+x.c x.h:
+	@true
+EOF
+expect "explicit: first prerequisite of the rule with the recipe" "$D" "[x.c]"
+
 # A grouped rule runs its recipe once for all its targets.
 D=$WORK/grouped
 mkdir -p "$D"
@@ -114,7 +144,7 @@ EOF
 expect "grouped: -j4 runs the recipe once" "$D" "make a" -j4
 expect "grouped: up to date" "$D" ""
 rm -f "$D/b"
-expect "grouped: one missing" "$D" "make b"
+expect "grouped: one missing" "$D" "make a"
 touch "$D/src"
 expect "grouped: -n" "$D" 'echo "make a"; sleep 1; touch a b c' -n
 rm -f "$D/a" "$D/b" "$D/c"
@@ -122,6 +152,39 @@ expect "grouped: -t touches all" "$D" "touch a
 touch b
 touch c" -t
 expect "grouped: after -t" "$D" ""
+
+# The prerequisites another rule gives a member are made before the
+# recipe, and a member that is out of date runs it.
+D=$WORK/extra
+mkdir -p "$D"
+cat >"$D/Makefile" <<'EOF'
+all: a b
+a b &:
+	@echo gen $@; touch a b
+b: x
+x:
+	@echo x; touch x
+EOF
+expect "grouped: a member's own prerequisite" "$D" "x
+gen a"
+expect "grouped: then up to date" "$D" ""
+rm -f "$D/a"
+expect "grouped: goal b with a missing" "$D" "gen b" b
+
+# A phony member is not touched by -t.
+D=$WORK/tphony
+mkdir -p "$D"
+printf '.PHONY: b\nall: a b\na b &:\n\t@echo gen $@\n' >"$D/Makefile"
+expect "grouped: -t skips a phony member" "$D" "touch a" -t
+
+# &:: is read as :: with a warning; each target runs its recipe.
+D=$WORK/dc
+mkdir -p "$D"
+printf 'all: a b\na b &::\n\t@echo gen $@\n' >"$D/Makefile"
+expect "grouped: &:: is not grouped" "$D" \
+"Makefile:2: warning: &:: is read as ::; its targets are not grouped
+gen a
+gen b"
 
 if [ "$FAILED" -ne 0 ]; then
 	echo FAIL
