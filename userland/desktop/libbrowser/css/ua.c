@@ -81,6 +81,8 @@ const char css_user_agent_sheet[] =
 	"sup { vertical-align: super; }\n"
 	"a:link { color: #0000ee; text-decoration: underline; }\n"
 	"u, ins { text-decoration: underline; }\n"
+	"s, strike, del { text-decoration: line-through; }\n"
+	"abbr[title], acronym[title] { text-decoration: dotted underline; }\n"
 	"center { text-align: center; }\n"
 	"[dir=rtl i] { direction: rtl; }\n"
 	"[dir=ltr i] { direction: ltr; }\n"

@@ -9312,7 +9312,7 @@ cascade_apply(
 		break;
 	case CSS_PROP_TEXT_DECORATION_LINE:
 		style->text_decoration_line = value->keyword;
-		style->underline = (value->keyword & CSS_DECORATION_UNDERLINE) != 0;
+		style->underline = value->keyword & (CSS_DECORATION_UNDERLINE | CSS_DECORATION_OVERLINE | CSS_DECORATION_LINE_THROUGH);
 		break;
 	case CSS_PROP_TEXT_DECORATION_THICKNESS:
 		if (value->kind == CSS_VALUE_LENGTH) {

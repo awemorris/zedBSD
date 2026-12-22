@@ -102,6 +102,7 @@ struct layout_fragment {
 	size_t length;
 	struct text_font font;
 	uint32_t color;
+	/* The lines of text decoration drawn with it (CSS_DECORATION_UNDERLINE, _OVERLINE and _LINE_THROUGH; none for an edge). */
 	int underline;
 	layout_unit x;
 	layout_unit width;

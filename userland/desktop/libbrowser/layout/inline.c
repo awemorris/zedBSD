@@ -2262,7 +2262,7 @@ inline_finish_pieces(
 		fragment->color = pieces[index].box->style->paint_color;
 		if (first_line && box->first_line_style != NULL && pieces[index].box->style->paint_color == box->style->paint_color)
 			fragment->color = box->first_line_style->paint_color;
-		fragment->underline = pieces[index].box->style->underline && pieces[index].edge == 0;
+		fragment->underline = pieces[index].edge == 0 ? pieces[index].box->style->underline : 0;
 		fragment->edge = pieces[index].edge;
 		fragment->source = pieces[index].source;
 		fragment->source_length = pieces[index].source_length;
