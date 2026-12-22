@@ -3261,7 +3261,7 @@ inline_reorder(
 	int top;
 	int lowest;
 
-	if (count < 2U)
+	if (count == 0)
 		return;
 	kind = malloc(count * 3U);
 	if (kind == NULL)
@@ -3383,8 +3383,11 @@ inline_reorder(
 
 	/* The pieces take the places in turn, from where the first one began. */
 	x = line->fragments[0].x;
-	for (index = 0; index < count; index++)
+	for (index = 0; index < count; index++) {
 		copy[index] = line->fragments[order[index]];
+		copy[index].level = level[order[index]];
+	}
+	line->after_level = after == INLINE_BIDI_LEFT ? 2 : 1;
 	for (index = 0; index < count; index++) {
 		line->fragments[index] = copy[index];
 		line->fragments[index].x = x;
