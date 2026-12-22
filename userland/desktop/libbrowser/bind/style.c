@@ -160,7 +160,7 @@ static int style_list_create(struct vm_realm *realm, struct style_list *list);
 static void style_list_release(struct vm_realm *realm, struct style_list *list);
 static int style_list_append(struct vm_realm *realm, struct style_list *list, struct vm_string *name, struct vm_string *value, int important);
 static int style_list_remove_at(struct vm_realm *realm, struct style_list *list, uint32_t index);
-static int style_remove_from_list(struct vm_realm *realm, struct style_list *list, const struct vm_string *name);
+static int style_list_collapse(struct vm_realm *realm, struct style_list *list);
 static int style_valid(struct vm_realm *realm, const struct vm_string *name, const struct vm_string *value, int *valid);
 static int style_canonical_decoration_line(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_filter(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
@@ -255,7 +255,9 @@ style_install_name(
 	for (index = 0; index < length; index++)
 		units[index] = (uint16_t)(unsigned char)name[index];
 	standard = css_property_standard_name(units, length);
-	property = vm_atom_from_ascii(window->realm->heap, standard != NULL ? standard : name);
+	if (standard == NULL)
+		standard = name;
+	property = vm_atom_from_ascii(window->realm->heap, standard);
 	if (property == NULL)
 		return ENOMEM;
 
@@ -1118,6 +1120,11 @@ style_parse(
 	if (status != 0)
 		return status;
 
+	/* Each property once, as the style sheet parser keeps it. */
+	status = style_list_collapse(realm, list);
+	if (status != 0)
+		return status;
+
 	/* Succeeded: every declaration is read. */
 	return 0;
 }
@@ -1212,7 +1219,9 @@ style_parse_one(
 		    lower.data[index] <= 'Z')
 			lower.data[index] = (uint16_t)(lower.data[index] + 0x20U);
 	}
-	status = custom ? 0 : style_standard_name(&lower);
+	status = 0;
+	if (!custom)
+		status = style_standard_name(&lower);
 	if (status != 0) {
 		wb_units_release(&lower);
 		return status;
@@ -2119,28 +2128,99 @@ style_list_remove_at(
 	return 0;
 }
 
-/* Removes every declaration of a property from declarations. */
+/*
+ * Keeps one declaration of each property, as the style sheet parser does:
+ * an !important one wins over the others and then the last one wins.  The
+ * ones kept stay in their order, but the !important ones go after the rest.
+ */
 static int
-style_remove_from_list(
+style_list_collapse(
 	struct vm_realm *realm,
-	struct style_list *list,
-	const struct vm_string *name)
+	struct style_list *list)
 {
+	const struct vm_string *name;
+	const struct vm_string *other_name;
+	vm_value *kept;
+	uint32_t length;
+	uint32_t count;
 	uint32_t index;
-	int present;
+	uint32_t other;
+	int important;
+	int other_important;
+	int beaten;
+	int same;
+	int pass;
 	int status;
 
-	/* Each declaration of it, until none is left. */
-	for (;;) {
-		present = style_find(list, name, &index);
-		if (!present)
-			break;
-		status = style_list_remove_at(realm, list, index);
-		if (status != 0)
-			return status;
+	/* One declaration has nothing to win over. */
+	length = list->names->length;
+	if (length < 2U)
+		return 0;
+
+	/* The kept names, values and priorities, each a third of one buffer. */
+	kept = calloc((size_t)length * 3U, sizeof(*kept));
+	if (kept == NULL)
+		return ENOMEM;
+
+	/* The winners that are not !important, then the !important ones. */
+	count = 0;
+	for (pass = 0; pass < 2; pass++) {
+		for (index = 0; index < length; index++) {
+			important = vm_to_boolean(list->priorities->elements[index]) != 0;
+			if (important != pass)
+				continue;
+
+			/* A declaration of the same property with a higher priority, or a later one with the same, beats it. */
+			name = (const struct vm_string *)vm_value_as_cell(list->names->elements[index]);
+			beaten = 0;
+			for (other = 0; other < length && !beaten; other++) {
+				other_name = (const struct vm_string *)vm_value_as_cell(list->names->elements[other]);
+				same = vm_string_equal(other_name, name);
+				if (!same || other == index)
+					continue;
+				other_important = vm_to_boolean(list->priorities->elements[other]) != 0;
+				if (other_important > important)
+					beaten = 1;
+				else if (other_important == important && other > index)
+					beaten = 1;
+			}
+			if (beaten)
+				continue;
+
+			/* The winner. */
+			kept[count] = list->names->elements[index];
+			kept[length + count] = list->values->elements[index];
+			kept[length * 2U + count] = list->priorities->elements[index];
+			count++;
+		}
 	}
 
-	/* Succeeded: the property is not there. */
+	/* The winners in place of the declarations (nothing allocates until the arrays are shortened). */
+	for (index = 0; index < count; index++) {
+		list->names->elements[index] = kept[index];
+		list->values->elements[index] = kept[length + index];
+		list->priorities->elements[index] = kept[length * 2U + index];
+	}
+	free(kept);
+	vm_heap_barrier_owner(realm->heap, &list->names->cell);
+	vm_heap_barrier_owner(realm->heap, &list->values->cell);
+	if (count == length)
+		return 0;
+
+	/* The names are as many as the winners. */
+	status = vm_array_set_length(realm->heap, list->names, count);
+	if (status != 0)
+		return status;
+
+	/* The values. */
+	status = vm_array_set_length(realm->heap, list->values, count);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: and the priorities. */
+	status = vm_array_set_length(realm->heap, list->priorities, count);
+	if (status != 0)
+		return status;
 	return 0;
 }
 
@@ -3624,7 +3704,9 @@ style_property_name(
 		if (units.data[index] >= 'A' && units.data[index] <= 'Z')
 			units.data[index] = (uint16_t)(units.data[index] + 0x20U);
 	}
-	status = custom ? 0 : style_standard_name(&units);
+	status = 0;
+	if (!custom)
+		status = style_standard_name(&units);
 	if (status != 0) {
 		wb_units_release(&units);
 		return status;
@@ -3953,7 +4035,7 @@ style_css_text_set(
 	if (status != 0)
 		goto cleanup;
 
-	/* The ones the engine reads, each property once (the last one given). */
+	/* The ones the engine reads (the text's declarations have each property once). */
 	status = style_list_create(realm, &kept);
 	if (status != 0)
 		goto cleanup;
@@ -3967,11 +4049,6 @@ style_css_text_set(
 			goto cleanup;
 		if (!valid)
 			continue;
-
-		/* A property given again replaces the earlier declaration. */
-		status = style_remove_from_list(realm, &kept, name);
-		if (status != 0)
-			goto cleanup;
 		status = style_list_append(realm, &kept, name, value, important);
 		if (status != 0)
 			goto cleanup;
