@@ -137,6 +137,7 @@ static void expand_sites(struct inline_state *state, struct ir_func *func, const
 static uint32_t copy_slots(struct ir_func *func, const struct ir_func *callee);
 static void expand_site(struct inline_state *state, struct ir_func *func, struct ir_block *piece, const struct ir_inst *call, const struct ir_func *callee, uint32_t slot_base, struct zc_vec *order, struct zc_vec *final);
 static void drop_body(struct inline_state *state, uint32_t symbol);
+static int is_runtime_name(const struct ir_module *module, const char *name);
 static void compact_vregs(struct ir_func *func);
 
 /*
@@ -776,6 +777,7 @@ inline_calls(
 	uint64_t frame_limit;
 	uint64_t frame_total;
 	uint64_t frame_extra;
+	unsigned nesting;
 	unsigned before;
 	unsigned budget;
 	unsigned total;
@@ -933,13 +935,17 @@ inline_calls(
 	qsort(items, kept, sizeof(*items), site_position_compare);
 	expand_sites(state, func, items, kept);
 
-	/* A copy of a single call nests one deeper than the copies in its body. */
+	/* A copy brings the nesting of the copies in its body; a copy of a single call nests one deeper. */
 	for (site_number = 0;
 	     site_number < kept;
 	     site_number++) {
 		symbol = items[site_number].callee;
-		if (items[site_number].kind == INLINE_KIND_SINGLE && state->depth[func->symbol] < state->depth[symbol] + 1)
-			state->depth[func->symbol] = state->depth[symbol] + 1;
+		nesting = state->depth[symbol];
+		if (items[site_number].kind == INLINE_KIND_SINGLE)
+			nesting++;
+
+		if (state->depth[func->symbol] < nesting)
+			state->depth[func->symbol] = nesting;
 	}
 
 	/* An internal function nothing refers to any more need not be written; one with no call left is dropped now. */
@@ -951,6 +957,10 @@ inline_calls(
 		if (callee->linkage != IR_LINK_INTERNAL ||
 		    callee->keep ||
 		    state->address_used[symbol])
+			continue;
+
+		/* A back end may still call a function of the target's runtime by name, and must find this definition. */
+		if (is_runtime_name(module, callee->name))
 			continue;
 
 		ir_symbol_at(module, symbol)->discardable = 1;
@@ -1318,8 +1328,14 @@ drop_body(
 		for (inst_number = 0;
 		     inst_number < ir_inst_count(block);
 		     inst_number++) {
-			if (direct_callee(state->module, ir_inst_at(block, inst_number), &callee_symbol) && state->calls[callee_symbol] != 0)
-				state->calls[callee_symbol]--;
+			if (!direct_callee(state->module, ir_inst_at(block, inst_number), &callee_symbol))
+				continue;
+
+			/* Every call is counted, so one that is still in a body has a count. */
+			if (state->calls[callee_symbol] == 0)
+				zc_internal_error(__FILE__, __LINE__, "a call in a dropped body was not counted");
+
+			state->calls[callee_symbol]--;
 		}
 	}
 
@@ -1339,6 +1355,28 @@ drop_body(
 	zc_vec_free(&func->omp_regions);
 	entry->func = NULL;
 	entry->defined = 0;
+}
+
+/*
+ * Tells whether a name is one of the functions of the target's runtime, which a back end may call by name (memcpy, memset; the binary128 helpers).
+ */
+static int
+is_runtime_name(
+	const struct ir_module *module,
+	const char *name)
+{
+	const char *const *runtime;
+
+	/* The target's list ends with NULL. */
+	runtime = module->target->runtime_functions;
+	while (runtime != NULL && *runtime != NULL) {
+		if (strcmp(*runtime, name) == 0)
+			return 1;
+
+		runtime++;
+	}
+
+	return 0;
 }
 
 /*

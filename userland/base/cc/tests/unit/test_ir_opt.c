@@ -5509,6 +5509,31 @@ test_inline(void)
 		free(big);
 	}
 
+	/* I31: a local function with the name of a function of the target's runtime is copied but stays, since a back end may call it by name. */
+	opened = open_inlined("runtime name",
+	    "func $memcpy local (i32 v1) -> i32 {\n"
+	    "b0:\n"
+	    "  v2 = add.i32 v1, 1\n"
+	    "  ret v2\n"
+	    "}\n"
+	    "func $main global () -> i32 {\n"
+	    "b0:\n"
+	    "  v1 = call.i32 $memcpy(i32 41)\n"
+	    "  ret v1\n"
+	    "}\n", 0, 0, 42, &fixture);
+	if (opened == 0) {
+		CHECK_U64(calls_in(&fixture, "main"), 0);
+		number = ir_symbol_find(&fixture.module, "memcpy");
+		CHECK(number != IR_NONE);
+		/* The body stays (the text reader leaves a runtime name discardable, so the mark is checked through the cc program in test_inline_chain). */
+		if (number != IR_NONE) {
+			CHECK(ir_symbol_at(&fixture.module, number)->func != NULL);
+			CHECK_I64(ir_symbol_at(&fixture.module, number)->defined, 1);
+		}
+
+		fixture_close(&fixture);
+	}
+
 	/* I30: a program with no call to copy has the same instructions with and without the copying. */
 	sprintf(text, "%s%s", "func $g local noinline (i32 v1) -> i32 {\nb0:\n  v2 = mul.i32 v1, 2\n  ret v2\n}\n", main_once);
 	opened = open_inlined("nothing to copy", text, 0, 0, 42, &fixture);

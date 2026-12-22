@@ -13,7 +13,9 @@
  * a small multiple of those of the second.  Two shapes are compiled: one
  * whose functions each hold a local array (the frame of a caller grows with
  * every copy) and one with scalars only (the body of a caller grows with
- * every copy).
+ * every copy).  It also checks that a static function named like a function
+ * of the target's runtime is still written after its only call was copied,
+ * since the back end calls it by name for the copy of a structure.
  */
 
 #include <stdio.h>
@@ -54,6 +56,7 @@ struct compile_cost {
 static void write_chain(const char *path, int with_array);
 static void measure(const char *command, struct compile_cost *cost);
 static void test_chain(const char *host_bin, const char *directory, int with_array);
+static void test_runtime_name(const char *host_bin, const char *directory);
 
 /*
  * Writes a chain of CHAIN_LENGTH static functions to path; f0 calls an external function and each other f(i) calls f(i - 1) once, then works on the result with eight tests of a volatile, through a local array when with_array is not 0.
@@ -213,6 +216,59 @@ test_chain(
 }
 
 /*
+ * Compiles a unit that defines a static memcpy, calls it once and copies a structure of 512 bytes, and checks that the output still defines memcpy, so that the copy of the structure calls this one.
+ */
+static void
+test_runtime_name(
+	const char *host_bin,
+	const char *directory)
+{
+	static const char runtime_unit[] =
+	    "typedef unsigned long size_t;\n"
+	    "static void *memcpy(void *d, const void *s, size_t n)\n"
+	    "{\n"
+	    "\tchar *dp = d;\n"
+	    "\tconst char *sp = s;\n"
+	    "\twhile (n--)\n"
+	    "\t\t*dp++ = *sp++;\n"
+	    "\treturn d;\n"
+	    "}\n"
+	    "struct big { char b[512]; };\n"
+	    "void f(struct big *a, struct big *b, char *x, char *y)\n"
+	    "{\n"
+	    "\tmemcpy(x, y, 3);\n"
+	    "\t*a = *b;\n"
+	    "}\n";
+	char path[PATH_MAX_TEST];
+	char command[PATH_MAX_TEST];
+	struct zc_buf output;
+	int status;
+	int error;
+
+	/* The unit. */
+	CHECK(strlen(directory) + 32 < sizeof(path));
+	snprintf(path, sizeof(path), "%s/runtime-name.c", directory);
+	error = zc_file_write(path, runtime_unit, sizeof(runtime_unit) - 1, 0644);
+	CHECK_I64(error, 0);
+
+	/* The assembly text of the unit holds the definition. */
+	CHECK(strlen(directory) * 2 + strlen(host_bin) + 160 < sizeof(command));
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot '%s' -O1 -ffreestanding -S runtime-name.c -o runtime-name.s > /dev/null 2>&1", directory, host_bin, directory);
+	status = system(command);
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), "%s/runtime-name.s", directory);
+	zc_buf_init(&output);
+	error = zc_file_read(path, &output);
+	CHECK_I64(error, 0);
+	if (error == 0) {
+		zc_buf_putc(&output, 0);
+		CHECK(strstr((const char *)output.data, "\nmemcpy:") != NULL);
+	}
+
+	zc_buf_free(&output);
+}
+
+/*
  * Runs the test and reports the counts.
  */
 int
@@ -240,6 +296,7 @@ main(void)
 		} else {
 			test_chain(host_bin, directory, 1);
 			test_chain(host_bin, directory, 0);
+			test_runtime_name(host_bin, directory);
 		}
 	}
 
