@@ -130,6 +130,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/css/flex-text.c \
 	$(LIBBROWSER_DIR)/css/anchor.c \
 	$(LIBBROWSER_DIR)/css/gradient.c \
+	$(LIBBROWSER_DIR)/css/atom.c \
 	$(LIBBROWSER_DIR)/css/cascade.c \
 	$(LIBBROWSER_DIR)/css/intern.c \
 	$(LIBBROWSER_DIR)/css/transform.c \

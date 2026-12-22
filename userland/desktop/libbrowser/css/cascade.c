@@ -14,6 +14,7 @@
 #include "css/internal.h"
 #include "css/intern.h"
 #include "base/stats.h"
+#include "base/thread.h"
 #include "base/os-time.h"
 #include "userland/desktop/portable.h"
 
@@ -425,6 +426,14 @@ struct cascade_work {
 	struct cascade_share *share_rec;
 	uint32_t share_touch;
 	unsigned share_taint;
+	/*
+	 * The engine's lock while this lane holds it: how many nested takes (cascade_lock_enter) it is inside, and how many
+	 * times it took the lock in all (css_lane_locks).
+	 */
+	unsigned lock_depth;
+	uint64_t lock_count;
+	/* The memo of the names looked up in the custom property lists, which a lane keeps of its own (cascade_custom_cached; NULL before the first). */
+	struct cascade_custom_memo *custom_memo;
 };
 
 struct css_engine {
@@ -598,6 +607,16 @@ struct css_engine {
 	int share_class_value;
 	int share_id_value;
 	struct cascade_share_memo *share_memo;
+	/*
+	 * While lanes on several threads share the engine (css_engine_concurrent_begin): the lock of its tables of values
+	 * (NULL otherwise).  It is the same as lanes_mutex, which is made at the first sharing and kept until the engine
+	 * goes (the shared part is copied into every lane and compared at its close, so it holds the pointers only, never
+	 * the mutex's bytes).  A lane writes neither of them: the thread that uses the engine sets them while no lane is open.
+	 */
+	struct wb_mutex *lanes_lock;
+	struct wb_mutex *lanes_mutex;
+	/* How many styles had been dropped or invalidated (stat_dropped) when css_engine_drops_since last set the mark. */
+	uint64_t drops_mark;
 	/*
 	 * The state of the cascade being made, which a lane keeps of its own.  Everything before it is the engine's
 	 * shared part: a lane copies it from its engine (home points at it) and writes nothing there, but through home
@@ -930,6 +949,14 @@ static void cascade_tracks_copy(struct css_track *copy, const struct css_track *
 static void cascade_tracks(struct css_engine *engine, struct css_style *style, const struct css_value *value, const struct css_track **tracks, int *count, struct css_track_repeat *repeat);
 static const struct css_line_names *cascade_line_names(struct css_engine *engine, const struct css_value *value);
 static void *cascade_arena_take(struct css_engine *engine, size_t size);
+static void cascade_lock_enter(struct css_engine *engine);
+static void cascade_lock_leave(struct css_engine *engine);
+static int cascade_intern_tracks(struct css_engine *engine, const struct css_track *tracks, int count, const struct css_track **items);
+static int cascade_intern_filters(struct css_engine *engine, const struct css_filter *filters, int count, const struct css_filter **items);
+static int cascade_intern_transforms(struct css_engine *engine, const struct css_transform_op *ops, int count, const struct css_transform_op **items);
+static int cascade_intern_shadows(struct css_engine *engine, const struct css_shadow *shadows, int count, const struct css_shadow **items);
+static int cascade_motion_style_mix(struct css_engine *engine, int channel, const struct css_style *a, const struct css_style *b, float t, struct css_style *out);
+static int cascade_motion_style_compose(struct css_engine *engine, int channel, int accumulate, const struct css_style *under, struct css_style *value);
 static const void *cascade_keep(struct css_engine *engine, const void *data, size_t size);
 static const struct css_anchor_expr *cascade_anchor_resolve(struct css_engine *engine, const struct css_style *style, const struct css_anchor_expr *expr);
 static const struct css_gradient *cascade_gradient(struct css_engine *engine, const struct css_gradient *gradient, float font_size);
@@ -1015,7 +1042,7 @@ cascade_work_init(
 	wb_vector_init(&work->filter_chain, sizeof(struct dom_element *));
 }
 
-/* Frees what the state of a cascade holds: its buffers, the ancestor filter and the memo of @scope roots. */
+/* Frees what the state of a cascade holds: its buffers, the ancestor filter, the memo of @scope roots and the memo of custom property names. */
 static void
 cascade_work_release(
 	struct cascade_work *work)
@@ -1032,8 +1059,10 @@ cascade_work_release(
 	/* Frees what was allocated when first used. */
 	free(work->filter);
 	free(work->scope_memo);
+	free(work->custom_memo);
 	work->filter = NULL;
 	work->scope_memo = NULL;
+	work->custom_memo = NULL;
 }
 
 /* Reads the clock the times of a cascade's parts are taken from; 0 when no times are asked for. */
@@ -1146,13 +1175,13 @@ css_engine_create(
 	wb_vector_init(&created->kept_areas, sizeof(const struct css_grid_areas *));
 	wb_vector_init(&created->kept_names, sizeof(const struct css_line_names *));
 	wb_arena_init(&created->arena, 0);
-	created->atom_id = vm_atom_from_ascii(heap, "id");
-	created->atom_class = vm_atom_from_ascii(heap, "class");
-	created->atom_style = vm_atom_from_ascii(heap, "style");
-	created->atom_href = vm_atom_from_ascii(heap, "href");
-	created->atom_part = vm_atom_from_ascii(heap, "part");
-	created->atom_exportparts = vm_atom_from_ascii(heap, "exportparts");
-	created->atom_serif = vm_atom_from_ascii(heap, "serif");
+	created->atom_id = css_atom_from_ascii(heap, "id");
+	created->atom_class = css_atom_from_ascii(heap, "class");
+	created->atom_style = css_atom_from_ascii(heap, "style");
+	created->atom_href = css_atom_from_ascii(heap, "href");
+	created->atom_part = css_atom_from_ascii(heap, "part");
+	created->atom_exportparts = css_atom_from_ascii(heap, "exportparts");
+	created->atom_serif = css_atom_from_ascii(heap, "serif");
 	if (created->atom_id == NULL || created->atom_class == NULL || created->atom_style == NULL || created->atom_href == NULL ||
 	    created->atom_serif == NULL) {
 		free(created);
@@ -1227,6 +1256,10 @@ css_engine_destroy(
 	wb_vector_release(&engine->home->kept_names);
 	free(engine->home->custom_slots);
 	free(engine->home->custom_memo);
+	if (engine->lanes_mutex != NULL) {
+		wb_mutex_destroy(engine->lanes_mutex);
+		free(engine->lanes_mutex);
+	}
 	wb_arena_release(&engine->home->arena);
 	free(engine);
 }
@@ -2366,6 +2399,7 @@ css_engine_retires(
 	struct css_style *style)
 {
 	const struct cascade_cached *cached;
+	int customs_equal;
 	int moves;
 	int equal;
 
@@ -2388,8 +2422,11 @@ css_engine_retires(
 		return 1;
 
 	/* A list of custom properties is made once for its content, so it is the one kept already. */
-	if (style->custom != cached->style->custom && cascade_customs_equal(style->custom, cached->style->custom))
-		style->custom = cached->style->custom;
+	if (style->custom != cached->style->custom) {
+		customs_equal = cascade_customs_equal(style->custom, cached->style->custom);
+		if (customs_equal)
+			style->custom = cached->style->custom;
+	}
 
 	/* The children inherit from the style, so any difference retires what they kept. */
 	equal = memcmp(cached->style, style, sizeof(*style)) == 0;
@@ -2633,6 +2670,139 @@ css_lane_set_times(
 	struct css_cascade_times *times)
 {
 	lane->view.work.times = times;
+}
+
+/*
+ * Shares the engine among lanes on several threads: the lock of its tables of values is made the first time, and the
+ * process's lock of the atoms is counted one more.  Only the thread that uses the engine calls it, while no lane is open.
+ */
+int
+css_engine_concurrent_begin(
+	struct css_engine *engine)
+{
+	struct wb_mutex *mutex;
+	int error;
+
+	/* An engine that is shared already stays as it is. */
+	if (engine->lanes_lock != NULL)
+		return EBUSY;
+
+	/* The lock, made the first time and kept with the engine: the lanes copy a pointer to it, never its bytes. */
+	if (engine->lanes_mutex == NULL) {
+		mutex = malloc(sizeof(*mutex));
+		if (mutex == NULL)
+			return ENOMEM;
+		error = wb_mutex_init(mutex);
+		if (error != 0) {
+			free(mutex);
+			return ENOMEM;
+		}
+		engine->lanes_mutex = mutex;
+	}
+
+	/* The process's lock of the atoms. */
+	error = css_atom_concurrent_begin();
+	if (error != 0)
+		return ENOMEM;
+
+	/* From now on the lanes opened take the lock. */
+	engine->lanes_lock = engine->lanes_mutex;
+
+	/* Succeeded: the engine is shared. */
+	return 0;
+}
+
+/*
+ * Ends the sharing: every lane's cascade is over and every lane is closed.
+ */
+void
+css_engine_concurrent_end(
+	struct css_engine *engine)
+{
+	/* An engine that is not shared has nothing to end. */
+	if (engine->lanes_lock == NULL)
+		return;
+
+	/* The lanes opened from now on take no lock; the lock itself stays for the next sharing. */
+	engine->lanes_lock = NULL;
+	css_atom_concurrent_end();
+}
+
+/*
+ * Makes the entry of the class table an element's class attribute needs, which a lane may only read while the engine is
+ * shared.
+ */
+int
+css_engine_prepare_element(
+	struct css_engine *engine,
+	struct dom_element *element)
+{
+	struct vm_string *const *atoms;
+	const struct dom_attribute *attribute;
+	size_t count;
+	int error;
+
+	/* Only the thread that uses the engine makes entries, and never while the engine is shared. */
+	assert(engine->lanes_lock == NULL);
+
+	/* An element without a class attribute has no entry to make. */
+	attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_class);
+	if (attribute == NULL)
+		return 0;
+
+	/* The table's entry of the attribute's value. */
+	atoms = NULL;
+	count = 0;
+	error = cascade_class_atoms(engine, attribute->value, &atoms, &count);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the entry exists. */
+	return 0;
+}
+
+/* Tells how many styles were dropped since the mark, and moves the mark when asked. */
+uint64_t
+css_engine_drops_since(
+	struct css_engine *engine,
+	int set)
+{
+	uint64_t since;
+
+	/* The difference of the count of the drops and the mark. */
+	since = engine->stat_dropped - engine->drops_mark;
+	if (set != 0)
+		engine->drops_mark = engine->stat_dropped;
+
+	/* The drops since the mark was last set. */
+	return since;
+}
+
+/* Tells how many times the lane's cascades took the engine's lock. */
+uint64_t
+css_lane_locks(
+	const struct css_lane *lane)
+{
+	/* The lane's own count. */
+	return lane->view.work.lock_count;
+}
+
+/* Tells the level of the engine's log of the styles. */
+int
+css_engine_style_log_level(
+	const struct css_engine *engine)
+{
+	/* The level the log was begun with. */
+	return engine->log_level;
+}
+
+/* Tells where the engine's own cascades add their times. */
+struct css_cascade_times *
+css_engine_times(
+	const struct css_engine *engine)
+{
+	/* The place set, or NULL. */
+	return engine->work.times;
 }
 
 /*
@@ -3163,7 +3333,7 @@ css_engine_compute_vt_pseudo(
 				continue;
 			}
 			if (used > 0 && engine->work.vt_class_count < 4) {
-				engine->work.vt_classes[engine->work.vt_class_count] = vm_atom_from_units(engine->heap, word, used);
+				engine->work.vt_classes[engine->work.vt_class_count] = css_atom_from_units(engine->heap, word, used);
 				if (engine->work.vt_classes[engine->work.vt_class_count] != NULL)
 					engine->work.vt_class_count++;
 			}
@@ -3345,7 +3515,7 @@ cascade_compute(
 		pending.length[0].unit = CSS_UNIT_PX;
 		pending.length[0].value = CSS_VT_TRANSLATE_PENDING;
 		pending.length[1] = pending.length[0];
-		if (css_intern_transforms(engine->intern, &pending, 1, &style->transform_ops) == 0) {
+		if (cascade_intern_transforms(engine, &pending, 1, &style->transform_ops) == 0) {
 			style->transform_op_count = 1;
 			style->transform_set = 1;
 		}
@@ -4013,13 +4183,19 @@ cascade_resolve_url(
 	struct vm_string **url)
 {
 	struct vm_string *resolved;
+	int locked;
 	int error;
 
-	/* By the element's own base URL when the engine knows it, else the engine's. */
-	if (engine->element_url_resolve != NULL)
+	/* By the element's own base URL when the engine knows it, else the engine's; the resolver may make atoms and strings in the heap, which lanes on several threads take turns at. */
+	if (engine->element_url_resolve != NULL) {
+		locked = css_atom_enter();
 		error = engine->element_url_resolve(engine->element_url_context, element, *url, &resolved);
-	else
+		css_atom_leave(locked);
+	} else {
+		locked = css_atom_enter();
 		error = engine->url_resolve(engine->url_context, *url, &resolved);
+		css_atom_leave(locked);
+	}
 	if (error == ENOMEM)
 		return error;
 	if (error == 0)
@@ -4816,7 +4992,7 @@ cascade_name_atoms(
 		}
 
 		/* The atom, when a sheet made one. */
-		*id = vm_atom_find_units(engine->heap, engine->work.word.data, engine->work.word.length);
+		*id = css_atom_find_units(engine->heap, engine->work.word.data, engine->work.word.length);
 	}
 
 	/* The type's atom: the name itself, or its lower case form, found without making one (the selectors' names are folded, and an XML document's match their written form after the lookup). */
@@ -4831,7 +5007,7 @@ cascade_name_atoms(
 			if (error != 0)
 				return ENOMEM;
 		}
-		*type = vm_atom_find_units(engine->heap, engine->work.word.data, engine->work.word.length);
+		*type = css_atom_find_units(engine->heap, engine->work.word.data, engine->work.word.length);
 	}
 
 	/* Succeeded: the atoms are found. */
@@ -5892,6 +6068,10 @@ cascade_custom_intern(
 	uint32_t hash;
 	int error;
 
+	/* The table of custom property nodes is shared by the lanes of the engine: the lookup and the insert are one turn. */
+	cascade_lock_enter(engine);
+	error = 0;
+
 	/* A node met before is the one kept. */
 	hash = cascade_custom_hash(draft);
 	if (engine->home->custom_capacity != 0U) {
@@ -5904,7 +6084,7 @@ cascade_custom_intern(
 			    (found->name == draft->name || vm_string_equal(found->name, draft->name)) &&
 			    cascade_tokens_same(found->tokens, draft->tokens, draft->count)) {
 				*kept = found;
-				return 0;
+				goto done;
 			}
 			place = (place + 1U) & (engine->home->custom_capacity - 1U);
 		}
@@ -5914,8 +6094,10 @@ cascade_custom_intern(
 	if ((engine->home->custom_count + 1U) * 2U > engine->home->custom_capacity) {
 		capacity = engine->home->custom_capacity == 0U ? 256U : engine->home->custom_capacity * 2U;
 		slots = calloc(capacity, sizeof(*slots));
-		if (slots == NULL)
-			return ENOMEM;
+		if (slots == NULL) {
+			error = ENOMEM;
+			goto done;
+		}
 		for (index = 0; index < engine->home->custom_capacity; index++) {
 			if (engine->home->custom_slots[index].node == NULL)
 				continue;
@@ -5931,8 +6113,10 @@ cascade_custom_intern(
 
 	/* The new node, in the engine's arena. */
 	node = cascade_arena_take(engine, sizeof(*node));
-	if (node == NULL)
-		return ENOMEM;
+	if (node == NULL) {
+		error = ENOMEM;
+		goto done;
+	}
 	memset(node, 0, sizeof(*node));
 	node->name = draft->name;
 	node->invalid = draft->invalid;
@@ -5940,7 +6124,7 @@ cascade_custom_intern(
 	node->count = draft->count;
 	error = cascade_keep_tokens(engine, draft->tokens, draft->count, &node->tokens);
 	if (error != 0)
-		return error;
+		goto done;
 
 	/* It goes in the first free place of its hash. */
 	place = hash & (engine->home->custom_capacity - 1U);
@@ -5952,7 +6136,12 @@ cascade_custom_intern(
 
 	/* Succeeded: the node. */
 	*kept = node;
-	return 0;
+
+done:
+	cascade_lock_leave(engine);
+
+	/* Whether the node was found or made. */
+	return error;
 }
 
 /*
@@ -6121,6 +6310,7 @@ cascade_custom_cached(
 	const struct css_custom *shared,
 	const struct css_token *name)
 {
+	struct cascade_custom_memo **memo;
 	struct cascade_custom_memo *slot;
 	const struct css_custom *node;
 	const struct vm_string *atom;
@@ -6131,7 +6321,7 @@ cascade_custom_cached(
 		return cascade_custom_find(list, name);
 
 	/* The name's atom. */
-	atom = vm_atom_find_units(engine->heap, name->text, name->length);
+	atom = css_atom_find_units(engine->heap, name->text, name->length);
 	if (atom == NULL)
 		return NULL;
 
@@ -6144,20 +6334,23 @@ cascade_custom_cached(
 		return node;
 	}
 
-	/* The engine's list, through the memo made the first time. */
+	/* The engine's list, through the memo made the first time (a lane keeps its own: the engine's is written at every lookup). */
 	list = shared;
 	if (list == NULL)
 		return NULL;
-	if (engine->home->custom_memo == NULL)
-		engine->home->custom_memo = calloc(CASCADE_CUSTOM_MEMO, sizeof(*engine->home->custom_memo));
+	memo = &engine->home->custom_memo;
+	if (engine->work.ahead != 0)
+		memo = &engine->work.custom_memo;
+	if (*memo == NULL)
+		*memo = calloc(CASCADE_CUSTOM_MEMO, sizeof(**memo));
 
 	/* The node kept for the list and the name. */
 	slot = NULL;
 	node = NULL;
-	if (engine->home->custom_memo != NULL) {
+	if (*memo != NULL) {
 		hash = ((uint64_t)(uintptr_t)list >> 4) * 0x9e3779b97f4a7c15ULL;
 		hash ^= ((uint64_t)(uintptr_t)atom >> 4) * 0xc2b2ae3d27d4eb4fULL;
-		slot = &engine->home->custom_memo[(hash >> 40) & (CASCADE_CUSTOM_MEMO - 1U)];
+		slot = &(*memo)[(hash >> 40) & (CASCADE_CUSTOM_MEMO - 1U)];
 		if (slot->list == list && slot->name == atom)
 			node = slot->node;
 	}
@@ -8420,7 +8613,36 @@ cascade_class_atoms(
 	size_t end;
 	uint16_t unit;
 	uint32_t first;
+	uint32_t flags;
+	uint32_t hashed;
 	int error;
+
+	/*
+	 * While lanes share the engine the table is only read (css_engine_prepare_element made the entries beforehand): a
+	 * string it lacks, or whose hash is not kept yet (a lane must not write it), gives the lane's style up.
+	 */
+	if (engine->lanes_lock != NULL) {
+		flags = classes->flags;
+		hashed = flags & VM_STRING_HASHED;
+		if (engine->home->class_capacity == 0U || hashed == 0U) {
+			cascade_stop(engine, CSS_STOP_READONLY);
+			*atoms = NULL;
+			*count = 0;
+			return 0;
+		}
+		slot = cascade_class_slot(engine, classes);
+		if (slot->flags == 0U) {
+			cascade_stop(engine, CSS_STOP_READONLY);
+			*atoms = NULL;
+			*count = 0;
+			return 0;
+		}
+
+		/* The entry made beforehand gives its run, as the table does for a string met before. */
+		*atoms = engine->home->class_atoms.items == NULL ? NULL : (struct vm_string *const *)engine->home->class_atoms.items + slot->start;
+		*count = slot->count;
+		return 0;
+	}
 
 	/* Grows the table when adding would fill more than half of it. */
 	if ((engine->home->class_count + 1U) * 2U > engine->home->class_capacity) {
@@ -8462,7 +8684,7 @@ cascade_class_atoms(
 		}
 
 		/* The word's atom, when some sheet named it. */
-		atom = vm_atom_find_units(engine->heap, engine->work.word.data, engine->work.word.length);
+		atom = css_atom_find_units(engine->heap, engine->work.word.data, engine->work.word.length);
 		if (atom != NULL) {
 			error = wb_vector_push(&engine->home->class_atoms, &atom);
 			if (error != 0)
@@ -12897,7 +13119,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_BOX_SHADOW:
 		/* The parent's value through the table: a parent that is a layout box's style has its own copy. */
-		error = css_intern_shadows(engine->intern, parent->shadows, parent->shadow_count, &shadows);
+		error = cascade_intern_shadows(engine, parent->shadows, parent->shadow_count, &shadows);
 		if (error == 0) {
 			style->shadows = shadows;
 			style->shadow_count = parent->shadow_count;
@@ -13060,14 +13282,14 @@ cascade_inherit(
 		style->isolation = parent->isolation;
 		break;
 	case CSS_PROP_BACKDROP_FILTER:
-		error = css_intern_filters(engine->intern, parent->backdrop_filters, parent->backdrop_filter_count, &filters);
+		error = cascade_intern_filters(engine, parent->backdrop_filters, parent->backdrop_filter_count, &filters);
 		if (error == 0) {
 			style->backdrop_filters = filters;
 			style->backdrop_filter_count = parent->backdrop_filter_count;
 		}
 		break;
 	case CSS_PROP_FILTER:
-		error = css_intern_filters(engine->intern, parent->filters, parent->filter_count, &filters);
+		error = cascade_intern_filters(engine, parent->filters, parent->filter_count, &filters);
 		if (error == 0) {
 			style->filters = filters;
 			style->filter_count = parent->filter_count;
@@ -13222,7 +13444,7 @@ cascade_inherit(
 		style->container_type = parent->container_type;
 		break;
 	case CSS_PROP_TRANSFORM_LIST:
-		error = css_intern_transforms(engine->intern, parent->transform_ops, parent->transform_op_count, &transforms);
+		error = cascade_intern_transforms(engine, parent->transform_ops, parent->transform_op_count, &transforms);
 		if (error == 0) {
 			style->transform_ops = transforms;
 			style->transform_op_count = parent->transform_op_count;
@@ -13308,7 +13530,7 @@ cascade_inherit(
 		 * The parent's tracks as the engine's shared value (a parent that is a layout box points at its own copy,
 		 * which a kept style must not).
 		 */
-		error = css_intern_tracks(engine->intern, parent->columns, parent->column_count, &items);
+		error = cascade_intern_tracks(engine, parent->columns, parent->column_count, &items);
 		if (error == 0) {
 			style->columns = items;
 			style->column_count = parent->column_count;
@@ -13321,7 +13543,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_GRID_TEMPLATE_ROWS:
 		/* The parent's tracks as the engine's shared value. */
-		error = css_intern_tracks(engine->intern, parent->rows, parent->row_count, &items);
+		error = cascade_intern_tracks(engine, parent->rows, parent->row_count, &items);
 		if (error == 0) {
 			style->rows = items;
 			style->row_count = parent->row_count;
@@ -13340,7 +13562,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_GRID_AUTO_COLUMNS:
 		/* The parent's implicit tracks as the engine's shared value. */
-		error = css_intern_tracks(engine->intern, parent->auto_columns, parent->auto_column_count, &items);
+		error = cascade_intern_tracks(engine, parent->auto_columns, parent->auto_column_count, &items);
 		if (error == 0) {
 			style->auto_columns = items;
 			style->auto_column_count = parent->auto_column_count;
@@ -13348,7 +13570,7 @@ cascade_inherit(
 		break;
 	case CSS_PROP_GRID_AUTO_ROWS:
 		/* The parent's implicit tracks as the engine's shared value. */
-		error = css_intern_tracks(engine->intern, parent->auto_rows, parent->auto_row_count, &items);
+		error = cascade_intern_tracks(engine, parent->auto_rows, parent->auto_row_count, &items);
 		if (error == 0) {
 			style->auto_rows = items;
 			style->auto_row_count = parent->auto_row_count;
@@ -13593,7 +13815,7 @@ cascade_tracks(
 	}
 
 	/* The tracks as the engine's shared value; with no memory for it the style keeps what it had. */
-	error = css_intern_tracks(engine->intern, built, (int)index, &items);
+	error = cascade_intern_tracks(engine, built, (int)index, &items);
 	if (error != 0) {
 		*tracks = old_tracks;
 		*count = old_count;
@@ -13615,6 +13837,7 @@ cascade_line_names(
 	const struct css_value *value)
 {
 	const struct css_line_names *const *kept;
+	const struct css_line_names *result;
 	struct css_line_names *copy;
 	size_t lines;
 	size_t index;
@@ -13626,25 +13849,37 @@ cascade_line_names(
 	if (!value->tracks->named)
 		return NULL;
 
+	/* The list of kept names is shared by the lanes of the engine: the lookup and the insert are one turn. */
+	cascade_lock_enter(engine);
+	result = NULL;
+
 	/* A copy kept before with the same names. */
 	lines = CSS_TRACKS + 1U;
 	for (index = 0; index < engine->home->kept_names.count; index++) {
 		kept = wb_vector_at(&engine->home->kept_names, index);
-		if (memcmp(*kept, value->tracks->names, lines * sizeof(**kept)) == 0)
-			return *kept;
+		if (memcmp(*kept, value->tracks->names, lines * sizeof(**kept)) == 0) {
+			result = *kept;
+			goto done;
+		}
 	}
 
 	/* A new copy. */
 	copy = cascade_arena_take(engine, lines * sizeof(*copy));
 	if (copy == NULL)
-		return NULL;
+		goto done;
 	memcpy(copy, value->tracks->names, lines * sizeof(*copy));
 	error = wb_vector_push(&engine->home->kept_names, &copy);
 	if (error != 0)
-		return NULL;
+		goto done;
 
 	/* Succeeded: the names live as long as the engine. */
-	return copy;
+	result = copy;
+
+done:
+	cascade_lock_leave(engine);
+
+	/* The names (NULL when it names none, or for no memory). */
+	return result;
 }
 
 /* Whether a @position-try rule can set a property. */
@@ -14119,7 +14354,7 @@ cascade_animation_frame(
 	if (composite != 0 && channel < 0)
 		out->opacity += style->opacity;
 	else if (composite != 0)
-		(void)css_motion_style_compose(channel, composite == 2, style, engine->intern, out);
+		(void)cascade_motion_style_compose(engine, channel, composite == 2, style, out);
 	return has;
 }
 
@@ -14288,7 +14523,7 @@ cascade_animation_motion(
 		share = cascade_animation_ease(animation, from_frame, share);
 
 		/* With no memory for the shared value the style keeps its own. */
-		(void)css_motion_style_mix(channel, from, to, share, engine->intern, style);
+		(void)cascade_motion_style_mix(engine, channel, from, to, share, style);
 	}
 	return 1;
 }
@@ -14999,7 +15234,7 @@ cascade_animation_one(
 		cascade_filter_mix(from, from_count, to, to_count, share, mixed, &count);
 
 		/* The mixed functions as the engine's shared value; with no memory for it the style keeps its own. */
-		error = css_intern_filters(engine->intern, mixed, count, &filter_items);
+		error = cascade_intern_filters(engine, mixed, count, &filter_items);
 		if (error != 0)
 			continue;
 		if (pass == 0) {
@@ -15067,7 +15302,7 @@ cascade_animation_one(
 				memcpy(blended, to_copy, sizeof(blended));
 				blended_count = to_tracks_count;
 			}
-			error = css_intern_tracks(engine->intern, blended, blended_count, &items);
+			error = cascade_intern_tracks(engine, blended, blended_count, &items);
 			if (error != 0)
 				continue;
 			if (pass == 0) {
@@ -15099,7 +15334,7 @@ cascade_animation_one(
 		}
 
 		/* The blended tracks as the engine's shared value; with no memory for it the style keeps its own. */
-		error = css_intern_tracks(engine->intern, blended, blended_count, &items);
+		error = cascade_intern_tracks(engine, blended, blended_count, &items);
 		if (error != 0)
 			continue;
 		if (pass == 0) {
@@ -15264,7 +15499,7 @@ cascade_effects_color(
 			if (fixed[index].kind == CSS_FILTER_DROP_SHADOW && fixed[index].color == CSS_CURRENT_COLOR)
 				fixed[index].color = style->color;
 		}
-		error = css_intern_filters(engine->intern, fixed, count, &filters);
+		error = cascade_intern_filters(engine, fixed, count, &filters);
 		if (error != 0)
 			continue;
 		if (pass == 0)
@@ -15290,7 +15525,7 @@ cascade_effects_color(
 		if (fixed_shadows[index].color == CSS_CURRENT_COLOR)
 			fixed_shadows[index].color = style->color;
 	}
-	error = css_intern_shadows(engine->intern, fixed_shadows, count, &shadows);
+	error = cascade_intern_shadows(engine, fixed_shadows, count, &shadows);
 	if (error == 0)
 		style->shadows = shadows;
 }
@@ -16516,11 +16751,184 @@ cascade_arena_take(
 {
 	void *piece;
 
+	/* The arena is shared by the lanes of an engine that lanes on several threads share: they take turns. */
+	cascade_lock_enter(engine);
+
 	/* The bytes, counted only when they were given. */
 	piece = wb_arena_alloc(&engine->home->arena, size);
 	if (piece != NULL)
 		engine->home->stat_arena += size;
+
+	cascade_lock_leave(engine);
+
+	/* The bytes (NULL for no memory). */
 	return piece;
+}
+
+/*
+ * Takes the engine's lock of its tables of values while lanes on several threads share it (css_engine_concurrent_begin),
+ * once for the nested calls of the same lane (the functions that take the lock call each other).  Without sharing it does
+ * nothing.  The engine's lock and the process's lock of the atoms (css_atom_enter) are never held together: nothing
+ * that holds one asks for the other.
+ */
+static void
+cascade_lock_enter(
+	struct css_engine *engine)
+{
+	/* Nothing is shared: no lock. */
+	if (engine->lanes_lock == NULL)
+		return;
+
+	/* The outermost take of this lane locks, and is counted. */
+	if (engine->work.lock_depth == 0U) {
+		wb_mutex_lock(engine->lanes_lock);
+		engine->work.lock_count++;
+	}
+	engine->work.lock_depth++;
+}
+
+/* Gives back what cascade_lock_enter took: the lock itself when the outermost take ends. */
+static void
+cascade_lock_leave(
+	struct css_engine *engine)
+{
+	/* Nothing is shared: nothing was taken. */
+	if (engine->lanes_lock == NULL)
+		return;
+
+	/* The outermost take unlocks. */
+	engine->work.lock_depth--;
+	if (engine->work.lock_depth == 0U)
+		wb_mutex_unlock(engine->lanes_lock);
+}
+
+/* Finds or adds the value of count tracks in the shared table of values, under the engine's lock. */
+static int
+cascade_intern_tracks(
+	struct css_engine *engine,
+	const struct css_track *tracks,
+	int count,
+	const struct css_track **items)
+{
+	int error;
+
+	/* The table is shared by the lanes of the engine. */
+	cascade_lock_enter(engine);
+
+	error = css_intern_tracks(engine->intern, tracks, count, items);
+
+	cascade_lock_leave(engine);
+
+	/* What the table reported. */
+	return error;
+}
+
+/* Finds or adds the value of count filters in the shared table of values, under the engine's lock. */
+static int
+cascade_intern_filters(
+	struct css_engine *engine,
+	const struct css_filter *filters,
+	int count,
+	const struct css_filter **items)
+{
+	int error;
+
+	/* The table is shared by the lanes of the engine. */
+	cascade_lock_enter(engine);
+
+	error = css_intern_filters(engine->intern, filters, count, items);
+
+	cascade_lock_leave(engine);
+
+	/* What the table reported. */
+	return error;
+}
+
+/* Finds or adds the value of count transform functions in the shared table of values, under the engine's lock. */
+static int
+cascade_intern_transforms(
+	struct css_engine *engine,
+	const struct css_transform_op *ops,
+	int count,
+	const struct css_transform_op **items)
+{
+	int error;
+
+	/* The table is shared by the lanes of the engine. */
+	cascade_lock_enter(engine);
+
+	error = css_intern_transforms(engine->intern, ops, count, items);
+
+	cascade_lock_leave(engine);
+
+	/* What the table reported. */
+	return error;
+}
+
+/* Finds or adds the value of count box shadows in the shared table of values, under the engine's lock. */
+static int
+cascade_intern_shadows(
+	struct css_engine *engine,
+	const struct css_shadow *shadows,
+	int count,
+	const struct css_shadow **items)
+{
+	int error;
+
+	/* The table is shared by the lanes of the engine. */
+	cascade_lock_enter(engine);
+
+	error = css_intern_shadows(engine->intern, shadows, count, items);
+
+	cascade_lock_leave(engine);
+
+	/* What the table reported. */
+	return error;
+}
+
+/* Mixes a channel's value in two styles, whose shared values come from the engine's table, under the engine's lock. */
+static int
+cascade_motion_style_mix(
+	struct css_engine *engine,
+	int channel,
+	const struct css_style *a,
+	const struct css_style *b,
+	float t,
+	struct css_style *out)
+{
+	int error;
+
+	/* The mix may add to the shared table of values. */
+	cascade_lock_enter(engine);
+
+	error = css_motion_style_mix(channel, a, b, t, engine->intern, out);
+
+	cascade_lock_leave(engine);
+
+	/* What the mix reported. */
+	return error;
+}
+
+/* Composes a channel's value over the one under it, under the engine's lock for the same reason. */
+static int
+cascade_motion_style_compose(
+	struct css_engine *engine,
+	int channel,
+	int accumulate,
+	const struct css_style *under,
+	struct css_style *value)
+{
+	int error;
+
+	/* The composition may add to the shared table of values. */
+	cascade_lock_enter(engine);
+
+	error = css_motion_style_compose(channel, accumulate, under, engine->intern, value);
+
+	cascade_lock_leave(engine);
+
+	/* What the composition reported. */
+	return error;
 }
 
 /* Copies a value into the engine's arena, once for each different value. */
@@ -16531,27 +16939,36 @@ cascade_keep(
 	size_t size)
 {
 	struct cascade_kept *slot;
+	const void *kept;
 	uint64_t hash;
 	void *copy;
+	int error;
+
+	/* The table of kept values is shared by the lanes of the engine: the lookup and the insert are one turn. */
+	cascade_lock_enter(engine);
+	kept = NULL;
 
 	/* A copy kept before with the same bytes. */
 	hash = cascade_kept_hash(data, size);
 	if (engine->home->kept_capacity != 0) {
 		slot = cascade_kept_slot(engine->home->kept_table, engine->home->kept_capacity, hash, data, size);
-		if (slot->data != NULL)
-			return slot->data;
+		if (slot->data != NULL) {
+			kept = slot->data;
+			goto done;
+		}
 	}
 
 	/* A new copy. */
 	copy = cascade_arena_take(engine, size);
 	if (copy == NULL)
-		return NULL;
+		goto done;
 	memcpy(copy, data, size);
 
 	/* A place for it: the table is at most half full. */
 	if ((engine->home->kept_count + 1U) * 2U > engine->home->kept_capacity) {
-		if (cascade_kept_grow(engine) != 0)
-			return NULL;
+		error = cascade_kept_grow(engine);
+		if (error != 0)
+			goto done;
 	}
 	slot = cascade_kept_slot(engine->home->kept_table, engine->home->kept_capacity, hash, copy, size);
 	slot->data = copy;
@@ -16560,7 +16977,13 @@ cascade_keep(
 	engine->home->kept_count++;
 
 	/* Succeeded: the copy lives as long as the engine. */
-	return copy;
+	kept = copy;
+
+done:
+	cascade_lock_leave(engine);
+
+	/* The copy (NULL for no memory). */
+	return kept;
 }
 
 /* Keeps a sum with anchor functions with its ems and rems in pixels, its fallbacks with anchor functions of their own too (NULL when memory runs out). */
@@ -16718,28 +17141,41 @@ cascade_keep_areas(
 	const struct css_grid_areas *areas)
 {
 	const struct css_grid_areas *const *kept;
+	const struct css_grid_areas *result;
 	struct css_grid_areas *copy;
 	size_t index;
 	int error;
 
+	/* The list of kept areas is shared by the lanes of the engine: the lookup and the insert are one turn. */
+	cascade_lock_enter(engine);
+	result = NULL;
+
 	/* A copy kept before with the same cells. */
 	for (index = 0; index < engine->home->kept_areas.count; index++) {
 		kept = wb_vector_at(&engine->home->kept_areas, index);
-		if (memcmp(*kept, areas, sizeof(*areas)) == 0)
-			return *kept;
+		if (memcmp(*kept, areas, sizeof(*areas)) == 0) {
+			result = *kept;
+			goto done;
+		}
 	}
 
 	/* A new copy. */
 	copy = cascade_arena_take(engine, sizeof(*copy));
 	if (copy == NULL)
-		return NULL;
+		goto done;
 	memcpy(copy, areas, sizeof(*copy));
 	error = wb_vector_push(&engine->home->kept_areas, &copy);
 	if (error != 0)
-		return NULL;
+		goto done;
 
 	/* Succeeded: the areas live as long as the engine. */
-	return copy;
+	result = copy;
+
+done:
+	cascade_lock_leave(engine);
+
+	/* The areas (NULL for no memory). */
+	return result;
 }
 
 /*
@@ -16789,7 +17225,7 @@ cascade_shadows(
 	}
 
 	/* With no memory for the shared value the style keeps what it had. */
-	error = css_intern_shadows(engine->intern, built, count, &items);
+	error = cascade_intern_shadows(engine, built, count, &items);
 	if (error != 0)
 		return;
 	style->shadows = items;
@@ -16844,7 +17280,7 @@ cascade_filters(
 	}
 
 	/* With no memory for the shared value the style keeps what it had. */
-	error = css_intern_filters(engine->intern, built, made, &items);
+	error = cascade_intern_filters(engine, built, made, &items);
 	if (error != 0)
 		return;
 	*filters = items;
@@ -17068,7 +17504,7 @@ cascade_transforms(
 	}
 
 	/* With no memory for the shared value the style keeps what it had. */
-	error = css_intern_transforms(engine->intern, built, made, &items);
+	error = cascade_intern_transforms(engine, built, made, &items);
 	if (error != 0)
 		return;
 	style->transform_ops = items;
@@ -17592,7 +18028,7 @@ cascade_word_atom(
 		return 1;
 	for (index = 0; index < length; index++)
 		units[index] = vm_string_at(string, start + index);
-	*atom = vm_atom_find_units(engine->heap, units, length);
+	*atom = css_atom_find_units(engine->heap, units, length);
 	return 0;
 }
 
@@ -17999,7 +18435,7 @@ cascade_folded_atom(
 			unit = (uint16_t)(unit + 0x20U);
 		units[index] = unit;
 	}
-	*atom = vm_atom_find_units(engine->heap, units, string->length);
+	*atom = css_atom_find_units(engine->heap, units, string->length);
 	return 0;
 }
 

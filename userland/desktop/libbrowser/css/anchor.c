@@ -156,7 +156,7 @@ css_anchor_names_parse(
 		if (expect_name) {
 			if (!anchor_is_dashed(&tokens[index]) || made->count == CSS_ANCHOR_NAMES)
 				return EINVAL;
-			made->names[made->count] = vm_atom_from_units(parse->heap, tokens[index].text, tokens[index].length);
+			made->names[made->count] = css_atom_from_units(parse->heap, tokens[index].text, tokens[index].length);
 			if (made->names[made->count] == NULL)
 				return ENOMEM;
 			made->count++;
@@ -486,7 +486,7 @@ anchor_function(
 		if (anchor_is_dashed(token)) {
 			if (query->name != NULL)
 				return EINVAL;
-			query->name = vm_atom_from_units(reader->parse->heap, token->text, token->length);
+			query->name = css_atom_from_units(reader->parse->heap, token->text, token->length);
 			if (query->name == NULL)
 				return ENOMEM;
 			reader->at++;
@@ -1268,7 +1268,7 @@ anchor_try_entry(
 		if (anchor_is_dashed(&tokens[index]) && entry->name == NULL) {
 			if (entry->tactic_count > 0)
 				name_after = 1;
-			entry->name = vm_atom_from_units(parse->heap, tokens[index].text, tokens[index].length);
+			entry->name = css_atom_from_units(parse->heap, tokens[index].text, tokens[index].length);
 			if (entry->name == NULL)
 				return ENOMEM;
 			continue;

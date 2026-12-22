@@ -1145,4 +1145,21 @@ int css_gradient_parse(struct css_parse *parse, const struct css_token *tokens, 
 int css_parse_value_as(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);
 int css_parse_font(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);
 
+/*
+ * The atoms of the heap as the CSS module makes and finds them.  While an engine is shared (css_engine_concurrent_begin)
+ * the heap is used by several threads at once, so each call takes the process's lock of the atoms then; otherwise it
+ * calls the heap directly.  Every call of the module that makes or finds an atom goes through these (atom.c).
+ */
+struct vm_string *css_atom_from_units(struct vm_heap *heap, const uint16_t *units, size_t length);
+struct vm_string *css_atom_find_units(struct vm_heap *heap, const uint16_t *units, size_t length);
+struct vm_string *css_atom_from_ascii(struct vm_heap *heap, const char *ascii);
+
+/* Counts one more shared engine (makes the lock the first time: 0 or ENOMEM), and one fewer. */
+int css_atom_concurrent_begin(void);
+void css_atom_concurrent_end(void);
+
+/* Takes the lock of the atoms when an engine is shared, around a call that may make atoms or strings in the heap (a URL resolver); returns what css_atom_leave is given. */
+int css_atom_enter(void);
+void css_atom_leave(int locked);
+
 #endif
