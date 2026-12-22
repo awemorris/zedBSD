@@ -1336,8 +1336,12 @@ font_find(
 {
 	unsigned index;
 
-	/* A default ignorable code point is drawn as nothing: the font's own space. */
+	/* A glyph by its number (a ligature's) is the font's own face's. */
 	*face_index = font->face;
+	if (code_point >= TEXT_GLYPH_NUMBERED)
+		return code_point - TEXT_GLYPH_NUMBERED;
+
+	/* A default ignorable code point is drawn as nothing: the font's own space. */
 	if (font_ignorable_is(code_point))
 		return truetype_glyph_index(system->faces[*face_index].face, 0x20U);
 
