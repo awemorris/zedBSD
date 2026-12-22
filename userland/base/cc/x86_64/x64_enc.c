@@ -440,9 +440,17 @@ static const struct x64_form x64_forms[] = {
 	{ "stosl", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xAB, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
 	{ "stosq", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 1, { 0xAB, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
 	{ "lodsb", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xAC, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "lodsw", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0xAD, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "lodsl", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xAD, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
 	{ "lodsq", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 1, { 0xAD, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
 	{ "cmpsb", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xA6, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "cmpsw", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0xA7, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "cmpsl", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xA7, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "cmpsq", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 1, { 0xA7, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
 	{ "scasb", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xAE, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "scasw", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0xAF, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "scasl", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xAF, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "scasq", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 1, { 0xAF, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 LDMXCSR and STMXCSR instruction pages, Opcode tables (0F AE /2, 0F AE /3; the operand is a 32-bit memory location). */
 	{ "ldmxcsr", 1, { X64F_M32, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0xAE, 0x00 }, 2, -1, 0, -1 },
