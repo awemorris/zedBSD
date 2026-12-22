@@ -67,6 +67,7 @@ struct fe_value;
 #define FE_EXT_BINARY_CONSTANT		14U	/* 0b and 0B integer constants: standard from C23 */
 #define FE_EXT_TYPEOF			15U	/* __typeof__ and __typeof_unqual__: standard (as typeof) from C23 */
 #define FE_EXT_STATIC_ASSERT_MESSAGE	16U	/* a static assertion without a message: standard from C23 */
+#define FE_EXT_IMAGINARY_CONSTANT	17U	/* a floating constant with the suffix i or j (GNU): never standard */
 
 /*
  * The deepest nesting the front end reads and checks by recursion: the
@@ -294,6 +295,7 @@ struct fe_token {
 	int wide;			/* FE_T_CHAR_CONST, FE_T_STRING: L prefix */
 	enum fe_char_kind char_kind;	/* FE_T_CHAR_CONST, FE_T_STRING: prefix (u, U, u8 are C11) */
 	int hex_float;			/* FE_T_FLOAT_CONST written in hexadecimal (C99) */
+	int imaginary;			/* FE_T_FLOAT_CONST with the suffix i, I, j or J (GNU): the value is the imaginary part */
 	struct zc_fp float_value;	/* FE_T_FLOAT_CONST, rounded to its type's format */
 	enum fe_float_const_type float_type;
 	const unsigned char *bytes;	/* FE_T_STRING: element values in target order, with the terminating zero; arena */

@@ -1948,6 +1948,29 @@ In every revision.
 .B "a static assertion without a message"
 Before C23.
 .TP
+.B "imaginary constants"
+A floating constant with the suffix
+.BR i ,
+.BR I ,
+.B j
+or
+.B J
+(alone, or before or after the letter
+.BR f ,
+.BR F ,
+.B l
+or
+.BR L )
+is the complex number whose real part is +0 and whose imaginary part is the
+constant, of the complex type of its real type:
+.B 2.0fi
+is the
+.B float _Complex
+value 0 + 2i.
+In every revision.
+An integer constant with the suffix is an error, because there are no complex
+integer types.
+.TP
 .B typeof
 The keyword is read from C23 on; the spelling
 .B __typeof__
