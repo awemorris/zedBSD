@@ -295,6 +295,8 @@ struct cascade_work {
 	const struct dom_element *scope_bypass;
 	/* The shadow tree the declaration being applied came from (NULL: the document's). */
 	const struct dom_node *apply_tree;
+	/* While the animations are applied: the properties an !important declaration sets, by cascade_animation_key (NULL: none). */
+	const unsigned char *animation_held;
 	/*
 	 * Which elements are roots of which @scope (allocated when first used;
 	 * NULL before), and the generation that makes its entries current:
@@ -805,6 +807,8 @@ static void cascade_animation_flush(struct css_engine *engine, struct css_style 
 static void cascade_try_styles(struct css_engine *engine, struct css_style *style, const struct css_style *parent);
 static void cascade_animation(struct css_engine *engine, struct dom_element *element, struct css_style *style, const struct css_style *parent, int pseudo);
 static int cascade_animation_group(int property);
+static int cascade_animation_key(int property);
+static int cascade_animation_held(const struct css_engine *engine, int property);
 
 /*
  * Whether a script reads a style without the animation filters and tracks
@@ -3106,6 +3110,9 @@ cascade_compute(
 	struct cascade_match *matches;
 	struct wb_vector list;
 	struct wb_arena scratch;
+	unsigned char held[(CSS_PROP_COUNT + 7) / 8];
+	int any_held;
+	int key;
 	const struct css_declaration *font_size;
 	const struct css_declaration *font_family;
 	struct vm_string *language;
@@ -3328,6 +3335,17 @@ cascade_compute(
 			cascade_apply(engine, style, parent, matches[index].declaration);
 	}
 
+	/* An animation does not move a property an !important declaration sets (those come after the animations in the cascade). */
+	memset(held, 0, sizeof(held));
+	any_held = 0;
+	for (index = 0; index < list.count; index++) {
+		key = cascade_animation_key(matches[index].declaration->property);
+		if (!matches[index].declaration->important || key < 0)
+			continue;
+		held[key / 8] |= (unsigned char)(1U << (key % 8));
+		any_held = 1;
+	}
+
 	/* Then every other declaration in order, the later winning. */
 	for (index = 0; index < list.count; index++) {
 		if (matches[index].declaration->property == CSS_PROP_FONT_SIZE)
@@ -3390,7 +3408,9 @@ cascade_compute(
 	cascade_try_styles(engine, style, parent);
 
 	/* The opacity and filters an @keyframes animation gives. */
+	engine->work.animation_held = any_held ? held : NULL;
 	cascade_animation(engine, element, style, parent, pseudo);
+	engine->work.animation_held = NULL;
 
 	/* currentcolor becomes the color, the one the animations left: in the border colors, the background color and the outline's color. */
 	for (side = 0; side < 4; side++) {
@@ -12882,7 +12902,7 @@ cascade_animation_opacity(
 	for (index = 0; index < rule->frame_count; index++) {
 		frame = &rule->frames[index];
 		for (declaration = 0; declaration < frame->declaration_count; declaration++) {
-			if (frame->declarations[declaration].property != CSS_PROP_OPACITY)
+			if (frame->declarations[declaration].property != CSS_PROP_OPACITY || cascade_animation_held(engine, CSS_PROP_OPACITY))
 				continue;
 			*scratch = *style;
 			cascade_apply(engine, scratch, parent, &frame->declarations[declaration]);
@@ -12930,6 +12950,41 @@ cascade_animation_channel_of(
 	}
 }
 
+/* The property that stands for a property's whole channel or group in the animations (the first of it); -1 for none. */
+static int
+cascade_animation_key(
+	int property)
+{
+	if (property < 0 || property >= CSS_PROP_COUNT)
+		return -1;
+	if (property >= CSS_PROP_ROTATE_X && property <= CSS_PROP_ROTATE_ANGLE)
+		return CSS_PROP_ROTATE_X;
+	switch (cascade_animation_channel_of(property)) {
+	case CSS_MOTION_TRANSFORM:
+		return CSS_PROP_TRANSFORM_SET;
+	case CSS_MOTION_TRANSLATE:
+		return CSS_PROP_TRANSLATE_X;
+	case CSS_MOTION_SCALE:
+		return CSS_PROP_SCALE_X;
+	default:
+		return property;
+	}
+}
+
+/* Whether an !important declaration of the element being styled sets a keyframe's property (or its channel or group): the animation leaves it. */
+static int
+cascade_animation_held(
+	const struct css_engine *engine,
+	int property)
+{
+	int key;
+
+	key = cascade_animation_key(property);
+	if (engine->work.animation_held == NULL || key < 0)
+		return 0;
+	return (engine->work.animation_held[key / 8] & (1U << (key % 8))) != 0;
+}
+
 /*
  * Computes the style a keyframe gives for a channel (channel -1 is opacity): the style's own with the frame's declarations of the
  * channel applied.  Returns 0, writing nothing, for a frame that sets none of it.
@@ -12953,6 +13008,8 @@ cascade_animation_frame(
 	for (declaration = 0; declaration < frame->declaration_count; declaration++) {
 		property = frame->declarations[declaration].property;
 		if (channel < 0 ? property != CSS_PROP_OPACITY : cascade_animation_channel_of(property) != channel)
+			continue;
+		if (cascade_animation_held(engine, property))
 			continue;
 		if (!has)
 			*out = *style;
@@ -13668,7 +13725,7 @@ cascade_animation_others(
 	for (index = 0; index < rule->frame_count; index++) {
 		for (declaration = 0; declaration < rule->frames[index].declaration_count; declaration++) {
 			group = cascade_animation_group(rule->frames[index].declarations[declaration].property);
-			if (group < 0 || (seen[group / 8] & (1U << (group % 8))) != 0)
+			if (group < 0 || (seen[group / 8] & (1U << (group % 8))) != 0 || cascade_animation_held(engine, group))
 				continue;
 			seen[group / 8] |= (unsigned char)(1U << (group % 8));
 
@@ -13807,7 +13864,7 @@ cascade_animation_one(
 		for (index = 0; index < rule->frame_count; index++) {
 			frame = &rule->frames[index];
 			for (declaration = 0; declaration < frame->declaration_count; declaration++) {
-				if (frame->declarations[declaration].property != property)
+				if (frame->declarations[declaration].property != property || cascade_animation_held(engine, property))
 					continue;
 				*scratch = *style;
 				cascade_apply(engine, scratch, parent, &frame->declarations[declaration]);
@@ -13867,7 +13924,7 @@ cascade_animation_one(
 		for (index = 0; index < rule->frame_count; index++) {
 			frame = &rule->frames[index];
 			for (declaration = 0; declaration < frame->declaration_count; declaration++) {
-				if (frame->declarations[declaration].property != property)
+				if (frame->declarations[declaration].property != property || cascade_animation_held(engine, property))
 					continue;
 				*scratch = *style;
 				cascade_apply(engine, scratch, parent, &frame->declarations[declaration]);
