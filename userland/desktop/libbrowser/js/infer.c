@@ -30,14 +30,18 @@
  *
  * A function's body starts with an empty stack, or one with the function's
  * own name when it starts with a capital letter (a constructor's methods).
- * A class's static blocks are walked as the body of its static function;
- * its fields are not.  The names are kept in the function nodes: raw, which
- * a function's node does not use otherwise (its raw_length holds the lazy
- * state, js_function_context), points at the name's length in two units
- * and then its units.
+ * A class's static blocks are walked where the class is, with the names on
+ * the stack there (V8 reads a class's body with them: x.A = class {
+ * static { x.B = function () {} } } names the function x.A.x.B), and as
+ * the body of its static function only when that walk did not reach them;
+ * its fields are not walked.  The names are kept in the function nodes:
+ * raw, which a function's node does not use otherwise (its raw_length holds
+ * the lazy state, js_function_context), points at the name's length in two
+ * units and then its units.
  */
 
 #include "js/compile.h"
+#include "js/regexp.h"
 #include "js/unicode-props.h"
 
 #include <string.h>
@@ -100,6 +104,7 @@ static void infer_object(struct infer *infer, struct js_node *node);
 static void infer_class(struct infer *infer, struct js_node *node, int expression);
 static void infer_variables(struct infer *infer, struct js_node *node);
 static void infer_static_blocks(struct infer *infer, const struct js_node *class_node);
+static void infer_class_blocks(struct infer *infer, struct js_node *node);
 static int infer_is_capital(uint16_t unit);
 
 /*
@@ -138,8 +143,8 @@ js_infer_names(
 	}
 
 	if ((node->flags & JS_FLAG_STATIC_INIT) != 0U) {
-		/* A class's static function: its static blocks (its fields are not walked). */
-		if (class_node != NULL)
+		/* A class's static function: its static blocks, unless the walk around the class named them (its fields are not walked). */
+		if (class_node != NULL && (class_node->flags & JS_FLAG_STATICS_NAMED) == 0U)
 			infer_static_blocks(&infer, class_node);
 	} else if (node->kind == JS_NODE_PROGRAM) {
 		/* The program's statements. */
@@ -586,9 +591,49 @@ infer_class(
 		if ((member->kind == JS_NODE_METHOD || member->kind == JS_NODE_FIELD) && (member->flags & JS_FLAG_COMPUTED) != 0U)
 			infer_expression(infer, member->first);
 	}
+	infer_class_blocks(infer, node);
 	if (expression && node->text == NULL && node->third != NULL &&
 	    (node->third->kind == JS_NODE_FUNCTION || node->third->kind == JS_NODE_FUNCTION_DECLARATION))
 		infer_wait(infer, node->third);
+}
+
+/*
+ * Walks a class's static blocks with the names on the stack where the class
+ * is, and marks the class so that its static function does not walk them
+ * again.  What waits for a name outside the class waits on; the blocks'
+ * statements neither name it nor take it off.
+ */
+static void
+infer_class_blocks(
+	struct infer *infer,
+	struct js_node *node)
+{
+	const struct js_node *member;
+	struct wb_vector waiting;
+	size_t top;
+	int blocks;
+
+	/* Only a class with a static block, whose static function the scopes made. */
+	blocks = 0;
+	for (member = node->second; member != NULL; member = member->next) {
+		if (member->kind == JS_NODE_STATIC_BLOCK)
+			blocks = 1;
+	}
+	if (!blocks || node->fourth == NULL || infer->failed)
+		return;
+
+	/* The blocks, with a list of their own of the functions waiting. */
+	waiting = infer->waiting;
+	wb_vector_init(&infer->waiting, sizeof(struct js_node *));
+	top = infer->names.count;
+	infer_static_blocks(infer, node);
+	infer->names.count = top;
+	wb_vector_release(&infer->waiting);
+	infer->waiting = waiting;
+
+	/* Named: the static function leaves them as they are. */
+	if (!infer->failed)
+		node->flags |= JS_FLAG_STATICS_NAMED;
 }
 
 /* Walks an expression without taking back what it pushes (an operand, a callee, a member's object). */
@@ -837,7 +882,7 @@ infer_statements(
 		infer_statement(infer, list);
 }
 
-/* Walks a class's static blocks, in order (each statement from an empty stack). */
+/* Walks a class's static blocks, in order (each statement from the stack as it is). */
 static void
 infer_static_blocks(
 	struct infer *infer,
@@ -858,11 +903,7 @@ infer_is_capital(
 	uint16_t unit)
 {
 	const struct js_property *property;
-	const struct js_property_range *range;
-	size_t low;
-	size_t high;
-	size_t middle;
-	int order;
+	int capital;
 
 	/* ASCII, without the table. */
 	if (unit < 0x80U) {
@@ -871,43 +912,10 @@ infer_is_capital(
 		return 0;
 	}
 
-	/* The property of the uppercase letters: the table is sorted by kind, then name. */
-	property = NULL;
-	low = 0;
-	high = js_property_count;
-	while (low < high && property == NULL) {
-		middle = low + (high - low) / 2U;
-		if (js_properties[middle].kind < JS_PROPERTY_GENERAL_CATEGORY) {
-			low = middle + 1U;
-			continue;
-		}
-		if (js_properties[middle].kind > JS_PROPERTY_GENERAL_CATEGORY) {
-			high = middle;
-			continue;
-		}
-		order = strcmp(infer_uppercase, &js_property_names[js_properties[middle].name]);
-		if (order < 0)
-			high = middle;
-		else if (order > 0)
-			low = middle + 1U;
-		else
-			property = &js_properties[middle];
-	}
+	/* The property of the uppercase letters. */
+	property = js_unicode_property(JS_PROPERTY_GENERAL_CATEGORY, infer_uppercase);
 	if (property == NULL)
 		return 0;
-
-	/* The range of its sorted ranges that would hold the unit. */
-	low = 0;
-	high = property->count;
-	while (low < high) {
-		middle = low + (high - low) / 2U;
-		range = &js_property_ranges[property->first + middle];
-		if (unit < range->first)
-			high = middle;
-		else if (unit > range->last)
-			low = middle + 1U;
-		else
-			return 1;
-	}
-	return 0;
+	capital = js_unicode_property_has(property, unit);
+	return capital;
 }

@@ -82,6 +82,7 @@ static struct vm_object *access_primitive_prototype(struct vm_realm *realm, vm_v
 static vm_value access_data_property(struct vm_object *object, vm_value key);
 static int access_key_name(struct vm_realm *realm, vm_value key, struct wb_buffer *name, int *named);
 static int access_error_name(struct vm_realm *realm, struct vm_object *error_object, struct wb_buffer *name);
+static int access_constructor_name(struct vm_realm *realm, struct vm_function *constructor, struct wb_buffer *name, int *named);
 static int access_function_text(struct vm_realm *realm, struct vm_function *function, struct wb_buffer *name);
 static int access_append_units(const struct vm_string *string, uint32_t first, uint32_t end, struct wb_buffer *name);
 static int access_set_primitive(struct vm_realm *realm, vm_value base, vm_value key, vm_value value, int strict);
@@ -2414,6 +2415,14 @@ vm_define_ordinary_property(
 		value = descriptor->value;
 	if ((descriptor->has & VM_HAS_WRITABLE) != 0U)
 		attributes = (attributes & ~VM_PROPERTY_WRITABLE) | (descriptor->attributes & VM_PROPERTY_WRITABLE);
+
+	/* A function's default name given no value and its own attributes stays the default one (V8 keeps its accessor). */
+	if ((object->flags & VM_OBJECT_DEFAULT_NAME) != 0U && found && (current.has & VM_HAS_VALUE) != 0U &&
+	    (descriptor->has & VM_HAS_VALUE) == 0U && attributes == current.attributes &&
+	    key == vm_common_key(realm->heap, VM_COMMON_KEY_NAME)) {
+		*done = 1;
+		return 0;
+	}
 	status = vm_object_define(realm->heap, object, key, value, attributes);
 	if (status != 0)
 		return status;
@@ -3547,7 +3556,6 @@ access_key_name(
 	const struct vm_symbol *symbol;
 	struct vm_object *object;
 	struct vm_function *constructor;
-	struct vm_string *constructor_name;
 	struct vm_cell *constructor_cell;
 	const struct vm_cell *cell;
 	vm_value to_string;
@@ -3642,7 +3650,7 @@ access_key_name(
 	if (to_string != vm_value_cell(realm->intrinsics[VM_INTRINSIC_OBJECT_TO_STRING]))
 		return 0;
 
-	/* Its constructor must be a function with a name: #<that name> (V8 takes the name its code has, never one inferred from an assignment). */
+	/* Its constructor must be a function with a name: #<that name>. */
 	value = access_data_property(object, vm_common_key(realm->heap, VM_COMMON_KEY_CONSTRUCTOR));
 	is_cell = vm_value_is_cell(value);
 	if (!is_cell)
@@ -3651,14 +3659,65 @@ access_key_name(
 	if (constructor_cell->type != &vm_function_type)
 		return 0;
 	constructor = (struct vm_function *)constructor_cell;
-	constructor_name = vm_function_debug_name(realm->heap, constructor);
-	if (constructor_name == NULL)
+	status = access_constructor_name(realm, constructor, name, named);
+	return status;
+}
+
+/*
+ * Appends #<the name of a constructor> as V8 names it: the name its code
+ * has (not its name property, nor a name inferred from an assignment), a
+ * native function's name property, and "bound " for each bound function
+ * before its target's; sets *named when there is a name.  Returns 0 or
+ * ENOMEM.
+ */
+static int
+access_constructor_name(
+	struct vm_realm *realm,
+	struct vm_function *constructor,
+	struct wb_buffer *name,
+	int *named)
+{
+	struct vm_function *target;
+	struct vm_function *next;
+	struct vm_string *own;
+	const struct vm_cell *cell;
+	unsigned bound;
+	unsigned index;
+	int is_cell;
+	int status;
+
+	/* The bound functions, down to their target (a target that is no function has no name). */
+	bound = 0;
+	target = constructor;
+	while (target != NULL && target->bound_target != VM_VALUE_UNDEFINED && bound < 64U) {
+		next = NULL;
+		is_cell = vm_value_is_cell(target->bound_target);
+		if (is_cell) {
+			cell = vm_value_as_cell(target->bound_target);
+			if (cell->type == &vm_function_type)
+				next = (struct vm_function *)cell;
+		}
+		target = next;
+		bound++;
+	}
+
+	/* The target's name: its code's, or a native function's property. */
+	own = NULL;
+	if (target != NULL && target->bound_target == VM_VALUE_UNDEFINED) {
+		if (target->code != NULL)
+			own = target->code->name;
+		else
+			own = vm_function_debug_name(realm->heap, target);
+	}
+	if (bound == 0U && (own == NULL || own->length == 0U))
 		return 0;
-	if (constructor->code != NULL && constructor_name == constructor->code->inferred_name)
-		return 0;
+
+	/* #<, each bound, the name and >. */
 	status = wb_buffer_append_string(name, "#<");
-	if (status == 0)
-		status = vm_string_to_utf8(constructor_name, name);
+	for (index = 0; status == 0 && index < bound; index++)
+		status = wb_buffer_append_string(name, "bound ");
+	if (status == 0 && own != NULL)
+		status = vm_string_to_utf8(own, name);
 	if (status == 0)
 		status = wb_buffer_append_string(name, ">");
 	*named = 1;
