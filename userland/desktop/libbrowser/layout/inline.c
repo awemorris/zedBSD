@@ -3770,8 +3770,9 @@ inline_quirky(
 /*
  * Whether any of a line's pieces is inside a box (or is it), which then
  * brings no strut for the forced break in it in quirks mode; for an inline
- * box, one inside a box at the line's top or bottom within it does not
- * count.
+ * box not itself at the line's top or bottom, one inside a box at the top
+ * or bottom within it does not count (when the box is at the top or
+ * bottom, those within it go by it and so count).
  */
 static int
 inline_lone_covered(
@@ -3781,9 +3782,11 @@ inline_lone_covered(
 {
 	const struct layout_box *up;
 	size_t index;
+	int skip;
 
+	skip = base->kind == LAYOUT_INLINE && !inline_at_edge(base->style);
 	for (index = 0; index < count; index++) {
-		for (up = line->fragments[index].box; up != NULL && up != base && (base->kind != LAYOUT_INLINE || !inline_at_edge(up->style)); up = up->parent)
+		for (up = line->fragments[index].box; up != NULL && up != base && (!skip || !inline_at_edge(up->style)); up = up->parent)
 			continue;
 		if (up == base)
 			return 1;
@@ -3888,7 +3891,9 @@ inline_align_hold(
  * no horizontal borders or padding) between each box at the line's top or
  * bottom and the box that one goes by (the nearest around it also at the
  * top or bottom, else the line): each takes its strut as its mark.  The
- * box gone by notes which edges go by it (line_edges for the line).
+ * box gone by notes which edges go by it (line_edges for the line).  A box
+ * with text is marked too, but its mark lies within its text's reach and
+ * moves with it, so it changes nothing.
  */
 static void
 inline_align_marks(
