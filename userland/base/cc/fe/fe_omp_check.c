@@ -212,11 +212,11 @@ fe_omp_check_function(
 	zc_vec_init(&gotos, sizeof(struct goto_entry));
 	collect_branches(function->body, NULL, &labels, &gotos);
 
-	/* The labels by name; the vector is not changed any more, so its entries stay where they are. */
+	/* The labels by symbol (local labels of the same name are different labels); the vector is not changed any more, so its entries stay where they are. */
 	zc_hash_init(&table);
 	for (index = 0; index < labels.count; index++) {
 		label = zc_vec_at(&labels, index);
-		zc_hash_put(&table, label->symbol->name, strlen(label->symbol->name), label);
+		zc_hash_put(&table, (const char *)&label->symbol, sizeof(label->symbol), label);
 	}
 
 	/* A goto whose label is in another block is an error. */
@@ -225,7 +225,7 @@ fe_omp_check_function(
 		if (jump->stmt->label == NULL)
 			continue;
 
-		label = zc_hash_get(&table, jump->stmt->label->name, strlen(jump->stmt->label->name));
+		label = zc_hash_get(&table, (const char *)&jump->stmt->label, sizeof(jump->stmt->label));
 		if (label == NULL)
 			continue;
 
