@@ -55,11 +55,12 @@ struct regexp_state {
 };
 
 /*
- * One flag getter: its name, the flag and the character the flags getter
- * spells it with (in the flags getter's order).
+ * One flag getter: its name and common key, the flag and the character the
+ * flags getter spells it with (in the flags getter's order).
  */
 struct regexp_flag {
 	const char *name;
+	unsigned key;
 	unsigned flag;
 	char letter;
 	vm_native getter;
@@ -103,9 +104,10 @@ static int regexp_result(struct vm_realm *realm, const struct js_regexp_program 
 static int regexp_exec_generic(struct vm_realm *realm, vm_value regexp, struct vm_string *string, vm_value *result);
 static int regexp_flags_text(struct vm_realm *realm, vm_value regexp, unsigned *flags);
 static int regexp_flags_plain(struct vm_realm *realm, vm_value regexp);
-static int regexp_getter_is(struct vm_realm *realm, struct vm_object *object, const char *name, vm_native getter);
+static int regexp_getter_is(struct vm_realm *realm, struct vm_object *object, unsigned which, vm_native getter);
 static int regexp_get(struct vm_realm *realm, vm_value object, const char *name, vm_value *value);
-static int regexp_set(struct vm_realm *realm, vm_value object, const char *name, vm_value value);
+static int regexp_get_key(struct vm_realm *realm, vm_value object, unsigned which, vm_value *value);
+static int regexp_set_key(struct vm_realm *realm, vm_value object, unsigned which, vm_value value);
 static int regexp_to_length(struct vm_realm *realm, vm_value value, double *length);
 static int regexp_get_string(struct vm_realm *realm, vm_value object, const char *name, struct vm_string **string);
 static int regexp_get_match(struct vm_realm *realm, vm_value result, struct vm_string **string);
@@ -120,7 +122,7 @@ static int regexp_push_value(struct vm_realm *realm, vm_value array, vm_value va
 static int regexp_units_value(struct vm_realm *realm, const struct wb_units *units, vm_value *result);
 static int regexp_escape_source(struct vm_realm *realm, const struct vm_string *source, vm_value *result);
 static int regexp_replace_plain(struct vm_realm *realm, vm_value regexp, vm_value **last_index);
-static int regexp_method_is(struct vm_realm *realm, struct vm_object *object, const char *name, vm_native native);
+static int regexp_method_is(struct vm_realm *realm, struct vm_object *object, unsigned which, vm_native native);
 static int regexp_replace_matches(struct vm_realm *realm, struct vm_object *object, const struct js_regexp_program *program, struct vm_string *string, vm_value *last_index, size_t **spans, uint32_t *match_count);
 static int regexp_replace_fast(struct vm_realm *realm, vm_value regexp, struct vm_string *string, vm_value replace_value, struct vm_string *replacement_text, vm_value *last_index, vm_value *result);
 static int regexp_groups(struct vm_realm *realm, const struct js_regexp_program *program, const vm_value *captures, vm_value *result);
@@ -144,15 +146,15 @@ static const struct vm_cell_type regexp_state_type = {
 
 /* The flag getters, in the flags getter's order (d g i m s u v y). */
 static const struct regexp_flag regexp_flags[] = {
-	{ "hasIndices", JS_REGEXP_HAS_INDICES, 'd', regexp_get_has_indices },
-	{ "global", JS_REGEXP_GLOBAL, 'g', regexp_get_global },
-	{ "ignoreCase", JS_REGEXP_IGNORE_CASE, 'i', regexp_get_ignore_case },
-	{ "multiline", JS_REGEXP_MULTILINE, 'm', regexp_get_multiline },
-	{ "dotAll", JS_REGEXP_DOT_ALL, 's', regexp_get_dot_all },
-	{ "unicode", JS_REGEXP_UNICODE, 'u', regexp_get_unicode },
-	{ "unicodeSets", JS_REGEXP_UNICODE_SETS, 'v', regexp_get_unicode_sets },
-	{ "sticky", JS_REGEXP_STICKY, 'y', regexp_get_sticky },
-	{ NULL, 0, 0, NULL }
+	{ "hasIndices", VM_COMMON_KEY_HAS_INDICES, JS_REGEXP_HAS_INDICES, 'd', regexp_get_has_indices },
+	{ "global", VM_COMMON_KEY_GLOBAL, JS_REGEXP_GLOBAL, 'g', regexp_get_global },
+	{ "ignoreCase", VM_COMMON_KEY_IGNORE_CASE, JS_REGEXP_IGNORE_CASE, 'i', regexp_get_ignore_case },
+	{ "multiline", VM_COMMON_KEY_MULTILINE, JS_REGEXP_MULTILINE, 'm', regexp_get_multiline },
+	{ "dotAll", VM_COMMON_KEY_DOT_ALL, JS_REGEXP_DOT_ALL, 's', regexp_get_dot_all },
+	{ "unicode", VM_COMMON_KEY_UNICODE, JS_REGEXP_UNICODE, 'u', regexp_get_unicode },
+	{ "unicodeSets", VM_COMMON_KEY_UNICODE_SETS, JS_REGEXP_UNICODE_SETS, 'v', regexp_get_unicode_sets },
+	{ "sticky", VM_COMMON_KEY_STICKY, JS_REGEXP_STICKY, 'y', regexp_get_sticky },
+	{ NULL, 0, 0, 0, NULL }
 };
 
 /* The index of each flag in the table. */
@@ -337,7 +339,7 @@ js_regexp_symbol_match(
 	}
 
 	/* With it: every match from the start. */
-	error = regexp_set(realm, regexp, "lastIndex", vm_value_int32(0));
+	error = regexp_set_key(realm, regexp, VM_COMMON_KEY_LAST_INDEX, vm_value_int32(0));
 	if (error != 0)
 		return error;
 	error = js_builtin_array(realm, NULL, 0, &list);
@@ -360,13 +362,13 @@ js_regexp_symbol_match(
 			return error;
 		count++;
 		if (matched->length == 0) {
-			error = regexp_get(realm, regexp, "lastIndex", &found);
+			error = regexp_get_key(realm, regexp, VM_COMMON_KEY_LAST_INDEX, &found);
 			if (error == 0)
 				error = regexp_to_length(realm, found, &index);
 			if (error == 0) {
 				index = (double)regexp_advance(string, (size_t)fmin(index, (double)string->length + 1.0),
 				    (flags & (JS_REGEXP_UNICODE | JS_REGEXP_UNICODE_SETS)) != 0);
-				error = regexp_set(realm, regexp, "lastIndex", vm_value_number(index));
+				error = regexp_set_key(realm, regexp, VM_COMMON_KEY_LAST_INDEX, vm_value_number(index));
 			}
 
 			/* A failure to move lastIndex. */
@@ -418,12 +420,12 @@ js_regexp_match_all_step(
 		return error;
 	if (matched->length != 0)
 		return 0;
-	error = regexp_get(realm, regexp, "lastIndex", &value);
+	error = regexp_get_key(realm, regexp, VM_COMMON_KEY_LAST_INDEX, &value);
 	if (error == 0)
 		error = regexp_to_length(realm, value, &index);
 	if (error == 0) {
 		index = (double)regexp_advance(string, (size_t)index, (kind & JS_MATCH_ALL_UNICODE) != 0);
-		error = regexp_set(realm, regexp, "lastIndex", vm_value_number(index));
+		error = regexp_set_key(realm, regexp, VM_COMMON_KEY_LAST_INDEX, vm_value_number(index));
 	}
 	if (error != 0)
 		return error;
@@ -489,7 +491,7 @@ js_regexp_symbol_replace(
 	if (error != 0)
 		return error;
 	if ((flags & JS_REGEXP_GLOBAL) != 0) {
-		error = regexp_set(realm, regexp, "lastIndex", vm_value_int32(0));
+		error = regexp_set_key(realm, regexp, VM_COMMON_KEY_LAST_INDEX, vm_value_int32(0));
 		if (error != 0)
 			return error;
 	}
@@ -515,13 +517,13 @@ js_regexp_symbol_replace(
 		if (error != 0)
 			return error;
 		if (matched->length == 0) {
-			error = regexp_get(realm, regexp, "lastIndex", &value);
+			error = regexp_get_key(realm, regexp, VM_COMMON_KEY_LAST_INDEX, &value);
 			if (error == 0)
 				error = regexp_to_length(realm, value, &number);
 			if (error == 0) {
 				number = (double)regexp_advance(string, (size_t)fmin(number, (double)string->length + 1.0),
 				    (flags & (JS_REGEXP_UNICODE | JS_REGEXP_UNICODE_SETS)) != 0);
-				error = regexp_set(realm, regexp, "lastIndex", vm_value_number(number));
+				error = regexp_set_key(realm, regexp, VM_COMMON_KEY_LAST_INDEX, vm_value_number(number));
 			}
 
 			/* A failure to move lastIndex. */
@@ -679,12 +681,10 @@ regexp_exec_plain(
 	    prototype->native_operations != NULL ||
 	    vm_shape_count(object->shape) != 1U)
 		return 0;
-	plain = regexp_method_is(realm, prototype, "exec", regexp_exec);
+	plain = regexp_method_is(realm, prototype, VM_COMMON_KEY_EXEC, regexp_exec);
 	if (!plain)
 		return 0;
-	key = vm_key_from_ascii(realm->heap, "lastIndex");
-	if (key == VM_VALUE_EMPTY)
-		return 0;
+	key = vm_common_key_get(realm->heap, VM_COMMON_KEY_LAST_INDEX);
 	found = vm_object_get_own_ordinary(object, key, &property);
 	if (found <= 0 ||
 	    (property.attributes & VM_PROPERTY_ACCESSOR) != 0U ||
@@ -695,21 +695,15 @@ regexp_exec_plain(
 	return 1;
 }
 
-/* Tells whether an object's own property of an ASCII name is a data property holding a native function. */
+/* Tells whether an object's own property of a common key is a data property holding a native function. */
 static int
 regexp_method_is(
 	struct vm_realm *realm,
 	struct vm_object *object,
-	const char *name,
+	unsigned which,
 	vm_native native)
 {
-	vm_value key;
-
-	/* An own data property of the name. */
-	key = vm_key_from_ascii(realm->heap, name);
-	if (key == VM_VALUE_EMPTY)
-		return 0;
-	return regexp_method_key_is(object, key, native);
+	return regexp_method_key_is(object, vm_common_key_get(realm->heap, which), native);
 }
 
 /* Tells whether an object's own property of a key is a data property holding a native function. */
@@ -1331,7 +1325,7 @@ regexp_split_plain(
 	if (!plain)
 		return 0;
 	prototype = realm->intrinsics[VM_INTRINSIC_REGEXP_PROTOTYPE];
-	plain = regexp_method_is(realm, prototype, "exec", regexp_exec);
+	plain = regexp_method_is(realm, prototype, VM_COMMON_KEY_EXEC, regexp_exec);
 	if (!plain)
 		return 0;
 	plain = regexp_method_key_is(prototype, vm_symbol_key(realm, VM_SYMBOL_MATCH), regexp_symbol_match_method);
@@ -1532,12 +1526,12 @@ js_regexp_symbol_search(
 		return regexp_search_fast(realm, regexp, string, last_index_slot, result);
 
 	/* lastIndex 0 for the search. */
-	error = regexp_get(realm, regexp, "lastIndex", &previous);
+	error = regexp_get_key(realm, regexp, VM_COMMON_KEY_LAST_INDEX, &previous);
 	if (error != 0)
 		return error;
 	same = vm_same_value(previous, vm_value_int32(0));
 	if (!same) {
-		error = regexp_set(realm, regexp, "lastIndex", vm_value_int32(0));
+		error = regexp_set_key(realm, regexp, VM_COMMON_KEY_LAST_INDEX, vm_value_int32(0));
 		if (error != 0)
 			return error;
 	}
@@ -1548,12 +1542,12 @@ js_regexp_symbol_search(
 		return error;
 
 	/* lastIndex as it was. */
-	error = regexp_get(realm, regexp, "lastIndex", &current);
+	error = regexp_get_key(realm, regexp, VM_COMMON_KEY_LAST_INDEX, &current);
 	if (error != 0)
 		return error;
 	same = vm_same_value(current, previous);
 	if (!same) {
-		error = regexp_set(realm, regexp, "lastIndex", previous);
+		error = regexp_set_key(realm, regexp, VM_COMMON_KEY_LAST_INDEX, previous);
 		if (error != 0)
 			return error;
 	}
@@ -1625,7 +1619,7 @@ js_regexp_symbol_split(
 		if (error != 0 || !generic)
 			return error;
 	}
-	error = regexp_get(realm, regexp, "flags", &flags_value);
+	error = regexp_get_key(realm, regexp, VM_COMMON_KEY_FLAGS, &flags_value);
 	if (error == 0)
 		error = vm_to_string(realm, flags_value, &flags_string);
 	if (error != 0)
@@ -1693,7 +1687,7 @@ js_regexp_symbol_split(
 	p = 0;
 	q = 0;
 	while (q < size) {
-		error = regexp_set(realm, splitter, "lastIndex", vm_value_number((double)q));
+		error = regexp_set_key(realm, splitter, VM_COMMON_KEY_LAST_INDEX, vm_value_number((double)q));
 		if (error == 0)
 			error = regexp_exec_generic(realm, splitter, string, &found);
 		if (error != 0)
@@ -1704,7 +1698,7 @@ js_regexp_symbol_split(
 		}
 
 		/* Where the match ended; one that ends at the last split does not split. */
-		error = regexp_get(realm, splitter, "lastIndex", &value);
+		error = regexp_get_key(realm, splitter, VM_COMMON_KEY_LAST_INDEX, &value);
 		if (error == 0)
 			error = regexp_to_length(realm, value, &number);
 		if (error != 0)
@@ -2244,7 +2238,7 @@ regexp_get_flags(
 	/* Each flag's getter, in order. */
 	length = 0;
 	for (flag = regexp_flags; flag->name != NULL; flag++) {
-		error = regexp_get(realm, this_value, flag->name, &value);
+		error = regexp_get_key(realm, this_value, flag->key, &value);
 		if (error != 0)
 			return error;
 		on = vm_to_boolean(value);
@@ -2574,7 +2568,7 @@ regexp_pattern_flags(
 	if (error != 0)
 		return error;
 	if (*flags == VM_VALUE_UNDEFINED) {
-		error = regexp_get(realm, *pattern, "flags", flags);
+		error = regexp_get_key(realm, *pattern, VM_COMMON_KEY_FLAGS, flags);
 		if (error != 0)
 			return error;
 	}
@@ -2610,9 +2604,7 @@ regexp_make(
 		return ENOMEM;
 	object->kind = VM_KIND_REGEXP;
 	object->internal = VM_VALUE_UNDEFINED;
-	key = vm_key_from_ascii(realm->heap, "lastIndex");
-	if (key == VM_VALUE_EMPTY)
-		return ENOMEM;
+	key = vm_common_key_get(realm->heap, VM_COMMON_KEY_LAST_INDEX);
 	error = vm_object_define(realm->heap, object, key, vm_value_int32(0), VM_PROPERTY_WRITABLE);
 	if (error != 0)
 		return error;
@@ -2678,9 +2670,7 @@ regexp_literal(
 	object->kind = VM_KIND_REGEXP;
 	object->internal = *compiled;
 	vm_heap_barrier(realm->heap, &object->cell, &state->cell);
-	key = vm_key_from_ascii(realm->heap, "lastIndex");
-	if (key == VM_VALUE_EMPTY)
-		return ENOMEM;
+	key = vm_common_key_get(realm->heap, VM_COMMON_KEY_LAST_INDEX);
 	error = vm_object_define(realm->heap, object, key, vm_value_int32(0), VM_PROPERTY_WRITABLE);
 	if (error != 0)
 		return error;
@@ -2724,7 +2714,7 @@ regexp_initialize(
 	if (state != NULL) {
 		object->internal = vm_value_cell(state);
 		vm_heap_barrier(realm->heap, &object->cell, &state->cell);
-		error = regexp_set(realm, vm_value_cell(object), "lastIndex", vm_value_int32(0));
+		error = regexp_set_key(realm, vm_value_cell(object), VM_COMMON_KEY_LAST_INDEX, vm_value_int32(0));
 		return error;
 	}
 
@@ -2810,7 +2800,7 @@ regexp_initialize(
 	realm->regexp_cache_hash[slot] = hash;
 
 	/* lastIndex starts at 0. */
-	error = regexp_set(realm, vm_value_cell(object), "lastIndex", vm_value_int32(0));
+	error = regexp_set_key(realm, vm_value_cell(object), VM_COMMON_KEY_LAST_INDEX, vm_value_int32(0));
 	if (error != 0)
 		return error;
 
@@ -2897,7 +2887,7 @@ regexp_builtin_exec(
 
 	/* lastIndex, used only with g or y. */
 	state = regexp_state_of(regexp);
-	error = regexp_get(realm, regexp, "lastIndex", &value);
+	error = regexp_get_key(realm, regexp, VM_COMMON_KEY_LAST_INDEX, &value);
 	if (error == 0)
 		error = regexp_to_length(realm, value, &last_index);
 	if (error != 0)
@@ -2912,7 +2902,7 @@ regexp_builtin_exec(
 	/* Past the end nothing matches. */
 	if (last_index > (double)string->length) {
 		if (moves) {
-			error = regexp_set(realm, regexp, "lastIndex", vm_value_int32(0));
+			error = regexp_set_key(realm, regexp, VM_COMMON_KEY_LAST_INDEX, vm_value_int32(0));
 			if (error != 0)
 				return error;
 		}
@@ -2946,7 +2936,7 @@ regexp_builtin_exec(
 	if (!matched) {
 		free(captures);
 		if (moves) {
-			error = regexp_set(realm, regexp, "lastIndex", vm_value_int32(0));
+			error = regexp_set_key(realm, regexp, VM_COMMON_KEY_LAST_INDEX, vm_value_int32(0));
 			if (error != 0)
 				return error;
 		}
@@ -2959,7 +2949,7 @@ regexp_builtin_exec(
 	/* A match: lastIndex after it with g or y, and the result array. */
 	error = 0;
 	if (moves)
-		error = regexp_set(realm, regexp, "lastIndex", vm_value_number((double)captures[1]));
+		error = regexp_set_key(realm, regexp, VM_COMMON_KEY_LAST_INDEX, vm_value_number((double)captures[1]));
 	if (error == 0)
 		error = regexp_result(realm, state->program, string, captures, result);
 	free(captures);
@@ -3142,7 +3132,7 @@ regexp_exec_generic(
 	int error;
 
 	/* The exec property. */
-	error = regexp_get(realm, regexp, "exec", &exec);
+	error = regexp_get_key(realm, regexp, VM_COMMON_KEY_EXEC, &exec);
 	if (error != 0)
 		return error;
 	callable = vm_value_is_callable(exec);
@@ -3257,13 +3247,13 @@ regexp_flags_plain(
 		return 0;
 
 	/* The prototype's flags getter. */
-	same = regexp_getter_is(realm, prototype, "flags", regexp_get_flags);
+	same = regexp_getter_is(realm, prototype, VM_COMMON_KEY_FLAGS, regexp_get_flags);
 	if (!same)
 		return 0;
 
 	/* And each flag's, which the flags getter reads. */
 	for (flag = regexp_flags; flag->name != NULL; flag++) {
-		same = regexp_getter_is(realm, prototype, flag->name, flag->getter);
+		same = regexp_getter_is(realm, prototype, flag->key, flag->getter);
 		if (!same)
 			return 0;
 	}
@@ -3272,27 +3262,23 @@ regexp_flags_plain(
 	return 1;
 }
 
-/* Tells whether an object's own property of an ASCII name is an accessor whose getter is a native one. */
+/* Tells whether an object's own property of a common key is an accessor whose getter is a native one. */
 static int
 regexp_getter_is(
 	struct vm_realm *realm,
 	struct vm_object *object,
-	const char *name,
+	unsigned which,
 	vm_native getter)
 {
 	struct vm_property property;
 	struct vm_accessor *accessor;
 	struct vm_function *function;
 	struct vm_cell *cell;
-	vm_value key;
 	int is_object;
 	int found;
 
-	/* An own accessor of the name. */
-	key = vm_key_from_ascii(realm->heap, name);
-	if (key == VM_VALUE_EMPTY)
-		return 0;
-	found = vm_object_get_own_ordinary(object, key, &property);
+	/* An own accessor of the key. */
+	found = vm_object_get_own_ordinary(object, vm_common_key_get(realm->heap, which), &property);
 	if (found <= 0 || (property.attributes & VM_PROPERTY_ACCESSOR) == 0U)
 		return 0;
 
@@ -3337,27 +3323,26 @@ regexp_get(
 	return 0;
 }
 
-/* Sets a property by an ASCII name, throwing when it cannot be set. */
+/* Reads a property by a common key (VM_COMMON_KEY_*), which needs no lookup of the name. */
 static int
-regexp_set(
+regexp_get_key(
 	struct vm_realm *realm,
 	vm_value object,
-	const char *name,
+	unsigned which,
+	vm_value *value)
+{
+	return vm_get(realm, object, vm_common_key_get(realm->heap, which), value);
+}
+
+/* Sets a property by a common key, throwing when it cannot be set (as strict code does). */
+static int
+regexp_set_key(
+	struct vm_realm *realm,
+	vm_value object,
+	unsigned which,
 	vm_value value)
 {
-	vm_value key;
-	int error;
-
-	/* The key, then the property (as strict code does). */
-	key = vm_key_from_ascii(realm->heap, name);
-	if (key == VM_VALUE_EMPTY)
-		return ENOMEM;
-	error = vm_set(realm, object, key, value, 1);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the property is set. */
-	return 0;
+	return vm_set(realm, object, vm_common_key_get(realm->heap, which), value, 1);
 }
 
 /* Converts a value to a length (ToLength: an integer from 0 to 2^53 - 1). */
@@ -3906,11 +3891,11 @@ regexp_symbol_match_all_method(
 	arguments[1] = vm_value_cell(flags_string);
 	status = vm_construct(realm, constructor, arguments, 2, constructor, &matcher);
 	if (status == 0)
-		status = regexp_get(realm, this_value, "lastIndex", &value);
+		status = regexp_get_key(realm, this_value, VM_COMMON_KEY_LAST_INDEX, &value);
 	if (status == 0)
 		status = regexp_to_length(realm, value, &index);
 	if (status == 0)
-		status = regexp_set(realm, matcher, "lastIndex", vm_value_number(index));
+		status = regexp_set_key(realm, matcher, VM_COMMON_KEY_LAST_INDEX, vm_value_number(index));
 	if (status != 0)
 		return status;
 
