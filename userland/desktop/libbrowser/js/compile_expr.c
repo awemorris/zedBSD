@@ -29,7 +29,7 @@ static void expr_function(struct js_function_compiler *fc, struct js_node *node,
 static void expr_array(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_object(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static uint32_t expr_property_key(struct js_function_compiler *fc, const struct js_node *key);
-static const uint16_t *expr_key_function_name(struct js_function_compiler *fc, const struct js_node *key, uint32_t prefix, size_t *length);
+static const uint16_t *expr_key_function_name(struct js_function_compiler *fc, struct js_node *key, uint32_t prefix, size_t *length);
 static int expr_is_proto(const struct js_node *property);
 static int expr_is_anonymous_function(const struct js_node *node);
 static void expr_unary(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
@@ -839,7 +839,7 @@ js_compile_fields(
 		if (member->kind != JS_NODE_FIELD)
 			continue;
 
-		/* The value (an anonymous function takes a plain or private name now, a computed or numeric one when it runs), or undefined. */
+		/* The value (an anonymous function takes a plain or private name now, a computed, numeric or BigInt one when it runs), or undefined. */
 		named = 0;
 		if ((member->flags & JS_FLAG_COMPUTED) == 0U &&
 		    (member->first->kind == JS_NODE_IDENTIFIER || member->first->kind == JS_NODE_STRING || member->first->kind == JS_NODE_PRIVATE_NAME))
@@ -852,7 +852,8 @@ js_compile_fields(
 				js_compile_expression_named(fc, member->second, value, name, length);
 			} else if (named) {
 				js_compile_expression_named(fc, member->second, value, member->first->text, member->first->text_length);
-			} else if ((member->flags & JS_FLAG_COMPUTED) == 0U && member->first->kind == JS_NODE_NUMBER) {
+			} else if ((member->flags & JS_FLAG_COMPUTED) == 0U &&
+			    (member->first->kind == JS_NODE_NUMBER || member->first->kind == JS_NODE_BIGINT)) {
 				name = expr_key_function_name(fc, member->first, 0, &length);
 				js_compile_expression_named(fc, member->second, value, name, length);
 			} else {
@@ -1227,8 +1228,7 @@ expr_class_method(
 	} else if (member->first->kind == JS_NODE_PRIVATE_NAME) {
 		expr_private_key(fc, member->first, key);
 		name = js_private_name(fc->compiler, member->first, &length);
-		code_name = name;
-		code_length = length;
+		code_name = expr_key_function_name(fc, member->first, kind, &code_length);
 	} else {
 		constant = expr_property_key(fc, member->first);
 		js_emit2(fc, VM_OP_LOAD_CONST, key, constant);
@@ -1239,7 +1239,7 @@ expr_class_method(
 		code_name = expr_key_function_name(fc, member->first, kind, &code_length);
 	}
 
-	/* The function, named after a plain key (its code's name has an accessor's "get " or "set " and a number's numeral). */
+	/* The function, named after a plain or private key (its code's name has an accessor's "get " or "set " and a number's or a BigInt's numeral). */
 	code = js_compile_function_or_stub(fc->compiler, fc, member->second, code_name, code_length);
 	constant = js_constant(fc, vm_value_cell(code));
 	js_emit3(fc, VM_OP_NEW_CLOSURE, function, constant, fc->env_register);
@@ -1900,19 +1900,30 @@ expr_object(
 	fc->temp_top = mark;
 }
 
-/* Makes the constant key of a property's plain key: a name, a string or a number (its numeral). */
+/* Makes the constant key of a property's plain key: a name, a string, a number or a BigInt (its decimal numeral). */
 static uint32_t
 expr_property_key(
 	struct js_function_compiler *fc,
 	const struct js_node *key)
 {
 	vm_value property_key;
+	const uint16_t *numeral;
 	uint32_t constant;
+	size_t length;
 	int status;
 
 	/* A name or a string is its text. */
 	if (key->kind == JS_NODE_IDENTIFIER || key->kind == JS_NODE_STRING) {
 		constant = js_constant_key(fc, key->text, key->text_length);
+		return constant;
+	}
+
+	/* A BigInt is its decimal numeral's key. */
+	if (key->kind == JS_NODE_BIGINT) {
+		numeral = js_bigint_numeral(fc->compiler->arena, key, &length);
+		if (numeral == NULL)
+			js_compile_out_of_memory(fc->compiler);
+		constant = js_constant_key(fc, numeral, length);
 		return constant;
 	}
 
@@ -1929,16 +1940,17 @@ expr_property_key(
 }
 
 /*
- * Gives the name the code of a function defined under a plain key has (as
- * V8's parser names it, before anything runs): a name's or a string's text,
- * a number's numeral, with "get " or "set " before an accessor's (prefix 1
- * or 2); NULL for another key.  What runs later names the function the
- * same (SetFunctionName).
+ * Gives the name the code of a function defined under a plain or private
+ * key has (as V8's parser names it, before anything runs): a name's or a
+ * string's text, a private name with its "#", a number's or a BigInt's
+ * decimal numeral, with "get " or "set " before an accessor's (prefix 1 or
+ * 2); NULL for another key.  What runs later names the function the same
+ * (SetFunctionName).
  */
 static const uint16_t *
 expr_key_function_name(
 	struct js_function_compiler *fc,
-	const struct js_node *key,
+	struct js_node *key,
 	uint32_t prefix,
 	size_t *length)
 {
@@ -1952,14 +1964,23 @@ expr_key_function_name(
 	size_t index;
 	int error;
 
-	/* A name or a string is its text; a number its numeral. */
+	/* A name or a string is its text, a private name its "#" and text, a BigInt its numeral's units; a number its numeral. */
 	*length = 0;
 	text = NULL;
 	bytes = NULL;
 	wb_buffer_init(&numeral);
-	if (key->kind == JS_NODE_IDENTIFIER || key->kind == JS_NODE_STRING) {
-		text = key->text;
-		text_length = key->text_length;
+	if (key->kind == JS_NODE_IDENTIFIER || key->kind == JS_NODE_STRING || key->kind == JS_NODE_PRIVATE_NAME ||
+	    key->kind == JS_NODE_BIGINT) {
+		if (key->kind == JS_NODE_PRIVATE_NAME) {
+			text = js_private_name(fc->compiler, key, &text_length);
+		} else if (key->kind == JS_NODE_BIGINT) {
+			text = js_bigint_numeral(fc->compiler->arena, key, &text_length);
+			if (text == NULL)
+				js_compile_out_of_memory(fc->compiler);
+		} else {
+			text = key->text;
+			text_length = key->text_length;
+		}
 		if (prefix == 0U) {
 			*length = text_length;
 			return text;
@@ -3556,4 +3577,82 @@ expr_bigint(
 	if (error != 0)
 		js_compile_out_of_memory(fc->compiler);
 	js_load_value(fc, target, value);
+}
+
+/*
+ * Gives a BigInt literal's value as a decimal numeral (what it is as a
+ * property key), in an arena; NULL when the arena is out of memory.
+ */
+const uint16_t *
+js_bigint_numeral(
+	struct wb_arena *arena,
+	const struct js_node *node,
+	size_t *length)
+{
+	uint16_t *units;
+	uint16_t swap;
+	uint32_t radix;
+	uint32_t carry;
+	uint32_t digit;
+	size_t end;
+	size_t index;
+	size_t count;
+	size_t place;
+	uint16_t c;
+
+	/* The digits: without the final n, after a 0x, 0o or 0b prefix. */
+	end = node->text_length;
+	if (end > 0 && node->text[end - 1] == 'n')
+		end--;
+	index = 0;
+	radix = 10;
+	if (end > 2 && node->text[0] == '0') {
+		if ((node->text[1] | 0x20U) == 'x')
+			radix = 16;
+		if ((node->text[1] | 0x20U) == 'o')
+			radix = 8;
+		if ((node->text[1] | 0x20U) == 'b')
+			radix = 2;
+		if (radix != 10)
+			index = 2;
+	}
+
+	/* Room for the decimal digits (fewer than two for each digit in any radix up to 16). */
+	units = wb_arena_alloc(arena, (2U * (end - index) + 1U) * sizeof(uint16_t));
+	if (units == NULL)
+		return NULL;
+
+	/* Each digit (separators left out) multiplies the decimal digits so far, lowest first, by the radix and adds itself. */
+	count = 0;
+	for (; index < end; index++) {
+		c = node->text[index];
+		if (c == '_')
+			continue;
+		digit = c <= '9' ? (uint32_t)(c - '0') : (uint32_t)((c | 0x20U) - 'a' + 10U);
+		carry = digit;
+		for (place = 0; place < count; place++) {
+			carry += (uint32_t)units[place] * radix;
+			units[place] = (uint16_t)(carry % 10U);
+			carry /= 10U;
+		}
+		while (carry != 0U) {
+			units[count++] = (uint16_t)(carry % 10U);
+			carry /= 10U;
+		}
+	}
+	if (count == 0)
+		units[count++] = 0;
+
+	/* The digits as characters, highest first. */
+	for (place = 0; place < count / 2U; place++) {
+		swap = units[place];
+		units[place] = units[count - 1U - place];
+		units[count - 1U - place] = swap;
+	}
+	for (place = 0; place < count; place++)
+		units[place] = (uint16_t)(units[place] + '0');
+
+	/* Succeeded: the numeral. */
+	*length = count;
+	return units;
 }

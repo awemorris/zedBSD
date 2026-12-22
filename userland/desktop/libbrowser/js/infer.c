@@ -409,18 +409,31 @@ infer_is_index(
 	return 1;
 }
 
-/* Pushes the name of an object literal's key: a word's, a string's, or a number's numeral (written when a name is made of it); a computed key pushes nothing. */
+/* Pushes the name of an object literal's key: a word's, a string's, a BigInt's decimal numeral, or a number's numeral (written when a name is made of it); a computed key pushes nothing. */
 static void
 infer_push_key(
 	struct infer *infer,
 	const struct js_node *key)
 {
 	struct infer_name name;
+	const uint16_t *numeral;
+	size_t length;
 	int error;
 
 	/* A word or a string. */
 	if (key->kind == JS_NODE_IDENTIFIER || key->kind == JS_NODE_STRING) {
 		infer_push(infer, key->text, key->text_length, INFER_LITERAL);
+		return;
+	}
+
+	/* A BigInt. */
+	if (key->kind == JS_NODE_BIGINT) {
+		numeral = js_bigint_numeral(infer->arena, key, &length);
+		if (numeral == NULL) {
+			infer->failed = 1;
+			return;
+		}
+		infer_push(infer, numeral, length, INFER_LITERAL);
 		return;
 	}
 	if (key->kind != JS_NODE_NUMBER)
