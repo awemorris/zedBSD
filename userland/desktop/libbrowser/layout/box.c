@@ -56,6 +56,7 @@ static void box_mark_first_line(struct layout_box *box);
 static void box_mark_vertical(struct layout_tree *tree);
 static void box_fonts_prepare(struct layout_tree *tree, const struct layout_tree *previous);
 static void box_fonts_prepare_box(struct layout_tree *tree, const struct layout_box *box);
+static int box_fonts_inline_level(const struct layout_box *box);
 static void box_mark_below(struct layout_box *top);
 static int box_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);
 static int box_build_pseudo(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *box, int pseudo);
@@ -2379,15 +2380,18 @@ box_build_child(
 			taken = box->last_child->born != tree->serial;
 			target = box->last_child;
 			if (taken) {
-				tree->marker_taken = 1;
 				target = box_marker_target(box->last_child);
 				saved_length = target->marker_length;
 				memcpy(saved, target->marker, sizeof(saved));
 			}
 			box_marker(box->last_child, *ordinal);
 
-			/* A list item taken from the previous tree whose marker is another one is laid out again, with what is between it and the box of the marker. */
+			/*
+			 * A list item taken from the previous tree whose marker is another one is laid out again, with what is
+			 * between it and the box of the marker, and has the fonts of its new marker picked (box_fonts_prepare).
+			 */
 			if (taken && (saved_length != target->marker_length || memcmp(saved, target->marker, sizeof(saved)) != 0)) {
+				tree->marker_taken = 1;
 				for (; target != NULL; target = target->parent) {
 					target->reuse_recorded = 0;
 					if (target == box->last_child)
@@ -3246,6 +3250,7 @@ box_fonts_prepare(
 	struct layout_tree *tree,
 	const struct layout_tree *previous)
 {
+	struct text_font font;
 	struct layout_box *box;
 	uint64_t serial;
 	int every;
@@ -3264,14 +3269,17 @@ box_fonts_prepare(
 
 	/*
 	 * Each box the build made, down first, then across, then up to the next of an ancestor.  A box taken from the
-	 * previous tree is taken with every box under it, which are passed over, but for a list item the build gave its
-	 * marker again (it may be another one).
+	 * previous tree is taken with every box under it, which are passed over, but for a list item the build gave
+	 * another marker.  An inline-level box taken under a box the build made is on lines of that box, whose strut is
+	 * its font.
 	 */
 	box = tree->root;
 	while (box != NULL) {
 		mine = every || box->born == tree->serial;
 		if (mine || box->marker_length != 0)
 			box_fonts_prepare_box(tree, box);
+		else if (box->parent != NULL && box->parent->born == tree->serial && box_fonts_inline_level(box))
+			layout_font_of(tree, box->parent->style, &font);
 		if (box->first_child != NULL && (mine || tree->marker_taken)) {
 			box = box->first_child;
 			continue;
@@ -3302,11 +3310,8 @@ box_fonts_prepare_box(
 {
 	static const uint16_t space = 0x20U;
 	struct text_font font;
-	int inline_level;
 
 	/* The box's own font, where its layout draws with it. */
-	inline_level = box->kind == LAYOUT_TEXT || box->kind == LAYOUT_INLINE || box->kind == LAYOUT_LINE_BREAK ||
-	    box->kind == LAYOUT_REPLACED || box->atomic;
 	if (box->kind == LAYOUT_TEXT || box->kind == LAYOUT_INLINE || box->kind == LAYOUT_LINE_BREAK ||
 	    box->control != DOM_CONTROL_NONE || box->marker_length != 0) {
 		layout_font_of(tree, box->style, &font);
@@ -3323,8 +3328,17 @@ box_fonts_prepare_box(
 		layout_font_of(tree, box->first_line_style, &font);
 
 	/* The strut of the lines an inline-level box is on is the font of the box they are in. */
-	if (inline_level && box->parent != NULL)
+	if (box->parent != NULL && box_fonts_inline_level(box))
 		layout_font_of(tree, box->parent->style, &font);
+}
+
+/* Tells whether a box is on the lines of the box it is in: a text, an inline box, a line break, a replaced or an atomic inline-level box. */
+static int
+box_fonts_inline_level(
+	const struct layout_box *box)
+{
+	return box->kind == LAYOUT_TEXT || box->kind == LAYOUT_INLINE || box->kind == LAYOUT_LINE_BREAK ||
+	    box->kind == LAYOUT_REPLACED || box->atomic;
 }
 
 /* Marks every box of a vertical writing mode, and every box under one, as ones the layout writes the style of. */
