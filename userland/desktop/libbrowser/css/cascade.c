@@ -15172,11 +15172,11 @@ static const struct {
 
 /*
  * The bits of css_motions_animation_apply's masks for the channels an @keyframes rule gives (a logical property by its physical side)
- * that the clock does not mark: the lengths and the flex numbers, which the cascade mixes after the clock, and the opacity, transform,
- * translate and scale an !important declaration holds, which the animation leaves.  A transition neither follows them nor starts on
- * them while it has an effect.
+ * that the clock does not mark: the lengths, the flex numbers and the widths, colors and offset of the border and the outline, which
+ * the cascade mixes after the clock, and the opacity, transform, translate and scale an !important declaration holds, which the
+ * animation leaves.  A transition neither follows them nor starts on them while it has an effect (each channel has a bit of its own).
  */
-static int
+static uint64_t
 cascade_animation_given_mask(
 	const struct css_engine *engine,
 	const struct css_style *style,
@@ -15187,7 +15187,7 @@ cascade_animation_given_mask(
 	size_t at;
 	int property;
 	int channel;
-	int mask;
+	uint64_t mask;
 
 	mask = 0;
 	for (index = 0; index < rule->frame_count; index++) {
@@ -15197,7 +15197,7 @@ cascade_animation_given_mask(
 			if (property == CSS_PROP_OPACITY || cascade_animation_channel_of(property) >= 0) {
 				if (!cascade_animation_held(engine, style, property))
 					continue;
-				mask |= property == CSS_PROP_OPACITY ? CSS_MOTION_OPACITY_MASK : 1 << cascade_animation_channel_of(property);
+				mask |= property == CSS_PROP_OPACITY ? (uint64_t)CSS_MOTION_OPACITY_MASK : (uint64_t)1 << cascade_animation_channel_of(property);
 				continue;
 			}
 			for (at = 0; at < sizeof(cascade_motion_lengths) / sizeof(cascade_motion_lengths[0]); at++) {
@@ -15236,7 +15236,7 @@ cascade_animation_clocked(
 {
 	struct css_style *work;
 	int channel;
-	int mask;
+	uint64_t mask;
 	int moves;
 	int more;
 
@@ -15255,7 +15255,7 @@ cascade_animation_clocked(
 	mask = 0;
 	for (channel = 0; channel < CSS_MOTION_CHANNELS; channel++) {
 		if (cascade_animation_motion(engine, style, parent, rule, animation, work, scratch, channel, *got, *progress, &more) && *got)
-			mask |= 1 << channel;
+			mask |= (uint64_t)1 << channel;
 		moves |= more;
 	}
 	if (*got && cascade_animation_opacity(engine, style, parent, rule, animation, scratch, *progress))

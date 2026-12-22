@@ -1945,15 +1945,14 @@ enum css_motion_kind {
 };
 /* The bit of css_motions_animation_apply's masks for the opacity, which an animation gives apart from those channels. */
 #define CSS_MOTION_OPACITY_MASK (1 << CSS_MOTION_CHANNELS)
-/* The bit of css_motions_animation_apply's masks for a channel css_motion_channel names. */
-int css_motion_channel_bit(int channel);
+/* The bit of css_motions_animation_apply's masks for a channel css_motion_channel names (each channel has one of its own). */
+uint64_t css_motion_channel_bit(int channel);
 
 /*
- * The transitions of transform, translate, scale, opacity, flex-grow, flex-shrink, order and the lengths (width, height, their
+ * The transitions of transform, translate, scale, opacity, flex-grow, flex-shrink, order, the lengths (width, height, their
  * minimums and maximums, margins, paddings, offsets and flex-basis) and the widths, colors and offset of the border and the outline
- * (css/motion.c).  A table of the elements that have one, which the page
- * keeps for as long as its document: css_motions_apply changes a computed style to the value a running transition has now,
- * from the time of the clock the page runs on.
+ * (css/motion.c).  A table of the elements that have one, which the page keeps for as long as its document: css_motions_apply
+ * changes a computed style to the value a running transition has now, from the time of the clock the page runs on.
  */
 int css_motions_create(struct css_motions **motions);
 void css_motions_destroy(struct css_motions *motions);
@@ -2009,7 +2008,7 @@ int css_motions_script_find(const struct css_motions *motions, const struct dom_
 /* Ends the changes kept of the properties of a mask (a bit each) of an element, so that their transitions stop (the properties left its transition list). */
 void css_motions_script_cancel(struct css_motions *motions, const struct dom_element *element, int mask);
 /* What an element's animation gives the style being computed: the channels (a bit each) it gives a value, and whether its values change over time. */
-void css_motions_animation_apply(struct css_motions *motions, const struct dom_element *element, int index, int mask, int moves);
+void css_motions_animation_apply(struct css_motions *motions, const struct dom_element *element, int index, uint64_t mask, int moves);
 /* Mixes a channel's value in two styles into a style; ENOMEM leaves it as it was. */
 int css_motion_style_mix(int channel, const struct css_style *a, const struct css_style *b, float t, struct css_intern *intern, struct css_style *out);
 /* Whether a channel has the same value in two styles. */
