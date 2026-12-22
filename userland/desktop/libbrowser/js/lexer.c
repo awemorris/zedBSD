@@ -25,6 +25,7 @@
 #include "js/internal.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -389,7 +390,7 @@ lexer_next(
 		starts_identifier = lexer_is_identifier_start(code_point);
 		unit = lexer_peek(lexer, 0);
 		if (!starts_identifier && unit != '\\')
-			lexer_fail(lexer, "# must start a private name");
+			lexer_fail(lexer, "Invalid or unexpected token");
 		lexer_identifier(lexer, token);
 		token->kind = JS_TOKEN_PRIVATE_NAME;
 		return;
@@ -921,7 +922,7 @@ lexer_skip_block(
 	}
 
 	/* The source ended inside the comment. */
-	lexer_fail(lexer, "unterminated comment");
+	lexer_fail(lexer, "Invalid or unexpected token");
 }
 
 /* Reads an identifier (escapes decoded into the arena, else the text points into the source). */
@@ -974,16 +975,16 @@ lexer_identifier(
 		second = lexer_peek(lexer, 1);
 		if (unit == '\\') {
 			if (second != 'u')
-				lexer_fail(lexer, "invalid escape in an identifier");
+				lexer_fail(lexer, "Invalid Unicode escape sequence");
 			lexer->position += 2U;
 			code_point = lexer_unicode_escape(lexer, &valid);
 			if (!valid)
-				lexer_fail(lexer, "invalid escape in an identifier");
+				lexer_fail(lexer, "Invalid Unicode escape sequence");
 			allowed = lexer_is_identifier_part(code_point);
 			if (first)
 				allowed = lexer_is_identifier_start(code_point);
 			if (!allowed)
-				lexer_fail(lexer, "an escape in an identifier names a character it cannot hold");
+				lexer_fail(lexer, "Invalid Unicode escape sequence");
 			token->escaped = 1;
 			wb_units_append_code_point(units, code_point);
 			first = 0;
@@ -1113,7 +1114,7 @@ lexer_number(
 		lexer->position += 2U;
 		lexer_digits(lexer, base, numeral, &count, 1);
 		if (count == 0)
-			lexer_fail(lexer, "a numeral's prefix without digits");
+			lexer_fail(lexer, "Invalid or unexpected token");
 		decimal = 0;
 	} else if (unit == '0' && second >= '0' && second <= '9') {
 		/* A leading zero followed by digits: legacy octal, or decimal when an 8 or a 9 is among them. */
@@ -1133,7 +1134,7 @@ lexer_number(
 	} else {
 		/* A decimal integer part (possibly empty before a .); a separator never follows a leading 0. */
 		if (unit == '0' && second == '_')
-			lexer_fail(lexer, "a numeric separator after a leading 0");
+			lexer_fail(lexer, "Numeric separator can not be used after leading 0.");
 		lexer_digits(lexer, 10, numeral, &count, 1);
 	}
 
@@ -1161,7 +1162,7 @@ lexer_number(
 			/* At least one digit. */
 			next = lexer_peek(lexer, 0);
 			if (next < '0' || next > '9')
-				lexer_fail(lexer, "an exponent without digits");
+				lexer_fail(lexer, "Invalid or unexpected token");
 			lexer_digits(lexer, 10, numeral, &count, 1);
 		}
 	}
@@ -1174,7 +1175,7 @@ lexer_number(
 		if (decimal)
 			exponent = lexer_has_char(numeral, count, 'e');
 		if (legacy || fraction || exponent)
-			lexer_fail(lexer, "invalid BigInt literal");
+			lexer_fail(lexer, "Invalid or unexpected token");
 		bigint = 1;
 		lexer->position++;
 	}
@@ -1185,7 +1186,7 @@ lexer_number(
 	if (next == '\\' || (next >= '0' && next <= '9'))
 		follows = 1;
 	if (follows)
-		lexer_fail(lexer, "an identifier starts right after a numeral");
+		lexer_fail(lexer, "Invalid or unexpected token");
 
 	/* The value, read exactly and rounded once: a decimal numeral, or the digits of another base. */
 	numeral[count] = '\0';
@@ -1267,7 +1268,7 @@ lexer_string(
 	for (;;) {
 		/* The source must not end inside. */
 		if (lexer->position >= lexer->length)
-			lexer_fail(lexer, "unterminated string");
+			lexer_fail(lexer, "Invalid or unexpected token");
 
 		/* The closing quote. */
 		unit = lexer->source[lexer->position];
@@ -1276,7 +1277,7 @@ lexer_string(
 
 		/* LF and CR cannot be in a string (LS and PS can). */
 		if (unit == 0x0AU || unit == 0x0DU)
-			lexer_fail(lexer, "unterminated string");
+			lexer_fail(lexer, "Invalid or unexpected token");
 
 		/* An escape. */
 		if (unit == '\\') {
@@ -1337,7 +1338,7 @@ lexer_template(
 	for (;;) {
 		/* The source must not end inside. */
 		if (lexer->position >= lexer->length)
-			lexer_fail(lexer, "unterminated template");
+			lexer_fail(lexer, "Unexpected end of input");
 
 		/* ` ends the template. */
 		unit = lexer->source[lexer->position];
@@ -1419,7 +1420,7 @@ lexer_escape(
 	/* The character after the backslash. */
 	lexer->position++;
 	if (lexer->position >= lexer->length)
-		lexer_fail(lexer, "unterminated escape");
+		lexer_fail(lexer, "Invalid or unexpected token");
 	unit = lexer->source[lexer->position];
 
 	/* A line continuation adds nothing. */
@@ -1435,7 +1436,7 @@ lexer_escape(
 		low = lexer_hex(lexer_peek(lexer, 2));
 		if (high < 0 || low < 0) {
 			if (!template_part)
-				lexer_fail(lexer, "invalid \\x escape");
+				lexer_fail(lexer, "Invalid hexadecimal escape sequence");
 			lexer->position++;
 			return 0;
 		}
@@ -1453,7 +1454,7 @@ lexer_escape(
 		code_point = lexer_unicode_escape(lexer, &valid);
 		if (!valid) {
 			if (!template_part)
-				lexer_fail(lexer, "invalid \\u escape");
+				lexer_fail(lexer, "Invalid Unicode escape sequence");
 			return 0;
 		}
 
@@ -1562,7 +1563,7 @@ lexer_regexp(
 		/* The body must end on its line. */
 		ended = lexer_line_ends(lexer);
 		if (ended)
-			lexer_fail(lexer, "unterminated regular expression");
+			lexer_fail(lexer, "Invalid regular expression: missing /");
 		unit = lexer->source[lexer->position];
 
 		/* An escape takes the next character, which must not end the line. */
@@ -1570,7 +1571,7 @@ lexer_regexp(
 			lexer->position++;
 			ended = lexer_line_ends(lexer);
 			if (ended)
-				lexer_fail(lexer, "unterminated regular expression");
+				lexer_fail(lexer, "Invalid regular expression: missing /");
 			lexer->position++;
 			continue;
 		}
@@ -1604,7 +1605,7 @@ lexer_regexp(
 	/* An escape cannot spell a flag. */
 	unit = lexer_peek(lexer, 0);
 	if (unit == '\\')
-		lexer_fail(lexer, "an escape in a regular expression's flags");
+		lexer_fail(lexer, "Invalid regular expression flags");
 
 	/* The token. */
 	token->kind = JS_TOKEN_REGEXP;
@@ -1875,7 +1876,7 @@ lexer_punctuator(
 
 	/* Nothing matches. */
 	if (punctuator == JS_P_NONE)
-		lexer_fail(lexer, "unexpected character");
+		lexer_fail(lexer, "Invalid or unexpected token");
 
 	/* The token. */
 	token->kind = JS_TOKEN_PUNCTUATOR;
@@ -1957,6 +1958,104 @@ lexer_line_ends(
 
 	/* Reports it. */
 	return terminator;
+}
+
+/*
+ * Fails the parse at the current token with V8's words for a token that
+ * cannot stand there: "Unexpected end of input", "Unexpected identifier
+ * 'NAME'", "Unexpected number", "Unexpected string", "Unexpected template
+ * string", "Unexpected strict mode reserved word", and else "Unexpected
+ * token 'TEXT'" with the token's text.
+ */
+void
+js_fail_unexpected(
+	struct js_parser *parser)
+{
+	const struct js_token *token;
+	const struct js_lexer *lexer;
+	char message[sizeof(((struct js_syntax_error *)NULL)->message)];
+	const char *words;
+	size_t used;
+	uint32_t index;
+	uint32_t first;
+	uint32_t last;
+	uint32_t point;
+	uint16_t unit;
+	int strict;
+
+	/* The kinds that are named without their text. */
+	lexer = &parser->lexer;
+	token = &lexer->token;
+	strict = parser->context.strict;
+	words = NULL;
+	switch (token->kind) {
+	case JS_TOKEN_END:
+		words = "Unexpected end of input";
+		break;
+	case JS_TOKEN_NUMBER:
+	case JS_TOKEN_BIGINT:
+		words = "Unexpected number";
+		break;
+	case JS_TOKEN_STRING:
+		words = "Unexpected string";
+		break;
+	case JS_TOKEN_TEMPLATE:
+		words = "Unexpected template string";
+		break;
+	case JS_TOKEN_REGEXP:
+		words = "Unexpected regular expression";
+		break;
+	case JS_TOKEN_IDENTIFIER:
+		if (strict && !js_word_is_reserved(token->text, token->text_length, 0) && js_token_is_reserved(token, 1))
+			words = "Unexpected strict mode reserved word";
+		else if (js_token_is_reserved(token, strict))
+			words = "Unexpected token";
+		else
+			words = "Unexpected identifier";
+		break;
+	case JS_TOKEN_PRIVATE_NAME:
+		words = "Unexpected identifier";
+		break;
+	default:
+		words = "Unexpected token";
+		break;
+	}
+	if (strcmp(words, "Unexpected token") != 0 && strcmp(words, "Unexpected identifier") != 0)
+		js_fail(parser, words);
+
+	/* The others with their text in quotes (UTF-8, cut short when it does not fit). */
+	used = (size_t)snprintf(message, sizeof(message), "%s '", words);
+	first = token->start >= lexer->origin ? token->start - lexer->origin : 0U;
+	last = token->end >= lexer->origin ? token->end - lexer->origin : first;
+	if (last > lexer->length)
+		last = lexer->length;
+	for (index = first; index < last && used + 6U < sizeof(message); index++) {
+		unit = lexer->source[index];
+		point = unit;
+		if (unit >= 0xD800U && unit < 0xDC00U && index + 1U < last &&
+		    lexer->source[index + 1U] >= 0xDC00U && lexer->source[index + 1U] < 0xE000U) {
+			point = 0x10000U + (((uint32_t)unit - 0xD800U) << 10) + ((uint32_t)lexer->source[index + 1U] - 0xDC00U);
+			index++;
+		}
+		if (point < 0x80U) {
+			message[used++] = (char)point;
+		} else if (point < 0x800U) {
+			message[used++] = (char)(0xC0U | (point >> 6));
+			message[used++] = (char)(0x80U | (point & 0x3FU));
+		} else if (point < 0x10000U) {
+			message[used++] = (char)(0xE0U | (point >> 12));
+			message[used++] = (char)(0x80U | ((point >> 6) & 0x3FU));
+			message[used++] = (char)(0x80U | (point & 0x3FU));
+		} else {
+			message[used++] = (char)(0xF0U | (point >> 18));
+			message[used++] = (char)(0x80U | ((point >> 12) & 0x3FU));
+			message[used++] = (char)(0x80U | ((point >> 6) & 0x3FU));
+			message[used++] = (char)(0x80U | (point & 0x3FU));
+		}
+	}
+	message[used++] = '\'';
+	message[used] = '\0';
+	js_fail(parser, message);
 }
 
 /* Fails the parse at the lexer's place. */

@@ -95,6 +95,307 @@
       enumerable: true, configurable: true
     });
   })();
+  // ---- navigator.plugins and navigator.mimeTypes: the PDF viewer's five plugins and its two types, as Chrome reports them
+  // (PluginArray, MimeTypeArray, Plugin and MimeType).  The two arrays and each plugin are Web IDL's legacy platform objects: their
+  // items are own properties by index (enumerable) and by name (not enumerable) that no assignment, definition or deletion changes,
+  // and a script may add other properties.  Each is a Proxy over an ordinary object of its interface's prototype, which keeps what a
+  // script adds; its state is kept by the Proxy.  A plugin makes new types each time one is asked for, as Chrome's does; the types
+  // of navigator.mimeTypes are made once and name the first plugin.
+  if (g.navigator) (function () {
+    var PDF_PLUGINS = ['PDF Viewer', 'Chrome PDF Viewer', 'Chromium PDF Viewer', 'Microsoft Edge PDF Viewer', 'WebKit built-in PDF'];
+    var PDF_TYPES = ['application/pdf', 'text/pdf'];
+    var PDF_DESCRIPTION = 'Portable Document Format';
+    var ARRAY_VALUES = Array.prototype.values;
+    var STATE = new SAFE_WEAK_MAP();
+    var navigatorPrototype = g.Navigator ? g.Navigator.prototype : REFLECT_GET_PROTOTYPE_OF(g.navigator);
+    var plugins = null, types = null;
+    function add(a, v) { REFLECT_DEFINE_PROPERTY(a, a.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); }
+    function state(self, kind) {
+      var s = WEAK_MAP_GET(STATE, self);
+      if (s === undefined || s.kind !== kind) throw new SAFE_TYPE_ERROR('Illegal invocation');
+      return s;
+    }
+    function find(list, name) {
+      var i;
+      for (i = 0; i < list.length; i++) if (list[i] === name) return i;
+      return -1;
+    }
+    // The index a key names (an array index under 2^32 - 1), or -1.
+    function index(k) { return typeof k === 'string' && REGEXP_TEST(/^(?:0|[1-9][0-9]*)$/, k) && +k < 4294967295 ? +k : -1; }
+    // A legacy platform object of the prototype over the state (kind, length, names, item(i) that makes or finds the item).
+    function legacy(proto, s) {
+      var target = OBJECT_CREATE(proto), proxy;
+      // The item a name that is not an index shows (one of the names, which neither the object nor its prototypes have), or -1.
+      function named(k) {
+        var i = typeof k === 'string' ? find(s.names, k) : -1;
+        return i < 0 || OBJECT_HAS_OWN(target, k) || REFLECT_HAS(proto, k) ? -1 : i;
+      }
+      proxy = new SAFE_PROXY(target, {
+        __proto__: null,
+        get: function (t, k, r) {
+          var i = index(k);
+          if (i >= 0 ? i < s.length : (i = named(k)) >= 0) return s.item(i);
+          return REFLECT_GET(t, k, r);
+        },
+        has: function (t, k) {
+          var i = index(k);
+          return (i >= 0 ? i < s.length : named(k) >= 0) || REFLECT_HAS(t, k);
+        },
+        getOwnPropertyDescriptor: function (t, k) {
+          var i = index(k);
+          if (i >= 0 && i < s.length) return { __proto__: null, value: s.item(i), writable: false, enumerable: true, configurable: true };
+          if (i < 0 && (i = named(k)) >= 0) return { __proto__: null, value: s.item(i), writable: false, enumerable: false, configurable: true };
+          return REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(t, k);
+        },
+        set: function (t, k, v, r) {
+          var i = index(k);
+          // No item can be assigned: an index of this object never is, a name it shows is read-only.
+          if (i >= 0 ? r === proxy || i < s.length : named(k) >= 0) return false;
+          return REFLECT_SET(t, k, v, r);
+        },
+        defineProperty: function (t, k, d) {
+          if (index(k) >= 0) throw new SAFE_TYPE_ERROR('Failed to set an indexed property [' + k + "] on '" + s.kind + "': Index property setter is not supported.");
+          if (named(k) >= 0) return false;
+          return REFLECT_DEFINE_PROPERTY(t, k, d);
+        },
+        deleteProperty: function (t, k) {
+          var i = index(k);
+          if (i >= 0 ? i < s.length : named(k) >= 0) return false;
+          return REFLECT_DELETE_PROPERTY(t, k);
+        },
+        ownKeys: function (t) {
+          var keys = [], own = REFLECT_OWN_KEYS(t), i;
+          for (i = 0; i < s.length; i++) add(keys, '' + i);
+          for (i = 0; i < s.names.length; i++) if (named(s.names[i]) >= 0) add(keys, s.names[i]);
+          for (i = 0; i < own.length; i++) add(keys, own[i]);
+          return keys;
+        },
+        preventExtensions: function () { return false; }
+      });
+      WEAK_MAP_SET(STATE, proxy, s);
+      return proxy;
+    }
+    // The interface object of a name, which refuses to be called or constructed; its prototype gets the members (in their order,
+    // enumerable), the constructor, the tag and, for a list, Array.prototype.values as its iterator.
+    function interfaceObject(name, members, iterable) {
+      var C = [function () { throw new SAFE_TYPE_ERROR(new.target === undefined ? 'Illegal constructor' : "Failed to construct '" + name + "': Illegal constructor"); }][0];
+      var keys = REFLECT_OWN_KEYS(members), proto = C.prototype, i, d;
+      OBJECT_DEFINE_PROPERTY(C, 'name', { __proto__: null, value: name });
+      REFLECT_DELETE_PROPERTY(proto, 'constructor');
+      for (i = 0; i < keys.length; i++) {
+        d = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(members, keys[i]);
+        d.enumerable = true;
+        OBJECT_DEFINE_PROPERTY(proto, keys[i], d);
+      }
+      OBJECT_DEFINE_PROPERTY(proto, 'constructor', { __proto__: null, value: C, writable: true, configurable: true, enumerable: false });
+      tag(C, name);
+      if (iterable) OBJECT_DEFINE_PROPERTY(proto, Symbol.iterator, { __proto__: null, value: ARRAY_VALUES, writable: true, configurable: true, enumerable: false });
+      OBJECT_DEFINE_PROPERTY(C, 'prototype', { __proto__: null, writable: false });
+      def(g, name, C);
+      return C;
+    }
+    // length, item() and namedItem() of a list of a kind.
+    function listMembers(kind, more) {
+      var members = {
+        get length() { return state(this, kind).length; },
+        item(index) {
+          var s = state(this, kind), i;
+          if (arguments.length < 1) throw new SAFE_TYPE_ERROR("Failed to execute 'item' on '" + kind + "': 1 argument required, but only 0 present.");
+          i = index >>> 0;
+          return i < s.length ? s.item(i) : null;
+        },
+        namedItem(name) {
+          var s = state(this, kind), i;
+          if (arguments.length < 1) throw new SAFE_TYPE_ERROR("Failed to execute 'namedItem' on '" + kind + "': 1 argument required, but only 0 present.");
+          i = find(s.names, `${name}`);
+          return i < 0 ? null : s.item(i);
+        }
+      };
+      var keys = more ? REFLECT_OWN_KEYS(more) : [], i;
+      for (i = 0; i < keys.length; i++) OBJECT_DEFINE_PROPERTY(members, keys[i], REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(more, keys[i]));
+      return members;
+    }
+    var PluginArray = interfaceObject('PluginArray', listMembers('PluginArray', { refresh() { state(this, 'PluginArray'); } }), true);
+    var MimeTypeArray = interfaceObject('MimeTypeArray', listMembers('MimeTypeArray', null), true);
+    var pluginMembers = {
+      get name() { return state(this, 'Plugin').name; },
+      get filename() { state(this, 'Plugin'); return 'internal-pdf-viewer'; },
+      get description() { state(this, 'Plugin'); return PDF_DESCRIPTION; }
+    };
+    var listed = listMembers('Plugin', null), listedKeys = REFLECT_OWN_KEYS(listed), at;
+    for (at = 0; at < listedKeys.length; at++) OBJECT_DEFINE_PROPERTY(pluginMembers, listedKeys[at], REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(listed, listedKeys[at]));
+    var Plugin = interfaceObject('Plugin', pluginMembers, true);
+    var MimeType = interfaceObject('MimeType', {
+      get type() { return state(this, 'MimeType').type; },
+      get suffixes() { state(this, 'MimeType'); return 'pdf'; },
+      get description() { state(this, 'MimeType'); return PDF_DESCRIPTION; },
+      get enabledPlugin() { return state(this, 'MimeType').plugin; }
+    }, false);
+    function mimeType(i, plugin) {
+      var m = OBJECT_CREATE(MimeType.prototype);
+      WEAK_MAP_SET(STATE, m, { kind: 'MimeType', type: PDF_TYPES[i], plugin: plugin });
+      return m;
+    }
+    function plugin(i) {
+      var p = legacy(Plugin.prototype, { kind: 'Plugin', length: PDF_TYPES.length, names: PDF_TYPES, name: PDF_PLUGINS[i], item: function (j) { return mimeType(j, p); } });
+      return p;
+    }
+    // The lists, made when a script first asks for one.
+    function made() {
+      var list = [], mimes = [], i;
+      if (plugins !== null) return;
+      for (i = 0; i < PDF_PLUGINS.length; i++) add(list, plugin(i));
+      for (i = 0; i < PDF_TYPES.length; i++) add(mimes, mimeType(i, list[0]));
+      plugins = legacy(PluginArray.prototype, { kind: 'PluginArray', length: list.length, names: PDF_PLUGINS, item: function (j) { return list[j]; } });
+      types = legacy(MimeTypeArray.prototype, { kind: 'MimeTypeArray', length: mimes.length, names: PDF_TYPES, item: function (j) { return mimes[j]; } });
+    }
+    OBJECT_DEFINE_PROPERTY(navigatorPrototype, 'plugins', {
+      __proto__: null, get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get plugins() { NAVIGATOR_CHECK(this); made(); return plugins; } }, 'plugins').get,
+      enumerable: true, configurable: true
+    });
+    OBJECT_DEFINE_PROPERTY(navigatorPrototype, 'mimeTypes', {
+      __proto__: null, get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get mimeTypes() { NAVIGATOR_CHECK(this); made(); return types; } }, 'mimeTypes').get,
+      enumerable: true, configurable: true
+    });
+    // navigator.deviceMemory: the machine's memory in GiB as Chrome approximates it (undefined outside a secure context).
+    OBJECT_DEFINE_PROPERTY(navigatorPrototype, 'deviceMemory', {
+      __proto__: null, get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get deviceMemory() { NAVIGATOR_CHECK(this); return secureContext() ? native.deviceMemory() : undefined; } }, 'deviceMemory').get,
+      enumerable: true, configurable: true
+    });
+  })();
+  // ---- navigator.permissions: Permissions and PermissionStatus.  query() answers each name Chrome knows as Chrome answers it for a
+  // page nobody gave a permission to (the state, and the name Chrome reports, which is its own for some), and refuses the names
+  // Chrome refuses with Chrome's words.  The answer comes in a later task, as a browser's does (it asks its process).
+  if (g.navigator && typeof g.Permissions === 'undefined') (function () {
+    // name: [state, the name the status reports] or a string, the refusal.
+    var ANSWERS = {
+      __proto__: null,
+      'geolocation': ['prompt', 'geolocation'], 'notifications': ['prompt', 'notifications'], 'midi': ['prompt', 'midi'],
+      'camera': ['prompt', 'video_capture'], 'microphone': ['prompt', 'audio_capture'], 'background-fetch': ['granted', 'background_fetch'],
+      'background-sync': ['granted', 'background_sync'], 'persistent-storage': ['prompt', 'durable_storage'],
+      'accelerometer': ['granted', 'sensors'], 'gyroscope': ['granted', 'sensors'], 'magnetometer': ['granted', 'sensors'],
+      'screen-wake-lock': ['granted', 'screen_wake_lock'], 'display-capture': ['prompt', 'display_capture'],
+      'clipboard-read': ['prompt', 'clipboard_read'], 'clipboard-write': ['granted', 'clipboard_write'],
+      'payment-handler': ['granted', 'payment_handler'], 'idle-detection': ['prompt', 'idle_detection'],
+      'periodic-background-sync': ['denied', 'periodic_background_sync'], 'storage-access': ['granted', 'storage-access'],
+      'window-management': ['prompt', 'window-management'], 'local-fonts': ['prompt', 'local_fonts'],
+      'captured-surface-control': ['prompt', 'captured-surface-control'], 'keyboard-lock': ['granted', 'keyboard-lock'],
+      'pointer-lock': ['granted', 'pointer-lock'], 'local-network-access': ['prompt', 'local-network-access'],
+      'speaker-selection': 'The Speaker Selection API is not enabled.', 'ambient-light-sensor': 'GenericSensorExtraClasses flag is not enabled.',
+      'nfc': 'Web NFC is not enabled.', 'system-wake-lock': 'System Wake Lock is not enabled.',
+      'top-level-storage-access': 'The requested origin is invalid.', 'web-app-installation': 'The Web App Install API is not enabled.',
+      'push': ['prompt', 'notifications'], 'fullscreen': ['granted', 'fullscreen']
+    };
+    var FAILED = "Failed to execute 'query' on 'Permissions': ";
+    var KEYS = new SAFE_WEAK_MAP(), token = {}, permissions = null;
+    function Permissions() { throw new SAFE_TYPE_ERROR(new.target === undefined ? 'Illegal constructor' : "Failed to construct 'Permissions': Illegal constructor"); }
+    function status(self) {
+      var s = WEAK_MAP_GET(KEYS, self);
+      if (s === undefined || s.kind !== 'PermissionStatus') throw new SAFE_TYPE_ERROR('Illegal invocation');
+      return s;
+    }
+    class PermissionStatus extends EventTarget {
+      constructor(key, state, name) {
+        if (key !== token) throw new SAFE_TYPE_ERROR('Illegal constructor');
+        super();
+        WEAK_MAP_SET(KEYS, this, { kind: 'PermissionStatus', state: state, name: name });
+      }
+      get name() { return status(this).name; }
+      get state() { return status(this).state; }
+    }
+    var members = {
+      query(permissionDesc) {
+        var name, answer;
+        try {
+          if (WEAK_MAP_GET(KEYS, this) !== 'Permissions') throw new SAFE_TYPE_ERROR(FAILED + 'Illegal invocation');
+          if (arguments.length < 1) throw new SAFE_TYPE_ERROR(FAILED + '1 argument required, but only 0 present.');
+          if (permissionDesc !== undefined && permissionDesc !== null && typeof permissionDesc !== 'object' && typeof permissionDesc !== 'function') {
+            throw new SAFE_TYPE_ERROR(FAILED + "The provided value is not of type 'PermissionDescriptor'.");
+          }
+          name = permissionDesc === undefined || permissionDesc === null ? undefined : permissionDesc.name;
+          if (name === undefined) throw new SAFE_TYPE_ERROR(FAILED + "Failed to read the 'name' property from 'PermissionDescriptor': Required member is undefined.");
+          name = `${name}`;
+          answer = ANSWERS[name];
+          if (answer === undefined) {
+            throw new SAFE_TYPE_ERROR(FAILED + "Failed to read the 'name' property from 'PermissionDescriptor': The provided value '" + name + "' is not a valid enum value of type PermissionName.");
+          }
+          if (typeof answer === 'string') throw new SAFE_TYPE_ERROR(FAILED + answer);
+          if (name === 'push' && !permissionDesc.userVisibleOnly) throw new SAFE_DOM_EXCEPTION(FAILED + "Push Permission without userVisibleOnly:true isn't supported yet.", 'NotSupportedError');
+          if (name === 'fullscreen' && !permissionDesc.allowWithoutGesture) throw new SAFE_TYPE_ERROR(FAILED + 'Fullscreen Permission only supports allowWithoutGesture:true.');
+          return new SAFE_PROMISE(function (resolve) { SET_TIMEOUT(function () { resolve(new PermissionStatus(token, answer[0], answer[1])); }, 0); });
+        } catch (e) {
+          return PROMISE_REJECT(e);
+        }
+      }
+    };
+    REFLECT_DELETE_PROPERTY(Permissions.prototype, 'constructor');
+    OBJECT_DEFINE_PROPERTY(Permissions.prototype, 'query', { __proto__: null, value: members.query, writable: true, enumerable: true, configurable: true });
+    OBJECT_DEFINE_PROPERTY(Permissions.prototype, 'constructor', { __proto__: null, value: Permissions, writable: true, configurable: true, enumerable: false });
+    OBJECT_DEFINE_PROPERTY(Permissions, 'prototype', { __proto__: null, writable: false });
+    tag(Permissions, 'Permissions');
+    // The status's members in the order the interface lists them, the constructor last.
+    delete PermissionStatus.prototype.constructor;
+    Object.defineProperties(PermissionStatus.prototype, { name: { enumerable: true }, state: { enumerable: true } });
+    ownHandler(PermissionStatus.prototype, 'change');
+    OBJECT_DEFINE_PROPERTY(PermissionStatus.prototype, 'constructor', { __proto__: null, value: PermissionStatus, writable: true, configurable: true, enumerable: false });
+    tag(PermissionStatus, 'PermissionStatus');
+    def(g, 'Permissions', Permissions);
+    def(g, 'PermissionStatus', PermissionStatus);
+    OBJECT_DEFINE_PROPERTY(g.Navigator ? g.Navigator.prototype : REFLECT_GET_PROTOTYPE_OF(g.navigator), 'permissions', {
+      __proto__: null,
+      get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get permissions() {
+        NAVIGATOR_CHECK(this);
+        if (permissions === null) {
+          permissions = OBJECT_CREATE(Permissions.prototype);
+          WEAK_MAP_SET(KEYS, permissions, 'Permissions');
+        }
+        return permissions;
+      } }, 'permissions').get,
+      enumerable: true, configurable: true
+    });
+  })();
+  // ---- window.chrome: loadTimes(), csi() and app, as Chrome gives them to a page of the web.  The times come from the window's
+  // time origin and the moments its document was parsed and loaded; the document came over HTTP/1.1 for an http or https address.
+  (function () {
+    var performanceObject = g.performance, timeOriginGetter = null, parsed = 0, loaded = 0, d;
+    if (g.Performance) {
+      d = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Performance.prototype, 'timeOrigin');
+      if (d && typeof d.get === 'function') timeOriginGetter = UNCURRY(d.get);
+    }
+    function origin() { return timeOriginGetter !== null && performanceObject ? timeOriginGetter(performanceObject) : 0; }
+    function now() { return PERFORMANCE_NOW !== null && performanceObject ? REFLECT_APPLY(PERFORMANCE_NOW, performanceObject, []) : 0; }
+    EVENT_TARGET_ADD(g, 'DOMContentLoaded', function () { if (parsed === 0) parsed = now(); }, true);
+    EVENT_TARGET_ADD(g, 'load', function () { if (loaded === 0) loaded = now(); }, true);
+    function seconds(ms) { return ms === 0 ? 0 : Math.round(origin() + ms) / 1000; }
+    // Chrome's functions have no names (each is taken from an array, so that it gets none).
+    var loadTimes = [function () {
+      var start = Math.round(origin()) / 1000, protocol = location.protocol, web = protocol === 'https:' || protocol === 'http:';
+      return {
+        requestTime: start, startLoadTime: start, commitLoadTime: start, finishDocumentLoadTime: seconds(parsed), finishLoadTime: seconds(loaded),
+        firstPaintTime: seconds(parsed), firstPaintAfterLoadTime: 0, navigationType: 'Other', wasFetchedViaSpdy: false,
+        wasNpnNegotiated: protocol === 'https:', npnNegotiatedProtocol: protocol === 'https:' ? 'http/1.1' : '',
+        wasAlternateProtocolAvailable: false, connectionInfo: web ? 'http/1.1' : 'unknown'
+      };
+    }][0];
+    var csi = [function () {
+      return { startE: Math.round(origin()), onloadT: loaded === 0 ? 0 : Math.round(origin() + loaded), pageT: Math.round(now() * 1000) / 1000, tran: 15 };
+    }][0];
+    function refuse(name, args) { if (args.length > 0) throw new SAFE_TYPE_ERROR('Error in invocation of app.' + name + '(): '); }
+    var app = {
+      isInstalled: false,
+      getDetails() { refuse('getDetails', arguments); return null; },
+      getIsInstalled() { refuse('getIsInstalled', arguments); return false; },
+      installState() {
+        var callback = arguments[0];
+        if (arguments.length > 1 || (callback !== undefined && typeof callback !== 'function')) throw new SAFE_TYPE_ERROR('Error in invocation of app.installState(optional function callback): ');
+        if (typeof callback === 'function') SET_TIMEOUT(function () { callback('not_installed'); }, 0);
+      },
+      runningState() { refuse('runningState', arguments); return 'cannot_run'; },
+      InstallState: { DISABLED: 'disabled', INSTALLED: 'installed', NOT_INSTALLED: 'not_installed' },
+      RunningState: { CANNOT_RUN: 'cannot_run', READY_TO_RUN: 'ready_to_run', RUNNING: 'running' }
+    };
+    if (!('chrome' in g)) def(g, 'chrome', { loadTimes: loadTimes, csi: csi, app: app });
+  })();
   if (!g.open) def(g, 'open', function open() { return null; });
   if (!g.close) def(g, 'close', function close() {});
   if (!g.focus) { def(g, 'focus', function focus() {}); def(g, 'blur', function blur() {}); }
