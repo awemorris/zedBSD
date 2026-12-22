@@ -2312,12 +2312,13 @@ verify_params(
 {
 	size_t index;
 	const struct ir_param *param;
+	const struct ir_slot *slot;
 	enum ir_type register_type;
 	int problems;
 
 	problems = 0;
 
-	/* Each parameter is a scalar with a register or an aggregate with a layout and a slot. */
+	/* Each parameter is a scalar with a register or an aggregate with a layout and a slot of its size and at least its alignment. */
 	for (index = 0;
 	     index < func->params.count;
 	     index++) {
@@ -2328,6 +2329,11 @@ verify_params(
 				problems++;
 			} else {
 				problems += verify_agg(func, param->agg, diag);
+				slot = ir_slot_at(func, param->slot);
+				if (slot->size != param->agg->size || slot->align < param->agg->align) {
+					report_format(diag, NULL, "V6", "aggregate parameter %lu has a slot of another size or of a lower alignment than its layout", (unsigned long)index);
+					problems++;
+				}
 			}
 		} else if (param->type == IR_VOID || param->vreg == 0 || param->vreg > func->vreg_count) {
 			report_format(diag, NULL, "V6", "parameter %lu has no valid register", (unsigned long)index);

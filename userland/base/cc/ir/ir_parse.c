@@ -1108,16 +1108,21 @@ parse_slot(
 		has_name = 1;
 	}
 
-	/* A slot the head made is completed: an aggregate parameter's must agree, room made between parameters takes the line's values. */
+	/*
+	 * A slot the head made is completed: an aggregate parameter's must have
+	 * the size of its layout and at least its alignment, and takes the line's
+	 * alignment; room made between parameters takes the line's values.
+	 */
 	if (number < state->param_slots) {
 		slot = ir_slot_at(state->func, (uint32_t)number);
 		entry = zc_vec_at(&state->slot_state, number);
 		if (*entry == PARSE_SLOT_PARAM) {
-			if (slot->size != size || slot->align != align || !taken) {
+			if (slot->size != size || align < slot->align || !taken) {
 				parse_error(state, "slot does not agree with its aggregate parameter");
 				return -1;
 			}
 
+			slot->align = (unsigned)align;
 			*entry = PARSE_SLOT_MADE;
 		} else if (*entry == PARSE_SLOT_PENDING) {
 			slot->size = size;

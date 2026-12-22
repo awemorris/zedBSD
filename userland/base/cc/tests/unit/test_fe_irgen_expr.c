@@ -667,6 +667,116 @@ test_irgen_low_align_copies(void)
 	run_cases(cases, sizeof(cases) / sizeof(cases[0]));
 }
 
+/* Returns the alignment of the slot of the first parameter of a function of a module, or 0 when it has none. */
+static unsigned
+first_param_slot_align(
+	const struct ir_module *module,
+	const char *name)
+{
+	const struct ir_func *func;
+	const struct ir_param *param;
+	uint32_t number;
+
+	/* Finds the function and its first parameter. */
+	number = ir_symbol_find(module, name);
+	CHECK(number != IR_NONE);
+	if (number == IR_NONE)
+		return 0;
+
+	func = ir_symbol_at(module, number)->func;
+	CHECK(func != NULL);
+	if (func == NULL || func->params.count == 0)
+		return 0;
+
+	param = ir_param_at(func, 0);
+	CHECK_U64(param->type, IR_BLK);
+	if (param->type != IR_BLK)
+		return 0;
+
+	/* Succeeded: the alignment of the slot the parameter arrives in. */
+	return ir_slot_at(func, param->slot)->align;
+}
+
+/*
+ * Checks a structure parameter whose typedef raises the alignment: it is
+ * passed as the plain tag, so its layout keeps the alignment of the tag, but
+ * the slot it arrives in, the object, has the alignment of the typedef; the
+ * printed IR reads back with that slot.
+ */
+static void
+test_irgen_raised_parameter_slot(void)
+{
+	static const char source[] =
+		"struct S { int a, b, c; };"
+		" typedef struct S S16 __attribute__((aligned(16)));"
+		" int f0(S16 s) { return s.a; }";
+	static const struct run_case cases[] = {
+		{"struct S { int a, b, c; }; typedef struct S S16 __attribute__((aligned(16)));"
+		 " int f(char c, S16 s) { return (int)((unsigned long)&s % 16) * 100 + s.c + c; }"
+		 " int main(void) { S16 x; x.a = 3; x.b = 4; x.c = 5; return f(1, x); }", 6, -1, NULL}
+	};
+	struct fe_test_unit unit;
+	struct ir_module again;
+	struct zc_diag diag;
+	struct zc_buf first;
+	struct zc_buf second;
+	const struct ir_func *func;
+	unsigned align;
+	uint32_t number;
+	int status;
+
+	status = fe_test_open(&unit, "riscv64", source, 0);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	status = fe_test_compile(&unit);
+	CHECK_I64(status, 0);
+	if (status != 0) {
+		fe_test_close(&unit);
+		return;
+	}
+
+	/* The layout has the alignment of the tag, the slot that of the typedef. */
+	align = first_param_slot_align(&unit.module, "f0");
+	CHECK_U64(align, 16);
+	number = ir_symbol_find(&unit.module, "f0");
+	if (number != IR_NONE) {
+		func = ir_symbol_at(&unit.module, number)->func;
+		if (func != NULL && func->params.count != 0)
+			CHECK_U64(ir_param_at(func, 0)->agg->align, 4);
+	}
+
+	/* Prints the module, reads that text into a new module, which verifies, and prints it again. */
+	zc_buf_init(&first);
+	ir_print(&unit.module, &first);
+	zc_buf_putc(&first, 0);
+	first.length--;
+	zc_diag_init(&diag, "ir", NULL);
+	ir_module_init(&again, &zc_target_riscv64, &diag);
+	status = ir_parse((const char *)first.data, first.length, "again.ir", &again);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		status = ir_verify(&again, &diag);
+		CHECK_I64(status, 0);
+		align = first_param_slot_align(&again, "f0");
+		CHECK_U64(align, 16);
+		zc_buf_init(&second);
+		ir_print(&again, &second);
+		zc_buf_putc(&second, 0);
+		second.length--;
+		CHECK_STR((const char *)second.data, (const char *)first.data);
+		zc_buf_free(&second);
+	}
+
+	zc_buf_free(&first);
+	ir_module_free(&again);
+	fe_test_close(&unit);
+
+	/* The object of the parameter is aligned to 16 when the program runs. */
+	run_cases_on(cases, sizeof(cases) / sizeof(cases[0]), LP64_TARGET_COUNT);
+}
+
 /*
  * Checks calls with and without prototypes (C90 6.3.2.2).
  */
@@ -1472,6 +1582,7 @@ main(void)
 	test_irgen_bitfields();
 	test_irgen_structs();
 	test_irgen_low_align_copies();
+	test_irgen_raised_parameter_slot();
 	test_irgen_calls();
 	test_irgen_varargs();
 	test_irgen_va_list_abi();
