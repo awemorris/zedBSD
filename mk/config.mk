@@ -649,7 +649,7 @@ CONFIG_USERLAND_PROGRAMS          ?=
 # [Userland Toolchain]
 #  - Description: The compiler and binary tools that build the userland
 #    programs: llvm (the project's LLVM) or zcc (zedBSD's own cc and
-#    tools, built by "make toolchain-zcc"; x86_64 only).  The userland of
+#    tools, built by "make toolchain-zcc"; x86_64, vf2, rpi4 and rpi5).  The userland of
 #    zcc is built into its own directory, build/<platform>-zcc.
 USERLAND_TOOLCHAIN                ?= llvm
 
