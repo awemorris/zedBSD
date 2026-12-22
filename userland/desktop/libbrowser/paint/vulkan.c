@@ -2425,14 +2425,14 @@ gpu_stage_layer(
 	bounds_y = (int)floorf(top);
 	bounds_right = (int)ceilf(right);
 	bounds_bottom = (int)ceilf(bottom);
-	if (bounds_x < clip->pixel_left)
-		bounds_x = clip->pixel_left;
-	if (bounds_y < clip->pixel_top)
-		bounds_y = clip->pixel_top;
-	if (bounds_right > clip->pixel_right)
-		bounds_right = clip->pixel_right;
-	if (bounds_bottom > clip->pixel_bottom)
-		bounds_bottom = clip->pixel_bottom;
+	if (bounds_x < (int)floorf(clip->left))
+		bounds_x = (int)floorf(clip->left);
+	if (bounds_y < (int)floorf(clip->top))
+		bounds_y = (int)floorf(clip->top);
+	if (bounds_right > (int)ceilf(clip->right))
+		bounds_right = (int)ceilf(clip->right);
+	if (bounds_bottom > (int)ceilf(clip->bottom))
+		bounds_bottom = (int)ceilf(clip->bottom);
 	if (bounds_x < 0)
 		bounds_x = 0;
 	if (bounds_y < 0)
@@ -2592,6 +2592,10 @@ retry:
 		job.radius_x[k] = box.radius_x[k];
 		job.radius_y[k] = box.radius_y[k];
 	}
+	job.edges[0] = clip->left;
+	job.edges[1] = clip->top;
+	job.edges[2] = clip->right;
+	job.edges[3] = clip->bottom;
 
 	/* The passes of its filters, and the pictures they use. */
 	if (filtered) {
@@ -3437,7 +3441,7 @@ gpu_stage_group(
 		}
 	}
 
-	/* The picture as an image over the group's rectangle (already scrolled, so the item's scroll goes back in); the corners of its clips are cut into it already. */
+	/* The picture as an image over the group's rectangle (already scrolled, so the item's scroll goes back in); the edges and corners of its clips are cut into it already. */
 	group_scroll = paint_item_scroll(scroll, group);
 	image.pixels = picture.pixels;
 	image.width = picture.width;
@@ -3452,6 +3456,10 @@ gpu_stage_group(
 	shown.image = &image;
 	plain = *clip;
 	plain.round_count = 0;
+	plain.left = (float)picture.x;
+	plain.top = (float)picture.y;
+	plain.right = (float)(picture.x + picture.width);
+	plain.bottom = (float)(picture.y + picture.height);
 	status = gpu_stage_image(gpu, level, &shown, group_scroll, extent, &plain);
 
 	/* The atlas holds a copy of the texels already. */

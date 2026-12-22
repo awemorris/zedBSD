@@ -39,6 +39,7 @@ layout(push_constant) uniform Frame {
 	vec4 shape;
 	vec4 shape_x;
 	vec4 shape_y;
+	vec4 edges;
 } frame;
 
 layout(location = 0) noperspective in vec2 pixel_position;
@@ -100,6 +101,17 @@ float rounded(vec2 pixel)
 	return share;
 }
 
+// The share of a pixel the rounded clip's corners leave of the share edge that the
+// clip's rectangle covers by its overlap, as the CPU renderer measures it: the least
+// of the two counts once, as a factor of edge.
+float rounded_within(vec2 pixel, float edge)
+{
+	float share = rounded(pixel);
+	if (edge > 0.0)
+		share = share < edge ? share / edge : 1.0;
+	return share;
+}
+
 void main()
 {
 	vec4 texel = texture(layer, layer_position);
@@ -140,5 +152,12 @@ void main()
 		result = texel * opacity;
 	}
 
-	color = result * rounded(floor(pixel_position));
+	// The clip's rectangle cuts the pixel by its overlap (none given for a backdrop).
+	vec2 pixel = floor(pixel_position);
+	float edge = 1.0;
+	if (frame.edges.z > frame.edges.x) {
+		vec2 overlap = clamp(min(frame.edges.zw, pixel + 1.0) - max(frame.edges.xy, pixel), 0.0, 1.0);
+		edge = overlap.x * overlap.y;
+	}
+	color = result * edge * rounded_within(pixel, edge);
 }

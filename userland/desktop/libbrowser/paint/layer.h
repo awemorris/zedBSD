@@ -218,6 +218,7 @@ struct paint_gpu_job {
 	int text;
 	size_t group;
 	size_t group_end;
+	float edges[4];
 };
 
 /*
