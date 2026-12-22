@@ -305,6 +305,7 @@ struct page_pointer_state {
 #define PAGE_TOUCH_PREVENTS 8U
 struct page_touch_prevent {
 	uint32_t contact;
+	int32_t id;
 	int prevent;
 };
 
@@ -672,6 +673,8 @@ struct page_pointer {
 	double delta_x;
 	double delta_y;
 	int clicks;
+	/* The finger's number of a tap's click, 0 for the mouse's. */
+	uint32_t contact;
 };
 
 /* What a pointer did, for page_pointer_mouse. */
@@ -867,6 +870,7 @@ int page_pointer_mouse(struct page *page, int what, const struct page_pointer *p
 int page_pointer_capture(void *context, struct dom_element *element, int32_t id, int op, int *answer);
 int page_pointer_touch(struct page *page, int what, uint32_t contact, const struct page_pointer *pointer, unsigned *actions);
 int page_pointer_compat(struct page *page, int what, uint32_t contact, const struct page_pointer *pointer, int *canceled);
+void page_pointer_click(const struct page *page, uint32_t contact, struct bind_pointer *pointer);
 unsigned page_touch_action(struct page *page, int x, int y);
 struct dom_node *page_input_element_at(struct page *page, int x, int y, int deep);
 struct bind_window *page_input_window(struct page *page, const struct dom_node *node);

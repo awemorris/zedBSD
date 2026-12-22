@@ -1151,6 +1151,7 @@ pointer_touch_up(
 	} else {
 		error = pointer_event(page, state, target, "pointerup", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, button, 0U, NULL, &canceled);
 		page->touch_prevents[page->touch_prevent_next % PAGE_TOUCH_PREVENTS].contact = state->contact;
+		page->touch_prevents[page->touch_prevent_next % PAGE_TOUCH_PREVENTS].id = state->id;
 		page->touch_prevents[page->touch_prevent_next % PAGE_TOUCH_PREVENTS].prevent = state->prevent_mouse;
 		page->touch_prevent_next++;
 	}
@@ -1185,6 +1186,44 @@ pointer_touch_free(
 	state->over = NULL;
 	state->capture = NULL;
 	state->pending = NULL;
+}
+
+/*
+ * Writes the pointer a click, an auxclick or a contextmenu says it comes from: the mouse (contact 0), or the finger of
+ * the number that was lifted last, whose tap it is.  As the click is no movement of the pointer, it is not primary
+ * and has a contact of 1 by 1 and no pressure.
+ */
+void
+page_pointer_click(
+	const struct page *page,
+	uint32_t contact,
+	struct bind_pointer *pointer)
+{
+	unsigned index;
+	unsigned count;
+	unsigned slot;
+
+	/* The mouse's. */
+	memset(pointer, 0, sizeof(*pointer));
+	pointer->id = page->pointers[0].id;
+	pointer->type = BIND_POINTER_MOUSE;
+	pointer->width = 1.0;
+	pointer->height = 1.0;
+	if (contact == 0U)
+		return;
+
+	/* The finger's, the newest first; one the page did not see lifted stays the mouse's. */
+	count = page->touch_prevent_next;
+	if (count > PAGE_TOUCH_PREVENTS)
+		count = PAGE_TOUCH_PREVENTS;
+	for (index = 1; index <= count; index++) {
+		slot = (page->touch_prevent_next - index) % PAGE_TOUCH_PREVENTS;
+		if (page->touch_prevents[slot].contact == contact) {
+			pointer->id = page->touch_prevents[slot].id;
+			pointer->type = BIND_POINTER_TOUCH;
+			return;
+		}
+	}
 }
 
 /* Tells whether the pointerdown of the finger that was lifted last with this number was canceled. */

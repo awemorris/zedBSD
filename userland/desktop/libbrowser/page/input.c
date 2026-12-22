@@ -117,6 +117,7 @@ page_mouse_event(
 	const struct page_pointer *pointer,
 	int *canceled)
 {
+	struct bind_pointer from;
 	struct bind_mouse mouse;
 	struct dom_node *target;
 	int ignored;
@@ -147,7 +148,8 @@ page_mouse_event(
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&target);
 	if (error != 0)
 		return error;
-	error = bind_fire_mouse_event(page_input_window(page, target), target, type, &mouse, canceled);
+	page_pointer_click(page, pointer->contact, &from);
+	error = bind_fire_pointer_event(page_input_window(page, target), target, type, BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, &mouse, &from, NULL, canceled);
 
 	/* The second click in a row is a double click (the third is not). */
 	if (error == 0 && mouse.detail == 2 && strcmp(type, "click") == 0)
@@ -1186,7 +1188,7 @@ page_activate_focused(
 	/* The click, from the keyboard: no place and the main button. */
 	memset(&mouse, 0, sizeof(mouse));
 	window = page_input_window(page, &element->node);
-	error = bind_fire_mouse_event(window, &element->node, "click", &mouse, &canceled);
+	error = bind_fire_pointer_event(window, &element->node, "click", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, &mouse, NULL, NULL, &canceled);
 	if (error != 0)
 		return error;
 
@@ -1587,7 +1589,7 @@ input_activate_control(
 
 	/* The click, from the keyboard: no place and the main button. */
 	memset(&mouse, 0, sizeof(mouse));
-	error = bind_fire_mouse_event(page_input_window(page, &element->node), &element->node, "click", &mouse, &canceled);
+	error = bind_fire_pointer_event(page_input_window(page, &element->node), &element->node, "click", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, &mouse, NULL, NULL, &canceled);
 	if (error != 0)
 		return error;
 	if (canceled)

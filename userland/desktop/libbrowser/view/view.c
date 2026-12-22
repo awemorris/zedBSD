@@ -585,7 +585,7 @@ static unsigned view_button_bit(int button);
 static void view_pointer_at(const struct browser_view *view, float x, float y, int button, uint32_t modifiers, struct page_pointer *pointer);
 static unsigned view_bind_modifiers(uint32_t modifiers);
 static void view_changed(struct browser_view *view);
-static int view_click(struct browser_view *view, float x, float y, uint32_t modifiers);
+static int view_click(struct browser_view *view, float x, float y, uint32_t modifiers, uint32_t contact);
 static void view_follow_link(struct browser_view *view, const char *href, const char *referrer, int referrer_policy, const char *initiator);
 static int view_refuses_top_data(struct browser_view *view, const char *href);
 static int view_link_runs_script(const char *href);
@@ -2191,6 +2191,7 @@ view_pointer_button_run(
 		if (error != 0)
 			return error;
 		view_pointer_at(view, x, y, button, modifiers, &pointer);
+		pointer.contact = contact;
 		error = page_mouse_event(view->page, "contextmenu", &pointer, &menu);
 		if (error != 0)
 			return error;
@@ -2205,7 +2206,7 @@ view_pointer_button_run(
 
 	/* The main button's click. */
 	if (button == BROWSER_BUTTON_PRIMARY) {
-		error = view_click(view, x, y, modifiers);
+		error = view_click(view, x, y, modifiers, contact);
 		if (error != 0)
 			return error;
 		return 0;
@@ -2217,6 +2218,7 @@ view_pointer_button_run(
 		if (error != 0)
 			return error;
 		view_pointer_at(view, x, y, button, modifiers, &pointer);
+		pointer.contact = contact;
 		error = page_mouse_event(view->page, "auxclick", &pointer, &menu);
 		if (error != 0)
 			return error;
@@ -8049,7 +8051,8 @@ view_click(
 	struct browser_view *view,
 	float x,
 	float y,
-	uint32_t modifiers)
+	uint32_t modifiers,
+	uint32_t contact)
 {
 	struct page_pointer pointer;
 	struct wb_buffer href;
@@ -8068,6 +8071,7 @@ view_click(
 
 	/* The page's scripts get the click first; a canceled click opens no link. */
 	view_pointer_at(view, x, y, BROWSER_BUTTON_PRIMARY, modifiers, &pointer);
+	pointer.contact = contact;
 	error = page_mouse_event(view->page, "click", &pointer, &canceled);
 	if (error != 0)
 		return error;

@@ -3703,6 +3703,7 @@ remote_input(
 			return;
 		}
 		canceled = 0;
+		pointer.contact = entry->contact;
 		if (entry->touch == VIEW_REMOTE_TAP_PRESS) {
 			(void)page_pointer_compat(page, PAGE_POINTER_PRESS, entry->contact, &pointer, &canceled);
 			if (!canceled && pointer.button == BROWSER_BUTTON_PRIMARY)

@@ -103,7 +103,8 @@ bind_fire_pointer_event(
 	}
 
 	/* A mouse's press, or a touch's or a pen's lift, is the user's activation. */
-	if ((strcmp(type, "pointerdown") == 0 && pointer->type == BIND_POINTER_MOUSE) || (strcmp(type, "pointerup") == 0 && pointer->type != BIND_POINTER_MOUSE))
+	if (pointer != NULL &&
+	    ((strcmp(type, "pointerdown") == 0 && pointer->type == BIND_POINTER_MOUSE) || (strcmp(type, "pointerup") == 0 && pointer->type != BIND_POINTER_MOUSE)))
 		bind_window_activate(window);
 
 	/* The event and its target. */
@@ -111,16 +112,12 @@ bind_fire_pointer_event(
 	if (status != 0)
 		return status;
 
-	/* The place, the pointer and the other target. */
+	/* The place, the count of the clicks, the pointer and the other target. */
 	bind_event_set_mouse(event, mouse);
+	event->detail = vm_value_int32(mouse->detail);
 	event->related = related_value;
 	vm_heap_barrier_value(window->realm->heap, &event->cell, related_value);
-	event->pointer_id = pointer->id;
-	event->pointer_type = pointer->type;
-	event->is_primary = pointer->primary;
-	event->pointer_width = pointer->width;
-	event->pointer_height = pointer->height;
-	event->pressure = pointer->pressure;
+	bind_event_set_pointer(event, pointer);
 
 	/* The dispatch. */
 	status = bind_dispatch(window, target_value, event_value, canceled);
@@ -129,6 +126,35 @@ bind_fire_pointer_event(
 
 	/* Succeeded: the event is dispatched. */
 	return 0;
+}
+
+/*
+ * Gives a pointer event the pointer it comes from; NULL is none (a click of the keyboard or of a script): the number
+ * -1, no kind, not primary, a contact of 1 by 1 and no pressure.
+ */
+void
+bind_event_set_pointer(
+	struct bind_event *event,
+	const struct bind_pointer *pointer)
+{
+	/* No pointing device. */
+	if (pointer == NULL) {
+		event->pointer_id = -1;
+		event->pointer_type = BIND_POINTER_NONE;
+		event->is_primary = 0;
+		event->pointer_width = 1.0;
+		event->pointer_height = 1.0;
+		event->pressure = 0.0;
+		return;
+	}
+
+	/* The pointer as given. */
+	event->pointer_id = pointer->id;
+	event->pointer_type = pointer->type;
+	event->is_primary = pointer->primary;
+	event->pointer_width = pointer->width;
+	event->pointer_height = pointer->height;
+	event->pressure = pointer->pressure;
 }
 
 /* Finds the pointer event a getter's this value stands for, throwing a TypeError otherwise. */
