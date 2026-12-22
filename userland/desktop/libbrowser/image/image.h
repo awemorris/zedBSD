@@ -99,6 +99,7 @@ void img_bitmap_release(struct img_bitmap *bitmap);
 int img_bitmap_create(struct img_bitmap *bitmap, int width, int height);
 void img_bitmap_renew(struct img_bitmap *bitmap);
 int img_bitmap_writable(struct img_bitmap *bitmap);
+int img_bitmap_shared(const struct img_bitmap *bitmap);
 struct img_hold *img_hold_retain(const struct img_bitmap *bitmap);
 void img_hold_release(struct img_hold *hold);
 int img_png_encode(const uint32_t *pixels, int width, int height, struct wb_buffer *out);
