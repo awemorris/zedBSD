@@ -22,6 +22,7 @@
 #include <errno.h>
 #include <float.h>
 #include <limits.h>
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -13575,11 +13576,11 @@ cascade_margin_property(
 	return property;
 }
 
-/* A z-index: the nearest integer (a half goes away from 0), held within an int. */
+/* A z-index: the nearest integer (a half goes toward positive infinity), held within an int. */
 static int
 cascade_z_index_round(double number)
 {
-	number = number < 0.0 ? number - 0.5 : number + 0.5;
+	number = floor(number + 0.5);
 	if (number >= (double)INT_MAX)
 		return INT_MAX;
 	if (number <= (double)INT_MIN)
