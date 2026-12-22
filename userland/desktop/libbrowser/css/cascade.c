@@ -15272,8 +15272,9 @@ cascade_keyframes_rule(
 }
 
 /*
- * Whether an element's animation (the index of its name in its style) has an effect by the page's clock, as the last computation of
- * the style left it: not before its delay without backwards fill, nor after its end without forwards fill.  One with no clock counts.
+ * Whether an element's animation (the index of its name in its style) has an effect now by its clock in the page's motions (the page's
+ * time, which a style computed before the time went on may not show yet): not before its delay without backwards fill, nor after its
+ * end without forwards fill.  One with no clock counts.
  */
 static int
 cascade_animation_in_effect(
@@ -15296,15 +15297,17 @@ cascade_animation_in_effect(
 }
 
 /*
- * Adds the bits (css_style_animation_bit's) of the properties the @keyframes animations of an element's style declare, of the
- * animations that have an effect now by the element's clocks.  Gives whether it added one.
+ * Adds the bits (css_style_animation_bit's) of the properties the @keyframes animations of an element's style declare: to declared
+ * those of every animation that has a rule, and to bits those of the animations that have an effect now by the element's clocks.
+ * Gives whether it added one.
  */
 int
 css_engine_animated_properties(
 	const struct css_engine *engine,
 	const struct dom_element *element,
 	const struct css_style *style,
-	unsigned char bits[CSS_STYLE_HELD_BYTES])
+	unsigned char bits[CSS_STYLE_HELD_BYTES],
+	unsigned char declared[CSS_STYLE_HELD_BYTES])
 {
 	const struct css_keyframes_rule *rule;
 	const struct css_keyframe *frame;
@@ -15315,6 +15318,7 @@ css_engine_animated_properties(
 	int index;
 	int key;
 	int added;
+	int effect;
 
 	if (!css_style_animates(style) || style->display == CSS_DISPLAY_NONE)
 		return 0;
@@ -15323,15 +15327,18 @@ css_engine_animated_properties(
 	for (index = 0; index < count; index++) {
 		css_animation_at(style, index, &animation);
 		rule = animation.name != NULL ? cascade_keyframes_rule(engine, animation.name) : NULL;
-		if (rule == NULL || !cascade_animation_in_effect(engine, element, index, &animation))
+		if (rule == NULL)
 			continue;
+		effect = cascade_animation_in_effect(engine, element, index, &animation);
 		for (at = 0; at < rule->frame_count; at++) {
 			frame = &rule->frames[at];
 			for (declaration = 0; declaration < frame->declaration_count; declaration++) {
 				key = cascade_animation_held_key(style, frame->declarations[declaration].property);
 				if (key < 0)
 					continue;
-				bits[key / 8] |= (unsigned char)(1U << (key % 8));
+				declared[key / 8] |= (unsigned char)(1U << (key % 8));
+				if (effect)
+					bits[key / 8] |= (unsigned char)(1U << (key % 8));
 				added = 1;
 			}
 		}

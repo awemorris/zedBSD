@@ -2764,7 +2764,24 @@ struct page_transition_pass {
 	struct page *page;
 	uint32_t number;
 	struct page_transition_cache *cache;
+	struct page_transition_bases *bases;
 	int contents_found;
+};
+
+/* An element's style without its @keyframes animations (its base), made for the walk of the transitions (made: 0 not yet, 1 made, -1 it could not be). */
+struct page_transition_base {
+	struct dom_element *element;
+	struct css_style *style;
+	int made;
+};
+
+/* The bases a walk of the transitions takes, in its order (next: the place after the last one taken). */
+struct page_transition_bases {
+	struct page *page;
+	struct page_transition_base *items;
+	size_t count;
+	size_t capacity;
+	size_t next;
 };
 
 /* The entries being made for a plan (they grow as the items need; error is ENOMEM once room could not be found, and no more are added). */
@@ -3274,6 +3291,200 @@ page_transition_forget(
 	}
 }
 
+/* How a record of a transition took its key (dom_transition_record.animated). */
+enum {
+	PAGE_KEY_SHOWN,		/* of the style the layout gave the element */
+	PAGE_KEY_BASE,		/* of its style without its @keyframes animations, which cover the value */
+	PAGE_KEY_COVERED	/* of the value an @keyframes animation gave (its style without them could not be had) */
+};
+
+/*
+ * Computes the style an element has without its @keyframes animations, from the style its parent keeps (neither kept nor told to
+ * anyone; a running transition does not move it either): the values the animations cover.  Gives 0 when it cannot (the parent keeps
+ * no style that is current, or the cascade failed).  Runs where styles are computed (a work lent).
+ */
+static int
+page_transition_base_make(
+	struct page *page,
+	struct dom_element *element,
+	struct css_style *style)
+{
+	const struct css_style *parent;
+	const struct dom_node *up;
+	int off;
+	int error;
+
+	/* The parent's style, read before the animations are left out (no kept style is given meanwhile). */
+	parent = NULL;
+	up = dom_flat_parent(&element->node);
+	if (up != NULL && up->type == DOM_ELEMENT) {
+		parent = css_engine_kept_style(page->css, (const struct dom_element *)up);
+		if (parent == NULL)
+			return 0;
+	}
+	off = css_animation_is_off();
+	css_animation_off(1);
+	error = css_engine_compute(page->css, element, parent, style);
+	css_animation_off(off);
+	return error == 0;
+}
+
+/* Computes the bases of a pass's list that are not made yet (a work lent: one lend for all of them). */
+static int
+page_transition_bases_work(
+	void *argument)
+{
+	struct page_transition_bases *bases;
+	size_t index;
+
+	bases = argument;
+	for (index = 0; index < bases->count; index++) {
+		if (bases->items[index].made == 0)
+			bases->items[index].made = page_transition_base_make(bases->page, bases->items[index].element, bases->items[index].style) ? 1 : -1;
+	}
+	return 0;
+}
+
+/* Adds an element to a list of bases to make (0 when there is no room: the report makes its base then). */
+static int
+page_transition_bases_add(
+	struct page_transition_bases *bases,
+	struct dom_element *element)
+{
+	struct page_transition_base *grown;
+	struct css_style *style;
+	size_t capacity;
+
+	if (bases->count == bases->capacity) {
+		capacity = bases->capacity == 0U ? 8U : bases->capacity * 2U;
+		grown = realloc(bases->items, capacity * sizeof(*grown));
+		if (grown == NULL)
+			return 0;
+		bases->items = grown;
+		bases->capacity = capacity;
+	}
+	style = malloc(sizeof(*style));
+	if (style == NULL)
+		return 0;
+	bases->items[bases->count].element = element;
+	bases->items[bases->count].style = style;
+	bases->items[bases->count].made = 0;
+	bases->count++;
+	return 1;
+}
+
+/* Frees a list of bases. */
+static void
+page_transition_bases_clear(
+	struct page_transition_bases *bases)
+{
+	size_t index;
+
+	for (index = 0; index < bases->count; index++)
+		free(bases->items[index].style);
+	free(bases->items);
+	bases->items = NULL;
+	bases->count = 0U;
+	bases->capacity = 0U;
+	bases->next = 0U;
+}
+
+/*
+ * Gives the base of an element from the pass's list, with *based 1 (made) or -1 (it could not be): the list is in the order of the walk,
+ * so it is looked for from the place after the last one given.  *based is 0, and NULL given, when the list does not have it.
+ */
+static const struct css_style *
+page_transition_bases_take(
+	struct page_transition_bases *bases,
+	const struct dom_element *element,
+	int *based)
+{
+	size_t index;
+
+	*based = 0;
+	if (bases == NULL)
+		return NULL;
+	for (index = bases->next; index < bases->count; index++) {
+		if (bases->items[index].element != element)
+			continue;
+		bases->next = index + 1U;
+		*based = bases->items[index].made;
+		return *based > 0 ? bases->items[index].style : NULL;
+	}
+	return NULL;
+}
+
+/*
+ * Whether the report of an element's transition needs its base (by its style's bits of the properties its @keyframes animations
+ * declare, css_engine_animated_properties's): a property of the transition that an animation covers now, or that one of the style
+ * declares and whose record keeps its base.
+ */
+static int
+page_transition_base_wanted(
+	const struct dom_element *element,
+	const struct css_style *given,
+	const struct page_transition_plan *plan,
+	const unsigned char animated[CSS_STYLE_HELD_BYTES],
+	const unsigned char declared[CSS_STYLE_HELD_BYTES])
+{
+	const struct page_transition_entry *entry;
+	size_t index;
+	size_t at;
+	int bit;
+
+	for (index = 0; index < plan->count; index++) {
+		entry = &plan->entries[index];
+		bit = css_style_animation_bit(given, entry->name);
+		if (bit < 0)
+			continue;
+		if ((animated[bit / 8] & (1U << (bit % 8))) != 0)
+			return 1;
+		if ((declared[bit / 8] & (1U << (bit % 8))) == 0)
+			continue;
+		for (at = 0; at < element->transition_count; at++) {
+			if (element->transitions[at].property == entry->property && element->transitions[at].animated == PAGE_KEY_BASE)
+				return 1;
+		}
+	}
+	return 0;
+}
+
+/*
+ * Lists the elements whose boxes the walk of the transitions reports with a base wanted (page_transition_base_wanted), in the walk's
+ * order, so that their bases are made in one lend before it (the walk calls the prelude between them).  The elements of display:
+ * contents, and any the list has no room for, make their bases as they are reported.
+ */
+static void
+page_transition_bases_collect(
+	struct page_transition_pass *pass,
+	const struct layout_box *box,
+	int depth)
+{
+	const struct page_transition_plan *plan;
+	const struct layout_box *child;
+	const struct css_style *given;
+	struct dom_element *element;
+	unsigned char animated[CSS_STYLE_HELD_BYTES];
+	unsigned char declared[CSS_STYLE_HELD_BYTES];
+
+	if (depth > LAYOUT_DEPTH_MAX)
+		return;
+	for (child = box; child != NULL; child = child->next) {
+		if (child->node != NULL && child->node->type == DOM_ELEMENT && !child->vt_tree && child->continuation == 0 && child->split_of == NULL &&
+		    child->style->transition_duration != NULL && css_style_animates(child->style)) {
+			element = (struct dom_element *)child->node;
+			given = child->split_style != NULL ? child->split_style : child->style;
+			memset(animated, 0, sizeof(animated));
+			memset(declared, 0, sizeof(declared));
+			if (page_transition_plan(pass->cache, child->style, &plan) == 0 &&
+			    css_engine_animated_properties(pass->page->css, element, given, animated, declared) &&
+			    page_transition_base_wanted(element, given, plan, animated, declared) && !page_transition_bases_add(pass->bases, element))
+				return;
+		}
+		page_transition_bases_collect(pass, child->first_child, depth + 1);
+	}
+}
+
 /*
  * Reports the properties of one element's transition (with the style its box was given, or the element's own when it has no box): a
  * property that was reported by the pass before and has another value now starts its events; the others are only remembered.  Gives the
@@ -3291,12 +3502,24 @@ page_transition_report(
 	const struct css_style *cascaded;
 	struct css_style unmoved;
 	const struct css_style *style;
+	const struct css_style *compared;
+	const struct css_style *taken;
+	const struct css_style *base;
+	struct page_transition_bases one;
 	unsigned char animated[CSS_STYLE_HELD_BYTES];
+	unsigned char declared[CSS_STYLE_HELD_BYTES];
 	size_t index;
 	double key;
+	double base_key;
+	double compared_key;
+	double taken_key;
 	uint32_t smooth;
-	uint32_t moving;
+	uint32_t how;
 	int animating;
+	int moving;
+	int covered;
+	int based;
+	int have_base;
 	int added;
 	int changed;
 	int status;
@@ -3305,9 +3528,17 @@ page_transition_report(
 	/* A value a running transition moves is the cascade's here: the transition's own frames are no change. */
 	cascaded = NULL;
 
-	/* So are the frames of an @keyframes animation that gives a value now. */
+	/*
+	 * So are the frames of an @keyframes animation, which cover the value they give: the value without them (the base) is the one
+	 * compared, made only for an element whose animations declare a property of its transition (once, when one needs it).
+	 */
 	memset(animated, 0, sizeof(animated));
-	animating = css_engine_animated_properties(pass->page->css, element, given, animated);
+	memset(declared, 0, sizeof(declared));
+	animating = css_engine_animated_properties(pass->page->css, element, given, animated, declared);
+	base = NULL;
+	based = 0;
+	memset(&one, 0, sizeof(one));
+	status = 0;
 	for (index = 0; index < plan->count; index++) {
 		entry = &plan->entries[index];
 		if (entry->motion >= 0 && cascaded == NULL)
@@ -3316,39 +3547,93 @@ page_transition_report(
 		if (!bind_computed_key(style, entry->property, &key))
 			continue;
 		record = page_transition_record(element, entry->property, index, &added);
-		if (record == NULL)
-			return ENOMEM;
+		if (record == NULL) {
+			status = ENOMEM;
+			break;
+		}
 		if (record->pass == pass->number)
 			continue;
+
+		/*
+		 * Whether an animation covers the value now, and whether one of the style declares it (one that covered it at the pass before
+		 * and ended by its time, or has not begun); the base of such a value, when it is had.
+		 */
+		bit = animating ? css_style_animation_bit(given, entry->name) : -1;
+		moving = bit >= 0 && (animated[bit / 8] & (1U << (bit % 8))) != 0;
+		covered = bit >= 0 && (declared[bit / 8] & (1U << (bit % 8))) != 0;
+		if (based == 0 && (moving || (covered && record->animated == PAGE_KEY_BASE))) {
+			base = page_transition_bases_take(pass->bases, element, &based);
+			if (based == 0) {
+				/* One the list did not have, made in a lend of its own. */
+				one.page = pass->page;
+				based = -1;
+				if (page_transition_bases_add(&one, element) && page_lend(pass->page, page_transition_bases_work, &one) == 0 && one.items[0].made > 0) {
+					base = one.items[0].style;
+					based = 1;
+				}
+			}
+		}
+		have_base = (moving || covered) && based > 0 && bind_computed_key(base, entry->property, &base_key);
 
 		/*
 		 * The record is written before the call: the prelude's code runs in it.  A record made here marks that the element had none
 		 * since the pass before (it went out of the document and came back): a transition still running from before is stopped.  So
 		 * does a change between values that cannot be moved (auto and a length, two keywords, values of two kinds), which starts none
 		 * unless the transition allows the discrete values.  A key taken under another zoom of the document (its device pixels for a
-		 * CSS pixel changed) is only taken again: the lengths were scaled, not changed, and start no transition.  So is a key an
-		 * animation gives, and the first one after it gave the last: an animation's start, frames and end start none.
+		 * CSS pixel changed) is only taken again: the lengths were scaled, not changed, and start no transition.
+		 *
+		 * A value an animation covers starts none (its frames, and a change of its base under it); the record keeps the base then,
+		 * so that a change of the base after the animation ended by its time is compared with the base before.  Until the value the
+		 * layout gave is the base again, the base is what is compared and kept.  An animation that went from the style (a change of
+		 * the style) ends as a change of the base at that time does: they start none, nor does a value whose base was not had.
 		 */
-		smooth = (uint32_t)bind_computed_smooth(style, entry->property);
-		bit = animating ? css_style_animation_bit(given, entry->name) : -1;
-		moving = bit >= 0 && (animated[bit / 8] & (1U << (bit % 8))) != 0;
-		changed = !added && !moving && !record->animated && record->pass + 1U == pass->number && record->key != key &&
-		    record->zoom == style->zoom_base;
+		compared = style;
+		compared_key = key;
+		taken = style;
+		taken_key = key;
+		how = PAGE_KEY_SHOWN;
+		if (moving) {
+			changed = 0;
+			if (have_base) {
+				taken = base;
+				taken_key = base_key;
+				how = PAGE_KEY_BASE;
+			} else {
+				how = PAGE_KEY_COVERED;
+			}
+		} else if (record->animated == PAGE_KEY_BASE && have_base) {
+			compared = base;
+			compared_key = base_key;
+			changed = 1;
+			if (key != base_key) {
+				taken = base;
+				taken_key = base_key;
+				how = PAGE_KEY_BASE;
+			}
+		} else {
+			changed = record->animated == PAGE_KEY_SHOWN;
+		}
+		smooth = (uint32_t)bind_computed_smooth(compared, entry->property);
+		changed = changed && !added && record->pass + 1U == pass->number && record->key != compared_key &&
+		    record->zoom == compared->zoom_base;
 		if (changed && !entry->discrete && (record->smooth == 0U || record->smooth != smooth))
 			record->born = pass->number;
-		record->key = key;
-		record->smooth = smooth;
-		record->zoom = style->zoom_base;
+		record->key = taken_key;
+		record->smooth = taken == compared ? smooth : (uint32_t)bind_computed_smooth(taken, entry->property);
+		record->zoom = taken->zoom_base;
 		record->pass = pass->number;
-		record->animated = moving;
+		record->animated = how;
 		if (added)
 			record->born = pass->number;
 		if (!changed || record->born == pass->number)
 			continue;
 		status = bind_transition_start(pass->page->window, element, entry->name, entry->property, entry->delay, entry->duration);
 		if (status != 0)
-			return status;
+			break;
 	}
+	page_transition_bases_clear(&one);
+	if (status != 0)
+		return status;
 	page_transition_forget(element, pass->number);
 	return 0;
 }
@@ -3662,7 +3947,9 @@ static void
 page_animations_sync(
 	struct page *page)
 {
+	struct page_transition_bases bases;
 	struct page_transition_pass pass;
+	int walked;
 	int found;
 
 	page->motions_none = 0;
@@ -3679,7 +3966,17 @@ page_animations_sync(
 		pass.page = page;
 		pass.number = bind_transition_begin(page->window);
 		pass.contents_found = 0;
-		if (page_transitions_walk(&pass, page->layout.root, 0) == 0) {
+
+		/* The bases the walk will want, made in one lend (a failed lend leaves them for the walk to make). */
+		memset(&bases, 0, sizeof(bases));
+		bases.page = page;
+		pass.bases = &bases;
+		page_transition_bases_collect(&pass, page->layout.root, 0);
+		if (bases.count != 0U)
+			(void)page_lend(page, page_transition_bases_work, &bases);
+		walked = page_transitions_walk(&pass, page->layout.root, 0);
+		page_transition_bases_clear(&bases);
+		if (walked == 0) {
 			bind_transition_end(page->window);
 			if (pass.contents_found)
 				found = 1;

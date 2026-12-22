@@ -430,7 +430,8 @@ struct dom_past_names {
  * the kind of that value for a transition (bind_computed_smooth's: 0 for auto or a keyword, which none moves), and the pass before
  * which no transition runs from (0 when none: the pass whose walk made the record, or the pass that changed the value to or from one
  * that cannot be moved, or to one of another kind), the zoom of the document the key's value was under (css_style.zoom_base;
- * the key of a length changes with it, which is no change of the value), and whether an @keyframes animation gave the value (1).
+ * the key of a length changes with it, which is no change of the value), and what the key was taken of (0: the style the layout gave;
+ * 1: the style without the element's @keyframes animations, which cover the value; 2: a value such an animation gave).
  */
 struct dom_transition_record {
 	int32_t property;
