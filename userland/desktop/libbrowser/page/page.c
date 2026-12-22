@@ -3902,6 +3902,7 @@ page_paint_work(
 
 	/* Walks the layout into a new list. */
 	page = argument;
+	page->images_variant_clock++;
 	page->images_svg_list = 1;
 	error = paint_build(&page->paint, &page->layout);
 	page->images_svg_list = 0;
