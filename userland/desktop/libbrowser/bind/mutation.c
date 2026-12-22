@@ -172,6 +172,8 @@ struct mutation_record {
 	struct vm_string *old_value;
 	struct vm_object *added_list;
 	struct vm_object *removed_list;
+	/* The global of the window whose realm the record's object was made in, where its lists are made too. */
+	struct vm_object *global;
 };
 
 /* One observer a mutation reaches, and whether any of its registrations asks for the old value. */
@@ -276,6 +278,7 @@ static int mutation_list_attach(struct dom_node *node, struct mutation_list **li
 static int mutation_list_add(struct vm_heap *heap, struct mutation_list *list, struct mutation_core *core, unsigned options, struct vm_cell *filter, uint32_t id, int transient, uint32_t source_id);
 static int mutation_purge_core(struct mutation_core *core, int mode, uint32_t source_id);
 static struct bind_window *mutation_owner_window(struct mutation_observer *observer);
+static struct bind_window *mutation_callback_window(struct mutation_observer *observer, struct bind_window *owner);
 static int mutation_pending_add(struct bind_window *window, struct mutation_observer *observer);
 static int mutation_matches_add(struct mutation_matches *matches, struct mutation_observer *observer, int old_value);
 static void mutation_matches_release(struct mutation_matches *matches);
@@ -1083,8 +1086,8 @@ mutation_notify(
 		if (observer->records.count == 0)
 			continue;
 
-		/* The records leave the observer as one array. */
-		status = js_builtin_array(realm, observer->records.items, (uint32_t)observer->records.count, &array);
+		/* The records leave the observer as one array, made in the callback's realm. */
+		status = js_builtin_array(mutation_callback_window(observer, window)->realm, observer->records.items, (uint32_t)observer->records.count, &array);
 		if (status != 0)
 			break;
 		wb_vector_clear(&observer->records);
@@ -1417,6 +1420,8 @@ mutation_record_trace(
 		vm_heap_mark(heap, &record->added_list->cell);
 	if (record->removed_list != NULL)
 		vm_heap_mark(heap, &record->removed_list->cell);
+	if (record->global != NULL)
+		vm_heap_mark(heap, &record->global->cell);
 
 	/* Succeeded: the record's graph is reachable. */
 	return;
@@ -1697,6 +1702,34 @@ mutation_owner_window(
 	return window;
 }
 
+/*
+ * Reports the window whose realm makes what an observer's callback is given (the records, their lists and their
+ * array), as Chromium makes them: that of the callback function, else the observer's own window.
+ */
+static struct bind_window *
+mutation_callback_window(
+	struct mutation_observer *observer,
+	struct bind_window *owner)
+{
+	struct vm_function *function;
+	struct bind_window *window;
+
+	/* Only an ordinary function knows its realm. */
+	if (!vm_value_is_object(observer->callback) || vm_value_as_cell(observer->callback)->type != &vm_function_type)
+		return owner;
+	function = (struct vm_function *)vm_value_as_cell(observer->callback);
+	if (function->realm == NULL)
+		return owner;
+
+	/* A window that is gone, retired or of another heap leaves it to the observer's. */
+	window = bind_window_of(function->realm);
+	if (window == NULL || window->detached || window->realm->heap != owner->realm->heap)
+		return owner;
+
+	/* Succeeded: the callback's window. */
+	return window;
+}
+
 /* Puts an observer on its window's list of observers to serve by the notification microtask. */
 static int
 mutation_pending_add(
@@ -1942,6 +1975,7 @@ mutation_record_publish(
 	struct bind_window *owner,
 	struct mutation_record *record)
 {
+	struct bind_window *made_in;
 	struct vm_object *wrapper;
 	struct vm_cell *root;
 	vm_value value;
@@ -1953,12 +1987,15 @@ mutation_record_publish(
 	if (status != 0)
 		return status;
 
-	/* The object is an instance of the owner window's MutationRecord. */
-	wrapper = vm_object_create(owner->realm->heap, owner->prototypes[BIND_MUTATION_RECORD]);
+	/* The object is an instance of the MutationRecord of the callback's window, which makes its lists as well. */
+	made_in = mutation_callback_window(observer, owner);
+	wrapper = vm_object_create(owner->realm->heap, made_in->prototypes[BIND_MUTATION_RECORD]);
 	if (wrapper == NULL) {
 		vm_heap_remove_root(owner->realm->heap, &root);
 		return ENOMEM;
 	}
+	record->global = made_in->realm->global;
+	vm_heap_barrier(owner->realm->heap, &record->cell, made_in->realm->global);
 	wrapper->kind = VM_KIND_PLATFORM;
 	wrapper->internal = vm_value_cell(record);
 	wrapper->native_operations = &mutation_record_native;
@@ -2075,6 +2112,7 @@ mutation_record_list(
 	struct bind_window *window;
 	struct mutation_nodes *nodes;
 	struct vm_object **slot;
+	struct vm_object *wrapper;
 	vm_value made;
 	int status;
 
@@ -2090,8 +2128,12 @@ mutation_record_list(
 		return 0;
 	}
 
-	/* The lists belong to the window of the changed node. */
-	window = mutation_window_for(realm, record->target);
+	/* The lists belong to the window the record was made in while it lives, else to that of the changed node. */
+	window = NULL;
+	if (record->global != NULL && vm_value_is_cell(record->global->internal))
+		window = bind_window_of((struct vm_realm *)vm_value_as_cell(record->global->internal));
+	if (window == NULL || window->detached)
+		window = mutation_window_for(realm, record->target);
 	if (window == NULL)
 		return EINVAL;
 
@@ -2103,6 +2145,13 @@ mutation_record_list(
 	}
 	if (status != 0)
 		return status;
+
+	/* A snapshot takes the prototype of its node's document; a record's list takes that of the record's window. */
+	wrapper = (struct vm_object *)vm_value_as_cell(made);
+	if (wrapper->prototype != window->prototypes[BIND_NODE_LIST]) {
+		wrapper->prototype = window->prototypes[BIND_NODE_LIST];
+		vm_heap_barrier(realm->heap, &wrapper->cell, wrapper->prototype);
+	}
 
 	/* The record keeps the list from now on. */
 	*slot = (struct vm_object *)vm_value_as_cell(made);
