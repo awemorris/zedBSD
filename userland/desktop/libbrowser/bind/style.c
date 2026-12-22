@@ -20,10 +20,12 @@
  * name (and "webkit" and "Webkit" ones for the -webkit- names).  A value
  * generally reads back as written, with selected parsed values put in
  * canonical form.  A shorthand that has longhands of its own (margin,
- * border, outline, overflow and the like) is split into them when it is
- * read, and the longhands are put together again as the shorthand when
- * they are written; any other shorthand is kept as it is written.  A new
- * declaration is made each time style is read.
+ * border, outline, flex, grid, text-decoration, place-*, border-radius,
+ * columns, list-style and the like) is split into them when it is read,
+ * and the longhands are put together again as the shorthand when they are
+ * written; any other shorthand (font, background, transition and the
+ * like) is kept as it is written.  A new declaration is made each time
+ * style is read.
  */
 
 #include "bind/internal.h"
@@ -63,7 +65,14 @@ enum style_family {
 	STYLE_FAMILY_INSET,
 	STYLE_FAMILY_OUTLINE,
 	STYLE_FAMILY_OVERFLOW,
-	STYLE_FAMILY_GAP
+	STYLE_FAMILY_GAP,
+	STYLE_FAMILY_FLEX,
+	STYLE_FAMILY_DECORATION,
+	STYLE_FAMILY_GRID,
+	STYLE_FAMILY_ALIGN,
+	STYLE_FAMILY_COLUMNS,
+	STYLE_FAMILY_LIST,
+	STYLE_FAMILY_POSITION_TRY
 };
 
 /*
@@ -240,11 +249,6 @@ static int style_canonical_filter(struct vm_realm *realm, const struct vm_string
 static int style_canonical_grid_empty_lines(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_grid_auto_flow(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_grid_placement(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
-static int style_decoration_parts(const struct vm_string *value, struct wb_units parts[5]);
-static int style_decoration_longhand(const struct vm_string *name);
-static int style_grid_covers(const struct vm_string *shorthand, const struct vm_string *name);
-static const char *const *style_shorthand_longhands(const struct vm_string *name);
-static int style_flex_part(struct vm_realm *realm, const struct vm_string *shorthand, struct vm_string *value, const char *longhand, struct vm_string **part);
 static int style_canonical_flex(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_wide_keyword(const struct vm_string *value);
 static int style_canonical_overflow(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
@@ -258,11 +262,6 @@ static int style_expansion_important(const struct style_list *list, const struct
 static int style_list_append_declaration(struct vm_realm *realm, struct style_list *list, struct vm_string *name, struct vm_string *value, int important);
 static int style_remove_covered(struct vm_realm *realm, struct style_list *list, const struct style_expansion *expansion, int longhands, int keep_own, int *removed);
 static int style_set_shorthand(struct vm_realm *realm, struct style_list *list, const struct style_expansion *expansion, int important, const struct vm_string *value, int *whole, int *changed, uint32_t *place);
-static int style_grid_get(struct vm_realm *realm, const struct style_list *list, const struct vm_string *name, vm_value *result, int *present);
-static int style_grid_expand(struct vm_realm *realm, struct style_list *list, const struct vm_string *name, int *expanded);
-static int style_grid_remove_covered(struct vm_realm *realm, struct style_list *list, const struct vm_string *name, int *removed);
-static int style_decoration_get(struct vm_realm *realm, const struct style_list *list, const struct vm_string *name, vm_value *result, int *present);
-static int style_decoration_expand(struct vm_realm *realm, struct style_list *list);
 static int style_property_name(struct vm_realm *realm, vm_value value, struct vm_string **name);
 static int style_standard_name(struct wb_units *name);
 static int style_name_settable(const struct vm_string *name);
@@ -2037,7 +2036,6 @@ style_set(
 	uint32_t place;
 	unsigned registered;
 	vm_value key;
-	int expanded;
 	int present;
 	int read_exact;
 	int exact;
@@ -2142,45 +2140,6 @@ style_set(
 
 	/* Tells whether the declaration set is the only thing that changes (the other changes are written whole). */
 	untouched = 1;
-	if (vm_string_equal_ascii(name, "text-decoration")) {
-		/* A later shorthand replaces all four earlier longhand values, so more than this declaration changes. */
-		untouched = 0;
-		index = 0U;
-		while (index < list.names->length) {
-			struct vm_string *earlier;
-
-			earlier = (struct vm_string *)vm_value_as_cell(list.names->elements[index]);
-			if (!style_decoration_longhand(earlier)) {
-				index++;
-				continue;
-			}
-			status = style_list_remove_at(realm, &list, index);
-			if (status != 0)
-				goto cleanup;
-		}
-	}
-	if (style_decoration_longhand(name)) {
-		exact = 0;
-		untouched = 0;
-		status = style_decoration_expand(realm, &list);
-		if (status != 0)
-			goto cleanup;
-	}
-
-	/* A grid shorthand replaces its earlier longhands; a longhand splits a grid shorthand that sets it. */
-	expanded = 0;
-	present = 0;
-	status = style_grid_remove_covered(realm, &list, name, &present);
-	if (status == 0)
-		status = style_grid_expand(realm, &list, name, &expanded);
-	if (status != 0)
-		goto cleanup;
-	if (expanded)
-		exact = 0;
-	if (expanded || present) {
-		length = UINT32_MAX;
-		untouched = 0;
-	}
 
 	/* A shorthand takes the place of its longhands, or of the declarations it covers when its value stays whole. */
 	expansion = style_expansion_of(name);
@@ -2310,9 +2269,7 @@ style_remove(
 	vm_value joined;
 	int present;
 	int removed;
-	int expanded;
 	int exact;
-	int decoration;
 	int old_registered;
 	int readback;
 	int status;
@@ -2341,22 +2298,7 @@ style_remove(
 	if (status != 0)
 		goto cleanup;
 	old_root = vm_value_as_cell(*old_value);
-	decoration = style_decoration_longhand(name);
-	expanded = decoration;
-	if (decoration) {
-		status = style_decoration_expand(realm, &list);
-		if (status != 0)
-			goto cleanup;
-	}
-
-	/* A grid longhand comes out of a shorthand that sets it; a grid shorthand takes its longhands with it. */
 	removed = 0;
-	status = style_grid_expand(realm, &list, name, &expanded);
-	if (status != 0)
-		goto cleanup;
-	status = style_grid_remove_covered(realm, &list, name, &removed);
-	if (status != 0)
-		goto cleanup;
 
 	/* A shorthand goes with its longhands, and reports the value they make together. */
 	expansion = style_expansion_of(name);
@@ -2391,16 +2333,16 @@ style_remove(
 		removed = 1;
 	}
 
-	/* Nothing removed leaves the attribute as it is, and the declarations (if they were not split) what the element keeps. */
+	/* Nothing removed leaves the attribute as it is, and the declarations what the element keeps. */
 	if (!removed) {
-		if (!expanded && key != VM_VALUE_NULL)
+		if (key != VM_VALUE_NULL)
 			(void)style_cache_store(realm, element, &list, key, exact, NULL);
 		goto cleanup;
 	}
 
 	/* Succeeded: the attribute holds the rest, which the element keeps unless another change came in between. */
 	status = style_write(realm, element, &list, NULL, &starts, &written, &readback);
-	if (status == 0 && exact && readback && !expanded && element->inline_style_source == written)
+	if (status == 0 && exact && readback && element->inline_style_source == written)
 		(void)style_cache_store(realm, element, &list, vm_value_cell(written), 1, &starts);
 
 cleanup:
@@ -3125,256 +3067,6 @@ style_canonical_decoration_line(
 	return 0;
 }
 
-/* Splits a stored decoration shorthand through the production CSS parser. */
-static int
-style_decoration_parts(const struct vm_string *value, struct wb_units parts[5])
-{
-	struct wb_units source;
-	size_t index;
-	int status;
-
-	wb_units_init(&source);
-	for (index = 0U; index < 5U; index++)
-		wb_units_init(&parts[index]);
-	status = vm_string_append_units(value, &source);
-	if (status == 0 &&
-	    (vm_string_equal_ascii(value, "inherit") || vm_string_equal_ascii(value, "initial") ||
-	    vm_string_equal_ascii(value, "unset") || vm_string_equal_ascii(value, "revert") ||
-	    vm_string_equal_ascii(value, "revert-layer"))) {
-		for (index = 0U; index < 5U; index++) {
-			status = wb_units_append(&parts[index], source.data, source.length);
-			if (status != 0)
-				break;
-		}
-	} else if (status == 0) {
-		status = css_decoration_shorthand_serialize(source.data, source.length,
-		    &parts[0], &parts[1], &parts[2], &parts[3], &parts[4]);
-	}
-	wb_units_release(&source);
-	return status;
-}
-
-/* The four longhands of text-decoration have stable positions in the parser result. */
-static int
-style_decoration_longhand(const struct vm_string *name)
-{
-	if (vm_string_equal_ascii(name, "text-decoration-line"))
-		return 1;
-	if (vm_string_equal_ascii(name, "text-decoration-thickness"))
-		return 2;
-	if (vm_string_equal_ascii(name, "text-decoration-style"))
-		return 3;
-	if (vm_string_equal_ascii(name, "text-decoration-color"))
-		return 4;
-	return 0;
-}
-
-/* Reads a longhand from a shorthand that has not yet been expanded. */
-static int
-style_decoration_get(
-	struct vm_realm *realm,
-	const struct style_list *list,
-	const struct vm_string *name,
-	vm_value *result,
-	int *present)
-{
-	struct wb_units parts[5];
-	struct vm_string *value;
-	size_t index;
-	size_t part;
-	int status;
-
-	*present = 0;
-	part = (size_t)style_decoration_longhand(name);
-	if (part == 0U)
-		return 0;
-	for (index = 0U; index < list->names->length; index++) {
-		value = (struct vm_string *)vm_value_as_cell(list->names->elements[index]);
-		if (vm_string_equal_ascii(value, "text-decoration"))
-			break;
-	}
-	if (index == list->names->length)
-		return 0;
-	value = (struct vm_string *)vm_value_as_cell(list->values->elements[index]);
-	status = style_decoration_parts(value, parts);
-	if (status == 0) {
-		value = vm_string_from_units(realm->heap, parts[part].data, parts[part].length);
-		if (value == NULL)
-			status = ENOMEM;
-		else {
-			*result = vm_value_cell(value);
-			*present = 1;
-		}
-	}
-	for (index = 0U; index < 5U; index++)
-		wb_units_release(&parts[index]);
-	return status;
-}
-
-/* Replaces a shorthand with its longhands before a longhand mutation. */
-static int
-style_decoration_expand(struct vm_realm *realm, struct style_list *list)
-{
-	static const char *const names[4] = {
-		"text-decoration-line", "text-decoration-thickness",
-		"text-decoration-style", "text-decoration-color"
-	};
-	struct wb_units parts[5];
-	struct vm_string *name;
-	struct vm_string *value;
-	struct vm_cell *name_root;
-	size_t index;
-	size_t part;
-	int important;
-	int status;
-
-	for (index = 0U; index < list->names->length; index++) {
-		name = (struct vm_string *)vm_value_as_cell(list->names->elements[index]);
-		if (vm_string_equal_ascii(name, "text-decoration"))
-			break;
-	}
-	if (index == list->names->length)
-		return 0;
-	value = (struct vm_string *)vm_value_as_cell(list->values->elements[index]);
-	important = vm_to_boolean(list->priorities->elements[index]);
-	status = style_decoration_parts(value, parts);
-	if (status != 0)
-		goto cleanup;
-	status = style_list_remove_at(realm, list, (uint32_t)index);
-	if (status != 0)
-		goto cleanup;
-	for (part = 0U; part < 4U; part++) {
-		name = vm_atom_from_ascii(realm->heap, names[part]);
-		if (name == NULL) {
-			status = ENOMEM;
-			goto cleanup;
-		}
-		name_root = &name->cell;
-		status = vm_heap_add_root(realm->heap, &name_root);
-		if (status != 0)
-			goto cleanup;
-		value = vm_string_from_units(realm->heap, parts[part + 1U].data, parts[part + 1U].length);
-		if (value == NULL)
-			status = ENOMEM;
-		else
-			status = style_list_append(realm, list, name, value, important);
-		vm_heap_remove_root(realm->heap, &name_root);
-		if (status != 0)
-			goto cleanup;
-	}
-
-cleanup:
-	for (index = 0U; index < 5U; index++)
-		wb_units_release(&parts[index]);
-	return status;
-}
-
-/*
- * Tells whether a grid shorthand sets a property: one of its longhands, or
- * a smaller grid shorthand all of whose longhands it sets.
- */
-static int
-style_grid_covers(
-	const struct vm_string *shorthand,
-	const struct vm_string *name)
-{
-	const char *const *longhands;
-	const char *const *inner;
-	size_t index;
-	size_t at;
-	int found;
-
-	/* The shorthand's longhands. */
-	longhands = style_shorthand_longhands(shorthand);
-	if (longhands == NULL || vm_string_equal(shorthand, name))
-		return 0;
-
-	/* One of them. */
-	for (index = 0; longhands[index] != NULL; index++) {
-		if (vm_string_equal_ascii(name, longhands[index]))
-			return 1;
-	}
-
-	/* A shorthand inside it. */
-	inner = style_shorthand_longhands(name);
-	if (inner == NULL)
-		return 0;
-	for (index = 0; inner[index] != NULL; index++) {
-		found = 0;
-		for (at = 0; longhands[at] != NULL; at++) {
-			if (strcmp(inner[index], longhands[at]) == 0)
-				found = 1;
-		}
-		if (!found)
-			return 0;
-	}
-
-	/* Succeeded: every longhand of it is the shorthand's. */
-	return 1;
-}
-
-/* The longhands of a grid or flex shorthand (NULL for another property). */
-static const char *const *
-style_shorthand_longhands(
-	const struct vm_string *name)
-{
-	const char *const *longhands;
-	uint16_t first;
-
-	/* The shorthands begin with g (grid), f (flex) or p (position-try). */
-	if (name->length == 0)
-		return NULL;
-	first = vm_string_at(name, 0);
-	if (first != 'g' && first != 'f' && first != 'p')
-		return NULL;
-
-	/* A grid shorthand, else a flex one, else position-try. */
-	longhands = css_grid_shorthand_longhands(name);
-	if (longhands == NULL)
-		longhands = css_flex_shorthand_longhands(name);
-	if (longhands == NULL)
-		longhands = css_anchor_shorthand_longhands(name);
-	return longhands;
-}
-
-/* Writes the value a flex or flex-flow declaration gives one of its longhands. */
-static int
-style_flex_part(
-	struct vm_realm *realm,
-	const struct vm_string *shorthand,
-	struct vm_string *value,
-	const char *longhand,
-	struct vm_string **part)
-{
-	const char *const *longhands;
-	struct wb_units canonical;
-	struct wb_units parts[3];
-	size_t index;
-	int found;
-	int status;
-
-	/* The parts. */
-	wb_units_init(&canonical);
-	for (index = 0; index < 3U; index++)
-		wb_units_init(&parts[index]);
-	status = css_flex_shorthand_parts(shorthand, value, &canonical, parts, &found);
-
-	/* The longhand's. */
-	longhands = css_flex_shorthand_longhands(shorthand);
-	for (index = 0; status == 0 && found && longhands[index] != NULL; index++) {
-		if (strcmp(longhands[index], longhand) != 0)
-			continue;
-		*part = vm_string_from_units(realm->heap, parts[index].data, parts[index].length);
-		if (*part == NULL)
-			status = ENOMEM;
-		break;
-	}
-	wb_units_release(&canonical);
-	for (index = 0; index < 3U; index++)
-		wb_units_release(&parts[index]);
-	return status;
-}
-
 /* Puts a flex or flex-flow value in its canonical form (another property's as it is). */
 static int
 style_canonical_flex(
@@ -3611,55 +3303,6 @@ style_wide_keyword(
 	    vm_string_equal_ascii(value, "revert-layer");
 }
 
-/* Writes the value a grid shorthand's declaration gives one of its longhands. */
-static int
-style_grid_part(
-	struct vm_realm *realm,
-	const struct vm_string *shorthand,
-	struct vm_string *value,
-	const char *longhand,
-	struct vm_string **part)
-{
-	struct wb_units out;
-	int found;
-	int status;
-
-	/* A CSS-wide keyword is every longhand's. */
-	*part = NULL;
-	if (style_wide_keyword(value)) {
-		*part = value;
-		return 0;
-	}
-
-	/* A flex shorthand's part. */
-	if (css_flex_shorthand_longhands(shorthand) != NULL)
-		return style_flex_part(realm, shorthand, value, longhand, part);
-
-	/* position-try's part. */
-	if (css_anchor_shorthand_longhands(shorthand) != NULL) {
-		wb_units_init(&out);
-		status = css_anchor_shorthand_part(realm->heap, value, longhand, &out, &found);
-		if (status == 0 && found) {
-			*part = vm_string_from_units(realm->heap, out.data, out.length);
-			if (*part == NULL)
-				status = ENOMEM;
-		}
-		wb_units_release(&out);
-		return status;
-	}
-
-	/* Otherwise the grid shorthand's part. */
-	wb_units_init(&out);
-	status = css_grid_shorthand_part(realm->heap, shorthand, value, longhand, &out, &found);
-	if (status == 0 && found) {
-		*part = vm_string_from_units(realm->heap, out.data, out.length);
-		if (*part == NULL)
-			status = ENOMEM;
-	}
-	wb_units_release(&out);
-	return status;
-}
-
 /*
  * The shorthands whose longhands are split out of them when a declaration
  * is read and put together again when declarations are written (the order
@@ -3670,13 +3313,29 @@ style_grid_part(
 /* How many top-level components a shorthand's value is read with. */
 #define STYLE_PARTS_MAX		4U
 
+/* How many top-level components the value of a shorthand with more of them is read with. */
+#define STYLE_PARTS_WIDE	10U
+
 /* How a shorthand's value is shared among its longhands. */
 enum style_kind {
 	STYLE_KIND_EDGES,	/* the width, style and color of several sides, in that order */
 	STYLE_KIND_FOUR,	/* top, right, bottom, left */
 	STYLE_KIND_OUTLINE,	/* color, style, width */
 	STYLE_KIND_EDGE,	/* the width, style and color of one side */
-	STYLE_KIND_TWO		/* start and end (or x and y, or row and column) */
+	STYLE_KIND_TWO,		/* start and end (or x and y, or row and column) */
+	STYLE_KIND_FLEX,	/* grow, shrink and basis */
+	STYLE_KIND_FLEX_FLOW,	/* direction and wrap */
+	STYLE_KIND_DECORATION,	/* line, thickness, style and color */
+	STYLE_KIND_GRID_LINE,	/* the start and the end of a line */
+	STYLE_KIND_GRID_AREA,	/* row start, column start, row end, column end */
+	STYLE_KIND_GRID_TEMPLATE,	/* rows, columns and areas */
+	STYLE_KIND_GRID,	/* the template and the auto tracks */
+	STYLE_KIND_PLACE_CONTENT,	/* align and justify content, which has fallbacks */
+	STYLE_KIND_PLACE,	/* align and justify */
+	STYLE_KIND_RADIUS,	/* the corners, each with a horizontal and a vertical radius */
+	STYLE_KIND_COLUMNS,	/* width and count */
+	STYLE_KIND_LIST,	/* position and type */
+	STYLE_KIND_POSITION_TRY	/* order and fallbacks */
 };
 
 /* A longhand's name and its length (to tell names apart without reading them). */
@@ -3691,52 +3350,76 @@ struct style_expansion {
 	const char *name;
 	uint8_t length;
 	uint8_t kind;
+	uint8_t family;
 	uint8_t count;
 	struct style_longhand longhands[STYLE_SPLIT_MAX];
 };
 
 static const struct style_expansion style_expansions[] = {
-	{ "border", 6, STYLE_KIND_EDGES, 12, {
+	{ "border", 6, STYLE_KIND_EDGES, STYLE_FAMILY_BORDER, 12, {
 	    STYLE_LONGHAND("border-top-width"), STYLE_LONGHAND("border-right-width"), STYLE_LONGHAND("border-bottom-width"), STYLE_LONGHAND("border-left-width"),
 	    STYLE_LONGHAND("border-top-style"), STYLE_LONGHAND("border-right-style"), STYLE_LONGHAND("border-bottom-style"), STYLE_LONGHAND("border-left-style"),
 	    STYLE_LONGHAND("border-top-color"), STYLE_LONGHAND("border-right-color"), STYLE_LONGHAND("border-bottom-color"), STYLE_LONGHAND("border-left-color") } },
-	{ "border-inline", 13, STYLE_KIND_EDGES, 6, {
+	{ "border-inline", 13, STYLE_KIND_EDGES, STYLE_FAMILY_BORDER, 6, {
 	    STYLE_LONGHAND("border-inline-start-width"), STYLE_LONGHAND("border-inline-end-width"),
 	    STYLE_LONGHAND("border-inline-start-style"), STYLE_LONGHAND("border-inline-end-style"),
 	    STYLE_LONGHAND("border-inline-start-color"), STYLE_LONGHAND("border-inline-end-color") } },
-	{ "border-block", 12, STYLE_KIND_EDGES, 6, {
+	{ "border-block", 12, STYLE_KIND_EDGES, STYLE_FAMILY_BORDER, 6, {
 	    STYLE_LONGHAND("border-block-start-width"), STYLE_LONGHAND("border-block-end-width"),
 	    STYLE_LONGHAND("border-block-start-style"), STYLE_LONGHAND("border-block-end-style"),
 	    STYLE_LONGHAND("border-block-start-color"), STYLE_LONGHAND("border-block-end-color") } },
-	{ "margin", 6, STYLE_KIND_FOUR, 4, { STYLE_LONGHAND("margin-top"), STYLE_LONGHAND("margin-right"), STYLE_LONGHAND("margin-bottom"), STYLE_LONGHAND("margin-left") } },
-	{ "padding", 7, STYLE_KIND_FOUR, 4, { STYLE_LONGHAND("padding-top"), STYLE_LONGHAND("padding-right"), STYLE_LONGHAND("padding-bottom"), STYLE_LONGHAND("padding-left") } },
-	{ "inset", 5, STYLE_KIND_FOUR, 4, { STYLE_LONGHAND("top"), STYLE_LONGHAND("right"), STYLE_LONGHAND("bottom"), STYLE_LONGHAND("left") } },
-	{ "border-width", 12, STYLE_KIND_FOUR, 4, { STYLE_LONGHAND("border-top-width"), STYLE_LONGHAND("border-right-width"), STYLE_LONGHAND("border-bottom-width"), STYLE_LONGHAND("border-left-width") } },
-	{ "border-style", 12, STYLE_KIND_FOUR, 4, { STYLE_LONGHAND("border-top-style"), STYLE_LONGHAND("border-right-style"), STYLE_LONGHAND("border-bottom-style"), STYLE_LONGHAND("border-left-style") } },
-	{ "border-color", 12, STYLE_KIND_FOUR, 4, { STYLE_LONGHAND("border-top-color"), STYLE_LONGHAND("border-right-color"), STYLE_LONGHAND("border-bottom-color"), STYLE_LONGHAND("border-left-color") } },
-	{ "outline", 7, STYLE_KIND_OUTLINE, 3, { STYLE_LONGHAND("outline-color"), STYLE_LONGHAND("outline-style"), STYLE_LONGHAND("outline-width") } },
-	{ "border-top", 10, STYLE_KIND_EDGE, 3, { STYLE_LONGHAND("border-top-width"), STYLE_LONGHAND("border-top-style"), STYLE_LONGHAND("border-top-color") } },
-	{ "border-right", 12, STYLE_KIND_EDGE, 3, { STYLE_LONGHAND("border-right-width"), STYLE_LONGHAND("border-right-style"), STYLE_LONGHAND("border-right-color") } },
-	{ "border-bottom", 13, STYLE_KIND_EDGE, 3, { STYLE_LONGHAND("border-bottom-width"), STYLE_LONGHAND("border-bottom-style"), STYLE_LONGHAND("border-bottom-color") } },
-	{ "border-left", 11, STYLE_KIND_EDGE, 3, { STYLE_LONGHAND("border-left-width"), STYLE_LONGHAND("border-left-style"), STYLE_LONGHAND("border-left-color") } },
-	{ "border-inline-start", 19, STYLE_KIND_EDGE, 3, { STYLE_LONGHAND("border-inline-start-width"), STYLE_LONGHAND("border-inline-start-style"), STYLE_LONGHAND("border-inline-start-color") } },
-	{ "border-inline-end", 17, STYLE_KIND_EDGE, 3, { STYLE_LONGHAND("border-inline-end-width"), STYLE_LONGHAND("border-inline-end-style"), STYLE_LONGHAND("border-inline-end-color") } },
-	{ "border-block-start", 18, STYLE_KIND_EDGE, 3, { STYLE_LONGHAND("border-block-start-width"), STYLE_LONGHAND("border-block-start-style"), STYLE_LONGHAND("border-block-start-color") } },
-	{ "border-block-end", 16, STYLE_KIND_EDGE, 3, { STYLE_LONGHAND("border-block-end-width"), STYLE_LONGHAND("border-block-end-style"), STYLE_LONGHAND("border-block-end-color") } },
-	{ "margin-inline", 13, STYLE_KIND_TWO, 2, { STYLE_LONGHAND("margin-inline-start"), STYLE_LONGHAND("margin-inline-end") } },
-	{ "margin-block", 12, STYLE_KIND_TWO, 2, { STYLE_LONGHAND("margin-block-start"), STYLE_LONGHAND("margin-block-end") } },
-	{ "padding-inline", 14, STYLE_KIND_TWO, 2, { STYLE_LONGHAND("padding-inline-start"), STYLE_LONGHAND("padding-inline-end") } },
-	{ "padding-block", 13, STYLE_KIND_TWO, 2, { STYLE_LONGHAND("padding-block-start"), STYLE_LONGHAND("padding-block-end") } },
-	{ "inset-inline", 12, STYLE_KIND_TWO, 2, { STYLE_LONGHAND("inset-inline-start"), STYLE_LONGHAND("inset-inline-end") } },
-	{ "inset-block", 11, STYLE_KIND_TWO, 2, { STYLE_LONGHAND("inset-block-start"), STYLE_LONGHAND("inset-block-end") } },
-	{ "border-inline-width", 19, STYLE_KIND_TWO, 2, { STYLE_LONGHAND("border-inline-start-width"), STYLE_LONGHAND("border-inline-end-width") } },
-	{ "border-block-width", 18, STYLE_KIND_TWO, 2, { STYLE_LONGHAND("border-block-start-width"), STYLE_LONGHAND("border-block-end-width") } },
-	{ "border-inline-style", 19, STYLE_KIND_TWO, 2, { STYLE_LONGHAND("border-inline-start-style"), STYLE_LONGHAND("border-inline-end-style") } },
-	{ "border-block-style", 18, STYLE_KIND_TWO, 2, { STYLE_LONGHAND("border-block-start-style"), STYLE_LONGHAND("border-block-end-style") } },
-	{ "border-inline-color", 19, STYLE_KIND_TWO, 2, { STYLE_LONGHAND("border-inline-start-color"), STYLE_LONGHAND("border-inline-end-color") } },
-	{ "border-block-color", 18, STYLE_KIND_TWO, 2, { STYLE_LONGHAND("border-block-start-color"), STYLE_LONGHAND("border-block-end-color") } },
-	{ "overflow", 8, STYLE_KIND_TWO, 2, { STYLE_LONGHAND("overflow-x"), STYLE_LONGHAND("overflow-y") } },
-	{ "gap", 3, STYLE_KIND_TWO, 2, { STYLE_LONGHAND("row-gap"), STYLE_LONGHAND("column-gap") } },
+	{ "margin", 6, STYLE_KIND_FOUR, STYLE_FAMILY_MARGIN, 4, { STYLE_LONGHAND("margin-top"), STYLE_LONGHAND("margin-right"), STYLE_LONGHAND("margin-bottom"), STYLE_LONGHAND("margin-left") } },
+	{ "padding", 7, STYLE_KIND_FOUR, STYLE_FAMILY_PADDING, 4, { STYLE_LONGHAND("padding-top"), STYLE_LONGHAND("padding-right"), STYLE_LONGHAND("padding-bottom"), STYLE_LONGHAND("padding-left") } },
+	{ "inset", 5, STYLE_KIND_FOUR, STYLE_FAMILY_INSET, 4, { STYLE_LONGHAND("top"), STYLE_LONGHAND("right"), STYLE_LONGHAND("bottom"), STYLE_LONGHAND("left") } },
+	{ "border-width", 12, STYLE_KIND_FOUR, STYLE_FAMILY_BORDER, 4, { STYLE_LONGHAND("border-top-width"), STYLE_LONGHAND("border-right-width"), STYLE_LONGHAND("border-bottom-width"), STYLE_LONGHAND("border-left-width") } },
+	{ "border-style", 12, STYLE_KIND_FOUR, STYLE_FAMILY_BORDER, 4, { STYLE_LONGHAND("border-top-style"), STYLE_LONGHAND("border-right-style"), STYLE_LONGHAND("border-bottom-style"), STYLE_LONGHAND("border-left-style") } },
+	{ "border-color", 12, STYLE_KIND_FOUR, STYLE_FAMILY_BORDER, 4, { STYLE_LONGHAND("border-top-color"), STYLE_LONGHAND("border-right-color"), STYLE_LONGHAND("border-bottom-color"), STYLE_LONGHAND("border-left-color") } },
+	{ "outline", 7, STYLE_KIND_OUTLINE, STYLE_FAMILY_OUTLINE, 3, { STYLE_LONGHAND("outline-color"), STYLE_LONGHAND("outline-style"), STYLE_LONGHAND("outline-width") } },
+	{ "border-top", 10, STYLE_KIND_EDGE, STYLE_FAMILY_BORDER, 3, { STYLE_LONGHAND("border-top-width"), STYLE_LONGHAND("border-top-style"), STYLE_LONGHAND("border-top-color") } },
+	{ "border-right", 12, STYLE_KIND_EDGE, STYLE_FAMILY_BORDER, 3, { STYLE_LONGHAND("border-right-width"), STYLE_LONGHAND("border-right-style"), STYLE_LONGHAND("border-right-color") } },
+	{ "border-bottom", 13, STYLE_KIND_EDGE, STYLE_FAMILY_BORDER, 3, { STYLE_LONGHAND("border-bottom-width"), STYLE_LONGHAND("border-bottom-style"), STYLE_LONGHAND("border-bottom-color") } },
+	{ "border-left", 11, STYLE_KIND_EDGE, STYLE_FAMILY_BORDER, 3, { STYLE_LONGHAND("border-left-width"), STYLE_LONGHAND("border-left-style"), STYLE_LONGHAND("border-left-color") } },
+	{ "border-inline-start", 19, STYLE_KIND_EDGE, STYLE_FAMILY_BORDER, 3, { STYLE_LONGHAND("border-inline-start-width"), STYLE_LONGHAND("border-inline-start-style"), STYLE_LONGHAND("border-inline-start-color") } },
+	{ "border-inline-end", 17, STYLE_KIND_EDGE, STYLE_FAMILY_BORDER, 3, { STYLE_LONGHAND("border-inline-end-width"), STYLE_LONGHAND("border-inline-end-style"), STYLE_LONGHAND("border-inline-end-color") } },
+	{ "border-block-start", 18, STYLE_KIND_EDGE, STYLE_FAMILY_BORDER, 3, { STYLE_LONGHAND("border-block-start-width"), STYLE_LONGHAND("border-block-start-style"), STYLE_LONGHAND("border-block-start-color") } },
+	{ "border-block-end", 16, STYLE_KIND_EDGE, STYLE_FAMILY_BORDER, 3, { STYLE_LONGHAND("border-block-end-width"), STYLE_LONGHAND("border-block-end-style"), STYLE_LONGHAND("border-block-end-color") } },
+	{ "margin-inline", 13, STYLE_KIND_TWO, STYLE_FAMILY_MARGIN, 2, { STYLE_LONGHAND("margin-inline-start"), STYLE_LONGHAND("margin-inline-end") } },
+	{ "margin-block", 12, STYLE_KIND_TWO, STYLE_FAMILY_MARGIN, 2, { STYLE_LONGHAND("margin-block-start"), STYLE_LONGHAND("margin-block-end") } },
+	{ "padding-inline", 14, STYLE_KIND_TWO, STYLE_FAMILY_PADDING, 2, { STYLE_LONGHAND("padding-inline-start"), STYLE_LONGHAND("padding-inline-end") } },
+	{ "padding-block", 13, STYLE_KIND_TWO, STYLE_FAMILY_PADDING, 2, { STYLE_LONGHAND("padding-block-start"), STYLE_LONGHAND("padding-block-end") } },
+	{ "inset-inline", 12, STYLE_KIND_TWO, STYLE_FAMILY_INSET, 2, { STYLE_LONGHAND("inset-inline-start"), STYLE_LONGHAND("inset-inline-end") } },
+	{ "inset-block", 11, STYLE_KIND_TWO, STYLE_FAMILY_INSET, 2, { STYLE_LONGHAND("inset-block-start"), STYLE_LONGHAND("inset-block-end") } },
+	{ "border-inline-width", 19, STYLE_KIND_TWO, STYLE_FAMILY_BORDER, 2, { STYLE_LONGHAND("border-inline-start-width"), STYLE_LONGHAND("border-inline-end-width") } },
+	{ "border-block-width", 18, STYLE_KIND_TWO, STYLE_FAMILY_BORDER, 2, { STYLE_LONGHAND("border-block-start-width"), STYLE_LONGHAND("border-block-end-width") } },
+	{ "border-inline-style", 19, STYLE_KIND_TWO, STYLE_FAMILY_BORDER, 2, { STYLE_LONGHAND("border-inline-start-style"), STYLE_LONGHAND("border-inline-end-style") } },
+	{ "border-block-style", 18, STYLE_KIND_TWO, STYLE_FAMILY_BORDER, 2, { STYLE_LONGHAND("border-block-start-style"), STYLE_LONGHAND("border-block-end-style") } },
+	{ "border-inline-color", 19, STYLE_KIND_TWO, STYLE_FAMILY_BORDER, 2, { STYLE_LONGHAND("border-inline-start-color"), STYLE_LONGHAND("border-inline-end-color") } },
+	{ "border-block-color", 18, STYLE_KIND_TWO, STYLE_FAMILY_BORDER, 2, { STYLE_LONGHAND("border-block-start-color"), STYLE_LONGHAND("border-block-end-color") } },
+	{ "overflow", 8, STYLE_KIND_TWO, STYLE_FAMILY_OVERFLOW, 2, { STYLE_LONGHAND("overflow-x"), STYLE_LONGHAND("overflow-y") } },
+	{ "gap", 3, STYLE_KIND_TWO, STYLE_FAMILY_GAP, 2, { STYLE_LONGHAND("row-gap"), STYLE_LONGHAND("column-gap") } },
+	{ "grid", 4, STYLE_KIND_GRID, STYLE_FAMILY_GRID, 6, {
+	    STYLE_LONGHAND("grid-template-rows"), STYLE_LONGHAND("grid-template-columns"), STYLE_LONGHAND("grid-template-areas"),
+	    STYLE_LONGHAND("grid-auto-flow"), STYLE_LONGHAND("grid-auto-columns"), STYLE_LONGHAND("grid-auto-rows") } },
+	{ "grid-area", 9, STYLE_KIND_GRID_AREA, STYLE_FAMILY_GRID, 4, {
+	    STYLE_LONGHAND("grid-row-start"), STYLE_LONGHAND("grid-column-start"), STYLE_LONGHAND("grid-row-end"), STYLE_LONGHAND("grid-column-end") } },
+	{ "grid-template", 13, STYLE_KIND_GRID_TEMPLATE, STYLE_FAMILY_GRID, 3, {
+	    STYLE_LONGHAND("grid-template-rows"), STYLE_LONGHAND("grid-template-columns"), STYLE_LONGHAND("grid-template-areas") } },
+	{ "grid-row", 8, STYLE_KIND_GRID_LINE, STYLE_FAMILY_GRID, 2, { STYLE_LONGHAND("grid-row-start"), STYLE_LONGHAND("grid-row-end") } },
+	{ "grid-column", 11, STYLE_KIND_GRID_LINE, STYLE_FAMILY_GRID, 2, { STYLE_LONGHAND("grid-column-start"), STYLE_LONGHAND("grid-column-end") } },
+	{ "border-radius", 13, STYLE_KIND_RADIUS, STYLE_FAMILY_BORDER, 4, {
+	    STYLE_LONGHAND("border-top-left-radius"), STYLE_LONGHAND("border-top-right-radius"),
+	    STYLE_LONGHAND("border-bottom-right-radius"), STYLE_LONGHAND("border-bottom-left-radius") } },
+	{ "text-decoration", 15, STYLE_KIND_DECORATION, STYLE_FAMILY_DECORATION, 4, {
+	    STYLE_LONGHAND("text-decoration-line"), STYLE_LONGHAND("text-decoration-thickness"),
+	    STYLE_LONGHAND("text-decoration-style"), STYLE_LONGHAND("text-decoration-color") } },
+	{ "flex", 4, STYLE_KIND_FLEX, STYLE_FAMILY_FLEX, 3, { STYLE_LONGHAND("flex-grow"), STYLE_LONGHAND("flex-shrink"), STYLE_LONGHAND("flex-basis") } },
+	{ "flex-flow", 9, STYLE_KIND_FLEX_FLOW, STYLE_FAMILY_FLEX, 2, { STYLE_LONGHAND("flex-direction"), STYLE_LONGHAND("flex-wrap") } },
+	{ "place-content", 13, STYLE_KIND_PLACE_CONTENT, STYLE_FAMILY_ALIGN, 2, { STYLE_LONGHAND("align-content"), STYLE_LONGHAND("justify-content") } },
+	{ "place-items", 11, STYLE_KIND_PLACE, STYLE_FAMILY_ALIGN, 2, { STYLE_LONGHAND("align-items"), STYLE_LONGHAND("justify-items") } },
+	{ "place-self", 10, STYLE_KIND_PLACE, STYLE_FAMILY_ALIGN, 2, { STYLE_LONGHAND("align-self"), STYLE_LONGHAND("justify-self") } },
+	{ "columns", 7, STYLE_KIND_COLUMNS, STYLE_FAMILY_COLUMNS, 2, { STYLE_LONGHAND("column-width"), STYLE_LONGHAND("column-count") } },
+	{ "list-style", 10, STYLE_KIND_LIST, STYLE_FAMILY_LIST, 2, { STYLE_LONGHAND("list-style-position"), STYLE_LONGHAND("list-style-type") } },
+	{ "position-try", 12, STYLE_KIND_POSITION_TRY, STYLE_FAMILY_POSITION_TRY, 2, { STYLE_LONGHAND("position-try-order"), STYLE_LONGHAND("position-try-fallbacks") } },
 };
 
 #define STYLE_EXPANSION_COUNT	(sizeof(style_expansions) / sizeof(style_expansions[0]))
@@ -3745,6 +3428,8 @@ static const struct style_expansion style_expansions[] = {
 struct style_piece {
 	const uint16_t *units;
 	size_t length;
+	const uint16_t *units2;	/* characters that follow after a space (a corner's vertical radius), or NULL */
+	size_t length2;
 	const char *literal;
 };
 
@@ -3798,7 +3483,8 @@ style_expansion_of(
 	if (name->length < 3U || name->length > 19U || (name->flags & VM_STRING_WIDE) != 0)
 		return NULL;
 	bytes = vm_string_latin1(name);
-	if (bytes[0] != 'b' && bytes[0] != 'm' && bytes[0] != 'p' && bytes[0] != 'i' && bytes[0] != 'o' && bytes[0] != 'g')
+	if (bytes[0] != 'b' && bytes[0] != 'm' && bytes[0] != 'p' && bytes[0] != 'i' && bytes[0] != 'o' && bytes[0] != 'g' &&
+	    bytes[0] != 'f' && bytes[0] != 't' && bytes[0] != 'c' && bytes[0] != 'l')
 		return NULL;
 	for (index = 0; index < STYLE_EXPANSION_COUNT; index++) {
 		row = &style_expansions[index];
@@ -3857,20 +3543,34 @@ style_name_family(
 	size_t length;
 
 	length = name->length;
-	if (length < 3U || length > 25U || (name->flags & VM_STRING_WIDE) != 0)
+	if (length < 3U || length > 26U || (name->flags & VM_STRING_WIDE) != 0)
 		return STYLE_FAMILY_NONE;
 	bytes = vm_string_latin1(name);
 	switch (bytes[0]) {
+	case 'a':
+		return STYLE_BYTES_START(bytes, length, "align-") ? STYLE_FAMILY_ALIGN : STYLE_FAMILY_NONE;
 	case 'b':
 		if (STYLE_BYTES_START(bytes, length, "border-"))
 			return STYLE_FAMILY_BORDER;
 		return STYLE_BYTES_ARE(bytes, length, "bottom") ? STYLE_FAMILY_INSET : STYLE_FAMILY_NONE;
 	case 'c':
-		return STYLE_BYTES_ARE(bytes, length, "column-gap") ? STYLE_FAMILY_GAP : STYLE_FAMILY_NONE;
+		if (STYLE_BYTES_ARE(bytes, length, "column-gap"))
+			return STYLE_FAMILY_GAP;
+		if (STYLE_BYTES_ARE(bytes, length, "column-width") || STYLE_BYTES_ARE(bytes, length, "column-count"))
+			return STYLE_FAMILY_COLUMNS;
+		return STYLE_FAMILY_NONE;
+	case 'f':
+		return STYLE_BYTES_START(bytes, length, "flex-") ? STYLE_FAMILY_FLEX : STYLE_FAMILY_NONE;
+	case 'g':
+		return STYLE_BYTES_START(bytes, length, "grid-") ? STYLE_FAMILY_GRID : STYLE_FAMILY_NONE;
 	case 'i':
 		return STYLE_BYTES_START(bytes, length, "inset-") ? STYLE_FAMILY_INSET : STYLE_FAMILY_NONE;
+	case 'j':
+		return STYLE_BYTES_START(bytes, length, "justify-") ? STYLE_FAMILY_ALIGN : STYLE_FAMILY_NONE;
 	case 'l':
-		return STYLE_BYTES_ARE(bytes, length, "left") ? STYLE_FAMILY_INSET : STYLE_FAMILY_NONE;
+		if (STYLE_BYTES_ARE(bytes, length, "left"))
+			return STYLE_FAMILY_INSET;
+		return STYLE_BYTES_START(bytes, length, "list-style-") ? STYLE_FAMILY_LIST : STYLE_FAMILY_NONE;
 	case 'm':
 		return STYLE_BYTES_START(bytes, length, "margin-") ? STYLE_FAMILY_MARGIN : STYLE_FAMILY_NONE;
 	case 'o':
@@ -3878,13 +3578,17 @@ style_name_family(
 			return STYLE_FAMILY_OUTLINE;
 		return STYLE_BYTES_START(bytes, length, "overflow-") ? STYLE_FAMILY_OVERFLOW : STYLE_FAMILY_NONE;
 	case 'p':
-		return STYLE_BYTES_START(bytes, length, "padding-") ? STYLE_FAMILY_PADDING : STYLE_FAMILY_NONE;
+		if (STYLE_BYTES_START(bytes, length, "padding-"))
+			return STYLE_FAMILY_PADDING;
+		return STYLE_BYTES_START(bytes, length, "position-try-") ? STYLE_FAMILY_POSITION_TRY : STYLE_FAMILY_NONE;
 	case 'r':
 		if (STYLE_BYTES_ARE(bytes, length, "right"))
 			return STYLE_FAMILY_INSET;
 		return STYLE_BYTES_ARE(bytes, length, "row-gap") ? STYLE_FAMILY_GAP : STYLE_FAMILY_NONE;
 	case 't':
-		return STYLE_BYTES_ARE(bytes, length, "top") ? STYLE_FAMILY_INSET : STYLE_FAMILY_NONE;
+		if (STYLE_BYTES_ARE(bytes, length, "top"))
+			return STYLE_FAMILY_INSET;
+		return STYLE_BYTES_START(bytes, length, "text-decoration-") ? STYLE_FAMILY_DECORATION : STYLE_FAMILY_NONE;
 	default:
 		return STYLE_FAMILY_NONE;
 	}
@@ -3895,20 +3599,7 @@ static uint8_t
 style_expansion_family(
 	const struct style_expansion *expansion)
 {
-	switch (expansion->name[0]) {
-	case 'b':
-		return STYLE_FAMILY_BORDER;
-	case 'g':
-		return STYLE_FAMILY_GAP;
-	case 'i':
-		return STYLE_FAMILY_INSET;
-	case 'm':
-		return STYLE_FAMILY_MARGIN;
-	case 'p':
-		return STYLE_FAMILY_PADDING;
-	default:
-		return expansion->name[1] == 'u' ? STYLE_FAMILY_OUTLINE : STYLE_FAMILY_OVERFLOW;
-	}
+	return expansion->family;
 }
 
 /* Tells whether two shorthands have a longhand in common (a shorthand has all of its own). */
@@ -4052,7 +3743,8 @@ style_units_wide(
 /*
  * Cuts a value into its top-level components: runs of characters between
  * whitespace outside parentheses, brackets, braces and strings.  The count
- * is one more than the limit for a value with more components.
+ * is one more than the limit for a value with more components.  A slash
+ * outside them is a component of its own when slash is set.
  */
 static size_t
 style_units_parts(
@@ -4060,7 +3752,8 @@ style_units_parts(
 	size_t length,
 	size_t limit,
 	size_t *starts,
-	size_t *ends)
+	size_t *ends,
+	int slash)
 {
 	size_t count;
 	size_t at;
@@ -4087,6 +3780,10 @@ style_units_parts(
 					at++;
 				else if (unit == quote)
 					quote = 0;
+			} else if (slash && depth == 0 && unit == '/') {
+				if (at == starts[count])
+					at++;
+				break;
 			} else if (unit == '"' || unit == '\'') {
 				quote = unit;
 			} else if (unit == '(' || unit == '[' || unit == '{') {
@@ -4129,10 +3826,342 @@ style_units_border_part(
 	return 2;
 }
 
+/* Tells whether a kind of shorthand takes the value cut in one component for each longhand it reads back (the sides of a box and the like). */
+static int
+style_kind_single(
+	unsigned kind)
+{
+	return kind <= STYLE_KIND_TWO;
+}
+
+/* Tells whether a kind of shorthand has its value shared out by the style engine's own grammar. */
+static int
+style_kind_engine(
+	unsigned kind)
+{
+	return kind == STYLE_KIND_FLEX || kind == STYLE_KIND_FLEX_FLOW || kind == STYLE_KIND_GRID_LINE ||
+	    kind == STYLE_KIND_GRID_AREA || kind == STYLE_KIND_GRID_TEMPLATE || kind == STYLE_KIND_GRID ||
+	    kind == STYLE_KIND_POSITION_TRY;
+}
+
+/* Makes a piece of the characters of components from the first to the last (the spaces between them as they are). */
+static void
+style_piece_span(
+	struct style_piece *piece,
+	const struct style_piece *first,
+	const struct style_piece *last)
+{
+	piece->units = first->units;
+	piece->length = (size_t)(last->units + last->length - first->units);
+	piece->units2 = NULL;
+	piece->length2 = 0;
+	piece->literal = NULL;
+}
+
+/* Makes a piece of a word of its own. */
+static void
+style_piece_word(
+	struct style_piece *piece,
+	const char *word)
+{
+	piece->units = NULL;
+	piece->length = 0;
+	piece->units2 = NULL;
+	piece->length2 = 0;
+	piece->literal = word;
+}
+
+/* Tells whether a component is a line of text-decoration-line. */
+static int
+style_decoration_is_line(
+	const struct style_piece *part)
+{
+	return style_units_is(part->units, part->length, "none") || style_units_is(part->units, part->length, "underline") ||
+	    style_units_is(part->units, part->length, "overline") || style_units_is(part->units, part->length, "line-through") ||
+	    style_units_is(part->units, part->length, "blink") || style_units_is(part->units, part->length, "spelling-error") ||
+	    style_units_is(part->units, part->length, "grammar-error");
+}
+
+/* Tells whether a component is a style of text-decoration-style. */
+static int
+style_decoration_is_style(
+	const struct style_piece *part)
+{
+	return style_units_is(part->units, part->length, "solid") || style_units_is(part->units, part->length, "double") ||
+	    style_units_is(part->units, part->length, "dotted") || style_units_is(part->units, part->length, "dashed") ||
+	    style_units_is(part->units, part->length, "wavy");
+}
+
+/* Tells whether a component is a thickness of text-decoration-thickness. */
+static int
+style_decoration_is_thickness(
+	const struct style_piece *part)
+{
+	if (style_units_is(part->units, part->length, "auto") || style_units_is(part->units, part->length, "from-font"))
+		return 1;
+	if ((part->units[0] >= '0' && part->units[0] <= '9') || part->units[0] == '.' || part->units[0] == '+' || part->units[0] == '-')
+		return 1;
+	return style_units_starts(part->units, part->length, "calc(") || style_units_starts(part->units, part->length, "min(") ||
+	    style_units_starts(part->units, part->length, "max(") || style_units_starts(part->units, part->length, "clamp(");
+}
+
+/* Shares out text-decoration: a line (the lines in a row), a thickness, a style and a color, each at most once and in any order. */
+static int
+style_plan_decoration(
+	const struct style_piece *part,
+	size_t count,
+	struct style_piece *out)
+{
+	size_t first;
+	size_t last;
+	size_t at;
+	int have[3];
+
+	first = count;
+	last = count;
+	have[0] = 0;
+	have[1] = 0;
+	have[2] = 0;
+	style_piece_word(&out[0], "initial");
+	style_piece_word(&out[1], "initial");
+	style_piece_word(&out[2], "initial");
+	style_piece_word(&out[3], "initial");
+	for (at = 0; at < count; at++) {
+		if (style_decoration_is_line(&part[at])) {
+			/* The lines are in a row. */
+			if (first != count && last + 1U != at)
+				return 0;
+			if (first == count)
+				first = at;
+			last = at;
+			continue;
+		}
+		if (style_decoration_is_style(&part[at])) {
+			if (have[1])
+				return 0;
+			have[1] = 1;
+			out[2] = part[at];
+		} else if (style_decoration_is_thickness(&part[at])) {
+			if (have[0])
+				return 0;
+			have[0] = 1;
+			out[1] = part[at];
+		} else {
+			if (have[2])
+				return 0;
+			have[2] = 1;
+			out[3] = part[at];
+		}
+	}
+	if (first != count)
+		style_piece_span(&out[0], &part[first], &part[last]);
+	return 1;
+}
+
+/* Tells how many components a value of place-* starts with that are one position (two when it has a keyword before). */
+static size_t
+style_place_words(
+	const struct style_piece *part)
+{
+	if (style_units_is(part->units, part->length, "safe") || style_units_is(part->units, part->length, "unsafe") ||
+	    style_units_is(part->units, part->length, "first") || style_units_is(part->units, part->length, "last"))
+		return 2;
+	return 1;
+}
+
+/* Makes the piece of a position of one or two components ("first baseline" is "baseline"). */
+static void
+style_place_piece(
+	struct style_piece *piece,
+	const struct style_piece *part,
+	size_t words)
+{
+	if (words == 2U && style_units_is(part[0].units, part[0].length, "first") &&
+	    style_units_is(part[1].units, part[1].length, "baseline")) {
+		style_piece_word(piece, "baseline");
+		return;
+	}
+	style_piece_span(piece, &part[0], &part[words - 1U]);
+}
+
+/* Shares out place-content, place-items and place-self: the align position, then the justify one (as the align one when left out). */
+static int
+style_plan_place(
+	unsigned kind,
+	const struct style_piece *part,
+	size_t count,
+	struct style_piece *out)
+{
+	size_t align;
+	size_t rest;
+	int baseline;
+
+	align = style_place_words(&part[0]);
+	if (align > count || count - align > 2U)
+		return 0;
+	rest = count - align;
+	style_place_piece(&out[0], part, align);
+	if (rest != 0U) {
+		if (rest == 2U && style_place_words(&part[align]) != 2U)
+			return 0;
+		style_place_piece(&out[1], part + align, rest);
+		return 1;
+	}
+
+	/* The content distribution has a fallback for a baseline position, the others take it as it is. */
+	baseline = out[0].literal != NULL ? strcmp(out[0].literal, "baseline") == 0 :
+	    style_units_is(out[0].units, out[0].length, "baseline");
+	if (kind == STYLE_KIND_PLACE_CONTENT && baseline)
+		style_piece_word(&out[1], "start");
+	else
+		out[1] = out[0];
+	return 1;
+}
+
+/* Shares out border-radius: the horizontal radii, then after a slash the vertical ones, each of one to four as the sides of a box. */
+static int
+style_plan_radius(
+	const struct style_piece *part,
+	size_t count,
+	struct style_piece *out)
+{
+	const struct style_piece *across[4];
+	const struct style_piece *down[4];
+	size_t slash;
+	size_t horizontal;
+	size_t vertical;
+	size_t at;
+	int split;
+
+	/* The components before the slash and after it. */
+	slash = count;
+	for (at = 0; at < count; at++) {
+		if (part[at].length == 1U && part[at].units[0] == '/') {
+			if (slash != count)
+				return 0;
+			slash = at;
+		}
+	}
+	horizontal = slash;
+	vertical = slash == count ? 0U : count - slash - 1U;
+	if (horizontal == 0U || horizontal > 4U || (slash != count && (vertical == 0U || vertical > 4U)))
+		return 0;
+
+	/* Each corner, as the sides of a box. */
+	across[0] = &part[0];
+	across[1] = horizontal >= 2U ? &part[1] : across[0];
+	across[2] = horizontal >= 3U ? &part[2] : across[0];
+	across[3] = horizontal == 4U ? &part[3] : across[1];
+	split = slash != count;
+	if (split) {
+		down[0] = &part[slash + 1U];
+		down[1] = vertical >= 2U ? &part[slash + 2U] : down[0];
+		down[2] = vertical >= 3U ? &part[slash + 3U] : down[0];
+		down[3] = vertical == 4U ? &part[slash + 4U] : down[1];
+	}
+	for (at = 0; at < 4U; at++) {
+		out[at] = *across[at];
+		out[at].units2 = NULL;
+		out[at].length2 = 0;
+		out[at].literal = NULL;
+
+		/* The vertical radius is written when it is not the horizontal one. */
+		if (!split || (down[at]->length == across[at]->length &&
+		    memcmp(down[at]->units, across[at]->units, across[at]->length * sizeof(uint16_t)) == 0))
+			continue;
+		out[at].units2 = down[at]->units;
+		out[at].length2 = down[at]->length;
+	}
+	return 1;
+}
+
+/* Tells whether a component is a count of columns: digits only. */
+static int
+style_columns_is_count(
+	const struct style_piece *part)
+{
+	size_t at;
+
+	at = 0;
+	if (part->units[0] == '+')
+		at = 1;
+	if (at == part->length)
+		return 0;
+	for (; at < part->length; at++) {
+		if (part->units[at] < '0' || part->units[at] > '9')
+			return 0;
+	}
+	return 1;
+}
+
+/* Shares out columns: a width and a count in either order, each of them auto when left out (auto takes the place the other leaves). */
+static int
+style_plan_columns(
+	const struct style_piece *part,
+	size_t count,
+	struct style_piece *out)
+{
+	size_t at;
+	size_t slot;
+	int automatic[2];
+	int placed[2];
+
+	if (count > 2U)
+		return 0;
+	style_piece_word(&out[0], "auto");
+	style_piece_word(&out[1], "auto");
+	placed[0] = 0;
+	placed[1] = 0;
+	for (at = 0; at < count; at++) {
+		if (style_units_wide(part[at].units, part[at].length))
+			return 0;
+		automatic[at] = style_units_is(part[at].units, part[at].length, "auto");
+		if (automatic[at])
+			continue;
+		slot = style_columns_is_count(&part[at]) ? 1U : 0U;
+		if (placed[slot])
+			return 0;
+		placed[slot] = 1;
+		out[slot] = part[at];
+	}
+	return 1;
+}
+
+/* Shares out list-style: a position and a type (and no image, which the engine does not have), each of them initial when left out. */
+static int
+style_plan_list(
+	const struct style_piece *part,
+	size_t count,
+	struct style_piece *out)
+{
+	size_t at;
+	size_t slot;
+	int placed[2];
+
+	if (count > 2U)
+		return 0;
+	style_piece_word(&out[0], "initial");
+	style_piece_word(&out[1], "initial");
+	placed[0] = 0;
+	placed[1] = 0;
+	for (at = 0; at < count; at++) {
+		if (style_units_wide(part[at].units, part[at].length))
+			return 0;
+		slot = style_units_is(part[at].units, part[at].length, "inside") ||
+		    style_units_is(part[at].units, part[at].length, "outside") ? 0U : 1U;
+		if (placed[slot])
+			return 0;
+		placed[slot] = 1;
+		out[slot] = part[at];
+	}
+	return 1;
+}
+
 /*
- * Plans how a shorthand's value is shared among its longhands.  It tells
- * whether the value can be split: not when it has var() and the like, has
- * too many or two of one kind of component.
+ * Plans how a shorthand's value is shared among its longhands (for those
+ * the characters of the value are cut for).  It tells whether the value
+ * can be split: not when it has var() and the like, has too many or two of
+ * one kind of component.
  */
 static int
 style_expand_plan(
@@ -4142,11 +4171,12 @@ style_expand_plan(
 	struct style_piece *out)
 {
 	static const char *const defaults[3] = { "medium", "none", "currentcolor" };
-	size_t starts[STYLE_PARTS_MAX];
-	size_t ends[STYLE_PARTS_MAX];
+	size_t starts[STYLE_PARTS_WIDE];
+	size_t ends[STYLE_PARTS_WIDE];
 	struct style_piece found[3];
-	struct style_piece part[STYLE_PARTS_MAX];
+	struct style_piece part[STYLE_PARTS_WIDE];
 	size_t count;
+	size_t limit;
 	size_t at;
 	unsigned sides;
 	unsigned side;
@@ -4157,12 +4187,15 @@ style_expand_plan(
 	/* A value that is empty or made at run time stays whole. */
 	if (length == 0 || style_units_dynamic(units, length))
 		return 0;
-	count = style_units_parts(units, length, STYLE_PARTS_MAX, starts, ends);
-	if (count == 0 || count > STYLE_PARTS_MAX)
+	limit = style_kind_single(expansion->kind) ? STYLE_PARTS_MAX : STYLE_PARTS_WIDE;
+	count = style_units_parts(units, length, limit, starts, ends, expansion->kind == STYLE_KIND_RADIUS);
+	if (count == 0 || count > limit)
 		return 0;
 	for (at = 0; at < count; at++) {
 		part[at].units = units + starts[at];
 		part[at].length = ends[at] - starts[at];
+		part[at].units2 = NULL;
+		part[at].length2 = 0;
 		part[at].literal = NULL;
 	}
 
@@ -4172,6 +4205,22 @@ style_expand_plan(
 			out[at] = part[0];
 		return 1;
 	}
+
+	/* The shorthands whose values are cut by the style engine are not planned here. */
+	if (style_kind_engine(expansion->kind))
+		return 0;
+
+	/* The shorthands that have a way of their own to share the value out. */
+	if (expansion->kind == STYLE_KIND_DECORATION)
+		return style_plan_decoration(part, count, out);
+	if (expansion->kind == STYLE_KIND_PLACE_CONTENT || expansion->kind == STYLE_KIND_PLACE)
+		return style_plan_place(expansion->kind, part, count, out);
+	if (expansion->kind == STYLE_KIND_RADIUS)
+		return style_plan_radius(part, count, out);
+	if (expansion->kind == STYLE_KIND_COLUMNS)
+		return style_plan_columns(part, count, out);
+	if (expansion->kind == STYLE_KIND_LIST)
+		return style_plan_list(part, count, out);
 
 	/* The sides of a box take one to four values. */
 	if (expansion->kind == STYLE_KIND_FOUR) {
@@ -4198,6 +4247,8 @@ style_expand_plan(
 	for (slot = 0; slot < 3U; slot++) {
 		found[slot].units = NULL;
 		found[slot].length = 0;
+		found[slot].units2 = NULL;
+		found[slot].length2 = 0;
 		found[slot].literal = outline ? "initial" : defaults[slot];
 	}
 	for (at = 0; at < count; at++) {
@@ -4251,6 +4302,194 @@ style_split_value(
 	return (struct vm_string *)split->roots[at * 2U + 1U];
 }
 
+/* Makes the string a piece of a shorthand's value gives a longhand (NULL when there is no room for it). */
+static struct vm_string *
+style_piece_string(
+	struct vm_realm *realm,
+	const struct style_piece *piece)
+{
+	static const uint16_t space = ' ';
+	struct vm_string *string;
+	struct wb_units text;
+	int status;
+
+	/* A word of its own, or characters of the value. */
+	if (piece->literal != NULL)
+		return vm_string_from_latin1(realm->heap, (const unsigned char *)piece->literal, strlen(piece->literal));
+	if (piece->length2 == 0U)
+		return vm_string_from_units(realm->heap, piece->units, piece->length);
+
+	/* Two runs of characters with a space between them. */
+	wb_units_init(&text);
+	status = wb_units_append(&text, piece->units, piece->length);
+	if (status == 0)
+		status = wb_units_append(&text, &space, 1);
+	if (status == 0)
+		status = wb_units_append(&text, piece->units2, piece->length2);
+	string = NULL;
+	if (status == 0)
+		string = vm_string_from_units(realm->heap, text.data, text.length);
+	wb_units_release(&text);
+	return string;
+}
+
+/* Makes places for every name and value of a split, kept alive until the caller is done. */
+static int
+style_split_roots(
+	struct vm_realm *realm,
+	const struct style_expansion *expansion,
+	struct style_split *split)
+{
+	unsigned at;
+	int status;
+
+	for (at = 0; at < (unsigned)expansion->count * 2U; at++) {
+		split->roots[at] = NULL;
+		status = vm_heap_add_root(realm->heap, &split->roots[at]);
+		if (status != 0) {
+			style_split_release(realm, split);
+			return status;
+		}
+		split->rooted++;
+	}
+	return 0;
+}
+
+/*
+ * Tells whether every longhand of a split is a declaration the engine
+ * reads (*ok), and releases the split when one is not.
+ */
+static int
+style_split_check(
+	struct vm_realm *realm,
+	const struct style_expansion *expansion,
+	struct style_split *split,
+	int *ok)
+{
+	unsigned at;
+	int valid;
+	int status;
+
+	*ok = 0;
+	for (at = 0; at < expansion->count; at++) {
+		status = style_valid(realm, style_split_name(split, at), style_split_value(split, at), &valid);
+		if (status != 0) {
+			style_split_release(realm, split);
+			return status;
+		}
+		if (!valid) {
+			style_split_release(realm, split);
+			return 0;
+		}
+	}
+
+	/* Succeeded: the split is made. */
+	*ok = 1;
+	return 0;
+}
+
+/*
+ * Splits a value that the style engine's own grammar shares out (flex,
+ * the grid shorthands and position-try).  *ok is 0 as style_split_make's.
+ */
+static int
+style_split_engine(
+	struct vm_realm *realm,
+	const struct style_expansion *expansion,
+	const struct vm_string *value,
+	struct style_split *split,
+	int *ok)
+{
+	struct wb_units canonical;
+	struct wb_units parts[3];
+	struct wb_units out;
+	const char *const *longhands;
+	struct vm_string *shorthand;
+	struct vm_string *atom;
+	struct vm_string *string;
+	struct vm_cell *shorthand_root;
+	unsigned at;
+	unsigned index;
+	int found;
+	int status;
+
+	/* The shorthand's name as the style engine's helpers take it, kept alive. */
+	*ok = 0;
+	split->rooted = 0;
+	shorthand = vm_atom_from_ascii(realm->heap, expansion->name);
+	if (shorthand == NULL)
+		return ENOMEM;
+	shorthand_root = &shorthand->cell;
+	status = vm_heap_add_root(realm->heap, &shorthand_root);
+	if (status != 0)
+		return status;
+	status = style_split_roots(realm, expansion, split);
+	if (status != 0) {
+		vm_heap_remove_root(realm->heap, &shorthand_root);
+		return status;
+	}
+
+	/* The parts of a flex value are all found at once. */
+	wb_units_init(&canonical);
+	wb_units_init(&out);
+	for (index = 0; index < 3U; index++)
+		wb_units_init(&parts[index]);
+	longhands = NULL;
+	found = 1;
+	status = 0;
+	if (expansion->kind == STYLE_KIND_FLEX || expansion->kind == STYLE_KIND_FLEX_FLOW) {
+		longhands = css_flex_shorthand_longhands(shorthand);
+		status = css_flex_shorthand_parts(shorthand, value, &canonical, parts, &found);
+	}
+
+	/* Each longhand's name and value. */
+	for (at = 0; at < expansion->count && status == 0 && found; at++) {
+		atom = vm_atom_from_ascii(realm->heap, expansion->longhands[at].name);
+		if (atom == NULL) {
+			status = ENOMEM;
+			break;
+		}
+		split->roots[at * 2U] = &atom->cell;
+		out.length = 0;
+		if (longhands != NULL) {
+			for (index = 0; longhands[index] != NULL; index++) {
+				if (strcmp(longhands[index], expansion->longhands[at].name) == 0)
+					break;
+			}
+			if (longhands[index] == NULL) {
+				found = 0;
+				break;
+			}
+			string = vm_string_from_units(realm->heap, parts[index].data, parts[index].length);
+		} else {
+			if (expansion->kind == STYLE_KIND_POSITION_TRY)
+				status = css_anchor_shorthand_part(realm->heap, value, expansion->longhands[at].name, &out, &found);
+			else
+				status = css_grid_shorthand_part(realm->heap, shorthand, value, expansion->longhands[at].name, &out, &found);
+			if (status != 0 || !found)
+				break;
+			string = vm_string_from_units(realm->heap, out.data, out.length);
+		}
+		if (string == NULL) {
+			status = ENOMEM;
+			break;
+		}
+		split->roots[at * 2U + 1U] = &string->cell;
+	}
+	wb_units_release(&canonical);
+	wb_units_release(&out);
+	for (index = 0; index < 3U; index++)
+		wb_units_release(&parts[index]);
+	vm_heap_remove_root(realm->heap, &shorthand_root);
+
+	/* A value the engine's grammar does not share out stays whole. */
+	if (status != 0 || !found) {
+		style_split_release(realm, split);
+		return status;
+	}
+	return style_split_check(realm, expansion, split, ok);
+}
+
 /*
  * Splits a shorthand's value into the strings its longhands take.  *ok is 0
  * (and the split holds nothing the caller must release) when the value
@@ -4269,10 +4508,9 @@ style_split_make(
 	struct vm_string *string;
 	struct wb_units source;
 	unsigned at;
-	int valid;
 	int status;
 
-	/* The value's characters, and the plan. */
+	/* The value's characters. */
 	*ok = 0;
 	split->rooted = 0;
 	wb_units_init(&source);
@@ -4281,18 +4519,28 @@ style_split_make(
 		wb_units_release(&source);
 		return status;
 	}
+
+	/* A value that is empty or made at run time stays whole, and the style engine shares out what it has a grammar for. */
+	if (source.length == 0U || style_units_dynamic(source.data, source.length)) {
+		wb_units_release(&source);
+		return 0;
+	}
+	if (style_kind_engine(expansion->kind) && !style_units_wide(source.data, source.length)) {
+		wb_units_release(&source);
+		return style_split_engine(realm, expansion, value, split, ok);
+	}
+
+	/* The plan. */
 	if (!style_expand_plan(expansion, source.data, source.length, pieces)) {
 		wb_units_release(&source);
 		return 0;
 	}
 
 	/* Places for every name and value, kept alive until the caller is done. */
-	for (at = 0; at < (unsigned)expansion->count * 2U; at++) {
-		split->roots[at] = NULL;
-		status = vm_heap_add_root(realm->heap, &split->roots[at]);
-		if (status != 0)
-			goto failed;
-		split->rooted++;
+	status = style_split_roots(realm, expansion, split);
+	if (status != 0) {
+		wb_units_release(&source);
+		return status;
 	}
 
 	/* Each longhand's name and value. */
@@ -4303,10 +4551,7 @@ style_split_make(
 			goto failed;
 		}
 		split->roots[at * 2U] = &atom->cell;
-		if (pieces[at].literal != NULL)
-			string = vm_string_from_latin1(realm->heap, (const unsigned char *)pieces[at].literal, strlen(pieces[at].literal));
-		else
-			string = vm_string_from_units(realm->heap, pieces[at].units, pieces[at].length);
+		string = style_piece_string(realm, &pieces[at]);
 		if (string == NULL) {
 			status = ENOMEM;
 			goto failed;
@@ -4316,21 +4561,7 @@ style_split_make(
 	wb_units_release(&source);
 
 	/* Every one must be a declaration the engine reads, or the value stays whole. */
-	for (at = 0; at < expansion->count; at++) {
-		status = style_valid(realm, style_split_name(split, at), style_split_value(split, at), &valid);
-		if (status != 0) {
-			style_split_release(realm, split);
-			return status;
-		}
-		if (!valid) {
-			style_split_release(realm, split);
-			return 0;
-		}
-	}
-
-	/* Succeeded: the split is made. */
-	*ok = 1;
-	return 0;
+	return style_split_check(realm, expansion, split, ok);
 
 failed:
 	/* Nothing is kept of a failed split. */
@@ -4419,6 +4650,513 @@ style_append_part(
 	return status;
 }
 
+/* Tells whether a run of characters is a word, ignoring the case of ASCII letters. */
+static int
+style_view_is(
+	const struct style_view *view,
+	const char *word)
+{
+	return style_units_is(view->data, view->length, word);
+}
+
+/* Words the join writes (a slash, and none). */
+static const uint16_t style_slash_unit = '/';
+static const struct style_view style_slash_view = { &style_slash_unit, 1U };
+static const uint16_t style_none_units[4] = { 'n', 'o', 'n', 'e' };
+static const struct style_view style_none_view = { style_none_units, 4U };
+
+/* Appends the four sides of a box in the shortest form. */
+static int
+style_append_four(
+	struct wb_units *out,
+	size_t base,
+	const struct style_view part[4])
+{
+	int status;
+
+	status = style_append_part(out, base, &part[0]);
+	if (status == 0 && !style_view_same(&part[1], &part[3])) {
+		status = style_append_part(out, base, &part[1]);
+		if (status == 0)
+			status = style_append_part(out, base, &part[2]);
+		if (status == 0)
+			status = style_append_part(out, base, &part[3]);
+	} else if (status == 0 && !style_view_same(&part[0], &part[2])) {
+		status = style_append_part(out, base, &part[1]);
+		if (status == 0)
+			status = style_append_part(out, base, &part[2]);
+	} else if (status == 0 && !style_view_same(&part[0], &part[1])) {
+		status = style_append_part(out, base, &part[1]);
+	}
+	return status;
+}
+
+/* Tells whether a grid line is a custom identifier alone (not auto, span, a number or a CSS-wide keyword). */
+static int
+style_view_ident(
+	const struct style_view *view)
+{
+	size_t starts[1];
+	size_t ends[1];
+	uint16_t first;
+
+	if (style_units_parts(view->data, view->length, 1, starts, ends, 0) != 1U)
+		return 0;
+	first = view->data[0];
+	if ((first >= '0' && first <= '9') || first == '.' || first == '+' || first == '-')
+		return 0;
+	return !style_view_is(view, "auto") && !style_view_is(view, "span") && !style_units_wide(view->data, view->length);
+}
+
+/* Tells whether a grid line is the one a line implies when it is left out after another: the same identifier, or auto. */
+static int
+style_line_implied(
+	const struct style_view *line,
+	const struct style_view *other)
+{
+	if (style_view_ident(other))
+		return style_view_same(line, other);
+	return style_view_is(line, "auto");
+}
+
+/* Tells whether a grid line is exactly what a line implies when it is left out after another. */
+static int
+style_line_implied_exactly(
+	const struct style_view *line,
+	const struct style_view *other)
+{
+	if (style_view_ident(other))
+		return style_view_same(line, other);
+	return style_view_is_exactly(line, "auto");
+}
+
+/* Puts the longhands of grid-area together: the lines from the row start, each after a slash, from the end not left out. */
+static int
+style_join_area(
+	const struct style_view *part,
+	struct wb_units *out,
+	size_t base,
+	int *ok,
+	int *omitted)
+{
+	unsigned keep;
+	unsigned at;
+	int status;
+
+	/* The column end is left out when the column start implies it, then the row end by the row start, then the column start. */
+	keep = 4;
+	if (style_line_implied(&part[3], &part[1])) {
+		keep = 3;
+		if (style_line_implied(&part[2], &part[0])) {
+			keep = 2;
+			if (style_line_implied(&part[1], &part[0]))
+				keep = 1;
+		}
+	}
+	status = 0;
+	for (at = 0; at < keep && status == 0; at++) {
+		if (at != 0U)
+			status = style_append_part(out, base, &style_slash_view);
+		if (status == 0)
+			status = style_append_part(out, base, &part[at]);
+	}
+	if (keep < 4U && !style_line_implied_exactly(&part[3], &part[1]))
+		*omitted = 1;
+	if (keep < 3U && !style_line_implied_exactly(&part[2], &part[0]))
+		*omitted = 1;
+	if (keep < 2U && !style_line_implied_exactly(&part[1], &part[0]))
+		*omitted = 1;
+	*ok = status == 0;
+	return status;
+}
+
+/* How many rows of areas grid-template is put together from. */
+#define STYLE_AREAS_MAX		32U
+
+/*
+ * Puts grid-template's rows, columns and areas together.  *ok is 0 when
+ * they cannot be put together (the rows of tracks do not go with the
+ * areas' strings).
+ */
+static int
+style_join_template(
+	const struct style_view *rows,
+	const struct style_view *columns,
+	const struct style_view *areas,
+	struct wb_units *out,
+	size_t base,
+	int *ok,
+	int *omitted)
+{
+	size_t area_starts[STYLE_AREAS_MAX];
+	size_t area_ends[STYLE_AREAS_MAX];
+	size_t row_starts[STYLE_AREAS_MAX];
+	size_t row_ends[STYLE_AREAS_MAX];
+	struct style_view piece;
+	size_t count;
+	size_t index;
+	int status;
+
+	*ok = 0;
+	status = 0;
+
+	/* No areas: the rows and the columns. */
+	if (style_view_is(areas, "none")) {
+		status = style_append_part(out, base, rows);
+		if (status == 0 && !(style_view_is(rows, "none") && style_view_is(columns, "none"))) {
+			status = style_append_part(out, base, &style_slash_view);
+			if (status == 0)
+				status = style_append_part(out, base, columns);
+		}
+		*ok = status == 0;
+		return status;
+	}
+
+	/* Each string of the areas has a row (auto when it is not sized), and the rows have no line names. */
+	count = style_units_parts(areas->data, areas->length, STYLE_AREAS_MAX, area_starts, area_ends, 0);
+	if (count == 0U || count > STYLE_AREAS_MAX)
+		return 0;
+	if (style_units_parts(rows->data, rows->length, STYLE_AREAS_MAX, row_starts, row_ends, 0) != count)
+		return 0;
+	if (style_view_is(rows, "none"))
+		return 0;
+	for (index = 0; index < rows->length; index++) {
+		if (rows->data[index] == '[')
+			return 0;
+	}
+	for (index = 0; index < count; index++) {
+		if (areas->data[area_starts[index]] != '"' && areas->data[area_starts[index]] != '\'')
+			return 0;
+	}
+	for (index = 0; index < count && status == 0; index++) {
+		piece.data = areas->data + area_starts[index];
+		piece.length = area_ends[index] - area_starts[index];
+		status = style_append_part(out, base, &piece);
+		piece.data = rows->data + row_starts[index];
+		piece.length = row_ends[index] - row_starts[index];
+		if (status != 0)
+			break;
+		if (!style_view_is(&piece, "auto"))
+			status = style_append_part(out, base, &piece);
+		else if (!style_view_is_exactly(&piece, "auto"))
+			*omitted = 1;
+	}
+
+	/* The columns, unless there are none. */
+	if (status == 0 && !style_view_is(columns, "none")) {
+		status = style_append_part(out, base, &style_slash_view);
+		if (status == 0)
+			status = style_append_part(out, base, columns);
+	} else if (status == 0 && !style_view_is_exactly(columns, "none")) {
+		*omitted = 1;
+	}
+	*ok = status == 0;
+	return status;
+}
+
+/* Puts the longhands of grid together. */
+static int
+style_join_grid(
+	const struct style_view *part,
+	struct wb_units *out,
+	size_t base,
+	int *ok,
+	int *omitted)
+{
+	static const uint16_t auto_flow_units[9] = { 'a', 'u', 't', 'o', '-', 'f', 'l', 'o', 'w' };
+	static const uint16_t dense_units[5] = { 'd', 'e', 'n', 's', 'e' };
+	static const struct style_view auto_flow = { auto_flow_units, 9U };
+	static const struct style_view dense = { dense_units, 5U };
+	const struct style_view *rows;
+	const struct style_view *columns;
+	const struct style_view *areas;
+	const struct style_view *flow;
+	const struct style_view *auto_columns;
+	const struct style_view *auto_rows;
+	int status;
+
+	rows = &part[0];
+	columns = &part[1];
+	areas = &part[2];
+	flow = &part[3];
+	auto_columns = &part[4];
+	auto_rows = &part[5];
+	*ok = 0;
+
+	/* The template alone, when the auto tracks are the initial ones. */
+	if (style_view_is(flow, "row") && style_view_is(auto_rows, "auto") && style_view_is(auto_columns, "auto")) {
+		if (!style_view_is_exactly(flow, "row") || !style_view_is_exactly(auto_rows, "auto") ||
+		    !style_view_is_exactly(auto_columns, "auto"))
+			*omitted = 1;
+		return style_join_template(rows, columns, areas, out, base, ok, omitted);
+	}
+
+	/* Rows of auto tracks (the columns are the template's), or columns of them. */
+	if (!style_view_is(areas, "none"))
+		return 0;
+	if (style_view_is(rows, "none") && style_view_is(auto_columns, "auto") &&
+	    (style_view_is(flow, "row") || style_view_is(flow, "dense") || style_view_is(flow, "row dense"))) {
+		status = style_append_part(out, base, &auto_flow);
+		if (status == 0 && !style_view_is(flow, "row"))
+			status = style_append_part(out, base, &dense);
+		if (status == 0 && !style_view_is(auto_rows, "auto"))
+			status = style_append_part(out, base, auto_rows);
+		if (status == 0)
+			status = style_append_part(out, base, &style_slash_view);
+		if (status == 0)
+			status = style_append_part(out, base, columns);
+		if (!style_view_is_exactly(auto_columns, "auto") || !style_view_is_exactly(areas, "none") || !style_view_is_exactly(rows, "none"))
+			*omitted = 1;
+		*ok = status == 0;
+		return status;
+	}
+	if (style_view_is(columns, "none") && style_view_is(auto_rows, "auto") &&
+	    (style_view_is(flow, "column") || style_view_is(flow, "column dense"))) {
+		status = style_append_part(out, base, rows);
+		if (status == 0)
+			status = style_append_part(out, base, &style_slash_view);
+		if (status == 0)
+			status = style_append_part(out, base, &auto_flow);
+		if (status == 0 && !style_view_is(flow, "column"))
+			status = style_append_part(out, base, &dense);
+		if (status == 0 && !style_view_is(auto_columns, "auto"))
+			status = style_append_part(out, base, auto_columns);
+		if (!style_view_is_exactly(auto_rows, "auto") || !style_view_is_exactly(areas, "none") || !style_view_is_exactly(columns, "none"))
+			*omitted = 1;
+		*ok = status == 0;
+		return status;
+	}
+	return 0;
+}
+
+/* Puts the longhands of text-decoration together (what is the initial value is left out unless nothing else is). */
+static int
+style_join_decoration(
+	const struct style_view *part,
+	struct wb_units *out,
+	size_t base,
+	int *ok,
+	int *omitted)
+{
+	const struct style_view *line;
+	const struct style_view *thickness;
+	const struct style_view *style;
+	const struct style_view *color;
+	int write_thickness;
+	int write_style;
+	int write_color;
+	int status;
+
+	line = &part[0];
+	thickness = &part[1];
+	style = &part[2];
+	color = &part[3];
+	write_thickness = !style_view_is(thickness, "auto") && !style_view_is(thickness, "initial");
+	write_style = !style_view_is(style, "solid") && !style_view_is(style, "initial");
+	write_color = !style_view_is(color, "currentcolor") && !style_view_is(color, "initial");
+
+	/* The line, unless it is none (or the initial one) and something else says what the decoration is. */
+	status = 0;
+	if (write_thickness || write_style || write_color) {
+		if (!style_view_is(line, "none") && !style_view_is(line, "initial"))
+			status = style_append_part(out, base, line);
+		else if (!style_view_is_exactly(line, "initial"))
+			*omitted = 1;
+	} else if (style_view_is(line, "initial")) {
+		status = style_append_part(out, base, &style_none_view);
+		*omitted = 1;
+	} else {
+		status = style_append_part(out, base, line);
+	}
+	if (status == 0 && write_thickness)
+		status = style_append_part(out, base, thickness);
+	else if (!write_thickness && !style_view_is_exactly(thickness, "initial"))
+		*omitted = 1;
+	if (status == 0 && write_style)
+		status = style_append_part(out, base, style);
+	else if (!write_style && !style_view_is_exactly(style, "initial"))
+		*omitted = 1;
+	if (status == 0 && write_color)
+		status = style_append_part(out, base, color);
+	else if (!write_color && !style_view_is_exactly(color, "initial"))
+		*omitted = 1;
+	*ok = status == 0 && out->length != base;
+	return status;
+}
+
+/* Puts the longhands of border-radius together: the horizontal radii, then the vertical ones after a slash when they are not the same. */
+static int
+style_join_radius(
+	const struct style_view *part,
+	struct wb_units *out,
+	size_t base,
+	int *ok,
+	int *omitted)
+{
+	struct style_view across[4];
+	struct style_view down[4];
+	size_t starts[2];
+	size_t ends[2];
+	size_t count;
+	unsigned at;
+	int status;
+	int vertical;
+
+	/* Each corner has a horizontal radius and, when it has two components, a vertical one. */
+	*ok = 0;
+	vertical = 0;
+	for (at = 0; at < 4U; at++) {
+		count = style_units_parts(part[at].data, part[at].length, 2, starts, ends, 0);
+		if (count == 0U || count > 2U)
+			return 0;
+		across[at].data = part[at].data + starts[0];
+		across[at].length = ends[0] - starts[0];
+		down[at] = across[at];
+		if (count == 2U) {
+			down[at].data = part[at].data + starts[1];
+			down[at].length = ends[1] - starts[1];
+			if (style_view_same(&across[at], &down[at]))
+				*omitted = 1;
+		}
+		if (!style_view_same(&across[at], &down[at]))
+			vertical = 1;
+	}
+	status = style_append_four(out, base, across);
+	if (status == 0 && vertical) {
+		status = style_append_part(out, base, &style_slash_view);
+		if (status == 0)
+			status = style_append_four(out, base, down);
+	}
+	*ok = status == 0;
+	return status;
+}
+
+/*
+ * Puts the longhands of the shorthands whose values are of several
+ * components (not a box's sides, a pair, a border or an outline) together,
+ * appended to out.  *ok is 0 when they cannot be put together.
+ */
+static int
+style_join_more(
+	const struct style_expansion *expansion,
+	const struct style_view *part,
+	struct wb_units *out,
+	size_t base,
+	int *ok,
+	int *omitted)
+{
+	int status;
+
+	*ok = 0;
+	status = 0;
+	switch (expansion->kind) {
+	case STYLE_KIND_FLEX:
+		/* Always the three. */
+		status = style_append_part(out, base, &part[0]);
+		if (status == 0)
+			status = style_append_part(out, base, &part[1]);
+		if (status == 0)
+			status = style_append_part(out, base, &part[2]);
+		*ok = status == 0;
+		break;
+	case STYLE_KIND_FLEX_FLOW:
+		/* The direction unless it is row and the wrap unless it is nowrap (one of them stays). */
+		if (style_view_is(&part[1], "nowrap")) {
+			status = style_append_part(out, base, &part[0]);
+			if (!style_view_is_exactly(&part[1], "nowrap"))
+				*omitted = 1;
+		} else if (style_view_is(&part[0], "row")) {
+			status = style_append_part(out, base, &part[1]);
+			if (!style_view_is_exactly(&part[0], "row"))
+				*omitted = 1;
+		} else {
+			status = style_append_part(out, base, &part[0]);
+			if (status == 0)
+				status = style_append_part(out, base, &part[1]);
+		}
+		*ok = status == 0;
+		break;
+	case STYLE_KIND_DECORATION:
+		return style_join_decoration(part, out, base, ok, omitted);
+	case STYLE_KIND_GRID_LINE:
+		/* The end is left out when it is what the start implies. */
+		status = style_append_part(out, base, &part[0]);
+		if (status == 0 && !style_line_implied(&part[1], &part[0])) {
+			status = style_append_part(out, base, &style_slash_view);
+			if (status == 0)
+				status = style_append_part(out, base, &part[1]);
+		} else if (!style_line_implied_exactly(&part[1], &part[0])) {
+			*omitted = 1;
+		}
+		*ok = status == 0;
+		break;
+	case STYLE_KIND_GRID_AREA:
+		return style_join_area(part, out, base, ok, omitted);
+	case STYLE_KIND_GRID_TEMPLATE:
+		return style_join_template(&part[0], &part[1], &part[2], out, base, ok, omitted);
+	case STYLE_KIND_GRID:
+		return style_join_grid(part, out, base, ok, omitted);
+	case STYLE_KIND_PLACE_CONTENT:
+	case STYLE_KIND_PLACE:
+		status = style_append_part(out, base, &part[0]);
+		if (status == 0 && !style_view_same(&part[0], &part[1]))
+			status = style_append_part(out, base, &part[1]);
+		if (style_view_is(&part[0], "first baseline") || style_view_is(&part[1], "first baseline"))
+			*omitted = 1;
+		*ok = status == 0;
+		break;
+	case STYLE_KIND_RADIUS:
+		return style_join_radius(part, out, base, ok, omitted);
+	case STYLE_KIND_COLUMNS:
+		/* A width and a count; auto stays when both are. */
+		if (style_view_is(&part[0], "auto") && style_view_is(&part[1], "auto")) {
+			status = style_append_part(out, base, &part[0]);
+			if (!style_view_is_exactly(&part[1], "auto"))
+				*omitted = 1;
+		} else if (style_view_is(&part[0], "auto")) {
+			status = style_append_part(out, base, &part[1]);
+			if (!style_view_is_exactly(&part[0], "auto"))
+				*omitted = 1;
+		} else if (style_view_is(&part[1], "auto")) {
+			status = style_append_part(out, base, &part[0]);
+			if (!style_view_is_exactly(&part[1], "auto"))
+				*omitted = 1;
+		} else {
+			status = style_append_part(out, base, &part[0]);
+			if (status == 0)
+				status = style_append_part(out, base, &part[1]);
+		}
+		*ok = status == 0;
+		break;
+	case STYLE_KIND_LIST:
+		/* The position and the type, each unless it is the initial one. */
+		if (!style_view_is(&part[0], "initial"))
+			status = style_append_part(out, base, &part[0]);
+		else if (!style_view_is_exactly(&part[0], "initial"))
+			*omitted = 1;
+		if (status == 0 && !style_view_is(&part[1], "initial"))
+			status = style_append_part(out, base, &part[1]);
+		else if (status == 0 && !style_view_is_exactly(&part[1], "initial"))
+			*omitted = 1;
+		*ok = status == 0 && out->length != base;
+		break;
+	case STYLE_KIND_POSITION_TRY:
+		/* The order unless it is normal. */
+		if (!style_view_is(&part[0], "normal")) {
+			status = style_append_part(out, base, &part[0]);
+		} else if (!style_view_is_exactly(&part[0], "normal")) {
+			*omitted = 1;
+		}
+		if (status == 0)
+			status = style_append_part(out, base, &part[1]);
+		*ok = status == 0;
+		break;
+	default:
+		break;
+	}
+	return status;
+}
+
 /* The characters the values of a join are read into when they are narrow (more are made room for). */
 #define STYLE_JOIN_ROOM		512U
 
@@ -4495,7 +5233,7 @@ style_expansion_join(
 		part[at].length = values[at]->length;
 	}
 
-	/* One component each, and none made at run time (a value the same as an earlier one is looked at once, and says which it is: same[]). */
+	/* One component each (for the shorthands that take only so), and none made at run time (a value the same as an earlier one is looked at once, and says which it is: same[]). */
 	status = 0;
 	wide = 0;
 	for (at = 0; at < count; at++) {
@@ -4513,7 +5251,7 @@ style_expansion_join(
 		}
 		if (style_units_dynamic(part[at].data, part[at].length))
 			goto cleanup;
-		if (style_units_parts(part[at].data, part[at].length, 1, starts, ends) != 1U)
+		if (style_kind_single(expansion->kind) && style_units_parts(part[at].data, part[at].length, 1, starts, ends, 0) != 1U)
 			goto cleanup;
 		if (style_units_wide(part[at].data, part[at].length))
 			wide++;
@@ -4535,7 +5273,7 @@ style_expansion_join(
 			*ok = status == 0;
 			goto cleanup;
 		}
-		if (expansion->kind != STYLE_KIND_OUTLINE)
+		if (expansion->kind != STYLE_KIND_OUTLINE && expansion->kind != STYLE_KIND_DECORATION && expansion->kind != STYLE_KIND_LIST)
 			goto cleanup;
 		for (at = 0; at < count; at++) {
 			if (style_units_wide(part[at].data, part[at].length) && !style_units_is(part[at].data, part[at].length, "initial"))
@@ -4545,21 +5283,14 @@ style_expansion_join(
 
 	/* The sides of a box in the shortest form. */
 	if (expansion->kind == STYLE_KIND_FOUR) {
-		status = style_append_part(out, base, &part[0]);
-		if (status == 0 && same[1] != same[3]) {
-			status = style_append_part(out, base, &part[1]);
-			if (status == 0)
-				status = style_append_part(out, base, &part[2]);
-			if (status == 0)
-				status = style_append_part(out, base, &part[3]);
-		} else if (status == 0 && same[0] != same[2]) {
-			status = style_append_part(out, base, &part[1]);
-			if (status == 0)
-				status = style_append_part(out, base, &part[2]);
-		} else if (status == 0 && same[0] != same[1]) {
-			status = style_append_part(out, base, &part[1]);
-		}
+		status = style_append_four(out, base, part);
 		*ok = status == 0;
+		goto cleanup;
+	}
+
+	/* The shorthands of several components. */
+	if (!style_kind_single(expansion->kind)) {
+		status = style_join_more(expansion, part, out, base, ok, omitted);
 		goto cleanup;
 	}
 
@@ -5188,175 +5919,6 @@ style_serialize_at(
 	return 0;
 }
 
-/* Reads a grid longhand from the last grid shorthand that sets it. */
-static int
-style_grid_get(
-	struct vm_realm *realm,
-	const struct style_list *list,
-	const struct vm_string *name,
-	vm_value *result,
-	int *present)
-{
-	struct vm_string *shorthand;
-	struct vm_string *part;
-	char longhand[STYLE_NAME_MAX];
-	size_t index;
-	size_t found;
-	int status;
-
-	/* The last shorthand that sets the longhand. */
-	*present = 0;
-	if (name->length >= sizeof(longhand) || name->length < 5U)
-		return 0;
-	for (index = 0; index < name->length; index++)
-		longhand[index] = (char)vm_string_at(name, index);
-	longhand[name->length] = '\0';
-	if (strncmp(longhand, "grid-", 5U) != 0 && strncmp(longhand, "flex-", 5U) != 0 &&
-	    strncmp(longhand, "position-try-", 13U) != 0)
-		return 0;
-	found = list->names->length;
-	for (index = 0; index < list->names->length; index++) {
-		shorthand = (struct vm_string *)vm_value_as_cell(list->names->elements[index]);
-		if (style_grid_covers(shorthand, name))
-			found = index;
-	}
-	if (found == list->names->length)
-		return 0;
-
-	/* Its part. */
-	shorthand = (struct vm_string *)vm_value_as_cell(list->names->elements[found]);
-	status = style_grid_part(realm, shorthand, (struct vm_string *)vm_value_as_cell(list->values->elements[found]),
-	    longhand, &part);
-	if (status != 0 || part == NULL)
-		return status;
-
-	/* Succeeded: the longhand's value. */
-	*result = vm_value_cell(part);
-	*present = 1;
-	return 0;
-}
-
-/*
- * Replaces the grid shorthands that set a longhand with their longhands
- * before the longhand changes (one that cannot be split stays as it is).
- */
-static int
-style_grid_expand(
-	struct vm_realm *realm,
-	struct style_list *list,
-	const struct vm_string *name,
-	int *expanded)
-{
-	const char *const *longhands;
-	struct vm_string *shorthand;
-	struct vm_string *value;
-	struct vm_string *parts[8];
-	struct vm_string *atom;
-	struct vm_cell *roots[10];
-	size_t index;
-	size_t count;
-	size_t rooted;
-	size_t part;
-	int important;
-	int status;
-
-	/* A grid longhand (or smaller shorthand) only, which is named like the shorthands' longhands are. */
-	if (vm_string_equal_ascii(name, "grid") || name->length < 5U)
-		return 0;
-	if (!style_name_starts(name, "grid-") && !style_name_starts(name, "flex-") && !style_name_starts(name, "position-try-"))
-		return 0;
-	index = 0;
-	status = 0;
-	while (index < list->names->length && status == 0) {
-		shorthand = (struct vm_string *)vm_value_as_cell(list->names->elements[index]);
-		if (!style_grid_covers(shorthand, name)) {
-			index++;
-			continue;
-		}
-
-		/* Every part, kept alive while the list changes. */
-		longhands = style_shorthand_longhands(shorthand);
-		value = (struct vm_string *)vm_value_as_cell(list->values->elements[index]);
-		important = vm_to_boolean(list->priorities->elements[index]);
-		rooted = 0;
-		for (count = 0; longhands[count] != NULL && status == 0; count++) {
-			status = style_grid_part(realm, shorthand, value, longhands[count], &parts[count]);
-			if (status == 0 && parts[count] == NULL)
-				status = EINVAL;
-			if (status == 0) {
-				roots[rooted] = &parts[count]->cell;
-				status = vm_heap_add_root(realm->heap, &roots[rooted]);
-				if (status == 0)
-					rooted++;
-			}
-		}
-
-		/* The shorthand goes and its longhands come in its place at the end. */
-		if (status == 0)
-			*expanded = 1;
-		if (status == 0)
-			status = style_list_remove_at(realm, list, (uint32_t)index);
-		for (part = 0; part < count && status == 0; part++) {
-			atom = vm_atom_from_ascii(realm->heap, longhands[part]);
-			if (atom == NULL) {
-				status = ENOMEM;
-				break;
-			}
-			roots[rooted] = &atom->cell;
-			status = vm_heap_add_root(realm->heap, &roots[rooted]);
-			if (status != 0)
-				break;
-			status = style_list_append(realm, list, atom, parts[part], important);
-			vm_heap_remove_root(realm->heap, &roots[rooted]);
-		}
-		while (rooted > 0) {
-			rooted--;
-			vm_heap_remove_root(realm->heap, &roots[rooted]);
-		}
-
-		/* A shorthand that cannot be split stays. */
-		if (status == EINVAL) {
-			status = 0;
-			index++;
-		}
-	}
-	return status;
-}
-
-/* Removes the declarations a grid shorthand sets (its longhands and smaller shorthands). */
-static int
-style_grid_remove_covered(
-	struct vm_realm *realm,
-	struct style_list *list,
-	const struct vm_string *name,
-	int *removed)
-{
-	struct vm_string *earlier;
-	uint32_t index;
-	int status;
-
-	/* Only a shorthand covers anything. */
-	if (style_shorthand_longhands(name) == NULL)
-		return 0;
-
-	/* Each covered declaration. */
-	index = 0;
-	while (index < list->names->length) {
-		earlier = (struct vm_string *)vm_value_as_cell(list->names->elements[index]);
-		if (!style_grid_covers(name, earlier)) {
-			index++;
-			continue;
-		}
-		status = style_list_remove_at(realm, list, index);
-		if (status != 0)
-			return status;
-		*removed = 1;
-	}
-
-	/* Succeeded: none of them is left. */
-	return 0;
-}
-
 /* Reads a property name argument: lower case, but a custom property's as it is. */
 static int
 style_property_name(
@@ -5908,11 +6470,7 @@ style_get_property_value(
 	/* A property not there is the empty string. */
 	present = style_find(&list, name, &index);
 	if (!present) {
-		status = style_decoration_get(realm, &list, name, result, &present);
-		if (status == 0 && !present)
-			status = style_grid_get(realm, &list, name, result, &present);
-		if (status == 0 && !present)
-			status = style_expansion_get(realm, &list, name, result, &present);
+		status = style_expansion_get(realm, &list, name, result, &present);
 		if (status != 0) {
 			style_list_release(realm, &list);
 			vm_heap_remove_root(realm->heap, &name_root);
@@ -6367,11 +6925,7 @@ style_member_get(
 	/* A property not there is the empty string. */
 	present = style_find(&list, name, &index);
 	if (!present) {
-		status = style_decoration_get(realm, &list, name, result, &present);
-		if (status == 0 && !present)
-			status = style_grid_get(realm, &list, name, result, &present);
-		if (status == 0 && !present)
-			status = style_expansion_get(realm, &list, name, result, &present);
+		status = style_expansion_get(realm, &list, name, result, &present);
 		if (status != 0) {
 			style_list_release(realm, &list);
 			return status;
