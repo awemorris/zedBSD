@@ -114,7 +114,9 @@ static void software_group_over(struct paint_bitmap *bitmap, int first_x, int fi
 static int software_filter_colors(float *pixels, float *alpha, int width, int height, const struct css_filter *filters, int filter_count);
 static void software_filter_outset(const struct css_filter *filters, int filter_count, int *left, int *top, int *right, int *bottom);
 static float software_sigma(float length);
+static int software_blur_boxes(float sigma, int boxes[3][2]);
 static int software_blur(float *data, int channels, int width, int height, float sigma, int mirror);
+static int software_blur_cover(const uint32_t *pixels, float *alpha, int width, int height, float sigma);
 static void software_box_row(const float *in, float *out, float *ext, int count, int channels, int left, int right, int mirror);
 static void software_box_columns(const float *in, float *out, double *sums, int rows, int length, int left, int right, int mirror);
 static int software_mirror(int at, int count);
@@ -695,6 +697,37 @@ software_sigma(float length)
 }
 
 /*
+ * Finds the three boxes a blur of a standard deviation is drawn with, each as how far it reaches before and after a
+ * pixel, and gives their size (a size below 2 blurs nothing): odd sizes centred, or two even ones off centre each way
+ * and one a pixel wider.
+ */
+static int
+software_blur_boxes(
+	float sigma,
+	int boxes[3][2])
+{
+	int size;
+
+	size = (int)floorf(sigma * 3.0f * 2.5066283f / 4.0f + 0.5f);
+	if (size % 2 != 0) {
+		boxes[0][0] = (size - 1) / 2;
+		boxes[0][1] = (size - 1) / 2;
+		boxes[1][0] = boxes[0][0];
+		boxes[1][1] = boxes[0][1];
+		boxes[2][0] = boxes[0][0];
+		boxes[2][1] = boxes[0][1];
+	} else {
+		boxes[0][0] = size / 2;
+		boxes[0][1] = size / 2 - 1;
+		boxes[1][0] = size / 2 - 1;
+		boxes[1][1] = size / 2;
+		boxes[2][0] = size / 2;
+		boxes[2][1] = size / 2;
+	}
+	return size;
+}
+
+/*
  * Blurs a rectangle of pixels (channels floats a pixel, row after row) by a Gaussian of a standard deviation, as the
  * filter effects module allows: three box blurs a way, rows then columns, each kept as a running sum, so the time does
  * not grow with the deviation.  Past the edges the pixels are transparent, or (mirror) the ones inside reflected.  The
@@ -723,25 +756,9 @@ software_blur(
 	int count;
 	int y;
 
-	/* The three boxes: odd sizes centred, or two even ones off centre each way and one a pixel wider. */
-	size = (int)floorf(sigma * 3.0f * 2.5066283f / 4.0f + 0.5f);
+	size = software_blur_boxes(sigma, boxes);
 	if (size < 2 || width <= 0 || height <= 0)
 		return 0;
-	if (size % 2 != 0) {
-		boxes[0][0] = (size - 1) / 2;
-		boxes[0][1] = (size - 1) / 2;
-		boxes[1][0] = boxes[0][0];
-		boxes[1][1] = boxes[0][1];
-		boxes[2][0] = boxes[0][0];
-		boxes[2][1] = boxes[0][1];
-	} else {
-		boxes[0][0] = size / 2;
-		boxes[0][1] = size / 2 - 1;
-		boxes[1][0] = size / 2 - 1;
-		boxes[1][1] = size / 2;
-		boxes[2][0] = size / 2;
-		boxes[2][1] = size / 2;
-	}
 
 	/* A row and its spare, a row with the edges around it, a strip of columns and its spare, and the strip's sums. */
 	strip_width = width < SOFTWARE_BLUR_STRIP ? width : SOFTWARE_BLUR_STRIP;
@@ -789,6 +806,106 @@ software_blur(
 	free(strip);
 	free(strip_spare);
 	free(sums);
+	return 0;
+}
+
+/*
+ * Blurs a coverage of 8 bits (each pixel's low byte) as software_blur blurs one channel (transparent past the edges)
+ * and gives it as floats from 0 to 1.  The boxes are summed in whole numbers and not divided: the three along a row are
+ * divided once and rounded to 8 bits, the three down the columns once at the end.  A box is at most 241 pixels, so
+ * three sums of bytes stay below 2^32.
+ */
+static int
+software_blur_cover(
+	const uint32_t *pixels,
+	float *alpha,
+	int width,
+	int height,
+	float sigma)
+{
+	uint32_t *data;
+	uint32_t *spare;
+	uint32_t *ext;
+	uint32_t *line;
+	uint32_t sum;
+	double scale;
+	int boxes[3][2];
+	int size;
+	int pass;
+	int at;
+	int x;
+	int y;
+
+	size = software_blur_boxes(sigma, boxes);
+	if (size < 2) {
+		for (at = 0; at < width * height; at++)
+			alpha[at] = (float)(pixels[at] & 0xffU) / 255.0f;
+		return 0;
+	}
+	data = malloc((size_t)width * (size_t)height * sizeof(uint32_t));
+	spare = malloc((size_t)width * (size_t)height * sizeof(uint32_t));
+	ext = malloc(((size_t)width + (size_t)size + 1U) * sizeof(uint32_t));
+	if (data == NULL || spare == NULL || ext == NULL) {
+		free(data);
+		free(spare);
+		free(ext);
+		return ENOMEM;
+	}
+	for (at = 0; at < width * height; at++)
+		data[at] = pixels[at] & 0xffU;
+
+	/* Each row: the three boxes' sums, each over the last between zeros, then divided back to a byte. */
+	scale = 1.0 / ((double)(boxes[0][0] + boxes[0][1] + 1) * (double)(boxes[1][0] + boxes[1][1] + 1) * (double)(boxes[2][0] + boxes[2][1] + 1));
+	for (y = 0; y < height; y++) {
+		line = data + (size_t)y * (size_t)width;
+		for (pass = 0; pass < 3; pass++) {
+			memset(ext, 0, (size_t)boxes[pass][0] * sizeof(uint32_t));
+			memcpy(ext + boxes[pass][0], line, (size_t)width * sizeof(uint32_t));
+			memset(ext + boxes[pass][0] + width, 0, (size_t)(size + 1 - boxes[pass][0]) * sizeof(uint32_t));
+			sum = 0;
+			for (at = 0; at < boxes[pass][0] + boxes[pass][1] + 1; at++)
+				sum += ext[at];
+			for (x = 0; x < width; x++) {
+				line[x] = sum;
+				sum += ext[x + boxes[pass][0] + boxes[pass][1] + 1] - ext[x];
+			}
+		}
+		for (x = 0; x < width; x++)
+			line[x] = (uint32_t)((double)line[x] * scale + 0.5);
+	}
+
+	/* Each column the same, a row at a time over the whole width, the sums kept in a row. */
+	for (pass = 0; pass < 3; pass++) {
+		memset(ext, 0, (size_t)width * sizeof(uint32_t));
+		for (at = 0; at <= boxes[pass][1] && at < height; at++) {
+			for (x = 0; x < width; x++)
+				ext[x] += data[(size_t)at * (size_t)width + (size_t)x];
+		}
+		for (y = 0; y < height; y++) {
+			line = spare + (size_t)y * (size_t)width;
+			for (x = 0; x < width; x++)
+				line[x] = ext[x];
+			if (y + boxes[pass][1] + 1 < height) {
+				for (x = 0; x < width; x++)
+					ext[x] += data[(size_t)(y + boxes[pass][1] + 1) * (size_t)width + (size_t)x];
+			}
+			if (y - boxes[pass][0] >= 0) {
+				for (x = 0; x < width; x++)
+					ext[x] -= data[(size_t)(y - boxes[pass][0]) * (size_t)width + (size_t)x];
+			}
+		}
+		line = data;
+		data = spare;
+		spare = line;
+	}
+	for (at = 0; at < width * height; at++) {
+		alpha[at] = (float)((double)data[at] * scale / 255.0);
+		if (alpha[at] > 1.0f)
+			alpha[at] = 1.0f;
+	}
+	free(data);
+	free(spare);
+	free(ext);
 	return 0;
 }
 
@@ -857,6 +974,18 @@ software_box_row(
 
 	/* The sums of the first window, then each pixel, the window moved on by one. */
 	scale = 1.0 / (double)size;
+	if (channels == 1) {
+		double sum;
+
+		sum = 0.0;
+		for (at = 0; at < size; at++)
+			sum += (double)ext[at];
+		for (at = 0; at < count; at++) {
+			out[at] = (float)(sum * scale);
+			sum += (double)ext[at + size] - (double)ext[at];
+		}
+		return;
+	}
 	for (c = 0; c < channels; c++) {
 		sums[c] = 0.0;
 		for (at = 0; at < size; at++)
@@ -1402,11 +1531,7 @@ software_group_colors(
 		error = ENOMEM;
 	if (error == 0 && single) {
 		/* Glyphs in one color: only the coverage is blurred, the color stays theirs. */
-		for (index = 0; index < source_width * source_height; index++)
-			source_alpha[index] = (float)(dark.pixels[index] & 0xffU) / 255.0f;
-		error = software_blur(source_alpha, 1, source_width, source_height, software_sigma(group->filters[0].amount), 0);
-		for (index = 0; index < source_width * source_height; index++)
-			source_alpha[index] = source_alpha[index] < 0.0f ? 0.0f : (source_alpha[index] > 1.0f ? 1.0f : source_alpha[index]);
+		error = software_blur_cover(dark.pixels, source_alpha, source_width, source_height, software_sigma(group->filters[0].amount));
 	} else if (error == 0) {
 		software_group_split(&dark, &light, 0, 0, source_width, source_height, source_colors, source_alpha);
 		error = software_filter_colors(source_colors, source_alpha, source_width, source_height, group->filters, group->filter_count);
