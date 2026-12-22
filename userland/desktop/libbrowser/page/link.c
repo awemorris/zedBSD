@@ -849,6 +849,8 @@ page_image_at(
 	box = link_image_box(&page->layout, page->layout.root, (layout_unit)x * LAYOUT_UNIT, (layout_unit)y * LAYOUT_UNIT, 0);
 	if (box == NULL)
 		return ENOENT;
+	/* An inline svg's own picture has its pixels drawn when something reads them; a failure leaves it without (the caller finds none). */
+	page_image_svg_pixels(page, box);
 	*bitmap = box->image;
 
 	/* Its element's src, as written. */

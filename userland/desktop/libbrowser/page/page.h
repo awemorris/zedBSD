@@ -1272,6 +1272,7 @@ struct dom_node *page_hit_target(struct page *page, int x, int y);
 struct dom_node *page_hit_image_map(const struct layout_tree *tree, struct dom_node *node, layout_unit x, layout_unit y);
 int page_svg_decode(struct page *page, const unsigned char *bytes, size_t length, struct img_bitmap *bitmap, int width, int height);
 const struct img_bitmap *page_image_variant(void *context, const struct layout_box *box, const struct img_bitmap *image, int width, int height);
+int page_image_svg_pixels(struct page *page, const struct layout_box *box);
 const struct img_bitmap *page_image_by_url(void *context, const struct vm_string *url);
 int page_image_url_pending(void *context, const struct vm_string *url);
 void page_images_release(struct page *page);
