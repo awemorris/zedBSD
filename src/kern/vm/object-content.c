@@ -1000,6 +1000,10 @@ resize_grow_keep_eof_page(
 	start = old_size & ~(off_t)(PAGE_SIZE - 1U);
 	keep = (size_t)(old_size - start);
 
+	/* An old end on a page boundary leaves no bytes of the file's in a page to keep. */
+	if (keep == 0)
+		return 0;
+
 	/*
 	 * Waits until the page is idle, as a resize's write-back would: no
 	 * transaction owns it, no write-back is writing it, and no reader
@@ -1077,8 +1081,8 @@ resize_grow_keep_eof_page(
 
 	/*
 	 * Clears the bytes past the old end.  The file has zeroes there
-	 * already, so the page only becomes dirty when a store had changed
-	 * them; it is then written with the new end of file.
+	 * already, so the clear only makes the cache agree with it and does
+	 * not make the page dirty (an object may have no writer to write it).
 	 */
 	if (error == 0) {
 		bytes = (uint8_t *)hal_pmem_to_kernel(page->pmem.paddr);
@@ -1090,10 +1094,8 @@ resize_grow_keep_eof_page(
 		}
 
 		/* Clears them all when one is not. */
-		if (index < PAGE_SIZE) {
+		if (index < PAGE_SIZE)
 			kern_memset(bytes + keep, 0, PAGE_SIZE - keep);
-			vm_object_page_dirty_mark(page);
-		}
 	}
 
 	/* Puts the page back into service. */
