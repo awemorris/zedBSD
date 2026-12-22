@@ -150,6 +150,8 @@ static struct layout_box *page_lines_of(const struct layout_box *box);
 static int page_paint_color_patchable(const struct layout_box *box, const struct layout_box *element_box, int depth);
 static void page_paint_patch_own_lines(struct layout_box *box);
 static const struct css_style *page_paint_contents_text(struct page *page, const struct layout_box *box);
+static const struct css_style *page_paint_contents_kept(struct page *page, const struct dom_node *node);
+static int page_paint_first_letter_above(const struct layout_box *box);
 static void page_paint_patch_fragments(const struct layout_box *box, uint32_t color);
 static int page_svg_picture_box(const struct layout_box *box);
 static void page_style_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after);
@@ -4072,7 +4074,8 @@ page_paint_patch_work(
 
 /*
  * Counts a document's nodes marked as painted differently, going down the nodes that have the bit below them; not an
- * element of display: contents, which has no box (the walk gives its text boxes its values).
+ * element of display: contents with no shadow tree about it (page_paint_contents_kept), which has no box (the walk
+ * gives its text boxes its values).
  */
 static size_t
 page_paint_marked(
@@ -4080,7 +4083,6 @@ page_paint_marked(
 {
 	const struct dom_document *document;
 	const struct dom_node *node;
-	const struct css_style *kept;
 	size_t count;
 
 	/* The nodes in tree order, below a node only when it has the bit below it. */
@@ -4088,11 +4090,8 @@ page_paint_marked(
 	document = page->document;
 	node = &document->node;
 	for (;;) {
-		if ((node->change & DOM_CHANGED_PAINT) != 0U) {
-			kept = node->type == DOM_ELEMENT ? css_engine_kept_style(page->css, (const struct dom_element *)node) : NULL;
-			if (kept == NULL || kept->display != CSS_DISPLAY_CONTENTS)
-				count++;
-		}
+		if ((node->change & DOM_CHANGED_PAINT) != 0U && page_paint_contents_kept(page, node) == NULL)
+			count++;
 
 		/* Below it, when something there is marked. */
 		if ((node->change & DOM_CHANGED_PAINT_BELOW) != 0U && node->first_child != NULL) {
@@ -4168,6 +4167,7 @@ page_paint_patch_walk(
 	struct layout_box *pending[LAYOUT_DEPTH_MAX + 1];
 	const struct css_style *from;
 	struct layout_box *box;
+	const struct layout_box *lines;
 	unsigned depth;
 	unsigned whole;
 	int recolored;
@@ -4208,9 +4208,10 @@ page_paint_patch_walk(
 		/* A text box of an element of display: contents marked as painted differently: the element's values. */
 		from = page_paint_contents_text(page, box);
 		if (from != NULL) {
-			if (!patch && (box->pseudo != 0 || !layout_box_paint_patchable(tree, box, from)))
+			if (!patch && (box->pseudo != 0 || !layout_box_paint_patchable(tree, box, from) || page_paint_first_letter_above(box)))
 				return EAGAIN;
-			if (!patch && box->style->paint_color != from->paint_color && (page_lines_of(box) == NULL || page_lines_of(box)->fragmented))
+			lines = page_lines_of(box);
+			if (!patch && box->style->paint_color != from->paint_color && (lines == NULL || lines->fragmented))
 				return EAGAIN;
 			if (patch) {
 				recolored = box->style->paint_color != from->paint_color;
@@ -4435,8 +4436,33 @@ page_paint_patch_own_lines(
 }
 
 /*
- * Gives the kept style of the element a text box is of, when the element is of display: contents (it has no box) and
- * is marked as painted differently; NULL otherwise.
+ * Gives the kept style of an element when it is of display: contents (it has no box), and neither it nor an element
+ * above it has a shadow tree (the boxes of its text may be the shadow tree's, with the style of a slot); NULL otherwise
+ * and for a node that is not an element.
+ */
+static const struct css_style *
+page_paint_contents_kept(
+	struct page *page,
+	const struct dom_node *node)
+{
+	const struct dom_node *up;
+	const struct css_style *kept;
+
+	if (node->type != DOM_ELEMENT)
+		return NULL;
+	kept = css_engine_kept_style(page->css, (const struct dom_element *)node);
+	if (kept == NULL || kept->display != CSS_DISPLAY_CONTENTS)
+		return NULL;
+	for (up = node; up != NULL; up = up->parent) {
+		if (up->type == DOM_ELEMENT && ((const struct dom_element *)up)->shadow_root != NULL)
+			return NULL;
+	}
+	return kept;
+}
+
+/*
+ * Gives the kept style of the element a text box is of, when the element is of display: contents (page_paint_contents_kept)
+ * and is marked as painted differently; NULL otherwise.
  */
 static const struct css_style *
 page_paint_contents_text(
@@ -4444,17 +4470,29 @@ page_paint_contents_text(
 	const struct layout_box *box)
 {
 	const struct dom_node *parent;
-	const struct css_style *kept;
 
 	if (box->kind != LAYOUT_TEXT || box->node == NULL || box->node->type == DOM_ELEMENT)
 		return NULL;
 	parent = box->node->parent;
-	if (parent == NULL || parent->type != DOM_ELEMENT || (parent->change & DOM_CHANGED_PAINT) == 0U)
+	if (parent == NULL || (parent->change & DOM_CHANGED_PAINT) == 0U)
 		return NULL;
-	kept = css_engine_kept_style(page->css, (const struct dom_element *)parent);
-	if (kept == NULL || kept->display != CSS_DISPLAY_CONTENTS)
-		return NULL;
-	return kept;
+	return page_paint_contents_kept(page, parent);
+}
+
+/* Tells whether a box is in a block that has a ::first-letter style: its first letter has a box of its own, with that style. */
+static int
+page_paint_first_letter_above(
+	const struct layout_box *box)
+{
+	int depth;
+
+	for (depth = 0; box != NULL; box = box->parent) {
+		if ((box->style->pseudo_elements & (1 << CSS_PSEUDO_ELEMENT_FIRST_LETTER)) != 0)
+			return 1;
+		if (++depth > LAYOUT_DEPTH_MAX)
+			return 1;
+	}
+	return 0;
 }
 
 /* Gives the fragments of a text box, in the lines that hold them, the color it paints with now. */

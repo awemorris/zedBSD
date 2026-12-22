@@ -3126,7 +3126,7 @@ box_patch_colors(
 	style->paint_color = from->paint_color;
 	css_style_svg_paint_take(style, from);
 
-	/* The gradient, which only its colors differ of. */
+	/* The gradient: the layout reads only whether there is one, and it is drawn of the style each time. */
 	if (style->background_gradient != NULL && from->background_gradient != NULL && style->background_more == NULL && from->background_more == NULL)
 		style->background_gradient = from->background_gradient;
 
