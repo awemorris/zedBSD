@@ -573,7 +573,8 @@ static int cascade_vt_type_matches(const struct css_engine *engine, const struct
 static int cascade_any_matches(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
 static int cascade_has(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
 static int cascade_has_look(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
-static int cascade_has_below(struct css_engine *engine, struct dom_node *node, const struct css_simple *simple, struct dom_element *anchor, int depth);
+static int cascade_has_levels(const struct css_simple *simple);
+static int cascade_has_below(struct css_engine *engine, struct dom_node *node, const struct css_simple *simple, struct dom_element *anchor, int depth, int reach);
 static int cascade_any_relative(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple, struct dom_element *anchor);
 static int cascade_nth(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
 static void cascade_children_note(struct css_engine *engine, struct dom_element *element, uint32_t flags);
@@ -6453,9 +6454,11 @@ cascade_has_look(
 	size_t index;
 	int siblings;
 	int matches;
+	int reach;
 
-	/* The descendants. */
-	matches = cascade_has_below(engine, &element->node, simple, element, 0);
+	/* The descendants, as deep as an argument reaches. */
+	reach = cascade_has_levels(simple);
+	matches = cascade_has_below(engine, &element->node, simple, element, 0, reach);
 	if (matches)
 		return 1;
 
@@ -6479,7 +6482,7 @@ cascade_has_look(
 		matches = cascade_any_relative(engine, (struct dom_element *)sibling, simple, element);
 		if (matches)
 			return 1;
-		matches = cascade_has_below(engine, sibling, simple, element, 0);
+		matches = cascade_has_below(engine, sibling, simple, element, 0, reach);
 		if (matches)
 			return 1;
 	}
@@ -6488,20 +6491,62 @@ cascade_has_look(
 	return 0;
 }
 
-/* Tells whether an element below a node (at any depth) matches a relative selector of :has() anchored at anchor. */
+/*
+ * Tells how many levels below the anchor, or below a later sibling of it
+ * that a + or ~ leads to, an element matching a :has() argument can lie:
+ * the most child combinators of an argument, since + and ~ stay on a
+ * level.  A descendant combinator reaches any depth (CASCADE_HAS_DEPTH + 1).
+ */
+static int
+cascade_has_levels(
+	const struct css_simple *simple)
+{
+	const struct css_selector *selector;
+	size_t index;
+	size_t at;
+	int levels;
+	int reach;
+
+	/* The deepest argument. */
+	reach = 0;
+	for (index = 0; index < simple->argument_count; index++) {
+		selector = &simple->arguments[index];
+		levels = 0;
+		for (at = 0; at < selector->count; at++) {
+			switch (selector->compounds[at].combinator) {
+			case CSS_COMBINATOR_CHILD:
+				levels++;
+				break;
+			case CSS_COMBINATOR_NEXT:
+			case CSS_COMBINATOR_SUBSEQUENT:
+				break;
+			default:
+				return CASCADE_HAS_DEPTH + 1;
+			}
+		}
+		if (levels > reach)
+			reach = levels;
+	}
+
+	/* Succeeded: no argument goes deeper. */
+	return reach;
+}
+
+/* Tells whether an element below a node (at most reach levels) matches a relative selector of :has() anchored at anchor. */
 static int
 cascade_has_below(
 	struct css_engine *engine,
 	struct dom_node *node,
 	const struct css_simple *simple,
 	struct dom_element *anchor,
-	int depth)
+	int depth,
+	int reach)
 {
 	struct dom_node *child;
 	int matches;
 
-	/* Stops at the depth the parser stops at. */
-	if (depth > CASCADE_HAS_DEPTH)
+	/* Stops below the deepest level an argument reaches (depth is the level of node, its children one more). */
+	if (depth >= reach)
 		return 0;
 
 	/* Each element child, itself then its own descendants. */
@@ -6511,7 +6556,7 @@ cascade_has_below(
 		matches = cascade_any_relative(engine, (struct dom_element *)child, simple, anchor);
 		if (matches)
 			return 1;
-		matches = cascade_has_below(engine, child, simple, anchor, depth + 1);
+		matches = cascade_has_below(engine, child, simple, anchor, depth + 1, reach);
 		if (matches)
 			return 1;
 	}
