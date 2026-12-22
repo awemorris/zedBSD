@@ -39,6 +39,7 @@ static void parser_set_formatting(struct html_parser *p, size_t index, struct do
 static void parser_insert_formatting(struct html_parser *p, size_t index, struct dom_element *element);
 static struct dom_element *parser_clone_element(struct html_parser *p, const struct dom_element *element);
 static void parser_nomem(struct html_parser *p);
+static int parser_note_written(struct html_parser *p, size_t at, size_t length);
 static int parser_fragment_state(const struct dom_element *context, int scripting);
 
 /*
@@ -70,12 +71,16 @@ html_parser_create(
 	p->frameset_ok = 1;
 	p->mode = TB_INITIAL;
 	p->insertion_point = (size_t)-1;
+	p->script_line = 1;
+	p->script_column = 1;
+	p->counted_line = 1;
 	html_input_init(&p->input);
 	html_tokenizer_init(&p->tokenizer, &p->input);
 	wb_vector_init(&p->template_modes, sizeof(int));
 	wb_vector_init(&p->open, sizeof(struct dom_element *));
 	wb_vector_init(&p->formatting, sizeof(struct tb_formatting));
 	wb_units_init(&p->table_text);
+	wb_vector_init(&p->written, sizeof(struct tb_written));
 
 	/* Lets the heap see the elements the stacks hold. */
 	error = vm_heap_add_tracer(p->heap, parser_trace, p);
@@ -278,6 +283,7 @@ html_parser_destroy(
 	wb_vector_release(&p->open);
 	wb_vector_release(&p->formatting);
 	wb_units_release(&p->table_text);
+	wb_vector_release(&p->written);
 	free(p);
 }
 
@@ -308,6 +314,60 @@ html_parser_feed(
 		return error;
 
 	/* Succeeded: the tree holds what the text described. */
+	return 0;
+}
+
+/*
+ * Notes that length units a script wrote were inserted into the input at
+ * at: the written ranges after it move, and one it falls in grows.
+ */
+static int
+parser_note_written(
+	struct html_parser *p,
+	size_t at,
+	size_t length)
+{
+	struct tb_written made;
+	struct tb_written *range;
+	struct tb_written *previous;
+	size_t index;
+	int inside;
+	int error;
+
+	/* The ranges after the point move; one that holds it takes the new text in. */
+	inside = 0;
+	for (index = p->written_first; index < p->written.count; index++) {
+		range = wb_vector_at(&p->written, index);
+		if (range->start > at) {
+			range->start += length;
+			range->end += length;
+		} else if (range->end >= at) {
+			range->end += length;
+			inside = 1;
+		}
+	}
+	if (inside)
+		return 0;
+
+	/* A range of its own, kept in order. */
+	made.start = at;
+	made.end = at + length;
+	error = wb_vector_push(&p->written, &made);
+	if (error != 0)
+		return error;
+
+	/* The new range moves down past those that start after it. */
+	for (index = p->written.count - 1U; index > p->written_first; index--) {
+		previous = wb_vector_at(&p->written, index - 1U);
+		range = wb_vector_at(&p->written, index);
+		if (previous->start < range->start)
+			break;
+		made = *previous;
+		*previous = *range;
+		*range = made;
+	}
+
+	/* Succeeded: the text is not counted as the source's. */
 	return 0;
 }
 
@@ -370,6 +430,8 @@ html_parser_write(
 	p->input.closed = 0;
 	p->input.units.length = p->insertion_point;
 	error = wb_units_append(&p->input.units, units, length);
+	if (error == 0)
+		error = parser_note_written(p, p->insertion_point, length);
 	if (error == 0) {
 		/* Keeps the boundary after partial tokens that await further writes. */
 		p->insertion_point = p->input.units.length;
@@ -423,7 +485,7 @@ tb_run_script(
 	previous_point = p->insertion_point;
 	previous_length = p->input.units.length;
 	p->insertion_point = p->input.position;
-	error = p->script_hook(p->script_context, script);
+	error = p->script_hook(p->script_context, script, p->script_line, p->script_column);
 	if (error != 0)
 		p->failed = 1;
 
@@ -433,6 +495,78 @@ tb_run_script(
 
 	/* The outer writer, or normal source parser, owns the input again. */
 	p->insertion_point = previous_point;
+}
+
+/*
+ * Notes where the text of a script element just inserted starts: the line
+ * and column of the input's read position, right after its start tag.
+ * The lines are counted from where the last count stopped.
+ */
+void
+tb_script_started(
+	struct html_parser *p)
+{
+	const struct tb_written *range;
+	size_t index;
+	size_t stop;
+	size_t at;
+	size_t end;
+	int written;
+
+	/* The source's line feeds up to the position, past the text scripts wrote. */
+	end = p->input.position;
+	index = p->written_first;
+	written = 0;
+	for (at = p->counted; at < end; at++) {
+		/* The ranges that end before this unit are behind it. */
+		while (index < p->written.count) {
+			range = wb_vector_at(&p->written, index);
+			if (range->end > at)
+				break;
+			index++;
+		}
+		if (index < p->written.count) {
+			range = wb_vector_at(&p->written, index);
+			if (at >= range->start) {
+				/* Up to the range's end, or the position when the range holds it. */
+				stop = range->end;
+				if (stop >= end) {
+					stop = end;
+					written = 1;
+				}
+				p->counted_line_written += stop - at;
+				at = stop - 1U;
+				continue;
+			}
+		}
+		if (p->input.units.data[at] == 0x0aU) {
+			p->counted_line++;
+			p->counted_line_start = at + 1U;
+			p->counted_line_written = 0;
+		}
+	}
+	if (end > p->counted)
+		p->counted = end;
+
+	/* The ranges passed are not looked at again. */
+	while (p->written_first < p->written.count) {
+		range = wb_vector_at(&p->written, p->written_first);
+		if (range->end > p->counted)
+			break;
+		p->written_first++;
+	}
+	if (p->written_first == p->written.count) {
+		wb_vector_clear(&p->written);
+		p->written_first = 0;
+	}
+
+	/* A script a script wrote starts its own lines; one of the source is where it stands there. */
+	p->script_line = 1;
+	p->script_column = 1;
+	if (!written) {
+		p->script_line = p->counted_line;
+		p->script_column = (uint32_t)(end - p->counted_line_start - p->counted_line_written) + 1U;
+	}
 }
 
 /*

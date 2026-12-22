@@ -161,8 +161,10 @@ struct vm_heap;
  * standard's "prepare the script element" from the parser): the page runs
  * the script there, while the parser waits. Returns zero or ENOMEM; a fatal
  * allocation failure stops the parser instead of silently losing the write.
+ * line and column (1-based, in UTF-16 units) are where the script's text
+ * starts in the parser's input: right after the start tag's ">".
  */
-typedef int (*html_script_hook)(void *context, struct dom_element *script);
+typedef int (*html_script_hook)(void *context, struct dom_element *script, uint32_t line, uint32_t column);
 
 /*
  * What the parser calls when it inserts an img element into the document's

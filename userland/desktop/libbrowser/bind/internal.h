@@ -988,6 +988,7 @@ int bind_port_export(struct vm_realm *realm, vm_value this_value, const vm_value
 int bind_port_adopt(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 void bind_port_forget(struct bind_window *window);
 int bind_run_inline_script(struct bind_window *window, struct dom_element *script);
+int bind_run_inline_script_at(struct bind_window *window, struct dom_element *script, uint32_t line, uint32_t column);
 int bind_reflection_base(struct dom_document *document, struct net_url *base);
 /* The realm's check of a string made into code (eval, Function): throws an EvalError when the Content-Security-Policy refuses it. */
 int bind_csp_compile_strings(struct vm_realm *realm, const struct vm_string *source);

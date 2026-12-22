@@ -30,7 +30,7 @@ static int document_close(struct vm_realm *realm, vm_value this_value, const vm_
 static void document_erase_listeners(struct bind_window *window);
 static int document_stream_open(struct bind_window *window);
 static int document_stream_finish(struct bind_window *window);
-static int document_stream_script(void *context, struct dom_element *script);
+static int document_stream_script(void *context, struct dom_element *script, uint32_t line, uint32_t column);
 static int document_stream_image(void *context, struct dom_element *image);
 static struct dom_element *document_html_child(const struct dom_document *document, int tag);
 static struct dom_node *document_find_title(const struct dom_document *document);
@@ -403,6 +403,24 @@ bind_run_inline_script(
 	struct bind_window *window,
 	struct dom_element *script)
 {
+	int status;
+
+	/* No place in a document's source is known: the text's own places. */
+	status = bind_run_inline_script_at(window, script, 1U, 1U);
+	return status;
+}
+
+/*
+ * Executes the inline classic text as bind_run_inline_script does, the
+ * text starting on line and in column (1-based) of the parser's input.
+ */
+int
+bind_run_inline_script_at(
+	struct bind_window *window,
+	struct dom_element *script,
+	uint32_t line,
+	uint32_t column)
+{
 	struct dom_attribute *attribute;
 	struct dom_node *child;
 	struct dom_character_data *data;
@@ -463,7 +481,7 @@ bind_run_inline_script(
 	if (status == 0 && allowed)
 		status = bind_window_enter_script(window, script, &scope);
 	if (status == 0 && allowed) {
-		status = bind_run_script_source(window, text.data, text.length, "(document stream)", 1, trusted);
+		status = bind_run_script_at(window, text.data, text.length, "(document stream)", 1, trusted, line, column);
 		bind_window_leave_script(window, &scope);
 	}
 	wb_units_release(&text);
@@ -1147,12 +1165,14 @@ document_stream_finish(
 static int
 document_stream_script(
 	void *context,
-	struct dom_element *script)
+	struct dom_element *script,
+	uint32_t line,
+	uint32_t column)
 {
 	int error;
 
 	/* The actual Window owns the parser and its insertion point. */
-	error = bind_run_inline_script(context, script);
+	error = bind_run_inline_script_at(context, script, line, column);
 	if (error != 0)
 		return error;
 

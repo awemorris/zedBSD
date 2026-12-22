@@ -126,7 +126,7 @@ static int frame_load_activate(struct frame_load *load);
 static int frame_load_parse(struct frame_load *load, struct dom_document **document);
 static int frame_load_metadata(struct frame_load *load, struct dom_document *document);
 static int frame_load_html(struct bind_window *window, const struct wb_buffer *body, const char *content_type, size_t content_type_length, int parent);
-static int frame_load_inline(void *context, struct dom_element *script);
+static int frame_load_inline(void *context, struct dom_element *script, uint32_t line, uint32_t column);
 static int frame_load_xml_scripts(struct bind_window *window);
 static int frame_load_events(struct bind_window *window);
 static int frame_load_finish(struct frame_load *load, struct bind_window *window);
@@ -2899,7 +2899,9 @@ release_parser:
 static int
 frame_load_inline(
 	void *context,
-	struct dom_element *script)
+	struct dom_element *script,
+	uint32_t line,
+	uint32_t column)
 {
 	struct bind_window *window;
 	struct vm_string *source;
@@ -3039,7 +3041,7 @@ frame_load_inline(
 	}
 
 	/* The shared hook preserves document.write insertion and ordinary child globals. */
-	error = bind_run_inline_script(context, script);
+	error = bind_run_inline_script_at(context, script, line, column);
 	if (error != 0)
 		return error;
 

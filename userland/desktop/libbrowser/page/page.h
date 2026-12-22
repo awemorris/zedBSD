@@ -754,7 +754,7 @@ void page_fonts_release(struct page *page);
 /* Scripts, events and time (script.c). */
 int page_start_scripts(struct page *page);
 int page_url(const struct page *page, struct net_url *url);
-int page_run_script_element(void *context, struct dom_element *script);
+int page_run_script_element(void *context, struct dom_element *script, uint32_t line, uint32_t column);
 int page_fire_load(struct page *page);
 int page_fire_load_resume(struct page *page);
 int page_set_time(struct page *page, double now);
