@@ -364,7 +364,8 @@ profile_write_construct(
 	/* The tree's number, how the styles were given, the build's own time, and each part. */
 	times = &profile_construct.cascade;
 	fprintf(stderr, "layout-profile-construct: tree=%llu mode=%s build_us=%lld", (unsigned long long)profile_construct.tree,
-	    profile_construct.mode == LAYOUT_AHEAD_SERIAL ? "serial" : profile_construct.mode == LAYOUT_AHEAD_INLINE ? "inline" : "off",
+	    profile_construct.mode == LAYOUT_AHEAD_PARALLEL ? "parallel" : profile_construct.mode == LAYOUT_AHEAD_SERIAL ? "serial" :
+	    profile_construct.mode == LAYOUT_AHEAD_INLINE ? "inline" : "off",
 	    (long long)build_us);
 	for (index = 0; index < LAYOUT_CONSTRUCT_PARTS; index++)
 		fprintf(stderr, " %s_ns=%lld %s_n=%llu", profile_construct_names[index], (long long)profile_construct.ns[index],
