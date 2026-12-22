@@ -21,6 +21,7 @@
 #include <string.h>
 
 static int node_type_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int node_document_location(struct vm_heap *heap, struct vm_object *wrapper, struct vm_object *prototype);
 static int node_name_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int node_value_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int node_value_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -265,6 +266,15 @@ bind_wrap(
 	if (index == BIND_HTML_FORM_ELEMENT)
 		wrapper->native_operations = &bind_form_native;
 
+	/* A document's location is its own, which its names never hide. */
+	if (index == BIND_HTML_DOCUMENT || index == BIND_XML_DOCUMENT) {
+		status = node_document_location(heap, wrapper, prototype);
+		if (status != 0) {
+			vm_heap_remove_root(heap, &node_root);
+			return status;
+		}
+	}
+
 	/* An HTML document shows its names as properties, once an element with one has been in its tree (a page without any keeps its properties as plain ones). */
 	if (index == BIND_HTML_DOCUMENT) {
 		((struct dom_document *)node)->named_operations = &bind_document_named_native;
@@ -278,6 +288,46 @@ bind_wrap(
 	*value = vm_value_cell(wrapper);
 	vm_heap_remove_root(heap, &node_root);
 	return 0;
+}
+
+/*
+ * Gives a document's new object its location as its own property, which
+ * cannot be redefined or deleted ([LegacyUnforgeable]): the accessor its
+ * prototype chain has.  Reports 0 (nothing when the chain has none), or
+ * an errno value.
+ */
+static int
+node_document_location(
+	struct vm_heap *heap,
+	struct vm_object *wrapper,
+	struct vm_object *prototype)
+{
+	struct vm_property property;
+	struct vm_cell *wrapper_root;
+	vm_value key;
+	int found;
+	int status;
+
+	/* The object stays alive while its property is added. */
+	wrapper_root = &wrapper->cell;
+	status = vm_heap_add_root(heap, &wrapper_root);
+	if (status != 0)
+		return status;
+	key = vm_key_from_ascii(heap, "location");
+	if (key == VM_VALUE_EMPTY) {
+		vm_heap_remove_root(heap, &wrapper_root);
+		return ENOMEM;
+	}
+
+	/* The prototype's accessor, as the object's own one that stays. */
+	status = 0;
+	found = vm_object_find(prototype, key, &property);
+	if (found < 0)
+		status = EINVAL;
+	else if (found > 0 && (property.attributes & VM_PROPERTY_ACCESSOR) != 0)
+		status = vm_object_define(heap, wrapper, key, *property.value, VM_PROPERTY_ACCESSOR | VM_PROPERTY_ENUMERABLE);
+	vm_heap_remove_root(heap, &wrapper_root);
+	return status;
 }
 
 /*

@@ -25,11 +25,12 @@
  * tree comes before its children), the table of ids does not.
  *
  * A third list holds the HTML img, form, embed, iframe and object elements
- * a document answers to by a name (dom_named_key), in tree order, until its
- * named_generation grows (change.c grows it when a subtree holding one goes
- * in or out, or the name or id of one changes); named_seen records that
- * such an element ever went into the tree, so that a page that has none does
- * not pay for the document answering to names.
+ * a document answers to by a name (dom_named_key), in tree order, with a
+ * table of the hashes of those names, until its named_generation grows
+ * (change.c grows it when a subtree holding one goes in or out, or the name
+ * or id of one changes); named_seen records that such an element ever went
+ * into the tree, so that a page that has none does not pay for the document
+ * answering to names.
  *
  * The lists hold elements only, never strings: an element that is in the
  * tree stays alive with it, and a list made before a change is never read.
@@ -44,6 +45,9 @@
 /* How many entries a table of ids starts with (a power of two). */
 #define LOOKUP_IDS_MINIMUM	16U
 
+/* How many slots a table of names starts with (a power of two). */
+#define LOOKUP_NAMED_MINIMUM	16U
+
 /* The FNV-1a offset basis and prime for 32 bits. */
 #define LOOKUP_HASH_BASIS	2166136261U
 #define LOOKUP_HASH_PRIME	16777619U
@@ -52,6 +56,9 @@ static struct dom_node *lookup_following(const struct dom_node *node, const stru
 static int lookup_is_embedder(const struct dom_node *node);
 static int lookup_embedders_make(struct dom_document *document);
 static int lookup_named_make(struct dom_document *document);
+static void lookup_named_insert(struct dom_named_slot *slots, size_t capacity, uint32_t hash, uint32_t entry);
+static int lookup_named_grow(struct dom_document *document);
+static int lookup_named_add(struct dom_document *document, struct vm_string *key, uint32_t entry);
 static int lookup_ids_make(struct dom_document *document);
 static int lookup_ids_insert(struct dom_id_slot *slots, size_t capacity, uint32_t hash, struct dom_element *element, uint32_t count);
 static int lookup_ids_grow(struct dom_document *document);
@@ -236,28 +243,111 @@ dom_named_key(
 	return key;
 }
 
+/* Puts a name's entry in a table of names (a power of two slots, never full), at the first free slot from its hash. */
+static void
+lookup_named_insert(
+	struct dom_named_slot *slots,
+	size_t capacity,
+	uint32_t hash,
+	uint32_t entry)
+{
+	size_t index;
+
+	/* The first free slot. */
+	index = hash & (capacity - 1U);
+	while (slots[index].entry != DOM_NAMED_EMPTY)
+		index = (index + 1U) & (capacity - 1U);
+	slots[index].hash = hash;
+	slots[index].entry = entry;
+}
+
+/* Makes the table of names twice as big, with what it holds.  Reports 0, or ENOMEM. */
+static int
+lookup_named_grow(
+	struct dom_document *document)
+{
+	struct dom_named_slot *slots;
+	size_t capacity;
+	size_t index;
+
+	/* An empty table of the new size. */
+	capacity = document->named_slot_capacity == 0 ? LOOKUP_NAMED_MINIMUM : document->named_slot_capacity * 2U;
+	slots = malloc(capacity * sizeof(*slots));
+	if (slots == NULL)
+		return ENOMEM;
+	for (index = 0; index < capacity; index++)
+		slots[index].entry = DOM_NAMED_EMPTY;
+
+	/* Each entry moves by the hash it keeps. */
+	for (index = 0; index < document->named_slot_capacity; index++) {
+		if (document->named_slots[index].entry != DOM_NAMED_EMPTY)
+			lookup_named_insert(slots, capacity, document->named_slots[index].hash, document->named_slots[index].entry);
+	}
+	free(document->named_slots);
+	document->named_slots = slots;
+	document->named_slot_capacity = capacity;
+	return 0;
+}
+
+/* Adds a name of an element of the list to the table of names, which stays at most half full.  Reports 0, or ENOMEM. */
+static int
+lookup_named_add(
+	struct dom_document *document,
+	struct vm_string *key,
+	uint32_t entry)
+{
+	int error;
+
+	/* Room for it. */
+	if (document->named_slot_capacity == 0 || (document->named_slot_used + 1U) * 2U > document->named_slot_capacity) {
+		error = lookup_named_grow(document);
+		if (error != 0)
+			return error;
+	}
+	lookup_named_insert(document->named_slots, document->named_slot_capacity, vm_string_hash(key), entry);
+	document->named_slot_used++;
+	return 0;
+}
+
 /*
- * Makes the document's list of the elements it answers to by a name again.
- * Reports 0, or ENOMEM (the list is then not valid).
+ * Makes the document's list of the elements it answers to by a name again,
+ * with the table of their names.  Reports 0, or ENOMEM (the list is then not
+ * valid).
  */
 static int
 lookup_named_make(
 	struct dom_document *document)
 {
 	struct dom_element **grown;
+	struct dom_element *element;
+	struct vm_string *name;
+	struct vm_string *id;
 	struct dom_node *walk;
 	size_t capacity;
+	size_t index;
+	uint32_t entry;
+	int error;
 
-	/* A walk of the document's descendants in tree order, shadow trees not entered. */
+	/* Empties the list and the table. */
 	document->named_valid = 0;
 	document->named_count = 0;
+	document->named_slot_used = 0;
+	for (index = 0; index < document->named_slot_capacity; index++)
+		document->named_slots[index].entry = DOM_NAMED_EMPTY;
+
+	/* A walk of the document's descendants in tree order, shadow trees not entered. */
 	for (walk = document->node.first_child; walk != NULL; walk = lookup_following(walk, &document->node)) {
 		if (walk->type != DOM_ELEMENT)
 			continue;
-		if (dom_named_key((const struct dom_element *)walk, 0) == NULL && dom_named_key((const struct dom_element *)walk, 1) == NULL)
+		element = (struct dom_element *)walk;
+		name = dom_named_key(element, 0);
+		id = dom_named_key(element, 1);
+		if (name == NULL && id == NULL)
 			continue;
 
-		/* Room for one more. */
+		/* Room for one more, whose position the table's entries can hold. */
+		if (document->named_count >= (size_t)(DOM_NAMED_EMPTY / 2U))
+			return ENOMEM;
 		if (document->named_count == document->named_capacity) {
 			capacity = document->named_capacity == 0 ? 8U : document->named_capacity * 2U;
 			grown = realloc(document->named, capacity * sizeof(*grown));
@@ -266,7 +356,20 @@ lookup_named_make(
 			document->named = grown;
 			document->named_capacity = capacity;
 		}
-		document->named[document->named_count] = (struct dom_element *)walk;
+		document->named[document->named_count] = element;
+
+		/* Each of its names, by its hash. */
+		entry = (uint32_t)document->named_count * 2U;
+		if (name != NULL) {
+			error = lookup_named_add(document, name, entry);
+			if (error != 0)
+				return error;
+		}
+		if (id != NULL) {
+			error = lookup_named_add(document, id, entry + 1U);
+			if (error != 0)
+				return error;
+		}
 		document->named_count++;
 	}
 
@@ -285,11 +388,15 @@ lookup_named_make(
 int
 dom_document_named(
 	struct dom_document *document,
-	const struct vm_string *name,
+	struct vm_string *name,
 	struct dom_element **first,
 	unsigned *count)
 {
+	struct dom_named_slot *slot;
 	struct vm_string *key;
+	uint32_t position;
+	uint32_t found;
+	uint32_t hash;
 	size_t index;
 	int error;
 
@@ -303,18 +410,34 @@ dom_document_named(
 		if (error != 0)
 			return error;
 	}
+	if (document->named_slot_used == 0)
+		return 0;
 
-	/* Each element of the list that has the name, two at most. */
-	for (index = 0; index < document->named_count && *count < 2U; index++) {
-		key = dom_named_key(document->named[index], 0);
-		if (key == NULL || !vm_string_equal(key, name)) {
-			key = dom_named_key(document->named[index], 1);
-			if (key == NULL || !vm_string_equal(key, name))
-				continue;
+	/* Each entry of the name's hash whose name is the one asked: the first in the list, and whether another element has it too. */
+	hash = vm_string_hash(name);
+	found = 0;
+	index = hash & (document->named_slot_capacity - 1U);
+	for (slot = &document->named_slots[index]; slot->entry != DOM_NAMED_EMPTY; slot = &document->named_slots[index]) {
+		index = (index + 1U) & (document->named_slot_capacity - 1U);
+		if (slot->hash != hash)
+			continue;
+		position = slot->entry / 2U;
+		key = dom_named_key(document->named[position], (int)(slot->entry % 2U));
+		if (key == NULL || !vm_string_equal(key, name))
+			continue;
+		if (*count == 0U) {
+			*count = 1;
+			found = position;
+			*first = document->named[position];
+			continue;
 		}
-		if (*count == 0U)
-			*first = document->named[index];
-		(*count)++;
+		if (position == found)
+			continue;
+		*count = 2;
+		if (position < found) {
+			found = position;
+			*first = document->named[position];
+		}
 	}
 	return 0;
 }
@@ -785,4 +908,8 @@ dom_lookup_release(
 	document->named_count = 0;
 	document->named_capacity = 0;
 	document->named_valid = 0;
+	free(document->named_slots);
+	document->named_slots = NULL;
+	document->named_slot_capacity = 0;
+	document->named_slot_used = 0;
 }
