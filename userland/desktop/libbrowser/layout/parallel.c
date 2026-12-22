@@ -116,7 +116,8 @@ layout_parallel_env(
 		if (same) {
 			order = LAYOUT_ORDER_REVERSE;
 		} else if (value[0] != '\0' && !forward) {
-			if (strncmp(value, "seed=", 5) == 0)
+			same = strncmp(value, "seed=", 5) == 0;
+			if (same)
 				value += 5;
 			seed = strtoull(value, &end, 10);
 			if (end != value && *end == '\0')

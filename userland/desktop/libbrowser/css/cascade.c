@@ -2647,6 +2647,9 @@ css_lane_close(
 	if (lane == NULL)
 		return 0;
 
+	/* Every take of the engine's lock was given back. */
+	assert(lane->view.work.lock_depth == 0U);
+
 	/* A field of the shared part that differs from the copy was written by the lane's cascades. */
 	status = 0;
 	written = memcmp(&lane->view, lane->head, sizeof(lane->head)) != 0;
@@ -17196,6 +17199,7 @@ cascade_lock_leave(
 		return;
 
 	/* The outermost take unlocks. */
+	assert(engine->work.lock_depth > 0U);
 	engine->work.lock_depth--;
 	if (engine->work.lock_depth == 0U)
 		wb_mutex_unlock(engine->lanes_lock);
