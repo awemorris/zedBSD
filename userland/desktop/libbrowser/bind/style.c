@@ -4986,11 +4986,19 @@ style_remove_covered(
 {
 	const struct vm_string *name;
 	uint32_t index;
+	uint8_t family;
 	int status;
 
+	family = style_expansion_family(expansion);
 	index = 0;
 	while (index < list->names->length) {
 		name = (const struct vm_string *)vm_value_as_cell(list->names->elements[index]);
+
+		/* The longhands and the smaller shorthands a shorthand covers are all of its family; only its own name may be of none. */
+		if (style_name_family(name) != family && (keep_own || !vm_string_equal_ascii(name, expansion->name))) {
+			index++;
+			continue;
+		}
 		if ((vm_string_equal_ascii(name, expansion->name) && !keep_own) ||
 		    style_expansion_covers(expansion, name) ||
 		    (longhands && style_expansion_member(expansion, name) >= 0)) {
