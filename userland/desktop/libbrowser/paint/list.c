@@ -1173,13 +1173,31 @@ paint_clip_corner_cover(
 	return share > 1.0f ? 1.0f : share;
 }
 
+/* Measures how much of a pixel's span [pixel, pixel + 1) lies in [start, end). */
+static float
+paint_clip_span_overlap(
+	float start,
+	float end,
+	int pixel)
+{
+	float low;
+	float high;
+
+	low = start > (float)pixel ? start : (float)pixel;
+	high = end < (float)pixel + 1.0f ? end : (float)pixel + 1.0f;
+	return high > low ? high - low : 0.0f;
+}
+
 /*
  * Measures how much of a pixel the rounded corners of the clips around it
  * leave (1 with none): the least of the clips' corners' coverages of the
  * pixel, each by the closed formula of a rounded corner (the distance of the
  * pixel's centre to the curve to first order, as the fragment shader
  * computes it).  The straight edges are the clip rectangle's, which cuts
- * the pixel by its own overlap.
+ * the pixel by its own overlap and which the caller multiplies in: where a
+ * curve meets its rectangle's edge the two cut the pixel along the same
+ * line, so a corner's share is given relative to the pixel's overlap with
+ * that rectangle (the product is then the corner's share, not its square).
  */
 float
 paint_clip_cover(
@@ -1187,18 +1205,30 @@ paint_clip_cover(
 	int x,
 	int y)
 {
+	const struct paint_clip_round *round;
 	float cover;
+	float share;
 	float one;
+	float overlap;
 	int index;
 	int corner;
 
 	cover = 1.0f;
 	for (index = 0; index < clip->round_count; index++) {
+		round = &clip->round[index];
+		share = 1.0f;
 		for (corner = 0; corner < 4; corner++) {
-			one = paint_clip_corner_cover(&clip->round[index], corner, (float)x + 0.5f, (float)y + 0.5f);
-			if (one < cover)
-				cover = one;
+			one = paint_clip_corner_cover(round, corner, (float)x + 0.5f, (float)y + 0.5f);
+			if (one < share)
+				share = one;
 		}
+
+		/* The share within the part of the pixel the rectangle overlaps. */
+		overlap = paint_clip_span_overlap(round->left, round->right, x) * paint_clip_span_overlap(round->top, round->bottom, y);
+		if (share < 1.0f && overlap > 0.0f)
+			share = share < overlap ? share / overlap : 1.0f;
+		if (share < cover)
+			cover = share;
 	}
 	return cover;
 }
