@@ -59,6 +59,8 @@ static int write_address(struct fe_ctx *ctx, const struct fe_const *value, uint6
 static int init_string(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, uint64_t offset);
 static int init_scalar_empty(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, uint64_t offset, int is_static);
 static int init_whole_object(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, int is_static);
+static int read_pending(struct fe_ctx *ctx, struct fe_init *init);
+static int store_pending_whole(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, uint64_t offset, int is_static);
 static int store_value(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, uint64_t offset, const struct fe_member *bitfield, int is_static, struct fe_expr *expr, const struct zc_loc *loc, int from_system);
 static int constant_fits(struct fe_ctx *ctx, const struct fe_type *type, const struct fe_member *bitfield, const struct fe_const *constant);
 static enum zc_fp_format float_format_of(struct fe_ctx *ctx, const struct fe_type *type);
@@ -90,7 +92,7 @@ static int check_constexpr_item(struct fe_ctx *ctx, const struct fe_init_item *i
 static int check_constexpr_string(struct fe_ctx *ctx, const struct fe_init *init, const struct fe_init_string *entry, const struct zc_loc *loc);
 static const struct fe_type *char_element_at(struct fe_ctx *ctx, const struct fe_type *type, uint64_t offset);
 static int named_aggregate_source(const struct fe_expr *expr, const struct fe_init **source, uint64_t *offset);
-static int copy_named_aggregate(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, const struct fe_expr *expr);
+static int copy_named_aggregate(struct fe_ctx *ctx, struct fe_init *init, const struct fe_type *type, uint64_t offset, const struct fe_expr *expr);
 
 /*
  * Parses an initializer for an object of type and flattens it into scalar stores (C90 6.5.7).
@@ -325,7 +327,10 @@ fe_init_check_constexpr(
  * takes a string literal; any other aggregate takes the members that follow,
  * the braces of a sub-aggregate being left out when its list is not braced
  * (C90 6.5.7), in which case it takes as many initializers as it has
- * members and leaves the rest to the aggregate around it.
+ * members and leaves the rest to the aggregate around it.  A structure or
+ * union without braces may instead take one expression of a compatible type
+ * (C99 6.7.8p13): the expression is read first, and one that is not of
+ * such a type is left in init->pending for the first scalar inside.
  *
  * step_count steps of a designation are left to resolve inside the object
  * (C99 6.7.8p6): the initializer after the designation is for a sub-object of
@@ -352,6 +357,8 @@ init_object(
 	int is_designation;
 	int is_comma;
 	int is_close;
+	int is_record;
+	int same;
 	int status;
 
 	token = fe_peek(&ctx->lexer, 0);
@@ -401,7 +408,7 @@ init_object(
 
 	/* A character array can be initialized by a string literal, which may be in braces. */
 	is_char = is_char_array(ctx, type);
-	if (is_char != 0 && braced == 0 && token->kind == FE_T_STRING) {
+	if (is_char != 0 && braced == 0 && init->pending == NULL && token->kind == FE_T_STRING) {
 		status = init_string(ctx, init, type, offset);
 		return status;
 	}
@@ -433,7 +440,29 @@ init_object(
 		return status;
 	}
 
+	/* A structure or union reads its first initializer; one that starts with a string literal is never a structure and is left to a character array inside. */
+	is_record = 0;
+	if (type->kind == FE_TY_STRUCT || type->kind == FE_TY_UNION)
+		is_record = 1;
+
+	if (is_record != 0 && init->pending == NULL && token->kind != FE_T_STRING) {
+		status = read_pending(ctx, init);
+		if (status != 0)
+			return -1;
+	}
+
+	/* An expression of a compatible type initializes the whole of it. */
+	if (is_record != 0 && init->pending != NULL && init->pending->type != NULL) {
+		same = fe_type_compatible_unqualified(init->pending->type, type);
+		if (same != 0) {
+			status = store_pending_whole(ctx, init, type, offset, is_static);
+			return status;
+		}
+	}
+
+	/* Anything else is for the members, the braces being left out; an expression that went unused was refused there. */
 	status = init_aggregate_list(ctx, init, choices, type, offset, is_static, depth, 1, NULL, 0);
+	init->pending = NULL;
 	return status;
 }
 
@@ -533,8 +562,8 @@ init_aggregate_list(
 		if (token->kind == FE_T_EOF)
 			break;
 
-		/* An initializer that comes after the list is over, or a designation that names where it goes. */
-		if (step_count == 0) {
+		/* An initializer that comes after the list is over, or a designation that names where it goes; one read ahead is neither. */
+		if (step_count == 0 && init->pending == NULL) {
 			is_close = token_is_punct(ctx, 0, FE_P_RBRACE);
 			if (is_close != 0)
 				break;
@@ -644,6 +673,9 @@ init_aggregate_list(
 			}
 
 			is_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
+			if (init->pending != NULL)
+				is_brace = 0;
+
 			status = init_object(ctx, init, choices, member_type, member_offset, is_brace, is_static, depth + 1, NULL, 0);
 		}
 
@@ -808,9 +840,9 @@ init_scalar(
 	int failed;
 	int status;
 
-	/* Any braces around the expression are read; a second pair around the same value is questionable. */
+	/* Any braces around the expression are read; a second pair around the same value is questionable.  An expression read ahead has none. */
 	braces = 0;
-	for (;;) {
+	while (init->pending == NULL) {
 		token = fe_peek(&ctx->lexer, 0);
 		is_brace = token_is_punct(ctx, 0, FE_P_LBRACE);
 		if (is_brace == 0)
@@ -840,13 +872,20 @@ init_scalar(
 		return status;
 	}
 
-	/* Reads the expression and types it. */
-	token = fe_peek(&ctx->lexer, 0);
-	loc = token->loc;
-	from_system = token->from_system_header;
+	/* Reads the expression and types it, unless an aggregate around the scalar has read it already. */
 	errors_before = ctx->diag->error_count;
-	expr = fe_parse_assignment(ctx);
-	expr = fe_sema_full_expr(ctx, expr);
+	if (init->pending != NULL) {
+		expr = init->pending;
+		loc = init->pending_loc;
+		from_system = init->pending_from_system;
+		init->pending = NULL;
+	} else {
+		token = fe_peek(&ctx->lexer, 0);
+		loc = token->loc;
+		from_system = token->from_system_header;
+		expr = fe_parse_assignment(ctx);
+		expr = fe_sema_full_expr(ctx, expr);
+	}
 
 	/* Converts it to the type of the object and keeps it as a store. */
 	failed = 0;
@@ -1283,17 +1322,31 @@ init_whole_object(
 	const struct fe_type *type,
 	int is_static)
 {
-	struct fe_expr *expr;
-	const struct fe_token *token;
-	struct zc_loc loc;
-	unsigned long errors_before;
-	int from_system;
 	int status;
-	int copied;
+
+	/* Reads the expression and types it. */
+	status = read_pending(ctx, init);
+	if (status != 0)
+		return -1;
+
+	/* The object is initialized by it. */
+	status = store_pending_whole(ctx, init, type, 0, is_static);
+	return status;
+}
+
+/* Reads one initializer expression and types it into init->pending: 0, or -1 after a diagnostic. */
+static int
+read_pending(
+	struct fe_ctx *ctx,
+	struct fe_init *init)
+{
+	const struct fe_token *token;
+	struct fe_expr *expr;
+	unsigned long errors_before;
 
 	token = fe_peek(&ctx->lexer, 0);
-	loc = token->loc;
-	from_system = token->from_system_header;
+	init->pending_loc = token->loc;
+	init->pending_from_system = token->from_system_header;
 
 	/* Reads the expression and types it. */
 	errors_before = ctx->diag->error_count;
@@ -1302,13 +1355,34 @@ init_whole_object(
 	if (ctx->diag->error_count != errors_before)
 		return -1;
 
+	/* Succeeded: the expression waits for the object it is for. */
+	init->pending = expr;
+	return 0;
+}
+
+/* Initializes a whole structure or union at offset from init->pending, which is of its type: 0, or -1 after a diagnostic. */
+static int
+store_pending_whole(
+	struct fe_ctx *ctx,
+	struct fe_init *init,
+	const struct fe_type *type,
+	uint64_t offset,
+	int is_static)
+{
+	struct fe_expr *expr;
+	int status;
+	int copied;
+
+	expr = init->pending;
+	init->pending = NULL;
+
 	/* A structure or union constant is copied store by store, so the new object is as constant as it is. */
-	copied = copy_named_aggregate(ctx, init, type, expr);
+	copied = copy_named_aggregate(ctx, init, type, offset, expr);
 	if (copied != 0)
 		return 0;
 
 	/* The expression has to be of the same structure or union type, which the assignment rules check. */
-	status = store_value(ctx, init, type, 0, NULL, is_static, expr, &loc, from_system);
+	status = store_value(ctx, init, type, offset, NULL, is_static, expr, &init->pending_loc, init->pending_from_system);
 	if (status != 0)
 		return -1;
 
@@ -2670,7 +2744,7 @@ named_aggregate_source(
 }
 
 /*
- * Initializes an object from a structure or union constant by copying the stores that make the constant: 1 when it did, 0 when expr is none.
+ * Initializes the object at offset from a structure or union constant by copying the stores that make the constant: 1 when it did, 0 when expr is none.
  *
  * The value of such a constant is known, and so is every store of it; the
  * object that is initialized from it takes the same stores, so that it can be
@@ -2685,6 +2759,7 @@ copy_named_aggregate(
 	struct fe_ctx *ctx,
 	struct fe_init *init,
 	const struct fe_type *type,
+	uint64_t offset,
 	const struct fe_expr *expr)
 {
 	const struct fe_init *source;
@@ -2717,13 +2792,13 @@ copy_named_aggregate(
 	memset(&loc, 0, sizeof(loc));
 	size = fe_type_size(ctx, type, &loc);
 
-	/* Takes the stores of the part, moved to the start of the new object. */
+	/* Takes the stores of the part, moved to where the new object starts. */
 	for (index = 0; index < source->item_count; index++) {
 		item = &source->items[index];
 		if (item->offset < base || item->offset >= base + size)
 			continue;
 
-		add_item(ctx, init, item->offset - base, item->type, item->value, NULL);
+		add_item(ctx, init, item->offset - base + offset, item->type, item->value, NULL);
 		init->items[init->item_count - 1].bit_offset = item->bit_offset;
 		init->items[init->item_count - 1].bit_width = item->bit_width;
 		init->items[init->item_count - 1].bit_unit = item->bit_unit;
@@ -2737,7 +2812,7 @@ copy_named_aggregate(
 
 		entry = zc_vec_push(&init->strings);
 		*entry = strings[index];
-		entry->offset = strings[index].offset - base;
+		entry->offset = strings[index].offset - base + offset;
 	}
 
 	/* Succeeded: the object has the stores of the constant. */

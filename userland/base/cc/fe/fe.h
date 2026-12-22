@@ -1387,6 +1387,9 @@ struct fe_init {
 	struct fe_string *string;	/* char/wchar_t array initialized by a string literal */
 	uint64_t string_offset;		/* where the string's bytes go (for nested arrays) */
 	struct zc_vec strings;		/* more (offset, string) pairs for nested char arrays: struct fe_init_string */
+	struct fe_expr *pending;	/* while parsing: an initializer read ahead for a sub-aggregate without braces, not stored yet */
+	struct zc_loc pending_loc;	/* where it starts */
+	int pending_from_system;	/* it comes from a system header */
 };
 
 /*
