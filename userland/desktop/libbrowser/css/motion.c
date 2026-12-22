@@ -27,7 +27,9 @@
  * began, how long it was held paused, and whether the values it gives these
  * properties change, so that the page asks for frames as long as they do.  The
  * cascade reads the progress the clock gives (css_motions_animation_progress)
- * and mixes the keyframes with it.
+ * and mixes the keyframes with it.  An animation whose values only turn (a
+ * spinner) asks for no frame of its own each time: it takes a step at a lower
+ * rate (MOTION_TURN_STEP), all of them together.
  */
 
 #include "css/css.h"
@@ -93,6 +95,9 @@ static const struct motion_length motion_lengths[] = {
 /* Pi, as the angles' degrees need it. */
 #define MOTION_PI 3.14159265358979323846
 
+/* How long an animation whose values only turn shows each step, in seconds: its frames come at this rate, not at every one. */
+#define MOTION_TURN_STEP 0.08
+
 /*
  * The value of one of the properties.  A value of a record owns its functions (a copy), one made from a style or mixed borrows
  * them.  Only the part of the property is read: the functions of transform, the translate property's lengths, the scale's or the
@@ -144,7 +149,8 @@ struct motion_channel {
  * next frame fixes it, and it asks for that frame.  A clock with no name has no animation.  The time into the animation the last
  * computation of the style showed is kept (shown); one that is timed but asks for no frames (its values only turn) is still: it
  * shows the time it had when it became so (still_at) at every computation from then on, so that its style does not depend on
- * when it is computed again.
+ * when it is computed again.  One whose values only turn (turns) is made to show the time of the clock again at each step the
+ * table takes (css_motions_mark), and is still again from that computation on.
  */
 struct motion_clock {
 	uint16_t *name;
@@ -159,6 +165,7 @@ struct motion_clock {
 	int live;
 	int pending;
 	int still;
+	int turns;
 };
 
 /*
@@ -192,13 +199,17 @@ struct motion_record {
 	struct motion_script script[CSS_MOTION_SCRIPTS];
 };
 
-/* The table: open addressing on the element's address (a power of two of slots), a removal moving the ones behind it back. */
+/*
+ * The table: open addressing on the element's address (a power of two of slots), a removal moving the ones behind it back.  The
+ * animations whose values only turn take their next step together at turn_at (seconds of the clock).
+ */
 struct css_motions {
 	struct motion_record **slots;
 	size_t capacity;
 	size_t count;
 	double (*clock)(void *context);
 	void *clock_context;
+	double turn_at;
 	uint32_t epoch;
 	uint32_t serial;
 };
@@ -1426,10 +1437,20 @@ css_motions_drop_tree(
 	free(found);
 }
 
+/* Whether an animation's values only turn and its time runs (it takes the steps of css_motions_mark). */
+static int
+motion_turning(
+	const struct motion_clock *clock,
+	double now)
+{
+	return clock->name != NULL && clock->turns && clock->timed && now < clock->end;
+}
+
 /*
  * Tells the document that every element with a running transition or animation changes (its style is computed again for the next
- * frame), and ends the transitions whose time is out (the next computation gives those elements the value the cascade does).
- * Returns how many transitions and animations still run.
+ * frame), and ends the transitions whose time is out (the next computation gives those elements the value the cascade does).  When
+ * the step of the animations that only turn is due, their elements change too, and they show the clock's time again.  Returns how
+ * many transitions and animations still run (the ones that only turn not counted).
  */
 int
 css_motions_mark(
@@ -1441,10 +1462,14 @@ css_motions_mark(
 	size_t index;
 	int running;
 	int touched;
+	int turning;
+	int step;
 	int kind;
 
 	now = motion_now(motions);
 	running = 0;
+	turning = 0;
+	step = now >= motions->turn_at;
 	for (index = 0; index < motions->capacity; index++) {
 		record = motions->slots[index];
 		if (record == NULL)
@@ -1463,6 +1488,15 @@ css_motions_mark(
 			}
 		}
 		for (kind = 0; kind < record->anim_count; kind++) {
+			/* One that only turns takes the table's step. */
+			if (!record->anim[kind].live && motion_turning(&record->anim[kind], now)) {
+				turning = 1;
+				if (step && record->anim[kind].still) {
+					record->anim[kind].still = 0;
+					touched = 1;
+				}
+				continue;
+			}
 			if (!record->anim[kind].live)
 				continue;
 			/* An animation whose time is out is computed once more (it ends or fills), and asks for no more frames. */
@@ -1475,7 +1509,40 @@ css_motions_mark(
 		if (touched)
 			dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
 	}
+	if (turning && step)
+		motions->turn_at = now + MOTION_TURN_STEP;
 	return running;
+}
+
+/*
+ * The milliseconds until the next step of the animations whose values only turn (at least 1), which css_motions_mark takes; 0 when
+ * none turns.
+ */
+int
+css_motions_turn_rest(
+	const struct css_motions *motions)
+{
+	const struct motion_record *record;
+	double now;
+	double rest;
+	size_t index;
+	int kind;
+
+	if (motions == NULL)
+		return 0;
+	now = motion_now(motions);
+	for (index = 0; index < motions->capacity; index++) {
+		record = motions->slots[index];
+		if (record == NULL)
+			continue;
+		for (kind = 0; kind < record->anim_count; kind++) {
+			if (record->anim[kind].live || !motion_turning(&record->anim[kind], now))
+				continue;
+			rest = ceil((motions->turn_at - now) * 1000.0);
+			return rest < 1.0 ? 1 : (rest > 1000.0 ? 1000 : (int)rest);
+		}
+	}
+	return 0;
 }
 
 /* A layout begins: the records made from now on are of its epoch. */
@@ -1956,8 +2023,9 @@ css_motions_script_find(
 /*
  * Tells the table what an element's animation (the index of its name) does to the style the cascade is computing (after
  * css_motions_animation_progress): the channels (a bit for each of transform, translate, scale, opacity and the lengths, the bit of a
- * channel css_motion_channel names) it gives a value now, and whether the values its keyframes give change over its time (the page then
- * asks for frames until it ends or is paused).
+ * channel css_motion_channel names) it gives a value now, and whether the values its keyframes give change over its time (moves 1:
+ * the page then asks for frames until it ends or is paused), or change only where the layout does not look (2: they turn, and take
+ * the steps of css_motions_mark).
  */
 void
 css_motions_animation_apply(
@@ -1977,14 +2045,20 @@ css_motions_animation_apply(
 	if (clock->name == NULL)
 		return;
 	clock->mask = mask;
-	clock->live = clock->timed && (moves || clock->pending);
+	clock->live = clock->timed && (moves == 1 || clock->pending);
+	clock->turns = moves == 2;
 
-	/* Timed with no frames asked (past its delay), it stays at the time it shows now; it moves again when it asks for them. */
-	if (!clock->timed || moves || clock->pending) {
+	/*
+	 * Timed with no frames asked (past its delay), it stays at the time it shows now; it moves again when it asks for them, or at the
+	 * table's next step when it turns (the first one that turns sets when that is).
+	 */
+	if (!clock->timed || moves == 1 || clock->pending) {
 		clock->still = 0;
 	} else if (!clock->still && clock->shown >= 0.0) {
 		clock->still = 1;
 		clock->still_at = clock->shown;
+		if (clock->turns && motions->turn_at <= motion_now(motions))
+			motions->turn_at = motion_now(motions) + MOTION_TURN_STEP;
 	}
 
 	/* The channels the element's animations give. */

@@ -3497,9 +3497,11 @@ page_animations_sync(
 	/* No box (nor element of display: contents) has an animation or a transition: a tree whose boxes only take new painted values has none to tell either. */
 	page->motions_none = !found;
 
-	/* A transition or animation that runs needs a frame after each one, until it ends. */
+	/* A transition or animation that runs needs a frame after each one, until it ends; one that only turns, a frame at each step. */
 	if (css_motions_running(page->motions))
 		bind_animation_sync(page->window, 3, NULL, NULL, 0.0, 0.0, 0.0);
+	else if (css_motions_turn_rest(page->motions) != 0)
+		bind_animation_sync(page->window, 5, NULL, NULL, 0.0, 0.0, 0.0);
 	page->animations_syncing = 0;
 }
 
@@ -3514,20 +3516,28 @@ page_motion_clock(
 	return page->now / 1000.0;
 }
 
-/* Notes the change of the elements with a running transition, so that the frame that follows computes their styles again; gives how many still run. */
+/*
+ * Notes the change of the elements with a running transition, so that the frame that follows computes their styles again; gives how
+ * many still run, and *rest the milliseconds until the next step of the animations that only turn when none does (0: none turns).
+ */
 int
 page_animation_tick(
-	void *context)
+	void *context,
+	int *rest)
 {
 	struct page *page;
 	int running;
 
 	page = context;
+	*rest = 0;
 	running = page_view_transition_tick(page);
 	if (page->motions == NULL)
 		return running;
 	css_motions_start_pending(page->motions);
-	return css_motions_mark(page->motions) + running;
+	running += css_motions_mark(page->motions);
+	if (running == 0)
+		*rest = css_motions_turn_rest(page->motions);
+	return running;
 }
 
 /*
