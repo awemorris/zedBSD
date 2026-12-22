@@ -354,7 +354,7 @@ struct css_engine {
 	 * (cascade_selector_test; a full list, or a note made when nothing is kept, is recorded at once).  optimistic
 	 * matches as if every place among siblings were the one wanted; optimistic_skip takes the next compound to match.
 	 */
-	struct cascade_children_kept { struct dom_node *node; uint16_t flags; } children_kept[CASCADE_CHILDREN_KEPT];
+	struct cascade_children_kept { struct dom_node *node; uint32_t flags; } children_kept[CASCADE_CHILDREN_KEPT];
 	int children_kept_count;
 	int children_keeping;
 	int optimistic;
@@ -576,10 +576,10 @@ static int cascade_has_look(struct css_engine *engine, struct dom_element *eleme
 static int cascade_has_below(struct css_engine *engine, struct dom_node *node, const struct css_simple *simple, struct dom_element *anchor, int depth);
 static int cascade_any_relative(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple, struct dom_element *anchor);
 static int cascade_nth(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
-static void cascade_children_note(struct css_engine *engine, struct dom_element *element, uint16_t flags);
-static void cascade_children_note_parent(struct css_engine *engine, struct dom_node *parent, uint16_t flags);
-static void cascade_children_keep(struct css_engine *engine, struct dom_node *node, uint16_t flags);
-static uint16_t cascade_adjacent_flags(const struct css_selector *selector, size_t index);
+static void cascade_children_note(struct css_engine *engine, struct dom_element *element, uint32_t flags);
+static void cascade_children_note_parent(struct css_engine *engine, struct dom_node *parent, uint32_t flags);
+static void cascade_children_keep(struct css_engine *engine, struct dom_node *node, uint32_t flags);
+static uint32_t cascade_adjacent_flags(const struct css_selector *selector, size_t index);
 static int cascade_is_form_element(const struct dom_element *element);
 static int cascade_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
 static int cascade_compute_painted(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
@@ -7447,7 +7447,7 @@ cascade_children_mark(
 	struct dom_node *same;
 	struct vm_string *type;
 	unsigned siblings;
-	uint16_t flags;
+	uint32_t flags;
 	int first_of_type;
 	int distance;
 	int changed;
@@ -9196,7 +9196,7 @@ static void
 cascade_children_note(
 	struct css_engine *engine,
 	struct dom_element *element,
-	uint16_t flags)
+	uint32_t flags)
 {
 	struct dom_node *parent;
 
@@ -9217,7 +9217,7 @@ static void
 cascade_children_note_parent(
 	struct css_engine *engine,
 	struct dom_node *parent,
-	uint16_t flags)
+	uint32_t flags)
 {
 	/* Nothing is recorded while matching as if every place were wanted, or for a script's query. */
 	if (engine->optimistic || engine->children_quiet)
@@ -9231,7 +9231,7 @@ static void
 cascade_children_keep(
 	struct css_engine *engine,
 	struct dom_node *node,
-	uint16_t flags)
+	uint32_t flags)
 {
 	if (engine->children_keeping && engine->children_kept_count < CASCADE_CHILDREN_KEPT) {
 		engine->children_kept[engine->children_kept_count].node = node;
@@ -9246,7 +9246,7 @@ cascade_children_keep(
  * Tells what a + at a selector's compound index (and the combinators joined to it on its left) asks of the
  * element's place: the one element before it, the two before it, or any before it (a third +, or a ~).
  */
-static uint16_t
+static uint32_t
 cascade_adjacent_flags(
 	const struct css_selector *selector,
 	size_t index)

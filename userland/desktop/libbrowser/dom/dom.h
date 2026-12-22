@@ -59,7 +59,7 @@
 #define DOM_NODE_PLACE_PRECEDING 0x1000U
 #define DOM_NODE_PLACE_SCAN 0x2000U
 #define DOM_NODE_PLACE_OF 0x4000U
-#define DOM_NODE_PLACE_FROM_END 0x8000U
+#define DOM_NODE_PLACE_FROM_END 0x10000U
 
 /*
  * The style engine asked a :has() of the element when it matched a selector that could match by it (never cleared,
@@ -308,7 +308,7 @@ enum dom_control_kind {
 struct dom_node {
 	struct vm_cell cell;
 	uint16_t type;
-	uint16_t flags;
+	uint32_t flags;	/* DOM_NODE_* */
 	/* What changed under the node since the style and layout last read it (DOM_CHANGED_*, change.c). */
 	uint32_t change;
 	struct dom_document *document;

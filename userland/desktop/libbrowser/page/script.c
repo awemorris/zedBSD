@@ -3100,7 +3100,7 @@ page_run_script_element(
 			empty = 0;
 	}
 	if (empty || (!runs && !module)) {
-		script->node.flags &= (uint16_t)~DOM_NODE_PARSER_CREATED;
+		script->node.flags &= ~(uint32_t)DOM_NODE_PARSER_CREATED;
 		return 0;
 	}
 
@@ -3559,7 +3559,7 @@ script_mark_inert(
 	if (inert)
 		node->flags |= DOM_NODE_TEMPLATE_INERT;
 	else
-		node->flags &= (uint16_t)~DOM_NODE_TEMPLATE_INERT;
+		node->flags &= ~(uint32_t)DOM_NODE_TEMPLATE_INERT;
 	if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->shadow_root != NULL)
 		script_mark_inert(((struct dom_element *)node)->shadow_root, inert, depth + 1);
 	for (child = node->first_child; child != NULL; child = child->next)

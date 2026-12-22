@@ -2477,7 +2477,7 @@ document_adopt_node(
 	/* A node that joined the document is no longer of a template's contents, and its images start loading. */
 	if (status == 0 && (node->type != DOM_DOCUMENT_FRAGMENT || dom_fragment_host(node) == NULL)) {
 		for (walk = node; walk != NULL; walk = dom_shadow_following(walk, node))
-			walk->flags &= (uint16_t)~DOM_NODE_TEMPLATE_INERT;
+			walk->flags &= ~(uint32_t)DOM_NODE_TEMPLATE_INERT;
 		status = bind_images_adopted(node);
 	}
 	vm_heap_remove_root(realm->heap, &node_root);

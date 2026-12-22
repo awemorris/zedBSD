@@ -2942,7 +2942,7 @@ frame_load_inline(
 				empty = 0;
 		}
 		if (empty) {
-			script->node.flags &= (uint16_t)~DOM_NODE_PARSER_CREATED;
+			script->node.flags &= ~(uint32_t)DOM_NODE_PARSER_CREATED;
 			return 0;
 		}
 		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
