@@ -377,7 +377,6 @@ bind_get_client_rects(
 	struct vm_object *list;
 	struct bind_rect local[64];
 	struct bind_rect *parts;
-	struct bind_rect *grown;
 	vm_value rect;
 	double scroll_x;
 	double scroll_y;
@@ -401,24 +400,24 @@ bind_get_client_rects(
 	if (!found)
 		return bind_rect_list_create(realm, NULL, 0U, result);
 
-	/* An inline element lists one rectangle for each line it is on: asked again with twice the room while the room is full. */
+	/* An inline element lists one rectangle for each line it is on: asked once more, with room for them all, when there are more than the room. */
 	geometry_scroll(window, &scroll_x, &scroll_y);
 	parts = local;
 	capacity = sizeof(local) / sizeof(local[0]);
 	lines = 0;
-	while (window->host.node_rects != NULL &&
+	if (window->host.node_rects != NULL &&
 	    window->host.node_rects(window->host.context, &element->node, parts, capacity, &lines) &&
-	    lines == capacity && capacity < GEOMETRY_RECTS_MAX) {
-		grown = realloc(parts == local ? NULL : parts, capacity * 2U * sizeof(*parts));
-		if (grown == NULL) {
-			if (parts != local)
-				free(parts);
+	    lines > capacity) {
+		capacity = lines < GEOMETRY_RECTS_MAX ? lines : GEOMETRY_RECTS_MAX;
+		parts = malloc(capacity * sizeof(*parts));
+		if (parts == NULL)
 			return ENOMEM;
-		}
-		parts = grown;
-		capacity *= 2U;
 		lines = 0;
+		if (!window->host.node_rects(window->host.context, &element->node, parts, capacity, &lines))
+			lines = 0;
 	}
+	if (lines > capacity)
+		lines = capacity;
 
 	/* Each rectangle goes into the list as it is made, which keeps it for the collector. */
 	if (lines > 0U) {
