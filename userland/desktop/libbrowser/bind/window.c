@@ -433,6 +433,15 @@ bind_window_create(
 		return error;
 	}
 
+	/* A frame's document is not in a secure context when its parent's is not. */
+	if (host->frame != NULL && parent != NULL && parent->insecure) {
+		error = bind_window_set_insecure(made);
+		if (error != 0) {
+			bind_window_destroy(made);
+			return error;
+		}
+	}
+
 	/* The notification a slot's change queues is made now, as no VM cell may be made when a slot changes. */
 	error = bind_mutation_prepare(made);
 	if (error != 0) {
@@ -454,6 +463,82 @@ bind_window_create(
 
 	/* Succeeded: the global object is the document's window. */
 	*window = made;
+	return 0;
+}
+
+/* Where a member only a secure context has is: the global object, a BIND_ interface's prototype, or a surface interface's (by its name). */
+#define WINDOW_SECURE_GLOBAL (-1)
+#define WINDOW_SECURE_SURFACE (-2)
+
+/* The members of [SecureContext] that a window has, and where. */
+static const struct {
+	int interface;
+	const char *surface;
+	const char *name;
+} window_secure_members[] = {
+	{ WINDOW_SECURE_GLOBAL, NULL, "onpointerrawupdate" },
+	{ BIND_DOCUMENT, NULL, "onpointerrawupdate" },
+	{ BIND_HTML_ELEMENT, NULL, "onpointerrawupdate" },
+	{ BIND_SVG_ELEMENT, NULL, "onpointerrawupdate" },
+	{ BIND_MATHML_ELEMENT, NULL, "onpointerrawupdate" },
+	{ BIND_POINTER_EVENT, NULL, "getCoalescedEvents" },
+	{ BIND_NAVIGATOR, NULL, "credentials" },
+	{ BIND_NAVIGATOR, NULL, "deviceMemory" },
+	{ BIND_NAVIGATOR, NULL, "userAgentData" },
+	{ WINDOW_SECURE_SURFACE, "Crypto", "subtle" },
+	{ WINDOW_SECURE_SURFACE, "Crypto", "randomUUID" },
+	{ WINDOW_SECURE_GLOBAL, NULL, "CryptoKey" },
+	{ WINDOW_SECURE_GLOBAL, NULL, "SubtleCrypto" },
+	{ WINDOW_SECURE_GLOBAL, NULL, "Credential" },
+	{ WINDOW_SECURE_GLOBAL, NULL, "CredentialsContainer" },
+	{ WINDOW_SECURE_GLOBAL, NULL, "PublicKeyCredential" },
+	{ WINDOW_SECURE_GLOBAL, NULL, "AuthenticatorResponse" },
+	{ WINDOW_SECURE_GLOBAL, NULL, "AuthenticatorAttestationResponse" },
+	{ WINDOW_SECURE_GLOBAL, NULL, "AuthenticatorAssertionResponse" }
+};
+
+/*
+ * Takes away from a window whose document is not in a secure context the members only one has ([SecureContext]).
+ * It is called once its document's URL is known, before its first script runs; a second call does nothing.
+ */
+int
+bind_window_set_insecure(
+	struct bind_window *window)
+{
+	struct vm_object *object;
+	uint32_t number;
+	vm_value key;
+	size_t index;
+	int deleted;
+	int error;
+
+	/* Taken away once. */
+	if (window->insecure)
+		return 0;
+	window->insecure = 1;
+
+	/* Each member, from where it is (a surface interface that is not made yet is made). */
+	for (index = 0; index < sizeof(window_secure_members) / sizeof(window_secure_members[0]); index++) {
+		if (window_secure_members[index].interface == WINDOW_SECURE_GLOBAL) {
+			object = window->realm->global;
+		} else if (window_secure_members[index].interface == WINDOW_SECURE_SURFACE) {
+			error = bind_surface_number(window_secure_members[index].surface, &number);
+			if (error == 0)
+				error = bind_surface_prototype(window, number, &object);
+			if (error != 0)
+				return error;
+		} else {
+			object = window->prototypes[window_secure_members[index].interface];
+		}
+		key = vm_key_from_ascii(window->realm->heap, window_secure_members[index].name);
+		if (key == VM_VALUE_EMPTY)
+			return ENOMEM;
+		error = vm_object_delete(window->realm->heap, object, key, &deleted);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: what only a secure context has is gone. */
 	return 0;
 }
 

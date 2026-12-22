@@ -1730,6 +1730,23 @@ apply_lp64_word(
 		return 0;
 	}
 
+	/* The x86_64 long double is the x87 80-bit format, or binary64 as double is; the later word wins. */
+	different = strcmp(word, "-mlong-double-64");
+	if (different == 0 && target->arch == ZC_ARCH_X86_64) {
+		*features |= ZC_FEAT_LONG_DOUBLE_64;
+		return 0;
+	}
+	different = strcmp(word, "-mlong-double-80");
+	if (different == 0 && target->arch == ZC_ARCH_X86_64) {
+		*features &= ~ZC_FEAT_LONG_DOUBLE_64;
+		return 0;
+	}
+	different = strcmp(word, "-mlong-double-128");
+	if (different == 0 && target->arch == ZC_ARCH_X86_64) {
+		zc_error(diag, NULL, "`%s' is not supported: long double is binary64 or the x87 80-bit format", word);
+		return -1;
+	}
+
 	/* riscv64 code reaches thread-local storage only by the traditional sequences, which is what -mtls-dialect=trad asks for. */
 	different = strcmp(word, "-mtls-dialect=trad");
 	if (different == 0 && target->arch == ZC_ARCH_RISCV64)

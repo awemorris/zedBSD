@@ -959,6 +959,29 @@ and
 are not defined.
 Not supported on riscv64.
 .TP
+.B \-mlong-double-64
+.TQ
+.B \-mlong-double-80
+On x86_64, make
+.B long double
+the same binary64 type as
+.B double
+(8 bytes, aligned to 8, held in an SSE register and passed as
+.BR double ),
+or the x87 80-bit format (16 bytes), which is the default.
+The later of the two words wins.
+.B __SIZEOF_LONG_DOUBLE__
+and the
+.B __LDBL_*
+macros follow the choice.
+.B \-mlong-double-128
+is an error on x86_64.
+These words are an error on arm64 and riscv64 (i386 accepts
+.B \-mlong-double-64
+with no effect, as its
+.B long double
+is binary64 already).
+.TP
 .B \-mno-red-zone
 .TQ
 .B \-mno-outline-atomics

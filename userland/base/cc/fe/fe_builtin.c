@@ -4059,6 +4059,13 @@ irgen_library(
 	if (entry == NULL)
 		return -1;
 
+	/* An object of the name, declared after the call, cannot be called either. */
+	number = ir_symbol_find(gen->module, entry->name);
+	if (number != IR_NONE && ir_symbol_at(gen->module, number)->kind != IR_SYM_FUNCTION) {
+		zc_error(gen->ctx->diag, &call->loc, "'%s' is not a function", entry->name);
+		return -1;
+	}
+
 	/* memcpy and memset of a constant length are done in place. */
 	if (call->builtin == FE_BUILTIN_MEMCPY || call->builtin == FE_BUILTIN_MEMSET) {
 		is_constant = fe_const_probe(gen->ctx, call->args[2]);

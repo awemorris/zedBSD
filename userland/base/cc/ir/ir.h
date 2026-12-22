@@ -669,7 +669,9 @@ void ir_module_add_asm(struct ir_module *module, const char *text, size_t length
  *
  * A new symbol is undefined, external, of default visibility; the name is
  * copied into the module arena.  An existing symbol of another kind is an
- * internal error (the front end checks first).  Numbers follow creation
+ * internal error (the front end checks first), except that an undefined
+ * runtime function the module put in becomes an object when an object of
+ * its name is asked for.  Numbers follow creation
  * order, which is the output order.
  */
 uint32_t ir_symbol_get(struct ir_module *module, const char *name, enum ir_symbol_kind kind);
