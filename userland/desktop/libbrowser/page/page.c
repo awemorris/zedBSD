@@ -166,7 +166,7 @@ static int page_svg_picture_box(const struct layout_box *box);
 static int page_img_patchable(struct page *page, struct layout_tree *tree, const struct layout_box *box);
 static int page_img_length(const struct css_length *length);
 static int page_img_bounded(const struct css_style *style);
-static void page_style_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after);
+static void page_style_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after, int ticked);
 static int page_tree_work(void *argument);
 static int page_list_work(void *argument);
 static int page_paint_work(void *argument);
@@ -3521,6 +3521,7 @@ page_transition_report(
 	double taken_key;
 	uint32_t smooth;
 	uint32_t how;
+	int ticked;
 	int animating;
 	int moving;
 	int covered;
@@ -3545,6 +3546,9 @@ page_transition_report(
 	based = 0;
 	memset(&one, 0, sizeof(one));
 	status = 0;
+
+	/* The style changed since the pass before only as the animations moved: no value changed for a transition. */
+	ticked = element->transition_ticked + 1U == pass->number && element->transition_touched + 1U != pass->number;
 	for (index = 0; index < plan->count; index++) {
 		entry = &plan->entries[index];
 		if (entry->motion >= 0 && cascaded == NULL)
@@ -3620,7 +3624,7 @@ page_transition_report(
 			changed = record->animated == PAGE_KEY_SHOWN;
 		}
 		smooth = (uint32_t)bind_computed_smooth(compared, entry->property);
-		changed = changed && !added && record->pass + 1U == pass->number && record->key != compared_key &&
+		changed = changed && !added && !ticked && record->pass + 1U == pass->number && record->key != compared_key &&
 		    record->zoom == compared->zoom_base;
 		if (changed && !entry->discrete && (record->smooth == 0U || record->smooth != smooth))
 			record->born = pass->number;
@@ -3745,7 +3749,8 @@ page_style_restyling(
 	void *context,
 	struct dom_element *element,
 	const struct css_style *before,
-	const struct css_style *after)
+	const struct css_style *after,
+	int ticked)
 {
 	const struct page_transition_plan *plan;
 	const struct page_transition_entry *entry;
@@ -3761,6 +3766,16 @@ page_style_restyling(
 	int added;
 
 	page = context;
+
+	/* A change the animations alone made (their own or inherited) starts no transition. */
+	if (page->window != NULL) {
+		if (ticked)
+			element->transition_ticked = page->window->transition_pass;
+		else
+			element->transition_touched = page->window->transition_pass;
+	}
+	if (ticked)
+		return;
 	page_script_changes(page, element, before, after);
 	if (after->transition_duration == NULL)
 		return;
@@ -4791,6 +4806,10 @@ page_style_visit(
 	/* Only elements have styles, and the ones reached already are retired. */
 	if (node->type != DOM_ELEMENT || page_style_covered(pass, node))
 		return 0;
+	if ((bits & ~DOM_CHANGED_STYLE_TICK) == 0U) {
+		css_engine_invalidate(pass->page->css, (struct dom_element *)node, CSS_RESTYLE_SELF | CSS_RESTYLE_TICK);
+		return 0;
+	}
 	scope = (bits & DOM_CHANGED_STYLE_SUBTREE) != 0U ? CSS_RESTYLE_SUBTREE : CSS_RESTYLE_SELF;
 	if ((bits & DOM_CHANGED_STYLE_SIBLINGS) != 0U)
 		scope |= CSS_RESTYLE_SIBLINGS;

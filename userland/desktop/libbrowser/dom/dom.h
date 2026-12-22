@@ -463,6 +463,9 @@ struct dom_element {
 	uint32_t created;
 	/* The pass of the transition events of the last layout that showed the element: a box for it, or one below it when it is of display: contents (0 for none). */
 	uint32_t transition_box_pass;
+	/* The pass of the transition events in which a restyle changed the element's style for its animations alone (ticked), and for anything else (touched). */
+	uint32_t transition_ticked;
+	uint32_t transition_touched;
 	/* Whether the element went out of the document since a layout last named its animation (named again, the animation starts anew). */
 	uint8_t animation_left;
 	struct dom_attribute *attributes;
@@ -974,9 +977,11 @@ struct dom_element *dom_fragment_host(const struct dom_node *node);
 #define DOM_CHANGED_RESTYLE_BELOW	0x200U
 /* Every element below the node may have a stale kept style without a mark of its own: the walk goes to all of them (the node itself may be current before the walk, a style read earlier having computed it, so what is computed on the way down is not enough to reach them). */
 #define DOM_CHANGED_RESTYLE_SUBTREE	0x400U
+/* The element's style alone is computed again because its animations or transitions moved (a style bit, apart from STYLE). */
+#define DOM_CHANGED_STYLE_TICK		0x800U
 
 /* The bits a style pass takes (and the ones that mean a node itself needs its style computed again). */
-#define DOM_CHANGED_STYLE_BITS		(DOM_CHANGED_STYLE | DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_STYLE_SIBLINGS)
+#define DOM_CHANGED_STYLE_BITS		(DOM_CHANGED_STYLE | DOM_CHANGED_STYLE_SUBTREE | DOM_CHANGED_STYLE_SIBLINGS | DOM_CHANGED_STYLE_TICK)
 
 /* A node's count of children with bits that went past what it holds: the children are all looked at. */
 #define DOM_CHANGED_UNCOUNTED		0xFFFFU

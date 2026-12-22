@@ -472,7 +472,7 @@ change_note(
 		 * The element's style alone is computed again: a value that came out different marks the box for a new layout, or only
 		 * for painting (the style engine tells which), and retires the styles that inherit from it.
 		 */
-		change_mark(node, DOM_CHANGED_STYLE);
+		change_mark(node, DOM_CHANGED_STYLE_TICK);
 		break;
 
 	case DOM_CHANGE_SCROLL:
