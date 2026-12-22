@@ -235,6 +235,7 @@ page_create(
 	page_modules_init(created);
 	page_frames_init(created);
 	wb_vector_init(&created->visited_urls, sizeof(char *));
+	wb_vector_init(&created->base_marks, sizeof(struct page_base_mark));
 
 	/* Makes the document and keeps it alive as a root. */
 	created->document = dom_document_create(created->heap);
@@ -350,6 +351,8 @@ page_destroy(
 		text_system_close(&page->text);
 	page_media_release(page);
 	page_images_release(page);
+	page_base_release(page);
+	wb_vector_release(&page->base_marks);
 	page_icon_cancel(page);
 	page_transition_cache_release(page);
 	page_cache_report(page);
@@ -3725,6 +3728,11 @@ page_update_styles(
 	int pending;
 	int everything;
 	int error;
+
+	/* The base URL the elements' URLs are resolved against, noted before anything reads it. */
+	error = page_base_note(page);
+	if (error != 0)
+		return error;
 
 	/* Styles that are up to date stay. */
 	if (page->css != NULL &&

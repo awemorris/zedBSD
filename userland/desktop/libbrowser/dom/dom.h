@@ -503,6 +503,8 @@ struct dom_element {
 	int constructing_entry_list;
 	/* An image's load is watched for its load or error event once its source is first seen. */
 	int image_watched;
+	/* The document's url_epoch when the element was made, when its src, data or style attribute was last set (not by CSSOM's own commit), or when a style element's text last changed.  The element's URLs are resolved against the base URL of that epoch. */
+	unsigned long url_epoch;
 	/* A connected iframe retains its child realm until synchronous removal. */
 	struct vm_cell *child_context;
 	/* Last attempted source and generation invalidate stale asynchronous responses. */
@@ -764,6 +766,8 @@ struct dom_document {
 	int shadow_attached;
 	/* Grows only when what the document's base URL is made of may change: a subtree that goes in or out holds an HTML base element, an HTML base element's attribute changes, or the whole document changes.  It stays 0 while no HTML base was ever in the document. */
 	unsigned long base_generation;
+	/* Grows whenever the document's base URL may change: with base_generation, and when the page's own URL changes (pushState and replaceState). */
+	unsigned long url_epoch;
 	/* The HTML iframe and object elements of the tree, in shadow-including tree order, as of embedders_generation (an embed_generation, lookup.c). */
 	struct dom_element **embedders;
 	size_t embedder_count;

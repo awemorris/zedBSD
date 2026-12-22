@@ -331,6 +331,12 @@ struct page_modules {
 	int loading_trusted;
 };
 
+/* A base URL of the document and the url_epoch it was first seen at (page_base_note). */
+struct page_base_mark {
+	unsigned long epoch;
+	char *base;
+};
+
 struct page {
 	struct vm_heap *heap;
 	struct dom_document *document;
@@ -389,6 +395,15 @@ struct page {
 	char *base_url;
 	char *base_url_location;
 	unsigned long base_url_generation;
+	/*
+	 * The base URLs the document had, oldest first (page_base_mark; neighbours differ), each from the url_epoch it was first
+	 * seen at: an element's URLs are resolved against the one of the epoch its source was set in.  The document they were
+	 * kept for, and the url_epoch the last one was noted at (valid: none is noted for another document).
+	 */
+	struct wb_vector base_marks;
+	const struct dom_document *base_marks_document;
+	unsigned long base_marks_epoch;
+	int base_marks_valid;
 	double now;
 	/* The page's time page_layout_run last brought the running transitions and animations to. */
 	double motions_now;
@@ -935,6 +950,9 @@ int page_image_at(struct page *page, int x, int y, const struct img_bitmap **bit
 int page_resolve_file(const char *base, const char *href, struct wb_buffer *out);
 int page_resolve_location(const char *base, const char *href, struct wb_buffer *out);
 int page_document_base(struct page *page, const char **base);
+int page_base_note(struct page *page);
+const char *page_base_of(struct page *page, const struct dom_element *element);
+void page_base_release(struct page *page);
 int page_resolve_href(struct page *page, const char *href, struct wb_buffer *out);
 int page_resolve_href_url(struct page *page, const char *href, struct wb_buffer *out);
 int page_url_blank(const char *text);

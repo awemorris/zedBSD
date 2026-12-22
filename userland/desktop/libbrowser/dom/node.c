@@ -59,6 +59,7 @@ static struct dom_node *character_data_create(struct dom_document *document, int
 static int node_set_attribute(struct dom_element *element, struct vm_string *name, struct vm_string *value, int *committed);
 static int node_attribute_notify(struct dom_element *element, struct vm_string *name, int ns, struct vm_string *namespace_uri, struct vm_string *old_value);
 static void node_attribute_changed(struct dom_element *element, int ns, const struct vm_string *name, const struct vm_string *old_value);
+static void node_note_url(struct dom_element *element, const struct vm_string *name);
 static void node_keep(struct dom_document *document, const struct dom_node *parent, struct dom_node *child);
 
 /*
@@ -136,6 +137,7 @@ dom_element_create(
 	element->prefix = prefix;
 	element->ns = (uint16_t)ns;
 	element->created = document->generation;
+	element->url_epoch = document->url_epoch;
 
 	/* Finds the tag number from the name folded to lower case (SVG names keep their case). */
 	wb_units_init(&lower);
@@ -723,6 +725,10 @@ dom_element_add_attribute(
 		if (is_style)
 			element->inline_style_source = NULL;
 	}
+
+	/* A source URL the element names is resolved against the base URL of now. */
+	if (ns == DOM_NS_NONE)
+		node_note_url(element, name);
 
 	/* Gaining an async attribute turns a script's force-async state off. */
 	if (ns == DOM_NS_NONE &&
@@ -2094,6 +2100,22 @@ node_set_attribute(
 	return 0;
 }
 
+/*
+ * Stamps an element with the document's url_epoch when an attribute of no namespace that holds a URL it shows is set: src, data,
+ * or style (not CSSOM's own commit of it, which keeps the URLs it was given).
+ */
+static void
+node_note_url(
+	struct dom_element *element,
+	const struct vm_string *name)
+{
+	/* The attributes whose URLs are resolved when they are set. */
+	if (vm_string_equal_ascii(name, "src") ||
+	    vm_string_equal_ascii(name, "data") ||
+	    (vm_string_equal_ascii(name, "style") && !element->inline_style_updating))
+		element->url_epoch = element->node.document->url_epoch;
+}
+
 /* Delivers committed ordinary attribute snapshots through an opaque binding-owner hook. */
 static int
 node_attribute_notify(
@@ -2114,6 +2136,10 @@ node_attribute_notify(
 	if (is_style &&
 	    !element->inline_style_updating)
 		element->inline_style_source = NULL;
+
+	/* A source URL the element names is resolved against the base URL of now. */
+	if (ns == DOM_NS_NONE)
+		node_note_url(element, name);
 
 	/* Parser and standalone Documents have no attached notification owner. */
 	document = element->node.document;

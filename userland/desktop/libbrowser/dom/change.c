@@ -44,6 +44,7 @@ static int change_name_has_prefix(const struct vm_string *name, const char *asci
 static struct dom_node *change_anchor(struct dom_node *node, int *connected);
 static void change_mark(struct dom_node *node, unsigned bits);
 static int change_is_sheet(const struct dom_node *node);
+static int change_is_html_style(const struct dom_node *node);
 static int change_has_sheet(const struct dom_node *node, unsigned depth);
 static int change_has_tag(const struct dom_node *node, enum dom_tag tag, unsigned depth);
 static int change_svg_named(const struct dom_node *node);
@@ -110,6 +111,20 @@ dom_changes_mark_style(
 	change_mark(node, bits & DOM_CHANGED_STYLE_BITS);
 }
 
+/* Tells whether a node is an HTML style element. */
+static int
+change_is_html_style(
+	const struct dom_node *node)
+{
+	const struct dom_element *element;
+
+	/* An element of HTML with the style tag. */
+	if (node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)node;
+	return element->ns == DOM_NS_HTML && element->tag == DOM_TAG_STYLE;
+}
+
 /* Records a change (dom_note_change); ns is the attribute's namespace, or -1 when it is not known. */
 static void
 change_note(
@@ -148,6 +163,7 @@ change_note(
 		document->tree_generation++;
 		document->embed_generation++;
 		document->base_generation++;
+		document->url_epoch++;
 		document->change_count++;
 		document->change_full_style = 1;
 		document->change_full_layout = 1;
@@ -193,6 +209,12 @@ change_note(
 	if (kind == DOM_CHANGE_TEXT && node->type == DOM_COMMENT)
 		return;
 
+	/* A style element whose text changed has new URLs: they are resolved against the base URL of now. */
+	if (kind == DOM_CHANGE_TEXT && node->parent != NULL && change_is_html_style(node->parent))
+		((struct dom_element *)node->parent)->url_epoch = document->url_epoch;
+	else if (kind == DOM_CHANGE_CHILDREN && change_is_html_style(node))
+		((struct dom_element *)node)->url_epoch = document->url_epoch;
+
 	/* The node, or the host a shadow tree's change is recorded on; a tree outside the document records nothing. */
 	anchor = change_anchor(node, &connected);
 	if (!connected) {
@@ -206,11 +228,15 @@ change_note(
 
 	/* The document's base URL follows the HTML base elements: a subtree with one going in or out (a child not known may have one), or one's attribute changing. */
 	if (kind == DOM_CHANGE_CHILDREN) {
-		if (child == NULL || change_has_tag(child, DOM_TAG_BASE, 0U))
+		if (child == NULL || change_has_tag(child, DOM_TAG_BASE, 0U)) {
 			document->base_generation++;
+			document->url_epoch++;
+		}
 	} else if (kind == DOM_CHANGE_ATTRIBUTE) {
-		if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->ns == DOM_NS_HTML && ((struct dom_element *)node)->tag == DOM_TAG_BASE)
+		if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->ns == DOM_NS_HTML && ((struct dom_element *)node)->tag == DOM_TAG_BASE) {
 			document->base_generation++;
+			document->url_epoch++;
+		}
 	}
 
 	/* The document's referrer policy follows its HTML meta elements in the same way. */

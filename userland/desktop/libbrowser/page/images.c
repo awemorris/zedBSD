@@ -889,6 +889,7 @@ images_source_value(
 	struct wb_buffer href;
 	struct wb_buffer base;
 	struct net_url url;
+	const char *base_of;
 	int error;
 
 	/* Nothing without a page's location. */
@@ -913,7 +914,17 @@ images_source_value(
 	/* The location it names, against its document's base; a source that is not a URL has none. */
 	document = element->node.document;
 	if (document == page->document) {
-		error = page_resolve_href(page, wb_buffer_string(&href), location);
+		/* Against the base URL of the epoch the source was set in (the base of now when that is not known). */
+		error = page_base_note(page);
+		if (error != 0) {
+			wb_buffer_release(&href);
+			return error;
+		}
+		base_of = page_base_of(page, element);
+		if (base_of != NULL)
+			error = page_resolve_location(base_of, wb_buffer_string(&href), location);
+		else
+			error = page_resolve_href(page, wb_buffer_string(&href), location);
 	} else {
 		wb_buffer_init(&base);
 		error = bind_reflection_base(document, &url);
