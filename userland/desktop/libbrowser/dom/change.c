@@ -151,11 +151,11 @@ change_note(
 
 	/* The generation, as before. */
 	document = node->document;
+	if (kind != DOM_CHANGE_RESOURCE)
+		document->generation++;
 
 	/* The tree may have changed shape: a node remembered for marking may no longer have every node above it marked. */
 	document->restyle_chain = NULL;
-	if (kind != DOM_CHANGE_RESOURCE)
-		document->generation++;
 
 	/* What the live lists hold: the shape of a tree (in the document or not), and the attributes they select by. */
 	if (kind == DOM_CHANGE_ATTRIBUTE) {
