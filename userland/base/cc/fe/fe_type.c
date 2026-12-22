@@ -275,6 +275,86 @@ fe_type_function(
 }
 
 /*
+ * Returns the first function type that stripping pointers and arrays from
+ * type reaches, or NULL when there is none.
+ */
+const struct fe_type *
+fe_type_reached_function(
+	const struct fe_type *type)
+{
+	/* Pointers and arrays are stripped one after the other. */
+	while (type != NULL && (type->kind == FE_TY_POINTER || type->kind == FE_TY_ARRAY))
+		type = type->base;
+
+	if (type != NULL && type->kind == FE_TY_FUNCTION)
+		return type;
+
+	/* Succeeded: nothing reaches a function. */
+	return NULL;
+}
+
+/*
+ * Returns type with the calling convention cc on the function type it
+ * reaches through pointers and arrays, or type itself when it reaches none.
+ */
+const struct fe_type *
+fe_type_with_call_conv(
+	struct fe_ctx *ctx,
+	const struct fe_type *type,
+	unsigned cc)
+{
+	struct fe_type *copy;
+	struct fe_func_info *info;
+	const struct fe_type *inner;
+	const struct fe_type *plain;
+
+	/* A function type becomes a copy that has a parameter part of its own. */
+	if (type->kind == FE_TY_FUNCTION) {
+		info = zc_arena_alloc(&ctx->arena, sizeof(*info), 8);
+		if (type->func != NULL)
+			*info = *type->func;
+
+		info->call_conv = cc;
+		copy = type_new(ctx, FE_TY_FUNCTION);
+		*copy = *type;
+		copy->unqualified = copy;
+		copy->func = info;
+
+		/* Succeeded: the function type with the convention. */
+		return copy;
+	}
+
+	if (type->kind != FE_TY_POINTER && type->kind != FE_TY_ARRAY)
+		return type;
+
+	/* A qualified pointer is rebuilt from its plain node, and qualified again. */
+	if (type->quals != 0 && type->kind == FE_TY_POINTER) {
+		plain = fe_type_with_call_conv(ctx, type->unqualified, cc);
+		if (plain == type->unqualified)
+			return type;
+
+		return fe_type_qualified(ctx, plain, type->quals);
+	}
+
+	/* The pointer or the array is copied over the changed type below it. */
+	inner = fe_type_with_call_conv(ctx, type->base, cc);
+	if (inner == type->base)
+		return type;
+
+	copy = type_new(ctx, type->kind);
+	*copy = *type;
+	copy->unqualified = copy;
+	copy->base = inner;
+
+	/* A copy of a variable length array has the size of the node it was copied from, held in that node's register. */
+	if (copy->kind == FE_TY_ARRAY && copy->is_vla != 0 && copy->vla_origin == NULL)
+		copy->vla_origin = type;
+
+	/* Succeeded: the type over the function type that has the convention. */
+	return copy;
+}
+
+/*
  * Creates the incomplete tag information of a new struct, union or enum, with its type.
  */
 struct fe_record *
@@ -1811,6 +1891,11 @@ func_compatible(
 
 	left_info = left->func;
 	right_info = right->func;
+
+	/* Functions of different calling conventions are not the same type. */
+	if (FE_FUNC_IS_MS(left_info) != FE_FUNC_IS_MS(right_info))
+		return 0;
+
 	left_prototyped = 0;
 	right_prototyped = 0;
 	if (left_info != NULL && left_info->prototyped != 0)
@@ -2569,7 +2654,11 @@ print_type(
 				zc_buf_puts(out, ", ...");
 		}
 
-		zc_buf_puts(out, ") returning ");
+		zc_buf_puts(out, ")");
+		if (FE_FUNC_IS_MS(info))
+			zc_buf_puts(out, " __attribute__((ms_abi))");
+
+		zc_buf_puts(out, " returning ");
 		print_type(type->base, out, bool_name);
 		return;
 
@@ -3234,6 +3323,10 @@ composite_function(
 	info->variadic = left_info->variadic;
 	info->param_count = left_info->param_count;
 	info->params = params;
+	info->call_conv = left_info->call_conv;
+	if (info->call_conv == FE_CC_NONE)
+		info->call_conv = right_info->call_conv;
+
 	result = fe_type_function(ctx, ret, info);
 
 	/* Succeeded: the function type with the combined parts. */

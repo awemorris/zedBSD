@@ -241,7 +241,9 @@ static int parse_pointers(struct fe_ctx *ctx, struct fe_declarator *declarator);
 static int parse_suffixes(struct fe_ctx *ctx, struct fe_declarator *declarator);
 static int parse_parameters(struct fe_ctx *ctx, struct fe_derive *derive);
 static int nested_declarator_follows(struct fe_ctx *ctx, int allow_abstract);
-static const struct fe_type *declarator_type(struct fe_ctx *ctx, const struct fe_declarator *declarator, const struct fe_type *base);
+static const struct fe_type *declarator_type(struct fe_ctx *ctx, const struct fe_declarator *declarator, const struct fe_type *base, const struct fe_attrs *spec_attrs);
+static const struct fe_type *apply_call_conv(struct fe_ctx *ctx, const struct fe_declarator *declarator, const struct fe_attrs *spec_attrs, const struct fe_type *type);
+static int ms_type_refused(struct fe_ctx *ctx, const struct fe_type *function_type, const struct zc_loc *loc);
 static const struct fe_type *declarator_derive(struct fe_ctx *ctx, const struct fe_declarator *declarator, const struct fe_type *base);
 static const struct fe_type *apply_derive(struct fe_ctx *ctx, const struct fe_derive *derive, const struct fe_type *base);
 static const struct fe_type *adjust_parameter_type(struct fe_ctx *ctx, const struct fe_type *type);
@@ -307,7 +309,7 @@ static int declarator_is_flexible(const struct fe_declarator *declarator);
 static int record_names_collide(const struct fe_member *members, unsigned count, const char *name);
 static int anonymous_names_collide(struct fe_ctx *ctx, const struct fe_member *members, unsigned count, const struct fe_record *inner);
 static void apply_member_alignment(struct fe_ctx *ctx, struct fe_member *entry, const struct fe_type *type, unsigned requested_align, const struct zc_loc *loc);
-static int parse_member_declarator(struct fe_ctx *ctx, struct zc_vec *members, const struct fe_type *base, unsigned requested_align, const struct fe_attrs *member_attrs);
+static int parse_member_declarator(struct fe_ctx *ctx, struct zc_vec *members, const struct fe_type *base, unsigned requested_align, const struct fe_attrs *member_attrs, const struct fe_attrs *spec_attrs);
 static struct fe_record *tag_record(struct fe_ctx *ctx, const char *tag, enum fe_type_kind kind, const struct zc_loc *loc, int declare_here);
 static struct fe_symbol *declare_enumerator(struct fe_ctx *ctx, const char *name, const struct zc_loc *loc, uint64_t value, const struct fe_type *type, const struct fe_attrs *attrs);
 static struct fe_record *new_tag_record(struct fe_ctx *ctx, enum fe_type_kind kind, const char *tag, const struct zc_loc *loc);
@@ -686,7 +688,7 @@ parse_type_name(
 	}
 
 	/* Builds the type the abstract declarator gives to the specifiers. */
-	type = declarator_type(ctx, declarator, base);
+	type = declarator_type(ctx, declarator, base, &spec.attrs);
 
 	/* Succeeded: the type the name denotes, and the operand its specifiers' typeof left. */
 	*typeof_expr = spec.typeof_expr;
@@ -1879,7 +1881,7 @@ parse_member_declarations(
 
 		/* Reads the declarators of this declaration. */
 		for (;;) {
-			status = parse_member_declarator(ctx, &members, base, spec.alignas, &member_attrs);
+			status = parse_member_declarator(ctx, &members, base, spec.alignas, &member_attrs, &spec.attrs);
 			if (status != 0) {
 				failed = 1;
 				skip_declaration(ctx);
@@ -3148,20 +3150,31 @@ parse_declarator_nested(
 	const struct fe_token *token;
 	int status;
 	int is_paren;
+	int is_star;
 	int nested;
 
 	declarator = zc_arena_alloc(&ctx->arena, sizeof(*declarator), 8);
 	token = fe_peek(&ctx->lexer, 0);
 	declarator->loc = token->loc;
 
-	/* Reads the pointers and attributes that come before the name. */
-	status = parse_pointers(ctx, declarator);
-	if (status != 0)
-		return NULL;
+	/*
+	 * Reads the pointers and attributes that come before the name, in
+	 * whatever order they stand: "(EFIAPI *name)" has an attribute before
+	 * its star, and the star after it still belongs to this declarator.
+	 */
+	for (;;) {
+		status = parse_pointers(ctx, declarator);
+		if (status != 0)
+			return NULL;
 
-	status = parse_attributes_if_present(ctx, &declarator->attrs);
-	if (status != 0)
-		return NULL;
+		status = parse_attributes_if_present(ctx, &declarator->attrs);
+		if (status != 0)
+			return NULL;
+
+		is_star = token_is_punct(ctx, 0, FE_P_STAR);
+		if (is_star == 0)
+			break;
+	}
 
 	/* Reads the name, or a parenthesized declarator, or nothing for an abstract one. */
 	token = fe_peek(&ctx->lexer, 0);
@@ -3223,6 +3236,7 @@ parse_pointers(
 	const struct fe_token *token;
 	enum fe_keyword keyword;
 	unsigned qualifier;
+	struct fe_derive *joined;
 	unsigned count;
 	int is_star;
 	int is_paren;
@@ -3306,12 +3320,16 @@ parse_pointers(
 		*slot = entry;
 	}
 
-	/* Keeps the derivations in the arena, in the order written. */
+	/* Keeps the derivations in the arena, in the order written, after those an earlier call read. */
 	count = (unsigned)derives.count;
 	if (count != 0) {
-		declarator->pointers = zc_arena_alloc(&ctx->arena, (size_t)count * sizeof(*declarator->pointers), 8);
-		memcpy(declarator->pointers, derives.items, (size_t)count * sizeof(*declarator->pointers));
-		declarator->pointer_count = count;
+		joined = zc_arena_alloc(&ctx->arena, ((size_t)declarator->pointer_count + count) * sizeof(*joined), 8);
+		if (declarator->pointer_count != 0)
+			memcpy(joined, declarator->pointers, (size_t)declarator->pointer_count * sizeof(*joined));
+
+		memcpy(joined + declarator->pointer_count, derives.items, (size_t)count * sizeof(*joined));
+		declarator->pointers = joined;
+		declarator->pointer_count += count;
 	}
 
 	zc_vec_free(&derives);
@@ -3627,7 +3645,7 @@ parse_parameter_list(
 			break;
 		}
 
-		type = declarator_type(ctx, declarator, base);
+		type = declarator_type(ctx, declarator, base, &spec.attrs);
 		declared = type;
 		type = adjust_parameter_type(ctx, type);
 		type = apply_parameter_forms(ctx, declarator, type);
@@ -3885,7 +3903,8 @@ static const struct fe_type *
 declarator_type(
 	struct fe_ctx *ctx,
 	const struct fe_declarator *declarator,
-	const struct fe_type *base)
+	const struct fe_type *base,
+	const struct fe_attrs *spec_attrs)
 {
 	const struct fe_type *type;
 	const struct fe_derive *outermost;
@@ -3903,8 +3922,110 @@ declarator_type(
 	/* Applies the derivations of the declarator, the nested ones last. */
 	type = declarator_derive(ctx, declarator, base);
 
+	/* A calling convention written among the specifiers or the declarator goes on the function type. */
+	type = apply_call_conv(ctx, declarator, spec_attrs, type);
+
 	/* Succeeded: the declared type. */
 	return type;
+}
+
+/*
+ * Puts the calling convention of ms_abi or sysv_abi on the function type of a
+ * declared type.
+ *
+ * The convention may stand among the specifiers ("EFI_STATUS EFIAPI f(void)")
+ * or in the declarator ("(EFIAPI *f)(void)", "f(void) __attribute__((...))");
+ * it goes on the first function type that stripping the pointers and arrays
+ * from the declared type reaches, and a declared type that reaches none
+ * warns and keeps the type.  Two different conventions are an error.  A
+ * declaration of the Microsoft convention may not take or return a long
+ * double, whose size and passing the compilers of that convention do not
+ * agree on.
+ */
+static const struct fe_type *
+apply_call_conv(
+	struct fe_ctx *ctx,
+	const struct fe_declarator *declarator,
+	const struct fe_attrs *spec_attrs,
+	const struct fe_type *type)
+{
+	const struct fe_type *reached;
+	const struct fe_type *result;
+	unsigned call_conv;
+	int conflict;
+
+	/* The specifiers and the declarator are the two places a convention can be written. */
+	call_conv = declarator->attrs.call_conv;
+	conflict = declarator->attrs.call_conv_conflict;
+	if (spec_attrs != NULL) {
+		if (spec_attrs->call_conv_conflict != 0)
+			conflict = 1;
+
+		if (spec_attrs->call_conv != FE_CC_NONE) {
+			if (call_conv != FE_CC_NONE && call_conv != spec_attrs->call_conv)
+				conflict = 1;
+
+			if (call_conv == FE_CC_NONE)
+				call_conv = spec_attrs->call_conv;
+		}
+	}
+
+	if (conflict != 0) {
+		zc_error(ctx->diag, &declarator->loc, "'ms_abi' and 'sysv_abi' attributes are not compatible");
+		return type;
+	}
+
+	if (call_conv == FE_CC_NONE)
+		return type;
+
+	/* A convention belongs to a function type. */
+	reached = fe_type_reached_function(type);
+	if (reached == NULL) {
+		if (call_conv == FE_CC_MS)
+			zc_warning(ctx->diag, &declarator->loc, "'ms_abi' attribute only applies to function types; ignored");
+		else
+			zc_warning(ctx->diag, &declarator->loc, "'sysv_abi' attribute only applies to function types; ignored");
+
+		return type;
+	}
+
+	if (call_conv == FE_CC_MS) {
+		if (ms_type_refused(ctx, reached, &declarator->loc) != 0)
+			return type;
+	}
+
+	result = fe_type_with_call_conv(ctx, type, call_conv);
+
+	/* Succeeded: the type with the convention. */
+	return result;
+}
+
+/* Tells whether a function type of the Microsoft convention would take or return a long double: 1 after an error, else 0. */
+static int
+ms_type_refused(
+	struct fe_ctx *ctx,
+	const struct fe_type *function_type,
+	const struct zc_loc *loc)
+{
+	const struct fe_func_info *info;
+	unsigned index;
+	int refused;
+
+	/* The return type and every parameter type are looked at. */
+	refused = 0;
+	if (function_type->base->kind == FE_TY_LDOUBLE || function_type->base->kind == FE_TY_COMPLEX_LDOUBLE)
+		refused = 1;
+
+	info = function_type->func;
+	for (index = 0; info != NULL && index < info->param_count && refused == 0; index++) {
+		if (info->params[index].type->kind == FE_TY_LDOUBLE || info->params[index].type->kind == FE_TY_COMPLEX_LDOUBLE)
+			refused = 1;
+	}
+
+	if (refused != 0)
+		zc_error(ctx->diag, loc, "'long double' cannot be passed to or returned from an ms_abi function");
+
+	return refused;
 }
 
 /* Applies the pointers, the suffixes and then the nested declarator to a type. */
@@ -4976,6 +5097,11 @@ redeclare(
 		return -1;
 	}
 
+	/* A declaration that names no calling convention has the one an earlier declaration named. */
+	if (prior->type->kind == FE_TY_FUNCTION && type->kind == FE_TY_FUNCTION &&
+	    FE_FUNC_IS_MS(prior->type->func) && (type->func == NULL || type->func->call_conv == FE_CC_NONE))
+		type = fe_type_with_call_conv(ctx, type, FE_CC_MS);
+
 	/* The types must be compatible (C90 6.1.2.6). */
 	compatible = fe_type_compatible(prior->type, type);
 	if (compatible == 0) {
@@ -5145,7 +5271,7 @@ parse_init_declarators(
 		}
 
 		declarator_count++;
-		type = declarator_type(ctx, declarator, base);
+		type = declarator_type(ctx, declarator, base, &spec->attrs);
 		is_typedef = 0;
 		if (spec->storage == FE_SC_TYPEDEF)
 			is_typedef = 1;
@@ -5416,9 +5542,20 @@ parse_function_definition(
 	}
 
 	/* Declares the function itself, as a definition. */
-	type = declarator_type(ctx, declarator, base);
+	type = declarator_type(ctx, declarator, base, &spec->attrs);
 	symbol = declare(ctx, spec, declarator, type, 1, 0);
 	if (symbol == NULL || symbol->kind != FE_SYM_FUNCTION) {
+		skip_declaration(ctx);
+		return -1;
+	}
+
+	/* A definition that does not name a convention has the one an earlier declaration named. */
+	if (FE_FUNC_IS_MS(symbol->type->func) && FE_FUNC_IS_MS(type->func) == 0)
+		type = fe_type_with_call_conv(ctx, type, FE_CC_MS);
+
+	/* A function that takes a variable list of arguments by the Microsoft convention is only called. */
+	if (FE_FUNC_IS_MS(type->func) && type->func->variadic != 0) {
+		zc_error(ctx->diag, &loc, "a variadic function with the ms_abi attribute cannot be defined");
 		skip_declaration(ctx);
 		return -1;
 	}
@@ -5530,7 +5667,7 @@ parse_old_style_declarations(
 			}
 
 			loc = declarator->loc;
-			type = declarator_type(ctx, declarator, base);
+			type = declarator_type(ctx, declarator, base, &spec.attrs);
 			declared = type;
 			type = adjust_parameter_type(ctx, type);
 
@@ -6303,7 +6440,8 @@ parse_member_declarator(
 	struct zc_vec *members,
 	const struct fe_type *base,
 	unsigned requested_align,
-	const struct fe_attrs *member_attrs)
+	const struct fe_attrs *member_attrs,
+	const struct fe_attrs *spec_attrs)
 {
 	struct fe_declarator *declarator;
 	struct fe_member entry;
@@ -6339,7 +6477,7 @@ parse_member_declarator(
 		if (declarator == NULL)
 			return -1;
 
-		type = declarator_type(ctx, declarator, base);
+		type = declarator_type(ctx, declarator, base, spec_attrs);
 		entry.name = declarator->name;
 		entry.forced_align = declarator->attrs.aligned;
 		loc = declarator->loc;
@@ -7071,6 +7209,18 @@ merge_attrs(
 	if (from->priority != 0)
 		into->priority = from->priority;
 
+	/* A calling convention is kept; two that differ are reported where the type is built. */
+	if (from->call_conv_conflict != 0)
+		into->call_conv_conflict = 1;
+
+	if (from->call_conv != FE_CC_NONE) {
+		if (into->call_conv != FE_CC_NONE && into->call_conv != from->call_conv)
+			into->call_conv_conflict = 1;
+
+		if (into->call_conv == FE_CC_NONE)
+			into->call_conv = from->call_conv;
+	}
+
 	/* The marks of the standard attributes add up. */
 	merge_marks(into, from);
 }
@@ -7156,6 +7306,8 @@ clear_function_attrs(
 	attrs->constructor = 0;
 	attrs->destructor = 0;
 	attrs->priority = 0;
+	attrs->call_conv = FE_CC_NONE;
+	attrs->call_conv_conflict = 0;
 }
 
 /*
@@ -8334,6 +8486,9 @@ types_identical(
 			return 0;
 
 		if (left_info->old_style != right_info->old_style)
+			return 0;
+
+		if (FE_FUNC_IS_MS(left_info) != FE_FUNC_IS_MS(right_info))
 			return 0;
 
 		if (left_info->param_count != right_info->param_count)

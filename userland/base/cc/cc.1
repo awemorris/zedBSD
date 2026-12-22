@@ -2167,6 +2167,8 @@ accepts are
 .BR used ,
 .BR unused ,
 .BR noreturn ,
+.BR ms_abi ,
+.BR sysv_abi ,
 .B constructor
 and
 .BR destructor ,
@@ -2211,6 +2213,25 @@ which are accepted and have no effect.
 and
 .B mode
 are errors (\(lqnot supported\(rq), and any other name gives a warning and is skipped.
+.PP
+.B ms_abi
+and
+.B sysv_abi
+name the calling convention of a function type on an x86_64 target: the Microsoft
+x64 convention and the System V one.
+The convention goes on the first function type that stripping the pointers and
+arrays from the declared type reaches, wherever the attribute stands (among the
+specifiers, in front of the star of
+.B (__attribute__((ms_abi)) *name)
+or after the declarator), so a typedef, a member and a parameter carry it too.
+A declaration that names no convention has the one an earlier declaration of the
+function named; two different conventions on one declaration, a pointer
+assigned from a function type of another convention, and
+.B long double
+passed to or returned from a function of the Microsoft convention are errors or
+warnings of the usual kind, and a function of the Microsoft convention that takes
+a variable argument list is only called, not defined.
+On the other targets the two attributes give a warning and are skipped.
 .PP
 A function with
 .B constructor
