@@ -15196,11 +15196,11 @@ cascade_animation_paints(
 	return turns;
 }
 
-/* The length properties, the flex numbers and the border and outline properties the motions' table has a transition channel for, by the names it knows them. */
+/* The properties of the motions' table (each has a transition channel), by the names it knows them. */
 static const struct {
 	int property;
 	const char *name;
-} cascade_motion_lengths[] = {
+} cascade_motion_properties[] = {
 	{ CSS_PROP_WIDTH, "width" },
 	{ CSS_PROP_HEIGHT, "height" },
 	{ CSS_PROP_MIN_WIDTH, "min-width" },
@@ -15233,14 +15233,18 @@ static const struct {
 	{ CSS_PROP_BORDER_RIGHT_COLOR, "border-right-color" },
 	{ CSS_PROP_BORDER_BOTTOM_COLOR, "border-bottom-color" },
 	{ CSS_PROP_BORDER_LEFT_COLOR, "border-left-color" },
-	{ CSS_PROP_OUTLINE_COLOR, "outline-color" }
+	{ CSS_PROP_OUTLINE_COLOR, "outline-color" },
+	{ CSS_PROP_ROW_GAP, "row-gap" },
+	{ CSS_PROP_COLUMN_GAP, "column-gap" },
+	{ CSS_PROP_Z_INDEX, "z-index" },
+	{ CSS_PROP_TEXT_DECORATION_COLOR, "text-decoration-color" }
 };
 
 /*
  * The bits of css_motions_animation_apply's masks for the channels an @keyframes rule gives (a logical property by its physical side)
- * that the clock does not mark: the lengths, the flex numbers and the widths, colors and offset of the border and the outline, which
- * the cascade mixes after the clock, and the opacity, transform, translate and scale an !important declaration holds, which the
- * animation leaves.  A transition neither follows them nor starts on them while it has an effect (each channel has a bit of its own).
+ * that the clock does not mark: the properties of cascade_motion_properties' table, which the cascade mixes after the clock, and
+ * the opacity, transform, translate and scale an !important declaration holds, which the animation leaves.  A transition neither
+ * follows them nor starts on them while it has an effect (each channel has a bit of its own).
  */
 static uint64_t
 cascade_animation_given_mask(
@@ -15266,13 +15270,13 @@ cascade_animation_given_mask(
 				mask |= property == CSS_PROP_OPACITY ? (uint64_t)CSS_MOTION_OPACITY_MASK : (uint64_t)1 << cascade_animation_channel_of(property);
 				continue;
 			}
-			for (at = 0; at < sizeof(cascade_motion_lengths) / sizeof(cascade_motion_lengths[0]); at++) {
-				if (cascade_motion_lengths[at].property == property)
+			for (at = 0; at < sizeof(cascade_motion_properties) / sizeof(cascade_motion_properties[0]); at++) {
+				if (cascade_motion_properties[at].property == property)
 					break;
 			}
-			if (at == sizeof(cascade_motion_lengths) / sizeof(cascade_motion_lengths[0]))
+			if (at == sizeof(cascade_motion_properties) / sizeof(cascade_motion_properties[0]))
 				continue;
-			channel = css_motion_channel(cascade_motion_lengths[at].name);
+			channel = css_motion_channel(cascade_motion_properties[at].name);
 			if (channel >= 0)
 				mask |= css_motion_channel_bit(channel);
 		}
