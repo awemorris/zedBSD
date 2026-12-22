@@ -862,7 +862,7 @@ layout_makes_context(
 		if (box_positioned_inline(box) && (style->transform_set || style->transform_own != 0))
 			return 1;
 		return style->opacity < 1.0f || style->filter_count != 0 || style->backdrop_filter_count != 0 || style->clip_url != NULL ||
-		    style->clip_shape != NULL || style->isolation != 0 || style->mix_blend_mode != 0 || style->will_change_contains != 0 ||
+		    style->clip_shape != NULL || style->isolation != 0 || style->mix_blend_mode != 0 || (style->will_change_contains & CSS_WILL_CHANGE_INLINE) != 0 ||
 		    style->position == CSS_POSITION_STICKY;
 	}
 

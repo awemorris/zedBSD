@@ -3597,7 +3597,7 @@ values_single(
 		return 0;
 	}
 
-	/* will-change takes auto or a comma-separated list of property names; only whether one makes a containing block is kept. */
+	/* will-change takes auto or a comma-separated list of property names; only what they would make of the box is kept (CSS_WILL_CHANGE_*). */
 	if (property == CSS_PROP_WILL_CHANGE) {
 		size_t at;
 
@@ -3610,13 +3610,19 @@ values_single(
 				return EINVAL;
 			if (css_ident_equal(&tokens[at], "transform") || css_ident_equal(&tokens[at], "perspective") ||
 			    css_ident_equal(&tokens[at], "translate") || css_ident_equal(&tokens[at], "rotate") ||
-			    css_ident_equal(&tokens[at], "scale") ||
-			    css_ident_equal(&tokens[at], "filter") || css_ident_equal(&tokens[at], "backdrop-filter"))
-				value->keyword |= 3;
+			    css_ident_equal(&tokens[at], "scale") || css_ident_equal(&tokens[at], "contain") ||
+			    css_ident_equal(&tokens[at], "offset-path"))
+				value->keyword |= CSS_WILL_CHANGE_FIXED | CSS_WILL_CHANGE_CONTEXT;
+			if (css_ident_equal(&tokens[at], "filter") || css_ident_equal(&tokens[at], "backdrop-filter"))
+				value->keyword |= CSS_WILL_CHANGE_FIXED | CSS_WILL_CHANGE_BACKDROP | CSS_WILL_CHANGE_INLINE | CSS_WILL_CHANGE_CONTEXT;
+			if (css_ident_equal(&tokens[at], "opacity"))
+				value->keyword |= CSS_WILL_CHANGE_BACKDROP | CSS_WILL_CHANGE_INLINE | CSS_WILL_CHANGE_CONTEXT;
 			if (css_ident_equal(&tokens[at], "clip-path") || css_ident_equal(&tokens[at], "mask") ||
-			    css_ident_equal(&tokens[at], "mask-image") || css_ident_equal(&tokens[at], "mix-blend-mode") ||
-			    css_ident_equal(&tokens[at], "opacity"))
-				value->keyword |= 2;
+			    css_ident_equal(&tokens[at], "mask-image") || css_ident_equal(&tokens[at], "mix-blend-mode"))
+				value->keyword |= CSS_WILL_CHANGE_BACKDROP | CSS_WILL_CHANGE_CONTEXT;
+			if (css_ident_equal(&tokens[at], "isolation") || css_ident_equal(&tokens[at], "position") ||
+			    css_ident_equal(&tokens[at], "view-transition-name"))
+				value->keyword |= CSS_WILL_CHANGE_CONTEXT;
 		}
 		return count == 0 ? EINVAL : 0;
 	}
