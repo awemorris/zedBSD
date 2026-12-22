@@ -113,7 +113,6 @@ static int prelude_text_rects(struct vm_realm *realm, vm_value this_value, const
 static int prelude_set_popover(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_custom_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_custom_attributes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int prelude_custom_concerns(const struct dom_element *element, const struct vm_string *name);
 static int prelude_custom_walk(struct dom_node *root, const struct vm_string *name, struct wb_vector *elements, struct wb_vector *roots);
 static int prelude_custom_tree(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_javascript_url_allowed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -5630,8 +5629,8 @@ prelude_custom_attributes(
  * has touched (one a definition of the name upgrades); without one, an element a definition has touched or an HTML
  * element of a valid custom element name.
  */
-static int
-prelude_custom_concerns(
+int
+bind_custom_concerns(
 	const struct dom_element *element,
 	const struct vm_string *name)
 {
@@ -5665,7 +5664,7 @@ prelude_custom_walk(
 	while (node != NULL) {
 		if (node->type == DOM_ELEMENT) {
 			element = (struct dom_element *)node;
-			if (prelude_custom_concerns(element, name)) {
+			if (bind_custom_concerns(element, name)) {
 				status = wb_vector_push(elements, &node);
 				if (status != 0)
 					return status;
@@ -5694,7 +5693,7 @@ prelude_custom_walk(
 }
 
 /*
- * customTree(root, name, roots): the elements a definition concerns (prelude_custom_concerns; name is a string or null)
+ * customTree(root, name, roots): the elements a definition concerns (bind_custom_concerns; name is a string or null)
  * among root and its shadow-including descendants, in shadow-including tree order, in a new array; without a call for
  * each element.  When roots is an array, the shadow roots met are pushed to it.
  */
