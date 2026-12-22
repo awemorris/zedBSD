@@ -324,7 +324,8 @@ int a64_encode(const struct a64_asm_inst *inst, struct a64_encoded *out, const c
 
 /*
  * Parses one operand (register, #immediate with modifier, memory, target,
- * shift, condition, system register, barrier): 0, or -1 after a diagnostic.
+ * shift, condition, barrier): 0, or -1 after a diagnostic.  A system register
+ * is read by the caller, in its place in mrs and msr.
  */
 int a64_parse_operand(struct as_ctx *ctx, struct as_lexer *lex, struct a64_asm_operand *operand);
 

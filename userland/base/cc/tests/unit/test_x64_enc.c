@@ -576,6 +576,10 @@ static const struct x64_vector system_vectors[] = {
 	{ "movq %r8, %cr3", "41 0F 22 D8", "REX.B; reg=3 rm=r8 (000): ModRM 11 011 000" },
 	{ "movq %rax, %cr8", "44 0F 22 C0", "MOV CR8,r64 = REX.R 0F 22 /0" },
 	{ "movq %r10, %cr8", "45 0F 22 C2", "REX.R and REX.B; rm=r10 (010): ModRM 11 000 010" },
+	{ "mov %cr0, %rax", "0F 20 C0", "mov without a suffix is the same MOV r64,CR0" },
+	{ "mov %cr8, %r9", "45 0F 20 C1", "mov without a suffix: REX.R and REX.B" },
+	{ "mov %rax, %cr3", "0F 22 D8", "mov without a suffix is the same MOV CR3,r64" },
+	{ "mov %r10, %cr8", "45 0F 22 C2", "mov without a suffix: REX.R and REX.B" },
 	{ "incb %al", "FE C0", "INC r/m8 = FE /0: ModRM 11 000 000" },
 	{ "incb %cl", "FE C1", "rm=cl(1)" },
 	{ "incb %sil", "40 FE C6", "sil needs the empty REX 40; rm=6: ModRM 11 000 110" },
@@ -847,6 +851,7 @@ static const char *const rejected_texts[] = {
 	"movq %cr0, %eax", "movl %cr0, %eax", "movq %cr1, %rax", "movq %cr5, %rax", "movq %cr0, %cr3", "movq %cr0, (%rax)", "movq $1, %cr0",
 	"movq (%cr3), %rax", "movq %rax, %cr9", "movq %rax, %cr", "incq %eax", "incl %rax", "incb %ax", "incw %eax", "decq %al", "decl %ax",
 	"incq", "incq %rax, %rbx", "cli %rax", "hlt $1", "sfence %rax", "lock incl %eax", "lock decq %rax", "lock cli", "inc %rax", "dec (%rax)",
+	"mov %cr0, %eax", "mov %eax, %cr0", "mov %cr1, %rax", "mov $1, %cr0",
 
 	/* A directive of another mode. */
 	".code32", ".code16",
@@ -1675,8 +1680,12 @@ test_enc_system(void)
 			expected[length++] = (unsigned char)(0xC0 | ((cr_numbers[cr_index] & 7) << 3) | (number & 7));
 			sprintf(text, "movq %%cr%u, %%%s", cr_numbers[cr_index], names64[number]);
 			check_expected_text(text, expected, length);
+			sprintf(text, "mov %%cr%u, %%%s", cr_numbers[cr_index], names64[number]);
+			check_expected_text(text, expected, length);
 			expected[length - 2] = 0x22;
 			sprintf(text, "movq %%%s, %%cr%u", names64[number], cr_numbers[cr_index]);
+			check_expected_text(text, expected, length);
+			sprintf(text, "mov %%%s, %%cr%u", names64[number], cr_numbers[cr_index]);
 			check_expected_text(text, expected, length);
 		}
 	}
