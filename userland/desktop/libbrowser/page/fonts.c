@@ -331,6 +331,7 @@ fonts_open_arrived(
 		if (declare && font->entry < 0 && font->state != FONTS_FAILED) {
 			error = text_declare_face(&page->text, font->scope, font->family, font->weight_min, font->weight_max, font->italic, font->ranges, font->range_count, &font->entry);
 			if (error != 0) {
+				fonts_drop_job(font);
 				font->entry = -1;
 				font->state = FONTS_FAILED;
 			} else {
@@ -1249,8 +1250,8 @@ page_fonts_periods(
 			continue;
 		period = fonts_period(font, page->now);
 
-		/* Given up: its text falls to the next family at the next layout, and what comes later is not used. */
-		if (period == FONTS_FAILURE) {
+		/* Given up: its text falls to the next family at the next layout, and what comes later is not used (a file that came is not given up while it is unpacked). */
+		if (period == FONTS_FAILURE && font->state != FONTS_DECODING) {
 			font->given_up = 1;
 			page->fonts_generation++;
 			continue;
@@ -1356,12 +1357,23 @@ page_fonts_decoding(
 	size_t index;
 	int running;
 
+	/* Without a decoding face nothing is on the threads, and the lock is not taken. */
+	running = 0;
+	for (index = 0; index < page->fonts.count && !running; index++) {
+		font = *(struct page_font *const *)wb_vector_at(&page->fonts, index);
+		if (font->state == FONTS_DECODING)
+			running = 1;
+	}
+	if (!running)
+		return 0;
+
+	/* A decoding face has a job, so the lock was made. */
 	running = 0;
 	(void)wb_static_mutex_lock(&fonts_jobs_lock);
 
 	for (index = 0; index < page->fonts.count && !running; index++) {
 		font = *(struct page_font *const *)wb_vector_at(&page->fonts, index);
-		if (font->state == FONTS_DECODING && font->job->stage != FONTS_JOB_DONE)
+		if (font->state == FONTS_DECODING && font->job != NULL && font->job->stage != FONTS_JOB_DONE)
 			running = 1;
 	}
 
