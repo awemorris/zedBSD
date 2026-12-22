@@ -1197,15 +1197,110 @@ test_type_packed_aligned(void)
 	CHECK_I64(status, 0);
 	check_layout(record, 4, 1);
 
-	/* A bit-field in a packed struct or union is refused. */
-	set_bitfield(&members[0], "b", plain_int, 3);
-	record = build_record_with(&unit, FE_TY_STRUCT, "I", members, 1, 1, 0, &status);
-	CHECK_I64(status, -1);
-	CHECK_I64(fe_test_diag_contains(&unit, "packed struct is not supported"), 1);
-	record = build_record_with(&unit, FE_TY_UNION, "J", members, 1, 1, 0, &status);
-	CHECK_I64(status, -1);
-	CHECK_I64(fe_test_diag_contains(&unit, "packed union is not supported"), 1);
-	CHECK_U64(fe_test_error_count(&unit), 2);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	fe_test_close(&unit);
+}
+
+/* Checks the bit-fields of packed structs and unions on a little and a big endian target and on arm64. */
+static void
+test_type_packed_bitfield(void)
+{
+	struct fe_test_unit unit;
+	struct fe_member members[3];
+	struct fe_record *record;
+	const struct ir_agg *agg;
+	const struct fe_type *plain_uint;
+	const struct fe_type *plain_char;
+	int status;
+
+	open_unit(&unit, "x86_64");
+	plain_uint = basic(&unit, FE_TY_UINT);
+	plain_char = basic(&unit, FE_TY_CHAR);
+
+	/* {unsigned a:3, b:7, c:22}: 4 bytes, alignment 1; b touches bytes 0-1 (a unit of 2, bit 3), c bytes 1-3 (a unit of 4 at 0, bit 10). */
+	set_bitfield(&members[0], "a", plain_uint, 3);
+	set_bitfield(&members[1], "b", plain_uint, 7);
+	set_bitfield(&members[2], "c", plain_uint, 22);
+	record = build_record_with(&unit, FE_TY_STRUCT, "A", members, 3, 1, 0, &status);
+	CHECK_I64(status, 0);
+	check_layout(record, 4, 1);
+	check_bit(record, 0, 0, 0, 1);
+	check_bit(record, 1, 0, 3, 2);
+	check_bit(record, 2, 0, 10, 4);
+
+	/* {char c; unsigned a:7, b:2}: 3 bytes; b crosses into byte 2 and has a unit of 2 at byte 1, which the psABI sees as two bytes. */
+	set_member(&members[0], "c", plain_char);
+	set_bitfield(&members[1], "a", plain_uint, 7);
+	set_bitfield(&members[2], "b", plain_uint, 2);
+	record = build_record_with(&unit, FE_TY_STRUCT, "B", members, 3, 1, 0, &status);
+	CHECK_I64(status, 0);
+	check_layout(record, 3, 1);
+	check_bit(record, 1, 1, 0, 1);
+	check_bit(record, 2, 1, 7, 2);
+	agg = fe_type_agg(&unit.ctx, record->type);
+	CHECK_U64(agg->leaf_count, 3);
+	check_leaf(agg, 0, 0, IR_I8);
+	check_leaf(agg, 1, 1, IR_I8);
+	check_leaf(agg, 2, 2, IR_I8);
+
+	/* {unsigned a:3; int :0; unsigned b:3}: the zero width still moves b to byte 4, but gives no alignment; 5 bytes. */
+	set_bitfield(&members[0], "a", plain_uint, 3);
+	set_bitfield(&members[1], NULL, basic(&unit, FE_TY_INT), 0);
+	set_bitfield(&members[2], "b", plain_uint, 3);
+	record = build_record_with(&unit, FE_TY_STRUCT, "C", members, 3, 1, 0, &status);
+	CHECK_I64(status, 0);
+	check_layout(record, 5, 1);
+	check_bit(record, 2, 4, 0, 1);
+
+	/* {unsigned a:4, b:32}: b touches 5 bytes of a 5-byte struct, which no unit covers. */
+	set_bitfield(&members[0], "a", plain_uint, 4);
+	set_bitfield(&members[1], "b", plain_uint, 32);
+	record = build_record_with(&unit, FE_TY_STRUCT, "D", members, 2, 1, 0, &status);
+	CHECK_I64(fe_test_diag_contains(&unit, "spans 5 bytes"), 1);
+	CHECK_U64(fe_test_error_count(&unit), 1);
+
+	/* A packed union {unsigned a:3; unsigned short b:9}: 2 bytes, alignment 1, units of 1 and 2. */
+	set_bitfield(&members[0], "a", plain_uint, 3);
+	set_bitfield(&members[1], "b", basic(&unit, FE_TY_USHORT), 9);
+	record = build_record_with(&unit, FE_TY_UNION, "E", members, 2, 1, 0, &status);
+	CHECK_I64(status, 0);
+	check_layout(record, 2, 1);
+	check_bit(record, 0, 0, 0, 1);
+	check_bit(record, 1, 0, 0, 2);
+	fe_test_close(&unit);
+
+	/* Big endian: the bits are given out from the most significant end, so b is 16 - 3 - 7 = 6 and c 32 - 10 - 22 = 0. */
+	open_unit(&unit, "ppc32");
+	plain_uint = basic(&unit, FE_TY_UINT);
+	set_bitfield(&members[0], "a", plain_uint, 3);
+	set_bitfield(&members[1], "b", plain_uint, 7);
+	set_bitfield(&members[2], "c", plain_uint, 22);
+	record = build_record_with(&unit, FE_TY_STRUCT, "F", members, 3, 1, 0, &status);
+	CHECK_I64(status, 0);
+	check_layout(record, 4, 1);
+	check_bit(record, 0, 0, 5, 1);
+	check_bit(record, 1, 0, 6, 2);
+	check_bit(record, 2, 0, 0, 4);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	fe_test_close(&unit);
+
+	/* arm64: a zero-width bit-field gives its type's alignment even in a packed struct or union, a named one does not. */
+	open_unit(&unit, "arm64");
+	plain_uint = basic(&unit, FE_TY_UINT);
+	set_bitfield(&members[0], "a", plain_uint, 3);
+	set_bitfield(&members[1], NULL, basic(&unit, FE_TY_INT), 0);
+	set_bitfield(&members[2], "b", plain_uint, 3);
+	record = build_record_with(&unit, FE_TY_STRUCT, "G", members, 3, 1, 0, &status);
+	CHECK_I64(status, 0);
+	check_layout(record, 8, 4);
+	check_bit(record, 2, 4, 0, 1);
+	record = build_record_with(&unit, FE_TY_STRUCT, "H", &members[2], 1, 1, 0, &status);
+	CHECK_I64(status, 0);
+	check_layout(record, 1, 1);
+	record = build_record_with(&unit, FE_TY_UNION, "I", &members[1], 2, 1, 0, &status);
+	CHECK_I64(status, 0);
+	check_layout(record, 4, 4);
+	CHECK_U64(fe_test_error_count(&unit), 0);
 	fe_test_close(&unit);
 }
 
@@ -2083,6 +2178,7 @@ main(void)
 	test_type_size_types();
 	test_type_bitfield_targets();
 	test_type_packed_aligned();
+	test_type_packed_bitfield();
 	test_type_compatible();
 	test_type_composite();
 	test_type_promotions();
