@@ -607,6 +607,10 @@ struct css_value_layers;
  * A declared value, as parsed: a keyword, a length, a number, a color or
  * font families.  A length whose unit is CSS_DUNIT_CALC is the
  * calculation calc points at (in the arena the value was parsed into).
+ * Every pointer is in the parse's arena or an atom.  A declaration holds
+ * one of these for each longhand, so it is kept small: the pointers
+ * only one kind of value uses share one slot, which is read only after
+ * the kind is checked.
  */
 struct css_value {
 	int kind;
@@ -614,32 +618,41 @@ struct css_value {
 	float number;
 	int unit;
 	uint32_t color;
-	struct vm_string *families[CSS_DECLARED_FAMILIES];
 	int family_count;
-	struct vm_string *url;
+	/* The families in order (family_count of them). */
+	struct vm_string *const *families;
 	const struct css_calc *calc;
-	const struct css_content *content;
-	const struct css_shadow_list *shadows;
-	const struct css_filter_list *filters;
-	const struct css_transform_list *transforms;
-	const struct css_declared_inset *inset;
-	const struct css_declared_shape *shape;
-	const struct css_track_list *tracks;
-	/* A grid line's name (an atom; NULL for none), and grid-template-areas' cells (none when NULL). */
+	/* A name (an atom): a grid line's (NULL for none), or the one a property's keyword form carries. */
 	struct vm_string *ident;
-	const struct css_grid_areas *areas;
-	/* A sum with anchor functions, and the names of anchor-name or anchor-scope (in the parse's arena). */
-	const struct css_anchor_expr *anchor;
-	const struct css_anchor_names *anchor_names;
-	/* A background image that is a gradient (in the parse's arena). */
-	const struct css_gradient *gradient;
-	/*
-	 * position-try-fallbacks' entries, or the entries of a list of a
-	 * multiple background (kind CSS_VALUE_LAYERS; the sheet's relative URLs
-	 * are resolved in place); in the parse's arena.
-	 */
+	/* The kind's own part, as the kind says. */
 	union {
+		/* CSS_VALUE_URL. */
+		struct vm_string *url;
+		/* CSS_VALUE_GRADIENT: a background image that is a gradient. */
+		const struct css_gradient *gradient;
+		/* CSS_VALUE_CONTENT. */
+		const struct css_content *content;
+		/* CSS_VALUE_SHADOWS. */
+		const struct css_shadow_list *shadows;
+		/* CSS_VALUE_FILTERS. */
+		const struct css_filter_list *filters;
+		/* CSS_VALUE_TRANSFORMS. */
+		const struct css_transform_list *transforms;
+		/* CSS_VALUE_INSET. */
+		const struct css_declared_inset *inset;
+		/* CSS_VALUE_SHAPE. */
+		const struct css_declared_shape *shape;
+		/* CSS_VALUE_TRACKS. */
+		const struct css_track_list *tracks;
+		/* CSS_VALUE_AREAS: grid-template-areas' cells (none when NULL). */
+		const struct css_grid_areas *areas;
+		/* CSS_VALUE_ANCHOR: a sum with anchor functions. */
+		const struct css_anchor_expr *anchor;
+		/* CSS_VALUE_ANCHOR_NAMES: the names of anchor-name or anchor-scope. */
+		const struct css_anchor_names *anchor_names;
+		/* CSS_VALUE_TRY: position-try-fallbacks' entries. */
 		const struct css_try_list *try_list;
+		/* CSS_VALUE_LAYERS: the entries of a multiple background (the sheet's relative URLs are resolved in place). */
 		struct css_value_layers *layers;
 	};
 };

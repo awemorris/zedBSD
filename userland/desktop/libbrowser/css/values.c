@@ -4174,6 +4174,8 @@ values_families(
 	size_t count,
 	struct css_value *value)
 {
+	struct vm_string *names[CSS_DECLARED_FAMILIES];
+	struct vm_string **kept;
 	struct wb_units name;
 	size_t index;
 	int error;
@@ -4181,6 +4183,7 @@ values_families(
 	/* Reads each family between the commas. */
 	value->kind = CSS_VALUE_FAMILIES;
 	value->family_count = 0;
+	value->families = NULL;
 	wb_units_init(&name);
 	index = 0;
 	while (index <= count) {
@@ -4189,8 +4192,8 @@ values_families(
 			while (name.length > 0 && name.data[name.length - 1U] == ' ')
 				name.length--;
 			if (name.length != 0 && value->family_count < CSS_DECLARED_FAMILIES) {
-				value->families[value->family_count] = css_atom_from_units(parse->heap, name.data, name.length);
-				if (value->families[value->family_count] == NULL) {
+				names[value->family_count] = css_atom_from_units(parse->heap, name.data, name.length);
+				if (names[value->family_count] == NULL) {
 					wb_units_release(&name);
 					return ENOMEM;
 				}
@@ -4233,6 +4236,13 @@ values_families(
 	/* A family list needs a family. */
 	if (value->family_count == 0)
 		return EINVAL;
+
+	/* The value keeps only the families there are, in the parse's arena. */
+	kept = wb_arena_alloc(parse->arena, (size_t)value->family_count * sizeof(*kept));
+	if (kept == NULL)
+		return ENOMEM;
+	memcpy(kept, names, (size_t)value->family_count * sizeof(*kept));
+	value->families = kept;
 
 	/* Succeeded: the families in order. */
 	return 0;
@@ -13395,6 +13405,7 @@ values_transform_origin(
 		return error;
 	if (parts == 0 || parts > 3U)
 		return EINVAL;
+	memset(&first, 0, sizeof(first));
 	error = values_transform_origin_component(parse, &part[0], &first_keyword, &first_axis, &first);
 	if (error != 0)
 		return error;
