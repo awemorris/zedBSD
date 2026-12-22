@@ -1915,17 +1915,456 @@ list_inline_floats(
 }
 
 /*
- * Adds a box's borders as four rectangles: the top and bottom across the
- * whole border box, the left and right between them.
+ * The edges of a border or an outline around a rectangle: each side's
+ * width, style and color.
  */
+struct list_edges {
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	layout_unit side[4];
+	int style[4];
+	uint32_t color[4];
+};
+
+/* A band of a side, from depth from to depth to below the outer edge, in one color. */
+struct list_band {
+	layout_unit from;
+	layout_unit to;
+	uint32_t color;
+};
+
+/*
+ * Scales a color's red, green and blue by a factor of their largest, as
+ * Chromium shades an inset, outset, groove or ridge border: darker (the
+ * largest less a third) or lighter (the largest plus a third, at most
+ * full).  The alpha is kept.
+ */
+static uint32_t
+list_shade(
+	uint32_t color,
+	int lighter)
+{
+	float channel[3];
+	float largest;
+	float factor;
+	uint32_t shaded;
+	int index;
+
+	/* The channels from 0 to 1, and the largest. */
+	largest = 0.0f;
+	for (index = 0; index < 3; index++) {
+		channel[index] = (float)((color >> (16 - 8 * index)) & 0xffU) / 255.0f;
+		if (channel[index] > largest)
+			largest = channel[index];
+	}
+
+	/* Black lightens to a fixed gray and stays black darkened. */
+	if (largest <= 0.0f)
+		return lighter ? (color & 0xff000000U) | 0x545454U : color;
+	if (lighter)
+		factor = (largest + 0.33f > 1.0f ? 1.0f : largest + 0.33f) / largest;
+	else
+		factor = (largest - 0.33f < 0.0f ? 0.0f : largest - 0.33f) / largest;
+
+	/* The channels scaled, cut to 255. */
+	shaded = color & 0xff000000U;
+	for (index = 0; index < 3; index++) {
+		channel[index] = channel[index] * factor * 255.99f;
+		if (channel[index] > 255.0f)
+			channel[index] = 255.0f;
+		shaded |= (uint32_t)channel[index] << (16 - 8 * index);
+	}
+	return shaded;
+}
+
+/*
+ * Finds the dark and light colors of an inset, outset, groove or ridge
+ * edge of a color: a color too dark to darken is lightened first, and
+ * one too light to lighten is its own light color.
+ */
+static void
+list_shades(
+	uint32_t color,
+	uint32_t *dark,
+	uint32_t *light)
+{
+	int32_t red;
+	int32_t green;
+	int32_t blue;
+	uint32_t base;
+
+	/* Near black (#202020 or darker): the shades start one step lighter. */
+	red = (int32_t)((color >> 16) & 0xffU);
+	green = (int32_t)((color >> 8) & 0xffU);
+	blue = (int32_t)(color & 0xffU);
+	base = color;
+	if (red * red + green * green + blue * blue <= 3 * 0x20 * 0x20) {
+		base = list_shade(color, 1);
+		*dark = base;
+	} else {
+		*dark = list_shade(color, 0);
+	}
+
+	/* Near white (closer than #ebebeb): it is its own light color. */
+	red = 255 - (int32_t)((base >> 16) & 0xffU);
+	green = 255 - (int32_t)((base >> 8) & 0xffU);
+	blue = 255 - (int32_t)(base & 0xffU);
+	*light = base;
+	if (red * red + green * green + blue * blue >= 3 * 0x14 * 0x14)
+		*light = list_shade(base, 1);
+}
+
+/*
+ * Divides a side of an edge into bands of color from its outer edge in:
+ * one band for solid, inset and outset (and double under 3 pixels), two
+ * lines with a gap for double, two halves for groove and ridge.  Gives
+ * the number of bands (0 for a dotted or dashed side, drawn otherwise).
+ */
+static int
+list_bands(
+	const struct list_edges *edges,
+	int side,
+	struct list_band *bands)
+{
+	layout_unit width;
+	layout_unit part;
+	uint32_t dark;
+	uint32_t light;
+	uint32_t near;
+	uint32_t far;
+	int style;
+	int lit;
+
+	/* The style; a double too thin for two lines is solid. */
+	width = edges->side[side];
+	style = edges->style[side];
+	if (style == CSS_BORDER_DOUBLE && width < 3 * LAYOUT_UNIT)
+		style = CSS_BORDER_SOLID;
+	if (style == CSS_BORDER_DOTTED || style == CSS_BORDER_DASHED || style == CSS_BORDER_NONE)
+		return 0;
+
+	/* Double: two lines of a third (whole pixels) with the gap between. */
+	if (style == CSS_BORDER_DOUBLE) {
+		part = (width + 3 * LAYOUT_UNIT / 2) / (3 * LAYOUT_UNIT) * LAYOUT_UNIT;
+		bands[0].from = 0;
+		bands[0].to = part;
+		bands[1].from = width - part;
+		bands[1].to = width;
+		bands[0].color = edges->color[side];
+		bands[1].color = edges->color[side];
+		return 2;
+	}
+
+	/* Solid. */
+	if (style != CSS_BORDER_INSET && style != CSS_BORDER_OUTSET && style != CSS_BORDER_GROOVE && style != CSS_BORDER_RIDGE) {
+		bands[0].from = 0;
+		bands[0].to = width;
+		bands[0].color = edges->color[side];
+		return 1;
+	}
+
+	/* The shades: an inset (or a groove's outer half) is dark at the top and left, light at the bottom and right. */
+	list_shades(edges->color[side], &dark, &light);
+	lit = side == CSS_BOTTOM || side == CSS_RIGHT;
+	if (style == CSS_BORDER_OUTSET || style == CSS_BORDER_RIDGE)
+		lit = !lit;
+	near = lit ? light : dark;
+	far = lit ? dark : light;
+	if (style == CSS_BORDER_INSET || style == CSS_BORDER_OUTSET) {
+		bands[0].from = 0;
+		bands[0].to = width;
+		bands[0].color = near;
+		return 1;
+	}
+
+	/* Groove and ridge: the outer half (the larger, in whole pixels) in one shade, the inner in the other. */
+	part = width / 2 / LAYOUT_UNIT * LAYOUT_UNIT;
+	bands[0].from = 0;
+	bands[0].to = width - part;
+	bands[0].color = near;
+	bands[1].from = width - part;
+	bands[1].to = width;
+	bands[1].color = far;
+	return part > 0 ? 2 : 1;
+}
+
+/*
+ * Chooses how many dashes (or dots) a side of a length takes, as Chromium
+ * does: one at each end and gaps between as near the wanted gap as a whole
+ * number of dashes allows.  One means the side is drawn solid.
+ */
+static int64_t
+list_dash_count(
+	int64_t length,
+	int64_t dash,
+	int64_t gap)
+{
+	int64_t fewer;
+	int64_t more;
+	double fewer_gap;
+	double more_gap;
+
+	/* The two counts around the length over a dash and a gap. */
+	fewer = (length + gap) / (dash + gap);
+	more = fewer + 1;
+	if (more < 2)
+		return 1;
+	more_gap = (double)(length - more * dash) / (double)(more - 1);
+	if (fewer < 2)
+		return more_gap > 0.0 ? more : 1;
+
+	/* The one whose gaps are nearer the wanted gap (fewer when more would leave none). */
+	fewer_gap = (double)(length - fewer * dash) / (double)(fewer - 1);
+	if (more_gap <= 0.0 || fabs(fewer_gap - (double)gap) < fabs(more_gap - (double)gap))
+		return fewer;
+	return more;
+}
+
+/*
+ * Draws a dotted or dashed side along its whole length, the dashes at the
+ * corners included; a left or right side leaves the corners to the top and
+ * bottom (from begin to end along it).  Dots of a side wider than 3 pixels
+ * are round, and a round dot not wholly between begin and end is left out.
+ */
+static void
+list_dashes(
+	struct list_walk *walk,
+	const struct list_edges *edges,
+	int side,
+	layout_unit begin,
+	layout_unit end)
+{
+	struct list_shape dot;
+	layout_unit width;
+	int64_t length;
+	int64_t dash;
+	int64_t gap;
+	int64_t count;
+	int64_t index;
+	int64_t start;
+	int64_t stop;
+	int round;
+	int corner;
+
+	/* The length along the side, and the dash and the gap it wants. */
+	width = edges->side[side];
+	length = side == CSS_TOP || side == CSS_BOTTOM ? edges->width : edges->height;
+	round = 0;
+	if (edges->style[side] == CSS_BORDER_DOTTED) {
+		dash = width;
+		gap = width;
+		round = width > 3 * LAYOUT_UNIT;
+	} else if (width >= 3 * LAYOUT_UNIT) {
+		dash = 2 * (int64_t)width;
+		gap = width;
+	} else {
+		dash = 3 * (int64_t)width;
+		gap = 2 * (int64_t)width;
+	}
+	count = list_dash_count(length, dash, gap);
+	if (count < 2) {
+		dash = length;
+		count = 1;
+		round = 0;
+	}
+
+	/* Each dash, spread evenly from one end to the other. */
+	for (index = 0; index < count && walk->error == 0; index++) {
+		start = index * dash;
+		if (count > 1)
+			start += (length - count * dash) * index / (count - 1);
+		stop = start + dash;
+		if (round && (start < begin || stop > end))
+			continue;
+		if (start < begin)
+			start = begin;
+		if (stop > end)
+			stop = end;
+		if (stop <= start)
+			continue;
+
+		/* Its rectangle on the side. */
+		dot.width = side == CSS_TOP || side == CSS_BOTTOM ? (layout_unit)(stop - start) : width;
+		dot.height = side == CSS_TOP || side == CSS_BOTTOM ? width : (layout_unit)(stop - start);
+		dot.x = edges->x + (side == CSS_TOP || side == CSS_BOTTOM ? (layout_unit)start : 0);
+		dot.y = edges->y + (side == CSS_TOP || side == CSS_BOTTOM ? 0 : (layout_unit)start);
+		if (side == CSS_RIGHT)
+			dot.x = edges->x + edges->width - width;
+		if (side == CSS_BOTTOM)
+			dot.y = edges->y + edges->height - width;
+		if (!round) {
+			list_rect(walk, dot.x, dot.y, dot.width, dot.height, edges->color[side]);
+			continue;
+		}
+		for (corner = 0; corner < 4; corner++) {
+			dot.radius[corner][0] = width / 2;
+			dot.radius[corner][1] = width / 2;
+		}
+		list_round_fill(walk, &dot, edges->color[side]);
+	}
+}
+
+/*
+ * Tells whether a corner is mitered: both sides there are drawn in bands
+ * and they differ (other than one band of one color each), so that each
+ * side's bands turn the corner on the diagonal from its outer to its inner
+ * point.
+ */
+static int
+list_mitered(
+	const struct list_edges *edges,
+	int across,
+	int down)
+{
+	struct list_band rows[2];
+	struct list_band columns[2];
+	int row_count;
+	int column_count;
+
+	/* Both sides in bands, not one band of the same color. */
+	if (edges->side[across] <= 0 || edges->side[down] <= 0)
+		return 0;
+	row_count = list_bands(edges, across, rows);
+	column_count = list_bands(edges, down, columns);
+	if (row_count == 0 || column_count == 0)
+		return 0;
+	return row_count != 1 || column_count != 1 || rows[0].color != columns[0].color;
+}
+
+/*
+ * Draws a mitered corner (across: the top or bottom, down: the left or
+ * right), a pixel row at a time: the part of a row nearer the outer edge
+ * than the diagonal is the left or right side's (its bands across the
+ * row), the rest the top or bottom's (its band at the row's depth).
+ */
+static void
+list_corner(
+	struct list_walk *walk,
+	const struct list_edges *edges,
+	int across,
+	int down)
+{
+	struct list_band rows[2];
+	struct list_band columns[2];
+	layout_unit tall;
+	layout_unit wide;
+	layout_unit row;
+	layout_unit next;
+	layout_unit split;
+	layout_unit from;
+	layout_unit to;
+	layout_unit x;
+	layout_unit y;
+	int row_count;
+	int column_count;
+	int band;
+
+	/* The corner's size and the bands of its two sides. */
+	tall = edges->side[across];
+	wide = edges->side[down];
+	row_count = list_bands(edges, across, rows);
+	column_count = list_bands(edges, down, columns);
+	for (row = 0; row < tall && walk->error == 0; row = next) {
+		next = row + LAYOUT_UNIT;
+		if (next > tall)
+			next = tall;
+		split = (layout_unit)((int64_t)wide * (row + next) / 2 / tall);
+		y = across == CSS_TOP ? edges->y + row : edges->y + edges->height - next;
+
+		/* Beside the outer edge: the left or right side's bands. */
+		for (band = 0; band < column_count; band++) {
+			from = columns[band].from;
+			to = columns[band].to < split ? columns[band].to : split;
+			if (to <= from)
+				continue;
+			x = down == CSS_LEFT ? edges->x + from : edges->x + edges->width - to;
+			list_rect(walk, x, y, to - from, next - row, columns[band].color);
+		}
+
+		/* Past the diagonal: the top or bottom's band at this depth. */
+		for (band = 0; band < row_count; band++) {
+			from = rows[band].from > row ? rows[band].from : row;
+			to = rows[band].to < next ? rows[band].to : next;
+			if (to <= from)
+				continue;
+			x = down == CSS_LEFT ? edges->x + split : edges->x + edges->width - wide;
+			list_rect(walk, x, across == CSS_TOP ? edges->y + from : edges->y + edges->height - to, wide - split, to - from,
+			    rows[band].color);
+		}
+	}
+}
+
+/*
+ * Draws the edges around a rectangle.  The top and bottom sides own the
+ * corners and the left and right run between them, but a mitered corner
+ * (list_mitered) is drawn on its own, both sides turning it.
+ */
+static void
+list_edges(
+	struct list_walk *walk,
+	const struct list_edges *edges)
+{
+	struct list_band bands[2];
+	layout_unit length;
+	layout_unit begin;
+	layout_unit end;
+	int count;
+	int band;
+	int side;
+
+	/* Each side, the top and bottom first. */
+	for (side = 0; side < 4 && walk->error == 0; side++) {
+		if (edges->side[side] <= 0 || edges->style[side] == CSS_BORDER_NONE)
+			continue;
+
+		/* Its run: a top or bottom across, short of a mitered corner; a left or right between the top and bottom. */
+		if (side == CSS_TOP || side == CSS_BOTTOM) {
+			length = edges->width;
+			begin = list_mitered(edges, side, CSS_LEFT) ? edges->side[CSS_LEFT] : 0;
+			end = length - (list_mitered(edges, side, CSS_RIGHT) ? edges->side[CSS_RIGHT] : 0);
+		} else {
+			length = edges->height;
+			begin = edges->style[CSS_TOP] != CSS_BORDER_NONE ? edges->side[CSS_TOP] : 0;
+			end = length - (edges->style[CSS_BOTTOM] != CSS_BORDER_NONE ? edges->side[CSS_BOTTOM] : 0);
+		}
+
+		/* A dotted or dashed side. */
+		count = list_bands(edges, side, bands);
+		if (count == 0) {
+			list_dashes(walk, edges, side, begin, end);
+			continue;
+		}
+
+		/* Its bands. */
+		for (band = 0; band < count; band++) {
+			if (side == CSS_TOP || side == CSS_BOTTOM) {
+				list_rect(walk, edges->x + begin,
+				    side == CSS_TOP ? edges->y + bands[band].from : edges->y + edges->height - bands[band].to,
+				    end - begin, bands[band].to - bands[band].from, bands[band].color);
+			} else {
+				list_rect(walk, side == CSS_LEFT ? edges->x + bands[band].from : edges->x + edges->width - bands[band].to,
+				    edges->y + begin, bands[band].to - bands[band].from, end - begin, bands[band].color);
+			}
+		}
+	}
+
+	/* The mitered corners. */
+	for (side = 0; side < 4 && walk->error == 0; side++) {
+		if (list_mitered(edges, side < 2 ? CSS_TOP : CSS_BOTTOM, side == 0 || side == 3 ? CSS_LEFT : CSS_RIGHT))
+			list_corner(walk, edges, side < 2 ? CSS_TOP : CSS_BOTTOM, side == 0 || side == 3 ? CSS_LEFT : CSS_RIGHT);
+	}
+}
+
+/* Adds a box's borders around its border box, each side in its style. */
 static void
 list_borders(
 	struct list_walk *walk,
 	const struct layout_box *box)
 {
-	layout_unit width;
-	layout_unit height;
-	layout_unit inner;
+	struct list_edges edges;
+	int side;
 	int pointed;
 
 	/* Four borders around an empty point meet diagonally instead of covering one another as bands. */
@@ -1933,40 +2372,17 @@ list_borders(
 	if (pointed)
 		return;
 
-	/* The border box, and the height between the top and bottom borders. */
-	width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
-	height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-	inner = height - box->border[CSS_TOP] - box->border[CSS_BOTTOM];
-
-	/* The top border. */
-	if (box->border[CSS_TOP] > 0)
-		list_rect(walk, box->x, box->y, width, box->border[CSS_TOP], box->style->border_color[CSS_TOP]);
-
-	/* The bottom border. */
-	if (box->border[CSS_BOTTOM] > 0) {
-		list_rect(
-			walk,
-			box->x,
-			box->y + height - box->border[CSS_BOTTOM],
-			width,
-			box->border[CSS_BOTTOM],
-			box->style->border_color[CSS_BOTTOM]);
+	/* The border box and its sides. */
+	edges.x = box->x;
+	edges.y = box->y;
+	edges.width = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
+	edges.height = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+	for (side = 0; side < 4; side++) {
+		edges.side[side] = box->border[side];
+		edges.style[side] = box->style->border_style[side];
+		edges.color[side] = box->style->border_color[side];
 	}
-
-	/* The left border. */
-	if (box->border[CSS_LEFT] > 0 && inner > 0)
-		list_rect(walk, box->x, box->y + box->border[CSS_TOP], box->border[CSS_LEFT], inner, box->style->border_color[CSS_LEFT]);
-
-	/* The right border. */
-	if (box->border[CSS_RIGHT] > 0 && inner > 0) {
-		list_rect(
-			walk,
-			box->x + width - box->border[CSS_RIGHT],
-			box->y + box->border[CSS_TOP],
-			box->border[CSS_RIGHT],
-			inner,
-			box->style->border_color[CSS_RIGHT]);
-	}
+	list_edges(walk, &edges);
 }
 
 /*
@@ -6126,12 +6542,14 @@ list_outline(
 	struct list_walk *walk,
 	const struct layout_box *box)
 {
+	struct list_edges edges;
 	layout_unit width;
 	layout_unit height;
 	layout_unit thickness;
 	layout_unit x;
 	layout_unit y;
 	uint32_t color;
+	int side;
 
 	/* A box without an outline paints none. */
 	thickness = layout_from_px(box->style->outline_width);
@@ -6147,11 +6565,17 @@ list_outline(
 	    2 * layout_from_px(box->style->outline_offset);
 	color = box->style->outline_color;
 
-	/* The top and bottom across the corners, the left and right between them. */
-	list_rect(walk, x - thickness, y - thickness, width + 2 * thickness, thickness, color);
-	list_rect(walk, x - thickness, y + height, width + 2 * thickness, thickness, color);
-	list_rect(walk, x - thickness, y, thickness, height, color);
-	list_rect(walk, x + width, y, thickness, height, color);
+	/* The four sides around it in the outline's style. */
+	edges.x = x - thickness;
+	edges.y = y - thickness;
+	edges.width = width + 2 * thickness;
+	edges.height = height + 2 * thickness;
+	for (side = 0; side < 4; side++) {
+		edges.side[side] = thickness;
+		edges.style[side] = box->style->outline_style;
+		edges.color[side] = color;
+	}
+	list_edges(walk, &edges);
 }
 
 /* Writes a color as #AARRGGBB. */
