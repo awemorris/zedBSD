@@ -916,6 +916,10 @@ page_add_prefetched(
 	if (kind == NET_FETCH_STYLE && !page->sheet_jobs_ended && entry->error == 0 && entry->status >= 200 && entry->status <= 299)
 		(void)page_sheet_job_start(&entry->mime, entry->bytes.data, entry->bytes.length, &entry->sheet_job);
 
+	/* A module the parser passed before it came has what it imports start coming (the end of the parse tries again). */
+	if (kind == NET_FETCH_SCRIPT && !preload && cors != PAGE_CORS_NONE)
+		(void)page_modules_prefetched(page, location);
+
 	/* Succeeded: the parser finds the script here. */
 	return 0;
 }
