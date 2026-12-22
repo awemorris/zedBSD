@@ -153,7 +153,7 @@ restyle_element(
 		struct dom_node *child;
 
 		/* Every column is visited: what is marked below is taken now (as below an element walked into). */
-		element->node.change &= ~(DOM_CHANGED_RESTYLE_BELOW | DOM_CHANGED_RESTYLE_SUBTREE);
+		dom_changes_take_restyle_below(&element->node);
 		for (child = element->node.first_child; child != NULL; child = child->next) {
 			if (child->type != DOM_ELEMENT || !dom_element_is(child, DOM_NS_HTML, DOM_TAG_COL))
 				continue;
@@ -182,7 +182,7 @@ restyle_element(
 		layout_ahead_run(walk->ahead, element, style, depth + 1);
 
 	/* What is marked below is taken now: a mark the walk sets again below (a style it computes retires its children) is for the next walk. */
-	element->node.change &= ~(DOM_CHANGED_RESTYLE_BELOW | DOM_CHANGED_RESTYLE_SUBTREE);
+	dom_changes_take_restyle_below(&element->node);
 
 	/* The children inherit from this style (a display: contents element's children do too). */
 	return restyle_children(walk, &element->node, style, depth + 1, computed, below || element->shadow_root != NULL);
