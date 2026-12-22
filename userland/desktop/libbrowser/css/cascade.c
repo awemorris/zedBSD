@@ -8073,7 +8073,15 @@ cascade_has_invalidate(
 		/* Tells what the kind of change reaches. */
 		switch (kind) {
 		case DOM_CHANGE_CHILDREN:
-			if ((entry->flags & (CSS_HAS_SIBLING | CSS_HAS_STRUCT)) != 0U || !child_known) {
+			if (!child_known) {
+				hit[index] = 1;
+			} else if (child_type == DOM_COMMENT) {
+				/* No selector sees a comment: neither + nor ~, nor the place among siblings, nor :empty. */
+				hit[index] = 0;
+			} else if (child_type == DOM_TEXT) {
+				/* + and ~ and the place among siblings count elements only; text is seen by :empty alone. */
+				hit[index] = (entry->flags & (CSS_HAS_TEXT | CSS_HAS_STRUCT)) != 0U;
+			} else if ((entry->flags & (CSS_HAS_SIBLING | CSS_HAS_STRUCT)) != 0U) {
 				hit[index] = 1;
 			} else if (child_type == DOM_ELEMENT) {
 				/* A subtree that came in or went out: the names in it. */
@@ -8081,7 +8089,7 @@ cascade_has_invalidate(
 					hit[index] = 1;
 				else
 					subtree = 1;
-			} else if (child_type != DOM_TEXT && child_type != DOM_COMMENT) {
+			} else {
 				hit[index] = 1;
 			}
 			break;
