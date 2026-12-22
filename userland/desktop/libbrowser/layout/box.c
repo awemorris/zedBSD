@@ -1645,6 +1645,10 @@ box_build_element(
 	int kind;
 	int error;
 
+	/* What an svg's walk handed this element (whatever way the build goes on): taken at once, so that no other element gets it. */
+	foreign = tree->foreign_next;
+	tree->foreign_next = NULL;
+
 	/* Boxes past the depth limit are dropped. */
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
@@ -1731,8 +1735,6 @@ box_build_element(
 	}
 
 	/* A foreignObject an svg's walk found is an absolute block, placed and scaled by what the svg's layout gives it. */
-	foreign = tree->foreign_next;
-	tree->foreign_next = NULL;
 	if (foreign != NULL && element->ns == DOM_NS_SVG && element->tag == DOM_TAG_FOREIGNOBJECT)
 		layout_svg_foreign_style(style, foreign);
 	else
@@ -1810,8 +1812,15 @@ box_build_element(
 	/* A loaded object or iframe keeps fallback children only in the DOM; an svg's picture has boxes only for the HTML in its foreignObject elements. */
 	if (replaced || is_iframe || is_loaded_object) {
 		error = 0;
-		if (replaced && box->image != NULL && element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG)
+		if (replaced && box->image != NULL && element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG) {
 			error = layout_svg_foreign_build(tree, css, element, style, box, depth);
+
+			/* An svg cuts what is in it at its edges (the user agent's rule for an svg that is not the root), the boxes of its foreignObject elements too. */
+			if (error == 0 && box->svg_foreign) {
+				layout_style_w(tree, box)->overflow_x = CSS_OVERFLOW_HIDDEN;
+				layout_style_w(tree, box)->overflow_y = CSS_OVERFLOW_HIDDEN;
+			}
+		}
 		goto done;
 	}
 
@@ -3434,6 +3443,10 @@ layout_box_paint_patchable(
 	const struct css_style *from)
 {
 	struct css_style style;
+
+	/* The box of a foreignObject is placed and transformed by its svg's layout, not by its element's style. */
+	if (box->svg_fo != NULL)
+		return 0;
 
 	/* The element's one box, standing as the layout left it. */
 	if (box->pseudo != 0 || box->continuation || box->fragmented || box->vt_tree || box->physical_style != NULL || box->try_base != NULL)
@@ -5342,8 +5355,8 @@ box_scale_one(
 	layout_unit minimum;
 	int index;
 
-	/* A box with nothing inside, which the transform scales. */
-	if (box->first_child != NULL || box->lines != NULL)
+	/* A box with nothing inside, which the transform scales (an svg with the boxes of its foreignObject elements is one too: they are placed for the scale). */
+	if ((box->first_child != NULL && !box->svg_foreign) || box->lines != NULL)
 		return;
 	if (box->kind != LAYOUT_BLOCK && !box->atomic && !box->replaced)
 		return;

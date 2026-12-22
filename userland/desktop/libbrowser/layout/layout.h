@@ -287,7 +287,8 @@ struct layout_transition_name;
 /*
  * What places the box of a foreignObject in its svg: its x, y, width and height as written (value and svg_unit),
  * the font size its em is of (user units), the transform of the groups between the svg and it (a, b, c, d, e, f),
- * and the one function of transform its box has.
+ * and the function of transform the box is made with (a pattern: box_new gives the box a copy of it, which the
+ * layout of the svg writes).
  */
 struct layout_svg_fo {
 	float value[4];

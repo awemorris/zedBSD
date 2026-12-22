@@ -15,9 +15,13 @@
  * foreignObject is placed by is written when the svg is laid out (its size is known then): layout_svg_foreign_fit.
  *
  * Boxes of the HTML are drawn above the picture's shapes, whatever the order of the elements in the svg is, and the
- * svg's own opacity and filter do not reach them.  A foreignObject inside a nested <svg> is not shown.  Only the
- * children of a <g>, an <a> and, of a <switch>, the first one whose conditional processing attributes hold are
- * looked at (the elements a picture does not draw, as <defs> and <symbol>, are not).
+ * svg's own opacity and filter do not reach them.  They are painted in the layer of the positioned boxes, so they
+ * also come above the text of the page that follows the svg and overlaps it.  The svg cuts them at its content box
+ * (the box's overflow is hidden once it has them).  A foreignObject's own overflow and transform properties are not
+ * looked at: the box is cut to its rectangle and placed by the svg.  A foreignObject inside a nested <svg> is not
+ * shown, nor is one whose display is contents.  Only the children of a <g>, an <a> and, of a <switch>, the first one
+ * whose conditional processing attributes hold are looked at (the elements a picture does not draw, as <defs> and
+ * <symbol>, are not).  A transform that scales the svg itself scales them with it, about its transform-origin.
  */
 
 #include "layout/layout.h"
@@ -51,6 +55,8 @@ static int foreign_same_name(const struct vm_string *string, const char *name);
 static int foreign_holds(const struct dom_element *element);
 static void foreign_length(const struct dom_element *element, const char *name, float *value, unsigned char *unit);
 static int foreign_near(float value, float wanted);
+static int foreign_exists(const struct dom_node *node, int depth);
+static float foreign_origin(const struct css_length *length, float whole);
 
 /*
  * Makes the boxes of the foreignObject elements of an svg whose picture the box shows (an absolute block each,
@@ -69,8 +75,8 @@ layout_svg_foreign_build(
 	struct vec_matrix group;
 	int error;
 
-	/* Nothing is walked when the svg has no children at all. */
-	if (element->node.first_child == NULL)
+	/* Nothing is walked when the document has no foreignObject, nor when the svg has none under it. */
+	if (!element->node.document->svg_foreign_seen || !foreign_exists(&element->node, 0))
 		return 0;
 
 	/* The walk starts at the svg with no transform between it and its children. */
@@ -152,7 +158,7 @@ foreign_visit(
 	if (!foreign_holds(element))
 		return 0;
 
-	/* Its style: display none leaves out it and what it holds. */
+	/* Its style: display none leaves out it and what it holds (a foreignObject whose display is contents is left out too, as CSS Display says). */
 	own = malloc(sizeof(*own));
 	if (own == NULL)
 		return ENOMEM;
@@ -161,7 +167,7 @@ foreign_visit(
 		free(own);
 		return error;
 	}
-	if (own->display == CSS_DISPLAY_NONE) {
+	if (own->display == CSS_DISPLAY_NONE || (is_foreign && own->display == CSS_DISPLAY_CONTENTS)) {
 		free(own);
 		return 0;
 	}
@@ -309,6 +315,7 @@ layout_svg_foreign_fit(
 	const struct dom_element *element;
 	struct css_style *own;
 	struct css_transform_op *ops;
+	struct css_matrix plain;
 	struct svg_context context;
 	struct svg_length length;
 	struct svg_aspect aspect;
@@ -324,6 +331,14 @@ layout_svg_foreign_fit(
 	float content_height;
 	float geometry[4];
 	float number[4];
+	float scale_x;
+	float scale_y;
+	float border_left;
+	float border_top;
+	float frame_width;
+	float frame_height;
+	float origin_x;
+	float origin_y;
 	float left;
 	float top;
 	int have_view;
@@ -407,6 +422,25 @@ layout_svg_foreign_fit(
 	left = layout_to_px(svg->padding[CSS_LEFT]) + point.x;
 	top = layout_to_px(svg->padding[CSS_TOP]) + point.y;
 
+	/* A transform that scales the svg scales what is in it too, about its transform-origin (the layout scales the svg's box as it does a box with nothing inside). */
+	scale_x = 1.0f;
+	scale_y = 1.0f;
+	css_transform_own_matrix(svg->style, 0.0f, 0.0f, &plain);
+	if (css_matrix_is_scale(&plain) && plain.a >= 0.0f && plain.d >= 0.0f) {
+		scale_x = plain.a;
+		scale_y = plain.d;
+	}
+	if (scale_x != 1.0f || scale_y != 1.0f) {
+		border_left = layout_to_px(svg->border[CSS_LEFT]);
+		border_top = layout_to_px(svg->border[CSS_TOP]);
+		frame_width = border_left + layout_to_px(svg->padding[CSS_LEFT] + svg->width + svg->padding[CSS_RIGHT] + svg->border[CSS_RIGHT]);
+		frame_height = border_top + layout_to_px(svg->padding[CSS_TOP] + svg->height + svg->padding[CSS_BOTTOM] + svg->border[CSS_BOTTOM]);
+		origin_x = foreign_origin(&svg->style->transform_origin[0], frame_width);
+		origin_y = foreign_origin(&svg->style->transform_origin[1], frame_height);
+		left = origin_x + (border_left + left - origin_x) * scale_x - border_left;
+		top = origin_y + (border_top + top - origin_y) * scale_y - border_top;
+	}
+
 	/* Written into the box's own style: the sizes and the place, and the transform (none when it is the identity). */
 	own = layout_style_w(tree, box);
 	if (own == NULL)
@@ -415,10 +449,10 @@ layout_svg_foreign_fit(
 	own->height.value = geometry[3] * zoom;
 	own->offset[CSS_LEFT].value = left;
 	own->offset[CSS_TOP].value = top;
-	number[0] = whole.a / zoom;
-	number[1] = whole.b / zoom;
-	number[2] = whole.c / zoom;
-	number[3] = whole.d / zoom;
+	number[0] = whole.a / zoom * scale_x;
+	number[1] = whole.b / zoom * scale_y;
+	number[2] = whole.c / zoom * scale_x;
+	number[3] = whole.d / zoom * scale_y;
 	identity = foreign_near(number[0], 1.0f) && foreign_near(number[1], 0.0f) &&
 	    foreign_near(number[2], 0.0f) && foreign_near(number[3], 1.0f);
 	own->transform_set = identity ? 0 : 1;
@@ -427,6 +461,7 @@ layout_svg_foreign_fit(
 	/* The function is the box's own copy of the one the box was made with (box_new copies it), written in place. */
 	if (own->transform_ops != NULL) {
 		ops = (struct css_transform_op *)own->transform_ops;
+		ops[0].kind = CSS_TRANSFORM_MATRIX;
 		for (index = 0; index < 4; index++)
 			ops[0].number[index] = number[index];
 		ops[0].number[4] = 0.0f;
@@ -536,4 +571,42 @@ foreign_length(
 		*unit = (unsigned char)length.unit;
 	}
 	wb_buffer_release(&buffer);
+}
+
+/* Resolves a transform-origin coordinate of the svg's border box: pixels, or a share of its size. */
+static float
+foreign_origin(
+	const struct css_length *length,
+	float whole)
+{
+	if (length->unit == CSS_UNIT_PX)
+		return length->value;
+	if (length->unit == CSS_UNIT_PERCENT)
+		return whole * length->value / 100.0f + length->offset;
+	return 0.0f;
+}
+
+/* Tells whether an svg's subtree has a foreignObject of the SVG namespace (the groups, links and switches are the ones that are looked into; too deep a tree says no). */
+static int
+foreign_exists(
+	const struct dom_node *node,
+	int depth)
+{
+	const struct dom_node *child;
+	const struct dom_element *element;
+
+	if (depth > FOREIGN_DEPTH_MAX)
+		return 0;
+	for (child = node->first_child; child != NULL; child = child->next) {
+		if (child->type != DOM_ELEMENT)
+			continue;
+		element = (const struct dom_element *)child;
+		if (element->ns != DOM_NS_SVG)
+			continue;
+		if (element->tag == DOM_TAG_FOREIGNOBJECT)
+			return 1;
+		if (foreign_exists(child, depth + 1))
+			return 1;
+	}
+	return 0;
 }

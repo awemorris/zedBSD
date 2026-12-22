@@ -67,6 +67,7 @@ static int change_has_svg_id(const struct dom_node *node, unsigned depth);
 static int change_in_svg(const struct dom_node *node);
 static struct dom_node *change_svg_picture(struct dom_node *node);
 static int change_has_foreign(const struct dom_node *node, unsigned depth);
+static int change_may_have_foreign(const struct dom_node *node);
 static int change_svg_sized_by(const struct vm_string *name);
 static struct dom_node *change_svg_children_picture(struct dom_node *node);
 static int change_is_inert(const struct dom_node *parent, const struct dom_node *child);
@@ -347,7 +348,7 @@ change_note(
 
 		/* The children of an element drawn in an inline svg's picture have no box of their own: the svg's box draws its picture again. */
 		picture = change_svg_children_picture(node);
-		if (picture != NULL && child != NULL && change_has_foreign(child, 0U))
+		if (picture != NULL && child != NULL && change_may_have_foreign(child))
 			picture = NULL;
 		bits = picture != NULL ? 0U : DOM_CHANGED_LAYOUT;
 		if ((scope & DOM_RESTYLE_ALL) != 0U)
@@ -1116,15 +1117,29 @@ change_svg_picture(
 			if (((const struct dom_element *)node)->tag == DOM_TAG_FOREIGNOBJECT)
 				break;
 			outermost = node;
+
+			/* A switch with a foreignObject below it chooses among its children by their attributes: the choice is the svg's layout. */
+			if (change_may_have_foreign(node) && vm_string_equal_ascii(((const struct dom_element *)node)->local_name, "switch"))
+				return NULL;
 		}
 	}
 	if (outermost == NULL || ((const struct dom_element *)outermost)->tag != DOM_TAG_SVG)
 		return NULL;
 
 	/* An SVG element with a foreignObject below it places the boxes of that: a change of it is one of the svg's layout. */
-	if (start->type == DOM_ELEMENT && ((const struct dom_element *)start)->ns == DOM_NS_SVG && change_has_foreign(start, 0U))
+	if (start->type == DOM_ELEMENT && ((const struct dom_element *)start)->ns == DOM_NS_SVG && change_may_have_foreign(start))
 		return NULL;
 	return outermost;
+}
+
+/* Tells whether a subtree may have a foreignObject of the SVG namespace: not when the document never had one. */
+static int
+change_may_have_foreign(
+	const struct dom_node *node)
+{
+	if (node->document == NULL || !node->document->svg_foreign_seen)
+		return 0;
+	return change_has_foreign(node, 0U);
 }
 
 /* Tells whether a subtree has a foreignObject of the SVG namespace; too deep a tree says yes. */

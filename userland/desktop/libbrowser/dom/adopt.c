@@ -72,6 +72,10 @@ dom_adopt(
 	if (origin->shadow_attached)
 		document->shadow_attached = 1;
 
+	/* It may bring foreignObject elements. */
+	if (origin->svg_foreign_seen)
+		document->svg_foreign_seen = 1;
+
 	/* Transfers the prepared subtree without replacing its native identities. */
 	status = adopt_tree(document, node);
 	if (status != 0)
