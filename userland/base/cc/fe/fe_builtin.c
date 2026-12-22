@@ -151,7 +151,8 @@ static const struct visibility_entry visibility_table[] = {
 
 /*
  * One function-like builtin of the extension set: its name, its number and
- * how many arguments it takes.
+ * how many arguments it takes at least; builtin_optional_arguments says how
+ * many more it may take.
  */
 struct builtin_entry {
 	const char *name;
@@ -194,6 +195,17 @@ static const struct builtin_entry builtin_table[] = {
 	{ "__zcc_complex", FE_BUILTIN_COMPLEX, 2 },
 	{ "__zcc_unreachable", FE_BUILTIN_UNREACHABLE, 0 },
 	{ "__builtin_trap", FE_BUILTIN_TRAP, 0 },
+	{ "__builtin_unreachable", FE_BUILTIN_UNREACHABLE, 0 },
+	{ "__builtin_complex", FE_BUILTIN_COMPLEX, 2 },
+	{ "__builtin_expect_with_probability", FE_BUILTIN_EXPECT_PROBABILITY, 3 },
+	{ "__builtin_assume_aligned", FE_BUILTIN_ASSUME_ALIGNED, 2 },
+	{ "__builtin_assume", FE_BUILTIN_ASSUME, 1 },
+	{ "__builtin_prefetch", FE_BUILTIN_PREFETCH, 1 },
+	{ "__builtin_object_size", FE_BUILTIN_OBJECT_SIZE, 2 },
+	{ "__builtin_dynamic_object_size", FE_BUILTIN_DYNAMIC_OBJECT_SIZE, 2 },
+	{ "__builtin_cpu_init", FE_BUILTIN_CPU_INIT, 0 },
+	{ "__builtin_cpu_supports", FE_BUILTIN_CPU_SUPPORTS, 1 },
+	{ "__builtin_cpu_is", FE_BUILTIN_CPU_IS, 1 },
 	{ "__zcc_atomic_load", FE_BUILTIN_ATOMIC_LOAD, 2 },
 	{ "__zcc_atomic_store", FE_BUILTIN_ATOMIC_STORE, 3 },
 	{ "__zcc_atomic_exchange", FE_BUILTIN_ATOMIC_EXCHANGE, 3 },
@@ -301,6 +313,13 @@ static struct ir_operand overflow_select(struct fe_irgen *gen, struct ir_operand
 static void overflow_split(struct fe_irgen *gen, struct ir_operand value, int is_signed, struct ir_operand *negative, struct ir_operand *magnitude);
 static struct fe_expr *builtin_complex(struct fe_ctx *ctx, struct fe_expr *call);
 static struct fe_expr *builtin_unreachable(struct fe_ctx *ctx, struct fe_expr *call);
+static unsigned builtin_optional_arguments(enum fe_builtin builtin);
+static struct fe_expr *builtin_expect_probability(struct fe_ctx *ctx, struct fe_expr *call);
+static struct fe_expr *builtin_assume_aligned(struct fe_ctx *ctx, struct fe_expr *call);
+static struct fe_expr *builtin_assume(struct fe_ctx *ctx, struct fe_expr *call);
+static struct fe_expr *builtin_prefetch(struct fe_ctx *ctx, struct fe_expr *call);
+static struct fe_expr *builtin_object_size(struct fe_ctx *ctx, struct fe_expr *call);
+static struct fe_expr *builtin_cpu(struct fe_ctx *ctx, struct fe_expr *call);
 static int irgen_complex(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
 static int irgen_bswap(struct fe_irgen *gen, const struct fe_expr *call, unsigned bytes, struct fe_value *value);
 static int irgen_atomic(struct fe_irgen *gen, const struct fe_expr *call, struct fe_value *value);
@@ -533,6 +552,7 @@ fe_builtin_sema(
 	struct fe_expr *node;
 	size_t count;
 	size_t index;
+	unsigned optional;
 	int different;
 	int as_values;
 	int failed;
@@ -553,11 +573,13 @@ fe_builtin_sema(
 		return node;
 	}
 
-	/* The string of a NaN builtin must stay a literal, so only the other arguments become values. */
+	/* The string of a NaN builtin or of a cpu query must stay a literal, so only the other arguments become values. */
 	as_values = 1;
 	if (call->builtin == FE_BUILTIN_NANF ||
 	    call->builtin == FE_BUILTIN_NAN ||
-	    call->builtin == FE_BUILTIN_NANL)
+	    call->builtin == FE_BUILTIN_NANL ||
+	    call->builtin == FE_BUILTIN_CPU_SUPPORTS ||
+	    call->builtin == FE_BUILTIN_CPU_IS)
 		as_values = 0;
 
 	/* Types the arguments, so each mistake in them is reported once. */
@@ -568,8 +590,13 @@ fe_builtin_sema(
 	}
 
 	/* Refuses a call with the wrong number of arguments. */
-	if (call->arg_count != entry->argument_count) {
-		zc_error(ctx->diag, &call->loc, "'%s' takes %u argument(s), not %u", entry->name, entry->argument_count, call->arg_count);
+	optional = builtin_optional_arguments(call->builtin);
+	if (call->arg_count < entry->argument_count || call->arg_count > entry->argument_count + optional) {
+		if (optional == 0)
+			zc_error(ctx->diag, &call->loc, "'%s' takes %u argument(s), not %u", entry->name, entry->argument_count, call->arg_count);
+		else
+			zc_error(ctx->diag, &call->loc, "'%s' takes %u to %u argument(s), not %u", entry->name, entry->argument_count, entry->argument_count + optional, call->arg_count);
+
 		node = fe_sema_error(ctx, &call->loc);
 		return node;
 	}
@@ -637,6 +664,33 @@ fe_builtin_sema(
 		node = builtin_unreachable(ctx, call);
 		break;
 
+	case FE_BUILTIN_EXPECT_PROBABILITY:
+		node = builtin_expect_probability(ctx, call);
+		break;
+
+	case FE_BUILTIN_ASSUME_ALIGNED:
+		node = builtin_assume_aligned(ctx, call);
+		break;
+
+	case FE_BUILTIN_ASSUME:
+		node = builtin_assume(ctx, call);
+		break;
+
+	case FE_BUILTIN_PREFETCH:
+		node = builtin_prefetch(ctx, call);
+		break;
+
+	case FE_BUILTIN_OBJECT_SIZE:
+	case FE_BUILTIN_DYNAMIC_OBJECT_SIZE:
+		node = builtin_object_size(ctx, call);
+		break;
+
+	case FE_BUILTIN_CPU_INIT:
+	case FE_BUILTIN_CPU_SUPPORTS:
+	case FE_BUILTIN_CPU_IS:
+		node = builtin_cpu(ctx, call);
+		break;
+
 	case FE_BUILTIN_FRAME_ADDRESS:
 		node = builtin_frame_address(ctx, call);
 		break;
@@ -702,6 +756,7 @@ fe_builtin_irgen(
 	struct fe_value discarded;
 	struct ir_block *block;
 	ir_vreg result;
+	unsigned index;
 	int status;
 
 	/* Chooses by the builtin. */
@@ -744,6 +799,42 @@ fe_builtin_irgen(
 			return -1;
 
 		status = fe_irgen_rvalue(gen, call->args[1], &discarded);
+		break;
+
+	case FE_BUILTIN_ASSUME_ALIGNED:
+		/* The alignment is only a promise; the value is the pointer, and the other arguments are evaluated for their effects. */
+		status = fe_irgen_rvalue(gen, call->args[0], value);
+		if (status != 0)
+			return -1;
+
+		for (index = 1; index < call->arg_count; index++) {
+			status = fe_irgen_rvalue(gen, call->args[index], &discarded);
+			if (status != 0)
+				return -1;
+		}
+
+		status = 0;
+		break;
+
+	case FE_BUILTIN_PREFETCH:
+		/* The address is evaluated for its effects and the hint is dropped. */
+		status = fe_irgen_rvalue(gen, call->args[0], &discarded);
+		if (status != 0)
+			return -1;
+
+		memset(value, 0, sizeof(*value));
+		value->kind = FE_VALUE_NONE;
+		value->type = IR_VOID;
+		status = 0;
+		break;
+
+	case FE_BUILTIN_ASSUME:
+	case FE_BUILTIN_CPU_INIT:
+		/* No code: the operand of assume is not evaluated, and the cpu has nothing to be told. */
+		memset(value, 0, sizeof(*value));
+		value->kind = FE_VALUE_NONE;
+		value->type = IR_VOID;
+		status = 0;
 		break;
 
 	case FE_BUILTIN_COMPLEX:
@@ -1799,6 +1890,285 @@ builtin_unreachable(
 	call->is_lvalue = 0;
 
 	/* Succeeded: the typed call. */
+	return call;
+}
+
+/*
+ * How many arguments a builtin may take beyond the number its table entry gives.
+ */
+static unsigned
+builtin_optional_arguments(
+	enum fe_builtin builtin)
+{
+	/* Only the hints of prefetch and the misalignment of assume_aligned are optional. */
+	if (builtin == FE_BUILTIN_PREFETCH)
+		return 2;
+
+	if (builtin == FE_BUILTIN_ASSUME_ALIGNED)
+		return 1;
+
+	return 0;
+}
+
+/*
+ * Types __builtin_expect_with_probability(e, c, p): typed as __builtin_expect(e, c) once p is known to be a constant.
+ *
+ * The probability is a hint that is not used, so the third argument is dropped.
+ */
+static struct fe_expr *
+builtin_expect_probability(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	struct fe_expr *node;
+	int is_arithmetic;
+	int is_constant;
+
+	/* The probability is a number that is a constant. */
+	is_arithmetic = fe_type_is_arithmetic(call->args[2]->type);
+	is_constant = fe_const_probe(ctx, call->args[2]);
+	if (is_arithmetic == 0 || is_constant != 1) {
+		zc_error(ctx->diag, &call->args[2]->loc, "the third argument of '%s' is not a constant number", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The rest is the typing of expect. */
+	call->arg_count = 2;
+	call->builtin = FE_BUILTIN_EXPECT;
+	node = builtin_expect(ctx, call);
+
+	/* Succeeded: the typed call. */
+	return node;
+}
+
+/*
+ * Types __builtin_assume_aligned(p, a[, m]): the pointer p as a pointer to void; a and m are integers.
+ */
+static struct fe_expr *
+builtin_assume_aligned(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	struct fe_expr *converted;
+	struct fe_expr *node;
+	const struct fe_type *pointer;
+	unsigned index;
+
+	/* The first argument is a pointer. */
+	if (call->args[0]->type->kind != FE_TY_POINTER) {
+		zc_error(ctx->diag, &call->args[0]->loc, "the first argument of '%s' is not a pointer", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	pointer = fe_type_pointer(ctx, ctx->basic[FE_TY_VOID]);
+	call->args[0] = fe_sema_convert(ctx, call->args[0], pointer);
+
+	/* The alignment and the misalignment are integers. */
+	for (index = 1; index < call->arg_count; index++) {
+		converted = convert_integer_argument(ctx, call, index, ctx->size_type);
+		if (converted == NULL) {
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+
+		call->args[index] = converted;
+	}
+
+	/* The call has the pointer as its value. */
+	call->type = pointer;
+	call->is_lvalue = 0;
+
+	/* Succeeded: the typed call. */
+	return call;
+}
+
+/*
+ * Types __builtin_assume(e): a void expression whose operand is a scalar and is not evaluated.
+ */
+static struct fe_expr *
+builtin_assume(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	struct fe_expr *node;
+	int is_scalar;
+
+	/* The operand is a scalar. */
+	is_scalar = fe_type_is_scalar(call->args[0]->type);
+	if (is_scalar == 0) {
+		zc_error(ctx->diag, &call->args[0]->loc, "the argument of '%s' is not a scalar", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The call is a void expression and not an lvalue. */
+	call->type = ctx->basic[FE_TY_VOID];
+	call->is_lvalue = 0;
+
+	/* Succeeded: the typed call. */
+	return call;
+}
+
+/*
+ * Types __builtin_prefetch(p[, rw[, locality]]): a void expression; rw is 0 or 1 and locality 0 to 3, both constants.
+ */
+static struct fe_expr *
+builtin_prefetch(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	struct fe_expr *node;
+	uint64_t value;
+	unsigned index;
+	int is_integer;
+	int status;
+
+	/* The address is a pointer. */
+	if (call->args[0]->type->kind != FE_TY_POINTER) {
+		zc_error(ctx->diag, &call->args[0]->loc, "the first argument of '%s' is not a pointer", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The hints are integer constants in their ranges. */
+	for (index = 1; index < call->arg_count; index++) {
+		is_integer = fe_type_is_integer(call->args[index]->type);
+		if (is_integer == 0) {
+			zc_error(ctx->diag, &call->args[index]->loc, "the argument of '%s' is not an integer", call->name);
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+
+		status = fe_const_int(ctx, call->args[index], "the hint of __builtin_prefetch", &value);
+		if (status == 0) {
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+
+		if (value > (index == 1 ? 1U : 3U)) {
+			zc_error(ctx->diag, &call->args[index]->loc, "the hint of '%s' is out of range", call->name);
+			node = fe_sema_error(ctx, &call->loc);
+			return node;
+		}
+	}
+
+	/* The call is a void expression and not an lvalue. */
+	call->type = ctx->basic[FE_TY_VOID];
+	call->is_lvalue = 0;
+
+	/* Succeeded: the typed call. */
+	return call;
+}
+
+/*
+ * Types __builtin_object_size(p, t) and __builtin_dynamic_object_size(p, t) and folds them to a size_t constant.
+ *
+ * No analysis of the pointer is made, so the size is unknown: the largest
+ * size_t for t of 0 or 1, and 0 for t of 2 or 3, which is the answer the
+ * manual gives when it does not know.  p is never evaluated.
+ */
+static struct fe_expr *
+builtin_object_size(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	struct fe_expr *node;
+	uint64_t type;
+	uint64_t bytes;
+	int is_integer;
+	int is_null;
+	int status;
+
+	/* The first argument is a pointer; the null pointer constant 0 is one, as it is for a prototype. */
+	is_null = fe_is_null_pointer_constant(ctx, call->args[0]);
+	if (call->args[0]->type->kind != FE_TY_POINTER && is_null == 0) {
+		zc_error(ctx->diag, &call->args[0]->loc, "the first argument of '%s' is not a pointer", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The kind of the size is an integer constant from 0 to 3. */
+	is_integer = fe_type_is_integer(call->args[1]->type);
+	if (is_integer == 0) {
+		zc_error(ctx->diag, &call->args[1]->loc, "the argument of '%s' is not an integer", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	status = fe_const_int(ctx, call->args[1], "the second argument of __builtin_object_size", &type);
+	if (status == 0) {
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	if (type > 3) {
+		zc_error(ctx->diag, &call->args[1]->loc, "the second argument of '%s' is out of range", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The unknown size, masked to the width of size_t. */
+	bytes = fe_type_size(ctx, ctx->size_type, &call->loc);
+	call->int_value = 0;
+	if (type < 2)
+		call->int_value = bytes >= 8 ? UINT64_MAX : (((uint64_t)1 << (bytes * 8)) - 1);
+
+	/* The call becomes the constant; the arguments are dropped. */
+	call->kind = FE_E_INT;
+	call->type = ctx->size_type;
+	call->int_type = FE_ICT_ULLONG;
+	if (ctx->size_type->kind == FE_TY_ULONG)
+		call->int_type = FE_ICT_ULONG;
+	else if (ctx->size_type->kind == FE_TY_UINT)
+		call->int_type = FE_ICT_UINT;
+
+	call->is_lvalue = 0;
+	call->args = NULL;
+	call->arg_count = 0;
+
+	/* Succeeded: the size_t constant. */
+	return call;
+}
+
+/*
+ * Types __builtin_cpu_init(), __builtin_cpu_supports("f") and __builtin_cpu_is("c").
+ *
+ * The cpu is not asked: every query folds to the int 0, so the program takes
+ * its code for a cpu without the feature, which is correct on every cpu.
+ */
+static struct fe_expr *
+builtin_cpu(
+	struct fe_ctx *ctx,
+	struct fe_expr *call)
+{
+	struct fe_expr *node;
+
+	/* A call to init is a void expression and not an lvalue. */
+	if (call->builtin == FE_BUILTIN_CPU_INIT) {
+		call->type = ctx->basic[FE_TY_VOID];
+		call->is_lvalue = 0;
+		return call;
+	}
+
+	/* The name asked about is a string literal. */
+	if (call->args[0]->kind != FE_E_STRING) {
+		zc_error(ctx->diag, &call->args[0]->loc, "the argument of '%s' is not a string literal", call->name);
+		node = fe_sema_error(ctx, &call->loc);
+		return node;
+	}
+
+	/* The call becomes the constant 0; the argument is dropped. */
+	call->kind = FE_E_INT;
+	call->type = ctx->basic[FE_TY_INT];
+	call->int_type = FE_ICT_INT;
+	call->int_value = 0;
+	call->is_lvalue = 0;
+	call->args = NULL;
+	call->arg_count = 0;
+
+	/* Succeeded: the int constant. */
 	return call;
 }
 
