@@ -1267,6 +1267,7 @@ page_elements_at(
 	void *context,
 	double x,
 	double y,
+	int all,
 	struct wb_vector *elements,
 	struct dom_node **target)
 {
@@ -1284,7 +1285,7 @@ page_elements_at(
 		return ENOENT;
 	x += page->scroll_x;
 	y += page->scroll_y;
-	status = layout_hit_elements(&page->layout, (layout_unit)(x * LAYOUT_UNIT), (layout_unit)(y * LAYOUT_UNIT), elements, target);
+	status = layout_hit_elements(&page->layout, (layout_unit)(x * LAYOUT_UNIT), (layout_unit)(y * LAYOUT_UNIT), all, elements, target);
 	if (status == 0)
 		status = geometry_svg_elements(&page->layout, (layout_unit)(x * LAYOUT_UNIT), (layout_unit)(y * LAYOUT_UNIT), elements, target);
 	if (status == 0 && *target != NULL)
@@ -1302,6 +1303,7 @@ page_child_elements_at(
 	struct bind_window *window,
 	double x,
 	double y,
+	int all,
 	struct wb_vector *elements,
 	struct dom_node **target)
 {
@@ -1340,7 +1342,7 @@ page_child_elements_at(
 	if (status == 0 && bind_window_child_document(window) != document)
 		status = ENOENT;
 	if (status == 0)
-		status = layout_hit_elements(&tree, (layout_unit)((x + document->scroll_x) * zoom * LAYOUT_UNIT), (layout_unit)((y + document->scroll_y) * zoom * LAYOUT_UNIT), elements, target);
+		status = layout_hit_elements(&tree, (layout_unit)((x + document->scroll_x) * zoom * LAYOUT_UNIT), (layout_unit)((y + document->scroll_y) * zoom * LAYOUT_UNIT), all, elements, target);
 	if (status == 0)
 		status = geometry_svg_elements(&tree, (layout_unit)((x + document->scroll_x) * zoom * LAYOUT_UNIT), (layout_unit)((y + document->scroll_y) * zoom * LAYOUT_UNIT), elements, target);
 	if (status == 0 && *target != NULL)

@@ -15,8 +15,10 @@
  * own and a line in ir_asm_target_of.
  *
  * Values referenced: GCC 14 manual, Extended-Asm.html: Simple Constraints
- * (r, m, i, n and the digits), Machine Constraints (the x86 letters a, b,
- * c, d, S, D and x; the RISC-V letter f; the AArch64 letter w) and Generic
+ * (r, m, i, n, g and the digits), Machine Constraints (the x86 letters a, b,
+ * c, d, S, D, q and x and the constant letters I, J, K, L, M, N, O, e and Z;
+ * the RISC-V letter f and the constant letters I, J and K; the AArch64
+ * letter w and the constant letters I, J, K, L, M, N and Z) and Generic
  * Operand Modifiers (the modifier c), AArch64 Operand Modifiers (w, x, b, h,
  * s, d, q); the x86-64 System V psABI, the RISC-V psABI and AAPCS64
  * (General-purpose Registers, SIMD and Floating-Point Registers: the names of
@@ -27,7 +29,7 @@
 
 #include "ir/ir.h"
 
-/* The legacy registers, r8 to r15 and the vector registers of x86_64, with the spellings a clobber may use. */
+/* The legacy registers, r8 to r15 and the vector registers (xmm and ymm) of x86_64, with the spellings a clobber may use. */
 static const struct ir_asm_spelling x86_64_spellings[] = {
 	/* The legacy registers, in every size they are written in. */
 	{ "rax", "rax", IR_ASM_FREE },
@@ -110,6 +112,27 @@ static const struct ir_asm_spelling x86_64_spellings[] = {
 	{ "xmm13", "xmm13", IR_ASM_FREE },
 	{ "xmm14", "xmm14", IR_ASM_FREE },
 	{ "xmm15", "xmm15", IR_ASM_FREE },
+
+	/*
+	 * The 256-bit names of the same registers.  The code generator keeps no
+	 * value in the upper half, so a clobber of ymmN is a clobber of xmmN.
+	 */
+	{ "ymm0", "xmm0", IR_ASM_FREE },
+	{ "ymm1", "xmm1", IR_ASM_FREE },
+	{ "ymm2", "xmm2", IR_ASM_FREE },
+	{ "ymm3", "xmm3", IR_ASM_FREE },
+	{ "ymm4", "xmm4", IR_ASM_FREE },
+	{ "ymm5", "xmm5", IR_ASM_FREE },
+	{ "ymm6", "xmm6", IR_ASM_FREE },
+	{ "ymm7", "xmm7", IR_ASM_FREE },
+	{ "ymm8", "xmm8", IR_ASM_FREE },
+	{ "ymm9", "xmm9", IR_ASM_FREE },
+	{ "ymm10", "xmm10", IR_ASM_FREE },
+	{ "ymm11", "xmm11", IR_ASM_FREE },
+	{ "ymm12", "xmm12", IR_ASM_FREE },
+	{ "ymm13", "xmm13", IR_ASM_FREE },
+	{ "ymm14", "xmm14", IR_ASM_FREE },
+	{ "ymm15", "xmm15", IR_ASM_FREE },
 
 	/* The stack pointer, the frame pointer and the instruction pointer: a clobber cannot name them. */
 	{ "rsp", "rsp", IR_ASM_RESERVED_STACK },
@@ -559,7 +582,9 @@ static const struct ir_asm_target x86_64_target = {
 	x86_64_spellings,
 	"kqwb",
 	"",
-	"c"
+	"c",
+	"q",
+	"IJKLMNOeZ"
 };
 
 static const struct ir_asm_target riscv64_target = {
@@ -571,7 +596,9 @@ static const struct ir_asm_target riscv64_target = {
 	riscv64_spellings,
 	"",
 	"",
-	"c"
+	"c",
+	"",
+	"IJK"
 };
 
 static const struct ir_asm_target arm64_target = {
@@ -583,7 +610,9 @@ static const struct ir_asm_target arm64_target = {
 	arm64_spellings,
 	"wx",
 	"bhsdq",
-	"c"
+	"c",
+	"",
+	"IJKLMNZ"
 };
 
 /*

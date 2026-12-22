@@ -1033,6 +1033,8 @@ struct dom_node *page_input_element_at(struct page *page, int x, int y, int deep
 int page_input_target_at(struct page *page, int x, int y, int make, struct dom_node **target, int *blank);
 struct bind_window *page_input_window(struct page *page, const struct dom_node *node);
 void page_input_frame_point(struct page *page, const struct dom_node *target, int x, int y, struct bind_mouse *mouse);
+/* Tells whether a node is a disabled form control (a fieldset is not one) or in one, in the flat tree: the user's mousedown, mouseup and click do not reach it. */
+int page_input_disabled_around(const struct dom_node *node);
 int page_key_event(struct page *page, const char *type, const struct bind_key *key, int *canceled);
 int page_focus_at(struct page *page, int x, int y);
 int page_focus_pressed(struct page *page, int x, int y);
@@ -1234,8 +1236,8 @@ void page_box_index_release(struct page *page);
 void page_scroll_to(void *context, double x, double y);
 void page_rendering(void *context);
 int page_layout_current(struct page *page);
-int page_elements_at(void *context, double x, double y, struct wb_vector *elements, struct dom_node **target);
-int page_child_elements_at(void *context, struct bind_window *window, double x, double y, struct wb_vector *elements, struct dom_node **target);
+int page_elements_at(void *context, double x, double y, int all, struct wb_vector *elements, struct dom_node **target);
+int page_child_elements_at(void *context, struct bind_window *window, double x, double y, int all, struct wb_vector *elements, struct dom_node **target);
 void page_child_document_size(void *context, struct bind_window *window, double *width, double *height);
 void page_child_scroll_to(void *context, struct bind_window *window, double x, double y);
 void page_scroll_limits(const struct layout_tree *tree, double width, double height, double *low_x, double *high_x, double *low_y, double *high_y);

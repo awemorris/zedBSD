@@ -57,7 +57,7 @@ static int iterator_array_entries(struct vm_realm *realm, vm_value this_value, c
 static int iterator_string_iterator(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int iterator_array_method(struct vm_realm *realm, vm_value this_value, uint32_t kind, vm_value *result);
 static int iterator_state_of(struct vm_realm *realm, vm_value value, uint32_t family, struct iterator_state **state);
-static int iterator_family_prototype(struct vm_realm *realm, struct vm_object *parent, const char *tag, vm_native next, struct vm_object **prototype);
+static int iterator_family_prototype(struct vm_realm *realm, struct vm_object *parent, const char *tag, vm_native next, struct vm_object **prototype, struct vm_function **next_function);
 static int iterator_entry(struct vm_realm *realm, vm_value key, vm_value value, vm_value *entry);
 
 /* The cell type of an iterator's state: it keeps what it walks. */
@@ -91,23 +91,25 @@ js_builtin_install_iterator(
 		return error;
 
 	/* The five families' prototypes. */
-	error = iterator_family_prototype(realm, iterator_prototype, "Array Iterator", iterator_array_next, &prototype);
+	error = iterator_family_prototype(realm, iterator_prototype, "Array Iterator", iterator_array_next, &prototype, &function);
 	if (error != 0)
 		return error;
 	realm->intrinsics[VM_INTRINSIC_ARRAY_ITERATOR_PROTOTYPE] = prototype;
-	error = iterator_family_prototype(realm, iterator_prototype, "String Iterator", iterator_string_next, &prototype);
+	realm->intrinsics[VM_INTRINSIC_ARRAY_ITERATOR_NEXT] = &function->object;
+	error = iterator_family_prototype(realm, iterator_prototype, "String Iterator", iterator_string_next, &prototype, &function);
 	if (error != 0)
 		return error;
 	realm->intrinsics[VM_INTRINSIC_STRING_ITERATOR_PROTOTYPE] = prototype;
-	error = iterator_family_prototype(realm, iterator_prototype, "Map Iterator", iterator_map_next, &prototype);
+	realm->intrinsics[VM_INTRINSIC_STRING_ITERATOR_NEXT] = &function->object;
+	error = iterator_family_prototype(realm, iterator_prototype, "Map Iterator", iterator_map_next, &prototype, NULL);
 	if (error != 0)
 		return error;
 	realm->intrinsics[VM_INTRINSIC_MAP_ITERATOR_PROTOTYPE] = prototype;
-	error = iterator_family_prototype(realm, iterator_prototype, "Set Iterator", iterator_set_next, &prototype);
+	error = iterator_family_prototype(realm, iterator_prototype, "Set Iterator", iterator_set_next, &prototype, NULL);
 	if (error != 0)
 		return error;
 	realm->intrinsics[VM_INTRINSIC_SET_ITERATOR_PROTOTYPE] = prototype;
-	error = iterator_family_prototype(realm, iterator_prototype, "RegExp String Iterator", iterator_regexp_string_next, &prototype);
+	error = iterator_family_prototype(realm, iterator_prototype, "RegExp String Iterator", iterator_regexp_string_next, &prototype, NULL);
 	if (error != 0)
 		return error;
 	realm->intrinsics[VM_INTRINSIC_REGEXP_STRING_ITERATOR_PROTOTYPE] = prototype;
@@ -686,8 +688,10 @@ iterator_family_prototype(
 	struct vm_object *parent,
 	const char *tag,
 	vm_native next,
-	struct vm_object **prototype)
+	struct vm_object **prototype,
+	struct vm_function **next_function)
 {
+	struct vm_function *function;
 	struct vm_object *made;
 	int error;
 
@@ -697,14 +701,18 @@ iterator_family_prototype(
 		return ENOMEM;
 
 	/* next and the tag. */
-	error = js_builtin_method(realm, made, "next", 0, next);
+	error = js_builtin_function(realm, "next", 0, next, NULL, &function);
+	if (error == 0)
+		error = js_builtin_value(realm, made, "next", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (error == 0)
 		error = js_builtin_tag(realm, made, tag);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the prototype. */
+	/* Succeeded: the prototype, and its next for a caller that keeps it. */
 	*prototype = made;
+	if (next_function != NULL)
+		*next_function = function;
 	return 0;
 }
 

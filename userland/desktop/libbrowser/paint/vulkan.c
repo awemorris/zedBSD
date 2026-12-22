@@ -662,6 +662,10 @@ gpu_prefetch_textures(
 			}
 			item = wb_vector_at(&list->items, index);
 
+			/* A group's mask items are not drawn by the GPU. */
+			if (item->masking)
+				continue;
+
 			/* A group drawn as a picture is left to the frame that draws it (one that changes nothing is only its items). */
 			if (item->kind == PAINT_GROUP && paint_group_draws(item)) {
 				end = paint_group_end(list, index, list->items.count);
@@ -2074,6 +2078,24 @@ gpu_group_holds_backdrop(
 	return 0;
 }
 
+/* Reports whether a group blends with what is under it or holds one that does (a picture is composed over the page as it is: the CPU renderer draws the group instead). */
+static int
+gpu_group_holds_blend(
+	const struct paint_list *list,
+	size_t start,
+	size_t end)
+{
+	const struct paint_item *item;
+	size_t index;
+
+	for (index = start; index < end && index < list->items.count; index++) {
+		item = wb_vector_at(&list->items, index);
+		if (item->kind == PAINT_GROUP && (item->blend != 0 || item->isolate))
+			return 1;
+	}
+	return 0;
+}
+
 /*
  * What is done with a group no picture can be had for.  A group that only turns is drawn as it is (flat).  A
  * filtered group of the page is drawn apart by the CPU renderer, as when no picture is made; one inside a picture
@@ -3064,6 +3086,10 @@ gpu_stage(
 		/* An item of the page at its scroll, or of a picture at the picture's coordinates (every item at the group's scroll, taken off with the picture's origin). */
 		level = gpu_level_top(&stager);
 		item = wb_vector_at(&list->items, index);
+
+		/* A group's mask items are not drawn by the GPU: the CPU covers the group by them. */
+		if (item->masking)
+			continue;
 		used = item;
 		item_scroll = 0;
 		if (stager.depth == 0) {
@@ -3095,7 +3121,7 @@ gpu_stage(
 		 * A group the page turns or filters is drawn as a picture of its own, which is composed turned and with its
 		 * filters applied (a picture inside a picture is drawn the same way).  A group that changes nothing, or that
 		 * holds a video a layer shows (the layer is a hole in the page, which a picture cannot make), or that has no
-		 * room for a picture, is only its items.  A group of the page that holds a backdrop filter is drawn apart by
+		 * room for a picture, is only its items.  A group of the page that holds a backdrop filter, or that is masked, is drawn apart by
 		 * the CPU renderer, which draws the page up to the backdrop inside it: a picture cannot.  So is a filtered group of
  * the page that no picture can be had for.
 		 */
@@ -3104,7 +3130,11 @@ gpu_stage(
 				continue;
 			end = paint_group_end(list, index, list->items.count);
 			whole = end;
-			apart = stager.depth == 0 && gpu_group_holds_backdrop(list, index, end + 1);
+			apart = stager.depth == 0 && (used->masked || gpu_group_holds_backdrop(list, index, end + 1) || gpu_group_holds_blend(list, index, end + 1));
+
+			/* Inside a picture a masked group is drawn without its mask. */
+			if (used->masked && stager.depth > 0)
+				wb_stats_add(WB_STAT_GPU_GROUP_DROPPED_COUNT, 1);
 
 			/* A group that is not closed holds the items up to the list's last: the last one is not its end. */
 			if (!apart && ((const struct paint_item *)wb_vector_at(&list->items, end))->kind != PAINT_GROUP_END)
@@ -3551,6 +3581,8 @@ gpu_stage_group(
 	group = wb_vector_at(&list->items, start);
 	if (group->kind == PAINT_BACKDROP)
 		status = paint_software_backdrop(list, text, start, scroll, (int)extent.width, (int)extent.height, clip, &inner, &picture);
+	else if (group->blend != 0)
+		status = paint_software_blended(list, text, start, end, scroll, (int)extent.width, (int)extent.height, clip, &inner, &picture);
 	else
 		status = paint_software_group(list, text, start, end, scroll, (int)extent.width, (int)extent.height, clip, &inner, &picture);
 	if (status == ENOMEM) {

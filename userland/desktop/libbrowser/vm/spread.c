@@ -17,7 +17,11 @@
  * object and a string whose Symbol.iterator is still the built-in one are
  * iterated directly instead (their elements by index, the length read at
  * each step; a string by code point), which is what the built-in iterator
- * would do.
+ * would do, while that iterator's next is still the built-in one and
+ * nothing it inherits has a return.  So is a typed array whose
+ * Symbol.iterator is still %TypedArray%.prototype.values, under the same
+ * condition on the array iterators: its own length read at each step, out
+ * of bounds or detached a TypeError as the built-in iterator's.
  */
 
 #include "vm/internal.h"
@@ -58,6 +62,8 @@ static void spread_call_args_trace(struct vm_heap *heap, void *context);
 static int spread_length(struct vm_realm *realm, vm_value source, uint32_t *length);
 static int spread_iterable(vm_value value);
 static int spread_is_builtin(struct vm_realm *realm, vm_value value, vm_value method);
+static int spread_iterators_intact(struct vm_realm *realm, unsigned prototype_index, unsigned next_index);
+static int spread_typed_is_builtin(struct vm_realm *realm, vm_value method);
 static int spread_protocol_next(struct vm_realm *realm, struct spread_iterator *state, vm_value *value, int *done);
 static int spread_is_excluded(struct vm_realm *realm, vm_value excluded, vm_value key, int *found);
 
@@ -164,11 +170,47 @@ vm_iter_start(
 	vm_value value,
 	vm_value *iterator)
 {
+	struct vm_cell *value_root;
+	vm_value method;
+	int is_cell;
+	int status;
+
+	/* The value's Symbol.iterator method (undefined and null have none), read with the value held. */
+	method = VM_VALUE_UNDEFINED;
+	if (value == VM_VALUE_UNDEFINED || value == VM_VALUE_NULL)
+		return vm_iter_start_method(realm, value, method, iterator);
+	value_root = NULL;
+	is_cell = vm_value_is_cell(value);
+	if (is_cell)
+		value_root = vm_value_as_cell(value);
+	status = vm_heap_add_root_fast(realm->heap, &value_root);
+	if (status != 0)
+		return status;
+	status = vm_get(realm, value, vm_symbol_key(realm, VM_SYMBOL_ITERATOR), &method);
+	vm_heap_remove_root_fast(realm->heap, &value_root);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the iteration with that method. */
+	return vm_iter_start_method(realm, value, method, iterator);
+}
+
+/*
+ * Starts iterating a value with its Symbol.iterator method already read
+ * (GetIteratorFromMethod), as vm_iter_start does.
+ */
+int
+vm_iter_start_method(
+	struct vm_realm *realm,
+	vm_value value,
+	vm_value method,
+	vm_value *iterator)
+{
 	struct spread_iterator *state;
 	struct vm_cell *roots[4];
-	vm_value method;
 	vm_value made;
 	vm_value key;
+	uint32_t length;
 	unsigned index;
 	unsigned registered;
 	int builtin;
@@ -197,15 +239,7 @@ vm_iter_start(
 		registered++;
 	}
 
-	/* The value's Symbol.iterator method (undefined and null have none). */
-	method = VM_VALUE_UNDEFINED;
-	if (value != VM_VALUE_UNDEFINED && value != VM_VALUE_NULL) {
-		status = vm_get(realm, value, vm_symbol_key(realm, VM_SYMBOL_ITERATOR), &method);
-		if (status != 0)
-			goto cleanup;
-	}
-
-	/* Keep a method returned by a getter alive during state allocation. */
+	/* Keep the method alive during state allocation. */
 	is_cell = vm_value_is_cell(method);
 	if (is_cell)
 		roots[2] = vm_value_as_cell(method);
@@ -226,9 +260,14 @@ vm_iter_start(
 	state->done = 0;
 	state->protocol = 0;
 
-	/* A value iterated by the built-in iteration needs nothing more. */
+	/* A value iterated by the built-in iteration needs nothing more (a typed array's values validates it first). */
 	builtin = spread_is_builtin(realm, value, method);
 	if (builtin) {
+		if (vm_value_is_object(value) && ((struct vm_object *)vm_value_as_cell(value))->kind == VM_KIND_TYPED_ARRAY &&
+		    !realm->typed_length(value, &length)) {
+			status = vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype method on a detached ArrayBuffer");
+			goto cleanup;
+		}
 		*iterator = vm_value_cell(state);
 		status = 0;
 		goto cleanup;
@@ -941,6 +980,13 @@ spread_length(
 		return 0;
 	}
 
+	/* A typed array's is its own too, which an array out of bounds or detached no longer has. */
+	if (object->kind == VM_KIND_TYPED_ARRAY) {
+		if (!realm->typed_length(source, length))
+			return vm_throw_type_error(realm, "Cannot perform %ArrayIteratorPrototype%.next on a detached ArrayBuffer");
+		return 0;
+	}
+
 	/* An arguments object's is its length property. */
 	key = vm_key_from_ascii(realm->heap, "length");
 	if (key == VM_VALUE_EMPTY)
@@ -980,11 +1026,13 @@ spread_iterable(
 	if (!is_object)
 		return 0;
 
-	/* An array or an arguments object. */
+	/* An array, an arguments object or a typed array. */
 	object = (struct vm_object *)vm_value_as_cell(value);
 	if (object->kind == VM_KIND_ARRAY)
 		return 1;
 	if (object->kind == VM_KIND_ARGUMENTS)
+		return 1;
+	if (object->kind == VM_KIND_TYPED_ARRAY)
 		return 1;
 
 	/* Nothing else in this pass. */
@@ -1210,7 +1258,8 @@ cleanup:
 /*
  * Tells whether a value is iterated by the built-in iteration: an array,
  * an arguments object or a string whose Symbol.iterator is still the
- * built-in one (any of them before the built-ins exist).
+ * built-in one, while its iterators are still as built (any of them before
+ * the built-ins exist).
  */
 static int
 spread_is_builtin(
@@ -1219,6 +1268,7 @@ spread_is_builtin(
 	vm_value method)
 {
 	struct vm_object *builtin;
+	struct vm_object *object;
 	vm_value expected;
 	int iterable;
 	int is_string;
@@ -1236,9 +1286,14 @@ spread_is_builtin(
 			return 1;
 		expected = vm_value_cell(builtin);
 		if (method == expected)
-			return 1;
+			return spread_iterators_intact(realm, VM_INTRINSIC_STRING_ITERATOR_PROTOTYPE, VM_INTRINSIC_STRING_ITERATOR_NEXT);
 		return 0;
 	}
+
+	/* A typed array: %TypedArray%.prototype.values, with the array iterators unchanged. */
+	object = (struct vm_object *)vm_value_as_cell(value);
+	if (object->kind == VM_KIND_TYPED_ARRAY)
+		return spread_typed_is_builtin(realm, method);
 
 	/* An array or an arguments object: Array.prototype.values. */
 	builtin = realm->intrinsics[VM_INTRINSIC_ARRAY_VALUES];
@@ -1246,10 +1301,79 @@ spread_is_builtin(
 		return 1;
 	expected = vm_value_cell(builtin);
 	if (method == expected)
-		return 1;
+		return spread_iterators_intact(realm, VM_INTRINSIC_ARRAY_ITERATOR_PROTOTYPE, VM_INTRINSIC_ARRAY_ITERATOR_NEXT);
 
 	/* A user's iterator. */
 	return 0;
+}
+
+/*
+ * Tells whether a family of built-in iterators (the array or the string
+ * ones) is still as built: the family prototype's own next is still the
+ * built-in data property, and no object of its prototype chain (all
+ * ordinary) has a return.  Nothing a script sees is run.
+ */
+static int
+spread_iterators_intact(
+	struct vm_realm *realm,
+	unsigned prototype_index,
+	unsigned next_index)
+{
+	struct vm_property property;
+	struct vm_object *next;
+	struct vm_object *object;
+	vm_value key;
+	int found;
+
+	/* The iterators must exist. */
+	next = realm->intrinsics[next_index];
+	object = realm->intrinsics[prototype_index];
+	if (next == NULL || object == NULL)
+		return 0;
+
+	/* Their own next, still the built-in one. */
+	key = vm_key_from_ascii(realm->heap, "next");
+	if (key == VM_VALUE_EMPTY)
+		return 0;
+	found = vm_object_get_own(object, key, &property);
+	if (found <= 0 || (property.attributes & VM_PROPERTY_ACCESSOR) != 0U || *property.value != vm_value_cell(next))
+		return 0;
+
+	/* No return anywhere they inherit from (a Proxy or a native view would have to be asked). */
+	key = vm_key_from_ascii(realm->heap, "return");
+	if (key == VM_VALUE_EMPTY)
+		return 0;
+	for (; object != NULL; object = object->prototype) {
+		if (object->kind == VM_KIND_PROXY || object->native_operations != NULL)
+			return 0;
+		found = vm_object_get_own(object, key, &property);
+		if (found != 0)
+			return 0;
+	}
+	return 1;
+}
+
+/*
+ * Tells whether a typed array whose Symbol.iterator method is this one is
+ * iterated by the built-in iteration: the method is
+ * %TypedArray%.prototype.values and the array iterators are unchanged.
+ */
+static int
+spread_typed_is_builtin(
+	struct vm_realm *realm,
+	vm_value method)
+{
+	struct vm_object *values;
+
+	/* The typed array built-ins must exist. */
+	values = realm->intrinsics[VM_INTRINSIC_TYPED_ARRAY_VALUES];
+	if (values == NULL || realm->typed_length == NULL)
+		return 0;
+	if (method != vm_value_cell(values))
+		return 0;
+
+	/* The built-in iteration does what the protocol would. */
+	return spread_iterators_intact(realm, VM_INTRINSIC_ARRAY_ITERATOR_PROTOTYPE, VM_INTRINSIC_ARRAY_ITERATOR_NEXT);
 }
 
 /*

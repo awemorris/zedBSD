@@ -184,7 +184,8 @@ struct i386_asm_inst {
 
 /*
  * One field the encoder could not finish: a symbol or a value known only
- * later.  The fields and their meaning are those of struct x64_enc_fixup.
+ * later.  The fields and their meaning are those of struct x64_enc_fixup,
+ * and flags those of struct as_fixup.
  */
 struct i386_enc_fixup {
 	unsigned offset;		/* from the first byte of the instruction */
@@ -193,6 +194,7 @@ struct i386_enc_fixup {
 	uint32_t reloc_type;		/* ZC_R_386_* to emit when it stays unresolved */
 	struct as_expr expr;		/* the operand's expression as written */
 	int64_t pc_bias;		/* added for PC-relative fields: -(bytes from the field to the end of the instruction) */
+	unsigned flags;			/* AS_FIXUP_FOLD_ONLY for a field that holds only a number, or 0 */
 };
 
 /*

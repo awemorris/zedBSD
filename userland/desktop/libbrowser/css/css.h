@@ -1363,8 +1363,10 @@ struct css_style {
 	/* filter: the functions applied to the box's own painting (its border box, over what was painted; shared or the box's own). */
 	const struct css_filter *filters;
 	int filter_count;
-	/* will-change names a property that makes the box a containing block of fixed and absolute boxes (bit 0: transform, filter...) or a backdrop root (bit 1: those and opacity, clip-path, mask, mix-blend-mode). */
+	/* will-change: what the properties it names would make of the box, as the CSS_WILL_CHANGE_* bits (0 is auto). */
 	int will_change_contains;
+	/* The names will-change gives, with ", " between them, as an atom (NULL for auto). */
+	struct vm_string *will_change_names;
 	/* contain: size 1, layout 2, paint 4, style 8, inline-size 16. */
 	unsigned contain;
 	/* touch-action: the specified keywords as CSS_TOUCH_ACTION_* bits; 0 is auto. Not inherited. */
@@ -1825,6 +1827,9 @@ void css_animation_off(int off);
 int css_style_animation_held(const struct css_style *style, const char *name);
 /* The bit of a property (by its CSS name) in a style's bits of the properties; -1 for an unknown name. */
 int css_style_animation_bit(const struct css_style *style, const char *name);
+/* The property whose bit a property name has in the bits (its first longhand; -1 for an unknown name), and the bit a property has in a style's bits (-1 for none). */
+int css_animation_property(const char *name);
+int css_style_animation_key(const struct css_style *style, int property);
 /* Adds the bits of the properties an element's @keyframes animations declare (by its style): all of them to declared, those of the ones with an effect now to bits; gives whether it added one. */
 int css_engine_animated_properties(const struct css_engine *engine, const struct dom_element *element, const struct css_style *style, unsigned char bits[CSS_STYLE_HELD_BYTES], unsigned char declared[CSS_STYLE_HELD_BYTES]);
 int css_animation_is_off(void);
@@ -1960,8 +1965,9 @@ uint64_t css_motion_channel_bit(int channel);
 
 /*
  * The transitions of transform, translate, scale, opacity, flex-grow, flex-shrink, order, the lengths (width, height, their
- * minimums and maximums, margins, paddings, offsets, flex-basis and gaps), the color and the background color, the widths, colors and offset of the
- * border and the outline, z-index and the color of the text decoration (css/motion.c).  A table of the elements that have one, which the
+ * minimums and maximums, margins, paddings, offsets, flex-basis, gaps and stroke-width), the color and the background color, the widths,
+ * colors and offset of the border and the outline, z-index, the color of the text decoration and the SVG paints, colors, opacities and
+ * miter limit (css/motion.c).  A table of the elements that have one, which the
  * page keeps for as long as its document: css_motions_apply changes a computed style to the value a running transition has
  * now, from the time of the clock the page runs on.
  */
@@ -2000,6 +2006,8 @@ void css_motions_layout_retry(struct css_motions *motions);
 int css_motion_channel(const char *name);
 /* What the last computation of an element's style found of a channel's value from the cascade: 1 changed, 0 the same, -1 not known. */
 int css_motions_moved(const struct css_motions *motions, const struct dom_element *element, int channel);
+/* Whether a transition runs on a channel of an element (the styles show its value in place of the cascade's). */
+int css_motions_channel_runs(const struct css_motions *motions, const struct dom_element *element, int channel);
 /* Copies a style with the cascade's values in place of the element's running transitions'; gives 0, copying nothing, when none runs. */
 int css_motions_cascade_style(const struct css_motions *motions, const struct dom_element *element, const struct css_style *shown, struct css_style *out);
 /* Forgets the elements a test says are not shown, the transitions and animations they have ended. */
@@ -2020,6 +2028,12 @@ int css_motions_script_find(const struct css_motions *motions, const struct dom_
 void css_motions_script_cancel(struct css_motions *motions, const struct dom_element *element, int mask);
 /* What an element's animation gives the style being computed: the channels (a bit each) it gives a value, and whether its values change over time. */
 void css_motions_animation_apply(struct css_motions *motions, const struct dom_element *element, int index, uint64_t mask, int moves);
+/*
+ * Puts the values an element's running transitions show (in shown, the style css_motions_apply changed) in out, a style of the same
+ * computation the cascade made again, and forgets the animations that cascade told the table of again (css_motions_apply took them).
+ */
+void css_motions_keep_moved(struct css_motions *motions, const struct dom_element *element, const struct css_style *shown, struct css_style *out);
+
 /* Mixes a channel's value in two styles into a style; ENOMEM leaves it as it was. */
 int css_motion_style_mix(int channel, const struct css_style *a, const struct css_style *b, float t, struct css_intern *intern, struct css_style *out);
 /* Whether a channel has the same value in two styles. */
@@ -2057,6 +2071,8 @@ struct css_record_flag {
  *  - anchor_clear: a lane would have set the element's anchor_last to 0
  *  - contained, container_missed: a query container's size went into the style / was not known (never set by a lane)
  *  - stop: CSS_STOP_*; anything but CSS_STOP_NONE means the style is not to be used
+ *  - em_size: the font size the lengths in font-relative units were measured from (0: the style's own, as a style given
+ *    from another element's is)
  */
 struct css_cascade_record {
 	struct css_record_flag flags[CSS_RECORD_FLAGS];
@@ -2065,6 +2081,7 @@ struct css_cascade_record {
 	int contained;
 	int container_missed;
 	int stop;
+	float em_size;
 };
 
 /* What a cascade's parts took, filled in while set (css_engine_set_times, css_lane_set_times): nanoseconds and counts. */
@@ -2103,7 +2120,8 @@ int css_engine_kept(struct css_engine *engine, struct dom_element *element, stru
  * Precondition: record->stop is CSS_STOP_NONE; css_engine_kept gave 0 for the element just before.
  * Returns 0, or ENOMEM (css_motions_apply).
  */
-int css_engine_commit(struct css_engine *engine, struct dom_element *element, struct css_style *style, const struct css_cascade_record *record);
+int css_engine_commit(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style,
+    const struct css_cascade_record *record);
 
 /*
  * Tells, writing nothing of the engine's, whether css_engine_commit of a style just computed for element would retire
@@ -2130,7 +2148,8 @@ int css_engine_moves(const struct css_engine *engine, const struct dom_element *
  *  - ENOENT without a table or while animations are suppressed
  *  - otherwise css_engine_commit, then *style is the style the engine now keeps (ENOENT when it could not keep it)
  */
-int css_engine_restyle_commit(struct css_engine *engine, struct dom_element *element, struct css_style *scratch, const struct css_cascade_record *record, const struct css_style **style);
+int css_engine_restyle_commit(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *scratch,
+    const struct css_cascade_record *record, const struct css_style **style);
 
 /*
  * Tells whether two computed styles are the same: byte for byte, but for their lists of custom properties, which are
@@ -2258,6 +2277,21 @@ int css_style_animates(const struct css_style *style);
 /* Resolves a style's border image: the initial values when it has none. */
 void css_border_image_get(const struct css_style *style, struct css_border_image *out);
 int css_custom_value(const struct css_style *style, const struct vm_string *name, struct wb_units *out, int *found);
+
+/*
+ * What the properties a will-change declaration names would make of the box,
+ * as the bits of css_style.will_change_contains: a containing block of fixed
+ * and absolute boxes (a transform, perspective, a filter, a backdrop filter,
+ * containment, an offset path), a backdrop root (a filter, a backdrop
+ * filter, opacity, a clip-path, a mask, a blend mode), a stacking context of
+ * an inline box (opacity, a filter, a backdrop filter: what gives one its
+ * layer), and a stacking context of a block (all of those, isolation, a
+ * position, a view transition name).
+ */
+#define CSS_WILL_CHANGE_FIXED 0x01
+#define CSS_WILL_CHANGE_BACKDROP 0x02
+#define CSS_WILL_CHANGE_INLINE 0x04
+#define CSS_WILL_CHANGE_CONTEXT 0x08
 
 /* The keywords a touch-action declaration names, as the bits of css_style.touch_action (0 is auto). */
 #define CSS_TOUCH_ACTION_NONE 0x001U

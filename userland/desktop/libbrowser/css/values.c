@@ -3493,6 +3493,8 @@ values_single(
 		value->kind = CSS_VALUE_KEYWORD;
 		value->keyword = 0;
 		for (at = 0; at < count; at++) {
+			if (tokens[at].type == CSS_TOKEN_WHITESPACE)
+				continue;
 			if (tokens[at].type != CSS_TOKEN_IDENT)
 				return EINVAL;
 			if (css_ident_equal(&tokens[at], "none")) {
@@ -3597,28 +3599,58 @@ values_single(
 		return 0;
 	}
 
-	/* will-change takes auto or a comma-separated list of property names; only whether one makes a containing block is kept. */
+	/*
+	 * will-change takes auto or a comma-separated list of property names: what they would make of the box (CSS_WILL_CHANGE_*),
+	 * and the names with ", " between them for the computed value (no names for auto).
+	 */
 	if (property == CSS_PROP_WILL_CHANGE) {
+		static const uint16_t separator[2] = { ',', ' ' };
+		struct wb_units joined;
 		size_t at;
 
 		value->kind = CSS_VALUE_KEYWORD;
 		value->keyword = 0;
-		for (at = 0; at < count; at++) {
-			if (tokens[at].type == CSS_TOKEN_COMMA)
+		value->ident = NULL;
+		if (count == 1 && tokens[0].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[0], "auto"))
+			return 0;
+		wb_units_init(&joined);
+		error = 0;
+		for (at = 0; at < count && error == 0; at++) {
+			if (tokens[at].type == CSS_TOKEN_COMMA || tokens[at].type == CSS_TOKEN_WHITESPACE)
 				continue;
-			if (tokens[at].type != CSS_TOKEN_IDENT)
+			if (tokens[at].type != CSS_TOKEN_IDENT) {
+				wb_units_release(&joined);
 				return EINVAL;
+			}
+			if (joined.length != 0)
+				error = wb_units_append(&joined, separator, 2U);
+			if (error == 0)
+				error = wb_units_append(&joined, tokens[at].text, tokens[at].length);
 			if (css_ident_equal(&tokens[at], "transform") || css_ident_equal(&tokens[at], "perspective") ||
 			    css_ident_equal(&tokens[at], "translate") || css_ident_equal(&tokens[at], "rotate") ||
-			    css_ident_equal(&tokens[at], "scale") ||
-			    css_ident_equal(&tokens[at], "filter") || css_ident_equal(&tokens[at], "backdrop-filter"))
-				value->keyword |= 3;
+			    css_ident_equal(&tokens[at], "scale") || css_ident_equal(&tokens[at], "contain") ||
+			    css_ident_equal(&tokens[at], "offset-path"))
+				value->keyword |= CSS_WILL_CHANGE_FIXED | CSS_WILL_CHANGE_CONTEXT;
+			if (css_ident_equal(&tokens[at], "filter") || css_ident_equal(&tokens[at], "backdrop-filter"))
+				value->keyword |= CSS_WILL_CHANGE_FIXED | CSS_WILL_CHANGE_BACKDROP | CSS_WILL_CHANGE_INLINE | CSS_WILL_CHANGE_CONTEXT;
+			if (css_ident_equal(&tokens[at], "opacity"))
+				value->keyword |= CSS_WILL_CHANGE_BACKDROP | CSS_WILL_CHANGE_INLINE | CSS_WILL_CHANGE_CONTEXT;
 			if (css_ident_equal(&tokens[at], "clip-path") || css_ident_equal(&tokens[at], "mask") ||
-			    css_ident_equal(&tokens[at], "mask-image") || css_ident_equal(&tokens[at], "mix-blend-mode") ||
-			    css_ident_equal(&tokens[at], "opacity"))
-				value->keyword |= 2;
+			    css_ident_equal(&tokens[at], "mask-image") || css_ident_equal(&tokens[at], "mix-blend-mode"))
+				value->keyword |= CSS_WILL_CHANGE_BACKDROP | CSS_WILL_CHANGE_CONTEXT;
+			if (css_ident_equal(&tokens[at], "isolation") || css_ident_equal(&tokens[at], "position") ||
+			    css_ident_equal(&tokens[at], "view-transition-name"))
+				value->keyword |= CSS_WILL_CHANGE_CONTEXT;
 		}
-		return count == 0 ? EINVAL : 0;
+		if (error == 0 && joined.length == 0)
+			error = EINVAL;
+		if (error == 0) {
+			value->ident = css_atom_from_units(parse->heap, joined.data, joined.length);
+			if (value->ident == NULL)
+				error = ENOMEM;
+		}
+		wb_units_release(&joined);
+		return error;
 	}
 
 	/* backdrop-filter takes none or a list of filter functions. */

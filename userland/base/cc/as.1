@@ -1409,7 +1409,8 @@ that holds a distance between labels take their long forms.
 .TQ
 .B .code32
 (i386) Set the mode of the instructions that follow, until the next of the
-three.
+three or
+.BR .code64 .
 The mode is 32-bit code at the start and stays over changes of section.
 In 16-bit code a register or an operand of 32 bits takes the operand-size
 prefix, and the registers of a memory operand that are 32 bits take the
@@ -1534,7 +1535,17 @@ the address-size prefix, the operand-size prefix, and
 .BR lock .
 .TP
 .B .code64
-(i386) An error: the 64-bit mode is not supported.
+(i386) Set the mode of the instructions that follow to 64-bit code, until
+the next
+.BR .code16 ,
+.B .code16gcc
+or
+.BR .code32 .
+The 64-bit code is encoded as on x86_64 and takes the i386 relocations of
+the same calculation (8, 16, 32, PC8, PC16, PC32 and PLT32; a sign-extended
+32-bit field takes 32); a modifier, a 64-bit field that holds a symbol and a
+reference to the global offset table are errors there.
+A branch or a call to a label takes its 32-bit field, as on x86_64.
 .TP
 .B .att_syntax
 (i386) Accepted, alone or with the word

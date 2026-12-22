@@ -461,7 +461,7 @@ struct dom_element {
 	uint16_t ns;
 	uint16_t tag;
 	uint32_t created;
-	/* The pass of the transition events of the last layout that showed the element: a box for it, or one below it when it is of display: contents (0 for none). */
+	/* The pass of the transition events of the last layout that showed the element: a box for it, or one below it when it is of display: contents (0 for none since it came into the document). */
 	uint32_t transition_box_pass;
 	/* The pass of the transition events in which a restyle changed the element's style for its animations alone (ticked), and for anything else (touched). */
 	uint32_t transition_ticked;
@@ -508,8 +508,9 @@ struct dom_element {
 	struct vm_object *cells_collection;
 	/* Script click suppresses recursion until its activation and callbacks finish. */
 	int click_in_progress;
-	/* One pending details toggle task coalesces changes in the current task. */
+	/* A details toggle task is queued; it tells of every change since the element was open (1) or closed (0). */
 	int toggle_pending;
+	int toggle_was_open;
 	/* Native submission events suppress same-form reentrancy until dispatch completes. */
 	int firing_submission_events;
 	/* A form whose entry list is being constructed submits nothing and builds no other list until it ends. */

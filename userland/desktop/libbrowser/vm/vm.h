@@ -297,7 +297,10 @@ enum vm_intrinsic {
 	VM_INTRINSIC_ITERATOR_PROTOTYPE,
 	VM_INTRINSIC_ARRAY_ITERATOR_PROTOTYPE,
 	VM_INTRINSIC_ARRAY_VALUES,
+	VM_INTRINSIC_ARRAY_ITERATOR_NEXT,
+	VM_INTRINSIC_TYPED_ARRAY_VALUES,
 	VM_INTRINSIC_STRING_ITERATOR,
+	VM_INTRINSIC_STRING_ITERATOR_NEXT,
 	VM_INTRINSIC_HAS_INSTANCE,
 	VM_INTRINSIC_SYMBOL_REGISTRY,
 	VM_INTRINSIC_MAP_ITERATOR_PROTOTYPE,
@@ -963,6 +966,12 @@ typedef double (*vm_host_clock)(struct vm_realm *realm);
  */
 typedef int (*vm_regexp_literal)(struct vm_realm *realm, vm_value pattern, vm_value flags, vm_value *compiled, vm_value *result);
 
+/*
+ * Reads a typed array's length for the engine's own iteration of it (the typed array built-ins install it): 1 with
+ * *length set, or 0 when the array is out of bounds or its buffer was detached.
+ */
+typedef int (*vm_typed_length)(vm_value value, uint32_t *length);
+
 /* How many compiled regular expressions a realm keeps for patterns and flags made again (RegExp, match, split). */
 #define VM_REGEXP_CACHE 128U
 
@@ -1027,6 +1036,8 @@ struct vm_realm {
 	vm_host_clock host_clock;
 	/* What makes a regular expression literal's object (NULL until RegExp is installed). */
 	vm_regexp_literal regexp_literal;
+	/* What reads a typed array's length for the engine's own iteration (NULL until the typed arrays are installed). */
+	vm_typed_length typed_length;
 	/*
 	 * The regular expressions compiled lately, which only the RegExp built-ins use: their compiled states (VM_VALUE_EMPTY
 	 * for none), the hash of each one's pattern, and how many were kept (which slot of a set the next one takes).
@@ -1557,6 +1568,7 @@ int vm_async_from_sync_throw(struct vm_realm *realm, vm_value this_value, const 
 
 /* Spreading and destructuring (spread.c). */
 int vm_iter_start(struct vm_realm *realm, vm_value value, vm_value *iterator);
+int vm_iter_start_method(struct vm_realm *realm, vm_value value, vm_value method, vm_value *iterator);
 int vm_async_iter_start(struct vm_realm *realm, vm_value value, vm_value *iterator, int *sync);
 int vm_iter_next(struct vm_realm *realm, vm_value iterator, vm_value *value, int *done);
 int vm_iter_close(struct vm_realm *realm, vm_value iterator, int quiet);

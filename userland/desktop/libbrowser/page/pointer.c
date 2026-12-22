@@ -343,6 +343,12 @@ pointer_mouse_event(
 	struct bind_mouse mouse;
 	int error;
 
+	/* A press or a release in a disabled form control is not dispatched; what the press does (the focus) still happens. */
+	if ((strcmp(type, "mousedown") == 0 || strcmp(type, "mouseup") == 0) && page_input_disabled_around(target)) {
+		*canceled = 0;
+		return 0;
+	}
+
 	/* The place, the button and the modifiers. */
 	memset(&mouse, 0, sizeof(mouse));
 	mouse.client_x = (double)input->client_x;

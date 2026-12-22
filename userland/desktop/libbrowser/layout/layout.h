@@ -112,6 +112,8 @@ struct layout_fragment {
 	layout_unit shift;
 	/* A fragment of no text that stands for an inline box's start or end margin, border and padding (1 start, 2 end: the left and the right, or the other way in a right-to-left box). */
 	int edge;
+	/* Its level in a line put in the bidirectional order (1 right to left, 2 left to right), or 0 when its line was not reordered. */
+	unsigned char level;
 	/* Where the fragment's text starts in its text node's data, and how many units of the data it stands for (a collapsed space: its whole run). */
 	size_t source;
 	size_t source_length;
@@ -152,6 +154,8 @@ struct layout_line {
 	layout_unit reach_high;
 	struct layout_fragment *fragments;
 	size_t fragment_count;
+	/* In a line put in the bidirectional order, the level what follows it in its paragraph takes (2 left-to-right text, else 1). */
+	unsigned char after_level;
 	struct layout_decoration *decorations;
 	size_t decoration_count;
 	/* The box whose forced break ended the line (a <br>, or a text box's preserved line feed at break_source), or NULL. */
@@ -1283,7 +1287,9 @@ int layout_shape_build(struct layout_tree *tree, const struct layout_box *box, l
 int layout_shape_extent(const struct layout_shape *shape, layout_unit top, layout_unit bottom, layout_unit *left, layout_unit *right);
 /* clip-path (shape.c): the rectangle with round corners a box's painting is clipped to; 0 when it is not clipped. */
 int layout_clip_path_shape(const struct layout_tree *tree, const struct layout_box *box, struct layout_clip_shape *out);
-/* The same for an inline box of a block's lines, over the spans it has on them, in the page's pixels. */
+/* An inline box of a block's lines as one piece over the union of the spans it has on them (a copy of the box, placed); 0 when it has none. */
+int layout_inline_border_union(const struct layout_box *block, const struct layout_box *box, struct layout_box *placed);
+/* The clip-path rectangle of an inline box over those spans, in the page's pixels. */
 int layout_inline_clip_shape(const struct layout_tree *tree, const struct layout_box *block, const struct layout_box *box, struct layout_clip_shape *out);
 void layout_line_room(const struct layout_tree *tree, layout_unit top, layout_unit bottom, layout_unit width, layout_unit *left, layout_unit *right);
 layout_unit layout_below_float(const struct layout_tree *tree, layout_unit top);
@@ -1364,7 +1370,7 @@ int layout_dump(const struct layout_tree *tree, struct wb_buffer *out);
 int layout_dump_deep(const struct layout_tree *tree, struct wb_buffer *out);
 const struct layout_box *layout_hit(const struct layout_tree *tree, layout_unit x, layout_unit y);
 struct dom_node *layout_hit_node(const struct layout_tree *tree, layout_unit x, layout_unit y);
-int layout_hit_elements(const struct layout_tree *tree, layout_unit x, layout_unit y, struct wb_vector *elements, struct dom_node **target);
+int layout_hit_elements(const struct layout_tree *tree, layout_unit x, layout_unit y, int all, struct wb_vector *elements, struct dom_node **target);
 int layout_point_into(const struct layout_box *box, layout_unit *x, layout_unit *y);
 int layout_node_bounds(const struct layout_tree *tree, const struct dom_node *node, struct layout_rect *rect);
 int layout_node_bounds_from(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rect);

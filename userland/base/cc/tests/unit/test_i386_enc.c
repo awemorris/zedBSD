@@ -950,6 +950,10 @@ static const struct i386_reloc_vector reloc_vectors[] = {
 	{ ".short foo", "00 00", 1, { { 20, 0, 0, "foo" }, { 0, 0, 0, NULL } }, "R_386_16 (20)" },
 	{ ".byte foo", "00", 1, { { 22, 0, 0, "foo" }, { 0, 0, 0, NULL } }, "R_386_8 (22)" },
 	{ ".long foo@GOTOFF", "00 00 00 00", 1, { { 9, 0, 0, "foo" }, { 0, 0, 0, NULL } }, "R_386_GOTOFF (9) in data" },
+	{ ".code64\nmovl $foo, %ebx\nmovq $foo, %rax", "BB 00 00 00 00 48 C7 C0 00 00 00 00", 2, { { 1, 1, 0, "foo" }, { 1, 8, 0, "foo" } }, "64-bit code is the x86_64 encoder's: BB+3 id, then REX.W C7 /0 id; R_X86_64_32 and 32S both become R_386_32 (1) (LLVM writes the same)" },
+	{ ".code64\nmovq foo(%rip), %rax\ncall foo", "48 8B 05 00 00 00 00 E8 00 00 00 00", 2, { { 2, 3, -4, "foo" }, { 4, 8, -4, "foo" } }, "REX.W 8B /r with ModRM 00 000 101 (RIP-relative): R_386_PC32 (2); the call's PLT32 is R_386_PLT32 (4) (LLVM writes the same)" },
+	{ ".code64\nincl %eax\n.code32\nincl %eax\n.code16\nincw %ax", "FF C0 40 40", 0, { { 0, 0, 0, NULL }, { 0, 0, 0, NULL } }, "FF /0 in 64-bit code, where 40 is REX; 40 in 32-bit and 16-bit code" },
+	{ ".code64\n1: jmp 1b\n.code32\n2: jmp 2b", "E9 FB FF FF FF EB FE", 0, { { 0, 0, 0, NULL }, { 0, 0, 0, NULL } }, "a jump in 64-bit code is rel32; back in 32-bit code the relaxation still makes it rel8" },
 };
 
 /*
@@ -1061,8 +1065,11 @@ static const char *const rejected_texts[] = {
 	"call foo@GOTOFF", "jmp foo@ntpoff", "movl $foo@gotntpoff, %eax", "movl $foo@indntpoff, %eax", "jmp foo@indntpoff", "call foo@indntpoff", "movl $foo@tlsgd, %eax", "movl foo@tlsdesc(%ebx), %eax",
 	"movl foo@gotpcrel(%ebx), %eax", "jne foo@dtpoff", "call foo@tlsgd",
 
-	/* A directive of another mode, and the Intel syntax. */
-	".code64", ".intel_syntax", ".intel_syntax noprefix", ".att_syntax noprefix",
+	/* In 64-bit code, a 64-bit field that holds a symbol, and a modifier. */
+	".code64\nmovabsq $foo, %rax", ".code64\ncall foo@PLT", ".code64\nmovl $foo@GOTOFF, %eax",
+
+	/* The Intel syntax. */
+	".intel_syntax", ".intel_syntax noprefix", ".att_syntax noprefix",
 
 	/* Leftovers on the line, or a missing operand after a comma. */
 	"movl %eax, ", "movl %eax,, %ebx", "ret %eax", "nop 1", "int", "movl $, %eax", "movl %, %eax", "movl %eax, %",
@@ -2435,6 +2442,14 @@ test_enc_apply_fixup(void)
 	check_expected_text("call foo\nfoo:", (const unsigned char *)"\xE8\x00\x00\x00\x00", 5);
 	check_expected_text("jmp 2f\n1: nop\n2: jmp 1b", (const unsigned char *)"\xEB\x01\x90\xEB\xFD", 5);
 
+	/* A selector of a far pointer and an unsigned byte that are distances of labels, before or after, fold into numbers. */
+	check_expected_text("a: .quad 0\nb: ljmp $(b - a), $0", (const unsigned char *)"\0\0\0\0\0\0\0\0\xEA\0\0\0\0\x08\0", 15);
+	check_expected_text("ljmp $(b - a), $0\na: .quad 0\nb:", (const unsigned char *)"\xEA\0\0\0\0\x08\0\0\0\0\0\0\0\0\0", 15);
+	check_expected_text("a: int $(b - a - 2)\nnop\nb:", (const unsigned char *)"\xCD\x01\x90", 3);
+	check_expected_text("a: movb $(b - a), %al\nb:", (const unsigned char *)"\xB0\x02", 2);
+	check_rejected("ljmp $foo, $0");
+	check_rejected("int $foo");
+
 	/* A 32-bit PC-relative field wraps modulo 2^32: a distance back by 2^31 or more lands where the matching distance forward does. */
 	check_expected_text("jmp .+2147483648", (const unsigned char *)"\xE9\xFB\xFF\xFF\x7F", 5);
 	check_expected_text("jmp .-2147483648", (const unsigned char *)"\xE9\xFB\xFF\xFF\x7F", 5);
@@ -2644,7 +2659,7 @@ test_enc_fill_and_data_reloc(void)
 	CHECK_U64(test_ops.modifier("GOTO"), 0);
 	CHECK_U64(test_ops.modifier(""), 0);
 
-	/* The target directive hook: the three modes handled, .code64 refused, any other directive left to the core. */
+	/* The target directive hook: the four modes handled, the Intel syntax refused, any other directive left to the core. */
 	open_diagnostic_stream();
 	zc_diag_init(&diag, "test_i386_enc", diagnostic_stream);
 	memset(&ctx, 0, sizeof(ctx));
@@ -2653,11 +2668,10 @@ test_enc_fill_and_data_reloc(void)
 	CHECK_I64(test_ops.directive(&ctx, "code32", NULL), 1);
 	CHECK_I64(test_ops.directive(&ctx, "code16", NULL), 1);
 	CHECK_I64(test_ops.directive(&ctx, "code16gcc", NULL), 1);
+	CHECK_I64(test_ops.directive(&ctx, "code64", NULL), 1);
 	CHECK_U64(diag.error_count, count);
-	CHECK_I64(test_ops.directive(&ctx, "code64", NULL), -1);
-	CHECK_U64(diag.error_count, count + 1);
 	CHECK_I64(test_ops.directive(&ctx, "intel_syntax", NULL), -1);
-	CHECK_U64(diag.error_count, count + 2);
+	CHECK_U64(diag.error_count, count + 1);
 	count = (unsigned)diag.error_count;
 	CHECK_I64(test_ops.directive(&ctx, "text", NULL), 0);
 	CHECK_I64(test_ops.directive(&ctx, "code", NULL), 0);

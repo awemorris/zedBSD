@@ -69,6 +69,44 @@ enum zc_int_status zc_int_binary(enum zc_int_op op, uint64_t left, uint64_t righ
 int zc_int_compare(uint64_t left, uint64_t right, int is_signed);
 
 /*
+ * One 128-bit integer as two 64-bit halves.
+ *
+ * The value is the two's-complement number high * 2^64 + low, read as signed
+ * or unsigned by the operation that takes it.  An operand of a width of 64
+ * bits or less carries the sign or zero extension of its low half in high,
+ * the same way zc_int_wrap extends a value to 64 bits.
+ */
+struct zc_int128 {
+	uint64_t low;
+	uint64_t high;
+};
+
+/*
+ * Truncates value to width bits, then sign- or zero-extends it to 128.
+ *
+ * width is 1 to 128 (others are an internal error).  A width of 64 or less
+ * gives what zc_int_wrap gives in low, with high the extension of it.
+ */
+void zc_int128_wrap(struct zc_int128 *value, unsigned width, int is_signed);
+
+/*
+ * Computes left op right at width bits and stores the wrapped result.
+ *
+ * Every rule of zc_int_binary holds at a width of 1 to 128: the operands
+ * are already wrapped at width (an internal error otherwise), and the
+ * status is ZC_INT_OVERFLOW, ZC_INT_DIVIDE_BY_ZERO or ZC_INT_BAD_SHIFT in
+ * the same cases.  A shift count is read as an unsigned 128-bit number.  At
+ * a width of 64 or less the result is what zc_int_binary gives, with high
+ * its extension.
+ */
+enum zc_int_status zc_int128_binary(enum zc_int_op op, struct zc_int128 left, struct zc_int128 right, unsigned width, int is_signed, struct zc_int128 *result);
+
+/*
+ * Compares two 128-bit values as signed or unsigned: -1, 0 or 1.
+ */
+int zc_int128_compare(struct zc_int128 left, struct zc_int128 right, int is_signed);
+
+/*
  * Converts length digits in base 8, 10 or 16 (no prefix, no suffix).
  *
  * Returns 0, ERANGE when the value passes UINT64_MAX (value is then
@@ -191,6 +229,21 @@ unsigned zc_fp_from_int(uint64_t bits, int is_signed, enum zc_fp_format format, 
  * ZC_FP_INEXACT.
  */
 unsigned zc_fp_to_int(const struct zc_fp *value, unsigned width, int is_signed, uint64_t *bits);
+
+/*
+ * Converts a 128-bit integer (signed or unsigned bits) to format; returns
+ * the status bits.
+ */
+unsigned zc_fp_from_int128(struct zc_int128 value, int is_signed, enum zc_fp_format format, struct zc_fp *result);
+
+/*
+ * Converts value to an integer of width bits (1 to 128), truncating toward
+ * zero.
+ *
+ * The status rules are those of zc_fp_to_int.  The result is stored in
+ * result, sign- or zero-extended to 128 bits.
+ */
+unsigned zc_fp_to_int128(const struct zc_fp *value, unsigned width, int is_signed, struct zc_int128 *result);
 
 /*
  * Compares two values: -1, 0 or 1, or 2 when unordered (a NaN).

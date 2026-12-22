@@ -11,7 +11,9 @@
  * table of forms grouped by mnemonic (the shorter encoding first), and the
  * fixups of fields that hold symbols.
  *
- * Branches and calls are always rel32: the assembler does not relax.
+ * Branches and calls are always rel32: the assembler does not relax.  The
+ * i386 encoder hands its 64-bit code (.code64) here, and then a field left to
+ * the linker takes the i386 relocation that patches it in the same way.
  *
  * An instruction is written in this order: the LOCK prefix, a segment
  * override, the operand-size prefix, the mandatory prefix of an SSE
@@ -116,6 +118,13 @@
 #define X64_SREG_FS		(X64_SREG_BASE + 4U)
 #define X64_SREG_GS		(X64_SREG_BASE + 5U)
 
+/*
+ * The ids of the debug registers, after those of the segment registers, so that
+ * the hardware number of %drN is the id less X64_DR_BASE.
+ */
+#define X64_DR_BASE		(X64_SREG_BASE + 8U)
+#define X64_DR7			(X64_DR_BASE + 7U)
+
 /* The size an x87 register operand carries in x64_asm_operand.size. */
 #define X64_SIZE_X87		10
 
@@ -142,6 +151,9 @@ enum x64_form_operand {
 	X64F_CR,	/* a control register: %cr0, %cr2, %cr3, %cr4 or %cr8 */
 	X64F_SREG,	/* a segment register, the source of a store */
 	X64F_SREG_LOAD,	/* a segment register other than %cs, the destination of a load */
+	X64F_DR,	/* a debug register: %dr0 to %dr7 */
+	X64F_AL, X64F_AX, X64F_EAX,	/* the accumulator of that size (in, out, fnstsw) */
+	X64F_DX,	/* the %dx register, the port of in and out */
 	X64F_YMM,	/* a YMM register (VEX.256) */
 	X64F_YMM_M256	/* a YMM register or 256-bit memory */
 };
@@ -199,6 +211,7 @@ struct x64_modifier_name {
 
 static int x64_as_instruction(struct as_ctx *ctx, const char *mnemonic, struct as_lexer *lex);
 static int x64_reloc_uses_got(uint32_t type);
+static int x64_i386_fixup(struct as_ctx *ctx, struct as_fixup *fixup);
 static int x64_as_apply_fixup(struct as_ctx *ctx, const struct as_fixup *fixup, unsigned char *place, int64_t value);
 static unsigned x64_as_modifier(const char *name);
 static int x64_as_directive(struct as_ctx *ctx, const char *name, struct as_lexer *lex);
@@ -502,6 +515,63 @@ static const struct x64_form x64_forms[] = {
 	{ "ltr", 1, { X64F_RM16, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x00, 0x00 }, 3, -1, 0, -1 },
 	{ "movdqu", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0xF3, 0, 2, { 0x0F, 0x6F, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 	{ "movdqu", 2, { X64F_XMM, X64F_XMM_M128, X64F_NONE }, 0, 0xF3, 0, 2, { 0x0F, 0x7F, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
+
+	/*
+	 * The instructions a kernel's C code writes in its inline assembly.
+	 *
+	 * Values referenced: [SDM2] Vol.2 WBINVD, FINIT/FNINIT, FSTSW/FNSTSW, FXSAVE, FXRSTOR, XSAVE,
+	 * XRSTOR, XSAVEOPT, XSETBV, RDRAND, IN, OUT, INS, OUTS, INVLPG, CLFLUSH, MONITOR, MWAIT and MOV
+	 * (debug registers) instruction pages, Opcode tables (0F 09, DB E3, DD /7, DF E0, 0F AE /0, /1,
+	 * /4, /5, /6 with REX.W for the 64 forms, 0F 01 D1, 0F C7 /6, E4 ib, E5 ib, EC, ED, E6 ib,
+	 * E7 ib, EE, EF, 6C, 6D, 6E, 6F, 0F 01 /7, 0F AE /7, 0F 01 C8, 0F 01 C9, 0F 21 /r, 0F 23 /r).
+	 */
+	{ "wbinvd", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x09, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "fninit", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0xDB, 0xE3, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "fnstsw", 1, { X64F_AX, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0xDF, 0xE0, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "fnstsw", 1, { X64F_M16, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0xDD, 0x00, 0x00 }, 7, -1, 0, -1 },
+	{ "fxsave", 1, { X64F_M, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0xAE, 0x00 }, 0, -1, 0, -1 },
+	{ "fxrstor", 1, { X64F_M, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0xAE, 0x00 }, 1, -1, 0, -1 },
+	{ "xsave", 1, { X64F_M, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0xAE, 0x00 }, 4, -1, 0, -1 },
+	{ "xrstor", 1, { X64F_M, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0xAE, 0x00 }, 5, -1, 0, -1 },
+	{ "xsaveopt", 1, { X64F_M, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0xAE, 0x00 }, 6, -1, 0, -1 },
+	{ "fxsave64", 1, { X64F_M, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 2, { 0x0F, 0xAE, 0x00 }, 0, -1, 0, -1 },
+	{ "fxrstor64", 1, { X64F_M, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 2, { 0x0F, 0xAE, 0x00 }, 1, -1, 0, -1 },
+	{ "xsave64", 1, { X64F_M, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 2, { 0x0F, 0xAE, 0x00 }, 4, -1, 0, -1 },
+	{ "xrstor64", 1, { X64F_M, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 2, { 0x0F, 0xAE, 0x00 }, 5, -1, 0, -1 },
+	{ "xsaveopt64", 1, { X64F_M, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 2, { 0x0F, 0xAE, 0x00 }, 6, -1, 0, -1 },
+	{ "xsetbv", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 3, { 0x0F, 0x01, 0xD1 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "rdrand", 1, { X64F_R16, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 2, { 0x0F, 0xC7, 0x00 }, 6, -1, 0, -1 },
+	{ "rdrand", 1, { X64F_R32, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0xC7, 0x00 }, 6, -1, 0, -1 },
+	{ "rdrand", 1, { X64F_R64, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 2, { 0x0F, 0xC7, 0x00 }, 6, -1, 0, -1 },
+	{ "rdrandw", 1, { X64F_R16, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 2, { 0x0F, 0xC7, 0x00 }, 6, -1, 0, -1 },
+	{ "rdrandl", 1, { X64F_R32, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0xC7, 0x00 }, 6, -1, 0, -1 },
+	{ "rdrandq", 1, { X64F_R64, X64F_NONE, X64F_NONE }, 0, 0x00, 1, 2, { 0x0F, 0xC7, 0x00 }, 6, -1, 0, -1 },
+	{ "inb", 2, { X64F_IMM8U, X64F_AL, X64F_NONE }, 0, 0x00, 0, 1, { 0xE4, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, 0 },
+	{ "inb", 2, { X64F_DX, X64F_AL, X64F_NONE }, 0, 0x00, 0, 1, { 0xEC, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "inw", 2, { X64F_IMM8U, X64F_AX, X64F_NONE }, 2, 0x00, 0, 1, { 0xE5, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, 0 },
+	{ "inw", 2, { X64F_DX, X64F_AX, X64F_NONE }, 2, 0x00, 0, 1, { 0xED, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "inl", 2, { X64F_IMM8U, X64F_EAX, X64F_NONE }, 0, 0x00, 0, 1, { 0xE5, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, 0 },
+	{ "inl", 2, { X64F_DX, X64F_EAX, X64F_NONE }, 0, 0x00, 0, 1, { 0xED, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "outb", 2, { X64F_AL, X64F_IMM8U, X64F_NONE }, 0, 0x00, 0, 1, { 0xE6, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, 1 },
+	{ "outb", 2, { X64F_AL, X64F_DX, X64F_NONE }, 0, 0x00, 0, 1, { 0xEE, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "outw", 2, { X64F_AX, X64F_IMM8U, X64F_NONE }, 2, 0x00, 0, 1, { 0xE7, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, 1 },
+	{ "outw", 2, { X64F_AX, X64F_DX, X64F_NONE }, 2, 0x00, 0, 1, { 0xEF, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "outl", 2, { X64F_EAX, X64F_IMM8U, X64F_NONE }, 0, 0x00, 0, 1, { 0xE7, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, 1 },
+	{ "outl", 2, { X64F_EAX, X64F_DX, X64F_NONE }, 0, 0x00, 0, 1, { 0xEF, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "insb", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0x6C, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "insw", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0x6D, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "insl", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0x6D, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "outsb", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0x6E, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "outsw", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 2, 0x00, 0, 1, { 0x6F, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "outsl", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 1, { 0x6F, 0x00, 0x00 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "invlpg", 1, { X64F_M, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x01, 0x00 }, 7, -1, 0, -1 },
+	{ "clflush", 1, { X64F_M, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0xAE, 0x00 }, 7, -1, 0, -1 },
+	{ "monitor", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 3, { 0x0F, 0x01, 0xC8 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "mwait", 0, { X64F_NONE, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 3, { 0x0F, 0x01, 0xC9 }, X64_MODRM_NONE, -1, -1, -1 },
+	{ "movq", 2, { X64F_DR, X64F_R64, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x21, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
+	{ "movq", 2, { X64F_R64, X64F_DR, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x23, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "mov", 2, { X64F_DR, X64F_R64, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x21, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
+	{ "mov", 2, { X64F_R64, X64F_DR, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x23, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 LDMXCSR and STMXCSR instruction pages, Opcode tables (0F AE /2, 0F AE /3; the operand is a 32-bit memory location). */
 	{ "ldmxcsr", 1, { X64F_M32, X64F_NONE, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0xAE, 0x00 }, 2, -1, 0, -1 },
@@ -818,6 +888,16 @@ static const struct x64_register_name x64_register_names[] = {
 	{ "cr3", X64_CR3, 8, 0 },
 	{ "cr4", X64_CR4, 8, 0 },
 	{ "cr8", X64_CR8, 8, 0 },
+
+	/* The debug registers; dr4 and dr5 stand for dr6 and dr7 while CR4.DE is clear. */
+	{ "dr0", X64_DR_BASE + 0U, 8, 0 },
+	{ "dr1", X64_DR_BASE + 1U, 8, 0 },
+	{ "dr2", X64_DR_BASE + 2U, 8, 0 },
+	{ "dr3", X64_DR_BASE + 3U, 8, 0 },
+	{ "dr4", X64_DR_BASE + 4U, 8, 0 },
+	{ "dr5", X64_DR_BASE + 5U, 8, 0 },
+	{ "dr6", X64_DR_BASE + 6U, 8, 0 },
+	{ "dr7", X64_DR7, 8, 0 },
 
 	/* The instruction pointer, which only a memory operand's base may be. */
 	{ "rip", X64_RIP, 8, 0 },
@@ -1342,6 +1422,13 @@ x64_as_instruction(
 		uses_got = x64_reloc_uses_got(fixup.reloc_type);
 		if (uses_got)
 			fixup.flags = AS_FIXUP_KEEP_SYMBOL;
+
+		/* The 64-bit code of an i386 object (.code64) takes the i386 relocation of the field. */
+		if (as_target(ctx)->arch == ZC_ARCH_I386) {
+			status = x64_i386_fixup(ctx, &fixup);
+			if (status != 0)
+				return -1;
+		}
 		as_add_fixup(ctx, &fixup);
 	}
 
@@ -1374,6 +1461,69 @@ x64_reloc_uses_got(
 	}
 
 	/* Any other type is computed from the symbol's address or offset and may name its section. */
+	return 0;
+}
+
+/*
+ * Gives a fixup of the 64-bit code of an i386 object (.code64) the i386 relocation that patches the same field in the
+ * same way: 0, or -1 after a diagnostic.  A sign-extended 32-bit field is R_386_32, whose 32 bits are the same.  The
+ * i386 object has no 64-bit field, and no global offset table or TLS model for such code, so a modifier or a type of
+ * those is refused.
+ *
+ * Values referenced: [X64] 4.4.1 Table 4.9 and [I386ABI] 3.3.1 Table 3.6 (8, 16, 32, 32S, PC8, PC16, PC32 and PLT32:
+ * S + A or S + A - P in a field of 1, 2 or 4 bytes).
+ */
+static int
+x64_i386_fixup(
+	struct as_ctx *ctx,
+	struct as_fixup *fixup)
+{
+	uint32_t type;
+
+	/* A modifier was read by the i386 part, so it means nothing to this encoding. */
+	if (fixup->expr.modifier != 0) {
+		zc_error(as_diag(ctx), as_location(ctx), "a modifier is not supported in 64-bit code of an i386 object");
+		return -1;
+	}
+
+	/* The types whose calculation is the same in both. */
+	switch (fixup->reloc_type) {
+	case ZC_R_X86_64_8:
+		type = ZC_R_386_8;
+		break;
+
+	case ZC_R_X86_64_16:
+		type = ZC_R_386_16;
+		break;
+
+	case ZC_R_X86_64_32:
+	case ZC_R_X86_64_32S:
+		type = ZC_R_386_32;
+		break;
+
+	case ZC_R_X86_64_PC8:
+		type = ZC_R_386_PC8;
+		break;
+
+	case ZC_R_X86_64_PC16:
+		type = ZC_R_386_PC16;
+		break;
+
+	case ZC_R_X86_64_PC32:
+		type = ZC_R_386_PC32;
+		break;
+
+	case ZC_R_X86_64_PLT32:
+		type = ZC_R_386_PLT32;
+		break;
+
+	default:
+		zc_error(as_diag(ctx), as_location(ctx), "relocation type %u is not supported in 64-bit code of an i386 object", (unsigned)fixup->reloc_type);
+		return -1;
+	}
+
+	/* Succeeded: the field takes the i386 type. */
+	fixup->reloc_type = type;
 	return 0;
 }
 
@@ -1732,8 +1882,9 @@ static int
 x64_is_string_form(
 	const struct x64_form *form)
 {
-	static const char *const names[] = { "movs", "stos", "lods", "cmps", "scas", NULL };
+	static const char *const names[] = { "movs", "stos", "lods", "cmps", "scas", "ins", "outs", NULL };
 	size_t length;
+	size_t stem;
 	unsigned index;
 	int different;
 
@@ -1741,12 +1892,13 @@ x64_is_string_form(
 	if (form->operand_count != 0)
 		return 0;
 	length = strlen(form->mnemonic);
-	if (length != 5)
-		return 0;
 	for (index = 0;
 	     names[index] != NULL;
 	     index++) {
-		different = strncmp(form->mnemonic, names[index], 4);
+		stem = strlen(names[index]);
+		if (length != stem + 1)
+			continue;
+		different = strncmp(form->mnemonic, names[index], stem);
 		if (different == 0)
 			return 1;
 	}
@@ -1895,12 +2047,40 @@ x64_operand_matches(
 			return 0;
 		return 1;
 
+	case X64F_DR:
+		if (operand->kind != X64_OPD_REG)
+			return 0;
+		if (operand->reg < X64_DR_BASE || operand->reg > X64_DR7)
+			return 0;
+		return 1;
+
 	case X64F_CL:
 		if (!is_general)
 			return 0;
 		if (operand->size != 1)
 			return 0;
 		if (operand->reg != X64_RCX)
+			return 0;
+		return 1;
+
+	case X64F_AL:
+	case X64F_AX:
+	case X64F_EAX:
+		size = 1U << (form_operand - X64F_AL);
+		if (!is_general)
+			return 0;
+		if (operand->size != size)
+			return 0;
+		if (operand->reg != X64_RAX)
+			return 0;
+		return 1;
+
+	case X64F_DX:
+		if (!is_general)
+			return 0;
+		if (operand->size != 2)
+			return 0;
+		if (operand->reg != X64_RDX)
 			return 0;
 		return 1;
 
@@ -2033,6 +2213,10 @@ x64_hw_number(
 	/* A segment register's number is its place among the segment registers. */
 	if (reg >= X64_SREG_BASE && reg <= X64_SREG_GS)
 		return reg - X64_SREG_BASE;
+
+	/* A debug register's number is the number in its name. */
+	if (reg >= X64_DR_BASE && reg <= X64_DR7)
+		return reg - X64_DR_BASE;
 
 	/* The parser and the matching never let any other register reach the encoder. */
 	zc_internal_error(__FILE__, __LINE__, "register without a hardware number");
