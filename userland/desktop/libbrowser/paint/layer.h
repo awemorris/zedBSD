@@ -85,23 +85,28 @@
 /*
  * The kinds of command a frame's drawing is made of, in the order they are
  * drawn: a range of instances, a hole (an instance written as it is, over what
- * is under it), the composition of a group's picture (a job), and a backdrop
+ * is under it), the composition of a group's picture (a job), a backdrop
  * filter (a job too): the drawing so far is copied out, filtered, and drawn
- * over itself again.
+ * over itself again, and a range of one or more instances drawn from an
+ * image's own texture.
  */
 #define GPU_COMMAND_RANGE	0
 #define GPU_COMMAND_HOLE	1
 #define GPU_COMMAND_LAYER	2
 #define GPU_COMMAND_BACKDROP	3
+#define GPU_COMMAND_IMAGE	4
 
 /*
  * One command: a range is count instances from the instance first; a hole is
- * the one instance first; a composition or a backdrop is the job first.
+ * the one instance first; a composition or a backdrop is the job first; an
+ * image's is count instances from the instance first, drawn through the set of
+ * the texture of that index (texture.h).
  */
 struct paint_gpu_command {
 	int kind;
 	size_t first;
 	size_t count;
+	size_t texture;
 };
 
 /*
