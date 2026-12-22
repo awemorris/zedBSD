@@ -10536,7 +10536,7 @@ values_clip_path_data(
 	size_t count,
 	struct css_declared_shape *shape)
 {
-	const struct css_token *items[3];
+	const struct css_token *items[4];
 	struct vec_path_view view;
 	struct vec_path path;
 	struct vec_rect bounds;
@@ -10546,10 +10546,10 @@ values_clip_path_data(
 	int complete;
 	int error;
 
-	/* The arguments: a fill rule and its comma, then one string. */
+	/* The arguments: a fill rule and its comma, then one string (a fourth item is too many). */
 	if (count < 2U || tokens[count - 1U].type != CSS_TOKEN_CLOSE_PAREN)
 		return EINVAL;
-	found = values_shape_items(tokens + 1, count - 2U, items, 3);
+	found = values_shape_items(tokens + 1, count - 2U, items, 4);
 	if (found == 3U) {
 		if (items[0]->type != CSS_TOKEN_IDENT || items[1]->type != CSS_TOKEN_COMMA ||
 		    (!css_ident_equal(items[0], "nonzero") && !css_ident_equal(items[0], "evenodd")))
