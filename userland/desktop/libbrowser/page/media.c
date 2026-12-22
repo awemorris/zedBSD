@@ -735,7 +735,7 @@ page_media_process(
 			drawn = media_follow(media, before);
 		media_element_follow(media, before);
 		if (drawn)
-			page->media_generation++;
+			page->media_picture_generation++;
 	}
 }
 

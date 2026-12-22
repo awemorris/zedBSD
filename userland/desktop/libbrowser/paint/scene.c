@@ -21,6 +21,7 @@
 
 #include "paint/paint.h"
 #include "base/base.h"
+#include "base/stats.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -77,6 +78,8 @@ paint_scene_make(
 	scene->list = *list;
 	paint_list_init(list);
 	wb_vector_init(&scene->holds, sizeof(struct img_hold *));
+	wb_vector_init(&scene->live, sizeof(struct paint_scene_live));
+	scene->renewable = scene->list.frames.count == 0;
 
 	/* The images its items draw, held and copied. */
 	error = scene_images(scene);
@@ -126,14 +129,124 @@ paint_scene_release(
 		img_hold_release(*hold);
 	}
 	wb_vector_release(&scene->holds);
+	wb_vector_release(&scene->live);
 
 	/* The font files. */
 	for (face = 0; face < TEXT_FACES; face++)
 		text_bytes_release(scene->faces[face]);
 
-	/* The list, its frames' documents with it. */
+	/* The list, its frames' documents with it, and the scene it shares them with. */
 	paint_release(&scene->list);
+	paint_scene_release(scene->base);
 	free(scene);
+}
+
+/*
+ * Makes a scene of the same items as old, a scene the page renews in place
+ * of painting its list again when only the pixels of its canvases and
+ * videos changed: each live image item takes the picture its record has
+ * now (held), every other item is old's as it was.  The new scene holds
+ * the scene whose arena, frames and pins it shares.  Called on the thread
+ * of the page, whose records the live items were copied from and which
+ * still stand (the layout the list was made of stands).  Reports 0, EAGAIN
+ * when old may not be renewed or a picture is no longer of the shape the
+ * list has (the page paints its list again), or ENOMEM.
+ */
+int
+paint_scene_renew(
+	const struct paint_scene *old,
+	const struct text_system *text,
+	struct paint_scene **out)
+{
+	const struct paint_scene_live *live;
+	const struct img_bitmap *source;
+	struct paint_scene *scene;
+	struct paint_item *item;
+	struct img_bitmap *copy;
+	struct img_hold *hold;
+	size_t bytes;
+	size_t index;
+	int face;
+	int error;
+
+	/* Only a scene without frames painted in or video holes, whose pictures keep their shape. */
+	*out = NULL;
+	if (!old->renewable)
+		return EAGAIN;
+	for (index = 0; index < old->live.count; index++) {
+		live = wb_vector_at(&old->live, index);
+		item = wb_vector_at(&old->list.items, live->index);
+		source = live->source;
+		if (source->width != item->image->width || source->height != item->image->height ||
+		    source->layer != item->image->layer || (source->pixels == NULL) != (item->image->pixels == NULL))
+			return EAGAIN;
+	}
+
+	/* The scene: old's place, its items copied, sharing the root scene. */
+	scene = calloc(1, sizeof(*scene));
+	if (scene == NULL)
+		return ENOMEM;
+	scene->refs = 1U;
+	paint_list_init(&scene->list);
+	wb_vector_init(&scene->holds, sizeof(struct img_hold *));
+	wb_vector_init(&scene->live, sizeof(struct paint_scene_live));
+	scene->renewable = 1;
+	scene->base = old->base != NULL ? old->base : (struct paint_scene *)old;
+	paint_scene_retain(scene->base);
+	scene->list.canvas_color = old->list.canvas_color;
+	scene->list.width = old->list.width;
+	scene->list.height = old->list.height;
+	scene->list.canvas_set = old->list.canvas_set;
+	scene->list.pin_flags = old->list.pin_flags;
+	scene->list.pins = old->list.pins;
+	scene->list.pin_count = old->list.pin_count;
+	for (face = 0; face < TEXT_FACES; face++)
+		scene->faces[face] = text_face_bytes(text, face);
+	bytes = old->list.items.count * sizeof(struct paint_item);
+	if (bytes != 0) {
+		scene->list.items.items = malloc(bytes);
+		if (scene->list.items.items == NULL) {
+			paint_scene_release(scene);
+			return ENOMEM;
+		}
+		memcpy(scene->list.items.items, old->list.items.items, bytes);
+		scene->list.items.count = old->list.items.count;
+		scene->list.items.capacity = old->list.items.count;
+	}
+	scene->list.stats_bytes = bytes;
+	wb_stats_memory_add(WB_MEMORY_LIST, (int64_t)bytes);
+
+	/* Each live item: the record as the page has it now, held. */
+	error = 0;
+	for (index = 0; index < old->live.count && error == 0; index++) {
+		live = wb_vector_at(&old->live, index);
+		item = wb_vector_at(&scene->list.items, live->index);
+		copy = wb_arena_alloc(&scene->list.arena, sizeof(*copy));
+		if (copy == NULL) {
+			error = ENOMEM;
+			break;
+		}
+		hold = img_hold_retain(live->source);
+		if (hold != NULL) {
+			error = wb_vector_push(&scene->holds, &hold);
+			if (error != 0) {
+				img_hold_release(hold);
+				break;
+			}
+		}
+		*copy = *live->source;
+		copy->hold = NULL;
+		item->image = copy;
+		error = wb_vector_push(&scene->live, live);
+	}
+	if (error != 0) {
+		paint_scene_release(scene);
+		return error;
+	}
+
+	/* Succeeded: the scene points at nothing the page changes. */
+	*out = scene;
+	return 0;
 }
 
 /*
@@ -150,6 +263,7 @@ scene_images(
 	struct paint_item *item;
 	struct img_hold *hold;
 	struct img_bitmap *copy;
+	struct paint_scene_live live;
 	size_t capacity;
 	size_t index;
 	int error;
@@ -167,9 +281,20 @@ scene_images(
 	for (index = 0; index < scene->list.items.count; index++) {
 		item = wb_vector_at(&scene->list.items, index);
 
-		/* A video item has no image: the picture it stands for is not the scene's. */
+		/* A video item has no image: the picture it stands for is not the scene's (nor can a renewed scene follow it). */
+		if (item->kind == PAINT_VIDEO)
+			scene->renewable = 0;
 		if (item->kind == PAINT_VIDEO || item->image == NULL)
 			continue;
+
+		/* A live item: the record it was copied from, for a renewed scene to read again. */
+		if (item->live) {
+			live.index = index;
+			live.source = item->image;
+			error = wb_vector_push(&scene->live, &live);
+			if (error != 0)
+				break;
+		}
 
 		/* An image of an arena lives as long as the list; one that has its size and no pixels yet is copied (the page puts them into its own record later, while the scene is drawn). */
 		if (item->image->hold == NULL && (item->image->pixels != NULL || item->image->layer != 0))

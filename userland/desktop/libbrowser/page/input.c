@@ -1422,6 +1422,8 @@ page_needs_paint(
 	/* A picture of a video that came since (ws121-p004). */
 	if (page->painted_media != page->media_generation)
 		return 1;
+	if (page->painted_media_picture != page->media_picture_generation)
+		return 1;
 
 	/* A canvas drawn on since. */
 	if (page->painted_canvas != page->canvas_generation)
@@ -1437,6 +1439,29 @@ page_needs_paint(
 
 	/* The display list is up to date. */
 	return 0;
+}
+
+/*
+ * Tells whether the only change since the display list was made is in the
+ * pixels of the canvases drawn on and of the videos' pictures, the list
+ * having gone into a scene: the scene is renewed (paint_scene_renew,
+ * page_paint_pixels_taken) in place of painting the list again.
+ */
+int
+page_paint_pixels_only(
+	const struct page *page)
+{
+	/* Only a list painted and taken into a scene. */
+	if (!page->painted || !page->paint_taken)
+		return 0;
+
+	/* Nothing else moved since. */
+	if (page->painted_focus != page->focus_generation || page->painted_media != page->media_generation ||
+	    page->painted_images_pixels != page->images_pixels_generation || page->painted_fonts_hidden != page->fonts_hidden_generation)
+		return 0;
+
+	/* A canvas drawn on, or a video's picture. */
+	return page->painted_canvas != page->canvas_generation || page->painted_media_picture != page->media_picture_generation;
 }
 
 /*
