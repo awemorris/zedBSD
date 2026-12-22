@@ -485,36 +485,90 @@ drag_until_asked(struct env *env, float *y)
 		finger_drag(env, 1, 20.0f, y);
 }
 
-/* (g4) The page has a touch-action; the view answers inner, the finger lifts, then the page allows the scroll: the inner scroller flies on, the page stays. */
+/*
+ * The page has a touch-action; the view answers (kind) while the finger is down (when 0) or with its lift (when 1), and the page allows the
+ * scroll after the lift.  Returns how far the flick moved what the answer named (the inner scroller, or the page from 1000); *waiting is
+ * what went to the inner scroller before the page's answer.
+ */
+static double
+lift_flick(int when, int kind, double *waiting)
+{
+	struct env env;
+	double moved;
+	float y;
+	int index;
+
+	env_open(&env, NEVER, kind);
+	env.uses = 1;
+	env.scroll = 1000.0;
+	drag_until_asked(&env, &y);
+	CHECK(env.asked != 0U, "g4: not asked");
+	if (when == 0) {
+		shell_touch_target(&env.touch, env.asked, kind, 0.0, 0.0, 0.0, 0.0, 0.0, INNER_HIGH, 300.0, 300.0);
+		round_once(&env);
+	}
+	feed(&env, SHELL_TOUCH_UP, 1, 0.0f, 0.0f);
+	if (when == 1)
+		shell_touch_target(&env.touch, env.asked, kind, 0.0, 0.0, 0.0, 0.0, 0.0, INNER_HIGH, 300.0, 300.0);
+	round_once(&env);
+	*waiting = env.inner;
+	page_answer(&env, SHELL_TOUCH_ACTIONS_ALL);
+	for (index = 0; index < 100; index++)
+		round_once(&env);
+	moved = env.scroll - 1000.0;
+	if (kind == SHELL_TOUCH_ANSWER_INNER) {
+		CHECK(fabs(env.scroll - 1000.0) < 0.5, "g4/%d: the page moved to %.1f", when, env.scroll);
+		moved = env.inner;
+	}
+	env_close(&env);
+	return moved;
+}
+
+/*
+ * (g4) The page has a touch-action; the view answers inner, the finger lifts, then the page allows the scroll: the inner scroller moves
+ * nothing while the page is waited for, then as far as the page does for the same flick answered as the page's, and the page stays.
+ */
 static void
 test_finger_lift_inner_then_page(void)
+{
+	double page;
+	double inner;
+	double waiting;
+	int when;
+
+	for (when = 0; when < 2; when++) {
+		page = lift_flick(when, SHELL_TOUCH_ANSWER_PAGE, &waiting);
+		inner = lift_flick(when, SHELL_TOUCH_ANSWER_INNER, &waiting);
+		CHECK(page > 40.0, "g4/%d: the page's flick moved only %.1f", when, page);
+		CHECK(fabs(waiting) < 0.5, "g4/%d: the inner scroller moved %.1f before the page answered", when, waiting);
+		CHECK(fabs(inner - page) < 0.5, "g4/%d: the inner scroller moved %.1f, the page's flick %.1f", when, inner, page);
+	}
+}
+
+/* (g6) The finger stays down; the view answers inner while the page is waited for, a script scrolls the page, the page keeps the touch: nothing moves inside, the page's scroll stays. */
+static void
+test_finger_inner_page_keeps(void)
 {
 	struct env env;
 	float y;
 	int index;
-	int when;
 
-	for (when = 0; when < 2; when++) {
-		env_open(&env, NEVER, SHELL_TOUCH_ANSWER_INNER);
-		env.uses = 1;
-		env.scroll = 1000.0;
-		drag_until_asked(&env, &y);
-		CHECK(env.asked != 0U, "g4: not asked");
-		if (when == 0) {
-			shell_touch_target(&env.touch, env.asked, SHELL_TOUCH_ANSWER_INNER, 0.0, 0.0, 0.0, 0.0, 0.0, INNER_HIGH, 300.0, 300.0);
-			round_once(&env);
-		}
-		feed(&env, SHELL_TOUCH_UP, 1, 0.0f, 0.0f);
-		if (when == 1)
-			shell_touch_target(&env.touch, env.asked, SHELL_TOUCH_ANSWER_INNER, 0.0, 0.0, 0.0, 0.0, 0.0, INNER_HIGH, 300.0, 300.0);
+	env_open(&env, NEVER, SHELL_TOUCH_ANSWER_INNER);
+	env.uses = 1;
+	env.scroll = 1000.0;
+	drag_until_asked(&env, &y);
+	shell_touch_target(&env.touch, env.asked, SHELL_TOUCH_ANSWER_INNER, 0.0, 0.0, 0.0, 0.0, 0.0, INNER_HIGH, 300.0, 300.0);
+	round_once(&env);
+	env.scroll = 1200.0;
+	round_once(&env);
+	CHECK(fabs(env.inner) < 0.5 && fabs(env.scroll - 1200.0) < 0.5, "g6: inner %.1f scroll %.1f while the page is waited for", env.inner, env.scroll);
+	page_answer(&env, 0U);
+	finger_drag(&env, 3, 20.0f, &y);
+	feed(&env, SHELL_TOUCH_UP, 1, 0.0f, 0.0f);
+	for (index = 0; index < 20; index++)
 		round_once(&env);
-		page_answer(&env, SHELL_TOUCH_ACTIONS_ALL);
-		for (index = 0; index < 100; index++)
-			round_once(&env);
-		CHECK(fabs(env.scroll - 1000.0) < 0.5, "g4/%d: the page moved to %.1f", when, env.scroll);
-		CHECK(env.inner > 40.0, "g4/%d: the inner scroller got only %.1f", when, env.inner);
-		env_close(&env);
-	}
+	CHECK(fabs(env.inner) < 0.5 && fabs(env.scroll - 1200.0) < 0.5, "g6: inner %.1f scroll %.1f", env.inner, env.scroll);
+	env_close(&env);
 }
 
 /* (g5) The finger lifts, the view answers inner, the compositor cancels: no inner scroller is left, and a tap after it moves nothing. */
@@ -690,6 +744,7 @@ main(void)
 	test_finger_lift_answer_then_down();
 	test_finger_lift_inner_then_page();
 	test_finger_lift_cancel();
+	test_finger_inner_page_keeps();
 	test_pad_no_answer();
 	test_pad_inner();
 	test_pad_lift_no_answer();
