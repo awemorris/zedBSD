@@ -5353,7 +5353,7 @@ computed_mask_entry(
 
 /*
  * Writes shape-outside or clip-path: none, a reference box, a gradient, or a basic shape with the components that
- * stand for the defaults left out (the closest-side radii, the center, the box omitted names, corners of no radius).
+ * stand for the defaults left out (the closest-side radii, a center not written, the box omitted names, corners of no radius).
  */
 static int
 computed_shape_outside(
@@ -5497,7 +5497,7 @@ computed_shape_polygon(
 	return computed_ascii(")", out);
 }
 
-/* Writes circle() or ellipse(): the radii unless both are closest-side, then "at" and the center unless it is the middle. */
+/* Writes circle() or ellipse(): the radii unless both are closest-side, then "at" and the center when the value wrote one. */
 static int
 computed_shape_circle(
 	const struct css_shape *shape,
@@ -5505,7 +5505,6 @@ computed_shape_circle(
 {
 	struct css_length center[2];
 	int radii;
-	int middle;
 	int error;
 
 	/* The function's name. */
@@ -5536,17 +5535,10 @@ computed_shape_circle(
 			return error;
 	}
 
-	/* The center, as percentages from the left and the top. */
-	computed_shape_center(shape, 0, &center[0]);
-	computed_shape_center(shape, 1, &center[1]);
-	middle = 1;
-	if (center[0].unit != CSS_UNIT_PERCENT || center[0].value != 50.0f || center[0].offset != 0.0f)
-		middle = 0;
-	if (center[1].unit != CSS_UNIT_PERCENT || center[1].value != 50.0f || center[1].offset != 0.0f)
-		middle = 0;
-
-	/* "at" and the center, after a space when a radius came before it. */
-	if (!middle) {
+	/* "at" and the center, as offsets from the left and the top, after a space when a radius came before it. */
+	if (shape->at_given) {
+		computed_shape_center(shape, 0, &center[0]);
+		computed_shape_center(shape, 1, &center[1]);
 		if (radii) {
 			error = computed_ascii(" ", out);
 			if (error != 0)
