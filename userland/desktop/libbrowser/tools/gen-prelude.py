@@ -5,7 +5,7 @@
 """Makes the C strings that hold the prelude, the parts of the web platform
 written in the page's own language.
 
-  gen-prelude.py            write bind/prelude-source.inc, bind/prelude-net.inc and bind/prelude-intl.inc
+  gen-prelude.py            write bind/prelude-source.inc, bind/prelude-net.inc, bind/prelude-intl.inc and bind/prelude-surface.inc
   gen-prelude.py --check    write nothing; compare them with the committed ones
 
 bind/prelude-source.inc is made from the files of bind/prelude/ (except
@@ -13,7 +13,10 @@ net.js) joined in the order of PARTS below, and bind/prelude-net.inc from
 bind/prelude/net.js.  bind/prelude-intl.inc is made from the files of
 bind/intl/ (one per language, named after its tag: en.js, ja.js): each holds
 one object literal in parentheses, the locale data of that language, which
-the prelude evaluates when a page first uses the language.  Each .js file starts with the four lines of HEADER
+the prelude evaluates when a page first uses the language.  bind/prelude-surface.inc is made from the files of
+bind/surface-js/ (one per script group, named after the group: subtle.js): each holds one function expression
+that the surface table's members call into, evaluated when a page first uses the group, and it must not name the
+global object (a page may have changed it).  Each .js file starts with the four lines of HEADER
 (three comment lines and an empty line); the rest, the body, is the text
 that goes into the C string.  A body may be empty; any other body ends with
 a newline and has no control character (a tab or a carriage return
@@ -26,6 +29,7 @@ that a build that looks at the times of the .c and .h files rebuilds.
 """
 
 import os
+import re
 import sys
 
 HEADER = "// zedBSD\n// Copyright (C) 2026 Awe Morris\n// SPDX-License-Identifier: Zlib\n\n"
@@ -45,6 +49,7 @@ PARTS = [
 LIBBROWSER = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 PRELUDE_DIR = os.path.join(LIBBROWSER, "bind", "prelude")
 INTL_DIR = os.path.join(LIBBROWSER, "bind", "intl")
+SURFACE_JS_DIR = os.path.join(LIBBROWSER, "bind", "surface-js")
 BIND_DIR = os.path.join(LIBBROWSER, "bind")
 
 
@@ -131,6 +136,19 @@ def make_intl_inc(languages):
     return "".join(out)
 
 
+def make_group_inc(groups):
+    """Returns the text of bind/prelude-surface.inc for GROUPS, a sorted list of (name, body)."""
+    out = ["/* Made by tools/gen-prelude.py from the files of bind/surface-js/; edit those and run the script. */\n"]
+    for name, body in groups:
+        out.append(make_pieces("prelude_group_%s" % name.replace("-", "_"), body))
+    out.append("static const struct prelude_group prelude_groups[] = {\n")
+    for name, body in groups:
+        variable = "prelude_group_%s" % name.replace("-", "_")
+        out.append('\t{ "%s", %s, sizeof(%s) / sizeof(%s[0]) },\n' % (name, variable, variable, variable))
+    out.append("};\n")
+    return "".join(out)
+
+
 def build_outputs():
     """Returns [(path, content)] of the two files."""
     body = "".join(read_body(os.path.join(PRELUDE_DIR, part + ".js")) for part in PARTS)
@@ -141,6 +159,16 @@ def build_outputs():
         if extension != ".js" or not tag.isalpha() or not tag.islower():
             raise InputError("bind/intl/%s: not a file named after a language tag (en.js)" % name)
         languages.append((tag, read_body(os.path.join(INTL_DIR, name))))
+    groups = []
+    for name in sorted(os.listdir(SURFACE_JS_DIR)):
+        group, extension = os.path.splitext(name)
+        if extension != ".js" or re.fullmatch(r"[a-z][a-z0-9-]*", group) is None:
+            raise InputError("bind/surface-js/%s: not a file named after a group (subtle.js)" % name)
+        text = read_body(os.path.join(SURFACE_JS_DIR, name))
+        word = re.search(r"\b(globalThis|window|self)\b", text)
+        if word is not None:
+            raise InputError("bind/surface-js/%s: the source names %s, which the page may have changed" % (name, word.group(1)))
+        groups.append((group, text))
     return [
         (os.path.join(BIND_DIR, "prelude-source.inc"),
          make_inc("prelude_source",
@@ -151,6 +179,7 @@ def build_outputs():
                   "/* Made by tools/gen-prelude.py from bind/prelude/net.js; edit that and run the script. */",
                   net)),
         (os.path.join(BIND_DIR, "prelude-intl.inc"), make_intl_inc(languages)),
+        (os.path.join(BIND_DIR, "prelude-surface.inc"), make_group_inc(groups)),
     ]
 
 

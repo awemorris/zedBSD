@@ -102,3 +102,37 @@ X	FileList	lazy	illegal	none
 X	DOMStringList	lazy	illegal	none
 R	FileList	object
 R	DOMStringList	object
+
+# Web Crypto: the window's crypto object (made with the window; bind/subtle.c gives it Crypto's prototype), the keys and the SubtleCrypto
+# object, whose algorithms are the script group "subtle" (bind/subtle.c forwards each member to it).
+X	Crypto	eager	illegal	wrap
+X	CryptoKey	lazy	illegal	wrap
+X	SubtleCrypto	lazy	illegal	wrap
+R	Crypto	object
+R	CryptoKey	object
+R	SubtleCrypto	object
+M	Crypto	getRandomValues	native:bind_crypto_get_random_values
+M	Crypto	subtle	native:bind_crypto_subtle
+M	Crypto	randomUUID	native:bind_crypto_random_uuid
+M	CryptoKey	type	native:bind_subtle_key_type
+M	CryptoKey	extractable	native:bind_subtle_key_extractable
+M	CryptoKey	algorithm	native:bind_subtle_key_algorithm
+M	CryptoKey	usages	native:bind_subtle_key_usages
+M	SubtleCrypto	decrypt	native:bind_subtle_decrypt
+M	SubtleCrypto	deriveBits	native:bind_subtle_derive_bits
+M	SubtleCrypto	deriveKey	native:bind_subtle_derive_key
+M	SubtleCrypto	digest	native:bind_subtle_digest
+M	SubtleCrypto	encrypt	native:bind_subtle_encrypt
+M	SubtleCrypto	exportKey	native:bind_subtle_export_key
+M	SubtleCrypto	generateKey	native:bind_subtle_generate_key
+M	SubtleCrypto	importKey	native:bind_subtle_import_key
+M	SubtleCrypto	sign	native:bind_subtle_sign
+M	SubtleCrypto	unwrapKey	native:bind_subtle_unwrap_key
+M	SubtleCrypto	verify	native:bind_subtle_verify
+M	SubtleCrypto	wrapKey	native:bind_subtle_wrap_key
+M	SubtleCrypto	decapsulateBits	native:bind_subtle_decapsulate_bits
+M	SubtleCrypto	decapsulateKey	native:bind_subtle_decapsulate_key
+M	SubtleCrypto	encapsulateBits	native:bind_subtle_encapsulate_bits
+M	SubtleCrypto	encapsulateKey	native:bind_subtle_encapsulate_key
+M	SubtleCrypto	getPublicKey	native:bind_subtle_get_public_key
+M	SubtleCrypto	supports	native:bind_subtle_supports

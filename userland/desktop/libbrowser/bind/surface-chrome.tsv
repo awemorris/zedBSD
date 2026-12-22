@@ -1392,6 +1392,7 @@ I	DOMMatrixReadOnly	Object	0	new
 I	DOMMatrix	DOMMatrixReadOnly	0	new
 I	DOMError	Object	1	new
 I	CustomElementRegistry	Object	0	new
+I	CryptoKey	Object	0	illegal
 I	Crypto	Object	0	illegal
 I	CountQueuingStrategy	Object	1	new
 I	ContentVisibilityAutoStateChangeEvent	Event	1	new
@@ -1498,6 +1499,7 @@ I	RelativeOrientationSensor	OrientationSensor	0	new
 I	Sensor	EventTarget	0	illegal
 I	SensorErrorEvent	Event	2	new
 I	StorageManager	Object	0	illegal
+I	SubtleCrypto	Object	0	illegal
 I	XRDOMOverlayState	Object	0	illegal
 I	XRLayer	EventTarget	0	illegal
 I	XRWebGLBinding	Object	2	new
@@ -2721,6 +2723,29 @@ P	Crypto	getRandomValues	op	1	-
 P	Crypto	constructor	op	0	-
 P	Crypto	subtle	attr	-	SubtleCrypto
 P	Crypto	randomUUID	op	0	-
+P	CryptoKey	type	attr	-	KeyType
+P	CryptoKey	extractable	attr	-	boolean
+P	CryptoKey	algorithm	attr	-	object
+P	CryptoKey	usages	attr	-	object
+P	CryptoKey	constructor	op	0	-
+P	SubtleCrypto	decrypt	op	3	-
+P	SubtleCrypto	deriveBits	op	2	-
+P	SubtleCrypto	deriveKey	op	5	-
+P	SubtleCrypto	digest	op	2	-
+P	SubtleCrypto	encrypt	op	3	-
+P	SubtleCrypto	exportKey	op	2	-
+P	SubtleCrypto	generateKey	op	3	-
+P	SubtleCrypto	importKey	op	5	-
+P	SubtleCrypto	sign	op	3	-
+P	SubtleCrypto	unwrapKey	op	7	-
+P	SubtleCrypto	verify	op	4	-
+P	SubtleCrypto	wrapKey	op	4	-
+P	SubtleCrypto	decapsulateBits	op	3	-
+P	SubtleCrypto	decapsulateKey	op	6	-
+P	SubtleCrypto	encapsulateBits	op	2	-
+P	SubtleCrypto	encapsulateKey	op	5	-
+P	SubtleCrypto	getPublicKey	op	2	-
+P	SubtleCrypto	constructor	op	0	-
 P	CountQueuingStrategy	highWaterMark	attr	-	unrestricted double
 P	CountQueuingStrategy	size	attr	-	Function
 P	CountQueuingStrategy	constructor	op	1	-
@@ -4033,3 +4058,4 @@ S	Notification	maxActions	sattr	-	unsigned long
 S	Notification	requestPermission	sop	0	-
 S	SpeechRecognition	available	sop	1	-
 S	SpeechRecognition	install	sop	1	-
+S	SubtleCrypto	supports	sop	2	-

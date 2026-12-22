@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  Web Crypto: crypto, SubtleCrypto and CryptoKey.  Expected values are the published answers (FIPS 180-4's
+  examples, RFC 4231 case 2, RFC 5869 case 1, RFC 7914 section 11, the GCM specification's test case 4, NIST
+  SP 800-38A F.5.1, RFC 5903 section 8.1) and the errors and shapes of Chromium 156 as measured (names, messages,
+  lengths, orders).  Prints SUBTLE PASS name / SUBTLE FAIL name why, and SUBTLE DONE at the end.
+-->
+<html><body>
+<script>
+var failed = 0, passed = 0;
+function check(name, ok, why) {
+  if (ok) { passed++; console.log('SUBTLE PASS ' + name); }
+  else { failed++; console.log('SUBTLE FAIL ' + name + ' ' + (why || '')); }
+}
+function thrown(fn) {
+  try { fn(); } catch (e) { return e; }
+  return null;
+}
+function fromHex(text) {
+  var bytes = new Uint8Array(text.length / 2);
+  for (var i = 0; i < bytes.length; i++) bytes[i] = parseInt(text.substr(i * 2, 2), 16);
+  return bytes;
+}
+function toHex(buffer) {
+  var bytes = new Uint8Array(buffer), text = '';
+  for (var i = 0; i < bytes.length; i++) text += (bytes[i] < 16 ? '0' : '') + bytes[i].toString(16);
+  return text;
+}
+function ascii(text) {
+  var bytes = new Uint8Array(text.length);
+  for (var i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+  return bytes;
+}
+function base64url(bytes) {
+  var text = '';
+  for (var i = 0; i < bytes.length; i++) text += String.fromCharCode(bytes[i]);
+  return btoa(text).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function same(a, b) {
+  return toHex(a) === toHex(b);
+}
+async function value(name, promise, expected) {
+  try {
+    var result = await promise;
+    check(name, toHex(result) === expected, 'got ' + toHex(result));
+  } catch (e) {
+    check(name, false, 'rejected ' + e);
+  }
+}
+async function rejects(name, promise, type, errorName, message) {
+  try {
+    await promise;
+    check(name, false, 'did not reject');
+  } catch (e) {
+    check(name, e instanceof type && e.name === errorName && e.message === message, 'got ' + e.name + ': ' + e.message);
+  }
+}
+var subtle = crypto.subtle;
+var P = 'Failed to execute ';
+
+async function run() {
+  // The shapes.
+  check('crypto instanceof Crypto', crypto instanceof Crypto);
+  check('crypto has no own names', Object.getOwnPropertyNames(crypto).length === 0);
+  check('crypto prototype', Object.getPrototypeOf(crypto) === Crypto.prototype);
+  check('subtle is the same object', crypto.subtle === crypto.subtle);
+  check('subtle instanceof SubtleCrypto', subtle instanceof SubtleCrypto);
+  check('Object.prototype has no new key', (function () { var n = 0; for (var k in {}) n++; return n === 0; })());
+  check('Crypto names', Object.getOwnPropertyNames(Crypto.prototype).sort().join() === 'constructor,getRandomValues,randomUUID,subtle');
+  check('SubtleCrypto names', Object.getOwnPropertyNames(SubtleCrypto.prototype).sort().join() ===
+    'constructor,decapsulateBits,decapsulateKey,decrypt,deriveBits,deriveKey,digest,encapsulateBits,encapsulateKey,encrypt,exportKey,generateKey,getPublicKey,importKey,sign,unwrapKey,verify,wrapKey');
+  var lengths = { decrypt: 3, deriveBits: 2, deriveKey: 5, digest: 2, encrypt: 3, exportKey: 2, generateKey: 3, importKey: 5, sign: 3, unwrapKey: 7, verify: 4,
+    wrapKey: 4, decapsulateBits: 3, decapsulateKey: 6, encapsulateBits: 2, encapsulateKey: 5, getPublicKey: 2 };
+  var bad = '';
+  for (var name in lengths) if (SubtleCrypto.prototype[name].length !== lengths[name]) bad += name + ' ';
+  check('SubtleCrypto lengths', bad === '', bad);
+  check('SubtleCrypto.supports length', SubtleCrypto.supports.length === 2);
+  check('CryptoKey names', Object.getOwnPropertyNames(CryptoKey.prototype).sort().join() === 'algorithm,constructor,extractable,type,usages');
+  check('new SubtleCrypto throws TypeError', thrown(function () { new SubtleCrypto(); }) instanceof TypeError);
+  check('new CryptoKey throws TypeError', thrown(function () { new CryptoKey(); }) instanceof TypeError);
+  check('Crypto.prototype.getRandomValues on another receiver', thrown(function () { Crypto.prototype.getRandomValues.call({}, new Uint8Array(1)); }) instanceof TypeError);
+  check('Crypto.prototype.subtle on another receiver', thrown(function () { return Object.getOwnPropertyDescriptor(Crypto.prototype, 'subtle').get.call({}); }) instanceof TypeError);
+  check('CryptoKey type on another receiver', thrown(function () { return Object.getOwnPropertyDescriptor(CryptoKey.prototype, 'type').get.call({}); }) instanceof TypeError);
+  check('crypto.getRandomValues works', crypto.getRandomValues(new Uint8Array(8)).length === 8);
+  check('crypto.randomUUID shape', /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(crypto.randomUUID()));
+  await rejects('digest on another receiver', SubtleCrypto.prototype.digest.call({}, 'SHA-256', new Uint8Array(1)), TypeError, 'TypeError',
+    P + "'digest' on 'SubtleCrypto': Illegal invocation");
+
+  // The published answers.
+  await value('sha256 abc', subtle.digest('SHA-256', ascii('abc')), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+  await value('sha-256 in lower case', subtle.digest({ name: 'sha-256' }, ascii('abc')), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+  await value('sha384 abc', subtle.digest('SHA-384', ascii('abc')),
+    'cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7');
+  await value('sha512 abc', subtle.digest('SHA-512', ascii('abc')),
+    'ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f');
+  var hmacKey = await subtle.importKey('raw', ascii('Jefe'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+  await value('hmac sha256 rfc 4231 case 2', subtle.sign('HMAC', hmacKey, ascii('what do ya want for nothing?')),
+    '5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843');
+  check('hmac verify', await subtle.verify('HMAC', hmacKey, fromHex('5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843'),
+    ascii('what do ya want for nothing?')) === true);
+  check('hmac verify of another message', await subtle.verify('HMAC', hmacKey, fromHex('5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843'),
+    ascii('what do ya want for nothing')) === false);
+  var hkdfKey = await subtle.importKey('raw', fromHex('0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b'), 'HKDF', false, ['deriveBits', 'deriveKey']);
+  await value('hkdf rfc 5869 case 1', subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: fromHex('000102030405060708090a0b0c'),
+    info: fromHex('f0f1f2f3f4f5f6f7f8f9') }, hkdfKey, 42 * 8), '3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865');
+  var pbkdfKey = await subtle.importKey('raw', ascii('passwd'), 'PBKDF2', false, ['deriveBits']);
+  await value('pbkdf2 rfc 7914', subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: ascii('salt'), iterations: 1 }, pbkdfKey, 512),
+    '55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc49ca9cccf179b645991664b39d77ef317c71b845b1e30bd509112041d3a19783');
+  var gcmKey = await subtle.importKey('raw', fromHex('feffe9928665731c6d6a8f9467308308'), 'AES-GCM', true, ['encrypt', 'decrypt']);
+  var gcmParams = { name: 'AES-GCM', iv: fromHex('cafebabefacedbaddecaf888'), additionalData: fromHex('feedfacedeadbeeffeedfacedeadbeefabaddad2') };
+  var plain = fromHex('d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39');
+  var sealed = '42831ec2217774244b7221b784d0d49ce3aa212f2c02a4e035c17e2329aca12e21d514b25466931c7d8f6a5aac84aa051ba30b396a0aac973d58e091' +
+    '5bc94fbc3221a5db94fae95ae7121a47';
+  await value('aes-gcm case 4 encrypt', subtle.encrypt(gcmParams, gcmKey, plain), sealed);
+  await value('aes-gcm case 4 decrypt', subtle.decrypt(gcmParams, gcmKey, fromHex(sealed)), toHex(plain));
+  var truncated = Object.assign({ tagLength: 96 }, gcmParams);
+  await value('aes-gcm 96-bit tag', subtle.encrypt(truncated, gcmKey, plain), sealed.slice(0, 120 + 24));
+  var forged = fromHex(sealed);
+  forged[3] ^= 1;
+  await rejects('aes-gcm forged', subtle.decrypt(gcmParams, gcmKey, forged), DOMException, 'OperationError', '');
+  var ctrKey = await subtle.importKey('raw', fromHex('2b7e151628aed2a6abf7158809cf4f3c'), 'AES-CTR', false, ['encrypt', 'decrypt']);
+  var ctrParams = { name: 'AES-CTR', counter: fromHex('f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff'), length: 128 };
+  var ctrPlain = '6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e5130c81c46a35ce411e5fbc1191a0a52eff69f2445df4f9b17ad2b417be66c3710';
+  var ctrCipher = '874d6191b620e3261bef6864990db6ce9806f66b7970fdff8617187bb9fffdff5ae4df3edbd5d35e5b4f09020db03eab1e031dda2fbe03d1792170a0f3009cee';
+  await value('aes-ctr F.5.1 encrypt', subtle.encrypt(ctrParams, ctrKey, fromHex(ctrPlain)), ctrCipher);
+  await value('aes-ctr F.5.1 decrypt', subtle.decrypt(ctrParams, ctrKey, fromHex(ctrCipher)), ctrPlain);
+
+  // ECDH: RFC 5903 section 8.1.
+  var iD = 'C88F01F510D9AC3F70A292DAA2316DE544E9AAB8AFE84049C62A9C57862D1433';
+  var iX = 'DAD0B65394221CF9B051E1FECA5787D098DFE637FC90B9EF945D0C3772581180';
+  var iY = '5271A0461CDB8252D61F1C456FA3E59AB1F45B33ACCF5F58389E0577B8990BB3';
+  var rPub = '04D12DFB5289C8D4F81208B70270398C342296970A0BCCB74C736FC7554494BF6356FBF3CA366CC23E8157854C13C58D6AAC23F046ADA30F8353E74F33039872AB';
+  var shared = 'd6840f6b42f6edafd13116e0e12565202fef8e9ece7dce03812464d04b9442de';
+  var iPrivate = await subtle.importKey('jwk', { kty: 'EC', crv: 'P-256', x: base64url(fromHex(iX)), y: base64url(fromHex(iY)), d: base64url(fromHex(iD)),
+    ext: true }, { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits', 'deriveKey']);
+  var rPublic = await subtle.importKey('raw', fromHex(rPub), { name: 'ECDH', namedCurve: 'P-256' }, true, []);
+  check('imported private key', iPrivate.type === 'private' && iPrivate.extractable === false && iPrivate.usages.join() === 'deriveKey,deriveBits');
+  check('imported public key', rPublic.type === 'public' && rPublic.extractable === true && rPublic.usages.length === 0);
+  await value('ecdh rfc 5903', subtle.deriveBits({ name: 'ECDH', public: rPublic }, iPrivate, 256), shared);
+  await value('ecdh with no length', subtle.deriveBits({ name: 'ECDH', public: rPublic }, iPrivate, null), shared);
+  await value('ecdh 100 bits', subtle.deriveBits({ name: 'ECDH', public: rPublic }, iPrivate, 100), shared.slice(0, 24) + 'e0');
+  await value('ecdh raw export of a public key', subtle.exportKey('raw', rPublic), rPub.toLowerCase());
+  var derived = await subtle.deriveKey({ name: 'ECDH', public: rPublic }, iPrivate, { name: 'AES-GCM', length: 256 }, true, ['encrypt']);
+  check('derived key', derived.type === 'secret' && derived.algorithm.name === 'AES-GCM' && derived.algorithm.length === 256 && derived.usages.join() === 'encrypt');
+  await value('derived key bytes', subtle.exportKey('raw', derived), shared);
+
+  // A made pair: the exports and the imports of it, and two pairs agreeing.
+  var alg = { name: 'ECDH', namedCurve: 'P-256' };
+  var a = await subtle.generateKey(alg, true, ['deriveKey', 'deriveBits']);
+  var b = await subtle.generateKey(alg, true, ['deriveBits']);
+  check('pair shape', a.publicKey.type === 'public' && a.privateKey.type === 'private' && a.publicKey.extractable === true && a.privateKey.extractable === true &&
+    a.publicKey.usages.length === 0 && a.privateKey.usages.join() === 'deriveKey,deriveBits' && b.privateKey.usages.join() === 'deriveBits');
+  check('pair key order', Object.keys(a).join() === 'publicKey,privateKey');
+  check('algorithm is a new object each time', a.privateKey.algorithm !== a.privateKey.algorithm && a.privateKey.algorithm.namedCurve === 'P-256');
+  var rawA = await subtle.exportKey('raw', a.publicKey);
+  check('exported public key is 65 bytes of a point', rawA.byteLength === 65 && new Uint8Array(rawA)[0] === 4);
+  var jwkA = await subtle.exportKey('jwk', a.privateKey);
+  check('exported jwk of a private key', Object.keys(jwkA).join() === 'crv,d,ext,key_ops,kty,x,y' && jwkA.kty === 'EC' && jwkA.crv === 'P-256' &&
+    jwkA.ext === true && jwkA.key_ops.join() === 'deriveKey,deriveBits' && jwkA.d.length === 43 && jwkA.x.length === 43 && jwkA.y.length === 43, JSON.stringify(jwkA));
+  var jwkPublic = await subtle.exportKey('jwk', b.publicKey);
+  check('exported jwk of a public key', Object.keys(jwkPublic).join() === 'crv,ext,key_ops,kty,x,y' && jwkPublic.key_ops.length === 0);
+  var again = await subtle.importKey('jwk', jwkA, alg, true, ['deriveBits']);
+  var viaA = await subtle.deriveBits({ name: 'ECDH', public: b.publicKey }, again, 256);
+  var viaB = await subtle.deriveBits({ name: 'ECDH', public: await subtle.importKey('raw', rawA, alg, true, []) }, b.privateKey, 256);
+  check('two pairs agree', viaA.byteLength === 32 && same(viaA, viaB));
+  var pub = await subtle.getPublicKey(a.privateKey, []);
+  check('getPublicKey', pub.type === 'public' && same(await subtle.exportKey('raw', pub), rawA));
+
+  // The keys of the other algorithms: made, exported as JWK and raw, imported again.
+  var aes = await subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['decrypt', 'encrypt']);
+  check('aes key', aes.type === 'secret' && aes.algorithm.length === 256 && aes.usages.join() === 'encrypt,decrypt');
+  var aesJwk = await subtle.exportKey('jwk', aes);
+  check('aes jwk', Object.keys(aesJwk).join() === 'alg,ext,k,key_ops,kty' && aesJwk.alg === 'A256GCM' && aesJwk.kty === 'oct' && aesJwk.k.length === 43);
+  var aesBack = await subtle.importKey('jwk', aesJwk, 'AES-GCM', false, ['encrypt']);
+  var iv = crypto.getRandomValues(new Uint8Array(12));
+  var box = await subtle.encrypt({ name: 'AES-GCM', iv: iv }, aesBack, ascii('round trip'));
+  check('aes round trip', box.byteLength === 10 + 16 && toHex(await subtle.decrypt({ name: 'AES-GCM', iv: iv }, aes, box)) === toHex(ascii('round trip')));
+  var hmac = await subtle.generateKey({ name: 'HMAC', hash: 'SHA-512' }, true, ['sign']);
+  check('hmac key', hmac.algorithm.name === 'HMAC' && hmac.algorithm.hash.name === 'SHA-512' && hmac.algorithm.length === 1024);
+  check('hmac jwk alg', (await subtle.exportKey('jwk', hmac)).alg === 'HS512');
+
+  // The errors, as Chromium 156 has them.
+  var ec = { name: 'ECDH', namedCurve: 'P-256' };
+  await rejects('empty usages', subtle.generateKey(ec, true, []), DOMException, 'SyntaxError', P + "'generateKey' on 'SubtleCrypto': Usages cannot be empty when creating a key.");
+  await rejects('a usage the algorithm lacks', subtle.generateKey(ec, true, ['sign']), DOMException, 'SyntaxError',
+    P + "'generateKey' on 'SubtleCrypto': Cannot create a key using the specified key usages.");
+  await rejects('unknown algorithm', subtle.digest('MD5', new Uint8Array(1)), DOMException, 'NotSupportedError', P + "'digest' on 'SubtleCrypto': Algorithm: Unrecognized name");
+  await rejects('unknown curve', subtle.generateKey({ name: 'ECDH', namedCurve: 'P-999' }, true, ['deriveBits']), DOMException, 'NotSupportedError',
+    P + "'generateKey' on 'SubtleCrypto': EcKeyGenParams: Unrecognized namedCurve");
+  await rejects('a key that is not extractable', subtle.exportKey('raw', iPrivate), DOMException, 'InvalidAccessError', P + "'exportKey' on 'SubtleCrypto': key is not extractable");
+  await rejects('a usage the key lacks', subtle.sign('HMAC', await subtle.importKey('raw', ascii('k'), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']), new Uint8Array(1)),
+    DOMException, 'InvalidAccessError', P + "'sign' on 'SubtleCrypto': key.usages does not permit this operation");
+  await rejects('aes length', subtle.generateKey({ name: 'AES-GCM', length: 192 }, true, ['encrypt']), DOMException, 'OperationError',
+    P + "'generateKey' on 'SubtleCrypto': AES key length must be 128 or 256 bits");
+  await rejects('aes key data', subtle.importKey('raw', new Uint8Array(15), 'AES-GCM', true, ['encrypt']), DOMException, 'DataError',
+    P + "'importKey' on 'SubtleCrypto': AES key data must be 128 or 256 bits");
+  await rejects('tag length', subtle.encrypt({ name: 'AES-GCM', iv: iv, tagLength: 100 }, aes, new Uint8Array(1)), DOMException, 'OperationError',
+    P + "'encrypt' on 'SubtleCrypto': The tag length is invalid: Must be 32, 64, 96, 104, 112, 120, or 128 bits");
+  await rejects('ecdh length', subtle.deriveBits({ name: 'ECDH', public: rPublic }, iPrivate, 257), DOMException, 'OperationError',
+    P + "'deriveBits' on 'SubtleCrypto': Length specified for ECDH key derivation is too large. Maximum allowed is 256 bits");
+  await rejects('ecdh public parameter', subtle.deriveBits({ name: 'ECDH', public: a.privateKey }, iPrivate, 256), DOMException, 'InvalidAccessError',
+    P + "'deriveBits' on 'SubtleCrypto': The public parameter for ECDH key derivation is not a public EC key");
+  await rejects('kdf extractable', subtle.importKey('raw', ascii('x'), 'HKDF', true, ['deriveBits']), DOMException, 'SyntaxError',
+    P + "'importKey' on 'SubtleCrypto': KDF keys must set extractable=false");
+  await rejects('a key that is not a CryptoKey', subtle.exportKey('raw', {}), TypeError, 'TypeError', P + "'exportKey' on 'SubtleCrypto': parameter 2 is not of type 'CryptoKey'.");
+  await rejects('too few arguments', subtle.digest('SHA-256'), TypeError, 'TypeError', P + "'digest' on 'SubtleCrypto': 2 arguments required, but only 1 present.");
+  await rejects('a bad point', subtle.importKey('raw', new Uint8Array(65), ec, true, []), DOMException, 'DataError', '');
+  await rejects('a bad usage name', subtle.generateKey(ec, true, ['frobnicate']), TypeError, 'TypeError',
+    P + "'generateKey' on 'SubtleCrypto': The provided value 'frobnicate' is not a valid enum value of type KeyUsage.");
+  await rejects('wrapKey is not supported', subtle.wrapKey('raw', aes, aes, 'AES-GCM'), DOMException, 'NotSupportedError', P + "'wrapKey' on 'SubtleCrypto': Algorithm: Unrecognized name");
+  check('supports', SubtleCrypto.supports('digest', 'SHA-256') === true && SubtleCrypto.supports('digest', 'MD5') === false && SubtleCrypto.supports('wrapKey', 'AES-GCM') === false);
+
+  console.log('SUBTLE DONE');
+}
+run().catch(function (e) { console.log('SUBTLE FAIL run ' + e); console.log('SUBTLE DONE'); });
+</script>
+</body></html>

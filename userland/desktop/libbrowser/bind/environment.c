@@ -1653,9 +1653,21 @@ environment_clone_detached(
 	return 0;
 }
 
-/* crypto.getRandomValues(typedArray): fills the array with random bytes and returns it. */
+/* Tells whether a receiver is the window's crypto object (the only object of Crypto). */
 static int
-environment_get_random_values(
+environment_is_crypto(
+	struct vm_realm *realm,
+	vm_value this_value)
+{
+	struct bind_window *window;
+
+	window = bind_window_of(realm);
+	return window != NULL && window->crypto_object != NULL && this_value == vm_value_cell(window->crypto_object);
+}
+
+/* crypto.getRandomValues(typedArray): fills the array with random bytes and returns it. */
+int
+bind_crypto_get_random_values(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -1664,7 +1676,8 @@ environment_get_random_values(
 {
 	int status;
 
-	UNUSED_PARAMETER(this_value);
+	if (!environment_is_crypto(realm, this_value))
+		return bind_throw_illegal(realm);
 	status = js_typed_random_fill(js_argument(args, count, 0));
 	if (status == EINVAL)
 		return vm_throw_type_error(realm, "Failed to execute 'getRandomValues' on 'Crypto': The provided value is not of type '(ArrayBufferView)'.");
@@ -1675,8 +1688,8 @@ environment_get_random_values(
 }
 
 /* crypto.randomUUID(): a version 4 UUID. */
-static int
-environment_random_uuid(
+int
+bind_crypto_random_uuid(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -1691,9 +1704,10 @@ environment_random_uuid(
 	unsigned at;
 	int error;
 
-	UNUSED_PARAMETER(this_value);
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
+	if (!environment_is_crypto(realm, this_value))
+		return bind_throw_illegal(realm);
 	error = wb_os_random(bytes, sizeof(bytes));
 	if (error != 0)
 		return EIO;
@@ -1713,22 +1727,24 @@ environment_random_uuid(
 	return 0;
 }
 
-/* Defines the global crypto object (random values only; there is no SubtleCrypto). */
+/*
+ * Defines the global crypto object: an object with no members of its own, which the surface table's Crypto gives its
+ * prototype when the window is installed (bind_subtle_install).
+ */
 static int
 environment_install_crypto(
-	struct vm_realm *realm)
+	struct bind_window *window)
 {
+	struct vm_realm *realm;
 	struct vm_object *crypto;
 	int error;
 
+	realm = window->realm;
 	crypto = vm_object_create(realm->heap, realm->object_prototype);
 	if (crypto == NULL)
 		return ENOMEM;
-	error = bind_define_operation(realm, crypto, "getRandomValues", 1, environment_get_random_values);
-	if (error == 0)
-		error = bind_define_operation(realm, crypto, "randomUUID", 0, environment_random_uuid);
-	if (error == 0)
-		error = js_builtin_value(realm, realm->global, "crypto", vm_value_cell(crypto), VM_PROPERTY_DEFAULT);
+	window->crypto_object = crypto;
+	error = js_builtin_value(realm, realm->global, "crypto", vm_value_cell(crypto), VM_PROPERTY_DEFAULT);
 	return error;
 }
 
@@ -1800,7 +1816,7 @@ environment_install_window(
 	if (error == 0)
 		error = environment_install_structured_clone(realm);
 	if (error == 0)
-		error = environment_install_crypto(realm);
+		error = environment_install_crypto(window);
 	if (error != 0)
 		return error;
 

@@ -119,6 +119,24 @@ bind_surface_install(
 	return 0;
 }
 
+/* Gives the surface number of an interface by its name; ENOENT when the table has none of that name. */
+int
+bind_surface_number(
+	const char *name,
+	uint32_t *number)
+{
+	uint32_t index;
+
+	/* The table is short and the lookup is rare, so it is read in order. */
+	for (index = 0; index < (uint32_t)SURFACE_INTERFACE_COUNT; index++) {
+		if (strcmp(surface_interfaces[index].name, name) == 0) {
+			*number = index;
+			return 0;
+		}
+	}
+	return ENOENT;
+}
+
 /*
  * Gives the interface object of a surface number, making it and its parents
  * when it is not made yet.

@@ -2266,6 +2266,11 @@ bind_window_install(
 	if (error != 0)
 		return error;
 
+	/* The crypto object takes the prototype of the interface Crypto, now that the table has made it. */
+	error = bind_subtle_install(window);
+	if (error != 0)
+		return error;
+
 	/* Succeeded: the window is installed. */
 	return 0;
 }
@@ -3595,6 +3600,7 @@ window_trace(
 	html_parser_trace_owned(heap, window->document_parser);
 	bind_environment_trace(heap, window);
 	bind_surface_trace(heap, window);
+	bind_subtle_trace(heap, window);
 
 	/* Initial blank fallback metadata belongs to this managed owner. */
 	if (window->base_url != NULL)

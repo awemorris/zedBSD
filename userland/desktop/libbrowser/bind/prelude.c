@@ -49,9 +49,17 @@ struct prelude_intl {
 	size_t count;
 };
 
+/* A script group of the surface table (a file of bind/surface-js/): a function expression the table's members call into. */
+struct prelude_group {
+	const char *name;
+	const struct prelude_piece *pieces;
+	size_t count;
+};
+
 #include "bind/prelude-source.inc"
 #include "bind/prelude-net.inc"
 #include "bind/prelude-intl.inc"
+#include "bind/prelude-surface.inc"
 
 /* The parts of a URL in the order the prelude reads them (enum net_url_part). */
 #define PRELUDE_URL_PARTS	11
@@ -7192,6 +7200,43 @@ prelude_compile(
 		return ENOMEM;
 	status = js_builtin_evaluate_keep(realm, pieces, source, 0, function);
 	return status;
+}
+
+/*
+ * Gives the function a script group's source evaluates to.  The heap keeps the compiled code of a group, which each
+ * realm runs without parsing the text again; the function is made in the realm of the call.  0 with *function, ENOENT
+ * for a group that is not there, or an error number (VM_THROWN with the exception the evaluation threw).
+ */
+int
+bind_prelude_group(
+	struct vm_realm *realm,
+	const char *name,
+	vm_value *function)
+{
+	const struct prelude_group *group;
+	struct bind_window *window;
+	size_t index;
+	int status;
+
+	/* The group of the name. */
+	group = NULL;
+	for (index = 0; index < sizeof(prelude_groups) / sizeof(prelude_groups[0]); index++) {
+		if (strcmp(prelude_groups[index].name, name) == 0) {
+			group = &prelude_groups[index];
+			break;
+		}
+	}
+	if (group == NULL)
+		return ENOENT;
+
+	/* The code kept for the heap, or compiled now. */
+	status = js_builtin_run_kept(realm, group->pieces, function);
+	if (status != ENOENT)
+		return status;
+	window = bind_window_of(realm);
+	if (window == NULL)
+		return EINVAL;
+	return prelude_compile(window, group->pieces, group->count, function);
 }
 
 /* Installs the prelude's objects on the window's global object. */
