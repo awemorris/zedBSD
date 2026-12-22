@@ -121,6 +121,15 @@ MUTATIONS = [
     ("H9", H, "#define VM_PHYS_MAP_PAGES\t(2U * VM_PHYS_PT_LEVELS)",
      "#define VM_PHYS_MAP_PAGES\tVM_PHYS_PT_LEVELS",
      "a map claims half of what the tables may take"),
+    ("H14", H, "\t\tstatus = vm_phys_take(run->table_pages, VM_PHYS_FLOOR_KERNEL);\n\t\tif (status != 0)\n\t\t\treturn HAL_ERR_NOMEM;\n",
+     "",
+     "a run of maps is not claimed before the HAL call"),
+    ("H15", H, "\t\trun->claimed = 1;\n",
+     "",
+     "a run of maps claims again for each page"),
+    ("H16", H, "\tvm_phys_settle(run->table_pages);\n",
+     "",
+     "a run's claim is never ended"),
 ]
 
 bad = 0

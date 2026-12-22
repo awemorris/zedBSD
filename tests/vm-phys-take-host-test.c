@@ -619,6 +619,62 @@ test_hal_wrappers(void)
 	CHECK(phys_book.inflight == 0);
 }
 
+/*
+ * A run of maps inside one leaf table claims once, at its first map, holds
+ * the claim of one map while each runs, and settles it once at its end: the
+ * book is entered twice for the run, where one wrapper per page enters it
+ * twice for each page.
+ */
+static void
+test_map_run(void)
+{
+	struct vm_space_map_run run;
+	hal_space_t space;
+	unsigned index;
+
+	/* Fifteen neighbours of a window take one claim of one map. */
+	reset(100000);
+	vm_space_map_run_begin(&run, VM_PHYS_MAP_PAGES);
+	CHECK(phys_book.inflight == 0);
+	for (index = 0; index < 15; index++) {
+		CHECK(vm_space_map_run_page(&run, (hal_space_t)&space,
+		    (void *)(uintptr_t)(0x10000 + index * 4096), 0x2000, 4096,
+		    0) == HAL_OK);
+		CHECK(stub_inflight_seen == VM_PHYS_MAP_PAGES);
+		CHECK(phys_book.inflight == VM_PHYS_MAP_PAGES);
+	}
+	vm_space_map_run_end(&run);
+	CHECK(stub_map_calls == 15);
+	CHECK(phys_book.inflight == 0);
+	CHECK(phys_book.taken == VM_PHYS_MAP_PAGES);
+
+	/* The same pages one wrapper each settle fifteen claims. */
+	reset(100000);
+	for (index = 0; index < 15; index++) {
+		CHECK(vm_space_map((hal_space_t)&space,
+		    (void *)(uintptr_t)(0x10000 + index * 4096), 0x2000, 4096,
+		    0, VM_PHYS_MAP_PAGES) == HAL_OK);
+	}
+	CHECK(phys_book.taken == 15U * VM_PHYS_MAP_PAGES);
+
+	/* A run that maps nothing claims nothing and ends nothing. */
+	reset(100000);
+	vm_space_map_run_begin(&run, VM_PHYS_MAP_PAGES);
+	vm_space_map_run_end(&run);
+	CHECK(phys_book.inflight == 0);
+	CHECK(phys_book.taken == 0);
+
+	/* A claim the floor refuses stops the run's map before the HAL. */
+	reset(801);
+	vm_space_map_run_begin(&run, VM_PHYS_MAP_PAGES);
+	CHECK(vm_space_map_run_page(&run, (hal_space_t)&space,
+	    (void *)0x10000, 0x2000, 4096, 0) == HAL_ERR_NOMEM);
+	vm_space_map_run_end(&run);
+	CHECK(stub_map_calls == 0);
+	CHECK(phys_book.inflight == 0);
+	CHECK(phys_book.taken == 0);
+}
+
 #ifdef CONFIG_VM_COMMIT_VERIFY
 /* Runs one call that must stop the kernel; reports whether it did. */
 #define EXPECT_FATAL(call)						\
@@ -684,6 +740,7 @@ main(void)
 	test_kernel_helpers();
 	test_map_pages();
 	test_hal_wrappers();
+	test_map_run();
 #ifdef CONFIG_VM_COMMIT_VERIFY
 	test_inflight_assert();
 #endif

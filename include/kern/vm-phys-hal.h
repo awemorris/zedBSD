@@ -94,6 +94,72 @@ vm_space_map(
 	return status;
 }
 
+/*
+ * One claim for a run of maps that all hang from one leaf table of a space,
+ * such as the window of fault-around.
+ *
+ * The tables and records on the way down to the leaf table are the same for
+ * every page of the run, and a leaf entry takes nothing more, so what one
+ * map of a page may take covers the whole run.  The run claims at its first
+ * map, so a run that maps nothing claims nothing, and holds the claim until
+ * vm_space_map_run_end(); the global book of the floor is then entered twice
+ * for the run rather than twice for each page.  The caller keeps every
+ * address of the run inside one leaf table.
+ */
+struct vm_space_map_run {
+	size_t table_pages;	/* what one map may take; the claim of the run */
+	int claimed;		/* the claim is held */
+};
+
+static inline void
+vm_space_map_run_begin(
+	struct vm_space_map_run *run,
+	size_t table_pages)
+{
+	/* Starts with nothing claimed until the first map. */
+	run->table_pages = table_pages;
+	run->claimed = 0;
+}
+
+static inline int
+vm_space_map_run_page(
+	struct vm_space_map_run *run,
+	hal_space_t space,
+	void *address,
+	hal_physaddr_t paddr,
+	size_t size,
+	uint32_t attributes)
+{
+	int status;
+
+	/* Claims what the tables of the run may take, at its first map. */
+	if (!run->claimed) {
+		status = vm_phys_take(run->table_pages, VM_PHYS_FLOOR_KERNEL);
+		if (status != 0)
+			return HAL_ERR_NOMEM;
+		run->claimed = 1;
+	}
+
+	/* Maps under the claim of the run. */
+	status = hal_space_map(space, address, paddr, size, attributes);
+
+	/* Reports the HAL's answer. */
+	return status;
+}
+
+static inline void
+vm_space_map_run_end(
+	struct vm_space_map_run *run)
+{
+	/* A run that mapped nothing has no claim to end. */
+	if (!run->claimed)
+		return;
+
+	/* Ends the claim whether or not the HAL took the pages. */
+	vm_phys_settle(run->table_pages);
+	run->claimed = 0;
+}
+
 static inline hal_space_t
 vm_space_create(void)
 {

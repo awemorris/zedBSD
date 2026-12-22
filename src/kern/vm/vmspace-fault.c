@@ -32,8 +32,16 @@
 #include "reclaim-internal.h"
 #include "vmspace-internal.h"
 
+/*
+ * The window of fault-around lies inside one leaf table of the space, so one
+ * claim of the tables a map may take covers every page of it: a leaf table
+ * spans far more than 64 KiB on every machine the kernel is built for.
+ */
+_Static_assert((uint64_t)VM_FAULT_AROUND_PAGES * PAGE_SIZE <= 64U * 1024U,
+    "the fault-around window must fit in one leaf table");
+
 static void vmspace_fault_around_locked(struct vmspace *vm, struct vm_region *region, uintptr_t address, int copy_on_write);
-static int vmspace_fault_around_page_locked(struct vmspace *vm, struct vm_region *region, uintptr_t address, uint32_t prot, int copy_on_write);
+static int vmspace_fault_around_page_locked(struct vmspace *vm, struct vm_region *region, uintptr_t address, uint32_t prot, int copy_on_write, struct vm_space_map_run *run);
 static unsigned reclaim_page_map_reserve(struct vm_page *avoid);
 static int vmspace_exec_cache_fault(struct vmspace *vm, struct vm_region *region, struct vm_page *page, uint32_t required);
 static int allocate_page_frame(struct vm_private_page *backing, struct vm_page *avoid);
@@ -1365,6 +1373,9 @@ vmspace_exec_cache_fault(
  *
  * A shared writable region is left alone: its pages are mapped writable at
  * their fault, and a read-only neighbour would never be upgraded.
+ *
+ * The window is aligned and lies inside one leaf table, so the tables its
+ * maps may take are claimed once for the whole window, at its first map.
  */
 static void
 vmspace_fault_around_locked(
@@ -1378,6 +1389,7 @@ vmspace_fault_around_locked(
 	uintptr_t window;
 	uintptr_t data_end;
 	uintptr_t current;
+	struct vm_space_map_run run;
 	uint32_t prot;
 	int mapped;
 
@@ -1409,19 +1421,24 @@ vmspace_fault_around_locked(
 			last = data_end;
 	}
 
-	/* Maps each neighbour until one cannot be mapped. */
+	/* Maps each neighbour until one cannot be mapped, under one claim. */
+	vm_space_map_run_begin(&run, VM_PHYS_MAP_PAGES);
 	for (current = first; current < last; current += PAGE_SIZE) {
 		if (current == address)
 			continue;
 		mapped = vmspace_fault_around_page_locked(vm, region, current,
-		    prot, copy_on_write);
+		    prot, copy_on_write, &run);
 		if (mapped < 0)
 			break;
 	}
+
+	/* Ends the claim of the window. */
+	vm_space_map_run_end(&run);
 }
 
 /*
- * Maps one neighbour for fault-around; the caller holds the VM locks.
+ * Maps one neighbour for fault-around; the caller holds the VM locks and
+ * the run that claims the tables of the window.
  *
  * Reports 1 for a page mapped, 0 for one skipped, and -1 when metadata
  * or page-table memory ran out, which ends the window.
@@ -1432,7 +1449,8 @@ vmspace_fault_around_page_locked(
 	struct vm_region *region,
 	uintptr_t address,
 	uint32_t prot,
-	int copy_on_write)
+	int copy_on_write,
+	struct vm_space_map_run *run)
 {
 	struct vm_object_page *object_page;
 	struct vm_object *object;
@@ -1509,8 +1527,8 @@ vmspace_fault_around_page_locked(
 
 	/* Installs the translation, with the hint where the page has it. */
 	map_attr = vm_object_page_map_attr(object_page, prot, &isync_stamp);
-	error = vm_space_map(vm->space, (void *)address,
-	    object_page->pmem.paddr, PAGE_SIZE, map_attr, VM_PHYS_MAP_PAGES);
+	error = vm_space_map_run_page(run, vm->space, (void *)address,
+	    object_page->pmem.paddr, PAGE_SIZE, map_attr);
 	if (error != HAL_OK) {
 		vm_page_free_metadata(page);
 		vm_object_fault_release(object_page);
