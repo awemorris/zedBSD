@@ -107,6 +107,14 @@
 #define LOADER_UNSHARED_TAKE	2
 #define LOADER_UNSHARED_FAILED	3
 
+/*
+ * How long a request waits for the answer of another of the same URL that
+ * was asked and has not answered with its header lines (a long poll, a
+ * slow server), from when it began to wait or the other was asked, the
+ * later: past it, it goes on its own (milliseconds).
+ */
+#define LOADER_FOLLOW_WAIT	1500U
+
 /* How the requests that waited for another's answer are let go (loader_release_followers). */
 #define LOADER_FOLLOWERS_AGAIN	0
 #define LOADER_FOLLOWERS_ENDED	1
@@ -360,6 +368,13 @@ struct loader_entry {
  * when that request's answer was a 200: loader_cache_store takes the URL's
  * older entry out before it decides whether to keep the 200, so the entry
  * then found is that answer (a change of the store must keep this true).
+ * follow_since is when it began to wait for that request (loader_clock).
+ * Of the exchange under way (each start of the request clears them):
+ * asked_at is when the request went out (loader_clock; 0 before), heard
+ * says its final answer's header lines came, and unkept says those lines
+ * tell that the cache will not keep the answer for those waiting for it
+ * to take (loader_heard): those then go on their own, and no other comes
+ * to wait for it.
  */
 struct net_request {
 	struct net_loader *loader;
@@ -456,6 +471,10 @@ struct net_request {
 	int h2_retries;
 	struct net_request *awaits;
 	int unshared;
+	uint64_t follow_since;
+	uint64_t asked_at;
+	int heard;
+	int unkept;
 };
 
 /*
@@ -578,6 +597,9 @@ struct net_loader {
  * loader_clock: the loader's monotonic clock, in milliseconds.
  * loader_begin: starts a request at its URL (or again, after a wait or a
  *   redirect); 0 or why it cannot start (the caller ends it).
+ * loader_heard: notes that a request's final answer's header lines came
+ *   (raw, the response's first length bytes, has them all): whether the
+ *   cache will keep it decides whether those waiting for it go on their own.
  * loader_finish: finishes a response whose raw bytes are whole (parsed,
  *   ended, or started again at a redirect's Location); 0, EAGAIN (started
  *   again), or why it failed (the caller ends the request).
@@ -592,6 +614,7 @@ struct net_loader {
  */
 uint64_t loader_clock(void);
 int loader_begin(struct net_request *request);
+void loader_heard(struct net_request *request, const unsigned char *raw, size_t length);
 int loader_finish(struct net_request *request);
 void loader_end(struct net_request *request, int error);
 int loader_prepare(struct net_request *request);

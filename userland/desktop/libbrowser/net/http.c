@@ -1646,6 +1646,107 @@ net_http_parse_response(
 	return 0;
 }
 
+/*
+ * Reads what a response's header lines say of its caching before its body
+ * comes: raw is the response from its status line, and length the bytes of
+ * its status line and header lines (the empty line after them may be
+ * among them).  A field given more than once counts each time, as
+ * net_http_parse_response reads it.  Returns 0, or EINVAL for a status
+ * line that is not HTTP/1.x with three digits.
+ */
+int
+net_http_peek_caching(
+	const unsigned char *raw,
+	size_t length,
+	struct net_http_caching *caching)
+{
+	struct net_response control;
+	const char *text;
+	const char *line;
+	const char *limit;
+	const char *newline;
+	const char *value;
+	size_t value_length;
+	size_t line_length;
+	size_t start;
+	size_t end;
+	int found;
+	int differs;
+
+	/* Nothing said yet: no max-age, no length. */
+	memset(caching, 0, sizeof(*caching));
+	caching->max_age = -1;
+
+	/* The status line: HTTP/1.x, a space, the three digits. */
+	text = (const char *)raw;
+	if (length < 12U)
+		return EINVAL;
+	differs = strncmp(text, "HTTP/1.", 7);
+	if (differs != 0 || text[8] != ' ')
+		return EINVAL;
+	caching->status = (text[9] - '0') * 100 + (text[10] - '0') * 10 + (text[11] - '0');
+
+	/* Cache-Control is read as the parse reads it. */
+	memset(&control, 0, sizeof(control));
+	control.max_age = -1;
+
+	/* Each header line after the status line, up to the empty line. */
+	limit = text + length;
+	newline = memchr(text, '\n', length);
+	if (newline == NULL)
+		newline = limit;
+	for (line = newline + 1; line < limit; line = newline + 1) {
+		newline = memchr(line, '\n', (size_t)(limit - line));
+		if (newline == NULL)
+			newline = limit;
+		line_length = (size_t)(newline - line);
+		if (line_length > 0 && line[line_length - 1U] == '\r')
+			line_length--;
+		if (line_length == 0)
+			break;
+
+		/* What caching the response may do. */
+		found = http_header_value(line, line_length, "cache-control", &value, &value_length);
+		if (found)
+			http_cache_control(value, value_length, &control);
+
+		/* An ETag. */
+		found = http_header_value(line, line_length, "etag", &value, &value_length);
+		if (found)
+			caching->etag = 1;
+
+		/* The length of the body. */
+		found = http_header_value(line, line_length, "content-length", &value, &value_length);
+		if (found) {
+			caching->has_length = 1;
+			caching->length = (size_t)strtoul(value, NULL, 10);
+		}
+
+		/* A Vary that names * among its names. */
+		found = http_header_value(line, line_length, "vary", &value, &value_length);
+		start = 0;
+		while (found && start < value_length) {
+			while (start < value_length && (value[start] == ' ' || value[start] == '\t' || value[start] == ','))
+				start++;
+			end = start;
+			while (end < value_length && value[end] != ',')
+				end++;
+			while (end > start && (value[end - 1U] == ' ' || value[end - 1U] == '\t'))
+				end--;
+			if (end - start == 1U && value[start] == '*')
+				caching->vary_any = 1;
+			while (start < value_length && value[start] != ',')
+				start++;
+		}
+	}
+
+	/* Succeeded: what the header lines say. */
+	caching->max_age = control.max_age;
+	caching->no_store = control.no_store;
+	caching->no_cache = control.no_cache;
+	return 0;
+}
+
 /* Reads one header line: Content-Type, Content-Length, Transfer-Encoding, Location and Set-Cookie. */
 static int
 http_header(
