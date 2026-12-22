@@ -1394,7 +1394,8 @@ test_linker_symbols(void)
 	 * _edata and edata the end of the contents of the data; __bss_start the start
 	 * of .bss; _end and end the end of the memory.  With no start-up function
 	 * arrays, each pair is at the start of the data, 0x402000, with length 0, and
-	 * so is the GOT's name (no GOT is made here).
+	 * so is the GOT's name (no GOT is made here).  In the static symbol table
+	 * each is a local symbol that keeps its hidden visibility.
 	 */
 	object = standard_object();
 	add_reference(object, "__ehdr_start");
@@ -1437,11 +1438,11 @@ test_linker_symbols(void)
 	CHECK_U64(symbol_address(&fixture, "_GLOBAL_OFFSET_TABLE_"), 0x402000);
 	status = run_elfdump(&fixture, "-s", text_dump, sizeof(text_dump));
 	CHECK_I64(status, 0);
-	CHECK(contains(text_dump, "\"_end\" value=0x402028 size=0 bind=GLOBAL type=NOTYPE vis=HIDDEN shndx=4"));
-	CHECK(contains(text_dump, "\"_edata\" value=0x402008 size=0 bind=GLOBAL type=NOTYPE vis=HIDDEN shndx=3"));
-	CHECK(contains(text_dump, "\"_etext\" value=0x401010 size=0 bind=GLOBAL type=NOTYPE vis=HIDDEN shndx=2"));
-	CHECK(contains(text_dump, "\"__bss_start\" value=0x402008 size=0 bind=GLOBAL type=NOTYPE vis=HIDDEN shndx=4"));
-	CHECK(contains(text_dump, "\"__ehdr_start\" value=0x400000 size=0 bind=GLOBAL type=NOTYPE vis=HIDDEN shndx=ABS"));
+	CHECK(contains(text_dump, "\"_end\" value=0x402028 size=0 bind=LOCAL type=NOTYPE vis=HIDDEN shndx=4"));
+	CHECK(contains(text_dump, "\"_edata\" value=0x402008 size=0 bind=LOCAL type=NOTYPE vis=HIDDEN shndx=3"));
+	CHECK(contains(text_dump, "\"_etext\" value=0x401010 size=0 bind=LOCAL type=NOTYPE vis=HIDDEN shndx=2"));
+	CHECK(contains(text_dump, "\"__bss_start\" value=0x402008 size=0 bind=LOCAL type=NOTYPE vis=HIDDEN shndx=4"));
+	CHECK(contains(text_dump, "\"__ehdr_start\" value=0x400000 size=0 bind=LOCAL type=NOTYPE vis=HIDDEN shndx=ABS"));
 	CHECK_U64(lk_symbol_lookup(&fixture.ctx, "_end")->state, LK_SYM_SYNTHETIC);
 	CHECK_U64(lk_symbol_address(&fixture.ctx, lk_symbol_lookup(&fixture.ctx, "_end")), 0x402028);
 	stop(&fixture);
@@ -3973,8 +3974,9 @@ test_symbol_table_contents(void)
 	 * (weak definition), "abs_sym" (absolute), "tvar" (thread-local, 4 bytes into
 	 * its template), "weak_missing" (weak reference, no definition) and
 	 * "missing_strong" (strong reference, no definition: no entry).  The table
-	 * has the null symbol, the two kept locals, then five global definitions and
-	 * the weak reference: 1 + 2 + 6 = 9 entries, the first global being 3.
+	 * has the null symbol, the two kept locals, the hidden definition (a local
+	 * of the output), then four global definitions and the weak reference:
+	 * 1 + 3 + 5 = 9 entries, the first global being 4.
 	 */
 	object = new_object();
 	code = add_section(object, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 16, 16, 0x10);
@@ -4003,13 +4005,13 @@ test_symbol_table_contents(void)
 	header = header_find(&fixture, ".symtab");
 	CHECK(header != 0);
 	CHECK_U64(header_field(&fixture, header, 32, 8), 9 * 24);
-	CHECK_U64(header_field(&fixture, header, 44, 4), 3);
+	CHECK_U64(header_field(&fixture, header, 44, 4), 4);
 	status = run_elfdump(&fixture, "-s", text, sizeof(text));
 	CHECK_I64(status, 0);
 	CHECK(contains(text, "\".keep\" value=0x401004 size=0 bind=LOCAL type=NOTYPE vis=DEFAULT shndx=1"));
 	CHECK(contains(text, "\"L1\" value=0x401006 size=0 bind=LOCAL type=NOTYPE vis=DEFAULT shndx=1"));
 	CHECK(contains(text, "\"_start\" value=0x401000 size=4 bind=GLOBAL type=FUNC vis=DEFAULT shndx=1"));
-	CHECK(contains(text, "\"hid\" value=0x402008 size=4 bind=GLOBAL type=OBJECT vis=HIDDEN shndx=3"));
+	CHECK(contains(text, "\"hid\" value=0x402008 size=4 bind=LOCAL type=OBJECT vis=HIDDEN shndx=3"));
 	CHECK(contains(text, "\"weak_def\" value=0x40200c size=4 bind=WEAK type=OBJECT vis=DEFAULT shndx=3"));
 	CHECK(contains(text, "\"abs_sym\" value=0x1234 size=0 bind=GLOBAL type=NOTYPE vis=DEFAULT shndx=ABS"));
 	CHECK(contains(text, "\"tvar\" value=0x4 size=4 bind=GLOBAL type=TLS vis=DEFAULT shndx=2"));

@@ -389,8 +389,9 @@ struct js_compiler {
 	struct js_module *module;
 	uint32_t module_env_count;
 	int scoped;
-	/* Compiling the browser's own code. */
+	/* Compiling the browser's own code, and of it the language's built-ins written in the language. */
 	int browser;
+	int builtin;
 	int has_with;
 	/* Compiling so that a function that can be becomes a stub (a code unit its first call compiles): lazy, and with lazy_all each one that can, even where it is likely called at once. */
 	int lazy;
@@ -409,6 +410,9 @@ struct js_compiler {
 	const uint16_t *source;
 	size_t source_length;
 	struct vm_string *source_string;
+	/* The last inferred name made a string (its node's block, and the string, which the collector's tracer keeps): the functions given that name share it. */
+	const uint16_t *inferred_block;
+	struct vm_string *inferred_string;
 };
 
 /* Failing (compile.c). */
@@ -416,38 +420,12 @@ PORTABLE_NORETURN void js_compile_fail(struct js_compiler *compiler, const struc
 PORTABLE_NORETURN void js_compile_unsupported(struct js_compiler *compiler, const struct js_node *node, const char *what);
 PORTABLE_NORETURN void js_compile_out_of_memory(struct js_compiler *compiler);
 
-/*
- * The name a call stack shows for an anonymous function or class (infer.c),
- * kept in its function's node: raw, which a function's node does not use
- * otherwise, points at the name's length in two units and then its units.
- */
-static __inline const uint16_t *
-js_function_inferred_name(
-	const struct js_node *node,
-	size_t *length)
-{
-	/* None. */
-	*length = 0;
-	if ((node->kind != JS_NODE_FUNCTION && node->kind != JS_NODE_FUNCTION_DECLARATION) || node->raw == NULL)
-		return NULL;
+/* Naming anonymous functions (infer.c): the names a call stack shows for them, kept in their nodes. */
+void js_infer_names(struct wb_arena *arena, struct js_node *node, const struct js_node *class_node, const uint16_t *name, size_t name_length);
+const uint16_t *js_function_inferred_name(const struct js_node *node, size_t *length);
 
-	/* The length, then the units. */
-	*length = (size_t)node->raw[0] | ((size_t)node->raw[1] << 16);
-	return node->raw + 2;
-}
-
-/* Keeps a name made by js_infer_names in a function's node. */
-static __inline void
-js_function_set_inferred_name(
-	struct js_node *node,
-	const uint16_t *block)
-{
-	if (node->kind == JS_NODE_FUNCTION || node->kind == JS_NODE_FUNCTION_DECLARATION)
-		node->raw = block;
-}
-
-/* Naming anonymous functions (infer.c). */
-void js_infer_names(struct wb_arena *arena, struct js_node *node, const uint16_t *name, size_t name_length);
+/* A BigInt literal's decimal numeral, its property key (compile_expr.c). */
+const uint16_t *js_bigint_numeral(struct wb_arena *arena, const struct js_node *node, size_t *length);
 
 /* The scope pass (scope.c). */
 struct js_function_info *js_scope_analyze(struct js_compiler *compiler, struct js_node *program);
@@ -491,6 +469,7 @@ void js_load_value(struct js_function_compiler *fc, uint32_t target, vm_value va
 uint32_t js_temp(struct js_function_compiler *fc);
 struct vm_code *js_emit_finish(struct js_function_compiler *fc, const uint16_t *name, size_t name_length, uint32_t flags);
 struct vm_string *js_emit_source(struct js_compiler *compiler);
+struct vm_string *js_emit_inferred_name(struct js_compiler *compiler, const struct js_node *node, size_t name_length);
 
 /* Functions and statements (compile.c). */
 struct vm_code *js_compile_function(struct js_compiler *compiler, struct js_function_compiler *parent, struct js_node *node, const uint16_t *name, size_t name_length);

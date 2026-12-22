@@ -487,6 +487,10 @@ vm_heap_stack_base(
 #define HEAP_STACK_BUDGET_64	(4U * 1024U * 1024U)
 #define HEAP_STACK_BUDGET_32	(512U * 1024U)
 
+/* The C stack past the budget that a realm with its headroom may use (vm_realm_headroom). */
+#define HEAP_STACK_RESERVE_64	(512U * 1024U)
+#define HEAP_STACK_RESERVE_32	(64U * 1024U)
+
 /*
  * Tells whether the C stack has room for one more nested native step.
  *
@@ -518,10 +522,15 @@ vm_stack_check(
 	if (here > base)
 		used = (size_t)(here - base);
 
-	/* The budget for the address space. */
+	/* The budget for the address space, and more while the realm has its headroom. */
 	budget = HEAP_STACK_BUDGET_64;
-	if (sizeof(void *) < 8U)
+	if (realm->headroom)
+		budget += HEAP_STACK_RESERVE_64;
+	if (sizeof(void *) < 8U) {
 		budget = HEAP_STACK_BUDGET_32;
+		if (realm->headroom)
+			budget += HEAP_STACK_RESERVE_32;
+	}
 	if (used <= budget)
 		return 0;
 

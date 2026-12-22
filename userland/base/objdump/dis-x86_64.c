@@ -60,6 +60,8 @@ struct x64_text {
 	char *data;		/* the caller's buffer */
 	size_t size;		/* its size, which may be 0 */
 	size_t length;		/* the bytes written, never more than size - 1 */
+	int has_reference;	/* a branch target or the place of a RIP-relative operand is written */
+	uint64_t reference;	/* that address */
 };
 
 /*
@@ -203,7 +205,7 @@ static void x64_start(struct x64_instruction *instruction, const unsigned char *
 static int x64_read_instruction(struct x64_instruction *instruction, struct dis_x86_64_opcode *row);
 static void x64_write_instruction(struct x64_instruction *instruction, const struct dis_x86_64_opcode *row, struct x64_text *out);
 static int x64_check_prefixes(const struct x64_instruction *instruction);
-static int x64_decode(const unsigned char *bytes, size_t length, uint64_t address, char *text, size_t text_size, size_t *consumed);
+static int x64_decode(const unsigned char *bytes, size_t length, uint64_t address, char *text, size_t text_size, size_t *consumed, struct objdump_reference *reference);
 
 /* The decoder of x86_64 code. */
 const struct objdump_disassembler objdump_disassembler_x86_64 = {
@@ -224,18 +226,21 @@ x64_decode(
 	uint64_t address,
 	char *text,
 	size_t text_size,
-	size_t *consumed)
+	size_t *consumed,
+	struct objdump_reference *reference)
 {
 	struct x64_instruction instruction;
 	struct x64_text out;
 	struct dis_x86_64_opcode row;
 	int status;
 
-	/* The caller sees an empty text and one byte consumed unless the instruction is read. */
+	/* The caller sees an empty text, no address and one byte consumed unless the instruction is read. */
 	if (text_size > 0)
 		text[0] = '\0';
 
 	*consumed = 1;
+	if (reference != NULL)
+		reference->has_address = 0;
 
 	/* Starts a fresh record of the instruction. */
 	x64_start(&instruction, bytes, length, address);
@@ -243,6 +248,8 @@ x64_decode(
 	out.data = text;
 	out.size = text_size;
 	out.length = 0;
+	out.has_reference = 0;
+	out.reference = 0;
 
 	/* Reads the prefixes, the opcode, the ModRM byte and the immediates. */
 	status = x64_read_instruction(&instruction, &row);
@@ -261,8 +268,13 @@ x64_decode(
 		return -1;
 	}
 
-	/* Succeeded: the instruction is written and its length is known. */
+	/* Succeeded: the instruction is written and its length and the address it names are known. */
 	*consumed = instruction.position;
+	if (reference != NULL) {
+		reference->has_address = out.has_reference;
+		reference->address = out.reference;
+	}
+
 	return 0;
 }
 
@@ -648,6 +660,8 @@ x64_write_instruction(
 
 		x64_text_string(out, "  # ");
 		x64_text_hex(out, target);
+		out->has_reference = 1;
+		out->reference = target;
 	}
 }
 
@@ -1585,6 +1599,8 @@ x64_write_operand(
 	if (kind == DIS_X64_OP_Jb || kind == DIS_X64_OP_Jz) {
 		target = instruction->address + (uint64_t)instruction->position + (uint64_t)instruction->value[index];
 		x64_text_hex(text, target);
+		text->has_reference = 1;
+		text->reference = target;
 		return;
 	}
 

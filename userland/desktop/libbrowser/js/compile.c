@@ -207,7 +207,7 @@ static void compile_hoisted(struct js_function_compiler *fc);
 static void compile_map_arguments(struct js_function_compiler *fc);
 static uint32_t compile_flags(const struct js_compiler *compiler, const struct js_function_info *info);
 static void compile_function_name(const struct js_node *node, const uint16_t **name, size_t *name_length);
-static void compile_infer_names(struct js_compiler *compiler, struct js_node *node, const uint16_t *name, size_t name_length);
+static void compile_infer_names(struct js_compiler *compiler, struct js_node *node, const struct js_function_info *info, const uint16_t *name, size_t name_length);
 static void compile_statement(struct js_function_compiler *fc, struct js_node *node);
 static void compile_variables(struct js_function_compiler *fc, struct js_node *node);
 static void compile_expression_statement(struct js_function_compiler *fc, struct js_node *node);
@@ -330,6 +330,7 @@ compile_program(
 	}
 	compiler->scoped = program->scoped;
 	compiler->browser = program->browser;
+	compiler->builtin = program->builtin;
 	compiler->source = program->source;
 	compiler->source_length = program->source_length;
 	wb_vector_init(&compiler->records, sizeof(struct js_scope_record *));
@@ -1913,7 +1914,7 @@ js_compile_function(
 	info = node->scope->function;
 
 	/* The names of the anonymous functions in its body, before they are compiled. */
-	compile_infer_names(compiler, node, name, name_length);
+	compile_infer_names(compiler, node, info, name, name_length);
 
 	/* The function's state, in the arena, the innermost being compiled. */
 	fc = wb_arena_zalloc(compiler->arena, sizeof(*fc));
@@ -1979,12 +1980,14 @@ js_compile_function(
 /*
  * Names the anonymous functions in a function's body (js_infer_names), with
  * the function's own name: the one given, the node's own, or the stub's
- * being compiled.
+ * being compiled; a class's static function walks its class's static
+ * blocks.
  */
 static void
 compile_infer_names(
 	struct js_compiler *compiler,
 	struct js_node *node,
+	const struct js_function_info *info,
 	const uint16_t *name,
 	size_t name_length)
 {
@@ -1996,9 +1999,9 @@ compile_infer_names(
 	if (compiler->browser)
 		return;
 
-	/* The stub being compiled keeps its function's name. */
-	compile_function_name(node, &name, &name_length);
-	if (name == NULL && compiler->lazy_root != NULL && node == compiler->lazy_root_node && compiler->lazy_root->name != NULL) {
+	/* The stub being compiled keeps its function's name (an accessor's has "get " or "set " before the key its node keeps). */
+	if (name == NULL && compiler->lazy_root != NULL && node == compiler->lazy_root_node && compiler->lazy_root->name != NULL &&
+	    compiler->lazy_root->name->length != 0U) {
 		own = compiler->lazy_root->name;
 		units = wb_arena_alloc(compiler->arena, ((size_t)own->length + 1U) * sizeof(uint16_t));
 		if (units == NULL)
@@ -2008,7 +2011,8 @@ compile_infer_names(
 		name = units;
 		name_length = own->length;
 	}
-	js_infer_names(compiler->arena, node, name, name_length);
+	compile_function_name(node, &name, &name_length);
+	js_infer_names(compiler->arena, node, info->class_node, name, name_length);
 }
 
 /* Gives a function's name: the one given, or the node's own; the hidden binding of a default export names it default. */
@@ -2239,10 +2243,12 @@ compile_trace(
 	vm_value *constant;
 	size_t index;
 
-	/* The source string the finished code units share, the stub being compiled, the records of the scopes around the code, and the records the stubs made so far hold. */
+	/* The source string the finished code units share, the inferred name shared last, the stub being compiled, the records of the scopes around the code, and the records the stubs made so far hold. */
 	compiler = context;
 	if (compiler->source_string != NULL)
 		vm_heap_mark(heap, &compiler->source_string->cell);
+	if (compiler->inferred_string != NULL)
+		vm_heap_mark(heap, &compiler->inferred_string->cell);
 	if (compiler->lazy_root != NULL) {
 		vm_heap_mark(heap, &compiler->lazy_root->cell);
 		/* The record the scopes were put back from: they point at it (its outer records are held by value already). */
@@ -2627,9 +2633,11 @@ compile_flags(
 	if ((info->node->flags & JS_FLAG_ASYNC) != 0U)
 		flags |= VM_CODE_ASYNC;
 
-	/* The browser's own code. */
+	/* The browser's own code, and the language's built-ins written in the language. */
 	if (compiler->browser)
 		flags |= VM_CODE_BROWSER;
+	if (compiler->builtin)
+		flags |= VM_CODE_BUILTIN;
 
 	/* Reports the flags. */
 	return flags;

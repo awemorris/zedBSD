@@ -291,6 +291,32 @@ vm_generator_continue(
 	return 0;
 }
 
+/*
+ * Reports the function a generator object (or an async generator's) was
+ * made by; NULL for any other object.
+ */
+struct vm_function *
+vm_generator_function(
+	const struct vm_object *object)
+{
+	const struct vm_generator *generator;
+	const struct vm_cell *run;
+	int is_cell;
+
+	/* Only a generator object holds a run. */
+	if (object->kind != VM_KIND_GENERATOR && object->kind != VM_KIND_ASYNC_GENERATOR)
+		return NULL;
+	is_cell = vm_value_is_cell(object->internal);
+	if (!is_cell)
+		return NULL;
+	run = vm_value_as_cell(object->internal);
+	if (run->type != &vm_generator_type)
+		return NULL;
+
+	/* Succeeded: the function of its run. */
+	generator = (const struct vm_generator *)run;
+	return generator->function;
+}
 
 /*
  * Captures the actual synchronous iterator and its next method for yield*.

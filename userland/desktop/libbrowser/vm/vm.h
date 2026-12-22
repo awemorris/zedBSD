@@ -181,11 +181,18 @@ struct vm_agent {
 /* A native function of the language's own built-ins: a call stack shows its frame (a host's function shows none). */
 #define VM_OBJECT_BUILTIN_FRAME 0x20U
 /*
+ * A bytecode function whose name property is still the empty name its code
+ * gave it (a definition of name that gives a value, or that changes its
+ * attributes, clears it; freezing and sealing do not): a call stack shows
+ * the name it was inferred by.
+ */
+#define VM_OBJECT_DEFAULT_NAME 0x40U
+/*
  * A global object whose data properties may hold values made later
  * (VM_VALUE_LAZY_TAG); its internal value is its realm, whose lazy_make
- * makes them.  One flag bit of the low 8 is left after it (0x80).
+ * makes them.  No flag bit of the low 8 is left after it.
  */
-#define VM_OBJECT_LAZY_SLOTS 0x40U
+#define VM_OBJECT_LAZY_SLOTS 0x80U
 /*
  * The flags take the low 8 bits; the high 24 hold the object's identity, a
  * number given the first time something needs one that stays when the
@@ -310,6 +317,13 @@ enum vm_intrinsic {
 	VM_INTRINSIC_ERROR_STACK_GETTER,
 	VM_INTRINSIC_ERROR_STACK_SETTER,
 	VM_INTRINSIC_OBJECT_TO_STRING,
+	VM_INTRINSIC_ERROR_TO_STRING,
+	VM_INTRINSIC_FLOAT16_PROTOTYPE,
+	/* The built-ins as the realm was made with them, which the built-ins written in the language use (js/builtin.h). */
+	VM_INTRINSIC_PRIMORDIALS,
+	/* What the built-ins written in the language made at their first use (NULL until then). */
+	VM_INTRINSIC_ITERATOR_PART,
+	VM_INTRINSIC_RESOURCE_PART,
 	VM_INTRINSICS
 };
 
@@ -332,6 +346,8 @@ enum vm_well_known {
 	VM_SYMBOL_TO_PRIMITIVE,
 	VM_SYMBOL_TO_STRING_TAG,
 	VM_SYMBOL_UNSCOPABLES,
+	VM_SYMBOL_DISPOSE,
+	VM_SYMBOL_ASYNC_DISPOSE,
 	VM_SYMBOLS
 };
 
@@ -838,8 +854,10 @@ struct vm_native_frame {
  *
  * An error object keeps it until the error's stack text is first read;
  * then text holds that text and the frames are dropped (count 0).  message
- * is the message the error was made with (NULL without one), which heads
- * the text whatever the message is when it is read.  The frames' names and
+ * is the message the error was made with (empty without one), which heads
+ * the text whatever the message is when it is read; it is NULL only in a
+ * stack Error.captureStackTrace took of an object that is no error, whose
+ * text is written at once with the message the object has then.  The frames' names and
  * source metadata are the cells it keeps alive.
  */
 struct vm_stack_trace {
@@ -886,11 +904,23 @@ typedef int (*vm_lazy_compile)(struct vm_realm *realm, struct vm_code *stub);
 /*
  * Makes the value a data property of the realm's global object holds until
  * it is first read (the number its lazy value carries): stores it and
- * returns 0, or returns an error number.  It runs no script and adds no
- * property to the global object and removes none; it may allocate, so a
- * read of such a property may collect.
+ * returns 0, or returns an error number, VM_THROWN (with the realm's
+ * exception, which the read then throws) or VM_TERMINATED.  It runs no
+ * script of a page (the engine's own built-ins written in the language may
+ * run, which call no function of a page) and adds no property to the global
+ * object and removes none; it may allocate, so a read of such a property
+ * may collect and enter the interpreter.  It may read the global object's
+ * other names made later, which are made first; a read of the name it is
+ * making fails with ELOOP (it never reads the global object for what it
+ * needs, which a script may have replaced, so it never needs that).
  */
 typedef int (*vm_lazy_make)(struct vm_realm *realm, uint32_t number, vm_value *value);
+
+/* A value of the global object being made now (its lazy value's number), on the C stack of the read, with the one it is nested in. */
+struct vm_lazy_frame {
+	const struct vm_lazy_frame *outer;
+	uint32_t number;
+};
 
 /*
  * Asks the host whether a string may be compiled as code (eval and the Function constructor): 0 allows it, VM_THROWN
@@ -1006,6 +1036,10 @@ struct vm_realm {
 	unsigned property_depth;
 	/* The arrays being joined now, innermost first: one met again joins as empty (a cycle). */
 	const struct vm_join_frame *joining;
+	/* The global object's values being made now, innermost first: one read again while it is made fails (ELOOP). */
+	const struct vm_lazy_frame *lazy_making;
+	/* Set while the stack room kept back from scripts is lent, a value made later being made (vm_realm_headroom). */
+	int headroom;
 	void *host;
 	/* Where the microtasks of a retired realm are queued instead (a live realm that drains them), or NULL. */
 	struct vm_realm *job_target;
@@ -1245,9 +1279,11 @@ struct vm_accessor *vm_accessor_create(struct vm_heap *heap, vm_value getter, vm
  * Lookups report missing 0, found 1, or negative errno; status APIs remain
  * positive errno.  vm_object_get_own makes a global object's value made
  * later (VM_OBJECT_LAZY_SLOTS) before it gives the property, so on such an
- * object it may allocate and collect.  vm_object_get_own_ordinary gives the
- * slot as it is, which may hold a lazy value on such an object: its callers
- * either never see a global object or look at no value.
+ * object it may allocate and collect, and it fails with VM_THROWN when the
+ * maker threw or with VM_TERMINATED (its caller reports vm_lookup_status).
+ * vm_object_get_own_ordinary gives the slot as it is, which may hold a lazy
+ * value on such an object: its callers either never see a global object or
+ * look at no value.
  * vm_object_get_own_attributes gives only the attributes and makes nothing.
  */
 int vm_object_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
@@ -1260,8 +1296,10 @@ int vm_object_define(struct vm_heap *heap, struct vm_object *object, vm_value ke
  * Puts an object's named properties in an order: the keys given first, then
  * the rest as they were.  A key given that the object lacks is added with
  * its fill value and attributes (fill VM_VALUE_EMPTY: only moved when it is
- * there).  A fill value must be no cell (a lazy value, or empty).  0, or
- * ENOMEM with the object as it was.
+ * there).  A fill value must be no cell (a lazy value, or empty).  Only
+ * named keys of an object that is no array (EINVAL for an array index or an
+ * array, whose elements and length the order does not cover).  0, or
+ * EINVAL or ENOMEM with the object as it was.
  */
 int vm_object_order_keys(struct vm_heap *heap, struct vm_object *object, const vm_value *keys, const vm_value *fill, const uint32_t *attributes, uint32_t count);
 /* Adds a property for which the caller has the shape that names it and its slot: room for the slot, then the value and the shape.  ENOMEM leaves the object as it was. */
@@ -1385,6 +1423,8 @@ int vm_relation(struct vm_realm *realm, int relation, vm_value left, vm_value ri
 int vm_typeof(struct vm_realm *realm, vm_value value, vm_value *result);
 int vm_throw_error(struct vm_realm *realm, int kind, const char *message);
 int vm_error_create(struct vm_realm *realm, int kind, const char *message, vm_value *error_value);
+int vm_error_create_string(struct vm_realm *realm, int kind, struct vm_string *message, vm_value *error_value);
+int vm_throw_error_string(struct vm_realm *realm, int kind, struct vm_string *message);
 int vm_stack_limit(struct vm_realm *realm, uint32_t *limit, int *kept);
 int vm_error_stack_define(struct vm_realm *realm, struct vm_object *error_object);
 int vm_error_capture(struct vm_realm *realm, struct vm_object *error_object, vm_value skip, struct vm_string *message);
@@ -1465,6 +1505,7 @@ int vm_promise_run_job(struct vm_realm *realm, vm_value job, vm_value argument);
 int vm_generator_call(struct vm_realm *realm, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int vm_generator_resume(struct vm_realm *realm, vm_value generator, vm_value value, int how, vm_value *result, int *done, int *direct_result, struct vm_realm **result_realm);
 int vm_async_generator_enqueue(struct vm_realm *realm, vm_value generator, int how, vm_value value, vm_value *promise);
+struct vm_function *vm_generator_function(const struct vm_object *object);
 int vm_delegate_start(struct vm_realm *realm, vm_value iterable, vm_value *result);
 int vm_delegate_step(struct vm_realm *realm, vm_value state, vm_value sent, int how, vm_value *result, int *outcome);
 int vm_code_is_suspendable(const struct vm_function *function);
@@ -1677,6 +1718,22 @@ vm_value_lazy_number(
 	vm_value value)
 {
 	return (uint32_t)(value >> VM_VALUE_LAZY_SHIFT);
+}
+
+/*
+ * The status a caller reports for a lookup that failed (a negative outcome
+ * of vm_object_get_own, vm_object_find or vm_get_own_descriptor): a thrown
+ * exception (VM_THROWN, a global object's maker threw) or termination
+ * (VM_TERMINATED) as it is, any other as its positive error number.  No
+ * lookup fails with EPERM or ESRCH, whose negatives these two are.
+ */
+static __inline int
+vm_lookup_status(
+	int found)
+{
+	if (found == VM_THROWN || found == VM_TERMINATED)
+		return found;
+	return -found;
 }
 
 /* Tells whether a value is true or false. */

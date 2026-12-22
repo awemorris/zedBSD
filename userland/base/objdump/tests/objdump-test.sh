@@ -290,7 +290,7 @@ run "$work/object-dr" -d -r "$object"
 {
 	printf '\nDisassembly of section .text:\n'
 	printf '\n0000000000000000 <f>:\n'
-	code_row 0 'e8 00 00 00 00' 'call 0x5'
+	code_row 0 'e8 00 00 00 00' 'call 0x5 <f+0x5>'
 	printf '\t\t\t1: R_X86_64_PLT32\tg-0x4\n'
 	code_row 5 c3 'ret'
 } > "$work/object-dr.expected"
@@ -319,6 +319,18 @@ expect_match "program -d plt" "$work/program-d" '^Disassembly of section \.plt:$
 expect_match "program -d text" "$work/program-d" '^Disassembly of section \.text:$'
 expect_match "program -d head" "$work/program-d" "^$start <_start>:\$"
 expect_match "program -d first row" "$work/program-d" "^    $(echo "$start" | sed 's/^0*//'):	e8 eb ff ff ff {7}	call 0x1000\$"
+
+# An address that an instruction names is followed by the symbol at or before
+# it in its section: the call names the start of b, the jump a label of its
+# own (c, one byte after the two of the jump), and the load names d plus 4 in
+# .data.  The entry of the procedure linkage table above has no symbol, so it
+# has no name.
+run "$work/branch-d" -d "$fixtures/branch"
+expect_equal "branch -d status" "$status" 0
+expect_match "branch -d call" "$work/branch-d" '	call 0x[0-9a-f]+ <b>$'
+expect_match "branch -d jump" "$work/branch-d" '	jmp 0x[0-9a-f]+ <c>$'
+expect_match "branch -d RIP-relative" "$work/branch-d" '	leaq 0x[0-9a-f]+\(%rip\), %rax  # 0x[0-9a-f]+ <d\+0x4>$'
+expect_nomatch "program -d plt entry has no name" "$work/program-d" '# 0x[0-9a-f]+ <'
 
 # ---------------------------------------------------------------------------
 # More than one file, and a file that cannot be written.

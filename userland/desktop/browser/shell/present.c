@@ -376,20 +376,26 @@ shell_present_frame(
 
 	/* The picture over the page (the question's card), copied into the image's middle when there is one. */
 	error = present_overlay(present, overlay, target.image);
-	if (error != VK_SUCCESS)
+	if (error != VK_SUCCESS) {
+		browser_view_submitted(view, 0);
 		return error;
+	}
 
 	/* The recording ends. */
 	present->operation = "vkEndCommandBuffer";
 	error = vkEndCommandBuffer(present->command);
-	if (error != VK_SUCCESS)
+	if (error != VK_SUCCESS) {
+		browser_view_submitted(view, 0);
 		return error;
+	}
 
 	/* Submitted after the acquire, signalling the image's present semaphore and the frame's fence. */
 	present->operation = "vkResetFences";
 	error = vkResetFences(present->device, 1U, &present->fence);
-	if (error != VK_SUCCESS)
+	if (error != VK_SUCCESS) {
+		browser_view_submitted(view, 0);
 		return error;
+	}
 	stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
 	memset(&submit, 0, sizeof(submit));
 	submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;

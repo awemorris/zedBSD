@@ -215,7 +215,7 @@ check_row(
 	memcpy(exact, bytes, count);
 	consumed = 0;
 	text[0] = '\0';
-	status = objdump_disassembler_x86_64.decode(exact, count, TEST_ADDRESS, text, sizeof(text), &consumed);
+	status = objdump_disassembler_x86_64.decode(exact, count, TEST_ADDRESS, text, sizeof(text), &consumed, NULL);
 
 	checks++;
 	if (strcmp(expected, "-") == 0) {
@@ -269,7 +269,7 @@ check_cut_offs(
 			memcpy(exact, bytes, cut);
 
 		consumed = 0;
-		status = objdump_disassembler_x86_64.decode(exact, cut, TEST_ADDRESS, text, sizeof(text), &consumed);
+		status = objdump_disassembler_x86_64.decode(exact, cut, TEST_ADDRESS, text, sizeof(text), &consumed, NULL);
 		checks++;
 		if (status == 0) {
 			printf("FAIL: line %lu: the first %lu bytes were taken as an instruction: '%s'\n", number, (unsigned long)cut, text);
@@ -324,7 +324,7 @@ check_arbitrary(void)
 			exact[0] = (unsigned char)(0x40 + next_random() % 0x10);
 
 		consumed = 99;
-		status = objdump_disassembler_x86_64.decode(exact, length, TEST_ADDRESS, text, sizeof(text), &consumed);
+		status = objdump_disassembler_x86_64.decode(exact, length, TEST_ADDRESS, text, sizeof(text), &consumed, NULL);
 		checks++;
 		if (consumed == 0 || consumed > length) {
 			printf("FAIL: arbitrary string %lu: consumed %lu of %lu\n", round, (unsigned long)consumed, (unsigned long)length);
@@ -341,7 +341,7 @@ check_arbitrary(void)
 		small_size = (size_t)(round % 8);
 		small = malloc(1 + small_size);
 		consumed = 99;
-		status = objdump_disassembler_x86_64.decode(exact, length, TEST_ADDRESS, small, small_size, &consumed);
+		status = objdump_disassembler_x86_64.decode(exact, length, TEST_ADDRESS, small, small_size, &consumed, NULL);
 		checks++;
 		if (small_size > 0 && strlen(small) >= small_size) {
 			printf("FAIL: arbitrary string %lu: the short text is not ended\n", round);
@@ -376,7 +376,7 @@ check_long_run(void)
 	     place < RUN;
 	     place++) {
 		consumed = 0;
-		status = objdump_disassembler_x86_64.decode(run + place, RUN - place, TEST_ADDRESS, text, sizeof(text), &consumed);
+		status = objdump_disassembler_x86_64.decode(run + place, RUN - place, TEST_ADDRESS, text, sizeof(text), &consumed, NULL);
 		if (status == 0 || consumed != 1) {
 			printf("FAIL: the run of prefixes at %lu was taken as an instruction\n", (unsigned long)place);
 			failures++;

@@ -247,6 +247,20 @@ The HAL manages page tables and hardware address translations:
     tables for later reuse lets page tables grow past the reservation. A
     port may still cache tables of the kernel's own windows (kernel stacks,
     device mappings); those are charged separately by the kernel.
+  - **Instruction stream (port requirement).** An executable mapping made by
+    `hal_space_map()`, or made executable by `hal_space_prot()`, is coherent
+    with instruction fetch when the call returns; the port synchronizes the
+    frames' instruction stream through the direct map. `HAL_SPACE_ISYNCED`
+    is a hint the kernel adds when the frames' bytes have not changed since
+    an earlier executable mapping of them in any space: arm64 then skips the
+    synchronization when every CPU's instruction cache is PIPT or has DIC
+    (a VIPT instruction cache is not trusted), riscv64 skips its fence.i on
+    every hart, and other ports ignore it. The kernel keeps the knowledge
+    per page-cache page (`VM_OBJECT_PAGE_ISYNCED` in
+    `include/kern/vm-object.h`): every change of the bytes drops it first,
+    an executable mapping that synchronized sets it, and no hint is given
+    for a page of an object that a shared writable mapping maps. Private
+    pages (zero-filled, copies on write) never carry it.
   - `hal_space_map_device(pa, size, attr)`: Creates an unmanaged kernel MMIO mapping.
   - `hal_space_protect(space, va, size, attr)`: Updates page protections.
   - `hal_space_flush_tlb()` and `hal_space_flush_tlb_range()`: Invalidates TLB entries.

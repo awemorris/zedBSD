@@ -609,6 +609,41 @@ js_emit_source(
 }
 
 /*
+ * Reports the string of the name a call stack shows for a function's node
+ * (js_infer_names), NULL when it has none or when name_length says its
+ * code has a name of its own (which is shown first, so the inferred one
+ * would never be).  The functions given the same name one after another
+ * share one string.
+ */
+struct vm_string *
+js_emit_inferred_name(
+	struct js_compiler *compiler,
+	const struct js_node *node,
+	size_t name_length)
+{
+	const uint16_t *inferred;
+	size_t inferred_length;
+
+	/* A function with a name of its own, or none inferred. */
+	if (name_length != 0U)
+		return NULL;
+	inferred = js_function_inferred_name(node, &inferred_length);
+	if (inferred == NULL || inferred_length == 0U)
+		return NULL;
+
+	/* The string made last, when it is of the same name. */
+	if (compiler->inferred_string != NULL && compiler->inferred_block == node->raw)
+		return compiler->inferred_string;
+
+	/* A new string, kept for the next function. */
+	compiler->inferred_string = vm_string_from_units(compiler->realm->heap, inferred, inferred_length);
+	if (compiler->inferred_string == NULL)
+		js_compile_out_of_memory(compiler);
+	compiler->inferred_block = node->raw;
+	return compiler->inferred_string;
+}
+
+/*
  * Finishes a function's code unit: patches the jumps and handlers, makes
  * the checked code unit with its name and flags, and frees the lists.  The
  * function of the stub being compiled is the stub's own: the unit is
@@ -626,13 +661,11 @@ js_emit_finish(
 	struct vm_string *string;
 	struct js_compiler *compiler;
 	const struct js_node *node;
-	const uint16_t *inferred;
 	struct vm_handler *handler;
 	struct js_patch *patch;
 	uint32_t *word;
 	uint32_t target;
 	uint32_t bad_offset;
-	size_t inferred_length;
 	size_t index;
 	char message[160];
 	int lazy_root;
@@ -689,12 +722,8 @@ js_emit_finish(
 	}
 
 	/* The name a call stack shows for an anonymous function (the stub being compiled keeps its own). */
-	inferred = js_function_inferred_name(node, &inferred_length);
-	if (!lazy_root && inferred != NULL && inferred_length != 0U) {
-		model.inferred_name = vm_string_from_units(compiler->realm->heap, inferred, inferred_length);
-		if (model.inferred_name == NULL)
-			js_compile_out_of_memory(compiler);
-	}
+	if (!lazy_root)
+		model.inferred_name = js_emit_inferred_name(compiler, node, name_length);
 
 	/* The stub being compiled takes the unit: all or nothing (a unit that fails the check is the compiler's fault). */
 	if (lazy_root) {

@@ -25,6 +25,7 @@
 
 #include "vm/internal.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -698,9 +699,11 @@ vm_object_get_own(
 	if (found == 0)
 		return 0;
 
-	/* A global object's value made later is made now, before anyone reads it. */
+	/* A global object's value made later is made now, before anyone reads it (a maker's throw or termination goes up as it is). */
 	if ((object->flags & VM_OBJECT_LAZY_SLOTS) != 0U && vm_value_is_lazy(*property->value)) {
 		error = object_lazy_settle(object, key, property);
+		if (error == VM_THROWN || error == VM_TERMINATED)
+			return error;
 		if (error != 0)
 			return -error;
 	}
@@ -753,11 +756,19 @@ vm_object_get_own_attributes(
 /*
  * Makes the value of a global object's property that holds a lazy value
  * (the realm whose global object it is makes it) and stores it in the slot,
- * which the property then points to again.  The maker may allocate; the
- * object stays where it is (the caller's pointer to it is on the stack the
- * collector scans, which pins it), and its slots are read again afterwards.
- * Once the realm has no maker (its window was released) the property reads
- * as undefined.  0, or an error number with the slot as it was.
+ * which the property then points to again.  The maker may allocate, collect
+ * and run the built-ins written in the language (never a page's script);
+ * the object stays where it is (the caller's pointer to it is on the stack
+ * the collector scans, which pins it), and its slots are read again
+ * afterwards.  The outermost value made gets the stack room kept back from
+ * scripts (vm_realm_headroom), so that a script that used up the stack still
+ * reads the name as it would have.  The maker may read the object's other
+ * lazy values; a read of one that is being made already (the maker reading
+ * its own name, directly or through another) fails with ELOOP instead of
+ * recurring without a bound.  Once the realm has no maker (its window was
+ * released) the property reads as undefined.  0, or with the slot as it was
+ * an error number, VM_THROWN (the maker threw, the exception is the realm's)
+ * or VM_TERMINATED.
  */
 static int
 object_lazy_settle(
@@ -765,6 +776,8 @@ object_lazy_settle(
 	vm_value key,
 	struct vm_property *property)
 {
+	const struct vm_lazy_frame *making;
+	struct vm_lazy_frame frame;
 	struct vm_realm *realm;
 	struct vm_shape *shape;
 	uint32_t number;
@@ -780,13 +793,32 @@ object_lazy_settle(
 	if (realm->global != object)
 		return EINVAL;
 	number = vm_value_lazy_number(*property->value);
+
+	/* A value read again while it is being made is a loop. */
+	for (making = realm->lazy_making; making != NULL; making = making->outer) {
+		if (making->number == number)
+			return ELOOP;
+	}
+
+	/* The maker runs with the value noted as being made. */
 	shape = object->shape;
 	value = VM_VALUE_UNDEFINED;
 	if (realm->lazy_make != NULL) {
+		frame.outer = realm->lazy_making;
+		frame.number = number;
+		if (frame.outer == NULL)
+			vm_realm_headroom(realm, 1);
+		realm->lazy_making = &frame;
 		error = realm->lazy_make(realm, number, &value);
+		realm->lazy_making = frame.outer;
+		if (frame.outer == NULL)
+			vm_realm_headroom(realm, 0);
 		if (error != 0)
 			return error;
 	}
+
+	/* The object did not move while the maker ran (a moving collector must pin a global object). */
+	assert(realm->global == object);
 
 	/* The maker adds no property, so the slot is where it was; a value a nested read stored first stays. */
 	if (object->shape != shape || !vm_shape_find(object->shape, key, &slot, &attributes))
@@ -923,6 +955,7 @@ vm_object_define(
 	uint32_t position;
 	uint32_t slot;
 	uint32_t old_attributes;
+	vm_value name_key;
 	double number;
 	uint32_t length;
 	int is_index;
@@ -933,6 +966,13 @@ vm_object_define(
 	int dense;
 	int named;
 	int error;
+
+	/* A function's name defined again is no longer the default one its code gave it. */
+	if ((object->flags & VM_OBJECT_DEFAULT_NAME) != 0U) {
+		name_key = vm_common_key(heap, VM_COMMON_KEY_NAME);
+		if (key == name_key)
+			object->flags &= ~VM_OBJECT_DEFAULT_NAME;
+	}
 
 	/* Script access has already normalized length; the C boundary accepts any valid uint32 number. */
 	is_length = object_is_length(object, key);
@@ -1065,7 +1105,7 @@ vm_object_get(
 	/* The property, wherever on the chain. */
 	found = vm_object_find(object, key, &property);
 	if (found < 0)
-		return -found;
+		return vm_lookup_status(found);
 	if (!found) {
 		*value = VM_VALUE_UNDEFINED;
 		return 0;
@@ -1115,7 +1155,7 @@ vm_object_set(
 	/* Stored and virtual descriptors still apply ordinary readonly and accessor restrictions. */
 	found = vm_object_find(object, key, &property);
 	if (found < 0)
-		return -found;
+		return vm_lookup_status(found);
 
 	/* An accessor's setter is called by the caller; a non-writable property refuses. */
 	if (found && (property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
@@ -2116,7 +2156,9 @@ object_reshape(
  * object ordered the same way, so the objects share it.
  *
  * A fill value must be no cell (a lazy value, or empty): it is stored with
- * no write barrier.  The slots are made anew with the allocator
+ * no write barrier.  Only named keys of an object that is no array: an array
+ * index (which belongs in the elements) or an array (whose first slot is its
+ * length) is refused with EINVAL.  The slots are made anew with the allocator
  * object_grow_slots uses, and replace the old ones only once all is made, so
  * ENOMEM leaves the object as it was.  O(N) in the object's properties and
  * the keys given.
@@ -2145,7 +2187,17 @@ vm_object_order_keys(
 	uint32_t index;
 	uint32_t slot;
 	uint32_t found_attributes;
+	int is_index;
 	int error;
+
+	/* Named keys only, of an object whose slots hold only named properties. */
+	if ((object->flags & VM_OBJECT_ARRAY) != 0U || object->kind == VM_KIND_ARRAY)
+		return EINVAL;
+	for (index = 0; index < count; index++) {
+		is_index = vm_key_array_index(keys[index], &slot);
+		if (is_index)
+			return EINVAL;
+	}
 
 	/* The old layout, and room for the new one. */
 	old_count = vm_shape_count(object->shape);

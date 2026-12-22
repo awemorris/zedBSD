@@ -23,215 +23,215 @@
  * at least 80x25 cells and the graphics ABI receives a familiar mode.
  */
 vbe_setup_framebuffer:
-	pushad
-	push ds
-	push es
-	mov ax, cs
-	mov ds, ax
-	mov es, ax
-	mov di, offset vbe_controller_info
-	mov dword ptr [di], 0x32454256       /* "VBE2" */
-	mov ax, 0x4f00
-	int 0x10
-	mov dx, cs
-	mov ds, dx
-	cmp ax, 0x004f
+	pushal
+	pushw %ds
+	pushw %es
+	movw %cs, %ax
+	movw %ax, %ds
+	movw %ax, %es
+	movw $vbe_controller_info, %di
+	movl $0x32454256, (%di)       /* "VBE2" */
+	movw $0x4f00, %ax
+	int $0x10
+	movw %cs, %dx
+	movw %dx, %ds
+	cmpw $0x004f, %ax
 	jne vbe_setup_done
-	cmp dword ptr [vbe_controller_info], 0x41534556 /* "VESA" */
+	cmpl $0x41534556, vbe_controller_info /* "VESA" */
 	jne vbe_setup_done
-	cmp word ptr [vbe_controller_info + 4], 0x0200
+	cmpw $0x0200, vbe_controller_info + 4
 	jb vbe_setup_done
-	mov ax, word ptr [vbe_controller_info + 0x0e]
-	mov word ptr [vbe_mode_list_offset], ax
-	mov ax, word ptr [vbe_controller_info + 0x10]
-	mov word ptr [vbe_mode_list_segment], ax
-	mov word ptr [vbe_modes_left], 512
-	mov byte ptr [vbe_best_rank], 0
+	movw vbe_controller_info + 0x0e, %ax
+	movw %ax, vbe_mode_list_offset
+	movw vbe_controller_info + 0x10, %ax
+	movw %ax, vbe_mode_list_segment
+	movw $512, vbe_modes_left
+	movb $0, vbe_best_rank
 
 vbe_mode_loop:
-	cmp word ptr [vbe_modes_left], 0
+	cmpw $0, vbe_modes_left
 	je vbe_mode_scan_done
-	dec word ptr [vbe_modes_left]
-	mov ax, word ptr [vbe_mode_list_segment]
-	mov es, ax
-	mov si, word ptr [vbe_mode_list_offset]
-	mov dx, word ptr es:[si]
-	add si, 2
-	mov word ptr [vbe_mode_list_offset], si
-	cmp dx, 0xffff
+	decw vbe_modes_left
+	movw vbe_mode_list_segment, %ax
+	movw %ax, %es
+	movw vbe_mode_list_offset, %si
+	movw %es:(%si), %dx
+	addw $2, %si
+	movw %si, vbe_mode_list_offset
+	cmpw $0xffff, %dx
 	je vbe_mode_scan_done
-	mov word ptr [vbe_candidate_mode], dx
-	mov ax, ds
-	mov es, ax
-	mov di, offset vbe_mode_info
-	mov cx, dx
-	mov ax, 0x4f01
-	int 0x10
-	mov dx, cs
-	mov ds, dx
-	cmp ax, 0x004f
+	movw %dx, vbe_candidate_mode
+	movw %ds, %ax
+	movw %ax, %es
+	movw $vbe_mode_info, %di
+	movw %dx, %cx
+	movw $0x4f01, %ax
+	int $0x10
+	movw %cs, %dx
+	movw %dx, %ds
+	cmpw $0x004f, %ax
 	jne vbe_mode_loop
-	mov ax, word ptr [vbe_mode_info]
-	and ax, VBE_MODE_SUPPORTED | VBE_MODE_GRAPHICS | VBE_MODE_LINEAR
-	cmp ax, VBE_MODE_SUPPORTED | VBE_MODE_GRAPHICS | VBE_MODE_LINEAR
+	movw vbe_mode_info, %ax
+	andw $VBE_MODE_SUPPORTED | VBE_MODE_GRAPHICS | VBE_MODE_LINEAR, %ax
+	cmpw $VBE_MODE_SUPPORTED | VBE_MODE_GRAPHICS | VBE_MODE_LINEAR, %ax
 	jne vbe_mode_loop
-	cmp byte ptr [vbe_mode_info + 0x18], 1 /* NumberOfPlanes */
+	cmpb $1, vbe_mode_info + 0x18 /* NumberOfPlanes */
 	jne vbe_mode_loop
-	cmp byte ptr [vbe_mode_info + 0x19], 32 /* BitsPerPixel */
+	cmpb $32, vbe_mode_info + 0x19 /* BitsPerPixel */
 	jne vbe_mode_loop
-	cmp byte ptr [vbe_mode_info + 0x1b], VBE_MEMORY_DIRECT_COLOR
+	cmpb $VBE_MEMORY_DIRECT_COLOR, vbe_mode_info + 0x1b
 	jne vbe_mode_loop
-	cmp byte ptr [vbe_mode_info + 0x1f], 8 /* RedMaskSize */
+	cmpb $8, vbe_mode_info + 0x1f /* RedMaskSize */
 	jne vbe_mode_loop
-	cmp byte ptr [vbe_mode_info + 0x21], 8 /* GreenMaskSize */
+	cmpb $8, vbe_mode_info + 0x21 /* GreenMaskSize */
 	jne vbe_mode_loop
-	cmp byte ptr [vbe_mode_info + 0x23], 8 /* BlueMaskSize */
+	cmpb $8, vbe_mode_info + 0x23 /* BlueMaskSize */
 	jne vbe_mode_loop
 
-	mov byte ptr [vbe_candidate_rank], 0
-	mov ax, word ptr [vbe_mode_info + 0x12]
-	mov dx, word ptr [vbe_mode_info + 0x14]
-	cmp ax, 1024
+	movb $0, vbe_candidate_rank
+	movw vbe_mode_info + 0x12, %ax
+	movw vbe_mode_info + 0x14, %dx
+	cmpw $1024, %ax
 	jne 1f
-	cmp dx, 768
+	cmpw $768, %dx
 	jne vbe_mode_loop
-	mov byte ptr [vbe_candidate_rank], 3
+	movb $3, vbe_candidate_rank
 	jmp 3f
-1:	cmp ax, 800
+1:	cmpw $800, %ax
 	jne 2f
-	cmp dx, 600
+	cmpw $600, %dx
 	jne vbe_mode_loop
-	mov byte ptr [vbe_candidate_rank], 2
+	movb $2, vbe_candidate_rank
 	jmp 3f
-2:	cmp ax, 640
+2:	cmpw $640, %ax
 	jne vbe_mode_loop
-	cmp dx, 480
+	cmpw $480, %dx
 	jne vbe_mode_loop
-	mov byte ptr [vbe_candidate_rank], 1
-3:	mov al, byte ptr [vbe_candidate_rank]
-	cmp al, byte ptr [vbe_best_rank]
+	movb $1, vbe_candidate_rank
+3:	movb vbe_candidate_rank, %al
+	cmpb vbe_best_rank, %al
 	jbe vbe_mode_loop
 
 	/* Prefer the VBE 3 linear pitch, falling back to the VBE 2 pitch. */
-	movzx eax, word ptr [vbe_mode_info + 0x32]
-	test eax, eax
+	movzwl vbe_mode_info + 0x32, %eax
+	testl %eax, %eax
 	jnz 4f
-	movzx eax, word ptr [vbe_mode_info + 0x10]
-4:	test eax, 3
+	movzwl vbe_mode_info + 0x10, %eax
+4:	testl $3, %eax
 	jnz vbe_mode_loop
-	movzx edx, word ptr [vbe_mode_info + 0x12]
-	shl edx, 2
-	cmp eax, edx
+	movzwl vbe_mode_info + 0x12, %edx
+	shll $2, %edx
+	cmpl %edx, %eax
 	jb vbe_mode_loop
-	mov edx, dword ptr [vbe_mode_info + 0x28]
-	test edx, edx
+	movl vbe_mode_info + 0x28, %edx
+	testl %edx, %edx
 	jz vbe_mode_loop
 
 	/* Determine the byte order represented by a little-endian uint32_t pixel. */
-	mov ecx, 2                         /* ZBL6_FRAMEBUFFER_BGRX8888 */
-	cmp byte ptr [vbe_mode_info + 0x20], 16
+	movl $2, %ecx                         /* ZBL6_FRAMEBUFFER_BGRX8888 */
+	cmpb $16, vbe_mode_info + 0x20
 	jne 5f
-	cmp byte ptr [vbe_mode_info + 0x22], 8
+	cmpb $8, vbe_mode_info + 0x22
 	jne vbe_mode_loop
-	cmp byte ptr [vbe_mode_info + 0x24], 0
+	cmpb $0, vbe_mode_info + 0x24
 	jne vbe_mode_loop
 	jmp 6f
-5:	mov ecx, 1                         /* ZBL6_FRAMEBUFFER_RGBX8888 */
-	cmp byte ptr [vbe_mode_info + 0x20], 0
+5:	movl $1, %ecx                         /* ZBL6_FRAMEBUFFER_RGBX8888 */
+	cmpb $0, vbe_mode_info + 0x20
 	jne vbe_mode_loop
-	cmp byte ptr [vbe_mode_info + 0x22], 8
+	cmpb $8, vbe_mode_info + 0x22
 	jne vbe_mode_loop
-	cmp byte ptr [vbe_mode_info + 0x24], 16
+	cmpb $16, vbe_mode_info + 0x24
 	jne vbe_mode_loop
-6:	mov al, byte ptr [vbe_candidate_rank]
-	mov byte ptr [vbe_best_rank], al
-	mov dx, word ptr [vbe_candidate_mode]
-	mov word ptr [vbe_best_mode], dx
-	mov dx, word ptr [vbe_mode_info + 0x12]
-	mov word ptr [vbe_best_width], dx
-	mov dx, word ptr [vbe_mode_info + 0x14]
-	mov word ptr [vbe_best_height], dx
-	mov edx, dword ptr [vbe_mode_info + 0x28]
-	mov dword ptr [vbe_best_base], edx
-	mov dword ptr [vbe_best_format], ecx
-	movzx eax, word ptr [vbe_mode_info + 0x32]
-	test eax, eax
+6:	movb vbe_candidate_rank, %al
+	movb %al, vbe_best_rank
+	movw vbe_candidate_mode, %dx
+	movw %dx, vbe_best_mode
+	movw vbe_mode_info + 0x12, %dx
+	movw %dx, vbe_best_width
+	movw vbe_mode_info + 0x14, %dx
+	movw %dx, vbe_best_height
+	movl vbe_mode_info + 0x28, %edx
+	movl %edx, vbe_best_base
+	movl %ecx, vbe_best_format
+	movzwl vbe_mode_info + 0x32, %eax
+	testl %eax, %eax
 	jnz 7f
-	movzx eax, word ptr [vbe_mode_info + 0x10]
-7:	mov edx, eax
-	shr edx, 2
-	mov dword ptr [vbe_best_stride], edx
-	movzx edx, word ptr [vbe_mode_info + 0x14]
-	imul eax, edx
+	movzwl vbe_mode_info + 0x10, %eax
+7:	movl %eax, %edx
+	shrl $2, %edx
+	movl %edx, vbe_best_stride
+	movzwl vbe_mode_info + 0x14, %edx
+	imull %edx, %eax
 	jo vbe_mode_loop
-	mov ebx, dword ptr [vbe_mode_info + 0x28]
-	add ebx, eax
+	movl vbe_mode_info + 0x28, %ebx
+	addl %eax, %ebx
 	jc vbe_mode_loop
-	mov dword ptr [vbe_best_size], eax
-	cmp byte ptr [vbe_best_rank], 3
+	movl %eax, vbe_best_size
+	cmpb $3, vbe_best_rank
 	jne vbe_mode_loop
 
 vbe_mode_scan_done:
-	cmp byte ptr [vbe_best_rank], 0
+	cmpb $0, vbe_best_rank
 	je vbe_setup_done
-	mov bx, word ptr [vbe_best_mode]
-	or bx, 0x4000                    /* request the linear framebuffer */
-	mov ax, 0x4f02
-	int 0x10
-	mov dx, cs
-	mov ds, dx
-	cmp ax, 0x004f
+	movw vbe_best_mode, %bx
+	orw $0x4000, %bx                    /* request the linear framebuffer */
+	movw $0x4f02, %ax
+	int $0x10
+	movw %cs, %dx
+	movw %dx, %ds
+	cmpw $0x004f, %ax
 	jne vbe_setup_done
-	or word ptr [long_handoff + ZBL6_HANDOFF_FLAGS_OFFSET], 0x0008
-	mov eax, dword ptr [vbe_best_base]
-	mov dword ptr [long_handoff + ZBL6_HANDOFF_FRAMEBUFFER_BASE_OFFSET], eax
-	mov dword ptr [long_handoff + ZBL6_HANDOFF_FRAMEBUFFER_BASE_OFFSET + 4], 0
-	mov eax, dword ptr [vbe_best_size]
-	mov dword ptr [long_handoff + ZBL6_HANDOFF_FRAMEBUFFER_SIZE_OFFSET], eax
-	mov dword ptr [long_handoff + ZBL6_HANDOFF_FRAMEBUFFER_SIZE_OFFSET + 4], 0
-	movzx eax, word ptr [vbe_best_width]
-	mov dword ptr [long_handoff + ZBL6_HANDOFF_FRAMEBUFFER_WIDTH_OFFSET], eax
-	movzx eax, word ptr [vbe_best_height]
-	mov dword ptr [long_handoff + ZBL6_HANDOFF_FRAMEBUFFER_HEIGHT_OFFSET], eax
-	mov eax, dword ptr [vbe_best_stride]
-	mov dword ptr [long_handoff + ZBL6_HANDOFF_FRAMEBUFFER_STRIDE_OFFSET], eax
-	mov eax, dword ptr [vbe_best_format]
-	mov dword ptr [long_handoff + ZBL6_HANDOFF_FRAMEBUFFER_FORMAT_OFFSET], eax
+	orw $0x0008, long_handoff + ZBL6_HANDOFF_FLAGS_OFFSET
+	movl vbe_best_base, %eax
+	movl %eax, long_handoff + ZBL6_HANDOFF_FRAMEBUFFER_BASE_OFFSET
+	movl $0, long_handoff + ZBL6_HANDOFF_FRAMEBUFFER_BASE_OFFSET + 4
+	movl vbe_best_size, %eax
+	movl %eax, long_handoff + ZBL6_HANDOFF_FRAMEBUFFER_SIZE_OFFSET
+	movl $0, long_handoff + ZBL6_HANDOFF_FRAMEBUFFER_SIZE_OFFSET + 4
+	movzwl vbe_best_width, %eax
+	movl %eax, long_handoff + ZBL6_HANDOFF_FRAMEBUFFER_WIDTH_OFFSET
+	movzwl vbe_best_height, %eax
+	movl %eax, long_handoff + ZBL6_HANDOFF_FRAMEBUFFER_HEIGHT_OFFSET
+	movl vbe_best_stride, %eax
+	movl %eax, long_handoff + ZBL6_HANDOFF_FRAMEBUFFER_STRIDE_OFFSET
+	movl vbe_best_format, %eax
+	movl %eax, long_handoff + ZBL6_HANDOFF_FRAMEBUFFER_FORMAT_OFFSET
 
 vbe_setup_done:
-	pop es
-	pop ds
-	popad
-	ret
+	popw %es
+	popw %ds
+	popal
+	retl
 
 /*
  * Install the same early high-half framebuffer window used by the UEFI
  * transition.  GS must already carry the loader's flat unreal-mode cache.
  */
 vbe_map_framebuffer:
-	test word ptr [long_handoff + ZBL6_HANDOFF_FLAGS_OFFSET], 0x0008
+	testw $0x0008, long_handoff + ZBL6_HANDOFF_FLAGS_OFFSET
 	jz 2f
-	mov edi, 0x00053000 + 511 * 8
-	mov dword ptr gs:[edi], 0x00055003
-	mov dword ptr gs:[edi + 4], 0
-	mov eax, dword ptr [long_handoff + ZBL6_HANDOFF_FRAMEBUFFER_BASE_OFFSET]
-	mov edx, eax
-	and edx, 0x001fffff
-	and eax, 0xffe00000
-	or eax, 0x00000093              /* present, writable, uncached, 2 MiB */
-	mov ebx, eax
-	mov eax, dword ptr [long_handoff + ZBL6_HANDOFF_FRAMEBUFFER_SIZE_OFFSET]
-	add eax, edx
-	add eax, 0x001fffff
-	shr eax, 21
-	mov ecx, eax
-	mov edi, 0x00055000 + 16 * 8
-1:	mov dword ptr gs:[edi], ebx
-	mov dword ptr gs:[edi + 4], 0
-	add ebx, 0x00200000
-	add edi, 8
+	movl $0x00053000 + 511 * 8, %edi
+	movl $0x00055003, %gs:(%edi)
+	movl $0, %gs:4(%edi)
+	movl long_handoff + ZBL6_HANDOFF_FRAMEBUFFER_BASE_OFFSET, %eax
+	movl %eax, %edx
+	andl $0x001fffff, %edx
+	andl $0xffe00000, %eax
+	orl $0x00000093, %eax              /* present, writable, uncached, 2 MiB */
+	movl %eax, %ebx
+	movl long_handoff + ZBL6_HANDOFF_FRAMEBUFFER_SIZE_OFFSET, %eax
+	addl %edx, %eax
+	addl $0x001fffff, %eax
+	shrl $21, %eax
+	movl %eax, %ecx
+	movl $0x00055000 + 16 * 8, %edi
+1:	movl %ebx, %gs:(%edi)
+	movl $0, %gs:4(%edi)
+	addl $0x00200000, %ebx
+	addl $8, %edi
 	loop 1b
-2:	ret
+2:	retl
 
 .balign 4
 vbe_mode_list_offset:  .word 0

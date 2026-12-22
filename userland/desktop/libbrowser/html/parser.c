@@ -489,7 +489,7 @@ tb_run_script(
 
 	/* A script outside the document's tree (in a template's contents, or under a removed node) is left for a later insertion. */
 	if (!parser_script_connected(p, script)) {
-		script->node.flags &= (uint16_t)~DOM_NODE_PARSER_CREATED;
+		script->node.flags &= ~(uint32_t)DOM_NODE_PARSER_CREATED;
 		return;
 	}
 

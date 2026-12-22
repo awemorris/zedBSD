@@ -9,7 +9,6 @@
  * PC/AT ZBL2 Stage 2: select the active partition and chain its PBR.
  */
 
-.intel_syntax noprefix
 .code16
 .section .text
 .global stage2_entry
@@ -31,66 +30,66 @@ stage2_header:
 stage2_entry:
 	cli
 	cld
-	mov ax, cs
-	mov ds, ax
-	xor ax, ax
-	mov ss, ax
-	mov sp, 0x7c00
+	movw %cs, %ax
+	movw %ax, %ds
+	xorw %ax, %ax
+	movw %ax, %ss
+	movw $0x7c00, %sp
 	sti
-	mov byte ptr [boot_drive], dl
+	movb %dl, boot_drive
 
 	/* Reload the MBR into a scratch buffer and select its active entry. */
-	mov word ptr [dap_offset], 0
-	mov word ptr [dap_segment], 0x0800
-	mov dword ptr [dap_lba], 0
-	call read_one
-	mov ax, 0x0800
-	mov es, ax
-	cmp word ptr es:[0x1fe], 0xaa55
+	movw $0, dap_offset
+	movw $0x0800, dap_segment
+	movl $0, dap_lba
+	calll read_one
+	movw $0x0800, %ax
+	movw %ax, %es
+	cmpw $0xaa55, %es:0x1fe
 	jne fatal
-	mov si, 0x01be
-	mov cx, 4
+	movw $0x01be, %si
+	movw $4, %cx
 
 find_active:
-	cmp byte ptr es:[si], 0x80
+	cmpb $0x80, %es:(%si)
 	je active_found
-	add si, 16
+	addw $16, %si
 	loop find_active
 	jmp fatal
 
 active_found:
-	mov eax, dword ptr es:[si + 8]
-	test eax, eax
+	movl %es:8(%si), %eax
+	testl %eax, %eax
 	jz fatal
-	mov dword ptr [dap_lba], eax
-	mov word ptr [dap_offset], 0x7c00
-	mov word ptr [dap_segment], 0
-	call read_one
-	mov al, '3'
-	call putc
-	mov dl, byte ptr [boot_drive]
+	movl %eax, dap_lba
+	movw $0x7c00, dap_offset
+	movw $0, dap_segment
+	calll read_one
+	movb $0x33, %al	/* '3' */
+	calll putc
+	movb boot_drive, %dl
 	/* 16:16 immediate far jump (EA offset16 segment16). */
 	.byte 0xea
 	.word 0x7c00
 	.word 0x0000
 
 read_one:
-	mov si, offset dap
-	mov ah, 0x42
-	mov dl, byte ptr [boot_drive]
-	int 0x13
+	movw $dap, %si
+	movb $0x42, %ah
+	movb boot_drive, %dl
+	int $0x13
 	jc fatal
-	ret
+	retl
 
 fatal:
-	mov al, 'B'
-	call putc
+	movb $0x42, %al	/* 'B' */
+	calll putc
 	cli
 1:	hlt
 	jmp 1b
 
 putc:
-	ret
+	retl
 
 .balign 4
 dap:

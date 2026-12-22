@@ -1252,13 +1252,34 @@ vm_error_create(
 	const char *message,
 	vm_value *error_value)
 {
-	struct vm_object *error_object;
 	struct vm_string *text;
+	int status;
+
+	/* The message as a string, then the error. */
+	text = vm_string_from_utf8(realm->heap, message, strlen(message));
+	if (text == NULL)
+		return ENOMEM;
+	status = vm_error_create_string(realm, kind, text, error_value);
+	return status;
+}
+
+/*
+ * Makes an Error object of a kind with a message string (its message
+ * property; none for an empty message), as vm_error_create does from
+ * UTF-8: a message that holds a surrogate alone keeps it.
+ */
+int
+vm_error_create_string(
+	struct vm_realm *realm,
+	int kind,
+	struct vm_string *message,
+	vm_value *error_value)
+{
+	struct vm_object *error_object;
 	vm_value key;
 	int status;
 
 	/* The object, from the kind's prototype. */
-	text = NULL;
 	error_object = vm_object_create(realm->heap, realm->intrinsics[VM_INTRINSIC_ERROR_PROTOTYPE + kind]);
 	if (error_object == NULL)
 		return ENOMEM;
@@ -1269,28 +1290,50 @@ vm_error_create(
 	if (status != 0)
 		return status;
 
-	/* The message: writable and configurable, not enumerable. */
-	if (message[0] != '\0') {
-		text = vm_string_from_utf8(realm->heap, message, strlen(message));
-		if (text == NULL)
-			return ENOMEM;
+	/* The message: writable and configurable, not enumerable (without one the stack is headed by the name alone). */
+	if (message->length != 0U) {
 		key = vm_key_from_ascii(realm->heap, "message");
 		if (key == VM_VALUE_EMPTY)
 			return ENOMEM;
-		status = vm_object_define(realm->heap, error_object, key, vm_value_cell(text),
+		status = vm_object_define(realm->heap, error_object, key, vm_value_cell(message),
 		    VM_PROPERTY_WRITABLE | VM_PROPERTY_CONFIGURABLE);
 		if (status != 0)
 			return status;
 	}
 
 	/* The call stack it was made in, which its stack property tells when read. */
-	status = vm_error_capture(realm, error_object, VM_VALUE_UNDEFINED, text);
+	status = vm_error_capture(realm, error_object, VM_VALUE_UNDEFINED, message);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the error. */
 	*error_value = vm_value_cell(error_object);
 	return 0;
+}
+
+/*
+ * Throws an error of a kind with a message string (vm_throw_error's, from a
+ * string): the realm must have its Error objects.
+ */
+int
+vm_throw_error_string(
+	struct vm_realm *realm,
+	int kind,
+	struct vm_string *message)
+{
+	vm_value error_value;
+	int status;
+
+	/* The error object, thrown (without memory, undefined is thrown). */
+	status = vm_error_create_string(realm, kind, message, &error_value);
+	if (status != 0) {
+		status = vm_throw(realm, VM_VALUE_UNDEFINED);
+		return status;
+	}
+
+	/* The error becomes the realm's exception. */
+	status = vm_throw(realm, error_value);
+	return status;
 }
 
 /*
@@ -1399,11 +1442,13 @@ vm_error_stack_define(
  * a constructor), the frames up to and including its innermost one are left
  * out, as V8 leaves out the constructors that made the error; none are kept
  * when it is not on the stack (Reflect.construct with another new.target).
- * message (NULL for none) is the message the error was made with, which
+ * message (empty for none) is the message the error was made with, which
  * heads its stack text when that is read.
- * The error constructor's own native frame is on the stack whether a script
- * or C called it, so that one is always found.  A realm without Error keeps
- * none.  Returns 0 or ENOMEM.
+ * The error constructor's own native frame is found whenever a script runs
+ * in the realm, whether the script or C called the constructor; with no
+ * script running the walk does not see that frame, and no frame is kept,
+ * which loses nothing (there is no script frame to keep).  A realm without
+ * Error keeps none.  Returns 0 or ENOMEM.
  */
 int
 vm_error_capture(

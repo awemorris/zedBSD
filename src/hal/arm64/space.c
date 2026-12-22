@@ -1304,6 +1304,10 @@ arm64_space_select_system(
  * (a file read into memory, or code patched before mprotect) must be
  * cleaned to the point of unification and dropped from the instruction
  * cache, or the CPU fetches stale bytes.
+ *
+ * A caller that knows the bytes have not changed since an earlier
+ * synchronization (HAL_SPACE_ISYNCED) needs none again where that earlier
+ * one holds for every address of the frame.
  */
 static void
 sync_executable(
@@ -1311,11 +1315,20 @@ sync_executable(
 	size_t size,
 	uint32_t attr)
 {
+	int holds;
+
 	/* Only cacheable memory that is to be executed. */
 	if ((attr & HAL_SPACE_EXEC) == 0)
 		return;
 	if ((attr & (HAL_SPACE_DEVICE | HAL_SPACE_NOCACHE)) != 0)
 		return;
+
+	/* Bytes already in step with instruction fetch since an earlier synchronization. */
+	if ((attr & HAL_SPACE_ISYNCED) != 0) {
+		holds = arm64_isync_holds_for_frame();
+		if (holds)
+			return;
+	}
 
 	/* Its bytes through the kernel's direct map. */
 	hal_sync_instruction_stream(arm64_phys_to_direct((uintptr_t)physical), size);

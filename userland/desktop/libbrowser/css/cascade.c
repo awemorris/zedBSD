@@ -43,6 +43,10 @@
 
 /* How deep :has() looks below an element (the parser caps nesting too). */
 #define CASCADE_HAS_DEPTH	512
+
+/* The most ancestors looked at for an SVG element above an element that has no box (more: it is taken to have one). */
+#define CASCADE_BOXLESS_DEPTH	512U
+
 /* How many :has() the engine traces one by one (more are one change of all), how many elements of a subtree that came in or went out it looks at for the names a :has() mentions, and how many words of a class attribute it tells apart. */
 #define CASCADE_HAS_ENTRIES_MAX	1024U
 #define CASCADE_HAS_VISITS	4096U
@@ -350,7 +354,7 @@ struct css_engine {
 	 * (cascade_selector_test; a full list, or a note made when nothing is kept, is recorded at once).  optimistic
 	 * matches as if every place among siblings were the one wanted; optimistic_skip takes the next compound to match.
 	 */
-	struct cascade_children_kept { struct dom_node *node; uint16_t flags; } children_kept[CASCADE_CHILDREN_KEPT];
+	struct cascade_children_kept { struct dom_node *node; uint32_t flags; } children_kept[CASCADE_CHILDREN_KEPT];
 	int children_kept_count;
 	int children_keeping;
 	int optimistic;
@@ -547,6 +551,9 @@ static void cascade_container(struct css_engine *engine, float *width, float *he
 static int cascade_container_holds(struct css_engine *engine, const struct css_media *conditions);
 static int cascade_candidate_matches(struct css_engine *engine, struct dom_element *element, const struct css_selector *selector);
 static int cascade_style_same_but_custom(const struct css_style *kept, const struct css_style *style);
+static int cascade_element_root(const struct dom_element *element);
+static int cascade_pseudo_boxes(const struct css_style *style, int root);
+static int cascade_style_boxless(const struct dom_element *element, const struct css_style *kept, const struct css_style *style);
 static unsigned cascade_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static int cascade_has_index_build(struct css_engine *engine);
 static int cascade_has_invalidate(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
@@ -569,10 +576,10 @@ static int cascade_has_look(struct css_engine *engine, struct dom_element *eleme
 static int cascade_has_below(struct css_engine *engine, struct dom_node *node, const struct css_simple *simple, struct dom_element *anchor, int depth);
 static int cascade_any_relative(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple, struct dom_element *anchor);
 static int cascade_nth(struct css_engine *engine, struct dom_element *element, const struct css_simple *simple);
-static void cascade_children_note(struct css_engine *engine, struct dom_element *element, uint16_t flags);
-static void cascade_children_note_parent(struct css_engine *engine, struct dom_node *parent, uint16_t flags);
-static void cascade_children_keep(struct css_engine *engine, struct dom_node *node, uint16_t flags);
-static uint16_t cascade_adjacent_flags(const struct css_selector *selector, size_t index);
+static void cascade_children_note(struct css_engine *engine, struct dom_element *element, uint32_t flags);
+static void cascade_children_note_parent(struct css_engine *engine, struct dom_node *parent, uint32_t flags);
+static void cascade_children_keep(struct css_engine *engine, struct dom_node *node, uint32_t flags);
+static uint32_t cascade_adjacent_flags(const struct css_selector *selector, size_t index);
 static int cascade_is_form_element(const struct dom_element *element);
 static int cascade_compute(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
 static int cascade_compute_painted(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
@@ -1653,12 +1660,16 @@ css_engine_compute(
 				 * a box only through the properties that use them, which differ then): kept as it is now, without
 				 * telling anyone.  A script reads the custom properties from the style the engine keeps (the
 				 * host's custom_style), not from a box's copy of it.  Not for an element some rule for a
-				 * pseudo-element of it matches: the pseudo-element's properties may use them.
+				 * pseudo-element of it matches: the pseudo-element's properties may use them.  An element
+				 * that has no box before or after it (display: none) is not told of either: no box is made
+				 * of its style.
 				 */
-				if (cascade_style_same_but_custom(cached->style, style) && style->pseudo_elements == 0) {
+				if (cascade_style_same_but_custom(cached->style, style) && cascade_pseudo_boxes(style, cascade_element_root(element)) == 0) {
+					same = 1;
+				} else if (cascade_style_boxless(element, cached->style, style)) {
 					same = 1;
 				} else {
-					paint_only = engine->painted != NULL && css_style_paint_only(cached->style, style);
+					paint_only = engine->painted != NULL && css_style_paint_only(cached->style, style, cascade_element_root(element));
 					if (engine->restyling != NULL)
 						engine->restyling(engine->restyling_context, element, cached->style, style);
 				}
@@ -1782,22 +1793,28 @@ css_style_makes_context(
  * and not in what any box is made of: the background color, the border
  * colors, the outline color, the box shadows and the opacity, and the custom
  * properties with them (they reach a box only through the properties that
- * use them).  Not when the element has rules for a pseudo-element (whose
- * style comes from the element's), nor when a background or the shadows come
- * or go (an inline box's line records the boxes it paints a background or
- * shadows for), nor when the opacity makes or ends a stacking context.  The
- * properties that are inherited (the color, the visibility) are not among
- * them: the boxes of the descendants have their values too.
+ * use them); and the transform of an element that has one in both (the
+ * transform moves the box and what is in it, and scales a box with nothing
+ * inside, after everything is laid out: layout_box_patch_paint does that
+ * again).  Not when the element has rules for a pseudo-element that makes a
+ * box of it (whose style comes from the element's; root tells whether the
+ * element is the document's root, the only one a view transition's are
+ * made of), nor when a background or the shadows come or go (an inline
+ * box's line records the boxes it paints a background or shadows for), nor
+ * when the opacity makes or ends a stacking context.  The properties that are
+ * inherited (the color, the visibility) are not among them: the boxes of
+ * the descendants have their values too.
  */
 int
 css_style_paint_only(
 	const struct css_style *kept,
-	const struct css_style *style)
+	const struct css_style *style,
+	int root)
 {
 	struct css_style mixed;
 
 	/* Neither has a pseudo-element's rules. */
-	if (kept->pseudo_elements != 0 || style->pseudo_elements != 0)
+	if (cascade_pseudo_boxes(kept, root) != 0 || cascade_pseudo_boxes(style, root) != 0)
 		return 0;
 
 	/* What the layout reads of them: whether there is a background or a shadow, and whether the box makes a stacking context. */
@@ -1817,7 +1834,109 @@ css_style_paint_only(
 	mixed.shadow_count = kept->shadow_count;
 	mixed.opacity = kept->opacity;
 	mixed.custom = kept->custom;
+
+	/* A transform that changes, when both have one (the box contains the boxes out of the flow inside it either way). */
+	if (!css_style_transform_same(kept, style)) {
+		if (!(kept->transform_set || kept->transform_own != 0) || !(style->transform_set || style->transform_own != 0))
+			return 0;
+		mixed.transform_ops = kept->transform_ops;
+		mixed.transform_op_count = kept->transform_op_count;
+		memcpy(mixed.transform_origin, kept->transform_origin, sizeof(mixed.transform_origin));
+		mixed.transform_set = kept->transform_set;
+		memcpy(mixed.translate_own, kept->translate_own, sizeof(mixed.translate_own));
+		mixed.translate_own_z = kept->translate_own_z;
+		memcpy(mixed.rotate_own, kept->rotate_own, sizeof(mixed.rotate_own));
+		memcpy(mixed.scale_own, kept->scale_own, sizeof(mixed.scale_own));
+		mixed.transform_own = kept->transform_own;
+	}
 	return memcmp(&mixed, kept, sizeof(mixed)) == 0;
+}
+
+/*
+ * Tells whether two styles have the same transform: the functions of
+ * transform (by what they are: each copy has its own), its origin, and the
+ * individual transform properties.
+ */
+int
+css_style_transform_same(
+	const struct css_style *kept,
+	const struct css_style *style)
+{
+	/* The functions. */
+	if (kept->transform_op_count != style->transform_op_count)
+		return 0;
+	if (kept->transform_ops != style->transform_ops && kept->transform_op_count > 0 &&
+	    (kept->transform_ops == NULL || style->transform_ops == NULL ||
+	    memcmp(kept->transform_ops, style->transform_ops, (size_t)kept->transform_op_count * sizeof(*kept->transform_ops)) != 0))
+		return 0;
+
+	/* The origin and the individual properties. */
+	if (kept->transform_set != style->transform_set || kept->transform_own != style->transform_own)
+		return 0;
+	if (memcmp(kept->transform_origin, style->transform_origin, sizeof(kept->transform_origin)) != 0)
+		return 0;
+	if (memcmp(kept->translate_own, style->translate_own, sizeof(kept->translate_own)) != 0 || kept->translate_own_z != style->translate_own_z)
+		return 0;
+	if (memcmp(kept->rotate_own, style->rotate_own, sizeof(kept->rotate_own)) != 0 || memcmp(kept->scale_own, style->scale_own, sizeof(kept->scale_own)) != 0)
+		return 0;
+	return 1;
+}
+
+/* Tells whether an element is the document's root (its parent is the document). */
+static int
+cascade_element_root(
+	const struct dom_element *element)
+{
+	return element->node.parent != NULL && element->node.parent->type == DOM_DOCUMENT;
+}
+
+/*
+ * Gives the pseudo-elements of an element some rule matches that a box may
+ * be made of from its style: all of them, but a view transition's for an
+ * element that is not the root (they are made of the root's style alone).
+ */
+static int
+cascade_pseudo_boxes(
+	const struct css_style *style,
+	int root)
+{
+	int transition;
+
+	transition = (1 << CSS_PSEUDO_ELEMENT_VT_ROOT) | (1 << CSS_PSEUDO_ELEMENT_VT_GROUP) | (1 << CSS_PSEUDO_ELEMENT_VT_PAIR) |
+	    (1 << CSS_PSEUDO_ELEMENT_VT_OLD) | (1 << CSS_PSEUDO_ELEMENT_VT_NEW);
+	if (root)
+		return style->pseudo_elements;
+	return style->pseudo_elements & ~transition;
+}
+
+/*
+ * Tells whether no box is made of an element's style, as it was or as it
+ * is: display none in both (not a table column's, which a table reads),
+ * for an HTML element outside any SVG element (an SVG image is drawn from
+ * the styles of the elements in it, shown or not).  Too deep a tree says no.
+ */
+static int
+cascade_style_boxless(
+	const struct dom_element *element,
+	const struct css_style *kept,
+	const struct css_style *style)
+{
+	const struct dom_node *node;
+	unsigned depth;
+
+	/* display: none, before and after. */
+	if (kept->display != CSS_DISPLAY_NONE || style->display != CSS_DISPLAY_NONE)
+		return 0;
+
+	/* An HTML element with no SVG element above it. */
+	depth = 0U;
+	for (node = &element->node; node != NULL; node = node->parent) {
+		if (depth++ > CASCADE_BOXLESS_DEPTH)
+			return 0;
+		if (node->type == DOM_ELEMENT && ((const struct dom_element *)node)->ns != DOM_NS_HTML)
+			return 0;
+	}
+	return 1;
 }
 
 /*
@@ -6459,7 +6578,7 @@ cascade_nth(
 	    simple->pseudo == CSS_PSEUDO_LAST_OF_TYPE)
 		from_end = 1;
 
-	/* What the place depends on (what :nth-last-*() asks of the elements before it is left to the sheet's features). */
+	/* What the place depends on (what :nth-last-*() asks of the elements before it is told to the parent). */
 	if (simple->pseudo == CSS_PSEUDO_FIRST_OF_TYPE)
 		cascade_children_note(engine, element, DOM_NODE_PLACE_TYPE_FIRST);
 	else if (simple->pseudo == CSS_PSEUDO_LAST_OF_TYPE)
@@ -6468,6 +6587,8 @@ cascade_nth(
 		cascade_children_note(engine, element, DOM_NODE_PLACE_TYPE_FIRST | DOM_NODE_PLACE_TYPE_LAST);
 	else if (!from_end)
 		cascade_children_note(engine, element, DOM_NODE_PLACE_PRECEDING);
+	else if (element->node.parent != NULL)
+		cascade_children_note_parent(engine, element->node.parent, DOM_NODE_PLACE_FROM_END);
 
 	/* A root, or an element without an element parent, is not counted among siblings. */
 	other = cascade_parent_element(element);
@@ -7250,8 +7371,9 @@ cascade_change_scope(
 			return CSS_RESTYLE_SUBTREE;
 		}
 
-		/* A child whose place is known reaches only the siblings around that place (none counts from the end by a number). */
-		if (!details && (features & CASCADE_FEATURE_NTH_LAST) == 0U && cascade_children_mark(element, child, features) == 0)
+		/* A child whose place is known reaches only the siblings around that place (when none of them counts from the end by a number). */
+		if (!details && ((features & CASCADE_FEATURE_NTH_LAST) == 0U || (element->node.flags & DOM_NODE_PLACE_FROM_END) == 0U) &&
+		    cascade_children_mark(element, child, features) == 0)
 			return CSS_RESTYLE_NONE;
 
 		/* Otherwise everything below the element, and the siblings after it when it may have been empty or be empty now. */
@@ -7325,7 +7447,7 @@ cascade_children_mark(
 	struct dom_node *same;
 	struct vm_string *type;
 	unsigned siblings;
-	uint16_t flags;
+	uint32_t flags;
 	int first_of_type;
 	int distance;
 	int changed;
@@ -7838,6 +7960,60 @@ cascade_has_reach_kind(
 	}
 }
 
+/* Marks the :has() that mention a name of one element (its tag, classes, id and attribute names) as reached; unresolved counts the ones not reached yet. */
+static void
+cascade_has_element(
+	struct css_engine *engine,
+	const struct dom_element *element,
+	unsigned char *hit,
+	size_t *unresolved)
+{
+	const struct dom_attribute *attribute;
+	size_t index;
+	size_t start;
+	size_t end;
+	uint16_t unit;
+
+	/* The tag. */
+	if (element->local_name != NULL)
+		cascade_has_reach(engine, cascade_has_find(engine, CSS_HAS_TAG, element->local_name, 0, element->local_name->length), hit, unresolved);
+
+	/* The classes, word by word. */
+	attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_class);
+	if (attribute != NULL && (engine->has_kinds & (1U << CSS_HAS_CLASS)) != 0U) {
+		start = 0;
+
+		/* Walks the words of the class attribute. */
+		while (start < attribute->value->length) {
+			unit = vm_string_at(attribute->value, start);
+			if (cascade_has_space(unit)) {
+				start++;
+				continue;
+			}
+			end = start;
+
+			/* Finds where the word ends. */
+			while (end < attribute->value->length && !cascade_has_space(vm_string_at(attribute->value, end)))
+				end++;
+			cascade_has_reach(engine, cascade_has_find(engine, CSS_HAS_CLASS, attribute->value, start, end - start), hit, unresolved);
+			start = end;
+		}
+	}
+
+	/* The id. */
+	attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_id);
+	if (attribute != NULL)
+		cascade_has_reach(engine, cascade_has_find(engine, CSS_HAS_ID, attribute->value, 0, attribute->value->length), hit, unresolved);
+
+	/* The attributes by their local names (in any namespace, as a selector with *| looks for them). */
+	if ((engine->has_kinds & (1U << CSS_HAS_ATTRIBUTE)) != 0U) {
+		for (index = 0; index < element->attribute_count; index++) {
+			attribute = &element->attributes[index];
+			cascade_has_reach(engine, cascade_has_find(engine, CSS_HAS_ATTRIBUTE, attribute->name, 0, attribute->name->length), hit, unresolved);
+		}
+	}
+}
+
 /* Finds which :has() the elements of a subtree (as many as the limit) can make match or stop matching, by the names they mention; hit says each one it reaches. */
 static void
 cascade_has_subtree(
@@ -7845,15 +8021,10 @@ cascade_has_subtree(
 	const struct dom_node *top,
 	unsigned char *hit)
 {
-	const struct dom_element *element;
-	const struct dom_attribute *attribute;
 	const struct dom_node *node;
 	size_t visits;
 	size_t unresolved;
 	size_t index;
-	size_t start;
-	size_t end;
-	uint16_t unit;
 
 	/* What is left to find. */
 	unresolved = 0;
@@ -7874,46 +8045,7 @@ cascade_has_subtree(
 					hit[index] = 1;
 				return;
 			}
-			element = (const struct dom_element *)node;
-
-			/* The tag. */
-			if (element->local_name != NULL)
-				cascade_has_reach(engine, cascade_has_find(engine, CSS_HAS_TAG, element->local_name, 0, element->local_name->length), hit, &unresolved);
-
-			/* The classes, word by word. */
-			attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_class);
-			if (attribute != NULL && (engine->has_kinds & (1U << CSS_HAS_CLASS)) != 0U) {
-				start = 0;
-
-				/* Walks the words of the class attribute. */
-				while (start < attribute->value->length) {
-					unit = vm_string_at(attribute->value, start);
-					if (cascade_has_space(unit)) {
-						start++;
-						continue;
-					}
-					end = start;
-
-					/* Finds where the word ends. */
-					while (end < attribute->value->length && !cascade_has_space(vm_string_at(attribute->value, end)))
-						end++;
-					cascade_has_reach(engine, cascade_has_find(engine, CSS_HAS_CLASS, attribute->value, start, end - start), hit, &unresolved);
-					start = end;
-				}
-			}
-
-			/* The id. */
-			attribute = dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_id);
-			if (attribute != NULL)
-				cascade_has_reach(engine, cascade_has_find(engine, CSS_HAS_ID, attribute->value, 0, attribute->value->length), hit, &unresolved);
-
-			/* The attributes by their local names (in any namespace, as a selector with *| looks for them). */
-			if ((engine->has_kinds & (1U << CSS_HAS_ATTRIBUTE)) != 0U) {
-				for (index = 0; index < element->attribute_count; index++) {
-					attribute = &element->attributes[index];
-					cascade_has_reach(engine, cascade_has_find(engine, CSS_HAS_ATTRIBUTE, attribute->name, 0, attribute->name->length), hit, &unresolved);
-				}
-			}
+			cascade_has_element(engine, (const struct dom_element *)node, hit, &unresolved);
 		}
 
 		/* The next node of the subtree, or the end. */
@@ -7928,6 +8060,72 @@ cascade_has_subtree(
 		if (node == top)
 			break;
 		node = node->next;
+	}
+}
+
+/*
+ * Finds which of the :has() that join siblings (+ or ~) and are not yet reached (hit) the neighbours of an element that
+ * came in or went out can make match or stop matching: a + is broken between the element siblings either side of the
+ * place, or made between them when the child leaves.  The element siblings either side of the child's place are looked
+ * at (the nearest one on each side): where it is now when it came in, or, while its removal is recorded, where it was.
+ * When the place it went out of is not told, every such :has() is reached.
+ */
+static void
+cascade_has_near(
+	struct css_engine *engine,
+	const struct dom_element *parent,
+	const struct dom_node *child,
+	unsigned char *hit)
+{
+	unsigned char reached[CASCADE_HAS_ENTRIES_MAX];
+	const struct dom_document *document;
+	const struct dom_node *previous;
+	const struct dom_node *next;
+	const struct dom_node *node;
+	size_t unresolved;
+	size_t index;
+	int all;
+
+	/* What is left to find: the :has() that join siblings and are not reached. */
+	unresolved = 0;
+	for (index = 0; index < engine->has_entry_count; index++) {
+		reached[index] = hit[index] || (engine->has_entries[index]->flags & CSS_HAS_SIBLING) == 0U;
+		if (!reached[index])
+			unresolved++;
+	}
+	all = 0;
+
+	/* The child's place: where it is now, or, while its removal is recorded, where it was. */
+	document = parent->node.document;
+	previous = NULL;
+	next = NULL;
+	if (child->parent == &parent->node) {
+		previous = child->previous;
+		next = child->next;
+	} else if (child->parent == NULL && document->removing == child &&
+	    (document->removing_next == NULL || document->removing_next->parent == &parent->node)) {
+		next = document->removing_next;
+		previous = next != NULL ? next->previous : parent->node.last_child;
+	} else {
+		all = 1;
+	}
+
+	/* The nearest element before and after the place. */
+	if (!all) {
+		for (node = previous; node != NULL && node->type != DOM_ELEMENT; node = node->previous)
+			;
+		if (node != NULL && unresolved != 0)
+			cascade_has_element(engine, (const struct dom_element *)node, reached, &unresolved);
+		for (node = next; node != NULL && node->type != DOM_ELEMENT; node = node->next)
+			;
+		if (node != NULL && unresolved != 0)
+			cascade_has_element(engine, (const struct dom_element *)node, reached, &unresolved);
+	}
+
+	/* What they reach, of the :has() that join siblings. */
+	for (index = 0; index < engine->has_entry_count; index++) {
+		if ((engine->has_entries[index]->flags & CSS_HAS_SIBLING) != 0U && (all || reached[index]))
+			hit[index] = 1;
 	}
 }
 
@@ -8033,15 +8231,69 @@ cascade_has_try(
 }
 
 /*
+ * Tells whether an element that did not change, the child of an element on
+ * the way up from a change, can match the first compound of an argument of a
+ * :has() whose arguments all begin with > (CSS_HAS_CHILD_LEAD): the element
+ * above it can be the anchor only then.  An attribute compared by = is
+ * compared by its value too (without case, which matches more).  Any other
+ * :has(), and an element not known (NULL), can be.
+ */
+static int
+cascade_has_lead_may_match(
+	struct css_engine *engine,
+	const struct css_has_entry *entry,
+	const struct dom_node *node)
+{
+	const struct css_compound *lead;
+	const struct css_simple *simple;
+	const struct dom_element *element;
+	const struct dom_attribute *attribute;
+	size_t index;
+	size_t at;
+	int matches;
+
+	/* Not traced by its arguments' first compounds, or not an element that is known. */
+	if ((entry->flags & CSS_HAS_CHILD_LEAD) == 0U || node == NULL || node->type != DOM_ELEMENT)
+		return 1;
+	element = (const struct dom_element *)node;
+
+	/* The first compound of each argument. */
+	for (index = 0; index < entry->has->argument_count; index++) {
+		lead = &entry->has->arguments[index].compounds[0];
+		if (!cascade_has_anchor_may_match(engine, element, lead))
+			continue;
+
+		/* The values of the attributes it compares by = (an element whose names keep their case is taken to match). */
+		matches = 1;
+		for (at = 0; at < lead->count && matches && !cascade_type_folds(element) && !cascade_names_exact(element); at++) {
+			simple = &lead->simples[at];
+			if (simple->kind != CSS_SIMPLE_ATTRIBUTE || simple->match != CSS_MATCH_EQUAL || simple->any_namespace)
+				continue;
+			attribute = dom_element_find_attribute(element, DOM_NS_NONE, simple->name);
+			if (attribute != NULL && !cascade_attribute_matches(attribute->value, simple, 1, 0))
+				matches = 0;
+		}
+		if (matches)
+			return 1;
+	}
+	return 0;
+}
+
+/*
  * Marks for a new style the elements a :has() may be asked of that a change
- * reaches: from start (the element that changed, or the parent of the child
- * that came in or went out) up through its ancestors, and the siblings
- * before each of them when the :has() joins siblings.  An element that
- * changed is a descendant of the one its :has() is asked of, as far down as
- * the chain of child combinators the :has() has reaches; the parent of a
- * child is one level nearer.  A run of siblings longer than the limit is
- * not looked at one by one: their parent is marked, which restyles them all.
- * ENOSPC says the change has looked at more elements than the budget has.
+ * reaches: from start (the element that changed, or the parent of child, the
+ * child that came in or went out, NULL when it is not an element known) up
+ * through its ancestors, and the siblings before each of them when an
+ * argument of the :has() begins with + or ~.  An element that changed is a
+ * descendant of the one its :has() is asked of, as far down as the chain of
+ * child combinators the :has() has reaches; the parent of a child is one
+ * level nearer.  When every argument begins with > and joins no siblings, an
+ * ancestor is asked only when its child on the way up can match a first
+ * compound (but the element that changed, whose attributes were others, and
+ * a child that came in when the places among siblings or :empty are read).
+ * A run of siblings longer than the limit is not looked at one by one: their
+ * parent is marked, which restyles them all.  ENOSPC says the change has
+ * looked at more elements than the budget has.
  */
 static int
 cascade_has_mark(
@@ -8049,10 +8301,13 @@ cascade_has_mark(
 	const struct css_has_entry *entry,
 	struct dom_element *start,
 	int children,
+	struct dom_node *child,
 	unsigned bits,
 	size_t *budget)
 {
 	struct dom_node *node;
+	struct dom_node *below;
+	struct dom_node *path;
 	struct dom_node *sibling;
 	size_t distance;
 	size_t lowest;
@@ -8075,18 +8330,33 @@ cascade_has_mark(
 
 	/* Walks the start and its ancestors (an element only: a shadow tree's root, or the document, ends it). */
 	distance = 0;
-	for (node = &start->node; node != NULL && node->type == DOM_ELEMENT && distance <= highest; node = node->parent, distance++) {
+	below = NULL;
+	for (node = &start->node; node != NULL && node->type == DOM_ELEMENT && distance <= highest; below = node, node = node->parent, distance++) {
 		if (distance >= lowest) {
-			error = cascade_has_try(engine, entry, node, bits, budget);
-			if (error != 0)
-				return error;
+			/* The node's child on the way up, unless it is the element that changed or a child whose siblings' places moved. */
+			path = distance == 0 ? child : below;
+			if ((distance == 1 && !children) || (distance == 0 && (entry->flags & (CSS_HAS_STRUCT | CSS_HAS_TEXT)) != 0U))
+				path = NULL;
+			if (cascade_has_lead_may_match(engine, entry, path)) {
+				error = cascade_has_try(engine, entry, node, bits, budget);
+				if (error != 0)
+					return error;
+			}
 		}
-		if ((entry->flags & CSS_HAS_SIBLING) == 0U)
+		if ((entry->flags & CSS_HAS_SIBLING_LEAD) == 0U)
 			continue;
 		run = 0;
 
-		/* Marks the siblings before the node, which a + or ~ reaches back from. */
-		for (sibling = node->previous; sibling != NULL; sibling = sibling->previous) {
+		/*
+		 * Marks the siblings before the node, which a + or ~ reaches back from.  Not those of a parent whose children
+		 * changed when the :has() looks at siblings alone and not at :empty, places or states: the parent matches as
+		 * it did.
+		 */
+		sibling = node->previous;
+		if (children && distance == 0 && (entry->flags & CSS_HAS_SIBLINGS_ONLY) != 0U &&
+		    (entry->flags & (CSS_HAS_TEXT | CSS_HAS_STRUCT | CSS_HAS_STATE | CSS_HAS_ANYATTR)) == 0U)
+			sibling = NULL;
+		for (; sibling != NULL; sibling = sibling->previous) {
 			run++;
 			if (run > CASCADE_HAS_RUN) {
 				/* A long run: their parent is marked instead, which restyles them all (it must be an element to be marked). */
@@ -8153,6 +8423,7 @@ cascade_has_invalidate(
 	size_t new_count;
 	size_t index;
 	int subtree;
+	int siblings;
 	int children;
 	int child_known;
 	int child_type;
@@ -8201,6 +8472,7 @@ cascade_has_invalidate(
 
 	/* Which :has() the change reaches, by what each looks at. */
 	subtree = 0;
+	siblings = 0;
 	for (index = 0; index < engine->has_entry_count; index++) {
 		entry = engine->has_entries[index];
 		hit[index] = 0;
@@ -8216,14 +8488,17 @@ cascade_has_invalidate(
 			} else if (child_type == DOM_TEXT) {
 				/* + and ~ and the place among siblings count elements only; text is seen by :empty alone. */
 				hit[index] = (entry->flags & (CSS_HAS_TEXT | CSS_HAS_STRUCT)) != 0U;
-			} else if ((entry->flags & (CSS_HAS_SIBLING | CSS_HAS_STRUCT)) != 0U) {
+			} else if ((entry->flags & CSS_HAS_STRUCT) != 0U || ((entry->flags & CSS_HAS_SIBLING) != 0U && child_type != DOM_ELEMENT)) {
 				hit[index] = 1;
 			} else if (child_type == DOM_ELEMENT) {
-				/* A subtree that came in or went out: the names in it. */
-				if ((entry->flags & CSS_HAS_ANYELEM) != 0U)
+				/* A subtree that came in or went out: the names in it, and for a + or ~ the names of the elements beside its place. */
+				if ((entry->flags & CSS_HAS_ANYELEM) != 0U) {
 					hit[index] = 1;
-				else
+				} else {
 					subtree = 1;
+					if ((entry->flags & CSS_HAS_SIBLING) != 0U)
+						siblings = 1;
+				}
 			} else {
 				hit[index] = 1;
 			}
@@ -8247,6 +8522,10 @@ cascade_has_invalidate(
 	/* A subtree that came in or went out: the :has() that mention a name in it. */
 	if (subtree)
 		cascade_has_subtree(engine, child, hit);
+
+	/* A + or ~ that is not reached yet: the elements either side of the child's place. */
+	if (siblings)
+		cascade_has_near(engine, element, child, hit);
 
 	/* An attribute that changed: the :has() that mention it, its class words or its ids. */
 	if (kind == DOM_CHANGE_ATTRIBUTE) {
@@ -8280,7 +8559,7 @@ cascade_has_invalidate(
 		if (!hit[index])
 			continue;
 		entry = engine->has_entries[index];
-		error = cascade_has_mark(engine, entry, element, children,
+		error = cascade_has_mark(engine, entry, element, children, child_known ? child : NULL,
 		    (entry->flags & CSS_HAS_ANCHOR_ALONE) != 0U ? bits & ~DOM_CHANGED_STYLE_SIBLINGS : bits, &budget);
 		if (error != 0)
 			return error;
@@ -8917,7 +9196,7 @@ static void
 cascade_children_note(
 	struct css_engine *engine,
 	struct dom_element *element,
-	uint16_t flags)
+	uint32_t flags)
 {
 	struct dom_node *parent;
 
@@ -8938,7 +9217,7 @@ static void
 cascade_children_note_parent(
 	struct css_engine *engine,
 	struct dom_node *parent,
-	uint16_t flags)
+	uint32_t flags)
 {
 	/* Nothing is recorded while matching as if every place were wanted, or for a script's query. */
 	if (engine->optimistic || engine->children_quiet)
@@ -8952,7 +9231,7 @@ static void
 cascade_children_keep(
 	struct css_engine *engine,
 	struct dom_node *node,
-	uint16_t flags)
+	uint32_t flags)
 {
 	if (engine->children_keeping && engine->children_kept_count < CASCADE_CHILDREN_KEPT) {
 		engine->children_kept[engine->children_kept_count].node = node;
@@ -8967,7 +9246,7 @@ cascade_children_keep(
  * Tells what a + at a selector's compound index (and the combinators joined to it on its left) asks of the
  * element's place: the one element before it, the two before it, or any before it (a third +, or a ~).
  */
-static uint16_t
+static uint32_t
 cascade_adjacent_flags(
 	const struct css_selector *selector,
 	size_t index)
