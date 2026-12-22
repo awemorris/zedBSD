@@ -1664,6 +1664,13 @@ motion_channel_apply(
 		channel->animated = animated;
 		return 0;
 	}
+
+	/*
+	 * The color's transition goes to the color without the ones that run (an inherited color's from its parent's after-change
+	 * color): while none of its own runs, the element shows what it inherits.
+	 */
+	if (kind >= MOTION_FIELD_FIRST && motion_fields[kind - MOTION_FIELD_FIRST].kind == MOTION_FIELD_COLOR)
+		base.color = style->color_target;
 	if (!channel->has_last) {
 		/* The first time the element is seen: there is no value to change from. */
 		error = motion_keep(&channel->last, &base);
