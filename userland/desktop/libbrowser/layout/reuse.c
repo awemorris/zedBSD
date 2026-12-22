@@ -647,6 +647,10 @@ layout_reuse_take(
 	box = entry->box;
 	if (box->fragmented || box->continuation)
 		return NULL;
+
+	/* An inline box may turn out to be cut around blocks, which its parts record, so it is built again. */
+	if (box->style->display == CSS_DISPLAY_INLINE)
+		return NULL;
 	if (!box->reuse_recorded || !(box->reuse_plain || (reuse_whole(box) && tree->reuse_sealed_ok)) || box->kind != LAYOUT_BLOCK || box->out_of_flow || box->replaced)
 		return NULL;
 	if (box->style->animation_name != NULL)

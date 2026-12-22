@@ -1750,7 +1750,7 @@ geometry_tree_box(
 	box->offset.y = box->y;
 	box->offset.width = box->width;
 	box->offset.height = box->height;
-	if (!own && first->kind == LAYOUT_INLINE && node->type == DOM_ELEMENT)
+	if (!own && (first->kind == LAYOUT_INLINE || layout_inline_split(first)) && node->type == DOM_ELEMENT)
 		geometry_offset_lines(tree, first, node, &box->offset);
 
 	/* Where it is painted, under the scales around it. */
@@ -2387,9 +2387,9 @@ geometry_own_place(
 	if (box == NULL)
 		return 0;
 
-	/* A block, atomic or not. */
+	/* A block, atomic or not, except an inline box laid out as a block: it is its lines. */
 	if (box->kind == LAYOUT_BLOCK)
-		return 1;
+		return !layout_inline_split(box);
 
 	/* A replaced box among inline content is a piece of its line. */
 	if (box->kind != LAYOUT_REPLACED)
@@ -2553,7 +2553,7 @@ geometry_index_boxes(
 		slot = geometry_slot_of(page, box->node);
 		if (page->box_index[slot].node == NULL) {
 			page->box_index[slot].node = box->node;
-			page->box_index[slot].box = box;
+			page->box_index[slot].box = box->split_of != NULL ? box->split_of : box;
 		}
 	}
 

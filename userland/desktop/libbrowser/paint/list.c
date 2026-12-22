@@ -1349,7 +1349,7 @@ list_box_part(
 	first = walk->list->items.count;
 	clipped = list_clip_path(walk, box);
 	list_box_own(walk, box, layer, depth, part);
-	if ((part == LIST_BOX_FULL || part == LIST_BOX_INLINE || part == LIST_FLOW_INLINE) && box->style->visibility != LIST_VISIBILITY_HIDDEN)
+	if ((part == LIST_BOX_FULL || part == LIST_BOX_INLINE || part == LIST_FLOW_INLINE) && box->style->visibility != LIST_VISIBILITY_HIDDEN && !layout_inline_split(box))
 		list_outline(walk, box);
 	if (clipped)
 		list_unclip(walk);
@@ -1714,7 +1714,7 @@ list_box_own(
 		visible = 0;
 
 	/* The box's own painting is in its whole turn, its decoration turn and the first phase of its flow. */
-	own = visible && (part == LIST_BOX_FULL || part == LIST_BOX_DECORATION || part == LIST_FLOW_BLOCKS);
+	own = visible && (part == LIST_BOX_FULL || part == LIST_BOX_DECORATION || part == LIST_FLOW_BLOCKS) && !layout_inline_split(box);
 
 	/* A form control standing as a block draws itself from its state. */
 	if (own && box->control != DOM_CONTROL_NONE) {

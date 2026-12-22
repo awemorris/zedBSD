@@ -56,6 +56,8 @@ static void bounds_line_walk(struct bounds_memo *memo, const struct layout_box *
 static void bounds_split_walk(struct bounds_memo *memo, const struct layout_box *box, const struct dom_node *node, const struct layout_box *own, struct bounds_gap *gap, struct layout_rect *rects, size_t max, size_t *count, int depth);
 static void bounds_split_own(struct bounds_memo *memo, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rects, size_t max, size_t *count, int depth);
 static int bounds_split_unit(struct bounds_memo *memo, const struct layout_box *box);
+static void bounds_part_lines(struct bounds_memo *memo, const struct layout_box *part, const struct dom_node *node, const struct layout_box *own, struct layout_rect *rects, size_t max, size_t *count);
+static const struct layout_box *bounds_line_part(const struct layout_line *line, const struct layout_box *split);
 static void bounds_run(struct layout_rect *rects, size_t max, size_t *count, const struct layout_rect *run, struct bounds_gap *gap);
 static int bounds_inline_boxed(struct bounds_memo *memo, const struct layout_box *box);
 static void bounds_font(struct bounds_memo *memo, const struct css_style *style, layout_unit *ascent, layout_unit *descent);
@@ -197,9 +199,9 @@ bounds_find(
 	if (depth > LAYOUT_DEPTH_MAX)
 		return NULL;
 
-	/* The box itself. */
+	/* The box itself (a part of a split box stands for the split box). */
 	if (box->node == node)
-		return box;
+		return box->split_of != NULL ? box->split_of : box;
 
 	/* Its children in order. */
 	for (child = box->first_child;
@@ -432,11 +434,17 @@ layout_node_line_rects(
 	memset(&memo, 0, sizeof(memo));
 	memo.tree = tree;
 	if (box != NULL && box->node == node && layout_inline_split(box)) {
+		int unit;
+		unit = bounds_split_unit(&memo, box);
+		if (box->split_lead != NULL)
+			bounds_part_lines(&memo, box->split_lead, node, unit ? box->split_lead : NULL, rects, max, &count);
 		/* The runs of its blocks are lines of anonymous blocks, which word breaks do not cut. */
-		if (bounds_split_unit(&memo, box))
+		if (unit)
 			bounds_split_own(&memo, box, node, rects, max, &count, 0);
 		else
 			bounds_split_walk(&memo, box, node, NULL, NULL, rects, max, &count, 0);
+		if (box->split_tail != NULL)
+			bounds_part_lines(&memo, box->split_tail, node, unit ? box->split_tail : NULL, rects, max, &count);
 		return count;
 	}
 
@@ -602,7 +610,7 @@ bounds_unit(
 	/* The boxes between the piece and the node's own. */
 	unit = piece;
 	for (up = piece->parent; up != NULL && up->kind == LAYOUT_INLINE && up->node != node; up = up->parent) {
-		if (bounds_boxed(memo, up))
+		if (bounds_boxed(memo, up) || (up->split_of != NULL && bounds_split_unit(memo, up->split_of)))
 			unit = up;
 	}
 
@@ -720,6 +728,8 @@ bounds_put(
 	/* The baseline the box is on: that of its text, else of its edges, else the line's when nothing around it moves it. */
 	seen = 0;
 	shift = 0;
+	if (band != NULL && layout_inline_split(band))
+		band = bounds_line_part(line, band);
 	if (band != NULL && (band->kind == LAYOUT_INLINE || layout_inline_split(band)) && !block->vertical_inline) {
 		for (pass = 0; pass < 2 && !seen; pass++) {
 			for (item = 0; item < line->fragment_count && !seen; item++) {
@@ -948,7 +958,48 @@ bounds_split_unit(
 		if (!child->floating && !child->out_of_flow && child->kind != LAYOUT_ANONYMOUS_BLOCK && !layout_inline_split(child))
 			return 1;
 	}
+	if (box->split_lead != NULL && bounds_boxed(memo, box->split_lead))
+		return 1;
+	if (box->split_tail != NULL && bounds_boxed(memo, box->split_tail))
+		return 1;
 	return bounds_boxed(memo, box);
+}
+
+/* Adds the rectangles of a part of a cut box on the lines it is on. */
+static void
+bounds_part_lines(
+	struct bounds_memo *memo,
+	const struct layout_box *part,
+	const struct dom_node *node,
+	const struct layout_box *own,
+	struct layout_rect *rects,
+	size_t max,
+	size_t *count)
+{
+	const struct layout_box *holder;
+
+	for (holder = part->parent; holder != NULL && holder->kind == LAYOUT_INLINE; holder = holder->parent)
+		;
+	if (holder != NULL)
+		bounds_line_walk(memo, holder, node, own, own == NULL, 0, rects, max, count, 0);
+}
+
+/* Returns the part of a cut box that a line holds, else the box itself. */
+static const struct layout_box *
+bounds_line_part(
+	const struct layout_line *line,
+	const struct layout_box *split)
+{
+	const struct layout_box *up;
+	size_t item;
+
+	for (item = 0; item < line->fragment_count; item++) {
+		for (up = line->fragments[item].box; up != NULL && (up->kind == LAYOUT_INLINE || up->kind == LAYOUT_TEXT); up = up->parent) {
+			if (up->split_of == split)
+				return up;
+		}
+	}
+	return split;
 }
 
 /*
@@ -968,9 +1019,9 @@ bounds_split_own(
 	struct bounds_gap gap;
 
 	memset(&gap, 0, sizeof(gap));
-	gap.open = 1;
+	gap.open = box->split_lead == NULL;
 	bounds_split_walk(memo, box, node, box, &gap, rects, max, count, depth);
-	if (gap.open && gap.ran)
+	if (gap.open && gap.ran && box->split_tail == NULL)
 		bounds_list(rects, max, count, &gap.end);
 }
 
