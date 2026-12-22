@@ -945,8 +945,7 @@ static int cascade_compute_painted(struct css_engine *engine, struct dom_element
 static int cascade_decoration_stops(const struct dom_element *element, const struct css_style *style, const struct css_style *parent, int pseudo);
 static void cascade_sheet_enter(struct css_engine *engine, const struct cascade_sheet *entry);
 static void cascade_sheet_leave(struct css_engine *engine);
-static int cascade_share_hint_possible(const struct dom_element *element);
-static int cascade_share_svg_hinted(const struct dom_element *element);
+static int cascade_share_hint_named(const struct dom_element *element, const struct dom_attribute *attribute);
 static void cascade_share_begin(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct cascade_share *share);
 static int cascade_share_find(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct cascade_share *share, struct css_style *style, struct css_cascade_record *record);
 static void cascade_share_store(struct css_engine *engine, const struct css_style *parent, const struct css_style *style, struct cascade_share *share, unsigned taint, int looked, int contained);
@@ -11576,58 +11575,31 @@ cascade_share_put_name(
 }
 
 /*
- * Tells whether an element has an attribute that may make a presentational hint (what cascade_presentational reads): only
- * then is it asked whether it makes one.  A MathML element is asked whenever it has any attribute (an SVG element is not
- * asked: cascade_share_svg_hinted).
+ * Tells whether an attribute of an element may make one of its presentational hints (what cascade_presentational reads), by
+ * its name: an HTML element's old attributes, an SVG element's presentation attributes (and an <svg>'s width and height), a
+ * MathML element's dir.  Such an attribute is in the element's key, so the elements of one key make the same hints (one
+ * whose value makes no declaration is in it too, which only parts keys).
  */
 static int
-cascade_share_hint_possible(
-	const struct dom_element *element)
+cascade_share_hint_named(
+	const struct dom_element *element,
+	const struct dom_attribute *attribute)
 {
 	static const char *const names[] = { "width", "height", "cellspacing", "align", "valign", "bgcolor", "color", "clear", "nowrap" };
-	const struct dom_attribute *attribute;
-	size_t index;
 	size_t at;
 
-	/* Only HTML, SVG and MathML elements have hints. */
-	if (element->ns == DOM_NS_SVG || element->ns == DOM_NS_MATHML)
-		return element->attribute_count != 0;
+	/* Only an attribute in no namespace makes a hint. */
+	if (attribute->ns != DOM_NS_NONE)
+		return 0;
+	if (element->ns == DOM_NS_SVG)
+		return cascade_svg_hint_of(attribute->name) >= 0 || (element->tag == DOM_TAG_SVG &&
+		    (vm_string_equal_ascii(attribute->name, "width") || vm_string_equal_ascii(attribute->name, "height")));
+	if (element->ns == DOM_NS_MATHML)
+		return vm_string_equal_ascii(attribute->name, "dir");
 	if (element->ns != DOM_NS_HTML)
 		return 0;
-
-	/* An HTML element by the names of its attributes in no namespace. */
-	for (index = 0; index < element->attribute_count; index++) {
-		attribute = &element->attributes[index];
-		if (attribute->ns != DOM_NS_NONE)
-			continue;
-		for (at = 0; at < sizeof(names) / sizeof(names[0]); at++) {
-			if (vm_string_equal_ascii(attribute->name, names[at]))
-				return 1;
-		}
-	}
-
-	/* None. */
-	return 0;
-}
-
-/*
- * Tells whether an SVG element has a presentation attribute (or, for an <svg>, a width or height) by its name: one whose
- * value makes no declaration is counted too, which only refuses an element its sharing.
- */
-static int
-cascade_share_svg_hinted(
-	const struct dom_element *element)
-{
-	const struct dom_attribute *attribute;
-	size_t index;
-
-	for (index = 0; index < element->attribute_count; index++) {
-		attribute = &element->attributes[index];
-		if (attribute->ns != DOM_NS_NONE)
-			continue;
-		if (cascade_svg_hint_of(attribute->name) >= 0)
-			return 1;
-		if (element->tag == DOM_TAG_SVG && (vm_string_equal_ascii(attribute->name, "width") || vm_string_equal_ascii(attribute->name, "height")))
+	for (at = 0; at < sizeof(names) / sizeof(names[0]); at++) {
+		if (vm_string_equal_ascii(attribute->name, names[at]))
 			return 1;
 	}
 	return 0;
@@ -11639,9 +11611,9 @@ cascade_share_svg_hinted(
  * or that has no style table to be kept in, has none.  The parent stands in the key by its token when the engine has one for
  * it, else by its address (then only its own children match).  What is left out of the key is what the style of an element
  * of this key reads of the others: the places of elements, their states and what is below them (the selectors that read them
- * are asked again, cascade_share_find), and what is on the parent's style (compared).  An element whose style reads more
- * than that is refused: its own style attribute and presentational hints, its language, the state of a control, a shadow
- * tree it hosts.
+ * are asked again, cascade_share_find), and what is on the parent's style (compared).  The attributes that make its
+ * presentational hints are in the key (cascade_share_hint_named).  An element whose style reads more than that is refused:
+ * its own style attribute, its language, the state of a control, a shadow tree it hosts.
  */
 static void
 cascade_share_begin(
@@ -11657,14 +11629,11 @@ cascade_share_begin(
 	struct vm_string *const *atoms;
 	struct vm_string *id;
 	struct vm_string *type;
-	struct wb_vector list;
-	struct wb_arena scratch;
 	uint64_t hash;
 	size_t room;
 	size_t count;
 	size_t index;
 	size_t named;
-	int hinted;
 	int ok;
 	int error;
 
@@ -11702,21 +11671,6 @@ cascade_share_begin(
 	/* Its own language. */
 	if (!share->refused && cascade_language_declared(element) != NULL)
 		share->refused = 1;
-
-	/* Its presentational hints (the declarations its attributes make), asked only of an element with an attribute that may make one; an SVG element's are known by their names. */
-	if (!share->refused && element->ns == DOM_NS_SVG) {
-		if (cascade_share_svg_hinted(element))
-			share->refused = 1;
-	} else if (!share->refused && cascade_share_hint_possible(element)) {
-		wb_vector_init(&list, sizeof(struct cascade_match));
-		wb_arena_init(&scratch, 0);
-		error = cascade_presentational(engine, element, &list, &scratch);
-		hinted = error != 0 || list.count != 0;
-		wb_vector_release(&list);
-		wb_arena_release(&scratch);
-		if (hinted)
-			share->refused = 1;
-	}
 
 	/* The parent: its token while it stands for something, else its address. */
 	slot = cascade_style_slot(engine, above);
@@ -11756,14 +11710,14 @@ cascade_share_begin(
 	if (ok && engine->share_id_value)
 		ok = cascade_share_put_value(&share->key, dom_element_find_attribute(element, DOM_NS_NONE, engine->atom_id), &room);
 
-	/* The attributes the selectors read (class and id are in the key already), by name and value. */
+	/* The attributes the selectors read (class and id are in the key already) and those that make its presentational hints, by name and value. */
 	named = 0;
 	for (index = 0; ok && index < element->attribute_count; index++) {
 		attribute = &element->attributes[index];
 		if (attribute->ns == DOM_NS_NONE) {
 			if (vm_string_equal(attribute->name, engine->atom_class) || vm_string_equal(attribute->name, engine->atom_id))
 				continue;
-			if (!cascade_share_read(engine, attribute->name))
+			if (!cascade_share_read(engine, attribute->name) && !cascade_share_hint_named(element, attribute))
 				continue;
 		}
 		if (named == CASCADE_SHARE_ATTRIBUTES) {
