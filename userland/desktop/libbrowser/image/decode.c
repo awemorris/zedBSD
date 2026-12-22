@@ -337,6 +337,17 @@ img_bitmap_writable(
 	return 0;
 }
 
+/* Tells whether another than the bitmap holds its pixels too (a committed frame): drawing into them would change what it shows. */
+int
+img_bitmap_shared(
+	const struct img_bitmap *bitmap)
+{
+	/* An arena's bitmap is nobody else's. */
+	if (bitmap->hold == NULL)
+		return 0;
+	return portable_atomic_load(&bitmap->hold->refs, PORTABLE_ACQUIRE) != 1U;
+}
+
 /* Holds a bitmap's pixels (NULL for a bitmap without a hold, whose pixels live as long as their arena). */
 struct img_hold *
 img_hold_retain(

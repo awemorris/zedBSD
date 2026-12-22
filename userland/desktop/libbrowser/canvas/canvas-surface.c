@@ -23,6 +23,8 @@
 static void canvas_fill_black(struct canvas_surface *surface);
 static void canvas_state_clear(struct canvas_surface *surface);
 static int canvas_make_pixels(struct canvas_surface *surface);
+static int canvas_own(struct canvas_surface *surface, int left, int top, int right, int bottom, int whole);
+static int canvas_take(struct canvas_surface *surface, int whole);
 
 /*
  * Puts a drawing state back to what a new canvas has: no transform and no
@@ -102,8 +104,9 @@ canvas_surface_release(
 	vec_coverage_release(&surface->cover);
 	vec_coverage_release(&surface->scratch);
 
-	/* The bitmap lets go of its pixels. */
+	/* The bitmap lets go of its pixels, and the spare of its. */
 	img_bitmap_release(&surface->bitmap);
+	img_bitmap_release(&surface->spare);
 	surface->width = 0;
 	surface->height = 0;
 }
@@ -244,9 +247,10 @@ canvas_surface_reset(
 		return CANVAS_NOTE_PAINT;
 	}
 
-	/* Other pixels go. */
+	/* Other pixels go, and the spare of the old size. */
 	if (had)
 		img_bitmap_release(&surface->bitmap);
+	img_bitmap_release(&surface->spare);
 
 	/* An opaque canvas is black from the start; it has pixels at once. */
 	if (surface->opaque && width > 0 && height > 0 && width <= CANVAS_SIDE_MAX && height <= CANVAS_SIDE_MAX) {
@@ -262,9 +266,12 @@ canvas_surface_reset(
 }
 
 /*
- * Gets a surface ready to be drawn into: pixels exist (made now when the
- * canvas had none), the canvas's own and not a committed frame's, and with
- * a serial a GPU takes them anew by.
+ * Gets a surface ready to be drawn into the rectangle left..right,
+ * top..bottom (cut to the canvas), which holds every pixel the drawing
+ * changes; whole says that the drawing sets every pixel of the canvas,
+ * whatever it was.  Pixels exist (made now when the canvas had none), the
+ * canvas's own and not a committed frame's, and with a serial a GPU takes
+ * them anew by.
  *
  * Returns 0 with *note CANVAS_NOTE_LAYOUT when the pixels were made now or
  * CANVAS_NOTE_PAINT when they were drawn on before, or ENOENT when the
@@ -274,6 +281,11 @@ canvas_surface_reset(
 int
 canvas_touch(
 	struct canvas_surface *surface,
+	int left,
+	int top,
+	int right,
+	int bottom,
+	int whole,
 	int *note)
 {
 	int error;
@@ -294,14 +306,130 @@ canvas_touch(
 		return 0;
 	}
 
-	/* Pixels a frame holds are copied first, so the frame keeps the picture it has. */
-	error = img_bitmap_writable(&surface->bitmap);
+	/* Pixels a frame holds are left to it, so the frame keeps the picture it has. */
+	error = canvas_own(surface, left, top, right, bottom, whole);
 	if (error != 0)
 		return ENOENT;
 
 	/* A new serial: the pixels are another picture to a GPU. */
 	img_bitmap_renew(&surface->bitmap);
 	*note = CANVAS_NOTE_PAINT;
+	return 0;
+}
+
+/*
+ * Makes the pixels of a surface that has them its own before the
+ * rectangle left..right, top..bottom is drawn into (whole: every pixel of
+ * the canvas is set), and counts the rectangle among those that differ
+ * from the spare.  Returns 0, or ENOMEM (the pixels are as they were).
+ */
+static int
+canvas_own(
+	struct canvas_surface *surface,
+	int left,
+	int top,
+	int right,
+	int bottom,
+	int whole)
+{
+	int error;
+
+	/* A drawing that sets every pixel changes the whole canvas, whatever rectangle it was told. */
+	if (whole) {
+		left = 0;
+		top = 0;
+		right = surface->bitmap.width;
+		bottom = surface->bitmap.height;
+	}
+
+	/* The rectangle on the canvas. */
+	if (left < 0)
+		left = 0;
+	if (top < 0)
+		top = 0;
+	if (right > surface->bitmap.width)
+		right = surface->bitmap.width;
+	if (bottom > surface->bitmap.height)
+		bottom = surface->bitmap.height;
+
+	/* Pixels a frame holds are swapped for the spare, or for new ones; nothing differs from the spare then. */
+	if (img_bitmap_shared(&surface->bitmap)) {
+		error = canvas_take(surface, whole);
+		if (error != 0)
+			return error;
+		memset(surface->dirty, 0, sizeof(surface->dirty));
+	}
+
+	/* The rectangle differs from the spare once drawn (nothing to count without one). */
+	if (surface->spare.pixels == NULL || right <= left || bottom <= top)
+		return 0;
+	if (surface->dirty[2] <= surface->dirty[0] || surface->dirty[3] <= surface->dirty[1]) {
+		surface->dirty[0] = left;
+		surface->dirty[1] = top;
+		surface->dirty[2] = right;
+		surface->dirty[3] = bottom;
+		return 0;
+	}
+	if (left < surface->dirty[0])
+		surface->dirty[0] = left;
+	if (top < surface->dirty[1])
+		surface->dirty[1] = top;
+	if (right > surface->dirty[2])
+		surface->dirty[2] = right;
+	if (bottom > surface->dirty[3])
+		surface->dirty[3] = bottom;
+	return 0;
+}
+
+/*
+ * Gives a surface pixels of its own in place of those a frame holds: the
+ * spare, once no frame holds it, made the picture by the rectangle that
+ * differs; otherwise new pixels, the picture copied.  Nothing is copied
+ * when the drawing sets every pixel (whole).  The frame's pixels become
+ * the spare.  Returns 0, or ENOMEM (nothing changed).
+ */
+static int
+canvas_take(
+	struct canvas_surface *surface,
+	int whole)
+{
+	struct img_bitmap fresh;
+	struct img_hold *hold;
+	uint32_t *pixels;
+	size_t width;
+	size_t row;
+	int error;
+
+	/* The spare, when no frame holds it: the rows of the rectangle that differs copied, then the two swapped. */
+	width = (size_t)surface->bitmap.width;
+	if (surface->spare.pixels != NULL && surface->spare.width == surface->bitmap.width && surface->spare.height == surface->bitmap.height &&
+	    !img_bitmap_shared(&surface->spare)) {
+		if (!whole && surface->dirty[2] > surface->dirty[0]) {
+			for (row = (size_t)surface->dirty[1]; row < (size_t)surface->dirty[3]; row++)
+				memcpy(surface->spare.pixels + row * width + (size_t)surface->dirty[0], surface->bitmap.pixels + row * width + (size_t)surface->dirty[0],
+				    (size_t)(surface->dirty[2] - surface->dirty[0]) * sizeof(uint32_t));
+		}
+		pixels = surface->spare.pixels;
+		hold = surface->spare.hold;
+		surface->spare.pixels = surface->bitmap.pixels;
+		surface->spare.hold = surface->bitmap.hold;
+		surface->bitmap.pixels = pixels;
+		surface->bitmap.hold = hold;
+		return 0;
+	}
+
+	/* New pixels, the picture copied unless the drawing sets them all. */
+	error = img_bitmap_create(&fresh, surface->bitmap.width, surface->bitmap.height);
+	if (error != 0)
+		return error;
+	if (!whole)
+		memcpy(fresh.pixels, surface->bitmap.pixels, width * (size_t)surface->bitmap.height * sizeof(uint32_t));
+
+	/* The frame's pixels become the spare (a spare a frame still holds is let go to it), the new ones the canvas's. */
+	img_bitmap_release(&surface->spare);
+	surface->spare = surface->bitmap;
+	surface->bitmap.pixels = fresh.pixels;
+	surface->bitmap.hold = fresh.hold;
 	return 0;
 }
 
@@ -427,8 +555,9 @@ canvas_write(
 	if (right <= left || bottom <= top)
 		return;
 
-	/* The pixels, the canvas's own. */
-	error = canvas_touch(surface, note);
+	/* The pixels, the canvas's own (all of them set when the rectangle is the canvas). */
+	error = canvas_touch(surface, (int)(left + x), (int)(top + y), (int)(right + x), (int)(bottom + y),
+	    left + x == 0 && top + y == 0 && right + x == (int64_t)surface->width && bottom + y == (int64_t)surface->height, note);
 	if (error != 0) {
 		*note = CANVAS_NOTE_NONE;
 		return;
@@ -487,9 +616,9 @@ canvas_make_pixels(
 	size_t count;
 	int error;
 
-	/* Pixels that exist are the canvas's own first, and then cleared. */
+	/* Pixels that exist are the canvas's own first (nothing of the old picture is copied), and then cleared. */
 	if (surface->bitmap.pixels != NULL) {
-		error = img_bitmap_writable(&surface->bitmap);
+		error = canvas_own(surface, 0, 0, surface->bitmap.width, surface->bitmap.height, 1);
 		if (error != 0)
 			return error;
 		count = (size_t)surface->bitmap.width * (size_t)surface->bitmap.height;
