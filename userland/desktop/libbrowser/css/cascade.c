@@ -5429,6 +5429,10 @@ cascade_presentational(
 	value = cascade_html_attribute(element, "nowrap");
 	if (error == 0 && cell && value != NULL)
 		error = cascade_hint_ascii(&units, "white-space:nowrap;");
+
+	/* A select its size or multiple makes a list box scrolls its rows and stands on the text's bottom, as Chromium's sheet has it. */
+	if (error == 0 && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SELECT) && dom_select_list_rows(element) > 0)
+		error = cascade_hint_ascii(&units, "overflow-x:hidden;overflow-y:scroll;vertical-align:text-bottom;white-space:nowrap;");
 	if (error != 0) {
 		wb_units_release(&units);
 		return error;
