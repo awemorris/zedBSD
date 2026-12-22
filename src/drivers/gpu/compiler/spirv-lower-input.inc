@@ -122,6 +122,8 @@ struct drv_gpu_input_lower {
 
 static int drv_gpu_input_lower_scan(struct drv_gpu_input_lower *lower);
 static void drv_gpu_input_lower_scan_one(struct drv_gpu_input_lower *lower, const uint32_t *word, uint32_t count, uint32_t at);
+static void drv_gpu_input_lower_count_reads(struct drv_gpu_input_lower *lower);
+static int drv_gpu_input_lower_is_read(const struct drv_gpu_input_lower *lower, const uint32_t *word, uint32_t count);
 static int drv_gpu_input_lower_ids(struct drv_gpu_input_lower *lower);
 static uint32_t drv_gpu_input_lower_new_id(struct drv_gpu_input_lower *lower);
 static uint32_t drv_gpu_input_lower_declarations(struct drv_gpu_input_lower *lower, uint32_t *out);
@@ -211,6 +213,10 @@ drv_gpu_spirv_lower_input_attachments_unsigned(
 	for (index = 0U; error == 0 && index < words[3] && !found; index++)
 		found = lower->subpass[index] != 0U;
 
+	/* Counts the reads the rewrite rewrites, once every load's type is known. */
+	if (error == 0 && found)
+		drv_gpu_input_lower_count_reads(lower);
+
 	/* Gives the ids the rewrite adds, then writes the rewritten module. */
 	if (error == 0 && found)
 		error = drv_gpu_input_lower_ids(lower);
@@ -235,10 +241,10 @@ drv_gpu_spirv_lower_input_attachments_unsigned(
 /*
  * Scans the module: the input attachment types, the 32-bit float and
  * signed integer types and their vectors, the FragCoord input, the zero
- * integer constant, the types of loaded and constant ids, the reads of
- * input attachments, the entry points, and where the types and the
- * functions start.  A malformed instruction leaves the module to the parse
- * (no input attachment is reported).
+ * integer constant, the types of loaded and constant ids, the entry
+ * points, and where the types and the functions start.  A malformed
+ * instruction leaves the module to the parse (no input attachment is
+ * reported).
  */
 static int
 drv_gpu_input_lower_scan(
@@ -331,12 +337,54 @@ drv_gpu_input_lower_scan_one(
 	    count >= 3U && word[2] < bound)
 		lower->type_of[word[2]] = word[1];
 
-	/* The reads of input attachments, and the entry points. */
-	if (opcode == INPUT_OP_IMAGE_READ && count >= 5U && word[3] < bound && lower->type_of[word[3]] < bound &&
-	    lower->subpass[lower->type_of[word[3]]] != 0U)
-		lower->reads++;
+	/* The entry points. */
 	if (opcode == INPUT_OP_ENTRY_POINT)
 		lower->entry_points++;
+}
+
+/*
+ * Counts the reads of input attachments, after the scan: a read may come
+ * before the load it names, so the types of loaded ids are only all known
+ * now (the rewrite reserves room and ids for each of these).
+ */
+static void
+drv_gpu_input_lower_count_reads(
+	struct drv_gpu_input_lower *lower)
+{
+	uint32_t at;
+	uint32_t count;
+	int is_read;
+
+	/* Each instruction the scan found well formed. */
+	lower->reads = 0U;
+	for (at = SPIRV_HEADER_WORDS; at < lower->words; at += count) {
+		count = lower->code[at] >> 16;
+		is_read = drv_gpu_input_lower_is_read(lower, &lower->code[at], count);
+		if (is_read != 0)
+			lower->reads++;
+	}
+}
+
+/* Returns whether an instruction is a read of an input attachment, which the rewrite makes a fetch. */
+static int
+drv_gpu_input_lower_is_read(
+	const struct drv_gpu_input_lower *lower,
+	const uint32_t *word,
+	uint32_t count)
+{
+	uint32_t image_type;
+
+	/* An OpImageRead of an image whose type the module declares. */
+	if ((word[0] & 0xFFFFU) != INPUT_OP_IMAGE_READ || count < 5U || word[3] >= lower->code[3])
+		return 0;
+	image_type = lower->type_of[word[3]];
+	if (image_type >= lower->code[3])
+		return 0;
+
+	/* Succeeded: whether that type is an input attachment's. */
+	if (lower->subpass[image_type] != 0U)
+		return 1;
+	return 0;
 }
 
 /*
@@ -496,8 +544,8 @@ drv_gpu_input_lower_declarations(
 }
 
 /*
- * Writes one OpImageRead: a read of an input attachment as the fetch at
- * the fragment's pixel plus its coordinate, any other as it is.  Returns
+ * Writes one read of an input attachment (drv_gpu_input_lower_is_read) as
+ * the fetch at the fragment's pixel plus its coordinate.  Returns
  * the words written, or 0 for a coordinate that is not a vector of two
  * signed integers or an operand that is not lowered (refused by the
  * caller).
@@ -515,15 +563,7 @@ drv_gpu_input_lower_read(
 	uint32_t coordinate;
 	uint32_t operands;
 	uint32_t fetch_at;
-	uint32_t index;
 	uint32_t used;
-
-	/* Any other read is written as it is. */
-	if (lower->type_of[word[3]] >= lower->code[3] || lower->subpass[lower->type_of[word[3]]] == 0U) {
-		for (index = 0U; index < count; index++)
-			out[index] = word[index];
-		return count;
-	}
 
 	/* The coordinate is the offset of subpassLoad, a vector of two signed integers (or unsigned ones when the caller asked for them). */
 	if (word[4] >= lower->code[3])
@@ -635,11 +675,13 @@ drv_gpu_input_lower_assemble(
 	uint32_t *module;
 	uint32_t capacity;
 	uint32_t written;
+	uint32_t rewritten;
 	uint32_t used;
 	uint32_t opcode;
 	uint32_t count;
 	uint32_t at;
 	uint32_t index;
+	int is_read;
 
 	/* Room for the module, what each read and entry point adds, and the declarations. */
 	capacity = lower->words + lower->reads * INPUT_READ_EXTRA + lower->entry_points + INPUT_DECLARATION_WORDS;
@@ -652,6 +694,7 @@ drv_gpu_input_lower_assemble(
 		module[index] = lower->code[index];
 	module[3] = lower->next_id + 4U * lower->reads;
 	written = SPIRV_HEADER_WORDS;
+	rewritten = 0U;
 
 	/* Each instruction, rewritten where the lowering says. */
 	for (at = SPIRV_HEADER_WORDS; at < lower->words; at += count) {
@@ -686,8 +729,14 @@ drv_gpu_input_lower_assemble(
 			continue;
 		}
 
-		/* A read of one is the fetch at the pixel. */
-		if (opcode == INPUT_OP_IMAGE_READ && count >= 5U && word[3] < lower->code[3]) {
+		/* A read of one is the fetch at the pixel, in the room and with the ids counted for it. */
+		is_read = drv_gpu_input_lower_is_read(lower, word, count);
+		if (is_read != 0) {
+			if (rewritten >= lower->reads) {
+				kern_free(module);
+				return EINVAL;
+			}
+			rewritten++;
 			used = drv_gpu_input_lower_read(lower, word, count, &module[written]);
 			if (used == 0U) {
 				kern_free(module);

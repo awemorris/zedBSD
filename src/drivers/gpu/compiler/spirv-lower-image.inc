@@ -114,6 +114,13 @@
 #define LOWER_MAX_IMAGES 32U
 #define LOWER_MAX_HELPERS 96U
 
+/*
+ * The slots of the table of the types and constants the lowering has
+ * found or declared, and the most operands a remembered one has.
+ */
+#define LOWER_CACHE_SLOTS 256U
+#define LOWER_CACHE_OPERANDS 6U
+
 /* The words of a view's shape in the uniform block. */
 #define LOWER_INFO_WORDS 8U
 #define LOWER_INFO_WIDTH 0U
@@ -210,6 +217,18 @@ struct drv_gpu_image_lower_helper {
 	uint32_t function;
 };
 
+/*
+ * A type or a constant the lowering has found or declared: its opcode (0
+ * for an empty slot), the operands after its result id (a constant's are
+ * its type and its value), and its id.
+ */
+struct drv_gpu_image_lower_cached {
+	uint32_t opcode;
+	uint32_t count;
+	uint32_t operands[LOWER_CACHE_OPERANDS];
+	uint32_t id;
+};
+
 /* The state of one module's lowering. */
 struct drv_gpu_image_lower {
 	/* The module's words, their count, its version and the next new id. */
@@ -254,6 +273,12 @@ struct drv_gpu_image_lower {
 	int glsl_new;
 	int extension_new;
 
+	/*
+	 * The types and constants found or declared, by a hash of what they
+	 * are, so that each added function does not search the module again.
+	 */
+	struct drv_gpu_image_lower_cached cache[LOWER_CACHE_SLOTS];
+
 	/* The new declarations, decorations, rewritten functions and added functions. */
 	struct drv_gpu_spirv_words declarations;
 	struct drv_gpu_spirv_words annotations;
@@ -275,6 +300,8 @@ static const uint32_t drv_gpu_image_lower_extension[LOWER_EXTENSION_WORDS] = {
 };
 
 static int drv_gpu_image_lower_scan(struct drv_gpu_image_lower *lower);
+static int drv_gpu_image_lower_global_id(const struct drv_gpu_image_lower *lower, const uint32_t *word, uint32_t count, uint32_t opcode);
+static uint32_t drv_gpu_image_lower_type_of(const struct drv_gpu_image_lower *lower, uint32_t id);
 static const uint32_t *drv_gpu_image_lower_declaration(const struct drv_gpu_image_lower *lower, uint32_t id);
 static int drv_gpu_image_lower_has_extension(const struct drv_gpu_image_lower *lower);
 static int drv_gpu_image_lower_variable(struct drv_gpu_image_lower *lower, const uint32_t *word, uint32_t offset);
@@ -306,6 +333,9 @@ static uint32_t drv_gpu_image_lower_vector_size(const struct drv_gpu_image_lower
 static uint32_t drv_gpu_image_lower_vector_of(const struct drv_gpu_image_lower *lower, uint32_t type);
 static uint32_t drv_gpu_image_lower_type(struct drv_gpu_image_lower *lower, uint32_t opcode, const uint32_t *operands, uint32_t count);
 static uint32_t drv_gpu_image_lower_constant(struct drv_gpu_image_lower *lower, uint32_t type, uint32_t value);
+static struct drv_gpu_image_lower_cached *drv_gpu_image_lower_cache_slot(struct drv_gpu_image_lower *lower, uint32_t opcode, const uint32_t *operands, uint32_t count);
+static uint32_t drv_gpu_image_lower_cache_find(struct drv_gpu_image_lower *lower, uint32_t opcode, const uint32_t *operands, uint32_t count);
+static void drv_gpu_image_lower_cache_keep(struct drv_gpu_image_lower *lower, uint32_t opcode, const uint32_t *operands, uint32_t count, uint32_t id);
 static uint32_t drv_gpu_image_lower_uint(struct drv_gpu_image_lower *lower, uint32_t value);
 static uint32_t drv_gpu_image_lower_op(struct drv_gpu_image_lower *lower, uint32_t opcode, uint32_t type, const uint32_t *operands, uint32_t count);
 static uint32_t drv_gpu_image_lower_op1(struct drv_gpu_image_lower *lower, uint32_t opcode, uint32_t type, uint32_t a);
@@ -458,6 +488,13 @@ drv_gpu_image_lower_scan(
 		if (opcode == OP_FUNCTION && lower->functions_begin == 0U)
 			lower->functions_begin = offset;
 
+		/* A global type, constant or variable has a result id below the bound, declared once (the tables are by id). */
+		if (lower->functions_begin == 0U) {
+			error = drv_gpu_image_lower_global_id(lower, word, count, opcode);
+			if (error != 0)
+				return error;
+		}
+
 		/* Every typed instruction's result type, by its result id: a function's, a constant's or a variable's. */
 		result = drv_gpu_spirv_inline_result(opcode);
 		if (lower->functions_begin != 0U &&
@@ -527,9 +564,8 @@ drv_gpu_image_lower_scan(
 		    (word[3] == DIM_1D || word[3] == DIM_2D || word[3] == DIM_3D || word[3] == DIM_CUBE))
 			lower->kind[word[1]] = LOWER_ID_IMAGE_TYPE;
 
-		/* An array of them, of a fixed or a run-time length. */
-		if ((opcode == OP_TYPE_ARRAY || opcode == OP_TYPE_RUNTIME_ARRAY) &&
-		    count >= 3U &&
+		/* An array of them, of a fixed length (with its length's id) or a run-time one. */
+		if (((opcode == OP_TYPE_ARRAY && count >= 4U) || (opcode == OP_TYPE_RUNTIME_ARRAY && count >= 3U)) &&
 		    word[2] < SPIRV_MAX_BOUND &&
 		    lower->kind[word[2]] == LOWER_ID_IMAGE_TYPE)
 			lower->kind[word[1]] = LOWER_ID_IMAGE_ARRAY;
@@ -565,6 +601,61 @@ drv_gpu_image_lower_scan(
 
 	/* Succeeded: the module is read. */
 	return 0;
+}
+
+/*
+ * Checks the result id of a global type, constant or variable: it is
+ * below the module's bound and no other type, constant or variable took
+ * it before (SPIR-V 1.6, 2.2 and 2.4), so that the tables by id and the
+ * declarations they find hold.  Returns 0, or EINVAL for a malformed one.
+ */
+static int
+drv_gpu_image_lower_global_id(
+	const struct drv_gpu_image_lower *lower,
+	const uint32_t *word,
+	uint32_t count,
+	uint32_t opcode)
+{
+	uint32_t id;
+
+	/* A type's result id is its first operand; a constant's or a variable's follows its result type. */
+	if (opcode >= OP_TYPE_VOID && opcode <= OP_TYPE_FUNCTION) {
+		if (count < 2U)
+			return EINVAL;
+		id = word[1];
+	} else if ((opcode >= OP_CONSTANT_TRUE && opcode <= 52U) || opcode == OP_VARIABLE || opcode == OP_UNDEF) {
+		if (count < 3U || word[1] == 0U)
+			return EINVAL;
+		id = word[2];
+	} else {
+		/* Any other global names no id the tables keep. */
+		return 0;
+	}
+
+	/* Refuses an id past the bound. */
+	if (id == 0U || id >= lower->code[3])
+		return EINVAL;
+
+	/* Refuses an id a type, a constant or a variable already declares. */
+	if (lower->declared_at[id] != 0U || lower->type_of[id] != 0U)
+		return EINVAL;
+
+	/* Succeeded: the id is new. */
+	return 0;
+}
+
+/* Returns the result type of an id an instruction names, 0 for one past the table (which no declaration has). */
+static uint32_t
+drv_gpu_image_lower_type_of(
+	const struct drv_gpu_image_lower *lower,
+	uint32_t id)
+{
+	/* An id of the client's words may be any number. */
+	if (id >= SPIRV_MAX_BOUND)
+		return 0U;
+
+	/* Succeeded: the id's type. */
+	return lower->type_of[id];
 }
 
 /* Records one storage image variable: its image type, its descriptor and its format. */
@@ -1093,7 +1184,7 @@ drv_gpu_image_lower_call(
 	key.image = lower->image_of[image_id];
 	key.opcode = opcode;
 	if (element != 0U)
-		key.element_type = lower->type_of[element];
+		key.element_type = drv_gpu_image_lower_type_of(lower, element);
 
 	/* Each instruction's types; a read and a write move four channels of the image's kind of number. */
 	if (opcode == OP_IMAGE_READ) {
@@ -1104,7 +1195,7 @@ drv_gpu_image_lower_call(
 			return drv_gpu_image_lower_refuse(lower, opcode, offset, "a storage image read of a sample");
 		}
 		key.result_type = word[1];
-		key.coordinate_type = lower->type_of[word[4]];
+		key.coordinate_type = drv_gpu_image_lower_type_of(lower, word[4]);
 		vector = drv_gpu_image_lower_vector_size(lower, key.result_type);
 		number = drv_gpu_image_lower_number(lower, drv_gpu_image_lower_vector_of(lower, key.result_type));
 	} else if (opcode == OP_IMAGE_WRITE) {
@@ -1115,8 +1206,8 @@ drv_gpu_image_lower_call(
 			return drv_gpu_image_lower_refuse(lower, opcode, offset, "a storage image write of a sample");
 		}
 		key.result_type = drv_gpu_image_lower_type(lower, OP_TYPE_VOID, NULL, 0U);
-		key.coordinate_type = lower->type_of[word[2]];
-		key.value_type = lower->type_of[word[3]];
+		key.coordinate_type = drv_gpu_image_lower_type_of(lower, word[2]);
+		key.value_type = drv_gpu_image_lower_type_of(lower, word[3]);
 		vector = drv_gpu_image_lower_vector_size(lower, key.value_type);
 		number = drv_gpu_image_lower_number(lower, drv_gpu_image_lower_vector_of(lower, key.value_type));
 	} else {
@@ -1197,9 +1288,9 @@ drv_gpu_image_lower_atomic(
 
 	/* The texel pointer and its image. */
 	opcode = word[0] & 0xFFFFU;
-	pointer = word[3];
-	if (opcode == OP_ATOMIC_STORE)
-		pointer = word[1];
+	pointer = word[1];
+	if (opcode != OP_ATOMIC_STORE)
+		pointer = word[3];
 	image = &lower->images[lower->image_of[pointer]];
 	element = lower->element_of[pointer];
 
@@ -1214,8 +1305,8 @@ drv_gpu_image_lower_atomic(
 	key.image = lower->image_of[pointer];
 	key.opcode = opcode;
 	if (element != 0U)
-		key.element_type = lower->type_of[element];
-	key.coordinate_type = lower->type_of[lower->coordinate_of[pointer]];
+		key.element_type = drv_gpu_image_lower_type_of(lower, element);
+	key.coordinate_type = drv_gpu_image_lower_type_of(lower, lower->coordinate_of[pointer]);
 	value = 0U;
 	comparator = 0U;
 	if (opcode == OP_ATOMIC_STORE) {
@@ -1225,7 +1316,7 @@ drv_gpu_image_lower_atomic(
 		key.scope = word[2];
 		key.semantics = word[3];
 		value = word[4];
-		key.value_type = lower->type_of[value];
+		key.value_type = drv_gpu_image_lower_type_of(lower, value);
 	} else if (opcode == OP_ATOMIC_COMPARE_EXCHANGE) {
 		if (count < 9U)
 			return EINVAL;
@@ -1235,7 +1326,7 @@ drv_gpu_image_lower_atomic(
 		key.semantics_unequal = word[6];
 		value = word[7];
 		comparator = word[8];
-		key.value_type = lower->type_of[value];
+		key.value_type = drv_gpu_image_lower_type_of(lower, value);
 	} else if (opcode == OP_ATOMIC_LOAD || opcode == OP_ATOMIC_I_INCREMENT || opcode == OP_ATOMIC_I_DECREMENT) {
 		if (count < 6U)
 			return EINVAL;
@@ -1249,7 +1340,7 @@ drv_gpu_image_lower_atomic(
 		key.scope = word[4];
 		key.semantics = word[5];
 		value = word[6];
-		key.value_type = lower->type_of[value];
+		key.value_type = drv_gpu_image_lower_type_of(lower, value);
 	}
 
 	/* Refuses a result or a value of another type than the texel word. */
@@ -2313,7 +2404,7 @@ drv_gpu_image_lower_number(
 		return LOWER_NUMBER_FLOAT;
 
 	/* An integer by its signedness; anything else counts as a float. */
-	if ((word[0] & 0xFFFFU) == OP_TYPE_INT && word[3] != 0U)
+	if ((word[0] & 0xFFFFU) == OP_TYPE_INT && (word[0] >> 16) >= 4U && word[3] != 0U)
 		return LOWER_NUMBER_INT;
 	if ((word[0] & 0xFFFFU) == OP_TYPE_INT)
 		return LOWER_NUMBER_UINT;
@@ -2336,7 +2427,7 @@ drv_gpu_image_lower_vector_size(
 		return 1U;
 
 	/* A vector's count. */
-	if ((word[0] & 0xFFFFU) == OP_TYPE_VECTOR)
+	if ((word[0] & 0xFFFFU) == OP_TYPE_VECTOR && (word[0] >> 16) >= 4U)
 		return word[3];
 
 	/* Succeeded: one component. */
@@ -2357,7 +2448,7 @@ drv_gpu_image_lower_vector_of(
 		return type;
 
 	/* A vector's component type. */
-	if ((word[0] & 0xFFFFU) == OP_TYPE_VECTOR)
+	if ((word[0] & 0xFFFFU) == OP_TYPE_VECTOR && (word[0] >> 16) >= 3U)
 		return word[2];
 
 	/* Succeeded: a scalar. */
@@ -2384,25 +2475,35 @@ drv_gpu_image_lower_type(
 	int dropped;
 	int same;
 
+	/* A type found or declared before. */
+	id = drv_gpu_image_lower_cache_find(lower, opcode, operands, count);
+	if (id != 0U)
+		return id;
+
 	/* Looks among the module's types. */
 	offset = lower->types_begin;
 	while (offset < lower->functions_begin) {
 		word = lower->code + offset;
 		length = word[0] >> 16;
-		dropped = drv_gpu_image_lower_dropped(lower, word[1]);
+		dropped = 0;
+		if (length >= 2U)
+			dropped = drv_gpu_image_lower_dropped(lower, word[1]);
 		if ((word[0] & 0xFFFFU) == opcode && length == count + 2U && dropped == 0) {
 			same = 1;
 			for (index = 0U; index < count; index++) {
 				if (word[2U + index] != operands[index])
 					same = 0;
 			}
-			if (same != 0)
+			if (same != 0) {
+				/* Succeeded: the module's type, remembered. */
+				drv_gpu_image_lower_cache_keep(lower, opcode, operands, count, word[1]);
 				return word[1];
+			}
 		}
 		offset += length;
 	}
 
-	/* Looks among the lowering's own declarations. */
+	/* Looks among the lowering's own declarations (a slot may have held another since). */
 	offset = 0U;
 	while (offset < lower->declarations.count) {
 		word = lower->declarations.word + offset;
@@ -2413,8 +2514,11 @@ drv_gpu_image_lower_type(
 				if (word[2U + index] != operands[index])
 					same = 0;
 			}
-			if (same != 0)
+			if (same != 0) {
+				/* Succeeded: the lowering's type, remembered. */
+				drv_gpu_image_lower_cache_keep(lower, opcode, operands, count, word[1]);
 				return word[1];
+			}
 		}
 		offset += length;
 	}
@@ -2429,6 +2533,7 @@ drv_gpu_image_lower_type(
 	for (index = 0U; index < count && index < 14U; index++)
 		instruction[2U + index] = operands[index];
 	drv_gpu_image_lower_put(lower, &lower->declarations, instruction, count + 2U);
+	drv_gpu_image_lower_cache_keep(lower, opcode, operands, count, id);
 
 	/* Succeeded: the type's id. */
 	return id;
@@ -2443,27 +2548,41 @@ drv_gpu_image_lower_constant(
 {
 	const uint32_t *word;
 	uint32_t instruction[4];
+	uint32_t key[2];
 	uint32_t offset;
 	uint32_t length;
 	uint32_t id;
+
+	/* A constant found or declared before. */
+	key[0] = type;
+	key[1] = value;
+	id = drv_gpu_image_lower_cache_find(lower, OP_CONSTANT, key, 2U);
+	if (id != 0U)
+		return id;
 
 	/* Looks among the module's constants. */
 	offset = lower->types_begin;
 	while (offset < lower->functions_begin) {
 		word = lower->code + offset;
 		length = word[0] >> 16;
-		if ((word[0] & 0xFFFFU) == OP_CONSTANT && length == 4U && word[1] == type && word[3] == value)
+		if ((word[0] & 0xFFFFU) == OP_CONSTANT && length == 4U && word[1] == type && word[3] == value) {
+			/* Succeeded: the module's constant, remembered. */
+			drv_gpu_image_lower_cache_keep(lower, OP_CONSTANT, key, 2U, word[2]);
 			return word[2];
+		}
 		offset += length;
 	}
 
-	/* Looks among the lowering's own. */
+	/* Looks among the lowering's own (a slot may have held another since). */
 	offset = 0U;
 	while (offset < lower->declarations.count) {
 		word = lower->declarations.word + offset;
 		length = word[0] >> 16;
-		if ((word[0] & 0xFFFFU) == OP_CONSTANT && length == 4U && word[1] == type && word[3] == value)
+		if ((word[0] & 0xFFFFU) == OP_CONSTANT && length == 4U && word[1] == type && word[3] == value) {
+			/* Succeeded: the lowering's constant, remembered. */
+			drv_gpu_image_lower_cache_keep(lower, OP_CONSTANT, key, 2U, word[2]);
 			return word[2];
+		}
 		offset += length;
 	}
 
@@ -2475,9 +2594,89 @@ drv_gpu_image_lower_constant(
 	instruction[2] = id;
 	instruction[3] = value;
 	drv_gpu_image_lower_put(lower, &lower->declarations, instruction, 4U);
+	drv_gpu_image_lower_cache_keep(lower, OP_CONSTANT, key, 2U, id);
 
 	/* Succeeded: the constant's id. */
 	return id;
+}
+
+/*
+ * Returns the slot of the table a type or a constant goes in, by a hash
+ * of its opcode and operands; NULL for one of more operands than a slot
+ * keeps.
+ */
+static struct drv_gpu_image_lower_cached *
+drv_gpu_image_lower_cache_slot(
+	struct drv_gpu_image_lower *lower,
+	uint32_t opcode,
+	const uint32_t *operands,
+	uint32_t count)
+{
+	uint32_t hash;
+	uint32_t index;
+
+	/* A long one (a function type of many parameters) is searched each time. */
+	if (count > LOWER_CACHE_OPERANDS)
+		return NULL;
+
+	/* FNV-1a over the opcode, the count and the operands. */
+	hash = 2166136261U;
+	hash = (hash ^ opcode) * 16777619U;
+	hash = (hash ^ count) * 16777619U;
+	for (index = 0U; index < count; index++)
+		hash = (hash ^ operands[index]) * 16777619U;
+
+	/* Succeeded: the slot. */
+	return &lower->cache[(hash ^ (hash >> 16)) % LOWER_CACHE_SLOTS];
+}
+
+/* Returns the id of a type or a constant found or declared before, 0 for one the table does not hold. */
+static uint32_t
+drv_gpu_image_lower_cache_find(
+	struct drv_gpu_image_lower *lower,
+	uint32_t opcode,
+	const uint32_t *operands,
+	uint32_t count)
+{
+	struct drv_gpu_image_lower_cached *slot;
+	uint32_t index;
+
+	/* The slot must hold this very type or constant. */
+	slot = drv_gpu_image_lower_cache_slot(lower, opcode, operands, count);
+	if (slot == NULL || slot->opcode != opcode || slot->count != count)
+		return 0U;
+	for (index = 0U; index < count; index++) {
+		if (slot->operands[index] != operands[index])
+			return 0U;
+	}
+
+	/* Succeeded: the remembered id. */
+	return slot->id;
+}
+
+/* Remembers the id of a type or a constant, in place of what its slot held. */
+static void
+drv_gpu_image_lower_cache_keep(
+	struct drv_gpu_image_lower *lower,
+	uint32_t opcode,
+	const uint32_t *operands,
+	uint32_t count,
+	uint32_t id)
+{
+	struct drv_gpu_image_lower_cached *slot;
+	uint32_t index;
+
+	/* A long one is not kept. */
+	slot = drv_gpu_image_lower_cache_slot(lower, opcode, operands, count);
+	if (slot == NULL)
+		return;
+
+	/* The slot holds it from now on. */
+	slot->opcode = opcode;
+	slot->count = count;
+	for (index = 0U; index < count; index++)
+		slot->operands[index] = operands[index];
+	slot->id = id;
 }
 
 /* Finds or declares a 32-bit unsigned integer constant. */
