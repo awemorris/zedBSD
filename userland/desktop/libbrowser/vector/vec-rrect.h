@@ -126,8 +126,9 @@ void vec_rrect_spread(const struct vec_rrect *border, float amount, struct vec_r
  *
  * exactly as a plain rectangle covers a pixel (the display list's rule for
  * PAINT_RECT); and when the pixel's centre (cx, cy) lies in a corner's box
- * (the rx x ry rectangle at that corner of the rectangle) with that
- * corner's ellipse centred at (ex, ey) inside it, the corner term
+ * (from that corner's ellipse centre (ex, ey) out on the corner's side on
+ * both axes, the rx x ry rectangle at the corner and what lies beyond its
+ * edges there), the corner term
  *
  *   u = (cx - ex) / rx, v = (cy - ey) / ry,  g = u^2 + v^2 - 1,
  *   d = g / (2 * sqrt(u^2 / rx^2 + v^2 / ry^2))   (the distance to the

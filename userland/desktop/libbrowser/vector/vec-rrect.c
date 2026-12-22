@@ -788,20 +788,24 @@ rrect_corner_coverage(
 	if (far_y)
 		ey = rrect->rect.bottom - ry;
 
-	/* Tells whether the pixel's centre lies in the corner's box, the rx by ry rectangle at the corner. */
+	/*
+	 * Tells whether the pixel's centre lies in the corner's box: from the
+	 * ellipse's centre out on the corner's side, past the rectangle's
+	 * edges, so a centre beside a fractional edge is cut by the curve too.
+	 */
 	inside = 1;
 	if (far_x) {
-		if (cx < ex || cx >= rrect->rect.right)
+		if (cx < ex)
 			inside = 0;
 	} else {
-		if (cx < rrect->rect.left || cx >= ex)
+		if (cx >= ex)
 			inside = 0;
 	}
 	if (far_y) {
-		if (cy < ey || cy >= rrect->rect.bottom)
+		if (cy < ey)
 			inside = 0;
 	} else {
-		if (cy < rrect->rect.top || cy >= ey)
+		if (cy >= ey)
 			inside = 0;
 	}
 

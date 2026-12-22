@@ -59,15 +59,20 @@ vec4 fetch(vec2 index)
 
 // The share of a pixel one corner of a rounded rectangle leaves (1 outside the
 // corner's box): the pixel's centre c, the corner's ellipse centre e and radii r,
-// and the corner's box from low to high.  The distance of the centre to the
+// and the side of e the corner is on (1 or -1 on each axis).  The corner's box
+// reaches from e out past the rectangle's edges, so a centre outside the
+// rectangle beside the corner is cut by the curve too, not left to the edge's
+// overlap alone.  The distance of the centre to the
 // ellipse to first order, d = g / (2 sqrt(q)) with g the ellipse's implicit
 // function in the unit circle and q the squared length of its gradient in pixels,
 // gives a ramp of half a pixel each side of the curve: paint/vector/vec-rrect.c's
 // formula, which the CPU renderer evaluates.
-float corner(vec2 c, vec2 e, vec2 r, vec2 low, vec2 high)
+float corner(vec2 c, vec2 e, vec2 r, vec2 side)
 {
 	float share = 1.0;
-	if (r.x > 0.0 && r.y > 0.0 && c.x >= low.x && c.x < high.x && c.y >= low.y && c.y < high.y) {
+	bool in_x = side.x > 0.0 ? c.x >= e.x : c.x < e.x;
+	bool in_y = side.y > 0.0 ? c.y >= e.y : c.y < e.y;
+	if (r.x > 0.0 && r.y > 0.0 && in_x && in_y) {
 		vec2 uv = (c - e) / r;
 		float g = uv.x * uv.x + uv.y * uv.y - 1.0;
 		float q = uv.x * uv.x / (r.x * r.x) + uv.y * uv.y / (r.y * r.y);
@@ -85,10 +90,10 @@ float corner(vec2 c, vec2 e, vec2 r, vec2 low, vec2 high)
 float corners(vec2 pixel, vec4 box, vec4 rx, vec4 ry)
 {
 	vec2 c = pixel + 0.5;
-	float share = corner(c, vec2(box.x + rx.x, box.y + ry.x), vec2(rx.x, ry.x), box.xy, vec2(box.x + rx.x, box.y + ry.x));
-	share = min(share, corner(c, vec2(box.z - rx.y, box.y + ry.y), vec2(rx.y, ry.y), vec2(box.z - rx.y, box.y), vec2(box.z, box.y + ry.y)));
-	share = min(share, corner(c, vec2(box.z - rx.z, box.w - ry.z), vec2(rx.z, ry.z), vec2(box.z - rx.z, box.w - ry.z), box.zw));
-	share = min(share, corner(c, vec2(box.x + rx.w, box.w - ry.w), vec2(rx.w, ry.w), vec2(box.x, box.w - ry.w), vec2(box.x + rx.w, box.w)));
+	float share = corner(c, vec2(box.x + rx.x, box.y + ry.x), vec2(rx.x, ry.x), vec2(-1.0, -1.0));
+	share = min(share, corner(c, vec2(box.z - rx.y, box.y + ry.y), vec2(rx.y, ry.y), vec2(1.0, -1.0)));
+	share = min(share, corner(c, vec2(box.z - rx.z, box.w - ry.z), vec2(rx.z, ry.z), vec2(1.0, 1.0)));
+	share = min(share, corner(c, vec2(box.x + rx.w, box.w - ry.w), vec2(rx.w, ry.w), vec2(-1.0, 1.0)));
 	return share;
 }
 
