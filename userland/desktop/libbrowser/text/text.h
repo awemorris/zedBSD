@@ -59,7 +59,7 @@
 /* The most composites a font draws from (the families of a font-family list the page has faces for, and its generic families). */
 #define TEXT_CHAIN_MAX		8
 
-/* The place of a chain a generic family of the list takes: the default face, and the faces that draw what it lacks. */
+/* The place of a chain a generic family of the list takes: the default face (the fallback faces stay after the chain). */
 #define TEXT_CHAIN_DEFAULT	(-1)
 
 /* The widest outline a glyph is drawn as, in 1/256 pixels (twice the most the glyph cache spreads it by). */

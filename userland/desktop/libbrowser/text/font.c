@@ -1612,16 +1612,16 @@ font_bytes_count(
  * Finds the face that draws a code point of a font and its glyph's index
  * there (0 when none has it): a member of the font's composite that covers
  * the code point and has the glyph (the one declared last first; in a
- * generic family's place of the chain, the faces below from the default face
- * on), else the font's own face (the default face the style chose when the
- * composite has the font's face), else (for Japanese text) the Japanese fallback face, else
- * the fallback face, else the monospaced face, else (for other text) the
- * Japanese fallback face, the last that may have it (it has the phonetic
- * letters and many signs the others lack).  A member that is not open yet
- * is made wanted, and the code point is drawn from the next face until it
- * is (*waiting is that member's number plus one, 0 when none waits).  A
- * default ignorable code point is the font's own space (font_measure takes
- * its width away).
+ * generic family's place of the chain, the default face the style chose),
+ * else the font's own face (the default face the style chose when the
+ * composite has the font's face), else (for Japanese text) the Japanese
+ * fallback face, else the fallback face, else the monospaced face, else
+ * (for other text) the Japanese fallback face, the last that may have it
+ * (it has the phonetic letters and many signs the others lack).  A member
+ * that is not open yet is made wanted, and the code point is drawn from the
+ * next face until it is (*waiting is that member's number plus one, 0 when
+ * none waits).  A default ignorable code point is the font's own space
+ * (font_measure takes its width away).
  */
 static unsigned
 font_find(
@@ -1633,7 +1633,6 @@ font_find(
 	int *bold)
 {
 	const struct text_chain *chain;
-	struct text_font plain;
 	unsigned index;
 	unsigned form;
 	int entry;
@@ -1678,14 +1677,13 @@ font_find(
 	if (font->composite > 0 && font->composite - 1 < system->chain_count) {
 		chain = &system->chains[font->composite - 1];
 		for (entry = 0; entry < chain->count; entry++) {
-			/* A generic family's place: the default face and the faces after it, as the font without web fonts draws it. */
+			/* A generic family's place: the default face alone (the fallback faces stay after the chain, so the families after it draw what it lacks). */
 			if (chain->composites[entry] == TEXT_CHAIN_DEFAULT) {
-				plain = *font;
-				plain.face = font->default_face;
-				plain.composite = 0;
-				index = font_find(system, &plain, code_point, face_index, waiting, bold);
-				if (index != 0)
+				index = font_face_find(system, font->default_face, code_point, face_index);
+				if (index != 0) {
+					*bold = font->bold;
 					return index;
+				}
 				continue;
 			}
 			index = font_composite_find(system, chain->composites[entry], code_point, face_index, waiting);
