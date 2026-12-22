@@ -37,9 +37,19 @@
  * swaps until 3 seconds, swap and optional never block, and optional gives
  * a face up whose text was laid out when it has not come in 0.1 second.
  * auto is block, but no longer blocks once the page is 2 seconds old.
+ *
+ * A page with a loader does not unpack a WOFF or WOFF 2.0 file on its own
+ * thread: the file is handed to the process's font threads (at most
+ * FONTS_WORKERS of them, started as they are needed and kept for the rest
+ * of the process), and the face is decoding until the page's next turn
+ * after its sfnt came; the thread that unpacked it rings the page's loader.
+ * A face freed meanwhile leaves its file to the thread, which frees it.
+ * Without a loader, or when no thread can be started, the file is unpacked
+ * at once.
  */
 
 #include "page/page.h"
+#include "base/thread.h"
 #include "net/net.h"
 
 #include <errno.h>
@@ -85,7 +95,47 @@ struct page_font {
 	int drawn;
 	int hidden;
 	int given_up;
+	/* While it is decoding, its file on the font threads. */
+	struct fonts_job *job;
 };
+
+/*
+ * A font file handed to the font threads: its bytes (the job's own copy),
+ * the sfnt they become and what unpacking them reported, where it is, and
+ * the loader rung when it is done.  Under fonts_jobs_lock: next, stage and
+ * dropped (the face was freed: the thread that has it frees the job).
+ */
+struct fonts_job {
+	struct fonts_job *next;
+	unsigned char *bytes;
+	size_t length;
+	struct wb_buffer sfnt;
+	int error;
+	int stage;
+	int dropped;
+	struct net_loader *loader;
+};
+
+/* Where a job is: waiting for a thread, being unpacked, or done. */
+enum fonts_stage {
+	FONTS_JOB_QUEUED,
+	FONTS_JOB_RUNNING,
+	FONTS_JOB_DONE
+};
+
+/* The most font threads of the process. */
+#define FONTS_WORKERS		1U
+
+/* How often a page looks at a decoding face when its loader's ring does not reach its thread (milliseconds). */
+#define FONTS_DECODE_POLL_MS	50.0
+
+/* The font threads' queue (first to last), their wake, how many were started and how many wait. */
+static struct wb_static_mutex fonts_jobs_lock = WB_STATIC_MUTEX_INIT;
+static struct wb_cond fonts_jobs_wake;
+static struct fonts_job *fonts_jobs_first;
+static struct fonts_job *fonts_jobs_last;
+static unsigned fonts_workers;
+static unsigned fonts_idle;
 
 /* The limits of a face's loading after its fetch starts, and the page's age after which font-display: auto no longer blocks (milliseconds). */
 #define FONTS_SHORT_MS		100.0
@@ -109,6 +159,7 @@ enum fonts_state {
 	FONTS_DECLARED,
 	FONTS_WANTED,
 	FONTS_FETCHING,
+	FONTS_DECODING,
 	FONTS_ARRIVED,
 	FONTS_ADDED,
 	FONTS_UNUSED,
@@ -125,6 +176,11 @@ static int fonts_family_units(const struct vm_string *family, const uint16_t *un
 static void fonts_start(struct page_font *font);
 static void fonts_next_source(struct page_font *font);
 static void fonts_read(struct page_font *font, const unsigned char *bytes, size_t length);
+static void fonts_unpacked(struct page_font *font, int error);
+static int fonts_decode_later(struct page_font *font, const unsigned char *bytes, size_t length);
+static void fonts_worker(void *argument);
+static void fonts_job_free(struct fonts_job *job);
+static void fonts_drop_job(struct page_font *font);
 static void fonts_arrived(void *context, struct net_request *request);
 static void fonts_free(struct page_font *font);
 static int fonts_period(const struct page_font *font, double now);
@@ -418,7 +474,7 @@ fonts_scan(
 				}
 				continue;
 			}
-			if (face->held || face->state == FONTS_WANTED || face->state == FONTS_FETCHING)
+			if (face->held || face->state == FONTS_WANTED || face->state == FONTS_FETCHING || face->state == FONTS_DECODING)
 				*coming = 1;
 			else if (face->state == FONTS_DECLARED)
 				*unasked = 1;
@@ -555,7 +611,7 @@ page_fonts_pending(
 
 	for (index = 0; index < page->fonts.count; index++) {
 		font = *(struct page_font *const *)wb_vector_at(&page->fonts, index);
-		if (font->held || font->state == FONTS_FETCHING || font->state == FONTS_WANTED || font->state == FONTS_ARRIVED)
+		if (font->held || font->state == FONTS_FETCHING || font->state == FONTS_WANTED || font->state == FONTS_DECODING || font->state == FONTS_ARRIVED)
 			return 1;
 	}
 	return 0;
@@ -577,6 +633,9 @@ page_fonts_release_held(
 	size_t index;
 	int arrived;
 	int held;
+
+	/* The faces whose files the font threads unpacked are arrived (or go on to their next sources). */
+	page_fonts_take(page);
 
 	/* Each font read meanwhile, then one more layout for them all. */
 	held = page->fonts_held;
@@ -622,7 +681,7 @@ page_fonts_pending_scope(
 			continue;
 		if (font->state == FONTS_DECLARED && font->entry < 0)
 			return 1;
-		if (font->held || font->state == FONTS_FETCHING || font->state == FONTS_WANTED || font->state == FONTS_ARRIVED)
+		if (font->held || font->state == FONTS_FETCHING || font->state == FONTS_WANTED || font->state == FONTS_DECODING || font->state == FONTS_ARRIVED)
 			return 1;
 	}
 	return 0;
@@ -939,8 +998,12 @@ fonts_start(
 		fonts_next_source(font);
 	}
 
-	/* The file's bytes were turned into the font's own. */
+	/* The file's bytes were turned into the font's own (or the font threads'). */
 	wb_buffer_release(&bytes);
+
+	/* A file the font threads unpack lays the page out again at the turn it comes in. */
+	if (font->state == FONTS_DECODING)
+		return;
 
 	/* Read while a script runs: the script's queries keep their layout, and the next turn lays the page out again (as a fetch that ends then would). */
 	if (vm_script_depth(page->heap) != 0) {
@@ -1033,8 +1096,30 @@ fonts_read(
 {
 	int error;
 
-	/* The sfnt file. */
+	/* A packed file of a page with a loader is unpacked on the font threads. */
+	if (font->page->loader != NULL && text_font_packed(bytes, length)) {
+		error = fonts_decode_later(font, bytes, length);
+		if (error == 0)
+			return;
+	}
+
+	/* The sfnt file, now. */
 	error = text_font_file(bytes, length, &font->data);
+	fonts_unpacked(font, error);
+}
+
+/*
+ * Settles a font whose file was unpacked into its data (with error, what
+ * unpacking reported): a file this pass does not read goes on to the next
+ * source, one given up is in but not opened, and any other waits for the
+ * next layout.
+ */
+static void
+fonts_unpacked(
+	struct page_font *font,
+	int error)
+{
+	/* Not read: the next source. */
 	if (error != 0) {
 		wb_buffer_release(&font->data);
 		fonts_next_source(font);
@@ -1081,8 +1166,9 @@ fonts_arrived(
 		fonts_next_source(font);
 	}
 
-	/* The page is laid out again with it. */
-	font->page->fonts_generation++;
+	/* The page is laid out again with it (a file the font threads unpack, once it comes in). */
+	if (font->state != FONTS_DECODING)
+		font->page->fonts_generation++;
 }
 
 /* Tells whether a face is on its way: its fetch started and it neither came nor failed (nor was given up). */
@@ -1092,7 +1178,7 @@ fonts_loading(
 {
 	if (font->started < 0.0 || font->held || font->given_up)
 		return 0;
-	return font->state == FONTS_WANTED || font->state == FONTS_FETCHING;
+	return font->state == FONTS_WANTED || font->state == FONTS_FETCHING || font->state == FONTS_DECODING;
 }
 
 /* Tells the period of a face's font-display at a time of the page (before its fetch starts, its first). */
@@ -1198,6 +1284,12 @@ page_fonts_next_period(
 	found = 0;
 	for (index = 0; index < page->fonts.count; index++) {
 		font = *(struct page_font *const *)wb_vector_at(&page->fonts, index);
+
+		/* A decoding face is looked at again soon (a thread whose own client the loader's ring does not tell). */
+		if (font->state == FONTS_DECODING && (!found || page->now + FONTS_DECODE_POLL_MS < *due)) {
+			*due = page->now + FONTS_DECODE_POLL_MS;
+			found = 1;
+		}
 		if (!fonts_loading(font) || font->display == CSS_FONT_DISPLAY_SWAP)
 			continue;
 
@@ -1239,8 +1331,9 @@ fonts_free(
 {
 	int index;
 
-	/* The fetch under way is cancelled (its callback is not called). */
+	/* The fetch under way is cancelled (its callback is not called), and a file being unpacked is left to its thread. */
 	net_request_cancel(font->request);
+	fonts_drop_job(font);
 	wb_buffer_release(&font->data);
 	for (index = 0; index < font->source_count; index++)
 		free(font->sources[index]);
@@ -1248,4 +1341,257 @@ fonts_free(
 	free(font->referrer);
 	free(font->initiator);
 	free(font);
+}
+
+/*
+ * Tells whether a face of the page is decoding and its file is still on
+ * the font threads (one that came back waits only for the page's next
+ * turn or layout to be taken in).
+ */
+int
+page_fonts_decoding(
+	const struct page *page)
+{
+	const struct page_font *font;
+	size_t index;
+	int running;
+
+	running = 0;
+	(void)wb_static_mutex_lock(&fonts_jobs_lock);
+
+	for (index = 0; index < page->fonts.count && !running; index++) {
+		font = *(struct page_font *const *)wb_vector_at(&page->fonts, index);
+		if (font->state == FONTS_DECODING && font->job->stage != FONTS_JOB_DONE)
+			running = 1;
+	}
+
+	wb_static_mutex_unlock(&fonts_jobs_lock);
+	return running;
+}
+
+/*
+ * Hands a font's file to the font threads, the font decoding until its sfnt
+ * comes in: a copy of the bytes is queued, and a thread is started when
+ * none waits and fewer than FONTS_WORKERS run.  Returns 0, ENOMEM, or what
+ * starting the first thread reported (the caller then unpacks it at once).
+ */
+static int
+fonts_decode_later(
+	struct page_font *font,
+	const unsigned char *bytes,
+	size_t length)
+{
+	struct fonts_job *job;
+	struct wb_thread thread;
+	int error;
+
+	/* The job, with its own copy of the file. */
+	job = calloc(1, sizeof(*job));
+	if (job == NULL)
+		return ENOMEM;
+	job->bytes = malloc(length);
+	if (job->bytes == NULL) {
+		free(job);
+		return ENOMEM;
+	}
+	memcpy(job->bytes, bytes, length);
+	job->length = length;
+	wb_buffer_init(&job->sfnt);
+	job->stage = FONTS_JOB_QUEUED;
+	job->loader = font->page->loader;
+
+	/* The queue's lock, and its wake made the first time. */
+	error = wb_static_mutex_lock(&fonts_jobs_lock);
+	if (error != 0) {
+		fonts_job_free(job);
+		return error;
+	}
+	if (fonts_jobs_wake.handle == NULL)
+		error = wb_cond_init(&fonts_jobs_wake);
+
+	/* A thread for it when none waits (a failure matters only while none runs). */
+	if (error == 0 && fonts_idle == 0U && fonts_workers < FONTS_WORKERS) {
+		error = wb_thread_start("browser-font", 0, fonts_worker, NULL, &thread);
+		if (error == 0)
+			fonts_workers++;
+		else if (fonts_workers != 0U)
+			error = 0;
+	}
+
+	/* Queued last, and a waiting thread woken. */
+	if (error == 0) {
+		if (fonts_jobs_last != NULL)
+			fonts_jobs_last->next = job;
+		else
+			fonts_jobs_first = job;
+		fonts_jobs_last = job;
+		wb_cond_signal(&fonts_jobs_wake);
+	}
+
+	wb_static_mutex_unlock(&fonts_jobs_lock);
+
+	/* No thread to unpack it. */
+	if (error != 0) {
+		fonts_job_free(job);
+		return error;
+	}
+
+	/* Succeeded: the font decodes. */
+	font->job = job;
+	font->state = FONTS_DECODING;
+	return 0;
+}
+
+/*
+ * A font thread: takes the queue's jobs in order and unpacks each file;
+ * a job whose face was freed meanwhile is freed, any other is done and its
+ * page's loader rung.  Runs for the rest of the process.
+ */
+static void
+fonts_worker(
+	void *argument)
+{
+	struct fonts_job *job;
+	int error;
+
+	UNUSED_PARAMETER(argument);
+
+	/* The thread started under the queue's lock, which it took once. */
+	if (wb_static_mutex_lock(&fonts_jobs_lock) != 0)
+		return;
+	for (;;) {
+		/* The next job, waiting when there is none. */
+		while (fonts_jobs_first == NULL) {
+			fonts_idle++;
+			wb_cond_wait(&fonts_jobs_wake, &fonts_jobs_lock.mutex);
+			fonts_idle--;
+		}
+		job = fonts_jobs_first;
+		fonts_jobs_first = job->next;
+		if (fonts_jobs_first == NULL)
+			fonts_jobs_last = NULL;
+		job->next = NULL;
+		job->stage = FONTS_JOB_RUNNING;
+
+		wb_static_mutex_unlock(&fonts_jobs_lock);
+
+		/* The file, unpacked outside the lock; its bytes are not needed after. */
+		error = text_font_file(job->bytes, job->length, &job->sfnt);
+		free(job->bytes);
+		job->bytes = NULL;
+
+		(void)wb_static_mutex_lock(&fonts_jobs_lock);
+
+		/* Dropped: freed here (outside the lock). */
+		if (job->dropped) {
+			wb_static_mutex_unlock(&fonts_jobs_lock);
+			fonts_job_free(job);
+			(void)wb_static_mutex_lock(&fonts_jobs_lock);
+			continue;
+		}
+
+		/* Done: the page's thread hears it from its loader (rung under the lock, so its face cannot be freed meanwhile). */
+		job->error = error;
+		job->stage = FONTS_JOB_DONE;
+		net_loader_ring(job->loader);
+	}
+}
+
+/* Frees a job: its bytes and its sfnt. */
+static void
+fonts_job_free(
+	struct fonts_job *job)
+{
+	free(job->bytes);
+	wb_buffer_release(&job->sfnt);
+	free(job);
+}
+
+/*
+ * Lets go of a font's file on the font threads: a queued or done job is
+ * freed, one being unpacked is left to its thread.
+ */
+static void
+fonts_drop_job(
+	struct page_font *font)
+{
+	struct fonts_job *job;
+	struct fonts_job *other;
+	struct fonts_job *previous;
+	int owned;
+
+	/* Nothing on the threads. */
+	job = font->job;
+	if (job == NULL)
+		return;
+	font->job = NULL;
+
+	/* Out of the queue, or left to the thread that has it. */
+	owned = 1;
+	(void)wb_static_mutex_lock(&fonts_jobs_lock);
+
+	if (job->stage == FONTS_JOB_QUEUED) {
+		previous = NULL;
+		for (other = fonts_jobs_first; other != NULL; other = other->next) {
+			if (other == job)
+				break;
+			previous = other;
+		}
+		if (previous != NULL)
+			previous->next = job->next;
+		else
+			fonts_jobs_first = job->next;
+		if (fonts_jobs_last == job)
+			fonts_jobs_last = previous;
+	} else if (job->stage == FONTS_JOB_RUNNING) {
+		job->dropped = 1;
+		owned = 0;
+	}
+
+	wb_static_mutex_unlock(&fonts_jobs_lock);
+
+	/* Freed here unless its thread frees it. */
+	if (owned)
+		fonts_job_free(job);
+}
+
+/*
+ * Takes in the faces whose files the font threads unpacked: each sfnt
+ * becomes its face's, which waits for the next layout, and a file that
+ * could not be unpacked goes on to the face's next source.  The page's
+ * thread calls it at each turn.
+ */
+void
+page_fonts_take(
+	struct page *page)
+{
+	struct page_font *font;
+	struct fonts_job *job;
+	size_t index;
+	int done;
+
+	for (index = 0; index < page->fonts.count; index++) {
+		font = *(struct page_font **)wb_vector_at(&page->fonts, index);
+		if (font->state != FONTS_DECODING)
+			continue;
+
+		/* Whether its file came back. */
+		job = font->job;
+		(void)wb_static_mutex_lock(&fonts_jobs_lock);
+		done = job->stage == FONTS_JOB_DONE;
+		wb_static_mutex_unlock(&fonts_jobs_lock);
+		if (!done)
+			continue;
+
+		/* The sfnt is the face's, settled as a file unpacked at once is. */
+		font->job = NULL;
+		wb_buffer_release(&font->data);
+		font->data = job->sfnt;
+		wb_buffer_init(&job->sfnt);
+		fonts_unpacked(font, job->error);
+		fonts_job_free(job);
+
+		/* The page is laid out again with it. */
+		page->fonts_generation++;
+	}
 }

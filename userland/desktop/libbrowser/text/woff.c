@@ -78,6 +78,24 @@ text_font_file(
 }
 
 /*
+ * Tells whether a font file is one text_font_file unpacks (WOFF or WOFF
+ * 2.0), not one it copies or refuses: what is worth unpacking off the
+ * page's thread.
+ */
+int
+text_font_packed(
+	const unsigned char *bytes,
+	size_t length)
+{
+	uint32_t signature;
+
+	if (length < 4U)
+		return 0;
+	signature = woff_get32(bytes);
+	return signature == 0x774f4646U || signature == 0x774f4632U;
+}
+
+/*
  * Unpacks a WOFF 2.0 file with libwoff.  When sfnt holds nothing yet, it takes
  * over the block libwoff made (which ends in the zero byte a buffer keeps after
  * its bytes); otherwise the bytes are appended to what it holds.

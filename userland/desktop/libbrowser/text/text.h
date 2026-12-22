@@ -358,6 +358,7 @@ int text_system_trim(struct text_system *system, size_t limit);
 
 /* Web font files (woff.c). */
 int text_font_file(const unsigned char *bytes, size_t length, struct wb_buffer *sfnt);
+int text_font_packed(const unsigned char *bytes, size_t length);
 int text_font_metrics(struct text_system *system, const struct text_font *font, struct text_metrics *metrics);
 int text_glyph(struct text_system *system, const struct text_font *font, uint32_t code_point, int with_bitmap, struct text_glyph *glyph);
 unsigned text_glyph_cached(struct text_system *system, const struct text_font *font, uint32_t code_point);
