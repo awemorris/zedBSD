@@ -465,7 +465,7 @@ js_dump_tokens(
 	parser->error = error;
 	if ((how & JS_PARSE_MODULE) != 0U)
 		parser->module = 1;
-	js_lexer_init(&parser->lexer, parser, source, length, parser->module);
+	js_lexer_init(&parser->lexer, parser, source, length, parser->module, 1U, 1U);
 
 	/* A syntax error comes back here. */
 	jumped = setjmp(parser->failure);

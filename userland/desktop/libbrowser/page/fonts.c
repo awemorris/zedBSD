@@ -1253,7 +1253,7 @@ fonts_arrived(
 {
 	const struct net_response *response;
 	struct page_font *font;
-	long max_age;
+	uint64_t max_age;
 	int error;
 
 	/* The font, which waits no longer. */
@@ -1267,11 +1267,11 @@ fonts_arrived(
 		error = EINVAL;
 	font->keep_ms = 0U;
 	if (error == 0 && response->max_age > 0 && !response->no_store && !response->no_cache && (response->url.length == 0 || strcmp(wb_buffer_string(&response->url), font->sources[font->source]) == 0)) {
-		/* At most 2^31 seconds, as a cache's age is bounded. */
-		max_age = response->max_age;
-		if (max_age > 2147483648L)
-			max_age = 2147483648L;
-		font->keep_ms = (uint64_t)max_age * 1000U;
+		/* At most 2^31 seconds, as a cache's age is bounded (counted in 64 bits, as long may have 32). */
+		max_age = (uint64_t)response->max_age;
+		if (max_age > UINT64_C(2147483648))
+			max_age = UINT64_C(2147483648);
+		font->keep_ms = max_age * 1000U;
 	}
 	if (error == 0) {
 		fonts_read(font, (const unsigned char *)response->body.data, response->body.length);

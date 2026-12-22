@@ -317,6 +317,7 @@ tb_mode_in_head(
 			return;
 		case DOM_TAG_SCRIPT:
 			tb_insert_element(p, token, DOM_NS_HTML);
+			tb_script_started(p);
 			html_tokenizer_set_state(&p->tokenizer, HTML_TOKENIZE_SCRIPT_DATA);
 			p->original_mode = p->mode;
 			p->mode = TB_TEXT;
