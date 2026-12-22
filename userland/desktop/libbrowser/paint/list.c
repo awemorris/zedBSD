@@ -5207,7 +5207,7 @@ list_replaced_vertical(
 
 /*
  * Paints an inline replaced box whose margin box starts at a point: its
- * shadows, background, borders, image and outline.
+ * shadows, background, borders, image and outline, inside its clip-path.
  */
 static void
 list_replaced(
@@ -5223,6 +5223,7 @@ list_replaced(
 	size_t first;
 	float opacity;
 	int rounded;
+	int clipped;
 
 	/* Its opacity and the inline boxes' around it fade all it paints; none paints nothing. */
 	opacity = box->style->opacity * list_inline_opacity(box);
@@ -5235,10 +5236,15 @@ list_replaced(
 	placed.x = x + box->margin[CSS_LEFT];
 	placed.y = y + box->margin[CSS_TOP];
 
+	/* Its clip-path cuts all it paints, measured from where its border box was placed. */
+	clipped = list_clip_path(walk, &placed);
+
 	/* A form control draws itself from its state, its outline over it. */
 	if (box->control != DOM_CONTROL_NONE) {
 		list_control(walk, &placed);
 		list_outline(walk, &placed);
+		if (clipped)
+			list_unclip(walk);
 		if (opacity < 1.0f)
 			list_fade(walk, first, opacity);
 		return;
@@ -5274,6 +5280,8 @@ list_replaced(
 
 	/* The outline over all of it. */
 	list_outline(walk, &placed);
+	if (clipped)
+		list_unclip(walk);
 	if (opacity < 1.0f)
 		list_fade(walk, first, opacity);
 }
