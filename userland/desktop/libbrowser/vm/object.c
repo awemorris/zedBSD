@@ -923,6 +923,7 @@ vm_object_define(
 	uint32_t position;
 	uint32_t slot;
 	uint32_t old_attributes;
+	vm_value name_key;
 	double number;
 	uint32_t length;
 	int is_index;
@@ -933,6 +934,13 @@ vm_object_define(
 	int dense;
 	int named;
 	int error;
+
+	/* A function's name defined again is no longer the default one its code gave it. */
+	if ((object->flags & VM_OBJECT_DEFAULT_NAME) != 0U) {
+		name_key = vm_common_key(heap, VM_COMMON_KEY_NAME);
+		if (key == name_key)
+			object->flags &= ~VM_OBJECT_DEFAULT_NAME;
+	}
 
 	/* Script access has already normalized length; the C boundary accepts any valid uint32 number. */
 	is_length = object_is_length(object, key);

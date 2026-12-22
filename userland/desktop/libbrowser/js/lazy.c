@@ -175,10 +175,8 @@ js_lazy_stub(
 	struct vm_code *stub;
 	struct js_scope_record *record;
 	struct vm_string *string;
-	const uint16_t *inferred;
 	vm_value constant;
 	char message[160];
-	size_t inferred_length;
 	uint32_t length;
 	int counting;
 	int error;
@@ -224,12 +222,7 @@ js_lazy_stub(
 	if (string == NULL)
 		js_compile_out_of_memory(compiler);
 	model.name = string;
-	inferred = js_function_inferred_name(node, &inferred_length);
-	if (inferred != NULL && inferred_length != 0U) {
-		model.inferred_name = vm_string_from_units(compiler->realm->heap, inferred, inferred_length);
-		if (model.inferred_name == NULL)
-			js_compile_out_of_memory(compiler);
-	}
+	model.inferred_name = js_emit_inferred_name(compiler, node, name_length);
 	error = vm_code_create_stub(compiler->realm->heap, &model, &stub);
 	if (error == ENOMEM)
 		js_compile_out_of_memory(compiler);

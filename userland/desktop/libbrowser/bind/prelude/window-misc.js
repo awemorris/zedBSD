@@ -328,9 +328,10 @@
     OBJECT_SET_PROTOTYPE_OF(PermissionStatus, SAFE_EVENT_TARGET);
     var members = {
       query(permissionDesc) {
-        var name, answer;
+        var name, answer, own;
         try {
-          if (WEAK_MAP_GET(KEYS, this) !== 'Permissions') throw contextTypeError(FAILED, 'Illegal invocation');
+          own = WEAK_MAP_GET(KEYS, this);
+          if (own === undefined || own.kind !== 'Permissions') throw contextTypeError(FAILED, 'Illegal invocation');
           if (arguments.length < 1) throw contextTypeError(FAILED, '1 argument required, but only 0 present.');
           if (permissionDesc !== undefined && permissionDesc !== null && typeof permissionDesc !== 'object' && typeof permissionDesc !== 'function') {
             throw contextTypeError(FAILED, "The provided value is not of type 'PermissionDescriptor'.");
@@ -343,7 +344,8 @@
           if (typeof answer === 'string') throw contextTypeError(FAILED, answer);
           if (name === 'push' && !permissionDesc.userVisibleOnly) throw new SAFE_DOM_EXCEPTION(FAILED + "Push Permission without userVisibleOnly:true isn't supported yet.", 'NotSupportedError');
           if (name === 'fullscreen' && !permissionDesc.allowWithoutGesture) throw contextTypeError(FAILED, 'Fullscreen Permission only supports allowWithoutGesture:true.');
-          return new SAFE_PROMISE(function (resolve) { SET_TIMEOUT(function () { resolve(new PermissionStatus(token, answer[0], answer[1])); }, 0); });
+          // The status is of the realm of the Permissions it is asked of (this), whichever realm's query is called.
+          return new SAFE_PROMISE(function (resolve) { SET_TIMEOUT(function () { resolve(own.status(answer[0], answer[1])); }, 0); });
         } catch (e) {
           return PROMISE_REJECT(e);
         }
@@ -364,7 +366,7 @@
     NAVIGATOR_STATE.permissions = function () {
       if (permissions === null) {
         permissions = OBJECT_CREATE(Permissions.prototype);
-        WEAK_MAP_SET(KEYS, permissions, 'Permissions');
+        WEAK_MAP_SET(KEYS, permissions, { kind: 'Permissions', status: function (state, name) { return new PermissionStatus(token, state, name); } });
       }
       return permissions;
     };

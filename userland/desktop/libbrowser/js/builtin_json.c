@@ -94,7 +94,8 @@ static int json_parse(struct vm_realm *realm, vm_value this_value, const vm_valu
 static int json_stringify(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int json_fail(struct json_parser *parser, const char *message);
 static int json_fail_token(struct json_parser *parser);
-static int json_append_units(const struct vm_string *text, uint32_t first, uint32_t end, struct wb_buffer *out);
+static int json_append_units(const struct vm_string *text, uint32_t first, uint32_t end, struct wb_units *out);
+static int json_append_ascii(struct wb_units *out, const char *ascii);
 static void json_skip_space(struct json_parser *parser);
 static uint16_t json_peek(const struct json_parser *parser);
 static int json_value(struct json_parser *parser, vm_value *value);
@@ -574,19 +575,20 @@ json_fail(
  * around it (the whole text when it is short, else up to ten units on each
  * side, with ... where it is cut); a text that is "undefined", "NaN",
  * "Infinity" or "[object Object]" (what a value that is no JSON text gives)
- * is named alone.
+ * is named alone.  The units are the text's own, a surrogate alone too.
  */
 static int
 json_fail_token(
 	struct json_parser *parser)
 {
 	static const char *const special[] = { "undefined", "NaN", "Infinity", "[object Object]" };
-	struct wb_buffer out;
+	struct wb_buffer named;
+	struct wb_units out;
+	struct vm_string *message;
 	const struct vm_string *text;
 	uint32_t position;
 	uint32_t first;
 	uint32_t end;
-	uint16_t unit;
 	size_t index;
 	int same;
 	int status;
@@ -600,29 +602,25 @@ json_fail_token(
 	}
 
 	/* A text that a value which is no JSON text gives: named alone. */
-	wb_buffer_init(&out);
 	for (index = 0; index < sizeof(special) / sizeof(special[0]); index++) {
 		same = vm_string_equal_ascii(text, special[index]);
 		if (same) {
-			status = wb_buffer_printf(&out, "\"%s\" is not valid JSON", special[index]);
+			wb_buffer_init(&named);
+			status = wb_buffer_printf(&named, "\"%s\" is not valid JSON", special[index]);
 			if (status == 0)
-				status = vm_throw_error(parser->realm, VM_ERROR_SYNTAX, wb_buffer_string(&out));
-			wb_buffer_release(&out);
+				status = vm_throw_error(parser->realm, VM_ERROR_SYNTAX, wb_buffer_string(&named));
+			wb_buffer_release(&named);
 			return status;
 		}
 	}
 
-	/* The unit (a surrogate alone is not a character). */
-	unit = vm_string_at(text, position);
-	status = wb_buffer_append_string(&out, "Unexpected token '");
-	if (status == 0) {
-		if (unit >= 0xD800U && unit < 0xE000U)
-			status = wb_buffer_append_utf8(&out, 0xFFFDU);
-		else
-			status = wb_buffer_append_utf8(&out, unit);
-	}
+	/* The unit. */
+	wb_units_init(&out);
+	status = json_append_ascii(&out, "Unexpected token '");
 	if (status == 0)
-		status = wb_buffer_append_string(&out, "', ");
+		status = json_append_units(text, position, position + 1U, &out);
+	if (status == 0)
+		status = json_append_ascii(&out, "', ");
 
 	/* The text around it: all of a short one; else cut at the start, on both sides, or at the end. */
 	first = 0;
@@ -630,62 +628,72 @@ json_fail_token(
 	if (status == 0 && text->length >= JSON_CONTEXT_MIN) {
 		if (position >= JSON_CONTEXT_UNITS) {
 			first = position - JSON_CONTEXT_UNITS;
-			status = wb_buffer_append_string(&out, "...");
+			status = json_append_ascii(&out, "...");
 		}
 		if (position < text->length - JSON_CONTEXT_UNITS)
 			end = position + JSON_CONTEXT_UNITS;
 	}
 	if (status == 0)
-		status = wb_buffer_append_string(&out, "\"");
+		status = json_append_ascii(&out, "\"");
 	if (status == 0)
 		status = json_append_units(text, first, end, &out);
 	if (status == 0)
-		status = wb_buffer_append_string(&out, "\"");
+		status = json_append_ascii(&out, "\"");
 	if (status == 0 && end < text->length)
-		status = wb_buffer_append_string(&out, "...");
+		status = json_append_ascii(&out, "...");
 	if (status == 0)
-		status = wb_buffer_append_string(&out, " is not valid JSON");
+		status = json_append_ascii(&out, " is not valid JSON");
 
 	/* The error. */
-	if (status == 0)
-		status = vm_throw_error(parser->realm, VM_ERROR_SYNTAX, wb_buffer_string(&out));
-	wb_buffer_release(&out);
+	if (status == 0) {
+		status = vm_units_string(parser->realm, out.data, out.length, &message);
+		if (status == 0)
+			status = vm_throw_error_string(parser->realm, VM_ERROR_SYNTAX, message);
+	}
+	wb_units_release(&out);
 	return status;
 }
 
-/* Appends the units of a part of a text as UTF-8 (a surrogate that is not one of a pair as U+FFFD). Returns 0 or ENOMEM. */
+/* Appends the units of a part of a text as they are. Returns 0 or ENOMEM. */
 static int
 json_append_units(
 	const struct vm_string *text,
 	uint32_t first,
 	uint32_t end,
-	struct wb_buffer *out)
+	struct wb_units *out)
 {
 	uint32_t index;
-	uint32_t point;
 	uint16_t unit;
-	uint16_t low;
 	int status;
 
-	/* Each character. */
-	status = 0;
-	for (index = first; index < end && status == 0; index++) {
+	/* Each unit. */
+	for (index = first; index < end; index++) {
 		unit = vm_string_at(text, index);
-		point = unit;
-		if (unit >= 0xD800U && unit < 0xE000U) {
-			/* A pair is one character; a surrogate alone is none. */
-			point = 0xFFFDU;
-			low = 0;
-			if (unit < 0xDC00U && index + 1U < end)
-				low = vm_string_at(text, index + 1U);
-			if (low >= 0xDC00U && low < 0xE000U) {
-				point = 0x10000U + (((uint32_t)unit - 0xD800U) << 10) + ((uint32_t)low - 0xDC00U);
-				index++;
-			}
-		}
-		status = wb_buffer_append_utf8(out, point);
+		status = wb_units_append(out, &unit, 1);
+		if (status != 0)
+			return status;
 	}
-	return status;
+	return 0;
+}
+
+/* Appends ASCII text as units. Returns 0 or ENOMEM. */
+static int
+json_append_ascii(
+	struct wb_units *out,
+	const char *ascii)
+{
+	uint16_t unit;
+	size_t index;
+	int status;
+
+	/* Each byte is one unit. */
+	for (index = 0; ascii[index] != '\0'; index++) {
+		unit = (uint16_t)(unsigned char)ascii[index];
+		status = wb_units_append(out, &unit, 1);
+		if (status != 0)
+			return status;
+	}
+	return 0;
 }
 
 /* Skips JSON's white space. */

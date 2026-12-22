@@ -98,9 +98,10 @@
     OBJECT_DEFINE_PROPERTY(e, 'message', { __proto__: null, value: context + message, writable: true, enumerable: true, configurable: true });
     return e;
   }
-  // The TypeError of an interface object that cannot be constructed: called (newTarget undefined), or constructed, as Chrome says.
+  // The TypeError of an interface object that cannot be constructed: called (newTarget undefined), or constructed, as Chrome says
+  // (its message enumerable either way, as Blink's).
   function illegalConstructor(name, newTarget) {
-    if (newTarget === undefined) return new SAFE_TYPE_ERROR('Illegal constructor');
+    if (newTarget === undefined) return contextTypeError('', 'Illegal constructor');
     return contextTypeError("Failed to construct '" + name + "': ", 'Illegal constructor');
   }
   // The two functions animation.js gives view-transitions.js: how long the animations a script gave to the pseudo-elements still run, and whether
