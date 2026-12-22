@@ -4644,6 +4644,24 @@ values_wide_keyword(
 	case SHORT_MARGIN:
 		first = CSS_PROP_MARGIN_TOP;
 		break;
+	case SHORT_BORDER:
+		/* The width, style and color of every side. */
+		for (first = CSS_TOP; first <= CSS_LEFT; first++) {
+			values_add(out, made, CSS_PROP_BORDER_TOP_WIDTH + first, value);
+			values_add(out, made, CSS_PROP_BORDER_TOP_STYLE + first, value);
+			values_add(out, made, CSS_PROP_BORDER_TOP_COLOR + first, value);
+		}
+		return;
+	case SHORT_BORDER_TOP:
+	case SHORT_BORDER_RIGHT:
+	case SHORT_BORDER_BOTTOM:
+	case SHORT_BORDER_LEFT:
+		/* The width, style and color of one side. */
+		first = CSS_TOP + property - SHORT_BORDER_TOP;
+		values_add(out, made, CSS_PROP_BORDER_TOP_WIDTH + first, value);
+		values_add(out, made, CSS_PROP_BORDER_TOP_STYLE + first, value);
+		values_add(out, made, CSS_PROP_BORDER_TOP_COLOR + first, value);
+		return;
 	case SHORT_MARGIN_INLINE:
 		values_add(out, made, CSS_PROP_MARGIN_INLINE_START, value);
 		values_add(out, made, CSS_PROP_MARGIN_INLINE_END, value);
