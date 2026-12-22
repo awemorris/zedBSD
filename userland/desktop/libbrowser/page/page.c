@@ -2724,6 +2724,7 @@ page_animations_walk(
 struct page_transition_entry {
 	int property;
 	int motion;
+	int animated;
 	int discrete;
 	double delay;
 	double duration;
@@ -2971,6 +2972,7 @@ page_transition_add_entry(
 		entry = &build->entries[build->count++];
 		entry->property = property;
 		entry->motion = css_motion_channel(name);
+		entry->animated = css_animation_property(name);
 		entry->name = name;
 	}
 	entry->discrete = discrete;
@@ -3427,10 +3429,32 @@ page_transition_bases_take(
 	return NULL;
 }
 
+/* Whether the style of an element changed since the pass before (a pass's number) only as animations and transitions moved (its own or its parents'). */
+static int
+page_transition_ticked(
+	const struct dom_element *element,
+	uint32_t number)
+{
+	return element->transition_ticked + 1U == number && element->transition_touched + 1U != number;
+}
+
+/*
+ * Whether the record of a property holds the base the element still has (for a value an animation still covers): the record of the
+ * pass before took the base, and the element's style changed since then only as the animations moved (page_transition_ticked).
+ */
+static int
+page_transition_base_held(
+	const struct dom_transition_record *record,
+	uint32_t number,
+	int ticked)
+{
+	return ticked && record->animated == PAGE_KEY_BASE && record->pass + 1U == number;
+}
+
 /*
  * Whether the report of an element's transition needs its base (by its style's bits of the properties its @keyframes animations
- * declare, css_engine_animated_properties's): a property of the transition that an animation covers now, or that one of the style
- * declares and whose record keeps its base.
+ * declare, css_engine_animated_properties's): a property of the transition that an animation covers now (unless its record holds its
+ * base, page_transition_base_held), or that one of the style declares and whose record keeps its base.
  */
 static int
 page_transition_base_wanted(
@@ -3438,26 +3462,33 @@ page_transition_base_wanted(
 	const struct css_style *given,
 	const struct page_transition_plan *plan,
 	const unsigned char animated[CSS_STYLE_HELD_BYTES],
-	const unsigned char declared[CSS_STYLE_HELD_BYTES])
+	const unsigned char declared[CSS_STYLE_HELD_BYTES],
+	uint32_t number)
 {
 	const struct page_transition_entry *entry;
+	const struct dom_transition_record *record;
 	size_t index;
 	size_t at;
+	int ticked;
+	int moving;
 	int bit;
 
+	ticked = page_transition_ticked(element, number);
 	for (index = 0; index < plan->count; index++) {
 		entry = &plan->entries[index];
-		bit = css_style_animation_bit(given, entry->name);
-		if (bit < 0)
+		bit = css_style_animation_key(given, entry->animated);
+		if (bit < 0 || (declared[bit / 8] & (1U << (bit % 8))) == 0)
 			continue;
-		if ((animated[bit / 8] & (1U << (bit % 8))) != 0)
-			return 1;
-		if ((declared[bit / 8] & (1U << (bit % 8))) == 0)
-			continue;
-		for (at = 0; at < element->transition_count; at++) {
-			if (element->transitions[at].property == entry->property && element->transitions[at].animated == PAGE_KEY_BASE)
-				return 1;
+		moving = (animated[bit / 8] & (1U << (bit % 8))) != 0;
+		record = NULL;
+		if (index < element->transition_count && element->transitions[index].property == entry->property)
+			record = &element->transitions[index];
+		for (at = 0; at < element->transition_count && record == NULL; at++) {
+			if (element->transitions[at].property == entry->property)
+				record = &element->transitions[at];
 		}
+		if (moving ? record == NULL || !page_transition_base_held(record, number, ticked) : record != NULL && record->animated == PAGE_KEY_BASE)
+			return 1;
 	}
 	return 0;
 }
@@ -3491,7 +3522,7 @@ page_transition_bases_collect(
 			memset(declared, 0, sizeof(declared));
 			if (page_transition_plan(pass->cache, child->style, &plan) == 0 &&
 			    css_engine_animated_properties(pass->page->css, element, given, animated, declared) &&
-			    page_transition_base_wanted(element, given, plan, animated, declared) && !page_transition_bases_add(pass->bases, element))
+			    page_transition_base_wanted(element, given, plan, animated, declared, pass->number) && !page_transition_bases_add(pass->bases, element))
 				return;
 		}
 		page_transition_bases_collect(pass, child->first_child, depth + 1);
@@ -3555,7 +3586,7 @@ page_transition_report(
 	status = 0;
 
 	/* The style changed since the pass before only as the animations moved: no value changed for a transition. */
-	ticked = element->transition_ticked + 1U == pass->number && element->transition_touched + 1U != pass->number;
+	ticked = page_transition_ticked(element, pass->number);
 	for (index = 0; index < plan->count; index++) {
 		entry = &plan->entries[index];
 		if (entry->motion >= 0 && cascaded == NULL)
@@ -3575,9 +3606,15 @@ page_transition_report(
 		 * Whether an animation covers the value now, and whether one of the style declares it (one that covered it at the pass before
 		 * and ended by its time, or has not begun); the base of such a value, when it is had.
 		 */
-		bit = animating ? css_style_animation_bit(given, entry->name) : -1;
+		bit = animating ? css_style_animation_key(given, entry->animated) : -1;
 		moving = bit >= 0 && (animated[bit / 8] & (1U << (bit % 8))) != 0;
 		covered = bit >= 0 && (declared[bit / 8] & (1U << (bit % 8))) != 0;
+
+		/* The base of a value an animation still covers is the one its record holds, when nothing but the animations moved since. */
+		if (moving && !added && page_transition_base_held(record, pass->number, ticked)) {
+			record->pass = pass->number;
+			continue;
+		}
 		if (based == 0 && (moving || (covered && record->animated == PAGE_KEY_BASE))) {
 			base = page_transition_bases_take(pass->bases, element, &based);
 			if (based == 0) {
