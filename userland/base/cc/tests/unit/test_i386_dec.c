@@ -1017,51 +1017,51 @@ struct alt_pattern {
 /*
  * Instructions in the encodings the encoder does not write, with the encoder's encodings of the same instructions worked out by hand.
  *
- * The encoder writes ModRM forms for inc, dec and the ALU operations, 83 /n ib when the immediate fits a signed byte and 81 /n id when it does not, C0 and C1 for a shift by a count (also a count of one), a 32-bit relative displacement for every branch, F6 and F7 for test with an immediate, 87 /r for xchg and 8B /r or 88 /r for a move from an address.
+ * The encoder writes the one-byte forms of inc, dec, xchg with the accumulator, the ALU operations, test and the moves with an absolute address when they exist, D0 and D1 for a shift by one, CC for int 3, 83 /n ib when an immediate fits a signed byte, and a 32-bit relative displacement for every branch.
  */
 static const struct alt_vector alt_vectors[] = {
-	/* INC and DEC in one byte. */
-	{ "40", "incl\t%eax", "FF C0", "40+rd INC r32 against FF /0: ModRM 11:000:000" },
-	{ "47", "incl\t%edi", "FF C7", "47 is edi against FF /0 with rm 111" },
-	{ "48", "decl\t%eax", "FF C8", "48+rd DEC r32 against FF /1: ModRM 11:001:000" },
-	{ "4D", "decl\t%ebp", "FF CD", "4D is ebp against FF /1 with rm 101" },
-	{ "66 41", "incw\t%cx", "66 FF C1", "66 41 INC r16 against 66 FF /0 with rm 001" },
-	{ "66 4A", "decw\t%dx", "66 FF CA", "66 4A DEC r16 against 66 FF /1 with rm 010" },
+	/* INC and DEC through ModRM. */
+	{ "FF C0", "incl\t%eax", "40", "FF /0 INC r/m32: ModRM 11:000:000 against 40+rd INC r32" },
+	{ "FF C7", "incl\t%edi", "47", "FF /0 with rm 111 against 47+rd: edi is register 7" },
+	{ "FF C8", "decl\t%eax", "48", "FF /1 DEC r/m32: ModRM 11:001:000 against 48+rd DEC r32" },
+	{ "FF CD", "decl\t%ebp", "4D", "FF /1 with rm 101 against 4D: 48 + 5" },
+	{ "66 FF C1", "incw\t%cx", "66 41", "66 FF /0 with rm 001 against 66 40+rw: 40 + 1" },
+	{ "66 FF CA", "decw\t%dx", "66 4A", "66 FF /1 with rm 010 against 66 48+rw: 48 + 2" },
 
-	/* The accumulator forms of the ALU operations: an immediate that fits a byte takes 83 /n ib, one that does not takes 81 /n id, and a byte operation takes 80 /n ib. */
-	{ "04 05", "addb\t$5, %al", "80 C0 05", "04 ib ADD AL,imm8 against 80 /0 ib: ModRM 11:000:000" },
+	/* The ALU operations on the accumulator through ModRM or with a wide immediate. */
+	{ "80 C0 05", "addb\t$5, %al", "04 05", "80 /0 ib: ModRM 11:000:000 against 04 ib ADD AL,imm8" },
 	{ "05 05 00 00 00", "addl\t$5, %eax", "83 C0 05", "05 id against 83 /0 ib: 5 fits a signed byte" },
-	{ "05 00 01 00 00", "addl\t$256, %eax", "81 C0 00 01 00 00", "05 id against 81 /0 id: 256 does not fit a signed byte" },
-	{ "0C 01", "orb\t$1, %al", "80 C8 01", "0C ib OR AL,imm8 against 80 /1 ib: ModRM 11:001:000" },
-	{ "0D 78 56 34 12", "orl\t$305419896, %eax", "81 C8 78 56 34 12", "0D id against 81 /1 id" },
-	{ "14 7F", "adcb\t$127, %al", "80 D0 7F", "14 ib ADC AL,imm8 against 80 /2 ib" },
+	{ "81 C0 00 01 00 00", "addl\t$256, %eax", "05 00 01 00 00", "81 /0 id against 05 id ADD EAX,imm32: 256 does not fit a signed byte" },
+	{ "80 C8 01", "orb\t$1, %al", "0C 01", "80 /1 ib: ModRM 11:001:000 against 0C ib OR AL,imm8" },
+	{ "81 C8 78 56 34 12", "orl\t$305419896, %eax", "0D 78 56 34 12", "81 /1 id against 0D id" },
+	{ "80 D0 7F", "adcb\t$127, %al", "14 7F", "80 /2 ib against 14 ib ADC AL,imm8" },
 	{ "15 FF FF FF FF", "adcl\t$-1, %eax", "83 D0 FF", "15 id against 83 /2 ib: -1 fits a signed byte" },
-	{ "1C 01", "sbbb\t$1, %al", "80 D8 01", "1C ib SBB AL,imm8 against 80 /3 ib" },
-	{ "1D 00 10 00 00", "sbbl\t$4096, %eax", "81 D8 00 10 00 00", "1D id against 81 /3 id" },
-	{ "24 0F", "andb\t$15, %al", "80 E0 0F", "24 ib AND AL,imm8 against 80 /4 ib" },
-	{ "25 FF 00 00 00", "andl\t$255, %eax", "81 E0 FF 00 00 00", "25 id against 81 /4 id: 255 does not fit a signed byte" },
-	{ "2C 80", "subb\t$-128, %al", "80 E8 80", "2C ib SUB AL,imm8 against 80 /5 ib" },
+	{ "80 D8 01", "sbbb\t$1, %al", "1C 01", "80 /3 ib against 1C ib SBB AL,imm8" },
+	{ "81 D8 00 10 00 00", "sbbl\t$4096, %eax", "1D 00 10 00 00", "81 /3 id against 1D id" },
+	{ "80 E0 0F", "andb\t$15, %al", "24 0F", "80 /4 ib against 24 ib AND AL,imm8" },
+	{ "81 E0 FF 00 00 00", "andl\t$255, %eax", "25 FF 00 00 00", "81 /4 id against 25 id: 255 does not fit a signed byte" },
+	{ "80 E8 80", "subb\t$-128, %al", "2C 80", "80 /5 ib against 2C ib SUB AL,imm8" },
 	{ "2D 80 FF FF FF", "subl\t$-128, %eax", "83 E8 80", "2D id against 83 /5 ib: -128 fits a signed byte" },
-	{ "34 AA", "xorb\t$-86, %al", "80 F0 AA", "34 ib XOR AL,imm8 against 80 /6 ib" },
-	{ "35 00 00 00 80", "xorl\t$-2147483648, %eax", "81 F0 00 00 00 80", "35 id against 81 /6 id" },
-	{ "3C 00", "cmpb\t$0, %al", "80 F8 00", "3C ib CMP AL,imm8 against 80 /7 ib" },
-	{ "3D FF 00 00 00", "cmpl\t$255, %eax", "81 F8 FF 00 00 00", "3D id against 81 /7 id" },
-	{ "66 05 34 12", "addw\t$4660, %ax", "66 81 C0 34 12", "66 05 iw ADD AX,imm16 against 66 81 /0 iw" },
+	{ "80 F0 AA", "xorb\t$-86, %al", "34 AA", "80 /6 ib against 34 ib XOR AL,imm8" },
+	{ "81 F0 00 00 00 80", "xorl\t$-2147483648, %eax", "35 00 00 00 80", "81 /6 id against 35 id" },
+	{ "80 F8 00", "cmpb\t$0, %al", "3C 00", "80 /7 ib against 3C ib CMP AL,imm8" },
+	{ "81 F8 FF 00 00 00", "cmpl\t$255, %eax", "3D FF 00 00 00", "81 /7 id against 3D id" },
+	{ "66 81 C0 34 12", "addw\t$4660, %ax", "66 05 34 12", "66 81 /0 iw against 66 05 iw ADD AX,imm16" },
 	{ "66 05 05 00", "addw\t$5, %ax", "66 83 C0 05", "66 05 iw against 66 83 /0 ib: 5 fits a signed byte" },
 
-	/* TEST with the accumulator. */
-	{ "A8 01", "testb\t$1, %al", "F6 C0 01", "A8 ib TEST AL,imm8 against F6 /0 ib: ModRM 11:000:000" },
-	{ "A9 00 01 00 00", "testl\t$256, %eax", "F7 C0 00 01 00 00", "A9 id against F7 /0 id" },
-	{ "66 A9 34 12", "testw\t$4660, %ax", "66 F7 C0 34 12", "66 A9 iw against 66 F7 /0 iw" },
+	/* TEST with the accumulator through ModRM. */
+	{ "F6 C0 01", "testb\t$1, %al", "A8 01", "F6 /0 ib: ModRM 11:000:000 against A8 ib TEST AL,imm8" },
+	{ "F7 C0 00 01 00 00", "testl\t$256, %eax", "A9 00 01 00 00", "F7 /0 id against A9 id" },
+	{ "66 F7 C0 34 12", "testw\t$4660, %ax", "66 A9 34 12", "66 F7 /0 iw against 66 A9 iw" },
 
-	/* Shifts by one. */
-	{ "D1 E0", "shll\t$1, %eax", "C1 E0 01", "D1 /4 SHL r/m32,1 against C1 /4 ib with ib = 1" },
-	{ "D1 E8", "shrl\t$1, %eax", "C1 E8 01", "D1 /5 SHR r/m32,1 against C1 /5 ib" },
-	{ "D1 F8", "sarl\t$1, %eax", "C1 F8 01", "D1 /7 SAR r/m32,1 against C1 /7 ib" },
-	{ "D0 E0", "shlb\t$1, %al", "C0 E0 01", "D0 /4 SHL r/m8,1 against C0 /4 ib" },
-	{ "D0 F8", "sarb\t$1, %al", "C0 F8 01", "D0 /7 SAR r/m8,1 against C0 /7 ib" },
-	{ "D1 65 FC", "shll\t$1, -4(%ebp)", "C1 65 FC 01", "D1 /4 with ModRM 01:100:101 and disp8 FC against C1 /4 ib" },
-	{ "66 D1 E0", "shlw\t$1, %ax", "66 C1 E0 01", "66 D1 /4 against 66 C1 /4 ib" },
+	/* Shifts by one through the count. */
+	{ "C1 E0 01", "shll\t$1, %eax", "D1 E0", "C1 /4 ib with ib = 1 against D1 /4 SHL r/m32,1" },
+	{ "C1 E8 01", "shrl\t$1, %eax", "D1 E8", "C1 /5 ib against D1 /5 SHR r/m32,1" },
+	{ "C1 F8 01", "sarl\t$1, %eax", "D1 F8", "C1 /7 ib against D1 /7 SAR r/m32,1" },
+	{ "C0 E0 01", "shlb\t$1, %al", "D0 E0", "C0 /4 ib against D0 /4 SHL r/m8,1" },
+	{ "C0 F8 01", "sarb\t$1, %al", "D0 F8", "C0 /7 ib against D0 /7 SAR r/m8,1" },
+	{ "C1 65 FC 01", "shll\t$1, -4(%ebp)", "D1 65 FC", "C1 /4 with ModRM 01:100:101 and disp8 FC against D1 /4" },
+	{ "66 C1 E0 01", "shlw\t$1, %ax", "66 D1 E0", "66 C1 /4 ib against 66 D1 /4" },
 
 	/* Branches with an 8-bit displacement: the text gives the target from the start, the encoder writes a 32-bit displacement from the end of the longer instruction. */
 	{ "70 10", "jo\t.+18", "0F 80 0C 00 00 00", "70+cc cb Jcc rel8 against 0F 80+cc cd: 18 - 6 = 12" },
@@ -1071,30 +1071,23 @@ static const struct alt_vector alt_vectors[] = {
 	{ "EB 00", "jmp\t.+2", "E9 FD FF FF FF", "EB cb JMP rel8 against E9 cd: 2 - 5 = -3" },
 	{ "EB FE", "jmp\t.+0", "E9 FB FF FF FF", "EB FE jumps to itself: -5 in the 5-byte form" },
 
-	/* Exchange with the accumulator, the accumulator moves to and from an absolute address, and the one-byte interrupt. */
-	{ "91", "xchgl\t%ecx, %eax", "87 C8", "91 XCHG EAX,r32 against 87 /r: reg ecx (001) and rm eax (000) is ModRM 11:001:000" },
-	{ "97", "xchgl\t%edi, %eax", "87 F8", "97 is edi: ModRM 11:111:000" },
-	{ "66 93", "xchgw\t%bx, %ax", "66 87 D8", "66 93 XCHG AX,r16: ModRM 11:011:000" },
-	{ "A0 78 56 34 12", "movb\t305419896, %al", "8A 05 78 56 34 12", "A0 MOV AL,moffs8 against 8A /r: ModRM 00:000:101 with a disp32" },
-	{ "A1 78 56 34 12", "movl\t305419896, %eax", "8B 05 78 56 34 12", "A1 MOV eAX,moffs32 against 8B /r with ModRM 00:000:101" },
-	{ "A2 FC FF FF FF", "movb\t%al, -4", "88 05 FC FF FF FF", "A2 MOV moffs8,AL against 88 /r with ModRM 00:000:101" },
-	{ "A3 00 00 00 00", "movl\t%eax, 0", "89 05 00 00 00 00", "A3 MOV moffs32,eAX against 89 /r with ModRM 00:000:101" },
-	{ "CC", "int\t$3", "CD 03", "CC INT3 against CD ib INT imm8 with ib = 3" }
+	/* Exchange with the accumulator, the accumulator moves to and from an absolute address, and the interrupt. */
+	{ "87 C8", "xchgl\t%ecx, %eax", "91", "87 /r XCHG r/m32,r32: ModRM 11:001:000 against 90+rd XCHG EAX,r32: ecx is register 1" },
+	{ "87 F8", "xchgl\t%edi, %eax", "97", "87 /r: ModRM 11:111:000 against 90+rd with edi, register 7" },
+	{ "66 87 D8", "xchgw\t%bx, %ax", "66 93", "66 87 /r: ModRM 11:011:000 against 66 90+rw with bx, register 3" },
+	{ "8A 05 78 56 34 12", "movb\t305419896, %al", "A0 78 56 34 12", "8A /r: ModRM 00:000:101 with a disp32 against A0 MOV AL,moffs8" },
+	{ "8B 05 78 56 34 12", "movl\t305419896, %eax", "A1 78 56 34 12", "8B /r with ModRM 00:000:101 against A1 MOV eAX,moffs32" },
+	{ "88 05 FC FF FF FF", "movb\t%al, -4", "A2 FC FF FF FF", "88 /r with ModRM 00:000:101 against A2 MOV moffs8,AL" },
+	{ "89 05 00 00 00 00", "movl\t%eax, 0", "A3 00 00 00 00", "89 /r with ModRM 00:000:101 against A3 MOV moffs32,eAX" },
+	{ "CD 03", "int\t$3", "CC", "CD ib INT imm8 with ib = 3 against CC INT3" }
 };
 
 /*
  * The opcodes of the encodings the encoder does not write, for the byte round trip: whatever decodes from random bytes with one of these opcodes and is written differently is accepted.
  */
 static const struct alt_pattern alt_patterns[] = {
-	{ "INC and DEC of a register in one byte (40 to 4F)", 0xF0, 0x40 },
-	{ "ALU operation on the accumulator with an immediate (04, 05, 0C, 0D, ... 3C, 3D)", 0xC6, 0x04 },
-	{ "TEST of the accumulator with an immediate (A8, A9)", 0xFE, 0xA8 },
-	{ "shift by one (D0, D1)", 0xFE, 0xD0 },
 	{ "conditional jump with an 8-bit displacement (70 to 7F)", 0xF0, 0x70 },
-	{ "jump with an 8-bit displacement (EB)", 0xFF, 0xEB },
-	{ "exchange with the accumulator in one byte (91 to 97)", 0xF8, 0x90 },
-	{ "move between the accumulator and an absolute address (A0 to A3)", 0xFC, 0xA0 },
-	{ "INT3 (CC)", 0xFF, 0xCC }
+	{ "jump with an 8-bit displacement (EB)", 0xFF, 0xEB }
 };
 
 /*
@@ -1163,6 +1156,7 @@ static struct i386_asm_operand rt_operand(unsigned kind);
 static void add_form(const char *mnemonic, int lock, unsigned kind0, unsigned kind1, unsigned kind2);
 static void build_forms(void);
 static void report_roundtrip(const char *what, const char *text, const unsigned char *bytes, unsigned length, const char *other);
+static void swap_exchange_operands(const char *text, char *out, size_t size);
 static void run_roundtrip_case(const struct rt_form *form);
 static void check_alt_vectors(const struct alt_vector *vectors, size_t count, const char *group);
 static int prefixes_reordered(const unsigned char *bytes, unsigned length, const unsigned char *other, unsigned other_length);
@@ -2189,6 +2183,33 @@ report_roundtrip(
 }
 
 /*
+ * Writes the text of an instruction with two operands, "name\tfirst, second", with the operands in the other order, or an empty string when the text is not of that form.
+ */
+static void
+swap_exchange_operands(
+	const char *text,
+	char *out,
+	size_t size)
+{
+	const char *comma;
+	size_t head;
+
+	out[0] = '\0';
+	comma = strstr(text, ", ");
+	if (comma == NULL || strchr(text, '\t') == NULL || strchr(text, '(') != NULL)
+		return;
+	head = (size_t)(strchr(text, '\t') - text) + 1;
+	if (head >= (size_t)(comma - text) || (size_t)(comma - text) + 2 >= strlen(text))
+		return;
+	if (head + strlen(comma + 2) + 2 + (size_t)(comma - text - head) + 1 > size)
+		return;
+	memcpy(out, text, head);
+	strcpy(out + head, comma + 2);
+	strcat(out, ", ");
+	strncat(out, text + head, (size_t)(comma - text) - head);
+}
+
+/*
  * Builds one instruction of a form with random operands, and sends it round: text, bytes, text again, bytes again.
  */
 static void
@@ -2198,6 +2219,7 @@ run_roundtrip_case(
 	struct i386_asm_inst inst;
 	char text[TEXT_SIZE];
 	char decoded[TEXT_SIZE];
+	char swapped[TEXT_SIZE];
 	unsigned char bytes[RT_BYTES_SIZE];
 	unsigned char again[RT_BYTES_SIZE];
 	unsigned length;
@@ -2226,6 +2248,12 @@ run_roundtrip_case(
 		return;
 	}
 
+	/* The exchange of the accumulator with itself is the one-byte no-operation, which the decoder writes as nop (and refuses with the operand-size prefix). */
+	if (strcmp(text, "xchgl\t%eax, %eax") == 0 || strcmp(text, "xchgw\t%ax, %ax") == 0) {
+		rt_cases--;
+		return;
+	}
+
 	/* Assembles the text; a refusal of a form the encoder documents is a failure of its own. */
 	length = 0;
 	status = assemble_one(text, bytes, sizeof(bytes), &length);
@@ -2249,6 +2277,14 @@ run_roundtrip_case(
 		report_roundtrip("the decoder used another length", text, bytes, length, decoded);
 		return;
 	}
+
+	/* The exchange of two registers is symmetric, and the decoder writes the registers in the order of the manual while the assembler takes the second operand as the register field: the decoder's text is the same instruction with its operands in the other order. */
+	if (strcmp(decoded, text) != 0 && strncmp(text, "xchg", 4) == 0)
+		swap_exchange_operands(decoded, swapped, sizeof(swapped));
+	else
+		swapped[0] = '\0';
+	if (swapped[0] != '\0' && strcmp(swapped, text) == 0)
+		strcpy(decoded, swapped);
 
 	/* Its text is the text that was assembled. */
 	if (strcmp(decoded, text) != 0) {
@@ -2519,11 +2555,37 @@ explain_difference(
 		}
 	}
 
+	/* INT with the count 3 is the one-byte INT3. */
+	if (two_byte == 0 && opcode == 0xCD && length == position + 2 && bytes[position + 1] == 3U)
+		return "INT 3 written with its immediate";
+
+	/* A shift by one with the count in a byte (C0 and C1) is written by the opcodes of the shift by one. */
+	if (two_byte == 0 && (opcode == 0xC0 || opcode == 0xC1) && bytes[length - 1] == 1U && length > position + 2)
+		return "shift by one with a count";
+
 	/* A push of an immediate of four bytes that fits a signed byte is written with the byte form. */
 	if (two_byte == 0 && opcode == 0x68 && length == position + 5) {
 		value = (unsigned long)bytes[position + 1] | ((unsigned long)bytes[position + 2] << 8) | ((unsigned long)bytes[position + 3] << 16) | ((unsigned long)bytes[position + 4] << 24);
 		if (value <= 0x7FUL || value >= 0xFFFFFF80UL)
 			return "immediate of four bytes that fits one";
+	}
+
+	/* An ALU operation on the accumulator with an immediate of two or four bytes that fits a signed byte is written with 83 /n ib. */
+	if (two_byte == 0 && opcode < 0x40 && (opcode & 7U) == 5U) {
+		immediate_size = 4;
+		if (position > 0 && bytes[0] == 0x66)
+			immediate_size = 2;
+		if (length == position + 1 + immediate_size) {
+			value = 0;
+			for (index = 0;
+			     index < immediate_size;
+			     index++)
+				value |= (unsigned long)bytes[position + 1 + index] << (8 * index);
+			if (immediate_size == 2 && (value <= 0x7FUL || value >= 0xFF80UL))
+				return "immediate of a word that fits a byte";
+			if (immediate_size == 4 && (value <= 0x7FUL || value >= 0xFFFFFF80UL))
+				return "immediate of four bytes that fits one";
+		}
 	}
 
 	/* The rest are in the operands of an instruction with a ModRM byte. */
@@ -2540,6 +2602,22 @@ explain_difference(
 	/* An operation between two registers has two opcodes, one for each direction: the encoder writes the one with the destination in ModRM's rm field. */
 	if (two_byte == 0 && mod == 3 && ((opcode & 0xC6U) == 0x02U || (opcode & 0xFEU) == 0x8AU))
 		return "operation between two registers in the direction the encoder does not write";
+
+	/* The accumulator has opcodes of its own: INC and DEC (FF /0 and /1) of a register, an ALU operation or TEST on it with an immediate (80, 81, F6 and F7), the exchange with it, and the moves between it and an absolute address (88 to 8B with ModRM 00:000:101). */
+	if (two_byte == 0 && mod == 3 && opcode == 0xFF && reg < 2U)
+		return "INC or DEC of a register through ModRM";
+	if (two_byte == 0 && mod == 3 && rm == 0 && (opcode == 0x80 || opcode == 0x81))
+		return "ALU operation on the accumulator through ModRM";
+	if (two_byte == 0 && mod == 3 && rm == 0 && (opcode == 0xF6 || opcode == 0xF7) && reg < 2U)
+		return "TEST of the accumulator through ModRM";
+	if (two_byte == 0 && mod == 3 && opcode == 0x87 && (reg == 0 || rm == 0))
+		return "exchange with the accumulator through ModRM";
+	if (two_byte == 0 && mod == 0 && rm == 5 && reg == 0 && opcode >= 0x88 && opcode <= 0x8B)
+		return "move of the accumulator to or from an absolute address through ModRM";
+
+	/* The exchange of two registers is symmetric: the encoder takes the second operand as the register field. */
+	if (two_byte == 0 && mod == 3 && (opcode == 0x86 || opcode == 0x87))
+		return "exchange of two registers with the operands in the other order";
 
 	/* An x87 operation on %st with itself is DC /r and D8 /r alike. */
 	if (two_byte == 0 && opcode == 0xDC && mod == 3 && rm == 0)
@@ -2579,7 +2657,7 @@ explain_difference(
 			return "displacement of four bytes that fits one";
 	}
 
-	/* An immediate of two or four bytes that fits a signed byte is written as one byte (81 and 69 against 83 and 6B). */
+	/* An immediate of two or four bytes that fits a signed byte is written as one byte (81 and 69 against 83 and 6B), the accumulator forms (05, 0D, ... 3D) included. */
 	if (two_byte == 0 && (opcode == 0x81 || opcode == 0x69)) {
 		immediate_size = 4;
 		if (position > 0 && bytes[0] == 0x66)
@@ -2614,6 +2692,8 @@ run_random_roundtrip_bytes(void)
 	unsigned char again[RT_BYTES_SIZE];
 	char text[TEXT_SIZE];
 	char decoded[TEXT_SIZE];
+	char swapped[TEXT_SIZE];
+	int exchanged;
 	unsigned long case_index;
 	unsigned long accepted;
 	unsigned long identical;
@@ -2681,21 +2761,33 @@ run_random_roundtrip_bytes(void)
 			continue;
 		}
 
+		/* The exchange of the accumulator with itself is written as the one-byte no-operation, which the decoder reads as nop (and refuses with the operand-size prefix). */
+		if (strcmp(text, "xchgl\t%eax, %eax") == 0 || strcmp(text, "xchgw\t%ax, %ax") == 0) {
+			explained++;
+			continue;
+		}
+
 		/* The bytes it gives decode to the same text, with all their length. */
 		decoded_length = 0;
 		decoded[0] = '\0';
 		status = decode_exact(assembled, assembled_length, decoded, sizeof(decoded), &decoded_length);
-		if (status != 0 || decoded_length != assembled_length || strcmp(decoded, text) != 0) {
+		exchanged = 0;
+		if (status == 0 && decoded_length == assembled_length && strncmp(text, "xchg", 4) == 0 && strcmp(decoded, text) != 0) {
+			swap_exchange_operands(decoded, swapped, sizeof(swapped));
+			if (strcmp(swapped, text) == 0)
+				exchanged = 1;
+		}
+		if (exchanged == 0 && (status != 0 || decoded_length != assembled_length || strcmp(decoded, text) != 0)) {
 			failures++;
 			if (failures <= RT_REPORT_LIMIT)
 				fprintf(stderr, "roundtrip bytes: [%s] assembles to bytes that decode to [%s]\n", text, decoded);
 			continue;
 		}
 
-		/* The text assembles to the same bytes every time. */
+		/* The text assembles to the same bytes every time; the exchange of two registers is written with the registers in the order of the manual by the decoder and with the second operand as the register field by the assembler, so its text comes back with the registers swapped. */
 		again_length = 0;
 		status = assemble_one(decoded, again, sizeof(again), &again_length);
-		if (status != 0 || again_length != assembled_length || memcmp(again, assembled, assembled_length) != 0) {
+		if (exchanged == 0 && (status != 0 || again_length != assembled_length || memcmp(again, assembled, assembled_length) != 0)) {
 			failures++;
 			if (failures <= RT_REPORT_LIMIT)
 				fprintf(stderr, "roundtrip bytes: [%s] assembles to different bytes the second time\n", text);

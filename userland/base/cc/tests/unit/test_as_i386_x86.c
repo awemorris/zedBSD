@@ -63,6 +63,11 @@ static const struct reloc_name reloc_names[] = {
 	{ "R_386_PLT32", ZC_R_386_PLT32 },
 	{ "R_386_GOTOFF", ZC_R_386_GOTOFF },
 	{ "R_386_GOTPC", ZC_R_386_GOTPC },
+	{ "R_386_GOT32", ZC_R_386_GOT32 },
+	{ "R_386_TLS_IE", ZC_R_386_TLS_IE },
+	{ "R_386_TLS_LE", ZC_R_386_TLS_LE },
+	{ "R_386_TLS_GOTIE", ZC_R_386_TLS_GOTIE },
+	{ "R_386_TLS_LDO_32", ZC_R_386_TLS_LDO_32 },
 	{ "R_386_16", ZC_R_386_16 },
 	{ "R_386_PC16", ZC_R_386_PC16 },
 	{ "R_386_8", ZC_R_386_8 },
@@ -166,6 +171,7 @@ check_vector(
 	const struct zc_obj_section *section;
 	const struct zc_obj_reloc *reloc;
 	const struct zc_obj_symbol *symbol;
+	const char *symbol_name;
 	unsigned long errors;
 	uint32_t index;
 	unsigned reloc_index;
@@ -227,13 +233,16 @@ check_vector(
 	     reloc_index++) {
 		reloc = zc_vec_at(&section->relocs, reloc_index);
 		symbol = zc_obj_symbol_at(&obj, reloc->symbol);
+		symbol_name = symbol->name;
+		if (symbol->type == ZC_STT_SECTION)
+			symbol_name = zc_obj_section_at(&obj, symbol->section)->name;
 		check_count++;
 		if (reloc->offset != vector->relocs[reloc_index].offset
 		    || reloc->type != reloc_number(vector->relocs[reloc_index].type)
 		    || reloc->addend != vector->relocs[reloc_index].addend
-		    || strcmp(symbol->name, vector->relocs[reloc_index].symbol) != 0) {
+		    || strcmp(symbol_name, vector->relocs[reloc_index].symbol) != 0) {
 			sprintf(check_message, "[%s] relocation %u is type %u at %lu against '%s' addend %ld, expected %s at %u against '%s' addend %ld",
-				vector->name, reloc_index, (unsigned)reloc->type, (unsigned long)reloc->offset, symbol->name, (long)reloc->addend,
+				vector->name, reloc_index, (unsigned)reloc->type, (unsigned long)reloc->offset, symbol_name, (long)reloc->addend,
 				vector->relocs[reloc_index].type, vector->relocs[reloc_index].offset, vector->relocs[reloc_index].symbol,
 				vector->relocs[reloc_index].addend);
 			check_fail(__FILE__, __LINE__, check_message);
@@ -346,16 +355,16 @@ test_refused(void)
 		".code64\nnop", ".intel_syntax\nnop", ".intel_syntax noprefix\nnop", ".att_syntax noprefix\nnop", ".att_syntax bogus\nnop",
 
 		/* A prefix word twice, or with nothing to prefix. */
-		"rep rep nop", "repne rep nop", "lock lock addl $1, (%eax)", "lock", "rep lock",
+		"rep rep nop", "repne rep nop", "lock lock addl $1, (%eax)", "lock", "rep lock", "lock rep",
 
 		/* A relocation through the table of procedures in 16-bit code, which has no 16-bit form. */
 		".code16\ncall ext@PLT", ".code16\njmp ext@PLT", ".code16\nmovw ext@GOT(%bx), %cx", ".code16\nmovw $ext@GOTOFF, %cx",
 
 		/* A control register that does not exist, and a segment register that does not. */
-		"movl %cr1, %eax", "movl %cr5, %eax", "movw %hs, %cx",
+		"movl %cr1, %eax", "movl %cr5, %eax", "movl %cr, %eax", "movl %crx, %eax", "movw %hs, %cx",
 
 		/* A segment override of no memory operand. */
-		"movl %es:%eax, %ecx", "movl %es:, %ecx", "movl %es, %ecx"
+		"movl %es:%eax, %ecx", "movl %es:, %ecx"
 	};
 	unsigned index;
 
