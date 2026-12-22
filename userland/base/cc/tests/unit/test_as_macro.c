@@ -88,6 +88,38 @@ run_said(
 	return 1;
 }
 
+/* Counts the occurrences of the text in the diagnostics of a run. */
+static unsigned
+run_count(
+	struct run *result,
+	const char *needle)
+{
+	char buffer[65536];
+	size_t count;
+	size_t needle_length;
+	const char *found;
+	unsigned seen;
+
+	/* Reads back everything written so far. */
+	fflush(result->stream);
+	rewind(result->stream);
+	count = fread(buffer, 1, sizeof(buffer) - 1, result->stream);
+	buffer[count] = '\0';
+	fseek(result->stream, 0, SEEK_END);
+
+	/* Counts the places the text occurs at. */
+	seen = 0;
+	needle_length = strlen(needle);
+	found = strstr(buffer, needle);
+	while (found != NULL) {
+		seen++;
+		found = strstr(found + needle_length, needle);
+	}
+
+	/* Reports how many were found. */
+	return seen;
+}
+
 /* Checks that a finished run's .text holds exactly the bytes. */
 static void
 expect_text(
@@ -163,6 +195,10 @@ test_macro_argument_forms(void)
 	static const unsigned char empty[] = { 1, 7, 3 };
 	static const unsigned char blanks[] = { 1, 2, 3 };
 	static const unsigned char with_operator[] = { 3, 3 };
+	static const unsigned char blank_empty[] = { 1, 7, 3 };
+	static const unsigned char blank_first[] = { 6, 9 };
+	static const unsigned char blank_irp[] = { 5, 5, 5 };
+	static const unsigned char blank_default[] = { 2 };
 
 	/* b=5 and a=6 are given by name, in any order: the bytes are a then b. */
 	expect_bytes(".macro m a, b:req\n"
@@ -186,6 +222,33 @@ test_macro_argument_forms(void)
 		     "m 1 2 3\n",
 		     blanks, sizeof(blanks));
 
+	/* A blank before an empty argument is not part of it: the second argument keeps its default. */
+	expect_bytes(".macro m a, b=7, c\n"
+		     ".byte \\a, \\b, \\c\n"
+		     ".endm\n"
+		     "m 1, , 3\n",
+		     blank_empty, sizeof(blank_empty));
+
+	/* The first argument is left empty, so the parameter keeps its default 6. */
+	expect_bytes(".macro m a=6, b\n"
+		     ".byte \\a, \\b\n"
+		     ".endm\n"
+		     "m , 9\n",
+		     blank_first, sizeof(blank_first));
+
+	/* An empty value in a list still runs the body: three values, three bytes. */
+	expect_bytes(".irp r, 1, , 2\n"
+		     ".byte 5\n"
+		     ".endr\n",
+		     blank_irp, sizeof(blank_irp));
+
+	/* An empty default value, with blanks around it, leaves the other parameter alone. */
+	expect_bytes(".macro m a= , b=2\n"
+		     ".byte \\b\n"
+		     ".endm\n"
+		     "m\n",
+		     blank_default, sizeof(blank_default));
+
 	/* A blank next to an operator does not: the first argument is "1 + 2", which is 3. */
 	expect_bytes(".macro m a, b\n"
 		     ".byte \\a, \\b\n"
@@ -201,6 +264,8 @@ test_macro_vararg_separator_quotes(void)
 	static const unsigned char vararg[] = { 1, 2, 3 };
 	static const unsigned char separator[] = { 10 };
 	static const unsigned char quoted[] = { 'a', 'b' };
+	static const unsigned char inside_quotes[] = { '<', 'a', 'b', '>' };
+	static const unsigned char expression[] = { 3 };
 
 	/* The vararg parameter takes "2, 3" whole, so the body is ".byte 2, 3". */
 	expect_bytes(".macro v first, rest:vararg\n"
@@ -217,12 +282,34 @@ test_macro_vararg_separator_quotes(void)
 		     "m 1\n",
 		     separator, sizeof(separator));
 
-	/* The quotes stay, so .ascii receives a string; without them it would be an error. */
+	/* The outer quotes of an argument that is one string are taken off, so the body gets ab. */
 	expect_bytes(".macro s x\n"
-		     ".ascii \\x\n"
+		     ".ascii \"\\x\"\n"
 		     ".endm\n"
 		     "s \"ab\"\n",
 		     quoted, sizeof(quoted));
+
+	/* The body's own quotes stay around the replaced text. */
+	expect_bytes(".macro s x\n"
+		     ".ascii \"<\\x>\"\n"
+		     ".endm\n"
+		     "s \"ab\"\n",
+		     inside_quotes, sizeof(inside_quotes));
+
+	/* Quotes make an argument with blanks one argument: "1 + 2" is the expression, which is 3. */
+	expect_bytes(".macro s x\n"
+		     ".byte \\x\n"
+		     ".endm\n"
+		     "s \"1 + 2\"\n",
+		     expression, sizeof(expression));
+
+	/* A default value that is one string loses its quotes too. */
+	expect_bytes(".macro s x=\" 1 + 2 \"\n"
+		     ".byte \\x\n"
+		     ".endm\n"
+		     "s\n",
+		     expression, sizeof(expression));
+
 }
 
 /* Checks that \@ counts macro expansions and nothing else. */
@@ -248,7 +335,9 @@ static void
 test_macro_exit(void)
 {
 	static const unsigned char plain[] = { 5 };
-	static const unsigned char inside[] = { 1, 9 };
+	static const unsigned char inside[] = { 1, 2, 9 };
+	static const unsigned char top_rept[] = { 1, 9 };
+	static const unsigned char in_irp[] = { 1, 8 };
 
 	/* The statement after .exitm is skipped. */
 	expect_bytes(".macro e x\n"
@@ -259,7 +348,7 @@ test_macro_exit(void)
 		     "e 5\n",
 		     plain, sizeof(plain));
 
-	/* .exitm in a .rept leaves the macro and not just the repetition: 1 once, and 9 after the call. */
+	/* .exitm in a .rept leaves the .rept and not the macro: 1 once, then 2 after the .rept, and 9 after the call. */
 	expect_bytes(".macro m\n"
 		     ".rept 5\n"
 		     ".byte 1\n"
@@ -270,6 +359,22 @@ test_macro_exit(void)
 		     "m\n"
 		     ".byte 9\n",
 		     inside, sizeof(inside));
+
+	/* A .rept at the top of the source is an expansion too: 1 once, and the rest of the source runs. */
+	expect_bytes(".rept 3\n"
+		     ".byte 1\n"
+		     ".exitm\n"
+		     ".endr\n"
+		     ".byte 9\n",
+		     top_rept, sizeof(top_rept));
+
+	/* The same for .irp, which stops at its first value. */
+	expect_bytes(".irp q, 1 2 3\n"
+		     ".byte \\q\n"
+		     ".exitm\n"
+		     ".endr\n"
+		     ".byte 8\n",
+		     in_irp, sizeof(in_irp));
 }
 
 /* Checks macros that define and call macros. */
@@ -341,6 +446,7 @@ test_repeat_blocks(void)
 	static const unsigned char nested[] = { 3, 3, 4, 3, 3, 4 };
 	static const unsigned char mixed[] = { 7, 8, 7, 8 };
 	static const unsigned char empty_list[] = { 9 };
+	static const unsigned char irpc_blank[] = { 1, 2 };
 
 	/* The body is run three times. */
 	expect_bytes(".rept 3\n.byte 7\n.endr\n", rept, sizeof(rept));
@@ -357,6 +463,9 @@ test_repeat_blocks(void)
 
 	/* Each character of the text. */
 	expect_bytes(".irpc c, 456\n.byte \\c\n.endr\n", irpc, sizeof(irpc));
+
+	/* Blanks in the text are not characters, as in the GNU assembler. */
+	expect_bytes(".irpc c, 1 2\n.byte \\c\n.endr\n", irpc_blank, sizeof(irpc_blank));
 
 	/* An empty list still runs the body once. */
 	expect_bytes(".irp r\n.byte 9\n.endr\n", empty_list, sizeof(empty_list));
@@ -409,6 +518,9 @@ test_block_errors(void)
 
 	/* Defining a name twice, and forgetting one that does not exist. */
 	expect_failure(".macro m\n.endm\n.macro m\n.endm\n", "macro 'm' is already defined");
+
+	/* A string that is not closed and ends in a backslash is a mistake, and not a read past the text. */
+	expect_failure(".macro s x\n.endm\ns \"x\\\n", "unterminated string");
 	expect_failure(".purgem nothing\n", "no macro 'nothing' to purge");
 }
 
@@ -459,6 +571,21 @@ test_expansion_diagnostics(void)
 	run_with(&result, &as_toy_ops, ".macro m a, a\n.byte 1\n.endm\n");
 	CHECK_I64(result.status, -1);
 	expect_text(&result, NULL, 0);
+	run_free(&result);
+}
+
+/* Checks that a recursion stopped at the limit names the macro once. */
+static void
+test_recursion_note(void)
+{
+	struct run result;
+	unsigned notes;
+
+	/* A hundred expansions are active when the limit is reached, and only the innermost is named. */
+	run_with(&result, &as_toy_ops, ".macro r\nr\n.endm\nr\n");
+	CHECK_I64(result.status, -1);
+	notes = run_count(&result, "in the expansion of macro 'r'");
+	CHECK_U64(notes, 1);
 	run_free(&result);
 }
 
@@ -535,6 +662,7 @@ main(void)
 	test_block_errors();
 	test_call_errors();
 	test_expansion_diagnostics();
+	test_recursion_note();
 	test_passes();
 	test_label_distance_count();
 

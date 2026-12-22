@@ -1051,7 +1051,8 @@ an operator; an argument written
 .IB name = value
 gives the parameter of that name its value, and an empty argument keeps the
 default.
-An argument keeps the quotes it was written with.
+An argument, or a default value, that is exactly one string loses its outer
+quotes, so that it can hold blanks and commas.
 In the body,
 .BI \e name
 is replaced by the argument,
@@ -1078,7 +1079,7 @@ Repeat the statements up to the matching
 .B .endr
 .I count
 times, once for each of the values (separated like the arguments of a
-macro), or once for each character, with
+macro), or once for each character (blanks are skipped), with
 .BI \e name
 replaced by the value or the character.
 An
@@ -1098,9 +1099,14 @@ one another, to a depth of 100; a block that an expansion opens must end in
 the same expansion.
 .TP
 .B .exitm
-Leave the macro being expanded; the statements of its body that follow, and
-the repetition it is in, are skipped.
-It is an error outside a macro.
+Leave the innermost expansion, which is a macro or one of the blocks
+.BR .rept ,
+.B .irp
+or
+.BR .irpc ;
+the statements of its body that follow, and the repetitions of the block that
+remain, are skipped.
+It is an error outside every expansion.
 .TP
 .BI .purgem " name"
 Forget the macro, which is an error when there is none.

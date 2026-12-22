@@ -441,7 +441,7 @@ struct as_ctx {
 	struct zc_hash macro_index;	/* name -> id cast to void * */
 	struct as_block *block;		/* the .macro, .rept, .irp or .irpc being recorded, or NULL */
 	unsigned expansion_depth;	/* the expansions being run, nested */
-	unsigned macro_depth;		/* the macro expansions among them */
+	unsigned long noted_errors;	/* the error count at the last "in the expansion of macro" note, so that an error is noted once */
 	unsigned long macro_count;	/* the macro expansions so far, for \@ */
 	int exit_macro;			/* .exitm seen: the rest of the macro's expansion is skipped */
 };

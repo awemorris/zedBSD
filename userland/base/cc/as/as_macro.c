@@ -19,7 +19,8 @@
  * The rules follow the GNU assembler and LLVM's without .altmacro: \name is
  * an argument, \() is nothing and \@ is the number of macro expansions so
  * far; arguments are separated by commas, or by blanks that do not sit next
- * to an operator; an argument keeps its quotes; names are matched exactly.
+ * to an operator; an argument that is one string loses its outer quotes;
+ * names are matched exactly.
  */
 
 #include <stdlib.h>
@@ -174,6 +175,7 @@ static int as_repeat_block(struct as_ctx *ctx, struct as_block *block);
 static int as_irp_block(struct as_ctx *ctx, struct as_block *block);
 static int as_purgem(struct as_ctx *ctx, const char *text, size_t length);
 static int as_read_args(struct as_ctx *ctx, const struct as_macro *macro, const char *text, size_t length, struct as_binding *bindings);
+static void as_unquote(struct as_arg *value);
 static int as_bind_keyword(const struct as_arg *arg, struct as_binding *bindings, size_t count);
 static void as_bindings_free(struct as_binding *bindings, size_t count);
 static void as_substitute(struct zc_buf *out, const char *text, size_t length, const struct as_expansion *expansion);
@@ -191,7 +193,7 @@ as_macro_init(
 	zc_hash_init(&ctx->macro_index);
 	ctx->block = NULL;
 	ctx->expansion_depth = 0;
-	ctx->macro_depth = 0;
+	ctx->noted_errors = 0;
 	ctx->macro_count = 0;
 	ctx->exit_macro = 0;
 }
@@ -353,9 +355,9 @@ as_macro_directive(
 		return -1;
 	}
 
-	/* Leaves the macro being expanded: the rest of its body is skipped. */
+	/* Leaves the innermost expansion: the rest of its body, and of its repetitions, is skipped. */
 	if (as_word_is(name, name_length, "exitm")) {
-		if (ctx->macro_depth == 0) {
+		if (ctx->expansion_depth == 0) {
 			zc_error(ctx->diag, &ctx->loc, "'.exitm' outside a macro");
 			return -1;
 		}
@@ -504,9 +506,7 @@ as_macro_call(
 	ctx->macro_count++;
 
 	/* Runs the body; .exitm inside it ends only this expansion. */
-	ctx->macro_depth++;
 	status = as_run_body(ctx, &body, &expansion);
-	ctx->macro_depth--;
 	ctx->exit_macro = 0;
 	ctx->loc = call;
 
@@ -590,11 +590,13 @@ as_read_args(
 	}
 	zc_vec_free(&args);
 
-	/* A parameter marked :req must have received a value. */
+	/* Takes the quotes off a value that is one string, and checks that a :req parameter has a value. */
 	for (index = 0;
 	     index < count;
 	     index++) {
 		param = zc_vec_at(&macro->params, index);
+		if (!param->vararg)
+			as_unquote(&bindings[index].value);
 		if (param->required && !bindings[index].given) {
 			zc_error(ctx->diag, &ctx->loc, "macro '%s' needs a value for '%s'", macro->name, param->name);
 			return -1;
@@ -603,6 +605,39 @@ as_read_args(
 
 	/* Succeeded: every parameter has its value. */
 	return 0;
+}
+
+/*
+ * Takes the quotes off a value that is exactly one string: "a b" becomes
+ * a b.  Any other value is left as it is.
+ */
+static void
+as_unquote(
+	struct as_arg *value)
+{
+	size_t index;
+
+	/* Only a text that begins and ends with a quote can be one string. */
+	if (value->length < 2)
+		return;
+	if (value->text[0] != '"')
+		return;
+	if (value->text[value->length - 1] != '"')
+		return;
+
+	/* The first closing quote, past the escaped ones, must be the last character. */
+	index = 1;
+	while (index < value->length && value->text[index] != '"') {
+		if (value->text[index] == '\\')
+			index++;
+		index++;
+	}
+	if (index != value->length - 1)
+		return;
+
+	/* Keeps what is between the quotes. */
+	value->text++;
+	value->length -= 2;
 }
 
 /*
@@ -718,9 +753,13 @@ as_run_body(
 		if (status != 0)
 			failed = 1;
 
-		/* Tells which macro an error came from. */
-		if (expansion->macro_name != NULL && ctx->diag->error_count != errors)
+		/* Tells which macro an error came from, once: the outer expansions that it passes through stay quiet. */
+		if (expansion->macro_name != NULL &&
+		    ctx->diag->error_count != errors &&
+		    ctx->diag->error_count != ctx->noted_errors) {
 			zc_note(ctx->diag, &expansion->call, "in the expansion of macro '%s'", expansion->macro_name);
+			ctx->noted_errors = ctx->diag->error_count;
+		}
 	}
 	zc_buf_free(&line);
 
@@ -849,6 +888,9 @@ as_repeat_block(
 		if (status != 0)
 			break;
 	}
+
+	/* An .exitm in the body ended this repetition, and only it. */
+	ctx->exit_macro = 0;
 	if (status != 0)
 		return -1;
 
@@ -871,6 +913,7 @@ as_irp_block(
 	const struct as_arg *value;
 	size_t k;
 	size_t index;
+	int blank;
 	int status;
 
 	/* One name, whose value changes from run to run. */
@@ -909,11 +952,19 @@ as_irp_block(
 		     index++) {
 			if (status != 0 || ctx->exit_macro)
 				break;
+
+			/* Blanks between the characters are not characters, as in the GNU assembler. */
+			blank = as_is_blank_char((unsigned char)value->text[index]);
+			if (blank)
+				continue;
 			binding.value.text = value->text + index;
 			binding.value.length = 1;
 			status = as_run_body(ctx, &block->body, &expansion);
 		}
 	}
+
+	/* An .exitm in the body ended this repetition, and only it. */
+	ctx->exit_macro = 0;
 	if (status != 0)
 		return -1;
 
@@ -1343,6 +1394,7 @@ as_scan_arg(
 	size_t index)
 {
 	size_t next;
+	size_t start;
 	unsigned depth;
 	int last;
 	int c;
@@ -1350,6 +1402,7 @@ as_scan_arg(
 	int operator_after;
 
 	/* Reads characters up to the comma or the blank that ends the argument. */
+	start = index;
 	depth = 0;
 	last = 0;
 	while (index < length) {
@@ -1363,6 +1416,10 @@ as_scan_arg(
 					index++;
 				index++;
 			}
+
+			/* A backslash at the very end of the text must not carry the index past it. */
+			if (index > length)
+				index = length;
 			if (index < length)
 				index++;
 			last = '"';
@@ -1395,8 +1452,10 @@ as_scan_arg(
 		index++;
 	}
 
-	/* The blanks at the end are not part of the argument. */
+	/* The blanks at the end are not part of the argument; an empty argument stays empty. */
 	index = as_trim_end(text, index);
+	if (index < start)
+		index = start;
 
 	/* Reports where the argument ends. */
 	return index;
