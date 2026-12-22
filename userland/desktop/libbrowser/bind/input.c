@@ -49,6 +49,14 @@ static int input_delta_x(struct vm_realm *realm, vm_value this_value, const vm_v
 static int input_delta_y(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int input_delta_z(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int input_delta_mode(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int input_wheel_delta_x(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int input_wheel_delta_y(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int input_wheel_delta(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int input_momentum(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int input_wheel_legacy(struct vm_realm *realm, vm_value this_value, int which, vm_value *result);
+static int32_t input_wheel_from_delta(double delta);
+static double input_delta_from_wheel(int32_t wheel);
+static int input_init_long(struct vm_realm *realm, vm_value init, const char *name, int32_t *number);
 static int input_related_target(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int input_construct_keyboard(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int input_construct_wheel(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -203,7 +211,8 @@ const struct bind_interface bind_focus_event_interface = {
 };
 
 /*
- * The attributes of WheelEvent: the distances and the unit they are in.
+ * The attributes of WheelEvent: the distances and the unit they are in, then
+ * the legacy distances and whether the turn is a fling's.
  * The table is constant for the life of the program.
  */
 static const struct bind_attribute wheel_event_attributes[] = {
@@ -211,6 +220,10 @@ static const struct bind_attribute wheel_event_attributes[] = {
 	{ "deltaY", input_delta_y, NULL },
 	{ "deltaZ", input_delta_z, NULL },
 	{ "deltaMode", input_delta_mode, NULL },
+	{ "wheelDeltaX", input_wheel_delta_x, NULL },
+	{ "wheelDeltaY", input_wheel_delta_y, NULL },
+	{ "wheelDelta", input_wheel_delta, NULL },
+	{ "momentum", input_momentum, NULL },
 	{ NULL, NULL, NULL }
 };
 
@@ -341,8 +354,10 @@ bind_fire_wheel_event(
 	if (status != 0)
 		return status;
 
-	/* The pointer and the distances. */
+	/* The pointer and the distances, and the legacy ones: 120 to a notch of 100 pixels, the other way. */
 	bind_event_set_mouse(event, mouse);
+	event->wheel_delta_x = input_wheel_from_delta(-mouse->delta_x * 120.0 / 100.0);
+	event->wheel_delta_y = input_wheel_from_delta(-mouse->delta_y * 120.0 / 100.0);
 
 	/* The dispatch. */
 	status = bind_dispatch(window, target_value, event_value, canceled);
@@ -824,6 +839,145 @@ input_delta_mode(
 	return 0;
 }
 
+/* Reports the wheel's legacy horizontal distance (wheelDeltaX). */
+static int
+input_wheel_delta_x(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The distance. */
+	status = input_wheel_legacy(realm, this_value, 0, result);
+	return status;
+}
+
+/* Reports the wheel's legacy vertical distance (wheelDeltaY). */
+static int
+input_wheel_delta_y(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The distance. */
+	status = input_wheel_legacy(realm, this_value, 1, result);
+	return status;
+}
+
+/* Reports the wheel's legacy distance (wheelDelta: the vertical one, or the horizontal one when that is 0). */
+static int
+input_wheel_delta(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The distance. */
+	status = input_wheel_legacy(realm, this_value, 2, result);
+	return status;
+}
+
+/* Reports whether the turn is a fling's (momentum). */
+static int
+input_momentum(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The event. */
+	status = input_event_this(realm, this_value, &event);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: whether it is a fling's is reported. */
+	*result = vm_value_boolean(event->momentum);
+	return 0;
+}
+
+/* Reports one of the wheel's legacy distances (which: 0 wheelDeltaX, 1 wheelDeltaY, 2 wheelDelta). */
+static int
+input_wheel_legacy(
+	struct vm_realm *realm,
+	vm_value this_value,
+	int which,
+	vm_value *result)
+{
+	struct bind_event *event;
+	int32_t number;
+	int status;
+
+	/* The event. */
+	status = input_event_this(realm, this_value, &event);
+	if (status != 0)
+		return status;
+
+	/* The horizontal distance, or the vertical one (wheelDelta's, unless it is 0). */
+	number = event->wheel_delta_x;
+	if (which == 1)
+		number = event->wheel_delta_y;
+	else if (which == 2 && event->wheel_delta_y != 0)
+		number = event->wheel_delta_y;
+
+	/* Succeeded: the distance is reported. */
+	*result = vm_value_number((double)number);
+	return 0;
+}
+
+/* Takes a distance into a legacy one: the whole part, held to a long's range. */
+static int32_t
+input_wheel_from_delta(
+	double delta)
+{
+	/* Beyond the range, its end. */
+	if (delta >= 2147483647.0)
+		return INT32_MAX;
+	if (delta <= -2147483648.0)
+		return INT32_MIN;
+
+	/* The whole part (toward 0). */
+	return (int32_t)delta;
+}
+
+/* Takes a legacy distance into a distance: the other way, held to a long's range. */
+static double
+input_delta_from_wheel(
+	int32_t wheel)
+{
+	/* The least long has no long the other way. */
+	if (wheel == INT32_MIN)
+		return 2147483647.0;
+
+	/* The other way. */
+	return (double)-wheel;
+}
+
 /* Reports the other target of a focus change (relatedTarget), or null. */
 static int
 input_related_target(
@@ -947,6 +1101,10 @@ input_construct_wheel(
 	struct bind_event *event;
 	struct vm_cell *event_root;
 	vm_value init;
+	vm_value value;
+	int32_t wheel_x;
+	int32_t wheel_y;
+	int present;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
@@ -979,6 +1137,34 @@ input_construct_wheel(
 	status = input_init_finite(realm, init, "deltaZ", &event->delta_z);
 	if (status != 0)
 		goto cleanup;
+
+	/* Whether it is a fling's, then the legacy distances. */
+	status = bind_get_option(realm, init, "momentum", &present, &value);
+	if (status != 0)
+		goto cleanup;
+	event->momentum = vm_to_boolean(value);
+	wheel_x = 0;
+	status = input_init_long(realm, init, "wheelDeltaX", &wheel_x);
+	if (status != 0)
+		goto cleanup;
+	wheel_y = 0;
+	status = input_init_long(realm, init, "wheelDeltaY", &wheel_y);
+	if (status != 0)
+		goto cleanup;
+
+	/* A legacy distance not given (0) is the distance's whole part. */
+	event->wheel_delta_x = wheel_x;
+	if (wheel_x == 0)
+		event->wheel_delta_x = input_wheel_from_delta(event->mouse.delta_x);
+	event->wheel_delta_y = wheel_y;
+	if (wheel_y == 0)
+		event->wheel_delta_y = input_wheel_from_delta(event->mouse.delta_y);
+
+	/* A distance not given (0) is the given legacy one the other way. */
+	if (event->mouse.delta_x == 0.0)
+		event->mouse.delta_x = input_delta_from_wheel(wheel_x);
+	if (event->mouse.delta_y == 0.0)
+		event->mouse.delta_y = input_delta_from_wheel(wheel_y);
 
 	/* The initialized event now belongs to the constructor's caller. */
 cleanup:
@@ -1247,6 +1433,34 @@ input_init_unsigned(
 
 	/* Its number. */
 	status = vm_to_uint32(realm, value, number);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the number is taken. */
+	return 0;
+}
+
+/* Takes a long member of an event's init, when it is there (it stays as it was otherwise). */
+static int
+input_init_long(
+	struct vm_realm *realm,
+	vm_value init,
+	const char *name,
+	int32_t *number)
+{
+	vm_value value;
+	int present;
+	int status;
+
+	/* The member. */
+	status = bind_get_option(realm, init, name, &present, &value);
+	if (status != 0)
+		return status;
+	if (!present)
+		return 0;
+
+	/* Its number. */
+	status = vm_to_int32(realm, value, number);
 	if (status != 0)
 		return status;
 

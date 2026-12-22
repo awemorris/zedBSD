@@ -748,9 +748,12 @@ struct bind_event {
 	double altitude;
 	double azimuth;
 	struct vm_string *pointer_kind;
-	/* WheelEvent: the depth and the unit of its distances (deltaZ, deltaMode). */
+	/* WheelEvent: the depth and the unit of its distances (deltaZ, deltaMode), the legacy distances (wheelDeltaX, wheelDeltaY; 120 to a notch, positive is up and left) and whether the turn is a fling's (momentum). */
 	double delta_z;
 	uint32_t delta_mode;
+	int32_t wheel_delta_x;
+	int32_t wheel_delta_y;
+	int momentum;
 };
 
 /* Native canonical SVG node classification and text-content interfaces. */
