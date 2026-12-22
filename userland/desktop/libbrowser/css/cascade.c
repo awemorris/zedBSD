@@ -807,7 +807,10 @@ static PORTABLE_THREAD_LOCAL int cascade_animation_suppressed;
  * the engine's tables have no lock).  Each thread has its own.
  */
 static PORTABLE_THREAD_LOCAL int cascade_compute_forbidden;
+static void cascade_log_word(struct css_engine *engine, uint32_t value);
 static void cascade_log_entry(struct css_engine *engine, const struct dom_element *element, int outcome, unsigned calls, uint32_t retired, int contained);
+static void cascade_record_start(struct css_cascade_record *record);
+static int cascade_run(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, struct css_cascade_record *record);
 static uint64_t cascade_clock(const struct css_engine *engine);
 static void cascade_stop(struct css_engine *engine, int reason);
 static void cascade_node_flags(struct css_engine *engine, struct dom_node *node, uint32_t flags);
