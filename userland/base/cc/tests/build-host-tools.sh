@@ -46,18 +46,59 @@ mkdir -p "$outdir/obj"
 # Works in the compiler's directory; OUTDIR is already absolute.
 cd "$cc_dir" || exit 1
 
-# Compiles every program source of the tools (the manifest's .c files
-# outside tests/) one at a time, in the manifest's order.
-library_objects=
-for source in $(grep '\.c$' "$script_dir/manifest.txt" | grep -v '^tests/'); do
-	object=$outdir/obj/$(echo "$source" | tr / _ | sed 's/\.c$/.o/')
-	if ! $compiler $flags -c "$source" -o "$object"; then
-		echo "build-host-tools: FAIL (compile of $source)"
+# The program sources of the tools (the manifest's .c files outside
+# tests/), each as SOURCE:OBJECT with the object named after the path.
+pairs=$(grep '\.c$' "$script_dir/manifest.txt" | grep -v '^tests/' | sed 'h; s|/|_|g; s|\.c$|.o|; H; x; s|\n|:|')
+
+# The number of compiles that run at once: the online processors, or 4
+# when the system does not say.
+jobs=$(getconf NPROCESSORS_ONLN 2> /dev/null || getconf _NPROCESSORS_ONLN 2> /dev/null || nproc 2> /dev/null)
+case $jobs in
+'' | *[!0-9]* | 0) jobs=4 ;;
+esac
+
+# Compiles the sources in parallel: worker K compiles every JOBS-th source
+# from the K-th, one at a time, and leaves "ok" or the source that failed
+# in its status file.  The objects do not depend on the order.
+worker=0
+while [ "$worker" -lt "$jobs" ]; do
+	: > "$outdir/obj/worker.$worker"
+	(
+		status=ok
+		index=0
+		for pair in $pairs; do
+			if [ $((index % jobs)) -eq "$worker" ]; then
+				source=${pair%%:*}
+				if ! $compiler $flags -c "$source" -o "$outdir/obj/${pair#*:}"; then
+					status=$source
+					break
+				fi
+			fi
+			index=$((index + 1))
+		done
+		echo "$status" > "$outdir/obj/worker.$worker"
+	) &
+	worker=$((worker + 1))
+done
+wait
+
+# Fails on the first worker that did not finish its sources.
+worker=0
+while [ "$worker" -lt "$jobs" ]; do
+	status=$(cat "$outdir/obj/worker.$worker")
+	if [ "$status" != ok ]; then
+		echo "build-host-tools: FAIL (compile of ${status:-a source})"
 		exit 1
 	fi
+	worker=$((worker + 1))
+done
+
+# Lists the objects without a main in the manifest's order.
+library_objects=
+for pair in $pairs; do
 	case " $mains " in
-	*" $source "*) ;;
-	*) library_objects="$library_objects $object" ;;
+	*" ${pair%%:*} "*) ;;
+	*) library_objects="$library_objects $outdir/obj/${pair#*:}" ;;
 	esac
 done
 

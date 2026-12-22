@@ -12,7 +12,7 @@
 # when the noct tree is updated.
 #
 # usage: make -f userland/base/noct/native.mk [-j4] [CC=cc] [O=dir]
-#        make -f userland/base/noct/native.mk check [SUITES="syntax ..."]
+#        make -f userland/base/noct/native.mk [-j4] check [SUITES="syntax ..."]
 #
 # The program is $(O)/noct, next to libnoct.a and libnoctapi.a (the tests that
 # link a C program take the libraries from that directory).
@@ -131,23 +131,36 @@ $(O)/noct: $(NOCT_CLI_OBJS) $(O)/libnoct.a $(O)/libnoctapi.a
 	$(CC) $(LDFLAGS) -o $@ $(NOCT_CLI_OBJS) $(O)/libnoct.a $(O)/libnoctapi.a $(NOCT_LIBS)
 
 # Runs each suite of tests/test.sh with the program; every suite runs, and the
-# exit status is 1 when any of them failed.
-check: $(O)/noct
-	@mkdir -p $(O)/test-tmp
+# exit status is 1 when any of them failed.  Each suite is a target of its own,
+# so make -j runs them in parallel: every suite works in its own directory and
+# in its own temporary directory under test-tmp.
+NOCT_CHECK_RESULTS := $(patsubst %,$(O)/test-%.result,$(SUITES))
+
+check: $(NOCT_CHECK_RESULTS)
 	@failed=; for s in $(SUITES); do \
-		if (cd $(S)/tests && NOCT=$(O)/noct CC="$(CC)" TMPDIR=$(O)/test-tmp \
-			sh ./test.sh $$s $(O)) > $(O)/test-$$s.log 2>&1 < /dev/null; then \
-			echo "PASS $$s"; \
-		else \
-			echo "FAIL $$s ($(O)/test-$$s.log)"; failed="$$failed $$s"; \
-		fi; \
+		if [ "`cat $(O)/test-$$s.result`" != PASS ]; then failed="$$failed $$s"; fi; \
 	done; \
 	if [ -n "$$failed" ]; then echo "check: FAIL$$failed"; exit 1; fi; \
 	echo "check: PASS"
+
+# Leaves PASS or FAIL in test-SUITE.result instead of failing, so that one
+# failed suite does not stop the others; every check runs the suites again.
+$(O)/test-%.result: $(O)/noct check-force | $(O)/test-tmp
+	@if (cd $(S)/tests && NOCT=$(O)/noct CC="$(CC)" TMPDIR=$(O)/test-tmp \
+		sh ./test.sh $* $(O)) > $(O)/test-$*.log 2>&1 < /dev/null; then \
+		echo PASS > $(O)/test-$*.result; echo "PASS $*"; \
+	else \
+		echo FAIL > $(O)/test-$*.result; echo "FAIL $* ($(O)/test-$*.log)"; \
+	fi
+
+$(O)/test-tmp:
+	@mkdir -p $@
+
+check-force:
 
 clean:
 	rm -rf $(O)
 
 -include $(NOCT_LIB_OBJS:.o=.d) $(NOCT_API_OBJS:.o=.d) $(NOCT_CLI_OBJS:.o=.d)
 
-.PHONY: all check clean
+.PHONY: all check check-force clean
