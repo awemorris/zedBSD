@@ -359,6 +359,8 @@ x64_lower_function(
 	isel.save_area_slot = -1;
 	if (func->call_conv == IR_CC_MS_X64)
 		out->target_flags |= X64_FUNC_MS_ABI;
+	if ((module->features & ZC_FEAT_GENERAL_REGS_ONLY) != 0)
+		out->target_flags |= X64_FUNC_GENERAL_REGS_ONLY;
 
 	errors_before = diag->error_count;
 

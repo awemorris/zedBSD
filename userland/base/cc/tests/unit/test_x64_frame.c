@@ -691,6 +691,54 @@ test_frame_varargs_save_area(void)
 	fixture_close(&fx);
 }
 
+/* Checks that a function of the Microsoft convention saves rsi, rdi and xmm6 to xmm15, and none of the vector registers when it keeps to the general registers. */
+static void
+test_frame_ms_abi(void)
+{
+	static const char *const general_only[] = {
+		"0: PUSH %rbp.8",
+		"0: MOV %rbp.8, %rsp.8",
+		"0: SUB %rsp.8, $16",
+		"0: MOV [%rbp-8].8, %rsi.8",
+		"0: MOV [%rbp-16].8, %rdi.8",
+		"0: MOV %rsi.8, [%rbp-8].8",
+		"0: MOV %rdi.8, [%rbp-16].8",
+		"0: MOV %rsp.8, %rbp.8",
+		"0: POP %rbp.8",
+		"0: RET $0",
+		NULL
+	};
+	struct frame_fixture fx;
+	struct cg_block *block;
+	struct zc_buf actual;
+	unsigned movaps_count;
+	const char *text;
+
+	/* Without the restriction: ten aligned stores in the prologue and ten loads in the epilogue. */
+	fixture_open(&fx);
+	fx.func.target_flags = X64_FUNC_MS_ABI;
+	block = cg_block_new(&fx.func);
+	add1(block, X64_RET, cg_opd_imm(0, 4));
+	cg_func_compute_cfg(&fx.func, &x64_cg_target_ops);
+	x64_finish_frame(&fx.func);
+	zc_buf_init(&actual);
+	print_function(&actual, &fx.module, &fx.func);
+	movaps_count = 0;
+	for (text = strstr((const char *)actual.data, "MOVAPS"); text != NULL; text = strstr(text + 1, "MOVAPS"))
+		movaps_count++;
+	CHECK_U64(movaps_count, 20);
+	zc_buf_free(&actual);
+	fixture_close(&fx);
+
+	/* With it: only rsi and rdi. */
+	fixture_open(&fx);
+	fx.func.target_flags = X64_FUNC_MS_ABI | X64_FUNC_GENERAL_REGS_ONLY;
+	block = cg_block_new(&fx.func);
+	add1(block, X64_RET, cg_opd_imm(0, 4));
+	expect_frame("ms_abi general registers", &fx, general_only);
+	fixture_close(&fx);
+}
+
 /* Prints the instructions of a vector into text, one a line, for a comparison. */
 static void
 print_instruction_list(
@@ -828,6 +876,7 @@ main(void)
 	test_frame_alloca();
 	test_frame_later_blocks();
 	test_frame_varargs_save_area();
+	test_frame_ms_abi();
 	test_spill_code_gpr_xmm();
 
 	/* Prints the summary line the test runner reads. */

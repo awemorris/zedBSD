@@ -550,8 +550,11 @@ x64_finish_frame(
 
 	save_bytes = (uint64_t)saved_count * 8;
 
-	/* The vector registers are saved below the general ones in a block that starts at a multiple of 16 below rbp, which is itself a multiple of 16. */
-	if ((func->target_flags & X64_FUNC_MS_ABI) != 0) {
+	/*
+	 * The vector registers are saved below the general ones in a block that starts at a multiple of 16 below rbp, which is itself a multiple of 16.
+	 * Code that keeps to the general registers touches none of them and saves none.
+	 */
+	if ((func->target_flags & (X64_FUNC_MS_ABI | X64_FUNC_GENERAL_REGS_ONLY)) == X64_FUNC_MS_ABI) {
 		xmm_depth = cg_align_up(save_bytes, 16) + X64_MS_XMM_SAVE_BYTES;
 		save_bytes = xmm_depth;
 	}
