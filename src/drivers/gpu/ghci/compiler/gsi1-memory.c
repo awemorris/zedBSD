@@ -48,7 +48,7 @@ static int place_uniform(struct gsi1_lowering *lowering, uint32_t index);
 static int place_sampled_image(struct gsi1_lowering *lowering, uint32_t index, struct gsi1_binding *binding);
 static int take_slot(struct gsi1_lowering *lowering, struct ghci_gsi1_slot *slots, uint32_t *count, uint32_t limit, uint32_t kind, const struct drv_gpu_shader_ir_uniform *uniform, uint32_t *slot);
 static int take_entry(struct gsi1_lowering *lowering, uint32_t kind, const struct drv_gpu_shader_ir_uniform *uniform, uint32_t *entry);
-static uint32_t find_dynamic(const struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_uniform *uniform);
+static int find_dynamic(struct gsi1_lowering *lowering, const struct drv_gpu_shader_ir_uniform *uniform, uint32_t *dynamic);
 static int reads_texel_buffer(const struct gsi1_lowering *lowering, uint32_t uniform);
 static int read_entry_word(struct gsi1_lowering *lowering, uint32_t reg, uint32_t offset);
 static int emit_load_word_offset(struct gsi1_lowering *lowering, uint32_t dst, uint32_t address, uint32_t offset);
@@ -461,7 +461,9 @@ place_uniform(
 
 	/* A buffer's dynamic offset, when the pipeline layout makes it dynamic. */
 	if (kind == GSI1_BINDING_UNIFORM_BUFFER || kind == GSI1_BINDING_STORAGE_BUFFER) {
-		binding->dynamic = find_dynamic(lowering, uniform);
+		error = find_dynamic(lowering, uniform, &binding->dynamic);
+		if (error != 0)
+			return error;
 		if (binding->dynamic != GSI1_NOT_DEFINED)
 			lowering->dynamic_used |= 1U << binding->dynamic;
 	}
@@ -645,23 +647,53 @@ take_entry(
 	return 0;
 }
 
-/* Finds the index of a buffer's dynamic offset in the pipeline layout's list, or GSI1_NOT_DEFINED. */
-static uint32_t
+/*
+ * Finds the index of a buffer's dynamic offset in the pipeline layout's
+ * list, which holds one per element of a binding in a row: the binding's
+ * first plus the uniform's element.  Returns 0 with it in *dynamic
+ * (GSI1_NOT_DEFINED for a buffer that is not dynamic), or ENOTSUP for an
+ * element past the binding's.
+ */
+static int
 find_dynamic(
-	const struct gsi1_lowering *lowering,
-	const struct drv_gpu_shader_ir_uniform *uniform)
+	struct gsi1_lowering *lowering,
+	const struct drv_gpu_shader_ir_uniform *uniform,
+	uint32_t *dynamic)
 {
+	const struct ghci_gsi1_dynamic *list;
+	uint32_t count;
 	uint32_t index;
+	uint32_t at;
+	int error;
 
-	/* Each dynamic buffer of the layout. */
-	for (index = 0U; index < lowering->options.dynamic_count; index++) {
-		if (lowering->options.dynamic[index].set == uniform->set &&
-		    lowering->options.dynamic[index].binding == uniform->binding)
-			return index;
+	/* The binding's first dynamic buffer of the layout. */
+	list = lowering->options.dynamic;
+	count = lowering->options.dynamic_count;
+	for (index = 0U; index < count; index++) {
+		if (list[index].set == uniform->set && list[index].binding == uniform->binding)
+			break;
 	}
 
 	/* The buffer is not dynamic. */
-	return GSI1_NOT_DEFINED;
+	if (index == count) {
+		*dynamic = GSI1_NOT_DEFINED;
+		return 0;
+	}
+
+	/* The element's offset follows the binding's first, within the binding's. */
+	if (uniform->element >= count - index) {
+		error = gsi1_refuse(lowering, ENOTSUP, "an element past a dynamic buffer array");
+		return error;
+	}
+	at = index + uniform->element;
+	if (list[at].set != uniform->set || list[at].binding != uniform->binding) {
+		error = gsi1_refuse(lowering, ENOTSUP, "an element past a dynamic buffer array");
+		return error;
+	}
+
+	/* Succeeded. */
+	*dynamic = at;
+	return 0;
 }
 
 /* Reports whether a texture instruction fetches a sampled image as a texel buffer. */

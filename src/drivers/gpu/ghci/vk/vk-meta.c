@@ -538,7 +538,8 @@ ghci_vk_copy_ready(
  * copy, the resource table written, and the binds, the steps and the
  * barriers around them placed in the ring as the driver's own work.  Returns 0
  * with the ticket the caller waits for, ENOTSUP with nothing placed when
- * the program cannot make the copy, ENOMEM, or EIO.
+ * the program cannot make the copy, EBUSY with nothing placed while the
+ * latest copy still reads the table, ENOMEM, or EIO.
  *
  * Procedure referenced: amaterrace-gpu ad23fe01 docs/ghci.md (section
  * 6.0, Session 0 Execution Context: the PSO, the descriptors and the
@@ -556,6 +557,7 @@ ghci_vk_copy_rows(
 	struct ghci_vk_meta_copy copy;
 	struct ghci_vk_rows *placed;
 	struct ghci_vk *vk;
+	enum ghci_ticket_state state;
 	uint64_t steps;
 	uint64_t first;
 	uint64_t table;
@@ -599,6 +601,14 @@ ghci_vk_copy_rows(
 	error = 0;
 	if (placed->memory == NULL)
 		error = rows_place(device, placed);
+
+	/* The latest copy, whose wait may have ended first, still reading the table. */
+	if (error == 0 && placed->placed) {
+		state = ghci_cp_ticket(device, &placed->last);
+		if (state == GHCI_TICKET_PENDING)
+			error = EBUSY;
+	}
+
 	if (error == 0) {
 		/* The table, after the code in the run. */
 		ghci_vk_meta_table(&placed->pipeline, &dispatch, placed->memory->view + placed->table_at);
@@ -616,8 +626,12 @@ ghci_vk_copy_rows(
 		}
 		dwords += ghci_cmd_barrier(&packets[dwords], 0U, 0U, GHCI_VK_TAIL_FLAGS);
 
-		/* The driver's own work, in session 0. */
+		/* The driver's own work, in session 0, the latest copy. */
 		error = ghci_cp_submit(device, NULL, packets, dwords, ticket);
+		if (error == 0) {
+			placed->last = *ticket;
+			placed->placed = 1;
+		}
 	}
 
 	mutex_unlock(&placed->lock);

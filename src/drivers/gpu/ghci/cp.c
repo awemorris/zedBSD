@@ -326,8 +326,10 @@ ghci_cp_stop(
 		}
 	}
 
-	/* The poll thread leaves before the fence page it reads goes. */
-	ghci_poll_stop(device);
+	/* The poll thread leaves before the fence page it reads goes; one that may still run keeps them as a handler does. */
+	error = ghci_poll_stop(device);
+	if (error != 0)
+		released = 0;
 
 	/* A handler that may still run keeps the memory, and the device. */
 	if (!released) {
@@ -703,6 +705,12 @@ ghci_cp_place_fence(
 	entry->end = device->ring.wptr;
 	entry->seq = seq;
 	entry->owner = owner;
+	entry->owner_slot = 0U;
+	entry->owner_serial = 0U;
+	if (owner != NULL) {
+		entry->owner_slot = owner->slot;
+		entry->owner_serial = owner->serial;
+	}
 	device->submit_count++;
 
 	/*
@@ -1187,6 +1195,16 @@ ghci_cp_interrupt(
 	status &= mask;
 	if ((status & GHCI_IRQ_DISPLAY) != 0U)
 		ghci_display_interrupt(device);
+
+	/*
+	 * A fault or the watchdog closes the gate in the section that clears
+	 * it: once cleared, the fence poll no longer sees it latched, and
+	 * must not take a culprit's fence as passed before record_fault()
+	 * runs.
+	 */
+	if ((status & IRQ_RECOVER) != 0U)
+		device->recovering = 1;
+
 	if (status != 0U)
 		ghci_write(device, GHCI_REG_IRQ_STATUS, status);
 	if (!device->polled)
@@ -1378,9 +1396,12 @@ ring_room(
 		if (device->recovery_placing)
 			stopping = device->fault_count != device->recovery_faults || now >= device->recovery_deadline;
 		if (!stopping) {
+			/* The hang check sees the wait: what the ring holds may have no fence yet. */
+			device->room_waiters++;
 			deadline = clock_ticks() + kern_ms_to_ticks(GHCI_POLL_MS);
 			sequence = waitq_sequence(&device->ring_wake);
 			(void)waitq_sleep(&device->ring_wake, &device->irq_lock, sequence, deadline, 0U);
+			device->room_waiters--;
 		}
 
 		spin_unlock_irqrestore(&device->irq_lock, irq);

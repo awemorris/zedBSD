@@ -683,6 +683,15 @@ image_view_admit(
 	if (result != (uint32_t)VK_SUCCESS)
 		return result;
 
+	/*
+	 * A cube view is its six faces: the descriptor reads six layers from
+	 * the first, so a view of fewer would read past the image.
+	 */
+	if (info->viewType == VK_IMAGE_VIEW_TYPE_CUBE) {
+		if (layers != LAYOUT_CUBE_FACES)
+			return LAYOUT_INVALID;
+	}
+
 	/* Input attachments are lowered by gsi1-image without GHCI_TEX_FLAG_STENCIL_ASPECT. */
 	if ((image->usage & VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT) != 0U &&
 	    info->subresourceRange.aspectMask == VK_IMAGE_ASPECT_STENCIL_BIT) {
