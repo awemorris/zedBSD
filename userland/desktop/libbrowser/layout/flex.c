@@ -23,6 +23,7 @@
  */
 
 #include "layout/layout.h"
+#include "layout/profile.h"
 
 #include <errno.h>
 #include <stdint.h>
@@ -69,6 +70,7 @@ struct flex_sizes {
 	struct css_length margin[4];
 };
 
+static int flex_layout(struct layout_tree *tree, struct layout_box *box, struct layout_profile *profile);
 static int flex_collect(struct layout_box *box, struct flex_item **items, size_t *count);
 static int flex_content_basis(struct layout_tree *tree, struct layout_box *container, struct layout_box *child, int row, layout_unit *basis);
 static int flex_base_size(struct layout_tree *tree, struct layout_box *box, struct flex_item *item, int row, layout_unit available);
@@ -1089,6 +1091,23 @@ layout_flex(
 	struct layout_tree *tree,
 	struct layout_box *box)
 {
+	struct layout_profile *profile;
+	int error;
+
+	/* The layout, measured when the profile is on. */
+	profile = layout_profile_begin(tree, box, LAYOUT_PROFILE_FLEX);
+	error = flex_layout(tree, box, profile);
+	layout_profile_end(profile, error);
+	return error;
+}
+
+/* Lays out the content of a flex container (layout_flex), adding the time of its phases to the profile's record. */
+static int
+flex_layout(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	struct layout_profile *profile)
+{
 	struct flex_item *items;
 	struct layout_box *child;
 	layout_unit available;
@@ -1115,6 +1134,7 @@ layout_flex(
 	size_t end;
 	size_t index;
 	size_t place;
+	int64_t began;
 	struct flex_line *lines;
 	size_t line_count;
 	layout_unit cross_size;
@@ -1142,6 +1162,8 @@ layout_flex(
 	error = flex_collect(box, &items, &count);
 	if (error != 0)
 		return error;
+	for (index = 0; profile != NULL && index < count; index++)
+		layout_profile_item(profile, items[index].box);
 
 	/* The axes: the main size available (a column's only with a height of its own), and the gaps. */
 	row = 0;
@@ -1194,7 +1216,9 @@ layout_flex(
 
 	/* Each item's hypothetical main size. */
 	for (index = 0; index < count; index++) {
+		began = layout_profile_start(profile);
 		error = flex_base_size(tree, box, &items[index], row, available);
+		layout_profile_add(profile, LAYOUT_PROFILE_M1, began);
 		if (error != 0) {
 			free(items);
 			return error;
@@ -1285,7 +1309,9 @@ layout_flex(
 		column_before[0] = column_before[1] = 0;
 		column_after[0] = column_after[1] = 0;
 		for (index = start; index < end; index++) {
+			began = layout_profile_start(profile);
 			error = flex_lay_item(tree, box, &items[index], row);
+			layout_profile_add(profile, LAYOUT_PROFILE_L, began);
 			if (error != 0) {
 				free(lines);
 				free(items);
@@ -1357,6 +1383,7 @@ layout_flex(
 	}
 
 	/* A wrapping container with a definite cross size shares its free space among the lines (align-content). */
+	layout_profile_shape(profile, line_count, 0);
 	cross_size = -1;
 	if (row && box->style->height.unit == CSS_UNIT_PX) {
 		sizing = 0;
@@ -1428,8 +1455,10 @@ layout_flex(
 		percentage_basis = -1;
 		if (!wrap && row && box->style->height.unit == CSS_UNIT_PX)
 			percentage_basis = line_cross;
+		began = layout_profile_start(profile);
 		error = flex_relay_cross(tree, box, items + lines[index].start, lines[index].end - lines[index].start,
 		    row, line_cross, percentage_basis);
+		layout_profile_add(profile, LAYOUT_PROFILE_S, began);
 		if (error != 0) {
 			free(lines);
 			free(items);
@@ -2910,8 +2939,10 @@ flex_auto_minimums(
 	layout_unit available,
 	layout_unit gap)
 {
+	struct layout_profile *profile;
 	struct layout_box *child;
 	const struct css_length *size;
+	int64_t began;
 	layout_unit used;
 	layout_unit least;
 	layout_unit given;
@@ -2939,10 +2970,13 @@ flex_auto_minimums(
 			continue;
 
 		/* The content's narrowest width, or a column item's content height at the container's width. */
+		profile = layout_profile_current();
+		began = layout_profile_start(profile);
 		if (row)
 			error = flex_min_content(tree, child, &least);
 		else
 			error = flex_content_height(tree, box, child, &least);
+		layout_profile_add(profile, LAYOUT_PROFILE_M2, began);
 		if (error != 0)
 			return error;
 

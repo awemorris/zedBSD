@@ -34,7 +34,14 @@ enum wb_memory {
 	WB_MEMORY_KINDS
 };
 
-/* The counters of the process (every reported item that is not memory); the table in stats.c gives each its name. */
+/*
+ * The counters of the process (every reported item that is not memory); the table in stats.c gives each its name.
+ * The layout's stages (layout.build.us to layout.post.us, summed over the builds) are the boxes built, the first
+ * pass, the root's absolute places, the second pass (the boxes out of the flow) and the rest (scroll, scale, sticky);
+ * layout.arena.bytes sums the bytes the arenas of the builds hold.  The layout.flex.* and layout.grid.* counters
+ * (BROWSER_LAYOUT_PAR_PROFILE=1 only) add up the containers that no other flex or grid container encloses: their
+ * number, their time, and the time of each of their phases.
+ */
 enum wb_stat {
 	WB_STAT_JS_LIVE_BYTES,
 	WB_STAT_JS_GC_COUNT,
@@ -138,6 +145,24 @@ enum wb_stat {
 	WB_STAT_JS_IC_GLOBAL_HIT_COUNT,
 	WB_STAT_JS_IC_GLOBAL_MISS_COUNT,
 	WB_STAT_JS_IC_GLOBAL_GIVEUP_COUNT,
+	WB_STAT_LAYOUT_BUILD_US,
+	WB_STAT_LAYOUT_PASS1_US,
+	WB_STAT_LAYOUT_ABSOLUTE_US,
+	WB_STAT_LAYOUT_PASS2_US,
+	WB_STAT_LAYOUT_POST_US,
+	WB_STAT_LAYOUT_ARENA_BYTES,
+	WB_STAT_LAYOUT_FLEX_COUNT,
+	WB_STAT_LAYOUT_FLEX_US,
+	WB_STAT_LAYOUT_FLEX_M1_US,
+	WB_STAT_LAYOUT_FLEX_M2_US,
+	WB_STAT_LAYOUT_FLEX_L_US,
+	WB_STAT_LAYOUT_FLEX_S_US,
+	WB_STAT_LAYOUT_GRID_COUNT,
+	WB_STAT_LAYOUT_GRID_US,
+	WB_STAT_LAYOUT_GRID_COLUMNS_US,
+	WB_STAT_LAYOUT_GRID_L_US,
+	WB_STAT_LAYOUT_GRID_ROWS_US,
+	WB_STAT_LAYOUT_GRID_S_US,
 	WB_STAT_COUNT
 };
 
