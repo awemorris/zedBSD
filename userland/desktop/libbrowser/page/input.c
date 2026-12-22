@@ -88,6 +88,8 @@ static struct dom_element *input_area(struct page *page, struct dom_element *ele
 static struct dom_element *input_focus_delegate(struct page *page, struct dom_element *host, int laid_out, int nesting);
 static int input_svg_link(struct page *page, const struct dom_element *element, struct dom_attribute **attribute);
 static int input_details_summary(const struct dom_element *element);
+static struct dom_element *input_summary_of(struct dom_node *node);
+static int input_activate_summary(struct page *page, struct dom_element *summary);
 static const struct dom_node *input_box_node(const struct dom_element *element);
 static int input_tabindex(struct page *page, const struct dom_element *element, long *value);
 static int input_has_attribute(struct page *page, const struct dom_element *element, const char *name, struct dom_attribute **attribute);
@@ -350,9 +352,10 @@ page_key_event(
 	if (target == NULL)
 		return 0;
 
-	/* No keypress for Enter at a link (a target in one that is no form control). */
+	/* No keypress for Enter at a link (a target in one that is no form control, nor a summary nearer than the link). */
 	if (strcmp(type, "keypress") == 0 && strcmp(key->key, "Enter") == 0 &&
-	    (target->type != DOM_ELEMENT || dom_control_kind((const struct dom_element *)target) == DOM_CONTROL_NONE)) {
+	    (target->type != DOM_ELEMENT || dom_control_kind((const struct dom_element *)target) == DOM_CONTROL_NONE) &&
+	    input_summary_of(target) == NULL) {
 		wb_buffer_init(&href);
 		error = input_link_of(page, target, &href, &found);
 		wb_buffer_release(&href);
@@ -1326,6 +1329,7 @@ page_activate_focused(
 {
 	struct bind_window *window;
 	struct dom_element *element;
+	struct dom_element *summary;
 	struct bind_mouse mouse;
 	int is_button;
 	int canceled;
@@ -1346,6 +1350,13 @@ page_activate_focused(
 		/* The view navigates the page only: a form's submission is done by its own window's script side (page_activate_control). */
 		if (element->node.document != page->document)
 			*found = 0;
+		return error;
+	}
+
+	/* A summary (or an element in one, with no link or control nearer) opens or closes its details, and follows no link. */
+	summary = input_summary_of(&element->node);
+	if (summary != NULL) {
+		error = input_activate_summary(page, summary);
 		return error;
 	}
 
@@ -1708,7 +1719,8 @@ input_in_document(
 
 /*
  * Tells whether the focused element is pressed by Space: a button, a
- * checkbox or a radio button (Space scrolls the page otherwise).
+ * checkbox, a radio button or the summary of a details (Space scrolls the
+ * page otherwise).
  */
 int
 page_focus_pressable(
@@ -1734,6 +1746,10 @@ page_focus_pressable(
 	default:
 		break;
 	}
+
+	/* A summary, or an element in one, opens or closes its details. */
+	if (kind == DOM_CONTROL_NONE && input_summary_of(&element->node) != NULL)
+		return 1;
 
 	/* Anything else is not pressed. */
 	return 0;
@@ -2573,6 +2589,51 @@ input_details_summary(
 
 	/* None (not reached: the element is one). */
 	return 0;
+}
+
+/*
+ * Finds the summary a key at a node opens or closes its details with: the
+ * nearest element around the node with an activation of its own, when it
+ * is the summary of a details.  NULL for none.
+ */
+static struct dom_element *
+input_summary_of(
+	struct dom_node *node)
+{
+	struct dom_element *activator;
+
+	activator = bind_click_activator(node);
+	if (activator == NULL || !dom_element_is(&activator->node, DOM_NS_HTML, DOM_TAG_SUMMARY))
+		return NULL;
+	return activator;
+}
+
+/*
+ * Activates a summary from the keyboard: it gets a click with no place
+ * and, unless the click is canceled, opens or closes its details.
+ */
+static int
+input_activate_summary(
+	struct page *page,
+	struct dom_element *summary)
+{
+	struct bind_mouse mouse;
+	int canceled;
+	int handled;
+	int error;
+
+	/* The summary, held while the click's listeners run. */
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&summary);
+	if (error != 0)
+		return error;
+
+	/* The click, from the keyboard; then the details opens or closes (when the summary is still its details' first). */
+	memset(&mouse, 0, sizeof(mouse));
+	error = bind_fire_pointer_event(page_input_window(page, &summary->node), &summary->node, "click", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, &mouse, NULL, NULL, &canceled);
+	if (error == 0 && !canceled)
+		error = bind_click_activate(page_input_window(page, &summary->node), summary, &mouse, &handled);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&summary);
+	return error;
 }
 
 /*
