@@ -377,6 +377,18 @@ bind_click_follow(
 }
 
 /*
+ * Finds the element a click of the user at a node activates (the click
+ * bubbles and is composed): the node, or its nearest ancestor in the path
+ * of the click that has an activation of its own.  NULL for none.
+ */
+struct dom_element *
+bind_click_activator(
+	struct dom_node *node)
+{
+	return click_target(node, 1, 1);
+}
+
+/*
  * Tells whether the link that is an element or its nearest ancestor names a
  * browsing context to open in: a target that is not empty and not _self.
  */
