@@ -79,6 +79,7 @@ static void access_for_in_finalize(struct vm_heap *heap, struct vm_cell *cell);
 static int access_string_property(struct vm_realm *realm, struct vm_string *string, vm_value key, vm_value *result, int *found);
 static int access_refuse(struct vm_realm *realm, int strict, const char *message);
 static struct vm_object *access_primitive_prototype(struct vm_realm *realm, vm_value value);
+static PORTABLE_NOINLINE struct vm_object *access_string_holder(struct vm_realm *realm, vm_value base, vm_value key);
 static vm_value access_data_property(struct vm_object *object, vm_value key);
 static int access_key_name(struct vm_realm *realm, vm_value key, struct wb_buffer *name, int *named);
 static int access_error_name(struct vm_realm *realm, struct vm_object *error_object, struct wb_buffer *name);
@@ -550,10 +551,35 @@ access_get_fill(
 }
 
 /*
+ * Finds the object a cached read of a string's property starts from:
+ * String.prototype for a key that is neither the string's length nor an
+ * index (a string has no other property of its own), or NULL for any other
+ * value or key and at the native depth limit.
+ */
+static PORTABLE_NOINLINE struct vm_object *
+access_string_holder(
+	struct vm_realm *realm,
+	vm_value base,
+	vm_value key)
+{
+	uint32_t index;
+
+	/* Only a string below the depth limit, and a key it does not have itself. */
+	if (!vm_value_is_string(base) || realm->property_depth >= ACCESS_RECURSION_MAX)
+		return NULL;
+	if (key == vm_common_key(realm->heap, VM_COMMON_KEY_LENGTH) || vm_value_is_array_index(key, &index))
+		return NULL;
+
+	/* Its prototype (NULL before the built-ins are made). */
+	return realm->intrinsics[VM_INTRINSIC_STRING_PROTOTYPE];
+}
+
+/*
  * Gets a property for the get_prop instruction at a word offset of a code
  * unit: the data property an earlier read found, when the receiver and the
- * prototypes it was found through still have the shapes it was found with;
- * otherwise the general read.
+ * prototypes it was found through still have the shapes it was found with
+ * (for a string's key that is not its own, String.prototype stands for the
+ * receiver); otherwise the general read.
  */
 int
 vm_get_cached(
@@ -570,12 +596,16 @@ vm_get_cached(
 	uint32_t level;
 	int status;
 
-	/* Only objects have shapes; a property read at the native depth limit takes the general path to report it. */
+	/* Only objects have shapes, and a string's key read along String.prototype's chain; a property read at the native depth limit takes the general path to report it. */
 	if (!vm_value_is_object(base) || realm->property_depth >= ACCESS_RECURSION_MAX) {
-		status = vm_get(realm, base, key, result);
-		return status;
+		object = access_string_holder(realm, base, key);
+		if (object == NULL) {
+			status = vm_get(realm, base, key, result);
+			return status;
+		}
+	} else {
+		object = (struct vm_object *)vm_value_as_cell(base);
 	}
-	object = (struct vm_object *)vm_value_as_cell(base);
 	cache = vm_code_cache(code, offset);
 
 	/* The receiver of the shape the entry was made for. */
@@ -3008,12 +3038,10 @@ access_string_property(
 	uint16_t unit;
 	int is_index;
 
-	/* The length (its atom is found without allocating once it exists). */
+	/* The length (the heap's common key). */
 	*found = 0;
 	*result = VM_VALUE_UNDEFINED;
-	length_key = vm_key_from_ascii(realm->heap, "length");
-	if (length_key == VM_VALUE_EMPTY)
-		return ENOMEM;
+	length_key = vm_common_key(realm->heap, VM_COMMON_KEY_LENGTH);
 	if (key == length_key) {
 		*result = vm_value_int32((int32_t)string->length);
 		*found = 1;
