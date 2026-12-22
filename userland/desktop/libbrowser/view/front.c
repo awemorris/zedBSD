@@ -1635,6 +1635,10 @@ view_front_presented(
 	wb_cond_signal(&front->changed);
 
 	wb_mutex_unlock(&front->lock);
+
+	/* The frames of other agents count it too (their animation frames wait for the presents). */
+	if (front->frames != NULL)
+		view_remotes_presented(view_frames_remotes(front->frames));
 }
 
 /* Reports how many entries wait in a view's mailbox now (merged ones count once). */

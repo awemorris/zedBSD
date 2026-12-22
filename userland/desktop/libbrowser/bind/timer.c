@@ -48,7 +48,7 @@ static int timer_frame_keep(struct bind_window *window, const struct bind_timer 
 static int timer_compare_sequence(const void *left, const void *right);
 
 static int timer_waits_frame(const struct bind_window *window, const struct bind_timer *timer);
-static int timer_run_children(struct bind_window *window);
+static int timer_run_children(struct bind_window *window, int *presented);
 
 /*
  * Reports whether an animation frame of the window waits for a present
@@ -151,13 +151,16 @@ bind_next_timer(
 
 /*
  * Runs the timers due in the frames of a window's document, each at the
- * window's time (a frame of a thread of its own runs its timers there).
- * The children are listed first and kept alive, since a callback may
- * remove a frame.
+ * window's time (a frame of a thread of its own runs its timers there),
+ * or, with presented, only the rendering updates their presented
+ * animation frames start (bind_run_presented_frame), presented telling
+ * whether one ran.  The children are listed first and kept alive, since
+ * a callback may remove a frame.
  */
 static int
 timer_run_children(
-	struct bind_window *window)
+	struct bind_window *window,
+	int *presented)
 {
 	struct wb_vector children;
 	struct dom_embedder_cursor cursor;
@@ -170,6 +173,7 @@ timer_run_children(
 	size_t index;
 	size_t rooted;
 	int status;
+	int ran;
 
 	/* The frames of the document now. */
 	wb_vector_init(&children, sizeof(struct vm_cell *));
@@ -207,10 +211,17 @@ timer_run_children(
 		if (child == NULL || child->detached)
 			continue;
 		bind_window_set_time(child, window->now);
-		status = bind_run_timers(child);
+		ran = 1;
+		if (presented == NULL)
+			status = bind_run_timers(child);
+		else {
+			status = bind_run_presented_frame(child, &ran);
+			if (ran)
+				*presented = 1;
+		}
 
 		/* What the frame's callbacks queued for this window (a removed frame's jobs come here) runs now. */
-		if (status == 0)
+		if (status == 0 && ran)
 			status = bind_checkpoint(window);
 	}
 
@@ -295,7 +306,7 @@ bind_run_timers(
 
 	/* The frames' timers run first: their documents loaded before this one's load event. */
 	if (window->context_depth < 64U) {
-		status = timer_run_children(window);
+		status = timer_run_children(window, NULL);
 		if (status != 0) {
 			if (owner != NULL)
 				vm_heap_remove_root(window->realm->heap, &owner);
@@ -878,6 +889,65 @@ timer_run_due(
 
 	/* Succeeded: no timer made before the round is due. */
 	return 0;
+}
+
+/*
+ * Runs, ahead of the window's other timers, the rendering update that an
+ * animation frame whose present came starts (where frames are presented:
+ * bind_host.frame_count), then those of the frames that run on its
+ * thread, each at the window's time; ran tells whether one ran.  Returns
+ * 0, or an update's error.
+ */
+int
+bind_run_presented_frame(
+	struct bind_window *window,
+	int *ran)
+{
+	struct bind_timer *queued;
+	struct bind_timer *last;
+	struct bind_timer timer;
+	const struct bind_timer *best;
+	size_t index;
+	size_t found;
+	int status;
+
+	/* None yet; nothing runs in a retired window. */
+	*ran = 0;
+	if (window->detached)
+		return 0;
+
+	/* The oldest animation frame whose present came. */
+	best = NULL;
+	found = 0;
+	for (index = 0; index < window->timers.count; index++) {
+		queued = wb_vector_at(&window->timers, index);
+		if (!queued->animation || queued->frame == 0U || queued->due > window->now)
+			continue;
+		if (timer_waits_frame(window, queued))
+			continue;
+		if (best != NULL && queued->sequence > best->sequence)
+			continue;
+		best = queued;
+		found = index;
+	}
+
+	/* Taken off the queue (an animation frame does not repeat), the last timer in its slot, then the update it starts. */
+	if (best != NULL) {
+		queued = wb_vector_at(&window->timers, found);
+		timer = *queued;
+		last = wb_vector_at(&window->timers, window->timers.count - 1U);
+		*queued = *last;
+		wb_vector_pop(&window->timers);
+		*ran = 1;
+		status = timer_run_frame(window, window->next_sequence, &timer);
+		if (status != 0 || window->detached)
+			return status;
+	}
+
+	/* The frames' updates, which their animation frames' presents (the window's count) made due too. */
+	if (window->document == NULL || window->context_depth >= 64U)
+		return 0;
+	return timer_run_children(window, ran);
 }
 
 /* Orders the callbacks of a rendering update by the order they were made in. */
