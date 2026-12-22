@@ -66,6 +66,7 @@ static const struct fe_symbol *find_function(struct fe_test_unit *unit, const ch
 static unsigned long count_accesses(const struct ir_func *func, enum ir_op op, unsigned flag);
 static const struct ir_call *nth_call(const struct ir_func *func, unsigned long number);
 static const struct ir_inst *first_inst(const struct ir_func *func, enum ir_op op);
+static const struct ir_inst *first_typed_inst(const struct ir_func *func, enum ir_op op, enum ir_type type);
 static unsigned long count_of_type(const struct ir_func *func, enum ir_type type);
 static int defining_op(const struct ir_func *func, const struct ir_operand *operand);
 static void test_irgen_va_list_abi(void);
@@ -198,6 +199,36 @@ first_inst(
 		     index++) {
 			inst = ir_inst_at(block, index);
 			if (inst->op == op)
+				return inst;
+		}
+	}
+
+	/* There is none. */
+	return NULL;
+}
+
+/* Returns the first instruction of a function with the operation and the type, or NULL when there is none. */
+static const struct ir_inst *
+first_typed_inst(
+	const struct ir_func *func,
+	enum ir_op op,
+	enum ir_type type)
+{
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	uint32_t block_number;
+	uint32_t index;
+
+	/* Walks every instruction of every block until one matches. */
+	for (block_number = 0;
+	     block_number < ir_block_count(func);
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		for (index = 0;
+		     index < ir_inst_count(block);
+		     index++) {
+			inst = ir_inst_at(block, index);
+			if (inst->op == op && inst->type == type)
 				return inst;
 		}
 	}
@@ -584,6 +615,13 @@ test_irgen_low_align_copies(void)
 		" void initialize(struct P *p) { struct S x = p->s; g(x); }"
 		" void choose(int c, struct P *p, struct S *q) { g(c ? *q : p->s); }"
 		" void plain(struct S *p, struct S *q) { *q = *p; }";
+	static const char element_source[] =
+		"struct S { int a, b, c; }; void g(struct S);"
+		" struct __attribute__((packed)) Q { char c; struct S t[2]; double d[2]; };"
+		" void element(struct Q *p, struct S *q) { *q = p->t[1]; }"
+		" void subscript(struct Q *p, int i) { g(p->t[i]); }"
+		" struct S give(struct Q *p) { return p->t[1]; }"
+		" double number(struct Q *p, int i) { return p->d[i]; }";
 	static const char return_source[] =
 		"struct S { int a, b, c; };"
 		" struct __attribute__((packed)) P { char c; struct S s; };"
@@ -629,6 +667,32 @@ test_irgen_low_align_copies(void)
 		/* Objects of the type's own alignment are copied in words. */
 		align = first_copy_align(&unit, "plain");
 		CHECK_U64(align, 4);
+	}
+
+	fe_test_close(&unit);
+	status = fe_test_open(&unit, "riscv64", element_source, 0);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		/* An element of an array in a packed structure is no more aligned than the array. */
+		align = first_copy_align(&unit, "element");
+		CHECK_U64(align, 1);
+		align = first_copy_align(&unit, "subscript");
+		CHECK_U64(align, 1);
+		align = first_copy_align(&unit, "give");
+		CHECK_U64(align, 1);
+		symbol = find_function(&unit, "number");
+		status = fe_irgen_function(&unit.ctx, (struct fe_symbol *)symbol, symbol->function);
+		CHECK_I64(status, 0);
+		func = ir_symbol_at(&unit.module, symbol->ir_symbol - 1)->func;
+		copy = first_typed_inst(func, IR_LOAD, IR_F64);
+		CHECK(copy != NULL);
+		if (copy != NULL)
+			CHECK_U64(copy->align, 1);
 	}
 
 	fe_test_close(&unit);
