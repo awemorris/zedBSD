@@ -226,11 +226,11 @@ bind_style_context_compute(
 			}
 		}
 
-		/* Continues toward the connected Document root. */
-		walk = dom_flat_parent(walk);
+		/* Continues toward the connected Document root through the flat tree. */
+		walk = dom_flat_parent_assigned(walk);
 	}
 
-	/* Disconnected subtrees have no CSSOM resolved values. */
+	/* Disconnected subtrees and nodes out of the flat tree have no CSSOM resolved values. */
 	if (walk != &window->document->node) {
 		wb_vector_release(&ancestors);
 		return ENOENT;
