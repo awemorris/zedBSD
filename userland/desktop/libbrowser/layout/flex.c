@@ -766,7 +766,21 @@ flex_pack_box(
 	copy.min_content_definite = 0;
 	copy.min_content_indefinite = 0;
 	copy.min_content_box = 0;
+
+	/*
+	 * A grid's used tracks are kept in memory each final layout takes anew, so their values are compared, not where
+	 * they are.  The tracks and baselines a parent gives a subgrid are taken anew too; what they make is compared below.
+	 */
+	copy.grid_used_columns = NULL;
+	copy.grid_used_rows = NULL;
+	copy.subgrid_columns = NULL;
+	copy.subgrid_rows = NULL;
+	copy.subgrid_baselines = NULL;
 	flex_pack_add(pack, &copy, sizeof(copy));
+	if (box->grid_used_columns != NULL && box->grid_used_column_count > 0)
+		flex_pack_add(pack, box->grid_used_columns, (size_t)box->grid_used_column_count * sizeof(*box->grid_used_columns));
+	if (box->grid_used_rows != NULL && box->grid_used_row_count > 0)
+		flex_pack_add(pack, box->grid_used_rows, (size_t)box->grid_used_row_count * sizeof(*box->grid_used_rows));
 	if (box->lines != NULL) {
 		for (index = 0; index < box->line_count; index++) {
 			line = box->lines[index];
