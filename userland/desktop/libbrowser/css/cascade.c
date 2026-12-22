@@ -3361,10 +3361,8 @@ cascade_compute(
 	wb_vector_release(&list);
 	wb_arena_release(&scratch);
 
-	/* currentcolor in the border colors becomes the color; a side of no style has no width, but inherit passes on the cascaded one. */
+	/* A side of no style has no width, but inherit passes on the cascaded one. */
 	for (side = 0; side < 4; side++) {
-		if (style->border_color[side] == CSS_CURRENT_COLOR)
-			style->border_color[side] = style->color;
 		style->border_width_cascaded[side] = style->border_width[side];
 		if (style->border_style[side] == CSS_BORDER_NONE)
 			style->border_width[side] = 0;
@@ -3383,16 +3381,26 @@ cascade_compute(
 		}
 	}
 
-	/* And in the background color. */
-	if (style->background_color == CSS_CURRENT_COLOR)
-		style->background_color = style->color;
-
-	/* And in the outline's color; an outline of no style has no width, but inherit passes on the cascaded one. */
-	if (style->outline_color == CSS_CURRENT_COLOR)
-		style->outline_color = style->color;
+	/* An outline of no style has no width, but inherit passes on the cascaded one. */
 	style->outline_width_cascaded = style->outline_width;
 	if (style->outline_style == CSS_BORDER_NONE)
 		style->outline_width = 0;
+
+	/* The fallbacks of anchor positioning with their @position-try rules applied. */
+	cascade_try_styles(engine, style, parent);
+
+	/* The opacity and filters an @keyframes animation gives. */
+	cascade_animation(engine, element, style, parent, pseudo);
+
+	/* currentcolor becomes the color, the one the animations left: in the border colors, the background color and the outline's color. */
+	for (side = 0; side < 4; side++) {
+		if (style->border_color[side] == CSS_CURRENT_COLOR)
+			style->border_color[side] = style->color;
+	}
+	if (style->background_color == CSS_CURRENT_COLOR)
+		style->background_color = style->color;
+	if (style->outline_color == CSS_CURRENT_COLOR)
+		style->outline_color = style->color;
 
 	/* And in a gradient stop's color. */
 	if (style->stop_color == CSS_CURRENT_COLOR)
@@ -3402,12 +3410,6 @@ cascade_compute(
 	cascade_effects_color(engine, style);
 	if (style->text_shadow_set && style->text_shadow.color == CSS_CURRENT_COLOR)
 		style->text_shadow.color = style->color;
-
-	/* The fallbacks of anchor positioning with their @position-try rules applied. */
-	cascade_try_styles(engine, style, parent);
-
-	/* The opacity and filters an @keyframes animation gives. */
-	cascade_animation(engine, element, style, parent, pseudo);
 
 	/* The writing mode of a table's row groups, rows and columns is the table's (and so is their direction in a vertical table, whose columns the table orders). */
 	if (parent != NULL && (style->display == CSS_DISPLAY_TABLE_ROW || style->display == CSS_DISPLAY_TABLE_ROW_GROUP ||
@@ -13371,6 +13373,19 @@ cascade_color_resolved(
 	return color == CSS_CURRENT_COLOR ? style->color : color;
 }
 
+/* Two colors that may be currentcolor mixed at a share; currentcolor at both ends stays currentcolor, for the color the animations end with. */
+static uint32_t
+cascade_color_mix_current(
+	uint32_t from,
+	uint32_t to,
+	float share,
+	const struct css_style *style)
+{
+	if (from == CSS_CURRENT_COLOR && to == CSS_CURRENT_COLOR)
+		return CSS_CURRENT_COLOR;
+	return cascade_color_mix(cascade_color_resolved(from, style), cascade_color_resolved(to, style), share);
+}
+
 /* The length a property of a group sets (NULL for one that is not a length), and whether it is never negative. */
 static struct css_length *
 cascade_animation_length(
@@ -13543,20 +13558,17 @@ cascade_animation_mix(
 		style->color = cascade_color_mix(from->color, to->color, share);
 		return 1;
 	case CSS_PROP_BACKGROUND_COLOR:
-		style->background_color = cascade_color_mix(cascade_color_resolved(from->background_color, style),
-		    cascade_color_resolved(to->background_color, style), share);
+		style->background_color = cascade_color_mix_current(from->background_color, to->background_color, share, style);
 		return 1;
 	case CSS_PROP_BORDER_TOP_COLOR:
 	case CSS_PROP_BORDER_RIGHT_COLOR:
 	case CSS_PROP_BORDER_BOTTOM_COLOR:
 	case CSS_PROP_BORDER_LEFT_COLOR:
 		index = group - CSS_PROP_BORDER_TOP_COLOR;
-		style->border_color[index] = cascade_color_mix(cascade_color_resolved(from->border_color[index], style),
-		    cascade_color_resolved(to->border_color[index], style), share);
+		style->border_color[index] = cascade_color_mix_current(from->border_color[index], to->border_color[index], share, style);
 		return 1;
 	case CSS_PROP_OUTLINE_COLOR:
-		style->outline_color = cascade_color_mix(cascade_color_resolved(from->outline_color, style),
-		    cascade_color_resolved(to->outline_color, style), share);
+		style->outline_color = cascade_color_mix_current(from->outline_color, to->outline_color, share, style);
 		return 1;
 	case CSS_PROP_ROTATE_X:
 		turns_a = (from->transform_own & CSS_OWN_ROTATE) != 0;
