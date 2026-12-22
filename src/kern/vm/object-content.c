@@ -63,6 +63,7 @@ static void vm_object_resize_finish(struct vm_object_resize *resize, off_t logic
 static uint64_t content_first_position(uint64_t start);
 static struct vm_object_page *content_page_locked(struct vm_object *object, uint64_t position, uint64_t end);
 static void content_page_commit_locked(const struct vm_object_content *content, struct vm_object_page *page, const void *buffer, uint64_t write_start, uint64_t write_end);
+static int resize_grow_keep_eof_page(struct vm_object *object, off_t old_size);
 
 /*
  * Waits until an inode has no resize, content, or read transaction and
@@ -883,8 +884,9 @@ vm_object_resize_begin(
 }
 
 /*
- * Prepares a resize transaction by writing back and invalidating the
- * pages the new end of file affects.
+ * Prepares a resize transaction: a shrink writes back and invalidates the
+ * pages the new end of file affects; a growth clears the cached page the
+ * old end falls in past that end.
  */
 int
 vm_object_resize_prepare(
@@ -932,6 +934,19 @@ vm_object_resize_prepare(
 		start = (uint64_t)resize->old_size &
 		    ~(uint64_t)(PAGE_SIZE - 1U);
 		length = (uint64_t)resize->old_size - start;
+
+		/*
+		 * Keeps the page in the cache with its bytes past the old
+		 * end cleared, rather than writing it back and dropping it:
+		 * a write that appends a little at a time would otherwise
+		 * write the page and read it back on every call.  A page
+		 * that cannot be kept that way goes as a shrink's does.
+		 */
+		error = resize_grow_keep_eof_page(object, resize->old_size);
+		if (error != EAGAIN)
+			length = 0;
+		else
+			error = 0;
 	} else {
 		start = 0;
 		length = 0;
@@ -951,6 +966,147 @@ vm_object_resize_prepare(
 		return error;
 
 	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Keeps the page the old end of file falls in through a growth, the caller
+ * owning the resize: takes the page once it is idle, revokes its mappings,
+ * clears its bytes past the old end and puts it back into service.  Those
+ * bytes are not the file's; a store through a mapping may have changed them,
+ * and the growth has to show them as zeroes.  The file holds zeroes past its
+ * end on the backend as well, so a page that is not cached needs nothing.
+ *
+ * Reports EAGAIN when the page has to be written back and dropped instead:
+ * a pin may still copy into it, or its contents are not to be trusted.
+ */
+static int
+resize_grow_keep_eof_page(
+	struct vm_object *object,
+	off_t old_size)
+{
+	struct vm_object_page *page;
+	uint8_t *bytes;
+	uint64_t sequence;
+	off_t start;
+	unsigned long irq;
+	uint32_t observed;
+	size_t keep;
+	size_t index;
+	int has_mappings;
+	int error;
+
+	/* The page the old end falls in, and the file's bytes it holds. */
+	start = old_size & ~(off_t)(PAGE_SIZE - 1U);
+	keep = (size_t)(old_size - start);
+
+	/*
+	 * Waits until the page is idle, as a resize's write-back would: no
+	 * transaction owns it, no write-back is writing it, and no reader
+	 * other than a pin holds it.  RESIZING keeps new faults away.
+	 */
+	irq = spin_lock_irqsave(&object->lock);
+	for (;;) {
+		/* A page that is not cached has nothing to clear. */
+		page = vm_object_find_page(object, start);
+		if (page == NULL) {
+			spin_unlock_irqrestore(&object->lock, irq);
+			return 0;
+		}
+
+		/* Stops waiting once the page is idle. */
+		if ((page->flags & (VM_OBJECT_PAGE_BUSY | VM_OBJECT_PAGE_WRITEBACK)) == 0 &&
+		    page->hold_count == page->pin_count)
+			break;
+
+		/* Sleeps until the object reports page progress, and looks again. */
+		sequence = waitq_sequence(&object->page_waitq);
+		error = waitq_sleep(&object->page_waitq, &object->lock, sequence, 0, 0);
+		if (error != 0 && error != EAGAIN) {
+			spin_unlock_irqrestore(&object->lock, irq);
+			return error;
+		}
+	}
+
+	/*
+	 * Leaves to the write-back a page a pin may copy into after the clear
+	 * (the write-back orphans it), and one whose contents a failed read
+	 * or write left uncertain.
+	 */
+	if (page->pin_count != 0 ||
+	    (page->flags & (VM_OBJECT_PAGE_ERROR |
+	     VM_OBJECT_PAGE_ORPHANED |
+	     VM_OBJECT_PAGE_FILL |
+	     VM_OBJECT_PAGE_WRITE_FAILED)) != 0) {
+		spin_unlock_irqrestore(&object->lock, irq);
+		return EAGAIN;
+	}
+
+	/* Takes the page out of service while its mappings go. */
+	page->flags |= VM_OBJECT_PAGE_BUSY;
+	has_mappings = page->mapping_count != 0;
+
+	spin_unlock_irqrestore(&object->lock, irq);
+
+	/* Revokes the mappings, collecting the hardware dirty bit. */
+	observed = 0;
+	error = 0;
+	if (has_mappings) {
+		if (vmspace_object_page_revoke == NULL)
+			error = EOPNOTSUPP;
+		else
+			error = vmspace_object_page_revoke(page, &observed);
+	}
+
+	irq = spin_lock_irqsave(&object->lock);
+
+	/* Folds the revoked state into the page's dirty record. */
+	if ((observed & HAL_SPACE_PAGE_DIRTY) != 0)
+		vm_object_page_store_mark(page);
+
+	/*
+	 * Gives the page to the write-back when a pin, a holder or a mapping
+	 * reached it while the mappings were revoked.
+	 */
+	if (error == 0 &&
+	    (page->pin_count != 0 ||
+	     page->hold_count != 0 ||
+	     page->mapping_count != 0 ||
+	     page->mappings != NULL))
+		error = EAGAIN;
+
+	/*
+	 * Clears the bytes past the old end.  The file has zeroes there
+	 * already, so the page only becomes dirty when a store had changed
+	 * them; it is then written with the new end of file.
+	 */
+	if (error == 0) {
+		bytes = (uint8_t *)hal_pmem_to_kernel(page->pmem.paddr);
+
+		/* Looks for a byte past the old end that is not zero. */
+		for (index = keep; index < PAGE_SIZE; index++) {
+			if (bytes[index] != 0)
+				break;
+		}
+
+		/* Clears them all when one is not. */
+		if (index < PAGE_SIZE) {
+			kern_memset(bytes + keep, 0, PAGE_SIZE - keep);
+			vm_object_page_dirty_mark(page);
+		}
+	}
+
+	/* Puts the page back into service. */
+	page->flags &= ~VM_OBJECT_PAGE_BUSY;
+	waitq_wake_all(&object->page_waitq);
+
+	spin_unlock_irqrestore(&object->lock, irq);
+
+	/* Reports a page left to the write-back, or why it could not be kept. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page stays cached, reading as zeroes past the old end. */
 	return 0;
 }
 
