@@ -79,6 +79,8 @@ static size_t form_step_back(const struct wb_units *units, size_t offset);
 static size_t form_step_on(const struct wb_units *units, size_t offset);
 static size_t form_limit(const struct dom_element *element);
 static struct dom_element *form_default_button(struct dom_element *form, int enabled);
+static int form_blocks_submission(const struct dom_element *element);
+static int form_blocking_fields(struct dom_element *form);
 static int form_disabled(const struct dom_element *element);
 static int form_toggle(struct page *page, struct dom_element *element);
 static const struct dom_node *form_next(const struct dom_node *node, const struct dom_node *root);
@@ -196,6 +198,7 @@ page_activate_control(
 	int field;
 	int disabled;
 	int canceled;
+	int blocking;
 	int error;
 
 	UNUSED_PARAMETER(href);
@@ -247,7 +250,8 @@ page_activate_control(
 
 	/*
 	 * A field submits through its form's default button: that button's click
-	 * is fired, and a form with no such button submits without one.  A
+	 * is fired, and a form with no such button submits without one unless
+	 * it has more than one field that blocks implicit submission.  A
 	 * disabled default button submits nothing.  A checkbox or a radio button
 	 * submits through the first submit button that is not disabled, and
 	 * not without one.
@@ -256,6 +260,12 @@ page_activate_control(
 		submitter = form_default_button(form, !field);
 		if (submitter == NULL && !field)
 			return 0;
+		if (submitter == NULL) {
+			blocking = form_blocking_fields(form);
+			if (blocking > 1)
+				return 0;
+		}
+
 		if (submitter != NULL) {
 			disabled = dom_element_disabled(submitter);
 			if (disabled)
@@ -1326,6 +1336,79 @@ form_default_button(
 
 	/* The form has no submit button. */
 	return NULL;
+}
+
+/*
+ * Tells whether an element is a field that blocks implicit submission: a
+ * text-like input or a password field, disabled, read-only or hidden as it
+ * may be.  The date and time inputs, range, color and file do not block,
+ * as in Chromium (though the HTML Standard counts the date and time ones).
+ */
+static int
+form_blocks_submission(
+	const struct dom_element *element)
+{
+	static const char *const others[] = {
+	    "range", "color", "file", "date", "month", "week", "time", "datetime-local", NULL};
+	struct vm_string *type;
+	size_t index;
+	int kind;
+	int same;
+
+	/* Only an input is such a field; a password field always is. */
+	if (element->tag != DOM_TAG_INPUT)
+		return 0;
+	kind = dom_control_kind(element);
+	if (kind == DOM_CONTROL_PASSWORD)
+		return 1;
+	if (kind != DOM_CONTROL_TEXT)
+		return 0;
+
+	/* A text field is one unless its type is one of those drawn as a text field here only. */
+	type = dom_attribute_ascii(element, "type");
+	if (type == NULL)
+		return 1;
+	for (index = 0; others[index] != NULL; index++) {
+		same = form_equal_folded(type, others[index]);
+		if (same)
+			return 0;
+	}
+
+	/* A text-like field. */
+	return 1;
+}
+
+/* Counts the fields a form owns that block implicit submission, up to two (only "more than one" matters). */
+static int
+form_blocking_fields(
+	struct dom_element *form)
+{
+	const struct dom_node *root;
+	const struct dom_node *node;
+	struct dom_element *element;
+	struct dom_element *owner;
+	int blocks;
+	int count;
+
+	/* The tree the form is in (a field outside the form may name it), in tree order. */
+	root = &form->node;
+	while (root->parent != NULL)
+		root = root->parent;
+	count = 0;
+	for (node = root->first_child; node != NULL && count < 2; node = form_next(node, root)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		element = (struct dom_element *)node;
+		blocks = form_blocks_submission(element);
+		if (!blocks)
+			continue;
+		owner = dom_form_owner(element);
+		if (owner == form)
+			count++;
+	}
+
+	/* The count, at most two. */
+	return count;
 }
 
 /* Tells whether a control is disabled: its own disabled attribute (fieldsets are not looked at in this pass). */
