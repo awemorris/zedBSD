@@ -43,6 +43,20 @@
 #define BOX_DISCLOSURE_CLOSED	0x25b8U
 #define BOX_DISCLOSURE_OPEN	0x25beU
 
+/*
+ * Where the walk over a block's inline content has got to: the forced
+ * breaks passed, the last box of the content walked so far, the last one
+ * that is not collapsible whitespace (whitespace may leave no fragment), and
+ * the line to start looking for their fragments from (the lines holding the
+ * content only advance along the walk).
+ */
+struct box_static_walk {
+	size_t breaks;
+	const struct layout_box *before;
+	const struct layout_box *solid;
+	size_t line;
+};
+
 static int box_root_flow(struct layout_tree *tree, struct layout_box *root);
 static int box_wants_own_tracks(const struct css_style *style);
 static struct css_track *box_copy_tracks(struct layout_tree *tree, const struct css_track *tracks, int count, int capacity);
@@ -109,7 +123,8 @@ static void box_transform_place(struct layout_box *box, layout_unit *moved_x, la
 static void box_transform_take(struct css_style *style, const struct css_style *from, struct css_transform_op *ops);
 static layout_unit box_transform_reach(const struct layout_box *box);
 static void box_transform_translation(const struct layout_box *box, const struct css_style *style, layout_unit *dx, layout_unit *dy);
-static void box_static_inline(const struct layout_box *block, struct layout_box *box, layout_unit x, layout_unit y, size_t *breaks);
+static void box_static_inline(const struct layout_box *block, struct layout_box *box, layout_unit x, layout_unit y, struct box_static_walk *walk);
+static void box_static_line(const struct layout_box *block, struct layout_box *child, layout_unit x, layout_unit y, struct box_static_walk *walk);
 static int box_build_tree(struct layout_tree *tree, const struct layout_tree *previous, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition);
 
 /* The number the next tree gets (boxes carry the number of the tree that made them). */
@@ -507,7 +522,7 @@ layout_absolute(
 	struct layout_box *child;
 	layout_unit content_x;
 	layout_unit content_y;
-	size_t breaks;
+	struct box_static_walk walk;
 	layout_unit dx;
 	layout_unit dy;
 
@@ -538,8 +553,11 @@ layout_absolute(
 	/* The lines are relative to the block; boxes out of the flow among them start at its content's top. */
 	if (box->children_inline && !(box->line_count == 0 && box->physical_style == NULL && box->style->writing_mode != CSS_WRITING_HORIZONTAL_TB)) {
 		box_inline_relative(box);
-		breaks = 0;
-		box_static_inline(box, box, content_x, content_y, &breaks);
+		walk.breaks = 0;
+		walk.before = NULL;
+		walk.solid = NULL;
+		walk.line = 0;
+		box_static_inline(box, box, content_x, content_y, &walk);
 		return;
 	}
 
@@ -5857,9 +5875,10 @@ box_relative_within(
 
 /*
  * Gives the boxes out of the flow inside a block's inline content their
- * static position (the content's top left), and makes the floats and the
- * inline blocks there absolute (they were placed relative to the content
- * box).
+ * static position (where they would have stood on their line), and makes
+ * the floats and the inline blocks there absolute (they were placed
+ * relative to the content box).  before is the last box of the content
+ * walked so far.
  */
 static void
 box_static_inline(
@@ -5867,10 +5886,12 @@ box_static_inline(
 	struct layout_box *box,
 	layout_unit x,
 	layout_unit y,
-	size_t *breaks)
+	struct box_static_walk *walk)
 {
 	struct layout_box *child;
 	const struct layout_line *line;
+	const struct layout_box *inside;
+	const struct layout_box *inside_solid;
 	layout_unit dx;
 	layout_unit dy;
 
@@ -5896,12 +5917,15 @@ box_static_inline(
 			}
 
 			/* After a forced break it is on a later line. */
-			if (*breaks != 0 && block->line_count != 0) {
-				line = &block->lines[*breaks < block->line_count ? *breaks : block->line_count - 1U];
+			if (walk->breaks != 0 && block->line_count != 0) {
+				line = &block->lines[walk->breaks < block->line_count ? walk->breaks : block->line_count - 1U];
 				child->static_y = y + line->y;
-				if (*breaks >= block->line_count)
+				if (walk->breaks >= block->line_count)
 					child->static_y += line->height;
 			}
+
+			/* On its line: after the content before it. */
+			box_static_line(block, child, x, y, walk);
 			continue;
 		}
 
@@ -5909,16 +5933,173 @@ box_static_inline(
 		if (child->floating != CSS_FLOAT_NONE || child->atomic || child->svg_foreign) {
 			layout_inline_offset(child, block, &dx, &dy);
 			layout_absolute(child, x + dx, y + dy);
+			if (child->floating == CSS_FLOAT_NONE) {
+				walk->before = child;
+				walk->solid = child;
+			}
 			continue;
 		}
 
 		/* A forced break starts the next line. */
 		if (child->kind == LAYOUT_LINE_BREAK)
-			(*breaks)++;
+			walk->breaks++;
 
-		/* An inline box's content. */
-		box_static_inline(block, child, x, y, breaks);
+		/* An inline box's content; the box itself is what comes before when it held some. */
+		inside = walk->before;
+		inside_solid = walk->solid;
+		if (child->kind != LAYOUT_INLINE) {
+			walk->before = child;
+			if (!box_is_whitespace(child))
+				walk->solid = child;
+		}
+		box_static_inline(block, child, x, y, walk);
+		if (child->kind == LAYOUT_INLINE && walk->before != inside)
+			walk->before = child;
+		if (child->kind == LAYOUT_INLINE && walk->solid != inside_solid)
+			walk->solid = child;
 	}
+}
+
+/*
+ * Moves the static position of a box out of the flow among a block's lines
+ * to its line: its inline start after the last fragment of the content
+ * before it (that content's own relative offsets taken out), at the line's
+ * content start when no content comes before it, and its block start at the
+ * line's (the right edge in vertical-rl).  A horizontal right to left line
+ * only moves it down to its line; a sideways line and a vertical right to
+ * left one keep the content's start.
+ */
+static void
+box_static_line(
+	const struct layout_box *block,
+	struct layout_box *child,
+	layout_unit x,
+	layout_unit y,
+	struct box_static_walk *walk)
+{
+	const struct layout_line *line;
+	const struct layout_fragment *fragment;
+	const struct layout_box *before;
+	const struct layout_box *solid;
+	const struct layout_box *owner;
+	layout_unit along;
+	layout_unit along_solid;
+	layout_unit edge;
+	layout_unit dx;
+	layout_unit dy;
+	size_t found;
+	size_t found_solid;
+	size_t index;
+	size_t at;
+	int depth;
+	int after;
+	int hit;
+	int rtl;
+
+	rtl = block->style->direction == CSS_DIRECTION_RTL;
+	if (block->line_count == 0 || block->vertical_inline == 2 || (block->vertical_inline != 0 && rtl))
+		return;
+
+	/*
+	 * The line and the end of the last fragment that the content before it
+	 * (or a box inside that) made; when that content made none (whitespace
+	 * collapsed away), the last content before it that is not whitespace,
+	 * unless that is a forced break.
+	 */
+	before = walk->before;
+	solid = walk->solid;
+	if (solid == NULL || solid->kind == LAYOUT_LINE_BREAK)
+		solid = before;
+	found = SIZE_MAX;
+	found_solid = SIZE_MAX;
+	along = 0;
+	along_solid = 0;
+	if (before != NULL && before->kind != LAYOUT_LINE_BREAK) {
+		/*
+		 * Its lines follow the ones of that content; a line of only other
+		 * content after them ends the search (a line of a forced break alone
+		 * holds no fragment).
+		 */
+		for (index = walk->line; index < block->line_count; index++) {
+			line = &block->lines[index];
+			hit = 0;
+			for (at = 0; at < line->fragment_count; at++) {
+				fragment = &line->fragments[at];
+				owner = fragment->box;
+				for (depth = 0; owner != NULL && owner != before && owner != solid && owner != block && depth < 64; depth++)
+					owner = owner->parent;
+				if (owner != before && owner != solid)
+					continue;
+				hit = 1;
+				layout_inline_offset(fragment->box, block, &dx, &dy);
+				edge = fragment->x - dx + fragment->width;
+				if (owner == before) {
+					if (found != index || edge > along)
+						along = edge;
+					found = index;
+				} else {
+					if (found_solid != index || edge > along_solid)
+						along_solid = edge;
+					found_solid = index;
+				}
+			}
+			if (!hit && line->fragment_count != 0 && (found != SIZE_MAX || found_solid != SIZE_MAX))
+				break;
+		}
+		if (found == SIZE_MAX) {
+			found = found_solid;
+			along = along_solid;
+		}
+		if (found != SIZE_MAX)
+			walk->line = found;
+	}
+
+	/*
+	 * A box that was block-level before it left the flow would have started
+	 * a line of its own after that content: the next line's block start, at
+	 * the line's inline start.
+	 */
+	after = 0;
+	if (found != SIZE_MAX && child->style->display != CSS_DISPLAY_INLINE && child->style->display != CSS_DISPLAY_INLINE_BLOCK &&
+	    child->style->display != CSS_DISPLAY_INLINE_TABLE && child->style->display != CSS_DISPLAY_INLINE_FLEX &&
+	    child->style->display != CSS_DISPLAY_INLINE_GRID) {
+		after = 1;
+		along = 0;
+	}
+
+	/* Nothing before it on a line: the start of the line the forced breaks before it begin. */
+	if (found == SIZE_MAX) {
+		if (walk->breaks >= block->line_count)
+			return;
+		found = walk->breaks;
+		if (block->lines[found].fragment_count != 0)
+			along = block->lines[found].fragments[0].x;
+	}
+	line = &block->lines[found];
+
+	/* Across a horizontal line, down a vertical one. */
+	if (block->vertical_inline == 0) {
+		if (!rtl) {
+			child->static_x = x + line->left + along;
+			child->static_x_from_right = 0;
+		}
+		child->static_y = y + line->y + (after ? line->height : 0);
+	} else {
+		child->static_x_from_right = 0;
+		child->static_x = x + line->y;
+		if (block->style->writing_mode == CSS_WRITING_VERTICAL_RL) {
+			child->static_x += after ? 0 : line->height;
+			child->static_x_from_right = 1;
+		} else if (after) {
+			child->static_x += line->height;
+		}
+		child->static_y = y + line->left + along;
+	}
+
+	/* It moves with the relatively positioned inline boxes around it. */
+	layout_inline_offset(child, block, &dx, &dy);
+	child->static_x += dx;
+	child->static_y += dy;
 }
 
 /*
