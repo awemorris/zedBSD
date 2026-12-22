@@ -1010,6 +1010,7 @@ struct fe_symbol {
 	struct fe_symbol *shadowed;	/* same name in the enclosing scope (lookup chain) */
 	int is_constexpr;		/* OBJECT declared constexpr (C23 6.7.2): a named constant (6.6p7) whose value is constexpr_init */
 	const struct fe_init *constexpr_init;	/* OBJECT with is_constexpr: the checked initializer, the source of the named constant's value (items converted to the member types; a part with no item is zero); NULL otherwise */
+	const char *asm_register;	/* register OBJECT of a block: the canonical register its asm label names, or NULL */
 	const char *asm_name;		/* interned; the symbol name from an asm label, or NULL; kept on the entity, so every declaration of the identifier shares it */
 	int in_own_initializer;		/* the identifier of an underspecified declaration (auto type inference or constexpr, C23 6.7.1p12) while its initializer is parsed: it hides the outer name and a use of it is an error (C23 6.2.1p7); 0 once the definition is complete */
 };
@@ -1333,6 +1334,7 @@ struct fe_asm_operand {
 	const char *name;		/* interned [name], or NULL */
 	struct fe_expr *expr;
 	uint64_t constant;		/* i, n: the value, sign- or zero-extended from its type */
+	const char *reg;		/* the register a register variable fixes, or NULL */
 	struct zc_loc loc;		/* the constraint string */
 };
 

@@ -214,6 +214,7 @@ static void test_translation_cpuid(void);
 static void test_translation_forms(void);
 static void test_riscv64_asm(void);
 static void test_arm64_asm(void);
+static void test_register_variables(void);
 
 /*
  * Opens source under a target and standard: 0, or -1.
@@ -1265,6 +1266,67 @@ test_arm64_asm(void)
 }
 
 /*
+ * A register variable with an asm label holds its register in an asm
+ * statement that uses it as an operand: the registers of the three
+ * targets, and the mistakes the compiler finds.
+ */
+static void
+test_register_variables(void)
+{
+	static const char *const x86_needles[] = {
+		"out r@rax.i64 [v", "in r@r10.i64 v", "in 0.i64 v", NULL
+	};
+	static const char *const arm64_needles[] = {
+		"out r@x0.i64 [v", "out r@x1.i64 [v", "in 0.i64 v", "in 1.i64 v", NULL
+	};
+	static const char *const riscv64_needles[] = {
+		"out r@a0.i64 [v", "in r@a7.i64 v", "in 0.i64 v", NULL
+	};
+	static const char *const float_needles[] = {
+		"out x@xmm3.f64 [v", NULL
+	};
+
+	/* The variables an operand names are in their registers. */
+	expect_ir_on("x86_64",
+		     "long f(long n)\n{ register long r10 __asm__(\"r10\") = n; register long rax __asm__(\"rax\") = 60;\n"
+		     "  __asm__ volatile(\"syscall\" : \"+r\"(rax) : \"r\"(r10) : \"rcx\", \"r11\", \"memory\"); return rax; }\n",
+		     x86_needles);
+	expect_ir_on("arm64",
+		     "unsigned long f(unsigned long n)\n{ register unsigned long x0 __asm__(\"x0\") = n; register unsigned long x1 __asm__(\"x1\") = n;\n"
+		     "  __asm__ volatile(\"smc #0\" : \"+r\"(x0), \"+r\"(x1) : : \"memory\"); return x0; }\n",
+		     arm64_needles);
+	expect_ir_on("riscv64",
+		     "long f(long n)\n{ register long a0 __asm__(\"a0\") = n; register long a7 __asm__(\"a7\") = 93;\n"
+		     "  __asm__ volatile(\"ecall\" : \"+r\"(a0) : \"r\"(a7) : \"memory\"); return a0; }\n",
+		     riscv64_needles);
+	expect_ir_on("x86_64",
+		     "double f(void)\n{ register double d __asm__(\"xmm3\"); __asm__(\"xorpd %0, %0\" : \"=x\"(d)); return d; }\n",
+		     float_needles);
+
+	/* A register variable that is no operand of an asm statement is an ordinary variable. */
+	expect_translated("long f(long n)\n{ register long r __asm__(\"rbx\") = n; return r + 1; }\n");
+
+	/* A name that is no register of the target, a register the compiler keeps, a type that is no scalar, and a variable that is not a register one. */
+	expect_errors_on("x86_64", "void f(void)\n{ register long r __asm__(\"x0\"); }\n", "invalid register name 'x0'");
+	expect_errors_on("x86_64", "void f(void)\n{ register long r __asm__(\"rsp\"); }\n", "is kept by the compiler");
+	expect_errors_on("arm64", "void f(void)\n{ register long r __asm__(\"sp\"); }\n", "is kept by the compiler");
+	expect_errors_on("arm64", "void f(void)\n{ register long r __asm__(\"x29\"); }\n", "is kept by the compiler");
+	expect_errors_on("arm64", "void f(void)\n{ register long r __asm__(\"x18\"); }\n", "is kept by the compiler");
+	expect_errors_on("riscv64", "void f(void)\n{ register long r __asm__(\"sp\"); }\n", "is kept by the compiler");
+	expect_errors_on("riscv64", "void f(void)\n{ register long r __asm__(\"gp\"); }\n", "is kept by the compiler");
+	expect_errors_on("x86_64", "struct s { long a, b; };\nvoid f(void)\n{ register struct s r __asm__(\"rbx\"); }\n", "does not have a scalar type");
+	expect_errors_on("x86_64", "void f(void)\n{ static long r __asm__(\"rbx\"); }\n", "asm label on a block-scope declaration is not supported");
+
+	/* A letter that fixes another register, and a letter of the other class. */
+	expect_errors_on("x86_64", "long f(void)\n{ register long r __asm__(\"rbx\") = 1; __asm__(\"\" : : \"a\"(r)); return 0; }\n", "constraint asks for");
+	expect_errors_on("arm64", "void f(void)\n{ register long r __asm__(\"x0\") = 1; __asm__(\"\" : : \"w\"(r)); }\n", "constraint cannot use");
+
+	/* Two operands in one register, and an operand in a register that is also clobbered. */
+	expect_errors_on("arm64", "void f(void)\n{ register long a __asm__(\"x0\") = 1; register long b __asm__(\"x0\") = 2; __asm__(\"\" : : \"r\"(a), \"r\"(b)); }\n", "two asm inputs use the register 'x0'");
+	expect_errors_on("arm64", "void f(void)\n{ register long a __asm__(\"x0\") = 1; __asm__(\"\" : : \"r\"(a) : \"x0\"); }\n", "the asm clobber 'x0' is the register of an operand");
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -1283,6 +1345,7 @@ main(void)
 	test_translation_forms();
 	test_riscv64_asm();
 	test_arm64_asm();
+	test_register_variables();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_asm_stmt");

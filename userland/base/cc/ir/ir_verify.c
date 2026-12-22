@@ -44,6 +44,7 @@ static int verify_operand_type(const struct ir_module *module, const struct ir_f
 static int verify_call(const struct ir_module *module, const struct ir_func *func, const struct ir_inst *inst, struct zc_diag *diag);
 static int verify_asm(const struct ir_module *module, const struct ir_func *func, const struct ir_inst *inst, struct zc_diag *diag);
 static int verify_asm_operand(const struct ir_asm_target *target, const struct ir_module *module, const struct ir_func *func, const struct ir_inst *inst, unsigned index, struct zc_diag *diag);
+static const char *asm_operand_register(const struct ir_asm_target *target, const struct ir_asm *inline_asm, const struct ir_asm_operand *operand);
 static int verify_asm_registers(const struct ir_asm_target *target, const struct ir_inst *inst, struct zc_diag *diag);
 static int verify_asm_clobbers(const struct ir_asm_target *target, const struct ir_inst *inst, struct zc_diag *diag);
 static int verify_asm_text(const struct ir_asm_target *target, const struct ir_inst *inst, struct zc_diag *diag);
@@ -1132,6 +1133,23 @@ verify_asm_operand(
 		problems++;
 	}
 
+	/* V25: a register variable's register is one an asm may use, of the class and the register the letter allows. */
+	if (operand->reg != NULL) {
+		if (ir_asm_is_clobber_name(target, operand->reg) == 0) {
+			report_format(diag, &inst->loc, "V25", "asm operand %u is in '%s', which is not a register an asm may use", index, operand->reg);
+			problems++;
+		} else if (asm_letter_in(target->general_letters, letter) == 0 && asm_letter_in(target->vector_letters, letter) == 0) {
+			report_format(diag, &inst->loc, "V25", "asm operand %u of letter %c is in a register", index, letter);
+			problems++;
+		} else if (asm_letter_in(target->vector_letters, letter) != ir_asm_register_is_vector(target, operand->reg)) {
+			report_format(diag, &inst->loc, "V25", "asm operand %u of letter %c is in '%s' of the other class", index, letter, operand->reg);
+			problems++;
+		} else if (ir_asm_fixed_name(target, letter) != NULL && strcmp(ir_asm_fixed_name(target, letter), operand->reg) != 0) {
+			report_format(diag, &inst->loc, "V25", "asm operand %u of letter %c is not in '%s'", index, letter, operand->reg);
+			problems++;
+		}
+	}
+
 	/* V25: the letter suits the side it is on, and fixes the type and the value the operand may have. */
 	is_address = 0;
 	allows_imm = 0;
@@ -1281,6 +1299,27 @@ verify_asm_operand(
 	return problems;
 }
 
+/* Returns the register an operand is fixed to: by a register variable, by its letter, or by the output it is tied to; NULL for none. */
+static const char *
+asm_operand_register(
+	const struct ir_asm_target *target,
+	const struct ir_asm *inline_asm,
+	const struct ir_asm_operand *operand)
+{
+	const struct ir_asm_operand *tied;
+
+	/* A digit takes the register of its output. */
+	tied = operand;
+	if (operand->letter >= '0' && operand->letter <= '9' && (unsigned)(operand->letter - '0') < inline_asm->output_count)
+		tied = &inline_asm->operands[operand->letter - '0'];
+
+	if (tied->reg != NULL)
+		return tied->reg;
+
+	/* Succeeded: the register of the letter, if it fixes one. */
+	return ir_asm_fixed_name(target, tied->letter);
+}
+
 /* Checks that no two outputs, no two inputs and no early output and input share a fixed register (V25). */
 static int
 verify_asm_registers(
@@ -1303,9 +1342,7 @@ verify_asm_registers(
 	     index < inline_asm->operand_count;
 	     index++) {
 		operand = &inline_asm->operands[index];
-		name = ir_asm_fixed_name(target, operand->letter);
-		if (operand->letter >= '0' && operand->letter <= '9' && (unsigned)(operand->letter - '0') < inline_asm->output_count)
-			name = ir_asm_fixed_name(target, inline_asm->operands[operand->letter - '0'].letter);
+		name = asm_operand_register(target, inline_asm, operand);
 
 		if (name == NULL)
 			continue;
@@ -1314,9 +1351,7 @@ verify_asm_registers(
 		     second < inline_asm->operand_count;
 		     second++) {
 			other = &inline_asm->operands[second];
-			other_name = ir_asm_fixed_name(target, other->letter);
-			if (other->letter >= '0' && other->letter <= '9' && (unsigned)(other->letter - '0') < inline_asm->output_count)
-				other_name = ir_asm_fixed_name(target, inline_asm->operands[other->letter - '0'].letter);
+			other_name = asm_operand_register(target, inline_asm, other);
 
 			if (other_name == NULL || strcmp(name, other_name) != 0)
 				continue;
@@ -1344,9 +1379,7 @@ verify_asm_registers(
 		     second < inline_asm->operand_count;
 		     second++) {
 			other = &inline_asm->operands[second];
-			other_name = ir_asm_fixed_name(target, other->letter);
-			if (other->letter >= '0' && other->letter <= '9' && (unsigned)(other->letter - '0') < inline_asm->output_count)
-				other_name = ir_asm_fixed_name(target, inline_asm->operands[other->letter - '0'].letter);
+			other_name = asm_operand_register(target, inline_asm, other);
 
 			if (other_name != NULL && inline_asm->clobbers[index] != NULL && strcmp(inline_asm->clobbers[index], other_name) == 0) {
 				report_format(diag, &inst->loc, "V25", "the asm clobber '%s' is the register of an operand", other_name);

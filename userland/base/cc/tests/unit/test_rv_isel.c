@@ -4825,6 +4825,101 @@ check_asm_lists(
 	check_register_list("asm clobbers", description->clobbers, clobbers, clobber_count);
 }
 
+/* Checks that an operand of a register variable is put in the register its variable names, and that a callee-saved one is recorded for the prologue. */
+static void
+test_rv_lower_asm_register_variable(void)
+{
+	static const char *const fixed_ir[] = {
+		"func $f global (i64 v1) -> i64 {",
+		"  slot s0 size 8 align 8 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  asm \"T\" (out r@a1.i64 [v2], in r@a7.i64 v1) !volatile",
+		"  v3 = load.i64 [v2+0] align 8",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	static const char *const fixed_expected[] = {
+		"0: MV v0, %a0",
+		"0: J b1",
+		"1: SLOTADDR v1, [slot0+0].8",
+		"1: MV %a7, v0",
+		"1: ASM",
+		"1: SD [v1+0].8, %a1",
+		"1: LD v2, [v1+0].8",
+		"1: MV %a0, v2",
+		"1: RET mask=1",
+		NULL
+	};
+	static const char *const saved_ir[] = {
+		"func $g global () -> i64 {",
+		"  slot s0 size 8 align 8 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  asm \"T\" (out r@s1.i64 [v1]) !volatile",
+		"  v2 = load.i64 [v1+0] align 8",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const saved_expected[] = {
+		"0: J b1",
+		"1: SLOTADDR v0, [slot0+0].8",
+		"1: ASM",
+		"1: SD [v0+0].8, %s1",
+		"1: LD v1, [v0+0].8",
+		"1: MV %a0, v1",
+		"1: RET mask=1",
+		NULL
+	};
+	static const cg_reg fixed_uses[] = { RV_X17 };
+	static const cg_reg fixed_defs[] = { RV_X11 };
+	static const cg_reg saved_defs[] = { RV_X9 };
+	struct fixture fx;
+	const struct cg_inst *inst;
+
+	/* The output is in a1 and the input in a7, as the variables name them. */
+	fixture_parse(&fx, fixed_ir);
+	if (fx.parsed)
+		fixture_lower(&fx, "f");
+
+	compare_lowered("asm register variables", &fx, fixed_expected);
+	inst = NULL;
+	if (fx.lowered)
+		inst = find_instruction(&fx.func, RV_ASM, 0);
+
+	CHECK(inst != NULL);
+	if (inst != NULL) {
+		CHECK_U64(inst->inline_asm->operand_count, 2);
+		check_asm_operand(inst->inline_asm, 0, CG_ASM_REG, RV_X11, 8, 0);
+		check_asm_operand(inst->inline_asm, 1, CG_ASM_REG, RV_X17, 8, 0);
+		check_asm_lists(inst->inline_asm, fixed_uses, 1, fixed_defs, 1, NULL, 0);
+		CHECK_U64(fx.func.used_callee_saved, 0);
+	}
+
+	fixture_close(&fx);
+
+	/* An output in a callee-saved register is saved by the prologue. */
+	fixture_parse(&fx, saved_ir);
+	if (fx.parsed)
+		fixture_lower(&fx, "g");
+
+	compare_lowered("asm register variable saved", &fx, saved_expected);
+	inst = NULL;
+	if (fx.lowered)
+		inst = find_instruction(&fx.func, RV_ASM, 0);
+
+	CHECK(inst != NULL);
+	if (inst != NULL) {
+		check_asm_operand(inst->inline_asm, 0, CG_ASM_REG, RV_X9, 8, 0);
+		check_asm_lists(inst->inline_asm, NULL, 0, saved_defs, 1, NULL, 0);
+		CHECK_U64(fx.func.used_callee_saved, (uint64_t)1 << RV_X9);
+	}
+
+	fixture_close(&fx);
+}
+
 /* Checks the lowering of inline assembly: where the operands are put, the lists of the description and the callee-saved registers it records. */
 static void
 test_rv_lower_asm(void)
@@ -5367,6 +5462,7 @@ main(void)
 	test_rv_lower_frameaddr();
 	test_rv_lower_retaddr();
 	test_rv_lower_asm();
+	test_rv_lower_asm_register_variable();
 	test_rv_lower_asm_no_register();
 	test_rv_every_ir_opcode_covered();
 

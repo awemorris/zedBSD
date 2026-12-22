@@ -4444,6 +4444,60 @@ test_lower_asm(void)
 	static const cg_reg later_uses[] = { X64_RDX, X64_RCX, CG_REG_NONE };
 	static const cg_reg later_defs[] = { X64_RAX, CG_REG_NONE };
 
+	static const char *const variable_ir[] = {
+		"func $v global (i32 v1) -> i32 {",
+		"  slot s0 size 4 align 4 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  asm \"T\" (out r@rax.i32 [v2], in r@r10.i32 v1)",
+		"  v3 = load.i32 [v2+0] align 4",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	static const char *const variable_mir[] = {
+		"0: MOV v0.4, %rdi.4",
+		"0: JMP b1",
+		"1: LEA v1.8, [s0+0].8",
+		"1: MOV %r10.4, v0.4",
+		"1: ASM",
+		"1: MOV [v1+0].4, %rax.4",
+		"1: MOV v2.4, [v1+0].4",
+		"1: MOV %rax.4, v2.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const struct asm_operand_expectation variable_operands[2] = {
+		{ CG_ASM_REG, X64_RAX, 4, 0 }, { CG_ASM_REG, X64_R10, 4, 0 }
+	};
+	static const cg_reg variable_uses[] = { X64_R10, CG_REG_NONE };
+	static const cg_reg variable_defs[] = { X64_RAX, CG_REG_NONE };
+	static const char *const saved_ir[] = {
+		"func $w global () -> i32 {",
+		"  slot s0 size 4 align 4 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  asm \"T\" (out r@rbx.i32 [v1])",
+		"  v2 = load.i32 [v1+0] align 4",
+		"  ret v2",
+		"}",
+		NULL
+	};
+	static const char *const saved_mir[] = {
+		"0: JMP b1",
+		"1: LEA v0.8, [s0+0].8",
+		"1: ASM",
+		"1: MOV [v0+0].4, %rbx.4",
+		"1: MOV v1.4, [v0+0].4",
+		"1: MOV %rax.4, v1.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const struct asm_operand_expectation saved_operands[1] = {
+		{ CG_ASM_REG, X64_RBX, 4, 0 }
+	};
+	static const cg_reg saved_defs[] = { X64_RBX, CG_REG_NONE };
+
 	static const char *const empty_ir[] = {
 		"func $e global (i32 v1) -> i32 {",
 		"  slot s0 size 4 align 4 taken",
@@ -4468,6 +4522,8 @@ test_lower_asm(void)
 	expect_asm_function("asm chosen registers", chosen_ir, "g", chosen_mir, 3, chosen_operands, chosen_uses, chosen_defs, chosen_clobbers, 0);
 	expect_asm_function("asm matched and constant", matched_ir, "h", matched_mir, 3, matched_operands, matched_uses, matched_defs, matched_clobbers, ((uint64_t)1 << X64_RBX) | ((uint64_t)1 << X64_R12));
 	expect_asm_function("asm fixed input after a register input", later_ir, "k", later_mir, 3, later_operands, later_uses, later_defs, none, 0);
+	expect_asm_function("asm register variables", variable_ir, "v", variable_mir, 2, variable_operands, variable_uses, variable_defs, none, 0);
+	expect_asm_function("asm register variable saved", saved_ir, "w", saved_mir, 1, saved_operands, none, saved_defs, none, (uint64_t)1 << X64_RBX);
 
 	/* The operand information of a statement without its description is a fault of the lowering; with one it says nothing else. */
 	fixture_parse(&fx, matched_ir);

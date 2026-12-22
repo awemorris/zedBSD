@@ -98,6 +98,7 @@ static int integer_type_fits(struct fe_ctx *ctx, const struct fe_type *type, con
 static int is_float_type(const struct fe_type *type);
 static int is_atomic_object(const struct fe_expr *expr);
 static int is_writable_memory_output(const struct fe_expr *expr);
+static void apply_register_variables(struct fe_ctx *ctx, const struct ir_asm_target *target, struct asm_item *items, unsigned count);
 static void check_registers(struct fe_ctx *ctx, const struct ir_asm_target *target, const struct asm_item *items, unsigned output_count, unsigned count);
 static void convert_clobbers(struct fe_ctx *ctx, const struct ir_asm_target *target, const struct asm_item *items, unsigned output_count, unsigned count, const struct asm_clobber *clobbers, unsigned clobber_count, struct fe_asm *inline_asm);
 static const char *rewrite_template(struct fe_ctx *ctx, const struct ir_asm_target *target, const struct zc_loc *loc, const char *text, size_t length, const struct asm_item *items, unsigned output_count, unsigned count);
@@ -486,6 +487,9 @@ operand_register(
 	unsigned number;
 
 	letter = items[index].operand.letter;
+	if (items[index].operand.reg != NULL)
+		return items[index].operand.reg;
+
 	name = ir_asm_fixed_name(target, letter);
 	if (name != NULL)
 		return name;
@@ -494,6 +498,9 @@ operand_register(
 	if (letter >= '0' && letter <= '9') {
 		number = (unsigned)(letter - '0');
 		if (number < output_count) {
+			if (items[number].operand.reg != NULL)
+				return items[number].operand.reg;
+
 			name = ir_asm_fixed_name(target, items[number].operand.letter);
 			return name;
 		}
@@ -627,8 +634,10 @@ check_asm(
 	check_matching(ctx, items, output_count, count);
 
 	/* The types need typed expressions, which the syntax-only mode does not make. */
-	if (ctx->options->syntax_only == 0)
+	if (ctx->options->syntax_only == 0) {
 		check_operand_types(ctx, target, items, output_count, count);
+		apply_register_variables(ctx, target, items, count);
+	}
 
 	check_registers(ctx, target, items, output_count, count);
 	convert_clobbers(ctx, target, items, output_count, count, clobbers, clobber_count, inline_asm);
@@ -1249,6 +1258,58 @@ is_atomic_object(
 
 	/* Succeeded: the object is not atomic. */
 	return 0;
+}
+
+/*
+ * Puts each register operand that is a register variable with an asm label
+ * in the register the label names.  A letter that fixes another register,
+ * or a register of the other class, is an error.
+ */
+static void
+apply_register_variables(
+	struct fe_ctx *ctx,
+	const struct ir_asm_target *target,
+	struct asm_item *items,
+	unsigned count)
+{
+	const struct fe_expr *expr;
+	const char *reg;
+	const char *fixed;
+	unsigned index;
+	char letter;
+	int is_vector;
+
+	for (index = 0;
+	     index < count;
+	     index++) {
+		letter = items[index].operand.letter;
+		expr = items[index].operand.expr;
+
+		/* Only an operand in a register of its own choice, written as the variable itself, is placed. */
+		if (letter == '\0' || letter == 'm' || letter == 'i' || letter == 'n' || (letter >= '0' && letter <= '9'))
+			continue;
+
+		if (expr == NULL || expr->kind != FE_E_IDENT || expr->symbol == NULL || expr->symbol->asm_register == NULL)
+			continue;
+
+		reg = expr->symbol->asm_register;
+
+		/* A letter that fixes a register has to fix that one. */
+		fixed = ir_asm_fixed_name(target, letter);
+		if (fixed != NULL && strcmp(fixed, reg) != 0) {
+			zc_error(ctx->diag, &items[index].operand.loc, "asm operand %u is the register variable '%s' in '%s', but its constraint asks for '%s'", index, expr->symbol->name, reg, fixed);
+			continue;
+		}
+
+		/* The register is of the class the letter asks for. */
+		is_vector = letter_is_in(target->vector_letters, letter);
+		if (is_vector != ir_asm_register_is_vector(target, reg)) {
+			zc_error(ctx->diag, &items[index].operand.loc, "asm operand %u is the register variable '%s' in '%s', which its constraint cannot use", index, expr->symbol->name, reg);
+			continue;
+		}
+
+		items[index].operand.reg = reg;
+	}
 }
 
 /*

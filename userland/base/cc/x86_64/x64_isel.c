@@ -4650,6 +4650,9 @@ x64_asm_choose_registers(
 	     number++) {
 		operand = &description->operands[number];
 		place[number] = x64_asm_fixed_register(operand->letter);
+		if (operand->reg != NULL)
+			place[number] = x64_asm_clobber_register(operand->reg);
+
 		if (place[number] == CG_REG_NONE)
 			continue;
 
@@ -4665,6 +4668,9 @@ x64_asm_choose_registers(
 	     number++) {
 		operand = &description->operands[number];
 		if (operand->letter != 'r' && operand->letter != 'x')
+			continue;
+
+		if (place[number] != CG_REG_NONE)
 			continue;
 
 		table = x64_gpr_allocatable;

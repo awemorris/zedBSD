@@ -265,6 +265,7 @@ static struct fe_derive *declarator_function(const struct fe_declarator *declara
 static void check_alignas(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_type *type, enum fe_symbol_kind kind, enum fe_storage storage, const struct zc_loc *loc, const char *name);
 static void check_automatic_alignment(struct fe_ctx *ctx, const struct fe_type *type, unsigned requested, const struct zc_loc *loc, const char *name);
 static int check_thread_local(struct fe_ctx *ctx, enum fe_symbol_kind kind, enum fe_storage storage, int is_function, int at_file_scope, const struct zc_loc *loc, const char *name);
+static const char *register_variable_name(struct fe_ctx *ctx, const char *spelling, const struct fe_type *type, const struct zc_loc *loc, const char *name);
 static struct fe_symbol *declare(struct fe_ctx *ctx, const struct fe_declspec *spec, const struct fe_declarator *declarator, const struct fe_type *type, int is_definition, int has_initializer);
 static enum fe_linkage decide_linkage(struct fe_ctx *ctx, enum fe_storage storage, int is_function, const char *name, struct fe_symbol **prior);
 static int redeclare(struct fe_ctx *ctx, struct fe_symbol *prior, struct fe_symbol *entity, const struct fe_type *type, const struct zc_loc *loc);
@@ -4727,6 +4728,53 @@ check_thread_local(
 	return 0;
 }
 
+/*
+ * Returns the canonical name of the register that the asm label of a
+ * register object of a block names, or NULL after a diagnostic.  The
+ * register holds the object only where it is an operand of an asm
+ * statement, so it has to be one an operand may use.
+ */
+static const char *
+register_variable_name(
+	struct fe_ctx *ctx,
+	const char *spelling,
+	const struct fe_type *type,
+	const struct zc_loc *loc,
+	const char *name)
+{
+	const struct ir_asm_target *target;
+	const char *canonical;
+	unsigned char reserved;
+
+	/* Only a target with asm statements has registers to name. */
+	target = ir_asm_target_of(ctx->target->arch);
+	if (target == NULL) {
+		zc_error(ctx->diag, loc, "asm label on a block-scope declaration is not supported");
+		return NULL;
+	}
+
+	/* The label names a register of the target that the compiler does not keep for itself. */
+	canonical = ir_asm_register_name(target, spelling, &reserved);
+	if (canonical == NULL) {
+		zc_error(ctx->diag, loc, "invalid register name '%s' for register variable '%s'", spelling, name);
+		return NULL;
+	}
+
+	if (reserved != IR_ASM_FREE) {
+		zc_error(ctx->diag, loc, "register '%s' of register variable '%s' is kept by the compiler", spelling, name);
+		return NULL;
+	}
+
+	/* A register holds a scalar. */
+	if (fe_type_is_scalar(type) == 0) {
+		zc_error(ctx->diag, loc, "register variable '%s' does not have a scalar type", name);
+		return NULL;
+	}
+
+	/* Succeeded: the register the object is in for an asm statement. */
+	return canonical;
+}
+
 /* Declares the identifier of a declarator in the current scope with its linkage. */
 static struct fe_symbol *
 declare(
@@ -4745,6 +4793,7 @@ declare(
 	struct fe_attrs typedef_attrs;
 	struct zc_loc loc;
 	const char *name;
+	const char *register_name;
 	enum fe_symbol_kind kind;
 	enum fe_linkage linkage;
 	enum fe_storage storage;
@@ -4931,9 +4980,14 @@ declare(
 		return existing;
 	}
 
-	/* An object with no linkage has no symbol name for an asm label to replace. */
-	if (declarator->asm_name != NULL && linkage == FE_LINK_NONE)
-		zc_error(ctx->diag, &loc, "asm label on a block-scope declaration is not supported");
+	/* An object with no linkage has no symbol name for an asm label to replace; on a register object of a block the label names a register. */
+	register_name = NULL;
+	if (declarator->asm_name != NULL && linkage == FE_LINK_NONE) {
+		if (kind == FE_SYM_OBJECT && storage == FE_SC_REGISTER && at_file_scope == 0)
+			register_name = register_variable_name(ctx, declarator->asm_name, type, &loc, name);
+		else
+			zc_error(ctx->diag, &loc, "asm label on a block-scope declaration is not supported");
+	}
 
 	/* A variably modified type is allowed only on an identifier of a block with no linkage (C99 6.7.5.2p2). */
 	is_vm = fe_type_is_variably_modified(type);
@@ -4968,6 +5022,7 @@ declare(
 	symbol->is_noreturn = spec->is_noreturn;
 	symbol->is_thread_local = is_thread_local;
 	symbol->alignas = spec->alignas;
+	symbol->asm_register = register_name;
 	symbol->attrs = spec->attrs;
 	fe_decl_merge_attrs(&symbol->attrs, &declarator->attrs);
 	if (kind != FE_SYM_FUNCTION)

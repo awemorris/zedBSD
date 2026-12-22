@@ -220,6 +220,7 @@ struct ir_asm_operand {
 	unsigned flags;			/* IR_ASM_OPD_* */
 	enum ir_type type;		/* I8 to I64, F32, F64; IR_VOID for m */
 	struct ir_operand value;
+	const char *reg;		/* the canonical name of the register a register variable fixes, or NULL */
 };
 
 /*
@@ -300,6 +301,9 @@ const char *ir_asm_register_name(const struct ir_asm_target *target, const char 
 
 /* Tells whether a name is the canonical name of a register an asm may clobber. */
 int ir_asm_is_clobber_name(const struct ir_asm_target *target, const char *name);
+
+/* Tells whether a canonical register name is a floating or vector register of the target. */
+int ir_asm_register_is_vector(const struct ir_asm_target *target, const char *name);
 
 /*
  * C11 7.17.3 memory_order, in the order of the standard's enumeration.

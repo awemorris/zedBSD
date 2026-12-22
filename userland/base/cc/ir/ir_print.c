@@ -880,6 +880,11 @@ print_asm(
 
 		zc_buf_putc(out, ' ');
 		zc_buf_putc(out, operand->letter);
+		if (operand->reg != NULL) {
+			zc_buf_putc(out, '@');
+			zc_buf_puts(out, operand->reg);
+		}
+
 		zc_buf_putc(out, '.');
 		zc_buf_puts(out, ir_type_name(operand->type));
 		zc_buf_putc(out, ' ');

@@ -2257,6 +2257,85 @@ test_v25_inline_asm_arm64(void)
 	fixture_close(&f);
 }
 
+/*
+ * Checks the register of an operand that a register variable fixes: it has
+ * to be a register an asm may use, of the class of the letter and the
+ * register the letter fixes, and no other operand or clobber may use it.
+ */
+static void
+test_v25_register_variable(void)
+{
+	struct fixture f;
+	struct ir_asm *inline_asm;
+
+	/* The output in x0 and the input in x1 are fine. */
+	fixture_open(&f, &zc_target_arm64, IR_I32, 0);
+	inline_asm = emit_simple_asm(&f, "nop", 1);
+	inline_asm->operands[0].reg = "x0";
+	inline_asm->operands[1].reg = "x1";
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	/* A register the compiler keeps is no register an asm may use. */
+	fixture_open(&f, &zc_target_arm64, IR_I32, 0);
+	inline_asm = emit_simple_asm(&f, "nop", 0);
+	inline_asm->operands[0].reg = "x18";
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	CHECK(strstr(f.text, "not a register an asm may use") != NULL);
+	fixture_close(&f);
+
+	/* A vector register for the letter r is of the other class. */
+	fixture_open(&f, &zc_target_arm64, IR_I32, 0);
+	inline_asm = emit_simple_asm(&f, "nop", 0);
+	inline_asm->operands[0].reg = "v0";
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	CHECK(strstr(f.text, "of the other class") != NULL);
+	fixture_close(&f);
+
+	/* An output and an input may share a register that is no early output, and a clobber may not be the register of an operand. */
+	fixture_open(&f, &zc_target_arm64, IR_I32, 0);
+	inline_asm = emit_simple_asm(&f, "nop", 1);
+	inline_asm->operands[0].reg = "x0";
+	inline_asm->operands[1].reg = "x0";
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+
+	fixture_open(&f, &zc_target_arm64, IR_I32, 0);
+	inline_asm = ir_asm_new(&f.module, 1, 1);
+	inline_asm->text = "nop";
+	inline_asm->output_count = 1;
+	set_asm_operand(inline_asm, 0, 'r', IR_ASM_OPD_OUT, IR_I32, ir_opd_vreg(slot_address(&f)));
+	inline_asm->operands[0].reg = "x1";
+	inline_asm->clobbers[0] = "x1";
+	ir_emit_asm(&f.builder, inline_asm, IR_FLAG_VOLATILE);
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	CHECK(strstr(f.text, "clobber") != NULL);
+	fixture_close(&f);
+
+	/* A letter that fixes a register has to get that register. */
+	fixture_open_default(&f);
+	inline_asm = emit_simple_asm(&f, "nop", 0);
+	inline_asm->operands[0].letter = 'a';
+	inline_asm->operands[0].reg = "rbx";
+	finish(&f);
+	CHECK(has_rule(&f, "V25"));
+	CHECK(strstr(f.text, "is not in 'rbx'") != NULL);
+	fixture_close(&f);
+
+	fixture_open_default(&f);
+	inline_asm = emit_simple_asm(&f, "nop", 0);
+	inline_asm->operands[0].letter = 'a';
+	inline_asm->operands[0].reg = "rax";
+	finish(&f);
+	CHECK(is_clean(&f));
+	fixture_close(&f);
+}
+
 /* Checks v25 inline assembly. */
 static void
 test_v25_inline_asm(void)
@@ -2662,6 +2741,7 @@ main(void)
 	test_v25_inline_asm();
 	test_v25_inline_asm_riscv64();
 	test_v25_inline_asm_arm64();
+	test_v25_register_variable();
 	test_v26_call_conv();
 	test_pointer_type();
 
