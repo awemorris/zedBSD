@@ -580,6 +580,7 @@ static int cascade_type_folds(const struct dom_element *element);
 static int cascade_names_exact(const struct dom_element *element);
 static int cascade_name_folded(const struct vm_string *local_name, const struct vm_string *name);
 static int cascade_attribute_folded(const struct dom_element *element, const struct css_simple *simple);
+static int cascade_attribute_any(const struct dom_element *element, const struct css_simple *simple);
 static int cascade_class_atoms(struct css_engine *engine, struct vm_string *classes, struct vm_string *const **atoms, size_t *count);
 static int cascade_class_grow(struct css_engine *engine);
 static struct cascade_classes *cascade_class_slot(struct css_engine *engine, struct vm_string *classes);
@@ -5724,6 +5725,10 @@ cascade_simple_matches(
 		if (cascade_type_folds(element))
 			return cascade_attribute_folded(element, simple);
 
+		/* With *| each attribute of the name is asked, whatever its namespace. */
+		if (simple->any_namespace)
+			return cascade_attribute_any(element, simple);
+
 		/* An XML document's attribute names match the selector's name as written. */
 		if (cascade_names_exact(element) && simple->exact != NULL)
 			attribute = dom_element_find_attribute(element, DOM_NS_NONE, simple->exact);
@@ -7753,12 +7758,10 @@ cascade_has_subtree(
 			if (attribute != NULL)
 				cascade_has_reach(engine, cascade_has_find(engine, CSS_HAS_ID, attribute->value, 0, attribute->value->length), hit, &unresolved);
 
-			/* The attributes (of no namespace, as the selectors look for them). */
+			/* The attributes by their local names (in any namespace, as a selector with *| looks for them). */
 			if ((engine->has_kinds & (1U << CSS_HAS_ATTRIBUTE)) != 0U) {
 				for (index = 0; index < element->attribute_count; index++) {
 					attribute = &element->attributes[index];
-					if (attribute->ns != DOM_NS_NONE)
-						continue;
 					cascade_has_reach(engine, cascade_has_find(engine, CSS_HAS_ATTRIBUTE, attribute->name, 0, attribute->name->length), hit, &unresolved);
 				}
 			}
@@ -7779,24 +7782,31 @@ cascade_has_subtree(
 	}
 }
 
-/* Tells whether an element has an attribute of no namespace with a name, as the selectors look for one (an element whose names keep their case is also asked with the case folded). */
+/*
+ * Tells whether an element has the attribute an attribute selector names, of no namespace (of any with *|), as the
+ * selectors look for one (an element whose names keep their case, and one asked with *|, is also asked with the case folded).
+ */
 static int
 cascade_has_attribute_present(
 	const struct dom_element *element,
-	const struct vm_string *name)
+	const struct css_simple *simple)
 {
 	const struct dom_attribute *attribute;
+	const struct vm_string *name;
 	size_t index;
 
+	name = simple->name;
 	if (dom_element_find_attribute(element, DOM_NS_NONE, name) != NULL)
 		return 1;
-	if (!cascade_type_folds(element) && !cascade_names_exact(element))
+	if (!simple->any_namespace && !cascade_type_folds(element) && !cascade_names_exact(element))
 		return 0;
 
-	/* Looks at each attribute of no namespace with the name in any case. */
+	/* Looks at each attribute of no namespace (of any with *|) with the name in any case. */
 	for (index = 0; index < element->attribute_count; index++) {
 		attribute = &element->attributes[index];
-		if (attribute->ns == DOM_NS_NONE && (attribute->name == name || cascade_name_folded(attribute->name, name)))
+		if (attribute->ns != DOM_NS_NONE && !simple->any_namespace)
+			continue;
+		if (attribute->name == name || cascade_name_folded(attribute->name, name))
 			return 1;
 	}
 	return 0;
@@ -7838,7 +7848,7 @@ cascade_has_anchor_may_match(
 				return 0;
 			break;
 		case CSS_SIMPLE_ATTRIBUTE:
-			if (!cascade_has_attribute_present(element, simple->name))
+			if (!cascade_has_attribute_present(element, simple))
 				return 0;
 			break;
 		default:
@@ -8302,7 +8312,7 @@ cascade_name_folded(
 /*
  * Tells whether an attribute selector matches an element whose attribute
  * names keep their case (cascade_type_folds): an attribute of no namespace
- * whose name folded to ASCII lower case is the selector's has a value that
+ * (of any with *|) whose name folded to ASCII lower case is the selector's has a value that
  * matches (two names that differ only in case are both tried).
  */
 static int
@@ -8314,10 +8324,10 @@ cascade_attribute_folded(
 	size_t index;
 	int same;
 
-	/* Each attribute of no namespace with the name in any case. */
+	/* Each attribute of no namespace (of any with *|) with the name in any case. */
 	for (index = 0; index < element->attribute_count; index++) {
 		attribute = &element->attributes[index];
-		if (attribute->ns != DOM_NS_NONE)
+		if (attribute->ns != DOM_NS_NONE && !simple->any_namespace)
 			continue;
 		same = attribute->name == simple->name || cascade_name_folded(attribute->name, simple->name);
 		if (!same)
@@ -8325,6 +8335,47 @@ cascade_attribute_folded(
 
 		/* A foreign element's values keep their case unless the i flag says otherwise. */
 		if (cascade_attribute_matches(attribute->value, simple, simple->case_insensitive, 0))
+			return 1;
+	}
+
+	/* No attribute matches. */
+	return 0;
+}
+
+/*
+ * Tells whether an attribute selector with *| matches an element whose
+ * attribute names are compared as they are: an attribute of any namespace
+ * with the name has a value that matches.
+ */
+static int
+cascade_attribute_any(
+	const struct dom_element *element,
+	const struct css_simple *simple)
+{
+	const struct dom_attribute *attribute;
+	const struct vm_string *name;
+	size_t index;
+	int html_type;
+	int insensitive;
+
+	/* An XML document's attribute names match the selector's name as written. */
+	name = simple->name;
+	if (cascade_names_exact(element) && simple->exact != NULL)
+		name = simple->exact;
+
+	/* Each attribute with the name, whatever its namespace. */
+	for (index = 0; index < element->attribute_count; index++) {
+		attribute = &element->attributes[index];
+		if (attribute->name != name)
+			continue;
+
+		/* An HTML type of no namespace matches without case unless an explicit s flag overrides the host language. */
+		html_type = attribute->ns == DOM_NS_NONE && element->ns == DOM_NS_HTML &&
+		    element->node.document->content == DOM_CONTENT_HTML && vm_string_equal_ascii(simple->name, "type");
+		insensitive = simple->case_insensitive;
+		if (!simple->case_sensitive && html_type)
+			insensitive = 1;
+		if (cascade_attribute_matches(attribute->value, simple, insensitive, html_type))
 			return 1;
 	}
 
@@ -13535,7 +13586,7 @@ cascade_name_may_match(
 				break;
 
 			/* Another attribute does not change: the element must have it. */
-			if (!cascade_has_attribute_present(element, simple->name))
+			if (!cascade_has_attribute_present(element, simple))
 				return 0;
 			break;
 		default:
