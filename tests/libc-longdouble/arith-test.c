@@ -841,6 +841,12 @@ fma_table(
 		rows[count].want[mode] = maximum;
 	count++;
 
+	/* The largest significand squared, less a power of two, leaves a tie. */
+	above = make_value(format, 0U, 0, precision == 64 ? 0U : 0x1ffffffffffffU, UINT64_MAX);
+	below = make_power(format, 1U, 2);
+	for (mode = 0; mode < ZFP_MODES; mode++)
+		check_fma(format, mode, above, above, below, "square below a power of two");
+
 	/* Runs every row in every direction. */
 	for (index = 0U; index < count; index++) {
 		want_errno = 0;
@@ -1141,6 +1147,7 @@ x87_encodings(
 	struct zfp_bits pseudo;
 	struct zfp_bits canonical;
 	struct zfp_bits unnormal;
+	struct oracle_value root;
 	struct zfp_bits bad;
 	struct zfp_bits one;
 	struct zfp_bits zero;
@@ -1157,6 +1164,13 @@ x87_encodings(
 	/* A pseudo-denormal is read as its value and written back canonical. */
 	expect_fma(format, mode, zero, one, pseudo, canonical, 0U, 0, "pseudo-denormal addend");
 	expect_fdim(format, mode, pseudo, zero, canonical, 0U, 0, "pseudo-denormal x");
+
+	/* The same value in every other place. */
+	expect_fma(format, mode, pseudo, one, zero, canonical, 0U, 0, "pseudo-denormal x");
+	expect_fma(format, mode, one, pseudo, zero, canonical, 0U, 0, "pseudo-denormal y");
+	expect_fdim(format, mode, zero, make_bits(0x8000U, 0x8000000000000001U), canonical, 0U, 0, "pseudo-denormal y");
+	root = oracle_sqrt(format, mode, canonical);
+	expect_sqrt(format, mode, pseudo, root.bits, ZED_FE_INEXACT, 0, "pseudo-denormal");
 
 	/* An encoding the processor refuses is a signaling NaN. */
 	expect_fma(format, mode, unnormal, one, one, bad, ZED_FE_INVALID, 0, "unnormal");
