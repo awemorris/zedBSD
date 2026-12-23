@@ -170,6 +170,43 @@ run() {
 	result "$name (host loader)" "$answers" "$got"
 }
 
+# scope VALUES COMMANDS...: runs the commands in the program that needs no
+# library.  oX, OX, nX and NX open libX.so with no flag, RTLD_GLOBAL,
+# RTLD_NOLOAD and both.  VALUES is what the other commands write, without the
+# words of the opens and closes.
+scope() {
+	values=$1
+	shift
+	label="scope: $*"
+
+	# Gives each library that is opened its path.
+	left=$#
+	while [ $left -gt 0 ]; do
+		word=$1
+		shift
+		case $word in
+		[oOnN]?)
+			word="${word%?}$D/lib${word#?}.so"
+			;;
+		esac
+		set -- "$@" "$word"
+		left=$((left - 1))
+	done
+
+	got=$(TEST_LIBRARY_PATH=$D timeout 60 "$WORK/startup" "$WORK/interpreter.so" "$WORK/empty" "$@" 2>"$WORK/err" 3>/dev/null)
+	status=$?
+	[ $status = 0 ] || got="$got (status $status)"
+	[ ! -s "$WORK/err" ] || got="$got$(cat "$WORK/err")"
+	result "$label" "$values" "$(printf '%s' "$got" | sed 's/open //g; s/closed //g')"
+
+	# The same under the host's loader.
+	[ $HOST = 1 ] || return 0
+	got=$(LD_LIBRARY_PATH=$D timeout 60 "$WORK/empty-peer" "$@" 2>&1 3>/dev/null)
+	status=$?
+	[ $status = 0 ] || got="$got (status $status)"
+	result "$label (host loader)" "$values" "$(printf '%s' "$got" | sed 's/open //g; s/closed //g')"
+}
+
 echo 'V1 { global: foo; };' >"$WORK/v1.map"
 
 # The file that stands for the loader, and the entry of the programs.  Its
@@ -211,6 +248,14 @@ thread_value 60 | library h
 { value 5; opener libf.so; } | library f
 { value 5; opener libd.so; } | library o
 { :; } | library d "$D/libo.so"
+
+# For the scopes: e reads foo through a weak reference and has none; j's foo has
+# no version and j needs v; l has a foo of the version V1.
+{
+	printf '\t.weak foo\n\t.text\n\t.globl get\n\t.type get,@function\nget:\tmovq foo@GOTPCREL(%%rip), %%rax\n\ttestq %%rax, %%rax\n\tje 1f\n\tmovl (%%rax), %%eax\n1:\tret\n'
+} | library e
+value 71 | library j "$D/libv.so"
+value 73 | library l --version-script="$WORK/v1.map"
 
 # A library whose dependency is not there when it is opened.
 mkdir -p "$WORK/gone"
@@ -297,6 +342,46 @@ run "a constructor that opens and closes a library that needs it" empty - "+open
 # object; its dependencies come after both.  The host's loader has no such places.
 got=$(TEST_LIBRARY_PATH=$D "$WORK/startup" "$WORK/interpreter.so" "$WORK/empty" "o$D/libp.so" "o$D/libs.so" c0 "o$D/libq.so" list g2 2>&1 3>/dev/null)
 result "opened in the place of a closed object" "open open closed open qsrtu 61" "$got"
+
+# The order of the global scope at the start of a program: the program, the
+# preloaded objects, then what they and the program need, breadth first.
+run "the global scope of a graph of three levels" q - "qrtus" surtqQTRUS scope
+run "the global scope with a repeated library" tr - "trnsu" sturnNRUTS scope
+run "the global scope with preloaded objects" v "$D/liba.so:$D/libp.so" "apvc" capvVPAC scope
+
+# The scopes of the objects dlopen() brings in.  The foo of p is 61, c's 60, n's
+# 2, v's foo@V1 1, j's 71 without a version, l's foo@V1 73, h's and w's
+# thread-local foo 60 and 1.
+scope "2" op on g1
+scope "61" Op on g1
+scope "61" op Op on g2
+scope "61" op Np on g2
+scope "none" np
+scope "0" op oe g1
+scope "61" Op oe g1
+scope "none none" op d p
+scope "61 61" Op d p
+scope "60" Oa oe g1
+scope "0" oa oe g1
+scope "1" op ov g1
+scope "61" Op ov g1
+scope "1" ol ov g1
+scope "73" Ol ov g1
+scope "71" oj g0
+scope "71 71" Oj ov g0 g1
+scope "1 1" ov Oj g0 g1
+scope "1" oh ow g1
+scope "60" Oh ow g1
+scope "0" Op c0 oe g1
+scope "60" Op Oc c0 oe g2
+scope "60 60" op Oc Op d oe g3
+scope "61 61" op Op c1 d oe g2
+scope "61 61" Os Op c0 Oc d oe g3
+scope "61 61" ou oq g1 f1
+
+# The loader's own file does not join the global scope, even opened by name.
+got=$(TEST_LIBRARY_PATH=$D timeout 60 "$WORK/startup" "$WORK/interpreter.so" "$WORK/empty" Old.so scope 2>&1 3>/dev/null)
+result "the loader opened as global stays out of the scope" "open " "$got"
 
 # A dependency that is not there ends the process, with its name in the text.
 got=$(TEST_LIBRARY_PATH=$D "$WORK/startup" "$WORK/interpreter.so" "$WORK/empty" "o$D/libm.so" list 2>&1 3>"$WORK/written")

@@ -29,6 +29,7 @@ static unsigned peer_handle_count;
 
 void hook(const char *name);
 static void peer_command(const char *command);
+static int peer_open_flags(char command);
 static int peer_list(struct dl_phdr_info *info, size_t size, void *directory);
 static void peer_get(void *handle);
 static void peer_foo(void *handle);
@@ -86,10 +87,14 @@ peer_command(
 	const char *command)
 {
 	unsigned number;
+	int flags;
 	int closed;
 
-	/* The commands without an argument. */
-	if (strcmp(command, "list") == 0) {
+	/*
+	 * The commands without an argument.  At the start of the program the order
+	 * of the host's objects is that of its global scope.
+	 */
+	if (strcmp(command, "list") == 0 || strcmp(command, "scope") == 0) {
 		(void)dl_iterate_phdr(peer_list, NULL);
 		return;
 	}
@@ -97,10 +102,19 @@ peer_command(
 		peer_get(RTLD_DEFAULT);
 		return;
 	}
+	if (strcmp(command, "d") == 0) {
+		peer_foo(RTLD_DEFAULT);
+		return;
+	}
+	if (strcmp(command, "p") == 0) {
+		peer_foo(dlopen(NULL, RTLD_NOW));
+		return;
+	}
 
 	/* Opens an object. */
-	if (command[0] == 'o' && peer_handle_count < PEER_HANDLES_MAX) {
-		peer_handles[peer_handle_count] = dlopen(command + 1, RTLD_NOW);
+	flags = peer_open_flags(command[0]);
+	if (flags != 0 && peer_handle_count < PEER_HANDLES_MAX) {
+		peer_handles[peer_handle_count] = dlopen(command + 1, flags);
 		printf("%s", peer_handles[peer_handle_count] == NULL ? "none" : "open");
 		peer_handle_count++;
 		return;
@@ -120,6 +134,25 @@ peer_command(
 	} else {
 		printf("bad-command");
 	}
+}
+
+/* Gives the flags of dlopen() that a command asks for, or 0 when it opens nothing. */
+static int
+peer_open_flags(
+	char command)
+{
+	/* The capital letters add RTLD_GLOBAL, and n asks for RTLD_NOLOAD. */
+	if (command == 'o')
+		return RTLD_NOW;
+	if (command == 'O')
+		return RTLD_NOW | RTLD_GLOBAL;
+	if (command == 'n')
+		return RTLD_NOW | RTLD_NOLOAD;
+	if (command == 'N')
+		return RTLD_NOW | RTLD_NOLOAD | RTLD_GLOBAL;
+
+	/* Not a command that opens. */
+	return 0;
 }
 
 /* Writes the letter of one object, when it is one of the test's. */

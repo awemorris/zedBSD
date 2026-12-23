@@ -144,6 +144,15 @@ main(
 	}
 	object = test_objects[number];
 
+	/*
+	 * An object dlopen() brought in binds its references in the global scope
+	 * and then in the group it was opened with, as during its relocation.
+	 */
+	if (!object->global) {
+		lookup_group(object);
+		relocation_group = object;
+	}
+
 	/* A reference is bound as a relocation binds it. */
 	if (strcmp(argv[1], "ref") == 0) {
 		test_print_reference(object, name, version);
@@ -164,8 +173,8 @@ main(
 /*
  * Copies the segments of a file to memory and reads its dynamic section.
  *
- * The object is marked as the loader marks one it holds at the start of the
- * program, or left unmarked like one dlopen() brings in later.
+ * The object joins the global scope as one the loader holds at the start of the
+ * program does, or stays out of it like one dlopen() brings in later.
  */
 static void
 test_load(
@@ -232,10 +241,10 @@ test_load(
 		exit(2);
 	}
 	memcpy(object->phdr, phdr, header->e_phnum * sizeof(*phdr));
-	object->startup = !opened;
-
 	/* Reads the tables the lookup uses. */
 	parse_dynamic(object);
+	if (!opened)
+		global_scope_add(object);
 	test_objects[test_object_count] = object;
 	test_object_count++;
 }

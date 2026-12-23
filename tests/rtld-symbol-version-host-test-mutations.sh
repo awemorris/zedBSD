@@ -53,8 +53,8 @@ mutate() {
 
 # M1: a definition without a version never serves a reference to a version.
 mutate M1 's/return symbol_name->unversioned;/return NULL;/'
-# M2: one in an object that dlopen() brought in serves it as well.
-mutate M2 's/if \(!object->startup\)\n\t\treturn NULL;//'
+# M2: a dlopen() puts what it loads in the global scope whatever its flags say.
+mutate M2 's/(\tif \(\(flags & RTLD_GLOBAL\) != 0\)\n\t\t)global_scope_add_group\(object\);\n\tdebug_map_publish/\tglobal_scope_add_group(object);\n\tdebug_map_publish/'
 # M3: only an object without a version table has definitions without a version.
 mutate M3 's/\(object->versym == NULL \|\| object->versym\[index\] <= VER_NDX_GLOBAL\)/object->versym == NULL/'
 # M4: only an object with a version table has them.
@@ -63,16 +63,16 @@ mutate M4 's/\(object->versym == NULL \|\| object->versym\[index\] <= VER_NDX_GL
 mutate M5 's/ &&\n\t    \(object->versym == NULL \|\| object->versym\[index\] <= VER_NDX_GLOBAL\)\)/)/'
 # M6: a definition without a version comes before the version in the same object.
 mutate M6 's/\t\twanted->unversioned = symbol;/\t\treturn symbol;/'
-# M7: the program's definition does not serve an address.
-mutate M7 's/lookup_for_reference\(main_object, &symbol_name, required_version\)/lookup_in_object_hashed(main_object, &symbol_name, required_version)/'
-# M8: a library's or a preloaded object's does not.
-mutate M8 's/lookup_for_reference\(object, &symbol_name, required_version\)/lookup_in_object_hashed(object, &symbol_name, required_version)/'
-# M9: the program's definition does not serve a thread-local reference.
-mutate M9 's/lookup_for_reference\(main_object, &symbol_name, version\)/lookup_in_object_hashed(main_object, \&symbol_name, version)/'
-# M10: a preloaded object's does not.
-mutate M10 's/lookup_for_reference\(candidate, &symbol_name, version\)/lookup_in_object_hashed(candidate, \&symbol_name, version)/'
-# M11: the objects loaded with the program are not marked.
-mutate M11 's/\t\tobject->startup = 1;\n//'
+# M7: a definition of the global scope does not serve an address.
+mutate M7 's/(object != NULL; object = object->global_next\) \{\n\t\tsymbol = )lookup_for_reference\(/$1lookup_in_object_hashed(/'
+# M8: one of the group of a dlopen() does not.
+mutate M8 's/(continue;\n\n\t\tsymbol = )lookup_for_reference\(/$1lookup_in_object_hashed(/'
+# M9: a thread-local reference of a dlopen() searches its group alone.
+mutate M9 's/symbol = find_definition\(&symbol_name, version, owner\);/symbol = NULL;\n\tif (relocation_group == NULL) {\n\t\tsymbol = find_definition(&symbol_name, version, owner);\n\t} else {\n\t\tstruct rtld_object *member;\n\t\tfor (member = relocation_group; member != NULL && symbol == NULL; member = member->lookup_next) {\n\t\t\tsymbol = lookup_for_reference(member, &symbol_name, version);\n\t\t\t*owner = member;\n\t\t}\n\t}/'
+# M10: the objects a dlopen() brought in do not search its group.
+mutate M10 's/\trelocation_group = object;\n//'
+# M11: the objects loaded with the program are not in the global scope.
+mutate M11 's/\t\tglobal_scope_add\(object\);\n\t\tif \(object != main_object\)/\t\tif (object != main_object)/'
 # M12: the mark of a hidden version is not looked at.
 mutate M12 's/object->versym\[index\] <= VER_NDX_GLOBAL/(object->versym[index] & VER_NDX_MASK) <= VER_NDX_GLOBAL/'
 # M13: the index 1 is taken for a version.
@@ -84,15 +84,31 @@ mutate M15 's/\tload_preload_objects\(\);\n\tload_dependencies\(\);/\tload_depen
 # M16: the dependencies of a loaded object are counted again at each dlopen().
 mutate M16 's/ \|\| object->needed_loaded\)/)/'
 # M17: the dependencies of an object that dlopen() maps are not loaded.
-mutate M17 's/\tload_dependencies\(\);\n\trelocate_object/\trelocate_object/'
+mutate M17 's/\tload_dependencies\(\);\n\tlookup_group\(object\);/\tlookup_group(object);/'
 # M18: a lookup in an opened object goes down each library first (depth first).
-mutate M18 's/(\t\tfor \(i = 0; i < current->needed_count)/\t\tlast = current;\n$1/; s/(needed->lookup_next = )NULL;/$1last->lookup_next;/'
+mutate M18 's/(\tfor \(i = 0; i < current->needed_count)/\tlast = current;\n$1/; s/(needed->lookup_next = )NULL;/$1last->lookup_next;/'
 # M19: it reaches only the libraries that the object names itself.
-mutate M19 's/i < current->needed_count/current == object \&\& i < current->needed_count/'
+mutate M19 's/(\t\t)(last = lookup_walk_extend\(current, last\);\n\t\})/$1if (current == object)\n$1\t$2/'
 # M20: it leaves out what an earlier lookup visited.
 mutate M20 's/\tlookup_generation\+\+;\n//'
 # M21: an object is not held while its constructors run.
 mutate M21 's/\tobject->direct_refs\+\+;\n\tloader_unlock\(\);/\tloader_unlock();/; s/\n\t\/\* Drops that reference[^\n]*\n\tobject->direct_refs--;//'
+# M22: RTLD_GLOBAL on a new object is left out.
+mutate M22 's/global_scope_add_group\(object\);\n\tdebug_map_publish/(void)0;\n\tdebug_map_publish/'
+# M23: RTLD_GLOBAL does not promote an object that was loaded before.
+mutate M23 's/loaded:\n(.*?)global_scope_add_group\(object\);/loaded:\n$1(void)0;/s'
+# M24: RTLD_GLOBAL promotes the object and not what it needs.
+mutate M24 's/member != NULL; member = member->lookup_next\)\n\t\tglobal_scope_add\(member\);/member == object; member = member->lookup_next)\n\t\tglobal_scope_add(member);/'
+# M25: an object that is unloaded stays in the global scope.
+mutate M25 's/\tglobal_scope_remove\(object\);\n//'
+# M26: an object joins the global scope at its front.
+mutate M26 's/\tobject->global_next = NULL;\n\tif \(global_last != NULL\)\n.*?global_last = object;/\tobject->global_next = global_first;\n\tglobal_first = object;\n\tif (global_last == NULL)\n\t\tglobal_last = object;/s'
+# M27: the group of a dlopen() is not searched.
+mutate M27 's/object = relocation_group; object != NULL;/object = NULL; object != NULL;/'
+# M28: the group is searched before the global scope.
+mutate M28 's/\t\/\* The global scope, in its order\. \*\/\n/\tfor (object = relocation_group; object != NULL; object = object->lookup_next) {\n\t\tsymbol = lookup_for_reference(object, symbol_name, version);\n\t\tif (symbol != NULL) {\n\t\t\t*owner = object;\n\t\t\treturn symbol;\n\t\t}\n\t}\n$&/'
+# M29: the loader joins the global scope when it is opened by name.
+mutate M29 's/\tif \(object == interpreter_object\)\n\t\treturn;\n\n\t\/\* One already there/\t\/* One already there/'
 
 echo "$n mutations, $survived not killed"
 [ "$survived" -eq 0 ] || exit 1

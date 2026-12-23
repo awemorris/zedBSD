@@ -74,10 +74,18 @@ and
 and may in addition contain any of the following, ORed:
 .TP
 .B RTLD_GLOBAL
-Make the symbols of the object available to objects loaded later.
+Put the object and the objects it needs, breadth first, at the end of the global
+scope, where the references of objects loaded later and lookups with
+.B RTLD_DEFAULT
+find their symbols.
+Opening an object that is already loaded with this flag does the same.
+They stay in the global scope until they are unloaded.
 .TP
 .B RTLD_LOCAL
 The default, with the value 0.
+The symbols of the object and of the objects it needs are not made available to
+others.
+An object already in the global scope stays there.
 .TP
 .B RTLD_NODELETE
 The object is not unloaded by
@@ -85,6 +93,21 @@ The object is not unloaded by
 .TP
 .B RTLD_NOLOAD
 Do not load the object; succeed only if it is already loaded.
+With
+.BR RTLD_GLOBAL ,
+it puts the loaded object into the global scope.
+.PP
+The global scope is an ordered list: the program, the objects loaded with it
+(the preloaded ones and those the program needs, breadth first), and then each
+object opened with
+.B RTLD_GLOBAL
+and the objects it needs, in the order they joined.
+A reference of an object is bound to the first definition in the global scope,
+then in the objects of the
+.B dlopen
+that brought the object in (that object first, then what it needs, breadth
+first), and then in the loader itself.
+A definition without a version serves a reference to a version too.
 .PP
 .B dlsym
 returns the address of the symbol
@@ -92,8 +115,8 @@ returns the address of the symbol
 from the object
 .IR handle ,
 including the objects it depends on.
-They are searched breadth first: the object itself, the objects it names, and
-then the ones those name in turn.
+Only those are searched, breadth first: the object itself, the objects it names,
+and then the ones those name in turn.
 If
 .I handle
 is
